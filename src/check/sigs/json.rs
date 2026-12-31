@@ -1,7 +1,7 @@
 use super::{SigsOpts, contracts, declared_reexports, fmt_type_expr, show_mod};
 use crate::ast::{Arena, Decl, ExprId, FieldDecl, FnDecl, TypeExpr};
 use crate::check::Checked;
-use crate::span::{SourceMap, json_esc};
+use crate::span::{SourceMap, push_json_escaped};
 use crate::types::ErrSet;
 use std::collections::BTreeMap;
 
@@ -40,6 +40,7 @@ impl Checked {
         let mut out = String::from("{\"modules\":[");
         let default = |id| crate::check::defaults::fmt_default_expr(&self.program.arena, id, None);
         let mut first_mod = true;
+        let mut trust = contracts::Trust::new(self);
         for (mi, m) in self.program.modules.iter().enumerate() {
             if !show_mod(opts, mi) { continue; }
             if !first_mod { out.push(','); }
@@ -133,7 +134,7 @@ impl Checked {
                         let mut fp = vec![format!("\"type_params\":{}", json_str_arr(tps))];
                         let ret = fd.ret.as_ref().map_or_else(|| "void".into(), |t| fmt_type_expr(&self.program.arena, t));
                         let errs = generic_errors(fd);
-                        push_fn_tail(&mut fp, &ps, &ret, errs.keys().copied(), fd.effects.iter().map(String::as_str), crate::check::safety_util::stmts_trust_kind(&self.program.arena, &fd.body));
+                        push_fn_tail(&mut fp, &ps, &ret, errs.keys().copied(), fd.effects.iter().map(String::as_str), trust.decl(fd));
                         payloads(&mut fp, errs.into_iter().filter_map(|(tag, ty)| Some((tag, fmt_type_expr(&self.program.arena, ty?)))));
                         push_contracts(&mut fp, &self.program.arena, &fd.reqs, &fd.ens, sm);
                         let name = fd.recv.as_ref().map_or_else(|| fd.name.clone(), |r| format!("{r}.{}", fd.name));
@@ -142,20 +143,21 @@ impl Checked {
                     _ => {}
                 }
             }
-            let clauses = contracts::FnContracts::new(m, sm);
+            let decls = contracts::FnDecls::new(m);
             for f in &self.fns {
                 if !self.show_fn(mi, f, opts) { continue; }
                 let ps: Vec<_> = f.params.iter().enumerate().map(|(i, (n, t, uf))| {
                     json_param(super::FnSig::param_name(n), &self.types.display(*t), *uf, f.default_of(i).map(default))
                 }).collect();
                 let mut fp = Vec::new();
+                let decl = decls.get(f.span);
                 let effects = self.effect_names(f, f.effective_effects());
                 push_fn_tail(
                     &mut fp, &ps, &self.result_label(f.ret), f.errs.iter().map(String::as_str),
-                    effects, (f.has_trust, f.has_arena_trust),
+                    effects, trust.signature(f, decl),
                 );
                 self.error_types(&mut fp, &f.errs);
-                if let Some(decl) = clauses.get(f.span) {
+                if let Some(decl) = decl {
                     push_contracts(&mut fp, &self.program.arena, &decl.reqs, &decl.ens, sm);
                 }
                 fns.push((f.span.start, self.json_item(mi, &f.display_name(&self.types), &fp.join(","))));
@@ -182,9 +184,16 @@ impl Checked {
     }
 
     fn json_item(&self, mi: usize, name: &str, extra: &str) -> String {
-        let doc = self.docs.get(&(mi, name.to_string())).map(|d| format!(",{}", json_kv("doc", d.trim()))).unwrap_or_default();
-        let nm = json_kv("name", name);
-        if extra.is_empty() { format!("{{{nm}{doc}}}") } else { format!("{{{nm},{extra}{doc}}}") }
+        let mut out = String::with_capacity(12 + name.len() + extra.len());
+        out.push('{');
+        push_kv(&mut out, "name", name);
+        if !extra.is_empty() { out.push(','); out.push_str(extra); }
+        if !self.docs.is_empty() && let Some(doc) = self.docs.get(&(mi, name.to_string())) {
+            out.push(',');
+            push_kv(&mut out, "doc", doc.trim());
+        }
+        out.push('}');
+        out
     }
 }
 
@@ -199,10 +208,33 @@ fn push_contracts(parts: &mut Vec<String>, arena: &Arena, reqs: &[ExprId], ens: 
 }
 
 fn json_str_arr(items: impl IntoIterator<Item = impl AsRef<str>>) -> String {
-    format!("[{}]", items.into_iter().map(|s| format!("\"{}\"", json_esc(s.as_ref()))).collect::<Vec<_>>().join(","))
+    let mut out = String::from("[");
+    for (i, value) in items.into_iter().enumerate() {
+        if i != 0 { out.push(','); }
+        push_string(&mut out, value.as_ref());
+    }
+    out.push(']');
+    out
 }
 
-fn json_kv(k: &str, v: &str) -> String { format!("\"{k}\":\"{}\"", json_esc(v)) }
+fn push_string(out: &mut String, value: &str) {
+    out.push('"');
+    push_json_escaped(out, value);
+    out.push('"');
+}
+
+fn push_kv(out: &mut String, key: &str, value: &str) {
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\":");
+    push_string(out, value);
+}
+
+fn json_kv(k: &str, v: &str) -> String {
+    let mut out = String::with_capacity(k.len() + v.len() + 5);
+    push_kv(&mut out, k, v);
+    out
+}
 
 fn json_ast_fields(arena: &Arena, fields: &[FieldDecl], only_pub: bool) -> Vec<String> {
     json_fields(fields.iter().map(|f| (f, ())), only_pub, |f, ()| (fmt_type_expr(arena, &f.ty), None))
@@ -227,11 +259,15 @@ fn json_field(f: &FieldDecl, ty: &str, offset: Option<u64>, index: Option<usize>
 }
 
 fn json_param(name: &str, ty: &str, uf: bool, default: Option<String>) -> String {
-    let mut s = format!("{{{},{}", json_kv("name", name), json_kv("ty", ty));
+    let mut s = String::with_capacity(19 + name.len() + ty.len());
+    s.push('{');
+    push_kv(&mut s, "name", name);
+    s.push(',');
+    push_kv(&mut s, "ty", ty);
     if uf { s.push_str(",\"use\":true"); }
     if let Some(v) = default {
         s.push(',');
-        s.push_str(&json_kv("default", &v));
+        push_kv(&mut s, "default", &v);
     }
     s.push('}');
     s

@@ -284,7 +284,7 @@ def trust_signatures(compiler, source, flags, tags, returns=None):
     return sorted(run(compiler, source.parent, source.name, *flags).splitlines()[1:])
 
 
-def check_trust(qq, root):
+def check_trust(qq, qqc, root):
     # Two valid operator chains together exceed the recursive walker budget.
     chain = " + 1" * 155
     source = root / "trusts.qq"
@@ -300,10 +300,16 @@ ranged(n uint) uses panic: for i..n inv trust { i <= n }: _ = i
 iterated(items []uint) uses panic: for item in items inv trust arena { true }: _ = item
 looped(flag bool) uses panic: while flag inv trust { true }: break
 caller(x uint) uint: nested(x)
+typed(x uint) uint:
+ if uint.is_int: return x
+ else:
+  y [trust arena { 1 }]uint
+  return 0
+body(x uint) uint: if uint.is_int: x else: trust { 0 }
 """ + f"deep<T>(x T) uint: ((trust arena {{ 1 }}){chain}){chain}\n", encoding="utf-8")
-    tags = dict.fromkeys(("required", "nested", "ranged", "looped"), "[trust]")
+    tags = dict.fromkeys(("required", "nested", "ranged", "looped", "body"), "[trust]")
     tags.update(dict.fromkeys(("ensured", "mixed", "iterated", "deep"), "[trust arena]"))
-    tags["caller"] = ""
+    tags["caller"] = tags["typed"] = ""
 
     def check_rows(rows):
         got = []
@@ -314,7 +320,8 @@ caller(x uint) uint: nested(x)
             raise AssertionError((rows, got, tags))
 
     for flags in ((), ("--no-deps",)):
-        check_rows(trust_signatures(qq, source, flags, tags))
+        for compiler in (qq, qqc):
+            check_rows(trust_signatures(compiler, source, flags, tags))
     check_rows(doc_signatures(qq, source, tags))
 
     # Parse-only queries still describe defaults rejected by constant checking.
@@ -327,7 +334,7 @@ caller(x uint) uint: nested(x)
     print(f"PASS trust tags on {len(tags)} declarations in signatures and symbol docs")
 
 
-def check_move_trust(qq, root):
+def check_move_trust(qq, qqc, root):
     # Checked move literals become capture records. Keep the closure's own
     # result label distinct from the trust tag on its enclosing declaration.
     source = root / "moves.qq"
@@ -356,6 +363,8 @@ wrapped(x uint) (OwnedFn(uint) uint) uses alloc: move |y| { trust arena { x + y 
 
     for flags, results in (((), returns), (("--no-deps",), parsed)):
         check_rows(trust_signatures(qq, source, flags, tags, results), "x", results)
+        # The seed resolves return types even with --no-deps.
+        check_rows(trust_signatures(qqc, source, flags, tags, returns), "x", returns)
     check_rows(doc_signatures(qq, source, tags), "x uint", returns)
 
 
@@ -374,8 +383,8 @@ def main():
         check_syntax_type_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_extern_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_serve_aliases(args.qq.resolve(), root, args.std.resolve())
-        check_trust(args.qq.resolve(), root)
-        check_move_trust(args.qq.resolve(), root)
+        check_trust(args.qq.resolve(), args.qqc.resolve(), root)
+        check_move_trust(args.qq.resolve(), args.qqc.resolve(), root)
 
 
 if __name__ == "__main__":

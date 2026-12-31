@@ -396,8 +396,18 @@ pub(crate) fn terminal_esc(s: &str) -> String {
 /// Shared string escaping for JSON and `qq` string/char literals.
 pub fn json_esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
+    push_json_escaped(&mut out, s);
+    out
+}
+
+pub(crate) fn push_json_escaped(out: &mut String, s: &str) {
+    let mut first = 0;
+    for (i, b) in s.bytes().enumerate() {
+        if b >= b' ' && b != b'"' && b != b'\\' { continue; }
+        // Each escape starts at an ASCII byte, hence a UTF-8 boundary.
+        out.push_str(&s[first..i]);
+        first = i + 1;
+        match b as char {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
@@ -405,9 +415,8 @@ pub fn json_esc(s: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\x08' => out.push_str("\\b"),
             '\x0c' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+            _ => out.push_str(&format!("\\u{b:04x}")),
         }
     }
-    out
+    out.push_str(&s[first..]);
 }

@@ -38,7 +38,7 @@ impl Checked {
             let fid = self.types.owned_invoke(sid)?;
             let f = &self.fns[fid.0 as usize];
             let required = Effects(f.effective_effects().0 & Effects::ENFORCED.0);
-            Some(format!("<{}>", self.fmt_fn_sig(f, None, required)))
+            Some(format!("<{}>", self.fmt_fn_sig(f, None, required, (f.has_trust, f.has_arena_trust))))
         })
     }
 }

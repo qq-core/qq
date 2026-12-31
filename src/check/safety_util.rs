@@ -117,9 +117,6 @@ pub(super) fn indirect_target(arena: &Arena, id: ExprId) -> Option<ExprId> {
     }
 }
 
-mod trust;
-pub(super) use trust::stmts_trust_kind;
-
 pub(super) fn covers(p: &Pattern, value: Option<bool>) -> bool {
     match p {
         Pattern::Wild => true,

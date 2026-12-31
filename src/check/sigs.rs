@@ -13,6 +13,7 @@ impl Checked {
 
     pub fn format_sigs_opts(&self, opts: &SigsOpts, sm: Option<&SourceMap>) -> String {
         let mut out = String::new();
+        let mut trust = contracts::Trust::new(self);
         for (mi, m) in self.program.modules.iter().enumerate() {
             if !show_mod(opts, mi) { continue; }
             out.push_str(&format!("{}.qq\n", m.name));
@@ -32,12 +33,13 @@ impl Checked {
                     push_line_prefix(&mut out, opts, sm, decl_span(d)); out.push_str(&line); out.push('\n');
                 }
             }
-            let clauses = contracts::FnContracts::new(m, sm);
+            let decls = contracts::FnDecls::new(m);
             for f in &self.fns {
                 if self.show_fn(mi, f, opts) {
+                    let decl = decls.get(f.span);
                     push_line_prefix(&mut out, opts, sm, f.span);
-                    out.push_str(&self.fmt_fn_sig(f, sm, f.effective_effects()));
-                    if let Some(decl) = clauses.get(f.span) {
+                    out.push_str(&self.fmt_fn_sig(f, sm, f.effective_effects(), trust.signature(f, decl)));
+                    if let Some(decl) = decl {
                         append_contracts(&mut out, &self.program.arena, &decl.reqs, &decl.ens, sm);
                     }
                     out.push('\n');
@@ -46,7 +48,7 @@ impl Checked {
             for d in &m.decls {
                 if let Decl::Fn(fd) = d && self.show_generic_fn(mi, fd, opts) {
                     push_line_prefix(&mut out, opts, sm, fd.span);
-                    out.push_str(&fmt_generic_fn(fd, &self.program.arena, sm, opts.layout)); out.push('\n');
+                    out.push_str(&fmt_generic_fn(fd, &self.program.arena, sm, opts.layout, trust.decl(fd))); out.push('\n');
                 }
             }
         }
@@ -160,12 +162,12 @@ impl Checked {
         eff.names().into_iter().map(Cow::Borrowed).chain(forwarded)
     }
 
-    pub(super) fn fmt_fn_sig(&self, f: &FnSig, sm: Option<&SourceMap>, eff: Effects) -> String {
+    pub(super) fn fmt_fn_sig(&self, f: &FnSig, sm: Option<&SourceMap>, eff: Effects, trust: (bool, bool)) -> String {
         let ps = fmt_names(f.params.iter().enumerate().map(|(i, (n, t, uf))| Named {
             use_fields: *uf, default: f.default_of(i).map(|d| super::defaults::fmt_default_expr(&self.program.arena, d, sm)),
             ..named(FnSig::param_name(n), self.types.display(*t))
         }), false, true);
-        let mut line = format!("{}({})", f.display_name(&self.types), ps);
+        let mut line = fn_head(f.display_name(&self.types), &ps);
         if f.ret != self.types.void { line.push(' '); line.push_str(&grouped_result(self.result_label(f.ret))); }
         if !f.errs.is_empty() {
             line.push('!'); line.push_str(&self.error_label(&f.errs));
@@ -174,7 +176,7 @@ impl Checked {
             line.push_str(if index == 0 { " uses " } else { " " });
             line.push_str(&name);
         }
-        if f.has_trust { line.push_str(if f.has_arena_trust { " [trust arena]" } else { " [trust]" }); }
+        push_trust(&mut line, trust);
         line
     }
 }
@@ -263,7 +265,19 @@ fn decl_span(d: &Decl) -> Span {
 fn grouped_result(label: String) -> String {
     if !label.starts_with('(') && (label.contains("OwnedFn(") || label.contains("Fn(") && label.contains('!')) { format!("({label})") } else { label }
 }
-fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bool) -> String {
+fn fn_head(mut name: String, params: &str) -> String {
+    name.reserve(params.len() + 2);
+    name.push('(');
+    name.push_str(params);
+    name.push(')');
+    name
+}
+
+fn push_trust(out: &mut String, (trust, arena): (bool, bool)) {
+    if trust { out.push_str(if arena { " [trust arena]" } else { " [trust]" }); }
+}
+
+fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bool, trust: (bool, bool)) -> String {
     let mut head = String::new();
     if let Some(r) = &fd.recv {
         head.push_str(r);
@@ -276,15 +290,14 @@ fn fmt_generic_fn(fd: &FnDecl, arena: &Arena, sm: Option<&SourceMap>, layout: bo
         use_fields: p.use_fields, default: p.default.map(|d| super::defaults::fmt_default_expr(arena, d, sm)),
         ..named(&p.name, fmt_type_expr(arena, &p.ty))
     }), layout, true);
-    let mut line = format!("{head}({ps})");
+    let mut line = fn_head(head, &ps);
     if let Some(ret) = &fd.ret { line.push(' '); line.push_str(&grouped_result(fmt_type_expr(arena, ret))); }
     if let Some(es) = &fd.err_set {
         line.push('!');
         push_err_set_expr(&mut line, arena, es);
     } else if fd.fallible { line.push('!'); }
     if !fd.effects.is_empty() { line.push_str(&format!(" uses {}", fd.effects.join(" "))); }
-    let (ht, ha) = super::safety_util::stmts_trust_kind(arena, &fd.body);
-    if ht { line.push_str(if ha { " [trust arena]" } else { " [trust]" }); }
+    push_trust(&mut line, trust);
     append_contracts(&mut line, arena, &fd.reqs, &fd.ens, sm);
     line
 }
