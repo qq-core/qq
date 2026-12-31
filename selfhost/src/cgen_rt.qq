@@ -219,7 +219,11 @@ emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:
   if !r.ca_live[i]: continue
   ca = sm.const_arrs[i]
   w(g, "static const union { uint8_t b["); wu(g, if ca.byte_n == 0: 1 else: ca.byte_n)
-  w(g,"]; ");cgen_cty.write(g,ca.ty);w(g," a; } qqc_");wu(g,i);w(g," = { .b = {")
+  w(g,"]; ")
+  cgen_cty.write(g,ca.ty)
+  w(g," a; } qqc_")
+  wu(g,i)
+  w(g," = { .b = {")
   if ca.byte_n == 0: wb(g, '0')
   else:
    for j..ca.byte_n { if j > 0: wb(g, ','); wu(g, sm.const_bytes[ca.byte_s + j] as uint) }

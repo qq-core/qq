@@ -415,7 +415,12 @@ _emit_runtime(g *CGen, library bool):
 _emit_globals(g *CGen, r *reach.Reach):
  cgen_rt.emit_const_arrs(g, r)
  for i..g.sm.globals.len:
-  if r.glob_live[i] {w(g,"static ");cgen_cty.write(g,g.sm.globals[i].ty);w(g," qqg_");wu(g,i);w(g,";\n")}
+  if r.glob_live[i]:
+   w(g,"static ")
+   cgen_cty.write(g,g.sm.globals[i].ty)
+   w(g," qqg_")
+   wu(g,i)
+   w(g,";\n")
 
 // Preserve the inlining opportunity of small source wrappers after callee expansion.
 _inline_wrapper(g *CGen, f FnInfo) bool:
@@ -432,7 +437,12 @@ _emit_fn_sig(g *CGen, fid uint):
  w(g, if g.usage.addressed[fid]: c_link.SINGLE_FN elif _inline_wrapper(g,f): "static inline " else: "static "); w_retty(g, f.fallible, f.ret); w(g, " qqf_"); wu(g, fid); wb(g, '(')
  any = false
  if f.recv != NO { rt_ = g.sm.recv_ty(f.recv); rts = cty(g, rt_); if fid < g.const_self.len && g.const_self[fid] != 0: w(g, "const "); w(g, rts); w(g, " *qqv_self"); any = true }
- for i..f.par_n {if any: w(g,", ");cgen_cty.write(g,g.sm.fparams[f.par_s+i].ty);wb(g,' ');w_lv(g,i);any=true}
+ for i..f.par_n:
+  if any: w(g,", ")
+  cgen_cty.write(g,g.sm.fparams[f.par_s+i].ty)
+  wb(g,' ')
+  w_lv(g,i)
+  any=true
  if !any: w(g, "void")
  wb(g, ')')
 

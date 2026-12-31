@@ -218,7 +218,11 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
   f = sm.fns[fi]
   if (*live)[fi] && f.fallible && f.ret != T_VOID && f.ret != T_ERR && rvis[f.ret] == 0:
    rvis[f.ret] = 1
-   w(g,"typedef struct { ");cgen_cty.write(g,f.ret);w(g," v; uint32_t e; } qqr_");wu(g,f.ret);w(g,";\n")
+   w(g,"typedef struct { ")
+   cgen_cty.write(g,f.ret)
+   w(g," v; uint32_t e; } qqr_")
+   wu(g,f.ret)
+   w(g,";\n")
  rvis.close()
 
 // Under the Microsoft ABI explicit alignment survives a surrounding pack(1).
