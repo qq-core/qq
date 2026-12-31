@@ -66,16 +66,16 @@ Vec<T>.grow_fill(n uint,val T) uses alloc:
  if n<=len: return
  if n>cap: _grow(n)
  if T.size>0:
+  cnt=n-len
   trust:
-   cnt=n-len
    if T.size==1&&cnt>=8:
-    b byte=0;memcpy(&b,&val as const *byte,1)
+    b byte=0;memcpy(&b,&val,T.size)
     mem.fill_pattern64((ptr+len) as *byte,cnt,(b as uint)*0x0101_0101_0101_0101)
    elif T.size==4&&cnt>=4:
-    v word=0;memcpy(&v as *byte,&val as const *byte,4)
+    v word=0;memcpy(&v,&val,T.size)
     mem.fill_pattern64((ptr+len*4) as *byte,cnt*4,(v as uint)|((v as uint)<<32))
    elif T.size==8&&cnt>=4:
-    w uint=0;memcpy(&w as *byte,&val as const *byte,8)
+    w uint=0;memcpy(&w,&val,T.size)
     mem.fill_pattern64((ptr+len*8) as *byte,cnt*8,w)
    else:
     for i in len..n: ptr[i]=val

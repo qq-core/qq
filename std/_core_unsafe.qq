@@ -88,7 +88,7 @@ pkg append_fixed_le<B,T>(out *B,v T) uses alloc:
  if !T.is_int||(T.size!=2&&T.size!=4&&T.size!=8):
   comptime_error("fixed writes require a 2, 4 or 8 byte integer")
  o=out.len;if out.cap-o<T.size: out.reserve(T.size)
- trust {memcpy(out.ptr+o,&v as const *byte,T.size);out.len=o+T.size}
+ trust {memcpy(out.ptr+o,&v,T.size);out.len=o+T.size}
 
 // A cleared guard cannot unlock twice. Only the owner of the allocation
 // may release its storage, after retiring every initialized element.

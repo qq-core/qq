@@ -38,17 +38,17 @@ pkg repeat_into(dst *byte,s str,nb uint) uses mem:
  if width==nb {memcpy(dst,s.ptr,nb);return}
  if width==2:
   w half=0
-  memcpy(&w as *byte,s.ptr,2)
+  memcpy(&w,s.ptr,2)
   fill_pattern64(dst,nb,(w as uint)*0x0001_0001_0001_0001)
   return
  if width==4:
   w word=0
-  memcpy(&w as *byte,s.ptr,4)
+  memcpy(&w,s.ptr,4)
   fill_pattern64(dst,nb,(w as uint)*0x1_0000_0001)
   return
  if width==8:
   w uint=0
-  memcpy(&w as *byte,s.ptr,8)
+  memcpy(&w,s.ptr,8)
   fill_pattern64(dst,nb,w)
   return
  if width==16:
