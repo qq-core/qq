@@ -25,7 +25,7 @@ _copy_reg(id uint) ?uint:
  if h.kind==.stack&&h.index==0: return R11
  none
 
-_condition(op byte,signed bool) ?uint:
+pkg condition(op byte,signed bool) ?uint:
  match op:
   ir.EQ: CC_E
   ir.NE: CC_NE
@@ -412,7 +412,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
     elif free&&count==v.y: y=RCX
     count=v.y
    _shift(&a,v,dst,x,y,imm,free||last&&t.kind==ir.RET)
-  elif cond=_condition(v.op,m.code[v.x].ty==types.I64):
+  elif cond=condition(v.op,m.code[v.x].ty==types.I64):
    if last&&t.kind==ir.BRANCH&&!_forwarded(t.yes,id)&&!_forwarded(t.no,id):
     _compare(&a,x,y,imm)
     cc=cond

@@ -1,0 +1,416 @@
+import ast
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/verify
+
+const EXAMPLE=r"struct Field: tag byte,n i16,value uint
+struct Row: marker byte,first,second Field,left,right,tail uint
+packed struct Wire: marker byte,x,y uint
+pick(p const *Wire) uint: p.x+p.y
+write(a *Row,b,c const *Row) uint:
+ a.first.tag=255
+ a.second.n=b.first.n
+ a.right=b.tail-c.first.value
+ a.tail=a.right+a.second.n as uint
+ a.tail
+merge(a,b,c,d,e const *Row,out *Row) uint:
+ out.left=a.tail-b.left
+ out.right=c.left+d.tail
+ out.tail=out.left+out.right+e.left
+ out.tail
+main() uses io:
+ a=Row{marker=44}
+ b=Row{first=Field{n=-32768} tail=arg(1).len}
+ c=Row{first=Field{value=17}}
+ f fn(*Row,const *Row,const *Row) uint=write
+ print_u(f(&a,&b,&c))
+ print_u(a.first.tag as uint)
+ print_i(a.second.n as int)
+ print_u(a.right)
+ dst=Row{}
+ g fn(const *Row,const *Row,const *Row,const *Row,const *Row,*Row) uint=merge
+ print_u(g(&a,&b,&c,&a,&b,&dst))
+"
+
+test "MirV2 checks the borrow mode and field ordinal before selecting a record store":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="record.qq" src=EXAMPLE})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ id=ast.NO
+ packed_id=ast.NO
+ for i..n:
+  if sm.fns[i].name=="write": id=i
+  if sm.fns[i].name=="pick": packed_id=i
+ assert(id!=ast.NO&&packed_id!=ast.NO)
+ assert(!r.table.entries[packed_id].present)
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ use out=r.select(&sm,id,text) else:
+  assert(false)
+  return
+ assert(out.fixes.len==0)
+ assert(r.select(&sm,id,out.code.as_str())==none)
+ r.layouts.begin_body()
+ use m=mirv2_bridge_fixture.lower(&sm,id,&r.table,&r.layouts)
+ for i..m.code.len:
+  v=m.code[i]
+  if v.op!=ir.PLACE_FIELD: continue
+  ordinal=m.places[v.x].item
+  m.places[v.x].item=ast.NO
+  assert(verify.check_body(&m,&r.table,id,&r.layouts)!=none)
+  m.places[v.x].item=ordinal
+  break
+ slot=r.table.entries[id].params.first
+ assert(r.table.param_modes[slot]==signatures.MUTABLE)
+ r.table.param_modes[slot]=signatures.SHARED
+ assert(verify.check_body(&m,&r.table,id,&r.layouts)!=none)
+ assert(r.select(&sm,id,text)==none)
+
+test "MirV2 emits a signed nested read and a narrow store through separate record arguments":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="record.qq" src=EXAMPLE})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==2&&out.data.len<size)
+  code=out.data.as_str()
+  assert(str.contains(code,"\xc6\x47\x08\xff\x48\x0f\xbf\x46\x0a\x66\x89\x47\x1a"))
+  assert(str.contains(code,"\x48\x8b\x46\x38\x4c\x8b\x52\x10"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 keeps signed tests and field stores on the selected record arm":
+ src=r#"struct Entry: prefix uint[2],index i16,left,right uint
+choose(p *Entry) uint:
+ if p.index<0:
+  p.left+=p.right
+  return p.left
+ p.right+=p.left
+ p.right
+main() uses io:
+ p=Entry{index=-1 left=11 right=arg(1).len}
+ f fn(*Entry) uint=choose
+ print_u(f(&p))
+ print_u(p.right)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="choice.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  size=direct.data.len
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(direct.ok&&out.ok&&count>=1&&out.data.len<size)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+test "MirV2 reuses only the tested field and keeps both branch directions":
+ src=r#"struct Site: prefix uint[2],line,decision,other uint
+pick(p const *Site) uint: if p.decision==0: p.line else: p.decision
+prefer(p const *Site) uint: if p.decision!=0: p.decision else: p.line
+different(p const *Site) uint: if p.decision==0: p.line else: p.other
+main() uses io:
+ p=Site{line=17 decision=arg(1).len other=21}
+ f fn(const *Site) uint=pick
+ g fn(const *Site) uint=prefer
+ h fn(const *Site) uint=different
+ print_u(f(&p))
+ print_u(g(&p))
+ print_u(h(&p))
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==2)
+  code=out.data.as_str()
+  // The two tests skip the fallback load or the early return respectively.
+  assert(str.contains(code,"\x48\x8b\x47\x18\x48\x85\xc0\x75\x04\x48\x8b\x47\x10\xc3"))
+  assert(str.contains(code,"\x48\x8b\x47\x18\x48\x85\xc0\x74\x01\xc3\x48\x8b\x47\x10\xc3"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 returns the first Boolean on a short record path":
+ src=r#"struct Row: prefix uint[2],x,y,z uint
+ok(p const *Row) bool: p.x+p.y<p.z&&p.x*p.y<p.z
+either(p const *Row) bool: p.x+p.y<p.z||p.x*p.y<p.z
+main() uses io:
+ p=Row{x=arg(1).len y=7 z=33}
+ f fn(const *Row) bool=ok
+ g fn(const *Row) bool=either
+ print_u(f(&p) as uint)
+ print_u(g(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="paths.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==2)
+  code=out.data.as_str()
+  // The same unsigned test must skip the second read in opposite directions on the two paths.
+  assert(str.contains(code,"\x72\x10\x48\x8b\x47\x10"))
+  assert(str.contains(code,"\x73\x10\x48\x8b\x47\x10"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 compares a byte field before and after zero extension":
+ src=r#"struct Row: prefix uint[2],gap byte[111],kind,slot byte
+fits(p const *Row) bool: p.kind<128&&(p.slot as uint)<255
+misses(p const *Row) bool: p.kind>=128||(p.slot as uint)>=255
+main() uses io:
+ p=Row{kind=arg(1).len as byte slot=arg(2).len as byte}
+ f fn(const *Row) bool=fits
+ g fn(const *Row) bool=misses
+ print_u(f(&p) as uint)
+ print_u(g(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="byte.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==2)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x0f\x92\xc0"))
+  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x0f\x93\xc0"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 counts scalar inputs past borrowed records":
+ src=r#"struct Row: prefix uint[2],x,y uint
+mix(a uint,p *Row,b uint) uint:
+ if p.x<b:
+  p.y+=a*b
+  return p.y
+ p.x-a
+edit(p *Row,n uint) uint:
+ n+=p.x
+ n
+local(p *Row,n uint) uint:
+ k=p.x+n
+ k
+main() uses io:
+ r=Row{x=arg(1).len y=8}
+ print_u(mix(9,&r,4))
+ print_u(edit(&r,4))
+ print_u(local(&r,8))
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="mixed.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ assert(r.table.entries.len==n)
+ matched=0
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ for id..n:
+  name=sm.fns[id].name
+  if !(name in "mix","edit","local"): continue
+  sig=r.table.entries[id]
+  assert(sig.present)
+  matched++
+  if name in "edit","local":
+   assert(r.select(&sm,id,text)==none)
+   continue
+  assert(sig.params.count==3)
+  use out=r.select(&sm,id,text) else:
+   assert(false)
+   return
+  assert(out.fixes.len==0)
+  assert(str.contains(out.code.as_str(),"\x48\x39\xd0"))
+ assert(matched==3)
+
+test "MirV2 returns the stored word only from the same record field":
+ src=r#"struct Row: prefix uint[2],x,y uint
+put(p *Row,n uint) uint:
+ p.x=n
+ p.x
+other(p *Row,q const *Row,n uint) uint:
+ p.x=n
+ q.x
+next(p *Row,n uint) uint:
+ p.x=n
+ p.x+=1
+ p.x
+main() uses io:
+ a=Row{x=3}
+ b=Row{x=4}
+ print_u(put(&a,12))
+ print_u(other(&a,&b,14))
+ print_u(next(&a,16))
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="stored.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ count=0
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ for id..n:
+  name=sm.fns[id].name
+  if !(name in "put","other","next"): continue
+  put=name=="put"
+  other=name=="other"
+  use out=r.select(&sm,id,text) else:
+   assert(false)
+   return
+  code=out.code.as_str()
+  if put: assert(code=="\x48\x89\x77\x10\x48\x89\xf0\xc3")
+  elif other: assert(code=="\x48\x89\x57\x10\x48\x8b\x46\x10\xc3")
+  else: assert(code=="\x48\x89\x77\x10\x4c\x8b\x57\x10\x49\x8d\x42\x01\x48\x89\x47\x10\xc3")
+  count++
+ assert(count==3)
+
+test "MirV2 keeps ordered record comparisons on the short path":
+ src=r#"struct Row: prefix uint[2],kind,slot,mode byte
+all(p const *Row) bool: p.kind==30&&(p.slot as uint)==3&&p.mode==1
+any(p const *Row) bool: p.kind==30||(p.slot as uint)==3||p.mode==1
+mixed(p const *Row) bool: p.kind==30&&(p.slot as uint)==3||p.mode==1
+main() uses io:
+ p=Row{kind=arg(1).len as byte slot=arg(2).len as byte mode=arg(3).len as byte}
+ f fn(const *Row) bool=all
+ g fn(const *Row) bool=any
+ h fn(const *Row) bool=mixed
+ print_u(f(&p) as uint)
+ print_u(g(&p) as uint)
+ print_u(h(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="chain.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==2)
+  code=out.data.as_str()
+  first="\x80\x7f\x10\x1e"
+  rest="\x80\x7f\x11\x03"
+  last="\x80\x7f\x12\x01\x0f\x94\xc0"
+  assert(str.contains(code,f"{first}\x75\x0a{rest}\x75\x04{last}"))
+  assert(str.contains(code,f"{first}\x74\x0a{rest}\x74\x04{last}"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 keeps the full literal when a word comparison cannot sign extend one byte":
+ src=r#"struct Row: prefix uint[2],x,y,z uint,skip bool
+ready(p const *Row) bool: p.x==127&&p.y==0&&!p.skip&&p.z==128
+main() uses io:
+ p=Row{x=arg(1).len y=arg(2).len z=arg(3).len skip=arg(4).len!=0}
+ f fn(const *Row) bool=ready
+ print_u(f(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="ready.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x48\x83\x7f\x10\x7f\x75"))
+  assert(str.contains(code,"\x48\x83\x7f\x18\x00\x75"))
+  assert(str.contains(code,"\x80\x7f\x28\x00\x75"))
+  assert(!str.contains(code,"\x48\x83\x7f\x20\x80"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 compares scalar parameters and full word constants against record fields":
+ src=r#"struct Row: prefix uint[2],x,y,z uint
+same(p const *Row,n uint) bool: p.x==n&&p.y==0xffffffff&&p.z==n
+main() uses io:
+ p=Row{x=arg(1).len y=arg(2).len z=arg(3).len}
+ f fn(const *Row,uint) bool=same
+ print_u(f(&p,arg(4).len) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="same.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x48\x39\x77\x10\x75"))
+  assert(str.contains(code,"\x48\x39\x77\x20\x0f\x94"))
+  assert(!str.contains(code,"\x48\x83\x7f\x18\xff"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 retains a wide literal across direct record tests on one path":
+ src=r#"struct Row: prefix uint[2],x,y,z uint
+same(p const *Row) bool: p.x==0xffffffff&&p.y==0&&p.z==0xffffffff
+main() uses io:
+ p=Row{x=arg(1).len y=arg(2).len z=arg(3).len}
+ f fn(const *Row) bool=same
+ print_u(f(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="wide.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.count(code,"\x41\xba\xff\xff\xff\xff")==1)
+  assert(str.contains(code,"\x4c\x39\x57\x20\x0f\x94"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 short edges share the unsigned condition with a final Boolean field":
+ src=r#"struct Row: prefix uint[2],x,y uint,a,b,c bool
+flags(p const *Row) bool: p.a||p.b||p.c
+check(p const *Row) bool: p.x>p.y&&p.y>0&&p.a
+main() uses io:
+ p=Row{x=arg(1).len y=arg(2).len a=arg(3).len>0 b=arg(4).len>0 c=arg(5).len>0}
+ f fn(const *Row) bool=flags
+ g fn(const *Row) bool=check
+ print_u(f(&p) as uint)
+ print_u(g(&p) as uint)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="flags.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==2)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x80\x7f\x22\x00\x0f\x95\xc0"))
+  assert(str.contains(code,"\x80\x7f\x20\x00\x0f\x97\xc0"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 rejects a registered layout missing an unused field of the source record":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="row.qq" src=r"struct Row: x,y uint
+next(p const *Row) uint: p.x+1
+main() uses io:
+ row=Row{x=arg(1).len}
+ print_u(next(&row))
+"})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=vec.zeros<bool>(sm.fns.len)
+ id=ast.NO
+ for i..live.len:
+  if sm.fns[i].name=="next": id=i
+ assert(id!=ast.NO)
+ live[id]=true
+ use r=mirv2_x64_record.Records{}
+ use tags=vec.zeros<uint>(sm.tys.len)
+ ty=sm.elem_ty(sm.fparams[sm.fns[id].par_s].ty)
+ tags[ty]=r.layouts.record([types.U64]) else: 0
+ assert(r.layouts.register(tags[..]))
+ r.table=mirv2_bridge_calls.declare(&sm,live[..],records=&r.layouts)
+ r.layouts.begin_body()
+ use m=mirv2_bridge_fixture.lower(&sm,id,&r.table,&r.layouts)
+ assert(m.places.len!=0)
+ assert(r.select(&sm,id,"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")==none)

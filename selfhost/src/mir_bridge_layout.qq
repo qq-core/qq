@@ -30,6 +30,7 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
    parts.saving=mod_cache_x64_choices.save(&parts.output,bodies[..],starts[..],stops[..],n)
  n=ends.len;site=0;replaced=0
  use native=mirv2_x64.declare(g.sm,g.fn_pos[..],ends[..],starts[..],stops[..])
+ use records=mirv2_x64_record.declare(g.sm,g.fn_pos[..],ends[..],starts[..],stops[..])
  for i..n:
   start=g.fn_pos[i]
   if start==ends[i]: continue
@@ -55,6 +56,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
    bodies.push(b)
   elif b=mirv2_x64_pair.select(g.sm,&native.table,i,start,
    g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]]): bodies.push(b)
+  elif stops[i]==starts[i]:
+   if b=records.select(g.sm,i,g.a.code.as_str()[start..ends[i]]): bodies.push(b)
   elif stops[i]-starts[i]>=2:
    if b=mirv2_x64_predicate.select(g.sm,&native.table,i,start,
     g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]],g.ro.as_str()): bodies.push(b)
