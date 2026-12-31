@@ -3,14 +3,22 @@
 import ast.*;import mono_name;import pool.*;import tys.*
 MAX_MONO_TOTAL=16384;MAX_MONO_TYPE_NODES=512
 
-emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="monomorphization depth limit exceeded") uses alloc mem io:
+_mono_full(sm const *Sema) bool:
+ sm.mono_s.len+sm.mono_e.len+sm.mono_f.len+sm.mono_m.len>=MAX_MONO_TOTAL
+
+emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="") uses alloc mem io:
  sm.mono_limit_hit=true
  if !rep: return
  // Keep all three coordinates in a key the checked module cache can store.
  use key=f"{fi}:{ln}:{col}"
  if sm.mono_rep.has(key.as_str()): return
  sm.mono_rep.set(sm.ctx.sp.dup(key.as_str()),1)
- err_code(sm.ctx,"E020",fi,ln,col,msg)
+ if msg.len!=0: err_code(sm.ctx,"E020",fi,ln,col,msg)
+ elif _mono_full(sm):
+  text=f"generic specialization limit of {MAX_MONO_TOTAL} reached. Use fewer distinct type arguments"
+  message=sm.ctx.sp.take(&text)
+  err_code(sm.ctx,"E020",fi,ln,col,message)
+ else: err_code(sm.ctx,"E020",fi,ln,col,"monomorphization depth limit exceeded")
 
 pkg callable_contract_fits(sm const *Sema,sig uint,members ?const *err_payload.Set=none) bool:
  budget=MAX_MONO_TYPE_NODES-1
@@ -20,8 +28,7 @@ pkg callable_contract_fits(sm const *Sema,sig uint,members ?const *err_payload.S
   for tag in set.tags: if !mono_limits.fits(sm,err_payload.member_ty(set,tag),1,&budget): return false
  true
 _mono_ok(sm const *Sema,args const []uint) bool:
- tot=sm.mono_s.len+sm.mono_e.len+sm.mono_f.len+sm.mono_m.len
- if sm.mono_depth>=mono_limits.MAX_DEPTH||tot>=MAX_MONO_TOTAL: return false
+ if sm.mono_depth>=mono_limits.MAX_DEPTH||_mono_full(sm): return false
  budget=MAX_MONO_TYPE_NODES
  for arg in args {if !mono_limits.fits(sm,arg,0,&budget): return false}
  true

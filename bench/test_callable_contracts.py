@@ -131,6 +131,24 @@ def complexity_cases():
         tags = "|".join(f"tag{i}" for i in range(count))
         yield f"accept(f OwnedFn() uint!{tags}) uses alloc: _=f\n", None if count == 509 else callable_limit
 
+    # Independent specializations share a count budget. Reusing an instance at capacity still works.
+    groups = ["struct Unit<T>: item *T"]
+    for i in range(128):
+        groups.append(f"struct Group{i}:")
+        groups.extend(f" f{j} Unit<byte[{i * 128 + j + 1}]>" for j in range(128))
+    full = "\n".join([*groups, "struct Last:", " reuse Unit<byte[1]>", ""])
+    yield full, None
+    count_limit = "generic specialization limit of 16384 reached. Use fewer distinct type arguments"
+    yield full + " next Unit<byte[16385]>\n", count_limit
+
+    # A generic owner needs one instance for its type and one for automatic cleanup.
+    owner = """struct Box<T>: value T
+Box<T>.close(): _=value
+main() uint { use b=Box<uint>{2};b.value }
+"""
+    yield "\n".join([*groups[:-2], owner]), None
+    yield "\n".join([*groups[:-1], owner]), count_limit
+
     depth = ["type Depth0=leaf(uint)"]
     depth.extend(f"type Depth{i}=step(OwnedFn() uint!Depth{i - 1})" for i in range(1, 63))
     for links in (61, 62):

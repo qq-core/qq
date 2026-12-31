@@ -353,8 +353,18 @@ impl Checker<'_> {
             || (result && f.ret.as_ref().is_some_and(generic))
     }
 
+    const MAX_MONO_TOTAL: usize = 16384;
+
+    pub(super) fn mono_full(&self) -> bool {
+        self.mono_structs.len() + self.mono_enums.len() + self.mono_fns.len() + self.mono_methods.len() >= Self::MAX_MONO_TOTAL
+    }
+
     pub(super) fn emit_mono_limit(&mut self, span: Span, report: bool) {
-        self.mono_error(span, report, "monomorphization depth limit exceeded");
+        if report && self.mono_full() {
+            self.mono_error(span, report, &format!("generic specialization limit of {} reached. Use fewer distinct type arguments", Self::MAX_MONO_TOTAL));
+        } else {
+            self.mono_error(span, report, "monomorphization depth limit exceeded");
+        }
     }
 
     pub(super) fn mono_error(&mut self, span: Span, report: bool, message: &str) {
