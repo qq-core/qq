@@ -87,7 +87,7 @@ pub(super) struct Checker<'a> {
     pub expr_has_err: Vec<bool>,
     pub expr_err: FxMap<ExprId, ErrSet>,
     // ExprId values are dense arena indices, so this checker-only lookup needs no randomized hashing.
-    pub expr_res: FxMap<ExprId, ExprRes>,
+    pub expr_res: locals::Resolutions,
     pub call_arg_order: HashMap<ExprId, Vec<usize>>,
     pub loop_break: bool,
     pub len_sites: FxMap<usize, (Span, &'static str)>,
@@ -150,7 +150,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         fn_inst_span: FxMap::default(), cur_inst_span: None, ty_mono_depth: FxMap::default(),
         rejected_consts: FxMap::default(),
         expr_ty: Vec::new(), expr_has_err: Vec::new(), expr_err: FxMap::default(),
-        expr_res: FxMap::default(), call_arg_order: HashMap::new(),
+        expr_res: locals::Resolutions::new(&arena), call_arg_order: HashMap::new(),
         len_sites: FxMap::default(), std_recv_mem_sites: FxMap::default(), trusted_mem: FxMap::default(),
         fn_pointer_hints: FxSet::default(),
         loop_break: false, forever_loops: FxSet::default(),
@@ -194,7 +194,6 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         c.expr_has_err.fill(false);
         c.vtables.clear();
         c.vtable_map.clear();
-        c.expr_res.reserve(arena.exprs.len());
         c.stmt_var_ty.reserve(arena.stmts.len() / 2);
         c.check_bodies_report(&mut arena, &mut ctx);
         if c.check_retired_owned_shapes(&arena) {
@@ -222,7 +221,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         globals_size: c.globals_size, externs: c.externs, consts: mod_maps_to_std(c.consts), const_strs: c.const_strs, const_arrays: c.const_arrays,
         err_aliases: fx_to_std(c.err_aliases), mod_names: fx_to_std(c.mod_names),
         exports: c.exports, mod_aliases: mod_maps_to_std(c.mod_aliases), expr_ty: ty_vec_to_std(c.expr_ty, ExprId),
-        expr_err: fx_to_std(c.expr_err), expr_res: fx_to_std(c.expr_res), call_arg_order: c.call_arg_order,
+        expr_err: fx_to_std(c.expr_err), expr_res: c.expr_res.into_map(), call_arg_order: c.call_arg_order,
         drops: c.drops, fn_values: c.fn_values, erased_bounds: c.erased.bounds,
         forwarded_params: c.closure_bounds.forwarded_params,
         thread_substs,

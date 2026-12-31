@@ -137,7 +137,7 @@ impl Checker<'_> {
             trusted_mem: Default::default(),
             expr_ty: super::fx::ty_vec_to_std(self.expr_ty.clone(), ExprId),
             expr_err: HashMap::new(),
-            expr_res: std::mem::take(&mut self.expr_res).into_iter().collect(),
+            expr_res: std::mem::take(&mut self.expr_res).into_map(),
             call_arg_order: std::mem::take(&mut self.call_arg_order),
             drops: std::mem::take(&mut self.drops),
             fn_values: std::mem::take(&mut self.fn_values),
@@ -170,7 +170,8 @@ impl Checker<'_> {
         self.fn_bodies = checked.fn_bodies;
         self.globals = checked.globals;
         self.externs = checked.externs;
-        self.expr_res = checked.expr_res.into_iter().collect();
+        self.expr_res = super::locals::Resolutions::new(&checked.program.arena);
+        for (id, res) in checked.expr_res { self.expr_res.insert(id, res); }
         self.call_arg_order = checked.call_arg_order;
         self.drops = checked.drops;
         self.fn_values = checked.fn_values;

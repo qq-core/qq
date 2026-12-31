@@ -26,9 +26,10 @@ pub(super) struct FnValues {
 }
 
 impl FnValues {
-    fn known_fn<S: std::hash::BuildHasher>(&self, expr_res: &HashMap<ExprId, ExprRes, S>, fns: &[FnSig], callee: ExprId, nargs: usize) -> Option<FnId> {
-        let target = self.target(callee)?;
-        let &ExprRes::FnVal(f) = expr_res.get(&target)? else { return None };
+    fn known_fn<'a>(
+        &self, lookup: impl FnOnce(&ExprId) -> Option<&'a ExprRes>, fns: &[FnSig], callee: ExprId, nargs: usize,
+    ) -> Option<FnId> {
+        let &ExprRes::FnVal(f) = lookup(&self.target(callee)?)? else { return None };
         let sig = &fns[f.0 as usize];
         (sig.recv.is_none() && sig.recv_enum.is_none() && !sig.fallible && sig.errs.is_empty()
             && sig.params.len() == nargs).then_some(f)
@@ -55,6 +56,72 @@ impl FnValues {
         }
         None
     }
+}
+
+// Store one-based positions so unresolved expressions need only a zero, even in large literal arrays.
+#[derive(Default)]
+pub(super) struct Resolutions {
+    positions: Vec<usize>,
+    entries: Vec<(ExprId, ExprRes)>,
+}
+
+impl Resolutions {
+    pub fn new(arena: &Arena) -> Self {
+        Self { positions: vec![0; arena.exprs.len()], entries: Vec::with_capacity(arena.exprs.len()) }
+    }
+
+    fn position(&self, id: &ExprId) -> Option<usize> { self.positions.get(id.0 as usize)?.checked_sub(1) }
+    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub fn values(&self) -> impl Iterator<Item = &ExprRes> { self.entries.iter().map(|(_, r)| r) }
+    pub fn contains_key(&self, id: &ExprId) -> bool { self.position(id).is_some() }
+    pub fn get(&self, id: &ExprId) -> Option<&ExprRes> { Some(&self.entries[self.position(id)?].1) }
+    pub fn get_mut(&mut self, id: &ExprId) -> Option<&mut ExprRes> {
+        let i = self.position(id)?;
+        Some(&mut self.entries[i].1)
+    }
+
+    pub fn insert(&mut self, id: ExprId, res: ExprRes) -> Option<ExprRes> {
+        if let Some(old) = self.get_mut(&id) { return Some(std::mem::replace(old, res)); }
+        let i = id.0 as usize;
+        if i >= self.positions.len() { self.positions.resize(i + 1, 0); }
+        self.entries.push((id, res));
+        self.positions[i] = self.entries.len();
+        None
+    }
+
+    pub fn remove(&mut self, id: &ExprId) {
+        let Some(i) = self.position(id) else { return };
+        self.positions[id.0 as usize] = 0;
+        self.entries.swap_remove(i);
+        if let Some((moved, _)) = self.entries.get(i) { self.positions[moved.0 as usize] = i + 1; }
+    }
+
+    pub fn into_map(self) -> HashMap<ExprId, ExprRes> { self.entries.into_iter().collect() }
+}
+
+#[test]
+fn resolution_holes_and_replacements() {
+    let mut res = Resolutions::default();
+    let id = ExprId(91);
+    assert!(res.insert(id, ExprRes::None).is_none());
+    assert!(matches!(res.insert(id, ExprRes::Const(7)), Some(ExprRes::None)));
+    assert!(!res.contains_key(&ExprId(90)));
+    res.remove(&ExprId(90));
+    assert!(!res.is_empty());
+    res.remove(&id);
+    assert!(res.is_empty());
+    res.insert(ExprId(4), ExprRes::Const(5));
+    res.insert(id, ExprRes::None);
+    res.insert(ExprId(1), ExprRes::Const(3));
+    res.remove(&id);
+    assert!(matches!(res.get(&ExprId(1)), Some(ExprRes::Const(3))));
+    res.remove(&ExprId(4));
+    assert!(matches!(res.get(&ExprId(1)), Some(ExprRes::Const(3))));
+    res.insert(id, ExprRes::None);
+    let map = res.into_map();
+    assert_eq!(map.len(), 2);
+    assert!(matches!(map[&id], ExprRes::None));
+    assert!(matches!(map[&ExprId(1)], ExprRes::Const(3)));
 }
 
 impl Checker<'_> {
@@ -214,13 +281,13 @@ impl Checker<'_> {
     pub(super) fn known_fn(&self, callee: ExprId, nargs: usize) -> Option<FnId> {
         // Legacy callers still use a fixed-width argument mask.
         if nargs >= 64 { return None; }
-        self.fn_values.known_fn(&self.expr_res, &self.fns, callee, nargs)
+        self.fn_values.known_fn(|id| self.expr_res.get(id), &self.fns, callee, nargs)
     }
 }
 
 impl Checked {
     pub(super) fn known_fn(&self, callee: ExprId, nargs: usize) -> Option<FnId> {
-        self.fn_values.known_fn(&self.expr_res, &self.fns, callee, nargs)
+        self.fn_values.known_fn(|id| self.expr_res.get(id), &self.fns, callee, nargs)
     }
 }
 
