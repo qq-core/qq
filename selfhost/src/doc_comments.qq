@@ -8,7 +8,7 @@ pkg struct Index:
 
 Index.close() uses alloc: spans.close()
 
-pkg may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")
+pkg may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")||str.contains(src,"r#")
 
 Index._collect(li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
  for t in tokens:

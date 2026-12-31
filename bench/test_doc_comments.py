@@ -6,10 +6,10 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lsp_harness import ROOT
+from lsp_harness import ROOT, change, replace, require
 from seed_fixture import seed_copy
 from test_introspection import run
-from test_lsp_incremental import change, replace, server
+from lsp_test_server import server
 
 
 TOP = '''hold() str: r"Before
@@ -21,6 +21,12 @@ tail() str: r"Before
 /// literal_tail"
 /// This note follows the string.
 after() uint: 3
+'''
+HASHED = '''hold() str: r##"Before
+/// literal_note"##
+next(n uint) uint: n
+/// This is a genuine note.
+kept() uint: 5
 '''
 FIELDS = '''struct Buffer {
  /// Keep the note inside braces.
@@ -47,27 +53,29 @@ next() uint: 5
 
 def check_docs(qq, root, std, as_seed):
     sdk = root / 'std'
-    for name, source in (('top', TOP), ('fields', FIELDS), ('imports', IMPORT), ('formatted', FORMATTED)):
+    for name, source in (('top', TOP), ('hashed', HASHED), ('fields', FIELDS), ('imports', IMPORT), ('formatted', FORMATTED)):
         (sdk / (name + '.qq')).write_bytes(source.replace('\n', '\r\n').encode())
 
     def result(sdk_dir, *cmd):
         completed = run(qq, sdk_dir, *cmd)
-        assert completed.returncode == 0 and not completed.stderr, (as_seed, cmd, completed)
+        require(completed.returncode == 0 and not completed.stderr, (as_seed, cmd, completed))
         return completed.stdout
 
     for flags in ((), ('--html',)):
         text = result(sdk, 'doc', *flags, '--no-deps', str(sdk / 'top.qq'))
-        assert 'literal_note' not in text and 'This is a genuine note.' in text, text
-        assert 'literal_tail' not in text and 'This note follows the string.' in text, text
+        require('literal_note' not in text and 'This is a genuine note.' in text, text)
+        require('literal_tail' not in text and 'This note follows the string.' in text, text)
+        hashed = result(sdk, 'doc', *flags, '--no-deps', str(sdk / 'hashed.qq'))
+        require('literal_note' not in hashed and 'This is a genuine note.' in hashed, hashed)
     cards = result(sdk, 'doc', '--compact', 'std/top.next', 'std/top.after')
-    assert 'literal_note' not in cards and 'literal_tail' not in cards, cards
-    assert 'This note follows the string.' in cards, cards
-    assert 'interpolation_literal' not in result(std, 'doc', '--no-deps', str(sdk / 'formatted.qq'))
-    assert 'field_literal' not in result(sdk, 'doc', 'std/fields.Buffer.next')
-    assert 'Keep the note inside braces.' in result(sdk, 'doc', 'std/fields.Buffer.first')
+    require('literal_note' not in cards and 'literal_tail' not in cards, cards)
+    require('This note follows the string.' in cards, cards)
+    require('interpolation_literal' not in result(std, 'doc', '--no-deps', str(sdk / 'formatted.qq')), 'multiline interpolation reported as a note')
+    require('field_literal' not in result(sdk, 'doc', 'std/fields.Buffer.next'), 'field note crosses a string')
+    require('Keep the note inside braces.' in result(sdk, 'doc', 'std/fields.Buffer.first'), 'missing note on the first field')
     hit = result(sdk, 'find', 'import_literal', '--json')
-    assert 'imports' not in hit, hit
-    assert 'import_literal' not in result(sdk, 'std', '--json', 'std/imports')
+    require('imports' not in hit, hit)
+    require('import_literal' not in result(sdk, 'std', '--json', 'std/imports'), 'import note crosses a string')
 
 
 def check_editor(qq, root):
@@ -87,28 +95,34 @@ def check_editor(qq, root):
 
     def check_revision(c, genuine):
         item = outline(c, uri)
-        assert item['selectionRange']['start']['line'] == 2, item
-        assert item['range']['start']['line'] == (1 if genuine else 2), item
+        require(item['selectionRange']['start']['line'] == 2, item)
+        require(item['range']['start']['line'] == (1 if genuine else 2), item)
         tip = c.hover(3, start, uri)
-        assert tip and ('literal_note' in tip) == genuine, tip
+        require(tip and ('literal_note' in tip) == genuine, tip)
         items = c.at('completion', 3, start + 2, uri)
         selection, = (item for item in items if item['label'] == 'next')
         signature, = c.at('signatureHelp', 3, start + len('next('), uri)['signatures']
         for result in (selection, signature):
-            assert result.get('documentation') == ('literal_note' if genuine else None), result
+            require(result.get('documentation') == ('literal_note' if genuine else None), result)
 
     with server(qq, root, **capability) as c:
-        assert not c.edit('Open', text, 1, uri)
+        require(not c.edit('Open', text, 1, uri), 'diagnostics in the initial editor buffer')
         check_revision(c, False)
         offset = len('hold() str: ')
         for v, literal, tail in ((2, plain, ' '), (3, raw, '"')):
-            assert not change(c, uri, v, replace(0, offset, offset + len(raw), literal),
-                              replace(1, len(marker), len(marker) + 1, tail))
+            require(not change(c, uri, v, replace(0, offset, offset + len(raw), literal),
+                              replace(1, len(marker), len(marker) + 1, tail)), 'diagnostics after changing delimiters')
             check_revision(c, v == 2)
+        hashed = (root / 'hashed.qq').as_uri()
+        require(not c.edit('Open', HASHED + call + '\n', 1, hashed), 'diagnostics in the hash-delimited raw string')
+        item = outline(c, hashed)
+        require(item['range']['start']['line'] == 2, item)
+        tip = c.hover(5, start, hashed)
+        require(tip and 'literal_note' not in tip, tip)
         recovered = (root / 'recover.qq').as_uri()
-        assert c.edit('Open', RECOVERED, 1, recovered)
+        require(c.edit('Open', RECOVERED, 1, recovered), 'expected recovery diagnostics')
         item = outline(c, recovered)
-        assert item['range']['start']['line'] == item['selectionRange']['start']['line'] == 3, item
+        require(item['range']['start']['line'] == item['selectionRange']['start']['line'] == 3, item)
 
 
 def main():

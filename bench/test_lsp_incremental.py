@@ -7,22 +7,11 @@ from pathlib import Path
 if not __debug__:
     raise SystemExit("LSP tests require Python assertions")
 elif __package__:
-    from .lsp_harness import ROOT, require, span, units
+    from .lsp_harness import ROOT, change, replace, require, span, units
     from .lsp_test_server import server
 else:
-    from lsp_harness import ROOT, require, span, units
+    from lsp_harness import ROOT, change, replace, require, span, units
     from lsp_test_server import server
-
-
-def change(c, uri, version, *changes, expect=True):
-    doc = {"uri": uri, "version": version}
-    c.send("textDocument/didChange", {"textDocument": doc, "contentChanges": changes}, escaped=True)
-    if expect:
-        return c.receive(uri, version)["params"]["diagnostics"]
-
-
-def replace(row, lo, hi, text):
-    return {"range": span(row, lo, hi), "text": text}
 
 
 def check_edits(c, root):

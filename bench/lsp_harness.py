@@ -29,6 +29,17 @@ def span(line, start, end):
     return {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
 
 
+def change(c, uri, version, *changes, expect=True):
+    doc = {"uri": uri, "version": version}
+    c.send("textDocument/didChange", {"textDocument": doc, "contentChanges": changes}, escaped=True)
+    if expect:
+        return c.receive(uri, version)["params"]["diagnostics"]
+
+
+def replace(row, lo, hi, text):
+    return {"range": span(row, lo, hi), "text": text}
+
+
 class Client:
     def __init__(self, proc):
         self.proc = proc
