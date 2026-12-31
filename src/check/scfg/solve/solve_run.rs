@@ -176,8 +176,8 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
         name = sender;
     } else if method && !super::super::summary::shared_lock_scoped_call(c, op.aux) {
         let recv = c.types.structs.get(f.recv?.0 as usize)?;
-        if module != "par" || name != "go" || recv.module != f.module || recv.name != "Scope" { return None; }
-        name = "Scope.go";
+        if module != "par" || recv.module != f.module || recv.name != "Scope" { return None; }
+        name = match name { "go" => "Scope.go", "spawn" => "Scope.spawn", _ => return None };
     }
     if substs.values().any(|ty| *ty == c.types.error || ty.0 == SC_NO) { return None; }
     let mut failed = substs.iter().filter(|&(param, &ty)| {
@@ -189,6 +189,8 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     if failed.next().is_some() { return None; } // Multiple transfers can fail.
     let kind = || diagnostic_type(&c.types, ty);
     let mut msg = match (module, name, substs.len()) {
+        ("par", "spawn" | "pool_spawn" | "Scope.spawn", 1) if param == "F" && send::check_ty(c, None, f.ret, 0, &mut Vec::new()).is_none() =>
+            return crate::check::safety::thread::send_capture(&c.types, modules, ty, "par", name, true),
         ("par", "Scope.go", 1) if param == "A" => format!("'par.Scope.go' requires a Send argument, got '{}'", kind()),
         ("par", "go", 2) if param == "R" => format!("'Future<{}>' requires a Send result type", kind()),
         ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)

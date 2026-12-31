@@ -27,9 +27,6 @@ send_container_escape(sm *Sema,ty uint) bool uses alloc:
   if safety_util.is_escape_ty0(sm,sm.tids[si.orig_s+i]): return true
  false
 
-_thread_error(sc *safety_state.SCtx,ty,fi,ln,col uint,prefix,suffix str) bool uses alloc mem io:
- safety_thread.emit_typed(sc,ty,fi,ln,col,prefix,suffix)
-
 check_thread_type(sc *safety_state.SCtx,ty,fi,ln,col,mode uint,callee uint=NO) bool uses alloc mem io:
  safety_thread.check_type(sc,ty,fi,ln,col,mode,callee)
 
@@ -79,18 +76,8 @@ check_par_call_send(sc *safety_state.SCtx,fid,call_id,fi,ln,col uint) uses alloc
  for i..f.sub_n:
   bt=sm.substs[f.sub_s+i].ty
   if !safety_util.is_send_ty0(sm,bt):
-   t=sm.tys[bt]
-   if t.kind==K_STRUCT&&owned.invoke(sm,t.a)!=NO&&erased.signature(sm,bt)==NO:
-    si=sm.structs[t.a]
-    for j..si.f_n:
-     field=sm.sfields[si.f_s+j]
-     if !safety_util.is_send_ty0(sm,field.ty):
-      detail=f"{start}{bn}' requires a Send closure, capture '{field.name}' has type '"
-      _=_thread_error(sc,field.ty,fi,ln,col,detail.as_str(),"'")
-      return
-   end=if scope: "' requires a Send argument, got '" else: "' requires a Send type argument, got '"
-   prefix=trust {pool.join3(&sm.ctx.sp,start,bn,end)}
-   safety_thread.emit_worker_send(sc,bt,fi,ln,col,prefix)
+   worker_name=f"{start}{bn}"
+   safety_thread.emit_worker_send(sc,bt,fi,ln,col,worker_name.as_str(),scope)
    return
  for i..f.sub_n:
   sub=sm.substs[f.sub_s+i]

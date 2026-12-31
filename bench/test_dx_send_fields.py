@@ -89,17 +89,40 @@ def boundary_cases():
     yield "vector_send", VEC_PAYLOAD.replace("std/map", "std/str").replace("map.Map<uint,uint>", "str.Buf"), None
 
 
+def capture_cases():
+    job = """import std/par as tasks
+import std/os
+struct Ticket: raw uint, bound os.ThreadBound
+struct Job<T>: id uint, tickets T[2]
+"""
+    detail = "requires a Send closure, capture 'job' has type 'Job<Ticket>'. Field 'tickets[].bound' has type 'ThreadBound'."
+    launch = job + """submit(job Job<Ticket>) uses alloc sync:
+ _=tasks.spawn(move || { job.id }) !thread: return
+"""
+    yield "spawn_record", launch, (6, 4, f"'par.spawn' {detail}")
+    scope = job + """submit(scope *tasks.Scope,job Job<Ticket>) uses alloc sync:
+ task=move || { _=job.id }
+ scope.spawn(task) !thread: return
+"""
+    yield "scope_record", scope, (7, 2, f"'par.Scope.spawn' {detail}")
+    pool = job.replace("import std/os", "import std/os\nimport std/sync") + """submit(p const *sync.Pool,seed uint,job Job<Ticket>) uses alloc sync:
+ _=tasks.pool_spawn(task=move || { _=seed+job.id },p=p)
+"""
+    yield "pool_record", pool, (7, 4, f"'par.pool_spawn' {detail}")
+    yield "spawn_copy", launch.replace("Job<Ticket>", "Job<uint>"), None
+
+
 def ordinary_cases():
     for name, source, issue in cases():
         if issue:
             issue = source.count("\n"), 4, worker_message(*issue)
         yield name, source, issue, ("--fix", "--dry-run")
-    for name, source, issue in boundary_cases():
+    for name, source, issue in (*boundary_cases(), *capture_cases()):
         yield name, source, issue, ()
 
 
 def cutover_cases():
-    for name, source, issue in boundary_cases():
+    for name, source, issue in (*boundary_cases(), *capture_cases()):
         yield f"cutover_{name}", source, [issue] if issue else []
     for name, source, issue in cases():
         if name in ("nested", "vector_nested", "borrowed") or name.startswith("array_"):
@@ -188,6 +211,14 @@ submit(input Packet) uses alloc state sync:
 submit(p *threads.Scope,j Job) uses alloc sync:
  p.go(work,j) !thread: return
 """, [(6, 2, "'par.Scope.go' requires a Send argument, got 'Job'. Field 'request.topic' has type 'str'.")]
+    # A failed Future result can share the call site with a rejected capture.
+    yield "cutover_spawn_both", """import std/par
+import std/os
+struct Job: id uint, bound os.ThreadBound
+struct Packet: id uint, title str
+submit(job Job) uses alloc sync:
+ _=par.spawn(move || { Packet{job.id,"name"} }) !thread: return
+""", [(6, 4, GENERIC)]
     yield "cutover_scope_scalar", """import std/par
 work(s str): _=s
 submit(p *par.Scope,s str) uses alloc sync:

@@ -34,6 +34,15 @@ pub(in super::super) fn is_view_free_ty(types: &TypeArena, m: ModMeta<'_>, ty: T
     }
 }
 
+pub(in crate::check) fn send_capture(types: &TypeArena, m: ModMeta<'_>, ty: TyId, owner: &str, name: &str, require_field: bool) -> Option<String> {
+    let Ty::Struct(sid) = *types.get(ty) else { return None };
+    if types.owned_invoke(sid).is_none() || types.erased_signature(ty).is_some() { return None; }
+    let field = types.structs[sid.0 as usize].fields.iter().find(|f| !is_send_ty(types, m, f.ty, &mut Vec::new()))?;
+    let mut msg = format!("'{owner}.{name}' requires a Send closure, capture '{}' has type '{}'",
+        field.name, crate::check::owned::diagnostic_type(types, field.ty));
+    (append_send_field(types, m, field.ty, &mut msg) || !require_field).then_some(msg)
+}
+
 // Scope.spawn and pool_spawn discard the result on the worker. A free
 // spawn transfers the result to a Future, which has its own Send check.
 pub(in super::super) fn worker_cleanup_uses_state(
@@ -164,18 +173,11 @@ impl Checker<'_> {
             _ => ("par", "type argument"),
         };
         let error = if let Some(&(_, bad)) = tys.iter().find(|&&(_, t)| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
-            if let Ty::Struct(sid) = *self.types.get(bad)
-                && self.types.owned_invoke(sid).is_some() && self.types.erased_signature(bad).is_none()
-                && let Some(field) = self.types.structs[sid.0 as usize].fields.iter()
-                    .find(|f| !is_send_ty(&self.types, mm, f.ty, &mut Vec::new()))
-            {
-                Some(format!("'{owner}.{name}' requires a Send closure, capture '{}' has type '{}'",
-                    field.name, self.diagnostic_type(field.ty)))
-            } else {
+            send_capture(&self.types, mm, bad, owner, name, false).or_else(|| {
                 let mut msg = format!("'{owner}.{name}' requires a Send {kind}, got '{}'", self.diagnostic_type(bad));
-                self.append_send_field(bad, &mut msg);
+                append_send_field(&self.types, mm, bad, &mut msg);
                 Some(msg)
-            }
+            })
         } else {
             tys.into_iter().find_map(|(param, ty)| {
                 let shared = matches!(name, "shared" | "for_each" | "reduce") || (name == "map" && param == "T");

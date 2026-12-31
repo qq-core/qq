@@ -33,9 +33,11 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  elif callee.rk==RK_METHOD:
   if module!="par"||f.recv>=sm.structs.len: return ""
   recv=sm.structs[f.recv]
-  if name=="go"&&f.sub_n==1&&recv.module==f.module&&recv.name=="Scope":
+  if f.sub_n==1&&recv.module==f.module&&recv.name=="Scope":
    sub=sm.substs[f.sub_s]
-   if sub.name!="A"||sub.ty in NO,T_ERR: return ""
+   if sub.ty in NO,T_ERR: return ""
+   if name=="spawn"&&sub.name=="F": return safety_thread.send_capture(sm,sub.ty,"'par.Scope.spawn",true)
+   if name!="go"||sub.name!="A": return ""
    return safety_thread.send_field_message(sm,sub.ty,"'par.Scope.go' requires a Send argument, got '","'")
   if !(name in "with","with_mut")||f.sub_n!=2: return ""
   if !recv.is_mono||recv.orig_mod!=f.module||recv.orig_n!=1: return ""
@@ -65,6 +67,11 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if f.sub_n!=1: return ""
  ty=sm.substs[f.sub_s].ty
  if ty in NO,T_ERR: return ""
+ if module=="par"&&(name in "spawn","pool_spawn")&&sm.substs[f.sub_s].name=="F":
+  worker=f"'par.{name}"
+  use seen=vec.new<uint>()
+  if scfg_split.check_send_ty(sm,f.ret,0,&seen)!=0: return ""
+  return safety_thread.send_capture(sm,ty,worker.as_str(),true)
  if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
  if module=="par"&&name=="shared":
   if !safety_util.is_send_ty0(sm,ty):

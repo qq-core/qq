@@ -90,7 +90,7 @@ impl Checker<'_> {
             if let Some(&bad) = args.iter().find(|&&t| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
                 let kind = if name == "Future" { "result" } else { "element" };
                 let mut msg = format!("'{name}<{}>' requires a Send {kind} type", self.diagnostic_type(bad));
-                self.append_send_field(bad, &mut msg);
+                append_send_field(&self.types, mm, bad, &mut msg);
                 return Some(ThreadIssue::Text(msg));
             }
             if shared && !matches!(name, "Shared" | "SharedLock" | "OneShot" | "SyncCell" | "Chan") { return Some(sync_error()); }
@@ -145,10 +145,6 @@ impl Checker<'_> {
                 .find_map(|f| self.thread_issue(f.1, mode, seen).map(|issue| issue.at_field(None))),
             _ => None,
         }
-    }
-
-    pub(super) fn append_send_field(&self, ty: TyId, msg: &mut String) {
-        append_send_field(&self.types, self.mod_meta(), ty, msg);
     }
 }
 

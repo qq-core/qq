@@ -78,10 +78,6 @@ ThreadIssue.message(sm *Sema,lock ?uint) str uses alloc mem:
 _fresh(sc *safety_state.SCtx, fi, ln, col uint) bool uses alloc mem:
  fi!=NO&&diag_buffer.fresh(&sc.seen_e134,fi,ln,col)
 
-pkg emit_typed(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix, suffix str) bool uses alloc mem io:
- if _fresh(sc,fi,ln,col): err_code(sc.sm.ctx,"E134",fi,ln,col,_typed_message(sc.sm,ty,prefix,suffix))
- true
-
 // A speculative close can introduce thread checks in helpers that no live owner calls.
 // Inspect only new thread containers and cells. Actual drops still resolve on demand.
 pkg can_pre_close(sm *Sema,start uint) bool uses alloc mem:
@@ -237,7 +233,24 @@ pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem
  b.push("'.")
  sm.ctx.sp.dup(b.as_str())
 
-pkg emit_worker_send(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix str) uses alloc mem io:
+pkg send_capture(sm *Sema,ty uint,worker str,require_field bool) str uses alloc mem:
+ if !owned.is_closure(sm,ty)||erased.signature(sm,ty)!=NO: return ""
+ si=sm.structs[sm.tys[ty].a]
+ for i..si.f_n:
+  field=sm.sfields[si.f_s+i]
+  if safety_util.is_send_ty0(sm,field.ty): continue
+  prefix=f"{worker}' requires a Send closure, capture '{field.name}' has type '"
+  msg=send_field_message(sm,field.ty,prefix.as_str(),"'")
+  if require_field||msg.len!=0: return msg
+  return _typed_message(sm,field.ty,prefix.as_str(),"'")
+ ""
+
+pkg emit_worker_send(sc *safety_state.SCtx,ty,fi,ln,col uint,worker str,scope bool) uses alloc mem io:
  if !_fresh(sc,fi,ln,col): return
- msg=send_field_message(sc.sm,ty,prefix,"'")
- err_code(sc.sm.ctx,"E134",fi,ln,col,if msg.len==0: _typed_message(sc.sm,ty,prefix,"'") else: msg)
+ msg=send_capture(sc.sm,ty,worker,false)
+ if msg.len==0:
+  kind=if scope: "argument" else: "type argument"
+  prefix=f"{worker}' requires a Send {kind}, got '"
+  msg=send_field_message(sc.sm,ty,prefix.as_str(),"'")
+  if msg.len==0: msg=_typed_message(sc.sm,ty,prefix.as_str(),"'")
+ err_code(sc.sm.ctx,"E134",fi,ln,col,msg)
