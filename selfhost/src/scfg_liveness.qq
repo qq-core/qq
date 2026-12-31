@@ -1,6 +1,35 @@
 /// Backward liveness for named slots at Safety CFG block exits.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_alias;import std/vec
 
+pkg struct BlockIndex:
+ op_starts Vec<uint>
+ op_ids Vec<uint>
+
+pkg BlockIndex.close() uses alloc:
+ op_starts.close()
+ op_ids.close()
+
+pkg index_blocks(cfg const *Scfg) BlockIndex uses alloc:
+ nb=cfg.blocks.len
+ starts=vec.zeros<uint>(nb+1)
+ for i..cfg.ops.len:
+  b=cfg.ops[i].block
+  if b<nb: starts[b+1]++
+ // Each cursor advances from the first operation to the end of its block.
+ n=0
+ for b..nb:
+  count=starts[b+1]
+  starts[b+1]=n
+  n+=count
+ ids=vec.zeros<uint>(n)
+ for i..cfg.ops.len:
+  b=cfg.ops[i].block
+  if b<nb:
+   pos=starts[b+1]
+   ids[pos]=i
+   starts[b+1]=pos+1
+ BlockIndex{op_starts=starts op_ids=ids}
+
 pkg struct Live:
  width,twidth uint
  outgoing,borrowed Vec<uint>

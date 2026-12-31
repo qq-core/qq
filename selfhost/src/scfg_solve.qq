@@ -30,24 +30,6 @@ struct ScfgSolveRes:
 
 ScfgSolveRes.close() uses alloc: diags.close()
 
-struct _BlockIndex:
- op_starts Vec<uint>
- op_ids Vec<uint>
-
-_BlockIndex.close() uses alloc {op_starts.close();op_ids.close()}
-
-_index_blocks(cfg const *Scfg) _BlockIndex uses alloc:
- nb=cfg.blocks.len;starts=vec.zeros<uint>(nb+1)
- for i..cfg.ops.len {b=cfg.ops[i].block;if b<nb: starts[b+1]++}
- // Each cursor advances from the first operation to the end of its block.
- n=0
- for b..nb {count=starts[b+1];starts[b+1]=n;n+=count}
- ids=vec.zeros<uint>(n)
- for i..cfg.ops.len:
-  b=cfg.ops[i].block
-  if b<nb {pos=starts[b+1];ids[pos]=i;starts[b+1]=pos+1}
- _BlockIndex{op_starts=starts op_ids=ids}
-
 _is_slice_or_str_expr(sm *Sema,eid uint) bool:
  eid!=NO&&eid<sm.einfo.len&&sm.einfo[eid].ty!=NO&&sm.einfo[eid].ty<sm.tys.len&&sm.is_slice_like(sm.einfo[eid].ty)
 _is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&is_owns_ty(sm,sm.einfo[eid].ty)
@@ -408,7 +390,8 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
  if !sum.converged {res.widened=true;return res}
  if cfg.failed||cfg.blocks.len==0 {res.converged=true;return res}
  skip_emit=_is_synth_helper(sm,cfg.fn_id)
- nb=cfg.blocks.len;idx=_index_blocks(cfg)
+ nb=cfg.blocks.len
+ idx=scfg_liveness.index_blocks(cfg)
  base=sm.ctx.exprs.len
  term0=cfg.blocks[cfg.entry].terminator_op
  local=nb==1&&(term0>=cfg.ops.len||cfg.ops[term0].subkind!=SC_BRANCH)
