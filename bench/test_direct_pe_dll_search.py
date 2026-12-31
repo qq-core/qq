@@ -84,7 +84,7 @@ def dll(path, exports, base, machine=0x8664):
     path.write_bytes(image)
 
 
-def check(qq, cwd, wine):
+def check(qq, cwd, wine, sqlite_dll=None):
     search, early, source_dir, empty = (cwd / name for name in ("dlls", "early", "src", "empty"))
     for directory in (search, early, source_dir, empty):
         directory.mkdir()
@@ -141,14 +141,20 @@ def check(qq, cwd, wine):
     options = ["-L", early, f"-L{search}", *flags]
     compile_case("no-search", flags, error="cannot select a Windows DLL for 'orchard_baskets'")
     compile_case("two-providers", options, expected=IMPORTS)
+    for provider in (orchard, ledger):
+        shutil.copyfile(provider, cwd / provider.name.lower())
+    if sqlite_dll:
+        shutil.copyfile(sqlite_dll, cwd / "WinSQLite3.dll")
     # The system DLL can supply SQLite alongside application DLLs found in -L.
     mixed = source_dir / "mixed.qq"
     mixed.write_text("extern sqlite3_libversion_number() i32\nextern orchard_baskets(rows,per_row i32) i32\n"
-                     "main() int uses mem: (sqlite3_libversion_number()<3000000||orchard_baskets(7,4)!=31) as int\n",
+                     "main() int uses mem:\n"
+                     " v=sqlite3_libversion_number()\n"
+                     " (v<3000000||orchard_baskets(v,2)!=v*2+3) as int\n",
                      encoding="ascii")
     mixed_image = compile_case("system-and-local",
                                [f"-L{search}", "-lWinSQLite3.dll", "-lorchard.DLL", "-lWINSQLITE3"],
-                               input_file=mixed,
+                               input_file=mixed, execute=os.name == "nt" or sqlite_dll is not None,
                                expected={**RUNTIME, "winsqlite3.dll": ["sqlite3_libversion_number"],
                                          "orchard.dll": ["orchard_baskets"]})
     if b"WinSQLite3.dll\0" not in mixed_image or b"winsqlite3.dll\0" in mixed_image:
@@ -161,8 +167,6 @@ def check(qq, cwd, wine):
     compile_case("missing-dll", [*options, "-lunavailable"], error="DLL not found in link search directories")
     manifest.write_text('[package]\nname = "dll_search"\nversion = "1.0.0"\n\n'
                         '[link]\nsearch = ["dlls"]\nlibs = ["orchard.DLL", "ledger"]\n', encoding="ascii")
-    for provider in (orchard, ledger):
-        shutil.copy2(provider, cwd / provider.name.lower())
     manifest_image = compile_case("manifest", [], release=True, expected=IMPORTS, execute=True)
     cli_image = compile_case("cli-release", options, release=True, expected=IMPORTS, execute=True)
     if manifest_image != cli_image:
@@ -291,7 +295,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
     parser.add_argument("--wine", type=Path)
+    parser.add_argument("--sqlite-dll", type=Path, help="x64 SQLite DLL to load as WinSQLite3 under Wine")
     args = parser.parse_args()
+    if args.sqlite_dll and not args.wine:
+        parser.error("--sqlite-dll requires --wine")
     with tempfile.TemporaryDirectory(prefix="qq-dll-search-") as tmp:
-        check(args.qq.resolve(), Path(tmp).resolve(), args.wine.resolve() if args.wine else None)
+        check(args.qq.resolve(), Path(tmp).resolve(), args.wine.resolve() if args.wine else None, args.sqlite_dll)
     print("Win64 named DLL search passed.")
