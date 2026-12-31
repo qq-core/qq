@@ -194,7 +194,10 @@ _walk_e(w *Walk, id uint) bool:
   cf=drop_plan.pending_cf(sm,id)
   if cf!=NO: _mark_fn(w,cf)
  if k in EK_UNARY, EK_CAST: _walk_e(w, ex.b)
- elif k == EK_BINARY { _walk_e(w, ex.b); _walk_e(w, ex.c) }
+ elif k==EK_BINARY:
+  if checks=w.checks: if ex.a in BO_DIV,BO_REM: checks.push(id)
+  _walk_e(w,ex.b)
+  _walk_e(w,ex.c)
  elif k in EK_INDEX,EK_COALESCE:
   if k==EK_INDEX: if checks=w.checks: checks.push(id)
   _walk_e(w,ex.a)

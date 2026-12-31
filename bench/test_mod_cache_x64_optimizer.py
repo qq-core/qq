@@ -178,21 +178,20 @@ def edited_parts(qq, root):
     trap = compare(trial, record, after)
     require(trap[2][2] == b"qq trap 0x05 (bounds) at main.qq:6\n", trap[2])
     require(bank.stat().st_mtime_ns == 0 and requests(bank) == seed, "a bounds edit rewrote the optimizer bank")
-    # A changed division check still requires full emission.
+    # A division check can change alongside the bounds check.
     change(trial.core, "offset() uint: 3\n")
     zero = compare(trial, record, trap)
     require(zero[2][2] == b"qq trap 0x10 (div0) at main.qq:6\n", zero[2])
-    full = requests(bank)
-    require(seed < full, "full emission did not update the optimizer bank")
+    require(bank.stat().st_mtime_ns == 0 and requests(bank) == seed, "a division edit rewrote the optimizer bank")
     # An unchanged proof can still leave many new optimizer requests.
     change(trial.core, "offset() uint: 0\n")
     change(side, "delta() uint: 1\n")
     many = compare(trial, record, zero)
-    require(full < requests(bank), "a large edit did not update the optimizer bank")
+    require(seed < requests(bank), "a large edit did not update the optimizer bank")
     bank.unlink()
     change(side, "delta() uint: 2\n")
     compare(trial, record, many)
-    require(requests(bank) - full, "a native edit did not restore the missing optimizer bank")
+    require(requests(bank) - seed, "a native edit did not restore the missing optimizer bank")
 
 
 def check_interpreted(qq, root):
