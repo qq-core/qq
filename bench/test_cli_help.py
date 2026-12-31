@@ -123,6 +123,17 @@ def check_help(qq, work, *, seed=False):
     assert top.startswith(b"qq ")
     for args in [("-h",), ("--help",), ("help",)]:
         assert run(*args).stdout == top
+
+    version = run("version").stdout
+    for spelling in ("version", "-V", "--version"):
+        for suffix in ((), ("-h",), ("--help",)):
+            if run(spelling, *suffix).stdout != version:
+                raise AssertionError((spelling, suffix))
+        for suffix in (("--bogus",), ("--json",), ("extra",), ("--help", "extra"), ("extra", "-h")):
+            result = run(spelling, *suffix, status=2)
+            if result.stderr != b"usage: qq version\n":
+                raise AssertionError(result)
+
     unknown = run("__unknown_command__", status=2)
     assert b"unknown" in unknown.stderr and top in unknown.stderr
     api_hint = b"Use qq doc --compact <module...>.\n"

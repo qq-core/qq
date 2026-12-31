@@ -84,6 +84,10 @@ fn dispatch(stdout: &mut Output) -> i32 {
             2
         }
         "-V" | "--version" | "version" => {
+            if args.len() > 1 && !(args.len() == 2 && matches!(args[1].as_str(), "-h" | "--help")) {
+                eprintln!("usage: qq version");
+                return 2;
+            }
             stdout.print(format_args!(concat!("qq ", env!("CARGO_PKG_VERSION"), "\n")));
             0
         }
