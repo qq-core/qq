@@ -1,7 +1,7 @@
 /// Internal HTTP/1.1 framing, keep-alive connection helpers, and TLS HTTP helpers for `std/http`.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 
-import std/mem
+import std/mem;import std/tls13
 import std/bytes;import std/http;import std/http_host;import std/http_wire
 import std/net;import std/str;import std/tls_net;import std/vec;import std/_http_head
 const _U64_MAX uint=0xffff_ffff_ffff_ffff
@@ -305,9 +305,24 @@ pkg build_req(method,host str,port uint,path,eh,body str,raw_order bool,def_port
  rb,_=prepare_req(none,method,host,port,path,eh,body,raw_order,keep_alive,def_port)?
  rb
 
+// Leave large bodies with the caller after filling the last record of the header.
+pkg build_tls_req(method,host str,port uint,path,eh,body str,raw_order bool,
+ keep_alive bool=false) (str.Buf,str)!badhttp uses alloc:
+ rb,_=_req_prefix(none,method,host,port,path,eh,body,raw_order,keep_alive,443)?
+ size=tls13.MAX_PLAINTEXT
+ n=if body.len > 65536: (size - rb.len%size)%size else: body.len
+ if n > 0: rb.push(body[..n])
+ (rb,body[n..])
+
 // A nonzero count selects the bytes in buf. Otherwise the returned buffer owns the request.
 pkg prepare_req(buf ?[]byte,method,host str,port uint,path,eh,body str,
  raw_order,keep_alive bool,def_port uint=80) (str.Buf,uint)!badhttp uses alloc:
+ rb,used=_req_prefix(buf,method,host,port,path,eh,body,raw_order,keep_alive,def_port)?
+ if body.len > 0: rb.push(body)
+ (rb,used)
+
+_req_prefix(buf ?[]byte,method,host str,port uint,path,eh,body str,
+ raw_order,keep_alive bool,def_port uint) (str.Buf,uint)!badhttp uses alloc:
  0 < port <=65535&&0 < method.len <=_http_head.MAX_BYTES else badhttp
  0 < host.len <=_http_head.MAX_BYTES&&0 < path.len <=_http_head.MAX_BYTES else badhttp
  (http_wire.token(method,0,method.len) ??0)==method.len else badhttp
@@ -333,7 +348,6 @@ pkg prepare_req(buf ?[]byte,method,host str,port uint,path,eh,body str,
   rb.push("Content-Length: ");rb.push_u64(body.len);rb.push("\r\n")
  rb.push("\r\n")
  rb.len <=_http_head.MAX_BYTES else badhttp
- if body.len > 0: rb.push(body)
  (rb,0)
 
 pkg resp_prefix(status uint,extra_hdrs,body str,status_s str,

@@ -82,12 +82,12 @@ Client.request(method,address str,headers str="",body str="",max_body uint=4_194
  if str.index_of_byte(host,'%')!=none:
   host_buf=_url_host.normalize(host)
   host=host_buf.as_str()
- req=http_frame.build_req(method,host,u.port,raw,headers,body,false,443,true)?
+ req,tail=http_frame.build_tls_req(method,host,u.port,raw,headers,body,false,true)?
  if net.deadline_remaining(deadline)==0: fail net
  i=_connect(host,connect_ip,u.port,deadline)?
  failed=true
  defer: if failed: _remove(i)
- resp=http.send_tls_raw_deadline(&_pool[i].stream,req.as_str(),method,max_body,deadline,deadline)?
+ resp=http.send_tls_raw_deadline(&_pool[i].stream,req.as_str(),tail,method,max_body,deadline,deadline)?
  failed=false
  if resp.should_keep_alive()&&!_pool[i].stream.peer_eof: _pool[i].used=clock_ns()
  else:
@@ -112,3 +112,16 @@ test "unsupported IPvFuture literals fail before CA loading":
  invalid=false
  _=c.request("GET","https://[v1.fe80:bar]/") !badurl: invalid=true
  assert(invalid&&c.idle()==0)
+
+test "large HTTPS uploads borrow the body after the last header record":
+ data=str.repeat("abcde",13108)
+ body=data.as_str()
+ base=http_frame.build_req("POST","local",443,"/","X-Pad: x",body,false,443)?
+ head=base.len-body.len
+ for size in [16383,16384,16385]:
+  pad=str.repeat("x",size-head)
+  extra=f"X-Pad: x{pad.as_str()}"
+  full=http_frame.build_req("POST","local",443,"/",extra,body,false,443)?
+  prefix,tail=http_frame.build_tls_req("POST","local",443,"/",extra,body,false)?
+  assert(prefix.len==(if size<=16384: 16384 else: 32768))
+  assert(prefix.as_str()==full.as_str()[..prefix.len]&&tail==full.as_str()[prefix.len..])

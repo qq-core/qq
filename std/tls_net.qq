@@ -71,11 +71,14 @@ TlsStream.write_all(data str)!net|badlen|seqovf|closed uses io alloc net:
 /// Encrypts and writes all application data within one operation-wide deadline.
 TlsStream.write_all_timeout(data str,timeout_ms int)!net|badlen|seqovf|closed uses io alloc net:
  write_all_deadline(data,net.deadline_after(timeout_ms)?)?
+pkg TlsStream.write_parts_deadline(prefix,tail str,deadline_ns uint)!net|badlen|seqovf|closed uses io alloc net:
+ if closed: fail closed
+ _tls_stream.write_all_deadline(&conn,&tx,prefix,deadline_ns,tail)?
 
+type ReadErr=net|eof|badrec|badtag|badlen|seqovf|badtls|closed
 /// Reads one encrypted TLS 1.3 record before absolute monotonic `deadline_ns`, skips
 /// `NewSessionTicket`, handles `close_notify` EOF, and appends plaintext to `out`.
-TlsStream.read_record_deadline(out *str.Buf,
- deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_record_deadline(out *str.Buf,deadline_ns uint) uint!ReadErr uses io alloc net:
  if closed: fail closed
  if roff<rbuf.len:
   rem=rbuf.len-roff
@@ -84,19 +87,15 @@ TlsStream.read_record_deadline(out *str.Buf,
   return rem
  _reader.read_into(&conn,&rx,&tx,&peer_eof,out,deadline_ns,false) !timeout: fail net
 /// Reads one encrypted record under the default 30-second idle deadline.
-TlsStream.read_record(out *str.Buf) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
- read_record_deadline(out,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
+TlsStream.read_record(out *str.Buf) uint!ReadErr uses io alloc net: read_record_timeout(out,DEFAULT_RECORD_TIMEOUT_MS)?
 /// Reads one encrypted record within one operation-wide deadline.
-TlsStream.read_record_timeout(out *str.Buf,
- timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_record_timeout(out *str.Buf,timeout_ms int) uint!ReadErr uses io alloc net:
  read_record_deadline(out,net.deadline_after(timeout_ms)?)?
 
 /// Buffered plaintext read before absolute monotonic `deadline_ns` (returns `0` on `close_notify` EOF or empty `buf`).
-TlsStream.read_deadline(buf []byte,
- deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_deadline(buf []byte,deadline_ns uint) uint!ReadErr uses io alloc net:
  read_resumable(buf,deadline_ns,false) !timeout: fail net
-pkg TlsStream.read_resumable(buf bytes,dl uint,
- keep_idle bool=true) uint!net|timeout|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+pkg TlsStream.read_resumable(buf bytes,dl uint,keep_idle bool=true) uint!ReadErr|timeout uses io alloc net:
  !closed else closed
  if buf.len>0&&roff>=rbuf.len:
   _tls_stream.clear_plaintext(&rbuf,&roff)
@@ -118,11 +117,9 @@ pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc:
  out.push_bytes(wire[..n])
 
 /// Reads buffered plaintext under the default 30-second record deadline.
-TlsStream.read(buf []byte) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
- read_deadline(buf,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
+TlsStream.read(buf []byte) uint!ReadErr uses io alloc net: read_timeout(buf,DEFAULT_RECORD_TIMEOUT_MS)?
 /// Reads buffered plaintext within one record deadline.
-TlsStream.read_timeout(buf []byte,
- timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_timeout(buf []byte,timeout_ms int) uint!ReadErr uses io alloc net:
  read_deadline(buf,net.deadline_after(timeout_ms)?)?
 
 /// Closes TCP and wipes traffic keys and buffered plaintext. Scope exit invokes it automatically.

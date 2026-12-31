@@ -41,6 +41,7 @@ CASES = {
         "invalid HTTPS fields are rejected before loading a CA or connecting",
         "a connection address must be numeric before CA loading",
         "unsupported IPvFuture literals fail before CA loading",
+        "large HTTPS uploads borrow the body after the last header record",
     ),
     "std/gzip_enc.qq": (
         "deflate and gzip encoder basics",

@@ -167,15 +167,19 @@ pkg seal_application(tx *tls13.TrafficState,data str,wire []byte) (uint,uint)!ba
  (take,pos+n)
 
 /// Encrypts application records and rotates traffic keys before the conservative per-key cap.
-write_all_deadline(conn *net.TcpStream,tx *tls13.TrafficState,data str,dl uint)!net|badlen|seqovf uses io alloc net:
- off=0;wire byte[WIRE_CAP]
+write_all_deadline(conn *net.TcpStream,tx *tls13.TrafficState,
+ data str,dl uint,tail str="")!net|badlen|seqovf uses io alloc net:
+ wire byte[WIRE_CAP]
  blocking=!conn.nonblock
+ partial=false
  // A sealing error after a partial write cannot leave a temporary mode in use.
- defer {if off!=0&&off<data.len: conn.close()}
- while off<data.len:
-  take,n=seal_application(tx,data[off..],wire[..])?
-  off+=take
-  _=conn.write_part_deadline(wire[..n] as str,dl,blocking,off==data.len)?
+ defer {if partial: conn.close()}
+ while data.len > 0||tail.len > 0:
+  if data.len==0 {data=tail;tail=""}
+  take,n=seal_application(tx,data,wire[..])?
+  data=data[take..]
+  partial=data.len > 0||tail.len > 0
+  _=conn.write_part_deadline(wire[..n] as str,dl,blocking,!partial)?
 
 // Validate the complete header before accepting a body or reserving its storage.
 pkg wire_size(header str) uint!badrec: 5+_tls_record.protected_body_len(header)?
