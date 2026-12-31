@@ -6,7 +6,7 @@ struct Trace:
  owner,borrow,moved,ended,cleanup,conflict SourceLoc
  // The binding to check for a reassigned view or a conditional close.
  binding SourceLoc
- take,closed_field uint
+ take uint
  conditional_close bool
 
 pkg parameter(sm const *Sema,fid,slot uint) SourceLoc:
@@ -179,12 +179,6 @@ pkg report(ctx *Ctx,code str,at SourceLoc,msg str,trace Trace,mutation,binding ?
  ctx.errs++
  if ctx.silent: return
  d=Diag{=code file=at.file line=at.line col=at.col =msg trace mutation=mutation ??SourceLoc{} binding=binding ??SourceLoc{}}
- if trace.closed_field>0:
-  field=ctx.exprs[trace.closed_field-1]
-  note=close_reason(ctx.exprs[field.a].s,field.s)
-  d.origin=trace.conflict
-  d.origin_reason=ctx.sp.take(&note)
-  d.trace.closed_field=0
  if trace.take>0:
   ex=ctx.exprs[trace.take-1]
   if offset=suggest.name_start(ctx,ex):

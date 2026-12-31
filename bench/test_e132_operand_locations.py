@@ -171,7 +171,15 @@ CASES = (
 )
 
 
-def check(driver, directory, case):
+# Keep the call as the cutover primary while pointing to the two written operands.
+CUTOVER_CALLS = {
+    "later_named_pair": 8, "nonadjacent_named_pair": 8, "literal_slot_before_pair": 8,
+    "omitted_default_with_unique_pair": 8, "interleaved_literal": 6,
+    "ambiguous_pair": 7, "two_repeated_addresses": 9, "explicit_computed_operand": 6,
+}
+
+
+def check(driver, directory, case, selfhost=False):
     filename = "main.qq"
     (directory / filename).write_text(case.source, encoding="utf-8")
 
@@ -210,6 +218,18 @@ def check(driver, directory, case):
         timeline = timeline[1:]
     if not (timeline == tail):
         raise AssertionError((case.name, timeline, tail))
+    if selfhost and case.name in CUTOVER_CALLS:
+        cut = run("--json", "--safety-cfg-cutover")
+        data = json.loads(cut.stdout)
+        actual, = data["errors"]
+        sites = actual["timeline"]
+        if sites[0]["kind"] == "owner_created":
+            sites = sites[1:]
+        evidence = data["safety_cfg_cutover"]
+        if (cut.returncode != 1 or evidence["legacy_safety_runs"] or not evidence["complete"]
+                or sites != tail or actual.get("help") != expected["help"]
+                or (actual["code"], actual["line"], actual["col"]) != ("E132", CUTOVER_CALLS[case.name], 2)):
+            raise AssertionError((case.name, tail, actual))
     row.pop("level", None)
     if not (row == expected):
         raise AssertionError((case.name, row, expected))
@@ -236,7 +256,7 @@ def main():
         folder = Path(temp)
         for driver in (args.qqc.resolve(), args.qq.resolve()):
             for case in CASES:
-                check(driver, folder, case)
+                check(driver, folder, case, driver == args.qq.resolve())
     print(f"PASS {len(CASES)} E132 location and repair cases in both compilers")
 
 

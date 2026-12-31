@@ -349,14 +349,24 @@ def check(compiler, folder, name, source, expected, *, plain=False, cutover=Fals
         if origin:
             if Path(origin["file"]).resolve() != path or origin.get("chain"):
                 raise AssertionError((compiler, name, item))
-            if cutover:
-                site = {key: origin[key] for key in ("file", "line", "col")}
-                if item.get("mutation") != site or {"kind": "conflict_op", **site} not in item.get("timeline", []):
-                    raise AssertionError((compiler, name, item))
             origin = (origin["line"], origin["col"], origin["reason"])
         rows.append((item["line"], item["col"], item["code"], item["msg"], origin))
-    if Counter(rows) != Counter(expected):
-        raise AssertionError((compiler, name, rows, expected))
+    # The cutover solver tracks possible closes. Only the ordinary checker
+    # proves which field remains closed on every cleanup path.
+    wanted = [(*row[:4], None) if cutover else row for row in expected]
+    if Counter(rows) != Counter(wanted):
+        raise AssertionError((compiler, name, rows, wanted))
+    if cutover:
+        for line, col, code, msg, site in expected:
+            if not site:
+                continue
+            at = dict(file=str(path), line=site[0], col=site[1])
+            conflict = dict(kind="conflict_op", **at)
+            if not any((d["line"], d["col"], d["code"], d["msg"]) == (line, col, code, msg)
+                       and d.get("mutation") == at and conflict in d.get("timeline", [])
+                       for d in result["errors"]):
+                raise AssertionError((compiler, name, at, result["errors"]))
+    lines = []
     if plain:
         proc = run()
         output = proc.stdout + proc.stderr
@@ -366,11 +376,15 @@ def check(compiler, folder, name, source, expected, *, plain=False, cutover=Fals
             if f":{line}:{col}: error[{code}]: {msg}" not in output:
                 raise AssertionError((compiler, name, output))
             if origin:
-                note = f":{origin[0]}:{origin[1]}: note: {origin[2]}"
-                generic = f":{origin[0]}:{origin[1]}: note: related ownership operation here"
-                if output.count(note) != 1 or cutover and generic in output:
+                reason = "related ownership operation here" if cutover else origin[2]
+                prefix = f":{origin[0]}:{origin[1]}: note: "
+                if prefix + reason not in output or output.count(prefix) != 1:
                     raise AssertionError((compiler, name, output))
-    return result.get("errors", []), result.get("warnings", [])
+        # Stage 0 also prints source excerpts.
+        lines = [s for s in output.splitlines() if s.startswith((f"{path}:", "  timeline:", "help:"))]
+        if not lines:
+            raise AssertionError((compiler, name, output))
+    return result.get("errors", []), result.get("warnings", []), lines
 
 
 if __name__ == "__main__":
@@ -380,14 +394,15 @@ if __name__ == "__main__":
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp).resolve()
-        for case in CASES + MANAGED_MOVES + REPAIRS + MANAGED_REPAIRS:
-            stage0 = check(options.qqc.resolve(), folder, *case, plain=case in MANAGED_MOVES)
-            selfhost = check(options.qq.resolve(), folder, *case, plain=case in MANAGED_MOVES)
-            if stage0 != selfhost:
-                raise AssertionError((case[0], stage0, selfhost))
-        for case in CUTOVER_CASES + RESETS:
-            check(options.qq.resolve(), folder, *case, cutover=True, plain=bool(case[2]))
+        ordinary = CASES + MANAGED_MOVES + REPAIRS + MANAGED_REPAIRS
+        for cutover, group in ((False, ordinary), (True, CUTOVER_CASES + RESETS)):
+            for case in group:
+                plain = bool(case[2]) if cutover else any(row[4] for row in case[2])
+                stage0 = check(options.qqc.resolve(), folder, *case, cutover=cutover, plain=plain)
+                selfhost = check(options.qq.resolve(), folder, *case, cutover=cutover, plain=plain)
+                if stage0 != selfhost:
+                    raise AssertionError((case[0], stage0, selfhost))
     cases = len(CASES + MANAGED_MOVES)
     repairs = len(REPAIRS + MANAGED_REPAIRS)
     print(f"PASS {cases} E123 cleanup cases and {repairs} repairs in both compilers "
-          f"plus {len(CUTOVER_CASES + RESETS)} selfhost cutover cases")
+          f"plus {len(CUTOVER_CASES + RESETS)} paired cutover cases")

@@ -17,21 +17,27 @@ _scalar_address(sm const *Sema, id uint) uint:
  if ei.rk!=RK_LOCAL || ei.ty==NO || !(sm.tys[ei.ty].kind in K_BOOL,K_INT,K_FLOAT): return NO
  ei.r1
 
-_direct_sites(sm const *Sema, d,n,i,j uint, at SourceLoc) ?OperandSites uses alloc mem:
- if i>=j || j>=n: return none
- ctx=sm.ctx
- first=ctx.cargs[d+i].val; second=ctx.cargs[d+j].val
- owner=_scalar_address(sm,first)
- if owner==NO || _scalar_address(sm,second)!=owner: return none
+// A third use, another pair or a computed operand leaves the conflicting pair uncertain.
+pkg direct_pair(sm const *Sema,d,n uint) (uint,uint) uses alloc mem:
  seen=map.u64_new_fast()
  defer seen.close()
+ first=NO;second=NO
  for k..n:
-  if k==i || k==j: continue
-  av=ctx.cargs[d+k].val
-  if ctx.exprs[av].kind<=EK_NONE: continue
+  av=sm.ctx.cargs[d+k].val
+  if sm.ctx.exprs[av].kind<=EK_NONE: continue
   root=_scalar_address(sm,av)
-  if root==NO || root==owner || !safety_util.set_has_add(&seen,root): return none
- _ordered_sites(ctx,first,second,at)
+  if root==NO: return (NO,NO)
+  if earlier=seen.get(root):
+   if first!=NO: return (NO,NO)
+   first=earlier;second=k
+  else: seen.set(root,k)
+ (first,second)
+
+_direct_sites(sm const *Sema,d,n,i,j uint,at SourceLoc) ?OperandSites uses alloc mem:
+ if i>=j||j>=n: return none
+ a,b=direct_pair(sm,d,n)
+ if a!=i||b!=j: return none
+ _ordered_sites(sm.ctx,sm.ctx.cargs[d+i].val,sm.ctx.cargs[d+j].val,at)
 
 _sites(sc *SCtx, id,start,i,j uint, at SourceLoc, direct_only,indexed bool) ?OperandSites uses alloc mem:
  ctx=sc.sm.ctx; call=&ctx.exprs[id]
