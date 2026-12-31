@@ -341,3 +341,15 @@ test "MirV2 combines both halves of a word product with swapped literal factors"
    return
   code=out.code.as_str()
   assert(code.len<=20&&str.ends_with(code,"\x48\x31\xd0\xc3"))
+
+test "MirV2 preserves a high product and the third argument across a direct call":
+ _choose(r"dump(a,b,c uint) uint uses io:
+ print_u(a)
+ b-c
+mix(x,y,z uint) uint uses io:
+ h=umulh(x+y,x^y)
+ r=dump(z,h,x)
+ umulh(h+r,17)^z
+main() uses io:
+ print_u(mix(arg(1).len-1,arg(2).len+9,arg(3).len))
+",1)

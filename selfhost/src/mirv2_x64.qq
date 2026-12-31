@@ -88,13 +88,13 @@ _emit(body const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
   if f.kind!=FX_FN||f.a!=fixes[i].a: return none
  code=out.code.as_str()
  if code.len>=text.len&&code!=text: return none
- if !mir_bridge.scalar(text,code)&&(fixes.len!=0||!_scalar_leaf(text,code)): return none
+ if !mir_bridge.scalar(text,code)&&!_scalar_body(text,code,fixes.len==0): return none
  Body{=fid code=out.code.take() fixes=out.fixes.take()}
 
 // The direct emitter clears 16 to 64 bytes of local storage with XORPS
-// followed by stores from XMM0. Keep vector arithmetic and reciprocal
-// multiplies. Only a checked high product can emit a matching MUL.
-_scalar_leaf(text,code str) bool:
+// followed by stores from XMM0. Accept those only in leaves. Keep
+// SIMD and reciprocal multiplies. Only checked high products emit MUL.
+_scalar_body(text,code str,leaf bool) bool:
  off=0
  cleared=false
  products=0
@@ -105,7 +105,7 @@ _scalar_leaf(text,code str) bool:
   start=off
   off+=d.len
   if d.xmask==0||d.kind==XK_XMM_LOAD: continue
-  if d.len!=3||text[start]!=0x0f||text[start+1]!=0x57||text[start+2]!=0xc0: return false
+  if !leaf||d.len!=3||text[start]!=0x0f||text[start+1]!=0x57||text[start+2]!=0xc0: return false
   if off>=text.len: return false
   store=verify_x64_decode.decode(text.ptr,off,text.len)
   if !store.ok||store.kind!=XK_XMM_STORE||store.reg!=0||store.mem_base!=R10: return false
