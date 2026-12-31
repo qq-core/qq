@@ -6,22 +6,24 @@ struct Linear: factor,offset uint
 pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc,linear Linear
 
 // Work back to one body parameter, keeping factor * value + offset.
-// Each other operand must be a literal at the same wrapping word width.
+// A literal left shift scales the word by a power of two. Only the
+// low six bits of the count matter, even for a narrower count type.
 pkg linear_step(m const *Mir,id uint) ?Step:
  root=m.code[id]
- if !(root.op in MUL,ADD,SUB)||!(root.ty in I64,U64): return none
+ if !(root.ty in I64,U64): return none
  form=Linear{factor=1}
  product=false
  for _ in 0..12:
   v=m.code[id]
   if v.op==PARAM&&product: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
-  if !(v.op in ADD,SUB,MUL): return none
-  left=m.code[v.x].op==LIT
+  if !(v.op in ADD,SUB,MUL,SHL): return none
+  left=v.op!=SHL&&m.code[v.x].op==LIT
   id=if left: v.y else: v.x
   k=m.code[if left: v.x else: v.y]
   if k.op!=LIT: return none
-  if v.op==MUL:
-   form.factor*=k.x
+  if v.op in MUL,SHL:
+   if v.op==SHL: form.factor<<=k.x&63
+   else: form.factor*=k.x
    product=true
   elif v.op==SUB&&!left: form.offset-=form.factor*k.x
   else:
@@ -65,8 +67,22 @@ pkg Step.identity(m const *Mir) bool:
  if op==BIT_AND: return d.x==((~(0 as uint))>>(64-width(d.ty)))
  d.x==0
 
+// A wider step needs an ordered interval and exact arrival. Subtraction
+// then gives the full distance even when a signed range crosses zero.
+// Keep tiny runs on the ordinary path to avoid an extra multiply.
+pkg trip_count(ty byte,lo,hi,stride uint) uint:
+ if stride==0: return 0
+ n=hi-lo
+ if stride!=1:
+  if ty==I64:
+   if (lo as int)>=(hi as int): return 0
+  elif lo>=hi: return 0
+  if n%stride!=0: return 0
+  n/=stride
+ if n>=4: n else: 0
+
 // Share the sum of counter values across independent results.
-pkg struct Series: n,lo,triangle,trips,bottom uint,up,from_zero,lower bool
+pkg struct Series: n,lo,triangle,trips,bottom,stride uint,up,from_zero,lower bool
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
 // multiplication so the top bit is retained even at the word limit.
@@ -100,9 +116,10 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
  if trips!=0:
   value=trips
   if step.series:
-   // Sum the lower range first, then include the other endpoint.
-   value=bottom*trips+(trips/2)*((trips-1)|1)
-   if step.after==up: value+=trips
+   // Halve the even factor before scaling. Replacing the first
+   // endpoint by the last adds the distance, one stride per trip.
+   value=bottom*trips+stride*(trips/2)*((trips-1)|1)
+   if step.after==up: value+=stride*trips
   if step.scale==~0||m.code[step.scale].op==LIT:
    if step.scale!=~0: value*=m.code[step.scale].x
    form=Linear{factor=1 offset=if step.op==SUB: 0-value else: value}

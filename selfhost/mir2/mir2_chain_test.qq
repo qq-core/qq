@@ -101,3 +101,57 @@ test "a pivot changed by the backedge cannot prove a bound after the loop":
    prior=run(&before,args)
    assert((prior.line==19)==(p>4&&y<=4))
    assert(run(&m,args)==prior)
+
+enum Bits: fixed,flip,other,first,second,add,toggle,checked,short,variable,deep
+
+_masked(ty byte,mode Bits) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty,U64])
+ n=if mode==.variable: 3 else: m.add(Inst{op=LIT ty=U64 x=if mode==.short: 3 elif mode==.flip: 4 elif mode==.fixed: 9 else: 8})
+ initial=m.edge(1,[n,0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=initial})
+ h=m.code.len
+ head=m.start([U64,ty,ty,ty])
+ zero=m.add(Inst{op=LIT ty=U64})
+ test_id=m.add(Inst{op=GT ty=BOOL x=h y=zero})
+ yes=m.edge(2,[h+1,h+3,h,h+2])
+ no=m.edge(3,[h+1])
+ m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,U64,ty])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ next=m.add(Inst{op=SUB ty=U64 x=p+2 y=one})
+ k=m.add(Inst{op=LIT =ty x=0x53})
+ x=if mode==.other: p+1 else: p
+ mask=if mode==.other: k else: p+3
+ last=if mode==.other: p+3 else: p+1
+ inner=m.add(Inst{op=if mode==.add: ADD else: BIT_AND, =ty x=if mode==.flip: mask else: x y=if mode==.flip: x else: mask})
+ if mode==.deep:
+  for i in 0..6:
+   inner=m.add(Inst{op=if i&1==0: BIT_OR else: BIT_AND, =ty x=inner y=if i&1==0: last else: k})
+ outer=m.add(Inst{op=if mode==.toggle: BIT_XOR else: BIT_OR, =ty x=if mode==.flip: inner else: last y=if mode==.flip: last else: inner})
+ if mode==.checked: _=m.add(Inst{op=DIV ty=U64 x=one y=next loc=SourceLoc{line=6 col=3}})
+ alt=if mode==.other: m.add(Inst{op=BIT_XOR =ty x=p+1 y=k}) elif mode==.second: p else: p+1
+ back=m.edge(1,[next,outer,if mode==.first: k else: p+3,alt])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ done=m.start([ty])
+ m.finish(done,Term{kind=RET value=q})
+ m
+
+test "a fixed run of masks settles only on its own column with invariant operands":
+ for ty in [U8,I16,U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,U64],ty)
+  for mode in [Bits.fixed,Bits.flip,Bits.other,Bits.first,Bits.second,Bits.add,Bits.toggle,Bits.checked,Bits.short,Bits.variable,Bits.deep]:
+   use m=_masked(ty,mode)
+   use old=_masked(ty,mode)
+   check(&m,&table)
+   loop=false
+   for i,b in m.blocks:
+    for k in 0..successor_count(b.term):
+     if m.successor(b.term,k).target<=i: loop=true
+   assert(loop==!(mode in Bits.fixed,Bits.flip,Bits.deep))
+   for n in [0 as uint,1,2,3,17]:
+    args=[0xA5^n,0x3C,0x49,n]
+    assert(run(&old,args)==run(&m,args))

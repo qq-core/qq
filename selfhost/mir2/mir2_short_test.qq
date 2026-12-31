@@ -1,5 +1,5 @@
 import ir.*
-import types: U64,I64,BOOL
+import types: U64,I64,BOOL,I8
 import signatures
 import mir2_opt_test: check,run
 
@@ -193,3 +193,219 @@ test "only stable guards with equivalent exits can leave the loop":
       for z in [0 as uint,4,x,x+1,x-1,y]:
        args=[x,y,z]
        assert(run(&original,args)==run(&m,args))
+
+enum Shift: plain,mixed,right,quotient,reversed,counter,checked,other,small
+
+_shift(ty byte,k uint,kind Shift) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ trips=m.add(Inst{op=LIT =ty x=if kind==.small: 3 else: 9})
+ init=m.edge(1,[0,trips,1])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([ty,ty,ty])
+ zero=m.add(Inst{op=LIT =ty})
+ more=m.add(Inst{op=GT ty=BOOL x=h+1 y=zero})
+ yes=m.edge(2,[h+2,h,h+1])
+ no=m.edge(3,[h,h+2])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=SUB =ty x=p+2 y=one})
+ amount=m.add(Inst{op=LIT ty=if kind==.mixed: I8 else: ty x=k})
+ x=if kind==.other: p else: p+1
+ if kind==.mixed: x=m.add(Inst{op=SUB =ty x=one y=x})
+ if kind==.reversed:
+  amount=x
+  x=one
+ if kind==.counter: amount=p+2
+ v=m.add(Inst{op=if kind in Shift.right,Shift.quotient: SHR else: SHL, =ty =x y=amount})
+ if kind in Shift.mixed,Shift.quotient:
+  v=m.add(Inst{op=ADD =ty x=v y=one})
+  factor=m.add(Inst{op=LIT =ty x=13})
+  v=m.add(Inst{op=MUL =ty x=v y=factor})
+ if kind==.checked: _=m.add(Inst{op=DIV =ty x=v y=next loc=SourceLoc{line=8 col=2}})
+ y=m.add(Inst{op=BIT_XOR =ty x=p y=one})
+ back=m.edge(1,[v,next,y])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ done=m.start([ty,ty])
+ value=m.add(Inst{op=ADD =ty x=q y=q+1})
+ m.finish(done,Term{kind=RET =value})
+ m
+
+test "only a fixed left shift of the same word scales a repeated update":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  for kind in [Shift.plain,Shift.mixed,Shift.right,Shift.quotient,Shift.reversed,Shift.counter,Shift.checked,Shift.other,Shift.small]:
+   for k in [0,1,3,7,32,63,64,65,193,~0]:
+    if kind==.mixed&&k>255||!(kind in Shift.plain,Shift.mixed)&&k!=3: continue
+    use m=_shift(ty,k,kind)
+    use original=_shift(ty,k,kind)
+    check(&m,&table)
+    loop=false
+    for i,b in m.blocks:
+     for arm in 0..successor_count(b.term):
+      if m.successor(b.term,arm).target<=i: loop=true
+    assert(loop==!(kind in Shift.plain,Shift.mixed))
+    for seed in [0 as uint,3,1<<63,~0]:
+     args=[seed,23]
+     assert(run(&m,args)==run(&original,args))
+
+struct SpanSum:
+ start,end,step uint
+ skip,unequal,variable,other,checked bool
+ neg,sub,vary,branch,affine bool
+
+_span_sum(ty byte,p SpanSum,up bool) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ low=m.add(Inst{op=LIT =ty x=p.start})
+ if up&&p.neg:
+  lhs=m.add(Inst{op=LIT =ty x=if p.sub: 1 else: 0})
+  low=m.add(Inst{op=SUB =ty x=lhs y=if p.vary: 1 else: low})
+ high=if p.variable: 1 else: m.add(Inst{op=LIT =ty x=p.end})
+ begin=m.edge(1,[0,if up: low else: high,if up: high else: low,1,0])
+ if p.branch:
+  // A branch on entry keeps the literal subtraction in the header.
+  zero=m.add(Inst{op=LIT =ty})
+  empty=m.add(Inst{op=EQ ty=BOOL x=0 y=zero})
+  done=m.edge(4,[0])
+  m.finish(entry,Term{kind=BRANCH value=empty yes=done no=begin})
+ else: m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ head=m.start([ty,ty,ty,ty,ty])
+ limit=h+2
+ if !up&&p.neg:
+  lhs=m.add(Inst{op=LIT =ty x=if p.sub: 1 else: 0})
+  rhs=if p.vary: h+3 else: m.add(Inst{op=LIT =ty x=p.start})
+  limit=m.add(Inst{op=SUB =ty x=lhs y=rhs})
+ more=m.add(Inst{op=if p.unequal: NE elif up: LT else: GT ty=BOOL x=h+1 y=limit})
+ body=m.edge(2,[h+1,h,h+3,h+2,h+4])
+ done=if p.affine: m.edge(3,[h]) else: m.edge(3,[h,h+1,h+4])
+ m.finish(head,Term{kind=BRANCH value=more yes=body no=done})
+ b=m.code.len
+ work=m.start([ty,ty,ty,ty,ty])
+ k=m.add(Inst{op=LIT =ty x=p.step})
+ op=if up: ADD else: SUB
+ next=m.add(Inst{=op =ty x=b y=k})
+ j=next
+ if p.other:
+  one=m.add(Inst{op=LIT =ty x=1})
+  j=m.add(Inst{=op =ty x=b y=one})
+ scale=m.add(Inst{op=MUL =ty x=b+2 y=j})
+ first=m.add(Inst{op=ADD =ty x=b+1 y=b})
+ if p.affine:
+  five=m.add(Inst{op=LIT =ty x=5})
+  mul=m.add(Inst{op=MUL =ty x=b+1 y=k})
+  first=m.add(Inst{op=ADD =ty x=mul y=five})
+ last=m.add(Inst{op=SUB =ty x=b+4 y=scale})
+ if p.checked: _=m.add(Inst{op=REM =ty x=b+1 y=b loc=SourceLoc{line=7 col=2}})
+ back=m.edge(1,[first,next,b+3,b+2,last])
+ m.finish(work,Term{kind=JUMP yes=back})
+ a=m.code.len
+ if p.affine:
+  out=m.start([ty])
+  m.finish(out,Term{kind=RET value=a})
+ else:
+  out=m.start([ty,ty,ty])
+  pair=m.add(Inst{op=BIT_XOR =ty x=a y=a+2})
+  value=m.add(Inst{op=ADD =ty x=pair y=a+1})
+  m.finish(out,Term{kind=RET =value})
+ if p.branch:
+  skip_id=m.start([ty])
+  m.finish(skip_id,Term{kind=RET value=m.blocks[skip_id].first})
+ m
+
+test "a wider step must land on the bound and match each post-step use":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  high=if ty==U64: ~(0 as uint) else: ((1 as uint)<<63)-1
+  for p in [
+   SpanSum{end=8 step=2},
+   SpanSum{start=76 end=77 step=3 neg=true branch=true affine=true skip=ty==U64},
+   SpanSum{start=4 end=4 step=2 neg=true skip=ty==U64},
+   SpanSum{start=12 end=~(1 as uint) step=2 neg=true branch=true skip=ty==U64},
+   SpanSum{start=4 end=4 step=2 neg=true branch=true skip=true sub=true},
+   SpanSum{start=4 end=8 step=2 neg=true branch=true skip=true vary=true},
+   SpanSum{start=4 end=4 step=2 neg=true skip=true unequal=true},
+   SpanSum{start=4 end=8 step=3 neg=true skip=ty==U64},
+   SpanSum{start=if ty==I64: (1 as uint)<<63 else: 0 end=high step=(~(0 as uint))/5},
+   SpanSum{start=9 end=3 step=2 skip=true},
+   SpanSum{end=9 step=0 skip=true},
+   SpanSum{end=9 step=~(0 as uint) skip=true},
+   SpanSum{start=7 end=22 step=3},
+   SpanSum{start=high-24 end=high step=6},
+   SpanSum{start=if ty==I64: ~7 else: 0 end=if ty==I64: 8 else: 16 step=4},
+   SpanSum{start=2 end=15 step=3 skip=true},
+   SpanSum{end=9 step=3 skip=true},
+   SpanSum{end=12 step=3 skip=true unequal=true},
+   SpanSum{end=12 step=3 skip=true other=true},
+   SpanSum{end=12 step=3 skip=true variable=true},
+   SpanSum{end=12 step=3 skip=true checked=true},
+   SpanSum{start=high-11 end=high step=2 skip=true}]:
+   for up in [false,true]:
+    use m=_span_sum(ty,p,up)
+    use original=_span_sum(ty,p,up)
+    check(&m,&table)
+    loop=false
+    branches=0
+    for i,block in m.blocks:
+     if block.term.kind==BRANCH: branches++
+     for arm in 0..successor_count(block.term):
+      if m.successor(block.term,arm).target<=i: loop=true
+    assert(loop==p.skip)
+    if !p.skip: assert(branches==if p.branch: 1 else: 0)
+    if p.end==high&&p.skip||p.step==0||p.step==~(0 as uint): continue
+    for x in [0 as uint,13,1<<63,~0]:
+     args=[x,12]
+     assert(run(&m,args)==run(&original,args))
+
+test "a wider stride preserves a later guarded reduction":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=_span_sum(U64,SpanSum{end=8 step=2},true)
+ out=m.blocks[3].term.value
+ start=m.edge(4,[out])
+ m.finish(3,Term{kind=JUMP yes=start})
+ a=m.code.len
+ entry=m.start([U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ begin=m.edge(5,[a,zero])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ head=m.start([U64,U64])
+ limit=m.add(Inst{op=LIT ty=U64 x=37})
+ more=m.add(Inst{op=LT ty=BOOL x=h+1 y=limit})
+ body=m.edge(6,[h,h+1])
+ leave=m.edge(8,[h])
+ m.finish(head,Term{kind=BRANCH value=more yes=body no=leave})
+ g=m.code.len
+ guard=m.start([U64,U64])
+ k=m.add(Inst{op=LIT ty=U64 x=7})
+ masked=m.add(Inst{op=BIT_AND ty=U64 x=g y=k})
+ bound=m.add(Inst{op=LIT ty=U64 x=9})
+ hit=m.add(Inst{op=EQ ty=BOOL x=masked y=bound})
+ stop=m.edge(9,[])
+ go=m.edge(7,[g,g+1])
+ m.finish(guard,Term{kind=BRANCH value=hit yes=stop no=go})
+ b=m.code.len
+ latch=m.start([U64,U64])
+ five=m.add(Inst{op=LIT ty=U64 x=5})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ sum=m.add(Inst{op=ADD ty=U64 x=b y=five})
+ next=m.add(Inst{op=ADD ty=U64 x=b+1 y=one})
+ back=m.edge(5,[sum,next])
+ m.finish(latch,Term{kind=JUMP yes=back})
+ done=m.start([U64])
+ m.finish(done,Term{kind=RET value=m.blocks[done].first})
+ bad=m.start([])
+ m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=7 col=1}})
+ args=[9,3]
+ expected=run(&m,args)
+ check(&m,&table)
+ assert(expected.value==153&&run(&m,args)==expected)
+ for v in m.code: assert(v.op!=LIT||v.x!=37)
