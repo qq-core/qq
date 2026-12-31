@@ -291,6 +291,39 @@ bad(s Sink) uses state:
         _, notes = run("check", exe=exe, code=1)
         if not (b"main.qq:3:3: note: owner declared here" in notes):
             raise AssertionError(notes)
+    # The holder borrows only after its declaration. Neither declaration
+    # is a write or the start of the borrow.
+    head = "struct Holder: data str\nHolder.close(): _=data.len\nrun():\n"
+    holder, owner = ' holder=Holder{""}\n', ' source=Holder{""}\n'
+    retain = " holder.data=source.data\n"
+    for exe in filter(None, (qq, seed)):
+        main.write_text(head + holder + owner + retain)
+        err, = run("check", "--json", exe=exe, code=1)["errors"]
+        hint = "declare 'source' before 'holder'"
+        if err["code"] != "E130" or hint not in err["msg"] or "mutation" in err:
+            raise AssertionError(err)
+        if [(e["kind"], e["line"], e["col"]) for e in err["timeline"]] != [
+            ("owner_created", 5, 2), ("conflict_op", 4, 2)
+        ]:
+            raise AssertionError(err)
+        _, notes = run("check", exe=exe, code=1)
+        if hint.encode() not in notes or b"main.qq:5:2: note: owner declared here" not in notes:
+            raise AssertionError(notes)
+        # A defer changes name lookup without introducing a new block for its neighbors.
+        main.write_text("noop(): _=0\n" + head + holder + " defer noop()\n" + owner + retain)
+        err, = run("check", "--json", exe=exe, code=1)["errors"]
+        if hint not in err["msg"] or err["origin"]["line"] != 7:
+            raise AssertionError(err)
+        main.write_text(head + owner + holder + retain)
+        run("check", exe=exe)
+        main.write_text(head + holder + owner + retain + ' source=Holder{"next"}\n')
+        err, = run("check", "--json", exe=exe, code=1)["errors"]
+        if err["code"] != "E130" or "origin" in err or hint in err["msg"] or err["mutation"]["line"] != 7:
+            raise AssertionError(err)
+        main.write_text(head.replace("run()", "run(flag bool)") + holder + " if flag:\n " + owner + " " + retain)
+        err, = run("check", "--json", exe=exe, code=1)["errors"]
+        if err["code"] != "E130" or hint in err["msg"]:
+            raise AssertionError(err)
     # Repeated writes keep the first site. Building the deferred container is still valid.
     for src, line, col in ((ARENA_VIEW, 6, 2), (PARAM_VIEW, 9, 3)):
         err, = report(src, 1)["errors"]

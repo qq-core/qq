@@ -54,10 +54,15 @@ impl Checker<'_> {
             }
             let closed = matches!(self.types.get(ty), Ty::Ptr { .. }) && (st.closed.contains(&owner) || st.moved.contains(&owner));
             let msg = Self::invalidation_msg(sc.name_of(if closed { owner } else { reported }), Some(format_args!("cleanup of '{}'", sc.name_of(vid))));
-            if closed {
-                self.emit_e123(sc, id, span, msg);
-            } else {
-                self.emit_e130(sc, id.0, span, msg, mutation, Some((arena, vid)));
+            if closed { return self.emit_e123(sc, id, span, msg); }
+            let n = self.diags.items.len();
+            self.emit_e130(sc, id.0, span, msg, mutation, Some((arena, vid)));
+            let local = |v| sc.splits.depth_of(v) == 1 && sc.decl_vids.iter().any(|(&(k, _), &id)| id == v && matches!(k, 1 | 2));
+            if mutation.is_none() && owner == reported && st.closed.contains(&owner) && sc.auto.ids.contains_key(&vid)
+                && !st.live.contains_key(&vid) && local(owner) && local(vid)
+                && let Some(site) = self.view_site(arena, sc, owner) && site.start > span.start && let Some(d) = self.diags.items.get_mut(n) {
+                d.msg = format!("scope cleanup closes '{0}' before '{1}' (if possible, declare '{0}' before '{1}' so '{1}' closes first)", sc.name_of(owner), sc.name_of(vid));
+                d.origin = Some(crate::span::EffectOrigin { span: site, reason: "owner declared here".into(), chain: Vec::new() });
             }
         }
     }

@@ -237,9 +237,9 @@ check_cleanup_borrow(sc *SCtx, st *State, vid,ty,cid,fi,ln,col uint,target uint=
   si=sm.structs[sm.tys[ty].a]
   if (si.name in "RwReadGuard","SemGuard") && is_sync_mod(sm.ctx,si.module): return false
  closed=sm.is_ptr(ty) && owner<st.flags.len && (st.flags[owner]&(FL_CLOSED|FL_MOVED))!=0
+ if implicit&&!closed&&safety_cleanup_diag.local_cleanup_order(sc,st,vid,cid,inv,SourceLoc{fi ln col}): return false
  nm=lname(sc,vid)
- reported=if closed: owner else: inv.reported
- msg=safety_names.invalidation_msg(sc,reported,nm,cleanup=true)
+ msg=safety_names.invalidation_msg(sc,if closed: owner else: inv.reported,nm,cleanup=true)
  if closed: emit_e123(sc,cid,fi,ln,col,msg)
  else: emit_e130(sc,cid,fi,ln,col,msg,inv.mutation,vid)
  false

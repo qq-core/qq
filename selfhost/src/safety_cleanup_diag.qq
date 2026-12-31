@@ -138,3 +138,29 @@ pkg result_view(sc *SCtx,snap *RetSnap,inv Invalidation,view uint) uses alloc me
   wording=f"scope cleanup closes '{name}' before this view can be used (keep the owner alive or make an owned copy)"
   msg=sc.sm.ctx.sp.take(&wording)
  emit_e130(sc,snap.eid|(1<<28),snap.fi,snap.ln,snap.col,msg,inv.mutation,view,origin=site,reason="owner declared here")
+
+// Check both bindings in one block. The holder need not have borrowed
+// anything when it was declared.
+pkg local_cleanup_order(sc *SCtx,st *State,vid,cid uint,inv Invalidation,at SourceLoc) bool uses alloc mem io:
+ sm=sc.sm;owner=inv.own
+ if inv.mutation.line!=0||owner!=inv.reported||sc.fid>=sm.fns.len: return false
+ if owner>=st.flags.len||(st.flags[owner]&FL_CLOSED)==0: return false
+ if vid>=st.live.len||st.live[vid]!=0: return false
+ f=&sm.fns[sc.fid];seen=false
+ for i..f.body_n:
+  sid=sm.ctx.ids[f.body_s+i];s=&sm.ctx.stmts[sid];si=&sm.sinfo[sid]
+  if s.kind!=SK_DECL&&!(s.kind==SK_ASSIGN&&si.is_new&&sm.ctx.exprs[s.a].kind==EK_IDENT): continue
+  if si.var_id==vid: seen=true
+  if si.var_id!=owner: continue
+  if !seen: return false
+  _=lname(sc,owner)
+  if owner>=sc.lid_name.len||vid>=sc.lid_name.len: return false
+  name=sc.lid_name[owner].name;holder=sc.lid_name[vid].name
+  loc=sc.lid_name[owner].binding
+  if loc.line<at.line||loc.line==at.line&&loc.col<=at.col: return false
+  msg=f"scope cleanup closes '{name}' before '{holder}' (if possible, declare '{name}' before '{holder}' so '{holder}' closes first)"
+  text=sc.sm.ctx.sp.take(&msg)
+  emit_e130(sc,cid,at.file,at.line,at.col,text,inv.mutation,vid,
+   origin=loc,reason="owner declared here")
+  return true
+ false
