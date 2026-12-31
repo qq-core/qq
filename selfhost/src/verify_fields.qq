@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import verify_smt.*
 import verify: Ver
 
-pkg is_sl_ty(sm *Sema,ty uint) bool:
+pkg is_sl_ty(sm const *Sema,ty uint) bool:
  if ty < T_STR: return false
  tk=sm.tys[ty].kind
  tk==K_STR||tk==K_BYTES||tk==K_SLICE||((tk==K_STRUCT||tk==K_PTR)&&sm.vec_buf_elem(ty)!=NO)

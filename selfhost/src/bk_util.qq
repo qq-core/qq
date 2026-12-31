@@ -91,7 +91,7 @@ cmp_ty(ty uint) uint: if ty == T_F32: T_F64 else: ty
 /// pointer offsets retain their own argument types.
 fp_rhs(ty uint) uint: if ty == T_F64: ty else: NO
 
-is_scalar(sm *Sema, ty uint) bool:
+is_scalar(sm const *Sema,ty uint) bool:
  if ty == NO || ty == T_ERR || ty == T_VOID || ty == T_BOOL: return true
  t = sm.tys[ty]
  if t.kind in K_INT,K_FLOAT,K_PTR,K_FNPTR: return true
@@ -107,7 +107,7 @@ pkg catch_join_type(sm const *Sema,success uint,ei ExprInfo) uint:
 is_seq_kind(k uint) bool: k in K_ARRAY,K_SLICE,K_STR,K_BYTES
 
 // Match the width expression in i..i+k or i..k+i.
-pkg slice_addend(sm *Sema,s Expr) uint:
+pkg slice_addend(sm const *Sema,s Expr) uint:
  if s.b==NO || s.c==NO: return NO
  e=sm.ctx.exprs[s.c]; lo=sm.einfo[s.b]
  if e.kind!=EK_BINARY || e.a!=BO_ADD || sm.einfo[s.c].ty!=T_U64: return NO
@@ -117,7 +117,7 @@ pkg slice_addend(sm *Sema,s Expr) uint:
  NO
 
 // Recognize a repeatable uint offset. In particular the immediate cannot evaluate a receiver.
-_slice_offset(sm *Sema,eid uint) (uint,uint):
+_slice_offset(sm const *Sema,eid uint) (uint,uint):
  e=sm.ctx.exprs[eid]
  if e.kind!=EK_BINARY||e.a!=BO_ADD||sm.einfo[eid].ty!=T_U64: return (NO,0)
  l=e.b;r=e.c
@@ -127,7 +127,7 @@ _slice_offset(sm *Sema,eid uint) (uint,uint):
  c=const_u64(sm,r)
  if c.ok&&is_trap_free(sm,eid): (li.r1,c.v) else: (NO,0)
 
-_offset_slice_addend(sm *Sema,s Expr) uint:
+_offset_slice_addend(sm const *Sema,s Expr) uint:
  if s.b==NO||s.c==NO: return NO
  hi=sm.ctx.exprs[s.c]
  if hi.kind!=EK_BINARY||hi.a!=BO_ADD||sm.einfo[s.c].ty!=T_U64: return NO
@@ -139,7 +139,7 @@ _offset_slice_addend(sm *Sema,s Expr) uint:
  if cl==lid&&cd==delta: hi.b else: NO
 
 // A completed checked s[o..o+n] has length n. Wrap would put hi below lo.
-slice_width_expr(sm *Sema, s Expr) ?uint:
+slice_width_expr(sm const *Sema,s Expr) ?uint:
  id=slice_addend(sm,s)
  if id==NO: id=_offset_slice_addend(sm,s)
  if id==NO || sm.einfo[id].ty!=T_U64: return none
@@ -155,7 +155,7 @@ norm_const(v uint, t Ty) uint:
  if t.a == 32: return if t.flag: ((v as i32) as int) as uint else: v & 0xffffffff
  v
 
-const_u64(sm *Sema, eid uint) OptU:
+const_u64(sm const *Sema,eid uint) OptU:
  if eid == NO || eid >= sm.einfo.len: return OptU{}
  ei = sm.einfo[eid]; t = sm.tys[ei.ty]; tk = t.kind
  if tk != K_INT && tk != K_BOOL && !(tk == K_ENUM && !sm.enums[t.a].is_tagged): return OptU{}
@@ -271,7 +271,8 @@ pure_drop(sm *Sema, id uint) bool:
  if k == EK_TRUST && ex.b == 1 { st = sm.ctx.stmts[sm.ctx.ids[ex.a]]; return st.kind == SK_EXPR && pure_drop(sm, st.a) }
  k == EK_BINARY && (ex.a == BO_ADD || ex.a == BO_SUB || ex.a == BO_MUL) && pure_drop(sm, ex.b) && pure_drop(sm, ex.c)
 
-pkg is_local(sm *Sema,id,lid uint) bool: sm.ctx.exprs[id].kind==EK_IDENT && sm.einfo[id].rk==RK_LOCAL && sm.einfo[id].r1==lid
+pkg is_local(sm const *Sema,id,lid uint) bool:
+ sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].r1==lid
 
 /// Bitmask of control/cleanup constructs inside an expression: bit 0 = early exit (`return`/`fail`/`?`), bit 1 = `defer`/`use`/`with`.
 pkg expr_ctl_mask(ctx *Ctx, id uint) uint:
@@ -374,7 +375,7 @@ pkg match_byte_rng(sm *Sema, cid, clid uint) ByteRng:
    if lo <= hi && hi <= 255: return ByteRng{ok=true lo=lo hi=hi}
  ByteRng{}
 
-pkg is_trap_free(sm *Sema, id uint) bool:
+pkg is_trap_free(sm const *Sema,id uint) bool:
  if id == NO: return true
  if drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
  ex = sm.ctx.exprs[id]; k = ex.kind

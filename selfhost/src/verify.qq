@@ -44,8 +44,8 @@ struct SmtRead: goal,mask uint
 struct SmtPath: live,prior uint
 
 struct Ver:
- ctx *Ctx
- sm *Sema
+ ctx const *Ctx
+ sm const *Sema
  opts VerOpts
  field_masks FieldMasks
  fid,addr_mask,fs_roots,smt_idx,par_mut_mask uint
@@ -75,14 +75,14 @@ struct Ver:
  read_base uint
  epool Vec<Env>
 
-pkg ver_trunc(sm *Sema,v Val,tid uint) Val:
+pkg ver_trunc(sm const *Sema,v Val,tid uint) Val:
  if v_empty_p(v): return v
  t=&sm.tys[tid]
  if t.kind==K_INT: v_trunc(v,t.a,t.flag)
  elif t.kind==K_BOOL: (if v.hi==0: v_exact(0) elif v.lo > 0: v_exact(1) else: v_bool())
  else: v
 
-pkg ver_cmp_sg(sm *Sema,ta uint,tb uint) uint:
+pkg ver_cmp_sg(sm const *Sema,ta uint,tb uint) uint:
  if !is_scalar(sm,ta)||!is_scalar(sm,tb): return 2
  if sm.is_int(ta)&&sm.is_int(tb)&&sm.is_signed(ta)!=sm.is_signed(tb)&&!sm.can_widen(ta,tb)&&!sm.can_widen(tb,ta):
   return 2
@@ -382,7 +382,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
 pkg ver_eval(v *Ver,e *Env,id uint) Ev uses alloc: eval_ex(v,e,id)
 pkg ver_exec_blk(v *Ver,e *Env,s uint,n uint,rm uint) uses alloc: exec_blk(v,e,s,n,rm)
 pkg ver_len_of(v *Ver,e *Env,base,bt uint) Ev uses alloc: len_of(v,e,base,bt)
-pkg ver_pure(ctx *Ctx,id uint) bool: expr_pure(ctx,id)
+pkg ver_pure(ctx const *Ctx,id uint) bool: expr_pure(ctx,id)
 pkg ver_mut_ex(v *Ver,id uint,w *Walk): mut_ex(v,id,w,false)
 pkg ver_mut_blk(v *Ver,s,n uint,w *Walk): mut_blk(v,s,n,w,false)
 pkg ver_run_fn(v *Ver,fid uint) uses alloc:
@@ -392,7 +392,7 @@ pkg ver_refine(v *Ver,e *Env,id uint,tr bool) uses alloc:
  refine(v,e,id,tr)
 pkg ver_cmp_ev(e *Env,op uint,ae,be Ev,sg bool) uint: cmp_ev(e,op,ae,be,sg)
 
-_ver_new(ctx *Ctx,sm *Sema,opts VerOpts,wobs,telid bool) Ver uses alloc:
+_ver_new(ctx const *Ctx,sm const *Sema,opts VerOpts,wobs,telid bool) Ver uses alloc:
  Ver{
   =ctx sm opts want_obs=wobs track_elid=telid tail_ok=!wobs assume_req=false
   has_smt=opts.smt_dir.len > 0 dst_lid=NO ret_src_eid=NO inv_ctx=InvCtx{iv=NO elem=NO}
@@ -401,7 +401,7 @@ _ver_new(ctx *Ctx,sm *Sema,opts VerOpts,wobs,telid bool) Ver uses alloc:
   ip=ip_new() con=con_new()
  }
 
-compute_elidable_ex(ctx *Ctx,sm *Sema,fn_live *Vec<bool>,div_only,assume_req bool,
+compute_elidable_ex(ctx const *Ctx,sm const *Sema,fn_live *Vec<bool>,div_only,assume_req bool,
  out *Vec<bool>,con *ConElid,roots ?const *Vec<uint> =none) uses alloc:
  v=_ver_new(ctx,sm,VerOpts{brief=true},false,true)
  v.div_only=div_only;v.assume_req=assume_req
@@ -486,7 +486,8 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
  res
 
 /// Counts static bounds obligations proved/elidable vs retained across live functions.
-bounds_stats(ctx *Ctx,sm *Sema,fn_live *Vec<bool>,assume_req bool,roots ?const *Vec<uint> =none) (uint,uint) uses alloc:
+bounds_stats(ctx const *Ctx,sm const *Sema,fn_live *Vec<bool>,assume_req bool,
+ roots ?const *Vec<uint> =none) (uint,uint) uses alloc:
  v=_ver_new(ctx,sm,VerOpts{brief=true},false,true)
  v.assume_req=assume_req
  ip_exec(&v,fn_live,true,roots)

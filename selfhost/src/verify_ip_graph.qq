@@ -7,20 +7,20 @@ import verify_fields: is_sl_ty
 import verify_ip.*
 import verify: Ver
 
-_has_sl_par(sm *Sema,start,n uint) bool:
+_has_sl_par(sm const *Sema,start,n uint) bool:
  m=umin(n,MAX_IP_PAR)
  for i..m:
   if is_sl_ty(sm,sm.fparams[start+i].ty): return true
  false
 
-_has_ip_par(sm *Sema,f FnInfo) bool:
+_has_ip_par(sm const *Sema,f FnInfo) bool:
  m=umin(f.par_n,MAX_IP_PAR)
  for i..m:
   pt=sm.fparams[f.par_s+i].ty
   if verify_ip.is_ip_val(sm,pt)||is_sl_ty(sm,pt): return true
  false
 
-_is_file_priv(sm *Sema,f FnInfo) bool: pool.is_priv(f.name)||(f.recv!=NO&&pool.is_priv(sm.recv_name(f.recv)))
+_is_file_priv(sm const *Sema,f FnInfo) bool: pool.is_priv(f.name)||(f.recv!=NO&&pool.is_priv(sm.recv_name(f.recv)))
 _mark_top(ip *IpState,fid uint) {if fid < ip.flags.len: ip.flags[fid]|=IP_TOP}
 
 _add_edge(ip *IpState,seen *Vec<uint>,caller,callee,stamp uint) uses alloc:

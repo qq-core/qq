@@ -82,7 +82,7 @@ is_local_drop_active(sm *Sema, fid, lid uint) bool:
  ld = sm.drops.loc_drops[sm.drops.fn_loc_s[fid] + lid]
  ld.kind != DROP_NONE || ld.has_rep || ld.has_field_rep
 
-expr_acts(sm *Sema, eid uint) (uint, uint):
+expr_acts(sm const *Sema,eid uint) (uint,uint):
  if (sm.drops.expr_mask[(eid >> 6) & (_ACTION_WORDS - 1)] & (1 << (eid & 63))) == 0: return (0, 0)
  if pk = sm.drops.expr_act_map.get(eid): return (pk >> 32, pk & 0xffffffff)
  (0, 0)
@@ -114,10 +114,12 @@ match_offset(sm *Sema,sty,idx uint) uint:
  v=sm.evars[sm.enums[sm.tys[sty].a].v_s+(idx>>16)]
  sm.vfields[v.f_s+(idx&0xffff)].off
 
-temp_action(sm *Sema,eid uint) uint:
+temp_action(sm const *Sema,eid uint) uint:
  if (sm.drops.pend_mask[(eid>>6) & (_ACTION_WORDS - 1)] & (1 <<(eid & 63)))==0: TEMP_NO_SKIP else: sm.drops.pend_map.get(eid) ??TEMP_NO_SKIP
-pending_cf(sm *Sema, eid uint) uint { v = temp_action(sm, eid); if (v & (TEMP_DISCARD | TEMP_NO_SKIP)) == 0: v & ~(TEMP_INDEX | TEMP_GUARD) else: NO }
-has_temp(sm *Sema, eid uint) bool: temp_action(sm, eid) != TEMP_NO_SKIP
+pending_cf(sm const *Sema,eid uint) uint:
+ v=temp_action(sm,eid)
+ if (v & (TEMP_DISCARD|TEMP_NO_SKIP))==0: v & ~(TEMP_INDEX|TEMP_GUARD) else: NO
+has_temp(sm const *Sema,eid uint) bool: temp_action(sm,eid)!=TEMP_NO_SKIP
 
 ret_skip_lid(sm *Sema, fid, eid uint) uint:
  if eid == NO || fid >= sm.drops.fn_loc_n.len || sm.drops.fn_loc_n[fid] == 0 || (sm.drops.pend_map.len > 0 && sm.drops.pend_map.has(eid)): return NO
@@ -139,11 +141,11 @@ match_has_imp(sm *Sema, fid, a_s, a_n uint) bool:
     if vid != NO && loc_drop(sm, fid, vid).kind != DROP_NONE: return true
  false
 
-helper_idx(sm *Sema, fid uint) uint:
+helper_idx(sm const *Sema,fid uint) uint:
  if sm.drops.h_fids.len == 0: return NO
  sm.drops.h_map.get(fid) ?? NO
 
-is_helper(sm *Sema, fid uint) bool: helper_idx(sm, fid) != NO
+is_helper(sm const *Sema,fid uint) bool: helper_idx(sm,fid)!=NO
 
 helper_ty(sm *Sema, fid uint) uint:
  hi = helper_idx(sm, fid)

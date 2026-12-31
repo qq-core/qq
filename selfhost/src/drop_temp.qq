@@ -113,7 +113,7 @@ wasm_push_pending(g *wasm_gen.WGen, eid, dst, act uint) uses alloc mem:
 finishes_field(sm *tys.Sema, id, ty uint) bool:
  drop_snapshot.independent_scalar(sm,ty) || (sm.einfo[id].rk==tys.RK_FIELD && sm.einfo[id].r4==drop_snapshot.FIELD_COPY)
 
-field_pending(sm *tys.Sema, base uint) (uint, uint, uint):
+field_pending(sm const *tys.Sema,base uint) (uint,uint,uint):
  cur = base; off = 0
  while true:
   cf = drop_plan.pending_cf(sm, cur)

@@ -18,7 +18,7 @@ struct IpState:
 
 ip_new() IpState uses alloc: IpState{cur_ret_fid=NO}
 
-pkg is_ip_val(sm *Sema,t uint) bool: sm.is_int(t)||t==T_BOOL
+pkg is_ip_val(sm const *Sema,t uint) bool: sm.is_int(t)||t==T_BOOL
 
 _val_le(a Val,b Val) bool:
  if v_empty_p(a): return true
@@ -32,7 +32,9 @@ _ret_eq(a IpRet,b IpRet) bool:
   if a.rels[i].a!=b.rels[i].a||a.rels[i].op!=b.rels[i].op||a.rels[i].b!=b.rels[i].b: return false
  true
 
-struct IpScan: ctx *Ctx,sm *Sema,ip *IpState,con *ConState,seen *Vec<uint>,caller,stamp uint,top_only,stmt_chk bool
+struct IpScan:
+ ctx const *Ctx,sm const *Sema,ip *IpState,con *ConState
+ seen *Vec<uint>,caller,stamp uint,top_only,stmt_chk bool
 
 _has_live_elig_edge(ip *IpState,u uint) bool:
  ei=ip.cg_head[u]
@@ -54,7 +56,7 @@ _calls_any_ref(ip *IpState,u uint,ref *Vec<bool>) bool:
  while ei!=NO {if ref[ip.cg_to[ei]]: return true;ei=ip.cg_next[ei]}
  false
 
-_ent_is_top(sm *Sema,ip *IpState,fid uint,ent IpEntry) bool:
+_ent_is_top(sm const *Sema,ip *IpState,fid uint,ent IpEntry) bool:
  if ent.rel_n > 0||ent.off_n > 0: return false
  f=sm.fns[fid]
  for i..ent.np:

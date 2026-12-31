@@ -71,7 +71,7 @@ v_bnot(a Val,bits uint,sg bool) Val {v_trunc(v_tn(Tnum{val=(~a.tn.val) & (~a.tn.
 v_join(a Val,b Val) Val {if v_empty_p(a): b elif v_empty_p(b): a
  else: Val{lo=umin(a.lo,b.lo) hi=_umax(a.hi,b.hi) slo=_smin(a.slo,b.slo)
   shi=_smax(a.shi,b.shi) tn=_tn_join(a.tn,b.tn)}}
-v_for_ty(sm *Sema,tid uint) Val {t=sm.tys[tid];
+v_for_ty(sm const *Sema,tid uint) Val {t=sm.tys[tid];
  if t.kind==K_BOOL: v_bool() elif t.kind==K_INT: v_trunc(v_top(),t.a,t.flag) else: v_top()}
 
 v_tighten(v Val) Val:
@@ -207,19 +207,19 @@ refine_pair(r uint,a Val,b Val) Pair:
 is_pure_bi(b uint) bool {
  b==BI_CAST||b==BI_SIZEOF||b==BI_ALIGNOF||b==BI_ALIGN_UP||b==BI_ASSERT||b==BI_COMPTIME_ERR||b==BI_LOAD||(
   b>=BI_CRC32_U8&&b <=BI_BSWAP64)||b==BI_UMULH}
-is_scalar(sm *Sema,t uint) bool {sm.is_int(t)||t==T_BOOL||sm.is_ptr(t)}
+is_scalar(sm const *Sema,t uint) bool {sm.is_int(t)||t==T_BOOL||sm.is_ptr(t)}
 is_ind_cal(rk uint) bool { !(rk in RK_FN,RK_EXTERN,RK_BUILTIN,RK_ENUM_VAL,RK_METHOD,RK_IFACE_CALL)}
-root_loc(ctx *Ctx,sm *Sema,id uint) uint {cur=id;d=0;
+root_loc(ctx const *Ctx,sm const *Sema,id uint) uint {cur=id;d=0;
  while cur!=NO&&d < 32 {
   ex=&ctx.exprs[cur];ei=&sm.einfo[cur];if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL {return ei.r1};
   if ex.kind in EK_FIELD,EK_INDEX,EK_SLICE {cur=ex.a} else {return NO};d++
  };NO}
-root_self(ctx *Ctx,sm *Sema,id uint) uint {cur=id;d=0;
+root_self(ctx const *Ctx,sm const *Sema,id uint) uint {cur=id;d=0;
  while cur!=NO&&d < 32 {
   ex=&ctx.exprs[cur];ei=&sm.einfo[cur];if ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD {return ei.r2};
   if ex.kind in EK_FIELD,EK_INDEX,EK_SLICE {cur=ex.a} else {return NO};d++
  };NO}
-lhs_mem(ctx *Ctx,sm *Sema,id uint) bool {cur=id;d=0;
+lhs_mem(ctx const *Ctx,sm const *Sema,id uint) bool {cur=id;d=0;
  while cur!=NO&&d < 32 {
   ex=&ctx.exprs[cur];if ex.kind==EK_DEREF {return true};
   if ex.kind in EK_FIELD,EK_INDEX {bt=sm.einfo[ex.a].ty;
@@ -227,7 +227,7 @@ lhs_mem(ctx *Ctx,sm *Sema,id uint) bool {cur=id;d=0;
    cur=ex.a} else {return false};d++
  };true}
 
-_pure_ex(ctx *Ctx,sm *Sema,pf *Vec<byte>,id,dep uint) bool:
+_pure_ex(ctx const *Ctx,sm const *Sema,pf *Vec<byte>,id,dep uint) bool:
  if id==NO {return true}
  ex=&ctx.exprs[id];k=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c
  if k in EK_UNARY,EK_CAST {return _pure_ex(ctx,sm,pf,eb,dep)}
@@ -253,7 +253,7 @@ _pure_ex(ctx *Ctx,sm *Sema,pf *Vec<byte>,id,dep uint) bool:
  if k==EK_MATCH {if !_pure_ex(ctx,sm,pf,ea,dep) {return false};
   for j..ec {ar=ctx.arms[eb+j];if !_pure_blk(ctx,sm,pf,ar.b_s,ar.b_n,dep) {return false}};return true}
  !(k in EK_TRUST,EK_CATCH,EK_LAMBDA)
-_pure_blk(ctx *Ctx,sm *Sema,pf *Vec<byte>,s,n,dep uint) bool:
+_pure_blk(ctx const *Ctx,sm const *Sema,pf *Vec<byte>,s,n,dep uint) bool:
  for i..n:
   st=&ctx.stmts[ctx.ids[s+i]];k=st.kind;sa=st.a;sb=st.b;sc=st.c
   if k in SK_USE,SK_TRUST,SK_DEFER {return false}
@@ -276,7 +276,7 @@ _pure_blk(ctx *Ctx,sm *Sema,pf *Vec<byte>,s,n,dep uint) bool:
    if k==SK_FOR_RANGE&&!_pure_ex(ctx,sm,pf,filter,dep): return false
    if !_pure_blk(ctx,sm,pf,sc,sd,dep): return false
  true
-fn_is_pure(ctx *Ctx,sm *Sema,pf *Vec<byte>,fid,dep uint) bool:
+fn_is_pure(ctx const *Ctx,sm const *Sema,pf *Vec<byte>,fid,dep uint) bool:
  if fid>=pf.len||dep > 6 {return false};st=pf[fid];if st!=0 {return st==2};f=sm.fns[fid]
  if f.recv!=NO||f.has_trust||f.calls_extern||(f.inf_eff & (
   EFF_MEM|EFF_ALLOC|EFF_IO|EFF_NET|EFF_MMIO|EFF_SYNC|EFF_STATE))!=0 {pf[fid]=3;return false}

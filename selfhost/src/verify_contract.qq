@@ -23,7 +23,7 @@ ConElid.has_ens(fid,n uint,rel,unchk bool) bool:
  !(rel&&unchk)&&n > 0&&!(rel&&n <=64&&fid < ens.len&&(ens[fid] & _mask_n(n))==_mask_n(n))
 ConElid.has_any(fid,rn,en uint,rel,unchk bool) bool: has_req(fid,rn,rel,unchk)||has_ens(fid,en,rel,unchk)
 
-pkg has_any_con(sm *Sema,live *Vec<bool>) bool:
+pkg has_any_con(sm const *Sema,live *Vec<bool>) bool:
  for fid..sm.fns.len:
   if live.len > fid&&!live[fid]: continue
   f=&sm.fns[fid]
@@ -51,7 +51,7 @@ pkg con_has_req_edge(c *ConState,fid uint) bool:
  fid < c.has_req_edge.len&&c.has_req_edge[fid]
 
 /// True iff `id` is pure and cannot trap, mutate state, or call arbitrary functions.
-pkg is_trapfree_pure(ctx *Ctx,sm *Sema,id uint) bool:
+pkg is_trapfree_pure(ctx const *Ctx,sm const *Sema,id uint) bool:
  cur=id;d=0
  while cur!=NO&&d < 64:
   d++
@@ -392,7 +392,7 @@ pkg con_apply_ret_sub(v *Ver,e *Env,av,op uint,is_lhs,is_pure bool) uint:
  NO
 
 /// True iff `re` is a pure conjunction of simple comparisons (no `||` / calls) so `req` refinement is exact.
-pkg con_req_is_exact(ctx *Ctx,sm *Sema,id uint) bool:
+pkg con_req_is_exact(ctx const *Ctx,sm const *Sema,id uint) bool:
  if id==NO||id>=ctx.exprs.len: return false
  ex=&ctx.exprs[id];k=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c
  if k==EK_BOOL: return true

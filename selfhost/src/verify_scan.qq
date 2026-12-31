@@ -322,7 +322,7 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
   elif k==SK_DEFER:
    mut_blk(v,sa,sb,w,false)
 
-pkg expr_pure(ctx *Ctx,id uint) bool:
+pkg expr_pure(ctx const *Ctx,id uint) bool:
  cur=id
  while cur!=NO:
   ex=&ctx.exprs[cur]
