@@ -1,18 +1,9 @@
 /// Field selection and backing loans for returned strings.
-import ast.*;import tys.*;import scfg_state.*;import scfg_ir.*;import scfg_sum_util
+import ast.*;import tys.*;import scfg_state.*;import scfg_ir.*;import scfg_sum_util;import scfg_table
 
 // A direct receiver call can forward bytes selected from the first parameter.
 pkg selected(sm *Sema,ty,fields uint) bool:
- if fields==0||fields>>31!=0: return false
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
- inner=sm.tys[ty].a
- if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return false
- sid=sm.tys[inner].a
- if sid>=sm.structs.len: return false
- si=sm.structs[sid]
- for i..31:
-  if (fields & (1<<i))!=0&&(i>=si.f_n||sm.sfields[si.f_s+i].ty!=T_STR): return false
- true
+ fields>>31==0&&scfg_table.text_fields(sm,ty,fields,exact=true)
 
 // Only a literal can rule out unprojected backing from a constructor.
 pkg sibling_backing(cfg const *Scfg,st const *ScfgState,field uint,moved ?*Sema=none) bool:
