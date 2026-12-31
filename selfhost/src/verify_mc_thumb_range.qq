@@ -1,0 +1,292 @@
+/// Unsigned register bounds, stack cells and branch refinements.
+import verify_mc_thumb_decode.*
+import verify_mc_thumb_sum: ThumbSum,ThumbInputs,ThumbFields
+
+_MAX=65535
+_SLOT_BITS=17
+_SLOT_MASK=(1<<_SLOT_BITS)-1
+// Carry after a subtraction proves that the right operand is no larger
+// than the left. With a zero high minuend it also proves a zero high word.
+struct Carry: reg,limit,zero u16
+
+// Limits are exclusive. Zero leaves the value unknown.
+pkg struct ThumbBounds:
+ sums ThumbSum
+ hi u16[15]
+ incoming u16[8]
+ cells word[12]
+ source,next,guard,limit,rhs u16
+ // Increasing or replacing a counter drops its relation to the entry value.
+ lost,smaller,nonzero,tested,remaining u16
+ carry Carry
+ cs,equality bool
+
+_cap(n uint) u16: if n<=_MAX: n as u16 else: 0
+
+pkg ThumbBounds.limit_of(mask uint) uint:
+ if mask==0||mask>=0x8000: 0 else: hi[ctz(mask)] as uint
+
+pkg ThumbBounds.arguments(depth uint) ThumbInputs:
+ args=ThumbInputs{}
+ for i..13: args.hi[i]=hi[i]
+ for i..8:
+  if depth>4*i: args.hi[13+i]=load_at(depth-4*i,4) as u16
+ args
+
+pkg ThumbBounds.project(fields *ThumbFields):
+ for slot in cells:
+  if slot!=0&&_size(slot)==4: fields.put(-((slot as uint & _SLOT_MASK) as int),((slot as uint)>>19) as int)
+
+pkg ThumbBounds.same(b const *ThumbBounds) bool:
+ for i..8:
+  if incoming[i]!=b.incoming[i]: return false
+ if lost!=b.lost||smaller!=b.smaller||nonzero!=b.nonzero||tested!=b.tested||remaining!=b.remaining: return false
+ if !sums.same(&b.sums): return false
+ if source!=b.source||next!=b.next||guard!=b.guard: return false
+ if carry!=b.carry: return false
+ if guard!=0&&(limit!=b.limit||cs!=b.cs||rhs!=b.rhs||equality!=b.equality): return false
+ for i..15:
+  if hi[i]!=b.hi[i]: return false
+ for i..cells.len:
+  if cells[i]!=b.cells[i]: return false
+ true
+
+pkg ThumbBounds.merge(b const *ThumbBounds) ThumbBounds:
+ out=*self
+ for i..8:
+  if b.incoming[i]==0: out.incoming[i]=0
+ out.lost|=b.lost
+ out.smaller&=b.smaller
+ out.nonzero&=b.nonzero
+ out.tested&=b.tested
+ out.remaining&=b.remaining
+ out.sums=sums.merge(&b.sums)
+ if source!=b.source||next!=b.next:
+  out.source=0
+  out.next=0
+ if guard!=b.guard||limit==0||b.limit==0||cs!=b.cs: out.guard=0
+ elif limit<b.limit: out.limit=b.limit
+ if rhs!=b.rhs: out.rhs=0
+ if carry.reg!=b.carry.reg||carry.limit==0||b.carry.limit==0:
+  out.carry.reg=0
+  out.carry.limit=0
+ elif carry.limit<b.carry.limit: out.carry.limit=b.carry.limit
+ out.carry.zero&=b.carry.zero
+ out.equality=equality&&b.equality
+ for i..15:
+  if b.hi[i]==0||(hi[i]!=0&&hi[i]<b.hi[i]): out.hi[i]=b.hi[i]
+ for i..cells.len:
+  slot=cells[i]
+  if slot==0||slot==b.cells[i]: continue
+  value=b.load_at((slot as uint)&_SLOT_MASK,_size(slot))
+  if value==0: out.cells[i]=0
+  elif value>(slot as uint)>>19: out.cells[i]=(slot&0x7ffff)|((value<<19) as word)
+ out
+
+_condition(h uint) uint:
+ if (h & 0xff00)==0xbf00: return (h>>4) & 15
+ if wide(h): (h>>6) & 15 elif (h & 0xf000)==0xd000: (h>>8) & 15 else: 15
+
+ThumbBounds.refine(reg,upper u16):
+ if reg==0||upper==0: return
+ i=ctz(reg)
+ if hi[i]==0||upper<hi[i]: hi[i]=upper
+
+pkg ThumbBounds.edge(h uint,taken bool) ThumbBounds:
+ out=*self
+ cond=_condition(h)
+ out.remaining=if cond==1&&taken: tested else: 0
+ out.tested=0
+ if (h & 0xf500)==0xb100:
+  if taken==((h & 0x800)!=0): out.nonzero|=1<<(h & 7)
+ elif cond in 0,1&&taken==(cond==1): out.nonzero|=tested
+ active=guard!=0&&limit!=0&&cond in 2,3&&cs==(taken==(cond==2))
+ if active: out.refine(guard,limit)
+ if equality&&cond in 8,9&&taken==(cond==9)&&limit!=0: out.refine(guard,_cap((limit as uint)+1))
+ if cond in 2,3&&taken==(cond==2):
+  out.refine(carry.reg,carry.limit)
+  out.refine(carry.zero,1)
+ out.carry=Carry{}
+ out.sums.edge(cond,taken,if active: guard else: 0,limit,rhs,&out.hi)
+ out.guard=0
+ out
+
+// Each spill holds an unsigned bound, access size and distance from entry SP.
+_cell(depth,n uint) uint: depth|((n-1)<<_SLOT_BITS)
+_size(slot word) uint: 1+(((slot as uint)>>_SLOT_BITS)&3)
+
+ThumbBounds.load_at(depth,n uint) uint:
+ for slot in cells:
+  if (slot as uint)&0x7ffff==_cell(depth,n): return (slot as uint)>>19
+ 0
+
+pkg ThumbBounds.store_at(low int,n,value uint):
+ free=cells.len
+ for i..cells.len:
+  slot=cells[i]
+  if slot!=0:
+   start=-((slot as uint & _SLOT_MASK) as int)
+   if n!=0&&(start>=low+(n as int)||low>=start+(_size(slot) as int)): continue
+   cells[i]=0
+  if free==cells.len: free=i
+ if free<cells.len&&low<0&&n in 1,4&&0<value<=256:
+  cells[free]=(_cell((-low) as uint,n)|(value<<19)) as word
+
+// Replacing any subset of bytes with zero cannot increase an unsigned value.
+pkg ThumbBounds.store_limit(mask uint) uint:
+ if popcnt(mask)==1: limit_of(mask) else: 0
+
+ThumbBounds.read_at(op ThumbOp,h,k uint,low int,span uint) uint:
+ if (h & 0xf800)==0x9800||(h & 0xfff0)==0xf8d0:
+  if span==0&&low<0&&op.stack_bytes==4: return load_at((-low) as uint,4)
+ elif (h & 0xfff0) in 0xf810,0xf890||(h & 0xf800)==0x7800:
+  // Zero-extending byte loads, including bounded lookups in a local array.
+  if op.stack_bytes==0||span>=cells.len||low+(span as int)>=0: return 256
+  max=0
+  for i..span+1:
+   v=load_at(((-low) as uint)-i,1)
+   if v==0: return 256
+   if v>max: max=v
+  return max
+ 0
+
+ThumbBounds.scalar(op ThumbOp,h,k uint) uint:
+ if h<0x800:
+  n=limit_of(op.reads)
+  return if n==0: 0 else: ((n-1)<<(h>>6))+1
+ if (h & 0xf800)==0x2000: return 1+(h & 255)
+ if (h & 0xff00)==0x4600: return limit_of(op.reads)
+ if op.add_left!=0:
+  a=limit_of(op.add_left as uint)
+  b=limit_of(op.add_right as uint)
+  return if a==0||b==0: 0 else: a+((b-1)<<op.shift)
+ if !wide(h): return 0
+ if (h & 0xffef)==0xea4f&&(k & 48)==0:
+  n=limit_of(1<<(k & 15))
+  return if n==0: 0 else: ((n-1)<<thumb_shift(k))+1
+ if (k & 0x8000)==0:
+  n=thumb_imm(thumb_imm12(h,k)) as uint
+  if (h & 0xfbef)==0xf04f||(h & 0xfbe0)==0xf000: return n+1
+  if (h & 0xfbe0)==0xf1c0&&0<limit_of(op.reads)<=n+1: return n+1
+  if (h & 0xfbf0)==0xf240: return thumb_imm12(h,k)+((h & 15)<<12)+1
+ 0
+
+// The right register also identifies the checked length until a write replaces it.
+_compare_regs(b const *ThumbBounds,left,right uint) (uint,uint,uint):
+ n=b.limit_of(1<<right)
+ (1<<left,if n>0: n-1 else: 0,1<<right)
+
+_comparison(b const *ThumbBounds,h,k uint) (uint,uint,uint):
+ if (h & 0xf800) in 0x2800,0x3800: return (1<<((h>>8)&7),h & 255,0)
+ if (h & 0xfe00)==0x1e00: return (1<<((h>>3)&7),(h>>6)&7,0)
+ if (h & 0xfbf0)==0xf1b0&&(k & 0x8000)==0: return (1<<(h & 15),thumb_imm(thumb_imm12(h,k)) as uint,0)
+ if (h & 0xfe00)==0x1a00: return _compare_regs(b,(h>>3)&7,(h>>6)&7)
+ if (h & 0xfff0)==0xebb0&&(k & 0x70f0)==0: return _compare_regs(b,h & 15,k & 15)
+ (0,0,0)
+
+pkg ThumbBounds.forget_cells():
+ store_at(0,0,0)
+ for i..8: incoming[i]=0
+
+pkg ThumbBounds.advance(op ThumbOp,h,k,depth,span uint) ThumbBounds:
+ if op.kind==TH_COND: return edge(h,false)
+ out=*self
+ writes=(op.writes|(if op.delta!=0: op.base else: 0)) as u16
+ out.nonzero&=~writes
+ out.smaller&=~writes
+ out.remaining=0
+ if (h & 0xf8ff)==0x3801&&(nonzero & writes & ~lost)!=0:
+  // SUBS #1 on a nonzero value cannot wrap. A following BNE can prove
+  // the next iteration's precondition after a flag-preserving store.
+  out.smaller|=writes
+  out.tested=writes
+ else:
+  out.lost|=writes
+  if !op.keeps_flags(h,k)||(tested & writes)!=0: out.tested=0
+ if (writes & (source|next))!=0:
+  out.source=0
+  out.next=0
+ bits=writes
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  out.hi[i]=0
+ out.guard=0
+ out.equality=false
+ out.carry=Carry{}
+ low=op.stack_off-(depth as int)
+ out.sums=sums.transfer(op,h,k,low,span,writes)
+ zero u16=0
+ for i..15:
+  if hi[i]==1: zero|=1<<i
+ out.sums.advance(op,h,k,zero)
+ out.rhs=0
+ out.sums.remember(op,&hi)
+ if op.stack_store:
+  value=if span==0: store_limit(op.push) else: 0
+  out.store_at(low,op.stack_bytes,value)
+  if span==0&&op.stack_bytes>4:
+   regs=op.push
+   while regs!=0:
+    i=ctz(regs)
+    regs&=regs-1
+    out.store_at(low+thumb_lane(h,k,op.push,i),4,hi[i] as uint)
+ if op.stack_store&&op.stack_bytes==0&&store_limit(op.push)!=1:
+  for i..8: out.incoming[i]=0
+ if op.arg<0&&op.kind in TH_NEXT,TH_RETURN:
+  out.store_at(-(depth as int),(-op.arg) as uint,0)
+  out.sums.invalidate(-(depth as int),(-op.arg) as uint)
+ if op.kind!=TH_NEXT: return out
+ if popcnt(op.writes)==1:
+  n=if op.width!=0||op.stack_bytes!=0: read_at(op,h,k,low,span) else: scalar(op,h,k)
+  i=ctz(op.writes)
+  out.hi[i]=if n!=0: _cap(n) else: out.sums.word_limit(i)
+  if out.hi[i]==1&&out.sums.tail.base!=0: out.sums.tail.within|=1<<i
+ if !op.stack_store&&op.stack_bytes>=4&&span==0:
+  regs=op.writes
+  while regs!=0:
+   i=ctz(regs)
+   regs&=regs-1
+   at=low+thumb_lane(h,k,op.writes,i)
+   if at<0&&op.stack_bytes>4: out.hi[i]=load_at((-at) as uint,4) as u16
+   elif 0<=at<32&&(at & 3)==0: out.hi[i]=incoming[(at as uint)/4]
+ if op.delta==1&&op.base==0&&op.reads!=0&&(op.reads & 0xa000)==0&&op.reads!=op.writes:
+  out.source=op.reads as u16
+  out.next=writes
+ bit,bound,right_reg=_comparison(self,h,k)
+ if right_reg!=0&&bit!=0&&(bit & 0xa000)==0:
+  out.carry=Carry{reg=right_reg as u16 limit=limit_of(bit) as u16}
+ reverse=(h & 0xfbf0)==0xf1d0&&(k & 0x8000)==0&&(h & 13)!=13
+ if reverse:
+  bit=1<<(h & 15)
+  bound=1+(thumb_imm(thumb_imm12(h,k)) as uint)
+ if bit!=0&&(bit & 0xa000)==0&&bound>0:
+  out.cs=reverse
+  out.equality=!reverse
+  if bit==(source as uint):
+   out.guard=next
+   out.limit=_cap(bound+1)
+  else:
+   out.guard=bit as u16
+   out.limit=_cap(bound)
+   out.rhs=right_reg as u16
+ else:
+  // A high subtract with zero on one side can preserve one implication.
+  left=(h & 0xfff0)==0xeb70&&(h & 15)!=15&&hi[h & 15]==1
+  right=(h & 0xfff0)==0xf170&&(k & 0xf0ff)==0
+  if (h & 0xfff0)==0xeb70&&(k & 0x70f0)==0&&(k & 15)!=15&&hi[k & 15]==1: right=true
+  keep=op.keeps_flags(h,k)
+  if keep||left: out.carry=carry
+  if left&&(k & 0x70f0)==0: out.carry.zero=1<<(k & 15)
+  if guard!=0&&(keep||(cs&&left)||(!cs&&right)):
+   out.guard=guard
+   out.rhs=rhs
+   out.equality=keep&&equality
+ if (out.guard & writes)!=0: out.guard=0
+ if (out.rhs & writes)!=0: out.rhs=0
+ if (h & 0xff00)==0x4600&&op.reads==(guard as uint):
+  out.guard=writes
+  out.rhs=0
+ out.carry.reg&=~writes
+ out.carry.zero&=~writes
+ out

@@ -1,46 +1,47 @@
 import verify_mc_thumb: StackBudget,StackState,verify_raw
-import verify_mc_thumb_decode: ThumbOp,TH_NEXT,TH_CALL,TH_RETURN
+import verify_mc_thumb_decode: ThumbOp,TH_NEXT,TH_CALL,TH_RETURN,TH_SP_UNKNOWN
+import verify_mc_thumb_frame: FrameRegs,ThumbAddress,ThumbStores
+import verify_mc_thumb_range: ThumbBounds
 
 _u16(b *str.Buf,w uint) uses alloc:
- b.push_byte(w as byte);b.push_byte((w>>8) as byte)
+ b.push_byte(w as byte)
+ b.push_byte((w>>8) as byte)
 
 _image(body const []uint) str.Buf uses alloc:
  b=str.buf_new()
  for w in [0,0x2001,0x41,0]: _u16(&b,w)
- for _..14 {_u16(&b,0x49);_u16(&b,0)}
+ for _..14:
+  _u16(&b,0x49)
+  _u16(&b,0)
  for w in [0x2000,0x2100,0xf000,0xf802,0xbf30,0xe7fd]: _u16(&b,w)
  for w in body: _u16(&b,w)
  b
 
-_stack_error(body const []uint,want str) bool uses alloc:
+_stack_error(body const []uint,want str,capped bool=true) bool uses alloc:
  use image=_image(body)
  use budget=StackBudget{limit=64}
- result=verify_raw(image.as_str(),image.len,&budget)
+ result=if capped: verify_raw(image.as_str(),image.len,&budget) else: verify_raw(image.as_str(),image.len)
  !result.ok&&result.err==want
 
-_stack_error_without_budget(body const []uint,want str) bool uses alloc:
+_peak(body const []uint,n uint,check_limit bool=false) bool uses alloc:
  use image=_image(body)
- result=verify_raw(image.as_str(),image.len)
- !result.ok&&result.err==want
+ use budget=StackBudget{limit=n}
+ r=verify_raw(image.as_str(),image.len,&budget)
+ if !r.ok||budget.peak!=n: return false
+ if !check_limit: return true
+ budget.limit=n-1
+ r=verify_raw(image.as_str(),image.len,&budget)
+ !r.ok&&budget.peak==n
 
 test "Thumb machine stack walk measures balanced SP updates and modified immediates":
- use image=_image([0xb081,0xb001,0xf1ad,0x0d04,0xf10d,0x0d04,0x4770])
- use budget=StackBudget{limit=4}
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(result.ok&&budget.peak==4)
+ assert(_peak([0xb081,0xb001,0xf1ad,0x0d04,0xf10d,0x0d04,0x4770],4))
 
 test "Thumb machine stack walk measures large ADDW and SUBW adjustments":
- use image=_image([0xf6ad,0x4d08,0xf60d,0x4008,0xf60d,0x4d08,0x4770])
- use budget=StackBudget{limit=3080}
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(result.ok&&budget.peak==3080)
- budget.limit=3079
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(!result.ok&&budget.peak==3080)
+ assert(_peak([0xf6ad,0x4d08,0xf60d,0x4008,0xf60d,0x4d08,0x4770],3080,true))
 
 test "Thumb machine stack walk rejects unbalanced returns and unknown SP writes":
  assert(_stack_error([0xb081,0x4770],"Thumb return leaves an allocated stack frame"))
- assert(_stack_error_without_budget([0xb081,0x4770],"Thumb return leaves an allocated stack frame"))
+ assert(_stack_error([0xb081,0x4770],"Thumb return leaves an allocated stack frame",false))
  assert(_stack_error([0x4685,0x4770],"unknown Thumb stack pointer adjustment"))
 
 test "Thumb machine stack walk rejects conditional updates and inconsistent joins":
@@ -48,33 +49,18 @@ test "Thumb machine stack walk rejects conditional updates and inconsistent join
  assert(_stack_error([0xd100,0xb081,0x4770],"inconsistent Thumb stack depths at an instruction"))
 
 test "Thumb machine stack walk follows a conditional return's fallthrough":
- use image=_image([0xbf08,0x4770,0xb081,0xb001,0x4770])
- use budget=StackBudget{limit=4}
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(result.ok&&budget.peak==4)
-
- use pop=_image([0xb510,0xbf08,0xbd10,0xb082,0xb002,0xbd10])
- budget.limit=16
- result_pop=verify_raw(pop.as_str(),pop.len,&budget)
- assert(result_pop.ok&&budget.peak==16)
-
+ assert(_peak([0xbf08,0x4770,0xb081,0xb001,0x4770],4))
+ assert(_peak([0xb510,0xbf08,0xbd10,0xb082,0xb002,0xbd10],16))
 test "Thumb machine stack walk follows paired predicated restores and returns":
  for it in [0xbf04,0xbf1c]:
-  use image=_image([0xb081,it,0xb001,0x4770,0xb001,0x4770])
-  use budget=StackBudget{limit=4}
-  result=verify_raw(image.as_str(),image.len,&budget)
-  assert(result.ok&&budget.peak==4)
+  assert(_peak([0xb081,it,0xb001,0x4770,0xb001,0x4770],4))
+  use pair=_image([0xb510,0xb081,it,0xb001,0xe8bd,0x8010,0xb001,0xbd10])
+  assert(verify_raw(pair.as_str(),pair.len).ok)
  assert(_stack_error([0xb081,0xbf0c,0xb001,0x4770,0xb001,0x4770],"conditional Thumb stack adjustment"))
  assert(_stack_error([0xb082,0xbf04,0xb001,0x4770,0xb002,0x4770],"Thumb return leaves an allocated stack frame"))
 
 test "Thumb machine stack walk adds each callee peak at the call-site depth":
- use image=_image([0xb510,0xf000,0xf803,0xb082,0xb002,0xbd10,0xb083,0xb003,0x4770])
- use budget=StackBudget{limit=20}
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(result.ok&&budget.peak==20)
- budget.limit=19
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(!result.ok&&budget.peak==20)
+ assert(_peak([0xb510,0xf000,0xf803,0xb082,0xb002,0xbd10,0xb083,0xb003,0x4770],20,true))
 
 test "Thumb machine stack walk rejects recursion and framed tail branches":
  assert(_stack_error([0xf7ff,0xfffe,0x4770],"recursive Thumb machine call chain"))
@@ -98,10 +84,31 @@ test "Thumb stack state bounds complete SP access intervals":
  assert(below.err=="Thumb stack access outside its allocated frame")
 
 test "Thumb verification bounds SP-relative reads from reset and allocated frames":
- assert(_stack_error_without_budget([0x9800,0x4770],"Thumb stack read above the initial stack pointer"))
+ assert(_stack_error([0x9800,0x4770],"Thumb stack read above the initial stack pointer",false))
  use image=_image([0xb081,0x9000,0x9800,0xb001,0x4770])
  result=verify_raw(image.as_str(),image.len)
  assert(result.ok)
+
+test "Thumb indexed reads and adjusted bases include the full address range":
+ above="Thumb stack read above the initial stack pointer"
+ assert(_stack_error([0xb081,0x4668,0x2164,0x5842,0xb001,0x4770],above))
+ use indexed=_image([0xb082,0x4668,0x2104,0x5842,0xb002,0x4770])
+ assert(verify_raw(indexed.as_str(),indexed.len).ok)
+ // ADD and both operand orders of ADDS. The last word fits at offset four.
+ for add in [0x4408,0x1840,0x1808]:
+  assert(_stack_error([0xb081,0x4668,0x2164,add,0x6802,0xb001,0x4770],above))
+  use adjusted=_image([0xb082,0x4668,0x2104,add,0x6802,0xb002,0x4770])
+  assert(verify_raw(adjusted.as_str(),adjusted.len).ok)
+
+test "Thumb indexed reads retain a checked slice end at the loop header":
+ // r1 + r2 < 16. Read from SP + r1 + r3, starting at zero and continuing while r3 < r2.
+ for check in [0x1a99,0x2b03]:
+  for load_op in [0x5cc1,0x5ac1]:
+   use image=_image([0xb084,0xf001,0x010f,0xf002,0x020f,0x188b,0x2b10,0xd206,
+    0xa800,0x4408,0x2300,load_op,0x3301,check,0xd3fb,0xb004,0x4770])
+   r=verify_raw(image.as_str(),image.len)
+   // The first halfword can cross the end. Comparing against three loses the length bound.
+   assert(if check==0x1a99&&load_op==0x5cc1: r.ok else: !r.ok&&r.err=="Thumb stack read above the initial stack pointer")
 
 test "Thumb stack read bounds propagate across direct calls":
  use bad=_image([0xb500,0xf000,0xf801,0xe002,0x9801,0x4770,0xbf00,0xbd00])
@@ -138,7 +145,346 @@ test "Thumb stack state protects the saved link including partial stores":
  assert(release.path.step(ThumbOp{kind=TH_RETURN}).err=="Thumb return has no known entry link")
 
 test "Thumb verifies Clang stack aggregate transfers without writeback":
- use image=_image([0xb084,0xe88d,0x000f,0xe89d,0x000f,0xb004,0x4770])
- use budget=StackBudget{limit=16}
- result=verify_raw(image.as_str(),image.len,&budget)
- assert(result.ok&&budget.peak==16)
+ assert(_peak([0xb084,0xe88d,0x000f,0xe89d,0x000f,0xb004,0x4770],16))
+
+// Save r4 and LR above sixteen bytes of local storage, then restore both.
+_frame_access(ops const []uint,want str="") bool uses alloc:
+ use image=_image([0xb510,0xb084])
+ for w in ops: _u16(&image,w)
+ for w in [0xb004,0xbd10]: _u16(&image,w)
+ r=verify_raw(image.as_str(),image.len)
+ r.ok==(want=="")&&r.err==want
+
+test "Thumb frame stores protect the same words through SP and a copied base":
+ saved="Thumb stack store overlaps a saved register"
+ assert(_frame_access([0x9004],saved))
+ assert(_frame_access([0xab04,0x70d8],saved)) // ADD from SP, STRB at the last byte of r4
+ assert(_frame_access([0x466a,0x4613,0xf8a3,0x0013],"Thumb stack store overlaps a saved return link")) // unaligned STRH crosses into LR
+ assert(_frame_access([0xf10d,0x0808,0xf1a8,0x0808,0xe9c8,0x0103],saved)) // two words through an adjusted high register
+ assert(_frame_access([0x466b,0xb082,0x6118,0xb002],saved)) // SP changes after the copy
+ assert(_frame_access([0x466b,0xf843,0x0b10,0x6019],saved)) // second store uses the updated base
+ assert(_frame_access([0xf10d,0x0808,0xe888,0x0003])) // two local words end immediately below r4
+
+test "Thumb frame addresses join conservatively and clear on replacement":
+ uncertain="unknown Thumb stack store address"
+ assert(_frame_access([0x466b,0x2800,0xbf18,0x3304,0x6018],uncertain))
+ assert(_frame_access([0x466b,0x6018,0x3304,0x2801,0xd1fb],uncertain))
+ assert(_frame_access([0x466b,0x5458],uncertain))
+ assert(_frame_access([0x466b,0x2800,0xd000,0x466b,0x6018]))
+ assert(_frame_access([0x466b,0x2800,0xd000,0x3304,0x2300,0x6018]))
+ assert(_frame_access([0x466b,0x9b00,0x6198]))
+
+test "Thumb local spills retain the frame address across reloads":
+ link="Thumb stack store overlaps a saved return link"
+ unknown="unknown Thumb stack store address"
+ assert(_frame_access([0x466b,0x9300,0x2300,0x9b00,0x6158],link))
+ assert(_frame_access([0x466b,0x9300,0x2300,0x9b00,0x60d8]))
+ assert(_frame_access([0x466b,0x601b,0x681a,0x6150],link))
+ assert(_frame_access([0x466b,0x9300,0x7018,0x9b00,0x6018],unknown))
+ assert(_frame_access([0x466b,0x9300,0x9000,0x9b00,0x6158]))
+ assert(_frame_access([0x466b,0x2800,0xbf08,0x9300,0x9b00,0x6018],unknown))
+ assert(_frame_access([0x466b,0xe9cd,0x3000,0xe9dd,0x2100,0x6150],link)) // STRD r3,r0 and LDRD r2,r1
+ assert(_frame_access([0x466b,0xb408,0x2300,0xbc04,0x6150],link)) // PUSH r3 and POP r2
+ assert(_frame_access([0x466b,0x9300,0xb001,0xb081,0x9b00,0x6158])) // released word
+
+// Keep the store in the caller, immediately after BL. The callee follows POP.
+_after_call(base,store uint,callee const []uint,want str="") bool uses alloc:
+ use image=_image([0xb510,0xb084,base,0xf000,0xf803,store,0xb004,0xbd10])
+ for w in callee: _u16(&image,w)
+ r=verify_raw(image.as_str(),image.len)
+ r.ok==(want=="")&&r.err==want
+
+test "Thumb direct returns retain frame offsets in untouched argument registers":
+ assert(_after_call(0x4668,0x6141,[0x4770],"Thumb stack store overlaps a saved return link"))
+ assert(_after_call(0x4668,0x60c1,[0x4770])) // STR r1 just below the saved r4
+
+test "Thumb callee stores through frame arguments include writes of zero":
+ for value in [0,1]:
+  assert(_after_call(0xab05,0x9000,[0x2000+value,0x7018,0x4770],"Thumb stack store overlaps a saved return link"))
+  assert(_after_call(0xab04,0x9000,[0x2000+value,0x7018,0x4770],"Thumb stack store overlaps a saved register"))
+  assert(_after_call(0xab03,0x9000,[0x2000+value,0x6018,0x4770]))
+ assert(_after_call(0x466b,0x9000,[0x6158,0x4770],"Thumb stack store overlaps a saved return link"))
+ // Copy the base, adjust it and pass it through a second call.
+ assert(_after_call(0x466b,0x9000,[0xb510,0x461a,0x3214,0xf000,0xf801,0xbd10,0x7010,0x4770],"Thumb stack store overlaps a saved return link"))
+ assert(_after_call(0x466b,0x9000,[0xb510,0x461a,0x320f,0xf000,0xf801,0xbd10,0x7010,0x4770]))
+
+test "Thumb direct calls require proof of register preservation on every return":
+ uncertain="unknown Thumb stack store address"
+ assert(_after_call(0x466c,0x6020,[0x3414,0x4770],uncertain)) // ADD r4, #20
+ assert(_after_call(0x466c,0x6020,[0x2800,0xbf08,0x4770,0x3414,0x4770],uncertain))
+ assert(_after_call(0x466c,0x6020,[0xb510,0x3414,0xbd10])) // PUSH and POP restore r4
+ assert(_after_call(0x466c,0x6020,[0xb520,0x3414,0xbd10],uncertain)) // POP loads a different register's word
+ assert(_after_call(0x466c,0x6020,[0x2400,0x4770])) // MOVS replaces the base on every path
+ assert(_after_call(0x466c,0x6020,[0x2800,0xbf18,0x2400,0x4770],uncertain))
+
+test "Thumb unsigned high subtraction proves a low index only on the no-borrow edge":
+ unknown="unknown Thumb stack store address"
+ // r3 = SP. Carry out of 0 - high - borrow implies low <= 15.
+ assert(_frame_access([0x466b,0x2000,0xf1d1,0x040f,0xeb70,0x0402,0xd300,0x5458]))
+ assert(_frame_access([0x466b,0x2000,0xf1d1,0x0410,0xeb70,0x0402,0xd300,0x5458],"Thumb stack store overlaps a saved register"))
+ assert(_frame_access([0x466b,0x2001,0xf1d1,0x040f,0xeb70,0x0402,0xd300,0x5458],unknown))
+ assert(_frame_access([0x466b,0x2000,0xf1d1,0x040f,0xeb70,0x0402,0xd200,0x5458],unknown))
+ assert(_frame_access([0x466b,0x2000,0xf1d1,0x040f,0xeb70,0x0402,0x2900,0xd300,0x5458],unknown))
+
+test "Thumb indexed stores include the shift and last byte on every incoming edge":
+ unknown="unknown Thumb stack store address"
+ assert(_frame_access([0x466b,0x2904,0xd201,0xf843,0x0021])) // word at SP + 4*i
+ assert(_frame_access([0x466b,0x2904,0xd203,0x2905,0xd201,0xf843,0x0021])) // keep the tighter bound
+ assert(_frame_access([0x466b,0x2101,0x2964,0xd200,0x5c58])) // a coarse upper bound on a load does not require a larger caller frame
+ assert(_frame_access([0x466b,0x2905,0xd201,0xf843,0x0021],"Thumb stack store overlaps a saved register"))
+ assert(_frame_access([0x466b,0x2910,0xd200,0x5258],"Thumb stack store overlaps a saved register")) // halfword at SP + 15
+ assert(_frame_access([0x466b,0x2910,0xd201,0x3101,0x5458],unknown))
+ assert(_frame_access([0x466b,0xd001,0x2910,0xd200,0x5458],unknown))
+
+test "Thumb loop tests the old index and carries its successor over a back edge":
+ unknown="unknown Thumb stack store address"
+ // r2 = r0 + 1. A borrow after subtracting 15 from the old pair implies r2 <= 15.
+ assert(_frame_access([0x466b,0x2000,0x5418,0x1c42,0x380f,0xf171,0x0000,0x4610,0xd3f8]))
+ assert(_frame_access([0x466b,0x2000,0x5418,0x1c42,0x3810,0xf171,0x0000,0x4610,0xd3f8],"Thumb stack store overlaps a saved register"))
+ assert(_frame_access([0x466b,0x2000,0x5418,0x1c42,0x380f,0xf171,0x0001,0x4610,0xd3f8],unknown))
+ assert(_frame_access([0x466b,0x2000,0x5418,0x1c42,0x380f,0xf171,0x0000,0x4618,0xd3f8],unknown))
+
+test "Thumb index bounds follow predication, POP and the callee register summary":
+ unknown="unknown Thumb stack store address"
+ assert(_frame_access([0x466b,0x2100,0x2800,0xbf08,0x2110,0x5458],"Thumb stack store overlaps a saved register"))
+ assert(_frame_access([0x466b,0xb402,0x2100,0xbc02,0x5458],unknown))
+ for restore in [false,true]:
+  use image=_image([0xb510,0xb084,0x466b,0x2400,0xf000,0xf803,0x5518,0xb004,0xbd10])
+  if restore: _u16(&image,0xb410)
+  _u16(&image,0x2410)
+  if restore: _u16(&image,0xbc10)
+  _u16(&image,0x4770)
+  r=verify_raw(image.as_str(),image.len)
+  assert(if restore: r.ok else: !r.ok&&r.err==unknown)
+
+test "Thumb aligned bases include the full store width and scaled index":
+ // r1 = 12 - (r1 & 12). Adding it to SP leaves at least one word.
+ saved="Thumb stack store overlaps a saved register"
+ assert(_frame_access([0xf001,0x010c,0xf1c1,0x010c,0xeb0d,0x0301,0x6018]))
+ assert(_frame_access([0xf001,0x010c,0xf1c1,0x010d,0xeb0d,0x0301,0x6018],saved))
+ assert(_frame_access([0xf001,0x010f,0xf1c1,0x010c,0xeb0d,0x0301,0x6018],"unknown Thumb stack store address"))
+ assert(_frame_access([0x2904,0xd202,0xeb0d,0x0381,0x6018]))
+ assert(_frame_access([0x2905,0xd202,0xeb0d,0x0381,0x6018],saved))
+
+test "Thumb comparison carries require a zero high subtrahend without rotation":
+ // SUBS compares r1 with 16. An RRX of a zero register can include the low carry.
+ unknown="unknown Thumb stack store address"
+ assert(_frame_access([0x466b,0x2000,0xf1b1,0x0410,0xeb70,0x0400,0xd200,0x5458]))
+ assert(_frame_access([0x466b,0x2000,0xf1b1,0x0410,0xeb70,0x0430,0xd200,0x5458],unknown))
+ assert(_frame_access([0x466b,0x2000,0xf1b1,0x0410,0xeb70,0x0400,0x2a01,0xd200,0x5458],unknown))
+
+test "Thumb spill bounds survive only disjoint stores and live stack slots":
+ unknown="unknown Thumb stack store address"
+ // Reload a byte index from a complete word. Any byte of that word may change it.
+ assert(_frame_access([0x466b,0x210f,0x9100,0x7118,0x9900,0x5458]))
+ assert(_frame_access([0x466b,0x210f,0x9100,0x70d8,0x9900,0x5458],unknown))
+ assert(_frame_access([0x466b,0x210f,0x9100,0xb001,0xb081,0x9900,0x5458],unknown))
+ assert(_frame_access([0x466b,0x210f,0x9100,0x2110,0x9100,0x9900,0x5458],"Thumb stack store overlaps a saved register"))
+
+test "Thumb caller spill bounds can cross zero stores only":
+ for value in [0,16]:
+  // Pass the local word to a callee, then load and use its value as an index.
+  use image=_image([0xb510,0xb084,0x466b,0x210f,0x9100,0xf000,0xf804,0x9900,0x5458,0xb004,0xbd10])
+  _u16(&image,0x2000+value)
+  _u16(&image,0x7018)
+  _u16(&image,0x4770)
+  r=verify_raw(image.as_str(),image.len)
+  assert(if value==0: r.ok else: !r.ok&&r.err=="unknown Thumb stack store address")
+
+test "Thumb countdown stores use the caller's byte count only after a nonzero guard":
+ for count in [16,17]:
+  for guard in [0xb119,0xbf00]:
+   // The helper decrements r1, clears byte r1 and repeats until zero.
+   use image=_image([0xb510,0xb084,0x4668,0x2100+count,0xf000,0xf802,0xb004,0xbd10,
+    guard,0x2200,0x3901,0x5442,0xd1fc,0x4770])
+   r=verify_raw(image.as_str(),image.len)
+   if guard==0xbf00: assert(!r.ok&&r.err=="unknown Thumb stack store address")
+   elif count==16: assert(r.ok)
+   else: assert(!r.ok&&r.err=="Thumb stack store overlaps a saved register")
+
+test "Thumb loop widening drops a frame range that grows on each trip":
+ // r3 starts at SP. The increment comes from another register.
+ assert(_frame_access([0x466b,0x2101,0x7018,0xeb03,0x0301,0x2800,0xd1fa],"unknown Thumb stack store address"))
+
+test "Thumb forward byte loops charge one increment per remaining byte":
+ for count in [16,17]:
+  for stride in [1,2]:
+   use image=_image([0xb510,0xb084,0x4668,0x2100+count,0xf000,0xf802,0xb004,0xbd10,
+    0xb121,0x2200,0x7002,0x3000+stride,0x3901,0xd1fb,0x4770])
+   r=verify_raw(image.as_str(),image.len)
+   if stride==2: assert(!r.ok&&r.err=="unknown Thumb stack store address")
+   elif count==16: assert(r.ok)
+   else: assert(!r.ok&&r.err=="Thumb stack store overlaps a saved register")
+
+test "Thumb a wide comparison can be the first instruction":
+ for n in [16,17]:
+  use image=_image([0xf1b1,0x0f00+n,0xd205,0xb510,0xb084,0x466b,0x5458,0xb004,0xbd10,0x4770])
+  r=verify_raw(image.as_str(),image.len)
+  assert(if n==16: r.ok else: !r.ok&&r.err=="Thumb stack store overlaps a saved register")
+
+test "Thumb wider arguments revisit a callee without reusing its old stack state":
+ for last in [15,16]:
+  // Same entry, two calls. The child reloads the first argument word above its frame.
+  use image=_image([0xb510,0xb081,0x2107,0x9100,0xf000,0xf806,0x2100+last,0x9100,0xf000,0xf802,0xb001,0xbd10,
+   0xb510,0xb084,0x466b,0x9906,0x5458,0xb004,0xbd10])
+  r=verify_raw(image.as_str(),image.len)
+  assert(if last==15: r.ok else: !r.ok&&r.err=="Thumb stack store overlaps a saved register")
+
+// The two-word addition must not carry out. Its result must fit in the remaining count.
+// Reload the length and check an independent low index against it before STRB.
+_counted_access(top,carry,high,overlap,check uint,want str="") bool uses alloc:
+ _frame_access([0x2303,0x220c,0xeb03,0x0402,top,0xd21c,
+  0xeb0d,0x0603,0x9d00,0x9f01,0x1948,0xeb57,0x0407,0xf04f,0x0700,0xf157,0x0300,carry,
+  0xebb2,0x0300,0xeb77,high,0xd30b,0xeb06,0x0001,overlap,0x9d00,0x9f01,0x9a02,
+  0xebb2,0x0305,0xeb71,0x0307,check,0x5484],want)
+
+test "Thumb two-word end checks require both carries and the original count":
+ unknown="unknown Thumb stack store address"
+ assert(_counted_access(0x2c10,0xd110,0x0304,0xbf00,0xd200))
+ assert(_counted_access(0x2c11,0xd110,0x0304,0xbf00,0xd200,"Thumb stack store overlaps a saved register"))
+ assert(_counted_access(0x2c10,0xd010,0x0304,0xbf00,0xd200,unknown))
+ assert(_counted_access(0x2c10,0xd110,0x0305,0xbf00,0xd200,unknown))
+ assert(_counted_access(0x2c10,0xd110,0x0304,0x9100,0xd200,unknown))
+ assert(_counted_access(0x2c10,0xd110,0x0304,0xbf00,0xd300,unknown))
+
+test "Thumb unknown frame loads transfer the base or index origin":
+ for i..2:
+  r=FrameRegs{}
+  bounds=ThumbBounds{}
+  r.derived=1<<i
+  r.addresses[i]=ThumbAddress{bits=0x2000 off=TH_SP_UNKNOWN}
+  op=ThumbOp{kind=TH_NEXT writes=4 base=1 index=2 width=4}
+  _=r.advance(op,0,0,8,0,0,&bounds)
+  assert((r.derived & 4)!=0&&r.addresses[2].off==TH_SP_UNKNOWN)
+  op.index=0
+  op.base=8
+  _=r.advance(op,0,0,8,0,0,&bounds)
+  assert((r.derived & 4)==0)
+
+test "Thumb incoming stack words retain a possible caller frame":
+ r=FrameRegs{}
+ bounds=ThumbBounds{}
+ op=ThumbOp{kind=TH_NEXT writes=1 stack_bytes=4 stack_off=8}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ callee=ThumbStores{}
+ out=ThumbStores{}
+ parent=FrameRegs{}
+ callee.add(r.addresses[0],4)
+ parent.spills.keep(-16,ThumbAddress{bits=0x2000 off=-4})
+ _,bad=parent.apply(&callee,&out,16,4)
+ assert(bad=="Thumb stack store overlaps a saved return link")
+ _=parent.spills.forget(-16,4,true)
+ parent.spills.keep(-16,ThumbAddress{bits=0x2000 off=-8})
+ _,ok=parent.apply(&callee,&out,16,4)
+ assert(ok.len==0)
+ op.stack_off=4
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ assert(r.derived==0)
+ _=r.advance(op,0,0,8,1,0,&bounds)
+ assert(r.derived==1)
+
+test "Thumb partial spills preserve origins only across overlapping loads":
+ for n..2:
+  r=FrameRegs{}
+  bounds=ThumbBounds{}
+  r.addresses[0]=ThumbAddress{bits=0x2000 off=-4}
+  op=ThumbOp{kind=TH_NEXT stack_store=true stack_bytes=n+1 push=1}
+  _=r.advance(op,0,0,8,0,0,&bounds)
+  v=r.spills.reload(-8,4)
+  assert(v.bits==0x2000&&v.off==TH_SP_UNKNOWN)
+  assert(r.spills.reload(-6,2).bits==0)
+  op.push=2
+  _=r.advance(op,0,0,8,0,0,&bounds)
+  assert(r.spills.reload(-8,4).bits==0)
+
+test "Thumb mixed spill widths join without dropping the high bytes":
+ a=FrameRegs{}
+ b=FrameRegs{}
+ a.spills.keep(-8,ThumbAddress{bits=0x2000 off=-4})
+ // Four possible bytes do not make a single whole-word reload.
+ part=ThumbOp{kind=TH_NEXT writes=1 width=2 stack_bytes=4}
+ state=ThumbBounds{}
+ _=a.advance(part,0,0,8,2,0,&state)
+ assert(a.addresses[0].bits==0x2000&&a.addresses[0].off==TH_SP_UNKNOWN)
+ b.spills.keep(-8,ThumbAddress{bits=2 off=-8})
+ partial=ThumbOp{kind=TH_NEXT stack_store=true stack_bytes=1 push=1}
+ b.addresses[0]=ThumbAddress{bits=4 off=-12}
+ bounds=ThumbBounds{}
+ _=b.advance(partial,0,0,8,0,0,&bounds)
+ assert(b.spills.reload(-8,4).bits==6)
+ _=a.spills.merge(&b.spills,false)
+ assert(a.spills.reload(-8,4).bits==0x2006)
+ _=a.spills.forget(-8,4,true)
+ assert(a.spills.reload(-8,4).bits==0)
+
+test "Thumb frame saves include the entire register list":
+ assert(_stack_error([0xb510,0x46ee,0xb500,0xbc01,0x6041,0xbd10],"Thumb stack store overlaps a saved return link"))
+
+test "Thumb caller slots preserve frame addresses across reads":
+ use local=_image([0xb510,0xb082,0xa901,0x9100,0x4668,0x2142,0xf000,0xf802,0xb002,0xbd10,0x6802,0x6011,0x4770])
+ assert(verify_raw(local.as_str(),local.len).ok)
+ assert(_stack_error([0xb510,0xb082,0xa903,0x9100,0x4668,0x2142,0xf000,0xf802,0xb002,0xbd10,0x6802,0x6011,0x4770],"Thumb stack store overlaps a saved return link"))
+
+test "Thumb indexed frame reads require a bounded offset":
+ unknown="stack read with unbounded index"
+ assert(_stack_error([0xb081,0x4668,0x5883,0xb001,0x4770],unknown))
+ assert(_stack_error([0xb081,0x4668,0x4410,0x6803,0xb001,0x4770],unknown))
+ assert(_stack_error([0xb081,0x4668,0x2a00,0xbf18,0x3004,0x6803,0xb001,0x4770],unknown,false))
+
+test "Thumb predicated reads keep the comparison on the matching arm":
+ // r1 < 12 guards a byte at SP + 4 + r1. ADD, ADDW and SUBW preserve the condition.
+ assert(_frame_access([0x290c,0xbf3c,0xab01,0x5c58]))
+ assert(_frame_access([0x290c,0xbf3c,0xf20d,0x0304,0x5c58]))
+ assert(_frame_access([0xab02,0x290c,0xbf3c,0xf2a3,0x0304,0x5c58]))
+ // In ITE CS the second arm is bounded unless the first compare is replaced.
+ assert(_frame_access([0xab01,0x290c,0xbf2c,0x4600,0x5c58]))
+ assert(_frame_access([0xab01,0x290c,0xbf2c,0x2801,0x5c58],"stack read with unbounded index"))
+
+test "Thumb caller fields keep the exact frame address even at capacity":
+ r=FrameRegs{}
+ r.addresses[0]=ThumbAddress{bits=0x2000 off=-64}
+ for i..12: r.bounds.store_at(-64+((4*i) as int),4,16)
+ for i..4: r.spills.keep(-16+((4*i) as int),r.addresses[0])
+ r.spills.keep(-64,ThumbAddress{bits=0x2000 off=-4})
+ fields=r.arguments(64).fields
+ assert(popcnt(fields.live)==16&&fields.get(-64,fields.live)==-4&&fields.get(-60,fields.live)==16)
+
+test "Thumb unsigned comparison bounds include equality only on the matching edge":
+ saved="Thumb stack store overlaps a saved register"
+ // r2 >= r1 on the fallthrough of BCC. Reversing the comparison selects BHI.
+ assert(_frame_access([0x466b,0x220f,0xebb2,0x0f01,0xd300,0x5458]))
+ assert(_frame_access([0x466b,0x2210,0xebb2,0x0f01,0xd300,0x5458],saved))
+ assert(_frame_access([0x466b,0x220f,0xebb1,0x0f02,0xd800,0x5458]))
+ assert(_frame_access([0x466b,0x2210,0xebb1,0x0f02,0xd800,0x5458],saved))
+ assert(_frame_access([0x466b,0x220f,0xebb2,0x0f01,0x4601,0xd300,0x5458],"unknown Thumb stack store address"))
+
+test "Thumb calls discard a pending carry even if comparison registers survive":
+ use image=_image([0xb510,0xb084,0x466b,0x220f,0xebb2,0x0f01,0xf000,0xf804,0xd300,0x5458,0xb004,0xbd10,0x2800,0x4770])
+ r=verify_raw(image.as_str(),image.len)
+ assert(!r.ok&&r.err=="unknown Thumb stack store address")
+
+test "Thumb paired loads keep word bounds in operand order before scaling":
+ // The second word goes into r1 despite its lower register number.
+ assert(_frame_access([0x466b,0x2003,0x9001,0xe9dd,0x2100,0x0089,0x5458]))
+ assert(_frame_access([0x466b,0x2004,0x9001,0xe9dd,0x2100,0x0089,0x5458],"Thumb stack store overlaps a saved register"))
+ assert(_frame_access([0x466b,0x2003,0x9000,0xe9dd,0x2100,0x0089,0x5458],"unknown Thumb stack store address"))
+
+test "Thumb caller word bounds survive disjoint writes and expire on overlap":
+ for offset in [3,4]:
+  use image=_image([0xb510,0xb084,0x4668,0x210f,0x9100,0xf000,0xf802,0xb004,0xbd10,
+   0x7002+(offset<<6),0x6801,0xb510,0xb084,0x466b,0x5458,0xb004,0xbd10])
+  r=verify_raw(image.as_str(),image.len)
+  assert(if offset==4: r.ok else: !r.ok&&r.err=="unknown Thumb stack store address")
+
+test "Thumb a tracked write cannot hide a second write with unknown origin":
+ for mixed in [false,true]:
+  r=FrameRegs{}
+  r.addresses[0]=ThumbAddress{bits=0x2000 off=-8}
+  r.bounds.store_at(-16,4,16)
+  child=ThumbStores{}
+  child.add(ThumbAddress{bits=1},4,0,true)
+  if mixed: child.add(ThumbAddress{},4,0,true)
+  out=ThumbStores{}
+  _,err=r.apply(&child,&out,16,4)
+  args=r.arguments(16)
+  assert(err.len==0&&out.untracked==mixed&&args.hi[13]==(if mixed: 0 else: 16))

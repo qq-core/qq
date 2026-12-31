@@ -1,8 +1,12 @@
 /// Structural verification of flat Cortex-M4 images with the fixed reset shim.
-/// Checks encodings, direct control flow, stack displacement and explicit SP accesses.
+/// Checks encodings, direct control flow and stack accesses through SP.
+/// Follows frame addresses through registers, spills, bounded indices and direct calls.
+/// Direct calls keep offsets only for registers preserved on every return.
 /// Tracks the entry link in LR and in a saved stack word along direct paths.
-/// ABI conformance, memory aliasing and hardware exception frames are outside scope.
+/// General memory aliasing, full ABI conformance and exception frames are outside scope.
 import verify_mc_a64: McVerifyRes
+import verify_mc_thumb_sum: ThumbInputs
+import verify_mc_thumb_frame: FrameRegs,ThumbAddress,ThumbStores
 import verify_mc_thumb_decode: ThumbOp,wide,narrow,extended
 import verify_mc_thumb_decode: TH_BAD,TH_NEXT,TH_JUMP,TH_COND,TH_CALL,TH_RETURN,TH_TRAP,TH_LITERAL,TH_IT
 import verify_mc_thumb_decode: TH_INDIRECT_CALL,TH_SP_UNKNOWN
@@ -16,7 +20,6 @@ _PREDICATED byte=4
 _KIND byte=15
 _SEEN byte=16
 _ENTRY byte=32
-_IT_ODD byte=64
 _APP_ENTRY=76
 // Size of the stack window below the initial SP.
 pkg const STACK_CAP=64 <<10
@@ -32,31 +35,33 @@ pkg struct StackBudget: limit,peak uint
 pkg struct StackState:
  depth,saved uint
  link bool
+ regs word
 
 pkg struct StackStep:
  path StackState
  incoming uint
+ target ThumbAddress
+ width,count uint
+ increases bool
  err str
 
-struct CallSite: target,at,depth uint
-struct StackFn: entry,start,end,peak,incoming,read_at uint
+struct StackFn: entry,peak,incoming,read_at,changed,possible uint,state,epoch byte,stores ThumbStores,inputs ThumbInputs
+struct StackFrame: fid,work,bank uint
+// Most instructions share an unchanged register snapshot. Only keep its index per site.
+struct Site: key uint,entry,regs word,epoch byte
 struct StackWalk:
  data str
  marks const []byte
- paths Vec<uint>
- entries Vec<word>
+ paths Vec<Site>
+ banks Vec<FrameRegs>
  pending Vec<uint>
  fns Vec<StackFn>
- calls Vec<CallSite>
 
 StackWalk.close() uses alloc:
  paths.close()
- entries.close()
+ banks.close()
  pending.close()
  fns.close()
- calls.close()
-
-struct StackFrame: fid,next_edge uint
 
 _fail(msg str,at uint) McVerifyRes: McVerifyRes{err=msg err_off=at}
 
@@ -74,16 +79,19 @@ _mark_literal(data str,mark *Vec<byte>,code_len,at,size uint,arg int) bool uses 
  i=lit/2
  if mark[i]==_POOL&&mark[i+1]==_POOL: return true
  if lit < at+size||(mark[i]|mark[i+1])!=0: return false
- mark[i]=_POOL;mark[i+1]=_POOL
+ mark[i]=_POOL
+ mark[i+1]=_POOL
  true
 
 _boundaries(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses mem:
- at=_VECTOR_LEN;it=0;predicate=0
+ at=_VECTOR_LEN
+ it=0
  while at < code_len:
   i=at/2
   if mark[i]==_POOL:
    if it!=0: return _fail("Thumb IT block reaches literal data",at)
-   at+=2;continue
+   at+=2
+   continue
   w=_word(data,at)
   size=if wide(w): 4 else: 2
   if at+size > code_len: return _fail("truncated Thumb instruction",at)
@@ -95,12 +103,10 @@ _boundaries(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses mem:
    if !(op.kind in TH_NEXT,TH_LITERAL)&&!(it==1&&op.kind==TH_RETURN):
     return _fail("unsupported instruction in Thumb IT block",at)
    mark[i]=_PREDICATED
-   if (predicate & 16)!=0: mark[i]|=_IT_ODD
-   predicate=(predicate<<1) & 31
    it--
   else:
    mark[i]=_CODE
-   if op.kind==TH_IT {it=op.arg as uint;predicate=w & 31}
+   if op.kind==TH_IT: it=op.arg as uint
   if size==4: mark[i+1]=_HALF
   if op.kind==TH_LITERAL&&!_mark_literal(data,mark,code_len,at,size,op.arg):
    return _fail("invalid Thumb literal address",at)
@@ -110,17 +116,26 @@ _boundaries(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses mem:
 
 _enqueue(work *Vec<uint>,mark *Vec<byte>,at uint) uses alloc mem:
  i=at/2
- if (mark[i] & _SEEN)==0 {mark[i]|=_SEEN;work.push(at)}
+ if (mark[i] & _SEEN)==0:
+  mark[i]|=_SEEN
+  work.push(at)
 
 _flow(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses alloc mem:
  use work=vec.with_cap<uint>(32)
- mark[0x40/2]|=_ENTRY;_enqueue(&work,mark,0x40)
- mark[0x48/2]|=_ENTRY;_enqueue(&work,mark,0x48)
+ mark[0x40/2]|=_ENTRY
+ _enqueue(&work,mark,0x40)
+ mark[0x48/2]|=_ENTRY
+ _enqueue(&work,mark,0x48)
  out=McVerifyRes{ok=true fns=2}
  while work.len > 0:
-  at=work[work.len - 1];work.len--
-  w=_word(data,at);op=_decode(data,at,w);out.insns++
-  if op.kind==TH_TRAP {out.traps++;continue}
+  at=work[work.len - 1]
+  work.len--
+  w=_word(data,at)
+  op=_decode(data,at,w)
+  out.insns++
+  if op.kind==TH_TRAP:
+   out.traps++
+   continue
   // A predicated return may be skipped when its condition is false.
   if op.kind==TH_RETURN&&(mark[at/2] & _KIND)!=_PREDICATED: continue
   if op.kind in TH_JUMP,TH_COND,TH_CALL:
@@ -131,7 +146,9 @@ _flow(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses alloc mem:
    if (mark[target/2] & _KIND)!=_CODE:
     return _fail("Thumb branch target is not an instruction entry",at)
    out.branches++
-   if op.kind==TH_CALL&&(mark[target/2] & _ENTRY)==0 {mark[target/2]|=_ENTRY;out.fns++}
+   if op.kind==TH_CALL&&(mark[target/2] & _ENTRY)==0:
+    mark[target/2]|=_ENTRY
+    out.fns++
    _enqueue(&work,mark,target)
    if op.kind==TH_JUMP: continue
   next=at+(if wide(w): 4 else: 2)
@@ -160,7 +177,7 @@ pkg StackState.step(op ThumbOp) StackStep:
  if change==TH_SP_UNKNOWN: return StackStep{err="unknown Thumb stack pointer adjustment"}
  n=(depth as int)+change
  if n<0||n>STACK_CAP||(n & 3)!=0: return StackStep{err="invalid Thumb stack depth"}
- out=StackStep{path=StackState{depth=n as uint =saved =link}}
+ out=StackStep{path=StackState{depth=n as uint =saved =link =regs}}
  restored=false
  if op.stack_bytes!=0:
   low=op.stack_off-(depth as int)
@@ -183,131 +200,257 @@ pkg StackState.step(op ThumbOp) StackStep:
  if out.path.saved>out.path.depth: out.path.saved=0
  out
 
-StackWalk.visit(entry,at uint,path StackState) McVerifyRes uses alloc:
+StackWalk.join(a,b StackState,back bool=false) StackState uses alloc:
+ out=a.join(b)
+ out.regs=a.regs
+ if a.regs==b.regs: return out
+ r=banks[a.regs]
+ if r.merge(&banks[b.regs],back):
+  out.regs=banks.len as word
+  banks.push(r)
+ out
+
+StackWalk.step(fid uint,before StackState,decoded ThumbOp,h,k uint,replaced uint=0) StackStep uses alloc:
+ r=banks[before.regs]
+ op=decoded
+ span=0
+ if (r.derived & (op.base|op.index))!=0:
+  i=ctz(op.base)
+  off=r.addresses[i].off
+  span=r.addresses[i].span as uint
+  if op.index!=0:
+   n=r.bounds.limit_of(op.index)
+   if n==0: off=TH_SP_UNKNOWN
+   else: span+=(n-1)<<op.shift
+   if op.shift==0: span=r.bounds.sums.tighten(op.base,op.index,off,span)
+  if (r.derived & op.base)==0||off==TH_SP_UNKNOWN:
+   if op.stack_store: return StackStep{err="unknown Thumb stack store address"}
+   return StackStep{err="stack read with unbounded index"}
+  op.stack_off+=off+(before.depth as int)
+  op.stack_bytes=op.width+span
+  if span!=0: op.stack_link=none
+ step=before.step(op)
+ if step.err.len!=0: return step
+ low=op.stack_off-(before.depth as int)
+ if op.stack_store:
+  if op.stack_bytes==0:
+   if op.shift==0&&(op.index & r.bounds.smaller)!=0:
+    step.count=op.index
+    step.target=r.addresses[ctz(op.base)].plus(op.stack_off)
+   else: step.target=r.target(op)
+   step.width=op.width
+   step.increases=r.bounds.store_limit(op.push)!=1
+  else:
+   step.err=r.overlap(low,op.stack_bytes)
+   if step.err.len!=0: return step
+ bounds=r.bounds.advance(op,h,k,before.depth,span)
+ dirty=r.registers(op,before.depth,step.path.depth,replaced)
+ if r.advance(op,h,k,before.depth,span,replaced,&bounds,&fns[fid].inputs.fields): dirty=true
+ if !r.bounds.same(&bounds):
+  r.bounds=bounds
+  dirty=true
+ if dirty:
+  step.path.regs=banks.len as word
+  banks.push(r)
+ step
+
+StackWalk.visit(entry,at uint,path StackState,back bool=false) McVerifyRes uses alloc:
  // An instruction has one function and depth. Other facts can only be lost at joins.
  i=at/2
- old=paths[i]
+ old=paths[i].key
  state=path
+ epoch=fns[(paths[entry/2].entry as uint)-1].epoch
  if old!=0:
   prev=_unpack(old)
   if (old>>_STATE_BITS)!=entry||prev.depth!=path.depth:
    return _fail("inconsistent Thumb stack depths at an instruction",at)
-  state=prev.join(path)
+  prev.regs=paths[i].regs
+  if paths[i].epoch==epoch: state=join(prev,path,back)
  key=(entry<<_STATE_BITS)|state.pack()
- if old==key: return McVerifyRes{ok=true}
- paths[i]=key
+ if paths[i].epoch==epoch&&old==key&&paths[i].regs==state.regs: return McVerifyRes{ok=true}
+ paths[i].key=key
+ paths[i].regs=state.regs
+ paths[i].epoch=epoch
  pending.push(at)
  McVerifyRes{ok=true}
 
 StackWalk.record(fid,at uint,step StackStep) uses mem:
+ if step.width!=0: fns[fid].stores.add(step.target,step.width,step.count,step.increases)
  if step.path.depth>fns[fid].peak: fns[fid].peak=step.path.depth
  if step.incoming>fns[fid].incoming:
   fns[fid].incoming=step.incoming
   fns[fid].read_at=at
 
-StackWalk.scan(fid uint) McVerifyRes uses alloc mem:
+StackWalk.enter(frames *Vec<StackFrame>,fid uint) McVerifyRes uses alloc mem:
+ fns[fid].state=1
+ frames.push(StackFrame{=fid work=pending.len bank=banks.len})
  entry=fns[fid].entry
- fns[fid].start=calls.len
- pending.clear()
- started=visit(entry,entry,StackState{link=true})
- if !started.ok: return started
- while pending.len>0:
-  at=pending[pending.len-1];pending.len--
-  key=paths[at/2]
-  h=_word(data,at);size=if wide(h): 4 else: 2
-  op=_decode(data,at,h)
-  before=_unpack(key)
-  step=before.step(op)
-  if step.err.len!=0: return _fail(step.err,at)
-  record(fid,at,step)
-  if op.kind==TH_TRAP: continue
-  mark=marks[at/2]
-  predicated=(mark & _KIND)==_PREDICATED
-  next=at+size
-  path=step.path
-  if op.kind==TH_RETURN:
-   if !predicated: continue
-   path=before
-  elif predicated:
-   if path.depth!=before.depth||(!before.link&&path.link):
-    // A flag-preserving restore can be paired with the next same-condition return.
-    tag=marks[next/2]
-    if (tag & _KIND)==_PREDICATED&&((mark^tag) & _IT_ODD)==0:
-     insn=_word(data,next)
-     ret=_decode(data,next,insn)
-     if ret.kind==TH_RETURN:
-      restored=path.step(ret)
-      if restored.err.len!=0: return _fail(restored.err,next)
-      record(fid,next,restored)
-      next+=if wide(insn): 4 else: 2
-      path=before
-    if path.depth!=before.depth: return _fail("conditional Thumb stack adjustment",at)
-   path=before.join(path)
-  if op.kind in TH_JUMP,TH_COND,TH_CALL:
-   target=(((at+4) as int)+op.arg) as uint
-   to=entries[target/2] as uint
-   if op.kind==TH_CALL||((marks[target/2] & _ENTRY)!=0&&target!=entry):
-    if to==0: return _fail("Thumb call or tail branch enters a reset shim",at)
-    if target==entry: return _fail("recursive Thumb machine call chain",at)
-    if op.kind!=TH_CALL:
-     if path.depth!=0: return _fail("Thumb tail branch leaves an allocated stack frame",at)
-     if !path.link: return _fail("Thumb tail branch has no known entry link",at)
-    calls.push(CallSite{target=to-1 at=at depth=path.depth})
-   else:
-    walk=visit(entry,target,path)
-    if !walk.ok: return walk
-   if op.kind==TH_JUMP: continue
-  if (marks[next/2] & _ENTRY)!=0: return _fail("Thumb stack flow crosses a function entry",at)
-  walk=visit(entry,next,path)
-  if !walk.ok: return walk
- fns[fid].end=calls.len
+ fns[fid].epoch++
+ args=fns[fid].inputs
+ r=banks[0]
+ r.live=args.fields.live
+ for i..13: r.bounds.hi[i]=args.hi[i]
+ for i..8: r.bounds.incoming[i]=args.hi[i+13]
+ bank=banks.len as word
+ banks.push(r)
+ visit(entry,entry,StackState{link=true regs=bank})
+
+StackWalk.finish(fid uint,path StackState) uses mem:
+ r=banks[path.regs]
+ fns[fid].changed|=r.changed
+ fns[fid].possible|=~r.independent
+
+StackWalk.call(fid,at uint,before *StackState,child StackFn,tail bool) McVerifyRes uses alloc mem:
+ regs=banks[before.regs]
+ dirty,err=regs.apply(&child.stores,&fns[fid].stores,before.depth,before.saved)
+ if err.len!=0: return _fail(err,at)
+ if dirty&&!tail:
+  before.regs=banks.len as word
+  banks.push(regs)
+ if tail:
+  if before.depth!=0: return _fail("Thumb tail branch leaves an allocated stack frame",at)
+  if !before.link: return _fail("Thumb tail branch has no known entry link",at)
+  r=banks[before.regs]
+  fns[fid].changed|=r.changed|child.changed
+  fns[fid].possible|=child.possible & (child.changed|~r.independent)
+ peak=before.depth+child.peak
+ if peak>STACK_CAP: return _fail("Thumb machine call chain exceeds the stack window",at)
+ if peak>fns[fid].peak: fns[fid].peak=peak
+ if child.incoming>before.depth&&child.incoming-before.depth>fns[fid].incoming:
+  fns[fid].incoming=child.incoming-before.depth
+  fns[fid].read_at=child.read_at
  McVerifyRes{ok=true}
 
-StackWalk.longest(root uint,budget *StackBudget) McVerifyRes uses alloc mem:
- use states=vec.zeros<byte>(fns.len)
+StackWalk.edge(path StackState,h uint,taken bool) StackState uses alloc:
+ r=banks[path.regs]
+ bounds=r.bounds.edge(h,taken)
+ if r.bounds.same(&bounds): return path
+ r.bounds=bounds
+ out=path
+ out.regs=banks.len as word
+ banks.push(r)
+ out
+
+StackWalk.fallthrough(fid,at,next uint,path StackState) McVerifyRes uses alloc:
+ if (marks[next/2] & _ENTRY)!=0: return _fail("Thumb stack flow crosses a function entry",at)
+ visit(fns[fid].entry,next,path)
+
+// Keep the two outcomes of a single IT condition separate while flags survive.
+// A later load can depend on both the comparison and a predicated base copy.
+StackWalk.predicated(fid,start uint,before StackState,mask,n uint) McVerifyRes uses alloc mem:
+ path=edge(before,mask,true)
+ skipped=edge(before,mask,false)
+ at=start+2
+ for i..n:
+  h=_word(data,at)
+  size=if wide(h): 4 else: 2
+  k=if size==4: _word(data,at+2) else: 0
+  op=if size==4: extended(h,k) else: narrow(h)
+  result=step(fid,path,op,h,k)
+  if result.err.len!=0: return _fail(result.err,at)
+  record(fid,at,result)
+  if op.kind==TH_RETURN:
+   finish(fid,result.path)
+   return fallthrough(fid,at,at+size,skipped)
+  path=result.path
+  // Successive condition bits select either the same or the opposite arm.
+  flip=(((mask^(mask<<1))<<i) & 16)!=0
+  keep=op.keeps_flags(h,k)
+  if path.depth!=skipped.depth&&(i+1==n||flip||!keep):
+   return _fail("conditional Thumb stack adjustment",at)
+  if i+1<n:
+   if !keep:
+    path=join(skipped,path)
+    skipped=path
+   elif flip:
+    old=path
+    path=skipped
+    skipped=old
+  at+=size
+ merged=join(skipped,path)
+ fallthrough(fid,start,at,merged)
+
+// Finish each callee before its callers use the summary. Keep recursion off the host stack.
+StackWalk.scan(root uint,budget *StackBudget) McVerifyRes uses alloc mem:
  use frames=vec.new<StackFrame>()
- states[root]=1
- frames.push(StackFrame{fid=root next_edge=fns[root].start})
+ initial=FrameRegs{}
+ for i..15: initial.addresses[i].bits=1<<i
+ banks.push(initial)
+ started=enter(&frames,root)
+ if !started.ok: return started
  while frames.len>0:
-  i=frames.len-1
-  cur=frames[i]
-  if cur.next_edge==fns[cur.fid].end:
-   states[cur.fid]=2
+  frame=frames[frames.len-1]
+  fid=frame.fid
+  if pending.len==frame.work:
+   banks.len=frame.bank
+   fns[fid].state=2
    frames.len--
    continue
-  edge=calls[cur.next_edge];child=edge.target
-  if states[child]==1: return _fail("recursive Thumb machine call chain",edge.at)
-  if states[child]==0:
-   states[child]=1
-   frames.push(StackFrame{fid=child next_edge=fns[child].start})
+  entry=fns[fid].entry
+  at=pending[pending.len-1]
+  pending.len--
+  site=paths[at/2]
+  h=_word(data,at)
+  size=if wide(h): 4 else: 2
+  k=if size==4: _word(data,at+2) else: 0
+  op=if size==4: extended(h,k) else: narrow(h)
+  before=_unpack(site.key)
+  before.regs=site.regs
+  if op.kind==TH_IT:
+   block=predicated(fid,at,before,h,op.arg as uint)
+   if !block.ok: return block
    continue
-  d=edge.depth+fns[child].peak
-  if d>STACK_CAP: return _fail("Thumb machine call chain exceeds the stack window",edge.at)
-  if d>fns[cur.fid].peak: fns[cur.fid].peak=d
-  need=fns[child].incoming
-  // A callee's incoming read can use the caller's allocated space.
-  if need>edge.depth&&need-edge.depth>fns[cur.fid].incoming:
-   fns[cur.fid].incoming=need-edge.depth
-   fns[cur.fid].read_at=fns[child].read_at
-  frames[i].next_edge++
+  replaced=0
+  if op.kind in TH_JUMP,TH_COND,TH_CALL:
+   target=(((at+4) as int)+op.arg) as uint
+   if op.kind==TH_CALL||((marks[target/2] & _ENTRY)!=0&&target!=entry):
+    to=paths[target/2].entry as uint
+    if to==0: return _fail("Thumb call or tail branch enters a reset shim",at)
+    child=fns[to-1]
+    if child.state==1: return _fail("recursive Thumb machine call chain",at)
+    // A wider input needs a fresh walk. Never merge snapshots from a completed walk.
+    args=banks[before.regs].arguments(before.depth)
+    if child.state==0: fns[to-1].inputs=args
+    if child.state==0||fns[to-1].inputs.merge(&args):
+     pending.push(at)
+     begin=enter(&frames,to-1)
+     if !begin.ok: return begin
+     continue
+    check=call(fid,at,&before,child,op.kind!=TH_CALL)
+    if !check.ok: return check
+    if op.kind==TH_CALL:
+     // A changed result may be a frame address even when the argument was in another register.
+     op.writes=child.changed|0x4000
+     replaced=child.changed & ~child.possible
+   else:
+    branch=if op.kind==TH_COND: edge(before,h,true) else: before
+    walk=visit(entry,target,branch,target<=at)
+    if !walk.ok: return walk
+   if op.kind==TH_JUMP: continue
+  result=step(fid,before,op,h,k,replaced)
+  if result.err.len!=0: return _fail(result.err,at)
+  record(fid,at,result)
+  if op.kind==TH_TRAP: continue
+  if op.kind==TH_RETURN:
+   finish(fid,result.path)
+   continue
+  walk=fallthrough(fid,at,at+size,result.path)
+  if !walk.ok: return walk
  if fns[root].incoming!=0: return _fail("Thumb stack read above the initial stack pointer",fns[root].read_at)
  budget.peak=fns[root].peak
  if budget.peak>budget.limit: return _fail("Thumb machine stack budget exceeded",fns[root].entry)
  McVerifyRes{ok=true}
 
 _stack(data str,marks const []byte,budget *StackBudget) McVerifyRes:
- use scan=StackWalk{=data =marks paths=vec.zeros<uint>(marks.len) entries=vec.zeros<word>(marks.len)}
+ use scan=StackWalk{=data =marks paths=vec.filled<Site>(marks.len,Site{})}
  for at in _APP_ENTRY/2..marks.len:
   if (marks[at] & _ENTRY)==0: continue
   scan.fns.push(StackFn{entry=at*2})
-  scan.entries[at]=scan.fns.len as word
- for i..scan.fns.len:
-  r=scan.scan(i)
-  if !r.ok: return r
+  scan.paths[at].entry=scan.fns.len as word
  root=((0x48+_decode(data,0x44,_word(data,0x44)).arg) as uint)/2
- ix=scan.entries[root] as uint
+ ix=scan.paths[root].entry as uint
  if ix==0: return _fail("Thumb reset calls a reset shim",0x44)
- scan.longest(ix-1,budget)
+ scan.scan(ix-1,budget)
 
 /// code_len is the end byte offset of text from flash address zero. The linker
 /// places read-only data after that boundary. In-text pools need a preceding
@@ -321,7 +464,8 @@ verify_raw(data str,code_len uint,stack ?*StackBudget=none) McVerifyRes uses all
   if _dword(data,i * 4)!=0x49: return _fail("incorrect Thumb handler vector",i * 4)
  if _word(data,0x40)!=0x2000||_word(data,0x42)!=0x2100:
   return _fail("incorrect Thumb reset shim",0x40)
- h=_word(data,0x44);k=_word(data,0x46)
+ h=_word(data,0x44)
+ k=_word(data,0x46)
  if !wide(h)||extended(h,k).kind!=TH_CALL: return _fail("incorrect Thumb reset call",0x44)
  if _word(data,0x48)!=0xbf30||_word(data,0x4a)!=0xe7fd:
   return _fail("incorrect Thumb fault shim",0x48)

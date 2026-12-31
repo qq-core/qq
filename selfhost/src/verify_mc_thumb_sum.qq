@@ -1,0 +1,236 @@
+import verify_mc_thumb_decode: ThumbOp,TH_CALL,TH_NEXT
+
+// Caller input limits for r0 through r12 and the first eight argument words.
+// Zero denotes an unknown value. Widen a repeatedly growing limit to unknown.
+pkg struct ThumbInputs:
+ fields ThumbFields
+ hi u16[21]
+ widened uint
+
+pkg ThumbInputs.merge(other const *ThumbInputs) bool:
+ dirty=fields.merge(&other.fields)
+ for i..hi.len:
+  n=other.hi[i]
+  if hi[i]==0||(n!=0&&n<=hi[i]): continue
+  hi[i]=if (widened & (1<<i))==0: n else: 0
+  widened|=1<<i
+  dirty=true
+ dirty
+
+// Facts for whole words reached through a register argument. Each offset
+// is relative to the caller's entry SP. A negative value is a frame offset,
+// a positive one an exclusive unsigned bound. Missing words stay unknown.
+pkg struct ThumbFields:
+ base i32[13]
+ at,value i32[16]
+ live u16
+
+pkg ThumbFields.put(low,value int):
+ if low>=0||value==0: return
+ for i..at.len:
+  // Keep one fact per word. An exact address takes precedence over a scalar bound.
+  if at[i]==0||(at[i] as int)==low:
+   if at[i]!=0&&self.value[i]<0&&value>0: return
+   at[i]=low as i32
+   self.value[i]=value as i32
+   live|=1<<i
+   return
+
+pkg ThumbFields.get(low int,available u16) int:
+ bits=available
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  if (at[i] as int)==low: return value[i] as int
+ 0
+
+ThumbFields.merge(other const *ThumbFields) bool:
+ dirty=false
+ for i..base.len:
+  if base[i]!=0&&base[i]!=other.base[i]:
+   base[i]=0
+   dirty=true
+ bits=live
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  if other.get(at[i] as int,other.live)!=(value[i] as int):
+   live&=~(1<<i)
+   dirty=true
+ dirty
+
+pkg ThumbFields.remaining(available u16,low int,n uint) u16:
+ bits=available
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  pos=at[i] as int
+  if low<pos+4&&pos<low+(n as int): available&=~(1<<i)
+ available
+
+// A carry-free add permits an unsigned bound on the sum to cover either operand.
+// After adding one operand to a frame address, keep the other as a length.
+struct Sum: value,a,b,limit u16
+// For a checked offset + length, base + length is at most last.
+// An index no greater than the length keeps that same bound, including zero.
+struct End: base,n,within u16,last int
+struct Wide:
+ part,add,high u16
+ low_slot,high_slot word
+ stage byte
+struct Window:
+ base,add,inside u16
+ low_slot,high_slot word
+ last int
+ bound u16
+
+pkg struct ThumbSum:
+ slots word[15]
+ sum Sum
+ tail End
+ wide Wide
+ span Window
+
+pkg ThumbSum.same(b const *ThumbSum) bool:
+ if sum!=b.sum||tail!=b.tail||wide!=b.wide||span!=b.span: return false
+ for i..slots.len:
+  if slots[i]!=b.slots[i]: return false
+ true
+
+pkg ThumbSum.merge(b const *ThumbSum) ThumbSum:
+ out=*self
+ if sum!=b.sum: out.sum=Sum{}
+ e=tail
+ e.within=b.tail.within
+ if e!=b.tail: out.tail=End{}
+ else: out.tail.within&=b.tail.within
+ if wide!=b.wide: out.wide=Wide{}
+ if span!=b.span:
+  w=span
+  w.inside=b.span.inside
+  if w!=b.span: out.span=Window{}
+  else: out.span.inside&=b.span.inside
+ for i..slots.len:
+  if slots[i]!=b.slots[i]: out.slots[i]=0
+ out
+
+_hit(slot word,low int,n uint) bool:
+ if slot==0: return false
+ start=-(slot as int)
+ n==0||(low<start+4&&start<low+(n as int))
+
+pkg ThumbSum.invalidate(low int,n uint):
+ for i..slots.len:
+  if _hit(slots[i],low,n): slots[i]=0
+ if _hit(span.low_slot,low,n)||_hit(span.high_slot,low,n): span=Window{}
+ if _hit(wide.low_slot,low,n)||_hit(wide.high_slot,low,n): wide=Wide{}
+
+pkg ThumbSum.invalidate_regs(writes u16):
+ if (writes & (sum.value|sum.a|sum.b))!=0: sum=Sum{}
+ if (writes & (tail.base|tail.n))!=0:
+  tail=End{}
+  wide=Wide{}
+ if (writes & (span.base|span.add))!=0: span=Window{}
+ tail.within&=~writes
+ span.inside&=~writes
+ bits=writes
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  slots[i]=0
+
+// Reading a complete stack word names its current value until an overlapping write.
+pkg ThumbSum.transfer(op ThumbOp,h,k uint,low int,span_bytes uint,writes u16) ThumbSum:
+ out=*self
+ out.invalidate_regs(writes)
+ if op.stack_store: out.invalidate(low,op.stack_bytes)
+ if op.kind==TH_CALL: out.invalidate(0,0)
+ if op.kind==TH_NEXT&&op.writes!=0:
+  if ((h & 0xf800)==0x9800||(h & 0xfff0)==0xf8d0)&&op.stack_bytes==4&&span_bytes==0&&low<0:
+   out.slots[ctz(op.writes)]=(-low) as word
+  elif (h & 0xff00)==0x4600&&(op.reads & 0x2000)==0:
+   out.slots[ctz(op.writes)]=slots[ctz(op.reads)]
+ out
+
+// Recognize a two-word unsigned addition and upper check one instruction at a time.
+// Low + count may wrap. Only a clear final carry AND a zero high result
+// imply that the low addition did not wrap and both high inputs were zero.
+pkg ThumbSum.advance(op ThumbOp,h,k uint,zero u16):
+ w=wide
+ wide=Wide{}
+ if op.kind!=TH_NEXT: return
+ d=op.writes as u16
+ if (h & 0xfe00)==0x1800&&tail.base!=0:
+  a u16=1<<((h>>3)&7)
+  b=(h>>6)&7
+  if (d & (a|tail.n|tail.base))==0&&slots[b]!=0:
+   wide=Wide{part=d add=a low_slot=slots[b] stage=1}
+  return
+ if w.stage==0||(d & (w.add|w.part|tail.n|tail.base|w.high))!=0: return
+ match w.stage:
+  1:
+   if (h & 0xfff0)!=0xeb50||(k & 0x70f0)!=0||slots[k & 15]==0||d==0: return
+   w.high=d
+   w.high_slot=slots[k & 15]
+  2:
+   if (h & 0xfbef)!=0xf04f||(k & 0xf0ff)!=0||(h & 0x410)!=0: return
+  3:
+   if (h & 0xfff0)!=0xf150||(k & 0xf0ff)!=0||(zero & (1<<(h & 15)))==0: return
+  5:
+   if (h & 0xfff0)!=0xebb0||(k & 0x70f0)!=0||(1<<(h & 15))!=tail.n||(1<<(k & 15))!=w.part: return
+  6:
+   if (h & 0xfff0)!=0xeb70||(k & 0x70f0)!=0||(zero & (1<<(h & 15)))==0||(1<<(k & 15))!=w.high: return
+  _: return
+ w.stage++
+ wide=w
+
+pkg ThumbSum.edge(cond uint,taken bool,guard,limit,rhs u16,hi *u16[15]):
+ w=wide
+ wide=Wide{}
+ if w.stage==4&&cond in 0,1&&(cond==0)==taken:
+  w.stage=5
+  wide=w
+ if w.stage==7&&cond in 2,3&&(cond==2)==taken&&tail.base!=0:
+  span=Window{base=tail.base add=w.add low_slot=w.low_slot high_slot=w.high_slot last=tail.last bound=(*hi)[ctz(tail.n)]}
+  (*hi)[ctz(w.add)]=(*hi)[ctz(tail.n)]
+ if guard!=0&&limit!=0:
+  if sum.value==guard:
+   sum.limit=limit
+   sum.value=0
+   (*hi)[ctz(sum.a)]=limit
+   (*hi)[ctz(sum.b)]=limit
+  if rhs!=0:
+   if rhs==tail.n: tail.within|=guard
+   if span.low_slot!=0&&slots[ctz(rhs)]==span.low_slot: span.inside|=guard
+ if span.base!=0:
+  for i..15:
+   if (*hi)[i]==1: span.inside|=1<<i
+
+pkg ThumbSum.remember(op ThumbOp,hi const *u16[15]):
+ if op.kind!=TH_NEXT: return
+ if op.add_left==0||op.shift!=0||op.writes==0||(op.writes & op.reads)!=0: return
+ if (*hi)[ctz(op.add_left)]==0||(*hi)[ctz(op.add_right)]==0: return
+ sum=Sum{value=op.writes as u16 a=op.add_left b=op.add_right}
+
+pkg ThumbSum.extend(dst,left,right uint,off int,base_span,extent uint) uint:
+ if sum.limit>0&&(right==(sum.a as uint)||right==(sum.b as uint)):
+  n=if right==(sum.a as uint): sum.b else: sum.a
+  if (dst & (n as uint))==0:
+   tail=End{base=dst as u16 =n last=off+((base_span+(sum.limit as uint)-1) as int)}
+ if span.add!=0&&(span.base as uint)==left&&(span.add as uint)==right&&span.last>=off:
+  span.base=dst as u16
+  span.add=0
+  return (span.last-off) as uint
+ extent
+
+pkg ThumbSum.tighten(base,index uint,off int,n uint) uint:
+ last=off+(n as int)
+ if (base as u16)==tail.base&&(tail.within & (index as u16))!=0&&off<=tail.last<last: last=tail.last
+ if span.add==0&&(base as u16)==span.base&&(span.inside & (index as u16))!=0&&off<=span.last<last: last=span.last
+ (last-off) as uint
+
+pkg ThumbSum.word_limit(reg uint) u16:
+ slot=slots[reg]
+ if slot!=0&&slot==span.high_slot: return 1
+ if slot!=0&&slot==span.low_slot: return span.bound
+ 0

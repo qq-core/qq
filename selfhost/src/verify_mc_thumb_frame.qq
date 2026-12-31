@@ -1,0 +1,410 @@
+/// Track register and stack origins through calls and control-flow joins.
+import verify_mc_thumb_decode.*
+import verify_mc_thumb_range: ThumbBounds
+import verify_mc_thumb_sum: ThumbFields,ThumbInputs
+
+// An exact pointer read from the caller's frame uses that frame's origin.
+_CALLER=23
+
+// The first 15 bits name entry registers, including SP at bit 13.
+// The next eight name incoming argument words, resolved at each call.
+pkg struct ThumbAddress:
+ bits word
+ span,count u16
+ off int
+
+pkg ThumbAddress.same(b ThumbAddress) bool: bits==b.bits&&span==b.span&&off==b.off&&count==b.count
+
+pkg ThumbAddress.unknown() ThumbAddress:
+ if bits==0: ThumbAddress{} else: ThumbAddress{=bits off=TH_SP_UNKNOWN}
+
+pkg ThumbAddress.plus(delta int) ThumbAddress:
+ if bits==0: return ThumbAddress{}
+ if off==TH_SP_UNKNOWN||delta==TH_SP_UNKNOWN: return unknown()
+ ThumbAddress{=bits =span =count off=((off+delta) as i32) as int}
+
+pkg ThumbAddress.join(b ThumbAddress,back bool,remaining u16=0) ThumbAddress:
+ if bits==0&&b.bits==0: return ThumbAddress{}
+ if same(b): return *self
+ // A one-byte advance paired with a nonwrapping decrement stays within
+ // the initial count. Keep the base relative to the loop's first trip.
+ if remaining!=0&&bits==b.bits&&(bits & 0x2000)==0&&off!=TH_SP_UNKNOWN&&b.off==off+1:
+  if span==b.span&&(count==0||count==remaining)&&count==b.count:
+   return ThumbAddress{=bits =off =span count=remaining}
+ if bits!=b.bits||off!=b.off||off==TH_SP_UNKNOWN:
+  return ThumbAddress{bits=bits|b.bits off=TH_SP_UNKNOWN}
+ if count!=b.count:
+  if (count!=0&&b.count!=0)||span!=b.span: return unknown()
+  return ThumbAddress{=bits =off =span count=count|b.count}
+ if span>=b.span: return *self
+ // Widen a repeatedly growing loop range instead of enumerating frame bytes.
+ if back&&span!=0: return unknown()
+ b
+
+// Summarize the interval written through each incoming register. Zero bytes
+// can change saved words even when they preserve every unsigned upper bound.
+pkg struct ThumbStores:
+ affected,increases uint
+ low,high int[24]
+ counts u16[24]
+ untracked bool
+
+pkg ThumbStores.add(base ThumbAddress,n uint,count uint=0,may_increase bool=false):
+ bits=base.bits as uint
+ if may_increase:
+  increases|=bits
+  if bits==0: untracked=true
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  counts[i]|=base.count|(count as u16)
+  end=base.off+(base.span as int)+(n as int)
+  if (affected & (1<<i))==0:
+   affected|=1<<i
+   low[i]=base.off
+   high[i]=end
+  elif low[i]!=TH_SP_UNKNOWN:
+   if base.off<low[i]: low[i]=base.off
+   if end>high[i]: high[i]=end
+  if base.count!=0&&count!=0: low[i]=TH_SP_UNKNOWN
+
+// A slot is the depth in words of the first live push for r4 through r11.
+_JOINED_SLOT u16=65535
+pkg struct FrameRegs:
+ // A matching save of an entry value can undo a change. Independent values
+ // come from neither a frame address nor an unknown input register.
+ derived,changed,original,independent uint
+ addresses ThumbAddress[15]
+ slots u16[8]
+ live u16
+ bounds ThumbBounds
+ spills ThumbSpills
+
+pkg FrameRegs.merge(other const *FrameRegs,back bool) bool:
+ remaining=if back: other.bounds.remaining & bounds.nonzero else: 0
+ combined=bounds.merge(&other.bounds)
+ mask=derived|other.derived
+ dirty=mask!=derived||(other.changed & ~changed)!=0||(original & ~other.original)!=0
+ if !bounds.same(&combined):
+  bounds=combined
+  dirty=true
+ if (live & ~other.live)!=0:
+  live&=other.live
+  dirty=true
+ if (independent & ~other.independent)!=0: dirty=true
+ independent&=other.independent
+ changed|=other.changed
+ original&=other.original
+ if spills.merge(&other.spills,back): dirty=true
+ for i..15:
+  merged=addresses[i].join(other.addresses[i],back,remaining)
+  if !addresses[i].same(merged):
+   addresses[i]=merged
+   dirty=true
+ derived=mask
+ for i..8:
+  if other.slots[i]!=0&&other.slots[i]!=slots[i]:
+   if slots[i]==0: slots[i]=other.slots[i]
+   elif slots[i]!=_JOINED_SLOT: slots[i]=_JOINED_SLOT
+   else: continue
+   original&=~(1<<(i+4))
+   dirty=true
+ dirty
+
+pkg FrameRegs.registers(op ThumbOp,before,after,replaced uint) bool:
+ writes=op.writes
+ modified=changed|writes
+ if op.delta!=0: modified|=op.base
+ dirty=false
+ if after!=before:
+  for i..8:
+   bit=1<<(i+4)
+   if slots[i]==0&&(op.push & bit)!=0:
+    slots[i]=(after/4-popcnt(op.push & (bit-1))) as u16
+    if (changed & bit)==0: original|=bit
+    dirty=true
+   elif slots[i]!=0&&(after==0||(slots[i]!=_JOINED_SLOT&&(slots[i] as uint)*4>after)):
+    // Only a matching POP lane proves restoration. Releasing the frame is insufficient.
+    if (original & writes & bit)!=0&&(slots[i] as uint)==before/4-popcnt(writes & (bit-1)):
+     modified&=~bit
+    original&=~bit
+    slots[i]=0
+    dirty=true
+ if modified!=changed:
+  changed=modified
+  dirty=true
+ known=(independent & ~writes)|replaced
+ if op.kind!=TH_CALL&&op.width==0&&op.stack_bytes==0&&(op.reads & ~independent)==0:
+  known|=writes
+ if known!=independent:
+  independent=known
+  dirty=true
+ dirty
+
+pkg FrameRegs.overlap(low int,n uint) str:
+ for slot in slots:
+  at=-4*(slot as int)
+  if slot!=0&&(slot==_JOINED_SLOT||(low<at+4&&low+(n as int)>at)):
+   return "Thumb stack store overlaps a saved register"
+ ""
+
+pkg FrameRegs.apply(child const *ThumbStores,out *ThumbStores,depth,saved uint) (bool,str):
+ // An untracked write may coexist with precise ones in the same callee.
+ dirty=child.untracked
+ if child.untracked:
+  bounds.forget_cells()
+  out.untracked=true
+ bits=child.affected
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  source=if i==_CALLER: ThumbAddress{bits=0x2000} elif i<addresses.len: addresses[i] else: spills.reload(((i-addresses.len)*4) as int-(depth as int),4)
+  target=source.plus(child.low[i])
+  n=(child.high[i]-child.low[i]) as uint
+  // A decreasing index is strictly below its register's entry value.
+  counts=child.counts[i] as uint
+  extra=0
+  forward=0
+  while counts!=0:
+   j=ctz(counts)
+   counts&=counts-1
+   count=bounds.limit_of(1<<j)
+   if count==0:
+    arg=addresses[j]
+    if popcnt(arg.bits)==1&&arg.off==0&&arg.span==0&&arg.count==0&&(arg.bits & ~0x5fff)==0: forward|=arg.bits as uint
+    else: target=target.unknown()
+   elif count>extra+2: extra=count-2
+  n+=extra
+  increases=(child.increases & (1<<i))!=0
+  if (target.bits & 0x2000)==0:
+   out.add(target,n,forward,increases)
+   if increases:
+    bounds.forget_cells()
+    dirty=true
+   continue
+  if forward!=0||target.off==TH_SP_UNKNOWN: return (false,"unknown Thumb stack store address")
+  low=target.off
+  n+=target.span as uint
+  high=low+(n as int)
+  if low<-(depth as int)||high>0: return (false,"Thumb stack access outside its allocated frame")
+  slot=-(saved as int)
+  if saved!=0&&low<slot+4&&high>slot: return (false,"Thumb stack store overlaps a saved return link")
+  err=overlap(low,n)
+  if err.len!=0: return (false,err)
+  if increases:
+   bounds.store_at(low,n,0)
+   dirty=true
+  if spills.forget(low,n,false): dirty=true
+ (dirty,"")
+
+_unknown_frame() ThumbAddress: ThumbAddress{bits=0x2000 off=TH_SP_UNKNOWN}
+
+pkg FrameRegs.target(op ThumbOp) ThumbAddress:
+ base=addresses[ctz(op.base)].plus(op.stack_off)
+ if op.index==0: return base
+ n=bounds.limit_of(op.index)
+ if n==0:
+  base.bits|=addresses[ctz(op.index)].bits
+  return base.unknown()
+ span=(base.span as uint)+((n-1)<<op.shift)
+ if span>65535: return base.unknown()
+ base.span=span as u16
+ base
+
+FrameRegs.value(op ThumbOp,depth uint,out *ThumbBounds) ThumbAddress:
+ // An unresolved frame load can return a saved address.
+ if op.kind==TH_CALL: return _unknown_frame()
+ if op.width!=0&&op.stack_bytes==0:
+  // A caller may have saved a frame address in the referenced slot.
+  return target(op).unknown()
+ sources=op.reads & 0x7fff
+ if sources==0: return ThumbAddress{}
+ left=op.add_left as uint
+ right=op.add_right as uint
+ // A bounded operand can be on either side of an unshifted sum.
+ if right!=0&&op.shift==0&&bounds.limit_of(right)==0:
+  left=op.add_right as uint
+  right=op.add_left as uint
+ src=ctz(if left!=0: left else: sources)
+ base=if src==13: ThumbAddress{bits=0x2000 off=-(depth as int)} else: addresses[src]
+ if op.delta!=TH_SP_UNKNOWN: return base.plus(op.delta)
+ n=bounds.limit_of(right)
+ if n!=0&&base.off!=TH_SP_UNKNOWN&&base.bits!=0:
+  span=base.span as uint
+  if op.shift==0: span=out.sums.extend(op.writes,left,right,base.off,span,span+n-1)
+  else: span+=(n-1)<<op.shift
+  if span>65535: return base.unknown()
+  base.span=span as u16
+  return base
+ while sources!=0:
+  base.bits|=addresses[ctz(sources)].bits
+  sources&=sources-1
+ base.unknown()
+
+FrameRegs.save(op ThumbOp,h,k uint,low int,span uint) bool:
+ dirty=spills.forget(low,op.stack_bytes,span==0)
+ n=op.lane_bytes()
+ mask=op.push
+ while mask!=0:
+  i=ctz(mask)
+  mask&=mask-1
+  a=addresses[i]
+  if a.bits==0: continue
+  if span!=0:
+   if (a.bits & ~spills.overflow)!=0:
+    spills.overflow|=a.bits
+    dirty=true
+   continue
+  spills.keep(low+thumb_lane(h,k,op.push,i),if n==4: a else: a.unknown(),n)
+  if (h & 0xfe40)==0xe840&&popcnt(op.push)==1: spills.keep(low+4,a)
+  dirty=true
+ dirty
+
+FrameRegs.assign(i uint,a ThumbAddress) bool:
+ if addresses[i].same(a): return false
+ addresses[i]=a
+ if (a.bits & 0x2000)!=0: derived|=1<<i
+ else: derived&=~(1<<i)
+ true
+
+pkg FrameRegs.arguments(depth uint) ThumbInputs:
+ args=bounds.arguments(depth)
+ projected=false
+ for i..13:
+  a=addresses[i]
+  if a.bits==0x2000&&a.span==0&&a.off!=TH_SP_UNKNOWN&&a.off<0:
+   args.fields.base[i]=a.off as i32
+   projected=true
+ if !projected: return args
+ bounds.project(&args.fields)
+ for i..spills.at.len:
+  if spills.at[i]==0||spills.width[i]!=4||spills.values[i].bits!=0x2000: continue
+  pos=spills.at[i] as int
+  a=spills.reload(pos,4)
+  if a.bits==0x2000&&a.span==0&&a.off!=TH_SP_UNKNOWN&&a.off<0: args.fields.put(pos,a.off)
+ args
+
+_caller_offset(fields const *ThumbFields,target ThumbAddress) int:
+ if target.off==TH_SP_UNKNOWN||target.count!=0||popcnt(target.bits)!=1: return TH_SP_UNKNOWN
+ i=ctz(target.bits)
+ if i==_CALLER: return target.off
+ if i>=fields.base.len||fields.base[i]==0: return TH_SP_UNKNOWN
+ (fields.base[i] as int)+target.off
+
+pkg FrameRegs.advance(op ThumbOp,h,k,depth,span,replaced uint,out *ThumbBounds,fields ?const *ThumbFields=none) bool:
+ low=op.stack_off-(depth as int)
+ dirty=false
+ if op.stack_store&&op.stack_bytes!=0: dirty=save(op,h,k,low,span)
+ field=TH_SP_UNKNOWN
+ if live!=0:
+  prior=live
+  if op.kind==TH_CALL: live=0
+  elif op.width!=0&&op.stack_bytes==0:
+   if args=fields:
+    target=target(op)
+    at=_caller_offset(args,target)
+    if op.stack_store: live=if at==TH_SP_UNKNOWN: 0 else: args.remaining(live,at,op.width+(target.span as uint))
+    elif target.span==0&&op.lane_bytes()==4: field=at
+  if prior!=live: dirty=true
+ mask=op.writes
+ if mask!=0:
+  src=value(op,depth,out)
+  while mask!=0:
+   i=ctz(mask)
+   mask&=mask-1
+   a=src
+   if (replaced & (1<<i))!=0: a=ThumbAddress{}
+   elif op.stack_bytes!=0:
+    n=op.lane_bytes()
+    a=spills.reload(low+thumb_lane(h,k,op.writes,i),n,span)
+   elif field!=TH_SP_UNKNOWN:
+    if args=fields:
+     value=args.get(field+thumb_lane(h,k,op.writes,i),live)
+     if value<0: a=ThumbAddress{bits=1<<_CALLER off=value}
+     elif value>0: out.hi[i]=value as u16
+   if assign(i,a): dirty=true
+ if op.arg<0&&op.kind in TH_NEXT,TH_RETURN:
+  if spills.forget(-(depth as int),(-op.arg) as uint,true): dirty=true
+ if op.base!=0&&op.delta!=0:
+  i=ctz(op.base)
+  adjusted=addresses[i].plus(op.delta)
+  if assign(i,adjusted): dirty=true
+ dirty
+
+// Keep whole spilled addresses by their distance below entry SP. A partial
+// overwrite loses the offset. A full replacement discharges the old fact.
+pkg struct ThumbSpills:
+ width byte[32]
+ at i32[32]
+ values ThumbAddress[32]
+ overflow word
+
+ThumbSpills.find(low int) uint:
+ for i..at.len:
+  if (at[i] as int)==low: return i
+ at.len
+
+pkg ThumbSpills.reload(low int,n uint,span uint=0) ThumbAddress:
+ end=low+((n+span) as int)
+ whole=n==4&&span==0
+ // Preserve aligned caller words symbolically through the callee.
+ if whole&&low>=0&&low<32&&(low & 3)==0: return ThumbAddress{bits=1<<(15+(low>>2))}
+ if end>0: return _unknown_frame()
+ unknown=overflow
+ exact=ThumbAddress{}
+ for i..at.len:
+  start=at[i] as int
+  if start==0||start>=end||start+(width[i] as int)<=low: continue
+  if whole&&start==low&&width[i]==4: exact=values[i]
+  else: unknown|=values[i].bits
+ if unknown!=0: return ThumbAddress{bits=unknown|exact.bits off=TH_SP_UNKNOWN}
+ exact
+
+pkg ThumbSpills.forget(low int,n uint,replace bool) bool:
+ dirty=false
+ for i..at.len:
+  start=at[i] as int
+  if start==0||start>=low+(n as int)||start+(width[i] as int)<=low: continue
+  if replace&&low<=start&&low+(n as int)>=start+(width[i] as int): at[i]=0
+  elif values[i].off!=TH_SP_UNKNOWN: values[i]=values[i].unknown()
+  else: continue
+  dirty=true
+ dirty
+
+pkg ThumbSpills.keep(low int,value ThumbAddress,n uint=4):
+ if low>=0||value.bits==0: return
+ if n<4:
+  prev=find(low)
+  if prev<at.len:
+   if (width[prev] as uint)<n: width[prev]=n as byte
+   values[prev]=values[prev].join(value,false)
+   return
+ i=find(0)
+ if i==at.len: overflow|=value.bits
+ else:
+  at[i]=low as i32
+  values[i]=value
+  width[i]=n as byte
+
+pkg ThumbSpills.merge(b const *ThumbSpills,back bool) bool:
+ dirty=false
+ if (b.overflow & ~overflow)!=0:
+  overflow|=b.overflow
+  dirty=true
+ for i..at.len:
+  if at[i]==0: continue
+  j=b.find(at[i] as int)
+  other=if j==at.len: ThumbAddress{} else: b.values[j]
+  if j!=at.len&&b.width[j]>width[i]:
+   width[i]=b.width[j]
+   dirty=true
+  merged=values[i].join(other,back)
+  if !values[i].same(merged):
+   values[i]=merged
+   dirty=true
+ for i..at.len:
+  if b.at[i]==0||find(b.at[i] as int)!=at.len: continue
+  if find(0)==at.len&&(b.values[i].bits & ~overflow)==0: continue
+  keep(b.at[i] as int,b.values[i].unknown(),b.width[i] as uint)
+  dirty=true
+ dirty
