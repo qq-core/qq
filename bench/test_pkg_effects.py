@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pkg_sdk_contracts
 from pkg_workspace_cases import expect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,5 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     with tempfile.TemporaryDirectory(prefix="qq-pkg-effects-") as tmp:
-        check(parser.parse_args().qq.resolve(), Path(tmp))
+        qq = parser.parse_args().qq.resolve()
+        check(qq, Path(tmp))
+        pkg_sdk_contracts.check(qq, Path(tmp) / "contracts", ROOT / "std")
     print("PASS cached effects, aliases, signatures and cold list in text and JSON")

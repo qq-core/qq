@@ -1,0 +1,469 @@
+/// Read the host effects of selected SDK operations once per package.
+import ast.*
+import pool.*
+import tys.*
+import pkg_sdk_receivers: Chain
+
+struct _Module: members,methods map.StrMap,exports,wild Vec<uint>
+_Module.close() uses alloc:
+ members.close();methods.close()
+ exports.close();wild.close()
+CLEANUP="<cleanup>"
+ELEMENTS="<elements>"
+TRANSFER="<transfer>"
+EMPTY_BUFFER="<empty-buffer>"
+// Conditional operations are evaluated at the reference site. Keep these
+// flags separate from the caller's declared effects.
+HEADER_SEED=1024
+MAP_SEED=2048
+MOVES_INPUT=1
+DISPLACED=2
+struct _Member:
+ mask uint
+ owner,path uint
+ borrowed bool
+ elements,transfer uint
+ start,count,cleanup uint
+ active,resolved bool
+struct _Step: id,slot,depth uint
+struct _Method: recv str,required,total,mask,prev,drops,start,count uint
+
+pkg struct Index:
+ _sp Pool
+ _root str
+ _ids,_symbols map.StrMap
+ _implicit map.U64Map
+ _names Vec<str>
+ _modules Vec<_Module>
+ _members Vec<_Member>
+ _fields pkg_sdk_owners.Store
+ _methods Vec<_Method>
+ _pending Vec<_Step>
+ _cycle bool
+ failure str
+
+pkg index() Index uses alloc:
+ Index{_sp=pool_new() _ids=map.str_new() _implicit=map.u64_new_fast() _symbols=map.str_new()}
+Index.close() uses alloc:
+ _pending.close()
+ _methods.close()
+ _members.close()
+ _fields.close()
+ _modules.close()
+ _ids.close()
+ _symbols.close()
+ _names.close()
+ _implicit.close()
+ _sp.close()
+
+// References between parsing arenas use stable indices. Zero means
+// that no receiver or redirect is present.
+pkg Index.intern(value str) uint uses alloc:
+ if value.len==0: return 0
+ if key=_symbols.get(value): return key
+ text=_sp.dup(value)
+ _names.push(text)
+ _symbols.set(text,_names.len)
+ _names.len
+
+pkg Index.text(key uint) str: if key==0: "" else: _names[key-1]
+
+Index.unknown(name str) uses alloc: failure=join2(&_sp,"unknown_eff:",name)
+
+// SDK allocations and arithmetic are implementation details. Local
+// declarations still contribute their full effect lists to the package.
+Index._mask(ctx const *Ctx,start,n uint,ps uint=0,pn uint=0) uint uses alloc:
+ mask=0
+ for i..n:
+  name=ctx.strs[start+i]
+  bit=eff_bit(name)
+  // A forwarded effect belongs to the caller's callback, which the
+  // package walk visits separately from the SDK operation.
+  if bit==0&&forward.callback_index(ctx,ps,pn,name)!=NO: continue
+  if bit==0&&failure.len==0: unknown(name)
+  mask|=bit
+ mask&(EFF_IO|EFF_NET|EFF_MEM|EFF_MMIO|EFF_SYNC|EFF_STATE)
+
+pkg header_parser(name str) bool: name in "parse_req_buf","parse_resp_buf"
+
+// Seeded collections use the host hash seed without an explicit io
+// annotation. Direct references to host handles also carry authority.
+_authority(stem,name str,recv str="") uint:
+ if recv.len>0:
+  if stem=="cli"&&recv=="Args"&&name=="validate_strict": return EFF_IO
+  if stem=="tar"&&recv=="Writer"&&name in "add_file","add_dir": return EFF_IO
+  if stem=="html"&&recv=="Tag"&&name=="next_attr": return EFF_IO
+  if stem=="xml"&&(recv in "Scanner","AttrIter")&&name=="next": return EFF_IO
+  return 0
+ if stem=="toml":
+  if name in "parse","parse_inline_table","parse_inline_table_typed","parse_inline_table_paths": return EFF_IO
+ if (stem in "yaml","cli")&&name=="parse": return EFF_IO
+ if stem=="template"&&name=="ctx_new"||stem=="html"&&name=="attrs": return EFF_IO
+ if stem=="tar"&&name in "parse","parse_str": return EFF_IO
+ if stem=="_tar_names"&&name=="new": return EFF_IO
+ if stem=="xml_decl"&&name=="entities": return EFF_IO
+ if stem=="_http_message"&&name=="index": return EFF_IO
+ if stem=="http"&&header_parser(name): return HEADER_SEED
+ if stem=="serde_map"&&name in "from_json","from_json_into","from_json_exact","from_json_partial": return MAP_SEED
+ if stem=="map":
+  if name in "mix_seed","str_new","str_map","str_with_cap","new","with_cap": return EFF_IO
+  if name in "u64_new","u64_map","u64_with_cap": return EFF_IO
+ if (stem in "owned_map","owned_set")&&name in "new","with_cap": return EFF_IO
+ if stem=="collections"&&name in "str_set","str_set_with_cap","u64_set","u64_set_with_cap": return EFF_IO
+ if stem=="fs"&&name in "File","AtomicFile","Dir": return EFF_IO
+ if stem=="http"&&name in "conn_new","Conn","Server"||stem=="h2"&&name=="H2Conn": return EFF_IO|EFF_NET
+ if stem=="bufio"&&name in "reader_file","reader_stdin","writer_file","writer_stdout","Reader","Writer": return EFF_IO
+ if stem=="mock"&&name in "live_fs","LiveFs": return EFF_IO
+ if stem=="cell"&&name=="SyncCell": return EFF_MEM
+ 0
+
+Index._result(ctx const *Ctx,md Mod,ty uint) _Member uses alloc:
+ if ty==NO: return _Member{}
+ t=ctx.tys[ty]
+ while t.kind==TE_OPT: t=ctx.tys[t.a]
+ borrowed=t.kind==TE_PTR
+ if borrowed: t=ctx.tys[t.a]
+ if !(t.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return _Member{}
+ name=if t.kind==TE_NAMED: t.s else: t.s2
+ owner=if t.kind==TE_NAMED: "" else: t.s
+ source,implicit_name=pkg_sdk_owners.target(ctx,md,owner,name)
+ path=intern(source)
+ if implicit_name:
+  use qualified=str.buf_from("std/")
+  qualified.push(source)
+  path=intern(qualified.as_str())
+ _Member{owner=intern(name) =borrowed =path}
+
+// Keep the type arguments beside the field that owns them. The selected
+// declaration decides which arguments are live after the parser closes.
+Index._parts(ctx const *Ctx,md Mod,work *Vec<uint>,value *_Member,params uint=0,n uint=0,receiver bool=false) uses alloc:
+ value.start=_fields.parts.len
+ pkg_sdk_owners.fields(ctx,md,&_fields,work,params,n,receiver)
+ value.count=_fields.parts.len-value.start
+
+// Only a by-value input matching the returned container's element can
+// transfer that input to the caller. A capacity or borrowed view cannot.
+Index._factory(ctx const *Ctx,f FnDecl,t TyExpr,home,path uint) uint:
+ if t.kind!=TE_GENERIC: return 0
+ module=text(if path==0: home else: path)
+ if !str.starts_with(module,"std/")||!pkg_cleanup.elements(_stem(module),t.s2): return 0
+ if f.par_n!=1||t.b!=1||f.tp_n!=1: return 0
+ ty=ctx.params[f.par_s].ty
+ if ty==NO: return 0
+ p=ctx.tys[ty]
+ item=ctx.tys[ctx.ids[t.a]]
+ if p.kind==TE_NAMED&&item.kind==TE_NAMED&&p.s==item.s&&p.s==ctx.strs[f.tp_s]: return MOVES_INPUT
+ 0
+
+// An interface method has its own signature in the parser. Both forms
+// use the same receiver, arity, effects and returned ownership rules.
+Index._add_method<T>(ctx const *Ctx,md Mod,tab *_Module,work *Vec<uint>,path_id uint,
+ recv,name str,f T,params uint=0,n uint=0) uses alloc:
+ mask=_mask(ctx,f.eff_s,f.eff_n,f.par_s,f.par_n)
+ mask|=_authority(_stem(text(path_id)),name,recv)
+ required=0
+ for j..f.par_n: if ctx.params[f.par_s+j].def_e==NO: required++
+ prev=tab.methods.get(name) ??NO
+ tab.methods.set(_sp.dup(name),_methods.len)
+ result=_Member{}
+ if f.ret!=NO:
+  work.push(f.ret)
+  _parts(ctx,md,work,&result,params,n,true)
+ drops=pkg_cleanup.drops(_stem(text(path_id)),recv,name)
+ _methods.push(_Method{_sp.dup(recv) required f.par_n mask prev drops result.start result.count})
+
+Index._record(ctx const *Ctx,md Mod,path_id uint) uint uses alloc:
+ tab=_Module{members=map.str_new() methods=map.str_new()}
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  im=ctx.imports[i]
+  if im.kind==IK_ALL:
+   key=intern(im.path)
+   tab.wild.push(key)
+   continue
+  if !im.reexport||im.kind!=IK_LIST: continue
+  path=intern(im.path)
+  for j in im.item_s..im.item_s+im.item_n:
+   name=ctx.imp_items[j].name
+   key=intern(name)
+   tab.exports.push(key)
+   tab.members.set(_sp.dup(name),_members.len)
+   _members.push(_Member{=path})
+ use closed=map.str_new()
+ for i in md.decl_s..md.decl_s+md.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_FN||d.name!="close": continue
+  f=ctx.fndecls[d.a]
+  if f.recv.len!=0&&f.par_n==0: closed.set(f.recv,1)
+ use work=vec.new<uint>()
+ for i in md.decl_s..md.decl_s+md.decl_n:
+  d=ctx.decls[i]
+  if is_priv(d.name)&&!(d.kind in DK_STRUCT,DK_ENUM,DK_IFACE): continue
+  value=_Member{}
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.recv.len!=0:
+    _add_method(ctx,md,&tab,&work,path_id,f.recv,d.name,f,f.rtp_s,f.rtp_n)
+    continue
+   value=_result(ctx,md,f.ret)
+   if f.ret!=NO:
+    t=ctx.tys[f.ret]
+    if value.borrowed||t.kind in TE_ARRAY,TE_OPT,TE_TUPLE,TE_GENERIC||t.kind==TE_NAMED&&f.tp_n!=0:
+     work.push(f.ret)
+     _parts(ctx,md,&work,&value,f.tp_s,f.tp_n,true)
+    stem=_stem(text(path_id))
+    if stem=="mem"&&d.name=="replace"||stem=="opt"&&(d.name in "take","replace"): value.transfer=DISPLACED
+    elif f.tp_n!=0: value.transfer=_factory(ctx,f,t,path_id,value.path)
+   value.mask=_mask(ctx,f.eff_s,f.eff_n,f.par_s,f.par_n)
+  elif d.kind==DK_EXTERN: value.mask=EFF_MEM|_mask(ctx,d.c,d.d)
+  elif d.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
+   value.owner=intern(d.name)
+   if d.kind==DK_IFACE:
+    for j in d.a..d.a+d.b:
+     im=ctx.imethods[j]
+     _add_method(ctx,md,&tab,&work,path_id,d.name,im.name,im)
+    value.resolved=true
+   else:
+    if d.b>0&&pkg_cleanup.elements(_stem(text(path_id)),d.name): value.elements=~0
+    if !closed.has(d.name)&&!(_stem(text(path_id))=="mem"&&d.name=="Uninit"):
+     pkg_cleanup.fields(ctx,d,&work)
+     _parts(ctx,md,&work,&value,d.a,d.b)
+  elif d.kind==DK_GLOBAL: value.mask=EFF_STATE
+  else: continue
+  value.mask|=_authority(_stem(text(path_id)),d.name)
+  tab.members.set(_sp.dup(d.name),_members.len)
+  _members.push(value)
+ _modules.push(tab)
+ _modules.len-1
+
+// A missing implicit candidate can name a dependency. Once the file
+// exists, parsing and diagnostics follow the explicit import path.
+pkg Index.implicit(key uint) uint uses alloc mem io:
+ if id=_implicit.get(key): return id
+ if !pkg_manifest.is_valid_pkg_name(text(key)): return 0
+ if _root.len==0: _root=load.find_trusted_std_dir(&_sp)
+ if _root.len==0 {failure="std_audit:missing_std_dir";return 0}
+ id=0
+ use name=str.buf_from(text(key))
+ if fs.is_file(load_dirs.join_qq(&_sp,_root,name.as_str())):
+  id=intern(join2(&_sp,"std/",name.as_str()))
+ _implicit.set(key,id)
+ id
+
+_stem(path str) str: str.strip_suffix(path[4..],".qq")
+
+// A reexport can select a private SDK module. Never interpret a package
+// path or a directory component as a filename in the trusted SDK.
+Index._module(path_id uint) uint uses alloc mem io:
+ path=text(path_id)
+ if failure.len!=0||!str.starts_with(path,"std/"): return NO
+ if id=_ids.get(_stem(path)): return id
+ use file=str.buf_from(_stem(path))
+ stem=file.as_str()
+ if !pkg_manifest.is_valid_pkg_name(str.strip_prefix(stem,"_")):
+  failure=join2(&_sp,"std_audit:",stem)
+  return NO
+ if _root.len==0: _root=load.find_trusted_std_dir(&_sp)
+ if _root.len==0 {failure="std_audit:missing_std_dir";return NO}
+ use files=vec.new<str>()
+ files.push(load_dirs.join_qq(&_sp,_root,stem))
+ ctx=ctx_new()
+ defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.silent=true
+ if !cli_aux.parse_files_only(&ctx,&files):
+  failure=join2(&_sp,"std_audit:",stem)
+  return NO
+ id=_record(&ctx,ctx.mods[0],path_id)
+ _ids.set(_sp.dup(stem),id)
+ id
+
+// A method may consume a receiver element immediately or move it to
+// its result. Only discarded results leave their owned elements here.
+Index._method(id,owner uint,name str,argc uint,discard bool=false,selected ?*uint=none,chain ?Chain=none,depth uint=0) uint uses alloc mem io:
+ idx=_modules[id].methods.get(name) ??NO
+ mask=0
+ while idx!=NO:
+  m=_methods[idx]
+  idx=m.prev
+  if owner!=0&&text(owner)!=m.recv||argc<m.required||argc>m.total: continue
+  mask|=m.mask
+  if out=selected:
+   *out|=m.drops
+   trail=chain ??Chain{}
+   if m.count!=0&&(trail.first.name.len!=0||trail.next!=0):
+    call=trail.first
+    if call.name.len==0: call=trail.calls[trail.next-1]
+    rest=Chain{trail.calls call.next}
+    mask|=_returned(id,m.start,call.name,call.argc,discard,out,rest,depth+1)
+   elif discard&&m.count!=0:
+    cleanup,params=_contents(id,m.start,m.start+m.count,0,0)
+    mask|=cleanup
+    *out|=params
+ mask
+
+// A receiver without a static binding can refer to a reexported type.
+// Follow just the named exports, preserving private sibling declarations.
+Index._fallback(id,id_path uint,method str,argc uint,discard bool,selected ?*uint) uint uses alloc mem io:
+ result=_method(id,0,method,argc,discard,selected)
+ for i.._modules[id].exports.len:
+  key=_modules[id].exports[i]
+  result|=_effects(id_path,key,method,argc,0,discard,selected)
+ result
+
+// Match unqualified types in their declaring file. A local declaration
+// takes priority and a wildcard never adds names to the public directory.
+Index._wild(id,name uint) uint uses alloc mem io:
+ if _modules[id].wild.len==0||is_priv(text(name))||_modules[id].members.has(text(name)): return 0
+ for i.._modules[id].wild.len:
+  path=_modules[id].wild[i]
+  child=_module(path)
+  if child!=NO&&_modules[child].members.has(text(name)): return path
+ 0
+
+Index._target(id uint,part pkg_sdk_owners.Part) (uint,uint) uses alloc mem io:
+ use key=str.buf_from(_fields.name(part))
+ name=intern(key.as_str())
+ key.clear()
+ key.push(_fields.path(part))
+ path=intern(key.as_str())
+ if part.implicit: path=implicit(path)
+ elif path==0: path=_wild(id,name)
+ (name,path)
+
+// Match the next operation against the returned owner. Translate the
+// selected elements through the return type back to the caller's formals.
+Index._returned(id,start uint,method str,argc uint,discard bool,out *uint,chain ?Chain,depth uint) uint uses alloc mem io:
+ if depth>256 {failure="audit_depth";return 0}
+ part=_fields.parts[start]
+ name,path=_target(id,part)
+ selected=0
+ mask=0
+ if path==0: mask=_method(id,name,method,argc,discard,&selected,chain,depth)
+ else: mask=_effects(path,name,method,argc,depth,discard,&selected,chain)
+ if selected!=0&&start+1<part.end:
+  effects,args=_contents(id,start+1,part.end,selected,depth)
+  *out|=args
+  mask|=effects
+ mask
+
+// Return both the concrete cleanup and the set of enclosing parameters
+// reached by value. Nested containers may select different parameters.
+Index._contents(id,start,end,args,depth uint) (uint,uint) uses alloc mem io:
+ if depth>256 {failure="audit_depth";return (0,0)}
+ mask=0
+ elements=0
+ i=start
+ while i<end:
+  part=_fields.parts[i]
+  child=i+1
+  i=part.end
+  if part.indirect!=0||part.argument!=0&&(part.argument&args)==0: continue
+  if part.formal!=0 {elements|=part.formal;continue}
+  name,path=_target(id,part)
+  owned=0
+  if path==0:
+   if part.implicit: continue
+   if text(name)=="Vec"&&!_modules[id].members.has(text(name)): owned=~0
+   else:
+    mask|=_cleanup(id,name,depth+1)
+    if slot=_modules[id].members.get(text(name)): owned=_members[slot].elements
+  else:
+   mask|=_effects(path,name,CLEANUP,0,depth+1)
+   if child<i: owned=_effects(path,name,ELEMENTS,0,depth+1)
+  if child<i&&owned!=0:
+   effects,params=_contents(id,child,i,owned,depth+1)
+   mask|=effects
+   elements|=params
+ (mask,elements)
+
+// A recursive edge uses the bits already known for its owner. Revisit
+// both masks because a newly owned argument can expose another effect.
+Index._expand(step _Step) bool uses alloc mem io:
+ v=_members[step.slot]
+ effects,params=_contents(step.id,v.start,v.start+v.count,0,step.depth)
+ if (effects&~v.cleanup)==0&&(params&~v.elements)==0: return false
+ _members[step.slot].cleanup|=effects
+ _members[step.slot].elements|=params
+ true
+
+// An acyclic subtree finishes in one pass. After a back edge, keep the
+// open path and any newly reached members until no summary grows.
+Index._resolve(step _Step) uses alloc mem io:
+ root=_pending.len==0
+ _pending.push(step)
+ _members[step.slot].active=true
+ _=_expand(step)
+ _members[step.slot].active=false
+ _members[step.slot].resolved=true
+ if !_cycle {_=_pending.pop();return}
+ if !root: return
+ while failure.len==0:
+  n=_pending.len
+  changed=false
+  for i..n:
+   if _expand(_pending[i]): changed=true
+  if !changed&&n==_pending.len: break
+ _pending.clear()
+ _cycle=false
+
+// A zero-argument close replaces field cleanup. Follow the field
+// types only when the owner has no such method.
+Index._cleanup(id,owner,depth uint) uint uses alloc mem io:
+ if failure.len>0: return 0
+ if depth>256 {failure="audit_depth";return 0}
+ slot=_modules[id].members.get(text(owner)) else return 0
+ v=_members[slot]
+ if v.resolved: return v.cleanup
+ if v.path!=0&&v.owner==0: return _effects(v.path,owner,CLEANUP,0,depth+1)
+ if v.active {_cycle=true;return v.cleanup}
+ if v.count!=0:
+  _resolve(_Step{id slot depth})
+ else:
+  i=_modules[id].methods.get("close") ??NO
+  while i!=NO:
+   m=_methods[i]
+   if m.recv==text(owner)&&m.total==0 {_members[slot].cleanup=m.mask;break}
+   i=m.prev
+  _members[slot].resolved=true
+ _members[slot].cleanup
+
+pkg Index.declares(path uint,name str) bool uses alloc mem io:
+ id=_module(path)
+ id!=NO&&_modules[id].members.has(name)
+
+pkg Index.effects(path uint,name,method str,argc uint,discard bool=false,selected ?*uint=none,chain ?Chain=none) uint uses alloc mem io:
+ key=intern(name)
+ _effects(path,key,method,argc,0,discard,selected,chain)
+
+// Resolve a type or factory through public reexports. A cycle cannot
+// supply a declaration and must not turn a malformed SDK into a pure call.
+Index._effects(path,name uint,method str,argc,depth uint,discard bool=false,
+ selected ?*uint=none,chain ?Chain=none) uint uses alloc mem io:
+ hops=0
+ while true:
+  id=_module(path)
+  if id==NO: return 0
+  if name==0: return _fallback(id,path,method,argc,discard,selected)
+  slot=_modules[id].members.get(text(name)) else return 0
+  v=_members[slot]
+  if v.path==0||v.owner!=0:
+   if method.len==0: return v.mask
+   if method==TRANSFER: return v.transfer
+   if method==ELEMENTS:
+    if v.count!=0&&!v.resolved: _=_cleanup(id,name,depth)
+    return _members[slot].elements
+   if method==EMPTY_BUFFER:
+    return (_stem(text(path))=="str"&&(text(name) in "buf_new","buf_with_cap")) as uint
+   if method==CLEANUP&&v.borrowed: return 0
+   if method==CLEANUP&&v.count!=0: return _cleanup(id,name,depth)
+   if v.owner==0: return 0
+   if v.owner!=name&&v.count!=0:
+    if out=selected: return _returned(id,v.start,method,argc,discard,out,chain,depth+1)
+   if v.path==0: v.path=_wild(id,v.owner)
+   if v.path==0:
+    if method==CLEANUP: return _cleanup(id,v.owner,depth)
+    return _method(id,v.owner,method,argc,discard,selected,chain,depth)
+   name=v.owner
+  path=v.path
+  hops++
+  if hops>_modules.len+1 {failure="std_audit:cycle";return 0}
+ 0

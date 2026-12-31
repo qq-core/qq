@@ -22,6 +22,7 @@ pkg struct Index:
  _routes Vec<load.PkgInfo>
  _files Vec<map.StrMap>
  _sources Vec<_Source>
+ owners Vec<pkg_sdk_owners.Module>
  _edges Vec<_Edge>
  _results Vec<pkg_shapes.Table>
  _shapes Vec<pkg_shapes.Shape>
@@ -46,12 +47,12 @@ Index.close() uses alloc:
  _sdk.close()
  _loaded.close()
  _shapes.close()
+ owners.close()
  _sources.close()
  _dirs.close()
  roots.close()
  _sp.close()
 
-// Cold listings can lack a dependency. Never substitute the working directory.
 pkg Index.cached(data Sources,pi uint) bool uses alloc mem io:
  if roots[pi].len>0: return true
  if data.cache_root.len==0 || failure.len>0: return false
@@ -96,10 +97,15 @@ pkg Index.catalog(pi uint,dir str,paths const *Vec<str>) uses alloc:
   fp=_sp.dup(paths[i])
   _files[pi].set(fp,_sources.len)
   _sources.push(_Source{=pi =fp})
+  owners.push(pkg_sdk_owners.empty())
  copy=_sp.dup(dir)
  _dirs[pi]=copy
 
-// The map reads the lookup key without keeping its bytes.
+pkg Index.has_peer(data Sources,fp,path str) bool uses alloc mem io:
+ if current>=data.pins.len: return false
+ use key=str.buf_new()
+ _peer(data,&key,current,fp,path)!=NO
+
 _find(files const *map.StrMap,key *Buf,dir,fragment str) uint uses alloc:
  key.clear()
  if dir.len>0&&dir!=".":
@@ -145,6 +151,13 @@ Index._resolve(data Sources,key *Buf,pi uint,fp,path str,implicit bool=false) ui
    if hit!=NO: return hit
  if implicit: NO else: _peer(data,key,pi,fp,path)
 
+pkg Index.related(data Sources,id uint,path str,implicit bool) uint uses alloc mem io:
+ use key=str.buf_new()
+ use origin=str.buf_from(_sources[id].fp)
+ target=_resolve(data,&key,_sources[id].pi,origin.as_str(),path,implicit)
+ if target!=NO: _parse(target)
+ target
+
 Index._parse(id uint) uses alloc mem io:
  if _sources[id].parsed: return
  _sources[id].parsed=true
@@ -164,10 +177,13 @@ pkg Index.scanned(ctx const *Ctx,m Mod) uses alloc mem:
 Index._save(id uint,ctx const *Ctx,m Mod) uses alloc mem:
  _sources[id].start=_edges.len
  mask=_containers(ctx,m,true)
- _sources[id].containers=mask
- result=_record(ctx,m)
- _sources[id].result=result+1
+ tab=pkg_sdk_owners.empty();result=_record(ctx,m,&tab)
+ owners.set(id,tab)
+ _sources[id].containers=mask;_sources[id].result=result+1
  _sources[id].count=_edges.len-_sources[id].start
+
+pkg Index.owner_signature(id uint,name str) (uint,const []pkg_shapes.Shape):
+ (_get(_sources[id].result-1,name,false),_shapes[..])
 
 Index._containers(ctx const *Ctx,m Mod,save bool) uint uses alloc mem:
  mask=0
@@ -203,9 +219,8 @@ pkg Index.containers(ctx const *Ctx,md Mod,data ?Sources) uint uses alloc mem io
   return peer_field_types.container("Buf")|peer_field_types.container("Vec")
  mask
 
-Index._record(ctx const *Ctx,m Mod) uint uses alloc mem:
- tab=pkg_shapes.record(&_sp,&_shapes,ctx,m)
- _results.push(tab)
+Index._record(ctx const *Ctx,m Mod,out ?*pkg_sdk_owners.Module=none) uint uses alloc mem:
+ _results.push(pkg_shapes.record(&_sp,&_shapes,ctx,m,out))
  _results.len-1
 
 Index._bound(ctx const *Ctx,id uint) uint uses alloc mem:
@@ -234,6 +249,10 @@ Index._sdk_result(stem,name str,ty bool) uint uses alloc mem io:
  if !cli_aux.parse_files_only(&source,&files):
   _sdk.set(_sp.dup(stem),NO)
   return 0
+ // A second binding pass must retain the call site of an SDK owner.
+ start=_shapes.len
+ defer:
+  for i in start.._shapes.len: _shapes[i].sdk=true
  if i=_sdk.get(stem):
   full=pkg_shapes.record(&_sp,&_shapes,&source,source.mods[0])
   _results.set(i,full)
@@ -373,7 +392,7 @@ _forwards(ctx const *Ctx,im Import,name str) bool:
 // Loaded calls use the exact import targets, including editor overlays.
 // The package scan uses a private index and keeps the same cycle guard.
 pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool,
- hit ?*_Lookup=none) ?Import uses alloc mem io:
+ hit ?*_Lookup=none,peer ?*uint=none) ?Import uses alloc mem io:
  if is_priv(name): return none
  use key=str.buf_new()
  first=im.target
@@ -406,6 +425,10 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
    data=inputs else return none
    _parse(id)
    file=_sources[id]
+   if owner=peer:
+    if file.result!=0&&(_get(file.result-1,name,false)!=NO||_get(file.result-1,name,true)!=NO):
+     *owner=id
+     return none
    if result=hit:
     result.code=if file.result==0: 0 else: _get(file.result-1,name,result.ty)
     if result.code!=NO: return none

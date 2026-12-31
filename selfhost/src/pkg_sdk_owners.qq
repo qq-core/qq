@@ -1,0 +1,495 @@
+/// Describe owned results without keeping references into another file's parser.
+import ast.*
+import std/owned_map
+import pool: is_priv
+import pkg_sdk_receivers: Chain,Call
+import pkg_sdk_effects: CLEANUP,ELEMENTS,TRANSFER,MOVES_INPUT
+
+// Each part precedes its type arguments. The end offset skips the entire
+// subtree when a parameter is borrowed or absent from the stored value.
+pkg struct Part:
+ start,split,end_text uint
+ implicit,input bool
+ argument,formal,end,indirect,invoke uint
+
+pkg struct Store: text Buf,parts Vec<Part>,exhausted bool
+
+Store.close() uses alloc {text.close();parts.close()}
+pkg Store.path(p Part) str: text.as_str()[p.start..p.split]
+pkg Store.name(p Part) str: text.as_str()[p.split..p.end_text]
+
+struct _Field: name,split,start,end uint
+pkg struct Group: start,end uint,receiver,moves bool,forward,binding,first,count,signature uint
+pkg struct Module: names owned_map.OwnedStrMap<uint>,entries Vec<Group>,store Store,wild uint,members Vec<_Field>
+
+pkg empty() Module: Module{names=owned_map.new<uint>()}
+Module.close() uses alloc:
+ names.close()
+ entries.close()
+ store.close()
+ members.close()
+
+pkg target(ctx const *Ctx,m Mod,owner,name str) (str,bool):
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  im=ctx.imports[i]
+  if owner.len==0&&im.kind!=IK_LIST: continue
+  if pkg_policy.matches_import(ctx,im,owner,name): return (im.path,false)
+ (owner,owner.len!=0)
+
+struct _Writer:
+ ctx const *Ctx
+ md Mod
+ params,n uint
+ inferred ?const *pkg_shapes.Inferred
+ templates ?const *map.StrMap
+
+Store._append(path,name str,p Part) uses alloc:
+ p.start=text.len
+ text.push(path)
+ p.split=text.len
+ text.push(name)
+ p.end_text=text.len
+ p.end=parts.len+1
+ parts.push(p)
+
+_named(dst *Store,ctx const *Ctx,md Mod,params,n uint,owner,name str,arg uint) uses alloc:
+ path,implicit=target(ctx,md,owner,name)
+ p=Part{argument=arg =implicit}
+ if owner.len==0:
+  for j..n:
+   if ctx.strs[params+j]==name:
+    p.formal=pkg_sdk_inputs.bit(j)
+    break
+ dst._append(path,name,p)
+
+// Each owning position of a tuple or array inherits the argument of
+// its enclosing type. A borrowed element is selected only by a store or a method.
+Store._borrow(i uint,array bool=false):
+ // A store replaces the pointee only after reaching the last borrowed layer.
+ while i<parts.len:
+  if !array||parts[i].indirect!=0: parts[i].indirect++
+  i=parts[i].end
+
+_Writer._type(dst *Store,ty uint,arg uint=0,receiver bool=false,link uint=0) uses alloc:
+ if ty==NO: return
+ t=ctx.tys[ty]
+ while t.kind==TE_OPT: t=ctx.tys[t.a]
+ if t.kind in TE_PTR,TE_SLICE,TE_ARRAY:
+  if t.kind==TE_ARRAY:
+   if !t.flag&&t.b==0: return
+  elif !receiver: return
+  i=dst.parts.len
+  _type(dst,t.a,arg,receiver,link)
+  if receiver: dst._borrow(i,t.kind==TE_ARRAY)
+ elif t.kind==TE_TUPLE:
+  for i..t.b: _type(dst,ctx.ids[t.a+i],arg,receiver,link)
+ elif t.kind==TE_NAMED:
+  if link!=0:
+   if table=inferred:
+    if index=pkg_shapes.slot(ctx,table.records[..],link,t.s):
+     src=table.arguments[index]
+     if src.record<link: _type(dst,src.ty,arg,receiver,src.record)
+     return
+  if n!=0||tys.scalar_by_name(t.s)==NO: _named(dst,ctx,md,params,n,"",t.s,arg)
+ elif t.kind in TE_QUAL,TE_GENERIC:
+  pos=dst.parts.len
+  _named(dst,ctx,md,params,n,t.s,t.s2,arg)
+  if t.kind==TE_GENERIC:
+   for i..t.b: _type(dst,ctx.ids[t.a+i],pkg_sdk_inputs.bit(i),link=link)
+   dst.parts[pos].end=dst.parts.len
+
+pkg fields(ctx const *Ctx,m Mod,dst *Store,work *Vec<uint>,params,n uint,receiver bool=false) uses alloc:
+ w=_Writer{ctx m params n}
+ while ty=work.pop(): w._type(dst,ty,receiver=receiver)
+
+// A single shape suffices for type inference. Cleanup must also see
+// values produced by fallback arms and by later elements of a literal.
+_Writer._expr(dst *Store,id uint,sites const []peer_refs.Source,depth uint) bool uses alloc:
+ if id==NO||dst.exhausted: return false
+ if depth>256 {dst.exhausted=true;return false}
+ e=ctx.exprs[id]
+ if e.kind==EK_ADDROF:
+  pos=dst.parts.len
+  found=_expr(dst,e.a,sites,depth+1)
+  dst._borrow(pos)
+  return found
+ if e.kind in EK_IDENT,EK_FIELD,EK_DEREF,EK_INDEX:
+  src=sites[id]
+  if src.ty!=NO {_type(dst,src.ty,receiver=true,link=src.record);return true}
+  if src.init!=NO&&src.init!=id: return _expr(dst,src.init,sites,depth+1)
+ if e.kind==EK_CAST||e.kind==EK_STRUCT&&e.a!=NO:
+  pos=dst.parts.len
+  _type(dst,e.a,receiver=true)
+  if e.kind==EK_STRUCT&&ctx.tys[e.a].kind==TE_NAMED&&pos<dst.parts.len:
+   _=_actuals(dst,pos,e,ctx.tys[e.a].s,sites,depth)
+  return true
+ if e.kind in EK_TRY,EK_CATCH,EK_COALESCE,EK_IF,EK_MATCH,EK_TRUST:
+  use values=vec.new<uint>()
+  pkg_cleanup.alternatives(ctx,e,&values)
+  found=false
+  for value in values:
+   if _expr(dst,value,sites,depth+1): found=true
+  return found
+ if e.kind==EK_ARRAY:
+  for i..e.b: _=_expr(dst,ctx.ids[e.a+i],sites,depth+1)
+  return false
+ if e.kind==EK_STRUCT&&e.flag:
+  for i..e.c: _=_expr(dst,ctx.lfields[e.b+i].val,sites,depth+1)
+  return false
+ if e.kind!=EK_CALL: return false
+ at=e.a
+ if ctx.exprs[at].kind==EK_IDENT&&sites[at].init!=NO: at=sites[at].init
+ c=ctx.exprs[at]
+ args=e
+ if c.kind==EK_GENERIC_REF {args=c;c=ctx.exprs[c.a]}
+ pos=dst.parts.len
+ if c.kind==EK_FIELD&&ctx.exprs[c.a].kind==EK_IDENT:
+  base=sites[c.a]
+  if base.ty!=NO||base.init!=NO:
+   src=sites[id]
+   if src.ty!=NO {_type(dst,src.ty,receiver=true,link=src.record);return true}
+   dst._append("",c.s,Part{invoke=e.ival+1})
+   _=_expr(dst,c.a,sites,depth+1)
+   dst.parts[pos].end=dst.parts.len
+   return false
+  _named(dst,ctx,md,params,n,ctx.exprs[c.a].s,c.s,0)
+ elif c.kind==EK_IDENT: _named(dst,ctx,md,params,n,"",c.s,0)
+ else: return false
+ for i..args.c: _type(dst,ctx.ids[args.b+i],pkg_sdk_inputs.bit(i))
+ if args.c==0&&e.ival!=0&&c.kind==EK_IDENT&&_actuals(dst,pos,e,c.s,sites,depth): return true
+ if args.c==0&&e.ival==1:
+  dst.parts[pos].input=true
+  _=_expr(dst,ctx.cargs[e.d].val,sites,depth+1)
+ dst.parts[pos].end=dst.parts.len
+ true
+
+_Writer._actuals(dst *Store,pos uint,e Expr,name str,sites const []peer_refs.Source,depth uint) bool uses alloc:
+ table=templates else return false
+ slot=table.get(name) else return false
+ use values=vec.new<pkg_sdk_inputs.Actual>()
+ if !pkg_sdk_inputs.actuals(ctx,ctx.decls[slot],e,&values): return false
+ for a in values:
+  at=dst.parts.len
+  _=_expr(dst,a.value,sites,depth+1)
+  while at<dst.parts.len:
+   dst.parts[at].argument=a.mask
+   at=dst.parts[at].end
+ dst.parts[pos].end=dst.parts.len
+ true
+
+_Writer._forward(dst *Store,f FnDecl,g *Group) uses alloc:
+ at=pkg_sdk_inputs.forward(ctx,f,g) else return
+ c=ctx.exprs[at]
+ if c.kind==EK_GENERIC_REF: c=ctx.exprs[c.a]
+ if c.kind==EK_IDENT: _named(dst,ctx,md,params,n,"",c.s,0)
+ elif c.kind==EK_FIELD&&ctx.exprs[c.a].kind==EK_IDENT:
+  _named(dst,ctx,md,params,n,ctx.exprs[c.a].s,c.s,0)
+ else: return
+ g.forward=dst.parts.len
+
+// Matching input and result types share a substitution, even when the
+// callee chooses between several arguments with that same type.
+_binding(ctx const *Ctx,f FnDecl,result uint) uint:
+ if result==NO||f.tp_n==0&&ctx.tys[result].kind!=TE_PTR: return NO
+ for i..f.par_n:
+  if sigs_qual.same_type(ctx,result,ctx.params[f.par_s+i].ty): return i
+ NO
+
+pkg local_fn(ctx const *Ctx,scope const *pkg_audit_scope.Scope,id uint) ?FnDecl:
+ if ctx.exprs[id].kind!=EK_CALL: return none
+ _,cid=scope.callee(ctx,id)
+ if ctx.exprs[cid].kind!=EK_IDENT: return none
+ slot=scope.functions.get(ctx.exprs[cid].s) else return none
+ ctx.fndecls[slot]
+
+pkg local_input(ctx const *Ctx,scope const *pkg_audit_scope.Scope,id uint) uint:
+ f=local_fn(ctx,scope,id) else return NO
+ pos=_binding(ctx,f,if f.ret!=NO: f.ret else: scope.sources[id].ty)
+ if pos==NO: return NO
+ pkg_audit_scope.input(ctx,ctx.exprs[id],pos,ctx.params[f.par_s+pos].name)
+
+pkg receiver(ctx const *Ctx,scope const *pkg_audit_scope.Scope,id uint) peer_refs.Source:
+ src=pkg_pointer.receiver(ctx,scope.sources[..],id)
+ if src.ty==NO: return src
+ arg=local_input(ctx,scope,id)
+ if arg==NO: return src
+ ty=pkg_cleanup.pointee(ctx,pkg_pointer.receiver(ctx,scope.sources[..],arg).ty)
+ if ty!=NO: src.ty=ty
+ src
+
+pkg Module.argument(ctx const *Ctx,name str,call uint) ?uint:
+ idx=names.get(name) else return none
+ link=entries[idx].binding
+ if link==0: return none
+ p=store.parts[link-1]
+ arg=pkg_audit_scope.input(ctx,ctx.exprs[call],p.argument,store.name(p))
+ if arg==NO: return none
+ arg
+
+Module._argument(ctx const *Ctx,r pkg_audit_scope.Ref) ?uint:
+ if r.call==0: return none
+ argument(ctx,r.member(ctx),r.call-1)
+
+// Another call can supply the matching argument. Queue that expression
+// in its original file so its own binding and imports remain available.
+pkg Module.receiver_input(ctx const *Ctx,r pkg_audit_scope.Ref,seen *map.U64Map) ?uint uses alloc:
+ if r.method.field==0: return none
+ arg=_argument(ctx,r) else return none
+ key=(r.method.field<<32)|arg
+ if prior=seen.get(key): if prior!=0||!r.method.discard: return none
+ seen.set(key,r.method.discard as uint)
+ arg
+
+Module._save(name str,g Group) uses alloc:
+ names.set(name,entries.len)
+ entries.push(g)
+
+pkg Module.collect(ctx const *Ctx,m Mod,inferred const *pkg_shapes.Inferred,sites const []peer_refs.Source) uses alloc mem:
+ results=inferred.values[..]
+ use closed=map.str_new()
+ use templates=map.str_new()
+ use work=vec.new<uint>()
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.recv.len==0&&f.tp_n!=0: templates.set(d.name,i)
+   elif d.name=="close"&&f.recv.len!=0&&f.par_n==0: closed.set(f.recv,1)
+  elif d.kind==DK_STRUCT&&d.b!=0: templates.set(d.name,i)
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  g=Group{start=store.parts.len}
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.recv.len!=0: continue
+   w=_Writer{ctx m f.tp_s f.tp_n inferred templates=&templates}
+   w._forward(&store,f,&g)
+   result=f.ret
+   if result==NO&&results.len!=0: result=results[i-m.decl_s].ty
+   pos=_binding(ctx,f,result)
+   if pos!=NO:
+    store._append("",ctx.params[f.par_s+pos].name,Part{argument=pos})
+    g.binding=store.parts.len
+   g.start=store.parts.len
+   if f.ret!=NO:
+    w._type(&store,f.ret,receiver=true)
+    g.receiver=true
+   elif results.len!=0:
+    work.clear()
+    pkg_cleanup.results(ctx,f,&work)
+    for id in work:
+     if w._expr(&store,id,sites,0): g.receiver=true
+    if !g.receiver:
+     src=results[i-m.decl_s]
+     if src.ty!=NO {w._type(&store,src.ty,receiver=true,link=src.record);g.receiver=true}
+     elif g.start<store.parts.len: g.receiver=store.parts[g.start].invoke!=0
+    work.clear()
+  elif d.kind==DK_STRUCT:
+   // A custom close replaces automatic field cleanup only when the
+   // whole record expires. A store still replaces one live field.
+   w=_Writer{ctx m d.a d.b}
+   g.first=members.len;g.count=d.d
+   for j in d.c..d.c+d.d:
+    field=ctx.fields[j]
+    name=store.text.len
+    store.text.push(field.name)
+    split=store.text.len
+    start=store.parts.len
+    w._type(&store,field.ty,receiver=true)
+    members.push(_Field{name split start store.parts.len})
+   if closed.has(d.name): g.start=store.parts.len
+  elif d.kind==DK_ENUM:
+   if !closed.has(d.name):
+    pkg_cleanup.fields(ctx,d,&work)
+    fields(ctx,m,&store,&work,d.a,d.b)
+  else: continue
+  g.end=store.parts.len
+  _save(d.name,g)
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  im=ctx.imports[i]
+  if !im.reexport||im.kind!=IK_LIST: continue
+  for j..im.item_n:
+   name=ctx.imp_items[im.item_s+j].name
+   if names.has(name): continue
+   store._append(im.path,name,Part{})
+   _save(name,Group{start=store.parts.len-1 end=store.parts.len receiver=true forward=store.parts.len})
+
+ // Wildcards are consulted only for unresolved names inside this file.
+ wild=store.parts.len
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  im=ctx.imports[i]
+  if im.kind==IK_ALL: store._append(im.path,"",Part{})
+
+// Follow a result in its defining file. Only the final SDK declaration
+// supplies an SDK effect. The package walk checks each local body itself.
+_STORE="<store>"
+struct _Visit: memo map.U64Map,data pkg_forward.Sources,discard bool,selectors Vec<uint>,trail Chain
+_Visit.close() uses alloc {memo.close();selectors.close()}
+
+_Visit._chain(first Call) Chain:
+ if first.name.len==0: return trail
+ if first.name in CLEANUP,ELEMENTS: return Chain{}
+ first.next=trail.next
+ Chain{trail.calls 0 first}
+
+_Visit._route(graph *pkg_forward.Index,sdk *pkg_sdk_effects.Index,file uint,p Part,
+ name,method str,argc,depth uint,selected ?*uint,first Call) ?uint uses alloc mem io:
+ use module=str.buf_from(graph.owners[file].store.path(p))
+ path=0
+ if str.starts_with(module.as_str(),"std/"): path=sdk.intern(module.as_str())
+ else:
+  child=graph.related(data,file,module.as_str(),p.implicit)
+  if child!=NO:
+   if !graph.owners[child].names.has(name): return none
+   return _entry(graph,sdk,child,name,method,argc,depth,selected)
+  if p.implicit:
+   key=sdk.intern(module.as_str())
+   path=sdk.implicit(key)
+ if path==0||method==_STORE||!sdk.declares(path,name): return none
+ sdk.effects(path,name,method,argc,discard,selected,_chain(first))
+
+_Visit._member(graph *pkg_forward.Index,sdk *pkg_sdk_effects.Index,file uint,p Part,
+ method str,argc,depth uint,selected ?*uint=none,first Call=Call{}) uint uses alloc mem io:
+ if method==CLEANUP&&p.indirect!=0: return 0
+ use key=str.buf_from(graph.owners[file].store.name(p))
+ name=key.as_str()
+ if p.start!=p.split: return _route(graph,sdk,file,p,name,method,argc,depth,selected,first) ??0
+ if graph.owners[file].names.has(name): return _entry(graph,sdk,file,name,method,argc,depth,selected)
+ if is_priv(name): return 0
+ for i in graph.owners[file].wild..graph.owners[file].store.parts.len:
+  route=graph.owners[file].store.parts[i]
+  if mask=_route(graph,sdk,file,route,name,method,argc,depth,selected,first): return mask
+ if name=="Vec":
+  if method==ELEMENTS: return ~0
+  if !(method in CLEANUP,_STORE):
+   path=sdk.intern("std/vec")
+   return sdk.effects(path,name,method,argc,discard,selected,_chain(first))
+ 0
+
+_Visit._walk(graph *pkg_forward.Index,sdk *pkg_sdk_effects.Index,file,start,end,args uint,
+ method str,argc,depth uint,deref uint=0,formals ?*uint=none) uint uses alloc mem io:
+ if depth>256 {sdk.failure="audit_depth";return 0}
+ mask=0
+ i=start
+ while i<end:
+  p=graph.owners[file].store.parts[i]
+  start=i
+  i=p.end
+  if p.argument!=0&&(p.argument&args)==0: continue
+  if p.indirect<=deref: p.indirect=0
+  if p.formal!=0:
+   if p.indirect!=0: continue
+   if method==ELEMENTS: mask|=p.formal
+   elif method==CLEANUP: if out=formals: *out|=p.formal
+   continue
+  selected=0
+  if p.invoke!=0:
+   if start+1==p.end||method==_STORE: continue
+   use action=str.buf_from(graph.owners[file].store.name(p))
+   start++
+   base=graph.owners[file].store.parts[start]
+   // An imported helper can return a method result without naming it.
+   // Apply the caller's next operation before selecting receiver arguments.
+   saved=discard
+   if method in CLEANUP,ELEMENTS: discard=true
+   drop=_member(graph,sdk,file,base,action.as_str(),p.invoke-1,depth+1,&selected,Call{method argc 0})
+   discard=saved
+   if method!=ELEMENTS: mask|=drop
+   op=if method==ELEMENTS: ELEMENTS else: CLEANUP
+   if selected!=0: mask|=_walk(graph,sdk,file,start+1,base.end,selected,op,0,depth+1,formals=formals)
+   continue
+  if method!=ELEMENTS: mask|=_member(graph,sdk,file,p,method,argc,depth+1,&selected)
+  if start+1==p.end: continue
+  // Substitute the selected parameters in this file, in their own order.
+  if selected!=0:
+   mask|=_walk(graph,sdk,file,start+1,p.end,selected,CLEANUP,0,depth+1,formals=formals)
+  if p.indirect==0&&(method in CLEANUP,ELEMENTS):
+   property=if p.input: TRANSFER else: ELEMENTS
+   owned=_member(graph,sdk,file,p,property,0,depth+1)
+   if p.input: owned=if owned==MOVES_INPUT: ~0 else: 0
+   if owned!=0: mask|=_walk(graph,sdk,file,start+1,p.end,owned,method,argc,depth+1,formals=formals)
+ mask
+
+_Visit._entry(graph *pkg_forward.Index,sdk *pkg_sdk_effects.Index,file uint,name,method str,
+ argc,depth uint,selected ?*uint=none) uint uses alloc mem io:
+ if depth>256||graph.owners[file].store.exhausted {sdk.failure="audit_depth";return 0}
+ idx=graph.owners[file].names.get(name) else return 0
+ group=graph.owners[file].entries[idx]
+ if method==_STORE: return _project(graph,sdk,file,group,argc,depth,selected)
+ if !group.receiver&&!(method in CLEANUP,ELEMENTS): return 0
+ mode=if method==ELEMENTS: 1 elif method==TRANSFER: 2 elif method==CLEANUP: 3 else: 0
+ key=(file<<32)|(idx<<2)|mode
+ if known=memo.get(key): return known
+ memo.set(key,0)
+ result=0
+ if method==TRANSFER:
+  if group.moves: result=MOVES_INPUT
+  elif group.forward!=0:
+   op=graph.owners[file].store.parts[group.forward-1]
+   result=_member(graph,sdk,file,op,TRANSFER,0,depth+1)
+ else: result=_walk(graph,sdk,file,group.start,group.end,0,method,argc,depth,formals=selected)
+ memo.set(key,result)
+ result
+
+pkg query(graph *pkg_forward.Index,data pkg_forward.Sources,sdk *pkg_sdk_effects.Index,
+ file uint,name,method str,argc uint,discard bool=false) uint uses alloc mem io:
+ if method.len==0||method==pkg_sdk_effects.EMPTY_BUFFER: return 0
+ use visit=_Visit{map.u64_new_fast() data discard}
+ visit._entry(graph,sdk,file,name,method,argc,0)
+
+// Resolve the projection in the file that supplied the field or result.
+// Follow a borrowed receiver only while selecting the value being replaced.
+_Visit._project(graph *pkg_forward.Index,sdk *pkg_sdk_effects.Index,file uint,g Group,
+ n,depth uint,selected ?*uint) uint uses alloc mem io:
+ if g.receiver&&g.forward==g.start+1:
+  p=graph.owners[file].store.parts[g.start]
+  return _member(graph,sdk,file,p,_STORE,n,depth+1,selected)
+ if !g.receiver:
+  if n==0: return 0
+  found=false
+  for i in g.first..g.first+g.count:
+   f=graph.owners[file].members[i]
+   if graph.owners[file].store.text.as_str()[f.name..f.split]!=sdk.text(selectors[n-1]): continue
+   g.start=f.start;g.end=f.end
+   found=true
+   break
+  if !found: return 0
+  n--
+ before=n
+ while n!=0&&selectors[n-1]==0: n--
+ method=if n!=0: _STORE else: CLEANUP
+ _walk(graph,sdk,file,g.start,g.end,0,method,n,depth,before-n,selected)
+
+pkg method(graph *pkg_forward.Index,data pkg_forward.Sources,sdk *pkg_sdk_effects.Index,
+ file uint,ctx const *Ctx,scope const *pkg_audit_scope.Scope,r pkg_audit_scope.Ref,
+ values *Vec<pkg_audit_scope.Ref>) uint uses alloc mem io:
+ op=r.method.name(ctx)
+ if op.len==0: return 0
+ use visit=_Visit{map.u64_new_fast() data r.method.discard trail=Chain{scope.suffix[..] r.method.next}}
+ selected=0
+ mask=visit._entry(graph,sdk,file,r.member(ctx),op,r.method.argc,0,&selected)
+ pkg_sdk_inputs.select(graph,file,ctx,scope,r,selected,values)
+ mask
+
+pkg overwrite(graph *pkg_forward.Index,data pkg_forward.Sources,sdk *pkg_sdk_effects.Index,
+ file uint,ctx const *Ctx,scope const *pkg_audit_scope.Scope,r pkg_audit_scope.Ref,
+ selected *uint,values *Vec<pkg_audit_scope.Ref>,seen *map.U64Map) uint uses alloc mem io:
+ use visit=_Visit{map.u64_new_fast() data false}
+ id=r.store-1
+ for i..r.steps:
+  e=ctx.exprs[id]
+  visit.selectors.push(if e.kind==EK_FIELD: sdk.intern(e.s) else: 0)
+  id=e.a
+ if arg=graph.owners[file]._argument(ctx,r):
+  if dest=pkg_cleanup.input_store(ctx,scope,arg,r.store-1,r.steps):
+   // A global initializer can refer to an earlier or later global.
+   // One visit per destination and call suffices even for cyclic inputs.
+   if dest.call!=0:
+    key=(dest.store<<32)|dest.call
+    if seen.has(key): return 0
+    seen.set(key,1)
+   values.push(dest)
+   return 0
+ mask=visit._entry(graph,sdk,file,r.member(ctx),_STORE,r.steps,0,selected)
+ pkg_sdk_inputs.select(graph,file,ctx,scope,r,*selected,values)
+ return mask

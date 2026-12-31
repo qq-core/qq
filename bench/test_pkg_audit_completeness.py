@@ -359,8 +359,23 @@ def main() -> None:
     _payload_effects(old, new)
     pkg_audit_callable.check(old, new, _denied, _pure, _run, _require)
 
+    # Package summaries run before the checker rejects these conditions,
+    # inferred record names, stores and private SDK references.
+    client = "import std/http_tls\n_maybe() ?http_tls.Client: http_tls.client()\n"
+    for body in (
+        "_f():\n if _maybe(): return",
+        "_f():\n if false: return\n elif _maybe(): return",
+        "struct Entry<T>: item T\n_f(): _=Entry{item=_maybe()}",
+        "_f(p *?http_tls.Client): *p=none",
+        "struct S: c ?http_tls.Client\n_f(p *S): p.c=none",
+        "_f(items []?http_tls.Client): items[0]=none",
+    ):
+        _denied(old, new, client + body + "\n", "io", compile_check=False)
+    for module, member in (("xml_decl", "entities"), ("_tar_names", "new"), ("_http_message", "index")):
+        _denied(old, new, f"import std/{module} as sdk\n_f(): _=sdk.{member}\n", "io", compile_check=False)
+
     # 1. Previously missing host-effectful stdlib modules (metal, testing, web ABI, internal fs/sync/window modules).
-    _denied(old, new, 'import std/metal\ntest "metal": _ = metal.available()\n', "io state")
+    _denied(old, new, 'import std/metal\ntest "metal": _ = metal.available()\n', "io state sync")
     _denied(old, new, 'import std/metal\ntest "metal_lit":\n m = metal.MetalCtx{}\n m.close()\n', "io state")
     _denied(old, new, 'import std/testing\ntest "t": testing.ok(true, "ok")\n', "io")
     _denied(old, new, 'import std/testing: eq_u\ntest "t": eq_u(1, 1, "eq")\n', "io")
@@ -369,9 +384,10 @@ def main() -> None:
     _denied(old, new, 'import std/webaudio_abi\ntest "au": webaudio_abi.context_release(0)\n', "io mem")
     _denied(old, new, 'import std/fs_at\ntest "fsat": _ = fs_at.supported()\n', "io", compile_check=False)
     _denied(old, new, 'import std/_fs_mkdir as fs_mkdir\ntest "fsmkdir": fs_mkdir.fallback("a") !_: {}\n', "io", compile_check=False)
-    _denied(old, new, 'import std/fs_ops\ntest "fsops": _ = fs_ops.ok_path("a")\n', "io", compile_check=False)
+    _pure(None, new, 'import std/fs_ops\ntest "fsops": _ = fs_ops.ok_path("a")\n', compile_check=False)
     _denied(old, new, 'import std/fs_walk\ntest "fswalk": _ = fs_walk.walk_each_impl\n', "io", compile_check=False)
-    _denied(old, new, 'import std/window_macos\ntest "wmac": _ = window_macos.available()\n', "io state", compile_check=False)
+    _denied(old, new,
+        'import std/window_macos\ntest "wmac": _ = window_macos.available()\n', "io state sync", compile_check=False)
     _denied(old, new, 'import std/sync_pool\ntest "spool": _ = sync_pool.run\n', "mem sync", compile_check=False)
 
     # 2. Previously missing raw-pointer (mem) top-level functions in mixed modules.
@@ -390,12 +406,16 @@ def main() -> None:
     # 3. Host-effectful methods and constructors on mixed modules.
     _denied(old, new, 'import std/bufio\ntest "io":\n r = bufio.reader_stdin()\n _ = r.peek_byte() !_: none\n', "io")
     _denied(old, new, 'import std/bufio\ntest "io":\n w = bufio.writer_stdout()\n w.flush() !_: {}\n', "io")
-    _denied(old, new, 'import std/bufio\ntest "io":\n r = bufio.Reader{}\n _ = r.read_byte() !_: none\n', "io")
+    _denied(old, new, 'import std/bufio\ntest "io":\n r = bufio.reader_str("")\n _ = r.read_byte() !_: none\n', "io")
+    _denied(old, new,
+        'import std/bufio\ntest "cleanup":\n r = bufio.reader_str("hi")\n _ = r.buffered()\n'
+        ' _ = r.eof()\n', "io")
+    _denied(old, new, 'import std/bufio\ntest "temporary": _ = bufio.reader_str("hi").buffered()\n', "io")
     _denied(old, new, 'import std/bufio\ntest "io":\n r = bufio.reader_str("a\\n")\n _ = r.read_line() !_: none\n', "io")
     _denied(old, new, 'import std/mock\ntest "io":\n f = mock.live_fs()\n _ = f.exists("/tmp")\n', "io")
     _denied(old, new, 'import std/mock\ntest "io":\n f = mock.LiveFs{}\n _ = f.exists("/tmp")\n', "io")
-    _denied(old, new, 'import std/mock\ntest "clk":\n c = mock.live_clock()\n _ = c.now()\n', "io sync")
-    _denied(old, new, 'import std/mock\ntest "clk":\n c mock.LiveClock\n _ = c.now()\n', "io sync")
+    _denied(old, new, 'import std/mock\ntest "clk":\n c = mock.live_clock()\n _ = c.now()\n', "io")
+    _denied(old, new, 'import std/mock\ntest "clk":\n c mock.LiveClock\n _ = c.now()\n', "io")
     _denied(old, new, 'import std/str\ntest "mem":\n sb = str.buf_new()\n b byte[4]\n sb.push_hex_bytes(b.ptr, 0)\n', "mem")
     _denied(old, new, 'import std/rand\ntest "mem":\n rng = rand.rng(1)\n a uint[2]\n rng.shuffle_u64(a.ptr, 2)\n', "mem")
     _denied(old, new, 'import std/crypto\ntest "mem":\n h = crypto.sha256_init()\n b byte[32]\n h.update(b.ptr, 0)\n', "mem")
@@ -406,9 +426,14 @@ def main() -> None:
     _denied(old, new, 'import std/uuid\ntest "io":\n clk = uuid.v7_clock()\n _ = clk.next() !_: uuid.nil()\n', "io")
     _denied(old, new, 'import std/uuid\ntest "io":\n clk = uuid.v7_clock()\n _ = clk.next_at(1) !_: uuid.nil()\n', "io")
     _denied(old, new, 'import std/context\ntest "sync":\n bg = context.background()\n bg.cancel()\n', "sync")
-    _denied(old, new, 'import std/context\ntest "io":\n bg = context.background()\n _ = bg.remaining()\n', "io")
+    _denied(old, new, 'import std/context\ntest "io":\n bg = context.background()\n _ = bg.remaining()\n', "io sync")
     _denied(old, new, 'import std/context\ntest "iosync":\n bg = context.background()\n _ = bg.done()\n', "io sync")
-    _denied(old, new, 'import std/http\ntest "http":\n c = http.Conn{}\n _ = c.poll_read(0)\n', "io net")
+    _denied(old, new,
+        'import std/context\nimport std/time\ntest "sync":\n bg = context.background()\n'
+        ' dl = context.with_deadline(&bg, time.Instant{ns=9})\n _ = dl.deadline()\n', "sync")
+    _denied(old, new,
+        'import std/http\nimport std/net\ntest "http":\n'
+        ' c = http.conn_new(net.TcpStream{fd=-1})\n _ = c.poll_read(0)\n', "io net")
     _denied(old, new, 'import std/http\ntest "http":\n s = http.Server{}\n _ = s.poll_accept(0)\n', "io net")
     _denied(old, new, 'import std/h2\ntest "h2":\n c = h2.H2Conn{}\n c.close()\n', "io net")
 
@@ -417,11 +442,22 @@ def main() -> None:
     _denied(old, new, 'import std/fs: File\ntest "fs":\n f File\n f.fd = 1\n f.open = true\n _ = f.write("x") !_: 0\n', "io")
     _denied(old, new, 'import std/fs\nstruct W: f fs.File\ntest "fs":\n w = W{}\n w.f.fd = 1\n w.f.open = true\n _ = w.f.write("x") !_: 0\n', "io")
     _denied(old, new, 'import std/mock\nstruct W: f mock.LiveFs\ntest "mock":\n w = W{}\n _ = w.f.exists("/tmp")\n', "io")
-    _denied(old, new, 'import std/net\ntest "net":\n s = net.TcpStream{fd=3, open=true}\n s.close()\n', "net")
+    _denied(old, new, 'import std/net\ntest "net":\n s = net.TcpStream{fd=3, open=true}\n s.close()\n', "io")
 
     # 5. Parameter default expression using newly classified APIs (parser-level audit, like bench/test_pkg_audit.py).
-    _denied(old, new, 'import std/metal\nprobe(ok bool = metal.available()) bool: ok\n', "io state", compile_check=False)
+    _denied(old, new,
+        'import std/metal\nprobe(ok bool = metal.available()) bool: ok\n', "io state sync", compile_check=False)
     _denied(old, new, 'import std/time\nprobe(d time.Dur = time.Instant{ns=0}.elapsed()) time.Dur: d\n', "io", compile_check=False)
+
+    # The first entry builds a seeded name index. Finishing an empty writer never builds it.
+    for write in ('add_file("a","b")', 'add_dir("a")'):
+        _denied(None, new, f"import std/tar\n_f()!badtar:\n w=tar.writer_new()\n w.{write}?\n", "io")
+    _pure(None, new, "import std/tar\n_f():\n w=tar.writer_new()\n _=w.finish()\n")
+    decode = "import std/serde_map\nimport std/serde\n"
+    call = "_f(s str)!serde.SerdeErr: _=serde_map.from_json<{}>(s)?\n"
+    _pure(None, new, decode + "enum State: one,two\n" + call.format("(State,bool)"))
+    mapped = decode + "import std/owned_map\n" + call.format("(uint,owned_map.OwnedStrMap<bool>)")
+    _denied(None, new, mapped, "io")
 
     # The grant filter and the lock summary see the same lexical binding.
     _pure(None, new, "_read(p const *uint) uint: *p\n_write(p *uint, n uint): *p=n\n")
@@ -446,13 +482,13 @@ def main() -> None:
     _pure(old, new, 'import std/str\ntest "pure":\n sb = str.buf_new()\n sb.push("ok")\n _ = sb.as_str()\n')
     _pure(old, new, 'import std/rand\ntest "pure":\n r = rand.rng(7)\n _ = r.next()\n a uint[2] = [1, 2]\n r.shuffle(a[..])\n')
     _pure(old, new, 'import std/testing\n_cb(b []byte): _ = b.len\ntest "pure": testing.fuzz_bytes(1, 2, 4, _cb)\n')
-    _pure(old, new, 'import std/bufio\ntest "pure":\n r = bufio.reader_str("hi")\n _ = r.buffered()\n _ = r.eof()\n')
     _pure(old, new, 'import std/mock\ntest "pure":\n m = mock.mem_fs()\n _ = m.file_count()\n c = mock.clock()\n c.advance_ms(5)\n')
-    _pure(old, new, 'import std/http\nimport std/str\ntest "pure":\n b = str.buf_new()\n _ = http.parse_req_buf(b, 64) !_: http.Req{}\n _ = http.status_text(200)\n')
+    _pure(old, new,
+        'import std/http\nimport std/str\ntest "pure":\n b = str.buf_new()\n'
+        ' _ = http.parse_req_buf(b, 64) !_ { return }\n _ = http.status_text(200)\n')
     _pure(old, new, 'import std/h2\ntest "pure":\n cfg = h2.default_config()\n _ = h2.fingerprint(&cfg)\n _ = h2.preface()\n')
     _pure(old, new, 'import std/tls13\ntest "pure":\n tr = tls13.transcript_new()\n tr.update("abc")\n _ = tls13.ee_ok("")\n')
     _pure(old, new, 'import std/uuid\ntest "pure":\n _ = uuid.parse("00000000-0000-0000-0000-000000000000")\n _ = uuid.v5_str(uuid.ns_dns(), "example.com")\n')
-    _pure(old, new, 'import std/context\nimport std/time\ntest "pure":\n bg = context.background()\n dl = context.with_deadline(&bg, time.Instant{ns=9})\n _ = dl.deadline()\n')
     _pure(old, new, 'import std/time\ntest "pure":\n a = time.Instant{ns=1}\n b = time.Instant{ns=5}\n _ = b.since(a)\n')
 
     print("PASS package audit completeness across stdlib modules, constructors, types and methods")

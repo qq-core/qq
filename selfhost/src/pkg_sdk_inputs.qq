@@ -1,0 +1,108 @@
+/// Retain the parameter paths needed to specialize an imported cleanup.
+import ast.*
+import pkg_audit_scope: Ref,Scope
+
+pkg bit(i uint) uint: if i>=64: ~0 else: 1<<i
+
+_slot(ctx const *Ctx,params,n uint,t TyExpr) uint:
+ if t.kind==TE_NAMED:
+  for j..n: if ctx.strs[params+j]==t.s: return j+1
+ 0
+
+// Match both positional and named arguments in the caller's own tree.
+pkg select(graph const *pkg_forward.Index,file uint,ctx const *Ctx,scope const *Scope,
+ r Ref,selected uint,values *Vec<Ref>) uses alloc mem:
+ if r.call==0||selected==0: return
+ site,_=scope.callee(ctx,r.call-1)
+ args=ctx.exprs[site]
+ if args.c!=0:
+  for i..args.c:
+   if (selected&bit(i))!=0: values.push(Ref{id=ctx.ids[args.b+i] ty=true})
+  return
+ if file==NO: return
+ name=r.member(ctx)
+ code,shapes=graph.owner_signature(file,name)
+ if i=graph.owners[file].names.get(name):
+  alt=graph.owners[file].entries[i].signature
+  if alt!=0: code=alt
+ if code==NO||code<=tys.T_BYTES: return
+ slot=code-tys.T_BYTES-1
+ arity=shapes[slot].arity
+ if shapes[slot].kind!=TE_FNPTR||arity==0: return
+ use syms=pkg_pointer.symbols()
+ params=pkg_pointer.Record{NO 0 arity}
+ for i..arity: syms.arguments.push(peer_refs.Source{NO NO})
+ syms.shapes=shapes
+ call=ctx.exprs[r.call-1]
+ for i..call.ival:
+  a=ctx.cargs[call.d+i]
+  sig=&syms.shapes[slot]
+  pos=if a.has_name: sig.fields.get(a.name) ??NO else: i
+  if pos>=sig.parts.len: continue
+  pkg_cleanup.bind_input(ctx,scope,&syms,params,sig.parts[pos],a.val)
+ for i..arity:
+  ty=syms.arguments[i].ty
+  if ty!=NO&&(selected&bit(i))!=0: values.push(Ref{id=ty ty=true})
+
+// Keep each implicit argument attached to the type parameter it supplies.
+// A custom close may leave the set of owned parameters empty.
+pkg struct Actual: value,mask uint
+
+pkg actuals(ctx const *Ctx,d Decl,e Expr,values *Vec<Actual>) bool uses alloc:
+ literal=e.kind==EK_STRUCT
+ start=0;n=0
+ params=0;arity=0
+ if literal:
+  if d.kind!=DK_STRUCT: return false
+  start=d.c;n=d.d
+  params=d.a;arity=d.b
+ else:
+  if d.kind!=DK_FN: return false
+  f=ctx.fndecls[d.a]
+  start=f.par_s;n=f.par_n
+  params=f.tp_s;arity=f.tp_n
+ for j..n:
+  ty=NO;value=NO
+  if literal:
+   field=ctx.fields[start+j]
+   ty=field.ty
+   for k..e.c:
+    arg=ctx.lfields[e.b+k]
+    if (if arg.has_name: arg.name==field.name else: k==j): value=arg.val
+  else:
+   p=ctx.params[start+j]
+   ty=p.ty;value=pkg_audit_scope.input(ctx,e,j,p.name)
+  if ty==NO||value==NO: continue
+  t=ctx.tys[ty]
+  while t.kind==TE_OPT: t=ctx.tys[t.a]
+  id=_slot(ctx,params,arity,t)
+  if id!=0: values.push(Actual{value bit(id-1)})
+ return values.len!=0
+
+// A single by-value formal can be returned directly or passed to a
+// constructor. Resolve that constructor in its own module before using
+// the move at a call site. A generic result alone proves no transfer.
+pkg forward(ctx const *Ctx,f FnDecl,g *pkg_sdk_owners.Group) ?uint:
+ if f.body_n==0||f.par_n!=1||f.tp_n==0: return none
+ p=ctx.params[f.par_s]
+ if p.ty==NO||ctx.tys[p.ty].kind!=TE_NAMED: return none
+ generic=false
+ for i..f.tp_n: if ctx.strs[f.tp_s+i]==ctx.tys[p.ty].s: generic=true
+ if !generic: return none
+ // Follow a straight sequence of by-value local aliases only.
+ name=p.name
+ for i..f.body_n-1:
+  line=ctx.stmts[ctx.ids[f.body_s+i]]
+  if line.kind!=SK_ASSIGN||line.b!=AO_SET: return none
+  lhs=ctx.exprs[line.a]
+  rhs=ctx.exprs[line.c]
+  if lhs.kind!=EK_IDENT||lhs.s=="_"||rhs.kind!=EK_IDENT||rhs.s!=name: return none
+  name=lhs.s
+ st=ctx.stmts[ctx.ids[f.body_s+f.body_n-1]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
+ e=ctx.exprs[st.a]
+ if e.kind==EK_IDENT {g.moves=e.s==name;return none}
+ if e.kind!=EK_CALL||e.ival!=1: return none
+ arg=ctx.exprs[ctx.cargs[e.d].val]
+ if arg.kind!=EK_IDENT||arg.s!=name: return none
+ e.a

@@ -2,7 +2,7 @@
 import ast.*
 
 // Record is a one-based index into the receiver type arguments in this walk.
-pkg struct Source: ty,init,record,scalar uint,frozen,packed,captured,member,readonly bool,form byte,container word
+pkg struct Source: ty,init,record,scalar uint,frozen,packed,captured,member,readonly bool,form byte,container,pointee word
 struct _Binding: src Source,tag byte
 
 pkg struct Walk:
@@ -228,7 +228,7 @@ Walk._block(ctx const *Ctx,s,n uint) uses alloc mem:
   elif k==SK_ASSIGN:
    _expr(ctx,st.c);target=&ctx.exprs[st.a]
    if st.b==AO_SET&&target.kind==EK_IDENT:
-    if values&&lambda!=0&&target.s!="_": _=_site(ctx,st.a,target)
+    if values&&target.s!="_": _=_site(ctx,st.a,target)
     if summary: sites[st.a-first]=BOUND
     if !(if sites.len==0: _implicit(target.s) else: _has(target.s)):
      _bind(ctx,target.s,Source{pkg_apply.literal(ctx,sites.len,st.c) st.c})

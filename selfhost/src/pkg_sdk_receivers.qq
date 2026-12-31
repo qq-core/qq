@@ -1,0 +1,83 @@
+/// Retain the source of a receiver until its imported declaration is available.
+import ast.*
+
+// Unwrap a chain from the last call towards its base. Each link points
+// to a later call so alternatives may share the same suffix.
+pkg struct Call: name str,argc,next uint
+// A peer method can precede the stored suffix without copying its calls.
+pkg struct Chain: calls const []Call,next uint,first Call
+
+// Explicit, implicit and reexported references must agree on the
+// defining module before interpreting the member or its type arguments.
+// A type, its fields and its methods often refer to the same declaration.
+// Keep one successful peer lookup in the calling file's parsing scope.
+pkg struct Lookup: module,member,target,file uint,implicit bool
+
+pkg Lookup.resolve(ctx const *Ctx,sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_forward.Sources,
+ im Import,name str,implicit_name bool,peer *uint) uint uses alloc mem io:
+ if str.starts_with(im.path,"std/"): return sdk.intern(im.path)
+ if file!=0&&im.target==target&&implicit_name==implicit&&im.path==sdk.text(module)&&name==sdk.text(member):
+  *peer=file-1;return 0
+ if implicit_name&&!graph.has_peer(data,ctx.files[0].path,im.path):
+  key=sdk.intern(im.path)
+  path=sdk.implicit(key)
+  if path!=0: return path
+ if origin=graph.origin(ctx,im,name,data,implicit_name,peer=peer): return sdk.intern(origin.path)
+ if *peer!=NO:
+  module=sdk.intern(im.path);member=sdk.intern(name);target=im.target
+  file=*peer+1;implicit=implicit_name
+ 0
+
+// A matching argument has a type in the caller, even if the package
+// binding pass needed no pointer layout for the intermediate call.
+pkg Lookup.property(ctx const *Ctx,sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_forward.Sources,
+ im Import,name str,unqualified bool,query str,call uint) uint uses alloc mem io:
+ peer=NO
+ path=resolve(ctx,sdk,graph,data,im,name,unqualified,&peer)
+ if call!=NO:
+  if peer!=NO:
+   if actual=graph.owners[peer].argument(ctx,name,call): return actual+1
+  return 0
+ if path!=0: return sdk.effects(path,name,query,0)
+ if peer!=NO: return pkg_sdk_owners.query(graph,data,sdk,peer,name,query,0)
+ 0
+
+// A name-only pass can prove numeric conversions from declared types
+// and literals. Any unresolved operand needs the full value walk.
+pkg names(ctx const *Ctx,m Mod,graph *pkg_forward.Index,data pkg_forward.Sources) Vec<byte> uses io alloc mem:
+ external=pkg_forward.external(ctx,m) else return vec.new<byte>()
+ arithmetic=false
+ use operands=vec.new<uint>()
+ use owners=vec.new<uint>()
+ independent=m.imp_n==0
+ // Unqualified names can refer to imports only through a wildcard or a list.
+ bare=false
+ for i in m.imp_s..m.imp_s+m.imp_n: if ctx.imports[i].kind!=IK_NONE: bare=true
+ for i..ctx.exprs.len:
+  e=&ctx.exprs[i]
+  if e.kind in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE: return vec.new<byte>()
+  if e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): arithmetic=true
+  if e.kind==EK_FIELD:
+   if e.s=="ptr": return vec.new<byte>()
+   independent=false
+  elif e.kind in EK_CAST,EK_CALL:
+   if e.kind==EK_CALL:
+    independent=false
+    if pkg_sdk_effects.header_parser(ctx.exprs[e.a].s): return vec.new<byte>()
+   id=pkg_view_cast.numeric_operand(ctx,e,&owners,bare) else return vec.new<byte>()
+   if id!=NO: operands.push(id)
+ if independent&&operands.len==0: return vec.zeros<byte>(ctx.exprs.len)
+ if operands.len>0:
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=&ctx.decls[i]
+   if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0: return vec.new<byte>()
+   if d.kind==DK_FN:
+    fd=&ctx.fndecls[d.a]
+    if fd.tp_n!=0||fd.rtp_n!=0: return vec.new<byte>()
+ use sites=peer_refs.bindings(ctx,m,0,ctx.exprs.len,summary=true,skip_bare=!bare,arithmetic=arithmetic)
+ if sites.len==0||graph.needs_values(ctx,m,sites[..],owners[..],external,arithmetic,data): return vec.new<byte>()
+ for id in operands:
+  k=ctx.exprs[id].kind
+  if k in EK_CHAR,EK_BOOL,EK_INT,EK_FLOAT: continue
+  if k!=EK_IDENT||sites[id]!=peer_refs.NUMBER: return vec.new<byte>()
+ sites.take()

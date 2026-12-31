@@ -12,7 +12,7 @@ pkg struct Shape:
  kind,element,arity uint
  fields,methods map.StrMap
  parts Vec<uint>
- plain_enum,packed,readonly bool
+ plain_enum,packed,readonly,sdk bool
 
 _shape(kind,element uint=0,readonly bool=false) Shape:
  Shape{=kind =element =readonly fields=map.str_new() methods=map.str_new()}
@@ -46,6 +46,7 @@ struct _Writer:
  inferred const *Inferred
  applied *map.U64Map
  start,count,recv,params,declared,arity uint
+ inputs,omitted bool
 
 _Writer._save(shape Shape) uint uses alloc:
  shapes.push(shape)
@@ -71,13 +72,15 @@ _Writer._code(ctx const *Ctx,ty uint,link uint=0,member bool=false) uint uses al
  if t.kind==TE_VOID: return tys.T_VOID
  shape=_shape(t.kind,readonly=t.flag)
  if t.kind in TE_PTR,TE_ARRAY,TE_SLICE,TE_OPT:
-  if t.kind==TE_PTR&&peer_field_types.sdk_container(ctx,md,ctx.tys[t.a],true): return 0
+  if !inputs&&t.kind==TE_PTR&&peer_field_types.sdk_container(ctx,md,ctx.tys[t.a],true):
+   omitted=true
+   return 0
   shape.element=_code(ctx,t.a,link,member)
   if t.kind==TE_ARRAY: shape.arity=t.b
  elif t.kind in TE_FNPTR,TE_CLOSURE,TE_TUPLE,TE_GENERIC:
   if t.kind==TE_GENERIC:
-   if t.s.len!=0: return 0
-   shape.element=types.get(t.s2) else return 0
+   if t.s.len==0: shape.element=types.get(t.s2) ??0
+   if shape.element==0&&!inputs {omitted=true;return 0}
   if t.kind in TE_FNPTR,TE_CLOSURE: shape.element=_code(ctx,t.c,link,member)
   for i..t.b:
    k=_code(ctx,ctx.ids[t.a+i],link,member)
@@ -108,6 +111,10 @@ _Writer._function(ctx const *Ctx,sp *Pool,f FnDecl,result peer_refs.Source,sites
     break
  k=if f.ret==NO: _result(ctx,result,sites) else: _code(ctx,f.ret)
  if k==0||count==0: return k
+ omitted=false
+ _parameters(ctx,sp,f,k)
+
+_Writer._parameters(ctx const *Ctx,sp *Pool,f FnDecl,k uint) uint uses alloc:
  sig=_shape(TE_FNPTR,k);sig.arity=count
  for i..f.par_n:
   code=_code(ctx,ctx.params[f.par_s+i].ty)
@@ -143,7 +150,8 @@ pkg scalars(sp *Pool,ctx const *Ctx,m Mod,name str) ?Table uses alloc:
   elif d.kind in DK_STRUCT,DK_IFACE,DK_ENUM: tab.types.set(sp.dup(d.name),0)
  tab
 
-pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod) Table uses alloc mem:
+pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod,
+ owners ?*pkg_sdk_owners.Module=none) Table uses alloc mem:
  md=peer_field_types.ModuleRanges{m.decl_s m.decl_n m.imp_s m.imp_n}
  tab=Table{map.str_with_cap(m.decl_n) map.str_new()}
  infer=false
@@ -162,6 +170,7 @@ pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod) Table uses alloc me
  use sites=vec.filled<peer_refs.Source>(if infer: ctx.exprs.len else: 0,peer_refs.Source{NO NO})
  use applied=map.u64_new_fast()
  use results=_infer(ctx,m,sites[..])
+ if out=owners: out.collect(ctx,m,&results,sites[..])
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
   if d.kind==DK_FN: applied.clear()
@@ -170,7 +179,15 @@ pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod) Table uses alloc me
    f=ctx.fndecls[d.a]
    src=if results.values.len==0: peer_refs.Source{NO NO} else: results.values[i-m.decl_s]
    code=w._function(ctx,sp,f,src,sites[..])
-   if f.recv.len==0: tab.functions.set(sp.dup(d.name),code)
+   if f.recv.len==0:
+    // An SDK container can hide parameter paths from layout resolution.
+    // Retain those paths only for matching arguments at an owner lookup.
+    if f.tp_n!=0&&f.par_n!=0&&(code==0||w.omitted):
+     if out=owners:
+      if id=out.names.get(d.name):
+       w.inputs=true
+       out.entries[id].signature=w._parameters(ctx,sp,f,0)
+    tab.functions.set(sp.dup(d.name),code)
    elif code!=0:
     owner=tab.types.get(f.recv) else continue
     shapes[owner-tys.T_BYTES-1].methods.set(sp.dup(d.name),code)

@@ -2,6 +2,17 @@
 
 import ast.*;import tys.*
 
+pkg callback_index(ctx const *Ctx,start,n uint,effect str) uint:
+ if !str.starts_with(effect,"..")||effect==".._": return NO
+ for i..n:
+  p=ctx.params[start+i]
+  if p.name!=effect[2..]: continue
+  if p.def_e!=NO||p.ty==NO: break
+  t=ctx.tys[p.ty]
+  if t.kind==TE_CLOSURE&&!t.flag: return i
+  break
+ NO
+
 pkg function_effects(sm *Sema,fd FnDecl,ps uint) uint uses alloc mem io:
  out=0
  for i..fd.eff_n:
@@ -11,21 +22,14 @@ pkg function_effects(sm *Sema,fd FnDecl,ps uint) uint uses alloc mem io:
   if !str.starts_with(name,".."):
    _=mono.resolve_effect(sm.ctx,name,fd.file,fd.line,fd.col,true)
    continue
-  callback=name[2..];found=false
-  for j..fd.par_n:
-   p=sm.ctx.params[fd.par_s+j]
-   if callback=="_"||p.name!=callback: continue
-   te=sm.ctx.tys[p.ty]
-   if te.kind!=TE_CLOSURE||te.flag||p.def_e!=NO: break
-   if sm.fparams[ps+j].origin==0:
-    origin=closure.parameter(sm,true,false)
-    sm.origins[(origin as uint)-1].forwarded=true
-    sm.fparams[ps+j].origin=origin
-   found=true
-   break
-  if !found:
+  j=callback_index(sm.ctx,fd.par_s,fd.par_n,name)
+  if j==NO:
    msg=f"effect '{name}' must name a scoped Fn parameter without a default"
    err_code(sm.ctx,"E101",fd.file,fd.line,fd.col,sm.ctx.sp.take(&msg))
+  elif sm.fparams[ps+j].origin==0:
+   origin=closure.parameter(sm,true,false)
+   sm.origins[(origin as uint)-1].forwarded=true
+   sm.fparams[ps+j].origin=origin
  out
 
 // Named adapters already have a bound at conversion. Ordinary typed values

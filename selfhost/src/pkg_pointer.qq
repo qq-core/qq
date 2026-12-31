@@ -74,8 +74,7 @@ pkg Symbols.method(ctx const *Ctx,sites const []peer_refs.Source,
     if link!=0:
      layouts.bind(records[link-1])
      if !value.member {records[link-1].outer=src.record;src.record=link}
-   if value.ty==NO||src.record==0: return value
-   return pkg_apply.specialize(self,ctx,value,src.record,receiver)
+   return pkg_apply.result(self,ctx,sites,value,src.record,receiver)
   i=m.next
  if di=names.get(recv):
   d=ctx.decls[di]
@@ -229,8 +228,7 @@ pkg Symbols.result(ctx const *Ctx,sites const []peer_refs.Source,id uint,call Ex
    if ty!=NO&&sigs_qual.same_type(ctx,ty,value.ty): return sites[ca.val]
  link=_application(ctx,sites,call,f.tp_s,f.tp_n,f.par_s,f.par_n,false)
  if link!=0: layouts.bind(records[link-1])
- if value.ty==NO: return value
- pkg_apply.specialize(self,ctx,value,link,0)
+ pkg_apply.result(self,ctx,sites,value,link)
 
 _variant(ctx const *Ctx,d Decl,name str) uint:
  if d.kind!=DK_ENUM: return NO

@@ -2,31 +2,249 @@
 import ast.*
 
 pkg struct Scope:
- local,named map.StrMap
- wildcard bool
+ local,named,closed,functions,methods map.StrMap
+ owned,previous,transfers,inputs map.U64Map
+ lookup pkg_sdk_receivers.Lookup
+ calls pkg_cleanup.Calls
+ indexed bool
+ suffix Vec<pkg_sdk_receivers.Call>
+ sites Vec<byte>
+ sources Vec<peer_refs.Source>
 
 pkg struct Params: tp_s,tp_n,recv_s,recv_n uint
 
 pkg Scope.close() uses alloc:
  local.close()
  named.close()
+ closed.close()
+ methods.close()
+ previous.close()
+ transfers.close()
+ inputs.close()
+ sites.close();sources.close();suffix.close()
+ functions.close()
+ owned.close()
+ calls.close()
 
-pkg init() Scope: Scope{local=map.str_new() named=map.str_new()}
+pkg init(n uint) Scope uses alloc:
+ Scope{calls=pkg_cleanup.calls() sources=vec.filled<peer_refs.Source>(n,peer_refs.Source{NO NO})
+  transfers=map.u64_new_fast() inputs=map.u64_new_fast()
+  previous=map.u64_new_fast() local=map.str_new() named=map.str_new() closed=map.str_new()
+  functions=map.str_new() methods=map.str_new() owned=map.u64_new_fast()}
 
-pkg Scope.collect(ctx const *Ctx,md Mod) uses alloc:
+// Use the same resolution for a container type and an explicit factory.
+// A peer named like an SDK module keeps its own ownership contract.
+pkg Scope.property(ctx const *Ctx,md Mod,sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,
+ data pkg_forward.Sources,owner,name str,query str=pkg_sdk_effects.ELEMENTS,call uint=NO) uint uses alloc mem io:
+ found=false
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  im=ctx.imports[i]
+  if owner.len==0&&named.has(name)&&im.kind!=IK_LIST: continue
+  if !pkg_policy.matches_import(ctx,im,owner,name): continue
+  found=true
+  mode=lookup.property(ctx,sdk,graph,data,im,name,false,query,call)
+  if mode!=0: return mode
+ if found||owner.len==0: return 0
+ lookup.property(ctx,sdk,graph,data,Import{path=owner target=NO},name,true,query,call)
+
+pkg Scope.collect(ctx const *Ctx,md Mod,containers uint,
+ sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_forward.Sources,stores bool) uses alloc mem io:
  for i in md.imp_s..md.imp_s+md.imp_n:
   im=ctx.imports[i]
   if im.kind==IK_LIST:
    for j..im.item_n: named.set(ctx.imp_items[im.item_s+j].name,i)
-  elif im.kind!=IK_NONE: wildcard=true
- if wildcard||named.len>0:
-  for i in md.decl_s..md.decl_s+md.decl_n:
-   d=ctx.decls[i]
-   if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: local.set(d.name,i)
+ for i in md.decl_s..md.decl_s+md.decl_n:
+  d=ctx.decls[i]
+  if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: local.set(d.name,i)
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.recv.len==0: functions.set(d.name,d.a)
+   elif d.name=="close"&&f.par_n==0: closed.set(f.recv,i)
+   else:
+    if prev=methods.get(d.name): previous.set(d.a,prev)
+    methods.set(d.name,d.a)
+
+ r=peer_field_types.ModuleRanges{md.decl_s md.decl_n md.imp_s md.imp_n containers}
+ for i..ctx.tys.len:
+  t=ctx.tys[i]
+  if t.kind!=TE_GENERIC||t.s.len==0&&local.has(t.s2): continue
+  mask=if peer_field_types.sdk_container(ctx,r,t,true): ~0 else: property(ctx,md,sdk,graph,data,t.s,t.s2)
+  if mask!=0: owned.set(i,mask)
+ for i..ctx.exprs.len:
+  e=ctx.exprs[i]
+  if !(e.kind in EK_CALL,EK_GENERIC_REF): continue
+  if stores&&e.kind==EK_CALL:
+   for j..e.ival:
+    inner=pkg_cleanup.nested(ctx,self,ctx.cargs[e.d+j].val) else continue
+    id=inner.call-1
+    link=property(ctx,md,sdk,graph,data,inner.owner(ctx),inner.member(ctx),call=id)
+    calls.arguments.set(id,if link==0: NO else: link-1)
+  if e.kind==EK_CALL&&sources.len!=0&&sites[e.a]!=peer_refs.FREE:
+   field=ctx.exprs[e.a]
+   if field.kind==EK_FIELD:
+    slot=_method(ctx,field)
+    if slot!=NO:
+     src=pkg_pointer.receiver(ctx,sources[..],field.a)
+     ty=pkg_cleanup.pointee(ctx,src.ty)
+     if ty!=NO&&ctx.tys[ty].kind==TE_GENERIC: calls.bind(ctx.tys.len+slot,ty,field.a)
+     if ctx.fndecls[slot].tp_n!=0: _arguments(ctx,e,ctx.fndecls[slot])
+    continue
+   id=sources[e.a].init
+   if id!=NO&&ctx.exprs[id].kind==EK_GENERIC_REF: id=ctx.exprs[id].a
+   if id!=NO&&ctx.exprs[id].kind==EK_IDENT:
+    if slot=functions.get(ctx.exprs[id].s):
+     f=ctx.fndecls[slot]
+     if f.tp_n!=0: _arguments(ctx,e,f)
+  if sites[e.a]!=peer_refs.FREE: continue
+  callee=ctx.exprs[e.a]
+  if e.c==0&&(e.kind!=EK_CALL||!(e.ival==1||e.ival==2&&callee.s=="replace")): continue
+  owner=""
+  if callee.kind==EK_FIELD&&ctx.exprs[callee.a].kind==EK_IDENT: owner=ctx.exprs[callee.a].s
+  elif callee.kind!=EK_IDENT||functions.has(callee.s): continue
+  if e.c!=0:
+   mask=property(ctx,md,sdk,graph,data,owner,callee.s)
+   if mask!=0: owned.set(ctx.tys.len+i,mask)
+  if e.kind==EK_GENERIC_REF||e.ival==1||callee.s=="replace":
+   mode=property(ctx,md,sdk,graph,data,owner,callee.s,pkg_sdk_effects.TRANSFER)
+   if mode!=0: transfers.set(ctx.fndecls.len+i,mode)
+
+// A result can own any subset of its type parameters. This mask is
+// independent of which input value, if any, the callee forwards.
+pkg Scope.owns(ctx const *Ctx,ref,j uint) bool:
+ mask=owned.get(ctx.tys.len+ref) else return false
+ j>=64||(mask&(1<<j))!=0
+
+Scope._method(ctx const *Ctx,field Expr) uint:
+ slot=methods.get(field.s) else return NO
+ ty=pkg_pointer.receiver(ctx,sources[..],field.a).ty
+ if ty==NO: return NO
+ t=ctx.tys[ty]
+ if t.kind==TE_PTR: t=ctx.tys[t.a]
+ if !(t.kind==TE_NAMED||t.kind==TE_GENERIC&&t.s.len==0): return NO
+ recv=if t.kind==TE_NAMED: t.s else: t.s2
+ while ctx.fndecls[slot].recv!=recv:
+  slot=previous.get(slot) else return NO
+ slot
+
+// Return the one-based argument moved into the result. A variant moves
+// all its payloads (NO). Unknown calls can consume any of their inputs.
+pkg Scope.forwarded(ctx const *Ctx,id uint,depth uint=0) uint uses alloc:
+ e=ctx.exprs[id]
+ if e.ival==0||depth>256: return 0
+ if (transfers.get(ctx.fndecls.len+id) ??0)==pkg_sdk_effects.MOVES_INPUT: return 1
+ target=e.a
+ if sources.len!=0&&ctx.exprs[target].kind==EK_IDENT:
+  target=sources[target].init
+  if target==NO: return 0
+ callee=ctx.exprs[target]
+ if callee.kind==EK_GENERIC_REF:
+  if (transfers.get(ctx.fndecls.len+target) ??0)==pkg_sdk_effects.MOVES_INPUT: return 1
+  callee=ctx.exprs[callee.a]
+ if callee.kind==EK_DOTIDENT: return NO
+ slot=NO
+ if callee.kind==EK_IDENT: slot=functions.get(callee.s) ??NO
+ elif callee.kind==EK_FIELD&&sources.len!=0:
+  at=callee.a
+  if ctx.exprs[at].kind==EK_GENERIC_REF: at=ctx.exprs[at].a
+  base=ctx.exprs[at]
+  if base.kind==EK_IDENT&&sources[at].ty==NO&&sources[at].init==NO:
+   if index=local.get(base.s):
+    d=ctx.decls[index]
+    if d.kind==DK_ENUM:
+     for j in d.c..d.c+d.d: if ctx.variants[j].name==callee.s: return NO
+  slot=_method(ctx,callee)
+ if slot==NO: return 0
+ f=ctx.fndecls[slot]
+ // A recursive edge cannot prove a transfer. Share the result across call sites.
+ keep=transfers.get(slot) ??NO
+ if keep==NO:
+  transfers.set(slot,0)
+  keep=pkg_cleanup.transfer(ctx,self,slot,depth=depth+1).param
+  transfers.set(slot,keep)
+ if keep==0: return 0
+ for i..e.ival:
+  arg=ctx.cargs[e.d+i]
+  if arg.has_name:
+   if ctx.params[f.par_s+keep-1].name==arg.name: return i+1
+  elif i+1==keep: return keep
+ 0
+
+// Identity casts and optional lifts pass ownership to the destination.
+Scope.moves_cast(ctx const *Ctx,id uint) bool:
+ if sites[id]==peer_refs.RAW_PTR||sources.len==0: return false
+ e=ctx.exprs[id]
+ ty=e.a
+ while ctx.tys[ty].kind==TE_OPT: ty=ctx.tys[ty].a
+ t=ctx.tys[ty]
+ if t.kind==TE_NAMED&&tys.scalar_by_name(t.s)!=NO: return false
+ if !(t.kind in TE_NAMED,TE_QUAL,TE_GENERIC,TE_TUPLE,TE_ARRAY): return false
+ src=sources[e.b].ty
+ if src==NO||sigs_qual.same_type(ctx,src,e.a): return true
+ dst=ctx.tys[e.a]
+ dst.kind==TE_OPT&&sigs_qual.same_type(ctx,src,dst.a)
+
+// A raw numeric cast consumes its operand without registering a drop.
+// A borrowed view keeps the temporary owner until the statement ends.
+pkg Scope.discards_operand(ctx const *Ctx,id uint,discard bool) bool:
+ t=ctx.tys[ctx.exprs[id].a]
+ if t.kind==TE_NAMED&&pkg_view_cast.numeric(tys.scalar_by_name(t.s)): return false
+ discard||!moves_cast(ctx,id)
+
+pkg Scope.owner(ctx const *Ctx,id uint) uint:
+ while id!=NO&&ctx.exprs[id].kind==EK_CAST&&moves_cast(ctx,id): id=ctx.exprs[id].b
+ id
+
+// Follow a single transferred owner through a constructor or a local
+// function, including a bound function reference.
+pkg Scope.returned(ctx const *Ctx,id uint,depth uint=0) str uses alloc:
+ id=owner(ctx,id)
+ e=ctx.exprs[id]
+ while e.kind==EK_CALL:
+  pos=forwarded(ctx,id,depth)
+  if pos==NO&&e.ival==1: pos=1
+  if pos==0||pos>e.ival: return ""
+  id=owner(ctx,ctx.cargs[e.d+pos-1].val)
+  e=ctx.exprs[id]
+ if e.kind==EK_IDENT: e.s else: ""
+
+Scope._moves(ctx const *Ctx,name str,s,n uint,result bool) bool uses alloc:
+ if name.len==0||n!=1: return false
+ st=ctx.stmts[ctx.ids[s]]
+ if st.a==NO||!(st.kind==SK_RETURN||result&&st.kind==SK_EXPR): return false
+ returned(ctx,st.a)==name
+
+Scope._empty_variant(ctx const *Ctx,scr uint,p Pat) bool:
+ if p.kind!=PK_VAR||sources.len==0||sources[scr].ty==NO: return false
+ t=ctx.tys[sources[scr].ty]
+ if !(t.kind==TE_NAMED||t.kind==TE_GENERIC&&t.s.len==0): return false
+ slot=local.get(if t.kind==TE_NAMED: t.s else: t.s2) else return false
+ d=ctx.decls[slot]
+ if d.kind==DK_ENUM: for i in d.c..d.c+d.d: if ctx.variants[i].name==p.s: return ctx.variants[i].f_n==0
+ false
+
+// Only scalar syntax positions cross a recursive visit to a branch.
+pkg struct Branch: cond,start,n uint,discard bool
+
+pkg Scope.branch(ctx const *Ctx,id,index uint,result bool) Branch uses alloc:
+ df=ctx.ifs[id]
+ el=if index==0: Elif{df.bind df.has_bind df.cond df.th_s df.th_n} else: ctx.elifs[df.el_s+index-1]
+ discard=!el.has_bind||!_moves(ctx,el.bind,el.b_s,el.b_n,result)
+ Branch{el.cond el.b_s el.b_n discard}
+
+pkg Scope.discards_arm(ctx const *Ctx,scr,id uint,result bool) bool uses alloc:
+ ar=ctx.arms[id]
+ for j..ar.p_n:
+  p=ctx.pats[ar.p_s+j]
+  if p.b_n==0&&_empty_variant(ctx,scr,p): continue
+  if p.b_n!=1||!_moves(ctx,ctx.strs[p.b_s],ar.b_s,ar.b_n,result): return true
+ false
+
+pkg Scope.discards_loop(ctx const *Ctx,sid uint) bool uses alloc:
+ st=ctx.stmts[sid]
+ !_moves(ctx,st.s,st.b,st.c,false)
 
 // A method can inherit the generic parameters of its receiver.
 pkg Scope.params(ctx const *Ctx,index uint) Params:
- if !wildcard&&named.len==0: return Params{}
  dl=ctx.decls[index]
  if dl.kind in DK_STRUCT,DK_ENUM: return Params{tp_s=dl.a tp_n=dl.b}
  if dl.kind!=DK_FN: return Params{}
@@ -40,13 +258,13 @@ pkg Scope.params(ctx const *Ctx,index uint) Params:
     p.recv_n=r.b
  p
 
+pkg Params.has(ctx const *Ctx,name str) bool:
+ for i..tp_n: if ctx.strs[tp_s+i]==name: return true
+ for i..recv_n: if ctx.strs[recv_s+i]==name: return true
+ false
+
 pkg Scope.imported(ctx const *Ctx,p Params,name str) bool:
- if !wildcard&&named.len==0: return false
- if tys.scalar_by_name(name)!=NO||local.has(name): return false
- for i..p.tp_n: if ctx.strs[p.tp_s+i]==name: return false
- for i..p.recv_n: if ctx.strs[p.recv_s+i]==name: return false
- if named.has(name): return true
- wildcard&&!(name in "Buf","Vec")
+ tys.scalar_by_name(name)==NO&&!local.has(name)&&!p.has(ctx,name)
 
 // Keep syntax positions across mutations of the audit state.
 pkg struct Effects: mask,slot,start,n uint,callable bool
@@ -66,3 +284,217 @@ pkg effects(ctx const *Ctx,slot uint,callable bool) Effects:
   mask|=bit
   start+=name.len+1
  Effects{=mask}
+
+// Keep syntax positions until the walk has finished. An explicit use
+// calls close, while automatic cleanup follows the result's owner.
+pkg struct Method: field,argc,next uint,close,cleanup,discard bool
+pkg Method.name(ctx const *Ctx) str:
+ if cleanup: return pkg_sdk_effects.CLEANUP
+ if close: return "close"
+ if field==0: return ""
+ ctx.exprs[field-1].s
+
+pkg struct Ref: slot,id,call,decl uint,ty,prelude bool,method Method,store,steps uint
+pkg Ref.member(ctx const *Ctx) str:
+ if !ty: return ctx.exprs[id].s
+ t=ctx.tys[id]
+ if t.kind==TE_NAMED: t.s else: t.s2
+
+pkg Ref.owner(ctx const *Ctx) str:
+ if prelude: return if member(ctx)=="Buf": "std/str" else: "std/vec"
+ if ty: return if ctx.tys[id].kind==TE_NAMED: "" else: ctx.tys[id].s
+ e=ctx.exprs[id]
+ if e.kind==EK_FIELD: ctx.exprs[e.a].s else: ""
+
+// Bind a named or positional SDK argument to its source expression.
+pkg input(ctx const *Ctx,call Expr,pos uint,name str) uint:
+ if call.kind!=EK_CALL: return NO
+ for i..call.ival:
+  arg=ctx.cargs[call.d+i]
+  if (if arg.has_name: arg.name==name else: i==pos): return arg.val
+ NO
+
+// Associate the syntax of a generic parameter with the concrete owner at
+// each call. A read of another parameter does not consume either value.
+Scope._arguments(ctx const *Ctx,call Expr,f FnDecl) uses alloc:
+ origin=sources[call.a].init
+ calls.types(ctx,call,f,origin)
+ for i..f.par_n:
+  p=ctx.params[f.par_s+i]
+  if p.ty==NO||ctx.tys[p.ty].kind!=TE_PTR: continue
+  ty=ctx.tys[p.ty].a
+  if ctx.tys[ty].kind!=TE_GENERIC: continue
+  id=input(ctx,call,i,p.name)
+  if id==NO: continue
+  src=pkg_pointer.receiver(ctx,sources[..],id)
+  actual=pkg_cleanup.pointee(ctx,src.ty)
+  if actual!=NO&&actual!=ty&&ctx.tys[actual].kind==TE_GENERIC: calls.bind(ty,actual,id)
+
+// Follow a local binding to an imported generic function.
+pkg Scope.callee(ctx const *Ctx,id uint) (uint,uint):
+ cid=ctx.exprs[id].a
+ if sources.len!=0&&ctx.exprs[cid].kind==EK_IDENT&&sites[cid]==peer_refs.BOUND:
+  origin=sources[cid].init
+  if origin!=NO: cid=origin
+ if ctx.exprs[cid].kind==EK_GENERIC_REF: return (cid,ctx.exprs[cid].a)
+ (id,cid)
+
+// A move from an optional slot or a replacement returns the old pointee.
+pkg Scope.displaced(ctx const *Ctx,call Expr,ref uint) uint:
+ if sources.len==0||(transfers.get(ctx.fndecls.len+ref) ??0)!=pkg_sdk_effects.DISPLACED: return NO
+ dst=input(ctx,call,0,"dst")
+ if dst==NO: dst=input(ctx,call,0,"slot")
+ if dst==NO: return NO
+ src=sources[dst]
+ if src.init!=NO&&ctx.exprs[src.init].kind==EK_ADDROF: return sources[ctx.exprs[src.init].a].ty
+ pkg_pointer.projection(ctx,src.ty,EK_DEREF)
+
+// Use the parameter selected by the call to interpret anonymous owners.
+// A type with its own close replaces automatic cleanup of its fields.
+pkg Scope.expected(ctx const *Ctx,id,i uint) uint:
+ if sources.len==0: return NO
+ call=ctx.exprs[id]
+ arg=ctx.cargs[call.d+i]
+ if !(ctx.exprs[arg.val].kind in EK_STRUCT,EK_ARRAY,EK_IF,EK_MATCH,EK_LAMBDA,EK_TRUST,EK_CATCH,EK_COALESCE): return NO
+ ty=sources[call.a].ty
+ input=parameter(ctx,ty,i)
+ if input!=NO: return input
+ _,at=callee(ctx,id)
+ e=ctx.exprs[at]
+ slot=NO
+ if e.kind==EK_IDENT: slot=functions.get(e.s) ??NO
+ elif e.kind==EK_FIELD: slot=_method(ctx,e)
+ if slot==NO: return NO
+ f=ctx.fndecls[slot]
+ for j..f.par_n:
+  p=ctx.params[f.par_s+j]
+  if (if arg.has_name: arg.name!=p.name else: i!=j): continue
+  if pkg_cleanup.abstract(ctx,Params{f.tp_s f.tp_n f.rtp_s f.rtp_n},p.ty): return NO
+  return p.ty
+ NO
+
+Scope._origin(ctx const *Ctx,i uint) uint:
+ src=sources[i]
+ if src.init!=NO||src.ty==NO: return src.init
+ // Typed bindings retain their declared type syntax instead of the initializer.
+ sid=inputs.get(ctx.exprs.len+src.ty) else return NO
+ st=ctx.stmts[sid]
+ if st.s==ctx.exprs[i].s: st.b else: NO
+
+// Index single uses once, only for files that pass a local buffer to a
+// header parser. Reassignments count even after a use on a loop back edge.
+Scope._inputs(ctx const *Ctx) uses alloc:
+ indexed=true
+ use unpacked=map.str_new()
+ for i..ctx.stmts.len:
+  st=ctx.stmts[i]
+  if st.kind==SK_DECL&&st.a!=NO&&st.b!=NO: inputs.set(ctx.exprs.len+st.a,i)
+  if st.kind==SK_UNPACK: for j..st.b: unpacked.set(ctx.strs[st.a+j],1)
+ for i..ctx.exprs.len:
+  e=ctx.exprs[i]
+  if e.kind!=EK_IDENT: continue
+  init=_origin(ctx,i)
+  if init==NO||ctx.exprs[init].kind!=EK_CALL: continue
+  unique=init<i&&!unpacked.has(e.s)&&!inputs.has(init)
+  inputs.set(init,if unique: i else: NO)
+
+Scope._factory(ctx const *Ctx,arg uint) uint uses alloc:
+ if arg==NO: return NO
+ e=ctx.exprs[arg]
+ if e.kind==EK_CALL: return arg
+ if e.kind!=EK_IDENT||sources.len==0: return NO
+ if !indexed: _inputs(ctx)
+ init=_origin(ctx,arg)
+ if init==NO||(inputs.get(init) ??NO)!=arg: return NO
+ init
+
+Scope._empty(ctx const *Ctx,mid uint,call Expr,sdk *pkg_sdk_effects.Index,
+ graph *pkg_forward.Index,data pkg_forward.Sources) bool uses alloc mem io:
+ init=_factory(ctx,input(ctx,call,0,"raw"))
+ if init==NO: return false
+ target=ctx.exprs[init].a
+ if sites[target]!=peer_refs.FREE: return false
+ f=ctx.exprs[target]
+ owner=""
+ if f.kind==EK_FIELD&&ctx.exprs[f.a].kind==EK_IDENT: owner=ctx.exprs[f.a].s
+ elif f.kind!=EK_IDENT||functions.has(f.s): return false
+ property(ctx,ctx.mods[mid],sdk,graph,data,owner,f.s,pkg_sdk_effects.EMPTY_BUFFER)!=0
+
+// Follow the decoder through concrete records, tuples and arrays.
+// Unknown destinations and generic arguments retain the seed effect.
+Scope._plain(ctx const *Ctx,call Expr,at uint) bool uses alloc:
+ id=NO
+ if call.c==1: id=ctx.ids[call.b]
+ elif sources.len!=0:
+  dst=input(ctx,call,1,"dst")
+  if dst==NO: return false
+  addr=ctx.exprs[dst].kind==EK_ADDROF
+  id=sources[if addr: ctx.exprs[dst].a else: dst].ty
+  if !addr&&id!=NO&&ctx.tys[id].kind==TE_PTR: id=ctx.tys[id].a
+ if id==NO||pkg_cleanup.abstract(ctx,params(ctx,at),id): return false
+ root=ctx.tys[id]
+ if root.kind==TE_NAMED&&tys.scalar_by_name(root.s)!=NO: return true
+ use work=vec.new<uint>()
+ use seen=map.u64_new_fast()
+ work.push(id)
+ while true:
+  ty=work.pop() else break
+  t=ctx.tys[ty]
+  if t.kind in TE_OPT,TE_ARRAY,TE_TUPLE:
+   _=pkg_cleanup.expand(ctx,ty,&work)
+   continue
+  if t.kind!=TE_NAMED: return false
+  if tys.scalar_by_name(t.s)!=NO: continue
+  slot=local.get(t.s) else return false
+  if seen.has(slot): continue
+  seen.set(slot,1)
+  decl=ctx.decls[slot]
+  if decl.b!=0: return false
+  if decl.kind==DK_ENUM&&!closed.has(t.s):
+   for i in decl.c..decl.c+decl.d: if ctx.variants[i].f_n!=0: return false
+  elif decl.kind==DK_STRUCT: pkg_cleanup.fields(ctx,decl,&work)
+  else: return false
+ true
+
+pkg Scope.reference(ctx const *Ctx,mid uint,sdk *pkg_sdk_effects.Index,
+ graph *pkg_forward.Index,data pkg_forward.Sources,path uint,r Ref,selected *uint) uint uses alloc mem io:
+ chain=pkg_sdk_receivers.Chain{suffix[..] r.method.next}
+ mask=sdk.effects(path,r.member(ctx),r.method.name(ctx),r.method.argc,r.method.discard,selected,chain)
+ seed=mask&(pkg_sdk_effects.HEADER_SEED|pkg_sdk_effects.MAP_SEED)
+ if seed==0: return mask
+ mask^=seed
+ if r.call!=0:
+  call=ctx.exprs[r.call-1]
+  if seed==pkg_sdk_effects.MAP_SEED&&_plain(ctx,call,r.decl): return mask
+  if seed==pkg_sdk_effects.HEADER_SEED&&_empty(ctx,mid,call,sdk,graph,data): return mask
+ mask|tys.EFF_IO
+
+pkg parameter(ctx const *Ctx,ty,i uint) uint:
+ if ty==NO: return NO
+ t=ctx.tys[ty]
+ if (t.kind in TE_CLOSURE,TE_FNPTR)&&i<t.b: return ctx.ids[t.a+i]
+ NO
+
+pkg collect_sigs(sp *pool.Pool,ctx const *Ctx,md Mod,out *Vec<str>) uses alloc mem:
+ for di..md.decl_n:
+  dl=ctx.decls[md.decl_s+di]
+  sb=str.buf_new()
+  if dl.kind==DK_FN:
+   fd=ctx.fndecls[dl.a]
+   if !doc.pub_fn(ctx,md,fd): continue
+   sb.push(md.name);sb.push_byte('.')
+   doc.fmt_ast_fn_to(ctx,fd,&sb)
+  elif (dl.kind in DK_STRUCT,DK_ENUM,DK_EXTERN)&&doc.pub_decl(dl):
+   dl.name=pool.join3(sp,md.name,".",dl.name)
+   if !doc.fmt_ast_decl_to(ctx,dl,true,&sb): continue
+  else: continue
+  out.push(sp.take(&sb))
+
+pkg Scope.inferred(ctx const *Ctx,id uint) ?FnDecl:
+ if ctx.exprs[id].kind!=EK_CALL: return none
+ _,cid=callee(ctx,id)
+ c=ctx.exprs[cid]
+ if c.kind!=EK_IDENT: return none
+ index=functions.get(c.s) else return none
+ f=ctx.fndecls[index]
+ if f.ret==NO: f else: none

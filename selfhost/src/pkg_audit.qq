@@ -1,30 +1,21 @@
 /// Parser-based whole-package effect audit (incl. private fns, externs, globals, trust, builtins) and AST sigs for `qq info`.
 
 import ast.*; import pool.*; import tys.*
+import pkg_audit_scope: Method,Ref
 EFF_TRUST = 512
 
 eff_bit(name str) uint:
  if name == "trust": return EFF_TRUST
  tys.eff_bit(name)
 
-_eff_add(sb *Buf, m, bit uint, nm str) uses alloc:
- if (m & bit) == 0: return
- if sb.len > 0: sb.push_byte(' ')
- sb.push(nm)
-
 eff_fmt(sp *Pool, mask uint) str uses alloc:
  if mask == 0: return "pure"
  sb = str.buf_new()
- _eff_add(&sb, mask, EFF_ALLOC, "alloc")
- _eff_add(&sb, mask, EFF_DIV, "div")
- _eff_add(&sb, mask, EFF_IO, "io")
- _eff_add(&sb, mask, EFF_MEM, "mem")
- _eff_add(&sb, mask, EFF_MMIO, "mmio")
- _eff_add(&sb, mask, EFF_NET, "net")
- _eff_add(&sb, mask, EFF_PANIC, "panic")
- _eff_add(&sb, mask, EFF_STATE, "state")
- _eff_add(&sb, mask, EFF_SYNC, "sync")
- _eff_add(&sb, mask, EFF_TRUST, "trust")
+ names=["alloc","div","io","mem","mmio","net","panic","state","sync","trust"]
+ for i,bit in [EFF_ALLOC,EFF_DIV,EFF_IO,EFF_MEM,EFF_MMIO,EFF_NET,EFF_PANIC,EFF_STATE,EFF_SYNC,EFF_TRUST]:
+  if (mask&bit)==0: continue
+  if sb.len>0: sb.push_byte(' ')
+  sb.push(names[i])
  sp.take(&sb)
 
 eff_parse_list(s str, sep byte, ok *bool) uint:
@@ -68,173 +59,143 @@ builtin_effects(b uint) uint:
  if b == BI_TRAP: return EFF_PANIC
  0
 
-_std_mod_eff(nm str) uint:
- if nm in "io","fs","fs_at","_fs_mkdir","fs_ops","fs_walk","os","log","kv","web","webaudio","webgl","window": return EFF_IO
- if nm in "metal", "window_macos": return EFF_IO | EFF_STATE
- if nm in "webaudio_abi", "webgl_abi": return EFF_IO | EFF_MEM
- if nm == "net": return EFF_NET
- if nm in "tls_net", "http_frame", "http_wire": return EFF_IO | EFF_NET
- if nm in "sync", "async", "par": return EFF_SYNC
- if nm == "sync_pool": return EFF_MEM | EFF_SYNC
- if nm == "mem": return EFF_MEM
- 0
-
-// Classify only operations whose implementation crosses a host boundary.
-// Pure parsers and deterministic constructors stay effect-free when imported.
-_std_member_eff(mod, member str) uint:
- if mod == "time" && member in "now", "unix_ms", "unix_ms_i64", "since_boot": return EFF_IO
- if mod == "time" && member in "sleep", "sleep_ms", "sleep_us": return EFF_SYNC
- if mod == "rand" && member in "fill_random", "seed_os": return EFF_IO
- if mod == "uuid" && member in "v4", "v7", "v7_from_ms": return EFF_IO
- if mod == "glob" && member == "walk": return EFF_IO
- if mod == "cli" && member == "args": return EFF_IO
- if mod == "context" && member == "with_timeout": return EFF_IO
- if mod == "ed25519" && member == "keygen": return EFF_IO
- if mod == "x25519" && member in "x25519_keygen", "hybrid_keygen", "hybrid_encaps_str", "hybrid_encaps": return EFF_IO
- if mod == "pq" && member in "mlkem768_keygen", "mlkem768_keypair", "mlkem768_encaps": return EFF_IO
- if mod == "tls13" && member == "kx_encaps": return EFF_IO
- if mod == "bytes" && member in "r_u16_le", "r_u32_le", "r_u64_le", "r_u16_be", "r_u32_be", "r_u64_be", "w_u16_le", "w_u32_le", "w_u64_le", "w_u16_be", "w_u32_be", "w_u64_be": return EFF_MEM
- if mod == "cell" && member in "sync_cell", "SyncCell": return EFF_MEM
- if mod == "crypto" && member in "sha256", "sha256_str", "sha256_hex", "hmac_sha256", "ct_eq", "ct_zero", "hex_encode", "b64_encode": return EFF_MEM
- if mod == "sort" && member in "sort_u64", "sort_i64", "is_sorted_u64", "is_sorted_i64", "bsearch_u64", "bsearch_i64", "binary_search_u64", "lower_bound_u64", "upper_bound_u64": return EFF_MEM
- if mod == "testing" && member in "ok", "eq_u", "eq_u64", "ne_u", "neq_u64", "lt_u", "le_u", "gt_u", "ge_u", "eq_i", "eq_i64", "ne_i", "lt_i", "le_i", "eq_s", "eq_str", "ne_s", "contains", "contains_str", "eq_bool": return EFF_IO
- if mod == "bufio" && member in "reader_file", "reader_stdin", "writer_file", "writer_stdout", "Reader", "Writer": return EFF_IO
- if mod == "mock" && member in "live_fs", "LiveFs": return EFF_IO
- if mod == "mock" && member in "live_clock", "LiveClock": return EFF_IO | EFF_SYNC
- if mod == "map" && member in "mix_seed", "str_new", "str_map", "str_with_cap", "str_new_random", "new", "with_cap", "new_random": return EFF_IO
- if mod == "map" && member in "u64_new", "u64_map", "u64_with_cap", "u64_new_random": return EFF_IO
- if mod == "owned_map" && member in "new", "with_cap", "new_random": return EFF_IO
- if mod == "collections" && member in "str_set", "str_set_with_cap", "u64_set", "u64_set_with_cap": return EFF_IO
- if mod == "http":
-  if member in "should_keep_alive", "parse_resp_buf", "parse_req_buf", "status_text": return 0
-  if member in "connect_keepalive", "serve_listen": return EFF_NET
-  if member in "conn_new", "Conn", "Server": return EFF_IO | EFF_NET
-  if member in "read_req_keepalive", "write_resp_keepalive", "write_resp_ex_keepalive", "request", "request_timeout", "request_ordered": return EFF_IO | EFF_NET
-  if member in "head", "get", "post", "post_json", "put", "patch", "del", "get_url": return EFF_IO | EFF_NET
-  if member in "read_req", "read_req_timeout", "write_resp_ex", "write_resp_ex_timeout", "write_resp", "write_resp_timeout": return EFF_IO | EFF_NET
-  if member in "write_chunk", "write_chunk_timeout", "write_chunk_end", "write_chunk_end_timeout": return EFF_IO | EFF_NET
-  if member in "send_tls", "send_tls_timeout", "request_pq", "request_pq_timeout", "get_pq", "get_pq_timeout": return EFF_IO | EFF_NET
-  if member in "read_req_tls", "read_req_tls_timeout", "write_resp_ex_tls", "write_resp_ex_tls_timeout", "write_resp_tls", "write_resp_tls_timeout": return EFF_IO | EFF_NET
-  if member in "write_chunk_tls", "write_chunk_tls_timeout", "write_chunk_end_tls", "write_chunk_end_tls_timeout": return EFF_IO | EFF_NET
-  return 0
- if mod == "h2" && member in "H2Conn", "write_frame", "write_frame_deadline", "read_frame", "read_frame_deadline", "connect_h2c", "connect_h2c_timeout": return EFF_IO | EFF_NET
- 0
-
-// Classify host-effectful methods callable on instances of imported mixed stdlib modules.
-_std_method_eff(mod, method str, argc uint) uint:
- if mod == "str" && method == "push_hex_bytes": return EFF_MEM
- if mod == "rand" && method == "shuffle_u64": return EFF_MEM
- if mod == "cell" && method in "as_ptr", "as_const_ptr": return EFF_MEM
- if mod == "crypto" && method == "update" && argc == 2: return EFF_MEM
- if mod == "crypto" && method == "finish" && argc == 1: return EFF_MEM
- if mod == "time" && method == "elapsed" && argc == 0: return EFF_IO
- if mod == "tls13" && method in "start", "accept": return EFF_IO
- if mod == "uuid" && (method == "next_at" || (method == "next" && argc == 0)): return EFF_IO
- if mod == "context":
-  if method in "remaining", "is_expired" && argc == 0: return EFF_IO
-  if method in "cancel", "is_canceled" && argc == 0: return EFF_SYNC
-  if method in "done", "err" && argc == 0: return EFF_IO | EFF_SYNC
- if mod == "bufio":
-  if method in "read_byte", "peek_byte", "read_until_into", "read_line_into", "read_line", "read_exact_into", "read_all_into", "skip_until", "flush", "write_str", "write_byte", "write_line": return EFF_IO
-  if method in "read", "write" && argc == 1: return EFF_IO
- if mod == "http":
-  if method in "set_nonblock", "poll_read", "poll_accept", "accept", "accept_conn": return EFF_NET
-  if method == "port" && argc == 0: return EFF_NET
-  if method in "read_raw", "write_raw", "read_req", "write_resp", "write_resp_ex", "write_chunk", "write_chunk_end", "write_request", "read_resp": return EFF_IO | EFF_NET
-  if method == "request" && argc >= 7: return EFF_IO | EFF_NET
-  if method == "get" && argc >= 4: return EFF_IO | EFF_NET
- if mod == "h2" && method in "send", "send_timeout": return EFF_IO | EFF_NET
- 0
-
-struct _Ref: slot uint, owner,member str
-struct _Method: name str, argc uint
 struct AuditW:
  unknown pkg_audit_scope.Effects
  ctx const *Ctx
- scope const *pkg_audit_scope.Scope
+ scope pkg_audit_scope.Scope
  params pkg_audit_scope.Params
- mid,mask uint
+ transfer pkg_cleanup.Transfer
+ mid,mask,containers,decl uint
  err str
- sites []byte
- sources const []peer_refs.Source
- refs Vec<_Ref>
- methods Vec<_Method>
+ expanded map.U64Map
+ refs Vec<Ref>
+ methods Vec<Method>
 AuditW.close() uses alloc:
- refs.close()
- methods.close()
+ expanded.close();refs.close()
+ methods.close();scope.close()
 
 // Keep an uncertain implicit receiver conservative in a package summary.
-AuditW._free(id uint) bool: sites[id] in peer_refs.FREE,peer_refs.UNCERTAIN
+AuditW._free(id uint) bool: scope.sites[id] in peer_refs.FREE,peer_refs.UNCERTAIN
 
-_std_mod_name(ip str) str:
- if str.starts_with(ip, "std/"): ip = ip[4..]
- if str.ends_with(ip, ".qq"): ip = ip[..ip.len - 3]
- ip
-
-_sdk_effect(path,member str) uint:
- ip=_std_mod_name(path)
- if ip=="mem" && (member in "align","copy_within","init","uninit"): return 0
- e=_std_member_eff(ip,member)
- if e==0: _std_mod_eff(ip) else: e
-
-// Resolve an imported member without treating an entire mixed-purpose module as effectful.
-_import_member_eff(w *AuditW, owner, member str, bare bool) uint uses alloc:
- listed=bare&&w.scope.named.has(member)
- md = w.ctx.mods[w.mid]
- res = 0
+// Defer SDK reads until the syntax walk has validated the local contracts.
+_import_member_eff(w *AuditW,r Ref) uses alloc:
+ r.decl=w.decl
+ if r.prelude {r.slot=NO;w.refs.push(r);return}
+ bare=r.owner(w.ctx).len==0
+ listed=bare&&w.scope.named.has(r.member(w.ctx))
+ md=w.ctx.mods[w.mid]
  matched=false
- for ii..md.imp_n:
-  im = w.ctx.imports[md.imp_s + ii]
-  if !bare && import_alias(im) != owner: continue
-  if bare:
-   if im.kind==IK_NONE||(listed&&im.kind!=IK_LIST): continue
-   if im.kind == IK_LIST:
-    found = false
-    for ji..im.item_n:
-     if w.ctx.imp_items[im.item_s + ji].name == member:
-      found = true
-      break
-    if !found: continue
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  im=w.ctx.imports[i]
+  if listed&&im.kind!=IK_LIST: continue
+  if !pkg_policy.matches_import(w.ctx,im,r.owner(w.ctx),r.member(w.ctx)): continue
   matched=true
-  if str.starts_with(im.path,"std/"): res|=_sdk_effect(im.path,member)
-  else: w.refs.push(_Ref{slot=md.imp_s+ii =member})
- if !bare && !matched && owner.len>0:
-  w.refs.push(_Ref{slot=NO =owner =member})
- res
+  r.slot=i
+  w.refs.push(r)
+ if !bare&&!matched {r.slot=NO;w.refs.push(r)}
 
-_import_method_eff(w *AuditW, method str, argc uint) uint uses alloc:
- w.methods.push(_Method{method,argc})
- md = w.ctx.mods[w.mid]
- res = 0
- for ii..md.imp_n:
-  ip = _std_mod_name(w.ctx.imports[md.imp_s + ii].path)
-  res |= _std_method_eff(ip, method, argc)
- res
+_import_method_eff(w *AuditW,id uint,method Method,keep uint=0,d uint=0) uses alloc:
+ ctx=w.ctx
+ if d>256 {w.err="audit_depth";return}
+ if w.scope.sources.len>0:
+  src=if method.cleanup: w.scope.sources[id] else: pkg_sdk_owners.receiver(ctx,&w.scope,id)
+  if src.ty!=NO:
+   if method.cleanup {w._cleanup(src.ty,keep);return}
+   _import_type_eff(w,pkg_cleanup.pointee(ctx,src.ty),method);return
+  if method.cleanup:
+   use values=vec.new<uint>()
+   if f=w.scope.inferred(ctx,id): pkg_cleanup.results(ctx,f,&values)
+   elif src.init!=NO&&src.init!=id: values.push(src.init)
+   if values.len>0:
+    for value in values:
+     if prev=w.expanded.get(value):
+      if prev==0||prev==keep: continue
+      keep=0
+     w.expanded.set(value,keep)
+     if w.ctx.exprs[value].kind==EK_IDENT: _import_method_eff(w,value,method,keep,d+1)
+     else: _aw_e(w,value,d+1,true,keep)
+    return
+  if src.init!=NO: id=src.init
+ ex=ctx.exprs[id]
+ if ex.kind in EK_TRY,EK_CATCH,EK_COALESCE,EK_IF,EK_MATCH,EK_TRUST:
+  use values=vec.new<uint>()
+  pkg_cleanup.alternatives(ctx,ex,&values)
+  for value in values: _import_method_eff(w,value,method,keep,d+1)
+  return
+ if ex.kind==EK_STRUCT&&ex.a!=NO:
+  if method.cleanup {w._cleanup(ex.a);return}
+  _import_type_eff(w,ex.a,method);return
+ if ex.kind==EK_CALL:
+  call=id+1
+  id,cid=w.scope.callee(ctx,id)
+  if method.cleanup:
+   start,n=(ctx.exprs[id].b,ctx.exprs[id].c)
+   if n==0: w._cleanup(w.scope.displaced(w.ctx,ex,id))
+   for j..n: if w.scope.owns(w.ctx,id,j): w._cleanup(w.ctx.ids[start+j])
+  c=w.ctx.exprs[cid]
+  if w._free(cid)&&(c.kind==EK_IDENT||c.kind==EK_FIELD&&w.ctx.exprs[c.a].kind==EK_IDENT):
+   _import_member_eff(w,Ref{id=cid =method =call});return
+  // A call as the base leaves the site uncertain, but cannot name a module.
+  if !method.cleanup&&c.kind==EK_FIELD:
+   source=w.ctx
+   w.scope.suffix.push(pkg_sdk_receivers.Call{method.name(source) method.argc method.next})
+   first=Method{field=cid+1 argc=source.exprs[call-1].ival next=w.scope.suffix.len discard=method.discard}
+   _import_method_eff(w,c.a,first,keep,d+1)
+   return
+ if !method.cleanup: w.methods.push(method)
 
-_import_type_eff(w *AuditW,te TyExpr) uint uses alloc:
- if !(te.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return 0
- if te.kind!=TE_NAMED&&te.s.len>0: return _import_member_eff(w,te.s,te.s2,false)
- name=if te.kind==TE_NAMED: te.s else: te.s2
- if !w.scope.imported(w.ctx,w.params,name): return 0
- _import_member_eff(w,"",name,true)
+_import_type_eff(w *AuditW,id uint,method Method=Method{}) uses alloc:
+ te=w.ctx.tys[id]
+ if !(te.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return
+ r=Ref{=id ty=true =method}
+ if te.kind!=TE_NAMED&&te.s.len>0 {_import_member_eff(w,r);return}
+ name=r.member(w.ctx)
+ if !w.scope.imported(w.ctx,w.params,name): return
+ if !w.scope.named.has(name)&&(name in "Buf","Vec"):
+  if method.name(w.ctx).len>0&&(w.containers&peer_field_types.container(name))==0:
+   r.prelude=true
+   _import_member_eff(w,r)
+  return
+ _import_member_eff(w,r)
 
-AuditW._select(index uint):
- params=scope.params(ctx,index)
+AuditW._store(r Ref) uses alloc:
+ if r.store==0: _cleanup(r.id)
+ else: _import_member_eff(self,r)
+
+AuditW._select(index uint) uses alloc:
+ decl=index;params=scope.params(ctx,index)
+ transfer=pkg_cleanup.Transfer{};dl=ctx.decls[index]
+ if dl.kind==DK_FN: transfer=pkg_cleanup.transfer(ctx,&scope,dl.a)
 
 AuditW._effects(slot uint,callable bool=false,declared bool=true):
  if err.len>0: return
  info=pkg_audit_scope.effects(ctx,slot,callable)
- if info.n>0:
-  unknown=info
-  err="unknown_eff"
+ if info.n>0 {unknown=info;err="unknown_eff"}
  elif declared: mask|=info.mask
 
-AuditW._signature(start,n,ret,es,en uint) uses alloc:
- for i..en: _effects(es+i)
+// Explicit use and ordinary owner bindings both register cleanup. A
+// borrowed receiver does not schedule destruction of its pointee.
+AuditW._cleanup(ty uint,keep uint=0,receiver uint=NO,selected uint=0) uses alloc:
+ if ty==NO: return
+ t=ctx.tys[ty]
+ if t.kind==TE_NAMED&&scalar_by_name(t.s)!=NO: return
+ if t.kind==TE_QUAL||t.kind==TE_NAMED&&!scope.local.has(t.s) {_import_type_eff(self,ty,Method{cleanup=true});return}
+ if !(t.kind in TE_NAMED,TE_GENERIC,TE_OPT,TE_ARRAY,TE_TUPLE): return
+ use owners=vec.new<uint>()
+ pkg_cleanup.leaves(ctx,&scope,ty,&owners,keep,receiver,decl,selected)
+ for id in owners: _import_type_eff(self,id,Method{cleanup=true})
+
+AuditW._signature(start,n,ret,es,en uint,body bool=false) uses alloc:
+ // The callback type already contributes its declared effects below.
+ for i..en:
+  name=ctx.strs[es+i]
+  if body&&forward.callback_index(ctx,start,n,name)!=NO: continue
+  _effects(es+i)
  for i..n:
   p=ctx.params[start+i]
   _aw_ty(self,p.ty,0)
-  if p.def_e!=NO: _aw_e(self,p.def_e,0)
+  if body&&i+1!=transfer.param: _cleanup(p.ty)
+  if p.def_e!=NO: _aw_e(self,p.def_e,0,false)
  _aw_ty(self,ret,0)
 
 AuditW._payloads(start,n,d uint,declared bool=true) uses alloc:
@@ -245,161 +206,177 @@ AuditW._payloads(start,n,d uint,declared bool=true) uses alloc:
 _aw_ty(w *AuditW,tid,d uint,declared bool=true) uses alloc:
  if tid==NO||tid>=w.ctx.tys.len||w.err.len>0: return
  if d>256 {w.err="audit_depth";return}
- k=w.ctx.tys[tid].kind
+ te=w.ctx.tys[tid]
+ k=te.kind
  callable=k in TE_CLOSURE,TE_FNPTR
  if callable: w._effects(tid,true,declared)
- te=w.ctx.tys[tid]
- a=te.a;b=te.b
- ret=te.c
- contract=te.error_contract
- w.mask|=_import_type_eff(w,te)
+ _import_type_eff(w,tid)
  if callable||(k in TE_GENERIC,TE_TUPLE):
-  for i..b: _aw_ty(w,w.ctx.ids[a+i],d+1,declared)
- elif k in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: _aw_ty(w,a,d+1,declared)
+  for i..te.b: _aw_ty(w,w.ctx.ids[te.a+i],d+1,declared)
+ elif k in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: _aw_ty(w,te.a,d+1,declared)
  if callable:
-  _aw_ty(w,ret,d+1,declared)
-  if contract!=0:
-   ec=w.ctx.callable_errors[(contract as uint)-1]
+  _aw_ty(w,te.c,d+1,declared)
+  if te.error_contract!=0:
+   ec=w.ctx.callable_errors[(te.error_contract as uint)-1]
    w._payloads(ec.add_s,ec.add_n,d+1,declared)
 
-_aw_if(w *AuditW, id, d uint) uses alloc:
- if id >= w.ctx.ifs.len || w.err.len > 0: return
- df = w.ctx.ifs[id]
- _aw_e(w, df.cond, d + 1); _aw_ss(w, df.th_s, df.th_n, d + 1)
- for i..df.el_n { el = w.ctx.elifs[df.el_s + i]; _aw_e(w, el.cond, d + 1); _aw_ss(w, el.b_s, el.b_n, d + 1) }
- _aw_ss(w, df.eb_s, df.eb_n, d + 1)
+_aw_if(w *AuditW,id,d uint,result bool,expected uint=NO) uses alloc:
+ if id>=w.ctx.ifs.len||w.err.len>0: return
+ if w.ctx.ifs[id].eb_n==0: result=false
+ for i..w.ctx.ifs[id].el_n+1:
+  branch=w.scope.branch(w.ctx,id,i,result)
+  _aw_e(w,branch.cond,d+1,branch.discard)
+  _aw_ss(w,branch.start,branch.n,d+1,result,expected)
+ _aw_ss(w,w.ctx.ifs[id].eb_s,w.ctx.ifs[id].eb_n,d+1,result,expected)
 
-_aw_match(w *AuditW, scr, a_s, a_n, d uint) uses alloc:
- _aw_e(w, scr, d + 1)
- for i..a_n { ar = w.ctx.arms[a_s + i]; _aw_ss(w, ar.b_s, ar.b_n, d + 1) }
+_aw_match(w *AuditW,scr,a_s,a_n,d uint,result bool,expected uint=NO) uses alloc:
+ discard=false
+ for i..a_n:
+  if !discard: discard=w.scope.discards_arm(w.ctx,scr,a_s+i,result)
+  ar=w.ctx.arms[a_s+i]
+  _aw_ss(w,ar.b_s,ar.b_n,d+1,result,expected)
+ _aw_e(w,scr,d+1,discard)
 
-_aw_ss(w *AuditW, s, n, d uint) uses alloc:
- if w.err.len > 0: return
- if d > 256 { w.err = "audit_depth"; return }
+_aw_ss(w *AuditW,s,n,d uint,result bool=false,expected uint=NO) uses alloc:
+ if w.err.len>0: return
+ if d>256 {w.err="audit_depth";return}
  for i..n:
-  if s + i >= w.ctx.ids.len || w.err.len > 0: return
-  sid = w.ctx.ids[s + i]
-  if sid >= w.ctx.stmts.len: continue
-  st = w.ctx.stmts[sid]; k = st.kind
-  if w.sources.len!=0&&pkg_pointer.stmt_mem(w.ctx,w.sources,st): w.mask|=EFF_MEM
-  if k in SK_EXPR, SK_INCDEC, SK_WITH, SK_USE: _aw_e(w, st.a, d + 1)
-  elif k == SK_DECL { if st.a != NO: _aw_ty(w, st.a, 0); if st.b != NO: _aw_e(w, st.b, d + 1) }
-  elif k == SK_UNPACK: _aw_e(w, st.c, d + 1)
-  elif k == SK_ASSIGN { _aw_e(w, st.a, d + 1); _aw_e(w, st.c, d + 1) }
-  elif k in SK_RETURN, SK_FAIL { if st.a != NO: _aw_e(w, st.a, d + 1) }
-  elif k == SK_GUARD { _aw_e(w, st.a, d + 1); if (st.b in GK_RETURN,GK_FAIL) && st.c != NO: _aw_e(w, st.c, d + 1) }
-  elif k == SK_IF: _aw_if(w, st.a, d + 1)
-  elif k == SK_WHILE { _aw_e(w, st.a, d + 1); for q..st.f { _aw_e(w, w.ctx.ids[st.e + q], d + 1) }; _aw_ss(w, st.b, st.c, d + 1) }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
-   _aw_e(w, st.a, d + 1)
-   if st.b != NO: _aw_e(w, st.b, d + 1)
-   if k == SK_FOR_RANGE && st.filter != NO: _aw_e(w, st.filter, d + 1)
-   for q..st.f: _aw_e(w, w.ctx.ids[st.e + q], d + 1)
-   _aw_ss(w, st.c, st.d, d + 1)
-  elif k == SK_MATCH: _aw_match(w, st.a, st.b, st.c, d + 1)
+  if s+i>=w.ctx.ids.len||w.err.len>0: return
+  sid=w.ctx.ids[s+i]
+  if sid>=w.ctx.stmts.len: continue
+  st=w.ctx.stmts[sid];k=st.kind
+  if w.scope.sources.len!=0&&pkg_pointer.stmt_mem(w.ctx,w.scope.sources[..],st): w.mask|=EFF_MEM
+  moved=w.transfer.moves(w.ctx,s+i,st)
+  tail=result&&i+1==n
+  if k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE:
+   if k==SK_USE: _import_method_eff(w,st.a,Method{close=true})
+   _aw_e(w,st.a,d+1,k!=SK_EXPR||!tail,expected=if k==SK_EXPR&&i+1==n: expected else: NO)
+  elif k==SK_DECL:
+   if !moved: w._cleanup(st.a)
+   _aw_ty(w,st.a,0)
+   _aw_e(w,st.b,d+1,!moved,expected=st.a)
+  elif k==SK_UNPACK:
+   _aw_e(w,st.c,d+1,true,if moved: w.transfer.part else: 0)
+  elif k==SK_ASSIGN:
+   if dest=pkg_cleanup.overwritten(w.ctx,&w.scope,st): w._store(dest)
+   _aw_e(w,st.a,d+1)
+   _aw_e(w,st.c,d+1,st.b!=AO_SET||!moved)
+  elif k in SK_RETURN,SK_FAIL: _aw_e(w,st.a,d+1,false)
+  elif k==SK_GUARD:
+   _aw_e(w,st.a,d+1)
+   if st.b in GK_RETURN,GK_FAIL: _aw_e(w,st.c,d+1,false)
+  elif k==SK_IF: _aw_if(w,st.a,d+1,tail,if i+1==n: expected else: NO)
+  elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   discard=k!=SK_WHILE||!st.flag||w.scope.discards_loop(w.ctx,sid)
+   _aw_e(w,st.a,d+1,discard)
+   if k!=SK_WHILE: _aw_e(w,st.b,d+1)
+   if k==SK_FOR_RANGE: _aw_e(w,st.filter,d+1)
+   for q..st.f: _aw_e(w,w.ctx.ids[st.e+q],d+1)
+   if k==SK_WHILE: _aw_ss(w,st.b,st.c,d+1)
+   else: _aw_ss(w,st.c,st.d,d+1)
+  elif k==SK_MATCH: _aw_match(w,st.a,st.b,st.c,d+1,tail,if i+1==n: expected else: NO)
   elif k == SK_DEFER: _aw_ss(w, st.a, st.b, d + 1)
-  elif k == SK_TRUST { w.mask |= EFF_TRUST | EFF_MEM; _aw_ss(w, st.a, st.b, d + 1) }
+  elif k==SK_TRUST {w.mask|=EFF_TRUST|EFF_MEM;_aw_ss(w,st.a,st.b,d+1,tail,expected)}
 
-_aw_e(w *AuditW, id, d uint) uses alloc:
- if id == NO || id >= w.ctx.exprs.len || w.err.len > 0: return
- if d > 256 { w.err = "audit_depth"; return }
- ex = w.ctx.exprs[id]; k = ex.kind
- if w.sources.len!=0&&pkg_pointer.expr_mem(w.ctx,w.sources,ex,w.sites[id]): w.mask|=EFF_MEM
- if k == EK_UNARY: _aw_e(w, ex.b, d + 1)
- elif k==EK_CAST {_aw_ty(w,ex.a,0,declared=false);_aw_e(w,ex.b,d+1)}
- elif k == EK_BINARY { _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }
- elif k == EK_INDEX || k == EK_COALESCE { _aw_e(w, ex.a, d + 1); _aw_e(w, ex.b, d + 1) }
- elif k == EK_ADDROF || k == EK_DEREF || k == EK_TRY: _aw_e(w, ex.a, d + 1)
- elif k == EK_IDENT && w._free(id):
-  w.mask |= _import_member_eff(w, "", ex.s, true)
+// Operand values expire here unless the enclosing expression can return or store them.
+_aw_e(w *AuditW,id,d uint,discard bool=true,keep uint=0,call uint=0,expected uint=NO) uses alloc:
+ if id>=w.ctx.exprs.len||w.err.len>0: return
+ if d>256 {w.err="audit_depth";return}
+ ex=w.ctx.exprs[id];k=ex.kind
+ if w.scope.sources.len!=0&&pkg_pointer.expr_mem(w.ctx,w.scope.sources[..],ex,w.scope.sites[id]): w.mask|=EFF_MEM
+ if discard&&(k in EK_CALL,EK_STRUCT,EK_CAST): _import_method_eff(w,id,Method{cleanup=true},keep,d)
+ if k in EK_UNARY,EK_BINARY:
+  _aw_e(w,ex.b,d+1)
+  if k==EK_BINARY: _aw_e(w,ex.c,d+1)
+ elif k==EK_CAST:
+  _aw_ty(w,ex.a,0,declared=false)
+  _aw_e(w,ex.b,d+1,w.scope.discards_operand(w.ctx,id,discard),keep,expected=ex.a)
+ elif k in EK_INDEX,EK_SLICE,EK_ADDROF,EK_DEREF:
+  _aw_e(w,ex.a,d+1)
+  if k in EK_INDEX,EK_SLICE: _aw_e(w,ex.b,d+1)
+  if k==EK_SLICE: _aw_e(w,ex.c,d+1)
+ elif k in EK_TRY,EK_COALESCE:
+  _aw_e(w,ex.a,d+1,discard,keep)
+  if k==EK_COALESCE: _aw_e(w,ex.b,d+1,discard,keep,expected=expected)
+ elif k==EK_IDENT&&w._free(id): _import_member_eff(w,Ref{=id =call})
  elif k == EK_FIELD:
   if w._free(id) && ex.a < w.ctx.exprs.len && w.ctx.exprs[ex.a].kind == EK_IDENT:
-   w.mask |= _import_member_eff(w, w.ctx.exprs[ex.a].s, ex.s, false)
-  _aw_e(w, ex.a, d + 1)
- elif k == EK_SLICE { _aw_e(w, ex.a, d + 1); if ex.b != NO: _aw_e(w, ex.b, d + 1); if ex.c != NO: _aw_e(w, ex.c, d + 1) }
+   _import_member_eff(w,Ref{=id =call})
+  _aw_e(w,ex.a,d+1)
  elif k == EK_CALL:
-  if ex.a < w.ctx.exprs.len:
-   cid = ex.a
-   if w.ctx.exprs[cid].kind == EK_GENERIC_REF: cid = w.ctx.exprs[cid].a
-   if cid < w.ctx.exprs.len:
-    ce = w.ctx.exprs[cid]
-    if ce.kind == EK_IDENT && w._free(cid): w.mask |= _bi_eff(ce.s)
-    elif ce.kind == EK_FIELD && !(w.sites[cid] in peer_refs.LOCAL_TYPE,peer_refs.LOCAL_PTR): w.mask |= _import_method_eff(w, ce.s, ex.ival)
-  _aw_e(w, ex.a, d + 1)
-  for i..ex.ival: _aw_e(w, w.ctx.cargs[ex.d + i].val, d + 1)
- elif k == EK_FSTR { for i..ex.c { pe = w.ctx.ids[ex.a + i]; if pe != NO: _aw_e(w, pe, d + 1) } }
- elif k == EK_CHAINED || k == EK_ARRAY { for i..ex.b: _aw_e(w, w.ctx.ids[ex.a + i], d + 1) }
- elif k == EK_IN { _aw_e(w, ex.a, d + 1); for i..ex.c: _aw_e(w, w.ctx.ids[ex.b + i], d + 1) }
- elif k == EK_STRUCT { if ex.a != NO: _aw_ty(w, ex.a, 0); for i..ex.c: _aw_e(w, w.ctx.lfields[ex.b + i].val, d + 1) }
- elif k == EK_IF: _aw_if(w, ex.a, d + 1)
- elif k == EK_MATCH: _aw_match(w, ex.a, ex.b, ex.c, d + 1)
- elif k == EK_TRUST { w.mask |= EFF_TRUST | EFF_MEM; _aw_ss(w, ex.a, ex.b, d + 1) }
- elif k == EK_CATCH { _aw_e(w, ex.a, d + 1); for i..ex.c { ca = w.ctx.carms[ex.b + i]; _aw_ss(w, ca.b_s, ca.b_n, d + 1) } }
- elif k == EK_GENERIC_REF: _aw_e(w, ex.a, d + 1)
- elif k == EK_LAMBDA: _aw_ss(w, ex.c, ex.d, d + 1)
+  for i..ex.c: _aw_ty(w,w.ctx.ids[ex.b+i],d+1)
+  cid=ex.a
+  if cid<w.ctx.exprs.len&&w.ctx.exprs[cid].kind==EK_GENERIC_REF: cid=w.ctx.exprs[cid].a
+  if cid<w.ctx.exprs.len:
+   ce=w.ctx.exprs[cid]
+   if ce.kind==EK_IDENT&&w._free(cid): w.mask|=_bi_eff(ce.s)
+   elif ce.kind==EK_FIELD&&!(w.scope.sites[cid] in peer_refs.FREE,peer_refs.LOCAL_TYPE,peer_refs.LOCAL_PTR):
+    _import_method_eff(w,ce.a,Method{field=cid+1 argc=ex.ival =discard})
+  _aw_e(w,ex.a,d+1,call=id+1)
+  moved=w.scope.forwarded(w.ctx,id)
+  for i..ex.ival:
+   arg=w.ctx.cargs[ex.d+i].val
+   retained=moved==NO||moved==i+1
+   if discard&&retained&&w.ctx.exprs[arg].kind==EK_IDENT:
+    _import_method_eff(w,arg,Method{cleanup=true},d=d+1)
+   _aw_e(w,arg,d+1,discard||!retained,expected=w.scope.expected(w.ctx,id,i))
+ elif k in EK_FSTR,EK_CHAINED,EK_ARRAY,EK_IN:
+  s,n=(ex.a,ex.b)
+  if k==EK_FSTR: n=ex.c
+  elif k==EK_IN {_aw_e(w,ex.a,d+1);s,n=(ex.b,ex.c)}
+  item=if k==EK_ARRAY: pkg_pointer.projection(w.ctx,expected,EK_INDEX) else: NO
+  for i..n: _aw_e(w,w.ctx.ids[s+i],d+1,k!=EK_ARRAY||discard,expected=item)
+ elif k==EK_STRUCT:
+  if ex.a!=NO: _aw_ty(w,ex.a,0)
+  use owners=vec.new<uint>()
+  fields=discard&&pkg_cleanup.literal(w.ctx,&w.scope,w.params,ex.a,expected,&owners)
+  for ty in owners: w._cleanup(ty,keep)
+  for i..ex.c: _aw_e(w,w.ctx.lfields[ex.b+i].val,d+1,fields&&(!ex.flag||keep!=i+1))
+ elif k==EK_IF: _aw_if(w,ex.a,d+1,!discard,expected)
+ elif k==EK_MATCH: _aw_match(w,ex.a,ex.b,ex.c,d+1,!discard,expected)
+ elif k==EK_TRUST {w.mask|=EFF_TRUST|EFF_MEM;_aw_ss(w,ex.a,ex.b,d+1,!discard,expected)}
+ elif k==EK_CATCH:
+  _aw_e(w,ex.a,d+1,discard,keep)
+  for i..ex.c {ca=w.ctx.carms[ex.b+i];_aw_ss(w,ca.b_s,ca.b_n,d+1,!discard,expected)}
+ elif k==EK_GENERIC_REF:
+  for i..ex.c: _aw_ty(w,w.ctx.ids[ex.b+i],d+1)
+  _aw_e(w,ex.a,d+1,call=id+1)
+ elif k==EK_LAMBDA:
+  saved=w.transfer
+  w.transfer=pkg_cleanup.transfer(w.ctx,&w.scope,id,true)
+  for i..ex.b:
+   ty=w.ctx.lam_params[ex.a+i].ty
+   if ty==NO: ty=pkg_audit_scope.parameter(w.ctx,expected,i)
+   _aw_ty(w,ty,d+1)
+   if i+1!=w.transfer.param: w._cleanup(ty)
+  _aw_ss(w,ex.c,ex.d,d+1,true)
+  w.transfer=saved
 
-// A name-only pass can prove numeric conversions from declared types
-// and literals. Any unresolved operand needs the full value walk.
-_names(ctx const *Ctx,m Mod,graph *pkg_forward.Index,data pkg_forward.Sources) Vec<byte> uses io alloc mem:
- external=pkg_forward.external(ctx,m) else return vec.new<byte>()
- arithmetic=false
- use operands=vec.new<uint>()
- use owners=vec.new<uint>()
- independent=m.imp_n==0
- // Unqualified names can refer to imports only through a wildcard or a list.
- bare=false
- for i in m.imp_s..m.imp_s+m.imp_n: if ctx.imports[i].kind!=IK_NONE: bare=true
- for i..ctx.exprs.len:
-  e=&ctx.exprs[i]
-  if e.kind in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE: return vec.new<byte>()
-  if e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): arithmetic=true
-  if e.kind==EK_FIELD:
-   if e.s=="ptr": return vec.new<byte>()
-   independent=false
-  elif e.kind in EK_CAST,EK_CALL:
-   if e.kind==EK_CALL: independent=false
-   id=pkg_view_cast.numeric_operand(ctx,e,&owners,bare) else return vec.new<byte>()
-   if id!=NO: operands.push(id)
- if independent&&operands.len==0: return vec.zeros<byte>(ctx.exprs.len)
- if operands.len>0:
-  for i in m.decl_s..m.decl_s+m.decl_n:
-   d=&ctx.decls[i]
-   if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0: return vec.new<byte>()
-   if d.kind==DK_FN:
-    fd=&ctx.fndecls[d.a]
-    if fd.tp_n!=0||fd.rtp_n!=0: return vec.new<byte>()
- use sites=peer_refs.bindings(ctx,m,0,ctx.exprs.len,summary=true,skip_bare=!bare,arithmetic=arithmetic)
- if sites.len==0||graph.needs_values(ctx,m,sites[..],owners[..],external,arithmetic,data): return vec.new<byte>()
- for id in operands:
-  k=ctx.exprs[id].kind
-  if k in EK_CHAR,EK_BOOL,EK_INT,EK_FLOAT: continue
-  if k!=EK_IDENT||sites[id]!=peer_refs.NUMBER: return vec.new<byte>()
- sites.take()
-
-_audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_forward.Index, data pkg_forward.Sources) bool uses io alloc mem:
+_audit_mod(ctx const *Ctx,mid,mask uint,
+ graph *pkg_forward.Index,data pkg_forward.Sources,sdk *pkg_sdk_effects.Index) pkg_audit_scope.Effects uses io alloc mem:
  md = ctx.mods[mid]
- // Package audit parses each file in its own arena.
- use names=_names(ctx,md,graph,data)
+ stores=pkg_cleanup.stores(ctx)
+ use names=if stores: vec.new<byte>() else: pkg_sdk_receivers.names(ctx,md,graph,data)
  n=if names.len==0: ctx.exprs.len else: 0
- use sources=vec.filled<peer_refs.Source>(n,peer_refs.Source{NO NO})
- use slots=if n==0: names.take() else: graph.bindings(ctx,md,0,n,sources[..],data)
- use scope=pkg_audit_scope.init()
- scope.collect(ctx,md)
- use w=AuditW{=ctx =mid mask=*mask sites=slots[..] sources=sources[..] scope=&scope}
+ scope=pkg_audit_scope.init(n)
+ scope.sites=if n==0: names.take() else: graph.bindings(ctx,md,0,n,scope.sources[..],data)
+ containers=graph.containers(ctx,md,data)
+ scope.collect(ctx,md,containers,sdk,graph,data,stores)
+ use w=AuditW{=ctx =mid =containers =mask =scope
+  expanded=map.u64_new_fast()}
  for di..md.decl_n:
   w._select(md.decl_s+di)
   dl = ctx.decls[md.decl_s + di]
-  if dl.kind == DK_TEST:
-   _aw_ss(&w, dl.a, dl.b, 0)
+  if dl.kind==DK_TEST: _aw_ss(&w,dl.a,dl.b,0)
   elif dl.kind == DK_FN:
    fd = ctx.fndecls[dl.a]
-   w._signature(fd.par_s,fd.par_n,fd.ret,fd.eff_s,fd.eff_n)
+   w._signature(fd.par_s,fd.par_n,fd.ret,fd.eff_s,fd.eff_n,true)
    w._payloads(fd.ea_s,fd.ea_n,0)
    for ri..fd.req_n: _aw_e(&w, ctx.ids[fd.req_s + ri], 0)
    for ei..fd.ens_n: _aw_e(&w, ctx.ids[fd.ens_s + ei], 0)
-   _aw_ss(&w, fd.body_s, fd.body_n, 0)
-  elif dl.kind == DK_EXTERN:
-   w.mask |= EFF_MEM
+   _aw_ss(&w,fd.body_s,fd.body_n,0,fd.ret==NO||ctx.tys[fd.ret].kind!=TE_VOID,fd.ret)
+  elif dl.kind==DK_EXTERN:
+   w.mask|=EFF_MEM
    w._signature(dl.a,dl.b,dl.ty,dl.c,dl.d)
    if dl.val != NO && dl.val < ctx.ext_clauses.len:
     ec = ctx.ext_clauses[dl.val]
@@ -408,7 +385,7 @@ _audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_
   elif dl.kind in DK_GLOBAL,DK_CONST:
    if dl.kind==DK_GLOBAL: w.mask|=EFF_STATE
    _aw_ty(&w,dl.ty,0)
-   if dl.val!=NO: _aw_e(&w,dl.val,0)
+   if dl.val!=NO: _aw_e(&w,dl.val,0,false,expected=dl.ty)
   elif dl.kind==DK_ERRALIAS: w._payloads(dl.a,dl.b,0)
   elif dl.kind == DK_STRUCT:
    for fi..dl.d: _aw_ty(&w, ctx.fields[dl.c + fi].ty, 0)
@@ -421,25 +398,47 @@ _audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_
     ifm = ctx.imethods[dl.a + ji]
     w._signature(ifm.par_s,ifm.par_n,ifm.ret,ifm.eff_s,ifm.eff_n)
   if w.err.len>0:
-   *err=if w.unknown.n>0: join2(sp,"unknown_eff:",w.unknown.name(ctx)) else: "audit_depth"
-   return false
- *mask=w.mask
- // Expression types can also name a module that supplies a method.
- used=w.refs.len
- if w.methods.len>0:
-  w.params=pkg_audit_scope.Params{}
-  for te in ctx.tys: _=_import_type_eff(&w,te)
- use seen=map.str_new()
- for i..w.refs.len:
-  r=w.refs[i]
-  im=if r.slot==NO: Import{path=r.owner target=NO} else: ctx.imports[r.slot]
-  if src=graph.origin(ctx,im,r.member,data,r.slot==NO):
-   if i<used: *mask|=_sdk_effect(src.path,r.member)
-   if w.methods.len==0 || seen.has(src.path): continue
-   seen.set(sp.dup(src.path),1)
-   for m in w.methods: *mask|=_std_method_eff(_std_mod_name(src.path),m.name,m.argc)
-  elif i<used && r.slot!=NO: *mask|=_sdk_effect(im.path,r.member)
- true
+   if w.unknown.n==0: sdk.failure="audit_depth"
+   return w.unknown
+ pkg_audit_scope.Effects{mask=w._resolve(sdk,graph,data)}
+
+// Recover the defining SDK module behind package reexports.
+AuditW._resolve(sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_forward.Sources) uint uses io alloc mem:
+ result=mask
+ use inputs=map.u64_new_fast();use values=vec.new<Ref>()
+ lookup=scope.lookup
+ use seen=map.u64_new_fast();i=0
+ while i<refs.len:
+  r=refs[i];i++
+  im=if r.slot==NO: Import{path=r.owner(ctx) target=NO} else: ctx.imports[r.slot]
+  name=r.member(ctx);peer=NO
+  path=lookup.resolve(ctx,sdk,graph,data,im,name,r.slot==NO,&peer)
+  selected=0
+  if r.store!=0:
+   if peer==NO: continue
+   result|=pkg_sdk_owners.overwrite(graph,data,sdk,peer,ctx,&scope,r,&selected,&values,&seen)
+   while dest=values.pop() {_select(r.decl);_store(dest)}
+  elif path==0:
+   if peer!=NO:
+    result|=pkg_sdk_owners.method(graph,data,sdk,peer,ctx,&scope,r,&values)
+    while dest=values.pop() {_select(r.decl);_cleanup(dest.id)}
+    for m in methods: result|=pkg_sdk_owners.query(graph,data,sdk,peer,r.member(ctx),m.name(ctx),m.argc,m.discard)
+    if actual=graph.owners[peer].receiver_input(ctx,r,&inputs):
+     _select(r.decl);_import_method_eff(self,actual,r.method)
+   continue
+  else: result|=scope.reference(ctx,mid,sdk,graph,data,path,r,&selected)
+  if selected!=0&&(r.store!=0||r.method.field!=0):
+   _select(r.decl)
+   if r.ty:
+    if ctx.tys[r.id].kind==TE_GENERIC:
+     _cleanup(r.id,receiver=if r.store!=0: r.store-1 else: ctx.exprs[r.method.field-1].a,selected=selected)
+   elif r.call!=0:
+    pkg_sdk_inputs.select(graph,NO,ctx,&scope,r,selected,&values)
+    while dest=values.pop(): _cleanup(dest.id)
+  if path==0||methods.len==0||seen.has(path): continue
+  seen.set(path,1)
+  for m in methods: result|=sdk.effects(path,"",m.name(ctx),m.argc,m.discard,&selected)
+ result
 
 /// Walks all `.qq` files under `pkg_dir`, parses via `lex`/`prs`, fails on symlinks/bad UTF-8/parse errors/unknown effects.
 audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pkg_forward.Sources, sigs ?*Vec<str>=none) str uses io alloc mem:
@@ -448,6 +447,7 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
  files = vec.new<str>()
  if !pkg_cache.collect_qq(sp, sdir, &files, err): return ""
  if files.len>1: graph.catalog(graph.current,sdir,&files)
+ use sdk=pkg_sdk_effects.index()
  buf=str.buf_new()
  mask = 0
  for i..files.len:
@@ -464,21 +464,9 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
   mid = prs.parse_module(&ctx, str.path_stem(fp), fi, toks)
   if ctx.errs > 0 { *err = join2(sp, "parse_err:", path_base(fp)); return "" }
   if files.len>1: graph.scanned(&ctx,ctx.mods[mid])
-  if !_audit_mod(sp, &ctx, mid, &mask, err, graph, data): return ""
-  if out = sigs: _collect_sigs(sp, &ctx, ctx.mods[mid], out)
+  result=_audit_mod(&ctx,mid,mask,graph,data,&sdk)
+  if result.n!=0 { *err=join2(sp,"unknown_eff:",result.name(&ctx));return ""}
+  mask=result.mask
+  if sdk.failure.len!=0 { *err=sp.dup(sdk.failure);return ""}
+  if out=sigs: pkg_audit_scope.collect_sigs(sp,&ctx,ctx.mods[mid],out)
  eff_fmt(sp, mask)
-
-_collect_sigs(sp *Pool, ctx const *Ctx, md Mod, out *Vec<str>) uses alloc mem:
- for di..md.decl_n:
-  dl = ctx.decls[md.decl_s + di]
-  sb = str.buf_new()
-  if dl.kind == DK_FN:
-   fd = ctx.fndecls[dl.a]
-   if !doc.pub_fn(ctx, md, fd): continue
-   sb.push(md.name); sb.push_byte('.')
-   doc.fmt_ast_fn_to(ctx, fd, &sb)
-  elif (dl.kind in DK_STRUCT,DK_ENUM,DK_EXTERN) && doc.pub_decl(dl):
-   dl.name = join3(sp, md.name, ".", dl.name)
-   if !doc.fmt_ast_decl_to(ctx, dl, true, &sb): continue
-  else: continue
-  out.push(sp.take(&sb))
