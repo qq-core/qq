@@ -27,6 +27,7 @@ pkg parse_prefix(p *Parser) uint uses alloc mem io:
    "declare constants at module scope or write 'name Type = value' for a local binding")
   return NO
  has_mut=if is_let: p.peek_kind(1)==TK_MUT else: k0==TK_MUT
+ if is_let&&phead.word_assignment(p,1)!=0: return NO
  off=if is_let&&has_mut: 2 else: 1
  op=_binding_op(p,off)
  if op==NO&&!_starts_local_binding(p,off): return NO

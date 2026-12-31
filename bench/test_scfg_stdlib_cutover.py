@@ -254,7 +254,7 @@ def check_imports(binaries, sdk):
     frontend = (
         "diag_branch", "diag_ownership", "diag_take_sdk", "diag_timeline",
         "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_buffer",
-        "diag_catch_group", "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label",
+        "diag_catch_group", "diag_edit", "diag_hints", "doc_send_sync", "eff_blame_label",
         "fn_pointer_hint", "fstr_effects", "intrinsic", "iter_view", "lex_source",
         "local_use",
         "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peer_field_types", "peffects",

@@ -41,6 +41,7 @@ impl Parser<'_> {
             TokKind::Ident(s) if s == "let" => (true, self.peek(1).kind == TokKind::Mut),
             _ => return None,
         };
+        if is_let && self.word_assignment(1).is_some() { return None; }
         let off = if is_let && has_mut { 2 } else { 1 };
         let op = self.binding_op(off);
         if op.is_none() && !self.starts_local_binding(off) { return None; }

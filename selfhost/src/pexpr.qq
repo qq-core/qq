@@ -317,7 +317,6 @@ _field_name(p *Parser) str:
  if (p.at_id()||p.at(TK_FAIL))&&(p.peek_kind(1) in TK_EQ,TK_COLON):
   nm=if p.at(TK_FAIL): p.recover_fail_name() else: p.bump_str()
   p.bump();return nm
- if p.peek_kind(0) in TK_MAXEQ, TK_MINEQ: return p.bump_str()
  ""
 
 _parse_call(p *Parser, cal uint, tas Span, ln, col uint) uint:
@@ -334,8 +333,6 @@ _parse_call(p *Parser, cal uint, tas Span, ln, col uint) uint:
    if p.pos==p.body_end: _ambiguous_body(p)
    bef = p.pos
    if k == TK_IDENT && p.pos + 1 < tl && (p.toks.ptr[p.pos + 1].kind in TK_EQ, TK_COLON) { nm = p.bump_str(); p.pos++ }
-   elif k == TK_MAXEQ { p.pos++; nm = "max" }
-   elif k == TK_MINEQ { p.pos++; nm = "min" }
    av = parse_expr(p)
    if p.type_tail==0&&p.pos < tl&&p.toks.ptr[p.pos].kind==TK_ELSE: av=pstmt.finish_bound_else(p,av)
   else: av = pstmt.parse_bound_value(p)
@@ -451,7 +448,8 @@ _try_paren_cast(p *Parser, ln, col uint) uint:
  mk = p.save(); p.ctx.silent = true; p.pos++
  ty = p.parse_ty()
  k = p.peek_kind(1)
- fol = k in TK_IDENT, TK_INT, TK_FLOAT, TK_CHAR, TK_STR, TK_TRUE, TK_FALSE, TK_NONE, TK_LPAREN, TK_LBRACE, TK_TILDE, TK_BANG, TK_AMP
+ fol=k in TK_INT,TK_FLOAT,TK_CHAR,TK_STR,TK_TRUE,TK_FALSE,TK_NONE,TK_LPAREN,TK_LBRACE,TK_TILDE,TK_BANG,TK_AMP
+ if k==TK_IDENT: fol=phead.word_assignment(p,1)==0
  if p.ctx.errs != mk.errs || !p.at(TK_RPAREN) || !fol { p.restore(mk); return NO }
  p.ctx.silent = mk.silent; p.pos++
  inn = _parse_unary(p)

@@ -86,9 +86,10 @@ def check_record_error(exe, path, source):
 
 def check_block_grammar(exe, path, scoped):
     for op, initial in (("max", 0), ("min", 10)):
-        fused = scoped.replace("{ n }", f"{{ first=n {op}=9 }}")
-        check_record_error(exe, path, fused)
-        check(exe, path, fused.replace("|: {", "| {"), ["E010"])
+        source = scoped.replace("{ n }", f"{{ first=n {op}=9 }}")
+        check_record_error(exe, path, source)
+        error, = check(exe, path, source.replace("|: {", "| {"), ["E010"])
+        if "separator before this assignment" not in error["msg"]: raise AssertionError((exe, source, error))
 
         for body, result, codes in (
             (f"{op}=7\n  {op}", 7, ["E116", "E108"]),

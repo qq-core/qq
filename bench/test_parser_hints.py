@@ -255,7 +255,7 @@ def empty_failure_payload(compilers, source):
 
 def typed_use_window(compilers, source):
     start = "struct Count: n uint\nmain() uses alloc {\n"
-    rest = "\n _=b.as_str()\n}\nlater() uint: { 7 }\n"
+    rest = "\n _=b.as_str()\n}\nlater() uint: { n=4; n max=7; n }\n"
     annotation = " use b byte[none ?? {Count{1}.n}]"
     initializer = " = str.buf_with_cap(8)"
     typed = start + annotation + initializer + rest

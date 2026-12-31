@@ -6,17 +6,32 @@ use crate::types::is_scalar_type_name;
 use super::{MAX_NEST, Parser};
 
 impl Parser<'_> {
-    pub(super) fn try_parse_unbound_use(&mut self, start: Span) -> Option<StmtId> {
-        if self.peek(1).nl_before { return None; }
-        let mut i = 2;
+    pub(super) fn parse_use(&mut self, start: Span) -> StmtId {
+        self.bump();
+        let mut i = 1;
         while self.peek(i).kind == TokKind::Dot && !self.peek(i).nl_before
             && matches!(self.peek(i + 1).kind, TokKind::Ident(_)) && !self.peek(i + 1).nl_before { i += 2; }
         let tail = self.peek(i);
-        if tail.kind != TokKind::LParen || tail.ws_before || tail.nl_before { return None; }
-        self.bump();
-        self.diags.error("E010", start, "resource binding needs a name. Write 'use name = expression'");
+        if !self.cur().nl_before && tail.kind == TokKind::LParen && !tail.ws_before && !tail.nl_before {
+            self.diags.error("E010", start, "resource binding needs a name. Write 'use name = expression'");
+            let value = self.parse_assigned_value();
+            return self.stmt(Stmt::Expr(value), start);
+        }
+        if let Some(stmt) = self.try_parse_unpack(start, true) { return stmt; }
+        let (name, _) = self.expect_ident("variable name");
+        if !self.eat(&TokKind::Eq) {
+            let mark = self.save();
+            let annotation = self.cur().span;
+            if self.depth < MAX_NEST / 2 && self.parse_same_line_annotation(true).is_some() {
+                self.diags.error("E010", annotation,
+                    "'use name = value' infers its type. For a record, write 'use name = Type{field=value}'");
+            } else {
+                self.restore(mark);
+                self.expect(&TokKind::Eq, "`=`");
+            }
+        }
         let value = self.parse_assigned_value();
-        Some(self.stmt(Stmt::Expr(value), start))
+        self.stmt(Stmt::UseBind { name, value }, start)
     }
 
     // Inline arms and nested returns leave commas for the enclosing call or arm list.
@@ -127,24 +142,39 @@ impl Parser<'_> {
         })
     }
 
+    // A method may inherit a scalar spelling from a receiver declared later.
+    fn inherits_scalar(&mut self, receiver: &str, ty: &str) -> bool {
+        self.scalar_receivers.get_or_insert_with(|| {
+            let mut pairs = Vec::new();
+            for (i, head) in self.tokens.windows(3).enumerate() {
+                if !matches!(head[0].kind, TokKind::Struct | TokKind::Packed | TokKind::Enum) { continue; }
+                let (TokKind::Ident(recv), TokKind::Lt) = (&head[1].kind, &head[2].kind) else { continue };
+                for param in &self.tokens[i + 3..] {
+                    match &param.kind {
+                        TokKind::Ident(n) if is_scalar_type_name(n) => pairs.push((recv.as_str(), n.as_str())),
+                        TokKind::Ident(_) | TokKind::Comma | TokKind::Newline | TokKind::Doc(_) => {}
+                        _ => break,
+                    }
+                }
+            }
+            pairs
+        }).contains(&(receiver, ty))
+    }
+
     // Only disambiguate a complete function body when its result rules out a record.
     pub(super) fn typed_body_start(&mut self, ret: Option<&TypeExpr>, receiver: Option<&str>) -> Option<usize> {
         if !self.at(&TokKind::Colon) || self.peek(1).kind != TokKind::LBrace { return None; }
-        match ret {
-            Some(TypeExpr::Named(n)) if is_scalar_type_name(n) => {}
-            Some(TypeExpr::Void) => {}
+        let scalar = match ret {
+            Some(TypeExpr::Named(n)) if is_scalar_type_name(n) => Some(n),
+            Some(TypeExpr::Void) => None,
             _ => return None,
-        }
+        };
         let end = self.after_brace(1)?;
-        if let (Some(recv), Some(TypeExpr::Named(n))) = (receiver, ret)
-            && self.scalar_receivers.contains(&(recv, n.as_str()))
-        {
-            return None;
-        }
         if !matches!(self.peek(end).kind, TokKind::Newline | TokKind::Semi | TokKind::Eof) { return None; }
         let mut i = 2;
         while matches!(self.peek(i).kind, TokKind::Newline | TokKind::Semi | TokKind::Doc(_)) { i += 1; }
         if matches!(&self.peek(i).kind, TokKind::Ident(n) if matches!(n.as_str(), "with" | "use" | "req" | "ens")) { return None; }
+        if let (Some(recv), Some(n)) = (receiver, scalar) && self.inherits_scalar(recv, n) { return None; }
         Some(i)
     }
 
@@ -157,8 +187,8 @@ impl Parser<'_> {
             let (mut depth, mut used) = (0usize, false);
             while self.peek(i).kind != TokKind::RBrace {
                 match &self.peek(i).kind {
-                    TokKind::Eof | TokKind::LBrace | TokKind::Comma | TokKind::Eq
-                    | TokKind::Colon | TokKind::Catch => return false,
+                    TokKind::Eq if self.word_assignment(i - 1).is_none() => return false,
+                    TokKind::Eof | TokKind::LBrace | TokKind::Comma | TokKind::Colon | TokKind::Catch => return false,
                     TokKind::LParen | TokKind::LBrack => depth += 1,
                     TokKind::RParen | TokKind::RBrack => {
                         if depth == 0 { return false; }
@@ -244,7 +274,7 @@ impl Parser<'_> {
             in_call_arg: self.in_call_arg, in_list_item: self.in_list_item, spaced_record: self.spaced_record,
             in_brace: self.in_brace, brace_depth: self.brace_depth, statement_line: self.statement_line,
             type_tail: self.type_tail.clone(), inline_if: self.inline_if, value_end: self.value_end, depth: self.depth,
-            bounded_annotation: true, brace_close: Vec::new(), scalar_receivers: Vec::new(),
+            bounded_annotation: true, brace_close: Vec::new(), scalar_receivers: None,
             arena: self.arena, diags: self.diags,
         };
         if !probe.starts_explicit_type() { return None; }
@@ -274,6 +304,7 @@ impl Parser<'_> {
     pub(super) fn try_parse_typed_decl(&mut self, start: Span, scoped: bool) -> Option<StmtId> {
         let TokKind::Ident(spelling) = &self.cur().kind else { return None };
         let next = self.peek(1);
+        if next.kind != TokKind::Colon && (!next.ws_before || !self.starts_type_at(self.pos + 1)) { return None; }
         let colon = if next.kind == TokKind::Colon {
             if scoped || next.nl_before || self.peek(2).nl_before
                 || self.depth >= MAX_NEST / 2 || matches!(spelling.as_str(), "use" | "let" | "req" | "ens" | "inv")
@@ -282,10 +313,7 @@ impl Parser<'_> {
             }
             let replacement = if next.ws_before || self.peek(2).ws_before { "" } else { " " };
             Some((next.span, replacement))
-        } else {
-            if !next.ws_before { return None; }
-            None
-        };
+        } else { None };
         let name = spelling.clone();
         let star_spaced_rhs = self.spaced_product(self.pos + 1);
         let mark = self.save();
@@ -293,12 +321,12 @@ impl Parser<'_> {
         let parsed = if colon.is_some() {
             self.bump();
             self.parse_same_line_annotation(false).map(|ty| (ty, true))
-        } else if self.starts_explicit_type() {
+        } else {
             let ty = self.parse_type();
             let clean = self.diags.items.len() == mark.diags_len;
             let has_initializer = clean && self.eat(&TokKind::Eq);
             clean.then_some((ty, has_initializer))
-        } else { None };
+        };
         let Some((ty, has_initializer)) = parsed else { self.restore(mark); return None };
         if has_initializer || (!scoped && !star_spaced_rhs && self.at_stmt_end()) {
             if let Some((span, replacement)) = colon {
@@ -344,19 +372,27 @@ impl Parser<'_> {
             TokKind::AndEq => AssignOp::And, TokKind::OrEq => AssignOp::Or,
             TokKind::CaretEq => AssignOp::Xor, TokKind::ShlEq => AssignOp::Shl,
             TokKind::ShrEq => AssignOp::Shr, TokKind::QQEq => AssignOp::QQ,
-            TokKind::MaxEq => AssignOp::Max, TokKind::MinEq => AssignOp::Min,
             _ => return None,
         })
     }
 
+    // Only a statement destination can be followed by a word assignment.
+    pub(super) fn word_assignment(&self, i: usize) -> Option<AssignOp> {
+        let name = self.peek(i);
+        let TokKind::Ident(s) = &name.kind else { return None };
+        if !name.ws_before || name.nl_before { return None; }
+        let eq = self.peek(i + 1);
+        if eq.kind != TokKind::Eq || eq.grouped_eq || name.span.end != eq.span.start { return None; }
+        let prev = self.tokens.get((self.pos + i).checked_sub(1)?)?;
+        if !matches!(prev.kind, TokKind::Ident(_) | TokKind::RParen | TokKind::RBrack) { return None; }
+        match s.as_str() { "max" => Some(AssignOp::Max), "min" => Some(AssignOp::Min), _ => None }
+    }
+
     pub(super) fn parse_assignment(&mut self) -> Option<(AssignOp, ExprId)> {
-        let op = Self::assignment_op(&self.cur().kind)?;
+        let op = Self::assignment_op(&self.cur().kind).or_else(|| self.word_assignment(0))?;
+        if matches!(op, AssignOp::Min | AssignOp::Max) { self.bump(); }
         self.bump();
-        let value = if op == AssignOp::Set {
-            self.parse_assigned_value()
-        } else {
-            self.parse_bound_value()
-        };
+        let value = if op == AssignOp::Set { self.parse_assigned_value() } else { self.parse_bound_value() };
         Some((op, value))
     }
 

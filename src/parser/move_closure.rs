@@ -41,7 +41,7 @@ impl Parser<'_> {
             stop_at_as: self.stop_at_as, in_call_arg: self.in_call_arg, in_list_item: self.in_list_item,
             spaced_record: self.spaced_record, in_brace: self.in_brace, brace_depth: self.brace_depth,
             statement_line: Default::default(), bounded_annotation: self.bounded_annotation, brace_close: Vec::new(),
-            scalar_receivers: Vec::new(), type_tail: self.type_tail.clone(), inline_if: self.inline_if,
+            scalar_receivers: None, type_tail: self.type_tail.clone(), inline_if: self.inline_if,
             value_end: self.value_end, depth: self.depth,
         };
         probe.parse_block();

@@ -180,7 +180,7 @@ impl<'a> Parser<'a> {
             no_inline_catch: false, in_inline_arm: false, stop_at_as: false, in_call_arg: false, in_list_item: false, in_brace: false,
             spaced_record: true, statement_line: Default::default(),
             type_tail: None, inline_if: false, value_end: 0, depth: self.depth + 1, brace_depth: 0,
-            bounded_annotation: false, brace_close: Vec::new(), scalar_receivers: Vec::new(),
+            bounded_annotation: false, brace_close: Vec::new(), scalar_receivers: None,
             arena: self.arena, diags: self.diags,
         }
     }

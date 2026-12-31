@@ -235,9 +235,24 @@ else_cond_msg(sm *Sema,eid uint) str uses alloc mem:
    "(use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)")
  "binding with 'else' requires an optional"
 
+_push_current(p *Parser,sb *str.Buf) uses alloc:
+ k=p.peek_kind(0)
+ if k==TK_IDENT {sb.push_byte('\'');sb.push(p.cur().text);sb.push_byte('\'')}
+ else: sb.push(tok.description(k))
+
+_unexpected_hint(p const *Parser,code,context str) ?str:
+ if code!="E010"&&code!="E012": return none
+ if code=="E012"&&(p.peek_kind(0) in TK_IF,TK_WHILE,TK_FOR,TK_RETURN,TK_FAIL,TK_DEFER,TK_MATCH):
+  return " (put statements inside a function)"
+ in_statement=code=="E010"&&context=="in statement"
+ if (in_statement&&p.at_tight(TK_IDENT)&&p.pos>0&&p.toks[p.pos-1].kind==TK_STR
+  &&p.peek_kind(1)==TK_STR&&!p.toks[p.pos+1].ws):
+  return " (use 'r#\"...\"#' to keep double quotes inside the string)"
+ diag_catch_group.unexpected_token_hint(p,in_statement)
+
 pkg expected(p *Parser,what str,code str="E010") uses alloc mem io:
  msg=f"expected {what}, found "
- diag_token.push_current(p,&msg)
+ _push_current(p,&msg)
  text=p.ctx.sp.take(&msg)
  p.perr(text,code)
 
@@ -249,9 +264,9 @@ pkg unexpected_token(p *Parser,code,context str) uses alloc mem io:
     "wrap the preceding bare 'return' in '{ return }' before the next inline error handler")
    return
  msg=str.buf_from("unexpected ")
- diag_token.push_current(p,&msg)
+ _push_current(p,&msg)
  msg.push_byte(' ');msg.push(context)
- if hint=diag_token.unexpected_hint(p,code,context): msg.push(hint)
+ if hint=_unexpected_hint(p,code,context): msg.push(hint)
  text=p.ctx.sp.take(&msg)
  p.perr(text,code)
 
@@ -446,7 +461,7 @@ unexpected_expr(p *Parser) uses alloc mem io:
   skip_ind=true
  else:
   use sb=str.buf_from("expected expression, found ")
-  diag_token.push_current(p,&sb)
+  _push_current(p,&sb)
   if k in TK_FAIL,TK_RETURN: _push_nested_handler(p,&sb)
   msg=p.ctx.sp.dup(sb.as_str())
  if hint=diag_catch_group.mixed_catch_group(p):

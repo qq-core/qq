@@ -72,7 +72,7 @@ pub struct Parser<'a> {
     pub(super) brace_depth: u32, statement_line: expr_layout::StatementLine,
     bounded_annotation: bool,
     pub(super) brace_close: Vec<u32>,
-    scalar_receivers: Vec<(&'a str, &'a str)>,
+    scalar_receivers: Option<Vec<(&'a str, &'a str)>>,
     // A generic closer may leave part of the current source token unconsumed.
     type_tail: Option<Token>,
     inline_if: bool,
@@ -398,7 +398,7 @@ impl Parser<'_> {
                 self.pos += 1;
             }
         }
-        self.type_tail = Some(Token { kind, span: tail, ws_before: false, nl_before: false });
+        self.type_tail = Some(Token { kind, span: tail, ..EOF_TOKEN });
         true
     }
 

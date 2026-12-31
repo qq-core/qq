@@ -74,8 +74,6 @@ pub enum TokKind {
     ShlEq,
     ShrEq,
     ColonEq,
-    MaxEq,
-    MinEq,
     Arrow,
     FatArrow,
 
@@ -157,8 +155,7 @@ impl TokKind {
             TokKind::PctEq => "'%='".into(), TokKind::AndEq => "'&='".into(),
             TokKind::OrEq => "'|='".into(), TokKind::CaretEq => "'^='".into(),
             TokKind::ShlEq => "'<<='".into(), TokKind::ShrEq => "'>>='".into(),
-            TokKind::ColonEq => "':='".into(), TokKind::MaxEq => "'max='".into(),
-            TokKind::MinEq => "'min='".into(), TokKind::Arrow => "'->'".into(),
+            TokKind::ColonEq => "':='".into(), TokKind::Arrow => "'->'".into(),
             TokKind::FatArrow => "'=>'".into(),
             TokKind::LParen => "'('".into(), TokKind::RParen => "')'".into(),
             TokKind::LBrack => "'['".into(), TokKind::RBrack => "']'".into(),
@@ -183,18 +180,14 @@ pub struct Token {
     pub span: Span,
     pub ws_before: bool,
     pub nl_before: bool,
+    pub grouped_eq: bool, // '=' inside parentheses or brackets with no enclosing braces
 }
 
 /// Sentinel token returned when indexing past the end of a (possibly empty) token slice.
 pub(crate) static EOF_TOKEN: Token = Token {
     kind: TokKind::Eof,
-    span: Span {
-        file: FileId(0),
-        start: 0,
-        end: 0,
-    },
-    ws_before: false,
-    nl_before: false,
+    span: Span { file: FileId(0), start: 0, end: 0 },
+    ws_before: false, nl_before: false, grouped_eq: false,
 };
 
 fn before_struct(rest: &[u8]) -> bool {

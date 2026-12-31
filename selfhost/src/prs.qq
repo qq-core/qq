@@ -49,7 +49,7 @@ struct Parser:
  type_tail byte
  val_end,depth,fmt_at,brace_depth uint
  fmt_tail str
- bounded_annotation bool
+ bounded_annotation,scanned_receivers bool
  brace_close Vec<uint>
  branch_pairs Vec<uint>
  scalar_receivers Vec<ScalarParam>
@@ -221,15 +221,13 @@ Parser.at_use_param() bool:
  at_clause_kw("use", false) && peek_kind(1) == TK_IDENT
 
 Parser.at_clause_kw(kw str, in_body bool) bool:
- if type_tail!=0||pos>=toks.len||toks[pos].kind!=TK_IDENT||toks[pos].text!=kw: return false
+ if !at_id()||toks[pos].text!=kw: return false
  if !in_body: return true
- if pos + 1 >= toks.len: return false
- t1 = toks[pos + 1]; k1 = t1.kind
+ t1=peek(1);k1=t1.kind
  if k1 == TK_IDENT:
-  if pool.is_scalar_name(t1.text): return false
+  if pool.is_scalar_name(t1.text)||phead.word_assignment(self,1)!=0: return false
   if !pool.is_upper(t1.text): return true
-  if pos + 2 >= toks.len: return false
-  t2 = toks[pos + 2]; k2 = t2.kind
+  t2=peek(2);k2=t2.kind
   if k2 in TK_EQ, TK_COLONEQ, TK_NL, TK_SEMI, TK_DEDENT, TK_RBRACE, TK_EOF, TK_LBRACK: return false
   return !(k2 == TK_LT && !t2.ws)
  if k1 == TK_LPAREN: return t1.ws

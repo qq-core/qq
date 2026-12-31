@@ -315,8 +315,6 @@ impl Parser<'_> {
                         TokKind::Fail if is_struct && matches!(p.peek(1).kind, TokKind::Eq | TokKind::Colon) => {
                             let (n, _) = p.recover_fail_name(); p.bump(); Some(n)
                         }
-                        TokKind::MaxEq => { p.bump(); Some("max".into()) }
-                        TokKind::MinEq => { p.bump(); Some("min".into()) }
                         _ => None,
                     }
                 };
@@ -424,9 +422,11 @@ impl Parser<'_> {
         let mark = self.save();
         self.bump();
         let ty = self.parse_type();
-        let can_follow = matches!(self.peek(1).kind, TokKind::Ident(_) | TokKind::Int(_) | TokKind::Float(_) | TokKind::Char(_) | TokKind::Str(_)
-            | TokKind::True | TokKind::False | TokKind::None | TokKind::LParen | TokKind::LBrace | TokKind::Tilde | TokKind::Bang | TokKind::Amp);
-        if self.diags.items.len() != mark.diags_len || !self.at(&TokKind::RParen) || !can_follow { self.restore(mark); return None; }
+        let operand = matches!(self.peek(1).kind, TokKind::Ident(_) | TokKind::Int(_) | TokKind::Float(_)
+            | TokKind::Char(_) | TokKind::Str(_) | TokKind::True | TokKind::False | TokKind::None | TokKind::LParen
+            | TokKind::LBrace | TokKind::Tilde | TokKind::Bang | TokKind::Amp);
+        if self.diags.items.len() != mark.diags_len || !self.at(&TokKind::RParen)
+            || !operand || self.word_assignment(1).is_some() { self.restore(mark); return None; }
         self.bump();
         let inner = self.parse_unary();
         Some(self.expr(Expr::Cast { ty, inner }, start))

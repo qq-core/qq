@@ -3,7 +3,7 @@ use crate::lexer::TokKind;
 use crate::span::{Fix, Span};
 use crate::types::is_scalar_type_name;
 
-use super::{BLOCK_OPTS, FrameOpts, IF_BLOCK_OPTS, IF_VAL_OPTS, MATCH_OPTS, MAX_NEST, Parser, VAL_BLOCK_OPTS, is_upper_ident};
+use super::{BLOCK_OPTS, FrameOpts, IF_BLOCK_OPTS, IF_VAL_OPTS, MATCH_OPTS, Parser, VAL_BLOCK_OPTS, is_upper_ident};
 
 pub(super) type ElifBranch = (Option<String>, ExprId, Vec<StmtId>);
 
@@ -53,6 +53,7 @@ impl Parser<'_> {
         let k = &self.peek(i).kind;
         let TokKind::Ident(s) = k else { return k };
         match (s.as_str(), &self.peek(i + 1).kind) {
+            ("use" | "with", TokKind::Ident(_)) if self.word_assignment(i + 1).is_some() => k,
             ("use", TokKind::Ident(_)) if self.peek(i + 2).kind == TokKind::Eq || !self.starts_type_at(self.pos + i + 1) => &TokKind::Use,
             ("with", TokKind::LBrack) if self.peek(i + 1).ws_before => &TokKind::With,
             ("with", TokKind::LParen) if self.peek(i + 2).kind != TokKind::RParen => &TokKind::With,
@@ -64,6 +65,9 @@ impl Parser<'_> {
 
     fn parse_stmt_inner(&mut self) -> StmtId {
         let start = self.cur().span;
+        if self.at_ident() && self.word_assignment(0).is_some() {
+            self.diags.error("E010", start, "expected a statement separator before this assignment");
+        }
         match self.stmt_kind(0) {
             TokKind::Return => { self.bump(); let val = self.parse_opt_return_val(); self.stmt(Stmt::Return(val), start) }
             TokKind::Fail => self.parse_failure(start),
@@ -78,7 +82,7 @@ impl Parser<'_> {
             }
             TokKind::Trust => if self.trust_has_expr_cont() { self.parse_expr_or_decl_stmt(start, false) } else { self.bump(); let is_arena = self.eat_arena(); let body = self.parse_block(); self.stmt(Stmt::Trust { is_arena, body }, start) }
             TokKind::With => self.parse_expr_or_decl_stmt(start, true),
-            TokKind::Use => self.try_parse_unbound_use(start).unwrap_or_else(|| self.parse_use(start)),
+            TokKind::Use => self.parse_use(start),
             TokKind::If => self.parse_if(start),
             TokKind::While => self.parse_while(start),
             TokKind::For => self.parse_for(start),
@@ -90,25 +94,6 @@ impl Parser<'_> {
             }
             _ => self.parse_expr_or_decl_stmt(start, false),
         }
-    }
-
-    fn parse_use(&mut self, start: Span) -> StmtId {
-        self.bump();
-        if self.peek(1).kind == TokKind::Comma
-            && let Some(stmt) = self.try_parse_unpack(start, true) { return stmt; }
-        let (name, _) = self.expect_ident("variable name");
-        if !self.eat(&TokKind::Eq) {
-            let mark = self.save();
-            let annotation = self.cur().span;
-            if self.depth < MAX_NEST / 2 && self.parse_same_line_annotation(true).is_some() {
-                self.diags.error("E010", annotation, "'use name = value' infers its type. For a record, write 'use name = Type{field=value}'");
-            } else {
-                self.restore(mark);
-                self.expect(&TokKind::Eq, "`=`");
-            }
-        }
-        let value = self.parse_assigned_value();
-        self.stmt(Stmt::UseBind { name, value }, start)
     }
 
     fn parse_opt_return_val(&mut self) -> Option<ExprId> {
@@ -218,6 +203,7 @@ impl Parser<'_> {
     pub(super) fn at_clause_kw(&self, kw: &str, in_body: bool) -> bool {
         if !matches!(&self.cur().kind, TokKind::Ident(s) if s == kw) { return false; }
         if !in_body { return true; }
+        if self.word_assignment(1).is_some() { return false; }
         match &self.peek(1).kind {
             TokKind::Ident(s) => !is_scalar_type_name(s) && (!is_upper_ident(s) || (!matches!(
                 self.peek(2).kind,

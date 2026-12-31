@@ -83,14 +83,15 @@ impl Lexer<'_> {
         self.bytes.get(idx).copied().unwrap_or(0)
     }
 
-    fn push(&mut self, kind: TokKind, start: usize, end: usize, ws_before: bool) {
+    fn push(&mut self, kind: TokKind, start: usize, end: usize) {
         self.saw_nl = false;
-        self.out.push(Token { kind, span: self.span(start, end), ws_before, nl_before: false });
+        self.out.push(Token { kind, span: self.span(start, end), ..token::EOF_TOKEN });
     }
 
     fn push_tok(&mut self, kind: TokKind, start: usize, end: usize) {
-        let (ws, nl) = (self.saw_ws, self.saw_nl);
-        self.out.push(Token { kind, span: self.span(start, end), ws_before: ws, nl_before: nl });
+        let (ws_before, nl_before) = (self.saw_ws, self.saw_nl);
+        let grouped_eq = kind == TokKind::Eq && self.paren_depth > 0 && self.brace_depth == 0;
+        self.out.push(Token { kind, span: self.span(start, end), ws_before, nl_before, grouped_eq });
         (self.saw_ws, self.saw_nl) = (false, false);
     }
 
@@ -104,7 +105,7 @@ impl Lexer<'_> {
             None | Some(TokKind::Newline | TokKind::Indent | TokKind::Dedent)
         );
         if !skip {
-            self.push(TokKind::Newline, start, end, false);
+            self.push(TokKind::Newline, start, end);
         }
     }
 
@@ -155,9 +156,9 @@ impl Lexer<'_> {
         self.emit_newline(n, n);
         while self.indents.len() > 1 {
             self.indents.pop();
-            self.push(TokKind::Dedent, n, n, false);
+            self.push(TokKind::Dedent, n, n);
         }
-        self.push(TokKind::Eof, n, n, false);
+        self.push(TokKind::Eof, n, n);
     }
 
     fn is_doc_comment(&self) -> bool {
@@ -200,11 +201,11 @@ impl Lexer<'_> {
         let cur = *self.indents.last().unwrap_or(&0);
         if col > cur {
             self.indents.push(col);
-            self.push(TokKind::Indent, line_start, self.i, false);
+            self.push(TokKind::Indent, line_start, self.i);
         } else {
             while col < *self.indents.last().unwrap_or(&0) {
                 self.indents.pop();
-                self.push(TokKind::Dedent, line_start, self.i, false);
+                self.push(TokKind::Dedent, line_start, self.i);
             }
             if col != *self.indents.last().unwrap_or(&0) {
                 self.err("E002", line_start, "inconsistent dedent level");
@@ -219,7 +220,7 @@ impl Lexer<'_> {
             self.skip_comment(false);
             let raw = self.src[body_start..self.i].trim_end_matches('\r');
             let text = raw.strip_prefix(' ').unwrap_or(raw).to_string();
-            self.push(TokKind::Doc(text), start, self.i, false);
+            self.push(TokKind::Doc(text), start, self.i);
         }
         false
     }
@@ -249,22 +250,6 @@ impl Lexer<'_> {
             self.i += 1;
         }
         let word = &self.src[start..self.i];
-        let after_lhs = matches!(
-            self.out.last().map(|t| &t.kind),
-            Some(TokKind::Ident(_) | TokKind::RBrack | TokKind::RParen)
-        );
-        if (word == "max" || word == "min")
-            && self.saw_ws
-            && (self.paren_depth == 0 || self.brace_depth > 0 && !self.saw_nl)
-            && after_lhs
-            && self.byte(self.i) == b'='
-            && self.byte(self.i + 1) != b'='
-        {
-            self.i += 1;
-            let kind = if word == "max" { TokKind::MaxEq } else { TokKind::MinEq };
-            self.push_tok(kind, start, self.i);
-            return;
-        }
         self.push_tok(keyword_or_ident_at(word, &self.bytes[self.i..]), start, self.i);
     }
 

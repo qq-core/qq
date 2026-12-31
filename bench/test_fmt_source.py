@@ -13,21 +13,24 @@ ROOT = Path(__file__).resolve().parents[1]
 LITERAL = br'f"{\"x//}\"}"'
 SOURCE = (b"/// Preserve docs.\nmain() uses alloc:\n  _ = " + LITERAL +
           b" // tail\n  _ = 0 // next\n")
-CALLBACKS = b"""call(f Fn(uint) uint) uint: f(8)
-pick(n,max uint) uint: max
+CALLBACKS = b"""call(f Fn(uint) uint,max uint=8,min uint=0) uint: f(max+min)
+pick(req,max uint) uint { req max=max; req }
+enum Limit: a,min,max
+choose(k Limit,x uint) uint: match k { a=>x min=>x+x max=>0 }
 struct Pair: a,min uint
 main() uint:
- n=1
- hi=call(|x| { n max= pick(n max=x); n })
+ use=1
+ hi=call(|x| { use max= pick(use max=x); use })
  lo=call(|x| {
-  a=12
-  a min= x
-  b=a
+  let=12
+  let min= x
+  uint=let
+  (uint) max=9
   min=4
-  p=Pair{b min=min}
+  p=Pair{uint min=min}
   p.a+p.min
  })
- hi*10+lo
+ choose(.min,hi)*5+lo+call(|x|: x max=6)+call(|x|: (x) min=3)
 """
 EXPLICIT_RECORD_PREFIX = b"""struct P: n uint
 struct Box<T>: v T
@@ -248,7 +251,7 @@ def verify(qq, qqc, cwd):
     # Parentheses suppress newlines. Keep word assignments distinct from names
     # in calls, record literals and fresh bindings on the next physical line.
     # Preserve the separator before a new .{...} argument and the tight prefix inside it.
-    for data, expected in ((CALLBACKS, 92), (EXPLICIT_RECORD_PREFIX, 61)):
+    for data, expected in ((CALLBACKS, 110), (EXPLICIT_RECORD_PREFIX, 61)):
         for flags in (None, (), ("--canon",), ("--pretty",), ("--dense",)):
             source.write_bytes(data)
             if flags is not None:
