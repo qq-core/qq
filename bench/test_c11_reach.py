@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from test_tls_macos import bindings
+
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """
 import std/bytes
@@ -93,15 +95,15 @@ def check(compiler, cc, tmp):
         subprocess.run([exe], check=True, timeout=10)
         print("PASS", compiler, "standalone C11 reactor clock")
 
-    # Only the system trust path needs the macOS Keychain subprocess.
     for program, system in ((TLS_CLIENT, False), (TLS_SYSTEM, True)):
         src.write_text(program)
         subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", out, src],
                        env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
-        code = out.read_text()
-        if ("qq_capture_" in code) != system or (not system and "<sys/wait.h>" in code):
+        code = out.read_bytes()
+        if b"qq_capture_" in code or b"<sys/wait.h>" in code:
             raise SystemExit(f"{compiler} unexpected TLS process dependency with system trust {system}")
-    print("PASS", compiler, "only system trust pulls process capture into TLS clients")
+        bindings(code, system)
+    print("PASS", compiler, "only system trust needs the macOS loader and neither TLS client needs process capture")
 
 
 def check_udp_close_headers(compiler, tmp):
