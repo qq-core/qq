@@ -414,12 +414,7 @@ _mul_acc(g *AGen,mul,addend,bits,rd uint,sub bool) bool uses alloc mem:
  if !c.ok {c=a64_opt.const_u64(sm,x);if c.ok {tmp=x;x=y;y=tmp}}
  a=if addend==NO: rd else: _madd_op(g,addend,17)
  b=_madd_op(g,x,14)
- if c.ok&&c.v!=0:
-  shift=a64_asm.ctz64(c.v);odd=c.v>>shift
-  if odd in 1,3,5,9:
-   if odd!=1 {g.a.add_lsl(16,b,b,a64_asm.ctz64(odd - 1));b=16}
-   g.a.rrr_shift(if sub: 0xcb000000 else: 0x8b000000,rd,a,b,0,shift)
-   return true
+ if c.ok&&mirv2_word_factor.a64(&g.a,rd,b,c.v,a,sub): return true
  r=_madd_op(g,y,15)
  if sub: g.a.msub(rd,b,r,a) else: g.a.madd(rd,b,r,a)
  true

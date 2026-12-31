@@ -5,15 +5,19 @@ pkg power(v uint) uint:
  if (v&(v+1))==0: v+1 else: 0
 
 /// AArch64 can absorb a trailing shift. X16 holds a partial product.
-pkg a64(a *a64_asm.Asm,rd,rn,v uint) bool uses alloc:
- if v==0 {a.movz(rd,0,0);return true}
+pkg a64(a *a64_asm.Asm,rd,rn,v uint,acc ?uint=none,sub bool=false) bool uses alloc:
+ if v==0:
+  if acc==none: a.movz(rd,0,0)
+  return acc==none
  t=ctz(v);odd=v>>t;p=power(odd)
- if p==0: return false
- s=ctz(p)
- if p==1 {if t==0: a.mov_reg(rd,rn) else: a.lsl_imm(rd,rn,t)}
- elif p<odd:
-  a.add_lsl(if t==0: rd else: 16,rn,rn,s)
-  if t!=0: a.lsl_imm(rd,16,t)
+ // A fused product must fit one shifted add before the accumulator.
+ if p==0||acc!=none&&(p>odd||p>8): return false
+ s=ctz(p);src=rn
+ if p<odd:
+  src=if t!=0||acc!=none: 16 else: rd
+  a.add_lsl(src,rn,rn,s)
+ if r=acc: a.rrr_shift(if sub: 0xcb000000 else: 0x8b000000,rd,r,src,0,t)
+ elif p<=odd: a.lsl_imm(rd,src,t)
  elif t==0 {a.lsl_imm(16,rn,s);a.sub(rd,16,rn)}
  else:
   a.rrr_shift(0xcb000000,16,rn,rn,0,s)
