@@ -216,9 +216,19 @@ def check(binary, path, expected):
     if sites:
         actual = [(position(r), position(r["binding"]), position(r["mutation"])) for r in local_rows]
         assert actual == locations, (actual, locations)
+        for row, (_, binding, _, cursor) in zip(local_rows, sites, strict=True):
+            origins = [position(e) for e in row["timeline"] if e["kind"] == "borrow_origin"]
+            if origins != [cursor or binding]:
+                raise AssertionError((origins, cursor or binding, row))
         iterations = {primary for primary, _, _, cursor in sites if cursor}
         expected = [(code, line, col, ITERATION_MESSAGE if (line, col) in iterations else message)
                     for code, line, col, message in expected]
+    if path.stem == "deferred_iteration":
+        # The cleanup retains its place when all four events are needed.
+        timeline = [(e["kind"], *position(e)) for e in local_rows[0]["timeline"]]
+        if timeline != [("borrow_origin", 4, 19), ("borrow_end", 4, 22),
+                        ("conflict_op", 4, 10), ("deferred_cleanup", 4, 2)]:
+            raise AssertionError(timeline)
     if path.stem.startswith("stale_after_"):
         row, = local_rows
         assert (position(row["binding"]), position(row["mutation"])) == ((5, 8), (6, 2)), row
@@ -242,7 +252,7 @@ def check(binary, path, expected):
     local = [(r["code"], *position(r), r["msg"]) for r in local_rows]
     if sorted(local) != expected:
         raise AssertionError((local, expected))
-    return report, local_rows
+    return report
 
 
 def main():
@@ -261,20 +271,9 @@ def main():
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
             try:
-                stage0, _ = check(binaries[0], path, expected)
-                selfhost, rows = check(binaries[1], path, expected)
+                stage0 = check(binaries[0], path, expected)
+                selfhost = check(binaries[1], path, expected)
                 compare(stage0, selfhost)
-                if sites := ITERATION_SITES.get(name):
-                    for row, (_, binding, _, cursor) in zip(rows, sites, strict=True):
-                        origins = [position(e) for e in row["timeline"] if e["kind"] == "borrow_origin"]
-                        if origins != [cursor or binding]:
-                            raise AssertionError((origins, cursor or binding, row))
-                if name == "deferred_iteration":
-                    # The cleanup retains its place when all four events are needed.
-                    timeline = [(e["kind"], *position(e)) for e in rows[0]["timeline"]]
-                    if timeline != [("borrow_origin", 4, 19), ("borrow_end", 4, 22),
-                                    ("conflict_op", 4, 10), ("deferred_cleanup", 4, 2)]:
-                        raise AssertionError(timeline)
             except AssertionError as error:
                 print("FAIL", name, error)
                 failures += 1
