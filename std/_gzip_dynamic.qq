@@ -134,15 +134,7 @@ _parse<H,R>(s str,start,level,base,links uint,table []u32,lf,df []uint) (uint,ui
    tokens[used_tokens]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32;used_tokens++
    lf[lsym]++;df[dsym]++;extra_bits+=(c>>14)+(ds>>18)
    end=pos+ml;stop=end;stop min=n-2
-   if pos+1<stop:
-    key=(s[pos+1] as uint)|((s[pos+2] as uint)<<8)
-    for i in pos+1..stop:
-     key|=(s[i+2] as uint)<<16
-     h=gm.slot<H>(key)
-     ref=base+i+1
-     prev[ref&(rs-1)]=head[h]
-     head[h]=ref as u32
-     key>>=8
+   if pos+1<stop: gm.prescan<H,R>(s,pos+1,stop,base,table[..hs+links])
    pos=end
   else:
    b=s[pos] as uint;tokens[used_tokens]=b as u32;used_tokens++;lf[b]++

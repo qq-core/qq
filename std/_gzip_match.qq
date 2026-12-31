@@ -205,7 +205,8 @@ pkg prescan<H,R>(s str,first,stop,base uint,table []u32,wide bool=false):
  if first==stop: return
  hs=H.size/4;rs=R.size/4
  shift=32-ctz(hs);hm=hs-1;rm=rs-1
- head=table[..hs];tail=table[hs..hs+rs]
+ // Short blocks supply only the links they use before the first wrap.
+ head=table[..hs];tail=table[hs..]
  p=first
  key=(s[first] as uint)|((s[first+1] as uint)<<8)
  if wide: key|=(s[first+2] as uint)<<16
@@ -227,7 +228,7 @@ pkg prescan<H,R>(s str,first,stop,base uint,table []u32,wide bool=false):
    next++
   p+=count
 
-_test_prescan(s str,first,stop,base uint,wide bool):
+_test_prescan(s str,first,stop,base uint,wide bool,links uint=16):
  use want=vec.zeros<u32>(24)
  use got=vec.zeros<u32>(24)
  for i..24:
@@ -240,7 +241,7 @@ _test_prescan(s str,first,stop,base uint,wide bool):
   ref=absolute+1
   want[8+(ref&15)]=want[h]
   want[h]=ref as u32
- prescan<u32[8],u32[16]>(s,first,stop,base,got[..],wide)
+ prescan<u32[8],u32[16]>(s,first,stop,base,got[..8+links],wide)
  for i..24: assert(got[i]==want[i])
 
 test "level nine finds a rare suffix behind a full chain of equal prefixes":
@@ -269,7 +270,9 @@ test "gzip scan word groups agree with scalar insertion over short slices":
   for n..(raw.len+1):
    available=if n>tail: n-tail else: 0
    for stop..(available+1):
-    for first..(stop+1): _test_prescan(raw[..n],first,stop,3,wide)
+    for first..(stop+1):
+     _test_prescan(raw[..n],first,stop,3,wide)
+     if n<16: _test_prescan(raw[..n],first,stop,0,wide,n)
 
 test "gzip scan word groups preserve colliding links across a ring wrap":
  raw="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
