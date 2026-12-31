@@ -69,7 +69,7 @@ hkdf_expand_label(secret,label,ctx str,out []byte)!badlen uses alloc:
   m=0
   if tlen<=32 { for i..tlen { mb[i]=t[i] }; m=tlen }
   if m<=32&&pos<=515:
-   di=mb[m..m+pos]; if di.len==pos: for i..pos { di[i]=info[i] }
+   for i..pos: mb[m+i]=info[i]
    m+=pos; if m<549 { mb[m]=ctr&255; m+=1 }
   crypto.hmac_sha256_into(secret,mb[..m] as str,t[..])
   take=out.len-off; if take>HASH_BYTES: take=HASH_BYTES

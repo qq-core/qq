@@ -308,8 +308,7 @@ seal_parts(key,nonce,aad,pt0,pt1 str,ct,tag []byte)!badlen:
    rb byte[256]; s0=pt0[off..]
    if s0.len==rem0&&s0.len<=256&&rem0+pt1.len<=256:
     for i..s0.len { rb[i]=s0[i] }
-    rb1=rb[rem0..rem0+pt1.len]
-    if rb1.len==pt1.len: for i..pt1.len { rb1[i]=pt1[i] }
+    for i..pt1.len: rb[rem0+i]=pt1[i]
     _chacha20_xor_tail(key,nonce,ctr,rb[..rem0+pt1.len] as str,ct[off..]); crypto.ct_zero_slice(rb[..])
   else:
    full0=rem0&(~63)
@@ -320,8 +319,7 @@ seal_parts(key,nonce,aad,pt0,pt1 str,ct,tag []byte)!badlen:
     s0=pt0[off..]; s1=pt1[..take]
     if s0.len==rem0&&s1.len==take&&rem0+take<=64:
      for i..rem0 { blk[i]=s0[i] }
-     b1=blk[rem0..rem0+take]
-     if b1.len==take: for i..take { b1[i]=s1[i] }
+     for i..take: blk[rem0+i]=s1[i]
      _chacha20_xor_tail(key,nonce,ctr,blk[..rem0+take] as str,ct[off..off+rem0+take])
     crypto.ct_zero_slice(blk[..]); off+=rem0+take; p1=take; ctr+=1
    if p1<pt1.len:
