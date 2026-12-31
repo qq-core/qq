@@ -236,6 +236,11 @@ def check(qq, sdk, scratch):
     require(result == same and changed != cert, same)
     require(report(scoped.replace('1==1', '2==2')) == (cert, result))
 
+    def exported(project):
+        before = run(project, '--json', code=0)
+        require(run(project, '--json', '--smt-dir', 'goals', code=0) == before)
+        return project / 'goals'
+
     reads = make(
         'verify-reads',
         'read(a,other []uint,i,j i8,b bool) uint:\n'
@@ -243,11 +248,9 @@ def check(qq, sdk, scratch):
         ' z=a[i]\n defer: _=a[i]\n i=j\n q=a[i]\n a=other\n x+z+q+a[i]\n'
         'main() uint: 0\n',
     )
-    before = run(reads, '--json', code=0)
-    require(run(reads, '--json', '--smt-dir', 'goals', code=0) == before)
     # Only the repeat in the first arm can reuse the checked signed read.
     bound = re.compile(r'\(and \(bvsge (v_[0-9_]+) #x0000000000000000\) \(bvult \1 (l_[0-9_]+)\)\)')
-    goals = sorted((reads / 'goals').glob('read_bounds_s*.smt2'))
+    goals = sorted(exported(reads).glob('read_bounds_s*.smt2'))
     require(len(goals) == 7, goals)
     operands = []
     for i, goal in enumerate(goals):
@@ -277,9 +280,8 @@ def check(qq, sdk, scratch):
         'option(a uint,x ?uint) ?uint ens (if true {a=4;true} else {true}):\n'
         ' y=x?\n assert(a==4)\n y\nmain() uint: 0\n',
     )
-    before = run(wide, '--json', code=0)
-    require(run(wide, '--json', '--smt-dir', 'goals', code=0) == before)
-    goal, = (wide / 'goals').glob('wide_ens_s*.smt2')
+    goals = exported(wide)
+    goal, = goals.glob('wide_ens_s*.smt2')
     text = goal.read_text(encoding='utf-8')
     # The copy retains the pre-unpack value. The sum reads the new version of x.
     names = re.findall(r'\(assert \(= (v_[0-9_]+) (v_[0-9_]+)\)\)', text)
@@ -288,22 +290,172 @@ def check(qq, sdk, scratch):
     total = re.search(r'\(bvadd (v_[0-9_]+) (v_[0-9_]+)\)', text)
     require(source == old and total and total[2] == copy and total[1] != old, names, total)
     checks = [bound.findall(p.read_text(encoding='utf-8'))
-              for p in sorted((wide / 'goals').glob('wide_bounds_s*.smt2'))]
+              for p in sorted(goals.glob('wide_bounds_s*.smt2'))]
     require(len(checks) == 3 and list(map(len, checks)) == [1, 2, 1], checks)
     (ix, base), (changed, other) = checks[0] + checks[2]
     require(checks[1] == checks[0] * 2 and ix != changed and base == other, checks)
 
     # A clause sees the captured return value even after changing its source.
-    clauses = sorted((wide / 'goals').glob('clause_ens_s*.smt2'))
+    clauses = sorted(goals.glob('clause_ens_s*.smt2'))
     require(len(clauses) == 2, clauses)
     text = clauses[-1].read_text(encoding='utf-8')
     ret, source = re.search(r'\(assert \(= (v_[0-9_]+) (v_[0-9_]+)\)\)', text).groups()
     current = re.search(r'\(assert \(= (v_[0-9_]+) #x0000000000000004\)\)', text)[1]
     require(source != current and f'(assert (not (= {ret} {current})))' in text, text)
     # Propagating none checks the clause on a separate path.
-    goal, = (wide / 'goals').glob('option_assert_s*.smt2')
+    goal, = goals.glob('option_assert_s*.smt2')
     text = goal.read_text(encoding='utf-8')
     require(text.count('(assert ') == 1 and '(assert (not (=' in text, text)
+
+    # Entry and each continuing edge are alternatives, each with its own bindings.
+    top = (1 << 64) - 1
+    # The body ends with a true predicate for the current binding. The next one can fail.
+    binding = ' inv (y==0||i==0):\n  if i==0: y=1\n  else: y=0\n y\n'
+    binders = (
+        'filtered() uint:\n y=0\n for i..3 if i<3' + binding +
+        'values(xs const []uint) uint:\n y=0\n for i in xs if i<3' + binding +
+        'last() uint:\n y=0\n' + pad + ' for i..=2' + binding +
+        'elements(xs const []uint) uint:\n y=0\n' + pad + ' for i in xs' + binding +
+        'pick(n uint) ?uint:\n if n>=3: return none\n n\n'
+        'bound() uint:\n y=0\n turn=0\n' + pad + ' while i=pick(turn)' +
+        binding.replace('  if i', '  turn++\n  if i')
+    )
+    loops = make(
+        'verify-invariants',
+        binders + 'paths(take bool) uint:\n' + pad +
+        ' x=0\n for i..2 inv x==0:\n  if take:\n   x=1\n   continue\n  x=0\n x\n'
+        'joined(take bool) uint:\n x=0\n for i..2 inv x<=1:\n  if take: x=1\n  else: x=0\n x\n'
+        'after(take bool) uint:\n x=0\n for i..2 inv x==0:\n  if take: x=0\n  else: x=0\n  x=1\n x\n'
+        'count() uint:\n x=0\n while x<2 inv x<=2:\n  x+=1\n x\n'
+        # Include high local IDs and a pair straddling the interval analysis limit.
+        'nested(take bool,n uint) uint:\n' + pad + ' x=0\n for i..2 inv x<=2:\n  for j..n:\n'
+        '   if take: x=1\n   else: x=2\n x\n'
+        'ranges(n uint) uint:\n x=0\n y=0\n for i..n inv x!=3&&y!=2:\n  for j..n:\n' +
+        ''.join(f'   if j=={i}: x={v}\n' for i, v in enumerate((0, 1, 1, 2, 9))) +
+        ''.join(f'   if j=={d}: y={top-d}\n' for d in range(0, 10, 2)) + ' x\n'
+        'paired(take bool,n uint) uint:\n x=0\n' + pad + ' y=0\n for i..2 inv x==y:\n  for j..n:\n'
+        '   if take:\n    x=1\n    y=1\n x\n'
+        'interrupted(take bool,n uint) uint:\n x=0\n y=0\n for i..2 inv x==y:\n  for j..n:\n'
+        '   x=1\n   if take: break\n   y=1\n x\n'
+        'separate(a,b bool,n uint) uint:\n x=0\n y=0\n for i..2 inv x==y:\n  for j..n:\n'
+        '   if a: x=1\n   if b: y=1\n x\n'
+        'mixed(take bool,n uint) uint:\n' + pad + ' x=0\n for i..2 inv x<=1:\n  for j..2:\n   x=1\n   if take: x=n\n x\n'
+        'counter() uint:\n x=0\n for i..3 inv x==i:\n  x+=1\n x\n'
+        'stop() uint:\n x=0\n for i..2 inv x==0:\n  x=1\n  break\n x\n'
+        'lastpair(a bool,n uint) uint:\n x=0\n y=1\n for i..3 inv x<y:\n  for j..n:\n'
+        '   if a:\n    x=7\n    x=1\n    y=2\n   else:\n    y=2\n    x=y\n    y=3\n x\n'
+        'lastvalue(a bool,n uint) uint:\n z=0\n for i..3 inv z<=9:\n  for j..n:\n   z=if a: 5 else: 9\n z\n'
+        'cut(a bool,n uint) uint:\n x=0\n for i..3 inv x<=3:\n  for j..n:\n   x=7\n   if a: break\n   x=3\n x\n'
+        'head() uint:\n a uint[3]=[0,0,0]\n s=0\n for i..3 inv a[i]==0:\n  s+=a[i]\n s\n'
+        'quotient() uint:\n s=0\n for i..3 inv 10/(3-i)>0:\n  s+=10/(3-i)\n s\n'
+        'indexed(xs []uint) uint:\n if xs.len==0: return 0\n for i..xs.len inv i<=xs.len:\n  xs[0]=0\n  xs[i]++\n xs[0]\n'
+        'main() uint: 0\n',
+    )
+    goals = exported(loops)
+
+    def loop_goals(name):
+        files = sorted(goals.glob(f'{name}_s*.smt2'), key=lambda p: int(p.stem.rsplit('_s', 1)[1]))
+        return [p.read_text(encoding='utf-8') for p in files]
+
+    # Only the body can assume the strict bound. The invariant also runs at the endpoint.
+    for name in ('head_bounds', 'quotient_div'):
+        head, body = loop_goals(name)
+        require('(assert (bvult ' not in head and '(assert (bvult ' in body, head, body)
+    # An element write leaves the same length in the loop bound and the next access.
+    _, body, _ = loop_goals('indexed_bounds')
+    term = re.search(r'\(assert \(not (\(bvult v_[0-9_]+ l_[0-9_]+\))\)\)', body)[1]
+    require(f'(assert {term})' in body, body)
+
+    def invariant(name):
+        text, = loop_goals(name + '_inv')
+        return text
+
+    text = invariant('paths')
+    require(text.count('(assert (or') == 1 and text.count('(and ') == 3, text)
+    # The continue edge assigns one. Fallthrough and entry each test a different zero.
+    tested = re.findall(r'\(not \(= (v_[0-9_]+) #x0{16}\)\)', text)
+    require(len(set(tested)) == len(tested) == 3, tested)
+    values = [re.search(rf'\(= {name} #x0{{15}}([01])\)', text)[1] for name in tested]
+    require(sorted(values) == ['0', '0', '1'], values)
+    # A join immediately before preservation retains both assignments.
+    text = invariant('joined')
+    tested = re.findall(r'\(not \(bvule (v_[0-9_]+) #x0{15}1\)\)', text)
+    require(len(set(tested)) == len(tested) == 3, text)
+    require(all(re.search(rf'\(= {name} #x0{{15}}[01]\)', text) for name in tested), text)
+    # A subsequent write supersedes those assignments.
+    text = invariant('after')
+    tested = re.findall(r'\(not \(= (v_[0-9_]+) #x0{16}\)\)', text)
+    require(len(tested) == 2 and any(f'(= {name} #x0000000000000001)' in text for name in tested), text)
+    text = invariant('count')
+    new, old = re.search(r'\(= (v_[0-9_]+) \(bvadd (v_[0-9_]+) #x0{15}1\)\)', text).groups()
+    require(new != old and f'(bvult {old} ' in text and f'(not (bvule {new} ' in text, text)
+    # Both the outer head and inner exit can keep the previous value or take either literal.
+    for name, limit, values in [('nested', 2, '12'), ('lastvalue', 9, '59'), ('cut', 3, '37')]:
+        text = invariant(name)
+        terms = re.findall(rf'\(not \(bvule (v_[0-9_]+) #x{limit:016x}\)\)', text)
+        choices = re.findall(r'\(or \(= (v_[0-9_]+) (v_[0-9_]+)\)'
+                             r' \(= \1 #x0{15}([0-9])\) \(= \1 #x0{15}([0-9])\)\)', text)
+        require(len(terms) == len(choices) == 2 and all(sorted(a + b) == list(values) for _, _, a, b in choices), text)
+        entry, step = terms
+        (head, old), (new, prior) = [(dest, src) for dest, src, _, _ in choices]
+        require(old == entry and prior == head and new == step and len({entry, head, step}) == 3, text)
+    # A gap remains outside the interval. The descending series reaches the uint maximum.
+    text = invariant('ranges')
+    pairs = re.findall(r'\(or \(= (v_[0-9_]+) (v_[0-9_]+)\)', text)
+    require(len(pairs) == 4 and all(dst != src for dst, src in pairs), text)
+    for dst, src in pairs:
+        start = f'(or (= {dst} {src}) '
+        dense = f'(= {dst} #x{9:016x}) (and (bvule #x{0:016x} {dst}) (bvule {dst} #x{2:016x}))'
+        odd = (f'(and (bvule #x{top-8:016x} {dst}) (bvule {dst} #x{top:016x}) '
+               f'(= (bvand {dst} #x{1:016x}) #x{1:016x}))')
+        require(start + dense + ')' in text or start + odd + ')' in text, text)
+    require(text.count('(bvand ') == 2, text)
+    # An inner visit either leaves both locals alone or changes both.
+    incoming = r'\(or \(and \(= (v_[0-9_]+) (v_[0-9_]+)\) \(= (v_[0-9_]+) (v_[0-9_]+)\)\)'
+    one = r' \(and \(= \1 #x0{15}1\) \(= \3 #x0{15}1\)\)'
+    # In the second arm x copies y before y changes. The two stores appear in reverse order.
+    two = (r' \(and \(= \1 #x0{15}1\) \(= \3 #x0{15}2\)\)'
+           r' \(and \(= \3 #x0{15}3\) \(= \1 #x0{15}2\)\)')
+    for name, arms in [('paired', one), ('lastpair', two)]:
+        text = invariant(name)
+        pairs = re.findall(incoming + arms + r'\)', text)
+        require(len(pairs) == 2, text)
+        first, last = pairs
+        require(last[1::2] == first[::2] and len(set(first + last)) == 6, text)
+    # Adjacent entries in the literal list can come from different branches.
+    for name in ('separate', 'interrupted'):
+        text = invariant(name)
+        require(not re.search(incoming, text) and text.count('(or (= ') == 4, text)
+    # An input assignment rules out a finite set even if a literal appears first.
+    text = invariant('mixed')
+    require('(or (= ' not in text, text)
+    # The step assumes equality before both increments and tests the new pair.
+    text = invariant('counter')
+    entry, step = text.split('(and ')[1:]
+    changes = re.findall(r'\(= (v_[0-9_]+) \(bvadd (v_[0-9_]+) #x0{15}1\)\)', step)
+    (x1, x0), (i1, i0) = changes
+    require(f'(= {x0} {i0})' in step and f'(not (= {x1} {i1}))' in step, text)
+    require(x0 not in entry and i0 not in entry, text)
+    require('(assert (or' not in invariant('stop'))
+    # Each arm tests its final y twice, with the current binding and then its successor.
+    for name in ('filtered', 'values', 'last', 'elements', 'bound'):
+        text = invariant(name)
+        tests = re.findall(r'\(not \(or \(= (v_[0-9_]+) #x0{16}\) \(= (v_[0-9_]+) #x0{16}\)\)\)', text)
+        require(len(tests) == 5, text)
+        (initial, entry), *steps = tests
+        ends = {y for y, _ in steps}
+        require(len(ends) == 2 and initial not in ends, text)
+        arms = [{i for y, i in steps if y == end} for end in ends]
+        require(all(len(arm) == 2 for arm in arms) and len(set.union(*arms)) == 3, text)
+        current, = set.intersection(*arms)
+        require(entry not in set.union(*arms) and f'(= {current} #x{0:016x})' in text, text)
+        for successor in set.union(*arms) - {current}:
+            if name == 'last':
+                require(f'(= {successor} (bvadd {current} #x{1:016x}))' in text, text)
+            elif name in ('filtered', 'values'):
+                require(f'(bvult {successor} #x{3:016x})' in text, text)
+            else:
+                require(text.count(successor + ' ') == 2, text)
 
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 

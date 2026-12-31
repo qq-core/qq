@@ -1,6 +1,15 @@
 /// Immutable local versions and assumptions for an exported verification path.
+import std/map
 import verify_smt: MAX_LOC
-SMT_TRUE=1;SMT_FALSE=2;SMT_VALUE=3;SMT_LEN=4
+SMT_TRUE=1
+SMT_FALSE=2
+SMT_VALUE=3
+SMT_LEN=4
+SMT_INC=5
+SMT_INDEX=6
+SMT_CHOICE=7
+SMT_TUPLE=8
+SMT_INDEX_EXPR=9
 _SMT_PAGE_SIZE=8
 _SMT_PAGES=MAX_LOC/_SMT_PAGE_SIZE
 
@@ -8,13 +17,18 @@ struct SmtFact: expr,lid,ty,kind,source,dest,prev uint
 struct SmtPage: versions uint[_SMT_PAGE_SIZE]
 struct SmtPoint: pages uint[_SMT_PAGES],facts,extra uint
 struct SmtWrite: prev,lid uint
+struct SmtLiteral: lid,expr,prev,span uint
+struct SmtStep: live,prev uint
 struct SmtTrail:
  points Vec<SmtPoint>
  pages Vec<SmtPage>
  facts Vec<SmtFact>
  writes Vec<SmtWrite>
+ literals Vec<SmtLiteral>
+ latest Vec<uint>
  exposed Vec<uint>
- live uint
+ steps Vec<SmtStep>
+ live,joined,arms uint
 
 SmtTrail.point(at uint) SmtPoint:
  if at==0: SmtPoint{} else: points[at - 1]
@@ -104,12 +118,14 @@ SmtTrail.havoc(roots uint) uses alloc:
 
 SmtTrail.add(f SmtFact) uses alloc:
  p=point(live)
- if f.kind!=SMT_TRUE&&f.kind!=SMT_FALSE:
+ if f.kind==SMT_TUPLE: f.dest=live
+ elif f.kind!=SMT_TRUE&&f.kind!=SMT_FALSE:
   if f.lid < MAX_LOC: freshen(&p,1<<f.lid)
   else: p.extra=changed(p.extra,f.lid)
   f.dest=version(&p,f.lid)
  if f.kind!=0:
-  f.source=live;f.prev=p.facts
+  if f.kind!=SMT_CHOICE&&f.kind!=SMT_TUPLE: f.source=live
+  f.prev=p.facts
   facts.push(f)
   p.facts=facts.len
  points.push(p)
@@ -122,7 +138,7 @@ SmtTrail.common_facts(a,b uint) uint:
   else: b=facts[b - 1].prev
  a
 
-SmtTrail.intersect(at uint) uint uses alloc:
+SmtTrail.intersect(at uint,split bool) uint uses alloc:
  if at==live: return live
  a=point(at);b=point(live)
  out=SmtPoint{facts=common_facts(a.facts,b.facts) extra=shared(a.extra,b.extra)}
@@ -134,6 +150,12 @@ SmtTrail.intersect(at uint) uint uses alloc:
   // A value changed on one predecessor needs an unconstrained symbol at the join.
   out.pages[i]=if roots!=0: fresh_page(x,roots) else: a.pages[i]
  points.push(out)
+ // A final branch can reach preservation without any intervening facts.
+ // A later write changes live, so its merged state takes precedence.
+ if split:
+  head=if joined==at&&arms!=0: arms else: save_step(0,at)
+  arms=save_step(head,live)
+  joined=points.len
  points.len
 
 SmtTrail.collect(at uint,out *Vec<SmtFact>) uses alloc:
@@ -143,3 +165,94 @@ SmtTrail.collect(at uint,out *Vec<SmtFact>) uses alloc:
   f=facts[p - 1]
   out.push(f)
   p=f.prev
+
+SmtTrail.increment(lid,mask uint) uses alloc:
+ kind=if unaliased(lid,mask): SMT_INC else: 0
+ add(SmtFact{=lid,=kind})
+
+// The verifier restores the entry state before reporting a loop. Keep an
+// immutable chain of preservation points for that loop's final obligations.
+SmtTrail.save_step(prev,at uint) uint uses alloc:
+ steps.push(SmtStep{live=at,=prev})
+ steps.len
+
+SmtTrail.forget(lid uint) uses alloc:
+ add(SmtFact{=lid})
+
+// Indices are one based. The span excludes entries from earlier blocks.
+SmtTrail.recent_literal(lid,span uint) uint:
+ if span==0||lid>=latest.len: return 0
+ at=latest[lid]
+ if at>literals.len-span: at else: 0
+
+// A straight-line run has one final value per local. Copies have already
+// captured the value that was visible at their point of assignment.
+SmtTrail.literal(lid,expr,prior uint) uint uses alloc:
+ at=recent_literal(lid,prior)
+ if at!=0:
+  literals[at-1].expr=expr
+  return prior
+ span=prior+1
+ literals.push(SmtLiteral{lid=lid,expr=expr,span=span})
+ if lid>=latest.len: latest.grow_fill(lid+1,0)
+ latest[lid]=literals.len
+ span
+
+// The number of distinct locals equals the width of every run only when
+// each run writes the same set. A partial run needs independent choices.
+SmtTrail.complete_runs(start,end,width uint) bool:
+ while end>start:
+  if literals[end-1].span!=width: return false
+  end-=width
+ true
+
+// Each local keeps its entry value or takes one of its literal assignments.
+// Group writes to the same local so all choices read the same entry point.
+SmtTrail.loop_choices(start,end,blocked,before,other uint,has_wide bool) uses alloc:
+ heads uint[MAX_LOC]
+ mask=0
+ distinct=0
+ complete=true
+ wide=map.u64_new_fast()
+ defer wide.close()
+ if has_wide:
+  // The list uses one-based indices. Reserve a value past its end for ineligible targets.
+  for lid in exposed: wide.set(lid,end+1)
+  while other!=0:
+   w=writes[other-1]
+   wide.set(w.lid,end+1)
+   other=w.prev
+ for i in start..end:
+  item=literals[i]
+  if item.lid>=MAX_LOC:
+   previous=wide.get(item.lid) ??0
+   if previous>end:
+    complete=false
+    continue
+   literals[i].prev=previous
+   if previous==0: distinct++
+   wide.set(item.lid,i+1)
+   continue
+  bit=1<<item.lid
+  if blocked&bit!=0:
+   complete=false
+   continue
+  literals[i].prev=heads[item.lid]
+  if heads[item.lid]==0: distinct++
+  heads[item.lid]=i+1
+  mask|=bit
+ // Tuple facts use the literal interval [lid,expr) for all possible final runs.
+ if complete&&distinct>1&&complete_runs(start,end,distinct):
+  havoc(mask)
+  add(SmtFact{kind=SMT_TUPLE,lid=start,expr=end,source=before})
+  return
+ while mask!=0:
+  lid=ctz(mask)
+  add(SmtFact{kind=SMT_CHOICE,lid=lid,expr=heads[lid],source=before})
+  mask&=mask-1
+ if has_wide:
+  // Keep goal order independent of the table layout.
+  for i in start..end:
+   lid=literals[i].lid
+   if lid>=MAX_LOC&&(wide.get(lid) ??0)==i+1:
+    add(SmtFact{kind=SMT_CHOICE,lid=lid,expr=i+1,source=before})

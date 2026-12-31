@@ -33,14 +33,14 @@ struct JoinAcc:
 
 struct InvCtx:
  upper uint
- paired,can_refine bool
- s,n,iv,elem,base uint
+ paired,guarded,can_refine,opaque bool
+ s,n,iv,elem,filter,base,steps,head uint
 
 struct DeferItem:
  is_use bool
  s,n,lid uint
 
-struct SmtPath: live,prior uint
+struct SmtPath: live,prior,steps,head uint
 
 struct Ver:
  ctx const *Ctx
@@ -125,6 +125,11 @@ _smt_known(v *Ver,eid uint) bool:
  w=Walk{};smt_deps(v.ctx,v.sm,eid,&w,&v.smt_trail)
  !w.mem&&(w.mask & v.addr_mask)==0
 
+pkg ver_smt_index(v *Ver,lid,upper,limit uint) uses alloc:
+ if limit!=NO&&_smt_known(v,limit):
+  v.smt_trail.add(SmtFact{kind=SMT_INDEX_EXPR lid=lid expr=limit})
+ else: v.smt_trail.add(SmtFact{kind=SMT_INDEX lid=lid expr=upper})
+
 pkg ver_smt_assume(v *Ver,eid uint,neg bool) uses alloc:
  if !v.has_smt||v.peek||v.in_ind||!_smt_known(v,eid): return
  v.smt_trail.add(SmtFact{expr=eid kind=if neg: SMT_FALSE else: SMT_TRUE})
@@ -137,7 +142,7 @@ pkg ver_smt_restore(v *Ver,m uint):
 
 pkg ver_smt_common(v *Ver,prior uint) uint uses alloc:
  if !v.has_smt||v.in_ind: return 0
- v.smt_trail.intersect(prior)
+ v.smt_trail.intersect(prior,v.inv_ctx.n!=0&&!v.peek)
 
 pkg ver_smt_merge(v *Ver,prior uint) uses alloc:
  if v.has_smt&&!v.in_ind: v.smt_trail.live=ver_smt_common(v,prior)
@@ -190,7 +195,8 @@ pkg ver_kill_loc(v *Ver,e *Env,lid uint,keep_len bool):
  env_forget(e,lid)
  if !keep_len&&e.nloc+lid < e.vals.len: env_forget(e,e.nloc+lid)
  ver_forget_loc_fs(v,e,lid,keep_len)
- if v.has_smt: ver_smt_kill(v,1 <<lid)
+ // An element write keeps the container length. A new binding needs a fresh version.
+ if v.has_smt&&!keep_len: ver_smt_kill(v,1 <<lid)
 
 _havoc_mask(v *Ver,e *Env,mask uint,keep_len bool=false):
  if mask==0: return
@@ -246,7 +252,7 @@ _owner(v *Ver) (uint,uint):
  (g.file,g.module)
 
 pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
- anchor uint=NO,can_elide bool=true) uses alloc:
+ anchor uint=NO,can_elide bool=true,steps uint=0,head uint=NO) uses alloc:
  if v.peek||e.dead: return
  eff=if st==ST_DISPROVED&&(e.over||e.br): ST_UNKNOWN else: st
  el=eff==ST_PROVED&&can_elide&&kind!=OK_FFI&&(kind!=OK_REQ||eid==1)
@@ -279,7 +285,9 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
  if v.has_smt&&eff!=ST_ASSUMED&&g.gl!=0:
   g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
-  v.paths.push(SmtPath{live=v.smt_trail.live =prior});v.smt_q.push(g)
+  if steps!=0&&head!=NO&&!_smt_known(v,g.e1): head=NO
+  v.paths.push(SmtPath{live=v.smt_trail.live =prior,steps,head})
+  v.smt_q.push(g)
 
 // The first interprocedural pass can use different facts at a root.
 // Compare the old and new body in both contexts. Scalar leaves cannot
@@ -465,8 +473,8 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
   use facts=vec.new<SmtFact>()
   for i..v.smt_q.len:
    p=v.paths[i]
-   v.smt_trail.collect(p.live,&facts)
-   path=smt_emit(ctx,sm,v.smt_q[i],&v.smt_trail,p.live,facts[..],dir,&names,
+
+   path=smt_emit(ctx,sm,v.smt_q[i],&v.smt_trail,p.live,p.steps,p.head,&facts,dir,&names,
     if p.prior < i: &v.smt_q[p.prior] else: none)
    if path.len>0 {res.smt_failed_path=path;return res}
  cert_sources(&h,sm,opts.no_tests)

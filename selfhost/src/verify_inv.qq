@@ -24,7 +24,9 @@ pkg step_iv(e *Env,iv uint,v *Ver) uses alloc:
    ob[no]=o.b;ok[no]=o.k;onw[no]=o.no_wrap;no++
  no_wrap=ny > 0||e.vals[iv].hi < U64_MAX
  env_assign(e,iv,v_bin(BO_ADD,e.vals[iv],v_exact(1),false,64))
- if v.has_smt&&iv < e.nloc: ver_smt_kill(v,1 <<iv)
+ if v.has_smt&&iv<e.nloc&&!v.peek&&!v.in_ind:
+  if v.inv_ctx.n!=0: v.smt_trail.increment(iv,v.addr_mask)
+  else: ver_smt_kill(v,1<<iv)
  for j..ny: _=env_add_rel(e,iv,R_LEU,ys[j])
  if no_wrap:
   for j..nz: _=env_add_rel(e,zs[j],R_LTU,iv)
@@ -250,25 +252,52 @@ _merge_cont_invs(v *Ver,e *Env,inv InvCtx) uses alloc:
   s=if inv.can_refine: _eval_inv(v,e,v.ctx.ids[inv.s+q]) else: ST_UNKNOWN
   v.inv_st[inv.base+q]=_merge_inv(v.inv_st[inv.base+q],s)
 
+_preserve(v *Ver,inv InvCtx,next bool) uses alloc:
+ at=v.smt_trail.live
+ arm=if at==v.smt_trail.joined: v.smt_trail.arms else: 0
+ steps=inv.steps
+ while true:
+  if arm!=0:
+   a=v.smt_trail.steps[arm - 1]
+   v.smt_trail.live=a.live
+   arm=a.prev
+  if inv.paired: steps=v.smt_trail.save_step(steps,v.smt_trail.live)
+  if next:
+   if inv.iv!=NO:
+    if inv.filter!=NO: v.smt_trail.forget(inv.iv)
+    else: v.smt_trail.increment(inv.iv,v.addr_mask)
+   if inv.elem!=NO: v.smt_trail.forget(inv.elem)
+   if inv.guarded: ver_smt_assume(v,inv.filter,false)
+   steps=v.smt_trail.save_step(steps,v.smt_trail.live)
+  if arm==0: break
+ v.smt_trail.live=at
+ v.inv_ctx.steps=steps
 pkg check_cont_invs(v *Ver,e *Env) uses alloc:
  if v.ind_nc!=0: _check_ind_cur(v,e)
  inv=v.inv_ctx
  if inv.n==0||e.dead: return
+ record=v.has_smt&&!v.in_ind&&!v.peek&&!inv.opaque
  if !inv.can_refine {_merge_cont_invs(v,e,inv);return}
  pe=ver_env_clone(v,e)
  op=v.peek;v.peek=true
  // The post-body check still sees the current binding.
  if inv.paired: _merge_cont_invs(v,&pe,inv)
- next=!inv.paired||inv.iv < pe.nloc||inv.elem < pe.nloc
+ // A filtered loop can skip indices. The next accepted binding is fresh.
+ next=!inv.paired||inv.iv!=NO||inv.elem!=NO
  if inv.paired&&inv.iv < pe.nloc:
   // The captured bound controls whether a paired loop visits another index.
   next=pe.vals[inv.iv].lo < inv.upper
   if next: env_set(&pe,inv.iv,v_meet(pe.vals[inv.iv],v_u(0,inv.upper - 1)))
  if next:
-  if inv.iv!=NO: step_iv(&pe,inv.iv,v)
+  if inv.iv < pe.nloc:
+   if inv.filter!=NO: ver_kill_loc(v,&pe,inv.iv,false)
+   else: step_iv(&pe,inv.iv,v)
   if inv.elem < pe.nloc: ver_kill_loc(v,&pe,inv.elem,false)
-  _merge_cont_invs(v,&pe,inv)
+  // Only a later accepted visit sees the filter again, with fresh bindings and the current locals.
+  if inv.guarded: refine(v,&pe,inv.filter,true)
+  if !pe.dead: _merge_cont_invs(v,&pe,inv)
  v.peek=op
+ if record: _preserve(v,inv,next)
  ver_env_put(v,pe)
 
 _proved(v *Ver,inv InvCtx) bool:
@@ -276,7 +305,7 @@ _proved(v *Ver,inv InvCtx) bool:
   if _merge_inv(v.inv_st[inv.base - inv.n+q],v.inv_st[inv.base+q])!=ST_PROVED: return false
  true
 
-_loop_body(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint,assume bool) uses alloc:
+_loop_body(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint,assume bool) uint uses alloc:
  spv=ver_smt_head(v)
  if assume: refine_invs(v,e,inv.s,inv.n)
  if cond!=NO:
@@ -289,10 +318,12 @@ _loop_body(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint,assume bool) uses alloc:
   v.in_tail=v.tail_ok&&v.ind_nc==0&&inv.n==0
   ver_exec_blk(v,e,bs,bn,0)
   if v.ind_nc!=0||inv.n!=0: check_cont_invs(v,e)
+ steps=v.inv_ctx.steps
  v.inv_ctx=old;v.loop_def_base=oldb
  if v.has_smt: ver_smt_merge(v,spv)
+ steps
 
-pkg exec_loop(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint) uses alloc:
+pkg exec_loop(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint) InvCtx uses alloc:
  // A sequence of effectful clauses need not hold simultaneously.
  assume=inv.n!=0&&inv.can_refine
  if assume&&v.want_obs:
@@ -301,15 +332,25 @@ pkg exec_loop(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint) uses alloc:
   if _proved(v,inv):
    trial=ver_env_clone(v,e);ot=v.track_elid
    v.want_obs=false;v.track_elid=false;v.in_ind=true
-   _loop_body(v,&trial,inv,bs,bn,cond,true)
+   _=_loop_body(v,&trial,inv,bs,bn,cond,true)
    v.in_ind=false;v.track_elid=ot;v.want_obs=true
    ver_env_put(v,trial)
   assume=_proved(v,inv)
  // Recheck the condition and body from the unrefined header if any clause failed.
- _loop_body(v,e,inv,bs,bn,cond,assume)
+ // A preservation proof may use its own hypothesis even when the
+ // abstract interpreter could not establish it for the body.
+ if inv.guarded&&inv.can_refine&&!inv.opaque: ver_smt_assume(v,inv.filter,false)
+ inv.head=if assume: NO else: ver_smt_head(v)
+ inv.steps=_loop_body(v,e,inv,bs,bn,cond,assume)
+ inv
 
-pkg finish_invs(v *Ver,pre *Env,spv uint,inv InvCtx,t0 uint) bool uses alloc:
- ver_smt_restore(v,spv);ok=true
+pkg finish_invs(v *Ver,pre *Env,spv uint,inv InvCtx,t0 uint,start uint=NO) bool uses alloc:
+ // An earlier clause or a binding guard may have changed the entry values.
+ // In that case the pre-loop bindings do not constrain the predicate.
+ ver_smt_restore(v,if inv.can_refine&&!inv.opaque: spv else: 0)
+ if v.has_smt&&start!=NO&&inv.can_refine&&!inv.opaque: ver_smt_assign(v,inv.iv,T_U64,start)
+ if inv.guarded&&inv.can_refine&&!inv.opaque: ver_smt_assume(v,inv.filter,false)
+ ok=true
  base=inv.base - inv.n
  for q..inv.n:
   es=v.inv_st[base+q];ps=v.inv_st[inv.base+q]
@@ -317,7 +358,8 @@ pkg finish_invs(v *Ver,pre *Env,spv uint,inv InvCtx,t0 uint) bool uses alloc:
   if fs!=ST_PROVED: ok=false
   ie=v.ctx.ids[inv.s+q]
   det=if es==ST_DISPROVED: "invariant fails on entry" else: "invariant not preserved"
-  ver_rec(v,pre,OK_INV,v.ctx.exprs[ie].line,fs,det,NO,ver_mk_goal(GL_BOOL,ie))
+  ver_rec(v,pre,OK_INV,v.ctx.exprs[ie].line,fs,det,NO,ver_mk_goal(GL_BOOL,ie),steps=inv.steps,head=inv.head)
+ ver_smt_restore(v,spv)
  if !ok&&!v.in_ind:
   if v.track_elid:
    for j in t0..v.elid_trail.len: v.elid[v.elid_trail[j]]=2
@@ -385,7 +427,7 @@ pkg loop_ind(v *Ver,pre,hdr *Env,cond,bs,bn uint,w,iw Walk,out []Rel,nc *uint) u
   if cond!=NO {_=ver_eval(v,&te,cond);refine(v,&te,cond,true)}
   v.ind_mask=mask
   // An inner continue must not check the enclosing loop before its own backedge.
-  if !te.dead: _loop_body(v,&te,InvCtx{},bs,bn,NO,false)
+  if !te.dead: _=_loop_body(v,&te,InvCtx{},bs,bn,NO,false)
   ver_env_put(v,te)
   if v.ind_mask==mask: break
   mask=if pass==1: 0 else: v.ind_mask

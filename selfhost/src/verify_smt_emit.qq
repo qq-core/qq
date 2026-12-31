@@ -227,21 +227,132 @@ _emit_cast(e *Smt,expr,ty uint):
   _wrap_o(e,t.a,t.flag);_emit_bv(e,expr);_wrap_c(e,t.a,t.flag)
 
 _emit_store(e *Smt,lid,ty,version,expr uint):
- e.out.push("(assert (= ");_decl_at(e,lid,ty,version,false);e.out.push_byte(' ')
+ e.out.push("(= ")
+ _decl_at(e,lid,ty,version,false)
+ e.out.push_byte(' ')
  // An implicit zero has no source expression.
  if expr==NO: _bv64(&e.out,0) else: _emit_cast(e,expr,ty)
- e.out.push("))\n")
+ e.out.push(")")
+
+// Each run follows one direction. Compare gaps without wrapping at either uint boundary.
+struct LiteralRun: first,last,stride,count uint
+LiteralRun.extend(value uint) bool:
+ if count==0: first=value
+ elif value==last: return true
+ else:
+  gap=if value>last {value-last} else {last-value}
+  if count==1:
+   if (gap&(gap-1))!=0: return false
+   stride=gap
+  elif gap!=stride||(value>last)!=(last>first): return false
+ last=value
+ count+=1
+ true
+
+_emit_run(e *Smt,f SmtFact,r LiteralRun):
+ // Emit individual equalities when they take less space than the bounds and mask.
+ if r.count<3||(r.stride>1&&r.count<5):
+  for i in 0..r.count:
+   value=if r.first<r.last {r.first+i*r.stride} else {r.first-i*r.stride}
+   e.out.push(" (= ")
+   _decl_at(e,f.lid,T_U64,f.dest,false)
+   e.out.push_byte(32)
+   _bv64(&e.out,value)
+   e.out.push(")")
+  return
+ lo=if r.first<r.last {r.first} else {r.last}
+ hi=if r.first<r.last {r.last} else {r.first}
+ e.out.push(" (and (bvule ")
+ _bv64(&e.out,lo)
+ e.out.push_byte(32)
+ _decl_at(e,f.lid,T_U64,f.dest,false)
+ e.out.push(") (bvule ")
+ _decl_at(e,f.lid,T_U64,f.dest,false)
+ e.out.push_byte(32)
+ _bv64(&e.out,hi)
+ e.out.push(")")
+ // A power-of-two stride fixes the low bits throughout the interval.
+ if r.stride>1:
+  mask=r.stride-1
+  e.out.push(" (= (bvand ")
+  _decl_at(e,f.lid,T_U64,f.dest,false)
+  e.out.push_byte(32)
+  _bv64(&e.out,mask)
+  e.out.push(") ")
+  _bv64(&e.out,lo&mask)
+  e.out.push(")")
+ e.out.push(")")
+
+// The incoming tuple and each possible final run form separate arms.
+// Every arm uses the same destination versions, even if the order varies.
+_emit_tuple(e *Smt,f SmtFact):
+ end=f.expr
+ width=e.trail.literals[end-1].span
+ point=e.trail.point(f.dest)
+ e.out.push("(or")
+ start=f.lid
+ for arm..1+(end-f.lid)/width:
+  e.out.push(" (and")
+  for i in start..start+width:
+   item=e.trail.literals[i]
+   version=e.trail.version(&point,item.lid)
+   e.out.push(" (= ")
+   _decl_at(e,item.lid,T_U64,version,false)
+   e.out.push(" ")
+   if arm==0: _decl_s(e,item.lid,T_U64)
+   else: _bv64(&e.out,e.ctx.exprs[item.expr].ival)
+   e.out.push(")")
+  e.out.push(")")
+  if arm!=0: start+=width
+ e.out.push(")")
 
 _emit_fact(e *Smt,f SmtFact):
  e.advance(f.source)
  if f.kind==SMT_VALUE: _emit_store(e,f.lid,f.ty,f.dest,f.expr)
+ elif f.kind==SMT_TUPLE: _emit_tuple(e,f)
+ elif f.kind==SMT_CHOICE:
+  e.out.push("(or (= ")
+  _decl_at(e,f.lid,T_U64,f.dest,false)
+  e.out.push_byte(' ')
+  _decl_s(e,f.lid,T_U64)
+  e.out.push(")")
+  at=f.expr
+  run=LiteralRun{}
+  while at!=0:
+   item=e.trail.literals[at-1]
+   value=e.ctx.exprs[item.expr].ival
+   if !run.extend(value):
+    _emit_run(e,f,run)
+    run=LiteralRun{first: value,last: value,count: 1}
+   at=item.prev
+  _emit_run(e,f,run)
+  e.out.push(")")
+ elif f.kind==SMT_INC:
+  e.out.push("(= ")
+  _decl_at(e,f.lid,T_U64,f.dest,false)
+  e.out.push(" (bvadd ")
+  _decl_s(e,f.lid,T_U64)
+  e.out.push(" ")
+  _bv64(&e.out,1)
+  e.out.push("))")
+ elif f.kind==SMT_INDEX||f.kind==SMT_INDEX_EXPR:
+  e.out.push("(bvult ")
+  _decl_at(e,f.lid,T_U64,f.dest,false)
+  e.out.push(" ")
+  if f.kind==SMT_INDEX_EXPR: _emit_bv(e,f.expr)
+  else: _bv64(&e.out,f.expr)
+  e.out.push(")")
  elif f.kind==SMT_LEN:
-  e.out.push("(assert (= ");_decl_at(e,f.lid,T_U64,f.dest,true);e.out.push_byte(' ')
-  _decl_s(e,e.sm.einfo[f.expr].r1,T_U64,true);e.out.push("))\n")
+  e.out.push("(= ")
+  _decl_at(e,f.lid,T_U64,f.dest,true)
+  e.out.push_byte(' ')
+  _decl_s(e,e.sm.einfo[f.expr].r1,T_U64,true)
+  e.out.push(")")
  else:
   neg=f.kind==SMT_FALSE
-  e.out.push(if neg: "(assert (not " else: "(assert ")
-  _emit_bool(e,f.expr);e.out.push(if neg: "))\n" else: ")\n")
+  if neg: e.out.push("(not ")
+  _emit_bool(e,f.expr)
+  if neg: e.out.push(")")
 
 _supported(e *Smt,id uint) bool:
  w=Walk{};smt_deps(e.ctx,e.sm,id,&w)
@@ -257,28 +368,72 @@ _emit_bounds(e *Smt,g SmtGoal):
  else: _decl_u(e)
  e.out.push(if g.sg: "))" else: ")")
 
+_emit_path(e *Smt,facts const []SmtFact,at uint,branch bool) uses alloc:
+ i=facts.len
+ while i>0:
+  i-=1
+  if !branch: e.out.push("(assert ")
+  _emit_fact(e,facts[i])
+  e.out.push(if branch: "\n" else: ")\n")
+ e.advance(at)
+
+_emit_pred(e *Smt,id uint) uses alloc:
+ if _supported(e,id): _emit_bool(e,id) else: _opaque_bool(e)
+Smt.restart() uses alloc:
+ high.truncate(0)
+ point=trail.point(0)
+
+// Branch facts belong inside the disjunction. Conjoining two different
+// iterations outside it could hide a failing preservation check.
+_emit_inv(e *Smt,facts *Vec<SmtFact>,at,steps,head,id uint) uses alloc:
+ e.out.push("(assert (or\n")
+ first=true
+ while true:
+  e.out.push("(and ")
+  if !first&&head!=NO:
+   e.advance(head)
+   _emit_bool(e,id)
+   e.out.push(" ")
+   e.restart()
+  _emit_path(e,facts[..],at,true)
+  e.out.push("(not ")
+  _emit_pred(e,id)
+  e.out.push("))\n")
+  if steps==0: break
+  step=e.trail.steps[steps-1]
+  at=step.live
+  steps=step.prev
+  first=false
+  e.restart()
+  e.trail.collect(at,facts)
+ e.out.push("))\n")
 _mk_dir_ok(d str) uses io {fs.make_dir(d) !_: return}
 // Return the path of the first goal that could not be published.
-smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at uint,facts const []SmtFact,
+smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at,steps,head uint,facts *Vec<SmtFact>,
  dir str,names const *Vec<str>,
  earlier ?const *SmtGoal=none) str uses alloc io:
  if g.idx==0 {_mk_dir_ok(dir)}
  fn_name=names[g.fid]
+ trail.collect(at,facts)
  use em=Smt{=ctx sm trail seen=map.u64_with_cap_fast(facts.len) decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
- i=facts.len
- while i > 0 {i--;_emit_fact(&em,facts[i])}
- em.advance(at)
- if prior=earlier:
-  em.out.push("(assert ");_emit_bounds(&em,*prior);em.out.push(")\n")
- em.out.push("(assert (not ")
- if g.gl==GL_BOOL:
-  if _supported(&em,g.e1) {_emit_bool(&em,g.e1)} else {_opaque_bool(&em)}
- elif g.gl==GL_NZ:
-  if _supported(&em,g.e1):
-   em.out.push("(distinct ");_emit_bv(&em,g.e1);em.out.push(" #x0000000000000000)")
-  else: _opaque_bool(&em)
- else: _emit_bounds(&em,g)
- em.out.push("))\n")
+ if steps!=0: _emit_inv(&em,facts,at,steps,head,g.e1)
+ else:
+  _emit_path(&em,facts[..],at,false)
+  if prior=earlier:
+   em.out.push("(assert ")
+   _emit_bounds(&em,*prior)
+   em.out.push(")\n")
+  em.out.push("(assert (not ")
+  if g.gl==GL_BOOL:
+   _emit_pred(&em,g.e1)
+  elif g.gl==GL_NZ:
+   if _supported(&em,g.e1):
+    em.out.push("(distinct ")
+    _emit_bv(&em,g.e1)
+    em.out.push(" #x0000000000000000)")
+   else: _opaque_bool(&em)
+  else: _emit_bounds(&em,g)
+  em.out.push("))\n")
  use full=str.buf_with_cap(em.decls.len+em.out.len+256)
  full.push("(set-option :produce-models true)\n(set-logic QF_BV)\n; ")
  _san(&full,fn_name)

@@ -11,7 +11,7 @@ import verify_refine.*
 import verify_inv.*
 import verify_eval: eval_ex,eval_cond,exec_if,exec_match
 import verify: Ver,InvCtx,DeferItem,ver_trunc,ver_env_new,ver_env_clone,ver_env_put
-import verify: ver_env_take,ver_push_read,ver_smt_assume,ver_smt_head,ver_smt_restore,ver_smt_kill,ver_smt_assign
+import verify: ver_env_take,ver_push_read,ver_smt_index,ver_smt_assume,ver_smt_head,ver_smt_restore,ver_smt_kill,ver_smt_assign
 import verify: ver_forget_loc_fs,ver_kill_loc,ver_havoc_mem,ver_havoc_other_mem
 import verify: ver_havoc_self,ver_havoc_mut,ver_run_defers
 
@@ -104,6 +104,12 @@ _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
   if v.has_smt: ver_smt_kill(v,1 <<sl)
  env_assign(e,sl,nv)
 
+_loop_havoc(v *Ver,e *Env,w Walk,values LoopValues,before uint) uses alloc:
+ ver_havoc_mut(v,e,w)
+ if values.wide!=0: v.smt_trail.forget_many(values.wide)
+ if values.start!=values.end&&!w.mem:
+  v.smt_trail.loop_choices(values.start,values.end,values.blocked,before,w.wide,values.wide!=0)
+
 _exec_while(v *Ver,e *Env,tail bool,sa,sb,sc,se,sf,svid,svty uint,sfl bool) uses alloc:
  iw=inv_writes(v,se,sf)
  w=Walk{want_mut=true};mut_ex(v,sa,&w,true)
@@ -114,10 +120,14 @@ _exec_while(v *Ver,e *Env,tail bool,sa,sb,sc,se,sf,svid,svty uint,sfl bool) uses
   // The binding condition runs before its invariant and can change what it reads.
   if sfl&&svid < ee.nloc: env_assign(&ee,svid,v_for_ty(v.sm,svty))
   base=begin_invs(v,&ee,se,sf,if sfl: w else: Walk{});ver_env_put(v,ee)
- inv_merge_writes(v,&w,iw);mut_blk(v,sb,sc,&w,true)
- if sfl&&svid < 64: w.mask|=1 <<svid
+ inv_merge_writes(v,&w,iw)
+ opaque=iw.wide!=0||sfl&&w.wide!=0
+ if sfl: mut_local(v,&w,svid)
+ values=loop_writes(v,sb,sc,&w,0)
  pre=ver_env_clone(v,e);spv=ver_smt_head(v);t0=v.elid_trail.len
- ver_havoc_mut(v,e,w);e.br=true;e.over=true
+ _loop_havoc(v,e,w,values,spv)
+ e.br=true
+ e.over=true
  observe_invs(v,e,se,sf)
  cands Rel[8];nc=0;imask=0
  if !sfl:
@@ -127,13 +137,15 @@ _exec_while(v *Ver,e *Env,tail bool,sa,sb,sc,se,sf,svid,svty uint,sfl bool) uses
   eval_cond(v,e,sa)
   if svid < e.nloc: env_set(e,svid,v_for_ty(v.sm,svty))
   ver_havoc_mut(v,e,iw)
- inv=InvCtx{s=se n=sf iv=NO elem=if sfl: svid else: NO base=base+sf paired=sfl can_refine=refine_inv}
- exec_loop(v,e,inv,sb,sc,if sfl: NO else: sa)
+ inv=InvCtx{s=se n=sf iv=NO filter=NO elem=if sfl: svid else: NO base=base+sf paired=sfl can_refine=refine_inv
+  opaque=opaque}
+ inv=exec_loop(v,e,inv,sb,sc,if sfl: NO else: sa)
  if tail&&v.tail_ok&&sf==0&&v.ind_nc==0&&v.inv_ctx.n==0 {ver_env_put(v,pre);e.dead=true;return}
  ok=if sf > 0: finish_invs(v,&pre,spv,inv,t0) else: true
  ver_env_take(v,e,pre)
  if v.has_smt: ver_smt_restore(v,spv)
- ver_havoc_mut(v,e,w);e.over=true
+ _loop_havoc(v,e,w,values,spv)
+ e.over=true
  if !sfl&&!w.brk:
   for j..nc {if (imask & (1 <<j))!=0: _=env_add_rel(e,cands[j].a,cands[j].op,cands[j].b)}
   if sf > 0&&ok&&refine_inv: refine_invs(v,e,se,sf)
@@ -150,6 +162,7 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  filter=if ir: sflt else: sb
  iw=inv_writes(v,se,sf)
  head_inv=ir&&!incl&&filter==NO&&sf > 0
+ start=if v.has_smt&&head_inv&&expr_pure(v.ctx,sb): sa else: NO
  moves_index=head_inv&&hi.v.hi > 0&&inv_mutates(iw)&&iv < e.nloc&&slot_mut(v,iv,e.nloc,iw,v.addr_mask)
  empty=(if incl: lo.v.lo > hi.v.hi else: lo.v.lo>=hi.v.hi)||(lo.slot!=NO&&hi.slot!=NO&&
   env_check_rel(e,hi.slot,if incl: R_LTU else: R_LEU,lo.slot)==CM_TRUE)
@@ -162,7 +175,8 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
    observe_invs(v,&ee,se,sf)
    base=begin_invs(v,&ee,se,sf)
    ver_env_put(v,ee)
-   _=finish_invs(v,e,spv,InvCtx{s=se n=sf base=base+sf},t0)
+   inv=InvCtx{s=se n=sf iv=iv filter=NO base=base+sf can_refine=!inv_mutates(iw) opaque=iw.wide!=0}
+   _=finish_invs(v,e,spv,inv,t0,start)
    ver_havoc_mut(v,e,iw)
   return
  stf=sf;base=v.inv_st.len
@@ -175,9 +189,10 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  fw=Walk{want_mut=true}
  if filter!=NO: mut_ex(v,filter,&fw,true)
  bw=fw
- if svid < 64: bw.mask|=1 <<svid
- if iv < 64: bw.mask|=1 <<iv
- w=fw;mut_blk(v,sc,sd,&w,true)
+ mut_local(v,&bw,svid)
+ if !ir: mut_local(v,&bw,iv)
+ w=fw
+ values=loop_writes(v,sc,sd,&w,bw.mask|iw.mask)
  iv_mut=iv>=64||((((w.mask|iw.mask)|v.addr_mask) & (1 <<iv))!=0)
  inv_merge_writes(v,&w,bw)
  without_inv=w
@@ -186,14 +201,20 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  skip_pre=tail&&v.tail_ok&&stf==0&&v.ind_nc==0&&v.inv_ctx.n==0&&e.rels.len==0&&!(
   ir&&sb!=NO&&v.ctx.exprs[sb].kind==EK_BINARY)
  pre=if skip_pre: empty_env() else: ver_env_clone(v,e);spv=ver_smt_head(v);t0=v.elid_trail.len
- ver_havoc_mut(v,e,w);e.br=true;e.over=true
+ _loop_havoc(v,e,w,values,spv)
+ e.br=true
+ e.over=true
+ // The exclusive range checks its invariant before the continuation test, including at the end.
  if head_inv: observe_invs(v,e,se,stf)
+ stable_hi=!slot_mut(v,hi.slot,e.nloc,w,v.addr_mask)&&hi.slot!=iv
+ if v.has_smt&&head_inv&&iv!=NO&&!v.peek&&!v.in_ind&&hi.v.hi>0:
+  ver_smt_index(v,iv,hi.v.hi,if stable_hi&&hi.v.lo!=hi.v.hi: sb else: NO)
  // Each iteration loads a fresh element before the filter and body.
  if !ir&&svid < e.nloc: env_assign(e,svid,v_for_ty(v.sm,svty))
  if iv < e.nloc:
   env_set(e,iv,v_u(if iv_mut: 0 else: lo.v.lo,if incl: hi.v.hi else: hi.v.hi - 1))
   if !iv_mut&&!slot_mut(v,lo.slot,e.nloc,w,v.addr_mask)&&lo.slot!=iv: _=env_add_rel(e,lo.slot,R_LEU,iv)
-  if !slot_mut(v,hi.slot,e.nloc,w,v.addr_mask)&&hi.slot!=iv: _=env_add_rel(e,iv,if incl: R_LEU else: R_LTU,hi.slot)
+  if stable_hi: _=env_add_rel(e,iv,if incl: R_LEU else: R_LTU,hi.slot)
   elif ir&&!skip_pre: refine_rhs_ub(v,e,iv,if incl: R_LEU else: R_LTU,sb,w,&pre)
  cands Rel[8];nc=0
  imask=if filter==NO&&!skip_pre: loop_ind(v,&pre,e,NO,sc,sd,w,iw,cands[..],&nc) else: 0
@@ -214,15 +235,17 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  else {eval_cond(v,e,filter);refine(v,e,filter,true)}
  // The invariant can change facts established by the filter or bounds.
  if stf > 0: ver_havoc_mut(v,e,iw)
- inv=InvCtx{s=se n=stf iv=if filter==NO: iv else: NO elem=if ir||filter!=NO: NO else: svid
+ inv=InvCtx{s=se n=stf iv=iv elem=if ir: NO else: svid filter=filter
+  guarded=stf>0&&filter!=NO&&expr_pure(v.ctx,filter)
   upper=if incl: hi.v.hi else: hi.v.hi - 1 base=base+stf paired=!head_inv
-  can_refine=!inv_mutates(iw)&&!inv_mutates(fw)}
- exec_loop(v,e,inv,sc,sd,NO)
+  can_refine=!inv_mutates(iw)&&!inv_mutates(fw) opaque=iw.wide!=0||fw.wide!=0}
+ inv=exec_loop(v,e,inv,sc,sd,NO)
  if tail&&v.tail_ok&&stf==0&&v.ind_nc==0&&v.inv_ctx.n==0 {if !skip_pre: ver_env_put(v,pre);e.dead=true;return}
- if stf > 0: _=finish_invs(v,&pre,spv,inv,t0)
+ if stf > 0: _=finish_invs(v,&pre,spv,inv,t0,start)
  ver_env_take(v,e,pre)
  if v.has_smt: ver_smt_restore(v,spv)
- ver_havoc_mut(v,e,w);e.over=true
+ _loop_havoc(v,e,w,values,spv)
+ e.over=true
  if !w.brk {for j..nc {if (imask & (1 <<j))!=0: _=env_add_rel(e,cands[j].a,cands[j].op,cands[j].b)}}
 
 _exec_fail(v *Ver,e *Env,id uint) uses alloc:

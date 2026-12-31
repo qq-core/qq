@@ -185,7 +185,7 @@ pkg mut_ex(v *Ver,id uint,w *Walk,dir bool):
    if (rk in RK_METHOD,RK_IFACE_CALL)&&v.ctx.exprs[ea].kind==EK_FIELD:
     ra=v.ctx.exprs[ea].a
     rl=root_loc(v.ctx,v.sm,ra)
-    if rl < 64: w.mask|=1 <<rl
+    mut_local(v,w,rl)
     mut_ex(v,ra,w,dir)
    elif is_ind_cal(rk): mut_ex(v,ea,w,dir)
    for i..eiv: mut_ex(v,v.ctx.cargs[ed+i].val,w,dir)
@@ -212,10 +212,10 @@ pkg mut_ex(v *Ver,id uint,w *Walk,dir bool):
     ar=&v.ctx.arms[eb+j]
     ps0=ar.p_s;pn0=ar.p_n;bs0=ar.b_s;bn0=ar.b_n
     for q..pn0:
-     pi=&v.sm.pinfo[ps0+q]
+     pi=v.sm.pinfo[ps0+q]
      for r..pi.b_n:
       pb=v.sm.pbinds[pi.b_s+r]
-      if pb.var_id < 64: w.mask|=1 <<pb.var_id
+      mut_local(v,w,pb.var_id)
     mut_blk(v,bs0,bn0,w,dir)
    return
   if k==EK_TRUST {mut_blk(v,ea,eb,w,dir);return}
@@ -227,12 +227,12 @@ pkg mut_ex(v *Ver,id uint,w *Walk,dir bool):
     mut_blk(v,cs0,cn0,w,dir)
    return
   if k==EK_LAMBDA:
-   ei=&v.sm.einfo[cur]
+   ei=v.sm.einfo[cur]
    if ei.rk==RK_CLOSURE:
     w.mem=true
     for ci..ei.r4:
      ol=v.sm.caps[ei.r3+ci].outer_lid
-     if ol < 64: w.mask|=1 <<ol
+     mut_local(v,w,ol)
   return
 
 pkg mut_if(v *Ver,if_id uint,w *Walk,dir bool):
@@ -240,22 +240,78 @@ pkg mut_if(v *Ver,if_id uint,w *Walk,dir bool):
  c0=ifd.cond;hb=ifd.has_bind;ts=ifd.th_s;tn=ifd.th_n
  els=ifd.el_s;eln=ifd.el_n;es=ifd.eb_s;en=ifd.eb_n
  mut_ex(v,c0,w,dir)
- if hb&&v.sm.if_var[if_id] < 64: w.mask|=1 <<v.sm.if_var[if_id]
+ if hb: mut_local(v,w,v.sm.if_var[if_id])
  mut_blk(v,ts,tn,w,dir)
  for i..eln:
   el=&v.ctx.elifs[els+i]
   ec0=el.cond;ehb=el.has_bind;bs0=el.b_s;bn0=el.b_n
   mut_ex(v,ec0,w,dir)
-  if ehb&&v.sm.elif_var[els+i] < 64: w.mask|=1 <<v.sm.elif_var[els+i]
+  if ehb: mut_local(v,w,v.sm.elif_var[els+i])
   mut_blk(v,bs0,bn0,w,dir)
  mut_blk(v,es,en,w,dir)
 
-_mut_local(v *Ver,w *Walk,lid uint):
+_arm_literal(v *Ver,start uint) uint:
+ st=&v.ctx.stmts[v.ctx.ids[start]]
+ if st.kind!=SK_EXPR: return NO
+ id=st.a
+ if v.ctx.exprs[id].kind!=EK_INT||v.sm.einfo[id].ty!=T_U64: return NO
+ id
+
+// Only plain stores participate. A conditional ends both adjacent runs.
+_record_literal(v *Ver,lhs,rhs,lid,prior uint) uint uses alloc:
+ if v.ctx.exprs[lhs].kind!=EK_IDENT: return NO
+ info=v.sm.einfo[lhs]
+ if info.rk!=RK_LOCAL||info.r1!=lid||info.ty!=T_U64||v.sm.einfo[rhs].ty!=T_U64: return NO
+ kind=v.ctx.exprs[rhs].kind
+ if kind==EK_INT: return v.smt_trail.literal(lid,rhs,prior)
+ if kind==EK_IDENT&&v.sm.einfo[rhs].rk==RK_LOCAL:
+  at=v.smt_trail.recent_literal(v.sm.einfo[rhs].r1,prior)
+  if at==0: return NO
+  value=v.smt_trail.literals[at-1].expr
+  return v.smt_trail.literal(lid,value,prior)
+ if kind!=EK_IF: return NO
+ branch=&v.ctx.ifs[v.ctx.exprs[rhs].a]
+ if branch.has_bind||branch.el_n!=0||branch.th_n!=1||branch.eb_n!=1: return NO
+ cond=branch.cond
+ yes=branch.th_s
+ no=branch.eb_s
+ if v.ctx.exprs[cond].kind!=EK_IDENT||v.sm.einfo[cond].rk!=RK_LOCAL||v.sm.einfo[cond].ty!=T_BOOL: return NO
+ a=_arm_literal(v,yes)
+ b=_arm_literal(v,no)
+ if a==NO||b==NO: return NO
+ v.smt_trail.literal(lid,a,0)
+ v.smt_trail.literal(lid,b,0)
+ 0
+
+struct LoopValues: start,end,blocked,wide uint
+
+// Defer literal writes during the scan so any other write to a local excludes it.
+// Restore the full mutation mask before the ordinary verifier sees it.
+pkg loop_writes(v *Ver,s,n uint,w *Walk,other uint) LoopValues uses alloc:
+ w.collect_literals=v.has_smt&&!v.in_ind&&!v.peek
+ start=v.smt_trail.literals.len
+ mut_blk(v,s,n,w,true)
+ w.collect_literals=false
+ end=v.smt_trail.literals.len
+ blocked=w.mask|other|v.addr_mask
+ // Keep literal targets separate until the final write set includes loop bindings and contracts.
+ wide=0
+ for i in start..end:
+  lid=v.smt_trail.literals[i].lid
+  if lid<MAX_LOC: w.mask|=1<<lid
+  else: wide=v.smt_trail.changed(wide,lid)
+ LoopValues{start=start,end=end,blocked=blocked,wide=wide}
+
+pkg mut_local(v *Ver,w *Walk,lid uint):
  if lid < MAX_LOC: w.mask|=1<<lid
  elif v.has_smt&&lid!=NO: w.wide=v.smt_trail.changed(w.wide,lid)
 
 pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
+ // A statement boundary ends the prior run unless it extends that run.
+ span=0
  for i..n:
+  prior=span
+  span=0
   sid=v.ctx.ids[s+i]
   st=&v.ctx.stmts[sid]
   k=st.kind;sa=st.a;sb=st.b;sc=st.c;sd=st.d;se=st.e;sf=st.f;sfl=st.flag;sflt=st.filter
@@ -265,7 +321,13 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
    mut_ex(v,sa,w,dir)
   elif k==SK_ASSIGN||k==SK_INCDEC:
    rl=root_loc(v.ctx,v.sm,sa)
-   if v.ctx.exprs[sa].kind!=EK_INDEX: _mut_local(v,w,rl)
+   if v.ctx.exprs[sa].kind!=EK_INDEX:
+    if w.collect_literals&&rl!=NO&&k==SK_ASSIGN&&sb==AO_SET:
+     span=_record_literal(v,sa,sc,rl,prior)
+     if span==NO:
+      span=0
+      mut_local(v,w,rl)
+    else: mut_local(v,w,rl)
    rs=root_self(v.ctx,v.sm,sa)
    if rs!=NO:
     if v.ctx.exprs[sa].kind==EK_IDENT&&rs < 64: w.self_mask|=1 <<rs
@@ -275,7 +337,7 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
    if k==SK_ASSIGN: mut_ex(v,sc,w,dir)
   elif k==SK_DECL:
    vid=v.sm.sinfo[sid].var_id
-   if vid < 64: w.mask|=1 <<vid
+   mut_local(v,w,vid)
    mut_ex(v,sb,w,dir)
   elif k==SK_IF:
    mut_if(v,sa,w,dir)
@@ -284,15 +346,15 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
    mut_ex(v,sa,w,dir)
    mut_ex(v,sc,w,dir)
   elif k==SK_WHILE:
-   if sfl&&v.sm.sinfo[sid].var_id < 64: w.mask|=1 <<v.sm.sinfo[sid].var_id
+   if sfl: mut_local(v,w,v.sm.sinfo[sid].var_id)
    // A break in a loop header or invariant targets the enclosing body.
    for q..sf: mut_ex(v,v.ctx.ids[se+q],w,dir)
    mut_ex(v,sa,w,dir)
    mut_blk(v,sb,sc,w,false)
   elif k==SK_FOR_RANGE||k==SK_FOR_ITER:
    si=&v.sm.sinfo[sid];v1=si.var_id;v2=si.var2_id
-   if v1 < 64: w.mask|=1 <<v1
-   if k==SK_FOR_ITER&&sfl&&v2 < 64: w.mask|=1 <<v2
+   mut_local(v,w,v1)
+   if k==SK_FOR_ITER&&sfl: mut_local(v,w,v2)
    for q..sf: mut_ex(v,v.ctx.ids[se+q],w,dir)
    mut_ex(v,sa,w,dir)
    mut_ex(v,sb,w,dir)
@@ -304,10 +366,10 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
     ar=&v.ctx.arms[sb+j]
     ps0=ar.p_s;pn0=ar.p_n;bs0=ar.b_s;bn0=ar.b_n
     for q..pn0:
-     pi=&v.sm.pinfo[ps0+q]
+     pi=v.sm.pinfo[ps0+q]
      for r..pi.b_n:
       pb=v.sm.pbinds[pi.b_s+r]
-      if pb.var_id < 64: w.mask|=1 <<pb.var_id
+      mut_local(v,w,pb.var_id)
     mut_blk(v,bs0,bn0,w,dir)
   elif k==SK_TRUST:
    mut_blk(v,sa,sb,w,dir)
@@ -315,11 +377,11 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
    mut_ex(v,sa,w,dir)
    w.mem=true
    ul=v.sm.sinfo[sid].var_id
-   if ul < 64: w.mask|=1 <<ul
+   mut_local(v,w,ul)
   elif k==SK_UNPACK:
    si=&v.sm.sinfo[sid];vid=si.var_id;xt=si.extra
    if vid!=NO:
-    for j..xt: _mut_local(v,w,v.sm.tids[vid+j])
+    for j..xt: mut_local(v,w,v.sm.tids[vid+j])
    mut_ex(v,sc,w,dir)
   elif k==SK_DEFER:
    mut_blk(v,sa,sb,w,false)
