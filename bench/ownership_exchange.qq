@@ -119,6 +119,16 @@ _permuted() uses alloc state panic:
  for i..7:
   _check(&v[i],ids[i] as byte,names[ids[i]])
   assert(_closed[i]==0)
+ // Keep both removed owners alive while closing the five that stayed in the vector.
+ middle=v.swap_remove(3)
+ last=v.swap_remove(5)
+ assert(v.len==5)
+ for count in _closed: assert(count==0)
+ _check(&v[3],ids[6] as byte,names[ids[6]])
+ v.close()
+ for i..7: assert(_closed[i]==(if i==ids[3]||i==ids[5]: 0 else: 1))
+ _check(&middle,ids[3] as byte,names[ids[3]])
+ _check(&last,ids[5] as byte,names[ids[5]])
 
 struct _State: entries vec.Vec<str.Buf>
 
