@@ -1,5 +1,6 @@
 import std/_tls_client
 import std/_tls_x509
+import std/str
 import std/testing
 import std/tls
 import std/tls13
@@ -31,3 +32,10 @@ test "native TLS keeps DNS identity independent of SNI normalization":
  assert(cert.matches("127.0.0.1.")&&!cert.matches("127.0.0.1"))
  _check_sni("service.example.test.","service.example.test")?
  _check_sni("123.456.789.012.","123.456.789.012")?
+
+test "a root dot stays out of the longest DNS name in SNI":
+ use buf=str.repeat("a",254)
+ for i..4: buf[61+i*64]='.'
+ name=buf.as_str()
+ _check_sni(name[..253],name[..253])?
+ _check_sni(name,name[..253])?

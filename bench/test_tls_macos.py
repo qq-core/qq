@@ -94,9 +94,9 @@ def bindings(data, expected):
 def cases():
     for mode in ("wrong", "time", "empty", "over", "gap", "many", "long"):
         yield mode, -1, 2
-    # Stop on the first framework open. Both forms of the 253-byte DNS name must get this far.
+    # Both spellings must pass the same 253-byte name to the SSL policy.
     for mode in ("bare", "root"):
-        yield mode, 1, 2
+        yield mode, 0, 1
     yield "dot", 0, 2
     for mode, depth in (("normal", 2), ("full", 16)):
         # Success, 20 common calls, two calls per certificate and two unusual trust outputs.

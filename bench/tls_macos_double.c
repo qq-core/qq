@@ -18,7 +18,7 @@ __attribute__((constructor)) static void setup(void) {
     const char *n = getenv("QQ_TEST_TLS_DEPTH");
     fault = s ? atoi(s) : 0;
     depth = n ? atoi(n) : 2;
-    assert(depth == 2 || depth == LIMIT);
+    assert(depth == 1 || depth == 2 || depth == LIMIT);
     steps = 20 + 2 * depth;
     assert(fault >= -1 && fault <= steps + 2);
 }
@@ -61,7 +61,12 @@ static void release(Ref obj) {
 
 static Ref string(Ref allocator, const uint8_t *s, int64_t n, uint32_t encoding, uint8_t external) {
     assert(!allocator && encoding == 0x08000100 && !external);
-    assert(n == 16 && memcmp(s, "api.example.test", 16) == 0);
+    if (depth == 1) {
+        assert(n == 253);
+        for (int64_t i = 0; i < n; ++i) assert(s[i] == (i % 64 == 61 ? '.' : 'a'));
+    } else {
+        assert(n == 16 && memcmp(s, "api.example.test", 16) == 0);
+    }
     return acquire(NAME);
 }
 
@@ -78,6 +83,10 @@ static Ref revocation(uint64_t flags) {
 
 static Ref data(Ref allocator, const uint8_t *s, int64_t n) {
     assert(!allocator && current < depth);
+    if (depth == 1) {
+        assert(n == 1 && s[0] == 'x');
+        return acquire(DATA);
+    }
     if (depth == LIMIT) {
         assert(n == 65536 && s[0] == current && s[n - 1] == 'x');
         return acquire(DATA + current);
