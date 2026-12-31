@@ -1,6 +1,9 @@
 mod const_value;
 mod field_type;
 mod json;
+mod locations;
+
+use locations::{end_signature, shared_dir, signature_path, source_line};
 
 use super::{collect::Checker, *};
 use std::borrow::Cow;
@@ -13,10 +16,24 @@ impl Checked {
 
     pub fn format_sigs_opts(&self, opts: &SigsOpts, sm: Option<&SourceMap>) -> String {
         let mut out = String::new();
+        let paths = self.program.modules.iter().enumerate()
+            .filter(|(i, _)| show_mod(opts, *i))
+            .filter_map(|(_, m)| signature_path(opts, sm, m.file));
+        let prefix = if opts.lines { shared_dir(paths) } else { "" };
+        if let Some(dir) = prefix.strip_suffix('/') {
+            out.push_str("# dir: ");
+            out.push_str(dir);
+            out.push('\n');
+        }
         let mut trust = contracts::Trust::new(self);
         for (mi, m) in self.program.modules.iter().enumerate() {
             if !show_mod(opts, mi) { continue; }
-            out.push_str(&format!("{}.qq\n", m.name));
+            if let Some(path) = signature_path(opts, sm, m.file) {
+                out.push_str(path.strip_prefix(prefix).unwrap_or(path));
+                out.push('\n');
+            } else {
+                out.push_str(&format!("{}.qq\n", m.name));
+            }
             for (imp, items) in declared_reexports(m) {
                 out.push_str("pub import ");
                 out.push_str(&super::defaults::fmt_literal(imp.path.as_bytes(), '"'));
@@ -25,30 +42,29 @@ impl Checked {
                     if i != 0 { out.push_str(", "); }
                     out.push_str(name);
                 }
-                if let Some(line) = source_line(opts, sm, imp.span) { out.push_str(&format!(":{line}")); }
-                out.push('\n');
+                end_signature(&mut out, opts, sm, imp.span);
             }
             for d in &m.decls {
                 if let Some(line) = self.fmt_decl_sig(mi, d, opts, sm) {
-                    push_line_prefix(&mut out, opts, sm, decl_span(d)); out.push_str(&line); out.push('\n');
+                    out.push_str(&line);
+                    end_signature(&mut out, opts, sm, decl_span(d));
                 }
             }
             let decls = contracts::FnDecls::new(m);
             for f in &self.fns {
                 if self.show_fn(mi, f, opts) {
                     let decl = decls.get(f.span);
-                    push_line_prefix(&mut out, opts, sm, f.span);
                     out.push_str(&self.fmt_fn_sig(f, sm, f.effective_effects(), trust.signature(f, decl)));
                     if let Some(decl) = decl {
                         append_contracts(&mut out, &self.program.arena, &decl.reqs, &decl.ens, sm);
                     }
-                    out.push('\n');
+                    end_signature(&mut out, opts, sm, f.span);
                 }
             }
             for d in &m.decls {
                 if let Decl::Fn(fd) = d && self.show_generic_fn(mi, fd, opts) {
-                    push_line_prefix(&mut out, opts, sm, fd.span);
-                    out.push_str(&fmt_generic_fn(fd, &self.program.arena, sm, opts.layout, trust.decl(fd))); out.push('\n');
+                    out.push_str(&fmt_generic_fn(fd, &self.program.arena, sm, opts.layout, trust.decl(fd)));
+                    end_signature(&mut out, opts, sm, fd.span);
                 }
             }
         }
@@ -238,16 +254,6 @@ fn fmt_names<'a>(items: impl Iterator<Item = Named<'a>>, keep_uint: bool, params
         if let Some(d) = p.default { out.push_str(" = "); out.push_str(&d); }
     }
     out
-}
-
-fn push_line_prefix(out: &mut String, opts: &SigsOpts, sm: Option<&SourceMap>, span: Span) {
-    if let Some(line) = source_line(opts, sm, span) { out.push_str(&format!("L{line} ")); }
-}
-
-fn source_line(opts: &SigsOpts, sm: Option<&SourceMap>, span: Span) -> Option<usize> {
-    if !opts.lines { return None; }
-    let file = sm?.files.get(span.file.0 as usize)?;
-    Some(file.line_col(span.start).0)
 }
 
 mod contracts;

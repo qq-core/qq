@@ -67,10 +67,6 @@ pub fn load_and_check_opts_std(files: &[PathBuf], opts: CheckOpts, trusted_std: 
     load_inner(files, opts, trusted_std, None, &[], false, false)
 }
 
-pub(super) fn load_and_check_timed(files: &[PathBuf], opts: CheckOpts, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, shadow: bool) -> Result<(SourceMap, Checked, DiagBag), (SourceMap, DiagBag)> {
-    load_inner(files, opts, None, timings, edits, json, shadow)
-}
-
 // Invocation and input failures have no source span.
 pub(super) fn input_error(sm: &mut SourceMap, diags: &mut DiagBag, msg: impl Into<String>) {
     let file = sm.add("<input>", None, String::new());

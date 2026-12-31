@@ -36,6 +36,36 @@ def run(compiler, root, source, *flags):
 
 
 def verify(compiler, root):
+    source = root / "nested" / "locations.qq"
+    source.parent.mkdir(exist_ok=True)
+    path = source.relative_to(root).as_posix()
+    source.write_text("\nstruct Record: value uint\n\ntake(r Record) uint: r.value\n\nid<T>(arg T) T: arg\n")
+    for flags in ((), ("--no-deps",)):
+        plain = run(compiler, root, path, *flags).splitlines()
+        lines = run(compiler, root, path, "--lines", *flags).splitlines()
+        if lines != [path, *(f"{s}:{i}" for s, i in zip(plain[1:], (2, 4, 6), strict=True))]:
+            raise AssertionError((compiler, flags, lines))
+        [mod] = json.loads(run(compiler, root, path, "--lines", "--json", *flags))["modules"]
+        if mod.pop("file") != path or [d.pop("line") for d in mod["structs"] + mod["fns"]] != [2, 4, 6]:
+            raise AssertionError((compiler, flags, mod))
+        if [mod] != json.loads(run(compiler, root, path, "--json", *flags))["modules"]:
+            raise AssertionError((compiler, flags, mod))
+
+    # A shared directory shortens text headers only. JSON keeps each usable path.
+    helper = source.with_name("helper.qq")
+    helper.write_text("pub answer() uint: 42\n")
+    source.write_text('import "helper.qq"\npub iface Adder:\n add(n uint) uint\npub value() uint: helper.answer()\n')
+    lines = run(compiler, root, path, "--lines").splitlines()
+    if lines[:2] != ["# dir: nested", source.name] or lines[-2:] != [helper.name, "answer() uint:1"]:
+        raise AssertionError((compiler, lines))
+    if run(compiler, root, "./nested//./locations.qq", "--lines").splitlines() != lines:
+        raise AssertionError((compiler, lines))
+    for flags in ((), ("--no-deps",)):
+        mods = json.loads(run(compiler, root, path, "--lines", "--json", *flags))["modules"]
+        paths = [path] if flags else [path, "nested/helper.qq"]
+        if [m["file"] for m in mods] != paths or mods[0]["ifaces"][0]["methods"][0]["line"] != 3:
+            raise AssertionError((compiler, flags, mods))
+
     def sig(name, label):
         return f"{name}<T>(f {label}, x T) uint"
 

@@ -45,28 +45,30 @@ impl Checked {
             if !show_mod(opts, mi) { continue; }
             if !first_mod { out.push(','); }
             first_mod = false;
+            let item = |span, name: &str, extra: &str| self.json_item(mi, name, extra, super::source_line(opts, sm, span));
             let (mut consts, mut globals, mut aliases, mut enums, mut structs, mut ifaces, mut externs, mut fns) =
                 (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for d in &m.decls {
                 if !d.has_public_name() { continue; }
+                let span = super::decl_span(d);
                 match d {
                     Decl::Const { name, .. } => {
                         if let Some(&(ty, val, _)) = self.consts.get(&(mi, name.clone())) {
-                            consts.push(self.json_item(mi, name, &format!("{},{}", json_kv("ty", &self.types.display(ty)), json_kv("val", &self.fmt_const_val(ty, val)))));
+                            consts.push(item(span, name, &format!("{},{}", json_kv("ty", &self.types.display(ty)), json_kv("val", &self.fmt_const_val(ty, val)))));
                         } else if let Some(ca) = self.const_arrays.iter().find(|c| c.module == mi && c.name == *name) {
-                            consts.push(self.json_item(mi, name, &json_kv("ty", &self.types.display(ca.ty))));
+                            consts.push(item(span, name, &json_kv("ty", &self.types.display(ca.ty))));
                         }
                     }
                     Decl::Global { name, .. } => {
                         if let Some(g) = self.globals.iter().find(|g| g.module == mi && g.name == *name) {
-                            globals.push(self.json_item(mi, name, &json_kv("ty", &self.result_label(g.ty))));
+                            globals.push(item(span, name, &json_kv("ty", &self.result_label(g.ty))));
                         }
                     }
                     Decl::ErrAlias { name, .. } => {
                         if let Some(set) = self.err_aliases.get(&(mi, name.clone())) {
                             let mut parts = vec![format!("\"tags\":{}", json_str_arr(set.iter().map(String::as_str)))];
                             self.error_types(&mut parts, set);
-                            aliases.push(self.json_item(mi, name, &parts.join(",")));
+                            aliases.push(item(span, name, &parts.join(",")));
                         }
                     }
                     Decl::Enum { name, type_params, variants, non_exhaustive, zero_valid, .. } => {
@@ -86,7 +88,7 @@ impl Checked {
                             format!("{{{},\"fields\":[{}]}}", json_kv("name", &v.name), json_ast_fields(&self.program.arena, &v.fields, false).join(","))
                         }).collect();
                         if !payloads.is_empty() { parts.push(format!("\"payloads\":[{}]", payloads.join(","))); }
-                        enums.push(self.json_item(mi, name, &parts.join(",")));
+                        enums.push(item(span, name, &parts.join(",")));
                     }
                     Decl::Struct { name, type_params, packed, fields, zero_valid, .. } => {
                         let mut parts = Vec::new();
@@ -103,18 +105,21 @@ impl Checked {
                             json_ast_fields(&self.program.arena, fields, opts.only_pub)
                         };
                         if !fs.is_empty() { parts.push(format!("\"fields\":[{}]", fs.join(","))); }
-                        structs.push(self.json_item(mi, name, &parts.join(",")));
+                        structs.push(item(span, name, &parts.join(",")));
                     }
-                    Decl::Iface { name, .. } => {
+                    Decl::Iface { name, methods, .. } => {
                         if let Some(ii) = self.types.ifaces.iter().find(|i| i.module == mi && i.name == *name) {
-                            let ms: Vec<_> = ii.methods.iter().map(|im| {
+                            let ms: Vec<_> = ii.methods.iter().zip(methods).map(|(im, method)| {
                                 let ps: Vec<_> = im.params.iter().map(|(n, t)| json_param(n, &self.types.display(*t), false, None)).collect();
                                 let mut mp = vec![json_kv("name", &im.name)];
                                 push_fn_tail(&mut mp, &ps, &self.types.display(im.ret), [], im.effects.names(), (false, false));
+                                if let Some(line) = super::source_line(opts, sm, method.span) {
+                                    mp.push(format!("\"line\":{line}"));
+                                }
                                 format!("{{{}}}", mp.join(","))
                             }).collect();
                             let extra = if ms.is_empty() { String::new() } else { format!("\"methods\":[{}]", ms.join(",")) };
-                            ifaces.push(self.json_item(mi, name, &extra));
+                            ifaces.push(item(span, name, &extra));
                         }
                     }
                     Decl::ExternFn { name, .. } => {
@@ -123,7 +128,7 @@ impl Checked {
                             let mut ep = vec![json_kv("link_name", &ex.link_name)];
                             push_fn_tail(&mut ep, &ps, &self.types.display(ex.ret), [], ex.effects.names(), (false, false));
                             push_contracts(&mut ep, &self.program.arena, &ex.reqs, &ex.ens, sm);
-                            externs.push(self.json_item(mi, name, &ep.join(",")));
+                            externs.push(item(span, name, &ep.join(",")));
                         }
                     }
                     Decl::Fn(fd) if self.show_generic_fn(mi, fd, opts) => {
@@ -138,7 +143,7 @@ impl Checked {
                         payloads(&mut fp, errs.into_iter().filter_map(|(tag, ty)| Some((tag, fmt_type_expr(&self.program.arena, ty?)))));
                         push_contracts(&mut fp, &self.program.arena, &fd.reqs, &fd.ens, sm);
                         let name = fd.recv.as_ref().map_or_else(|| fd.name.clone(), |r| format!("{r}.{}", fd.name));
-                        fns.push((fd.span.start, self.json_item(mi, &name, &fp.join(","))));
+                        fns.push((fd.span.start, item(fd.span, &name, &fp.join(","))));
                     }
                     _ => {}
                 }
@@ -160,11 +165,14 @@ impl Checked {
                 if let Some(decl) = decl {
                     push_contracts(&mut fp, &self.program.arena, &decl.reqs, &decl.ens, sm);
                 }
-                fns.push((f.span.start, self.json_item(mi, &f.display_name(&self.types), &fp.join(","))));
+                fns.push((f.span.start, item(f.span, &f.display_name(&self.types), &fp.join(","))));
             }
             fns.sort_by_key(|(offset, _)| *offset);
             let fns = fns.into_iter().map(|(_, f)| f).collect();
             out.push_str(&format!("{{{}", json_kv("name", &m.name)));
+            if let Some(path) = super::signature_path(opts, sm, m.file) {
+                out.push(','); push_kv(&mut out, "file", path);
+            }
             let reexports = declared_reexports(m).map(|(imp, items)| {
                 let path = json_kv("path", &imp.path);
                 let items = json_str_arr(items.iter().map(|(name, _)| name.as_str()));
@@ -183,7 +191,7 @@ impl Checked {
         out
     }
 
-    fn json_item(&self, mi: usize, name: &str, extra: &str) -> String {
+    fn json_item(&self, mi: usize, name: &str, extra: &str, line: Option<usize>) -> String {
         let mut out = String::with_capacity(12 + name.len() + extra.len());
         out.push('{');
         push_kv(&mut out, "name", name);
@@ -191,6 +199,10 @@ impl Checked {
         if !self.docs.is_empty() && let Some(doc) = self.docs.get(&(mi, name.to_string())) {
             out.push(',');
             push_kv(&mut out, "doc", doc.trim());
+        }
+        if let Some(line) = line {
+            use std::fmt::Write;
+            let _ = write!(out, ",\"line\":{line}");
         }
         out.push('}');
         out

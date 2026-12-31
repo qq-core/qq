@@ -4,7 +4,7 @@ mod exports;
 
 use super::imports::LabelPolicy;
 use super::project::SdkLookup;
-use super::loader::{self, Timings, load_and_check_timed};
+use super::loader::{self, Timings};
 use super::{Output, cache, fix, parse_stack_limit};
 use crate::check::CheckOpts;
 use crate::span::{DiagBag, SourceMap, json_esc, terminal_esc};
@@ -238,6 +238,31 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     i32::from(!ok)
 }
 
+// Use the same spelling for a root and its imports. Preserve a local
+// ./std/ label, and never cancel a parent component across a symlink.
+fn signature_labels(sm: &mut SourceMap, json: bool) {
+    for file in &mut sm.files {
+        let name = &mut file.name;
+        if !name.starts_with("./std/") && !name.starts_with("//")
+            && (name.starts_with("./") || name.contains("/./") || name.contains("//") || name.contains("/../")) {
+            use std::path::{Component, Path};
+            let path = Path::new(name);
+            let mut clean = PathBuf::new();
+            for part in path.components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::ParentDir if clean.file_name().is_some() => { clean.pop(); }
+                    _ => clean.push(part),
+                }
+            }
+            if path == clean || fs::canonicalize(path).is_ok_and(|p| fs::canonicalize(&clean).is_ok_and(|q| p == q)) {
+                *name = clean.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+            }
+        }
+        if !json { *name = terminal_esc(name); }
+    }
+}
+
 pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
     let (mut json, mut no_deps, mut no_std) = (false, false, false);
     let mut opts = crate::check::SigsOpts::default();
@@ -263,9 +288,12 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
             return query_usage(args, stdout, &msg, false);
         }
     };
-    match load_and_check_timed(&files, CheckOpts::default(), timings.as_mut(), &[], json, false) {
-        Ok((sm, checked, _)) => {
+    let labels = LabelPolicy { capture: json, terminal_local: opts.lines && !json };
+    let input = loader::load_inputs(&files, SdkLookup::Auto, timings.as_mut(), &[], labels);
+    match input.and_then(|i| loader::check_inputs(i, CheckOpts::default(), timings.as_mut(), false)) {
+        Ok((mut sm, checked, _)) => {
             let emit = timings.as_ref().map(|_| std::time::Instant::now());
+            if opts.lines { signature_labels(&mut sm, json); }
             if no_deps || no_std {
                 let wants = no_deps.then(|| files.iter().map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect::<HashSet<_>>());
                 opts.only_modules = Some(checked.program.modules.iter().enumerate().filter_map(|(i, m)| {
