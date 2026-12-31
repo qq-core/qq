@@ -16,11 +16,44 @@ import std/os
 
 main() int uses io alloc: _policy_fixture.trial(os.argv(1))
 """
-FIXTURE = """import std/_tls_trust
+FIXTURE = """import std/str
+import std/_tls_macos
+import std/_tls_trust
 import std/_tls_trust_fixtures as certs
 import std/_tls_x509
 
+// A wildcard SAN lets the leftmost label vary while every label stays within 63 bytes.
+_name(mode str) bool uses io alloc:
+ use buf=str.repeat("a",255)
+ for i..4: buf[62+i*64]='.'
+ name=buf.as_str()
+ use san=str.buf_from("\\x30\\x81\\xc4\\x82\\x81\\xc1*")
+ san.push(name[62..254])
+ leaf=_tls_x509.Certificate{has_san=true san=san.as_str() server_auth=true der="x" not_after=1}
+ chain _tls_x509.Certificate[1]=[leaf]
+ host=if mode=="bare": name[1..254] elif mode=="root": name[1..] else: name[..254]
+ _tls_trust.verify_macos_chain(chain[..],host,1)
+
+// Exercise the framework boundary directly with 16 distinct views totaling exactly 1 MiB.
+_limit(mode str) bool uses io alloc:
+ use buf=str.repeat("x",65_552)
+ for i..16: buf[i]=i as byte
+ parts str[17]
+ for i..16: parts[i]=buf.as_str()[i..i+65_536]
+ if mode=="over": parts[15]=buf.as_str()[15..]
+ if mode=="gap": parts[15]=""
+ if mode=="many":
+  // Isolate the depth check by keeping the total below the byte limit.
+  parts[15]="x"
+  parts[16]="y"
+  return _tls_macos.verify(parts[..],"api.example.test")
+ _tls_macos.verify(parts[..16],"api.example.test")
+
 trial(mode str) int uses io alloc:
+ if mode=="bare"||mode=="root"||mode=="long":
+  return if _name(mode): 0 else: 1
+ if mode=="full"||mode=="over"||mode=="gap"||mode=="many":
+  return if _limit(mode): 0 else: 1
  use ld=certs.rsa_leaf() !_ {return 3}
  use rd=certs.rsa_root() !_ {return 4}
  leaf=_tls_x509.parse_cert(ld.as_str()) else return 5
@@ -58,8 +91,21 @@ def bindings(data, expected):
         raise AssertionError(f"Unexpected platform bindings {sorted(found)}")
 
 
-def run_case(exe, mode, fault):
-    settings = dict(os.environ, QQ_TEST_TLS_CASE=str(fault))
+def cases():
+    for mode in ("wrong", "time", "empty", "over", "gap", "many", "long"):
+        yield mode, -1, 2
+    # Stop on the first framework open. Both forms of the 253-byte DNS name must get this far.
+    for mode in ("bare", "root"):
+        yield mode, 1, 2
+    yield "dot", 0, 2
+    for mode, depth in (("normal", 2), ("full", 16)):
+        # Success, 20 common calls, two calls per certificate and two unusual trust outputs.
+        for fault in range(1 + 20 + 2 * depth + 2):
+            yield mode, fault, depth
+
+
+def run_case(exe, mode, fault, depth):
+    settings = dict(os.environ, QQ_TEST_TLS_CASE=str(fault), QQ_TEST_TLS_DEPTH=str(depth))
     result = subprocess.run([exe, mode], env=settings, capture_output=True, timeout=10)
     if result.returncode != int(fault != 0) or result.stdout or result.stderr:
         raise AssertionError((mode, fault, result.returncode, result.stdout, result.stderr))
@@ -76,16 +122,15 @@ def hosted(compiler, work, src, cc, sanitize):
     exe = work / "client"
     flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if sanitize else []
     wrap = [f"-D{name}=qq_test_{name}" for name in LOADER]
-    subprocess.run([cc, "-O2", "-std=gnu11", *flags, generated, DOUBLE, *wrap, "-lm", "-pthread", "-o", exe],
+    subprocess.run([cc, "-O2", "-std=gnu11", "-Werror", *flags, generated, DOUBLE, *wrap, "-lm", "-pthread", "-o", exe],
                    cwd=work, check=True, timeout=90)
-    for mode in ("wrong", "time", "empty"):
-        run_case(exe, mode, -1)
-    run_case(exe, "dot", 0)
-    for fault in range(27):
-        run_case(exe, "normal", fault)
+    trials = list(cases())
+    for case in trials:
+        run_case(exe, *case)
     shadow = work / "_darwin_loader.qq"
     shadow.write_text(LOOKALIKE, encoding="utf-8")
     bindings(build(compiler, work, "ordinary.c", "c11", shadow).read_bytes(), False)
+    return len(trials)
 
 
 def main():
@@ -109,8 +154,8 @@ def main():
             if b"/usr/bin/security" in image:
                 raise AssertionError("The policy still depends on a command")
         for compiler in (args.qq.resolve(), args.qqc.resolve()):
-            hosted(compiler, work, src, args.cc, args.sanitize)
-            print(f"PASS {compiler.name} macOS policy and 31 lifecycle cases")
+            count = hosted(compiler, work, src, args.cc, args.sanitize)
+            print(f"PASS {compiler.name} macOS policy and {count} lifecycle cases")
 
 
 if __name__ == "__main__":

@@ -117,7 +117,8 @@ macos_keychain_available() bool uses io:
 
 /// Validates a parsed leaf-first chain with macOS system policy and trust settings.
 verify_macos_chain(chain []_tls_x509.Certificate,host str,now int) bool uses io alloc:
- if chain.len==0||chain.len>_tls_x509.MAX_CHAIN_DEPTH||host.len==0||host.len>253: return false
+ if chain.len==0||chain.len>_tls_x509.MAX_CHAIN_DEPTH: return false
+ // SAN matching distinguishes IP literals from DNS names and excludes a final root dot from the DNS limit.
  if !_leaf_ok(chain[0],host,now)||!macos_keychain_available(): return false
  ders str[_tls_x509.MAX_CHAIN_DEPTH]
  for i..chain.len: ders[i]=chain[i].der
