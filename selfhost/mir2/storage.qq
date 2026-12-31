@@ -38,11 +38,12 @@ Storage.cleanup(ty uint) ?uint:
  layout=lookup(ty) else: return none
  if layout.kind==OWNER: layout.element else: none
 
-Storage.lookup(ty uint) ?Layout:
+/// Borrow a layout until the next change to this table.
+Storage.lookup(ty uint) ?const *Layout:
  if ty < AGGREGATE_BASE: return none
  i=ty-AGGREGATE_BASE
  if i>=_layouts.len: return none
- _layouts[i]
+ &_layouts[i]
 
 Storage.field(ty,ordinal uint) ?uint:
  l=lookup(ty) else: return none
@@ -58,6 +59,8 @@ Storage.function_inputs(ty,result uint) ?const []uint:
 
 pkg Storage.zeroable(ty uint) bool:
  if l=lookup(ty): l.zeroable else: numeric_or_bool_type(ty)
+
+Storage._last_id() uint: AGGREGATE_BASE+_layouts.len-1
 
 Storage._add_fields(fields const []uint) Span uses alloc:
  first=_fields.len
@@ -75,24 +78,22 @@ Storage.owner(fields const []uint,cleanup uint) ?uint uses alloc:
  if fields.len==0: return none
  for ty in fields:
   if !numeric_or_bool_type(ty): return none
- id=AGGREGATE_BASE+_layouts.len
  members=_add_fields(fields)
  _layouts.push(Layout{kind=OWNER fields=members element=cleanup})
- id
+ _last_id()
 
 _value_layout(kind byte) bool: kind in RECORD,ARRAY,OPTIONAL,FUNCTION
 
-Storage._member_type(ty uint) bool:
+Storage._member_type(ty uint,allow_pointer bool=false) bool:
  if numeric_or_bool_type(ty): return true
  l=lookup(ty) else: return false
- _value_layout(l.kind)
+ _value_layout(l.kind)||(allow_pointer&&l.kind==POINTER)
 
 /// A typed pointer can describe a receiver field. Its address stays inside the borrow.
 Storage.pointer_member(element uint,read_only bool=false) ?uint uses alloc:
  if !_member_type(element): return none
- id=AGGREGATE_BASE+_layouts.len
  _layouts.push(Layout{kind=POINTER =element =read_only})
- id
+ _last_id()
 
 /// Allocate a distinct identity even when two declarations have identical fields.
 Storage.record(fields const []uint) ?uint uses alloc:
@@ -105,26 +106,23 @@ Storage.record(fields const []uint) ?uint uses alloc:
   if l.kind==POINTER: kind=RECEIVER
   elif !_value_layout(l.kind): return none
   if !l.zeroable: all_zeroable=false
- id=AGGREGATE_BASE+_layouts.len
  members=_add_fields(fields)
  _layouts.push(Layout{=kind fields=members zeroable=all_zeroable})
- id
+ _last_id()
 
 Storage.array(element,length uint) ?uint uses alloc:
  if length==0||!_member_type(element): return none
- id=AGGREGATE_BASE+_layouts.len
  zero=zeroable(element)
  _layouts.push(Layout{kind=ARRAY =element =length zeroable=zero})
- id
+ _last_id()
 
 /// Keep the declaration key outside the MIR type space. Recursive pointers
 /// need no layout walk and their targets cannot be projected as fields.
 Storage.opaque_pointer(pointee uint,read_only bool=false) ?uint uses alloc:
  if pointee==0||pointee==~0: return none
- id=AGGREGATE_BASE+_layouts.len
  key=_add_fields([pointee])
  _layouts.push(Layout{kind=POINTER fields=key =read_only})
- id
+ _last_id()
 
 Storage.opaque_pointee(tag uint) ?uint:
  l=lookup(tag) else: return none
@@ -134,9 +132,8 @@ Storage.opaque_pointee(tag uint) ?uint:
 /// Declare an optional with a void or exact storable payload.
 Storage.optional(element uint) ?uint uses alloc:
  if element!=VOID&&!_member_type(element): return none
- id=AGGREGATE_BASE+_layouts.len
  _layouts.push(Layout{kind=OPTIONAL =element zeroable=true})
- id
+ _last_id()
 
 /// A borrowed record may expose only some members. Store the source keys
 /// after the field span so they cannot be mistaken for MIR types.
@@ -148,16 +145,12 @@ Storage.borrowed_record(fields,hidden const []uint) ?uint uses alloc:
    if hidden[i]==0||hidden[i]==~0: return none
    partial=true
    continue
-  if hidden[i]!=0: return none
-  if !_member_type(ty):
-   member=lookup(ty) else: return none
-   if member.kind!=POINTER: return none
+  if hidden[i]!=0||!_member_type(ty,allow_pointer=true): return none
  if !partial: return none
- id=AGGREGATE_BASE+_layouts.len
  members=_add_fields(fields)
  _fields.extend_slice(hidden)
  _layouts.push(Layout{kind=RECEIVER fields=members})
- id
+ _last_id()
 
 Storage.opaque_field(tag,ordinal uint) ?uint:
  l=lookup(tag) else: return none
@@ -171,10 +164,9 @@ Storage.function_type(params const []uint,result uint) ?uint uses alloc:
  if result!=VOID&&!numeric_or_bool_type(result): return none
  for ty in params:
   if !numeric_or_bool_type(ty): return none
- id=AGGREGATE_BASE+_layouts.len
  inputs=_add_fields(params)
  _layouts.push(Layout{kind=FUNCTION fields=inputs element=result})
- id
+ _last_id()
 
 /// Records with pointer fields can enter a body only through a borrowed formal.
 pkg known_type(ty uint,layouts ?const *Storage,allow_receiver bool=false) bool:
