@@ -1,0 +1,121 @@
+/// Shorten the dependency from one loop update to the next. Group the
+/// independent operands first, then read the accumulator just once.
+import ir.*
+import types: I64,U64
+import mir2_accumulate: incoming,pure_path,bitwise
+import mir2_factor
+import mir2_flow: Flow,analyze
+import signatures: Signatures
+import storage: Storage
+import verify
+import std/vec
+
+struct Recurrence: acc,step,update uint
+struct Change: first,child,other,acc,input uint
+
+// Follow both parallel transfers. Apart from an immediate counter
+// step, only one parameter may receive a new value each iteration.
+_accumulator(m const *Mir,head,body const *Block) ?Recurrence:
+ if head.params!=body.params: return none
+ guard=m.code[head.term.value]
+ if !(guard.op in NE,GT,LT,GE,LE): return none
+ state=Recurrence{acc=~0 step=~0}
+ for id in body.first..body.first+body.params:
+  src=incoming(m,body,head,id)
+  next=incoming(m,head,body,src)
+  if next==~0: return none
+  if next==id: continue
+  v=m.code[next]
+  if src==guard.x:
+   if !(v.op in ADD,SUB)||v.x!=id||m.code[v.y].op!=LIT: return none
+   state.step=next
+  else:
+   if state.acc!=~0||v.op==PARAM: return none
+   state.acc=id
+   state.update=next
+ if state.step!=~0&&state.acc!=~0: return state
+ none
+
+_associative(op byte) bool: bitwise(op)||op==ADD||op==MUL
+
+// The three adjacent instructions are either (acc op input), other,
+// root or the first two in reverse order. All operands of the leaves
+// are parameters, so moving the independent leaf first is legal.
+_match(m const *Mir,first,root,acc uint) ?Change:
+ if root<first+2: return none
+ r=m.code[root]
+ if !_associative(r.op)||!(r.ty in I64,U64): return none
+ if !((r.x==root-2&&r.y==root-1)||(r.y==root-2&&r.x==root-1)): return none
+ for child in [r.x,r.y]:
+  a=m.code[child]
+  if a.op!=r.op||(a.x!=acc&&a.y!=acc): continue
+  input=if a.x==acc: a.y else: a.x
+  if m.code[input].op!=PARAM: return none
+  other=if child==r.x: r.y else: r.x
+  b=m.code[other]
+  // A product here would delay the other leaf on the first trip.
+  // Keep independent multiplies in parallel.
+  if !(b.op in ADD,SUB)&&!bitwise(b.op): return none
+  if m.code[b.x].op!=PARAM||m.code[b.y].op!=PARAM: return none
+  return Change{first=root-2 =child =other =acc =input}
+ none
+
+// Look at the value returned to the header or either child of its
+// final operation. Do not lengthen a counter lifetime after its step.
+_update(m const *Mir,first uint,state Recurrence) ?Change:
+ id=state.update
+ if id<state.step:
+  if c=_match(m,first,id,state.acc): return c
+ v=m.code[id]
+ if !infix(v.op): return none
+ for arg in [v.x,v.y]:
+  if arg<state.step:
+   if c=_match(m,first,arg,state.acc): return c
+ none
+
+_plan(m const *Mir,g const *Flow) ?Change uses alloc:
+ if m.blocks.len<4||m.calls.len!=0||g.links.len!=m.blocks.len: return none
+ for i,head in m.blocks:
+  t=head.term
+  if t.kind!=BRANCH||g.incoming[i].count!=2: continue
+  k=t.yes.target
+  body=m.blocks[k]
+  if body.term.kind!=JUMP||body.term.yes.target!=i||body.end-body.first-body.params<3: continue
+  state=_accumulator(m,&head,&body) else: continue
+  c=_update(m,body.first+body.params,state) else: continue
+  if !pure_path(m,g,head,k): continue
+  use readers=vec.zeros<uint>(m.code.len)
+  if !mir2_factor.count(m,body,readers[..])||readers[c.acc]!=1: continue
+  if readers[c.child]==1&&readers[c.other]==1&&readers[c.first+2]==1: return c
+ none
+
+// Reuse the original locations of both total, same-width operations.
+// Unique readers let us reuse both value IDs without renaming any uses.
+Change.apply(m *Mir):
+ a=m.code[child]
+ b=m.code[other]
+ m.code[first]=b
+ a.x=first
+ a.y=input
+ m.code[first+1]=a
+ m.code[first+2].x=acc
+ m.code[first+2].y=first+1
+
+// Only revisit a pruned body if the verified input had a match.
+// Recompute the plan because cleanup can renumber operands, merge
+// blocks or cancel both leaves.
+pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
+ layouts ?const *Storage,out *Mir) bool uses alloc:
+ change=_plan(m,g) else: return true
+ if out.blocks.len==0:
+  out.result=m.result
+  out.code.extend_slice(m.code[..])
+  out.blocks.extend_slice(m.blocks[..])
+  out.args.extend_slice(m.args[..])
+  out.init_slots.extend_slice(m.init_slots[..])
+  change.apply(out)
+ else:
+  if verify.check_body(out,table,fid,layouts)!=none: return false
+  use updated=analyze(out)
+  if next=_plan(out,&updated): next.apply(out)
+ true

@@ -5,6 +5,7 @@ import verify
 import storage: Storage
 import mir2_flow
 import mir2_thread
+import mir2_reassociate
 import mir2_licm
 import mir2_reduce
 import mir2_accumulate: candidate
@@ -86,7 +87,7 @@ _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
   if verify.check_body(&reduced,table,fid,layouts)!=none: return false
  else:
   if !_prune(m,g,table,fid,layouts,out,&reduced): return false
-  if reduced.blocks.len==0: return true
+  if reduced.blocks.len==0: return mir2_reassociate.schedule(m,g,table,fid,layouts,out)
  use updated=mir2_flow.analyze(&reduced)
  use numbers=mir2_gvn.number(&reduced,&updated)
  use choices=mir2_bce.branches(&reduced,&updated,numbers.name[..])

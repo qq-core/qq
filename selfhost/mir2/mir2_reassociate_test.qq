@@ -1,0 +1,121 @@
+import ir.*
+import signatures
+import std/mem
+import regalloc: RegisterFile,Bank,scalar_homes
+import types: I64,U64,I32,BOOL
+import mir2_opt_test: check,run
+
+struct Case:
+ ty,op byte
+ reverse,first,swap,extra,call,second,early,direct,padded bool
+ shared,peer byte
+
+_step(m *Mir,ty byte,n uint) uint uses alloc:
+ one=m.add(Inst{op=LIT =ty x=1})
+ m.add(Inst{op=SUB =ty x=n y=one})
+
+// The latch receives y, n, x. It returns n, x, y. Each intermediate
+// has a distinct location so the checks can follow its use after pruning.
+_loop(s Case) Mir uses alloc:
+ ty=s.ty
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ start=m.edge(1,[2,0,1])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ head=m.start([ty,ty,ty])
+ zero=m.add(Inst{op=LIT =ty})
+ more=m.add(Inst{op=GT ty=BOOL x=h y=zero})
+ yes=m.edge(2,[h+2,h,h+1])
+ no=m.edge(3,[h+1])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ y=m.code.len
+ n=y+1
+ x=y+2
+ body=m.start([ty,ty,ty])
+ if s.padded:
+  m.init_slots.push(0)
+  m.blocks[body].init.first=1
+ step=n
+ if s.early: step=_step(&m,ty,n)
+ if s.extra: _=m.add(Inst{op=LIT =ty x=42})
+ child=Inst{op=s.op =ty x=if s.reverse: n else: x y=if s.reverse: x else: n loc=SourceLoc{line=7 col=1}}
+ other=Inst{=ty op=if s.peer==0: ADD else: s.peer x=if s.shared==3: x else: n y=y loc=SourceLoc{line=8 col=1}}
+ a=m.add(if s.first: other else: child)
+ b=m.add(if s.first: child else: other)
+ if s.first: mem.swap(&a,&b)
+ r=m.add(Inst{op=s.op =ty x=if s.swap: b else: a y=if s.swap: a else: b loc=SourceLoc{line=9 col=1}})
+ if s.call: _=m.call(1,ty,[a],SourceLoc{line=10 col=1})
+ side=y
+ if s.shared==1: side=a
+ if s.shared==2: side=b
+ value=r
+ if !s.direct: value=m.add(Inst{op=MUL =ty x=r y=side loc=SourceLoc{line=11 col=1}})
+ if !s.early: step=_step(&m,ty,n)
+ if s.second: y=m.add(Inst{op=BIT_XOR =ty x=y y=n})
+ back=m.edge(1,[step,value,y])
+ m.finish(body,Term{kind=JUMP yes=back})
+ result=m.code.len
+ exit=m.start([ty])
+ m.finish(exit,Term{kind=RET value=result})
+ m
+
+_moved(m const *Mir) bool:
+ for v in m.code:
+  if v.loc.line==9:
+   a=m.code[v.y]
+   return m.code[v.x].op==PARAM&&a.loc.line==7&&m.code[a.x].loc.line==8
+ false
+
+_compare(s Case,expect bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[s.ty,s.ty,s.ty],s.ty)
+ table.define(1,[s.ty],s.ty)
+ use prior=_loop(s)
+ use after=_loop(s)
+ check(&after,&table)
+ assert(_moved(&after)==expect)
+ for n in [0,1,2,9]:
+  for x in [0,1,0x294d7f,1<<63,~0]:
+   args=[x,x*9,n]
+   before=run(&prior,args[..])
+   assert(before==run(&after,args[..]))
+   if s.peer==DIV&&x==0&&n>0: assert(before.trap==TRAP_DIV_ZERO&&before.line==8)
+   if s.call&&n==1: assert(before.calls==31+(x&1))
+
+test "shorten either operand order through permuted latch columns":
+ for ty in [I64,U64]:
+  for op in [BIT_AND,BIT_OR,BIT_XOR,ADD,MUL]:
+   for first in [false,true]:
+    for reverse in [false,true]:
+     for swap in [false,true]:
+      _compare(Case{=ty =op =first =reverse =swap extra=reverse},true)
+
+test "retain shared operands, other recurrences and nonassociative updates":
+ for shared in [1,2,3]:
+  _compare(Case{ty=I64 op=MUL shared=shared as byte},false)
+ _compare(Case{ty=U64 op=BIT_OR second=true},false)
+ _compare(Case{ty=I64 op=MUL early=true},false)
+ _compare(Case{ty=I64 op=MUL peer=MUL},false)
+ _compare(Case{ty=U64 op=BIT_XOR peer=MUL direct=true},false)
+ _compare(Case{ty=I64 op=SUB},false)
+ _compare(Case{ty=I32 op=BIT_XOR},false)
+
+test "keep the checked operation and the argument observed by a call":
+ _compare(Case{ty=I64 op=BIT_OR peer=DIV},false)
+ _compare(Case{ty=U64 op=BIT_AND call=true},false)
+
+test "an early counter step leaves one less register for the two leaves":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ use m=_loop(Case{ty=U64 op=BIT_XOR early=true direct=true})
+ file=RegisterFile{gp=Bank{regs=15}}
+ use before=scalar_homes(&m,file) else: trap()
+ assert(before.words==0)
+ check(&m,&table)
+ use after=scalar_homes(&m,file) else: trap()
+ assert(after.words==before.words)
+ assert(!_moved(&m))
+
+test "a direct update keeps the empty initialization spans valid":
+ _compare(Case{ty=U64 op=BIT_XOR direct=true padded=true},true)
