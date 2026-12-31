@@ -357,9 +357,10 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
    if left.truth!=none: return right
    if right.exits: return Paths{truth=!on}
    return Paths{truth=scfg_lower_util.logical_truth(left.truth,right.truth,on)}
-  if _walk_e(w,ex.c,d+1).exits: return Paths{exits=true}
+  rhs=_walk_e(w,ex.c,d+1)
+  if rhs.exits: return Paths{exits=true}
   if ex.a>=BO_EQ&&ex.a<=BO_GE:
-   if w.sites!=none: return Paths{truth=pkg_audit_guard.comparison(w,ex.b,ex.a,ex.c)}
+   if w.sites!=none: return Paths{truth=pkg_audit_guard.comparison(w,ex.b,ex.a,ex.c,left.truth,rhs.truth)}
  elif k in EK_INDEX,EK_COALESCE:
   if _walk_e(w,ex.a,d+1).exits: return Paths{exits=true}
   if k==EK_COALESCE&&w.sites!=none: return pkg_audit_optional.fallback(w,ex.a,ex.b,d+1)

@@ -47,6 +47,35 @@ count(p *uint,LIMIT uint) uint uses mem:
         _require(reachable == {"main", "late"}, (test, reachable))
 
 
+def _computed(p):
+    # Keep the evaluated call even when its comparison has a fixed result.
+    # The match and the failed chain both skip their final operand.
+    p.package("calc", """_mark(f bool) bool: trust { f }
+_skip() bool: trust { false }
+plain(f bool) uint:
+ if (f&&false)==true: return trust { 1 }
+ if true!=(_mark(f)||true): return trust { 2 }
+ if false<=(f&&true)==true: return trust { 3 }
+ trust { 4 }
+member(f bool) uint:
+ if (f||true) in (false,true,_skip()): return trust { 5 }
+ trust { 6 }
+chain(f bool) uint:
+ if (f&&false)<(f||true)==false==_skip(): return trust { 7 }
+ if f<false||false==f==(_probe()||true)==_skip(): return trust { 9 }
+ if f in (true,false,_skip()): return trust { 8 }
+ trust { 10 }
+_probe() bool: trust { true }
+""")
+    (p.src / "main.qq").write_text(
+        "import calc\nentry(f bool) uint: calc.plain(f)+calc.member(f)+calc.chain(f)\n")
+    p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    p.run("sync")
+    p.both()
+    sites = ((1, "_mark"), (6, "plain"), (7, "plain"), (9, "member"), (14, "chain"), (16, "_probe"))
+    _report(p, [_expect("calc", "trust", *sites)], "granted")
+
+
 def _constants(p):
     # The last membership operand is unreachable. A parameter with the
     # constant's spelling can still select either branch.
@@ -66,13 +95,27 @@ check(m Mode) uint:
  match Mode.plain:
   Mode.full: trust { 8 }
   _: trust { 9 }
+arithmetic(x i8) uint:
+ if ((255 as byte)+(1 as byte))>>(1 as byte)!=0: return trust { 10 }
+ if (0 as i16)<=(127 as i8)+(1 as i8): return trust { 11 }
+ if ((-7) as i16)%(3 as byte)!=-1: return trust { 12 }
+ if x+(1 as i8)<0: return trust { 13 }
+ trust { 14 }
+_late_byte() byte: trust { 0 as byte }
+converted() uint:
+ if 1 in (((255+2) as i8),_late_byte()):
+  for i in 0..2:
+   if (i as byte)>2: return trust { 15 }
+  if ((4 as byte)>>(1 as uint))==2&&-((2 as int)+(3 as int))==-5: return trust { 16 }
+ trust { 17 }
 """)
     (p.src / "main.qq").write_text(
-        'import calc\nentry(key str,m calc.Mode) uint: calc.selected()+calc.dynamic(key)+calc.check(m)\n')
+        'import calc\nentry(key str,m calc.Mode,x i8) uint: calc.selected()+calc.dynamic(key)+calc.check(m)+calc.arithmetic(x)+calc.converted()\n')
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
-    sites = ((5, "selected"), (8, "dynamic"), (9, "dynamic"), (13, "check"), (16, "check"))
+    sites = ((5, "selected"), (8, "dynamic"), (9, "dynamic"), (13, "check"), (16, "check"),
+             (21, "arithmetic"), (22, "arithmetic"), (28, "converted"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 
@@ -135,19 +178,27 @@ wrapped() uint:
 unknown(n uint) uint:
  for i..1 if i+n==1: return trust { 14 }
  trust { 15 }
+_mark() uint[2]: trust { [1,2] }
+fixed() uint:
+ if _mark().len+1!=3: return _dead()
+ for i in _mark().len..2: return _dead()
+ match _mark().len:
+  2: trust { 16 }
+  _: _dead()
 """)
     (p.src / "main.qq").write_text("""import calc
 entry(n byte,key str) uint:
  a=calc.choose()+calc.either(n)+calc.nested()
  b=calc.selected()+calc.dynamic(key)+calc.late()+calc.leave()+calc.skip()
- a+b+calc.indexed()+calc.wrapped()+calc.unknown(n as uint)
+ a+b+calc.indexed()+calc.wrapped()+calc.unknown(n as uint)+calc.fixed()
 """)
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
     sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"), (20, "nested"),
              (26, "selected"), (30, "dynamic"), (31, "dynamic"), (34, "late"),
-             (40, "leave"), (45, "skip"), (50, "indexed"), (53, "wrapped"), (56, "unknown"), (57, "unknown"))
+             (40, "leave"), (45, "skip"), (50, "indexed"), (53, "wrapped"), (56, "unknown"), (57, "unknown"),
+             (58, "_mark"), (63, "fixed"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 
@@ -157,7 +208,7 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for case in (_guards, _constants, _match):
+        for case in (_guards, _computed, _constants, _match):
             case(Project(Path(tmp) / case.__name__, args.qq.resolve(), args.qqc.resolve()))
     print("PASS resolved comparison and match effects and conservative safety reporting")
 

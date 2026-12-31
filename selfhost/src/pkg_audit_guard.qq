@@ -15,19 +15,35 @@ pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
  // const_u64 accepts plain discriminants and rejects payload variants.
  if info.ty!=T_U64&&(!narrow||info.ty>=w.sm.tys.len||!(w.sm.tys[info.ty].kind in K_INT,K_ENUM)): return none
  e=&w.sm.ctx.exprs[id]
- // The walk has already visited operand effects. Bound the extra work per condition.
- if info.ty==T_U64&&e.kind==EK_BINARY&&BO_OR<=e.a<=BO_REM:
+ // The walk has already visited operand effects, including an array receiver.
+ if info.rk==RK_ARRAY_LEN&&info.ty==T_U64&&info.r1!=NO: return info.r1
+ // Bound the extra work per condition.
+ if e.kind==EK_BINARY&&BO_OR<=e.a<=BO_REM&&w.sm.is_int(info.ty):
   if depth==0: return none
   op=e.a
   right=e.c
-  a=scalar(w,e.b,depth=depth - 1) else return none
-  b=scalar(w,right,depth=depth - 1) else return none
+  left_ty=w.sm.einfo[e.b].ty
+  right_ty=w.sm.einfo[right].ty
+  if !w.sm.is_int(left_ty)||!w.sm.is_int(right_ty): return none
+  // Shift counts are integers independent of the width of the shifted value.
+  if !w.sm.can_widen(left_ty,info.ty): return none
+  if !(op in BO_SHL,BO_SHR)&&!w.sm.can_widen(right_ty,info.ty): return none
+  a=scalar(w,e.b,true,depth - 1) else return none
+  b=scalar(w,right,true,depth - 1) else return none
   if b==0&&(op in BO_DIV,BO_REM): return none
-  return int_eval.word(op,a,b,false)
+  // Wrap each intermediate at its checked width before the next operation.
+  return consts.eval_int_op(r.fc.sm,op,a,b,info.ty)
  if info.rk!=RK_LOCAL:
   value=bk_util.const_u64(r.fc.sm,id)
   if value.ok: return value.v
-  return none
+  if depth==0||!w.sm.is_int(info.ty): return none
+  if e.kind!=EK_CAST&&!(e.kind==EK_UNARY&&(e.a in UO_NEG,UO_BNOT)): return none
+  if !w.sm.is_int(w.sm.einfo[e.b].ty): return none
+  cast=e.kind==EK_CAST
+  negate=e.a==UO_NEG
+  x=scalar(w,e.b,true,depth - 1) else return none
+  v=if cast: x elif negate: 0 - x else: ~x
+  return bk_util.norm_const(v,w.sm.tys[info.ty])
  if info.ty!=T_U64: return none
  index=w.control.index
  while iter=index:
@@ -45,10 +61,15 @@ pkg known_str(sm const *Sema,id uint) ?str:
  if info.rk==RK_CONST_STR&&info.r1<sm.strs.len: return sm.strs[info.r1]
  none
 
-pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
+pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false) ?bool:
  r=w.sites else return none
  sm=r.fc.sm
  if op<BO_EQ||op>BO_GE||left>=sm.einfo.len||right>=sm.einfo.len: return none
+ // The walk keeps a Boolean result only when all paths that finish agree.
+ if sm.einfo[left].ty==T_BOOL&&sm.einfo[right].ty==T_BOOL:
+  if x=lhs: if y=rhs: return int_eval.word(op,x as uint,y as uint,false)!=0
+  if (op in BO_LT,BO_GE)&&(lhs==true||rhs==false): return op==BO_GE
+  if (op in BO_GT,BO_LE)&&(lhs==false||rhs==true): return op==BO_LE
  if known=scfg_ir.guard_comparison(sm,left,op,right,narrow=narrow): return known
  ty=sm.einfo[left].ty
  if ty==T_STR&&(op in BO_EQ,BO_NE):
@@ -56,7 +77,14 @@ pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
   b=known_str(sm,right) else return none
   return if op==BO_EQ: a==b else: a!=b
  // Normalize each checked integer at its own width before comparing it.
- if ty!=sm.einfo[right].ty&&!(narrow&&T_U8<=ty<=T_U64&&T_U8<=sm.einfo[right].ty<=T_U64): return none
+ other=sm.einfo[right].ty
+ if ty!=other:
+  if !sm.is_int(ty)||!sm.is_int(other): return none
+  // A nonnegative literal can match signed and unsigned list items.
+  // Equality compares normalized words. Ordering needs a common type.
+  if !(op in BO_EQ,BO_NE):
+   if !sm.can_widen(ty,other)&&!sm.can_widen(other,ty): return none
+   ty=sm.unify(ty,other)
  a=scalar(w,left,narrow=true) else return none
  b=scalar(w,right,narrow=true) else return none
  int_eval.word(op,a,b,sm.is_signed(ty))!=0
@@ -68,14 +96,16 @@ _scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
  member=ex.kind==EK_IN
  left=if member: ex.a else: ctx.ids[ex.a]
  result=_Comparison{}
- if w.walk_expr(left,d+1).exits: return result
+ lhs=w.walk_expr(left,d+1)
+ if lhs.exits: return result
  count=if member: ex.c else: ex.d
  for i..count:
   right=w.sm.ctx.ids[if member: ex.b+i else: ex.a+i+1]
-  if w.walk_expr(right,d+1).exits: return result
+  rhs=w.walk_expr(right,d+1)
+  if rhs.exits: return result
   if r=w.sites:
    op=if member: BO_EQ else: w.sm.ctx.ids[ex.c+i]
-   cmp=comparison(w,left,op,right,narrow=true)
+   cmp=comparison(w,left,op,right,lhs.truth,rhs.truth,narrow=true)
    if i+1==count||(cmp ??!member)==member:
     result.current=true
     result.truth=cmp
@@ -83,7 +113,17 @@ _scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
    if cmp==none:
     early.include(r)
     result.early=true
-  if !member: left=right
+    // The next operand runs only after a membership miss or a successful link.
+    sm=r.fc.sm
+    if left<sm.einfo.len&&right<sm.einfo.len&&sm.einfo[left].ty==T_BOOL&&sm.einfo[right].ty==T_BOOL:
+     if member:
+      if value=rhs.truth: lhs.truth=!value
+     elif op in BO_LT,BO_GT: rhs.truth=op==BO_LT
+     elif op in BO_EQ,BO_NE,BO_LE,BO_GE:
+      if value=lhs.truth: rhs.truth=if op==BO_NE: !value else: value
+  if !member:
+   left=right
+   lhs=rhs
  result.current=true
  if w.sites!=none: result.truth=!member
  result
