@@ -1,6 +1,7 @@
 /// Hash chains and match search for the dynamic DEFLATE encoder.
 
 import std/bytes
+import std/str
 import std/vec
 
 pkg const WINDOW_SIZE=32768
@@ -10,8 +11,8 @@ pkg const FAST_LEN_MASK=(1<<FAST_LEN_BITS)-1
 pkg const BEST_CHAIN=128
 pkg const MID_CHAIN=14
 pkg const MID_LOOK=8
+const _SAVED_CHAIN=6
 pkg const SCAN_SIZE=2*WINDOW_SIZE
-const _LOOK_SUFFIX=16
 const _HASH_MUL=0x9e3779b1
 
 pkg hash_key(s str,p uint) uint:
@@ -61,7 +62,7 @@ _shift_head<H,R,P>(s str,base,pos,shift uint,head,prev const []u32,stop uint,wid
 // The fast profile uses no shifted head. The scanned profile restores its saved head.
 pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,stop uint=0,wide bool=false) (uint,uint):
  absolute=base+pos
- dist=0;shift=0
+ dist=0;shift=0;reserve=0
  if P.size>0&&chain>FAST_CHAIN&&s[pos]==s[pos+1]&&s[pos]==s[pos+2]:
   run=3
   while run<lim&&s[pos+run]==s[pos]: run++
@@ -78,19 +79,18 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
   if run<lim:
    shift=run-2-(wide as uint)
    v=_shift_head<H,R,P>(s,base,pos,shift,head,prev,stop,wide)
- elif P.size>0&&chain==BEST_CHAIN&&ml>=8:
-  // A longer lookahead must match the triple ending at pos+ml.
-  shift=ml-2
-  v=_shift_head<H,R,P>(s,base,pos,shift,head,prev,stop)
-  chain=_LOOK_SUFFIX
- // Bound the one-based link before decoding the shifted position.
+ elif P.size==1&&ml>=3&&chain>MID_CHAIN:
+  // Check nearby prefixes first. Only a longer chain needs a suffix lookup.
+  reserve=chain-FAST_CHAIN
+  chain=FAST_CHAIN
+ // The caller supplies a positive budget. A run probes at most FAST_CHAIN
+ // links and only starts with a larger budget. Bound each link before use.
  origin=base+shift+1
  oldest=if pos>WINDOW_SIZE: origin+pos-WINDOW_SIZE else: origin
  end=if ml==0: 0 else: bytes.read_u32_le(s,pos+ml-3)
- while chain>0:
-  if v<oldest: break
+ while v>=oldest:
   local=v-origin
-  next_link=if (P.size==2): prev[v&(R.size/4-1)] as uint else: 0
+  next_link=prev[v&(R.size/4-1)] as uint
   // The candidate precedes pos, so its prefix has a fourth byte available.
   if (ml==0||bytes.read_u32_le(s,local+ml-3)==end)&&(bytes.read_u32_le(s,local)&0xffffff)==key:
    // Only the final zero to seven bytes need individual comparisons.
@@ -105,10 +105,20 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
     else: break
    if k>ml:
     ml=k;dist=pos-local
-    if k==lim: break
+    if k==lim: return (ml,dist)
     end=bytes.read_u32_le(s,pos+ml-3)
-  v=if (P.size==2): next_link else: prev[v&(R.size/4-1)] as uint
+  v=next_link
   chain--
+  // The last three bytes of end must agree before a longer match is possible.
+  // Switch only once all remaining candidates have published that triple.
+  if chain==0:
+   if reserve==0||v<oldest: break
+   suffix=head[slot<H>(end>>8)] as uint
+   chain=reserve;reserve=0
+   if suffix<v&&absolute+1-v>ml-2:
+    v=suffix
+    origin+=ml-2
+    oldest+=ml-2
  (ml,dist)
 
 // Level one searches only the unshifted saved chain.
@@ -144,7 +154,7 @@ pkg fast_best<P>(s str,prev const []u32,ref,pos,v,seed uint) uint:
  ml|(dist<<FAST_LEN_BITS)
 
 // Translate the saved suffix links back to candidate starts.
-pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32,wide bool=false) (uint,uint):
+pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32,wide bool=false,chain uint=_SAVED_CHAIN) (uint,uint):
  origin=base+ml-1-(wide as uint)
  oldest=origin+(if pos > WINDOW_SIZE: pos - WINDOW_SIZE else: 0)
  if v < oldest: return (ml,0)
@@ -152,7 +162,6 @@ pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32,wide bool=fal
  lim min=258
  end=bytes.read_u32_le(s,pos+ml - 3)
  word_end=lim - ((lim - 8) & 7)
- chain=6
  dist=0
  while true:
   local=v - origin
@@ -176,6 +185,18 @@ pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32,wide bool=fal
   v=prev[v & (R.size/4 - 1)] as uint
   if v < oldest: break
  (ml,dist)
+
+// Probe two bytes ahead using the key ending at the second new byte.
+// Extend back to the first lookahead when possible. The flag marks
+// a match that still needs both leading bytes emitted as literals.
+pkg look_two<R>(s str,base,next,v,ml uint,prev const []u32,wide bool,chain uint=_SAVED_CHAIN) (uint,uint,bool):
+ prefix=bytes.read_u64_le(s,next+1)
+ k,d=saved_best<R>(s,base,next+1,v,ml,prefix,prev,wide,chain)
+ if d==0: return (0,0,false)
+ if d<=next&&s[next-d]==s[next]:
+  if k<258: k++
+  return (k,d,false)
+ (k,d,true)
 
 // Each search starts at its own link or the next position's link.
 // A one-based link also indexes the ring entry for its predecessor.
@@ -221,6 +242,25 @@ _test_prescan(s str,first,stop,base uint,wide bool):
   want[h]=ref as u32
  prescan<u32[8],u32[16]>(s,first,stop,base,got[..],wide)
  for i..24: assert(got[i]==want[i])
+
+test "level nine finds a rare suffix behind a full chain of equal prefixes":
+ pos=WINDOW_SIZE+1;base=23
+ for old in [0,1]:
+  use raw=vec.zeros<byte>(pos+4)
+  for i..4:
+   raw[pos+i]=(i+1) as byte
+   raw[old+i]=raw[pos+i]
+  // Every more recent prefix stops one byte short.
+  for j..BEST_CHAIN:
+   for i..3: raw[pos-4*(j+1)+i]=raw[pos+i]
+  s=raw[..] as str
+  use table=vec.zeros<u32>(256+WINDOW_SIZE)
+  prescan<u32[256],u32[WINDOW_SIZE]>(s,0,pos,base,table[..])
+  head=table[..256]
+  v=head[hash<u32[256]>(s,pos)] as uint
+  n,d=best<u32[256],u32[WINDOW_SIZE],byte[1]>(s,base,pos,4,v,3,hash_key(s,pos),head,table[256..],BEST_CHAIN)
+  if old==1: assert(n==4&&d==WINDOW_SIZE)
+  else: assert(n==3&&d==0)
 
 test "gzip scan word groups agree with scalar insertion over short slices":
  raw="Ab3\x80ZY\xff\x00pQrD4567sTuV"
@@ -338,3 +378,38 @@ _test_fast_prefix(n uint,prev const []u32):
 test "gzip fast matches reject short collisions and stop at the first unequal byte":
  prev u32[2]
  for n in [3,4,5,7,8,9,15,16,17,257,258,259]: _test_fast_prefix(n,prev[..])
+
+test "full-window suffix lookup finds runs hidden by repeated prefixes":
+ use pad=str.repeat("A",WINDOW_SIZE-6);use raw=str.buf_from("AAABCD")
+ raw.push(pad.as_str());raw.push("AAABCD")
+ s=raw.as_str();use head=vec.zeros<u32>(WINDOW_SIZE);use prev=vec.zeros<u32>(WINDOW_SIZE)
+ for i..WINDOW_SIZE:
+  h=hash<u32[WINDOW_SIZE]>(s,i)
+  prev[(i+1)&(WINDOW_SIZE-1)]=head[h]
+  head[h]=(i+1) as u32
+ for chain in [MID_CHAIN,BEST_CHAIN]:
+  key=hash_key(s,WINDOW_SIZE)
+  ml,dist=best<u32[WINDOW_SIZE],u32[WINDOW_SIZE],byte[1]>(s,0,WINDOW_SIZE,6,
+   head[slot<u32[WINDOW_SIZE]>(key)] as uint,0,key,head[..],prev[..],chain)
+  assert(ml==6&&dist==WINDOW_SIZE)
+
+test "gzip match length covers each byte around word boundaries":
+ use heads=vec.zeros<u32>(WINDOW_SIZE)
+ use links=vec.zeros<u32>(WINDOW_SIZE)
+ use raw=str.buf_new()
+ head=heads.as_slice()
+ prev=links.as_slice()
+ for limit in [3,4,9,10,11,12,18,19,20,57,257,258]:
+  for mismatch in 3..limit+1:
+   raw.clear()
+   for i..limit: raw.push_byte((65+29 * i) as byte)
+   for i..limit:
+    b=(65+29 * i) as byte
+    raw.push_byte(if i==mismatch: b^128 else: b)
+   s=raw.as_str()
+   key=hash_key(s,limit)
+   ml,dist=best<u32[WINDOW_SIZE],u32[WINDOW_SIZE],byte[1]>(s,0,limit,limit,1,0,key,head,prev,FAST_CHAIN)
+   assert(ml==mismatch&&dist==limit)
+   if mismatch > 3&&mismatch < limit:
+    ml,dist=best<u32[WINDOW_SIZE],u32[WINDOW_SIZE],byte[1]>(s,0,limit,limit,1,mismatch,key,head,prev,FAST_CHAIN)
+    assert(ml==mismatch&&dist==0)

@@ -112,3 +112,26 @@ test "canonical gzip code order at the bounded histogram thresholds":
  slots[4]=255
  assert(assign_codes(edge[..],slots[..],15))
  assert(slots[0]==0&&slots[4]==0&&slots[5]==1&&slots[285]==16385)
+
+test "length-limited canonical Huffman code construction":
+ freq uint[286];lens byte[286];codes uint[286]
+ for i..286: freq[i]=1
+ freq[0]=0;freq[1]=0;freq[256]=100000
+ assert(build_codes(freq[..],lens[..],15)&&assign_codes(lens[..],codes[..],15))
+ max=0;used=0
+ for i..286:
+  if lens[i]>0 {assert(lens[i]<=15);max=max if max>lens[i]: max else: lens[i];used++}
+ assert(used==284&&max<=15&&lens[256]<=2)
+ skew uint[286];short_lens byte[286]
+ a=1;b=1
+ for i..24:
+  skew[i]=a
+  next=a+b
+  a=b
+  b=next
+ assert(build_codes(skew[..],short_lens[..],15))
+ kraft=0;deep=0
+ for i..24:
+  bits=short_lens[i] as uint;assert(bits>0&&bits<=15)
+  kraft+=1<<(15-bits);if bits>deep: deep=bits
+ assert(kraft==(1<<15)&&deep==15)
