@@ -80,6 +80,12 @@ pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
     break
   msg=f"cannot {action} '{name}' with a closed field"
   return sm.ctx.sp.take(&msg)
+ if k==SC_DIAG_FORMAT_RESULT:
+  // The retained place can be the formatted buffer or its argument borrow.
+  for op in cfg.ops:
+   if !(op.kind in SC_CALL,SC_BORROW)||op.span!=d.primary||place_key(cfg,op.dst)!=d.place: continue
+   id=op.origin_expr
+   if id<sm.einfo.len&&id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_FSTR: return fstr.format_mismatch(sm,sm.einfo[id].ty)
  if k==SC_DIAG_DEFER_WRITE:
   for store in cfg.ops:
    if store.span!=d.primary||!(store.kind in SC_ASSIGN,SC_MOVE)||store.target2==0: continue

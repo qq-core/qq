@@ -72,6 +72,11 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         } else { "move" };
         return Some(format!("cannot {action} '{name}' with a closed field"));
     }
+    if d.kind == DIAG_FORMAT_RESULT {
+        let op = cfg.ops.iter().find(|op| matches!(op.kind, SC_CALL | SC_BORROW) && op.span == d.primary
+            && place_key(cfg, op.dst) == d.place && matches!(c.program.arena.exprs.get(op.origin_expr as usize), Some((Expr::FStr(_), _))))?;
+        return Some(crate::check::fstr::format_mismatch(&c.types, c.ty_of(ExprId(op.origin_expr))).into());
+    }
     if d.kind == DIAG_DEFER_WRITE {
         let store = cfg.ops.iter().find(|op| op.span == d.primary && matches!(op.kind, SC_ASSIGN | SC_MOVE)
             && op.target2 != 0 && place_key(cfg, op.dst) == d.place)?;

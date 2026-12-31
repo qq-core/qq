@@ -385,7 +385,7 @@ impl Checker<'_> {
         } else if ctx.report && self.is_format_view_ty(want) && ty != want && matches!(expr, Expr::FStr(_))
             && matches!(self.types.get(ty), Ty::Struct(s) if self.is_str_buf(*s))
         {
-            self.diags.error("E116", span, super::fstr::FORMAT_MISMATCH);
+            self.diags.error("E116", span, super::fstr::format_mismatch(&self.types, want));
         } else {
             let named = ctx.report && param.is_none() && matches!(expr, Expr::Ident(_));
             let before = self.diags.items.len();

@@ -12,6 +12,18 @@ use super::{Builtin, ExprRes, FStrMode, RuntimeFn};
 pub(super) const FORMAT_ESCAPE: &str = "callee may retain formatted argument. Keep its buffer alive until the last use or have the callee store an owned copy";
 pub(super) const FORMAT_MISMATCH: &str = "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())";
 
+fn byte_view(types: &crate::types::TypeArena, ty: TyId) -> bool {
+    matches!(types.get(ty), Ty::Slice { is_const: true, inner } if *inner == types.u8_)
+}
+
+pub(super) fn format_mismatch(types: &crate::types::TypeArena, ty: TyId) -> &'static str {
+    if byte_view(types, ty) {
+        "type mismatch: expected 'const []byte', got 'Buf' (bind the buffer and keep it alive while using the byte view)"
+    } else {
+        FORMAT_MISMATCH
+    }
+}
+
 // Keep simple operands off the cleanup path, as in selfhost fstr._expr_may_mut.
 pub(super) fn may_exit(a: &Arena, id: ExprId) -> bool {
     match a.get_expr(id).0 {
@@ -83,7 +95,7 @@ impl<'a> Checker<'a> {
                 self.emit_e122(sc, span, FORMAT_ESCAPE.into());
             } else if sc.seen_e122.insert((span.file.0, span.start)) {
                 // A record whose independence is unproven keeps the original type diagnostic.
-                self.diags.error("E116", span, FORMAT_MISMATCH);
+                self.diags.error("E116", span, format_mismatch(&self.types, self.expr_ty[arg.0 as usize]));
             }
             return true;
         }
@@ -202,7 +214,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn is_format_view_ty(&self, ty: TyId) -> bool {
-        ty == self.types.str_ || matches!(self.types.get(ty), Ty::Slice { is_const: true, inner } if *inner == self.types.u8_)
+        ty == self.types.str_ || byte_view(&self.types, ty)
     }
 
     pub(super) fn borrow_format(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, ty: TyId, view_ty: TyId) -> bool {

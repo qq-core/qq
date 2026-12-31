@@ -15,6 +15,7 @@ else:
     from cases import build_cases
     from test_scfg_cutover_gate import ROOT, check
 
+BYTE_MISMATCH = "type mismatch: expected 'const []byte', got 'Buf' (bind the buffer and keep it alive while using the byte view)"
 MESSAGES = {
     "E116": "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())",
     "E123": "bind the formatted buffer before borrowing it as an argument",
@@ -31,8 +32,20 @@ def cases():
         name = "receiver_formatted_" + effect
         yield name, matrix[name], [("E123", 18, 39)]
     for name, line, col in (("receiver_format_owned", 3, 34), ("receiver_format_result", 3, 36),
-                            ("receiver_format_borrowed", 2, 27), ("d1_fstr_const_bytes_ret_e116", 4, 51)):
+                            ("receiver_format_borrowed", 2, 27)):
         yield name, matrix[name], [("E116", line, col)]
+    for name, line, col in (("d1_fstr_const_bytes_ret_e116", 4, 51), ("d1_fstr_const_bytes_iface_e116", 6, 82)):
+        yield name, matrix[name], [("E116", line, col, BYTE_MISMATCH)]
+    mixed = """struct Pair: text str,bs const []byte
+pair(left str,right const []byte) Pair: Pair{left,right}
+"""
+    yield "retained_views", mixed + 'f() uint uses alloc: pair(right=f"v{1}" left=f"v{2}").bs.len\n', [
+        ("E116", 3, 33, BYTE_MISMATCH), ("E116", 3, 46)]
+    yield "bound_views", mixed + """f() uint uses alloc:
+ use b=f"v{1}"
+ use s=f"v{2}"
+ pair(right=b left=s.as_str()).bs.len
+""", []
     yield "receiver_format_opaque", matrix["receiver_format_opaque"], [("E122", 4, 31)]
     for name in ("receiver_formatted_borrow", "receiver_formatted_transfer", "receiver_format_copy"):
         yield name, matrix[name], []
@@ -173,13 +186,14 @@ def main():
             if first != second:
                 raise AssertionError((name, first, second))
             actual, other, rows = first
-            if actual != Counter(wanted) or other:
+            if actual != Counter(site[:3] for site in wanted) or other:
                 raise AssertionError((name, wanted, actual, rows))
+            messages = {site[:3]: site[3] for site in wanted if len(site) == 4}
             for item in rows:
                 row = json.loads(item)
                 code, message = row["code"], row["msg"]
                 matches = (message.startswith("callee may retain formatted argument") if code == "E122"
-                           else message == MESSAGES[code])
+                           else message == messages.get((code, row["line"], row["col"]), MESSAGES[code]))
                 if not matches:
                     raise AssertionError((name, row))
     print(f"Both compilers passed {count} formatted argument checks")

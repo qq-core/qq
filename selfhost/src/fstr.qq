@@ -269,7 +269,7 @@ reject_format_view(sc *safety_state.SCtx, fid, slot, rv, av uint) bool uses allo
    safety_state.emit_e122(sc, a.file, a.line, a.col, FORMAT_ESCAPE)
   elif safety_util.set_has_add(&sc.seen_e122, (a.file << 36) ^ (a.line << 12) ^ a.col):
    // A record whose independence is unproven keeps the original type diagnostic.
-   err_code(ctx, "E116", a.file, a.line, a.col, FORMAT_MISMATCH)
+   err_code(ctx,"E116",a.file,a.line,a.col,format_mismatch(sm,sm.einfo[av].ty))
   return true
  if rv == NO || !sc.sum.is_owning_expr(sm, rv) || sc.dl.pend_seen.has(rv): return false
  root = rv
@@ -320,6 +320,11 @@ may_keep_view(sc *safety_state.SCtx, fid, slot uint, writable bool=false) bool u
  ok = if writable: safety_index.slot_nonretaining(sc.sum, fid, slot) else: safety_index.slot_readonly(sc.sum, fid, slot)
  if !ok: return true
  fstr_effects.may_retain(sc.fc, fid)
+
+pkg format_mismatch(sm *Sema,ty uint) str:
+ if ty!=T_STR&&is_format_view_ty(sm,ty):
+  return "type mismatch: expected 'const []byte', got 'Buf' (bind the buffer and keep it alive while using the byte view)"
+ FORMAT_MISMATCH
 
 is_format_view_ty(sm *Sema, ty uint) bool:
  if ty == T_STR: return true
