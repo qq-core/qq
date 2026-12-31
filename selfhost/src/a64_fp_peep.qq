@@ -84,15 +84,15 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
   while i < tot:
    w=wp[i] as uint
    stop=w==0xd65f03c0||(w&0x7c000000)==0x14000000||(w&0xff9ffc1f)==0xd61f0000
-   if sav_t!=0&&i==sav_t:
+   if sav_t!=0&&i==sav_t&&!stop:
     gm=sav_gm;dm=sav_dm;avail_d=sav_av
     g2d=sg2d;d2d=sd2d
     for q..32: d2d_i[q]=NO
     sav_t=0
    elif (tp[i>>6]&(1<<(i&63)))!=0||stop:
-    if sav_t==0 {
+    if sav_t==0||i==sav_t {
      for q..pf_n {if a64_opt9.dead_in_window(wp,tp,tot,pf_idx[q]+1,pf_reg[q] as uint,0,ret_x1,.fp_gpr) {wp[pf_idx[q]]=0;has_del=true}}
-     pf_n=0
+     pf_n=0;sav_t=0
     }
     gm=0;dm=0;avail_d=pool_d
     if stop {i++;continue}

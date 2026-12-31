@@ -56,3 +56,10 @@ test "AArch64 forwards both floating operands before retiring either copy":
  marks uint[6]
  _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],5,0,0xffffffff,false,false)
  assert(words[0]==0&&words[1]==0&&words[2]==0x1e632840)
+
+test "AArch64 drops saved FP equalities at a call reached by a branch":
+ for call in [0xd63f01e0,0x94000011]:
+  words=[0x1e604048 as word,0x54000040 as word,0xd65f03c0 as word,call as word,0xfd0003e8 as word,0xd65f03c0 as word]
+  marks uint[6];marks[0]=8
+  _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],6,0,0xffffffff,false,false)
+  assert(words[0]==0x1e604048&&words[4]==0xfd0003e8)
