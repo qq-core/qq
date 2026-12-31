@@ -20,3 +20,14 @@ test "adopting an allocated empty result permits fresh growth":
  assert((b.ptr as uint)==0&&b.len==0&&b.cap==0)
  b.push("new storage")
  assert(b.as_str()=="new storage")
+
+test "adopt keeps the original allocation for each source type":
+ s="owned"
+ for text in [false,true]:
+  p=raw.storage<byte>(s.len)
+  memcpy(p,s.ptr,s.len)
+  addr=p as uint
+  use b=if text: adopt(0,p[..s.len] as str) else: adopt(addr,s.len)
+  assert((b.ptr as uint)==addr&&b.len==s.len&&b.cap==s.len)
+  b.push_byte(33)
+  assert(b.as_str()=="owned!")
