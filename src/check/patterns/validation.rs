@@ -72,21 +72,21 @@ impl Checker<'_> {
                         }
                         seen_optional = true;
                     }
-                    self.check_pattern(ctx, scrut_ty, p, span, bind && (i == 0 || optional_variant));
+                    self.check_pattern(ctx, scrut_ty, p, ps.span(i), bind && (i == 0 || optional_variant));
                 }
                 if ctx.report
                     && self.diags.items.len() == before
                     && let Ty::Enum(eid) = *self.types.get(scrut_ty)
                 {
                     let en = &self.types.enums[eid.0 as usize];
-                    if ps.windows(2).any(|w| !same_bindings(&w[0], &w[1], en)) {
+                    if let Some(i) = ps.windows(2).position(|w| !same_bindings(&w[0], &w[1], en)) {
                         self.diags.error(
                             "E116",
-                            span,
+                            ps.span(i + 1),
                             "match alternatives must bind the same names with the same types",
                         );
-                    } else if ps.first().is_some_and(pat_binds) && conflicting_fields(ps, en) {
-                        self.diags.error("E116", span, "a repeated variant must bind each name to the same field");
+                    } else if ps.first().is_some_and(pat_binds) && let Some(i) = conflicting_fields(ps, en) {
+                        self.diags.error("E116", ps.span(i), "a repeated variant must bind each name to the same field");
                     }
                 }
             }
@@ -189,9 +189,9 @@ impl Checker<'_> {
 }
 
 // The tag alone selects which fields to bind and which to close.
-fn conflicting_fields(ps: &[Pattern], en: &EnumInfo) -> bool {
+fn conflicting_fields(ps: &[Pattern], en: &EnumInfo) -> Option<usize> {
     let mut seen = fx::FxMap::default();
-    ps.iter().any(|p| {
+    ps.iter().position(|p| {
         let Pattern::Variant { name, binds, .. } = p else { return false };
         let Some(tag) = en.variant_index(name) else { return false };
         seen.insert(tag, binds).is_some_and(|prior| prior != binds)

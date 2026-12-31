@@ -309,7 +309,42 @@ pub enum Pattern {
         dot: bool,
         binds: Vec<String>,
     },
-    Or(Vec<Pattern>),
+    Or(Alternatives),
+}
+
+/// Keep source spans on the list so a single pattern needs no extra storage.
+#[derive(Debug, Clone, Default)]
+pub struct Alternatives {
+    items: Vec<Pattern>,
+    spans: Vec<Span>,
+}
+
+impl Alternatives {
+    pub fn push(&mut self, pattern: Pattern, span: Span) {
+        self.items.push(pattern);
+        self.spans.push(span);
+    }
+
+    pub fn span(&self, index: usize) -> Span {
+        self.spans[index]
+    }
+}
+
+impl std::ops::Deref for Alternatives {
+    type Target = Vec<Pattern>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl<'a> IntoIterator for &'a Alternatives {
+    type Item = &'a Pattern;
+    type IntoIter = std::slice::Iter<'a, Pattern>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
 }
 
 #[derive(Debug, Clone)]

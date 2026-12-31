@@ -1,13 +1,19 @@
-use crate::ast::Pattern;
+use crate::ast::{Alternatives, Pattern};
 use crate::lexer::TokKind;
 use crate::parser::Parser;
 
 impl Parser<'_> {
     pub(super) fn parse_pattern(&mut self, indents: &mut usize) -> Pattern {
+        let start = self.cur().span;
         let first = self.parse_single_pattern();
         if !self.eat_pattern_separator(indents) { return first; }
-        let mut items = vec![first, self.parse_single_pattern()];
-        while self.eat_pattern_separator(indents) { items.push(self.parse_single_pattern()); }
+        let mut items = Alternatives::default();
+        items.push(first, start);
+        loop {
+            let start = self.cur().span;
+            items.push(self.parse_single_pattern(), start);
+            if !self.eat_pattern_separator(indents) { break; }
+        }
         Pattern::Or(items)
     }
 

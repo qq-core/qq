@@ -234,9 +234,9 @@ struct Pat:
  kind uint
  s str
  ival uint
- neg bool
+ neg bool,line word
  ival2 uint
- neg2, incl, dot, is_bool bool
+ neg2,incl,dot,is_bool bool,col word
  b_s, b_n uint
 
 Pat.range_bounds(signed bool) (uint,uint,uint): range_bounds_mask(signed,~0)

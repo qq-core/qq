@@ -69,7 +69,16 @@ read(t Token) uint:
  }
 """
     yield "continued_bindings", bound, []
-    yield "continued_binding_names", bound.replace(".Number(n)", ".Number(m)"), [("E116", 4, 3)]
+    yield "continued_binding_names", bound.replace(".Number(n)", ".Number(m)"), [("E116", 5, 7)]
+    yield "continued_variant", bound.replace(".Number(n)", ".Missing(n)"), [("E107", 5, 7)]
+    yield "continued_arity", bound.replace(".Number(n)", ".Number(n,m)"), [("E111", 5, 7)]
+    yield "continued_literals", """read(b byte) uint:
+ match b:
+  0
+   | 256
+   | true: 1
+  _: 0
+""", [("E116", 4, 6), ("E116", 5, 6)]
     for name, form in (("value", str), ("statement", statement)):
         yield name, form(PAD), [("E016", 5, 10), ("E016", 10, 4)]
         yield name + "_nested", form(NESTED), [("E016", 5, 10), ("E016", 11, 4)]
@@ -158,12 +167,11 @@ enum Pair: Left(Part,Part), Right(Part,Part)
 f(pair Pair):
  match pair:
 """
-    conflict = [("E116", 6, 3)]
     for name, arm, expected in (
         ("same", ".Left(a,_) | .Right(_,a) | Pair.Left(a,_): _=a.n", []),
-        ("shift", ".Left(a,_) | .Right(_,a) | Pair.Left(_,a): _=a.n", conflict),
-        ("later", ".Left(a,_) | .Right(_,a) | Right(a,_): _=a.n", conflict),
-        ("swap", ".Left(a,b) | .Left(b,a): _=a.n+b.n", conflict),
+        ("shift", ".Left(a,_) | .Right(_,a) | Pair.Left(_,a): _=a.n", [("E116", 6, 30)]),
+        ("later", ".Left(a,_) | .Right(_,a) | Right(a,_): _=a.n", [("E116", 6, 30)]),
+        ("swap", ".Left(a,b) | .Left(b,a): _=a.n+b.n", [("E116", 6, 16)]),
         ("ignored", ".Left | .Left(_,_): return", []),
     ):
         yield "repeat_" + name, parts + "  " + arm + "\n  _: return\n", expected

@@ -41,9 +41,9 @@ def check(tool, work):
         return subprocess.run([tool, *flags, source.name], cwd=work, env=settings,
                               capture_output=True, text=True, timeout=20)
 
-    alternatives = ("some(v)", "Some(v)", "some(v) | Some(v)",
-                    "Present(v) | some(v)", "some(v) | Present(v)", "_ | some(v)")
-    invalid = (STMT, *(VALUE.replace("some(v)", arm) for arm in alternatives),
+    alternatives = ("@some(v)", "@Some(v)", "@some(v) | Some(v)",
+                    "@Present(v) | some(v)", "@some(v) | Present(v)", "_ | @some(v)")
+    invalid = (STMT, *(VALUE.replace("@some(v)", arm) for arm in alternatives),
                STMT.replace("return v", "return @missing"))
     for text in invalid:
         line, col = site(text, "@")
