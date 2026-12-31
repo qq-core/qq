@@ -30,3 +30,19 @@ _write(g *CGen,id uint,expr bool) uses alloc mem:
  else:
   out=&g.out
   _append(out,names,id)
+
+// SysV AMD64 defines only the low byte of a Boolean argument.
+// An empty asm with a byte output keeps Clang from testing the upper bits.
+const _BOOL_START="#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)\n__asm__(\"\" : \"+r\"("
+const _BOOL_END="));\n#endif\n"
+
+pkg bool_wrapper(out *Buf,name str) uses alloc mem:
+ bf_w(out,_BOOL_START);bf_w(out,name);bf_w(out,_BOOL_END)
+
+pkg bool_entry(g *CGen,fid uint) uses alloc mem:
+ if !g.usage.addressed[fid]: return
+ f=g.sm.fns[fid]
+ if f.cap_n!=0: return
+ for i..f.par_n:
+  if g.sm.fparams[f.par_s+i].ty==T_BOOL:
+   w(g,_BOOL_START);w_lv(g,i);w(g,_BOOL_END)

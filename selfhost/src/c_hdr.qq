@@ -409,7 +409,8 @@ _emit_wrapper_fn(p const *AbiPlan,sm *Sema,fid uint,b *str.Buf,private_name bool
  b.push(" {\n")
  for pi..f.par_n:
   fp = sm.fparams[f.par_s + pi]; pn = _c_param(p, &sm.ctx.sp, fp.name, pi); pt = sm.tys[fp.ty]
-  if pt.kind == K_STR:
+  if pt.kind==K_BOOL: cgen_cty.bool_wrapper(b,pn)
+  elif pt.kind==K_STR:
    b.push("    qqt_str __qqw_a"); b.push_u64(pi); b.push(" = { (uint8_t *)(uintptr_t)"); b.push(pn); b.push(".ptr, "); b.push(pn); b.push(".len };\n")
   elif pt.kind == K_BYTES || (pt.kind == K_SLICE && pt.a == T_U8):
    b.push("    qqt_str __qqw_a"); b.push_u64(pi); b.push(" = { (uint8_t *)(uintptr_t)"); b.push(pn); b.push(".ptr, "); b.push(pn); b.push(".len };\n")

@@ -467,7 +467,7 @@ def main() -> None:
                     (e["code"], e["line"], e["col"], e["msg"]) for e in errors
                 ))
             fixtures = {"records": (ABI_ROUNDTRIP, ABI_C), "erased": ERASED, "restored": RESTORED, "word": WORD}
-            if stage == "stage0" and sys.platform == "linux" and platform.machine() == "x86_64":
+            if sys.platform == "linux" and platform.machine() == "x86_64":
                 fixtures["register"] = bool_cases(x64=True)["bool_erased"]
             for name, fixture in fixtures.items():
                 route = f"{stage}-{name}"

@@ -452,7 +452,7 @@ _emit_fn_sig(g *CGen, fid uint):
  if !any: w(g, "void")
  wb(g, ')')
 
-pkg emit_fn_header(g *CGen,fid uint) {_emit_fn_sig(g,fid);w(g," {\n")}
+pkg emit_fn_header(g *CGen,fid uint) {_emit_fn_sig(g,fid);w(g," {\n");cgen_cty.bool_entry(g,fid)}
 _emit_fn_decls(g *CGen, r *reach.Reach):
  use name=str.buf_new()
  for i..g.sm.fns.len:
@@ -485,7 +485,7 @@ _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
   if !r.fn_live[i]: continue
   f=sm.fns[i];start=g.out.len
   if g.has_lines(): emit_line_dir(g,f.file,f.line)
-  _emit_fn_sig(g, i); w(g, " {\n")
+  emit_fn_header(g,i)
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    if g.has_lines(): emit_line_dir(g,f.file,f.line)
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
