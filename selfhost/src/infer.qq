@@ -265,8 +265,9 @@ _pending_owned(fc *FnCtx,pt,at uint) bool uses alloc:
  true
 
 _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint,literal_hint bool=true,
- recover_lambda bool=false,probe_args ?*Vec<uint>=none,fdid uint=NO) ?Vec<uint> uses alloc mem io:
- ts=fd.tp_s;tn=fd.tp_n;variant=mi==NO
+ recover_lambda bool=false,probe_args ?*Vec<uint>=none,fdid uint=NO,
+ rs uint=0,rn uint=0) ?Vec<uint> uses alloc mem io:
+ ts=fd.tp_s;tn=fd.tp_n;variant=fdid==NO
  narg=fc.sm.ctx.explicit_args(ex)
  targs=vec.filled<uint>(tn,NO)
  use waiting=Vec<word>{}
@@ -276,13 +277,13 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
  ret,want=infer_unify.result_shape(fc.sm,fd.ret,exp)
  context=literal_hint&&ret!=NO
- fc.report=false;fc.in_probe=true;has_lam=false;delayed=false;pending=false
+ fc.report=false;fc.in_probe=true;lambdas=0;delayed=false;pending=false
  for pass..2:
   lit_pass=pass==1
   if lit_pass&&!delayed: break
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i];k=ctx.exprs[ca.val].kind
-   if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {has_lam=true;continue}
+   if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {if !lit_pass {lambdas+=1};continue}
    lit=k in EK_INT,EK_FLOAT,EK_NONE
    if lit&&!lit_pass {delayed=true;continue}
    pt=_param(ctx,fd,ca,i,variant)
@@ -314,12 +315,15 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
     unify_type(fc.sm,pt,at,ts,tn,&targs)
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
  if ret!=NO: unify_type(fc.sm,ret,want,ts,tn,&targs)
- if has_lam&&!pending:
+ if lambdas!=0&&!pending:
+  // Deferred callbacks all see the bindings from ordinary arguments and the result.
+  use preset=if lambdas>1: vec.from<uint>(targs[..]) else: Vec<uint>{}
+  loc=SourceLoc{ex.file ex.line ex.col}
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i]
    if !_defer_lambda(ctx,ca.val): continue
    pt=_param(ctx,fd,ca,i,variant)
-   hint=if pt!=NO: callable_hint(fc,pt,ts,tn,&targs,ex.file,ex.line,ex.col) else: NO
+   hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
    if at==T_VOID||_pending_owned(fc,pt,at) {pending=true;continue}
    if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs)
@@ -335,7 +339,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    if infer_unify.unresolved_arg(sm,sm.einfo[ca.val].ty)&&infer_unify.missing_arg(ctx,pt,ts,tn,&targs):
     missing=true;break
  if pending||missing:
-  if missing||waiting.len!=0: *provisional=infer_unify.partial_named_call(fc,id,fdid,mi,&targs)
+  if missing||waiting.len!=0: *provisional=infer_unify.partial_named_call(fc.sm,id,fdid,mi,&targs,rs,rn)
   if missing&&!fd.has_err:
    if args=probe_args:
     for ty in targs:
@@ -343,7 +347,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
      for arg in targs: args.push(if arg==NO: T_ERR else: arg)
      break
   targs.close();return none
- if recover_lambda&&has_lam&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
+ if recover_lambda&&lambdas==1&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
  for i..tn:
   if targs[i]==NO:
    targs[i]=if variant||narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
@@ -419,22 +423,19 @@ try_infer_method_call(fc *FnCtx,id uint,ex Expr,rid uint,is_self bool,
  if fd.tp_n==0: return NO
  if !is_self: _=cexpr.check_expr(fc,fc.sm.ctx.exprs[ex.a].a,NO)
  sm=fc.sm;ctx=sm.ctx;is_e=rid>=RECV_ENUM
- os=fc.sub_s;on=fc.sub_n
- fc.sub_s=sm.substs.len;fc.sub_n=0
+ rs=sm.substs.len;rn=0
  is_m=if is_e: sm.enums[rid - RECV_ENUM].is_mono else: sm.structs[rid].is_mono
  if is_m&&fd.rtp_n > 0:
   orig_s=if is_e: sm.enums[rid - RECV_ENUM].orig_s else: sm.structs[rid].orig_s
   orig_n=if is_e: sm.enums[rid - RECV_ENUM].orig_n else: sm.structs[rid].orig_n
   mono.bind_receiver(sm,orig_s,orig_n,fd.rtp_s,fd.rtp_n)
-  fc.sub_n=fd.rtp_n
+  rn=fd.rtp_n
  elif is_m:
   di=if is_e: sm.enums[rid - RECV_ENUM].decl_idx else: sm.structs[rid].decl_idx
-  fc.sub_s=if is_e: sm.enums[rid - RECV_ENUM].sub_s else: sm.structs[rid].sub_s
-  fc.sub_n=ctx.decls[di].b
+  rs=if is_e: sm.enums[rid - RECV_ENUM].sub_s else: sm.structs[rid].sub_s
+  rn=ctx.decls[di].b
  provisional=T_VOID;use probe_args=Vec<uint>{}
- inferred=_infer_targs(fc,id,&ex,&fd,exp,tmi,&provisional,literal_hint,probe_args=&probe_args,fdid=fdid)
- fc.sub_s=os;fc.sub_n=on
- targs=inferred else {
+ targs=_infer_targs(fc,id,&ex,&fd,exp,tmi,&provisional,literal_hint,false,&probe_args,fdid,rs,rn) else {
   if probe_args.len!=0: _probe_named_call(fc,id,ex,tmi,nm,probe_args.take(),rid,tidx)
   return _pending(fc,&ex,provisional)
  }
@@ -489,7 +490,7 @@ enum_call(fc *FnCtx,id uint,ex,ce Expr,g,exp uint,args Vec<uint>) uint uses allo
   v=sm.ctx.variants[dl.c+vi]
   fd=FnDecl{tp_s=dl.a tp_n=dl.b par_s=v.f_s par_n=v.f_n ret=NO}
   provisional=T_VOID
-  a=_infer_targs(fc,id,&ex,&fd,NO,NO,&provisional) else return _pending(fc,&ex,provisional)
+  a=_infer_targs(fc,id,&ex,&fd,NO,t.module,&provisional) else return _pending(fc,&ex,provisional)
  eid=mono.inst_enum(fc.sm,t.module,fc.sm.ctx.decls[t.decl_idx].name,a,ex.file,ex.line,ex.col,fc.report)
  if eid==NO: return ccall.check_args_err(fc,ex)
  ccall.finish_enum_call(fc,id,ex,eid,vi)

@@ -208,6 +208,45 @@ def untyped_generic_argument(compilers, source):
         require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
 
 
+def callback_hints(source):
+    (source.parent / "values.qq").write_text("""struct Item: v int
+apply<T,U>(x T, f Fn(Item,T) U) U: f(Item{10},x)
+""", encoding="utf-8")
+    source.write_text("""import values
+struct Item: v str
+struct Box<T>: val T
+struct Pair<A,B>:
+ first A
+ second ?B
+partial<T,R>(x T, f fn(Pair<T,R>) R) R: f(Pair<T,R>{x,none})
+Box<X>.apply<T,R>(x T, f fn(X,T) R) R: f(val,x)
+forward<X>(b Box<bool>, x X) uint: b.apply(x, |flag bool,v X| v).len
+boxed<T,U>(x T, f Fn(Box<T>) U) U: f(Box<T>{x})
+pair<T,U>(x T, f Fn(T[2]) U) U: f([x,x])
+owned<T,U>(x T, f OwnedFn(Box<T>) U) U: f(Box<T>{x})
+chain<T,R>(make fn() T, map fn(Box<T>) R) R: map(Box<T>{make()})
+outer<T>(s T) int: boxed(21 as int, |b| b.val * 2)
+main() int uses alloc:
+ assert(outer("text")==42)
+ assert(partial("abc", |p| p.first).len==3)
+ assert(forward(Box<bool>{true},"abc")==3)
+ assert(pair(21 as int, |a| a[0]+a[1])==42)
+ assert(owned(21 as int, move |b| { b.val * 2 })==42)
+ assert(values.apply(32 as int, |it,x| it.v+x)==42)
+ assert(chain(map=|b Box<str>| b.val,make=|| "abc").len==3)
+ 0
+""", encoding="utf-8")
+
+
+def check_and_run(compilers, source):
+    for exe in compilers:
+        for mode in ((), ("--safety-cfg-cutover",)):
+            check(exe, source, mode=mode)
+        for target in ("interp", "native"):
+            result = invoke(exe, source, "run", "-t", target)
+            require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -231,12 +270,17 @@ def main():
             require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
         source.write_text(OPTIONAL_TAIL, encoding="utf-8")
-        for exe in compilers:
-            for mode in ((), ("--safety-cfg-cutover",)):
-                check(exe, source, mode=mode)
-            for target in ("interp", "native"):
-                result = invoke(exe, source, "run", "-t", target)
-                require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
+        check_and_run(compilers, source)
+        callback_hints(source)
+        check_and_run(compilers, source)
+        for call in ('|| "ok", |b| b.val', 'map=|b| b.val, make=|| "ok"'):
+            source.write_text(f"""struct Box<T>: val T
+chain<T,R>(make fn() T, map fn(Box<T>) R) R: map(Box<T>{{make()}})
+probe() uint: chain({call}).len
+""", encoding="utf-8")
+            for exe in compilers:
+                for mode in ((), ("--safety-cfg-cutover",)):
+                    check(exe, source, ((3, "E109"), (3, "E116")), mode)
         generic_value_attribution(compilers, source)
         untyped_generic_argument(compilers, source)
         # Stage 0 separately instantiates read<uint> before the callback settles.

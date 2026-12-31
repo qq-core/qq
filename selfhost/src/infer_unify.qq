@@ -106,15 +106,14 @@ pkg needs_named_payload(ctx const *Ctx,source word,tp_s,tp_n uint,args const *Ve
 
 // Keep the declared result and the known payloads available to other bodies.
 // A provisional signature does not create a generic specialization.
-pkg partial_named_call(fc *FnCtx,id,fdid,mi uint,args const *Vec<uint>) uint uses alloc mem io:
+pkg partial_named_call(sm *Sema,id,fdid,mi uint,args const *Vec<uint>,rs,rn uint) uint uses alloc mem io:
  if fdid==NO: return T_VOID
- sm=fc.sm;fd=sm.ctx.fndecls[fdid]
- method=fd.recv.len!=0
+ fd=sm.ctx.fndecls[fdid]
  ss=mono.push_subst(sm,fd.tp_s,args[..]);sn=fd.tp_n
  for i..sn: if args[i]==NO: sm.substs[ss+i].ty=T_ERR
- if method&&fc.sub_n!=0:
-  sm.substs.extend_from_within(fc.sub_s,fc.sub_s+fc.sub_n)
-  sn+=fc.sub_n
+ if rn!=0:
+  sm.substs.extend_from_within(rs,rs+rn)
+  sn+=rn
  if fd.has_err:
   at=SourceLoc{fd.file fd.line fd.col}
   tags,items=err_payload.gather(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,at,ss=ss,ns=sn,report=false,partial=true)
@@ -150,38 +149,50 @@ _unify_payload_types(sm *Sema,source word,actual erased.Contract,tp_s,tp_n uint,
   ty=err_payload.named(sm,actual.start,actual.n,ctx.strs[slot])
   unify_type(sm,te,ty,tp_s,tp_n,out)
 
-_try_subst_hint(fc *FnCtx,te_id,tp_s,tp_n uint,targs *Vec<uint>,fi,ln,col uint) uint uses alloc mem io:
- sm=fc.sm;te=sm.ctx.tys[te_id]
+// A bare parameter shadows a module type even while its argument is unknown.
+// Nested types can still supply fields or parameters that are already known.
+struct _CallbackHint:
+ module,tp_s,rs,rn,ss,sn uint
+ at SourceLoc
+
+_try_subst_hint(sm *Sema,te_id uint,h *_CallbackHint,args const *Vec<uint>) uint uses alloc mem io:
+ te=sm.ctx.tys[te_id]
  if te.kind==TE_NAMED:
-  for i..tp_n:
-   if sm.ctx.strs[tp_s+i]==te.s: return if targs[i]!=NO: targs[i] else: T_ERR
-  return mono.resolve_ty(sm,fc.module,te_id,fc.sub_s,fc.sub_n,fi,ln,col,false)
- if te.kind==TE_PTR:
-  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
-  return if it==T_ERR: T_ERR else: sm.mk_ptr(te.flag,it)
- if te.kind==TE_SLICE:
-  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
-  return if it==T_ERR: T_ERR else: sm.mk_slice(it,te.flag)
- if te.kind==TE_OPT:
-  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
-  return if it==T_ERR: T_ERR else: sm.mk_opt(it)
+  for i..args.len:
+   if sm.ctx.strs[h.tp_s+i]==te.s: return if args[i]!=NO: args[i] else: T_ERR
+  return mono.resolve_ty(sm,h.module,te_id,h.rs,h.rn,h.at.file,h.at.line,h.at.col,false)
+ if te.kind in TE_PTR,TE_SLICE,TE_OPT:
+  it=_try_subst_hint(sm,te.a,h,args)
+  if it==T_ERR: return T_ERR
+  if te.kind==TE_PTR: return sm.mk_ptr(te.flag,it)
+  if te.kind==TE_SLICE: return sm.mk_slice(it,te.flag)
+  return sm.mk_opt(it)
  if te.kind==TE_TUPLE:
   es=vec.with_cap<uint>(te.b)
   for i..te.b:
-   et=_try_subst_hint(fc,sm.ctx.ids[te.a+i],tp_s,tp_n,targs,fi,ln,col)
+   et=_try_subst_hint(sm,sm.ctx.ids[te.a+i],h,args)
    if et==T_ERR {es.close();return T_ERR}
    es.push(et)
-  r=tuple_chk.intern_tuple(sm,es);return r
- mono.resolve_ty(sm,fc.module,te_id,fc.sub_s,fc.sub_n,fi,ln,col,false)
+  return tuple_chk.intern_tuple(sm,es)
+ if h.ss==NO:
+  h.ss=sm.substs.len
+  for i,ty in args:
+   if ty!=NO: _=mono.push_subst(sm,h.tp_s+i,[ty])
+  if h.rn!=0: sm.substs.extend_from_within(h.rs,h.rs+h.rn)
+  h.sn=sm.substs.len-h.ss
+ mono.resolve_ty(sm,h.module,te_id,h.ss,h.sn,h.at.file,h.at.line,h.at.col,false)
 
-pkg callable_hint(fc *FnCtx,te_id,tp_s,tp_n uint,targs *Vec<uint>,fi,ln,col uint) uint uses alloc mem io:
- sm=fc.sm;te=sm.ctx.tys[te_id]
+pkg callable_hint(sm *Sema,mi,te_id,tp_s uint,args const *Vec<uint>,rs,rn uint,at SourceLoc) uint uses alloc mem io:
+ te=sm.ctx.tys[te_id]
  if te.kind!=TE_FNPTR&&te.kind!=TE_CLOSURE: return NO
+ ef=if te.kind==TE_CLOSURE: closure.parse_eff_str(te.s,sm.ctx,at.file,at.line,at.col,false) else: 0
+ h=_CallbackHint{mi tp_s rs rn NO 0 at}
  ps=vec.with_cap<uint>(te.b)
- for i..te.b: ps.push(_try_subst_hint(fc,sm.ctx.ids[te.a+i],tp_s,tp_n,targs,fi,ln,col))
+ for i..te.b: ps.push(_try_subst_hint(sm,sm.ctx.ids[te.a+i],&h,args))
  p_s=sm.push_tids(&ps);p_n=ps.len;ps.close()
- rt=if te.c==NO: T_VOID else: _try_subst_hint(fc,te.c,tp_s,tp_n,targs,fi,ln,col)
+ rt=if te.c==NO: T_VOID else: _try_subst_hint(sm,te.c,&h,args)
+ // Keep substitutions appended for any new nested specialization.
+ if h.ss!=NO&&sm.substs.len==h.ss+h.sn: sm.substs.len=h.ss
  if te.kind==TE_FNPTR: return sm.mk_fnptr(p_s,p_n,rt)
- ef=closure.parse_eff_str(te.s,sm.ctx,fi,ln,col,false)
  // The result can still be unknown when it depends on the callback itself.
  sm.mk_closure(p_s,p_n,rt,ef)
