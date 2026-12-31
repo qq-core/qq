@@ -127,7 +127,7 @@ main() uses mem panic alloc state:
  slot.retire(&p,0,0)
  assert((p as uint)==0&&retired==3+n-start)
 """
-# The prefix length and every payload word are independent symbolic inputs.
+# Both prefix lengths and all payload words are independent symbolic inputs.
 # Each eight-byte slot has padding between the tag and the payload.
 # The two live slot pointers may compare equal at runtime.
 OWNER_ROTATE = """import _core_unsafe as slot
@@ -136,39 +136,41 @@ mut closes=0
 mut trace=0
 struct Owner: id byte,payload u32
 Owner.close() uses state panic:
- assert(id>0&&id<=4)
+ assert(id>0&&id<=6)
  closes++
  trace=trace*8+(id as uint)
 main() uses mem panic alloc state:
- n=nondet_uint()%4
- p=slot.storage<Owner>(3)
- payload u32[3]
- for i..3:
+ n=nondet_uint()%4; width=nondet_uint()%6
+ p=slot.storage<Owner>(5)
+ payload u32[5]
+ for i..5:
   payload[i]=nondet_uint() as u32
   store(p+i*Owner.size,Owner{(i+1) as byte,payload[i]})
  x=nondet_uint() as u32
- old=slot.replace(p,Owner{4 x})
- assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==4&&p.payload==x)
+ old=slot.replace(p,Owner{6 x})
+ assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==6&&p.payload==x)
  same=(nondet_uint()&1)==0
  other=if same: p else: &old
  trust {slot.swap(p,other)}
  if same:
-  assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==4&&p.payload==x)
+  assert(closes==0&&old.id==1&&old.payload==payload[0]&&p.id==6&&p.payload==x)
   slot.swap(p,&old)
- assert(closes==0&&old.id==4&&old.payload==x)
+ assert(closes==0&&old.id==6&&old.payload==x)
  slot.rotate_right(p[..n])
+ slot.reverse(p[..width])
  assert(closes==0)
  expected=0
- for i..3:
-  src=if i>=n: i elif i==0: n-1 else: i-1
+ for i..5:
+  j=if i<width: width-1-i else: i
+  src=if j>=n: j elif j==0: n-1 else: j-1
   q=p+i*Owner.size
   assert(q.id as uint==src+1)
   assert(q.payload==payload[src])
   expected=expected*8+src+1
- slot.retire(&p,0,3)
- assert(closes==3&&trace==expected)
+ slot.retire(&p,0,5)
+ assert(closes==5&&trace==expected)
  old.close()
- assert(closes==4&&trace==expected*8+4)
+ assert(closes==6&&trace==expected*8+6)
 """
 EXCHANGE_OWNER = """extern nondet_uint() uint uses mem
 mut trace=0
