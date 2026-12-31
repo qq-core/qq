@@ -77,7 +77,10 @@ def check_help(qq, work, *, seed=False):
         assert run(*args, status=2).stderr == retired
     if seed:
         assert run("help", "api").stdout == api_hint
-        assert run("help", "__unknown_command__").stdout == top
+        for name in ("", "__unknown_command__"):
+            bad = run("help", name, status=2)
+            if bad.stderr != f"qq help: unknown command '{name}'\n".encode():
+                raise AssertionError(bad)
         return
     assert run("help", "api", status=2).stderr == retired
     commands = ("build run test t d check c sigs s explain sym find std impact refs context x "
@@ -219,6 +222,11 @@ def check_stage0_topics(qq, qqc, root):
             if actual != page:
                 raise AssertionError((args, actual))
 
+    for topic in ("std", "s", "lsp", "ownership", "why", "version", "help", "dapx", ""):
+        direct = run(pure, "help", topic)
+        expected = 2 if topic in ("dapx", "") else 0
+        if direct[0] != expected or run(seed, "help", topic) != direct:
+            raise AssertionError((topic, direct))
     invalid = ("dap", "--adapter", "unknown")
     bad = run(pure, *invalid)
     if bad[0] != 2 or run(seed, *invalid) != bad:

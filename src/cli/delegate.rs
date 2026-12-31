@@ -132,6 +132,9 @@ pub(super) fn native_help(args: &[String]) -> Option<&str> {
     let (first, rest) = args.split_first()?;
     let topic = first == "help";
     let cmd = if topic { rest.first()? } else { first }.as_str();
+    if topic && matches!(cmd, "help" | "-h" | "--help" | "version") {
+        return Some(cmd);
+    }
     if !matches!(cmd, "init" | "check" | "sigs" | "ir" | "build" | "run" | "test") {
         return None;
     }
@@ -176,11 +179,29 @@ pub(super) fn try_delegate_selfhost(args: &[String]) -> Option<i32> {
     ))
 }
 
+pub(super) fn selfhost_command(cmd: &str) -> bool {
+    matches!(cmd,
+        "c" | "d" | "m" | "s" | "t" | "v" | "x" | "serve" | "explain" | "find" | "guide" | "ownership" | "get"
+        | "add" | "rm" | "sync" | "tidy" | "list" | "pkg-verify" | "pkg-audit" | "cache" | "info" | "vendor"
+        | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "dap" | "lsp" | "refactor" | "update" | "view"
+        | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost"
+    )
+}
+
 pub(super) fn delegate_selfhost(args: &[String]) -> i32 {
     if let Some(status) = try_delegate_selfhost(args) {
         return status;
     }
-    let cmd = args.first().map_or("", String::as_str);
+    let cmd = match args {
+        [help, topic, ..] if help == "help" => {
+            if !selfhost_command(topic) {
+                eprintln!("qq help: unknown command '{topic}'");
+                return 2;
+            }
+            topic.as_str()
+        }
+        _ => args.first().map_or("", String::as_str),
+    };
     eprintln!(
         "qq (stage0 seed): '{cmd}' is implemented in pure qq. Run \
                    ./selfhost/bootstrap.sh --install to build bin/qq"

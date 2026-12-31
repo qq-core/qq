@@ -74,14 +74,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
             stdout.print(format_args!("{api_hint}\n"));
             0
         }
-        "help"
-            if matches!(
-                args.get(1).map(String::as_str),
-                Some("dap" | "doc" | "guide" | "verify" | "v" | "lint" | "doctor" | "bench" | "profile" | "pkg-audit")
-            ) =>
-        {
-            delegate_selfhost(&[args[1].clone(), "--help".into()])
-        }
+        "help" if args.len() > 1 => delegate_selfhost(&args),
         "-h" | "--help" | "help" => {
             print_usage(Some(stdout));
             0
@@ -103,12 +96,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "run" => cmd_run(&args[1..]),
         "test" if test::should_delegate(&args[1..]) => delegate_selfhost(&args),
         "test" => test::cmd_test(&args[1..], stdout),
-        "c" | "d" | "m" | "s" | "t" | "v" | "x" | "serve" | "explain" | "find" | "guide" | "ownership" | "get"
-        | "add" | "rm" | "sync" | "tidy" | "list" | "pkg-verify" | "pkg-audit" | "cache" | "info" | "vendor"
-        | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "dap" | "lsp" | "refactor" | "update" | "view"
-        | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost" => {
-            delegate_selfhost(&args)
-        }
+        cmd if delegate::selfhost_command(cmd) => delegate_selfhost(&args),
         other => {
             eprintln!("qqc: unknown subcommand '{other}'");
             print_usage(None);
