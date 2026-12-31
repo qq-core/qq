@@ -216,16 +216,20 @@ class ScheduleTest(unittest.TestCase):
                 flagship.main()
             pin.assert_not_called()
 
-    def test_comparison_rejects_sustained_activity_after_saving_verified_batches(self):
-        # Every sample is within 5%, but the same unused thread is busy 2% of each request span.
+    def test_comparison_retains_verified_batches_when_isolation_fails(self):
+        # Each sample stays within 5%. Sustained 2% activity must take precedence over a missing peak.
+        self.check_failed_comparison(2)
+        self.check_failed_comparison(0)
+
+    def check_failed_comparison(self, busy):
         def replay(out, cfg, manifest, jobs, *, full, pause):
             rows = []
             for i, job in enumerate(jobs):
                 ns = i * 2_000_000_000
                 times = [ns + t for t in (1, 2, 3, 1_200_000_003, 1_200_000_004, 1_200_000_005)]
-                counters = {"2": [i * 2, ns, i * 2 + 2, ns + 20_000_000]}
+                counters = {"2": [i * busy, ns, (i + 1) * busy, ns + busy * 10_000_000]}
                 rows.append(dict(id=job, relative_trace_sha256=str(i), server_cpus=[0], load_cpus=[1], span_s=1,
-                                 client_usage=dict(wall_ns=1_100_000_000),
+                                 client_usage=dict(wall_ns=1_100_000_000), vmhwm_kib=None if i == 9 else 512,
                                  sibling_counters=dict(window_ns=times, counters=counters)))
             if not full:
                 (out / "samples.ndjson").write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -247,13 +251,17 @@ class ScheduleTest(unittest.TestCase):
                   patch.object(os, "sched_setaffinity", create=True), patch.object(os, "sysconf", return_value=100),
                   patch.object(run, "verify_rows", side_effect=replay),
                   patch.object(run, "validate", return_value="a" * 64),
-                  patch.object(sys, "stderr", new_callable=StringIO) as error,
-                  self.assertRaises(SystemExit) as stopped):
-                run.main()
-            self.assertEqual(stopped.exception.code, 2)
-            reason = json.loads(error.getvalue().split("limit. ")[1])
-            self.assertEqual(reason["samples_over_limit"], [])
-            self.assertEqual(reason["groups_over_limit"]["all"], [2])
+                  patch.object(sys, "stderr", new_callable=StringIO) as error):
+                if busy:
+                    with self.assertRaises(SystemExit) as stopped:
+                        run.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                    reason = json.loads(error.getvalue().split("limit. ")[1])
+                    self.assertEqual(reason["samples_over_limit"], [])
+                    self.assertEqual(reason["groups_over_limit"]["all"], [2])
+                else:
+                    with self.assertRaisesRegex(ValueError, "Missing server VmHWM in 1 of 20"):
+                        run.main()
             self.assertEqual(run.read(out / "complete.json"), run.seal(out, 20))
             self.assertEqual(len(run.recorded(out)), 20)
 

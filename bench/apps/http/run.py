@@ -201,6 +201,12 @@ def record_csv(seen, index, sample):
     require(first == index, (index, "repeated HTTP CSV from batch", first))
 
 
+def check_vmhwm(rows, *, required):
+    missing = sum(row["vmhwm_kib"] is None for row in rows)
+    require(not required or not missing, f"Missing server VmHWM in {missing} of {len(rows)} HTTP batches")
+    return not missing
+
+
 def verify_rss(row, hw, index):
     page_size = rss_page_size(hw)
     require(valid_rss(None, page_size), "invalid RSS page size")
@@ -288,7 +294,7 @@ def main():
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--comparison", action="store_true",
-                        help="require qq, a reference server and verified sibling limits on completion")
+                        help="require qq, a reference server, server VmHWM and verified sibling limits")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
     args = parser.parse_args()
@@ -450,6 +456,7 @@ def main():
     if args.comparison:
         sibling_activity.require_comparison(settings, args.rounds % block_size(names) == 0)
         sibling_activity.check_limits(parser, settings, rows)
+        check_vmhwm(rows, required=True)
 
 
 if __name__ == "__main__":

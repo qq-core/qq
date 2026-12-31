@@ -118,6 +118,9 @@ class SiblingActivityTest(unittest.TestCase):
             (12, 4, "missing", "pilot", 512, 512, None, False),
             (12, 4, "no_unused_siblings", "qualified", 512, 508, 512, False),
             (12, 4, "passed", "qualified", 508, 512, 512, False),
+            (12, 4, "passed", "pilot", None, 512, 512, False),
+            (12, 4, "passed", "qualified", 516, None, 512, False),
+            (12, 4, "passed", "qualified", 516, 512, None, False),
             (12, 4, "passed", "qualified", 516, 512, 512, True),
         ):
             with self.subTest(rounds=rounds, servers=servers, cpu=cpu), TemporaryDirectory() as tmp:
@@ -154,6 +157,9 @@ class SiblingActivityTest(unittest.TestCase):
                     argv.append("--require-isolation")
                     if status == "qualified":
                         report.main()
+                    elif expected["balanced"] and servers > 1 and cpu == "passed":
+                        with self.assertRaisesRegex(ValueError, "Missing server VmHWM"):
+                            report.main()
                     else:
                         with self.assertRaisesRegex(ValueError, "balanced full|no HTTP sibling"):
                             report.main()

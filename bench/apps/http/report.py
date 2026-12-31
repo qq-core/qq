@@ -13,8 +13,8 @@ from check import bodies, require, workload
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
 from apps.flagship import identity_json
 from apps.http import sibling_activity
-from apps.http.run import (block_size, load_worker_count, read, read_settings, schedule, seal, verify,
-                           verify_controls, verify_rows)
+from apps.http.run import (block_size, check_vmhwm, load_worker_count, read, read_settings, schedule, seal,
+                           verify, verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
 PEAK_RSS = ("vmhwm_kib", "peak_kib")
@@ -338,7 +338,7 @@ def main():
                              "at or after the latest completion "
                              "of a request with recorded connection setup, including replies during batch drain")
     parser.add_argument("--require-isolation", action="store_true",
-                        help="require a balanced full comparison with verified sibling observations")
+                        help="require a balanced full comparison with server VmHWM and verified sibling observations")
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
@@ -367,11 +367,12 @@ def main():
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file,
                        after_first_replies=args.after_first_replies)
     cpu, note = sibling_activity.check_limits(parser, cfg, rows)
+    memory_complete = check_vmhwm(rows, required=args.require_isolation)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:
         status = "smoke" if cfg["smoke"] else "pilot"
-        if full and cpu != "missing":
+        if full and cpu != "missing" and memory_complete:
             status = "qualified"
         comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
                           servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu,
