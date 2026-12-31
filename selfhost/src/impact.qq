@@ -21,7 +21,10 @@ Graph._build(sm *Sema,conservative bool,known ?const *Calls=none):
   walk = reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&no_arrays wl=&calls for_impact=true watch_calls=conservative}
   id = n - k - 1
   if saved=known:
-   start=saved.starts[id]
+   // Native records describe runtime calls. Repairing a missing list
+   // must skip unevaluated operands just like the original walk.
+   walk.runtime=true
+   start=if saved.starts.len==n: saved.starts[id] else: NO
    if start!=NO:
     for i in start+1..start+1+saved.edges[start]: _add(id,saved.edges[i])
     continue
@@ -135,7 +138,7 @@ pkg struct Calls: starts,edges Vec<uint>
 
 pkg static_graph(sm *Sema,known const *Calls) Graph uses alloc mem:
  graph=Graph{}
- graph._build(sm,false,if known.starts.len==sm.fns.len+sm.globals.len: known else: none)
+ graph._build(sm,false,known)
  graph
 
 affected(sm *Sema,decl uint,depth *Vec<uint>) uses alloc mem:

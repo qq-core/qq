@@ -163,6 +163,21 @@ def walk_without_sidecar(trial):
             "a short walk with many unreachable functions stored a sidecar")
 
 
+def repair_calls(trial):
+    # The helper has no runtime caller. An existing reachability record
+    # must not bring the operand of sizeof back into the native call graph.
+    source = "helper() uint: 1\nmain() uint:\n v=0\n" + " v+=1\n" * 512 + " sizeof(helper())+v%256\n"
+    change(trial.main, source)
+    fresh = reference(trial, 8)
+    require(trial.build(True) == fresh, "cold build changed a layout query")
+    record, = trial.cache.rglob("*.xparts")
+    sidecar, = trial.cache.rglob("*.xreach")
+    data = record.read_bytes()
+    record.unlink()
+    require(watched(trial, sidecar, True) == fresh, "repair changed a layout query")
+    require(record.read_bytes() == data, "repair changed native call dependencies")
+
+
 def long_entry(trial):
     from test_signal_linux import interrupt
 
@@ -200,7 +215,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq_reach_cache_") as directory:
         root = Path(directory).resolve()
-        for case in (replay, walk_without_sidecar, long_entry):
+        for case in (replay, walk_without_sidecar, repair_calls, long_entry):
             folder = root / case.__name__
             folder.mkdir()
             case(ReachBuild(folder, args.qq.resolve()))
