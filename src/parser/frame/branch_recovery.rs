@@ -16,6 +16,16 @@ fn indent(source: &SourceFile, token: &Token) -> usize {
     width
 }
 
+fn starts_line(source: &SourceFile, token: &Token) -> bool {
+    let (line, col) = source.line_byte_col(token.span.start);
+    source.line_text(line).get(..col - 1).is_some_and(|s| s.trim_matches([' ', '\t']).is_empty())
+}
+
+fn gap<'a>(source: &'a SourceFile, colon: Span, first: &Token) -> Option<&'a str> {
+    let old = source.src.get(colon.end as usize..first.span.start as usize)?;
+    matches!(old.trim_matches([' ', '\t']), "\n" | "\r\n").then_some(old)
+}
+
 fn closing(kind: &TokKind) -> Option<TokKind> {
     Some(match kind {
         TokKind::LParen => TokKind::RParen,
@@ -87,37 +97,89 @@ impl Parser<'_> {
             || enclosing_brace_closes_after(pairs, close)
     }
 
-    // Join only a complete, simple return on the next line. The full-file end
-    // excludes interpolation token streams with their own source offsets.
-    fn inline_return(&self, header: usize, colon: Span, start: usize) -> Option<Fix> {
-        let source = self.source?;
-        let body = &self.tokens[start..self.pos];
-        let first = body.first()?;
-        let last = body.last()?;
-        if first.kind != TokKind::Return || self.tokens.last()?.span.start as usize != source.src.len() {
-            return None;
+    // A statement after either arm could discard the result or attach to it.
+    // Anchor at the same else from both diagnostics, including a partly inline pair.
+    fn literal_pair(&self, source: &SourceFile, header: usize, start: usize) -> Option<()> {
+        let t = self.tokens;
+        let mid = if t[header].kind == TokKind::Else { header } else { self.pos };
+        if mid < 3 || t.get(mid)?.kind != TokKind::Else { return None; }
+        let line = |i: usize| source.line_number(t[i].span.start);
+        let left = mid - 2 - usize::from(t[mid - 2].kind == TokKind::Minus);
+        let right = mid + 1;
+        let end = mid + 3 + usize::from(t.get(mid + 2)?.kind == TokKind::Minus);
+        if t.get(end)?.kind != TokKind::RBrace || line(mid) != line(right) { return None; }
+
+        let row = line(left);
+        let mut head = left;
+        while head > 0 && line(head - 1) == row {
+            head -= 1;
+            match t[head].kind {
+                TokKind::If => break,
+                TokKind::Colon | TokKind::Semi | TokKind::Else | TokKind::Elif => return None,
+                _ => {}
+            }
         }
-        match body.len() {
-            2 if matches!(last.kind, TokKind::Int(_) | TokKind::Ident(_) | TokKind::True | TokKind::False | TokKind::None) => {}
-            3 if body[1].kind == TokKind::Minus && matches!(last.kind, TokKind::Int(_)) => {}
-            _ => return None,
-        }
-        let next = self.tokens[self.pos..].iter().find(|t| t.kind != TokKind::Newline)?;
-        let head = &self.tokens[header];
-        let (line, col) = source.line_byte_col(head.span.start);
-        if !source.line_text(line).get(..col - 1)?.trim_matches([' ', '\t']).is_empty()
-            || !matches!(next.kind, TokKind::RBrace | TokKind::If | TokKind::Elif | TokKind::Else | TokKind::Return
-                | TokKind::Fail | TokKind::Break | TokKind::Continue | TokKind::Int(_) | TokKind::Ident(_))
-            || indent(source, next) > indent(source, head)
-            || source.line_number(last.span.end) != source.line_number(colon.start) + 1
-            || source.line_number(next.span.start) <= source.line_number(last.span.end)
+        // A split 'else if' leaves an ambiguous branch boundary.
+        if head == 0 || t[head - 1].kind == TokKind::Else { return None; }
+        let anchor = indent(source, &t[mid]);
+        if head + 1 >= left || t[head].kind != TokKind::If || indent(source, &t[head]) != anchor
+            || indent(source, &t[end]) > anchor
         {
             return None;
         }
-        let at = colon.end as usize;
-        let old = source.src.get(at..first.span.start as usize)?;
-        if !matches!(old.trim_matches([' ', '\t']), "\n" | "\r\n") { return None; }
-        Some(Fix { line: 0, at, old: old.into(), new: " ".into() })
+        if !((header == head && start == left + 1 && self.pos == mid)
+            || (header == mid && start == right + 1 && self.pos == end)) { return None; }
+        for (h, at, next) in [(head, left, mid), (mid, right, end)] {
+            if !starts_line(source, &t[h])
+                || t[at].kind != TokKind::Colon || line(next) != line(next - 1) + 1
+                || line(at + 1) != line(next - 1)
+            {
+                return None;
+            }
+            match next - at {
+                2 if matches!(t[at + 1].kind, TokKind::Int(_) | TokKind::True | TokKind::False | TokKind::None) => {}
+                3 if t[at + 1].kind == TokKind::Minus && matches!(t[at + 2].kind, TokKind::Int(_)) => {}
+                _ => return None,
+            }
+            if line(at + 1) != line(at) {
+                if indent(source, &t[at + 1]) <= anchor { return None; }
+                gap(source, t[at].span, &t[at + 1])?;
+            }
+        }
+        Some(())
+    }
+
+    // Only the full file has reliable offsets for a whitespace edit.
+    fn inline_branch(&self, header: usize, colon: Span, start: usize, hard: bool) -> Option<Fix> {
+        let source = self.source?;
+        if self.tokens.last()?.span.start as usize != source.src.len() { return None; }
+        let body = &self.tokens[start..self.pos];
+        let first = body.first()?;
+        let old = gap(source, colon, first)?;
+        if first.kind == TokKind::Return {
+            if self.tokens[header].kind == TokKind::Else { return None; }
+            let last = body.last()?;
+            match body.len() {
+                2 if matches!(last.kind, TokKind::Int(_) | TokKind::Ident(_) | TokKind::True | TokKind::False | TokKind::None) => {}
+                3 if body[1].kind == TokKind::Minus && matches!(last.kind, TokKind::Int(_)) => {}
+                _ => return None,
+            }
+            let next = self.tokens[self.pos..].iter().find(|t| t.kind != TokKind::Newline)?;
+            let head = &self.tokens[header];
+            if !starts_line(source, head)
+                || !matches!(next.kind, TokKind::RBrace | TokKind::If | TokKind::Elif | TokKind::Else | TokKind::Return
+                    | TokKind::Fail | TokKind::Break | TokKind::Continue | TokKind::Int(_) | TokKind::Ident(_))
+                || indent(source, next) > indent(source, head)
+                || source.line_number(last.span.end) != source.line_number(colon.start) + 1
+                || source.line_number(next.span.start) <= source.line_number(last.span.end)
+            {
+                return None;
+            }
+        } else {
+            if hard { return None; }
+            self.literal_pair(source, header, start)?;
+        }
+        Some(Fix { line: 0, at: colon.end as usize, old: old.into(), new: " ".into() })
     }
 
     pub(super) fn recover_rejected_branch(&mut self, opts: FrameOpts, colon: Span, hard: bool) {
@@ -129,8 +191,8 @@ impl Parser<'_> {
         let start = self.pos;
         self.skip_rejected_branch(opts.branch_header);
         if !missing {
-            let fix = opts.branch_header.filter(|_| opts.if_branch && !opts.val_block)
-                .and_then(|header| self.inline_return(header, colon, start));
+            let fix = opts.branch_header.filter(|_| !opts.val_block)
+                .and_then(|header| self.inline_branch(header, colon, start, hard));
             self.emit_braced_indent(if hard { "E016" } else { "E010" }, colon, opts.if_branch, fix);
         }
     }

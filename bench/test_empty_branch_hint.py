@@ -78,6 +78,34 @@ def check_braced_callback(compiler: Path, source: Path):
     if rc != 0 or not row["ok"]:
         raise AssertionError((compiler, row))
 
+    # Join both values without moving a trailing comment or the sibling branch.
+    head = "call(f Fn(int) int) int: f(1)\nprobe() int: call(|n| {\n"
+    body = " if n < 0:\n  -1 // β\n else:\n  1\n"
+    raw = (head + body + "})\n").replace("\n", "\r\n").encode()
+    source.write_bytes(raw)
+    rc, row = run(compiler, source, "--fix", "--dry-run")
+    edits = []
+    for line, token in ((3, b"-1"), (5, b"1\r")):
+        at = raw.index(b":\r\n  " + token) + 1
+        edits.append({"line": line, "p": [at, at + 4], "old": "\r\n  ", "new": " "})
+    if rc != 1 or [e.get("fix") for e in row["errors"]] != edits or source.read_bytes() != raw:
+        raise AssertionError(("literal branches", compiler, row))
+    rc, row = run(compiler, source, "--fix", "--atomic")
+    if rc or row.get("fixed") != 2 or source.read_bytes() != raw.replace(b":\r\n  ", b": "):
+        raise AssertionError((compiler, row))
+    # A later expression can discard the selected value or extend the last arm.
+    for branch in (
+        " if n < 0:\n  7\n 0", " if n < 0:\n  7\n else return 0",
+        " if n < 0:\n  7\n else { 9 }\n 8", " if n < 0:\n  7\n else:\n  9\n -1",
+        " if n < 0: if n == 1: 0\n else:\n  7", " if n < 0: 0\nelse:\n  7",
+        " if n < 0: 0\n else\n if n != 3:\n  7\n else:\n  2",
+        " if n < 0:\n  7\n else: // keep\n  9",
+    ):
+        source.write_text(head + branch + "\n})\n", encoding="utf-8")
+        rc, row = run(compiler, source, "--fix", "--dry-run")
+        if rc != 1 or row.get("edits") or any("fix" in e for e in row["errors"]):
+            raise AssertionError((compiler, branch, row))
+
 
 def check_braced_handler(compiler: Path, source: Path):
     for opening, closing, code in (("", "", "E016"), ("(", ")", "E010")):
