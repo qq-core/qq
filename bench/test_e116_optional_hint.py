@@ -47,8 +47,11 @@ fallback(present bool) uint: take(maybe(present) ?? 8)
 checked(present bool) uint:
  if x=maybe(present): return take(x)
  8
+read(opt ?const *uint) uint: if p = opt: *p else: 0
 
 main() int uses panic:
+ x uint=42
+ assert(read(&x)==42 && read(none)==0)
  assert(fallback(true)==4 && fallback(false)==8)
  assert(checked(true)==4 && checked(false)==8)
  0
@@ -107,6 +110,24 @@ def check(tool, work):
             expected = [("E116", source.name, line, column, message)]
             if rows != expected:
                 raise AssertionError((tool, flags, marked, expected, rows))
+    source.write_text(
+        "read(x ?const *uint) uint: *x ?? 0\nwrite(x ?*uint): *x=1\n"
+        "plain(x ?uint) uint: *x\nnothing(x ?*void): _=*x\n"
+        "probe(x ?**Missing): _=*x\n"
+    )
+    result = run("check", "--json")
+    hint = ". Bind it with 'if p = opt:' before using '*p'"
+    expected = [
+        ("E102", 5, 7, "unknown type 'Missing'"),
+        ("E116", 1, 28, "cannot dereference optional pointer '?const *uint'" + hint),
+        ("E116", 2, 18, "cannot dereference optional pointer '?*uint'" + hint),
+        ("E116", 3, 22, "cannot dereference non-pointer type '?uint'"),
+        ("E116", 4, 22, "cannot dereference non-pointer type '?*void'"),
+        ("E116", 5, 24, "cannot dereference non-pointer type '?**<err>'"),
+    ]
+    rows = [(e["code"], e["line"], e["col"], e["msg"]) for e in json.loads(result.stdout)["errors"]]
+    if result.returncode != 1 or rows != expected:
+        raise AssertionError((tool, result))
     for program in (REPAIRS, POINTER_REPAIRS):
         source.write_text(program)
         result = run("run", "-t", "native")

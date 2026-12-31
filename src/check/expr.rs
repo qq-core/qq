@@ -279,8 +279,15 @@ impl Checker<'_> {
                     if self.require_value_layout(pt, span, ctx.report) { pt } else { self.types.error }
                 } else {
                     if ctx.report && it != self.types.error {
+                        let (kind, hint) = if let Some(ptr) = self.types.unwrap_opt(it)
+                            && let Ty::Ptr { inner, .. } = *self.types.get(ptr)
+                            && inner != self.types.void && !self.unresolved_named_arg(inner)
+                            && self.require_value_layout(inner, span, false)
+                        {
+                            ("optional pointer", ". Bind it with 'if p = opt:' before using '*p'")
+                        } else { ("non-pointer type", "") };
                         self.diags.error("E116", span,
-                            format!("cannot dereference non-pointer type '{}'", self.types.display(it)));
+                            format!("cannot dereference {kind} '{}'{hint}", self.types.display(it)));
                     }
                     self.failed_projection(ctx, it)
                 }

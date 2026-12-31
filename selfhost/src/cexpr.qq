@@ -77,7 +77,14 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   it = check_expr(fc, ex.a, NO)
   itt = fc.sm.tys[it]
   if itt.kind == K_PTR: ty = ffi_ty.value_type(fc.sm,itt.a,ex.file,ex.line,ex.col,fc.report)
-  else { if fc.report && it != T_ERR { suggest.typed(fc.sm, "E116", ex.file, ex.line, ex.col, "cannot dereference non-pointer type", it) }; ty = infer.projection(fc,it) }
+  else:
+   if fc.report&&it!=T_ERR:
+    pt=if itt.kind==K_OPT&&fc.sm.is_ptr(itt.a): fc.sm.tys[itt.a].a else: T_ERR
+    bind=pt!=T_VOID&&!infer_unify.unresolved_arg(fc.sm,pt)&&!ffi_ty.is_opaque(fc.sm,pt)
+    prefix=if bind: "cannot dereference optional pointer" else: "cannot dereference non-pointer type"
+    hint=if bind: ". Bind it with 'if p = opt:' before using '*p'" else: ""
+    suggest.typed(fc.sm,"E116",ex.file,ex.line,ex.col,prefix,it,hint)
+   ty=infer.projection(fc,it)
  elif k == EK_FIELD:
   ty=_check_field(fc,id,ex,exp,mode,site)
   if fc.sm.drops.in_global_init&&!fc.in_probe&&mode!=MODE_WRITE&&fc.sm.einfo[id].rk==RK_FIELD&&drop_snapshot.independent_scalar(fc.sm,ty):
