@@ -136,15 +136,18 @@ impl Checker<'_> {
         })
     }
 
-    pub(in super::super) fn store_escape(&mut self, arena: &Arena, (value, target): (ExprId, ExprId), kind: &str, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
-        let origin = self.escape_source(arena, value, self.expr_ty[target.0 as usize], sum, sc, st).map(|(_, o)| o);
-        let msg = match kind {
+    pub(in super::super) fn store_escape_msg(kind: &str) -> String {
+        match kind {
             "global variable" => "cannot store a local reference in a global (copy the value or borrow global data)",
             "receiver field" => "cannot store a local reference in a receiver field (copy the value or borrow data that outlives the receiver)",
-            "captured outer variable" => "cannot store a local reference in a captured variable (copy the value or return it from the closure)",
+            "captured outer variable" => "cannot store a local reference in a captured variable (copy the data or return an owned value from the closure)",
             _ => "cannot store a local reference through a parameter (copy the value or borrow from the caller)",
-        };
-        self.emit_e122_origin(sc, arena.get_expr(value).1, msg.into(), origin);
+        }.into()
+    }
+
+    pub(in super::super) fn store_escape(&mut self, arena: &Arena, (value, target): (ExprId, ExprId), kind: &str, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
+        let origin = self.escape_source(arena, value, self.expr_ty[target.0 as usize], sum, sc, st).map(|(_, o)| o);
+        self.emit_e122_origin(sc, arena.get_expr(value).1, Self::store_escape_msg(kind), origin);
     }
 
     pub(in super::super) fn return_escape(&mut self, arena: &Arena, id: ExprId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {

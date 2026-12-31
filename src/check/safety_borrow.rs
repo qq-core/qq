@@ -424,7 +424,7 @@ impl Checker<'_> {
         if let Some(kind) = self.escape_store_target(arena, target, sum, sc, st, true)
             .or_else(|| self.taint_local_targets(arena, target, sum, sc, st))
         {
-            self.emit_e122(sc, span, format!("cannot store reference to local stack variable into {kind} (dangling pointer)"));
+            self.emit_e122(sc, span, Self::store_escape_msg(kind));
         }
     }
 }

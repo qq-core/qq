@@ -147,11 +147,7 @@ impl Checker<'_> {
                     } else {
                         "dereferenced parameter"
                     };
-                    self.emit_e122(
-                        sc,
-                        span,
-                        format!("cannot store reference to local stack variable into {kind} (dangling pointer)"),
-                    );
+                    self.emit_e122(sc, span, Self::store_escape_msg(kind));
                 }
                 continue;
             }
@@ -159,20 +155,9 @@ impl Checker<'_> {
                 Self::add_owners_other(st, dv, &add, None);
                 if is_local_src {
                     if sc.is_esc_param(dv) || st.param_alias.contains(&dv) {
-                        self.emit_e122(
-                            sc,
-                            span,
-                            "cannot store reference to local stack variable into \
-                            dereferenced parameter (dangling pointer)"
-                                .into(),
-                        );
+                        self.emit_e122(sc, span, Self::store_escape_msg("dereferenced parameter"));
                     } else if st.glob_alias.contains_key(&dv) {
-                        self.emit_e122(
-                            sc,
-                            span,
-                            "cannot store reference to local stack variable into global variable (dangling pointer)"
-                                .into(),
-                        );
+                        self.emit_e122(sc, span, Self::store_escape_msg("global variable"));
                     } else {
                         st.alias.insert(dv);
                     }

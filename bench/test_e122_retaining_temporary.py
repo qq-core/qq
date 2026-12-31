@@ -100,7 +100,7 @@ def check(driver, source):
     iface = "iface Sink: put(tag uint,p *uint) uses state\nf(s Sink) uses state:\n n=1\n"
     hint = "interface method may store a local reference in a global (pass a value or borrow global data)"
     first = "argument 1 borrows local data"
-    via_param = "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)"
+    via_param = "cannot store a local reference through a parameter (copy the value or borrow from the caller)"
     for flags in ((), ("--safety-cfg-shadow",)):
         run(iface + " @s.put(p=~&n,tag=1)\n", *flags, msg=hint, note=first)
         run(iface + " @s.put(tag=1,\n  p=~&n)\n", *flags, msg=hint, note="argument 2 borrows local data")

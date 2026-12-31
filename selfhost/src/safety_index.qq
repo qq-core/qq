@@ -325,9 +325,6 @@ indirect_stores(sc *SCtx,st *State,id,idx,recv,om uint) uses alloc mem io:
    if wrap_pl: safety_pointee.retain_wrapper(sc,st,place,om+j)
   mark_retained(st,root,&through)
 
-_emit_esc_store(sc *SCtx, fi, ln, col uint, kd str) uses alloc mem io:
- if kd.len > 0: emit_e122(sc, fi, ln, col, trust { pool.join3(&sc.sm.ctx.sp, "cannot store reference to local stack variable into ", kd, " (dangling pointer)") })
-
 taint_assign_escape(sc *SCtx, st *State, target, val uint) uses alloc mem io:
  sm = sc.sm; is_e = safety_util.is_escape_expr_ty(sm, target)
  if is_e:
@@ -406,7 +403,9 @@ taint_escape_arg(sc *SCtx, st *State, target, fi, ln, col uint) uses alloc mem i
   return
  if k == EK_SLICE:
   ea = ex.a; bt = sm.einfo[ea].ty
-  if bt != NO && sm.tys[bt].kind == K_ARRAY && !safety_util.contains_mut_ptr0(sm, sm.tys[bt].a) { kd = taint_local_targets(sc, st, ea); _emit_esc_store(sc, fi, ln, col, kd) }
+  if bt!=NO&&sm.tys[bt].kind==K_ARRAY&&!safety_util.contains_mut_ptr0(sm,sm.tys[bt].a):
+   kd=taint_local_targets(sc,st,ea)
+   if kd.len>0: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg(kd))
   else: taint_escape_arg(sc, st, ea, fi, ln, col)
   return
  if !safety_arena.taint_closure_escape(sc, st, target, fi, ln, col): safety_view.taint_escape_target(sc, st, target, fi, ln, col)

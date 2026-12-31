@@ -362,8 +362,8 @@ impl Checker<'_> {
             for (ci, (cn, oci, is_s)) in captures.iter().enumerate() {
                 let (ind, reb) = (mc & cap_bit(ci) != 0, rc & cap_bit(ci) != 0);
                 if !ind && !reb { continue; }
-                if *is_s { self.emit_e122(sc, span, "cannot store reference to local stack variable into receiver field (dangling pointer)".into()); }
-                else if oci.is_some() { self.emit_e122(sc, span, "cannot store reference to local stack variable into captured outer variable (dangling pointer)".into()); }
+                if *is_s { self.emit_e122(sc, span, Self::store_escape_msg("receiver field")); }
+                else if oci.is_some() { self.emit_e122(sc, span, Self::store_escape_msg("captured outer variable")); }
                 else if let Some(v) = sc.lookup(cn) {
                     if ind { self.taint_closure_vid(v, span, sc, st, true); }
                     if reb { st.alias.insert(v); }
@@ -373,7 +373,7 @@ impl Checker<'_> {
         }
         if !self.is_ty(target, |t| matches!(t, Ty::Closure { .. })) { return false; }
         if let Some(kind) = self.escape_store_target(arena, target, sum, sc, st, true) {
-            self.emit_e122(sc, span, format!("cannot store reference to local stack variable into {kind} (dangling pointer)"));
+            self.emit_e122(sc, span, Self::store_escape_msg(kind));
         } else if let Some(r) = self.local_root_vid(arena, target, sc) {
             st.alias.insert(r);
             let direct: Vec<VarId> = st.borrows.get(&r).into_iter().flat_map(|bs| bs.iter().copied())
@@ -381,7 +381,7 @@ impl Checker<'_> {
                 .collect();
             for o in direct { self.taint_closure_vid(o, span, sc, st, false); }
         } else if let Some(kind) = self.taint_local_targets(arena, target, sum, sc, st) {
-            self.emit_e122(sc, span, format!("cannot store reference to local stack variable into {kind} (dangling pointer)"));
+            self.emit_e122(sc, span, Self::store_escape_msg(kind));
         }
         true
     }
@@ -392,9 +392,9 @@ impl Checker<'_> {
         while i < work.len() {
             let cur = work[i];
             if sc.is_esc_param(cur) || st.param_alias.contains(&cur) {
-                self.emit_e122(sc, span, "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)".into());
+                self.emit_e122(sc, span, Self::store_escape_msg("dereferenced parameter"));
             } else if st.glob_alias.contains_key(&cur) {
-                self.emit_e122(sc, span, "cannot store reference to local stack variable into global variable (dangling pointer)".into());
+                self.emit_e122(sc, span, Self::store_escape_msg("global variable"));
             } else {
                 st.alias.insert(cur);
                 let vty = sc.var_ty(cur);

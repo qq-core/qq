@@ -443,14 +443,14 @@ _apply_span(sc *SCtx, target uint, sp SelfSpan, fi, ln, col uint, st *State) use
     for b in bases:
      if safety_index.has_glob_alias(st, b): has_g = true
      if safety_borrow.is_ref_or_pal(sc, st, b): has_p = true
-    if has_g: emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into global variable (dangling pointer)")
-    elif has_p: emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)")
+    if has_g: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("global variable"))
+    elif has_p: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("dereferenced parameter"))
    continue
   for dv in dsts:
    safety_index.add_owners_other(st, dv, &add)
    if is_loc:
-    if safety_borrow.is_ref_or_pal(sc, st, dv): emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)")
-    elif safety_index.has_glob_alias(st, dv): emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into global variable (dangling pointer)")
+    if safety_borrow.is_ref_or_pal(sc,st,dv): emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("dereferenced parameter"))
+    elif safety_index.has_glob_alias(st,dv): emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("global variable"))
     elif dv < st.flags.len: st.flags[dv] |= FL_ALIAS
 
 apply_call(sc *SCtx, id, fid, rv, ed, eival, fi, ln, col uint, st *State) uses alloc mem io:

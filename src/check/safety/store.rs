@@ -362,8 +362,7 @@ impl Checker<'_> {
                 if bt != NO_TY && let Ty::Array { inner, .. } = *self.types.get(bt)
                     && !contains_mut_ptr(&self.types, inner, &mut Vec::new()) {
                     if let Some(k) = self.taint_local_targets(arena, *base, sum, sc, st) {
-                        self.emit_e122(sc, span,
-                            format!("cannot store reference to local stack variable into {k} (dangling pointer)"));
+                        self.emit_e122(sc, span, Self::store_escape_msg(k));
                     }
                 } else { self.taint_escape_arg(arena, *base, span, sum, sc, st); }
             }

@@ -308,15 +308,16 @@ _escape_source(sc *SCtx,st *State,id,ret uint) (SourceLoc,str,uint) uses alloc m
     if ty==NO&&v<sc.var_ty.len&&sc.var_ty[v]!=0: ty=sc.var_ty[v]-1
  (site,reason,ty)
 
+pkg store_escape_msg(kind str) str:
+ if kind=="global variable": "cannot store a local reference in a global (copy the value or borrow global data)"
+ elif kind=="receiver field": "cannot store a local reference in a receiver field (copy the value or borrow data that outlives the receiver)"
+ elif kind=="captured outer variable": "cannot store a local reference in a captured variable (copy the data or return an owned value from the closure)"
+ else: "cannot store a local reference through a parameter (copy the value or borrow from the caller)"
+
 pkg store_escape(sc *SCtx,st *State,val,target uint,kind str) uses alloc mem io:
  e=sc.sm.ctx.exprs[val]
  site,reason,_=_escape_source(sc,st,val,sc.sm.einfo[target].ty)
- msg=
-  if kind=="global variable": "cannot store a local reference in a global (copy the value or borrow global data)"
-  elif kind=="receiver field": "cannot store a local reference in a receiver field (copy the value or borrow data that outlives the receiver)"
-  elif kind=="captured outer variable": "cannot store a local reference in a captured variable (copy the value or return it from the closure)"
-  else: "cannot store a local reference through a parameter (copy the value or borrow from the caller)"
- emit_e122(sc,e.file,e.line,e.col,msg,site,reason)
+ emit_e122(sc,e.file,e.line,e.col,store_escape_msg(kind),site,reason)
 
 _has_inline_array(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
  if ty==NO || ty>=sm.tys.len: return false

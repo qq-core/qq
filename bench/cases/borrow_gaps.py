@@ -91,8 +91,8 @@ run(dst []str):
   y=local[..]
   x=dst[..])
 """,
-         must_contain=(":4:2: error[E122]: cannot store reference to local stack variable "
-                       "into dereferenced parameter (dangling pointer)",
+         must_contain=(":4:2: error[E122]: cannot store a local reference through a parameter "
+                       "(copy the value or borrow from the caller)",
                        ":5:5: note: reference to local data comes from here"),
          selfhost_strict=True),
 
@@ -103,8 +103,8 @@ f(dst **uint):
   dst,
   &n)
 """,
-         must_contain=(":4:2: error[E122]: cannot store reference to local stack variable "
-                       "into dereferenced parameter (dangling pointer)",
+         must_contain=(":4:2: error[E122]: cannot store a local reference through a parameter "
+                       "(copy the value or borrow from the caller)",
                        ":6:3: note: reference to local data comes from here"),
          selfhost_strict=True),
 

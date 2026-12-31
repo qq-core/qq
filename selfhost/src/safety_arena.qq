@@ -274,9 +274,9 @@ _taint_clos_vid(sc *SCtx, st *State, v, fi, ln, col uint, follow bool) uses allo
  while i < work.len:
   cur = work[i]
   if safety_borrow.is_ref_or_pal(sc, st, cur):
-   emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)")
+   emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("dereferenced parameter"))
   elif safety_index.has_glob_alias(st, cur):
-   emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into global variable (dangling pointer)")
+   emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("global variable"))
   else:
    if cur < st.flags.len: st.flags[cur] |= FL_ALIAS
    vty = if cur < sc.var_ty.len && sc.var_ty[cur] > 0: sc.var_ty[cur] - 1 else: NO
@@ -294,17 +294,15 @@ taint_closure_escape(sc *SCtx, st *State, target, fi, ln, col uint) bool uses al
    b = safety_store.cap_bit(ci); ind = (mc & b) != 0; reb = (rc & b) != 0
    if !ind && !reb: continue
    cp = sm.caps[cs + ci]
-   if cp.is_self: emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into receiver field (dangling pointer)")
-   elif cp.outer_cap != NO: emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into captured outer variable (dangling pointer)")
+   if cp.is_self: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("receiver field"))
+   elif cp.outer_cap!=NO: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg("captured outer variable"))
    elif cp.outer_lid != NO:
     if ind: _taint_clos_vid(sc, st, cp.outer_lid, fi, ln, col, true)
     if reb && cp.outer_lid < st.flags.len: st.flags[cp.outer_lid] |= FL_ALIAS
   return true
  if ei.ty == NO || sm.tys[ei.ty].kind != K_CLOSURE: return false
  kd = safety_borrow.escape_store_target(sc, st, target, true)
- if kd.len > 0:
-  msg = trust { pool.join3(&sm.ctx.sp, "cannot store reference to local stack variable into ", kd, " (dangling pointer)") }
-  emit_e122(sc, fi, ln, col, msg)
+ if kd.len>0: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg(kd))
  else:
   r = local_root_vid(sm, target)
   if r != NO:
@@ -315,9 +313,7 @@ taint_closure_escape(sc *SCtx, st *State, target, fi, ln, col uint) bool uses al
    sc.tmp_u.truncate(m)
   else:
    kd2 = safety_index.taint_local_targets(sc, st, target)
-   if kd2.len > 0:
-    msg = trust { pool.join3(&sm.ctx.sp, "cannot store reference to local stack variable into ", kd2, " (dangling pointer)") }
-    emit_e122(sc, fi, ln, col, msg)
+   if kd2.len>0: emit_e122(sc,fi,ln,col,safety_names.store_escape_msg(kd2))
  true
 
 _thunk_escapes_param(sc *SCtx, fid uint, is_fn bool) bool:

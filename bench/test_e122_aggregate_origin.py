@@ -14,7 +14,7 @@ NOTE = "reference to local data comes from here"
 RECORD = "struct Record: n uint, view ?*uint\nRecord.bind(): view=&n\n"
 LOCAL = "f() uses state:\n r=Record{n=1 view=none}\n r.bind()\n"
 SINGLE = RECORD + "mut saved ?*uint\nretain(r Record, pad uint=0) uses state { saved=r.view; _=pad }\n" + LOCAL
-STORE = "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)"
+STORE = "cannot store a local reference through a parameter (copy the value or borrow from the caller)"
 DEFERRED = """mut saved str=""
 keep(dst **uint,x *uint,label str="ok") uses state:
  *dst=x
@@ -49,12 +49,21 @@ def many_parameters(count):
             + LOCAL + f" retain(r,{values})\n")
 
 
+KEEP = "keep(dst **uint,x *uint): *dst=x\n"
+
+
 CASES = (
     Case("named_argument", SINGLE + " retain(pad=0, r=r)\n", (8, 2), (8, 18)),
     Case("positional_default", SINGLE + " retain(\n  r)\n", (8, 2), (9, 3)),
     Case("deferred_default", DEFERRED + "  keep(x=&n,dst=dst)\n", (8, 3), (8, 10), STORE),
     Case("deferred_written", DEFERRED + '  keep(x=&n,dst=dst,label="ok")\n', (8, 3), message=STORE),
     Case("member_operand", MEMBER, (9, 2), (9, 9)),
+    Case("store_in_global", "keep(dst *?*uint,x *uint): *dst=x\nmut saved ?*uint\nf() uses state:\n x=1\n keep(&saved,&x)\n",
+         (5, 2), (5, 14), "cannot store a local reference in a global (copy the value or borrow global data)"),
+    Case("store_in_receiver", KEEP + "struct Box: slot *uint\nBox.bind():\n n=1\n keep(&slot,&n)\n",
+         (5, 2), (5, 13), "cannot store a local reference in a receiver field (copy the value or borrow data that outlives the receiver)"),
+    Case("store_in_capture", KEEP + "f(slot *uint):\n save=|| { n=1; keep(&slot,&n) }\n save()\n",
+         (3, 17), (3, 28), "cannot store a local reference in a captured variable (copy the data or return an owned value from the closure)"),
     Case("last_known_slot", many_parameters(63), (8, 2), (8, 9)),
     Case("overflow_slot", many_parameters(64), (8, 2)),
     Case("two_possible_sources", DOUBLE + " retain(a,b)\n", (11, 2)),
