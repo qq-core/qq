@@ -142,9 +142,9 @@ Records._reload(sm *Sema,fid uint,m const *ir.Mir,places []Address,b ir.Block,te
   places[id]=address(sm,fid,m,p,places) else: return false
  _same(places[v.x],tested)
 
-// Consume the last field load directly. A byte immediate stays unsigned
-// after zero extension. A word uses a sign-extended byte or a register.
-// Only the binding of a scalar parameter may intervene before that register read.
+// Consume the last field load directly. Under a cast to uint, both sign and
+// zero extension preserve unsigned order on the field bits. The literal
+// must have the same extension. A parameter needs its entry binding.
 _field_test(m const *ir.Mir,b ir.Block) uint:
  id=b.term.value
  v=m.code[id]
@@ -161,20 +161,37 @@ _field_test(m const *ir.Mir,b ir.Block) uint:
   x=extend.x
  load=m.code[x]
  if x<b.first||load.op!=ir.LOAD||m.code[load.x].op!=ir.PLACE_FIELD: return b.end
- if load.ty==types.U8&&rhs.op==ir.LIT&&rhs.x<=255: return x
+ if rhs.op==ir.LIT&&types.integer(load.ty)&&types.width(load.ty)<64:
+  if x==v.x||types.integer_key(load.ty,rhs.x)!=none: return x
  if x!=v.x: return b.end
  // A return arm may still use the compared value in RAX.
  if b.first==0&&b.term.kind==ir.BRANCH&&load.ty==m.result&&b.term.yes.count==0&&b.term.no.count==0: return b.end
  if load.ty==types.BOOL&&rhs.op==ir.LIT&&rhs.x<=1: return x
- if load.ty in types.U64,types.I64:
-  if rhs.op==ir.LOAD||!x64_opt.fits_i32(rhs.x): return x
-  n=rhs.x as int
-  if n>=0-128&&n<=127: return x
+ if load.ty in types.U64,types.I64: return x
  b.end
 
 _mem_cmp(a *Asm,addr Address,operand uint,sz byte) uses alloc:
  cmp=XInsn{kind=XI_CMP_M r1=addr.base as byte r2=operand as byte =sz aux=addr.disp as int}
  xinsn_emit(&a.code,&cmp,0)
+
+// CMP extends its short immediate to the operand width. Check that
+// extension at the field width even for an unsigned comparison.
+_literal_cmp(a *Asm,addr Address,width,bits uint) uses alloc:
+ if width==1:
+  _mem_cmp(a,addr,bits,3)
+  return
+ n=64-width*8
+ value=((bits<<n) as int)>>n
+ short=value>=0-128&&value<=127
+ if width==2: a.u8(0x66)
+ x64_fp.xrex(a,width==8,7,0,addr.base)
+ a.u8(if short: 0x83 else: 0x81)
+ x64_fp.xmem(a,7,addr.base,addr.disp as int)
+ if short: a.u8(bits)
+ elif width==2:
+  a.u8(bits)
+  a.u8(bits>>8)
+ else: a.u32(bits)
 
 // Both operands have the same checked type. Comparing at the field
 // width preserves signed and unsigned conditions without a second load.
@@ -243,15 +260,13 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     if rhs.op==ir.LOAD:
      y=_read(a,m,plan,v.y,id) else: return false
      _mem_cmp(a,addr,y,0)
-    elif !x64_opt.fits_i32(rhs.x):
+    elif _width(load.ty)==8&&!x64_opt.fits_i32(rhs.x):
      y=_reg(plan,v.y,id) else: return false
      if held!=y||branch.bits!=rhs.x: a.mov_ri64(y,rhs.x)
      held=y
      branch.bits=rhs.x
      _mem_cmp(a,addr,y,0)
-    else:
-     sz byte=if load.ty in types.U64,types.I64: 2 else: 3
-     _mem_cmp(a,addr,rhs.x&255,sz)
+    else: _literal_cmp(a,addr,_width(load.ty),rhs.x)
     if b.term.kind==ir.BRANCH: branch.reg=held
    else:
     ty=m.code[v.x].ty

@@ -332,26 +332,18 @@ main() uses io:
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
 
 test "MirV2 keeps the full literal when a word comparison cannot sign extend one byte":
- src=r#"struct Row: prefix uint[2],x,y,z uint,skip bool
-ready(p const *Row) bool: p.x==127&&p.y==0&&!p.skip&&p.z==128
+ src=r#"struct Row: prefix uint[2],x,y,z uint,skip bool,tag u16,cap i32
+ready(p const *Row) bool: p.x==127&&p.y==0&&!p.skip&&p.z==128&&p.tag==65408&&p.cap==128
 main() uses io:
  p=Row{x=arg(1).len y=arg(2).len z=arg(3).len skip=arg(4).len!=0}
  f fn(const *Row) bool=ready
  print_u(f(&p) as uint)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="ready.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==1)
-  code=out.data.as_str()
-  assert(str.contains(code,"\x48\x83\x7f\x10\x7f\x75"))
-  assert(str.contains(code,"\x48\x83\x7f\x18\x00\x75"))
-  assert(str.contains(code,"\x80\x7f\x28\x00\x75"))
-  assert(!str.contains(code,"\x48\x83\x7f\x20\x80"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ first="\x48\x83\x7f\x10\x7f\x75\x25\x48\x83\x7f\x18\x00\x75\x1e\x80\x7f\x28\x00\x75\x18"
+ wide="\x48\x81\x7f\x20\x80\x00\x00\x00\x75\x0e"
+ narrow="\x66\x83\x7f\x2a\x80\x75\x07\x81\x7f\x2c\x80\x00\x00\x00"
+ use expected=f"{first}{wide}{narrow}"
+ _check_code(src,expected.as_str())
 
 test "MirV2 compares scalar parameters and full word constants against record fields":
  src=r#"struct Row: prefix uint[2],x,y,z uint
@@ -456,7 +448,7 @@ main() uses io:
  print_u(f(&a,&b) as uint)
 "#
  expect="\x3a\x46\x10\x75\x15\x48\x8b\x07\x48\x3b\x06\x75\x08\x48\x8b\x47\x08\x48\x3b\x46\x08\x19\xc0\xf7\xd8"
- _check_order(src,expect)
+ _check_code(src,expect)
 
 test "MirV2 keeps the early ordering result across a long field update":
  use src=str.buf_new()
@@ -480,9 +472,9 @@ main() uses io:
 ")
  // The guard skips a short return. The unequal edge crosses all eight stores.
  expect="\x75\x06\xb8\x01\x00\x00\x00\xc3\x48\x8b\x87\x80\x00\x00\x00\x48\x3b\x86\x80\x00\x00\x00\x0f\x85"
- _check_order(src.as_str(),expect)
+ _check_code(src.as_str(),expect)
 
-_check_order(src,expected str) uses alloc mem io:
+_check_code(src,expected str) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="order.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
