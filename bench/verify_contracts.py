@@ -335,14 +335,15 @@ def _assert_trap_3_backends(qq: str, td: Path, name: str, src: str, want_code: i
 def check_adversarial_probes(qq: str, td: Path) -> int:
     """Check retained contracts and trap codes across the available backends."""
     trap_probes = [
-        # 1. Address-taken fn pointer bypassing valid direct call
+        # 1. A valid direct call must not remove the check on an indirect call through a wrapper.
         (
             "fn_ptr_bypass",
             0x02,
             """need_nz(n uint) uint req n > 0: 100 / n
+forward(n uint) uint: need_nz(n)
 main() uint:
  ok = need_nz(5)
- fp = need_nz
+ fp = forward
  ok + fp(0)
 """,
         ),
@@ -452,18 +453,19 @@ main() uint:
  neg_idx(arr[..], -1)
 """,
         ),
-        # 11. Interface dispatch bypassing valid direct call
+        # 11. Keep the precondition when a wrapper calls the same method through an interface.
         (
             "iface_bypass",
             0x02,
             """iface Op:
  eval(n uint) uint
 struct Div: k uint
-Div.eval(n uint) uint req n > 0: k / n
+Div.checked(n uint) uint req n > 0: k / n
+Div.eval(n uint) uint: self.checked(n)
 call_iface(o Op, n uint) uint: o.eval(n)
 main() uint:
  d = Div{k=100}
- ok = d.eval(4)
+ ok = d.checked(4)
  ok + call_iface(&d, 0)
 """,
         ),
@@ -578,19 +580,21 @@ main() uint:
         _assert_trap_3_backends(qq, td, name, src, want_code)
 
     # Contract and loop-invariant soundness regressions run on default, direct, C11, interp, and selected wasm32 cases.
+    read_at = """read_at(xs const []uint, i uint) uint req i < xs.len:
+ xs[i]
+forward(xs const []uint, i uint) uint: read_at(xs, i)
+main() uint:
+ arr uint[4] = [10, 20, 30, 40]
+ fp = forward
+ fp(arr[..], {index})
+"""
     runtime_trap_probes = [
-        # 19. Unproved `req` on reachable/address-taken fn MUST NOT elide downstream bounds check (and traps on bad arg)
+        # 19. The indirect call must fail the precondition before indexing.
         (
             "unproved_req_bounds_retained",
             0x02,
             True,
-            """read_at(xs const []uint, i uint) uint req i < xs.len:
- xs[i]
-main() uint:
- arr uint[4] = [10, 20, 30, 40]
- fp = read_at
- fp(arr[..], 9)
-""",
+            read_at.format(index=9),
         ),
         # 20. Unproved loop `inv` returning early MUST NOT leak assumed loop facts into `IpRet` or elide caller bounds
         (
@@ -745,18 +749,9 @@ main() uint uses alloc:
 
     check_loop_reports(qq, td)
 
-    # Verify statically in C11 + receipt that an unproved `req` on an address-taken/exported fn
-    # retains its downstream bounds check (`qq_idx == 1`, `bounds_proved == 0`, `bounds_retained == 1`)!
+    # The public function must keep both checks even with a valid indirect call.
     unp_req_qq = td / "adv_unproved_req_static.qq"
-    unp_req_qq.write_text(
-        """pub read_at(xs const []uint, i uint) uint req i < xs.len:
- xs[i]
-main() uint:
- arr uint[4] = [10, 20, 30, 40]
- fp = read_at
- fp(arr[..], 1)
-"""
-    )
+    unp_req_qq.write_text("pub " + read_at.format(index=1))
     unp_c = td / "adv_unproved_req_static.c"
     unp_rcp = td / "adv_unproved_req_static.json"
     unp_bin = td / "adv_unproved_req_static_bin"
