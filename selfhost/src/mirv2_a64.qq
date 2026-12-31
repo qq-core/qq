@@ -1,0 +1,74 @@
+/// Try checked scalar bodies before placing the Linux runtime and interface slots.
+import std/mem
+import tys: Sema
+import mir2/ir
+import mir2/signatures: Signatures
+import a64_gen: AGen
+
+_select(sm *Sema,table const *Signatures,fid uint) ?Vec<word> uses alloc mem:
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,table,&raw): return none
+ use body=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,table,fid,&body,max_args=8): return none
+ mirv2_a64_emit.leaf(&body)
+
+// Leave ordinary spans intact and append independent candidates beyond
+// the initializer. The fold and layout steps use only the chosen spans.
+_choose(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const *Vec<byte>,
+ hdr,fx,init,begin,end uint,count *uint) ?uint uses alloc mem:
+ n=g.fn_end.len
+ use live=vec.zeros<bool>(n)
+ for i in 0..n:
+  live[i]=g.fn_pos[i]<g.fn_end[i]&&first[i]==last[i]&&trs[i]==tre[i]
+ use table=mirv2_native_ssa.declare(g.sm,live[..],max_args=8)
+ use pos=vec.from(g.fn_pos[..])
+ use ends=vec.from(g.fn_end[..])
+ use left=vec.from(first[..])
+ use right=vec.from(last[..])
+ use tail=vec.from(tails[..])
+ selected=0
+ for fid in 0..n:
+  if !live[fid]: continue
+  use code=_select(g.sm,&table,fid) else: continue
+  size=ends[fid]-pos[fid]
+  if code.len>size: continue
+  if code.len==size:
+   same=true
+   for k,w in code:
+    if g.a.words[pos[fid]+k]!=w {same=false;break}
+   if !same: continue
+  else:
+   pos[fid]=g.a.pos()
+   for w in code: g.a.words.push(w)
+   ends[fid]=g.a.pos()
+   tail[fid]=0
+  selected+=1
+ if g.a.pos()==g.init_end:
+  *count+=selected
+  return none
+ use ids=a64_macho.fold(&g.a,&pos,&ends,&left,&right,trs,tre,traps,n)
+ use candidate=a64_macho.layout(&g.a,&pos,&ends,&left,&right,trs,tre,traps,&tail,ids[..],
+  hdr,fx,init,g.init_end,begin,end,g.has_trap)
+ // A smaller individual function can lose sharing with another body.
+ // Compare both compacted layouts with the same initializer and fixups.
+ result=_direct(g,first,last,trs,tre,traps,tails,hdr,fx,init,begin,end)
+ if !candidate.overflow&&candidate.words.len<=g.a.pos():
+  result=a64_macho.install(&g.a,&candidate,&g.has_trap)
+  mem.swap(&g.fn_pos,&pos)
+  mem.swap(&g.fn_end,&ends)
+  *count+=selected
+ result
+
+_direct(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const *Vec<byte>,
+ hdr,fx,init,begin,end uint) uint uses alloc mem:
+ a64_macho.icf_compact(&g.a,&g.fn_pos,&g.fn_end,first,last,trs,tre,traps,tails,
+  g.fn_end.len,hdr,fx,init,g.init_end,begin,end,&g.has_trap)
+
+pkg compact(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const *Vec<byte>,
+ hdr,fx,init,begin uint,mir ?*uint,debug bool) uses alloc mem:
+ if debug||g.has_err||g.a.overflow {g.init_pos=init;return}
+ end=g.a.fixups.len
+ if count=mir:
+  if chosen=_choose(g,first,last,trs,tre,traps,tails,hdr,fx,init,begin,end,count) {g.init_pos=chosen;return}
+ entry=_direct(g,first,last,trs,tre,traps,tails,hdr,fx,init,begin,end)
+ g.init_pos=entry

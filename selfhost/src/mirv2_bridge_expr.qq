@@ -152,6 +152,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none
+ if ei.rk==RK_GLOBAL: return mirv2_bridge_global.load(b,ei.r1,ty,loc)
  if ei.rk==RK_CONST:
   format=if types.floating(ty): 1 else: 0
   if ei.r2!=format: return none

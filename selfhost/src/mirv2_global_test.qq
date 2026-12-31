@@ -1,0 +1,75 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/verify
+
+// The unused call still runs at startup. A plain unused value has no storage.
+test "MirV2 orders global initializers and reads a compound destination after the call":
+ src=r"seed(n u32) u32: n*6
+mut unused uint=1
+mut first uint=seed(7)
+mut empty uint
+mut effect_root uint=match seed(8):
+ 48:
+  tmp uint=3
+  tmp*2
+ _: 5
+change(p const *uint,n uint) uint uses state:
+ first=40
+ *p+n
+main() int uses state:
+ part=1 as uint
+ first+=change(&part,1)
+ (first+empty) as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="globals.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ drop_emit.materialize_views(sm)
+ // A library needs its exported initializer even with no declarations.
+ count=9 as uint
+ text=cgen.emit_with_abi(sm,cgen_extern.records(sm),sm.main_fn,false,false,false,strict_mir=&count,library="")
+ assert(text.len==0&&count==9)
+ use live=reach.compute(sm,sm.main_fn,false)
+ assert(live.glob_live.len==4&&!live.glob_live[0])
+ assert(live.glob_live[1]&&live.glob_live[2]&&live.glob_live[3])
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],live.glob_live[..])
+ use body=ir.Mir{}
+ assert(mirv2_bridge_global.startup(sm,&table,live.glob_live[..],&body))
+ assert(body.calls.len==2)
+ found=0 as uint
+ for ins in body.code:
+  if ins.op!=ir.GLOBAL_STORE: continue
+  if found==0:
+   value=body.code[ins.y]
+   assert(ins.x==1&&value.op==ir.INT_CAST&&body.code[value.x].op==ir.CALL)
+  else: assert(ins.x==3)
+  found+=1
+ assert(found==2)
+ use main=ir.Mir{}
+ assert(mirv2_bridge.lower_body(sm,sm.main_fn,&table,&main))
+ assert(verify.check_body(&main,&table,sm.main_fn)==none)
+ rhs,load,update=(ast.NO,ast.NO,ast.NO)
+ for i,ins in main.code:
+  if ins.op==ir.CALL: rhs=i
+  if ins.op==ir.GLOBAL_LOAD&&ins.x==1&&load==ast.NO: load=i
+  if ins.op==ir.GLOBAL_STORE&&ins.x==1: update=i
+ assert(rhs<load&&load<update&&update!=ast.NO)
+ files=sm.ctx.files.len
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit_startup(&g,&body,&table,files))
+ assert(str.contains(g.out.as_str(),"/* MirV2 startup */"))
+ assert(!str.contains(g.out.as_str(),"qqg_0")&&!str.contains(g.out.as_str(),"qqg_2"))
+ // Replay alone cannot detect a stale source declaration. Emit nothing on a mismatch.
+ n,e=(g.out.len,g.eb.len)
+ sm.globals[3].ty=tys.T_BOOL
+ assert(verify.check_startup(&body,&table)==none)
+ assert(!mirv2_c11.emit_startup(&g,&body,&table,files)&&g.out.len==n&&g.eb.len==e)

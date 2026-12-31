@@ -1,0 +1,191 @@
+/// AAPCS64 leaves with no frame, preserved registers or call sites.
+import ast: NO
+import mir2/ir
+import mir2/types
+import mir2/regalloc
+import mir2/edge_transfer
+import a64_asm.*
+
+_condition(op byte,signed bool) ?uint:
+ match op:
+  ir.EQ: CC_EQ
+  ir.NE: CC_NE
+  ir.LT: if signed: CC_LT else: CC_LO
+  ir.LE: if signed: CC_LE else: CC_LS
+  ir.GT: if signed: CC_GT else: CC_HI
+  ir.GE: if signed: CC_GE else: CC_HS
+  _: none
+
+// Promotion verifies SSA references. Restrict the leaf to word operations
+// before interpreting operands as value IDs, including branch and edge uses.
+_uses(m const *ir.Mir) ?Vec<uint> uses alloc:
+ if !(m.result in types.I64,types.U64,types.BOOL): return none
+ use n=vec.zeros<uint>(m.code.len)
+ for v in m.code:
+  if !(v.ty in types.I64,types.U64,types.BOOL): return none
+  if v.op in ir.LIT,ir.PARAM: continue
+  if !(v.op in ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE): return none
+  n[v.x]+=1
+  n[v.y]+=1
+ for b in m.blocks:
+  if b.term.kind==ir.JUMP: continue
+  if !(b.term.kind in ir.RET,ir.BRANCH): return none
+  n[b.term.value]+=1
+ for id in m.args: n[id]+=1
+ n.take()
+
+_immediate(op byte,bits uint) uint:
+ match op:
+  ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR: encode_logical_imm(bits)
+  ir.MUL: NO
+  _: encode_add_sub_imm(bits)
+
+struct Jump:
+ at,target,cc,reg uint
+
+Jump.patch(a *Asm,to uint):
+ delta=(to as int)-(at as int)
+ if cc==NO:
+  a.chk26(delta)
+  a.words[at]=encode_b(delta)
+ else:
+  a.chk19(delta)
+  a.words[at]=if reg==NO: encode_b_cond(cc,delta) elif cc==CC_NE: encode_cbnz(reg,delta) else: encode_cbz(reg,delta)
+
+struct Code:
+ m const *ir.Mir
+ plan const *regalloc.Plan
+ refs const []uint
+ moves edge_transfer.Transfers
+ a Asm
+ jumps Vec<Jump>
+
+Code._reg(value,site uint) ?uint:
+ h=plan.home_at(value,site)
+ if h.kind==.gp&&h.index<X16: h.index else: none
+
+// The plan owns X0 through X15. The parallel copy schedule may use
+// its sole temporary to break a cycle, so keep X16 free for that word.
+_transfer(id uint) ?uint:
+ h=edge_transfer.location(id)
+ if h.kind==.gp&&h.index<X16: return h.index
+ if h.kind==.stack&&h.index==0: return X16
+ none
+
+Code._edge(s ir.Span,target,next uint) bool uses alloc:
+ for k in s.first..s.first+s.count:
+  pair=moves.moves[k]
+  src=_transfer(pair.src) else: return false
+  dst=_transfer(pair.dst) else: return false
+  a.mov_reg(dst,src)
+ if target!=next: jumps.push(Jump{at=a.reserve() =target cc=NO reg=NO})
+ true
+
+Code._branch(i uint,t ir.Term,cond,r uint) bool uses alloc:
+ yes=moves.edge(m,plan,i,0) else: return false
+ no=moves.edge(m,plan,i,1) else: return false
+ // Put the edge with copies on the fallthrough path where possible.
+ flip=if yes.count==0&&no.count==0: t.yes.target==i+1 elif no.count==0: true else: yes.count!=0&&t.no.target==i+1
+ taken=if flip: no else: yes
+ other=if flip: yes else: no
+ dest=if flip: t.no.target else: t.yes.target
+ rest=if flip: t.yes.target else: t.no.target
+ j=Jump{at=a.reserve() target=dest cc=if flip: cond^1 else: cond reg=r}
+ if taken.count==0:
+  jumps.push(j)
+  return _edge(other,rest,i+1)
+ if !_edge(other,rest,NO): return false
+ j.patch(&a,a.pos())
+ _edge(taken,dest,i+1)
+
+Code._binary(op byte,d,x,y,imm uint) bool uses alloc:
+ if imm!=NO:
+  match op:
+   ir.ADD: a.alu_imm(0x91000000,d,x,imm)
+   ir.SUB: a.alu_imm(0xd1000000,d,x,imm)
+   ir.BIT_AND: a.log_imm(0x92000000,d,x,imm)
+   ir.BIT_OR: a.log_imm(0xb2000000,d,x,imm)
+   ir.BIT_XOR: a.log_imm(0xd2000000,d,x,imm)
+   _: return false
+ else:
+  match op:
+   ir.ADD: a.add(d,x,y)
+   ir.SUB: a.sub(d,x,y)
+   ir.MUL: a.mul(d,x,y)
+   ir.BIT_AND: a.and_(d,x,y)
+   ir.BIT_OR: a.orr(d,x,y)
+   ir.BIT_XOR: a.eor(d,x,y)
+   _: return false
+ true
+
+Code._block(i uint,b ir.Block) bool uses alloc:
+ t=b.term
+ flags=NO
+ returned=false
+ imm=NO
+ for id in b.first+b.params..b.end:
+  v=m.code[id]
+  if plan.home_at(id,id).kind==.absent:
+   imm=NO
+   continue
+  dst=_reg(id,id) else: return false
+  last=id+1==b.end&&t.value==id
+  if last&&t.kind==ir.RET:
+   dst=X0
+   returned=true
+  if v.op==ir.LIT:
+   imm=NO
+   if refs[id]==1&&id+1<b.end:
+    next=m.code[id+1]
+    if next.op!=ir.LIT&&next.y==id: imm=_immediate(next.op,v.x)
+   if imm==NO: a.mov_imm64(dst,v.x)
+   continue
+  x=_reg(v.x,id) else: return false
+  y=NO
+  if imm==NO:
+   rhs=_reg(v.y,id) else: return false
+   y=rhs
+  if cc=_condition(v.op,m.code[v.x].ty==types.I64):
+   if imm==NO: a.cmp(x,y)
+   else: a.alu_imm(0xf1000000,31,x,imm)
+   if last&&t.kind==ir.BRANCH&&refs[id]==1: flags=cc
+   else: a.cset(dst,cc)
+  elif !_binary(v.op,dst,x,y,imm): return false
+  imm=NO
+ match t.kind:
+  ir.RET:
+   if !returned:
+    result=_reg(t.value,b.end) else: return false
+    a.mov_reg(X0,result)
+   a.ret()
+   true
+  ir.JUMP:
+   span=moves.edge(m,plan,i,0) else: return false
+   _edge(span,t.yes.target,i+1)
+  ir.BRANCH:
+   if flags!=NO: return _branch(i,t,flags,NO)
+   flag=_reg(t.value,b.end) else: return false
+   _branch(i,t,CC_NE,flag)
+  _: false
+
+pkg leaf(m const *ir.Mir) ?Vec<word> uses alloc:
+ if m.blocks.len==0||m.blocks[0].params>8: return none
+ use refs=_uses(m) else: return none
+ file=regalloc.RegisterFile{gp=regalloc.Bank{regs=0xffff}}
+ use plan=regalloc.scalar_homes(m,file) else: return none
+ if plan.words!=0||plan.saves.len!=0: return none
+ use c=Code{=m plan=&plan refs=refs[..] moves=edge_transfer.prepare(&plan)}
+ for i in 0..m.blocks[0].params:
+  h=plan.home_at(i,i)
+  if h.kind==.absent: continue
+  if h.kind!=.gp||h.index>i: return none
+  c.a.mov_reg(h.index,i)
+ use labels=vec.zeros<uint>(m.blocks.len)
+ for i,b in m.blocks:
+  labels[i]=c.a.pos()
+  if !c._block(i,b): return none
+ for i in 0..c.jumps.len:
+  j=c.jumps[i]
+  j.patch(&c.a,labels[j.target])
+ if c.a.overflow: return none
+ c.a.words.take()

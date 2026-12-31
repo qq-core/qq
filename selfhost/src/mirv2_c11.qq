@@ -15,16 +15,27 @@ pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files ui
  layouts ?const *Storage=none,fallible_type ?uint=none) bool uses alloc mem:
  if g.debug&&!_debug_frame(g,fid): return false
  if !_return_abi(m,fallible_type): return false
- if verify.check_body(m,table,fid,layouts)!=none||!_supported_body(g,m,table,fid,files): return false
+ if verify.check_body(m,table,fid,layouts)!=none||!_abi(g.sm,table,fid): return false
+ _emit_verified(g,m,table,files,layouts,fallible_type,fid)
+
+pkg emit_startup(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint) bool uses alloc mem:
+ if g.debug||verify.check_startup(m,table)!=none: return false
+ _emit_verified(g,m,table,files,none,none,none)
+
+_emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint,
+ layouts ?const *Storage,fallible_type,frame ?uint) bool uses alloc mem:
+ if !_supported_body(g,m,table,files): return false
  use empty=Storage{}
  local_types=if available=layouts: available else: &empty
  use required=Vec<bool>{}
  if !mirv2_c11_place.select(&required,m,local_types): return false
  if g.debug:
+  fid=frame else: return false
   // A later callee can trap even when this body has no local checks.
   cgen_trap.require(g)
   cgen_trap.enter(g,fid)
- params=table.entries[fid].params
+ params=if id=frame: table.entries[id].params else: ir.Span{}
+ w(g,if frame==none: "/* MirV2 startup */\n" else: "/* MirV2 */\n")
  _body(g,m,local_types,required[..],fallible_type,table.param_modes[params.first..params.first+params.count])
  true
 
@@ -81,9 +92,8 @@ _range_types(g const *CGen,m const *ir.Mir,call ir.Call) bool:
  true
 
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
-_supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
+_supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint) bool:
  sm const *tys.Sema=g.sm
- if !_abi(sm,table,fid): return false
  for v in m.code:
   if v.ty!=types.VOID&&scalar(v.ty).len==0: return false
   if !_location(v.loc,files)||!_supported_inst(sm,m,table,v): return false
@@ -104,6 +114,8 @@ _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
   ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
+  ir.GLOBAL_LOAD,ir.GLOBAL_STORE:
+   (sm as uint)!=0&&v.x<sm.globals.len&&mirv2_bridge_expr.scalar(sm.globals[v.x].ty)==table.global_type(v.x)
   ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: true
   ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
@@ -126,7 +138,6 @@ _edge_temp(g *CGen,id uint) uses alloc mem:
 
 _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
  fallible_type ?uint,inputs const []byte) uses alloc mem:
- w(g,"/* MirV2 */\n")
  mirv2_c11_place.declare(g,m,layouts,required)
  for bid in 1..m.blocks.len:
   b=m.blocks[bid]
@@ -182,6 +193,17 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
    decl(g,v.ty,id)
    wb(g,'=')
    mirv2_c11_place.write(g,m,v.x)
+   w(g,";\n")
+  ir.GLOBAL_LOAD:
+   decl(g,v.ty,id)
+   w(g,"=qqg_")
+   wu(g,v.x)
+   w(g,";\n")
+  ir.GLOBAL_STORE:
+   w(g,"qqg_")
+   wu(g,v.x)
+   wb(g,'=')
+   name(g,v.y)
    w(g,";\n")
   ir.STORE,ir.ZERO,ir.COPY: mirv2_c11_place.assign(g,m,v)
 

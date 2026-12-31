@@ -16,8 +16,11 @@ pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
  if drop_plan.fn_has_drops(sm,fid)&&(!owners||!mirv2_bridge_static_close.eligible(sm,fid)): return false
  !test_hooks.is_thread(&f)
 
-pkg declare(sm *Sema,live const []bool,owners bool=false) signatures.Signatures uses alloc:
- table=signatures.new(sm.fns.len)
+pkg declare(sm *Sema,live const []bool,globals const []bool=[],
+ owners bool=false) signatures.Signatures uses alloc:
+ table=signatures.new(sm.fns.len,global_count=globals.len)
+ for id,needed in globals:
+  if needed&&id<sm.globals.len: _=table.define_global(id,scalar(sm.globals[id].ty))
  use params=vec.new<uint>()
  use modes=vec.new<byte>()
  for fid,needed in live:

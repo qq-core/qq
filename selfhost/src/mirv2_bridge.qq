@@ -207,6 +207,8 @@ Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  if drop_plan.rep_act(sm,sid,0).kind!=drop_plan.REP_NONE: return false
  st=sm.ctx.stmts[sid]
  dst_id,op,rhs_id=(st.a,st.b,st.c)
+ if st.kind==SK_ASSIGN&&sm.einfo[dst_id].rk==RK_GLOBAL:
+  return mirv2_bridge_global.assign(self,dst_id,op,rhs_id,loc)
  ty=scalar(sm.einfo[dst_id].ty)
  if ty==types.VOID: return op==AO_SET&&mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
  // Check all destination projections before evaluating the right-hand side.

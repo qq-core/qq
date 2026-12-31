@@ -1,13 +1,12 @@
 /// Select one verified C11 body for each reachable function.
 import cgen.*
 import mir2/ir
+import mir2/signatures: Signatures
 import mir2/storage: Storage
 
 pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  if g.trace||g.debug||g.unchecked||g.need_capture||g.need_run_stderr: return false
- for live in r.glob_live:
-  if live: return false
- use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..])
+ use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..],r.glob_live[..])
  count=0
  for fid,live in r.fn_live:
   if !live: continue
@@ -20,13 +19,25 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
   if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,&layouts,fallible_type=wrap): return false
   w(g,"}\n")
   count++
+ if !_startup(g,r,&table): return false
  *selected=count
+ true
+
+_startup(g *CGen,r *reach.Reach,table const *Signatures) bool uses alloc mem:
+ w(g,"static void qq_init(void) {\n")
+ for active in r.glob_live:
+  if !active: continue
+  use body=ir.Mir{}
+  if !mirv2_bridge_global.startup(g.sm,table,r.glob_live[..],&body): return false
+  if !mirv2_c11.emit_startup(g,&body,table,g.sm.ctx.files.len): return false
+  break
+ w(g,"}\n")
  true
 
 pkg handles(target str) bool: target in "c11","native"
 
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io alloc:
- if !handles(target): return mir_bridge.allowed(target,debug,unchecked,limited)
+ if !handles(target)&&target!="aarch64-linux": return mir_bridge.allowed(target,debug,unchecked,limited)
  if !debug&&!unchecked&&!limited: return true
  io.eprintln(f"qq build --mir -t {target} does not support --debug, --profile, --unchecked or --stack-limit")
  false

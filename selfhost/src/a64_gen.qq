@@ -45,7 +45,7 @@ is_sc(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 1) != 0 else: 
 is_ropt(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 2) != 0 else: is_reg_opt(g.sm, ty)
 
 _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux bool,
- debug bool=false,compact bool=false,trace bool=false,counters bool=false) AGen:
+ debug bool=false,compact bool=false,trace bool=false,counters bool=false,mir ?*uint=none) AGen:
  callbacks = vec.new<uint>(); r = reach.compute(sm, entry, is_test, callbacks=if release: &callbacks else: none)
  wcap = sm.ctx.stmts.len * 12; if wcap < 4096: wcap = 4096
  rcap = if sm.ctx.stmts.len > 4096: sm.ctx.stmts.len else: 4096
@@ -102,8 +102,8 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  init_s=g.a.pos();init_fxs=g.a.fixups.len;if trace||compact: a64_trap.begin(&g,NO)
  _emit_init(&g, &r.glob_live)
  if trace: a64_trap.finish(&g,init_fxs,NO)
- g.init_end = g.a.pos(); init_fxe = g.a.fixups.len
- g.init_pos = if !debug && !g.has_err && !g.a.overflow: a64_macho.icf_compact(&g.a, &g.fn_pos, &g.fn_end, &fn_fxs, &fn_fxe, &fn_trs, &fn_tre, &fn_traps, &fn_el, nf, raw_hdr, raw_fx, init_s, g.init_end, init_fxs, init_fxe, &g.has_trap) else: init_s
+ g.init_end=g.a.pos()
+ mirv2_a64.compact(&g,&fn_fxs,&fn_fxe,&fn_trs,&fn_tre,&fn_traps,&fn_el,raw_hdr,raw_fx,init_s,init_fxs,mir,debug)
  // Zero-reloc PIE-safe interface vtables as 1-word `b <method>` jump tables at `fn_pos[fns.len + ii]`.
  for ii..sm.iimpls.len:
   g.fn_pos.push(g.a.pos())
@@ -132,9 +132,9 @@ emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
  macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
 
 emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options,
- libs ?const []str=none) LinkOut uses alloc mem:
+ libs ?const []str=none,mir ?*uint=none) LinkOut uses alloc mem:
  use g=_emit_body(sm,entry,release,is_test,false,unchecked,true,
-  opt.symbols(),opt.compact(release),opt.detailed(),opt.record==2)
+  opt.symbols(),opt.compact(release),opt.detailed(),opt.record==2,if is_test||unchecked||opt.record!=0: none else: mir)
  a64_linux_link.finish(&g,entry,is_test,opt,libs ?? [])
 
 emit_raw_ex(sm *tys.Sema, entry uint, release, unchecked bool) LinkOut uses alloc mem:

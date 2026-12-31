@@ -133,7 +133,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
  cgen_extern.thunks(&g, &r)
  _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,mir,strict_mir): return ""
- cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
+ if strict_mir==none: cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if !debug: _runtime_needs(&g,is_test)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body=g._take_body(wide_mmio)
