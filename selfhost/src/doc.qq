@@ -57,6 +57,9 @@ pkg push_contracts(ctx const *Ctx, rs, rn, es, en uint, sb *Buf) uses alloc:
 
 pkg push_extern_tail(ctx const *Ctx, dl const *Decl, sb *Buf) uses alloc:
  if dl.d > 0 { sb.push(" uses"); for i..dl.d { sb.push_byte(' '); sb.push(ctx.strs[dl.c + i]) } }
+ push_extern_contracts(ctx,dl,sb)
+
+pkg push_extern_contracts(ctx const *Ctx,dl const *Decl,sb *Buf) uses alloc:
  if dl.val != NO && dl.val < ctx.ext_clauses.len { ec = ctx.ext_clauses[dl.val]; push_contracts(ctx, ec.req_s, ec.req_n, ec.ens_s, ec.ens_n, sb) }
 
 _owned_result(ctx const *Ctx, id uint) bool:

@@ -185,7 +185,11 @@ plain() uint: 7
         (("--pub",), False, True, True),
         (("--no-deps", "--layout", "--pub"), False, True, False),
     )
+    probe = 'extern "native_probe" probe(n) uint uses io req (n < 9) && (n > 0) ens ret < 9:4'
     for flags, parsed, only_pub, include_abi in cases:
+        lines = run(qq, root, source.name, "--lines", *flags).splitlines()
+        if [line for line in lines if line.startswith('extern "native_probe" ')] != [probe]:
+            raise AssertionError((flags, probe, lines))
         rows = json.loads(run(qq, root, source.name, "--json", "--lines", *flags))["modules"]
         modules = {row["name"]: row for row in rows}
         if modules.keys() != ({"externs", "abi"} if include_abi else {"externs"}):

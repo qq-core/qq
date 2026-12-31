@@ -305,6 +305,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *
    sb.push(ex.name);_fmt_fparams(sm,ex.par_s,ex.par_n,false,sb,ex.ast_par_s)
    if ex.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,sm.fmt_ty(ex.ret))}
    if (ex.eff & EFF_ENF)!=0 {sb.push(" uses ");push_eff(sb,ex.eff,' ')}
+   doc.push_extern_contracts(sm.ctx,&dl,sb)
    return true
  elif k==DK_STRUCT&&dl.b==0:
   if sid=sm.struct_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
