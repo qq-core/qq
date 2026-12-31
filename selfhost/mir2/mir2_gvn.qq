@@ -106,7 +106,13 @@ _residual(m const *Mir,name const []uint,v Inst) ?uint:
 _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint:
  v=m.code[id]
  if v.op in CALL,DIV,REM: return id
- if v.op==INT_CAST&&v.ty==m.code[v.x].ty: return name[v.x]
+ if v.op==INT_CAST:
+  a=m.code[v.x]
+  if a.ty==v.ty: return name[v.x]
+  // The middle type must retain every bit. Match only adjacent
+  // casts at the return so neither value has to live across a call.
+  if b.term.kind==RET&&b.term.value==id&&id+1==b.end&&v.x+1==id&&a.op==INT_CAST:
+   if m.code[a.x].ty==v.ty&&width(a.ty)>=width(v.ty): return name[a.x]
  if v.op in ADD,SUB,BIT_XOR:
   if key=_residual(m,name,v):
    // A missing operand must not turn a dead computation into the

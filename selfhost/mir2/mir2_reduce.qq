@@ -4,14 +4,14 @@ import ir.*
 import types: I64,U64,BOOL,integer_or_bool
 import mir2_flow: Flow
 import mir2_equiv
-import mir2_accumulate: Step,Series,bitwise
+import mir2_accumulate: Step,Series,bitwise,linear_step
 import mir2_rewrite: Writer,writer
 import std/vec
 
 struct Loop:
  head,body Block
- latch_id,final_guard,lift,count,initial,limit,constant uint
- up,from_zero,zero_sum,direct,rotate bool
+ latch_id,final_guard,lift,count,initial,limit,constant,trips,bottom uint
+ up,from_zero,direct,rotate bool
 
 // An edge column belongs to one exact block. PARAM alone is insufficient.
 _parameter(m const *Mir,b Block,id uint) bool:
@@ -53,6 +53,9 @@ Loop.advance(m const *Mir,id uint) bool:
 Loop.update(m const *Mir,id uint) ?Step:
  next=latch(m,id)
  if next==~0: return none
+ if trips!=0:
+  if linear=linear_step(m,next):
+   if source(m,linear.base)==id: return linear
  v=m.code[next]
  if !bitwise(v.op)&&(!(v.op in ADD,SUB)||v.ty!=m.code[count].ty): return none
  if source(m,v.x)!=id:
@@ -97,19 +100,41 @@ _pure(m const *Mir,b Block) bool:
    _: return false
  true
 
-// A zero start avoids an extra product. Prove it on every edge other
-// than the latch, even when several paths enter the same loop.
-_zero(m const *Mir,g const *Flow,block,latch,column uint) bool:
- if block==0: return false
+// Every outside edge must agree. A cast can change a nonzero literal,
+// but all integer and boolean casts preserve zero.
+_entry(m const *Mir,g const *Flow,block,latch,column uint) ?uint:
+ if block==0: return none
+ result ?uint=none
  for link in g.predecessors(block):
   if link.source==latch: continue
-  id=m.args[link.edge.first+column]
-  // Integer and boolean casts all preserve zero.
+  if link.edge.count!=m.blocks[block].params: return none
+  arg=m.args[link.edge.first+column]
+  id=arg
   for _ in 0..4:
    if m.code[id].op!=INT_CAST: break
    id=m.code[id].x
-  if m.code[id].op!=LIT||m.code[id].x!=0: return false
- true
+  v=m.code[id]
+  if v.op!=LIT||id!=arg&&v.x!=0: return none
+  if previous=result:
+   if previous!=v.x: return none
+  result=v.x
+ result
+
+// The original header still handles empty intervals. On the taken
+// edge the unit step reaches the bound, even across wrap under !=.
+Loop.interval(m const *Mir,g const *Flow,i,last uint):
+ end=m.code[last]
+ if !up: from_zero=end.op==LIT&&end.x==0
+ start=_entry(m,g,i,latch_id,initial-head.first) else: return
+ if up: from_zero=start==0
+ bound=end.x
+ if end.op!=LIT:
+  value=_entry(m,g,i,latch_id,last-head.first) else: return
+  bound=value
+ bottom=if up: start else: bound
+ trips=if up: bound-start else: start-bound
+ // Even a single multiply can delay a very short chain of additions.
+ if trips<4: trips=0
 
 // A second look after pruning only pays for a surviving loop shape.
 // Bound the scan on long chains. The retry sees newly written targets
@@ -289,8 +314,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
    changing=true
    suffix=0
  if changing: return _lift(m,g,i,loop,suffix)
- if loop.up: loop.from_zero=_zero(m,g,i,latch_id,initial-head.first)
- else: loop.from_zero=m.code[loop.limit].op==LIT&&m.code[loop.limit].x==0
+ loop.interval(m,g,i,test_id.y)
  first=~0 as uint
  shared=false
  series=false
@@ -311,15 +335,15 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
   if bitwise(step.op):
    if step.op==BIT_XOR&&!step.identity(m): loop.rotate=true
    continue
-  if t.no.count==1&&step.op==ADD: loop.zero_sum=_zero(m,g,i,latch_id,id-head.first)
+  if step.op==MUL: continue
   if first==~0: first=id
   elif id!=first: shared=true
   if step.series: series=true
- // A general interval needs an extra product by its lower endpoint.
+ // A variable interval needs an extra product by its lower endpoint.
  // Share that setup across updates or keep the shorter scalar loop.
  // After pruning, keep a compact loop for a sum of counter values.
  // The two products of a scaled series can cost more than a short loop.
- if series&&(retry||!loop.from_zero&&!shared): return none
+ if series&&loop.trips==0&&(retry||!loop.from_zero&&!shared): return none
  // For a guarded sum over a general interval, subtracting and then
  // multiplying by a variable delays short dependent sums. Keep one
  // addition per trip and test the stable guards only on entry.
@@ -329,7 +353,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  loop
 
 // Exit arguments are computed in parallel, using the original counter.
-Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
+Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
  edge=head.term.no
  ty=m.code[count].ty
  // On the taken arm a strict unit step reaches the endpoint without
@@ -342,7 +366,7 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
  hi=if up: end else: w.ids[count]
  n=hi
  if !from_zero&&!direct: n=out.add(Inst{op=SUB =ty x=hi y=lo loc=head.term.loc})
- sums=Series{=n =lo triangle=~0 =up =from_zero =zero_sum}
+ sums=Series{=n =lo =trips =bottom triangle=~0 =up =from_zero}
  w.args.clear()
  for id in m.args[edge.first..edge.first+edge.count]:
   if direct:
@@ -351,16 +375,20 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
   elif id==initial:
    w.args.push(~0)
   elif step=update(m,id):
-   w.args.push(sums.apply(m,out,w.ids[..],step))
+   seed ?uint=none
+   if trips!=0&&!bitwise(step.op)||edge.count==1&&step.op==ADD:
+    seed=_entry(m,g,body.term.yes.target,latch_id,id-head.first)
+   w.args.push(sums.apply(m,out,w.ids[..],step,seed))
   else: w.args.push(w.ids[latch(m,id)])
  // Emit a literal endpoint only if the exit observes it.
  for k in 0..w.args.len:
   if w.args[k]!=~0: continue
   if end==~0: end=out.add(m.code[limit])
   w.args[k]=end
- if rotate:
+ if rotate&&(trips&1)==0:
   // Both edges read the original body parameters, even for duplicates.
-  odd=out.edge(edge.target,w.args[..])
+  odd=Edge{}
+  if trips==0: odd=out.edge(edge.target,w.args[..])
   for k in 0..edge.count:
    id=m.args[edge.first+k]
    src=copied(m,id)
@@ -369,6 +397,7 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
     // Two identical XOR steps cancel. Other results keep their value.
     if step.op==BIT_XOR: w.args[k]=w.ids[step.base]
   loc=body.term.loc
+  if trips!=0: return Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) =loc}
   one=out.add(Inst{op=LIT =ty x=1 =loc})
   bit=out.add(Inst{op=BIT_AND =ty x=n y=one =loc})
   zero=out.add(Inst{op=LIT =ty =loc})
@@ -446,7 +475,7 @@ pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses allo
   for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
   out.blocks[block].params=b.params
   if plans[i]!=~0&&loops[plans[i]].latch_id==i:
-   term=loops[plans[i]].exit(m,out,&w)
+   term=loops[plans[i]].exit(m,g,out,&w)
    out.finish(block,layout.map(i,term))
    continue
   _copy(m,out,&w,b)

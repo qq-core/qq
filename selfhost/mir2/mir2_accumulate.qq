@@ -2,7 +2,57 @@
 import ir.*
 import types: I64,U64,width
 
-pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc
+struct Linear: factor,offset uint
+pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc,linear Linear
+
+// Work back to one body parameter, keeping factor * value + offset.
+// Each other operand must be a literal at the same wrapping word width.
+pkg linear_step(m const *Mir,id uint) ?Step:
+ root=m.code[id]
+ if !(root.op in MUL,ADD,SUB)||!(root.ty in I64,U64): return none
+ form=Linear{factor=1}
+ product=false
+ for _ in 0..12:
+  v=m.code[id]
+  if v.op==PARAM&&product: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
+  if !(v.op in ADD,SUB,MUL): return none
+  left=m.code[v.x].op==LIT
+  id=if left: v.y else: v.x
+  k=m.code[if left: v.x else: v.y]
+  if k.op!=LIT: return none
+  if v.op==MUL:
+   form.factor*=k.x
+   product=true
+  elif v.op==SUB&&!left: form.offset-=form.factor*k.x
+  else:
+   form.offset+=form.factor*k.x
+   if v.op==SUB: form.factor=0-form.factor
+ none
+
+// Compose two copies for each higher bit of the trip count. This
+// does not divide by factor - 1, which can be even or zero.
+Linear.repeat(count uint) Linear:
+ result=Linear{factor=1}
+ while count!=0:
+  if (count&1)!=0:
+   result.offset=result.offset*factor+offset
+   result.factor*=factor
+  offset+=factor*offset
+  factor*=factor
+  count>>=1
+ result
+
+Linear.emit(out *Mir,x uint,ty byte,loc SourceLoc,seed ?uint) uint uses alloc:
+ if k=seed:
+  offset+=factor*k
+  factor=0
+ if factor==0: return out.add(Inst{op=LIT =ty x=offset =loc})
+ if factor!=1:
+  k=out.add(Inst{op=LIT =ty x=factor =loc})
+  x=out.add(Inst{op=MUL =ty =x y=k =loc})
+ if offset==0: return x
+ delta=out.add(Inst{op=LIT =ty x=offset =loc})
+ out.add(Inst{op=ADD =ty =x y=delta =loc})
 
 pkg bitwise(op byte) bool: op in BIT_AND,BIT_OR,BIT_XOR
 
@@ -16,7 +66,7 @@ pkg Step.identity(m const *Mir) bool:
  d.x==0
 
 // Share the sum of counter values across independent results.
-pkg struct Series: n,lo,triangle uint,up,from_zero,zero_sum,lower bool
+pkg struct Series: n,lo,triangle,trips,bottom uint,up,from_zero,lower bool
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
 // multiplication so the top bit is retained even at the word limit.
@@ -34,9 +84,12 @@ _triangle(out *Mir,count uint,ty byte,loc SourceLoc,lower bool) uint uses alloc:
  if ty==I64: return out.add(Inst{op=INT_CAST ty=I64 x=sum =loc})
  sum
 
-pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step) uint uses alloc:
+pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) uint uses alloc:
  if step.identity(m): return ids[step.base]
  ty=m.code[step.base].ty
+ if step.op==MUL:
+  form=step.linear.repeat(trips)
+  return form.emit(out,ids[step.base],ty,step.loc,seed)
  // AND and OR reach their final value after one step. For XOR this
  // builds the odd case. The even edge takes the original operand.
  if bitwise(step.op):
@@ -44,7 +97,18 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step) uint uses all
   arg=if d.op==LIT: out.add(d) else: ids[step.scale]
   return out.add(Inst{op=step.op =ty x=ids[step.base] y=arg loc=step.loc})
  delta=n
- if step.series:
+ if trips!=0:
+  value=trips
+  if step.series:
+   // Sum the lower range first, then include the other endpoint.
+   value=bottom*trips+(trips/2)*((trips-1)|1)
+   if step.after==up: value+=trips
+  if step.scale==~0||m.code[step.scale].op==LIT:
+   if step.scale!=~0: value*=m.code[step.scale].x
+   form=Linear{factor=1 offset=if step.op==SUB: 0-value else: value}
+   return form.emit(out,ids[step.base],ty,step.loc,seed)
+  delta=out.add(Inst{op=LIT =ty x=value loc=step.loc})
+ elif step.series:
   // A range covers lo+1 through lo+n, or lo through lo+n-1.
   if triangle==~0:
    lower=step.after!=up
@@ -60,5 +124,5 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step) uint uses all
   if d.op!=LIT||d.x!=1:
    scale=if d.op==LIT: out.add(d) else: ids[step.scale]
    delta=out.add(Inst{op=MUL =ty x=delta y=scale loc=step.loc})
- if zero_sum: return delta
+ if step.op==ADD&&seed==0: return delta
  out.add(Inst{op=step.op =ty x=ids[step.base] y=delta loc=step.loc})
