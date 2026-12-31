@@ -100,7 +100,32 @@ f() uses alloc:
             yield f"move_index_{label}_{arg}", owner + body, [("E132", 10, 2)] if arg == "x" else []
 
 
-def cases():
+def projected_scalar_cases():
+    for label, write in (
+        ("add", "*pair.x+=1"),
+        ("increment", "*pair.x++"),
+        ("index", "pair.x[0]=1"),
+        ("indexed_add", "pair.x[0]+=1"),
+        ("copied_index", "copy=pair.x\n copy[0]++"),
+    ):
+        for owner in ("first", "second"):
+            source = f"""mut first=[1,2]
+mut second=[3,4]
+struct Pair: x,y *uint
+update(pair *Pair) uint uses mem state:
+ pair.x=&first[0]
+ pair.y=&second[0]
+ saved={owner}[..]
+ {write}
+ saved[0]
+"""
+            expected = [("E130", len(source.splitlines()), 2)] if owner == "first" else []
+            yield f"projected_scalar_{label}_{owner}", source, expected
+
+
+def cases(*, selfhost_only=False):
+    if selfhost_only:
+        yield from projected_scalar_cases()
     yield from assignment_cases()
     yield from offset_cases()
     yield from saved_vector_cases()
@@ -429,7 +454,7 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_ptr_index_", dir=ROOT / "target") as folder:
-        for name, source, expected in cases():
+        for name, source, expected in cases(selfhost_only=len(binaries) == 1):
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)

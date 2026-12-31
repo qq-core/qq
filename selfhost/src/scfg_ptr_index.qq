@@ -100,7 +100,9 @@ pkg precise_index(sm *Sema,origin uint) bool:
 // A bare receiver field load can anchor a pointer value to its slot. A scalar
 // write through that value leaves the slot and the allocation intact.
 pkg scalar_backing(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
- if (d.flags & 1)==0: return true
+ // Element borrows retain their owner across copies. A backing
+ // dependency alone does not identify an element being written.
+ if (d.flags & 1)==0: return d.kind!=1
  recv_key=(SC_ROOT_PARAM as uint)<<56
  if (d.kind!=1||d.gen!=0||d.storage_place!=0||d.target==recv_key||
   key_root_only(d.target)!=recv_key||(d.target & (1<<52))!=0): return false

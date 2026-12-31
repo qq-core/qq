@@ -170,8 +170,9 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       update_split_fact(sm,cfg,st,dk,sk,op.origin_expr)
     else:
      st.kill_splits_touching(drk)
-     if !sc||(!selected&&!scfg_call_inputs.array_store(sm,cfg,st,sum,op)&&addr_sc):
-      st.invalidate_deps_on(inv_key,op.span)
+     if sc&&!selected: selected=scfg_call_inputs.array_store(sm,cfg,st,sum,op)
+     if sc&&!selected&&p_dst.projection_n!=0: assign_compound(sm,cfg,st,op)
+     if !sc||(!selected&&addr_sc): st.invalidate_deps_on(inv_key,op.span)
    elif (op.subkind!=0&&op.origin_expr<sm.einfo.len&&
     sm.einfo[op.origin_expr].ty==T_BOOL&&sm.ctx.exprs[op.origin_expr].kind==EK_BINARY):
     // The completed comparison retains neither operand's loan.

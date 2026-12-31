@@ -326,12 +326,26 @@ pkg assign_indexed(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old cons
     _=st.add_dep(tables[j], d.target, d.gen, d.origin, kind, d.flags & (~1), d.storage_place, d.storage_tail)
  true
 
+// A compound write changes the scalar reached through the pointer.
+// An increment has no source place, but still invalidates that scalar.
+pkg assign_compound(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:
+ p=cfg.places[op.dst]
+ last=cfg.projections[p.projection_s+p.projection_n-1]
+ if last.kind!=SC_PROJ_DEREF:
+  oe=last.origin_expr
+  if last.kind!=SC_PROJ_INDEX||oe>=sm.ctx.exprs.len||!pointer_expr(sm,sm.ctx.exprs[oe].a): return
+ if st.deps.len==0: return
+ use prior=vec.with_cap<ScfgDep>(st.deps.len)
+ prior.extend_slice(st.deps[..])
+ assign_transfer(sm,cfg,st,op,&prior,true)
+
 struct WriteAlias: dep ScfgDep,prefix uint,direct bool
 struct WriteTarget: key,prefix uint,exact bool
 
 /// Project writes through typed pointer/with prefixes and preserve definite overwrites (mirrors Stage 0 `assign.rs`).
 pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old const *Vec<ScfgDep>, is_sc bool) uses alloc:
- if old.len==0 || op.src==NO || op.dst>=cfg.places.len: return
+ compound=is_sc&&op.subkind!=0&&op.subkind!=AO_SET
+ if old.len==0||(op.src==NO&&!compound)||op.dst>=cfg.places.len: return
  p=cfg.places[op.dst]; ps_s=p.projection_s; ps_n=p.projection_n
  dst_root=root_key(cfg,op.dst)
  has_with=false; with_key=NO; with_is_val=false
@@ -409,6 +423,10 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
   for t in tgts {if t.key==tgt&&t.exact==exact&&t.prefix==a.prefix {dup=true;break}}
   if !dup: tgts.push(WriteTarget{tgt a.prefix exact})
  if tgts.len==0: return
+ // A compound operation reads and writes a scalar through its existing binding.
+ if compound:
+  for t in tgts: _assign_invalidate(sm,cfg,st,old,t.key,t.prefix,op.span,true)
+  return
  definite=!raw_backing&&tgts.len==1&&tgts[0].exact
  ty=_assign_value_ty(sm, cfg, op)
  is_vw=ty==NO || is_view_ty(sm, ty)
