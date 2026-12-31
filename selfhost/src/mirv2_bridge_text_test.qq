@@ -20,6 +20,38 @@ _score(src str) ir.Mir uses alloc mem:
  assert(false)
  body
 
+test "MirV2 binds literal bytes by name across a fallible operand":
+ src=r#"const PAYLOAD="A\0\xff"
+const LABEL=PAYLOAD
+need(n uint) uint!bad:
+ if n==0: fail bad
+ n
+take(a,b,c str,n uint) uint!bad:
+ if n==1: fail bad
+ a.len+b.len+c.len+n
+read(a,b str) uint: a.len+b.len
+score(s str,n uint) uint!bad:
+ take(c=LABEL,b=s,a="",n=need(n)?)?+read("Z",s)
+main() int!bad: score("hi",34)? as int
+"#
+ use body=_score(src)
+ assert(body.calls.len==3&&body.blocks[0].term.kind==ir.INVOKE)
+ for i in 1..3:
+  call=body.calls[i]
+  assert(call.borrows.count==1&&body.args[call.borrows.first]==1)
+  id=body.args[call.args.first]
+  span=body.byte_spans[body.code[id].x]
+  if i==1:
+   block=body.blocks[body.blocks[0].term.yes.target]
+   assert(block.term.kind==ir.INVOKE&&id>=block.first&&id<block.end)
+   assert(span.count==0)
+   tail=body.args[call.args.first+2]
+   data=body.byte_spans[body.code[tail].x]
+   assert(data.count==3&&body.byte_data[data.first]=='A')
+   assert(body.byte_data[data.first+1]==0&&body.byte_data[data.first+2]==255)
+  else:
+   assert(span.count==1&&body.byte_data[span.first]=='Z')
+
 // The zero byte makes both two-byte alternatives equal. The eight-byte
 // alternatives share their low seven bytes and differ only in their high bit.
 test "MirV2 reads a string once per length and preserves a pending operand":

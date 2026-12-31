@@ -85,6 +85,15 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   pi=b.sm.arg_slot(order_first,order_count,ai)
   if pi>=count||order[pi]!=NO: return none
   eid=b.sm.ctx.cargs[first+ai].val
+  if b.sm.ctx.exprs[eid].kind==EK_STR||b.sm.einfo[eid].rk==RK_CONST_STR:
+   slot=sig.params.first+pi
+   if b.declarations.param_modes[slot]!=signatures.VIEW_SHARED||b.declarations.param_types[slot]!=types.U8: return none
+   if b.sm.einfo[eid].ty!=T_STR||b.sm.einfo[eid].fallible: return none
+   if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return none
+   order[pi]=eid
+   // Save static operands in the empty witness buffer until the call block is known.
+   witness.push(pi)
+   continue
   param=sig.params.first+pi
   ty=b.declarations.param_types[param]
   mode=b.declarations.param_modes[param]
@@ -114,6 +123,12 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   mode=b.declarations.param_modes[sig.params.first+pi]
   if mode==signatures.BY_VALUE:
    order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
+ for pi in witness[..]:
+  m=b.m
+  id=order[pi]
+  data=if b.sm.einfo[id].rk==RK_CONST_STR: b.sm.strs[b.sm.einfo[id].r1] else: b.sm.ctx.exprs[id].s
+  order[pi]=m.arg_bytes(data,loc)
+ witness.clear()
  mirv2_bridge_borrow.order(roots[..])
  for root in roots:
   pi=root.ordinal
