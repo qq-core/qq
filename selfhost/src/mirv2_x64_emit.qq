@@ -40,6 +40,8 @@ struct Operand: imm bool,reads,keep byte
 Operand._read():
  if reads<2: reads+=1
 
+_unary(op byte) bool: op in ir.INT_CAST,ir.CLZ,ir.CTZ,ir.BSWAP,ir.POPCNT
+
 // Only right operands can become immediates. Call arguments and
 // terminator reads always need the original value in a register.
 _operands(m const *ir.Mir,plan const *regalloc.Plan) Vec<Operand> uses alloc:
@@ -50,7 +52,7 @@ _operands(m const *ir.Mir,plan const *regalloc.Plan) Vec<Operand> uses alloc:
   elif !(v.op in ir.PARAM,ir.CALL):
    fold[v.x].imm=false
    fold[v.x]._read()
-   if v.op!=ir.INT_CAST: fold[v.y]._read()
+   if !_unary(v.op): fold[v.y]._read()
    if v.op==ir.UMULH:
     high=true
     fold[v.y].imm=false
@@ -87,19 +89,7 @@ _live(m const *ir.Mir,plan const *regalloc.Plan,fold []Operand):
     for i in args.first..args.first+args.count: mask|=_mask(plan,m.args[i])
    else:
     mask|=_mask(plan,v.x)
-    if v.op!=ir.INT_CAST&&!fold[v.y].imm: mask|=_mask(plan,v.y)
-
-_high(a *Asm,dst,x,y,mask uint) bool uses alloc:
- if y==NO||popcnt(mask)>1: return false
- save=if mask==0: NO else: ctz(mask)
- if save!=NO: a.mov_rr(R11,save)
- if y==RAX: a.mul(x)
- else:
-  a.mov_rr(RAX,x)
-  a.mul(y)
- a.mov_rr(dst,RDX)
- if save!=NO: a.mov_rr(save,R11)
- true
+    if !_unary(v.op)&&!fold[v.y].imm: mask|=_mask(plan,v.y)
 
 _alu(op byte) ?uint:
  match op:
@@ -145,6 +135,9 @@ pkg arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
  if y==NO:
   if op==ir.MUL:
    if scale=_product_scale(imm as uint): a.lea_idx(dst,x,x,scale,0)
+   elif imm>1&&(imm&(imm-1))==0&&(dst==x||imm>=128):
+    a.mov_rr(dst,x)
+    a.shl_i(dst,ctz64(imm as uint))
    else: a.imul_i(dst,x,imm)
   elif op==ir.ADD&&dst!=x: a.lea(dst,x,imm)
   else:
@@ -347,8 +340,24 @@ Code._halves(id uint,b ir.Block) bool uses alloc:
  else:
   reg=_read(v.y,id) else: return false
   y=reg
- if !_high(&a,RDX,x,y,0): return false
+ if !mirv2_x64_word.high(&a,RDX,x,y,0): return false
  a.alu_rr(op,RAX,RDX)
+ true
+
+// Start the sum in RAX only when the final operation needs no other register.
+Code._return_sum(id,dst uint,b ir.Block) bool uses alloc:
+ if b.term.kind!=ir.RET||b.term.value!=b.end-1||b.end-id<3: return false
+ sum=m.code[id+1]
+ if sum.op!=ir.ADD||sum.y!=id||fold[id].reads!=1||fold[id+1].reads!=1: return false
+ last=m.code[b.term.value]
+ op=_alu(last.op) else: return false
+ if last.x!=id+1||!fold[last.y].imm: return false
+ for k in id+2..b.term.value:
+  if !fold[k].imm: return false
+ x=_read(sum.x,id+1) else: return false
+ a.mov_ri64(if x==RAX: dst else: RAX,m.code[id].x)
+ a.add(RAX,if x==RAX: dst else: x)
+ a.alu_ri(op,RAX,m.code[last.y].x as int)
  true
 
 Code._block(i,next uint,b ir.Block) bool uses alloc:
@@ -374,6 +383,9 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    dst=RAX
    direct=true
   if v.op==ir.LIT:
+   if _return_sum(id,dst,b):
+    direct=true
+    break
    a.mov_ri64(dst,v.x)
    continue
   if (v.op in ir.MUL,ir.UMULH)&&_halves(id,b):
@@ -387,9 +399,8 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    a.lea_idx(dst,scaled.base,scaled.index,scaled.shift,scaled.disp)
    continue
   x=_read(v.x,id) else: return false
-  if v.op==ir.INT_CAST:
-   if !mirv2_native_ssa.word_cast(m,v): return false
-   a.mov_rr(dst,x)
+  if _unary(v.op):
+   if !mirv2_x64_word.unary(&a,m,v,dst,x): return false
    continue
   y=NO
   imm=0 as int
@@ -398,7 +409,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    reg=_read(v.y,id) else: return false
    y=reg
   if v.op==ir.UMULH:
-   if !_high(&a,dst,x,y,fold[id].keep as uint): return false
+   if !mirv2_x64_word.high(&a,dst,x,y,fold[id].keep as uint): return false
    continue
   if v.op==ir.BIT_AND:
    if cond=_mask_branch(id,b):

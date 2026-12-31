@@ -1,0 +1,37 @@
+/// Keep implicit products and word scans separate from the allocated registers.
+import ast: NO
+import mir2/ir
+import mir2/types
+import x64_asm.*
+
+pkg high(a *Asm,dst,x,y,mask uint) bool uses alloc:
+ if y==NO||popcnt(mask)>1: return false
+ save=if mask==0: NO else: ctz(mask)
+ if save!=NO: a.mov_rr(R11,save)
+ if y==RAX: a.mul(x)
+ else:
+  a.mov_rr(RAX,x)
+  a.mul(y)
+ a.mov_rr(dst,RDX)
+ if save!=NO: a.mov_rr(save,R11)
+ true
+
+pkg unary(a *Asm,m const *ir.Mir,v ir.Inst,dst,x uint) bool uses alloc:
+ if v.op==ir.INT_CAST:
+  if !mirv2_native_ssa.word_cast(m,v): return false
+  a.mov_rr(dst,x)
+ elif v.op==ir.BSWAP:
+  a.mov_rr(dst,x)
+  if v.ty==types.U32: a.bswap32(dst)
+  else: a.bswap64(dst)
+ elif v.op==ir.POPCNT: return false
+ else:
+  // The scans leave their result undefined at zero. MOV preserves ZF
+  // so the zero case keeps 64, or 127 before the leading count flip.
+  leading=v.op==ir.CLZ
+  if leading: a.bsr(R11,x)
+  else: a.bsf(R11,x)
+  a.mov_ri64(dst,if leading: 127 else: 64)
+  a.cmovcc(CC_NE,dst,R11)
+  if leading: a.xor_i(dst,63)
+ true
