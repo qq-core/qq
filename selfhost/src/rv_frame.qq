@@ -8,9 +8,21 @@ alloc_locals_ex(g *RGen,hs,has_self bool) uses alloc:
  g.tcur=base;g.tmax=base;g.tpin=base;g.sret_off=0;g.self_off=0
  if hs&&g.sret_reg==0 {off=alloc_w(g);g.sret_off=off}
  if has_self&&g.self_reg==0 {off=alloc_tmp(g,8,8);g.self_off=off}
+ // Keep small locals within signed 12-bit reach. A leading buffer can
+ // otherwise have a one-past-end address in the saved registers.
+ late=NO
  for i..g.loc_ty.len:
-  if g.loc_ty[i]==NO||(i < g.loc_reg.len&&g.loc_reg[i]!=0): g.loc_off.push(0)
-  else {lo=alloc_tmp_ty(g,g.loc_ty[i]);g.loc_off.push(lo)}
+  ty=g.loc_ty[i]
+  if ty==NO||(i < g.loc_reg.len&&g.loc_reg[i]!=0): g.loc_off.push(0)
+  elif g.a.rv64&&g.tcur==base&&g.sm.ty_size(ty)>2048-base:
+   if late==NO: late=i
+   g.loc_off.push(NO)
+  else {lo=alloc_tmp_ty(g,ty);g.loc_off.push(lo)}
+ if late!=NO:
+  for i in late..g.loc_ty.len:
+   if g.loc_off[i]!=NO: continue
+   lo=alloc_tmp_ty(g,g.loc_ty[i])
+   g.loc_off[i]=lo
  pin_tmp(g)
 
 emit_save_sregs(g *RGen) uses alloc:

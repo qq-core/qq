@@ -202,7 +202,12 @@ pkg emit_for_iter(g *RGen,st Stmt,si StmtInfo) uses alloc mem:
  if ity.kind==K_PTR:
   rv64_expr.emit_val(g,st.a,0);rv_packed_opt.ld_view(g,st.a)
   st_w_fp(g,T0,islot);st_w_fp(g,T1,islot - 8)
- else: rv64_expr.emit_val(g, st.a, islot)
+ else:
+  // This private snapshot owns its last frame word, including any padding.
+  if ity.kind==K_ARRAY:
+   size=g.sm.ty_size(it_ty)
+   if (size&7)!=0: st_w_fp(g,ZERO,islot-(size&~7))
+  rv64_expr.emit_val(g,st.a,islot)
  fixed = ity.kind == K_ARRAY
  if fixed && ity.b == 0: return
  pinned = if st.flag && si.var2_id < g.loc_reg.len: g.loc_reg[si.var2_id] else: 0
