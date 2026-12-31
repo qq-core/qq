@@ -11,7 +11,7 @@ pkg struct Leaf: before,after,count uint
 pkg struct Plan:
  dirty,key,saved str
  calls impact.Calls
- requested,equal,ready,mir bool
+ requested,equal,ready,mir,mir_image bool
  leaf Leaf
  proof,candidate uint
  raw Buf

@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import tempfile
 
@@ -320,6 +321,45 @@ def trap_sites(trial):
     trial.compare(exit_code=1, trap=b'bounds) at main.qq:518')
 
 
+def mir_images(trial):
+    change(trial.main, "import core\nmain() uint uses io:\n v=0\n" + " v+=1\n" * 512
+           + " f fn(uint,uint,uint) uint=core.compound\n"
+           + " n=os.argc()\n f(n,n+1,n+2)+core.offset()+v%256\n")
+    source = "compound(a,b,c uint) uint:\n x=120\n x/=a\n x%=b\n x+(35%c)\noffset() uint: 1\n"
+    change(trial.core, source)
+    manifest = trial.root / 'qq.toml'
+    plain = 'name="simple"\nversion="0.1.0"\n'
+    change(manifest, plain)
+    mir = trial.compare("--mir", exit_code=3)
+    require(len(images(trial)) == 1, "missing separate MIR image")
+    record, = images(trial)
+    graph = trial.records(pin=True)
+    direct = trial.compare(exit_code=3)
+    require(direct[1] != mir[1], "expected distinct direct and MIR code")
+    require(len(images(trial)) == 2, "direct build replaced the MIR image")
+    require(watched(trial, record, True, "--mir") == mir and trial.build(True) == direct,
+            "direct and MIR image selection changed")
+
+    fresh = trial.build(False, "--mir", "--timings")
+    timed = watched(trial, record, False, "--mir", "--timings")
+    counts = [re.findall(rb"^mir: ([1-9]\d*) functions$", run[0][2], re.M) for run in (fresh, timed)]
+    require(fresh[1:] == timed[1:] == mir[1:] and len(counts[0]) == 1 and counts[0] == counts[1],
+            "timed build changed the MIR function count or output")
+    change(manifest, plain + '[link]\nlibs=["m"]\n')
+    linked = trial.compare("--mir", exit_code=3)
+    require(linked[1] != mir[1], "linked MIR build reused the static image")
+    change(manifest, plain)
+    require(watched(trial, record, True, "--mir") == mir, "restoring the link plan lost the MIR image")
+
+    change(trial.core, source.replace(": 1\n", ": 2\n"))
+    edited = trial.compare("--mir", exit_code=4)
+    overlay, = images(trial, "x64edit")
+    require(watched(trial, overlay, True, "--mir") == edited, "MIR edit missed its image")
+    require(trial.compare(exit_code=4)[1] != edited[1] and len(images(trial, "x64edit")) == 2, "shared edited image")
+    change(trial.core, source)
+    require(trial.build(True, "--mir") == mir and trial.records() == graph, "MIR revert changed the graph")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -337,6 +377,8 @@ def main():
         same_file(Build(Path(directory).resolve(), args.qq.resolve()))
     with tempfile.TemporaryDirectory(prefix='qq_image_sites_') as directory:
         trap_sites(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_mir_image_') as directory:
+        mir_images(Build(Path(directory).resolve(), args.qq.resolve()))
     print('PASS static image replay, bounded variants and invalidation')
 
 

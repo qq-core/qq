@@ -36,6 +36,14 @@ _graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
  if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return ""
  if running_build(): origin.stamp.key else: ""
 
+// The checked graph is shared, but the two emitters can select different instructions.
+_key(sp *pool.Pool,graph str,mir bool) str uses alloc:
+ if graph.len==0||!mir: return graph
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-x64-mir-image-v1")
+ disk.field(&h,graph)
+ disk.digest(sp,&h)
+
 _kind(edited bool) str: if edited: "x64edit" else: "x64image"
 
 _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32]) Buf uses io alloc mem:
@@ -53,15 +61,15 @@ _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32
 // Only an ordinary release build can publish an image for its own main.
 // The loader and checked graph have already matched the current source.
 pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
- unchecked bool) Buf uses io alloc mem:
+ unchecked,mir bool) Buf uses io alloc mem:
  if !origin.stamp.valid||!running_build(): return str.buf_new()
- use data=_read(sp,dir,origin.stamp.key,origin.edited,image_tag(origin,unchecked))
+ use data=_read(sp,dir,_key(sp,origin.stamp.key,mir),origin.edited,image_tag(origin,unchecked))
  origin.image_miss=data.len==0
  data.take()
 
 pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
- opts trap_table.Options,names ?const []str) X64Out uses io alloc mem:
- use graph=str.buf_from(_graph(sm,entry,names ?? []))
+ opts trap_table.Options,names ?const []str,mir ?*uint) X64Out uses io alloc mem:
+ use graph=str.buf_from(_key(sp,_graph(sm,entry,names ?? []),mir!=none))
  use dir=if graph.len==0: check_cache.Entry{} else: check_cache.directory(sp)
  edited=sm.reach_state.origin.edited
  tag byte[32]
@@ -72,8 +80,8 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
    if data.len!=0:
     mod_cache_load.write(sp,&sm.reach_state.origin)
     return X64Out{ok=true data=data.take()}
- mod_cache_reach.prepare(sp,sm,entry)
- use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,libs=names)
+ if mir==none: mod_cache_reach.prepare(sp,sm,entry)
+ use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,mir,libs=names)
  if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
   n=out.data.len
   if edited:

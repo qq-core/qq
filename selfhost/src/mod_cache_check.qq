@@ -263,7 +263,7 @@ Checked._layout(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,key s
 // Keep the same recovery path for a missing or mixed module generation.
 Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
  origin *mod_cache_reach.Origin,file str,unchecked bool) bool uses io alloc mem:
- use data=mod_cache_x64_image.lookup(sp,dir,origin,unchecked)
+ use data=mod_cache_x64_image.lookup(sp,dir,origin,unchecked,live.sm.reach_state.parts.mir_image)
  if data.len==0: return false
  use links=pkg_link.Plan{}
  if !links.read(sp,file,false,live.sm.ctx.grants[..],allow_direct=true):
