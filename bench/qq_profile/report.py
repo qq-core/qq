@@ -29,9 +29,14 @@ def label(frame):
     return name
 
 
+_ROW_FIELDS = {"id", "self_samples", "inclusive_samples", "focus_samples"}
+
+
 def _labels(frames, direct):
     names, ranges, images = {}, [], set()
     for key, frame in frames.items():
+        if not _ROW_FIELDS.isdisjoint(frame):
+            raise ValueError("reserved frame field")
         fields = (key, frame["name"], frame["image"], frame["symbol"])
         if any(not isinstance(s, str) or not s for s in fields):
             raise ValueError("invalid frame identity")
@@ -117,7 +122,7 @@ UNMAPPED = "[unmapped]"
 AMBIGUOUS = "[ambiguous]"
 
 
-def rank(profile, top, focus="", folded=None, *, comparison=False):
+def rank(profile, top, focus="", folded=None, *, comparison=False, callers_in=""):
     direct = profile["method"] in ("linux.perf", "linux.sigprof")
     if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
         raise ValueError("unrecognized profile schema or unit")
@@ -205,6 +210,19 @@ def rank(profile, top, focus="", folded=None, *, comparison=False):
         result["descendants"] = ranked(own, frames.keys() - keys)
         result["possible_shared_samples"] = possible
         if not comparison:
+            callers = Counter()
+            scope = {k for k, name in labels.items() if callers_in in k or callers_in in name} if callers_in else None
+            for path, weight in paths.items():
+                first = next(i for i, key in enumerate(path) if key in keys)
+                if scope is None:
+                    caller = path[first - 1] if first else None
+                else:
+                    caller = next((path[i] for i in range(first - 1, -1, -1) if path[i] in scope), None)
+                callers[caller] += weight
+            result["unattributed_caller_samples"] = callers.pop(None, 0)
+            order = sorted(callers, key=lambda k: (-callers[k], k))
+            result["callers"] = [dict(id=k, **frames[k], focus_samples=callers[k]) for k in order[:top]]
+            result["callers_in"] = callers_in
             if not matched:
                 warnings.append("No definite matches for --focus. Try a broader filter.")
             elif matched < 100 <= total:
@@ -250,6 +268,12 @@ def display(summary):
         for row in summary[heading]:
             a, b = row["self_samples"], row["inclusive_samples"]
             print(f'{"":19}{a:6}  {b:6}   {100*a/n:6.2f}  {100*b/n:6.2f}    {label(row)}')
+    if "callers" in summary and summary["matched_samples"]:
+        print("\nCallers entering focus   samples")
+        for row in summary["callers"]:
+            print(f'{row["focus_samples"]:6}   {label(row)}')
+        if summary["unattributed_caller_samples"]:
+            print(f'{summary["unattributed_caller_samples"]:6}   [no matching caller in captured stack]')
     if summary["sites"] or summary["grouped_samples"]:
         print(f'\nNative leaves   exact PC {summary["located_samples"]}   grouped PCs {summary["grouped_samples"]}')
         for site in summary["sites"]:

@@ -122,11 +122,14 @@ _begin(b *Buf,k str) uses alloc:
  json.push_str(b,k)
  b.push(":[")
 
-_row(b *Buf,f Frame,c _Count) uses alloc:
+_frame_row(b *Buf,f Frame) uses alloc:
  b.push_byte('{')
  json.push_kv_str(b,true,"id",f.id)
  b.push_byte(',')
  b.push(f.raw[1..f.raw.len-1])
+
+_row(b *Buf,f Frame,c _Count) uses alloc:
+ _frame_row(b,f)
  json.push_kv_u64(b,false,"self_samples",c.own)
  json.push_kv_u64(b,false,"inclusive_samples",c.inclusive)
  b.push_byte('}')
@@ -163,6 +166,46 @@ _rows(p const *Profile,s const *_Summary,k str,top uint,b *Buf,as_json bool) use
    pool.push_term_esc(b,f.label)
    b.push_byte('\n')
  if as_json: b.push_byte(']')
+
+_callers(p const *Profile,s const *_Summary,scope str,top uint,b *Buf,as_json bool) uses alloc:
+ if !as_json&&s.matched==0: return
+ use eligible=vec.zeros<byte>(if scope=="": 0 else: p.frames.len)
+ for i..eligible.len:
+  f=p.frames[i]
+  eligible[i]=(str.contains(f.id,scope)||str.contains(f.label,scope)) as byte
+ missing=p.frames.len
+ use weights=vec.zeros<uint>(missing+1)
+ for path in s.paths:
+  caller=missing
+  for idx in p.ids[path.off..path.off+path.len]:
+   if s.counts[idx].selected: break
+   if scope==""||eligible[idx]!=0: caller=idx
+  weights[caller]+=path.weight
+ use order=vec.new<_Rank>()
+ for i..missing:
+  if weights[i]!=0: order.push(_Rank{p.frames[i].id i weights[i] 0})
+ order.sort_by(|a,b|_rank(*a,*b))
+ if as_json: _begin(b,"callers")
+ else: b.push("\nCallers entering focus   samples\n")
+ top min=order.len
+ for i..top:
+  row=order[i]
+  f=p.frames[row.index]
+  if as_json:
+   if i>0: b.push_byte(',')
+   _frame_row(b,f)
+   json.push_kv_u64(b,false,"focus_samples",row.n)
+   b.push_byte('}')
+  else:
+   b.push(f"{row.n:8d}   ")
+   pool.push_term_esc(b,f.label)
+   b.push_byte('\n')
+ if as_json:
+  b.push_byte(']')
+  json.push_kv_str(b,false,"callers_in",scope)
+  json.push_kv_u64(b,false,"unattributed_caller_samples",weights[missing])
+ elif weights[missing]!=0:
+  b.push(f"{weights[missing]:8d}   [no matching caller in captured stack]\n")
 
 _site(b *Buf,f Frame,loc Location,n uint,as_json bool) uses alloc:
  delta=loc.pc-f.start
@@ -310,7 +353,8 @@ _warnings(p const *Profile,s const *_Summary,b *Buf,as_json,focused bool) uses a
   _warning(b,msg.as_str(),first,as_json)
  if as_json: b.push_byte(']')
 
-pkg render(p const *Profile,top uint,focus str,as_json bool,out,folded *Buf,export_stacks bool) uses alloc mem:
+pkg render(p const *Profile,top uint,focus,callers_in str,as_json bool,
+ out,folded *Buf,export_stacks bool) uses alloc mem:
  use summary=_select(p,focus)
  _paths(p,&summary.paths,folded,export_stacks)
  if as_json: _metadata(p,&summary,focus!="",out)
@@ -318,7 +362,9 @@ pkg render(p const *Profile,top uint,focus str,as_json bool,out,folded *Buf,expo
  _warnings(p,&summary,out,as_json,focus!="")
  _rows(p,&summary,"self",top,out,as_json)
  _rows(p,&summary,"inclusive",top,out,as_json)
- if focus!="": _rows(p,&summary,"descendants",top,out,as_json)
+ if focus!="":
+  _rows(p,&summary,"descendants",top,out,as_json)
+  _callers(p,&summary,callers_in,top,out,as_json)
  _sites(p,&summary,top,out,as_json)
  _display_paths(p,&summary,top,out,as_json)
  if as_json: out.push("}\n")

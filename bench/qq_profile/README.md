@@ -32,6 +32,7 @@ Replay reads only the named capture. It works without the program or its sources
 
 - **Self** counts samples that end in the function. **Inclusive** counts each stack containing it once, even for a recursive call.
 - `--focus TEXT` matches a function, symbol or source path. Percentages still use all samples. Descendants show where work ends inside the selection.
+- **Callers** count each focused stack's weight once at the caller of its first match. Add `--callers-in TEXT` to choose the nearest matching ancestor in the full stack. JSON ranks `callers` by `focus_samples` and reports `unattributed_caller_samples` when no eligible ancestor was captured. `--top` can omit lower-ranked callers.
 - `sites` ranks leaf instructions. `image_offset` counts bytes from the image base and `symbol_offset` from the function start. Check `build.artifact_sha256` before using offsets.
 - The run includes wall time, user and system CPU time, and peak resident memory. Linux peak RSS is approximate. Small runs can report zero or include memory from the launcher.
 

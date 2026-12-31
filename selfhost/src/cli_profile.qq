@@ -3,15 +3,16 @@ import std/opt
 
 pkg const USAGE="usage: qq profile [--json] [--save PATH] [--allocations|--folded PATH] FILE.qq [-- args...]"
 pkg const HELP=r"
-  qq profile --report PATH [--top N] [--focus TEXT] [--folded PATH] [--json]
+  qq profile --report PATH [--top N] [--focus TEXT] [--callers-in TEXT] [--folded PATH] [--json]
   qq profile --compare BEFORE AFTER [--top N] [--focus TEXT] [--json]
 Sample one optimized run on x86-64 or ARM64 Linux. Use --allocations to count calls and requested bytes.
 Use --folded to export sampled stacks. Give --save and --folded distinct new paths.
 Replay and compare offline. A comparison requires matching settings and identical stdout.
+Use --callers-in to select the nearest matching ancestor of a focus.
 "
 
 struct _Config:
- file,save,report,before,after,folded,focus str
+ file,save,report,before,after,folded,focus,callers_in str
  first,top uint
  as_json,counters bool
 
@@ -33,7 +34,7 @@ _parse(st,n uint,c *_Config) str uses io:
    c.before=os.argv(i)
    c.after=os.argv(i+1)
    i+=2
-  elif flag in "--save","--report","--folded","--focus","--top":
+  elif flag in "--save","--report","--folded","--focus","--top","--callers-in":
    if i==n||!_value(os.argv(i)): return "missing option value"
    v=os.argv(i)
    i++
@@ -41,6 +42,7 @@ _parse(st,n uint,c *_Config) str uses io:
    elif flag=="--report"&&c.report=="": c.report=v
    elif flag=="--folded"&&c.folded=="": c.folded=v
    elif flag=="--focus"&&c.focus=="": c.focus=v
+   elif flag=="--callers-in"&&c.callers_in=="": c.callers_in=v
    elif flag=="--top"&&c.top==0:
     c.top=str.parse_u64_strict(v) !_: return "--top needs a positive integer"
     if c.top==0: return "--top needs a positive integer"
@@ -52,6 +54,8 @@ _parse(st,n uint,c *_Config) str uses io:
   return "choose one of FILE.qq, --report FILE or --compare BEFORE AFTER"
  if c.file==""&&(c.counters||c.save!=""): return "--allocations and --save require a .qq file"
  if c.folded!=""&&(c.counters||c.before!=""): return "--folded requires a sampled run or --report"
+ if c.callers_in!=""&&(c.focus==""||c.counters||c.before!=""):
+  return "--callers-in requires --focus with sampled stacks from one capture"
  if c.top==0: c.top=5
  ""
 
@@ -103,9 +107,9 @@ _report(sp *pool.Pool,c _Config,raw str,b,folded *Buf) str uses alloc mem io:
   head=if json.arr_len(p.warnings)==0: "[" else: pool.join2(sp,p.warnings[..p.warnings.len-1],",")
   p.warnings=pool.join2(sp,head,"\"Locations refer to source at build time. Current files may differ.\"]")
  if p.records!="":
-  if c.folded!="": return "allocation records do not contain sampled stacks"
+  if c.folded!=""||c.callers_in!="": return "allocation records do not contain sampled stacks"
   prof_events.render(&p,rows[..],c.top,c.focus,c.as_json,b) !_: return "invalid allocation totals"
- else: prof_report.render(&p,c.top,c.focus,c.as_json,b,folded,c.folded!="")
+ else: prof_report.render(&p,c.top,c.focus,c.callers_in,c.as_json,b,folded,c.folded!="")
  ""
 
 pkg run(st,n uint) int uses io alloc mem sync net state:

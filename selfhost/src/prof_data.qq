@@ -219,7 +219,7 @@ _frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format us
   k=decode(sp,pair.0)?
   k!=""&&!keys.has(k) else format
   use f=fields(sp,pair.1)?
-  !f.has("id")&&!f.has("self_samples")&&!f.has("inclusive_samples") else format
+  !f.has("id")&&!f.has("self_samples")&&!f.has("inclusive_samples")&&!f.has("focus_samples") else format
   row=Frame{id=k raw=pair.1}
   row.name=text(sp,value(pair.1,f.get("name"))??"")?
   row.image=text(sp,value(pair.1,f.get("image"))??"")?

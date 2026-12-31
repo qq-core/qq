@@ -142,6 +142,26 @@ class Sampling(unittest.TestCase):
         self.assertEqual(sorted(int(s.rsplit(" ", 1)[1]) for s in out.read_text(encoding="utf-8").splitlines()),
                          [1, 2, 2, 3])
 
+    def test_scoped_callers_count_the_first_match_at_full_weight(self):
+        recursive = ["A!slow", "qqf_1", "B!slow", "A!slow", "B!slow"]
+        stacks = [[recursive, n] for n in (2, 3)] + [
+            [["A!slow", "B!slow"], 3], [["B!slow", "qqf_1"], 2], [["qqf_1"], 3],
+        ]
+        data = dict(self.data, stacks=stacks)
+        default = report.rank(data, 2, "B!slow")
+        self.assertEqual(default["matched_samples"], 10)
+        self.assertEqual([(f["id"], f["focus_samples"]) for f in default["callers"]],
+                         [("qqf_1", 5), ("A!slow", 3)])
+        self.assertEqual(default["unattributed_caller_samples"], 2)
+        scoped = report.rank(data, 2, "B!slow", callers_in="A!slow")
+        self.assertEqual([(f["id"], f["focus_samples"]) for f in scoped["callers"]], [("A!slow", 8)])
+        self.assertEqual(scoped["unattributed_caller_samples"], 2)
+        filtered = report.rank(data, 2, "B!slow", callers_in="missing")
+        self.assertEqual((filtered["callers"], filtered["unattributed_caller_samples"]), ([], 10))
+        self.assertEqual(len(report.rank(data, 1, "B!slow")["callers"]), 1)
+        self.assertNotIn("callers", report.rank(data, 2))
+        self.assertNotIn("callers", report.rank(data, 2, "B!slow", comparison=True))
+
     def test_focused_sample_warnings(self):
         data = dict(self.data, samples=199, stacks=[[["qqf_1", "A!slow"], 99], [["qqf_1", "B!slow"], 100]])
         empty = report.rank(data, 1, "missing")
@@ -334,12 +354,19 @@ Total number in stack
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sample.json"
             command = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
-                       "--qq", "missing", "--report", path, "--json"]
+                       "--qq", "missing", "--json"]
+            replay = [*command, "--report", path]
             path.write_text(json.dumps(self.data))
-            self.assertEqual(json.loads(subprocess.check_output(command))["samples"], 13)
+            self.assertEqual(json.loads(subprocess.check_output(replay))["samples"], 13)
+            scoped = json.loads(subprocess.check_output([*replay, "--focus", "B!slow", "--callers-in", "dir/"]))
+            self.assertEqual([(f["id"], f["focus_samples"]) for f in scoped["callers"]], [("qqf_1", 3)])
+            for flags in (["--report", path], ["--compare", path, path, "--focus", "slow"]):
+                invalid = subprocess.run([*command, *flags, "--callers-in", "dir/"], capture_output=True)
+                self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
+                self.assertIn(b"--callers-in requires", invalid.stderr)
             self.data["build"]["source_sha256"] = "0" * 64
             path.write_text(json.dumps(self.data))
-            result = subprocess.run(command, capture_output=True)
+            result = subprocess.run(replay, capture_output=True)
             self.assertEqual((result.returncode, result.stdout), (1, b""))
 
     @unittest.skipUnless(hasattr(os, "wait4"), "requires child resource accounting")

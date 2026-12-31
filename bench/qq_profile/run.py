@@ -96,6 +96,7 @@ def main():
                             help="count calls and requested bytes in a separate C11 build")
     parser.add_argument("--top", default=5, type=int)
     parser.add_argument("--focus", default="", help="name, symbol or source substring")
+    parser.add_argument("--callers-in", default="", help="nearest ancestor matching a name, symbol or source substring")
     parser.add_argument("--json", action="store_true", help="print the compact ranked report as JSON")
     parser.add_argument("--save", type=Path, help="write the full capture to a new file")
     parser.add_argument("--require-sample-uuid", action="store_true",
@@ -112,6 +113,8 @@ def main():
         parser.error("--save requires a program and --folded requires a program or --report")
     if (args.allocations or args.live) and (not args.program or args.folded):
         parser.error(("--live" if args.live else "--allocations") + " requires a program and cannot export sampled stacks")
+    if args.callers_in and (not args.focus or args.compare or args.allocations or args.live):
+        parser.error("--callers-in requires --focus with sampled stacks from one capture")
     if min(args.seconds, args.interval_ms, args.top) < 1:
         parser.error("duration, interval and top must be positive")
     outputs = [p for p in (args.save, args.folded) if p]
@@ -152,12 +155,14 @@ def main():
                 check_uuid(data, "report")
                 if args.folded:
                     raise ValueError("--folded requires sampled stacks")
+                if args.callers_in:
+                    raise ValueError("--callers-in requires sampled stacks")
                 events.validate(data)
                 result = events.rank(data, args.top, args.focus)
             else:
                 build.validate(data)
                 check_uuid(data, "report" if args.report else "capture")
-                result = report.rank(data, args.top, args.focus, args.folded)
+                result = report.rank(data, args.top, args.focus, args.folded, callers_in=args.callers_in)
             if args.save:
                 save(args.save, data)
         if args.json:

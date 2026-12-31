@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from direct_host import unique_fields
-from qq_profile import compare
+from qq_profile import compare, report as sample_report
 from test_profile_compare import capture, direct, elf_capture, events_capture
 from verify_receipts import KEYS, build_probe, check_receipt_schema, replay_counts
 
@@ -81,7 +81,7 @@ def check(compiler, root):
         return result("--compare", write("a.json", first), write("b.json", second), *flags, status=status)
 
     help_text = run("--help").stdout
-    for arg in [b"--allocations", b"--report", b"--compare", b"--folded"]:
+    for arg in [b"--allocations", b"--report", b"--compare", b"--folded", b"--callers-in"]:
         require(arg in help_text, help_text)
     require("--compare" in result("--compare", "one.json", status=2)["err"])
     require("--top" in result("--report", "a.json", "--top", "0", status=2)["err"])
@@ -93,6 +93,29 @@ def check(compiler, root):
         require(any(expected in w for w in warnings), warnings)
     warnings = result("--report", saved, "--focus", "walk")["warnings"]
     require(not any("--focus" in w for w in warnings), warnings)
+    scoped = result("--report", saved, "--focus", "parse", "--callers-in", "walk")
+    require([(r["id"], r["focus_samples"]) for r in scoped["callers"]] == [("qqf_1", 50)], scoped)
+    require(scoped["unattributed_caller_samples"] == 0 and scoped["callers_in"] == "walk", scoped)
+    require("--callers-in" in result("--report", saved, "--callers-in", "walk", status=2)["err"])
+    result("--compare", saved, saved, "--focus", "parse", "--callers-in", "walk", status=2)
+
+    linux = elf_capture("parse", "a")
+    entry, target, gap = "entry@0x20", "parse@0x40", "[unmapped]"
+    linux["frames"].update({
+        entry: dict(image="qq-profiled", symbol="entry", name="entry", file="src/entry.qq",
+                    line=1, image_start=32, image_end=48),
+        gap: dict(image="?", symbol=gap, name=gap),
+    })
+    deep = [gap] * 10 + [entry] + [gap] * 40 + [target]
+    linux["stacks"] = [[deep, 7], [[target, target], 2], [[entry, target], 1]]
+    linux["leaf_sites"] = [[i, 71, weight] for i, (_, weight) in enumerate(linux["stacks"])]
+    saved_linux = write("focused-linux.json", linux)
+    scoped = result("--report", saved_linux, "--focus", "parse", "--callers-in", "entry.qq")
+    expected = sample_report.rank(linux, 5, "parse", callers_in="entry.qq")
+    require(scoped["callers"] == expected["callers"] and scoped["callers"][0]["focus_samples"] == 8, scoped)
+    require(scoped["unattributed_caller_samples"] == 2, scoped)
+    require("[20 frames omitted]" in scoped["paths"][0]["stack"], scoped)
+    require(b"Callers entering focus" in run("--report", saved_linux, "--focus", "parse").stdout)
 
     # The same recursive source changes position, symbol number, self share and raw count.
     a, b = capture(10, False), capture(20, True)
@@ -205,6 +228,7 @@ def check(compiler, root):
     inclusive = events_capture(False)
     text = run("--report", write("events.json", inclusive)).stdout
     require(b"inclusive bytes" in text and b"2   0   0   0   16" in text, text)
+    result("--report", "events.json", "--focus", "walk", "--callers-in", "entry", status=1)
     updated = copy.deepcopy(inclusive)
     updated["build"]["clang_sha256"] = "b"*64
     require(diff(inclusive, updated) == compare.compare(inclusive, updated, 5))
