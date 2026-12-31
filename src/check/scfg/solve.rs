@@ -339,8 +339,15 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
         }
         SC_MOVE => {
             check_read(cfg, st, op.src, op.span, emit_it, out);
-            assign::check_store(c, cfg, st, facts, op, emit_it, out);
             let dk = place_key(cfg, op.dst); let drk = root_key(cfg, op.dst);
+            // The element address is live while the replacement owner is evaluated.
+            if emit_it && st.trust == 0 && op.origin_expr != SC_NO
+                && let Some(p) = cfg.places.get(op.dst as usize)
+                && alias::proof::index_projection(cfg, p).is_some()
+                && alias::lhs_alias(c, cfg, st, sum, op.dst, ExprId(op.origin_expr)) {
+                emit(out, diag(DIAG_ALIAS_MUT, cfg, dk, op.span, op.span, op.span));
+            }
+            assign::check_store(c, cfg, st, facts, op, emit_it, out);
             let sk = place_key(cfg, op.src); let srk = root_key(cfg, op.src);
             let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {
                 p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_FIELD)

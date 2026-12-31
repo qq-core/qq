@@ -3,6 +3,7 @@ import scfg_call_store: install_field_copies,join_field_copies
 import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_drop_mut;import scfg_inputs
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
+import scfg_alias_proof
 import scfg_ops.*;import scfg_proj.*;import scfg_call.*
 import scfg_return_globals;import safety_util;import scfg_temp_receiver;import std/vec
 import owned;import owned_safety;import erased;import scfg_assign;import scfg_call_util;import scfg_call_loans
@@ -231,8 +232,12 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     emit_diag(out,kind as byte,cfg.fn_id,sk,op.span,op.span,op.span)
   SC_MOVE:
    if op.src!=NO: check_read(sm,cfg,st,op.src,op.span,emit,out)
-   check_store(sm,cfg,st,op,emit,out)
    dk=place_key(cfg,op.dst);drk=root_key(cfg,op.dst)
+   // The element address is live while the replacement owner is evaluated.
+   if emit&&st.trust_depth==0&&op.origin_expr<sm.ctx.exprs.len&&op.dst<cfg.places.len:
+    if scfg_alias_proof.index_projection(cfg,&cfg.places[op.dst])!=NO&&check_lhs_rhs_alias_e132(sm,cfg,st,sum,op.dst,op.origin_expr):
+     emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,dk,op.span,op.span,op.span)
+   check_store(sm,cfg,st,op,emit,out)
    sk=place_key(cfg,op.src);srk=root_key(cfg,op.src)
    dst_own=(op.dst<cfg.places.len&&cfg.places[op.dst].projection_n>0&&
     cfg.projections[cfg.places[op.dst].projection_s].kind==SC_PROJ_FIELD)

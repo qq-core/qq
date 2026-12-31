@@ -160,11 +160,14 @@ pub(super) fn byte_windows(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> b
         && matches!(c.types.get(ty), Ty::Array { inner, .. } if *inner == c.types.u8_)
 }
 
+pub(in super::super) fn index_projection<'a>(cfg: &'a Scfg, p: &ScfgPlace) -> Option<&'a ScfgProjection> {
+    let start = p.projection_start as usize;
+    cfg.projections[start..start + p.projection_len as usize].iter().find(|pr| pr.kind == SC_PROJ_INDEX)
+}
+
 pub(super) fn reserved_store(c: &Checked, cfg: &Scfg, p: &ScfgPlace, key: u64, writes: &[u64]) -> bool {
     if writes.is_empty() { return false; }
-    let start = p.projection_start as usize;
-    let path = &cfg.projections[start..start + p.projection_len as usize];
-    let Some(index) = path.iter().find(|pr| pr.kind == SC_PROJ_INDEX) else { return false };
+    let Some(index) = index_projection(cfg, p) else { return false };
     if index.origin_expr == SC_NO { return false; }
     let Expr::Index { base, .. } = *c.program.arena.get_expr(ExprId(index.origin_expr)).0 else { return false; };
     reserved_sibling(c, key, base, writes)

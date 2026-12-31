@@ -58,7 +58,50 @@ grow(o *Outer,v uint) uses alloc: o.tab.names.push(v)
     yield "saved_vector_possible_alias", twin + body.replace("t=o.tab", "t=o.alt"), stale
 
 
+def assignment_cases():
+    head = """import std/vec
+bump(a *Vec<uint>) uint uses alloc { a.push(9); 0 }
+f(x,y *Vec<uint>) uses alloc:
+"""
+    for name, body, line in (
+        ("direct", "x[bump(x)]=1", 4),
+        ("compound", "x[1+bump(x)]+=1", 4),
+        ("alias", "p=x\n p[bump(x)]=1", 5),
+        ("slice", "s=x[..]\n s[bump(x)]=1", 5),
+        ("other_slice", "s=x[..]\n s[bump(y)]=1", 0),
+        ("before_base", "i=bump(x)\n x[i]=1", 0),
+        ("step", "x[bump(x)]++", 4),
+    ):
+        yield "store_index_" + name, head + f" {body}\n", [("E132", line, 2)] if line else []
+    optional = head.replace("Vec<uint>", "Vec<?uint>")
+    yield "optional_index", optional + " x[bump(x)] ??= 1\n", [("E132", 4, 2)]
+    method = """import std/vec
+struct Table: rows Vec<uint>,pos uint
+Table.mark() uint uses alloc { rows.push(4); 0 }
+Table.put() uses alloc:
+ rows[self.mark()]=1
+"""
+    yield "method_index", method, [("E132", 5, 2)]
+    yield "method_other_field", method.replace("rows.push(4)", "pos++"), []
+
+    for label, ty, init, field in (("slot", "Row", "Row{0}", ""), ("field", "Item", "Item{Row{0}}", ".row")):
+        owner = f"""import std/vec
+struct Row: n uint
+Row.close(): n=0
+struct Item: row Row
+make(a *Vec<{ty}>) Row uses alloc {{ a.clear(); Row{{1}} }}
+f() uses alloc:
+ use x=vec.new<{ty}>()
+ use y=vec.new<{ty}>()
+ x.push({init})
+"""
+        for arg in ("x", "y"):
+            body = f" x[0]{field}=make(&{arg})\n"
+            yield f"move_index_{label}_{arg}", owner + body, [("E132", 10, 2)] if arg == "x" else []
+
+
 def cases():
+    yield from assignment_cases()
     yield from offset_cases()
     yield from saved_vector_cases()
     yield "pointee_write", """f() uint uses mem:

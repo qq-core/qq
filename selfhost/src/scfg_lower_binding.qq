@@ -12,7 +12,11 @@ _lvalue(w *LowerWalk,eid uint) uint uses alloc mem io:
   src=lower_place(w,ex.a)
   expr_op(w,SC_COPY,SC_COPY_ADDRESS,ex.a,NO,src,NO,0,0,0,0)
  elif ex.kind in EK_FIELD,EK_DEREF: ev=scfg_lower.lower_expr(w,ex.a)
- elif ex.kind==EK_INDEX {ev=scfg_lower.lower_expr(w,ex.a);_=scfg_lower.lower_expr(w,ex.b)}
+ elif ex.kind==EK_INDEX:
+  w.cfg.cover_expr(EK_INDEX)
+  ev=scfg_lower.lower_expr(w,ex.a)
+  index=scfg_lower.lower_expr(w,ex.b)
+  copy_projection(w,eid,NO,ev,index,false,false)
  pl=lower_place(w,eid)
  if pl<w.cfg.places.len&&w.cfg.places[pl].root_kind==SC_ROOT_TEMP&&w.cfg.places[pl].projection_n>0:
   return address_place(w,eid,ev,0)

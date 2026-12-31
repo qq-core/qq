@@ -62,15 +62,18 @@ _param_field(sm *Sema,id,expected uint) uint:
  base=slice_field_base(sm,id,expected)
  if base!=NO: sm.einfo[base].r1 else: NO
 
-pkg reserved_store(sm *Sema,cfg const *Scfg,p const *ScfgPlace,key uint,writes const *Vec<uint>) bool:
+pkg index_projection(cfg const *Scfg,p const *ScfgPlace) uint:
  for i in p.projection_s..p.projection_s+p.projection_n:
-  pr=cfg.projections[i]
-  if pr.kind!=SC_PROJ_INDEX: continue
-  if pr.origin_expr<sm.ctx.exprs.len:
-   e=sm.ctx.exprs[pr.origin_expr]
-   if e.kind==EK_INDEX&&reserved_sibling(sm,key,e.a,writes): return true
-  break
- false
+  if cfg.projections[i].kind==SC_PROJ_INDEX: return i
+ NO
+
+pkg reserved_store(sm *Sema,cfg const *Scfg,p const *ScfgPlace,key uint,writes const *Vec<uint>) bool:
+ i=index_projection(cfg,p)
+ if i==NO: return false
+ id=cfg.projections[i].origin_expr
+ if id>=sm.ctx.exprs.len: return false
+ e=sm.ctx.exprs[id]
+ e.kind==EK_INDEX&&reserved_sibling(sm,key,e.a,writes)
 
 // A pending vector address pins its owner across the index and the
 // right side of a store. Only inline scalar buffers can split the loan.

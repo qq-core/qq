@@ -11,7 +11,12 @@ impl<'a> Walker<'a> {
                 self.expr_op(base, op(SC_COPY).sub(SC_COPY_ADDRESS).data(SC_NO, src, SC_NO));
             }
             Expr::Field { base, .. } | Expr::Deref(base) => { evaluated = self.expr_value(base); }
-            Expr::Index { base, idx, .. } => { evaluated = self.expr_value(base); self.expr_value(idx); }
+            Expr::Index { base, idx, .. } => {
+                self.cfg.expr_seen |= 1 << expr_kind(self.expr(id));
+                evaluated = self.expr_value(base);
+                let index = self.expr_value(idx);
+                self.expr_op(id, op(SC_COPY).sub(self.scalar(id)).data(SC_NO, evaluated, index));
+            }
             _ => {}
         }
         let place = self.place(id);
