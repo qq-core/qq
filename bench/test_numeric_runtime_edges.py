@@ -192,6 +192,32 @@ def check_source(stage0, selfhost, source, expected, directory):
             check_scales(Path(command[-1]))
 
 
+def check_float_precision(selfhost, directory):
+    gcc = shutil.which("gcc")
+    if not gcc:
+        return
+    flags = [gcc, "-std=c11", "-mfpmath=387", "-fexcess-precision=standard"]
+    macros = subprocess.run([*flags, "-dM", "-E", "-x", "c", "-"], input=b"", capture_output=True, timeout=10)
+    if macros.returncode or b"__SSE2__" not in macros.stdout or b"__FLT_EVAL_METHOD__ 2" not in macros.stdout:
+        return
+    # Halfway rounds to even. The extra term disappears if the sum is rounded to x87 precision first.
+    source = directory / "halfway.qq"
+    source.write_text("""rounded(i uint) int:
+ x=i as f64
+ half=x/9007199254740992.0
+ if x+half!=x: return 1
+ if x+(half+half/4096.0)==x: return 2
+ 0
+
+main() int: rounded(1)
+""", encoding="utf-8")
+    c_file, exe = directory / "halfway.c", directory / "halfway"
+    for mode in ([], ["--mir"]):
+        output([selfhost, "build", "--release", *mode, "-t", "c11", "-o", c_file, source])
+        output([*flags, "-O0", c_file, "-o", exe])
+        compare([exe], f"C11 rounding {mode}", b"")
+
+
 def check_rv32_division(selfhost, directory):
     directory.mkdir()
     source = directory / "wide_division.qq"
@@ -228,6 +254,7 @@ def main():
     assert_bytes("Stage 0 interp Python .15g oracle", reference, python_g15_reference())
     with tempfile.TemporaryDirectory(prefix="qq-numeric-edges-") as directory:
         temp = Path(directory).resolve()
+        check_float_precision(selfhost, temp)
         check_rv32_division(selfhost, temp / "division")
         check_source(stage0, selfhost, SOURCE, EXPECTED, temp / "edges")
         check_source(stage0, selfhost, FUZZ_SOURCE, reference, temp / "patterns")
