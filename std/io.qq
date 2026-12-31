@@ -56,14 +56,6 @@ read_stdin_bytes(buf bytes) uint!read uses io: read_bytes_fd(0,buf)?
 // Preserve signed results so streams can distinguish would-block from EOF.
 pkg read_span(fd uint,buf bytes) int uses io: trust {read_fd(fd,buf.ptr,buf.len)}
 
-// The caller bounds n by cap-len. Publish the new length only after the read.
-_read_window(fd uint,buf *str.Buf,n uint) int uses io:
- trust:
-  p=buf.ptr+buf.len
-  r=read_fd(fd,p,n)
-  if r>0&&(r as uint)<=n: buf.len+=r as uint
-  r
-
 pkg read_bytes_fd(fd uint,buf bytes) uint!read uses io:
  if buf.len==0: return 0
  r=read_span(fd,buf)
@@ -79,9 +71,13 @@ read_stdin_into(out *str.Buf,max_bytes uint=64 * 1024 * 1024) uint!read uses io 
 pkg fill_step_fd(fd uint,out *str.Buf,remain uint) uint!read uses io alloc:
  if out.len < out.cap:
   want=remain;want min=out.cap - out.len
-  n=_read_window(fd,out,want)
-  n>=0&&(n as uint) <=want else read
-  return n as uint
+  // Only publish the bytes read into the unused capacity.
+  trust:
+   r=read_fd(fd,out.ptr+out.len,want)
+   if r==0: return 0
+   r>0&&(r as uint)<=want else read
+   out.len+=r as uint
+   return r as uint
  tmp byte[4096]
  want=remain;want min=tmp.len
  n=read_bytes_fd(fd,tmp[..want])?
