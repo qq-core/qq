@@ -149,19 +149,19 @@ impl Walk<'_> {
         self.add_store_edges(dst, src, None, super::super::ir::SC_NO, None);
     }
 
+    // A slice observes every inline field of its elements.
+    pub(super) fn indexed_storage(&self, mut id: ExprId, inline_only: bool) -> Option<ExprId> {
+        let arena = &self.c.program.arena;
+        while let Expr::Field { base, .. } = *arena.get_expr(id).0
+            && matches!(self.c.types.get(self.c.ty_of(base)), Ty::Struct(_)) { id = base; }
+        let Expr::Index { base, checked: false, .. } = *arena.get_expr(id).0 else { return None };
+        if !inline_only && matches!(self.c.types.get(self.c.ty_of(base)), Ty::Slice { .. }) { return Some(base); }
+        let base = crate::check::collect::Checker::store_base(arena, base);
+        matches!(*self.c.types.get(self.c.ty_of(base)), Ty::Array { inner, .. } if inner == self.c.ty_of(id)).then_some(base)
+    }
     pub(super) fn scalar_metadata_receiver(&self, id: ExprId) -> bool {
-        let sid = match self.c.program.arena.get_expr(id).0 {
-            Expr::Field { base, .. } => {
-                let ty = self.c.ty_of(*base);
-                let ty = match *self.c.types.get(ty) { Ty::Ptr { inner, .. } => inner, _ => ty };
-                let Ty::Struct(sid) = *self.c.types.get(ty) else { return false };
-                sid
-            }
-            _ => match self.c.expr_res.get(&id) {
-                Some(ExprRes::SelfField(sid, _)) => *sid,
-                _ => return false,
-            },
-        };
+        if self.indexed_storage(id, false).is_some() { return true; }
+        let Some(&(ExprRes::FieldAccess(sid, _) | ExprRes::SelfField(sid, _))) = self.c.expr_res.get(&id) else { return false };
         // A metadata write can invalidate a view before generic cleanup is instantiated.
         (!self.facts.non_owning_receiver(sid) || self.facts.declared_close[sid.0 as usize])
             && self.c.types.structs[sid.0 as usize].fields.iter()

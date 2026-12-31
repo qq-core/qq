@@ -119,7 +119,54 @@ def inline_write_sites(binary, wd):
                 require(not rows, rows)
 
 
+def indexed_summary(binary, wd):
+    for element, write in (("Entry[2]", "p.slots[i].n"), ("Entry[2]", "p.slots[..][i].n"),
+                           ("Entry[2]", "(p as *Rows).slots[i].n"), ("Entry[2]", "(&(*p)).slots[i].n"),
+                           ("Entry[2]", "p.data[i].n"), ("[]Entry", "p.data[i].n")):
+        same = ".data" in write
+        (wd / NAME).write_text(f"""struct Entry: n uint
+struct Rows: data,slots {element}
+touch(i uint,p *Rows): {write}=7
+f(p *Rows) uint:
+ v=p.data[..]
+ touch(0,p)
+ v[0].n
+""")
+        result = run(binary, wd, NAME, CUTOVER, "--json", status=int(same))
+        if same:
+            row, = json.loads(result.stdout)["errors"]
+            require(row["code"] == "E130" and row["mutation"]["line"] == 6, row)
+
+    # The short field mask covers only the first parameter's first 63 fields.
+    # Both paths must preserve the actual first write to the borrowed array.
+    for arg, call, padding in (("i uint,p *Bag", "0,p", 0), ("p *Bag,i uint", "p,0", 62)):
+        pad = "".join(f"b{i} bool\n " for i in range(padding))
+        for field, later in (("slots", False), ("slots", True), ("data", True)):
+            src = f"""struct Bag:
+ data uint[2]
+ {pad}slots uint[2]
+touch({arg}): p.{field}[i]=7
+f(p *Bag) uint:
+ v=p.data[..]
+ touch({call})
+"""
+            if later:
+                src += " p.data[0]=9\n"
+            (wd / NAME).write_text(src + " v[0]\n")
+            result = run(binary, wd, NAME, CUTOVER, "--json", status=int(later))
+            rows = json.loads(result.stdout).get("errors", [])
+            if later:
+                row, = rows
+                line = (7 if field == "data" else 8) + padding
+                want = events((OWNER, 5 + padding, 3), (BORROW, 6 + padding, 4),
+                              (END, line, 2), (CONFLICT, 9 + padding, 2))
+                require(row["code"] == "E130" and row["timeline"] == want, row)
+            else:
+                require(not rows, rows)
+
+
 def borrowed_cleanup(binary, wd):
+    indexed_summary(binary, wd)
     inline_write_sites(binary, wd)
     # Only the second field is closed. A set of live owners has no field order.
     for fields, statement, line, col, owner in (

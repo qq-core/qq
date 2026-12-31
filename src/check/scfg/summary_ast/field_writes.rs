@@ -32,12 +32,12 @@ impl Walk<'_> {
         let mut paths = FieldWrites::default();
         match write {
             Write::Store => {
-                let ty = self.c.ty_of(id);
                 // Replacing an owner or a descriptor can also affect storage elsewhere.
-                if ty == self.c.types.error || self.facts.moves(ty) || self.facts.owns(ty) || self.facts.escape(ty) {
-                    return None;
-                }
-                paths.push(self.inline_write_path(id, slot)?).then_some(paths)
+                let place = std::iter::successors(Some(id), |&p| self.indexed_storage(p, true)).try_fold(id, |_, p| {
+                    let ty = self.c.ty_of(p);
+                    (ty != self.c.types.error && !self.facts.moves(ty) && !self.facts.owns(ty) && !self.facts.escape(ty)).then_some(p)
+                })?;
+                paths.push(self.inline_write_path(place, slot)?).then_some(paths)
             }
             Write::Call(call, callee_slot) => {
                 let callee = self.sum.call_field_writes(self.c, call.0, callee_slot);
@@ -52,10 +52,8 @@ impl Walk<'_> {
     }
 
     fn incoming_pointer(&self, id: ExprId, slot: usize) -> bool {
-        let (name, ty, _) = &self.sig.params[slot - 1];
-        matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
-            && matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(n)) if n == name && self.locals.parameter(n))
-            && self.c.ty_of(id) == *ty
+        // The empty store path includes identity casts and &*p but excludes field projections.
+        self.c.ty_of(id) == self.sig.params[slot - 1].1 && self.store_path(id, slot as u32) == 0
     }
 
     fn inline_write_path(&self, mut id: ExprId, slot: usize) -> Option<u64> {
