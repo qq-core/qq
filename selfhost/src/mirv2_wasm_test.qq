@@ -27,6 +27,15 @@ choose(p bool,a,b,c uint) uint:
   x=b
   y=c
  (x-y)^0x20
+scale(x uint) uint:
+ k=0x80000000
+ y=x*k
+ if x<3: return y^k
+ (y+k)^x
+cost(x,y uint) uint:
+ t=(x+y)*65536
+ if t<0x20000: return t^x
+ (t-y)^t
 probe(i,n,x,y uint) uint:
  while i==n:
   x+=y
@@ -34,6 +43,8 @@ probe(i,n,x,y uint) uint:
   i+=n
  x-y
 main() int:
+ if cost(0,1)!=65536||cost(3,1)!=524287: return 5
+ if scale(2)!=0x180000000||scale(3)!=0x200000003: return 4
  if choose(true,7,617,17)!=42||choose(false,6,88,17)!=103: return 3
  if both(17,18,false)!=42||both(15,30,true)!=42: return 2
  pick(6,48)
@@ -46,7 +57,7 @@ main() int:
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
  drop_emit.materialize_views(&sm)
  limit=_size(&sm)
- _check(&sm,[],3,limit)
+ _check(&sm,[],5,limit)
  // A typed branch can invalidate the loop cost proof. Keep the prior pair.
  _check(&sm,["probe"],2)
 

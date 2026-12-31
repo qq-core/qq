@@ -15,12 +15,12 @@ pkg prepare(g *WGen,enabled bool) Signatures uses alloc mem:
  for fid in g.reach: live[fid]=!g.sm.fns[fid].is_mono
  mirv2_native_ssa.declare(g.sm,live[..],max_args=8)
 
-struct Slot: source,prev uint
+struct Slot: source,prev,local uint
 
 struct Stack:
  m const *ir.Mir
  slots Vec<Slot>
- top uint
+ top,locals uint
  out Buf
  limit uint
 
@@ -34,17 +34,26 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
  v=m.code[src]
  if v.op==ir.PARAM: w.lget(&out,src)
  elif v.op==ir.LIT: w.i64c(&out,v.x)
+ elif slots[src].prev!=NO:
+  // Discover repeated values on this path before declaring any locals.
+  if slots[src].local==NO:
+   slots[src].local=m.blocks[0].params+locals
+   locals++
+  w.lget(&out,slots[src].local)
  else:
-  // Expand a computation at most once on each execution path.
-  if slots[src].prev!=NO: return false
   slots[src].prev=top
   top=src
-  kind=mirv2_native_word.scalar_op(v.op)
-  if kind==NO||!_value(v.x,depth+1)||!_value(v.y,depth+1): return false
-  w.op(&out,wasm_scalar.i64_opcode(kind,m.code[v.x].ty==types.I64))
-  if is_cmp(kind):
-   if !predicate: w.op(&out,w.I64_ZEXT32)
-   return true
+  if f=mirv2_native_word.fixed_shift(m,v):
+   if !_value(f.value,depth+1): return false
+   if f.count!=0: wasm_scalar.i64_imm(&out,wasm_scalar.i64_opcode(f.op,v.ty==types.I64),f.count)
+  else:
+   kind=mirv2_native_word.scalar_op(v.op)
+   if kind==NO||!_value(v.x,depth+1)||!_value(v.y,depth+1): return false
+   w.op(&out,wasm_scalar.i64_opcode(kind,m.code[v.x].ty==types.I64))
+   if is_cmp(kind):
+    if predicate&&slots[src].local==NO: return true
+    w.op(&out,w.I64_ZEXT32)
+  if slots[src].local!=NO: w.ltee(&out,slots[src].local)
  if predicate: w.op(&out,w.I32_WRAP)
  true
 
@@ -53,6 +62,12 @@ Stack._edge(from uint,e ir.Edge,depth uint) bool uses alloc:
  base=m.blocks[e.target].first
  for i in 0..e.count: slots[base+i].source=slots[m.args[e.first+i]].source
  _block(e.target,depth+1)
+
+Stack._rewind(mark uint):
+ while top!=mark:
+  id=top
+  top=slots[id].prev
+  slots[id].prev=NO
 
 Stack._block(i,depth uint) bool uses alloc:
  if depth>32||out.len>=limit: return false
@@ -64,12 +79,21 @@ Stack._block(i,depth uint) bool uses alloc:
  mark=top
  if !_edge(i,t.yes,depth): return false
  // Sibling arms share the prefix, but never run in sequence.
- while top!=mark:
-  id=top
-  top=slots[id].prev
-  slots[id].prev=NO
+ _rewind(mark)
  w.op(&out,w.ELSE)
  if !_edge(i,t.no,depth): return false
+ w.op(&out,w.END)
+ true
+
+Stack._emit() bool uses alloc:
+ if !_block(0,0): return false
+ if locals!=0:
+  // The header grows by at least two bytes, plus one tee per local and END.
+  if out.len+3+2*locals>limit: return false
+  _rewind(slots.len)
+  out.clear()
+  w.uleb(&out,1);w.uleb(&out,locals);w.op(&out,w.I64)
+  if !_block(0,0): return false
  w.op(&out,w.END)
  true
 
@@ -94,9 +118,8 @@ pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Bu
  out=str.buf_new()
  w.uleb(&out,0)
  use stack=Stack{m=&body limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
- for i in 0..body.code.len: stack.slots.push(Slot{i,NO})
- if !stack._block(0,0): return
- w.op(&stack.out,w.END)
+ for i in 0..body.code.len: stack.slots.push(Slot{i,NO,NO})
+ if !stack._emit(): return
  if stack.out.len>size||stack.out.as_str()==sec.as_str()[pos..]: return
  if c.count==0:
   c.code.push(prior.code.as_str())

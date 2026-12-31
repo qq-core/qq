@@ -1,26 +1,11 @@
 /// AAPCS64 leaves with no frame, preserved registers or call sites.
-import ast: NO
+import ast: NO,is_cmp,BO_SHL
+import mirv2_native_word: scalar_op,fixed_shift
 import mir2/ir
 import mir2/types
 import mir2/regalloc
 import mir2/edge_transfer
 import a64_asm.*
-
-_condition(op byte,signed bool) ?uint:
- match op:
-  ir.EQ: CC_EQ
-  ir.NE: CC_NE
-  ir.LT: if signed: CC_LT else: CC_LO
-  ir.LE: if signed: CC_LE else: CC_LS
-  ir.GT: if signed: CC_GT else: CC_HI
-  ir.GE: if signed: CC_GE else: CC_HS
-  _: none
-
-_immediate(op byte,bits uint) uint:
- match op:
-  ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR: encode_logical_imm(bits)
-  ir.MUL: NO
-  _: encode_add_sub_imm(bits)
 
 struct Jump:
  at,target,cc,reg uint
@@ -80,35 +65,19 @@ Code._branch(i uint,t ir.Term,cond,r uint) bool uses alloc:
  j.patch(&a,a.pos())
  _edge(taken,dest,i+1)
 
-Code._binary(op byte,d,x,y,imm uint) bool uses alloc:
- if imm!=NO:
-  match op:
-   ir.ADD: a.alu_imm(0x91000000,d,x,imm)
-   ir.SUB: a.alu_imm(0xd1000000,d,x,imm)
-   ir.BIT_AND: a.log_imm(0x92000000,d,x,imm)
-   ir.BIT_OR: a.log_imm(0xb2000000,d,x,imm)
-   ir.BIT_XOR: a.log_imm(0xd2000000,d,x,imm)
-   _: return false
- else:
-  match op:
-   ir.ADD: a.add(d,x,y)
-   ir.SUB: a.sub(d,x,y)
-   ir.MUL: a.mul(d,x,y)
-   ir.BIT_AND: a.and_(d,x,y)
-   ir.BIT_OR: a.orr(d,x,y)
-   ir.BIT_XOR: a.eor(d,x,y)
-   _: return false
- true
+struct Shifted: enc,src,kind,count uint
 
 Code._block(i uint,b ir.Block) bool uses alloc:
  t=b.term
  flags=NO
  returned=false
+ shift=Shifted{}
  imm=NO
  for id in b.first+b.params..b.end:
   v=m.code[id]
   if plan.home_at(id,id).kind==.absent:
    imm=NO
+   shift.enc=0
    continue
   dst=_reg(id,id) else: return false
   last=id+1==b.end&&t.value==id
@@ -117,22 +86,47 @@ Code._block(i uint,b ir.Block) bool uses alloc:
    returned=true
   if v.op==ir.LIT:
    imm=NO
+   if refs[id]==0: continue
    if refs[id]==1&&id+1<b.end:
     next=m.code[id+1]
-    if next.op!=ir.LIT&&next.y==id: imm=_immediate(next.op,v.x)
+    if next.op!=ir.LIT&&next.y==id:
+     op=scalar_op(next.op)
+     imm=if is_cmp(op): encode_add_sub_imm(v.x) else: a64_scalar.imm_code(op,v.x)
    if imm==NO: a.mov_imm64(dst,v.x)
    continue
-  x=_reg(v.x,id) else: return false
+  if f=fixed_shift(m,v):
+   src=_reg(f.value,id) else: return false
+   imm=NO
+   // Only the next instruction can still use the source register without a move.
+   if refs[id]==1&&id+1<b.end:
+    next=m.code[id+1]
+    enc=a64_scalar.shifted_enc(scalar_op(next.op))
+    if enc!=0&&(next.y==id||(next.x==id&&next.op!=ir.SUB)):
+     kind=if f.op==BO_SHL: 0 elif v.ty==types.I64: 2 else: 1
+     shift=Shifted{enc,src,kind,f.count}
+     continue
+   a64_scalar.shift_imm(&a,f.op,dst,src,f.count,v.ty==types.I64)
+   continue
+  // SUB alone requires the shifted operand on the right.
+  lhs=if shift.enc!=0&&v.x==id-1: v.y else: v.x
+  x=_reg(lhs,id) else: return false
+  if shift.enc!=0:
+   a.rrr_shift(shift.enc,dst,x,shift.src,shift.kind,shift.count)
+   shift.enc=0
+   continue
   y=NO
   if imm==NO:
    rhs=_reg(v.y,id) else: return false
    y=rhs
-  if cc=_condition(v.op,m.code[v.x].ty==types.I64):
+  op=scalar_op(v.op)
+  if is_cmp(op):
+   cc=a64_scalar.int_cc(op,m.code[v.x].ty==types.I64)
    if imm==NO: a.cmp(x,y)
    else: a.alu_imm(0xf1000000,31,x,imm)
    if last&&t.kind==ir.BRANCH&&refs[id]==1: flags=cc
    else: a.cset(dst,cc)
-  elif !_binary(v.op,dst,x,y,imm): return false
+  elif imm!=NO: a.alu_imm(imm,dst,x,0)
+  elif !a64_scalar.emit_reg_rr(&a,op,dst,x,y,X16,v.ty==types.I64,false): return false
   imm=NO
  match t.kind:
   ir.RET:

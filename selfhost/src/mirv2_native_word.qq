@@ -2,13 +2,78 @@
 import ast.*
 import mir2/ir
 import mir2/types
+import mir2/verify
 import mir2/signatures: Signatures
 import tys: Sema
 
 pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir) bool uses alloc mem:
  use raw=ir.Mir{}
  if !mirv2_bridge.lower_body(sm,fid,table,&raw): return false
- mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8)
+ if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8): return false
+ !_interval(body)||verify.check_body(body,table,fid)==none
+
+struct Bound: param,op,k uint
+
+_bound(m const *ir.Mir,id uint) ?Bound:
+ v=m.code[id]
+ op=scalar_op(v.op)
+ if !(op in BO_LT,BO_LE,BO_GT,BO_GE): return none
+ x=v.x;y=v.y
+ if m.code[x].op!=ir.PARAM {x=v.y;y=v.x;op=swap_cmp(op)}
+ if m.code[x].op!=ir.PARAM: return none
+ c=m.code[y]
+ if c.op==ir.LIT: return Bound{x,op,c.x}
+ // Negative constants can reach promotion as zero minus a literal.
+ if c.op!=ir.SUB||m.code[c.x].op!=ir.LIT||m.code[c.y].op!=ir.LIT: return none
+ Bound{x,op,m.code[c.x].x-m.code[c.y].x}
+
+// A short-circuit conjunction returns the first comparison on a miss.
+// Its other edge must test the same parameter and return that result.
+_interval(m *ir.Mir) bool uses alloc:
+ if m.result!=types.BOOL||m.blocks.len!=3: return false
+ a=m.blocks[0];b=m.blocks[1];c=m.blocks[2]
+ t=a.term;u=b.term
+ if t.kind!=ir.BRANCH||t.yes.target!=1||t.no.target!=2||u.kind!=ir.JUMP||u.yes.target!=2: return false
+ if c.params!=1||c.term.kind!=ir.RET||c.term.value!=c.first||m.args[t.no.first]!=t.value: return false
+ x=_bound(m,t.value) else: return false
+ y=_bound(m,m.args[u.yes.first]) else: return false
+ if m.args[t.yes.first+(y.param-b.first)]!=x.param: return false
+ p=mirv2_interval.ordered(x.k,x.param,y.k,swap_cmp(x.op),y.op) else: return false
+ value=p.mid;ty=m.code[value].ty
+ if !(ty in types.I64,types.U64): return false
+ lo=p.low;span=p.high
+ if p.bounds(&lo,&span,ty==types.I64)!=1||!supported(m): return false
+ m.args.clear()
+ m.blocks.len=1
+ m.code.len=a.params
+ loc=t.loc
+ if lo!=0:
+  neg=lo>>63!=0
+  base=m.add(ir.Inst{op=ir.LIT =ty x=if neg: 0-lo else: lo loc=t.loc})
+  value=m.add(ir.Inst{op=if neg: ir.ADD else: ir.SUB ty=ty x=value y=base =loc})
+ if ty==types.I64: value=m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
+ end=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=span =loc})
+ result=m.add(ir.Inst{op=ir.LE ty=types.BOOL x=value y=end =loc})
+ m.finish(0,ir.Term{kind=ir.RET value=result loc=c.term.loc})
+ true
+
+pkg struct Shift: value,op,count uint
+
+// The low six bits select a word shift, even for a negative signed count.
+pkg fixed_shift(m const *ir.Mir,v ir.Inst) ?Shift:
+ if v.op in ir.SHL,ir.SHR:
+  n=m.code[v.y]
+  if n.op==ir.LIT: return Shift{v.x,scalar_op(v.op),n.x&63}
+  return none
+ // Reinterpreting a word as unsigned preserves all bits, just like a zero shift.
+ if v.op==ir.INT_CAST&&v.ty==types.U64&&m.code[v.x].ty==types.I64: return Shift{v.x,BO_SHL,0}
+ // A power of two gives the same low product bits for either signedness.
+ if v.op!=ir.MUL: return none
+ left=m.code[v.x].op==ir.LIT
+ if left==(m.code[v.y].op==ir.LIT): return none
+ n=m.code[if left: v.x else: v.y].x
+ if n==0||(n&(n-1))!=0: return none
+ Shift{value=if left: v.y else: v.x op=BO_SHL count=ctz(n)}
 
 // Promotion verifies the operands. Count uses only when an encoder needs
 // to distinguish a single immediate or branch from a reusable value.
@@ -17,8 +82,10 @@ pkg supported(m const *ir.Mir,refs ?[]uint=none) bool:
  for v in m.code:
   if !(v.ty in types.I64,types.U64,types.BOOL): return false
   if v.op in ir.LIT,ir.PARAM: continue
-  if scalar_op(v.op)==NO: return false
-  if n=refs {n[v.x]+=1;n[v.y]+=1}
+  if scalar_op(v.op)==NO&&fixed_shift(m,v)==none: return false
+  if n=refs:
+   if f=fixed_shift(m,v): n[f.value]+=1
+   else {n[v.x]+=1;n[v.y]+=1}
  for b in m.blocks:
   if b.term.kind==ir.JUMP: continue
   if !(b.term.kind in ir.RET,ir.BRANCH): return false
@@ -36,6 +103,8 @@ pkg scalar_op(op byte) uint:
   ir.BIT_AND: BO_AND
   ir.BIT_OR: BO_OR
   ir.BIT_XOR: BO_XOR
+  ir.SHL: BO_SHL
+  ir.SHR: BO_SHR
   ir.EQ: BO_EQ
   ir.NE: BO_NE
   ir.LT: BO_LT

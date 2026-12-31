@@ -1,0 +1,63 @@
+import mir2/ir
+import mir2/types
+import mir2/signatures
+
+// Shift signedness follows the data word even when the count has the other type.
+test "MirV2 word shifts distinguish signed data from a signed count":
+ for ty in [types.I64,types.U64]:
+  other=if ty==types.I64: types.U64 else: types.I64
+  use table=signatures.new(1)
+  table.define(0,[ty as uint,other as uint],ty)
+  for literal in [false,true]:
+   use m=ir.Mir{result=ty}
+   b=m.start([ty,other])
+   y=if literal: m.add(ir.Inst{op=ir.LIT ty=other x=~0}) else: 1
+   v=m.add(ir.Inst{op=ir.SHR =ty x=0 =y})
+   m.finish(b,ir.Term{kind=ir.RET value=v})
+   use body=ir.Mir{}
+   assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+   use words=mirv2_a64_emit.leaf(&body) else:
+    assert(false)
+    return
+   assert(words.len==2)
+   if literal:
+    // ASR or LSR by 63, with no materialized count.
+    assert(words[0]==if ty==types.I64: 0x937ffc00 else: 0xd37ffc00)
+   else:
+    // ASRV or LSRV using the same argument registers.
+    assert(words[0]==if ty==types.I64: 0x9ac12800 else: 0x9ac12400)
+
+test "MirV2 folds a masked arithmetic shift into the right operand of subtraction":
+ use table=signatures.new(1)
+ table.define(0,[types.I64 as uint,types.I64],types.I64)
+ use m=ir.Mir{result=types.I64}
+ entry=m.start([types.I64,types.I64])
+ k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=65})
+ half=m.add(ir.Inst{op=ir.SHR ty=types.I64 x=1 y=k})
+ result=m.add(ir.Inst{op=ir.SUB ty=types.I64 x=0 y=half})
+ m.finish(entry,ir.Term{kind=ir.RET value=result})
+ use body=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+ use words=mirv2_a64_emit.leaf(&body) else:
+  assert(false)
+  return
+ // SUB X0, X0, X1, ASR #1 followed by RET.
+ assert(words.len==2&&words[0]==0xcb810400)
+
+test "MirV2 masks a shift count without truncating its second use":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64])
+ k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=65})
+ shifted=m.add(ir.Inst{op=ir.SHR ty=types.U64 x=0 y=k})
+ sum=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=shifted y=k})
+ m.finish(entry,ir.Term{kind=ir.RET value=sum})
+ use body=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+ use words=mirv2_a64_emit.leaf(&body) else:
+  assert(false)
+  return
+ // ADD reads 65 from the unshifted register and shifts the input by one.
+ assert(words.len==3&&(words[0]&0xffffffe0)==0xd2800820)
+ assert((words[1]&0xfffffc1f)==0x8b400400&&(words[0]&31)==((words[1]>>5)&31))
