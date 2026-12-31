@@ -301,27 +301,25 @@ emit_copy(g *XGen, src, n uint, keep_args bool = false) uses alloc:
  if n < 16 {x64_vec.emit_copy_small(&g.a,src,n);return}
  g.a.mov_rr(R11, src); g.a.mov_ri64(RCX, n); call_rt(g, RT_MEMMOVE)
 
+_zero_small(a *Asm,base uint,disp int,n uint) uses alloc:
+ a.mov_ri64(R11,0)
+ end=disp+(n as int)
+ while disp+8<=end {a.store(base,disp,R11,8);disp+=8}
+ if n&4!=0 {a.store(base,disp,R11,4);disp+=4}
+ if n&2!=0 {a.store(base,disp,R11,2);disp+=2}
+ if n&1!=0: a.store(base,disp,R11,1)
+
 emit_zero(g *XGen, n uint) uses alloc:
  if n == 0: return
- if n >= 16 && n <= 64 { x64_vec.emit_zero_sse2(&g.a, n); return }
- if n <= 32:
-  g.a.mov_ri64(R11, 0); o = 0
-  while o + 8 <= n { g.a.store(R10, o as int, R11, 8); o += 8 }
-  while o + 4 <= n { g.a.store(R10, o as int, R11, 4); o += 4 }
-  while o + 2 <= n { g.a.store(R10, o as int, R11, 2); o += 2 }
-  while o < n { g.a.store(R10, o as int, R11, 1); o++ }
-  return
+ if n<16 {_zero_small(&g.a,R10,0,n);return}
+ if n<=64 {x64_vec.emit_zero_sse2(&g.a,n);return}
  g.a.mov_ri64(RCX, n); call_rt(g, RT_MEMZERO)
 
 emit_zero_fp(g *XGen, off, n uint) uses alloc:
  if n == 0: return
  if n > 32 { fp_addr(g, R10, off); emit_zero(g, n); return }
  if off > _MAX_FRAME { set_err(g, "x86_64 frame offset overflow"); return }
- g.a.mov_ri64(R11, 0); o = 0
- while o + 8 <= n { g.a.store(RBP, 0 - ((off - o) as int), R11, 8); o += 8 }
- while o + 4 <= n { g.a.store(RBP, 0 - ((off - o) as int), R11, 4); o += 4 }
- while o + 2 <= n { g.a.store(RBP, 0 - ((off - o) as int), R11, 2); o += 2 }
- while o < n { g.a.store(RBP, 0 - ((off - o) as int), R11, 1); o++ }
+ _zero_small(&g.a,RBP,0-(off as int),n)
 
 emit_copy_fp(g *XGen, doff, soff, n uint) uses alloc:
  if n == 0 || doff == soff: return
