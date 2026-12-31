@@ -1,6 +1,10 @@
 import ir.*
 import types.*
 import signatures
+import verify
+import mir2_reduce
+import mir2_flow
+import mir2_short_test: append_sum
 import mir2_opt_test: check,run
 
 // The second block rotates the comparison operands. Passing either
@@ -155,3 +159,99 @@ test "a fixed run of masks settles only on its own column with invariant operand
    for n in [0 as uint,1,2,3,17]:
     args=[0xA5^n,0x3C,0x49,n]
     assert(run(&old,args)==run(&m,args))
+
+enum Factor: right,left,body,variable,shift,reversed,header,other,swap,settle,mixed,runtime,tiny,narrow,checked
+
+// The header receives (factor, value, offset, count). The body
+// receives the reverse order. Only the value has to change.
+_weighted(ty byte,mode Factor) Mir uses alloc:
+ m=Mir{result=ty}
+ e=m.start([ty,BOOL,U64])
+ n=if mode==.runtime: 2 else: m.add(Inst{op=LIT ty=U64 x=if mode==.tiny: 3 elif mode==.left: 9 else: 8})
+ b=m.add(Inst{op=LIT =ty x=11})
+ kt=if mode==.shift: U8 else: ty
+ k=m.add(Inst{op=LIT ty=kt x=67})
+ if kt==I64:
+  z=m.add(Inst{op=LIT =ty})
+  k=m.add(Inst{op=SUB =ty x=z y=k})
+ if mode==.variable: k=0
+ if mode==.narrow:
+  small=m.add(Inst{op=LIT ty=I8 x=253})
+  k=m.add(Inst{op=INT_CAST =ty x=small})
+ enter=m.edge(1,[k,0,b,n])
+ if mode==.mixed:
+  alt=m.edge(1,[b,0,b,n])
+  m.finish(e,Term{kind=BRANCH value=1 yes=enter no=alt})
+ else: m.finish(e,Term{kind=JUMP yes=enter})
+ h=m.code.len
+ head=m.start([kt,ty,ty,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=GT ty=BOOL x=h+3 y=zero})
+ scale=if mode==.header: m.add(Inst{op=LIT =ty x=17}) else: h
+ yes=m.edge(2,[h+3,h+2,h+1,scale])
+ no=m.edge(3,[h+1,if mode==.left: h else: h+2])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([U64,ty,ty,kt])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ next=m.add(Inst{op=SUB ty=U64 x=p y=one})
+ x=if mode==.other: p+1 else: p+2
+ left=mode in Factor.left,Factor.reversed
+ op=if mode in Factor.shift,Factor.reversed: SHL else: MUL
+ multiplier=if mode==.body: m.add(Inst{op=LIT =ty x=67}) else: p+3
+ product=m.add(Inst{=op =ty x=if left: multiplier else: x y=if left: x else: multiplier})
+ value=m.add(Inst{op=SUB =ty x=if left: p+1 else: product y=if left: product else: p+1})
+ if mode==.checked: _=m.add(Inst{op=DIV ty=U64 x=one y=next loc=SourceLoc{line=12 col=5}})
+ factor=if mode in Factor.swap,Factor.settle: p+1 else: p+3
+ back=m.edge(1,[factor,value,if mode==.swap: p+3 else: p+1,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ done=m.start([ty,ty])
+ answer=m.add(Inst{op=BIT_XOR =ty x=q y=q+1})
+ m.finish(done,Term{kind=RET value=answer})
+ m
+
+test "a fixed multiplier and offset must return in their original columns":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,BOOL,U64],ty)
+  for mode in [Factor.right,Factor.left,Factor.body,Factor.variable,Factor.shift,Factor.reversed,Factor.header,
+   Factor.other,Factor.swap,Factor.settle,Factor.mixed,Factor.runtime,Factor.tiny,Factor.narrow,Factor.checked]:
+   use old=_weighted(ty,mode)
+   assert(verify.check(&old)==none)
+   use g=mir2_flow.analyze(&old)
+   use out=Mir{}
+   fold=mode in Factor.right,Factor.left,Factor.body,Factor.shift,Factor.header
+   assert(mir2_reduce.shorten(&old,&g,&out)==fold)
+   if fold: assert(verify.check(&out)==none)
+   use m=_weighted(ty,mode)
+   check(&m,&table)
+   for x in [0 as uint,7,1<<63,~0]:
+    for n in [0 as uint,1,3,19]:
+     args=[x,n&1,n]
+     expected=run(&old,args)
+     if mode==.checked: assert(expected.trap==TRAP_DIV_ZERO&&expected.line==12)
+     if fold: assert(run(&out,args)==expected)
+     assert(run(&m,args)==expected)
+
+test "a fixed multiplier preserves a later sum before and after pruning":
+ use table=signatures.new(1)
+ table.define(0,[U64,BOOL,U64],U64)
+ for guarded in [true,false]:
+  for mode in [Factor.right,Factor.body,Factor.mixed]:
+   use m=_weighted(U64,mode)
+   append_sum(&m,guarded)
+   args=[9,1,3]
+   other=[9,0,3]
+   expected=run(&m,args)
+   alternate=run(&m,other)
+   check(&m,&table)
+   assert(run(&m,args)==expected&&run(&m,other)==alternate)
+   for v in m.code: assert(v.op!=LIT||v.x!=37)
+   // Retain the first loop even when the second folds immediately.
+   use g=mir2_flow.analyze(&m)
+   back=0
+   for i in 0..m.blocks.len:
+    for link in g.predecessors(i):
+     if g.rank[link.source]>=g.rank[i]: back++
+   assert(back==1)

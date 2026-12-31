@@ -1,10 +1,10 @@
 /// Collapse a finite counted loop with independent updates and copies.
 /// Keep the entry test unless its result or the whole exit is known.
 import ir.*
-import types: I64,U64,BOOL,integer_or_bool
+import types: I64,U64,BOOL
 import mir2_flow: Flow
 import mir2_equiv
-import mir2_accumulate: Step,Series,bitwise,linear_step,trip_count
+import mir2_accumulate: Step,Series,bitwise,Linear,pure_path,trip_count
 import mir2_rewrite: Writer,writer
 import std/vec
 
@@ -37,10 +37,43 @@ Loop.fixed(m const *Mir,id uint) uint:
  arg=latch(m,id)
  if source(m,arg)==id: arg else: ~0
 
-Loop.invariant(m const *Mir,id uint) bool:
- if m.code[id].op==LIT: return true
+Loop.fixed_source(m const *Mir,id uint) uint:
  src=source(m,id)
- src!=~0&&fixed(m,src)!=~0
+ if src!=~0&&fixed(m,src)!=~0: src else: ~0
+
+Loop.invariant(m const *Mir,id uint) bool: m.code[id].op==LIT||fixed_source(m,id)!=~0
+
+// A new reduction can displace another at pruning or code selection.
+// One edge beyond the spanning tree leaves no other loop to lose.
+_isolated(m const *Mir,g const *Flow) bool: g.links.len==m.blocks.len
+
+Loop.coefficient(m const *Mir,g const *Flow,id uint) ?uint:
+ if m.code[id].op==LIT: return m.code[id].x
+ if !_isolated(m,g): return none
+ src=fixed_source(m,id)
+ if src==~0: return none
+ mir2_equiv.bound(m,g,body.term.yes.target,latch_id,src,true)
+
+// Work back to one body parameter, keeping factor * value + offset.
+// A fixed left shift scales the word by a power of two. Only the
+// low six bits of the count matter, even for a narrower count type.
+Loop.linear_step(m const *Mir,g const *Flow,id uint) ?Step:
+ root=m.code[id]
+ if !(root.ty in I64,U64): return none
+ form=Linear{factor=1}
+ product=false
+ for _ in 0..12:
+  v=m.code[id]
+  if v.op==PARAM&&product: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
+  if !(v.op in ADD,SUB,MUL,SHL): return none
+  value=coefficient(m,g,v.y)
+  left=v.op!=SHL&&value==none
+  if left: value=coefficient(m,g,v.x)
+  k=value else: return none
+  id=if left: v.y else: v.x
+  form.extend(v.op,k,left)
+  if v.op in MUL,SHL: product=true
+ none
 
 Loop.increment(m const *Mir,id uint) uint:
  d=m.code[id]
@@ -50,11 +83,11 @@ Loop.increment(m const *Mir,id uint) uint:
 
 // Only a fixed operand can repeat a bitwise update. Additive steps
 // can also use the counter before or after the step, with a fixed scale.
-Loop.update(m const *Mir,id uint) ?Step:
+Loop.update(m const *Mir,g const *Flow,id uint) ?Step:
  next=latch(m,id)
  if next==~0: return none
  if trips!=0:
-  if linear=linear_step(m,next):
+  if linear=linear_step(m,g,next):
    if source(m,linear.base)==id: return linear
  v=m.code[next]
  if !bitwise(v.op)&&(!(v.op in ADD,SUB)||v.ty!=m.code[count].ty): return none
@@ -82,23 +115,6 @@ Loop.update(m const *Mir,id uint) ?Step:
  if increment(m,term)!=stride: return none
  step.after=true
  step
-
-_pure(m const *Mir,b Block) bool:
- // Keep this proof local even when the scalar pipeline gains new opcodes.
- for id in b.first..b.end:
-  v=m.code[id]
-  if !integer_or_bool(v.ty): return false
-  if id<b.first+b.params:
-   if v.op!=PARAM: return false
-   continue
-  match v.op:
-   LIT: {}
-   INT_CAST:
-    if !earlier(b,v.x,id): return false
-   ADD,SUB,MUL,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR:
-    if !earlier(b,v.x,id)||!earlier(b,v.y,id): return false
-   _: return false
- true
 
 // With fixed masks each bit is unchanged or set to a constant.
 // Keep one evaluation of the chain for a known run of at least four.
@@ -146,21 +162,6 @@ pkg candidate(m const *Mir) bool:
  for i,b in m.blocks:
   if _latch(m,i,b.term)!=none: return true
  false
-
-// Keep the original tests on entry. Every intermediate block must pass
-// the same columns to the body. Then a guard parameter has the same
-// source as the corresponding body parameter, even after a header swap.
-_path(m const *Mir,g const *Flow,t Term,latch uint) bool:
- node=t.yes.target
- while node!=latch:
-  b=m.blocks[node]
-  if g.incoming[node].count!=1||!_pure(m,b): return false
-  e=b.term.yes
-  if e.count!=b.params: return false
-  for j in 0..e.count:
-   if m.args[e.first+j]!=b.first+j: return false
-  node=e.target
- true
 
 // A proven step cannot wrap before reaching a strict bound. Once a
 // lower bound holds on entry it keeps holding as the counter increases.
@@ -272,9 +273,8 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  head=m.blocks[i]
  t=head.term
  latch_id=_latch(m,i,t) else: return none
- if g.incoming[latch_id].count!=1||!_path(m,g,t,latch_id): return none
+ if !earlier(head,t.value,head.end)||!pure_path(m,g,head,latch_id): return none
  body=m.blocks[latch_id]
- if !earlier(head,t.value,head.end)||!_pure(m,head)||!_pure(m,body): return none
  test_id=m.code[t.value]
  if !(test_id.op in GT,LT,NE): return none
  loop=Loop{=head =body =latch_id}
@@ -287,9 +287,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  if test_id.op!=NE&&loop.up!=(test_id.op==LT): return none
  loop.stride=loop.increment(m,next)
  if loop.stride==0: return none
- // A new reduction can displace a later one after pruning. Require
- // just one edge beyond the spanning tree for a wider step.
- if loop.stride!=1&&(test_id.op==NE||g.links.len!=m.blocks.len): return none
+ if loop.stride!=1&&(test_id.op==NE||!_isolated(m,g)): return none
  loop.count=m.code[next].x
  node=t.yes.target
  // An endpoint covers zero trips too. Only use a reversed or
@@ -328,7 +326,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
    if second!=~0&&loop.copied(m,second)==src:
     loop.rotate=true
     continue
-  step=loop.update(m,id) else:
+  step=loop.update(m,g,id) else:
    if !loop.settles(m,id): return _lift(m,g,i,loop,suffix)
    loop.once=true
    continue
@@ -348,7 +346,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  // multiplying by a variable delays short dependent sums. Keep one
  // addition per trip and test the stable guards only on entry.
  if !series&&first!=~0&&!shared&&!loop.from_zero&&suffix!=0&&loop.can_lift(m,g,i):
-  step=loop.update(m,first) else: return none
+  step=loop.update(m,g,first) else: return none
   if m.code[step.scale].op!=LIT: loop.lift=suffix
  loop
 
@@ -376,7 +374,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
    w.args.push(if arg==~0: end else: w.ids[arg])
   elif id==initial:
    w.args.push(~0)
-  elif step=update(m,id):
+  elif step=update(m,g,id):
    seed ?uint=none
    if trips!=0&&!bitwise(step.op)||edge.count==1&&step.op==ADD:
     seed=mir2_equiv.entry_value(m,g,body.term.yes.target,latch_id,id-head.first)
@@ -395,7 +393,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
    id=m.args[edge.first+k]
    src=copied(m,id)
    if src!=~0: w.args[k]=w.ids[latch(m,src)]
-   elif step=update(m,id):
+   elif step=update(m,g,id):
     // Two identical XOR steps cancel. Other results keep their value.
     if step.op==BIT_XOR: w.args[k]=w.ids[step.base]
   loc=body.term.loc

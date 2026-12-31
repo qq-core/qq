@@ -364,10 +364,9 @@ test "a wider step must land on the bound and match each post-step use":
      args=[x,12]
      assert(run(&m,args)==run(&original,args))
 
-test "a wider stride preserves a later guarded reduction":
- use table=signatures.new(1)
- table.define(0,[U64,U64],U64)
- use m=_span_sum(U64,SpanSum{end=8 step=2},true)
+// Append 37 additions to the return of a four-block loop. Pruning
+// can prove that the masked value never reaches nine.
+pkg append_sum(m *Mir,guarded bool) uses alloc:
  out=m.blocks[3].term.value
  start=m.edge(4,[out])
  m.finish(3,Term{kind=JUMP yes=start})
@@ -381,17 +380,18 @@ test "a wider stride preserves a later guarded reduction":
  limit=m.add(Inst{op=LIT ty=U64 x=37})
  more=m.add(Inst{op=LT ty=BOOL x=h+1 y=limit})
  body=m.edge(6,[h,h+1])
- leave=m.edge(8,[h])
+ leave=m.edge(if guarded: 8 else: 7,[h])
  m.finish(head,Term{kind=BRANCH value=more yes=body no=leave})
- g=m.code.len
- guard=m.start([U64,U64])
- k=m.add(Inst{op=LIT ty=U64 x=7})
- masked=m.add(Inst{op=BIT_AND ty=U64 x=g y=k})
- bound=m.add(Inst{op=LIT ty=U64 x=9})
- hit=m.add(Inst{op=EQ ty=BOOL x=masked y=bound})
- stop=m.edge(9,[])
- go=m.edge(7,[g,g+1])
- m.finish(guard,Term{kind=BRANCH value=hit yes=stop no=go})
+ if guarded:
+  g=m.code.len
+  guard=m.start([U64,U64])
+  k=m.add(Inst{op=LIT ty=U64 x=7})
+  masked=m.add(Inst{op=BIT_AND ty=U64 x=g y=k})
+  bound=m.add(Inst{op=LIT ty=U64 x=9})
+  hit=m.add(Inst{op=EQ ty=BOOL x=masked y=bound})
+  stop=m.edge(9,[])
+  go=m.edge(7,[g,g+1])
+  m.finish(guard,Term{kind=BRANCH value=hit yes=stop no=go})
  b=m.code.len
  latch=m.start([U64,U64])
  five=m.add(Inst{op=LIT ty=U64 x=5})
@@ -402,8 +402,15 @@ test "a wider stride preserves a later guarded reduction":
  m.finish(latch,Term{kind=JUMP yes=back})
  done=m.start([U64])
  m.finish(done,Term{kind=RET value=m.blocks[done].first})
- bad=m.start([])
- m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=7 col=1}})
+ if guarded:
+  bad=m.start([])
+  m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=7 col=1}})
+
+test "a wider stride preserves a later guarded reduction":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=_span_sum(U64,SpanSum{end=8 step=2},true)
+ append_sum(&m,true)
  args=[9,3]
  expected=run(&m,args)
  check(&m,&table)

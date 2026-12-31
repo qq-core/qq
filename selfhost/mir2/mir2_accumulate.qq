@@ -1,35 +1,51 @@
-/// Build the observed result of an update after a positive trip count.
+/// Check the loop path and build the result of each repeated update.
 import ir.*
-import types: I64,U64,width
+import types: I64,U64,width,integer_or_bool
+import mir2_flow: Flow
 
-struct Linear: factor,offset uint
+pkg struct Linear: factor,offset uint
 pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc,linear Linear
 
-// Work back to one body parameter, keeping factor * value + offset.
-// A literal left shift scales the word by a power of two. Only the
-// low six bits of the count matter, even for a narrower count type.
-pkg linear_step(m const *Mir,id uint) ?Step:
- root=m.code[id]
- if !(root.ty in I64,U64): return none
- form=Linear{factor=1}
- product=false
- for _ in 0..12:
+_pure(m const *Mir,b Block) bool:
+ // Keep this proof local even when the scalar pipeline gains new opcodes.
+ for id in b.first..b.end:
   v=m.code[id]
-  if v.op==PARAM&&product: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
-  if !(v.op in ADD,SUB,MUL,SHL): return none
-  left=v.op!=SHL&&m.code[v.x].op==LIT
-  id=if left: v.y else: v.x
-  k=m.code[if left: v.x else: v.y]
-  if k.op!=LIT: return none
-  if v.op in MUL,SHL:
-   if v.op==SHL: form.factor<<=k.x&63
-   else: form.factor*=k.x
-   product=true
-  elif v.op==SUB&&!left: form.offset-=form.factor*k.x
-  else:
-   form.offset+=form.factor*k.x
-   if v.op==SUB: form.factor=0-form.factor
- none
+  if !integer_or_bool(v.ty): return false
+  if id<b.first+b.params:
+   if v.op!=PARAM: return false
+   continue
+  match v.op:
+   LIT: {}
+   INT_CAST:
+    if !earlier(b,v.x,id): return false
+   ADD,SUB,MUL,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR:
+    if !earlier(b,v.x,id)||!earlier(b,v.y,id): return false
+   _: return false
+ true
+
+// Keep the original tests on entry. Every intermediate block must pass
+// the same columns to the body. Then a guard parameter has the same
+// source as the corresponding body parameter, even after a header swap.
+pkg pure_path(m const *Mir,g const *Flow,head Block,latch uint) bool:
+ if g.incoming[latch].count!=1||!_pure(m,head)||!_pure(m,m.blocks[latch]): return false
+ node=head.term.yes.target
+ while node!=latch:
+  b=m.blocks[node]
+  if g.incoming[node].count!=1||!_pure(m,b): return false
+  e=b.term.yes
+  if e.count!=b.params: return false
+  for j in 0..e.count:
+   if m.args[e.first+j]!=b.first+j: return false
+  node=e.target
+ true
+
+pkg Linear.extend(op byte,k uint,left bool):
+ if op==SHL: factor<<=k&63
+ elif op==MUL: factor*=k
+ elif op==SUB&&!left: offset-=factor*k
+ else:
+  offset+=factor*k
+  if op==SUB: factor=0-factor
 
 // Compose two copies for each higher bit of the trip count. This
 // does not divide by factor - 1, which can be even or zero.
