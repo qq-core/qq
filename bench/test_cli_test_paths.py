@@ -94,6 +94,14 @@ def check(compiler, root, sdk, *, forwarded=None):
             require(proof.get('verified_drivers') == drivers, proof)
             if target not in wasm_targets:
                 require('beta.qq:1' in actual.stderr, actual)
+                put(root / 'exits.qq', 'test "printed":\n eputs("qq trap 0x05")\n exit(7)\n'
+                                       'test "real": assert(false)\n')
+                exits = run('exits.qq', '--verify-output', target=target)
+                require(cases(exits, passed=0, failed=2) == [
+                    ('exits.qq', 'printed', False), ('exits.qq', 'real', False),
+                ], exits)
+                printed, real = json.loads(exits.stdout)['cases']
+                require(printed.get('detail') == 'exit=7' and 'detail' not in real, exits)
             partial = run('pair.qq', 'invalid.qq', '--verify-output', target=target)
             require(len(cases(partial, passed=2, failed=1)) == 3, partial)
             proof = json.loads(partial.stdout)

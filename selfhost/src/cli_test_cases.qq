@@ -60,7 +60,12 @@ pkg Driver.run(sm *tys.Sema,fl const *main.Flags,fid uint,index str,sp *pool.Poo
   result=_interpret(sm,fl,fid,detail,bitmap,if fl.coverage.enabled: probes else: none)
   if fl.coverage.enabled&&!interp_cov.finish(probes,plan,result!=none): report.complete=false
  elif fl.coverage.enabled: return _run_covered(report,plan,sp,bin,index,fl.as_json)
- elif _exec_idx(wasm,fl.as_json,runner,bin,js_p,index)!=0: return false
+ else:
+  status=_exec_idx(wasm,fl.as_json,runner,bin,js_p,index)
+  if status!=0:
+   // The test command returns 1 for any failed case. Keep other exits distinct from traps.
+   if fl.verify_out&&fl.as_json&&status!=1: detail.push(f"exit={status}")
+   return false
  if fl.diff&&(result ??true):
   if dbin.len>0&&_exec_idx(false,fl.as_json,"",dbin,"",index)!=0: return false
   if !primary: return _interpret(sm,fl,fid,detail,bitmap) ??true
