@@ -30,11 +30,11 @@ Put `ai.txt` beside `llms.txt`. Keep it to 250 lines and 10 KB (10,000 UTF-8 byt
 - Include short recipes for common tasks, especially calls that combine modules. Use the same imports a separate application uses. Put the work inside a regular typed function and call it from a test that asserts the result.
 - Use compiler output for declarations. If your supported compiler omits a detail consumers need, generate just that detail from the package and remove the duplicate when the compiler can show it.
 
-## Look up declarations with qq 0.8.21
+## Look up a dependency’s declarations
 
-With a package checkout, pass an explicit source path to `qq doc --compact --all`. From a consumer that declares the dependency, run `qq sync` before `qq info --json <package>`. When present, `sigs` is a flat list of signatures. A package that exports only a constant can omit `sigs` entirely.
+From the consumer, run `qq sync` and then `qq info --json <package>`. Look for `sigs`, a flat list of signatures for the package. A package that exports only a constant can omit `sigs` entirely.
 
-For a dependency, `qq doc` needs the source path. A name such as `select_view/lib` in the example below is an import path. Passing it to `qq doc` from the consumer makes qq look for a file there. `qq info` has no `--module` filter in this release.
+To see one module, pass its source file to `qq doc --compact --all`. In the example below, you import `select_view/lib` and give `qq doc` the path `../select_view/src/lib.qq`.
 
 ## Check the recipes before publishing
 

@@ -79,6 +79,11 @@ jobs:
               assert m_doc, f"failed to parse version heading from {doc_path}: {first_line!r}"
               assert m_doc.group(1) == ver, f"version mismatch: Cargo.toml={ver!r} vs {doc_path}={m_doc.group(1)!r}"
 
+          guide = Path("docs/ai-txt-spec.md").read_text(encoding="utf-8")
+          for pin in re.findall(r"^#{1,6} .*?\bqq v?(\d+\.\d+\.\d+)\b", guide, re.M):
+              if pin != ver:
+                  sys.exit(f"version mismatch: Cargo.toml={ver} vs docs/ai-txt-spec.md heading={pin}")
+
           want_tag = f"v{ver}"
           ref = os.environ.get("GITHUB_REF", "")
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
