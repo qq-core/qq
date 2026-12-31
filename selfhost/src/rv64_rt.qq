@@ -412,10 +412,33 @@ _emit_sys_random(a *Asm) uint:
  a.add(T1, T1, A0); a.sub(T2, T2, A0); a.j_pos(lp)
  a.patch_j_here(j_ok); a.li(A0, 0); a.ret(); a.patch_j_here(j_err); a.li(A0, -1 as uint); a.ret(); p
 
+// A0 holds the result after each write. Restore the descriptor on every retry.
+pkg write_all(a *Asm,fd uint,single bool=false) uses alloc:
+ p=a.pos()
+ a.li(A0,fd)
+ syscall(a,SYS_WRITE)
+ done=a.b_fwd(BR_EQ,A0,A2)
+ a.li(T0,-4 as uint)
+ a.b_pos(BR_EQ,A0,T0,p)
+ if !single:
+  stop=a.b_fwd(BR_GE,ZERO,A0)
+  a.add(A1,A1,A0)
+  a.sub(A2,A2,A0)
+  a.j_pos(p)
+  a.patch_j_here(stop)
+ a.patch_j_here(done)
+
 _emit_puts(a *Asm, nl, fd uint) uint:
  p = a.pos(); j_empty = a.b_fwd(BR_EQ, A1, ZERO)
- a.mv(A2, A1); a.mv(A1, A0); a.li(A0, fd); syscall(a, SYS_WRITE); a.patch_j_here(j_empty)
- a.li(A0, fd); emit_ro_addr(a, A1, nl); a.li(A2, 1); syscall(a, SYS_WRITE); a.ret(); p
+ a.mv(A2,A1)
+ a.mv(A1,A0)
+ write_all(a,fd)
+ a.patch_j_here(j_empty)
+ emit_ro_addr(a,A1,nl)
+ a.li(A2,1)
+ write_all(a,fd,true)
+ a.ret()
+ p
 
 _emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
  p = a.pos(); a.addi(SP, SP, -48); a.sd(RA, SP, 8); a.sd(S1, SP, 0)
@@ -423,7 +446,9 @@ _emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
  if signed { a.li(S1, 0); j_p = a.b_fwd(BR_GE, A0, ZERO); a.neg(A0, A0); a.li(S1, 1); a.patch_j_here(j_p) }
  a.addi(A1, SP, 47); a.call_pos(fmt_pos)
  if signed { j_n = a.b_fwd(BR_EQ, S1, ZERO); a.addi(A0, A0, -1); a.li(T0, '-' as uint); a.sb(T0, A0, 0); a.addi(A1, A1, 1); a.patch_j_here(j_n) }
- a.addi(A2, A1, 1); a.mv(A1, A0); a.li(A0, 1); syscall(a, SYS_WRITE)
+ a.addi(A2,A1,1)
+ a.mv(A1,A0)
+ write_all(a,1)
  a.ld(S1, SP, 0); a.ld(RA, SP, 8); a.addi(SP, SP, 48); a.ret(); p
 _patch_fixups(g *RGen, rt_pos const []uint, text_va, ro_va, glob_va uint, is_raw bool, err *str) bool:
  a = &g.a

@@ -123,14 +123,11 @@ _frame(g *RGen, s Site, b *Buf) uint uses alloc:
  b.push_byte(':'); b.push_u64(s.line); b.push(")\n")
  _text(&g.ro, b)
 
-// Consume the whole slice, retry EINTR, and stop on zero or other errors.
 _writer(a *Asm) uint uses alloc:
  p = a.pos()
- a.li(A0, 2); syscall(a, SYS_WRITE)
- a.li(T0, -4 as uint); a.b_pos(BR_EQ, A0, T0, p)
- done = a.b_fwd(BR_GE, ZERO, A0)
- a.add(A1, A1, A0); a.sub(A2, A2, A0); a.b_pos(BR_NE, A2, ZERO, p)
- a.patch_j_here(done); a.ret(); p
+ rv64_rt.write_all(a,2)
+ a.ret()
+ p
 
 // Binary search the relocated PC in A0. Return the record address or zero.
 _lookup(a *Asm, n uint) uint uses alloc:

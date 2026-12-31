@@ -9,11 +9,10 @@ import shutil
 import tempfile
 
 from direct_host import direct_runner
+from direct_linux import TARGETS
 from test_release_traps import ROOT, run
 from test_verify_programs import verify
 from verify_receipts import build_probe
-
-TARGETS = ("x86_64-linux", "aarch64-linux")
 
 SOURCE = """main() uses io:
  puts("first")

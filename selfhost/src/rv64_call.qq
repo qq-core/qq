@@ -387,4 +387,9 @@ emit_print_f(a *Asm, ro *Buf) uint uses alloc:
  a.patch_j_here(j_frac); a.li(T0, 0); _fcopy_rv(a, T0, T1); _fput_bytes_rv(a, '.' as uint, 1); a.mv(T0, T1); _fcopy_rv(a, T0, T5)
  a.patch_j_here(j_zd); a.patch_j_here(j_scid); a.patch_j_here(j_negd); a.patch_j_here(j_intd); _fput_bytes_rv(a, '\n' as uint, 1)
  a.patch_j_here(j_nan); a.patch_j_here(j_infd)
- a.sub(A2, A5, A4); a.mv(A1, A4); a.li(A0, 1); a.li(A7, 64); a.ecall(); a.addi(SP, SP, 64); a.ret(); p
+ a.sub(A2,A5,A4)
+ a.mv(A1,A4)
+ rv64_rt.write_all(a,1)
+ a.addi(SP,SP,64)
+ a.ret()
+ p
