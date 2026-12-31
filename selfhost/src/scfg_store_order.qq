@@ -173,13 +173,12 @@ _publication_prefix(ctx const *Ctx,start,n,call,depth uint,remaining *uint) ?_Pu
 // Check the same direct dependencies used by tree shaking, including structural cleanup.
 _resolved_dispatch(sm *Sema,entry uint) bool uses alloc mem:
  if entry>=sm.fns.len: return false
- use seen=vec.zeros<bool>(sm.fns.len)
+ use live=reach.Reach{fn_live=vec.zeros<bool>(sm.fns.len)}
  use calls=vec.new<uint>()
- use empty=reach.Reach{}
- seen[entry]=true
+ live.fn_live[entry]=true
  calls.push(entry)
  while fid=calls.pop():
-  w=reach.Walk{=sm fn_live=&seen glob_live=&empty.glob_live ca_live=&empty.ca_live wl=&calls watch_calls=true}
+  w=reach.Walk{=sm fn_live=&live.fn_live glob_live=&live.glob_live ca_live=&live.ca_live wl=&calls watch_calls=true}
   f=sm.fns[fid]
   if f.has_ind_call||f.calls_extern: return false
   reach.walk_fn(&w,fid)
