@@ -1,6 +1,6 @@
 /// Win64 User32 imports from the MinGW-w64 11.0.1 x64 import library.
 // Only entries with a function thunk belong in the callable list.
-pkg callable(n str) bool: pe_exports.has(_USER32,n)
+pkg callable(n str) bool: link_search.has_export(_USER32,n)
 pkg is_data(n str) bool: n in "gSharedInfo","gapfnScSendMessage"
 
 _USER32=r"

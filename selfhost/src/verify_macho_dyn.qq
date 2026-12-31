@@ -6,8 +6,8 @@ import a64_macho: PAGE,TEXT_VMADDR,PROT_R,PROT_RX,PROT_RW,LC_MAIN,LC_LOAD_DYLINK
 _bad(msg str,off uint) McVerifyRes: McVerifyRes{err=msg err_off=off}
 
 pkg struct Layout:
- dc,le,fx,sqlite,zlib,libs,siblings,stub,sym,dysym,sig uint
- searched bool
+ dc,le,fx,sqlite,zlib,libs,stub,sym,dysym,sig uint
+ siblings bool
  zero,text,data,main,dyld,uuid,version uint
  text_off,text_sz,stubs_off,stubs_sz,entry uint
 
@@ -110,14 +110,13 @@ pkg read(d str,l *Layout) McVerifyRes uses alloc:
    elif path=="/usr/lib/libsqlite3.dylib": l.sqlite=l.libs
    elif path=="/usr/lib/libz.1.dylib": l.zlib=l.libs
    elif macho_search.valid_path(path):
-    l.siblings++
+    l.siblings=true
     if path[0]=='@': relative=true
-    if path[0]=='/'||read_u64_le(d,pos+16)!=0: l.searched=true
    else: return _bad("invalid Mach-O dylib path",pos+24)
   elif cmd==0x8000001c:
    if run_path||!relative||size!=32||read_u32_le(d,pos+8)!=12||d[pos+12..pos+32]!="@executable_path\0\0\0\0":
     return _bad("invalid Mach-O sibling run path",pos)
-   run_path=true;l.searched=true
+   run_path=true
   elif cmd==a64_macho.LC_DYLD_CHAINED_FIXUPS:
    if l.fx!=0||size!=16: return _bad("invalid Mach-O chained fixups command",pos)
    l.fx=pos
@@ -149,7 +148,9 @@ pkg read(d str,l *Layout) McVerifyRes uses alloc:
    if l.uuid!=0||size!=24: return _bad("invalid Mach-O UUID command",pos)
    l.uuid=pos
   elif cmd==a64_macho.LC_BUILD_VERSION:
-   if l.version!=0||size!=24||read_u32_le(d,pos+20)!=0: return _bad("invalid Mach-O build version command",pos)
+   if (l.version!=0||size!=24||read_u32_le(d,pos+8)!=1||read_u32_le(d,pos+20)!=0||
+    read_u32_le(d,pos+12)!=a64_macho.MACOS_BASELINE||read_u32_le(d,pos+16)!=a64_macho.MACOS_BASELINE):
+    return _bad("invalid Mach-O build version command",pos)
    l.version=pos
   else: return _bad("unexpected Mach-O load command",pos)
   pos+=size
@@ -246,8 +247,6 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *Layout,m const *_ImportSymbol
  if d[pool]!=0: return _bad("invalid Mach-O import string pool",pool)
  cursor=pool+1
  last=""
- siblings=l.siblings!=0
- bound=l.searched;flat=false
  for i..n:
   stub=stubs+i*12
   slot=got+i*8
@@ -261,34 +260,23 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *Layout,m const *_ImportSymbol
   word=read_u32_le(d,row)
   ord=word&0x1ff
   name=word>>9
-  special=254
   if fmt==3:
    ord=word
    name=read_u32_le(d,row+4)
-   special=65534
    if read_u64_le(d,row+8)!=0: return _bad("unexpected Mach-O bind addend",row)
   if name!=cursor-pool||cursor>=f+sz: return _bad("invalid Mach-O import name offset",row)
   rest=d[cursor..f+sz]
   len=str.index_of_byte(rest,0) else return _bad("unterminated Mach-O import name",cursor)
   sym=rest[..len]
   if len==0||sym[0]!='_'||str.cmp(last,sym)>=0: return _bad("invalid Mach-O import name",cursor)
-  api=sym[1..]
-  app=ord>=2&&ord<=l.libs&&ord!=l.sqlite&&ord!=l.zlib
-  // A single sibling can supply a callable namesake of a SQLite data
-  // export even without a search. Other application bindings use one mode.
-  data=l.sqlite!=0&&sqlite_imports.is_data(api)
-  if app&&(!data||l.siblings!=1): bound=true
-  if ord==special: flat=true
-  if bound&&flat: return _bad("mixed flat and two-level Mach-O application imports",row)
-  if data:
-   if !app: return _bad("wrong Mach-O SQLite companion ordinal",row)
-  elif l.sqlite!=0&&sqlite_imports.owns(api,siblings,darwin=true):
-   if ord!=l.sqlite: return _bad("wrong Mach-O SQLite ordinal",row)
-  elif siblings&&str.starts_with(sym,"_sqlite3"):
-   if ord!=special&&!app: return _bad("wrong Mach-O SQLite extension ordinal",row)
-  elif l.zlib!=0&&macho_dyn.zlib_api(api):
-   if ord!=l.zlib: return _bad("wrong Mach-O zlib ordinal",row)
-  elif ord!=1&&!app&&!(siblings&&ord==special): return _bad("invalid Mach-O library ordinal",row)
+  // A two-level import always indexes a concrete LC_LOAD_DYLIB. This also
+  // excludes weak flags, reserved bits and the special lookup ordinals.
+  if ord==0||ord>l.libs: return _bad("invalid Mach-O library ordinal",row)
+  kind=macho_system.provider(sym[1..],l.sqlite!=0,l.zlib!=0,l.siblings)
+  if (ord==l.sqlite)!=(kind==.sqlite)||(ord==l.zlib)!=(kind==.zlib):
+   return _bad("wrong Mach-O library provider",row)
+  if ord==1&&(kind==.companion||kind==.extension):
+   return _bad("expected a Mach-O application library",row)
   if m.indirect!=0&&!_symbol_matches(d,m,i,n,ord,sym):
    return _bad("Mach-O import symbol disagrees with chained binding",row)
   last=sym

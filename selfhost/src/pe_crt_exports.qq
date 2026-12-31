@@ -2,12 +2,12 @@
 // Use the DLL names in the MinGW-w64 import records for x64.
 // Windows and Wine export tables distinguish aliases, callable address-only entries and data.
 
-pkg ucrt(n str) bool: pe_exports.has(_UCRT,n)
-pkg legacy(n str) bool: pe_exports.has(_MSVCRT,n)
+pkg ucrt(n str) bool: link_search.has_export(_UCRT,n)
+pkg legacy(n str) bool: link_search.has_export(_MSVCRT,n)
 
 // These named data exports are present in the Win64 Microsoft or Wine DLLs.
 pkg ucrt_data(n str) bool: n in "__dcrt_initial_narrow_environment","_mbcasemap","_wctype"
-pkg legacy_data(n str) bool: pe_exports.has(_MSVCRT_DATA,n)
+pkg legacy_data(n str) bool: link_search.has_export(_MSVCRT_DATA,n)
 
 _MSVCRT_DATA=r"
 ??_7__non_rtti_object@@6B@ ??_7bad_cast@@6B@ ??_7bad_typeid@@6B@ ??_7exception@@6B@ _HUGE __argc __argv

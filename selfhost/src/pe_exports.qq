@@ -3,25 +3,10 @@
 // Kernel32 also includes GetTempPath2A and GetTempPath2W from the Windows API.
 // The catalog identifies providers when using several -l names without a target SDK.
 
-// The search range always starts at an export name and ends at a separator.
-pkg has(names,n str) bool:
- if n.len==0: return false
- lo=1;hi=names.len
- while lo<hi:
-  start=lo+(hi-lo)/2
-  while start>lo&&names[start-1]>32: start--
-  end=start
-  while end<hi&&names[end]>32: end++
-  order=str.cmp(names[start..end],n)
-  if order==0: return true
-  if order<0: lo=end+1
-  else: hi=start
- false
-
-pkg kernel(n str) bool: has(_KERNEL,n)
-pkg bcrypt(n str) bool: has(_BCRYPT,n)
-pkg winsock(n str) bool: has(_WINSOCK,n)
-pkg shell(n str) bool: has(_SHELL,n)
+pkg kernel(n str) bool: link_search.has_export(_KERNEL,n)
+pkg bcrypt(n str) bool: link_search.has_export(_BCRYPT,n)
+pkg winsock(n str) bool: link_search.has_export(_WINSOCK,n)
+pkg shell(n str) bool: link_search.has_export(_SHELL,n)
 
 _KERNEL=r"
 AcquireSRWLockExclusive AcquireSRWLockShared ActivateActCtx ActivateActCtxWorker AddAtomA AddAtomW

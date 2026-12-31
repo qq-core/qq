@@ -18,3 +18,18 @@ pkg Directory.open(pathname,leaf str) fs.File!missing|bad_directory|bad_file use
  if pinned: kind==fs.PK_FILE else bad_file
  _=fs.size(pathname) !_: fail bad_file
  fs.open(pathname) !_: fail bad_file
+
+// The search range always starts at an export name and ends at a separator.
+pkg has_export(names,n str) bool:
+ if n.len==0: return false
+ lo=1;hi=names.len
+ while lo<hi:
+  start=lo+(hi-lo)/2
+  while start>lo&&names[start-1]>32: start--
+  end=start
+  while end<hi&&names[end]>32: end++
+  order=str.cmp(names[start..end],n)
+  if order==0: return true
+  if order<0: lo=end+1
+  else: hi=start
+ false

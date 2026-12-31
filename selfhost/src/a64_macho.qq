@@ -15,6 +15,12 @@ LC_MAIN = 0x80000028; LC_DYLD_CHAINED_FIXUPS = 0x80000034
 PROT_R = 1; PROT_RW = 3; PROT_RX = 5; SG_READ_ONLY = 0x10
 S_ZEROFILL = 0x1; S_NON_LAZY_PTRS = 0x6; S_SYMBOL_STUBS = 0x8; S_ATTR_CODE = 0x80000400
 CS_PAGE_SHIFT = 14
+// The direct target uses the macOS 11 arm64 ABI without a host SDK.
+MACOS_BASELINE=0x000b0000
+_CS_DIRECTORY=20
+_CS_IDENT=88
+_CS_HASH=_CS_IDENT+3+32+1
+_CS_HEADER=_CS_DIRECTORY+_CS_HASH
 
 struct MachoLayout:
  code_off, stubs_off, ro_off, text_size, dc_off, dc_size, data_vm, data_vmsize, le_vm, le_fileoff uint
@@ -64,29 +70,39 @@ _push_seg(cmds *Buf, nm str, vm, vmsz, foff, fsz, prot uint, sects *Buf, flags u
  put32(cmds, prot); put32(cmds, prot); put32(cmds, n); put32(cmds, flags)
  if sects.len > 0: cmds.push(sects.as_str())
 
-_build_sig(payload const *byte, plen, exec_lim uint) Buf:
- cpg = 1 << CS_PAGE_SHIFT
- nslots = (plen + cpg - 1) >> CS_PAGE_SHIFT
- hoff = 88 + 2 + 1
- cd_len = hoff + nslots * 32
- out = str.buf_with_cap(20 + cd_len)
- put32_be(&out, 0xfade0cc0); put32_be(&out, 20 + cd_len)
- put32_be(&out, 1); put32_be(&out, 0); put32_be(&out, 20)
- put32_be(&out, 0xfade0c02); put32_be(&out, cd_len)
- put32_be(&out, 0x20400); put32_be(&out, 0x20002)
- put32_be(&out, hoff); put32_be(&out, 88)
- put32_be(&out, 0); put32_be(&out, nslots); put32_be(&out, plen)
- out.push_byte(32); out.push_byte(2); out.push_byte(0); out.push_byte(CS_PAGE_SHIFT as byte)
+// Append the CodeDirectory to the image. Its identifier follows the final
+// LC_UUID so identical binaries have the same identity at every output path.
+_sign(out *Buf,exec_lim,uuid_off,nslots uint) uses alloc mem:
+ plen=out.len
+ cd_len=_CS_HASH+nslots*32
+ put32_be(out,0xfade0cc0);put32_be(out,_CS_DIRECTORY+cd_len)
+ put32_be(out,1);put32_be(out,0);put32_be(out,_CS_DIRECTORY)
+ put32_be(out,0xfade0c02);put32_be(out,cd_len)
+ put32_be(out,0x20400);put32_be(out,0x20002)
+ put32_be(out,_CS_HASH);put32_be(out,_CS_IDENT)
+ put32_be(out,0);put32_be(out,nslots);put32_be(out,plen)
+ out.push_byte(32);out.push_byte(2);out.push_byte(0);out.push_byte(CS_PAGE_SHIFT as byte)
  for _i..16: out.push_byte(0)
- put64_be(&out, 0); put64_be(&out, 0)
- put64_be(&out, exec_lim); put64_be(&out, 1)
- out.push("qq"); out.push_byte(0)
+ put64_be(out,0);put64_be(out,0)
+ put64_be(out,exec_lim);put64_be(out,1)
+ out.push("qq-")
+ digits=out.len
+ for _i..33: out.push_byte(0)
+ hashes=out.len
+ cpg=1<<CS_PAGE_SHIFT
  for i..nslots:
-  s = i << CS_PAGE_SHIFT
-  ln = if s + cpg <= plen: cpg else: plen - s
-  crypto.sha256((payload as uint + s) as const *byte, ln, (out.ptr as uint + out.len) as *byte)
-  out.len += 32
- out
+  start=i<<CS_PAGE_SHIFT
+  end=if start+cpg<=plen: start+cpg else: plen
+  digest=crypto.sha256_bytes(out.as_str()[start..end])
+  out.push_bytes(digest[..])
+ // Only the first signed page changes when the UUID placeholder is filled.
+ uuid=crypto.sha256_bytes(out.as_str()[hashes..])
+ uuid[6]=(uuid[6]&0x0f)|0x50
+ uuid[8]=(uuid[8]&0x3f)|0x80
+ for i..16: out[uuid_off+i]=uuid[i]
+ crypto.hex_encode(uuid.ptr,16,out[digits..digits+32].ptr)
+ first=crypto.sha256_bytes(out.as_str()[..cpg])
+ for i..32: out[hashes+i]=first[i]
 
 _put_at(base uint, end *uint, off uint, src const *byte, n uint):
  if off > *end: memzero((base + *end) as *byte, off - *end)
@@ -129,7 +145,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  cs_off = l.le_fileoff + le_pre.len
  cpg = 1 << CS_PAGE_SHIFT
  nslots = (cs_off + cpg - 1) / cpg
- cs_sz = 20 + 88 + 3 + nslots * 32
+ cs_sz=_CS_HEADER+nslots * 32
  le_fsz = le_pre.len + cs_sz
  // 3. Load commands (LC_UUID placeholder filled below from page digests to avoid re-hashing whole image)
  cmds = str.buf_with_cap(1280)
@@ -176,7 +192,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  put64(&cmds, 0); put64(&cmds, 0)
  ncmds++
  put32(&cmds, LC_BUILD_VERSION); put32(&cmds, 24)
- put32(&cmds, 1); put32(&cmds, 0x000b0000); put32(&cmds, 0x001b0200); put32(&cmds, 0); ncmds++
+ put32(&cmds,1);put32(&cmds,MACOS_BASELINE);put32(&cmds,MACOS_BASELINE);put32(&cmds,0);ncmds++
  put32(&cmds, LC_MAIN); put32(&cmds, 24)
  put64(&cmds, entry_off); put64(&cmds, 0); ncmds++
  cmds.push(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count+(l.dylibs.run_path as uint)
@@ -185,7 +201,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  // 5. Assemble final image (zeroing only inter-section gaps) + code signature
  tot = cs_off + cs_sz
  out = str.buf_with_cap(tot)
- out.len = tot; base = out.ptr as uint
+ out.len=cs_off;base=out.ptr as uint
  hdr = str.buf_with_cap(32)
  put32(&hdr, MH_MAGIC_64); put32(&hdr, CPU_TYPE_ARM64)
  put32(&hdr, 0); put32(&hdr, 2)
@@ -200,17 +216,8 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  if l.has_imports: _put_at(base, &end, l.dc_off, got.ptr, got.len)
  if le_pre.len > 0: _put_at(base, &end, l.le_fileoff, le_pre.ptr, le_pre.len)
  if cs_off > end: memzero((base + end) as *byte, cs_off - end)
- sig = _build_sig(out.ptr as const *byte, cs_off, l.text_size)
- dig_off = 20 + 88 + 3
- ud byte[32]
- crypto.sha256((sig.ptr as uint + dig_off) as const *byte, nslots * 32, ud.ptr)
- ud[6] = (ud[6] & 0x0f) | 0x50
- ud[8] = (ud[8] & 0x3f) | 0x80
- memcpy((out.ptr as uint + uuid_off) as *byte, ud.ptr as const *byte, 16)
- ln0 = if cpg <= cs_off: cpg else: cs_off
- crypto.sha256(out.ptr as const *byte, ln0, (sig.ptr as uint + dig_off) as *byte)
- memcpy((out.ptr as uint + cs_off) as *byte, sig.ptr, sig.len)
- sig.close();got.close();fixups.close();le_pre.close()
+ _sign(&out,l.text_size,uuid_off,nslots)
+ got.close();fixups.close();le_pre.close()
  out
 
 // --- Safe, deterministic AArch64 Identical Code Folding (ICF) + trap-island compaction ---

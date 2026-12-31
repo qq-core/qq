@@ -1,10 +1,8 @@
-/// Darwin two-level imports for system and searched libraries.
-/// Sibling dylibs without a search directory use dyld's flat lookup.
+/// Darwin two-level imports for system and application libraries.
 
 import a64_asm.*;import a64_gen: AGen
 
 _LOAD_DYLIB=0x0c
-_FLAT=0xfffe
 
 _branch(a *Asm,idx,target uint,tail bool):
  diff=(target as int)-(idx as int)
@@ -50,36 +48,6 @@ _system(lib str) bool: lib in "c","m","dl","pthread","System","System.B"
 _sqlite(lib str) bool: lib in "sqlite3","sqlite3.0"
 _zlib(lib str) bool: lib in "z","z.1"
 pkg system_lib(lib str) bool: _system(lib)||_sqlite(lib)||_zlib(lib)
-
-// Match Apple's libz exports exactly. For example, deflateInit is a C macro
-// while deflateInit_ is the symbol dyld resolves.
-pkg zlib_api(name str) bool:
- if name.len==0: return false
- match name[0]:
-  'a': name in "adler32","adler32_combine","adler32_z"
-  'c':
-   if name in "compress","compress2","compressBound": return true
-   name in "crc32","crc32_combine","crc32_combine_gen","crc32_combine_op","crc32_z"
-  'd':
-   if !str.starts_with(name,"deflate"): return false
-   s=name[7..]
-   if s in "","Bound","Copy","End","GetDictionary","Init2_","Init_","Params","Pending": return true
-   s in "Prime","Reset","ResetKeep","SetDictionary","SetHeader","Tune"
-  'g':
-   if !str.starts_with(name,"gz"): return name=="get_crc_table"
-   s=name[2..]
-   if s in "buffer","clearerr","close","close_r","close_w","direct","dopen","eof","error","flush": return true
-   if s in "fread","fwrite","getc","getc_","gets","offset","open","printf","putc","puts","read": return true
-   s in "rewind","seek","setparams","tell","ungetc","vprintf","write"
-  'i':
-   if !str.starts_with(name,"inflate"): return false
-   s=name[7..]
-   if s in "","Back","BackEnd","BackInit_","CodesUsed","Copy","End","GetDictionary","GetHeader": return true
-   if s in "Init2_","Init_","Mark","Prime","Reset","Reset2","ResetKeep","SetDictionary": return true
-   s in "Sync","SyncPoint","Undermine","Validate"
-  'u': name in "uncompress","uncompress2"
-  'z': name in "zError","zlibCompileFlags","zlibVersion"
-  _: false
 
 // The implicit target uses the C driver for unresolved names and C build inputs.
 pkg needs_c_driver(link const *pkg_link.Direct) bool:
@@ -149,23 +117,23 @@ _plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imp
  for i..symbols.len:
   name=symbols[i]
   api=name[1..]
-  data=d.sqlite>0&&sqlite_imports.is_data(api)
-  if data&&!searched:
-   // Flat lookup can find SQLite's data before the sibling's function.
-   if seen.len!=1:
-    d.err="a SQLite data export needs one sibling dylib to supply the function"
-    return d
-   d.ordinals.push(d.sibling)
-  elif d.sqlite>0&&!data&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(d.sqlite)
-  elif d.zlib>0&&zlib_api(api): d.ordinals.push(d.zlib)
-  elif (data||(siblings&&!system.has(name)))&&searched:
+  kind=macho_system.provider(api,d.sqlite!=0,d.zlib!=0,siblings)
+  if kind==.sqlite: d.ordinals.push(d.sqlite)
+  elif kind==.zlib: d.ordinals.push(d.zlib)
+  elif kind==.other&&(!siblings||system.has(name)): d.ordinals.push(1)
+  elif searched:
    choice=search.choices[i]
-   issue=choice.issue(sp,api,d.explicit_system&&!data&&!str.starts_with(api,"sqlite3"),search.umbrella)
+   issue=choice.issue(sp,api,d.explicit_system&&kind==.other,search.umbrella)
    if issue.len!=0 {d.err=sp.dup(issue);return d}
    // An explicit -lc can supply C names outside the application libraries.
    d.ordinals.push(if choice.ord!=0: choice.ord else: 1)
-  elif siblings&&!system.has(name): d.ordinals.push(_FLAT)
-  else: d.ordinals.push(1)
+  elif kind==.other&&macho_system.libsystem(api): d.ordinals.push(1)
+  elif seen.len==1: d.ordinals.push(d.sibling)
+  else:
+   // Without a search there is no export table to choose between siblings.
+   if kind==.companion: d.err="a SQLite data export needs one sibling dylib to supply the function"
+   else: d.err=pool.join3(sp,"macOS symbol '",api,"' needs a provider. Use -L to search the linked dylibs")
+   return d
  d
 
 pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses alloc:
