@@ -238,7 +238,7 @@ _bind(lc *drop_live.LiveCtx,i,ty,fi,ln,col uint,is_param bool):
  lc.active=true;lc.elig[i]=1
  lc.loc_info[i]=drop_plan.LocDrop{=ty cfid=NO flag_lid=NO fi ln col is_param in_trust=true}
 
-_collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U64Map) uses alloc mem io:
+_collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U64Map,discards bool) uses alloc mem io:
  fid=cfg.fn_id;f=sm.fns[fid];n=f.par_n
  drop_live.live_reset(lc,fid,f.nlocals)
  for i..n:
@@ -251,7 +251,7 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   if dst>=lc.nloc||lc.elig[dst]!=0: continue
   ty=sm.einfo[o.origin_expr].ty
   if is_owns_ty(sm,ty): _bind(lc,dst,ty,o.span.file,o.span.line,o.span.col,false)
- if !lc.active:
+ if !lc.active&&!discards:
   possible=false
   for o in cfg.ops:
    if (o.kind==SC_DROP&&o.subkind==2)||o.kind==SC_MOVE||(o.kind==SC_EXIT&&o.subkind==SC_BRANCH&&o.flags==SC_PROPAGATE):
@@ -352,9 +352,9 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   if lc.need_flag[i]==0&&!lc.loc_info[i].has_rep: continue
   live=if lc.need_flag[i]!=0: drop_live.LV_BOTH else: drop_live.LV_LIVE
   lc.reps.push(drop_live.RawRep{sid=t.id lid=i =live target=NO})
- drop_live.commit_fn(lc,sm,fid)
+ drop_live.commit_fn(lc,sm,fid,discards)
 
-pkg collect(sm *Sema,start,end uint) uses alloc mem io:
+pkg collect(sm *Sema,start,end uint,error_closes const *Vec<Vec<uint>>) uses alloc mem io:
  has_owner=false
  for i..sm.ty_flags.len:
   if is_owns_ty(sm,i) {has_owner=true;break}
@@ -372,4 +372,6 @@ pkg collect(sm *Sema,start,end uint) uses alloc mem io:
   use cfg=scfg_lower.lower_fn(sm,fid)
   if cfg.failed: continue
   scfg_frame.collect(sm,&cfg)
-  if has_owner: _collect_fn(sm,&cfg,&lc,&matches,&assignments)
+  if has_owner:
+   discards=fid<error_closes.len&&error_closes[fid].len!=0
+   _collect_fn(sm,&cfg,&lc,&matches,&assignments,discards)

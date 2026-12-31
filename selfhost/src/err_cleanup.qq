@@ -12,8 +12,8 @@ _has_owner(sm *Sema,ei ExprInfo) bool:
 
 pkg matches(ctx *Ctx,first,ai uint,tag str) bool:
  if !ctx.catch_has(ctx.carms[ai],tag): return false
- if ctx.carms[ai].tag_n==0:
-  for j in first..ai: if ctx.catch_has(ctx.carms[j],tag): return false
+ // The first matching handler owns the payload, including in explicit groups.
+ for j in first..ai: if ctx.catch_has(ctx.carms[j],tag): return false
  true
 
 _copy(sm *Sema,ai uint,arm CatchArm) uses alloc:

@@ -26,12 +26,12 @@ _tail_copy(w *LowerWalk, s, n, dst, eid uint, take bool, returning bool=false) u
  _leave_scope(w,dm,lm)
 
 _bind_catch_arm(w *LowerWalk,eid,ai uint) uses alloc:
+ scfg_lower_catch.discard(w,eid,ai)
  sm=w.sm
  if ai>=sm.carm_var.len||sm.carm_var[ai]==NO: return
  p=mk_root(w,SC_ROOT_LOCAL,sm.carm_var[ai],0)
- ar=sm.ctx.carms[ai];ex=sm.ctx.exprs[eid];inner=sm.einfo[ex.a]
- ty=if ar.is_payload&&ar.tag_n>0: err_payload.named(sm,inner.err_s,inner.err_n,sm.ctx.strs[ar.tag_s]) else: NO
- if ty==NO||!is_owns_ty(sm,ty):
+ ex=sm.ctx.exprs[eid];ty=scfg_lower_catch.arm_owner(sm,sm.einfo[ex.a],sm.ctx.carms[ai])
+ if ty==NO:
   record_op(w,SC_ASSIGN,0,NO,ex.file,ex.line,ex.col,0,p,NO,NO,0,0,0,0)
   return
  // Each handler entry receives a fresh owner independently of the call's success value.

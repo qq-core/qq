@@ -30,12 +30,13 @@ pkg structural(sm *Sema, sum const *ScfgSum, hi uint) ScfgFnSum:
 pkg effects(w *SumWalk) uses alloc:
  sm=w.sm
  if sm.globals.len==0 || !drop_plan.fn_has_drops(sm,w.fid): return
- start,n=drop_plan.fn_locs(sm,w.fid)
- for i..n:
-  ld=sm.drops.loc_drops[start+i]
-  if (ld.kind==drop_plan.DROP_NONE && !ld.has_rep) || ld.cfid>=w.sum.fns.len: continue
+ // The resolved calls also include discarded payloads without a local.
+ start=sm.drops.fn_cf_s[w.fid]
+ for i..sm.drops.fn_cf_n[w.fid]:
+  method=sm.drops.fn_cfs[start+i]
+  if method>=w.sum.fns.len: continue
   w.has_calls=true
-  w.cur.glob_mut|=w.sum.fns[ld.cfid].glob_mut
+  w.cur.glob_mut|=w.sum.fns[method].glob_mut
 
 // Temporaries are stored in function order outside the local drop table.
 _add(sum *ScfgSum, fid, method uint) bool:

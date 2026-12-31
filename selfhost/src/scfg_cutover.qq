@@ -119,7 +119,7 @@ validate_cutover(fc *chk.FnCtx) uses alloc mem io:
   if sm.ctx.errs!=0 || start>=sm.fns.len: break
   end=sm.fns.len
   pend0=sm.drops.pend_drops.len
-  scfg_drop_effects.collect(sm,start,end)
+  scfg_drop_effects.collect(sm,start,end,&fc.error_closes)
   chk.resolve_drops(fc,start,end,pi=pend0)
   fc.in_fp=false
   if fc.sm.fns.len==end: break

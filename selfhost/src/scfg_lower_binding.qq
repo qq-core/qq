@@ -51,6 +51,7 @@ pkg assign(w *LowerWalk,sid,lhs,rhs,mode uint) uint uses alloc mem io:
   stmt_op(w,k as byte,if k==SC_MOVE: 0 else: mode,sid,dst,source,dst,0,drop_ty,0,0)
   if k==SC_MOVE&&fresh:
    w.locals.push(LocalEntry{place=dst ty=w.sm.einfo[rhs].ty stmt=sid})
+ if w.sm.ctx.exprs[lhs].kind==EK_IDENT&&w.sm.ctx.exprs[lhs].s=="_": scfg_lower_catch.discard(w,rhs)
  if lhs<w.sm.einfo.len: _check_send(w,sid,dst,w.sm.einfo[lhs].ty)
  if done!=NO {coalesce_join(w,sid,done,base,keep);return NO}
  keep

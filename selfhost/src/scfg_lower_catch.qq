@@ -1,0 +1,33 @@
+/// Apply only the closes selected by this handler or ignored fallible result.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_lower_util.*
+import scfg_sum_util.*
+
+// A discarded payload has a type and a cleanup point, but no local.
+SC_DROP_ERROR=3
+
+pkg arm_owner(sm *Sema,inner ExprInfo,arm CatchArm) uint:
+ if !arm.is_payload: return NO
+ ty=err_runtime.arm_type(sm,inner,arm)
+ if ty!=NO&&is_owns_ty(sm,ty): ty else: NO
+
+pkg discard(w *LowerWalk,eid uint,ai uint=NO) uses alloc:
+ sm=w.sm
+ if sm.err_schema.len==0||eid>=sm.einfo.len: return
+ if ai!=NO&&sm.ctx.carms[ai].is_payload: return
+ ex=sm.ctx.exprs[eid]
+ info=sm.einfo[if ai==NO: eid else: ex.a]
+ if !info.fallible: return
+ first=w.cfg.ops.len
+ for i..info.err_n:
+  member=info.err_s+i
+  ty=err_payload.ty(sm,member)
+  if ty==NO: continue
+  if ai!=NO&&!err_cleanup.matches(sm.ctx,ex.b,ai,sm.strs[member]): continue
+  if drop_plan.call_of(&sm.drops,ty)==NO: continue
+  // Several tags in one handler can share a payload type.
+  seen=false
+  for j in first..w.cfg.ops.len: if w.cfg.ops[j].target==ty {seen=true;break}
+  if !seen: expr_op(w,SC_DROP,SC_DROP_ERROR,eid,NO,NO,NO,0,ty,0,0)
