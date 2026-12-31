@@ -194,4 +194,4 @@ def prove(folder):
 
 def check(folder, compiler, flags, copy):
     emit(folder, compiler, flags, copy)
-    print(f"PASS {compiler.name} gate_pair with {prove(folder)} checked properties")
+    return prove(folder)

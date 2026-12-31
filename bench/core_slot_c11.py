@@ -1,9 +1,14 @@
 """Model the C11 runtime and check each generated slot operation with CBMC."""
+from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 import json
+from pathlib import Path
 import re
+import tempfile
 
+from check_sync_gate_interleavings import check as check_gate_pair
 from check_sync_gate_interleavings import install_copy_model
-from torture_output import run_cmd
+from torture_output import run_cmd, std_path
 
 # The host builtins are opaque to some CBMC releases. Snapshot before
 # storing to model rotation. Stage 0 also moves 24-byte arena descriptors.
@@ -104,4 +109,27 @@ def check(folder, qq, flags, name, source, *, zero_window=False):
             or any("no body for function" in row.get("messageText", "") and
                    "nondet_uint" not in row["messageText"] for row in data)):
         raise ValueError(f"incomplete bounded proof of {name}")
-    print(f"PASS {qq.name} {name} with {len(results)} checked properties")
+    return len(results)
+
+
+def run_proofs(compilers, cases, zero_cases, jobs):
+    std = Path(std_path())
+    modules = {name: (std / name).read_bytes() for name in ("_core_unsafe.qq", "_bit_repr.qq")}
+
+    def prove(job):
+        (compiler, flags), (name, source) = job
+        # The emitters and solver use fixed filenames. Give each proof its own directory.
+        with tempfile.TemporaryDirectory(prefix="qq_slot_case_") as tmp:
+            folder = Path(tmp)
+            for filename, data in modules.items():
+                (folder / filename).write_bytes(data)
+            if name == "gate_pair":
+                count = check_gate_pair(folder, compiler, flags, COPY)
+            else:
+                count = check(folder, compiler, flags, name, source, zero_window=name in zero_cases)
+            return f"PASS {compiler.name} {name} with {count} checked properties"
+
+    # Report in the same order regardless of which solver finishes first.
+    with ThreadPoolExecutor(jobs) as pool:
+        for result in pool.map(prove, product(compilers, cases)):
+            print(result, flush=True)

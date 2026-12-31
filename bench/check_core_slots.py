@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Check the generated C11 for live-slot permutations and storage lifetimes with CBMC and Z3."""
 import argparse
+import os
 from pathlib import Path
-import shutil
 import tempfile
 
-from check_sync_gate_interleavings import check as check_gate_pair
-from core_slot_c11 import COPY, check
+from core_slot_c11 import run_proofs
 from seed_fixture import ROOT, seed_copy
-from torture_output import std_path
 
 # The array contents, length and indices are independent symbolic inputs.
 # The unchanged tail matters when an operation receives a proper prefix.
@@ -431,45 +429,49 @@ main() uses mem sync panic:
 """
 
 
+def cases():
+    yield "gate_pair", None
+    yield "padded_copy", PADDED_COPY
+    for name, body in CASES.items():
+        yield name, SOURCE + body
+    for fp, key in (("f32", "i32"), ("f64", "int")):
+        yield f"keys_{fp}", FLOAT_KEYS.format(fp=fp, key=key)
+    yield "retire", RETIRE
+    yield "zero_owner", ZERO_OWNER
+    yield "owner_rotate", OWNER_ROTATE
+    yield "direct_exchange", DIRECT_EXCHANGE
+    yield "cell_exchange", CELL_EXCHANGE
+    yield "option_exchange", OPTION_EXCHANGE
+    yield "vector_exchange", VECTOR_EXCHANGE
+    yield "arena", ARENA
+    yield "gate_word", GATE_WORD
+    for name, (window, clear) in ZERO_CASES.items():
+        yield name, ZERO_WINDOWS.format(window=window, clear=clear)
+    yield "append_zeroes", ZERO_APPEND
+    for width in (2, 4, 8):
+        bits = width * 8
+        for cap, capacity_check in (
+            (width, "assert(w.buf.cap>cap)"),
+            (width + 1, "assert(w.buf.cap==cap&&(w.buf.ptr as uint)==original)"),
+        ):
+            source = FIXED_APPEND.format(width=width, bits=bits, cap=cap, capacity_check=capacity_check)
+            yield f"append_u{bits}_cap{cap}", source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--jobs", type=int, default=os.environ.get("QQ_CORE_SLOT_JOBS", "2"),
+                        help="concurrent proofs (default QQ_CORE_SLOT_JOBS or 2)")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     with tempfile.TemporaryDirectory(prefix="qq_slot_proof_") as work:
-        folder = Path(work)
-        shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", folder / "_core_unsafe.qq")
-        shutil.copyfile(Path(std_path()) / "_bit_repr.qq", folder / "_bit_repr.qq")
         # The model replaces the single reason-only reporter with a CBMC assertion.
-        seed = seed_copy(folder, args.qqc.resolve())
-        for compiler, flags in ((seed, ()), (args.qq.resolve(), ("--strip-traps",))):
-            check_gate_pair(folder, compiler, flags, COPY)
-            check(folder, compiler, flags, "padded_copy", PADDED_COPY)
-            for name, body in CASES.items():
-                check(folder, compiler, flags, name, SOURCE + body)
-            for fp, key in (("f32", "i32"), ("f64", "int")):
-                check(folder, compiler, flags, f"keys_{fp}", FLOAT_KEYS.format(fp=fp, key=key))
-            check(folder, compiler, flags, "retire", RETIRE)
-            check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
-            check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
-            check(folder, compiler, flags, "direct_exchange", DIRECT_EXCHANGE)
-            check(folder, compiler, flags, "cell_exchange", CELL_EXCHANGE)
-            check(folder, compiler, flags, "option_exchange", OPTION_EXCHANGE)
-            check(folder, compiler, flags, "vector_exchange", VECTOR_EXCHANGE)
-            check(folder, compiler, flags, "arena", ARENA)
-            check(folder, compiler, flags, "gate_word", GATE_WORD)
-            for name, (window, clear) in ZERO_CASES.items():
-                source = ZERO_WINDOWS.format(window=window, clear=clear)
-                check(folder, compiler, flags, name, source, zero_window=True)
-            check(folder, compiler, flags, "append_zeroes", ZERO_APPEND)
-            for width in (2, 4, 8):
-                bits = width * 8
-                for cap, capacity_check in (
-                    (width, "assert(w.buf.cap>cap)"),
-                    (width + 1, "assert(w.buf.cap==cap&&(w.buf.ptr as uint)==original)"),
-                ):
-                    source = FIXED_APPEND.format(width=width, bits=bits, cap=cap, capacity_check=capacity_check)
-                    check(folder, compiler, flags, f"append_u{bits}_cap{cap}", source)
+        seed = seed_copy(Path(work), args.qqc.resolve())
+        compilers = ((seed, ()), (args.qq.resolve(), ("--strip-traps",)))
+        run_proofs(compilers, cases(), ZERO_CASES, args.jobs)
 
 
 if __name__ == "__main__":
