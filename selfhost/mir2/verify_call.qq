@@ -35,7 +35,11 @@ _split(m const *Mir,block,a,b uint,orders ?const *Orders,fact *?uint) bool:
 // Paths run from the leaf to the root. A checked range stays inside its backing field.
 _path(m const *Mir,id uint,path []uint) uint:
  v=&m.code[id]
- if v.op==VIEW_RANGE: v=&m.code[m.views[v.x].base]
+ // Check the enclosing field of each element, bounding reused chains.
+ for _ in 0..path.len:
+  if v.op==VIEW_RANGE: v=&m.code[m.views[v.x].base]
+  elif v.op==PLACE_INDEX: v=&m.code[m.places[v.x].base]
+  else: break
  depth=0
  while v.op==PLACE_FIELD:
   if depth==path.len: return 0

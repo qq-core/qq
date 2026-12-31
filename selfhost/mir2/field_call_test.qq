@@ -32,7 +32,7 @@ test "a write before or after shared arguments excludes a repeated field":
  assert(s.define_borrows(1,[U64,U64,U64],[SHARED,SHARED,SHARED],VOID))
  assert(verify.check_body(&m,&s,0,&layout)==none)
 
-test "checked field slices can share a parent with another field across a scalar input":
+test "checked ranges and elements of sibling fields across a scalar input":
  use layout=Storage{}
  array=layout.array(U8,8) else:
   assert(false)
@@ -53,12 +53,37 @@ test "checked field slices can share a parent with another field across a scalar
  right=m.place(PLACE_FIELD,Place{root=slot ty=array base=root item=1},_at())
  first=m.view(VIEW_RANGE,View{root=slot element=U8 base=left =lo =hi},_at())
  last=m.view(VIEW_RANGE,View{root=slot element=U8 base=right =lo =hi},_at())
+ x=m.place(PLACE_INDEX,Place{root=slot ty=U8 base=left item=lo},_at())
+ y=m.place(PLACE_INDEX,Place{root=slot ty=U8 base=last item=lo},_at())
+ a,c=(first,last)
+ for _ in 0..8:
+  a=m.view(VIEW_RANGE,View{root=slot element=U8 base=a =lo =hi read_only=true},_at())
+  c=m.view(VIEW_RANGE,View{root=slot element=U8 base=c =lo =hi},_at())
  call=m.call(1,VOID,[first,hi,last],_at(),borrow_order=[0,2])
  m.finish(b,Term{kind=RET})
  assert(table.define_borrows(1,[U8,U64,U8],[VIEW_SHARED,BY_VALUE,VIEW_MUTABLE],VOID))
  assert(verify.check_body(&m,&table,0,&layout)==none)
+ failure=Failure{issue=.instruction block=b at=call}
+ m.args[0]=a
+ m.args[2]=c
+ assert(verify.check_body(&m,&table,0,&layout)==failure)
+ m.args[0]=m.views[m.code[a].x].base
+ m.args[2]=m.views[m.code[c].x].base
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.places[m.code[right].x].item=0
+ assert(verify.check_body(&m,&table,0,&layout)==failure)
+ m.places[m.code[right].x].item=1
+ // The same offset into a field and a view of its sibling is disjoint.
+ m.args[0]=x
+ m.args[2]=y
+ assert(table.define_borrows(1,[U8,U64,U8],[MUTABLE,BY_VALUE,SHARED],VOID))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.places[m.code[right].x].item=0
+ assert(verify.check_body(&m,&table,0,&layout)==failure)
+ m.places[m.code[right].x].item=1
+ m.args[2]=last
  m.args[0]=left
  assert(table.define_borrows(1,[array,U64,U8],[MUTABLE,BY_VALUE,VIEW_SHARED],VOID))
  assert(verify.check_body(&m,&table,0,&layout)==none)
  m.views[m.code[last].x].base=left
- assert(verify.check_body(&m,&table,0,&layout)==Failure{issue=.instruction block=b at=call})
+ assert(verify.check_body(&m,&table,0,&layout)==failure)
