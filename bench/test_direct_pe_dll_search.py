@@ -141,6 +141,16 @@ def check(qq, cwd, wine, sqlite_dll=None):
     options = ["-L", early, f"-L{search}", *flags]
     compile_case("no-search", flags, error="cannot select a Windows DLL for 'orchard_baskets'")
     compile_case("two-providers", options, expected=IMPORTS)
+    folded = compile_case("dll-case", [f"-L{search}", "-lOrchard", "-lLedger"], expected=IMPORTS)
+    if b"Orchard.dll\0" not in folded or b"Ledger.dll\0" not in folded:
+        raise ValueError("the build directory changed the imported DLL names")
+    alternate = search / "ORCHARD.dll"
+    if not alternate.exists():
+        shutil.copyfile(ledger, alternate)
+        compile_case("exact-case", [f"-L{search}", "-lorchard.DLL", "-lledger"], expected=IMPORTS)
+        compile_case("ambiguous-case", [f"-L{search}", "-lOrchard", "-lledger"],
+                     error="multiple DLL filenames match Orchard.dll")
+        alternate.unlink()
     for provider in (orchard, ledger):
         shutil.copyfile(provider, cwd / provider.name.lower())
     if sqlite_dll:
@@ -281,7 +291,7 @@ def check_dependency(qq, cwd, settings, providers, compile_case):
     entry = directory / dll_path.name
     entry.unlink()
     try:
-        entry.symlink_to(dll_path)
+        entry.with_name(entry.name.swapcase()).symlink_to(dll_path)
     except OSError as error:
         if os.name != "nt" or getattr(error, "winerror", None) != 1314:
             raise

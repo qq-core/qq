@@ -209,7 +209,17 @@ def check(qq, cwd):
         missing = f"symbol '{reset}' is missing"
         reject(flags, [*options, f"-L{full}"], missing)
         reject(flags, [*searched, f"-L{mixed}", "-lSQLite3.DLL"], missing)
+        # A cross build must find the first DLL even when no flag spells its filename exactly.
+        reject(flags, [*searched, f"-L{mixed}", f"-L{full}", UPSTREAM], missing)
+        reject(flags, [*searched, f"-L{upper}", UPSTREAM], missing)
         reject(flags, [*searched, f"-L{upper}", UPSTREAM, "-lSQLITE3.DLL"], missing)
+        inspect_imports(flags, [*searched, f"-L{full}", f"-L{mixed}", UPSTREAM], imports)
+        alternate = full / "SQLITE3.DLL"
+        if not alternate.exists():
+            dll(alternate, partial, 0x1800A0000)
+            inspect_imports(flags, [*searched, f"-L{full}", "-lSQLite3"], imports)
+            reject(flags, [*searched, f"-L{full}", "-lSQLITE3.DLL"], missing)
+            alternate.unlink()
         reject(flags, [*searched, f"-L{early}", "-llibsqlite3-0.DLL"], f"data export '{reset}'")
         dll(early / "sqlite3.dll", functions, 0x10000000, machine=0x14C)
         reject(flags, options, "DLL machine does not match")

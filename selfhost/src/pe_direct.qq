@@ -57,11 +57,36 @@ pkg check_catalog(sp *pool.Pool,inputs const *pkg_link.Direct,stem str,names con
   if msg.len!=0: return pool.join3(sp,leaf,": ",msg)
  ""
 
+// A case-sensitive build host can miss a filename that the Windows loader
+// accepts. Check each directory before moving on to a later provider.
+_spelling(sp *pool.Pool,dir link_search.Directory,leaf str) str!ambiguous|io uses io alloc mem:
+ if fs.path_kind(dir.path)==fs.PK_MISSING: return ""
+ use files=fs.list_dir(dir.path) !io {
+  // Only application directories can follow a directory symlink.
+  if dir.pinned: fail io
+  use path=fs.real_path(dir.path)?
+  fs.list_dir(path.as_str())?
+ }
+ found=""
+ for i..files.len():
+  name=files.name(i)
+  if !str.eq_ignore_ascii(name,leaf): continue
+  if found.len!=0: fail ambiguous
+  found=sp.dup(name)
+ found
+
 _find(sp *pool.Pool,dirs const []link_search.Directory,leaves const []str,id uint,
  bindings []Binding) str!missing uses io alloc mem:
  wrong=""
  for dir in dirs:
-  for file_name in leaves:
+  for i..leaves.len+1:
+   file_name=""
+   if i<leaves.len: file_name=leaves[i]
+   else:
+    file_name=_spelling(sp,dir,leaves[0]) !ambiguous {
+     return pool.join3(sp,dir.path,": multiple DLL filenames match ",leaves[0])
+    } !io: return pool.join2(sp,dir.path,": cannot read DLL search directory")
+    if file_name.len==0: break
    path=pkg_cache.join_raw(sp,dir.path,file_name)
    use file=dir.open(path,file_name) !missing {continue} !bad_directory {
     return pool.join2(sp,path,": cannot open package DLL directory")
