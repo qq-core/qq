@@ -130,8 +130,8 @@ Shared<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.load()
 Shared<T>.take_last() ?T uses alloc sync:
  if (p as uint)==0: return none
  bp=p;trust {p=0 as *ArcBox<T> }
- if bp.rc.sub(1)==1 {out=trust {v=(bp as *ArcBox<mem.Uninit<T>>).val.take_live();free(bp);v};return out}
- none
+ if bp.rc.sub(1)!=1: return none
+ trust {v=(bp as *ArcBox<mem.Uninit<T>>).val.take_live();free(bp);v}
 /// Release this handle. The last handle drops the shared value.
 Shared<T>.close() uses alloc sync {if _last=take_last() {}}
 struct ArcLockBox<T>: rc sync.Atomic,mu sync.Mutex,cv sync.Cond,val T
@@ -181,9 +181,9 @@ SharedLock<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.loa
 SharedLock<T>.take_last() ?T uses alloc sync:
  if (p as uint)==0: return none
  bp=p;trust {p=0 as *ArcLockBox<T> }
- if bp.rc.sub(1)==1 {bp.cv.close();bp.mu.close()
-  out=trust {v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live();free(bp);v};return out}
- none
+ if bp.rc.sub(1)!=1: return none
+ bp.cv.close();bp.mu.close()
+ trust {v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live();free(bp);v}
 /// Release this handle. The last handle frees the mutex and drops the value.
 SharedLock<T>.close() uses alloc sync {if _last=take_last() {}}
 
