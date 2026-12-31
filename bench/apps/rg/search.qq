@@ -9,34 +9,38 @@ import std/vec
 import ignore
 
 struct Query: needle str.Buf,pattern lines.Pattern,redirected bool
-struct Search: tail,output str.Buf
 
-struct Input: file fs.File,check_mark bool
+struct Input: file fs.File,check_mark,finished bool
 
 // Repository searches skip one leading UTF-8 byte order mark. The first
 // read always has a full block available, even when the file returns less.
-Input.read_into(block bytes) uint!read uses io:
- n=file.read_into(block)?
- if !check_mark: return n
- check_mark=false
- if n==0||block[0]!=0xef: return n
+Input._after_mark(block bytes,n uint) uint!read uses io:
  while n<3:
   more=file.read_into(block[n..])?
-  if more==0: return n
+  if more==0 {finished=true;return n}
   n+=more
  if block[1]!=0xbb||block[2]!=0xbf: return n
  if n==3: return file.read_into(block)?
  bytes.copy_within(block,0,3,n-3)
  n-3
 
+// A NUL anywhere in the file cancels earlier matches.
+Input.text(block bytes) ?uint!read uses io:
+ if finished: return 0
+ n=file.read_into(block)?
+ if check_mark:
+  check_mark=false
+  if n!=0&&block[0]==0xef: n=_after_mark(block,n)?
+ if n!=0&&str.index_of_byte(block[..n] as str,0)!=none: return none
+ n
+
 // Only an unfinished match can cross a read boundary. Once a line matches,
 // skip to its newline before looking for the next one.
 fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
  filled=0;hits=0;skip=false
  while true:
-  n=file.read_into(block[filled..])?
+  n=file.text(block[filled..])? else return none
   if n!=0:
-   if str.index_of_byte(block[filled..filled+n] as str,0)!=none: return none
    filled+=n
    if filled<block.len: continue
   elif filled<key.len: break
@@ -63,75 +67,43 @@ fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
   if keep>block.len/2:
    // Only grow when more input follows. Leave as much room as we carried.
    next byte[1]
-   if file.read_into(next[..])?==0: break
-   if next[0]==0: return none
+   got=file.text(next[..])? else return none
+   if got==0: break
    block.grow_zeros(2*keep)
    block[filled]=next[0];filled++
  hits
 
-// An absent result means a later block marked the file as binary.
-Search._long_record(file *Input,block bytes,n uint,wide *lines.Matcher,
- pattern const *lines.Pattern) ?(uint,uint,bool)!read uses io alloc:
- record=lines.record(pattern,wide)
- record.feed(tail.as_str())
- tail.clear()
- first=n
+// Batch complete lines for the pattern's prefilter. Stream the last partial line
+// across full reads so the next block is available without moving a suffix.
+regex_hits(file *Input,block bytes,wide *lines.Matcher,
+ pattern const *lines.Pattern) ?uint!read uses io alloc:
+ start=0;filled=0;hits=0
  while true:
-  record.feed(block[..first] as str)
-  if first<n: break
-  n=file.read_into(block)?
-  if n==0: break
-  data=block[..n] as str
-  if str.index_of_byte(data,0)!=none: return none
-  first=str.index_of_byte(data,'\n')??n
- next=if n!=0: first+1 else: 0
- (n,next,record.finish())
-
-Search._regex_hits(file *Input,block bytes,wide *lines.Matcher,pattern const *lines.Pattern) ?uint!read uses io alloc:
- tail.clear()
- hits=0
- while true:
-  n=file.read_into(block)?
-  if n==0: break
-  data=block[..n] as str
-  if str.index_of_byte(data,0)!=none: return none
-  start=0
-  if tail.len!=0:
-   first=str.index_of_byte(data,'\n')??n
-   if first==n:
-    if tail.len<block.len:
-     tail.push(data)
-     continue
-    size,offset,matched=_long_record(file,block,n,wide,pattern)? else return none
-    hits+=matched as uint;tail.clear()
-    if size==0: break
-    data=block[..size] as str;start=offset
-   else:
-    tail.push(data[..first+1])
-    hits+=pattern.count(wide,tail.as_str())
-    tail.clear();start=first+1
-  if last=str.last_index_of_byte(data[start..],'\n'):
-   hits+=pattern.count(wide,data[start..start+last+1])
+  if filled<block.len:
+   n=file.text(block[filled..])? else return none
+   if n==0:
+    if start<filled: hits+=pattern.count(wide,block[start..filled] as str)
+    break
+   filled+=n
+   if filled<block.len: continue
+  data=block[start..filled] as str
+  if last=str.last_index_of_byte(data,'\n'):
+   hits+=pattern.count(wide,data[..last+1])
    start+=last+1
-  tail.push(data[start..])
- if tail.len!=0: hits+=pattern.count(wide,tail.as_str())
+  if start==filled {start=0;filled=0;continue}
+  record=lines.record(pattern,wide)
+  record.feed(block[start..filled] as str)
+  while true:
+   filled=file.text(block)? else return none
+   if filled==0: return hits+record.finish() as uint
+   data=block[..filled] as str
+   if lf=str.index_of_byte(data,'\n'):
+    record.feed(data[..lf])
+    start=lf+1
+    break
+   record.feed(data)
+  hits+=record.finish() as uint
  hits
-
-Search.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query,repo bool)!open|read uses io alloc:
- file=fs.open(path)?
- if q.redirected:
-  same=fs.same_regular_file(file.fd,1) !io|unsupported: fail read
-  if same: return
- input=Input{=file check_mark=repo}
- key=q.needle.as_str()
- found=if key.len!=0: fixed_hits(&input,block,key)? else: _regex_hits(&input,block[..],wide,&q.pattern)?
- input.file.close_checked() !write: fail read
- hits=found else return
- if hits!=0:
-  output.push(path)
-  output.push_byte(0)
-  output.push_u64(hits)
-  output.push_byte('\n')
 
 struct Folder: name str.Buf,rules ignore.Rules
 
@@ -144,21 +116,35 @@ struct Worker:
  work par.SharedLock<Work>
  ready par.Shared<sync.Chan<byte>>
  writable par.SharedLock<bool>
- search Search
+ output str.Buf
 
 // Keep each batch together even when a short write needs another syscall.
 Worker.flush() bool uses io sync:
- if search.output.len==0: return true
+ if output.len==0: return true
  guard=writable.lock()
  if !guard.get(): return false
- if !io.write_all_fd(1,search.output) {guard.set(false);return false}
+ if !io.write_all_fd(1,output) {guard.set(false);return false}
  guard.close()
- search.output.clear()
+ output.clear()
  true
 
 Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
- search.scan(path,block,wide,q,repo) !open|read: fail io
- if search.output.len>=65536&&!flush(): fail io
+ file=fs.open(path) !open: fail io
+ if q.redirected:
+  same=fs.same_regular_file(file.fd,1) !io|unsupported: fail io
+  if same: return
+ input=Input{=file check_mark=repo}
+ key=q.needle.as_str()
+ found=if key.len!=0: fixed_hits(&input,block,key) !read: fail io
+ else: regex_hits(&input,block[..],wide,&q.pattern) !read: fail io
+ input.file.close_checked() !write: fail io
+ hits=found else return
+ if hits!=0:
+  output.push(path)
+  output.push_byte(0)
+  output.push_u64(hits)
+  output.push_byte('\n')
+ if output.len>=65536&&!flush(): fail io
 
 // Owners take their latest job. Idle workers steal an older one.
 // Pending counts queued and active jobs, including the root.
@@ -260,7 +246,8 @@ Traversal.directory(w *Worker,folder Folder,block *vec.Vec<byte>,
 
 run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  job,query=input
- q=query.as_ref();block=vec.zeros<byte>(65536)
+ q=query.as_ref()
+ block=vec.zeros<byte>(65536)
  wide=lines.matcher(&q.pattern)
  walk Traversal
  finished=false
