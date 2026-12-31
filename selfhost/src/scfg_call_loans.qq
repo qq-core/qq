@@ -376,7 +376,7 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  ty=sm.einfo[eid].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  use record=scfg_typed_returns.RecordMap{}
- if !scfg_typed_returns.collect(sm,eid,ty,&record): return false
+ if !scfg_typed_returns.collect(sm,eid,ty,cs.ret_b,&record): return false
  mask=0;unpack=tuple_chk.tuple_sid(sm,ty)!=NO
  use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
  for i in record.start..record.rows.len:
@@ -408,7 +408,7 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  if mask!=cs.ret_b: return false
  for d in inputs:
   _=st.add_dep(dst,d.target,0,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
-  _=st.add_dep(d.place,d.target,0,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+  if d.place!=dst: _=st.add_dep(d.place,d.target,0,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
  true
 
 // Replacing the contents of a cell also replaces the backing loans.

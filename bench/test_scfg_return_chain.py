@@ -14,6 +14,28 @@ else:
 
 
 def cases():
+    # A repeated field still borrows its backing after a named call.
+    for label, body, origin in (
+        ("repeat", "p=Pair{y,x}\n (p.first,p.first)", "b"),
+        ("saved", "p=Pair{y,x}\n v=p.second\n (v,v)", "a"),
+        ("forward", "twice(b=x,a=y)", "b"),
+    ):
+        for i, bind in enumerate(("v,_", "_,v")):
+            for owner in "ab":
+                code = f"""import std/str
+struct Pair: first,second str
+twice(a,b str) (str,str):
+ p=Pair{{a,b}}
+ (p.first,p.first)
+select(x,y str) (str,str):
+ {body}
+run(a,b *str.Buf) uint uses alloc:
+ {bind}=select(y=b.as_str(),x=a.as_str())
+ {owner}.push("more")
+ v.len
+"""
+                yield f"{label}_{i}_{owner}", code, "E130" if owner == origin else None
+
     for name, body in (
         ("tuple", "saved=y\n p=swap(y=saved,x=x)\n p"),
         ("fields", "p=Views{right=y left=x}\n first=p.right\n pair(y=p.left,x=first)"),

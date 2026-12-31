@@ -3,11 +3,11 @@ import scfg_sum_util: is_view_ty,is_scalar_ty
 import drop_plan
 import ast.*;import tys.*;import std/vec;import scfg_ir.*;import scfg_typed_path.*
 
-struct Binding: local,start,end uint
+struct Binding: local,start,end,siblings uint
 pkg struct Origin: slot,ty uint,path ScfgTypedPath
 pkg struct RecordMap:
  rows Vec<Origin>
- start,calls uint
+ start,calls,siblings uint
 
 pkg RecordMap.close() uses alloc: rows.close()
 
@@ -57,13 +57,16 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
  if pos.slot==NO:
   for b in *locals:
    if b.local!=pos.local: continue
+   out.siblings|=b.siblings
    for i in b.start..b.end:
     r=out.rows[i]
     if pos.path.len==0: r.path=typed_path_append(path,r.path)
     else:
      // Copy only this field's descendants, relative to the new destination.
      key=copy_dep_place(r.path.key,path.key,pos.path.key)
-     if key==NO: continue
+     if key==NO:
+      out.siblings|=1<<r.slot
+      continue
      if (key & (1<<52))!=0: return false
      r.path=ScfgTypedPath{=key len=path.len+r.path.len-pos.path.len}
     if r.path.unknown||out.rows.len>=64: return false
@@ -98,13 +101,32 @@ _forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,o
  out.calls=result.calls
  for i in result.start..result.rows.len:
   row=result.rows[i]
+  result.siblings&=~(1<<row.slot)
   arg=sm.call_arg(id,row.slot-1)
   if !_value(sm,fid,arg,row.ty,typed_path_append(path,row.path),locals,out): return false
+ // Translate unselected fields through the caller's bindings as well.
+ while result.siblings!=0:
+  i=ctz(result.siblings)-1;result.siblings&=result.siblings-1
+  start=out.rows.len
+  if !_value(sm,fid,sm.call_arg(id,i),sm.fparams[f.par_s+i].ty,ScfgTypedPath{},locals,out): return false
+  for j in start..out.rows.len: out.siblings|=1<<out.rows[j].slot
+  out.rows.truncate(start)
  true
 
-pkg collect(sm *Sema,eid,ty uint,out *RecordMap) bool uses alloc:
+pkg collect(sm *Sema,eid,ty,required uint,out *RecordMap) bool uses alloc:
  fid=_direct(sm,eid)
- fid!=NO&&_collect(sm,fid,ty,out)
+ if fid==NO||!_collect(sm,fid,ty,out): return false
+ if out.siblings==0: return true
+ // Preserve coarse loans on the aggregate without assigning them to a
+ // selected field. Only a proven sibling can supply a missing formal.
+ missing=required
+ for i in out.start..out.rows.len: missing&=~(1<<out.rows[i].slot)
+ if missing==required||(missing & ~out.siblings)!=0: return false
+ while missing!=0:
+  if out.rows.len>=64: return false
+  slot=ctz(missing);missing&=missing-1
+  out.rows.push(Origin{=slot ty=sm.fparams[sm.fns[fid].par_s+slot-1].ty})
+ true
 
 // Only fresh bindings precede the return. A replacement or alternate exit needs a join.
 _collect(sm *Sema,fid,ty uint,out *RecordMap) bool uses alloc:
@@ -122,5 +144,6 @@ _collect(sm *Sema,fid,ty uint,out *RecordMap) bool uses alloc:
   if si.var_id==NO||si.var_id<f.par_n||s.kind==SK_ASSIGN&&(!si.is_new||s.b!=AO_SET): return false
   rhs=if s.kind==SK_DECL: s.b else: s.c
   if !_value(sm,fid,rhs,si.var_ty,ScfgTypedPath{},&locals,out): return false
-  locals.push(Binding{local=si.var_id start=out.start end=out.rows.len})
+  locals.push(Binding{local=si.var_id start=out.start end=out.rows.len siblings=out.siblings})
+  out.siblings=0
  false
