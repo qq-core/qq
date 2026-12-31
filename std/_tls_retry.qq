@@ -13,30 +13,32 @@ const _COOKIE half=44
 pkg supported_suite(cipher half) bool:
  cipher in tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256
 
-// The ServerHello parser already checked version, framing and duplicate
-// extensions. This client offers no PSK. Normal ServerHello can contain only
-// supported_versions and key_share. A retry may request a group or a cookie.
-pkg extensions(hello,sid str,want_group half) (bool,str)!badtls:
+// Check the echo before accepting a reply or acting on a retry.
+pkg check_session(hello,sid str) uint!badtls:
  if hello.len<44: fail badtls
  sid_len=hello[38] as uint
  start=39+sid_len
  if sid_len!=sid.len||start+5>hello.len||!crypto.ct_eq_str(hello[39..start],sid): fail badtls
- i=start+5
+ start+5
+
+// The summary checked framing and duplicate IDs. A retry must request
+// a new group, a cookie or both.
+pkg extensions(hello,sid str,want_group half) (bool,str)!badtls:
+ i=check_session(hello,sid)?
  requested=false;cookie=""
  while i<hello.len:
   if hello.len-i<4: fail badtls
   id=read_u16_be(hello,i) as half;n=read_u16_be(hello,i+2);i+=4
   if n>hello.len-i: fail badtls
   if id==tls.EXT_KEY_SHARE:
-   if want_group!=0:
-    if n!=2||read_u16_be(hello,i)!=want_group as uint: fail badtls
-    requested=true
+   if n!=2||read_u16_be(hello,i)!=want_group as uint: fail badtls
+   requested=true
   elif id==_COOKIE:
-   if want_group==0||n<3||read_u16_be(hello,i)!=n-2: fail badtls
+   if n<3||read_u16_be(hello,i)!=n-2: fail badtls
    cookie=hello[i..i+n]
   elif id!=tls.EXT_SUP_VERS: fail badtls
   i+=n
- if want_group!=0&&!requested&&cookie.len==0: fail badtls
+ if !requested&&cookie.len==0: fail badtls
  (requested,cookie)
 
 // Preserve the original ClientHello bytes other than the requested changes.
@@ -96,8 +98,8 @@ pkg record_transcript(tr *tls13.Transcript,cipher half,retry,client_hello str)!b
  tr.reset();tr.update(header[..] as str)
  tr.update(digest[..n] as str);tr.update(retry);tr.update(client_hello)
 
-_bad_extensions(hello,sid str,group half=23) bool:
- _=extensions(hello,sid,group) !badtls: return true
+_bad_extensions(hello,sid str) bool:
+ _=extensions(hello,sid,23) !badtls: return true
  false
 
 test "TLS retry accepts an advertised unused share, a cookie, or both":
@@ -117,7 +119,7 @@ test "TLS retry accepts an advertised unused share, a cookie, or both":
  cookie_only,returned_cookie=extensions(all.as_str(),"a",23)?
  assert(!cookie_only&&returned_cookie=="\x00\x03abc")
  assert(_bad_extensions(all.as_str(),"b"))
- assert(_bad_extensions(all.as_str(),"a",0))
+ assert(_bad_extensions(all.as_str(),""))
  all.truncate(prefix.len+vers.len)
  assert(_bad_extensions(all.as_str(),"a"))
  for e in ["\x00\x33\x00\x02\x00\x1d","\x00\x2c\x00\x05\x00\x02abc","\x00\x10\x00\x00"]:

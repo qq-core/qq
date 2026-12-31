@@ -57,9 +57,10 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
  _tls_stream.read_plain_hs_after_client_hello(conn,tls13.HS_SERVER_HELLO,hello,dl)?
  sh=tls.parse_server_hello(hello.as_str())?
  if sh.version!=tls.VER_12||sh.selected_ver!=tls.VER_13||!_tls_retry.supported_suite(sh.cipher): fail badtls
+ // server_secret checks the complete non-PSK extension list on both paths.
  if !sh.is_hrr:
   if sh.key_share_group!=group: fail badtls
-  _=_tls_retry.extensions(hello.as_str(),sid,0)?
+  _=_tls_retry.check_session(hello.as_str(),sid)?
   return (sh.cipher,group,false)
  if !allow_retry||group!=tls13.GROUP_X25519: fail badtls
  retry=hello.as_str()
@@ -77,7 +78,7 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
  final=tls.parse_server_hello(hello.as_str())?
  if (final.is_hrr||final.version!=tls.VER_12||final.selected_ver!=tls.VER_13||
   final.cipher!=sh.cipher||final.key_share_group!=selected): fail badtls
- _=_tls_retry.extensions(hello.as_str(),sid,0)?
+ _=_tls_retry.check_session(hello.as_str(),sid)?
  (final.cipher,selected,true)
 
 pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:

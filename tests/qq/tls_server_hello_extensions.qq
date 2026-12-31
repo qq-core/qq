@@ -33,6 +33,17 @@ test "non-PSK ServerHello requires one TLS 1.3 version and one offered share":
  use reversed=_with_extensions(hello,buf.as_str(),at)
  sid,peer=tls13.sh_extract(reversed.as_str(),group)?
  assert(sid=="echo"&&peer==share[..] as str)
+ // A private ID can share the low six bits of supported_versions.
+ buf.clear();push_u16_be(&buf,65323);push_u16_be(&buf,0)
+ buf.push(extensions)
+ use extra_id=_with_extensions(hello,buf.as_str(),at)
+ assert(tls.parse_server_hello(extra_id.as_str())?.key_share_group==group)
+ push_u16_be(&buf,65323);push_u16_be(&buf,0)
+ use repeated=_with_extensions(hello,buf.as_str(),at)
+ assert(_bad_summary(repeated.as_str()))
+ buf.clear();buf.push(extensions);buf.push(version)
+ use twice=_with_extensions(hello,buf.as_str(),at)
+ assert(_bad_summary(twice.as_str()))
  use missing=_with_extensions(hello,key,at)
  assert(tls13.sh_extract(missing.as_str(),group)==none)
  buf.clear();buf.push(key);buf.push("\x00\x2b\x00\x02\x03\x03")
@@ -79,7 +90,7 @@ test "ServerHello checks the selected version regardless of extension order":
  assert(_bad_summary(missing.as_str()))
  use empty=_with_extensions(hello,version,42)
  assert(_bad_summary(empty.as_str()))
- for id in [tls.EXT_SNI,tls.EXT_ALPN,tls.EXT_PSK_MODES,tls.EXT_GREASE,44]:
+ for id in [tls.EXT_SNI,tls.EXT_ALPN,tls.EXT_PSK_MODES,tls.EXT_GREASE,40,44,46]:
   buf.clear()
   push_u16_be(&buf,id);push_u16_be(&buf,0)
   buf.push(key);buf.push(version)
@@ -92,6 +103,9 @@ test "ServerHello checks the selected version regardless of extension order":
  write_u16_be(older[..],39,tls.CS_ECDHE_RSA_AES_128_GCM)
  legacy=tls.parse_server_hello(older.as_str())?
  assert(legacy.selected_ver==0&&!legacy.is_hrr)
+ // DTLS connection IDs are absent from TLS replies at either version.
+ write_u16_be(older[..],44,54)
+ assert(_bad_summary(older.as_str()))
 
 test "HelloRetryRequest accepts a cookie without a new group and checks the cookie vector":
  random=crypto.sha256_bytes("HelloRetryRequest")
@@ -99,6 +113,8 @@ test "HelloRetryRequest accepts a cookie without a new group and checks the cook
  use record=tls13.encode_server_hello(random[..] as str,"",tls13.GROUP_X25519,share[..] as str)
  hello=record.as_str()[5..]
  version=hello[44..50]
+ // A retry can select a group but cannot supply a complete key share.
+ assert(_bad_summary(hello)&&tls13.sh_extract(hello,tls13.GROUP_X25519)==none)
  use only=_with_extensions(hello,version,42)
  assert(tls.parse_server_hello(only.as_str())?.is_hrr)
  use buf=str.buf_from(version)
@@ -114,6 +130,30 @@ test "HelloRetryRequest accepts a cookie without a new group and checks the cook
  assert(_bad_summary(wrong.as_str()))
  buf.truncate(version.len)
  push_u16_be(&buf,51);push_u16_be(&buf,2);push_u16_be(&buf,tls13.GROUP_X25519)
+ use choice=_with_extensions(hello,buf.as_str(),42)
+ assert(tls.parse_server_hello(choice.as_str())?.key_share_group==tls13.GROUP_X25519)
+ write_u16_be(choice[..],choice.len - 2,0)
+ assert(_bad_summary(choice.as_str()))
  push_u16_be(&buf,41);push_u16_be(&buf,2);push_u16_be(&buf,0)
  use psk=_with_extensions(hello,buf.as_str(),42)
  assert(_bad_summary(psk.as_str()))
+
+test "ServerHello distinguishes absent shares and checks the negotiated suite family":
+ random byte[32];share byte[32]
+ group=tls13.GROUP_X25519
+ use record=tls13.encode_server_hello(random[..] as str,"",group,share[..] as str)
+ use current=str.buf_from(record.as_str()[5..])
+ use prior=_with_extensions(current.as_str(),"",42)
+ for c in [0,0x00ff,0x5600,tls.CS_ECDHE_RSA_AES_128_GCM]:
+  write_u16_be(current[..],39,c)
+  assert(_bad_summary(current.as_str())&&tls13.sh_extract(current.as_str(),group)==none)
+  write_u16_be(prior[..],39,c)
+  assert(_bad_summary(prior.as_str())==(c!=tls.CS_ECDHE_RSA_AES_128_GCM))
+ // TLS 1.3 suites include assignments outside the original AES and ChaCha range.
+ for c in [tls13.CS_AES_128_GCM_SHA256,0x00c6,0xc103]:
+  write_u16_be(prior[..],39,c)
+  assert(_bad_summary(prior.as_str()))
+  write_u16_be(current[..],39,c)
+  assert(tls.parse_server_hello(current.as_str())?.cipher==c)
+ write_u16_be(current[..],54,0)
+ assert(_bad_summary(current.as_str())&&tls13.sh_extract(current.as_str(),0)==none)
