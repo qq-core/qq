@@ -29,7 +29,11 @@ TOTAL = bytes.fromhex("0f be c2 f2 0f 2a c8 f2 0f 58 c1 c3")
 
 def dll(path, exports, base, machine=0x8664):
     """Write a DLL with separate code and read-only sections and no loader dependencies."""
-    image = bytearray(0x600)
+    # Reserve four bytes after the export directory for data symbols.
+    strings = [path.name, *exports, *(v for v in exports.values() if isinstance(v, str))]
+    used = 40 + len(exports) * 10 + sum(len(s) + 1 for s in strings)
+    ro_size = (used + 4 + 0x1FF) & ~0x1FF
+    image = bytearray(0x400 + ro_size)
     image[:2] = b"MZ"
     pack_into("<I", image, 0x3C, 0x80)
     pe32 = machine == 0x14C
@@ -37,7 +41,7 @@ def dll(path, exports, base, machine=0x8664):
     flags = 0x2103 if pe32 else 0x2023
     pack_into("<4sHHIIIHH", image, 0x80, b"PE\x00\x00", machine, 2, 0, 0, 0, opt_size, flags)
     opt, text, ro = 0x98, 0x200, 0x400
-    pack_into("<HBBIII", image, opt, 0x10B if pe32 else 0x20B, 1, 0, 0x200, 0x200, 0)
+    pack_into("<HBBIII", image, opt, 0x10B if pe32 else 0x20B, 1, 0, 0x200, ro_size, 0)
     if pe32:
         pack_into("<IIIII", image, opt + 20, 0x1000, 0x2000, base, 0x1000, 0x200)
         pack_into("<HHIIIIII", image, opt + 68, 3, 0x100, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
@@ -45,11 +49,11 @@ def dll(path, exports, base, machine=0x8664):
         pack_into("<IQII", image, opt + 20, 0x1000, base, 0x1000, 0x200)
         pack_into("<HHQQQQII", image, opt + 68, 3, 0x100, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
     pack_into("<6H", image, opt + 40, 6, 0, 0, 0, 6, 0)
-    pack_into("<II", image, opt + 56, 0x3000, 0x200)
-    for index, (name, address, offset, flags) in enumerate([
-            (b".text", 0x1000, text, 0x60000020), (b".rdata", 0x2000, ro, 0x40000040)]):
+    pack_into("<II", image, opt + 56, 0x2000 + ((ro_size + 0xFFF) & ~0xFFF), 0x200)
+    for index, (name, address, offset, size, flags) in enumerate([
+            (b".text", 0x1000, text, 0x200, 0x60000020), (b".rdata", 0x2000, ro, ro_size, 0x40000040)]):
         pack_into("<8s6I2HI", image, opt + opt_size + index * 40,
-                  name, 0x200, address, 0x200, offset, 0, 0, 0, 0, flags)
+                  name, size, address, size, offset, 0, 0, 0, 0, flags)
 
     count = len(exports)
     funcs, names, ords = 40, 40 + 4 * count, 40 + 8 * count
@@ -71,12 +75,12 @@ def dll(path, exports, base, machine=0x8664):
             image[text + code:text + code + len(target)] = target
             code += len(target)
         else:
-            rva = string(target) if isinstance(target, str) else 0x21FC
+            rva = string(target) if isinstance(target, str) else 0x2000 + ro_size - 4
         pack_into("<I", image, ro + funcs + 4 * index, rva)
     for index, (ordinal, name) in enumerate(sorted(enumerate(exports), key=lambda item: item[1])):
         pack_into("<I", image, ro + names + 4 * index, string(name))
         pack_into("<H", image, ro + ords + 2 * index, ordinal)
-    if code > 0x200 or cursor > 0x1FC:
+    if code > 0x200 or cursor > ro_size - 4:
         raise ValueError("DLL fixture exceeds section size")
     pack_into("<IIHH7I", image, ro, 0, 0, 0, 0, dll_name, 1, count, count,
               0x2000 + funcs, 0x2000 + names, 0x2000 + ords)
@@ -217,8 +221,22 @@ def check(qq, cwd, wine, sqlite_dll=None):
 
 def check_export_ranges(compile_case, work):
     work.mkdir()
-    name = "step_" + "a" * 128
     source = work / "main.qq"
+    # The middle pointer straddles the halves of the 8,196-byte table.
+    # Looking up the short prefix first reads only part of the middle name.
+    middle = "basket_" + "a" * 40
+    calls = ["basket", middle, middle + "s"]
+    exports = {f"z{i}": None for i in range(1023)}
+    exports.update(dict.fromkeys(reversed(calls), BASKETS))
+    exports.update({f"a{i}": None for i in range(1023)})
+    dll(work / "large.dll", exports, 0x180000000)
+    declarations = "".join(f"extern {s}(a,b i32) i32\n" for s in calls)
+    checks = "||".join(f"{s}(7,4)!=31" for s in calls)
+    source.write_text(declarations + f"main() int uses mem: ({checks}) as int\n", encoding="ascii")
+    compile_case("large-prefix", [f"-L{work}", "-llarge"], expected={**RUNTIME, "large.dll": calls},
+                 release=True, execute=True, work=work, input_file=source)
+
+    name = "step_" + "a" * 128
     source.write_text(f"extern {name}(a,b i32) i32\nmain() int uses mem: ({name}(7,4)!=31) as int\n", encoding="ascii")
     library = work / "split.dll"
     dll(library, {name: BASKETS}, 0x180000000)
