@@ -242,20 +242,15 @@ pkg resolved_callee_fid(sm *Sema, call_eid uint) uint:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len: return NO
  ex=sm.ctx.exprs[call_eid]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return NO
- if call_eid<sm.einfo.len && sm.einfo[call_eid].rk==RK_PUSH_FSTR:
-  ce_id=call_callee_expr(sm, call_eid)
-  if ce_id!=NO && sm.ctx.exprs[ce_id].kind==EK_FIELD:
-   ba=sm.ctx.exprs[ce_id].a
-   if ba<sm.einfo.len:
-    ty=sm.einfo[ba].ty
-    if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
-    if ty<sm.tys.len && sm.tys[ty].kind==K_STRUCT:
-     sid=sm.tys[ty].a
-     for fid..sm.fns.len:
-      f=sm.fns[fid]
-      if f.recv==sid && f.name=="push" && f.par_n==1: return fid
-  return NO
  cei=sm.einfo[ex.a]
+ if call_eid<sm.einfo.len&&sm.einfo[call_eid].rk==RK_PUSH_FSTR:
+  // Fusion rewrites the call. The callee still names the checked method.
+  ce_id=call_callee_expr(sm,call_eid)
+  if cei.rk!=RK_METHOD||cei.r1>=sm.fns.len||ce_id>=sm.ctx.exprs.len||sm.ctx.exprs[ce_id].kind!=EK_FIELD: return NO
+  ba=sm.ctx.exprs[ce_id].a
+  if ba>=sm.einfo.len||sm.einfo[ba].ty>=sm.tys.len: return NO
+  sid=sm.struct_of(sm.einfo[ba].ty)
+  if sid==NO||sm.fns[cei.r1].recv!=sid: return NO
  if cei.rk==RK_FN || cei.rk==RK_METHOD || cei.rk==RK_FNVAL: return cei.r1
  if cei.rk in RK_LOCAL,RK_FIELD: return closure.known_callee(sm, ex.a, ex.ival)
  NO
