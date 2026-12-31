@@ -87,6 +87,23 @@ pkg iteration(use v *View,id uint,go_text bool=false) uint:
  if go_text&&kind==_INDEXED&&e.kind==EK_CALL&&_go_text_call(v,e): return _GO_TEXT
  kind
 
+pkg map_type(use v *View,ty uint) bool: _typed(v,ty) in _MAP,_MAP_ITER
+pkg map_factory(use v *View,e Expr) bool: _factory(v,e)==_MAP
+
+// A cloned map and its entry vector carry the same key and value types.
+// Remember this at the binding before a later declaration can hide the map.
+pkg entry_pairs(use v *View,id uint) ?Entries:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s): if b.entry_pairs: return view_member.bound(b)
+ if e.kind!=EK_CALL||e.ival!=0: return none
+ callee=exprs[e.a]
+ if callee.kind!=EK_FIELD: return none
+ if (callee.s in "clone","into_entries","entries")&&iteration(v,callee.a)==_MAP: return view_member.entries(v,callee.a)
+ if callee.s=="take"&&callee.a<id: return entry_pairs(v,callee.a)
+ none
+
 _optional_ret(use v *View,id uint) uint:
  with tree
  e=exprs[id]
@@ -434,9 +451,13 @@ render(use v *View,s Stmt) uses alloc:
   v.line(seen);view_scope.synthetic(v,s.s2);v.put(" := uint(")
   view_scope.synthetic(v,s.s2);v.put(")")
  mark=names.len
- item_ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO
- names.push(Binding{name=s.s ty=item_ty tuple_pair=map_loop&&!s.flag})
+ item=Binding{name=s.s ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO}
  index_ty=if go_index||lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO
+ if map_loop:
+  pair=view_member.entries(v,source)
+  if s.flag {item.ty=pair.value;index_ty=pair.key}
+  else: view_member.bind_entries(&item,pair,true)
+ names.push(item)
  names.push(Binding{name=s.s2 ty=index_ty})
  if guard_exit!=NO:
   v.before(exprs[guard].line)

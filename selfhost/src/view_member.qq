@@ -10,6 +10,57 @@ _index(name str) ?uint:
 _unptr(ctx const *Ctx,ty uint) uint:
  if ty<ctx.tys.len&&ctx.tys[ty].kind==TE_PTR: ctx.tys[ty].a else: ty
 
+// Entries have a known pair shape even if the source has no written tuple.
+// Capture the argument types while the original map binding is in scope.
+pkg entries(use v *View,id uint) Entries:
+ with tree
+ while id<exprs.len:
+  e=exprs[id]
+  if e.kind==EK_IDENT:
+   if b=v.binding(e.s):
+    if b.entry_pairs: return bound(b)
+    if b.ty==NO&&b.has_initial&&b.initial<id {id=b.initial;continue}
+  ty=_unptr(tree,view_names.expr_type(v,id))
+  if ty<tys.len:
+   t=tys[ty]
+   if t.kind!=TE_GENERIC||!view_loop.map_type(v,ty): break
+   implicit=t.s.len>0&&view_names.std_module(v,t.s,t.s2,true).len==0
+   if t.b==2: return Entries{ids[t.a] ids[t.a+1] implicit}
+   if t.b==1: return Entries{NO ids[t.a] implicit}
+   break
+  if e.kind!=EK_CALL: break
+  c=exprs[e.a]
+  if e.ival==0&&c.kind==EK_FIELD&&(c.s in "clone","iter","iter_ref")&&c.a<id {id=c.a;continue}
+  // A generic function returning a map can reorder or ignore its type arguments.
+  if !view_loop.map_factory(v,e): break
+  implicit=c.kind==EK_FIELD&&view_names.std_module(v,exprs[c.a].s,c.s,true).len==0
+  if e.c==2: return Entries{ids[e.b] ids[e.b+1] implicit}
+  if e.c==1: return Entries{NO ids[e.b] implicit}
+  break
+ Entries{NO NO true}
+
+pkg entry_field(use v *View,e Expr) ?uint:
+ value=tree.exprs[e.a]
+ if value.kind!=EK_IDENT||!(e.s in "_0","_1"): return none
+ b=v.binding(value.s) else return none
+ if !b.tuple_pair: return none
+ if e.s=="_0": b.entry_key else: b.entry_value
+
+pkg bound(b Binding) Entries: Entries{b.entry_key b.entry_value b.implicit_tuple}
+
+pkg bind_entries(b *Binding,pair ?Entries,item bool=false):
+ b.entry_pairs=!item&&pair!=none
+ b.tuple_pair=item&&pair!=none
+ b.implicit_tuple=false
+ if p=pair {b.entry_key=p.key;b.entry_value=p.value;b.implicit_tuple=p.implicit}
+
+pkg callback(name str,ty uint,c Callback) Binding:
+ b=Binding{=name =ty}
+ if ty==NO:
+  if hint=c.hint {b.ty=hint;b.implicit_tuple=true}
+  else: bind_entries(&b,c.pair,true)
+ b
+
 pkg field_type(ctx const *Ctx,ty uint,name str) uint:
  t=_unptr(ctx,ty)
  if t<ctx.tys.len&&ctx.tys[t].kind==TE_TUPLE:
@@ -43,7 +94,12 @@ pkg render(use v *View,e Expr) bool uses alloc:
  ty=view_names.expr_type(v,e.a)
  arity=_arity(v,e.a,ty)
  numeric=e.end!=0
- if arity==0&&!numeric: return false
+ if !numeric:
+  if arity==0: return false
+  // A named field such as _0 can belong to a sibling module's callback.
+  base=exprs[e.a]
+  while base.kind==EK_FIELD: base=exprs[base.a]
+  if base.kind==EK_IDENT: if b=v.binding(base.s): if b.implicit_tuple: return false
  t=_unptr(tree,ty)
  can_resolve=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))
  known_record=can_resolve&&view_names.local_field(tree,ty,e.s)!=none

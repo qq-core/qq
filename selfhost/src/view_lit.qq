@@ -110,21 +110,21 @@ fn_type(use v *View,t TyExpr) uses alloc:
  if sigs.is_void_te(tree,t.c): v.put(if lang==PY: "None" else: "void") else: v.ty(t.c)
  if lang==PY: v.put("]")
  if effects {v.put(if lang==PY: ", \"uses " else: " /* uses ");v.put(t.s);v.put(if lang==PY: "\"]" else: " */")}
-_params(use v *View,e Expr,specialization view_specialize.Args,inline_py bool=false,sig uint=NO,elem uint=NO,comparator bool=false) uses alloc:
- with tree
+_params(use v *View,e Expr,c Callback,inline_py bool=false) uses alloc:
  for i..e.b:
-  p=lam_params[e.a+i]
-  if lang!=GO&&p.name=="_"&&i>0&&v.known("_"): p.name=view_names.generated(v,"qq_unused",i)
-  inferred=lang==GO&&p.ty==NO
-  if sig!=NO&&p.ty==NO: p.ty=ids[tys[sig].a+i]
-  if comparator&&i<2&&inferred: p.ty=elem
   if i>0: v.comma()
-  names.push(Binding{name=p.name ty=if inferred: view_specialize.resolve(tree,specialization,p.ty) else: p.ty})
-  if inferred&&p.ty!=NO:
-   saved=callback_types;callback_types=specialization
-   view_scope.inferred(v,p.name,p.ty,comparator&&i<2)
+  with tree
+  p=lam_params[e.a+i]
+  inferred=p.ty==NO
+  if inferred: p.ty=if c.sig!=NO: ids[tys[c.sig].a+i] else: c.elem
+  if lang!=GO&&p.name=="_"&&i>0&&v.known("_"): p.name=view_names.generated(v,"qq_unused",i)
+  resolved=if inferred: view_params.item(tree,c,p.ty) else: p.ty
+  names.push(view_member.callback(p.name,resolved,c))
+  if lang==GO&&inferred&&p.ty!=NO:
+   saved=callback_types;callback_types=c.types
+   view_scope.inferred(v,p.name,p.ty,c.elem!=NO)
    callback_types=saved
-  elif !inline_py&&p.ty!=NO: v.typed(p.name,p.ty)
+  elif !inferred&&!inline_py: v.typed(p.name,p.ty)
   else {v.put(p.name);if lang==GO: v.put(" auto")}
 pkg value_arm(use v *View,st Stmt,stable bool=false) bool:
  with tree
@@ -247,17 +247,17 @@ pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  if v.lang==PY: v.hint(view_layout.END)
 
 // A callback has its own infallible return context, even inside a fallible function.
-callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task str="",specialization ?view_specialize.Args=none) uses alloc:
+_callback(use v *View,e Expr,c Callback,task uint=NO) uses alloc:
  with tree
- types=specialization ??view_specialize.Args{}
- if sig>=tys.len||!(tys[sig].kind in TE_FNPTR,TE_CLOSURE)||tys[sig].b!=e.b: sig=NO
+ types=c.types;sig=c.sig
+ comparator=lang==GO&&e.b==2&&(c.elem!=NO||c.pair!=none)
  last=if e.d>0: stmts[ids[e.c+e.d-1]] else: Stmt{}
  result_ty=NO;result=!infer.void_tail(tree,e.c,e.d)||(last.kind==SK_RETURN&&last.a!=NO)
  branched=false
  // A parsed call alone does not tell us whether a Go result type is required.
  saved=v.tuple_scope;v.tuple_scope=view_tuple_local.Scope{body=e.c};defer {v.tuple_scope=saved}
  if comparator: result=true
- elif sig!=NO:
+ elif lang==GO&&sig!=NO:
   result_ty=tys[sig].c
   actual=view_specialize.resolve(tree,types,result_ty)
   // A Go type parameter cannot expand into multiple return values.
@@ -277,9 +277,9 @@ callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task 
  if moved_go: v.helper("move")
  mark=names.len;capture=py_captures.len
  if lang==PY: view_py.capture(v,e)
- if lang==PY {v.put("def ");v.put(task)} elif lang==GO: v.put("func")
+ if lang==PY {v.put("def ");view_names.put_task(v,task)} elif lang==GO: v.put("func")
  v.put("(");v.hint(view_layout.ARGS)
- _params(v,e,types,sig=sig,elem=elem,comparator=comparator)
+ _params(v,e,c)
  v.hint(view_layout.END);v.put(")")
  if lang==GO&&result:
   if comparator: v.put(" int")
@@ -292,7 +292,9 @@ callback(use v *View,e Expr,sig uint=NO,elem uint=NO,comparator bool=false,task 
  if lang==JS: v.put(" =>")
  fall=go_fallible;opt=optional_result;was_test=in_test;ret=return_ty;base=callback_base
  go_fallible=false;optional_result=false;in_test=false;return_ty=result_ty;callback_base=mark
+ expected=go_expected;go_expected=NO
  v.begin();view_block.render(v,e.c,e.d,result);v.end_block()
+ go_expected=expected
  go_fallible=fall;optional_result=opt;in_test=was_test;return_ty=ret;callback_base=base
  names.truncate(mark)
  py_captures.truncate(capture)
@@ -330,33 +332,48 @@ pkg operands<T>(walker *T,e Expr) bool:
 // Keep definitions beside the statement that uses them, including inside nested blocks.
 struct _Callbacks: ctx const *Ctx,tasks *Vec<PyTask>,in_test bool
 
-_Callbacks.expr(id uint) bool uses alloc:
+_Callbacks.expr(id uint,site ?Argument=none) bool uses alloc:
  if id==NO: return true
  e=ctx.exprs[id]
  if e.kind==EK_LAMBDA:
-  if callback_needs_name(ctx,e): tasks.push(PyTask{=id})
+  if callback_needs_name(ctx,e): tasks.push(PyTask{=id =site})
   return true
  if e.kind in EK_TRY,EK_CATCH: return expr(e.a)
  if e.kind==EK_TRUST: return expr(view_trust.inline_value(ctx,e,in_test))
+ // A named callback is emitted before its call or record. Carry the argument site.
+ if e.kind in EK_CALL,EK_STRUCT:
+  call=e.kind==EK_CALL
+  n=if call: ctx.explicit_args(&e) else: e.c
+  start=if call: e.d else: e.b
+  if call&&!expr(e.a): return false
+  for i..n:
+   arg=if call: ctx.cargs[start+i].val else: ctx.lfields[start+i].val
+   if !expr(arg,Argument{id i}): return false
+  return true
  operands(self,e)
 
-_py_task(use v *View,e Expr,name str) uses alloc:
- end=e.ival
- if end==0||end>src.len||src[end-1]!='}': return callback(v,e,task=name)
- close=e.line
- while close<idx.offs.len&&idx.offs[close]<end: close++
- if close<seen||close>comments.len: return callback(v,e,task=name)
+_py_task(use v *View,i,expected uint) uses alloc:
+ with tree
+ e=exprs[py_tasks[i].id]
+ c=view_params.signature(tree,expected,e.b)
+ if a=py_tasks[i].site: c=view_params.inputs(v,exprs[a.call],a.index,e.b)
+ end=e.ival;close=NO
+ if end>0&&end<=src.len&&src[end-1]=='}':
+  close=e.line
+  while close<idx.offs.len&&idx.offs[close]<end: close++
+ if close<seen||close>comments.len: return _callback(v,e,c,i)
  // The delimiter's comment belongs to the enclosing scope.
  note=comments[close-1];comments[close-1]=NO
- callback(v,e,task=name)
+ _callback(v,e,c,i)
  last=seen;rows=lines.len
  depth++;v.before(close);depth--
  if note==NO&&lines.len==rows: seen=last
  comments[close-1]=note
 
-prepare_task(use v *View,st Stmt) uses alloc:
+prepare_task(use v *View,st Stmt,tail bool) uses alloc:
  id=if st.kind in SK_EXPR,SK_RETURN,SK_USE: st.a elif st.kind in SK_ASSIGN,SK_UNPACK: st.c elif st.kind==SK_DECL: st.b else: NO
  if id==NO: return
+ expected=view_params.task_type(v,st,id,tail)
  start=py_tasks.len
  scan=_Callbacks{ctx=tree tasks=&py_tasks =in_test}
  _=scan.expr(id)
@@ -373,42 +390,42 @@ prepare_task(use v *View,st Stmt) uses alloc:
   if advance||i>start: v.line(seen)
   name=if i==0: py_task else: view_names.generated(v,"qq_task",i)
   py_tasks[i].name=name
-  _py_task(v,tree.exprs[lambda],name)
+  _py_task(v,i,expected)
  if start<py_tasks.len: v.line(seen)
 
 _task(use v *View,id uint) uses alloc:
- for i..py_tasks.len: if py_tasks[i].id==id {v.put(py_tasks[i].name);return}
+ for i..py_tasks.len: if py_tasks[i].id==id {view_names.put_task(v,i);return}
  raw=true
 
-moved(use v *View,id uint,e Expr,sig uint=NO,specialization ?view_specialize.Args=none) uses alloc:
- if in_string {raw=true;return}
- if lang==GO:
-  signature=if sig==NO: go_expected else: sig
-  return callback(v,e,signature,specialization=specialization)
- v.helper("move")
- if lang==PY: _task(v,id) else: callback(v,e)
- v.put(")")
+selector(use v *View,id uint,e Expr,outer uint,c Callback) uses alloc:
+ if e.flag&&in_string {raw=true;return}
+ if e.flag&&lang!=GO: v.helper("move")
+ named=callback_needs_name(tree,e)
+ if lang==PY&&named: _task(v,id)
+ elif named: _callback(v,e,c)
+ else:
+  body=tree.exprs[tree.stmts[tree.ids[e.c]].a].kind
+  compare=e.b==2&&(c.elem!=NO||c.pair!=none)
+  if lang==JS&&body==EK_IF||lang==GO&&(c.sig!=NO||compare||body==EK_CALL): _callback(v,e,c)
+  else: _inline(v,e,outer,c)
+ if e.flag&&lang!=GO: v.put(")")
 
-// A scoped callback keeps its own parameters and does not transfer ownership.
-selector(use v *View,id uint,e Expr,outer uint) uses alloc:
+_inline(use v *View,e Expr,outer uint,c Callback) uses alloc:
  with tree
- if e.d!=1||stmts[ids[e.c]].kind!=SK_EXPR {
-  if lang==PY: _task(v,id) else: callback(v,e)
-  return
- }
  st=stmts[ids[e.c]]
- if lang==GO&&exprs[st.a].kind==EK_CALL {callback(v,e,go_expected);return}
  mark=names.len
  plain=lang==JS&&e.b==1&&lam_params[e.a].ty==NO
  if outer>0: v.put("(")
  if lang==PY: v.put(if e.b==0: "lambda" else: "lambda ")
  elif !plain: v.put(if lang==GO: "func(" else: "(")
- _params(v,e,view_specialize.Args{},lang==PY)
+ _params(v,e,c,lang==PY)
  v.put(if lang==PY: ": " elif lang==GO: ") " elif plain: " => " else: ") => ")
  if lang==GO&&!view_go.lambda_result(v,e): v.put("auto")
  if lang==GO: v.put(" { return ")
+ expected=go_expected;go_expected=NO
  was_test=in_test;in_test=false
  v.closure_expr(st.a,if lang==JS: 1 else: 0);names.truncate(mark);in_test=was_test
+ go_expected=expected
  if lang==GO: v.put(" }")
  if outer>0: v.put(")")
 

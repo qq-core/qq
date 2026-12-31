@@ -257,7 +257,8 @@ _body(use v *View,e Expr,outer,annotation,local_record uint) uses alloc:
    v.put(if lang==PY: "=" else: ": ");v.align(field_len,align)
   next=split&&value.line>seen&&value.line<=close
   if next {depth++;v.before(value.line);v.line(seen)}
-  if element==NO: v.expr(f.val,expected=expected)
+  if value.kind==EK_LAMBDA: view_lit.selector(v,f.val,value,0,view_params.inputs(v,e,i,value.b))
+  elif element==NO: v.expr(f.val,expected=expected)
   elif !raw: view_lit.array(v,value,expected,element=element)
   if next: depth--
   if wide: v.put(",")

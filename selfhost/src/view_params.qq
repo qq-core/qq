@@ -80,11 +80,99 @@ pkg render(use v *View,f FnDecl,leading bool,close uint) uses alloc:
   v.before(close);view_layout.flush(v)
   depth--;v.line(seen)
 
-_go_sort_by_element(use v *View,call Expr) uint:
+// Python prints a named closure before it prints the typed destination.
+pkg task_type(use v *View,st Stmt,id uint,tail bool) uint:
+ if tree.exprs[id].kind!=EK_LAMBDA: return NO
+ if st.kind==SK_DECL: return st.a
+ if st.kind==SK_RETURN||tail&&st.kind==SK_EXPR: return return_ty
+ if st.kind==SK_ASSIGN: return view_names.expr_type(v,st.a)
+ NO
+
+pkg signature(ctx const *Ctx,sig,count uint) Callback:
+ if sig<ctx.tys.len:
+  t=ctx.tys[sig]
+  if t.kind in TE_CLOSURE,TE_FNPTR&&t.b==count: return Callback{=sig elem=NO}
+ Callback{sig=NO elem=NO}
+
+// Follow earlier initializers only. A callable's own written type takes precedence.
+_callee(use v *View,call Expr) Expr:
  with tree
+ while exprs[call.a].kind==EK_IDENT:
+  b=v.binding(exprs[call.a].s) else break
+  if b.ty!=NO||!b.has_initial||b.initial>=call.a: break
+  origin=exprs[b.initial]
+  if origin.kind==EK_GENERIC_REF:
+   call.a=origin.a;call.b=origin.b;call.c=origin.c
+   break
+  if !(origin.kind in EK_IDENT,EK_FIELD): break
+  call.a=b.initial
+ call
+
+_owner(ctx const *Ctx,ty uint) view_specialize.Args:
+ if ty<ctx.tys.len&&ctx.tys[ty].kind==TE_GENERIC:
+  t=ctx.tys[ty];decl=view_names.local_record(ctx,ty)
+  if decl!=NO&&ctx.decls[decl].b==t.b: return view_specialize.Args{ctx.decls[decl].a t.a t.b}
+ view_specialize.Args{}
+
+_types(use v *View,call Expr) view_specialize.Args:
+ with tree
+ if args=view_specialize.call(v,call): return args
  callee=exprs[call.a]
- if callee.kind!=EK_FIELD||callee.s!="sort_by": return NO
- view_names.go_vec_element_expr(v,callee.a)
+ if callee.kind!=EK_FIELD: return view_specialize.Args{}
+ di=view_names.declaration(v,call)
+ if di!=NO&&call.c>0&&call.c==fndecls[di].tp_n: return view_specialize.Args{fndecls[di].tp_s call.b call.c}
+ ty=view_names.expr_type(v,callee.a)
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if di==NO: return _owner(tree,ty)
+ if ty<tys.len&&tys[ty].kind==TE_GENERIC:
+  t=tys[ty]
+  if t.b==fndecls[di].rtp_n: return view_specialize.Args{fndecls[di].rtp_s t.a t.b}
+ view_specialize.Args{}
+
+// A constructor supplies its field's type in the same way as a call.
+_field(ctx const *Ctx,e Expr,index,count uint) Callback:
+ f=ctx.lfields[e.b+index]
+ if field=view_names.local_field(ctx,e.a,f.name,if f.has_name: NO else: index):
+  c=signature(ctx,field.ty,count)
+  c.types=_owner(ctx,e.a)
+  return c
+ Callback{sig=NO elem=NO}
+
+// Resolve a callable before considering a collection's item or comparison pair.
+pkg inputs(use v *View,call Expr,index,count uint) Callback:
+ with tree
+ if call.kind==EK_STRUCT: return _field(tree,call,index,count)
+ call=_callee(v,call)
+ sig=view_names.parameter(v,call,index)
+ c=signature(tree,sig,count)
+ if c.sig!=NO {c.types=_types(v,call);return c}
+ callee=exprs[call.a]
+ if callee.kind!=EK_FIELD||sig!=NO: return c
+ elem=view_names.go_vec_element_expr(v,callee.a)
+ // An owned closure can be stored in the vector, unlike a borrowed predicate.
+ if exprs[cargs[call.d+index].val].flag&&elem<tys.len&&tys[elem].kind in TE_CLOSURE,TE_FNPTR:
+  return signature(tree,elem,count)
+ if count in 1,2:
+  if elem!=NO: c.elem=elem
+  elif pair=view_loop.entry_pairs(v,callee.a): c.pair=pair
+  else:
+   // An implicit vec may be a sibling. Preserve named fields and infer
+   // the standard scalar comparator only for its two-parameter signature.
+   hint=view_names.go_vec_element_expr(v,callee.a,false)
+   if hint<tys.len:
+    t=tys[hint]
+    if t.kind==TE_TUPLE: c.hint=hint
+    elif lang==GO&&count==2&&call.ival==1&&callee.s=="sort_by":
+     if t.kind==TE_NAMED&&pool.is_scalar_name(t.s)&&!view_names.type_parameter(v,t.s): c.elem=hint
+ c
+
+// A borrowed type parameter still selects fields on its concrete target.
+pkg item(ctx const *Ctx,c Callback,id uint) uint:
+ if c.types.count>0&&id<ctx.tys.len&&ctx.tys[id].kind==TE_PTR:
+  inner=ctx.tys[id].a
+  result=view_specialize.resolve(ctx,c.types,inner)
+  if result!=inner: return result
+ view_specialize.resolve(ctx,c.types,id)
 
 _go_discard_callback(use v *View,id,sig uint) bool uses alloc:
  with tree
@@ -112,20 +200,13 @@ _go_discard_callback(use v *View,id,sig uint) bool uses alloc:
 pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  with tree
  a=cargs[e.d+i];arg=exprs[a.val]
+ if arg.kind==EK_LAMBDA:
+  expected=inputs(v,e,i,arg.b)
+  return view_lit.selector(v,a.val,arg,0,expected)
  sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
- if lang==GO:
-  if _go_discard_callback(v,a.val,sig): return
-  if arg.kind==EK_LAMBDA:
-   if sig<tys.len&&tys[sig].kind in TE_FNPTR,TE_CLOSURE&&tys[sig].b==arg.b:
-    types=view_specialize.call(v,e)
-    if !arg.flag: return view_lit.callback(v,arg,sig,specialization=types)
-    if types!=none: return view_lit.moved(v,a.val,arg,sig,types)
-   if !arg.flag:
-    elem=_go_sort_by_element(v,e)
-    if elem!=NO: return view_lit.callback(v,arg,NO,elem,true)
- old=go_expected;go_expected=sig
+ old=go_expected;go_expected=sig;defer {go_expected=old}
+ if lang==GO&&_go_discard_callback(v,a.val,sig): return
  v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)
- go_expected=old
 
 // Use only defaults that Go can pass as constants without a change in type or value.
 _go_default_literal(ctx const *Ctx,p Param) bool:

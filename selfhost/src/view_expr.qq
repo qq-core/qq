@@ -4,13 +4,16 @@ import ast.*
 const PY=1
 const JS=2
 const GO=3
+struct Entries: key,value uint,implicit bool
 struct Binding:
  name str,ty,iteration,initial,origin,vec_elem,guard_ty uint
- has_initial,has_vec_elem,tuple_pair,written_type bool,guard_kind byte
+ entry_key,entry_value uint,entry_pairs,implicit_tuple,has_initial,has_vec_elem,tuple_pair,written_type bool,guard_kind byte
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint
-struct PyTask: id uint,name str
+struct Argument: call,index uint
+struct PyTask: id uint,name str,site ?Argument
+struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Args
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
@@ -463,10 +466,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0) 
   if lang==JS&&outer>10: put(")")
  elif k==EK_STRUCT: view_lit.record(self,e,outer)
  elif k==EK_ARRAY: view_lit.array(self,e,expected)
- elif k==EK_LAMBDA&&e.flag: view_lit.moved(self,id,e)
- elif k==EK_LAMBDA&&lang==JS&&(e.d!=1||stmts[ids[e.c]].kind!=SK_EXPR||exprs[stmts[ids[e.c]].a].kind==EK_IF):
-  view_lit.callback(self,e)
- elif k==EK_LAMBDA: view_lit.selector(self,id,e,outer)
+ elif k==EK_LAMBDA: view_lit.selector(self,id,e,outer,view_params.signature(tree,expected,e.b))
  elif k==EK_IF:
   wrap=outer>0&&lang!=GO&&!(lang==PY&&ifs[e.a].bind=="$v")
   if wrap: put("(")

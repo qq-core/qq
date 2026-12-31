@@ -123,10 +123,12 @@ _local_type(use v *View,e Expr) uint:
 _binding(v *View,name str,id,elem uint) Binding:
  kind=view_loop.iteration(v,id);ty=_local_type(v,v.tree.exprs[id])
  guard=if v.guard_facts: view_guard.local_guard(v,id) else: view_guard.Guard{}
- Binding{
+ b=Binding{
   =name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=elem has_vec_elem=elem!=NO
   guard_ty=guard.ty guard_kind=guard.kind
  }
+ view_member.bind_entries(&b,view_loop.entry_pairs(v,id))
+ b
 _assign(use v *View,st Stmt,written bool,extract bool=true):
  with tree
  target=exprs[st.a]
@@ -395,7 +397,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cle
   written=lang==JS&&writes[id]<=ids[start+count-1]
   if lang==PY&&k==SK_DEFER&&i>0: v.gap(1)
   v.before(st.line);v.line(st.line)
-  if lang==PY&&py_task.len>0 {py_tasks.truncate(tasks);view_lit.prepare_task(v,st)}
+  if lang==PY&&py_task.len>0 {py_tasks.truncate(tasks);view_lit.prepare_task(v,st,last&&dest==NO)}
   if i+1==count: if t=tuple {_tuple_value(v,st,t);continue}
   if lang==JS: js_start=out.len
   if k==SK_EXPR&&last:

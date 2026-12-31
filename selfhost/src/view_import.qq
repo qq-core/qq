@@ -94,7 +94,7 @@ _js_repeated(ctx const *Ctx,bound *map.StrMap) Vec<bool>:
   else: bound.set(name,i)
  repeated
 
-_js_source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
+_source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
  start=idx.offs[m.line-1]+m.col-1
  first=view_layout.locate(tokens,start,0)
  if first+1>=tokens.len||tokens[first].start!=start||tokens[first].kind!=tok.TK_IMPORT: return false
@@ -104,7 +104,7 @@ _js_source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
  if i>tokens.len: return false
  end=tokens[i-1].start+tokens[i-1].len
  if end<=start||end>src.len: return false
- v.before(m.line);v.line(m.line);v.put("// qq | ")
+ v.before(m.line);v.line(m.line);v.put(if lang==PY: "# qq | " else: "// qq | ")
  if track_sites: view_layout.source_sites(Site{out.len start end-start},tokens,&sites)
  out.push(src[start..end]);inline_qq=true
  true
@@ -113,7 +113,10 @@ _js_source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
 pkg render(use v *View,start,limit uint,tokens const *Vec<tok.Tok>,repeated const []bool) uint:
  with tree
  stop=start+1
- if start<repeated.len&&repeated[start]&&_js_source_import(v,imports[start],tokens): return stop
+ // A wildcard has no finite list of names for an indirect import.
+ imp=imports[start]
+ keyword=lang==PY&&imp.kind==IK_ALL&&_py_keyword_path(imp.path)
+ if (keyword||start<repeated.len&&repeated[start])&&_source_import(v,imp,tokens): return stop
  if lang==GO:
   while stop<imports.len&&imports[stop].line<=limit&&imports[stop].line<=imports[stop-1].line+1: stop++
  if stop==start+1 {_import(v,imports[start],start);return stop}

@@ -144,10 +144,12 @@ declaration(use v *View,call Expr) uint:
   ty=v.bound_type(base)
   if base.kind==EK_IDENT:
    if explicit_self(v,base.s): recv=fndecls[current_fn].recv
-   if b=v.binding(base.s): ty=b.ty
+   if b=v.binding(base.s):
+    ty=b.ty
+    if ty==NO&&b.has_initial&&b.initial<callee.a: ty=expr_type(v,b.initial)
   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
   if ty<tys.len&&tys[ty].kind==TE_NAMED: recv=tys[ty].s
-  elif ty<tys.len&&tys[ty].kind==TE_GENERIC&&tys[ty].s2.len>0: recv=tys[ty].s2
+  elif ty<tys.len&&tys[ty].kind==TE_GENERIC&&tys[ty].s.len==0: recv=tys[ty].s2
   if recv.len==0: return NO
  else: return NO
  for i..fndecls.len:
@@ -251,11 +253,12 @@ parameter(use v *View,call Expr,index uint) uint:
       else:
        for j..index: if cargs[call.d+j].has_name: return NO
       return lam_params[lam.a+index].ty
-    if b.ty<tys.len&&tys[b.ty].kind in TE_FNPTR,TE_CLOSURE:
-     sig=tys[b.ty]
-     if index>=sig.b||cargs[call.d+index].has_name: return NO
-     for j..index: if cargs[call.d+j].has_name: return NO
-     return ids[sig.a+index]
+  ty=expr_type(v,call.a)
+  if ty<tys.len&&tys[ty].kind in TE_FNPTR,TE_CLOSURE:
+   sig=tys[ty]
+   if index>=sig.b||cargs[call.d+index].has_name: return NO
+   for j..index: if cargs[call.d+j].has_name: return NO
+   return ids[sig.a+index]
   if callee.kind!=EK_IDENT||v.known(callee.s)||view_scope.implicit(v): return NO
   for d in decls:
    if d.kind!=DK_EXTERN||d.name!=callee.s: continue
@@ -365,11 +368,11 @@ pkg prelude_vec_type_element(use v *View,id uint) uint:
 pkg go_vector(ctx const *Ctx,id uint) bool:
  id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC&&go_vec_type_element(ctx,id)!=NO
 
-go_vec_type_element(ctx const *Ctx,id uint,write bool=false) uint:
+go_vec_type_element(ctx const *Ctx,id uint,write bool=false,explicit_only bool=false) uint:
  if id>=ctx.tys.len: return NO
  t=ctx.tys[id]
  if t.kind==TE_PTR&&!write {id=t.a;if id>=ctx.tys.len: return NO;t=ctx.tys[id]}
- if t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1&&view_vec.namespace(ctx,t.s,write): return ctx.ids[t.a]
+ if t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1&&view_vec.namespace(ctx,t.s,write||explicit_only): return ctx.ids[t.a]
  NO
 
 // An imported record can share a name with a local declaration.
@@ -419,7 +422,9 @@ pkg expr_type(use v *View,id uint) uint:
    for d in decls:
     if d.kind!=DK_STRUCT||d.name!=receiver: continue
     for i..d.d: if fields[d.c+i].name==e.s: return fields[d.c+i].ty
- if e.kind==EK_FIELD: return view_member.field_type(tree,expr_type(v,e.a),e.s)
+ if e.kind==EK_FIELD:
+  if part=view_member.entry_field(v,e): return part
+  return view_member.field_type(tree,expr_type(v,e.a),e.s)
  if e.kind in EK_TRY,EK_DEREF:
   ty=expr_type(v,e.a)
   t=if e.kind==EK_TRY: TE_OPT else: TE_PTR
@@ -453,19 +458,29 @@ pkg local_type(use v *View,st Stmt) uint:
  if st.b!=NO: return expr_type(v,st.b)
  st.a
 
-pkg go_vec_element_expr(use v *View,id uint) uint:
+pkg go_vec_element_expr(use v *View,id uint,explicit_only bool=true) uint:
  with tree
  if id==NO||id>=exprs.len: return NO
  e=exprs[id]
  if e.kind==EK_IDENT:
   if b=v.binding(e.s):
    if b.has_vec_elem: return b.vec_elem
-   if ty=go_vec_type_element(tree,b.ty): return ty
+   elem=go_vec_type_element(tree,b.ty,explicit_only=explicit_only)
+   if elem!=NO: return elem
+   if !explicit_only&&!b.written_type&&b.has_initial&&b.initial<id: return go_vec_element_expr(v,b.initial,false)
  if e.kind==EK_CALL:
-  elem=view_vec.factory(v,e)
+  elem=view_vec.factory(v,e,write=explicit_only)
   if elem!=NO: return elem
+  f=exprs[e.a]
+  if e.ival==0&&f.kind==EK_FIELD&&f.s=="take"&&f.a<id: return go_vec_element_expr(v,f.a,explicit_only)
  ty=expr_type(v,id)
- go_vec_type_element(tree,ty)
+ go_vec_type_element(tree,ty,explicit_only=explicit_only)
+
+// A generated task name has no source token or keyword substitution.
+pkg put_task(use v *View,slot uint) uses alloc:
+ for i..py_tasks[slot].name.len:
+  ch=py_tasks[slot].name[i]
+  out.push_byte(ch)
 
 pkg put_temp(use v *View,slot uint,at uint=NO,size uint=0) uses alloc:
  if track_sites&&at!=NO: sites.push(Site{out.len at size source_names[slot].len})

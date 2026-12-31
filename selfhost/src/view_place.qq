@@ -26,6 +26,8 @@ pkg update_local(use v *View,name str,id,elem uint) uint:
   slot=names.len-1-i
   if names[slot].name!=name: continue
   if guard_facts: view_guard.reassign_local(v,slot,id)
+  pairs=view_loop.entry_pairs(v,id)
+  view_member.bind_entries(&names[slot],pairs)
   names[slot].initial=id;names[slot].has_initial=true
   names[slot].vec_elem=elem;names[slot].has_vec_elem=elem!=NO
   return slot
