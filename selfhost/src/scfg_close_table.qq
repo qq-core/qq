@@ -5,8 +5,8 @@ import ast.*;import tys.*;import scfg_ir.*;import std/vec
 _MAX_OPS=128
 
 struct _View: array,start,len uint
-struct _Binding: local uint,view _View,literal uint
-struct _Write: array,index,value uint
+struct _Binding: local uint,view _View,literal_op uint
+struct _Write: array,index,op uint
 struct _Index: id,base,at uint
 
 _local(sm *Sema,cfg const *Scfg,id uint) uint:
@@ -25,28 +25,29 @@ _view(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,id,elem uint) _View
  for i..bindings.len:
   b=(*bindings)[i]
   if b.local!=key||b.view.array==NO: continue
-  if ty.kind==K_SLICE&&b.literal==NO: return b.view
-  if ty.kind==K_ARRAY&&b.literal!=NO&&ty.b==b.view.len: return b.view
+  if ty.kind==K_SLICE&&b.literal_op==NO: return b.view
+  if ty.kind==K_ARRAY&&b.literal_op!=NO&&ty.b==b.view.len: return b.view
  _View{array=NO}
 
-_binding(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,dst,id,elem uint) _Binding:
- unknown=_Binding{local=dst view=_View{array=NO} literal=NO}
+_binding(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,dst,op,elem uint) _Binding:
+ id=cfg.ops[op].origin_expr
+ unknown=_Binding{local=dst view=_View{array=NO} literal_op=NO}
  if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: return unknown
  ex=sm.ctx.exprs[id]
  ty=sm.tys[sm.einfo[id].ty]
  if ty.a!=elem: return unknown
  if ex.kind==EK_ARRAY&&ty.kind==K_ARRAY&&ty.b==ex.b:
-  return _Binding{local=dst view=_View{array=dst len=ty.b} literal=id}
+  return _Binding{local=dst view=_View{array=dst len=ty.b} literal_op=op}
  if ty.kind!=K_SLICE: return unknown
  if ex.kind==EK_IDENT:
-  return _Binding{local=dst view=_view(sm,cfg,bindings,id,elem) literal=NO}
+  return _Binding{local=dst view=_view(sm,cfg,bindings,id,elem) literal_op=NO}
  if ex.kind!=EK_SLICE: return unknown
  v=_view(sm,cfg,bindings,ex.a,elem)
  if v.array==NO: return unknown
  start=if ex.b==NO: 0 else: _number(sm,ex.b)
  end=if ex.c==NO: v.len else: _number(sm,ex.c)
  if start==NO||end==NO||start>end||end>v.len: return unknown
- _Binding{local=dst view=_View{array=v.array start=v.start+start len=end-start} literal=NO}
+ _Binding{local=dst view=_View{array=v.array start=v.start+start len=end-start} literal_op=NO}
 
 _index(sm *Sema,cfg const *Scfg,pid uint) _Index:
  missing=_Index{id=NO}
@@ -61,14 +62,7 @@ _index(sm *Sema,cfg const *Scfg,pid uint) _Index:
  if at==NO: return missing
  _Index{pr.origin_expr,ex.a,at}
 
-_bind(bindings *Vec<_Binding>,writes *Vec<_Write>,b _Binding) uses alloc:
- n=0
- for i..writes.len:
-  w=(*writes)[i]
-  if w.array!=b.local:
-   (*writes)[n]=w
-   n++
- writes.truncate(n)
+_bind(bindings *Vec<_Binding>,b _Binding) uses alloc:
  found=NO
  for i..bindings.len:
   if (*bindings)[i].local==b.local: found=i
@@ -92,7 +86,7 @@ _slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
    if op.target!=0&&op.target!=NO: return NO
    if op.src<cfg.places.len&&cfg.places[op.src].root_kind==SC_ROOT_LOCAL:
     if cfg.places[op.src].projection_n!=0: return NO
-    _bind(&bindings,&writes,_Binding{local=root_key(cfg,op.src) view=_View{array=NO} literal=NO})
+    _bind(&bindings,_Binding{local=root_key(cfg,op.src) view=_View{array=NO} literal_op=NO})
   if op.dst>=cfg.places.len: return NO
   dst=cfg.places[op.dst]
   if dst.root_kind==SC_ROOT_TEMP:
@@ -102,28 +96,30 @@ _slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
   assign=op.kind==SC_ASSIGN&&op.subkind==1&&op.flags==0&&op.origin_expr!=NO
   if dst.projection_n==0:
    key=root_key(cfg,op.dst)
-   b=_Binding{local=key view=_View{array=NO} literal=NO}
-   if assign: b=_binding(sm,cfg,&bindings,key,op.origin_expr,elem)
-   _bind(&bindings,&writes,b)
+   b=_Binding{local=key view=_View{array=NO} literal_op=NO}
+   if assign: b=_binding(sm,cfg,&bindings,key,i,elem)
+   _bind(&bindings,b)
   else:
    if !assign: return NO
    ix=_index(sm,cfg,op.dst)
    if ix.id==NO: return NO
    v=_view(sm,cfg,&bindings,ix.base,elem)
    if v.array==NO||ix.at>=v.len: return NO
-   writes.push(_Write{v.array,v.start+ix.at,op.origin_expr})
+   writes.push(_Write{v.array,v.start+ix.at,i})
  v=_view(sm,cfg,&bindings,base,elem)
  if v.array==NO||at>=v.len: return NO
  absolute=v.start+at
  for i..bindings.len:
   b=bindings[i]
-  if b.local!=v.array||b.literal==NO: continue
+  if b.local!=v.array||b.literal_op==NO: continue
   j=writes.len
   while j>0:
    j--
    w=writes[j]
-   if w.array==v.array&&w.index==absolute: return w.value
-  ex=sm.ctx.exprs[b.literal]
+   // Only writes after the current array literal belong to this binding.
+   if w.op<=b.literal_op: break
+   if w.array==v.array&&w.index==absolute: return cfg.ops[w.op].origin_expr
+  ex=sm.ctx.exprs[cfg.ops[b.literal_op].origin_expr]
   if absolute<ex.b: return sm.ctx.ids[ex.a+absolute]
   break
  NO
