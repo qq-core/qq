@@ -83,6 +83,9 @@ def replay(trial):
             'an exact hit ran emission or rewrote the image')
 
     records = trial.records(pin=True)
+    change(trial.core, CORE.replace('K=5', 'K=5 // initial').replace('"ab"', '"gh"'))
+    same(trial, 134)
+    require(trial.records() == records, 'a shifted string edit replaced the checked graph')
     for literal, result in [('cd', 130), ('efg', 132)]:
         change(trial.core, CORE.replace('"ab"', f'"{literal}"'))
         reference = same(trial, result)
@@ -274,6 +277,17 @@ def edit_order(trial):
         change(trial.core, core.replace('const K=5', 'const K=5 // default'))
         require(same(trial, result) == edited and stamp(overlay) == before and trial.records() == records,
                 'the order of modules changed which edit was replayed')
+
+    # A missing later module forces recovery after the edited file was loaded.
+    change(trial.core, core)
+    change(leaf, label)
+    current = source.replace('/// Main', '/// Main entry point').replace('"ab"', '"gh"')
+    change(trial.main, current)
+    tail, = (p for p in images(trial, 'qmi') if label.encode() in p.read_bytes())
+    tail.unlink()
+    same(trial, 134)
+    require(any(current.encode() in p.read_bytes() for p in images(trial, 'qmi')),
+            'recovery stored the old comment with the new source digest')
 
 
 def same_file(trial):

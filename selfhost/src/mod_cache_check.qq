@@ -85,22 +85,22 @@ TokenPair._matches(x,y str,mode _Match) bool:
 // A comment can move a literal within its own file. Rebuild the
 // single-token edit at its original offset and check the resulting source
 // again. This keeps token boundaries, whitespace flags and trap sites exact.
-_image_source(sp *Pool,x,y,selected str) str uses io alloc mem:
+_image_source(sp *Pool,x,y str) (bool,str) uses io alloc mem:
  use pair=TokenPair{ctx=ast.ctx_new()}
- if !pair.scan(x,y): return selected
- if pair._matches(x,y,_Match.Image): return ""
+ if !pair.scan(x,y): return (false,"")
+ if pair._matches(x,y,_Match.Image): return (true,"")
  for i,a in pair.before:
   if !(a.kind in tok.TK_INT,tok.TK_STR): continue
   b=pair.after[i]
-  if a.kind!=b.kind: return selected
+  if a.kind!=b.kind: return (false,"")
   p,q=(a.start+a.len,b.start+b.len)
-  if p>x.len||q>y.len: return selected
+  if p>x.len||q>y.len: return (false,"")
   if x[a.start..p]==y[b.start..q]: continue
-  if a.start==b.start&&x[..a.start]==y[..b.start]&&x[p..]==y[q..]: return selected
+  if a.start==b.start&&x[..a.start]==y[..b.start]&&x[p..]==y[q..]: return (false,"")
   code=join3(sp,x[..a.start],y[b.start..q],x[p..])
-  if _same_tokens(code,y,_Match.Image): return _src(sp,ast.File{src=code})
+  if _same_tokens(code,y,_Match.Image): return (false,code)
   break
- selected
+ (false,"")
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
@@ -325,7 +325,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
- text,payload=("","")
+ text,payload,layout=("","","")
  if fi!=ast.NO:
   data=changed.as_str()
   src=bytes.reader(data)
@@ -336,12 +336,15 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
   if origin.image_miss:
    if files=request:
     prior=mod_cache_reach.Origin{=stamp}
-    source=_image_source(sp,text,ctx.files[fi].src,selected)
-    original=source.len==0
+    original,code=_image_source(sp,text,ctx.files[fi].src)
+    if code.len!=0:
+     selected=_src(sp,ast.File{src=code})
+     // A fresh parse can use the same layout as the single edit.
+     if hashes.len!=0&&plan.boundaries.len==0: layout=code
     // Every other edited file passed the token check.
-    if !original&&(mixed||source!=selected):
+    if !original&&(mixed||code.len!=0):
      single=crypto.sha256_init()
-     _difference(&single,fi,source)
+     _difference(&single,fi,selected)
      prior.edited=true
      prior.overlay=single.finish_bytes()
     if files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
@@ -349,10 +352,11 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
      return true
     if original&&mode==_Match.Image: return false
     if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
- if mode==_Match.Image:
+ if mode==_Match.Image||layout.len!=0:
   files=request else return false
   if files.len==0||hashes.len==0||plan.boundaries.len!=0: return false
   if !_layout(sp,&dir,&rows,key,hashes,fi): return false
+  if layout.len!=0: live.sm.ctx.files[fi].src=layout
  if hashes.len!=0&&plan.boundaries.len==0&&!mod_cache_load.parse(live.sm.ctx,plan,&current): return false
  if fi!=ast.NO:
   if !mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none):
@@ -402,6 +406,8 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
   live.sm.tys.clear()
   live.sm.tids.clear()
   if _replay(plan,sp,key,native,unchecked,request,hashes): return
+  // The loader restores every file, including the edited one.
+  if current.len!=0: parser.file=ast.NO
   mod_cache_load.restore(live.sm.ctx,&current)
   parser.recover(live.sm.ctx)
   live.clear_inc()
