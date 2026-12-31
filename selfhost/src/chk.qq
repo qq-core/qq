@@ -38,9 +38,9 @@ struct FnCtx:
  sole_write bool; catch_tag str
  report, in_fp, old_sil, need_rep, loop_break, in_defer, in_ens, in_trust, has_trust, has_arena_trust, called_extern, in_inf_ret_tail, discard_tail, in_probe, warn_leaks bool
  ret_lid,ens_limit,tail_mode uint // Peer inference and an enclosing handler follow the block result.
- cg_head, eff_head Vec<uint>
- cg_edges Vec<CgEdge>
- eff_edges Vec<EffEdge>
+ audit_sites ?*pkg_audit_effects.Calls
+ cg_head,eff_head Vec<uint>
+ cg_edges Vec<CgEdge>;eff_edges Vec<EffEdge>
  capture_revs,revised_callbacks Vec<uint>
  probe_named_arg,probe_named_fid uint
  body_effects Vec<BodyEffects>
@@ -95,7 +95,7 @@ check(ctx *Ctx) Sema uses alloc mem io: check_ex(ctx,false,false,false,0)
 check_ex(ctx *Ctx, warn_leaks, freestanding, has_sl bool, stack_limit uint, safety_cfg_cutover bool=false, library_mode bool=false) Sema uses alloc mem io { sm=sema_new(ctx); sm.library_mode=library_mode; check_into(&sm,warn_leaks,freestanding,has_sl,stack_limit,safety_cfg_cutover=safety_cfg_cutover); sm }
 
 check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?*ownership.Flows=none,
- base ?*Baseline=none,safety_cfg_cutover bool=false,audit_init_slots ?*Vec<chk_global.Slots>=none) uses alloc mem io:
+ base ?*Baseline=none,safety_cfg_cutover bool=false,audit_init_slots ?*Vec<chk_global.Slots> =none,audit_writes ?*pkg_audit_effects.Summary=none) uses alloc mem io:
  sm.freestanding=freestanding
  coll.reg_mods(sm); dup = coll.reg_shells(sm)
  aliases=err_alias.prepare(sm)
@@ -104,8 +104,8 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  _=consts.step_consts(sm, dup[..], true); _=err_alias.apply(sm,&aliases,true); aliases.close()
  coll.reg_vals_fns(sm, dup[..]); dup.close()
  imports.validate_imports(sm); sm.sync_tables()
- fc = _new_fctx(sm); saw_diag = vec.zeros<byte>(fc.sm.fns.len)
- fc.collect_views=safety_cfg_cutover
+ use sites=pkg_audit_effects.Calls{};fc=_new_fctx(sm,if audit_writes!=none: &sites else: none)
+ saw_diag=vec.zeros<byte>(fc.sm.fns.len);fc.collect_views=safety_cfg_cutover
  old_sil = fc.sm.ctx.silent; fc.old_sil = old_sil; fc.sm.ctx.silent = true; fc.in_fp = true; mr0 = fc.sm.mono_rep.len
  ok=infer_bodies.run(&fc,&saw_diag,base=base)
  any_mono = fc.sm.mono_rep.len > mr0
@@ -163,6 +163,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   erased.check_bounds(&fc)
   try_edits.finish(&fc)
   callback_diag.finish(&fc)
+  if writes=audit_writes: writes.summarize(&fc,&sites,valid)
   diag_ownership.flush(fc.sm.ctx,output)
   for fi2..fc.sm.fns.len: report_miss_eff(&fc, fi2)
   eff_blame.report_iface_effects(&fc)
@@ -259,14 +260,13 @@ _recheck(fc *FnCtx,replay const *Vec<byte>,from,end uint,all bool) uses alloc me
  for fi in from..end:
   if all||fi>=replay.len||replay[fi]!=0: _=check_fn(fc,fi)
 
-_new_fctx(sm *Sema) FnCtx uses alloc mem:
+_new_fctx(sm *Sema,audit_sites ?*pkg_audit_effects.Calls) FnCtx uses alloc mem:
  nf = sm.fns.len; cap_m = if nf > 64: nf * 3 + sm.ctx.cargs.len / 8 else: 0
  if cap_m > nf * 6: cap_m = nf * 6
- FnCtx{=sm parsed_exprs=sm.ctx.exprs.len fn_id=NO recv=NO scopes=vec.with_cap<ScopeVar>(32)
+ FnCtx{=sm =audit_sites parsed_exprs=sm.ctx.exprs.len fn_id=NO recv=NO scopes=vec.with_cap<ScopeVar>(32)
   last_glob=NO inf_ret=T_VOID ret_lid=NO track_callback_arguments=true
   cg_head=vec.with_cap<uint>(nf) eff_head=vec.with_cap<uint>(nf)
-  cg_edges=vec.with_cap<CgEdge>(cap_m) eff_edges=vec.with_cap<EffEdge>(cap_m)
-  edge_seen=map.u64_with_cap(cap_m)}
+  cg_edges=vec.with_cap<CgEdge>(cap_m) eff_edges=vec.with_cap<EffEdge>(cap_m) edge_seen=map.u64_with_cap(cap_m)}
 _check_externs(fc *FnCtx, rep bool):
  sm = fc.sm
  for xi..sm.externs.len:
@@ -360,8 +360,8 @@ check_trust(fc *FnCtx, s, n, tail_exp uint, is_arena bool) uint uses alloc mem i
  if is_arena: fc.has_arena_trust = true
  fc.push_scope(); res = check_block(fc, s, n, tail_exp); fc.pop_scope()
  if !fc.in_probe:
-  fc.sole_write = !fc.has_trust && fstr.sync_write(fc.sm,s,n)
-  fc.has_trust = true
+  if writes=fc.audit_sites: writes.trust_effects(fc.fn_id,fc.eff)
+  fc.sole_write=!fc.has_trust&&fstr.sync_write(fc.sm,s,n);fc.has_trust=true
  fc.eff = pe | (fc.eff & (~EFF_MEM)); fc.in_trust = pt; res
 
 check_block(fc *FnCtx, s uint, n uint, tail_exp uint) uint uses alloc mem io:

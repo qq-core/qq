@@ -10,7 +10,7 @@ from pkg_audit_fixture import AuditProject
 from test_pkg_audit_global_storage import _MOUNTS, _run
 from test_pkg_audit_routes import ROOT, _RECEIVER_IMPORTS, packages
 
-_ENTRY = """main() uint uses mem state:
+_ENTRY = """main() uint uses mem state io:
  n=9
  p=&n
  _=a.safe(p)+b.safe(p)+c.safe(p)
@@ -58,7 +58,128 @@ _BETWEEN = """keeper=Keeper{1}
  idle.tick()
  w[1]=a.make()
  """
+
+
+def _unknown(kind, param, body, arg, effects, routes, *, callback="replace", extra="", setup=""):
+    ty = f"{kind}({param.split(' ', 1)[1]})"
+    decl = f"""iface Pick: get(f {ty}) {ty}
+struct Picker: tag uint
+Picker.get(f {ty}) {ty}: f
+{extra}replace({param}){effects}:
+ {body}
+"""
+    call = f"""{setup}h=Picker{{1}}
+ picker=(&h) as Pick
+ cb=picker.get({callback})
+ cb({arg})
+ """
+    tail = _AT if routes == "abc" else "w[1].read(p)\n"
+    action = "write" if routes == "abc" else "read"
+    return f"opaque {kind} {action} through {param}{effects}", decl, call + tail, routes
+
+
+def _adapted():
+    ty = "Fn([]byte, const *a.R)"
+    decl = f"""iface Pick: get(f {ty}) {ty}
+struct Picker: tag uint
+Picker.get(f {ty}) {ty}: f
+observe(input []byte, dst const *a.R): _=dst
+replace(input const []byte, dst const *a.R):
+ trust {{ q=(dst as uint) as *a.R; *q=b.R{{7}} }}
+"""
+    call = f"""unused {ty}=observe
+ _=unused
+ h=Picker{{1}}
+ picker=(&h) as Pick
+ cb=picker.get(replace)
+ data=[0 as byte]
+ cb(data[..],&w[1])
+ """
+    return "adapted const slice with a second pointer", decl, call + _AT, "abc"
+
+
+def _fallible(kind, write):
+    # The return representation is shared. Only the second signature can write.
+    ty = kind + "(const *a.R) uint!"
+    decl = f"""iface Pick:
+ get(f {ty}first) ({ty}first)
+ put(f {ty}second) ({ty}second)
+struct Picker: tag uint
+Picker.get(f {ty}first) ({ty}first): f
+Picker.put(f {ty}second) ({ty}second): f
+observe(dst const *a.R) uint!first:
+ if dst.x==42: fail first
+ dst.x
+replace(dst const *a.R) uint!second:
+ if dst.x==42: fail second
+ trust {{ q=(dst as uint) as *a.R; *q=b.R{{7}} }}
+ dst.x
+"""
+    dest = "w[1]" if write else "other"
+    call = f"""h=Picker{{1}}
+ picker=(&h) as Pick
+ read=picker.get(observe)
+ h2=Picker{{2}}
+ writer=(&h2) as Pick
+ change=writer.put(replace)
+ other=c.make()
+ _=read(&w[1]) catch {{first: 0}}
+ _=change(&{dest}) catch {{second: 0}}
+ """
+    tail = _AT if write else "w[1].read(p)\n"
+    return f"fallible {kind} write to {dest}", decl, call + tail, "abc" if write else "a"
+
+
+_SYNC = """iface Set: apply(dst const *a.R) int uses io
+struct Setter: tag uint
+Setter.apply(dst const *a.R) int uses io: trust { write_fd(1,"".ptr,0) }
+"""
+_SYNC_CALL = """h=Setter{1}
+ s=(&h) as Set
+ _=s.apply(&w[1])
+ w[1].read(p)
+"""
+
+
+def _opaque_cases():
+    for kind in ("fn", "Fn"):
+        yield _fallible(kind, False)
+        yield _fallible(kind, True)
+    yield "synchronous output with a const pointer", _SYNC, _SYNC_CALL, "a"
+    for param, body, arg in ((_CONST_PTR, _REPLACE_PTR, "&w[1]"), (_CONST_SLICE, _REPLACE_SLICE, "w[1..2]")):
+        wrapped = "trust { " + body.replace("\n ", "; ") + " }"
+        yield _unknown("fn", param, body, arg, " uses mem", "abc")
+        for kind in ("fn", "Fn"):
+            yield _unknown(kind, param, wrapped, arg, "", "abc")
+            yield _unknown(kind, param, "_=dst", arg, "", "a")
+        yield ("interface with trusted helper " + param,
+               _method(param, "", "forward(dst)") + f"forward({param}): {wrapped}\n", _setter(_AT, arg), "abc")
+        call = "step0(" + arg + ")\n "
+        yield ("deep trusted body " + param, _deep(wrapped, param, "dst", ""), call + _AT, "abc")
+        yield ("deep read " + param, _deep("_=dst", param, "dst", ""), call + "w[1].read(p)\n", "a")
+        sig = param.split(" ", 1)[1]
+        for invoke in (False, True):
+            use = "view(dst)" if invoke else "_=view\n _=dst"
+            helper = "_=dst" if invoke else "trust { _=dst }"
+            decl = _method(param, "", f"view fn({sig})=observe\n {use}") + f"observe({param}): {helper}\n"
+            label = "nested read through " if invoke else "uncalled function value with "
+            yield label + param, decl, _setter("w[1].read(p)\n", arg), "a"
+        yield ("read-only trust block " + param, _method(param, "", "trust { _=dst }"),
+               _setter("w[1].read(p)\n", arg), "a")
+        if param == _CONST_PTR:
+            _, decl, call, routes = _unknown("Fn", param, "_=dst", arg, "", "a",
+                                            extra=f"other({param}) uses mem: _=dst\n",
+                                            setup="other_fn fn(const *a.R)=other\n _=other_fn\n ")
+            yield "pure closure excludes a wider function", decl, call, routes
+        else:
+            _, decl, call, routes = _unknown("Fn", param, "_=dst", arg, "", "abc", setup="m=7\n ",
+                                            callback="|dst| { _=m; " + wrapped + " }")
+            yield "capturing closure writes through a const slice", decl, call, routes
+
+
 _CASES = (
+    *_opaque_cases(),
+    _adapted(),
     ("possible old global address survives another stateful call",
      _NESTED + _IDLE + _method("", " uses mem state", _SET_NESTED), _SAVED + _BETWEEN + _setter(_AT), "abc"),
     ("interface reads a global address", _GLOBAL + _method("", " uses mem state", _SET_GLOBAL),

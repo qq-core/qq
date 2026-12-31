@@ -63,8 +63,7 @@ check_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint,literal_hint bool) uint 
  id=site.id
  if ex.c>0: return _check_gen_call(fc,site,ex,exp)
  // Try implicit type arguments before checking the callee as a value.
- cid=ex.a
- kind=fc.sm.ctx.exprs[cid].kind
+ cid=ex.a;kind=fc.sm.ctx.exprs[cid].kind
  if kind==EK_IDENT:
   name=fc.sm.ctx.exprs[cid].s
   gf=fc.sm.may_be_gfn(name)
@@ -76,8 +75,8 @@ check_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint,literal_hint bool) uint 
  // Only direct calls use the outer result type and handlers to resolve the callee.
  before=fc.sm.ctx.errs
  ct=if kind in EK_IDENT,EK_FIELD,EK_DOTIDENT: check_expr_m(fc,cid,exp,1,site) else: check_expr_m(fc,cid,NO,1)
- ci = fc.sm.einfo[ex.a]
- rk = ci.rk
+ ci=fc.sm.einfo[cid];rk=ci.rk
+ if sites=fc.audit_sites: if fc.report&&!fc.in_probe: sites.note(fc.sm,fc.fn_id,cid,ct)
  if rk == RK_FN || rk == RK_METHOD:
   return finish_fn_call(fc, id, ex, ci.r1)
  if rk == RK_EXTERN:

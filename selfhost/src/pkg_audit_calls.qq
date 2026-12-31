@@ -273,6 +273,7 @@ _invoke(w *Walk,t _Target,args,receiver uint) pkg_audit_frames.Outcome uses allo
 
 _opaque_invoke(r *Recorder,t _Target,args,receiver,effects uint,stateful bool) uses alloc mem:
  sm=r.fc.sm;f=sm.fns[t.fid]
+ effects|=pkg_audit_effects.target(sm,&r.routes.opaque,t.fid)
  use out=pkg_audit_opaque.init((effects&EFF_MEM)!=0)
  for i..origins.size(args):
   p=i+t.hidden
@@ -285,15 +286,12 @@ _opaque_invoke(r *Recorder,t _Target,args,receiver,effects uint,stateful bool) u
  out.finish(r,stateful)
 
 _opaque_effects(r *Recorder,id uint) uint:
- sm=r.fc.sm;ce=sm.einfo[sm.ctx.exprs[id].a]
+ sm=r.fc.sm;callee=sm.ctx.exprs[id].a;ce=sm.einfo[callee]
  // The foreign signature supplies its own read-only parameter contract.
  if ce.rk==RK_EXTERN: return sm.externs[ce.r1].eff&EFF_STATE
- if ce.rk==RK_IFACE_CALL: return sm.imethods[sm.ifaces[ce.r1].im_s+ce.r2].eff
- if ce.ty<sm.tys.len:
-  ty=sm.tys[ce.ty]
-  if ty.kind==K_CLOSURE: return clos_eff(ty)
-  if ty.kind==K_FNPTR&&r.overlap&&safety_flags.fnptr_uses_state(sm,ce.ty): return EFF_STATE
- 0
+ if !r.overlap: return 0
+ if ce.rk!=RK_IFACE_CALL&&(ce.ty>=sm.tys.len||!(sm.tys[ce.ty].kind in K_CLOSURE,K_FNPTR)): return 0
+ pkg_audit_effects.call(sm,&r.routes.opaque,callee)
 
 _opaque_call(r *Recorder,id,args,receiver uint) uses alloc:
  sm=r.fc.sm;effects=_opaque_effects(r,id)

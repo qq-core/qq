@@ -17,6 +17,7 @@ pkg struct Routes:
  mounts Vec<_Mount>
  home,selected,first Vec<uint>
  reached Vec<bool>
+ opaque pkg_audit_effects.Summary
  init_slots Vec<chk_global.Slots>
  overlap bool
 
@@ -26,6 +27,7 @@ Routes.close() uses alloc:
  selected.close()
  first.close()
  reached.close()
+ opaque.close()
  init_slots.close()
 
 // Store one package-relative file per grant while the resolver still owns
@@ -91,7 +93,10 @@ collect(sp *Pool,project str,rows *Vec<Row>,err *str) bool uses alloc mem io:
   *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_load"
   return false
  sm=tys.sema_new(&ctx)
- chk.check_into(&sm,false,false,false,0,audit_init_slots=if routes.overlap: &routes.init_slots else: none)
+ writes=pkg_audit_effects.init()
+ chk.check_into(&sm,false,false,false,0,audit_init_slots=if routes.overlap: &routes.init_slots else: none,
+  audit_writes=if routes.overlap: &writes else: none)
+ routes.opaque=writes
  if ctx.errs!=0:
   *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_check"
   return false

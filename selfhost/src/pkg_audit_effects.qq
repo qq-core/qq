@@ -1,0 +1,128 @@
+/// Possible writes through read-only arguments of calls the audit cannot enter.
+import ast.*
+import tys.*
+
+struct _Site: caller,callee uint
+pkg struct Calls: sites Vec<_Site>,trusted Vec<uint>
+Calls.close() uses alloc {sites.close();trusted.close()}
+
+pkg struct Summary:
+ functions uint
+ by_callee map.U64Map
+ effects Vec<uint>
+
+pkg init() Summary: Summary{by_callee=map.u64_new_fast()}
+
+Summary.close() uses alloc:
+ by_callee.close()
+ effects.close()
+
+pkg Calls.note(sm const *Sema,caller,callee,ty uint) uses alloc:
+ rk=sm.einfo[callee].rk
+ if rk in RK_FN,RK_METHOD,RK_EXTERN: return
+ if rk==RK_IFACE_CALL||(ty<sm.tys.len&&(sm.tys[ty].kind in K_CLOSURE,K_FNPTR)):
+  sites.push(_Site{caller callee})
+
+pkg Calls.trust_effects(caller,mask uint) uses alloc:
+ if caller!=NO&&(mask&EFF_MEM)!=0: trusted.push(caller)
+
+// Direct functions and indirect signatures share a reverse worklist. Retain
+// actual calls, excluding edges used only to infer the type of a reference.
+struct _Graph: head,dispatch Vec<uint>,edges Vec<chk.CgEdge>
+_Graph.close() uses alloc {head.close();dispatch.close();edges.close()}
+
+_Graph.link(caller,callee uint) uses alloc:
+ edges.push(chk.CgEdge{caller head[callee]})
+ head[callee]=edges.len-1
+
+_method(sm const *Sema,g *_Graph,node,iid,slot uint) uint uses alloc:
+ effects=sm.imethods[sm.ifaces[iid].im_s+slot].eff
+ if (effects&EFF_MEM)!=0: return effects
+ found=false
+ for impl in sm.iimpls:
+  if impl.iid!=iid: continue
+  found=true
+  g.link(node,borrowed_call.logical_target(sm,sm.tids[impl.fids_s+slot]))
+ if found: effects else: effects|EFF_MEM
+
+_callback(sm const *Sema,g *_Graph,node,ty uint) uint uses alloc:
+ t=sm.tys[ty]
+ cl=t.kind==K_CLOSURE
+ effects=if cl: clos_eff(t) else: 0
+ if cl&&(effects&EFF_MEM)!=0: return effects
+ found=false
+ sites=safety_flags.CallbackSites{}
+ while id=sites.next(sm):
+  e=sm.einfo[id]
+  if e.r1>=sm.fns.len||(e.rk!=RK_FNVAL&&(!cl||e.rk!=RK_CLOSURE)): continue
+  fid=borrowed_call.logical_target(sm,e.r1)
+  hidden=if e.rk==RK_CLOSURE&&fid==e.r1: 1 else: 0
+  if !safety_flags.callback_matches(sm,ty,fid,hidden): continue
+  found=true
+  g.link(node,fid)
+  if !cl: effects|=forward.erased_effects(sm,fid)&EFF_STATE
+ if found: effects else: effects|EFF_MEM
+
+Summary._resolve(sm const *Sema,g *_Graph,ce ExprInfo) uint uses alloc:
+ key=if ce.rk==RK_IFACE_CALL: sm.ifaces[ce.r1].im_s+ce.r2 else: sm.imethods.len+ce.ty
+ if g.dispatch[key]!=NO: return g.dispatch[key]
+ node=effects.len
+ g.dispatch[key]=node
+ g.head.push(NO)
+ mask=if ce.rk==RK_IFACE_CALL: _method(sm,g,node,ce.r1,ce.r2) else: _callback(sm,g,node,ce.ty)
+ effects.push(mask)
+ node
+
+// A trust block can discharge the public memory effect without making a
+// caller read-only. Propagate that distinction once, including call cycles.
+pkg Summary.summarize(fc const *chk.FnCtx,calls const *Calls,valid bool) uses alloc:
+ if !valid||fc.sm.ctx.errs!=0: return
+ sm const *Sema=fc.sm;nf=sm.fns.len
+ functions=nf
+ effects.reset_zeros(nf)
+ use g=_Graph{}
+ g.head.grow_fill(nf,NO)
+ if calls.sites.len!=0: g.dispatch.grow_fill(sm.imethods.len+sm.tys.len,NO)
+ use indirect=vec.zeros<bool>(nf)
+ for i..calls.sites.len:
+  site=calls.sites[i]
+  if site.callee>=sm.einfo.len: continue
+  ce=sm.einfo[site.callee]
+  if ce.rk!=RK_IFACE_CALL&&(ce.ty>=sm.tys.len||!(sm.tys[ce.ty].kind in K_CLOSURE,K_FNPTR)): continue
+  node=_resolve(sm,&g,ce)
+  // Lowering can give different fallible signatures the same result pair.
+  // The original callee expression survives that change of type.
+  by_callee.set(site.callee,node)
+  if site.caller<nf:
+   indirect[site.caller]=true
+   g.link(site.caller,node)
+ for fid..nf:
+  f=&sm.fns[fid]
+  effects[fid]=forward.erased_effects(sm,fid)
+  if f.has_arena_trust||(f.has_ind_call&&!indirect[fid]): effects[fid]|=EFF_MEM
+  if fid>=fc.eff_head.len: continue
+  i=fc.eff_head[fid]
+  while i!=NO:
+   edge=fc.eff_edges[i];i=edge.next
+   g.link(fid,edge.callee)
+ for fid in calls.trusted: if fid<nf&&!sm.fns[fid].sole_write: effects[fid]|=EFF_MEM
+ use work=vec.new<uint>()
+ for id,mask in effects: if (mask&EFF_MEM)!=0: work.push(id)
+ while id=work.pop():
+  i=g.head[id]
+  while i!=NO:
+   edge=g.edges[i];i=edge.next
+   if (effects[edge.caller]&EFF_MEM)!=0: continue
+   effects[edge.caller]|=EFF_MEM
+   work.push(edge.caller)
+
+pkg target(sm const *Sema,s const *Summary,fid uint) uint:
+ source=borrowed_call.logical_target(sm,fid)
+ if source<s.functions: s.effects[source] else: forward.erased_effects(sm,source)|EFF_MEM
+
+pkg call(sm *Sema,s const *Summary,callee uint) uint:
+ if node=s.by_callee.get(callee): return s.effects[node]
+ ce=sm.einfo[callee]
+ if ce.rk==RK_IFACE_CALL: return sm.imethods[sm.ifaces[ce.r1].im_s+ce.r2].eff|EFF_MEM
+ if sm.tys[ce.ty].kind==K_CLOSURE: return clos_eff(sm.tys[ce.ty])|EFF_MEM
+ if safety_flags.fnptr_uses_state(sm,ce.ty): EFF_MEM|EFF_STATE else: EFF_MEM

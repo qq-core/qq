@@ -254,21 +254,26 @@ pkg CallbackSites.next(sm const *Sema) ?uint:
  bits&=bits-1
  if id>=sm.einfo.len: none else: id
 
+// Closure thunks receive a hidden environment before the declared inputs.
+pkg callback_matches(sm const *Sema,ty,fid uint,hidden uint=0) bool:
+ t=sm.tys[ty];f=&sm.fns[fid]
+ cl=t.kind==K_CLOSURE
+ ret=if cl: clos_ret(t) else: t.c
+ if f.recv!=NO||f.ret!=ret||f.par_n!=t.b+hidden||!erased.fits_callback_errors(sm,ty,f): return false
+ for pi..t.b:
+  param=sm.fparams[f.par_s+pi+hidden].ty
+  slot=sm.tids[t.a+pi]
+  if param!=slot&&(hidden!=0||!closure.fn_param_accepts(sm,param,slot)): return false
+ !cl||(forward.erased_effects(sm,fid)&EFF_ENF&~clos_eff(t))==0
+
 pkg fnptr_uses_state(sm *Sema, ty uint) bool:
- if sm.globals.len == 0 || ty >= sm.tys.len: return false
- t = &sm.tys[ty]
- if t.kind != K_FNPTR: return false
+ if sm.globals.len==0||ty>=sm.tys.len||sm.tys[ty].kind!=K_FNPTR: return false
  sites=CallbackSites{}
  while i=sites.next(sm):
-  ei = &sm.einfo[i]
-  if ei.rk != RK_FNVAL: continue
-  s = &sm.fns[borrowed_call.logical_target(sm,ei.r1)]
-  if (safety_util.fn_eff(*s) & EFF_STATE) == 0 || s.recv != NO || s.ret != t.c || s.par_n != t.b: continue
-  if !erased.fits_callback_errors(sm,ty,s): continue
-  ok = true
-  for pi..t.b:
-   if !closure.fn_param_accepts(sm, sm.fparams[s.par_s + pi].ty, sm.tids[t.a + pi]) { ok = false; break }
-  if ok: return true
+  ei=sm.einfo[i]
+  if ei.rk!=RK_FNVAL: continue
+  fid=borrowed_call.logical_target(sm,ei.r1)
+  if (safety_util.fn_eff(sm.fns[fid])&EFF_STATE)!=0&&callback_matches(sm,ty,fid): return true
  false
 
 pkg std_clone_payload(sm *Sema, fi uint) uint:
