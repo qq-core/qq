@@ -80,22 +80,13 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
    if op==I32_REINT_F32&&op2==I32_ST {ip[i].op=DEL;ip[i+1].op=0x38 as byte;ch=true;i+=2;continue}
    if (op==I64_LD8_U||op==I64_LD16_U||op==I64_LD32_U)&&op2==I32_WRAP&&i+2 < n&&ip[i+2].op==(I64_ZEXT32 as byte):
     ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   // Keep access width unchanged so memory-boundary traps survive narrowing.
-   if (op==I64_LD32_U||op==I64_LD32_S)&&ip[i].a <=2&&op2==I32_WRAP:
-    ip[i].op=I32_LD as byte;ip[i+1].op=DEL;ch=true;i+=2;continue
-   if I64_LD8_S<=op<=I64_LD16_U&&op2==I32_WRAP:
-    ip[i].op=(op-(I64_LD8_U-I32_LD8_U)) as byte;ip[i+1].op=DEL
-    ch=true;i+=2;continue
-   if op==I64_LD8_U&&op2==I64_EQZ:
-    if i+3 < n&&ip[i+2].op==(I32_EQZ as byte)&&(ip[i+3].op==(IF as byte)||ip[i+3].op==(BR_IF as byte)):
-     ip[i].op=I32_LD8_U as byte;ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-    ip[i].op=I32_LD8_U as byte;ip[i+1].op=I32_EQZ as byte;ch=true;i+=2;continue
+   if I64_LD8_S<=op<=I64_LD32_U&&mirv2_wasm_compare.narrow_load(ip,i,op,op2):
+    ch=true;i++;continue
    if is_bool_op(op)&&op2==I32_CONST&&(ip[i+1].a as i32)==1&&i+2 < n&&ip[i+2].op==(I32_AND as byte):
     ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   if op==I64_EQZ&&op2==I32_EQZ&&i+2 < n&&ip[i+2].op==(I32_EQZ as byte):
+   if (op==I64_EQZ||op==I32_EQZ)&&op2==I32_EQZ&&i+2 < n&&ip[i+2].op==(I32_EQZ as byte):
     ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   if (op==I32_EQZ&&op2==I32_EQZ&&i+2 < n&&
-    (ip[i+2].op==(IF as byte)||ip[i+2].op==(BR_IF as byte)||ip[i+2].op==(SELECT as byte))):
+   if op==I32_EQZ&&op2==I32_EQZ&&i+2<n&&(ip[i+2].op as uint in IF,BR_IF):
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
    if op2==I32_EQZ||(op2==I64_ZEXT32&&i+2<n&&ip[i+2].op==I64_EQZ as byte):
     ic=mirv2_wasm_compare.inv_icmp(op)
@@ -396,6 +387,7 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
  while i<n:
   w=trust {ip[i]};op=w.op as uint;i++
   if op==(DEL as uint): continue
+  if op==I32_EQZ&&i+1<n&&ins[i].op==I32_EQZ as byte&&ins[i+1].op==SELECT as byte {i++;continue}
   if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4):
    out.push_byte(w.op)
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}

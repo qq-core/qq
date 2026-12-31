@@ -32,7 +32,7 @@ _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
    if inv:
     ic=mirv2_wasm_compare.inv_icmp(prev)
     if ic!=0: ip[k - 1].op=ic as byte
-    elif prev==I32_EQZ&&k > i+3&&ip[k - 2].op==(I64_EQZ as byte): ip[k - 1].op=DEL
+    elif prev==I32_EQZ&&k > i+3&&(ip[k-2].op as uint in I32_EQZ,I64_EQZ): ip[k - 1].op=DEL
     else: return false
    ip[i].op=DEL;ip[i+1].op=DEL
    ip[k].op=if is64: I64_ZEXT32 as byte else: DEL
