@@ -136,10 +136,16 @@ impl Checker<'_> {
         if let Some(ty) = super::reflect::parse_rf_ty(n) { return ty; }
         if let Some(s) = subst && let Some(&t) = s.get(n) { return t; }
         match self.resolve_unqual_type(mi, n, span, report) {
-            Ok(Some(ty)) => ty,
-            Err(()) => self.types.error,
-            Ok(None) => { if report { self.diags.error("E102", span, format!("unknown type '{n}'")); } self.types.error }
+            Ok(Some(ty)) => return ty,
+            Ok(None) if report => {
+                let msg = if self.err_alias_target(mi, n).is_some() {
+                    format!("'{n}' names an error set. Write '!{n}' after the return type")
+                } else { format!("unknown type '{n}'") };
+                self.diags.error("E102", span, msg);
+            }
+            _ => {}
         }
+        self.types.error
     }
 
     pub(super) fn form_type_mode(&mut self, arena: &Arena, mi: usize, te: &TypeExpr, span: Span, subst: Option<&FxMap<String, TyId>>, (report, recover): (bool, bool)) -> TyId {

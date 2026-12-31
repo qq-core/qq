@@ -142,6 +142,16 @@ def alias_recovery(case, compilers):
         if rows != [("E011", 1, 13, message), ("E011", 3, 12, message)]:
             raise AssertionError((compiler, rows))
 
+    case.write_text("type Read = bad(uint)\nsource() Read: 0\nother() Missing: 0\n")
+    for compiler in compilers:
+        errors = json.loads(run(compiler, "check", "--json", case, status=1))["errors"]
+        rows = [(e["code"], e["line"], e["msg"]) for e in errors]
+        if rows != [
+            ("E102", 2, "'Read' names an error set. Write '!Read' after the return type"),
+            ("E102", 3, "unknown type 'Missing'"),
+        ]:
+            raise AssertionError((compiler, rows))
+
 
 def payload_binding_names(case, compilers):
     binding = "write only the payload type here. Bind the name in the catch arm"

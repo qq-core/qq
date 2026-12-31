@@ -78,7 +78,13 @@ resolve_named(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uint uses
  if sc!=NO: return sc
  ut=imports.resolve_unqual_ty(sm,mi,name,fi,ln,col,rep)
  if ut!=NO: return ut
- if rep: err_code(sm.ctx,"E102",fi,ln,col,join3(&sm.ctx.sp,"unknown type '",name,"'"))
+ if rep:
+  aid=imports.lookup_err_alias(sm,mi,name)
+  if aid!=NO&&aid!=imports.ERR_ALIAS_INVALID:
+   msg=f"'{name}' names an error set. Write '!{name}' after the return type"
+   text=sm.ctx.sp.take(&msg)
+   err_code(sm.ctx,"E102",fi,ln,col,text)
+  else: err_code(sm.ctx,"E102",fi,ln,col,join3(&sm.ctx.sp,"unknown type '",name,"'"))
  return T_ERR
 
 resolve_ty(sm *Sema,mi,te_id,ss,sn,fi,ln,col uint,rep bool,
