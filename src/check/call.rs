@@ -408,6 +408,11 @@ impl Checker<'_> {
     fn check_value_call(&mut self, ctx: &mut FnCtx, callee_ty: TyId, call: &CallSite<'_>, field_read: bool) -> TyId {
         if let Some(ret) = self.owned_call(ctx, callee_ty, call) { return ret; }
         if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) {
+            // A rejected type application cannot invoke the value or propagate its errors.
+            if !call.type_args.is_empty() {
+                self.non_generic(ctx, call);
+                return self.check_args_untyped(ctx, call);
+            }
             if ctx.report && let Some(f) = ctx.fn_id { self.fn_has_ind_call.insert(f); }
             self.note_fn_call(call.arena, ctx, call.callee);
         }
@@ -430,12 +435,17 @@ impl Checker<'_> {
             self.set_expr_err(call.id, tags);
             if ctx.report && !ctx.in_probe { self.read_callback(ctx, call.id, call.callee, callee_ty, call.span); }
         }
-        self.non_generic(ctx, call);
         ctx.used_effects = ctx.used_effects.union(ceff);
         let label = if matches!(self.types.get(callee_ty), Ty::Closure { .. }) { "closure" } else { "function pointer" };
         self.check_arity(ctx, label, n, call.args.len(), call.span);
         for (i, a) in call.args.iter().enumerate() {
-            let exp = (i < n).then(|| match self.types.get(callee_ty) { Ty::FnPtr { params, .. } | Ty::Closure { params, .. } => params[i], _ => unreachable!() });
+            let exp = if ctx.report && let Some(name) = &a.name {
+                let span = call.arena.get_expr(a.value).1;
+                self.diags.error("E121", span, format!("unknown named argument '{name}' in call to '{label}'"));
+                None
+            } else {
+                (i < n).then(|| match self.types.get(callee_ty) { Ty::FnPtr { params, .. } | Ty::Closure { params, .. } => params[i], _ => unreachable!() })
+            };
             let at = self.check_expr(call.arena, ctx, a.value, exp);
             if let Some(et) = exp {
                 let site = super::compat::ArgSite::Written(call.callee, i);

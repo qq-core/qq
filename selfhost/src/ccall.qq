@@ -95,14 +95,16 @@ check_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint,literal_hint bool) uint 
   if fid!=NO: return owned.check_call(fc,id,ex,fid)
  if cty.kind == K_FNPTR || cty.kind == K_CLOSURE:
   if fc.fn_id != NO: fc.sm.fns[fc.fn_id].has_ind_call = true
+  label=if cty.kind==K_CLOSURE: "closure" else: "function pointer"
+  if fc.report&&ex.ival!=cty.b: coll.arg_count(fc.sm.ctx,ex,label,cty.b)
   for i..ex.ival:
-   pt = if i < cty.b: fc.sm.tids[cty.a + i] else: NO
-   av = fc.sm.ctx.cargs[ex.d + i].val
-   at = check_expr(fc, av, pt)
-   if i + 1 < ex.ival: fstr.guard_arg(fc, av, ex.d + i + 1, ex.d + ex.ival)
-   if pt != NO: _check_arg(fc,av,at,pt,callee=ex.a,index=i)
-  if fc.report && ex.ival != cty.b:
-   coll.arg_count(fc.sm.ctx, ex, if cty.kind == K_CLOSURE: "closure" else: "function pointer", cty.b)
+   ca=fc.sm.ctx.cargs[ex.d+i]
+   pt=NO
+   if fc.report&&ca.has_name: coll.arg_error(fc.sm,ex,label,i,NO)
+   elif i<cty.b: pt=fc.sm.tids[cty.a+i]
+   at=check_expr(fc,ca.val,pt)
+   if i+1<ex.ival: fstr.guard_arg(fc,ca.val,ex.d+i+1,ex.d+ex.ival)
+   if pt!=NO: _check_arg(fc,ca.val,at,pt,callee=ex.a,index=i)
   if cty.kind==K_CLOSURE || cty.flag: return borrowed_call.check_call(fc,id,ex,ct)
   return cty.c
  if fc.report && ct!=T_ERR:
