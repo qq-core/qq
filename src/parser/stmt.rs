@@ -155,7 +155,7 @@ impl Parser<'_> {
     fn parse_expr_or_decl_stmt(&mut self, mut start: Span, scoped: bool) -> StmtId {
         if !scoped && let Some(done) = self.strip_local_prefix(&mut start) { return done; }
         if let Some(sid) = self.try_parse_unpack(start, false) { return sid; }
-        if let Some(sid) = self.try_parse_typed_decl(start, scoped) { return sid; }
+        if let Some(sid) = self.try_parse_typed_decl(start, scoped, None) { return sid; }
         if scoped { self.bump(); let e = self.parse_expr(); return self.stmt(Stmt::With(e), start); }
         let lhs = self.parse_expr();
         if self.eat(&TokKind::PlusPlus) { return self.stmt(Stmt::IncDec { target: lhs, inc: true }, start); }

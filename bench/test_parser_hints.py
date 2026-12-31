@@ -46,18 +46,23 @@ def local_const_recovery(exe: Path, source: Path) -> None:
  p const *uint = &n
  *p
 fast() uint { const WIDTH = 2; WIDTH }
+fn f() int:
+ const UNSET: int = -1
+ return UNSET
 """
     message = "declare constants at module scope or write 'name Type = value' for a local binding"
-    module = "const LIMIT uint = 10\nconst WIDTH = 2\n"
+    module = "const LIMIT uint = 10\nconst WIDTH = 2\nconst UNSET: int = -1\n"
     for flags in ((), ("--safety-cfg-cutover",)):
         source.write_text(text, encoding="utf-8")
         rc, row = run(exe, source, *flags)
         require(rc == 1 and diagnostic_signature(row) == [
-            ("E010", 2, 2, message), ("E010", 6, 15, message),
+            ("E010", 2, 2, message), ("E010", 6, 15, message), ("E010", 8, 2, message),
         ], (exe, row))
         require(all("fix" not in error for error in row["errors"]), (exe, row))
         local = text.replace("const LIMIT", "LIMIT").replace("const WIDTH =", "WIDTH uint =")
         global_ = module + text.replace(" const LIMIT uint = 10\n", "").replace("const WIDTH = 2; ", "")
+        local = local.replace("const UNSET:", "UNSET")
+        global_ = global_.replace(" const UNSET: int = -1\n", "")
         for repaired in (local, global_):
             source.write_text(repaired, encoding="utf-8")
             rc, fixed = run(exe, source, *flags)

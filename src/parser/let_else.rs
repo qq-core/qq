@@ -23,16 +23,27 @@ impl Parser<'_> {
         None
     }
 
+    pub(super) fn local_const_error(&mut self, prefix: Span) {
+        self.diags.error("E010", prefix,
+            "declare constants at module scope or write 'name Type = value' for a local binding");
+    }
+
     /// Accept an optional binding or recover a misplaced local prefix.
     pub(super) fn strip_local_prefix(&mut self, start: &mut Span) -> Option<StmtId> {
         if self.at(&TokKind::Const)
             && !self.peek(1).nl_before
             && self.starts_local_binding(1)
-            && !matches!(self.peek(2).kind, TokKind::Colon | TokKind::ColonEq)
+            && self.peek(2).kind != TokKind::ColonEq
         {
+            if self.peek(2).kind == TokKind::Colon {
+                let mark = self.save();
+                let prefix = self.bump().span;
+                let stmt = self.try_parse_typed_decl(self.cur().span, false, Some(prefix));
+                if stmt.is_none() { self.restore(mark); }
+                return stmt;
+            }
             let prefix = self.bump().span;
-            self.diags.error("E010", prefix,
-                "declare constants at module scope or write 'name Type = value' for a local binding");
+            self.local_const_error(prefix);
             *start = self.cur().span;
             return None;
         }

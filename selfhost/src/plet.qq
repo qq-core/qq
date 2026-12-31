@@ -15,16 +15,27 @@ _binding_op(p *Parser,off uint) uint:
   off+=2
  NO
 
+pkg local_const_error(p *Parser,i uint) uses alloc mem io:
+ t=p.toks[i]
+ err_code(p.ctx,"E010",p.file,t.line,t.col,
+  "declare constants at module scope or write 'name Type = value' for a local binding")
+
 // The caller matched let, mut or const. NO resumes after any misplaced prefix.
 pkg parse_prefix(p *Parser) uint uses alloc mem io:
  t0=&p.toks[p.pos];k0=t0.kind;is_let=k0==TK_IDENT
  t0_line=t0.line;t0_col=t0.col
  t0_start=t0.start;t0_len=t0.len
  if k0==TK_CONST:
-  if p.peek(1).line!=t0_line||!_starts_local_binding(p,1)||(p.peek_kind(2) in TK_COLON,TK_COLONEQ): return NO
+  if p.peek(1).line!=t0_line||!_starts_local_binding(p,1)||p.peek_kind(2)==TK_COLONEQ: return NO
+  prefix=p.pos
   p.pos++
-  err_code(p.ctx,"E010",p.file,t0_line,t0_col,
-   "declare constants at module scope or write 'name Type = value' for a local binding")
+  if p.peek_kind(1)==TK_COLON:
+   if diag_hints.has_local_type_colon(p,false):
+    sid=pstmt.try_typed_decl(p,p.cur_line(),p.cur_col(),false,const_prefix=prefix)
+    if sid!=NO: return sid
+   p.pos=prefix
+   return NO
+  local_const_error(p,prefix)
   return NO
  has_mut=if is_let: p.peek_kind(1)==TK_MUT else: k0==TK_MUT
  if is_let&&phead.word_assignment(p,1)!=0: return NO

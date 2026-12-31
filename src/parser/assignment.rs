@@ -301,7 +301,9 @@ impl Parser<'_> {
 
     /// Parses typed local declarations (`buf byte[4] = [1, 2, 3, 4]`, `x *T = ...`,
     /// `x []u8`, `x ?[]u8`, `x mod.S = ...`, `x Vec<u64>`).
-    pub(super) fn try_parse_typed_decl(&mut self, start: Span, scoped: bool) -> Option<StmtId> {
+    pub(super) fn try_parse_typed_decl(
+        &mut self, start: Span, scoped: bool, const_prefix: Option<Span>,
+    ) -> Option<StmtId> {
         let TokKind::Ident(spelling) = &self.cur().kind else { return None };
         let next = self.peek(1);
         if next.kind != TokKind::Colon && (!next.ws_before || !self.starts_type_at(self.pos + 1)) { return None; }
@@ -329,7 +331,9 @@ impl Parser<'_> {
         };
         let Some((ty, has_initializer)) = parsed else { self.restore(mark); return None };
         if has_initializer || (!scoped && !star_spaced_rhs && self.at_stmt_end()) {
-            if let Some((span, replacement)) = colon {
+            if let Some(prefix) = const_prefix {
+                self.local_const_error(prefix);
+            } else if let Some((span, replacement)) = colon {
                 let msg = "write 'name Type = value' for a typed local binding";
                 let fix = Fix { line: 0, at: span.start as usize, old: ":".into(), new: replacement.into() };
                 self.diags.error_fix("E010", span, msg, fix);

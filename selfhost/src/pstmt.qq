@@ -237,7 +237,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }
   elif ((t1.ws&&p.starts_ty_at(p.pos+1))||
    (t1.kind==TK_COLON&&diag_hints.has_local_type_colon(p,scoped))):
-   td=_try_typed_decl(p,ln,col,scoped)
+   td=try_typed_decl(p,ln,col,scoped)
    if td!=NO: return td
   if scoped { p.pos++; we = pexpr.parse_expr(p); return _mk_s(p, SK_WITH, ln, col, we, 0, 0) }
  lhs = pexpr.parse_expr(p)
@@ -300,7 +300,7 @@ _try_unpack(p *Parser,ln,col uint,from_use bool=false,parens bool=false) uint:
  st = mk_s(SK_UNPACK, p.file, ln, col); st.a = sp.s; st.b = sp.n; st.c = rhs
  add_s(p.ctx, st)
 
-_try_typed_decl(p *Parser, ln, col uint, scoped bool) uint:
+pkg try_typed_decl(p *Parser,ln,col uint,scoped bool,const_prefix uint=NO) uint:
  star_sp = phead.spaced_product(p,p.pos+1)
  colon=p.peek_kind(1)==TK_COLON
  mk=p.save();p.ctx.silent=true
@@ -309,7 +309,8 @@ _try_typed_decl(p *Parser, ln, col uint, scoped bool) uint:
  has_initializer=colon||p.eat(TK_EQ)
  if has_initializer||(!scoped&&!star_sp&&p.at_stmt_end()):
   p.ctx.silent=mk.silent
-  if colon: diag_hints.local_type_colon(p,mk.pos+1)
+  if const_prefix!=NO: plet.local_const_error(p,const_prefix)
+  elif colon: diag_hints.local_type_colon(p,mk.pos+1)
   val=if has_initializer: _assigned_value(p) else: NO
   return _mk_ss(p,SK_DECL,ln,col,ty,val,nm)
  p.restore(mk)
