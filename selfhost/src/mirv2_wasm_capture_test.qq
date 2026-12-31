@@ -1,0 +1,33 @@
+import std/str
+
+_capture(sig,helper,hidden,known str,param byte) uses alloc mem:
+ use out=str.buf_new()
+ use code=str.buf_new()
+ // Both narrowing passes need four functions. Three exports keep the private
+ // helper reachable through two different calls and pin the fourth function.
+ out.push("\x00asm\x01\x00\x00\x00\x01\x0a\x02\x60\x01")
+ out.push(sig)
+ out.push("\x60\x00\x01\x7f\x03\x05\x04\x00\x01\x01\x01")
+ out.push("\x07\x0d\x03\x01a\x00\x01\x01b\x00\x02\x01c\x00\x03")
+ code.push("\x04")
+ code.push(helper)
+ code.push(hidden)
+ code.push(known)
+ code.push("\x04\x00\x41\x2a\x0b")
+ use body=wasm_opt.CodeBody{fid=0}
+ wasm_opt.opt_code_section_capture(&out,&code,&body)
+ assert(body.start!=0&&body.end<=out.len)
+ assert(out.as_str()[body.start..body.end]==helper)
+ assert(body.params.len==1&&body.params[0]==param)
+
+test "a typed select hides a caller that passes a full i64":
+ // Only the visible caller extends an i32.
+ _capture("\x7e\x01\x7f","\x05\x00\x20\x00\xa7\x0b",
+  "\x0d\x00\x42\x0c\x42\x2b\x41\x01\x1c\x01\x7e\x10\x00\x0b",
+  "\x07\x00\x41\x2b\xad\x10\x00\x0b",0x7e)
+
+test "a typed select hides a caller that wraps an i64 result":
+ // Removing the result extension requires rewriting both wraps.
+ _capture("\x7f\x01\x7e","\x05\x00\x20\x00\xad\x0b",
+  "\x0f\x00\x42\x0c\x42\x2b\x41\x01\x1c\x01\x7e\xa7\x10\x00\xa7\x0b",
+  "\x07\x00\x41\x2b\x10\x00\xa7\x0b",0x7f)

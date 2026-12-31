@@ -289,28 +289,6 @@ struct CodeBody:
  params Vec<byte>
 CodeBody.close() uses alloc: params.close()
 
-// Parameter and result bytes are append-only. Type compaction reorders only
-// their descriptors, so these saved offsets survive the module passes.
-struct _Signature: ps,np,rs,nr uint
-_signature(m const *ModIR,tid uint) _Signature:
- _Signature{m.type_ps[tid],m.type_np[tid],m.type_rs[tid],m.type_nr[tid]}
-
-_Signature.same(o _Signature,m const *ModIR) bool:
- if np!=o.np||nr!=o.nr: return false
- for i..np: if m.ptypes[ps+i]!=m.ptypes[o.ps+i]: return false
- for i..nr: if m.rtypes[rs+i]!=m.rtypes[o.rs+i]: return false
- true
-
-_body_index(m const *ModIR,fid uint,raw str,sig _Signature) ?uint uses mem:
- if raw.len==0||fid>=m.remap.len: return none
- mapped=m.remap[fid]
- if mapped<m.n_imp||mapped-m.n_imp>=m.fn_tid.len: return none
- for i,v in m.remap: if i!=fid&&v==mapped: return none
- f=mapped-m.n_imp
- final=_signature(m,m.fn_tid[f])
- if !sig.same(final,m)||raw!=m.bbuf.as_str()[m.bs[f]..m.be[f]]: return none
- f
-
 opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout=none) uses alloc mem:
  _opt_code_section(out,code_sec,layout,none)
 
@@ -374,22 +352,19 @@ _opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) us
   pts=if tid<m.type_ps.len: m.type_ps[tid] else: 0
   work.run(cp,cpos,cpos+blen,np,&m.ptypes,pts,&m.bbuf)
   m.bs.push(s0);m.be.push(m.bbuf.len);cpos+=blen
- use watched=str.buf_new()
- sig=_Signature{}
- if b=body:
-  if b.fid>=m.n_imp&&b.fid-m.n_imp<nfn:
-   f=b.fid-m.n_imp;tid=m.fn_tid[f]
-   if tid<m.type_np.len:
-    watched.push(m.bbuf.as_str()[m.bs[f]..m.be[f]]);sig=_signature(&m,tid)
+ use saved=mirv2_wasm_capture.Saved{}
+ if b=body: saved.watch(&m,b.fid)
  _= prune_dead_fns(&m)
- _run_icf(&m)
- _= narrow_i64_params(&m)
- _= narrow_i64_rets(&m)
- if outline_module(&m): _= prune_dead_fns(&m)
- _= pass_global_consts(&m)
- _run_icf(&m)
- _= reorder_by_calls(&m)
- _= compact_types(&m)
+ // An unknown instruction can hide calls. Keep indices and signatures intact.
+ if m.pinned_types!=ast.NO:
+  _run_icf(&m)
+  _=narrow_i64_params(&m)
+  _=narrow_i64_rets(&m)
+  if outline_module(&m): _=prune_dead_fns(&m)
+  _=pass_global_consts(&m)
+  _run_icf(&m)
+  _=reorder_by_calls(&m)
+  _=compact_types(&m)
  cur_n = m.fn_tid.len
  if m.changed || m.types_ch || m.globs_ch:
   use no = str.buf_with_cap(olen + 256); use tmp_s = str.buf_with_cap(512); p = 8; no.push(out.as_str()[0..8])
@@ -443,7 +418,7 @@ _opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) us
   if e0>s0: cs.push(m.bbuf.as_str()[s0..e0])
  out.push_byte(SEC_CODE as byte);uleb(out,cs.len)
  if b=body:
-  if f=_body_index(&m,b.fid,watched.as_str(),sig):
+  if f=saved.find(&m,b.fid):
    b.payload=out.len;b.section=b.payload-1-uleb_len(cs.len)
    offset=b.payload+uleb_len(cur_n)
    for i..f:
@@ -451,6 +426,6 @@ _opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) us
     offset+=uleb_len(n)+n
    n=m.be[f]-m.bs[f]
    b.start=offset;b.end=offset+uleb_len(n)+n
-   b.params.extend_slice(m.ptypes[sig.ps..sig.ps+sig.np])
+   b.params.extend_slice(m.ptypes[saved.ps..saved.ps+saved.np])
  out.push(cs.as_str())
  drop_val(&m)
