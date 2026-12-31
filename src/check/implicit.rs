@@ -21,7 +21,11 @@ pub(super) fn optional_owner_hint<'a>(
             "cannot move this owning optional. For read-only access, use 'p const *?T = &place', \
             then read the payload inside 'if value = *p:'"),
         Expr::Index { base, checked: true, .. } => (base, "cannot move an owning value out of checked indexing. Check the bounds first, then borrow the element with '&a[i]'"),
-        // Borrow the record itself. Taking a packed field's address can require 'mem'.
+        Expr::Field { base, .. } if matches!(res(id),
+            Some(ExprRes::FieldAccess(s, _)) if !types.structs[s.0 as usize].packed) => (base,
+            "cannot move this owning optional. Import 'std/opt'. \
+            Use 'opt.take(&obj.field)' to move it or 'opt.as_ref(&obj.field)' to borrow it"),
+        // Taking a packed field's address can require 'mem'.
         Expr::Field { base, .. } if matches!(res(id), Some(ExprRes::FieldAccess(..))) => (base,
             "cannot move this owning optional. For read-only access, bind a const pointer to the record \
             ('p const *Record'), then use 'if value = p.field:'"),

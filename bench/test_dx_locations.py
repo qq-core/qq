@@ -171,13 +171,15 @@ def optional_owner_repairs(src, run):
     owner = "struct Owner: n uint\nOwner.close(): n=0\n"
     record = ("cannot move this owning optional. For read-only access, bind a const pointer to the record "
               "('p const *Record'), then use 'if value = p.field:'")
+    field = ("cannot move this owning optional. Import 'std/opt'. "
+             "Use 'opt.take(&obj.field)' to move it or 'opt.as_ref(&obj.field)' to borrow it")
     slot = ("cannot move this owning optional. For read-only access, use 'p const *?T = &place', "
             "then read the payload inside 'if value = *p:'")
     checked = "cannot move an owning value out of checked indexing. Check the bounds first, then borrow the element with '&a[i]'"
     fields = (
-        ("struct Row: value ?Owner", "s *Row", "s"),
-        ("packed struct Row: tag byte, value ?Owner", "s *Row", "s"),
-        ("struct Row: value ?Owner", "s Row", "&s"),
+        ("struct Row: value ?Owner", "s *Row", field),
+        ("packed struct Row: tag byte, value ?Owner", "s *Row", record),
+        ("struct Row: value ?Owner", "s Row", field),
     )
     places = (
         ("q *?Owner", "*q", "while value = @expr: return value.n"),
@@ -209,13 +211,20 @@ def optional_owner_repairs(src, run):
         if not run("check", *flags, status=0)["ok"]:
             raise AssertionError((src.name, src.read_text(encoding="utf-8")))
 
-    for flags in ((), ("--safety-cfg-cutover",)):
-        for decl, param, base in fields:
+    for flags in ((), ("--safety-cfg-shadow",), ("--safety-cfg-cutover",)):
+        for decl, param, message in fields:
             head = owner + f"{decl}\nread({param}) uint:\n "
-            expect(head + "if value = @s.value: return value.n\n 0\n", record, flags)
-            repaired(head + f"p const *Row = {base}\n if value = p.value: return value.n\n 0\n", flags)
+            expect(head + "if value = @s.value: return value.n\n 0\n", message, flags)
+            if message == field:
+                expect(head + "use value = @s.value else return 0\n return value.n\n", field, flags)
+                imported = "import std/opt\n" + head
+                repaired(imported + "use value = opt.take(&s.value) else return 0\n"
+                         " assert(s.value == none)\n return value.n\n", flags)
+                repaired(imported + "if value = opt.as_ref(&s.value): return value.n\n 0\n", flags)
+            else:
+                repaired(head + "p const *Row = s\n if value = p.value: return value.n\n 0\n", flags)
         receiver = owner + "struct Row: value ?Owner\nRow.read() uint:\n "
-        expect(receiver + "if value = @self.value: return value.n\n 0\n", record, flags)
+        expect(receiver + "if value = @self.value: return value.n\n 0\n", field, flags)
         repaired(receiver + "p const *Row = self\n if value = p.value: return value.n\n 0\n", flags)
         for param, place, statement in places:
             head = owner + f"read({param}) uint:\n "
