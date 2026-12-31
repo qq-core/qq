@@ -13,7 +13,7 @@ Use `--only terrain` to run a single task. The other choices are `reports`, `sta
 
 For peak resident memory on Linux, add `--rss` with GNU time installed. After timing, the runner starts each program once more under `time -f %M` and checks its output. Each reading comes from a separate process, so earlier children and the Python driver’s heap stay out of the peak. The unit is KiB.
 
-To repeat the [published run](https://qq-lang.com/benchmarks/#method), use the programs, runner and compiler from [qq 0.8.19 at `7edf94e`](https://github.com/qq-core/qq/tree/7edf94e51828426922f9b30fe16fcd9cbfa070f1). The programs and build flags have changed since then. On the recorded Linux host we ran `GOTOOLCHAIN=go1.27.5 taskset -c 13 python3 -B bench/apps/run.py --runs 12 --rss --json`. Pick an available CPU on another Linux host.
+To repeat the [published run](https://qq-lang.com/benchmarks/#method), use the programs, runner and compiler from [qq 0.8.24 at `29579ea`](https://github.com/qq-core/qq/tree/29579eaa6a43a61d38444a42eeb9cc9ce65aa766). We used the Linux x86-64 SDK on an AMD EPYC 4545P. With GNU time and `taskset` installed, run `GOTOOLCHAIN=go1.27.5 taskset -c 14 python3 -B bench/apps/run.py --runs 12 --rss --json`. Pick an available CPU on your machine.
 
 ## Workloads
 

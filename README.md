@@ -56,16 +56,18 @@ To [build and test both compilers](CONTRIBUTING.md#build-and-test), install a Ru
 
 We timed three programs on synthetic inputs. They summarise a million requests, combine 200,000 rows of stack samples and find the cheapest routes across a 768 × 512 map.
 
-We built the qq programs with `qq build --release` using qq 0.8.19. All four implementations produced identical output for each task.
+We used `qq build --release` with qq 0.8.24. All four languages produced identical output for each task.
 
 | Language | Requests (ms) | Stacks (ms) | Terrain (ms) | Source tokens |
 | --- | ---: | ---: | ---: | ---: |
-| qq | 55.82 | 27.66 | 5.59 | 891 |
-| Rust | 96.18 | 29.93 | 6.36 | 1,187 |
-| Go | 124.25 | 28.20 | 6.05 | 1,310 |
-| Python | 547.61 | 147.44 | 83.82 | 844 |
+| qq | 52.49 | 21.50 | 4.42 | 968 |
+| Rust | 69.25 | 24.55 | 5.11 | 1,680 |
+| Go | 125.75 | 21.27 | 5.36 | 1,478 |
+| Python | 506.69 | 125.49 | 86.92 | 864 |
 
-Times are medians of 12 runs after one warmup on an Intel Core i9-14900K (Linux x86-64, CPU 13). They include startup, file I/O and exit.
+Times are medians of 12 runs after one warmup on an AMD EPYC 4545P (Linux x86-64, CPU 14). They include startup, file I/O and exit.
+
+The request report sorts latency samples. qq used a radix hybrid. Rust used `sort_unstable`, Go used `slices.Sort` and Python used `list.sort`.
 
 We counted source tokens across all three programs with `o200k_base`, excluding tests and libraries. We used `qq fmt --pretty` for qq and the checked-in formatting for the other languages.
 
