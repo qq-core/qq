@@ -112,7 +112,25 @@ test "twice four":
 
 ### Generics and compile-time reflection
 
-- **Generics:** Monomorphized `struct Vec<T>`, `enum Res<T, E>`, `Vec<T>.method(...)`, `fn<T>(...)` with zero runtime overhead, call-site type inference, and nested `>>`/`>=`/`>>=` closing without spaces (`Foo<Bar<A, B>>()`, `x Box<Pair<uint, int>>=v`). The limits are a depth of 64, 8,192 specializations in total and 4,096 B per mangled name (`E020`). The byte limit applies to the generated specialization name. `qq` and `qqc` encode type arguments differently, so the same source can reach the limit in one compiler first. For `id<T>(x T) T:x`, `b byte=id(9)` infers `byte` from the destination. Typed arguments keep their types. If arguments and result leave `T` open, a simple default on an omitted `x T` can supply it, as in `flag<T>(x T=true) T:x`. Nonnegative integer defaults still fall back to `uint`.
+Use a type parameter when a function works with several types. In `id<T>`, the argument and the result have the same type, `T`. Save this as `id.qq`.
+
+```qq
+id<T>(x T) T uses io:
+ puts(T.name)
+ x
+
+main() uses io:
+ b byte=id(9)
+ print_u(b)
+```
+
+Run `qq run -t interp id.qq`. It prints `byte` then `9`. The literal `9` fits in a `byte`, so qq can infer `T` from the type of `b`. Change the binding to `b=id(9)` and run it again. Now `T.name` prints `uint`, the default for `9`.
+
+Try `b byte=id(9 as uint)` and run `qq check id.qq`. You get `E116`. The argument already has type `uint`, so `id` returns a `uint`. Use `b byte=id(9)` or pass the type explicitly with `b=id<byte>(9)`.
+
+- **Specialization.** qq generates code for the concrete types you use. Structs, enums and methods can also take type parameters, as in `struct Vec<T>`, `enum Res<T, E>` and `Vec<T>.method(...)`. You can write `Foo<Bar<A, B>>()` and `x Box<Pair<uint, int>>=v` without spaces between closing brackets or before `=`.
+- **Defaults.** If the arguments and result leave `T` open, a simple default can supply it. With `flag<T>(x T=true) T:x`, calling `flag()` gives a `bool`. Nonnegative integer defaults fall back to `uint`.
+- **Limits.** If you get `E020`, check the depth and the total number of specializations. The depth limit is 64. Functions, methods, structs and enums share a limit of 16,384 specializations in this checkout and 8,192 in the 0.8.23 SDK. Each generated name can take up to 4,096 bytes. `qq` and `qqc` encode type arguments differently, so one compiler can reach the name limit first.
 - **Enum iteration.** `for [i,] v in T.variants [if cond]:` expands in declaration order at compile time. `v.index` is zero-based, `v.name` is the declared spelling and `v.field_count` counts payload fields. `v.value` constructs a variant without a payload and retains its enum type. Filter mixed enums with `if v.field_count==0` before using `v.value`. `T.is_plain_enum` is true only for enums whose variants all lack payloads. Non-enums produce no iterations. The loop follows the same filtering, control flow and cleanup rules as `T.fields`. A concrete name like `Mode.kind` selects the declared variant. A type parameter or reflected field type such as `T.kind` or `f.type.kind` always selects the type property.
 - **Compile-time reflection & type queries:** Zero-overhead compile-time type queries `T.name`, `T.type_id`, `T.kind` (`"int"`, `"uint"`, `"float"`, `"bool"`, `"str"`, `"bytes"`, `"void"`, `"ptr"`, `"slice"`, `"array"`, `"tuple"`, `"struct"`, `"enum"`, `"iface"`, `"opt"`, `"fn"`, `"closure"`), `T.field_count`, `T.variant_count`, `T.is_int`, `T.is_float`, `T.is_signed`, `T.is_pointer`, `T.size`, `T.align`, `T.has_close`, `sizeof(T)`, and `alignof(T)`. Compare `T.type_id` and `U.type_id` for exact type equality within one compilation. These `uint` values distinguish declarations in different modules and different generic arguments. They can change between builds. A parenthesized pointer or tuple can be queried directly, as in `(*int).is_pointer`, `(int,str).kind` or `(T,*T).size`. A tuple type operand requires at least two elements. Names in these operands must resolve to types. Local values, enum variants and struct value fields keep their usual precedence. Compile-time field iteration `for [i,] f in T.fields [if cond]:` unrolls over struct and tuple fields (0 iterations on empty/non-aggregate types) with `f.name`, `f.offset`, `f.index`, `f.size`, `f.type` (usable in generic type arguments `foo<f.type>(...)` and nested `for g in f.type.fields:`), `f.get(v)` (direct field read on value or `*T`), and `f.ptr(v)` (mutable `&v.<field>` preserving `const *T`, `std` invariant, and `E122`/`E130` safety checks), plus compile-time `if`/`elif`/`else` and `match` branch pruning on reflection predicates with lexical drop/defer scopes and `break`/`continue` semantics preserved across Stage 0 and Selfhost, and pure `comptime_error("msg")` for compile-time generic type guards on live branches (`E116` at the caller instantiation site, zero effects).
 
