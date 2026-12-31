@@ -364,9 +364,9 @@ Map<K,V>.set(key K,val V) uses alloc:
   w=trust {c[g]};em=swar_eq(w,tpat)
   while em!=0:
    os=ctz(em)>>3;sp=trust {sl+((g<<3)+os)*map_iter.Slot<K,V>.size}
-   hit=trust {if K.kind=="str" {akp=sp.key.view_live();(*akp).len==key.len&&((*akp).ptr==key.ptr||(
+   hit=if K.kind=="str": trust {akp=sp.key.view_live();(*akp).len==key.len&&((*akp).ptr==key.ptr||(
     r_u64_le((*akp).ptr,0)==r_u64_le(key.ptr,0)&&r_u64_le((*akp).ptr,key.len-8)==r_u64_le(key.ptr,key.len-8)))}
-   else: *sp.key.view_live()==key}
+   else: *sp.key.view_live()==key
    if hit {if V.has_close {trust { &sp.val}.drop_live()};trust {store(sp.val.as_ptr(),val)};return}
    em&=em-1
   emp=swar_empty(w)
