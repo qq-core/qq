@@ -430,7 +430,7 @@ def main():
     parser.add_argument("app", choices=APPS, nargs="?")
     parser.add_argument("--compare", nargs=argparse.REMAINDER, metavar="ARGS",
                         help="pass remaining arguments to run.py (measure for data, hash and rg) "
-                             "after checks. Linux hash, gzip and rg require isolation. Pin gzip to one CPU")
+                             "after checks. Linux data, hash, gzip and rg require isolation. Pin gzip to one CPU")
     args = parser.parse_args()
     if args.compare is not None and args.app is None:
         parser.error("choose an app before --compare")
@@ -457,7 +457,7 @@ def main():
         options = ["--comparison", *options, "--qq-bin", str(qq)]
     elif args.app == "http":
         options = ["--comparison", *options]
-    if args.app in ("hash", "gzip", "rg") and sys.platform == "linux" and "--require-isolation" not in options:
+    if args.app in ("data", "hash", "gzip", "rg") and sys.platform == "linux" and "--require-isolation" not in options:
         options.append("--require-isolation")
     return subprocess.call([sys.executable, "-B", runner, *options], env=dict(os.environ, QQ_BIN=str(qq)))
 

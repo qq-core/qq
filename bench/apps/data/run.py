@@ -222,7 +222,7 @@ def measure(args):
         out.write("\n")
     if info["cpu_isolation"]["status"] != "qualified":
         print(f"Diagnostic only. {info['cpu_isolation']['reason']}. See {path}")
-        return
+        return int(args.require_isolation)
     print("Full workload" if full else "Small smoke run below 500 MiB")
     print("program           median_ms    IQR_ms     MiB/s  wait4_KiB  VmHWM_KiB"
           "      bytes  build_s  prod_o200k")
@@ -255,6 +255,8 @@ def main():
     timing.add_argument("--cpu", type=int, required=True)
     timing.add_argument("--rounds", type=int, default=BLOCK, help=f"positive multiple of {BLOCK} (default {BLOCK})")
     timing.add_argument("--json", type=Path, help="new output path, defaults to DIRECTORY/results.json")
+    timing.add_argument("--require-isolation", action="store_true",
+                        help="exit unsuccessfully after saving a diagnostic measurement")
     args = p.parse_args()
     linux = platform.system() == "Linux"
     machine = platform.machine()
@@ -265,7 +267,7 @@ def main():
         p.error("The pilot currently measures Linux x86-64")
     os.environ["GOMAXPROCS"] = "1"
     if args.command == "measure":
-        measure(args)
+        return measure(args)
     elif args.command == "prepare":
         prepare(args, args.qq.resolve())
     else:
@@ -275,4 +277,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

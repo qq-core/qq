@@ -1,11 +1,17 @@
 """Check the isolated memory observation on the measured workload command."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import run
+from apps import flagship
 
 
 class MemoryTest(unittest.TestCase):
@@ -45,6 +51,36 @@ class MemoryTest(unittest.TestCase):
         sample["sibling_counters"] = None
         sample["input_blocks"] = 0
         self.assertIn("unavailable_samples", run.assess([[sample]], machine))
+
+    def test_comparison_saves_diagnostic_reads_and_exits_unsuccessfully(self):
+        counts = dict.fromkeys((*flagship.SAFETY_CHECKS, "reachable_trust_count"), 0)
+
+        def launch(argv, **kwargs):
+            with patch.object(sys, "argv", argv[2:]):
+                return run.main() or 0
+
+        def sample(work, cpu, name, expected, siblings=None):
+            return dict(program=name, ns=1000, peak_kib=1024, input_blocks=8 if name == "qq" else 0)
+
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "prepared.json").write_text(json.dumps(dict(stream_bytes=run.MIN_BYTES)))
+            (work / "expected.out").write_bytes(b"output")
+            argv = ["flagship.py", "data", "--compare", tmp, "--cpu", "12"]
+            machine = dict(cpu=12, siblings="12", clock_ticks=100)
+            with (patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"),
+                  patch.object(run.platform, "machine", return_value="x86_64"), patch.dict(os.environ),
+                  patch.object(os, "sched_getaffinity", return_value={12}),
+                  patch.object(flagship, "check_qq", return_value=counts), patch.object(subprocess, "call", launch),
+                  patch.object(run, "host", return_value=machine), patch.object(run, "verify"),
+                  patch.object(run, "sample", sample), patch.object(run, "memory_sample", return_value=1024),
+                  redirect_stdout(StringIO()) as out):
+                status = flagship.main()
+            saved = json.loads((work / "results.json").read_bytes())
+            self.assertEqual(len(saved["cpu_isolation"]["reads"]), run.BLOCK)
+            self.assertEqual(saved["cpu_isolation"]["status"], "diagnostic")
+            self.assertIn("Diagnostic only", out.getvalue())
+            self.assertEqual(status, 1)
 
     def test_page_units_for_the_launcher_and_separate_observer(self):
         result = subprocess.CompletedProcess([], 0, b"right", b"1000 1025 0 0\n")
