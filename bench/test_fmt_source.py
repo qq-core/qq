@@ -33,17 +33,46 @@ main() uint:
  choose(.min,hi)*5+lo+call(|x|: x max=6)+call(|x|: (x) min=3)
 """
 EXPLICIT_RECORD_PREFIX = b"""struct P: n uint
+struct Item: N uint
 struct Box<T>: v T
 id<T>(v T) T: v
 pick(f Fn(Box<uint>) Box<uint>, p P) uint: f(Box<uint>{p.n}).v
 pair(a,b P) uint: 10*a .n+b.n
+both(a,b bool) bool: a&&b
+above(p const *Box<uint[4]>) bool: p as const *Box<uint[4]>>p
 make(n uint) P: .{=n}
 main() uint uses alloc:
  a P[2] = [P{1} .{2}]
  s=f"{pair(.{7} .{8})}"
  n=pick(id<
   Box<uint>> .{3})
+ limit=(id<
+  Box<uint[8>>1]>>(Box<uint[4]>{[2 4 6 8]}))
+ if above(&limit): return 0
+ packed Box<Box<uint>>=Box<Box<uint>>{Box<uint>{1}}
+ bits=packed.v.v
+ p=P{2}
+ q=Item{2}
+ nums uint[2]=[4 8]
+ if !both(q.N<nums[1],q.N<nums[1]>> bits): return 0
+ if !both(p.n<limit.v[3],
+  p.n<limit.v[3]>> bits): return 0
  pair(make(n) .{4})+pair(a[1] .{5})+s.len
+"""
+GROUPED_GENERIC = b"""struct Box<T>: v T
+id<T>(x T) T: x
+main() uint:
+ x=((id)<
+  Box<uint>>(Box<uint>{8}))
+ x.v>>1
+"""
+CAST_EQUALITY = b"""struct Box<T>: v T
+same(p const *Box<uint>) bool:
+ p as const *Box<uint>==p
+main() uint:
+ b=Box<uint>{41}
+ if same(&b): return 42
+ 0
 """
 BARE_CR = (
     b"main() uint:\r 1\n",
@@ -251,11 +280,22 @@ def verify(qq, qqc, cwd):
     # Parentheses suppress newlines. Keep word assignments distinct from names
     # in calls, record literals and fresh bindings on the next physical line.
     # Preserve the separator before a new .{...} argument and the tight prefix inside it.
-    for data, expected in ((CALLBACKS, 110), (EXPLICIT_RECORD_PREFIX, 61)):
+    for data, expected in ((CALLBACKS, 110), (EXPLICIT_RECORD_PREFIX, 61),
+                           (GROUPED_GENERIC, 4), (CAST_EQUALITY, 42)):
         for flags in (None, (), ("--canon",), ("--pretty",), ("--dense",)):
             source.write_bytes(data)
             if flags is not None:
                 formatted = run(qq, "fmt", *flags, source.name)
+                if data == GROUPED_GENERIC and b"Box<uint>>(" not in formatted:
+                    raise AssertionError(formatted)
+                if data == EXPLICIT_RECORD_PREFIX:
+                    shift = b" >> " if flags == ("--pretty",) else b">>"
+                    for part in (b"Box<uint>> .{3}", b"Box<uint[8" + shift + b"1]>>",
+                                 b"packed Box<Box<uint>> =", b"as const *Box<uint[4]> >p",
+                                 b"q.N<nums[1]" + shift + b"bits",
+                                 b"p.n<limit.v[3]" + shift + b"bits"):
+                        if part not in formatted:
+                            raise AssertionError((part, formatted))
                 source.write_bytes(formatted)
                 assert run(qq, "fmt", *flags, source.name) == formatted
             for exe in (qq, qqc):

@@ -183,14 +183,29 @@ _need_space(mode uint, ptc uint, ps str, had_ws bool, ctc uint, cs str) bool:
  if _is_compact_op(ptc) || _is_compact_op(ctc): return false
  had_ws
 
-_fmt_code_line(line str, mode uint, sb *Buf, depth, braces uint) (uint, uint):
+// A > can end a type or start an operator. Track the offsets the parser
+// accepted after backtracking, leaving the rest for the next token.
+enum AnglePhase: excerpt,probe,parsed
+struct Angles:
+ phase AnglePhase
+ ends []uint
+ at,limit uint
+ ambiguous bool
+
+Angles.width(offset uint) uint:
+ while at<ends.len&&ends[at]<offset: at++
+ if at==ends.len||ends[at]!=offset: return 0
+ if at+1<ends.len&&ends[at+1]==offset+1: 2 else: 1
+
+_fmt_code_line(line str,mode uint,sb *Buf,depth,braces,offset uint,angles *Angles) (uint,uint):
  i = 0
  ptc = _TC_NONE
  ps = ""
  saw_ws = false
  prev_sh = false
  prev_max = false
- ang = 0
+ ang=0
+ copied=0;end=0
  while i < line.len:
   b = line[i]
   if _is_ws(b):
@@ -224,46 +239,66 @@ _fmt_code_line(line str, mode uint, sb *Buf, depth, braces uint) (uint, uint):
    i = _scan_num(line, st)
    tc = _TC_WORD
   else:
-   ln = _scan_punct(line, st)
-   i = st + ln
-   last = line[i - 1] // Both [ and ?[ open a bracket.
-   if last in '(', '[', '{': depth++
-   elif depth > 0 && (last in ')', ']', '}'): depth--
-   if ln == 1 && (b == '(' || b == '['): tc = _TC_OPEN
-   elif ln == 1 && (b == ')' || b == ']'): tc = _TC_CLOSE
-   elif ln == 1 && b == '{': tc = _TC_LBRACE
-   elif ln == 1 && b == '}': tc = _TC_RBRACE
-   elif ln == 1 && (b == ',' || b == ';'): tc = _TC_SEP
-   elif ln == 1 && b == ':': tc = _TC_COLON
-   elif _is_eq_op(line, st, ln): tc = _TC_EQ
-   elif _is_bin_op(line, st, ln): tc = _TC_BIN
-  cs = line[st..i]
-  if tc == _TC_TIGHT && cs == "<" && !saw_ws && ptc == _TC_WORD: ang++
-  elif ang >= 2 && tc == _TC_BIN && cs == ">>" { tc = _TC_TIGHT; ang -= 2 }
-  elif ang > 0 && tc == _TC_TIGHT && cs == ">": ang--
-  elif ang > 0 && ((tc == _TC_SEP && cs == ";") || tc == _TC_LBRACE || tc == _TC_RBRACE || tc == _TC_COLON || tc == _TC_EQ || (tc == _TC_BIN && (cs == "&&" || cs == "||"))): ang = 0
+   // Drop the candidate on leaving its scope or finishing an expression.
+   // Nested array lengths and callable types have their own delimiters.
+   if depth<angles.limit&&((b in ':',';',')',']','}','=')||((b in '&','|')&&_at(line,st+1)==b)): angles.limit=0
+   // Delimiters need no lookahead. Only ?[ can open one inside an operator.
+   i++
+   match b:
+    '(','[' {depth++;tc=_TC_OPEN}
+    ')',']':
+     if depth>0: depth--
+     tc=_TC_CLOSE
+    '{' {depth++;braces++;tc=_TC_LBRACE}
+    '}':
+     if depth>0: depth--
+     if braces>0: braces--
+     tc=_TC_RBRACE
+    ',',';': tc=_TC_SEP
+    _:
+     ln=_scan_punct(line,st)
+     i=st+ln
+     if b=='<'&&ln==1&&!saw_ws&&angles.limit==0: angles.limit=depth+1
+     elif line[i-1]=='[': depth++
+     elif b==':'&&ln==1: tc=_TC_COLON
+     elif _is_eq_op(line,st,ln): tc=_TC_EQ
+     elif _is_bin_op(line,st,ln): tc=_TC_BIN
+  if b=='>'&&i>st+1:
+   if angles.phase==.probe&&angles.limit!=0:
+    angles.ambiguous=true
+    return (depth,braces)
+   if angles.phase==.parsed:
+    // In T>==v the lexer saw >= and =. Scan == together after the closer.
+    n=angles.width(offset+st)
+    if n>0 {tc=_TC_TIGHT;i=st+n}
+  cs=line[st..i]
+  if angles.phase==.excerpt:
+   // Keep line-local spacing for incomplete input and symbol excerpts.
+   if tc==_TC_TIGHT&&cs=="<"&&!saw_ws&&ptc==_TC_WORD: ang++
+   elif ang>=2&&tc==_TC_BIN&&cs==">>" {tc=_TC_TIGHT;ang-=2}
+   elif ang > 0&&tc==_TC_TIGHT&&cs==">": ang--
+   elif ang > 0&&((tc==_TC_SEP&&cs==";")||tc==_TC_LBRACE||tc==_TC_RBRACE||tc==_TC_COLON||tc==_TC_EQ||(tc==_TC_BIN&&(cs=="&&"||cs=="||"))): ang=0
   // If the space before `=` must stay, keep the one after it too. `min =x` binds two fields.
-  if cs == "=" && (prev_max || (braces > 0 && ptc == _TC_NONE)): tc = _TC_TIGHT
-  cur_sh = braces > 0 && tc == _TC_EQ && cs == "=" && i < line.len && str.is_alpha(line[i]) && (ptc == _TC_LBRACE || saw_ws)
-  if !prev_sh && ((cur_sh && saw_ws) || _need_space(mode, ptc, ps, saw_ws, tc, cs)): sb.push_byte(' ')
-  sb.push(cs)
+  cur_sh=false
+  if b=='='&&i==st+1:
+   if prev_max||(braces>0&&ptc==_TC_NONE): tc=_TC_TIGHT
+   elif braces>0&&i<line.len&&str.is_alpha(line[i]): cur_sh=ptc==_TC_LBRACE||saw_ws
+  // Copy unchanged runs in one piece, including spaces already in the right place.
+  space=false
+  if !prev_sh&&!(tc in _TC_CLOSE,_TC_SEP)&&(ptc!=_TC_OPEN||tc==_TC_LBRACE):
+   space=(cur_sh&&saw_ws)||_need_space(mode,ptc,ps,saw_ws,tc,cs)
+  if space!=saw_ws||(saw_ws&&(end+1!=st||line[end]!=' ')):
+   sb.push(line[copied..end])
+   if space: sb.push_byte(' ')
+   copied=st
+  end=i
   prev_sh = cur_sh
   prev_max = max_name
-  if tc == _TC_LBRACE: braces++
-  elif tc == _TC_RBRACE && braces > 0: braces--
   ptc = tc
   ps = cs
   saw_ws = false
+ sb.push(line[copied..end])
  (depth, braces)
-
-_indent_of(line str) uint:
- col = 0
- for i..line.len:
-  b = line[i]
-  if b == ' ': col++
-  elif b == '\t': col += 4
-  else: break
- col
 
 _indent_depth_code(istack *Vec<uint>, ind uint) uint:
  top = istack[istack.len - 1]
@@ -305,22 +340,31 @@ _maybe_control_block(src str) bool:
  false
 
 pkg format_file(src str, mode uint) Buf uses alloc mem io:
- if !_maybe_control_block(src): return format_src(src,mode)
+ if !_maybe_control_block(src):
+  scan=Angles{phase=.probe}
+  draft=_format(src,mode,0,&scan)
+  if !scan.ambiguous: return draft
  ctx=ast.ctx_new()
  ctx.quiet=true
  ctx.files.push(ast.File{path="" =src})
  toks=lex.lex_vec(&ctx,0,src)
  sc=prs.Scratch{formatting=true}
  if ctx.errs==0: _=prs.ModuleInput{ctx=&ctx sc=&sc toks=&toks}.parse("")
- if ctx.errs>0 || sc.block_colons.len==0: return format_src(src,mode)
+ if ctx.errs>0: return format_src(src,mode)
+ exact=Angles{phase=.parsed ends=sc.type_closers.as_slice()}
+ if sc.block_colons.len==0: return _format(src,mode,0,&exact)
  clean=str.buf_from(src)
  // A space keeps FLAG:{...} from turning into a typed literal.
  for at in sc.block_colons: clean[at]=' '
- format_src(clean.as_str(),mode)
+ _format(clean.as_str(),mode,0,&exact)
 
 /// Formats `src` using `FM_CANON` (0), `FM_PRETTY` (1), or `FM_DENSE` (2).
 /// Stops after a complete line reaches `stop` bytes. Zero formats the whole source.
 format_src(src str, mode uint, stop uint=0) Buf uses alloc:
+ scan=Angles{}
+ _format(src,mode,stop,&scan)
+
+_format(src str,mode,stop uint,angles *Angles) Buf uses alloc:
  unit = if mode == FM_PRETTY: 4 else: 1
  cap = if mode == FM_PRETTY: src.len + (src.len >> 2) + 32 else: src.len + 16
  if stop>0: cap min=stop
@@ -343,8 +387,13 @@ format_src(src str, mode uint, stop uint=0) Buf uses alloc:
   if i < src.len: i++
   if le > ls && src[le - 1] == '\r': le--
   raw = src[ls..le]
-  ws_end = 0
-  while ws_end < raw.len && (raw[ws_end] == ' ' || raw[ws_end] == '\t'): ws_end++
+  ws_end=0;ind=0
+  while ws_end<raw.len:
+   b=raw[ws_end]
+   if b==' ': ind++
+   elif b=='\t': ind+=4
+   else: break
+   ws_end++
   body = raw[ws_end..]
   if body.len == 0 || (mode == FM_DENSE && cut == ws_end && !doc.is_doc(body)):
    // Removing a separator must not attach a module comment to the next declaration.
@@ -352,7 +401,6 @@ format_src(src str, mode uint, stop uint=0) Buf uses alloc:
     sb.push_byte('\n')
     prev_blank = true
    continue
-  ind = _indent_of(raw)
   cpos = if cut < raw.len: cut - ws_end else: body.len
   code = str.trim_right(body[..cpos])
   has_cmt = cpos < body.len
@@ -370,7 +418,9 @@ format_src(src str, mode uint, stop uint=0) Buf uses alloc:
    continue
   d = _indent_depth_code(stack, ind)
   _push_indent(&sb, d, unit)
-  depth, braces = _fmt_code_line(code, mode, &sb, depth, braces)
+  depth,braces=_fmt_code_line(code,mode,&sb,depth,braces,ls+ws_end,angles)
+  if angles.ambiguous: return sb
+  if depth==0: angles.limit=0
   if has_cmt && mode != FM_DENSE:
    sb.push_byte(' ')
    sb.push(cmt)
