@@ -273,14 +273,9 @@ fn bridge(s: &mut String, prog: &MirProgram, id: u32, params: &[ExternTy], ret: 
 
 // Address-taken qq functions use word parameters. Give C one stable, typed
 // entry point per function, including when the translation unit is split.
-fn thunk(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig, decl: bool) {
+fn thunk_body(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig) {
     use ExternTy::*;
-    s.push_str("static ");
-    c_type(s, prog, sig.ret);
-    let _ = write!(s, " qq_cbfn{id}(");
-    prototype(s, prog, &sig.params, true);
-    if decl { s.push_str(");\n"); return; }
-    s.push_str(") {\n");
+    s.push_str(" {\n");
     // SysV AMD64 leaves the register bits above a Boolean byte unspecified.
     // Clang otherwise assumes the caller zero-extended the argument to int.
     for (i, ty) in sig.params.iter().enumerate() {
@@ -320,14 +315,29 @@ fn thunk(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig, decl: bool
     s.push_str("\n}\n");
 }
 
-pub(super) fn emit_thunks(s: &mut String, prog: &MirProgram, live: &[bool], callbacks: &[bool]) {
-    if prog.callbacks.by_fn.is_empty() { return; }
-    for decl in [true, false] {
-        for &fid in &prog.addr_taken_fns {
-            if live[fid.0 as usize] && let Some(&idx) = prog.callbacks.by_fn.get(&fid) && callbacks[idx] {
-                thunk(s, prog, fid.0, &prog.callbacks.sigs[idx], decl);
-            }
-        }
+pub(super) fn live_thunks<'a>(
+    prog: &'a MirProgram, live: &[bool], callbacks: &[bool],
+) -> Vec<(u32, &'a ExternSig)> {
+    if prog.callbacks.by_fn.is_empty() || !callbacks.contains(&true) { return Vec::new(); }
+    prog.addr_taken_fns.iter().filter_map(|fid| {
+        if !live[fid.0 as usize] { return None; }
+        let &idx = prog.callbacks.by_fn.get(fid)?;
+        callbacks[idx].then(|| (fid.0, &prog.callbacks.sigs[idx]))
+    }).collect()
+}
+
+pub(super) fn emit_thunks(unit: &mut super::Unit, prog: &MirProgram, thunks: &[(u32, &ExternSig)]) {
+    let first = unit.declaration_count();
+    for &(id, sig) in thunks {
+        unit.declare(false, |s| {
+            c_type(s, prog, sig.ret);
+            let _ = write!(s, " qq_cbfn{id}(");
+            prototype(s, prog, &sig.params, true);
+            s.push(')');
+        });
+    }
+    for (i, &(id, sig)) in thunks.iter().enumerate() {
+        unit.define(first + i, |s| thunk_body(s, prog, id, sig));
     }
 }
 

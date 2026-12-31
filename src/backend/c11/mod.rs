@@ -6,6 +6,7 @@ mod trap;
 mod extern_abi;
 mod file_pos;
 mod fs_at;
+mod layout;
 mod link;
 mod ptr_params;
 mod rt;
@@ -13,9 +14,8 @@ mod rt_proc;
 mod signal;
 mod reactor;
 
-pub(crate) use link::compile_temp;
+use layout::{Layout, Unit};
 pub use link::compile_c_to_bin;
-pub(crate) use link::compile_c_to_bin_with_args;
 pub(crate) use rt_proc::std_proc_kind;
 use ptr_params::compute_ptr_params;
 
@@ -151,15 +151,23 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Driver { Program, Test, Library }
 
-fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver) -> (String, Used) {
+fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver) -> (Unit, Used) {
     let used = scan_used(prog, live);
     let ptr_params = compute_ptr_params(prog, live);
-    let mut s = String::with_capacity(live.iter().filter(|&&b| b).count() * 256 + 2048);
-    if report_mode { s.push_str("#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n"); }
-    emit_preamble(&mut s, prog, &used, report_mode, driver);
+    let thunks = extern_abi::live_thunks(prog, live, &used.callbacks);
+    let mut unit = Unit::new(live.iter().filter(|&&b| b).count() + thunks.len());
+    if report_mode { unit.source.push_str("#ifdef _WIN32\n#include <fcntl.h>\n#include <io.h>\n#endif\n"); }
+    emit_preamble(&mut unit.source, prog, &used, report_mode, driver, &mut unit.layout);
     let symbols = prog.symbols.as_ref().filter(|_| used.has_trap && !report_mode);
-    emit_body(&mut s, prog, live, &ptr_params, &used.callbacks, symbols);
-    (s, used)
+    let functions = prog.fns.iter().enumerate().filter(|&(i, _)| live[i]);
+    for (i, f) in functions.clone() {
+        emit::declare(&mut unit, prog, f, &ptr_params[i]);
+    }
+    extern_abi::emit_thunks(&mut unit, prog, &thunks);
+    for (index, (_, f)) in functions.enumerate() {
+        unit.define(index, |s| emit::emit_fn(s, prog, f, &ptr_params, &used.callbacks, symbols));
+    }
+    (unit, used)
 }
 
 fn emit_main_start(s: &mut String, u: &Used, args: bool, report_mode: bool) {
@@ -175,34 +183,44 @@ fn emit_main_start(s: &mut String, u: &Used, args: bool, report_mode: bool) {
 }
 
 pub fn emit_c(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> String {
+    emit_native(prog, entry, report_mode).source
+}
+
+pub(crate) fn emit_native(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> Unit {
     let live = entry.map_or_else(|| vec![true; prog.fns.len()], |eid| reachable_fns(prog, &[eid]));
     let driver = if entry.is_some() { Driver::Program } else { Driver::Library };
-    let (mut s, used) = emit_unit(prog, &live, report_mode, driver);
+    let (mut unit, used) = emit_unit(prog, &live, report_mode, driver);
+    let s = &mut unit.source;
     if let Some(eid) = entry {
-        emit_main_start(&mut s, &used, used.need_args(), report_mode);
+        emit_main_start(s, &used, used.need_args(), report_mode);
         if used.need_args() { s.push_str(" qq_argc = argc; qq_argv = argv;\n"); }
         if report_mode { s.push_str(rt::REPORT_STDIO); }
-        emit_entry_call(&mut s, prog, eid, report_mode, " ");
+        emit_entry_call(s, prog, eid, report_mode, " ");
         s.push_str("}\n");
     }
-    s
+    unit
 }
 
 /// Emit a single C11 test-runner executable dispatching `argv[1]` (test index) for `qqc test --diff`.
 pub fn emit_test_driver_c(prog: &MirProgram, entries: &[FnId]) -> String {
-    let (mut s, used) = emit_unit(prog, &reachable_fns(prog, entries), true, Driver::Test);
-    emit_main_start(&mut s, &used, true, true);
+    emit_native_tests(prog, entries).source
+}
+
+pub(crate) fn emit_native_tests(prog: &MirProgram, entries: &[FnId]) -> Unit {
+    let (mut unit, used) = emit_unit(prog, &reachable_fns(prog, entries), true, Driver::Test);
+    let s = &mut unit.source;
+    emit_main_start(s, &used, true, true);
     s.push_str(" if (argc < 2) return 2;\n int idx = atoi(argv[1]);\n");
     s.push_str(rt::REPORT_STDIO);
     if used.need_args() { s.push_str(" qq_argc = argc - 2; qq_argv = argv + 2;\n"); }
     s.push_str(" switch (idx) {\n");
     for (i, &fid) in entries.iter().enumerate() {
         let _ = writeln!(s, "  case {i}: {{");
-        emit_entry_call(&mut s, prog, fid, true, "   ");
+        emit_entry_call(s, prog, fid, true, "   ");
         s.push_str("  }\n");
     }
     s.push_str("  default: return 3;\n }\n}\n");
-    s
+    unit
 }
 
 fn winsock(u: &Used) -> bool {
@@ -210,7 +228,9 @@ fn winsock(u: &Used) -> bool {
     u.any(&[Udp, TcpListen, TcpLocalPort, TcpAccept, TcpConnect, FdSetNonblock])
 }
 
-fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool, driver: Driver) {
+fn emit_preamble(
+    s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool, driver: Driver, layout: &mut Layout,
+) {
     use RuntimeFn::*;
     let launch = u.launches_child();
     let launch_runtime = launch.then(|| embedded_runtime(include_str!("../../../selfhost/src/cgen_win_launch.qq")));
@@ -357,30 +377,15 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         if cond { s.push_str(code); }
     }
     file_pos::emit_reopen(s, u);
-    rt::emit_rt_helpers(s, u, report_mode, driver == Driver::Library);
+    rt::emit_rt_helpers(s, u, report_mode, driver == Driver::Library, layout);
 
     if u.rodata {
-        emit_rodata(s, &prog.rodata);
+        layout.emit_rodata(s, &prog.rodata);
     }
     if prog.globals_size > 0 && u.globals {
-        let _ = writeln!(s, "static _Alignas(16) uint8_t qq_globals[{}];", prog.globals_size);
+        layout.emit_globals(s, prog.globals_size);
     }
     extern_abi::emit(s, prog, u);
-}
-
-fn emit_body(s: &mut String, prog: &MirProgram, live: &[bool], ptr_params: &[Vec<bool>], callbacks: &[bool], symbols: Option<&crate::mir::Symbols>) {
-    for (i, f) in prog.fns.iter().enumerate() {
-        if live[i] {
-            emit::emit_sig(s, prog, f, &ptr_params[i]);
-            s.push_str(";\n");
-        }
-    }
-    extern_abi::emit_thunks(s, prog, live, callbacks);
-    for (i, f) in prog.fns.iter().enumerate() {
-        if live[i] {
-            emit::emit_fn(s, prog, f, ptr_params, callbacks, symbols);
-        }
-    }
 }
 
 fn emit_entry_call(s: &mut String, prog: &MirProgram, fid: FnId, report_mode: bool, pad: &str) {
@@ -423,7 +428,7 @@ fn emit_entry_call(s: &mut String, prog: &MirProgram, fid: FnId, report_mode: bo
 }
 
 mod rodata;
-use rodata::{emit_c_bytes, emit_rodata};
+use rodata::emit_c_bytes;
 
 pub(crate) fn u64_params(n: u32) -> String {
     if n == 0 { "void".into() } else { vec!["uint64_t"; n as usize].join(", ") }

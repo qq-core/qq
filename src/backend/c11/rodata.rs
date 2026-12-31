@@ -1,5 +1,6 @@
 pub(super) fn emit_rodata(s: &mut String, data: &[u8]) {
-    s.push_str("static const _Alignas(16) uint8_t qq_rodata[]=");
+    s.push_str(super::layout::STATIC);
+    s.push_str("const _Alignas(16) uint8_t qq_rodata[]=");
     if data.is_empty() {
         s.push_str("{0};\n");
         return;

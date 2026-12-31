@@ -6,18 +6,18 @@ use super::analyze::{FnInfo, LK, LoopOp, analyze_fn, bin_result_kind, branch_lay
 use super::{Intrinsic, push_u64, u64_params};
 use crate::mir::{ExternTy, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, RuntimeFn, Term};
 
-pub(crate) fn emit_sig(s: &mut String, prog: &MirProgram, f: &MirFn, f_ptr_params: &[bool]) {
+pub(super) fn declare(unit: &mut super::Unit, prog: &MirProgram, f: &MirFn, f_ptr_params: &[bool]) {
     let small = (f.blocks.len() <= 3 && f.blocks.iter().map(|b| b.insts.len()).sum::<usize>() <= 32)
         || f.is_sqrt();
     // The splitter copies static inline functions into every translation unit.
     let shared = prog.addr_taken_fns.binary_search_by_key(&f.id.0, |id| id.0).is_ok();
-    let qual = if small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f) {
-        "static inline "
-    } else {
-        "static "
-    };
+    let inline = small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f);
+    unit.declare(inline, |s| emit_sig(s, f, f_ptr_params));
+}
+
+fn emit_sig(s: &mut String, f: &MirFn, f_ptr_params: &[bool]) {
     let ret = if f.fallible { "qq_res qq_f" } else if f.returns_val { "uint64_t qq_f" } else { "void qq_f" };
-    s.push_str(qual); s.push_str(ret);
+    s.push_str(ret);
     push_u64(s, u64::from(f.id.0));
     s.push('(');
     if f.params.is_empty() {
@@ -38,13 +38,11 @@ pub(crate) fn emit_fn(
 ) {
     let fpp = &ptr_params[f.id.0 as usize];
     if super::rt_proc::is_capture_proc(f) {
-        emit_sig(s, prog, f, fpp);
         super::rt_proc::emit_capture_body(s, f, fpp);
         return;
     }
     let info = analyze_fn(f, fpp);
     let sqrt = f.is_sqrt() && !fpp[0];
-    emit_sig(s, prog, f, fpp);
     s.push_str("{\n");
     super::rt_proc::emit_std_proc_guard(s, f, fpp);
     if f.name == MirFn::TEST_THREAD {

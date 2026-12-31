@@ -84,7 +84,15 @@ pub(super) const REPORT_STDIO: &str = "#ifdef _WIN32
 
 pub(super) use super::rt_proc::emit_entry_error;
 
-pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, library: bool) {
+fn emit_table(s: &mut String, table: &[(bool, &str)]) {
+    for &(cond, code) in table {
+        if cond { s.push_str(code); }
+    }
+}
+
+pub(super) fn emit_rt_helpers(
+    s: &mut String, u: &Used, report_mode: bool, library: bool, layout: &mut super::Layout,
+) {
     use RuntimeFn::*;
     if u.floats {
         // An x87 intermediate can round twice even with a cast. Use the
@@ -109,7 +117,7 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
     } else {
         "QQ_COLD static _Noreturn void qq_exit(uint64_t c) { exit((int)(c & 255)); }\n"
     };
-    let table = [
+    emit_table(s, &[
         (u.has(Alloc), "static inline QQ_MALLOC uint8_t *qq_alloc(uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *p = malloc((size_t)(n ? n : 1)); if (QQ_UNLIKELY(!p)) qq_trap(0x12); return (uint8_t*)p; }\n"),
         (u.has(Realloc), "static inline uint8_t *qq_realloc(uint8_t *p, uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *q = realloc(p, (size_t)(n ? n : 1)); if (QQ_UNLIKELY(!q)) qq_trap(0x12); return (uint8_t*)q; }\n"),
         (u.need_cstr(), "static char *qq_cstr(uint64_t p, uint64_t n) { if (QQ_UNLIKELY(n == UINT64_MAX)) qq_trap(0x12); char *r = (char*)malloc((size_t)n + 1); if (QQ_UNLIKELY(!r)) qq_trap(0x12); if (n) memcpy(r, (const void*)(uintptr_t)p, (size_t)n); r[n] = 0; return r; }\n"),
@@ -179,7 +187,9 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
          uint64_t len; char *v = QQ_REALPATH((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n), &len); \
          if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return (uint64_t)(uintptr_t)v; }\n"),
         (u.has(GetPid), "static uint64_t qq_getpid(void) { return (uint64_t)(int64_t)getpid(); }\n"),
-        (u.need_args(), "static int qq_argc; static char **qq_argv;\n"),
+    ]);
+    if u.need_args() { layout.emit_args(s); }
+    emit_table(s, &[
         (u.has(ArgPtr), "static inline uint64_t qq_arg_ptr(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)(uintptr_t)qq_argv[i] : 0; }\n"),
         (u.has(ArgLen), "static inline uint64_t qq_arg_len(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)strlen(qq_argv[i]) : 0; }\n"),
         (u.launches_child(), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_launch.qq"))),
@@ -192,10 +202,7 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(Exit), exit_code),
         (u.any(&[PrintStr, EprintStr]), "static inline void qq_fputs(uint64_t p, uint64_t n, FILE *f) { if (n) fwrite((const void*)(uintptr_t)p, 1, (size_t)n, f); fputc('\\n', f); fflush(f); }\n"),
         (u.has(PrintF), "static inline void qq_rt_print_f(double v) { if (v != v) printf(\"nan\\n\"); else printf(\"%.15g\\n\", v); }\n"),
-    ];
-    for (cond, code) in table {
-        if cond { s.push_str(code); }
-    }
+    ]);
     super::rt_proc::emit_process_runtime(s, u.has(RunProc), u.has_capture);
     if u.any(&[PreadFd, PwriteFd]) {
         super::file_pos::emit_positioned(s, u.has(PreadFd), u.has(PwriteFd));
@@ -262,7 +269,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         ); if u.has(CondWait) { s.push_str("static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n"); }
     }
     super::thread::emit(s, u);
-    let table = [
+    emit_table(s, &[
         (u.has(SleepNs), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_sleep.qq"))),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
         (u.has(MutexNew), "static uint64_t qq_mnew(void){qq_mu *m=(qq_mu*)malloc(sizeof(*m));if(QQ_UNLIKELY(!m))qq_trap(0x12);if(QQ_UNLIKELY(pthread_mutex_init(&m->m,NULL)!=0)){free(m);qq_trap(0x12);}atomic_init(&m->owner,0);m->sleepers=0;return(uint64_t)(uintptr_t)m;}\n"),
@@ -284,8 +291,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         (u.has(TcpConnect), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_connect.qq"))),
         (u.has(TcpConnect), "static uint64_t qq_tcp_conn(uint64_t hp, uint64_t hl, uint64_t port, uint64_t first, uint64_t ms) { if (!hl || port > 65535ULL || ms > 2147483647ULL) return UINT64_MAX; return (uint64_t)(int64_t)qq_tcp_dial(qq_cstr(hp,hl),(uint16_t)port,first!=0,(int)ms); }\n"),
         (u.has(FdSetNonblock), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_set_nb.qq"))),
-    ];
-    for (cond, code) in table { if cond { s.push_str(code); } }
+    ]);
     if signal_waits && u.has(TcpAccept) { super::signal::emit_accept_helper(s); }
     if u.has(PollFds) {
         // An unloaded library cannot retain a thread-local destructor.

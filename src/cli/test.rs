@@ -386,9 +386,9 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                     continue;
                 }
             };
-            let c_src = c11::emit_test_driver_c(&mir, &entries);
+            let unit = c11::emit_native_tests(&mir, &entries);
             // Clang and the linker can consume inputs outside the qq source graph.
-            match c11::compile_temp(&c_src, "2", &std::env::temp_dir(), &args) {
+            match unit.compile_temp("2", &std::env::temp_dir(), &args) {
                 Ok(bin) => c_bin = Some(bin),
                 Err(e) => eprintln!("qq test: {} c11 build failed: {e}", file.display()),
             }

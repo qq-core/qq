@@ -379,10 +379,10 @@ fn cmd_build(args: &[String], stdout: &mut Output) -> i32 {
             write_file(&out, s.as_bytes(), "build")
         }
         Target::Native => {
-            let s = c11::emit_c(&mir, Some(entry), false);
+            let unit = c11::emit_native(&mir, Some(entry), false);
             tm.emit = te.elapsed();
             let tl = Instant::now();
-            let r = c11::compile_c_to_bin_with_args(&s, &out, &f.opt, &f.link_args).map_or_else(
+            let r = unit.compile(&out, &f.opt, &f.link_args).map_or_else(
                 |e| {
                     eprintln!("qqc build: {e}");
                     1
@@ -436,8 +436,8 @@ fn cmd_run(args: &[String]) -> i32 {
             finish_run(&mir, &res, "interp")
         }
         Target::Native | Target::C11 => {
-            let c_src = c11::emit_c(&mir, Some(entry), false);
-            let tmp = match c11::compile_temp(&c_src, &f.opt, &env::temp_dir(), &f.link_args) {
+            let unit = c11::emit_native(&mir, Some(entry), false);
+            let tmp = match unit.compile_temp(&f.opt, &env::temp_dir(), &f.link_args) {
                 Ok(bin) => bin,
                 Err(e) => {
                     eprintln!("qqc run: {e}");
