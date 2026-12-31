@@ -277,39 +277,44 @@ missing_array_end(p *Parser,items uint) uses alloc mem io:
   p.pos+=2
  _=p.expect(TK_RBRACK,"`]`")
 
-_arm_body_ident(p *Parser,start uint,catch_arm bool) bool:
- k=p.peek_kind(start+1)
- if k==TK_DOT&&catch_arm:
-  i=start+1
-  while i-start<MAX_CHAIN&&p.peek_kind(i)==TK_DOT&&(p.peek_kind(i+1) in TK_IDENT,TK_TYPE): i+=2
-  return i>start+1&&p.peek_kind(i)==TK_LPAREN
- if k in TK_LPAREN,TK_AS: return !catch_arm
- k in TK_EQ,TK_COLONEQ,TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT
-
-// Newlines survive inside braces, indentation does not. Commit only a complete line
-// that cannot be an arm. A literal can start a match pattern, but never a catch tag.
+// A catch tag needs a colon or a braced body. Scan the full line so that
+// calls and payload bindings can share a prefix. Match patterns can be literals.
 _arm_body_line(p *Parser,start uint,catch_arm bool=false) uint uses alloc:
  t=p.peek(start)
  control=t.kind in TK_IF,TK_ELIF,TK_ELSE,TK_WHILE,TK_FOR
  literal=t.kind in TK_INT,TK_FLOAT,TK_CHAR,TK_STR,TK_FSTR,TK_TRUE,TK_FALSE,TK_NONE
  if t.kind==TK_MINUS&&(p.peek_kind(start+1) in TK_INT,TK_FLOAT): literal=true
  if !control&&!(catch_arm&&literal)&&!(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
-  if t.kind!=TK_IDENT||t.text=="_"||!_arm_body_ident(p,start,catch_arm): return 0
+  if t.kind!=TK_IDENT: return 0
+  k=p.peek_kind(start+1)
+  if catch_arm {
+   // Leave a less indented name for the next arm even if its delimiter is missing.
+   first=if p.peek_kind(1)==TK_NL: 2 else: 1
+   if start>first&&t.col<p.peek(first).col: return 0
+   if (k in TK_COMMA,TK_SEMI)||t.text=="_"&&k!=TK_EQ: return 0
+  } else:
+   if t.text=="_"||!(k in TK_LPAREN,TK_AS,TK_EQ,TK_COLONEQ,TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT): return 0
  i=start
  depth=0
+ assigned=false
  while i - start < MAX_CHAIN:
   k=p.peek_kind(i)
   if (catch_arm&&i>start&&depth==0&&!(k in TK_SEMI,TK_COMMA,TK_RBRACE,TK_EOF,TK_DEDENT)&&
    !p.peek(i-1).ends_on_line(p.peek(i))): k=TK_NL
   if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
   elif depth > 0&&(k in TK_RPAREN,TK_RBRACK): depth--
+  elif catch_arm&&depth==0&&(k in TK_EQ,TK_COLONEQ): assigned=true
   elif depth > 0&&k==TK_COMMA {}
   elif k in TK_NL,TK_SEMI,TK_COMMA,TK_RBRACE,TK_EOF,TK_DEDENT:
    if (control||depth > 0||
     (p.peek_kind(i-1) in TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT,TK_EQ,TK_COLONEQ,TK_AS,TK_FAIL,TK_DEFER)): return 0
+   if catch_arm&&k==TK_NL:
+    next=if p.peek_kind(i)==TK_NL: i+1 else: i
+    nk=p.peek_kind(next)
+    if (nk in TK_COLON,TK_LBRACE,TK_PIPE,TK_AS)||i==start+1&&nk==TK_LPAREN: return 0
    return i
   elif k==TK_COLON&&control&&i > start+1&&depth==0: control=false
-  elif k==TK_LBRACE&&control&&i > start+1&&depth==0:
+  elif k==TK_LBRACE&&(control&&i > start+1&&depth==0||catch_arm&&(assigned||depth>0)):
    end=phead.after_brace(p,i) else return 0
    if end - start > MAX_CHAIN: return 0
    for j in i..end: if p.peek_kind(j)==TK_MATCH: return 0

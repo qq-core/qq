@@ -206,37 +206,30 @@ impl Parser<'_> {
         self.expect(&TokKind::RBrack, "`]`");
     }
 
-    fn arm_body_ident(&self, start: usize, catch: bool) -> bool {
-        use TokKind::*;
-        match self.peek(start + 1).kind {
-            Dot if catch => {
-                let mut i = start + 1;
-                while i - start < super::MAX_CHAIN as usize && self.peek(i).kind == Dot
-                    && matches!(self.peek(i + 1).kind, Ident(_) | Type)
-                {
-                    i += 2;
-                }
-                i > start + 1 && self.peek(i).kind == LParen
-            }
-            LParen | As => !catch,
-            Eq | ColonEq | Plus | Minus | Star | Slash | Pct => true,
-            _ => false,
-        }
-    }
-
-    // Newlines survive inside braces, indentation does not. Commit only a complete line
-    // that cannot be an arm. A literal can start a match pattern, but never a catch tag.
+    // A catch tag needs a colon or a braced body. Scan the full line so that
+    // calls and payload bindings can share a prefix. Match patterns can be literals.
     pub(super) fn arm_body_line(&mut self, start: usize, catch: bool) -> Option<usize> {
         use TokKind::*;
         let mut control = match &self.peek(start).kind {
             If | Elif | Else | While | For => true,
             Return | Fail | Break | Continue | Defer | LParen => false,
-            Ident(name) if name != "_" && self.arm_body_ident(start, catch) => false,
+            Ident(name) if catch => {
+                // A less indented name can start a sibling even if its delimiter is missing.
+                let first = 1 + usize::from(self.peek(1).kind == Newline);
+                if start > first && let Some(file) = self.source
+                    && file.line_byte_col(self.peek(start).span.start).1 < file.line_byte_col(self.peek(first).span.start).1
+                { return Option::None; }
+                let next = &self.peek(start + 1).kind;
+                if matches!(next, Comma | Semi) || name == "_" && *next != Eq { return Option::None; }
+                false
+            }
+            Ident(name) if name != "_" && matches!(self.peek(start + 1).kind,
+                LParen | As | Eq | ColonEq | Plus | Minus | Star | Slash | Pct) => false,
             Int(_) | Float(_) | Char(_) | Str(_) | FStr(_) | True | False | None if catch => false,
             Minus if catch && matches!(self.peek(start + 1).kind, Int(_) | Float(_)) => false,
             _ => return Option::None,
         };
-        let (mut i, mut depth) = (start, 0);
+        let (mut i, mut depth, mut assigned) = (start, 0, false);
         while i - start < super::MAX_CHAIN as usize {
             let token = self.peek(i);
             let soft_nl = catch && i > start && depth == 0 && token.nl_before
@@ -244,14 +237,20 @@ impl Parser<'_> {
             match if soft_nl { &Newline } else { &token.kind } {
                 LParen | LBrack | QLBrack => depth += 1,
                 RParen | RBrack if depth > 0 => depth -= 1,
+                Eq | ColonEq if catch && depth == 0 => assigned = true,
                 Comma if depth > 0 => {}
                 Newline | Semi | Comma | RBrace | Eof | Dedent => {
                     if control || depth > 0 || matches!(self.peek(i - 1).kind,
                         Plus | Minus | Star | Slash | Pct | Eq | ColonEq | As | Fail | Defer) { return Option::None; }
+                    if catch && (soft_nl || token.kind == Newline) {
+                        let next = &self.peek(i + usize::from(token.kind == Newline)).kind;
+                        if matches!(next, Colon | LBrace | Pipe | As)
+                            || i == start + 1 && *next == LParen { return Option::None; }
+                    }
                     return Some(i);
                 }
                 Colon if control && i > start + 1 && depth == 0 => control = false,
-                LBrace if control && i > start + 1 && depth == 0 => {
+                LBrace if control && i > start + 1 && depth == 0 || catch && (assigned || depth > 0) => {
                     let end = self.after_brace(i)?;
                     if end - start > super::MAX_CHAIN as usize || (i..end).any(|j| self.peek(j).kind == Match) {
                         return Option::None;

@@ -136,6 +136,23 @@ main() uses io:
             (code, 9, 5, hint),
             ("E010", 12, 5, "omit '()' to ignore the payload, or write '(name)' to bind it"),
         ]))
+        # A call and a payload binding start alike. Keep the next arm's own error.
+        body = f"""probe() uint:
+ row = Row{{0}}
+ data = [1,2]
+ {left}read() catch {{
+  end:
+   row = Row{{1}}
+   row.x = 2
+   data[0] += row.x
+   take(data[0])
+   row.x
+  bad(): 0
+ }}{right}"""
+        check(compilers, path, body, [
+            site(body, ":\n   row", code, hint),
+            site(body, "(): 0", "E010", "omit '()' to ignore the payload, or write '(name)' to bind it"),
+        ])
     for body, expected in cases:
         path.write_text(prefix + body, encoding="utf-8")
         for exe in compilers:
