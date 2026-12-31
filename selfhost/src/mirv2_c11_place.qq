@@ -130,6 +130,7 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
  source=p.base
  offset ?uint=none
  length=0
+ known=false
  if v.op==ir.PLACE_INDEX:
   base=m.code[p.base]
   if base.op==ir.VIEW_RANGE:
@@ -138,8 +139,11 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   elif base.op!=ir.VIEW_ARG:
    info=layouts.lookup(m.places[base.x].ty) else: return
    length=info.length
-  g.need_idx=true
-  cgen_trap.site(g,v.loc.file,v.loc.line)
+   index=m.code[p.item]
+   known=index.op==ir.LIT&&index.x<length
+  if !known:
+   g.need_idx=true
+   cgen_trap.site(g,v.loc.file,v.loc.line)
  owner ?uint=none
  if v.op==ir.PLACE_FIELD:
   owner=layouts.cleanup(m.places[m.code[source].x].ty)
@@ -162,15 +166,18 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   if view=offset:
    _offset(g,m,view)
    wb(g,'+')
-  w(g,"qq_idx(")
-  cgen_trap.bounds(g,v.loc.file,v.loc.line)
+  if !known:
+   w(g,"qq_idx(")
+   cgen_trap.bounds(g,v.loc.file,v.loc.line)
   name(g,p.item)
-  wb(g,',')
-  if _base_view(m,p.base): _extent(g,m,p.base)
-  else:
-   wu(g,length)
-   w(g,"ULL")
-  w(g,")]")
+  if !known:
+   wb(g,',')
+   if _base_view(m,p.base): _extent(g,m,p.base)
+   else:
+    wu(g,length)
+    w(g,"ULL")
+   wb(g,')')
+  wb(g,']')
  w(g,";\n(void)")
  _pointer(g,id)
  w(g,";\n")

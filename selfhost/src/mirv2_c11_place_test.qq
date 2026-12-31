@@ -6,7 +6,7 @@ import mir2/verify
 
 _at(line uint) SourceLoc: SourceLoc{=line col=1}
 
-_fixture(layouts *Storage) ?Mir uses alloc:
+_fixture(layouts *Storage,last ?uint=none) ?Mir uses alloc:
  row=layouts.record([U8 as uint,I64]) else: return none
  array=layouts.array(row,3) else: return none
  box=layouts.record([array]) else: return none
@@ -26,7 +26,8 @@ _fixture(layouts *Storage) ?Mir uses alloc:
  _=m.add(Inst{op=COPY x=right y=left})
  _=m.add(Inst{op=ZERO x=left})
  copy=m.place(PLACE_FIELD,Place{root=b ty=array base=right},_at(12))
- saved=m.place(PLACE_INDEX,Place{root=b ty=row base=copy item=1},_at(13))
+ index=if n=last: m.add(Inst{op=LIT ty=U64 x=n}) else: 1
+ saved=m.place(PLACE_INDEX,Place{root=b ty=row base=copy item=index},_at(13))
  member=m.place(PLACE_FIELD,Place{root=b ty=I64 base=saved item=1},_at(14))
  value=m.add(Inst{op=LOAD ty=I64 x=member})
  m.finish(entry,Term{kind=RET =value})
@@ -77,3 +78,15 @@ test "MirV2 C11 declines an unsupported nested layout without adding trap sites"
  assert(!mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
  assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
  assert(!g.need_idx&&!g.need_trap&&!g.usage.builtins[tys.BI_TRAP]&&g.traps.sites.len==0)
+
+test "MirV2 C11 skips the fixed array check only for literals below the length":
+ for last in [0,2,3,~0]:
+  use layouts=Storage{}
+  use m=_fixture(&layouts,last) else:
+   assert(false)
+   return
+  use table=_table()
+  g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+  g.traps.on=true
+  assert(mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
+  assert(g.traps.sites.len==(if last<3: 2 else: 3))
