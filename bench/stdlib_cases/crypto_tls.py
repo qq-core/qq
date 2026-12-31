@@ -11,54 +11,51 @@ def cases_crypto_tls() -> list[TortureCase]:
             expected_severity="P1_CRYPTO_WIRE",
             code="""import std/tls13
 import std/ed25519
-import std/str
 
-try_accept(ch,seed,pk str) bool uses alloc io:
- use s = tls13.server_new()
- r = s.accept(ch,seed,pk) !_: return false
- r.close()
- true
-
-try_cli_fin(sf,pk str) bool uses alloc io:
- use c = tls13.client_new("example.com", 29)
- use _ch = c.start() !_: return false
- r = c.finish(sf,pk) !_: return false
- r.close()
- true
-
-try_srv_fin(cut uint,seed,pk str) bool uses alloc io:
- use c = tls13.client_new("example.com", 29)
- use ch = c.start() !_: return false
- use s = tls13.server_new()
- use sf = s.accept(ch.as_str(),seed,pk) !_: return false
- use cf = c.finish(sf.as_str(),pk) !_: return false
- if cut >= cf.len: return false
- s.finish(cf.as_str()[..cut]) !_: return false
- true
+// A finish call consumes its handshake state. Each cut needs its own matching pair.
+finish_prefixes(n uint,server_flight bool,seed,pk str) bool uses alloc io:
+ for cut..n+1:
+  use c=tls13.client_new("example.com",tls13.GROUP_X25519)
+  use ch=c.start() !_: return false
+  use s=tls13.server_new()
+  use sf=s.accept(ch.as_str(),seed,pk) !_: return false
+  if server_flight:
+   if sf.len!=n: return false
+   use cf=c.finish(sf.as_str()[..cut],pk) !badrec {continue} !badtls {continue} !_: return false
+   s.finish(cf.as_str()) !_: return false
+  else:
+   use cf=c.finish(sf.as_str(),pk) !_: return false
+   if cf.len!=n: return false
+   s.finish(cf.as_str()[..cut]) !badrec {continue} !badtls {continue} !_: return false
+  return cut==n
+ false
 
 main() uses alloc io:
- key byte[32]; pubkey byte[32]; ed25519.pk_from_seed(key[..],pubkey[..]) !_: return
- seed=key[..] as str; pk=pubkey[..] as str
- use cli = tls13.client_new("example.com", 29)
- use ch = cli.start() !_: { puts("BUG:cli_start"); return }
- use srv = tls13.server_new()
- use sf = srv.accept(ch.as_str(),seed,pk) !_: { puts("BUG:srv_accept"); return }
- use cf = cli.finish(sf.as_str(),pk) !_: { puts("BUG:cli_finish"); return }
- srv.finish(cf.as_str()) !_: { puts("BUG:srv_finish"); return }
+ key byte[32]
+ pubkey byte[32]
+ ed25519.pk_from_seed(key[..],pubkey[..]) !_: return
+ seed=key[..] as str
+ pk=pubkey[..] as str
+ use cli=tls13.client_new("example.com",tls13.GROUP_X25519)
+ use ch=cli.start() !_: return
 
- accepted = 0
- for cut..ch.len:
-  if try_accept(ch.as_str()[..cut],seed,pk): accepted++
- for cut..sf.len:
-  if cut + 40 < sf.len && (cut & 7) != 0: continue
-  if try_cli_fin(sf.as_str()[..cut],pk): accepted++
- for cut..cf.len:
-  if try_srv_fin(cut,seed,pk): accepted++
-
- if accepted > 0:
-  use m = str.buf_new(); m.push("BUG:accepted_truncated_tls13="); m.push_u64(accepted); puts(m.as_str())
- else:
-  puts("OK")
+ // The first successful prefix must be the complete message in all three loops.
+ for cut..ch.len+1:
+  use srv=tls13.server_new()
+  use sf=srv.accept(ch.as_str()[..cut],seed,pk) !badtls {continue} !_: return
+  if cut!=ch.len:
+   puts("BUG: short ClientHello accepted")
+   return
+  use cf=cli.finish(sf.as_str(),pk) !_: return
+  srv.finish(cf.as_str()) !_: return
+  if !finish_prefixes(sf.len,true,seed,pk):
+   puts("BUG: server flight prefix")
+  elif !finish_prefixes(cf.len,false,seed,pk):
+   puts("BUG: client Finished prefix")
+  else:
+   puts("OK")
+  return
+ puts("BUG: complete ClientHello rejected")
 """,
         ),
         TortureCase(
