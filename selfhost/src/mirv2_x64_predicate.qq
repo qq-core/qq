@@ -1,0 +1,90 @@
+/// Select a short-circuit chain that forwards its shared byte view
+/// unchanged to every predicate. Each join sees the previous Boolean.
+import mir2/ir
+import mir2/types: BOOL
+import mir2/signatures: Signatures
+import mir2/storage: Storage
+import mir2/verify
+import mir_bridge: Body
+import x64_asm.*
+import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP
+
+// Match complete direct calls. An immediate can contain a call opcode.
+_sites(text str,start uint,fixes const []Fix) bool:
+ site=0
+ off=0
+ while off<text.len:
+  d=verify_x64_decode.decode(text.ptr,off,text.len)
+  if !d.ok||d.len==0: return false
+  off+=d.len
+  if d.kind in XK_CALL_IND,XK_CALL_RIP: return false
+  if d.kind!=XK_CALL: continue
+  if site>=fixes.len||d.len!=5||text[off-5]!=0xe8: return false
+  f=fixes[site]
+  if f.kind!=FX_FN||f.off<start||f.off-start!=off-4: return false
+  site++
+ site==fixes.len
+
+_call(m const *ir.Mir,b ir.Block,callee uint) bool:
+ if b.params!=0||b.end!=b.first+2: return false
+ arg=m.code[b.first]
+ v=m.code[b.first+1]
+ if arg.op!=ir.VIEW_ARG||v.op!=ir.CALL||v.ty!=BOOL: return false
+ view=m.views[arg.x]
+ if !view.formal||!view.read_only||view.root!=0: return false
+ c=m.calls[v.x]
+ c.callee==callee&&c.args.count==1&&m.args[c.args.first]==b.first
+
+_forwards(m const *ir.Mir,e ir.Edge,target,value uint) bool:
+ e.target==target&&e.count==1&&m.args[e.first]==value
+
+// One branch skips the call. Both paths pass the last Boolean in RAX
+// to the same join, which returns it or tests it before the next call.
+_skip(m const *ir.Mir,rhs uint) ?uint:
+ b=m.blocks[rhs-1]
+ t=b.term
+ if t.kind!=ir.BRANCH||t.value!=b.end-1: return none
+ body=m.blocks[rhs]
+ join=m.blocks[rhs+1]
+ if join.params!=1||join.end!=join.first+1||body.term.kind!=ir.JUMP: return none
+ if !_forwards(m,body.term.yes,rhs+1,body.end-1): return none
+ if t.no.target==rhs&&t.no.count==0&&_forwards(m,t.yes,rhs+1,t.value): return CC_NE
+ if t.yes.target==rhs&&t.yes.count==0&&_forwards(m,t.no,rhs+1,t.value): return CC_E
+ none
+
+pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ n=fixes.len
+ if n<2||n>32||fixes[0].kind!=FX_FN: return none
+ if fid>=t.entries.len||!t.entries[fid].present||t.entries[fid].params.count!=1: return none
+ view=mirv2_x64_scan.argument(t,fid) else: return none
+ if view!=0||!_sites(text,start,fixes): return none
+ use m=ir.Mir{}
+ use layouts=Storage{}
+ if !mirv2_bridge.lower_body(sm,fid,t,&m,&layouts): return none
+ if m.calls.len!=n||m.blocks.len!=2*n-1||m.slots.len!=0||m.fallible: return none
+ if verify.check_body(&m,t,fid)!=none: return none
+ last=m.blocks[m.blocks.len-1]
+ if last.term.kind!=ir.RET||last.term.value!=last.end-1: return none
+ use a=Asm{}
+ for i,f in fixes:
+  block=if i==0: 0 else: 2*i-1
+  if !_call(&m,m.blocks[block],f.a): return none
+  tail=i+1==n
+  if i!=0:
+   cc=_skip(&m,block) else: return none
+   a.test_(RAX,RAX)
+   a.jcc_rel8(cc,if tail: 5 else: 7)
+  // Saving the incoming pointer aligns each call. Both paths restore
+  // entry RSP and RDI, so the final callee can return to the caller.
+  if tail:
+   a.u8(0xe9)
+   pos=a.rel32_slot()
+   a.add_fix(FX_FN,pos,f.a)
+  else:
+   a.push(RDI)
+   pos=a.call_rel32()
+   a.add_fix(FX_FN,pos,f.a)
+   a.pop(RDI)
+ a.ret_()
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}

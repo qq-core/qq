@@ -1,0 +1,86 @@
+import ast
+import lex
+import prs
+import chk
+import x64_asm: Fix,FX_FN,FX_TRAP
+
+const EXAMPLE=r#"has_a(s str) bool:
+ for c in s:
+  if c==97: return true
+ false
+has_b(s str) bool:
+ for c in s:
+  if c==98: return true
+ false
+fold(s str) bool: (has_a(s)||has_b(s))&&has_a(s)
+other(s str) bool: (has_a(s)||has_b(s))&&!has_a(s)
+main() uses io:
+ f fn(str) bool=fold
+ g fn(str) bool=other
+ print_u(f(arg(1)) as uint)
+ print_u(g(arg(1)) as uint)
+"#
+
+test "MirV2 checks each predicate target and both short-circuit edges":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="chain.qq" src=EXAMPLE})
+ tokens=lex.lex_vec(&ctx,0,EXAMPLE)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=vec.filled(sm.fns.len,true)
+ use t=mirv2_native_ssa.declare(&sm,live[..],bytes=true)
+ a=ast.NO
+ b=ast.NO
+ id=ast.NO
+ other=ast.NO
+ for i in 0..sm.fns.len:
+  match sm.fns[i].name:
+   "has_a": a=i
+   "has_b": b=i
+   "fold": id=i
+   "other": other=i
+   _: {}
+ assert(a!=ast.NO&&b!=ast.NO&&id!=ast.NO&&other!=ast.NO)
+ text="\xe8\0\0\0\0\xe8\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPP"
+ x=Fix{kind=FX_FN off=33 a=a}
+ y=Fix{kind=FX_FN off=38 a=b}
+ z=Fix{kind=FX_FN off=43 a=a}
+ use out=mirv2_x64_predicate.select(&sm,&t,id,32,text,[x,y,z]) else:
+  assert(false)
+  return
+ assert(out.fixes.len==3&&out.fixes[0].a==a&&out.fixes[1].a==b&&out.fixes[2].a==a)
+ code=out.code.as_str()
+ assert(code.len==30&&code[6..13]=="\x5f\x48\x85\xc0\x75\x07\x57")
+ assert(code[18..25]=="\x5f\x48\x85\xc0\x74\x05\xe9"&&code[29]==0xc3)
+ assert(mirv2_x64_predicate.select(&sm,&t,other,32,text,[x,y,z])==none)
+ assert(mirv2_x64_predicate.select(&sm,&t,id,32,text[..30],[x,y,z])==none)
+ assert(mirv2_x64_predicate.select(&sm,&t,id,32,text,[x,Fix{kind=FX_FN off=38 a=a},z])==none)
+ assert(mirv2_x64_predicate.select(&sm,&t,id,32,text,[x,Fix{kind=FX_TRAP off=38 a=b},z])==none)
+ // The first apparent call is part of a MOV immediate.
+ fake="\xb8\xe8\0\0\0\0\xe8\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPP"
+ assert(mirv2_x64_predicate.select(&sm,&t,id,31,fake,[x,y,z])==none)
+ for extra in ["\xff\xd0","\xff\x15\0\0\0\0"]:
+  use bad=f"{text}{extra}"
+  assert(mirv2_x64_predicate.select(&sm,&t,id,32,bad.as_str(),[x,y,z])==none)
+
+test "MirV2 restores the entry stack before transferring the final predicate":
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="chain.qq" src=EXAMPLE})
+ tokens=lex.lex_vec(&ctx,0,EXAMPLE)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n>=1&&out.data.len<=size)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x5f\x48\x85\xc0\x75\x07\x57\xe8"))
+  assert(str.contains(code,"\x5f\x48\x85\xc0\x74\x05\xe9"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
