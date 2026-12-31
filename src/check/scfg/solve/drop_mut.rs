@@ -8,6 +8,7 @@ use crate::types::{FnId, TyId};
 pub(in crate::check::scfg) struct Cleanup {
     methods: FxMap<(bool, u32), FnId>,
     calls: FxMap<u32, Vec<FnId>>,
+    active: Vec<bool>,
 }
 
 impl Cleanup {
@@ -18,13 +19,20 @@ impl Cleanup {
             if let Some(r) = f.recv { table.methods.insert((false, r.0), f.id); }
             if let Some(r) = f.recv_enum { table.methods.insert((true, r.0), f.id); }
         }
-        if c.globals.is_empty() { return table; }
+        if c.drops.implicit.owners.is_empty() { return table; }
+        table.active.resize(c.fns.len(), false);
         for owner in &c.drops.implicit.owners {
             let Some(method) = owner.method else { continue };
+            table.active[owner.caller.0 as usize] = true;
+            if c.globals.is_empty() { continue; }
             let row = table.calls.entry(owner.caller.0).or_default();
             if !row.contains(&method) { row.push(method); }
         }
         table
+    }
+
+    pub(super) fn has_drops(&self, id: FnId) -> bool {
+        self.active.get(id.0 as usize).copied().unwrap_or(false)
     }
 
     pub(in crate::check::scfg) fn effects(&self, sum: &Summary, id: u32) -> Option<u64> {

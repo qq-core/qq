@@ -44,7 +44,7 @@ fn embedded_trust_statements_contribute_nested_mutations() {
     assert_eq!(out.writes, vec![(SC_ROOT_GLOBAL as u64) << 56]);
 }
 
-fn with_call(source: &str, inspect: impl FnOnce(&Checked, &Scfg, &Facts, &Summary, ScfgOp)) {
+fn with_call(source: &str, inspect: impl FnOnce(&Checked, &mut Scfg, &Facts, &Summary, ScfgOp)) {
     let mut sm = SourceMap::new();
     let file = sm.add("alias.qq", None, source.into());
     let mut diags = DiagBag::default();
@@ -57,10 +57,10 @@ fn with_call(source: &str, inspect: impl FnOnce(&Checked, &Scfg, &Facts, &Summar
     let sum = super::super::super::summary::build_summaries(&c, &sm, &facts);
     let sig = c.fns.iter().find(|f| f.name == "f").unwrap();
     let body = &c.fn_bodies.iter().find(|(fid, ..)| *fid == sig.id).unwrap().4;
-    let cfg = super::super::super::lower_fn(&c, &sm, &facts, sig, body);
+    let mut cfg = super::super::super::lower_fn(&c, &sm, &facts, sig, body);
     assert!(!cfg.failed);
     let operation = *cfg.ops.iter().find(|op| op.kind == SC_CALL && op.subkind == 0).unwrap();
-    inspect(&c, &cfg, &facts, &sum, operation);
+    inspect(&c, &mut cfg, &facts, &sum, operation);
 }
 
 #[test]
@@ -69,11 +69,11 @@ fn dynamic_split_accepts_scalar_field_leaves_and_rejects_view_fields() {
         let source = format!(
             "struct Options: gain {ty}\nblend(x,y []uint,k {ty}): x[0]=y[0]\nf(a []uint,m uint,opt Options) {{ l=a[..m]; r=a[m..]; blend(k=opt.gain,y=r,x=l) }}\n"
         );
-        with_call(&source, |c, _, facts, sum, op| {
+        with_call(&source, |c, cfg, facts, sum, op| {
             let id = ExprId(op.origin_expr);
             let Expr::Call { callee, .. } = *c.program.arena.get_expr(id).0 else { unreachable!() };
             assert!(split_contract(c, sum, id, callee, call_summary(c, sum, id.0)));
-            assert_eq!(dynamic_split_ok(c, facts, id, false), expected, "{source}");
+            assert_eq!(dynamic_split_ok(c, cfg, facts, id, false), expected, "{source}");
         });
     }
 }
@@ -324,6 +324,28 @@ fn scalar_slot_replacement_is_distinct_from_nested_pointee_writes() {
             let out = solve_cfg(c, cfg, sum, facts).diags;
             let alias = out.iter().any(|d| d.kind == DIAG_ALIAS_MUT && d.primary == op.span);
             assert_eq!(alias, expected, "{helper}: {out:?}");
+        });
+    }
+}
+
+#[test]
+fn split_operands_preserve_the_boundary_through_casts_and_calls() {
+    for (weight, conflict) in [
+        ("next(if change: k+1 else: k)", false),
+        ("(if change { k=0; k } else: k) as int", true),
+        ("(if change: k+1 else: k) as int", false),
+        ("next(if change { k=0; k } else: k)", true),
+    ] {
+        let source = format!("next(n uint) int: n as int
+mix(out []int, weight int, src const []int): out[0]=src[0]+weight
+f(rows []int, k uint, change bool): mix(rows[..k], {weight}, rows[k..])
+");
+        with_call(&source, |c, cfg, facts, sum, _| {
+            cfg.cutover = true;
+            let result = solve_cfg(c, cfg, sum, facts);
+            assert!(sum.converged && result.converged);
+            assert_eq!(result.diags.len(), usize::from(conflict), "{weight}");
+            assert!(result.diags.iter().all(|d| d.kind == DIAG_ALIAS_MUT));
         });
     }
 }

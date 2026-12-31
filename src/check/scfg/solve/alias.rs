@@ -102,12 +102,42 @@ fn split_contract(
         && super::super::summary::call_store_edges(c, sum, eid.0).is_empty()
 }
 
-fn dynamic_split_ok(c: &Checked, facts: &Facts, eid: ExprId, implicit_self: bool) -> bool {
-    let Expr::Call { callee, .. } = c.program.arena.get_expr(eid).0 else { return false };
-    if actual_args(c, eid.0).any(|a| !matches!(c.program.arena.get_expr(a.expr).0,
-        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_)
-        | Expr::None | Expr::Ident(_) | Expr::Slice { .. } | Expr::Cast { .. }) && !scalar_leaf(c, a.expr)) {
-        return false;
+// A computed scalar can accompany a split with one destination and read-only sources.
+fn scalar_inputs(c: &Checked, callee: ExprId, count: usize) -> bool {
+    let Some(sig) = call_sig(c, callee) else { return false };
+    if sig.params.len() != count || sig.has_trust || sig.has_arena_trust
+        || sig.defaults.iter().any(Option::is_some) { return false; }
+    let Some((fid, _, req, ens, _)) = c.fn_bodies.get(sig.id.0 as usize) else { return false };
+    if *fid != sig.id || !req.is_empty() || !ens.is_empty() { return false; }
+    let (mut dst, mut src) = (false, false);
+    for &(_, ty, _) in &sig.params {
+        match c.types.get(ty) {
+            Ty::Slice { is_const: true, .. } => src = true,
+            Ty::Slice { is_const: false, .. } | Ty::Bytes if !dst => dst = true,
+            _ if is_scalar_ty(c, ty) => {}
+            _ => return false,
+        }
+    }
+    dst && src
+}
+
+fn dynamic_split_ok(c: &Checked, cfg: &Scfg, facts: &Facts, eid: ExprId, implicit_self: bool) -> bool {
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(eid).0 else { return false };
+    let mut budget = 64;
+    let mut computed = false;
+    for a in actual_args(c, eid.0) {
+        match c.program.arena.get_expr(a.expr).0 {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_)
+            | Expr::None | Expr::Ident(_) => continue,
+            Expr::Field { .. } if scalar_leaf(c, a.expr) => continue,
+            Expr::Slice { .. } | Expr::Cast { .. } => if !cfg.cutover { continue; },
+            _ => {
+                if !cfg.cutover || !is_scalar_ty(c, c.ty_of(a.expr)) { return false; }
+                if !computed && !scalar_inputs(c, *callee, args.len()) { return false; }
+                computed = true;
+            }
+        }
+        if !read::scalar_operand(c, facts, a.expr, &mut budget) { return false; }
     }
     if matches!(c.expr_res.get(callee), Some(ExprRes::MethodCall { .. })) {
         let Some(sig) = call_sig(c, *callee) else { return false };
@@ -229,7 +259,7 @@ pub(super) fn check_alias(
     let total = op.target as usize + usize::from(op.place != SC_NO || implicit_self) + usize::from(cs.glob_mut != 0);
     if total < 2 { return false; }
     let contract = split_contract(c, sum, eid, *callee, cs);
-    let dynamic = contract.then(|| dynamic_split_ok(c, facts, eid, implicit_self))
+    let dynamic = contract.then(|| dynamic_split_ok(c, cfg, facts, eid, implicit_self))
         .filter(|allowed| *allowed || matches!(resolved, Some(ExprRes::Fn(_))));
     let mut nested = Effects::operands();
     let bytes = !st.deps.is_empty() && args.iter().any(|a| byte_operand(c, c.ty_of(a.value)));

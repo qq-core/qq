@@ -14,6 +14,21 @@ else:
 
 
 def cases():
+    byte_split = """blend(dst bytes,src const []byte,bias int) int:
+ if dst.len==0||src.len==0: return bias
+ dst[0]=src[0]
+ bias
+shift(cut *uint) int:
+ *cut=0
+ 2
+apply(data bytes,cut uint,n int) int:
+"""
+    for label, expr, conflict in (
+        ("bytes and computed scalar", "n+2", False),
+        ("bytes and changed boundary", "shift(&cut)", True),
+    ):
+        yield label, byte_split + f" blend(data[..cut],data[cut..],{expr})\n", conflict
+
     prefix = """merge(left []int,right const []int,n int) int:
  if left.len==0||right.len==0: return n
  left[0]+=right[0]+n
