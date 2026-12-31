@@ -93,15 +93,64 @@ What if you write `print_u(x+LIMIT)`? With the named constant, the sum has type 
 
 ### Records, tuples and optionals
 
-- **Aggregates:** `struct`, `packed struct`, `enum` (plain 4-byte `u32` or tagged union with payload fields and methods), `iface` (16-byte `{data, vtbl}` structural dynamic-dispatch interface). For `enum Colour: Red, Green`, write `Colour.Red` or `.Red` if the expected type is `Colour`. A bare `Red` in an expression gives `E108` unless it names a separate binding.
-- **Tuples & optionals:** `(A, B)` tuples with positional `.0`/`.1` access and destructuring `a, b = pair()`. Optionals `?T` (`none`, auto-wrap, `if x = opt:`, `while x = opt:`, `opt ?? fallback`, `x = opt else tag/return/break/continue/fail/{ ... }`, `return opt else tag/fail/return/break/continue/{ ... }`, tail expression-body `opt else ...`, expression-position `(opt else ...)` / `f(opt else ...)`, and `opt?`). `??` binds more tightly than comparisons and less tightly than bitwise OR. For example, `opt ?? 0 == n` means `(opt ?? 0) == n`. When a value is present, `opt?` unwraps it. On `none`, it returns `none` from a `?R` function or fails the current test. A conversion from `T` to `?T` always adds a present layer. Given `x ?uint=none`, `y ? ?uint=x` has a present outer layer and an absent inner value. Writing `y ? ?uint=none` makes the outer layer absent. `opt==none` and `opt!=none` test only the outer layer in either operand order. The test evaluates `opt` once, leaves a named owner usable and drops a fresh owning result. For a comparable payload, `?T` supports `==` and `!=` with another `?T` or with exactly `T` in either order. Both operands run once from left to right. Two absent values compare equal. Two present values compare by payload. With `?T` and `T`, the plain value gains one present layer. For example, `s?[i]=='x'` is false when the index is out of bounds. Ordering optionals and using them in comparison chains or membership lists raise `E116`.
+What’s the difference between `db=` and `db`? One has an empty value. The other has no separator. Save this as `pair.qq`.
+
+```qq
+size(s str) ?uint:
+ p=str.split_once(s,"=")?
+ p.1.len
+
+main() uses io:
+ for s in ["db=17","db=","db"]:
+  if n=size(s): print_u(n)
+  else: puts("missing")
+```
+
+Run `qq run -t interp pair.qq`. You see `2`, `0` and `missing` on separate lines. The `if` asks whether there’s a value. Zero counts.
+
+`str.split_once` returns `?(str,str)`, an optional pair. If there’s no `=`, the final `?` on the second line returns `none` from `size`. Otherwise it unwraps the pair. The key is `p.0` and the value is `p.1`.
+
+`p.1.len` counts the bytes in the value. It’s a `uint`. Since `size` returns `?uint`, qq wraps the count for you, even when it’s zero.
+
+Remove the `?` at the end of the second line and run `qq check pair.qq`. You get `E109` at `.1` because `p` still holds an optional. Put the `?` back and check again.
+
+- **Records and variants.** Use `struct` or `packed struct` for named fields. An `enum` can be a 4-byte `u32` tag or a tagged union with payload fields and methods. Given `enum Colour: Red, Green`, write `Colour.Red` or, where qq expects a `Colour`, `.Red`. A bare `Red` in an expression gives `E108` unless it names a separate binding. An `iface` is a 16-byte pair `{data, vtbl}` for structural dynamic dispatch.
+- **Tuples.** Read the two parts of a tuple `(A,B)` with `.0` and `.1`, or unpack them together with `a,b=pair()`.
+- **Optionals.** A value of type `?T` holds a `T` or `none`. Use `if x=opt:` or `while x=opt:` to bind a present value. Use `opt ?? fallback` to supply a default. The `??` operator binds more tightly than comparisons and less tightly than bitwise OR. For example, `opt ?? 0 == n` means `(opt ?? 0) == n`.
+- **Leaving early.** On `none`, `opt?` returns `none` from a `?R` function or fails the current test. With `x=opt else return`, you choose how to leave. The `else` arm can use an error tag, `return`, `break`, `continue`, `fail` or a block. You can also use `opt else ...` after `return`, as a function’s final expression or inside an expression such as `f(opt else ...)`.
+- **Nested optionals.** Converting `T` to `?T` adds one present layer. Given `x ?uint=none`, `y ? ?uint=x` has a present outer layer and an absent inner value. With `y ? ?uint=none`, the outer layer is absent.
+- **Testing for absence.** `opt==none` and `opt!=none` test only the outer layer, in either operand order. The test evaluates `opt` once, leaves a named owner usable and drops a fresh owning result.
+- **Comparing values.** If the payload supports equality, `?T` supports `==` and `!=` with another `?T` or with exactly `T` in either order. Both operands run once from left to right. Two absent values compare equal. Two present values compare by payload. A plain `T` gains one present layer. For example, `s?[i]=='x'` is false when the index is out of bounds. Ordering optionals and using them in comparison chains or membership lists give `E116`.
 
 ### Arrays, views and pointers
 
-- **Slices and strings.** `[]T` is writable. `const []T` borrows the same storage for reading. Both carry a pointer and a length. An array or a writable slice can supply a read-only argument without a copy. Read-only arguments may overlap, as in `dot(xs,xs)`. A named local array `a` of owning elements keeps its cleanup when passed to a `const []T` parameter or used to initialize a `const []T` local or record field. These uses borrow the same storage as `a[..]`. Passing `a` to a `T[N]` parameter or initializing a `T[N]` field moves the array. After the move, reading `a` gives `E123` and reading an earlier slice of it gives `E130`. Indexing and reslicing preserve the read-only view, and `&xs[i]` gives a `const *T`. You can rebind a local view. A slice of a constant array infers a read-only view. An explicit mutable view of that array is rejected with `E114`.
+You want to lower one price for a sale. Will the original price change too? Save this as `prices.qq`.
+
+```qq
+main() uses io:
+ prices=[12,15,20]
+ sale=prices
+ sale[1]=10
+ print_u(prices[1])
+```
+
+Run `qq run -t interp prices.qq`. You get `15`. The numbers in this array can be copied, so `sale=prices` gives you a separate array. The first index is zero. You changed the second price in `sale`.
+
+Replace `sale=prices` with `sale=prices[..]` and run it again. Now you get `10`. The slice `prices[..]` borrows all three elements. Writing through it changes `prices`.
+
+Try `sale const []uint=prices` instead. Run `qq check prices.qq`. You get `E114` at `sale[1]=10` because this slice only lets you read the prices. Remove the assignment to `sale[1]` and check again.
+
+- **Slices.** A slice carries a pointer and a length. Use `[]T` to read and write elements or `const []T` to read them. An array or writable slice can supply a read-only argument without a copy. Read-only arguments may overlap, as in `dot(xs,xs)`.
+- **Read-only views.** You can rebind a local view. Indexing and reslicing preserve read-only access. With `xs const []T`, `&xs[i]` gives a `const *T`. A `*T` lets you write through the pointer.
+- **Indexing.** Slices, `Vec<T>` and `Buf` support checked indexing and slicing. Use `v[i]` to read, `v[i]=x` to write, `&v[i]` for a pointer and `v[lo..hi]` for a slice. Use `v?[i]` to get `none` when the index is out of bounds.
+- **Array lengths.** In `T[N]`, use an integer literal or constant, a named type’s `.size` or `.align`, or a constant string or array’s `.len` for `N`. Types and stack frames have a 1 GiB limit (`E117`).
+- **Reading a length.** Even when the length is known at compile time, a fixed array’s `.len` evaluates its receiver once. Calls, index checks and `?` still run. For example, `read()?.bytes.len` propagates a read error.
+- **Constant arrays.** Declare an immutable scalar array with `const K T[N] = [...]` or let qq count the elements with `const K T[_] = [...]`. The array lives in `.rodata`. A slice of it is read-only. Converting or slicing it to writable `bytes` or `[]T` gives `E114`.
+- **Arrays of owners.** Passing a named local array `a` to a `const []T` parameter or using it to initialize a `const []T` local or field borrows the same storage as `a[..]`. The array keeps its cleanup. Passing it to a `T[N]` parameter moves it. Reading `a` after the move gives `E123`. Reading an earlier slice of it gives `E130`.
+- **Record fields.** Initializing a `T[N]` field copies a copyable array and moves an owning one. Copied elements keep any references they contain. A slice field borrows its backing storage.
+- **Borrowing two fields.** A direct call such as `copy(row.left[..n],row.right[..n])` can borrow separate inline array fields when the function keeps neither argument and the elements contain no references. Stored slices and pointers require separate alias checks.
 - **Borrowing from a buffer or vector.** Where a type is expected, a `Buf` can supply a `str` or `const []byte`, and a `Vec<T>` can supply a `const []T`. The owner or a pointer to it lends the data without copying it. For example, `s str=b` borrows the buffer and `s=b` moves it into a new local. Finish using the view before changing or closing the owner. A writable slice still needs an explicit mutable view.
 - **Byte views.** `str` and `const []byte` can be passed to one another. Both accept `bytes` for reading. Converting a string or read-only byte view back to writable storage requires an explicit `mem` boundary. A function accepting `const []T` can fill a `fn([]T)` slot with the same result and element type, including `fn(bytes)` for `const []byte`. The reverse conversion is rejected.
-- **Pointers & arrays:** `*T`, `const *T`, `T[N]` (`N` may be an integer literal or constant, a named type’s `.size` or `.align`, or a constant string or array’s `.len`, with a 1 GiB type and frame limit, `E117`), `const K T[N] = [...]` and `const K T[_] = [...]` (immutable `.rodata` scalar arrays). Coercing or slicing these arrays to mutable `bytes`/`[]T` is rejected with `E114`. Direct bounds-checked indexing and slicing work on slices, `Vec<T>`, and `Buf` (`v[i]`, `v[i] = x`, `v?[i]`, `&v[i]`, `v[lo..hi]`). A non-retaining direct function can borrow separate inline array fields of the same record, as in `copy(row.left[..n],row.right[..n])`, when the elements carry no references. Stored slices and pointers require separate alias checks. A fixed array’s `.len` evaluates its receiver once, including calls, index checks and `?`. For example, `read()?.bytes.len` propagates a read error even when the length is known at compile time. Assigning a fixed array to a field copies a copyable array and moves an owning one. A slice field borrows its backing storage, and copied elements retain any references they contain.
 - **Arrays and slices.** In `struct Groups {a, b: [3][]byte, c: []byte[3]}`, `a` and `b` each hold three byte slices. `c` is a slice of three-byte arrays. `T.name` and `qq sigs` preserve the distinction.
 - **Vector literals.** When the expected type is `Vec<T>`, `[a,b]` builds a vector. For example, `xs Vec<uint>=[1,2,3]` requires `alloc`. An empty vector `xs Vec<uint>=[]` needs no allocation. Without that context, `xs=[1,2,3]` builds a fixed array.
 
@@ -268,6 +317,29 @@ main() uses io:
 
 Run `qq run -t interp tickets.qq`. It prints `2` then `1` because qq closes the tickets in reverse order. Add `first.close()` as the last line of `main`. Now it prints `1` then `2`. qq closes each ticket once.
 
+**Initial values in maps.** A counter prints its final value when the map closes. Save this as `counter.qq`.
+
+```qq
+import std/map
+struct Counter: n uint
+Counter.close() uses io: print_u(n)
+
+main() uses io alloc:
+ use counts=map.new<uint,Counter>()
+ item=counts.get_or_put(7,Counter{3})
+ item.n++
+```
+
+Run `qq run -t interp counter.qq`. The counter starts at `3`. After the increment, closing the map prints `4`.
+
+For the next two steps, use a compiler built from this checkout. The qq 0.8.24 SDK accepts `entry` here and doesn’t recognise `@zero_valid`.
+
+Replace `counts.get_or_put(7,Counter{3})` with `counts.entry(7)` and run `qq check counter.qq`. You get `E133`. For a missing key, `entry` fills the value with zeros. The compiler needs to know whether `Counter.close` can handle that state.
+
+Zero is a valid count here. Change `struct Counter` to `@zero_valid struct Counter` and run the program again. It prints `1`.
+
+Use `@zero_valid` on a record or enum only if its zero value is valid for cleanup. For the declaration to cover `close`, define both in the same module. The compiler also checks record fields, the first variant of an enum and the elements of a nonempty array. If a field needs a non-null pointer, supply an initial value with `get_or_put`.
+
 - **Automatic deterministic destruction.** An infallible zero-argument `T.close() void` overrides structural cleanup. A fallible or non-void zero-argument method gives `E116` at cleanup. Overloads with arguments do not participate. Otherwise a cached helper per type drops inline struct, packed struct and tuple fields in reverse order, the active enum payload, a present `?T` and `T[N]` elements in reverse. For `T[0]`, `has_close` is false. Recursion stops at pointers and slices. `use`, `T.has_close` and `drop_val(&x)` use the same plan. `drop_val` evaluates its operand once even for a non-owner. Generic `close` bodies follow the usual inference and specialization limits. Type-dependent cleanup effects propagate to callers after specialization. Enforced effects must be declared by public non-generic callers (`E105`) and allowed by `iface` methods (`E116`). They are forbidden in global initializers (`E105`).
 - **Scope exit.** Owning locals, by-value parameters, optional bindings and named match payloads drop in reverse binding order on fallthrough, return, `?`, `break` and `continue`. Transferring a value or explicitly closing it disarms its cleanup. The compiler uses static drops where possible and flags for conditional moves and closes, including short-circuit expressions. Ignored owning siblings in a destructuring match drop in source order on arm entry. Ambiguous closes and implicit cleanup of partially closed owners give `E123`.
 - **Replacement.** For `x.buf=next()?`, evaluate the destination once, then the new value. On success, close the old live field before storing the new one. If `next()` fails, the assignment skips both the replacement close and the store. Normal scope cleanup still applies. `with &x` binds the same storage, even across a later shadow of `x`. A proven empty field needs no second close. For a direct pointer parameter `p`, `p.close()` or `drop_val(p)` on every incoming path permits a whole reset with `*p=value`. Prepare a fallible value before dropping the old one. An unproved owning write through a pointer, slice or projected field gives `E123`. Prefer returning the new owner and assigning it at the caller.
@@ -357,7 +429,11 @@ A value needs `Send` to move to another thread. To share a value through `par.Sh
 
 ### Diagnostics
 
-Use `qq explain E130` to look up a message. Use `qq check --compact` for short locations or `qq check --json` to read them from a tool.
+When you see `E130`, run `qq explain E130` for a possible fix. You can look up any code this way, even offline.
+
+Use `qq check --compact main.qq` for short locations or `qq check --json main.qq` to read them from a tool.
+
+The table covers common diagnostics. See [all diagnostic codes](STABILITY.md#diagnostic-code-permanence-stable-v07) for the full list.
 
 | Code | Cause |
 | --- | --- |
@@ -367,9 +443,11 @@ Use `qq explain E130` to look up a message. Use `qq check --compact` for short l
 | `E020` | The parser nesting limit of 512 or the generic specialisation limit was reached. |
 | `E102` | Unknown type. |
 | `E104` | Undeclared error. |
-| `E105` | Undeclared effect. |
+| `E105` | Undeclared effect, denied dependency capability or protected field write. |
 | `E106` | Compound assignment to an undeclared name. |
-| `E107`, `E108`, `E109` | Unknown type, symbol or member, or a duplicate field. `E108` also covers defaults that are nonconstant or that precede a required parameter. |
+| `E107` | Unknown enum variant or invalid pattern. |
+| `E108` | Unknown name, duplicate field in a struct literal or invalid default. Put required parameters first and use constants for defaults. |
+| `E109` | Unknown field or method. Check the receiver type. |
 | `E110` | Non-callable value or invalid `with` target. |
 | `E111` | Wrong number of arguments. |
 | `E112` | Error from a fallible call went unhandled. |
@@ -377,16 +455,16 @@ Use `qq explain E130` to look up a message. Use `qq check --compact` for short l
 | `E114` | Write to an immutable binding or through a `const` view. |
 | `E115` | Unknown or excess field in a literal. |
 | `E116` | A type, sign, range, return, cleanup or inference rule was not met. |
-| `E117` | A value type exceeds 1 GiB or contains itself recursively. |
-| `E118` | Ambiguous wildcard import. |
+| `E117` | A type or stack frame exceeds 1 GiB, or a type contains itself by value. |
+| `E118` | A name is declared twice or an import makes it ambiguous. Rename the duplicate or qualify the imported name. |
 | `E121` | Unknown or duplicate named argument. |
 | `E122` | A view, receiver address or `Fn` capture would outlive its source. |
 | `E123` | A move or close is invalid on at least one path. Check for use after close, double close or partial cleanup. |
 | `E124` | Invalid constant declaration or nonconstant `asm_u32` argument. |
-| `E130` | A write invalidated a live view, iterator or pointer. |
-| `E131` | Discarded temporary warning from `--warn-leaks`. |
-| `E132` | Mutable call arguments can overlap or alias another argument or implicit receiver. |
-| `E133` | An uninitialised non-null `*T`, `iface` or `fn` value. |
+| `E130` | A write, move or close invalidated a view, iterator or pointer. Finish reading it before the change. |
+| `E131` | `--warn-leaks` reports a possible leak. Bind the owner to a local before borrowing a field or view. |
+| `E132` | Two borrows may overlap and at least one allows writes. Check the arguments and the receiver. |
+| `E133` | A non-null `*T`, `iface` or `fn` value needs an initializer, or `Map.entry` cannot initialize the value with zeros. |
 | `E134` | Check `Send` for values that cross threads and `Sync` for shared reads. A worker or its cleanup can also be rejected for using `state`. |
 | `E135` | Operation forbidden with `--freestanding`. |
 | `E136` | `--stack-limit` proof failed or exceeded the configured limit. |
@@ -395,7 +473,7 @@ For `E105` on a protected `Vec.len` or `Buf.len`, the note and JSON `mutation` l
 
 For `E115`, the JSON `suggest` span gives a one-edit correction for an unambiguous field name. It excludes shorthand and fields already supplied.
 
-When the compiler can identify both `E130` locations, `binding` points to the original view declaration, including a loop or conditional header. Reassignment keeps that location. The `mutation` location gives one representative write. Look for both in notes, in compact output or as `{file, line, col}` objects in JSON.
+When the compiler can identify both `E130` locations, `binding` points to the original view declaration, including a loop or conditional header. Reassignment keeps that location. The `mutation` location points to one operation that invalidated the borrow. Look for both in notes, in compact output or as `{file, line, col}` objects in JSON.
 
 ## Statements & Expressions
 
@@ -419,8 +497,29 @@ When the compiler can identify both `E130` locations, `binding` points to the or
 
 ### Branches and loops
 
+Which page numbers go on the backs of three double-sided sheets? Save this as `pages.qq`.
+
+```qq
+main() uses io:
+ for page in 1..=6 if page%2==0:
+  print_u(page)
+```
+
+Run `qq run -t interp pages.qq`. You get `2`, `4` and `6`. The range `1..=6` includes both ends. The filter runs the body only when the page number is even.
+
+Remove the `=` from `1..=6` and run it again. Now you get `2` and `4`. The range `1..6` stops before `6`, so the filter never sees it.
+
+Try adding `page++` just above `print_u(page)`, with the same indentation. Run `qq check pages.qq`. You get `E114` because the loop variable is read-only. Remove that line and check again.
+
+- **Ranges** start at zero when you omit the lower bound. `for i..n:` visits the same values as `for i in 0..n:`. Use `for i..=n:` to include `n`. To start at `a`, write `for i in a..b:` or `for i in a..=b:`. A range evaluates its lower bound once, then its upper bound once.
+- **Loop variables** and indices in a `for` loop stay read-only even in closures. Assign the value to a fresh local if you need a mutable copy.
+- **Conditions** with `if`, `elif` and `else` can choose which statements to run or which value to use. Repeat with `while cond:`. You can bind a present value with `if x = expr:` or `while x = expr:`.
+- **Collection loops** use `for b in s:` to visit elements of arrays, slices, `str`, `bytes`, `Vec<T>`, `Buf` and pointers to `Vec<T>` or `Buf`. Use `for i,b in s if cond:` to filter with the index and element. To visit chunks, write `for part in iter.chunks(data,3):`.
+- **Loop control** includes `break` and `continue`. In a `while` condition, range bound, iterable or filter, they target the nearest enclosing loop body. Without one, you get `E119`. Use `return` or `return expr` to leave the function.
+- **Matching** works as a statement or expression. Write `match x:` with indented arms or use braces, as in `match x { 0: "zero", _: "other" }`. Patterns include `_`, booleans, integers such as `-1`, inclusive ranges `a..=b`, characters, strings and variants such as `.v`, `E.v` and `.v(a,b)`. The two arms `true` and `false` cover a `bool`.
+- **Match arms** in a `match` statement can be empty (`_: {}`). In a braced `match`, group several calls in braces without a colon. For one call, write `0: print_u(x)` or `0 { print_u(x) }`. The braces in `0: { print_u(x) }` form a record literal and give `E116`. In `0: { return }`, they enclose a block.
+- **Alternatives** share an arm when you join them with `|`, as in `a|b`. Each must bind the same names with matching types, once per name, in any order. Wildcards `_` may differ across alternatives.
 - **Guards:** `cond else tag`, `cond else return expr`, `cond else break`, `cond else continue`, `cond else trap()`, terminating block guards `cond else { ...; return/fail/break/continue/trap()/assert(false) }`, unparenthesized `trust { cond } else ...` / `trust { a } && b` guards, optional unwraps `x = opt else trap()` / `x = opt else { ... }` (terminating or value-returning fallback block), `return opt else <tag|fail|return|break|continue|trap()|{ ... }>`, tail expression-body `opt else ...`, and expression-position `opt else <tag|fail|return|break|continue|trap()|{ ... }>`. (`assert(false)` is recognized as diverging.)
-- **Control flow:** `if`/`elif`/`else` (statement and expression), `if x = expr:`, `while cond:`, `while x = expr:`, `for i..n:`, `for i..=n:`, `for i in a..b:`, `for i in a..=b:`, `for b in s:` (arrays, slices, `str`, `bytes`, `Vec<T>`, `Buf` and pointers to `Vec<T>` or `Buf`), `for i, b in s if cond:`, `match x:` or `match x { 0: "zero", _: "other" }` (statement and expression, supporting `_`, `true`/`false` bool literals with exhaustiveness when both appear, ints incl. `-1`, inclusive ranges `a..=b`, chars, strings, variants `.v`/`E.v`/`.v(a, b)`, `_: {}` empty blocks and `: { stmts }` arm blocks, and OR-patterns `a|b`). Inside a braced `match`, put braces around an arm with several statements, as in `0 { report(); return }`. Each alternative must bind the same set of names with matching types. The order can vary, but no alternative can bind a name twice. Wildcards `_` may differ across alternatives. Other control flow includes `break`, `continue` and `return [expr]`. For chunks, use `for part in iter.chunks(data,3):`. `for` indices and iteration variables are read-only, including in closures. Assign to a fresh local to work with a mutable copy. A range evaluates its lower and upper bounds once, in that order. In a `while` condition, range bound, iterable or iteration filter, `break` and `continue` target the nearest enclosing loop body. Without an enclosing loop they raise E119.
 - **Container loops.** For a container with an `iter()` method, `for x in c:` calls it once and reads successive values from `next() ?T` until `none`. With a vector, `for i,x in xs:` binds the index and element. When an iterator yields pairs, the two names bind the pair. For example, `entries.iter()` on an `fs.DirList` returns a `DirIter` whose `next()` returns `?(str,int)`. Use `for name,kind in entries:`. The names borrow the directory listing. Keep `entries` alive until the last use of any saved name.
 - **Map keys.** `std/owned_map` provides `OwnedStrMap<V>`. It copies each new key so you can reuse the input buffer. In `for k,v in m:`, the key is a `str` and the value is a `const *V`. Both borrow the map.
 - **Iterator sources.** In `for line in str.lines(fs.read_all(path)?):`, the compiler evaluates the buffer producer once and closes the buffer when the loop exits, including on `break`, `return` or an error. This works when the first argument of a direct iterator call borrows a fresh `Buf`, implicitly or through `.as_str()`. Bind the buffer before the loop to keep a view afterwards.
@@ -490,7 +589,7 @@ When the compiler can identify both `E130` locations, `binding` points to the or
 - **Native libraries.** A `[link]` table accepts arrays such as `libs = ["m"]`, `search = ["lib"]` and `pkg_config = ["sqlite3"]`. Use library names without a file prefix or extension. Relative search paths start at the declaring package. A dependency's explicit search paths must stay inside its own directory. The linker searches the same list of directories for all packages. Give unrelated libraries distinct names. Native builds collect flags from the active dependency graph and accept only library and search flags from `pkg-config --libs`. A dependency that declares link inputs needs the application's `extern` grant.
 - **Bundled C.** Use `c_sources = ["src/bridge.c"]` for C files and `include_dirs = ["include"]` for header directories. Paths are relative to the declaring package and must stay inside it. Use `include_dirs = ["."]` for headers at the package root. With C sources, `pkg_config_headers = ["sqlite3"]` adds include directories from `pkg-config --cflags-only-I`. Use `pkg_config` to query the library flags as well. Builds run no package build scripts. See the [SQLite package](examples/sqlite/).
 - `qq safety --json` reports link declarations under `native_link` when present. Use `qq safety --tests --json src/db_test.qq` to include `[dev-deps]` and follow calls from tests in the requested files. Audit one project at a time. Neither `qq safety` nor `qq pkg-verify` runs `pkg-config`.
-- **Dependency permissions.** Only the application's `qq.toml` can grant `trust`, `mem`, `extern` or `mmio` to a dependency. Under `[allow-unsafe]`, write `units = ["trust", "mem"]` to permit trust blocks and memory effects for `units`. Add `"extern"` for its FFI declarations or `"mmio"` for its memory-mapped I/O operations. Omit a name or use `[]` to deny all four capabilities. Use `["all"]` to grant all four. Each name needs its own grant, including transitive dependencies and aliases of the same package. `--allow-effects` can restrict packages further.
+- **Dependency permissions.** Only the application's `qq.toml` can grant `trust`, `mem`, `extern` or `mmio` to a dependency. Under `[allow-unsafe]`, write `units = ["trust", "mem"]` to permit trust blocks and memory effects for `units`. The `trust` grant also permits `@zero_valid` declarations. Check how those types handle cleanup of a zero value. Add `"extern"` for its FFI declarations or `"mmio"` for its memory-mapped I/O operations. Omit a name or use `[]` to deny all four capabilities. Use `["all"]` to grant all four. Each name needs its own grant, including transitive dependencies and aliases of the same package. `--allow-effects` can restrict packages further.
 - Package commands check source declarations, trust blocks and explicit memory operations, including unused files. The compiler also checks inferred effects in loaded functions and instantiated templates. An `extern` declaration needs `extern`. Calling it also needs `mem`. On `E105`, inspect the named dependency before adding a grant.
 - **Checking a grant.** Run `qq pkg-audit` in the application to list permissions needed by reachable dependency code. The text report can mark grants as missing and still exit successfully. `qq pkg-audit --json` includes the package, capability and source locations under `required_by`. Review the whole dependency before granting access. Package operations can reject declarations in files that the application does not use.
 
@@ -575,7 +674,9 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 
 Root tests run by default. `--affected` also runs imported tests reached by `impact --tests`. `-k` filters before test-driver generation.
 
-Run `qq test --coverage --json greeting.qq` on [the first example](#a-program-and-a-test). The test calls `twice` directly, so `coverage.uncovered` lists `main`. The test passes with 50% coverage. Add `--min-coverage 51` and the command fails.
+Run `qq test -t interp --coverage --json greeting.qq` on [the first example](#a-program-and-a-test). The test passes. Why is coverage only 50%? The test calls `twice` directly. In `coverage.uncovered` you’ll find two entries for `main`, one for the function and one for the call to `print_u`.
+
+Add `--min-coverage 51` and run the command again. The test still passes, but the command exits with status 1 because coverage falls short. `coverage.minimum_met` is `false`.
 
 `--coverage` counts function entries, statements, branch outcomes, tagged error sites, match arms and generic instantiations. It uses the hosted C11 driver by default. Pass `-t interp` to use the interpreter. `--min-coverage N` sets a minimum percentage across all measured sites. Use an integer from 0 to 100. `--lcov path` writes function, branch and line hits.
 
