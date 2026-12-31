@@ -1,0 +1,83 @@
+/// A shared byte fold can use one scalar result of a pair helper.
+/// Replay the exact helper and the caller before dropping its call.
+import ast: NO
+import tys: Sema
+import mir/mir_flow
+import mir/mir_ir: BOUNDS
+import mir2/ir
+import mir2/types: I64,U64
+import mir2/signatures: Signatures
+import mir2/storage: Storage
+import mir2/mir2_tuple
+import mir2/mir2_byte_reduce
+import mir_bridge: Body
+import x64_asm.*
+
+_callee(start uint,text str,fixes const []Fix) ?uint:
+ if fixes.len==0||fixes.len>2: return none
+ id=NO
+ for f in fixes:
+  if f.kind==FX_FN:
+   if id!=NO||f.a==NO: return none
+   id=f.a
+  elif f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+ if id==NO||mirv2_x64_sites.direct(text,start,fixes,FX_TRAP)!=1: return none
+ id
+
+// Preserve the order of updates even when the accumulator wraps.
+// Save the descriptor fields before using the incoming registers again.
+_emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
+ p=mir2_byte_reduce.plan(m,t,fid,ordered=true) else: return none
+ if !p.ordered||p.scale!=1||p.view>1||!(p.op in ir.ADD,ir.BIT_XOR): return none
+ use a=Asm{}
+ if p.seed==~0: a.mov_ri64(RAX,p.literal)
+ elif p.seed<=1&&p.seed!=p.view: a.mov_rr(RAX,x64_rt_linux.arg_reg(false,p.seed))
+ else: return none
+ view=x64_rt_linux.arg_reg(false,p.view)
+ a.load(RCX,view,8,8)
+ a.test_(RCX,RCX)
+ a.jcc_rel8(CC_E,0)
+ skip=a.pos()
+ a.load(RDX,view,0,8)
+ immediate=x64_opt.fits_i32(p.multiplier)
+ if !immediate: a.mov_ri64(R8,p.multiplier)
+ head=a.pos()
+ a.load(RDI,RDX,0,1)
+ if p.op==ir.ADD: a.add(RAX,RDI)
+ else: a.xor_(RAX,RDI)
+ if immediate: a.imul_i(RAX,RAX,p.multiplier as int)
+ else: a.imul(RAX,R8)
+ a.add_i(RDX,1)
+ a.sub_i(RCX,1)
+ a.jcc_pos(CC_NE,head)
+ if a.pos()-skip>127: return none
+ a.code[skip-1]=(a.pos()-skip) as byte
+ a.ret_()
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take()}
+
+pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ if fid>=native.entries.len||!native.entries[fid].present||!(native.entries[fid].result in I64,U64): return none
+ view=mirv2_x64_scan.argument(native,fid) else: return none
+ if view==NO: return none
+ callee=_callee(start,text,fixes) else: return none
+ if callee>=sm.fns.len||fid==callee||sm.fns[callee].decl==0: return none
+ if tuple_chk.tuple_sid(sm,sm.fns[callee].ret)==NO: return none
+ // Keep the temporary pair declaration out of the scalar ABI.
+ use live=vec.zeros<bool>(sm.fns.len)
+ live[fid]=true
+ use table=mirv2_bridge_calls.declare(sm,live[..])
+ use layouts=Storage{}
+ if !mirv2_bridge_pair.declare(sm,callee,&table,&layouts): return none
+ use helper=ir.Mir{}
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,callee,&table,&helper,&layouts): return none
+ if !mirv2_bridge.lower_body(sm,fid,&table,&raw,&layouts): return none
+ if raw.calls.len!=1||raw.calls[0].callee!=callee: return none
+ use projected=mir2_tuple.project(&raw,fid,&helper,callee,&table,&layouts) else: return none
+ use body=ir.Mir{}
+ use previous=ir.Mir{}
+ if !mirv2_native_ssa.promote(&projected,&table,fid,&body,previous=&previous,word_casts=true,view=view): return none
+ if chosen=_emit(&body,&table,fid,text): return chosen
+ if previous.blocks.len==0: return none
+ _emit(&previous,&table,fid,text)

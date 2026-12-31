@@ -1,0 +1,90 @@
+import ast
+import mir/mir_flow
+import mir/mir_ir: BOUNDS,DIV_ZERO
+import x64_asm: Fix,FX_TRAP,FX_FN
+
+const SOURCE=r"other(a,b uint) (uint,uint): (a+b,a*b)
+fold(h uint,data str) uint:
+ for i in 0..data.len:
+  h=h^(data[i] as uint)
+  _,lo=pair(h,1099511628211)
+  h=lo
+ h
+main() uses io:
+ f fn(uint,str) uint=fold
+ print_u(f(7,arg(1)))
+"
+
+_example(expr str,expected bool) uses alloc mem:
+ use src=str.buf_new()
+ src.push(f"pair(a,b uint) (uint,uint): ({expr})\n")
+ src.push(SOURCE)
+ _check(src.as_str(),expected)
+
+_check(src str,expected bool) uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="fold.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ pair,fold,other=(ast.NO,ast.NO,ast.NO)
+ for id,f in sm.fns:
+  if f.name=="pair": pair=id
+  if f.name=="fold": fold=id
+  if f.name=="other": other=id
+ assert(pair!=ast.NO&&fold!=ast.NO&&other!=ast.NO)
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ start=37
+ text="\x0f\x83\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ check=Fix{kind=FX_TRAP a=mir_flow.trap_code(BOUNDS) off=start+2}
+ call=Fix{kind=FX_FN a=pair off=start+7}
+ use b=mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call]) else:
+  assert(!expected)
+  return
+ assert(expected&&b.code.len<text.len&&b.fixes.len==0)
+ // Unrelated control transfers and calls without matching targets are ineligible.
+ for extra in ["\xff\xd0","\xff\x15\0\0\0\0","\xff\xe0","\x48\x8d\x05\0\0\0\0","\xe8\0\0\0\0"]:
+  use bad=f"{text}{extra}"
+  assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,bad.as_str(),[check,call])==none)
+ use twice=f"Q\xe8\0\0\0\0{text[6..]}"
+ missing=Fix{kind=FX_FN a=ast.NO off=start+2}
+ assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,twice.as_str(),[missing,call])==none)
+ call.a=other
+ assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call])==none)
+ call.a=pair
+ call.off++
+ assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call])==none)
+ call.off--
+ check.a=mir_flow.trap_code(DIV_ZERO)
+ assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call])==none)
+
+test "MirV2 checks the actual pair definition and both fixups before selecting a byte fold":
+ _example("umulh(a,b),a*b",true)
+ _example("a*b,umulh(a,b)",false)
+ _example("a/b,a*b",false)
+
+test "MirV2 selects an ordered product on a byte view with a literal seed":
+ src=r"pair(a,b uint) (uint,uint): (a*b,a+b)
+fold(data str) uint:
+ h=17 as uint
+ for i in 0..data.len:
+  h+=data[i] as uint
+  lo,_=pair(37,h)
+  h=lo
+ h
+main() uses io:
+ f fn(str) uint=fold
+ print_u(f(arg(1)))
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="fold.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n>=1&&out.data.len<size)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)

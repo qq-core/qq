@@ -140,7 +140,12 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
     values[i]=id
     continue
    ir.INT_CAST,ir.VIEW_LEN:
+    // Keep zero indices literal and preserve the explicit widening of a loaded byte.
+    if bytes&&v.op==ir.INT_CAST&&v.ty==source.code[v.x].ty:
+     values[i]=values[v.x]
+     continue
     if bytes&&v.op==ir.VIEW_LEN&&source.code[v.x].op==ir.VIEW_ARG: v.x=values[v.x]
+    elif bytes&&v.op==ir.INT_CAST&&v.ty in types.U64,types.I64&&source.code[v.x].ty==types.U8: v.x=values[v.x]
     elif bits=parts.constant(source,i): v=ir.Inst{op=ir.LIT ty=v.ty x=bits loc=v.loc}
     elif word_casts&&word_cast(source,v): v.x=values[v.x]
     else: return false

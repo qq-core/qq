@@ -1,0 +1,30 @@
+/// Match complete direct calls. An immediate can contain a call opcode.
+/// Each caller allows one kind of additional relocation.
+import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND,XK_LEA_RIP,XK_JCC
+import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP
+
+pkg direct(text str,start uint,fixes const []Fix,extra uint) ?uint:
+ calls=0
+ site=0
+ off=0
+ while off<text.len:
+  d=verify_x64_decode.decode(text.ptr,off,text.len)
+  if !d.ok||d.len==0||d.kind in XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND: return none
+  begin=off
+  off+=d.len
+  if !(d.kind in XK_LEA_RIP,XK_CALL,XK_JCC): continue
+  if site>=fixes.len||off<4||fixes[site].off<start||fixes[site].off-start!=off-4:
+   if d.kind==XK_JCC: continue
+   return none
+  f=fixes[site]
+  if f.kind==FX_FN:
+   if d.kind!=XK_CALL||d.len!=5||text[begin]!=0xe8: return none
+   calls++
+  elif f.kind!=extra: return none
+  elif f.kind==FX_RO:
+   if site+1>=fixes.len||fixes[site+1].kind!=FX_FN: return none
+   if d.kind!=XK_LEA_RIP||d.len!=7||text[begin]&0xfb!=0x48: return none
+  elif f.kind!=FX_TRAP||d.kind!=XK_JCC||d.len!=6: return none
+  site++
+ if site!=fixes.len||calls==0||calls>32: return none
+ calls

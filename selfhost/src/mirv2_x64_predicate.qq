@@ -7,31 +7,6 @@ import mir2/storage: Storage
 import mir2/verify
 import mir_bridge: Body
 import x64_asm.*
-import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND,XK_LEA_RIP
-
-// Match complete direct calls. An immediate can contain a call opcode.
-_sites(text str,start uint,fixes const []Fix) ?uint:
- calls=0
- site=0
- off=0
- while off<text.len:
-  d=verify_x64_decode.decode(text.ptr,off,text.len)
-  if !d.ok||d.len==0: return none
-  if d.kind in XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND: return none
-  begin=off
-  off+=d.len
-  if !(d.kind in XK_LEA_RIP,XK_CALL): continue
-  if site>=fixes.len: return none
-  f=fixes[site]
-  if f.off<start||off<4||f.off-start!=off-4: return none
-  if f.kind==FX_RO:
-   if site+1>=fixes.len||fixes[site+1].kind!=FX_FN: return none
-   if d.kind!=XK_LEA_RIP||d.len!=7||text[begin]&0xfb!=0x48: return none
-  elif f.kind!=FX_FN||d.kind!=XK_CALL||d.len!=5||text[begin]!=0xe8: return none
-  else: calls++
-  site++
- if site!=fixes.len||calls==0||calls>32: return none
- calls
 
 struct Arg: length uint,reverse,literal bool
 
@@ -108,7 +83,7 @@ pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,
  if fid>=t.entries.len||!t.entries[fid].present||t.entries[fid].params.count!=1: return none
  view=mirv2_x64_scan.argument(t,fid) else: return none
  if view!=0: return none
- n=_sites(text,start,fixes) else: return none
+ n=mirv2_x64_sites.direct(text,start,fixes,FX_RO) else: return none
  use m=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,t,&m,&layouts): return none
