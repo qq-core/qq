@@ -264,6 +264,14 @@ main() int!no_index: read({lo},{hi},{i},{ok})?
 
 
 def slice_calls():
+    yield "mutable_slice", """write(xs []int) int:
+ xs[0]=9
+ xs[0]
+
+main() int:
+ a int[2]=[5,11]
+ write(a[..])
+""", 9, 2, None, None
     projected = """struct Box: cells int[3], bias int
 
 extra(ok bool) int!missing:
@@ -411,19 +419,8 @@ def check_arrays(qq, cc, work, flags):
 
 
 def check_declines(qq, work, flags):
-    samples = {
-        **LOCAL_DECLINES,
-        "mutable_slice": """write(xs []int) int:
- xs[0]=9
- xs[0]
-
-main() int:
- a int[2]=[5,11]
- write(a[..])
-""",
-    }
     output, receipt = work / "existing.c", work / "existing.json"
-    for name, text in samples.items():
+    for name, text in LOCAL_DECLINES.items():
         source = work / f"{name}.qq"
         source.write_text(text, encoding="utf-8")
         require_ok(qq, "build", *flags, "-t", "c11", "-o", work / "ordinary.c", source)
