@@ -15,108 +15,122 @@ pkg owns(name str,other,darwin bool=false) bool:
  if !str.starts_with(name,"sqlite3"): return false
  tail=name[7..]
  if other:
-  if _common(tail)||optional_api(name,darwin): return true
-  return if darwin: _darwin(tail) else: _windows(tail)
+  if _listed(_common(tail.len),tail)||optional_api(name,darwin): return true
+  return _listed(if darwin: _darwin(tail.len) else: _windows(tail.len),tail)
  if str.starts_with(tail,"_"): return true
  // Session, changeset and resumable bulk update functions omit the first underscore.
  sep=str.index_of_byte(tail,'_') else return false
  tail[..sep] in "session","changeset","changegroup","rebaser","rbu"
 
-_common(tail str) bool:
- if tail.len==0: return false
- c=tail[0]
- if c=='_':
-  if tail in "_aggregate_context","_aggregate_count","_auto_extension","_backup_finish","_backup_init": return true
-  if tail in "_backup_pagecount","_backup_remaining","_backup_step","_bind_blob","_bind_blob64": return true
-  if tail in "_bind_double","_bind_int","_bind_int64","_bind_null","_bind_parameter_count": return true
-  if tail in "_bind_parameter_index","_bind_parameter_name","_bind_pointer","_bind_text","_bind_text16": return true
-  if tail in "_bind_text64","_bind_value","_bind_zeroblob","_bind_zeroblob64","_blob_bytes","_blob_close": return true
-  if tail in "_blob_open","_blob_read","_blob_reopen","_blob_write","_busy_handler","_busy_timeout": return true
-  if tail in "_cancel_auto_extension","_changes","_clear_bindings","_close","_close_v2","_collation_needed": return true
-  if tail in "_collation_needed16","_column_blob","_column_bytes","_column_bytes16","_column_count": return true
-  if tail in "_column_database_name","_column_database_name16","_column_decltype","_column_decltype16": return true
-  if tail in "_column_double","_column_int","_column_int64","_column_name","_column_name16": return true
-  if tail in "_column_origin_name","_column_origin_name16","_column_table_name","_column_table_name16": return true
-  if tail in "_column_text","_column_text16","_column_type","_column_value","_commit_hook": return true
-  if tail in "_compileoption_get","_compileoption_used","_complete","_complete16","_config": return true
-  if tail in "_context_db_handle","_create_collation","_create_collation16","_create_collation_v2": return true
-  if tail in "_create_filename","_create_function","_create_function16","_create_function_v2": return true
-  if tail in "_create_module","_create_module_v2","_create_window_function","_data_count": return true
-  if tail in "_database_file_object","_db_cacheflush","_db_config","_db_filename","_db_handle","_db_mutex": return true
-  if tail in "_db_readonly","_db_release_memory","_db_status","_declare_vtab","_deserialize": return true
-  if tail in "_drop_modules","_enable_shared_cache","_errcode","_errmsg","_errmsg16","_errstr","_exec": return true
-  if tail in "_expanded_sql","_expired","_extended_errcode","_extended_result_codes","_file_control": return true
-  if tail in "_filename_database","_filename_journal","_filename_wal","_finalize","_free","_free_filename": return true
-  if tail in "_free_table","_get_autocommit","_get_auxdata","_get_table","_global_recover": return true
-  if tail in "_hard_heap_limit64","_initialize","_interrupt","_keyword_check","_keyword_count": return true
-  if tail in "_keyword_name","_last_insert_rowid","_libversion","_libversion_number","_limit","_log": return true
-  if tail in "_malloc","_malloc64","_memory_alarm","_memory_highwater","_memory_used","_mprintf","_msize": return true
-  if tail in "_mutex_alloc","_mutex_enter","_mutex_free","_mutex_leave","_mutex_try","_next_stmt","_open": return true
-  if tail in "_open16","_open_v2","_os_end","_os_init","_overload_function","_prepare","_prepare16": return true
-  if tail in "_prepare16_v2","_prepare16_v3","_prepare_v2","_prepare_v3","_preupdate_count": return true
-  if tail in "_preupdate_depth","_preupdate_hook","_preupdate_new","_preupdate_old","_profile": return true
-  if tail in "_progress_handler","_randomness","_realloc","_realloc64","_release_memory","_reset": return true
-  if tail in "_reset_auto_extension","_result_blob","_result_blob64","_result_double","_result_error": return true
-  if tail in "_result_error16","_result_error_code","_result_error_nomem","_result_error_toobig": return true
-  if tail in "_result_int","_result_int64","_result_null","_result_pointer","_result_subtype": return true
-  if tail in "_result_text","_result_text16","_result_text16be","_result_text16le","_result_text64": return true
-  if tail in "_result_value","_result_zeroblob","_result_zeroblob64","_rollback_hook": return true
-  if tail in "_rtree_geometry_callback","_rtree_query_callback","_serialize","_set_authorizer": return true
-  if tail in "_set_auxdata","_set_last_insert_rowid","_shutdown","_sleep","_snprintf","_soft_heap_limit": return true
-  if tail in "_soft_heap_limit64","_sourceid","_sql","_status","_status64","_step","_stmt_busy": return true
-  if tail in "_stmt_isexplain","_stmt_readonly","_stmt_status","_str_append","_str_appendall": return true
-  if tail in "_str_appendchar","_str_appendf","_str_errcode","_str_finish","_str_length","_str_new": return true
-  if tail in "_str_reset","_str_value","_str_vappendf","_strglob","_stricmp","_strlike","_strnicmp": return true
-  if tail in "_system_errno","_table_column_metadata","_test_control","_thread_cleanup": return true
-  if tail in "_threadsafe","_total_changes","_trace","_trace_v2","_transfer_bindings","_update_hook": return true
-  if tail in "_uri_boolean","_uri_int64","_uri_key","_uri_parameter","_user_data","_value_blob": return true
-  if tail in "_value_bytes","_value_bytes16","_value_double","_value_dup","_value_free","_value_frombind": return true
-  if tail in "_value_int","_value_int64","_value_nochange","_value_numeric_type","_value_pointer": return true
-  if tail in "_value_subtype","_value_text","_value_text16","_value_text16be","_value_text16le": return true
-  if tail in "_value_type","_vfs_find","_vfs_register","_vfs_unregister","_vmprintf": return true
-  if tail in "_vsnprintf","_vtab_collation","_vtab_config","_vtab_nochange","_vtab_on_conflict": return true
-  return tail in "_wal_autocheckpoint","_wal_checkpoint","_wal_checkpoint_v2","_wal_hook"
- if c=='c':
-  if tail in "changegroup_add","changegroup_add_strm","changegroup_delete","changegroup_new": return true
-  if tail in "changegroup_output","changegroup_output_strm","changeset_apply","changeset_apply_strm": return true
-  if tail in "changeset_apply_v2","changeset_apply_v2_strm","changeset_concat","changeset_concat_strm": return true
-  if tail in "changeset_conflict","changeset_finalize","changeset_fk_conflicts","changeset_invert": return true
-  if tail in "changeset_invert_strm","changeset_new","changeset_next","changeset_old","changeset_op": return true
-  if tail in "changeset_pk","changeset_start","changeset_start_strm","changeset_start_v2": return true
-  return tail in "changeset_start_v2_strm"
- if c=='r':
-  return tail in "rebaser_configure","rebaser_create","rebaser_delete","rebaser_rebase","rebaser_rebase_strm"
- if c=='s':
-  if tail in "session_attach","session_changeset","session_changeset_strm","session_config": return true
-  if tail in "session_create","session_delete","session_diff","session_enable","session_indirect": return true
-  return tail in "session_isempty","session_patchset","session_patchset_strm","session_table_filter"
- false
+// All names in a row have the same byte length. Match only at the start of a word.
+_listed(names,s str) bool:
+ if s.len==0||str.is_space(s[0]): return false
+ pos=str.find(names,s) else return false
+ pos==0||str.is_space(names[pos-1])
 
-_windows(tail str) bool:
- if tail.len==0: return false
- c=tail[0]
- if c=='_':
-  if tail in "_autovacuum_pages","_carray_bind","_carray_bind_v2","_changes64","_db_name","_db_status64": return true
-  if tail in "_enable_load_extension","_error_offset","_get_clientdata","_incomplete","_is_interrupted": return true
-  if tail in "_load_extension","_preupdate_blobwrite","_result_str","_set_clientdata","_set_errmsg": return true
-  if tail in "_setlk_timeout","_stmt_explain","_str_free","_str_truncate","_total_changes64","_txn_state": return true
-  if tail in "_value_encoding","_vtab_distinct","_vtab_in","_vtab_in_first","_vtab_in_next": return true
-  if tail in "_vtab_rhs_value","_win32_mbcs_to_utf8","_win32_mbcs_to_utf8_v2","_win32_set_directory": return true
-  if tail in "_win32_set_directory16","_win32_set_directory8","_win32_sleep","_win32_unicode_to_utf8": return true
-  return tail in "_win32_utf8_to_mbcs","_win32_utf8_to_mbcs_v2","_win32_utf8_to_unicode","_win32_write_debug"
- if c=='c':
-  if tail in "changegroup_add_change","changegroup_change_begin","changegroup_change_blob": return true
-  if tail in "changegroup_change_double","changegroup_change_finish","changegroup_change_int64": return true
-  if tail in "changegroup_change_null","changegroup_change_text","changegroup_config","changegroup_schema": return true
-  return tail in "changeset_apply_v3","changeset_apply_v3_strm"
- if c=='r':
-  if tail in "rbu_bp_progress","rbu_close","rbu_create_vfs","rbu_db","rbu_destroy_vfs","rbu_open": return true
-  if tail in "rbu_progress","rbu_rename_handler","rbu_savestate","rbu_state","rbu_step","rbu_temp_size": return true
-  return tail in "rbu_temp_size_limit","rbu_vacuum"
- if c=='s':
-  return tail in "session_changeset_size","session_memory_used","session_object_config"
- false
+_common(width uint) str:
+ match width:
+  4: "_log _sql"
+  5: "_exec _free _open _step"
+  6: "_close _limit _msize _reset _sleep _trace"
+  7: "_config _errmsg _errstr _malloc _open16 _os_end _status"
+  8: r"_changes _errcode _expired _mprintf _open_v2 _os_init _prepare _profile _realloc _str_new _strglob _stricmp
+   _strlike _uri_key"
+  9: r"_bind_int _close_v2 _complete _db_mutex _errmsg16 _finalize _malloc64 _shutdown _snprintf _sourceid
+   _status64 _strnicmp _trace_v2 _vfs_find _vmprintf _wal_hook"
+  10: r"_bind_blob _bind_null _bind_text _blob_open _blob_read _db_config _db_handle _db_status _get_table
+   _interrupt _mutex_try _next_stmt _prepare16 _realloc64 _serialize _stmt_busy _str_reset _str_value
+   _uri_int64 _user_data _value_dup _value_int _vsnprintf"
+  11: r"_bind_int64 _bind_value _blob_bytes _blob_close _blob_write _column_int _complete16 _data_count _free_table
+   _initialize _libversion _mutex_free _prepare_v2 _prepare_v3 _randomness _result_int _str_append _str_finish
+   _str_length _threadsafe _value_blob _value_free _value_text _value_type"
+  12: r"_backup_init _backup_step _bind_blob64 _bind_double _bind_text16 _bind_text64 _blob_reopen _column_blob
+   _column_name _column_text _column_type _commit_hook _db_filename _db_readonly _deserialize _get_auxdata
+   _memory_used _mutex_alloc _mutex_enter _mutex_leave _result_blob _result_null _result_text _set_auxdata
+   _stmt_status _str_appendf _str_errcode _update_hook _uri_boolean _value_bytes _value_int64 _vtab_config
+   changeset_op changeset_pk session_diff"
+  13: r"_bind_pointer _busy_handler _busy_timeout _column_bytes _column_count _column_int64 _column_value
+   _declare_vtab _drop_modules _expanded_sql _file_control _filename_wal _keyword_name _memory_alarm
+   _prepare16_v2 _prepare16_v3 _result_error _result_int64 _result_value _str_vappendf _system_errno
+   _test_control _value_double _value_text16 _vfs_register changeset_new changeset_old"
+  14: r"_backup_finish _bind_zeroblob _column_double _column_name16 _column_text16 _create_module _db_cacheflush
+   _free_filename _keyword_check _keyword_count _preupdate_new _preupdate_old _result_blob64 _result_double
+   _result_text16 _result_text64 _rollback_hook _stmt_readonly _str_appendall _total_changes _uri_parameter
+   _value_bytes16 _value_pointer _value_subtype _vtab_nochange changeset_next rebaser_create rebaser_delete
+   rebaser_rebase session_attach session_config session_create session_delete session_enable"
+  15: r"_auto_extension _clear_bindings _column_bytes16 _get_autocommit _global_recover _preupdate_hook
+   _release_memory _result_error16 _result_pointer _result_subtype _set_authorizer _stmt_isexplain
+   _str_appendchar _thread_cleanup _value_frombind _value_nochange _value_text16be _value_text16le
+   _vfs_unregister _vtab_collation _wal_checkpoint changegroup_add changegroup_new changeset_apply
+   changeset_start session_isempty"
+  16: r"_aggregate_count _bind_zeroblob64 _column_decltype _create_filename _create_function _preupdate_count
+   _preupdate_depth _result_text16be _result_text16le _result_zeroblob _soft_heap_limit changeset_concat
+   changeset_invert session_indirect session_patchset"
+  17: r"_backup_pagecount _backup_remaining _collation_needed _create_collation _create_module_v2 _extended_errcode
+   _filename_journal _memory_highwater _progress_handler _vtab_on_conflict rebaser_configure session_changeset"
+  18: r"_aggregate_context _column_decltype16 _column_table_name _compileoption_get _context_db_handle
+   _create_function16 _db_release_memory _filename_database _hard_heap_limit64 _last_insert_rowid
+   _libversion_number _overload_function _result_error_code _result_zeroblob64 _soft_heap_limit64
+   _transfer_bindings _wal_checkpoint_v2 changegroup_delete changegroup_output changeset_apply_v2
+   changeset_conflict changeset_finalize changeset_start_v2"
+  19: r"_collation_needed16 _column_origin_name _compileoption_used _create_collation16 _create_function_v2
+   _result_error_nomem _value_numeric_type _wal_autocheckpoint rebaser_rebase_strm"
+  20: r"_bind_parameter_name _column_table_name16 _create_collation_v2 _enable_shared_cache _result_error_toobig
+   changegroup_add_strm changeset_apply_strm changeset_start_strm session_table_filter"
+  21: r"_bind_parameter_count _bind_parameter_index _column_database_name _column_origin_name16
+   _database_file_object _reset_auto_extension _rtree_query_callback changeset_concat_strm
+   changeset_invert_strm session_patchset_strm"
+  22: r"_cancel_auto_extension _extended_result_codes _set_last_insert_rowid _table_column_metadata
+   changeset_fk_conflicts session_changeset_strm"
+  23: r"_column_database_name16 _create_window_function changegroup_output_strm changeset_apply_v2_strm
+   changeset_start_v2_strm"
+  24: "_rtree_geometry_callback"
+  _: ""
 
-_darwin(tail str) bool:
- if tail in "_activate_see","_bind_blob_b","_bind_text_b","_exec_b","_intarray_bind","_intarray_create": return true
- tail in "_key","_key_v2","_rekey","_rekey_v2"
+_windows(width uint) str:
+ match width:
+  6: "rbu_db"
+  8: "_db_name _vtab_in rbu_open rbu_step"
+  9: "_str_free rbu_close rbu_state"
+  10: "_changes64 _txn_state rbu_vacuum"
+  11: "_incomplete _result_str _set_errmsg"
+  12: "_carray_bind _db_status64 _win32_sleep rbu_progress"
+  13: "_error_offset _stmt_explain _str_truncate _vtab_in_next rbu_savestate rbu_temp_size"
+  14: "_setlk_timeout _vtab_distinct _vtab_in_first rbu_create_vfs"
+  15: r"_carray_bind_v2 _get_clientdata _is_interrupted _load_extension _set_clientdata _value_encoding
+   _vtab_rhs_value rbu_bp_progress rbu_destroy_vfs"
+  16: "_total_changes64"
+  17: "_autovacuum_pages"
+  18: "_win32_write_debug changegroup_config changegroup_schema changeset_apply_v3 rbu_rename_handler"
+  19: "_win32_mbcs_to_utf8 _win32_utf8_to_mbcs rbu_temp_size_limit session_memory_used"
+  20: "_preupdate_blobwrite _win32_set_directory"
+  21: "_win32_set_directory8 session_object_config"
+  22: r"_enable_load_extension _win32_mbcs_to_utf8_v2 _win32_set_directory16 _win32_unicode_to_utf8
+   _win32_utf8_to_mbcs_v2 _win32_utf8_to_unicode changegroup_add_change session_changeset_size"
+  23: "changegroup_change_blob changegroup_change_null changegroup_change_text changeset_apply_v3_strm"
+  24: "changegroup_change_begin changegroup_change_int64"
+  25: "changegroup_change_double changegroup_change_finish"
+  _: ""
+
+_darwin(width uint) str:
+ match width:
+  4: "_key"
+  6: "_rekey"
+  7: "_exec_b _key_v2"
+  9: "_rekey_v2"
+  12: "_bind_blob_b _bind_text_b"
+  13: "_activate_see"
+  14: "_intarray_bind"
+  16: "_intarray_create"
+  _: ""
+
+test "SQLite names match the width and platform of their row":
+ for width..32:
+  for i,row in [_common(width),_windows(width),_darwin(width)]:
+   for s in str.split_ascii_whitespace(row):
+    assert(s.len==width)
+    use name=f"sqlite3{s}"
+    assert(owns(name.as_str(),true)==(i!=2))
+    assert(owns(name.as_str(),true,true)==(i!=1))
+ assert(!owns("sqlite3log ",true))
+ assert(!owns("sqlite3  _strli",true))
