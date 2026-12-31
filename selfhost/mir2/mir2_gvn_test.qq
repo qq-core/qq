@@ -177,3 +177,69 @@ test "a missing local constant keeps its literal instead of rebuilding it":
  m.finish(last,Term{kind=RET =value})
  check(&m,&table)
  assert(m.code.len==2&&m.code[1].op==LIT&&m.code[1].x==1)
+
+test "an extraction mask must cover every bit left by the shift":
+ for ty in [I8,U8,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  full=(~(0 as uint))>>(64-width(ty))
+  for op in [SHL,SHR]:
+   for k in [1,8,32,56,63,64,65,~0]:
+    bits=if op==SHL: (full<<(k&63))&full else: full>>(k&63)
+    for mask in [bits,bits&(bits-1),full]:
+     use m=Mir{result=ty}
+     b=m.start([ty])
+     amount=m.add(Inst{op=LIT ty=U64 x=k})
+     shifted=m.add(Inst{=op =ty y=amount})
+     lit=m.add(Inst{op=LIT =ty x=mask})
+     value=m.add(Inst{op=BIT_AND =ty x=lit y=shifted})
+     m.finish(b,Term{kind=RET =value})
+     before=run(&m,[full])
+     check(&m,&table)
+     assert(run(&m,[full])==before)
+     // With all input bits set the shift exhibits every possible one.
+     kept=m.code[m.blocks[0].term.value].op==BIT_AND
+     assert(kept==(before.value!=(if op==SHR&&signed(ty): full else: bits)))
+
+test "both incoming counts must leave the extraction mask redundant":
+ use table=signatures.new(1)
+ table.define(0,[U64,BOOL],U64)
+ for k in [55,56]:
+  use m=Mir{result=U64}
+  b=m.start([U64,BOOL])
+  a=m.add(Inst{op=LIT ty=U64 x=56})
+  other=m.add(Inst{op=LIT ty=U64 x=k})
+  yes=m.edge(1,[0,a])
+  no=m.edge(1,[0,other])
+  m.finish(b,Term{kind=BRANCH value=1 =yes =no})
+  p=m.code.len
+  join=m.start([U64,U64])
+  shifted=m.add(Inst{op=SHR ty=U64 x=p y=p+1})
+  mask=m.add(Inst{op=LIT ty=U64 x=255})
+  value=m.add(Inst{op=BIT_AND ty=U64 x=shifted y=mask})
+  m.finish(join,Term{kind=RET =value})
+  check(&m,&table)
+  assert((m.code[m.blocks[1].term.value].op==BIT_AND)==(k==55))
+  assert(run(&m,[1<<63,0]).value==(if k==55: 0 else: 128))
+  assert(run(&m,[1<<63,1]).value==128)
+
+test "removing a left shift mask keeps its upper bound for the branch":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ k=m.add(Inst{op=LIT ty=U64 x=3})
+ shifted=m.add(Inst{op=SHL ty=U64 y=k})
+ mask=m.add(Inst{op=LIT ty=U64 x=~7})
+ x=m.add(Inst{op=BIT_AND ty=U64 x=shifted y=mask})
+ cmp=m.add(Inst{op=GT ty=BOOL =x y=mask})
+ yes=m.edge(1,[])
+ no=m.edge(2,[x])
+ m.finish(b,Term{kind=BRANCH value=cmp =yes =no})
+ bad=m.start([])
+ m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=3 col=1}})
+ done=m.start([U64])
+ m.finish(done,Term{kind=RET value=m.blocks[done].first})
+ check(&m,&table)
+ assert(m.blocks.len==1&&m.code[m.blocks[0].term.value].op==SHL)
+ assert(run(&m,[~0]).value==~7)

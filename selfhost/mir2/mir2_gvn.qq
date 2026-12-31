@@ -1,6 +1,7 @@
 /// Value numbers describe equal computations. An actual replacement must
 /// also be available in the current closed block.
 import ir.*
+import types: width,signed
 import mir2_flow: Flow
 import mir2_equiv
 import std/vec
@@ -122,6 +123,27 @@ _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint
   if k==_key(m.code[entry-1],name): return entry-1
  id
 
+// Keep the mask's value number for range analysis. A left shift can
+// leave low zeros that bound the result below the unsigned maximum.
+// For local uses reuse the shift if every possible one survives.
+_unmask(m const *Mir,n const *Numbers,id uint) uint:
+ v=m.code[id]
+ x=v.x
+ y=v.y
+ if m.code[n.name[x]].op==LIT:
+  x=v.y
+  y=v.x
+ shift=m.code[n.name[x]]
+ mask=m.code[n.name[y]]
+ if mask.op!=LIT||!(shift.op in SHL,SHR): return id
+ count=m.code[n.name[shift.y]]
+ if count.op!=LIT: return id
+ full=(~(0 as uint))>>(64-width(v.ty))
+ bits=full
+ if shift.op==SHL: bits=(full<<(count.x&63))&full
+ elif !signed(v.ty): bits>>=count.x&63
+ if (bits&mask.x)==bits: n.local[x] else: id
+
 pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
  n=m.code.len
  r=Numbers{name=vec.zeros<uint>(n) local=vec.zeros<uint>(n)}
@@ -133,11 +155,9 @@ pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
    key=if id<b.first+b.params: _input(m,g,r.name[..],block,id)
    else: _intern(m,r.name[..],latest[..],slots[..],b,id)
    r.name[id]=key
-   prior=latest[key]
-   if earlier(b,prior,id): r.local[id]=prior
-   else:
-    latest[key]=id
-    r.local[id]=id
+   if !earlier(b,latest[key],id):
+    latest[key]=if m.code[id].op==BIT_AND: _unmask(m,&r,id) else: id
+   r.local[id]=latest[key]
  r
 
 // Pass the actual compared operand to a pure return arm. Its global
