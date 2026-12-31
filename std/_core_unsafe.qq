@@ -4,7 +4,7 @@ import std/mem
 // Live-slot permutations never run user code with an element missing.
 // Both references are bounds checked before the first move.
 pkg swap_at<T>(s []T,i,j uint):
- if T.is_int||T.is_float||T.kind=="bool":
+ if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn":
   a=s[i]
   if i==j: return
   b=s[j];s[i]=b;s[j]=a
@@ -57,7 +57,7 @@ pkg reverse<T>(s []T):
  if s.len<=1||T.size==0: return
  last=s.len-1
  for i..(s.len>>1):
-  if T.is_int||T.is_float||T.kind=="bool":
+  if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn":
    if i>=last: break
    j=last-i
    t=s[i];s[i]=s[j];s[j]=t

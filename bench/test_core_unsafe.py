@@ -8,11 +8,10 @@ import shutil
 import sys
 import tempfile
 
-from direct_host import direct_runner, unique_fields, verified_artifact
+from direct_host import direct_runner, verified_artifact
 from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
-from verify_receipts import check_receipt_schema, check_wasm_counts
 
 SOURCE = """import std/crypto;import std/str;import std/vec
 import _core_unsafe as slot
@@ -120,6 +119,7 @@ _check_wipe() uses panic:
 """
 RETAIN = "import std/vec\nselect(v *vec.Vec<str>): v.retain(|p|(*p).len!=0)\n"
 PLAIN_SLOTS = """import std/mem;import std/opt
+import _core_unsafe as core
 struct Done:
 inc(x uint) uint: x+1
 twice(x uint) uint: x*2
@@ -129,6 +129,10 @@ main() uses panic:
  prev=opt.replace(&slot,a) else trap()
  last=opt.take(&slot) else trap()
  assert(prev(5)==10&&last(5)==6&&slot==none)
+ v=[prev,last,prev]
+ core.swap_at(v,0,1)
+ core.reverse(v)
+ assert(v[0](5)==10&&v[1](5)==10&&v[2](5)==6)
  done ?Done=none
  assert(opt.replace(&done,Done{})==none&&opt.take(&done)!=none&&done==none)
 """
@@ -396,11 +400,7 @@ def check_entropy_staging(tmp, compiler, node):
             rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp)
             if rc != 0 or out or err or expired:
                 raise ValueError(f"{cmd} exit={rc} timeout={expired}\n{out}{err}")
-        proof = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
-        check_receipt_schema(proof, artifact, target, True)
-        if proof["release"] is not True:
-            raise ValueError(f"{target} {artifact} receipt has the wrong profile")
-        check_wasm_counts(artifact.read_bytes(), proof)
+        verified_artifact(receipt.read_bytes(), artifact, target, release=True)
         print(f"PASS {compiler.name} {target} entropy staging after success and partial writes")
 
 
