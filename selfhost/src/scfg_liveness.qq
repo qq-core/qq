@@ -30,6 +30,28 @@ pkg index_blocks(cfg const *Scfg) BlockIndex uses alloc:
    starts[b+1]=pos+1
  BlockIndex{op_starts=starts op_ids=ids}
 
+// Iterative depth-first traversal avoids recursive calls for deep branches.
+pkg postorder(cfg const *Scfg) Vec<uint> uses alloc:
+ n=cfg.blocks.len
+ order=vec.with_cap<uint>(n)
+ if n==1 {order.push(cfg.entry);return order}
+ use seen=vec.zeros<byte>(n)
+ use stack=vec.with_cap<uint>(n)
+ stack.push(cfg.entry)
+ while stack.len!=0:
+  i=stack.len-1;b=stack[i];stack.truncate(i)
+  if b>=n {order.push(b-n);continue}
+  if seen[b]!=0: continue
+  seen[b]=1
+  stack.push(b+n)
+  term=cfg.blocks[b].terminator_op
+  if term>=cfg.ops.len: continue
+  op=cfg.ops[term]
+  if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
+  if op.target<n: stack.push(op.target)
+  if op.target2<n&&op.target2!=op.target: stack.push(op.target2)
+ order
+
 pkg struct Live:
  width,twidth uint
  outgoing,borrowed Vec<uint>

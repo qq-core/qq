@@ -6,7 +6,7 @@ import scfg_state.*
 import scfg_alias
 import scfg_assign
 import scfg_drop_mut
-import scfg_solve
+import scfg_liveness
 import owned
 import std/vec
 
@@ -63,7 +63,7 @@ _prior(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) uint uses alloc:
  // A constant guard can leave one arm unreachable.
  use incoming=vec.with_cap<Vec<uint>>(cfg.blocks.len)
  for _..cfg.blocks.len: incoming.push(vec.new<uint>())
- use order=scfg_solve.postorder(cfg)
+ use order=scfg_liveness.postorder(cfg)
  for b in order:
   term=cfg.blocks[b].terminator_op
   if term>=cfg.ops.len: continue
