@@ -75,3 +75,15 @@ test "stack indices retain bounds across calls, branches and compound stores":
  assert(_loop_bottom(11)==28)
  assert(_guarded(7)==42)
  for gap..9: assert(_fill(gap)==(if gap==8: 7 else: 0))
+
+_store_result(p *uint,i uint) uint:
+ x=0
+ a=[2,3]
+ *p=(&x) as uint
+ *p=0
+ a[1]=_guarded(i)
+ a[0]+a[1]
+
+test "a local array keeps its destination across a call on the right":
+ n=0
+ assert(_store_result(&n,7)==44&&n==0)
