@@ -23,7 +23,7 @@ run(m uint):
  a byte[4]
 """
     yield "split_static", array + " write(a[..2],a[2..],next())\n", False
-    yield "split_dynamic", array + " write(a[..m],a[m..],next())\n", True
+    yield "split_dynamic", array + " write(a[..m],a[m..],next())\n", False
     yield "split_record", array + " _=Pair{a[..2],a[2..]}\n", (4,)
     yield "split_array", array + " _=[a[..2],a[2..]]\n", (4,)
     method = """struct M: n uint
@@ -35,7 +35,8 @@ run():
  m=M{}
 """
     yield "split_method", method + " m.put(a[..2],a[2..],0)\n", False
-    yield "split_method_call", method + " m.put(a[..2],a[2..],next())\n", True
+    yield "split_method_call", method + " m.put(a[..2],a[2..],next())\n", False
+    yield "split_method_overlap", method + " m.put(a[..3],a[2..],next())\n", True
     yield "split_method_trust", method + " m.touch(a[..2],a[2..])\n", True
 
 

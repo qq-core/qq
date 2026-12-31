@@ -377,19 +377,19 @@ pkg const_ptr_only_arg(sm *Sema,pt uint) bool:
  if pt==NO||pt>=sm.tys.len: return false
  sm.tys[pt].kind==K_STR||((sm.tys[pt].kind in K_PTR,K_SLICE)&&sm.tys[pt].flag)
 
-// Extending a split to computed arguments requires one destination.
-// The remaining inputs can only observe their slices or copy scalars.
+// Scalar inputs finish evaluating before the call. Each pair of
+// borrowed slices still needs its own interval proof, including writers.
 _scalar_inputs(sm *Sema,f FnInfo,n uint) bool:
  if f.par_n!=n||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0: return false
- dst=false;src=false
+ slices=0;writes=false
  for i..n:
   p=sm.fparams[f.par_s+i];ty=p.ty
   if p.has_def||ty>=sm.tys.len: return false
   if is_scalar_ty(sm,ty): continue
-  if sm.is_const_slice(ty): src=true
-  elif !dst&&sm.is_mut_slice(ty): dst=true
-  else: return false
- dst&&src
+  if sm.is_mut_slice(ty): writes=true
+  elif !sm.is_const_slice(ty): return false
+  slices++
+ writes&&slices>=2
 
 pkg dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
  fid=cei.r1;budget=64;computed=false

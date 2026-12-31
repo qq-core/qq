@@ -82,7 +82,7 @@ f(mid uint,ok bool) int:
     writers = prefix.replace("right const []int", "right []int").replace(" left[0]+=", " right[0]+=1\n left[0]+=")
     for label, expr, conflict in (
         ("writers_cast", "(mid+1) as int", False),
-        ("writers_call", "gain(1)", True),
+        ("writers_call", "gain(1)", False),
         ("writers_write", "(if ok { mid=0; 1 } else: 0) as int", True),
     ):
         yield label, writers + f" merge(left=x[..mid],n={expr},right=x[mid..])\n", conflict
@@ -117,6 +117,19 @@ split(p *Packet,i uint):
         ("write", "if ok { i=0; 1 } else: 0", True),
     ):
         yield "field_" + name, computed + f" merge(l=p.words[..i],n={expr},r=p.words[i..])\n", conflict
+    pair = computed.replace("r const []int", "r []int").replace(": l[0]+=", ":\n r[0]+=1\n l[0]+=")
+    for label, expr, right, reject in (
+        ("branch", "if ok: 1 else: 0", "i..", False),
+        ("read", "if ok: p.words[1] else: 0", "i..", False),
+        ("changed", "if ok { i=0; 1 } else: 0", "i..", True),
+        ("overlap", "if ok: 1 else: 0", "..i", True),
+    ):
+        args = f"r=p.words[..i],n={expr},l=p.words[{right}]"
+        yield "field_pair_" + label, pair + f" merge({args})\n", reject
+    triple = pair.replace("r []int,n", "r,x []int,n").replace("r[0]+=1", "x[0]+=1\n r[0]+=1")
+    for bound, conflict in (("3..", False), ("2..", True)):
+        args = f"p.words[..1],p.words[1..3],p.words[{bound}],if ok: 1 else: 0"
+        yield "three_writers_" + bound, triple + f" merge({args})\n", conflict
     extra = field.replace("r const []int", "r,x const []int").replace("+=r[0]", "+=r[0]+x[0]")
     yield "field_extra_overlap", extra + " merge(p.words[..i],p.words[i..],p.words[..])\n", True
     yield "field_extra_disjoint", extra + " merge(p.words[..i],p.words[i..],p.words[i..])\n", False
