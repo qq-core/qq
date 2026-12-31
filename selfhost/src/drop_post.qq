@@ -3,10 +3,67 @@ import ast.*
 import tys.*
 import safety_state.*
 
+pkg struct ParamRead: id,base,fid,vid uint
+
+_owning_param(sc *SCtx,v uint) bool: v<sc.dl.nloc&&sc.dl.loc_info[v].is_param
+
+// A nested thunk forwards a slot of its parent. Its own locals can reuse parameter IDs.
+_closure_reads(sc *SCtx,id uint,outer const []uint) uses alloc mem:
+ ei=sc.sm.einfo[id]
+ if ei.rk!=RK_CLOSURE||ei.r4==0: return
+ use slots=vec.new<uint>()
+ any=false
+ for i..ei.r4:
+  cp=sc.sm.caps[ei.r3+i];v=NO
+  if cp.outer_cap<outer.len: v=outer[cp.outer_cap]
+  elif outer.len==0&&!cp.is_self&&cp.outer_cap==NO&&_owning_param(sc,cp.outer_lid): v=cp.outer_lid
+  slots.push(v)
+  if v!=NO: any=true
+ if !any: return
+ use reads=capture.body_reads(sc.fc,sc.sm.ctx.exprs[id])
+ last=NO
+ for expr in reads:
+  k=sc.sm.ctx.exprs[expr].kind
+  if k==EK_LAMBDA {_closure_reads(sc,expr,slots[..]);continue}
+  root=safety_borrow.capture_id(sc.sm,expr)
+  // A projected expression visits its base immediately after the full path.
+  if root==NO||root==last: continue
+  slot=sc.sm.einfo[root].r1
+  if slot>=slots.len||slots[slot]==NO: continue
+  if _read(sc,expr,k,sc.sm.einfo[expr].rk,slots[slot]): last=root
+
+// Resolve the complete read while the clause's bindings are in scope.
+pkg note_read(sc *SCtx,id uint,k byte,rk word) uses alloc mem:
+ if k==EK_LAMBDA: _closure_reads(sc,id,[])
+ elif k in EK_IDENT,EK_FIELD,EK_INDEX,EK_ADDROF,EK_DEREF: _=_read(sc,id,k,rk,NO)
+
+_read(sc *SCtx,id uint,k byte,rk word,captured uint) bool uses alloc:
+ base=id;fid=NO
+ if k==EK_ADDROF||(k==EK_FIELD&&(rk in RK_METHOD,RK_IFACE_CALL)):
+  base=sc.sm.ctx.exprs[id].a
+  if rk==RK_METHOD: fid=sc.sm.einfo[id].r1
+ p=safety_borrow.extract_var_path(sc,base,read=true,captured=captured)
+ if !p.ok||!_owning_param(sc,p.vid): return false
+ site=if k==EK_ADDROF: id else: base
+ sc.dl.post_reads.push(ParamRead{site base fid p.vid})
+ true
+
+// The return expression may transfer an owner even when its drop is skipped.
+pkg check_reads(sc *SCtx,st *State) uses alloc mem io:
+ if sc.dl.post_reads.len==0||st.diverged||sc.defer_base!=0||sc.dl.contract!=NO: return
+ for i..sc.dl.post_reads.len:
+  r=sc.dl.post_reads[i]
+  if (st.flags[r.vid]&(FL_MOVED|FL_CLOSED))==0:
+   if st.cpaths.len==0: continue
+   p=safety_borrow.extract_var_path(sc,r.base,read=true,captured=r.vid)
+   if !p.ok||p.vid!=r.vid||!safety_path.read_closed(sc,st,r.base,p,r.fid): continue
+  e=sc.sm.ctx.exprs[r.id]
+  emit_e123(sc,r.id,e.file,e.line,e.col,"postcondition reads an owning parameter after it was moved or closed")
+
 // A contract can be omitted. The function still owns its parameters, and
 // the body may already have moved one of them when a postcondition runs.
 pkg check_param(sc *SCtx,v uint) uses alloc mem io:
- if v>=sc.dl.nloc||!sc.dl.loc_info[v].is_param: return
+ if !_owning_param(sc,v): return
  id=sc.dl.contract
  e=sc.sm.ctx.exprs[id]
  emit_e123(sc,id,e.file,e.line,e.col,"a contract cannot move or close an owning parameter")

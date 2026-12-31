@@ -20,6 +20,7 @@ struct RawRep: sid, slot, lid, target, child uint, live byte, in_trust bool
 
 struct LiveCtx:
  contract uint,in_post bool
+ post_reads Vec<drop_post.ParamRead>
  fid, nloc, arg_eid, br_key, proof_uses, allowed_addr uint; br_kind byte; active, in_ambig bool
  elig, exit_live, need_flag Vec<byte>
  fields Vec<drop_field.FieldSlot>
@@ -47,6 +48,7 @@ live_new() LiveCtx:
 live_reset(lc *LiveCtx, fid, nloc uint) uses alloc:
  lc.contract=NO
  lc.in_post=false
+ lc.post_reads.clear()
  lc.fid = fid; lc.nloc = nloc; lc.arg_eid = NO; lc.br_key = NO; lc.allowed_addr = NO; lc.br_kind = 0; lc.active = false; lc.in_ambig = false
  lc.elig.reset_zeros(nloc); lc.exit_live.reset_zeros(nloc); lc.need_flag.reset_zeros(nloc)
  lc.loc_info.clear(); for _i..nloc: lc.loc_info.push(LocDrop{ty=NO cfid=NO flag_lid=NO})

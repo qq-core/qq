@@ -205,9 +205,9 @@ impl Checker<'_> {
                 self.snapshot_arm_owners(arena, stmts, arm_vt, sum, sc, st);
                 if sc.cleanups[d].is_empty() { None } else { self.scope_result(arena, stmts, sum, sc, st) }
             };
+            if d == 0 { self.check_post_reads(arena, sc, st); }
             self.run_cleanups_checking_ret(arena, d, snap.as_ref(), sum, sc, st);
         }
-        sc.arm_view_ty = arm_vt;
         sc.cleanups.pop();
         if let Some((r, d, dp)) = saved_rd { (st.raii, st.deferred, st.deferred_paths) = (r, d, dp); }
         sc.scopes.truncate(depth);

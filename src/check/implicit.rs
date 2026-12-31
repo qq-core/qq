@@ -139,6 +139,7 @@ pub(super) struct Locals {
     pub allowed_addr: Option<ExprId>,
     pub bindings: Vec<Cleanup>,
     pub ids: FxMap<VarId, usize>,
+    post_reads: Vec<(VarId, String, ExprId)>,
     pub pointees: FxMap<VarId, VarId>,
     pub guard_views: Vec<(VarId, VarId)>,
     pub string_records: FxMap<VarId, VarId>,
@@ -182,6 +183,9 @@ impl Checker<'_> {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn safety_expr_proj(&mut self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State, dest: Dest, proj: u8) -> bool {
+        if matches!(sc.auto.contract, Some((_, _, true))) && !st.diverged && dest != Dest::Place {
+            self.record_post_read(arena, id, sc, proj);
+        }
         // Plan at the producer. An optional test can select a fresh value on
         // one branch and a borrowed place on the other.
         let discard = dest.discards() && sum.is_owning_expr(&self.types, &self.expr_ty, id)

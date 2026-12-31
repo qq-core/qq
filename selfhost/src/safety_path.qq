@@ -192,15 +192,19 @@ pkg check_index_path(sc *SCtx,id uint,st *State,p safety_borrow.VarPath) uses al
  if p.dynamic||!p.ok: check_closed_path(sc,id,st)
  else: _check_path(sc,id,st,p,NO)
 
-_check_path(sc *SCtx,id uint,st *State,p safety_borrow.VarPath,fid uint) uses alloc mem io:
- if !p.ok||p.vid>=st.flags.len||(st.flags[p.vid]&FL_CLOSED)!=0||!_read_closed(sc,st,p): return
+pkg read_closed(sc *SCtx,st *State,id uint,p safety_borrow.VarPath,fid uint) bool uses alloc mem:
+ if !_read_closed(sc,st,p): return false
  sm=sc.sm;ty=sm.einfo[id].ty
  if fid!=NO&&ty!=NO&&sm.fns[fid].recv==sm.struct_of(ty)&&sm.fns[fid].recv<sm.structs.len:
   suffix=_getter(sc,fid,ty)
   if suffix.len>0:
    read=p
    read.path=if p.path.len==0: suffix else: pool.join2(sc.sp,p.path,suffix)
-   if !_read_closed(sc,st,read): return
+   return _read_closed(sc,st,read)
+ true
+
+_check_path(sc *SCtx,id uint,st *State,p safety_borrow.VarPath,fid uint) uses alloc mem io:
+ if !p.ok||p.vid>=st.flags.len||(st.flags[p.vid]&FL_CLOSED)!=0||!read_closed(sc,st,id,p,fid): return
  e=sc.sm.ctx.exprs[id]
  kind=if e.kind==EK_INDEX: "element" else: "field"
  msg=f"use of closed {kind} '{lname(sc,p.vid)}{p.path}'"

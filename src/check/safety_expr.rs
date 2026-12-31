@@ -121,7 +121,13 @@ impl Checker<'_> {
             Expr::Try(inner) => {
                 if matches!(dest, Dest::Read | Dest::Place) { self.check_opt_try_place(arena, id, sum, sc, false); }
                 let ie = self.safety_expr(arena, *inner, sum, sc, st, dest.nested());
-                if self.try_can_exit(id, *inner) { self.check_exit(arena, sum, sc, st); }
+                if self.try_can_exit(id, *inner) {
+                    if matches!(self.expr_res.get(&id), Some(ExprRes::OptTry))
+                        && sc.auto.caller.is_some_and(|f| !self.fns[f.0 as usize].is_test) {
+                        self.check_post_reads(arena, sc, st);
+                    }
+                    self.check_exit(arena, sum, sc, st);
+                }
                 ie
             }
             Expr::Unary { inner, .. } => { self.safety_expr(arena, *inner, sum, sc, st, Dest::Read); false }

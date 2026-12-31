@@ -40,8 +40,8 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
   result=view_coerce.safety_block_expr(sc,id,st,dest)
   return _finish(sc,id,st,dest,caught,result)
  ret_pos=dest==drop_live.DEST_RET;consume=drop_live.dest_takes(dest);if ret_pos: safety_index.check_stored_ret(sc,id)
- prev=sc.indexed_read
- part=path_base||prev.base==id+1
+ prev=sc.indexed_read;part=path_base||prev.base==id+1
+ if sc.dl.in_post&&!part&&!st.diverged&&dest!=drop_live.DEST_PLACE: drop_post.note_read(sc,id,k,rk)
  // A slice projects storage but reads the whole value.
  if k==EK_IDENT: projected=part
  projection=k in EK_FIELD,EK_INDEX
@@ -154,6 +154,7 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
  elif k == EK_TRY:
   if dest in drop_live.DEST_READ,drop_live.DEST_PLACE: _ = check_opt_try_place(sc, id, false)
   esc = safety_expr(sc, ea, st, drop_live.dest_nested(dest), caught=true)
+  if rk==RK_OPT_TRY&&sc.fid!=NO&&!sc.sm.fns[sc.fid].is_test: drop_post.check_reads(sc,st)
   if drop_live.try_can_exit(sm, id, ea): drop_live.on_try_exit(sc, st)
  elif k == EK_DEREF:
   if !projected && dest!=drop_live.DEST_PLACE: drop_projection.plan_deref(sc,id)

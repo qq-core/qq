@@ -116,7 +116,7 @@ safety_one(sc *SCtx,st *State,has_chan bool,fi uint,
  if sc.dl.track_first:
   for pi..f_pn: safety_ptr_view.seed_slots(sc.sm,st,pi,sc.sm.fparams[f_ps+pi].ty)
  if sm.fns[fi].req_n!=0||sm.fns[fi].ens_n!=0: drop_post.check(sc,st,sm.fns[fi])
- _=safety_block(sc,f_bs,f_bn,st,if f_ret==tys.T_VOID: drop_live.DEST_STMT else: drop_live.DEST_RET,0)
+ _=safety_block(sc,f_bs,f_bn,st,if f_ret==tys.T_VOID: drop_live.DEST_STMT else: drop_live.DEST_RET,0,fn_body=true)
  drop_capture.finish(sc,st)
  if !verify:
   first=sm.drops.pend_drops.len
@@ -279,7 +279,7 @@ close_target(sc *SCtx,cid,target,fi,ln,col uint,st *State,kd str) uses alloc mem
    ow=expr_owners(sc,target,st)
    for i..ow.b.len {close_vid(sc,cid,ow.b[i],"",fi,ln,col,st,kd,key)}
 
-safety_block(sc *SCtx,s,n uint,st *State,dest byte,base_cm uint=NO) bool uses alloc mem io:
+safety_block(sc *SCtx,s,n uint,st *State,dest byte,base_cm uint=NO,fn_body bool=false) bool uses alloc mem io:
  sc.splits.depth++
  had_rd=sc.has_rd;saved=if had_rd: save_rd(sc,st) else: CleanupMark{}
  om=sc.owned.len;cm=if base_cm!=NO: base_cm else: sc.cleanups.len;pm=sc.cl_paths.len;vm=sc.cl_vids.len
@@ -300,6 +300,7 @@ safety_block(sc *SCtx,s,n uint,st *State,dest byte,base_cm uint=NO) bool uses al
   last=_safety_stmt(sc,sid,st,if it: dest else: drop_live.DEST_STMT,s,i)
   sc.skip_ret_vid=osk
  sc.arm_view_ty=arm_vt
+ if fn_body: drop_post.check_reads(sc,st)
  if !st.diverged&&sc.cleanups.len > cm:
   osk2=sc.skip_ret_vid;sc.skip_ret_vid=tail_sk
   safety_defer.run_scope_cleanups(sc,cm,st,s,n,dest)

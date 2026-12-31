@@ -283,19 +283,19 @@ _run_item(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
 
 // An operand can break or continue a loop inside an index. Keep that index until cleanup.
 function_exit(sc *SCtx,id uint,st *State,dest byte=drop_live.DEST_RET) uses alloc mem io:
- outer=sc.idx_base
+ outer=sc.idx_base;skip=sc.skip_ret_vid
  if id==NO || sc.loops.len==0 || !sc.loops[sc.loops.len-1].in_index: sc.idx_base=sc.idx_own.len
- if id==NO || dest==drop_live.DEST_MOVE:
-  if id!=NO: _=safety_expr.safety_expr(sc,id,st,dest)
-  sc.idx_base=sc.idx_own.len; run_cleanups_to(sc,0,st)
- elif sc.cleanups.len==0: _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_RET)
- else:
-  skip=sc.skip_ret_vid; sc.skip_ret_vid=drop_live.ret_direct_vid(sc,id,0)
-  _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_RET)
+ track=id!=NO&&dest==drop_live.DEST_RET&&sc.cleanups.len!=0
+ if track: sc.skip_ret_vid=drop_live.ret_direct_vid(sc,id,0)
+ if id!=NO: _=safety_expr.safety_expr(sc,id,st,dest)
+ if dest==drop_live.DEST_RET: drop_post.check_reads(sc,st)
+ if track:
   sn=capture_ret_snap(sc,id,st)
   sc.idx_base=sc.idx_own.len
   run_cleanups_checking_ret(sc,0,&sn,st)
   sc.skip_ret_vid=skip
+ elif id==NO||dest==drop_live.DEST_MOVE:
+  sc.idx_base=sc.idx_own.len;run_cleanups_to(sc,0,st)
  sc.idx_base=outer
  drop_capture.on_exit(sc,st)
 run_cleanups_to(sc *SCtx, from uint, st *State) uses alloc mem io:

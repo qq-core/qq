@@ -6,6 +6,7 @@ struct CapScan:
  fc *FnCtx
  sh_names Vec<str>
  out *Vec<CapItem>
+ reads ?*Vec<uint>
  moving,post,inner bool
  late uint
  watch str
@@ -22,6 +23,7 @@ _out_has(cs *CapScan,nm str) bool:
 
 // An underscore can name a local. Tuple and variant patterns discard it.
 _sh_def(cs *CapScan,nm str,pattern bool=false) uses alloc:
+ if cs.reads!=none: return
  if cs.watch.len>0 {cs.found=cs.found||nm==cs.watch;return}
  if nm.len > 0&&(!pattern||nm!="_"): cs.sh_names.push(nm)
 
@@ -32,6 +34,7 @@ _post_name(cs const *CapScan,nm str,assign bool) uint:
  cs.late
 
 _note_id(cs *CapScan,nm str,assign bool=false) uses alloc:
+ if cs.reads!=none: return
  if cs.watch.len>0 {_sh_def(cs,nm);return}
  if cs.post {cs.late=_post_name(cs,nm,assign);return}
  if _sh_has(cs,nm,assign)||_out_has(cs,nm): return
@@ -147,8 +150,13 @@ _scan_match(cs *CapScan,scrut,a_s,a_n uint) uses alloc:
 
 _scan_e(cs *CapScan,id uint) uses alloc:
  if id==NO: return
- ex=cs.fc.sm.ctx.exprs[id];k=ex.kind
- if cs.post&&!cs.moving:
+ k=cs.fc.sm.ctx.exprs[id].kind
+ if reads=cs.reads:
+  if k==EK_FIELD&&(cs.fc.sm.einfo[id].rk in RK_CONST,RK_CONST_STR): return
+  if k in EK_IDENT,EK_FIELD,EK_INDEX,EK_ADDROF,EK_DEREF,EK_LAMBDA: reads.push(id)
+  // Each nested closure has its own capture slots.
+  if k in EK_LAMBDA,EK_GENERIC_REF: return
+ elif cs.post&&!cs.moving:
   sm=cs.fc.sm
   if k==EK_IDENT&&!cs.inner&&sm.einfo[id].rk!=RK_LOCAL: return
   // Generic references name declarations. A function pointer has its own scope.
@@ -156,6 +164,7 @@ _scan_e(cs *CapScan,id uint) uses alloc:
   if k==EK_LAMBDA:
    ty=sm.einfo[id].ty
    if ty<sm.tys.len&&sm.tys[ty].kind==K_FNPTR: return
+ ex=cs.fc.sm.ctx.exprs[id]
  if k==EK_IDENT: _note_id(cs,ex.s)
  elif k==EK_UNARY||k==EK_CAST: _scan_e(cs,ex.b)
  elif k==EK_ADDROF||k==EK_DEREF||k==EK_FIELD||k==EK_TRY||k==EK_GENERIC_REF: _scan_e(cs,ex.a)
@@ -187,6 +196,15 @@ _scan_e(cs *CapScan,id uint) uses alloc:
   mark=cs.sh_names.len;for i..ex.b {_sh_def(cs,cs.fc.sm.ctx.lam_params[ex.a+i].name)}
   _scan_stmts(cs,ex.c,ex.d,mark)
   cs.inner=outer;cs.moving=moving
+
+// Reuse the expression walk after name resolution, without looking up locals again.
+pkg body_reads(fc *FnCtx,ex Expr) Vec<uint> uses alloc mem:
+ reads=vec.new<uint>()
+ use out=vec.new<CapItem>()
+ cs=CapScan{=fc sh_names=vec.new() out=&out reads=&reads post=true}
+ _scan_stmts(&cs,ex.c,ex.d,0)
+ drop_val(&cs)
+ reads
 
 // Preserve normal resolution, including assignments and captures of a shadowing local.
 pkg post_index(fc *FnCtx,id uint) uint uses alloc mem:

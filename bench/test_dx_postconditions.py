@@ -95,6 +95,85 @@ def check_repair(tool, path):
             assert error.get("fix") and doc.get("edits"), doc
 
 
+def check_owner_reads(tool, path):
+    # Mark each invalid read in the clause. Multiple exits can reach the same read.
+    source = """import std/str
+struct Pair: borrowed *str.Buf, owned str.Buf
+consume(b str.Buf) uses alloc: b.close()
+finish(b str.Buf) uses alloc ens ^b.len==0:
+ b.close()
+transfer(b str.Buf) str.Buf uses alloc ens ^b.len==0:
+ b
+guarded(b str.Buf, keep bool) uint uses alloc ens ^b.len==0:
+ consume(b)
+ keep else return 0
+ b=str.buf_new()
+ 1
+optional(b str.Buf, n ?uint) ?uint uses alloc ens ^b.len==0:
+ consume(b)
+ value=n?
+ b=str.buf_new()
+ value
+paths(b str.Buf, first bool) uint uses alloc ens ^b.len==0 && ^b.len==ret:
+ consume(b)
+ if first: return 1
+ return 0
+closed(p Pair) uint uses alloc ens ^p.borrowed.len==0:
+ p.borrowed.close()
+ 1
+sibling(p Pair) uint uses alloc ens p.owned.len==0:
+ p.borrowed.close()
+ 1
+result(b str.Buf) str.Buf uses alloc ens ret.len==0:
+ b
+clean(b str.Buf) uint uses alloc ens b.len==0:
+ defer b.close()
+ return 1
+shadowed(b str.Buf, first bool) uint uses alloc ens b.len==0:
+ if first:
+  b str.Buf=str.buf_new()
+  consume(b)
+  return 1
+ 0
+struct Stub: units uint
+Stub.close(): units=0
+struct Order: stub Stub, serial uint
+Order.number() uint: serial
+Order.quantity() uint: stub.units
+struct Sheet: orders Order[2]
+struct Group: summary *Order, store Stub
+struct Ledger: sheet *Sheet, store Stub
+getter_sibling(ticket Group) uint ens ticket.summary.number()==7:
+ ticket.summary.stub.close()
+ 7
+getter_closed(ticket Group) uint ens ^ticket.summary.quantity()==7:
+ ticket.summary.stub.close()
+ 7
+indexed_sibling(ticket Ledger, slot uint) uint ens ticket.sheet.orders[slot].serial==7:
+ ticket.sheet.orders[0].stub.close()
+ 7
+indexed_closed(ticket Ledger, slot uint) uint ens ^ticket.sheet.orders[slot].stub.units==7:
+ ticket.sheet.orders[0].stub.close()
+ 7
+captured(data str.Buf) uses alloc ens (|| ^data.len==0)():
+ data.close()
+forwarded(data str.Buf) uses alloc ens (|| (|| ^data.len==0)())():
+ data.close()
+read_live(box Group) uint ens (*box.summary).number()==7 && (|| (*box.summary).number()==7)():
+ box.summary.stub.close()
+ 7
+read_closed(box Group) uint ens ^(*box.summary).stub.units==7 && (|| ^box.summary.quantity()==7)():
+ box.summary.stub.close()
+ 7
+"""
+    message = "postcondition reads an owning parameter after it was moved or closed"
+    expected = [("E123", line, i + 1 - row[:i].count("^"), message)
+                for line, row in enumerate(source.splitlines(), 1) for i, char in enumerate(row) if char == "^"]
+    actual = check(tool, source.replace("^", ""), path)
+    if actual != expected:
+        raise AssertionError((tool, actual, expected))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -103,6 +182,8 @@ def main():
     tools = [args.qqc.resolve(), args.qq.resolve()]
     with tempfile.TemporaryDirectory(prefix="qq-post-") as temp:
         path = Path(temp) / "post.qq"
+        for tool in tools:
+            check_owner_reads(tool, path)
         for op, source in BAD:
             left, right = (check(tool, source + "\n", path) for tool in tools)
             assert left == right and len(left) == 1, (source, left, right)
