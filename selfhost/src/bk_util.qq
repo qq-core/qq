@@ -111,9 +111,9 @@ is_scalar(sm const *Sema,ty uint) bool:
 
 has_sret(sm *Sema, ty uint) bool: !is_scalar(sm, ty) && ty != T_VOID
 
-// A catch that leaves residual errors keeps the operand's success type.
+// Unhandled errors leave a propagating catch before its successful paths join.
 pkg catch_join_type(sm const *Sema,success uint,ei ExprInfo) uint:
- if ei.fallible||ei.r3!=0||ei.r4!=0: return success
+ if ei.fallible||ei.r4!=0: return success
  if ei.ty!=success&&ei.ty<sm.tys.len&&sm.unwrap_opt(ei.ty)==success: return ei.ty
  success
 is_seq_kind(k uint) bool: k in K_ARRAY,K_SLICE,K_STR,K_BYTES

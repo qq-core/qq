@@ -137,6 +137,7 @@ pub(super) struct FnCtx {
     pub value_return: bool,
     pub empty_return: Option<Span>,
     pub function_result_stmt: Option<StmtId>,
+    pub bound_catch: Option<ExprId>,
     pub catch_tag: Option<String>,
     pub fn_pointer_misses: Option<Vec<ExprId>>,
     pub callback_arguments: Vec<super::effects::CallbackArgument>,
@@ -150,6 +151,7 @@ impl FnCtx {
         self.value_return = false;
         self.empty_return = None;
         self.function_result_stmt = None;
+        self.bound_catch = None;
         self.in_ens = false;
         self.catch_tag = None;
         self.fn_pointer_misses = None;

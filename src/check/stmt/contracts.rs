@@ -106,10 +106,15 @@ impl Checker<'_> {
     pub(in crate::check) fn check_cond(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, bind: Option<&str>, exp: Option<TyId>) -> TyId {
         let before = self.diags.items.len();
         let hint = if bind == Some("$v") { exp.map(|t| self.types.opt(t)) } else { None };
-        let t = if bind == Some("$v") {
-            self.check_expr_inner(arena, ctx, id, hint, MODE_ALLOW_ERR)
-        } else {
-            self.check_expr(arena, ctx, id, hint)
+        let t = match bind {
+            Some("$v") => self.check_expr_inner(arena, ctx, id, hint, MODE_ALLOW_ERR),
+            Some(_) if matches!(arena.get_expr(id).0, Expr::Catch { .. }) => {
+                let saved = ctx.bound_catch.replace(id);
+                let ty = self.check_expr(arena, ctx, id, None);
+                ctx.bound_catch = saved;
+                ty
+            }
+            _ => self.check_expr(arena, ctx, id, None),
         };
         if !ctx.report || t == self.types.error { return t; }
         if bind == Some("$v") && self.types.is_opt(t) && self.expr_has_err[id.0 as usize] {

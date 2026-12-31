@@ -208,6 +208,8 @@ impl Checker<'_> {
             Expr::Catch { inner, arms, propagate } => {
                 let it = self.check_expr_inner(arena, ctx, *inner, expected,
                     MODE_ALLOW_ERR | MODE_CAUGHT | disc | peer);
+                let binding = ctx.bound_catch == Some(id) && self.expr_has_err[inner.0 as usize];
+                let mut lifted = None;
                 let mut rem = self.expr_err.get(inner).cloned().unwrap_or_default();
                 let mut unknown = self.expr_has_err[inner.0 as usize] && rem.is_empty();
                 let it_slice = self.types.is_slice_like(self.types.unwrap_opts(it));
@@ -223,13 +225,18 @@ impl Checker<'_> {
                     if let Some(b) = &arm.bind { ctx.define(b, bind_ty); }
                     let prev_tag = ctx.catch_tag.take();
                     if arm.tags.len() == 1 && arm.bind.is_none() { ctx.catch_tag = Some(arm.tags[0].clone()); }
+                    let skip = binding && self.catch_none_tail(arena, &arm.body, it);
+                    let target = if skip { self.types.opt(it) } else { it };
                     let at = self.check_block(arena, ctx, &arm.body,
-                        (disc == 0 && it != self.types.void).then_some(it));
+                        (disc == 0 && it != self.types.void).then_some(target));
                     ctx.catch_tag = prev_tag;
                     ctx.pop_scope();
                     let af = self.block_arr_flags(arena, &arm.body);
                     fl |= if it_slice { af & !2 } else { af };
-                    if ctx.report && disc == 0 && it != self.types.void
+                    // Only a reachable none lifts the result. Calls in the arm are resolved now.
+                    if skip {
+                        if !self.stmts_diverge(arena, &arm.body) { lifted = Some(target); }
+                    } else if ctx.report && disc == 0 && it != self.types.void
                         && it != self.types.error && !self.stmts_diverge(arena, &arm.body) {
                         let aspan = arm.body.last().map_or(span, |s| arena.get_stmt(*s).1);
                         if at == self.types.void {
@@ -242,6 +249,7 @@ impl Checker<'_> {
                 }
                 if fl & 1 != 0 { self.const_arr_exprs.insert(id); }
                 if fl & 2 != 0 { self.packed_arr_exprs.insert(id); }
+                let it = lifted.unwrap_or(it);
                 if *propagate && (unknown || !rem.is_empty()) && ctx.in_defer && ctx.report {
                     self.diags.error("E116", span, "'?' cannot exit a 'defer' block");
                 }

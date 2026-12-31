@@ -349,7 +349,7 @@ impl Checker<'_> {
             if arms.iter().any(|a| self.catch_none_tail(arena, &a.body, ty) && !self.stmts_diverge(arena, &a.body)))
     }
 
-    fn catch_none_tail(&self, arena: &Arena, body: &[StmtId], ty: TyId) -> bool {
+    pub(super) fn catch_none_tail(&self, arena: &Arena, body: &[StmtId], ty: TyId) -> bool {
         ty != self.types.void && ty != self.types.error && !self.types.is_opt(ty) && body.last().is_some_and(|&s| {
             matches!(arena.get_stmt(s).0, Stmt::Expr(e) if matches!(arena.get_expr(*e).0, Expr::None))
         })

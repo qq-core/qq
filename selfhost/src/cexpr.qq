@@ -449,9 +449,12 @@ _check_arr_lit(fc *FnCtx, ex Expr, ein uint) uint:
   v=fc.sm.ctx.exprs[el]; _=ccall.check_iface_box(fc,el,t,ety,v.file,v.line,v.col)
  fc.sm.mk_array(ety, ex.b)
 
+MODE_BIND=256 // Only the expression directly bound by an if or while.
+
 _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
  disc = mode & 12; it = check_expr_m(fc, ex.a, exp, 2 | MODE_CAUGHT | disc | _peer(mode))
  ii = fc.sm.einfo[ex.a]; af = ii.arr_flags; need_val = disc == 0; fc.sm.einfo[id].r4 = if need_val: 0 else: 1
+ binding=(mode&MODE_BIND)!=0&&ii.fallible;result=it
  rem = vec.with_cap<str>(ii.err_n)
  for j..ii.err_n: rem.push(fc.sm.strs[ii.err_s + j])
  has_wild = false
@@ -469,13 +472,22 @@ _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
   if ca.bind.len > 0 { cv = fc.define(ca.bind, bind_ty); fc.sm.carm_var[ai] = if bind_ty == T_ERR: NO else: cv }
   prev_tag = fc.catch_tag
   fc.catch_tag = if ca.tag_n == 1 && ca.bind.len == 0: fc.sm.ctx.strs[ca.tag_s] else: ""
-  at = check_block(fc, ca.b_s, ca.b_n, if need_val && it != T_VOID: it else: NO)
+  at,target=_catch_body(fc,ca.b_s,ca.b_n,it,binding,need_val)
+  if target!=it: result=target
   fc.catch_tag = prev_tag
   fc.pop_scope()
-  af |= safety_chk.check_catch_arm(fc, it, at, ca.b_s, ca.b_n, need_val, ex.a, SourceLoc{ex.file ex.line ex.col})
+  af|=safety_chk.check_catch_arm(fc,target,at,ca.b_s,ca.b_n,need_val,ex.a,SourceLoc{ex.file ex.line ex.col})
  fc.sm.einfo[id].arr_flags |= af
  unhandled = ii.fallible && !has_wild && (rem.len > 0 || ii.err_n == 0)
  // Cleanup needs an actual error exit. An exhaustive inline catch also sets ex.flag.
  fc.sm.einfo[id].r3 = if ex.flag && unhandled: 1 else: 0
  err_payload.residual(fc,id,ex,ii,rem,unhandled)
- it
+ result
+
+// Resolve calls in the arm before deciding whether its final none is reachable.
+_catch_body(fc *FnCtx,bs,bn,it uint,binding,need_val bool) (uint,uint):
+ skip=binding&&result_diag.catch_none_tail(fc.sm,bs,bn,it)
+ target=if skip: fc.sm.mk_opt(it) else: it
+ at=check_block(fc,bs,bn,if need_val&&it!=T_VOID: target else: NO)
+ if skip&&safety_util.block_exits(fc.sm,bs,bn): return (at,it)
+ (at,target)

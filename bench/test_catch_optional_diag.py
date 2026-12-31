@@ -8,13 +8,41 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-COLD = """import std/fs
-import std/io
+CONDITIONS = """mut closed uint = 0
+struct Ticket: id uint
+Ticket.close() uses state: closed += id
 
-main() uint uses io alloc:
-    if d = fs.list_dir("/tmp") !_: none:
-        io.println(f"{d.len()}")
-    0
+next(i uint) Ticket!end|stop:
+ if i > 1: fail end
+ Ticket{i + 1}
+
+read(i uint) uint!bad|end|empty:
+ if i == 1: fail bad
+ if i == 2: fail end
+ if i == 3: fail empty
+ 0
+
+probe(i uint) uint!end:
+ if value = read(i) !bad: none !empty: 0:
+  return value + 1
+ 0
+
+flag() bool!bad: false
+
+main() uint uses state:
+ if b = flag() !_: none:
+  if b: return 1
+ else: return 2
+ if (probe(0) !end: 9) != 1: return 3
+ if (probe(1) !end: 9) != 0: return 4
+ if (probe(2) !end: 9) != 9: return 5
+ if (probe(3) !end: 9) != 1: return 8
+ i uint = 0
+ while t = next(i) !end|stop: none:
+  if t.id != i + 1 || i > 1: return 6
+  i += 1
+ if i != 2 || closed != 3: return 7
+ 0
 """
 ITEM = "struct Item: n uint\nget() Item!bad: fail bad\n"
 BIND = "main() uint:\n if item = get() !_: FALLBACK:\n  return item.n\n 0\n"
@@ -48,6 +76,10 @@ main() uint uses io alloc:
  else: return 2
  if listing("missing") != none: return 3
  if direct("missing") != 7 || direct("present") != 0: return 4
+ if d = fs.list_dir("present") !_: none:
+  if d.len() != 0: return 5
+ else: return 6
+ if d = fs.list_dir("missing") !_: none: return 7
  0
 """
 
@@ -87,9 +119,12 @@ def check(tool, work):
             f'{source.name}:{line}:{col} E116 {msg} (origin at {origin_line}:{origin_col})'
         ), compact
 
-    diagnose(COLD, 'DirList', 5, 36, 5, 12)
     diagnose(ITEM + 'main() uint:\n item = get() !_: none\n item.n\n', 'Item', 4, 19, 4, 9)
-    for fallback, message in (('Item{9}', CONDITION), ('{ return 0; none }', BIND_CAUGHT.format('Item'))):
+    for fallback, message in (
+        ('Item{9}', CONDITION),
+        ('{ return 0; none }', BIND_CAUGHT.format('Item')),
+        ('{ assert(false); none }', BIND_CAUGHT.format('Item')),
+    ):
         rows = errors(ITEM + BIND.replace('FALLBACK', fallback))
         assert [(r['code'], r['msg']) for r in rows] == [('E116', message)], rows
     rows = errors(ITEM + BIND.replace('FALLBACK', 'missing'))
@@ -105,8 +140,13 @@ def check(tool, work):
         report = run(text, 'check', '--json')
         assert report.returncode == 0 and json.loads(report.stdout) == {'ok': True}, report
     (work / 'present').mkdir(exist_ok=True)
-    report = run(REPAIR, 'run', '-t', 'interp')
-    assert report.returncode == 0, report
+    for program in (CONDITIONS, REPAIR):
+        report = run(program, 'check', '--json', '--safety-cfg-cutover')
+        if report.returncode or not json.loads(report.stdout)['ok']:
+            raise AssertionError(report)
+        execution = run(program, 'run', '-t', 'interp')
+        if execution.returncode:
+            raise AssertionError(execution)
     check_exiting_condition(run)
     check_tuple_catch(run)
 

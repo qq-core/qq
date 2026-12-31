@@ -401,7 +401,7 @@ emit_warn_e131(ctx *Ctx, fi, ln, col uint, msg str) uses alloc mem io:
 
 check_cond(fc *chk.FnCtx, eid uint, bind str = "", exp uint = NO) uint uses alloc mem io:
  sm = fc.sm; before = sm.ctx.errs; hint = if exp != NO && bind == "$v": sm.mk_opt(exp) else: NO
- ct = if bind == "$v": cexpr.check_expr_m(fc, eid, hint, 2) else: cexpr.check_expr(fc, eid, hint)
+ ct=cexpr.check_expr_m(fc,eid,hint,if bind=="$v": 2 elif bind.len!=0&&sm.ctx.exprs[eid].kind==EK_CATCH: cexpr.MODE_BIND else: 0)
  if !fc.report || ct == T_ERR || ct == NO: return ct
  msg = ""; ex = sm.ctx.exprs[eid]
  if bind.len == 0 { if ct == T_BOOL: return ct; msg = result_diag.condition_type_message(sm, ct) }
