@@ -372,6 +372,13 @@ solve_cfg(sm *Sema,cfg const *Scfg,sum const *ScfgSum) ScfgSolveRes uses alloc m
  use inputs=scfg_inputs.inputs()
  solve_with_inputs(sm,cfg,sum,&inputs)
 
+// Only replay publishes loans to captured functions. For a body that can
+// publish them, retain the saturation check before replay starts.
+_captures(cfg const *Scfg) bool:
+ for i..cfg.ops.len:
+  if cfg.ops[i].kind==SC_BORROW&&cfg.ops[i].subkind==3: return true
+ false
+
 // Iterative depth-first traversal avoids recursive calls for deep branches.
 pkg postorder(cfg const *Scfg) Vec<uint> uses alloc:
  n=cfg.blocks.len
@@ -422,12 +429,14 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
   head--;b=wl[head]
   if in_q[b]==0: continue
   in_q[b]=0;pending--;iters++
-  st=entries[b].clone()
-  s0=idx.op_starts[b];s1=idx.op_starts[b+1]
-  for k in s0..s1: _transfer_op(sm,cfg,&st,sum,&returned,idx.op_ids[k],false,&res.diags)
-  if st.saturated {res.saturated=true;st.close();break}
   term=cfg.blocks[b].terminator_op
-  if term!=~0&&term<cfg.ops.len:
+  // The last pending return has no successors. Diagnostic replay checks
+  // this same entry, including its dependency limits.
+  if pending==0&&!skip_emit&&term<cfg.ops.len&&cfg.ops[term].kind==SC_EXIT&&cfg.ops[term].subkind==SC_RETURN&&!_captures(cfg): break
+  st=entries[b].clone()
+  for k in idx.op_starts[b]..idx.op_starts[b+1]: _transfer_op(sm,cfg,&st,sum,&returned,idx.op_ids[k],false,&res.diags)
+  if st.saturated {res.saturated=true;st.close();break}
+  if term<cfg.ops.len:
    top=cfg.ops[term]
    if top.kind==SC_EXIT&&top.subkind==SC_BRANCH:
     scfg_temps.release_temps(cfg,&st,&temps,base,b,&live)
