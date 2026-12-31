@@ -200,12 +200,25 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 
 ### `qq sigs --json` / `qq s --json` (`Stable v0.7+`)
 
+Which types declare that cleanup can handle a zero value? Save this as `types.qq`.
+
+```qq
+struct Point: x,y uint
+@zero_valid struct Counter: n uint
+Counter.close() uses io: print_u(n)
+@zero_valid enum State: Idle, Busy
+```
+
+Run `qq sigs --json types.qq`. Look for `"zero_valid":true` on `Counter` in `structs` and on `State` in `enums`. Remove `@zero_valid` from `State` and run the command again. The field disappears from `State`.
+
+The field records an explicit declaration. Its absence tells you only that the author left off the annotation. For example, a zeroed `Point` needs no cleanup.
+
 - `qq s --json` and `qq sigs --no-deps --json` list only the files you requested. They skip type checking and include `_` and `pkg` declarations unless you pass `--pub`. They can read imported files to expand an error alias. If an imported file is missing or fails to parse, you may see the alias as written in the source.
 - `qq sigs --json` and `qq s --layout --json` check the program and omit private and package-only functions. For inferred effects, including those of private helpers, use `qq cost --json`.
 - Stage 0 `qqc sigs --no-deps` still checks dependencies and limits the output to the requested roots. `qqc s` delegates to `qq`.
 - The result is `{"modules": [ModSig]}`. Each `ModSig` has `"name": str`, optional `"file": str` (with `--lines`), and optional arrays `"consts"`, `"globals"`, `"enums"`, `"structs"`, `"ifaces"`, `"err_aliases"` and `"fns"`.
-- Each `"enums"` entry contains `{"name": str, "variants": [str]}` with optional `"tagged": true`, `"non_exhaustive": true`, `"type_params": [str]`, `"payloads": [{"name": str, "fields": [{"name": str, "ty": str}]}]` (payload metadata is additive while `"variants"` stays a flat list of names), optional `"size": uint` / `"align": uint` (with `--layout`), and optional `"line": uint` (with `--lines`).
-- Each `"structs"` entry contains `{"name": str}` with optional `"packed": true`, `"type_params": [str]`, `"fields": [{"name": str, "ty": str, "offset"?: uint, "pkg"?: true}]`, `"size": uint`, `"align": uint`, and `"line": uint`. With `--pub`, package-visible fields are omitted.
+- Each `"enums"` entry contains `{"name": str, "variants": [str]}` with optional `"tagged": true`, `"non_exhaustive": true`, `"zero_valid": true`, `"type_params": [str]`, `"payloads": [{"name": str, "fields": [{"name": str, "ty": str}]}]` (payload metadata is additive while `"variants"` stays a flat list of names), optional `"size": uint` / `"align": uint` (with `--layout`), and optional `"line": uint` (with `--lines`).
+- Each `"structs"` entry contains `{"name": str}` with optional `"packed": true`, `"zero_valid": true`, `"type_params": [str]`, `"fields": [{"name": str, "ty": str, "offset"?: uint, "pkg"?: true}]`, `"size": uint`, `"align": uint`, and `"line": uint`. With `--pub`, package-visible fields are omitted.
 - Each `"ifaces"` entry has a `"name"` and an optional `"methods"` array in declaration order. Each method has a `"name"` and the same optional `"params"`, `"ret"` and `"uses"` fields as a function. With `--lines`, the interface and each method include a one-based `"line"`.
 - `"fns"` entries: `{"name": str}` (methods formatted as `"Recv.method"`) plus optional `"type_params": [str]`, `"params": [{"name": str, "ty": str, "use"?: true, "default"?: str}]` (receiver type params listed before method type params), `"ret": str`, `"errs": [str]`, `"uses": [str]`, `"trust": true`, `"arena": true`, and `"line": uint`.
 - A parameter includes `"default"` only when the declaration supplies a default argument. Its value is the expression formatted for display, such as `"2 + 3"` or `"false"`. Use key presence to detect a default. Spelling can differ from the source and complex expressions can be abbreviated.
