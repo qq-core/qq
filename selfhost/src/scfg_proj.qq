@@ -338,53 +338,50 @@ pkg assign_indexed(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old cons
     _=st.add_dep(tables[j], d.target, d.gen, d.origin, kind, d.flags & (~1), d.storage_place, d.storage_tail)
  true
 
+struct WriteAlias: dep ScfgDep,prefix uint,direct bool
+struct WriteTarget: key,prefix uint,exact bool
+
 /// Project writes through typed pointer/with prefixes and preserve definite overwrites (mirrors Stage 0 `assign.rs`).
 pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old const *Vec<ScfgDep>, is_sc bool) uses alloc:
  if old.len==0 || op.src==NO || op.dst>=cfg.places.len: return
  p=cfg.places[op.dst]; ps_s=p.projection_s; ps_n=p.projection_n
+ dst_root=root_key(cfg,op.dst)
  has_with=false; with_key=NO; with_is_val=false
  for i in ps_s..ps_s+ps_n:
   oe=cfg.projections[i].origin_expr
   if oe<sm.einfo.len && sm.einfo[oe].rk==RK_WITH_FIELD:
-   rk0=root_key(cfg, op.dst)
    for oi..cfg.ops.len:
     wo=cfg.ops[oi]
-    if wo.kind==SC_BORROW && wo.subkind==2 && place_key(cfg, wo.dst)==rk0 && wo.origin_expr<sm.einfo.len:
+    if wo.kind==SC_BORROW&&wo.subkind==2&&place_key(cfg,wo.dst)==dst_root&&wo.origin_expr<sm.einfo.len:
      with_key=expr_place_key(sm, cfg.fn_id, wo.origin_expr)
      wty=sm.einfo[wo.origin_expr].ty
      with_is_val=wty>=sm.tys.len || sm.tys[wty].kind!=K_PTR
      has_with=true; break
    break
- dst_root=root_key(cfg, op.dst)
  use prefixes=vec.new<ScfgPointerPrefix>()
- offset=NO;pi=ps_n
- while pi>0:
-  pi--
-  oe=cfg.projections[ps_s+pi].origin_expr
-  use candidate=scfg_ptr_index.pointer_prefixes(sm,cfg,old,oe,dst_root,ps_s,pi)
-  if candidate.len!=0:
-   for ci..candidate.len: prefixes.push(candidate[ci])
-   offset=pi;break
+ offset=ps_n
+ while offset>0&&prefixes.len==0:
+  offset--
+  oe=cfg.projections[ps_s+offset].origin_expr
+  use candidate=scfg_ptr_index.pointer_prefixes(sm,cfg,old,oe,dst_root,ps_s,offset)
+  if candidate.len!=0: mem.swap(&prefixes,&candidate)
  if prefixes.len==0: return
- use aliases=vec.new<ScfgDep>();use alias_prefixes=vec.new<uint>();use alias_direct=vec.new<bool>()
- for pi..prefixes.len:
-  prefix=prefixes[pi];found=false
+ use aliases=vec.new<WriteAlias>()
+ for prefix in prefixes:
   if prefix.direct:
-   tgt=prefix.key
-   if !prefix.exact: tgt|=1<<52
-   aliases.push(ScfgDep{place=prefix.key target=tgt gen=0 origin=op.span kind=0 flags=if prefix.exact: 1 else: 3})
-   alias_prefixes.push(prefix.key)
-   alias_direct.push(true)
+   tgt=if prefix.exact: prefix.key else: prefix.key|1<<52
+   d=ScfgDep{place=prefix.key target=tgt gen=0 origin=op.span kind=0 flags=if prefix.exact: 1 else: 3}
+   aliases.push(WriteAlias{d prefix.key true})
    continue
+  start=aliases.len
   for i..old.len:
    d=old[i]
    if d.place!=prefix.key||!dep_physical(d): continue
-   found=true
    if has_with && d.target==with_key && (with_is_val || d.kind==2): d.flags|=1
    if !prefix.exact { d.target|=1 << 52; d.flags|=2 }
-   aliases.push(d); alias_prefixes.push(prefix.key); alias_direct.push(false)
-  if found || prefix.key==key_root_only(prefix.key): continue
+   aliases.push(WriteAlias{d prefix.key false})
   pro=key_root_only(prefix.key)
+  if aliases.len!=start||prefix.key==pro: continue
   for i..old.len:
    d=old[i]
    b_addr=has_with && d.target==with_key && (with_is_val || d.kind==2)
@@ -397,18 +394,18 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
     ch.flags|=(d.flags & 2)
     if ch.gen==0: ch.gen=d.gen
     if !prefix.exact {ch.target|=1 <<52;ch.flags|=2}
-    aliases.push(ch);alias_prefixes.push(prefix.key);alias_direct.push(false)
- if is_sc&&aliases.len==1&&!alias_direct[0]:
-  use saved=scfg_assign.scalar_siblings(sm,cfg,st,op,aliases[0])
+    aliases.push(WriteAlias{ch prefix.key false})
+ if is_sc&&aliases.len==1&&!aliases[0].direct:
+  use saved=scfg_assign.scalar_siblings(sm,cfg,st,op,aliases[0].dep)
   if saved.len!=0:
-   st.invalidate_deps_on_except(aliases[0].target|1<<52,alias_prefixes[0],op.span,false,NO,&saved)
+   st.invalidate_deps_on_except(aliases[0].dep.target|1<<52,aliases[0].prefix,op.span,false,NO,&saved)
    return
- use tgts=vec.new<uint>();use tex=vec.new<byte>();use target_prefixes=vec.new<uint>()
+ use tgts=vec.new<WriteTarget>()
  scalar_index=is_sc&&cfg.projections[ps_s+offset].kind==SC_PROJ_INDEX
  raw_backing=false
- for i..aliases.len:
-  d=aliases[i];prefix=alias_prefixes[i];direct_alias=alias_direct[i]
-  if d.target==prefix&&!direct_alias: continue
+ for a in aliases:
+  if a.dep.target==a.prefix&&!a.direct: continue
+  d=a.dep
   if scalar_index&&scfg_ptr_index.scalar_backing(sm,cfg,d) { raw_backing=true;continue }
   tgt=d.target
   if (d.flags & 1)!=0:
@@ -419,20 +416,21 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
      if !scfg_ptr_index.precise_index(sm, pr.origin_expr): tgt|=1 << 52
     elif pr.kind!=SC_PROJ_DEREF: tgt|=1 << 52
   else: tgt|=1 << 52
-  ex_b=if (d.flags & 1)!=0 && (d.flags & 2)==0 && d.gen==0 && (tgt & (1 << 52))==0: 1 as byte else: 0 as byte
+  exact=(d.flags&3)==1&&d.gen==0&&(tgt&(1<<52))==0
   dup=false
-  for ti..tgts.len { if tgts[ti]==tgt && tex[ti]==ex_b && target_prefixes[ti]==prefix { dup=true; break } }
-  if !dup { tgts.push(tgt); tex.push(ex_b); target_prefixes.push(prefix) }
- definite=!raw_backing && tgts.len==1 && tex[0]!=0
+  for t in tgts {if t.key==tgt&&t.exact==exact&&t.prefix==a.prefix {dup=true;break}}
+  if !dup: tgts.push(WriteTarget{tgt a.prefix exact})
+ if tgts.len==0: return
+ definite=!raw_backing&&tgts.len==1&&tgts[0].exact
  ty=_assign_value_ty(sm, cfg, op)
  is_vw=ty==NO || is_view_ty(sm, ty)
  is_dir=ty!=NO && ty<sm.tys.len && (sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
  src_k=place_key(cfg, op.src)
- for ti..tgts.len:
-  tgt=tgts[ti]
-  prefix=target_prefixes[ti]
-  use copied=vec.new<ScfgDep>()
-  st.collect_copied(tgt, src_k, true, &copied)
+ use copied=vec.new<ScfgDep>()
+ for t in tgts:
+  tgt=t.key;prefix=t.prefix
+  copied.clear()
+  if (!is_sc&&is_vw)||st.copied_fields.len!=0: st.collect_copied(tgt,src_k,true,&copied)
   if definite: st.clear_deps_of(tgt)
   if !is_sc && is_vw:
    if copied.len==0 && (is_dir || key_root_kind(src_k)==SC_ROOT_PARAM || key_root_kind(src_k)==SC_ROOT_GLOBAL):
