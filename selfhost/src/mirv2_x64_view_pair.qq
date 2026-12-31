@@ -42,13 +42,13 @@ Path.compare(op byte,x,y Value) ?Value:
  k=y.n
  yes=false
  if op in ir.EQ,ir.NE:
-  if a!=b&&k>=a&&k<=b: return none
+  if a!=b&&k>=a&&k<=b: hi=if a==k: a else: k-1
   yes=(a==k)==(op==ir.EQ)
  elif op in ir.GE,ir.LT:
-  if a<k&&b>=k: return none
+  if a<k&&b>=k: hi=k-1
   yes=(a>=k)==(op==ir.GE)
  else:
-  if a<=k&&b>k: return none
+  if a<=k&&b>k: hi=k
   yes=(a>k)==(op==ir.GT)
  Value{kind=NUMBER n=if yes: 1 else: 0}
 
@@ -191,26 +191,36 @@ Value.emit(a *Asm,dst uint) bool uses alloc:
  else: return false
  true
 
-// Widths partition the unsigned length domain. A comparison must be
-// constant on the whole interval before either arm can be discarded.
+// Follow the smallest uncovered length. Each comparison narrows the
+// upper bound to keep the result constant on the entire path.
 _emit(m const *ir.Mir,widths const []uint,fid uint,text str) ?Body uses alloc:
- lows=[0,1,2,4,8]
+ lows uint[5]
  pairs Pair[5]
- for i..5:
-  lo=lows[i]
-  hi=if i==4: ~0 else: lows[i+1]-1
-  use vals=vec.filled(m.code.len,Value{})
-  use slots=vec.filled(m.slots.len*2,Value{})
-  path=Path{=m =lo =hi =widths values=vals[..] locals=slots[..]}
-  pairs[i]=path.run() else: return none
+ n=0
+ lo=0
+ // Each checked SSA definition dominates its reads on the next path.
+ // Local storage starts empty on every path.
+ use vals=vec.filled(m.code.len,Value{})
+ use slots=vec.filled(m.slots.len*2,Value{})
+ while true:
+  if n==pairs.len: return none
+  if n!=0:
+   for j..slots.len: slots[j]=Value{}
+  path=Path{=m =lo hi=~0 =widths values=vals[..] locals=slots[..]}
+  pairs[n]=path.run() else: return none
+  lows[n]=lo
+  n++
+  if path.hi==~0: break
+  lo=path.hi+1
  use a=Asm{}
  a.load(RCX,RSI,8,8)
  a.load(RDX,RSI,0,8)
- for j..5:
-  i=4-j
+ for j..n:
+  i=n-1-j
   p=pairs[i]
   if i>0&&p.x.same(pairs[i-1].x)&&p.y.same(pairs[i-1].y): continue
   if i>0:
+   if !x64_rt_linux.x64_i32(lows[i] as int): return none
    a.cmp_i(RCX,lows[i] as int)
    a.jcc_rel8(CC_B,0)
   skip=a.pos()
@@ -280,9 +290,16 @@ pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fi
    if f.kind==FX_FN:
     if m.calls[i].callee!=f.a: return none
     i++
- use widths=vec.zeros<uint>(m.calls.len)
+ // Front and back slices often call the same helper. Its width is
+ // fixed by the checked body, independent of the slice at each site.
+ widths uint[8]
  for i,c in m.calls:
+  j=0
+  while j<i&&m.calls[j].callee!=c.callee: j++
+  if j<i:
+   widths[i]=widths[j]
+   continue
   use helper=ir.Mir{}
   if !mirv2_bridge.lower_body(sm,c.callee,t,&helper,&layouts): return none
   widths[i]=mirv2_x64_pack.prefix(&helper,t,c.callee) else: return none
- _emit(&m,widths[..],fid,text)
+ _emit(&m,widths[..m.calls.len],fid,text)

@@ -43,20 +43,13 @@ test "MirV2 proves both byte ranges through the pair return and the conditional 
  _edges(2,8,2,3,false)
  _edges(2,7,2,2,false)
 
-test "MirV2 declines a short unused read and a length split within a word range":
+test "MirV2 declines a short unused read":
  _check(r"word(s str) uint:
  (s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16)|((s[3] as uint)<<24)
 edges(k str) (uint,uint):
  if k.len>=2:
   _=word(k)
   return (1,2)
- (0,0)
-main() uses io:
- a,b=edges(arg(1))
- print_u(a+b)
-",false)
- _check(r"edges(k str) (uint,uint):
- if k.len==5: return (1,2)
  (0,0)
 main() uses io:
  a,b=edges(arg(1))
@@ -75,3 +68,22 @@ main() uses io:
  a,b=edges(arg(1))
  print_u(a+b)
 ",true)
+
+test "MirV2 splits lengths at equality and preserves bounds on the neighboring paths":
+ _check(r"edges(k str) (uint,uint):
+ if k.len==5: return (1,2)
+ if k.len<=2: return (0,0)
+ (k[0] as uint,k[k.len-1] as uint)
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a+b)
+",true)
+ _check(r"edges(k str) (uint,uint):
+ if k.len==5: return (1,2)
+ if k.len<=2: return (0,0)
+ a=k[..4]
+ (a.len,k[k.len-1] as uint)
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a+b)
+",false)
