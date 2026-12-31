@@ -278,9 +278,7 @@ Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses all
  if ex.line==0||ex.col==0: return
  if k==EK_IF:
   // The generated owner selection repeats the optional or catch decision.
-  d=ctx.ifs[ex.a]
-  predicate=ctx.exprs[d.cond]
-  if !d.has_bind&&predicate.kind==EK_MATCH&&predicate.line==ex.line&&predicate.col==ex.col: return
+  if ex.flag: return
   if_sites(ctx,ex.a)
  elif k==EK_MATCH: match_sites(ctx,ex.b,ex.c,ex.line,ex.col)
  elif k==EK_BINARY:
