@@ -138,6 +138,13 @@ _emit_add_sub_imm(g *AGen,rd,rn,op,cty,enc uint) uses alloc:
  g.a.alu_imm(if is_w: code&0x7fffffff else: code,rd,rn,0)
  if !is_w: norm_reg(g,rd,cty)
 
+_cmp_imm(g *AGen,lhs,rhs,imm uint,negative bool) bool uses alloc mem:
+ if imm<=0xfff {lr=lhs_reg(g,lhs);g.a.cmp_imm(lr,imm);return true}
+ if !negative: return false
+ nc=const_u64(g.sm,rhs)
+ if !nc.ok||nc.v<0xfffffffffffff001: return false
+ lr=lhs_reg(g,lhs);g.a.adds_imm(31,lr,0 - nc.v);return true
+
 /// Optimizes integer/float binary ops into immediate, pow2/magic div, ror, madd/fmadd, or shifted-reg ALU.
 try_bin_opt(g *AGen,op,lhs,rhs,cty uint) bool uses alloc mem:
  ct=g.sm.tys[cty]
@@ -151,14 +158,8 @@ try_bin_opt(g *AGen,op,lhs,rhs,cty uint) bool uses alloc mem:
    a64_scalar.shift_imm(&g.a,op,0,lr,imm,sg)
    if op==BO_SHL||sg: norm_reg(g,0,cty)
    return true
-  if is_cmp(op):
-   lr=lhs_reg(g,lhs);g.a.cmp_imm(lr,imm)
-   g.a.cset(0,int_cc(op,sg));return true
- if is_cmp(op)&&sg&&ct.a==64:
-  nc=const_u64(g.sm,rhs)
-  if nc.ok&&nc.v>=0xfffffffffffff001:
-   lr=lhs_reg(g,lhs);g.a.adds_imm(31,lr,0 - nc.v)
-   g.a.cset(0,int_cc(op,sg));return true
+ if is_cmp(op)&&_cmp_imm(g,lhs,rhs,imm,sg&&ct.a==64):
+  g.a.cset(0,int_cc(op,sg));return true
  if op==BO_ADD:
   limm=small_imm(g.sm,lhs)
   if limm<=0xfff {rr=lhs_reg(g,rhs);_emit_add_sub_imm(g,0,rr,op,cty,limm<<10);return true}
@@ -243,6 +244,16 @@ pkg emit_cmp_regs(g *AGen,ex Expr,ct tys.Ty) uses alloc mem:
  slot=alloc_tmp(g,8);st64_fp(g,left,slot)
  a64_expr.emit_val(g,ex.c,0);ld64_fp(g,1,slot);g.a.cmp(1,0)
 
+// Put a literal on the right. Conditions 16 and 17 encode CBZ and CBNZ.
+pkg branch_cmp(sm *tys.Sema,ex Expr,sg,on_true bool) (uint,uint,uint):
+ lhs=ex.b;op=ex.a;imm=small_imm(sm,ex.c)
+ if imm>0xfff:
+  left=small_imm(sm,ex.b)
+  if left<=0xfff {lhs=ex.c;op=swap_cmp(op);imm=left}
+ zero=mirv2_word_ops.zero_test(op,sg,imm)
+ cc=if zero==NO: int_cc(op,sg) elif zero==BO_EQ: 16 else: 17
+ (lhs,imm,if on_true: cc else: cc^1)
+
 /// Branches when the condition matches the requested polarity.
 emit_br_if(g *AGen,cond uint,on_true bool) BrFix uses alloc mem:
  ex=g.sm.ctx.exprs[cond];ei=g.sm.einfo[cond]
@@ -254,29 +265,15 @@ emit_br_if(g *AGen,cond uint,on_true bool) BrFix uses alloc mem:
   if !g.sm.is_str_like(lt)||!g.sm.is_str_like(rt):
    cty=g.sm.unify(lt,rt);ct=g.sm.tys[cty]
    if ct.kind==tys.K_FLOAT: return a64_for.emit_fp_br(g,ex,cty,on_true)
-   sg=ct.kind==tys.K_INT&&ct.flag;cc=int_cc(ex.a,sg);if !on_true: cc^=1
-   imm=small_imm(g.sm,ex.c)
-   if imm==0&&(ex.a==BO_EQ||ex.a==BO_NE||(!sg&&(ex.a==BO_GT||ex.a==BO_LE))):
-    eo=if ex.a==BO_EQ||ex.a==BO_LE: BO_EQ else: BO_NE
-    tb=a64_opt3.try_br_tst(g,ex.b,eo,on_true);if tb.idx!=NO: return tb
-    lr=lhs_reg(g,ex.b);return BrFix{idx=g.a.reserve() cc=if (eo==BO_EQ)==on_true: 16 else: 17 reg=lr}
-   tb2=a64_opt3.try_br_bit_eq(g,ex.b,ex.c,ex.a,on_true);if tb2.idx!=NO: return tb2
-   if imm <=0xfff {lr=lhs_reg(g,ex.b);g.a.cmp_imm(lr,imm);return BrFix{idx=g.a.reserve() cc=cc reg=0}}
-   if sg&&ct.a==64:
-    nc=const_u64(g.sm,ex.c)
-    if nc.ok&&nc.v>=0xfffffffffffff001:
-     lr=lhs_reg(g,ex.b);g.a.adds_imm(31,lr,0 - nc.v)
-     return BrFix{idx=g.a.reserve() cc=cc reg=0}
-   il=small_imm(g.sm,ex.b)
-   if il<=0xfff:
-    fop=swap_cmp(ex.a);rr=lhs_reg(g,ex.c)
-    if il==0&&(fop==BO_EQ||fop==BO_NE||(!sg&&(fop==BO_GT||fop==BO_LE))):
-     return BrFix{idx=g.a.reserve() cc=if (fop==BO_EQ||fop==BO_LE)==on_true: 16 else: 17 reg=rr}
-    fcc=int_cc(fop,sg);if !on_true: fcc^=1
-    g.a.cmp_imm(rr,il)
-    return BrFix{idx=g.a.reserve() cc=fcc reg=0}
-   sm=g.sm
-   emit_cmp_regs(g,sm.ctx.exprs[cond],ct)
+   sg=ct.kind==tys.K_INT&&ct.flag
+   lhs,imm,cc=branch_cmp(g.sm,ex,sg,on_true)
+   if cc>=16:
+    tb=a64_opt3.try_br_tst(g,lhs,BO_EQ,cc==16);if tb.idx!=NO: return tb
+    lr=lhs_reg(g,lhs);return BrFix{idx=g.a.reserve() cc=cc reg=lr}
+   rhs=ex.c;tb2=a64_opt3.try_br_bit_eq(g,ex.b,rhs,ex.a,on_true);if tb2.idx!=NO: return tb2
+   if !_cmp_imm(g,lhs,rhs,imm,sg&&ct.a==64):
+    sm=g.sm
+    emit_cmp_regs(g,sm.ctx.exprs[cond],ct)
    return BrFix{idx=g.a.reserve() cc=cc reg=0}
  if g.sm.is_float(ei.ty):
   dbl=g.sm.tys[ei.ty].a==64

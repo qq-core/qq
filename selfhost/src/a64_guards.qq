@@ -145,13 +145,10 @@ _pre_br(g *AGen, f FnInfo, id uint, blid *uint[2], nb uint, on_true bool) uses a
   return
  if k == EK_BINARY && is_cmp(ex.a):
   cty = sm.unify(sm.einfo[ex.b].ty, sm.einfo[ex.c].ty); sg = sm.tys[cty].kind == K_INT && sm.tys[cty].flag
-  cc = a64_opt.int_cc(ex.a, sg); if !on_true: cc ^= 1
-  ra = _pre_eval(g, f, ex.b, blid, nb, 11)
-  imm = a64_reg.small_imm(sm, ex.c)
-  if imm == 0 && (ex.a == BO_EQ || ex.a == BO_NE || (!sg && (ex.a == BO_GT || ex.a == BO_LE))):
-   eo = if ex.a == BO_EQ || ex.a == BO_LE: BO_EQ else: BO_NE
-   g.brs.push((g.a.reserve() << 10) | ((if (eo == BO_EQ) == on_true: 16 else: 17) << 5) | ra); return
-  if imm <= 0xfff { g.a.cmp_imm(ra, imm); g.brs.push((g.a.reserve() << 10) | (cc << 5)); return }
+  lhs,imm,cc=a64_opt.branch_cmp(sm,ex,sg,on_true)
+  ra=_pre_eval(g,f,lhs,blid,nb,11)
+  if cc>=16 {g.brs.push((g.a.reserve()<<10)|(cc<<5)|ra);return}
+  if imm<=0xfff {g.a.cmp_imm(ra,imm);g.brs.push((g.a.reserve()<<10)|(cc<<5));return}
   rb = _pre_eval(g, f, ex.c, blid, nb, 12)
   g.a.cmp(ra, rb); g.brs.push((g.a.reserve() << 10) | (cc << 5)); return
  r = _pre_eval(g, f, eid, blid, nb, 11)
