@@ -12,6 +12,7 @@ UTF = "@intrinsic(utf8_valid)\n"
 CRC = "@intrinsic(crc32_ieee)\n"
 VALID = UTF + "valid(s str) bool: s.len==0\n"
 INVALID = (
+    "@intrinsic(test_thread) _thread() uint: 0",
     "@intrinsic(f32_sqrt) root(x f64) f64: x",
     "@intrinsic(f64_abs) mag(x f32) f64: x as f64",
     "@intrinsic(bits64) bits(x uint) uint: x",

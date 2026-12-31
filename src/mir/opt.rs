@@ -100,12 +100,14 @@ impl MirFn {
     }
 
     // The native test driver supplies the thread key in place of the SDK fallback.
-    pub(crate) const TEST_THREAD: &'static str = "$qq_test_thread";
+    pub(crate) fn is_test_thread(&self) -> bool {
+        self.intrinsic == Some(crate::types::Intrinsic::TestThread)
+    }
 }
 
 fn is_inline_candidate(f: &MirFn) -> bool {
     !f.fallible && !f.is_sqrt() && f.frame_size == 0 && matches!(f.blocks.len(), 1..=3)
-        && f.name != MirFn::TEST_THREAD && f.std_proc.is_none()
+        && !f.is_test_thread() && f.std_proc.is_none()
         && f.blocks.iter().map(|b| b.insts.len()).sum::<usize>() <= 24
         && f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
             !matches!(i, Inst::StackAddr(..)) && !matches!(i, Inst::Call { func, .. } if *func == f.id)

@@ -27,7 +27,7 @@ pkg can_share(sm const *tys.Sema,roots []str) bool:
  for i..roots.len:
   m=sm.ctx.mods[i]
   if m.is_std||m.sdk_fallback||sm.ctx.files[m.file].path!=roots[i]: return false
- for m in sm.ctx.mods: if m.is_std&&str.path_stem(sm.ctx.files[m.file].path)=="mock": return false
+ if test_hooks.mock_module(sm)!=ast.NO: return false
  if sm.main_fn!=ast.NO&&sm.fns[sm.main_fn].module<roots.len: return false
  for g in sm.globals:
   if g.val!=ast.NO&&sm.ctx.exprs[g.val].kind!=ast.EK_INT: return false

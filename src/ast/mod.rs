@@ -84,6 +84,9 @@ pub(crate) enum SdkAdapter {
     WinChild,
     DarwinLoader,
     DarwinPolicy,
+    Mock,
+    MockHooks,
+    Str,
 }
 
 impl SdkAdapter {
@@ -92,6 +95,9 @@ impl SdkAdapter {
             "_child_proc.qq" => Some(Self::WinChild),
             "_darwin_loader.qq" => Some(Self::DarwinLoader),
             "_tls_macos.qq" => Some(Self::DarwinPolicy),
+            "mock.qq" => Some(Self::Mock),
+            "_mock_hooks.qq" => Some(Self::MockHooks),
+            "str.qq" => Some(Self::Str),
             _ => None,
         }
     }

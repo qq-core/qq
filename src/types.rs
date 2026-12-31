@@ -25,7 +25,7 @@ pub struct GlobalId(pub u32);
 pub struct ExternId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Intrinsic { Crc32Ieee, Utf8Valid, F64Sqrt, F32Sqrt, F64Abs, F32Abs, F64Trunc, F64Floor, F64Ceil, F64Round, Bits64 }
+pub enum Intrinsic { Crc32Ieee, Utf8Valid, F64Sqrt, F32Sqrt, F64Abs, F32Abs, F64Trunc, F64Floor, F64Ceil, F64Round, Bits64, TestThread }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ty {

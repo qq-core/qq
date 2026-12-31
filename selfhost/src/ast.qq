@@ -183,7 +183,7 @@ struct IfaceMethod:
 struct ExtClause:
  req_s, req_n, ens_s, ens_n uint
 
-enum Intrinsic: ordinary,crc32_ieee,utf8_valid,f64_sqrt,f32_sqrt,f64_abs,f32_abs,f64_trunc,f64_floor,f64_ceil,f64_round,bits64
+enum Intrinsic: ordinary,crc32_ieee,utf8_valid,f64_sqrt,f32_sqrt,f64_abs,f32_abs,f64_trunc,f64_floor,f64_ceil,f64_round,bits64,test_thread
 
 struct FnDecl:
  file, line, col uint

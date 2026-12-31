@@ -187,7 +187,7 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
             continue;
         }
         let mut mod_name = owner.as_ref().filter(|_| entry).cloned().unwrap_or_else(|| mod_name_of(&path));
-        if sharing && (mod_name.starts_with(char::is_uppercase) || (is_std && path.ends_with("mock.qq"))) {
+        if sharing && (mod_name.starts_with(char::is_uppercase) || sdk_adapter == Some(crate::ast::SdkAdapter::Mock)) {
             return Err((sm, diags));
         }
         let mut suffix = mi;
@@ -333,7 +333,7 @@ pub(super) fn check_inputs(input: Inputs, opts: CheckOpts, timings: Option<&mut 
     let checked = (!diags.has_errors()).then(|| {
         let c = check::check_with_opts(prog, &sm, &mut diags, opts);
         owners.enforce(&c, &sm, &mut diags);
-        super::test_hooks::check(&c, &sm, &mut diags);
+        super::test_hooks::check(&c, &mut diags);
         c
     });
     if checked.is_some() { sdk_hint(&sm, &mut diags); }
@@ -415,13 +415,12 @@ pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&
             }
             if !diags.items.is_empty() { eprint!("{}", diags.render_human(&sm)); }
             let tl = Instant::now();
-            let thread = co.test_filter.and_then(|filter| super::test_hooks::install(&mut checked, &sm, filter));
+            if let Some(filter) = co.test_filter { super::test_hooks::install(&mut checked, filter); }
             let mut mir = match mir::try_lower_traced(&checked, co.release, co.unchecked, co.debug.then_some(&sm)) {
                 Ok(m) => m,
                 Err(_) if probe => return Err(1),
                 Err(e) => { eprintln!("qqc: {e}"); return Err(1); }
             };
-            if let Some(fid) = thread { mir.fns[fid.0 as usize].name = mir::MirFn::TEST_THREAD.into(); }
             let dl = tl.elapsed();
             if co.executable && let Some(entry) = mir.main_fn {
                 let f = &checked.fns[mir.fns[entry.0 as usize].source.0 as usize];

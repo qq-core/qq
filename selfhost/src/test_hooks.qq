@@ -2,12 +2,12 @@
 import ast.*
 import tys.*
 
-THREAD="$qq_test_thread"
-
 _mod(sm const *Sema,name str) uint:
  for i,m in sm.ctx.mods:
-  if m.is_std&&m.file<sm.ctx.files.len&&str.path_stem(sm.ctx.files[m.file].path)==name: return i
+  if m.is_std&&m.file<sm.ctx.files.len&&sm.ctx.files[m.file].sdk_name==name: return i
  NO
+
+pkg mock_module(sm const *Sema) uint: _mod(sm,"std/mock.qq")
 
 _fn(sm const *Sema,mi uint,name str) uint:
  for i,f in sm.fns:
@@ -18,7 +18,7 @@ _guard(f const *FnInfo,mi uint) bool:
  f.module==mi&&f.recv==NO&&(f.name in "fs_guard","clock_guard")&&!f.is_test
 
 check(sm *Sema) uses io alloc mem:
- mi=_mod(sm,"mock")
+ mi=mock_module(sm)
  if mi==NO||sm.ctx.errs!=0: return
  use refs=vec.filled<uint>(sm.fns.len,NO)
  use live=reach.compute(sm,sm.main_fn,false,refs=&refs)
@@ -29,19 +29,24 @@ check(sm *Sema) uses io alloc mem:
   if refs[i]!=NO {ex=sm.ctx.exprs[refs[i]];file=ex.file;line=ex.line;col=ex.col}
   ast.err_code(sm.ctx,"E105",file,line,col,"mock guards are only available to tests and their private helpers")
 
-// The label is assigned only to the trusted SDK function in selected test programs.
-is_thread(f const *FnInfo) bool:
- f.name==THREAD&&!f.is_test&&f.ret==T_U64&&f.par_n==0
+// Only a checked, selected test program gets this internal intrinsic.
+is_thread(f const *FnInfo) bool: f.intrinsic==.test_thread
+
+_key_fn(sm const *Sema,id,ret uint) bool:
+ if id==NO: return false
+ f=&sm.fns[id]
+ f.is_priv&&!f.is_mono&&!f.fallible&&f.par_n==0&&f.ret==ret&&f.intrinsic==.ordinary
 
 _owned_ptr_type(sm const *Sema,sid uint) uint:
  if sid>=sm.structs.len: return NO
  st=sm.structs[sid]
- if st.module!=_mod(sm,"str")||st.f_n!=3: return NO
+ if st.module!=_mod(sm,"std/str.qq")||st.f_n!=3: return NO
  f=sm.sfields[st.f_s]
- if f.name!="ptr"||!sm.is_ptr(f.ty)||sm.tys[f.ty].a!=T_U8||sm.is_const_ptr(f.ty): return NO
+ // is_str_buf_ty already checked the pointer, its name and the length field.
+ if sm.tys[f.ty].a!=T_U8||sm.is_const_ptr(f.ty): return NO
  n=sm.sfields[st.f_s+1]
  c=sm.sfields[st.f_s+2]
- if n.name!="len"||c.name!="cap"||n.ty!=T_U64||c.ty!=T_U64: return NO
+ if c.name!="cap"||n.ty!=T_U64||c.ty!=T_U64: return NO
  f.ty
 
 _buf_field(sm *Sema,obj,sid,idx uint) uint uses alloc:
@@ -80,17 +85,19 @@ _publish_owned(sm *Sema,fid uint) uses alloc:
  sm.fns[fid].body_n=sm.ctx.ids.len-body
 
 install(sm *Sema,threaded bool) uses alloc mem:
- h=_mod(sm,"_mock_hooks")
+ h=_mod(sm,"std/_mock_hooks.qq")
  if h==NO: return
- mi=_mod(sm,"mock")
+ mi=mock_module(sm)
+ if mi==NO: return
  use live=reach.compute(sm,NO,true)
  active=false
  for i,f in sm.fns:
   if live.fn_live[i]&&_guard(&f,mi) {active=true;break}
  if !active: return
  thread=_fn(sm,h,"_thread")
- if threaded&&thread!=NO: sm.fns[thread].name=THREAD
  ready=_fn(sm,h,"_ready");yes=_fn(sm,h,"_yes")
+ if !_key_fn(sm,thread,T_U64)||!_key_fn(sm,ready,T_BOOL)||!_key_fn(sm,yes,T_BOOL): return
+ if threaded: sm.fns[thread].intrinsic=.test_thread
  publish=_fn(sm,h,"_publish_owned")
  _publish_owned(sm,publish)
  use targets=vec.filled<uint>(BI_COUNT,NO)
@@ -125,7 +132,7 @@ install(sm *Sema,threaded bool) uses alloc mem:
   if sm.ctx.exprs[i].file==sm.ctx.mods[h].file:
    // Only the guard availability predicate changes inside the adapter module.
    ei=sm.einfo[i]
-   if ei.rk==RK_FN&&ei.r1==ready&&yes!=NO: sm.einfo[i].r1=yes
+   if ei.rk==RK_FN&&ei.r1==ready: sm.einfo[i].r1=yes
    continue
   ex=sm.ctx.exprs[i]
   if ex.kind==EK_CALL&&ex.a<sm.einfo.len:

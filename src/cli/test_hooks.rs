@@ -1,14 +1,13 @@
 //! Bind trusted filesystem and clock adapters after ordinary checking.
-use crate::ast::{AssignOp, Expr, ExprId, Stmt};
+use crate::ast::{AssignOp, Expr, ExprId, SdkAdapter, Stmt};
 use crate::check::{Builtin, Checked, ExprRes, FnSig};
 use crate::mir::RuntimeFn as Rt;
-use crate::span::{DiagBag, SourceMap, Span};
-use crate::types::{FnId, Ty, TyId};
+use crate::span::{DiagBag, Span};
+use crate::types::{FnId, Intrinsic, Ty, TyId};
 use std::collections::HashMap;
 
-fn sdk(c: &Checked, sm: &SourceMap, file: &str) -> Option<usize> {
-    c.program.modules.iter().position(|m| m.is_std &&
-        sm.get(m.file).path.as_deref().is_some_and(|p| p.ends_with(file)))
+fn sdk(c: &Checked, adapter: SdkAdapter) -> Option<usize> {
+    c.program.modules.iter().position(|m| m.sdk_adapter == Some(adapter))
 }
 
 fn guard(f: &FnSig, module: usize) -> bool {
@@ -16,9 +15,9 @@ fn guard(f: &FnSig, module: usize) -> bool {
         && matches!(f.name.as_str(), "fs_guard" | "clock_guard")
 }
 
-pub(super) fn check(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) {
+pub(super) fn check(c: &Checked, diags: &mut DiagBag) {
     if diags.has_errors() { return; }
-    let Some(m) = sdk(c, sm, "mock.qq") else { return };
+    let Some(m) = sdk(c, SdkAdapter::Mock) else { return };
     let mut refs: Vec<_> = c.fns.iter().filter(|f| guard(f, m)).map(|f| (f.id, None)).collect();
     if refs.is_empty() { return; }
     c.production_refs(&mut refs);
@@ -72,7 +71,7 @@ fn typed(c: &mut Checked, expr: Expr, ty: TyId, span: Span, res: Option<ExprRes>
 }
 
 // The raw result takes ownership of the detached SDK buffer allocation.
-fn publish_owned(c: &mut Checked, fid: FnId, str_module: usize) {
+fn publish_owned(c: &mut Checked, fid: FnId) {
     let f = &c.fns[fid.0 as usize];
     let [(name, ty, _)] = f.params.as_slice() else { return };
     let (ty, u, b, text) = (*ty, c.types.u64_, c.types.u8_, c.types.str_);
@@ -80,7 +79,7 @@ fn publish_owned(c: &mut Checked, fid: FnId, str_module: usize) {
     let Ty::Struct(sid) = *c.types.get(ty) else { return };
     let owner = &c.types.structs[sid.0 as usize];
     let [ptr, len, cap] = owner.fields.as_slice() else { return };
-    if owner.module != str_module || ptr.name != "ptr" || len.name != "len" || cap.name != "cap"
+    if c.program.modules[owner.module].sdk_adapter != Some(SdkAdapter::Str) || cap.name != "cap"
         || *c.types.get(ptr.ty) != (Ty::Ptr { is_const: false, inner: b }) || len.ty != u || cap.ty != u {
         return;
     }
@@ -88,15 +87,16 @@ fn publish_owned(c: &mut Checked, fid: FnId, str_module: usize) {
         *id == fid && req.is_empty() && ens.is_empty()
     }) else { return };
     let (span, name, pt) = (f.span, name.clone(), ptr.ty);
+    let fields = [0, 1, 2].map(|i| {
+        let field = &owner.fields[i];
+        (i, field.name.clone(), field.ty)
+    });
     let obj = typed(c, Expr::Ident(name.clone()), ty, span, Some(ExprRes::Local(name)));
-    let fields = [("ptr", pt), ("len", u), ("cap", u)];
-    let targets = std::array::from_fn::<_, 3, _>(|i| {
-        let (name, ty) = fields[i];
-        typed(c, Expr::Field { base: obj, name: name.into() }, ty, span, Some(ExprRes::FieldAccess(sid, i)))
+    let targets = fields.map(|(i, name, ty)| {
+        typed(c, Expr::Field { base: obj, name }, ty, span, Some(ExprRes::FieldAccess(sid, i)))
     });
     let mut body = Vec::with_capacity(6);
-    let [ptr, len] = [("$raw_ptr", pt), ("$raw_len", u)].map(|(name, ty)| {
-        let source = if ty == pt { targets[0] } else { targets[1] };
+    let [ptr, len] = [("$raw_ptr", pt, targets[0]), ("$raw_len", u, targets[1])].map(|(name, ty, source)| {
         let decl = Stmt::DeclVar { name: name.into(), ty: None, value: Some(source) };
         let st = c.program.arena.stmt(decl, span);
         c.stmt_var_ty.insert(st, ty);
@@ -113,15 +113,22 @@ fn publish_owned(c: &mut Checked, fid: FnId, str_module: usize) {
     c.fn_bodies[body_idx].4 = body;
 }
 
-pub(super) fn install(c: &mut Checked, sm: &SourceMap, filter: &str) -> Option<FnId> {
-    let m = sdk(c, sm, "mock.qq")?;
-    let h = sdk(c, sm, "_mock_hooks.qq")?;
+pub(super) fn install(c: &mut Checked, filter: &str) {
+    let Some(m) = sdk(c, SdkAdapter::Mock) else { return };
+    let Some(h) = sdk(c, SdkAdapter::MockHooks) else { return };
     let live = c.test_fns(filter);
-    if !c.fns.iter().any(|f| live[f.id.0 as usize] && guard(f, m)) { return None; }
+    if !c.fns.iter().any(|f| live[f.id.0 as usize] && guard(f, m)) { return; }
     let adapters: HashMap<_, _> = c.fns.iter().filter(|f| f.module == h && f.recv.is_none()
         && f.recv_enum.is_none() && !f.is_test).map(|f| (f.name.as_str(), f.id)).collect();
-    let thread = *adapters.get("_thread")?;
-    let (ready, yes) = (*adapters.get("_ready")?, *adapters.get("_yes")?);
+    let key_fn = |name: &str, ret| {
+        let &id = adapters.get(name)?;
+        let f = &c.fns[id.0 as usize];
+        (f.is_private && !f.is_mono && !f.fallible && f.params.is_empty()
+            && f.ret == ret && f.intrinsic.is_none()).then_some(id)
+    };
+    let Some(thread) = key_fn("_thread", c.types.u64_) else { return };
+    let Some(ready) = key_fn("_ready", c.types.bool_) else { return };
+    let Some(yes) = key_fn("_yes", c.types.bool_) else { return };
     let publish = adapters.get("_publish_owned").copied();
     let arena = &c.program.arena;
     for (&id, result) in &mut c.expr_res {
@@ -139,8 +146,6 @@ pub(super) fn install(c: &mut Checked, sm: &SourceMap, filter: &str) -> Option<F
             *result = ExprRes::Fn(fid);
         }
     }
-    if let (Some(fid), Some(str_module)) = (publish, sdk(c, sm, "str.qq")) {
-        publish_owned(c, fid, str_module);
-    }
-    Some(thread)
+    c.fns[thread.0 as usize].intrinsic = Some(Intrinsic::TestThread);
+    if let Some(fid) = publish { publish_owned(c, fid); }
 }

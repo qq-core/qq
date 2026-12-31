@@ -3,8 +3,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+
+from direct_host import direct_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/test_effect_guards.qq"
@@ -104,6 +107,60 @@ DENIED = [
 ]
 
 
+def sdk_identity(run, source, home):
+    # A nested SDK module is an ordinary peer even when its file has an adapter's name.
+    sdk = home / "sdk"
+    shutil.copytree(ROOT / "std", sdk)
+    nested = sdk / "nested"
+    nested.mkdir()
+    for name in ("mock", "_mock_hooks", "str"):
+        (nested / f"{name}.qq").write_text("fs_guard() uint: 7\n", encoding="utf-8")
+    peer = "import std/nested/mock as peer\n"
+    source.write_text(peer + "main() uint: peer.fs_guard()\n", encoding="utf-8")
+    row = json.loads(run("check", "--json", source, sdk=sdk))
+    if not row["ok"]:
+        raise AssertionError(row)
+    source.write_text(peer + IMPORT + "main() uses alloc sync state:\n use g=mock.fs_guard()\n", encoding="utf-8")
+    row = json.loads(run("check", "--json", source, sdk=sdk, code=1))
+    error, = row["errors"]
+    if (error["code"], error["line"], error["col"]) != ("E105", 4, 8):
+        raise AssertionError(row)
+
+    # Resolve the real hooks, including the consuming path adapter, in either order.
+    peers = peer + "import std/nested/_mock_hooks as hooks\nimport std/nested/str as buf\n"
+    for imports in (peers + IMPORT, IMPORT + peers):
+        source.write_text(imports + """import std/fs
+test "nested SDK names":
+ use c=mock.clock_guard(12,19)
+ use g=mock.fs_guard()
+ assert(sys_unix_ms()==12 && clock_ns()==19)
+ assert(peer.fs_guard()+hooks.fs_guard()+buf.fs_guard()==21)
+ path=fs.real_path(".")?
+ assert(path.as_str()=="/")
+""", encoding="utf-8")
+        row = json.loads(run("test", "--json", "-t", "interp", source, sdk=sdk))
+        if row["total"] != 1 or row["passed"] != 1 or row["failed"]:
+            raise AssertionError(row)
+
+
+def sdk_sharing(run, home, seed):
+    # A nested mock has no guard state. Sibling roots can still share a driver.
+    folder = home / "siblings"
+    folder.mkdir()
+    first, last = folder / "first.qq", folder / "last.qq"
+    first.write_text('import std/nested/mock as peer\ntest "nested": assert(peer.fs_guard()==7)\n', encoding="utf-8")
+    last.write_text('test "control": assert(true)\n', encoding="utf-8")
+    targets = [("interp",)]
+    if not seed and os.name != "nt" and direct_runner("x86_64-linux", ROOT, test_driver=True) is not None:
+        targets.append(("x86_64-linux", "--verify-output"))
+    for flags in targets:
+        row = json.loads(run("test", "--json", "-t", *flags, first, last, sdk=home / "sdk"))
+        if (row["total"], row["passed"], row["failed"]) != (2, 2, 0):
+            raise AssertionError(row)
+        if "--verify-output" in flags and (row.get("backend_verified") is not True or row.get("verified_drivers") != 1):
+            raise AssertionError(row)
+
+
 def check(tool, base, seed, home):
     work = home / "work"
     temp = home / "tmp"
@@ -113,11 +170,11 @@ def check(tool, base, seed, home):
     sentinel = work / "host-sentinel"
     sentinel.write_bytes(b"unchanged")
     original = sentinel.stat()
-    settings = dict(HOME=str(home), PATH=os.environ.get("PATH", os.defpath), TMPDIR=str(temp), QQ_STD=str(ROOT / "std"),
+    settings = dict(HOME=str(home), PATH=os.environ.get("PATH", os.defpath), TMPDIR=str(temp),
                     QQ_NO_CACHE="1", QQ_CACHE=str(home / "pkg"))
 
-    def run(*args, code=0, binary=tool):
-        p = subprocess.run([binary, *args], cwd=work, env=settings, capture_output=True,
+    def run(*args, code=0, binary=tool, sdk=ROOT / "std"):
+        p = subprocess.run([binary, *args], cwd=work, env=dict(settings, QQ_STD=str(sdk)), capture_output=True,
                            text=True, timeout=60)
         assert p.returncode == code and not p.stderr, (binary, args, p)
         st = sentinel.stat()
@@ -150,6 +207,8 @@ test "clock":
  assert(sys_unix_ms()==12 && clock_ns()==19 && local.value()==7)
 """)
     cases(use, 1, "-t", "interp")
+    sdk_identity(run, source, home)
+    sdk_sharing(run, home, seed)
 
     for flags in ((), ("--release",)):
         source.write_text(PROBES, encoding="utf-8")

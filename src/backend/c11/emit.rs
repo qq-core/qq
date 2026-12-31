@@ -11,7 +11,7 @@ pub(super) fn declare(unit: &mut super::Unit, prog: &MirProgram, f: &MirFn, f_pt
         || f.is_sqrt();
     // The splitter copies static inline functions into every translation unit.
     let shared = prog.addr_taken_fns.binary_search_by_key(&f.id.0, |id| id.0).is_ok();
-    let inline = small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f);
+    let inline = small && !f.is_test_thread() && !shared && !is_self_recursive(f);
     unit.declare(inline, |s| emit_sig(s, f, f_ptr_params));
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn emit_fn(
     let sqrt = f.is_sqrt() && !fpp[0];
     s.push_str("{\n");
     super::rt_proc::emit_std_proc_guard(s, f, fpp);
-    if f.name == MirFn::TEST_THREAD {
+    if f.is_test_thread() {
         s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n");
         return;
     }

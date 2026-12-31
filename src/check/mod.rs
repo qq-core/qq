@@ -238,6 +238,7 @@ impl collect::Checker<'_> {
         let t = &self.types;
         let unary = |arg, ret| sig.ret == ret && matches!(sig.params.as_slice(), [(_, p, false)] if *p == arg);
         let (valid, expected) = match tag {
+            Intrinsic::TestThread => (false, "unknown intrinsic"),
             Intrinsic::Crc32Ieee => (
                 sig.ret == t.u64_ && matches!(sig.params.as_slice(), [(_, c, false), (_, s, false)] if *c == t.u64_ && *s == t.str_),
                 "'@intrinsic(crc32_ieee)' requires '(uint, str) uint'",
