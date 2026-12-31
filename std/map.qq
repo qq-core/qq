@@ -101,8 +101,9 @@ StrMap.remove(key str) bool:
 /// Returns an independent shallow copy of the `StrMap` (retaining borrowed key lifetimes).
 StrMap.clone() StrMap uses alloc:
  if cap==0: return StrMap{ctrl=ctrl ents=ents seed=seed k1=k1 keyed=keyed}
+ size=cap*table.STR_SLOT_BYTES
  trust:
-  size=cap*table.STR_SLOT_BYTES;raw=alloc(size);memcpy(raw,ctrl as const *byte,size)
+  raw=alloc(size);memcpy(raw,ctrl as const *byte,size)
   StrMap{ctrl=raw as *uint ents=(raw+cap) as *map_iter.StrSlot len=len cap=cap fill=fill seed=seed k1=k1 keyed=keyed}
 /// Yields borrowed keys and copied values without allocating. Keep the map unchanged during iteration.
 StrMap.iter() map_iter.StrMapIter:
@@ -441,10 +442,10 @@ Map<K,V>.clone() Map<K,V> uses alloc:
  if K.has_close||V.has_close: comptime_error("Map.clone requires non-owning key and value types")
  else:
   if cap==0: return Map<K,V>{ctrl=ctrl slots=slots seed=seed k1=k1 keyed=keyed}
+  // A nonempty table has at least 16 slots. Keep both typed reads for the copyability check on move-only types.
+  if cap==1 {_=*slots.key.view_live();_=*slots.val.view_live()}
+  off=table.slot_off<K,V>(cap);tot=off+cap*map_iter.Slot<K,V>.size
   trust:
-   // A nonempty table has at least 16 slots. Keep both typed reads for the copyability check on move-only types.
-   if cap==1 {_=*slots.key.view_live();_=*slots.val.view_live()}
-   off=table.slot_off<K,V>(cap);tot=off+cap*map_iter.Slot<K,V>.size
    raw=alloc(tot);memcpy(raw,ctrl as const *byte,tot)
    Map<K,V>{ctrl=raw as *uint slots=(raw+off) as *map_iter.Slot<K,V>
     len=len cap=cap fill=fill seed=seed k1=k1 keyed=keyed}

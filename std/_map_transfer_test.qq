@@ -291,3 +291,30 @@ test "U64Map iteration pairs high keys with values across gaps":
   assert(seen&bit==0)
   seen|=bit
  assert(seen==want&&it.next()==none&&it.next()==none)
+
+struct _Row: tag byte,start,end uint,kind byte
+
+test "cloning padded map values preserves a wrapped entry across a deletion":
+ m=map.new_keyed<uint,_Row>(11,22)
+ m.reserve(9)
+ // Fill the last group, then wrap the ninth entry to group zero.
+ keys uint[9]
+ for k..256:
+  if (scalar_hash<uint>(k,m.seed,m.k1,m.keyed)&1)==0: continue
+  keys[m.len]=k
+  m.set(k,_Row{k as byte k+11 k+22 3})
+  if m.len==9: break
+ assert(m.len==9&&m.cap==16&&m.remove(keys[1]))
+ cap=m.cap;fill=m.fill;assert(fill>m.len)
+ c=m.clone()
+ m.set(keys[8],_Row{})
+ m.close()
+ assert(c.keyed&&c.seed==11&&c.k1==22&&c.cap==cap&&c.fill==fill)
+ for step..2:
+  if step==1:
+   c.reserve(32)
+   assert(c.cap>cap&&c.fill==c.len)
+  assert(c.len==8&&!c.has(keys[1]))
+  for i,k in keys if i!=1:
+   p=c.get_ref(k) else trap()
+   assert(p.tag==(k as byte)&&p.start==k+11&&p.end==k+22&&p.kind==3)
