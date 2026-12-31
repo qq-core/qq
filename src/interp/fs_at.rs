@@ -59,7 +59,7 @@ impl Vm<'_> {
             return Some(result as u64);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let result = unix::call(&mut self.files, a[0] as i64, a[1], &self.mem[name], &self.mem[other]);
+        let result = unix::call(self, a[0] as i64, a[1], name, other);
         #[cfg(windows)]
         let result = windows(self.files.get(&(a[0] as i64)), a[1], &self.mem[name], &self.mem[other]);
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -104,7 +104,7 @@ fn lock_file(file: &std::fs::File, mode: u64) -> i64 {
 mod unix {
     use super::super::MAX_FDS;
     use crate::interp_rt::next_free_fd;
-    use std::collections::HashMap;
+    use std::ops::Range;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io;
@@ -268,29 +268,36 @@ mod unix {
         Ok((st.mode, st.dev, st.ino))
     }
 
-    pub(super) fn regular_pair(vm: &super::Vm<'_>, a: i64, b: i64) -> Option<bool> {
-        let identity = |id| -> io::Result<Option<(u64, u64)>> {
-            if let Some(file) = vm.files.get(&id) {
-                let m = file.metadata()?;
-                return Ok(m.is_file().then_some((m.dev(), m.ino())));
-            }
-            if vm.socks.contains_key(&id) { return Ok(None); }
-            if !vm.stream || !(0..=2).contains(&id) { return Err(io::ErrorKind::InvalidInput.into()); }
+    // Only live streams have host descriptors. Captured input and output stay virtual.
+    fn identity(vm: &super::Vm<'_>, id: i64, regular_only: bool) -> io::Result<Option<(u64, u64)>> {
+        let (mode, dev, ino) = if let Some(file) = vm.files.get(&id) {
+            let m = file.metadata()?;
+            (m.mode(), m.dev(), m.ino())
+        } else if vm.socks.contains_key(&id) {
+            return Ok(None);
+        } else if vm.stream && (0..=2).contains(&id) {
             #[cfg(target_os = "macos")]
-            let (mode, dev, ino) = darwin_stat(id as i32, None)?;
+            let stat = darwin_stat(id as i32, None)?;
             #[cfg(target_os = "linux")]
-            let (mode, dev, ino) = stream_stat(id as i32)?;
-            Ok((mode & 0o170000 == 0o100000).then_some((dev, ino)))
+            let stat = stream_stat(id as i32)?;
+            stat
+        } else {
+            return Err(io::ErrorKind::InvalidInput.into());
         };
-        let (x, y) = (identity(a).ok()?, identity(b).ok()?);
+        Ok((!regular_only || mode & 0o170000 == 0o100000).then_some((dev, ino)))
+    }
+
+    pub(super) fn regular_pair(vm: &super::Vm<'_>, a: i64, b: i64) -> Option<bool> {
+        let (x, y) = (identity(vm, a, true).ok()?, identity(vm, b, true).ok()?);
         Some(x.is_some() && x == y)
     }
 
-    pub(super) fn call(files: &mut HashMap<i64, File>, guest: i64, op: u64, name: &[u8], other: &[u8]) -> i64 {
+    pub(super) fn call(vm: &mut super::Vm<'_>, guest: i64, op: u64, name: Range<usize>, other: Range<usize>) -> i64 {
         if op == 0 { return 0; }
         let (act, aux) = (op & 255, (op >> 8) as i64);
+        let (files, name, other) = (&mut vm.files, &vm.mem[name], &vm.mem[other]);
         let fd = |id| files.get(&id).map(AsRawFd::as_raw_fd);
-        let Some(dir) = (if guest == -1 { Some(CWD) } else { fd(guest) }) else { return -2 };
+        let Some(dir) = (if act == 8 { fd(aux) } else if guest == -1 { Some(CWD) } else { fd(guest) }) else { return -2 };
         if act == 14 {
             if !(0..=0o777).contains(&aux) || !name.is_empty() || !other.is_empty() { return -2; }
             if guest == -1 { return if aux == 0 { 0 } else { -2 }; }
@@ -344,8 +351,7 @@ mod unix {
                 unsafe { renameat(dir, n.as_ptr(), to, o.as_ptr()) }
             }
             7 | 8 => {
-                let parent = if act == 7 { dir } else if let Some(to) = fd(aux) { to } else { return -2 };
-                let (mode, dev, ino) = match entry_stat(parent, &n) {
+                let (mode, dev, ino) = match entry_stat(dir, &n) {
                     Ok(m) => m,
                     Err(e) if act == 7 && e.kind() == io::ErrorKind::NotFound => return -1,
                     Err(_) => return -2,
@@ -353,8 +359,7 @@ mod unix {
                 if act == 7 {
                     return match mode & 0o170000 { 0o100000 => 1, 0o040000 => 2, 0o120000 => 3, _ => 0 };
                 }
-                let Some(src) = files.get(&guest).and_then(|f| f.metadata().ok()) else { return -2 };
-                return i64::from(src.dev() == dev && src.ino() == ino);
+                return identity(vm, guest, false).map_or(-2, |src| i64::from(src == Some((dev, ino))));
             }
             _ => return -2,
         };

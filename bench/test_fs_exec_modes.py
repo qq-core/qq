@@ -325,6 +325,8 @@ def exercise_link_count(prefix, folder, mode, settings=None):
         before, data = os.fstat(witness.fileno()), witness.read()
         witness.seek(0)
         if mode == "linked":
+            (folder / "link").symlink_to("original")
+            (folder / "parent").symlink_to(".", target_is_directory=True)
             with alias.open("ab") as out:
                 child = subprocess.run([*prefix, "streams"], cwd=folder, env=settings, stdin=witness,
                                        stdout=out, stderr=subprocess.PIPE, timeout=20)
@@ -356,13 +358,22 @@ test "captured input has no host descriptor":
  _=fs.same_regular_file(0,0) !io {return} !unsupported {assert(false);return}
  assert(false)
 
+test "captured streams have no entry identity":
+ d=fs.open(".")?
+ op=8|((d.fd as uint)<<8)
+ assert(sys_fs_at(d.fd,op,".","")==1)
+ for fd..3:
+  assert(sys_fs_at(fd as int,op,"captured.qq","")==-2)
+  _=fs.same_file_entry(fd as int,"captured.qq") !io: continue !unsupported {assert(false);return}
+  assert(false)
+
 test "captured input cannot consume bytes":
  b byte[1]
  n=io.read_stdin_bytes(b[..]) !read: 2
  assert(n==2)
 
 main() int uses io:
- if !fs.same_regular_file(0,0)?: return 1
+ if !fs.same_regular_file(0,0)?||fs.same_file_entry(0,"captured.qq")?: return 1
  b byte[1]
  n=io.read_stdin_bytes(b[..]) !read: return 2
  if n!=1||b[0]!='i': return 3
@@ -381,7 +392,7 @@ main() int uses io:
     invoke("run", [] if stage0 else ["--interleave=2"], 1)
     text = invoke("test", [], 0)
     report = json.loads(invoke("test", ["--json"], 0))
-    if b"2 passed, 0 failed" not in text or report["passed"] != 2:
+    if b"3 passed, 0 failed" not in text or report["passed"] != 3:
         raise RuntimeError("missing captured input tests")
 
 

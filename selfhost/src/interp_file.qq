@@ -91,14 +91,15 @@ _compare_fd(vm *Vm,fd uint) int:
  host_fd(vm,fd)
 
 pkg call_fs_at(vm *Vm,guest int,op uint,name,other str) int uses alloc mem io sync:
- if (op&255)==17:
+ act=op&255
+ if act==17:
   if name.len!=0||other.len!=0: return -2
   a=_compare_fd(vm,guest as uint);b=_compare_fd(vm,op>>8)
   if a<0||b<0: return -2
   return sys_fs_at(a,17|((b as uint)<<8),"","")
- hfd = if guest == -1: -1 else: host_fd(vm, guest as uint)
- if guest != -1 && hfd < 0: return -2
- act = op & 255; raw_op = op
+ hfd=if act==8: _compare_fd(vm,guest as uint) elif guest==-1: -1 else: host_fd(vm,guest as uint)
+ if hfd<0&&(guest!=-1||act==8): return -2
+ raw_op=op
  if act==15:
   if name.len!=0||other.len!=0: return -2
   return _lock_fd(vm,guest as uint,hfd,op)

@@ -69,6 +69,21 @@ pkg rmdir_at(fd int,name str) int uses io: sys_fs_at(fd,5,name,"")
 pkg create_at(fd int,name str,mode uint) int uses io: sys_fs_at(fd,9|(mode<<8),name,"")
 pkg rename_at(fd int,old str,to int,new str) int uses io: sys_fs_at(fd,6|((to as uint)<<8),old,new)
 pkg same_file(fd int,name str,parent_fd int=0) int uses io: sys_fs_at(fd,8|((parent_fd as uint)<<8),name,"")
+pkg same_regular_file(a,b int) bool!io|unsupported uses io:
+ a>=0&&b>=0&&a<=0x7fff_ffff&&b<=0x7fff_ffff else io
+ same=sys_fs_at(a,17|((b as uint)<<8),"","")
+ if same<0:
+  supported() else unsupported
+  fail io
+ same==1
+pkg same_entry(fd int,path str) bool!io|unsupported uses io:
+ // Check fd before opening the parent, which could reuse a closed descriptor.
+ _=same_regular_file(fd,fd)?
+ dir,leaf=parent(path)?
+ defer close(dir)
+ same=same_file(fd,leaf,dir)
+ same>=0 else io
+ same==1
 pkg private_dir(fd int) bool uses io: sys_fs_at(fd,10,"","")==1
 pkg set_private_at(fd int,name str) int uses io: sys_fs_at(fd,11,name,"")
 pkg set_mode(fd int,mode uint)!io|unsupported uses io:

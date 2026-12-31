@@ -8,6 +8,10 @@ _pair_error(a,b int) str uses io:
  _=fs.same_regular_file(a,b) !io: return "io" !unsupported: return "unsupported"
  "ok"
 
+_entry_error(fd int,path str) str uses io:
+ _=fs.same_file_entry(fd,path) !io: return "io" !unsupported: return "unsupported"
+ "ok"
+
 test "link count of a newly created file":
  f,path=fs.temp_file_new("qq_link_")?
  if fs.dir_ops_supported(): assert(f.link_count()? ==1)
@@ -23,15 +27,20 @@ main() int uses io mem:
  if arg(1)=="streams":
   assert(fs.same_regular_file(0,1)?&&fs.same_regular_file(1,0)?)
   assert(fs.same_regular_file(fd,1)?&&!fs.same_regular_file(fd,2)?)
+  assert(fs.same_file_entry(0,"alias")?&&fs.same_file_entry(1,"original")?)
+  assert(!fs.same_file_entry(2,"alias")?&&!fs.same_file_entry(0,"link")?)
+  assert(_entry_error(0,"parent/alias")=="io")
   f.close_checked()?
   return 0
  // Check both guards independently, even on unsupported targets.
  assert(_pair_error(fd,-1)=="io"&&_pair_error(1<<32,fd)=="io")
+ assert(_entry_error(fd+0x100000000,"alias")=="io"&&_entry_error(fd,"original\x00x")=="io")
+ assert(_entry_error(fd,"alias/")=="io")
  closed=fs.File{=fd}
  invalid=fs.File{fd=-1 open=true}
  assert(_link_error(&closed)=="io"&&_link_error(&invalid)=="io")
  if arg(1)=="unsupported":
-  assert(_pair_error(fd,fd)=="unsupported")
+  assert(_pair_error(fd,fd)=="unsupported"&&_entry_error(fd,"alias")=="unsupported")
   assert(_link_error(&f)=="unsupported")
   puts("unsupported")
   return 0
@@ -40,7 +49,7 @@ main() int uses io mem:
  before=f.stat()?
  assert(f.seek(3,fs.SEEK_SET)? ==3)
  assert(f.link_count()? ==2&&alias.link_count()? ==2)
- assert(fs.same_regular_file(fd,alias.fd)?)
+ assert(fs.same_regular_file(fd,alias.fd)?&&fs.same_file_entry(fd,".//alias")?)
  pair=17|((alias.fd as uint)<<8)
  assert(sys_fs_at(fd,pair,".","")==-2&&sys_fs_at(fd,pair,"",".")==-2)
  assert(sys_fs_at(fd,pair|(1<<40),"","")==-2&&sys_fs_at(fd+4294967296,pair,"","")==-2)
@@ -51,18 +60,21 @@ main() int uses io mem:
  assert(sys_fs_at(-1,16,"","")==-2)
  directory=fs.open(".")?
  assert(_link_error(&directory)=="io")
- assert(!fs.same_regular_file(directory.fd,directory.fd)?)
+ assert(!fs.same_regular_file(directory.fd,directory.fd)?&&fs.same_file_entry(directory.fd,".")?)
  assert(sys_fs_at(directory.fd,17|(2147483647<<8),"","")==-2)
  directory.close_checked()?
  fs.remove("original")?
- assert(f.link_count()? ==1)
+ assert(f.link_count()? ==1&&_entry_error(fd,"original")=="io")
+ assert(!fs.same_file_entry(fd,"link")?)
  fresh=fs.create_excl("original")?
  fresh.write_all("new")?
+ assert(!fs.same_file_entry(fd,"original")?&&fs.same_file_entry(fresh.fd,"original")?)
  fs.remove("alias")?
  assert(f.link_count()? ==0&&alias.link_count()? ==0&&fresh.link_count()? ==1)
  assert(fs.same_regular_file(fd,alias.fd)?&&!fs.same_regular_file(fd,fresh.fd)?)
  assert(f.stat()? ==before&&f.seek(0,fs.SEEK_CUR)? ==3)
  f.close_checked()?
+ assert(_entry_error(fd,"original")=="io")
  assert(sys_fs_at(fd,16,"","")==-2&&_pair_error(fd,alias.fd)=="io"&&_pair_error(alias.fd,fd)=="io")
  puts("linked")
  0
