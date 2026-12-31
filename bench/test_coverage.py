@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 """Compare native and interpreter probe locations across paths, test filters and specializations."""
 
-import argparse
 from pathlib import Path
 import tempfile
 
-from coverage_error_cases import check_errors, errors
-from coverage_lcov_cases import LAZY, check_lcov, coverage_report, kind_counts
-from test_cli_coverage import run
+from coverage_cases import LAZY, check_errors, check_lcov, coverage_report, errors, kind_counts, parse_args, run
 
 CONTROL = """\
 classify(n int) int:
@@ -458,10 +455,7 @@ def check_generic(check, root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('qq', 'std'):
-        parser.add_argument(f'--{flag}', type=lambda arg: Path(arg).resolve(), required=True)
-    args = parser.parse_args()
+    args = parse_args(__doc__)
     with tempfile.TemporaryDirectory(prefix='qq-coverage-sites-') as directory:
         root = Path(directory)
         source = root / 'example.qq'

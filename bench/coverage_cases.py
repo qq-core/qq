@@ -1,6 +1,27 @@
-"""Check how source decisions map to LCOV lines and branches."""
+"""Shared test coverage commands, reports and source cases."""
 
+import argparse
 import json
+import os
+from pathlib import Path
+import subprocess
+
+
+ENTRIES_SOURCE = 'entries.qq'
+
+
+def parse_args(description):
+    parser = argparse.ArgumentParser(description=description)
+    for flag in ('qq', 'std'):
+        parser.add_argument(f'--{flag}', type=lambda arg: Path(arg).resolve(), required=True)
+    return parser.parse_args()
+
+
+def run(compiler, root, sdk, *args, source=ENTRIES_SOURCE, command='test'):
+    return subprocess.run(
+        [compiler, command, '--json', source, *args],
+        cwd=root, env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True, timeout=45,
+    )
 
 
 LAZY = """\
@@ -115,8 +136,16 @@ test "zero": assert(amount(0)==0)
 
 def check_lcov(check, root):
     info = root / 'lines.info'
+
+    def records():
+        return info.read_text(encoding='utf-8').splitlines()
+
+    def require(lines, *expected):
+        if not set(expected).issubset(lines):
+            raise AssertionError(lines)
+
     coverage = check(MULTILINE, '-k', 'skip', '--lcov', info)
-    lines = info.read_text(encoding='utf-8').splitlines()
+    lines = records()
     # A skipped operand is still a branch hit. A separate operator or
     # statement on the same line can independently contribute a line hit.
     missed = {s['line']: s['outcome'] for s in coverage['uncovered'] if s['kind'] == 'branch'}
@@ -125,22 +154,16 @@ def check_lcov(check, root):
                      27: 'none', 33: 'false'}
     ):
         raise AssertionError(missed)
-    if not ('BRF:18' in lines and 'BRH:9' in lines):
-        raise AssertionError(lines)
-    if not (all(f'DA:{n},0' in lines for n in (7, 10, 13, 16, 19, 27, 33))):
-        raise AssertionError(lines)
-    if not (all(f'DA:{n},1' in lines for n in (1, 22, 23)) and 'LH:23' in lines):
-        raise AssertionError(lines)
+    require(lines, 'BRF:18', 'BRH:9', 'LH:23', *(f'DA:{n},0' for n in (7, 10, 13, 16, 19, 27, 33)),
+            *(f'DA:{n},1' for n in (1, 22, 23)))
     full = check(MULTILINE, '--min-coverage', '100', '--release', '--lcov', info, selected=2)
-    lines = info.read_text(encoding='utf-8').splitlines()
-    if not (not full['uncovered'] and kind_counts(full, 'branch') == (18, 18)):
+    lines = records()
+    if full['uncovered'] or kind_counts(full, 'branch') != (18, 18):
         raise AssertionError(full)
-    if not ('LH:33' in lines and 'BRH:18' in lines):
-        raise AssertionError(lines)
+    require(lines, 'LH:33', 'BRH:18')
     check(MULTILINE, '-k', 'take', '--lcov', info)
-    lines = info.read_text(encoding='utf-8').splitlines()
-    if not ('DA:31,1' in lines and 'DA:33,1' in lines):
-        raise AssertionError(lines)
+    lines = records()
+    require(lines, 'DA:31,1', 'DA:33,1')
     if not (len([s for s in lines if s.startswith('BRDA:31,')]) == 2):
         raise AssertionError(lines)
 
@@ -151,31 +174,21 @@ def check_lcov(check, root):
         rows = [(s['line'], s.get('outcome')) for s in partial['uncovered'] if s['function'] == 'run']
         if not (rows == [(14, 'none'), (16, 'catch'), (17, None), (19, 'false'), (20, None)]):
             raise AssertionError(partial)
-        lines = info.read_text(encoding='utf-8').splitlines()
-        if not (all(f'DA:{n},0' in lines for n in (14, 17, 20))):
-            raise AssertionError(lines)
+        require(records(), *(f'DA:{n},0' for n in (14, 17, 20)))
     full = check(ITERATORS, '--min-coverage=100', '--lcov', info, selected=2)
     if not (not full['uncovered'] and kind_counts(full, 'error') == (2, 2)):
         raise AssertionError(full)
-    lines = info.read_text(encoding='utf-8').splitlines()
-    if not ('BRF:14' in lines and 'BRH:14' in lines):
-        raise AssertionError(lines)
-    if not (all(f'DA:{n},1' in lines for n in (14, 17, 20))):
-        raise AssertionError(lines)
+    require(records(), 'BRF:14', 'BRH:14', *(f'DA:{n},1' for n in (14, 17, 20)))
 
     # The match token has no statement on its line. Include it even when
     # neither arm ran, and keep its DA record between the binding and arms.
     for selected, hit in (('positive', 1), ('zero', 0)):
         check(VALUE_MATCH, '-k', selected, '--lcov', info)
-        lines = info.read_text(encoding='utf-8').splitlines()
-        if not (
-            [row for row in lines if row.startswith('DA:')] == [
-            'DA:1,1', 'DA:2,1', f'DA:3,{hit}', f'DA:4,{hit}', f'DA:5,{hit}', 'DA:6,0', f'DA:8,{hit}'
-        ]
-        ):
+        lines = records()
+        expected = ['DA:1,1', 'DA:2,1', f'DA:3,{hit}', f'DA:4,{hit}', f'DA:5,{hit}', 'DA:6,0', f'DA:8,{hit}']
+        if [row for row in lines if row.startswith('DA:')] != expected:
             raise AssertionError(lines)
-        if not ('LF:7' in lines and f'LH:{2 + hit * 4}' in lines):
-            raise AssertionError(lines)
+        require(lines, 'LF:7', f'LH:{2 + hit * 4}')
 
 
 def case_report(result, *, code, total, failed, cases=None):
@@ -248,3 +261,150 @@ test "exhaust": assert(probe(false)==123123)
         raise AssertionError(f'Incomplete binding-while branch coverage: {full!r}')
     if 'BRH:10' not in artifact.read_text(encoding='utf-8').splitlines():
         raise AssertionError('Missing binding-while branch hit count in LCOV')
+
+
+ERRORS = """\
+read(n int) int!low|high|missing:
+ n>=0 else low
+ if n>10: fail high
+ if n==0: fail missing
+ n
+
+rethrow(n int) int!low|high|missing: read(n)?
+
+adjust(n int) int:
+ rethrow(n) !low|high: -1 !missing: 0
+
+never() int!unused: fail unused
+
+test "low": assert(adjust(-1)==-1)
+test "high": assert(adjust(11)==-1)
+test "missing": assert(adjust(0)==0)
+"""
+
+CHAIN = """\
+struct Item: i int, j int
+open(i int) Item!bad:
+ i!=0 else bad
+ Item{i,1}
+Item.more() int!bad:
+ i!=1 else bad
+ i
+work(i int) int!bad: open(i)?.more()?
+same(x,y Item) bool: x==y
+test "first": assert((work(0) !bad: 100)==100)
+test "second": assert((work(1) !bad: 101)==101)
+test "success": assert(work(2)?==2 && same(Item{1,2}, Item{1,2}))
+"""
+
+LAMBDA = """\
+choose(i int) int!bad:
+ i!=1 else bad
+ i
+work(i int) int:
+ op Fn() int = || choose(i) !bad: 10
+ op()
+test "good":
+ call Fn() int = || work(2)
+ assert(call()==2)
+test "bad": assert(work(1)==10)
+"""
+
+WILDCARD = """\
+read(n int) int!low|high|missing:
+ n>=0 else low
+ if n>10: fail high
+ if n==0: fail missing
+ n
+safe(n int) int:
+ read(n) !low: -1 !_:
+  99
+test "first": assert(safe(-1)==-1)
+test "rest": assert(safe(11)==99)
+"""
+
+IMPLICIT = """\
+struct Item: i int,j int
+open(i int) Item!bad|skip:
+ if i<0: fail skip
+ i!=0 else bad
+ Item{i,1}
+Item.more() int!bad|skip:
+ if i>5: fail skip
+ i!=1 else bad
+ i
+work(i int) int!bad: open(i) !skip: {return 1}.more() !skip: {return 2}
+test "first": assert((work(0) !bad: 100)==100)
+test "second": assert((work(1) !bad: 101)==101)
+test "others":
+ assert(work(-1)?==1)
+ assert(work(7)?==2)
+ assert(work(3)?==3)
+"""
+
+
+def errors(coverage):
+    return [(s['function'], s['line'], s['column'], s['error'], s['outcome'])
+            for s in coverage['uncovered'] if s['kind'] == 'error']
+
+
+def check_errors(check):
+    low = check(ERRORS, '-k', 'low')
+    if not (kind_counts(low, 'function') == (3, 4) and kind_counts(low, 'error') == (3, 10)):
+        raise AssertionError(low)
+    if not (
+        errors(low) == [
+        ('read', 3, 16, 'high', 'fail'),
+        ('read', 4, 16, 'missing', 'fail'),
+        ('rethrow', 7, 45, 'high', 'propagate'),
+        ('rethrow', 7, 45, 'missing', 'propagate'),
+        ('adjust', 10, 18, 'high', 'catch'),
+        ('adjust', 10, 28, 'missing', 'catch'),
+        ('never', 12, 26, 'unused', 'fail'),
+    ]
+    ):
+        raise AssertionError(low)
+    full = check(ERRORS, '--release', selected=3)
+    if not (kind_counts(full, 'function') == (3, 4) and kind_counts(full, 'error') == (9, 10)):
+        raise AssertionError(full)
+    if not (errors(full) == [('never', 12, 26, 'unused', 'fail')]):
+        raise AssertionError(full)
+
+    # Both remaining tags share the wildcard token, even across a line break.
+    wild = check(WILDCARD, '-k', 'first')
+    if not (
+        [e for e in errors(wild) if e[0] == 'safe'] == [
+        ('safe', 7, 20, 'high', 'catch'), ('safe', 7, 20, 'missing', 'catch'),
+    ]
+    ):
+        raise AssertionError(wild)
+
+    for case, col in (('first', 37), ('second', 29)):
+        chain = check(CHAIN, '-k', case)
+        if not (kind_counts(chain, 'error') == (2, 4)):
+            raise AssertionError(chain)
+        if not ([e for e in errors(chain) if e[4] == 'propagate'] == [('work', 8, col, 'bad', 'propagate')]):
+            raise AssertionError(chain)
+    full = check(CHAIN, selected=3)
+    # Aggregate equality appends a compiler helper after inventory collection.
+    if not (kind_counts(full, 'function') == (4, 4) and not errors(full)):
+        raise AssertionError(full)
+
+    good = check(LAMBDA, '-k', 'good')
+    if not (kind_counts(good, 'function') == (3, 3)):
+        raise AssertionError(good)
+    if not (
+        any(name.startswith('<lambda@') and (line, tag, action) == (5, 'bad', 'catch')
+               for name, line, _, tag, action in errors(good))
+    ):
+        raise AssertionError(good)
+
+    # Both inline handlers forward the same remaining tag. The bangs are distinct source sites.
+    for case, col in (('first', 55), ('second', 30)):
+        chain = check(IMPLICIT, '-k', case)
+        if not (kind_counts(chain, 'error') == (2, 8)):
+            raise AssertionError(chain)
+        if not ([e for e in errors(chain) if e[4] == 'propagate'] == [('work', 10, col, 'bad', 'propagate')]):
+            raise AssertionError(chain)
+    if not (not errors(check(IMPLICIT, selected=3))):
+        raise AssertionError()

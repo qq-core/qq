@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Check test coverage, filtering, workspace source identity and report publication."""
 
-import argparse
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from coverage_lcov_cases import case_report, check_binding_while, coverage_report, kind_counts
+from coverage_cases import (
+    ENTRIES_SOURCE, case_report, check_binding_while, coverage_report, kind_counts, parse_args, run,
+)
 
 
 ENTRIES = """\
@@ -58,7 +58,6 @@ test "denied":
  assert(got==23)
 """
 
-ENTRIES_SOURCE = 'entries.qq'
 ERRORS_SOURCE = 'errors.qq'
 LCOV = 'coverage output.info'
 PASS_CASES = [('first case', True), ('second case', True)]
@@ -67,13 +66,6 @@ PASS_CASES = [('first case', True), ('second case', True)]
 def _require(condition):
     if not condition:
         raise AssertionError
-
-
-def run(compiler, root, sdk, *args, source=ENTRIES_SOURCE, command='test'):
-    return subprocess.run(
-        [compiler, command, '--json', source, *args],
-        cwd=root, env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True, timeout=45,
-    )
 
 
 def points(coverage, source):
@@ -445,10 +437,7 @@ def check_outputs(args, root):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('qq', 'std'):
-        parser.add_argument(f'--{flag}', type=lambda arg: Path(arg).resolve(), required=True)
-    args = parser.parse_args()
+    args = parse_args(__doc__)
     with tempfile.TemporaryDirectory(prefix='qq-test-coverage-') as directory:
         root = Path(directory)
         (root / ENTRIES_SOURCE).write_text(ENTRIES, encoding='utf-8')
