@@ -197,6 +197,48 @@ def check_watch(compiler, work):
     return failures
 
 
+def check_nested_install(install, work):
+    # An installed compiler can live inside a checkout with its own bin/qq and std.
+    outer = install.parent
+    (outer / "bin").mkdir()
+    (outer / "std").mkdir()
+    qq = install / "bin/qq"
+    seed = install / "bin/qqc"
+    shutil.copy2(qq, outer / "bin/qq")
+    shutil.copy2(install / "std/math.qq", outer / "std/math.qq")
+    (install / "target/release/qqc").rename(seed)
+    (install / "share/qq").mkdir(parents=True)
+    (install / "std").rename(install / "share/qq/std")
+    source = work / "nested.qq"
+    source.write_text("import std/default_sdk\nvalue() uint: default_sdk.sdk_value()\n", encoding="utf-8")
+    failures = []
+
+    def run(compiler, *args):
+        return subprocess.run([compiler, *args], cwd=work, env=compiler_settings(None),
+                              capture_output=True, text=True, timeout=30)
+
+    def check_inner(compiler):
+        result = run(compiler, "check", "--json", source.name)
+        if result.returncode or result.stderr or not json.loads(result.stdout).get("ok"):
+            failures.append(f"nested install {compiler.name} check: {result!r}")
+
+    for compiler in (qq, seed):
+        check_inner(compiler)
+        result = run(compiler, "std", "--json", "std/default_sdk")
+        data = json.loads(result.stdout) if result.returncode == 0 else {}
+        if result.stderr or [m["name"] for m in data.get("modules", [])] != ["default_sdk"]:
+            failures.append(f"nested install {compiler.name} std: {result!r}")
+
+    # Without a sibling compiler the seed can still check, but must not delegate to the outer checkout.
+    qq.unlink()
+    check_inner(seed)
+    result = run(seed, "std", "--json", "std/math")
+    if result.returncode != 2 or result.stdout or "build bin/qq" not in result.stderr:
+        failures.append(f"seed-only install std: {result!r}")
+    print(f"nested install: {6 - len(failures)}/6 passed")
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("qq", "qqc"):
@@ -236,6 +278,7 @@ def main():
             shutil.copy2(src, dest)
             failures += check(dest, work, chosen, install / "std")
         failures += check_watch(install / "bin" / "qq", work)
+        failures += check_nested_install(install, work)
 
     if failures:
         raise SystemExit("\n".join(failures))

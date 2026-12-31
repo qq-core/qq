@@ -288,15 +288,14 @@ pub(super) fn trusted_std_under(root: &Path, expected_uid: Option<u32>) -> Optio
     None
 }
 
-fn find_trusted_std_dir_from(exe: &Path) -> Option<PathBuf> {
-    let seed = fs::canonicalize(exe).ok()?;
-    let uid = exe_owner_uid(&seed);
-    let dir = seed.parent()?;
-    for depth in [2usize, 1, 3] {
+// Native commands and delegation must select the same SDK before looking for bin/qq.
+pub(super) fn trusted_install(dir: &Path, uid: Option<u32>) -> Option<(&Path, PathBuf)> {
+    let depths = if dir.ends_with("bin") { [1, 2, 3] } else { [2, 1, 3] };
+    for depth in depths {
         if let Some(root) = dir.ancestors().nth(depth)
             && let Some(std_dir) = trusted_std_under(root, uid)
         {
-            return Some(std_dir);
+            return Some((root, std_dir));
         }
     }
     None
@@ -308,7 +307,8 @@ fn env_std_dir() -> Option<PathBuf> {
 }
 
 fn installed_std_dir() -> Option<PathBuf> {
-    env::current_exe().ok().and_then(|exe| find_trusted_std_dir_from(&exe))
+    let seed = fs::canonicalize(env::current_exe().ok()?).ok()?;
+    trusted_install(seed.parent()?, exe_owner_uid(&seed)).map(|(_, sdk)| sdk)
 }
 
 #[derive(Clone, Copy, Default)]

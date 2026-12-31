@@ -107,19 +107,16 @@ fn selfhost_exe_from(exe: &Path) -> Option<PathBuf> {
     let seed = fs::canonicalize(exe).ok()?;
     let uid = project::exe_owner_uid(&seed);
     let dir = seed.parent()?;
-    for depth in [2usize, 3, 1, 0] {
-        let Some(root) = dir.ancestors().nth(depth) else { continue };
-        if project::trusted_std_under(root, uid).is_none() {
-            continue;
-        }
-        let bin_dir = root.join("bin");
-        if !project::trusted_real_dir(&bin_dir, uid) {
-            continue;
-        }
+    let root = project::trusted_install(dir, uid)
+        .map(|(root, _)| root)
+        // A standalone seed can also sit at the root of a checkout.
+        .or_else(|| project::trusted_std_under(dir, uid).map(|_| dir))?;
+    let bin_dir = root.join("bin");
+    if project::trusted_real_dir(&bin_dir, uid) {
         let mut cand = bin_dir.join("qq");
         cand.set_extension(env::consts::EXE_EXTENSION);
         if !project::trusted_real_file(&cand, uid) {
-            continue;
+            return None;
         }
         // `root`, `bin_dir`, and `cand` have all been canonicalized or rejected
         // when symlinked above, so a second realpath lookup is redundant.
@@ -224,22 +221,24 @@ mod selfhost_exe_tests {
         assert_eq!(selfhost_exe_from(&seed_rel), Some(qq_canon.clone()));
         assert_eq!(selfhost_exe_from(&seed_dep), Some(qq_canon));
 
-        let inst = temp_root("installed");
+        let inst = root.join("installed");
         fs::create_dir_all(inst.join("bin")).unwrap();
         fs::create_dir_all(inst.join("share/qq/std")).unwrap();
         fs::write(inst.join("share/qq/std/math.qq"), "").unwrap();
         let inst_qq = inst.join("bin/qq").with_extension(env::consts::EXE_EXTENSION);
         let inst_seed = inst.join("bin/qqc").with_extension(env::consts::EXE_EXTENSION);
-        fs::write(&inst_qq, "").unwrap();
         fs::write(&inst_seed, "").unwrap();
+        assert_eq!(selfhost_exe_from(&inst_seed), None);
+        fs::write(&inst_qq, "").unwrap();
         assert_eq!(selfhost_exe_from(&inst_seed), Some(fs::canonicalize(&inst_qq).unwrap()));
         let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&inst);
     }
 
     #[test]
     fn rejects_untrusted_ancestors_and_symlinks() {
-        let root = temp_root("no_std");
+        // Keep the full ancestor search inside the fixture, regardless of TMPDIR.
+        let outer = temp_root("no_std");
+        let root = outer.join("repo");
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         let seed = root.join("a/b/qqc").with_extension(env::consts::EXE_EXTENSION);
@@ -283,6 +282,6 @@ mod selfhost_exe_tests {
             assert_eq!(selfhost_exe_from(&seed), None);
             let _ = fs::remove_dir_all(&evil);
         }
-        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outer);
     }
 }

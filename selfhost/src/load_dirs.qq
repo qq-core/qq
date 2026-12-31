@@ -62,7 +62,9 @@ pkg installed_sdk(sp *Pool,dc ?*load.DirCache) str uses io alloc mem:
  if os.argc() > 0:
   ec=source_path.resolve_exe(sp,os.argv(0))
   if ec.len > 0:
-   ed=str.path_dir(ec);rels=["../std","../../std","../../../std","../share/qq/std"]
+   ed=str.path_dir(ec)
+   rels=if path_base(ed)=="bin": ["../std","../share/qq/std","../../std","../../../std"]
+   else: ["../std","../../std","../../../std","../share/qq/std"]
    for r in rels:
     // Let the filesystem resolve '..' without losing the drive or UNC root.
     c=pkg_cache.join_raw(sp,ed,r)
