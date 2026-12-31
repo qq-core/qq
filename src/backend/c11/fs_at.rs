@@ -24,6 +24,15 @@ static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t 
   if(f==UINT64_MAX)return aux?-2:0;
   return f<=INT32_MAX&&fchmod((int)f,(mode_t)aux)==0?0:-2;
  }
+#if defined(O_NOFOLLOW_ANY) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__clang__)
+ if(op==21){
+  char path[1024];
+  if(f!=UINT64_MAX||qn||!n||n>=sizeof path||memchr(p,0,n))return -2;
+  memcpy(path,p,n);path[n]=0;
+  if(__builtin_available(macOS 11.0,*))return open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
+  return -2;
+ }
+#endif
  if(a==17){
   struct stat x,y;
   if(n||qn||f>INT32_MAX||aux>INT32_MAX||fstat((int)f,&x)||fstat((int)aux,&y))return -2;
