@@ -2,6 +2,49 @@ import std/str.*
 
 const _LABEL="Q\x00é"
 
+test "substring search keeps overlapping long runs after failed candidates":
+ q=repeat("a",64)
+ s=buf_from("aaaab");s.push_buf(&q);s.push("abaaaa")
+ assert(find(s.as_str(),q.as_str())==5&&rfind(s.as_str(),q.as_str())==6)
+ q.push("aa")
+ assert(find(s.as_str(),q.as_str())==none&&rfind(s.as_str(),q.as_str())==none)
+
+test "a repeated suffix does not make the entire needle uniform":
+ run=repeat("a",64);s=run.as_str();tail=s[..62]
+ left=f"ababababz{s}";q=f"ab{tail}"
+ right=f"{s}zbabababa";r=f"{tail}ba"
+ assert(find(left.as_str(),q.as_str())==none)
+ assert(rfind(right.as_str(),r.as_str())==none)
+
+test "case folding continues after repeated exact byte mismatches":
+ q=repeat("A",64)
+ lower=repeat("a",64)
+ h=buf_from("aaaaxxxxx")
+ h.push_buf(&lower)
+ assert(contains_ignore_ascii(h.as_str(),q.as_str()))
+ assert(find(h.as_str(),q.as_str())==none)
+
+test "a mismatch inside a word keeps the nearest overlapping match":
+ run=repeat("ab",33)
+ s=run.as_str()
+ q=s[..64]
+ // The mismatch moves from byte five to byte two in the next window.
+ h=f"ababababaxabxb{s}axabxbabababab"
+ assert(find(h.as_str(),q)==14&&rfind(h.as_str(),q)==16)
+ // A period shift preserves the prefix but the final word still has to match.
+ mid=s[1..65]
+ miss=f"ababababx{mid}xabababab"
+ assert(find(miss.as_str(),q)==none&&rfind(miss.as_str(),q)==none)
+ // The first possible match follows the mismatch in either probe.
+ for size in [52,58]:
+  edge=f"{s[..size]}ax{q}xb{s[..size]}"
+  assert(find(edge.as_str(),q)==size+2&&rfind(edge.as_str(),q)==size+2)
+ // Only the last byte is in the right factor. The eighth start matches it.
+ buf=repeat("a",63)
+ v=buf.as_str()
+ left=f"ax{v[..61]}babaaaaaaab";right=f"baaaaaaabab{v[..61]}xa"
+ assert(find(left.as_str(),f"{v}b")==none&&rfind(right.as_str(),f"b{v}")==none)
+
 test "indexed string constants count bytes and preserve optional reads":
  want byte[4]=[0x51,0,0xc3,0xa9]
  assert(_LABEL.len==want.len)

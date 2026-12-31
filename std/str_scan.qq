@@ -3,8 +3,6 @@
 import std/str as text
 import std/_bit_repr: r_u64_le
 
-const _U64_MAX=0xffff_ffff_ffff_ffff
-
 _case_bit(c byte) byte: (((c|32) - 'a' < 26) as byte) <<5
 
 _eq_byte(a,b byte) bool:
@@ -80,38 +78,92 @@ pkg cmp(a,b str) int:
  for j in i..n {x=a[j];y=b[j];if x!=y: return if x < y: -1 else: 1}
  if a.len < b.len: -1 elif a.len > b.len: 1 else: 0
 
-// Two-Way bounds work after repeated misses. The bool specialization folds ASCII bytes.
+// Two-Way bounds work after repeated misses with needles of at least 64 bytes.
+// The bool specialization folds ASCII bytes.
 pkg two_way<Case>(h,q str,start uint,back bool) ?uint:
  n=q.len;cut=0;period=1;step=1;h0=0;q0=0
- if back {step=_U64_MAX;h0=h.len - 1;q0=n - 1}
+ if back {step=0xffff_ffff_ffff_ffff;h0=h.len - 1;q0=n - 1}
+ if Case.kind!="bool"&&n>=8&&q[..n-1]==q[1..]: return _find_run(h,q,start,back)
  for rev..2:
   a=0;b=0;k=1;p=1
   while b+k < n:
-   x=q[q0+(b+k) * step];y=q[q0+(a+k - 1) * step]
+   x=q[q0+(b+k)*step];y=q[q0+(a+k - 1)*step]
    if Case.kind=="bool" {x|=_case_bit(x);y|=_case_bit(y)}
    if x==y {if k==p {b+=p;k=1} else: k++}
    elif (x < y)==(rev==0) {b+=k;k=1;p=b+1 - a}
    else {b++;a=b;k=1;p=1}
   if a>=cut {cut=a;period=p}
- keep=0;known=0;i=start;left=if back: n - period - cut else: 0
+ keep=0;left=if back: n - period - cut else: 0
  a=q[left..left+cut];b=q[left+period..left+period+cut]
  same=if Case.kind=="bool": text.eq_ignore_ascii(a,b) else: a==b
  if same: keep=n - period
  else {period=n - cut+1;period max=cut}
+ known=0;i=start
+ // Reverse words start seven bytes before their first logical byte.
+ hw=h0;qw=q0
+ if back {hw-=7;qw-=7}
+ // A multiple of the period is also a period. Compare disjoint words
+ // so short periods still test sixteen different bytes.
+ span=keep
+ while n - span<8: span-=period
+ // Compare the same columns across eight possible starts. Only the first
+ // matching lane is exact, so reverse the bytes before finding zeroes.
+ probe=if cut+1<n: cut+1 else: cut - 1
+ p0=text.splat_byte(q[q0+cut*step])
+ p1=text.splat_byte(q[q0+probe*step])
+ wide=Case.kind!="bool"&&n - cut>=8
  while i <=h.len - n:
   k=if cut > known: cut else: known
+  if Case.kind!="bool"&&known==0&&h.len - n - i>=7:
+   // A mismatch rules out starts through the earlier word's first byte.
+   // Test the true period first. More distant words can agree by coincidence.
+   if span>=8:
+    last=u64_at(h,hw+(i+n - 8)*step)
+    if last!=u64_at(h,hw+(i+keep - 8)*step) {i+=keep - 7;continue}
+    if span!=keep&&last!=u64_at(h,hw+(i+span - 8)*step) {i+=span - 7;continue}
+   diff=u64_at(h,hw+(i+cut)*step)^p0
+   diff|=u64_at(h,hw+(i+probe)*step)^p1
+   hits=text.zero_byte_hits(if back: bswap64(diff) else: diff)
+   if hits==0 {i+=8;continue}
+   // Only the fixed column extends the prefix. The other probe can move.
+   i+=ctz(hits)>>3;k=cut+1
   while k < n:
-   x=h[h0+(i+k) * step];y=q[q0+k * step]
+   if wide:
+    // The final word may overlap bytes already matched in the right factor.
+    j=k;j min=n - 8
+    diff=u64_at(h,hw+(i+j)*step)^u64_at(q,qw+j*step)
+    if diff==0 {k=j+8;continue}
+    k=j+(ctz(if back: bswap64(diff) else: diff)>>3)
+    break
+   x=h[h0+(i+k)*step];y=q[q0+k*step]
    if Case.kind=="bool" {if !_eq_byte(x,y): break}
    elif x!=y: break
    k++
-  if k < n {i+=k+1 - cut;known=0;continue}
+  if k < n:
+   // Repeated records often disagree in the same field.
+   if Case.kind!="bool":
+    probe=k;p1=text.splat_byte(q[q0+k*step])
+   i+=k+1 - cut;known=0;continue
   k=cut
   while k > known:
-   x=h[h0+(i+k - 1) * step];y=q[q0+(k - 1) * step]
+   x=h[h0+(i+k - 1)*step];y=q[q0+(k - 1)*step]
    if Case.kind=="bool" {if !_eq_byte(x,y): break}
    elif x!=y: break
    k--
   if k <=known: return if back: h.len - n - i else: i
   known=keep;i+=period
+ none
+
+// For a repeated byte, the farthest mismatch rules out every start through it.
+// Reverse search counts candidate offsets from the right.
+_find_run(h,q str,start uint,back bool) ?uint:
+ n=q.len;pat=text.splat_byte(q[0])
+ i=start
+ while i<=h.len-n:
+  end=i+n
+  while true:
+   x=u64_at(h,if back: h.len-end else: end-8)^pat
+   if x!=0 {i=end-(ctz(if back: x else: bswap64(x))>>3);break}
+   if end==i+8: return if back: h.len-n-i else: i
+   end-=8;end max=i+8
  none
