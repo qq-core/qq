@@ -572,7 +572,7 @@ read(flag bool) uint uses alloc:
  replace(&t,&u,flag)
  t.pool.len
 """, (("E123", 13), ("E123", 14))
-    yield "payload_direct", """import std/str
+    payload = """import std/str
 struct Row: pool str.Buf, text str
 Row.close() uses alloc: pool.close()
 enum Item: Full(Row), Empty
@@ -584,7 +584,12 @@ read() uint uses alloc:
  replace(&r,Row{text=b.as_str()})
  b.push("x")
  r.text[0] as uint
-""", (("E123", 12), ("E130", 12))
+"""
+    yield "payload_direct", payload, (("E130", 12),)
+    live = payload.replace(' b.push("x")\n', "")
+    yield "payload_live", live, ()
+    yield "payload_forwarded", payload.replace("read() uint", "put(t *Row,src Row) uses alloc: replace(t,src)\nread() uint").replace(" replace(&r,", " put(&r,"), (("E130", 13),)
+    yield "payload_partial", live.replace("*t=src", "if src.text.len!=0: *t=src"), (("E123", 10), ("E123", 11))
 
 
 def main() -> int:

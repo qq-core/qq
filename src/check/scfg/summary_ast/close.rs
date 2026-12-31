@@ -118,9 +118,8 @@ impl Walk<'_> {
         let slot = if self.receiver_ident(base) { 0 }
             else if let Some(i) = self.sig.params.iter().position(|p| p.0 == *name) { i + 1 }
             else { return };
-        // A replacement carrying loans has its own caller-side invalidation.
-        if (slot != 0 && !stability::stable(self, slot))
-            || !crate::check::safety_util::is_send_ty(&self.c.types, &self.c.program.modules, self.c.ty_of(target), &mut Vec::new()) { return; }
+        // The store tracks any loans carried by the new value separately.
+        if slot != 0 && !stability::stable(self, slot) { return; }
         let current = &mut self.close.current;
         if slot < 63 {
             current.low &= !(1 << slot);
