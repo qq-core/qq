@@ -14,3 +14,14 @@ test "a scalar copy uses its own local for both operands":
  data byte[32]
  trust {_caller(&data[0],2,6)}
  assert(data[3]==3&&data[6]==0&&data[18]==2&&data[22]==0&&data[24]==0)
+
+_write_byte(p *i8): *p=-7
+
+_mix(base int) int:
+ x=0 as i8
+ _write_byte(&x)
+ r int=if base>0: x+base else: base - x
+ r
+
+test "conditional arithmetic widens signed locals on either side":
+ assert(_mix(10)==3&&_mix(-10)==-3)

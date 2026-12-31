@@ -25,10 +25,11 @@ _can_csel_arm(sm *Sema,eid,rty uint) bool:
  }
  false
 
-_local_reg(g *AGen,id,ty,tmp uint) uint uses alloc:
+_local_reg(g *AGen,id,tmp uint) uint uses alloc:
  pr=a64_reg.pinned_of(g,id)
  if pr!=0: return pr
- ld_loc(g,tmp,g.sm.einfo[id].r1,ty)
+ ei=g.sm.einfo[id]
+ ld_loc(g,tmp,ei.r1,ei.ty)
  tmp
 
 emit_csel_arm_pub(g *AGen,eid,tmp uint) uint uses alloc:
@@ -38,25 +39,26 @@ emit_csel_arm_pub(g *AGen,eid,tmp uint) uint uses alloc:
  if ex.kind==EK_BINARY:
   if ex.a==BO_ADD||ex.a==BO_SUB:
    if _is_local(g.sm,ex.b):
-    lr=_local_reg(g,ex.b,ei.ty,tmp)
+    lr=_local_reg(g,ex.b,tmp)
     imm=a64_reg.small_imm(g.sm,ex.c)
     if imm <=0xfff {
      if ex.a==BO_ADD: g.a.add_imm(tmp,lr,imm) else: g.a.sub_imm(tmp,lr,imm)
      norm_reg(g,tmp,ei.ty)
      return tmp
     }
-    rr=_local_reg(g,ex.c,ei.ty,16)
+    rr=_local_reg(g,ex.c,16)
     if ex.a==BO_ADD {g.a.add(tmp,lr,rr)} else {g.a.sub(tmp,lr,rr)};return tmp
+   // Loading a distant local can use X16 for its frame address.
+   rr=_local_reg(g,ex.c,tmp)
    g.a.movz(16,a64_reg.small_imm(g.sm,ex.b),0)
-   rr=_local_reg(g,ex.c,ei.ty,tmp)
    g.a.sub(tmp,16,rr);return tmp
-  lr=_local_reg(g,ex.b,ei.ty,tmp)
+  lr=_local_reg(g,ex.b,tmp)
   lb=if ex.a==BO_AND: 0x92000000 elif ex.a==BO_OR: 0xb2000000 else: 0xd2000000
   g.a.log_imm(lb,tmp,lr,a64_asm.encode_logical_imm(a64_opt.const_u64(g.sm,ex.c).v));return tmp
  if ex.kind==EK_UNARY {
   uc=a64_opt.const_u64(g.sm,eid)
   if uc.ok {g.a.mov_imm64(tmp,uc.v);return tmp}
-  lr=_local_reg(g,ex.b,ei.ty,tmp)
+  lr=_local_reg(g,ex.b,tmp)
   g.a.neg(tmp,lr);return tmp
  }
  if ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD {_=a64_reg.try_emit_simple(g,eid,tmp);return tmp}
