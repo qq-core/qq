@@ -292,6 +292,7 @@ pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf u
  tokens=lex.lex_vec(&ctx,0,src)
  if ctx.errs>0: return none
  scratch=prs.Scratch{reading=true track_interpolations=!plain&&!lines_only}
+ if lang==GO&&scratch.track_interpolations: scratch.literal_src=src
  _=prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse(str.path_stem(name))
  if ctx.errs>0: return none
  view_layout.order_links(scratch.interpolation_links[..])

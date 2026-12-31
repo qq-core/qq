@@ -330,7 +330,7 @@ View.helper(name str) uses alloc {if !available(name): put("qq.");put(name);put(
 
 View.size(t TyExpr) uses alloc:
  if t.c > 0: expr(t.c - 1)
- elif !t.flag: out.push_u64(t.b)
+ elif !t.flag: view_array.literal_size(self,t)
  elif t.s=="_"&&lang==GO: put("...")
  elif t.s2=="len"&&lang==JS {put(t.s);put(".");view_sites.word(self,t.s2,"length")}
  elif t.s2=="len" {put("len(");put(t.s);put(")")}

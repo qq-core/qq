@@ -304,24 +304,27 @@ callback_needs_name(ctx const *Ctx,e Expr) bool:
  ctx.stmts[ctx.ids[e.c]].kind!=SK_EXPR
 
 // Only visit operands evaluated in the current scope. Each block walks its own statements.
-pkg operands<T>(walker *T,e Expr) bool:
- ctx=walker.ctx
+pkg fixed_operands<T>(walker *T,e Expr) bool:
  if e.kind in EK_ADDROF,EK_DEREF,EK_FIELD,EK_GENERIC_REF: return walker.expr(e.a)
  if e.kind in EK_UNARY,EK_CAST: return walker.expr(e.b)
  if e.kind==EK_BINARY: return walker.expr(e.b)&&walker.expr(e.c)
  if e.kind in EK_INDEX,EK_COALESCE: return walker.expr(e.a)&&walker.expr(e.b)
  if e.kind==EK_SLICE: return walker.expr(e.a)&&walker.expr(e.b)&&walker.expr(e.c)
+ true
+
+pkg operands<T>(walker *T,e Expr) bool:
  if e.kind==EK_CALL:
   if !walker.expr(e.a): return false
-  for i..ctx.explicit_args(&e): if !walker.expr(ctx.cargs[e.d+i].val): return false
+  for i..walker.ctx.explicit_args(&e): if !walker.expr(walker.ctx.cargs[e.d+i].val): return false
  elif e.kind in EK_ARRAY,EK_CHAINED,EK_FSTR:
   n=if e.kind==EK_FSTR: e.c else: e.b
-  for i..n: if !walker.expr(ctx.ids[e.a+i]): return false
+  for i..n: if !walker.expr(walker.ctx.ids[e.a+i]): return false
  elif e.kind==EK_IN:
   if !walker.expr(e.a): return false
-  for i..e.c: if !walker.expr(ctx.ids[e.b+i]): return false
+  for i..e.c: if !walker.expr(walker.ctx.ids[e.b+i]): return false
  elif e.kind==EK_STRUCT:
-  for i..e.c: if !walker.expr(ctx.lfields[e.b+i].val): return false
+  for i..e.c: if !walker.expr(walker.ctx.lfields[e.b+i].val): return false
+ else: return fixed_operands(walker,e)
  true
 
 // Keep definitions beside the statement that uses them, including inside nested blocks.

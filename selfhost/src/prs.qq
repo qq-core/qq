@@ -25,6 +25,7 @@ struct Scratch:
  block_colons Vec<uint>
  interpolation_links Vec<tok.LinkSpan>
  track_interpolations bool
+ literal_src str
 
 scratch_new() Scratch: Scratch{}
 
@@ -468,7 +469,9 @@ Parser.finish_arr_ty(inner uint,named bool=false,position TypePosition=.ordinary
   perr("expected array length integer or constant", "E015")
   if inner==NO: return add_te(ctx,TyExpr{kind=TE_VOID})
   _=eat(TK_RBRACK); return add_te(ctx,te)
- if at(TK_INT) && peek_kind(1)==TK_RBRACK { te.b=toks[pos].ival; pos++ }
+ if at(TK_INT)&&peek_kind(1)==TK_RBRACK:
+  length=bump();te.b=length.ival
+  if sc.literal_src.len>0: te.s=sc.literal_src[length.start..length.start+length.len]
  elif at_id() && peek_kind(1)==TK_RBRACK { te.s=bump_str(); te.flag=true }
  elif at_id() && peek_kind(1)==TK_DOT && (peek_kind(2) in TK_IDENT,TK_TYPE) && peek_kind(3)==TK_RBRACK:
   te.s=bump_str(); pos++; te.s2=expect_member_id("array length property"); te.flag=true

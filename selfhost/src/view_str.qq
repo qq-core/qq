@@ -139,3 +139,56 @@ pkg call(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
   else: view_sites.word(v,f.s,if lang==PY: "endswith" else: "endsWith")
   v.put("(");v.hint(view_layout.ARGS);v.expr(b.val);v.hint(view_layout.END);v.put(")")
  true
+
+// The source signature accepts buffer conversions that Go strings.Index does not.
+pkg string_operand(use v *View,id uint) bool:
+ with tree
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_STR: return true
+  if e.kind==EK_SLICE:
+   id=e.a
+   continue
+  ty=NO
+  if e.kind==EK_IDENT:
+   b=v.binding(e.s) else return false
+   if b.has_initial&&!b.written_type:
+    if b.origin==0||b.origin>id: return false
+    id=b.origin-1
+    continue
+   ty=b.ty
+  elif e.kind==EK_CALL:
+   di=view_names.declaration(v,e)
+   if di==NO: return false
+   f=fndecls[di]
+   if f.tp_n!=0||f.rtp_n!=0||f.fallible: return false
+   ty=f.ret
+  return view_length.string_type(v,ty)
+ false
+
+// strings.Index returns byte positions and uses a negative result for absence.
+pkg index_call(use v *View,id uint) bool:
+ with tree
+ if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
+ if !optional_find(v,id): return false
+ e=exprs[id]
+ a=cargs[e.d]
+ b=cargs[e.d+1]
+ // The row walk has excluded calls in both arguments, including slice bases and bounds.
+ if a.has_name||b.has_name: return false
+ string_operand(v,a.val)&&string_operand(v,b.val)
+
+pkg emit_index(use v *View,id uint) uses alloc:
+ with tree
+ e=exprs[id]
+ field=exprs[e.a]
+ text=cargs[e.d].val
+ needle=cargs[e.d+1].val
+ if !_go_method(v,&field,"Index"):
+  raw=true
+  return
+ v.expr(text)
+ v.comma()
+ v.expr(needle)
+ v.hint(view_layout.END)
+ v.put(")")

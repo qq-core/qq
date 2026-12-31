@@ -348,6 +348,7 @@ _optional_order(trace *uint) uint:
     assert.equal((optionalLower.slice(optionalStart).match(/_low\(trace\)/g) || []).length, 1)
     require('./reading/errors.test')(read, preview, style)
     require('./reading/arm-rows.test')(read, preview, style)
+    if (style === 3) require('./reading/indexed-choice.test')(read, preview)
     const caughtTuple = project(`_values() (uint,uint)!bad: fail bad
 _tuple_values() uint:
  fallback_seen=false

@@ -144,7 +144,7 @@ _plain_payload(ctx const *Ctx,rows const *sigs.LineIdx,id uint,budget *uint) boo
  false
 
 // Go shares a namespace for local values, types, and predeclared names.
-_binding_safe(use v const *View,name str) bool:
+pkg binding_safe(use v const *View,name str) bool:
  if name=="_": return true
  if name==fields_of||view_names.signature_parameter(tree,current_fn,name)||pool.is_scalar_name(name): return false
  if name==method_self&&current_fn<tree.fndecls.len&&tree.fndecls[current_fn].recv.len>0: return false
@@ -199,7 +199,7 @@ _go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uint) 
  if at==NO||at>src.len||size>src.len-at {raw=true;return}
  name=_saved_name(v,at,size)
  guard=_input(v,id)
- if guard.kind==0||!_binding_safe(v,name) {raw=true;return}
+ if guard.kind==0||!binding_safe(v,name) {raw=true;return}
  budget=32
  if guard.kind==_OPTION&&!_plain_payload(tree,&idx,guard.ty,&budget) {raw=true;return}
  if guard.kind in _OPTION,_NONNIL&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
@@ -261,7 +261,7 @@ pkg has_binding(ctx const *Ctx,b IfData,name str) bool:
 pkg fresh_place(use v const *View,dest,branch uint) bool:
  if !has_binding(tree,tree.ifs[branch],""): return true
  name=tree.exprs[dest].s
- if !_binding_safe(v,name): return false
+ if !binding_safe(v,name): return false
  for m in tree.imports: if m.kind==IK_ALL: return false
  for d in tree.decls: if d.kind in DK_CONST,DK_EXTERN&&d.name==name: return false
  for f in tree.fndecls: if f.recv.len==0&&f.name==name: return false

@@ -453,6 +453,7 @@ typed_choice(use v *View,name str,e Expr,target uint=NO) bool uses alloc:
  with tree
  if e.kind!=EK_IF: return false
  b=ifs[e.a]
+ if target!=NO&&b.has_bind: return view_index_choice.from_search(v,name,e.a,target)
  if !v.value_arms(b): return false
  if target==NO: v.line(seen)
  v.put("if ")

@@ -51,15 +51,17 @@ _base_type(use v *View,id uint) uint:
    for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
  ty
 
-pkg resolve(use v *View,e Expr,start uint=0,count uint=0) uint:
+pkg resolve(v *View,e Expr,start uint=0,count uint=0) uint: resolve_base(v,e.a,start,count)
+
+pkg resolve_base(use v *View,id uint,start uint=0,count uint=0) uint:
  with tree
  if lengths.len==0: return NO-1
- base=exprs[e.a]
+ base=exprs[id]
  if base.kind==EK_IDENT&&view_names.explicit_self(v,base.s): return _field(v,fndecls[current_fn].recv,TyExpr{})
  ty=if count>0&&base.kind==EK_IDENT: _prior(v,base.s,start,count) else: NO
  if ty==NO:
-  if base.kind==EK_FIELD&&base.s=="len": ty=resolve(v,base,start,count)
-  else: ty=_base_type(v,e.a)
+  if base.kind==EK_FIELD&&base.s=="len": ty=resolve_base(v,base.a,start,count)
+  else: ty=_base_type(v,id)
  if ty>=tys.len: return NO-1
  t=tys[ty]
  if t.kind==TE_PTR: t=tys[t.a]

@@ -17,6 +17,14 @@ pkg start(use v *View,tokens const *Vec<tok.Tok>,at uint) uses alloc:
   array_ends.open(t.start,t.line,if next<tokens.len: tokens[next].start else: src.len)
  if array_ends.active>0: array_ends.depth++
 
+// The reading parser retains the literal token's spelling and source position.
+pkg literal_size(use v *View,t TyExpr) uses alloc:
+ start=out.len
+ out.push_u64(t.b)
+ if !track_sites||lang!=GO||t.s.len==0: return
+ at=suggest.name_start(tree,Expr{s=t.s}) else return
+ if view_sites.on_row(v,at,seen): sites.push(Site{start at out.len-start})
+
 // The iterator supplies no context for an inline array. Infer only scalar
 // values whose type is visible at the expression site.
 const _LITERAL=1;const _UINT=2;const _BOOL=3;const _STRING=4

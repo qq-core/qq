@@ -1,0 +1,162 @@
+/// Select the checked array destination before testing a string search result.
+import ast.*
+import view_expr.*
+
+struct _Row: viewer *View,row,start,stop,root,search,left uint,binder str
+
+// Go does not widen byte to uint. A local inferred from len can also have type int.
+_scalar(use v *View,id uint,binder str) str:
+ e=tree.exprs[id]
+ if e.kind==EK_INT: return "uint"
+ if e.kind==EK_STR: return "str"
+ if e.kind==EK_IDENT:
+  if e.s==binder: return "uint"
+  item=v.binding(e.s) else return ""
+  if item.has_initial: return ""
+ elif e.kind!=EK_CALL: return ""
+ ty=view_names.expr_type(v,id)
+ if ty>=tree.tys.len: return ""
+ t=tree.tys[ty]
+ if t.kind==TE_NAMED&&t.s in "uint","str": t.s else: ""
+
+// Only project complete positional calls. Go comments cannot reorder named arguments.
+_Row.local_call(e Expr,n uint) bool:
+ if viewer.tree.exprs[e.a].kind!=EK_IDENT: return false
+ decl=view_names.declaration(viewer,e)
+ if decl==NO: return false
+ f=viewer.tree.fndecls[decl]
+ if n!=f.par_n||n>left||f.tp_n!=0||f.rtp_n!=0||f.fallible: return false
+ for i..n:
+  a=viewer.tree.cargs[e.d+i]
+  if a.has_name: return false
+  ty=viewer.tree.params[f.par_s+i].ty
+  if ty>=viewer.tree.tys.len: return false
+  t=viewer.tree.tys[ty]
+  if t.kind!=TE_NAMED||t.s!=_scalar(viewer,a.val,binder): return false
+ true
+
+_Row.expr(id uint) bool:
+ if id==NO: return true
+ if left==0: return false
+ left--
+ e=viewer.tree.exprs[id]
+ if e.line!=row||e.end as uint>stop: return false
+ // A shift or conversion can have different word semantics in Go.
+ if !(e.kind in EK_IDENT,EK_INT,EK_STR,EK_FIELD,EK_CALL,EK_INDEX,EK_SLICE): return false
+ if e.kind==EK_CALL:
+  // Go can read a sibling operand on either side of a call. Keep nested calls out of the projection.
+  if id!=root:
+   dst=viewer.tree.exprs[root]
+   if dst.kind!=EK_INDEX||id!=dst.b: return false
+  n=viewer.tree.explicit_args(&e)
+  if id!=search&&!local_call(e,n): return false
+  first=e.d
+  if !expr(e.a): return false
+  for i..n:
+   child=viewer.tree.cargs[first+i].val
+   if !expr(child): return false
+  return true
+ if e.kind==EK_INDEX&&id!=root: return false
+ if e.kind==EK_FIELD:
+  if id!=root&&e.s=="len": return false
+  at=suggest.name_start(viewer.tree,e) else return false
+  if at<start||at>=stop: return false
+ if e.kind==EK_STR: return !str.contains(e.s,"\n")&&!str.contains(e.s,"\xef\xbb\xbf")
+ view_lit.fixed_operands(self,e)
+
+_on_row(use v *View,id uint,search uint=NO,binder str="") bool:
+ if seen==0||seen>idx.offs.len: return false
+ stop=if seen<idx.offs.len: idx.offs[seen] else: src.len
+ row=_Row{v seen idx.offs[seen-1] stop id search 96 binder}
+ row.expr(id)
+
+_uint_element(use v *View,dst Expr) uint:
+ with tree
+ e=exprs[dst.a]
+ if e.kind!=EK_IDENT: return NO
+ b=v.binding(e.s) else return NO
+ if b.ty>=tys.len||b.has_initial&&!b.written_type: return NO
+ a=tys[b.ty]
+ if !(a.kind in TE_ARRAY,TE_SLICE): return NO
+ // An array element has a stable address. A slice descriptor is itself an operand.
+ if a.kind==TE_SLICE&&(a.flag||exprs[dst.b].kind==EK_CALL): return NO
+ t=tys[a.a]
+ if t.kind==TE_NAMED&&t.s=="uint": a.a else: NO
+
+_arm(use v *View,st Stmt,binder str="") bool:
+ if st.kind!=SK_EXPR||!_on_row(v,st.a,binder=binder): return false
+ e=tree.exprs[st.a]
+ if e.kind==EK_FIELD:
+  // An unresolved field on a generic record can be named len.
+  if e.s!="len"||view_length.resolve_base(v,e.a)!=NO-1: return false
+  if view_str.string_operand(v,e.a): return true
+  ty=view_names.expr_type(v,e.a)
+  return ty<tree.tys.len&&tree.tys[ty].kind in TE_ARRAY,TE_SLICE
+ _scalar(v,st.a,binder)=="uint"
+
+_value(use v *View,id,ty uint):
+ e=tree.exprs[id]
+ length=e.kind==EK_FIELD
+ if length: out.push("uint(")
+ v.expr(id,expected=ty)
+ if length: v.put(")")
+
+_store(use v *View,slot str,id,ty uint):
+ v.line(seen)
+ v.put("*")
+ out.push(slot)
+ v.put(" = ")
+ _value(v,id,ty)
+
+pkg from_search(use v *View,slot str,branch,target uint) bool uses alloc:
+ with tree
+ b=ifs[branch]
+ if b.bind=="$v"||b.el_n!=0||b.th_n!=1||b.eb_n!=1: return false
+ if !view_guard.binding_safe(v,b.bind): return false
+ if !v.available("uint",true)||!v.available("len",true): return false
+ if view_names.type_parameter(v,"uint")||view_names.type_parameter(v,"len"): return false
+ dst=exprs[target]
+ if dst.kind!=EK_INDEX||dst.flag||!_on_row(v,target): return false
+ ty=_uint_element(v,dst)
+ if ty==NO||!_on_row(v,b.cond,b.cond): return false
+ if !view_str.index_call(v,b.cond): return false
+ yes=stmts[ids[b.th_s]]
+ no=stmts[ids[b.eb_s]]
+ if !_arm(v,yes,b.bind)||!_arm(v,no): return false
+ mark=names.len
+ tmp=view_names.generated(v,"qq_index",b.cond)
+ v.put("{")
+ depth++
+ v.line(seen)
+ out.push(slot)
+ v.put(" := ")
+ view_place.address(v,target)
+ v.line(seen)
+ v.put("if ")
+ if b.bind=="_": view_sites.word(v,b.bind,tmp) else: out.push(tmp)
+ v.put(" := ")
+ view_str.emit_index(v,b.cond)
+ v.put("; ")
+ out.push(tmp)
+ v.put(" >= 0")
+ v.begin()
+ if b.bind!="_":
+  v.line(seen)
+  v.put(b.bind)
+  v.put(" := ")
+  out.push("uint(")
+  out.push(tmp)
+  v.put(")")
+  v.line(seen)
+  v.put("_ = ")
+  view_scope.synthetic(v,b.bind)
+  names.push(Binding{name=b.bind ty=ty})
+ _store(v,slot,yes.a,ty)
+ names.truncate(mark)
+ v.end_block()
+ v.put(" else")
+ v.begin()
+ _store(v,slot,no.a,ty)
+ v.end_block()
+ v.end_block()
+ true
