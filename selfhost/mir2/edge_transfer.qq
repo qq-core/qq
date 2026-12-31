@@ -91,6 +91,11 @@ Transfers.finish() ?Span uses alloc:
  if words>0x7fff_ffff_ffff_ffff/(2*uint.size)-STACK_BASE: return none
  temp=STACK_BASE+words
  if work.len==0:
+  if pairs.len==1:
+   p=pairs[0]
+   if p.src>=temp||p.dst>=temp: return none
+   if p.src!=p.dst: moves.push(p)
+   return Span{=first count=moves.len-first}
   if _ordered_identities(pairs[..],temp): return Span{=first}
   work.grow_zeros(2*temp)
  scratch=schedule(&moves,work[..],temp,pairs[..]) else: return none

@@ -3,7 +3,7 @@ import types.*
 import signatures: new
 import regalloc: Bank,Home,Plan,RegisterFile,scalar_homes
 import copy_schedule: Move,schedule,replay
-import edge_transfer: Transfers,location,prepare
+import edge_transfer: Transfers,location,prepare,STACK_BASE
 import verify
 import std/vec
 
@@ -265,6 +265,24 @@ test "an omitted invoke result keeps explicit fanout and rejects an occupied res
   machine.run(&copies,route)
   assert(machine.get(plan.home_at(start+1,start+1))==19)
   assert(machine.get(plan.home_at(start+2,start+2))==19)
+
+test "a single edge copy checks both homes without allocating scheduler rows":
+ use copies=Transfers{words=1}
+ prefix=Move{src=1 dst=2}
+ copies.moves.push(prefix)
+ copies.pairs.push(Move{src=STACK_BASE dst=0})
+ first=copies.finish() else: trap()
+ assert(first.first==1&&first.count==1&&copies.moves[1]==copies.pairs[0])
+ assert(!copies.needs_temp&&copies.work.cap==0)
+ copies.needs_temp=true
+ copies.pairs[0].dst=STACK_BASE
+ identity=copies.finish() else: trap()
+ assert(identity.first==2&&identity.count==0)
+ for bad in [Move{src=STACK_BASE+1},Move{dst=STACK_BASE+1}]:
+  copies.pairs[0]=bad
+  assert(copies.finish()==none)
+ assert(copies.moves.len==2&&copies.moves[0]==prefix)
+ assert(copies.needs_temp&&copies.work.cap==0)
 
 test "ordered identity copies need no workspace and still check each destination":
  use copies=Transfers{}
