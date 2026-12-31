@@ -260,28 +260,22 @@ check_opt_try_place(sc *SCtx, id uint, walk bool) bool uses alloc mem io:
 _scalar_indices(sc *SCtx,id uint,st *State) uses alloc mem io:
  while true:
   e=sc.sm.ctx.exprs[id]
-  if e.kind==EK_FIELD: id=e.a
-  elif e.kind==EK_CAST: id=e.b
-  elif e.kind==EK_INDEX:
-   base=e.a;idx=e.b
-   _scalar_indices(sc,base,st)
-   _=safety.check_index_arg(sc,base,idx,st)
+  if e.kind==EK_INDEX:
+   _scalar_indices(sc,e.a,st)
+   _=safety.check_index_arg(sc,e.a,e.b,st)
    return
-  else: return
+  if !(e.kind in EK_FIELD,EK_CAST): return
+  id=if e.kind==EK_FIELD: e.a else: e.b
 
-can_skip_e130(sm *Sema, id uint) bool:
- cur = id; d = 0
- while cur != NO && cur < sm.ctx.exprs.len && d < 32:
-  t = sm.einfo[cur].ty
-  if t == NO: return false
-  tk = sm.tys[t].kind
-  if tk == K_PTR || tk == K_SLICE || tk == K_STR || tk == K_BYTES || tk == K_IFACE || tk == K_CLOSURE || sm.vec_buf_elem(t) != NO: return false
-  ex = sm.ctx.exprs[cur]; k = ex.kind
-  if k == EK_IDENT: return tk == K_STRUCT
-  if k == EK_FIELD || k == EK_INDEX: cur = ex.a
-  elif k == EK_CAST: cur = ex.b
-  else: return false
-  d++
+can_skip_e130(sm *Sema,id uint) bool:
+ for _d..32:
+  if id==NO||id>=sm.ctx.exprs.len: return false
+  t=sm.einfo[id].ty
+  if t==NO||(sm.tys[t].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_IFACE,K_CLOSURE)||sm.vec_buf_elem(t)!=NO: return false
+  e=sm.ctx.exprs[id]
+  if e.kind==EK_IDENT: return sm.tys[t].kind==K_STRUCT
+  if !(e.kind in EK_FIELD,EK_INDEX,EK_CAST): return false
+  id=if e.kind==EK_CAST: e.b else: e.a
  false
 
 _save_owners(sc *SCtx, st *State, av uint, view bool=false, recv_export bool=false) uses alloc:
