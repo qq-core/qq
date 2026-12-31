@@ -214,8 +214,8 @@ Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  // Check all destination projections before evaluating the right-hand side.
  original=assignment_place(dst_id) else: return false
  top=mirv2_bridge_record.retain(self,original)
- rhs=mirv2_bridge_expr.lower(self,rhs_id) else: return false
- if m.code[rhs].ty!=ty: return false
+ rhs=if op in AO_SHL,AO_SHR: mirv2_bridge_expr.lower(self,rhs_id)
+ else: mirv2_bridge_calls.coerce(self,rhs_id,sm.einfo[dst_id].ty,loc) else: return false
  dst=mirv2_bridge_record.replay(self,original,top) else: return false
  mirv2_bridge_logic.release(self,top)
  lhs=if op==AO_SET: NO else: m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})

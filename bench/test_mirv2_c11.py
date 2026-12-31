@@ -130,16 +130,17 @@ main() int!missing: _mix(-5,65535,-8,16777216.0,1.0)?
     "record_defaults": ("""struct Pair: left,right int
 struct Box: pair Pair,ready bool
 
-choose(branch bool,n int) int:
+choose(branch bool,n i8) int:
  box Box
  if branch:
   box.pair.left=n
   box.ready=true
- else: box.pair.right=n
+ else: box.pair.right-=n
  assert(box.ready==branch)
- box.pair.left*2+box.pair.right
+ box.pair.left<<=1 as uint
+ box.pair.left+box.pair.right
 
-main() int: choose(true,9)+choose(false,5)
+main() int: choose(true,9)+choose(false,-5)
 """, 23, 2),
     "record_order": ("""struct Pair: left,right int
 
