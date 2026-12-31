@@ -1,4 +1,5 @@
 /// Interprocedural safety summary fixpoint builder for the Safety CFG solver.
+import scfg_sum_counted
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_sum_path.*; import scfg_sum_replace
 import safety_flags; import safety_util; import safety_arena; import drop_plan; import scfg_slot_load
 import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; import std/vec; import scfg_slots.*; import scfg_nested
@@ -77,10 +78,18 @@ _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
   if ex.a<sm.einfo.len && sm.einfo[ex.a].ty<sm.tys.len && sm.tys[sm.einfo[ex.a].ty].kind==K_ARRAY:
    return anchor_receiver(w, ex.a, val, false)
   return val
- if k==EK_BINARY || k==EK_COALESCE:
-  left=_expr_masks(w, if k==EK_BINARY: ex.b else: ex.a); skipped=w.closed
+ if k==EK_BINARY||k==EK_COALESCE:
+  lhs=if k==EK_BINARY: ex.b else: ex.a
+  left=_expr_masks(w,lhs);skipped=w.closed
+  run_rhs ?bool=if k==EK_COALESCE: none else: true
+  if k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR):
+   run_rhs=none
+   if value=scfg_sum_counted.truth(w.sm,&w.index,lhs): run_rhs=value==(ex.a==BO_LAND)
+  if !(run_rhs??true): return left
   right=_expr_masks(w,if k==EK_BINARY: ex.c else: ex.b)
-  if k==EK_COALESCE||(ex.a in BO_LAND,BO_LOR): w.closed=common_closes(w,skipped)
+  if run_rhs==none:
+   joined=common_closes(w,skipped)
+   w.closed=joined
   // Keep possible uint addresses and unknown origins when computing a displacement.
   if k==EK_BINARY && (ex.a in BO_ADD,BO_SUB) && ex.b<sm.einfo.len && ex.c<sm.einfo.len:
    lt=sm.einfo[ex.b].ty; rt=sm.einfo[ex.c].ty
@@ -311,8 +320,8 @@ pkg payload_masks(w *SumWalk,eid,ty uint) SumMask uses alloc: _payload_masks(w,e
 pkg record_return(w *SumWalk,m SumMask) uses alloc: _returned(w,m)
 
 _if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc: scfg_sum_cleanup.if_masks(w,idx,ty)
-_stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
- scfg_sum_cleanup.stmts_scan(w,s,n,res_ty,filter)
+_stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
+ scfg_sum_cleanup.stmts_scan(w,s,n,res_ty)
 
 pkg scan_match_payload(w *SumWalk, eid,ty uint) SumMask uses alloc: _payload_masks(w,eid,ty)
 pkg scan_match_body(w *SumWalk, start,n,ty uint) SumMask uses alloc: _stmts_scan(w,start,n,ty)

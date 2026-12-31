@@ -1,0 +1,145 @@
+/// Close effects compose across cleanup and loop edges.
+import scfg_sum_path.*
+import scfg_slots.*
+import std/vec
+
+pkg dead_close() Closed: Closed{unreachable=true}
+
+_without(origins *Vec<SlotSource>,slots,removed CloseSlots) CloseSlots uses alloc:
+ high=slots.high
+ for i in removed.high.start..removed.high.end:
+  if high.end==0: break
+  slot=(*origins)[i].slot
+  high=exclude_slot(origins,high,slot)
+ CloseSlots{low=slots.low&~removed.low =high}
+
+_union(origins *Vec<SlotSource>,a,b CloseSlots) CloseSlots uses alloc:
+ CloseSlots{low=a.low|b.low high=join_sources(origins,a.high,b.high)}
+
+_definite(a Closed) CloseSlots: CloseSlots{low=a.low high=a.high}
+
+_possible(a Closed) CloseSlots: CloseSlots{low=a.pending high=a.pending_high}
+
+pkg join_closes(origins *Vec<SlotSource>,a,b Closed) Closed uses alloc:
+ if a.unreachable: return b
+ if b.unreachable: return a
+ ad=_without(origins,a.reset_definite,_definite(a))
+ bd=_without(origins,b.reset_definite,_definite(b))
+ Closed{low=a.low&b.low high=intersect_sources(origins,a.high,b.high)
+  pending=a.pending|b.pending pending_high=join_sources(origins,a.pending_high,b.pending_high)
+  reset_definite=_union(origins,ad,bd)
+  reset_possible=CloseSlots{low=a.reset_possible.low&b.reset_possible.low
+   high=intersect_sources(origins,a.reset_possible.high,b.reset_possible.high)}}
+
+_then(origins *Vec<SlotSource>,a,b Closed) Closed uses alloc:
+ if a.unreachable||b.unreachable: return dead_close()
+ held_definite=_without(origins,_definite(a),b.reset_definite)
+ held_possible=_without(origins,_possible(a),b.reset_possible)
+ definite=_union(origins,held_definite,_definite(b))
+ possible=_union(origins,held_possible,_possible(b))
+ Closed{low=definite.low high=definite.high pending=possible.low pending_high=possible.high
+  reset_definite=_union(origins,a.reset_definite,b.reset_definite)
+  reset_possible=_union(origins,a.reset_possible,b.reset_possible)}
+
+_merge_edge(origins *Vec<SlotSource>,a,b ?Closed) ?Closed uses alloc:
+ if left=a:
+  if right=b: return join_closes(origins,left,right)
+  return a
+ b
+
+pkg merge_exits(w *SumWalk,a,b CloseExits) CloseExits uses alloc:
+ CloseExits{function=_merge_edge(&w.origins,a.function,b.function)
+  breaks=_merge_edge(&w.origins,a.breaks,b.breaks)
+  continues=_merge_edge(&w.origins,a.continues,b.continues)}
+
+_before_edge(origins *Vec<SlotSource>,entry Closed,exit ?Closed) ?Closed uses alloc:
+ if path=exit: return _then(origins,entry,path)
+ none
+
+_after_edge(origins *Vec<SlotSource>,exit ?Closed,transfer Closed) ?Closed uses alloc:
+ if path=exit: return _then(origins,path,transfer)
+ none
+
+pkg record_exit(w *SumWalk,completed bool=false) uses alloc:
+ w.exit_count++
+ // Guard operands can rebind a local. Keep exits that drained all defers out of block replay.
+ if completed: w.completed=_merge_edge(&w.origins,w.completed,w.closed)
+ else: w.exits.function=_merge_edge(&w.origins,w.exits.function,w.closed)
+
+pkg record_transfer(w *SumWalk,continuing bool) uses alloc:
+ w.exit_count++;w.loop_transfers++
+ if continuing: w.exits.continues=_merge_edge(&w.origins,w.exits.continues,w.closed)
+ else: w.exits.breaks=_merge_edge(&w.origins,w.exits.breaks,w.closed)
+
+pkg struct CloseRegion: entry Closed,exits CloseExits,completed ?Closed,loop_transfers uint
+
+pkg start_loop(w *SumWalk) CloseRegion:
+ frame=CloseRegion{entry=w.closed exits=w.exits completed=w.completed loop_transfers=w.loop_transfers}
+ w.completed=none
+ w.closed=Closed{}
+ w.exits=CloseExits{}
+ w.loop_transfers=0
+ w.transfer_depth++
+ frame
+
+_continue_edge(w *SumWalk,frame CloseRegion,skipped Closed) Closed uses alloc:
+ w.transfer_depth--;w.exit_count-=w.loop_transfers;w.loop_transfers=frame.loop_transfers
+ edge=join_closes(&w.origins,w.closed,skipped)
+ if cont=w.exits.continues: edge=join_closes(&w.origins,edge,cont)
+ edge
+
+_leave_loop(w *SumWalk,frame CloseRegion,head,normal Closed) uses alloc:
+ // Both sets of function exits are relative to the loop head.
+ result=_before_edge(&w.origins,head,w.exits.function)
+ done=_before_edge(&w.origins,head,w.completed)
+ w.closed=normal;w.exits=frame.exits
+ w.exits.function=_merge_edge(&w.origins,w.exits.function,result)
+ w.completed=_merge_edge(&w.origins,frame.completed,done)
+
+pkg finish_loop(w *SumWalk,frame CloseRegion,condition,skipped Closed,count ?uint) uses alloc:
+ edge=_continue_edge(w,frame,skipped)
+ next=_then(&w.origins,frame.entry,edge)
+ // A monotone Boolean transfer per slot stabilizes after joining one back edge.
+ head=if (count??0)==1: frame.entry else: join_closes(&w.origins,frame.entry,next)
+ // Break and return can leave on the first visit. Exhaustion of a known
+ // nonempty input must traverse the body or its filter skip at least once.
+ normal=if count!=none: next else: _then(&w.origins,head,condition)
+ if end=w.exits.breaks:
+  stopped=_then(&w.origins,head,end)
+  normal=join_closes(&w.origins,normal,stopped)
+ _leave_loop(w,frame,head,normal)
+
+pkg finish_iteration(w *SumWalk,frame CloseRegion,skipped Closed) Closed uses alloc:
+ edge=_continue_edge(w,frame,skipped)
+ next=_then(&w.origins,frame.entry,edge)
+ stopped=_before_edge(&w.origins,frame.entry,w.exits.breaks)
+ _leave_loop(w,frame,frame.entry,next)
+ stopped??dead_close()
+
+pkg start_defer(w *SumWalk) Closed:
+ entry=w.closed;w.closed=Closed{};w.transfer_depth++
+ entry
+
+pkg replay_defer(w *SumWalk,entry Closed,exits,skipped CloseExits) CloseExits uses alloc:
+ w.transfer_depth--
+ transfer=w.closed;w.closed=_then(&w.origins,entry,transfer)
+ applied=CloseExits{function=_after_edge(&w.origins,exits.function,transfer)
+  breaks=_after_edge(&w.origins,exits.breaks,transfer)
+  continues=_after_edge(&w.origins,exits.continues,transfer)}
+ if w.exits.function!=none||w.exits.breaks!=none||w.exits.continues!=none:
+  entered=entry
+  if ex=exits.function: entered=join_closes(&w.origins,entered,ex)
+  if br=exits.breaks: entered=join_closes(&w.origins,entered,br)
+  if cont=exits.continues: entered=join_closes(&w.origins,entered,cont)
+  inner=CloseExits{function=_before_edge(&w.origins,entered,w.exits.function)
+   breaks=_before_edge(&w.origins,entered,w.exits.breaks)
+   continues=_before_edge(&w.origins,entered,w.exits.continues)}
+  applied=merge_exits(w,applied,inner)
+ w.exits=CloseExits{}
+ merge_exits(w,applied,skipped)
+
+pkg record_restore(w *SumWalk,slot uint) uses alloc:
+ if w.transfer_depth==0: return
+ reset=if slot<63: CloseSlots{low=1<<slot} else: CloseSlots{high=param_source(&w.origins,slot)}
+ w.closed.reset_definite=_union(&w.origins,w.closed.reset_definite,reset)
+ w.closed.reset_possible=_union(&w.origins,w.closed.reset_possible,reset)

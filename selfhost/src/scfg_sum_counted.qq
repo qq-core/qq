@@ -1,0 +1,90 @@
+/// Facts carried by a bounded range iteration.
+import ast.*
+import tys.*
+import scfg_lower_loop
+import scfg_lower_util
+import scfg_sum_path: IndexFact,Indices
+
+EXACT_ITERATIONS=4
+
+// Unroll at most four visits to a statement, including nested ranges.
+pkg enter(indices *Indices,binding,count uint) bool:
+ work=if indices.depth==0: count else: indices.work*count
+ if work>EXACT_ITERATIONS||indices.depth==indices.items.len: return false
+ indices.items[indices.depth]=IndexFact{=binding}
+ indices.depth++
+ indices.work=work
+ true
+
+pkg set_value(indices *Indices,value uint): indices.items[indices.depth-1].value=value
+
+pkg leave(indices *Indices,count uint):
+ indices.depth--
+ indices.work/=count
+
+pkg struct RangeVisits: start,count uint
+
+_index(sm *Sema,id,binding uint) bool:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ ei=sm.einfo[id]
+ ei.ty==T_U64&&ei.rk==RK_LOCAL&&ei.r1==binding
+
+// A pure equality can admit just one index. Skipped visits have no
+// effects only when the filter has no other work and there are no invariants.
+_selected(sm *Sema,st Stmt,binding uint) ?uint:
+ id=st.filter
+ if binding==NO||st.f!=0||id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_BOOL: return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_BINARY||ex.a!=BO_EQ: return none
+ if _index(sm,ex.b,binding): return scfg_lower_loop.range_bound(sm,ex.c)
+ if _index(sm,ex.c,binding): return scfg_lower_loop.range_bound(sm,ex.b)
+ none
+
+pkg range_visits(sm *Sema,st Stmt,binding uint) ?RangeVisits:
+ lo=scfg_lower_loop.range_bound(sm,st.a) else return none
+ hi=scfg_lower_loop.range_bound(sm,st.b) else return none
+ if hi<lo: return RangeVisits{start=lo count=0}
+ if value=_selected(sm,st,binding):
+  inside=value>=lo&&(value<hi||(value==hi&&st.flag))
+  return RangeVisits{start=value count=if inside: 1 else: 0}
+ span=hi-lo
+ // Retain a mandatory first visit beyond the budget, even for 0..=uint.max.
+ count=if span>EXACT_ITERATIONS: EXACT_ITERATIONS+1 else: span+if st.flag: 1 else: 0
+ RangeVisits{start=lo =count}
+
+_value(sm *Sema,index const *Indices,id uint) ?uint:
+ if id<sm.einfo.len:
+  ei=sm.einfo[id]
+  if ei.ty==T_U64&&ei.rk==RK_LOCAL:
+   for i..index.depth:
+    fact=index.items[index.depth-1-i]
+    if ei.r1==fact.binding: return fact.value
+ scfg_lower_loop.range_bound(sm,id)
+
+_truth(sm *Sema,index const *Indices,id,depth uint) ?bool:
+ if depth==0||id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_BOOL: return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_BOOL: return ex.flag
+ if ex.kind==EK_UNARY&&ex.a==UO_NOT:
+  value=_truth(sm,index,ex.b,depth - 1) else return none
+  return !value
+ if ex.kind!=EK_BINARY: return none
+ if ex.a in BO_LAND,BO_LOR:
+  on=ex.a==BO_LAND;left=_truth(sm,index,ex.b,depth - 1)
+  if value=left:
+   if value!=on: return left
+  return scfg_lower_util.logical_truth(left,_truth(sm,index,ex.c,depth - 1),on)
+ if ex.a<BO_EQ||ex.a>BO_GE: return none
+ a=_value(sm,index,ex.b) else return none
+ b=_value(sm,index,ex.c) else return none
+ match ex.a:
+  BO_EQ: a==b
+  BO_NE: a!=b
+  BO_LT: a<b
+  BO_LE: a<=b
+  BO_GT: a>b
+  _: a>=b
+
+pkg truth(sm *Sema,index const *Indices,id uint) ?bool:
+ if index.depth==0: return none
+ _truth(sm,index,id,12)

@@ -1,0 +1,68 @@
+import ast
+import chk
+import lex
+import prs
+import scfg_sum
+import scfg_sum_cleanup
+import scfg_sum_close
+import scfg_sum_path.*
+import std/vec
+import tys: Sema
+
+test "a guard that ran cleanup has no pending function exit":
+ src=r"struct Item: n uint
+Item.close(): n=0
+later(x,y,z *Item,flag bool) uint:
+ p=x
+ defer z.close()
+ flag else return (if flag { 0 } else { p=y; 1 })
+ 3
+nested(x,y,z,first *Item,flag bool) uint!bad(uint):
+ p=x
+ first.close()
+ defer z.close()
+ for i..1:
+  flag else fail bad(if flag { 0 } else { p=y; 1 })
+ 3
+earlier(x,y,z *Item,flag,skip bool) uint:
+ p=x
+ if skip: return 2
+ defer z.close()
+ flag else return (if flag { 0 } else { p=y; 1 })
+ 3
+main() int: 0
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="guard.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _scan(&sm)
+
+_scan(sm *Sema) uses alloc mem:
+ sm.drops.cutover=true
+ use sum=scfg_sum.build_summaries(sm)
+ use receivers=vec.zeros<byte>(sm.structs.len)
+ seen=0
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if !(f.name in "later","earlier","nested"): continue
+  seen++
+  use w=SumWalk{=sm sum=&sum non_own_recv=&receivers =fid loc=vec.filled<SumMask>(f.nlocals,SumMask{})}
+  for i..f.par_n:
+   value=param_mask(&w,i+1)
+   w.loc[i]=value
+  _=scfg_sum_cleanup.stmts_scan(&w,f.body_s,f.body_n,f.ret)
+  if f.name=="earlier":
+   assert(w.exit_count==2)
+   if prior=w.exits.function: assert(prior.pending==0) else: assert(false)
+  else:
+   assert(w.exit_count==1)
+   assert(w.exits.function==none)
+  scfg_sum_close.finish_closes(&w)
+  // The nested failure includes the close before the loop. The early return skips z.
+  expected=if f.name=="nested": 24 else: 8
+  assert(w.cur.close_p==expected)
+  assert(w.cur.must_close==(if f.name=="earlier": 0 else: expected))
+ assert(seen==3)

@@ -1,7 +1,7 @@
 /// Statement and scope traversal for Safety CFG summaries.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
 import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
-import return_flow;import scfg_lower_loop
+import return_flow;import scfg_lower_loop;import scfg_sum_transfer.*;import scfg_sum_counted
 
 _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
  if (value.b|value.a)==0&&value.high.end==0: return value
@@ -76,41 +76,123 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
  if store_ty: add_store_edges(w,l,r,lhs,0,rhs,0,false)
 
 pkg if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc:
- sm=w.sm;d=sm.ctx.ifs[idx];m=expr_masks(w,d.cond)
- if d.has_bind&&idx<sm.if_var.len: scfg_nested.bind_mask(w,sm.if_var[idx],m)
- entry=w.closed;out=stmts_scan(w,d.th_s,d.th_n,ty);common=w.closed
+ d=w.sm.ctx.ifs[idx];m=expr_masks(w,d.cond)
+ known=if d.has_bind: none else: scfg_sum_counted.truth(w.sm,&w.index,d.cond)
+ entry=w.closed;out=SumMask{};common=dead_close()
+ if known??true:
+  if d.has_bind&&idx<w.sm.if_var.len:
+   lid=w.sm.if_var[idx];scfg_nested.bind_mask(w,lid,m)
+  out=stmts_scan(w,d.th_s,d.th_n,ty);common=w.closed
+ if known??false: return out
  for i..d.el_n:
-  w.closed=entry;j=d.el_s+i;el=sm.ctx.elifs[j];em=expr_masks(w,el.cond)
-  if el.has_bind&&j<sm.elif_var.len: scfg_nested.bind_mask(w,sm.elif_var[j],em)
-  branch=stmts_scan(w,el.b_s,el.b_n,ty);out=sum_join(w,out,branch);common=common_closes(w,common)
+  w.closed=entry;j=d.el_s+i;el=w.sm.ctx.elifs[j];em=expr_masks(w,el.cond)
+  if w.sm.drops.cutover: entry=w.closed
+  truth=if el.has_bind: none else: scfg_sum_counted.truth(w.sm,&w.index,el.cond)
+  if truth??true:
+   if el.has_bind&&j<w.sm.elif_var.len:
+    lid=w.sm.elif_var[j];scfg_nested.bind_mask(w,lid,em)
+   branch=stmts_scan(w,el.b_s,el.b_n,ty);out=sum_join(w,out,branch);common=common_closes(w,common)
+  if truth??false {w.closed=common;return out}
  w.closed=entry;other=stmts_scan(w,d.eb_s,d.eb_n,ty);w.closed=common_closes(w,common)
  sum_join(w,out,other)
 
+struct DeferredExit: index uint,exits CloseExits
+
+_loop_body(w *SumWalk,body,n,filter uint) Closed uses alloc:
+ skip=dead_close()
+ if filter!=NO:
+  w.depth++;_=expr_masks(w,filter);w.depth--
+  cond=w.sm.ctx.exprs[filter]
+  truth=if w.sm.drops.cutover&&cond.kind==EK_BOOL: cond.flag else: scfg_sum_counted.truth(w.sm,&w.index,filter)
+  if !(truth??true) {skip=w.closed;w.closed=dead_close();return skip}
+  if !(truth??false): skip=w.closed
+ _=stmts_scan(w,body,n,NO)
+ skip
+
+_for_body(w *SumWalk,sid uint) uses alloc:
+ st=w.sm.ctx.stmts[sid]
+ body=st.c;n=st.d
+ filter=if st.kind==SK_FOR_RANGE: st.filter else: st.b
+ if !w.sm.drops.cutover:
+  _=_loop_body(w,body,n,filter)
+  return
+ // Bounds and the source have already run. An empty input skips the filter too.
+ binding=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
+ range=if st.kind==SK_FOR_RANGE: scfg_sum_counted.range_visits(w.sm,st,binding) else: none
+ count=if r=range: r.count else: scfg_lower_loop.array_count(w.sm,sid)
+ if (count??1)==0: return
+ if r=range:
+  if st.f==0&&binding!=NO&&scfg_sum_counted.enter(&w.index,binding,r.count):
+   breaks=dead_close()
+   for i..r.count:
+    if w.closed.unreachable: break
+    scfg_sum_counted.set_value(&w.index,r.start+i)
+    frame=start_loop(w)
+    skipped=_loop_body(w,body,n,filter)
+    stopped=finish_iteration(w,frame,skipped)
+    breaks=join_closes(&w.origins,breaks,stopped)
+   joined=common_closes(w,breaks)
+   w.closed=joined
+   scfg_sum_counted.leave(&w.index,r.count)
+   return
+ frame=start_loop(w)
+ skip=_loop_body(w,body,n,filter)
+ finish_loop(w,frame,Closed{},skip,count)
+
 // A guard takes its exit bindings through all active scopes. Normal scope exit
 // only drains the defers registered in that block, also in reverse order.
-_run_defers(w *SumWalk,mark,base,conditional uint) uses alloc:
+_run_defers(w *SumWalk,mark,base,conditional uint,skipped *Vec<DeferredExit>) uses alloc:
  depth=w.depth;outer=w.in_defer;w.in_defer=true
+ cut=w.sm.drops.cutover
+ exits=w.exits
+ if cut: w.exits=CloseExits{}
  i=w.defers.len
  while i>mark:
   i--
   st=w.sm.ctx.stmts[w.defers[i]]
-  before=w.closed
+  entry=if cut: start_defer(w) else: w.closed
   w.depth=if i>=conditional: base+1 else: base
   _=stmts_scan(w,st.a,st.b,NO)
-  joined=common_closes(w,before)
-  w.closed=joined
+  if cut:
+   // Apply the body once to the paths that reached its registration.
+   prior=CloseExits{}
+   if skipped.len!=0&&(*skipped)[skipped.len-1].index==i:
+    if previous=skipped.pop(): prior=previous.exits
+   exits=replay_defer(w,entry,exits,prior)
+  else:
+   joined=common_closes(w,entry)
+   w.closed=joined
+ if cut: w.exits=exits
  w.depth=depth;w.in_defer=outer
 
-pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
- sm=w.sm
+_guard_defers(w *SumWalk) uses alloc:
+ // Only the guard edge enters this drain. Leave earlier exits for their own scopes.
+ use skipped=vec.new<DeferredExit>()
+ if !w.sm.drops.cutover:
+  _run_defers(w,0,0,NO,&skipped)
+  return
+ pending=w.exits;count=w.exit_count;transfers=w.loop_transfers
+ w.exits=CloseExits{}
+ _run_defers(w,0,0,NO,&skipped)
+ if inner=w.exits.function:
+  joined=common_closes(w,inner)
+  w.closed=joined
+ w.exits=pending;w.exit_count=count;w.loop_transfers=transfers
+
+pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
  last=SumMask{}
  mark=w.defers.len
  conditional=NO
  registered=NO
  w.depth++
- if filter!=NO: _=expr_masks(w,filter)
+ cut=w.sm.drops.cutover
+ outer_exits=w.exits
+ if cut: w.exits=CloseExits{}
+ use skipped=vec.new<DeferredExit>()
  for i..n:
-  sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind;before=w.closed
+  if w.index.depth!=0&&w.closed.unreachable: break
+  sm=w.sm;sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind
+  prior=w.closed
   is_t=res_ty!=NO&&res_ty!=T_VOID&&i+1==n
   last=SumMask{}
   if k==SK_EXPR:
@@ -120,7 +202,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    ve=if k==SK_DECL: st.b else: st.a
    if ve!=NO:
     si=sm.sinfo[sid];m=payload_masks(w,ve,si.var_ty)
-    if k==SK_USE&&si.extra!=NO&&sm.is_ptr(si.var_ty):
+    if k==SK_USE&&si.extra!=NO&&w.sm.is_ptr(si.var_ty):
      if is_direct_param(w,ve): mark_effect(w,m,SLOT_CLOSE|SLOT_MUTATE,ve)
      close_path(w,ve,m,SumMask{},0,true)
     scfg_nested.bind_mask(w,si.var_id,m)
@@ -131,53 +213,76 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    m=expr_masks(w,st.a)
    record_incdec(w,st.a,_inline_write_mask(w,st.a,m))
   elif k in SK_RETURN,SK_FAIL,SK_GUARD:
-   if k==SK_GUARD {_=expr_masks(w,st.a);before=w.closed}
    exit=exit_operand(st)
+   truth ?bool=none
+   if k==SK_GUARD:
+    _=expr_masks(w,st.a);truth=scfg_sum_counted.truth(w.sm,&w.index,st.a)
+    if truth??false: continue
+   before=w.closed
    if exit.value!=NO:
     use saved=guard_locals(w,k==SK_GUARD)
-    if exit.returns {pm=payload_masks(w,exit.value,sm.fns[w.fid].ret);record_return(w,pm)} else {_=expr_masks(w,exit.value)}
+    if exit.returns {pm=payload_masks(w,exit.value,w.sm.fns[w.fid].ret);record_return(w,pm)} else {_=expr_masks(w,exit.value)}
     if k==SK_GUARD:
+     completed=false
      if !w.in_defer&&w.defers.len!=0:
       for lid..saved.len:
        if w.loc[lid]!=saved[lid]:
         // Every pending body runs on this exit, even after an earlier guard.
-        _run_defers(w,0,0,NO)
+        _guard_defers(w)
+        completed=cut
         break
-     record_guard_exit(w,before,&saved)
-     continue
+     record_guard_exit(w,before,&saved,completed)
+     if !cut: continue
+   if cut&&k==SK_GUARD:
+    if exit.value==NO:
+     if st.b in GK_BREAK,GK_CONT: record_transfer(w,st.b==GK_CONT)
+     elif st.b in GK_RETURN,GK_FAIL: record_exit(w)
+    if !(truth??true): w.closed=dead_close()
+    continue
+   if cut: record_exit(w)
+  elif cut&&(k in SK_BREAK,SK_CONT): record_transfer(w,k==SK_CONT)
   elif k==SK_IF: last=if_masks(w,st.a,if is_t: res_ty else: NO)
   elif k==SK_WHILE:
+   condition=sm.ctx.exprs[st.a]
+   known=if cut&&condition.kind==EK_BOOL: condition.flag elif st.flag: none else: scfg_sum_counted.truth(sm,&w.index,st.a)
+   if !(known??true) {_=expr_masks(w,st.a);continue}
+   frame=if cut: start_loop(w) else: CloseRegion{}
    m=expr_masks(w,st.a)
-   if st.flag&&sid<sm.sinfo.len: scfg_nested.bind_mask(w,sm.sinfo[sid].var_id,m)
+   tested=if known??false: dead_close() else: w.closed
+   if st.flag&&sid<w.sm.sinfo.len:
+    lid=w.sm.sinfo[sid].var_id;scfg_nested.bind_mask(w,lid,m)
    _=stmts_scan(w,st.b,st.c,NO)
+   if cut: finish_loop(w,frame,tested,dead_close(),none)
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
    _=expr_masks(w,st.a)
    if k==SK_FOR_RANGE: _=expr_masks(w,st.b)
-   // Evaluate an empty array's source but skip its filter and body.
-   if !w.sm.drops.cutover||!scfg_lower_loop.empty_array(w.sm,sid):
-    _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
+   _for_body(w,sid)
   elif k==SK_MATCH:
    last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
   elif k==SK_DEFER:
    w.cur.has_defer=true
    if registered==NO: registered=w.exit_count
-   // A prior exit can skip this registration, so its assignments must join.
    if registered!=w.exit_count&&conditional==NO: conditional=w.defers.len
+   if cut&&(w.exits.function!=none||w.exits.breaks!=none||w.exits.continues!=none):
+    skipped.push(DeferredExit{w.defers.len w.exits});w.exits=CloseExits{}
    w.defers.push(sid)
   elif k==SK_TRUST:
    m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO)
    if is_t: last=m
   elif k==SK_WITH:
-   m=expr_masks(w,st.a);lid=sm.sinfo[sid].var_id
+   m=expr_masks(w,st.a);lid=w.sm.sinfo[sid].var_id
    scfg_nested.bind_mask(w,lid,m)
   elif k==SK_UNPACK:
-   m=expr_masks(w,st.c);ui=sm.sinfo[sid]
+   m=expr_masks(w,st.c);ui=w.sm.sinfo[sid]
    if ui.var_id!=NO:
-    for j..ui.extra {lid=sm.tids[ui.var_id+j];scfg_nested.bind_mask(w,lid,m)}
-  close_branch(w,st,before)
-  if i+1<n&&w.sm.drops.cutover&&return_flow.function_result_exits(w.sm,s+i,1): break
+    for j..ui.extra {lid=w.sm.tids[ui.var_id+j];scfg_nested.bind_mask(w,lid,m)}
+  if !cut: close_branch(w,w.sm.ctx.stmts[sid],prior)
+  elif return_flow.function_result_exits(w.sm,s+i,1) {w.closed=dead_close();break}
  w.depth--
  if w.defers.len>mark:
-  _run_defers(w,mark,w.depth,conditional)
+  _run_defers(w,mark,w.depth,conditional,&skipped)
   w.defers.truncate(mark)
+ if cut:
+  joined=merge_exits(w,outer_exits,w.exits)
+  w.exits=joined
  last

@@ -2,15 +2,20 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*; import scfg_sum_path.*; import scfg_slots.*; import std/vec; import drop_live
 import scfg_sum_stability;import safety_util
 
-pkg common_closes(w *SumWalk, prior Closed) Closed uses alloc:
- Closed{low=prior.low&w.closed.low high=intersect_sources(&w.origins,prior.high,w.closed.high)
-  pending=prior.pending|w.closed.pending pending_high=join_sources(&w.origins,prior.pending_high,w.closed.pending_high)}
+import scfg_sum_transfer
+
+pkg common_closes(w *SumWalk,prior Closed) Closed uses alloc:
+ scfg_sum_transfer.join_closes(&w.origins,prior,w.closed)
 
 _closes_at_exit(w *SumWalk) Closed uses alloc:
- if w.exit_count!=0: common_closes(w,w.exits) else: w.closed
+ final=w.closed
+ if prior=w.exits.function: final=common_closes(w,prior)
+ if done=w.completed: return scfg_sum_transfer.join_closes(&w.origins,final,done)
+ final
 
 pkg finish_closes(w *SumWalk) uses alloc:
  closed=_closes_at_exit(w)
+ if closed.unreachable: return
  bits=closed.pending|if closed.pending_high.end==0: 0 else: 1<<63
  if bits!=0:
   mark_effect(w,SumMask{b=bits high=closed.pending_high},SLOT_CLOSE)
@@ -40,8 +45,7 @@ pkg exit_operand(st Stmt) ExitOperand:
 pkg guard_locals(w *SumWalk, guarded bool) Vec<SumMask> uses alloc:
  if guarded: vec.from(w.loc.as_const_slice()) else: vec.new<SumMask>()
 
-_record_exit(w *SumWalk) uses alloc:
- w.exits=_closes_at_exit(w);w.exit_count++
+_record_exit(w *SumWalk) uses alloc: scfg_sum_transfer.record_exit(w)
 
 pkg propagate_exit(w *SumWalk, eid, inner uint, caught bool=false) uses alloc:
  if (if caught: w.sm.einfo[eid].r3!=0 else: drop_live.try_can_exit(w.sm,eid,inner)): _record_exit(w)
@@ -161,8 +165,8 @@ pkg requirement_supported(w *SumWalk, eid uint) bool uses alloc:
  _record_exit(w)
  false
 
-pkg record_guard_exit(w *SumWalk, before Closed, saved const *Vec<SumMask>) uses alloc:
- _record_exit(w)
+pkg record_guard_exit(w *SumWalk,before Closed,saved const *Vec<SumMask>,completed bool) uses alloc:
+ scfg_sum_transfer.record_exit(w,completed)
  for lid..saved.len { w.loc[lid]=saved[lid] }
  w.closed=before
 
@@ -187,7 +191,7 @@ pkg pending_close(w *SumWalk,base uint,source SumMask) bool uses alloc:
  true
 
 pkg restore_pointee(w *SumWalk,target uint) uses alloc:
- if w.closed==Closed{}: return
+ if w.closed.unreachable||(w.transfer_depth==0&&w.closed==Closed{}): return
  sm=w.sm;e=sm.ctx.exprs[target]
  if e.kind!=EK_DEREF||!is_direct_param(w,e.a)||!is_owns_ty(sm,sm.einfo[target].ty): return
  ei=sm.einfo[e.a]
@@ -200,6 +204,7 @@ pkg restore_pointee(w *SumWalk,target uint) uses alloc:
  else:
   w.closed.high=exclude_slot(&w.origins,w.closed.high,slot)
   w.closed.pending_high=exclude_slot(&w.origins,w.closed.pending_high,slot)
+ scfg_sum_transfer.record_restore(w,slot)
 
 _add(w *SumWalk, edge ScfgClosePath) uses alloc:
  for old in w.sum.close_paths[w.fid] { if old==edge: return }
@@ -223,8 +228,12 @@ pkg cleanup_field(w *SumWalk, field uint):
 
 // Resolve projected closes at the caller, including the selected callback.
 pkg union_closes(w *SumWalk, a,b Closed) Closed uses alloc:
- Closed{low=a.low|b.low high=join_sources(&w.origins,a.high,b.high)
-  pending=a.pending|b.pending pending_high=join_sources(&w.origins,a.pending_high,b.pending_high)}
+ if a.unreachable: return a
+ high=join_sources(&w.origins,a.high,b.high)
+ pending_high=join_sources(&w.origins,a.pending_high,b.pending_high)
+ a.low|=b.low;a.high=high
+ a.pending|=b.pending;a.pending_high=pending_high
+ a
 
 pkg close_path(w *SumWalk, eid uint, source, invoked SumMask, arg uint, definite bool) uses alloc:
  effect=close_path_effect(w,eid,source,invoked,arg,definite); w.closed=union_closes(w,w.closed,effect)

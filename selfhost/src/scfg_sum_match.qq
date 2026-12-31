@@ -1,4 +1,5 @@
 /// Preserve checked enum payload origins in interprocedural summaries.
+import return_flow
 import ast.*;import tys.*;import scfg_sum_path.*;import scfg_sum_util.*;import std/vec;import scfg_sum;import scfg_sum_close;import patterns;import safety_util;import scfg_ir
 
 struct EnumSelection:
@@ -103,11 +104,16 @@ pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
  use empty=vec.new<SumMask>()
  for i..n:
   w.closed=entry
-  arm=sm.ctx.arms[start+i];_bind(w,scrut,arm,input,NO,&empty)
+  arm=w.sm.ctx.arms[start+i];_bind(w,scrut,arm,input,NO,&empty)
   value=scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
   out=sum_join(w,out,value)
   common=if i==0: w.closed else: scfg_sum_close.common_closes(w,common)
  // An uncovered case can skip both a close and a replacement.
  w.closed=common
- if common!=entry&&!safety_util.match_is_exhaustive(sm,sm.einfo[scrut].ty,start,n): w.closed=scfg_sum_close.common_closes(w,entry)
+ if common!=entry:
+  sty=w.sm.einfo[scrut].ty
+  covered=if w.sm.drops.cutover&&sty<w.sm.tys.len: return_flow.exhaustive(w.sm,sty,start,n) else: safety_util.match_is_exhaustive(w.sm,sty,start,n)
+  if !covered:
+   joined=scfg_sum_close.common_closes(w,entry)
+   w.closed=joined
  out

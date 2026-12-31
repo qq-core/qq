@@ -33,8 +33,10 @@ def check(pair, path, fmt, cutover):
                               env={**os.environ, "QQ_STD": str(ROOT / "std")}, capture_output=True, timeout=30)
                for binary in pair]
     a, b = results
-    assert (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (a, b)
-    assert not a.stderr, a.stderr
+    if (a.returncode, a.stdout, a.stderr) != (b.returncode, b.stdout, b.stderr):
+        raise AssertionError((a, b))
+    if a.stderr:
+        raise AssertionError(a.stderr)
     return a
 
 
@@ -57,7 +59,8 @@ def main():
                 data = json.loads(result.stdout)
                 if cutover:
                     check_report(data, result.returncode, require_solver_work=True)
-                assert (result.returncode, data["ok"]) == (int(bool(sites)), not sites), (name, data)
+                if (result.returncode, data["ok"]) != (int(bool(sites)), not sites):
+                    raise AssertionError((name, data))
                 expected = []
                 for line, col, binding_col in sites:
                     row = dict(level="error", code="E122", file=path.name, line=line, col=col, msg=HINT)
@@ -65,13 +68,16 @@ def main():
                         where = dict(file=path.name, line=line, col=binding_col)
                         row.update(binding=where)
                     expected.append(row)
-                assert data.get("errors", []) == expected, (name, cutover, data.get("errors"))
+                if data.get("errors", []) != expected:
+                    raise AssertionError((name, cutover, data.get("errors")))
             if name == "same_line":
                 compact = check(pair, path, "--compact", True)
-                assert compact.returncode == 1, compact
-                assert [line.strip().split(" E122 ", 1)[0] for line in compact.stdout.decode().splitlines()
-                        if " E122 " in line] == ["1:38", "1:59"], compact.stdout
-                assert compact.stdout.count(HINT.encode()) == 2, compact.stdout
+                if compact.returncode != 1:
+                    raise AssertionError(compact)
+                locations = [line.strip().split(" E122 ", 1)[0] for line in compact.stdout.decode().splitlines()
+                             if " E122 " in line]
+                if locations != ["1:38", "1:59"] or compact.stdout.count(HINT.encode()) != 2:
+                    raise AssertionError(compact.stdout)
             count += 1
     print(f"Temporary view diagnostics passed {count}/{count} paired ordinary and cutover cases")
     return 0
