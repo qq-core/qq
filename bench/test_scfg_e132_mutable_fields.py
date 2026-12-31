@@ -44,6 +44,7 @@ probe(s *State) uses alloc:
  handle(&s.left,&s.right)
 """, True
     yield from increment_fields()
+    yield from field_addresses()
 
 
 def increment_fields():
@@ -69,3 +70,34 @@ struct State: code Assembler, ro Buf
 probe(g *State):
  handle(&g.code,&g.code.pos)
 """, True
+
+
+def field_addresses():
+    head = """struct Pair: x,y uint
+copy(dst *uint,src const *uint): *dst=*src
+"""
+    local = head + "probe():\n r=Pair{}\n"
+    array = head + "struct Cells: items Pair[2]\nprobe():\n r=Cells{}\n"
+    saved = array + " q=&r.items[1]\n"
+    for name, prefix, base, ptr in (
+        ("record", local, "r", "&r"),
+        ("element", array, "r.items[1]", "&r.items[1]"),
+        ("saved", saved, "r.items[1]", "q"),
+    ):
+        loop = prefix + ' for f in Pair.fields:\n  if f.name=="x":'
+        for field in "xy":
+            same = field == "x"
+            other = f"&{base}.{field}"
+            yield f"reflect_{name}_{field}", loop + f" copy(f.ptr({ptr}),{other})\n", (19,) if same else False
+            yield f"address_{name}_{field}", prefix + f" copy({other},&({ptr}).x)\n", same
+
+    yield "address_deref", local + " copy(&(*(&r)).x,&r.y)\n", False
+    yield "address_rebind", saved + " q=&r.items[0]\n copy(&q.x,&r.items[0].x)\n", True
+    yield "address_indirect", head + """struct Holder: left,right *Pair
+probe(r Holder):
+ copy(&(&r).left.x,&r.right.x)
+""", True
+
+    fields = head + "struct Holder: left,right Pair[2]\nprobe(r Holder):\n"
+    for side in ("left", "right"):
+        yield f"address_arrays_{side}", fields + f" copy(&(*(&r)).left[0].x,&r.{side}[0].x)\n", side == "left"

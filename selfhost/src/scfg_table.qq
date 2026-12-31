@@ -171,15 +171,15 @@ _address(sm *Sema,expr,fields uint) Address:
   ex=sm.ctx.exprs[id]
   if ex.kind==EK_IDENT: break
   if !(ex.kind in EK_FIELD,EK_INDEX)||ex.a>=sm.einfo.len: return Address{EXTERNAL,NO}
-  bt=sm.einfo[ex.a].ty
+  base=scfg_table_path.field_base(sm,id);bt=sm.einfo[base].ty
   if bt>=sm.tys.len: return Address{EXTERNAL,NO}
   if ex.kind==EK_INDEX:
    // An array can itself live behind a pointer field.
    if sm.tys[bt].kind==K_PTR||(sm.tys[bt].kind!=K_ARRAY&&sm.vec_buf_elem(bt)==NO): return Address{EXTERNAL,NO}
-  elif sm.tys[bt].kind==K_PTR&&!(sm.einfo[ex.a].rk in RK_LOCAL,RK_GLOBAL,RK_SELF):
+  elif sm.tys[bt].kind==K_PTR&&!(sm.einfo[base].rk in RK_LOCAL,RK_GLOBAL,RK_SELF):
    if id!=leaf: return Address{EXTERNAL,NO}
    return Address{_storage_type(sm,sm.einfo[leaf].ty),leaf}
-  id=ex.a
+  id=base
  ty=sm.einfo[leaf].ty
  if fields!=NO&&ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT:
   record=sm.structs[sm.tys[ty].a];bits=0
@@ -252,9 +252,9 @@ pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef uses alloc:
   depth++;ex=sm.ctx.exprs[cur]
   if ex.kind==EK_FIELD:
    if ex.a>=sm.einfo.len||sm.einfo[cur].rk!=RK_FIELD: return ScfgSlotRef{}
-   ty=sm.einfo[ex.a].ty
+   cur=scfg_table_path.field_base(sm,cur);ty=sm.einfo[cur].ty
    if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return ScfgSlotRef{}
-   cur=ex.a;continue
+   continue
   if ex.kind!=EK_INDEX||ex.a>=sm.einfo.len||ex.b>=sm.ctx.exprs.len: return ScfgSlotRef{}
   ix=sm.ctx.exprs[ex.b];bt=sm.einfo[ex.a].ty
   if ix.kind!=EK_INT||bt>=sm.tys.len: return ScfgSlotRef{}

@@ -9,7 +9,21 @@ pkg string_vector(sm *Sema,base uint) bool:
  ty=sm.einfo[base].ty
  ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_STR
 
-struct FieldPath: leaf,n uint
+struct FieldPath: leaf,n,base uint
+
+// Selecting a field cancels the address of its record. A pointer
+// loaded from storage stays a separate projection.
+pkg field_base(sm *Sema,field uint) uint:
+ ex=sm.ctx.exprs[field];base=ex.a
+ if ex.kind!=EK_FIELD||!sm.drops.cutover||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return base
+ addr=if sm.ctx.exprs[base].kind==EK_DEREF: sm.ctx.exprs[base].a else: base
+ if addr>=sm.ctx.exprs.len||addr>=sm.einfo.len||sm.ctx.exprs[addr].kind!=EK_ADDROF: return base
+ inner=sm.ctx.exprs[addr].a;ty=sm.einfo[addr].ty
+ if inner>=sm.einfo.len||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return base
+ rec=sm.tys[ty].a
+ if rec>=sm.tys.len||sm.tys[rec].kind!=K_STRUCT||sm.einfo[inner].ty!=rec: return base
+ if addr!=base&&sm.einfo[base].ty!=rec: return base
+ inner
 
 // Only traverse inline fields. A pointer may supply the root but a pointer
 // loaded from a field can lead back into a different part of the aggregate.
@@ -25,21 +39,27 @@ _fields(sm *Sema,id uint,path *FieldPath,indexed bool=false) bool uses alloc:
  while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
   ex=sm.ctx.exprs[id];ei=sm.einfo[id]
   if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD: return false
-  bt=sm.einfo[ex.a].ty
+  base=field_base(sm,id);bt=sm.einfo[base].ty
   if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
   t=sm.tys[bt]
   if t.kind==K_PTR:
-   if !(sm.einfo[ex.a].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
+   if !(sm.einfo[base].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
   elif t.kind!=K_STRUCT: return false
-  path.n++;id=ex.a
+  path.n++;id=base
  if id>=sm.einfo.len: return false
- // The caller has matched the element. Compare only its inline fields.
- if indexed: return path.n!=0&&id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_INDEX
+ // The caller separately matches the element or its saved address.
+ path.base=id
+ if indexed: return path.n!=0&&id<sm.ctx.exprs.len&&(sm.ctx.exprs[id].kind==EK_INDEX||
+  sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL&&pointer_expr(sm,id))
  // An unqualified receiver or use field is the first path component.
  root=sm.einfo[id]
  if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
  if !(root.rk in RK_SELF_FIELD,RK_WITH_FIELD): return false
  path.n++;true
+
+pkg field_pointer(sm *Sema,id uint) uint uses alloc:
+ path=FieldPath{}
+ if _fields(sm,id,&path,true)&&sm.ctx.exprs[path.base].kind==EK_IDENT: path.base else: NO
 
 pkg has_path(sm *Sema,id uint) bool uses alloc:
  path=FieldPath{}
@@ -61,9 +81,9 @@ pkg disjoint_fields(sm *Sema,left,right uint,indexed bool=false) bool uses alloc
  x=FieldPath{};y=FieldPath{}
  if !_fields(sm,left,&x,indexed)||!_fields(sm,right,&y,indexed): return false
  // Compare fields at equal depth. A prefix still overlaps.
- while x.n>y.n {x.leaf=sm.ctx.exprs[x.leaf].a;x.n--}
- while y.n>x.n {y.leaf=sm.ctx.exprs[y.leaf].a;y.n--}
+ while x.n>y.n {x.leaf=field_base(sm,x.leaf);x.n--}
+ while y.n>x.n {y.leaf=field_base(sm,y.leaf);y.n--}
  for i..x.n:
   if sm.einfo[x.leaf].r2!=sm.einfo[y.leaf].r2: return true
-  x.leaf=sm.ctx.exprs[x.leaf].a;y.leaf=sm.ctx.exprs[y.leaf].a
+  x.leaf=field_base(sm,x.leaf);y.leaf=field_base(sm,y.leaf)
  false

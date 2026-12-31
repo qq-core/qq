@@ -43,9 +43,12 @@ pkg projected_key(sm *Sema,fn_id,eid uint) uint:
 // A method on a copied pointer can change the record without replacing
 // the pointer. Only a lookup of the pointer value can ignore those writes.
 pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint,pointer bool=false,window bool=false) uint:
+ if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): return NO
+ _binding(sm,cfg,id,local,pointer,window)
+
+_binding(sm *Sema,cfg const *Scfg,id,local uint,pointer,window bool) uint:
  ty=sm.einfo[id].ty
  indirect=pointer&&ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
- if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): return NO
  id=NO
  for o in cfg.ops:
   if !window&&!indirect&&o.kind==SC_CALL&&root_key(cfg,o.place)==local: return NO
@@ -94,8 +97,47 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
  if scfg_table.inline_address(sm,id): id else: NO
 
+// A reborrow can retain the fields after an index in its physical key.
+// Match that suffix only on the same inline array, never on a loaded view.
+_element_slot(sm *Sema,id,base,key,target uint) bool:
+ if target==key: return true
+ if key_root_only(target)!=key_root_only(key)||(target & (1<<52))!=0: return false
+ if key_root_kind(key)!=SC_ROOT_LOCAL||sm.tys[sm.einfo[base].ty].kind!=K_ARRAY: return false
+ tag=key_field_tag(target)
+ cur=sm.ctx.exprs[id].a
+ while cur<sm.einfo.len&&cur<sm.ctx.exprs.len&&sm.ctx.exprs[cur].kind==EK_FIELD:
+  if tag==0||last_field(tag)!=sm.einfo[cur].r2: return false
+  tag=parent_tag(tag);cur=scfg_table_path.field_base(sm,cur)
+ tag==key_field_tag(key)
+
+// Borrowing a field marks its root addressed. Check the whole pointer
+// binding and require one live physical address of that exact array element.
+_saved_field(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint,other scfg_table.ScfgSlotRef) bool uses alloc:
+ if st.saturated||!sm.drops.cutover||!scfg_table.inline_address(sm,id): return false
+ ptr=scfg_table_path.field_pointer(sm,id)
+ if ptr==NO||sm.tys[sm.einfo[other.base].ty].kind!=K_ARRAY: return false
+ local=ident_key(sm,cfg.fn_id,ptr);key=scfg_alias.expr_place_key(sm,cfg.fn_id,other.base)
+ if key_root_kind(local)!=SC_ROOT_LOCAL||key_root_kind(key)!=SC_ROOT_LOCAL||saturated_path(key): return false
+ pid=NO
+ for d in st.deps:
+  if !dep_physical(d)||key_root_only(d.place)!=local: continue
+  if pid!=NO||d.place!=local||d.target!=key||d.kind!=1||d.flags!=0||d.gen!=0||d.storage_place==0||d.storage_tail!=0: return false
+  pid=d.storage_place-1
+ if pid>=cfg.places.len||place_key(cfg,pid)!=key: return false
+ p=cfg.places[pid]
+ if p.projection_n==0: return false
+ pr=cfg.projections[p.projection_s+p.projection_n-1]
+ if pr.kind!=SC_PROJ_INDEX: return false
+ src=_binding(sm,cfg,ptr,local,true,false)
+ if src>=sm.ctx.exprs.len||sm.ctx.exprs[src].kind!=EK_ADDROF: return false
+ if pr.origin_expr!=sm.ctx.exprs[src].a: return false
+ x=scfg_table.indexed_slot(sm,pr.origin_expr)
+ x.valid&&x.index==other.index&&sm.einfo[x.base].ty==sm.einfo[other.base].ty&&scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)==key
+
 pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey uint) bool uses alloc:
  x=scfg_table.indexed_slot(sm,a);y=scfg_table.indexed_slot(sm,b)
+ if x.valid&&!y.valid&&_saved_field(sm,cfg,st,b,x): y=x
+ elif y.valid&&!x.valid&&_saved_field(sm,cfg,st,a,y): x=y
  saved=!x.valid||!y.valid
  if saved:
   if akey!=bkey||st.saturated||key_root_kind(akey)!=SC_ROOT_PARAM||akey!=key_root_only(akey): return false
@@ -104,10 +146,19 @@ pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey ui
  if !x.valid||!y.valid: return false
  if saved&&!scfg_table.stable_input(sm,cfg,akey): return false
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)
- if (key & (1<<52))!=0||key!=scfg_alias.expr_place_key(sm,cfg.fn_id,y.base): return false
+ other=scfg_alias.expr_place_key(sm,cfg.fn_id,y.base)
+ if ((key|other) & (1<<52))!=0: return false
+ if key!=other:
+  // A borrow of the record can supply the whole root for either inline array.
+  root=key_root_only(key)
+  if saved||st.saturated||!sm.drops.cutover||root!=key_root_only(other)||keys_overlap(key,other): return false
+  if (akey!=key&&akey!=root)||(bkey!=other&&bkey!=root): return false
+  return (sm.tys[sm.einfo[x.base].ty].kind==K_ARRAY&&sm.tys[sm.einfo[y.base].ty].kind==K_ARRAY&&
+   scfg_table.inline_address(sm,a)&&scfg_table.inline_address(sm,b))
  if x.index!=y.index: return true
  // Both direct addresses must name this element. Keep separate backing
  // dependencies and saved pointers on the ordinary conflict path.
- if saved||st.saturated||!sm.drops.cutover||key!=akey||key!=bkey: return false
+ if saved||st.saturated||!sm.drops.cutover: return false
  if !scfg_table.inline_address(sm,a)||!scfg_table.inline_address(sm,b): return false
+ if !_element_slot(sm,a,x.base,key,akey)||!_element_slot(sm,b,y.base,key,bkey): return false
  scfg_table_path.disjoint_fields(sm,a,b,true)
