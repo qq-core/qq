@@ -37,6 +37,7 @@ pub(super) struct Operand {
     mutations: Vec<PlaceBorrow>,
     reads: Vec<PlaceKey>,
     arenas: Vec<PlaceKey>,
+    loop_writer: Option<ExprId>,
     arena_slot: bool,
     pub(super) call_global: bool,
 }
@@ -59,18 +60,20 @@ impl Operand {
     }
 
     fn stable_owner_name<'a>(&'a self, peer: &Self, (sc, st): (&SCtx, &State),
-        first: &'a PlaceBorrow, other: &PlaceBorrow) -> &'a str {
+        first: &'a PlaceBorrow, other: &PlaceBorrow, writer: Option<VarId>) -> &'a str {
         let (root, name, _, _) = first;
         let ordinary_local = |r: &str| r.strip_prefix('#').and_then(|r| r.parse::<VarId>().ok())
             .filter(|&v| (v as usize) < sc.vid_name.len() && sc.self_vid != Some(v));
+        if let Some(v) = writer && sc.iter_conflict(v, None, None) && let Some((_, n, ..)) = self.borrows.iter()
+            .find(|(r, _, p, k)| ordinary_local(r) == Some(v) && peer.conflicts(r, p, *k)) { return n; }
         // A projected row can be enumerated before or after its backing row.
         if other.0 != *root || self.borrows.iter().chain(&peer.borrows)
             .any(|(r, _, p, _)| !p.is_empty() || ordinary_local(r).is_none()) { return name; }
         self.borrows.iter().filter_map(|(r, n, _, k)| {
             let v = ordinary_local(r)?;
-            if st.borrows.get(&v).is_some_and(|owners| owners.iter().any(|&owner| owner != v)) { return None; }
-            peer.borrows.iter().any(|(o, _, _, l)| o == r && k.conflicts(*l)).then_some(n.as_str())
-        }).min().unwrap_or(name)
+            let view = st.borrows.get(&v).is_some_and(|owners| owners.iter().any(|&owner| owner != v));
+            (sc.lookup(n) == Some(v) && peer.conflicts(r, "", *k)).then_some((view, view && r != root, n.as_str()))
+        }).min().map_or(name, |(_, _, n)| n)
     }
 }
 
@@ -273,7 +276,7 @@ impl Checker<'_> {
     #[allow(clippy::too_many_arguments)]
     fn alias_operand(&self, (arena, sum, st): Inputs<'_>, sc: &SCtx, (id, dest): (ExprId, TyId),
         mutable: bool, receiver: bool, arena_slot: bool, known: bool) -> Operand {
-        let mut arg = Operand { arena_slot, ..Operand::default() };
+        let mut arg = Operand { loop_writer: (mutable && !sc.iter_owners.is_empty()).then_some(id), arena_slot, ..Operand::default() };
         // A write through a view record needs exclusive access to the slots,
         // while their existing string data still conflicts with another writer.
         if known && mutable && (self.writes_view_record(sum, st, id) || self.writes_view_storage(sum, st, id))
@@ -380,7 +383,8 @@ impl Checker<'_> {
                         b.first_conflict(&row.0, &row.2, row.3).map(|peer| (row, peer)))
                     && !call.is_some_and(|ctx| self.sibling_args(ctx, sc, id, i, j, &mut chain))
                 {
-                    hit = Some(a.stable_owner_name(b, (sc, st), row, peer));
+                    let writer = call.and_then(|(arena, ..)| self.with_place(arena, a.loop_writer.or(b.loop_writer)?, sc));
+                    hit = Some(a.stable_owner_name(b, (sc, st), row, peer, writer.map(|p| p.vid)));
                     pair = Some(AliasPair::Direct(i, j));
                 }
                 if hit.is_none() && !b.arena_slot {

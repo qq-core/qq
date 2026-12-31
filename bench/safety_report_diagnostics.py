@@ -25,6 +25,41 @@ get(t *Table,i uint) *Row uses alloc panic:
 """
 
 def check_diagnostic_sites(qq, seed, cwd, main, run, report):
+    # A temporary stays in the overlap after the loop. Only t is still in scope.
+    for call in ("pair(a,t)", "pair(t=t,a=a)"):
+        main.write_text("""import std/vec
+struct Span: start,len uint
+struct Role: refs str,parent Span
+struct Table: roles vec.Vec<Role>
+struct Audit: errors vec.Vec<str>
+add(a *Audit,p const *vec.Vec<str>) uses alloc: a.errors.push(p[0])
+pair(a *Audit,t *Table): _=a.errors.len
+audit(t *Table,a *Audit) uses alloc:
+ for i..2:
+  rid=t.roles[i].refs
+  pending=vec.new<str>()
+  pending.push(rid)
+  add(a,&pending)
+ """ + call + "\n")
+        for exe in filter(None, (qq, seed)):
+            errors = run("check", "--json", exe=exe, code=1)["errors"]
+            alias, = (row for row in errors if row["code"] == "E132" and row["line"] == 14)
+            if "cannot borrow 't' as mutable" not in alias["msg"]:
+                raise AssertionError(alias)
+    # Both the destination and the stored string source reach the loop variable.
+    main.write_text("""import std/vec
+struct List: items vec.Vec<str>
+add(out *List, names *vec.Vec<str>, label str) uses alloc:
+ out.items.push(names.get(0))
+ out.items.push(label)
+run(out *List, names *vec.Vec<str>) uses alloc:
+ add(out,names,"item")
+ for s in out.items.as_const_slice(): out.items.push(s)
+""")
+    for exe in filter(None, (qq, seed)):
+        alias, = (row for row in run("check", "--json", exe=exe, code=1)["errors"] if row["code"] == "E132")
+        if alias["line"] != 8 or "cannot borrow 'out' as mutable" not in alias["msg"]:
+            raise AssertionError(alias)
     # Follow private calls through a cycle and a locally supplied callback.
     # A trusted call, a user field and a forwarded callback must not explain
     # the unrelated cast in a generic function.

@@ -5,6 +5,15 @@ _backing_owner(st const *State, lid uint) bool:
  for e in st.borrows: if e.src==lid && e.own!=lid: return false
  true
 
+// An outer borrow can keep an inner temporary in the overlap after loop exit.
+// A later sibling loop can have the same block depth as the old binding.
+_retired(sc *SCtx,v uint) bool:
+ if v>=sc.born.len||sc.born[v]==0: return false
+ if sc.born[v]>sc.cloop||sc.splits.depth_of(v)>sc.splits.depth: return true
+ if sc.born[v]==sc.cloop||v>=sc.var_ty.len||sc.var_ty[v]==0||!sc.sum.is_owning_ty(sc.sm,sc.var_ty[v]-1): return false
+ for c in sc.cleanups: if (c.kind in CK_IMP,CK_RAII)&&c.bind_vid==v: return false
+ true
+
 stable_owner(sc *SCtx, st const *State, start,end uint, a,b PlaceBorrow) uint uses alloc:
  if a.rk!=b.rk: return a.rk
  // A projected row can be enumerated before or after its backing row.
@@ -15,18 +24,24 @@ stable_owner(sc *SCtx, st const *State, start,end uint, a,b PlaceBorrow) uint us
  _=lname(sc,a.rk)
  first=safety_names.label_slot(sc,a.rk)
  if first>=sc.lid_name.len||sc.lid_name[first].name.len==0: return a.rk
- hit=a.rk; name=""
+ hit=a.rk
+ label=first
+ best=3
  for i in start..end:
   x=sc.al_grps[i]
   if x.grp!=a.grp: continue
   slot=safety_names.label_slot(sc,x.rk)
-  if slot>=sc.lid_name.len: continue
+  if slot>=sc.lid_name.len||_retired(sc,x.rk): continue
+  rank=if _backing_owner(st,x.rk): 0 elif x.rk==a.rk: 1 else: 2
   candidate=sc.lid_name[slot].name
-  if candidate.len==0 || (name.len>0 && str.cmp(candidate,name)>=0) || !_backing_owner(st,x.rk): continue
+  if candidate.len==0||rank>best||(rank==best&&str.cmp(candidate,sc.lid_name[label].name)>=0): continue
   for j in start..end:
    y=sc.al_grps[j]
    if y.grp==b.grp && x.rk==y.rk && (x.is_mut||y.is_mut) && !(x.transfer&&y.transfer):
-    hit=x.rk; name=candidate; break
+    hit=x.rk
+    label=slot
+    best=rank
+    break
  hit
 
 // The field slot can distinguish its target from other owners reachable by the wrapper.
@@ -47,4 +62,32 @@ pkg stored_pointer_owner(sc *SCtx, st *State, id,start,i,j uint) uint uses alloc
   for l in start..sc.al_grps.len:
    b=sc.al_grps[l]
    if b.grp==j && b.rk==root && b.pid==0 && (a.is_mut||b.is_mut) && !(a.transfer&&b.transfer): return root
+ NO
+
+// Resolve the writer in source order, accounting for an explicit receiver and borrowed views.
+pkg loop_writer(sc *SCtx,id,first,second uint) uint uses alloc:
+ sm=sc.sm;ctx=sm.ctx;call=ctx.exprs[id]
+ if call.kind!=EK_CALL: return NO
+ cal=sm.einfo[call.a]
+ method=cal.rk in RK_METHOD,RK_IFACE_CALL
+ closure=!method&&cal.ty!=NO&&sm.tys[cal.ty].kind==K_CLOSURE
+ for group in [first,second]:
+  arg=NO
+  if (method||closure)&&group==0:
+   if closure: arg=call.a
+   else:
+    if cal.rk==RK_METHOD&&(cal.r2!=0||sc.sum.mut_self[cal.r1]==0): continue
+    if ctx.exprs[call.a].kind!=EK_FIELD: return NO
+    arg=ctx.exprs[call.a].a
+  else:
+   i=if method||closure: group-1 else: group
+   if i>=ctx.explicit_args(&call): continue
+   arg=ctx.cargs[call.d+i].val
+   pi=safety_util.arg_to_param(sm,id,i)
+   if !safety_alias.call_arg_is_mut(sm,call.a,pi):
+    if !sc.sum.is_move_expr(sm,arg): continue
+    pt=view_coerce.view_param_type(sm,arg,call.a,pi)
+    if pt!=NO&&view_coerce.is_borrowed_view(sm,arg,pt): continue
+  p=safety_borrow.extract_var_path(sc,safety_util.unwrap_addr(ctx,arg))
+  return if p.ok: p.vid else: NO
  NO

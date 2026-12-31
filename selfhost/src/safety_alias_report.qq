@@ -25,6 +25,20 @@ _owned_call(sm const *Sema,id uint) bool:
 _before(first,second,i,j uint) bool:
  first<i || (first==i && second<j)
 
+// A collection can hold views from another parameter. Prefer the loop writer
+// only when its own access overlaps the other operand in this same pair.
+_pair_owner(sc *SCtx,st *State,id,start,end uint,a,b PlaceBorrow) uint uses alloc:
+ if sc.iter_own.len!=0&&a.rk==b.rk:
+  root=safety_alias_name.loop_writer(sc,id,a.grp,b.grp)
+  if root!=NO&&root!=sc.self_vid&&safety_index.iter_conflict(sc,root,0,NO):
+   for i in start..end:
+    x=sc.al_grps[i]
+    if x.grp!=a.grp||x.rk!=root: continue
+    for j in start..end:
+     y=sc.al_grps[j]
+     if y.grp==b.grp&&y.rk==root&&_direct(sc,x,y,false): return root
+ safety_alias_name.stable_owner(sc,st,start,end,a,b)
+
 _direct(sc *SCtx,a,b PlaceBorrow,overlap_copy bool) bool:
  if a.grp==b.grp || !(a.is_mut || b.is_mut): return false
  if (a.transfer && b.transfer) || (overlap_copy && a.grp==0 && b.grp==1): return false
@@ -108,7 +122,7 @@ pkg aliasing(sc *SCtx, st *State, id, gm, mm, rm, am, amask uint, arena_slot *Ve
     b=sc.al_grps[j]
     // Two transfers report E123. Only memcpy allows overlapping source and destination.
     if _direct(sc,a,b,overlap_copy) && !safety_split.sibling_args(sc,st,id,a.grp,b.grp,&chain):
-     best.owner=if a.rk==safety_glob.RK_GLOB_ANY: b.rk else: safety_alias_name.stable_owner(sc,st,gm,gn,a,b)
+     best.owner=if a.rk==safety_glob.RK_GLOB_ANY: b.rk else: _pair_owner(sc,st,id,gm,gn,a,b)
      if best.owner!=NO { best.first=a.grp; best.second=b.grp }
      break
    if best.owner!=NO: break
