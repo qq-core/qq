@@ -109,12 +109,20 @@ Selector<T>.add(capacity uint) Sender<T> uses alloc sync:
  tx
 
 Selector<T>._scan(live *bool) ?Selected<T> uses sync:
- for _.._inputs.len:
-  i=if _next==_inputs.len: 0 else: _next
-  _next=i+1
+ n=_inputs.len
+ i=_next
+ for scan..n:
+  if i==n: i=0
   // Check shutdown first. A final send between these reads must still be observed.
-  if !*live&&!_inputs[i].is_closed(): *live=true
-  if value=_inputs[i].try_recv(): return Selected<T>{index=i =value}
+  q=_inputs[i]._end.as_ref().queue.as_ref()
+  if !*live&&!q.is_closed(): *live=true
+  // Only this selector receives. A positive length can include an unfinished send.
+  if scan==0||q.len_approx()!=0:
+   if value=q.try_recv():
+    _next=i+1
+    return Selected<T>{index=i =value}
+  i++
+ _next=i
  none
 
 /// Try each input once, starting after the last value returned. Return none if none is ready.
