@@ -66,25 +66,48 @@ _check_if_initializer(fc *FnCtx,ex Expr,sid,i,id,ft uint,value Expr):
  ccall.check_initializer(fc,id,ft,value.file,value.line,value.col)
  if mark<ctx.diags.len:
   hint=if quiet: _shorthand(fc,ex,value,sid,i) else: before
-  if h=hint: _append_shorthand_hint(fc,h,mark)
+  if h=hint: _append_shorthand_hint(fc.sm,h,mark,value,ft)
  if before!=none:
   ctx.quiet=false
   for j in mark..ctx.diags.len: diag_columns.print_error(ctx,j)
 
-struct _Shorthand: at SourceLoc,name str,end,bol,stmt uint
+struct _Shorthand: name str,end,bol,stmt,ty uint
 
-_append_shorthand_hint(fc *FnCtx,h _Shorthand,mark uint):
+_append_shorthand_hint(sm *Sema,h _Shorthand,mark uint,value Expr,ft uint):
  // A branch-local binding has no value before this assignment.
- if fc.sm.sinfo[h.stmt].is_new: return
- ctx=fc.sm.ctx
+ if sm.sinfo[h.stmt].is_new: return
+ ctx=sm.ctx
+ st=ctx.stmts[h.stmt]
+ left=sm.einfo[st.a].ty;right=sm.einfo[st.c].ty
+ if (left in NO,T_ERR)||(right in NO,T_ERR)||(h.ty in NO,T_ERR)||!sm.can_widen(left,ft)||!sm.can_widen(right,h.ty): return
+ col=_shorthand_column(sm,value,h.stmt)
+ // A mismatch in another arm would remain after inserting the comma.
  for j in mark..ctx.diags.len:
   d=ctx.diags[j]
-  if (d.code=="E116"&&d.file==h.at.file&&d.line==h.at.line&&d.col==h.at.col&&
-   str.starts_with(d.msg,"incompatible branch types: expected '")&&str.ends_with(d.msg,"', got 'void'")):
+  if d.code=="E116"&&(d.file!=value.file||d.line!=value.line||(d.col!=col&&d.col!=st.col)): return
+ prefix=if col==value.col: "type mismatch: expected '" else: "incompatible branch types: expected '"
+ for j in mark..ctx.diags.len:
+  d=ctx.diags[j]
+  if (d.code=="E116"&&d.file==value.file&&d.line==value.line&&d.col==col&&
+   str.starts_with(d.msg,prefix)&&str.ends_with(d.msg,"', got 'void'")):
    msg=f"{d.msg}. If '={h.name}' is a record field, add a comma before it"
    text=ctx.sp.take(&msg)
    ctx.diags[j].msg=text
    return
+
+// Follow the inline else chain after type checking has resolved exiting calls.
+_shorthand_column(sm *Sema,value Expr,stmt uint) uint:
+ col=value.col;id=value.a
+ while true:
+  d=sm.ctx.ifs[id]
+  sid=sm.ctx.ids[d.eb_s];st=sm.ctx.stmts[sid]
+  exits=safety_util.block_exits(sm,d.th_s,d.th_n)
+  for i..d.el_n:
+   el=sm.ctx.elifs[d.el_s+i]
+   exits=exits&&safety_util.block_exits(sm,el.b_s,el.b_n)
+  if !exits: col=st.col
+  if sid==stmt: return col
+  id=if st.kind==SK_IF: st.a else: sm.ctx.exprs[st.a].a
 
 _shorthand(fc *FnCtx,ex,value Expr,sid,i uint) ?_Shorthand:
  ctx=fc.sm.ctx
@@ -107,6 +130,7 @@ _shorthand(fc *FnCtx,ex,value Expr,sid,i uint) ?_Shorthand:
  if si.module!=NO&&si.module!=fc.module&&ctx.fields[ctx.decls[si.decl_idx].c+slot].readonly: return none
  use occupied=_field_order(fc,ex,sid)
  for j in occupied: if j==slot: return none
+ h.ty=sm.sfields[si.f_s+slot].ty
  h
 
 _else_assignment(ctx const *Ctx,raw str,id,file,line uint) ?_Shorthand:
@@ -131,7 +155,7 @@ _shorthand_rhs(ctx const *Ctx,raw str,stmt uint) ?_Shorthand:
  if start<2||start<rhs.col-1||raw[start-1]!='='||!(raw[start-2] in ' ','\t'): return none
  bol=start-(rhs.col-1)
  if bol>0&&raw[bol-1]!='\n': return none
- _Shorthand{at=SourceLoc{st.file st.line st.col},name=rhs.s,end=start+rhs.s.len,bol,stmt}
+ _Shorthand{name=rhs.s,end=start+rhs.s.len,bol,stmt}
 
 // Only trivia can intervene between the shorthand and the next field or delimiter.
 _record_tail(s str) str:

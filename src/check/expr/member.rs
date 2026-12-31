@@ -187,10 +187,14 @@ impl Checker<'_> {
                 let mark = self.diags.items.len();
                 self.check_initializer(arena, ctx, lf.value, Some(ft), fspan);
                 if ctx.report && ft != self.types.void && ft != self.types.error && mark < self.diags.items.len()
-                    && let Some((at, name)) = self.record_shorthand(arena, ctx, sid, fields, source_i)
+                    && let Some((at, assignment, name)) = self.record_shorthand(arena, ctx, sid, fields, source_i, ft)
+                    // A mismatch in another arm would remain after inserting the comma.
+                    && !self.diags.items[mark..].iter().any(|d| d.code == "E116" &&
+                        (d.span.file != at.file || d.span.start != at.start && d.span.start != assignment.start))
                     && let Some(diag) = self.diags.items[mark..].iter_mut().find(|d| {
+                        let prefix = if at.start == fspan.start { "type mismatch: expected '" } else { "incompatible branch types: expected '" };
                         d.code == "E116" && d.span.file == at.file && d.span.start == at.start
-                            && d.msg.starts_with("incompatible branch types: expected '") && d.msg.ends_with("', got 'void'")
+                            && d.msg.starts_with(prefix) && d.msg.ends_with("', got 'void'")
                     })
                 {
                     use std::fmt::Write as _;
@@ -201,33 +205,40 @@ impl Checker<'_> {
         st
     }
 
-    fn record_shorthand<'a>(&self, arena: &'a Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField], i: usize)
-        -> Option<(Span, &'a str)> {
+    fn record_shorthand<'a>(&self, arena: &'a Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField], i: usize, ft: TyId)
+        -> Option<(Span, Span, &'a str)> {
         use crate::ast::Stmt;
-        let (Expr::IfExpr { else_body, .. }, root) = arena.get_expr(fields[i].value) else { return None };
+        let (Expr::IfExpr { then_body, elifs, else_body, .. }, root) = arena.get_expr(fields[i].value) else { return None };
         let file = self.sm.files.get(root.file.0 as usize)?;
         let line = file.line_number(root.start);
         let raw = &file.src;
-        let mut tail = else_body.as_slice();
-        let (at, rhs) = loop {
-            let [stmt] = tail else { return None };
+        let mut arms = (then_body, elifs, else_body);
+        let mut site = root;
+        let (target, value, assignment) = loop {
+            let (first, rest, tail) = arms;
+            let [stmt] = tail.as_slice() else { return None };
             let (s, at) = arena.get_stmt(*stmt);
             if at.file != root.file || file.line_number(at.start) != line || !inline_else_at(raw, at.start as usize) {
                 return None;
             }
-            match s {
-                Stmt::If { else_body, .. } => tail = else_body,
-                Stmt::Expr(e) if let Expr::IfExpr { else_body, .. } = arena.get_expr(*e).0 => tail = else_body,
+            // An exiting arm leaves the value requirement at the enclosing expression.
+            if !self.stmts_diverge(arena, first) || rest.iter().any(|(_, _, b)| !self.stmts_diverge(arena, b)) {
+                site = at;
+            }
+            arms = match s {
+                Stmt::If { then_body, elifs, else_body, .. } => (then_body, elifs, else_body),
+                Stmt::Expr(e) if let Expr::IfExpr { then_body, elifs, else_body, .. } = arena.get_expr(*e).0 =>
+                    (then_body, elifs, else_body),
                 Stmt::Assign { target, op: AssignOp::Set, value } => {
                     if matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "_")
                         || matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if ctx.local(n).is_none())
                     { return None; }
-                    break (at, *value);
+                    break (*target, *value, at);
                 }
                 _ => return None,
-            }
+            };
         };
-        let (Expr::Ident(name), rhs) = arena.get_expr(rhs) else { return None };
+        let (Expr::Ident(name), rhs) = arena.get_expr(value) else { return None };
         let (start, end) = (rhs.start as usize, rhs.end as usize);
         if rhs.file != root.file || file.line_number(rhs.start) != line || start < 2
             || !raw.as_bytes().get(start - 2..start).is_some_and(|p| matches!(p, [b' ' | b'\t', b'=']))
@@ -244,11 +255,15 @@ impl Checker<'_> {
         } else if !after.starts_with([',', '}']) { return None; }
         let info = &self.types.structs[sid.0 as usize];
         let slot = info.field_index(name)?;
-        if self.field_hidden(ctx.module, sid, slot)
+        let fits = |id: ExprId, to| {
+            let ty = self.expr_ty[id.0 as usize];
+            ty != NO_TY && ty != self.types.error && to != NO_TY && to != self.types.error && self.types.can_widen(ty, to)
+        };
+        if !fits(target, ft) || !fits(value, info.fields[slot].ty) || self.field_hidden(ctx.module, sid, slot)
             || (ctx.module != info.module && self.readonly_fields.contains(&(sid, slot)))
             || self.record_field_order(arena, ctx, sid, fields)[slot]
         { return None; }
-        Some((at, name))
+        Some((site, assignment, name))
     }
 
     fn record_field_slot(&self, arena: &Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField],

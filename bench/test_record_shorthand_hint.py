@@ -10,6 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BRANCH = "incompatible branch types: expected 'uint', got 'void'"
+MISMATCH = "type mismatch: expected 'uint', got 'void'"
 HINT = "is a record field, add a comma before it"
 
 RATE = """import std/vec
@@ -83,6 +84,8 @@ def verify(compilers, std, scratch):
     execute(row(same, "void", "return", "x*10+r.b"), 70)
     adjacent = row("a=if false: 1 else: x =b // before the next field\n =c")
     adjacent = adjacent.replace(" d uint=9", " c uint=9", 1)
+    early = row("a=if false: return 0 elif false: return 1 else: x =b")
+    nested = row("a=if false: 5 else: if false: return 0 else: x =b")
     for source, anchor, field, codes, result in (
         (RATE, "0 =tiers", "tiers", ["E114", "E116", "E116"], 0),
         (row(same, result="x*10+r.b"), "x =b", "b", ["E116"], 37),
@@ -90,8 +93,10 @@ def verify(compilers, std, scratch):
         (row("a=if false: 1 else: if false: 2 else: x =b c=5"), "x =b", "b", ["E116"], 42),
         (row("a=if false: 1 else: (if true: 3 else: 4) =b"), "(if true: 3 else: 4) =b", "b", ["E114", "E116"], 37),
         (adjacent, "x =b", "b", ["E116"], 46),
+        (early, "if false: return 0", "b", ["E116"], 37),
+        (nested, "if false: return 0", "b", ["E116"], 37),
     ):
-        message = f"{BRANCH}. If '={field}' {HINT}"
+        message = f"{MISMATCH if source == early else BRANCH}. If '={field}' {HINT}"
         line, col = position(source, anchor)
         for opts in ((), ("--safety-cfg-cutover",)):
             rows = errors(source, *opts)
@@ -102,8 +107,25 @@ def verify(compilers, std, scratch):
             for opts in ((), ("--compact",)):
                 status, out, err = run(exe, "check", *opts)
                 expect_equal((status, (out + err).count(message)), (1, 1), (exe, opts, out, err))
-        repaired = anchor[:anchor.rindex("=")].rstrip() + ", =" + field
-        execute(source.replace(anchor, repaired, 1), result)
+        index = source.index("=" + field, source.index(anchor))
+        execute(source[:index].rstrip() + ", " + source[index:], result)
+
+    normal = row("a=if false: 5 else: x =b", result="r.a")
+    for source in (
+        early.replace("elif false: return 1", "elif false: noop()") + "noop(): return\n",
+        normal.replace("x =b", "false =b"),
+        normal.replace("b uint=7", "b=false"),
+        normal.replace("b uint=7", "z uint=7"),
+        normal.replace("b,c uint", "b bool, c uint"),
+    ):
+        rows = errors(source)
+        expect_equal(rows[-1]["msg"], MISMATCH if "noop()" in source else BRANCH, source)
+
+    for inline in ("true else: x =b", "noop() else: if false: 5 else: x =b"):
+        source = normal.replace("5 else: x =b", inline) + "noop(): return\n"
+        rows = errors(source)
+        expect_equal([d["code"] for d in rows], ["E116", "E116"], inline)
+        expect_equal([d for d in rows if HINT in d["msg"]], [], inline)
 
     for literal, codes in (
         ("a=if false: x =b else: 0", ["E116"]),
