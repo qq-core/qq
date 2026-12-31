@@ -358,6 +358,14 @@ test "captured input has no host descriptor":
  _=fs.same_regular_file(0,0) !io {return} !unsupported {assert(false);return}
  assert(false)
 
+test "captured output is open without a regular file":
+ f=fs.open("captured.qq")?
+ for i in 1..3:
+  fd=i as int
+  assert(!fs.same_regular_file(fd,fd)?)
+  assert(!fs.same_regular_file(fd,f.fd)?&&!fs.same_regular_file(f.fd,fd)?)
+  assert(sys_fs_at(fd,17,"","")==-2&&sys_fs_at(0,17|(i<<8),"","")==-2)
+
 test "captured streams have no entry identity":
  d=fs.open(".")?
  op=8|((d.fd as uint)<<8)
@@ -380,19 +388,20 @@ main() int uses io:
  0
 """)
     def invoke(action, flags, consumed):
-        with tempfile.TemporaryFile(dir=work) as stdin:
+        with tempfile.TemporaryFile(dir=work) as stdin, tempfile.TemporaryFile(dir=work) as stdout:
             stdin.write(b"input")
             stdin.seek(0)
             result = subprocess.run([qq, action, "-t", "interp", *flags, source], cwd=work, env=settings,
-                                    stdin=stdin, capture_output=True, timeout=20)
+                                    stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=20)
             if result.returncode or result.stderr or stdin.tell() != consumed:
                 raise RuntimeError(f"unexpected stdin state or exit with {action} {flags}: {result}")
-            return result.stdout
+            stdout.seek(0)
+            return stdout.read()
 
     invoke("run", [] if stage0 else ["--interleave=2"], 1)
     text = invoke("test", [], 0)
     report = json.loads(invoke("test", ["--json"], 0))
-    if b"3 passed, 0 failed" not in text or report["passed"] != 3:
+    if b"4 passed, 0 failed" not in text or report["passed"] != 4:
         raise RuntimeError("missing captured input tests")
 
 

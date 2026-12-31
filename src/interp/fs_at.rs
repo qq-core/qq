@@ -294,7 +294,7 @@ mod unix {
         let (mode, dev, ino) = if let Some(file) = vm.files.get(&id) {
             let m = file.metadata()?;
             (m.mode(), m.dev(), m.ino())
-        } else if vm.socks.contains_key(&id) {
+        } else if vm.socks.contains_key(&id) || (regular_only && !vm.stream && matches!(id, 1 | 2)) {
             return Ok(None);
         } else if vm.stream && (0..=2).contains(&id) {
             #[cfg(target_os = "macos")]
