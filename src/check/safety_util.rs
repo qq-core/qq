@@ -18,6 +18,10 @@ pub(super) fn std_short_name(m: ModMeta<'_>, mi: usize) -> Option<&str> {
 #[inline]
 pub(super) fn is_sync_mod(m: ModMeta<'_>, mi: usize) -> bool { std_short_name(m, mi) == Some("sync") }
 
+pub(super) fn is_channel_send(name: &str) -> bool {
+    matches!(name, "send" | "try_send" | "send_or_return" | "try_send_or_return")
+}
+
 pub(super) mod sdk_types;
 pub(super) fn chan_elem_ty(types: &TypeArena, m: ModMeta<'_>, ty: TyId) -> Option<TyId> {
     send_container_args(types, m, ty).and_then(|(_, a)| (a.len() == 1).then_some(a[0]))

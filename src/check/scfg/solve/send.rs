@@ -80,7 +80,7 @@ fn par_fn(c: &Checked, facts: &Facts, fid: FnId, call: Option<ExprId>) -> bool {
         if name == "chan" && let Some(subst) = subst {
             return subst.values().any(|t| !send_ty(c, *t) || check_ty(c, facts, *t, 1, &mut Vec::new()).is_some());
         }
-        return matches!(name, "send" | "try_send") && args.is_some_and(|mut args| args.any(|a| !send_ty(c, c.ty_of(a.expr))));
+        return safety_util::is_channel_send(name) && args.into_iter().flatten().any(|a| !send_ty(c, c.ty_of(a.expr)));
     }
     if module != Some("par") || !matches!(name, "go" | "go_void" | "spawn" | "pool_submit" | "pool_spawn" | "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return false; }
     let Some(subst) = subst else { return false };

@@ -374,11 +374,13 @@ submit(j Job) uses alloc state sync:
  _=ch.send(val=j)
 """
     detail = "'Chan<Job>' requires a Send element type. Field 'request.topic' has type 'str'."
-    yield "channel_send", channel, [(5, 9, detail), (6, 4, detail)]
-    yield "channel_repaired", channel.replace("topic str", "topic uint"), []
+    for method in ("send", "try_send", "send_or_return", "try_send_or_return"):
+        site = channel.replace("ch.send(", f"ch.{method}(")
+        yield f"channel_{method}", site, [(5, 9, detail), (6, 4, detail)]
+        yield f"channel_{method}_repaired", site.replace("topic str", "topic uint"), []
     yield "cutover_signature", "import std/sync\n" + nested + """ask(q *sync.Chan<Job>, j Job) uses sync:
  _=q.try_send(j)
-""", [(4, 1, GENERIC)]
+""", [(4, 1, GENERIC), (5, 4, detail)]
     yield "cutover_owning", """import std/par
 import std/str
 struct Request: topic str.Buf

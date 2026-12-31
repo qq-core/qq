@@ -283,10 +283,10 @@ Chan<T>._wait_empty(pos,want uint,sp const *Atomic) uint uses sync:
  t=tail.load();h=head.load()
  res=if (t&_CLOSED_BIT)!=0&&h>=(t&(~_CLOSED_BIT)): _NO_MASK else: h
  mu.release();res
-Chan<T>._send(val T,blk bool) bool uses sync:
- if !raw.enter(&ops._v): return false
+Chan<T>._send<R>(val T,blk bool) R uses sync:
+ if !raw.enter(&ops._v): return if R.kind=="bool": false else: val
  defer: gate.leave(&ops,&mu,&not_full)
- sbase=slots;if (sbase as uint)==0: return false
+ sbase=slots;if (sbase as uint)==0: return if R.kind=="bool": false else: val
  pos=tail.load()
  while (pos&_CLOSED_BIT)==0:
   i=pos&mask;if i>=cap: i%=cap
@@ -298,11 +298,11 @@ Chan<T>._send(val T,blk bool) bool uses sync:
     sl.val.write(val)
     sl.seq.store(want+1)
     if wait_empty.load()>0: _wake_r()
-    return true
+    return if R.kind=="bool": true else: none
    pos=old
-  elif dif<0 {if !blk: return false;pos=_wait_full(pos,want,&sl.seq)}
+  elif dif<0 {if !blk: break;pos=_wait_full(pos,want,&sl.seq)}
   else: pos=tail.load()
- false
+ if R.kind=="bool": false else: val
 Chan<T>._recv(blk bool) ?T uses sync:
  if !raw.enter(&ops._v): return none
  defer: gate.leave(&ops,&mu,&not_full)
@@ -327,9 +327,13 @@ Chan<T>._recv(blk bool) ?T uses sync:
   else: pos=head.load()
  none
 /// Consumes `val` without waiting for space. If full or closed, drops it and returns false. Needs `T`'s drop effects.
-Chan<T>.try_send(val T) bool uses sync: _send(val,false)
+Chan<T>.try_send(val T) bool uses sync: _send<bool>(val,false)
 /// Waits for space, consuming `val`. If closed before sending, drops it and returns false. Needs `T`'s drop effects.
-Chan<T>.send(val T) bool uses sync: _send(val,true)
+Chan<T>.send(val T) bool uses sync: _send<bool>(val,true)
+/// Returns the unsent value if full or closed, or `none` on success. Never waits for space.
+Chan<T>.try_send_or_return(val T) ?T uses sync: _send<?T>(val,false)
+/// Waits for space. Returns the unsent value if closed or `none` on success.
+Chan<T>.send_or_return(val T) ?T uses sync: _send<?T>(val,true)
 /// Takes the next value without waiting. Returns `none` if no value is ready.
 Chan<T>.try_recv() ?T uses sync: _recv(false)
 /// Waits for a value and transfers it to the caller. Returns `none` once closed and drained.
@@ -429,13 +433,13 @@ Pool.wait_flag(flag *Atomic,want uint,wait_set *Atomic) uses sync:
 Pool.submit(f fn(uint),arg uint) bool uses mem sync:
  p,ok=enter_state();if !ok: return false
  if !p.begin_work() {leave_state();return false}
- ok=p.jobs._send(Job{=f arg},true);if !ok: p.finish_pending()
+ ok=p.jobs._send<bool>(Job{=f arg},true);if !ok: p.finish_pending()
  leave_state();ok
 /// Queues `f(arg)` without waiting. Returns false if full or closing.
 Pool.try_submit(f fn(uint),arg uint) bool uses mem sync:
  p,ok=enter_state();if !ok: return false
  if !p.begin_work() {leave_state();return false}
- ok=p.jobs._send(Job{=f arg},false);if !ok: p.finish_pending()
+ ok=p.jobs._send<bool>(Job{=f arg},false);if !ok: p.finish_pending()
  leave_state();ok
 /// Waits for pending work. Calling from work on the same pool can deadlock.
 Pool.wait() uses sync:

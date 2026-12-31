@@ -1,7 +1,7 @@
 //! Const storage policy shared by safety-analysis drivers.
 use super::collect::Checker;
 use super::fx::FxMap;
-use super::safety_util::{contains_mut_ptr, std_short_name};
+use super::safety_util::{contains_mut_ptr, is_channel_send, std_short_name};
 use super::*;
 use crate::span::EffectOrigin;
 
@@ -15,7 +15,7 @@ pub(super) fn const_sync_call(types: &TypeArena, modules: &[Module], f: &FnSig, 
     match (std_short_name(modules, *module), name.as_str(), f.name.as_str()) {
         (Some("par"), "SharedLock", "lock") => result,
         (Some("sync"), "Chan", "recv" | "try_recv") => true,
-        (Some("sync"), "Chan", "send" | "try_send" | "shutdown") => !result,
+        (Some("sync"), "Chan", name) => !result && (name == "shutdown" || is_channel_send(name)),
         _ => false,
     }
 }

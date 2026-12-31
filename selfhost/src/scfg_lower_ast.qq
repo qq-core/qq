@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import sigs
+import safety_util
 import scfg_sum_util: is_scalar_ty
 
 pkg stmt_origin(sm *Sema,sid uint) uint:
@@ -38,7 +39,8 @@ pkg is_div_builtin(sm *Sema,eid uint) bool:
  cei.r1==BI_ASSERT&&ex.ival==1&&!sm.ctx.cargs[ex.d].has_name&&sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind==EK_BOOL&&!sm.ctx.exprs[sm.ctx.cargs[ex.d].val].flag
 
 pkg is_send_call_name(nm str) bool:
- nm in "go","go_void","send","spawn","pool_spawn","pool_submit","for_each","map","reduce","join","join2","shared","shared_lock","locked","oneshot","with","with_mut","chan"
+ safety_util.is_channel_send(nm)||(nm in "go","go_void","spawn","pool_spawn","pool_submit","for_each","map","reduce",
+  "join","join2","shared","shared_lock","locked","oneshot","with","with_mut","chan")
 
 // Named string constants share the slice length resolution with runtime views.
 pkg constant_field(sm *Sema,id,base uint) bool:

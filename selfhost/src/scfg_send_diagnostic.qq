@@ -56,7 +56,7 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
  module=site.module
  name=site.name
  if callee.rk==RK_METHOD&&module=="sync":
-  if !(name in "send","try_send")||ex.ival!=1||f.recv>=sm.structs.len||f.sub_n!=1: return ""
+  if !safety_util.is_channel_send(name)||ex.ival!=1||f.recv>=sm.structs.len||f.sub_n!=1: return ""
   recv=sm.structs[f.recv];arg=sm.ctx.cargs[ex.d].val
   if !recv.is_mono||recv.orig_mod!=f.module||recv.orig_n!=1||arg>=sm.einfo.len: return ""
   sub=sm.substs[f.sub_s]

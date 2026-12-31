@@ -118,7 +118,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
     seen0.clear()
     if check_send_ty(sm,sub.ty,1,&seen0)!=0: return true
    return false
-  if call_eid!=NO&&call_eid<sm.ctx.exprs.len&&(bn0=="send"||bn0=="try_send"):
+  if call_eid!=NO&&call_eid<sm.ctx.exprs.len&&safety_util.is_channel_send(bn0):
    ex0=sm.ctx.exprs[call_eid]
    for ai..ex0.ival:
     av=sm.ctx.cargs[ex0.d+ai].val

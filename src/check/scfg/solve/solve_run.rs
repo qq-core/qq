@@ -170,7 +170,7 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let substs = c.thread_substs.get(fid)?;
     let module = std_short_name(modules, f.module)?;
     let mut name = f.name.split('$').next()?;
-    if method && module == "sync" && matches!(name, "send" | "try_send") {
+    if method && module == "sync" && crate::check::safety_util::is_channel_send(name) {
         let (mi, sender, ts) = c.types.structs.get(f.recv?.0 as usize)?.generic_origin.as_ref()?;
         if *mi != f.module || ts.as_slice() != [*substs.get("T")?] { return None; }
         if super::super::args::actual_args(c, op.aux).map(|a| c.ty_of(a.expr)).ne(ts.iter().copied()) { return None; }

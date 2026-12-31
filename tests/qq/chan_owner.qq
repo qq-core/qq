@@ -1,0 +1,28 @@
+import std/sync
+import std/str
+
+_retry(q const *sync.Chan<str.Buf>,val str.Buf) ?str.Buf uses sync: q.try_send_or_return(val)
+
+test "return a buffer from a full channel and retry after a receive":
+ q=sync.chan<str.Buf>(1)
+ assert(_retry(&q,str.buf_from("one"))==none)
+ again=_retry(&q,str.buf_from("two")) else trap()
+ first=q.recv() else trap()
+ assert(first.as_str()=="one"&&again.as_str()=="two")
+ assert(q.send_or_return(again)==none)
+ q.shutdown()
+ last=q.recv() else trap()
+ assert(last.as_str()=="two"&&q.try_recv()==none)
+ late=_retry(&q,last) else trap()
+ assert(late.as_str()=="two")
+
+test "return an empty optional payload from a full or closed queue":
+ q=sync.chan<?uint>(1)
+ assert(q.try_send_or_return(0)==none)
+ back=q.try_send_or_return(none) else trap()
+ assert(back==none)
+ q.shutdown()
+ next=q.send_or_return(42) else trap()
+ assert((next else trap())==42)
+ first=q.recv() else trap()
+ assert((first else trap())==0&&q.try_recv()==none)

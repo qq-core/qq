@@ -50,6 +50,18 @@ Sender<T>.send(value T) bool uses sync: _send(value,true)
 /// Send without waiting for space. A full or closed queue drops `value` and returns false.
 Sender<T>.try_send(value T) bool uses sync: _send(value,false)
 
+Sender<T>._send_or_return(value T,block bool) ?T uses sync:
+ q=_end.as_ref().queue.as_ref()
+ back=if block: q.send_or_return(value) else: q.try_send_or_return(value)
+ if back==none: _notify(_end.as_ref())
+ back
+
+/// Return the unsent value if full or closed, or `none` on success. Never wait for space.
+Sender<T>.try_send_or_return(value T) ?T uses sync: _send_or_return(value,false)
+
+/// Wait for space. Return the unsent value if all receivers leave, or `none` on success.
+Sender<T>.send_or_return(value T) ?T uses sync: _send_or_return(value,true)
+
 /// Return true once the last receiver has closed.
 Sender<T>.is_closed() bool uses sync: _end.as_ref().queue.as_ref().is_closed()
 
@@ -276,3 +288,47 @@ test "sibling cancellation leaves a selector parked until its ancestor cancels":
   root_wake=parked&&_wait_for_ready(ready.as_ref(),1,false)
   sender.close()
   assert(worker.join()&&quiet&&root_wake&&ready.strong_count()==1)
+
+struct _SendOwner: id uint,drops par.Shared<sync.Atomic>
+
+_SendOwner.close() uses alloc sync:
+ _=drops.as_ref().inc()
+ drops.close()
+
+struct _WaitingOwner: tx Sender<_SendOwner>,drops par.Shared<sync.Atomic>
+
+_send_waiting_owner(job _WaitingOwner) ?_SendOwner uses alloc sync:
+ job.tx.send_or_return(_SendOwner{3,job.drops.clone()})
+
+test "a full selector returns an owner for retry and closing it returns a blocked send":
+ first=par.shared(sync.atomic(0))
+ retry=par.shared(sync.atomic(0))
+ pending=par.shared(sync.atomic(0))
+ sel=selector<_SendOwner>()
+ tx=sel.add(1)
+ ready=sel._ready.clone()
+ assert(tx.try_send_or_return(_SendOwner{1,first.clone()})==none)
+ // Consume each notification so a previous send cannot hide a missing or extra one.
+ assert(ready.as_ref().try_recv()!=none)
+ back=tx.try_send_or_return(_SendOwner{2,retry.clone()}) else trap()
+ assert(back.id==2&&retry.as_ref().load()==0&&ready.as_ref().try_recv()==none)
+ if item=sel.try_recv(): assert(item.index==0&&item.value.id==1)
+ else: trap()
+ assert(first.as_ref().load()==1)
+ assert(tx.send_or_return(back)==none)
+ assert(retry.as_ref().load()==0&&ready.as_ref().try_recv()!=none)
+
+ worker=par.go(_send_waiting_owner,_WaitingOwner{tx.clone(),pending.clone()})?
+ until=clock_ns()+3_000_000_000
+ while tx._end.as_ref().queue.as_ref().wait_full.load()==0&&clock_ns()<until: sleep_ns(50_000)
+ blocked=tx._end.as_ref().queue.as_ref().wait_full.load()!=0
+ sel.close()
+ returned=worker.join() else trap()
+ assert(blocked&&tx.is_closed()&&returned.id==3)
+ assert(retry.as_ref().load()==1&&pending.as_ref().load()==0)
+ late=tx.try_send_or_return(returned) else trap()
+ assert(late.id==3&&pending.as_ref().load()==0&&ready.as_ref().try_recv()==none)
+ late.close()
+ tx.close()
+ assert(first.as_ref().load()==1&&retry.as_ref().load()==1&&pending.as_ref().load()==1)
+ assert(first.strong_count()==1&&retry.strong_count()==1&&pending.strong_count()==1)

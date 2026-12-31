@@ -71,7 +71,7 @@ pkg sync_call(sm *Sema,fid uint,result bool) bool:
  orig=si.orig_name; name=f.name; sn=safety_util.std_short_name(sm.ctx,f.module)
  if sn=="par" && orig=="SharedLock" && name=="lock": return result
  if sn!="sync" || orig!="Chan": return false
- (name in "recv","try_recv") || (!result && (name in "send","try_send","shutdown"))
+ (name in "recv","try_recv")||(!result&&(name=="shutdown"||safety_util.is_channel_send(name)))
 
 pkg directly_const(sm const *Sema,ei const *ExprInfo,addr bool) bool:
  if (ei.mem_ops&MEM_READONLY)!=0 || (ei.arr_flags&ARR_CONST)!=0 || ei.rk==RK_CONST_ARR: return true

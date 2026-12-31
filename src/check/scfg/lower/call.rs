@@ -4,8 +4,9 @@ use crate::ast::CallArg;
 use crate::check::{Builtin, fstr};
 
 fn is_send_call(name: &str) -> bool {
-    matches!(name, "go" | "go_void" | "send" | "spawn" | "pool_spawn" | "pool_submit" | "for_each"
-        | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut" | "chan")
+    crate::check::safety_util::is_channel_send(name) || matches!(name,
+        "go" | "go_void" | "spawn" | "pool_spawn" | "pool_submit" | "for_each" | "map" | "reduce"
+        | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut" | "chan")
 }
 
 impl Walker<'_> {

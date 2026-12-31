@@ -56,8 +56,8 @@ std_short_name(ctx *Ctx, mi uint) str:
  if str.starts_with(nm, "std_") || str.starts_with(nm, "std/"): nm[4..] else: nm
 
 is_sync_mod(ctx *Ctx, mi uint) bool: std_short_name(ctx, mi) == "sync"
+pkg is_channel_send(name str) bool: name in "send","try_send","send_or_return","try_send_or_return"
 is_map_mod(ctx *Ctx, mi uint) bool: std_short_name(ctx, mi) == "map"
-
 has_u(v *Vec<uint>, x uint, start uint=0) bool:
  for i in start..v.len:
   if v[i] == x: return true
