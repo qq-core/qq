@@ -112,11 +112,21 @@ impl Records {
         })
     }
 
+    // Pointer parameters keep their address. Intern the descriptor before its
+    // eventual parent so the C emitter sees all children in declaration order.
+    fn leaf(&mut self, types: &TypeArena, id: TyId) -> Option<ExternTy> {
+        if let Ty::Ptr { mut inner, .. } = *types.get(id) {
+            while let Ty::Ptr { inner: next, .. } = *types.get(inner) { inner = next; }
+            self.c_slice(types, inner);
+        }
+        self.known(types, id)
+    }
+
     // Emit children before parents. The checker has excluded by-value cycles.
     // Use an explicit stack so a deep chain need not fit on the host stack.
     fn ty(&mut self, types: &TypeArena, root: TyId) -> Result<ExternTy, String> {
         use ExternTy::*;
-        if let Some(ty) = self.known(types, root) { return Ok(ty); }
+        if let Some(ty) = self.leaf(types, root) { return Ok(ty); }
         let mut stack = vec![(root, Vec::new())];
         while let Some((id, mut fields)) = stack.pop() {
             let (name, packed) = match *types.get(id) {
@@ -130,7 +140,7 @@ impl Records {
                             dims.push(len);
                             elem = inner;
                         }
-                        let field = self.c_slice(types, elem).or_else(|| self.known(types, elem));
+                        let field = self.c_slice(types, elem).or_else(|| self.leaf(types, elem));
                         if let Some(ty) = field {
                             fields.push((f.name.clone(), ty, dims));
                             stack.push((id, fields));
@@ -157,6 +167,14 @@ impl Records {
         Ok(Record(self.ids[&root]))
     }
 
+    // bytes and mutable []byte share a typedef, including through pointers.
+    fn slice_key(types: &TypeArena, id: TyId) -> TyId {
+        match *types.get(id) {
+            Ty::Slice { inner, is_const: false } if inner == types.u8_ => types.bytes,
+            _ => id,
+        }
+    }
+
     // The C header uses separate slice types for each element and qualifier.
     // Direct calls and record fields use those types.
     fn c_slice(&mut self, types: &TypeArena, id: TyId) -> Option<ExternTy> {
@@ -164,17 +182,21 @@ impl Records {
             Ty::Str => (types.u8_, true, true),
             Ty::Bytes => (types.u8_, false, false),
             Ty::Slice { inner, is_const }
-                if matches!(types.get(inner), Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str) =>
+                if matches!(types.get(inner), Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str | Ty::Struct(_)) =>
             {
                 (inner, is_const, false)
             }
             _ => return None,
         };
-        // bytes and mutable []byte use the same C typedef.
-        let key = if !is_const && inner == types.u8_ { types.bytes } else { id };
+        let key = Self::slice_key(types, id);
         if let Some(&n) = self.direct_slices.get(&key) { return Some(ExternTy::Record(n)); }
-        let element = self.c_slice(types, inner).or_else(|| self.known(types, inner))
-            .expect("C slice element");
+        // A record view needs a pointer only. Resolve its tag alongside other
+        // pointers after lowering, including views of the enclosing record.
+        let element = if matches!(types.get(inner), Ty::Struct(_)) {
+            ExternTy::Ptr { is_const, source: Some(id) }
+        } else {
+            self.c_slice(types, inner).or_else(|| self.known(types, inner)).expect("C slice element")
+        };
         let n = self.defs.len();
         self.defs.push(ExternRecord {
             name: None,
@@ -192,18 +214,13 @@ impl Records {
         else { self.ty(types, id) }
     }
 
-    fn callback_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
-        // String mutability is fixed. Other slice qualifiers can share a callback slot.
-        if id == types.str_ { self.direct_ty(types, id) }
-        else { self.ty(types, id) }
-    }
-
     // The full set of by-value records is known only after lowering all signatures.
     fn pointers(&mut self, types: &TypeArena, externs: &[ExternFn]) -> HashMap<TyId, ExternPtr> {
         if externs.is_empty() { return HashMap::new(); }
         let signatures = externs.iter().flat_map(|ex| ex.params.iter().chain([&ex.ret]))
             .chain(self.callbacks.sigs.iter().flat_map(|sig| sig.params.iter().chain([&sig.ret])));
-        let fields = self.defs.iter().flat_map(|record| record.fields.iter().map(|(_, ty, _)| ty));
+        let fields = self.defs.iter().flat_map(|record| record.fields.iter().map(|(_, ty, _)| ty)
+            .chain(record.direct_slice.iter().map(|slice| &slice.element)));
         let mut visited = HashSet::new();
         let mut qualifiers = Vec::new();
         let mut incomplete = Vec::new();
@@ -222,6 +239,10 @@ impl Records {
             if !visited.insert(source) { return None; }
             let mut id = source;
             qualifiers.clear();
+            if let Ty::Slice { is_const, inner } = *types.get(id) {
+                qualifiers.push(is_const);
+                id = inner;
+            }
             while let Ty::Ptr { is_const, inner } = *types.get(id) {
                 qualifiers.push(is_const);
                 id = inner;
@@ -238,6 +259,8 @@ impl Records {
                     }
                     return None;
                 };
+                ExternTy::Record(record)
+            } else if let Some(&record) = self.direct_slices.get(&Self::slice_key(types, id)) {
                 ExternTy::Record(record)
             } else {
                 use ExternTy::*;
@@ -258,7 +281,14 @@ impl Records {
                 .filter_map(|r| r.name.as_deref().map(|name| (name, None)))
                 .collect();
             names.extend(tags.into_keys().map(|name| (name, None)));
-            for &(_, id, name, _) in &forward {
+            // A mixed callback slot still names a record even though its
+            // private slice type omits the pointee. Count it in tag conflicts.
+            let private = self.ids.keys().filter_map(|&id| {
+                let Ty::Slice { inner, .. } = *types.get(id) else { return None };
+                let Ty::Struct(sid) = *types.get(inner) else { return None };
+                Some((inner, types.structs[sid.0 as usize].name.as_str()))
+            });
+            for (id, name) in forward.iter().map(|&(_, id, name, _)| (id, name)).chain(private) {
                 let slot = names.entry(name).or_insert(Some(id));
                 if *slot != Some(id) { *slot = None; }
             }
@@ -294,12 +324,18 @@ impl Records {
         let types = &c.types;
         let mut slots = HashMap::new();
         let mut exposed = Vec::new();
+        let mut mixed = HashSet::new();
         for id in ids {
             let Ty::FnPtr { params, ret, errors: None } = types.get(id) else { unreachable!() };
-            slots.entry(callback_key(types, params, *ret)).or_insert_with(|| {
+            let next = exposed.len();
+            let slot = *slots.entry(callback_key(types, params, *ret)).or_insert(next);
+            if slot == next {
                 exposed.push((params, *ret));
-                exposed.len() - 1
-            });
+            } else {
+                for (i, (p, first)) in params.iter().zip(exposed[slot].0.iter()).enumerate() {
+                    if Self::slice_key(types, *p) != Self::slice_key(types, *first) { mixed.insert((slot, i)); }
+                }
+            }
         }
         if exposed.is_empty() { return Ok(()); }
         for (i, ty) in types.tys.iter().enumerate() {
@@ -309,9 +345,13 @@ impl Records {
                 self.callbacks.by_type.insert(TyId(i as u32), n);
             }
         }
-        for (params, ret) in exposed {
-            let params = params.iter().map(|&p| self.callback_ty(types, p)).collect::<Result<_, _>>()?;
-            let ret = self.callback_ty(types, ret)?;
+        for (slot, (params, ret)) in exposed.into_iter().enumerate() {
+            let params = params.iter().enumerate()
+                // One function address serves all compatible slots. Only conflicting
+                // parameter qualifiers need the common internal representation.
+                .map(|(i, &p)| if mixed.contains(&(slot, i)) { self.ty(types, p) } else { self.direct_ty(types, p) })
+                .collect::<Result<_, _>>()?;
+            let ret = self.direct_ty(types, ret)?;
             self.callbacks.sigs.push(ExternSig { params, ret });
         }
         for (&id, res) in &c.expr_res {

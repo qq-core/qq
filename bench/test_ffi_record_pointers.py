@@ -4,12 +4,12 @@
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
+from ffi_views import c_aliases
 from seed_fixture import seed_copy
 
 
@@ -40,7 +40,8 @@ extern scalar_apply_outer(p const **bool, cb fn(const **bool) const **bool) cons
 extern scalar_c_inner() fn(*(const *bool)) *(const *bool)
 extern scalar_c_outer() fn(const **bool) const **bool
 extern fn_slot() const *fn(const *bool) bool
-extern fn_slot_apply(slot const *fn(const *bool) bool, cb fn(const *fn(const *bool) bool) const *fn(const *bool) bool) const *fn(const *bool) bool
+extern fn_slot_apply(slot const *fn(const *bool) bool,
+ cb fn(const *fn(const *bool) bool) const *fn(const *bool) bool) const *fn(const *bool) bool
 extern fn_slot_cb() fn(const *fn(const *bool) bool) const *fn(const *bool) bool
 extern flag_value(yes bool) const *bool
 extern raw_slot() const **void
@@ -221,15 +222,6 @@ SYMBOL_TYPES = {
 }
 
 
-def c_aliases(generated):
-    return {
-        symbol: alias for alias, symbol in re.findall(
-            r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
-            generated.read_text(encoding="utf-8"),
-        )
-    }
-
-
 def check_source(generated):
     aliases = c_aliases(generated)
     return (
@@ -339,7 +331,7 @@ def main():
     ok = True
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq-ffi-record-pointers-") as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
         seed = seed_copy(root, args.seed.resolve())
         for stage, compiler in (("selfhost", args.qq.resolve()), ("stage0", seed)):
             directory = root / stage

@@ -50,7 +50,7 @@ _emit_call(g *CGen, eid uint, ex ast.Expr):
  ab = _eval_ord(g, ex, ei, cty_.a, true)
  rtm = ast.NO
  if rt != T_VOID { rtm = next_tmp(g); w(g, cgen.cty(g, rt)); wb(g, ' '); w_tm(g, rtm); wb(g, '=') }
- copy = !is_cl && cgen_extern.convert(g,rt,false)
+ copy=!is_cl&&cgen_extern.convert(g,rt,false,g.abi.views.slot(ci.ty,0))
  if is_cl:
   w(g, "(("); w(g, cgen.cty(g, rt)); w(g, "(*)(uint8_t*")
   for i..cty_.b { wb(g, ','); w(g, cgen.cty(g, g.sm.tids[cty_.a + i])) }
@@ -62,7 +62,9 @@ _emit_call(g *CGen, eid uint, ex ast.Expr):
   else:
    wb(g, '('); if ctm != ast.NO: w_tm(g, ctm) else: eb_span_w(g, eb_m, cv_n)
    w(g, ")(")
-  for i..ex.ival { if i > 0: wb(g,','); cgen_extern.argument(g,g.sm.tids[cty_.a+i],ab+i) }
+  for i..ex.ival:
+   if i>0: wb(g,',')
+   cgen_extern.argument(g,g.sm.tids[cty_.a+i],ab+i,view=g.abi.views.slot(ci.ty,i+1))
  if copy: wb(g,')')
  w(g, ");\n")
  g.aoff.len = ab; g.alen.len = ab; g.eb.len = eb_m

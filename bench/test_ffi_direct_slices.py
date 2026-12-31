@@ -4,25 +4,41 @@
 import argparse
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
 
+from ffi_views import view_checks
 from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
-CALLBACK_API = "public_text(s str) str: s\n"
+CALLBACK_API = """\
+public_text(s str) str: s
+public_views(labels const []str, words const []word, data bytes) uint: labels.len + words.len + data.len
+"""
 CALLBACK_PROGRAM = """\
 extern check_text(cb fn(str) str) uint
 extern foreign_text() fn(str) str
+extern check_labels(cb fn(str, const []str) uint) uint
+extern foreign_words() fn() fn(str) const []word
+extern check_bytes(a fn(bytes) uint, b fn([]byte) uint) uint
 trim_start(s str) str: s[1..]
 apply_text(cb fn(str) str, s str) str: cb(s)
+match_label(key str, labels const []str) uint:
+ if labels.len != 2 || labels[1] != key: return 0
+ labels[0].len
+first_byte(data const []byte) uint: data[0] as uint
 main() int uses mem:
  if check_text(trim_start) != 1: return 1
  cb = foreign_text()
  if cb("body") != "bod": return 2
  if apply_text(trim_start, "leaf") != "eaf": return 3
+ if check_labels(match_label) != 3: return 4
+ factory = foreign_words()
+ lookup = factory()
+ words = lookup("pair")
+ if words.len != 2 || words[0] != 13 || words[1] != 29: return 5
+ if check_bytes(first_byte, first_byte) != 48: return 6
  0
 """
 CALLBACK_COMPANION = """\
@@ -39,10 +55,31 @@ static qq_str trim_end(qq_str s) {
     return s;
 }
 text_callback foreign_text(void) { return trim_end; }
+uint64_t check_labels(uint64_t (*cb)(qq_str, qq_cslice_str)) {
+    const uint8_t first[] = "old", key[] = "next";
+    const qq_str labels[] = {{first, 3}, {key, 4}};
+    return cb(labels[1], (qq_cslice_str){labels, 2});
+}
+typedef qq_cslice_u32 (*word_callback)(qq_str);
+static qq_cslice_u32 lookup_words(qq_str key) {
+    static const uint32_t words[] = {13, 29};
+    if (key.len != 4 || key.ptr[0] != 'p') return (qq_cslice_u32){0};
+    return (qq_cslice_u32){words, 2};
+}
+typedef word_callback (*word_factory)(void);
+static word_callback word_lookup(void) { return lookup_words; }
+word_factory foreign_words(void) { return word_lookup; }
+uint64_t check_bytes(uint64_t (*a)(qq_bytes), uint64_t (*b)(qq_slice_u8)) {
+    uint8_t data[] = {41, 7};
+    return a((qq_bytes){data, 2}) + b((qq_slice_u8){data + 1, 1});
+}
 """
 CALLBACK_SYMBOL_TYPES = {
     "check_text": "uint64_t (*)(qq_str (*)(qq_str))",
     "foreign_text": "qq_str (*(*)(void))(qq_str)",
+    "check_labels": "uint64_t (*)(uint64_t (*)(qq_str, qq_cslice_str))",
+    "foreign_words": "qq_cslice_u32 (*(*(*)(void))(void))(qq_str)",
+    "check_bytes": "uint64_t (*)(uint64_t (*)(qq_bytes), uint64_t (*)(qq_slice_u8))",
 }
 
 API = """\
@@ -195,32 +232,21 @@ def check(root, qq, seed, compilers):
             (folder / "caller.c").write_text(TEXT_CALLER, encoding="utf-8")
             for cc, flags, runner in compilers:
                 binary = folder / "caller.exe"
-                run([cc, *flags, "-std=c11", "-pedantic-errors", "caller.c", "libapi.a", "-o", binary], folder, settings)
+                command = [cc, *flags, "-std=c11", "-pedantic-errors", "caller.c", "libapi.a", "-o", binary]
+                run(command, folder, settings)
                 run([*runner, binary], folder, settings)
                 print(f"PASS selfhost {cc}: exported string slice borrow and mutation")
 
 
 def check_stage(root, stage, compiler, compilers, settings, symbol_types):
     run([compiler, "build", "-t", "c11", "-o", "program.c", "program.qq"], root, settings)
-    aliases = {symbol: name for name, symbol in re.findall(
-        r'\b((?:qq_ext|qqx_)\d+)\([^\n;]*\)\s+QQ_SYM\("([^"]+)"\);',
-        (root / "program.c").read_text(encoding="utf-8"),
-    )}
-    if aliases.keys() != symbol_types.keys():
-        raise SystemExit(f"{stage} C declarations {sorted(aliases)} != {sorted(symbol_types)}")
-    assertions = "".join(
-        f'_Static_assert(_Generic(&{aliases[name]}, {typ}:1, default:0), "{name} C type");\n'
-        for name, typ in symbol_types.items()
-    )
-    for first, second in (("program.c", "libapi.h"), ("libapi.h", "program.c")):
-        source = f"with-{first}.c"
-        (root / source).write_text(f'#include "{first}"\n#include "{second}"\n' + assertions, encoding="utf-8")
+    for source in view_checks(root, stage, "program.c", symbol_types):
         for cc, args, runner in compilers:
             flags = ["-std=c11", "-O2", "-fno-strict-aliasing", "-pedantic-errors"]
             binary = root / "check.exe"
             run([cc, *flags, *args, source, "companion.c", "-o", binary], root, settings)
             run([*runner, binary], root, settings)
-            print(f"PASS {stage} {cc} {first} first: {len(aliases)} declarations and C round trips")
+            print(f"PASS {stage} {cc} {source}: {len(symbol_types)} declarations and C round trips")
 
 
 def main():
@@ -232,7 +258,7 @@ def main():
     if not compilers:
         parser.error("GCC or Clang is required")
     with tempfile.TemporaryDirectory(prefix="qq-ffi-direct-slices-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         check(root, args.qq.resolve(), seed_copy(root, args.seed.resolve()), compilers)
 
 

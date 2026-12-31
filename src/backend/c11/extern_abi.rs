@@ -88,29 +88,44 @@ fn write_tag(s: &mut String, i: usize, name: Option<&str>) {
     else { let _ = write!(s, "qq_rec{i}"); }
 }
 
-fn emit_direct_slice(s: &mut String, i: usize, record: &ExternRecord) -> bool {
+fn emit_direct_slice(s: &mut String, i: usize, prog: &MirProgram, tags: &[Option<&str>]) -> bool {
+    let record = &prog.extern_records[i];
     let Some(slice) = record.direct_slice else { return false };
-    let (prefix, guard, suffix) = if slice.is_str {
-        ("qq_str", "QQ_STR", String::new())
+    let tag = match typed_ptr(prog, slice.element) {
+        Some(ExternPtr { pointee: ExternTy::Record(n), .. }) => tags[*n],
+        _ => None,
+    };
+    let qualifier = if slice.is_const { "const " } else { "" };
+    let kind = if tag.is_some() { "struct " } else { "" };
+    let element = match slice.element {
+        ExternTy::Record(_) => "qq_str",
+        ExternTy::Ptr { .. } => tag.unwrap_or("void"),
+        _ => extern_repr(slice.element).0,
+    };
+    let decl = format_args!("typedef struct {{ {qualifier}{kind}{element} *ptr; uint64_t len; }}");
+    if matches!(slice.element, ExternTy::Ptr { .. }) && tag.is_none() {
+        // Ambiguous and private record tags cannot own a public slice typedef.
+        let _ = writeln!(s, "{decl} qq_rec{i};");
     } else {
+        let (prefix, guard) = if slice.is_str { ("qq_str", "QQ_STR") }
+            else if slice.is_const { ("qq_cslice_", "QQ_CSLICE_") }
+            else { ("qq_slice_", "QQ_SLICE_") };
         let suffix = match slice.element {
+            _ if slice.is_str => String::new(),
             ExternTy::Bool => "bool".into(),
             ExternTy::Int { bits, signed } => format!("{}{bits}", if signed { 'i' } else { 'u' }),
             ExternTy::F32 => "f32".into(),
             ExternTy::F64 => "f64".into(),
             ExternTy::Record(_) => "str".into(),
+            ExternTy::Ptr { .. } => element.into(),
             _ => unreachable!("unsupported C slice element"),
         };
-        if slice.is_const { ("qq_cslice_", "QQ_CSLICE_", suffix) }
-        else { ("qq_slice_", "QQ_SLICE_", suffix) }
-    };
-    let qualifier = if slice.is_const { "const " } else { "" };
-    let element = if matches!(slice.element, ExternTy::Record(_)) { "qq_str" } else { extern_repr(slice.element).0 };
+        let _ = writeln!(s, "#ifndef {guard}{suffix}_DEFINED\n#define {guard}{suffix}_DEFINED\n\
+            {decl} {prefix}{suffix};");
+        if prefix == "qq_slice_" && suffix == "u8" { s.push_str("typedef qq_slice_u8 qq_bytes;\n"); }
+        let _ = writeln!(s, "#endif\ntypedef {prefix}{suffix} qq_rec{i};");
+    }
     let layout = record.layout.expect("C slice layout");
-    let _ = writeln!(s, "#ifndef {guard}{suffix}_DEFINED\n#define {guard}{suffix}_DEFINED\n\
-        typedef struct {{ {qualifier}{element} *ptr; uint64_t len; }} {prefix}{suffix};");
-    if prefix == "qq_slice_" && suffix == "u8" { s.push_str("typedef qq_slice_u8 qq_bytes;\n"); }
-    let _ = writeln!(s, "#endif\ntypedef {prefix}{suffix} qq_rec{i};");
     let _ = writeln!(s, "_Static_assert(sizeof(qq_rec{i})=={} && _Alignof(qq_rec{i})=={} && \
         __builtin_offsetof(qq_rec{i},ptr)==0 && __builtin_offsetof(qq_rec{i},len)==8,\"extern slice layout\");",
         layout.size, layout.align);
@@ -123,7 +138,9 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     let mut mark = |ty, live: &mut [bool]| {
         if let ExternTy::Record(n) = ty { live[n] = true; }
         else if let Some(ExternPtr { pointee: ExternTy::Record(n), .. }) = typed_ptr(prog, ty) {
-            forward[*n] = true;
+            // A slice typedef is anonymous and needs its element declaration.
+            if prog.extern_records[*n].direct_slice.is_some() { live[*n] = true; }
+            else { forward[*n] = true; }
         }
     };
     for &i in &used.externs {
@@ -160,7 +177,7 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     }
     for (i, &needed) in live.iter().enumerate() {
         if !needed && !forward[i] { continue; }
-        if emit_direct_slice(s, i, &prog.extern_records[i]) { continue; }
+        if emit_direct_slice(s, i, prog, &tags) { continue; }
         s.push_str("typedef struct ");
         write_tag(s, i, tags[i]);
         let _ = writeln!(s, " qq_rec{i};");

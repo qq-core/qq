@@ -1,0 +1,77 @@
+/// Every assignment-compatible function pointer must use the same C view.
+/// Parameters can widen from mutable to read-only. Results are invariant.
+import ast.*;import tys.*
+
+pkg struct Views: by_type,by_fn map.U64Map,slots Vec<uint>
+
+// Rechecks and rolled-back edits can leave stale bits in the callback index.
+pkg struct FnValues: word,bits uint
+
+pkg FnValues.next(sm const *Sema) ?uint:
+ while true:
+  while bits==0:
+   if word>=sm.callback_sites.len: return none
+   bits=sm.callback_sites[word];word++
+  id=((word-1)<<6)+ctz(bits)
+  bits&=bits-1
+  if id>=sm.einfo.len: return none
+  if sm.einfo[id].rk==RK_FNVAL: return id
+ none
+
+pkg relevant(sm const *Sema,t Ty) bool:
+ if sm.is_slice_like(t.c): return true
+ for i..t.b: if sm.is_slice_like(sm.tids[t.a+i]): return true
+ false
+
+_key(sm const *Sema,t Ty,b *Buf):
+ b.clear()
+ b.push_u64(t.c)
+ for i..t.b:
+  id=sm.tids[t.a+i]
+  if sm.is_const_slice(id)||sm.is_mut_slice(id):
+   b.push_byte('/');b.push_u64(sm.elem_ty(id))
+  else:
+   b.push_byte(',');b.push_u64(id)
+
+_view(sm const *Sema,names const []str,id uint) uint:
+ if !sm.is_slice_like(id): return NO
+ if id in T_STR,T_BYTES: return id
+ t=sm.tys[id]
+ // bytes and mutable []byte use the same public descriptor.
+ if t.a==T_U8&&!t.flag: return T_BYTES
+ el=sm.tys[t.a]
+ if el.kind==K_STRUCT&&(el.a>=names.len||names[el.a].len==0): return NO
+ id
+
+// Store the return view first, then one entry per parameter. An ambiguous
+// qualifier keeps only that parameter in the internal slice representation.
+pkg plan(sm const *Sema,names const []str,exposed const []uint) Views uses alloc mem:
+ if exposed.len==0: return Views{}
+ v=Views{by_type=map.u64_new() by_fn=map.u64_new()}
+ use sp=pool.pool_new()
+ use groups=map.str_new()
+ use key=str.buf_new()
+ for id in exposed:
+  t=sm.tys[id]
+  _key(sm,t,&key)
+  if start=groups.get(key.as_str()):
+   for i..t.b:
+    if v.slots[start+1+i]!=_view(sm,names,sm.tids[t.a+i]): v.slots[start+1+i]=NO
+  else:
+   groups.set(sp.dup(key.as_str()),v.slots.len)
+   v.slots.push(_view(sm,names,t.c))
+   for i..t.b: v.slots.push(_view(sm,names,sm.tids[t.a+i]))
+ for id..sm.tys.len:
+  t=sm.tys[id]
+  if t.kind!=K_FNPTR||t.flag||!relevant(sm,t): continue
+  _key(sm,t,&key)
+  if start=groups.get(key.as_str()): v.by_type.set(id,start)
+ values=FnValues{}
+ while id=values.next(sm):
+  ei=sm.einfo[id]
+  if v.by_type.has(ei.ty): v.by_fn.set(ei.r1,ei.ty)
+ v
+
+pkg Views.slot(tid,i uint) uint:
+ start=by_type.get(tid) else return NO
+ slots[start+i]

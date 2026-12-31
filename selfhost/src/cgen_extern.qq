@@ -1,15 +1,14 @@
 /// C11 compares record tags, field names and types across translation units.
 /// Keep qq's private array wrappers and field names out of the C interface.
-import std/mem
 import ast.*;import cgen.*;import tys.*
 
 const _POINTER=1 as byte
 const _VALUE=2 as byte
 const _POINTER_ALIAS="qqt_ptr_"
 
-pkg struct Abi: records Vec<str>,callback_text bool
+pkg struct Abi: records Vec<str>,views cgen_callback_views.Views,ptr_views Vec<uint>
 
-struct _RecordUses: kinds Vec<byte>,values,pointers Vec<uint>
+struct _RecordUses: kinds Vec<byte>,values,pointers Vec<uint>,ptr_views *Vec<uint>
 
 _RecordUses.close() uses alloc:
  kinds.close();values.close();pointers.close()
@@ -21,10 +20,16 @@ _name(s str) bool:
  true
 
 _RecordUses.mark(sm const *Sema,id uint) uses alloc:
- t=sm.tys[id]
- while t.kind==K_ARRAY: t=sm.tys[t.a]
- ptr=t.kind==K_PTR
- while t.kind==K_PTR: t=sm.tys[t.a]
+ base=_field_base(sm,id)
+ leaf=base
+ while sm.tys[leaf].kind==K_PTR: leaf=sm.tys[leaf].a
+ if leaf!=base&&sm.is_slice_like(leaf):
+  ptr_views.grow_zeros(base+1)
+  (*ptr_views)[base]=leaf
+ t=sm.tys[leaf]
+ // A slice stores an element pointer. A forward declaration suffices.
+ ptr=leaf!=base||t.kind==K_SLICE
+ if t.kind==K_SLICE: t=sm.tys[t.a]
  if t.kind!=K_STRUCT||sm.structs[t.a].is_opaque: return
  kind=if ptr: _POINTER else: _VALUE
  if kinds[t.a]>=kind: return
@@ -44,20 +49,22 @@ _unique_tag(names const *map.StrMap,name str,sid uint) bool:
 pkg records(sm *Sema,exports ?const *Vec<str> =none) Abi uses alloc mem:
  if sm.externs.len==0: return Abi{}
  use types=ffi_ty.extern_types(sm)
- use refs=_RecordUses{kinds=vec.zeros<byte>(sm.structs.len)}
+ ptr_views=vec.new<uint>()
+ use refs=_RecordUses{kinds=vec.zeros<byte>(sm.structs.len) ptr_views=&ptr_views}
  for x in sm.externs: refs.sig(sm,x.ret,x.par_s,x.par_n)
- callback_text=false
+ use exposed=vec.new<uint>()
  for id..types.seen.len:
   if types.seen[id]==0: continue
   t=sm.tys[id]
   if t.kind!=K_FNPTR: continue
   refs.sig(sm,t.c,t.a,t.b)
-  // Unlike slices, str has one qualifier in every compatible callback slot.
-  if !callback_text:
-   callback_text=t.c==T_STR
-   for i..t.b:
-    if sm.tids[t.a+i]==T_STR {callback_text=true;break}
- if refs.values.len==0&&refs.pointers.len==0: return Abi{=callback_text}
+  if cgen_callback_views.relevant(sm,t): exposed.push(id)
+ aliases=_aliases(sm,&refs,&types,exports)
+ views=cgen_callback_views.plan(sm,aliases[..],exposed[..])
+ Abi{records=aliases =views =ptr_views}
+
+_aliases(sm *Sema,refs *_RecordUses,types const *ffi_ty.Types,exports ?const *Vec<str>) Vec<str> uses alloc mem:
+ if refs.values.len==0&&refs.pointers.len==0: return Vec<str>{}
  use names=map.str_new()
  use opaque=types.opaque_structs(sm)
  for sid in opaque: names.set(sm.structs[sid].name,0)
@@ -98,8 +105,8 @@ pkg records(sm *Sema,exports ?const *Vec<str> =none) Abi uses alloc mem:
   has_pointer_alias=true
  if refs.values.len==0&&!has_pointer_alias:
   aliases.close()
-  return Abi{=callback_text}
- Abi{records=aliases =callback_text}
+  return Vec<str>{}
+ aliases
 
 _value_alias(name str) bool: name.len!=0&&!str.starts_with(name,_POINTER_ALIAS)
 
@@ -112,36 +119,46 @@ _record(g *CGen,ty uint) bool:
  t=g.sm.tys[ty]
  t.kind==K_STRUCT&&_value_alias(g.abi.records[t.a])
 
-// Reuse a C record tag through any pointer depth. Other pointees keep their ordinary type.
-_record_pointer(g *CGen,id uint) bool:
+// Cast descriptor addresses in place. A C callee can retain the address or update the view.
+_abi_pointer(g *CGen,id uint) bool:
+ if id<g.abi.ptr_views.len&&g.abi.ptr_views[id]!=0: return _slice_elem(g,g.abi.ptr_views[id])!=NO
  if g.abi.records.len==0||id>=g.sm.tys.len||g.sm.tys[id].kind!=K_PTR: return false
  inner=g.sm.tys[id].a
  while g.sm.tys[inner].kind==K_PTR: inner=g.sm.tys[inner].a
  t=g.sm.tys[inner]
  t.kind==K_STRUCT&&g.abi.records[t.a].len!=0
 
-_pointer_ty(sp *pool.Pool,types const *Vec<Ty>,records const *Vec<str>,id uint) str uses alloc mem:
- t=types[id]
- inn=types[t.a]
+_pointer_ty(out *Buf,sm const *Sema,abi const *Abi,id uint):
+ t=sm.tys[id]
+ inn=sm.tys[t.a]
  if inn.kind==K_PTR:
-  inner=_pointer_ty(sp,types,records,t.a)
-  return pool.join2(sp,inner,if t.flag: " const*" else: "*")
- name=records[inn.a]
- if t.flag: pool.join3(sp,"const ",name,"*") else: pool.join2(sp,name,"*")
+  _pointer_ty(out,sm,abi,t.a)
+  bf_w(out,if t.flag: " const*" else: "*")
+  return
+ if t.flag: bf_w(out,"const ")
+ match inn.kind:
+  K_STRUCT: bf_w(out,abi.records[inn.a])
+  K_STR: bf_w(out,"qq_str")
+  _:
+   bf_w(out,c_hdr_slice.prefix(_slice_const(sm,t.a)))
+   bf_w(out,_slice_tag(sm,if t.a==T_BYTES: T_U8 else: inn.a))
+ bf_b(out,'*')
 
-_callback_text(g const *CGen,id uint) bool: id==T_STR&&g.abi.callback_text
+_write_alias(out *Buf,abi const *Abi,sid uint): bf_w(out,abi.records[sid])
 
-pkg ty(g *CGen,id uint) str uses alloc mem:
- if _callback_text(g,id): return "qq_str"
- if _record(g,id): return g.abi.records[g.sm.tys[id].a]
- if _record_pointer(g,id): return _pointer_ty(&g.sm.ctx.sp,&g.sm.tys,&g.abi.records,id)
- cty(g,id)
+_alias_ty(g *CGen,sid uint):
+ abi=&g.abi
+ out=&g.out
+ _write_alias(out,abi,sid)
 
 _write_ty(g *CGen,id uint) uses alloc mem:
- out=Buf{}
- mem.swap(&out,&g.out)
- out.push(ty(g,id))
- mem.swap(&out,&g.out)
+ if _record(g,id): _alias_ty(g,g.sm.tys[id].a)
+ elif _abi_pointer(g,id):
+  abi=&g.abi
+  sm=g.sm
+  out=&g.out
+  _pointer_ty(out,sm,abi,id)
+ else: cgen_cty.write(g,id)
 
 // C headers can define object-like macros with the same spelling as a
 // member. Only these declarations need the original identifier tokens.
@@ -264,32 +281,45 @@ pkg define(g *CGen,sid uint) uses alloc mem:
  out=&g.out
  _copy_record(out,abi,sid)
 
-pkg convert(g *CGen,tid uint,into_c bool) bool uses alloc mem:
- if _callback_text(g,tid): return _open_view(g,tid,into_c)
+pkg convert(g *CGen,tid uint,into_c bool,view uint=NO) bool uses alloc mem:
+ if view!=NO: return _open_view(g,view,into_c)
  if _record(g,tid):
   w(g,if into_c: "qqf_out_" else: "qqf_in_")
   wu(g,g.sm.tys[tid].a);wb(g,'(')
   return true
- if !_record_pointer(g,tid): return false
+ if !_abi_pointer(g,tid): return false
  wb(g,'(')
  if into_c: _write_ty(g,tid) else: cgen_cty.write(g,tid)
  w(g,")(")
  true
 
-pkg argument(g *CGen,tid,index uint,direct bool=false) uses alloc mem:
- copy=if direct: direct_convert(g,tid,true) else: convert(g,tid,true)
+pkg argument(g *CGen,tid,index uint,direct bool=false,view uint=NO) uses alloc mem:
+ copy=if direct: direct_convert(g,tid,true) else: convert(g,tid,true,view)
  eb_span_w(g,g.aoff[index],g.alen[index])
  if copy: wb(g,')')
 
-_slice_elem(sm const *Sema,id uint) uint:
+_slice_elem(g const *CGen,id uint) uint:
  if id in T_STR,T_BYTES: return T_U8
- t=sm.tys[id]
- if t.kind==K_SLICE&&sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
+ t=g.sm.tys[id]
+ if t.kind!=K_SLICE: return NO
+ el=g.sm.tys[t.a]
+ if el.kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
+ if el.kind==K_STRUCT&&el.a<g.abi.records.len&&g.abi.records[el.a].len!=0: return t.a
  NO
 
 _slice_const(sm const *Sema,id uint) bool: id==T_STR||(sm.tys[id].kind==K_SLICE&&sm.tys[id].flag)
 
-_slice_tag(sm const *Sema,el uint) str: if el==T_STR: "str" else: c_hdr_slice.scalar_tag(sm.tys[el])
+_slice_tag(sm const *Sema,el uint) str:
+ t=sm.tys[el]
+ if t.kind==K_STRUCT: sm.structs[t.a].name
+ elif el==T_STR: "str"
+ else: c_hdr_slice.scalar_tag(t)
+
+_element_ty(g *CGen,el uint) uses alloc mem:
+ t=g.sm.tys[el]
+ if t.kind==K_STRUCT: _alias_ty(g,t.a)
+ elif el==T_STR: w(g,"qq_str")
+ else: cgen_cty.write(g,el)
 
 _slice_ty(g *CGen,id,el uint):
  if id==T_STR: w(g,"qq_str")
@@ -298,15 +328,19 @@ _slice_ty(g *CGen,id,el uint):
   bf_w(&g.out,_slice_tag(g.sm,el))
 
 _direct_ty(g *CGen,id uint) uses alloc mem:
- el=_slice_elem(g.sm,id)
+ el=_slice_elem(g,id)
  if el==NO: _write_ty(g,id)
  else: _slice_ty(g,id,el)
+
+pkg callback_ty(g *CGen,id,view uint) uses alloc mem:
+ if view==NO: _write_ty(g,id)
+ else: _direct_ty(g,view)
 
 _slice_adapter(g *CGen,id uint,into_c bool):
  w(g,if into_c: "qqf_slice_out_" else: "qqf_slice_in_");wu(g,id)
 
 _declare_view(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
- el=_slice_elem(g.sm,id)
+ el=_slice_elem(g,id)
  if el==NO||seen[id]: return
  if (id==T_STR||el==T_STR)&&!seen[T_STR]:
   seen[T_STR]=true
@@ -316,16 +350,20 @@ _declare_view(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
  seen[id]=true
  if id==T_STR: return
  ic=_slice_const(g.sm,id)
- tag=_slice_tag(g.sm,el)
- c_hdr_slice.begin(&g.out,tag,ic)
- if el==T_STR: w(g,"qq_str") else: cgen_cty.write(g,el)
- c_hdr_slice.end(&g.out,tag,ic,el==T_U8&&!ic)
+ c_hdr_slice.begin(&g.out,_slice_tag(g.sm,el),ic)
+ _element_ty(g,el)
+ c_hdr_slice.end(&g.out,_slice_tag(g.sm,el),ic,el==T_U8&&!ic)
 
 // Record fields and extern prototypes share the public view declarations.
 _declare_views(g *CGen) uses alloc mem:
  if g.sm.externs.len==0: return
  use seen=vec.zeros<bool>(g.sm.tys.len)
- if g.abi.callback_text: _declare_view(g,&seen,T_STR)
+ for i..g.abi.ptr_views.len:
+  view=g.abi.ptr_views[i]
+  if view!=0: _declare_view(g,&seen,view)
+ for i..g.abi.views.slots.len:
+  view=g.abi.views.slots[i]
+  if view!=NO: _declare_view(g,&seen,view)
  for i..g.sm.externs.len:
   ret=g.sm.externs[i].ret
   start=g.sm.externs[i].par_s
@@ -342,7 +380,7 @@ _declare_views(g *CGen) uses alloc mem:
 _define_direct_slice(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
  if seen[id]: return
  seen[id]=true
- el=_slice_elem(g.sm,id)
+ el=_slice_elem(g,id)
  if el==NO: return
  ic=_slice_const(g.sm,id)
  for into_c in [true,false]:
@@ -350,13 +388,18 @@ _define_direct_slice(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
   if into_c: _slice_ty(g,id,el) else: cgen_cty.write(g,id)
   wb(g,' ');_slice_adapter(g,id,into_c);wb(g,'(')
   if into_c: cgen_cty.write(g,id) else: _slice_ty(g,id,el)
+  if g.bare&&!into_c:
+   w(g," v){return ");cgen_cty.write(g,id);w(g,"_slot((uint64_t)(uintptr_t)v.ptr,v.len);}\n")
+   continue
   w(g," v){return (")
   if into_c: _slice_ty(g,id,el) else: cgen_cty.write(g,id)
   w(g,"){")
   // The C backend compiles with aliasing optimizations disabled.
-  if el==T_STR:
-   w(g,if !into_c: "(qqt_str*)" elif ic: "(const qq_str*)" else: "(qq_str*)")
-  elif !into_c&&ic {wb(g,'(');cgen_cty.write(g,el);w(g,"*)")}
+  if el==T_STR||g.sm.tys[el].kind==K_STRUCT||(!into_c&&ic):
+   wb(g,'(')
+   if into_c&&ic: w(g,"const ")
+   if into_c: _element_ty(g,el) else: cgen_cty.write(g,el)
+   w(g,"*)")
   w(g,"v.ptr,v.len};}\n")
 
 _open_view(g *CGen,id uint,into_c bool) bool:
@@ -364,45 +407,49 @@ _open_view(g *CGen,id uint,into_c bool) bool:
  true
 
 pkg direct_convert(g *CGen,id uint,into_c bool) bool uses alloc mem:
- if _slice_elem(g.sm,id)==NO: return convert(g,id,into_c)
+ if _slice_elem(g,id)==NO: return convert(g,id,into_c)
  _open_view(g,id,into_c)
 
-_adapter(g *CGen,id uint) bool: _callback_text(g,id)||_record(g,id)||_record_pointer(g,id)
+_adapter(g *CGen,id uint) bool: _record(g,id)||_abi_pointer(g,id)
+
+_has_adapters(g const *CGen) bool: g.abi.views.slots.len!=0||g.abi.records.len!=0||g.abi.ptr_views.len!=0
 
 pkg addr(g *CGen,fid uint) str:
- if g.abi.callback_text||g.abi.records.len!=0:
+ if _has_adapters(g):
   f=g.sm.fns[fid]
-  if _adapter(g,f.ret): return "qqf_cb_"
+  tid=g.abi.views.by_fn.get(fid)??NO
+  if g.abi.views.slot(tid,0)!=NO||_adapter(g,f.ret): return "qqf_cb_"
   for i..f.par_n:
-   if _adapter(g,g.sm.fparams[f.par_s+i].ty): return "qqf_cb_"
+   if g.abi.views.slot(tid,i+1)!=NO||_adapter(g,g.sm.fparams[f.par_s+i].ty): return "qqf_cb_"
  "qqf_"
 
 // A callback has one address across all split objects, including when the
 // ordinary function is small enough for the C splitter to inline.
 pkg thunks(g *CGen,r *reach.Reach) uses alloc mem:
- if !g.abi.callback_text&&g.abi.records.len==0: return
+ if !_has_adapters(g): return
  use done=vec.zeros<bool>(g.sm.fns.len)
- for id..g.sm.einfo.len:
-  ei=g.sm.einfo[id]
-  if ei.rk!=RK_FNVAL: continue
-  fid=ei.r1
+ values=cgen_callback_views.FnValues{}
+ while id=values.next(g.sm):
+  fid=g.sm.einfo[id].r1
   if fid>=done.len||done[fid]||!r.fn_live[fid]||addr(g,fid)=="qqf_": continue
   done[fid]=true
   f=g.sm.fns[fid]
   w(g,"#ifndef QQ_SHARED\nstatic\n#endif\n")
-  _write_ty(g,f.ret)
+  tid=g.abi.views.by_fn.get(fid)??NO
+  result=g.abi.views.slot(tid,0)
+  callback_ty(g,f.ret,result)
   w(g," qqf_cb_");wu(g,fid);wb(g,'(')
   if f.par_n==0: w(g,"void")
   for i..f.par_n:
    if i!=0: wb(g,',')
-   _write_ty(g,g.sm.fparams[f.par_s+i].ty);w(g," a");wu(g,i)
+   callback_ty(g,g.sm.fparams[f.par_s+i].ty,g.abi.views.slot(tid,i+1));w(g," a");wu(g,i)
   w(g,")\n#ifdef QQ_SECONDARY\n;\n#else\n{")
   if f.ret!=T_VOID: w(g,"return ")
-  ret=convert(g,f.ret,true)
+  ret=convert(g,f.ret,true,result)
   w(g,"qqf_");wu(g,fid);wb(g,'(')
   for i..f.par_n:
    if i!=0: wb(g,',')
-   copy=convert(g,g.sm.fparams[f.par_s+i].ty,false)
+   copy=convert(g,g.sm.fparams[f.par_s+i].ty,false,g.abi.views.slot(tid,i+1))
    wb(g,'a');wu(g,i)
    if copy: wb(g,')')
   if ret: wb(g,')')
@@ -416,7 +463,9 @@ _symbol(out *Buf,sm const *Sema,index uint):
 pkg signatures(g *CGen) uses alloc mem:
  if g.sm.externs.len==0: return
  use seen=vec.zeros<bool>(g.sm.tys.len)
- if g.abi.callback_text: _define_direct_slice(g,&seen,T_STR)
+ for i..g.abi.views.slots.len:
+  view=g.abi.views.slots[i]
+  if view!=NO: _define_direct_slice(g,&seen,view)
  for i..g.sm.externs.len:
   ret=g.sm.externs[i].ret;ps=g.sm.externs[i].par_s;pn=g.sm.externs[i].par_n
   _define_direct_slice(g,&seen,ret)

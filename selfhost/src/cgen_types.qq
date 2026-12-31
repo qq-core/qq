@@ -1,6 +1,5 @@
 /// Emit referenced C types and their transitive dependencies in stable declaration order.
 import ast.*; import cgen.*; import tys.*
-import std/mem
 
 struct Names: types, records, enums Vec<bool>
 
@@ -107,23 +106,21 @@ _emit_slice_slot(g *CGen,tid uint):
  _offset(b,tag,"ptr",0)
  _offset(b,tag,"len",8)
 
-// Looking up an ABI type can grow the name pool. Write to a separate buffer while borrowing each spelling.
 _fnptr(g *CGen,tid,start,count uint) uses alloc mem:
  result=borrowed_call.pointer_result(g.sm,tid)
- out=Buf{}
- mem.swap(&out,&g.out)
- bf_w(&out,"typedef ")
- out.push(cgen_extern.ty(g,result))
- bf_w(&out," (*qqfn_")
- bf_u(&out,tid)
- bf_w(&out,")(")
- if count==0: bf_w(&out,"void")
+ result_view=g.abi.views.slot(tid,0)
+ w(g,"typedef ")
+ cgen_extern.callback_ty(g,result,result_view)
+ w(g," (*qqfn_")
+ wu(g,tid)
+ w(g,")(")
+ if count==0: w(g,"void")
  for i..count:
-  if i>0: bf_w(&out,", ")
+  if i>0: w(g,", ")
   arg=g.sm.tids[start+i]
-  out.push(cgen_extern.ty(g,arg))
- bf_w(&out,");\n")
- mem.swap(&out,&g.out)
+  view=g.abi.views.slot(tid,i+1)
+  cgen_extern.callback_ty(g,arg,view)
+ w(g,");\n")
 
 pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
  sm = g.sm
