@@ -43,9 +43,9 @@ pkg JoinWake.wait() uses alloc sync:
  for _..64: if state.load()==_JOIN_READY: return
  _park()
 
-_publish_parked(raw uint) uses alloc sync:
- wake=trust {raw as *JoinWake}
- while wake.state.load()!=_JOIN_PARKED: _=0
+_publish_parked(raw uint) uses mem sync:
+ wake=raw as *JoinWake
+ wait_equal(&wake.state,_JOIN_PARKED)
  wake.publish()
 
 test "join wake releases handles after both participants finish":
@@ -92,9 +92,10 @@ pkg release_join(addr uint) uses alloc sync:
  s=trust {addr as *_JoinSlot}
  if s.work.dec()==1: raw.dispose(&s)
 
-JoinSlots.offer(p const *PoolState,run fn(uint),addr uint) uint uses mem sync:
+// Return the checked slot with its index. Index zero means the offer failed.
+_offer(base const *_JoinSlot,cap uint,p const *PoolState,run fn(uint),addr uint) (uint,const *_JoinSlot) uses mem sync:
  t=p.jobs.tail.load()
- if (t&raw.CLOSED)!=0: return 0
+ if (t&raw.CLOSED)!=0: return (0,base)
  slots=base[..cap+1]
  mask=cap-1
  cursor=base.ticket.load()
@@ -102,38 +103,41 @@ JoinSlots.offer(p const *PoolState,run fn(uint),addr uint) uint uses mem sync:
  // Reuse only the tail helper so a later join cannot skip an earlier submission.
  if slots[last].ticket.load()==t&&slots[last].work.cas(_IDLE,addr)==_IDLE:
   _=base.work.inc()
-  return last
+  return (last,&slots[last])
  // Keep the tail hint when saturated. Otherwise advance before sending
  // so concurrent callers can reserve different slots while workers wake.
- if slots[1+(cursor&mask)].work.load()!=0&&t>=p.jobs.head.load()+cap: return 0
+ if slots[1+(cursor&mask)].work.load()!=0&&t>=p.jobs.head.load()+cap: return (0,base)
  i=1+(base.ticket.inc()&mask)
  s=&slots[i]
- if s.work.cas(0,addr)!=0: return 0
- if !p.begin_work() {s.work.store(0);return 0}
+ if s.work.cas(0,addr)!=0: return (0,base)
+ if !p.begin_work() {s.work.store(0);return (0,base)}
  // A racing send can only make this estimate too early for reuse.
  s.ticket.store(t+1)
  if !p.jobs.try_send(Job{f=run arg=(&s.work) as uint}):
-  p.end_work();s.work.store(0);return 0
+  p.end_work();s.work.store(0);return (0,base)
  _=base.work.inc()
+ (i,s)
+
+JoinSlots.offer(p const *PoolState,run fn(uint),addr uint) uint uses mem sync:
+ i,_slot=_offer(base,cap,p,run,addr)
  i
 
 pkg take_join(slot uint) uint uses mem sync:
  addr=(slot as const *Atomic).xchg(0)
  if addr==_IDLE: 0 else: addr
 
-pkg struct JoinTicket: slots JoinSlots,i uint
+pkg struct JoinTicket: base,slot const *_JoinSlot
 
-// A ticket keeps the slots alive after the caller leaves the pool.
+// Reclaim each ticket once. Its reference keeps the selected slot live even after the pool closes.
 pkg offer_join(st const *PoolState,run fn(uint),addr uint) ?JoinTicket uses alloc mem sync:
  slots=join_slots(st)
- i=slots.offer(st,run,addr)
+ i,slot=_offer(slots.base,slots.cap,st,run,addr)
  if i==0: return none
- JoinTicket{=slots =i}
+ JoinTicket{base=slots.base =slot}
 
 pkg JoinTicket.reclaim(addr uint) bool uses alloc sync:
- data=trust {slots.base[..slots.cap+1]}
- mine=data[i].work.cas(addr,_IDLE)==addr
- release_join(slots.base as uint)
+ mine=slot.work.cas(addr,_IDLE)==addr
+ release_join(base as uint)
  mine
 
 struct ParState:
@@ -290,9 +294,16 @@ _finish_join(slot uint) uses mem sync:
 
 test "a full join queue can reuse its last slot through pool close":
  p=sync.pool_new(1)?
+ first,entered=p.enter_state()
+ assert(entered)
+ done=atomic(0)
+ old=offer_join(first,_finish_join,(&done) as uint) else trap()
+ p.leave_state()
+ p.wait()
+ assert(done.load()==1)
  tc=_TryCtx{started=atomic(0) gate=atomic(0) done=atomic(0)}
  assert(p.try_submit(_block_job,(&tc) as uint))
- // The blocker precedes every helper on the only worker.
+ // The blocker holds the only worker until the caller releases it.
  kept=atomic(0);a=atomic(0);b=atomic(0)
  st,ok=p.enter_state()
  assert(ok)
@@ -303,6 +314,9 @@ test "a full join queue can reuse its last slot through pool close":
   live.push(t)
  last=offer_join(st,_finish_join,(&a) as uint) else trap()
  assert(offer_join(st,_finish_join,(&b) as uint)==none)
+ // The cursor has wrapped. The old ticket must leave the new job in place.
+ assert(old.slot==last.slot)
+ assert(!old.reclaim((&done) as uint))
  assert(last.reclaim((&a) as uint))
  next=offer_join(st,_finish_join,(&b) as uint) else trap()
  assert(st.pending.load()==cap+1)
