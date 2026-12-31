@@ -7,7 +7,7 @@ import verify_graph: Issue
 
 pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN,ARG_BYTES
 
-_range(m const *Mir,b Block,d View,id uint,modes const []byte,layouts ?const *Storage,
+_range(m const *Mir,b Block,d const *View,id uint,modes const []byte,layouts ?const *Storage,
  initialized const []uint,stamp uint) ?Issue:
  if prior_type(m,b,d.lo,id)!=U64||prior_type(m,b,d.hi,id)!=U64: return Issue.instruction
  if src=prior_view(m,b,d.base,id):
@@ -33,7 +33,7 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
   if v.ty!=U64||prior_view(m,b,v.x,id)==none: return Issue.instruction
   return none
  if v.ty!=VOID||v.x>=m.views.len: return Issue.instruction
- d=m.views[v.x]
+ d=&m.views[v.x]
  if v.op==VIEW_RANGE: return _range(m,b,d,id,modes,layouts,initialized,stamp)
  if !d.formal||d.root>=modes.len||d.base!=0||d.lo!=0||d.hi!=0: return Issue.instruction
  mode=modes[d.root]

@@ -217,17 +217,17 @@ infix(op byte) bool: op in ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,
 
 pkg earlier(b Block,id,limit uint) bool: id>=b.first&&id < limit
 
-pkg prior_place(m const *Mir,b Block,id,limit uint) ?Place:
+pkg prior_place(m const *Mir,b Block,id,limit uint) ?const *Place:
  if !earlier(b,id,limit): return none
- v=m.code[id]
+ v=&m.code[id]
  if !(v.op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG)||v.x>=m.places.len: return none
- m.places[v.x]
+ &m.places[v.x]
 
-pkg prior_view(m const *Mir,b Block,id,limit uint) ?View:
+pkg prior_view(m const *Mir,b Block,id,limit uint) ?const *View:
  if !earlier(b,id,limit): return none
- v=m.code[id]
+ v=&m.code[id]
  if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL,VIEW_PARAM)||v.x>=m.views.len: return none
- m.views[v.x]
+ &m.views[v.x]
 
 pkg prior_type(m const *Mir,b Block,id,limit uint) byte:
  if earlier(b,id,limit): m.code[id].ty else: VOID

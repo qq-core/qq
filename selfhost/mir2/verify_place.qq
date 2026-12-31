@@ -9,7 +9,7 @@ pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LO
 
 _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,layouts ?const *Storage) bool:
  if v.ty!=VOID||v.y!=0||v.x>=m.places.len: return false
- p=m.places[v.x]
+ p=&m.places[v.x]
  if v.op==PLACE_ROOT:
   return !p.formal&&!p.read_only&&p.root < m.slots.len&&p.ty==m.slots[p.root]&&p.base==0&&p.item==0
  if v.op==PLACE_ARG:
@@ -29,7 +29,7 @@ _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const 
  l=table.lookup(base.ty) else: return false
  l.kind==ARRAY&&p.ty==l.element&&prior_type(m,b,p.item,id)==U64
 
-_initialized(p Place,initialized const []uint,stamp uint) bool: p.formal||initialized[p.root]==stamp
+_initialized(p const *Place,initialized const []uint,stamp uint) bool: p.formal||initialized[p.root]==stamp
 
 pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
  layouts ?const *Storage,initialized []uint,stamp uint) ?Issue:

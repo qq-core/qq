@@ -16,7 +16,7 @@ pkg declared(ty uint,layouts ?const *Storage,table ?const *Signatures,receiver ?
  i=sig.params.first
  signatures.param_types[i]==ty&&(signatures.param_modes[i] in SHARED,MUTABLE)
 
-_root(m const *Mir,b Block,value,limit uint) ?Place:
+_root(m const *Mir,b Block,value,limit uint) ?const *Place:
  p=prior_place(m,b,value,limit) else: return none
  if m.code[value].op!=PLACE_ROOT: return none
  p
