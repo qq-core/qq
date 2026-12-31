@@ -36,6 +36,7 @@ pub(super) fn new_sctx(esc_ret: bool, fn_has_mem: bool, skip_send: bool) -> SCtx
         loops: Vec::new(), iter_owners: Vec::new(), match_owners: Vec::new(),
         index_roots: Vec::new(), cleanups: Vec::new(),
         tail_owners: FxMap::default(), ret_snap: None, defer_base: 0, arm_view_ty: NO_TY, reserving: false,
+        closure_types: FxMap::default(),
         pending_cleanup_notes: Vec::new(),
         seen_e122: FxSet::default(), seen_e123: FxSet::default(),
         seen_e130: FxSet::default(), seen_e131: FxSet::default(),

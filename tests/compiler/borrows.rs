@@ -262,6 +262,30 @@ fn interface_and_wrapped_pointers() {
 }
 
 #[test]
+fn callback_after_recursive_field_invalidates_only_its_capture() {
+    let dir = TempDir::with_std();
+    let src = r#"import std/str
+struct Ref: b str.Buf,v ?str
+struct Link: b Box
+struct Box: link ?*Link,act Fn() uses alloc
+apply(cb Box) uses alloc: cb.act()
+via(cb Link) uses alloc: cb.b.act()
+f() uint uses alloc:
+ x=Ref{b=str.buf_new() v=none}
+ first=str.buf_new()
+ other=str.buf_new()
+ x.b.push("hello")
+ x.v=x.b.as_str()
+ apply(Box{link=none act=|| { first.push("more") }})
+ via(Link{b=Box{link=none act=|| { other.push("tail") }}})
+ if s=x.v: return s.len
+ 0
+"#;
+    dir.accepts("other", src);
+    dir.rejects("captured", &src.replace("other.push", "x.b.push"), "E130");
+}
+
+#[test]
 fn parameter_alias_bindings() {
     let dir = TempDir::with_std();
     // is_param_alias_expr on if/elif/match/while/for bindings

@@ -262,7 +262,7 @@ impl Checker<'_> {
             let pi = ord.and_then(|o| o.get(ai).copied()).unwrap_or(ai);
             if sum.stores_to_global(func, pi + 1) && !self.erased.generated.contains(&func) { self.check_intra_global_escape(arena, (func, a.value), span, sum, sc, st); }
             if let Some(s) = sum.intra.fn_slot.get(&(func, pi + 1)) { self.apply_intra_summary(arena, id, a.value, s, span, sc, st); }
-            if !st.intra.is_empty() && self.has_closure_ty(self.expr_ty[a.value.0 as usize]) {
+            if !st.intra.is_empty() && self.has_closure_ty(self.expr_ty[a.value.0 as usize], sc) {
                 let c_own = self.expr_owners(arena, a.value, sum, sc, st);
                 for o in c_own.0.into_iter().chain(c_own.1) { self.intra_invalidate_off(st, o, ANY_OFF, 0, ANY_OFF, true, Some(span)); }
             }
@@ -281,10 +281,9 @@ impl Checker<'_> {
         }
     }
 
-    fn has_closure_ty(&self, ty: TyId) -> bool {
-        fn rec(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>) -> bool {
-            if ty == NO_TY || seen.contains(&ty) { return false; }
-            seen.push(ty);
+    fn has_closure_ty(&self, ty: TyId, sc: &mut SCtx) -> bool {
+        fn rec(types: &TypeArena, ty: TyId, seen: &mut FxSet<TyId>) -> bool {
+            if ty == NO_TY || !seen.insert(ty) { return false; }
             match *types.get(ty) {
                 Ty::Closure { .. } => true,
                 Ty::Ptr { inner: i, .. } | Ty::Slice { inner: i, .. } | Ty::Opt(i) | Ty::Array { inner: i, .. } => rec(types, i, seen),
@@ -293,7 +292,8 @@ impl Checker<'_> {
                 _ => false,
             }
         }
-        rec(&self.types, ty, &mut Vec::new())
+        // A back edge can hide a closure mid-walk. Cache only the completed root query.
+        *sc.closure_types.entry(ty).or_insert_with(|| rec(&self.types, ty, &mut FxSet::default()))
     }
 
     #[allow(clippy::too_many_arguments)]
