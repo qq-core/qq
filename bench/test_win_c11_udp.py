@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Windows C11 datagrams, TCP wake sockets and their runtime imports."""
+"""Check Windows C11 datagrams, TCP wake sockets, sleep and runtime imports."""
 from __future__ import annotations
 
 import argparse
@@ -44,6 +44,10 @@ exercise() int uses alloc io net sync:
 '''
 
 MAIN = 'main() int uses alloc io net sync: exercise()\n'
+SLEEP = """exercise() int uses sync:
+ sleep_ns(1)
+ 0
+"""
 RANDOM = """import std/rand
 
 exercise() int uses io:
@@ -171,6 +175,7 @@ def main():
                 raise AssertionError(f"{binary.name} requires a separate compiler runtime")
 
         cases = (
+            ("sleep", SLEEP + MAIN, False, False),
             ("poll", POLL_ONLY, False, False),
             ("random", RANDOM + MAIN, False, True),
             ("seed", SEED + MAIN, False, True),
@@ -206,6 +211,7 @@ def main():
         caller, binary = tmp / "caller.c", tmp / "caller.exe"
         caller.write_text(CALLER, encoding="ascii")
         for case, program, sockets, random in (
+            ("sleep", SLEEP, False, False),
             ("random", RANDOM, False, True),
             ("tcp", TCP, True, False),
             ("udp", UDP, True, False),

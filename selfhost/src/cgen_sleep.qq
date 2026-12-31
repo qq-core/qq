@@ -1,0 +1,40 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+static void qq_sleep_ns(uint64_t ns) {
+    // Round up without adding to a possibly maximal nanosecond count.
+    const uint64_t ns_per_ms = 1000000;
+    uint64_t ms = ns / ns_per_ms;
+    if (ns % ns_per_ms) ++ms;
+
+    // Sleep reserves INFINITE for an unbounded wait.
+    const DWORD max_wait = INFINITE - 1;
+    while (ms > max_wait) {
+        Sleep(max_wait);
+        ms -= max_wait;
+    }
+    Sleep((DWORD)ms);
+}
+#else
+static void qq_sleep_ns(uint64_t ns) {
+    const uint64_t ns_per_sec = 1000000000;
+    // Keep each request representable even with a signed 32-bit time_t.
+    const uint64_t limit = sizeof(time_t) < 8 ? INT32_MAX * ns_per_sec : UINT64_MAX;
+    do {
+        const uint64_t chunk = ns > limit ? limit : ns;
+        struct timespec request = {
+            .tv_sec = (time_t)(chunk / ns_per_sec),
+            .tv_nsec = (long)(chunk % ns_per_sec),
+        };
+        struct timespec remaining;
+        while (nanosleep(&request, &remaining) != 0) {
+            if (errno != EINTR) return;
+            request = remaining;
+        }
+        ns -= chunk;
+    } while (ns);
+}
+#endif
+")

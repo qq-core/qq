@@ -262,7 +262,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
     }
     super::thread::emit(s, u);
     let table = [
-        (u.has(SleepNs), "static void qq_sleep_ns(uint64_t ns) { struct timespec ts = { (time_t)(ns / 1000000000ULL), (long)(ns % 1000000000ULL) }; while (nanosleep(&ts, &ts) < 0 && errno == EINTR) { /* retry */ } }\n"),
+        (u.has(SleepNs), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_sleep.qq"))),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
         (u.has(MutexNew), "static uint64_t qq_mnew(void){qq_mu *m=(qq_mu*)malloc(sizeof(*m));if(QQ_UNLIKELY(!m))qq_trap(0x12);if(QQ_UNLIKELY(pthread_mutex_init(&m->m,NULL)!=0)){free(m);qq_trap(0x12);}atomic_init(&m->owner,0);m->sleepers=0;return(uint64_t)(uintptr_t)m;}\n"),
         (u.has(MutexFree), "static void qq_mfree(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t o=qq_mu_ld(p);if(o?o!=qq_tid():pthread_mutex_trylock(&p->m)!=0)return;unsigned busy=p->sleepers;if(qq_mu_release(p)&&!busy&&pthread_mutex_destroy(&p->m)==0)free(p);}\n"),

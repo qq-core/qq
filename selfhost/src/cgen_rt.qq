@@ -158,7 +158,7 @@ emit_sync_net(g *CGen, library bool) uses alloc mem:
   w(g, "#undef QQ_AT_FAST\n")
  cgen_signal.emit(g,library)
  if has(g,BI_TH_SPAWN)||has(g,BI_TH_JOIN): cgen_thread.emit(g)
- if has(g, BI_SLEEP_NS): w(g, "static void qq_sleep_ns(uint64_t ns){struct timespec ts={(time_t)(ns/1000000000ULL),(long)(ns%1000000000ULL)};while(nanosleep(&ts,&ts)<0&&errno==EINTR){}}\n")
+ if has(g,BI_SLEEP_NS): cgen_sleep.emit(g)
  if has(g, BI_CPU_COUNT): w(g, r"#if defined(_WIN32)
 #include <windows.h>
 #elif defined(__linux__)
