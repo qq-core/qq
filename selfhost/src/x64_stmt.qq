@@ -350,11 +350,13 @@ _emit_for_range(g *XGen,sid uint,si tys.StmtInfo):
   pop_loop(g);if pin_br!=0 {g.gp_mask&=~(1 <<pin_br)};return
  if st.filter!=NO||g.release||st.f==0:
   if st.filter==NO:
-   x64_fp_vec.try_sse2_gemm(g,st,si,bmode,bval)
-   x64_fp_vec.try_sse2_axpy(g,st,si,bmode,bval)
+   // An exclusive unsigned range cannot reach a vector width above this bound.
+   cap=if !bc.ok: NO elif !sc.ok: bc.v elif sc.v<bc.v: bc.v-sc.v else: 0
+   if cap>=4: x64_fp_vec.try_sse2_gemm(g,st,si,bmode,bval)
+   if cap>=2: x64_fp_vec.try_sse2_axpy(g,st,si,bmode,bval)
    x64_fp_vec.try_sse2_sum(g,st,si,bmode,bval)
-   _=(x64_vec.try_sse2_count_byte(g,st,si,bmode,bval)||x64_vec.try_sse2_classify_bytes(g,st,si,bmode,bval)||
-    x64_opt3.try_for_copy_loop(g,st,si,bmode,bval)||x64_simd.try_sse2_loop(g,st,si,bmode,bval))
+   _=(cap>=32&&(x64_vec.try_sse2_count_byte(g,st,si,bmode,bval)||x64_vec.try_sse2_classify_bytes(g,st,si,bmode,bval))||
+    x64_opt3.try_for_copy_loop(g,st,si,bmode,bval)||cap>=2&&x64_simd.try_sse2_loop(g,st,si,bmode,bval))
    if mirv2_x64_positions.emit(g,sid,st,lid,bmode,bval):
     if pin_br!=0: g.gp_mask&=~(1 <<pin_br)
     return
