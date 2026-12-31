@@ -2,7 +2,11 @@ import ast
 import chk
 import lex
 import prs
+import scfg_ir
+import scfg_lower
+import scfg_lower_util
 import scfg_sum
+import sigs
 import scfg_sum_cleanup
 import scfg_sum_close
 import scfg_sum_path.*
@@ -66,3 +70,33 @@ _scan(sm *Sema) uses alloc mem:
   assert(w.cur.close_p==expected)
   assert(w.cur.must_close==(if f.name=="earlier": 0 else: expected))
  assert(seen==3)
+
+test "oversized roots stop lowering and preserve conservative summary rows":
+ src="main() int: 0"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="root.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _check_slots(&sm,src)
+
+_check_slots(sm *Sema,src str) uses alloc mem io:
+ limit=1<<24
+ use cfg=scfg_ir.new()
+ use lines=sigs.build_lines(src)
+ use w=scfg_lower_util.new_walk(sm,&cfg,0,scfg_ir.ScfgSpan{},&lines)
+ w.next_temp=limit-1
+ last=scfg_lower_util.mk_temp(&w)
+ assert(scfg_ir.root_key(&cfg,last)==((scfg_ir.SC_ROOT_TEMP<<56)|(limit-1)))
+ assert(scfg_lower_util.mk_root(&w,scfg_ir.SC_ROOT_GLOBAL,limit,0)==ast.NO)
+ assert(cfg.failed&&cfg.places.len==1)
+ fid=sm.main_fn
+ sm.fns[fid].nlocals=limit+1
+ use lowered=scfg_lower.lower_fn(sm,fid)
+ assert(lowered.failed&&lowered.ops.len==0)
+ sm.fns[fid].body_n=0
+ for i..2:
+  use sum=scfg_sum.build_summaries(sm,i!=0)
+  assert(!sum.converged&&sum.fns.len==sm.fns.len)
+  assert(sum.fns[fid].glob_all&&sum.fns[fid].mut_p==~0)

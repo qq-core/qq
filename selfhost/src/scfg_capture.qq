@@ -95,6 +95,7 @@ pkg return_reported(deps const *Vec<ScfgDep>,origin ScfgSpan,out const *Vec<Scfg
 
 pkg bind(st *ScfgState,place uint,origin ScfgSpan) uses alloc:
  if st.current_op==0: return
+ if st.current_op>=SC_ROOT_LIMIT {st.saturated=true;return}
  _=st.add_dep(place,(_CLOSURE<<56)|st.current_op,0,origin,0,4)
 
 // An empty environment can still write globals. Missing identities remain open.

@@ -312,7 +312,7 @@ def check_missing_place(binary):
         cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
     )
     report = json.loads(process.stdout)
-    if process.returncode or (report.get("total"), report.get("passed")) != (1, 1):
+    if process.returncode or (report.get("total"), report.get("passed")) != (3, 3):
         raise AssertionError((binary, "missing-place projection test failed", report, process.stderr))
 
 

@@ -471,7 +471,7 @@ pkg cleanup_scope(w *LowerWalk, skip_p uint=NO) uses alloc mem io:
 
 lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none,offsets bool=true) Scfg uses alloc mem io:
  cfg=scfg_ir.new()
- if fid>=sm.fns.len { cfg.failed=true; return cfg }
+ if fid>=sm.fns.len||!root_slots_fit(&sm.fns[fid]) {cfg.failed=true;return cfg}
  cfg.fn_id=fid; f=sm.fns[fid]
  use lines=sigs.empty_lines()
  if offsets: sigs.build_lines_into(source_text(sm,f.file),&lines)

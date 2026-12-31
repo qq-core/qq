@@ -210,10 +210,10 @@ pkg expr_goto(w *LowerWalk,target uint,eid uint) uses alloc:
  ex=w.sm.ctx.exprs[eid];goto_blk(w,target,eid,ex.file,ex.line,ex.col)
 
 pkg mk_temp(w *LowerWalk) uint uses alloc:
- if w.next_temp>0x00ffffff {w.cfg.failed=true;return NO}
- id=w.cfg.add_place(ScfgPlace{root_kind=SC_ROOT_TEMP root=w.next_temp});w.next_temp++;id
+ id=mk_root(w,SC_ROOT_TEMP,w.next_temp,0);w.next_temp++;id
 
 pkg mk_root(w *LowerWalk,k byte,id,gen uint) uint uses alloc:
+ if id>=SC_ROOT_LIMIT {w.cfg.failed=true;return NO}
  if k==SC_ROOT_LOCAL {while w.generations.len<=id: w.generations.push(0);gen=w.generations[id]}
  w.cfg.add_place(ScfgPlace{root_kind=k root=id generation=gen})
 

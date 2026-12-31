@@ -117,7 +117,7 @@ def check_transfer(binary):
         cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
     )
     report = json.loads(result.stdout)
-    if result.returncode or (report.get("total"), report.get("passed")) != (1, 1):
+    if result.returncode or (report.get("total"), report.get("passed")) != (2, 2):
         raise AssertionError(("guard cleanup transfer", report, result.stderr))
 
 
