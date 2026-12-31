@@ -356,7 +356,9 @@ Encoder._block(dst *str.Buf,last bool) uses alloc:
  if !_started: _header(dst)
  _crc=bytes.crc32(s[start..],_crc);_size+=n as word
  if !_started&&last&&n<_CHUNK:
-  _=dynamic.block_into(s,dst,1,0,0,_level)
+  // A stored block costs 40+8*n bits here. A dynamic block needs at least 89 bits for nonempty input and 45 for empty input.
+  if n<=6: _=_emit_stored(s,0,n,1,dst.len,0,0,dst)
+  else: _=dynamic.block_into(s,dst,1,0,0,_level)
   return
  table=if _started: _window.take() else: dynamic.window(_pending.len,_level)
  bits=_bits;nbits=_nbits;level=_level;base=_base
