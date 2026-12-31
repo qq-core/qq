@@ -3,6 +3,7 @@
 
 def record_stores():
     yield from receiver_text()
+    yield from word_rows()
     shared = """struct Dst: s const []byte
 put(d *Dst,v const []byte): d.s=v
 struct Box: data byte[3]
@@ -57,6 +58,39 @@ probe(v *Vec<uint>) uint:
     effect = tag.replace("set(w", helper + "set(w")
     yield "record_return_write", effect.replace("; v.len", "; read(w)"), True
     yield "record_index_write", effect.replace("; v.len", "; v[read(w)]"), True
+
+
+def word_rows():
+    # A stored label can already borrow the other table when the helper starts.
+    rows = """import std/bytes
+import std/vec
+struct Row: label str, tag word
+struct Table: rows Vec<Row>
+"""
+    yield "receiver_word_row", rows + """struct Scope: src *Table, rows Vec<Row>
+Scope.add(label str) uses alloc:
+ rows.push(Row{=label})
+bind(s *Scope) uses alloc mem:
+ s.src.rows[0].label=bytes.u32_le_view((&s.rows[0].tag)[..1])
+ append(s)
+append(s *Scope) uses alloc:
+ s.add(s.src.rows[0].label)
+""", True
+    tables = """struct Output: rows Vec<Row>
+struct Pair: dst *Output, src *Table
+move_rows(dst,src *Vec<Row>) uses alloc:
+ dst.extend_slice(src[..])
+ src.truncate(0)
+"""
+    call = """append(p *Pair) uses alloc:
+ move_rows(&p.dst.rows,&p.src.rows)
+"""
+    bind = """bind(p *Pair) uses alloc:
+ p.src.rows[0].label=bytes.u32_le_view(p.dst.rows[0].tag[..])
+ append(p)
+"""
+    yield "sibling_word_rows", rows.replace("tag word", "tag word[1]") + tables + bind + call, True
+    yield "sibling_numeric_rows", rows.replace("tag word", "tag uint") + tables + call, False
 
 
 def receiver_text():
