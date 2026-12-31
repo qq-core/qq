@@ -82,7 +82,7 @@ Parsed.read(text str) uint uses alloc mem io:
  prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse("")
 
 // Emission requires identical parser indices and source sites. Track
-// changed integers for the narrower typed scalar check.
+// changed scalar sites for the narrower typed body check.
 _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Edits,
  before const []tok.Tok) bool uses alloc mem io:
  use parsed=Parsed{ctx=ast.ctx_new()}
@@ -105,7 +105,7 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
    if !edits.note_identifier(x,&y,old.files[0].src,source): return false
    y.s=x.s
   if x.kind==ast.EK_STR&&y.kind==ast.EK_STR&&x.s.len==y.s.len: y.s=x.s
-  if x.kind==ast.EK_INT&&y.kind==ast.EK_INT&&x.ival!=y.ival:
+  if (x.kind in ast.EK_INT,ast.EK_CHAR)&&x.kind==y.kind&&x.ival!=y.ival:
    if !edits.note(*x,y): return false
    y.ival=x.ival
   // Binary nodes use the left operand position. Reject duplicate sites.

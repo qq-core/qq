@@ -1,6 +1,13 @@
 /// Match parser changes to the corresponding checked scalar expressions.
 import ast: Expr,EK_BINARY,BO_EQ,BO_GE,BO_MUL
 
+// Preserve the literal kind even when two tokens decode to the same byte.
+pkg literal_kind(token byte) byte:
+ match token:
+  tok.TK_INT: ast.EK_INT
+  tok.TK_CHAR: ast.EK_CHAR
+  _: 0
+
 struct Site: before,after uint,end word,kind byte,seen bool
 struct TextSite:
  kind byte
@@ -108,7 +115,7 @@ pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.P
   if i>=widths.exprs: return false
   x=&ctx.exprs[lo.exprs+i]
   s=sites[j]
-  if x.file!=file||x.kind!=s.kind||x.end!=s.end||!(x.kind in ast.EK_INT,EK_BINARY): return false
+  if x.file!=file||x.kind!=s.kind||x.end!=s.end||!(x.kind in ast.EK_INT,ast.EK_CHAR,EK_BINARY): return false
   index=positions.get(_pos(*x)) else return false
   if index!=j||_value(*x)!=s.after: return false
  if text_row!=0:

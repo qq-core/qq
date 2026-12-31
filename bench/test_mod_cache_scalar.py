@@ -221,6 +221,24 @@ def narrow(trial):
         require(trial.records() == seed, "a rejected literal replaced the checked generation")
 
 
+def character(trial):
+    source = "offset(c byte) uint: if c=='a': 2 else: 9\n"
+    change(trial.main, ENTRY.replace("offset()", "offset('a')"))
+    change(trial.core, source)
+    build(trial, 11)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for value in ("'z'", r"'\n'", r"'\xff'"):
+        change(trial.core, source.replace("'a'", value))
+        build(trial, 1, BOUNDS)
+        require(trial.records() == seed, f"changing a character to {value} replaced the checked graph")
+    change(trial.core, source.replace("'a'", r"'\xzz'"))
+    diagnostics, _, _ = trial.compare(status=1)
+    require(b"E007" in diagnostics[2] and trial.records() == seed, diagnostics)
+    change(trial.core, source)
+    build(trial, 11)
+
+
 def fallback(trial, source, before, after, old, new, trap=None):
     change(trial.core, source)
     build(trial, old)
@@ -254,6 +272,8 @@ def main():
         ("division", divisor, (" x=21/(3-n)",)),
         ("remainder assignment", divisor, (" x=21\n x%=3-n",)),
         ("mixed literals", mixed, ()),
+        ("character", character, ()),
+        ("literal kind", fallback, ("offset() byte: 'd'\n", "'d'", "100", 100, 100)),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),
         ("precedence", fallback, ("offset() uint: 2+1+1\n", "2+1+1", "2<<1+1", 4, 8)),

@@ -53,9 +53,9 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    // Only a direct bit count may consume a change inside its argument.
    edit.calls=true
    return _expr(sm,a,b,none,true,edit)
-  if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
+  if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
   if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
-  if x.ival!=y.ival&&(x.kind!=EK_INT||!edit.consume(*x,*y)): return false
+  if x.ival!=y.ival&&(!(x.kind in EK_INT,EK_CHAR)||!edit.consume(*x,*y)): return false
  elif x.ival!=y.ival: return false
  if x.kind==EK_STR:
   if exact: return x.s==y.s

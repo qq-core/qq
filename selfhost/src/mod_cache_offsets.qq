@@ -2,8 +2,8 @@
 import ast.*
 import mod_cache_scalar_edit: Move,Moves
 
-struct Span: line,col,start,len,value uint
-struct Site: number,symbol Span
+struct Span: line,col,start,len,value uint,kind byte
+struct Site: literal,symbol Span
 struct Splice:
  prefix,before_end,after_end uint
  first,last Site
@@ -58,7 +58,7 @@ _tokens(old,fresh const *Ctx,row uint,left,right const []tok.Tok,bounds ?*map.U6
  if left.len!=right.len: return false
  a=old.exprs[row]
  b=fresh.exprs[row]
- if a.kind!=b.kind||!(a.kind in EK_INT,EK_BINARY): return false
+ if a.kind!=b.kind||!(a.kind in EK_INT,EK_CHAR,EK_BINARY): return false
  x=old.files[0].src
  y=fresh.files[0].src
  changed=false
@@ -74,7 +74,6 @@ _tokens(old,fresh const *Ctx,row uint,left,right const []tok.Tok,bounds ?*map.U6
   if p>x.len||q>y.len: return false
   if x[t.start..p]!=y[u.start..q]:
    if changed: return false
-   if a.kind==EK_INT&&(t.kind!=tok.TK_INT||u.kind!=tok.TK_INT): return false
    if !_span(t)._matches(a,x)||!_span(u)._matches(b,y): return false
    changed=true
   elif t.kind!=u.kind: return false
@@ -95,7 +94,8 @@ _comments(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,left,righ
  edits.fixed_int=old.exprs[row].kind==EK_INT
  true
 
-_span(t tok.Tok) Span: Span{line=t.line col=t.col start=t.start len=t.len value=t.ival}
+_span(t tok.Tok) Span:
+ Span{line=t.line col=t.col start=t.start len=t.len value=t.ival kind=mod_cache_scalar_edit.literal_kind(t.kind)}
 
 // The temporary parse is used only for equality. The later typed body
 // check must find the same token in the edited program before reuse.
@@ -112,9 +112,9 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
   shift.capture(left,false)
   shift.capture(right,true)
   if edits.rows.len!=0:
-   number=shift.first.number.len!=0&&shift.last.number.len!=0
+   literal=shift.first.literal.len!=0&&shift.last.literal.len!=0
    symbol=shift.first.symbol.len!=0&&shift.last.symbol.len!=0
-   if !number&&!symbol: return _comments(old,fresh,edits,left,right)
+   if !literal&&!symbol: return _comments(old,fresh,edits,left,right)
   elif shift.before_end==shift.after_end: return false
  for f in Moves.fields:
   if !shift._rows(f.ptr(old),f.ptr(fresh),f.ptr(&edits.moves)):
@@ -136,7 +136,7 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
  edits.resized()||shift._scalar(old,fresh,edits)
 
 // At an insertion point both adjacent tokens can touch the edit. Keep
-// the integer and operator candidates until the parser identifies the site.
+// the literal and operator candidates until the parser identifies the site.
 Splice.capture(tokens const []tok.Tok,edited bool):
  if before_end==after_end: return
  stop=if edited: after_end else: before_end
@@ -145,14 +145,14 @@ Splice.capture(tokens const []tok.Tok,edited bool):
   if t.start>prefix: break
   if t.len==0||t.start+t.len<stop: continue
   x=_span(t)
-  if t.kind==tok.TK_INT: site.number=x
+  if x.kind!=0: site.literal=x
   elif t.start+t.len==stop: site.symbol=x
  if edited: last=site
  else: first=site
 
 Span._matches(e Expr,src str) bool:
  if len==0||e.line!=line||start>src.len||len>src.len-start: return false
- if e.kind==EK_INT: return col==e.col&&value==e.ival
+ if e.kind!=EK_BINARY: return kind==e.kind&&col==e.col&&value==e.ival
  // Binary expressions start at the left operand, before the operator.
  e.col<col&&src[start..start+len]==binary_op(e.a)
 
@@ -171,17 +171,17 @@ _columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint,out *Vec<Move>) bool u
 // in value or operator also needs a matching typed edit.
 Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
  for i,a in old.exprs:
-  if !(a.kind in EK_INT,EK_BINARY): continue
+  if !(a.kind in EK_INT,EK_CHAR,EK_BINARY): continue
   b=fresh.exprs[i]
   if a.kind!=b.kind: continue
-  number=a.kind==EK_INT
-  if !number&&a.a==b.a: continue
-  x=if number: first.number else: first.symbol
-  y=if number: last.number else: last.symbol
-  // A separator or radix can change the width without changing the value.
+  literal=a.kind!=EK_BINARY
+  if !literal&&a.a==b.a: continue
+  x=if literal: first.literal else: first.symbol
+  y=if literal: last.literal else: last.symbol
+  // A separator, radix or escape can change the width without changing the value.
   // Skip equal literals elsewhere, including the operand of a wider operator.
   if !x._matches(a,old.files[0].src)||!y._matches(b,fresh.files[0].src):
-   if number&&a.ival==b.ival: continue
+   if literal&&a.ival==b.ival: continue
    return false
   if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
   if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
@@ -190,6 +190,6 @@ Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) boo
   if !_columns(&old.exprs,&fresh.exprs,a.line,u,v,&edits.moves.exprs): return false
   if !_columns(&old.stmts,&fresh.stmts,a.line,u,v,&edits.moves.stmts): return false
   if !_columns(&old.lfields,&fresh.lfields,a.line,u,v,&edits.moves.lfields): return false
-  edits.spelling=number&&a.ival==b.ival
+  edits.spelling=literal&&a.ival==b.ival
   return true
  false

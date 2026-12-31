@@ -108,7 +108,7 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
  x[..begin]==y[..begin]&&x[end..]==y[end..]&&x[begin..end]==a.s&&y[begin..end]==b.s
 
 // Compare every byte outside the checked sites. Multiple changes must
-// be same-width integer tokens with distinct parser and checker matches.
+// be same-width literal tokens with distinct parser and checker matches.
 _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.Edits,
  returned ?*bool) bool uses alloc mem io:
  if changes==none&&x.len!=y.len: return false
@@ -128,10 +128,11 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
    if at: left=a.line
    continue
   if p<covered||x[covered..p]!=y[covered..p]: return false
-  if a.kind==tok.TK_INT&&b.kind==tok.TK_INT:
+  kind=mod_cache_scalar_edit.literal_kind(a.kind)
+  if kind!=0:
    idx=edits.positions.get(pos) else return false
    site=&edits.sites[idx]
-   if a.ival!=site.before||b.ival!=site.after: return false
+   if b.kind!=a.kind||kind!=site.kind||a.ival!=site.before||b.ival!=site.after: return false
    if edits.sites.len==1: return x[u..]==y[v..]
    if u!=v: return false
    covered=u
@@ -151,7 +152,7 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
   site=&edits.sites[0]
   // Binary nodes identify the left operand. Require that position on
   // this line before the exact operator spellings matched by the checker.
-  if left==0||left!=a.line: return false
+  if site.kind!=EK_BINARY||left==0||left!=a.line: return false
   if site.before<BO_EQ||site.before>BO_MUL||site.after<BO_EQ||site.after>BO_MUL: return false
   if (site.before<=BO_GE)!=(site.after<=BO_GE): return false
   return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)
