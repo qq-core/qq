@@ -26,6 +26,58 @@ def build(trial, code, trap=None):
     require(trial.build(False, "--verify-output") == cached, "verified build differs from cache replay")
 
 
+def match_result(trial):
+    source = r"""offset(s str) ?byte:
+ c=s[0]
+ match c:
+  'a': '\x01'
+  _: none
+"""
+    entry = 'import core\nmain() uint:\n n=core.offset("a") else return 0\n "ab"[n as uint] as uint\n'
+    change(trial.main, entry)
+    initial = r"'\x01'"
+    for before, bad, safe in ((initial, r"'\x02'", r"'\0'"), ("1", "2", "0x00")):
+        change(trial.core, source.replace(initial, before))
+        build(trial, 98)
+        seed = trial.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        for after, code, trap in ((bad, 1, BOUNDS), (safe, 97, None)):
+            change(trial.core, source.replace(initial, after))
+            build(trial, code, trap)
+            require(trial.records() == seed, "a changed byte result replaced the checked graph")
+        change(trial.core, source.replace(initial, bad).replace("'a'", "'b'"))
+        build(trial, 0)
+        require(trial.records() != seed, "a changed pattern kept the checked graph")
+
+
+def earlier_reflection(trial):
+    helper = """struct Fields: x,y byte
+pick(s str, i uint) uint: s[i] as uint
+sum(s str) uint:
+ n=0
+ for i,f in Fields.fields: n+=pick(s,i)
+ n
+"""
+    match = r"""offset(c byte) ?byte:
+ match c:
+  'a': '\x01'
+  _: none
+"""
+    suffix = "read(s str) uint: pick(s,0)\n"
+    entry = 'import core\nmain() uint:\n n=core.offset(\'a\') else return 0\n'
+    entry += ' core.sum("ab")+n as uint+core.read("\\0")\n'
+    change(trial.main, entry)
+    for source, earlier in ((helper + match, True), (match + helper, False)):
+        source += suffix
+        change(trial.core, source)
+        build(trial, 196)
+        seed = trial.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        change(trial.core, source.replace(r"'\x01'", r"'\t'"))
+        build(trial, 204)
+        require((trial.records() == seed) == earlier, "expected only the earlier field loop to keep its locations")
+
+
 def operator_bounds(trial):
     source = "offset() uint:\n n=3\n n-2\n"
     change(trial.main, ENTRY)
@@ -273,6 +325,8 @@ def main():
         ("remainder assignment", divisor, (" x=21\n x%=3-n",)),
         ("mixed literals", mixed, ()),
         ("character", character, ()),
+        ("byte match", match_result, ()),
+        ("earlier reflection", earlier_reflection, ()),
         ("literal kind", fallback, ("offset() byte: 'd'\n", "'d'", "100", 100, 100)),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),

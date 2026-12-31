@@ -11,18 +11,39 @@ _ordinary(sm const *Sema,f const *FnInfo,file uint) bool:
  d=&sm.ctx.fndecls[(f.decl as uint)-1]
  d.file==file&&d.tp_n==0&&d.rtp_n==0&&d.reflect_sites==0
 
-_returns(f const *FnInfo) bool:
- if f.ret!=T_STR||f.recv!=NO||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return false
+_returns(f const *FnInfo,ty uint=T_STR) bool:
+ if f.ret!=ty||f.recv!=NO||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return false
  !f.is_mono&&!f.ret_inf&&!f.fallible&&!f.is_test&&(f.decl_eff|f.inf_eff|f.type_eff)==0
 
-_literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
- if f.body_n!=1||f.nlocals!=0||f.par_n!=0||!_returns(f)||!_ordinary(sm,f,file): return none
+_string(sm const *Sema,id,file uint) bool:
+ e=&sm.ctx.exprs[id]
+ ei=&sm.einfo[id]
+ e.kind==EK_STR&&e.file==file&&ei.ty==T_STR&&ei.rk==RK_NONE&&!ei.fallible
+
+// A direct string result, or the literal side of a string comparison.
+// For membership, keep the list so we can match each term in order.
+_value(sm const *Sema,f const *FnInfo,file uint,comparison bool=false) ?uint:
+ if f.body_n!=1||!_ordinary(sm,f,file): return none
  st=&sm.ctx.stmts[sm.ctx.ids[f.body_s]]
  if st.file!=file||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
- e=&sm.ctx.exprs[st.a]
- ei=&sm.einfo[st.a]
- if e.kind!=EK_STR||e.file!=file||ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: return none
- st.a
+ id=st.a
+ if comparison:
+  if f.nlocals!=1||f.par_n!=1||!_returns(f,T_BOOL)||sm.fparams[f.par_s].ty!=T_STR: return none
+  op=&sm.ctx.exprs[id]
+  if op.file!=file||sm.einfo[id].ty!=T_BOOL: return none
+  arg=op.a
+  if op.kind==EK_BINARY:
+   if !(op.a in BO_EQ,BO_NE): return none
+   arg=if sm.ctx.exprs[op.b].kind==EK_IDENT: op.b else: op.c
+   id=if arg==op.b: op.c else: op.b
+  elif op.kind!=EK_IN: return none
+  e=&sm.ctx.exprs[arg]
+  info=&sm.einfo[arg]
+  if e.kind!=EK_IDENT||e.file!=file||info.ty!=T_STR||info.rk!=RK_LOCAL||info.r1!=0||info.fallible: return none
+  if op.kind==EK_IN: return id
+ elif f.nlocals!=0||f.par_n!=0||!_returns(f): return none
+ if !_string(sm,id,file): return none
+ id
 
 // The verifier transfers a direct argument or return literal's decoded
 // length. Require the same length and no other source edit.
@@ -68,10 +89,8 @@ _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,return
    id=ctx.cargs[c.d].val
   elif !returns||(s.kind==SK_EXPR&&!last): continue
   if id<live.counts.exprs: continue
+  if !_string(sm,id,live.file): continue
   e=&ctx.exprs[id]
-  if e.kind!=EK_STR||e.file!=live.file: continue
-  ei=&sm.einfo[id]
-  if ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: continue
   b=token else return true
   if e.line==b.line&&e.col==b.col:
    if e.s!=b.text: return false
@@ -92,30 +111,56 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
  sm=&live.sm
  file=live.file
  u=&live.fn_undo[0]
- old=_literal(sm,&u.old,file) else return _site(live)&&_checked(live)
- new=_literal(sm,&sm.fns[u.fid],file) else return false
- a=&sm.ctx.exprs[old]
- b=&sm.ctx.exprs[new]
- if a.s.len!=b.s.len||a.s==b.s||a.line!=b.line||a.col!=b.col||a.line==0||a.col==0: return false
+ old=_value(sm,&u.old,file) else return _site(live)&&_checked(live)
+ new=_value(sm,&sm.fns[u.fid],file) else return false
+ sm.ctx.exprs[old].s.len==sm.ctx.exprs[new].s.len&&_quoted(live,old,new)
+
+// A comparison can change its result. Only an unvisited function can reuse its decisions.
+pkg comparison(live const *serve_inc.Live) bool uses alloc:
+ if live.fn_undo.len!=1: return false
+ sm=&live.sm
+ u=&live.fn_undo[0]
+ old=_value(sm,&u.old,live.file,true) else return false
+ new=_value(sm,&sm.fns[u.fid],live.file,true) else return false
+ ctx const *Ctx=sm.ctx
+ a=&ctx.exprs[old]
+ b=&ctx.exprs[new]
+ if a.kind!=b.kind: return false
+ if a.kind==EK_STR: return _quoted(live,old,new)
+ if a.c!=b.c: return false
+ changed=NO
+ for i..a.c:
+  x,y=(ctx.ids[a.b+i],ctx.ids[b.b+i])
+  if !_string(sm,x,live.file)||!_string(sm,y,live.file): return false
+  if ctx.exprs[x].s==ctx.exprs[y].s: continue
+  if changed!=NO: return false
+  changed=i
+ if changed==NO: return false
+ _quoted(live,ctx.ids[a.b+changed],ctx.ids[b.b+changed])
+
+_quoted(live const *serve_inc.Live,old,new uint) bool uses alloc:
+ ctx const *Ctx=live.sm.ctx
+ a=&ctx.exprs[old]
+ b=&ctx.exprs[new]
+ if a.s==b.s||a.line!=b.line||a.col!=b.col||a.line==0||a.col==0: return false
  x=live.saved_src
- y=sm.ctx.files[file].src
- if x.len!=y.len: return false
+ y=ctx.files[live.file].src
  use lines=sigs.build_lines(x)
  if a.line>lines.nlines: return false
  begin=lines.offs[a.line-1]+a.col
- end=begin+a.s.len
- if end>=x.len||x[begin-1]!='"'||x[end]!='"': return false
- x[..begin]==y[..begin]&&x[end..]==y[end..]&&x[begin..end]==a.s&&y[begin..end]==b.s
+ p,q=(begin+a.s.len,begin+b.s.len)
+ if p>=x.len||q>=y.len||x[begin-1]!='"'||x[p]!='"'||y[q]!='"': return false
+ x[..begin]==y[..begin]&&x[p..]==y[q..]&&x[begin..p]==a.s&&y[begin..q]==b.s
 
 // Compare every byte outside the checked sites. Multiple changes must
-// be same-width literal tokens with distinct parser and checker matches.
+// keep their widths and match distinct parser and checker sites.
 _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.Edits,
  returned ?*bool) bool uses alloc mem io:
  if changes==none&&x.len!=y.len: return false
  use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
  if !pair.scan(x,y): return false
  edits=changes else return _strings(live,x,y,&pair.before,&pair.after)
- left,covered,matched=(0,0,0)
+ left,line,covered,matched=(NO,0,0,0)
  for i,a in pair.before:
   b=&pair.after[i]
   if a.start!=b.start||a.line!=b.line||a.col!=b.col: return false
@@ -123,24 +168,24 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
   u,v=(p+a.len,p+b.len)
   if u>x.len||v>y.len: return false
   pos=(a.line<<32)|a.col
-  at=!edits.text.noted&&edits.positions.has(pos)
-  if x[p..u]==y[p..v]:
-   if at: left=a.line
-   continue
+  // A changed literal can also mark the left operand of a later operator.
+  if idx=edits.operators.get(pos):
+   if left!=NO||a.kind<=tok.TK_DOC: return false
+   left,line=(idx,a.line)
+  if x[p..u]==y[p..v]: continue
   if p<covered||x[covered..p]!=y[covered..p]: return false
-  kind=mod_cache_scalar_edit.literal_kind(a.kind)
+  kind,before=mod_cache_scalar_edit.literal(&a)
   if kind!=0:
-   idx=edits.positions.get(pos) else return false
+   idx=edits.literals.get(pos) else return false
    site=&edits.sites[idx]
-   if b.kind!=a.kind||kind!=site.kind||a.ival!=site.before||b.ival!=site.after: return false
-   if edits.sites.len==1: return x[u..]==y[v..]
-   if u!=v: return false
-   covered=u
-   matched++
-   continue
-  if x[u..]!=y[v..]: return false
-  if edits.text.noted:
-   if pos!=edits.text.pos: return false
+   next,after=mod_cache_scalar_edit.literal(b)
+   if kind!=next||kind!=site.kind||before!=site.before||after!=site.after: return false
+   // A wider or narrower arm result must leave later executable columns unchanged.
+   if edits.arm_result&&u!=v:
+    if i+1>=pair.before.len||pair.before[i+1].kind!=tok.TK_NL: return false
+    if pair.after[i+1].kind!=tok.TK_NL: return false
+  elif edits.text.noted:
+   if pos!=edits.text.pos||x[u..]!=y[v..]: return false
    if edits.resized():
     if a.kind!=tok.TK_STR||b.kind!=tok.TK_STR||a.len<2||b.len<2: return false
     if a.text.len==b.text.len||a.len==b.len||x[p]!='"'||y[p]!='"': return false
@@ -148,14 +193,17 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
     return _site(live,b,returned)
    if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT: return false
    return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
-  if edits.sites.len!=1: return false
-  site=&edits.sites[0]
-  // Binary nodes identify the left operand. Require that position on
-  // this line before the exact operator spellings matched by the checker.
-  if site.kind!=EK_BINARY||left==0||left!=a.line: return false
-  if site.before<BO_EQ||site.before>BO_MUL||site.after<BO_EQ||site.after>BO_MUL: return false
-  if (site.before<=BO_GE)!=(site.after<=BO_GE): return false
-  return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)
+  else:
+   if left==NO||line==0||line!=a.line||edits.operators.has(pos): return false
+   site=&edits.sites[left]
+   if site.before<BO_EQ||site.before>BO_MUL||site.after<BO_EQ||site.after>BO_MUL: return false
+   if (site.before<=BO_GE)!=(site.after<=BO_GE): return false
+   if x[p..u]!=binary_op(site.before)||y[p..v]!=binary_op(site.after): return false
+   line=0
+  if edits.sites.len==1: return x[u..]==y[v..]
+  if u!=v: return false
+  covered=u
+  matched++
  matched>0&&matched==edits.sites.len&&x[covered..]==y[covered..]
 
 pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits,returned *bool) bool uses alloc mem io:
@@ -174,10 +222,10 @@ _checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=no
  sm=&live.sm
  f=&sm.fns[live.fn_undo[0].fid]
  if !_ordinary(sm,f,live.file): return false
- // Offset normalization already matched both integer tokens and every
- // other spelling and site. The typed check consumed this single change.
+ // Offset normalization matches integer tokens and sites. A terminal
+ // match also needs every source byte outside the changed literal.
  if e=edits:
-  if e.fixed_int: return e.file==live.file&&!e.text.noted&&e.sites.len==1&&e.sites[0].kind==EK_INT
+  if e.fixed_int&&!e.arm_result: return e.file==live.file&&!e.text.noted&&e.sites.len==1&&e.sites[0].kind==EK_INT
  _token(live.saved_src,sm.ctx.files[live.file].src,live,edits,returned)
 
 // The scheduling scan sees the same operations for a scalar edit or a
@@ -193,6 +241,12 @@ _preserved(g *XGen,r const *reach.Reach,total uint) bool uses alloc:
  id=p.candidate-1
  observed=p.decisions()[4+id]
  if observed==0: return true
+ // The only changed expression is a final byte literal. An optional
+ // byte contributes neither an integer nor a length summary to callers.
+ if p.reads.len!=0:
+  f=&sm.fns[id]
+  if f.req_n!=0||f.ens_n!=0||f.ret==T_U8||sm.unwrap_opt(f.ret)!=T_U8: return false
+  return !verify_ip.is_ip_val(sm,f.ret)&&!verify_fields.is_sl_ty(sm,f.ret)
  // Only a scalar edit or a direct return has a checked body to compare.
  leaf=p.leaf
  f=&sm.fns[id]
@@ -220,8 +274,20 @@ pkg encode(g const *XGen) Buf uses alloc:
   w.u64_le(req)
   w.u64_le(g.con.ens[fid])
  indices=g.sm.reach_state.indices[..]
+ // The checker appends the edited body. Compare freshly verified reads
+ // at their original IDs without changing the checks used by emission.
+ p=&g.sm.reach_state.parts
+ use moved=vec.new<bool>()
+ if p.reads.len!=0&&g.elid.len!=0:
+  moved.extend_slice(g.elid[..])
+  for site in p.reads:
+   a,b=(site.before,site.after)
+   if a>=p.expr_limit||b<p.expr_limit||b>=moved.len||moved[a]: return str.buf_new()
+   moved[a]=moved[b]
+   moved[b]=false
+ sites=if moved.len==0: g.elid[..] else: moved[..]
  i=0
- for eid,on in g.elid:
+ for eid,on in sites:
   if !on: continue
   while i<indices.len&&indices[i].expr<eid: i++
   site=eid
@@ -292,6 +358,14 @@ pkg restore(g *XGen,r const *reach.Reach) bool!short uses alloc:
   if eid<next||eid>=total: return false
   sites[eid]=true
   next=eid+1
+ // Restore checks at the current expression IDs after validating
+ // all saved sites, including any generated array helpers.
+ if sites.len!=0:
+  for site in g.sm.reach_state.parts.reads:
+   a,b=(site.before,site.after)
+   if a>=bound||b<bound||b>=total||sites[b]: return false
+   sites[b]=sites[a]
+   sites[a]=false
  use old_req=mem.replace(&g.con.req,req.take())
  use old_ens=mem.replace(&g.con.ens,ens.take())
  use old_sites=mem.replace(&g.elid,sites.take())

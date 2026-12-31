@@ -3,7 +3,7 @@ import ast.*
 import mod_cache_scalar_edit: Move,Moves
 
 struct Span: line,col,start,len,value uint,kind byte
-struct Site: literal,symbol Span
+struct Site: literal,symbol Span,text uint
 struct Splice:
  prefix,before_end,after_end uint
  first,last Site
@@ -95,7 +95,8 @@ _comments(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,left,righ
  true
 
 _span(t tok.Tok) Span:
- Span{line=t.line col=t.col start=t.start len=t.len value=t.ival kind=mod_cache_scalar_edit.literal_kind(t.kind)}
+ kind,value=mod_cache_scalar_edit.literal(&t)
+ Span{line=t.line col=t.col start=t.start len=t.len =value =kind}
 
 // The temporary parse is used only for equality. The later typed body
 // check must find the same token in the edited program before reuse.
@@ -133,13 +134,24 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
   b=fresh.exprs[i]
   if a.kind==EK_IDENT&&b.kind==EK_IDENT:
    return _shift(old,fresh,&edits.moves,a.line,a.col+a.s.len,b.col+b.s.len)
+  if a.kind==EK_STR&&b.kind==EK_STR&&a.s.len!=b.s.len&&shift.first.text!=0&&shift.first.text==shift.last.text:
+   t=shift.first.text-1
+   x,y=(left[t],right[t])
+   if x.text!=a.s||y.text!=b.s||x.line!=a.line||y.line!=b.line||x.col!=a.col||y.col!=b.col: return false
+   if x.start!=y.start||x.len+shift.after_end!=y.len+shift.before_end: return false
+   // Escapes occupy source bytes. Multiline strings still need unchanged columns.
+   if !str.contains(before[x.start..x.start+x.len],"\n"):
+    if !_shift(old,fresh,&edits.moves,a.line,x.col+x.len,y.col+y.len): return false
  for i..old.exprs.len:
   a=&old.exprs[i]
   b=fresh.exprs[i]
   if a.kind==EK_STR&&b.kind==EK_STR&&a.s!=b.s:
    if a.s.len==b.s.len||!edits.note_text(*a,b): return false
    fresh.exprs[i].s=a.s
- edits.resized()||shift._scalar(old,fresh,edits)
+ if !edits.resized(): return shift._scalar(old,fresh,edits)
+ // A raw string can start on an earlier line. The splice contains no line breaks.
+ edits.changed_line=str.count(before[..shift.prefix],"\n")+1
+ true
 
 // At an insertion point both adjacent tokens can touch the edit. Keep
 // the literal and operator candidates until the parser identifies the site.
@@ -147,9 +159,10 @@ Splice.capture(tokens const []tok.Tok,edited bool):
  if before_end==after_end: return
  stop=if edited: after_end else: before_end
  site=Site{}
- for t in tokens:
+ for i,t in tokens:
   if t.start>prefix: break
   if t.len==0||t.start+t.len<stop: continue
+  if t.kind==tok.TK_STR: site.text=i+1
   x=_span(t)
   if x.kind!=0: site.literal=x
   elif t.start+t.len==stop: site.symbol=x
@@ -158,7 +171,7 @@ Splice.capture(tokens const []tok.Tok,edited bool):
 
 Span._matches(e Expr,src str) bool:
  if len==0||e.line!=line||start>src.len||len>src.len-start: return false
- if e.kind!=EK_BINARY: return kind==e.kind&&col==e.col&&value==e.ival
+ if e.kind!=EK_BINARY: return kind==e.kind&&col==e.col&&value==mod_cache_scalar_edit.value(e)
  // Binary expressions start at the left operand, before the operator.
  e.col<col&&src[start..start+len]==binary_op(e.a)
 
@@ -182,21 +195,24 @@ _shift(old const *Ctx,fresh *Ctx,moves *Moves,line,u,v uint) bool uses alloc:
 // in value or operator also needs a matching typed edit.
 Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
  for i,a in old.exprs:
-  if !(a.kind in EK_INT,EK_CHAR,EK_BINARY): continue
+  if !mod_cache_scalar_edit.tracked(a.kind): continue
   b=fresh.exprs[i]
   if a.kind!=b.kind: continue
   literal=a.kind!=EK_BINARY
-  if !literal&&a.a==b.a: continue
+  equal=mod_cache_scalar_edit.value(a)==mod_cache_scalar_edit.value(b)
+  if !literal&&equal: continue
   x=if literal: first.literal else: first.symbol
   y=if literal: last.literal else: last.symbol
   // A separator, radix or escape can change the width without changing the value.
   // Skip equal literals elsewhere, including the operand of a wider operator.
   if !x._matches(a,old.files[0].src)||!y._matches(b,fresh.files[0].src):
-   if literal&&a.ival==b.ival: continue
+   if literal&&equal: continue
    return false
   if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
   if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
   if !_shift(old,fresh,&edits.moves,a.line,x.col+x.len,y.col+y.len): return false
-  edits.spelling=literal&&a.ival==b.ival
+  // The splice changed the width of just this token. Other lines keep their columns.
+  if !equal: edits.changed_line=a.line
+  edits.spelling=literal&&equal
   return true
  false

@@ -105,13 +105,11 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
    if !edits.note_identifier(x,&y,old.files[0].src,source): return false
    y.s=x.s
   if x.kind==ast.EK_STR&&y.kind==ast.EK_STR&&x.s.len==y.s.len: y.s=x.s
-  if (x.kind in ast.EK_INT,ast.EK_CHAR)&&x.kind==y.kind&&x.ival!=y.ival:
-   if !edits.note(*x,y): return false
-   y.ival=x.ival
-  // Binary nodes use the left operand position. Reject duplicate sites.
-  if x.kind==ast.EK_BINARY&&y.kind==ast.EK_BINARY&&x.a!=y.a:
-   if !edits.note(*x,y): return false
-   y.a=x.a
+  if x.kind==y.kind&&mod_cache_scalar_edit.tracked(x.kind):
+   value=mod_cache_scalar_edit.value(*x)
+   if value!=mod_cache_scalar_edit.value(y):
+    if !edits.note(*x,y): return false
+    mod_cache_scalar_edit.set_value(&y,value)
   if !_same(x,&y): return false
  a=query_cache.error_syntax(old)
  b=query_cache.error_syntax(fresh)

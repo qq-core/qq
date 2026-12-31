@@ -153,6 +153,11 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
  else: pkg_cache.free_str(new_src)
  result==_ApplyResult.unchanged
 
+// Callable error sets and payload schemas have cross-module indices.
+// The body copier does not relocate them or rebuild the global registry.
+pkg can_copy_errors(errors query_cache.ErrorSyntax) bool:
+ !errors.payload&&!errors.typed&&!errors.callable
+
 Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
  peer_names ?const *Vec<str>=none) _ApplyResult uses alloc mem io:
  defer: _reset_tmp(&tmp)
@@ -163,10 +168,8 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
  lex.Lexer{ctx=&tmp out=&toks indents=&ind}.scan()
  _=prs.ModuleInput{ctx=&tmp sc=&psc toks=&toks}.parse("")
  if tmp.errs!=0||tmp.mods.len!=1: return _ApplyResult.declined
- // Callable error sets and payload schemas have cross-module indices.
- // The body copier does not relocate them or rebuild the global registry.
  for errors in [query_cache.error_syntax(sm.ctx),query_cache.error_syntax(&tmp)]:
-  if errors.payload||errors.typed||errors.callable: return _ApplyResult.declined
+  if !can_copy_errors(errors): return _ApplyResult.declined
  if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return _ApplyResult.declined
  m = sm.ctx.mods[fi]; tm = tmp.mods[0]
  if m.decl_n!=tm.decl_n: return _ApplyResult.declined

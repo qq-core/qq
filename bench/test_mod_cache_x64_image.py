@@ -200,11 +200,11 @@ def live_inputs(trial):
     require(same(trial, 130) == edited and stamp(overlay) == before and trial.records() == records,
             'a longer comment hid the cached code edit')
     # A saved edit remains valid across comment changes of either width.
-    original = overlay.read_bytes()[-64:-32]
+    original = overlay.read_bytes()[-96:-64]
     change(trial.main, source + "// new\n")
     require(same(trial, 130) == edited and stamp(overlay) == before and trial.records() == records,
             'an equal-width comment hid the cached code edit')
-    previous = original
+    previous = overlay.read_bytes()[-64:-32]
     for title in ('Root', 'Code'):
         # Force a new emission to check both source tags independently.
         overlay.unlink()
@@ -243,8 +243,8 @@ def live_inputs(trial):
             'undoing a wider comment rebuilt the same edited image')
     overlay.unlink()
     require(same(trial, 136) == current and trial.records() == records, 'rebuilding the image displaced the graph')
-    single = overlay.read_bytes()[-64:-32]
-    require(single == mixed[-96:-64] and single != mixed[-64:-32], 'missing code-only or full source tag')
+    single = overlay.read_bytes()
+    require(single[-96:-64] == mixed[-96:-64] and single[-64:-32] != mixed[-64:-32], 'missing code or source tag')
     for text, label, result in ((moved, 'ef', 132), (ordinary, 'gh', 134), (semantic, 'ij', 137)):
         records = trial.records(pin=True)
         change(trial.main, text + "// old\n")
@@ -301,7 +301,7 @@ def same_file(trial):
     edited = same(trial, 135)
     image, = images(trial, 'x64edit')
     before = stamp(image)
-    original = image.read_bytes()[-64:-32]
+    original = image.read_bytes()
     for label in ('Count 7', 'Current value 7'):
         change(trial.core, code.replace('Value 3', label))
         require(same(trial, 135) == edited and stamp(image) == before and trial.records() == records,
@@ -311,13 +311,165 @@ def same_file(trial):
     change(trial.core, code.replace('// old', '// new'))
     require(same(trial, 135) == edited and trial.records() == records, 'a trailing comment changed the graph')
     mixed = image.read_bytes()
-    require(mixed[-96:-64] == original != mixed[-64:-32], 'missing separate integer and full image tags')
+    require(mixed[-96:-64] == original[-96:-64] and mixed[-64:-32] != original[-64:-32],
+            'missing separate integer and full image tags')
     before = stamp(image)
     change(trial.core, code)
     require(same(trial, 135) == edited and stamp(image) == before, 'comment undo rebuilt a saved integer edit')
     change(trial.core, code.replace('Value 3', 'Count 7').replace('K=5', 'K=8'))
     same(trial, 138)
     require(trial.records() != records, 'a changed constant used the saved integer edit')
+
+
+def moved_read(trial):
+    change(trial.main, ENTRY.replace('v+core.layout()', 'v+core.pick(2, 7)+core.layout()'))
+    source = CORE + '/// Value\npick(n,next uint) uint: n\n'
+    change(trial.core, source)
+    same(trial, 130)
+    records = trial.records(pin=True)
+    code = source.replace(': n\n', ': next\n')
+    change(trial.core, code)
+    edited = same(trial, 135)
+    image, = images(trial, 'x64edit')
+    before = stamp(image)
+    moved = code.replace('/// Value', '/// Current value')
+    change(trial.core, moved)
+    require(same(trial, 135) == edited and stamp(image) == before and trial.records() == records,
+            'a longer comment displaced a saved argument read')
+    image.unlink()
+    require(same(trial, 135) == edited and trial.records() == records,
+            'a missing image lost the checked argument read')
+    before = stamp(image)
+    change(trial.core, code)
+    require(same(trial, 135) == edited and stamp(image) == before,
+            'undoing a comment rebuilt the recovered read')
+    change(trial.core, moved.replace('K=5', 'K=8'))
+    same(trial, 138)
+    require(trial.records() != records, 'a changed constant used the saved read')
+
+
+def unused_leaf(trial, *flags, method=False):
+    change(trial.main, ENTRY)
+    name = 'Pair.adjust' if method else 'adjust'
+    call = 'core.Pair{}.adjust(v)' if method else 'core.adjust(v)'
+    source = CORE + name + '(x uint) uint: x+4\n'
+    change(trial.core, source)
+    baseline = same(trial, 128, *flags)
+    image, = images(trial)
+    before = stamp(image)
+    change(trial.core, source.replace('x+4', 'x+5'))
+    require(trial.build(False, '--verify-output', *flags) == baseline, 'unused function changed fresh output')
+    require(watched(trial, image, True, *flags) == baseline and stamp(image) == before,
+            'unused integer edit rebuilt the original image')
+    edited, = images(trial, 'x64edit')
+    require(watched(trial, edited, True, *flags) == baseline, 'repeated unused edit missed its image')
+    change(trial.main, ENTRY.replace('v+core.layout()', call + '+core.layout()'))
+    same(trial, 133, *flags)
+    change(trial.core, source)
+    same(trial, 132, *flags)
+
+
+def literal_spelling(trial, string=False):
+    if string:
+        change(trial.main, ENTRY)
+        source = CORE
+        values = (r'"\x61b"', r'"a\x62"', r'"\x63b"', r'"c\x62"')
+        first, second = 128, 130
+        marker = '"ab"'
+    else:
+        change(trial.main, ENTRY.replace('core.layout()', '(core.value() as uint)'))
+        source = CORE + "value() byte: 'a'\n"
+        values = (r"'\x6a'", r"'\x6A'", r"'\x6b'", r"'\x6B'")
+        first, second = 204, 205
+        marker = "'a'"
+    original, alternate, changed, saved = [source.replace(marker, literal) for literal in values]
+    change(trial.core, original)
+    result = same(trial, first)
+    records = trial.records(pin=True)
+    image, = images(trial)
+    before = stamp(image)
+    change(trial.core, alternate)
+    require(same(trial, first) == result and stamp(image) == before and trial.records() == records
+            and not images(trial, 'x64edit'), 'an equivalent literal displaced the original image')
+    change(trial.core, source.replace(marker, '"ab"' if string else "'j'"))
+    require(same(trial, first) == result and stamp(image) == before and trial.records() == records
+            and not images(trial, 'x64edit'), 'a shorter final literal displaced the original image')
+    change(trial.core, changed)
+    edited = same(trial, second)
+    slot, = images(trial, 'x64edit')
+    before = stamp(slot)
+    change(trial.core, saved)
+    require(same(trial, second) == edited and stamp(slot) == before and trial.records() == records,
+            'an equivalent literal displaced a saved edit')
+    change(trial.core, source.replace(marker, 'r##"cb"##' if string else "'k'"))
+    require(same(trial, second) == edited and stamp(slot) == before and trial.records() == records,
+            'a different final literal width displaced a saved edit')
+
+
+def integer_spelling(trial):
+    entry = ENTRY.replace('v+core.layout()', 'core.adjust(v)+core.layout()')
+    change(trial.main, entry.replace('&255', '&0255'))
+    source = '// K\n' + CORE.replace('K=5', 'K=0x0a+0010-10')
+    source += 'adjust(x uint) uint: x+0x0a+10-0010-10\n'
+    change(trial.core, source)
+    original = same(trial, 133)
+    image, = images(trial)
+    before, records = stamp(image), trial.records(pin=True)
+    change(trial.core, source.replace('0x0a', '0x0A'))
+    require(same(trial, 133) == original and stamp(image) == before and trial.records() == records
+            and not images(trial, 'x64edit'),
+            'an equal integer spelling displaced the original image')
+    multiple = source.replace('// K', '// Integer').replace('0010', '0x0a').replace('0x0a', '0x0A')
+    change(trial.core, multiple)
+    require(same(trial, 133) == original and stamp(image) == before and trial.records() == records
+            and not images(trial, 'x64edit'),
+            'equal integers after a longer comment displaced the original image')
+    change(trial.main, entry.replace('&255', '&0xff'))
+    require(same(trial, 133) == original and stamp(image) == before and trial.records() == records
+            and not images(trial, 'x64edit'),
+            'equal integers in two modules displaced the original image')
+    change(trial.main, entry.replace('&255', '&0255'))
+    change(trial.core, source.replace('"ab"', '"cd"'))
+    edited = same(trial, 135)
+    slot, = images(trial, 'x64edit')
+    saved = stamp(slot)
+    change(trial.main, entry.replace('&255', '&0xff'))
+    require(same(trial, 135) == edited and trial.records() == records and stamp(slot) == saved,
+            'an equal integer in a second module displaced a saved edit')
+    change(trial.core, multiple.replace('"ab"', '"cd"'))
+    require(same(trial, 135) == edited and trial.records() == records and stamp(slot) == saved,
+            'an equal integer on another line displaced a saved edit')
+    change(trial.main, entry.replace('&255', '&0255'))
+    for last, result, spelling in (('10', 134, '0x0A+11-0x0a'), ('12', 132, '0x0a+11-0x0a')):
+        value = source.replace('+10-0010-10', '+11-0010-' + last)
+        change(trial.core, value)
+        edited, saved = same(trial, result), stamp(slot)
+        change(trial.core, value.replace('0x0a+11-0010', spelling))
+        require(same(trial, result) == edited and trial.records() == records and stamp(slot) == saved,
+                'equivalent integers on an edited line displaced a saved edit')
+    change(trial.core, multiple.replace('0x0A', '0x0B', 1))
+    same(trial, 134)
+    require(trial.records() != records, 'a new constant reused the old spelling')
+
+
+def moved_line(trial):
+    change(trial.main, ENTRY.replace('v+core.layout()', 'v+core.pick(9)+core.layout()'))
+    source = CORE + '/// Score\npick(n uint) uint: n*2+3 + 1 // old\n'
+    change(trial.core, source)
+    same(trial, 150)
+    records = trial.records(pin=True)
+    code = source.replace('n*2+3', 'n*4+7')
+    change(trial.core, code)
+    edited = same(trial, 172)
+    image, = images(trial, 'x64edit')
+    before = stamp(image)
+    moved = code.replace('/// Score', '/// Current score').replace('// old', '// result')
+    moved = moved.replace('7 + 1', '7\t+ 1')
+    change(trial.core, moved)
+    require(same(trial, 172) == edited and stamp(image) == before and trial.records() == records,
+            'a longer comment displaced two edits on one line')
+    change(trial.core, moved.replace('n*4+7', 'n*4+8'))
+    require(same(trial, 173) != edited, 'a later token reused the previous result')
 
 
 def trap_sites(trial):
@@ -389,6 +541,20 @@ def main():
         edit_order(Build(Path(directory).resolve(), args.qq.resolve()))
     with tempfile.TemporaryDirectory(prefix='qq_same_file_') as directory:
         same_file(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_moved_read_') as directory:
+        moved_read(Build(Path(directory).resolve(), args.qq.resolve()))
+    for flags in ((), ('--mir',)):
+        with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:
+            unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_unused_method_') as directory:
+            unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags, method=True)
+    for string in (False, True):
+        with tempfile.TemporaryDirectory(prefix='qq_literal_spelling_') as directory:
+            literal_spelling(Build(Path(directory).resolve(), args.qq.resolve()), string)
+    with tempfile.TemporaryDirectory(prefix='qq_integer_spelling_') as directory:
+        integer_spelling(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_moved_line_') as directory:
+        moved_line(Build(Path(directory).resolve(), args.qq.resolve()))
     with tempfile.TemporaryDirectory(prefix='qq_image_sites_') as directory:
         trap_sites(Build(Path(directory).resolve(), args.qq.resolve()))
     with tempfile.TemporaryDirectory(prefix='qq_mir_image_') as directory:

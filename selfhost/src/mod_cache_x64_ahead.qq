@@ -1,0 +1,44 @@
+/// Read native records during parsing. The saved entry is only a hint.
+/// Consumers derive the real keys again after checking and lowering.
+import mod_cache_io as disk
+import pool.*
+
+pkg struct Hint: entry,file uint
+pkg struct Keys: parts,bank byte[64]
+pkg struct Record: key byte[64],data Buf
+pkg struct Records: parts,bank Record
+
+pkg hint(sm const *tys.Sema) Hint:
+ i=sm.main_fn
+ if i>=sm.fns.len: return Hint{entry=ast.NO}
+ Hint{entry=i file=sm.fns[i].file}
+
+pkg Hint.keys(ctx const *ast.Ctx,digest byte[32],image str,unchecked,mir bool) Keys uses alloc:
+ out=Keys{}
+ if entry==ast.NO||file>=ctx.files.len||image.len==0: return out
+ use sp=pool_new()
+ main=mod_cache_x64_plan.parts_key(&sp,digest,entry,mir)
+ for i,b in main: out.parts[i]=b
+ if !mir:
+  key=mod_cache_x64_opt.bank_key(&sp,image,ctx.files[file].path,unchecked)
+  for i,b in key: out.bank[i]=b
+ out
+
+pkg Record.close() uses alloc: data.close()
+
+Record._load(sp *Pool,dir const *check_cache.Entry,expected byte[64],kind str,limit uint) uses io alloc mem:
+ if expected[0]==0: return
+ key=expected
+ use old=mem.replace(&data,disk.read(sp,key[..] as str,kind,limit,dir))
+
+pkg Records.load(sp *Pool,dir const *check_cache.Entry,k Keys) uses io alloc mem:
+ parts._load(sp,dir,k.parts,mod_cache_x64_plan.KIND,mod_cache_x64_plan.LIMIT)
+ bank._load(sp,dir,k.bank,mod_cache_x64_opt.KIND,mod_cache_x64_opt.MAX_BANK)
+
+// Each read belongs to one consumer. A missing or different key leaves
+// that consumer on its usual read path, including all record checks.
+pkg read(sp *Pool,name,kind str,limit uint,record ?*Record,dir ?const *check_cache.Entry=none) Buf uses io alloc mem:
+ if r=record:
+  use b=r.data.take()
+  if b.len!=0&&r.key[..] as str==name: return b.take()
+ disk.read(sp,name,kind,limit,dir)

@@ -14,7 +14,7 @@ _direct(sm const *Sema,ty uint) bool:
  t.kind==K_ENUM&&!sm.enums[t.a].is_tagged
 
 _narrow(edits ?*mod_cache_scalar_edit.Edits) bool:
- if e=edits: return e.scalar()
+ if e=edits: return e.scalar()&&!e.arm_result
  false
 
 _mask(sm const *Sema,id uint,edit const *mod_cache_scalar_edit.Edits) bool:
@@ -27,12 +27,12 @@ _mask(sm const *Sema,id uint,edit const *mod_cache_scalar_edit.Edits) bool:
 // limited to scalar operations and checked calls. Resized text needs
 // the same plain string literal in the old and new parser tables.
 _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=false,
- mask ?*mod_cache_scalar_edit.Edits=none) bool:
+ mask ?*mod_cache_scalar_edit.Edits=none) bool uses alloc:
  if a==NO||b==NO: return a==b
  ctx const *Ctx=sm.ctx
  x=&ctx.exprs[a]
  y=&ctx.exprs[b]
- if x.kind!=y.kind||x.flag!=y.flag: return false
+ if x.kind!=y.kind||(x.flag!=y.flag&&x.kind!=EK_BOOL): return false
  // A read may change the local slot. Compare all other checked fields
  // without modifying the binding used for emission.
  if x.kind==EK_IDENT&&x.s!=y.s:
@@ -46,6 +46,11 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
  rk=sm.einfo[a].rk
  ty=sm.einfo[a].ty
  if rk in RK_PUSH_FSTR,RK_CLOSURE,RK_FNVAL: return false
+ arm=if e=edits: e.arm_result else: false
+ if arm:
+  if !(rk in RK_NONE,RK_LOCAL,RK_FN,RK_CONST,RK_CONST_ARR,RK_SLICE_LEN,RK_OPT_NONE): return false
+  if x.kind==EK_CALL&&sm.einfo[x.a].rk!=RK_FN: return false
+  if x.kind==EK_STR||x.kind==EK_IN: return false
  if _narrow(edits):
   edit=edits else return false
   if !_scalar(ty): return false
@@ -56,7 +61,8 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
   if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
   if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
   if x.ival!=y.ival&&(!(x.kind in EK_INT,EK_CHAR)||!edit.consume(*x,*y)): return false
- elif x.ival!=y.ival: return false
+  if x.flag!=y.flag&&(ty!=T_BOOL||!edit.consume(*x,*y)): return false
+ elif x.ival!=y.ival||x.flag!=y.flag: return false
  if x.kind==EK_STR:
   if exact: return x.s==y.s
   if x.s.len==y.s.len: return true
@@ -68,8 +74,13 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
   EK_IF: _narrow(edits)&&_if(sm,x.a,y.a,edits)
   EK_FIELD: _expr(sm,x.a,y.a,edits,exact)
   EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,edits,exact)
+  EK_INDEX:
+   if !arm||!_expr(sm,x.a,y.a,edits)||!_expr(sm,x.b,y.b,edits): return false
+   edit=edits else return false
+   if a!=b: edit.reads.push(mod_cache_scalar_edit.Read{a,b})
+   true
   EK_CAST:
-   if !_narrow(edits)||ty==T_BOOL: return false
+   if (!arm&&!_narrow(edits))||ty==T_BOOL: return false
    t=&ctx.tys[x.a]
    if t.kind!=TE_NAMED||scalar_by_name(t.s)!=ty||!serde.eq(t,&ctx.tys[y.a]): return false
    _expr(sm,x.b,y.b,edits)
@@ -108,9 +119,11 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    true
   _: false
 
-_if(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
+_if(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool uses alloc:
  x=&sm.ctx.ifs[a]
  y=&sm.ctx.ifs[b]
+ if e=edits:
+  if e.arm_result&&x.has_bind: return false
  if x.el_n!=y.el_n||x.has_bind!=y.has_bind||x.bind!=y.bind: return false
  if x.has_bind&&(x.el_n!=0||_narrow(edits)||sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
  if !_expr(sm,x.cond,y.cond,edits)||!_block(sm,x.th_s,x.th_n,y.th_s,y.th_n,edits): return false
@@ -121,11 +134,16 @@ _if(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
   if !_expr(sm,u.cond,v.cond,edits)||!_block(sm,u.b_s,u.b_n,v.b_s,v.b_n,edits): return false
  _block(sm,x.eb_s,x.eb_n,y.eb_s,y.eb_n,edits)
 
-_stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
+_stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool uses alloc:
  x=&sm.ctx.stmts[a]
  y=&sm.ctx.stmts[b]
  if x.kind!=y.kind||x.flag!=y.flag||x.s!=y.s||x.s2!=y.s2: return false
  if !serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
+ if e=edits:
+  if e.arm_result:
+   if x.kind==SK_ASSIGN:
+    if x.b!=AO_SET||!sm.sinfo[a].is_new||!_scalar(sm.sinfo[a].var_ty): return false
+   elif !(x.kind in SK_EXPR,SK_RETURN,SK_DECL,SK_IF)||x.d!=0: return false
  match x.kind:
   SK_RETURN|SK_EXPR: _expr(sm,x.a,y.a,edits)
   SK_DECL: x.a==NO&&y.a==NO&&_expr(sm,x.b,y.b,edits)
@@ -142,14 +160,72 @@ _stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
    _expr(sm,x.a,y.a,edits)&&_expr(sm,x.b,y.b,edits)&&_block(sm,x.c,x.d,y.c,y.d,edits)
   _: false
 
-_block(sm const *Sema,a,n,b,m uint,edits ?*mod_cache_scalar_edit.Edits) bool:
+_block(sm const *Sema,a,n,b,m uint,edits ?*mod_cache_scalar_edit.Edits) bool uses alloc:
  if n!=m: return false
  for i..n:
   if !_stmt(sm,sm.ctx.ids[a+i],sm.ctx.ids[b+i],edits): return false
  true
 
+// Only a standalone byte literal may change. The typed walk below
+// compares all other expressions, including calls and indexed reads.
+_arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits) bool uses alloc:
+ ctx const *Ctx=sm.ctx
+ if u.p_n!=v.p_n||u.b_n!=v.b_n||u.line!=v.line||u.col!=v.col: return false
+ for i..u.p_n:
+  a,b=(u.p_s+i,v.p_s+i)
+  p=&ctx.pats[a]
+  if p.b_n!=0||!(p.kind in PK_CHAR,PK_WILD)||!serde.eq(p,&ctx.pats[b]): return false
+  if sm.pinfo[a].b_n!=0||!serde.eq(&sm.pinfo[a],&sm.pinfo[b]): return false
+ if _block(sm,u.b_s,u.b_n,v.b_s,v.b_n,edit): return true
+ if u.b_n!=1: return false
+ a,b=(ctx.ids[u.b_s],ctx.ids[v.b_s])
+ x=ctx.stmts[a]
+ y=ctx.stmts[b]
+ if !(x.kind in SK_EXPR,SK_RETURN)||x.a==NO||y.a==NO: return false
+ i,j=(x.a,y.a)
+ x.a=j
+ if !serde.eq(&x,&y)||!serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
+ e=ctx.exprs[i]
+ f=ctx.exprs[j]
+ if !(e.kind in EK_CHAR,EK_INT)||e.kind!=f.kind||e.ival==f.ival||e.ival>255||f.ival>255: return false
+ if sm.einfo[i].ty!=T_U8||sm.einfo[i].rk!=RK_NONE: return false
+ if !serde.eq(&sm.einfo[i],&sm.einfo[j])||!edit.consume(e,f): return false
+ e.ival=f.ival
+ serde.eq(&e,&f)
+
+_terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
+ edit *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ sm=&live.sm
+ ctx const *Ctx=sm.ctx
+ if live.fn_undo.len!=1||edit.sites.len!=1||!(edit.sites[0].kind in EK_CHAR,EK_INT): return false
+ if edit.text.noted||edit.spelling: return false
+ if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||f.sub_n!=0||sm.unwrap_opt(f.ret)!=T_U8: return false
+ if (f.decl_eff|f.type_eff|f.inf_eff)!=0: return false
+ for i in f.par_s..f.par_s+f.par_n:
+  t=sm.fparams[i].ty
+  if t!=T_STR&&!_scalar(t): return false
+ if f.body_n==0||f.body_n!=old.body_n: return false
+ n=f.body_n-1
+ a,b=(ctx.ids[old.body_s+n],ctx.ids[f.body_s+n])
+ x=ctx.stmts[a]
+ y=ctx.stmts[b]
+ if x.kind!=SK_MATCH||x.d!=0||sm.einfo[x.a].ty!=T_U8: return false
+ if y.kind!=SK_MATCH||!serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
+ edit.arm_result=true
+ if !_block(sm,old.body_s,n,f.body_s,n,edit)||!_expr(sm,x.a,y.a,edit): return false
+ s=x.b
+ x.a=y.a
+ x.b=y.b
+ if !serde.eq(&x,&y): return false
+ for i..x.c:
+  if !_arm_result(sm,ctx.arms[s+i],ctx.arms[y.b+i],edit): return false
+ // Match the source prefix and suffix too. Another file-local change
+ // could otherwise pass the parser check for same-length strings.
+ returned=false
+ edit.complete()&&mod_cache_x64_proof.candidate(live,edit,&returned)
+
 _scalar_signature(sm const *Sema,f const *FnInfo) bool:
- if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||!_scalar(f.ret): return false
+ if f.fallible||f.ret_inf||f.cap_n!=0||!_scalar(f.ret): return false
  if (f.decl_eff|f.type_eff|(f.inf_eff&~EFF_DIV))!=0: return false
  for i in f.par_s..f.par_s+f.par_n:
   if !_scalar(sm.fparams[i].ty): return false
@@ -170,8 +246,16 @@ pkg same(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool use
   if u.fid<sm.drops.fn_cf_n.len&&sm.drops.fn_cf_n[u.fid]!=0: return false
   resized=if edit=edits: edit.resized() else: false
   if !_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,if resized: edits else: none):
-   if !_narrow(edits)||!_scalar_signature(sm,&b): return false
-   if !_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
+   edit=edits else return false
+   if !edit.scalar(): return false
+   if b.body_n!=0&&sm.ctx.stmts[sm.ctx.ids[b.body_s+b.body_n-1]].kind==SK_MATCH:
+    if !_terminal_match(live,&a,&b,edit): return false
+   elif !_scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
+   // Only a single integer in a call-free scalar method can qualify.
+   // The scalar walk rejects every access to the receiver.
+   if b.recv!=NO:
+    returned=false
+    if !edit.fixed_int||edit.calls||!mod_cache_x64_proof.candidate(live,edit,&returned): return false
   a.body_s=b.body_s
   a.line=b.line
   a.col=b.col

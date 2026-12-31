@@ -79,6 +79,28 @@ class Build:
         self.compare(exit_code=5)
         require(self.records() != seed, "a second edit kept the checked graph")
 
+    def boolean(self):
+        change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.pick(true)]\n")
+        source = "pick(x bool) uint: if x==true: 1 else: 2\n"
+        change(self.core, source)
+        self.compare(exit_code=9)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        change(self.core, source.replace("true", "false"))
+        self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
+        require(self.records() == seed, "a Boolean edit replaced the checked graph")
+        change(self.core, source)
+        self.compare(exit_code=9)
+        require(self.records() == seed, "reversing a Boolean edit replaced the checked graph")
+
+        pair = "pick(x bool) uint: if x==true: 1 elif x==false: 2 else: 0\n"
+        change(self.core, pair)
+        self.compare(exit_code=9)
+        seed = self.records(pin=True)
+        change(self.core, pair.replace("==true", "==false", 1).replace("==false: 2", "==true: 2"))
+        self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
+        require(self.records() != seed, "two opposite width changes kept the checked graph")
+
     def scalar_casts(self):
         change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()]\n")
         source = "offset() uint:\n n=256\n (n as byte) as uint\n"
@@ -142,6 +164,34 @@ class Build:
         self.compare(exit_code=4)
         require(self.records() != seed, "a folded literal length reused the checked generation")
 
+    def cleanup_sites(self):
+        change(self.main, "import core\nmain() uint: core.keep()\n")
+        source = """pick(x bool,c byte,other bool) uint: if x!=true: 10 elif c>'a': 10 else: 1
+label() str: "x"
+struct Leaf: n uint
+Leaf.close():
+ a uint[3]=[1,2,3]
+ n=a[pick(true,'a',false)+label().len]
+struct Pair: leaf Leaf
+get(x,y uint) uint: x+y
+keep() uint:
+ use v=Pair{leaf=Leaf{n=2}}
+ get(v.leaf.n,3)
+"""
+        change(self.core, source)
+        self.compare(exit_code=5)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "missing checked cleanup records")
+        edits = (("else: 1", "else: 10"), ("true", "false"),
+                 ("'a'", r"'\n'"), (">", ">="), ("x!", "other!"), ('"x"', '"xx"'))
+        for old, new in edits:
+            change(self.core, source.replace(old, new, 1))
+            self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at core.qq:6")
+            require(self.records() == seed, "a shifted argument offset displaced an unchanged cleanup site")
+        change(self.core, source.replace("leaf=Leaf{n=2}", "leaf=Leaf{n=20}"))
+        self.compare(exit_code=23)
+        require(self.records() != seed, "an edit inside the owning body reused the cleanup graph")
+
     def literal_width(self):
         change(self.main, """import core
 main() uint:
@@ -161,16 +211,23 @@ main() uint:
             require(self.records() == seed, "single string edit refreshed the checked generation")
             require(self.build(False, "--verify-output") == result, "verified program differs after a string edit")
 
-        # The string resize moves the following argument on the same line.
-        source = source.replace('"ab"', 'select("ab", 0)') + 'select(s str, i uint) str: s\n'
+        # A wider string moves the second argument without changing its value.
+        source = source.replace('"ab"', 'select("ab", 0)') + 'select(s str, i uint) str: if i==0: s else: "xxxx"\n'
         change(self.core, source)
         self.compare(exit_code=13)
         seed = self.records(pin=True)
-        change(self.core, source.replace('"ab"', '"abc"'))
+        wider = source.replace('"ab"', '"abc"')
+        change(self.core, wider)
         result = self.compare(exit_code=17)
-        require(self.records() != seed, "moved source positions reused the checked generation")
+        require(self.records() == seed, "a shifted argument replaced the checked generation")
         require(self.build(False, "--verify-output") == result,
                 "verified program differs after moving a source position")
+
+        change(self.core, wider.replace(", 0)", ", 1)"))
+        result = self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
+        require(self.records() != seed, "a second edit reused the original checked generation")
+        require(self.build(False, "--verify-output") == result,
+                "verified program differs after changing a shifted argument")
 
     def branches(self):
         change(self.main, """import core
@@ -380,10 +437,9 @@ def main():
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         print("SKIP direct build cache test requires x86-64 Linux")
         return
-    for case in ("replay", "fallback", "literal_width", "resized_locations", "location_undo", "source_sites",
-                 "branches", "local_read", "scalar_casts", "aggregate_helper_order",
-                 "implicit_callers",
-                 "interfaces", "damaged", "image_and_flags"):
+    for case in ("replay", "fallback", "literal_width", "cleanup_sites", "resized_locations", "location_undo",
+                 "source_sites", "branches", "local_read", "boolean", "scalar_casts", "aggregate_helper_order",
+                 "implicit_callers", "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
             trial = Build(Path(directory).resolve(), args.qq.resolve())
             getattr(trial, case)()

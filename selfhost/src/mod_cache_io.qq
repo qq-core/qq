@@ -49,8 +49,8 @@ _tag(key,kind,data str) byte[32]:
 // Identify the verified contents of a record together with its key.
 pkg struct Stamp: key str,digest byte[32],valid bool
 
-// An edited image carries the exact source tag and the tag for the
-// same code with unchanged comments. Check again after reading the file.
+// An edited image carries the exact source tag and a second tag for the
+// changed tokens in the original graph. Check again after reading the file.
 pkg image_tag(tags,expected str) bool:
  tags.len==64&&expected.len==32&&(tags[32..]==expected||tags[..32]==expected)
 

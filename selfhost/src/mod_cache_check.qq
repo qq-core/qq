@@ -21,9 +21,11 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
 
 // The index names the exact contents expected in each module slot. Mixed
 // generations, including races between writers, are cache misses.
-struct Row: source,record,blocked str,end query_cache.Counts
+pkg struct Row: source,record,blocked str,end query_cache.Counts
 
-enum _Match: Exact Layout Image
+struct Header: hint mod_cache_x64_ahead.Hint,errors query_cache.ErrorSyntax
+
+enum _Match: Exact Layout Image Value
 
 _text(r *bytes.Reader) str!short:
  n=codec.get(r)?
@@ -58,54 +60,94 @@ pkg same_tokens(x,y str) bool uses io alloc mem:
 // Release builds can ignore doc text skipped by the parser. Rechecking a body
 // still needs every byte offset. Replaying an image needs only physical sites.
 _same_tokens(x,y str,mode _Match) bool uses io alloc mem:
- if mode!=_Match.Image:
+ if mode in _Match.Layout,_Match.Exact:
   if x.len!=y.len: return false
   for j,c in x:
    if c!=y[j]&&((c in '\r','\n')||(y[j] in '\r','\n')): return false
  use pair=TokenPair{ctx=ast.ctx_new()}
- pair.scan(x,y)&&pair._matches(x,y,mode)
+ pair.scan(x,y)&&pair._difference_at(x,y,mode)==none
 
-TokenPair._matches(x,y str,mode _Match) bool:
- image=mode==_Match.Image
- for j,t in before:
-  u=after[j]
-  offset=u.start
-  doc=mode!=_Match.Exact&&u.kind==tok.TK_DOC
-  if doc: u.text=t.text
-  if image:
-   u.start=t.start
-   if doc: u.len=t.len
-   if u.kind==tok.TK_NL: u.col=t.col
-  if !serde.eq(&t,&u): return false
-  if doc: continue
-  if t.start+t.len>x.len||offset+t.len>y.len: return false
-  if x[t.start..t.start+t.len]!=y[offset..offset+t.len]: return false
- true
+TokenPair._normalized(i uint,mode _Match) tok.Tok:
+ t,u=(before[i],after[i])
+ doc=mode!=_Match.Exact&&u.kind==tok.TK_DOC
+ if doc: u.text=t.text
+ if mode in _Match.Image,_Match.Value:
+  u.start=t.start
+  if doc: u.len=t.len
+  if mode==_Match.Value&&u.len!=t.len&&t.kind==u.kind&&_image_literal(t.kind):
+   if i+1<before.len&&before[i+1].kind==tok.TK_NL&&after[i+1].kind==tok.TK_NL: u.len=t.len
+  if u.kind==tok.TK_NL: u.col=t.col
+ u
 
-// A comment can move a literal within its own file. Rebuild the
-// single-token edit at its original offset and check the resulting source
-// again. This keeps token boundaries, whitespace flags and trap sites exact.
-_image_source(sp *Pool,x,y str) (bool,str) uses io alloc mem:
+// Only these token kinds carry the full decoded value in ival or text.
+// Relax width only for a literal immediately before a newline.
+_image_literal(kind byte) bool: kind in tok.TK_INT,tok.TK_CHAR,tok.TK_STR
+
+TokenPair._difference_at(x,y str,mode _Match,spelling ?*uint=none,start uint=0) ?uint:
+ for j in start..before.len:
+  t=before[j]
+  offset=after[j].start
+  end=offset+after[j].len
+  u=_normalized(j,mode)
+  if !serde.eq(&t,&u): return j
+  if mode!=_Match.Exact&&u.kind==tok.TK_DOC: continue
+  if t.start+t.len>x.len||end>y.len: return j
+  if x[t.start..t.start+t.len]==y[offset..end]: continue
+  if mode!=_Match.Value||!_image_literal(t.kind): return j
+  if first=spelling:
+   if *first==ast.NO: *first=j
+ none
+
+// The graph supplies the original tokens. Bind each difference to its
+// index and physical site. Bind the spelling too for tokens without a decoded value.
+TokenPair._overlay(sp *Pool,x,y str,fi,i uint) ?byte[32] uses alloc:
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-image-tokens-v1")
+ disk.num(&h,fi)
+ disk.num(&h,after.len)
+ use out=codec.Stream{}
+ while true:
+  t=after[i]
+  if t.start+t.len>y.len: return none
+  u=_normalized(i,_Match.Value)
+  out.out.clear()
+  codec.value(&out,sp,&u) !_: return none
+  disk.num(&h,i)
+  disk.field(&h,out.out.as_str())
+  if t.kind!=tok.TK_DOC&&!_image_literal(t.kind): disk.field(&h,y[t.start..t.start+t.len])
+  i=_difference_at(x,y,_Match.Value,start=i+1) else break
+ h.finish_bytes()
+
+// Only a complete spelling match can supply a layout for a fresh parse.
+TokenPair._line(sp *Pool,x,y str,raw,i uint) str uses alloc mem io:
+ a,b=(before[i],after[i])
+ if raw==ast.NO||before[raw].line!=a.line||after[raw].line!=b.line: raw=i
+ end=i
+ for j in i+1..before.len:
+  t,u=(before[j],after[j])
+  if t.line!=a.line||u.line!=b.line||t.kind<=tok.TK_DOC||u.kind<=tok.TK_DOC: break
+  r,s=(t.start+t.len,u.start+u.len)
+  if r>x.len||s>y.len: return ""
+  if x[t.start..r]!=y[u.start..s]: end=j
+ p,q=(before[end].start+before[end].len,after[end].start+after[end].len)
+ l,r=(before[raw].start,after[raw].start)
+ if a.len==0||b.len==0||p>x.len||q>y.len||l>=p||r>=q: return ""
+ if l==r&&x[..l]==y[..r]&&x[p..]==y[q..]: return ""
+ code=join3(sp,x[..l],y[r..q],x[p..])
+ if _same_tokens(code,y,_Match.Image): code else: ""
+
+_image_source(sp *Pool,x,y str,fi uint) (bool,str,?byte[32]) uses io alloc mem:
  use pair=TokenPair{ctx=ast.ctx_new()}
- if !pair.scan(x,y): return (false,"")
- if pair._matches(x,y,_Match.Image): return (true,"")
- for i,a in pair.before:
-  if !(a.kind in tok.TK_INT,tok.TK_STR): continue
-  b=pair.after[i]
-  if a.kind!=b.kind: return (false,"")
-  p,q=(a.start+a.len,b.start+b.len)
-  if p>x.len||q>y.len: return (false,"")
-  if x[a.start..p]==y[b.start..q]: continue
-  if a.start==b.start&&x[..a.start]==y[..b.start]&&x[p..]==y[q..]: return (false,"")
-  code=join3(sp,x[..a.start],y[b.start..q],x[p..])
-  if _same_tokens(code,y,_Match.Image): return (false,code)
-  break
- (false,"")
+ if !pair.scan(x,y): return (false,"",none)
+ raw=ast.NO
+ i=pair._difference_at(x,y,_Match.Value,&raw) else return (true,"",none)
+ overlay=pair._overlay(sp,x,y,fi,i)
+ (false,pair._line(sp,x,y,raw,i),overlay)
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
  h=crypto.sha256_init()
- disk.field(&h,"qq-check-graph-v3")
+ disk.field(&h,"qq-check-graph-v5")
  disk.field(&h,image)
  disk.field(&h,tgt)
  disk.field(&h,opt)
@@ -135,9 +177,6 @@ _shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.
  codec.vector(s,sp,&sm.ctx.mods)?
  codec.vector(s,sp,&sm.ctx.saved_exprs)?
  codec.vector(s,sp,&sm.ctx.saved_stmts)?
- errors=query_cache.error_syntax(sm.ctx)
- codec.value(s,sp,&errors)?
- if s.reading: errors.restore(sm.ctx)
  codec.checked(s,sp,sm,base)?
 
 // Copy the rows into a local snapshot that borrows text from the loaded parser.
@@ -162,9 +201,9 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   // SDK edits always take the full checker path.
   text=if m.is_std: "" else: ctx.files[m.file].src
   codec.value(&unit,sp,&text) !_: return
-  mod_cache_restore.changes(&unit,sp,ctx,lo,hi,parsed) !_: return
   codec.block(&unit,sp,&sm.einfo,lo.exprs,hi.exprs) !_: return
   codec.block(&unit,sp,&sm.sinfo,lo.stmts,hi.stmts) !_: return
+  mod_cache_restore.changes(&unit,sp,ctx,lo,hi,parsed) !_: return
   if unit.out.len>_MAX_UNIT: return
   source=if hashes.len!=0: hashes[m.file] else: _src(sp,ctx.files[m.file])
   place=disk.ModuleSlot{graph=key index=i}
@@ -175,6 +214,8 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   lo=hi
  unit.out.clear()
  codec.vector(&unit,sp,&rows) !_: return
+ header=Header{hint=mod_cache_x64_ahead.hint(sm) errors=query_cache.error_syntax(sm.ctx)}
+ codec.value(&unit,sp,&header) !_: return
  _shared(&unit,sp,sm,base,lo) !_: return
  if unit.out.len<=_MAX_GRAPH:
   stamp=disk.Stamp{}
@@ -192,28 +233,28 @@ Checked._replace_module(lo,hi query_cache.Counts,text str,plan const *query_cach
 // Loading rows changes the checker tables and parser checkpoint together.
 Checked._load_rows(sp *Pool,rows const *Vec<Row>,
  plan const *query_cache.Plan,edits const *mod_cache_scalar_edit.Edits,
- text,payload,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+ text,payload,key str,dir const *check_cache.Entry,prefix *mod_cache_prefetch.Prefix) bool uses io alloc mem:
  fi=edits.file
  lo=query_cache.Counts{}
  parser.capture(live.sm.ctx,fi)
  live.sm.ctx.quiet=true
- live.sm.einfo.reserve(live.sm.ctx.exprs.len)
- live.sm.sinfo.reserve(live.sm.ctx.stmts.len)
+ if prefix.ready: prefix.install(&live.sm)
+ else:
+  live.sm.einfo.reserve(live.sm.ctx.exprs.len)
+  live.sm.sinfo.reserve(live.sm.ctx.stmts.len)
  for i,row in *rows:
-  use raw=if i==fi: str.buf_new() else:
+  hi=row.end
+  if i==fi&&!_replace_module(lo,hi,sp.dup(text),plan,edits): return false
+  use raw=if prefix.ready||i==fi: str.buf_new() else:
    disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
   unit=if i==fi: payload else: raw.as_str()
-  if unit.len==0: return false
-  use s=codec.reader(unit)
-  hi=row.end
-  if i==fi:
-   if !_replace_module(lo,hi,sp.dup(text),plan,edits): return false
-  else:
-   _=_text(&s.input) !_: return false
+  use s=if prefix.ready: prefix.changes(i) else: codec.reader(unit)
+  if !prefix.ready:
+   if unit.len==0: return false
+   if i!=fi: _=_text(&s.input) !_: return false
+   if !mod_cache_prefetch.decode(&s,sp,&live.sm.einfo,&live.sm.sinfo,hi.exprs,hi.stmts): return false
   mod_cache_restore.changes(&s,sp,live.sm.ctx,lo,hi) !_: return false
-  codec.vector(&s,sp,&live.sm.einfo) !_: return false
-  codec.vector(&s,sp,&live.sm.sinfo) !_: return false
-  if live.sm.einfo.len!=hi.exprs||live.sm.sinfo.len!=hi.stmts||s.input.remaining()!=0: return false
+  if s.input.remaining()!=0: return false
   lo=hi
  live.sm.ctx.mods.clear()
  true
@@ -281,8 +322,13 @@ _difference(h *crypto.Sha256,i uint,source str):
  disk.num(h,i)
  disk.field(h,source)
 
-Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
- request ?const *Vec<str>,hashes const []str) bool uses io alloc mem:
+_single(i uint,source str) byte[32]:
+ single=crypto.sha256_init()
+ _difference(&single,i,source)
+ single.finish_bytes()
+
+Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecked bool,
+ request ?const *Vec<str>,hashes const []str) bool uses io alloc mem sync:
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
@@ -293,6 +339,8 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  use rows=vec.new<Row>()
  codec.vector(&s,sp,&rows) !_: return false
  if rows.len!=ctx.files.len: return false
+ header=Header{}
+ codec.value(&s,sp,&header) !_: return false
  fi=ast.NO
  mixed=false
  selected=""
@@ -304,18 +352,20 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
    if ctx.mods[i].is_std: return false
    // Include every difference, even when only one file needs rechecking.
    _difference(&delta,i,source)
-   if fi!=ast.NO:
-    mixed=true
-    if _trivia(sp,ctx,row,i,key,&dir,mode): continue
-    if !_trivia(sp,ctx,rows[fi],fi,key,&dir,mode):
-     // Either file can contain the code edit. All other files must keep
-     // their physical sites even when the byte offsets move.
-     if request==none||mode==_Match.Image: return false
-     mode=_Match.Image
-     if _trivia(sp,ctx,row,i,key,&dir,mode): continue
-     if !_trivia(sp,ctx,rows[fi],fi,key,&dir,mode): return false
-   fi=i
-   selected=source
+   if fi==ast.NO:
+    fi=i
+    selected=source
+    continue
+   mixed=true
+   // Either file may contain the saved edit. Keep the other files
+   // at the strongest common match, relaxing only for an image.
+   while !_trivia(sp,ctx,row,i,key,&dir,mode):
+    if _trivia(sp,ctx,rows[fi],fi,key,&dir,mode):
+     fi=i
+     selected=source
+     break
+    if request==none||mode==_Match.Value: return false
+    mode=if mode==_Match.Image: _Match.Value else: _Match.Image
  origin=mod_cache_reach.Origin{=stamp edited=fi!=ast.NO}
  if origin.edited: origin.overlay=delta.finish_bytes()
  if files=request:
@@ -336,34 +386,42 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
   if origin.image_miss:
    if files=request:
     prior=mod_cache_reach.Origin{=stamp}
-    original,code=_image_source(sp,text,ctx.files[fi].src)
-    if code.len!=0:
-     selected=_src(sp,ast.File{src=code})
-     // A fresh parse can use the same layout as the single edit.
-     if hashes.len!=0&&plan.boundaries.len==0: layout=code
-    // Every other edited file passed the token check.
-    if !original&&(mixed||code.len!=0):
-     single=crypto.sha256_init()
-     _difference(&single,fi,selected)
+    original,code,image=_image_source(sp,text,ctx.files[fi].src,fi)
+    if code.len!=0&&hashes.len!=0&&plan.boundaries.len==0: layout=code
+    if delta=image:
      prior.edited=true
-     prior.overlay=single.finish_bytes()
+     prior.overlay=delta
+    elif !original&&mixed:
+     prior.edited=true
+     prior.overlay=_single(fi,selected)
     if files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
      live.sm.reach_state.origin=origin
      return true
     if original&&mode==_Match.Image: return false
     if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
+ // Different literal spellings are only equivalent for the executable.
+ // A checked replay still needs the exact spellings of the other files.
+ if mode==_Match.Value: return false
+ // Complete images need no body copy. Decline other unsupported edits before parsing.
+ if origin.edited&&!serve_inc.can_copy_errors(header.errors): return false
  if mode==_Match.Image||layout.len!=0:
   files=request else return false
   if files.len==0||hashes.len==0||plan.boundaries.len!=0: return false
   if !_layout(sp,&dir,&rows,key,hashes,fi): return false
   if layout.len!=0: live.sm.ctx.files[fi].src=layout
- if hashes.len!=0&&plan.boundaries.len==0&&!mod_cache_load.parse(live.sm.ctx,plan,&current): return false
+ use prefix=mod_cache_prefetch.Prefix{}
+ if hashes.len!=0&&plan.boundaries.len==0:
+  keys=mod_cache_x64_ahead.Keys{}
+  if native&&origin.edited&&origin.image_miss:
+   keys=header.hint.keys(live.sm.ctx,stamp.digest,compiler,unchecked,live.sm.reach_state.parts.mir_image)
+  if !prefix.parse(live.sm.ctx,plan,&current,&rows,key,dir.dir,_MAX_UNIT,keys): return false
  if fi!=ast.NO:
   if !mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none):
    // The normal row checkpoint has not run. Reparse the owned sources on recovery.
    if current.len!=0: parser.capture(live.sm.ctx,fi)
    return false
- if !_load_rows(sp,&rows,plan,&edits,text,payload,key,&dir): return false
+ if !_load_rows(sp,&rows,plan,&edits,text,payload,key,&dir,&prefix): return false
+ header.errors.restore(live.sm.ctx)
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet
@@ -377,20 +435,30 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  live.capture(&base,rows.len,prepared=true)
  live.sm.ctx.swap_rewrites(true)
  ok=_apply_loaded(&rows,&edits)
- if !ok||!serve_inc_loc.stable_copies(&live,rows[rows.len-1].end): return false
+ if !ok: return false
+ line=if native&&live.fn_undo.len==1&&(edits.sites.len==1||edits.text.noted): edits.changed_line else: 0
+ parsed=rows[rows.len-1].end
+ retry=!serve_inc_loc.stable_copies(&live,parsed,line)
+ if retry:
+  if line==0||edits.sites.len!=1||!(edits.sites[0].kind in ast.EK_INT,ast.EK_CHAR): return false
+  old=live.fn_undo[0].old
+  if old.file!=fi||old.line==0||old.line>=line||text.len==parser.source.len: return false
+  if !serve_inc_loc.stable_copies(&live,parsed,line,old.line): return false
  live.sm.ctx.swap_rewrites(false)
  // Emission and indirect calls require the same typed code shape.
  if native||live.sm.erased.fn_sites.len!=0:
   if !mod_cache_verify_body.same(&live,if edits.changed(): &edits else: none):
    if native||!mod_cache_restore.scalar_parse(text,parser.source,&edits): return false
    if !mod_cache_verify_body.same(&live,&edits): return false
+ // Only the typed match proof verifies every byte outside this terminal literal.
+ if retry&&!edits.arm_result: return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 
 pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
  limit uint,lib bool,image str="",native bool=false,request ?const *Vec<str>=none,
- hashes const []str=[]) uses io alloc mem:
+ hashes const []str=[]) uses io alloc mem sync:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&ctx.files.len==ctx.mods.len
@@ -405,7 +473,7 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
-  if _replay(plan,sp,key,native,unchecked,request,hashes): return
+  if _replay(plan,sp,key,image,native,unchecked,request,hashes): return
   // The loader restores every file, including the edited one.
   if current.len!=0: parser.file=ast.NO
   mod_cache_load.restore(live.sm.ctx,&current)

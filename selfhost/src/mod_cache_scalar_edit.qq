@@ -2,11 +2,14 @@
 import ast: Expr,EK_BINARY,BO_EQ,BO_GE,BO_MUL
 
 // Preserve the literal kind even when two tokens decode to the same byte.
-pkg literal_kind(token byte) byte:
- match token:
-  tok.TK_INT: ast.EK_INT
-  tok.TK_CHAR: ast.EK_CHAR
-  _: 0
+pkg literal(t const *tok.Tok) (byte,uint):
+ match t.kind:
+  tok.TK_INT: (ast.EK_INT,t.ival)
+  tok.TK_CHAR: (ast.EK_CHAR,t.ival)
+  tok.TK_TRUE|tok.TK_FALSE: (ast.EK_BOOL,(t.kind==tok.TK_TRUE) as uint)
+  _: (0,0)
+
+pkg tracked(kind byte) bool: kind in ast.EK_INT,ast.EK_CHAR,ast.EK_BOOL,EK_BINARY
 
 struct Site: before,after uint,end word,kind byte,seen bool
 struct TextSite:
@@ -20,27 +23,41 @@ struct TextSite:
 pkg struct Move: row,field,before,after uint
 pkg struct Moves: decls,fndecls,cargs,carms,pats,exprs,stmts,lfields Vec<Move>
 
+pkg struct Read: before,after uint
+
 pkg struct Edits:
+ reads Vec<Read>
  moves Moves
- file,matched,text_row uint
+ file,matched,text_row,changed_line uint
  sites Vec<Site>
  rows Vec<uint>
  widths query_cache.Counts
- positions map.U64Map
+ literals,operators map.U64Map
  text TextSite
- local,spelling,calls,fixed_int bool
+ local,spelling,calls,fixed_int,arm_result bool
 
 _pos(e Expr) uint: (e.line<<32)|e.col
 
 pkg Edits.close() uses alloc:
  for f in Moves.fields: f.ptr(&moves).close()
+ reads.close()
  sites.close()
  rows.close()
- positions.close()
+ literals.close()
+ operators.close()
  text.before.close()
  text.after.close()
 
-_value(e Expr) uint: if e.kind==EK_BINARY: e.a else: e.ival
+// Boolean keywords store their value in the flag. Keep the other fields exact.
+pkg value(e Expr) uint:
+ if e.kind==ast.EK_BOOL: return e.flag as uint
+ if e.kind==EK_BINARY: return e.a
+ e.ival
+
+pkg set_value(e *Expr,v uint):
+ if e.kind==ast.EK_BOOL: e.flag=v!=0
+ elif e.kind==EK_BINARY: e.a=v
+ else: e.ival=v
 
 TextSite.save(x,y Expr) uses alloc:
  pos=_pos(x)
@@ -60,7 +77,7 @@ pkg Edits.index_rows(old,fresh const *ast.Ctx) uses alloc:
    if text_row!=0||x.kind!=y.kind||!(x.kind in ast.EK_STR,ast.EK_IDENT): return
    if x.line!=y.line||x.col!=y.col: return
    text_row=i+1
-  if _value(x)!=_value(*y): rows.push(i)
+  if value(x)!=value(*y): rows.push(i)
  if text_row!=0:
   if rows.len!=0: return
   i=text_row-1
@@ -115,9 +132,9 @@ pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.P
   if i>=widths.exprs: return false
   x=&ctx.exprs[lo.exprs+i]
   s=sites[j]
-  if x.file!=file||x.kind!=s.kind||x.end!=s.end||!(x.kind in ast.EK_INT,ast.EK_CHAR,EK_BINARY): return false
-  index=positions.get(_pos(*x)) else return false
-  if index!=j||_value(*x)!=s.after: return false
+  if x.file!=file||x.kind!=s.kind||x.end!=s.end||!tracked(x.kind): return false
+  index=_index(*x) else return false
+  if index!=j||value(*x)!=s.after: return false
  if text_row!=0:
   x=&ctx.exprs[lo.exprs+text_row-1]
   if x.file!=file||x.kind!=text.kind||!(x.kind in ast.EK_STR,ast.EK_IDENT): return false
@@ -128,29 +145,35 @@ pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.P
   previous=ctx.sp.dup(text.before.as_str())
   ctx.exprs[lo.exprs+text_row-1].s=previous
  for j,i in rows:
-  x=&ctx.exprs[lo.exprs+i]
-  if x.kind==EK_BINARY: x.a=sites[j].before
-  else: x.ival=sites[j].before
+  set_value(&ctx.exprs[lo.exprs+i],sites[j].before)
  true
+
+// A binary node and its leftmost literal can start at the same token.
+// Two binary nodes at that position remain ambiguous.
+Edits._index(e Expr) ?uint:
+ if e.kind==EK_BINARY: return operators.get(_pos(e))
+ literals.get(_pos(e))
 
 pkg Edits.note(before,after Expr) bool uses alloc:
  // Exclude short-circuiting, division and remainder. Keep comparisons
  // separate from the arithmetic and bitwise operators.
+ if before.kind==ast.EK_BOOL&&rows.len!=1: return false
  if before.kind==EK_BINARY:
   if before.a<BO_EQ||after.a<BO_EQ||before.a>BO_MUL||after.a>BO_MUL: return false
   if (before.a<=BO_GE)!=(after.a<=BO_GE): return false
  pos=_pos(before)
- if text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32||positions.has(pos): return false
- positions.set(pos,sites.len)
- sites.push(Site{before=_value(before) after=_value(after) end=before.end kind=before.kind})
+ if text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32||_index(before)!=none: return false
+ if before.kind==EK_BINARY: operators.set(pos,sites.len)
+ else: literals.set(pos,sites.len)
+ sites.push(Site{before=value(before) after=value(after) end=before.end kind=before.kind})
  true
 
 pkg Edits.consume(before,after Expr) bool:
  if before.file!=file||after.file!=file||_pos(before)!=_pos(after)||before.end!=after.end: return false
- i=positions.get(_pos(before)) else return false
+ i=_index(before) else return false
  x=sites[i]
  if x.seen||x.kind!=before.kind||x.end!=before.end: return false
- if x.before!=_value(before)||x.after!=_value(after): return false
+ if x.before!=value(before)||x.after!=value(after): return false
  sites[i].seen=true
  matched++
  true
@@ -185,5 +208,6 @@ pkg Edits.note_identifier(a,b const *Expr,x,y str) bool uses alloc:
  q=start+b.s.len
  if p>x.len||q>y.len||x[start..p]!=a.s||y[start..q]!=b.s: return false
  if x[..start]!=y[..start]||x[p..]!=y[q..]||!note_text(*a,*b): return false
+ if a.s.len!=b.s.len: changed_line=a.line
  local=true
  true

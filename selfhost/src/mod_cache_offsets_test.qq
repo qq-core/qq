@@ -115,6 +115,20 @@ test "changed text outlives the comparison and remains local to the loaded modul
  _rewind("label() str: \"wide\"\n","label() str: \"a\"\n",true)
  _rewind("select(x,y uint) uint: x\n","select(x,y uint) uint: y\n",true)
 
+test "a resized raw string records the line of the changed bytes":
+ use ctx=ctx_new()
+ _parse(&ctx,"label() str: r\"a\r\nbb\r\nc\"\r\n")
+ use edits=mod_cache_scalar_edit.Edits{}
+ before="label() str: r\"a\r\nb\r\nc\"\r\n"
+ assert(mod_cache_restore.preflight(&ctx,0,before,"",&edits))
+ assert(edits.resized()&&edits.changed_line==2)
+
+test "a wider escaped member moves later columns by its source width":
+ short="matches(s str) bool: s in \"a\",\"end\"\n"
+ long="matches(s str) bool: s in \"a\\n\",\"end\"\n"
+ _rewind(short,long,true)
+ _rewind(long,short,true)
+
 test "a late catch mismatch leaves the changed return and every earlier position intact":
  use text=pool_new()
  small=join2(&text,"label() str: \"a\"\n",_SOURCE)
@@ -265,6 +279,21 @@ test "resized call arguments require an unvisited caller":
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
  trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
 
+test "string comparisons require an unvisited function":
+ _unvisited("s==\"ab\"","s==\"a\"")
+
+test "string membership requires an unvisited function":
+ _unvisited("s in \"ab\",\"end\"","s in \"a\",\"end\"")
+
+_unvisited(before,after str) uses io alloc mem:
+ use pool=pool_new()
+ a="matches(s str) bool: "
+ b="\nmain() uint: if matches(\"a\"): 1 else: 0\n"
+ use ctx=ctx_new()
+ _parse(&ctx,join3(&pool,a,before,b))
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.restore(join3(&pool,a,after,b))
+
 _proof(before,after str,preserve bool,recheck bool=false,observed ?byte=none) uses io alloc mem:
  use ctx=ctx_new()
  _parse(&ctx,before)
@@ -280,6 +309,40 @@ test "scalar edits beside calls reuse decisions only for unvisited functions":
  _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,true,verify_ip.UNUSED_VALUE)
  tail="\nmain() uint: \"hello!\"[offset()] as uint\n"
  _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,observed=1)
+
+test "only optional results can restore visited terminal reads":
+ use pool=pool_new()
+ a="pick(s str) ?byte:\n if s.len<1: return none\n c=s[0]\n match c:\n  'a': '"
+ b="'\n  _: none\nmain() uint:\n n=pick(\"a\") else return 0\n \"ab\"[n as uint] as uint\n"
+ _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ a="pick(s str) ?byte:\n c=s[0]\n if s.len<2: return none\n d=s[1]\n match c:\n  'a': '"
+ _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ a="pick(s str) ?byte:\n c=s[0]\n match c:\n  'a': '"
+ b="'\n  _: none\nmain() uint:\n n=pick(\"a\") else return 0\n n as uint\n"
+ _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ a="pick(s str) byte:\n if s.len<1: return 0\n c=s[0]\n match c:\n  'a': '"
+ b="'\n  _: 0\nmain() uint: pick(\"a\") as uint\n"
+ _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),false,true,1)
+
+test "operator and literal changes preserve only matching caller checks":
+ use pool=pool_new()
+ a="width() uint: "
+ b="\nmain() uint: \"a\"[width()] as uint\n"
+ src=join3(&pool,a,"1^1",b)
+ _proof(src,join3(&pool,a,"1&2",b),true)
+ _proof(src,join3(&pool,a,"1|2",b),false)
+
+test "a binary and its left literal share a position but require distinct matches":
+ use pool=pool_new()
+ a="width() uint: "
+ b="\nmain() uint: \"a\"[width()] as uint\n"
+ src=join3(&pool,a,"(1+1)^2",b)
+ _proof(src,join3(&pool,a,"(2+1)&4",b),true)
+ _proof(src,join3(&pool,a,"(2+1)|4",b),false)
+ use ctx=ctx_new()
+ _parse(&ctx,join3(&pool,a,"1+2+1",b))
+ use edits=mod_cache_scalar_edit.Edits{}
+ assert(!mod_cache_restore.preflight(&ctx,0,join3(&pool,a,"3-2-1",b),"",&edits))
 
 test "an unknown comparison preserves only the immediate call":
  use pool=pool_new()
@@ -333,7 +396,13 @@ _decisions(sm *tys.Sema) Buf uses alloc mem:
  use r=reach.compute(sm,sm.main_fn,false)
  use g=x64_gen.XGen{=sm release=true ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
  mod_cache_x64_proof.fresh(&g,&r)
- mod_cache_x64_proof.encode(&g)
+ use snapshot=vec.new<bool>()
+ if sm.reach_state.parts.reads.len!=0: snapshot.extend_slice(g.elid[..])
+ data=mod_cache_x64_proof.encode(&g)
+ if sm.reach_state.parts.reads.len!=0:
+  assert(snapshot.len==g.elid.len)
+  for i,v in snapshot: assert(v==g.elid[i])
+ data
 
 Trial.restore(edited str,summary ?bool=none,recheck bool=false,observed ?byte=none) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
@@ -379,7 +448,16 @@ _read(sm *tys.Sema,data str) bool uses alloc:
  sm.reach_state.parts.raw.push(data)
  use r=reach.Reach{}
  use g=x64_gen.XGen{=sm ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
- mod_cache_x64_proof.restore(&g,&r) !_: false
+ ok=mod_cache_x64_proof.restore(&g,&r) !_: false
+ if ok&&sm.reach_state.parts.reads.len!=0:
+  use live=reach.compute(sm,sm.main_fn,false)
+  use fresh=x64_gen.XGen{=sm release=true ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
+  mod_cache_x64_proof.fresh(&fresh,&live)
+  assert(fresh.elid.len==g.elid.len)
+  for i,v in fresh.elid: assert(v==g.elid[i])
+  assert(fresh.con.req.len==g.con.req.len&&fresh.con.ens.len==g.con.ens.len)
+  for i,v in fresh.con.req: assert(v==g.con.req[i]&&fresh.con.ens[i]==g.con.ens[i])
+ ok
 
 test "only an unused return length can change without a fresh check":
  use pool=pool_new()

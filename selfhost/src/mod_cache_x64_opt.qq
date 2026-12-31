@@ -4,11 +4,11 @@ import pool.*
 import x64_asm.*
 import std/bytes
 
-_MAX_BANK=64<<20
+pkg const MAX_BANK=64<<20
 _MAX_BODY=2<<20
 _MAX_ROWS=262144
 _HEAD=12
-_KIND="x64opt"
+pkg const KIND="x64opt"
 
 pkg struct Memo:
  enabled bool
@@ -40,11 +40,12 @@ _index(data str,index *map.U64Map) ?uint uses alloc:
 
 pkg empty() Memo: Memo{index=map.u64_new_fast()}
 
-pkg open(sp *Pool,key str,directory const *check_cache.Entry) Memo uses io alloc mem:
+pkg open(sp *Pool,key str,directory const *check_cache.Entry,
+ record ?*mod_cache_x64_ahead.Record=none) Memo uses io alloc mem:
  m=empty()
  if key.len!=64||directory.name.len==0: return m
  m.enabled=true
- use old=mod_cache_io.read(sp,key,_KIND,_MAX_BANK,directory)
+ use old=mod_cache_x64_ahead.read(sp,key,KIND,MAX_BANK,record,directory)
  if n=_index(old.as_str(),&m.index):
   m.bank=bytes.Writer{buf=old.take()}
   m.rows=n
@@ -54,7 +55,7 @@ pkg open(sp *Pool,key str,directory const *check_cache.Entry) Memo uses io alloc
  m
 
 pkg publish(sp *Pool,key str,directory const *check_cache.Entry,m const *Memo) uses io alloc mem:
- if m.bank.len()>m.publish_after: mod_cache_io.write(sp,key,_KIND,m.bank.as_str(),directory)
+ if m.bank.len()>m.publish_after: mod_cache_io.write(sp,key,KIND,m.bank.as_str(),directory)
 
 // The current byte stream, instruction descriptors and ordered relocation
 // locations determine the optimizer's behavior. Relocation values stay live.
@@ -139,7 +140,7 @@ pkg Memo.save(a const *Asm,request str) uses alloc:
  if text.len==0||text.len>_MAX_BODY||moves.len!=2*(a.fixes.len-a.fn_sf): return
  if a.restore_pos!=0&&(a.restore_pos<a.fn_p||a.restore_pos>=a.code.len): return
  n=_HEAD+text.len+4*moves.len
- if n+36>_MAX_BANK-bank.len()||rows==_MAX_ROWS: return
+ if n+36>MAX_BANK-bank.len()||rows==_MAX_ROWS: return
  index.set(bytes.read_u64_le(request,0),bank.len())
  bank.str(request)
  bank.u32_le(n)
@@ -155,10 +156,13 @@ _key(sp *Pool,sm const *tys.Sema,entry uint,unchecked bool) str uses io alloc me
  image=sm.reach_state.origin.compiler
  if image.len==0: image=mod_cache_io.compiler(sp)
  if image.len==0: return ""
+ bank_key(sp,image,sm.ctx.files[sm.fns[entry].file].path,unchecked)
+
+pkg bank_key(sp *Pool,image,path str,unchecked bool) str uses alloc:
  h=crypto.sha256_init()
  mod_cache_io.field(&h,"qq-x64-linux-release-local-opt-v1")
  mod_cache_io.field(&h,image)
- mod_cache_io.field(&h,sm.ctx.files[sm.fns[entry].file].path)
+ mod_cache_io.field(&h,path)
  mod_cache_io.num(&h,unchecked as uint)
  mod_cache_io.digest(sp,&h)
 
@@ -167,11 +171,12 @@ pkg emit(sm *tys.Sema,entry uint,unchecked bool,opts trap_table.Options,
  if opts.symbols()||!opts.compact(true)||opts.record!=0:
   return x64_gen.emit_linux_ex(sm,entry,true,false,unchecked,opts,libs=libs)
  use sp=pool_new()
+ use record=mem.replace(&sm.reach_state.parts.ahead.bank,mod_cache_x64_ahead.Record{})
  key=_key(&sp,sm,entry,unchecked)
  if key.len==0: return x64_gen.emit_linux_ex(sm,entry,true,false,unchecked,opts,libs=libs)
  use directory=check_cache.directory(&sp)
  use g=x64_gen.gen_cached_linux(sm,unchecked)
- g.optimizer=open(&sp,key,&directory)
+ g.optimizer=open(&sp,key,&directory,&record)
  x64_gen.emit_cached_linux(&g,entry)
  if g.err.len>0: return x64_gen.X64Out{ok=false err=g.err data=str.buf_new()}
  out=x64_linux_link.finish(&g,entry,false,libs,opts)

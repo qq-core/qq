@@ -20,7 +20,7 @@ _request(sp *Pool,fl const *main.Flags,image str) str uses alloc mem:
  for path in fl.files: disk.field(&h,path)
  disk.digest(sp,&h)
 
-pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem:
+pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem sync:
  ctx=checked.live.sm.ctx
  x64=fl.debug.x64_opt_reuse&&receipt.canon_target(fl.target)=="x86_64-linux"
  // Timings report the number of functions actually selected by MIR.

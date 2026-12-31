@@ -67,6 +67,13 @@ pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Or
  origin.image_miss=data.len==0
  data.take()
 
+// A checked integer edit in a call-free leaf preserves its dependencies
+// and every executable position. Only the lowered mask can exclude its body.
+_unused(state const *mod_cache_reach.State) bool:
+ id=state.parts.candidate
+ if !state.parts.fixed_int||id==0||id>state.origin.functions: return false
+ state.origin.functions<=state.mask.fn_live.len&&!state.mask.fn_live[id-1]
+
 pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  opts trap_table.Options,names ?const []str,mir ?*uint) X64Out uses io alloc mem:
  use graph=str.buf_from(_key(sp,_graph(sm,entry,names ?? []),mir!=none))
@@ -81,7 +88,14 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
     mod_cache_load.write(sp,&sm.reach_state.origin)
     return X64Out{ok=true data=data.take()}
  if mir==none: mod_cache_reach.prepare(sp,sm,entry)
- use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,mir,libs=names)
+ use data=if dir.name.len!=0&&edited&&_unused(&sm.reach_state):
+  base=sm.reach_state.origin
+  base.edited=false
+  _read(sp,&dir,graph.as_str(),false,image_tag(&base,unchecked))
+ else: str.buf_new()
+ // Keep the edited image slot so exact repeats skip checking and lowering.
+ use out=if data.len!=0: X64Out{ok=true data=data.take()} else:
+  mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,mir,libs=names)
  if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
   n=out.data.len
   if edited:

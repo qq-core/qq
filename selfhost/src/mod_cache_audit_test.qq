@@ -15,7 +15,7 @@ test "audit grant mode changes checked graph identity":
  ctx.grants[0].audit=false
  assert(_graph(&sp,&ctx)==normal)
 
-_check(entry str,audit,native,disk bool) uses io alloc mem:
+_check(entry str,audit,native,disk bool) uses io alloc mem sync:
  use sp=pool_new()
  use files=vec.with_cap<str>(1)
  files.push(entry)

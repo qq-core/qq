@@ -196,7 +196,7 @@ pkg named_arg(i,n uint) ?str uses io:
  arg=os.argv(i+1)
  if arg.len==0||str.starts_with(arg,"-"): none else: arg
 
-cmd_check(st,n uint,compact bool) int uses io alloc mem:
+cmd_check(st,n uint,compact bool) int uses io alloc mem sync:
  no_installed_sdk=false
  as_json=false; fix=false; dry_run=false; atomic=false; dead=false; timings=false; cfg_shadow=false; cfg_cutover=false; no_cache=false; warn_leaks=false; freestanding=false; has_sl=false; library_mode=false; stack_limit=0
  use fsp=pool_new(); use files=vec.new<str>(); use given=vec.new<str>()

@@ -4,14 +4,16 @@ import std/bytes
 import pool.*
 
 pkg const LIMIT=32<<20
-_KIND="xparts"
+pkg const KIND="xparts"
 
 pkg struct Leaf: before,after,count uint
 
 pkg struct Plan:
+ ahead mod_cache_x64_ahead.Records
+ reads Vec<mod_cache_scalar_edit.Read>
  dirty,key,saved str
  calls impact.Calls
- requested,equal,ready,mir,mir_image bool
+ requested,equal,ready,mir,mir_image,fixed_int bool
  leaf Leaf
  proof,candidate uint
  raw Buf
@@ -33,22 +35,31 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  // A single respelled integer keeps its checked value and verifier decisions.
  spelling=false
  if edit=edits: spelling=edit.spelling&&edit.sites.len==0&&live.fn_undo.len==0
- equal=spelling||mod_cache_x64_proof.equivalent(live)
+ // A changed arm is a candidate only after its typed walk and token proof.
+ arm=if e=edits: e.arm_result else: false
+ equal=spelling||(!arm&&mod_cache_x64_proof.equivalent(live))
  if live.fn_undo.len==0&&!equal: return
- target=0
+ target=if arm: live.fn_undo[0].fid+1 else: 0
  leaf=Leaf{}
+ fixed_int=false
  if edit=edits:
   returned=false
-  if mod_cache_x64_proof.candidate(live,edit,&returned):
+  if !arm&&mod_cache_x64_proof.candidate(live,edit,&returned):
    row=live.fn_undo[0]
    target=row.fid+1
    // A changed scalar can reach an unchanged call. An empty leaf allows
    // reuse only when the verifier never visited this function.
    if !edit.calls&&(edit.scalar()||returned):
+    fixed_int=edit.fixed_int
     leaf=Leaf{row.old.body_s,sm.fns[row.fid].body_s,row.old.body_n}
+ if !arm&&!equal&&target==0&&mod_cache_x64_proof.comparison(live):
+  target=live.fn_undo[0].fid+1
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
+ if edit=edits:
+  if arm: parts.reads.extend_slice(edit.reads[..])
  parts.candidate=target
+ parts.fixed_int=fixed_int
  parts.leaf=leaf
  parts.equal=equal
  // Regenerate the edited module when a wider or narrower token moved columns.
@@ -57,18 +68,22 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  parts.stmt_limit=live.counts.stmts
  parts.dirty=dirty
 
+pkg parts_key(sp *Pool,digest byte[32],entry uint,mir bool) str uses alloc:
+ h=crypto.sha256_init()
+ disk.field(&h,if mir: "qq-static-x64-choices-v2" else: "qq-static-x64-parts-v6")
+ disk.num(&h,mir as uint)
+ h.update_bytes(digest[..])
+ disk.num(&h,entry)
+ disk.digest(sp,&h)
+
 pkg prepare(sp *Pool,sm *tys.Sema,entry uint,mir bool) uses io alloc mem:
  state=&sm.reach_state
  origin=state.origin
  if !origin.stamp.valid||state.mask.fn_live.len==0||sm.externs.len!=0: return
  if origin.edited&&state.parts.dirty.len!=origin.functions: return
- h=crypto.sha256_init()
- disk.field(&h,if mir: "qq-static-x64-choices-v2" else: "qq-static-x64-parts-v6")
- disk.num(&h,mir as uint)
- h.update_bytes(origin.stamp.digest[..])
- disk.num(&h,entry)
- key=disk.digest(&sm.ctx.sp,&h)
- b=disk.read(sp,key,_KIND,LIMIT)
+ use record=mem.replace(&state.parts.ahead.parts,mod_cache_x64_ahead.Record{})
+ key=parts_key(&sm.ctx.sp,origin.stamp.digest,entry,mir)
+ b=mod_cache_x64_ahead.read(sp,key,KIND,LIMIT,&record)
  pos=if b.len>=36: mod_cache_x64_deps.read(sm,b.as_str()) !_: 0 else: 0
  rows=0
  if pos!=0&&pos+4<=b.len:
@@ -88,7 +103,7 @@ pkg prepare(sp *Pool,sm *tys.Sema,entry uint,mir bool) uses io alloc mem:
 pkg finish(sp *Pool,sm *tys.Sema) uses io alloc mem:
  p=&sm.reach_state.parts
  if p.saved.len>0&&p.key.len!=0&&!sm.reach_state.origin.edited:
-  disk.write(sp,p.key,_KIND,p.saved)
+  disk.write(sp,p.key,KIND,p.saved)
 
 _vector(w *bytes.Writer,values const []uint) uses alloc:
  w.u64_le(values.len)

@@ -29,7 +29,7 @@ _format_dead(sm *tys.Sema,names const []str,out *Buf) uses alloc mem io:
 
 _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts,
  reuse,grouped,can_fix bool,state *Run,cache_image *str,pending *Vec<load.Edit>,
- report *cli_check_report.Report) uses io alloc mem:
+ report *cli_check_report.Report) uses io alloc mem sync:
  t0=os.now_ns()
  ctx=ctx_new()
  defer close_ctx_srcs(&ctx)
@@ -85,7 +85,8 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
  if o.as_json&&o.cfg_cutover:
   cli_check_report.append_project_report(&report.cutover,cutover.as_str(),files,all_files,given,grouped)
 
-pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts) int uses io alloc mem:
+pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,exports const []str,
+ o const *Opts) int uses io alloc mem sync:
  use groups=pkg_check_groups.plan(sp,files)
  grouped=groups.len > 0
  count=if grouped: groups.len else: 1

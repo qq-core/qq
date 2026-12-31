@@ -461,14 +461,26 @@ pkg fixed_sites(f const *FnInfo) bool: f.decl==0&&f.line!=0&&!f.is_test
 // Only the previous graph's generated suffix can contain stale copies.
 // Recheck other nodes in a moved file, including source-bearing helpers
 // without their own statement or expression.
-pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool uses alloc:
+pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts,changed_line uint=0,
+ before uint=0) bool uses alloc:
  if !_moved(live): return true
  ctx const *Ctx=live.sm.ctx
  if parsed.exprs>live.counts.exprs||parsed.stmts>live.counts.stmts: return false
+ // A terminal literal can move byte offsets after its declaration. An
+ // earlier expansion keeps its source positions if its whole prefix agrees.
+ limit=0
+ if before!=0:
+  x=live.saved_src
+  y=ctx.files[live.file].src
+  use lines=sigs.build_lines(x)
+  if before>=changed_line||before>lines.nlines: return false
+  limit=lines.offs[before-1]
+  if limit>y.len||x[..limit]!=y[..limit]: return false
  use sites=map.u64_new()
  for i in parsed.exprs..live.counts.exprs:
   e=&ctx.exprs[i]
   if e.file!=live.file||e.line==0: continue
+  if e.line<before&&e.col!=0&&e.end<=limit: continue
   // Only literals and names have no child indices to relocate.
   if e.end!=0||e.col==0||e.kind<EK_INT||e.kind>EK_DOTIDENT: return false
   if sites.len==0: _defaults(live,parsed.exprs,&sites)
@@ -476,7 +488,13 @@ pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool use
   if id==NO||!serde.eq(&ctx.exprs[id],e): return false
  for i in parsed.stmts..live.counts.stmts:
   s=&ctx.stmts[i]
-  if s.file==live.file&&s.line!=0: return false
- for f in live.sm.fns:
-  if f.file==live.file&&fixed_sites(&f): return false
+  if s.file==live.file&&s.line!=0&&s.line>=before: return false
+ // A cleanup helper carries only a line and column. A wider or narrower
+ // token on another line can move byte offsets without moving that site.
+ for fid,f in live.sm.fns:
+  if f.file!=live.file||!fixed_sites(&f): continue
+  if changed_line==0||f.line==changed_line: return false
+  slot=drop_plan.helper_idx(&live.sm,fid)
+  helpers=&live.sm.drops.h_fids
+  if slot>=helpers.len||(*helpers)[slot]!=fid: return false
  true
