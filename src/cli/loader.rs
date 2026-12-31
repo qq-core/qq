@@ -194,7 +194,9 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
         if literal { roots_left -= 1; }
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let is_std = owner.is_none() && std_canon.as_ref().is_some_and(|sd| canon.starts_with(sd));
-        let is_child = is_std && canon.parent() == std_canon.as_deref() && canon.ends_with("_child_proc.qq");
+        let sdk_adapter = if is_std && canon.parent() == std_canon.as_deref() {
+            crate::ast::SdkAdapter::from_name(canon.file_name().and_then(|s| s.to_str()))
+        } else { None };
         let sdk_path = search.sdk.as_ref().filter(|_| owner.is_none()).and_then(|sd| canon.strip_prefix(sd).ok());
         let in_sdk = sdk_path.is_some();
         // API hints need the canonical SDK path. Flat SDK files already have it as their filename.
@@ -321,7 +323,7 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
             }
         }
         origins.push(Origin { owner, ambiguous: false });
-        modules.push(Module { is_std_child_proc: is_child, ..m });
+        modules.push(Module { sdk_adapter, ..m });
         d_scan += ts.elapsed();
     }
     // The SDK and a local std/ file can appear in either order.

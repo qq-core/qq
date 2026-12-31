@@ -2,6 +2,23 @@
 use super::Vm;
 use super::MAX_OUT_BYTES;
 
+// Match the hosted C ABI query, including OS-only replies for machines without a direct target.
+fn process_abi() -> u64 {
+    let wide = cfg!(all(target_pointer_width = "64", target_endian = "little"));
+    if cfg!(windows) {
+        if wide && cfg!(target_arch = "x86_64") { 0x3003e } else { 0x30000 }
+    } else if cfg!(target_os = "macos") {
+        if wide && cfg!(target_arch = "aarch64") { 0x200b7 } else { 0x20000 }
+    } else if cfg!(target_os = "linux") {
+        if wide && cfg!(target_arch = "x86_64") { 0x1003e }
+        else if wide && cfg!(target_arch = "aarch64") { 0x100b7 }
+        else if wide && cfg!(target_arch = "riscv64") { 0x100f3 }
+        else { 0x10000 }
+    } else {
+        0
+    }
+}
+
 impl Vm<'_> {
     pub(crate) fn listing(&self, dir: u64, name: &[u8]) -> Option<Vec<u8>> {
         let mut buf = Vec::new();
@@ -42,6 +59,10 @@ impl Vm<'_> {
     pub(super) fn rt_fs_at(&mut self, a: &[u64]) -> Option<u64> {
         let name = self.slice_range(a[2], a[3])?;
         let other = self.slice_range(a[4], a[5])?;
+        if a[1] == 0x100 {
+            let valid = a[0] == u64::MAX && name.is_empty() && other.is_empty();
+            return Some(if valid { process_abi() } else { -2i64 as u64 });
+        }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if a[1] & 255 == 15 {
             let result = if name.is_empty() && other.is_empty() {

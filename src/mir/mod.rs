@@ -354,6 +354,15 @@ pub enum StdProc {
     Capture,
     RunStderr,
     WinChild(WinChildOp),
+    DarwinLoader(DarwinLoaderOp),
+    DarwinPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DarwinLoaderOp {
+    Open,
+    Lookup,
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

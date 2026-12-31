@@ -1,0 +1,96 @@
+/// Apple system trust evaluation for a bounded, leaf-first certificate chain.
+import std/_darwin_loader as loader
+import std/str
+import std/vec
+
+const _UTF8 u32=0x08000100
+// kSecRevocationUseAnyAvailableMethod and kSecRevocationNetworkAccessDisabled.
+const _CACHED_ONLY uint=3|16
+
+// Apple object references are opaque. CFIndex is signed, Boolean is a byte and OSStatus is i32.
+struct _Api:
+ release fn(*byte)
+ data fn(*byte,const *byte,int) *byte
+ string fn(*byte,const *byte,int,u32,byte) *byte
+ array fn(*byte,**byte,int,*byte) *byte
+ cert fn(*byte,*byte) *byte
+ ssl fn(byte,*byte) *byte
+ revocation fn(uint) *byte
+ create fn(*byte,*byte,**byte) i32
+ network fn(*byte,byte) i32
+ evaluate fn(*byte,**byte) bool
+
+_bind(cf,sec *loader.Library) ?_Api uses io mem:
+ release=cf.symbol<fn(*byte)>("CFRelease\0") else return none
+ data=cf.symbol<fn(*byte,const *byte,int) *byte>("CFDataCreate\0") else return none
+ string=cf.symbol<fn(*byte,const *byte,int,u32,byte) *byte>("CFStringCreateWithBytes\0") else return none
+ array=cf.symbol<fn(*byte,**byte,int,*byte) *byte>("CFArrayCreate\0") else return none
+ cert=sec.symbol<fn(*byte,*byte) *byte>("SecCertificateCreateWithData\0") else return none
+ ssl=sec.symbol<fn(byte,*byte) *byte>("SecPolicyCreateSSL\0") else return none
+ revocation=sec.symbol<fn(uint) *byte>("SecPolicyCreateRevocation\0") else return none
+ create=sec.symbol<fn(*byte,*byte,**byte) i32>("SecTrustCreateWithCertificates\0") else return none
+ network=sec.symbol<fn(*byte,byte) i32>("SecTrustSetNetworkFetchAllowed\0") else return none
+ evaluate=sec.symbol<fn(*byte,**byte) bool>("SecTrustEvaluateWithError\0") else return none
+ _Api{=release =data =string =array =cert =ssl =revocation =create =network =evaluate}
+
+// Created objects are retained references, independent of subsequent calls into the frameworks.
+// Store their addresses until release and pass typed pointers at each C boundary.
+_certificate(api const *_Api,der str) uint uses io alloc mem:
+ if der.len==0: return 0
+ use bytes=str.buf_from(der)
+ data=api.data(0 as *byte,bytes.ptr,der.len as int) as uint
+ if data==0: return 0
+ defer api.release(data as *byte)
+ api.cert(0 as *byte,data as *byte) as uint
+
+_check(api const *_Api,chain const []str,host str) bool uses io alloc mem:
+ use text=str.buf_from(host)
+ name=api.string(0 as *byte,text.ptr,host.len as int,_UTF8,0) as uint
+ if name==0: return false
+ defer api.release(name as *byte)
+ ssl=api.ssl(1,name as *byte) as uint
+ if ssl==0: return false
+ defer api.release(ssl as *byte)
+ offline=api.revocation(_CACHED_ONLY) as uint
+ if offline==0: return false
+ defer api.release(offline as *byte)
+ // Null callbacks borrow the elements. Keep every policy and certificate alive through evaluation.
+ use slots=vec.zeros<uint>(chain.len+3)
+ slots[0]=ssl
+ slots[1]=offline
+ policy=api.array(0 as *byte,slots.ptr as **byte,2,0 as *byte) as uint
+ if policy==0: return false
+ defer api.release(policy as *byte)
+ defer:
+  for i..chain.len:
+   if slots[3+i]!=0: api.release(slots[3+i] as *byte)
+ for i..chain.len:
+  slots[3+i]=_certificate(api,chain[i])
+  if slots[3+i]==0: return false
+ list=api.array(0 as *byte,(slots.ptr+3*uint.size) as **byte,chain.len as int,0 as *byte) as uint
+ if list==0: return false
+ defer api.release(list as *byte)
+ status=api.create(list as *byte,policy as *byte,(slots.ptr+2*uint.size) as **byte)
+ context=slots[2]
+ if context==0: return false
+ defer api.release(context as *byte)
+ if status!=0||api.network(context as *byte,0)!=0: return false
+ api.evaluate(context as *byte,0 as **byte)
+
+_run(chain const []str,host str) bool uses io alloc mem:
+ cf=loader.framework("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation\0") else return false
+ defer cf.close()
+ sec=loader.framework("/System/Library/Frameworks/Security.framework/Security\0") else return false
+ defer sec.close()
+ api=_bind(&cf,&sec) else return false
+ _check(&api,chain,host)
+
+// The interpreter forwards only checked DER and host bytes to this same policy.
+verify(chain const []str,host str) bool uses io alloc:
+ name=str.strip_suffix(host,".")
+ if chain.len==0||chain.len>16||name.len==0||name.len>253: return false
+ total=0
+ for der in chain:
+  if der.len==0||der.len>1_048_576-total: return false
+  total+=der.len
+ trust: _run(chain,name)

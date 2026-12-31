@@ -1,5 +1,6 @@
+use crate::ast::SdkAdapter;
 use crate::check::{Checked, FnSig};
-use crate::mir::{MirFn, MirProgram, StdProc, WinChildOp};
+use crate::mir::{DarwinLoaderOp, MirFn, MirProgram, StdProc, WinChildOp};
 use crate::types::{Effects, Ty, TyId};
 
 fn is_std_os(c: &Checked, sig: &FnSig) -> bool {
@@ -35,7 +36,17 @@ fn has_no_contract(c: &Checked, sig: &FnSig) -> bool {
 
 pub(crate) fn std_proc_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
     if sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible { return None; }
+    if c.program.modules[sig.module].sdk_adapter == Some(SdkAdapter::DarwinLoader) {
+        return darwin_loader_kind(c, sig);
+    }
     match sig.name.as_str() {
+        "verify" if c.program.modules[sig.module].sdk_adapter == Some(SdkAdapter::DarwinPolicy) => {
+            let [(_, chain, _), (_, host, _)] = sig.params.as_slice() else { return None };
+            let Ty::Slice { inner, is_const: true } = *c.types.get(*chain) else { return None };
+            (inner == c.types.str_ && *host == inner && sig.ret == c.types.bool_ && !sig.is_private
+                && sig.declared_effects == Effects::IO.union(Effects::ALLOC) && has_no_contract(c, sig))
+                .then_some(StdProc::DarwinPolicy)
+        }
         "_capture_proc" if is_std_os(c, sig) => is_std_os_capture_sig(c, sig).then_some(StdProc::Capture),
         "_run_proc_stderr" if is_std_os(c, sig) => {
             let [(_, ptrs, _), (_, lens, _), (_, n, _)] = sig.params.as_slice() else { return None };
@@ -43,11 +54,27 @@ pub(crate) fn std_proc_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
                 && sig.declared_effects == Effects::IO.union(Effects::MEM);
             (signature && has_no_contract(c, sig)).then_some(StdProc::RunStderr)
         }
-        "_spawn" | "_wait" | "_terminate" | "_close" if c.program.modules[sig.module].is_std_child_proc => {
+        _ if c.program.modules[sig.module].sdk_adapter == Some(SdkAdapter::WinChild) => {
             win_child_kind(c, sig).map(StdProc::WinChild)
         }
         _ => None,
     }
+}
+
+fn darwin_loader_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
+    if !sig.is_private || sig.declared_effects != Effects::IO.union(Effects::MEM) || !has_no_contract(c, sig) {
+        return None;
+    }
+    let t = &c.types;
+    let ptr = |ty, is_const| *t.get(ty) == Ty::Ptr { is_const, inner: t.u8_ };
+    match (sig.name.as_str(), sig.params.as_slice()) {
+        ("_open", [(_, path, _), (_, mode, _)])
+            if ptr(*path, true) && *mode == t.i32_ && ptr(sig.ret, false) => Some(DarwinLoaderOp::Open),
+        ("_lookup", [(_, h, _), (_, name, _)])
+            if ptr(*h, false) && ptr(*name, true) && *h == sig.ret => Some(DarwinLoaderOp::Lookup),
+        ("_close", [(_, h, _)]) if ptr(*h, false) && sig.ret == t.i32_ => Some(DarwinLoaderOp::Close),
+        _ => None,
+    }.map(StdProc::DarwinLoader)
 }
 
 fn win_child_kind(c: &Checked, sig: &FnSig) -> Option<WinChildOp> {
@@ -94,8 +121,27 @@ pub(super) fn emit_std_proc_guard(s: &mut String, f: &MirFn, fpp: &[bool]) {
             s.push_str(",2);\n#endif\n");
         }
         Some(StdProc::WinChild(op)) => emit_win_child_guard(s, f, op),
-        Some(StdProc::Capture) | None => {}
+        Some(StdProc::DarwinLoader(op)) => emit_darwin_loader_guard(s, f, op),
+        Some(StdProc::Capture | StdProc::DarwinPolicy) | None => {}
     }
+}
+
+fn emit_darwin_loader_guard(s: &mut String, f: &MirFn, op: DarwinLoaderOp) {
+    const STR: &str = "(const char *)(uintptr_t)";
+    const HANDLE: &str = "(void *)(uintptr_t)";
+    let (call, casts): (&str, &[&str]) = match op {
+        DarwinLoaderOp::Open => (
+            "extern void *dlopen(const char *, int);\n return (uint64_t)(uintptr_t)dlopen(", &[STR, "(int32_t)"],
+        ),
+        DarwinLoaderOp::Lookup => (
+            "extern void *dlsym(void *, const char *);\n return (uint64_t)(uintptr_t)dlsym(", &[HANDLE, STR],
+        ),
+        DarwinLoaderOp::Close => ("extern int dlclose(void *);\n return (uint64_t)(int64_t)dlclose(", &[HANDLE]),
+    };
+    s.push_str("#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)\n ");
+    s.push_str(call);
+    emit_args(s, f, |i| casts[i]);
+    s.push_str(");\n#endif\n");
 }
 
 fn emit_win_child_guard(s: &mut String, f: &MirFn, op: WinChildOp) {

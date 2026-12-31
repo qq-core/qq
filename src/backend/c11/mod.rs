@@ -16,7 +16,7 @@ mod reactor;
 pub(crate) use link::compile_temp;
 pub use link::compile_c_to_bin;
 pub(crate) use link::compile_c_to_bin_with_args;
-pub(crate) use rt_proc::{is_capture_proc, std_proc_kind};
+pub(crate) use rt_proc::std_proc_kind;
 use ptr_params::compute_ptr_params;
 
 use crate::mir::{
@@ -89,7 +89,7 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
             Some(StdProc::Capture) => u.has_capture = true,
             Some(StdProc::RunStderr) => { u.rt.insert(RuntimeFn::RunProc); }
             Some(StdProc::WinChild(_)) => u.has_win_child = true,
-            None => {}
+            Some(StdProc::DarwinLoader(_) | StdProc::DarwinPolicy) | None => {}
         }
         for bb in &f.blocks {
             if matches!(bb.term, Term::Unreachable) {

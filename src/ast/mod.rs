@@ -67,12 +67,30 @@ impl Arena {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SdkAdapter {
+    WinChild,
+    DarwinLoader,
+    DarwinPolicy,
+}
+
+impl SdkAdapter {
+    pub(crate) fn from_name(name: Option<&str>) -> Option<Self> {
+        match name? {
+            "_child_proc.qq" => Some(Self::WinChild),
+            "_darwin_loader.qq" => Some(Self::DarwinLoader),
+            "_tls_macos.qq" => Some(Self::DarwinPolicy),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Module {
     pub name: String,
     pub file: FileId,
     pub is_std: bool,
-    pub(crate) is_std_child_proc: bool,
+    pub(crate) sdk_adapter: Option<SdkAdapter>,
     pub has_pkg: bool,
     pub origin: u32,
     pub imports: Vec<ImportDecl>,

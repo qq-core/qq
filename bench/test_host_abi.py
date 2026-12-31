@@ -63,7 +63,7 @@ def image_abi(image, *, native=False):
     raise ValueError(f"unrecognized executable format at {image}")
 
 
-def check(compiler, root):
+def check(compiler, root, *, stage0=False):
     source = root / "abi.qq"
     source.write_text(PROGRAM, encoding="utf-8")
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), TMPDIR=str(root), QQ_NO_CACHE="1")
@@ -87,6 +87,14 @@ def check(compiler, root):
     for release in (False, True):
         mode = ("--release",) if release else ()
         native = root / ("a.exe" if windows else "a.out")
+        query = run(compiler, "run", "-t", "interp", *mode, source, "--", "query")
+        # Only an unmarked RV64 compiler could be either direct or a soft-float C build.
+        expect(query, "interp", host, image_abi(compiler, native=True))
+        if stage0:
+            run(compiler, "build", "-t", "native", *mode, "-o", native, source, path=os.environ.get("PATH", ""))
+            expect(run(native, "query"), "native", image_abi(native, native=True))
+            native.unlink()
+            continue
         default = "aarch64" if host == ABIS["aarch64"] else "native"
         for target, options in (("native", ("-t", "native")), (default, ())):
             raw = run(compiler, "build", *options, *mode, "--receipt", "-", source, path=os.environ.get("PATH", ""))
@@ -94,9 +102,6 @@ def check(compiler, root):
                 raise ValueError((target, native, raw))
             expect(run(native, "query"), target, image_abi(native, native=target == "native"))
             native.unlink()
-        # Only an unmarked RV64 compiler could be either direct or a soft-float C build.
-        query = run(compiler, "run", "-t", "interp", *mode, source, "--", "query")
-        expect(query, "interp", host, image_abi(compiler, native=True))
         for target in ABIS:
             output = root / ("app.exe" if target.endswith("windows") else "app")
             opts = (*mode, "--verify-output", "--receipt", "-", "-o", output, source)
@@ -111,7 +116,10 @@ def check(compiler, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--qqc", type=Path, help="Also check Stage 0 native and interpreter ABI queries")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_host_abi_") as td:
+        if args.qqc:
+            check(args.qqc.resolve(), Path(td), stage0=True)
         check(args.qq.resolve(), Path(td))
     print("Verified hosted ABI queries and native output selection")

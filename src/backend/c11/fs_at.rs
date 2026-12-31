@@ -4,6 +4,7 @@ pub(super) const C11_FS_AT: &str = r#"#if defined(__linux__) || defined(__APPLE_
 #endif
 static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t qp,uint64_t qn){
  const char *p=(const char*)(uintptr_t)pp,*q=(const char*)(uintptr_t)qp;
+ if(op==0x100)return f==UINT64_MAX&&!n&&!qn?qq_process_abi():-2;
 #ifdef _WIN32
  if(!op)return 2;
  (void)q;

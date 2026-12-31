@@ -3,10 +3,9 @@
 
 import std/encoding
 import std/fs
-import std/os
+import std/_tls_macos
 import std/path
 import std/str
-import std/vec
 import std/testing
 import std/_tls_rsa_alg as algs
 import std/_tls_name
@@ -111,32 +110,18 @@ _trusted_anchor(der str,chain []_tls_x509.Certificate,below []uint,now int) bool
 /// Reads a PEM CA bundle or an OpenSSL hash directory with a 32 MiB aggregate cap.
 read_bundle(file str) str.Buf!open|read|limit uses io alloc: _tls_pem.read(file)?
 
-/// Reports whether native macOS SecTrust evaluation is available.
-macos_keychain_available() bool uses io: fs.is_file("/usr/bin/security")
+/// Selects macOS system policy even if loading a framework later fails.
+macos_keychain_available() bool uses io:
+ // The process ABI query encodes the OS in the high word and the machine in the low word.
+ (sys_fs_at(-1,0x100,"","") as uint)>>16==2
 
 /// Validates a parsed leaf-first chain with macOS system policy and trust settings.
 verify_macos_chain(chain []_tls_x509.Certificate,host str,now int) bool uses io alloc:
- if !macos_keychain_available()||chain.len==0||chain.len>_tls_x509.MAX_CHAIN_DEPTH: return false
- if host.len==0||host.len>253: return false
- if !_leaf_ok(chain[0],host,now): return false
- td=fs.temp_dir_new("qq_tls_chain_") !io {return false}
- defer: _=fs.remove_all(td.as_str())
- args=vec.with_cap<str>(chain.len*2+10)
- files=vec.with_cap<str.Buf>(chain.len)
- args.push("/usr/bin/security");args.push("verify-cert");args.push("-q")
- for i..chain.len:
-  name=str.buf_new();name.push("cert-");name.push_u64(i);name.push(".der")
-  file=path.join(td.as_str(),name.as_str())
-  fs.write_all(file.as_str(),chain[i].der) !open|write {return false}
-  files.push(file)
- for i..files.len:
-  args.push("-c");args.push(files[i].as_str())
- args.push("-p");args.push("ssl")
- args.push("-n");args.push(host)
- args.push("-L");args.push("-R");args.push("offline")
- // Keep Keychain diagnostics out of the caller's output streams.
- use result=os.capture(args.as_slice(),64*1024) !_ {return false}
- result.ok()
+ if chain.len==0||chain.len>_tls_x509.MAX_CHAIN_DEPTH||host.len==0||host.len>253: return false
+ if !_leaf_ok(chain[0],host,now)||!macos_keychain_available(): return false
+ ders str[_tls_x509.MAX_CHAIN_DEPTH]
+ for i..chain.len: ders[i]=chain[i].der
+ _tls_macos.verify(ders[..chain.len],host)
 
 _bundle_has_cert(bundle str) bool uses alloc:
  certs=_tls_pem.certs(bundle)

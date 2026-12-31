@@ -89,7 +89,31 @@ pkg begin_darwin_exe_path(g *CGen,rid uint) uses alloc mem:
  w(g,"extern int _NSGetExecutablePath(char *, uint32_t *);\nint32_t ");w_tm(g,rid)
  w(g,"=_NSGetExecutablePath((char *)qqv_0, qqv_1);\n")
 
-pkg end_darwin_exe_path(g *CGen,active bool) uses alloc mem:
+// The Apple C compiler defines the platform macro even for cross compilation.
+pkg begin_darwin_sdk(g *CGen,f const *FnInfo) ?uint uses alloc mem:
+ kind=bk_util.darwin_sdk(g.sm,f)
+ if kind==0: return none
+ rid=next_tmp(g)
+ if kind==bk_util.EXE_PATH:
+  begin_darwin_exe_path(g,rid)
+  return rid
+ w(g,"#if defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)\n")
+ match kind:
+  bk_util.DL_OPEN:
+   w(g,"extern void *dlopen(const char *, int);\nuint8_t *")
+   w_tm(g,rid)
+   w(g,"=dlopen((const char *)qqv_0, qqv_1);\n")
+  bk_util.DL_SYMBOL:
+   w(g,"extern void *dlsym(void *, const char *);\nuint8_t *")
+   w_tm(g,rid)
+   w(g,"=dlsym(qqv_0, (const char *)qqv_1);\n")
+  _:
+   w(g,"extern int dlclose(void *);\nint32_t ")
+   w_tm(g,rid)
+   w(g,"=dlclose(qqv_0);\n")
+ rid
+
+pkg end_darwin_sdk(g *CGen,active bool) uses alloc mem:
  if active: w(g,"#endif\n")
 
 pkg emit_run_proc(g *CGen) uses alloc mem:

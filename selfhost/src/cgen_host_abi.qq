@@ -1,0 +1,33 @@
+/// Native process ABI for both C11 emitters. The low word is the supported ELF machine number.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"static int64_t qq_process_abi(void) {
+#if defined(_WIN32)
+#if UINTPTR_MAX == UINT64_MAX && (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+ return 0x30000 | 62;
+#else
+ return 0x30000;
+#endif
+#elif defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+#if UINTPTR_MAX == UINT64_MAX && (defined(__aarch64__) || defined(__arm64__))
+ return 0x20000 | 183;
+#else
+ return 0x20000;
+#endif
+#elif defined(__linux__)
+#if UINTPTR_MAX == UINT64_MAX && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#if defined(__x86_64__)
+ return 0x10000 | 62;
+#elif defined(__aarch64__)
+ return 0x10000 | 183;
+#elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+ return 0x10000 | 243;
+#endif
+#endif
+ return 0x10000;
+#else
+ return 0;
+#endif
+}
+")

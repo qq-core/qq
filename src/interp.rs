@@ -1,5 +1,5 @@
 use crate::interp_rt::{GuestSock, Monotonic, fmt_f64_g15, retry_on_interrupt};
-use crate::mir::{Local, MirProgram, RuntimeFn, TRAP_OOM, Term};
+use crate::mir::{Local, MirProgram, RuntimeFn, StdProc, TRAP_OOM, Term};
 use crate::types::FnId;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -11,6 +11,8 @@ mod atomics;
 mod step;
 mod fs_ops;
 mod proc_cap;
+#[cfg(target_os = "macos")]
+mod darwin;
 mod fs_at;
 
 pub const MEM_BASE: u64 = 0x4000_0000;
@@ -242,10 +244,13 @@ impl<'a> Vm<'a> {
                 match self.exec_inst(inst, fp, &mut stack.last_mut().unwrap().regs)? {
                     StepAct::Next => {}
                     StepAct::Call { fn_idx: cf, args: av, dst, err, ret_val } => {
-                        if let Some(f) = self.prog.fns.get(cf)
-                            && crate::backend::c11::is_capture_proc(f)
-                        {
-                            let v = self.rt_capture_proc(&av)?;
+                        let value = match self.prog.fns.get(cf).and_then(|f| f.std_proc) {
+                            Some(StdProc::Capture) => Some(self.rt_capture_proc(&av)?),
+                            #[cfg(target_os = "macos")]
+                            Some(StdProc::DarwinPolicy) => Some(self.rt_darwin_policy(&av)?),
+                            _ => None,
+                        };
+                        if let Some(v) = value {
                             if ret_val
                                 && let Some(d) = dst
                             {

@@ -92,8 +92,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
   g.fn_pos.push(g.a.pos()); fn_fxs.push(g.a.fixups.len); fn_trs.push(g.trap_brs.len)
   el=0
   if r.fn_live[fid]&&!g.has_err&&!g.a.overflow:
-   if !is_raw&&!is_linux&&bk_util.is_darwin_exe_path(sm,&sm.fns[fid]): a64_rt.emit_darwin_exe_path(&g.a)
-   else: el=_emit_fn(&g,fid)
+   if is_raw||is_linux||!a64_rt.emit_darwin_sdk(&g.a,sm,&sm.fns[fid]): el=_emit_fn(&g,fid)
   if compact&&g.trap_brs.len!=0 {a64_trap.flush(&g);el=0}
   if trace: a64_trap.finish(&g,fn_fxs[fid],fid)
   fn_el.push(el as byte); g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixups.len); fn_tre.push(g.trap_brs.len)

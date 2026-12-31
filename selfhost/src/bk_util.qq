@@ -405,3 +405,24 @@ pkg is_darwin_exe_path(sm const *Sema,f const *FnInfo) bool:
  if file>=sm.ctx.files.len||c_hdr.path_base(sm.ctx.files[file].path)!="_exec_path.qq": return false
  p=sm.fparams[f.par_s].ty;n=sm.fparams[f.par_s+1].ty
  sm.is_ptr(p)&&!sm.is_const_ptr(p)&&sm.tys[p].a==T_U8&&sm.is_ptr(n)&&!sm.is_const_ptr(n)&&sm.tys[n].a==T_U32
+
+pkg const DL_OPEN=1
+pkg const DL_SYMBOL=2
+pkg const DL_CLOSE=3
+pkg const EXE_PATH=4
+
+// Bind only private, matching SDK declarations. Ordinary functions retain their source bodies.
+pkg darwin_sdk(sm const *Sema,f const *FnInfo) uint:
+ if is_darwin_exe_path(sm,f): return EXE_PATH
+ if !(f.name in "_open","_lookup","_close")||!f.is_priv||f.recv!=NO||f.fallible: return 0
+ if f.req_n!=0||f.ens_n!=0||f.decl_eff!=(EFF_IO|EFF_MEM)||!safety_util.is_std_mod(sm.ctx,f.module): return 0
+ if f.file>=sm.ctx.files.len||sm.ctx.files[f.file].sdk_name!="std/_darwin_loader.qq": return 0
+ if f.par_n==0: return 0
+ h=sm.fparams[f.par_s].ty
+ if !sm.is_ptr(h)||sm.tys[h].a!=T_U8: return 0
+ if f.name=="_close":
+  return if f.par_n==1&&!sm.is_const_ptr(h)&&f.ret==T_I32: DL_CLOSE else: 0
+ if f.par_n!=2||!sm.is_ptr(f.ret)||sm.is_const_ptr(f.ret)||sm.tys[f.ret].a!=T_U8: return 0
+ n=sm.fparams[f.par_s+1].ty
+ if f.name=="_open": return if sm.is_const_ptr(h)&&n==T_I32: DL_OPEN else: 0
+ if h==f.ret&&sm.is_ptr(n)&&sm.is_const_ptr(n)&&sm.tys[n].a==T_U8: DL_SYMBOL else: 0

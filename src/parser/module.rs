@@ -99,7 +99,7 @@ pub(crate) fn parse_module_with_source(
         decls.clear();
         has_pkg = false;
     }
-    Module { name, file, is_std: false, is_std_child_proc: false, has_pkg, origin: 0, imports, decls }
+    Module { name, file, is_std: false, sdk_adapter: None, has_pkg, origin: 0, imports, decls }
 }
 
 impl Parser<'_> {

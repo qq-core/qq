@@ -1,0 +1,31 @@
+/// Scoped Darwin framework handles for private SDK adapters.
+import std/str
+
+// Darwin emitters supply the libSystem entry points. Other targets need no loader.
+_open(path const *byte,mode i32) *byte uses io mem: 0 as *byte
+_lookup(handle *byte,name const *byte) *byte uses io mem: 0 as *byte
+_close(handle *byte) i32 uses io mem: -1
+
+const _NOW_LOCAL i32=2|4
+
+_terminated(s str) bool: s.len>1&&(str.index_of_byte(s,0)??s.len)==s.len-1
+
+pkg struct Library: _handle *byte
+
+// Callers supply constant absolute paths. The handle must outlive every call through a symbol.
+pkg framework(path str) ?Library uses io mem:
+ if !_terminated(path)||path[0]!='/': return none
+ h=_open(path.ptr,_NOW_LOCAL)
+ if h as uint==0: return none
+ Library{_handle=h}
+
+pkg Library.symbol<F>(name str) ?F uses io mem:
+ if _handle as uint==0||!_terminated(name): return none
+ p=_lookup(_handle,name.ptr)
+ if p as uint==0: return none
+ p as F
+
+pkg Library.close() uses io mem:
+ if _handle as uint!=0:
+  _=_close(_handle)
+  _handle=0 as *byte

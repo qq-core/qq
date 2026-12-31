@@ -1,7 +1,7 @@
 /// Compact macOS libSystem.B.dylib AArch64 runtime thunks (matching `src/backend/aarch64/runtime.rs`).
 
 import a64_asm.*
-import a64_long_eq
+import a64_long_eq;import bk_util;import tys
 RT_ALLOC=1;RT_REALLOC=2;RT_FREE=3;RT_WRITE_FD=4;RT_READ_FD=5;RT_EXIT=6
 RT_CLOSE_FD=7;RT_OPEN_FD=8;RT_FILE_SIZE=9;RT_FILE_EXISTS=10;RT_REMOVE_FILE=11
 RT_MKDIR=12;RT_CHMOD_EXEC=13;RT_ARGS_LEN=14;RT_ARG=15;RT_GETENV=16
@@ -32,11 +32,22 @@ call_imp(a *Asm,imps *Vec<str>,nm str) uses alloc:
 _tail_imp(a *Asm,imps *Vec<str>,nm str):
  s=intern_imp(imps,nm);idx=a.reserve();a.add_fix(FX_IMP,idx,s,0,true)
 
-pkg emit_darwin_exe_path(a *Asm) uses alloc:
- s=intern_imp(&a.runtime_imports,"__NSGetExecutablePath")
+pkg emit_darwin_sdk(a *Asm,sm const *tys.Sema,f const *tys.FnInfo) bool uses alloc:
+ name=match bk_util.darwin_sdk(sm,f):
+  bk_util.DL_OPEN: "_dlopen"
+  bk_util.DL_SYMBOL: "_dlsym"
+  bk_util.DL_CLOSE: "_dlclose"
+  bk_util.EXE_PATH: "__NSGetExecutablePath"
+  _: ""
+ if name.len==0: return false
+ s=intern_imp(&a.runtime_imports,name)
+ if sm.is_ptr(f.ret):
+  i=a.reserve();a.add_fix(FX_IMP,i,s,0,true)
+  return true
  a.stp_pre(FP,LR,SP,-16);a.mov_sp(FP,SP)
  i=a.reserve();a.add_fix(FX_IMP,i,s,0,false)
  a.sxtw(0,0);a.ldp_post(FP,LR,SP,16);a.ret()
+ true
 
 emit_glob_addr(a *Asm,rd,off uint) uses alloc:
  idx=a.reserve_pair()

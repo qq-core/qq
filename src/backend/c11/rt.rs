@@ -161,6 +161,7 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(PathKind), "static uint64_t qq_path_kind(uint64_t p, uint64_t n) { \
          return (uint64_t)QQ_PATH_KIND((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
         (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_fs_at.qq"))),
+        (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_host_abi.qq"))),
         (u.has(FsAt), super::fs_at::C11_FS_AT),
         (u.has(ReadDir), "#define QQ_DIR_ENTRIES 1000000\n#define QQ_DIR_BYTES 16777216\n\
          #define QQ_DIR_COPY(p,n) qq_cstr((uint64_t)(uintptr_t)(p),(n))\n"),

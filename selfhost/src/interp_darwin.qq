@@ -1,0 +1,35 @@
+/// Run the SDK policy on host views after validating the guest descriptors.
+import interp_rt.*
+import std/_tls_macos
+
+_policy(sm const *tys.Sema,f const *tys.FnInfo) bool:
+ if f.name!="verify"||f.par_n!=2||f.ret!=tys.T_BOOL||f.recv!=ast.NO||f.is_priv||f.fallible: return false
+ if f.req_n!=0||f.ens_n!=0||f.decl_eff!=(tys.EFF_IO|tys.EFF_ALLOC): return false
+ if !safety_util.is_std_mod(sm.ctx,f.module): return false
+ if f.file>=sm.ctx.files.len||sm.ctx.files[f.file].sdk_name!="std/_tls_macos.qq": return false
+ t=sm.fparams[f.par_s].ty
+ sm.is_const_slice(t)&&sm.tys[t].a==tys.T_STR&&sm.fparams[f.par_s+1].ty==tys.T_STR
+
+// Native function addresses and retained objects never enter the guest.
+_verify(vm *Vm,start uint) bool uses io alloc mem:
+ if !req_os(vm): return false
+ p=interp_borrows.aprov_get(vm,start)
+ view=vm.astack[start]
+ base=rd_u64(vm,view,p);prov=vm.last_prov
+ n=rd_u64(vm,view+8,p)
+ if vm.flow!=FL_NONE||n==0||n>16: return false
+ _=mem_r_init(vm,base,n*16,prov)
+ if vm.flow!=FL_NONE: return false
+ host=rd_gstr(vm,vm.astack[start+1],interp_borrows.aprov_get(vm,start+1))
+ if vm.flow!=FL_NONE: return false
+ ders str[16]
+ for i..n:
+  ders[i]=rd_gstr(vm,base+i*16,prov)
+  if vm.flow!=FL_NONE: return false
+ _tls_macos.verify(ders[..n],host)
+
+pkg try_policy(vm *Vm,fid,start,count uint) bool uses alloc mem io:
+ if count!=2||!_policy(vm.sm,&vm.sm.fns[fid]): return false
+ result=_verify(vm,start)
+ vm.ret_val=result as uint;vm.ret_prov=0
+ true
