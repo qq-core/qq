@@ -10,7 +10,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from direct_linux import ROOT, TARGETS, direct_runner
+
 SOURCE = ROOT / "tests/qq/signal_accepted_mode.qq"
 COLLISION_SOURCE = ROOT / "tests/qq/signal_accept_collision.qq"
 
@@ -109,35 +110,37 @@ def main() -> int:
     if not cc:
         raise RuntimeError("accepted socket mode check requires cc")
     qqc, selfhost = args.qqc.resolve(), args.selfhost.resolve()
+    linux = sys.platform.startswith("linux")
+    targets = TARGETS if linux else ("aarch64",)
     with tempfile.TemporaryDirectory(prefix="qq-signal-accepted-mode-") as raw:
         temp = Path(raw).resolve()
         for source in (SOURCE, COLLISION_SOURCE):
+            if source == COLLISION_SOURCE and not linux:
+                print("SKIP colliding listener descriptors require Linux /proc/self/fdinfo")
+                continue
             label = "accepted socket blocking mode" if source == SOURCE else "colliding listener descriptors"
             repetitions = 3 if source == COLLISION_SOURCE else 1
             for compiler in (qqc, selfhost):
                 binary = str(build_c(compiler, source, temp, cc))
                 for _ in range(repetitions):
                     run([binary], ROOT)
-                if source == SOURCE and sys.platform.startswith("linux"):
+                if source == SOURCE and linux:
                     check_listener_flags(temp, cc)
-            if source == SOURCE and sys.platform.startswith("linux"):
+            if source == SOURCE and linux:
                 print("PASS C11 and CGen preserve listener alias flags across accept")
             print(f"PASS C11 and CGen {label} ({repetitions} run{'s' if repetitions != 1 else ''})")
-            native = build_direct(selfhost, source, "x86_64-linux", temp)
-            for _ in range(repetitions):
-                run([str(native)], ROOT)
-            print(f"PASS direct x86_64 {label} ({repetitions} run{'s' if repetitions != 1 else ''})")
-            for target, qemu, sysroot in (
-                ("aarch64-linux", "qemu-aarch64", "/usr/aarch64-linux-gnu"),
-                ("riscv64-linux", "qemu-riscv64", "/usr/riscv64-linux-gnu"),
-            ):
-                emulator = shutil.which(qemu)
-                if emulator:
-                    binary = str(build_direct(selfhost, source, target, temp))
-                    for _ in range(repetitions):
-                        run([emulator, "-L", sysroot, binary], ROOT)
-                    print(f"PASS direct {target} {label} ({repetitions} runs) under {qemu}")
-        if sys.platform.startswith("linux"):
+            for target in targets:
+                runner = direct_runner(target, ROOT)
+                if runner is None:
+                    if target == "x86_64-linux":
+                        raise RuntimeError(f"no runner available for {target}")
+                    print(f"SKIP direct {target} {label} (no runner)")
+                    continue
+                binary = build_direct(selfhost, source, target, temp)
+                for _ in range(repetitions):
+                    run([*runner, str(binary)], ROOT)
+                print(f"PASS direct {target} {label} ({repetitions} run{'s' if repetitions != 1 else ''})")
+        if linux:
             check_identity_after_eintr(qqc, "c11", temp, cc)
             check_identity_after_eintr(selfhost, "cgen", temp, cc)
             print("PASS C11 and CGen use one fstat identity for duplicate listeners")

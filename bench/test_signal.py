@@ -37,8 +37,13 @@ from signal_c11_fixtures import (
     ROLLBACK_MAIN,
 )
 
+
+def cgen_source(name: str) -> str:
+    source = (ROOT / f"selfhost/src/cgen_{name}.qq").read_text()
+    return source.split('r"', 1)[1].rsplit('")', 1)[0]
+
+
 def standalone_signal_runtime() -> str:
-    stack = (ROOT / "selfhost/src/cgen_signal_stack.qq").read_text().split('r"', 1)[1].rsplit('")', 1)[0]
     startup = """
 static int qq_fixture_start_signal_stack(void) {
 #ifdef __linux__
@@ -49,7 +54,7 @@ static int qq_fixture_start_signal_stack(void) {
 #endif
 }
 """
-    return stack + startup + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+    return cgen_source("signal_stack") + startup + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
 
 
 def check_install_rollback(temp: str, cc: str) -> None:
@@ -104,7 +109,6 @@ def check_active_rollback(temp: str, cc: str) -> None:
 
 def check_poll_wakers(temp: str, cc: str) -> None:
     helper_source = Path(temp) / "signal_poll_wakers.c"
-    poll = (ROOT / "selfhost/src/cgen_poll.qq").read_text().partition('r"')[2].rsplit('")', 1)[0]
     helper_source.write_text(
         "#define _GNU_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#define QQ_SIGNAL_WAKE 1\n#define QQ_SIGNAL_TAKE_USED 1\n"
         "#include <errno.h>\n#include <poll.h>\n#include <pthread.h>\n"
@@ -114,7 +118,7 @@ def check_poll_wakers(temp: str, cc: str) -> None:
         + "static int qq_wait_ms(struct pollfd *p,nfds_t n,int ms,uint64_t end) "
           "{ (void)end; return poll(p,n,ms); }\n"
         + "#define QQ_POLL_SIGNAL 1\n"
-        + poll
+        + cgen_source("poll")
         + POLL_WAKE_MAIN
     )
     binary = Path(temp) / "signal_poll_wakers"
@@ -133,79 +137,32 @@ def check_poll_wakers(temp: str, cc: str) -> None:
     print("PASS concurrent signal pollers and simultaneous user readiness")
 
 
-def check_accept_race(temp: str, cc: str) -> None:
-    helper_source = Path(temp) / "signal_accept_race.c"
-    helper_source.write_text(
+def check_accept(temp: str, cc: str) -> None:
+    runtime = (
         "#define QQ_SIGNAL_WAKE 1\n"
         + ACCEPT_RACE
         + standalone_signal_runtime()
+        + cgen_source("accept_flags")
         + (ROOT / "src/backend/c11/signal_accept.c").read_text()
-        + ACCEPT_RACE_MAIN
     )
-    binary = Path(temp) / "signal_accept_race"
-    built = subprocess.run(
-        [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(helper_source), "-pthread", "-o", str(binary)],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if built.returncode:
-        raise RuntimeError(f"concurrent accept fixture compile failed\n{built.stdout}{built.stderr}")
-    run = subprocess.run([str(binary)], cwd=ROOT, timeout=5, check=False)
-    if run.returncode:
-        raise RuntimeError(f"concurrent accept signal wake returned {run.returncode}")
-    print("PASS concurrent accept signal wake")
-
-
-def check_accept_aliases(temp: str, cc: str) -> None:
-    helper_source = Path(temp) / "signal_accept_aliases.c"
-    helper_source.write_text(
-        "#define QQ_SIGNAL_WAKE 1\n"
-        + ACCEPT_RACE
-        + standalone_signal_runtime()
-        + (ROOT / "src/backend/c11/signal_accept.c").read_text()
-        + ALIAS_ACCEPT_MAIN
-    )
-    binary = Path(temp) / "signal_accept_aliases"
-    built = subprocess.run(
-        [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(helper_source), "-pthread", "-o", str(binary)],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if built.returncode:
-        raise RuntimeError(f"duplicated-listener accept fixture compile failed\n{built.stdout}{built.stderr}")
-    run = subprocess.run([str(binary)], cwd=ROOT, timeout=5, check=False)
-    if run.returncode:
-        raise RuntimeError(f"duplicated-listener accept fixture returned {run.returncode}")
-    print("PASS concurrent accepts through duplicated listener descriptors")
-
-
-def check_preinstall_accept(temp: str, cc: str) -> None:
-    helper_source = Path(temp) / "signal_preinstall_accept.c"
-    helper_source.write_text(
-        "#define QQ_SIGNAL_WAKE 1\n"
-        + ACCEPT_RACE
-        + standalone_signal_runtime()
-        + (ROOT / "src/backend/c11/signal_accept.c").read_text()
-        + PREINSTALL_ACCEPT_MAIN
-    )
-    binary = Path(temp) / "signal_preinstall_accept"
-    built = subprocess.run(
-        [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(helper_source), "-pthread", "-o", str(binary)],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if built.returncode:
-        raise RuntimeError(f"pre-install concurrent accept fixture compile failed\n{built.stdout}{built.stderr}")
-    run = subprocess.run([str(binary)], cwd=ROOT, timeout=5, check=False)
-    if run.returncode:
-        raise RuntimeError(f"pre-install concurrent accept fixture returned {run.returncode}")
-    print("PASS concurrent accept before signal installation")
+    for name, main, label in (
+        ("signal_accept_race", ACCEPT_RACE_MAIN, "concurrent accept signal wake"),
+        ("signal_accept_aliases", ALIAS_ACCEPT_MAIN, "concurrent accepts through duplicated listener descriptors"),
+        ("signal_preinstall_accept", PREINSTALL_ACCEPT_MAIN, "concurrent accept before signal installation"),
+    ):
+        binary = Path(temp) / name
+        source = binary.with_suffix(".c")
+        source.write_text(runtime + main)
+        built = subprocess.run(
+            [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(source), "-pthread", "-o", str(binary)],
+            cwd=ROOT, text=True, capture_output=True,
+        )
+        if built.returncode:
+            raise RuntimeError(f"{label} fixture compile failed\n{built.stdout}{built.stderr}")
+        run = subprocess.run([str(binary)], cwd=ROOT, timeout=5)
+        if run.returncode:
+            raise RuntimeError(f"{label} returned {run.returncode}")
+        print(f"PASS {label}")
 
 
 def check_partial_signals(temp: str, compiler: Path, cc: str) -> None:
@@ -267,9 +224,7 @@ def main() -> int:
             check_install_rollback(temp, cc)
             check_active_rollback(temp, cc)
             check_poll_wakers(temp, cc)
-        check_accept_race(temp, cc)
-        check_accept_aliases(temp, cc)
-        check_preinstall_accept(temp, cc)
+        check_accept(temp, cc)
         check_partial_signals(temp, compiler, cc)
         fixtures = [(compiler, source) for source in SOURCES]
         if args.selfhost_qq:

@@ -1,6 +1,9 @@
 """C-level fixtures used by the C11 signal runtime checks."""
 
 ACCEPT_RACE = r'''#define _GNU_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #define QQ_SIGNAL_ACCEPT 1
 #define QQ_SIGNAL_TAKE_USED 1

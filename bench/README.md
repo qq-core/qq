@@ -25,7 +25,9 @@ python3 bench/ownership_model.py
 python3 bench/diff_fuzz.py --batches 1 --jobs 1
 ```
 
-`test_pkg_link.py` exercises SQLite linking when `pkg-config` finds `sqlite3`. `test_tls_webpki.py` requires the OpenSSL 3 command-line tools. `test_signal.py` needs a POSIX host and C compiler. Add `--selfhost-qq ./bin/qq` only on Linux x86-64, where the extended check runs direct Linux binaries.
+`test_pkg_link.py` exercises SQLite linking when `pkg-config` finds `sqlite3`. `test_tls_webpki.py` requires the OpenSSL 3 command-line tools. `test_signal.py` needs a POSIX host and C compiler.
+
+Add `--selfhost-qq ./bin/qq` for the extended signal checks on Apple Silicon or Linux. Linux requires an x86-64 runner and also tests ARM64 and RISC-V when runners are available. The descriptor collision check reads Linux `/proc/self/fdinfo`.
 
 - `QQ_STD=std ./bin/qq run bench/fuzz.qq -- 100` runs 100 seeded standard library checks.
 - `python3 bench/wasm_abi.py --web` checks generated bindings, exported entry points, scalar and SIMD128 execution, and optimizer traps. Add `--tsc PATH` to check TypeScript declarations.
