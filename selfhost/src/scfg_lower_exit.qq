@@ -1,0 +1,50 @@
+/// Return values and postconditions on successful exits.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_lower_util.*
+import scfg_sum_util.*
+
+pkg result(w *LowerWalk,eid uint,success bool) (uint,uint) uses alloc mem io:
+ if eid==NO: return (NO,NO)
+ target=if success||eid>=w.sm.einfo.len: w.ret_ty else: w.sm.einfo[eid].ty
+ v=scfg_lower.operand(w,eid,is_move_ty(w.sm,target),true)
+ check_returned_closure(w,eid,v,success)
+ if success&&view_target(w.sm,eid,w.ret_ty):
+  dst=mk_temp(w);src=bind_temp(w,eid,v);expr_op(w,SC_BORROW,0,eid,dst,v,src,0,0,0,1)
+  return (dst,NO)
+ skip=if eid<w.sm.ctx.exprs.len&&w.sm.ctx.exprs[eid].kind==EK_IDENT: lower_place(w,eid) else: NO
+ (v,skip)
+
+// The result is visible to predicates before function defers and local cleanup.
+_success(w *LowerWalk,v uint) uint uses alloc mem io:
+ if w.cfg.fn_id>=w.sm.fns.len||w.sm.fns[w.cfg.fn_id].ens_n==0||operand_exited(w): return v
+ f=w.sm.fns[w.cfg.fn_id]
+ if f.ret_lid!=NO:
+  dst=mk_root(w,SC_ROOT_LOCAL,f.ret_lid,0)
+  record_op(w,if v==NO: SC_ASSIGN else: SC_COPY,0,NO,f.file,f.line,f.col,0,dst,v,NO,0,0,0,0)
+  v=dst
+ // A return may cross trusted blocks. The predicate is declared outside
+ // them, while pending defers still run under their own lexical scopes.
+ depth=0
+ for d in w.defers: if d.stmt==NO: depth++
+ for _..depth: record_op(w,SC_TRUST,SC_TRUST_EXIT,NO,f.file,f.line,f.col,0,NO,NO,NO,0,0,0,0)
+ base=w.temp_base;w.temp_base=w.temp_drops.len
+ scfg_lower.predicates(w,f.ens_s,f.ens_n)
+ flush_temp_drops(w,f.file,f.line,f.col,NO)
+ w.temp_base=base
+ for _..depth: record_op(w,SC_TRUST,SC_TRUST_ENTER,NO,f.file,f.line,f.col,0,NO,NO,NO,0,0,0,0)
+ v
+
+pkg finish(w *LowerWalk,v,file,line,col uint,success,exiting bool) uint uses alloc mem io:
+ flush_temp_drops(w,file,line,col,v,exiting)
+ if success: _success(w,v) else: v
+
+// Propagation keeps pending drops for the continuing path. An empty
+// optional returns normally, except in a test where it signals failure.
+pkg propagate(w *LowerWalk,eid,value uint) (uint,byte) uses alloc mem io:
+ ex=w.sm.ctx.exprs[eid]
+ pending_drops(w,ex.file,ex.line,ex.col,value)
+ if eid<w.sm.einfo.len&&w.sm.einfo[eid].rk==RK_OPT_TRY&&w.cfg.fn_id<w.sm.fns.len&&!w.sm.fns[w.cfg.fn_id].is_test:
+  return (_success(w,NO),0)
+ (NO,1)
