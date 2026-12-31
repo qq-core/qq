@@ -3,9 +3,12 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
-from subprocess import CompletedProcess
+import shutil
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -13,12 +16,32 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 from apps import run as runner
 
+ROOT = HERE.parents[1]
+QQ = shutil.which(os.environ.get("QQ_BIN", str(ROOT / "bin/qq")))
+
+
+@unittest.skipUnless(QQ and sys.platform == "linux", "needs qq and /dev/full")
+class TextOutputTest(unittest.TestCase):
+    def test_reports_and_stacks_fail_when_stdout_is_full(self):
+        with TemporaryDirectory() as directory, open("/dev/full", "wb") as full:
+            source = Path(directory) / "input"
+            for name, data in (("reports", b"/a\t200\t1\t8\n"), ("stacks", b"run;query 1\n")):
+                with self.subTest(name=name):
+                    binary = Path(directory) / name
+                    source.write_bytes(data)
+                    subprocess.run([QQ, "build", "--release", HERE / name / f"{name}.qq", "-o", binary],
+                                   cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+                                   check=True, timeout=60)
+                    result = subprocess.run([binary, source], stdout=full, stderr=subprocess.PIPE, timeout=5)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"write", result.stderr)
+
 
 class LinksOutputTest(unittest.TestCase):
     expected = b'{"links":[{"href":"a&b"}],"fields":[]}'
 
     def measure(self, *rows):
-        results = [CompletedProcess([], 0, row, b"") for row in rows]
+        results = [subprocess.CompletedProcess([], 0, row, b"") for row in rows]
         with patch.object(runner.subprocess, "run", side_effect=results):
             return runner.measure({"qq": ["qq"]}, Path("links"), self.expected, [["qq"]] * len(rows))
 

@@ -1,4 +1,4 @@
-main()!open|read|badint uses io alloc:
+!main() uses io alloc:
  input=fs.read_buf(arg(1))?
  own=map.new<str,uint>()
  for line in str.lines(input.as_str()):
@@ -18,4 +18,4 @@ main()!open|read|badint uses io alloc:
  out=Buf{}
  for path,samples in rows.into_iter():
   out.push(f"{path}\t{samples}\t{own.get(path) ?? 0}\n")
- io.print(out.as_str())
+ io.write_stdout(out.as_str())?

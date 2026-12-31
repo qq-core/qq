@@ -2,9 +2,9 @@ struct Report: errors,total uint,times Vec<uint>
 
 Report.pct(p uint) uint: times[(times.len * p - 1)/100]
 
-Report.print(route str) uses io alloc:
+Report.print(route str)!write uses io alloc:
  times.sort()
- puts(f"{route}\t{times.len}\t{errors}\t{total}\t{pct(50)}\t{pct(95)}\t{pct(99)}")
+ io.write_stdout(f"{route}\t{times.len}\t{errors}\t{total}\t{pct(50)}\t{pct(95)}\t{pct(99)}\n")?
 
 !main() uses io alloc:
  input=fs.read_buf(arg(1))?
@@ -26,4 +26,4 @@ Report.print(route str) uses io alloc:
 
  rows=routes.into_entries()
  rows.sort_by_key(|a|a.0)
- for route,index in rows.into_iter(): reports[index].print(route)
+ for route,index in rows.into_iter(): reports[index].print(route)?
