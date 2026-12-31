@@ -309,7 +309,9 @@ Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
    if swar_empty(w)!=0: return none
    g=(g+1)&gmask
  else: none
-/// Single-lookup entry: inserts a zero-initialized `V` if `key` is absent and returns `*V`.
+/// Returns a pointer to the value for `key`. If the key is missing, `entry` inserts a zero-initialized `V`.
+/// Each `close` that can run on the zero value needs a matching `@zero_valid` declaration on its type.
+/// Use `get_or_put(key, def)` to supply an initial value, for example when `V` is a non-null pointer.
 Map<K,V>.entry(key K) *V uses alloc:
  trust:
   cp=cap
