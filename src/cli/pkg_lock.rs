@@ -168,6 +168,26 @@ fn finish(mut row: Pin, pins: &mut BTreeMap<String, Pin>, edges: &mut usize) -> 
     Ok(())
 }
 
+// Check all pinned components. Missing pins are diagnosed when the edge is used.
+fn check_cycles(pins: &BTreeMap<String, Pin>) -> Result<(), String> {
+    let mut parents: BTreeMap<_, usize> = pins.keys().map(|name| (name, 0)).collect();
+    for child in pins.values().flat_map(|pin| &pin.deps) {
+        if let Some(n) = parents.get_mut(child) { *n += 1; }
+    }
+    let mut ready: Vec<_> = parents.iter().filter_map(|(&name, &n)| (n == 0).then_some(name)).collect();
+    let mut next = 0;
+    while let Some(&name) = ready.get(next) {
+        next += 1;
+        for child in &pins[name].deps {
+            let Some(n) = parents.get_mut(child) else { continue };
+            *n -= 1;
+            if *n == 0 { ready.push(child); }
+        }
+    }
+    if next != pins.len() { return Err("cycle".into()); }
+    Ok(())
+}
+
 fn parse(text: &str) -> Result<BTreeMap<String, Pin>, String> {
     let mut pins = BTreeMap::new();
     let mut keys = BTreeSet::new();
@@ -205,6 +225,7 @@ fn parse(text: &str) -> Result<BTreeMap<String, Pin>, String> {
     }
     if let Some(pin) = active { finish(pin, &mut pins, &mut edges)?; }
     edges::check_index(&pins)?;
+    if edges > 0 { check_cycles(&pins)?; }
     Ok(pins)
 }
 

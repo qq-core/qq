@@ -171,6 +171,29 @@ _ArrIter.step(sp *Pool,k *str,v *str,err *str,dup_key str="") uint uses alloc me
   elif strict { *err="lock_bad_line";return 3}
  0
 
+// Check every component. Missing pins are diagnosed when the edge is used.
+pkg check_cycles(pkgs const *Vec<LockedPkg>,pm const *map.StrMap,err *str) bool uses alloc:
+ use col=vec.zeros<uint>(pkgs.len)
+ use nodes=vec.new<uint>()
+ use edges=vec.new<uint>()
+ for root..pkgs.len:
+  if col[root]!=0: continue
+  col[root]=1;nodes.push(root);edges.push(0)
+  while nodes.len > 0:
+   top=nodes.len - 1;idx=nodes[top];di=edges[top]
+   if di>=pkgs[idx].deps.len:
+    col[idx]=2
+    nodes.truncate(top)
+    edges.truncate(top)
+    continue
+   edges[top]=di+1
+   dn=pkgs[idx].deps[di]
+   child=pm.get(dn) else continue
+   if col[child]==1 { *err="cycle";return false}
+   if col[child]==0:
+    col[child]=1;nodes.push(child);edges.push(0)
+ true
+
 read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw ?*str=none) bool uses io alloc mem:
  p=pkg_cache.join_raw(sp,root,"qq.lock")
  if fs.path_kind(p)==fs.PK_MISSING { *has_lock=false;return true}
@@ -183,7 +206,12 @@ read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw 
  cur=_empty_pkg();k="";v="";edges=0;index_edges=0
  while true:
   st=it.step(sp,&k,&v,err)
-  if st==0 {sort_locked(out);return _check_index(sp,out,err)}
+  if st==0:
+   sort_locked(out)
+   if !_check_index(sp,out,err): return false
+   if edges==0: return true
+   for i..out.len: seen.set(out[i].name,i)
+   return check_cycles(out,&seen,err)
   if st==3: break
   if st==1:
    if !_check_pkg(sp,&cur,err): break

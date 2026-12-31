@@ -82,6 +82,19 @@ def check(qq, qqc, root):
                 raise AssertionError(report)
         unchanged()
 
+    # Both manifests and imports agree with the lock, but its packages now form a cycle.
+    metadata.write_text(edge)
+    direct.write_text("import scale\nvalue() int: scale.factor()\nbase() int: 9\n")
+    (scale / "qq.toml").write_text('[deps]\nunits={path="../units"}\n')
+    (scale / "lib.qq").write_text("import units\nfactor() int: units.base()\n")
+    lock = lock.replace(b"deps = []", b'deps = ["units"]')
+    (app / "qq.lock").write_bytes(lock)
+    for tool in qq, qqc:
+        report = json.loads(run(tool, "check", "--json", "main.qq", code=1))
+        if report["ok"] or "cycle" not in report["errors"][0]["msg"]:
+            raise AssertionError(report)
+    unchanged()
+
 
 def parent_alias(qq, qqc, root):
     app, checkout = root / "app", root / "checkout"

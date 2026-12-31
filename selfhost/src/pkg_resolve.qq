@@ -41,25 +41,6 @@ pkg current_registry_pin(sp *Pool,pins const []LockedPkg,i uint) bool uses io al
  pin=&pins[i]
  pkg_source.registry_pin(pin.name,pin.source,_env_reg(sp,pins))!=none
 
-_check_cycles(pkgs const *Vec<LockedPkg>,pm *map.StrMap,err *str) bool uses alloc:
- use col=vec.zeros<uint>(pkgs.len)
- use nodes=vec.new<uint>()
- use edges=vec.new<uint>()
- for root..pkgs.len:
-  if col[root]!=0: continue
-  col[root]=1;nodes.push(root);edges.push(0)
-  while nodes.len > 0:
-   top=nodes.len - 1;idx=nodes[top];di=edges[top]
-   if di>=pkgs[idx].deps.len:
-    col[idx]=2;nodes.truncate(top);edges.truncate(top);continue
-   edges[top]=di+1
-   dn=pkgs[idx].deps[di]
-   child=pm.get(dn) else continue
-   if col[child]==1 { *err="cycle";return false}
-   if col[child]==0:
-    col[child]=1;nodes.push(child);edges.push(0)
- true
-
 // The first path in breadth-first name order supplies one shortest chain.
 // No checkout is opened until an import actually needs it.
 pkg path_routes(pins const *Vec<LockedPkg>,deps const *Vec<Dep>,routes *Vec<load.PkgInfo>) uses alloc:
@@ -446,7 +427,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    else: ro.fetched++
    ro.pkgs.push(memo[i].lock_row(sp))
   if ro.pkgs.len!=active.len {ro.err="resolve_no_progress";return ro}
-  if !_check_cycles(&ro.pkgs,&pm,&ro.err):
+  if !check_cycles(&ro.pkgs,&pm,&ro.err):
    if locked||!rounds.recover(sp,&plan,deps,&memo,&active,&ro.err):
     rounds.restore_range_error(sp,&ro.err)
     return ro
