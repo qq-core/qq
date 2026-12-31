@@ -37,6 +37,24 @@ step(x []int,i,j uint) int:
         source = start.replace("x []int", "x,z []int") if name == "other_param" else start
         source += prefix + f" if {guard}:\n  return send(&x[i],{extra},&x[j])\n 0\n"
         yield name, source, [] if ok else [("E132", len(source.splitlines()) - 1, 10)]
+    yield "trailing_count", """send(a *int,b const *int,n uint): *a=*b+n as int
+step(x []int,i uint):
+ send(&x[i],&x[i+1],3)
+""", []
+    scalar = """send(a *int,n int,b const *int): *a=*b+n
+step(x []int,i,j uint,n int):
+"""
+    for name, guard, args, ok in (
+        ("literal", "i<j", "&x[i],3,&x[j]", True),
+        ("named", "i!=j", "b=&x[j],a=&x[i],n=n", True),
+        ("weak", "i<=j", "&x[i],3,&x[j]", False),
+        ("same", "i<j", "&x[i],3,&x[i]", False),
+        ("offset", "i>0", "&x[i],n+1,&x[i+1]", True),
+        ("read", "i<j", "&x[i],x[i],&x[j]", True),
+        ("write", "i>0", "&x[i],if i>0 { i--; 3 } else: 0,&x[i+1]", False),
+    ):
+        code = scalar + f" if {guard}:\n  send({args})\n"
+        yield "scalar_" + name, code, [] if ok else [("E132", 4, 3)]
     rebound = """send(a *int,other *int,b const *int) int:
  *a=100
  *other=200

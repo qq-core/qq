@@ -254,6 +254,8 @@ _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
  i=_parse_bound(sm,fid,id,0,base.r1,limit,true) else return none
  scfg_rel.Region{root=local_root_key(sm,fid,base.r1) lo=i hi=i point=true =offset}
 
+import scfg_read
+
 // Only one pair may share a root. The conflict check can skip that root
 // only if no other argument reaches it through a saved descriptor.
 pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_start,arg_count uint) uint uses alloc:
@@ -268,9 +270,13 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_st
  // The split contract bounds the parameter count. Each region reads only
  // its base and simple bounds, so evaluating another argument cannot move it.
  use seen=vec.new<scfg_rel.Region>()
- pair=NO
+ pair=NO;budget=128
  for i..arg_count:
-  r=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start+i].val) else return NO
+  id=sm.ctx.cargs[arg_start+i].val
+  if id<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[id].ty):
+   if !scfg_read.scalar_operand(sm,id,&budget): return NO
+   continue
+  r=_region(sm,cfg.fn_id,id) else return NO
   for d in st.deps: if key_root_only(d.place)==r.root: return NO
   for prior in seen:
    if prior.root!=r.root: continue
