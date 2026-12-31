@@ -16,7 +16,6 @@ struct Docs:
  plan query_cache.Plan
  snapshot load_overlay.Snapshot
  li sigs.LineIdx
- idents Vec<uint>
  parsed,analyzed,win,related_info bool
  completion_kinds lsp_complete.Kinds
  reply Buf
@@ -33,12 +32,12 @@ Docs._reset() uses alloc mem:
  ctx.clear_rewrites()
  plan.rewind(ctx,0)
  current=NO
- idents.clear();reply.clear()
+ reply.clear()
 
 Docs.close() uses alloc mem:
  _reset()
  drop_val(&sm);analysis.close()
- plan.close();snapshot.close();li.close();idents.close();reply.close()
+ plan.close();snapshot.close();li.close();reply.close()
  idx.close();entries.close();roots.close()
 
 // LSP versions are signed 32-bit integers. NO lies outside that range.
@@ -162,6 +161,7 @@ Docs._load(i uint) uses io alloc mem:
  for d in sm.ctx.diags:
   if d.file==0||d.file==NO: valid=false
  parsed=valid
+ if parsed: analysis.comments.seed_root(&li,&snapshot.literals)
  analyzed=parsed&&sm.ctx.errs==0&&(!sm.ctx.editor_single_file||sm.ctx.mods[0].imp_n==0)
  if analyzed:
   sm.ctx.begin_rewrites()
@@ -240,15 +240,9 @@ _word_at(line str,i uint,off *uint) uint:
  e-s
 
 // Limit hover matches to identifier tokens and interpolated expressions.
-Docs._identifier(ln,off,width uint) bool uses alloc mem io:
+Docs._identifier(ln,off,width uint) bool:
  ctx=sm.ctx
- if idents.len==0&&parsed:
-  src=ctx.files[0].src
-  toks=lex.lex_vec(ctx,0,src)
-  if analysis.comments.needs_seed(0):
-   need_spans=doc_comments.may_need_literal_spans(sm.ctx.files[0].src)
-   analysis.seed_comments(0,&li,toks[..],need_spans)
-  for t in toks: if t.kind==tok.TK_IDENT: idents.push(t.start)
+ idents=if parsed: snapshot.idents[..] else: []
  at=li.offs[ln]+off;word=ctx.files[0].src[at..at+width];lo=0;hi=idents.len
  while lo<hi:
   mid=(lo+hi)/2

@@ -439,11 +439,11 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    file=File{=src path=np_c =sdk_suffix sdk_name=if sdk.len>0: ctx.sp.dup(sdk) else: ""}
    if !str.starts_with(sdk,"std/"): file.trap_path=trap_labels.source(&ctx.sp,np_c,canon,cur.pkg_canon,user_roots[..])
    if mid<tail.end:
-    old=ctx.files[mid].src
-    cached=tail.reuse(old,np,mnm,src,trusted,&refs)
+    old=ctx.files[mid].src;cached=tail.reuse(old,np,mnm,src,trusted,&refs)
     free_str(old); ctx.files[mid]=file
    else: ctx.files.push(file)
    lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
+   if mid==0: if snap=snapshot: snap.root_tokens(toks[..])
    module=prs.ModuleInput{=ctx file=mid};module.toks=&toks;module.sc=&psc
    mid=module.parse(mnm_c);toks.clear();plan.record_boundary(ctx)
    ctx.mods[mid].is_std=trusted; ctx.mods[mid].sdk_fallback=fallback

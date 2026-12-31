@@ -8,20 +8,24 @@ pkg struct Index:
 
 Index.close() uses alloc: spans.close()
 
-pkg may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")||str.contains(src,"r#")
+may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")||str.contains(src,"r#")
+
+Index._add(li const *sigs.LineIdx,s tok.LiteralSpan) uses alloc:
+ if s.line<li.offs.len&&s.end>li.offs[s.line]: spans.push(Span{s.start s.end})
 
 Index._collect(li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
- for t in tokens:
-  if (t.kind in tok.TK_STR,tok.TK_FSTR)&&t.line<li.offs.len&&t.start+t.len>li.offs[t.line]:
-   spans.push(Span{t.start t.start+t.len})
+ for i..tokens.len:
+  t=&tokens[i]
+  if t.is_string(): _add(li,t.literal_span())
 
-pkg Index.seed_spans(li const *sigs.LineIdx,tokens const []tok.Tok,need_spans bool) uses alloc:
- if ready: return
- ready=true
- if need_spans: _collect(li,tokens)
+pkg Cache.seed_root(li const *sigs.LineIdx,literals const *Vec<tok.LiteralSpan>) uses alloc:
+ root=at(0);root.ready=true
+ for s in *literals: root._add(li,s)
 
 pkg Index.seed(src str,li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
- if !ready: seed_spans(li,tokens,may_need_literal_spans(src))
+ if ready: return
+ ready=true
+ if may_need_literal_spans(src): _collect(li,tokens)
 
 Index._load(src str,li const *sigs.LineIdx) uses alloc mem io:
  if ready: return
@@ -64,8 +68,6 @@ pkg struct Cache: slots Vec<Index>
 
 pkg Cache.clear() uses alloc: slots.clear()
 Cache.close() uses alloc: slots.close()
-
-pkg Cache.needs_seed(file uint) bool: file>=slots.len||!slots[file].ready
 
 pkg Cache.at(file uint) *Index uses alloc:
  while slots.len<=file: slots.push(Index{spans=vec.new<Span>()})

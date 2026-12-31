@@ -51,7 +51,7 @@ Document._record(ctx const *Ctx,peers const *Vec<str>,snap const *load_overlay.S
   if i<ctx.files.len&&path!=ctx.files[i].path: physical.push(names.dup(path))
 
 // Virtual documents have no local directory for resolving imports.
-_virtual(ctx *Ctx,uri,src str) uses alloc mem io:
+_virtual(ctx *Ctx,uri,src str,snap ?*load_overlay.Snapshot=none) uses alloc mem io:
  if src.len>load_overlay.EDITOR_MAX_FILE_BYTES:
   _=load.load_error(ctx,pool.join2(&ctx.sp,"qqc: editor analysis limit exceeded: ",uri))
   return
@@ -60,6 +60,7 @@ _virtual(ctx *Ctx,uri,src str) uses alloc mem io:
  path=ctx.sp.dup(uri);text=ctx.sp.dup(src)
  ctx.files.push(File{=path src=text})
  toks=lex.lex_vec(ctx,0,text)
+ if root=snap: root.root_tokens(toks[..])
  if ctx.errs==0: _=prs.parse_module(ctx,"main",0,toks)
 
 load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,
@@ -68,7 +69,7 @@ load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,
  ctx.quiet=true
  p=entries[i].path
  if p.len==0||fs.path_kind(source_path.parent(p,win))==fs.PK_MISSING:
-  _virtual(ctx,entries[i].uri,entries[i].text)
+  _virtual(ctx,entries[i].uri,entries[i].text,snap)
   return
  peers=vec.new<str>()
  load_root(ctx,entries,p,i,&peers,plan,snap)

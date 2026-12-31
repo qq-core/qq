@@ -21,9 +21,26 @@ Budget.commit(n uint):
  files++;used+=n
 
 struct Source: path,text str
-pkg struct Snapshot: paths Vec<str>,pool Pool
-Snapshot.clear() uses alloc {paths.clear();pool.rewind(PoolMark{})}
-Snapshot.close() uses alloc {paths.close();pool.close()}
+pkg struct Snapshot:
+ paths Vec<str>
+ pool Pool
+ idents Vec<uint>
+ literals Vec<tok.LiteralSpan>
+
+Snapshot.clear() uses alloc:
+ paths.clear();pool.rewind(PoolMark{})
+ idents.clear();literals.clear()
+Snapshot.close() uses alloc:
+ paths.close();pool.close()
+ idents.close();literals.close()
+
+// Keep source positions before the loader reuses the tokens for the next module.
+pkg Snapshot.root_tokens(tokens const []tok.Tok) uses alloc:
+ for i..tokens.len:
+  t=&tokens[i]
+  if t.kind==tok.TK_IDENT: idents.push(t.start)
+  elif t.is_string(): literals.push(t.literal_span())
+
 struct Index: names,physical map.StrMap,missed Vec<str>,paths Pool,active,watch bool
 Index.close() uses alloc:
  names.close()

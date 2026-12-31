@@ -151,6 +151,10 @@ pkg type_tail_len(kind byte) uint:
  elif kind in TK_GTEQ,TK_EQEQ,TK_SHR: 2
  else: 1
 
+pkg struct LiteralSpan: line,start,end uint
+pkg Tok.is_string() bool: kind in TK_STR,TK_FSTR
+pkg Tok.literal_span() LiteralSpan: LiteralSpan{line start start+len}
+
 pkg tail_token(t const *Tok,kind byte) Tok:
  n=type_tail_len(kind)
  Tok{=kind start=t.start+t.len - n len=n line=t.line col=t.col+t.len - n}
