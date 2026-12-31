@@ -48,14 +48,16 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  layouts ?*Storage=none,orders ?*Orders=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
+ if sig.fallible!=f.fallible: return false
  body.result=scalar(f.ret)
  body.fallible=f.fallible
  use guards=Vec<Guard>{}
  use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
  if sig.result!=body.result:
-  if f.fallible||!mirv2_bridge_pair.matches(sm,f.ret,sig.result,layouts): return false
+  if !mirv2_bridge_calls.result_matches(sm,f.ret,sig.result,f.fallible,layouts): return false
   b.storage_types.push(NominalStorage{source=f.ret layout=sig.result})
   body.result=sig.result
+ elif sig.result==types.VOID&&f.ret!=T_VOID: return false
  if orders!=none: b.guards=&guards
  if !b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col)): return false
  if rows=orders: mirv2_bridge_order.emit(body,declarations,guards[..],rows)
@@ -156,9 +158,8 @@ Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem
 
 Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
  if m.result>=AGGREGATE_BASE:
-  place=mirv2_bridge_record.source(self,eid,result_type) else: return false
-  captured=m.capture(place)
-  ret(captured,loc)
+  value=mirv2_bridge_record.value(self,eid,result_type) else: return false
+  ret(value,loc)
   return true
  value=NO
  if eid!=NO:

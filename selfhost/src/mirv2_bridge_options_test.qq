@@ -12,21 +12,38 @@ main() int!missing:
  left+(n??other()?)
 ",false)
 
-test "MirV2 rejects a void signature for an implicit optional result":
+test "a direct optional result reaches the caller with its declared layout":
  src=r"some(v int) ?int: v
-main() int: some(42)??0
+forward(v int) ?int: some(v)
+main() int: forward(42)??0
 "
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="result.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- fid=ast.NO
+ fid,next=(ast.NO,ast.NO)
  for id,f in sm.fns:
   if f.name=="some": fid=id
- assert(fid!=ast.NO)
+  if f.name=="forward": next=id
+ assert(fid!=ast.NO&&next!=ast.NO)
  funcs.table.define(fid,[types.I64 as uint],types.VOID)
- use body=ir.Mir{}
- assert(!mirv2_bridge.lower_body(&sm,fid,&funcs.table,&body))
+ use invalid=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,fid,&funcs.table,&invalid))
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,funcs.live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,funcs.live.fn_live[..],records=&layouts)
+ assert(table.entries[fid].present&&table.entries[next].present)
+ layouts.begin_body()
+ callee=mirv2_bridge_fixture.lower(&sm,next,&table,&layouts)
+ ret=callee.blocks[0].term
+ assert(ret.kind==ir.RET&&callee.code[ret.value].op==ir.CALL&&callee.code[ret.value].y==table.entries[fid].result)
+ callee.close()
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table,&layouts)
+ term=body.blocks[0].term
+ assert(term.kind==ir.OPT_BRANCH&&body.code[term.value].op==ir.CALL&&body.calls.len==1)
+ body.code[term.value].y=types.VOID
+ assert(verify.check_body(&body,&table,sm.main_fn,&layouts)!=none)
 
 test "MirV2 binds a fresh option payload on each loop iteration":
  _check(r"main() int:
@@ -67,3 +84,103 @@ _check(src str,looped bool) uses alloc mem:
   assert(resume.term.kind==ir.JUMP&&resume.term.yes.target==term.yes.target)
  body.blocks[header].term.no=term.yes
  assert(verify.check_body(&body,&funcs.table,sm.main_fn,&layouts)!=none)
+
+test "a fallible optional reuses the record field layout on the success edge":
+ src=r"struct Row: count uint,value ?uint
+read(key uint) uint!bad:
+ if key==0: fail bad
+ key-2
+step(row *Row,key uint) ?uint!bad:
+ row.count+=1
+ if key==1: return none
+ x ?uint=read(key)?
+ x
+probe(row *Row,key uint) ?bool!bad:
+ value=step(row,key)?
+ if x=value: return x==row.count
+ none
+main() uint!bad:
+ row=Row{}
+ if (probe(&row,2)?)??false: return 1
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="optional.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ step,probe=(ast.NO,ast.NO)
+ for id,f in sm.fns:
+  if f.name=="step": step=id
+  if f.name=="probe": probe=id
+ assert(step!=ast.NO&&probe!=ast.NO&&!funcs.table.entries[probe].present)
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,funcs.live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,funcs.live.fn_live[..],records=&layouts)
+ entry=table.entries[step]
+ assert(entry.present&&table.entries[probe].present)
+ assert(layouts.field(table.param_types[entry.params.first],1)==entry.result)
+ assert(entry.result!=table.entries[probe].result)
+ layouts.begin_body()
+ helper=mirv2_bridge_fixture.lower(&sm,step,&table,&layouts)
+ assert(helper.calls.len==1)
+ for block in helper.blocks:
+  if block.term.kind==ir.INVOKE: assert(block.term.result_slot==none)
+ helper.close()
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,probe,&table,&layouts)
+ assert(body.calls.len==1&&body.calls[0].callee==step)
+ term=body.blocks[0].term
+ assert(term.kind==ir.INVOKE&&term.result_slot!=none)
+ success=body.blocks[term.yes.target]
+ error=body.blocks[term.no.target]
+ assert(success.params==0&&success.term.kind==ir.OPT_BRANCH)
+ assert(error.params==1&&error.term.kind==ir.RET_ERROR&&body.code[error.first].ty==types.ERROR_TAG)
+ capture=body.code[success.term.value]
+ assert(capture.op==ir.CAPTURE&&body.code[capture.x].op==ir.PLACE_ROOT)
+ assert(term.result_slot==body.places[body.code[capture.x].x].root)
+ body.blocks[term.no.target].init=success.init
+ assert(verify.check_body(&body,&table,probe,&layouts)!=none)
+ table.entries[step].result=table.entries[probe].result
+ use invalid=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,probe,&table,&invalid,&layouts))
+
+test "the owner closes once after the optional result or propagated error is ready":
+ src=r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+step(x int) ?int!missing:
+ if x<0: fail missing
+ if x==0: return none
+ x-1
+pick(x int) ?int!missing:
+ m=Mark{3}
+ step(x-m.digit)?
+main() int!missing: (pick(4)?)??1
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="owner.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ fid=ast.NO
+ for id,f in sm.fns:
+  if f.name=="pick": fid=id
+ assert(fid!=ast.NO)
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],owners=true,records=&layouts)
+ assert(table.entries[fid].present)
+ mirv2_bridge_static_close.declare(&sm,live.fn_live[..],[],&table,&layouts)
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+ term=body.blocks[0].term
+ assert(term.kind==ir.INVOKE&&term.result_slot!=none)
+ ok=body.blocks[term.yes.target]
+ err=body.blocks[term.no.target]
+ assert(ok.term.kind==ir.RET&&body.code[ok.term.value].op==ir.CAPTURE)
+ assert(err.term.kind==ir.RET_ERROR&&err.term.value==err.first)
+ for edge in [ok,err]:
+  drops=0
+  for i in edge.first..edge.end:
+   if body.code[i].op==ir.OWNER_DROP:
+    assert(i>edge.term.value)
+    drops++
+  assert(drops==1)

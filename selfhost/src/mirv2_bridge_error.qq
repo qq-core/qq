@@ -3,6 +3,7 @@ import ast: EK_CALL,SK_FAIL,NO
 import tys: FnInfo,Sema
 import mir2/ir
 import mir2/types
+import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 
 pkg tag_only(sm const *Sema,f FnInfo) bool:
@@ -41,20 +42,27 @@ _invoke(b *Builder,eid,expected uint,loc ir.SourceLoc,handler uint) ?uint uses a
  use args=Vec<uint>{}
  use witness=Vec<uint>{}
  callee=mirv2_bridge_calls.arguments(b,eid,loc,&args,true,&witness) else return none
- result=b.declarations.entries[callee].result as byte
+ result=b.declarations.entries[callee].result
+ if result>=AGGREGATE_BASE&&handler!=NO: return none
  mirv2_bridge_logic.spill(b,loc)
  source=b.block
  error=b.begin([types.ERROR_TAG])
  use exits=Vec<Exit>{}
  if handler==NO: b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
  elif !_handlers(b,handler,expected,loc,&exits): return none
- // The success edge supplies the call result directly to the join.
- success=if result==types.VOID: b.begin() else: b.begin([result])
+ // A fresh output slot is initialized only on the success edge.
+ output ?uint=none
+ if result>=AGGREGATE_BASE:
+  slot=b.m.slot(result)
+  b.initialize(slot)
+  output=slot
+ success=if result==types.VOID||output!=none: b.begin() else: b.begin([result as byte])
  for exit in exits: b.jump(exit.block,success,loc,[exit.value])
  yes=b.m.edge(success,[])
  no=b.m.edge(error,[])
- term=b.m.invoke(callee,args[..],yes,no,loc,borrow_order=witness[..])
+ term=b.m.invoke(callee,args[..],yes,no,loc,result_slot=output,borrow_order=witness[..])
  b.m.finish(source,term)
+ if slot=output: return b.m.root(slot)
  if result==types.VOID: NO else: b.m.blocks[success].first
 
 _handlers(b *Builder,handler,expected uint,loc ir.SourceLoc,exits *Vec<Exit>) bool uses alloc mem:

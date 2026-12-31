@@ -10,23 +10,29 @@ import mirv2_bridge_expr: scalar,location
 // Register shared layouts before declaring the ABI. Each nested type keeps
 // its identity when a local is passed directly or through a field projection.
 pkg prepare(sm *Sema,live const []bool,layouts *Storage) bool uses alloc mem:
+ if sm.tys.len==0: return false
  use tags=vec.zeros<uint>(sm.tys.len)
  use known=vec.new<NominalStorage>()
  for fid,needed in live:
-  if !needed||sm.fns[fid].recv!=NO: continue
-  first,count=(sm.fns[fid].par_s,sm.fns[fid].par_n)
+  if !needed: continue
+  f=&sm.fns[fid]
+  if f.recv!=NO: continue
+  first,count,ret=(f.par_s,f.par_n,f.ret)
+  if ret<tags.len&&tags[ret]==0&&sm.tys[ret].kind==K_OPT:
+   _=_value(sm,layouts,&known,ret,tags[..])
   for i in first..first+count:
-   ptr=sm.fparams[i].ty
-   if !sm.is_ptr(ptr): continue
-   ty=sm.elem_ty(ptr)
-   if ty>=tags.len||sm.tys[ty].kind!=K_STRUCT||tags[ty]!=0: continue
-   tags[ty]=_value(sm,layouts,&known,ty) else: NO
- for row in known:
-  if row.source>=tags.len: return false
-  tags[row.source]=row.layout
+   ptr=&sm.tys[sm.fparams[i].ty]
+   if ptr.kind!=K_PTR: continue
+   ty=ptr.a
+   if ty>=tags.len||tags[ty]!=0||sm.tys[ty].kind!=K_STRUCT: continue
+   if tag=_value(sm,layouts,&known,ty,tags[..]):
+    if tag<AGGREGATE_BASE: return false
+ // Failed lookups have no source layout. Trim unused trailing IDs.
+ end=1
  for i in 0..tags.len:
   if tags[i]==NO: tags[i]=0
- layouts.register(tags[..])
+  elif tags[i]!=0: end=i+1
+ layouts.register(tags[..end])
 
 pkg pointee(sm *Sema,layouts ?*Storage,source uint) uint:
  ty=sm.elem_ty(source)
@@ -47,7 +53,7 @@ pkg element_type(sm *Sema,layouts *Storage,ty uint) ?uint uses alloc mem:
  use known=vec.new<NominalStorage>()
  _value(sm,layouts,&known,ty)
 
-_value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint) ?uint uses alloc mem:
+_value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint,tags []uint=[]) ?uint uses alloc mem:
  code=scalar(ty)
  if code!=types.VOID: return code as uint
  table=layouts else: return none
@@ -55,15 +61,21 @@ _value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint) ?uint uses
  if ty>=sm.tys.len: return none
  t=sm.tys[ty]
  if !(t.kind in K_STRUCT,K_ARRAY,K_OPT): return none
- for seen in known:
-  if seen.source==ty: return seen.layout
+ // Declaration preparation visits the whole program. Local bodies keep a small list.
+ if tags.len!=0:
+  if tags[ty]==NO: return none
+  if tags[ty]!=0: return tags[ty]
+  tags[ty]=NO
+ else:
+  for seen in known:
+   if seen.source==ty: return seen.layout
  tag uint
  if t.kind==K_OPT:
   inner=scalar(t.a)
   if inner==types.VOID: return none
   tag=table.optional(inner) else: return none
  elif t.kind==K_ARRAY:
-  element=_value(sm,table,known,t.a) else: return none
+  element=_value(sm,table,known,t.a,tags) else: return none
   tag=table.array(element,t.b) else: return none
  else:
   info=sm.structs[t.a]
@@ -71,10 +83,11 @@ _value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint) ?uint uses
   if drop_plan.explicit_close(sm,ty): return none
   use fields=vec.with_cap<uint>(info.f_n)
   for i in 0..info.f_n:
-   field=_value(sm,table,known,sm.sfields[info.f_s+i].ty) else: return none
+   field=_value(sm,table,known,sm.sfields[info.f_s+i].ty,tags) else: return none
    fields.push(field)
   tag=table.record(fields[..]) else: return none
- known.push(NominalStorage{source=ty layout=tag})
+ if tags.len!=0: tags[ty]=tag
+ else: known.push(NominalStorage{source=ty layout=tag})
  tag
 
 _plain(b *Builder,eid uint) bool:
@@ -173,14 +186,24 @@ pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
  p.base=replay(b,p.base,next,persistent) else: return none
  b.m.place(inst.op,p,inst.loc)
 
+// Capture places at the use site. Constructors and direct calls already yield values.
+pkg value(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
+ src=source(b,eid,source_ty) else: return none
+ if b.m.code[src].op in ir.OPT_NONE,ir.OPT_SOME,ir.CALL: src else: b.m.capture(src)
+
 pkg source(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
  if eid==NO: return none
  ex=b.sm.ctx.exprs[eid]
- if b.sm.is_opt(source_ty)&&(ex.kind==EK_NONE||b.sm.einfo[eid].ty!=source_ty):
+ ei=b.sm.einfo[eid]
+ if b.sm.is_opt(source_ty):
   if !_plain(b,eid): return none
-  tag=storage_type(b,source_ty) else: return none
-  return mirv2_bridge_option.wrap(b,eid,source_ty,tag,location(ex.file,ex.line,ex.col))
- if b.sm.einfo[eid].ty!=source_ty: return none
+  loc=location(ex.file,ex.line,ex.col)
+  if ex.kind==EK_NONE||ei.ty!=source_ty:
+   tag=storage_type(b,source_ty) else: return none
+   return mirv2_bridge_option.wrap(b,eid,source_ty,tag,loc)
+  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
+  if ex.kind==EK_CALL&&b.sm.einfo[ex.a].rk==RK_FN: return mirv2_bridge_calls.lower(b,eid,loc)
+ if ei.ty!=source_ty: return none
  place(b,eid,read=true)
 
 _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
@@ -240,6 +263,7 @@ pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc me
  if ty<AGGREGATE_BASE: return none
  if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
  src=source(b,eid,source_ty) else: return none
+ if b.sm.ctx.exprs[eid].kind==EK_TRY&&b.m.code[src].op==ir.PLACE_ROOT: return b.m.places[b.m.code[src].x].root
  copy_slot(b,src,ty,loc)
 
 pkg copy_slot(b *Builder,src,ty uint,loc ir.SourceLoc) uint uses alloc:

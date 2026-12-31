@@ -35,8 +35,9 @@ pkg declare(sm *Sema,live const []bool,globals const []bool=[],
   if !needed: continue
   if !eligible(sm,fid,owners): continue
   f=sm.fns[fid]
-  ret=scalar(f.ret)
-  if ret==types.VOID&&f.ret!=T_VOID: continue
+  ret=scalar(f.ret) as uint
+  if ret==types.VOID&&f.ret!=T_VOID:
+   ret=mirv2_bridge_option.result(sm,f.ret,records) else: continue
   params.clear()
   modes.clear()
   for i in 0..f.par_n:
@@ -70,6 +71,10 @@ pkg widen(b *Builder,value,from,to uint,loc ir.SourceLoc) ?uint uses alloc:
  if value==NO||b.m.code[value].ty!=scalar(from): return none
  mirv2_bridge_expr.cast(b,value,target,loc)
 
+pkg result_matches(sm *Sema,source,result uint,fallible bool,layouts ?*Storage) bool:
+ if tag=mirv2_bridge_option.result(sm,source,layouts): return tag==result
+ !fallible&&mirv2_bridge_pair.matches(sm,source,result,layouts)
+
 pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible bool,
  witness *Vec<uint>) ?uint uses alloc mem:
  ex=&b.sm.ctx.exprs[call_id]
@@ -81,7 +86,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  sig=entry(b.declarations,fid) else return none
  if sig.fallible!=fallible||count!=sig.params.count||order_count!=count||order.len!=0: return none
  if scalar(ei.ty)!=sig.result:
-  if fallible||!mirv2_bridge_pair.matches(b.sm,ei.ty,sig.result,b.layouts): return none
+  if !result_matches(b.sm,ei.ty,sig.result,fallible,b.layouts): return none
  elif sig.result==types.VOID&&ei.ty!=T_VOID: return none
  inputs=sig.params.first
  if witness.len!=0: return none

@@ -3,8 +3,19 @@ import ast: EK_NONE
 import tys: RK_OPT_NONE
 import mir2/ir
 import mir2/types
+import mir2/storage
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
+
+// An optional uses the same registered layout in caller and callee.
+pkg result(sm *tys.Sema,source uint,layouts ?*storage.Storage) ?uint:
+ table=layouts else: return none
+ if source>=sm.tys.len||!sm.is_opt(source): return none
+ inner=scalar(sm.unwrap_opt(source))
+ if inner==types.VOID: return none
+ tag=table.source_layout(source) else: return none
+ layout=table.lookup(tag) else: return none
+ if layout.kind==storage.OPTIONAL&&layout.element==inner: tag else: none
 
 pkg wrap(b *Builder,eid,ty,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if b.sm.ctx.exprs[eid].kind==EK_NONE:
@@ -22,8 +33,7 @@ _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  if inner==types.VOID: return none
  mirv2_bridge_logic.spill(b,loc)
  live=b.initialized.len
- src=mirv2_bridge_record.place(b,eid,read=true) else: return none
- value=b.m.capture(src)
+ value=mirv2_bridge_record.value(b,eid,ty) else: return none
  b.initialized.len=live
  Split{source=b.block =value ty=inner}
 
