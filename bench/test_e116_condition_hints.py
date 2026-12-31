@@ -50,6 +50,22 @@ def check(tools, path, settings, source, expected=None):
         assert all(not e.get("fix") for e in report.get("errors", ())), (source, report)
 
 
+def condition_binding(tools, path, settings):
+    rule = "condition binding requires an optional or non-floating scalar"
+    for ty, expr, header in (
+        ("str", 'str.strip_prefix(v, "-")', "if rest = "),
+        ("const []byte", "v", "while rest = "),
+    ):
+        prefix = f"import std/str\nprobe(v {ty}):\n "
+        source = prefix + header + expr + ": return\n"
+        msg = f"{rule}, got '{ty}'. Use a plain assignment or bind '?{ty}' to test for a value"
+        check(tools, path, settings, source, ("E116", 3, 2 + len(header), msg))
+        check(tools, path, settings, prefix + "rest = " + expr + "\n")
+        check(tools, path, settings, f"probe(v ?{ty}):\n {header}v: return\n")
+    check(tools, path, settings, "done(): return\nf(): if x = done(): return\n",
+          ("E116", 2, 13, "condition binding requires a value, got 'void'"))
+
+
 def caught_else(tools, path, settings):
     before = 'parse_num(s str) uint !bad:\n if s.len==0: fail bad\n s.len\ntest "guard":\n _ = '
     guard = ' else { return }\n'
@@ -83,6 +99,7 @@ def main():
             for repair in repairs:
                 check(tools, path, settings, marked.replace("@", repair))
         check(tools, path, settings, CONDITION.format(type="bool").replace("@", "v"))
+        condition_binding(tools, path, settings)
         caught_else(tools, path, settings)
     print("PASS condition diagnostics and repairs across both compilers and three output modes")
 

@@ -155,7 +155,12 @@ pkg optional_guard_message(sm *Sema, eid, got, before uint) str uses alloc mem:
 pkg catch_binding_message(sm *Sema,eid,got,before uint) str uses alloc mem:
  fallback="condition binding requires an optional or non-floating scalar"
  ex=sm.ctx.exprs[eid]
- if ex.kind!=EK_CATCH: return fallback
+ if ex.kind!=EK_CATCH:
+  if sm.ctx.errs>before||sm.einfo[eid].fallible: return fallback
+  if got==T_VOID: return "condition binding requires a value, got 'void'"
+  ty=sm.fmt_ty(got)
+  msg=f"{fallback}, got '{ty}'. Use a plain assignment or bind '?{ty}' to test for a value"
+  return sm.ctx.sp.take(&msg)
  if sm.ctx.errs>before:
   for i..ex.c:
    a=sm.ctx.carms[ex.b+i]
