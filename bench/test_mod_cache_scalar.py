@@ -124,6 +124,19 @@ def spelling(trial, old, new):
     require(trial.records() == seed, "reverting the spelling lost the original checked generation")
 
 
+def adjacent_call(trial):
+    change(trial.main, ENTRY)
+    source = "offset() uint: adjust(1)+1\nadjust(n uint) uint: n+1\n"
+    change(trial.core, source)
+    build(trial, 13)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for number, code, trap in (("10", 1, BOUNDS), ("2", 17, None), ("1", 13, None)):
+        change(trial.core, source.replace(")+1", ")+" + number))
+        build(trial, code, trap)
+        require(trial.records() == seed, "an unchanged call discarded the checked graph")
+
+
 def mixed(trial):
     source = 'offset() uint:\n n=3\n n ^= 1\n n\nlabel() bool: "on"=="on"\n'
     change(trial.main, "import core\nmain() uint: core.offset()+(if core.label(): 7 else: 0)\n")
@@ -181,12 +194,14 @@ def main():
         ("separator", spelling, ("1", "0_1")),
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
+        ("adjacent call", adjacent_call, ()),
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),
         ("precedence", fallback, ("offset() uint: 2+1+1\n", "2+1+1", "2<<1+1", 4, 8)),
         ("two widths", fallback, ("offset() uint: 2+1\n", "2+1", "12+10", 3, 22)),
         ("call", fallback, ("offset() uint: adjust(2)\nadjust(n uint) uint: n+1\n", "(2)", "(4)", 3, 5)),
+        ("call text", fallback, ('offset() uint: pick("a")+1\npick(s str) uint: s.len\n', '"a")+1', '"b")+2', 2, 3)),
         ("checked index", fallback, ("offset() uint:\n a uint[2]=[5,9]\n a[1]\n", "[1]", "[3]", 9, 1,
                                       b"qq trap 0x05 (bounds) at core.qq:3")),
         ("wider constant", fallback, ("const OFFSET=3\noffset() uint: OFFSET\n", "=3", "=13", 3, 13)),

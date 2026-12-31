@@ -18,9 +18,9 @@ _narrow(edits ?*mod_cache_scalar_edit.Edits) bool:
  false
 
 // A scalar edit needs a one-to-one match with parser sites and a body
-// limited to local scalar operations. A resized string must come from
+// limited to scalar operations and unchanged calls. Resized text needs
 // the same plain string literal in the old and new parser tables.
-_expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
+_expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=false) bool:
  if a==NO||b==NO: return a==b
  ctx const *Ctx=sm.ctx
  x=&ctx.exprs[a]
@@ -42,19 +42,24 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
  if _narrow(edits):
   edit=edits else return false
   if !_scalar(ty): return false
+  if x.kind==EK_CALL:
+   // Match the whole call without consuming edits inside its arguments.
+   edit.calls=true
+   return _expr(sm,a,b,none,true)
   if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_BINARY,EK_IN): return false
   if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
   if x.ival!=y.ival&&(x.kind!=EK_INT||!edit.consume(*x,*y)): return false
  elif x.ival!=y.ival: return false
  if x.kind==EK_STR:
+  if exact: return x.s==y.s
   if x.s.len==y.s.len: return true
   text=edits else return false
   return ty==T_STR&&rk==RK_NONE&&text.consume_text(*x,*y)
  if x.s!=y.s: return false
  match x.kind:
   EK_INT|EK_BOOL|EK_CHAR|EK_NONE|EK_IDENT|EK_DOTIDENT: true
-  EK_FIELD: _expr(sm,x.a,y.a,edits)
-  EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,edits)
+  EK_FIELD: _expr(sm,x.a,y.a,edits,exact)
+  EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,edits,exact)
   EK_BINARY:
    if x.a in BO_DIV,BO_REM: return false
    if x.a!=y.a:
@@ -62,19 +67,20 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
     if !edit.consume(*x,*y): return false
    if x.a in BO_EQ,BO_NE:
     if !_direct(sm,sm.einfo[x.b].ty)||!_direct(sm,sm.einfo[x.c].ty): return false
-   _expr(sm,x.b,y.b,edits)&&_expr(sm,x.c,y.c,edits)
+   _expr(sm,x.b,y.b,edits,exact)&&_expr(sm,x.c,y.c,edits,exact)
   EK_IN:
-   if x.c!=y.c||!_direct(sm,sm.einfo[x.a].ty)||!_expr(sm,x.a,y.a,edits): return false
+   if x.c!=y.c||!_direct(sm,sm.einfo[x.a].ty)||!_expr(sm,x.a,y.a,edits,exact): return false
    for i..x.c:
     u=ctx.ids[x.b+i]
-    if !_direct(sm,sm.einfo[u].ty)||!_expr(sm,u,ctx.ids[y.b+i],edits): return false
+    if !_direct(sm,sm.einfo[u].ty)||!_expr(sm,u,ctx.ids[y.b+i],edits,exact): return false
    true
   EK_CALL:
-   if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,edits): return false
+   if exact&&sm.einfo[x.a].rk!=RK_FN: return false
+   if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,edits,exact): return false
    for i..x.ival:
     u=&ctx.cargs[x.d+i]
     v=&ctx.cargs[y.d+i]
-    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def||!_expr(sm,u.val,v.val,edits): return false
+    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def||!_expr(sm,u.val,v.val,edits,exact): return false
    true
   _: false
 

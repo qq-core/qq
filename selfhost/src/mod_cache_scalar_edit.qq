@@ -21,7 +21,7 @@ pkg struct Edits:
  widths query_cache.Counts
  positions map.U64Map
  text TextSite
- local,spelling bool
+ local,spelling,calls bool
 
 _pos(e Expr) uint: (e.line<<32)|e.col
 

@@ -40,6 +40,21 @@ def compare(trial, record, before):
     return fresh
 
 
+def scalar_call(trial):
+    # The return stays constant while a changed local reaches another module.
+    change(trial.main, "import core\ncheck() uint: core.offset()\n")
+    change(trial.root / "side.qq", "fetch(i uint) uint:\n a uint[2]=[7,13]\n a[i]\n")
+    source = "import side\noffset() uint:\n n=1\n x=side.fetch(n)\n x&0\n"
+    change(trial.core, source)
+    record, before = baseline(trial)
+    require(before[2][0] == 0, before[2])
+    change(trial.core, source.replace("n=1", "n=3"))
+    after = compare(trial, record, before)
+    require(after[2][0] == 1 and b"side.qq:3" in after[2][2], after[2])
+    change(trial.core, source)
+    require(watched(trial, record, True) == before, "reverting the local lost the original bounds check")
+
+
 def proof_sites(trial):
     # Both versions have the same number of bounds proofs. The retained
     # check moves between two unedited functions with identical sources.
@@ -437,7 +452,7 @@ def main():
         print("SKIP native x86-64 Linux required")
         return
     for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, array_proofs, pools,
-                 decoded_length, contract, interfaces, mir_choices, mir_sites):
+                 decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
             case(trial)

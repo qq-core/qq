@@ -39,7 +39,8 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  leaf=Leaf{}
  if edit=edits:
   returned=false
-  if mod_cache_x64_proof.candidate(live,edit,&returned):
+  // Recompute verifier decisions when calls can carry changed scalar values.
+  if !edit.calls&&mod_cache_x64_proof.candidate(live,edit,&returned):
    row=live.fn_undo[0]
    target=row.fid+1
    if edit.scalar()||returned:
