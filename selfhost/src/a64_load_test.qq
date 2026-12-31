@@ -2,19 +2,20 @@ import a64_asm: peep_rw_reg
 import a64_opt8: writes_reg8
 import std/map
 
-test "AArch64 signed loads replace the saved condition before addition":
+test "AArch64 register writes replace the saved condition before addition":
  use ctx=ast.ctx_new()
  use sm=tys.sema_new(&ctx)
- for op in [0x39800022,0x79800022,0xb9800022]:
+ // Signed loads, UMOV from byte and halfword lanes and the status of STLXR all define W2 or X2.
+ for op in [0x39800022,0x79800022,0xb9800022,0x0e013c22,0x0e023c22,0xc802fc23]:
   _overwrite(&sm,op)
 
-_overwrite(sm *tys.Sema,load uint) uses alloc mem:
+_overwrite(sm *tys.Sema,op uint) uses alloc mem:
  g=a64_gen.AGen{=sm ro_map=map.str_new() release=true}
- // CMP X0,#0, CSET X2,NE, STR X2,[X3], signed load into X2, ADD X0,X0,X2 and RET.
+ // CMP X0,#0, CSET X2,NE, STR X2,[X3], write to X2, ADD X0,X0,X2 and RET.
  g.a.emit(0xf100001f)
  g.a.emit(0x9a9f07e2)
  g.a.emit(0xf9000062)
- g.a.emit(load)
+ g.a.emit(op)
  g.a.emit(0x8b020000)
  g.a.emit(0xd65f03c0)
  mask=a64_opt6.peep_input_mask(4,true,true,true,true)
@@ -32,3 +33,21 @@ test "AArch64 register tracking distinguishes signed loads from stores":
    assert(!writes_reg8(load,1)&&peep_rw_reg(load,1)==2)
    store=load&~0x00800000
    assert(!writes_reg8(store,2)&&peep_rw_reg(store,2)==2)
+
+test "AArch64 writeback changes the base independently of both transfer registers":
+ // STP X0,X1,[X2,#-16]!, LDP X0,X1,[X2],#16 and their vector equivalents.
+ for op in [0xa9bf0440,0xa8c10440,0xadbf0440,0xacc10440]:
+  assert(writes_reg8(op,2)&&!writes_reg8(op,3))
+  assert(!writes_reg8(op^0x00800000,2))
+ // STR X0,[X2],#8 and LDR D0,[X2],#8. The unscaled forms leave X2 alone.
+ for op in [0xf8008440,0xfc408440]:
+  assert(writes_reg8(op,2)&&!writes_reg8(op,0))
+  assert(!writes_reg8(op^0x400,2))
+ assert(writes_reg8(0xa8c10440,0)&&writes_reg8(0xa8c10440,1))
+ assert(!writes_reg8(0xacc10440,0)&&!writes_reg8(0xacc10440,1))
+
+test "AArch64 exclusive stores write status while keeping the address and data":
+ for op in [0x8802fc23,0xc802fc23]:
+  assert(writes_reg8(op,2)&&!writes_reg8(op,1)&&!writes_reg8(op,3))
+  assert(writes_reg8(op|0x005f0000,3))
+  assert(!writes_reg8(op|0x009f0000,3))
