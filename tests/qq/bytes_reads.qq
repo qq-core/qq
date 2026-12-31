@@ -43,3 +43,19 @@ test "reader_at preserves nonzero endian fields and cursor views":
  assert(r.u16_be()?==0x1234&&r.pos==4)
  assert(r.u24_be()?==0x56789a&&r.pos==7)
  assert(r.u64_le()?==0x0123_4567_89ab_cdef&&r.remaining()==1)
+
+test "signed little-endian fields preserve sign at unaligned offsets":
+ w=bytes.writer()
+ w.u8(1)
+ w.i16_le(-32768);w.i32_le(-2);w.i64_le(-9223372036854775807-1)
+ w.i16_le(0x17fff);w.i32_le(0x17fff_ffff);w.i64_le(9223372036854775807)
+ s=w.as_str()
+ assert(s[..7]=="\x01\x00\x80\xfe\xff\xff\xff")
+ assert(s[7..15]=="\x00\x00\x00\x00\x00\x00\x00\x80")
+ r=bytes.reader_at(s,1)
+ assert(r.i16_le()?==-32768&&r.i32_le()?==-2&&r.i64_le()?==(-9223372036854775807-1))
+ assert(r.i16_le()?==32767&&r.i32_le()?==2147483647&&r.i64_le()?==9223372036854775807)
+ for off in [s.len-1,0xffff_ffff_ffff_ffff]:
+  r=bytes.reader_at(s,off)
+  assert((r.i16_le() !short: 1)==1&&(r.i32_le() !short: 1)==1&&(r.i64_le() !short: 1)==1)
+  assert(r.pos==off)

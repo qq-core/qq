@@ -205,6 +205,12 @@ Reader.u64_le() uint!short:
 Reader.u64_be() uint!short:
  p=pos;q=p+8;q>p&&q<=src.len else short
  pos=q;read_u64_be(src,p)
+/// Reads a signed little-endian 16-bit integer. Short input leaves the cursor unchanged.
+Reader.i16_le() int!short: (u16_le()? as i16) as int
+/// Reads a signed little-endian 32-bit integer. Short input leaves the cursor unchanged.
+Reader.i32_le() int!short: (u32_le()? as i32) as int
+/// Reads a signed little-endian 64-bit integer. Short input leaves the cursor unchanged.
+Reader.i64_le() int!short: u64_le()? as int
 
 /// Growable binary output with checked capacity and deterministic cleanup.
 struct Writer: buf str.Buf
@@ -221,6 +227,12 @@ Writer.u16_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v as u16)
 Writer.u32_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v as word)
 /// Appends `v` in little-endian order.
 Writer.u64_le(v uint) uses alloc: _core_unsafe.append_fixed_le(&buf,v)
+/// Writes the low 16 bits in little-endian order.
+Writer.i16_le(v int) uses alloc: u16_le(v as uint)
+/// Writes the low 32 bits in little-endian order.
+Writer.i32_le(v int) uses alloc: u32_le(v as uint)
+/// Writes a signed 64-bit integer in little-endian order.
+Writer.i64_le(v int) uses alloc: u64_le(v as uint)
 /// Appends the low 16 bits of `v` in big-endian order.
 Writer.u16_be(v uint) uses alloc: u16_le(((v&0xff)<<8)|((v>>8)&0xff))
 /// Appends the low 32 bits of `v` in big-endian order.
