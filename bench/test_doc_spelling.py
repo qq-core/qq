@@ -27,7 +27,8 @@ def check(qq, std, root):
 
     miss('doc', 'std/fs.wrtie_atomic', hint='Did you mean std/fs.write_atomic?')
     miss('doc', 'std/http.listen', hint='Did you mean std/http.serve_listen?')
-    miss('doc', 'std/str.Buf.push_hex_u64', hint='Did you mean std/str.Buf.push_hex?')
+    miss('doc', 'std/str.Buf.push_hex_slice_u64', hint='Did you mean std/str.Buf.push_hex_slice?')
+    miss('doc', 'std/str.Buf.push_hex_u46', hint='Did you mean std/str.Buf.push_hex_u64?')
     miss('doc', 'std/str.Buf.push_str', hint='Did you mean std/str.Buf.push?')
     miss('doc', 'std/str.Buf.push_hex_u128')
     miss('doc', 'std/str.Buf.push_hex_tail')
@@ -37,7 +38,7 @@ def check(qq, std, root):
     miss('doc', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/sync.Cahn.send', hint='Did you mean std/sync.Chan.send?')
     miss('doc', '--compact', 'std/regex.Match.strat', hint='Did you mean std/regex.Match.start?')
-    hit = 'std/fs.write_atomic'
+    hit = 'std/str.Buf.push_hex_u64'
     card = subprocess.run(
         [qq, 'doc', hit], cwd=root, env=dict(os.environ, QQ_STD=str(std)),
         capture_output=True, text=True, timeout=20, check=True,

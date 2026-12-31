@@ -285,8 +285,14 @@ Buf.push_u64(v uint) uses alloc:
  len+=n;_=str_int.fmt_u64(v,self[len-n..])
 /// Appends decimal digits with a leading minus sign for negative values.
 Buf.push_i64(v int) uses alloc {if v<0 {push_byte('-');push_u64(0-(v as uint))} else: push_u64(v as uint)}
+/// Digit alphabet for unsigned integer formatting.
+enum IntFormat: Decimal,Hex,UpperHex,Binary
 /// Appends lowercase hexadecimal digits without a prefix.
-Buf.push_hex(v uint) uses alloc: push_uint_fmt(v,1<<8)
+Buf.push_hex(v uint) uses alloc: push_hex_u64(v,0)
+/// Appends lowercase hex, padded with zeros to at least `width` digits. The default is 16.
+Buf.push_hex_u64(v uint,width uint=16) uses alloc: push_fmt(v,.Hex,width)
+/// Appends digits without a prefix. Left-pad with zeros to `width` digits, keeping longer values intact.
+Buf.push_fmt(v uint,kind IntFormat,width uint=0) uses alloc: _push_fmt(v,kind as uint,width)
 Buf._push_dec_pad(v,n uint) uses alloc:
  if n<=2 {if n==2&&v<10: push_byte('0');push_u64(v);return}
  if n==4&&v<10000 {_push_dec4(v);return}
@@ -303,8 +309,8 @@ Buf._push_octal(v,spec uint) uses alloc:
  n=spec&255;n max=(66-clz(v|1))/3;reserve(n);len+=n
  for i..n {self[len-1-i]='0'+((v&7) as byte);v>>=3}
 /// Appends `v` with leading zeros to the minimum width (low 8 bits) without truncating digits. Set `spec = (kind << 8) | width` with kind 0 for decimal, 1 for lowercase hex, 2 for uppercase hex or 3 for binary.
-Buf.push_uint_fmt(v,spec uint) uses alloc:
- kind=spec>>8;n=spec&255
+Buf.push_uint_fmt(v,spec uint) uses alloc: _push_fmt(v,spec>>8,spec&255)
+Buf._push_fmt(v,kind,n uint) uses alloc:
  if kind==0 {_push_dec_pad(v,n);return}
  dig=if kind==2: str_hex.UPPER else: str_hex.LOWER
  step=if kind==3: 1 else: 4;mask=(1<<step)-1

@@ -21,3 +21,19 @@ test "hex encodes a live suffix across both capacity paths":
    src=(out.ptr+1)[..4] as str
    encoding.hex_encode_into(src,&out,true)
   assert(out.as_str()=="!\0\xab\xff~00ABFF7E")
+
+test "named integer formats pad without truncating digits or changing base":
+ b=str.buf_from("@")
+ b.push_hex_u64(0x2a)
+ b.push_hex_u64(0xdead,2)
+ assert(b.as_str()=="@000000000000002adead")
+ b.clear()
+ b.push_fmt(0,.Hex)
+ b.push_fmt(0xdead,.UpperHex,6)
+ b.push_fmt(5,.Binary,4)
+ b.push_fmt(42,.Decimal,3)
+ assert(b.as_str()=="000DEAD0101042")
+ b.clear()
+ b.push_fmt(0xffff_ffff_ffff_ffff,str.IntFormat.Hex,256)
+ assert(b.len==256&&b.as_str()[240..]=="ffffffffffffffff")
+ for c in b.as_str()[..240]: assert(c=='0')
