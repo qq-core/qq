@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, require, same_stamp_edit, supported
+from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, check_home, require, same_stamp_edit, supported
 
 MANIFEST = """name="bundle"
 version="0.1.0"
@@ -133,8 +133,7 @@ def exercise(qq, base, ar):
             "a warm XDG build changed the image or rewrote objects")
     require(build(69, XDG_CACHE_HOME=str(base / "ignored")) == linked and records() == warm
             and not records(base / "ignored"), "QQ_CACHE_DIR must still take precedence")
-    require(build(69, QQ_CACHE_DIR="") == linked and not records(base / ".cache"),
-            "the default home cache admitted object reuse")
+    check_home(base, build, (69,), linked)
     build(69, release=False, QQ_CACHE_DIR=str(base / "dev"))
     require(not list((base / "dev").rglob("*.obj")), "a development build admitted object reuse")
     for flag, name in (("-g", "debug"), ("--profile", "profile")):

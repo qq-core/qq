@@ -158,10 +158,6 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  if memo=scan: memo.save(name,out)
  out
 
-// Standalone release builds need an explicitly configured cache directory.
-pkg release_objects_enabled() bool uses io alloc mem:
- check_cache.available(explicit=true)
-
 // Cache known code generation flags only. Other flags may let Clang consume external inputs.
 _flag(s str) bool:
  (s in "-std=c11","-O0","-O1","-O2","-O3","-Os","-Oz","-fno-strict-aliasing","-ffp-contract=off",

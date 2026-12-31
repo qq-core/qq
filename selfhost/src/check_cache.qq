@@ -46,8 +46,8 @@ _dir(sp *Pool,probe bool=false) int uses io alloc mem:
 
 // Inspect existing components before taking snapshots or hashing tools. A missing
 // suffix can be created later. Every real access still checks the full path.
-pkg available(flag bool=false,explicit bool=false) bool uses io alloc mem:
- if disabled(flag)||explicit&&!mod_cache_io.configured(): return false
+pkg available(flag bool=false) bool uses io alloc mem:
+ if disabled(flag): return false
  use sp=pool_new()
  fd=_dir(&sp,probe=true)
  if fd<0: return false

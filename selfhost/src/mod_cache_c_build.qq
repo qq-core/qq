@@ -6,6 +6,5 @@ pkg struct Reuse:
 // Run and primary tests request runner output. Differential tests use the test entry.
 pkg policy(target str,release,is_test,has_runner,reuse bool,sm const *tys.Sema) Reuse uses io alloc mem:
  standalone=target=="native"&&release&&!is_test&&!has_runner
- enabled=standalone&&mod_cache_c.release_objects_enabled()
- bundles=enabled||reuse&&target=="native"&&check_cache.available()
- Reuse{=bundles generated=enabled owners=if standalone: sm else: none}
+ bundles=(standalone||reuse&&target=="native")&&check_cache.available()
+ Reuse{=bundles generated=standalone&&bundles owners=if standalone: sm else: none}

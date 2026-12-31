@@ -31,6 +31,25 @@ def require(condition, detail):
         raise AssertionError(detail)
 
 
+def check_home(base, build, args, expected, generated=None):
+    root = base / ".cache/qq/check_cache"
+    settings = {"QQ_CACHE_DIR": "", "XDG_CACHE_HOME": ""}
+
+    def records():
+        return {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.suffix in (".obj", ".gco")}
+
+    require(not records(), "explicit cache selection also populated HOME")
+    require(build(*args, **settings) == expected, "the default cache changed the linked output")
+    cold = records()
+    require(sum(p.suffix == ".obj" for p in cold) == len(BUNDLE), "missing staged objects in HOME")
+    if generated is not None:
+        require(sum(p.suffix == ".gco" for p in cold) == generated, "missing generated objects in HOME")
+    for p in cold:
+        os.utime(p, ns=(0, 0))
+    warm = records()
+    require(build(*args, **settings) == expected and records() == warm, "a warm HOME build rewrote objects")
+
+
 def same_stamp_edit(path, old, new):
     stamp = path.stat()
     data = path.read_bytes()

@@ -244,7 +244,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
  use bundle_objects=vec.with_cap<str>(groups.len)
  reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
  if reuse:
-  reuse=if is_st||is_sh: release&&groups.len>0&&mod_cache_c.release_objects_enabled() else: policy.bundles
+  reuse=if is_st||is_sh: release&&groups.len>0&&check_cache.available() else: policy.bundles
  images=mod_cache_c_tool.ImageKey{compiler=if sm=policy.owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
   need_pth,debug,reuse,&bundle_objects,&images)

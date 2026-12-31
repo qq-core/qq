@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, require, same_stamp_edit, supported
+from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, check_home, require, same_stamp_edit, supported
 
 
 MANIFEST = """name="bundle"
@@ -131,8 +131,7 @@ def exercise(qq, base, ar):
     ignored_xdg = base / "ignored-xdg"
     require(changed("so", 79, 0, XDG_CACHE_HOME=str(ignored_xdg)) == edited["so"] and not records(ignored_xdg),
             "XDG cache directory took precedence over the explicit object cache")
-    require(build("so", 79, QQ_CACHE_DIR="", XDG_CACHE_HOME="") == edited["so"]
-            and not records(base / ".cache"), "implicit home cache admitted library reuse")
+    check_home(base, build, ("so", 79), edited["so"])
     for mode, value in (("staticlib", 89), ("so", 79)):
         for name, release, flags in (("dev", False, ()), ("debug", True, ("-g",))):
             alternate = base / f"{mode}-{name}"

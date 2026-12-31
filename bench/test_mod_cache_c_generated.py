@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from test_c11_inline_inputs import fixture, widen
-from test_mod_cache_bundle import BUNDLE, MANIFEST, ROOT, require, same_stamp_edit, supported
+from test_mod_cache_bundle import BUNDLE, MANIFEST, ROOT, check_home, require, same_stamp_edit, supported
 
 
 def exercise(qq, base):
@@ -165,6 +165,7 @@ pub bump(x uint) uint: apply(offset,base(x))
     linked = build(181)
     staged = records("obj")
     require(changed(warm) == n and len(staged) == len(BUNDLE), "mixed build missed a cache")
+    check_home(base, build, (181,), linked, generated=n)
     warm = records()
     same_stamp_edit(root / BUNDLE[0], b"return 0", b"return 2")
     edited = build(183)

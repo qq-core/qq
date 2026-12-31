@@ -6,9 +6,6 @@ pkg xdg_cache_home() str uses io:
  path=os.env_or("XDG_CACHE_HOME","")
  if str.starts_with(path,"/"): path else: ""
 
-pkg configured() bool uses io:
- os.env_or("QQ_CACHE_DIR","")!=""||xdg_cache_home()!=""
-
 pkg num(h *crypto.Sha256,v uint):
  b byte[8]
  bytes.write_u64_le(b[..],0,v)
