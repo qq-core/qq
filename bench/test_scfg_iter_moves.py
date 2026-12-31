@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from cases import build_cases
+from diag_ownership_help import COPY, ITERATION
 from safety_cfg_cutover import check_report
 from safety_cfg_parity import ROOT, compare, run
 
@@ -251,6 +252,10 @@ def check(binary, path, expected):
             origins = [position(e) for e in row["timeline"] if e["kind"] == "borrow_origin"]
             if origins != [cursor or binding]:
                 raise AssertionError((origins, cursor or binding, row))
+            # Both reads of an element borrowed from a separate buffer keep the view advice.
+            advice = COPY if path.stem == "iteration_reserve_backing" else ITERATION
+            if row.get("help") != advice:
+                raise AssertionError((row, advice))
         iterations = {primary for primary, _, _, cursor in sites if cursor}
         expected = [(code, line, col, ITERATION_MESSAGE if (line, col) in iterations else message)
                     for code, line, col, message in expected]

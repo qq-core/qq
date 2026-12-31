@@ -15,6 +15,7 @@ pub(crate) struct Timeline {
     pub edit: Option<Span>,
     pub conditional_close: bool,
     pub partial_close: bool,
+    pub iteration: bool,
 }
 
 // CFG sites can be zero-width even when the source operand covers an identifier.
@@ -128,7 +129,8 @@ impl Timeline {
             "E123" if moved.is_some_and(|s| same_site(s, conflict)) => Some("borrow with '&' where a reference is accepted, or supply a fresh owner for each move"),
             "E123" if moved.is_some() => Some("use the value before moving it, or borrow it instead"),
             "E130" if moved.is_some() => Some("read the view before the move, or borrow again if you can access the new owner"),
-            "E130" if borrow.is_some() && d.origin.as_ref().is_some_and(|o| o.reason == "iteration starts here") => {
+            "E130" if borrow.is_some() && (self.iteration
+                || d.origin.as_ref().is_some_and(|o| o.reason == "iteration starts here")) => {
                 Some("finish iterating before changing the collection, or save the changes to apply after the loop")
             }
             "E130" if end.is_some() => Some("save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"),

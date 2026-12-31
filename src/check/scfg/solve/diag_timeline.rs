@@ -252,11 +252,16 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     if view || matches!(d.kind, DIAG_RESERVED_CALL | DIAG_ALIAS_MUT) {
         events.borrow = row.binding.filter(distinct);
         if view { events.end = events.moved.or(row.mutation).filter(distinct); }
-        if d.iteration_read && d.origin == d.primary && events.borrow.is_none() {
+        if d.iteration_read {
             let mut sites = cfg.ops.iter().filter(|op| op.kind == SC_CALL && op.subkind == 4 && op.span == d.primary)
                 .map(|op| c.program.arena.exprs.get(op.origin_expr as usize).map(|e| e.1));
-            events.borrow = sites.next().flatten().filter(|s| s.file.0 == d.primary.file && s.start > d.primary.start
+            let cursor = sites.next().flatten().filter(|s| s.file.0 == d.primary.file && s.start > d.primary.start
                 && sites.all(|p| p.is_some_and(|t| t.file == s.file && t.start == s.start)));
+            if d.origin == d.primary { events.borrow = cursor; }
+            if let (Some(site), Some(b), Some(end)) = (cursor, events.borrow, events.end) {
+                events.iteration = b.file == site.file && b.start == site.start
+                    && end.file == site.file && site.start < end.start;
+            }
         }
     }
     if d.kind == DIAG_VIEW_MUT && root_kind(d.place) == SC_ROOT_LOCAL

@@ -7,7 +7,7 @@ struct Trace:
  // The binding to check for a reassigned view or a conditional close.
  binding SourceLoc
  take uint
- conditional_close,partial_close bool
+ conditional_close,partial_close,iteration bool
 
 pkg parameter(sm const *Sema,fid,slot uint) SourceLoc:
  if fid>=sm.fns.len: return SourceLoc{}
@@ -92,7 +92,7 @@ _advice(d const *Diag,t const *Trace,at SourceLoc) str:
    return "use the value before moving it, or borrow it instead"
  elif d.code=="E130":
   if t.moved.line!=0: return "read the view before the move, or borrow again if you can access the new owner"
-  if t.borrow.line!=0&&d.origin_reason=="iteration starts here":
+  if t.borrow.line!=0&&(t.iteration||d.origin_reason=="iteration starts here"):
    return "finish iterating before changing the collection, or save the changes to apply after the loop"
   if t.ended.line!=0: return "save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"
   if t.borrow.line!=0&&d.mutation.line==0: return "keep the owner live until the last use of the view, or copy the data while the view is valid"

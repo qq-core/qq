@@ -292,7 +292,6 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  view=kind in SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_CLEANUP_MUT
  anchor=if view&&d.origin.line!=0: d.origin elif d.invalidation.line!=0: d.invalidation else: d.primary
  t=diag_timeline.Trace{owner=_declaration(sm,cfg,key,anchor) conditional_close=kind==SC_DIAG_CONDITIONAL_CLOSE}
- if d.iteration_read&&d.origin==d.primary: t.borrow=_iteration_origin(sm,cfg,d.primary)
  if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_VIEW_MOVED,SC_DIAG_RESERVED_CALL:
   t.moved=_transfer(sm,cfg,key,d.invalidation)
  elif kind in SC_DIAG_FIELD_MOVE,SC_DIAG_PLACE_MOVE,SC_DIAG_GLOBAL_MOVE,SC_DIAG_CAPTURE_MOVE: t.moved=at
@@ -311,6 +310,12 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  if view:
   end=if t.moved.line!=0: t.moved else: mutation ??SourceLoc{}
   if end!=at: t.ended=end
+  if d.iteration_read:
+   site=_iteration_origin(sm,cfg,d.primary)
+   if d.origin==d.primary: t.borrow=site
+   // A cursor can also read a view stored in the collection before the loop.
+   if site.line!=0&&site==t.borrow&&end.file==site.file:
+    t.iteration=end.line>site.line||(end.line==site.line&&end.col>site.col)
  if kind==SC_DIAG_VIEW_MUT:
   t.binding=_view_binding(sm,cfg,d)
   if t.binding.line==0&&t.owner.line!=0&&d.place!=d.owner:
