@@ -1,35 +1,39 @@
 import ir.*
-import types: U64,I64,BOOL
+import types: U64,I64,BOOL,I8,U8,U32
 import signatures
 import mir2_opt_test: run,check
 
 struct Case:
  start,limit,stride,factor uint
- op byte
- down,wrapping,after,fixed,external,checked,effect,extra bool
+ op,through byte
+ down,wrapping,after,fixed,external,checked,effect,extra,mixed bool
 
 // The latch receives i twice. It must return the new i and the
 // updated x to the corresponding columns in the opposite order.
 _loop(ty byte,s Case) Mir uses alloc:
+ counter=if !s.mixed: ty elif ty==U64: I64 else: U64
  m=Mir{result=ty}
  entry=m.start([ty,ty])
  seed=if s.fixed: m.add(Inst{op=LIT =ty x=~2}) else: 0
- start=if s.external: 1 else: m.add(Inst{op=LIT =ty x=s.start})
+ start=if s.external: 1 else: m.add(Inst{op=LIT ty=counter x=s.start})
  init=m.edge(1,[seed,start])
  m.finish(entry,Term{kind=JUMP yes=init})
  h=m.code.len
- head=m.start([ty,ty])
- limit=m.add(Inst{op=LIT =ty x=s.limit})
+ head=m.start([ty,counter])
+ limit=m.add(Inst{op=LIT ty=counter x=s.limit})
  cmp=if s.wrapping: NE elif s.down: GT else: LT
  test_id=m.add(Inst{op=cmp ty=BOOL x=h+1 y=limit})
  yes=m.edge(2,[h+1,h,h+1])
  no=m.edge(3,[h,h+1])
  m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
  i=m.code.len
- body=m.start([ty,ty,ty])
- stride=m.add(Inst{op=LIT =ty x=s.stride})
- next=m.add(Inst{op=if s.down: SUB else: ADD, =ty x=i+2 y=stride})
+ body=m.start([counter,ty,counter])
+ stride=m.add(Inst{op=LIT ty=counter x=s.stride})
+ step=if s.down: SUB else: ADD
+ next=m.add(Inst{op=step ty=counter x=i+2 y=stride})
  term=if s.after: next else: i
+ if s.through!=0: term=m.add(Inst{op=INT_CAST ty=s.through x=term})
+ if s.mixed||s.through!=0: term=m.add(Inst{op=INT_CAST =ty x=term})
  k=m.add(Inst{op=LIT =ty x=s.factor})
  x=i+1
  value=x
@@ -48,8 +52,9 @@ _loop(ty byte,s Case) Mir uses alloc:
  back=m.edge(1,[value,next])
  m.finish(body,Term{kind=JUMP yes=back})
  p=m.code.len
- done=m.start([ty,ty])
- result=m.add(Inst{op=BIT_XOR =ty x=p y=p+1})
+ done=m.start([ty,counter])
+ end=if s.mixed: m.add(Inst{op=INT_CAST =ty x=p+1}) else: p+1
+ result=m.add(Inst{op=BIT_XOR =ty x=p y=end})
  m.finish(done,Term{kind=RET value=result})
  m
 
@@ -96,3 +101,58 @@ test "keep short runs, changing bounds and observable iterations":
   s.stride=1
   s.limit=if opt==Case{}: 3 else: 11
   _compare(U64,s,false)
+
+test "distinguish a signed word from a truncated counter":
+ for ty in [I64,U64]:
+  _compare(ty,Case{op=SUB start=59 limit=4 stride=5 factor=3 down=true mixed=true after=true},true)
+  _compare(ty,Case{op=BIT_OR start=11 limit=16 stride=1 factor=4 mixed=true},true)
+  _compare(ty,Case{op=BIT_XOR start=11 limit=17 stride=1 factor=4 mixed=true},false)
+  _compare(ty,Case{op=ADD start=2 limit=~4 stride=1 factor=7 down=true wrapping=true mixed=true},true)
+  for via in [I8,U8,BOOL]:
+   _compare(ty,Case{op=SUB start=251 limit=266 stride=1 factor=5 through=via mixed=true},false)
+ _compare(U32,Case{op=SUB start=3 limit=45 stride=3 factor=3 mixed=true},false)
+
+// Four shifts remove every bit of x. Only y's incoming value
+// survives, so its type must match the result emitted at the exit.
+_other(ty byte) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,ty])
+ zero=m.add(Inst{op=LIT ty=I64})
+ init=m.edge(1,[0,1,zero])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([U64,ty,I64])
+ four=m.add(Inst{op=LIT ty=I64 x=4})
+ test_id=m.add(Inst{op=LT ty=BOOL x=h+2 y=four})
+ yes=m.edge(2,[h+2,h+1,h])
+ no=m.edge(3,[h])
+ m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
+ i=m.code.len
+ body=m.start([I64,ty,U64])
+ one=m.add(Inst{op=LIT ty=I64 x=1})
+ next=m.add(Inst{op=ADD ty=I64 x=i y=one})
+ delta=m.add(Inst{op=LIT =ty x=1})
+ y=m.add(Inst{op=ADD =ty x=i+1 y=delta})
+ amount=m.add(Inst{op=LIT ty=U64 x=16})
+ top=m.add(Inst{op=SHL ty=U64 x=i+2 y=amount})
+ term=m.add(Inst{op=INT_CAST ty=U64 x=i})
+ other=if ty==U64: i+1 else: m.add(Inst{op=INT_CAST ty=U64 x=i+1})
+ low=m.add(Inst{op=ADD ty=U64 x=other y=term})
+ value=m.add(Inst{op=ADD ty=U64 x=top y=low})
+ back=m.edge(1,[value,y,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ result=m.code.len
+ done=m.start([U64])
+ m.finish(done,Term{kind=RET value=result})
+ m
+
+test "keep the type of a second advancing input":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[U64,ty],U64)
+  use before=_other(ty)
+  use m=_other(ty)
+  check(&m,&table)
+  assert(_cycle(&m)==(ty==I64))
+  for y in [0,17,~0,1<<63]:
+   assert(run(&m,[23,y])==run(&before,[23,y]))

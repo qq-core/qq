@@ -2,6 +2,7 @@
 /// y and the counter i advance by constants. An even a can discard
 /// the initial x completely, leaving one product of the incoming y.
 import ir.*
+import types: I64,U64
 import mir2_accumulate: incoming,Step,Linear
 
 pkg struct Span: initial,trips,bottom,stride uint,up bool
@@ -11,6 +12,7 @@ struct Sum: target,counter,largest,x,y,a,b,c,d,seen uint
 // fits entirely below the other operand's trailing zeros.
 Sum.disjoint(m const *Mir,head,body const *Block,left,right uint) bool:
  v=m.code[left]
+ if m.code[right].op==INT_CAST: right=m.code[right].x
  if v.op!=SHL||m.code[v.y].op!=LIT||incoming(m,body,head,right)!=counter: return false
  k=m.code[v.y].x&63
  k!=0&&largest<(1 as uint)<<k
@@ -22,6 +24,11 @@ Sum.add(m const *Mir,head,body const *Block,id,weight uint) bool:
  v=m.code[id]
  match v.op:
   LIT: d+=weight*v.x
+  INT_CAST:
+   // Changing the signedness of a word preserves every bit. A
+   // narrower input or result could truncate or normalize the value.
+   if !(m.code[v.x].ty in I64,U64): return false
+   return add(m,head,body,v.x,weight)
   PARAM:
    src=incoming(m,body,head,id)
    if src==target:
@@ -64,7 +71,7 @@ Sum.delta(m const *Mir,head,body const *Block) ?uint:
 
 pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  root=incoming(m,head,body,id)
- if root==~0||m.code[root].ty!=m.code[initial].ty: return none
+ if root==~0||!(m.code[root].ty in I64,U64): return none
  // Use the two included endpoints. On a countdown the final
  // decrement can wrap even though no value seen in the body did.
  first=if up: bottom else: bottom+stride
@@ -81,7 +88,7 @@ pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
   update=Linear{factor=s.a offset=s.c*start+s.d}
   form=update.repeat(trips,change=s.c*step)
   return Step{op=MUL base=s.x scale=~0 complete=true linear=form loc=m.code[root].loc}
- if s.a&1!=0: return none
+ if s.a&1!=0||m.code[s.y].ty!=m.code[root].ty: return none
  dy=s.delta(m,head,body) else: return none
  // Start at the final update and work backwards. Each earlier
  // contribution is scaled by another a. At most 64 can survive.
