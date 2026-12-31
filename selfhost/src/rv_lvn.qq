@@ -161,11 +161,11 @@ _Values.constant(rd, v uint):
 
 _Values.move_reg(rd, rs uint):
  bit = 1 << rd; from = 1 << rs
- has_addr = (addresses & from) != 0
+ // Copy only facts that survive the write to the address base or index.
  forget(bit)
  copies |= bit; src[rd] = rs
  if (known & from) != 0 { known |= bit; value[rd] = value[rs] }
- if has_addr { addresses |= bit; addr[rd] = addr[rs] }
+ if (addresses & from)!=0 {addresses|=bit;addr[rd]=addr[rs]}
 
 _Values.matches(r uint, k byte, b, x, imm uint) bool:
  addr[r].kind == k && addr[r].base == b && addr[r].index == x && addr[r].imm == imm

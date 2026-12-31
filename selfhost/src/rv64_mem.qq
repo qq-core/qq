@@ -410,6 +410,7 @@ lp_xform_body(ws *word, tgp, fmp const *uint, tp, fp const *byte, vp *byte, n, h
     if okv { iv_r[niv] = rd; iv_st[niv] = st; iv_p[niv] = p; niv++ }
   sr_k uint[8]; sr_r uint[8]; nsr = 0
   if niv > 0:
+   branch_reads,_=gpr_rw(ws[back] as uint)
    for i in hdr..back:
     if ws[i] == PDEAD || fp[i] != 0: continue
     w0 = ws[i] as uint; op0 = w0 & 0x7f; r1 = (w0 >> 7) & 31; f30 = (w0 >> 12) & 7
@@ -441,6 +442,9 @@ lp_xform_body(ws *word, tgp, fmp const *uint, tp, fp const *byte, vp *byte, n, h
     if r3 == 0 || base_r == 0 || base_r == r2 || (lp_wr & ((1 as uint) << base_r)) != 0: continue
     if r2 != r3 && !lp_dead_u(ws, tgp, fp, vp, n, k, r2): continue
     rok, re = lp_range_ok(ws, tgp, fp, vp, n, hdr, back, i, k, r3); if !rok: continue
+    // Shared pointers advance after all body uses, just before the backedge.
+    // A branch that still reads this address needs its original computation.
+    if re > back&&(branch_reads & ((1 as uint) <<r3))!=0: continue
     key = (iv_i << 16) | (off_r << 10) | (base_r << 4) | sh; hr = 0
     for m..nsr { if sr_k[m] == key { hr = sr_r[m]; break } }
     if hr == 0 && lo.nstep < 8:
@@ -448,7 +452,7 @@ lp_xform_body(ws *word, tgp, fmp const *uint, tp, fp const *byte, vp *byte, n, h
      if hr != 0:
       if is3a { lo.pre.add(hr, off_r, iv_r[iv_i]); lo.pre.slli(hr, hr, sh) } else { lo.pre.slli(hr, iv_r[iv_i], sh) }
       lo.pre.add(hr, base_r, hr)
-      lo.step_pos[lo.nstep] = iv_p[iv_i]; lo.step_w[lo.nstep] = enc_i(0x13, hr, 0, hr, delta) as word; lo.nstep++
+      lo.step_pos[lo.nstep]=back;lo.step_w[lo.nstep]=enc_i(0x13,hr,0,hr,delta) as word;lo.nstep++
       if nsr < 8 { sr_k[nsr] = key; sr_r[nsr] = hr; nsr++ }
     if hr != 0 { lp_rew_range(ws, fp, k + 1, re, r3, hr); ws[i] = PDEAD; ws[j] = PDEAD; ws[k] = PDEAD; chg = true }
  // T5b: Invariant FP-load (when loop has zero stores) & FX_RO pair hoisting
