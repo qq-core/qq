@@ -101,7 +101,7 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
    if w.sites!=none:
     if i==0&&df.has_bind: _condition(w,w.sm.if_var[id],cond,arms.payload)
     elif i>0&&w.sm.ctx.elifs[df.el_s+i-1].has_bind: _condition(w,w.sm.elif_var[df.el_s+i-1],cond,arms.payload)
-   branch=_walk_ss(w,s,n,d+1,arm=true)
+   branch=w.walk_scope(s,n,d+1)
    paths=merge(w,paths,branch)
    exits=branch.exits
   if !arms.other:
@@ -110,7 +110,7 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
   if r=w.sites:
    if !exits: join.include(r)
    other.finish(r)
- branch=_walk_ss(w,df.eb_s,df.eb_n,d+1,arm=true)
+ branch=w.walk_scope(df.eb_s,df.eb_n,d+1)
  if r=w.sites: join.resume(r,branch.exits)
  merge(w,paths,branch)
 
@@ -199,20 +199,22 @@ _return_value(w *Walk,id,d uint,tag uint=0) uses alloc mem io:
 _jump(w *Walk,d uint,breaks bool) uses alloc mem io:
  if !pkg_audit_cleanup.exit(w,d,w.control.scope): w._transfer(breaks)
 
-_walk_ss(w *Walk,s,n,d uint,top bool=false,binding uint=NO,arm bool=false) Paths uses alloc mem io:
+_walk_ss(w *Walk,s,n,d uint,top bool=false,binding uint=NO,nested bool=false) Paths uses alloc mem io:
  r=w.sites else return _block(w,s,n,d)
  start=pkg_audit_cleanup.scope(r)
  if top: pkg_audit_cleanup.params(w)
  if binding!=NO: pkg_audit_cleanup.local(w,binding,later=true)
- if !arm: pkg_audit_optional.forget(w)
+ if !nested: pkg_audit_optional.forget(w)
  paths=_block(w,s,n,d)
- if !arm: pkg_audit_optional.forget(w)
+ if !nested: pkg_audit_optional.forget(w)
  if !paths.exits: paths.exits=pkg_audit_cleanup.exit(w,d,start)
  if current=w.sites:
   current.drops.truncate(start.locals)
   current.defers.truncate(start.defers)
  paths
 
+// Nested branches and trust blocks run with the bindings at their entry.
+pkg Walk.walk_scope(s,n,d uint) Paths uses alloc mem io: _walk_ss(self,s,n,d,nested=true)
 pkg Walk.walk_block(s,n,d uint,binding uint=NO) Paths uses alloc mem io: _walk_ss(self,s,n,d,binding=binding)
 
 _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
@@ -276,7 +278,7 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
    else: _walk_ss(w,st.a,st.b,d+1)
   elif k==SK_TRUST:
    if r=w.sites: r.stmt(sid)
-   paths=_walk_ss(w,st.a,st.b,d+1)
+   paths=w.walk_scope(st.a,st.b,d+1)
   if paths.exits: return paths
   if k in SK_USE,SK_INCDEC,SK_DECL,SK_UNPACK:
    pkg_audit_cleanup.stmt(w,sid)
@@ -376,7 +378,7 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
  sm=w.sm;ctx const *Ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind
  if k==EK_IF: return _walk_if(w,ex.a,d+1)
  if k==EK_MATCH: return pkg_audit_match.walk(w,ex.a,ex.b,ex.c,d+1)
- if k==EK_TRUST: return _walk_ss(w,ex.a,ex.b,d+1)
+ if k==EK_TRUST: return w.walk_scope(ex.a,ex.b,d+1)
  if k==EK_BOOL&&w.sites!=none: return Paths{truth=ex.flag}
  if k in EK_UNARY,EK_CAST:
   inner=_walk_e(w,ex.b,d+1)
@@ -395,6 +397,8 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
    return Paths{truth=scfg_lower_util.logical_truth(left.truth,right.truth,on)}
   rhs=_walk_e(w,ex.c,d+1)
   if rhs.exits: return Paths{exits=true}
+  if w.sites!=none&&(ex.a in BO_AND,BO_OR,BO_XOR)&&id<w.sm.einfo.len&&w.sm.einfo[id].ty==T_BOOL:
+   return Paths{truth=pkg_audit_optional.eager_truth(ex.a,left.truth,rhs.truth)}
   if ex.a>=BO_EQ&&ex.a<=BO_GE:
    if w.sites!=none: return Paths{truth=pkg_audit_guard.comparison(w,ex.b,ex.a,ex.c,left.truth,rhs.truth)}
  elif k in EK_INDEX,EK_COALESCE:

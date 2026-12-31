@@ -1,6 +1,15 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
 OPTIONAL_ROUTES = [
+    ("x=true\n if (trust { *p!=0 })|x: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=false\n trust { x=true }\n if x: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=true\n match 1:\n  1: if x: return a.make().read(p)\n  _: return 0\n b.make().read(p)", "a"),
+    ("x ?uint=none\n match *p:\n  1: x=1\n  _: x=2\n x ?? b.make().read(p)", ""),
+    ("x ?uint=none\n match *p:\n  1: x=1\n  _: x=none\n x ?? b.make().read(p)", "b"),
+    ("x=true\n if x^true: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=false\n if x&(a.make().read(p)!=0): return b.make().read(p)\n c.make().read(p)", "ac"),
+    ("x=true\n if x|(a.make().read(p)!=0): return b.make().read(p)\n c.make().read(p)", "ab"),
+    ("x=false\n if x|(if true { x=true; false } else: true): return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=false\n x|=(if true { x=true; false } else: false)\n if x: return a.make().read(p)\n b.make().read(p)", "a"),
     ("x=true\n x|=false\n if x: return a.make().read(p)\n b.make().read(p)", "a"),
     ("x=true\n x^=true\n if x: return a.make().read(p)\n b.make().read(p)", "b"),

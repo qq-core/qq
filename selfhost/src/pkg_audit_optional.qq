@@ -165,11 +165,10 @@ pkg unpack(w *Walk,sid,literal uint) uses alloc:
     value=value.convert(sm,sm.unpack_ty(si,i))
   remember(w,lid,value)
 
-// Both operands of a Boolean compound assignment execute. Their values
-// combine only after the right operand has finished.
-_compound(op uint,left,right ?bool) ?bool:
- if op in AO_AND,AO_OR: return scfg_lower_util.logical_truth(left,right,op==AO_AND)
- if op==AO_XOR: if a=left: if b=right: return a!=b
+// Unlike && and ||, these operators evaluate both operands before combining them.
+pkg eager_truth(op uint,left,right ?bool) ?bool:
+ if op in BO_AND,BO_OR: return scfg_lower_util.logical_truth(left,right,op==BO_AND)
+ if op==BO_XOR: if a=left: if b=right: return a!=b
  none
 
 // Evaluate the address first. A completing fallback is the only path
@@ -197,6 +196,6 @@ pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
   // The address is fixed first, but the right side can reassign the local.
   info=w.sm.einfo[st.a]
   if info.rk==tys.RK_LOCAL&&info.ty==tys.T_BOOL:
-   rhs.presence.truth=_compound(st.b,_local(w,info.r1).truth,rhs.truth)
+   rhs.presence.truth=eager_truth(ao_to_bo(st.b),_local(w,info.r1).truth,rhs.truth)
  bind(w,sid,rhs.presence,skip)
  false

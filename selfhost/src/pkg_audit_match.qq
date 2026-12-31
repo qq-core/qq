@@ -71,7 +71,7 @@ _enum_arm(w *Walk,which _Selection,scrut,value,d uint,alt variants.Alternative) 
   current.set_local(pb.var_id,via)
   pkg_audit_cleanup.local(w,pb.var_id,later=true,source=via)
  _drops(w,which,scrut,value,alt)
- branch=w.walk_block(ar.b_s,ar.b_n,d+1)
+ branch=w.walk_scope(ar.b_s,ar.b_n,d+1)
  if !branch.exits: branch.exits=pkg_audit_cleanup.exit(w,d,start)
  if current=w.sites:
   current.drops.truncate(start.locals)
@@ -146,7 +146,7 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
    for j..ar.p_n:
     pi=w.sm.pinfo[ar.p_s+j]
     for k..pi.b_n: pkg_audit_cleanup.local(w,w.sm.pbinds[pi.b_s+k].var_id,scrut)
-  branch=w.walk_block(ar.b_s,ar.b_n,d+1)
+  branch=w.walk_scope(ar.b_s,ar.b_n,d+1)
   if selected!=NO: return branch
   if r=w.sites: join.arm(r,branch.exits)
   paths=pkg_audit_flow.merge(w,paths,branch)
