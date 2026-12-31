@@ -11,6 +11,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def ownership(answers, run, src, exe):
+    # Keep the examples in offline help executable.
+    def example(code, spelling):
+        if f"'{spelling}'" not in answers[code]["action"]:
+            raise AssertionError((code, spelling, answers[code]))
+        return spelling
+
+    def check(text, code=None):
+        src.write_text(text)
+        result = run("check", "--json", src.name, status=1 if code else 0, exe=exe)
+        if code and not any(row["code"] == code for row in result["errors"]):
+            raise AssertionError(result)
+
+    vec = "import std/vec\nstruct Item: n uint\nItem.close(): n=0\n"
+    put = vec + "put(v *vec.Vec<Item>, i uint, next Item): "
+    check(put + "v[i]=next\n", "E123")
+    for spelling in ("v.set(i, next)", "v.replace(i, next)"):
+        check(put + "_=" + example("E123", spelling) + "\n")
+
+    items = vec + "read(items const []Item):\n "
+    check(items + "for x in items: _=x.n\n", "E123")
+    check(example("E123", "import std/iter") + "\n" + items + example("E123", "for x in iter.refs(items)") + ": _=x.n\n")
+
+    signature = example("E130", "next(text str, pos *uint) ?str")
+    check(signature + ":\n i=*pos\n if i>=text.len: return none\n *pos=i+1\n text[i..i+1]\n"
+          "pair(text str) bool:\n pos uint=0\n a=next(text,&pos) else return false\n"
+          " b=next(text,&pos) else return false\n a==b\n")
+
+    dup = "import std/vec\ndup(v *vec.Vec<str>) uses alloc:\n "
+    check(dup + "for s in v.as_const_slice(): v.push(s)\n", "E132")
+    check(dup + example("E132", "v.extend_from_within(0, v.len)") + "\n")
+
+    add = "add(dst *uint,src const *uint): *dst+=*src\napply(x uint):\n "
+    check(add + "add(&x,&x)\n", "E132")
+    check(add + example("E132", "copy=x") + "\n " + example("E132", "add(&x, &copy)") + "\n")
+
+
 def check(qq, qqc, wd):
     registry = (ROOT / "STABILITY.md").read_text().split("## Diagnostic Code Permanence", 1)[1].split("\n## ", 1)[0]
     codes = set(re.findall(r"`(E[0-9]{3})`", registry))
@@ -34,7 +71,7 @@ def check(qq, qqc, wd):
     # Discovery must stay off even when the current directory looks like a project.
     (wd / "qq.toml").write_text('entry="absent.qq"\n')
     for exe in filter(None, (qq, qqc)):
-        for code in ("E119", "E130"):
+        for code in ("E119", "E123", "E130", "E132"):
             ans = answers[code]
             assert run("explain", "--json", code, exe=exe) == ans
             assert run("explain", code, exe=exe) == f"{code} {ans['msg']}. {ans['action']}\n"
@@ -49,6 +86,7 @@ def check(qq, qqc, wd):
     src = wd / "p.qq"
     body = "f() uses alloc:\n b=str.buf_new()\n s=b.as_str()\n"
     for exe in filter(None, (qq, qqc)):
+        ownership(answers, run, src, exe)
         for decl in ('extern "add" add(x uint,y uint=1+2,z=4) uint', 'iface Ops:\n step(x uint=1) uint'):
             src.write_text(decl + "\n")
             errors = run("check", "--json", src.name, status=1, exe=exe)["errors"]

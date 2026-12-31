@@ -142,7 +142,7 @@ def check_help_values(run, pages):
 def check_tooling_forwarding(pure, seed, root, run):
     for code, hints in (
         ("E122", ("return owned data", "Call the target directly", "'Fn' closure")),
-        ("E123", ("'.take()'", "'mem.replace(p, next)' from 'std/mem'", "live slot")),
+        ("E123", ("'opt.take(&obj.field)' from 'std/opt'", "'mem.replace(p, next)' from 'std/mem'", "live slot")),
     ):
         args = ("explain", code, "--json")
         explanation = run(pure, *args)
