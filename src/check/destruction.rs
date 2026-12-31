@@ -483,8 +483,8 @@ impl Checker<'_> {
         let nm = sc.name_of(vid).to_string();
         if sc.cap_vids.contains(&vid) { self.emit_e123(sc, call_id, span, format!("cannot close captured variable '{nm}' inside closure")); return; }
         if st.moved.contains(&vid) { self.emit_e123(sc, call_id, span, format!("use of moved owning value '{nm}'")); }
-        else if path.is_empty() && st.raii.contains(&vid) { self.emit_e123(sc, call_id, span, format!("cannot manually {kind} 'use' variable '{nm}' (closed automatically at scope exit)")); }
-        else if st.is_path_deferred(vid, path) { self.emit_e123(sc, call_id, span, format!("cannot manually {kind} '{nm}{path}' (already scheduled in 'defer')")); }
+        else if path.is_empty() && st.raii.contains(&vid) { self.use_close(sc, (call_id, span, kind), vid); }
+        else if st.is_path_deferred(vid, path) { self.deferred_close(sc, (call_id, span, kind), (vid, path)); }
         else if self.already_closed(call_id, vid, path, st, kind) { self.emit_e123(sc, call_id, span, format!("double-{kind} of already-closed '{nm}{path}'")); }
         if path.is_empty() {
             if sc.auto.conditional && st.live.contains_key(&vid) { self.emit_conditional_close(sc, vid, call_id, span, format!("helper may leave '{nm}' only conditionally closed")); }

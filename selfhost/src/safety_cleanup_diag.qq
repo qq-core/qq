@@ -1,39 +1,60 @@
 /// Source locations for operations blocked by an active cleanup.
 import ast.*;import safety_state.*
 
-_item(sc const *SCtx,vid uint,deferred bool,path str="") uint:
- i=sc.cleanups.len;found=NO
- while i>0:
-  i--
-  c=&sc.cleanups[i]
-  if deferred:
-   if c.kind!=CK_DEFER||c.cid==NO: continue
-   if path.len==0:
-    for j in c.v_s..(c.v_s+c.v_n):
-     if sc.cl_vids[j]==vid: return i
-   else:
-    for cp in sc.cl_paths[c.p_s..(c.p_s+c.p_n)]:
-     if cp.vid!=vid||cp.pid==NO||sc.cp_strs[cp.pid]!=path: continue
-     if found!=NO: return NO
-     found=i
-     break
-  elif c.kind==CK_RAII&&c.bind_vid==vid:
-   return i
- found
+pkg struct DeferRoot: vid uint,whole,must,release bool
+
+// A pointer can pin a borrowed record without closing every field.
+_target(sc const *SCtx,c const *Cleanup,vid uint,path str,closing bool) (bool,bool):
+ hit=false
+ if closing||path.len==0:
+  for r in sc.cl_vids[c.v_s..(c.v_s+c.v_n)]:
+   if r.vid!=vid||(path.len!=0&&!r.whole): continue
+   if r.must: return (true,true)
+   hit=true
+ if closing||path.len!=0:
+  for cp in sc.cl_paths[c.p_s..(c.p_s+c.p_n)]:
+   if cp.vid!=vid: continue
+   slot=sc.cp_strs[cp.pid]
+   if slot!=path&&(!closing||!paths_overlap(slot,path)): continue
+   if !cp.maybe: return (true,true)
+   hit=true
+ (hit,false)
+
+_item(sc const *SCtx,vid uint,deferred bool,path str="",closing bool=false) uint:
+ // The oldest pin holds the binding. A manual close needs a unique site.
+ found=NO;fallback=NO;repeated=false
+ for i,c in sc.cleanups:
+  if !deferred:
+   if c.kind==CK_RAII&&c.bind_vid==vid: return i
+   continue
+  if c.kind!=CK_DEFER||c.cid==NO: continue
+  hit,must=_target(sc,&c,vid,path,closing)
+  if !hit: continue
+  if !must:
+   repeated=fallback!=NO
+   fallback=i
+  elif !closing: return i
+  elif found!=NO: return NO
+  else: found=i
+ if found!=NO||repeated: found else: fallback
 
 _location(c const *Cleanup) SourceLoc: SourceLoc{c.fi c.ln c.col}
 
-_conflict(sc *SCtx,id uint,at SourceLoc,msg str,i uint,owns bool) uses alloc mem io:
+_conflict(sc *SCtx,id uint,at SourceLoc,msg str,i uint,owns bool,store bool=false) uses alloc mem io:
  if !safety_util.set_has_add(&sc.seen_e123,id): return
  t=diag_timeline.Trace{conflict=at}
+ // A tuple can share its span across slots. A running defer may also have
+ // detached an earlier registration. Keep the checked site in either case.
+ if store&&i!=NO&&_single_defer(sc,i): t.conflict=SourceLoc{}
+ if store&&i==NO&&_direct_defers(sc): t.conflict=SourceLoc{}
  if i!=NO:
   c=&sc.cleanups[i]
   t.cleanup=_location(c)
   if owns&&c.p_n==0: t.owner=t.cleanup
  diag_timeline.report(sc.sm.ctx,"E123",at,msg,t,none,none)
 
-pkg use_conflict(sc *SCtx,id,vid uint,at SourceLoc,msg str,deferred bool=false) uses alloc mem io:
- _conflict(sc,id,at,msg,_item(sc,vid,deferred),!deferred)
+pkg use_conflict(sc *SCtx,id,vid uint,at SourceLoc,msg str) uses alloc mem io:
+ _conflict(sc,id,at,msg,_item(sc,vid,false),true)
 
 // A store can rebind the pointer or replace a containing slot.
 _deferred_item(sc const *SCtx,st const *State,vid uint,path str,direct bool) (bool,uint):
@@ -50,31 +71,16 @@ _deferred_item(sc const *SCtx,st const *State,vid uint,path str,direct bool) (bo
 
 pkg deferred_rebind(sc *SCtx,st *State,target,vid uint,at SourceLoc,path str,direct bool) uses alloc mem io:
  found,i=_deferred_item(sc,st,vid,path,direct)
- if !found||!safety_util.set_has_add(&sc.seen_e123,target): return
- ctx=sc.sm.ctx;name=lname(sc,vid)
+ if !found: return
+ name=lname(sc,vid)
  msg=f"cannot reassign '{name}{path}' while managed by 'use'/'defer'"
- cleanup=if i!=NO: _location(&sc.cleanups[i]) else: SourceLoc{}
- // The checked graph can still supply the owner and conflict sites.
- text=ctx.sp.take(&msg)
- diag_timeline.report(ctx,"E123",at,text,diag_timeline.Trace{=cleanup},none,none)
-
-// Only actual close targets overlap a projected close, even when a
-// different pointer on the same binding has pinned it.
-_close_item(sc const *SCtx,vid uint,path str) uint:
- found=NO
- for i,c in sc.cleanups:
-  if c.kind!=CK_DEFER||c.cid==NO: continue
-  for cp in sc.cl_paths[c.p_s..(c.p_s+c.p_n)]:
-   if cp.vid!=vid||(cp.pid!=NO&&!paths_overlap(sc.cp_strs[cp.pid],path)): continue
-   if found!=NO: return NO
-   found=i
-   break
- found
+ text=sc.sm.ctx.sp.take(&msg)
+ _conflict(sc,target,at,text,i,false,store=true)
 
 pkg deferred_close(sc *SCtx,id,vid uint,at SourceLoc,path,kind str) uses alloc mem io:
  name=lname(sc,vid)
  msg=f"cannot manually {kind} '{name}{path}' (already scheduled in 'defer')"
- i=_close_item(sc,vid,path)
+ i=_item(sc,vid,true,path=path,closing=true)
  text=sc.sm.ctx.sp.take(&msg)
  _conflict(sc,id,at,text,i,false)
 
@@ -83,7 +89,22 @@ pkg managed_rebind(sc *SCtx,id,vid uint,flags byte,at SourceLoc,tuple_name uint=
  name=if tuple_name==NO: ctx.exprs[id].s else: ctx.strs[tuple_name]
  msg=f"cannot reassign '{name}' while managed by 'use'/'defer'"
  text=ctx.sp.take(&msg)
- use_conflict(sc,id,vid,at,text,deferred=(flags&FL_RAII)==0)
+ if (flags&FL_RAII)!=0: return use_conflict(sc,id,vid,at,text)
+ i=_item(sc,vid,true)
+ _conflict(sc,id,at,text,i,false,store=tuple_name==NO&&i!=NO&&sc.defer_base==0)
+
+// With unconditional field closes the graph can identify which runs first.
+_direct_defers(sc const *SCtx) bool:
+ for c in sc.cleanups:
+  if c.kind!=CK_DEFER||c.cid==NO: continue
+  s=sc.sm.ctx.stmts[c.sid]
+  if s.b!=1||sc.sm.ctx.stmts[sc.sm.ctx.ids[s.a]].kind!=SK_EXPR: return false
+ true
+
+_single_defer(sc const *SCtx,index uint) bool:
+ for i,c in sc.cleanups:
+  if i!=index&&c.kind==CK_DEFER&&c.cid!=NO: return false
+ true
 
 managed_move(sc *SCtx,id,vid uint,flags byte) uses alloc mem io:
  if !safety_util.set_has_add(&sc.seen_e123,id): return

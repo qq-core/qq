@@ -174,6 +174,7 @@ impl Timeline {
 
     // Named arguments can make two checkers report different owners at the same call.
     pub(crate) fn matches_close(&self, graph: &Self) -> bool {
+        if self.conflict.is_some() { return false; }
         self.conditional_close == graph.conditional_close && (!self.conditional_close
             || self.binding.zip(graph.owner).is_some_and(|(a, b)| same_site(a, b)))
     }

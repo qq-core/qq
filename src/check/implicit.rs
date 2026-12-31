@@ -1,4 +1,5 @@
 //! Plan destruction on the same paths that check borrowing and moves.
+pub(super) use e123::PendingCleanupNote;
 use super::collect::Checker;
 use super::fx::{FxMap, NO_TY};
 use super::safety_defer::Cleanup;

@@ -81,7 +81,7 @@ struct SCtx:
  cleanups Vec<Cleanup>
  cl_paths Vec<CPath>
  saved_flags Vec<byte>;saved_paths Vec<CPath>
- cl_vids Vec<uint>
+ cl_vids Vec<safety_cleanup_diag.DeferRoot>
  ret_snap RetSnap
  owned Vec<OwnedItem>
  seen_e122,seen_e123,seen_e130,seen_e131,seen_e132,seen_e134 map.U64Map;retaining_call safety_retaining.Call

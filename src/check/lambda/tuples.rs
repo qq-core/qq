@@ -209,9 +209,7 @@ impl Checker<'_> {
             }
             let f_esc = ft != NO_TY && crate::check::safety_util::is_escape_ty(&self.types, ft, &mut Vec::new());
             let (vid, is_rebind) = if !shadow && let Some(vid) = sc.lookup(nm) {
-                if st.raii.contains(&vid) || st.deferred.contains(&vid) {
-                    self.emit_e123(sc, value, span, format!("cannot reassign '{nm}' while managed by 'use'/'defer'"));
-                }
+                self.check_managed_rebind(sc, st, (vid, nm), (value, span), true);
                 self.drop_local(arena, sc, st, sum, vid, Some(key));
                 replaced.push((vid, ft));
                 (vid, true)

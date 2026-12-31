@@ -220,6 +220,7 @@ def verify(binary, wd, name, cutover, rows, legacy):
         if hints != Counter(f"help: {h}".encode() for h in EXPECTED.values()):
             raise AssertionError((binary, flags, hints))
     partial(binary, wd, name, cutover)
+    paired_cleanup(binary, wd, name, cutover)
     path.write_text(ALIASES)
     for flags in ((), (cutover,)):
         report = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
@@ -297,3 +298,132 @@ def reassigned(binary, wd):
     plain = run(binary, wd, NAME).stderr
     require(b"owner created at 4:2 -> borrow starts at 6:7 -> borrow ends at 7:2 -> conflict at 8:4" in plain, plain)
     require(b"owner.qq:5:2: note: view declared here" in plain, plain)
+
+
+def paired_cleanup(binary, wd, name, cutover):
+    from cases import build_cases
+    # A write to a pinned slot has a binding in the graph. Some rejected
+    # closes only occur in ordinary checking and use its active defer.
+    checks = {
+        "a3_h4_close_gaps_err": {17: (None, 16), 22: (None, 21)},
+        "c6_defer_move_shadow_err": {10: (None, 9)},
+        "defer_pointer_rebind": {7: ((5, 2), 6), 13: ((10, 2), 11), 19: ((17, 2), 18)},
+        "defer_pointer_field_rebind": {16: ((14, 24), 15), 20: ((18, 24), 19)},
+    }
+    cases = {c.name: c.code for c in build_cases() if c.name in checks}
+    for key, sites in checks.items():
+        (wd / name).write_text(cases[key])
+        for flags in (((), (cutover,)) if key.startswith("defer_pointer") else ((),)):
+            rows = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
+            found = {r["line"]: r for r in rows if r["line"] in sites and r["code"] == "E123"}
+            if found.keys() != sites.keys():
+                raise AssertionError((binary, key, flags, found))
+            for line, (binding, cleanup) in sites.items():
+                row = found[line]
+                events = [(e["kind"], e["line"], e["col"]) for e in row["timeline"]]
+                expected = [("owner_created", *binding)] if binding else []
+                col = 8 if key == "defer_pointer_field_rebind" and line == 20 else 2
+                expected.extend([("conflict_op", line, col), ("deferred_cleanup", cleanup, 2)])
+                if events != expected or row.get("help") != CLEANUP:
+                    raise AssertionError((binary, key, flags, row))
+
+    # A later registration can refer to the same pointer. Tuple stores can
+    # share both the statement and cleanup with a different pinned slot.
+    source = """struct Item: n uint
+Item.close(): n=0
+check():
+ a=Item{1}
+ b=Item{2}
+ c=Item{3}
+ p=&a
+"""
+    for body, slot, col in (
+        (" defer p.close()\n defer { if false: p.close() }\n p=&c\n", "p", 2),
+        (" defer { p.close()\n  b.close() }\n b,p=(Item{4},&c)\n", "b", 2),
+        (" defer p.close()\n defer {\n  p=&c }\n", "p", 3),
+    ):
+        (wd / name).write_text(source + body)
+        rows = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+        row, = (r for r in rows if r["line"] == 10 and r["msg"].startswith(f"cannot reassign '{slot}'"))
+        events = [(e["kind"], e["line"], e["col"]) for e in row["timeline"]]
+        if events != [("conflict_op", 10, col), ("deferred_cleanup", 8, 2)] or row.get("help") != CLEANUP:
+            raise AssertionError((binary, body, row))
+
+    # Ordinary checking can report the opposite slot from the graph at
+    # a shared call site. A second close can reuse a projected pin.
+    source = """struct I: n uint
+I.close(): n=0
+both(x,y *I) { x.close(); y.close() }
+struct H: p *I
+check():
+ use a=I{1}
+ b=I{2}
+ defer b.close()
+ both(y=&b,x=&a)
+other():
+ a=I{1}
+ b=I{2}
+ h=H{&a}
+ defer h.p.close()
+ defer { if false: h.p.close() }
+ defer h.p=&b
+reverse():
+ a=I{1}
+ b=I{2}
+ h=H{&a}
+ defer { if false: h.p.close() }
+ defer h.p.close()
+ defer h.p=&b
+struct Pair: p,q I
+Pair.close(): p.n=0
+exit(c bool):
+ h=Pair{I{1},I{2}}
+ defer h.p.close()
+ defer { _=c }
+ defer h.close()
+ if c:
+  defer h.q.close()
+  return
+conditional(c bool):
+ a=I{1}
+ b=I{2}
+ p=&a
+ q=&b
+ defer p.close()
+ defer { if c: q.close() }
+ q,p=(&a,&b)
+record():
+ a=I{1}
+ b=I{2}
+ h=H{&a}
+ defer { if false: h.p.close() }
+ defer h.p.close()
+ h=H{&b}
+sibling(c bool):
+ h=Pair{I{1},I{2}}
+ a=&h.p
+ defer a.close()
+ defer { if c: h.q.close() }
+ h.q.close()
+mixed(c bool):
+ a=I{1}
+ b=I{2}
+ p=&a
+ defer { if false: p.close() }
+ defer {
+  p.close()
+  if c: b.close()
+ }
+ p=&b
+"""
+    (wd / name).write_text(source)
+    rows = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    for line, col, slot, cleanup in (
+        (9, 2, "b", 8), (16, 8, "h.p", 14), (23, 8, "h.p", 22),
+        (30, 8, "h", 28), (41, 2, "q", 40), (48, 2, "h", 47),
+        (54, 2, "h.q", 53), (64, 2, "p", 60),
+    ):
+        row, = (r for r in rows if r["line"] == line and f"'{slot}'" in r["msg"])
+        expected = [("conflict_op", line, col), ("deferred_cleanup", cleanup, 2)]
+        if [(e["kind"], e["line"], e["col"]) for e in row["timeline"]] != expected or row.get("help") != CLEANUP:
+            raise AssertionError((binary, row))

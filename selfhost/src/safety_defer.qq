@@ -108,25 +108,25 @@ register_raii(sc *SCtx, sid, bvid, val, fi, ln, col uint, st *State) uses alloc 
  if !ptr || pn > 0:
   sc.cleanups.push(Cleanup{kind=CK_RAII cid=sid | (1 << 29) bind_vid=bvid fi=fi ln=ln col=col sid=sid p_s=ps p_n=pn v_s=0 v_n=0 in_trust=false})
 
-state_add_dpath(sc *SCtx,st *State,vid uint,path str,pin uint) uses alloc mem:
+state_add_dpath(sc *SCtx,st *State,vid uint,path str,pin uint,maybe bool) uses alloc mem:
  if vid>=st.flags.len: return
  pid = intern_cpath(sc, path)
  for dp in st.dpaths:
-  if dp.vid==vid&&dp.pid==pid {sc.cl_paths.push(CPath{vid=vid pid=pid pin=NO});return}
+  if dp.vid==vid&&dp.pid==pid {sc.cl_paths.push(CPath{vid=vid pid=pid pin=NO maybe=maybe});return}
  st.dpaths.push(CPath{vid=vid pid=pid pin=pin})
- sc.cl_paths.push(CPath{vid=vid pid=pid})
+ sc.cl_paths.push(CPath{vid=vid pid=pid maybe=maybe})
 
 state_rem_dpath(st *State, vid, pid uint):
  w = 0
  for i..st.dpaths.len { dp = st.dpaths[i]; if !(dp.vid == vid && dp.pid == pid) { st.dpaths[w] = dp; w++ } }
  st.dpaths.truncate(w)
 
-// The binding may already be pinned by a separate projected close.
-_defer_vid(sc *SCtx,st *State,v uint,whole bool=true) uses alloc:
- if whole: sc.cl_paths.push(CPath{vid=v pid=NO})
- if v < st.flags.len && (st.flags[v] & FL_DEFER) == 0:
-  st.flags[v] |= FL_DEFER
-  sc.cl_vids.push(v)
+// Keep every binding for diagnostics. Only its first pin releases it.
+_defer_vid(sc *SCtx,st *State,v uint,must bool,whole bool=false) uses alloc:
+ if v>=st.flags.len: return
+ release=(st.flags[v]&FL_DEFER)==0
+ if release: st.flags[v]|=FL_DEFER
+ sc.cl_vids.push(safety_cleanup_diag.DeferRoot{v whole must release})
 
 // Pin through the last pointer, leaving writes to the object itself alone.
 _defer_pin(sc *SCtx,recv uint,path str) ?uint uses alloc:
@@ -153,22 +153,22 @@ check_defer_write(sc *SCtx,st *State,target,fi,ln,col uint) uses alloc mem io:
 register_defer(sc *SCtx, sid uint, st *State) uses alloc mem io:
  sm = sc.sm; s0 = sm.ctx.stmts[sid]; use cls = vec.new<uint>(); use mcls = vec.new<uint>()
  drop_must.collect_defer_closes_ex(sm, &sc.sum.must_closes_arg, s0.a, s0.b, &cls, &mcls, true)
- vs = sc.cl_vids.len; ps = sc.cl_paths.len
- for i..cls.len:
-  ce = cls[i]
+ vs=sc.cl_vids.len;ps=sc.cl_paths.len;j=0
+ for ce0 in cls:
+  ce=ce0;must=j<mcls.len&&mcls[j]==ce;if must: j++
   while ce != NO && sm.ctx.exprs[ce].kind == EK_DEREF: ce = sm.ctx.exprs[ce].a
   vp = safety_borrow.extract_var_path(sc, ce)
   if !vp.ok: continue
   if vp.path.len == 0:
    // A deferred close reads its receiver at exit. Keep both the binding and its targets.
-   _defer_vid(sc, st, vp.vid)
+   _defer_vid(sc,st,vp.vid,must,whole=true)
    if sm.ctx.exprs[ce].kind != EK_ADDROF && sm.is_ptr(sm.einfo[ce].ty):
-    for j..st.borrows.len:
-     if st.borrows[j].src == vp.vid: _defer_vid(sc, st, st.borrows[j].own)
+    for k..st.borrows.len:
+     if st.borrows[k].src==vp.vid: _defer_vid(sc,st,st.borrows[k].own,must)
   else:
    pin=_defer_pin(sc,ce,vp.path)
-   if pin!=none: _defer_vid(sc,st,vp.vid,whole=false)
-   state_add_dpath(sc,st,vp.vid,vp.path,pin ??0)
+   if pin!=none: _defer_vid(sc,st,vp.vid,must)
+   state_add_dpath(sc,st,vp.vid,vp.path,pin ??0,!must)
  for ce in mcls:
   roots = _close_roots(sc, ce, st)
   if roots.len == 1:
@@ -271,8 +271,8 @@ _run_item(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
   drop_live.invalidate_mask(sc,st,inn,it.cid|(1<<30),it.fi,it.ln,it.col)
   return
  for k..it.v_n:
-  v = sc.cl_vids[it.v_s + k]
-  if v < st.flags.len: st.flags[v] = st.flags[v] & (~FL_DEFER)
+  r=sc.cl_vids[it.v_s+k]
+  if r.release&&r.vid<st.flags.len: st.flags[r.vid]&=~FL_DEFER
  for k..it.p_n:
   cp = sc.cl_paths[it.p_s + k]
   if cp.pid!=NO&&cp.pin!=NO: state_rem_dpath(st,cp.vid,cp.pid)

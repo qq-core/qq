@@ -357,7 +357,7 @@ impl Checker<'_> {
             self.check_binding_send(arena, Some(value), tt, span, sc);
             let vid = match sc.lookup(n) {
                 Some(v) => {
-                    if st.raii.contains(&v) || st.deferred.contains(&v) { self.emit_e123(sc, target, span, format!("cannot reassign '{n}' while managed by 'use'/'defer'")); }
+                    self.check_managed_rebind(sc, st, (v, n), (target, span), false);
                     let owning = sum.is_owning_ty(&self.types, tt);
                     if owning && (own.0.contains(&v) || own.1.contains(&v) || self.self_intra_rebind(arena, v, value, sum, sc, st)) {
                         self.emit_e130(sc, target.0, span, "replacement value borrows from the record being updated".into(), None, None);

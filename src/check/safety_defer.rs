@@ -2,7 +2,7 @@
 
 mod bindings;
 mod targets;
-pub(super) use bindings::PendingCleanupNote;
+pub(super) use super::implicit::PendingCleanupNote;
 
 use super::collect::Checker;
 use super::fx::*;
@@ -14,11 +14,16 @@ use super::*;
 pub(super) const RET_SENTINEL: VarId = u32::MAX;
 pub(super) type RetSnap = (Span, ExprId, OwnerPair, Vec<VarId>, Option<usize>);
 
+// Keep every registered target for diagnostics. Only the first pin releases it.
+pub(super) struct DeferRoot { pub vid: VarId, pub whole: bool, pub must: bool, release: bool }
+pub(super) struct DeferPath { pub slot: (VarId, String), pub must: bool, release: bool }
+
 pub(super) enum Cleanup {
     Implicit(VarId),
     Pending(ExprId, bool),
     Raii { cid: ExprId, bind_vid: VarId, ty: TyId, targets: Vec<(VarId, String)>, span: Span },
-    Defer { sid: StmtId, depth: usize, in_trust: bool, managed: Vec<VarId>, managed_paths: Vec<(VarId, String)> },
+    Defer { sid: StmtId, span: Span, direct: bool, depth: usize, in_trust: bool,
+        managed: Vec<DeferRoot>, managed_paths: Vec<DeferPath> },
 }
 
 pub(super) fn new_sctx(esc_ret: bool, fn_has_mem: bool, skip_send: bool) -> SCtx {
@@ -175,8 +180,8 @@ impl Checker<'_> {
                 }
             }
             Cleanup::Defer { sid, in_trust, managed, managed_paths, .. } => {
-                for v in managed { st.deferred.remove(v); }
-                for mp in managed_paths { st.deferred_paths.remove(mp); }
+                for root in managed { if root.release { st.deferred.remove(&root.vid); } }
+                for p in managed_paths { if p.release { st.deferred_paths.remove(&p.slot); } }
                 let trust = std::mem::replace(&mut sc.in_trust, *in_trust);
                 let diverged = std::mem::take(&mut st.diverged);
                 let outer = std::mem::replace(&mut sc.defer_base, sc.cleanups.len());
@@ -201,7 +206,7 @@ impl Checker<'_> {
                 let mark = sc.pending_cleanup_notes.len();
                 self.run_cleanup_item(arena, item, sum, sc, st);
                 if mark != sc.pending_cleanup_notes.len() {
-                    self.finish_cleanup_notes(arena, sc, mark, &frame[..i]);
+                    self.finish_cleanup_notes(sc, mark, fi, &frame[..i]);
                 }
             }
             sc.cleanups[fi] = frame;
@@ -354,7 +359,7 @@ impl Checker<'_> {
             Expr::Ident(n) if self.is_local_expr(id) => if let Some(v) = sc.lookup(n) {
                 let (raii, deferred) = (st.raii.contains(&v), st.deferred.contains(&v));
                 if raii || deferred {
-                    self.report_managed_move(arena, (id, sp), sc, v, raii, deferred);
+                    self.report_managed_move((id, sp), sc, v, raii, deferred);
                 }
                 if self.partial_drop(st, v, "", self.expr_ty[id.0 as usize]) {
                     self.emit_e123(sc, id, sp, format!("cannot move '{n}' with a closed field"));
