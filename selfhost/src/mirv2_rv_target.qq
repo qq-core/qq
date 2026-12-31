@@ -1,6 +1,10 @@
-/// Control transfers and memory displacements for RV32 and RV64.
-import rv64_asm: imm_b,imm_j,is_j,PDEAD,imm_i,imm_s,next_live,reg_dead_after
-import rv_common: enc_i,enc_s,fits12
+/// Control transfers and integer operands for RV32 and RV64.
+import rv64_asm: imm_b,imm_j,is_j,PDEAD,imm_i,imm_s,next_live,reg_dead_after,gpr_rw,is_mv
+import rv_common: enc_i,enc_s,fits12,FP,SP,T6
+
+// Scalar integer and floating stores differ in opcode bit 2. Only the base register matters here.
+_frame_store(w uint) bool: (w&0xf807b)==((FP<<15)|0x23)
+_access_bytes(w uint) int: (1 as int)<<((w>>12)&3)
 
 // A target at the end of the region is legal. Return one past it on failure.
 pkg index(i,w,op,n uint) uint:
@@ -43,3 +47,106 @@ pkg memory(ws *word,tgt const *uint,fix const *byte,n,i,base,src uint,lo int) bo
  if !fits12(sum)||(!(op==3&&d==base)&&!reg_dead_after(ws,tgt,fix,n,next_live(ws,n,i),base,0)): return false
  ws[i]=(if op<0x20: enc_i(op,d,f,src,sum) else: enc_s(op,f,src,r,sum)) as word
  true
+
+pkg integer_result(op uint) bool: op in 0x03,0x13,0x1b,0x33,0x3b,0x37
+
+pkg less_than(w,op,f3 uint) bool: (f3 in 2,3)&&(op==0x13||op==0x33&&w>>25==0)
+
+// A result of zero means no high bit is known to be zero.
+pkg leading_zeros(w,op,f3,a,b uint) uint:
+ if op==0x03: return if f3==4: 56 elif f3==5: 48 elif f3==6: 32 else: 0
+ if less_than(w,op,f3): return 63
+ if op==0x13:
+  if f3==0&&w>>20==0: return a
+  if (f3==1||f3==5)&&w>>26==0:
+   sh=w>>20
+   if f3==1: return if a > sh: a - sh else: 0
+   return if a+sh < 64: a+sh else: 64
+  if f3 in 4,6,7: b=clz(imm_i(w) as uint)
+  else: return 0
+ elif op!=0x33||w>>25!=0: return 0
+ if f3==7: return if a > b: a else: b
+ if f3==4||f3==6: return if a < b: a else: b
+ if f3==5: return a
+ if f3==0&&a!=0&&b!=0: return (if a < b: a else: b) - 1
+ 0
+
+// Keep the length and distance of constant sequences until reuse settles.
+// Cross-register folds also need the old result to be dead at the consumer.
+pkg immediate(w,next,op,f3,g,bits uint,same bool) (uint,bool):
+ merged=0
+ if op==0x13&&f3==g: merged=combine(w,next,f3,bits)
+ elif g==7&&next>>20==255&&leading_zeros(w,op,f3,64-bits,0)>=56: merged=w
+ if merged==0: return (0,false)
+ early=same&&(op==3||(f3 in 0,1)||f3==5&&w>>30==0||f3==7&&(w|next)>>31==0)
+ (merged,!early)
+
+// Sign extension commutes with bitwise operations. Arithmetic shifts saturate at the sign bit.
+combine(w,next,f3,bits uint) uint:
+ a=w>>20;b=next>>20;hi=b<<20
+ if f3==7: return w&(next|0xfffff)
+ if f3==6: return w|hi
+ if f3==4: return w^hi^(if a==b: 4<<12 else: 0)
+ if f3==0&&fits12(imm_i(w)+imm_i(next))||(f3 in 1,5)&&a+b<bits: return w+hi
+ if f3!=5||(a^1024)>=bits||(b^1024)>=bits: return 0
+ (w&0x400fffff)|((if a+b<2048+bits: a+b-2048 else: bits-1)<<20)
+
+pkg frame_scan(ws *word,is_tgt,fp const *byte,n uint,rv64 bool) (bool,uint,uint):
+ chg=false;wf_ok=true
+ ld_lo int[256];ld_hi int[256];nld=0
+ // Record register use before eliminating stores, even if the frame scan gives up.
+ fn_rd=0;fn_wr=0;stores=0
+ for i..n:
+  if ws[i]==PDEAD: continue
+  if fp[i]!=0:
+   if fp[i]>=32: fn_wr|=1 <<((fp[i] as uint) - 32)
+   continue
+  w=ws[i] as uint
+  if _frame_store(w): stores=i+1
+  rm,wm=gpr_rw(w)
+  fn_rd|=rm;fn_wr|=wm
+  if wf_ok&&(rm & (1 <<FP))!=0:
+   op=w & 0x7f;f3=(w>>12) & 7;rd=(w>>7) & 31
+   rs1=(w>>15) & 31;rs2=(w>>20) & 31
+   if (op==0x03||op==0x07)&&rs1==FP:
+    d=imm_i(w);nb=_access_bytes(w)
+    if nld < 256 {ld_lo[nld]=d;ld_hi[nld]=d+nb;nld++} else: wf_ok=false
+   elif (op==0x23||op==0x27)&&((rs1==FP&&(op==0x27||rs2!=FP))||(op==0x23&&rs1==SP&&rs2==FP)):
+    continue
+   elif op==0x13&&f3==0&&rs1==FP:
+    d=imm_i(w)
+    if rd==T6&&d==0:
+     j=next_live(ws,n,i);k=if j < n: next_live(ws,n,j) else: n
+     wj=if j < n: ws[j] as uint else: 0;wk=if k < n: ws[k] as uint else: 0
+     wf3=if rv64: 3 else: 2;bj=(wj>>15) & 31
+     if !(j < n&&k < n&&(wj & 0x7f)==0x03&&((wj>>12) & 7)==wf3&&((wj>>7) & 31)==FP&&
+      (bj==T6||bj==FP)&&is_mv(wk)&&((wk>>7) & 31)==SP&&((wk>>15) & 31)==T6): wf_ok=false
+    else: wf_ok=false
+   else: wf_ok=false
+ // A frame address may point inside an object and reach earlier bytes.
+ lim=if rv64: -16 else: -56
+ for k..stores:
+  w=ws[k] as uint
+  if !_frame_store(w)||fp[k]!=0: continue
+  d=imm_s(w);nb=_access_bytes(w)
+  if wf_ok&&d+nb<=lim:
+   used=false
+   for m..nld {if ld_lo[m]<d+nb&&d<ld_hi[m] {used=true;break}}
+   if !used {ws[k]=PDEAD;chg=true;continue}
+  // No overwrite can occur beyond the last frame store.
+  j=k+1;steps=0
+  while j<stores&&steps<64:
+   if is_tgt[j]!=0: break
+   if ws[j]==PDEAD {j++;continue}
+   if fp[j]!=0: break
+   wj=ws[j] as uint;opj=wj&0x7f
+   if opj in 0x6f,0x67,0x63,0x73,0x2f,0x0f: break
+   if opj in 3,7:
+    if ((wj>>15)&31)==FP {dj=imm_i(wj);if dj<d+nb&&d<dj+_access_bytes(wj): break}
+    elif !wf_ok: break
+   elif _frame_store(wj):
+    dj=imm_s(wj)
+    if dj<=d&&dj+_access_bytes(wj)>=d+nb {ws[k]=PDEAD;chg=true;break}
+   _,wmj=gpr_rw(wj);if (wmj & ((1 as uint) <<FP))!=0: break
+   j++;steps++
+ (chg,fn_rd,fn_wr)

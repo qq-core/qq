@@ -1,4 +1,4 @@
-import rv_common: Asm,A0,A1,ZERO
+import rv_common: Asm,A0,A1,A2,A3,A4,FP,ZERO,T0,T1,T6,enc_i,enc_r
 import rv64_asm: imm_b,imm_j
 
 // A second branch keeps the fallthrough of the jump reachable. Threading
@@ -30,3 +30,124 @@ test "RV jump threading updates a live jump chain without compaction":
   a.ret()
   rv_peep.opt_fn(&a,0,0)
   assert(a.words.len==9&&imm_j(a.words[2] as uint)==20)
+
+test "RV immediate pairs keep the sign bit and stop at branch targets":
+ for wide in [false,true]:
+  for op in [4,6,7]:
+   for target in [false,true]:
+    use a=Asm{rv64=wide}
+    if target: a.bcc(0,A1,ZERO,2)
+    a.emit(enc_i(0x13,A0,op,A0,-257))
+    a.emit(enc_i(0x13,A0,op,A0,511))
+    a.ret()
+    rv_peep.opt_fn(&a,0,0)
+    if target:
+     assert(a.words.len==4&&imm_b(a.words[0] as uint)==8)
+    else:
+     value=if op==4: -256 elif op==6: -1 else: 255
+     assert(a.words.len==2&&a.words[0] as uint==enc_i(0x13,A0,op,A0,value))
+  use shifts=Asm{rv64=wide}
+  last int=if wide: 63 else: 31
+  for _..2: shifts.emit(enc_i(0x13,A0,4,A0,-257))
+  for _..2: shifts.emit(enc_i(0x13,A0,5,A0,1024+last))
+  shifts.ret()
+  rv_peep.opt_fn(&shifts,0,0)
+  assert(shifts.words.len==2&&shifts.words[0] as uint==enc_i(0x13,A0,5,A0,1024+last))
+
+test "RV folding keeps a repeated constant available across a scratch write":
+ for wide in [false,true]:
+  use pair=Asm{rv64=wide}
+  for r in [A1,T0]:
+   pair.emit(0x12345000|(r<<7)|0x37)
+   pair.addi(r,r,1)
+  pair.addi(A0,T0,3)
+  pair.ret()
+  rv_peep.opt_fn(&pair,0,0)
+  assert(pair.words.len==4)
+  for limit in [false,true]:
+   use a=Asm{rv64=wide}
+   for i..2:
+    if i!=0:
+     a.emit(enc_r(0x33,T0,4,A0,A1,0))
+     a.add(A0,A0,T0)
+     if limit:
+      // The next constant reaches the reuse window on the fifth pass.
+      for _..43: a.add(A0,A0,A1)
+      for _..17: a.addi(A0,A0,1)
+    r=if i==0||limit: T0 else: A2
+    a.emit(0x12345000|(r<<7)|0x37)
+    a.addi(r,r,17)
+    if !limit: a.addi(T6,A1,7)
+    a.emit(enc_i(0x13,r,4,r,3))
+    a.emit(enc_i(0x13,r,4,r,4))
+    a.add(A0,A0,r)
+   a.ret()
+   rv_peep.opt_fn(&a,0,0)
+   assert(a.words.len==(if limit: 54 else: 9))
+
+test "RV reuses a constant exposed by forwarding a frame store of zero":
+ for wide in [false,true]:
+  use a=Asm{rv64=wide}
+  if wide: a.sd(ZERO,FP,-96) else: a.sw(ZERO,FP,-96)
+  for i..2:
+   if i!=0:
+    a.emit(enc_r(0x33,T0,4,A0,A1,0))
+    a.add(A0,A0,T0)
+   if wide: a.ld(T0,FP,-96) else: a.lw(T0,FP,-96)
+   a.addi(T0,T0,1)
+   a.slli(T0,T0,12)
+   a.xori(T0,T0,3)
+   a.xori(T0,T0,4)
+   a.add(A0,A0,T0)
+  a.ret()
+  rv_peep.opt_fn(&a,0,0)
+  assert(a.words.len==8)
+
+test "RV cancelling masks can bypass a temporary only when both paths drop it":
+ for wide in [false,true]:
+  for live in [false,true]:
+   use a=Asm{rv64=wide}
+   a.emit(enc_i(0x13,T0,4,A0,-2048))
+   a.emit(enc_i(0x13,A0,4,T0,-2048))
+   if live:
+    a.bcc(0,A1,ZERO,2)
+    a.ret()
+    a.add(A0,A0,T0)
+   a.ret()
+   rv_peep.opt_fn(&a,0,0)
+   assert(a.words.len==(if live: 6 else: 1))
+
+test "RV folded copies invalidate addresses that read the destination":
+ for wide in [false,true]:
+  for dest in [A1,A2,A3]:
+   use a=Asm{rv64=wide}
+   a.slli(A0,A2,1)
+   a.add(A0,A0,A1)
+   a.emit(enc_i(0x13,T0,4,A0,-2048))
+   a.emit(enc_i(0x13,dest,4,T0,-2048))
+   a.addi(A0,A1,17)
+   a.slli(T0,A2,1)
+   a.add(T0,T0,A1)
+   a.add(T0,dest,T0)
+   a.add(A0,T0,A0)
+   a.ret()
+   rv_peep.opt_fn(&a,0,0)
+   shifts=0
+   for i..a.words.len:
+    op=(a.words[i] as uint)&0x707f
+    assert(op!=0x4013)
+    if op==0x1013: shifts++
+   assert(shifts==(if dest==A3: 1 else: 2))
+
+test "RV immediate folding preserves loop selection at the backedge limit":
+ for wide in [false,true]:
+  use a=Asm{rv64=wide}
+  a.slli(T0,A1,1);a.add(T0,A2,T0);a.add(A0,A0,T0)
+  a.slli(T1,A1,2);a.add(T1,A3,T1);a.add(A0,A0,T1)
+  for k in [1,2]: a.emit(enc_i(0x13,A0,4,A0,k as int))
+  for _..120: a.add(A0,A0,A2)
+  a.addi(A1,A1,1)
+  a.bcc(1,A1,A4,-(a.words.len as int))
+  a.ret()
+  rv_peep.opt_fn(&a,0,0)
+  assert(a.words.len==130&&imm_b(a.words[128] as uint)==-512)
