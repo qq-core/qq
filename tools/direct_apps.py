@@ -256,6 +256,9 @@ def _gzip(command, folder, *, windows=False):
     run("-t", source.name, str(len(content)), status=1, stderr=invalid)
 
     source.write_bytes(joined)
+    alias = b"qq-gzip: output aliases input\n"
+    run("input", "input", status=1, stderr=alias)
+    run("-d", source.name, source.name, status=1, stderr=alias)
     run("-t", source.name, str(len(content)))
     run(*args, str(len(content) - 1), status=1, stderr=limit)
     run(*args, str(len(content)), output=output)
