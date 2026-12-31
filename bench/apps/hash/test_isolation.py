@@ -31,7 +31,7 @@ def window(serial, busy0=0, runtime0=0, busy=0, runtime=0):
 
 class CountersTest(unittest.TestCase):
     def make_rows(self):
-        return [dict(round=index // 2, position=index % 2, binary="qq", ns=NS, input_blocks=0,
+        return [dict(round=index // 2, position=index % 2, binary="qq", ns=NS, rss_kib=4096, input_blocks=0,
                      mode=run.MODES[index % 2], sibling_counters=window(index)) for index in range(12)]
 
     def verdict(self, rows, topology=TOPOLOGY):
@@ -88,7 +88,7 @@ class ReplayTest(unittest.TestCase):
         self.fixture.info["host_cpus"] = [0, 16]
         self.fixture.meta.write_text(json.dumps(self.fixture.info))
 
-    def measure(self, busy=0, input_blocks=0, *, launch=None):
+    def measure(self, busy=0, input_blocks=0, *, launch=None, peak=None):
         serial = 0
 
         def sample(*args, siblings, **kwargs):
@@ -98,6 +98,8 @@ class ReplayTest(unittest.TestCase):
             sample.update(ns=NS, sibling_counters=window(serial, serial * busy, busy=busy))
             if serial == 1:
                 sample["input_blocks"] = input_blocks
+                if peak is not None:
+                    sample["rss_kib"] = peak
             serial += 1
             return sample
 
@@ -233,7 +235,7 @@ class ReplayTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid sample measurement"):
                 run.validate_sample_coverage(saved)
 
-    def test_strict_failures_keep_separate_counters_and_replay_offline(self):
+    def test_rejected_measurements_keep_separate_counters_and_replay_offline(self):
         fixture = self.fixture
         args = fixture.args
         args.require_isolation = True
@@ -241,20 +243,23 @@ class ReplayTest(unittest.TestCase):
         saved = fixture.result.read_bytes(), fixture.receipt.read_bytes()
         self.assertFalse(list(args.work.glob("diagnostic-*")))
         attempts = {}
-        for busy in (6, 8):
+        # The 64 MiB limit also applies when sibling checks are optional.
+        for busy, peak, strict in ((6, None, True), (8, None, True), (0, 65_536, False), (6, 65_540, True)):
+            args.require_isolation = strict
             with (contextlib.redirect_stdout(io.StringIO()) as output,
                   self.assertRaisesRegex(ValueError, "failed the isolation checks") as failure):
-                self.measure(busy)
+                self.measure(busy, peak=peak)
             self.assertEqual(output.getvalue(), "")
             self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
             new = set(args.work.glob("diagnostic-*")) - attempts.keys()
             self.assertEqual(len(new), 1)
             attempt = new.pop()
             self.assertIn(f"--diagnostic {attempt.name}", "\n".join(failure.exception.__notes__))
-            attempts[attempt] = busy
+            attempts[attempt] = busy, peak
 
+        args.require_isolation = True
         with patch.object(ISOLATION, "read_topology", side_effect=AssertionError("offline replay")):
-            for attempt, busy in attempts.items():
+            for attempt, (busy, peak) in attempts.items():
                 [(name, data)] = run.hash_report.read_reports(attempt)
                 self.assertEqual(name, fixture.result.name)
                 self.assertEqual([s["sibling_counters"] for s in data["samples"]],
@@ -269,6 +274,9 @@ class ReplayTest(unittest.TestCase):
                     run.main()
                 self.assertIn("Timing is diagnostic.", output.getvalue())
                 self.assertNotIn("median ms", output.getvalue())
+                if peak is not None:
+                    self.assertEqual(data["samples"][1]["rss_kib"], peak)
+                    self.assertIn(f"{peak} KiB", output.getvalue())
                 result = attempt / "results" / name
                 result.write_bytes(result.read_bytes() + b" ")
                 with self.assertRaisesRegex(ValueError, "result receipt mismatch"):

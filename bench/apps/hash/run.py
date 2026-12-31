@@ -302,7 +302,7 @@ def measure(args):
         raise ValueError("prepared metadata changed during measurement")
     verified_binaries(work, info, live_runtime=True)
     verified_reference(work, info, variant)
-    if args.require_isolation:
+    if args.require_isolation or "first_high_rss" in verdict:
         try:
             hash_isolation.require_qualified(verdict, f"{variant}-w{args.workers}")
         except ValueError as error:
@@ -374,12 +374,10 @@ def validate_sample_coverage(data, *, require_isolation=False):
         treatment_positions[treatment][position] += 1
         # The timer prints signed elapsed nanoseconds and signed getrusage counters.
         if (type(sample.get("ns")) is not int or not 0 < sample["ns"] < 1 << 63 or
-                sample.get("rss_kib") is None or not valid_rss(sample["rss_kib"], page_size) or
+                sample.get("rss_kib") is None or not valid_rss(sample["rss_kib"], page_size, limit=1 << 63) or
                 any(type(sample.get(key)) is not int or not 0 <= sample[key] < 1 << 63
                     for key in ("minor_faults", "input_blocks"))):
             raise ValueError("invalid sample measurement")
-        if sample["rss_kib"] >= 65_536:
-            raise ValueError("sample exceeds the 64 MiB RSS acceptance limit")
     expected_treatments = set(cases)
     if any(treatments_seen != expected_treatments for treatments_seen in by_round.values()):
         raise ValueError("round is missing a treatment")
@@ -417,7 +415,7 @@ def report(args):
         verdict = hash_isolation.assess(data)
         if diagnostic is not None and verdict["status"] != "diagnostic":
             raise ValueError(f"{name} did not fail the isolation checks")
-        if args.require_isolation:
+        if args.require_isolation or (diagnostic is None and "first_high_rss" in verdict):
             hash_isolation.require_qualified(verdict, name)
         results.append((name, data, verdict))
     for path, data, verdict in results:

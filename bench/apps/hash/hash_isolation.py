@@ -60,10 +60,15 @@ def assess(data):
     verdict = isolation.assess(rows, host)
     # wait4 covers the whole child, including executable and library reads.
     reads = [sample for sample in samples if sample["input_blocks"]]
-    if reads:
+    over = next((sample for sample in samples if sample["rss_kib"] >= 65_536), None)
+    if reads or over is not None:
         if verdict["status"] == "qualified":
             verdict["reason"] = None
-        verdict.update(status="diagnostic", reads=len(reads), first_read=reads[0])
+        verdict["status"] = "diagnostic"
+        if reads:
+            verdict.update(reads=len(reads), first_read=reads[0])
+        if over is not None:
+            verdict["first_high_rss"] = over
     return verdict
 
 
@@ -92,6 +97,9 @@ def _reason(verdict):
         details.append(f"{reads} sample{'s' if reads != 1 else ''} with block input, "
                        f"first in round {first['round'] + 1} for {first['binary']} {first['mode']} "
                        f"({first['input_blocks']} blocks)")
+    if over := verdict.get("first_high_rss"):
+        details.append(f"64 MiB RSS limit reached in round {over['round'] + 1} for "
+                       f"{over['binary']} {over['mode']} ({over['rss_kib']} KiB)")
     return ". ".join(details)
 
 
