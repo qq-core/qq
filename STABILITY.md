@@ -121,7 +121,8 @@ Consumers MUST tolerate additive fields on every JSON object, treat human-readab
 
 - Single-object envelope: `{"ok": bool}` plus optional `"errors": [Diag]`, `"warnings": [Diag]`, `"fixed": uint`, `"edits": [Edit]`, and `"dead": str` (when `--dead` finds unused symbols).
 - A `Diag` has `{"code": str, "file": str, "line": uint, "col": uint, "msg": str}`. In this JSON report, `col` counts UTF-8 bytes from 1 on each line.
-- The optional `mutation` and `binding` fields each have the form `{"file": str, "line": uint, "col": uint}`. For `E130`, `mutation` points to a write that invalidated a view. If several branches can invalidate it, the compiler gives one representative location. `binding` points to the local declaration or control-flow header, even after reassignment.
+- The optional `mutation` and `binding` fields each have the form `{"file": str, "line": uint, "col": uint}`. For `E130`, `mutation` points to the write, move or close that invalidated a view. If several branches can invalidate it, the compiler gives one representative location. `binding` points to the local declaration or control-flow header, even after reassignment.
+- For `E123`, `E130` and `E132`, the optional `timeline` lists events that explain the error. Each event has `{"kind": str, "file": str, "line": uint, "col": uint}`. Current kinds are `owner_created`, `borrow_origin`, `move_site`, `borrow_end`, `conflict_op` and `deferred_cleanup`. Show events in array order, even when locations repeat. If you close a `use` binding yourself, `owner_created` and `deferred_cleanup` can point to the same declaration, with `conflict_op` between them.
 - An optional `origin` gives a related location with `{"file": str, "line": uint, "col": uint, "reason": str, "chain": [str]}`. Display `reason` as text. `chain` lists the functions along the call path and can be empty. For `E105` on a protected length access, `mutation` and `origin` can point to the same place.
 - For `E107`, `E108`, `E109` and `E115`, the optional `"suggest": {"p": [uint, uint], "s": str}` gives the byte range and replacement for a unique single-edit spelling correction.
 - Both `qq` and `qqc` can include `"level": "error"|"warning"` and `"fix": {"line": uint, "p": [uint, uint], "old": str, "new": str}`. These two fields are `Evolving`. Use `fix` to show a proposed change. Cross-compiler tools MUST apply changes from the top-level `edits` array. Recheck the result.
@@ -361,12 +362,60 @@ Invalid positions return JSON-RPC error `-32602`. A rename that cannot be valida
 
 ## Diagnostic Code Permanence (`Stable v0.7+`)
 
-Allocated diagnostic codes are permanent and NEVER reassigned to a different meaning. Retired codes remain reserved tombstones. New checks allocate unused numbers.
+A code keeps its meaning. When qq retires a diagnostic, it reserves the code. New diagnostics get unused numbers.
 
-- **CLI & Lexer (`E001..E007`)** — `E001` CLI invocation / input / file I/O / mixed-tab indentation error. `E002` numeric literal overflow or malformed float/radix or inconsistent dedent. `E003` unterminated/unescaped string or f-string literal. `E004` invalid/non-ASCII/unterminated char literal. `E006` unexpected character. `E007` invalid escape sequence.
-- **Parser & Syntactic Limits (`E010..E020`)** — `E010` missing expressions, expected delimiters and malformed f-string interpolation. `E011` expected token. `E012` unexpected top-level token. `E013` invalid test declaration. `E014` malformed parameter list or forbidden default in `extern` or `iface`. `E015` invalid array length expression. `E016` expected indented block. `E017` unbraced `: a; b` multi-statement body or redundant `:` before a braced statement block. `E018` invalid struct shorthand, empty f-string `{}`, or empty/non-terminating `else { ... }` guard. `E019` invalid interface method declaration. `E020` parser nesting (`512`) or generic monomorphization (`64` depth / `8,192` total / `4,096 B` per mangled name in the compiler’s internal encoding) limit exceeded.
-- **Semantic & Type System (`E100..E124`)** — `E100` fallback/generic semantic error. `E101` unknown effect. `E102` unknown type. `E104` undeclared error tag (autofixable). `E105` undeclared effect, denied dependency capability or forbidden foreign/container field write (no automatic edit if `mem` is missing). `E106` compound-assign to undeclared variable. `E107` unknown enum variant or pattern error (optional `suggest`). `E108` undefined identifier or duplicate struct literal field (optional `suggest`), nonconstant default or required parameter after a default. `E109` undefined field or method (optional `suggest`). `E110` call to non-callable value or invalid `with` target. `E111` wrong argument arity. `E112` unhandled fallible call (autofixable). `E113` access to a file-private `_` name from another file or to a `pkg` name from another package. `E114` immutable/`const` mutation or coercion. `E115` unknown or excess literal field (optional `suggest` on explicit names). `E116` type/range/mixed-sign/return/cleanup/inference mismatch or incomplete enum match. `E117` type/frame size `> 1 GiB` or recursive value cycle. `E118` ambiguous wildcard import. `E119` `break`/`continue` without an enclosing loop body (a condition, bound, iterable or filter targets the nearest outer loop). `E120` error-tag FNV-1a hash collision. `E121` unknown or duplicate named argument. `E124` invalid constant declarations and nonconstant `asm_u32` arguments.
-- **Ownership, Borrowing, Safety, & Resource Limits (`E122..E123`, `E130..E136`)** — `E122` stack or arena escape, escaping scoped `Fn`, or borrowed capture in an owned closure. `E123` use-after-move, use-after-close, double-close, partial-field drop, or ambiguous multi-owner close. `E130` borrow/iterator/stale-pointer invalidation (optional `mutation` and `binding` locations). `E131` discarded-owner/projection leak warning (`--warn-leaks`, `qq safety`). `E132` call-site or expression aliasing XOR mutability. `E133` uninitialized non-null `*T`/`iface`/`fn` or forbidden zero-init opaque resource. `E134` thread transfer (`Send`) or shared read (`Sync`) restriction. `E135` `--freestanding` violation. `E136` `--stack-limit <bytes>` violation.
+If you see `E130`, run `qq explain E130` for help with the borrow. You can look up any code below, even offline. To preview available fixes for a file, run `qq c --fix --dry-run --json main.qq`.
+
+| Code | What it means |
+| --- | --- |
+| `E001` | Check the command, input, file access or indentation. Tabs and spaces can’t mix in one indent. |
+| `E002` | A number overflows, a float or base prefix is malformed, or a dedent misses the outer indentation levels. |
+| `E003` | A string or f-string needs a closing quote or an escape. |
+| `E004` | A character literal is invalid, non-ASCII or missing its closing quote. |
+| `E006` | Unexpected character. |
+| `E007` | Invalid escape sequence. |
+| `E010` | Missing expression or delimiter, or invalid interpolation in an f-string. |
+| `E011` | The parser expected a name or another token. |
+| `E012` | Unexpected token at the top level. |
+| `E013` | Invalid test declaration. |
+| `E014` | Invalid parameter list or a default in an `extern` or `iface` declaration. |
+| `E015` | Invalid array length expression. |
+| `E016` | Missing indented block. |
+| `E017` | More than one statement in an unbraced inline body, or an extra colon before a braced block. |
+| `E018` | Check the struct shorthand, an empty `{}` in an f-string or an `else` guard that doesn’t exit. |
+| `E019` | Invalid interface method declaration. |
+| `E020` | A nesting or specialisation limit was reached. The parser allows 512 levels. Generic specialisation allows 64 levels, 16,384 instances in total and 4,096 bytes per mangled name in the compiler’s internal encoding. |
+| `E100` | A semantic check failed without a more specific code. |
+| `E101` | Unknown effect. |
+| `E102` | Unknown type. |
+| `E104` | Undeclared error tag. The compiler can suggest an edit. |
+| `E105` | Undeclared effect, denied dependency capability or forbidden write to a foreign or container field. Missing `mem` has no automatic edit. |
+| `E106` | Compound assignment to an undeclared variable. |
+| `E107` | Unknown enum variant or invalid pattern. The report can include `suggest`. |
+| `E108` | Unknown name, duplicate field in a struct literal, nonconstant default or required parameter after a default. The report can include `suggest`. |
+| `E109` | Unknown field or method. The report can include `suggest`. |
+| `E110` | The value can’t be called or the target of `with` is invalid. |
+| `E111` | Wrong number of arguments. |
+| `E112` | A call can fail and the caller leaves the error unhandled. The compiler can suggest an edit. |
+| `E113` | Another file’s private `_` name or another package’s `pkg` name is out of scope. |
+| `E114` | A write or conversion would break an immutable or `const` restriction. |
+| `E115` | Unknown or excess field in a literal. The report can include `suggest` for an explicit field name. |
+| `E116` | Type, range, sign, return, cleanup or inference mismatch, or an incomplete enum match. |
+| `E117` | A type or stack frame exceeds 1 GiB, or a type contains itself by value. |
+| `E118` | A name is declared twice or a wildcard import makes it ambiguous. |
+| `E119` | `break` or `continue` has no enclosing loop body. In a condition, bound, iterable or filter, it targets the nearest outer loop. |
+| `E120` | Two error tags have the same FNV-1a hash. |
+| `E121` | Unknown or repeated named argument. |
+| `E122` | A borrow may outlive a local, temporary or arena. Check calls that can retain a view, escaping scoped `Fn` values and borrowed captures in owned closures. |
+| `E123` | Use after move or close, double close, partial field cleanup or an ambiguous close with several owners. |
+| `E124` | Invalid constant declaration or a nonconstant argument to `asm_u32`. |
+| `E130` | A write, move or close invalidated a view, iterator or pointer. The report can include the `mutation` and `binding` locations. |
+| `E131` | `--warn-leaks` or `qq safety` warns about a discarded owner or a field or view taken from a temporary. Bind the owner first. |
+| `E132` | Borrows in a call or expression can overlap and at least one allows writes. |
+| `E133` | A non-null `*T`, `iface` or `fn` needs an initialiser, or a type can’t start at zero. If `Map.entry` reports this, supply a value with `Map.get_or_put` or `Map.set`. |
+| `E134` | A thread transfer requires `Send` or a shared read requires `Sync`. A worker or its cleanup can’t use `state`. |
+| `E135` | An operation is unavailable with `--freestanding`. |
+| `E136` | The compiler can’t prove the stack fits within `--stack-limit <bytes>`, or the program exceeds the limit. |
 
 ## CLI Preset Permanence (`Stable v0.7+`)
 
