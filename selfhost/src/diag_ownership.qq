@@ -93,6 +93,10 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
   t.take=0
   // An explicit conflict uses the ordinary checker's cleanup evidence.
   if d.code=="E123"&&d.trace.conflict.line!=0: continue
+  // A call can report different owners at the same site. Keep only an agreed close.
+  if d.code=="E123"&&d.mutation.line==0&&d.binding.line==0&&d.origin.line==0:
+   if t.owner.line!=0&&t.ended.line!=0&&t.ended==src.mutation&&t.owner!=t.ended:
+    if _primary(d)!=t.ended&&_primary(d)!=t.owner&&d.msg==src.msg: ctx.diags[i].mutation=t.ended
   ctx.diags[i].trace=t
  if repairs:
   for i in first..end: _attach_take(ctx,&sp,&sites,i)

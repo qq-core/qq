@@ -67,6 +67,11 @@ fn attach(diags: &mut [Diag], rows: &[Diag]) {
             }
         }
         if !d.timeline.as_ref().is_some_and(|own| own.matches_close(&t)) { continue; }
+        // A call can report different owners at the same site. Keep only an agreed close.
+        if d.code == "E123" && d.mutation.is_none() && d.binding.is_none() && d.origin.is_none()
+            && let (Some(owner), Some(end), Some(at)) = (t.owner, t.end, src.mutation)
+            && same(end, at) && !same(owner, at) && !same(d.span, at) && !same(d.span, owner) && d.msg == src.msg
+        { d.mutation = Some(at); }
         t.edit = None;
         d.timeline = Some(t);
     }

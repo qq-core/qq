@@ -107,7 +107,28 @@ def require(ok, *details):
         raise AssertionError(details)
 
 
+def prior_close(binary, wd):
+    # The read can follow the close on an earlier iteration. The first owner is gone.
+    (wd / NAME).write_text("""import std/str
+probe(flag bool) uses alloc:
+ data=str.buf_from("first")
+ data.close()
+ data=str.buf_from("next")
+ for i..2:
+  _=data.len
+  if flag: data.close()
+""", encoding="utf-8")
+    rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    read, = [row for row in rows if row["line"] == 7]
+    again, = [row for row in rows if row["line"] == 8]
+    require(read["code"] == "E123" and read.get("mutation") == dict(file=NAME, line=8, col=12), binary, rows)
+    require(again["code"] == "E123" and "mutation" not in again, binary, rows)
+    human = run(binary, wd, NAME).stderr.decode()
+    require(human.count(f"{NAME}:8:12: note:") == 1 and f"{NAME}:4:2: note:" not in human, binary, human)
+
+
 def check(binary, wd):
+    prior_close(binary, wd)
     for label, source, conflict, cleanup, place in CASES:
         (wd / NAME).write_text(HEADER + source + REFS + "main() uses io: probe(true)\n", encoding="utf-8")
         result = run(binary, wd, NAME, "--json")
