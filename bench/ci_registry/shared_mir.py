@@ -14,6 +14,12 @@ def _test_files(folder, required, *patterns):
         raise ValueError(f"missing compiler test suites in {folder}: {sorted(missing)}")
 
 
+def _batches(files, limit):
+    count = (len(files) + limit - 1) // limit
+    for i in range(count):
+        yield files[i::count]
+
+
 def suites(c):
     groups = (
         (PILOT, "mir_*_test.qq", "test_shared_", {"mir_entry", "mir_abi", "mir_coalesce"}),
@@ -24,9 +30,12 @@ def suites(c):
     jobs = [("test_shared_mir", c.both)]
     for folder, pattern, prefix, required in groups:
         options = () if folder == PILOT else ("--verify-output",)
-        for name, file in _test_files(folder, required, pattern):
-            label = "mir_typed_abi" if name == "mir_abi" and folder == PILOT else name
-            args = (*c.both, *options, "--tests-only", file)
+        # Full compiler roots can each consume the interpreter deadline.
+        files = list(_test_files(folder, required, pattern))
+        for batch in _batches(files, 10 if folder == "selfhost/mir2" else 1):
+            names, paths = zip(*batch)
+            label = "mir_typed_abi" if folder == PILOT and "mir_abi" in names else names[0]
+            args = (*c.both, *options, "--tests-only", *paths)
             jobs.append((prefix + label, Variant("test_shared_mir", args, lambda: None)))
     roots = {"agg_eq", "cgen_self", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
              "rv64_ctz_branch", "serve_inc_chk", "word_ranges", "verify_mc_thumb", "verify_elf_layout", "verify_mc_a64"}
@@ -35,8 +44,7 @@ def suites(c):
     files = [file for name, file in _test_files("selfhost/src", roots, "*_test.qq", "verify_*.qq")
              if name in roots or name.startswith("verify_") and file not in covered]
     # Spread costly compiler builds across jobs, with at most eight drivers per timeout.
-    batches = (len(files) + 7) // 8
-    for index in range(batches):
-        args = (*c.sh, "--direct-tests", *files[index::batches])
+    for index, batch in enumerate(_batches(files, 8)):
+        args = (*c.sh, "--direct-tests", *batch)
         jobs.append((f"test_compiler_drivers_{index}", Variant("test_shared_mir", args, lambda: None)))
     return jobs
