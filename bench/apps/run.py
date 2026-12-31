@@ -26,6 +26,8 @@ TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
 LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
+# Ignore user site packages and Python startup settings such as allocation tracing.
+PYTHON_FLAGS = ("-I",)
 GO_BUILD_OVERRIDES = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
 
 
@@ -47,7 +49,8 @@ def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
         run(argv, env=child_envs.get(lang))
     if build_argv is not None:
         build_argv.update({lang: list(map(os.fspath, argv)) for lang, argv in builds.items()})
-    return {"qq": [qq_exe], "Rust": [rust_exe], "Go": [go_exe], "Python": [sys.executable, src["Python"]]}
+    return {"qq": [qq_exe], "Rust": [rust_exe], "Go": [go_exe],
+            "Python": [sys.executable, *PYTHON_FLAGS, src["Python"]]}
 
 
 def parse_links(data, lang):
@@ -192,7 +195,8 @@ def benchmark(names, runs=12, rss=False):
               "compiler_sha256": compiler_hash, "cpu": cpu,
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
-              "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES, "build_argv": {}, "tasks": {}}
+              "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES,
+              "python_flags": PYTHON_FLAGS, "build_argv": {}, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):
         report["cpu_affinity"] = sorted(os.sched_getaffinity(0))
     if rss:

@@ -1,4 +1,4 @@
-"""Check Go reference provenance without building tools or taking timings."""
+"""Check Go and Python reference settings without building tools or taking timings."""
 
 import io
 import json
@@ -17,7 +17,7 @@ from apps import run as runner
 from verify_receipts import COUNTERS
 
 
-class GoEnvironmentTest(unittest.TestCase):
+class ReferenceEnvironmentTest(unittest.TestCase):
     def test_build_and_version_share_reported_overrides(self):
         profiles = (("x86_64", "native", None), ("x86_64", "x86_64-linux", 62), ("aarch64", "aarch64-linux", 183))
         for machine, target, elf_machine in profiles:
@@ -26,7 +26,7 @@ class GoEnvironmentTest(unittest.TestCase):
 
     def _check_build_report(self, machine, target, elf_machine):
         pins = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
-        go_calls, build_calls = {}, {}
+        go_calls, build_calls, measured = {}, {}, {}
 
         def tool(cmd, **kwargs):
             name, action = cmd[:2]
@@ -68,6 +68,7 @@ class GoEnvironmentTest(unittest.TestCase):
             return b"reference"
 
         def samples(commands, path, expected, orders):
+            measured.update(commands)
             return dict.fromkeys(commands, [1]), dict.fromkeys(commands, expected)
 
         with tempfile.TemporaryDirectory() as temp:
@@ -103,6 +104,9 @@ class GoEnvironmentTest(unittest.TestCase):
         self.assertIs(report["backend_verified"], False)
         self.assertEqual("Clang" in report["versions"], target == "native")
         self.assertEqual(report.get("go_environment"), pins)
+        self.assertEqual(report.get("python_flags"), ["-I"])
+        script = runner.source_paths(["reports"])["reports"]["Python"]
+        self.assertEqual(measured["Python"], [sys.executable, *report["python_flags"], script])
         commands = report["build_argv"]["reports"]
         self.assertEqual(commands, {lang: build_calls[tool] for lang, tool in
                                     (("qq", str(qq)), ("Rust", "rustc"), ("Go", "go"))})
@@ -126,7 +130,7 @@ class GoEnvironmentTest(unittest.TestCase):
             with patch.object(os, "environ", ambient), patch.object(runner, "run") as tool:
                 commands = runner.build(src, link / "output", "qq", None)
         self.assertEqual(commands, {"qq": [physical / "qq"], "Rust": [physical / "rust"], "Go": [physical / "go"],
-                                    "Python": [sys.executable, src["Python"]]})
+                                    "Python": [sys.executable, "-I", src["Python"]]})
         qq = tool.call_args_list[0].args[0]
         self.assertEqual(qq[qq.index("--receipt") + 1], physical / "qq.json")
         self.assertEqual(tool.call_args.args[0], ["go", "build", "-trimpath", "-o", physical / "go", src["Go"]])
