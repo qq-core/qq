@@ -1,0 +1,51 @@
+/// Win64 output thunks pass the handle, address and remaining byte count to the shared writer.
+import x64_asm.*
+import x64_rt_linux: prolog,epilog,lea_ro,emit_print_int_prep
+import x64_rt_win: k32
+
+pkg emit_puts(a *Asm,imps *Vec<str>,writer,std_h,nl uint) uint uses alloc:
+ p=prolog(a,3,RBX,RSI,RDI,32)
+ a.mov_rr(RBX,RCX)
+ a.mov_rr(RSI,RDX)
+ a.mov_ri64(RCX,std_h)
+ k32(a,imps,"GetStdHandle")
+ a.mov_rr(RDI,RAX)
+ a.test_(RSI,RSI)
+ empty=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RDI)
+ a.mov_rr(RDX,RBX)
+ a.mov_rr(R8,RSI)
+ a.call_pos(writer)
+ a.patch_here(empty)
+ a.mov_rr(RCX,RDI)
+ lea_ro(a,RDX,nl)
+ a.mov_ri64(R8,1)
+ a.call_pos(writer)
+ epilog(a,3,RBX,RSI,RDI)
+ p
+
+_number(a *Asm,imps *Vec<str>,writer uint):
+ a.mov_ri64(RCX,0xfffffffffffffff5)
+ k32(a,imps,"GetStdHandle")
+ a.mov_rr(RCX,RAX)
+ a.mov_rr(RDX,RBX)
+ a.mov_rr(R8,RSI)
+ a.call_pos(writer)
+ epilog(a,2,RBX,RSI,0)
+
+pkg emit_int(a *Asm,imps *Vec<str>,writer,fmt_pos uint,signed bool) uint uses alloc:
+ p=prolog(a,2,RBX,RSI,0,64)
+ emit_print_int_prep(a,fmt_pos,63,RCX,RDX,signed)
+ a.mov_rr(RBX,RAX)
+ a.lea(RSI,RDX,1)
+ _number(a,imps,writer)
+ p
+
+pkg emit_float(a *Asm,imps *Vec<str>,writer,fmt_f uint) uint uses alloc:
+ p=prolog(a,2,RBX,RSI,0,80)
+ a.lea(RDX,RSP,32)
+ a.call_pos(fmt_f)
+ a.lea(RBX,RSP,32)
+ a.mov_rr(RSI,RAX)
+ _number(a,imps,writer)
+ p

@@ -71,7 +71,11 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  for id in RT_TCP_LISTEN..(RT_POLL + 1):
   if a.need_udp||rt_bit(used, id) { _= intern_imp(ws, "WSACleanup"); break }
  if need_hs: rpos[RT_HASH_SEED] = x64_rt_sys.emit_hash_seed_win(a, bc, hs_off)
- trap_pos = if has_trap || need_alloc || need_hs || need_cv_wait_timeout: x64_trap.windows(a,ro,imps,ws,need_alloc || need_cv_wait_timeout) else: 0
+ need_trap=has_trap||need_alloc||need_hs||need_cv_wait_timeout
+ text_out=rt_bit(used,RT_PUTS)||rt_bit(used,RT_EPUTS)
+ need_writer=need_trap||text_out||need_fmt||rt_bit(used,RT_PRINT_F)
+ writer=if need_writer: _emit_writer(a,imps) else: 0
+ trap_pos=if need_trap: x64_trap.windows(a,ro,imps,ws,writer,need_alloc||need_cv_wait_timeout) else: 0
  chkstk_pos = if need_chkstk: _emit_chkstk(a) else: 0
  alloc_pos = if need_alloc: _emit_alloc(a, imps, trap_pos) else: 0
  free_pos = if need_free: _emit_free(a, imps) else: 0
@@ -125,13 +129,15 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  if rt_bit(used,RT_RENAME):
   rpos[RT_RENAME]=x64_win_path.emit_rename(a,imps,cstr_pos,wide_pos,free_pos)
  if rt_bit(used, RT_GETPID) { p = prolog(a, 0, 0, 0, 0, 32); k32(a, imps, "GetCurrentProcessId"); a.mov_rr32(RAX, RAX); epilog(a, 0, 0, 0, 0); rpos[RT_GETPID] = p }
- if rt_bit(used, RT_PUTS) || rt_bit(used, RT_EPUTS):
-  nl = ro_add(ro, "\n")
-  if rt_bit(used, RT_PUTS): rpos[RT_PUTS] = _emit_puts(a, imps, 0xfffffffffffffff5, nl)
-  if rt_bit(used, RT_EPUTS): rpos[RT_EPUTS] = _emit_puts(a, imps, 0xfffffffffffffff4, nl)
- if rt_bit(used, RT_PRINT_U): rpos[RT_PRINT_U] = _emit_print_int(a, imps, fmt_pos, false)
- if rt_bit(used, RT_PRINT_I): rpos[RT_PRINT_I] = _emit_print_int(a, imps, fmt_pos, true)
- if rt_bit(used, RT_PRINT_F) { ff = x64_rt_sys.emit_fmt_f64(a, ro, true); rpos[RT_PRINT_F] = _emit_print_f(a, imps, ff) }
+ if text_out:
+  nl=ro_add(ro,"\n")
+  if rt_bit(used,RT_PUTS): rpos[RT_PUTS]=x64_win_print.emit_puts(a,imps,writer,0xfffffffffffffff5,nl)
+  if rt_bit(used,RT_EPUTS): rpos[RT_EPUTS]=x64_win_print.emit_puts(a,imps,writer,0xfffffffffffffff4,nl)
+ if rt_bit(used,RT_PRINT_U): rpos[RT_PRINT_U]=x64_win_print.emit_int(a,imps,writer,fmt_pos,false)
+ if rt_bit(used,RT_PRINT_I): rpos[RT_PRINT_I]=x64_win_print.emit_int(a,imps,writer,fmt_pos,true)
+ if rt_bit(used,RT_PRINT_F):
+  ff=x64_rt_sys.emit_fmt_f64(a,ro,true)
+  rpos[RT_PRINT_F]=x64_win_print.emit_float(a,imps,writer,ff)
  if rt_bit(used, RT_CLOCK_NS) && rpos[RT_CLOCK_NS] == ast.NO: rpos[RT_CLOCK_NS] = _emit_clock_ns(a, imps)
  if rt_bit(used, RT_UNIX_MS): rpos[RT_UNIX_MS] = _emit_clock_ms(a, imps)
  if rt_bit(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a, imps)
@@ -214,11 +220,33 @@ _emit_realloc(a *Asm, imps *Vec<str>, alloc_pos, trap_pos uint) uint:
  a.patch_here(j_null); a.mov_rr(RCX, RDX); a.jmp_pos(alloc_pos)
  p
 
-write_file(a *Asm, imps *Vec<str>, h, ptr, len uint) uses alloc:
- a.mov_ri64(RAX, 0); a.store(RSP, 32, RAX, 8)
- a.mov_rr(RCX, h); a.mov_rr(RDX, ptr); a.mov_rr(R8, len)
- _clamp(a, R8, RAX, 0x7fffffff)
- a.lea(R9, RSP, 40); k32(a, imps, "WriteFile")
+// Keep the handle and unwritten suffix in nonvolatile registers across WriteFile.
+_emit_writer(a *Asm,imps *Vec<str>) uint:
+ p=prolog(a,3,RBX,RSI,RDI,48)
+ a.mov_rr(RDI,RCX)
+ a.mov_rr(RBX,RDX)
+ a.mov_rr(RSI,R8)
+ again=a.pos()
+ a.xor32(RAX,RAX)
+ a.store(RSP,32,RAX,8)
+ a.mov_rr(RCX,RDI)
+ a.mov_rr(RDX,RBX)
+ a.mov_rr(R8,RSI)
+ _clamp(a,R8,RAX,0x7fffffff)
+ a.lea(R9,RSP,40)
+ k32(a,imps,"WriteFile")
+ a.test32_i(RAX,0xffffffff)
+ failed=a.jcc_rel32(CC_E)
+ a.load(RAX,RSP,40,4)
+ a.test_(RAX,RAX)
+ zero=a.jcc_rel32(CC_E)
+ a.add(RBX,RAX)
+ a.sub(RSI,RAX)
+ a.jcc_pos(CC_NE,again)
+ a.patch_here(zero)
+ a.patch_here(failed)
+ epilog(a,3,RBX,RSI,RDI)
+ p
 
 _emit_rw_fd(a *Asm, imps, ws *Vec<str>, write bool) uint:
  p = prolog(a, 3, RBX, RSI, RDI, 48)
@@ -285,26 +313,6 @@ _emit_file_size(a *Asm, imps *Vec<str>) uint:
  a.patch_here(jf); a.mov_ri64(RAX, U64_MAX)
  a.patch_here(jo); epilog(a, 0, 0, 0, 0)
  p
-
-_emit_puts(a *Asm, imps *Vec<str>, std_h, nl uint) uint:
- p = prolog(a, 3, RBX, RSI, RDI, 48)
- a.mov_rr(RBX, RCX); a.mov_rr(RSI, RDX)
- a.mov_ri64(RCX, std_h); k32(a, imps, "GetStdHandle"); a.mov_rr(RDI, RAX)
- write_file(a, imps, RDI, RBX, RSI)
- lea_ro(a, RBX, nl); a.mov_ri64(RSI, 1)
- write_file(a, imps, RDI, RBX, RSI)
- epilog(a, 3, RBX, RSI, RDI)
- p
-
-_emit_print_int(a *Asm, imps *Vec<str>, fmt_pos uint, signed bool) uint:
- p = prolog(a, 2, RBX, RSI, 0, 80); emit_print_int_prep(a, fmt_pos, 79, RCX, RDX, signed)
- a.mov_rr(RBX, RAX); a.lea(RSI, RDX, 1); a.mov_ri64(RCX, 0xfffffffffffffff5); k32(a, imps, "GetStdHandle")
- a.mov_rr(R10, RAX); write_file(a, imps, R10, RBX, RSI); epilog(a, 2, RBX, RSI, 0); p
-
-_emit_print_f(a *Asm, imps *Vec<str>, fmt_f uint) uint:
- p = prolog(a, 2, RBX, RSI, 0, 96); a.lea(RDX, RSP, 48); a.call_pos(fmt_f)
- a.lea(RBX, RSP, 48); a.mov_rr(RSI, RAX); a.mov_ri64(RCX, 0xfffffffffffffff5); k32(a, imps, "GetStdHandle")
- a.mov_rr(R10, RAX); write_file(a, imps, R10, RBX, RSI); epilog(a, 2, RBX, RSI, 0); p
 
 // As on Linux, RAX keeps a negative error and RCX returns zero for clock_ns.
 _emit_clock_ns(a *Asm, imps *Vec<str>) uint:

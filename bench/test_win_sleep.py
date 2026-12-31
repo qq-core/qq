@@ -36,22 +36,47 @@ main() int uses sync:
 '''
 
 
-def sleep_stub(uc, binary: Path) -> int:
+def import_slot(uc, binary: Path, dll: str, symbol: str) -> int:
     # Reuse the smoke runner's mapped image after it resolves the imports.
     header = binary.read_bytes()
     opt = struct.unpack_from("<I", header, 0x3C)[0] + 24
     base = struct.unpack_from("<Q", header, opt + 24)[0]
     imports = emu_smoke._pe_imports(binary)
-    dll = "kernel32.dll"
     index = list(imports).index(dll)
-    slot = imports[dll].index("Sleep")
+    slot = imports[dll].index(symbol)
     directory = struct.unpack_from("<I", header, opt + 120)[0]
     iat = int.from_bytes(uc.mem_read(base + directory + 20 * index + 16, 4), "little")
-    return int.from_bytes(uc.mem_read(base + iat + 8 * slot, 8), "little")
+    return base + iat + 8 * slot
+
+
+def run_with_stubs(binary: Path, stubs) -> tuple[int, bytes, bytes]:
+    from unicorn import UC_HOOK_CODE
+
+    new_emulator = emu_smoke.Uc
+
+    def observed_emulator(*args, **kwargs):
+        uc = new_emulator(*args, **kwargs)
+        start = uc.emu_start
+
+        def start_observing(*args, **kwargs):
+            addr = 0x5000_0000
+            uc.mem_map(addr, 0x1000)
+            for (dll, symbol), record in stubs.items():
+                uc.mem_write(addr, b"\xc3")
+                uc.mem_write(import_slot(uc, binary, dll, symbol), struct.pack("<Q", addr))
+                uc.hook_add(UC_HOOK_CODE, record, begin=addr, end=addr)
+                addr += 16
+            uc.emu_start = start
+            return start(*args, **kwargs)
+
+        uc.emu_start = start_observing
+        return uc
+
+    with patch.object(emu_smoke, "Uc", observed_emulator):
+        return emu_smoke.run_pe64(binary)
 
 
 def trace_sleep(binary: Path, limit: int) -> list[int]:
-    from unicorn import UC_HOOK_CODE
     from unicorn import x86_const as reg
 
     calls: list[int] = []
@@ -69,23 +94,7 @@ def trace_sleep(binary: Path, limit: int) -> list[int]:
                   reg.UC_X86_REG_R8, reg.UC_X86_REG_R9, reg.UC_X86_REG_R10, reg.UC_X86_REG_R11):
             uc.reg_write(r, 0)
 
-    new_emulator = emu_smoke.Uc
-
-    def observed_emulator(*args, **kwargs):
-        uc = new_emulator(*args, **kwargs)
-        start = uc.emu_start
-
-        def start_observing(*args, **kwargs):
-            addr = sleep_stub(uc, binary)
-            uc.hook_add(UC_HOOK_CODE, record, begin=addr, end=addr)
-            uc.emu_start = start
-            return start(*args, **kwargs)
-
-        uc.emu_start = start_observing
-        return uc
-
-    with patch.object(emu_smoke, "Uc", observed_emulator):
-        result = emu_smoke.run_pe64(binary)
+    result = run_with_stubs(binary, {("kernel32.dll", "Sleep"): record})
     if result != (0, b"", b""):
         raise AssertionError((binary, result))
     return calls
