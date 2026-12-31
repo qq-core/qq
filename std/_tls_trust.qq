@@ -24,10 +24,9 @@ const _ED25519_ALG="\x30\x05\x06\x03\x2b\x65\x70"
 const _ECDSA_SHA256_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
 const _ECDSA_SHA384_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03"
 
-_verify_signature(child,issuer _tls_x509.Certificate) bool uses alloc:
+_verify_signature(child,issuer _tls_x509.Certificate) bool:
  if child.signature_alg==_ED25519_ALG:
-  use tbs=str.buf_from(child.tbs)
-  return _tls_verify.verify_ed25519(issuer.spki,child.signature,tbs[..])
+  return _tls_verify.verify_ed25519(issuer.spki,child.signature,child.tbs)
  if size=algs.pkcs1_size(child.signature_alg):
   if size==32: return _tls_rsa.verify_sha256_pkcs1(child.tbs,child.signature,issuer.spki)
   if size==48: return _tls_rsa.verify_sha384_pkcs1(child.tbs,child.signature,issuer.spki)

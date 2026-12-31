@@ -21,11 +21,7 @@ pkg offers_ed25519(schemes const []half) bool:
  false
 
 pkg cert_verify_input(tr_hash str,out []byte)!badlen:
- if tr_hash.len!=32&&tr_hash.len!=48||out.len!=98+tr_hash.len: fail badlen
- for i..64: out[i]=0x20
- for i..33: out[64+i]=cv.CONTEXT[i]
- out[97]=0
- for i..tr_hash.len: out[98+i]=tr_hash[i]
+ if out.len!=98+tr_hash.len||!cv.signature_input(tr_hash,out): fail badlen
 
 // Encodes an RFC 8446 §4.4.2 `Certificate` handshake carrying a raw 32-byte Ed25519 public key.
 pkg encode_cert(pk str,out []byte)!badlen:
@@ -56,13 +52,10 @@ pkg encode_cert_verify(seed,pk,tr_hash str,out []byte)!badlen:
 
 // Verifies an RFC 8446 §4.4.3 Ed25519 `CertificateVerify` handshake against `pinned_pk`.
 pkg verify_cert_verify(msg,pinned_pk,tr_hash str)!badcert:
- if pinned_pk.len!=ed25519.PK_BYTES||tr_hash.len!=32&&tr_hash.len!=48: fail badcert
- if msg.len!=CV_HS_BYTES||msg[0]!=HS_CERT_VERIFY||read_u24_be(msg,1)!=68: fail badcert
- if read_u16_be(msg,4)!=(SIG_ED25519 as uint)||read_u16_be(msg,6)!=ed25519.SIG_BYTES: fail badcert
- inp byte[146];cert_verify_input(tr_hash,inp[..98+tr_hash.len]) catch {_: fail badcert}
- pkb byte[32];sigb byte[64]
- for i..32 {pkb[i]=pinned_pk[i]};for i..64 {sigb[i]=msg[8+i]}
- if !ed25519.verify(pkb[..],inp[..98+tr_hash.len],sigb[..]): fail badcert
+ if pinned_pk.len!=ed25519.PK_BYTES||msg.len!=CV_HS_BYTES: fail badcert
+ inp byte[146]
+ scheme=cv.prepare(msg,tr_hash,inp[..]) else fail badcert
+ if scheme!=SIG_ED25519||!ed25519.verify(pinned_pk,inp[..98+tr_hash.len],msg[8..]): fail badcert
 
 test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
  seed byte[32];pk byte[32];for i..32: seed[i]=i as byte
@@ -77,6 +70,13 @@ test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
  assert(cv[0]==HS_CERT_VERIFY&&read_u24_be(cv[..] as str,1)==68&&
   read_u16_be(cv[..] as str,4)==(SIG_ED25519 as uint)&&read_u16_be(cv[..] as str,6)==64)
  verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str)?
+ // The signature stays valid when only the surrounding header changes.
+ for i..8:
+  cv[i]^=1
+  rejected=false
+  verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: rejected=true
+  assert(rejected)
+  cv[i]^=1
  h384 byte[48];for i..48 {h384[i]=i as byte};cv384 byte[CV_HS_BYTES]
  encode_cert_verify(seed[..] as str,pk[..] as str,h384[..] as str,cv384[..])?
  verify_cert_verify(cv384[..] as str,pk[..] as str,h384[..] as str)?
@@ -86,7 +86,9 @@ test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
  verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str)?
  got_pk=false;verify_cert_verify(cv[..] as str,bad_pk[..] as str,h[..] as str) !badcert: got_pk=true
  cv[20]^=0x80;got_sig=false;verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: got_sig=true
- cv[20]^=0x80;cv[5]=0x08;got_alg=false
- verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: got_alg=true
- got_bl=false;cert_verify_input(h[..31] as str,inp[..]) !badlen: got_bl=true
- assert(got_pk&&got_sig&&got_alg&&got_bl)
+ wide byte[146]
+ got_size=false
+ cert_verify_input(h[..] as str,wide[..]) !badlen: got_size=true
+ got_bl=false
+ cert_verify_input(h[..31] as str,inp[..]) !badlen: got_bl=true
+ assert(got_pk&&got_sig&&got_bl&&got_size)
