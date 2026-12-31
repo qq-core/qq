@@ -13,7 +13,7 @@ pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir,previous ?*ir.M
  use raw=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,table,&raw,&layouts): return false
- if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8,layouts=&layouts,previous=previous): return false
+ if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8,layouts=&layouts,previous=previous,word_casts=true): return false
  !_interval(body)||verify.check_body(body,table,fid)==none
 
 struct Bound: param,op,k uint
@@ -71,7 +71,7 @@ _interval(m *ir.Mir) bool uses alloc:
 pkg struct Shift: value,op,count uint
 
 pkg fixed_shift(m const *ir.Mir,v ir.Inst) ?Shift:
- if v.op==ir.INT_CAST&&v.ty==types.U64&&m.code[v.x].ty==types.I64: return Shift{v.x,BO_SHL,0}
+ if mirv2_native_ssa.word_cast(m,v): return Shift{v.x,BO_SHL,0}
  if !(v.op in ir.SHL,ir.SHR,ir.MUL): return none
  mul=v.op==ir.MUL;x=v.x;y=v.y
  if mul&&m.code[x].op==ir.LIT {x=v.y;y=v.x}
