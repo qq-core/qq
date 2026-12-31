@@ -59,6 +59,27 @@ run(flag bool) uint:
 """
                 yield f"{prefix}{mode}_{owner}", code, "E132" if owner in origins else None
 
+    # A whole local can carry seven fields before the result adds its own prefix.
+    for form, depth, value in (("cast", 1, "x as *uint"), ("address", 1, "&*x"), ("deep", 7, "x")):
+        types = "struct Level1: base *uint\n"
+        for i in range(2, depth + 1):
+            types += f"struct Level{i}: base Level{i-1}\n"
+        for i in range(1, depth + 1):
+            value = f"Level{i}{{{value}}}"
+        for owner in "ab":
+            code = types + f"""struct Result: left Level{depth},right *uint
+build(x,y *uint) Result:
+ tmp={value}
+ Result{{tmp,y}}
+run() uint:
+ a=1 as uint
+ b=2 as uint
+ r=build(&a,&b)
+ f Fn(const *uint) uint = |arg| {{ *r.left{'.base'*depth}=4; *arg }}
+ f(&{owner})
+"""
+            yield f"mapped_{form}_{owner}", code, "E132" if owner == "a" else None
+
 
 def main():
     tools, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))

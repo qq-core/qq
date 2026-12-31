@@ -2,7 +2,9 @@ use super::*;
 use crate::ast::{Arena, Program};
 use crate::span::{DiagBag, SourceMap};
 
-pub(super) fn findings(source: &str) -> Vec<Diag> {
+pub(super) fn findings(source: &str) -> Vec<Diag> { findings_in(source, false) }
+
+fn findings_in(source: &str, cutover: bool) -> Vec<Diag> {
     let mut sm = SourceMap::new();
     let file = sm.add("test.qq", None, source.into());
     let mut diags = DiagBag::default();
@@ -15,7 +17,9 @@ pub(super) fn findings(source: &str) -> Vec<Diag> {
     let sums = super::super::super::summary::build_summaries(&c, &sm, &facts);
     let sig = c.fns.iter().find(|f| f.name == "f").unwrap();
     let body = &c.fn_bodies.iter().find(|(fid, ..)| *fid == sig.id).unwrap().4;
-    let cfg = super::super::super::lower_fn(&c, &sm, &facts, sig, body);
+    let cfg = if cutover {
+        super::super::super::Walker::function(&c, &sm, &facts, sig, body, Some(&sums), true)
+    } else { super::super::super::lower_fn(&c, &sm, &facts, sig, body) };
     assert!(!cfg.failed);
     solve_cfg(&c, &cfg, &sums, &facts).diags
 }
@@ -276,4 +280,27 @@ fn returning_an_owner_view_reports_a_single_lifetime_event() {
     assert!(out.iter().any(|d| d.kind == DIAG_ESCAPE), "{out:?}");
     assert!(out.iter().any(|d| d.kind == DIAG_VIEW_CLOSED), "{out:?}");
     assert!(!out.iter().any(|d| d.kind == DIAG_VIEW_MUT), "{out:?}");
+}
+
+#[test]
+fn forwarded_selection_keeps_only_the_returned_sibling() {
+    for (owner, conflicts) in [("a", false), ("b", true)] {
+        let source = format!("struct Pair: first,second *uint
+struct Selected: ptr *uint
+choose(a,b *uint) Selected:
+ p=Pair{{a,b}}
+ v=p.first
+ Selected{{v}}
+select(x,y *uint) Selected: choose(b=x,a=y)
+f() uint:
+ a=1 as uint
+ b=2 as uint
+ r=select(&a,&b)
+ check Fn(const *uint) uint = |arg| {{ *r.ptr=4; *arg }}
+ check(&{owner})
+");
+        let out = findings_in(&source, true);
+        assert_eq!(out.len(), usize::from(conflicts), "{owner}: {out:?}");
+        assert!(out.iter().all(|d| d.kind == DIAG_ALIAS_MUT));
+    }
 }
