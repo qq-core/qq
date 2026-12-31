@@ -52,14 +52,19 @@ struct Vm:
 
 is_scalar(sm *Sema, ty uint) bool: ty <= T_F64 || bk_util.is_scalar(sm, ty)
 has_sret(sm *Sema, ty uint) bool: bk_util.has_sret(sm, ty)
+// Startup can fail before the first guest frame exists.
+_begin_trap(vm *Vm,c uint):
+ vm.tr_trap_fn=vm.cur_fn;vm.tr_trap_line=vm.cur_line
+ vm.flow=FL_TRAP;vm.code=c
+
 trap(vm *Vm, c uint):
- if vm.flow == FL_NONE:
-  vm.tr_trap_fn = vm.cur_fn; vm.tr_trap_line = vm.cur_line; vm.flow = FL_TRAP; vm.code = c
-  if vm.trap_bt_n == 0 && vm.cur_fn != NO:
-   vm.trap_bt[0] = Frame{fid=vm.cur_fn line=vm.cur_line}; k = 1; i = vm.frames.len
-   while i > 0 && k < BT_MAX { i--; vm.trap_bt[k] = vm.frames[i]; k++ }
-   vm.trap_bt_n = k
-   vm.trap_bt_trunc = vm.frames.len + 1 > BT_MAX
+ if vm.flow!=FL_NONE: return
+ _begin_trap(vm,c)
+ if vm.trap_bt_n==0&&vm.cur_fn!=NO:
+  vm.trap_bt[0]=Frame{fid=vm.cur_fn line=vm.cur_line};k=1;i=vm.frames.len
+  while i > 0&&k < BT_MAX {i--;vm.trap_bt[k]=vm.frames[i];k++}
+  vm.trap_bt_n=k
+  vm.trap_bt_trunc=vm.frames.len+1 > BT_MAX
 step_n(vm *Vm, n uint) { if n > vm.max_steps || vm.steps > vm.max_steps - n { vm.steps = vm.max_steps; trap(vm, TRAP_LIMIT) } else { vm.steps += n } }
 step(vm *Vm) { step_n(vm, 1) }
 loc_addr(vm *Vm, lid uint) uint: vm.fp + vm.lay_offs[vm.lay_s + lid]
@@ -227,11 +232,11 @@ pkg vm_new_with_bitmap(sm *Sema, argv const []str, allow_os bool, init_bitmap Ve
  goff = 0; lim = MEM_END - GLOB_BASE
  for gi..sm.globals.len:
   gt = sm.globals[gi].ty; al = sm.ty_align(gt); a = if al < 1: 1 else: al; sz = sm.ty_size(gt)
-  if a - 1 > lim || goff > lim - (a - 1) { trap(&vm, TRAP_OOM); return vm }
+  if a - 1 > lim||goff > lim - (a - 1) {_begin_trap(&vm,TRAP_OOM);return vm}
   goff = pool.align_u(goff, a); vm.glob_off.push(goff)
-  if sz > lim - goff { trap(&vm, TRAP_OOM); return vm }
+  if sz > lim - goff {_begin_trap(&vm,TRAP_OOM);return vm}
   goff += sz
- if goff > lim - 15 { trap(&vm, TRAP_OOM); return vm }
+ if goff > lim - 15 {_begin_trap(&vm,TRAP_OOM);return vm}
  vm.ro_start = pool.align_u(GLOB_BASE + goff, 16); interp_mem.grow_storage(&vm, vm.ro_start)
  for ci..sm.const_arrs.len:
   ca = sm.const_arrs[ci]

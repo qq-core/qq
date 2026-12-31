@@ -1,6 +1,8 @@
 /// May-write paths relative to the inline storage of an explicit pointer parameter.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
 import scfg_sum_copies: CopyTable,mutable_record_param
+import scfg_typed_path: ScfgTypedPath,typed_expr_place,typed_place_select
+import view_coerce
 import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
 
 pkg struct FieldWrites:
@@ -62,42 +64,37 @@ pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
  i=_row(&sum.field_writes,fid,slot)
  if i==0: FieldWrites{} else: sum.field_writes.rows[i-1].writes
 
-_incoming(sm *Sema,eid,slot,ty uint) bool:
- eid<sm.einfo.len&&sm.ctx.exprs[eid].kind==EK_IDENT&&sm.einfo[eid].rk==RK_LOCAL&&sm.einfo[eid].r1==slot-1&&sm.einfo[eid].ty==ty
+_plain_store(sm *Sema,ty uint) bool:
+ ty!=T_ERR&&ty<sm.tys.len&&!is_move_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_view_ty(sm,ty)
 
-_inline_path(sm *Sema,eid,slot,ty uint) ?uint:
- fields uint[16];n=0;cur=eid
- for _..fields.len:
-  if cur>=sm.einfo.len: return none
-  ex=sm.ctx.exprs[cur];ei=sm.einfo[cur];root=ex.a
-  if ex.kind==EK_FIELD:
-   if ei.rk!=RK_FIELD||ex.a>=sm.einfo.len: return none
-   bt=sm.einfo[ex.a].ty
-   if bt>=sm.tys.len: return none
-   fields[n]=ei.r2;n++
-   if sm.tys[bt].kind==K_STRUCT&&sm.tys[bt].a==ei.r1 {cur=ex.a;continue}
-   if bt!=ty||sm.tys[sm.tys[bt].a].a!=ei.r1: return none
-  elif ex.kind!=EK_DEREF: return none
-  if !_incoming(sm,root,slot,ty): return none
-  path=0
-  while n>0 {n--;path=compose_field_key(path,fields[n])}
-  return if (path & (1<<52))==0: path else: none
- none
+// A direct write covers the array containing its first index. An address
+// passed to a callee must still describe an exact field before composition.
+_store_base(sm *Sema,id uint) uint:
+ if !_plain_store(sm,sm.einfo[id].ty): return NO
+ cur=view_coerce.field_root(sm,id)
+ while cur<sm.einfo.len&&sm.ctx.exprs[cur].kind==EK_INDEX:
+  ex=sm.ctx.exprs[cur]
+  if ex.flag||ex.a>=sm.einfo.len: return NO
+  ty=sm.einfo[ex.a].ty
+  if !_plain_store(sm,ty)||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[cur].ty: return NO
+  id=ex.a
+  cur=view_coerce.field_root(sm,id)
+ id
 
-_paths(sm *Sema,expr,slot,ty uint,store bool,callee FieldWrites) FieldWrites:
+_paths(sm *Sema,fid,expr,slot uint,store bool,callee FieldWrites) FieldWrites:
  out=FieldWrites{}
- if expr>=sm.einfo.len: return out
+ if expr>=sm.einfo.len||(!store&&callee.len==0): return out
  if store:
-  ft=sm.einfo[expr].ty
-  if ft==T_ERR||ft>=sm.tys.len||is_move_ty(sm,ft)||is_owns_ty(sm,ft)||is_view_ty(sm,ft): return out
-  path=_inline_path(sm,expr,slot,ty) else return out
-  _=out.push(path)
- elif callee.len!=0:
-  ex=sm.ctx.exprs[expr];prefix=0
-  if ex.kind==EK_ADDROF: prefix=_inline_path(sm,ex.a,slot,ty) else return out
-  elif !_incoming(sm,expr,slot,ty): return out
+  expr=_store_base(sm,expr)
+  if expr==NO: return out
+ place=typed_expr_place(sm,fid,expr)
+ // The callee loads its pointer once. An explicit address cancels that load.
+ if !store: place=typed_place_select(place,ScfgTypedPath{loads=1 len=1})
+ if place.slot!=slot||place.local!=slot-1||place.address||place.path.unknown||place.path.loads!=1: return out
+ if store: _=out.push(place.path.key)
+ else:
   for p..callee.len:
-   if !out.push(project_write(prefix,callee.paths[p])): return FieldWrites{}
+   if !out.push(project_write(place.path.key,callee.paths[p])): return FieldWrites{}
  out
 
 pkg record(w *SumWalk,m SumMask,expr uint,store bool,call,callee_slot uint) uses alloc:
@@ -107,10 +104,9 @@ pkg record(w *SumWalk,m SumMask,expr uint,store bool,call,callee_slot uint) uses
  callee=call_field_writes(w.sm,w.sum,call,callee_slot)
  it=slot_iter(m.b,m.a,m.high)
  while origin=it.next(&w.origins):
-  ty=mutable_record_param(w.sm,w.fid,origin.slot)
-  if ty==NO: continue
+  if mutable_record_param(w.sm,w.fid,origin.slot)==NO: continue
   i=_row(&w.sum.field_writes,w.fid,origin.slot)
   if i!=0&&w.sum.field_writes.rows[i-1].writes.len==0: continue
-  paths=if origin.flags==SLOT_BORROW: _paths(w.sm,expr,origin.slot,ty,store,callee) else: FieldWrites{}
+  paths=if origin.flags==SLOT_BORROW: _paths(w.sm,w.fid,expr,origin.slot,store,callee) else: FieldWrites{}
   if paths.len!=0&&i==0&&!scfg_sum_stability.stable_binding(w.sm,w.fid,origin.slot): paths=FieldWrites{}
   if _record(&w.sum.field_writes,w.fid,origin.slot,i,paths): w.changed=true

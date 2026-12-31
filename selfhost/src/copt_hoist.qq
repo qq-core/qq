@@ -318,7 +318,7 @@ try_hoist_range(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
  for i..sc.sites.len:
   _try_collect_idx(&sc,sc.sites[i])
   if sc.nhoist==0: continue
-  mark_addrs(&sc.lflags,sm,f)
+  mark_addrs(&sc.lflags,g.sm,g.sm.fns[sc.fid])
   if sc.lflags[iv]!=0: return false
   sc.nhoist=0
   for j in i..sc.sites.len:
@@ -331,7 +331,7 @@ try_hoist_range(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
  for i..sc.nhoist:
   dup = false
   for j..nu:
-   if _same_guard(sm, sc.items[i], sc.items[uniq[j]]) { dup = true; break }
+   if _same_guard(g.sm,sc.items[i],sc.items[uniq[j]]) {dup=true;break}
   if !dup:
    uniq[nu] = i; if sc.items[i].aff.iv_cnt > 0: need_span = true
    nu++
@@ -356,7 +356,7 @@ try_hoist_range(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
    w_tm(g, st_tm[j]); wb(g, '<'); _w_base_len(g, it)
  w(g, "))){\n")
  // Temporarily mark hoisted index expressions as elidable for the fast loop only.
- if g.elid.len < sm.ctx.exprs.len: g.elid.grow_fill(sm.ctx.exprs.len, false)
+ g.elid.grow_fill(g.sm.ctx.exprs.len,false)
  for i..sc.nhoist: g.elid[sc.items[i].eid] = true
  w(g, "for(;"); w_lv(g, iv); wb(g, '<'); w_tm(g, et); wb(g, ';'); w_lv(g, iv); w(g, "++){\n")
  o1 = enter_loop(g); emit_block(g, st.c, st.d); step_label(g); w(g, "}\n"); leave_loop(g, o1)
