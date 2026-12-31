@@ -70,6 +70,27 @@ test "AArch64 frame calculations require the current register value":
  a.words[2]=(0x91000000|FP) as word
  assert(!_result(&a).ok)
 
+_immediate_ok(w uint) bool uses alloc mem:
+ use a=asm_with_cap(2)
+ a.emit(w)
+ a.ret()
+ _result(&a).ok
+
+test "AArch64 logical immediates agree with the assembler at every element size":
+ for sf..2:
+  for n..2:
+   for imms..64:
+    w=0x123f0020|(sf<<31)|(n<<22)|(imms<<10)
+    assert(_immediate_ok(w)==(n<=sf&&decode_logical_imm(w)!=0))
+
+test "AArch64 bitfield positions fit the register width":
+ for base in [0x13000020,0x33000020,0x53000020]:
+  for r in [31,32]:
+   for s in [31,32]:
+    w=base|(r<<16)|(s<<10)
+    assert(_immediate_ok(w)==(r<32&&s<32))
+    assert(_immediate_ok(w|0x80400000))
+
 test "AArch64 recognizes only supported system operations":
  use a=asm_with_cap(2)
  a.nop();a.ret()

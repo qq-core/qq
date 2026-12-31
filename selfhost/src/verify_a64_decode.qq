@@ -6,13 +6,16 @@ _immediate(w uint) bool:
  sf=w>>31
  n=(w>>22)&1
  if op==4:
-  imms=(w>>10)&63
-  if sf==0&&n!=0: return false
-  return if n!=0: imms!=63 else: imms<62
+  // In N:~imms the highest set bit selects the element size.
+  // A lower set bit keeps the element from being all ones.
+  mask=(n<<6)|((~(w>>10))&63)
+  return n<=sf&&mask!=0&&(mask&(mask-1))!=0
  opc=(w>>29)&3
  if op==5: return opc!=1&&(sf!=0||((w>>21)&3)<2)
- if op==6: return opc!=3&&n==sf
- op==7&&opc==0&&((w>>21)&1)==0&&n==sf&&(sf!=0||((w>>10)&63)<32)
+ if n!=sf: return false
+ // W bitfield operations use five bits each for immr and imms.
+ if op==6: return opc!=3&&(sf!=0||(w&0x208000)==0)
+ op==7&&opc==0&&((w>>21)&1)==0&&(sf!=0||((w>>10)&63)<32)
 
 // The Darwin thread hook reads TPIDRRO_EL0. MRS writes its low five-bit destination.
 pkg system_read(w uint) bool: (w&0xffffffe0)==0xd53bd060
