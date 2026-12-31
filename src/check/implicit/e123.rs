@@ -34,6 +34,35 @@ impl Checker<'_> {
         (self.diags.items.len() > next).then_some(next)
     }
 
+    pub(in crate::check) fn result_closed(
+        &mut self, arena: &crate::ast::Arena, sc: &mut SCtx, eid: ExprId, span: Span, v: VarId, from: usize,
+    ) {
+        let name = sc.name_of(v);
+        let named = name != "?" && !name.contains('$');
+        let msg = if named { format!("this result may depend on '{name}' after scope cleanup") }
+            else { "this result may depend on a local value after scope cleanup".into() };
+        let Some(i) = self.emit_traced(sc, ExprId(eid.0 | (1 << 28)), span, msg) else { return };
+        // A reassignment can change the owner without changing the declaration.
+        let binding = if named { self.view_site(arena, sc, v) } else { None };
+        let row = &mut self.diags.items[i];
+        row.close_help = Some(crate::span::CloseHelp::Result);
+        row.origin = binding.map(|span| EffectOrigin { span, reason: "binding declared here".into(), chain: Vec::new() });
+        let Some(t) = row.timeline.as_mut() else { return };
+        t.conflict = Some(span);
+        // Only name a unique, unconditional close of this entire dependency.
+        let mut schedule = Schedule::default();
+        for c in sc.cleanups[from..].iter().flatten() {
+            match c {
+                Cleanup::Raii { targets, span, .. }
+                    if matches!(targets.as_slice(), [(id, path)] if *id == v && path.is_empty()) => schedule.add(*span, true),
+                Cleanup::Defer { managed, span, .. }
+                    if managed.iter().any(|r| r.vid == v && r.whole && r.must) => schedule.add(*span, true),
+                _ => {}
+            }
+        }
+        t.cleanup = schedule.site(true);
+    }
+
     pub(in crate::check) fn check_managed_rebind(
         &mut self, sc: &mut SCtx, st: &State, (v, name): (VarId, &str),
         site: (ExprId, Span), tuple: bool,

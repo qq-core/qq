@@ -121,6 +121,41 @@ managed_move(sc *SCtx,id,vid uint,flags byte) uses alloc mem io:
  text=ctx.sp.take(&msg)
  err_fix_at(ctx,"E123",ex.file,ex.line,ex.col,text,FX_NONE,0,"",origin=site,origin_reason="cleanup scheduled here")
 
+// Only name a unique, unconditional close of this entire dependency.
+_result_cleanup(sc const *SCtx,v,from uint) SourceLoc:
+ site=SourceLoc{}
+ for i in from..sc.cleanups.len:
+  c=&sc.cleanups[i];hit=false
+  if c.kind==CK_RAII&&c.p_n==1:
+   p=sc.cl_paths[c.p_s]
+   hit=p.vid==v&&p.pid==NO
+  elif c.kind==CK_DEFER&&c.cid!=NO:
+   for r in sc.cl_vids[c.v_s..(c.v_s+c.v_n)]:
+    if r.vid==v&&r.whole&&r.must {hit=true;break}
+  if hit:
+   if site.line!=0: return SourceLoc{}
+   site=_location(c)
+ site
+
+pkg result_closed(sc *SCtx,snap *RetSnap,v,from uint) uses alloc mem io:
+ name=lname(sc,v)
+ named=name!="?"&&!str.contains(name,"$")
+ msg="this result may depend on a local value after scope cleanup"
+ if named:
+  text=f"this result may depend on '{name}' after scope cleanup"
+  msg=sc.sm.ctx.sp.take(&text)
+ i=sc.sm.ctx.diags.len
+ emit_e123(sc,snap.eid|(1<<28),snap.fi,snap.ln,snap.col,msg)
+ if i==sc.sm.ctx.diags.len: return
+ d=&sc.sm.ctx.diags[i]
+ d.close_help=diag_timeline.CloseHelp.result
+ d.trace.conflict=SourceLoc{snap.fi snap.ln snap.col}
+ d.trace.cleanup=_result_cleanup(sc,v,from)
+ if named&&v<sc.lid_name.len&&sc.lid_name[v].binding.line!=0:
+  // A reassignment can change the owner without changing the declaration.
+  d.origin=sc.lid_name[v].binding
+  d.origin_reason="binding declared here"
+
 _result_owner_site(sc *SCtx,own const *OwnPair,inv Invalidation) ?SourceLoc uses alloc:
  if inv.mutation.line!=0||inv.own!=inv.reported||(own.b.len==0&&own.a.len==0): return none
  for v in own.b: if v!=inv.own: return none

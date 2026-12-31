@@ -316,6 +316,7 @@ struct Diag:
  file, line, col uint
  msg str
  trace diag_timeline.Trace
+ close_help diag_timeline.CloseHelp
  fix_kind, fix_at uint // original source byte offset
  fix_arg str
  suggest_end uint // replacement end offset for FX_REPLACE, or suggestion end when fix_kind == FX_NONE

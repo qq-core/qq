@@ -2,6 +2,38 @@
 use super::*;
 
 impl Checker<'_> {
+    pub(in crate::check) fn report_element_close(
+        &mut self, sc: &mut SCtx, id: ExprId, span: Span, msg: String, indexed: Option<(&Arena, ExprId, bool)>,
+    ) {
+        use crate::span::CloseHelp;
+        let next = self.diags.items.len();
+        self.emit_e123(sc, id, span, msg);
+        let Some(row) = self.diags.items.get_mut(next) else { return };
+        row.close_help = Some(CloseHelp::Borrowed);
+        let Some(t) = row.timeline.as_mut() else { return };
+        t.conflict = Some(span);
+        let Some((arena, target, vector)) = indexed else { return };
+        let Expr::Call { args, .. } = arena.get_expr(id).0 else { return };
+        if let (Expr::AddrOf(_), at) = arena.get_expr(target)
+            && args.iter().any(|a| a.value == target)
+        {
+            t.borrow = Some(at);
+        }
+        let Some(v) = self.place_root(arena, target, sc, true) else { return };
+        let row = &mut self.diags.items[next];
+        if vector { row.close_help = Some(CloseHelp::Container); }
+        let Some(t) = row.timeline.as_mut() else { return };
+        for c in sc.cleanups.iter().flatten() {
+            if let Cleanup::Raii { bind_vid, targets, span, .. } = c && *bind_vid == v && targets.is_empty() {
+                t.owner = Some(*span);
+                t.cleanup = Some(*span);
+                return;
+            }
+        }
+        // Another argument or a chained call can close a different owner at this site.
+        if args.is_empty() && self.expr_ty[id.0 as usize] == self.types.void { t.conflict = None; }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn track_local(
         &mut self,

@@ -117,7 +117,7 @@ _reject_elem_close(sc *SCtx,cid,tt,v,fi,ln,col uint,kd str,all_vars bool=true,
    sm.tys[inner].kind!=K_STRUCT||sm.tys[inner].a!=sm.fns[sc.fid].recv
   else: v<sc.dl.nloc&&sc.dl.elig[v]!=0&&sc.dl.loc_info[v].ty!=inner
  if sc.sum.is_owning_ty(sm,inner)&&bad {msg=f"cannot manually close element borrowed from '{lname(sc,v)}'"
-  emit_e123(sc,cid,fi,ln,col,sm.ctx.sp.take(&msg));return true}
+  safety_names.report_element_close(sc,cid,fi,ln,col,sm.ctx.sp.take(&msg));return true}
  false
 _close_alias(sc *SCtx,st *State,vid,tt,v,cid,fi,ln,col uint,kd str) uses alloc mem io:
  use paths=vec.new<str>()
@@ -157,19 +157,19 @@ reject_indexed_close(sc *SCtx,st *State,cid,target,fi,ln,col uint,kd str) bool u
   if k==EK_CALL:
    ct=sm.einfo[cur].ty
    if ct==NO||!sm.is_ptr(ct): return false
-   if stepped {emit_e123(sc,cid,fi,ln,col,"cannot manually close value borrowed from call result");return true}
+   if stepped {safety_names.report_element_close(sc,cid,fi,ln,col,"cannot manually close value borrowed from call result",target);return true}
    use ow=safety_borrow.expr_owners(sc,cur,st)
-   if ow.b.len==0 {emit_e123(sc,cid,fi,ln,col,"cannot manually close value borrowed from call result");return true}
+   if ow.b.len==0 {safety_names.report_element_close(sc,cid,fi,ln,col,"cannot manually close value borrowed from call result",target);return true}
    for o in ow.b: if _reject_elem_close(sc,cid,ct,o,fi,ln,col,kd): return true
    return false
   if k!=EK_INDEX||indirect_slot(sm,cur)||!sc.sum.is_owning_expr(sm,cur): return false
   bt=sm.einfo[e.a].ty
-  if bt!=NO&&sm.tys[bt].kind==K_SLICE {emit_e123(sc,cid,fi,ln,col,
-   "cannot manually close element of borrowed slice");return true}
-  if bt!=NO&&sm.vec_buf_elem(bt)!=NO {emit_e123(sc,cid,fi,ln,col,
-   "cannot manually close element of container");return true}
-  if sm.ctx.exprs[e.b].kind!=EK_INT {emit_e123(sc,cid,fi,ln,col,
-   "cannot manually close dynamically indexed owning element");return true}
+  if bt!=NO&&sm.tys[bt].kind==K_SLICE {safety_names.report_element_close(sc,cid,fi,ln,col,
+   "cannot manually close element of borrowed slice",target);return true}
+  if bt!=NO&&sm.vec_buf_elem(bt)!=NO {safety_names.report_element_close(sc,cid,fi,ln,col,
+   "cannot manually close element of container",target,true);return true}
+  if sm.ctx.exprs[e.b].kind!=EK_INT {safety_names.report_element_close(sc,cid,fi,ln,col,
+   "cannot manually close dynamically indexed owning element",target);return true}
   if indirect: return false
   fixed=true;stepped=true;cur=e.a
 

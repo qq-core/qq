@@ -77,6 +77,16 @@ impl Timeline {
     }
 
     fn resolved(&self, d: &Diag) -> (Self, Option<&'static str>) {
+        if let Some(kind) = d.close_help {
+            // A graph double close at a direct receiver can supply the current owner.
+            let trace = if self.conflict.is_some() { self.clone() } else { Self { owner: self.owner, ..Self::default() } };
+            let help = match kind {
+                super::CloseHelp::Container => "leave cleanup to the container, or remove the whole element outside iteration and let it close at scope exit",
+                super::CloseHelp::Result => "build the result from input that outlives this scope, or copy the data into a longer-lived owner",
+                super::CloseHelp::Borrowed => "remove the close here and let the owner handle cleanup",
+            };
+            return (trace, Some(help));
+        }
         let mut result = self.clone();
         let conflict = result.conflict.unwrap_or(d.span);
         let distinct = |s: &Span| !same_site(*s, conflict);

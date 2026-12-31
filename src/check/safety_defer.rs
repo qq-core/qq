@@ -320,9 +320,7 @@ impl Checker<'_> {
             st.arena_borrows.remove(&sent);
             if field.is_some() && let Some(&root) = owners.0.iter().next() { st.fields.remove(&(sent, root)); }
             if let Some(&v) = vids.iter().find(|v| st.closed.contains(v)) {
-                let nm = sc.name_of(v).to_string();
-                self.emit_e123(sc, ExprId(eid.0 | (1 << 28)), *span,
-                    format!("returned value '{nm}' is closed by 'defer'/'use' before returning"));
+                self.result_closed(arena, sc, *eid, *span, v, from_depth);
             } else if let Some(inv) = sent_inv.or_else(|| {
                 vids.iter().find_map(|v| st.invalidated.get(v).filter(|inv| prior.get(v) != Some(&inv.own)).copied())
             })

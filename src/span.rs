@@ -170,6 +170,9 @@ pub struct EffectOrigin {
     pub chain: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CloseHelp { Borrowed, Container, Result }
+
 #[derive(Debug, Clone)]
 pub struct Diag {
     pub level: Level,
@@ -181,6 +184,7 @@ pub struct Diag {
     pub binding: Option<Span>,
     pub origin: Option<EffectOrigin>,
     pub fix: Option<Fix>,
+    pub(crate) close_help: Option<CloseHelp>,
     pub(crate) timeline: Option<Box<Timeline>>,
 }
 
@@ -207,6 +211,7 @@ impl DiagBag {
             mutation: None,
             binding: None,
             origin: None,
+            close_help: None,
             timeline: matches!(code, "E123" | "E130" | "E132").then(Box::default),
             fix,
         });

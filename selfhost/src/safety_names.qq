@@ -1,6 +1,32 @@
 /// Resolve local names and declaration sites only when reporting diagnostics.
 import ast.*; import safety_state.*; import tys.*
 
+pkg report_element_close(sc *SCtx,id,fi,ln,col uint,msg str,target uint=NO,container bool=false) uses alloc mem io:
+ i=sc.sm.ctx.diags.len
+ emit_e123(sc,id,fi,ln,col,msg)
+ ctx=sc.sm.ctx
+ if i==ctx.diags.len: return
+ d=&ctx.diags[i]
+ d.close_help=diag_timeline.CloseHelp.borrowed
+ d.trace.conflict=SourceLoc{fi ln col}
+ if target==NO: return
+ call=ctx.exprs[id]
+ if call.kind!=EK_CALL: return
+ at=ctx.exprs[target]
+ if at.kind==EK_ADDROF:
+  for j..ctx.explicit_args(&call):
+   if ctx.cargs[call.d+j].val==target: d.trace.borrow=SourceLoc{at.file at.line at.col}
+ v=local_root_vid(sc.sm,target,owned=true)
+ if v==NO: return
+ if container: d.close_help=diag_timeline.CloseHelp.container
+ for c in sc.cleanups:
+  if c.kind==CK_RAII&&c.bind_vid==v&&c.p_n==0:
+   d.trace.owner=SourceLoc{c.fi c.ln c.col}
+   d.trace.cleanup=d.trace.owner
+   return
+ // Another argument or a chained call can close a different owner at this site.
+ if call.ival==0&&sc.sm.einfo[id].ty==T_VOID: d.trace.conflict=SourceLoc{}
+
 pkg borrowed_cleanup_msg(sp *pool.Pool,name str) str uses alloc mem:
  pool.join3(sp,"cleanup may also close borrowed owner '",name,"' (close only owned fields or take ownership)")
 

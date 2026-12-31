@@ -374,8 +374,7 @@ run_cleanups_checking_ret(sc *SCtx, from uint, snap *RetSnap, st *State) uses al
    v = snap.vids[i]
    if v < st.flags.len && (st.flags[v] & FL_CLOSED) != 0 { cl_v = v; break }
   if cl_v != NO:
-   nm = lname(sc, cl_v)
-   emit_e123(sc, snap.eid | (1 << 28), snap.fi, snap.ln, snap.col, trust { pool.join3(&sc.sm.ctx.sp, "returned value '", nm, "' is closed by 'defer'/'use' before returning") })
+   safety_cleanup_diag.result_closed(sc,snap,cl_v,from)
   else:
    if inv.own == NO && st.inv_own.len > 0:
     for i..snap.vids.len:
