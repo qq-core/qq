@@ -435,6 +435,9 @@ _defaults(live const *serve_inc.Live,limit uint,sites *map.U64Map) uses alloc:
   e=&ctx.exprs[old.idx]
   if old.moved(e)||e.s!=old.s: _=sites.remove((e.line<<32)|e.col)
 
+// Generated functions without declarations have no independent position map.
+pkg fixed_sites(f const *FnInfo) bool: f.decl==0&&f.line!=0&&!f.is_test
+
 // Only the previous graph's generated suffix can contain stale copies.
 // Recheck other nodes in a moved file, including source-bearing helpers
 // without their own statement or expression.
@@ -455,5 +458,5 @@ pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool use
   s=&ctx.stmts[i]
   if s.file==live.file&&s.line!=0: return false
  for f in live.sm.fns:
-  if f.file==live.file&&f.decl==0&&f.line!=0&&!f.is_test: return false
+  if f.file==live.file&&fixed_sites(&f): return false
  true

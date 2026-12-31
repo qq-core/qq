@@ -117,6 +117,24 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
  b=query_cache.error_syntax(fresh)
  _same(&a,&b)
 
+// One moved site in an unchanged body is enough to rule out replay.
+// Check direct calls here and leave nested expressions to stable_copies.
+_moved(a,b const *ast.Ctx,x,y ast.FnDecl) bool:
+ for i..x.body_n:
+  s=a.stmts[a.ids[x.body_s+i]]
+  t=b.stmts[b.ids[y.body_s+i]]
+  if s.line!=t.line||s.col!=t.col: return true
+  if s.kind!=ast.SK_DECL&&s.kind!=ast.SK_EXPR&&s.kind!=ast.SK_RETURN: continue
+  left=if s.kind==ast.SK_DECL: s.b else: s.a
+  right=if t.kind==ast.SK_DECL: t.b else: t.a
+  if left==ast.NO||right==ast.NO: continue
+  u=a.exprs[left]
+  if u.kind!=ast.EK_CALL: continue
+  v=b.exprs[right]
+  for j..u.ival:
+   if a.cargs[u.d+j].next!=b.cargs[v.d+j].next: return true
+ false
+
 // Reject edits that require a full check before decoding the previous graph.
 pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  use parsed=Parsed{ctx=ast.ctx_new()}
@@ -124,44 +142,50 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
  old=&parsed.ctx
  if old.errs!=0||prev>=old.mods.len: return false
  if blocked.len!=0&&old.fndecls.len!=blocked.len: return false
+ fixed=edits==none&&blocked.len!=0&&(blocked[0]&mod_cache_edit.FIXED)!=0
  a=old.mods[prev]
  b=ctx.mods[fi]
  if a.has_pkg!=b.has_pkg||a.decl_n!=b.decl_n: return false
  for i..a.decl_n:
   da=old.decls[a.decl_s+i]
   db=ctx.decls[b.decl_s+i]
+  if fixed&&(da.line!=db.line||da.col!=db.col): return false
   if !serve_inc_ast.same_decl_non_body(old,ctx,da,db): return false
   if da.kind==ast.DK_FN:
    fa=old.fndecls[da.a]
    fb=ctx.fndecls[db.a]
-   if serve_inc_ast.same_stmts(old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n): continue
-   if blocked.len!=0&&blocked[da.a]!=0: return false
+   if serve_inc_ast.same_stmts(old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n):
+    if fixed&&_moved(old,ctx,fa,fb): return false
+    continue
+   if blocked.len!=0&&(blocked[da.a]&~mod_cache_edit.FIXED)!=0: return false
    if serve_inc_ast.has_lambda_stmts(old,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(ctx,fb.body_s,fb.body_n):
     return false
  if e=edits: return _same_native_parse(old,ctx.files[fi].src,e,parsed.tokens[..])
  true
 
-_parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses alloc mem io:
- // The caller retains the loaded module record, including its name.
- toks=vec.new<tok.Tok>()
+// Reuse the same storage for the whole range. Each file gets a fresh lexer.
+_parse(ctx *ast.Ctx,mid uint,mods const []ast.Mod,targets const *Vec<uint>,
+ expected ?Counts=none) bool uses alloc mem io:
+ use toks=vec.new<tok.Tok>()
  use ind=vec.new<uint>()
- lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
- ix=prs.parse_module(ctx,"",mid,toks)
- if ctx.errs!=0||ix>=ctx.mods.len: return false
- old=ctx.mods[ix]
- if old.imp_s!=first||old.imp_n!=count: return false
- for i in first..first+count: ctx.imports[i].target=targets[i]
+ use scratch=prs.scratch_new()
+ for off,m in mods:
+  lex.Lexer{=ctx file=mid+off out=&toks indents=&ind}.scan()
+  ix=prs.ModuleInput{=ctx sc=&scratch file=mid+off toks=&toks}.parse("")
+  if ctx.errs!=0||ix>=ctx.mods.len: return false
+  old=ctx.mods[ix]
+  if old.imp_s!=m.imp_s||old.imp_n!=m.imp_n: return false
+  for i in m.imp_s..m.imp_s+m.imp_n: ctx.imports[i].target=targets[i]
+  if off==0:
+   if end=expected:
+    got=query_cache.counts(ctx)
+    if !_same(&got,&end): return false
  true
 
 Parser._suffix(ctx *ast.Ctx,mid uint,lo Counts,expected ?Counts=none) bool uses alloc mem io:
  ctx.mods.truncate(mid)
  for f in Counts.fields: f.ptr(ctx).truncate(f.get(lo))
- for i in mid..mods.len:
-  if !_parse(ctx,i,mods[i].imp_s,mods[i].imp_n,&targets): return false
-  if i==mid:
-   if end=expected:
-    got=query_cache.counts(ctx)
-    if !_same(&got,&end): return false
+ if !_parse(ctx,mid,mods[mid..],&targets,expected): return false
  ctx.mods.truncate(mid)
  query_cache.append_range(&ctx.mods,&mods,mid,mods.len)
  true
@@ -201,7 +225,7 @@ pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc me
  prefix.quiet=true
  prefix.files.extend_slice(ctx.files[..])
  _append_prefix(&prefix,ctx,lo)
- if !_parse(&prefix,file,ctx.mods[file].imp_s,ctx.mods[file].imp_n,&targets): return false
+ if !_parse(&prefix,file,ctx.mods[file..file+1],&targets): return false
  for f in Counts.fields:
   if f.ptr(&prefix).len!=f.get(hi): return false
   for i in f.get(lo)..f.get(hi): (*f.ptr(ctx))[i]=(*f.ptr(&prefix))[i]

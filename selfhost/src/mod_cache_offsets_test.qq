@@ -151,7 +151,7 @@ test "edits creating a type in an uncalled function skip graph restoration":
  trial.checkpoint("plain() uint: 2\nunused() uint:\n a byte[37]\n a.len\n",true)
  trial.checkpoint("plain() uint: 1\nunused() uint:\n a byte[37]\n a.len+1\n",false)
 
-Trial.checkpoint(edited str,accepted bool) uses io alloc mem:
+Trial.checkpoint(edited str,accepted bool,parsed ?query_cache.Counts=none) uses io alloc mem:
  if !live.ready:
   chk.check_into(&live.sm,false,false,false,0,base=&base)
   assert(live.sm.ctx.errs==0)
@@ -161,7 +161,10 @@ Trial.checkpoint(edited str,accepted bool) uses io alloc mem:
  use blocked=mod_cache_edit.blocks(&live.sm,&base)
  text=live.sm.ctx.files[0].src
  assert(mod_cache_restore.preflight(&fresh,0,text,blocked[..] as str,none)==accepted)
- assert(live.apply_loaded(&base,0,edited)==accepted)
+ applied=live.apply_loaded(&base,0,edited)
+ if limits=parsed:
+  assert(applied&&serve_inc_loc.stable_copies(&live,limits)==accepted)
+ else: assert(applied==accepted)
  live.revert()
 
 _check(prefix str) uses io alloc mem:
@@ -340,3 +343,23 @@ test "only an unused return length can change without a fresh check":
  a="sink(s str): _=s\nname() str:\n sink(\""
  arg="\")\n \"fixed\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
  _proof(join3(&pool,a,"ab",arg),join3(&pool,a,"a",arg),false,recheck=true)
+
+const _DROPS=r"
+struct Leaf: n uint
+Leaf.close(): n=0
+struct Pair: leaf Leaf
+get(x,y uint) uint: x+y
+keep() uint:
+ use v=Pair{leaf=Leaf{n=2}}
+ get(v.leaf.n,3)
+"
+
+test "a shifted argument in an unchanged call rules out restoring generated cleanup":
+ use sp=pool_new()
+ use ctx=ctx_new()
+ _parse(&ctx,join3(&sp,"first() uint: 1\n",_DROPS,"last() uint: 1\n"))
+ parsed=query_cache.counts(&ctx)
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.checkpoint(join3(&sp,"first() uint: 2\n",_DROPS,"last() uint: 1\n"),true,parsed)
+ trial.checkpoint(join3(&sp,"first() uint: 1\n",_DROPS,"last() uint: 10\n"),true,parsed)
+ trial.checkpoint(join3(&sp,"first() uint: 10\n",_DROPS,"last() uint: 1\n"),false,parsed)
