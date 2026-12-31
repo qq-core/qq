@@ -57,13 +57,19 @@ ExpCtx.in_scope(name str) bool:
  for i..scope.len { if scope[i] == name: return true }
  false
 
-ExpCtx.find_field(name str) uint:
- i = fenv.len
- while i > 0:
+// An inner index can hide an outer field and vice versa.
+ExpCtx._binding(name str) uint:
+ i=fenv.len
+ while i>0:
   i--
-  if fenv[i].var == name:
-   for j in fenv[i].scope_len..scope.len { if scope[j] == name: return NO }
+  if fenv[i].var==name||(fenv[i].has_idx&&fenv[i].idx_var==name):
+   for j in fenv[i].scope_len..scope.len {if scope[j]==name: return NO}
    return i
+ NO
+
+ExpCtx.find_field(name str) uint:
+ i=self._binding(name)
+ if i!=NO&&fenv[i].var==name: return i
  NO
 
 ExpCtx.field_visibility(ex Expr) ?bool:
@@ -75,12 +81,8 @@ ExpCtx.field_visibility(ex Expr) ?bool:
  fenv[i].is_pub
 
 ExpCtx.find_idx(name str) uint:
- i = fenv.len
- while i > 0:
-  i--
-  if fenv[i].has_idx && fenv[i].idx_var == name:
-   for j in fenv[i].scope_len..scope.len { if scope[j] == name: return NO }
-   return fenv[i].fidx
+ i=self._binding(name)
+ if i!=NO&&fenv[i].has_idx&&fenv[i].idx_var==name: return fenv[i].fidx
  NO
 
 ExpCtx.fresh(pfx str) str uses alloc mem:

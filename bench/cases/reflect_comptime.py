@@ -176,6 +176,18 @@ main():
  _ = probe("hi")
 """, must_contain=("bad str", ".qq:8:6:"),
            must_not_contain_re="missing_inner_should_be_pruned|missing_outer_should_be_pruned|E108"),
+    _check("binding_shadow_index", "err:E116", """struct Row: x uint
+main():
+ for i,f in Row.fields:
+  for i in Row.fields:
+   if i==0: assert(true)
+""", must_contain=("reflection field variable 'i'", ".qq:5:7:")),
+    _check("binding_shadow_field", "err:E109", """struct Row: x uint
+main():
+ for f in Row.fields:
+  for f,g in Row.fields:
+   _=f.index
+""", must_contain=("type 'uint'", "'index'", ".qq:5:8:")),
     _run("comptime_error_shadowed_fn", """comptime_error(s str): _ = s.len
 probe<T>() uint:
  n = 0

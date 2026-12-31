@@ -65,13 +65,16 @@ impl ExpCtx<'_> {
         PropSite::of(arena, base, self.subst)
     }
     pub fn in_scope(&self, name: &str) -> bool { self.scope.iter().any(|s| s == name) }
-    pub fn find_field(&self, name: &str) -> Option<&FieldBind> {
-        let fb = self.fenv.iter().rev().find(|b| b.var == name)?;
+    // An inner index can hide an outer field and vice versa.
+    fn binding(&self, name: &str) -> Option<&FieldBind> {
+        let fb = self.fenv.iter().rev().find(|b| b.var == name || b.idx_var.as_deref() == Some(name))?;
         (!self.scope[fb.scope_len..].iter().any(|s| s == name)).then_some(fb)
     }
+    pub fn find_field(&self, name: &str) -> Option<&FieldBind> {
+        self.binding(name).filter(|b| b.var == name)
+    }
     pub fn find_idx(&self, name: &str) -> Option<u64> {
-        let fb = self.fenv.iter().rev().find(|b| b.idx_var.as_deref() == Some(name))?;
-        (!self.scope[fb.scope_len..].iter().any(|s| s == name)).then_some(fb.fidx)
+        self.binding(name).filter(|b| b.idx_var.as_deref() == Some(name)).map(|b| b.fidx)
     }
     pub fn fresh(&mut self, pfx: &str) -> String { let id = self.gen_id; self.gen_id += 1; format!("{pfx}{id}") }
 }
