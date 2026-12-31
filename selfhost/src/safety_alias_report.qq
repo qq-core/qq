@@ -30,6 +30,32 @@ _direct(sc *SCtx,a,b PlaceBorrow,overlap_copy bool) bool:
  if (a.transfer && b.transfer) || (overlap_copy && a.grp==0 && b.grp==1): return false
  safety_glob.rk_matches(a.rk,b.rk) && _ap_overlap(sc,a.pid,b.pid)
 
+// A retained view can make one writer overlap several shared arguments.
+// Report two sites only when every possible conflict selects that pair.
+pkg unique_view_pair(sc *SCtx,id,start,i,j uint) bool:
+ end=sc.al_grps.len
+ first=NO;limit=0
+ for k in start..end:
+  row=sc.al_grps[k]
+  if !row.is_mut: continue
+  if row.transfer||!(row.grp in i,j): return false
+  if first==NO: first=k
+  elif row.grp!=sc.al_grps[first].grp: return false
+  limit=k+1
+ if first==NO: return false
+ // A local passed by value can carry a transfer even in a mutable row.
+ sm=sc.sm;call=sm.ctx.exprs[id];w=sc.al_grps[first].grp
+ arg=sm.ctx.cargs[call.d+w].val
+ if safety_util.is_local_expr(sm,arg)&&sc.sum.is_move_expr(sm,arg):
+  pt=view_coerce.view_param_type(sm,arg,call.a,safety_util.arg_to_param(sm,id,w))
+  if pt!=NO&&!view_coerce.borrow_view(sm,arg,pt): return false
+ for k in start..end:
+  other=sc.al_grps[k]
+  if other.grp in i,j: continue
+  for m in first..limit:
+   if _direct(sc,sc.al_grps[m],other,false): return false
+ true
+
 // Keep the existing result if a direct pair could precede or tie the replacement.
 // Split checking can record proof usage, so this check only reads the rows.
 _could_be_direct(sc *SCtx,gm,gn uint,best Hit) bool:

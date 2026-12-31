@@ -29,6 +29,14 @@ ARENA_MIXED = (
     ' consume(\n  s,\n  &pool,\n  &x,\n  &x)\n'
 )
 INDEX_WRITE = 'write(p *uint) uint { *p=7; *p }\n'
+RETAINED = """import std/vec
+keep(p const *Vec<str>,out *Vec<str>) uses alloc: out.push(p.get(0))
+add(a,b const []str,out *Vec<str>) uses alloc:
+ out.push(a[0])
+ out.push(b[0])
+run(p,q const *Vec<str>,out *Vec<str>) uses alloc:
+ keep(p,out)
+"""
 INDEX_LOCALS = 'f():\n a=[1,2]\n v=0\n'
 WRAPPER = 'import std/vec\nstruct Ctx: v vec.Vec<uint>\nstruct Holder: ctx *Ctx\n'
 VISIT = 'visit(dst *Ctx, h *Holder) uint: dst.v.len + h.ctx.v.len\n'
@@ -125,6 +133,14 @@ CASES = (
     Case("method_view_and_distinct_address",
          BUF_METHOD + BUF_PAIR + ' out=str.buf_new()\n s.put(b.as_str(), &out)\n'),
     Case("omitted_computed_default", DEFAULT + " set(&x,&x)\n", "x", (6, 9), (6, 6)),
+    Case("retained_view", RETAINED + " add(p.as_const_slice(),q.as_const_slice(),out)\n", "p", (8, 44), (8, 6)),
+    Case("retained_later", RETAINED + " add(q.as_const_slice(),p.as_const_slice(),out)\n", "p", (8, 44), (8, 25)),
+    Case("retained_named_writer_first", RETAINED + " add(out=out,b=q.as_const_slice(),a=p.as_const_slice())\n",
+         "p", (8, 37), (8, 10)),
+    Case("transfer_and_views",
+         'import std/str\ntake(x str.Buf,s,t str) byte uses alloc { x.close(); s[0]+t[0] }\n'
+         'f(t str) byte uses alloc:\n x=str.repeat("a",1)\n s=x.as_str()\n take(s=s,t=t,x=x)\n', "x", (6, 2)),
+    Case("retained_twice", RETAINED + " add(p.as_const_slice(),p.as_const_slice(),out)\n", "p", (8, 2)),
     Case("explicit_computed_operand", DEFAULT + " set(&x,&x,1+2)\n", "x", (6, 2)),
     Case("ambiguous_pair",
          "set3(a,b,c *uint):\n *a=1\n *b=2\n *c=3\nf():\n x=1\n set3(&x,&x,&x)\n",

@@ -88,9 +88,14 @@ impl Checker<'_> {
         {
             (a.value, b.value)
         } else {
-            // Only ordinary calls with a unique repeated local address get extra sites.
-            if recv.is_some() || !matches!(res, Some(ExprRes::Fn(_))) { return None; }
-            self.unique_direct_args(arena, args, sc, pair?)?
+            let (None, Some(ExprRes::Fn(f))) = (recv, res) else { return None };
+            let (i, j) = pair?;
+            let sole_writer = |w: usize| groups.iter().enumerate().all(|(k, g)| g.mutations.is_empty()
+                && g.arenas.is_empty() && g.borrows.iter().all(|(r, _, p, a)| if k == w { *a != Access::Transfer }
+                    else { *a == Access::Shared && (k == i || k == j || !groups[w].conflicts(r, p, *a)) }));
+            if args.len() == self.fns[f.0 as usize].params.len() && (sole_writer(i) || sole_writer(j)) {
+                (args[i].value, args[j].value)
+            } else { self.unique_direct_args(arena, args, sc, (i, j))? }
         };
         Self::ordered_sites(arena, (first, second), span)
     }

@@ -68,8 +68,9 @@ _sites(sc *SCtx, id,start,i,j uint, at SourceLoc, direct_only,indexed bool) ?Ope
   if first==NO: first=av
   elif second==NO: second=av
   else:
-   // Only ordinary calls with a unique repeated local address get extra sites.
    if rk!=RK_FN: return none
+   if direct_only&&n==call.ival&&i<j&&j<n&&safety_alias_report.unique_view_pair(sc,id,start,i,j):
+    return _ordered_sites(ctx,ctx.cargs[call.d+i].val,ctx.cargs[call.d+j].val,at)
    return _direct_sites(sc.sm,call.d,n,i,j,at)
  if second==NO: return none
  _ordered_sites(ctx,first,second,at)
