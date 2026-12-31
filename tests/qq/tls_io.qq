@@ -137,6 +137,41 @@ test "TLS polling queues one KeyUpdate response across fragmented control input"
  assert(server.read_record_deadline(&got,deadline)?==17&&got.as_str()=="new outbound keys")
  assert(server.rx.seq==1)
 
+test "TLS writes restore the socket mode across records and close on deadline":
+ use body=str.repeat("b",tls13.MAX_PLAINTEXT)
+ body.push("x")
+ for nb in [false,true]:
+  client,server=_pair()?
+  if nb: client.conn.set_nonblock(true)?
+  client.tx.seq=(1<<24)-2
+  server.rx.seq=client.tx.seq
+  client.write_all_deadline("",0)?
+  assert(client.tx.seq==server.rx.seq&&client.conn.nonblock==nb)
+  dl=net.deadline_after(5000)?
+  client.write_all_deadline(body.as_str(),dl)?
+  assert(client.conn.nonblock==nb&&client.tx.seq==1)
+  use got=str.buf_new()
+  assert(server.read_record_deadline(&got,dl)?==tls13.MAX_PLAINTEXT)
+  assert(server.read_record_deadline(&got,dl)?==1&&server.rx.seq==1)
+  assert(got.as_str()==body.as_str())
+  expired=false
+  client.write_all_deadline(body.as_str(),0) !net: expired=true
+  assert(expired&&client.fd()==-1&&!client.conn.nonblock)
+
+test "TLS closes a partial write when the next record cannot be sealed":
+ client,server=_pair()?
+ client.tx.seq=(1<<24)-2
+ server.rx.seq=client.tx.seq
+ // Like a raw record state, the sender can seal data but cannot derive the next keys.
+ client.tx.secret_len=0
+ use body=str.repeat("b",tls13.MAX_PLAINTEXT+1)
+ failed=false
+ dl=net.deadline_after(5000)?
+ client.write_all_deadline(body.as_str(),dl) !badlen: failed=true
+ assert(failed&&client.fd()==-1&&!client.conn.nonblock)
+ use got=str.buf_new()
+ assert(server.read_record_deadline(&got,dl)?==tls13.MAX_PLAINTEXT)
+
 test "TLS shutdown and KeyUpdate can cross at the last outgoing record":
  for reply_first in [false,true]:
   client,server=_pair()?
