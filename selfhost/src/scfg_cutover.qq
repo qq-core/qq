@@ -1,5 +1,6 @@
 /// Sole-checker `--safety-cfg-cutover` driver and v1 JSON evidence report.
 import scfg_inputs; import ast.*; import tys.*; import scfg_ir.*; import scfg_lower.*; import scfg_state.*; import scfg_solve.*; import scfg_sum.*; import scfg_sum_close.*
+import diag_buffer
 import safety_flags; import safety_util; import drop_plan; import pool; import std/vec; import std/str
 import scfg_global; import validate; import validate_facts; import validate_frame; import scfg_smoke; import scfg_sum_util
 
@@ -293,6 +294,16 @@ _promote_solved(
   if site.callee!=NO && sr.converged && d.primary.line!=0 && d.primary.file<sm.ctx.files.len && !safety_util.has_u(reported,site.callee):
    reported.push(site.callee)
 
+_emit_fn_failure(sm *Sema,fid uint,prefix str) uses alloc mem io:
+ f=sm.fns[fid]
+ loc=SourceLoc{f.file f.line f.col}
+ // Keep the view independent of the pool used by the display formatter.
+ use label=str.buf_from(f.name)
+ display=FnInfo{name=label.as_str() recv=f.recv is_test=f.is_test}
+ name=safety_util.fn_disp(sm,display)
+ msg=f"{prefix} '{name}'"
+ diag_buffer.emit(sm.ctx,"E122",loc.file,loc.line,loc.col,&msg)
+
 run(sm *Sema) CutoverReport uses alloc mem io:
  if sm.ctx.errs>0: return frontend_failed(sm.legacy_safety_runs)
  _init_ty_flags(sm)
@@ -349,8 +360,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
   cfg=lower_fn(sm,fid,&sum)
   if cfg.failed:
    rep.fns_failed++
-   msg=pool.join3(&sm.ctx.sp, "Safety CFG lowering failed for '", safety_util.fn_disp(sm, f), "'")
-   err_code(sm.ctx, "E122", f.file, f.line, f.col, msg)
+   _emit_fn_failure(sm,fid,"Safety CFG lowering failed for")
    cfg.close(); continue
   inputs.install(&cfg)
   sr=solve_with_inputs(sm, &cfg, &sum, &inputs)
@@ -358,8 +368,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
   if declared: rep.file_coverage[file].bodies_checked++
   if !sr.converged:
    rep.fns_unconverged++
-   msg=pool.join3(&sm.ctx.sp, "Safety CFG solver did not converge for '", safety_util.fn_disp(sm, f), "'")
-   err_code(sm.ctx, "E122", f.file, f.line, f.col, msg)
+   _emit_fn_failure(sm,fid,"Safety CFG solver did not converge for")
   _promote_solved(sm,&cfg,&sr,SourceLoc{f.file f.line f.col},&pending,&reported)
   sr.close(); cfg.close()
  // Keep the template diagnostic when no checked caller reported this instance.
@@ -392,3 +401,29 @@ emit_frontend_failed(as_json bool, sb *Buf) uses alloc:
   rep=frontend_failed(0)
   _format_fields(&rep,sb)
   sb.push(",\"global_coverage\":[],\"function_coverage\":[]}")
+
+_test_function_failure_cases(ctx *Ctx,prefixes const []str) uses alloc mem io:
+ use sm=sema_new(ctx)
+ sm.structs.push(SInfo{name="Thing"})
+ sm.structs.push(SInfo{name="Captures" invoke_plus_one=1})
+ sm.enums.push(EInfo{name="Choice"})
+ sm.fns.push(FnInfo{name="plain" recv=NO file=3 line=5 col=7})
+ sm.fns.push(FnInfo{name="check" recv=NO file=4 line=6 col=8 is_test=true})
+ sm.fns.push(FnInfo{name="method" recv=0 file=5 line=7 col=9})
+ sm.fns.push(FnInfo{name="select" recv=RECV_ENUM file=6 line=8 col=10})
+ sm.fns.push(FnInfo{name="invoke" recv=1 file=7 line=9 col=11})
+ for prefix in prefixes:
+  for fid..sm.fns.len: _emit_fn_failure(&sm,fid,prefix)
+
+test "function failure reporting preserves the display name and site":
+ use ctx=ctx_new()
+ ctx.quiet=true
+ prefixes str[2]=["Safety CFG lowering failed for","Safety CFG solver did not converge for"]
+ _test_function_failure_cases(&ctx,prefixes[..])
+ assert(ctx.errs==10&&ctx.diags.len==10)
+ names str[5]=["plain","test \"check\"","Thing.method","Choice.select","closure"]
+ for i..ctx.diags.len:
+  d=ctx.diags[i];fid=i%names.len
+  use expected=f"{prefixes[i/names.len]} '{names[fid]}'"
+  assert(d.msg==expected.as_str())
+  assert(d.code=="E122"&&d.file==3+fid&&d.line==5+fid&&d.col==7+fid)
