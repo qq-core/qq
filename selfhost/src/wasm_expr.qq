@@ -398,7 +398,9 @@ _emit_bin(g *WGen, eid uint, ex Expr, ty uint):
  if ve != NO { emit_val(g, ve, NO); if is32 { emit_wrap(g); i32c_u(&g.b, rk); wasm_enc.op(&g.b, _I32_ROTR); emit_zext32(g) } else { i64c(&g.b, rk); wasm_enc.op(&g.b, _I64_ROTR) }; return }
  lc = wasm_reg.const_u64(g.sm, ex.b); rc = wasm_reg.const_u64(g.sm, ex.c)
  if lc.ok && rc.ok && !((op == BO_DIV || op == BO_REM) && rc.v == 0) { i64c(&g.b, consts.eval_int_op(g.sm, op, lc.v, rc.v, cty)); return }
- if (op == BO_EQ || op == BO_NE) && ((rc.ok && rc.v == 0) || (lc.ok && lc.v == 0)) { emit_val(g, if rc.ok && rc.v == 0: ex.b else: ex.c, NO); wasm_enc.op(&g.b, I64_EQZ); if op == BO_NE { wasm_enc.op(&g.b, I32_EQZ) }; emit_zext32(g); return }
+ if (op in BO_EQ,BO_NE)&&((rc.ok&&rc.v==0)||(lc.ok&&lc.v==0)):
+  wasm_cond.emit_cond_i32(g,if rc.ok&&rc.v==0: ex.b else: ex.c,op==BO_EQ)
+  emit_zext32(g);return
  if (op in BO_MUL,BO_AND)&&(lc.ok||rc.ok):
   k=if rc.ok: rc.v else: lc.v
   value=if rc.ok: ex.b else: ex.c

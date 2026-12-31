@@ -55,17 +55,11 @@ emit_cond_i32(g *WGen, eid uint, neg bool) uses alloc mem:
     if neg: wasm_enc.op(&g.b, I32_EQZ)
     return
    eff = if neg: inv_cmp(op) else: op
-   if eff == BO_EQ || eff == BO_NE:
-    rc = const_u64(g.sm, ex.c); lc = const_u64(g.sm, ex.b)
-    if (rc.ok && rc.v == 0) || (lc.ok && lc.v == 0):
-     nz = if rc.ok && rc.v == 0: ex.b else: ex.c
-     if _try_ld_u8_i32(g, nz):
-      if eff == BO_EQ: wasm_enc.op(&g.b, I32_EQZ)
-      elif g.sm.einfo[nz].ty != T_BOOL { wasm_enc.op(&g.b, I32_EQZ); wasm_enc.op(&g.b, I32_EQZ) }
-      return
-     wasm_expr.emit_val(g, nz, NO); wasm_enc.op(&g.b, I64_EQZ)
-     if eff == BO_NE: wasm_enc.op(&g.b, I32_EQZ)
-     return
+   if eff in BO_EQ,BO_NE:
+    r=const_u64(g.sm,ex.c)
+    if r.ok&&r.v==0 {emit_cond_i32(g,ex.b,eff==BO_EQ);return}
+    l=const_u64(g.sm,ex.b)
+    if l.ok&&l.v==0 {emit_cond_i32(g,ex.c,eff==BO_EQ);return}
    wasm_expr.emit_val(g, ex.b, NO); wasm_expr.emit_val(g, ex.c, NO)
    emit_cmp_i32(g, eff, cty); return
  ct = g.sm.einfo[eid].ty
@@ -85,7 +79,9 @@ emit_cond_i32(g *WGen, eid uint, neg bool) uses alloc mem:
 _try_ld_u8_i32(g *WGen, eid uint) bool:
  ei = g.sm.einfo[eid]; t = g.sm.tys[ei.ty]
  if !(ei.ty == T_BOOL || (t.kind == K_INT && t.a == 8)): return false
- if (ei.rk == RK_FIELD && drop_temp.field_pending(g.sm, g.sm.ctx.exprs[eid].a).1 != NO) || (g.sm.ctx.exprs[eid].kind == EK_INDEX && drop_plan.pending_cf(g.sm, g.sm.ctx.exprs[eid].a) != NO): return false
+ ex=g.sm.ctx.exprs[eid]
+ if ex.kind==EK_CAST: return drop_temp.peel_addr_cast(g.sm,eid,ex.b)&&_try_ld_u8_i32(g,ex.b)
+ if (ei.rk==RK_FIELD&&drop_temp.field_pending(g.sm,ex.a).1!=NO)||(ex.kind==EK_INDEX&&drop_plan.pending_cf(g.sm,ex.a)!=NO): return false
  if !wasm_expr.is_addr(g, eid) || (ei.rk == RK_LOCAL && is_prom(g, ei.r1)) || (ei.rk == RK_SELF && g.self_wloc != NO): return false
  if ei.rk == RK_CONST || ei.rk == RK_ENUM_VAL || ei.rk == RK_SLICE_LEN || ei.rk == RK_ARRAY_LEN || ei.rk == RK_SLICE_PTR || (ei.rk == RK_CAPTURE && ei.r2 != 0): return false
  off = wasm_expr.emit_addr_i32_off(g, eid); mem_op(&g.b, I32_LD8_U, 0, off); true
