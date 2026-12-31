@@ -11,13 +11,19 @@ _RejectedJob.close() uses alloc sync:
  drops.close()
 _must_not_run(job _RejectedJob) uses alloc sync panic: trap()
 
-struct _PoolBlockArg: started,gate *sync.Atomic
+struct _PoolBlockArg: p const *sync.Pool,started,gate *sync.Atomic
 struct _PoolSubmitArg: p *sync.Pool,result *sync.Atomic
 struct _PoolCloseArg: p *sync.Pool,done *sync.Atomic
 struct _PoolFlagArg: p *sync.Pool,flag,wait_set,done *sync.Atomic
-_pool_close_probe_job(raw uint) uses mem sync:
+_pool_close_probe_job(raw uint) uses alloc mem sync panic:
  a=raw as *_PoolBlockArg;a.started.store(1)
  while a.gate.load()==0: _=0
+ // Open the gate with 1 for cleanup if setup fails.
+ if a.gate.load()==1: return
+ assert(a.p.is_closing())
+ calls=par.shared(sync.atomic(0))
+ par.for_each(a.p,17,calls.clone(),|lo,hi,c| {assert(lo==0&&hi==17);_=c.as_ref().inc()})
+ assert(calls.as_ref().load()==1&&calls.strong_count()==1)
 _pool_close_probe_noop(raw uint): _=raw
 _pool_close_probe_submit(raw uint) uses mem sync:
  a=raw as *_PoolSubmitArg
@@ -32,7 +38,7 @@ test "Pool.close wakes a submit blocked on a full queue":
  p=sync.pool_new(1)?
  started=sync.atomic(0);gate=sync.atomic(0)
  submitted=sync.atomic(0);closed=sync.atomic(0)
- ba=_PoolBlockArg{started=&started gate=&gate}
+ ba=_PoolBlockArg{p=&p started=&started gate=&gate}
  assert(p.submit(_pool_close_probe_job,(&ba) as uint))
  while started.load()==0: _=0
  for _..16: assert(p.try_submit(_pool_close_probe_noop,0))
@@ -46,7 +52,7 @@ test "Pool.close wakes a submit blocked on a full queue":
  start=time.now()
  while submitted.load()==0&&start.elapsed().ns<1_000_000_000: time.sleep_ms(1)
  rejected_while_blocked=submitted.load()==1&&closed.load()==0
- gate.store(1);_=ts.join();_=tc.join()
+ gate.store(if rejected_while_blocked: 2 else: 1);_=ts.join();_=tc.join()
  assert(blocked&&rejected_while_blocked&&closed.load()==1)
 
 test "Pool.close releases wait_flag callers":
