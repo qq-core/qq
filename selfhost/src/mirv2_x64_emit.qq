@@ -319,15 +319,19 @@ Code._factor(i,j uint) bool:
  y=m.code[j]
  x.op==ir.LIT&&y.op==ir.LIT&&x.ty==y.ty&&x.x==y.x
 
-// Both products must feed only this operation. The low and high
-// registers are free if no earlier input survives the join in either.
-Code._halves(id uint,b ir.Block) ?uint uses alloc:
+struct Product: join,reg uint
+
+// Both products must feed only this operation. Combine in the free
+// half before restoring the other. An immediate also needs R11.
+Code._halves(id uint,b ir.Block) ?Product uses alloc:
  if b.end-id<3||fold[id].reads!=1: return none
  other=id+1
  while other+1<b.end&&m.code[other].op==ir.LIT: other+=1
  k=other+1
- if k>=b.end||fold[other].reads!=1||fold[k].keep!=0: return none
+ if k>=b.end||fold[other].reads!=1: return none
  v=m.code[id]
+ keep=fold[k].keep as uint
+ if keep!=0&&fold[v.y].imm: return none
  w=m.code[other]
  if w.op==v.op||!(w.op in ir.MUL,ir.UMULH): return none
  join=m.code[k]
@@ -342,9 +346,9 @@ Code._halves(id uint,b ir.Block) ?uint uses alloc:
  else:
   reg=_read(v.y,id) else: return none
   y=reg
- if !mirv2_x64_word.high(&a,RDX,x,y,0): return none
- a.alu_rr(op,RAX,RDX)
- k
+ dst=if keep==1<<RAX: RDX else: RAX
+ if !mirv2_x64_word.high(&a,dst,x,y,keep,op): return none
+ Product{join=k reg=dst}
 
 // Start the sum in RAX only when the final operation needs no other register.
 Code._return_sum(id,dst uint,b ir.Block) bool uses alloc:
@@ -393,13 +397,14 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    a.mov_ri64(dst,v.x)
    continue
   if v.op in ir.MUL,ir.UMULH:
-   if join=_halves(id,b):
+   if product=_halves(id,b):
+    join=product.join
     if cond=_zero_branch(join,b): return _branch(i,cond,next,t)
     resume=join+1
     direct=t.kind==ir.RET&&t.value==join&&resume==b.end
     if !direct:
      result=_read(join,join) else: return false
-     a.mov_rr(result,RAX)
+     a.mov_rr(result,product.reg)
     continue
   if v.op in ir.MUL,ir.SHL:
    if address=_scaled(id,b.end):

@@ -4,7 +4,9 @@ import mir2/ir
 import mir2/types
 import x64_asm.*
 
-pkg high(a *Asm,dst,x,y,mask uint) bool uses alloc:
+// A combined product reads both halves before restoring a live register.
+// The restoring move leaves the flags for a following zero test.
+pkg high(a *Asm,dst,x,y,mask uint,combine uint=NO) bool uses alloc:
  if y==NO||popcnt(mask)>1: return false
  save=if mask==0: NO else: ctz(mask)
  if save!=NO: a.mov_rr(R11,save)
@@ -12,7 +14,8 @@ pkg high(a *Asm,dst,x,y,mask uint) bool uses alloc:
  else:
   a.mov_rr(RAX,x)
   a.mul(y)
- a.mov_rr(dst,RDX)
+ if combine==NO: a.mov_rr(dst,RDX)
+ else: a.alu_rr(combine,dst,if dst==RAX: RDX else: RAX)
  if save!=NO: a.mov_rr(save,R11)
  true
 
