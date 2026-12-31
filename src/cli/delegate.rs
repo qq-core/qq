@@ -3,12 +3,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-pub(super) fn is_wasm_test_target(t: &str) -> bool {
-    matches!(t, "wasm32" | "wasm" | "web" | "wasm-web")
+pub(super) fn is_delegated_test_target(t: &str) -> bool {
+    matches!(
+        t,
+        "wasm32" | "wasm" | "web" | "wasm-web"
+            | "aarch64" | "aarch64-darwin" | "arm64" | "macho" | "fast"
+            | "aarch64-linux" | "arm64-linux" | "x86_64-linux" | "x64-linux"
+            | "x86_64-windows" | "x64-windows" | "pe" | "riscv64-linux" | "rv64-linux"
+    )
 }
 
 fn is_delegated_target(t: &str) -> bool {
-    is_wasm_test_target(t)
+    is_delegated_test_target(t)
         || t.starts_with("x86_64-")
         || t.starts_with("x64-")
         || t.starts_with("linux-")
@@ -16,16 +22,9 @@ fn is_delegated_target(t: &str) -> bool {
             t,
             "elf64"
                 | "x86_64"
-                | "pe"
                 | "win64"
                 | "windows-x64"
-                | "aarch64-linux"
-                | "arm64-linux"
                 | "wasm32-wasi"
-                | "aarch64"
-                | "arm64"
-                | "macho"
-                | "fast"
                 | "aarch64-macos"
                 | "aarch64-raw"
                 | "raw"
@@ -33,8 +32,6 @@ fn is_delegated_target(t: &str) -> bool {
                 | "so"
                 | "dll"
                 | "staticlib"
-                | "riscv64-linux"
-                | "rv64-linux"
                 | "riscv64-raw"
                 | "rv64-raw"
                 | "riscv32-raw"
@@ -43,35 +40,42 @@ fn is_delegated_target(t: &str) -> bool {
 }
 
 pub(super) fn has_delegated_target(args: &[String]) -> bool {
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(arg) = flags.next() {
+        match arg {
             "--" => break,
-            "-t" | "--target" => {
-                if args.get(i + 1).is_some_and(|t| is_delegated_target(t)) {
-                    return true;
-                }
-                i += 2;
-                continue;
+            "-o" | "--header" | "--export" | "--stack-limit" | "-L" | "-l" => {
+                flags.next();
             }
-            s if s.starts_with("-t=") || s.starts_with("--target=") => {
-                if let Some((_, t)) = s.split_once('=')
-                    && is_delegated_target(t)
-                {
-                    return true;
-                }
-            }
-            "--verify-output" | "--receipt" | "--strict-borrows" | "--interleave" => return true,
-            s if s.starts_with("--receipt=") || s.starts_with("--interleave=") => return true,
-            "-o" | "--header" | "--export" => {
-                i += 2;
-                continue;
-            }
+            "--verify-output" | "--receipt" | "--strict-borrows" | "--interleave"
+            | "--profile" | "--strip-traps" | "--mir" | "--emit-header" | "--emit-def" | "--wasm-simd" => return true,
+            s if s.starts_with("--receipt=") || s.starts_with("--interleave=")
+                || s.starts_with("--emit-header=") || s.starts_with("--emit-def=") => return true,
+            _ if target_arg(arg, &mut flags).is_some_and(is_delegated_target) => return true,
             _ => {}
         }
-        i += 1;
     }
     false
+}
+
+pub(super) fn target_arg<'a>(arg: &'a str, flags: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    match arg {
+        "-t" | "--target" => flags.next(),
+        _ => arg.strip_prefix("-t=").or_else(|| arg.strip_prefix("--target=")),
+    }
+}
+
+#[test]
+fn delegate_build_options_only_in_option_position() {
+    for option in [
+        "--profile", "--strip-traps", "--mir", "--emit-header", "--emit-header=out.h",
+        "--emit-def", "--emit-def=out.def", "--wasm-simd",
+    ] {
+        assert!(has_delegated_target(&["main.qq".into(), option.into()]), "{option}");
+        for operand in ["-o", "--header", "--export", "--stack-limit", "-L", "-l", "-t", "--target", "--"] {
+            assert!(!has_delegated_target(&[operand.into(), option.into()]), "{operand} {option}");
+        }
+    }
 }
 
 #[test]

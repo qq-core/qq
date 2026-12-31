@@ -19,7 +19,7 @@ use crate::interp;
 use crate::mir::MirProgram;
 use crate::span::json_esc;
 use crate::types::FnId;
-use delegate::{delegate_selfhost, has_delegated_target, is_wasm_test_target};
+use delegate::{delegate_selfhost, has_delegated_target};
 use loader::{CompileOpts, Timings, compile_mir, finish_run, resolve_input_files};
 pub use loader::{load_and_check, load_and_check_opts_std};
 use std::io::{self, Write};

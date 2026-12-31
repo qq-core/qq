@@ -147,33 +147,19 @@ fn test_failure(mir: &MirProgram, r: &interp::RunResult) -> Option<String> {
 
 // A test filter or linker operand may look like a flag.
 pub(super) fn should_delegate(args: &[String]) -> bool {
+    use super::delegate::{is_delegated_test_target, target_arg};
     let mut flags = args.iter().map(String::as_str);
     while let Some(arg) = flags.next() {
         match arg {
             "--workspace" | "--affected" | "--trace" | "--strict-borrows" | "--interleave" | "--doc" => return true,
-            "--coverage" | "--min-coverage" | "--lcov" => return true,
+            "--coverage" | "--min-coverage" | "--lcov" | "--wasm-simd" | "--verify-output" => return true,
             s if s.starts_with("--interleave=") => return true,
             s if s.starts_with("--min-coverage=") || s.starts_with("--lcov=") => return true,
             "--" => break,
             "-k" | "--filter" | "-L" | "-l" => {
                 flags.next();
             }
-            "-t" | "--target" => {
-                let Some(target) = flags.next() else { break };
-                if super::is_wasm_test_target(target)
-                    || matches!(target, "aarch64" | "arm64" | "macho" | "fast" | "aarch64-linux" | "arm64-linux" | "x86_64-linux" | "x64-linux")
-                {
-                    return true;
-                }
-            }
-            s if s.starts_with("-t=") || s.starts_with("--target=") => {
-                if let Some((_, target)) = s.split_once('=')
-                    && (super::is_wasm_test_target(target)
-                        || matches!(target, "aarch64" | "arm64" | "macho" | "fast" | "aarch64-linux" | "arm64-linux" | "x86_64-linux" | "x64-linux"))
-                {
-                    return true;
-                }
-            }
+            _ if target_arg(arg, &mut flags).is_some_and(is_delegated_test_target) => return true,
             _ => {}
         }
     }
@@ -181,8 +167,10 @@ pub(super) fn should_delegate(args: &[String]) -> bool {
 }
 
 #[test]
-fn delegate_coverage_options() {
-    for option in ["--coverage", "--min-coverage", "--min-coverage=0", "--lcov", "--lcov=a.info"] {
+fn delegate_test_options() {
+    for option in [
+        "--wasm-simd", "--verify-output", "--coverage", "--min-coverage", "--min-coverage=0", "--lcov", "--lcov=a.info",
+    ] {
         assert!(should_delegate(&["main.qq".into(), option.into()]));
         for operand in ["-k", "--filter", "-L", "-l", "-t", "--target", "--"] {
             assert!(!should_delegate(&[operand.into(), option.into()]), "{operand} {option}");
@@ -200,10 +188,15 @@ fn delegate_documentation_tests() {
 }
 
 #[test]
-fn delegate_wasm_tests() {
-    for t in ["wasm32", "wasm", "web", "wasm-web"] {
+fn delegate_test_targets() {
+    for t in [
+        "wasm32", "wasm", "web", "wasm-web", "riscv64-linux", "rv64-linux",
+        "aarch64-darwin", "x86_64-windows", "x64-windows", "pe",
+    ] {
         assert!(should_delegate(&["-t".into(), t.into()]));
         assert!(should_delegate(&["--target".into(), t.into()]));
+        assert!(should_delegate(&[format!("-t={t}")]));
+        assert!(should_delegate(&[format!("--target={t}")]));
         assert!(!should_delegate(&["-k".into(), "-t".into(), t.into()]));
         assert!(!should_delegate(&["--".into(), "-t".into(), t.into()]));
     }
