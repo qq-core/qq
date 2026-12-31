@@ -319,7 +319,12 @@ impl Checker<'_> {
     pub(super) fn check_closed_field(&mut self, arena: &Arena, id: ExprId, sc: &mut SCtx, st: &State) {
         if !st.closed_paths.is_empty() && let Some((v, path)) = self.extract_var_path(arena, id, sc)
             && !path.is_empty() && !st.closed.contains(&v) && st.is_path_closed(v, &path) {
-            self.emit_e123(sc, id, arena.get_expr(id).1, format!("use of closed field '{}{path}'", sc.name_of(v)));
+            let (id, path) = if let Expr::Field { base, .. } = arena.get_expr(id).0
+                && matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }))
+                && let Some((owner, receiver)) = self.extract_var_path(arena, *base, sc)
+                && owner == v && !receiver.is_empty() { (*base, receiver) } else { (id, path) };
+            let kind = if matches!(arena.get_expr(id).0, Expr::Index { .. }) { "element" } else { "field" };
+            self.emit_e123(sc, id, arena.get_expr(id).1, format!("use of closed {kind} '{}{path}'", sc.name_of(v)));
         }
     }
 

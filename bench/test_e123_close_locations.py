@@ -25,6 +25,24 @@ def partial(line, col, owner, site=None):
 
 
 CASES = (
+    ("closed-receiver", PAIR + """Handle.get() uint: n
+probe(p *Pair) uint:
+ p.a.close()
+ p.a.get()
+""", ((7, 2, "E123", "use of closed field 'p.a'", None),)),
+    ("closed-index-receiver", HANDLE + """Handle.get() uint: n
+struct Group: a [2]Handle
+probe(p *Group) uint:
+ p.a[1].close()
+ p.a[1].get()
+""", ((7, 2, "E123", "use of closed element 'p.a[1]'", None),)),
+    ("closed-function-field", """struct Callback: get fn() uint
+Callback.close(): _=get
+struct Target: a Callback
+probe(p *Target) uint:
+ p.a.close()
+ p.a.get()
+""", ((6, 2, "E123", "use of closed field 'p.a.get'", None),)),
     ("stdlib-field", """import std/str
 struct Pair: a,b str.Buf
 probe(p Pair) uses alloc:
