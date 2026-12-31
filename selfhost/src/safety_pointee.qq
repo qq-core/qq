@@ -206,8 +206,8 @@ affect_pointers(sc *SCtx,st *State,target,cid,fi,ln,col uint,kd str) uses alloc 
      v=r.base
      if v==NO {missing=true;continue}
      if v==root.vid: continue
-     ct=r.via.pid!=0&&_elem_ct_owner(sc,v)
-     if (r.via.pid==0||ct)&&_reject_elem_close(sc,cid,ei.ty,v,fi,ln,col,kd,ct,false,ct): return
+     ct=r.via.pid!=0&&_elem_ct_owner(sc,v);check_owner=ct||safety_glob.is_global_owner(v)
+     if (r.via.pid==0||check_owner)&&_reject_elem_close(sc,cid,ei.ty,v,fi,ln,col,kd,check_owner,suffix.len!=0,ct): return
      dup=false
      for a in unique {if a.base==v&&a.via.pid==r.via.pid {dup=true;break}}
      if dup: continue
