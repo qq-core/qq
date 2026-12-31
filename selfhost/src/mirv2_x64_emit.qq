@@ -35,14 +35,15 @@ _condition(op byte,signed bool) ?uint:
   ir.GE: if signed: CC_GE else: CC_AE
   _: none
 
-struct Operand: imm bool,reads byte
+struct Operand: imm bool,reads,keep byte
 
 Operand._read():
  if reads<2: reads+=1
 
 // Only right operands can become immediates. Call arguments and
 // terminator reads always need the original value in a register.
-_operands(m const *ir.Mir) Vec<Operand> uses alloc:
+_operands(m const *ir.Mir,plan const *regalloc.Plan) Vec<Operand> uses alloc:
+ high=false
  use fold=vec.filled(m.code.len,Operand{})
  for id,v in m.code:
   if v.op==ir.LIT: fold[id].imm=x64_opt.fits_i32(v.x)
@@ -50,10 +51,55 @@ _operands(m const *ir.Mir) Vec<Operand> uses alloc:
    fold[v.x].imm=false
    fold[v.x]._read()
    if v.op!=ir.INT_CAST: fold[v.y]._read()
+   if v.op==ir.UMULH:
+    high=true
+    fold[v.y].imm=false
  for b in m.blocks:
   if b.term.kind!=ir.JUMP: fold[b.term.value]=Operand{}
  for id in m.args: fold[id]=Operand{}
+ if high: _live(m,plan,fold[..])
  fold.take()
+
+// MUL reads both operands before writing RDX and RAX. Walk each
+// closed block backwards to find which of those writes need a save.
+_mask(plan const *regalloc.Plan,id uint) uint:
+ h=plan.home_at(id,id)
+ if h.kind!=.gp: return 0
+ reg=_gp(h.index)
+ if reg in RAX,RDX: (1 as uint)<<reg else: 0
+
+_live(m const *ir.Mir,plan const *regalloc.Plan,fold []Operand):
+ for b in m.blocks:
+  t=b.term
+  mask=if t.kind==ir.JUMP: 0 else: _mask(plan,t.value)
+  for arm..ir.successor_count(t):
+   edge=m.successor(t,arm)
+   for i in edge.first..edge.first+edge.count: mask|=_mask(plan,m.args[i])
+  id=b.end
+  while id>b.first+b.params:
+   id-=1
+   v=m.code[id]
+   mask&=~_mask(plan,id)
+   if v.op==ir.UMULH: fold[id].keep=mask as byte
+   if v.op==ir.LIT: continue
+   if v.op==ir.CALL:
+    args=m.calls[v.x].args
+    for i in args.first..args.first+args.count: mask|=_mask(plan,m.args[i])
+   else:
+    mask|=_mask(plan,v.x)
+    if v.op!=ir.INT_CAST&&!fold[v.y].imm: mask|=_mask(plan,v.y)
+
+_high(a *Asm,dst,x,y,mask uint) bool uses alloc:
+ if y==NO||popcnt(mask)>1: return false
+ save=if mask==0: NO else: ctz(mask)
+ if save!=NO: a.mov_rr(R11,save)
+ if y==RAX: a.mul(x)
+ else:
+  a.mov_rr(RAX,x)
+  a.mul(y)
+ a.mov_rr(dst,RDX)
+ if save!=NO: a.mov_rr(save,R11)
+ true
 
 _alu(op byte) ?uint:
  match op:
@@ -317,6 +363,9 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
   else:
    reg=_read(v.y,id) else: return false
    y=reg
+  if v.op==ir.UMULH:
+   if !_high(&a,dst,x,y,fold[id].keep as uint): return false
+   continue
   if v.op==ir.BIT_AND:
    if cond=_mask_branch(id,b):
     if y!=NO: a.test_(x,y)
@@ -366,7 +415,7 @@ pkg emit(m const *ir.Mir,fid uint) ?Body uses alloc:
   file.gp.regs|=file.gp.preserved
  use plan=regalloc.scalar_homes(m,file) else: return none
  if plan.words!=0||plan.saves.len!=0: return none
- use c=Code{=m plan=&plan fold=_operands(m) copies=edge_transfer.prepare(&plan)}
+ use c=Code{=m plan=&plan fold=_operands(m,&plan) copies=edge_transfer.prepare(&plan)}
  if !c._entry(): return none
  // Put a single-block loop body immediately before its test. The entry
  // jumps to the test and the backedge then needs just a conditional jump.

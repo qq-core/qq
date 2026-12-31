@@ -313,3 +313,12 @@ test "MirV2 excludes boolean conversions from word reinterpretation":
   assert(verify.check_body(&m,&table,0)==none)
   use out=ir.Mir{}
   assert(mirv2_native_ssa.promote(&m,&table,0,&out,word_casts=true)==(ty==types.I64))
+
+test "MirV2 preserves the third input across a high word product and keeps a literal multiplier":
+ _choose(r"mix(x,y,z uint) uint:
+ h=umulh(x+y,x^y)
+ (umulh(h+y,17)^z)+h
+main() uses io:
+ f fn(uint,uint,uint) uint=mix
+ print_u(f(arg(1).len-1,arg(2).len+9,arg(3).len))
+",1)

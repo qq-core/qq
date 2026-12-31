@@ -88,18 +88,20 @@ _emit(body const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
   if f.kind!=FX_FN||f.a!=fixes[i].a: return none
  code=out.code.as_str()
  if code.len>=text.len&&code!=text: return none
- if !mir_bridge.scalar(text,code)&&(fixes.len!=0||!_local_clear(text,code)): return none
+ if !mir_bridge.scalar(text,code)&&(fixes.len!=0||!_scalar_leaf(text,code)): return none
  Body{=fid code=out.code.take() fixes=out.fixes.take()}
 
 // The direct emitter clears 16 to 64 bytes of local storage with XORPS
-// followed by stores from XMM0. Permit that sequence in a leaf without
-// discarding vector arithmetic or adding unconditional loop jumps.
-_local_clear(text,code str) bool:
+// followed by stores from XMM0. Keep vector arithmetic and reciprocal
+// multiplies. Only a checked high product can emit a matching MUL.
+_scalar_leaf(text,code str) bool:
  off=0
  cleared=false
+ products=0
  while off<text.len:
   d=verify_x64_decode.decode(text.ptr,off,text.len)
-  if !d.ok||d.len==0||d.kind==XK_MUL: return false
+  if !d.ok||d.len==0: return false
+  if d.kind==XK_MUL: products+=1
   start=off
   off+=d.len
   if d.xmask==0||d.kind==XK_XMM_LOAD: continue
@@ -110,10 +112,13 @@ _local_clear(text,code str) bool:
   if !store.mem_write||store.mem_indexed||store.imm!=0||!(store.mem_width in 8,16): return false
   off+=store.len
   cleared=true
- if !cleared: return false
+ if !cleared&&products==0: return false
  off=0
  while off<code.len:
   d=verify_x64_decode.decode(code.ptr,off,code.len)
   if !d.ok||d.len==0||d.kind==XK_JMP&&d.imm<=0-(d.len as int): return false
+  if d.kind==XK_MUL:
+   if products==0: return false
+   products-=1
   off+=d.len
- true
+ products==0
