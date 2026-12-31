@@ -1,7 +1,7 @@
 /// May-write paths relative to the inline storage of an explicit pointer parameter.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
 import scfg_sum_copies: CopyTable,mutable_record_param
-import scfg_typed_path: ScfgTypedPath,typed_expr_place,typed_place_select
+import scfg_typed_path: ScfgTypedPath,ScfgTypedPlace,typed_expr_place,typed_place_select,typed_place_unknown
 import view_coerce
 import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
 
@@ -64,7 +64,7 @@ pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
  i=_row(&sum.field_writes,fid,slot)
  if i==0: FieldWrites{} else: sum.field_writes.rows[i-1].writes
 
-_plain_store(sm *Sema,ty uint) bool:
+pkg plain_store(sm *Sema,ty uint) bool:
  ty!=T_ERR&&ty<sm.tys.len&&!is_move_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_view_ty(sm,ty)
 
 // A slice observes the inline fields of each element, including nested records.
@@ -75,26 +75,29 @@ pkg indexed_storage(sm *Sema,id uint) bool:
 // A direct write covers the array containing its first index. An address
 // passed to a callee must still describe an exact field before composition.
 _store_base(sm *Sema,id uint) uint:
- if !_plain_store(sm,sm.einfo[id].ty): return NO
+ if !plain_store(sm,sm.einfo[id].ty): return NO
  cur=view_coerce.field_root(sm,id)
  while cur<sm.einfo.len&&sm.ctx.exprs[cur].kind==EK_INDEX:
   ex=sm.ctx.exprs[cur]
   if ex.flag||ex.a>=sm.einfo.len: return NO
   id=view_coerce.slice_source(sm,ex.a)
   ty=sm.einfo[id].ty
-  if !_plain_store(sm,ty)||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[cur].ty: return NO
+  if !plain_store(sm,ty)||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[cur].ty: return NO
   cur=view_coerce.field_root(sm,id)
  id
+
+pkg write_place(sm *Sema,fid,expr uint,store bool) ScfgTypedPlace:
+ if store:
+  expr=_store_base(sm,expr)
+  if expr==NO: return typed_place_unknown()
+ place=typed_expr_place(sm,fid,expr)
+ // The callee loads its pointer once. An explicit address cancels that load.
+ if store: place else: typed_place_select(place,ScfgTypedPath{loads=1 len=1})
 
 _paths(sm *Sema,fid,expr,slot uint,store bool,callee FieldWrites) FieldWrites:
  out=FieldWrites{}
  if expr>=sm.einfo.len||(!store&&callee.len==0): return out
- if store:
-  expr=_store_base(sm,expr)
-  if expr==NO: return out
- place=typed_expr_place(sm,fid,expr)
- // The callee loads its pointer once. An explicit address cancels that load.
- if !store: place=typed_place_select(place,ScfgTypedPath{loads=1 len=1})
+ place=write_place(sm,fid,expr,store)
  if place.slot!=slot||place.local!=slot-1||place.address||place.path.unknown||place.path.loads!=1: return out
  if store: _=out.push(place.path.key)
  else:

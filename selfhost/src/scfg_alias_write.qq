@@ -2,6 +2,66 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_alias.*;import scfg_alias_proof;import scfg_reach;import scfg_table;import safety_util;import std/vec
 
+import scfg_alias_read_fields: Access,pending_rhs
+import scfg_typed_path: typed_expr_place
+import scfg_sum_field_writes: write_place,plain_store
+import scfg_ops: incoming_parameter
+import scfg_reservation
+
+struct Forwarded: scope,local,key uint
+
+_inline_key(sm *Sema,fid,id uint) uint:
+ p=typed_expr_place(sm,fid,id,inline_fields=true)
+ if p.local==NO||p.address||p.path.unknown||p.path.loads!=(if p.slot==NO: 0 else: 1): return NO
+ if !plain_store(sm,sm.einfo[id].ty): return NO
+ project_write(local_root_key(sm,fid,p.local),p.path.key)
+
+_root_argument(sm *Sema,cfg const *Scfg,st const *ScfgState,id,root uint) uint:
+ ty=sm.einfo[id].ty
+ if !sm.is_ptr(ty)||!plain_store(sm,sm.tys[ty].a): return NO
+ arg=sm.ctx.exprs[id]
+ if arg.kind==EK_ADDROF:
+  key=_inline_key(sm,cfg.fn_id,arg.a)
+  if key_root_kind(key)==SC_ROOT_LOCAL&&key_root_only(key)==root: return key
+ elif expr_place_key(sm,cfg.fn_id,id)==root&&incoming_parameter(sm,cfg,st,id,root): return root
+ NO
+
+// Local numbers belong to a single call. Resolve a forwarded argument
+// in the caller's scope before installing it in the callee's scope.
+_binding_key(sm *Sema,fid uint,a Access,roots const *Vec<Forwarded>) uint:
+ p=write_place(sm,fid,a.expr,a.local==0)
+ if p.local==NO||p.address||p.path.unknown||p.path.loads!=1: return NO
+ for r in *roots:
+  if r.scope==a.scope&&r.local==p.local: return project_write(r.key,p.path.key)
+ NO
+
+pkg pending_disjoint(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ dst const *ScfgPlace,key,rhs uint,writes const *Vec<uint>) bool uses alloc:
+ last=cfg.projections[dst.projection_s+dst.projection_n-1]
+ if last.kind!=SC_PROJ_FIELD||last.origin_expr>=sm.einfo.len: return false
+ root=key_root_only(key)
+ // A direct scalar field on an incoming pointer has its own reservation rules.
+ if dst.root_kind==SC_ROOT_PARAM&&dst.projection_n==1&&is_scalar_ty(sm,sm.einfo[last.origin_expr].ty):
+  return writes.len==1&&(*writes)[0]==root&&scfg_reservation.scalar_store(sm,cfg,st,dst,root,rhs)
+ if st.saturated||!sum.converged||saturated_path(key)||_inline_key(sm,cfg.fn_id,last.origin_expr)!=key: return false
+ for w in *writes: if key_root_only(w)!=root||saturated_path(w): return false
+ use paths=vec.new<Access>()
+ if !pending_rhs(sm,sum,rhs,&paths): return false
+ use roots=vec.new<Forwarded>()
+ found=false
+ for a in paths:
+  if a.src!=NO||a.outer!=0||a.base!=0: return false
+  if a.local==0&&!a.store: continue
+  // Rebinding a local can change a previous write on the next iteration.
+  if a.scope==a.dest&&a.local!=0: return false
+  target=if a.scope==0: _root_argument(sm,cfg,st,a.expr,root) else: _binding_key(sm,cfg.fn_id,a,&roots)
+  if target==NO||saturated_path(target): return false
+  if a.local!=0: roots.push(Forwarded{a.dest a.local-1 target})
+  else:
+   if keys_overlap(key,target): return false
+   found=true
+ found
+
 _record_write(out *Vec<uint>,key,fields uint) uses alloc:
  if key==NO: return
  if fields==0 {out.push(key);return}

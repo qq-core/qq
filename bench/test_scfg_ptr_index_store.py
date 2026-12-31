@@ -123,8 +123,35 @@ update(pair *Pair) uint uses mem state:
             yield f"projected_scalar_{label}_{owner}", source, expected
 
 
+def pending_field_cases():
+    # Reading the reserved field is allowed until the assignment takes effect.
+    fields = "struct Cell: x,y uint\nstruct Pair: a,b Cell\n"
+    setup = "run() uint:\n v=Pair{}\n"
+    work = "work(p *Pair) uint:\n edit(&p.a)\n p.b=Cell{}\n p.a.x\n"
+    for field in ("x", "y"):
+        helper = fields + f"edit(q *Cell): q.{field}=1\n" + work
+        src = helper + setup + " v.a.x=work(&v)\n v.a.x\n"
+        yield f"pending_{field}", src, [("E132", len(src.splitlines()) - 1, 2)] if field == "x" else []
+        if field == "y":
+            # An active mutable argument also conflicts with a read.
+            store = "store(x *uint,n uint) uint:\n *x=n\n n\n"
+            live = helper + store + setup + " store(&v.a.x,work(&v))\n"
+            yield "pending_live", live, [("E132", len(live.splitlines()), 2)]
+            same = "same(p *Pair) uint:\n p.a.x=2\n 0\n"
+            deep = helper + same + setup + " v.a.x=work(&v)+(same(&v)" + "+1" * 16 + ")\n v.a.x\n"
+            yield "pending_deep", deep, [("E132", len(deep.splitlines()) - 1, 2)]
+    for field in ("a", "b"):
+        parent = fields + f"work(p *Pair) uint:\n p.{field}=Cell{{}}\n 7\n"
+        src = parent + "run(v *Pair) uint:\n v.a.x=work(v)\n v.a.x\n"
+        yield f"pending_parent_{field}", src, [("E132", len(src.splitlines()) - 1, 2)] if field == "a" else []
+    loop = "work(p *Pair) uint:\n p.b=Cell{}\n t=Pair{}\n q=&t\n i=0\n while i<2:\n  q.a.x=1\n  q=p\n  i++\n 3\n"
+    src = fields + loop + setup + " v.a.x=work(&v)\n v.a.x\n"
+    yield "pending_loop", src, [("E132", len(src.splitlines()) - 1, 2)]
+
+
 def cases(*, selfhost_only=False):
     if selfhost_only:
+        yield from pending_field_cases()
         yield from projected_scalar_cases()
     yield from assignment_cases()
     yield from offset_cases()

@@ -117,6 +117,12 @@ _arms(w *Scan,id,s,n uint,tail uint=0) bool uses alloc:
   if !_arm(w,arm.b_s,arm.b_n,tail=tail): return false
  true
 
+// A pending assignment can use the writes alone, but every operand
+// and every called body must be covered by the same bounded walk.
+pkg pending_rhs(sm *Sema,sum const *ScfgSum,id uint,paths *Vec<Access>) bool uses alloc:
+ scan=Scan{=sm =sum =paths formal=NO remaining=256}
+ _expr(&scan,id)
+
 // Resolve a single captured call. A join of several environments keeps
 // the conservative result for the whole call.
 _invoked(sm *Sema,b *Bindings,index uint) uint uses alloc:
@@ -155,12 +161,14 @@ _helper_access(w *Scan,id uint) bool uses alloc:
  if !_body_ready(sm,fid,n+hidden)||sm.fns[fid].recv!=NO: return false
  cs=w.sum.fns[fid]
  if cs.ret_all||cs.glob_all||(cs.glob_p|cs.glob_mut|cs.invoke_p|cs.close_p|cs.reset_p)!=0: return false
+ if w.bindings==none&&(cs.has_defer||cs.has_cleanup_or_dispatch||cs.is_arena||cs.close_borrow!=0): return false
  w.scopes++;dest=w.scopes
  for i..n:
   arg=w.sm.ctx.cargs[ex.d+i].val
   if !_expr(w,arg,operand=true): return false
   formal=safety_util.arg_to_param(w.sm,id,i)
   if formal>=n: return false
+  if w.bindings==none&&w.sm.einfo[arg].ty!=w.sm.fparams[w.sm.fns[fid].par_s+formal].ty: return false
   if is_view_ty(w.sm,w.sm.einfo[arg].ty):
    paths=w.paths else return false
    paths.push(Access{base=w.base expr=arg src=NO local=formal+hidden+1 scope=w.scope dest=dest})
@@ -184,6 +192,12 @@ _expr(w *Scan,id uint,top uint=NO,store bool=false,src uint=NO,operand bool=fals
  // A resolved constant selection has no runtime receiver.
  if (k in EK_IDENT,EK_FIELD)&&(ei.rk in RK_CONST,RK_CONST_STR): return true
  if paths=w.paths:
+  if w.bindings==none:
+   if w.scope==0&&store: return false
+   if top==NO&&!store&&k==EK_IF: return _branches(w,ex.a)
+   if top==NO&&!store&&k==EK_ARRAY&&_plain(sm,ei.ty):
+    for i..ex.b: if !_expr(w,sm.ctx.ids[ex.a+i]): return false
+    return true
   path=if top==NO: id else: top
   if store&&top==NO&&!_binding(sm,id)&&!_plain(sm,ei.ty): return false
   if k==EK_IDENT:

@@ -470,10 +470,10 @@ check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const 
  collect_nested_muts(sm,cfg,st,sum,rhs_eid,0,&rmuts)
  if rmuts.writes.len==0: return false
  if scfg_alias_proof.reserved_store(sm,cfg,&p,lpk,&rmuts.writes): return true
- if lkeys.len==1&&rmuts.writes.len==1&&rmuts.writes[0]==lrk&&scfg_reservation.scalar_store(sm,cfg,st,&p,lrk,rhs_eid):
-  return false
  for i..lkeys.len: for key in rmuts.writes:
-  if keys_overlap(lkeys[i],key): return i==0||!scfg_table.inline_slot(sm,cfg,st,&p,lrk,lpk)
+  if !keys_overlap(lkeys[i],key): continue
+  if lkeys.len==1&&lkeys[0]==lpk: return !pending_disjoint(sm,cfg,st,sum,&p,lpk,rhs_eid,&rmuts.writes)
+  return i==0||!scfg_table.inline_slot(sm,cfg,st,&p,lrk,lpk)
  false
 
 check_index_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
