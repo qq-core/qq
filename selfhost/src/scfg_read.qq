@@ -6,6 +6,7 @@ const _CALLEE=1
 const _OBSERVER=2
 const _CLOSURE=3
 const _OPERAND=4
+const _PROJECTION=5
 
 import safety_glob;import drop_plan
 
@@ -23,6 +24,10 @@ pkg closure_observer(sm *Sema,id uint) bool:
   if p.ty!=sm.tids[t.a+i]||p.has_def||is_move_ty(sm,p.ty)||is_owns_ty(sm,p.ty): return false
  budget=384
  _read_block(sm,f.body_s,f.body_n,0,&budget,_CLOSURE)
+
+pkg projection_read(sm *Sema,call uint) bool:
+ budget=384
+ call<sm.ctx.exprs.len&&sm.ctx.exprs[call].kind==EK_CALL&&_reads_only(sm,call,0,&budget,_PROJECTION)
 
 // A scalar observer may read vector elements. A cast could return an address as an integer.
 pkg vector_observer(sm *Sema,call uint) bool:
@@ -69,15 +74,15 @@ _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
  f=sm.fns[fid]
  if sm.einfo[ce].rk==RK_METHOD:
   e=sm.ctx.exprs[ce]
-  if f.recv>=sm.structs.len||e.kind!=EK_FIELD||!sm.is_ptr(sm.einfo[e.a].ty): return false
+  if f.recv>=sm.structs.len||e.kind!=EK_FIELD||scope!=_PROJECTION&&!sm.is_ptr(sm.einfo[e.a].ty): return false
  elif f.recv!=NO: return false
  if is_close_fn(f)||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
  if f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
- // Only the inner calls can return a string or optional value.
- if !is_scalar_ty(sm,f.ret)&&(scope!=_CALLEE||f.ret!=T_STR)&&!_copied_option(sm,f.ret,scope,budget): return false
- // Check implicit cleanup in every helper reached by a closure or a scalar operand.
- if scope in _CLOSURE,_OPERAND:
-  if f.recv!=NO||f.erased_helper||sm.ctx.exprs[call].ival!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
+ // Only nested and projected reads may yield a string.
+ if !is_scalar_ty(sm,f.ret)&&(!(scope in _CALLEE,_PROJECTION)||f.ret!=T_STR)&&!_copied_option(sm,f.ret,scope,budget): return false
+ if scope in _CLOSURE,_OPERAND,_PROJECTION:
+  if scope!=_PROJECTION&&f.recv!=NO: return false
+  if f.erased_helper||sm.ctx.exprs[call].ival!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
  if scope==_OBSERVER:
   if f.recv!=NO||f.par_n==0: return false
   first=sm.fparams[f.par_s]
@@ -115,6 +120,7 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
   if !(k in EK_IDENT,EK_FIELD,EK_INDEX,EK_SLICE,EK_CAST,EK_STR)&&!is_scalar_ty(sm,sm.einfo[id].ty): return false
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
  if k==EK_NONE: return id<sm.einfo.len&&_copied_option(sm,sm.einfo[id].ty,scope,budget)
+ if scope==_PROJECTION&&k==EK_CALL: return false
  if scope==_OBSERVER&&(k in EK_CALL,EK_CAST)||scope==_CLOSURE&&k==EK_CAST: return false
  if scope==_CLOSURE&&k==EK_DEREF: return _read_expr(sm,e.a,n,budget,scope)
  if k==EK_CHAINED:
@@ -128,7 +134,7 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  if k in EK_UNARY,EK_CAST: return _read_expr(sm,e.b,n,budget,scope)
  if k==EK_BINARY: return _read_expr(sm,e.b,n,budget,scope)&&_read_expr(sm,e.c,n,budget,scope)
  if k==EK_INDEX: return _read_expr(sm,e.a,n,budget,scope)&&_read_expr(sm,e.b,n,budget,scope)
- if k==EK_SLICE&&(scope in _CALLEE,_OPERAND):
+ if k==EK_SLICE&&(scope in _CALLEE,_OPERAND,_PROJECTION):
   if scope==_CALLEE&&(id>=sm.einfo.len||e.a>=sm.einfo.len||sm.einfo[id].ty!=T_STR||sm.einfo[e.a].ty!=T_STR): return false
   if !_read_expr(sm,e.a,n,budget,scope)||e.b!=NO&&!_read_expr(sm,e.b,n,budget,scope): return false
   return e.c==NO||_read_expr(sm,e.c,n,budget,scope)
@@ -162,7 +168,7 @@ _read_block(sm *Sema,s,n,d uint,budget *uint,scope byte) bool:
  for i..n:
   sid=ctx.ids[s+i];st=ctx.stmts[sid]
   // A local assignment in a caller branch could change a later slice bound.
-  if scope==_OPERAND&&!(st.kind in SK_EXPR,SK_RETURN,SK_IF): return false
+  if (scope in _OPERAND,_PROJECTION)&&!(st.kind in SK_EXPR,SK_RETURN,SK_IF): return false
   if st.kind in SK_EXPR,SK_RETURN:
    if !_read_expr(sm,st.a,d+1,budget,scope): return false
   elif st.kind==SK_WITH:

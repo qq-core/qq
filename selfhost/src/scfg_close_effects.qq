@@ -247,7 +247,7 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
  if tk==NO: return
  if has_idx:
   if owned: return
-  key=scfg_close_table.owner(sm,cfg,st.current_op,op,subject)
+  key=scfg_close_table.owner(sm,cfg,st.current_op,op,subject,true)
   if key!=NO:
    keys.push(key)
    _close_selected(cfg,st,op,mask,&keys,0,true,emit,out)

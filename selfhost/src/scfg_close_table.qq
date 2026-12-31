@@ -1,12 +1,12 @@
 /// Recover a single close receiver from local indexed storage in the entry block.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
-import scfg_sum_util;import scfg_state.*;import safety_util
+import scfg_read;import scfg_sum_util;import scfg_state.*;import safety_util
 
 // Bound the work per indexed close in generated and heavily unrolled functions.
 _MAX_OPS=128
 
-struct _View: array,start,len uint
-struct _Binding: local uint,view _View,literal_op uint
+struct _View: array,start,len,literal_op uint
+struct _Binding: local uint,view _View
 struct _Write: array,index,op uint
 struct _Index: id,base,at uint
 
@@ -20,35 +20,29 @@ _number(sm *Sema,id uint) uint:
 
 _view(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,id,elem uint) _View:
  key=_local(sm,cfg,id)
- if key==NO: return _View{array=NO}
- ty=sm.tys[sm.einfo[id].ty]
- if ty.a!=elem: return _View{array=NO}
- for i..bindings.len:
-  b=(*bindings)[i]
-  if b.local!=key||b.view.array==NO: continue
-  if ty.kind==K_SLICE&&b.literal_op==NO: return b.view
-  if ty.kind==K_ARRAY&&b.literal_op!=NO&&ty.b==b.view.len: return b.view
+ if key!=NO&&array_elem(sm,sm.einfo[id].ty)==elem:
+  ty=sm.tys[sm.einfo[id].ty]
+  for b in *bindings:
+   if b.local!=key||b.view.array==NO: continue
+   if ty.kind==K_SLICE&&key!=b.view.array||ty.kind==K_ARRAY&&key==b.view.array&&ty.b==b.view.len: return b.view
  _View{array=NO}
 
 _binding(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,dst,op,elem uint) _Binding:
+ unknown=_Binding{local=dst view=_View{array=NO}}
+ if op==NO: return unknown
  id=cfg.ops[op].origin_expr
- unknown=_Binding{local=dst view=_View{array=NO} literal_op=NO}
- if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: return unknown
- ex=sm.ctx.exprs[id]
- ty=sm.tys[sm.einfo[id].ty]
- if ty.a!=elem: return unknown
- if ex.kind==EK_ARRAY&&ty.kind==K_ARRAY&&ty.b==ex.b:
-  return _Binding{local=dst view=_View{array=dst len=ty.b} literal_op=op}
+ if id>=sm.einfo.len||array_elem(sm,sm.einfo[id].ty)!=elem: return unknown
+ ex=sm.ctx.exprs[id];ty=sm.tys[sm.einfo[id].ty]
+ if ex.kind==EK_ARRAY&&ty.kind==K_ARRAY&&ty.b==ex.b: return _Binding{local=dst view=_View{array=dst len=ty.b literal_op=op}}
  if ty.kind!=K_SLICE: return unknown
- if ex.kind==EK_IDENT:
-  return _Binding{local=dst view=_view(sm,cfg,bindings,id,elem) literal_op=NO}
+ if ex.kind==EK_IDENT: return _Binding{local=dst view=_view(sm,cfg,bindings,id,elem)}
  if ex.kind!=EK_SLICE: return unknown
  v=_view(sm,cfg,bindings,ex.a,elem)
  if v.array==NO: return unknown
  start=if ex.b==NO: 0 else: _number(sm,ex.b)
  end=if ex.c==NO: v.len else: _number(sm,ex.c)
  if start==NO||end==NO||start>end||end>v.len: return unknown
- _Binding{local=dst view=_View{array=v.array start=v.start+start len=end-start} literal_op=NO}
+ _Binding{local=dst view=_View{array=v.array start=v.start+start len=end-start literal_op=v.literal_op}}
 
 _index(sm *Sema,cfg const *Scfg,pid uint) _Index:
  missing=_Index{id=NO}
@@ -71,7 +65,7 @@ _bind(bindings *Vec<_Binding>,b _Binding) uses alloc:
  if found!=NO: (*bindings)[found]=b
  elif b.view.array!=NO: bindings.push(b)
 
-_slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
+_slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint,calls bool) uint uses alloc:
  use bindings=vec.new<_Binding>()
  use writes=vec.new<_Write>()
  for i..count:
@@ -81,24 +75,25 @@ _slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
    if op.dst!=NO&&key_root_kind(root_key(cfg,op.dst))!=SC_ROOT_TEMP: return NO
    continue
   if op.kind in SC_CHECK_SEND,SC_CHECK_CLOSURE_RETURN: continue
+  if calls&&op.kind==SC_CALL&&op.subkind==0&&op.flags==0&&op.origin_expr!=NO:
+   if bindings.len!=0&&!scfg_read.projection_read(sm,op.origin_expr):
+    bindings.clear()
+    writes.clear()
+   continue
   if !(op.kind in SC_ASSIGN,SC_MOVE): return NO
   // A replacement or discard can run a close body.
   if op.kind==SC_MOVE:
    if op.target!=0&&op.target!=NO: return NO
    if op.src<cfg.places.len&&cfg.places[op.src].root_kind==SC_ROOT_LOCAL:
     if cfg.places[op.src].projection_n!=0: return NO
-    _bind(&bindings,_Binding{local=root_key(cfg,op.src) view=_View{array=NO} literal_op=NO})
+    _bind(&bindings,_Binding{local=root_key(cfg,op.src) view=_View{array=NO}})
   if op.dst>=cfg.places.len: return NO
   dst=cfg.places[op.dst]
-  if dst.root_kind==SC_ROOT_TEMP:
-   if dst.projection_n!=0: return NO
-   continue
+  if dst.root_kind==SC_ROOT_TEMP&&dst.projection_n==0: continue
   if dst.root_kind!=SC_ROOT_LOCAL: return NO
   assign=op.kind==SC_ASSIGN&&op.subkind==1&&op.flags==0&&op.origin_expr!=NO
   if dst.projection_n==0:
-   key=root_key(cfg,op.dst)
-   b=_Binding{local=key view=_View{array=NO} literal_op=NO}
-   if assign: b=_binding(sm,cfg,&bindings,key,i,elem)
+   b=_binding(sm,cfg,&bindings,root_key(cfg,op.dst),if assign: i else: NO,elem)
    _bind(&bindings,b)
   else:
    if !assign: return NO
@@ -110,19 +105,12 @@ _slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
  v=_view(sm,cfg,&bindings,base,elem)
  if v.array==NO||at>=v.len: return NO
  absolute=v.start+at
- for i..bindings.len:
-  b=bindings[i]
-  if b.local!=v.array||b.literal_op==NO: continue
-  j=writes.len
-  while j>0:
-   j--
-   w=writes[j]
-   // Only writes after the current array literal belong to this binding.
-   if w.op<=b.literal_op: break
-   if w.array==v.array&&w.index==absolute: return cfg.ops[w.op].origin_expr
-  ex=sm.ctx.exprs[cfg.ops[b.literal_op].origin_expr]
-  if absolute<ex.b: return sm.ctx.ids[ex.a+absolute]
-  break
+ for j..writes.len:
+  w=writes[writes.len-1-j]
+  if w.op<=v.literal_op: break
+  if w.array==v.array&&w.index==absolute: return cfg.ops[w.op].origin_expr
+ ex=sm.ctx.exprs[cfg.ops[v.literal_op].origin_expr]
+ if absolute<ex.b: return sm.ctx.ids[ex.a+absolute]
  NO
 
 // Only pushes into a fresh local establish positions. Stop at an operation
@@ -163,7 +151,7 @@ pkg pointer_targets(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,subje
   if !safety_util.has_u(keys,d.target): keys.push(d.target)
  keys.len!=0
 
-pkg owner(sm *Sema,cfg const *Scfg,current uint,op ScfgOp,subject uint) uint uses alloc:
+pkg owner(sm *Sema,cfg const *Scfg,current uint,op ScfgOp,subject uint,calls bool=false) uint uses alloc:
  if op.block!=cfg.entry||current==0||current>_MAX_OPS||current>cfg.ops.len: return NO
  ix=_index(sm,cfg,op.place)
  if ix.id==NO||ix.id!=subject: return NO
@@ -173,7 +161,7 @@ pkg owner(sm *Sema,cfg const *Scfg,current uint,op ScfgOp,subject uint) uint use
  if element>=sm.tys.len||sm.einfo[subject].ty!=element: return NO
  elem=sm.tys[element]
  if elem.kind!=K_PTR||elem.flag||!(sm.tys[elem.a].kind in K_STRUCT,K_ENUM): return NO
- value=if vector: _vector_slot(sm,cfg,current-1,ix) else: _slot(sm,cfg,current-1,ix.base,ix.at,element)
+ value=if vector: _vector_slot(sm,cfg,current-1,ix) else: _slot(sm,cfg,current-1,ix.base,ix.at,element,calls)
  if value==NO||sm.ctx.exprs[value].kind!=EK_ADDROF: return NO
  target=sm.ctx.exprs[value].a
  if sm.einfo[target].ty!=elem.a: return NO

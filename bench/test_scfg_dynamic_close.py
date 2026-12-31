@@ -19,9 +19,9 @@ CLOSED = "use of closed/freed value"
 CLOSED_X = "use of closed/freed variable 'x'"
 
 
-def check(binaries, folder, name, body, message="", header=HEADER):
+def check(binaries, folder, name, body, message="", header=HEADER, code="E123"):
     source = header + body
-    expected = [("E123", line, text.index("@") + 1, message)
+    expected = [(code, line, text.index("@") + 1, message)
                 for line, text in enumerate(source.splitlines(), 1) if "@" in text]
     source = source.replace("@", "")
     path = (folder / "main.qq").resolve()
@@ -73,6 +73,20 @@ def main():
     writer_header = HEADER.replace(
         "f(i uint):", "struct SlotUpdate: slot []*Owner, next *Owner\nSlotUpdate.close(): slot[0]=next\nf(i uint):"
     )
+    slice_header = """import std/str
+inspect() uint uses alloc:
+ left=str.buf_from("a")
+ right=str.buf_from("b")
+"""
+    closed_view = "use of view after owner was closed"
+    positions = " items=[&left,&right]\n tail=items[1..]\n"
+    observe = " text=right.as_str()\n"
+    finish = " tail[0].close()\n @text.len\n"
+    slice_cases = [
+        ("slice before borrow", positions + observe + finish, closed_view),
+        ("borrow before slice", observe + positions + finish, closed_view),
+        ("unchanged sibling", positions + " text=left.as_str()\n tail[0].close()\n text.len\n"),
+    ]
     with tempfile.TemporaryDirectory(prefix="scfg_dynamic_close_") as folder:
         for case in cases:
             check(binaries, Path(folder), *case)
@@ -80,7 +94,9 @@ def main():
             check(binaries, Path(folder), *case, header=pointers)
         check(binaries, Path(folder), "implicit_close_write",
               " p=[&x]\n s=p[..]\n _=SlotUpdate{s,&y}\n s[0].close()\n _=x.n\n", header=writer_header)
-    print(f"Indexed close passed for {len(cases) + len(vector_cases) + 1} {mode} cases")
+        for case in slice_cases:
+            check(binaries[-1:], Path(folder), *case, header=slice_header, code="E130")
+    print(f"Indexed close passed for {len(cases) + len(vector_cases) + len(slice_cases) + 1} {mode} cases")
 
 
 if __name__ == "__main__":
