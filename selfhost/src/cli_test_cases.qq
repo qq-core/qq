@@ -5,7 +5,7 @@ pkg configure(fl *main.Flags,test_verify bool) bool:
   io.eprintln("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
   return false
  if fl.doc_tests&&!cli_doc_test.valid_flags(fl): return false
- if fl.trace: fl.target=diff_trace.test_target(fl.target,fl.has_tgt,fl.as_json)
+ if fl.trace&&diff_trace.use_native(fl.target,fl.has_tgt,fl.as_json): fl.target="native"
  true
 
 pkg error(fl const *main.Flags,jb *Buf,jcnt *uint,file,stage str):
