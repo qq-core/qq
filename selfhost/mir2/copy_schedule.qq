@@ -20,28 +20,16 @@ _targets(work []uint,temp uint,pairs,steps const []Move) bool:
   work[p.dst]=p.src+1
  true
 
-// A copy can free only its source. Continue directly at that location.
-drain(out *Vec<Move>,work []uint,temp,dst uint) uses alloc:
- while work[temp+dst]==0&&work[dst]!=0:
-  src=work[dst]-1
-  work[dst]=0
-  out.push(Move{=src =dst})
-  work[temp+src]-=1
-  dst=src
-
-// Once all ready copies have run, every remaining location lies on a cycle.
-rotate(out *Vec<Move>,work []uint,temp,start uint) uses alloc:
- if work[start]==0: return
- out.push(Move{src=start dst=temp})
- dst=start
+// After saving a cycle's first destination, its copies follow the same
+// path as a ready chain. Only the closing read needs the saved word.
+_drain(out *Vec<Move>,work []uint,temp,dst uint) uses alloc:
+ start=dst
  while true:
   src=work[dst]-1
   work[dst]=0
-  work[temp+dst]=0
-  if src==start:
-   out.push(Move{src=temp =dst})
-   return
-  out.push(Move{=src =dst})
+  out.push(Move{src=if src==start: temp else: src,=dst})
+  work[temp+src]-=1
+  if work[src]==0||work[temp+src]!=0: return
   dst=src
 
 _order(out *Vec<Move>,work []uint,temp uint,pairs const []Move) bool uses alloc:
@@ -59,9 +47,14 @@ _order(out *Vec<Move>,work []uint,temp uint,pairs const []Move) bool uses alloc:
    count+=1
  if count==0: return false
  for i in 0..pairs.len:
-  drain(out,work,temp,pairs[pairs.len-1-i].dst)
+  dst=pairs[pairs.len-1-i].dst
+  if work[dst]!=0&&work[temp+dst]==0: _drain(out,work,temp,dst)
  if out.len-first==count: return false
- for p in pairs: rotate(out,work,temp,p.dst)
+ // With no ready destination left, each remaining source has one reader.
+ for p in pairs:
+  if work[p.dst]==0: continue
+  out.push(Move{src=p.dst dst=temp})
+  _drain(out,work,temp,p.dst)
  true
 
 /// Check the order against simultaneous reads. The second half records
