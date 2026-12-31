@@ -40,6 +40,25 @@ def compare(trial, record, before):
     return fresh
 
 
+def conditional(trial):
+    change(trial.main, "import core\ncheck() uint:\n a uint[2]=[7,13]\n a[core.offset(1)]\n")
+    source = "offset(n uint) uint:\n return if n<1: 0 elif n==1: 1 else: 0\n"
+    change(trial.core, source)
+    record, before = baseline(trial)
+    require(before[2][0] == 13, before[2])
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for old, new, status in (("n<1", "n<2", 7), ("n==1", "n!=1", 7), (": 1", ": 10", 1)):
+        change(trial.core, source.replace(old, new))
+        after = compare(trial, record, before)
+        require(after[2][0] == status, after[2])
+        if status == 1:
+            require(b"bounds" in after[2][2] and b"main.qq:4" in after[2][2], after[2])
+        require(trial.records() == seed, "a scalar branch discarded the checked graph")
+        change(trial.core, source)
+        require(watched(trial, record, True) == before, "reverting the branch lost the original bounds check")
+
+
 def scalar_call(trial):
     # The return stays constant while a changed local reaches another module.
     change(trial.main, "import core\ncheck() uint: core.offset()\n")
@@ -452,7 +471,7 @@ def main():
         print("SKIP native x86-64 Linux required")
         return
     for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, array_proofs, pools,
-                 decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call):
+                 decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call, conditional):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
             case(trial)
