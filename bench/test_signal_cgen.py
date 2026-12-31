@@ -14,9 +14,23 @@ import sys
 import tempfile
 from pathlib import Path
 
-from test_c11_signal_stack import check_stack
-
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "bench/fixtures"
+STACK_PROFILES = {
+    "checked": (),
+    "release": ("--release",),
+    "debug": ("-g",),
+    "release-debug": ("--release", "-g"),
+}
+STACK_CASES = {
+    "normal": b"joined\n",
+    "main": b"0\n1\n",
+    "worker": b"1\n0\n",
+    "both": b"0\n0\n",
+    "host": b"1\n1\n",
+    "host-short": b"0\n1\n",
+    "small-external": b"small external thread joined\n",
+}
 SOURCES = (
     ROOT / "tests/qq/signal_cgen_only.qq",
     ROOT / "tests/qq/signal_cgen_wait.qq",
@@ -24,7 +38,7 @@ SOURCES = (
 )
 
 
-def compile_fixture(compiler: Path, source: Path, temp: Path, cc: str) -> Path:
+def compile_fixture(compiler: Path, source: Path, temp: Path, cc: str, *, strict: bool = False) -> Path:
     c_source = temp / f"{source.stem}.c"
     binary = temp / source.stem
     built = subprocess.run(
@@ -37,41 +51,39 @@ def compile_fixture(compiler: Path, source: Path, temp: Path, cc: str) -> Path:
     )
     if built.returncode:
         raise RuntimeError(f"{source.name} CGen emission failed\n{built.stdout}{built.stderr}")
+    flags = ("-std=c11", "-Wall", "-Wextra", "-Werror") if strict else ()
     linked = subprocess.run(
-        [cc, "-O2", str(c_source), "-lm", "-pthread", "-o", str(binary)],
+        [cc, *flags, "-O2", str(c_source), "-lm", "-pthread", "-o", str(binary)],
         cwd=ROOT,
         text=True,
         capture_output=True,
         check=False,
     )
     if linked.returncode:
-        raise RuntimeError(f"{source.name} CGen C compile failed\n{linked.stdout}{linked.stderr}")
+        label = "strict" if strict else "CGen"
+        raise RuntimeError(f"{source.name} {label} C compile failed\n{linked.stdout}{linked.stderr}")
     return binary
 
 
-def compile_partial_fixture(compiler: Path, source: Path, temp: Path, cc: str) -> Path:
-    c_source = temp / f"{source.stem}.c"
-    binary = temp / source.stem
-    built = subprocess.run(
-        [str(compiler), "build", "-t", "c11", "-o", str(c_source), str(source)],
-        cwd=ROOT,
-        env={**os.environ, "QQ_STD": str(ROOT / "std")},
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if built.returncode:
-        raise RuntimeError(f"{source.name} CGen emission failed\n{built.stdout}{built.stderr}")
-    linked = subprocess.run(
-        [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", str(c_source), "-lm", "-pthread", "-o", str(binary)],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if linked.returncode:
-        raise RuntimeError(f"{source.name} strict C compile failed\n{linked.stdout}{linked.stderr}")
-    return binary
+def run_stack_command(*args: str | Path, stdout: bytes = b"") -> None:
+    cmd = tuple(map(str, args))
+    proc = subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+                          capture_output=True, timeout=120, check=False)
+    if (proc.returncode, proc.stdout, proc.stderr) != (0, stdout, b""):
+        raise RuntimeError(f"{cmd}: {proc.returncode} {proc.stdout!r} {proc.stderr!r}")
+
+
+def check_stack(compiler: Path, temp: Path, cc: str) -> None:
+    for profile, flags in STACK_PROFILES.items():
+        generated = temp / "c11_linux_signal_stack.c"
+        binary = temp / f"c11_linux_signal_stack-{profile}"
+        run_stack_command(compiler, "build", "-t", "c11", *flags, "-o", generated,
+                          FIXTURES / "c11_linux_signal_stack.qq")
+        run_stack_command(cc, "-std=c11", "-O2", "-pthread", "-I", temp, "-Wl,--wrap=sigaltstack",
+                          FIXTURES / "c11_linux_signal_wrap.c", "-lm", "-o", binary)
+        for mode, expected in STACK_CASES.items():
+            run_stack_command(binary, mode, stdout=expected)
+        print(f"PASS C11 Linux alternate stack and worker lifetime ({profile})", flush=True)
 
 
 def check_accept_platform_headers(temp: Path) -> None:
@@ -98,21 +110,10 @@ def check_shared_runtime_source(temp: Path) -> None:
     print("PASS Selfhost emits the shared C11 signal runtime and accept helper")
 
 
-def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
+def check_full_pipe_handler_errno(temp: Path, cc: str) -> None:
     if os.name != "posix":
         return
-    generated = temp / "signal_cgen_errno_generated.c"
-    source = ROOT / "tests/qq/signal_cgen_only.qq"
-    built = subprocess.run(
-        [str(compiler), "build", "-t", "c11", "-o", str(generated), str(source)],
-        cwd=ROOT,
-        env={**os.environ, "QQ_STD": str(ROOT / "std")},
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if built.returncode:
-        raise RuntimeError(f"CGen errno fixture emission failed\n{built.stdout}{built.stderr}")
+    generated = temp / "signal_cgen_only.c"
     harness = temp / "signal_cgen_errno.c"
     binary = temp / "signal_cgen_errno"
     harness.write_text(
@@ -265,14 +266,14 @@ def main() -> int:
         binaries = [compile_fixture(compiler, source, temp, cc) for source in SOURCES]
         check_accept_platform_headers(temp)
         check_shared_runtime_source(temp)
-        check_full_pipe_handler_errno(compiler, temp, cc)
+        check_full_pipe_handler_errno(temp, cc)
         if sys.platform == "linux":
             check_stack(compiler, temp, cc)
         partial = (
             ROOT / "tests/qq/signal_cgen_install_only.qq",
             ROOT / "tests/qq/signal_cgen_take_only.qq",
         )
-        partial_bins = [compile_partial_fixture(compiler, source, temp, cc) for source in partial]
+        partial_bins = [compile_fixture(compiler, source, temp, cc, strict=True) for source in partial]
         for binary in partial_bins:
             if subprocess.run([str(binary)], cwd=ROOT, check=False).returncode != 0:
                 raise RuntimeError(f"{binary.name} partial signal fixture failed")
