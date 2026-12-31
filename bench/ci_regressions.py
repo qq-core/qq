@@ -32,6 +32,28 @@ def expected_test_cases(paths: tuple[str, ...]) -> Counter[tuple[str, str]]:
                    for name in re.findall(r'^test\s+"([^"]+)"', (ROOT / path).read_text(), re.MULTILINE))
 
 
+def check_test_cases(name: str, out: str, expected: Counter[tuple[str, str]], *,
+                     stage0: bool = False) -> list[tuple[str, str]]:
+    if stage0:
+        rows = [json.loads(line) for line in out.splitlines() if line.strip()]
+        if len(rows) == 1 and "cases" in rows[0]:
+            summary, cases, key = rows[0], rows[0]["cases"], "name"
+        elif rows and rows[-1].get("summary") is True:
+            summary, cases, key = rows[-1], rows[:-1], "test"
+        else:
+            raise ValueError(f"{name} has unsupported JSON output: {out}")
+    else:
+        summary = json.loads(out)
+        cases = summary["cases"]
+        key = "name"
+    passed = [(case["file"], case[key]) for case in cases
+              if case.get("ok") is True and not case.get("skipped")]
+    if not (Counter(passed) == expected and not summary.get("skipped") and summary["failed"] == 0
+            and summary["total"] == summary["passed"] == len(cases) == sum(expected.values())):
+        raise ValueError(f"incomplete {name}: {out}")
+    return passed
+
+
 def check_keywords(text: str, qq: str, qqc: str, tmp: Path, settings: dict[str, str]) -> int:
     section = text.partition("## Reserved vs Contextual Keywords")[2].partition("\n## ")[0]
     line = next((s for s in section.splitlines() if s.startswith("- **Reserved keywords")), "")
@@ -129,24 +151,7 @@ def verify_marks(qq: str, qqc: str, settings: dict[str, str]) -> str:
         if expired or rc:
             status = "timeout" if expired else f"exit {rc}"
             raise ValueError(f"{name} verify_marks {status}\n{out}{err}")
-        if name == "Stage 0":
-            rows = [json.loads(line) for line in out.splitlines() if line.strip()]
-            if len(rows) == 1 and "cases" in rows[0]:
-                summary, cases, key = rows[0], rows[0]["cases"], "name"
-            elif rows and rows[-1].get("summary") is True:
-                summary, cases, key = rows[-1], rows[:-1], "test"
-            else:
-                raise ValueError(f"{name} verify_marks has unsupported JSON output: {out}")
-        else:
-            summary = json.loads(out)
-            cases = summary["cases"]
-            key = "name"
-        passed = Counter((case["file"], case[key]) for case in cases
-                         if case["ok"] is True and not case.get("skipped"))
-        if not (passed == expected and not summary.get("skipped") and summary["failed"] == 0
-                and summary["total"] == summary["passed"] == len(cases) == sum(expected.values())):
-            raise ValueError(f"{name} incomplete compiler record tests\n{out}{err}")
-        reports[name] = [(case["file"], case[key], case["ok"]) for case in cases]
+        reports[name] = check_test_cases(f"{name} verify_marks", out, expected, stage0=name == "Stage 0")
     if reports["Stage 0"] != reports["Selfhost"]:
         raise ValueError(f"Stage 0/Selfhost compiler record parity mismatch\n{reports}")
     return f"{len(reports['Stage 0'])} Stage 0/Selfhost compiler tests match in {time.monotonic() - t0:.2f}s"
@@ -231,13 +236,7 @@ def main() -> int:
                 if len(passes) != 2 or any(line.startswith("SKIP ") for line in (out + "\n" + err).splitlines()):
                     raise ValueError(f"incomplete Stage 0/Selfhost extern POD coverage: {out}{err}")
             elif name in ("ownership_diff", "ownership_interp"):
-                result = json.loads(out)
-                passed = Counter((row["file"], row["name"]) for row in result["cases"]
-                                 if row.get("ok") is True and not row.get("skipped"))
-                if not (passed == expected
-                        and result["total"] == result["passed"] == len(result["cases"]) == expected_total
-                        and not result["failed"] and not result.get("skipped")):
-                    raise ValueError(f"incomplete {name}: {out}")
+                check_test_cases(name, out, expected)
             elif name == "ownership_sanitizers":
                 data = json.loads(sanitized.read_text())
                 runs = 2 * len(OWNERSHIP)
@@ -273,6 +272,7 @@ def main() -> int:
             if expired or rc or not out:
                 raise ValueError(f"cannot list examples and benchmarks: {err}")
             paths = {p: p for p in out.rstrip("\0").split("\0")}
+            guide_docs = {}
             for doc in ("README.md", "ai.txt", "llms.txt", "skills/qq/SKILL.md"):
                 text = (ROOT / doc).read_text(encoding="utf-8")
                 blocks = re.findall(r"(?ms)^```qq[ \t]*\n(.*?)^```[ \t]*$", text)
@@ -282,6 +282,7 @@ def main() -> int:
                     path = tmp / f"{Path(doc).stem}-{i}.qq"
                     path.write_text(block, encoding="utf-8")
                     paths[f"{doc} block {i}"] = str(path)
+                    guide_docs[str(path)] = doc
 
             def check(path):
                 cmd = [qq, "check", "--json", "--warn-leaks", path]
@@ -297,7 +298,18 @@ def main() -> int:
                 errors = [f"{p}: {error}" for p, f in checks.items() if (error := f.exception())]
             if errors:
                 raise ValueError("\n".join(errors))
-            return f"{len(paths)} files in {time.monotonic() - t0:.2f}s"
+            # A false assertion passes the leak check. Run the fenced tests as one batch.
+            declared = expected_test_cases(tuple(guide_docs))
+            missing = set(guide_docs.values()) - {guide_docs[path] for path, _ in declared}
+            if missing:
+                raise ValueError(f"missing guide tests in {sorted(missing)}")
+            cmd = [qq, "test", "--json", "-t", "interp", *guide_docs]
+            rc, out, err, expired = run_cmd(cmd, 120, ROOT, settings)
+            if expired or rc:
+                status = "timeout" if expired else f"exit {rc}"
+                raise ValueError(f"guide tests {status}\n{out}{err}")
+            passed = check_test_cases("guide tests", out, declared)
+            return f"{len(paths)} files, {len(passed)} guide tests in {time.monotonic() - t0:.2f}s"
 
         def fuzz_binary_selection():
             missing = tmp / "missing-qq"
