@@ -88,3 +88,35 @@ main() uses io:
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
   assert(out.ok&&n>=1&&out.data.len<size)
   assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+_step(src str,expected bool) uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="step.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ callee,fid=(ast.NO,ast.NO)
+ for i,f in sm.fns:
+  if f.name=="pair": callee=i
+  if f.name=="fold": fid=i
+ assert(callee!=ast.NO&&fid!=ast.NO)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use ends=vec.filled<uint>(sm.fns.len,64)
+ use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ call=Fix{kind=FX_FN a=callee off=10}
+ text="\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ use out=mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call]) else:
+  assert(!expected)
+  return
+ assert(expected&&out.fixes.len==0)
+ assert(str.starts_with(out.code.as_str(),"\x40\x0f\xb6\xc6"))
+ call.off++
+ assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call])==none)
+
+test "MirV2 widens a byte for the projected low product and rejects an unrelated fixup":
+ for pair in ["umulh(a,b),a*b","a*b,umulh(a,b)","a/b,a*b"]:
+  use src=f"pair(a,b uint) (uint,uint): ({pair})\nfold(h uint,b byte) uint:\n"
+  src.push(r" cur=h^(b as uint)
+ _,lo=pair(cur,1099511628211)
+ lo
+main() uses io: print_u(fold(arg(1).len,255))
+")
+  _step(src.as_str(),pair=="umulh(a,b),a*b")

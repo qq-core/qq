@@ -1,20 +1,20 @@
-/// A shared byte fold can use one scalar result of a pair helper.
+/// A byte update or fold can use one scalar result of a pair helper.
 /// Replay the exact helper and the caller before dropping its call.
 import ast: NO
-import tys: Sema
+import tys: Sema,T_U64,T_U8
 import mir/mir_flow
 import mir/mir_ir: BOUNDS
 import mir2/ir
-import mir2/types: I64,U64
+import mir2/types: I64,U64,U8
 import mir2/signatures: Signatures
 import mir2/storage: Storage
 import mir2/mir2_tuple
+import mir2/mir2_opt
 import mir2/mir2_byte_reduce
 import mir_bridge: Body
 import x64_asm.*
 
 _callee(start uint,text str,fixes const []Fix) ?uint:
- if fixes.len==0||fixes.len>2: return none
  id=NO
  for f in fixes:
   if f.kind==FX_FN:
@@ -23,6 +23,50 @@ _callee(start uint,text str,fixes const []Fix) ?uint:
   elif f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
  if id==NO||mirv2_x64_sites.direct(text,start,fixes,FX_TRAP)!=1: return none
  id
+
+// Only a word and an unsigned byte passed by value can use this path.
+// The scalar signature may be absent from the word-only native table.
+_single(sm const *Sema,fid uint) bool:
+ f=sm.fns[fid]
+ if f.par_n!=2||f.ret!=T_U64||f.fallible||f.nlocals>128: return false
+ x=sm.fparams[f.par_s].ty
+ y=sm.fparams[f.par_s+1].ty
+ x==T_U64&&y==T_U8||x==T_U8&&y==T_U64
+
+_update(a *Asm,op byte,reg,k uint) uses alloc:
+ if op==ir.ADD: a.add(RAX,reg)
+ else: a.xor_(RAX,reg)
+ if x64_opt.fits_i32(k): a.imul_i(RAX,RAX,k as int)
+ else: a.imul(RAX,R8)
+
+_finish(a *Asm,fid uint,text str) ?Body uses alloc:
+ a.ret_()
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take()}
+
+// After forwarding local loads, the returned product must use the
+// original word and the widened byte. Only dead local stores may remain.
+_step(m *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
+ if m.blocks.len!=1||!mir2_opt.optimize(m,t,fid): return none
+ b=m.blocks[0]
+ if b.params!=2||b.term.kind!=ir.RET: return none
+ for v in m.code:
+  if !(v.op in ir.PARAM,ir.LIT,ir.INT_CAST,ir.ADD,ir.BIT_XOR,ir.MUL,ir.PLACE_ROOT,ir.STORE): return none
+ product=m.code[b.term.value]
+ if product.op!=ir.MUL: return none
+ factor=m.code[product.y]
+ mix=m.code[product.x]
+ if mix.op==ir.LIT: mix,factor=(factor,mix)
+ if factor.op!=ir.LIT||!(mix.op in ir.BIT_XOR,ir.ADD): return none
+ word=if m.code[0].ty==U64: 0 else: 1
+ if mix.x!=word&&mix.y!=word: return none
+ widened=m.code[if mix.x==word: mix.y else: mix.x]
+ if widened.op!=ir.INT_CAST||widened.x!=1-word||m.code[widened.x].ty!=U8: return none
+ use a=Asm{}
+ a.movzx8(RAX,x64_rt_linux.arg_reg(false,1-word))
+ if !x64_opt.fits_i32(factor.x): a.mov_ri64(R8,factor.x)
+ _update(&a,mix.op,x64_rt_linux.arg_reg(false,word),factor.x)
+ _finish(&a,fid,text)
 
 // Preserve the order of updates even when the accumulator wraps.
 // Save the descriptor fields before using the incoming registers again.
@@ -39,27 +83,24 @@ _emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
  a.jcc_rel8(CC_E,0)
  skip=a.pos()
  a.load(RDX,view,0,8)
- immediate=x64_opt.fits_i32(p.multiplier)
- if !immediate: a.mov_ri64(R8,p.multiplier)
+ if !x64_opt.fits_i32(p.multiplier): a.mov_ri64(R8,p.multiplier)
  head=a.pos()
  a.load(RDI,RDX,0,1)
- if p.op==ir.ADD: a.add(RAX,RDI)
- else: a.xor_(RAX,RDI)
- if immediate: a.imul_i(RAX,RAX,p.multiplier as int)
- else: a.imul(RAX,R8)
+ _update(&a,p.op,RDI,p.multiplier)
  a.add_i(RDX,1)
  a.sub_i(RCX,1)
  a.jcc_pos(CC_NE,head)
  if a.pos()-skip>127: return none
  a.code[skip-1]=(a.pos()-skip) as byte
- a.ret_()
- if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
- Body{=fid code=a.code.take()}
+ _finish(&a,fid,text)
 
 pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
- if fid>=native.entries.len||!native.entries[fid].present||!(native.entries[fid].result in I64,U64): return none
- view=mirv2_x64_scan.argument(native,fid) else: return none
- if view==NO: return none
+ if fid>=sm.fns.len||fid>=native.entries.len||fixes.len==0||fixes.len>2: return none
+ view=NO
+ if fixes.len!=1||!_single(sm,fid):
+  if !native.entries[fid].present||!(native.entries[fid].result in I64,U64): return none
+  view=mirv2_x64_scan.argument(native,fid) else: return none
+  if view==NO: return none
  callee=_callee(start,text,fixes) else: return none
  if callee>=sm.fns.len||fid==callee||sm.fns[callee].decl==0: return none
  if tuple_chk.tuple_sid(sm,sm.fns[callee].ret)==NO: return none
@@ -67,6 +108,7 @@ pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const
  use live=vec.zeros<bool>(sm.fns.len)
  live[fid]=true
  use table=mirv2_bridge_calls.declare(sm,live[..])
+ if !table.entries[fid].present: return none
  use layouts=Storage{}
  if !mirv2_bridge_pair.declare(sm,callee,&table,&layouts): return none
  use helper=ir.Mir{}
@@ -75,6 +117,7 @@ pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw,&layouts): return none
  if raw.calls.len!=1||raw.calls[0].callee!=callee: return none
  use projected=mir2_tuple.project(&raw,fid,&helper,callee,&table,&layouts) else: return none
+ if view==NO: return _step(&projected,&table,fid,text)
  use body=ir.Mir{}
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&projected,&table,fid,&body,previous=&previous,word_casts=true,view=view): return none
