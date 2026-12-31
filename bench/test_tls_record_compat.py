@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Check TLS 1.3 plaintext record versions and compatibility CCS on loopback."""
+"""Check TLS 1.3 record compatibility and shutdown on loopback."""
 
 import argparse
 import os
 from pathlib import Path
 import queue
 import socket
-import ssl
 import subprocess
 import tempfile
 import threading
 
-from test_tls_webpki import certificates
+from test_tls_webpki import certificates, server_context
 
 ROOT = Path(__file__).resolve().parents[1]
 CCS = b"\x14\x03\x03\x00\x01\x01"
@@ -39,6 +38,51 @@ main() int uses io alloc net:
  buf byte[2]; n=stream.read_timeout(buf[..],5000) !badrec: return 42
  if n!=2||buf[..] as str!="ok": return 1
  stream.shutdown()
+ 0
+'''
+
+HANDOFF = r'''
+import std/net
+import std/os
+import std/str
+import std/tls_io
+import std/tls_net
+
+_wait(s *tls_io.Stream,end uint)!net uses alloc io net sync:
+ use p=net.poller()
+ p.add(s.fd(),s.interests(s.pending()==0))
+ ms=net.deadline_remaining(end)
+ ms>0&&p.wait(ms)?==1 else net
+
+_read_piece(s *tls_io.Stream,pos uint) uint!tls_io.ReadErr|mismatch uses alloc io:
+ buf byte[4093]
+ n=s.try_read_into(buf[..])?
+ pos+n<=16385 else mismatch
+ for i..n: buf[i]==((pos+i)%251) as byte else mismatch
+ n
+
+main() int uses alloc io net sync:
+ port=str.parse_u64(os.argv(1))?
+ link=tls_net.dial_webpki_timeout("localhost",port,os.argv(2),5000,"127.0.0.1")?
+ end=net.deadline_after(5000)?
+ lead byte[1]
+ if link.read_deadline(lead[..],end)?!=1||lead[0]!='s': return 1
+ use s=tls_io.stream(link)?
+ if s.buffered()!=3: return 2
+ // Close the write side while the rest of the first record is still buffered.
+ while true:
+  s.try_shutdown() !wouldblock {_wait(&s,end)?;continue}
+  break
+ if s.pending()!=0||s.buffered()!=3||s.interests(true,true)!=net.POLL_IN: return 3
+ buf byte[3]
+ if s.try_read_into(buf[..])?!=3||buf[..] as str!="eed": return 4
+ pos=0
+ while true:
+  n=_read_piece(&s,pos) !wouldblock {_wait(&s,end)?;continue} !mismatch: return 5
+  if n==0: break
+  pos+=n
+ if pos!=16385||!s.eof()||s.interests(true,true)!=0||s.pending()!=0: return 6
+ if _read_piece(&s,pos)?!=0: return 7
  0
 '''
 
@@ -203,10 +247,8 @@ def assert_client_flight(proxy, retry=False):
         raise AssertionError("client emitted CCS before the server flight")
 
 
-def run_openssl(client, cwd, label, expected=0, group="", late=False, **changes):
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(cwd / "rsa-leaf.pem", cwd / "rsa-leaf.key")
+def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=False, **changes):
+    context = server_context(cwd / "rsa-leaf")
     if group:
         context.set_ecdh_curve(group)
     listener = socket.socket()
@@ -221,7 +263,15 @@ def run_openssl(client, cwd, label, expected=0, group="", late=False, **changes)
                 raw, _ = listener.accept()
                 with raw:
                     raw.settimeout(8)
-                    with context.wrap_socket(raw, server_side=True) as peer:
+                    with context.wrap_socket(raw, server_side=True, suppress_ragged_eofs=False) as peer:
+                        if handoff:
+                            peer.sendall(b"seed")
+                            if peer.recv(1):
+                                raise AssertionError("expected a TLS close before the final response")
+                            peer.sendall(bytes(i % 251 for i in range(16385)))
+                            peer.unwrap().close()
+                            completed.append("shutdown")
+                            return
                         if late:
                             with socket.socket(fileno=os.dup(peer.fileno())) as unwrapped:
                                 unwrapped.sendall(CCS)
@@ -247,6 +297,8 @@ def run_openssl(client, cwd, label, expected=0, group="", late=False, **changes)
                              f"{child.stdout!r} {child.stderr!r}. Peer={failures!r}, proxy={proxy.errors!r}")
     if (changes and not applied) or (late and not completed):
         raise AssertionError(f"{label}: did not exercise the planned record change")
+    if handoff and "shutdown" not in completed:
+        raise AssertionError(f"{label} did not finish the TLS shutdown exchange")
     if not expected:
         assert_client_flight(proxy, retry=bool(group))
     print(f"{label}: {'accepted' if not expected else 'rejected'}", flush=True)
@@ -333,6 +385,8 @@ def main():
         run_openssl(client, cwd, "TLSCiphertext version 0x0304", BAD_HANDSHAKE_RECORD, ciphertext_version=0x0304)
         run_openssl(client, cwd, "CCS inside fragmented ServerHello", BAD_HANDSHAKE_RECORD, split=True)
         run_openssl(client, cwd, "CCS after peer Finished", BAD_APPLICATION_RECORD, late=True)
+        handoff = build("handoff", HANDOFF, args.qq, args.target, args.std, cwd)
+        run_openssl(handoff, cwd, "buffered handoff through TLS half-close", handoff=True)
         run_qq_server(server, client, cwd)
         run_qq_server(server, client, cwd, early=True)
         if args.baseline_std:
