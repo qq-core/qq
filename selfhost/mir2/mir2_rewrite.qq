@@ -107,6 +107,23 @@ _cancel(n const *Numbers,op byte,a,b const *Inst) ?Pair:
    return Pair{op=if neg_y: SUB else: ADD, =x =y}
  none
 
+// The union of two words consists of two disjoint parts, the
+// intersection and the differing bits. Their sum cannot carry.
+// Adding the intersection once more gives the wrapping sum of the inputs.
+_partition(op,a,b byte) byte:
+ if op==SUB&&a==ADD:
+  if b==BIT_OR: return BIT_AND
+  if b==BIT_AND: return BIT_OR
+ if a==BIT_OR||b==BIT_OR:
+  part=if a==BIT_OR: b else: a
+  if op==BIT_XOR||op==SUB&&a==BIT_OR:
+   if part==BIT_AND: return BIT_XOR
+   if part==BIT_XOR: return BIT_AND
+  elif op==ADD&&part==BIT_AND: return ADD
+ elif (op in BIT_XOR,BIT_OR,ADD)&&(a==BIT_AND&&b==BIT_XOR||a==BIT_XOR&&b==BIT_AND):
+  return BIT_OR
+ 0
+
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
@@ -138,20 +155,36 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
   eligible=cancel&&(i==0||terms[i].kind==JUMP&&g.rank[terms[i].yes.target]<=g.rank[i])
   counted=false
   for id in start..b.end:
-   op=m.code[id].op
-   if op in CALL,DIV,REM:
-    need(n,id)
-    if op==CALL: after=id+1
-    continue
-   if !eligible||!(op in ADD,SUB,BIT_XOR)||id<after+2: continue
    v=&m.code[id]
+   op=v.op
+   match op:
+    CALL,DIV,REM:
+     need(n,id)
+     if op==CALL: after=id+1
+     continue
+    ADD,SUB,BIT_XOR,BIT_OR:
+     if !eligible||id<after+2: continue
+    _: continue
    if v.x<after||v.y<after||v.x==v.y||!(v.ty in I64,U64): continue
    a=&m.code[v.x]
    c=&m.code[v.y]
-   if op==BIT_XOR:
-    if a.op!=BIT_XOR||c.op!=BIT_XOR: continue
-   elif !(a.op in ADD,SUB)||!(c.op in ADD,SUB): continue
-   pair=_cancel(n,op,a,c) else: continue
+   // Each partition needs a union or intersection as a child.
+   pair=Pair{}
+   if (a.op in BIT_OR,BIT_AND)||(c.op in BIT_OR,BIT_AND):
+    result=_partition(op,a.op,c.op)
+    if result==0: continue
+    // A redundant mask can leave its own global name. Compare both
+    // local inputs after value numbering, allowing either order.
+    x=n.local[a.x]
+    y=n.local[a.y]
+    if !(x==n.local[c.x]&&y==n.local[c.y]||x==n.local[c.y]&&y==n.local[c.x]): continue
+    pair=Pair{op=result =x =y}
+   else:
+    if op==BIT_XOR:
+     if a.op!=BIT_XOR||c.op!=BIT_XOR: continue
+    elif op==BIT_OR||!(a.op in ADD,SUB)||!(c.op in ADD,SUB): continue
+    found=_cancel(n,op,a,c) else: continue
+    pair=found
    if n.local[id]!=id||n.local[v.x]!=v.x||n.local[v.y]!=v.y: continue
    if !counted:
     // Include edge arguments and uses of equivalent local values.
@@ -172,7 +205,8 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
  // Removing an input can displace a variable shift count from its
  // fixed register and add a save and restore on every iteration.
  if pairs.len!=0:
-  for v in m.code:
+  for j in 0..m.code.len:
+   v=&m.code[j]
    if (v.op in SHL,SHR)&&m.code[v.y].op!=LIT:
     pairs.clear()
     break
@@ -183,7 +217,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     // Recreate a known zero at a return instead of carrying it
     // through the guards. Keep shared loop inputs in one home.
     block=owners[id]
-    known=m.code[n.name[id]]
+    known=&m.code[n.name[id]]
     if terms[block].kind==RET&&known.op==LIT&&known.x==0:
      if zeros.len==0: zeros.grow_zeros(m.code.len)
      zeros[id]=true
@@ -205,13 +239,14 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      need(n,pairs[id].y)
      continue
     if v.op==SUB&&(v.ty in I64,U64):
-     left=m.code[n.local[v.x]]
-     k=m.code[n.local[v.y]]
-     if left.op==LIT&&left.x==0&&k.op==LIT&&k.x>0x7fff_ffff&&k.x<0xffff_ffff_8000_0000:
-      // Only parameters need an owner. Link pending negations here.
-      owners[id]=negated
-      negated=id
-      continue
+     left=&m.code[n.local[v.x]]
+     if left.op==LIT&&left.x==0:
+      k=&m.code[n.local[v.y]]
+      if k.op==LIT&&k.x>0x7fff_ffff&&k.x<0xffff_ffff_8000_0000:
+       // Only parameters need an owner. Link pending negations here.
+       owners[id]=negated
+       negated=id
+       continue
     if v.op==MUL:
      if p=_product(m,v):
       products=true
@@ -341,7 +376,9 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
   roots.plan_cast(m,g,n,i)
  if !changed:
   for keep in roots.live:
-   if !keep: changed=true
+   if !keep:
+    changed=true
+    break
  if !changed: return false
  use w=writer(m,out)
  prior=0
