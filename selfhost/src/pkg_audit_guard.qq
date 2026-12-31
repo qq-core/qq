@@ -72,6 +72,18 @@ _same_scalar(sm const *Sema,left,op,right uint) bool:
  if !(op in BO_EQ,BO_NE): return false
  ty==T_STR||(sm.tys[ty].kind==K_ENUM&&bk_util.is_scalar(sm,ty))
 
+// Ordering is monotone across the checked range. Equality can match inside it.
+_bounded(t Ty,op,value uint,sg bool) ?bool:
+ if t.kind!=K_INT: return none
+ if op in BO_EQ,BO_NE:
+  if bk_util.norm_const(value,t)!=value: return op==BO_NE
+  return none
+ hi=numeric.integer_max(t)
+ lo=if t.flag: ~hi else: 0
+ at_lo=int_eval.word(op,lo,value,sg)
+ if at_lo==int_eval.word(op,hi,value,sg): return at_lo!=0
+ none
+
 pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false,stable bool=true) ?bool:
  r=w.sites else return none
  sm=r.fc.sm
@@ -97,9 +109,17 @@ pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false,stable
   if !(op in BO_EQ,BO_NE):
    if !sm.can_widen(ty,other)&&!sm.can_widen(other,ty): return none
    ty=sm.unify(ty,other)
- a=scalar(w,left,narrow=true) else return none
- b=scalar(w,right,narrow=true) else return none
- int_eval.word(op,a,b,sm.is_signed(ty))!=0
+ sg=sm.is_signed(ty)
+ if a=scalar(w,left,narrow=true):
+  if b=scalar(w,right,narrow=true): return int_eval.word(op,a,b,sg)!=0
+  return _bounded(sm.tys[other],swap_cmp(op),a,sg)
+ source=sm.einfo[left].ty
+ if !sm.is_int(source)||((op in BO_EQ,BO_NE)&&sm.can_widen(other,source)): return none
+ // Looking for a constant here must not disable loop cycle detection.
+ fixed=*w
+ fixed.control.index=none
+ b=scalar(&fixed,right,narrow=true) else return none
+ _bounded(sm.tys[source],op,b,sg)
 
 // Membership stops after a match and a chain stops after a failed comparison.
 // Only a path reaching the next operand can change the locals there.

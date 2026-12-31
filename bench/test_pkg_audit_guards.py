@@ -86,6 +86,24 @@ same(x uint,n f64) uint:
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 
+def _integer_limits(p):
+    # The call runs even though no byte result exceeds 255. Equality
+    # can match an interior value and a strict bound can fail at the edge.
+    p.package("calc", """_read(x byte) byte: trust { x }
+limits(x byte,s i8,n uint) uint:
+ if 255<_read(x)||n<0||!(-128<=s<=127): return trust { 1 }
+ if x==(300 as u16)||(-1 as i16)>=x: return trust { 2 }
+ if s==0: return trust { 3 }
+ if x<255: return trust { 4 }
+ trust { 5 }
+""")
+    (p.src / "main.qq").write_text("import calc\nentry(x byte,s i8,n uint) uint: calc.limits(x,s,n)\n")
+    p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    p.run("sync")
+    p.both()
+    _report(p, [_expect("calc", "trust", (1, "_read"), (5, "limits"), (6, "limits"), (7, "limits"))], "granted")
+
+
 def _constants(p):
     # The last membership operand is unreachable. A parameter with the
     # constant's spelling can still select either branch.
@@ -218,7 +236,7 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for case in (_guards, _computed, _constants, _match):
+        for case in (_guards, _computed, _integer_limits, _constants, _match):
             case(Project(Path(tmp) / case.__name__, args.qq.resolve(), args.qqc.resolve()))
     print("PASS resolved comparison and match effects and conservative safety reporting")
 
