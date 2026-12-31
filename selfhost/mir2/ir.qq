@@ -235,7 +235,7 @@ pkg prior_type(m const *Mir,b Block,id,limit uint) byte:
 /// A previously verified scalar, capture or aggregate call result usable as an ABI value.
 pkg prior_abi_type(m const *Mir,b Block,id,limit uint) uint:
  if !earlier(b,id,limit): return VOID
- v=m.code[id]
+ v=&m.code[id]
  if v.ty==ERROR_TAG: return VOID
  if v.ty!=VOID: return v.ty
  if v.op==CAPTURE:

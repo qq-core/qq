@@ -83,6 +83,9 @@ test "only a rooted view can supply a returned descriptor alongside literal byte
  s.entries[1].view_from=0
  m.views[m.code[result].x].base=bytes
  assert(verify.check_body(&m,&s,0)!=none)
+ m.args[m.calls[0].args.first+1]=bytes
+ m.calls[0].borrows=Span{first=m.args.len}
+ assert(verify.check_body(&m,&s,0)==Failure{issue=.instruction block=b at=result})
 
 test "a local array can back an immediate read but cannot supply a returned view":
  use storage=Storage{}

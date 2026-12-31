@@ -96,17 +96,20 @@ _borrow_root(m const *Mir,b Block,id,limit,ty uint,mode byte) ?BorrowRoot:
  if p.ty!=ty||(p.read_only&&can_write(mode)): return none
  BorrowRoot{root=p.root formal=p.formal}
 
+_no_borrows(m const *Mir,c const *Call) bool:
+ c.borrow_fact==none&&c.borrows.count==0&&c.borrows.first<=m.args.len
+
 // A sorted permutation of borrowed operands proves coverage and root disjointness in one pass.
-_borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,params uint,
+_borrows(m const *Mir,b Block,c const *Call,limit uint,table const *Signatures,params uint,
  initialized const []uint,caller_modes const []byte,block,count uint,orders ?const *Orders,output_slot ?uint) bool:
  output=if slot=output_slot: slot else: ~0
- w=c.borrows
+ w=&c.borrows
  if w.count!=count||!span_within(w.first,w.count,m.args.len): return false
  prev=BorrowRoot{}
  prev_input=0
  first=0
  writes=false
- fact=c.borrow_fact
+ fact ?uint=c.borrow_fact
  for j in 0..w.count:
   input=m.args[w.first+j]
   if input>=c.args.count: return false
@@ -122,29 +125,29 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,params u
    if input <=prev_input: return false
   else:
    if j!=0&&(prev.formal&&!p.formal||(p.formal==prev.formal&&p.root < prev.root)): return false
-   if writes&&!_separate(m,&c,first,j,block,orders,&fact): return false
+   if writes&&!_separate(m,c,first,j,block,orders,&fact): return false
    first=j
    writes=false
   writes=writes||can_write(mode)
   prev=p
   prev_input=input
- if writes&&!_separate(m,&c,first,w.count,block,orders,&fact): return false
+ if writes&&!_separate(m,c,first,w.count,block,orders,&fact): return false
  fact==none
 
-_returned_view(m const *Mir,b Block,c Call,limit uint,source,index uint) bool:
+_returned_view(m const *Mir,b Block,c const *Call,limit uint,source,index uint) bool:
  if index>=m.views.len: return false
  id=m.args[c.args.first+source]
  arg=prior_view(m,b,id,limit) else: return false
- d=m.views[index]
+ d=&m.views[index]
  d.read_only&&d.base==id&&d.lo==0&&d.hi==0&&d.formal==arg.formal&&d.root==arg.root&&d.element==arg.element
 
 pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layouts ?const *Storage,
  fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders,output_slot ?uint=none,view ?uint=none) ?uint:
  if record>=m.calls.len: return none
- c=m.calls[record]
+ c=&m.calls[record]
  s=table.lookup_call(c.callee) else: return none
  if s.fallible!=fallible||(s.result!=VOID&&!known_type(s.result,layouts)): return none
- a=c.args
+ a=&c.args
  if a.count!=s.params.count||!span_within(a.first,a.count,m.args.len): return none
  borrowed=0
  for i in 0..a.count:
@@ -158,7 +161,9 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
   elif earlier(b,id,limit)&&m.code[id].op==ARG_BYTES:
    if mode!=signatures.VIEW_SHARED||table.param_types[formal]!=types.U8: return none
   else: borrowed+=1
- if !_borrows(m,b,c,limit,table,s.params.first,initialized,caller_modes,block,borrowed,orders,output_slot): return none
+ if borrowed==0:
+  if !_no_borrows(m,c): return none
+ elif !_borrows(m,b,c,limit,table,s.params.first,initialized,caller_modes,block,borrowed,orders,output_slot): return none
  if source=s.view_from:
   index=view else: return none
   if !_returned_view(m,b,c,limit,source,index): return none
@@ -180,12 +185,12 @@ pkg reference(v Inst,table ?const *Signatures,layouts ?const *Storage) bool:
 
 pkg indirect(m const *Mir,b Block,v Inst,id uint,layouts ?const *Storage) bool:
  if v.y!=0||v.x>=m.calls.len: return false
- c=m.calls[v.x]
- if c.borrow_fact!=none||c.borrows.count!=0||c.borrows.first>m.args.len: return false
+ c=&m.calls[v.x]
+ if !_no_borrows(m,c): return false
  types=layouts else: return false
  callee=prior_abi_type(m,b,c.callee,id)
  inputs=types.function_inputs(callee,v.ty) else: return false
- a=c.args
+ a=&c.args
  if a.count!=inputs.len||!span_within(a.first,a.count,m.args.len): return false
  for i,ty in inputs:
   if prior_abi_type(m,b,m.args[a.first+i],id)!=ty: return false
