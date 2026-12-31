@@ -6,6 +6,7 @@ def suites(c):
         ("test_scfg_globals", c.pair),
         ("test_scfg_iter_moves", c.pair),
         ("test_scfg_match_moves", c.pair),
+        ("test_scfg_named_local_view", c.sh),
         ("test_scfg_owned_captures", c.pair),
         ("test_scfg_receiver_global", c.pair),
     ]

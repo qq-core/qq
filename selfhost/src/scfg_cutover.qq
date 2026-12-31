@@ -164,7 +164,7 @@ _promote_diag(sm *Sema,d ScfgDiag,fallback SourceLoc,message str,body ?const *Sc
  m=if repeated: none else: _to_loc(sm.ctx,d.invalidation)
  b=if repeated: none else: _to_loc(sm.ctx,d.origin)
  text=if d.iteration_read && message==diag_msg(d.kind): "iteration uses a view invalidated by owner mutation" else: message
- if d.kind==SC_DIAG_VIEW_MUT&&!d.iteration_read&&text==diag_msg(d.kind)&&primary!=none&&m!=none&&b!=none:
+ if d.kind==SC_DIAG_VIEW_MUT&&!d.iteration_read&&key_root_kind(d.place)!=SC_ROOT_GLOBAL&&primary!=none&&m!=none&&b!=none:
   read=d.primary
   write=d.invalidation
   view=d.origin

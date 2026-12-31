@@ -18,7 +18,7 @@ check(flag bool) uses alloc:
  b.push("d")
  observe(p)
 """,
-         check_flags=_CUTOVER, must_contain=("invalidated by owner mutation",), selfhost_strict=True),
+         check_flags=_CUTOVER, must_contain=("use of 'p' invalidated by mutation of 'b'",), selfhost_strict=True),
     Case("indexed_text_bytes_mutation", "temporal", "check", "err:E130",
          """import std/str
 
@@ -32,7 +32,7 @@ check(flag bool) uses alloc:
  b.push("d")
  observe(p)
 """,
-         check_flags=_CUTOVER, must_contain=("invalidated by owner mutation",), selfhost_strict=True),
+         check_flags=_CUTOVER, must_contain=("use of 'p' invalidated by mutation of 'b'",), selfhost_strict=True),
     Case("indexed_text_caller_backing", "temporal", "check", "pass",
          """import std/str
 

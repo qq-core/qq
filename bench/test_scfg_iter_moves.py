@@ -211,7 +211,22 @@ def position(row):
     return row["line"], row["col"]
 
 
+NAMED_READS = {
+    ("iteration_reserve_backing", 9, 5): ("s", "b"),
+    ("stale_after_mutation", 7, 10): ("saved", "values"),
+    ("read_in_loop_before_mutation", 7, 11): ("p", "v"),
+    ("deferred_read_before_mutation", 6, 18): ("p", "v"),
+}
+
+
 def check(binary, path, expected):
+    if expected:
+        def message(line, col, text):
+            if names := NAMED_READS.get((path.stem, line, col)):
+                view, owner = names
+                return f"use of '{view}' invalidated by mutation of '{owner}'"
+            return text
+        expected = [(code, line, col, message(line, col, msg)) for code, line, col, msg in expected]
     report, _ = run(binary, path.relative_to(ROOT), not expected)
     assert report["fns_solved"] and not report["fns_widened"]
     shadow = [(d["code"], d["primary"]["line"], d["primary"]["col"], d["msg"])

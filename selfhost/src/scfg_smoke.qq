@@ -22,6 +22,37 @@ ScfgShadowReport.close() uses alloc:
  group_digest.close();group_ops.close();diags.close();messages.close()
 
 // Resolve names from the typed place. A closure can capture several roots at one site.
+_whole_view(cfg const *Scfg,p,key uint) bool:
+ p<cfg.places.len&&cfg.places[p].projection_n==0&&place_key(cfg,p)==key
+
+_view_name(sm *Sema,e uint) str:
+ if e>=sm.einfo.len||sm.ctx.exprs[e].kind!=EK_IDENT||sm.einfo[e].rk!=RK_LOCAL: return ""
+ name=sm.ctx.exprs[e].s
+ if str.index_of_byte(name,'$')!=none: return ""
+ name
+
+_view_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
+ // A method can invalidate a projected field of its local receiver.
+ if key_root_kind(d.owner)!=SC_ROOT_LOCAL||(d.owner & (1<<52))!=0: return diag_msg(d.kind)
+ root=key_root_only(d.owner)
+ for change in cfg.ops:
+  if change.kind!=SC_CALL||change.subkind!=0||change.span!=d.invalidation||!_whole_view(cfg,change.place,root): continue
+  ce=call_callee_expr(sm,change.origin_expr)
+  if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_METHOD||sm.ctx.exprs[ce].kind!=EK_FIELD: continue
+  r=sm.ctx.exprs[ce].a
+  owner=_view_name(sm,r)
+  if owner.len==0: continue
+  ty=sm.einfo[r].ty
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: continue
+  for op in cfg.ops:
+   if op.kind!=SC_COPY||op.subkind!=0||op.src!=op.place||op.span!=d.primary||!_whole_view(cfg,op.src,d.place): continue
+   view=_view_name(sm,op.origin_expr)
+   if view.len==0: continue
+   msg=f"use of '{view}' invalidated by mutation of '{owner}'"
+   return sm.ctx.sp.take(&msg)
+  return pool.join3(&sm.ctx.sp,"use of view invalidated by mutation of '",owner,"'")
+ diag_msg(d.kind)
+
 pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
  k=d.kind
  if k==SC_DIAG_MANAGED_MOVE:
@@ -56,6 +87,7 @@ pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
     name=sm.ctx.exprs[op.origin_expr].s
     msg=f"use of '{name}' invalidated by mutation of '{glob}'";return sm.ctx.sp.take(&msg)
   return pool.join3(&sm.ctx.sp,"use of view invalidated by mutation of '",glob,"'")
+ if k==SC_DIAG_VIEW_MUT&&!d.iteration_read: return _view_message(sm,cfg,d)
  if k==SC_DIAG_ALIAS_MUT&&key_root_kind(d.place)==SC_ROOT_GLOBAL&&d.place==key_root_only(d.place):
   i=d.place & 0x00ffffff
   if i<sm.globals.len:

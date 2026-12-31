@@ -134,7 +134,7 @@ fn promote_diag(sm: &SourceMap, diags: &mut DiagBag, d: &Diag, fallback: Span, m
     let mut message = message.unwrap_or_else(|| if d.iteration_read {
         "iteration uses a view invalidated by owner mutation".into()
     } else { diag_msg(d.kind).into() });
-    if d.kind == super::solve::DIAG_VIEW_MUT && !d.iteration_read && message == diag_msg(d.kind)
+    if d.kind == super::solve::DIAG_VIEW_MUT && !d.iteration_read && d.place >> 56 != u64::from(super::ir::SC_ROOT_GLOBAL)
         && let (Some(read), Some(write), Some(view)) = (primary, mutation, binding)
         && view.file == write.file && write.file == read.file && view.start < write.start && view.start < read.start
     {

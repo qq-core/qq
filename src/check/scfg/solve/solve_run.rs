@@ -10,24 +10,14 @@ use liveness::Live;
 // Resolve a named owner while the typed operations are still available.
 // The source location alone cannot distinguish captures of the same closure.
 pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
-    if d.kind == DIAG_MANAGED_MOVE {
-        for op in &cfg.ops {
-            if op.kind == SC_COPY && op.flags == SC_TAKE_MANAGED && op.span == d.primary
-                && place_key(cfg, op.src) == d.place
-                && let Some(ExprRes::Local(name)) = c.expr_res.get(&ExprId(op.origin_expr)) {
-                return Some(format!(
-                    "cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)"));
-            }
-        }
-        return None;
-    }
-    if d.kind == DIAG_BORROW_CLEANUP {
-        for o in &cfg.ops {
-            if o.kind == SC_COPY && o.src == o.place && place_key(cfg, o.src) == d.place
-                && let Some(ExprRes::Local(name)) = c.expr_res.get(&ExprId(o.origin_expr)) {
-                return Some(crate::check::drop_borrow::borrowed_cleanup_msg(name));
-            }
-        }
+    let local = |id| match c.expr_res.get(&id)? { ExprRes::Local(n) => Some(n.as_str()), _ => None };
+    let copies = cfg.ops.iter().filter(|o| o.kind == SC_COPY && place_key(cfg, o.src) == d.place);
+    if matches!(d.kind, DIAG_MANAGED_MOVE | DIAG_BORROW_CLEANUP) {
+        let managed = d.kind == DIAG_MANAGED_MOVE;
+        let mut ops = copies.filter(|o| if managed { o.flags == SC_TAKE_MANAGED && o.span == d.primary } else { o.src == o.place });
+        let name = ops.find_map(|o| local(ExprId(o.origin_expr)))?;
+        if !managed { return Some(crate::check::drop_borrow::borrowed_cleanup_msg(name)); }
+        return Some(format!("cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)"));
     }
     if d.global_arg { return Some(format!("call {}", crate::check::view_coerce::GLOBAL_BORROW)); }
     if d.kind == DIAG_ESCAPE && d.primary == d.origin && d.primary == d.invalidation && root_kind(d.place) == SC_ROOT_LOCAL
@@ -46,6 +36,16 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
             }
         }
         return Some(format!("use of view invalidated by mutation of '{global}'"));
+    }
+    if d.kind == DIAG_VIEW_MUT && !d.iteration_read && root_kind(d.owner) == SC_ROOT_LOCAL && d.owner & (1 << 52) == 0 {
+        let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.subkind == 0 && o.span == d.invalidation
+            && place_key(cfg, o.place) == root_only(d.owner) && cfg.places[o.place as usize].projection_len == 0)?;
+        let ExprRes::MethodCall { recv, .. } = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
+        let owner = local(*recv).filter(|s| !s.contains('$') && matches!(c.types.get(c.ty_of(*recv)), Ty::Struct(_)))?;
+        let view = copies.filter(|o| o.subkind == 0 && o.span == d.primary && o.src == o.place && cfg.places[o.src as usize].projection_len == 0)
+            .find_map(|o| local(ExprId(o.origin_expr)).filter(|name| !name.contains('$')));
+        let subject = view.map_or_else(|| "view".into(), |v| format!("'{v}'"));
+        return Some(format!("use of {subject} invalidated by mutation of '{owner}'"));
     }
     if d.kind == DIAG_ALIAS_MUT && root_kind(d.place) == SC_ROOT_GLOBAL && d.place == root_only(d.place)
         && cfg.ops.iter().any(|op| op.kind == SC_CALL && op.span == d.primary

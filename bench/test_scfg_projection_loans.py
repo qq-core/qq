@@ -349,6 +349,12 @@ f() uint uses alloc:
     yield from storage_cases()
 
 
+RETURNED_OWNERS = {
+    "returned_string_selected": "a", "returned_string_constructor": "a",
+    "returned_string_either_a": "a", "returned_string_either_b": "b",
+}
+
+
 def check_prefixes(binaries, directory, inputs):
     from cases import Case
     from safety_cfg_cutover import GateError
@@ -366,6 +372,12 @@ def check_prefixes(binaries, directory, inputs):
                     raise GateError(f"got {sites} expected {expected}")
             if len(reports) > 1 and reports[0][1] != reports[1][1]:
                 raise GateError("paired diagnostic mismatch")
+            if owner := RETURNED_OWNERS.get(name):
+                from test_scfg_named_local_view import REPAIR
+
+                message = f"use of 'v' invalidated by mutation of '{owner}'" + REPAIR
+                if [row["msg"] for row in reports[0][1]] != [message]:
+                    raise GateError(f"wrong owner for {name}")
         except GateError as error:
             print("FAIL", name, error)
             failures += 1
