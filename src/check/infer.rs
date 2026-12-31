@@ -4,6 +4,7 @@ use super::fx::{FnCtx, FxMap, FxSet, NO_TY};
 use super::*;
 mod lambda_inputs;
 mod named;
+use unify::param_type;
 pub(super) use named::DeferredCall;
 struct InferInput<'a> { arena: &'a Arena, tparams: &'a [String], params: &'a [Param], args: &'a [CallArg], arg_tys: &'a [TyId], ret_exp: Option<(&'a TypeExpr, TyId)> }
 
@@ -237,8 +238,7 @@ impl Checker<'_> {
                 // Keep the source schema separate from the provisional pointer type.
                 let pattern = matches!(call.arena.get_expr(a.value).0,
                     Expr::Ident(_) | Expr::Field { .. } | Expr::GenericRef { .. }).then(|| {
-                    let slot = a.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
-                    unify::named_payload_pattern(&params.get(slot)?.ty)
+                    unify::named_payload_pattern(param_type(params, a, i)?)
                 }).flatten();
                 let probe = pattern.map(|_| (a.value, None));
                 let saved = std::mem::replace(&mut self.callbacks.named_arg, probe);
@@ -262,8 +262,7 @@ impl Checker<'_> {
             self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
             for (i, a) in call.args.iter().enumerate() {
                 if !deferred(a.value) { continue; }
-                let pidx = a.name.as_ref().and_then(|an| params.iter().position(|p| p.name == *an)).unwrap_or(i);
-                let hint = params.get(pidx).and_then(|p| self.resolve_fnptr_hint(call.arena, (module, tparams), &p.ty, preset, call.span));
+                let hint = param_type(params, a, i).and_then(|ty| self.resolve_fnptr_hint(call.arena, (module, tparams), ty, preset, call.span));
                 arg_tys[i] = self.check_expr(call.arena, ctx, a.value, hint);
                 pending |= self.contains_void(arg_tys[i]);
             }
@@ -272,8 +271,7 @@ impl Checker<'_> {
             for (i, (arg, &ty)) in call.args.iter().zip(&arg_tys).enumerate() {
                 let Ty::Struct(sid) = *self.types.get(ty) else { continue };
                 let Some(invoke) = self.types.owned_invoke(sid) else { continue };
-                let slot = arg.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
-                if matches!(params.get(slot).map(|p| &p.ty), Some(TypeExpr::Closure { owned: true, ret: Some(_), .. })) {
+                if matches!(param_type(params, arg, i), Some(TypeExpr::Closure { owned: true, ret: Some(_), .. })) {
                     self.record_caller(ctx, invoke);
                     pending |= self.pending_callback(invoke);
                 }
@@ -312,7 +310,10 @@ impl Checker<'_> {
             return Err(DeferredCall { ty: self.types.void, args: None });
         }
         let args: Vec<_> = tparams.iter().map(|tp| {
-            preset.get(tp).copied().unwrap_or_else(|| self.slot_default(&inp, module, tp))
+            preset.get(tp).copied()
+                .or_else(|| self.slot_default(&inp, module, tp))
+                .or_else(|| has_lam.then(|| self.optional_result(&inp, tp)).flatten())
+                .unwrap_or(self.types.u64_)
         }).collect();
         // A later argument can change this result default. Only the call checked
         // with its final hint can supply the body's inferred error payloads.
@@ -360,18 +361,18 @@ impl Checker<'_> {
         (!self.const_untyped[mi].get(n).is_some_and(|v| v.fits(64, false))).then_some(ty)
     }
 
-    // An omitted argument is a last resort, after the caller and its result.
-    fn slot_default(&self, inp: &InferInput<'_>, module: usize, name: &str) -> TyId {
-        if inp.args.len() >= inp.params.len() { return self.types.u64_; }
+    // An omitted argument takes precedence over a result that needs optional wrapping.
+    fn slot_default(&self, inp: &InferInput<'_>, module: usize, name: &str) -> Option<TyId> {
+        if inp.args.len() >= inp.params.len() { return None; }
         for (i, p) in inp.params.iter().enumerate() {
             let Some(id) = p.default else { continue };
             let mut ty = &p.ty;
             while let TypeExpr::Opt(inner) = ty { ty = inner; }
             if !matches!(ty, TypeExpr::Named(n) if n == name) { continue; }
             if inp.args.iter().enumerate().any(|(j, a)| a.name.as_ref().map_or(i == j, |k| k == &p.name)) { continue; }
-            if let Some(t) = self.default_atom(inp.arena, module, id) { return t; }
+            if let Some(t) = self.default_atom(inp.arena, module, id) { return Some(t); }
         }
-        self.types.u64_
+        None
     }
 
     // Unresolved results are provisionally void. Preserve that marker through
@@ -449,14 +450,13 @@ impl Checker<'_> {
                         _ => false,
                     });
                 if literals && !lit && !hintable { continue; }
-                let pidx = a.name.as_ref().and_then(|an| inp.params.iter().position(|p| p.name == *an)).unwrap_or(i);
-                let Some(p) = inp.params.get(pidx) else { continue };
-                if context && (lit || hintable) && self.infer_hint(inp, &p.ty, at, out, literals) {
+                let Some(pt) = param_type(inp.params, a, i) else { continue };
+                if context && (lit || hintable) && self.infer_hint(inp, pt, at, out, literals) {
                     delayed = true;
                 } else if lit == literals {
                     let named = named_fns.get(i).copied().flatten();
-                    if !self.contains_void(at) { self.match_type_expr(inp.tparams, &p.ty, at, out); }
-                    if let Some(fid) = named && let Some(pat) = unify::named_payload_pattern(&p.ty) {
+                    if !self.contains_void(at) { self.match_type_expr(inp.tparams, pt, at, out); }
+                    if let Some(fid) = named && let Some(pat) = unify::named_payload_pattern(pt) {
                         self.match_error_payloads(inp.tparams, pat, &self.fns[fid.0 as usize].errs, out);
                     }
                 }

@@ -8,6 +8,12 @@ INT_EXPR=2
 FLOAT=3
 FIXED=4
 
+pkg negative_integer_literal(ctx const *Ctx,id uint) bool:
+ e=&ctx.exprs[id]
+ if e.kind!=EK_UNARY||e.a!=UO_NEG: return false
+ lit=&ctx.exprs[e.b]
+ lit.kind==EK_INT&&lit.ival!=0&&lit.ival<=(1<<63)
+
 _non_num(ctx *Ctx, id uint) bool: ctx.exprs[id].kind in EK_NONE,EK_DOTIDENT
 
 _rank_d(fc *FnCtx, id, d uint) uint uses alloc mem io:

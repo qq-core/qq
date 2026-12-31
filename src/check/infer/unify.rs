@@ -1,11 +1,23 @@
 use super::*;
 
+pub(super) fn param_type<'a>(params: &'a [Param], arg: &CallArg, i: usize) -> Option<&'a TypeExpr> {
+    let slot = arg.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
+    Some(&params.get(slot)?.ty)
+}
+
 pub(super) fn named_payload_pattern(ty: &TypeExpr) -> Option<&ErrSetExpr> {
     match ty {
         TypeExpr::FnPtr { err_set: Some(errors), .. }
         | TypeExpr::Closure { owned: false, err_set: Some(errors), .. } if !errors.payloads.is_empty() => Some(errors),
         _ => None,
     }
+}
+
+// Even a generic call like id(-0) can still take a contextual uint.
+fn fixed_signed_result(arena: &Arena, body: &[StmtId]) -> bool {
+    let [id] = body else { return false };
+    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = *arena.get_stmt(*id).0 else { return false };
+    matches!(arena.get_expr(e).0, Expr::Cast { .. }) || numeric::negative_integer_literal(arena, e)
 }
 
 impl Checker<'_> {
@@ -65,6 +77,32 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    // A lambda literal can wrap a plain result in an optional. Use a common
+    // result only after exact bindings and omitted arguments.
+    pub(super) fn optional_result(&self, inp: &InferInput<'_>, name: &str) -> Option<TyId> {
+        let mut candidate = None;
+        for (i, (arg, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
+            let Expr::Lambda { body, .. } = inp.arena.get_expr(arg.value).0 else { continue };
+            let Some(pt) = param_type(inp.params, arg, i) else { continue };
+            let (result, got) = match (pt, self.types.get(ty)) {
+                (TypeExpr::FnPtr { ret: Some(r), .. }, Ty::FnPtr { ret, .. })
+                | (TypeExpr::Closure { owned: false, ret: Some(r), .. }, Ty::Closure { ret, .. }) => (r, *ret),
+                _ => continue,
+            };
+            let TypeExpr::Opt(inner) = result.as_ref() else { continue };
+            if !matches!(inner.as_ref(), TypeExpr::Named(n) if n == name) { continue; }
+            if got == NO_TY || got == self.types.error || got == self.types.void || self.types.is_opt(got) { return None; }
+            if self.types.is_int(got) && !(self.types.is_signed(got) && fixed_signed_result(inp.arena, body)) { return None; }
+            candidate = Some(match candidate {
+                Some(t) if self.types.is_float(t) && self.types.is_float(got)
+                    || self.types.is_signed(t) && self.types.is_signed(got) => self.unify_ty(t, got),
+                Some(t) if t != got => return None,
+                _ => got,
+            });
+        }
+        candidate
     }
 
     pub(super) fn match_error_payloads(

@@ -27,6 +27,11 @@ main():
  Light=Tone.Dark
  _=read(|| Light)
 """
+DEFERRED = """drive<R>(cb fn() ?R) uint: 0
+probe() uint:
+ flag=true
+ drive(|| { return flag })
+"""
 HINT = "A 'fn' value cannot capture this binding. Use 'Fn' for a scoped closure"
 
 
@@ -53,6 +58,8 @@ def main():
         (RECEIVER, "undefined identifier 'self'", True),
         (LOCAL, "undefined identifier 'n'", True),
         (NESTED, "undefined identifier 'n'", True),
+        (DEFERRED, "undefined identifier 'flag'", True),
+        (DEFERRED.replace("return flag", "return missing"), "undefined identifier 'missing'", False),
         (ENUM, "undefined identifier 'Light'", True),
         (CAPTURE.replace("n uint", "null uint").replace("x+n", "x+null"), "undefined identifier 'null'", True),
         (CAPTURE.replace("x+n", "x+nn"), "undefined identifier 'nn'", False),
@@ -81,7 +88,7 @@ def main():
             for compiler in compilers:
                 result = run(compiler, source, "run", "-t", "interp")
                 assert result.returncode == status, (compiler, program, result)
-    print("Plain fn callback guidance and resolution agree in fourteen cases")
+    print("Plain fn callback guidance and resolution agree in sixteen cases")
 
 
 if __name__ == "__main__":

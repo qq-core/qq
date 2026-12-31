@@ -25,11 +25,6 @@ impl<'a> Visit<'a> for Mentions<'a> {
     }
 }
 
-pub(super) fn negative_integer_literal(arena: &Arena, value: ExprId) -> bool {
-    let Expr::Unary { op: UnOp::Neg, inner } = arena.get_expr(value).0 else { return false };
-    matches!(arena.get_expr(*inner).0, Expr::Int(mag) if (1..=(1_u64 << 63)).contains(mag))
-}
-
 #[derive(Clone, Copy)]
 struct ZeroBinding { decl: ExprId, init: ExprId }
 
@@ -47,7 +42,7 @@ impl Checker<'_> {
                 typed = true;
                 true
             }
-            _ if negative_integer_literal(arena, id) => { literal = true; true }
+            _ if numeric::negative_integer_literal(arena, id) => { literal = true; true }
             _ => false,
         };
         let scalar = match arena.get_expr(rhs).0 {

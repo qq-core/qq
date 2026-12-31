@@ -258,7 +258,8 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
   sm=fc.sm
   rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
   ef=if has_ee: ee else: lctx.eff|latent
-  if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
+  // Check an explicit return in the registered body when the probe has no tail value.
+  if er!=NO||!infer.contains_void(sm,rty):
    if slot!=NO {ptys.close();return slot}
    if lctx.raised_types.len!=0:
     return borrowed_call.probe_type(lctx,SourceLoc{ex.file ex.line ex.col},ptys,rty,ef,false)

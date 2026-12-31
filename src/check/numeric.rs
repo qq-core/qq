@@ -14,6 +14,11 @@ pub(super) enum Rank { Positive, Negative, IntExpr, Float, Fixed }
 #[derive(Clone, Copy)]
 enum UntypedConst { Int(ExactInt), Float }
 
+pub(super) fn negative_integer_literal(arena: &Arena, value: ExprId) -> bool {
+    let Expr::Unary { op: UnOp::Neg, inner } = arena.get_expr(value).0 else { return false };
+    matches!(arena.get_expr(*inner).0, Expr::Int(mag) if (1..=(1_u64 << 63)).contains(mag))
+}
+
 impl ExactInt {
     pub(super) fn fits_float(self, single: bool) -> bool {
         // Trailing zeroes need no significand bits, even above 2^53.

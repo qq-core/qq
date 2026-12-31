@@ -3,7 +3,7 @@
 import ast.*;import chk.*;import tys.*
 import infer_unify: unify_type,unify_named_errors,named_payload_pattern,callable_hint,needs_named_payload
 
-_param(ctx *Ctx,fd *FnDecl,ca CallArg,i uint,variant bool) uint:
+pkg param_type(ctx const *Ctx,fd *FnDecl,ca CallArg,i uint,variant bool) uint:
  start=fd.par_s
  if ca.has_name:
   for j..fd.par_n:
@@ -227,7 +227,7 @@ _default_atom(sm *Sema,mi,id uint) uint uses alloc mem io:
  if c.untyped&&!c.is_float&&consts.exact_fits(c.mag,c.is_neg,c.ovf,64,false): return NO
  c.ty
 
-// An omitted argument is a last resort, after supplied arguments and results.
+// An omitted argument takes precedence over a result that needs optional wrapping.
 _slot_default(sm *Sema,ex *Expr,fd *FnDecl,mi,slot,narg uint) uint uses alloc mem io:
  ctx=sm.ctx
  for i..fd.par_n:
@@ -243,7 +243,7 @@ _slot_default(sm *Sema,ex *Expr,fd *FnDecl,mi,slot,narg uint) uint uses alloc me
   if given: continue
   ty=_default_atom(sm,mi,p.def_e)
   if ty!=NO: return ty
- T_U64
+ NO
 
 _defer_lambda(ctx const *Ctx,id uint) bool:
  e=&ctx.exprs[id]
@@ -286,7 +286,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {if !lit_pass {lambdas+=1};continue}
    lit=k in EK_INT,EK_FLOAT,EK_NONE
    if lit&&!lit_pass {delayed=true;continue}
-   pt=_param(ctx,fd,ca,i,variant)
+   pt=param_type(ctx,fd,ca,i,variant)
    rk=if context&&(k in EK_IDENT,EK_FIELD,EK_UNARY,EK_BINARY): numeric.rank(fc,ca.val) else: numeric.FIXED
    hintable=context&&((k in EK_IDENT,EK_FIELD,EK_UNARY)&&(rk in numeric.POS,numeric.NEG,numeric.FLOAT)||
     (k==EK_BINARY&&rk==numeric.FLOAT))
@@ -322,7 +322,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i]
    if !_defer_lambda(ctx,ca.val): continue
-   pt=_param(ctx,fd,ca,i,variant)
+   pt=param_type(ctx,fd,ca,i,variant)
    hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
    if at==T_VOID||_pending_owned(fc,pt,at) {pending=true;continue}
@@ -335,7 +335,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
   if needs_named_payload(ctx,pattern,ts,tn,&targs) {missing=true;break}
  if !missing&&sm.in_named_probe:
   for i..narg:
-   ca=ctx.cargs[ex.d+i];pt=_param(ctx,fd,ca,i,variant)
+   ca=ctx.cargs[ex.d+i];pt=param_type(ctx,fd,ca,i,variant)
    if infer_unify.unresolved_arg(sm,sm.einfo[ca.val].ty)&&infer_unify.missing_arg(ctx,pt,ts,tn,&targs):
     missing=true;break
  if pending||missing:
@@ -350,8 +350,10 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  tentative=fc.in_probe&&infer_unify.missing_arg(sm.ctx,fd.ret,ts,tn,&targs)
  if recover_lambda&&lambdas==1&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
  for i..tn:
-  if targs[i]==NO:
-   targs[i]=if variant||narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
+  if targs[i]!=NO: continue
+  if !variant&&narg<fd.par_n: targs[i]=_slot_default(sm,ex,fd,mi,i,narg)
+  if targs[i]!=NO: continue
+  targs[i]=if lambdas==0: T_U64 else: infer_unify.optional_result(sm,ex,fd,i,narg,variant)
  // A later hint can replace the default. Recover the inferred error set
  // from the call checked with that hint, without caching a guessed signature.
  if tentative:

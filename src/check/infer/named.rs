@@ -73,9 +73,8 @@ impl Checker<'_> {
         // A probe can pass an unresolved payload or its callable to another generic.
         for (i, (arg, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
             if !self.unresolved_named_arg(ty) { continue; }
-            let slot = arg.name.as_ref().and_then(|n| inp.params.iter().position(|p| p.name == *n)).unwrap_or(i);
-            let Some(param) = inp.params.get(slot) else { continue };
-            if inp.tparams.iter().any(|n| !args.contains_key(n) && mentions(&param.ty, n)) {
+            let Some(pt) = param_type(inp.params, arg, i) else { continue };
+            if inp.tparams.iter().any(|n| !args.contains_key(n) && mentions(pt, n)) {
                 return Some(inp.tparams.iter().filter(|n| !args.contains_key(*n)).map(String::as_str).collect());
             }
         }

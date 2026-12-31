@@ -412,7 +412,7 @@ impl Checker<'_> {
         }
         let is_ptr_addsub = matches!(self.types.get(tt), Ty::Ptr { .. }) && matches!(op, AssignOp::Add | AssignOp::Sub);
         let may_refine = zero_local && tt == self.types.u64_ && matches!(op, AssignOp::Set | AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div);
-        if may_refine && zero::negative_integer_literal(arena, value)
+        if may_refine && numeric::negative_integer_literal(arena, value)
             && self.refine_zero(arena, ctx, prior, target, value, self.types.i64_) { tt = self.types.i64_; }
         let mut rhs_exp = if is_ptr_addsub { self.types.u64_ } else if op == AssignOp::QQ { self.types.unwrap_opt(tt).unwrap_or(tt) } else { tt };
         let vt = if may_refine && tt == self.types.u64_ {

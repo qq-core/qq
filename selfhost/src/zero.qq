@@ -4,14 +4,8 @@ import ast.*; import tys.*
 
 pkg refinement_op(op uint) bool: op in AO_SET,AO_ADD,AO_SUB,AO_MUL,AO_DIV
 
-_negative_integer_literal(ctx *Ctx,id uint) bool:
- e=&ctx.exprs[id]
- if e.kind!=EK_UNARY||e.a!=UO_NEG: return false
- lit=&ctx.exprs[e.b]
- lit.kind==EK_INT&&lit.ival!=0&&lit.ival<=(1<<63)
-
 pkg refine_negative_literal(fc *chk.FnCtx,st *Stmt,s,n uint) uint uses alloc mem io:
- if !_negative_integer_literal(fc.sm.ctx,st.c): return T_U64
+ if !numeric.negative_integer_literal(fc.sm.ctx,st.c): return T_U64
  if refine(fc,st,s,n,T_I64): T_I64 else: T_U64
 
 _is_zero(ctx const *Ctx,id uint) bool:
@@ -41,7 +35,7 @@ Peers.atom(fc *chk.FnCtx,id uint) bool:
   idx=fc.lookup(e.s)
   if idx==NO||!_assignment_ty(fc.sm,fc.scopes[idx].ty): return false
   typed=true
- elif (e.kind in EK_INT,EK_FLOAT)||_negative_integer_literal(ctx,id): literal=true
+ elif (e.kind in EK_INT,EK_FLOAT)||numeric.negative_integer_literal(ctx,id): literal=true
  else: return false
  true
 

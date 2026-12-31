@@ -55,6 +55,44 @@ leaf(): Item{41}
 """
 
 
+# Keep the captured return and the inferred error together. Retrying the call
+# after the error payload settles must preserve the closure's return type.
+OPTIONAL_RESULT = """take<T>(f fn() ?T) ?T: f()
+scoped<T>(f Fn() ?T) ?T: f()
+leaf<K>(k K = true) ?K: fail bad(k)
+drive<T,U>(f fn() ?U!bad(T)) uint: 0
+pair<T>(a fn() ?T, b fn() ?T) uint: T.size
+signed<T>(f fn() ?T, x T = -200) uint: T.size
+floating<T>(f Fn() ?T, x T = 5.0) uint: T.size
+context<T>(f fn() ?T) uint: 2 as T
+identity<T>(v T) T: v
+small() byte: 1
+large() uint: 512
+tiny() i8: 1
+single() f32: 3.0
+main() uint:
+ flag = take(|| true)
+ if !(flag ?? false): return 1
+ msg = "hello"
+ text = scoped(|| { return msg })
+ if (text ?? "") != msg: return 2
+ if pair(|| small(), || large()) != uint.size: return 3
+ if pair(b=|| large(), a=|| small()) != uint.size: return 4
+ if signed(|| tiny()) != int.size: return 5
+ if floating(|| single()) != f64.size: return 6
+ if context(|| -0) != 2: return 7
+ if pair(|| single(), || 3.5) != f64.size: return 8
+ if pair(|| 3.5, || single()) != f64.size: return 9
+ if (take(|| -1) ?? 0) >= 0: return 10
+ if (scoped(|| { return -9223372036854775808 }) ?? 0) >= 0: return 11
+ if pair(|| 2 as i8, || { return 3 as i8 }) != i8.size: return 12
+ if pair(|| 2 as i8, || -200) != int.size: return 13
+ if pair(|| -200, || 2 as i8) != int.size: return 14
+ if context(|| identity(-0)) != 2: return 15
+ drive(|| leaf()?)
+"""
+
+
 OPTIONAL_TAIL = """import std/collections
 import std/par
 
@@ -269,8 +307,9 @@ def main():
             report = check(exe, source, ((3, "E110"),))
             require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
-        source.write_text(OPTIONAL_TAIL, encoding="utf-8")
-        check_and_run(compilers, source)
+        for program in (OPTIONAL_TAIL, OPTIONAL_RESULT):
+            source.write_text(program, encoding="utf-8")
+            check_and_run(compilers, source)
         callback_hints(source)
         check_and_run(compilers, source)
         for call in ('|| "ok", |b| b.val', 'map=|b| b.val, make=|| "ok"'):

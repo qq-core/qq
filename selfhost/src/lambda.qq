@@ -283,7 +283,8 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
   rty=if er!=NO: er elif lctx.has_inf: lctx.inf_ret else: bt
-  if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
+  // Check an explicit return in the registered body when the probe has no tail value.
+  if er!=NO||!infer.contains_void(sm,rty):
    if lctx.raised_types.len!=0:
     return borrowed_call.probe_type(lctx,SourceLoc{ex.file ex.line ex.col},ptys,rty,0,true)
    ps=sm.push_tids(&ptys);pn=ptys.len;ptys.close()
@@ -294,7 +295,8 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  else:
   nm=pool.join_u(&sm.ctx.sp,"__lam_",sm.fns.len)
   fid=register(fc,id,ex,nm,ptys[..],er)
-  if fc.in_probe&&infer.defer_callback(fc,fid) {ptys.close();return T_VOID}
+  // Check the first pointer body with its enclosing scope available for capture hints.
+  if fc.in_probe&&!is_fp_exp&&infer.defer_callback(fc,fid) {ptys.close();return T_VOID}
   sm=fc.sm
   lctx=lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,er,false)
   lctx.note_fn_pointer_misses=is_fp_exp
