@@ -1,5 +1,5 @@
-/// Select a short-circuit chain that forwards its shared byte view
-/// unchanged to every predicate. Each join sees the previous Boolean.
+/// Forward one byte view to a direct call or short-circuit chain.
+/// Each call may also take an immutable byte literal in either position.
 import mir2/ir
 import mir2/types: BOOL
 import mir2/signatures: Signatures
@@ -7,33 +7,58 @@ import mir2/storage: Storage
 import mir2/verify
 import mir_bridge: Body
 import x64_asm.*
-import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP
+import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND,XK_LEA_RIP
 
 // Match complete direct calls. An immediate can contain a call opcode.
-_sites(text str,start uint,fixes const []Fix) bool:
+_sites(text str,start uint,fixes const []Fix) ?uint:
+ calls=0
  site=0
  off=0
  while off<text.len:
   d=verify_x64_decode.decode(text.ptr,off,text.len)
-  if !d.ok||d.len==0: return false
+  if !d.ok||d.len==0: return none
+  if d.kind in XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND: return none
+  begin=off
   off+=d.len
-  if d.kind in XK_CALL_IND,XK_CALL_RIP: return false
-  if d.kind!=XK_CALL: continue
-  if site>=fixes.len||d.len!=5||text[off-5]!=0xe8: return false
+  if !(d.kind in XK_LEA_RIP,XK_CALL): continue
+  if site>=fixes.len: return none
   f=fixes[site]
-  if f.kind!=FX_FN||f.off<start||f.off-start!=off-4: return false
+  if f.off<start||off<4||f.off-start!=off-4: return none
+  if f.kind==FX_RO:
+   if site+1>=fixes.len||fixes[site+1].kind!=FX_FN: return none
+   if d.kind!=XK_LEA_RIP||d.len!=7||text[begin]&0xfb!=0x48: return none
+  elif f.kind!=FX_FN||d.kind!=XK_CALL||d.len!=5||text[begin]!=0xe8: return none
+  else: calls++
   site++
- site==fixes.len
+ if site!=fixes.len||calls==0||calls>32: return none
+ calls
 
-_call(m const *ir.Mir,b ir.Block,callee uint) bool:
- if b.params!=0||b.end!=b.first+2: return false
- arg=m.code[b.first]
- v=m.code[b.first+1]
- if arg.op!=ir.VIEW_ARG||v.op!=ir.CALL||v.ty!=BOOL: return false
- view=m.views[arg.x]
- if !view.formal||!view.read_only||view.root!=0: return false
- c=m.calls[v.x]
- c.callee==callee&&c.args.count==1&&m.args[c.args.first]==b.first
+struct Arg: length uint,reverse,literal bool
+
+_arg(m const *ir.Mir,b ir.Block,ro str,off,callee uint,literal bool) ?Arg:
+ arity=if literal: 2 else: 1
+ if b.params!=0||b.end!=b.first+arity+1: return none
+ last=m.code[b.end-1]
+ if last.op!=ir.CALL||m.calls.len>1&&last.ty!=BOOL: return none
+ c=m.calls[last.x]
+ if c.callee!=callee||c.args.count!=arity: return none
+ first=m.args[c.args.first]
+ reverse=literal&&m.code[first].op==ir.ARG_BYTES
+ other=if literal: m.args[c.args.first+1] else: first
+ if first<b.first||first>=b.end-1||other<b.first||other>=b.end-1: return none
+ view=m.code[if reverse: other else: first]
+ if view.op!=ir.VIEW_ARG: return none
+ v=m.views[view.x]
+ if !v.formal||!v.read_only||v.root!=0: return none
+ if !literal: return Arg{}
+ data=m.code[if reverse: first else: other]
+ if data.op!=ir.ARG_BYTES: return none
+ span=m.byte_span(data.x) else: return none
+ if span.count>0x7fffffff||off>=ro.len||span.count>=ro.len-off: return none
+ if (span.count==0)!=(off==0)||ro[off+span.count]!=0: return none
+ for i..span.count:
+  if ro[off+i]!=m.byte_data[span.first+i]: return none
+ Arg{length=span.count =reverse =literal}
 
 _forwards(m const *ir.Mir,e ir.Edge,target,value uint) bool:
  e.target==target&&e.count==1&&m.args[e.first]==value
@@ -52,12 +77,38 @@ _skip(m const *ir.Mir,rhs uint) ?uint:
  if t.yes.target==rhs&&t.yes.count==0&&_forwards(m,t.no,rhs+1,t.value): return CC_E
  none
 
-pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
- n=fixes.len
- if n<2||n>32||fixes[0].kind!=FX_FN: return none
+// A literal needs a temporary string descriptor through the call.
+// Each join has the same stack depth on both edges. The first call
+// decides if the padding word also has a reusable descriptor below it.
+_call(a *Asm,arg Arg,off,callee uint,first,reuse bool) uses alloc:
+ if first:
+  if arg.reverse: a.mov_rr(RSI,RDI)
+  a.push(RDI)
+ else:
+  if reuse&&arg.literal: a.add_i(RSP,16)
+  saved int=if reuse&&!arg.literal: 16 else: 0
+  a.load(if arg.reverse: RSI else: RDI,RSP,saved,8)
+ if arg.literal:
+  if arg.length<=127:
+   a.u8(0x6a)
+   a.u8(arg.length)
+  else:
+   a.u8(0x68)
+   a.u32(arg.length)
+  x64_rt_linux.lea_ro(a,RAX,off)
+  a.push(RAX)
+  a.mov_rr(if arg.reverse: RDI else: RSI,RSP)
+ pos=a.call_rel32()
+ a.add_fix(FX_FN,pos,callee)
+ if arg.literal&&!reuse: a.add_i(RSP,16)
+
+pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,
+ fixes const []Fix,ro str="") ?Body uses alloc mem:
+ if fixes.len<2||fixes.len>64||!(fixes[0].kind in FX_FN,FX_RO): return none
  if fid>=t.entries.len||!t.entries[fid].present||t.entries[fid].params.count!=1: return none
  view=mirv2_x64_scan.argument(t,fid) else: return none
- if view!=0||!_sites(text,start,fixes): return none
+ if view!=0: return none
+ n=_sites(text,start,fixes) else: return none
  use m=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,t,&m,&layouts): return none
@@ -66,25 +117,41 @@ pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,fixes const 
  last=m.blocks[m.blocks.len-1]
  if last.term.kind!=ir.RET||last.term.value!=last.end-1: return none
  use a=Asm{}
- for i,f in fixes:
+ site=0
+ unary=n==fixes.len
+ reuse=fixes[0].kind==FX_RO
+ for i in 0..n:
   block=if i==0: 0 else: 2*i-1
-  if !_call(&m,m.blocks[block],f.a): return none
-  tail=i+1==n
+  literal=fixes[site].kind==FX_RO
+  off=fixes[site].a
+  if literal: site++
+  callee=fixes[site].a
+  site++
+  arg=_arg(&m,m.blocks[block],ro,off,callee,literal) else: return none
+  skip=0
   if i!=0:
    cc=_skip(&m,block) else: return none
    a.test_(RAX,RAX)
-   a.jcc_rel8(cc,if tail: 5 else: 7)
-  // Saving the incoming pointer aligns each call. Both paths restore
-  // entry RSP and RDI, so the final callee can return to the caller.
-  if tail:
+   a.jcc_rel8(cc,0)
+   skip=a.pos()
+  // Only all-unary chains restore the entry stack and view at each
+  // join. Their last callee can return directly to the original caller.
+  if !unary: _call(&a,arg,off,callee,i==0,reuse)
+  elif i+1==n:
    a.u8(0xe9)
    pos=a.rel32_slot()
-   a.add_fix(FX_FN,pos,f.a)
+   a.add_fix(FX_FN,pos,callee)
   else:
    a.push(RDI)
    pos=a.call_rel32()
-   a.add_fix(FX_FN,pos,f.a)
+   a.add_fix(FX_FN,pos,callee)
    a.pop(RDI)
+  if skip!=0:
+   if a.pos()-skip>127: return none
+   a.code[skip-1]=(a.pos()-skip) as byte
+ // A tail jump would release the descriptor while the callee can still read it.
+ if reuse: a.add_i(RSP,24)
+ elif !unary: a.pop(RDI)
  a.ret_()
  if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}
