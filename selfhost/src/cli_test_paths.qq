@@ -73,6 +73,14 @@ expand_paths(sp *Pool,paths []str,roots *Vec<str>,first uint) bool uses io alloc
   else: roots.push(path)
  true
 
+// The loader queues explicit roots before imports. Ambiguous paths stay on the ordinary loop.
+pkg siblings(files const *Vec<str>,fl const *main.Flags) bool uses io alloc mem:
+ if files.len<2||fl.coverage.enabled||fl.trace||fl.has_sl||fl.link_dirs.len>0||fl.link_libs.len>0: return false
+ dir=str.path_dir(files[0])
+ for file in *files:
+  if str.path_dir(file)!=dir||fs.path_kind(file)!=fs.PK_FILE: return false
+ true
+
 pkg select(paths *Pool,files []str,workspace bool,affected str,ws *test_roots.Workspace,selected *Vec<str>) ?bool:
  if workspace&&files.len>0 {io.eprintln("qq test --workspace: do not pass explicit files");return none}
  if files.len==0:

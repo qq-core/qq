@@ -356,6 +356,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  if probe&&(lock_root!=ps.root||siblings.len>0||ps.deps.len>0||ps.dev.len>0||_pkg_has_lock(&ps)||ps.err.len>0): return false
  if include_dev: pkg_manifest.merge_deps(&lsp,&ps.deps,&ps.dev)
  ps.siblings=siblings
+ sharing=include_dev&&ctx.quiet&&files.len>1
  seen_p = map.str_new(); seen_n = map.str_new(); miss = map.str_new(); rmap = map.str_new()
  refs = vec.new<str>(); psc = prs.scratch_new(); toks = vec.new<tok.Tok>(); ind = vec.new<uint>()
  tail=query_cache.Tail{copy=pool_new()}
@@ -389,6 +390,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   logical = if win: source_path.logical(&lsp,np,true) else: np
   cdir = source_path.parent(logical,win)
   mnm = if generated: "<doc:example>" elif cur.forced.len > 0: cur.forced else: str.path_stem(logical)
+  if sharing&&((qi<=files.len&&(cur.in_std||count!=qi-1))||is_upper(mnm)): return false
   suffix=count
   if seen_n.has(mnm):
    prefix=if cur.in_std: "std" else: path_base(cdir)
@@ -453,21 +455,25 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    if (pm & 1)!=0 {pv=_probe(&lsp,cfg,&sc,sdir,"vec",sdir_c,"std/vec","",sdir,sdir_c,NO,true);if pv.st==ST_OK&&pv.item.path.len > 0: q.push(pv.item)}
    if (pm&6)!=0 {ps2=_probe(&lsp,cfg,&sc,sdir,"str",sdir_c,"std/str","",sdir,sdir_c,NO,true);if ps2.st==ST_OK&&ps2.item.path.len > 0: q.push(ps2.item)}
    if sc.err.len>0 {ok=false;break}
-  fast_miss=cur.pkg_root.len==0&&!cur.in_std&&load_dirs.contains(cfg.dirs,cdir)
+  fast_miss=!sharing&&cur.pkg_root.len==0&&!cur.in_std&&load_dirs.contains(cfg.dirs,cdir)
   if scan:
    refs.clear()
    ra=query_cache.RefAcc{=ctx rmap=&rmap miss=&miss out=&refs gen=(mid+1)<<32 fm=fast_miss&&!plan.keep&&!opened.active}
    query_cache.collect(&ra,m,pe,first.stmts,first.pats)
    if ctx.errs==0:
     sdk_slot=if !plan.keep && !opened.active && cur.in_std && cdir==sdir: sc.dc.idx.get(sdir) ?? 0 else: 0
-    _check_fields(cfg,&sc,&ra,m,first,sdk_slot)
+    if sharing: peer_refs.prune(&ra,m,first)
+    else: _check_fields(cfg,&sc,&ra,m,first,sdk_slot)
   if !replay && plan.keep && ctx.errs==0: plan.record(ctx,pm,&refs)
   rs = if replay { e=plan.edges[mid]; plan.names[e.first..e.first+e.n] } else: refs.as_slice()
   for r in rs:
    if fast_miss && miss.has(r): continue
    rr = _resolve_ref(&lsp, cfg, sdir, sdir_c, &sc, cur, cdir, r)
    if !rq.record(ctx,&lsp,&sc,rr,r,NO,&q,&bindings,from=mid) { ok=false; break }
-   if rr.st==_ST_NONE&&fast_miss: miss.set(lsp.dup(r),1)
+   if rr.st==_ST_NONE&&(sharing||fast_miss): miss.set(lsp.dup(r),1)
+ // An absent peer must not bind to a sibling's nested import through the global module map.
+ if sharing:
+  for m in ctx.mods: if miss.has(m.name): return false
  if probe:
   if !ok||sc.err.len>0||count!=plan.edges.len: return false
   for b in bindings:
@@ -482,6 +488,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   for b in bindings:
    slot=b.slot; target=sc.seen.get(b.path) ?? NO
    if ctx.imports[slot].target!=target { ctx.imports[slot].target=target; plan.changed=true }
+   if sharing&&target==NO: return false
    if target==NO && str.starts_with(ctx.imports[slot].path,"std/"):
     plan.changed=true; if tstd.len>0: suggest.native_sdk_hint(ctx,slot,tstd_c)
  if ok && (ctx.errs==0 || docs.len>0): source_path.assign_origins(ctx,&lsp,&q,&seen_p,tstd_c,plan,test_source!=none)

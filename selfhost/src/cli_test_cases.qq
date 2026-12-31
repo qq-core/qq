@@ -1,18 +1,50 @@
 /// Select test indices before emitting a driver, then run each selected case.
 
+pkg configure(fl *main.Flags,test_verify bool) bool:
+ if fl.verify_out&&(!fl.has_tgt||!test_verify||fl.doc_tests||fl.trace):
+  io.eprintln("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
+  return false
+ if fl.doc_tests&&!cli_doc_test.valid_flags(fl): return false
+ if fl.trace: fl.target=diff_trace.test_target(fl.target,fl.has_tgt,fl.as_json)
+ true
+
+pkg error(fl const *main.Flags,jb *Buf,jcnt *uint,file,stage str):
+ if fl.as_json:
+  use name=str.buf_new()
+  name.push_byte('<');name.push(stage);name.push_byte('>')
+  cli_test_output.push_case(jb,jcnt,file,name.as_str(),false,false)
+ else: io.println(f"  FAIL  {file}  [{stage} error]")
+
 pkg comparison(fl const *main.Flags) str uses io alloc mem:
  if !fl.diff||fl.trace: return ""
  if fl.target!="native": return "native"
  if source_path.native_target()=="aarch64": "aarch64" else: ""
 
-pkg select(sm *tys.Sema,fl const *main.Flags,symbol uint,cases *Vec<uint>) bool:
+// Side effects at startup, native bindings and mock hooks belong to one root.
+pkg can_share(sm const *tys.Sema,roots []str) bool:
+ if sm.ctx.errs!=0||sm.ctx.warnings.len>0||sm.ctx.grants.len>0||sm.externs.len>0: return false
+ if sm.ctx.mods.len<roots.len: return false
+ for i..roots.len:
+  m=sm.ctx.mods[i]
+  if m.is_std||m.sdk_fallback||sm.ctx.files[m.file].path!=roots[i]: return false
+ for m in sm.ctx.mods: if m.is_std&&str.path_stem(sm.ctx.files[m.file].path)=="mock": return false
+ if sm.main_fn!=ast.NO&&sm.fns[sm.main_fn].module<roots.len: return false
+ for g in sm.globals:
+  if g.val!=ast.NO&&sm.ctx.exprs[g.val].kind!=ast.EK_INT: return false
+ true
+
+pkg path(sm const *tys.Sema,fid uint,roots []str) str:
+ f=&sm.fns[fid]
+ if f.module<roots.len: roots[f.module] else: sm.ctx.files[f.file].path
+
+pkg select(sm *tys.Sema,fl const *main.Flags,symbol,roots uint,cases *Vec<uint>) bool:
  pending=symbol
  // Only --affected follows imports. The drivers number retained tests in order.
  use depth=vec.new<uint>()
  for i..sm.fns.len:
   f=&sm.fns[i]
   if !f.is_test: continue
-  if (f.module==0||(!fl.workspace&&fl.affected.len>0))&&(fl.filter.len==0||str.contains(f.name,fl.filter)):
+  if (f.module<roots||(!fl.workspace&&fl.affected.len>0))&&(fl.filter.len==0||str.contains(f.name,fl.filter)):
    if pending!=0 {impact.affected(sm,pending,&depth);pending=0}
    if depth.len==0||depth[i]!=ast.NO {cases.push(i);continue}
   sm.fns[i].is_test=false

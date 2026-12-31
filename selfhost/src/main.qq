@@ -230,7 +230,7 @@ _write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,feature
 _can_emit(sm *tys.Sema) bool uses alloc mem io:
  if sm.ctx.errs!=0: return false
  if issue=err_runtime.prepare_issue(sm):
-  io.eprintln(f"qq: {issue}")
+  if !sm.ctx.quiet: io.eprintln(f"qq: {issue}")
   return false
  true
 
@@ -341,8 +341,6 @@ _cmd_compile(cmd str,st,n uint) int:
  for i..fl.pargs.len: av.push(fl.pargs[i])
  os.exec(av.as_slice())
 
-_test_path(sm const *tys.Sema,fid uint,root str) str: if sm.fns[fid].module==0: root else: sm.ctx.files[sm.fns[fid].file].path
-
 _cmd_test(st,n uint,cmd str) int:
  paths=pool_new()
  fl = _parse_flags("test", st, n, false, true)
@@ -352,11 +350,7 @@ _cmd_test(st,n uint,cmd str) int:
  if fl.affected.len>0 && fl.files.len>1 { io.eprintln("qq test --affected: specify one root file"); return 2 }
  if fl.target=="ERR"||!cli_coverage_flags.configure(&fl): return 2
  test_verify=receipt.is_native(fl.target)||_is_wasm(fl.target)||_is_web(fl.target)
- if fl.verify_out&&(!fl.has_tgt||!test_verify||fl.doc_tests||fl.trace):
-  io.eprintln("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
-  return 2
- if fl.doc_tests && !cli_doc_test.valid_flags(&fl): return 2
- if fl.trace: fl.target=diff_trace.test_target(fl.target,fl.has_tgt,fl.as_json)
+ if !cli_test_cases.configure(&fl,test_verify): return 2
  if !_is_run_tgt(fl.target) { io.eprint("qq test: unsupported target "); io.eprintln(fl.target); return 2 }
  if fl.trace && !diff_trace.trace_target_ok(fl.target) { io.eprint("qq test --trace: unsupported target "); io.eprintln(fl.target); return 2 }
  ws=test_roots.Workspace{}; matched=false
@@ -378,8 +372,13 @@ _cmd_test(st,n uint,cmd str) int:
  use jb = str.buf_with_cap(if fl.as_json: 256 else: 0)
  use roots = map.str_new()
  check_paths=source_path.may_repeat(test_files)
- for fi..test_files.len:
-  fpath = test_files[fi]
+ probe=!expanded&&!check_paths&&cli_test_paths.siblings(test_files,&fl)
+ fi=0
+ while fi<test_files.len:
+  shared=probe;probe=false
+  group=if shared: test_files[..] else: test_files[fi..fi+1]
+  if !shared: fi++
+  fpath=group[0]
   if check_paths && fs.is_file(fpath) && source_path.duplicate(&paths,&roots,fpath): continue
   use coverage=cli_cov.new()
   // A failed test can report valid hits. A root that failed before the first case cannot.
@@ -387,19 +386,22 @@ _cmd_test(st,n uint,cmd str) int:
   started=false
   defer: if !started&&failed>before: report.complete=false
   ctx = ast.ctx_new(); defer close_ctx_srcs(&ctx)
-  one = vec.with_cap<str>(1); one.push(fpath)
-  lok = load.load_files(&ctx, &one, true); one.close()
+  ctx.quiet=shared
+  inputs=vec.with_cap<str>(group.len);inputs.extend_slice(group)
+  lok=load.load_files(&ctx,&inputs,true);inputs.close()
   if !lok:
-   total++; failed++
-   if fl.as_json: cli_test_output.push_case(&jb, &jcnt, fpath, "<parse>", false,false)
-   else { io.print("  FAIL  "); io.print(fpath); io.println("  [parse error]") }
+   if shared: continue
+   total++;failed++;cli_test_cases.error(&fl,&jb,&jcnt,fpath,"parse")
    continue
   sm = chk.check_ex(&ctx, fl.warn_leaks, fl.freestanding, fl.has_sl, fl.stack_limit)
+  if shared&&!cli_test_cases.can_share(&sm,group): continue
   if !_can_emit(&sm):
-   total++; failed++
-   if fl.as_json: cli_test_output.push_case(&jb, &jcnt, fpath, if ctx.errs > 0: "<check>" else: "<compile>", false, false)
-   else { io.print("  FAIL  "); io.print(fpath); io.println(if ctx.errs > 0: "  [check error]" else: "  [compile error]") }
+   if shared: continue
+   total++;failed++;cli_test_cases.error(&fl,&jb,&jcnt,fpath,if ctx.errs>0: "check" else: "compile")
    continue
+  // From here on, link and emission errors belong to the selected driver. Never replay them.
+  sm.ctx.quiet=false
+  if shared: fi=test_files.len
   if test_files.len==1: verified.has_main=sm.main_fn!=ast.NO
   if fl.coverage.enabled: report.prepare(&coverage,&sm,test_files,fl.release,fl.unchecked&&!use_interp)
   defer: if fl.coverage.enabled: report.merge(&coverage)
@@ -416,7 +418,7 @@ _cmd_test(st,n uint,cmd str) int:
     if ws.issue.len>0: break
     continue
   use cases=vec.new<uint>()
-  run_main=cli_test_cases.select(&sm,&fl,pending,&cases)
+  run_main=cli_test_cases.select(&sm,&fl,pending,group.len,&cases)
   if cases.len==0: continue
   use interp_bitmap = cell.new(vec.new<byte>())
   report.selected+=cases.len
@@ -439,9 +441,7 @@ _cmd_test(st,n uint,cmd str) int:
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
     if ready&&linux: elf_direct.prepare_compare_libs(&sp,&libs)
    if !ready:
-    total++; failed++
-    if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fpath,"<link>",false,false)
-    else { io.print("  FAIL  "); io.print(fpath); io.println("  [link error]") }
+    total++;failed++;cli_test_cases.error(&fl,&jb,&jcnt,fpath,"link")
     continue
   if !run_main: test_hooks.install(&sm,!wasm)
   coverage.materialize(&sm)
@@ -454,7 +454,6 @@ _cmd_test(st,n uint,cmd str) int:
   bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,fl.opt,fl.release,
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
-  if bok&&fl.verify_out: verified.drivers++
   if bok&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,fl.opt,fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
@@ -463,9 +462,10 @@ _cmd_test(st,n uint,cmd str) int:
   if !bok:
    total += cases.len; failed += cases.len
    for ti..cases.len:
-    if fl.as_json: cli_test_output.push_case(&jb, &jcnt, _test_path(&sm,cases[ti],fpath), sm.fns[cases[ti]].name, false,false)
+    if fl.as_json: cli_test_output.push_case(&jb,&jcnt,cli_test_cases.path(&sm,cases[ti],group),sm.fns[cases[ti]].name,false,false)
     elif ti == 0 { io.print("  FAIL  "); io.print(fpath); io.println("  [compile error]") }
    continue
+  if fl.verify_out: verified.drivers++
   started=true
   use globals=if use_interp: cli_test_cases.live_globals(&sm) else: vec.new<bool>()
   driver=cli_test_cases.Driver{=wasm =runner =bin =js_p =dbin}
@@ -483,10 +483,10 @@ _cmd_test(st,n uint,cmd str) int:
    if !ok: failed++
    elif skipped: skips++
    if fl.as_json:
-    if !fl.fail_only||!ok: diff_trace.push_jcase(&jb,&jcnt,&sm,_test_path(&sm,fid,fpath),sm.fns[fid].name,ok,skipped,&div,fail_d.as_str())
+    if !fl.fail_only||!ok: diff_trace.push_jcase(&jb,&jcnt,&sm,cli_test_cases.path(&sm,fid,group),sm.fns[fid].name,ok,skipped,&div,fail_d.as_str())
    elif !fl.fail_only || !ok:
     io.print(if skipped: "  SKIP  " elif ok: "  PASS  " else: "  FAIL  ")
-    io.print(_test_path(&sm,fid,fpath)); io.print(" :: \""); io.print(sm.fns[fid].name)
+    io.print(cli_test_cases.path(&sm,fid,group));io.print(" :: \"");io.print(sm.fns[fid].name)
     if !ok && fail_d.len > 0 { io.print("\"  ["); io.print(fail_d.as_str()); io.println("]") } else: io.println("\"")
     if div.diverged: diff_trace.print_div(&sm, &div)
  if fl.workspace && fl.affected.len>0 && !matched && failed==0:

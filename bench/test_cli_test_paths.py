@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check standalone directory discovery through both test entrypoints."""
+"""Check explicit roots and directory discovery through both test entrypoints."""
 
 import argparse
 from collections import Counter
@@ -24,6 +24,72 @@ def put(path, text):
     path.write_text(text, encoding='utf-8')
 
 
+def explicit_siblings(root, sdk, run, cases, stage0):
+    put(root / 'data' / 'answer.qq', 'value() uint: 42\ntest "imported": assert(false)\n')
+    put(root / 'first.qq', 'import data/answer\ntest "same": assert(answer.value()==42)\n')
+    put(root / 'last.qq', 'test "same": assert(true)\ntest "fail": assert(false)\n')
+    put(root / 'plain.qq', 'value() uint: 0\n')
+    paths = ('last.qq', 'plain.qq', 'first.qq')
+    same = [('last.qq', 'same', True), ('first.qq', 'same', True)]
+    failed = [('last.qq', 'fail', False)]
+    for target in ('interp', 'native'):
+        result = run(*paths, '-k', 'same', target=target)
+        require(cases(result, passed=2) == same, result)
+    result = run(*paths, '--fail-only')
+    require(cases(result, passed=2, failed=1) == failed, result)
+    require(cases(run(*paths, 'first.qq', '-k', 'same'), passed=2) == same)
+
+    # The second file has no import. Neither argument order can make the nested module visible.
+    put(root / 'absent.qq', 'test "same": assert(answer.value()==42)\n')
+    put(root / 'broken.qq', 'test "syntax": assert(\n')
+    put(root / 'unresolved.qq', 'import answer\ntest "same": assert(answer.value()==42)\n')
+    for bad in ('absent.qq', 'unresolved.qq', 'broken.qq'):
+        alone = run(bad)
+        bad_cases = cases(alone, passed=0, failed=1)
+        require(alone.stderr and (bad != 'absent.qq' or 'E108' in alone.stderr), alone)
+        for order in (('first.qq', bad), (bad, 'first.qq')):
+            batch = run(*order)
+            want = same[1:] + bad_cases if order[0] == 'first.qq' else bad_cases + same[1:]
+            require(cases(batch, passed=1, failed=1) == want and batch.stderr == alone.stderr, batch)
+
+    # Distinct imports with the same stem keep their own bindings in either order.
+    put(root / 'other' / 'answer.qq', 'value() uint: 7\n')
+    put(root / 'second.qq', 'import other/answer\ntest "same": assert(answer.value()==7)\n')
+    for order in (('first.qq', 'second.qq'), ('second.qq', 'first.qq')):
+        result = run(*order)
+        require(cases(result, passed=2) == [(file, 'same', True) for file in order], result)
+
+    # A local file named mock must not hide the SDK guard. Startup code belongs to its own driver.
+    put(root / 'mock.qq', 'test "local": assert(true)\n')
+    put(root / 'timers.qq', 'import std/mock as timers\ntest "guard":\n'
+        ' use c=timers.clock_guard(12,19)\n assert(sys_unix_ms()==12 && clock_ns()==19)\n')
+    put(root / 'started.qq', 'mut data uint = _startup()\n_startup() uint: 34\ntest "startup": assert(data==34)\n')
+    isolated = [('timers.qq', 'guard'), ('started.qq', 'startup')]
+    for file, name in isolated:
+        result = run('mock.qq', file)
+        require(cases(result, passed=2) == [('mock.qq', 'local', True), (file, name, True)], result)
+
+    if stage0:
+        # Stage 0 counts initialization in the per-case step budget, even for a literal.
+        put(root / 'literal.qq', 'mut data uint = 3\ntest "literal": assert(data==3)\n')
+        for order in (('literal.qq', 'mock.qq'), ('mock.qq', 'literal.qq')):
+            alone = [json.loads(run(file).stdout)['cases'][0] for file in order]
+            combined = run(*order)
+            require(combined.returncode == 0 and json.loads(combined.stdout)['cases'] == alone, combined)
+        result = run(*paths, '-k', 'same', output='--jsonl')
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        require(result.returncode == 0 and rows[-1] == {'summary': True, 'total': 2, 'passed': 2, 'failed': 0}, result)
+        require([(r['file'], r['test'], r['ok']) for r in rows[:-1]] == same, result)
+    elif os.name != 'nt' and direct_runner('x86_64-linux', sdk.parent, test_driver=True) is not None:
+        result = run(*paths, '--verify-output', target='x86_64-linux')
+        require(cases(result, passed=2, failed=1) == same[:1] + failed + same[1:], result)
+        proof = json.loads(result.stdout)
+        require(proof.get('backend_verified') is True and proof.get('verified_drivers') == 1, proof)
+        for file, _ in isolated:
+            result = run('mock.qq', file, '--verify-output', target='x86_64-linux')
+            require(len(cases(result, passed=2)) == 2 and json.loads(result.stdout)['verified_drivers'] == 2, result)
+
+
 def check(compiler, root, sdk, *, forwarded=None):
     put(root / 'x.qq', 'test "explicit": assert(7==7)\n')
     put(root / 'specs' / 'zeta.qq', 'test "leaf": assert(3==3)\n')
@@ -32,8 +98,8 @@ def check(compiler, root, sdk, *, forwarded=None):
     put(root / 'specs' / 'ignored.txt', 'unparsed content\n')
     put(root / 'other' / 'hidden.qq', 'test "outside directory": assert(false)\n')
 
-    def run(*args, target='interp', driver=compiler):
-        argv = [driver, 'test', '--json', '--no-cache', '-t', target, *args]
+    def run(*args, target='interp', driver=compiler, output='--json'):
+        argv = [driver, 'test', output, '--no-cache', '-t', target, *args]
         return subprocess.run(
             argv, cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=45,
@@ -45,6 +111,7 @@ def check(compiler, root, sdk, *, forwarded=None):
         require((report['total'], report['passed'], report['failed']) == (passed + failed, passed, failed), proc)
         return [(Path(case['file']).name, case['name'], case['ok']) for case in report.get('cases', [])]
 
+    explicit_siblings(root, sdk, run, cases, forwarded is not None)
     wasm_targets = ('wasm32', 'web') if shutil.which('node') is not None else ()
     expected = [('nested.qq', 'sibling', True), ('alpha.qq', 'nested', True), ('zeta.qq', 'leaf', True)]
     require(cases(run('specs'), passed=3) == expected)

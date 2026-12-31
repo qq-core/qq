@@ -126,6 +126,23 @@ def linux_runnable(target: str) -> bool:
 
 def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED,
           *, timeout: int = 120, verify: bool = False, release: bool = True) -> int:
+    # Keep independent receipts for sibling fixtures. SDK roots already run separately.
+    offset = 2 if sources and sources[0] == "-k" else 0
+    files = sources[offset:]
+    if verify:
+        selected = {path for path, _ in expected}
+        if (not selected or len(set(files)) != len(files) or not selected <= set(files)
+                or (not offset and len(selected) != len(files))):
+            raise ValueError(f"inconsistent fixture selection: {files}")
+        parents = {Path(path).parent for path in files}
+        if len(files) > 1 and len(parents) == 1 and Path("std") not in parents:
+            return sum(_check(compiler, target, strict, (*sources[:offset], path),
+                              Counter({k: n for k, n in expected.items() if k[0] == path}),
+                              timeout, verify, release) for path in files)
+    return _check(compiler, target, strict, sources, expected, timeout, verify, release)
+
+
+def _check(compiler, target, strict, sources, expected, timeout, verify, release):
     flags = ("--release",) if release else ()
     command = [str(compiler.resolve()), "test", "--json", *flags, "--warn-leaks", "-t", target]
     if verify:
@@ -143,7 +160,7 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
         raise ValueError(f"{compiler.name} {target} failed\n{result.stdout}{result.stderr}")
     try:
         report = json.loads(result.stdout, object_pairs_hook=unique_fields)
-        cases = report["cases"]
+        cases = report.get("cases", []) if not expected else report["cases"]
         if not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases):
             raise ValueError("cases must be a list of objects")
         actual = Counter((case.get("file"), case.get("name")) for case in cases)
@@ -156,12 +173,11 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     if any(type(value) is not int for value in (total, passed, failed, skipped)):
         raise ValueError(f"{compiler.name} {target} emitted non-integer test counts: {report}")
     if verify:
-        # Each selected source emits one driver, even when several cases share it.
         drivers = len({path for path, _ in expected})
         count = report.get("verified_drivers")
         if (report.get("target") != target or report.get("release") is not release
-                or report.get("backend_verified") is not True
-                or type(count) is not int or count != drivers or not drivers):
+                or (report.get("backend_verified") is not True if drivers else "backend_verified" in report)
+                or type(count) is not int or count != drivers):
             profile = "release" if release else "dev"
             raise ValueError(f"{compiler.name} {target} expected {drivers} verified {profile} drivers: {report}")
     expected_total = sum(expected.values())

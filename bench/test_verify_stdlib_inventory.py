@@ -70,7 +70,34 @@ class ProfileEvidence(unittest.TestCase):
         self.assertEqual(names, {case: n for case, n in inline.EXPECTED.items() if case[0] in inline.SORT_CASES})
         self.assertEqual(expected, {case: n for case, n in names.items() if "sort" in case[1]})
         self.assertEqual((len(inline.SORT_CASES), len(names), len(expected)), (4, 8, 5))
-        self.check_profiles(sources, expected, 3)
+        runs = []
+        empty = {}
+
+        def respond(command, **kwargs):
+            self.assertEqual(command[-3:-1], ["-k", "sort"])
+            path = command[-1]
+            cases = [{"file": p, "name": n, "ok": True} for p, n in expected if p == path]
+            report = dict(total=len(cases), passed=len(cases), failed=0, release=False,
+                          target="x86_64-linux", verified_drivers=int(bool(cases)))
+            if cases:
+                report.update(backend_verified=True, cases=cases)
+            else:
+                report.update(empty)
+            runs.append((path, report["verified_drivers"]))
+            return CompletedProcess(command, 0, json.dumps(report), "")
+        with patch.object(inline.subprocess, "run", side_effect=respond):
+            self.assertEqual(inline.check(Path("qq"), "x86_64-linux", False, sources, expected,
+                                          verify=True, release=False), 5)
+        self.assertEqual(runs, list(zip(inline.SORT_CASES, (1, 0, 1, 1))))
+
+        for empty in ({"verified_drivers": 1}, {"backend_verified": True}, {"verified_drivers": False}):
+            with self.subTest(empty=empty), patch.object(inline.subprocess, "run", side_effect=respond):
+                with self.assertRaisesRegex(ValueError, "expected 0 verified dev drivers"):
+                    inline.check(Path("qq"), "x86_64-linux", False, sources, expected, verify=True, release=False)
+
+    def test_owner_filter_counts_drivers_with_matches(self):
+        sources, expected = gate.owner_batch()
+        self.check_profiles(sources, expected, 2)
 
     def check_profiles(self, sources, expected, drivers):
         cases = [{"file": path, "name": name, "ok": True} for path, name in expected]

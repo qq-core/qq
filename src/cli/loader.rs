@@ -7,48 +7,15 @@ use crate::interp::RunResult;
 use crate::lexer;
 use crate::mir::{self, MirProgram};
 use crate::parser;
-use crate::span::{DiagBag, PackageAlias, SourceMap, json_esc};
+use crate::span::{DiagBag, PackageAlias, SourceMap};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[derive(Default, Clone, Copy)]
-pub struct Timings {
-    pub lex: Duration,
-    pub parse: Duration,
-    pub scan: Duration,
-    pub check: Duration,
-    pub mir_lower: Duration,
-    pub mir_opt: Duration,
-    pub verify: Duration,
-    pub emit: Duration,
-    pub link: Duration,
-    pub traps_elided: usize,
-}
-
-impl Timings {
-    pub fn print(&self, label: &str) {
-        let (ms, tot) = (|d: Duration| d.as_secs_f64() * 1e3, self.total());
-        eprintln!(
-            "[timings:{label}] lex={:.2}ms parse={:.2}ms scan={:.2}ms check={:.2}ms lower={:.2}ms opt={:.2}ms verify={:.2}ms emit={:.2}ms link={:.2}ms total={:.2}ms",
-            ms(self.lex), ms(self.parse), ms(self.scan), ms(self.check), ms(self.mir_lower), ms(self.mir_opt), ms(self.verify), ms(self.emit), ms(self.link), ms(tot),
-        );
-    }
-
-    pub fn print_json(&self, label: &str) {
-        let (ms, tot) = (|d: Duration| d.as_secs_f64() * 1e3, self.total());
-        eprintln!(
-            "{{\"timings\":\"{}\",\"lex_ms\":{:.3},\"parse_ms\":{:.3},\"scan_ms\":{:.3},\"check_ms\":{:.3},\"lower_ms\":{:.3},\"opt_ms\":{:.3},\"verify_ms\":{:.3},\"emit_ms\":{:.3},\"link_ms\":{:.3},\"total_ms\":{:.3},\"traps_elided\":{}}}",
-            json_esc(label), ms(self.lex), ms(self.parse), ms(self.scan), ms(self.check), ms(self.mir_lower), ms(self.mir_opt), ms(self.verify), ms(self.emit), ms(self.link), ms(tot), self.traps_elided
-        );
-    }
-
-    fn total(&self) -> Duration {
-        self.lex + self.parse + self.scan + self.check + self.mir_lower + self.mir_opt + self.verify + self.emit + self.link
-    }
-}
+mod timings;
+pub use timings::Timings;
 
 pub fn resolve_input_files(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     if !files.is_empty() {
@@ -140,7 +107,7 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
     use super::imports::{Binding, ImportQueue, ResolvedImport};
     let fail = |mut sm: SourceMap, mut diags: DiagBag, mut msg: String, queue: &ImportQueue| {
         queue.first_failure(&mut diags, &mut msg);
-        if json {
+        if json || (include_dev && files.len() > 1) {
             input_error(&mut sm, &mut diags, msg);
         } else {
             eprintln!("{msg}");
@@ -154,6 +121,8 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
     let mut seen_paths = HashMap::new();
     let mut origins: Vec<Origin> = Vec::new();
     let mut seen_names = HashSet::new();
+    let sharing = include_dev && files.len() > 1;
+    let mut missing = HashSet::new();
     let mut queue = ImportQueue::with_capacity(files.len());
     for path in files {
         // Explicit roots follow the same regular-file rule as imports.
@@ -212,11 +181,15 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
         };
         let mi = *seen_paths.entry(canon).or_insert(modules.len());
         if let Some(binding) = from { binding.apply(&mut modules, &mut sm.package_aliases, mi); }
+        if sharing && literal && (in_sdk || mi != modules.len()) { return Err((sm, diags)); }
         if mi != modules.len() {
             if origins[mi].owner != owner { origins[mi].ambiguous = true; }
             continue;
         }
         let mut mod_name = owner.as_ref().filter(|_| entry).cloned().unwrap_or_else(|| mod_name_of(&path));
+        if sharing && (mod_name.starts_with(char::is_uppercase) || (is_std && path.ends_with("mock.qq"))) {
+            return Err((sm, diags));
+        }
         let mut suffix = mi;
         if seen_names.contains(&mod_name) {
             let parent = path.parent().and_then(Path::file_name).and_then(|s| s.to_str());
@@ -289,6 +262,7 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
                         None => queue.push(found, Some(Binding::Import(mi, ii))),
                     }
                 }
+                Ok(None) if sharing => return Err((sm, diags)),
                 Ok(None) => {}
                 Err(e) => {
                     let message = format!("qqc: import error for '{}': {}", imp.path, e.message);
@@ -317,6 +291,7 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
                         sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target });
                     } else { queue.push(p, Some(Binding::Package(mi, r.to_owned()))); }
                 }
+                Ok(None) if sharing => { missing.insert(r.to_owned()); }
                 Ok(None) => {}
                 Err(e) if e.ancestor => queue.defer(r, Some(Binding::Package(mi, r.to_owned())), e.message, diags.items.len()),
                 Err(e) => return Err(fail(sm, diags, e.message, &queue)),
@@ -332,6 +307,8 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
             sm.files[i].name.insert_str(0, "./");
         }
     }
+    // A peer missing from one root must never resolve through a sibling's nested import.
+    if !seen_names.is_disjoint(&missing) { return Err((sm, diags)); }
     if modules.iter().any(|m| m.has_pkg) {
         assign_origins(&mut modules, &sm, std_canon.as_deref(), &origins, &search.packages);
     }
@@ -430,13 +407,19 @@ pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&
     let packages = if co.executable || co.test_filter.is_some() {
         input.as_ref().map(|loaded| loaded.owners.package_names()).unwrap_or_default()
     } else { Vec::new() };
+    let probe = co.test_filter.is_some() && files.len() > 1;
     match input.and_then(|input| check_inputs(input, opts, timings.as_deref_mut(), false)) {
         Ok((sm, mut checked, diags)) => {
+            // A sibling test probe never publishes diagnostics. Replay roots separately on failure.
+            if probe && (!diags.items.is_empty() || !packages.is_empty() || !super::test::can_share(&checked, files.len())) {
+                return Err(1);
+            }
             if !diags.items.is_empty() { eprint!("{}", diags.render_human(&sm)); }
             let tl = Instant::now();
             let thread = co.test_filter.and_then(|filter| super::test_hooks::install(&mut checked, &sm, filter));
             let mut mir = match mir::try_lower_traced(&checked, co.release, co.unchecked, co.debug.then_some(&sm)) {
                 Ok(m) => m,
+                Err(_) if probe => return Err(1),
                 Err(e) => { eprintln!("qqc: {e}"); return Err(1); }
             };
             if let Some(fid) = thread { mir.fns[fid.0 as usize].name = mir::MirFn::TEST_THREAD.into(); }
@@ -469,6 +452,7 @@ pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&
             }
             Ok((checked, mir, packages))
         }
+        Err(_) if probe => Err(1),
         Err((sm, diags)) => {
             eprint!("{}", diags.render_human(&sm));
             Err(1)

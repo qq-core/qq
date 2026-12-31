@@ -230,6 +230,41 @@ fn delegate_wasm_tests() {
     }
 }
 
+// Explicit roots precede imports in the loader. Directory and project discovery keep their own scope.
+fn siblings(files: &[PathBuf]) -> bool {
+    if files.len() < 2 || cfg!(windows) { return false; }
+    let mut seen = HashSet::with_capacity(files.len());
+    files.iter().all(|p| p.parent() == files[0].parent() && p.extension().is_some_and(|s| s == "qq")
+        && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s|
+            s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && seen.insert(s))
+        && fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+}
+
+pub(super) fn can_share(c: &crate::check::Checked, roots: usize) -> bool {
+    // The interpreter runs every initializer and vtable store before counting a test's steps.
+    if !c.externs.is_empty() || !c.vtables.is_empty() || c.fns.iter().any(|f| f.module < roots && f.is_main()) {
+        return false;
+    }
+    if c.globals.is_empty() { return true; }
+    if c.globals.iter().any(|g| g.init.is_some_and(|e|
+        !matches!(c.program.arena.get_expr(e).0, crate::ast::Expr::Int(_)))) { return false; }
+    // Share only state that each root would load on its own.
+    let modules = &c.program.modules;
+    let mut seen = vec![false; modules.len()];
+    let mut pending = Vec::new();
+    for root in 0..roots {
+        seen.fill(false);
+        pending.push(root);
+        while let Some(i) = pending.pop() {
+            if seen[i] { continue; }
+            seen[i] = true;
+            pending.extend(modules[i].imports.iter().filter_map(|item| item.target));
+        }
+        if c.globals.iter().any(|g| !seen[g.module]) { return false; }
+    }
+    true
+}
+
 pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let (mut diff, mut release, mut unchecked, mut warn_leaks, mut json, mut fail_only, mut files) = (false, false, false, false, false, false, Vec::new());
     let (mut jsonl, mut freestanding) = (false, false);
@@ -285,6 +320,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         return 2;
     }
     let mut report = if json { Report::Json { started: false } } else if jsonl { Report::Lines } else { Report::Text };
+    let mut share = link_args.is_empty() && siblings(&files);
     let roots = if files.is_empty() { project_tests() } else { expand_test_paths(files) };
     let files = match roots {
         Ok(roots) => roots,
@@ -296,13 +332,20 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let (mut total, mut failed, mut skipped) = (0usize, 0usize, 0usize);
 
     let mut roots = HashSet::new();
-    for file in &files {
-        if files.len() > 1 && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
-            && let Ok(path) = file.canonicalize() && !roots.insert(path) { continue; }
+    let mut pending = files.as_slice();
+    while let Some(file) = pending.first() {
+        let group = if share { pending } else { std::slice::from_ref(file) };
+        share = false;
+        if group.len() == 1 {
+            pending = &pending[1..];
+            if files.len() > 1 && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
+                && let Ok(path) = file.canonicalize() && !roots.insert(path) { continue; }
+        }
         // Lower every root for diagnostics. Only optimize calls reachable from selected tests.
         let opts = CompileOpts { test_filter: Some(filter), release, unchecked, warn_leaks, freestanding, opt: false, ..Default::default() };
-        let (checked, mut mir, packages) = match compile_mir(std::slice::from_ref(file), opts, None) {
+        let (checked, mut mir, packages) = match compile_mir(group, opts, None) {
             Ok(x) => x,
+            Err(_) if group.len() > 1 => continue,
             Err(_) => {
                 total += 1;
                 failed += 1;
@@ -310,15 +353,19 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                 continue;
             }
         };
-        // Each compilation has one root, module 0. Its selected tests form the C dispatch table.
+        // Keep the original argument spelling and dispatch order, even for repeated case names.
+        let mut paths = Vec::with_capacity(mir.tests.len());
         mir.tests.retain(|(name, fid)| {
             let source = mir.fns[fid.0 as usize].source;
-            checked.fns[source.0 as usize].module == 0 && (filter.is_empty() || name.contains(filter))
+            let module = checked.fns[source.0 as usize].module;
+            if module >= group.len() || !name.contains(filter) { return false; }
+            paths.push(&group[module]);
+            true
         });
         drop(checked);
-        if mir.tests.is_empty() {
-            continue;
-        }
+        // Link and driver failures belong to this selection. Do not retry them as separate builds.
+        if group.len() > 1 { pending = &[]; }
+        let Some(&file) = paths.first() else { continue };
         let entries: Vec<_> = mir.tests.iter().map(|(_, fid)| *fid).collect();
         // Include startup and function values, just as the test driver does.
         let live = mir::reachable_fns(&mir, &entries);
@@ -349,6 +396,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         let bin_path = c_bin.as_ref().map(|b| &b.path);
 
         for (ti, (tname, fid)) in mir.tests.iter().enumerate() {
+            let file = paths[ti];
             total += 1;
             let native_only = native[fid.0 as usize];
             if native_only && interp_only {
