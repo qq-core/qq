@@ -71,6 +71,23 @@ f(flag bool, callback Fn() uint uses state) uint uses state:
  *p
 """
 
+    # Returning the same capture twice needs a report at each return, once.
+    yield "forwarded_returns", [("E122", 5, 15), ("E122", 6, 2)], """bad(c bool) Fn() uint:
+ x=42
+ read=|| x
+ forward=|| read
+ if c: return forward()
+ forward()
+"""
+    # The store borrows the same local but is independent of the return.
+    yield "forwarded_store", [("E122", 5, 2), ("E122", 6, 2)], """bad(out **uint) Fn() uint:
+ x=42
+ read=|| x
+ forward=|| read
+ *out=&x
+ forward()
+"""
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

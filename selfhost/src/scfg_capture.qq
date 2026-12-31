@@ -74,11 +74,13 @@ _local_bindings(sm *Sema,cfg const *Scfg,st const *ScfgState,callee,active uint)
   if !found: return false
  found
 
+_local_marker(target uint) bool: key_root_kind(target) in _CLOSURE,_FORWARDED_LOCAL
+
 // A closure built here still has a frame-bound environment inside trust.
 pkg check_return(cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
  key=place_key(cfg,op.src)
  for d in st.deps:
-  if d.place!=key||!(key_root_kind(d.target) in _CLOSURE,_FORWARDED_LOCAL): continue
+  if d.place!=key||!_local_marker(d.target): continue
   cap=_static_binding(cfg,d.target,0)
   if cap.key==NO||cap.origin_expr==NO: continue
   for i..out.len:
@@ -89,7 +91,7 @@ pkg check_return(cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag
 // The closure check may already have reported this same returned environment.
 pkg return_reported(deps const *Vec<ScfgDep>,origin ScfgSpan,out const *Vec<ScfgDiag>) bool:
  for r in *out:
-  if r.kind!=SC_DIAG_ESCAPE||r.origin!=origin||key_root_kind(r.place)!=_CLOSURE: continue
+  if r.kind!=SC_DIAG_ESCAPE||r.origin!=origin||!_local_marker(r.place): continue
   for d in *deps: if d.target==r.place: return true
  false
 

@@ -12,6 +12,7 @@ const FORWARDED_INHERITED: u8 = 11;
 pub(super) fn marker(d: &Dep) -> bool {
     matches!(root_kind(d.target), CLOSURE | INHERITED | RETURNED | FORWARDED_LOCAL | FORWARDED_INHERITED)
 }
+fn local_marker(target: u64) -> bool { matches!(root_kind(target), CLOSURE | FORWARDED_LOCAL) }
 fn from_return(id: u64) -> bool { matches!(root_kind(id), RETURNED | FORWARDED_LOCAL | FORWARDED_INHERITED) }
 pub(super) fn inherited_kind(id: u64) -> u8 { if from_return(id) { FORWARDED_INHERITED } else { INHERITED } }
 fn forwarded(id: u64) -> u64 {
@@ -75,7 +76,7 @@ pub(super) fn local_bindings(c: &Checked, cfg: &Scfg, st: &State, callee: ExprId
 // A closure built here still has a frame-bound environment inside trust.
 pub(super) fn check_return(cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
     let key = place_key(cfg, op.src);
-    let Some(d) = st.deps.iter().find(|d| d.place == key && matches!(root_kind(d.target), CLOSURE | FORWARDED_LOCAL)
+    let Some(d) = st.deps.iter().find(|d| d.place == key && local_marker(d.target)
         && static_binding(cfg, d.target, 0).is_some_and(|b| b.key != u64::MAX)) else { return };
     if !out.iter().any(|d| d.kind == DIAG_ESCAPE && d.primary == op.span) {
         out.push(diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, op.span));
@@ -84,7 +85,7 @@ pub(super) fn check_return(cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Dia
 
 // The closure check may already have reported this same returned environment.
 pub(super) fn return_reported(st: &State, source: u64, origin: ScfgSpan, out: &[Diag]) -> bool {
-    out.iter().any(|r| r.kind == DIAG_ESCAPE && r.origin == origin && root_kind(r.place) == CLOSURE
+    out.iter().any(|r| r.kind == DIAG_ESCAPE && r.origin == origin && local_marker(r.place)
         && st.source_deps(source).any(|d| d.target == r.place))
 }
 
