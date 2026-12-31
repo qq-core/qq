@@ -2,13 +2,14 @@
 
 import argparse
 import json
+from collections import Counter
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from statistics import median, quantiles
 
 from build import digest
-from check import require
+from check import bodies, require, workload
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
 from apps.flagship import identity_json
 from apps.http import sibling_activity
@@ -58,6 +59,14 @@ def peak_rss_consistent(checks):
     )
 
 
+def varied_counts(row):
+    tasks = workload("varied", row["id"][0])
+    counts = Counter()
+    for body, hits in zip(bodies(tasks, "varied").splitlines(), row["hits"], strict=True):
+        counts[len(body)] += hits
+    return counts
+
+
 def summarize(manifest, cfg, rows, *, after_first_replies=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
@@ -65,6 +74,12 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                 selected = [row for row in rows if row["id"][1:] == [c, n, name]]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
+                if cfg.get("profile") == "varied":
+                    mixes = [varied_counts(row) for row in selected]
+                    result["request_body_bytes"] = spread(sum(size * n for size, n in mix.items()) for mix in mixes)
+                    result["requests_by_body_bytes"] = {
+                        str(size): spread(mix[size] for mix in mixes) for size in sorted(set().union(*mixes))
+                    }
                 for k in (*RSS, "after_first_wave"):
                     result[k] = spread(row[k] for row in selected)
                 result["startup_fraction"] = ratio_spread(
@@ -150,9 +165,11 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. "
              "Each pair has its own increment. Counter probes recover each observed frequency. "
              "The random draw sequence can differ across batches.")
-    if cfg["profile"] == "varied":
+    varied = cfg["profile"] == "varied"
+    if varied:
         line("The JSON varies field order, spacing and body size. "
-             "Some requests carry extra UTF-8 text or a nested object.")
+             "Some requests carry extra UTF-8 text or a nested object. "
+             "The byte count sums each JSON body's length times its observed frequency. It excludes HTTP headers.")
     line()
     groups = sibling_activity.topology(hw)
     load_cores = len({groups[cpu] for cpu in hw["load_cpus"]})
@@ -187,13 +204,15 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
              f"It appears only when every batch has at least {MIN_AFTER_FIRST_REPLIES:,} such requests. "
              "Parentheses give the number of qualifying batches.")
         line()
-    table(["Server", "Workers", "C", "Requests/s"] + [p + " µs" for p in PERCENTILES] +
+    table(["Server", "Workers", "C", "Requests/s"] + (["JSON bytes/batch"] if varied else []) +
+          [p + " µs" for p in PERCENTILES] +
           (["With setup / total ≥ p99.9", "p99.9 µs after first replies (n)"] if after_first_replies else []))
     for row in results:
         tail = ([f'{row["p999_with_setup"]:,} / {row["p999_requests"]:,}',
                  f'{fmt(row, AFTER_FIRST_REPLIES, 1)} ({row["after_first_replies_batches"]})']
                 if after_first_replies else [])
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "rps")] +
+             ([fmt(row, "request_body_bytes")] if varied else []) +
              [fmt(row, p, 1) for p in PERCENTILES] + tail)
     line()
     if "window_ms" in cfg:

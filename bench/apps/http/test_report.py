@@ -112,6 +112,24 @@ class FirstRepliesTest(unittest.TestCase):
 
 
 class ReportTest(unittest.TestCase):
+    def test_varied_counts_weight_encoded_bytes_per_batch(self):
+        manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
+        cfg = dict(workers=[1], connections=[2], rounds=2, profile="varied")
+        sample = metrics(*batch(139))
+        sample.update(dict.fromkeys(RSS, 1024))
+        rows = []
+        # One hit per pair, then 100 extra draws of the UTF-8 or nested body.
+        for i, index in enumerate((2, 3)):
+            hits = [1] * 54
+            hits[index] += 100
+            rows.append(dict(sample, id=[i, 2, 1, "qq"], hits=hits))
+        result, = summarize(manifest, cfg, rows)
+        sizes = result["request_body_bytes"]
+        self.assertEqual((sizes["low"], sizes["high"]), (8_415, 11_115))
+        counts = result["requests_by_body_bytes"]
+        self.assertEqual({size: col["high"] for size, col in counts.items()},
+                         {"38": 14, "43": 14, "55": 113, "82": 113})
+
     def render(self, sample, masks=("1", "2")):
         hardware = dict(server_cpus=[0], load_cpus=[1, 2], siblings=["0", *masks], governors=[None] * 3,
                         model="Test CPU", kernel="test")
