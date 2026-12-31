@@ -404,7 +404,7 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
   w(g,"static const char *qq_realpath(qqt_str s,uint64_t *ol){return QQ_REALPATH(s.ptr,s.len,qq_cstr(s),ol);}\n")
  if has(g, BI_GETPID): w(g, "static uint64_t qq_getpid(void){return(uint64_t)(int64_t)getpid();}\n")
  if !g.bare: cgen_rt.emit_args(g)
- if has(g,BI_RUN_PROC)||g.need_capture: cgen_launch.emit(g)
+ if has(g,BI_RUN_PROC)||g.need_capture||g.need_win_child: cgen_launch.emit(g)
  if has(g,BI_RUN_PROC): cgen_proc.emit_run_proc(g)
  if g.need_capture: cgen_proc.emit_capture_proc(g)
  if has(g, BI_GETENV): w(g, "static const char *qq_getenv_raw(qqt_str s,uint64_t *ol){char *r=qq_cstr(s);const char *v=getenv(r);free(r);*ol=v?(uint64_t)strlen(v):0;return v;}\n")

@@ -1,0 +1,130 @@
+/// Owned Linux child processes and pipes for the debugger.
+import x64_asm.*;import x64_rt_linux.*
+import x64_linux_cap: retry,pipe_cloexec,hoist_fd,close_slot
+import child_proc_abi: SPAWN,AUX,WAIT,TERMINATE,CLOSE
+import x64_win_child: FIRST
+
+_READ=0
+_WRITE=1
+_DUP2=33
+_FORK=57
+_EXECVE=59
+_WAIT4=61
+_KILL=62
+_CHDIR=80
+_EXIT_GROUP=231
+
+// Four int pairs followed by the output pointer, auxiliary flag and status.
+_IN int=0
+_OUT int=8
+_ERR int=16
+_LAUNCH int=24
+_RESULT int=32;_AUX int=40;_STATUS int=48
+
+_dup(a *Asm,off int,dst uint) uint:
+ a.load(RDI,RSP,off,4);a.mov_ri64(RSI,dst);retry(a,_DUP2)
+ a.test_(RAX,RAX);a.jcc_rel32(CC_S)
+
+_child(a *Asm,argc_off uint):
+ x64_linux_proc.restore_sigpipe(a,argc_off)
+ in_err=_dup(a,_IN,0);out_err=_dup(a,_OUT+4,1)
+ a.load(RAX,RSP,_AUX,1);a.test_(RAX,RAX);plain=a.jcc_rel32(CC_E)
+ merge_err=_dup(a,_OUT+4,2);aux_err=_dup(a,_ERR+4,3);ready=a.jmp_rel32()
+ a.patch_here(plain);err_err=_dup(a,_ERR+4,2)
+ a.patch_here(ready)
+ a.load(RDI,R12,8,8);a.load(RAX,RDI,0,1)
+ a.test_(RAX,RAX);inherit=a.jcc_rel32(CC_E)
+ sys(a,_CHDIR);a.test_(RAX,RAX);bad_dir=a.jcc_rel32(CC_NE)
+ a.patch_here(inherit)
+ x64_linux_fs.envp(a,argc_off);a.mov_rr(RDX,R8)
+ a.load(RDI,R12,0,8);a.lea(RSI,R12,16);sys(a,_EXECVE)
+ for j in [in_err,out_err,merge_err,aux_err,err_err,bad_dir]: a.patch_here(j)
+ // Only launch failures write a byte. Successful exec closes the status pipe.
+ a.load(RDI,RSP,_LAUNCH+4,4);a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,1);retry(a,_WRITE)
+ a.mov_ri64(RDI,127);sys(a,_EXIT_GROUP);a.ud2()
+
+// RDI and RSI hold the pointer and length tables. RDX excludes exe and cwd.
+_spawn(a *Asm,argc_off,alloc_pos,free_pos uint) uint:
+ p=prolog(a,3,R12,R13,R14,56)
+ a.test_(RCX,RCX);no_out=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX);empty=a.jcc_rel32(CC_E)
+ a.store(RSP,_RESULT,RCX,8);a.store(RSP,_AUX,R8,1)
+ a.add_i(RDX,2);overflow=a.jcc_rel32(CC_B)
+ invalid=x64_linux_proc.argv_buf(a,alloc_pos)
+ a.mov_ri64(RAX,U64_MAX)
+ for i..4: a.store(RSP,(i*8) as int,RAX,8)
+ // Do all allocation and descriptor relocation before forking.
+ use failed=vec.with_cap<uint>(13)
+ for i..4:
+  off=(i*8) as int
+  failed.push(pipe_cloexec(a,off))
+  failed.push(hoist_fd(a,off,4));failed.push(hoist_fd(a,off+4,4))
+ sys(a,_FORK);a.test_(RAX,RAX);child=a.jcc_rel32(CC_E)
+ failed.push(a.jcc_rel32(CC_S));a.mov_rr(R13,RAX)
+ for off in [_IN,_OUT+4,_ERR+4,_LAUNCH+4]: close_slot(a,off)
+ a.load(RDI,RSP,_LAUNCH,4);a.lea(RSI,RSP,_STATUS)
+ a.mov_ri64(RDX,1);retry(a,_READ)
+ a.test_(RAX,RAX);launched=a.jcc_rel32(CC_E);reap=a.jcc_rel32(CC_G)
+ a.mov_rr(RDI,R13);a.mov_ri64(RSI,9);sys(a,_KILL)
+ a.patch_here(reap);a.mov_rr(RDI,R13)
+ a.xor32(RSI,RSI);a.xor32(RDX,RDX)
+ a.xor32(R10,R10)
+ retry(a,_WAIT4)
+ for j in failed: a.patch_here(j)
+ for i..8: close_slot(a,(i*4) as int)
+ a.mov_ri64(R14,U64_MAX);done=a.jmp_rel32()
+ a.patch_here(launched);close_slot(a,_LAUNCH)
+ a.load(RDX,RSP,_RESULT,8);a.store(RDX,0,R13,8)
+ for i,off in [_IN+4,_OUT,_ERR]:
+  a.load(RAX,RSP,off,4);a.store(RDX,((i+1)*8) as int,RAX,8)
+ a.xor32(R14,R14)
+ a.patch_here(done);a.mov_rr(RDI,R12);a.call_pos(free_pos)
+ a.mov_rr(RAX,R14);finish=a.jmp_rel32()
+ for j in [no_out,empty,overflow,invalid]: a.patch_here(j)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(finish);epilog(a,3,R12,R13,R14)
+ a.patch_here(child);_child(a,argc_off)
+ p
+
+_valid_pid(a *Asm):
+ a.lea(RAX,RDI,-1);a.cmp_i(RAX,0x7ffffffe);valid=a.jcc_rel32(CC_BE)
+ a.mov_ri64(RAX,U64_MAX);a.ret_();a.patch_here(valid)
+
+_wait(a *Asm) uint:
+ p=a.pos();_valid_pid(a)
+ a.test_(RDX,RDX);no_out=a.jcc_rel32(CC_E)
+ a.mov_rr(R8,RDX);a.sub_i(RSP,8);a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,1);a.xor32(R10,R10);retry(a,_WAIT4)
+ a.load(R9,RSP,0,4);a.add_i(RSP,8)
+ a.test_(RAX,RAX);pending=a.jcc_rel32(CC_E);error=a.jcc_rel32(CC_S)
+ a.mov_rr(RAX,R9);a.and_i(RAX,127);exited=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,127);stopped=a.jcc_rel32(CC_E)
+ a.add_i(RAX,128);save=a.jmp_rel32()
+ a.patch_here(exited);a.shr_i(R9,8)
+ a.and_i(R9,255);a.mov_rr(RAX,R9)
+ a.patch_here(save);a.store(R8,0,RAX,4)
+ a.xor32(RAX,RAX);a.ret_()
+ a.patch_here(pending);a.mov_ri64(RAX,2);a.ret_()
+ a.patch_here(no_out);a.patch_here(error)
+ a.patch_here(stopped);a.mov_ri64(RAX,U64_MAX)
+ a.ret_()
+ p
+
+pkg emit(a *Asm,used uint,rp *Vec<uint>,argc_off uint):
+ if used==0: return
+ assert(rp.len==FIRST)
+ for _i..5: rp.push(ast.NO)
+ if (used&(SPAWN|AUX))!=0:
+  spawn=_spawn(a,argc_off,rp[RT_ALLOC],rp[RT_FREE])
+  for id in [SPAWN,AUX]:
+   if (used&id)==0: continue
+   rp[FIRST+ctz(id)]=a.pos()
+   a.mov_ri64(R8,if id==AUX: 1 else: 0);a.jmp_pos(spawn)
+ if (used&WAIT)!=0: rp[FIRST+ctz(WAIT)]=_wait(a)
+ if (used&TERMINATE)!=0:
+  rp[FIRST+ctz(TERMINATE)]=a.pos();_valid_pid(a)
+  a.mov_ri64(RSI,9);sys(a,_KILL)
+  norm_sys(a,false);a.ret_()
+ if (used&CLOSE)!=0:
+  rp[FIRST+ctz(CLOSE)]=a.pos();a.ret_()

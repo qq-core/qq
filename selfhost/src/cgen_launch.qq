@@ -2,7 +2,12 @@ import cgen.*
 
 /// Shared POSIX launch rules for os.exec and os.capture in both C11 emitters.
 pkg emit(g *CGen) uses alloc mem:
+ _launch(g)
+ if g.need_win_child: cgen_posix_child.emit(g)
+
+_launch(g *CGen) uses alloc mem:
  w(g,r"#ifndef _WIN32
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <paths.h>

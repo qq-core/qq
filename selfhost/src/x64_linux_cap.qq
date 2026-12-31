@@ -81,22 +81,22 @@ _OP int = 0; _EP int = 8; _XP int = 16; _MAX int = 24; _OUT int = 32; _PID int =
 _BUF int = 56; _LEN int = 72; _CAP int = 88; _PF int = 104; _MAP int = 120; _TMP int = 128
 _RC_LIMIT = 0xfffffffffffffffe; _RC_IO = 0xfffffffffffffffd
 
-_close_slot(a *Asm, off int):
+pkg close_slot(a *Asm,off int):
  a.load_s(RDI, RSP, off, 4); a.test_(RDI, RDI); skip = a.jcc_rel32(CC_S)
  sys(a, _SYS_CLOSE); a.mov_ri64(RAX, U64_MAX); a.store(RSP, off, RAX, 4)
  a.patch_here(skip)
 
-_retry(a *Asm, n uint):
+pkg retry(a *Asm,n uint):
  lp = a.pos(); sys(a, n); a.cmp_i(RAX, -4); a.jcc_pos(CC_E, lp)
 
-_pipe_cloexec(a *Asm, off int) uint:
+pkg pipe_cloexec(a *Asm,off int) uint:
  a.lea(RDI, RSP, off); a.mov_ri64(RSI, _O_CLOEXEC); sys(a, _SYS_PIPE2)
  a.test_(RAX, RAX); a.jcc_rel32(CC_NE)
 
-// Ensure write-end fd in slot `off` is > 2 before dup2. Uses R13 as scratch.
-_hoist_fd(a *Asm, off int) uint:
- a.load(RDI, RSP, off, 4); a.cmp_i(RDI, 2); safe = a.jcc_rel32(CC_A)
- a.mov_ri64(RSI, _F_DUPFD_CLOEXEC); a.mov_ri64(RDX, 3); _retry(a, _SYS_FCNTL)
+// Move a pipe end above the reserved descriptors before dup2. Uses R13 as scratch.
+pkg hoist_fd(a *Asm,off int,floor uint=3) uint:
+ a.load(RDI,RSP,off,4);a.cmp_i(RDI,(floor - 1) as int);safe=a.jcc_rel32(CC_A)
+ a.mov_ri64(RSI,_F_DUPFD_CLOEXEC);a.mov_ri64(RDX,floor);retry(a,_SYS_FCNTL)
  a.test_(RAX, RAX); err = a.jcc_rel32(CC_S)
  a.mov_rr(R13, RAX); a.load(RDI, RSP, off, 4); sys(a, _SYS_CLOSE)
  a.store(RSP, off, R13, 4); ok = a.jmp_rel32()
@@ -107,10 +107,10 @@ _hoist_fd(a *Asm, off int) uint:
 // Move fd from `off` onto target std fd `dst` (1 or 2) with CLOEXEC cleared.
 _dup_std(a *Asm, off int, dst uint) uint:
  a.load(RDI, RSP, off, 4); a.cmp_i(RDI, dst as int); same = a.jcc_rel32(CC_NE)
- a.mov_ri64(RSI, _F_SETFD); a.xor32(RDX, RDX); _retry(a, _SYS_FCNTL)
+ a.mov_ri64(RSI,_F_SETFD);a.xor32(RDX,RDX);retry(a,_SYS_FCNTL)
  a.test_(RAX, RAX); err1 = a.jcc_rel32(CC_S); done1 = a.jmp_rel32()
  a.patch_here(same)
- a.mov_ri64(RSI, dst); _retry(a, _SYS_DUP2)
+ a.mov_ri64(RSI,dst);retry(a,_SYS_DUP2)
  a.test_(RAX, RAX); err2 = a.jcc_rel32(CC_S)
  a.load(RDI, RSP, off, 4); a.cmp_i(RDI, 2); keep = a.jcc_rel32(CC_BE)
  sys(a, _SYS_CLOSE)
@@ -133,17 +133,17 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.mov_ri64(RAX, U64_MAX)
  for i..3: a.store(RSP, (i * 8) as int, RAX, 8)
  invalid = x64_linux_proc.argv_buf(a, alloc_pos)
- p1 = _pipe_cloexec(a, _OP)
- p2 = _pipe_cloexec(a, _EP)
- p3 = _pipe_cloexec(a, _XP)
+ p1=pipe_cloexec(a,_OP)
+ p2=pipe_cloexec(a,_EP)
+ p3=pipe_cloexec(a,_XP)
  sys(a, _SYS_FORK); a.test_(RAX, RAX); child = a.jcc_rel32(CC_E)
  a.store(RSP, _PID, RAX, 8)
- _close_slot(a, _OP + 4); _close_slot(a, _EP + 4); _close_slot(a, _XP + 4)
+ close_slot(a,_OP+4);close_slot(a,_EP+4);close_slot(a,_XP+4)
  a.mov_rr(RDI, R12); a.call_pos(free_pos)
  a.load(RAX, RSP, _PID, 8); a.test_(RAX, RAX); fork_err = a.jcc_rel32(CC_S)
  // Read exec-status pipe: 0 bytes means child exec succeeded.
  a.load(RDI, RSP, _XP, 4); a.lea(RSI, RSP, _MAP); a.mov_ri64(RDX, 1)
- _retry(a, _SYS_READ); a.mov_rr(R14, RAX); _close_slot(a, _XP)
+ retry(a,_SYS_READ);a.mov_rr(R14,RAX);close_slot(a,_XP)
  a.test_(R14, R14); exec_fail = a.jcc_rel32(CC_NE)
  // Poll/drain loop over op[0] (idx 0) and ep[0] (idx 1).
  drain = a.pos()
@@ -158,7 +158,8 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.mov_ri64(RAX, 1); a.store_idx(RSP, R14, 2, _MAP, RAX, 4); a.add_i(R14, 1)
  a.patch_here(ep_closed)
  a.test_(R14, R14); drain_done = a.jcc_rel32(CC_E)
- a.lea(RDI, RSP, _PF); a.mov_rr(RSI, R14); a.mov_ri64(RDX, U64_MAX); _retry(a, _SYS_POLL)
+ a.lea(RDI,RSP,_PF);a.mov_rr(RSI,R14)
+ a.mov_ri64(RDX,U64_MAX);retry(a,_SYS_POLL)
  a.test_(RAX, RAX); poll_err = a.jcc_rel32(CC_S)
  a.xor32(R12, R12) // k = 0..nf
  next_fd = a.pos()
@@ -166,7 +167,7 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.load_idx(RAX, RSP, R12, 3, _PF + 6, 2); a.test32_i(RAX, 0x39); skip_fd = a.jcc_rel32(CC_E)
  a.load_idx(R13, RSP, R12, 2, _MAP, 4); a.and_i(R13, 1) // stream index 0 or 1
  a.load_idx(RDI, RSP, R13, 3, _OP, 4); a.lea(RSI, RSP, _TMP); a.mov_ri64(RDX, 4096)
- _retry(a, _SYS_READ)
+ retry(a,_SYS_READ)
  a.test_(RAX, RAX); read_err = a.jcc_rel32(CC_S)
  a.test_(RAX, RAX); got_data = a.jcc_rel32(CC_NE)
  // EOF on stream R13: close its read fd and mark -1.
@@ -205,12 +206,12 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.patch_here(poll_err); a.patch_here(read_err)
  a.mov_ri64(RAX, _RC_IO); a.store(RSP, _RC, RAX, 8)
  a.patch_here(abort1); a.patch_here(drain_done)
- _close_slot(a, _OP); _close_slot(a, _EP)
+ close_slot(a,_OP);close_slot(a,_EP)
  a.load(RAX, RSP, _RC, 8); a.test_(RAX, RAX); no_kill = a.jcc_rel32(CC_E)
  a.load(RDI, RSP, _PID, 8); a.mov_ri64(RSI, 9); sys(a, _SYS_KILL)
  a.patch_here(no_kill)
  a.load(RDI, RSP, _PID, 8); a.lea(RSI, RSP, _MAP); a.xor32(RDX, RDX); a.xor32(R10, R10)
- _retry(a, _SYS_WAIT4); a.mov_rr(R14, RAX)
+ retry(a,_SYS_WAIT4);a.mov_rr(R14,RAX)
  a.load(R12, RSP, _RC, 8); a.test_(R12, R12); err_cleanup = a.jcc_rel32(CC_NE)
  a.load(RAX, RSP, _PID, 8); a.cmp(R14, RAX); wait_bad = a.jcc_rel32(CC_NE)
  a.load(R13, RSP, _MAP, 4); a.mov_rr(RAX, R13); a.and_i(RAX, 127)
@@ -228,27 +229,30 @@ pkg emit_capture(a *Asm, ro *Buf, argc_off, env_pos, alloc_pos, realloc_pos, fre
  a.load(RDI, RSP, _BUF + 8, 8); a.test_(RDI, RDI); f1 = a.jcc_rel32(CC_E); a.call_pos(free_pos); a.patch_here(f1)
  a.mov_rr(RAX, R12); done2 = a.jmp_rel32()
  a.patch_here(exec_fail)
- _close_slot(a, _OP); _close_slot(a, _EP)
- a.load(RDI, RSP, _PID, 8); a.lea(RSI, RSP, _MAP); a.xor32(RDX, RDX); a.xor32(R10, R10); _retry(a, _SYS_WAIT4)
+ close_slot(a,_OP);close_slot(a,_EP)
+ a.load(RDI,RSP,_PID,8);a.lea(RSI,RSP,_MAP)
+ a.xor32(RDX,RDX);a.xor32(R10,R10)
+ retry(a,_SYS_WAIT4)
  a.mov_ri64(RAX, U64_MAX); done3 = a.jmp_rel32()
  a.patch_here(p1); a.patch_here(p2); a.patch_here(p3)
- for i..6: _close_slot(a, (i * 4) as int)
+ for i..6: close_slot(a,(i * 4) as int)
  a.mov_rr(RDI, R12); a.call_pos(free_pos)
  a.mov_ri64(RAX, _RC_IO); done4 = a.jmp_rel32()
  a.patch_here(fork_err)
- _close_slot(a, _OP); _close_slot(a, _EP); _close_slot(a, _XP)
+ close_slot(a,_OP);close_slot(a,_EP);close_slot(a,_XP)
  a.patch_here(invalid); a.patch_here(no_out); a.mov_ri64(RAX, U64_MAX)
  a.patch_here(done); a.patch_here(done2); a.patch_here(done3); a.patch_here(done4)
  epilog(a, 3, R12, R13, R14)
  // Child process path.
  a.patch_here(child)
- _close_slot(a, _OP); _close_slot(a, _EP); _close_slot(a, _XP)
- h_xp = _hoist_fd(a, _XP + 4)
- h_ew = _hoist_fd(a, _EP + 4)
+ close_slot(a,_OP);close_slot(a,_EP);close_slot(a,_XP)
+ h_xp=hoist_fd(a,_XP+4)
+ h_ew=hoist_fd(a,_EP+4)
  d1 = _dup_std(a, _OP + 4, 1)
  d2 = _dup_std(a, _EP + 4, 2)
  x64_linux_proc.search_exec(a, ro, argc_off, env_pos)
  a.patch_here(h_xp); a.patch_here(h_ew); a.patch_here(d1); a.patch_here(d2)
- a.load(RDI, RSP, _XP + 4, 4); a.mov_rr(RSI, RSP); a.mov_ri64(RDX, 1); _retry(a, _SYS_WRITE)
+ a.load(RDI,RSP,_XP+4,4);a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,1);retry(a,_SYS_WRITE)
  a.mov_ri64(RDI, 127); sys(a, _SYS_EXIT_GROUP); a.ud2()
  p

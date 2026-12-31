@@ -2,6 +2,8 @@
 /// interleave an event with a diagnostic from a failed qq build.
 import std/net
 
+pkg const PIPE_CHUNK=512
+
 struct _Output:
  data Buf
  sent uint
@@ -18,11 +20,18 @@ _Output.push(body str) uses alloc:
 // bytes atomically when writable. Poll again before attempting a larger frame.
 _Output.flush(fd int) bool uses io:
  n=data.len-sent
- if n>512: n=512
+ if n>PIPE_CHUNK: n=PIPE_CHUNK
  if !io.write_all_fd(fd,data.as_str()[sent..sent+n]): return false
  sent+=n
  if sent==data.len {data.clear();sent=0}
  true
+
+// A diagnostic pipe may stay blocked for the whole session. Try each
+// bounded chunk once, including those read after the final protocol frame.
+pkg diagnostic(sink *net.Poller,chunk str):
+ if sink.len()==0: sink.add(2,net.POLL_OUT)
+ ready=sink.wait(0) !net: return
+ if ready!=0&&(sink.revents(0)&net.POLL_OUT)!=0: _=io.write_all_fd(2,chunk)
 
 _Output.reply(seq uint,command str,reason str="") uses alloc:
  use out=Buf{}
@@ -39,11 +48,22 @@ _seq(raw str,key str="seq") ?uint:
  s=json.obj_get(raw,key)?
  str.parse_u64_strict(s) !_: return none
 
+// A client can start a debugger and cancel before sending a complete frame.
+_initialize(rd *lsp_wire.Reader,body *Buf) bool:
+ if source_path.on_windows(): return rd.read_msg(body)
+ use pending=net.poller()
+ pending.add(0,net.POLL_IN)
+ while rd.take_msg(body) as hint:
+  if hint==0: return true
+  n=pending.wait(-1) !net: return false
+  if pending.interrupted()||n==0||!rd.fill(hint): return false
+ false
+
 pkg unavailable(reason str) int:
  io.eprint("qq dap: ");io.eprintln(reason)
  use rd=lsp_wire.reader()
  use body=Buf{}
- if rd.read_msg(&body):
+ if _initialize(&rd,&body):
   if seq=_seq(body.as_str()):
    use out=_empty_output()
    out.reply(seq,"initialize",reason)
@@ -51,8 +71,8 @@ pkg unavailable(reason str) int:
  1
 
 // LLDB can wait for its event thread before a target exists. Tell the
-// parent to reap a debugger which never received a launch.
-_UNUSED=42
+// caller to reap a debugger which never received a launch.
+pkg const UNUSED=42
 
 struct _Session:
  bin,backend,printer str
@@ -79,7 +99,7 @@ _Session._disconnect(raw str,seq uint):
    if !configured&&early==none:
     if id=_seq(config.as_str()): client.reply(id,"configurationDone","Disconnected before configuration finished.")
    client.reply(seq,"disconnect")
-  result=_UNUSED
+  result=UNUSED
   return
  closing=seq
  // An editor can vanish while the target is stopped. LLDB needs an explicit
@@ -159,7 +179,7 @@ _Session._request(raw str) bool:
     if id=_seq(config.as_str()): client.reply(id,"configurationDone","cancelled")
    client.push("{\"seq\":0,\"type\":\"event\",\"event\":\"terminated\"}")
    deadline=os.now_ns()+2_000_000_000
-   result=_UNUSED
+   result=UNUSED
   return true
  elif name=="configurationDone"&&!started:
   if config.len>0:
@@ -230,43 +250,25 @@ _Session._event(raw str):
  if dap_values.clean(raw,&clean,backend=="lldb"): client.push(clean.as_str())
  else: client.push(raw)
 
-_Session._timeout() int:
- if deadline==0: return -1
- now=os.now_ns()
- if now>=deadline: return 0
- ((deadline-now+999_999)/1_000_000) as int
-
-// LLDB may emit final events after its disconnect reply. Let it finish
-// writing before the worker closes the event pipe.
-_Session._drain() int:
- _=close_fd(1)
- use pending=net.poller()
- pending.add(4,net.POLL_IN)
- bytes byte[4096]
- while true:
-  timeout=_timeout()
-  if timeout==0: return _UNUSED
-  count=pending.wait(timeout) !net: return 1
-  if count==0: return _UNUSED
-  if read_fd(4,&bytes[0],4096)<=0: return 0
- 0
-
-pkg forward(bin,backend,printer str) int:
+pkg forward(bin,backend,printer str,requests,events,errors int) (int,uint):
  use session=_Session{
   =bin =backend =printer launch=str.buf_new() config=str.buf_new()
   entry={setup=str.buf_new()} client=_empty_output() tool=_empty_output()
  }
+ rc=_pump(&session,requests,events,errors)
+ (rc,session.deadline)
+
+_pump(session *_Session,requests,events,errors int) int:
  use editor=lsp_wire.reader()
- use debugger=lsp_wire.reader(4)
+ use debugger=lsp_wire.reader(events as uint)
  use msg=Buf{}
  use pending=net.poller()
- for _..4: pending.add(-1,0)
+ use sink=net.poller()
+ for _..5: pending.add(-1,0)
  local_reply=false
  while true:
   if rc=session.result:
-   if session.client.data.len==0:
-    if rc==0: return session._drain()
-    return rc
+   if session.client.data.len==0: return rc
   // Each direction can buffer one full frame. A local response can also
   // follow an event, but must drain before generating another response.
   a=0;b=0
@@ -287,17 +289,24 @@ pkg forward(bin,backend,printer str) int:
   // pipe. An editor that closed stdin may have left a last request buffered.
   watch=a!=0||session.deadline==0
   _=pending.set(0,if watch: 0 else: -1,if a!=0: net.POLL_IN else: 0)
-  _=pending.set(1,if b!=0: 4 else: -1,net.POLL_IN)
-  _=pending.set(2,if session.tool.data.len!=0: 1 else: -1,net.POLL_OUT)
-  _=pending.set(3,if session.client.data.len!=0: 3 else: -1,net.POLL_OUT)
-  timeout=session._timeout()
-  if timeout==0: return if session.eof||session.closing==none: _UNUSED else: 1
+  _=pending.set(1,if b!=0: events else: -1,net.POLL_IN)
+  _=pending.set(2,if session.tool.data.len!=0: requests else: -1,net.POLL_OUT)
+  _=pending.set(3,if session.client.data.len!=0: 1 else: -1,net.POLL_OUT)
+  _=pending.set(4,errors,net.POLL_IN)
+  timeout=dap_child.remaining(session.deadline)
+  if timeout==0: return if session.eof||session.closing==none: UNUSED else: 1
   count=pending.wait(timeout) !net: return 1
+  if pending.interrupted(): return UNUSED
   if count==0: continue
+  if pending.revents(4)!=0:
+   buf byte[PIPE_CHUNK]
+   n=read_fd(errors as uint,&buf[0],buf.len)
+   if n<=0: errors=-1
+   else: diagnostic(&sink,buf[..n as uint] as str)
   if pending.revents(3)!=0:
-   if !session.client.flush(3): return 1
+   if !session.client.flush(1): return 1
    if session.client.data.len==0: local_reply=false
-  if pending.revents(2)!=0&&!session.tool.flush(1): return 1
+  if pending.revents(2)!=0&&!session.tool.flush(requests): return 1
   if pending.revents(1)!=0&&!debugger.fill(b):
    if debugger.body!=0||debugger.buf.len!=debugger.pos: return 1
    return if session.closing!=none&&!session.eof: 1 else: 0

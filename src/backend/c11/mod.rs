@@ -57,6 +57,7 @@ pub(crate) struct Used {
 impl Used {
     pub(crate) fn has(&self, rf: RuntimeFn) -> bool { self.rt.contains(&rf) }
     pub(crate) fn any(&self, rfs: &[RuntimeFn]) -> bool { rfs.iter().any(|rf| self.rt.contains(rf)) }
+    fn launches_child(&self) -> bool { self.has_win_child || self.has_capture || self.has(RuntimeFn::RunProc) }
     fn writes_stdio(&self) -> bool {
         use RuntimeFn::*;
         self.has_trap || self.fallible || self.any(&[WriteFd, PrintStr, EprintStr, PrintU, PrintI, PrintF])
@@ -162,16 +163,8 @@ fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver
 }
 
 fn emit_main_start(s: &mut String, u: &Used, args: bool, report_mode: bool) {
-    let proc = u.has_capture || u.has(RuntimeFn::RunProc);
-    // A caught disposition resets on exec. An inherited SIG_IGN must stay ignored.
     s.push_str(if args { "int main(int argc, char **argv) {\n" } else { "int main(void) {\n" });
-    s.push_str("#ifdef SIGPIPE\n");
-    if proc {
-        s.push_str(" struct sigaction sa = {0}, old; sa.sa_handler = qq_pipe; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;\n if (!sigaction(SIGPIPE, &sa, &old) && old.sa_handler == SIG_IGN) signal(SIGPIPE, SIG_IGN);\n");
-    } else {
-        s.push_str(" signal(SIGPIPE, SIG_IGN);\n");
-    }
-    s.push_str("#endif\n");
+    signal::emit_sigpipe(s, u);
     if u.has(RuntimeFn::ReadFd) { s.push_str("#ifdef _WIN32\n qq_enable_binary_stdin();\n#endif\n"); }
     if !report_mode && u.writes_stdio() {
         s.push_str("#ifdef _WIN32\n qq_enable_binary_output();\n#endif\n");
@@ -219,7 +212,7 @@ fn winsock(u: &Used) -> bool {
 
 fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool, driver: Driver) {
     use RuntimeFn::*;
-    let launch = u.has_win_child || u.has_capture || u.has(RunProc);
+    let launch = u.launches_child();
     let launch_runtime = launch.then(|| embedded_runtime(include_str!("../../../selfhost/src/cgen_win_launch.qq")));
     let child_runtime = u.has_win_child.then(rt_proc::win_child_runtime);
     let signals = driver != Driver::Library && u.has(SignalInstall);
@@ -320,7 +313,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     if u.has_crc32_str {
         s.push_str("#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(QQ_CRC32_SCALAR)\n#if !defined(_WIN32)\n#define QQ_X64_PCLMUL 1\n#elif defined(__has_include)\n#if __has_include(<malloc.h>)\n#define QQ_X64_PCLMUL 1\n#endif\n#endif\n#endif\n");
     }
-    if u.has_capture || u.has(RunProc) {
+    if launch {
         // Split builds share the preamble. Only the first unit contains main.
         s.push_str("#include <signal.h>\n#ifdef SIGPIPE\nstatic inline void qq_pipe(int sig) { (void)sig; }\n#endif\n");
     } else if report_mode || u.writes_stdio() {

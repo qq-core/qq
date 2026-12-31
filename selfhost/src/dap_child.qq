@@ -1,0 +1,84 @@
+/// Debugger discovery and lifetime management for the stdio adapter.
+import std/_child_proc as child
+import std/net
+
+pkg remaining(until uint) int:
+ if until==0: return -1
+ now=os.now_ns()
+ if now>=until: return 0
+ ((until-now+999_999)/1_000_000) as int
+
+// Drain both streams concurrently. GDB emits events while reporting its
+// version on descriptor 3. Neither stream may block the other.
+_drain(out,err *child.Output,until uint,reply ?*Buf=none,aux bool=false) bool:
+ use pending=net.poller()
+ pending.add(out.descriptor(),net.POLL_IN)
+ pending.add(err.descriptor(),net.POLL_IN)
+ use sink=net.poller()
+ buf byte[dap_io.PIPE_CHUNK]
+ open=2
+ size=0
+ while open!=0:
+  ms=remaining(until)
+  if ms<=0: return false
+  n=pending.wait(ms) !net: return false
+  if pending.interrupted()||n==0: return false
+  for i..2:
+   if pending.revents(i)==0: continue
+   pipe=if i==0: out else: err
+   count=pipe.read_into(buf[..]) !_ {return false}
+   if count==0:
+    _=pending.set(i,-1,0)
+    open--
+   elif dst=reply:
+    size+=count
+    if size>65536: return false
+    if (i==1)==aux: dst.push(buf[..count] as str)
+   elif i==1: dap_io.diagnostic(&sink,buf[..count] as str)
+ true
+
+// Always collect a launched child. A debugger that acknowledged disconnect
+// may stall during shutdown. A timed-out probe must never be accepted.
+_finish(p *child.Process,until uint,rc int,probe bool) int:
+ if rc==0:
+  status=p.wait(remaining(until) as uint) !_ {return 1}
+  if code=status: return code as int
+ p.terminate(1) !_: {}
+ done=p.wait(2000) !_ {return 1}
+ if done==none||probe: return 1
+ if rc==dap_io.UNUSED: 0 else: rc
+
+pkg probe(tool,name str,until uint) Buf:
+ gdb=name=="gdb"
+ use args=vec.new<str>()
+ args.push(tool)
+ if gdb:
+  // GDB closes stderr during DAP initialization. Read the version separately.
+  version="python import gdb.dap,os;os.write(3,gdb.VERSION.split('.')[0].encode())"
+  args.extend_slice(["-q","-nx","--batch","--interpreter=dap","-iex",version])
+ elif name=="xcrun": args.extend_slice(["--find","lldb-dap"])
+ else: args.push("--help")
+ limit=os.now_ns()+5_000_000_000
+ if limit<until: until=limit
+ if remaining(until)==0: return Buf{}
+ p,input,out,err=child.start(tool,args[..],aux=gdb) !_ {return Buf{}}
+ defer p.close()
+ input.close()
+ reply=Buf{}
+ ok=_drain(&out,&err,until,&reply,gdb)
+ out.close()
+ err.close()
+ if _finish(&p,until,if ok: 0 else: 1,true)!=0 {reply.close();return Buf{}}
+ reply
+
+pkg session(args const []str,bin,backend,printer str) int:
+ p,input,out,err=child.start(args[0],args) !_ {return dap_io.unavailable("Cannot start the debugger.")}
+ defer p.close()
+ rc,until=dap_io.forward(bin,backend,printer,input.descriptor(),out.descriptor(),err.descriptor())
+ input.close()
+ // LLDB may emit final events after its disconnect reply.
+ if until==0: until=os.now_ns()+2_000_000_000
+ if rc==0&&!_drain(&out,&err,until): rc=dap_io.UNUSED
+ out.close()
+ err.close()
+ _finish(&p,until,rc,false)

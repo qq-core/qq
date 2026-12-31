@@ -4,17 +4,19 @@ import std/_core_unsafe as raw
 import std/io
 
 /// Owns a process handle independently of its streams.
-struct Process: _handle uint
+struct Process: _handle uint,_status ?word
 /// Writes to the child's stdin.
 struct Input: _pipe _Pipe
 /// Reads one of the child's output streams.
 struct Output: _pipe _Pipe
 
-// Hosted Windows emitters replace these definitions. Other targets keep the fallback.
+// Hosted emitters replace these definitions. Other targets keep the fallback.
 // ptrs and lens describe executable, cwd, then n argv entries. The slots hold borrowed UTF-8 spans.
 // Only success writes the four owned values: process, stdin, stdout, stderr. Zero is a valid descriptor.
 _spawn(ptrs,lens const *uint,n uint,out *uint[4]) int uses io alloc mem: -2
-// Return 0 with the exit code only after a signaled wait. Return 1 on timeout or a negative value on failure.
+// An auxiliary pipe on descriptor 3 keeps probe replies separate from debugger events.
+_spawn_aux(ptrs,lens const *uint,n uint,out *uint[4]) int uses io alloc mem: -2
+// Return 0 after exit, 1 on timeout, 2 for a nonblocking poll, or a negative value on failure.
 _wait(process,timeout_ms uint,code *word) int uses io sync: -2
 _terminate(process uint,code word) int uses io: -2
 _close(process uint) uses io {}
@@ -22,12 +24,14 @@ _close(process uint) uses io {}
 const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)-2
 const _MAX_WAIT_MS=0xffff_fffe
 
-struct _SpawnCall: out *uint[4]
-pkg _SpawnCall.launch(ptrs,lens *uint,n uint) int uses io alloc mem: _spawn(ptrs,lens,n,out)
+struct _SpawnCall: out *uint[4],aux bool
+pkg _SpawnCall.launch(ptrs,lens *uint,n uint) int uses io alloc mem:
+ if aux: _spawn_aux(ptrs,lens,n,out)
+ else: _spawn(ptrs,lens,n,out)
 
-_spawn_words(exe,cwd str,argv const []str,out *uint[4]) int uses io alloc:
+_spawn_words(exe,cwd str,argv const []str,out *uint[4],aux bool) int uses io alloc:
  head=[exe,cwd]
- mode=_SpawnCall{=out}
+ mode=_SpawnCall{=out =aux}
  raw.with_process_args<_SpawnCall,str[2]>(head,argv,&mode)
 
 // A successful spawn transfers each live descriptor once. Zero is valid.
@@ -41,12 +45,13 @@ _Pipe.close() uses io:
 
 /// Starts `exe` using the supplied full `argv` and working directory. Empty `cwd` inherits the parent's directory.
 /// Returns independently owned process, stdin, stdout and stderr in this order.
+/// With `aux`, the last stream reads descriptor 3 and stderr joins stdout.
 /// Fails `unavailable` without a hosted implementation.
-start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unavailable uses io alloc:
+start(exe str,argv const []str,cwd str="",aux bool=false) (Process,Input,Output,Output)!io|unavailable uses io alloc:
  n=argv.len
  if exe.len==0||n==0||n>_MAX_ARGC||argv[0].len==0: fail io
  handles uint[4]
- rc=_spawn_words(exe,cwd,argv,&handles)
+ rc=_spawn_words(exe,cwd,argv,&handles,aux)
  if rc==-2: fail unavailable
  rc==0 else io
  (
@@ -60,21 +65,39 @@ start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unav
 /// Values above 4294967294, a closed handle and wait failures return `io`.
 Process.wait(timeout_ms uint) ?word!io uses io sync:
  _handle!=0&&timeout_ms<=_MAX_WAIT_MS else io
+ if _status!=none: return _status
  code word=0
  rc=_wait(_handle,timeout_ms,&code)
+ if rc==2:
+  // POSIX waitpid has a poll operation but no timeout. Use one monotonic deadline.
+  if timeout_ms==0: return none
+  start=clock_ns()
+  budget=timeout_ms*1_000_000
+  while rc==2:
+   now=clock_ns()
+   now>=start&&start!=0 else io
+   if now-start>=budget: return none
+   left=budget-(now-start)
+   sleep_ns(if left<1_000_000: left else: 1_000_000)
+   rc=_wait(_handle,0,&code)
  if rc==1: return none
  rc==0 else io
+ _status=code
  code
 
-/// Requests termination with `code`. Call `wait` to observe completion.
+/// Requests termination. Windows uses `code` and POSIX reports 128 plus the signal number.
 Process.terminate(code word) !io uses io:
- _handle!=0&&_terminate(_handle,code)==0 else io
+ _handle!=0&&_status==none&&_terminate(_handle,code)==0 else io
 
-/// Releases the process handle. It does not terminate the process or close its streams.
+/// Releases the process handle independently of its streams. On POSIX, wait for exit first.
 Process.close() uses io:
  if _handle!=0:
   p=_handle;_handle=0
   _close(p)
+
+/// Borrow a stream descriptor for polling while the owner stays open.
+Input.descriptor() int: if _pipe.open: _pipe.fd else: -1
+Output.descriptor() int: if _pipe.open: _pipe.fd else: -1
 
 /// Writes up to `data.len` bytes. Returns the number of bytes written.
 Input.write(data const []byte) uint!write uses io:

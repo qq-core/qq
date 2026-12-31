@@ -148,6 +148,10 @@ _leaf_sys(a *Asm, n uint) uint:
  if n in _SYS_PREAD64,_SYS_PWRITE64,_SYS_FSYNC,_SYS_FDATASYNC,_SYS_FTRUNCATE { a.cmp_i(RAX, -4); a.jcc_pos(CC_E, retry) }
  norm_sys(a, false); a.ret_(); p
 
+// Reserve the inherited signal disposition only when a child can be launched.
+_launches(a const *Asm,used uint,need_cap bool) bool:
+ need_cap||rt_bit(used,RT_RUN_PROC)||(a.child_ops as uint&(child_proc_abi.SPAWN|child_proc_abi.AUX))!=0
+
 emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=ast.NO) uint uses alloc:
  a.align_nop(16)
  p = a.pos()
@@ -157,7 +161,7 @@ emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=
  a.store(RDX, 0, RDI, 8); a.store(RDX, 8, RSI, 8)
  a.mov_ri64(RBP, 0); a.and_i(RSP, -16)
  // A closed peer or pipe must return a write error to the caller.
- launches = need_cap || rt_bit(used, RT_RUN_PROC)
+ launches=_launches(a,used,need_cap)
  if used != 0 || need_cap || has_trap:
   if launches: a.sub_i(RDX, linux_abi.SIGACT_SLOT as int) else: a.mov_ri64(RDX, 0)
   a.mov_ri64(RAX, 1)
@@ -175,7 +179,7 @@ emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=
 emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str bool,ro *Buf,shared_fmt uint,
  need_cv_wait_timeout bool,oom_stub uint,hosted bool) RtOut uses alloc mem:
  rpos = vec.filled<uint>(RT_COUNT + 2, ast.NO)
- argc_off = linux_abi.argc_offset(glob_sz, need_cap || rt_bit(used, RT_RUN_PROC))
+ argc_off=linux_abi.argc_offset(glob_sz,_launches(a,used,need_cap))
  signal_off=if a.need_signal: argc_off+16 else: ast.NO
  extra=if a.need_signal: signal_off+linux_abi.SIG_STATE_SIZE else: argc_off+16
  hs_off=if need_hs: extra else: 0
@@ -237,6 +241,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if rt_bit(used,RT_CLOSE_FD):
   p=_leaf_sys(a,_SYS_CLOSE)
   rpos[RT_CLOSE_FD]=leaves.add(elf64.CLOSE,p,a.pos(),1)
+ x64_linux_child.emit(a,a.child_ops as uint,&rpos,argc_off)
  if rt_bit(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=_emit_open_fd(a,cstr_pos,free_pos,&heap)
  if rt_bit(used, RT_TRUNCATE): rpos[RT_TRUNCATE] = _leaf_sys(a, _SYS_FTRUNCATE)
  if rt_bit(used, RT_FILE_SYNC):

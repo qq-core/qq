@@ -198,7 +198,7 @@ pkg emit_main(g *CGen, entry uint, is_test bool) uses alloc mem:
  _startup(g)
  if g.bare: w(g,"int main(void) {\n")
  else:
-  proc=g.need_capture||has(g,BI_RUN_PROC)
+  proc=g.need_win_child||g.need_capture||has(g,BI_RUN_PROC)
   if proc: w(g,"static void qq_pipe(int s){(void)s;}\n")
   w(g,"int main(int argc, char **argv) {\n#ifdef SIGPIPE\n")
   // A caught disposition resets on exec. An inherited SIG_IGN must stay ignored.

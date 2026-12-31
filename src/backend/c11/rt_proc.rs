@@ -79,7 +79,7 @@ fn darwin_loader_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
 
 fn win_child_kind(c: &Checked, sig: &FnSig) -> Option<WinChildOp> {
     let effects = match sig.name.as_str() {
-        "_spawn" => Effects::IO.union(Effects::ALLOC).union(Effects::MEM),
+        "_spawn" | "_spawn_aux" => Effects::IO.union(Effects::ALLOC).union(Effects::MEM),
         "_wait" => Effects::IO.union(Effects::SYNC),
         "_terminate" | "_close" => Effects::IO,
         _ => return None,
@@ -88,10 +88,11 @@ fn win_child_kind(c: &Checked, sig: &FnSig) -> Option<WinChildOp> {
     let t = &c.types;
     let ptr = |ty, is_const, inner| *t.get(ty) == Ty::Ptr { is_const, inner };
     match (sig.name.as_str(), sig.params.as_slice()) {
-        ("_spawn", [(_, p, _), (_, l, _), (_, n, _), (_, out, _)])
+        ("_spawn" | "_spawn_aux", [(_, p, _), (_, l, _), (_, n, _), (_, out, _)])
             if sig.ret == t.i64_ && ptr(*p, true, t.u64_) && p == l && *n == t.u64_
                 && matches!(*t.get(*out), Ty::Ptr { is_const: false, inner }
-                    if *t.get(inner) == Ty::Array { inner: t.u64_, len: 4 }) => Some(WinChildOp::Spawn),
+                    if *t.get(inner) == Ty::Array { inner: t.u64_, len: 4 }) =>
+                Some(if sig.name == "_spawn" { WinChildOp::Spawn } else { WinChildOp::SpawnAux }),
         ("_wait", [(_, p, _), (_, ms, _), (_, out, _)])
             if sig.ret == t.i64_ && *p == t.u64_ && p == ms && ptr(*out, false, t.u32_) => Some(WinChildOp::Wait),
         ("_terminate", [(_, p, _), (_, code, _)])
@@ -146,7 +147,7 @@ fn emit_darwin_loader_guard(s: &mut String, f: &MirFn, op: DarwinLoaderOp) {
 
 fn emit_win_child_guard(s: &mut String, f: &MirFn, op: WinChildOp) {
     let (name, casts): (&str, &[&str]) = match op {
-        WinChildOp::Spawn => (
+        WinChildOp::Spawn | WinChildOp::SpawnAux => (
             "spawn",
             &["(const void*)(uintptr_t)", "(const void*)(uintptr_t)", "", "(void*)(uintptr_t)"],
         ),
@@ -154,14 +155,24 @@ fn emit_win_child_guard(s: &mut String, f: &MirFn, op: WinChildOp) {
         WinChildOp::Terminate => ("terminate", &["", "(uint32_t)"]),
         WinChildOp::Close => ("close", &[""]),
     };
-    s.push_str("#ifdef QQ_WIN_CHILD\n ");
-    if f.returns_val { s.push_str("return (uint64_t)"); }
-    s.push_str("qq_win_child_");
-    s.push_str(name);
-    s.push('(');
-    emit_args(s, f, |i| casts[i]);
-    s.push_str(");\n");
-    if !f.returns_val { s.push_str(" return;\n"); }
+    for (guard, prefix, skip) in [
+        ("#ifdef QQ_WIN_CHILD", "qq_win_child_", WinChildOp::SpawnAux),
+        ("#elif defined(QQ_POSIX_CHILD)", "qq_posix_child_", WinChildOp::Close),
+    ] {
+        s.push_str(guard);
+        s.push('\n');
+        if op == skip { continue; }
+        if f.returns_val { s.push_str(" return (uint64_t)"); }
+        s.push_str(prefix);
+        s.push_str(name);
+        s.push('(');
+        emit_args(s, f, |i| casts[i]);
+        if skip == WinChildOp::Close && matches!(op, WinChildOp::Spawn | WinChildOp::SpawnAux) {
+            s.push_str(if op == WinChildOp::SpawnAux { ",1" } else { ",0" });
+        }
+        s.push_str(");\n");
+        if !f.returns_val { s.push_str(" return;\n"); }
+    }
     s.push_str("#endif\n");
 }
 

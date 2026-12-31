@@ -163,25 +163,26 @@ pkg emit_close(a *Asm,imps *Vec<str>) uint:
  p
 
 // Keep these runtime slots after the existing capture and CRC thunks.
-_FIRST=RT_COUNT+2
+pkg const FIRST=RT_COUNT+2
 
 pkg emit_stub(g *x64_gen.XGen,fid uint) bool:
- id=child_proc_abi.kind(g.sm,&g.sm.fns[fid])
+ id=child_proc_abi.kind(g.sm,&g.sm.fns[fid],!g.is_win)
  if id==0: return false
- if id==SPAWN: g.rt_used|=(1 <<RT_ALLOC)|(1 <<RT_FREE)
- g.win_child|=id as byte
- p=g.a.jmp_rel32();g.a.add_fix(FX_RT,p,_FIRST+ctz(id))
+ if id in SPAWN,child_proc_abi.AUX:
+  g.rt_used|=(1 <<RT_ALLOC)|(1 <<RT_FREE)
+ g.a.child_ops|=id as byte
+ p=g.a.jmp_rel32();g.a.add_fix(FX_RT,p,FIRST+ctz(id))
  true
 
 _emit(g *x64_gen.XGen,imps *Vec<str>,rp *Vec<uint>):
- used=g.win_child as uint
+ used=g.a.child_ops as uint
  if used==0: return
- assert(rp.len==_FIRST)
+ assert(rp.len==FIRST)
  for _i..4: rp.push(ast.NO)
- if (used&SPAWN)!=0: rp[_FIRST]=emit_spawn(&g.a,imps,rp[RT_ALLOC],rp[RT_FREE])
- if (used&WAIT)!=0: rp[_FIRST+1]=emit_wait(&g.a,imps)
- if (used&TERMINATE)!=0: rp[_FIRST+2]=emit_terminate(&g.a,imps)
- if (used&CLOSE)!=0: rp[_FIRST+3]=emit_close(&g.a,imps)
+ if (used&SPAWN)!=0: rp[FIRST]=emit_spawn(&g.a,imps,rp[RT_ALLOC],rp[RT_FREE])
+ if (used&WAIT)!=0: rp[FIRST+1]=emit_wait(&g.a,imps)
+ if (used&TERMINATE)!=0: rp[FIRST+2]=emit_terminate(&g.a,imps)
+ if (used&CLOSE)!=0: rp[FIRST+3]=emit_close(&g.a,imps)
 
 // Bind the child thunks before entry and the shared PE import layout.
 pkg emit_entry(g *x64_gen.XGen,rt *RtOut,imps,ws *Vec<str>,main_pos uint) uint:

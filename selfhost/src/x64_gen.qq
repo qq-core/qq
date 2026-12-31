@@ -15,7 +15,6 @@ struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_l
 struct LoopCtx: brk_s, cnt_s, cbase, cont_base uint
 
 struct XGen:
- win_child byte
  sm *Sema
  here ast.SourceLoc
  sites Vec<x64_bt.Site>
@@ -99,7 +98,7 @@ _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  use parts=mod_cache_x64_chunks.open(g,&r)
  for fid..nf:
   g.fn_pos[fid] = g.a.pos(); fn_fxs.push(g.a.fixes.len)
-  if r.fn_live[fid]&&!(g.is_win&&x64_win_child.emit_stub(g,fid)):
+  if r.fn_live[fid]&&(g.is_raw||!x64_win_child.emit_stub(g,fid)):
    if !parts.replay(g,fid,&tails[fid]): _emit_fn(g,fid)
   if g.mir_checks: mir_bridge_traps.take_sites(&g.a.fixes,fn_fxs[fid],&g.mir_sites)
   if g.a.restore_pos != 0 { tails[fid] = x64_compact.ending(&g.a, g.fn_pos[fid]); g.a.restore_pos = 0 }

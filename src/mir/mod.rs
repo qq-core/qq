@@ -368,6 +368,7 @@ pub enum DarwinLoaderOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WinChildOp {
     Spawn,
+    SpawnAux,
     Wait,
     Terminate,
     Close,

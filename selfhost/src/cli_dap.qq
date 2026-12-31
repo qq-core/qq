@@ -3,54 +3,6 @@ import pool.*;import std/signal
 
 const USAGE="usage: qq dap [--adapter auto|lldb|gdb] [--formatters DIR]"
 
-// Reap a short-lived probe or a debugger whose input is closed. A launched
-// session has no time limit while it is still reading editor requests.
-_reap(probe bool=false) Buf:
- str.join([
-  "(",
-  // A cancellation can arrive before the shell records the sleeper PID
-  // or while the sleeper still has the shell's TERM trap before exec.
-  "  delay= stopped=",
-  "  stop_timer() {",
-  "    stopped=1",
-  "    if [ -n \"$delay\" ]; then kill -KILL \"$delay\"; wait \"$delay\"; exit 0; fi",
-  "  }",
-  "  trap stop_timer TERM",
-  // A cold start can load the debugger, Python and the DAP package.
-  if probe: "  /bin/sleep 5 & delay=$!" else: "  /bin/sleep 2 & delay=$!",
-  "  if [ -n \"$stopped\" ]; then stop_timer; fi",
-  "  wait \"$delay\" && kill -KILL \"$child\" && exit 42",
-  ") </dev/null >/dev/null 2>&1 & timer=$!",
-  "wait \"$child\" 2>/dev/null; rc=$?",
-  "kill \"$timer\" 2>/dev/null; wait \"$timer\" 2>/dev/null; timer_rc=$?",
- ],"\n")
-
-// A shadowed executable can read stdin, print unbounded help or stall.
-// Keep the editor's descriptors private and reap the timer on the fast path.
-_probe(tool,log,name str) Buf:
- gdb=name=="gdb"
- use wait_for=_reap(true)
- use script=str.join([
-  "exec </dev/null >/dev/null 2>&1",
-  "log=$1; shift",
-  // Keep GDB's asynchronous DAP output separate from the version on fd 3.
-  if gdb: "(ulimit -c 0 && ulimit -f 128 && exec \"$@\" 3>\"$log\") &"
-  else: "(ulimit -c 0 && ulimit -f 128 && exec \"$@\" >\"$log\") &",
-  "child=$!",
-  wait_for.as_str(),
-  "exit \"$rc\"",
- ],"\n")
- use args=vec.new<str>()
- args.extend_slice(["/bin/sh","-c",script.as_str(),"qq-dap-check",log,tool])
- if gdb:
-  // Batch mode selects the interpreter synchronously. DAP events can be lost at EOF.
-  version="python import gdb.dap,os;os.write(3,gdb.VERSION.split('.')[0].encode())"
-  args.extend_slice(["-q","-nx","--batch","--interpreter=dap","-iex",version])
- elif name=="xcrun": args.extend_slice(["--find","lldb-dap"])
- else: args.push("--help")
- if os.exec(args[..])!=0: return Buf{}
- fs.read_limit(log,65536) !_: Buf{}
-
 _backend(name,text str) str:
  if name=="gdb":
   // GDB 14 and 15 pass file names directly to the CLI. GDB 16 adds its own quoting.
@@ -63,31 +15,30 @@ _executable(path str) bool:
  st=fs.stat(path) !_: return false
  st.mode&0o170000==0o100000&&st.mode&0o111!=0
 
-_tool(sp *Pool,name str,log str="",until uint=0) (str,str):
+_tool(sp *Pool,name str,until uint=0) (str,str):
  dirs=str.split_by(os.env_or("PATH",""),':')
  use seen=map.str_new()
  while dirs.next() as dir:
   if !str.starts_with(dir,"/"): continue
   path=pkg_cache.join_raw(sp,dir,name)
   if !_executable(path): continue
-  if log.len==0: return (path,"")
+  if until==0: return (path,"")
   if os.now_ns()>=until: break
   if source_path.duplicate(sp,&seen,path): continue
   if name=="xcrun":
    // Xcode can provide the adapter outside PATH. Probe the selected
    // executable just like a standalone installation.
-   use result=_probe(path,log,name)
+   use result=dap_child.probe(path,name,until)
    found=str.trim_right(result.as_str())
    if !str.starts_with(found,"/")||str.contains(found,"\x00")||os.now_ns()>=until: continue
    if !_executable(found): continue
    path=sp.dup(found)
-  use output=_probe(path,log,if name=="xcrun": "lldb-dap" else: name)
+  use output=dap_child.probe(path,if name=="xcrun": "lldb-dap" else: name,until)
   backend=_backend(name,output.as_str())
   if backend.len>0: return (path,backend)
  ("","")
 
-_adapter(sp *Pool,kind,work str) (str,str):
- log=pkg_cache.join_raw(sp,work,"probe")
+_adapter(sp *Pool,kind str) ?(str,str):
  // Allow a second candidate after one stalled probe.
  until=os.now_ns()+6_000_000_000
  // Some LLDB 18 builds abort on shutdown. Prefer GDB to this fallback.
@@ -96,7 +47,8 @@ _adapter(sp *Pool,kind,work str) (str,str):
  ]:
   if name=="xcrun"&&!source_path.on_macos(): continue
   if kind!="auto"&&(name=="gdb")!=(kind=="gdb"): continue
-  path,backend=_tool(sp,name,log,until)
+  path,backend=_tool(sp,name,until)
+  if signal.take()!=0: return none
   if path.len>0: return (path,backend)
  ("","")
 
@@ -124,43 +76,7 @@ _printer(sp *Pool,exe,dir str,gdb bool) str:
   if file.len>0: return file
  ""
 
-// Keep both directions private. The worker is the only writer to the editor,
-// so a build error cannot split a framed debugger event.
-_pipe() Buf:
- use wait_for=_reap()
- str.join([
-  "qq=$1 bin=$2 kind=$3 script=$4 fifo=$2.in report=$2.report status=$2.status",
-  "shift 4",
-  "/usr/bin/mkfifo -m 600 \"$fifo\" \"$report\" \"$status\" || exit 1",
-  // Darwin can miss poll wakeups for large writes to a FIFO. Connect the
-  // debugger to fd 4 with an anonymous pipe and preserve editor input on 5.
-  "exec 5<&0",
-  "{",
-  // Open both status channels before launching either child. The debugger
-  // alone owns the event writer so the worker observes EOF when it exits.
-  "  exec 5<&- 6<\"$report\" 7>\"$status\"",
-  "  \"$@\" <\"$fifo\" 6<&- 7>&- & child=$!",
-  "  exec 1>&-",
-  "  read -r worker <&6 || worker=1",
-  "  if [ \"$worker\" != 0 ]; then kill \"$child\" 2>/dev/null; fi",
-  wait_for.as_str(),
-  "  if [ \"$worker\" = 42 ]; then rc=0",
-  "  elif [ \"$worker\" != 0 ]; then rc=$worker",
-  "  elif [ \"$timer_rc\" = 42 ]; then rc=0; fi",
-  "  echo \"$rc\" >&7",
-  "} | {",
-  "  exec 6>\"$report\" 7<\"$status\"",
-  "  \"$qq\" dap --pipe \"$bin\" \"$kind\" \"$script\" 4<&0 0<&5 5<&- 6>&- 7<&- 3>&1 >\"$fifo\"",
-  "  worker=$?",
-  "  exec 0<&- 5<&-",
-  "  echo \"$worker\" >&6 || exit 1",
-  "  read -r rc <&7 || exit 1",
-  "  exit \"$rc\"",
-  "}",
- ],"\n")
-
 pkg run(st,n uint) int:
- if n==st+4&&os.argv(st)=="--pipe": return dap_io.forward(os.argv(st+1),os.argv(st+2),os.argv(st+3))
  if n==st+5&&os.argv(st)=="--build-test":
   return dap_test.build(os.argv(st+1),os.argv(st+2),os.argv(st+3),os.argv(st+4))
  kind="auto";dir=""
@@ -180,9 +96,11 @@ pkg run(st,n uint) int:
  if found_sdk.len>0&&sdk.len==0: return dap_io.unavailable("Cannot resolve the stdlib directory.")
  sdk_err=source_path.check_sdk_version(&sp,sdk)
  if sdk_err.len>0: return dap_io.unavailable(sdk_err)
+ // A termination request must wake a stalled probe as well as a live session.
+ _=signal.install()
  work=fs.temp_dir_new("qq_dap_") !_: return dap_io.unavailable("Cannot create a temporary debug directory.")
  defer: fs.remove_all(work.as_str()) !_: io.eprintln("qq dap: could not remove temporary debug files")
- tool,backend=_adapter(&sp,kind,work.as_str())
+ tool,backend=_adapter(&sp,kind) else return 0
  if tool.len==0:
   name=if kind=="gdb": "GDB with DAP support" elif kind=="lldb": "lldb-dap" else: "lldb-dap or GDB with DAP support"
   return dap_io.unavailable(join3(&sp,"Install ",name," and put it on PATH."))
@@ -193,8 +111,7 @@ pkg run(st,n uint) int:
   return dap_io.unavailable("Unsupported character in the debugger script path.")
  bin=pkg_cache.join_raw(&sp,work.as_str(),"program")
  use args=vec.new<str>()
- use pipe=_pipe()
- args.extend_slice(["/bin/sh","-c",pipe.as_str(),"qq-dap",exe,bin,backend,printer,tool])
+ args.push(tool)
  if gdb:
   args.extend_slice(["-q","-nx","-iex","set debuginfod enabled off","-iex","set breakpoint pending on"])
   // The inferior's cwd can differ from the build directory in DWARF.
@@ -211,7 +128,4 @@ pkg run(st,n uint) int:
    args.extend_slice(["-iex",sp.dup(cmd.as_str())])
   if printer.len>0: args.extend_slice(["-ix",printer])
   args.push("--interpreter=dap")
- // Editors can send SIGTERM immediately after a disconnect reply. Let the
- // session finish closing its pipes and remove its temporary directory.
- _=signal.install()
- os.exec(args[..])
+ dap_child.session(args[..],bin,backend,printer)

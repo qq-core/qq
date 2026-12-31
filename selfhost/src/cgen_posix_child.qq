@@ -1,0 +1,104 @@
+/// Owned POSIX streams for a hosted process with explicit executable and argv.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifndef _WIN32
+#define QQ_POSIX_CHILD 1
+
+static inline int qq_child_dup(int fd, int target) {
+ int rc;
+ do { rc = dup2(fd, target); } while (rc < 0 && errno == EINTR);
+ return rc;
+}
+
+static inline void qq_child_close(int *fd) {
+ if (*fd >= 0) { close(*fd); *fd = -1; }
+}
+
+// Keep sources clear of stdin, stdout, stderr and the optional reply descriptor.
+// This also covers parents which started with any standard stream closed.
+static inline int qq_child_pipe(int *fds) {
+ if (qq_pipe_cloexec(fds)) return -1;
+ for (int i = 0; i < 2; ++i) {
+  if (fds[i] > 3) continue;
+  int next = fcntl(fds[i], F_DUPFD_CLOEXEC, 4);
+  if (next < 0) return -1;
+  close(fds[i]);
+  fds[i] = next;
+ }
+ return 0;
+}
+
+static inline int64_t qq_posix_child_spawn(const void *ptrs, const void *lens,
+                                            uint64_t n, void *out, int aux) {
+ if (!n || !ptrs || !lens || !out || n > SIZE_MAX / sizeof(uint64_t) - 3) return -1;
+ char **v = calloc((size_t)n + 3, sizeof(*v));
+ if (!v) return -1;
+ int fd[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
+ int rc = -1;
+ for (size_t i = 0; i < n + 2; ++i) {
+  uint64_t p, len;
+  memcpy(&p, (const unsigned char *)ptrs + i * 8, 8);
+  memcpy(&len, (const unsigned char *)lens + i * 8, 8);
+  if (len >= SIZE_MAX || (len && (!p || (uintptr_t)p != p))) goto done;
+  v[i] = malloc((size_t)len + 1);
+  if (!v[i]) goto done;
+  if (len) memcpy(v[i], (const void *)(uintptr_t)p, (size_t)len);
+  if (memchr(v[i], 0, (size_t)len)) goto done;
+  v[i][len] = 0;
+ }
+ for (int i = 0; i < 8; i += 2) {
+  if (qq_child_pipe(fd + i)) goto done;
+ }
+ pid_t child = fork();
+ if (child < 0) goto done;
+ if (!child) {
+  if (qq_child_dup(fd[0], 0) >= 0 && qq_child_dup(fd[3], 1) >= 0 &&
+      qq_child_dup(aux ? fd[3] : fd[5], 2) >= 0 && (!aux || qq_child_dup(fd[5], 3) >= 0) &&
+      (!*v[1] || chdir(v[1]) == 0)) execv(v[0], v + 2);
+  unsigned char byte = 1;
+  while (write(fd[7], &byte, 1) < 0 && errno == EINTR) {}
+  _exit(127);
+ }
+ // EOF on the private close-on-exec pipe distinguishes exec failure from exit 127.
+ qq_child_close(&fd[7]);
+ unsigned char byte;
+ ssize_t got;
+ do { got = read(fd[6], &byte, 1); } while (got < 0 && errno == EINTR);
+ if (got != 0) {
+  if (got < 0) kill(child, SIGKILL);
+  while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+  goto done;
+ }
+ uint64_t values[4] = {(uint64_t)child, (uint64_t)fd[1], (uint64_t)fd[2], (uint64_t)fd[4]};
+ memcpy(out, values, sizeof(values));
+ fd[1] = fd[2] = fd[4] = -1;
+ rc = 0;
+done:
+ for (int i = 0; i < 8; ++i) {
+  qq_child_close(fd + i);
+ }
+ qq_free_argv(v, n + 2);
+ return rc;
+}
+
+static inline int64_t qq_posix_child_wait(uint64_t process, uint64_t timeout_ms, void *code) {
+ (void)timeout_ms;
+ if (!process || process > INT_MAX || !code) return -1;
+ int st;
+ pid_t pid;
+ do { pid = waitpid((pid_t)process, &st, WNOHANG); } while (pid < 0 && errno == EINTR);
+ if (pid == 0) return 2;
+ if (pid < 0 || (!WIFEXITED(st) && !WIFSIGNALED(st))) return -1;
+ uint32_t value = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+ memcpy(code, &value, sizeof(value));
+ return 0;
+}
+
+static inline int64_t qq_posix_child_terminate(uint64_t process, uint32_t code) {
+ (void)code;
+ if (!process || process > INT_MAX) return -1;
+ return kill((pid_t)process, SIGKILL);
+}
+#endif
+")

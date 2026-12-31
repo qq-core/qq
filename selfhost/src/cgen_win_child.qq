@@ -2,14 +2,20 @@ import cgen.*
 import child_proc_abi as abi
 
 pkg emit_guard(g *CGen,fid uint) uses alloc mem:
- op=abi.kind(g.sm,&g.sm.fns[fid])
+ op=abi.kind(g.sm,&g.sm.fns[fid],true)
  if op==0: return
  g.need_win_child=true
  w(g,"#ifdef QQ_WIN_CHILD\n")
  if op==abi.SPAWN: w(g,"return qq_win_child_spawn(qqv_0,qqv_1,qqv_2,qqv_3?qqv_3->d:NULL);\n")
  elif op==abi.WAIT: w(g,"return qq_win_child_wait(qqv_0,qqv_1,qqv_2);\n")
  elif op==abi.TERMINATE: w(g,"return qq_win_child_terminate(qqv_0,qqv_1);\n")
- else: w(g,"qq_win_child_close(qqv_0);return;\n")
+ elif op==abi.CLOSE: w(g,"qq_win_child_close(qqv_0);return;\n")
+ w(g,"#elif defined(QQ_POSIX_CHILD)\n")
+ if op==abi.SPAWN||op==abi.AUX:
+  w(g,"return qq_posix_child_spawn(qqv_0,qqv_1,qqv_2,qqv_3?qqv_3->d:NULL,")
+  w(g,if op==abi.AUX: "1);\n" else: "0);\n")
+ elif op==abi.WAIT: w(g,"return qq_posix_child_wait(qqv_0,qqv_1,qqv_2);\n")
+ elif op==abi.TERMINATE: w(g,"return qq_posix_child_terminate(qqv_0,qqv_1);\n")
  w(g,"#endif\n")
 
 pkg emit(g *CGen) uses alloc mem:

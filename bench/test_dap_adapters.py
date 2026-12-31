@@ -51,6 +51,9 @@ def stalled_debugger():
         request = json.loads(stream.read(int(header.split(b":", 1)[1])))
         command = request["command"]
         reply = {"seq": 0, "type": "response", "command": command, "request_seq": request["seq"], "success": True}
+        if command == "diagnostics":
+            sys.stderr.buffer.write(b"x" * 524288)
+            sys.stderr.buffer.flush()
         if command == "short":
             sys.stdout.buffer.write(b"Content-Length: 300\r\n\r\n{")
             return
@@ -102,20 +105,27 @@ def stalled_debugger():
             time.sleep(30)
         sys.stdout.buffer.write(frame(reply))
         sys.stdout.buffer.flush()
+        if command == "diagnostics" and request.get("arguments", {}).get("exit"):
+            # The protocol can end before the debugger finishes reporting.
+            os.close(1)
+            sys.stderr.buffer.write(b"y" * 65537)
+            sys.stderr.buffer.flush()
+            return
         if command == "disconnect":
             time.sleep(30)
 
 
 @contextlib.contextmanager
-def blocking_editor(qq, tools):
+def blocking_editor(qq, tools, *, stderr=None):
     with subprocess.Popen(
         [qq, "dap", "--adapter", "lldb"],
         cwd=tools,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
+        stderr=stderr,
         bufsize=0,
         start_new_session=True,
-        env=dict(os.environ, TMPDIR=str(tools.parent)),
+        env=dict(os.environ, TMPDIR=str(tools)),
     ) as process:
         try:
             yield process
@@ -146,6 +156,76 @@ def stalled_pipes(qq, tools):
         status = process.wait(timeout=6)
         output = process.stdout.read()
         require(status == 1 and not output, (status, output))
+
+
+def diagnostic_pressure(qq, tools):
+    def check(process):
+        request = {"type": "request", "seq": 1, "command": "diagnostics", "arguments": {"exit": True}}
+        process.stdin.write(frame(request))
+        require(select.select([process.stdout], [], [], 5)[0], "stderr blocked the debugger")
+        require(process.wait(timeout=5) == 0, "diagnostic teardown failed")
+        header, body = process.stdout.read().split(b"\r\n\r\n")
+        require(header == f"Content-Length: {len(body)}".encode(), header)
+        reply = json.loads(body)
+        require(reply["success"] and reply["request_seq"] == 1 and reply["command"] == "diagnostics", reply)
+    with tempfile.TemporaryFile() as log, blocking_editor(qq, tools, stderr=log) as process:
+        check(process)
+        log.seek(0)
+        sent = log.read()
+        require(sent == b"x" * 524288 + b"y" * 65537, f"writable stderr received {len(sent)} bytes")
+    # An editor that never reads its diagnostic pipe must still receive the reply.
+    with blocking_editor(qq, tools, stderr=subprocess.PIPE) as process:
+        check(process)
+        sent = process.stderr.read()
+        require(sent and not sent.strip(b"xy"), "missing or mixed diagnostic output")
+    require(not list(tools.glob("qq_dap_*")), "diagnostic session left temporary files")
+
+
+def stop_probe(qq, tools):
+    marker = tools / "probing"
+    adapter = tools / "lldb-dap"
+    adapter.write_text(
+        f"#!{sys.executable} -B\nimport time\nfrom pathlib import Path\n"
+        f"Path({str(marker)!r}).touch()\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    adapter.chmod(0o755)
+    with blocking_editor(qq, tools) as process:
+        deadline = time.monotonic() + 5
+        while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        require(marker.exists(), "probe never started")
+        process.terminate()
+        require(process.wait(timeout=3) == 0, "probe shutdown failed")
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise AssertionError("probe left a debugger running")
+    require(not list(tools.glob("qq_dap_*")), "probe left temporary files")
+
+
+def probe_limits(qq, tools):
+    # The adapter must see EOF on stdin. A valid prefix must not make a
+    # truncated help page or a timed-out process look usable.
+    lldb = tools / "lldb-dap"
+    marker = tools / "launched"
+    for mode in ("oversize", "exit", "stderr"):
+        lldb.write_text(
+            f"#!{sys.executable} -B\nimport os, sys\n"
+            f"if '--help' not in sys.argv: open({str(marker)!r}, 'w').close()\n"
+            "if sys.stdin.buffer.read(1): raise SystemExit(9)\n"
+            f"mode = {mode!r}\n"
+            "os.write(2 if mode == 'stderr' else 1, b'--launch-target --comm-file')\n"
+            "if mode == 'oversize': os.write(1, b'x' * 65536)\n"
+            "raise SystemExit(int(mode == 'exit'))\n",
+            encoding="utf-8",
+        )
+        lldb.chmod(0o755)
+        unavailable(qq, tools, "lldb", "lldb-dap")
+        require(not marker.exists(), f"accepted {mode} probe")
 
 
 def gdb_startup(opts, tools):
@@ -203,6 +283,7 @@ def check(opts, tools):
             pass
         if opts.adapter != "auto":
             return
+    probe_limits(opts.qq, tools)
     lldb = tools / "lldb-dap"
     lldb.write_text("#!/bin/sh\nexec /bin/sleep 30\n", encoding="utf-8")
     unavailable(opts.qq, tools, "lldb", "lldb-dap")
@@ -245,6 +326,9 @@ def check(opts, tools):
     with patch.dict(os.environ, PATH=search), session(opts, tools, eof=True) as client:
         client.request("launch", program=str(src), direct=opts.fixtures_only)
         client.request("incomplete")
+    with patch.dict(os.environ, PATH=str(tools)):
+        diagnostic_pressure(opts.qq, tools)
+        stop_probe(opts.qq, tools)
     gdb_startup(opts, tools)
 
 

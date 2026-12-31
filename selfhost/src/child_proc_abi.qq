@@ -1,7 +1,11 @@
 /// Identify the private hosted process ABI in the trusted SDK.
 import ast.*;import tys.*
 
-SPAWN=1;WAIT=2;TERMINATE=4;CLOSE=8
+SPAWN=1
+WAIT=2
+TERMINATE=4
+CLOSE=8
+AUX=16
 
 _param(sm const *Sema,f const *FnInfo,i uint) uint: sm.fparams[f.par_s+i].ty
 
@@ -13,18 +17,18 @@ _out_array(sm const *Sema,t uint) bool:
  ty=sm.tys[sm.tys[t].a]
  ty.kind==K_ARRAY&&ty.a==T_U64&&ty.b==4
 
-pkg kind(sm const *Sema,f const *FnInfo) uint:
- if !(f.name in "_spawn","_wait","_terminate","_close"): return 0
+pkg kind(sm const *Sema,f const *FnInfo,aux bool=false) uint:
+ if !(f.name in "_spawn","_wait","_terminate","_close")&&!(aux&&f.name=="_spawn_aux"): return 0
  if f.recv!=NO||f.fallible||f.req_n!=0||f.ens_n!=0: return 0
  if !safety_util.is_std_mod(sm.ctx,f.module): return 0
  file=sm.ctx.mods[f.module].file
  if file>=sm.ctx.files.len||sm.ctx.files[file].sdk_name!="std/_child_proc.qq": return 0
  eff=f.decl_eff
- if f.name=="_spawn":
+ if f.name in "_spawn","_spawn_aux":
   if f.ret==T_I64&&f.par_n==4&&eff==(EFF_IO|EFF_ALLOC|EFF_MEM):
    ptrs=_param(sm,f,0)
    if (_ptr(sm,ptrs,T_U64,true)&&_param(sm,f,1)==ptrs&&
-    _param(sm,f,2)==T_U64&&_out_array(sm,_param(sm,f,3))): return SPAWN
+    _param(sm,f,2)==T_U64&&_out_array(sm,_param(sm,f,3))): return if f.name=="_spawn": SPAWN else: AUX
   return 0
  if f.par_n==0||_param(sm,f,0)!=T_U64: return 0
  if f.name=="_close":

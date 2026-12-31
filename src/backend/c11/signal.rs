@@ -1,6 +1,18 @@
 use super::Used;
 use crate::mir::RuntimeFn;
 
+pub(super) fn emit_sigpipe(s: &mut String, u: &Used) {
+    // A caught disposition resets on exec. An inherited SIG_IGN must stay ignored.
+    s.push_str("#ifdef SIGPIPE\n");
+    if u.launches_child() {
+        s.push_str(" struct sigaction sa = {0}, old; sa.sa_handler = qq_pipe; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;\n");
+        s.push_str(" if (!sigaction(SIGPIPE, &sa, &old) && old.sa_handler == SIG_IGN) signal(SIGPIPE, SIG_IGN);\n");
+    } else {
+        s.push_str(" signal(SIGPIPE, SIG_IGN);\n");
+    }
+    s.push_str("#endif\n");
+}
+
 pub(super) fn helper_name(func: RuntimeFn) -> &'static str {
     match func {
         RuntimeFn::SignalInstall => "qq_signal_install",
