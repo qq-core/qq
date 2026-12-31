@@ -31,7 +31,8 @@ Delta.compare(saved,current str,n uint,mir bool) bool:
  count=bytes.read_u32_le(current,4+n)
  if count!=0&&count!=n: return false
  start=8+n+count*16
- if start>saved.len||start>current.len||saved[..start]!=current[..start]: return false
+ if start>saved.len||start>current.len: return false
+ if !mod_cache_x64_proof.same_checks(saved[..start],current[..start]): return false
  // MIR check selection also depends on whether any elision exists.
  if mir&&(saved.len==start||current.len==start): return false
  a=scan(saved,start) else return false
@@ -107,7 +108,14 @@ _check_callers(sm *Sema) uses alloc mem:
  use old=mem.replace(&sm.reach_state.parts.raw,w.into_buf())
  sm.reach_state.parts.mir=true
  assert(!refresh(sm,before.as_str()[..before.len-8]))
- assert(refresh(sm,before.as_str()[..before.len-4]))
+ // Only the visited functions must match after fresh verification.
+ use changed=str.buf_from(before.as_str()[..before.len-4])
+ pos=4+sm.main_fn
+ assert(changed[pos]==1)
+ changed[pos]=0
+ assert(!refresh(sm,changed.as_str()))
+ changed[pos]=verify_ip.UNUSED_VALUE
+ assert(refresh(sm,changed.as_str()))
  _dirty(sm)
  sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
  sm.reach_state.parts.mir=false
