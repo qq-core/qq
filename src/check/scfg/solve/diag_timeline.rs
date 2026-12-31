@@ -226,8 +226,13 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         events.moved = transfer(c, cfg, owner, d.invalidation).or(row.mutation);
     }
     if matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && d.origin.line == 0 { events.end = point(d.invalidation); }
-    let receiver_block = |at| cfg.ops.iter().filter(|o| o.kind == SC_CALL && o.span == at && o.target == 0
-        && root_key(cfg, o.place) == d.owner && cfg.places[o.place as usize].projection_len == 0).map(|o| o.block).reduce(|_, _| SC_NO);
+    let receiver_block = |at| cfg.ops.iter().filter(|o| o.kind == SC_CALL && o.span == at
+        && root_key(cfg, o.place) == d.owner && cfg.places[o.place as usize].projection_len == 0
+        && (o.target == 0 || {
+            let mut args = super::super::args::actual_args(c, o.origin_expr);
+            args.len() == o.target as usize
+                && args.all(|a| crate::check::safety_alias::literal(&c.program.arena, a.expr))
+        })).map(|o| o.block).reduce(|_, _| SC_NO);
     let distinct = |s: &Span| s.file != row.span.file || s.start != row.span.start;
     if matches!(d.kind, DIAG_FIELD_MOVE | DIAG_PLACE_MOVE | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_MOVE) {
         events.moved = Some(row.span);

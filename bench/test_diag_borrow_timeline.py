@@ -48,9 +48,9 @@ def inline_writes():
  box = {init}
  {update} = replacement.as_str()
  text = {read}"""
-                yield helper, call, mem, False
-                yield scalar, direct, mem, False
-                yield "", local, mem, False
+                yield helper, call, mem, False, False
+                yield scalar, direct, mem, False, False
+                yield "", local, mem, False, update != indexed or ty != "Box"
         for ty, init, target, read in (
             ("*Pair", "&base_pair", "(*{}).first", "base_pair.first"),
             ("[]str", "items[..]", "(*{})[0]", "items[0]"),
@@ -60,7 +60,7 @@ def inline_writes():
                 yield "", f""" {backing}
  place = {init}
  {target.format(address)} = replacement.as_str()
- text = {read}""", False, False
+ text = {read}""", False, False, ty == "*Pair"
 
     def indexed_vectors():
         for target in ("&rows", "(&rows as *Vec<str>)"):
@@ -70,7 +70,7 @@ def inline_writes():
  ({target})[0] = part
  rows[0]
 """
-            yield helper, " text = select_text(replacement.as_str())", False, False
+            yield helper, " text = select_text(replacement.as_str())", False, False, False
         for decl, init, target, read, cleanup in (
             ("", "vec.new<str>()", "(*alias)", "batch", False),
             ("struct Batch: rows Vec<str>\n", "Batch{vec.new<str>()}", "alias.rows", "batch.rows", True),
@@ -80,10 +80,10 @@ def inline_writes():
  alias = &batch
  (&{target})[0] = replacement.as_str()
  text = {read}[0]"""
-            yield decl, setup, False, cleanup
+            yield decl, setup, False, cleanup, True
 
     for extra, cases in (("", setups()), ("import std/vec\n", indexed_vectors())):
-        for method, setup, mem, cleanup in cases:
+        for method, setup, mem, cleanup, traced in cases:
             for owner in ("replacement", "independent"):
                 source = f"""import std/str
 {extra}struct Pair: first, second str
@@ -95,11 +95,11 @@ struct Box: pair Pair
  {owner}.push("!")
  text.len
 """
-                yield source, owner == "replacement", cleanup
+                yield source, owner == "replacement", cleanup, traced
 
 
 def inline_write_sites(binary, wd):
-    for source, affected, cleanup in inline_writes():
+    for source, affected, cleanup, traced in inline_writes():
         (wd / NAME).write_text(source, encoding="utf-8")
         for flags in ((), ("--safety-cfg-shadow",)):
             result = run(binary, wd, NAME, "--json", *flags, status=int(affected))
@@ -109,7 +109,14 @@ def inline_write_sites(binary, wd):
                 row = rows[0]
                 require(row["code"] == "E130", row)
                 last = source.count("\n")
-                timeline = events((BORROW, last - 2, 2), (END, last - 1, 2), (CONFLICT, last, 2))
+                start = [(BORROW, last - 2, 2)]
+                if traced:
+                    # The view was stored before it was read into text.
+                    lines = source.splitlines()
+                    owner = lines.index(' use replacement = str.buf_from("blue")') + 1
+                    col = lines[-4].index("replacement.as_str()") + 1
+                    start = [(OWNER, owner, 2), (BORROW, last - 3, col)]
+                timeline = events(*start, (END, last - 1, 2), (CONFLICT, last, 2))
                 require(row["timeline"] == timeline, row)
                 if cleanup:
                     # The enclosing record also reads its vector during cleanup.
@@ -166,6 +173,9 @@ f(p *Bag) uint:
 
 
 def borrowed_cleanup(binary, wd):
+    from diag_receiver_args import receiver_args
+
+    receiver_args(binary, wd)
     indexed_summary(binary, wd)
     inline_write_sites(binary, wd)
     # Only the second field is closed. A set of live owners has no field order.

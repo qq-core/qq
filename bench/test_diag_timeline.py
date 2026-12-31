@@ -279,7 +279,10 @@ def causal_sites(binary, wd):
     # The ordinary mode carries its own binding and mutation sites.
     legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     view = next(r for r in legacy if r["code"] == "E130" and r["line"] == 32)
-    require(view["timeline"][-3:] == events((BORROW, 30, 10), (END, 31, 11), (CONFLICT, 32, 14)))
+    require(view["binding"] == dict(file=NAME, line=30, col=10), view)
+    require(view["timeline"] == expected["E130", 32], view)
+    require(b"  timeline: owner created at 29:2 -> borrow starts at 30:14 -> borrow ends at 31:9 -> conflict at 32:11"
+            in run(binary, wd, NAME).stderr.splitlines(), view)
     import diag_ownership_help
     diag_ownership_help.verify(binary, wd, NAME, CUTOVER, rows, legacy)
     (wd / NAME).write_text(ORDINARY)
