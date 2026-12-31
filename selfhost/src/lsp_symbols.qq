@@ -60,12 +60,18 @@ Source.range(out *Buf,lo,hi uint,sel bool) uses alloc:
  end=cols.at(text[y..],b,hi-y)
  lsp_actions.push_range(out,a,start,b,end)
 
-// Trim comments after the last token. A multiline string may itself contain a line starting with //.
+// Recovery can skip a declaration. Keep only a trailing comment on the last token’s line.
 Source.end(lo,limit,end_at uint) uint:
+ if lo<end_at&&end_at<limit:
+  at=end_at
+  while at<limit&&text[at] in ' ','\t',';': at++
+  if str.starts_with(text[at..limit],"//"):
+   if nl=str.index_of_byte(text[at..limit],'\n'): limit=at+nl
+   return str.trim_right(text[..limit]).len
+  limit=end_at
  hi=str.trim_right(text[..limit]).len
  while hi>end_at:
-  row=sort.upper_bound(lines.offs[..],hi-1)-1
-  at=lines.offs[row]
+  at=lines.offs[sort.upper_bound(lines.offs[..],hi-1)-1]
   if at<end_at||!str.starts_with(str.trim_left(text[at..hi]),"//"): break
   hi=str.trim_right(text[..at]).len
  if hi>lo&&text[hi-1]==';': hi=str.trim_right(text[..hi-1]).len

@@ -116,24 +116,21 @@ impl Parser<'_> {
         self.expect_ident(what)
     }
 
+    fn depth_limit(&mut self, message: impl Into<String>) -> bool {
+        if self.pos < self.tokens.len() { self.diags.error("E020", self.cur().span, message); }
+        self.type_tail = None;
+        self.pos = self.tokens.len();
+        false
+    }
+
     pub(super) fn enter_nest(&mut self) -> bool {
-        if self.depth >= MAX_NEST {
-            let sp = self.cur().span;
-            self.diags.error("E020", sp, format!("nesting depth exceeds maximum of {MAX_NEST}"));
-            self.type_tail = None;
-            self.pos = self.tokens.len();
-            return false;
-        }
+        if self.depth >= MAX_NEST { return self.depth_limit(format!("nesting depth exceeds maximum of {MAX_NEST}")); }
         self.depth += 1; true
     }
 
     pub(super) fn step_chain(&mut self, steps: &mut u32) -> bool {
         if *steps >= MAX_CHAIN || self.depth >= MAX_NEST {
-            let sp = self.cur().span;
-            self.diags.error("E020", sp, "expression nesting depth exceeds limit");
-            self.type_tail = None;
-            self.pos = self.tokens.len();
-            return false;
+            return self.depth_limit("expression nesting depth exceeds limit");
         }
         *steps += 1; self.depth += 1; true
     }

@@ -13,7 +13,6 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
 pub(crate) fn parse_module_with_source(
     name: String, file: FileId, tokens: &[Token], arena: &mut Arena, diags: &mut DiagBag, source: Option<&SourceFile>,
 ) -> Module {
-    let first_diag = diags.items.len();
     let init = tokens.first().map_or(0, |t| t.span.start as usize);
     let mut p = Parser {
         source, branch_pairs: Vec::new(),
@@ -56,15 +55,18 @@ pub(crate) fn parse_module_with_source(
                 if !p.at_stmt_end() { p.recover_decl(); }
             }
         } else {
-            let attrs = type_attrs::TypeAttrs::parse(&mut p);
+            let attrs = TypeAttrs::parse(&mut p);
             let intrinsic = if attrs.is_empty() && p.at(&TokKind::At) && matches!(&p.peek(1).kind, TokKind::Ident(s) if s == "intrinsic") {
                 let Some(tag) = p.parse_intrinsic() else { p.recover_decl(); p.skip_nl(); continue; };
                 Some(tag)
             } else { None };
             let pkg = p.eat_pkg();
-            if !attrs.accepts(&mut p) {
-                p.recover_decl();
-            } else if let Some(mut d) = p.parse_decl(doc) {
+            let start = p.diags.items.len();
+            let decl = if attrs.accepts(&mut p) { p.parse_decl(doc) } else { p.recover_decl(); None };
+            // An interpolation can hit its own depth limit without consuming the outer module.
+            if let Some(i) = p.diags.items[start..].iter().rposition(|d| d.code == "E020") {
+                if p.pos >= tokens.len() { p.diags.items.truncate(start + i + 1); }
+            } else if let Some(mut d) = decl {
                 attrs.bind(&mut d);
                 if let Some((at, tag)) = intrinsic {
                     if let Decl::Fn(f) = &mut d && f.recv.is_none() && f.type_params.is_empty() {
@@ -93,12 +95,6 @@ pub(crate) fn parse_module_with_source(
             p.bump();
             p.recover_line();
         }
-    }
-    if let Some(i) = p.diags.items[first_diag..].iter().position(|d| d.code == "E020") {
-        // The nesting guard consumed the rest of the module. Ignore missing delimiters on unwind.
-        p.diags.items.truncate(first_diag + i + 1);
-        decls.clear();
-        has_pkg = false;
     }
     Module { name, file, is_std: false, sdk_adapter: None, has_pkg, origin: 0, imports, decls }
 }
@@ -343,4 +339,60 @@ impl Parser<'_> {
     }
 }
 
-mod type_attrs;
+#[derive(Default)]
+struct TypeAttrs {
+    non_exhaustive: Option<Span>,
+    zero_valid: Option<Span>,
+}
+
+impl TypeAttrs {
+    fn is_empty(&self) -> bool { self.non_exhaustive.is_none() && self.zero_valid.is_none() }
+
+    fn accepts(&self, p: &mut Parser<'_>) -> bool {
+        if self.is_empty() { return true; }
+        let kind = if p.at(&TokKind::Pub) { &p.peek(1).kind } else { &p.cur().kind };
+        let (at, message) = if !matches!(kind, TokKind::Enum) && let Some(at) = self.non_exhaustive {
+            (at, "'@non_exhaustive' must precede an enum declaration")
+        } else if !matches!(kind, TokKind::Struct | TokKind::Packed | TokKind::Enum) && let Some(at) = self.zero_valid {
+            (at, "'@zero_valid' requires a record or enum declaration")
+        } else {
+            return true;
+        };
+        p.diags.error("E012", at, message);
+        false
+    }
+
+    fn bind(self, decl: &mut Decl) {
+        if self.is_empty() { return; }
+        let (valid, span) = match decl {
+            Decl::Struct { zero_valid, span, .. } => (zero_valid, span),
+            Decl::Enum { non_exhaustive, zero_valid, span, .. } => {
+                *non_exhaustive = self.non_exhaustive.is_some();
+                (zero_valid, span)
+            }
+            _ => return,
+        };
+        *valid = self.zero_valid;
+        for at in [self.non_exhaustive, self.zero_valid].into_iter().flatten() {
+            span.start = span.start.min(at.start);
+        }
+    }
+
+    fn parse(p: &mut Parser<'_>) -> Self {
+        let mut attrs = Self::default();
+        while p.at(&TokKind::At) {
+            let TokKind::Ident(name) = &p.peek(1).kind else { break };
+            let (slot, duplicate) = match name.as_str() {
+                "non_exhaustive" => (&mut attrs.non_exhaustive, "duplicate '@non_exhaustive' attribute"),
+                "zero_valid" => (&mut attrs.zero_valid, "duplicate '@zero_valid' attribute"),
+                _ => break,
+            };
+            let at = p.bump().span;
+            p.bump();
+            if slot.is_some() { p.diags.error("E012", at, duplicate); }
+            else { *slot = Some(at); }
+            while p.eat(&TokKind::Newline) {}
+        }
+        attrs
+    }
+}
