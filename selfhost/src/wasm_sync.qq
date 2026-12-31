@@ -1,0 +1,124 @@
+/// Synchronization in a single-threaded Wasm instance.
+import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
+import wasm_reg: alloc_i64
+
+_UNLOCKED=1
+_LOCKED=2
+_COND=3
+_TRAP_MEM=0x20
+
+_invalid_if(g *WGen):
+ begin_if(g,VOID)
+ call_trap(g,_TRAP_MEM)
+ end_blk(g)
+
+// Keep the state with the handle when the owning object moves.
+_set(g *WGen,state uint):
+ lget(&g.b,g.ti0)
+ i32c_u(&g.b,state)
+ mem_op(&g.b,I32_ST,0,0)
+
+_check(g *WGen,state uint):
+ lget(&g.b,g.ti0)
+ mem_op(&g.b,I32_LD,0,0)
+ i32c_u(&g.b,state)
+ op(&g.b,I32_NE)
+ _invalid_if(g)
+
+_handle(g *WGen,ex Expr,bid uint):
+ cv=bid>=BI_CV_NEW
+ initial=if cv: _COND else: _UNLOCKED
+ if bid==BI_MU_NEW||bid==BI_CV_NEW:
+  i32c(&g.b,4)
+  call(&g.b,g.alloc_fn)
+  lset(&g.b,g.ti0)
+  _set(g,initial)
+  lget(&g.b,g.ti0)
+  emit_zext32(g)
+  return
+ wasm_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d].val,T_U64,NO)
+ ltee(&g.b,g.t0)
+ i64c(&g.b,0xffff_ffff)
+ op(&g.b,I64_GT_U)
+ _invalid_if(g)
+ lget(&g.b,g.t0)
+ op(&g.b,I32_WRAP)
+ ltee(&g.b,g.ti0)
+ if bid==BI_MU_FREE||bid==BI_CV_FREE:
+  begin_if(g,VOID)
+  // Closing an abandoned guard retains its locked allocation.
+  if !cv:
+   lget(&g.b,g.ti0)
+   mem_op(&g.b,I32_LD,0,0)
+   i32c_u(&g.b,_LOCKED)
+   op(&g.b,I32_NE)
+   begin_if(g,VOID)
+  _check(g,initial)
+  _set(g,0)
+  lget(&g.b,g.ti0)
+  call(&g.b,g.free_fn)
+  if !cv: end_blk(g)
+  end_blk(g)
+  return
+ op(&g.b,I32_EQZ)
+ _invalid_if(g)
+ // No other thread can release a recursively acquired mutex or wait on a signal.
+ if cv: _check(g,_COND)
+ elif bid==BI_MU_LOCK {_check(g,_UNLOCKED);_set(g,_LOCKED)}
+ else {_check(g,_LOCKED);_set(g,_UNLOCKED)}
+
+_at_i32_off(g *WGen,a0 uint) uint:
+ if g.sm.ctx.exprs[a0].kind==EK_ADDROF: return wasm_expr.emit_addr_i32_off(g,g.sm.ctx.exprs[a0].a)
+ wasm_expr.emit_coerce(g,a0,NO,NO)
+ op(&g.b,I32_WRAP)
+ 0
+
+_atomic(g *WGen,ex Expr,bid uint):
+ off=_at_i32_off(g,g.sm.ctx.cargs[ex.d].val)
+ if bid==BI_AT_LOAD {mem_op(&g.b,I64_LD,0,off);return}
+ wasm_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+1].val,T_U64,NO)
+ if bid==BI_AT_STORE {mem_op(&g.b,I64_ST,0,off);return}
+ if bid==BI_AT_CAS:
+  wasm_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+2].val,T_U64,NO)
+  old=alloc_i64(g)
+  lset(&g.b,g.t1)
+  lset(&g.b,g.t0)
+  ltee(&g.b,g.ti0)
+  mem_op(&g.b,I64_LD,0,off)
+  ltee(&g.b,old)
+  lget(&g.b,g.t0)
+  op(&g.b,I64_EQ)
+  begin_if(g,VOID)
+  lget(&g.b,g.ti0)
+  lget(&g.b,g.t1)
+  mem_op(&g.b,I64_ST,0,off)
+  end_blk(g)
+  lget(&g.b,old)
+  return
+ lset(&g.b,g.t1)
+ ltee(&g.b,g.ti0)
+ if bid==BI_AT_XCHG:
+  mem_op(&g.b,I64_LD,0,off)
+  lset(&g.b,g.t0)
+  lget(&g.b,g.ti0)
+  lget(&g.b,g.t1)
+ else:
+  lget(&g.b,g.ti0)
+  mem_op(&g.b,I64_LD,0,off)
+  ltee(&g.b,g.t0)
+  lget(&g.b,g.t1)
+  op(&g.b,if bid==BI_AT_ADD: I64_ADD else: I64_SUB)
+ mem_op(&g.b,I64_ST,0,off)
+ lget(&g.b,g.t0)
+
+pkg emit(g *WGen,ex Expr,bid uint) bool uses alloc mem:
+ if bid>=BI_AT_LOAD&&bid<=BI_AT_CAS: _atomic(g,ex,bid)
+ elif bid>=BI_MU_NEW&&bid<=BI_CV_BCAST&&bid!=BI_CV_WAIT: _handle(g,ex,bid)
+ elif bid==BI_TH_SPAWN:
+  wasm_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d].val,NO,NO)
+  op(&g.b,DROP)
+  wasm_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+1].val,T_U64,NO)
+  op(&g.b,DROP)
+  i64c(&g.b,0)
+ else: return false
+ true

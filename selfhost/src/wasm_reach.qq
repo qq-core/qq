@@ -40,9 +40,9 @@ _mark_bi(g *WGen,bid,callee uint):
   g.rt_used|=(1 <<(bid - 13))
   if bid==BI_READ_DIR||bid==BI_REALPATH: g.need_alloc=true
   return
- if bid==BI_ALLOC {g.need_alloc=true;return}
+ if bid in BI_ALLOC,BI_MU_NEW,BI_CV_NEW {g.need_alloc=true;return}
  if bid==BI_REALLOC {g.need_realloc=true;return}
- if bid==BI_FREE {g.need_free=true;return}
+ if bid in BI_FREE,BI_MU_FREE,BI_CV_FREE {g.need_free=true;return}
  if bid==BI_ARG {g.rt_used|=(1 <<RT_ARG_PTR)|(1 <<RT_ARG_LEN);g.need_alloc=true;return}
  if bid==BI_RUN_PROC {g.rt_used|=(1 <<RT_RUN_PROC);return}
  if bid==BI_GETENV {g.rt_used|=(1 <<RT_GETENV);g.need_alloc=true;return}
@@ -53,7 +53,8 @@ _mark_bi(g *WGen,bid,callee uint):
   g.has_trap=true
   return
  if bid>=BI_TCP_LISTEN&&bid <=BI_POLL {g.has_trap=true;return}
- if (bid>=BI_AT_LOAD&&bid <=BI_AT_CAS)||(bid>=BI_MU_NEW&&bid <=BI_CV_BCAST): return
+ if bid>=BI_AT_LOAD&&bid <=BI_AT_CAS: return
+ if bid in BI_MU_LOCK,BI_MU_UNLOCK,BI_CV_SIG,BI_CV_BCAST {g.has_trap=true;return}
  if bid in BI_TH_SPAWN,BI_REACTOR,BI_SIGNAL_INSTALL,BI_SIGNAL_TAKE: return
  if bid>=BI_POPCNT&&bid <=BI_CTZ: return
  if bid>=BI_CRC32_U8&&bid <=BI_CRC32_U64 {g.has_crc32=true;return}

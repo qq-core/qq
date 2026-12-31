@@ -198,6 +198,7 @@ emit_wasm_ex(sm *Sema,entry uint,release,is_test,unchecked,is_web bool,names con
  if g.err.len > 0 {em=g.err;tests.close();drop_val(&g);return WasmOut{ok=false err=em data=str.buf_new()}}
  if g.need_realloc||is_web {g.need_alloc=true;g.need_free=true}
  if g.need_free {g.need_alloc=true};if g.need_alloc||g.need_u32: g.has_trap=true
+ if is_wasi: wasm_wasi.prepare_errors(&g)
  wasm_entry.compute_proofs(&g,&roots)
  if g.has_sha2:
   while (g.ro.len & 3)!=0 {g.ro.push_byte(0)}

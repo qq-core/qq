@@ -338,6 +338,30 @@ main() uses io mem:
         ("status", "main() int: 257\n", 1, b""),
         ("exit", "main() uses io: exit(258)\n", 2, b""),
         ("assert", "main(): assert(false)\n", 1, b"qq trap 0x00000001\n"),
+        ("free", "main() uses mem alloc: trust {free(0 as *byte)}\n", 0, b""),
+        ("guards", """import std/par
+import std/sync
+bump(c *par.SharedLock<uint>)!later uses sync:
+ g=c.lock()
+ (*g.as_mut())++
+ fail later
+main() uses alloc sync:
+ cv=sync.cond()
+ cv.signal()
+ cv.broadcast()
+ c=par.shared_lock(1 as uint)
+ bump(&c) !later: {}
+ d=par.shared_lock(5 as uint)
+ a=c.lock()
+ b=d.lock()
+ assert(*a.as_mut()==2&&*b.as_mut()==5)
+""", 0, b""),
+        ("relock", """import std/sync
+main() uses sync alloc:
+ m=sync.mutex()
+ a=m.guard()
+ b=m.guard()
+""", 1, b"qq trap 0x00000020\n"),
         ("fallible-first", "main()!oops|bad: fail oops\n", 1, b"qq error: oops\n"),
         ("fallible-last", "main()!oops|bad: fail bad\n", 1, b"qq error: bad\n"),
         ("init", "mut _value int=40+2\nmain() int uses state: _value\n", 42, b""),
@@ -368,6 +392,8 @@ main() uses state: _=saved
     for stem, source, diagnostic in (
         ("float", "main() uses io: print_f(1.5)\n", "print_f64"),
         ("pid", "main() uses io: _=sys_getpid()\n", "get_pid"),
+        ("wait", "main() uses sync mem: trust {cond_wait(1,2)}\n", "cond_wait"),
+        ("join", "main() uses sync mem: trust {_=thread_join(1)}\n", "thread_join"),
         ("sleep", "main() uses sync: sleep_ns(1)\n", "wasm32-wasi"),
         ("host", 'extern "host_ping" ping() word uses io\nmain() uses io: trust { _=ping() }\n', "external host functions"),
     ):

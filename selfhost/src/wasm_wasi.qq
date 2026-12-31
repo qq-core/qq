@@ -29,7 +29,8 @@ _path_mutation_import(rt uint) uint:
   _: W_COUNT
 
 pkg supported_builtin(bid uint) bool:
- !(bid in BI_TH_SPAWN,BI_TH_JOIN,BI_SLEEP_NS,BI_ASM_U32,BI_CV_WAIT_TIMEOUT)&&!(bid>=BI_MU_NEW&&bid<=BI_POLL)
+ if bid in BI_TH_SPAWN,BI_TH_JOIN,BI_SLEEP_NS,BI_ASM_U32,BI_CV_WAIT,BI_CV_WAIT_TIMEOUT: return false
+ !(bid>=BI_TCP_LISTEN&&bid<=BI_POLL)
 
 pkg prepare(g *WGen):
  if g.ext_list.len>0:
@@ -70,7 +71,9 @@ pkg prepare(g *WGen):
    msg=f"wasm32-wasi: unsupported runtime operation {rt_name(rt)}"
    text=g.sm.ctx.sp.take(&msg)
    fail_err(g,text)
- if g.need_alloc||g.need_realloc||g.need_u32: g.has_trap=true
+
+// Import diagnostics once all runtime dependencies have been resolved.
+pkg prepare_errors(g *WGen):
  if g.has_trap||g.sm.fns[g.sm.main_fn].fallible:
   _need(g,W_WRITE)
   trap=RODATA_BASE+intern_ro(g,"qq trap 0x")

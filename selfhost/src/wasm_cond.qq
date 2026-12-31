@@ -1,8 +1,8 @@
-/// WASM32 condition, range, `in`, div/rem, coalesce, sync builtin, and drop-replace emitters.
+/// WASM32 condition, range, `in`, div/rem, coalesce, and drop-replace emitters.
 
 import ast.*; import tys.*; import wasm_enc.*; import wasm_gen.*
 import wasm_reg: is_prom,alloc_i64,ld_loc,w_set_loc,norm_const,const_u64,ld_scalar_at,st_scalar_at
-import wasm_scalar
+import wasm_scalar;import wasm_sync
 
 inv_cmp(op uint) uint: bk_util.inv_cmp(op)
 
@@ -302,33 +302,6 @@ emit_in_i32(g *WGen, ex Expr, neg bool) uses alloc mem:
 
 emit_in(g *WGen, ex Expr) uses alloc mem { emit_in_i32(g, ex, false); emit_zext32(g) }
 
-_at_i32_off(g *WGen, a0 uint) uint:
- if g.sm.ctx.exprs[a0].kind == EK_ADDROF: return wasm_expr.emit_addr_i32_off(g, g.sm.ctx.exprs[a0].a)
- wasm_expr.emit_coerce(g, a0, NO, NO); wasm_enc.op(&g.b, I32_WRAP); 0
-
-emit_sync_bi(g *WGen, ex Expr, bid uint) bool uses alloc mem:
- if bid == BI_AT_LOAD { off = _at_i32_off(g, g.sm.ctx.cargs[ex.d].val); mem_op(&g.b, I64_LD, 0, off); return true }
- if bid == BI_AT_STORE { off = _at_i32_off(g, g.sm.ctx.cargs[ex.d].val); wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + 1].val, T_U64, NO); mem_op(&g.b, I64_ST, 0, off); return true }
- if bid >= BI_AT_ADD && bid <= BI_AT_XCHG:
-  off = _at_i32_off(g, g.sm.ctx.cargs[ex.d].val)
-  wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + 1].val, T_U64, NO)
-  lset(&g.b, g.t1); ltee(&g.b, g.ti0)
-  if bid == BI_AT_XCHG { mem_op(&g.b, I64_LD, 0, off); lset(&g.b, g.t0); lget(&g.b, g.ti0); lget(&g.b, g.t1); mem_op(&g.b, I64_ST, 0, off) }
-  else { lget(&g.b, g.ti0); mem_op(&g.b, I64_LD, 0, off); ltee(&g.b, g.t0); lget(&g.b, g.t1); wasm_enc.op(&g.b, if bid == BI_AT_ADD: I64_ADD else: I64_SUB); mem_op(&g.b, I64_ST, 0, off) }
-  lget(&g.b, g.t0); return true
- if bid == BI_AT_CAS:
-  off = _at_i32_off(g, g.sm.ctx.cargs[ex.d].val)
-  wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + 1].val, T_U64, NO)
-  wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + 2].val, T_U64, NO)
-  oloc = alloc_i64(g); lset(&g.b, g.t1); lset(&g.b, g.t0); ltee(&g.b, g.ti0)
-  mem_op(&g.b, I64_LD, 0, off); ltee(&g.b, oloc); lget(&g.b, g.t0); wasm_enc.op(&g.b, I64_EQ)
-  begin_if(g, VOID); lget(&g.b, g.ti0); lget(&g.b, g.t1); mem_op(&g.b, I64_ST, 0, off); end_blk(g)
-  lget(&g.b, oloc); return true
- if bid == BI_TH_SPAWN { wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, NO, NO); wasm_enc.op(&g.b, DROP); wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + 1].val, T_U64, NO); wasm_enc.op(&g.b, DROP); i64c(&g.b, 0); return true }
- if bid == BI_MU_NEW || bid == BI_CV_NEW { i64c(&g.b, 1); return true }
- if bid == BI_MU_FREE || bid == BI_MU_LOCK || bid == BI_MU_UNLOCK || bid == BI_CV_FREE || bid == BI_CV_SIG || bid == BI_CV_BCAST { wasm_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, T_U64, NO); wasm_enc.op(&g.b, DROP); return true }
- false
-
 emit_rep_drop(g *WGen, ra drop_plan.RepAct) uses alloc:
  if ra.cfid == NO || ra.kind == drop_plan.REP_NONE: return
  flg = ra.kind == drop_plan.REP_FLAG && ra.flag_lid != NO
@@ -475,7 +448,7 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
     if !is_pure_cheap(g,eid): wasm_stmt.emit_discard(g,eid)
   call_trap(g,0x1f)
   return
- if emit_sync_bi(g, ex, bid): return
+ if wasm_sync.emit(g,ex,bid): return
  if bid==BI_SHA256_BLOCK:
   _ev(g,ex,0,NO);emit_wrap(g);_ev(g,ex,1,NO);emit_wrap(g)
   call_framed(g,g.sha256_fn);return
