@@ -39,6 +39,12 @@ main(): call(_worker, 0)
 DECLARED = POINTER + """_worker(addr uint) uses mem: _ = addr as *byte
 main(): call(_worker, 0)
 """
+BIG = "Big" + "0" * 4100
+COMPACT = f"""struct {BIG}: value uint
+enum Resp<T>: pair(a T,b T), End
+Resp<T>.read_address_full<U>(x U,addr uint): _ = addr as *byte
+probe(tag Resp<uint>,x {BIG}): tag.read_address_full(x,0)
+"""
 SIBLING = POINTER + """_worker(addr uint): _ = addr as *byte
 main(addr uint):
  call(_worker, 0)
@@ -85,6 +91,16 @@ CASES = (
      [missing("main", 3, 2, 21, "raw pointer indexing requires mem", "main", "_read")]),
     (RECURSIVE, [missing("main", 6, 4, 6, CAST, "main", "_worker", "_convert")]),
     (DECLARED, [missing("main", 3, 3, 14, "taking '_worker' as a function pointer requires mem", "main")]),
+    (DECLARED.replace("_worker", "__lam_user"), [
+        missing("main", 3, 3, 14, "taking '__lam_user' as a function pointer requires mem", "main"),
+    ]),
+    (RECURSIVE.replace("_convert", "__clos_user"), [
+        missing("main", 6, 4, 6, CAST, "main", "_worker", "__clos_user"),
+    ]),
+    (COMPACT, [
+        missing("probe", 4, 3, 50, CAST, "probe", "Resp.read_address_full"),
+        missing("Resp.read_address_full", 3, 3, 50, CAST, "Resp.read_address_full"),
+    ]),
     (SIBLING, [missing("main", 3, 5, 6, CAST, "main")]),
     (GLOBAL, [diagnostic("E105", 2, 1, "global 'callback' initializer performs disallowed effect(s): io. "
                          "Initialize the value in a function with the required effects, then pass it where needed",

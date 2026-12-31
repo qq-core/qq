@@ -420,10 +420,10 @@ validate_fn_defaults(sm *Sema,fid uint,report bool=false) uses alloc mem io:
   if !report {sm.ctx.silent=silent;sm.fparams[f.par_s+i].default_error=sm.ctx.errs > before;sm.ctx.errs=before}
 
 arg_label(sm *Sema,ci ExprInfo,name str) str uses alloc mem:
- if ci.rk==RK_FN||ci.rk==RK_METHOD: return safety_util.fn_disp(sm,sm.fns[ci.r1])
+ if ci.rk==RK_FN||ci.rk==RK_METHOD: return eff_blame_label.clean_fn_label(sm,ci.r1)
  if ci.ty<sm.tys.len&&sm.tys[ci.ty].kind==K_STRUCT&&owned.invoke(sm,sm.tys[ci.ty].a)!=NO: return "closure"
  if ci.rk==RK_ENUM_VAL||ci.rk==RK_IFACE_CALL:
-  owner=if ci.rk==RK_ENUM_VAL: sm.enums[ci.r1].name else: sm.ifaces[ci.r1].name
+  owner=if ci.rk==RK_ENUM_VAL: eff_blame_label.enum_label(sm,ci.r1) else: sm.ifaces[ci.r1].name
   return join3(&sm.ctx.sp,owner,".",name)
  name
 
@@ -444,7 +444,7 @@ arg_error(sm *Sema,ex Expr,label str,i,pi uint) uses alloc mem io:
   diag_buffer.emit(sm.ctx,"E121",ex.file,at.line,at.col,&msg)
 
 _missing_args(sm *Sema,ex Expr,fid,ps,n,o uint) uses alloc mem io:
- label=safety_util.fn_disp(sm,sm.fns[fid])
+ label=eff_blame_label.clean_fn_label(sm,fid)
  // A long positional call can also have an order table.
  if o!=0:
   for i..ex.ival:

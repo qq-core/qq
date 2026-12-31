@@ -45,9 +45,13 @@ impl Checker<'_> {
 
     fn param_label(&self, pl: ParamList) -> String {
         match pl {
-            ParamList::Fn(f) => self.fns[f.0 as usize].display_name(&self.types),
+            ParamList::Fn(f) => self.clean_fn_label(f.0 as usize),
             ParamList::Extern(e) => self.externs[e.0 as usize].name.clone(),
-            ParamList::Enum(e, v) => format!("{}.{}", self.types.enums[e.0 as usize].name, self.types.enums[e.0 as usize].variants[v].name),
+            ParamList::Enum(e, v) => {
+                let en = &self.types.enums[e.0 as usize];
+                let owner = en.generic_origin.as_ref().map_or(&en.name, |o| &o.1);
+                format!("{owner}.{}", en.variants[v].name)
+            }
             ParamList::Iface(i, m) => format!("{}.{}", self.types.ifaces[i.0 as usize].name, self.types.ifaces[i.0 as usize].methods[m].name),
         }
     }

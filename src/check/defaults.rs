@@ -207,7 +207,7 @@ impl Checker<'_> {
         if got == want { return; }
         let s = &self.fns[fid.0 as usize];
         if got < want && (got..want).all(|i| s.default_of(i).is_some()) { return; }
-        let label = s.display_name(&self.types);
+        let label = self.clean_fn_label(fid.0 as usize);
         let min_req = (0..want).filter(|&i| s.default_of(i).is_none()).count();
         let msg = if got < want && min_req < want {
             format!("'{label}' expects at least {min_req} argument(s), got {got}")
@@ -219,10 +219,11 @@ impl Checker<'_> {
 
     pub(super) fn check_missing_fn_args(&mut self, fid: FnId, used: &[bool], span: Span) {
         let s = &self.fns[fid.0 as usize];
+        let mut label = None;
         for (i, &u) in used.iter().enumerate() {
             if !u && s.default_of(i).is_none() {
                 let pname = super::FnSig::param_name(&s.params[i].0);
-                let label = s.display_name(&self.types);
+                let label = label.get_or_insert_with(|| self.clean_fn_label(fid.0 as usize));
                 self.diags.error("E111", span, format!("missing required argument '{pname}' in call to '{label}'"));
             }
         }

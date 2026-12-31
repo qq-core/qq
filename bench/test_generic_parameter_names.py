@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject repeated type parameter names before checking generic bodies."""
+"""Check type parameter names and the source names of specialized calls."""
 
 import argparse
 import json
@@ -113,6 +113,55 @@ fn later<W,W>(): return
     yield "wide_inheritance", *inherited(head + "Wide.pick<U,T39>(x U,y T39) U: x\n", 2, "T39")
     yield "wide_distinct", head + f"Wide<{aliases}>.pick<{names}>(): return\n", []
     yield "distinct_names", GOOD, []
+    yield "named_arguments", """__lam_user<T>(a,b T) T: a
+struct Row_u64<T>: value T
+Row_u64<T>.__clos_pick<U>(a,b U) U: a
+enum Resp<T>: pair(a T,b T), End
+probe(r Row_u64<uint>,x uint,y bool):
+ _=__lam_user<uint>(b=x,x)
+ _=r.__clos_pick<bool>(a=y,bad=y)
+ _=r.__clos_pick(a=y,a=y)
+ _=Resp<uint>.pair(a=x,bad=x)
+""", [
+        ("E121", 6, 25, "argument 2 already provided in call to '__lam_user'"),
+        ("E121", 7, 32, "unknown named argument 'bad' in call to 'Row_u64.__clos_pick'"),
+        ("E121", 8, 24, "duplicate named argument 'a' in call to 'Row_u64.__clos_pick'"),
+        ("E121", 9, 28, "unknown named argument 'bad' in call to 'Resp.pair'"),
+    ]
+    yield "argument_count", """pick<T>(a,b T,c=2) T: a
+struct Row<T>: value T
+Row<T>.select<U>(a,b U,c=2) U: a
+enum Resp<T>: pair(a T,b T), End
+probe(r Row<uint>,x uint,y bool):
+ _=pick<uint>(x)
+ _=pick(x,x,x,x)
+ _=r.select<bool>(b=y)
+ _=Resp<uint>.pair(x)
+""", [
+        ("E111", 6, 4, "'pick' expects at least 2 argument(s), got 1"),
+        ("E111", 7, 4, "'pick' expects 3 argument(s), got 4"),
+        ("E111", 8, 4, "missing required argument 'a' in call to 'Row.select'"),
+        ("E111", 9, 4, "'Resp.pair' expects 2 argument(s), got 1"),
+    ]
+    yield "specialized_closure", """wrapper<T>(x T):
+ f=move |a T| { x }
+ _=f(bad=x)
+ _=f()
+probe(x uint): wrapper(x)
+""", [
+        ("E121", 3, 10, "unknown named argument 'bad' in call to 'closure'"),
+        ("E111", 4, 4, "'closure' expects 1 argument(s), got 0"),
+    ]
+    # Both names are shortened in the generated specialization.
+    big = "Big" + "0" * 4100
+    yield "compact_labels", f"""struct {big}: x uint
+struct Receiver_full_identifier<T>: a T
+Receiver_full_identifier<T>.method_full_identifier<U>(a U) U: a
+probe(x {big},r Receiver_full_identifier<{big}>):
+ _=r.method_full_identifier(bad=x)
+""", [
+        ("E121", 5, 33, "unknown named argument 'bad' in call to 'Receiver_full_identifier.method_full_identifier'"),
+    ]
 
 
 def command(compiler, source, *args):

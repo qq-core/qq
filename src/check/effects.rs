@@ -245,9 +245,7 @@ impl Checker<'_> {
                 let needs_mem = missing.0 & Effects::MEM.0 != 0;
                 let (hint, site) = if needs_mem { self.len_hint(fi) } else { ("", None) };
                 let origin = self.blame_fn_effect_with_len(arena, fi, missing, site);
-                let name = f.display_name(&self.types);
-                let suffix = f.name.find('$').map_or("", |i| &f.name[i..]);
-                let name = name.strip_suffix(suffix).unwrap_or(&name);
+                let name = self.clean_fn_label(fi);
                 let msg = format!("function '{name}' performs undeclared effect(s): {effects}{hint}");
                 if needs_mem {
                     self.diags.error("E105", f.span, msg);

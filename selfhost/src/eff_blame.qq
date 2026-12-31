@@ -422,9 +422,9 @@ pkg emit_fn_miss(fc *chk.FnCtx, fid uint) uses alloc mem io:
  if miss == 0 || drop_plan.is_helper(sm, fid): return
  hint, site = if (miss & EFF_MEM) != 0: suggest.len_hint(fc, fid) else: ("", SourceLoc{})
  f = sm.fns[fid]
- if f.is_mono && f.decl != 0: f.name = sm.ctx.fndecls[(f.decl as uint) - 1].name
  ms = fmt_eff(&sm.ctx.sp, miss)
- msg = pool.join3(&sm.ctx.sp, pool.join3(&sm.ctx.sp, "function '", fn_disp(sm, f), "' performs undeclared effect(s): "), ms, hint)
+ text=f"function '{clean_fn_label(sm, fid)}' performs undeclared effect(s): {ms}{hint}"
+ msg=sm.ctx.sp.take(&text)
  orig = if site.line != 0: _blame_len(fc, fid, site) else: blame_fn_effect(fc, fid, miss)
  if (miss & EFF_MEM) != 0 || f.decl == 0:
   err_fix_at(sm.ctx, "E105", f.file, f.line, f.col, msg, FX_NONE, 0, "", mutation=site, origin=orig.loc, origin_reason=orig.reason, origin_cs=orig.cs, origin_cn=orig.cn)

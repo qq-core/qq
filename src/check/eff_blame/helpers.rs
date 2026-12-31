@@ -16,15 +16,24 @@ impl Checker<'_> {
         !self.drops.helpers.contains_key(&fid) && !self.erased.generated.contains(&fid)
     }
 
-    pub(super) fn clean_fn_label(&self, fi: usize) -> String {
+    pub(in crate::check) fn clean_fn_label(&self, fi: usize) -> String {
         let f = &self.fns[fi];
         if f.is_test { return format!("test \"{}\"", f.name); }
         if f.recv.is_some_and(|s| self.types.owned_invoke(s).is_some())
-            || self.fn_captures.contains_key(&f.id) || f.name.starts_with("__clos_") || f.name.starts_with("__lam_")
+            || f.is_private && self.lambda_fns.values().any(|&(id, _)| id == f.id)
         {
             return "closure".into();
         }
-        let nm = strip_mono(&f.name);
+        // A compact specialization keeps only a prefix of the declared name.
+        let mut nm = strip_mono(&f.name);
+        if f.is_mono && super::super::mono_name::is_compact_name(&f.name)
+            && let Some(name) = self.modules[f.module].decls.iter().find_map(|d| match d {
+                Decl::Fn(fd) if fd.span == f.span => Some(fd.name.as_str()),
+                _ => None,
+            })
+        {
+            nm = name;
+        }
         if let Some(s) = f.recv {
             let si = &self.types.structs[s.0 as usize];
             return format!("{}.{nm}", si.generic_origin.as_ref().map_or(strip_mono(&si.name), |o| o.1.as_str()));
