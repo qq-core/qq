@@ -184,24 +184,49 @@ pkg struct RecordInput: _post _Post,_skipped uint
 pkg RecordInput.accept(rx *tls13.TrafficState,wire str,
  peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
  rx.seq<_KEY_UPDATE_LIMIT else badrec
- pt byte[_REC_PT_CAP]
- ict,pn=tls13.decrypt_record_str(rx,wire,pt[..])?
+ // Only open directly into spare space. A control record, padding or
+ // a failed read must never grow the caller's buffer.
+ overhead=5+tls13.TAG_BYTES
+ overhead<wire.len<=WIRE_CAP else badrec
+ need=wire.len-overhead
+ start=out.len
+ if need-1>out.cap-start:
+  pt byte[_REC_PT_CAP]
+  n,reply=_decode(rx,wire,peer_eof,pt[..])?
+  if n!=0: out.push(pt[..n] as str)
+  return reply
+ // The decoder can locate the content type outside an exact-sized output.
+ need min=out.cap-start
+ append_zeroes(out,need)
+ keep=start
+ defer: _trim(out,keep)
+ n,reply=_decode(rx,wire,peer_eof,out[start..])?
+ keep+=n
+ reply
+
+_trim(out *str.Buf,keep uint):
+ if keep<out.len:
+  crypto.ct_zero_slice(out[keep..])
+  out.truncate(keep)
+
+RecordInput._decode(rx *tls13.TrafficState,wire str,peer_eof *bool,
+ pt bytes) (uint,bool)!badrec|badtag|badlen|seqovf|badtls uses alloc:
+ ict,pn=tls13.decrypt_record_str(rx,wire,pt)?
  update=_post.read(ict,pt[..pn] as str)?
  if ict==tls13.CT_APP_DATA:
   if pn>0:
-   out.push(pt[..pn] as str)
    _skipped=0
-   return false
+   return (pn,false)
  elif ict==tls13.CT_ALERT:
   pn==2 else badrec
-  check_alert(pt[0],pt[1]) !eof {*peer_eof=true;return false}
+  check_alert(pt[0],pt[1]) !eof {*peer_eof=true;return (0,false)}
  elif ict!=tls13.CT_HANDSHAKE: fail badrec
  _skipped+=1
  _skipped<=16 else badrec
  if request=update:
   _tls_suite.update_traffic_state(rx)?
-  return request==1
- false
+  return (0,request==1)
+ (0,false)
 
 // One absolute deadline covers header, body, skipped records and any control reply.
 pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof *bool,out *str.Buf,
@@ -233,7 +258,7 @@ pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof
    _=conn.write_str_deadline(rec[..wn] as str,dl)?
  // A failed mode restore closes the socket without publishing new plaintext or EOF.
  if restore_blocking {
-  conn.set_nonblock(false) !net {out.truncate(start);*peer_eof=false;fail net}
+  conn.set_nonblock(false) !net {_trim(out,start);*peer_eof=false;fail net}
  }
  ok=true
  out.len-start
@@ -274,3 +299,28 @@ test "TLS plaintext warning and CCS records share a skip budget":
   bad=false
   _=_skip_plain_hs_record(ct,record,0,true,skips) !badrec: bad=true
   assert(bad)
+
+// Exercise both sides of the spare capacity boundary with a live prefix.
+test "TLS record reception commits only the application payload":
+ basis byte[32]
+ tx=tls13.traffic_state(basis[..] as str)?;defer tx.clear()
+ rx=tx.clone();defer rx.clear()
+ reader=RecordInput{};eof=false
+ plain byte[64];wire byte[128]
+ for i..plain.len: plain[i]=(i+1) as byte
+ for space in [63,64,65,80]:
+  use out=str.buf_with_cap(3+space)
+  out.push_bytes(plain[..3])
+  // A complete control record can still fail after decoding.
+  alert byte[2]=[ALERT_FATAL,ALERT_USER_CANCELED]
+  n=tls13.encrypt_record(&tx,tls13.CT_ALERT,alert[..],wire[..])?
+  failed=false
+  _=reader.accept(&rx,wire[..n] as str,&eof,&out) !badtls {failed=true;false}
+  assert(failed&&!eof&&out.cap==3+space&&out.as_str()==plain[..3] as str)
+  for pad in [0,15]:
+   n=tls13.encrypt_record_padded(&tx,tls13.CT_APP_DATA,plain[..],pad,wire[..])?
+   assert(!reader.accept(&rx,wire[..n] as str,&eof,&out)?)
+   assert(out.len==67&&out.as_str()[..3]==plain[..3] as str)
+   assert(out.as_str()[3..]==plain[..] as str&&rx.seq==tx.seq)
+   if space>=64: assert(out.cap==3+space)
+   out.truncate(3)
