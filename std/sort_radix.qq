@@ -229,7 +229,7 @@ _scatter<K>(a *K,n,top,bits,bias uint,tmp,sbuf *uint):
   _finish(a,ep,size,flip,sh,tmp,sbuf); return
  p=0
  for k..size:
-  eb=ep[k^flip] as uint; sz=eb-p
+  eb=ends[k^flip] as uint;sz=eb-p
   if sz==0: continue
   if sz>8: _sort_to(tmp,p,sz,a,p,sbuf)
   else:
