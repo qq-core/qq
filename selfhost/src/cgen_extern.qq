@@ -299,13 +299,7 @@ pkg argument(g *CGen,tid,index uint,direct bool=false,view uint=NO) uses alloc m
  if copy: wb(g,')')
 
 _slice_elem(g const *CGen,id uint) uint:
- if id in T_STR,T_BYTES: return T_U8
- t=g.sm.tys[id]
- if t.kind!=K_SLICE: return NO
- el=g.sm.tys[t.a]
- if el.kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
- if el.kind==K_STRUCT&&el.a<g.abi.records.len&&g.abi.records[el.a].len!=0: return t.a
- NO
+ cgen_callback_views.slice_elem(g.sm,g.abi.records[..],id)
 
 _slice_const(sm const *Sema,id uint) bool: id==T_STR||(sm.tys[id].kind==K_SLICE&&sm.tys[id].flag)
 

@@ -33,15 +33,21 @@ _key(sm const *Sema,t Ty,b *Buf):
   else:
    b.push_byte(',');b.push_u64(id)
 
-_view(sm const *Sema,names const []str,id uint) uint:
- if !sm.is_slice_like(id): return NO
- if id in T_STR,T_BYTES: return id
+// Plan a view only when the C emitter can declare its adapters.
+pkg slice_elem(sm const *Sema,names const []str,id uint) uint:
+ if id in T_STR,T_BYTES: return T_U8
  t=sm.tys[id]
- // bytes and mutable []byte use the same public descriptor.
- if t.a==T_U8&&!t.flag: return T_BYTES
+ if t.kind!=K_SLICE: return NO
  el=sm.tys[t.a]
- if el.kind==K_STRUCT&&(el.a>=names.len||names[el.a].len==0): return NO
- id
+ if el.kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
+ if el.kind==K_STRUCT&&el.a<names.len&&names[el.a].len!=0: return t.a
+ NO
+
+_view(sm const *Sema,names const []str,id uint) uint:
+ el=slice_elem(sm,names,id)
+ if el==NO: return NO
+ // bytes and mutable []byte use the same public descriptor.
+ if el==T_U8&&sm.is_mut_slice(id): T_BYTES else: id
 
 // Store the return view first, then one entry per parameter. An ambiguous
 // qualifier keeps only that parameter in the internal slice representation.
@@ -75,3 +81,23 @@ pkg plan(sm const *Sema,names const []str,exposed const []uint) Views uses alloc
 pkg Views.slot(tid,i uint) uint:
  start=by_type.get(tid) else return NO
  slots[start+i]
+
+test "callback views require a declared element adapter in each slot":
+ use ctx=ast.ctx_new()
+ use sm=sema_new(&ctx)
+ ptr=sm.mk_ptr(false,T_I32)
+ inner=sm.mk_slice(T_I32,true)
+ mutable=sm.mk_slice(T_U8,false)
+ names=[""]
+ for el in [ptr,inner,T_BYTES,T_STR]:
+  result=sm.mk_slice(el,true)
+  start=sm.tids.len
+  sm.tids.push(mutable)
+  sm.tids.push(result)
+  cb=sm.mk_fnptr(start,2,result)
+  exposed=[cb]
+  views=plan(&sm,names[..],exposed[..])
+  expected=if el==T_STR: result else: NO
+  assert(views.slot(cb,0)==expected)
+  assert(views.slot(cb,1)==T_BYTES)
+  assert(views.slot(cb,2)==expected)
