@@ -59,12 +59,21 @@ selected() uint:
 dynamic(MODE str) uint:
  if MODE=="fast": return trust { 4 }
  trust { 5 }
+enum Mode: plain,full
+check(m Mode) uint:
+ if Mode.plain==Mode.full: return trust { 6 }
+ if m==Mode.full: return trust { 7 }
+ match Mode.plain:
+  Mode.full: trust { 8 }
+  _: trust { 9 }
 """)
-    (p.src / "main.qq").write_text('import calc\nentry(key str) uint: calc.selected()+calc.dynamic(key)\n')
+    (p.src / "main.qq").write_text(
+        'import calc\nentry(key str,m calc.Mode) uint: calc.selected()+calc.dynamic(key)+calc.check(m)\n')
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
-    _report(p, [_expect("calc", "trust", (5, "selected"), (8, "dynamic"), (9, "dynamic"))], "granted")
+    sites = ((5, "selected"), (8, "dynamic"), (9, "dynamic"), (13, "check"), (16, "check"))
+    _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 
 def _match(p):

@@ -12,7 +12,8 @@ pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
  r=w.sites else return none
  if id>=w.sm.einfo.len||id>=w.sm.ctx.exprs.len: return none
  info=w.sm.einfo[id]
- if info.ty!=T_U64&&!(narrow&&T_U8<=info.ty<=T_I64): return none
+ // const_u64 accepts plain discriminants and rejects payload variants.
+ if info.ty!=T_U64&&(!narrow||info.ty>=w.sm.tys.len||!(w.sm.tys[info.ty].kind in K_INT,K_ENUM)): return none
  e=&w.sm.ctx.exprs[id]
  // The walk has already visited operand effects. Bound the extra work per condition.
  if info.ty==T_U64&&e.kind==EK_BINARY&&BO_OR<=e.a<=BO_REM:

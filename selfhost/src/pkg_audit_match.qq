@@ -13,11 +13,7 @@ _selected_arm(sm *Sema,scrut,start,n uint,known ?uint) uint:
  if ty==T_STR:
   text=pkg_audit_guard.known_str(sm,scrut) else return NO
  elif bound=known: value=bound
- else:
-  if ty>=sm.tys.len||!sm.is_int(ty): return NO
-  scalar=bk_util.const_u64(sm,scrut)
-  if !scalar.ok: return NO
-  value=scalar.v
+ else: return NO
  for i..n:
   arm=sm.ctx.arms[start+i]
   for j..arm.p_n:
@@ -28,13 +24,12 @@ _selected_arm(sm *Sema,scrut,start,n uint,known ?uint) uint:
     pattern=""
     if !bk_util.pat_str(sm,pid,&pattern): return NO
     if text==pattern: return i
-   elif p.kind in PK_INT,PK_CHAR:
-    if value==(if p.neg: 0-p.ival else: p.ival): return i
    elif p.kind==PK_RANGE:
     lo,width,mode=p.range_bounds(sm.is_signed(ty))
     if mode==2||(mode==1&&value-lo<=width): return i
-   elif p.kind==PK_VAR&&sm.pinfo[pid].is_const&&!sm.pinfo[pid].is_str:
-    if sm.pinfo[pid].vid==value: return i
+   elif p.kind in PK_INT,PK_CHAR,PK_VAR:
+    word=bk_match.scalar_word(sm,pid,p.kind) else return NO
+    if word==value: return i
    else: return NO
  n
 
@@ -139,7 +134,7 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
   if eid!=NO:
    input=_enum_value(r,eid,scrut)
    if r.overlap||input!=0: return _enum(w,eid,scrut,a_s,a_n,d,input)
-  known ?uint=if b=value.truth: (if b: 1 else: 0) else: pkg_audit_guard.scalar(w,scrut)
+  known ?uint=if b=value.truth: (if b: 1 else: 0) else: pkg_audit_guard.scalar(w,scrut,narrow=true)
   selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,known)
   if selected==NO: join.start(r)
  paths=Paths{exits=true}
