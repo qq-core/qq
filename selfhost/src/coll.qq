@@ -443,21 +443,22 @@ arg_error(sm *Sema,ex Expr,label str,i,pi uint) uses alloc mem io:
   msg=f"argument {pos} already provided in call to '{label}'"
   diag_buffer.emit(sm.ctx,"E121",ex.file,at.line,at.col,&msg)
 
-_missing_args(sm *Sema,ex Expr,fid,ps,n,o uint) uses alloc mem io:
+// Positional counts precede argument errors. Named calls need the completed order table.
+pkg missing_positional(sm *Sema,ex Expr,fid,ps,n uint) bool uses alloc mem io:
+ for pi in ex.ival..n:
+  if sm.fparams[ps+pi].has_def: continue
+  for i..ex.ival: if sm.ctx.cargs[ex.d+i].has_name: return false
+  required=0
+  for j..n: if !sm.fparams[ps+j].has_def: required++
+  label=eff_blame_label.clean_fn_label(sm,fid)
+  arg_count(sm.ctx,ex,label,required,required < n)
+  return true
+ false
+
+_missing_name(sm *Sema,ex Expr,fid,pi uint) uses alloc mem io:
  label=eff_blame_label.clean_fn_label(sm,fid)
- // A long positional call can also have an order table.
- if o!=0:
-  for i..ex.ival:
-   if !sm.ctx.cargs[ex.d+i].has_name: continue
-   for pi..n:
-    fp=sm.fparams[ps+pi]
-    if sm.tids[o+pi]!=NO||fp.has_def: continue
-    msg=f"missing required argument '{fp.name}' in call to '{label}'"
-    diag_buffer.emit(sm.ctx,"E111",ex.file,ex.line,ex.col,&msg)
-   return
- required=0
- for pi..n: if !sm.fparams[ps+pi].has_def: required++
- arg_count(sm.ctx,ex,label,required,required < n)
+ msg=f"missing required argument '{sm.fparams[pi].name}' in call to '{label}'"
+ diag_buffer.emit(sm.ctx,"E111",ex.file,ex.line,ex.col,&msg)
 
 arg_order(sm *Sema,n,prefix uint) uint uses alloc:
  o=sm.tids.len
@@ -467,17 +468,16 @@ arg_order(sm *Sema,n,prefix uint) uint uses alloc:
  o
 
 materialize_defaults(fc *chk.FnCtx,id uint,ex Expr,fid,ps,n uint,os *uint,bad_arg bool) uses alloc mem io:
- if !fc.report: return
  sm=fc.sm;o=*os
  first=if o==0: ex.ival else: 0
  for pi in first..n:
   if o!=0&&sm.tids[o+pi]!=NO: continue
   fp const *FnParam=&sm.fparams[ps+pi]
   if !fp.has_def:
-   _missing_args(sm,ex,fid,ps,n,o)
-   return
+   bad_arg=true
+   _missing_name(sm,ex,fid,ps+pi)
   // Rejected defaults are reported at the declaration and never belong to the call.
-  if fp.default_error: bad_arg=true
+  elif fp.default_error: bad_arg=true
  if bad_arg: return
  if o==0&&n > 64:
   o=arg_order(sm,n,ex.ival)

@@ -204,6 +204,7 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
  gap = fc.report && allow_def && ex.ival==n+1 && call_record_gap.report(fc,ex,ps,n)
  if fc.report && !gap && (ex.ival > n || (!allow_def && ex.ival != n)):
   coll.arg_count(sm.ctx, ex, coll.arg_label(sm, ci, name), n)
+ defaults=fc.report&&allow_def&&ex.ival<n&&!coll.missing_positional(fc.sm,ex,ci.r1,ps,n)
  for i..ex.ival:
   ca = sm.ctx.cargs[ex.d + i]; pi = if i < n: i else: NO
   if os == 0 && (ca.has_name || n > 64): os = coll.arg_order(sm, n, i)
@@ -245,8 +246,7 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
    if pt != NO:
     if fc.report && vt!=pt && allow_def && suggest.mutable_arg_error(sm,ca.val,ci.r1,pi,vt,ex.a): continue
     _check_arg(fc,ca.val,vt,pt,via,bound,returned,callee=ex.a,index=i)
- if allow_def && ex.ival < n:
-  coll.materialize_defaults(fc, id, ex, ci.r1, ps, n, &os, bad_arg)
+ if defaults: coll.materialize_defaults(fc,id,ex,ci.r1,ps,n,&os,bad_arg)
  sm.einfo[id].ord_s = os; sm.einfo[id].ord_n = n
 
 finish_fn_call(fc *chk.FnCtx, id uint, ex Expr, fid uint, exp uint=NO, by_type bool=false) uint uses alloc mem io:

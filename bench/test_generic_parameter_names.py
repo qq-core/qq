@@ -133,15 +133,21 @@ struct Row<T>: value T
 Row<T>.select<U>(a,b U,c=2) U: a
 enum Resp<T>: pair(a T,b T), End
 probe(r Row<uint>,x uint,y bool):
- _=pick<uint>(x)
+ _=pick<uint>(missing)
  _=pick(x,x,x,x)
- _=r.select<bool>(b=y)
+ _=r.select<bool>(b=missing)
  _=Resp<uint>.pair(x)
+ _=r.select<bool>(missing)
+ _=r.select<bool>(y,y)
 """, [
         ("E111", 6, 4, "'pick' expects at least 2 argument(s), got 1"),
+        ("E108", 6, 15, "undefined identifier 'missing'"),
         ("E111", 7, 4, "'pick' expects 3 argument(s), got 4"),
+        ("E108", 8, 21, "undefined identifier 'missing'"),
         ("E111", 8, 4, "missing required argument 'a' in call to 'Row.select'"),
         ("E111", 9, 4, "'Resp.pair' expects 2 argument(s), got 1"),
+        ("E111", 10, 4, "'Row.select' expects at least 2 argument(s), got 1"),
+        ("E108", 10, 19, "undefined identifier 'missing'"),
     ]
     yield "specialized_closure", """wrapper<T>(x T):
  f=move |a T| { x }
