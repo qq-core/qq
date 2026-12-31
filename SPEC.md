@@ -58,7 +58,27 @@ The second call prints `125`. The leading `=` tells qq to use the names. `Time{=
 
 ### Constants and integer inference
 
-- **Order-independent top-level declarations, untyped constants, & `str` constants:** No headers, no forward declarations, no macros, explicit mutability through `const *T`. Top-level `str` constants (`DATA = "..."`, `const MAGIC str = "QQ\0v7"`, aliases, forward references, `DATA.len` in constant expressions and named array lengths (e.g. `const N=DATA.len` then `buf byte[N]`), default params, and `match` patterns including `|` OR arms) emit immutable string data. Unannotated integer constants (`MAX = 255`, `const NEG = -1`, untyped aliases and folded untyped expressions) retain exact pre-normalization values and narrow contextually to any integer target (`byte`/`half`/`word`/`uint`/`i8`/`i16`/`i32`/`int`) when mathematically in range across scalar `const` initializers, `const` arrays, locals, arguments, defaults, fields, returns, and arithmetic. Out-of-range operands fail with `E116` before normalization. Comparisons and membership can widen the operands to preserve the exact literal or untyped constant. For `x byte` and `LIMIT = 256`, `x < 256`, `x < LIMIT` and `-1 < x` are valid. `x + 256` still fails. Explicitly typed constants (`const K uint = 1`) follow the same rules as typed variables. Grouped named parameter lists accept slice types without colons (`write(a, b []uint)`).
+An untyped integer constant keeps its exact value until qq knows which type you need. You can store `255` in a byte. Can you compare that byte with `256`? Save this as `widen.qq`.
+
+```qq
+main() uses io:
+ x byte=MAX
+ if x<LIMIT: print_u(x)
+ print_u((x as uint)+256)
+
+MAX=LIMIT-1
+LIMIT=256
+```
+
+Run `qq run -t interp widen.qq`. The first call prints `255`. A comparison can widen its operands, so `x<LIMIT` compares `255` with `256`. The second call prints `511`. Here we widen `x` to a `uint` before adding `256`.
+
+Change `(x as uint)+256` to `x+256` and run `qq check widen.qq`. You get `E116`. The literal must fit the type of `x`, and the largest `byte` is `255`. Restore the original line and check again. The error is gone.
+
+What if you write `print_u(x+LIMIT)`? With the named constant, the sum has type `uint` here. You get `511` again.
+
+- **Declarations.** Top-level declarations can appear in any order. You don’t need headers or forward declarations. qq has no macros. In `write(a,b []uint)`, both parameters take a slice of `uint`. You can read through `const *T`. Writing through it gives `E114`.
+- **String constants.** `NAME="qq"` and `const MAGIC str="QQ\0v7"` name immutable data. Aliases and forward references work here too. Use `NAME.len` in a constant expression or an array length, as in `const N=NAME.len` and `buf byte[N]`. String constants also work as default arguments and in `match` patterns, including alternatives joined with `|`.
+- **Integer constants.** An untyped constant such as `MAX` or `const NEG=-1` fits any integer type that can represent its value. This applies to aliases and folded expressions in constant and array initializers, locals, arguments, defaults, fields, returns and arithmetic. If the value doesn’t fit the required type, qq reports `E116`. For example, `x byte=LIMIT` fails because `256` is too large for a byte. Comparisons and membership tests can widen operands, as in `x<256` and `-1<x`. An explicitly typed constant such as `const K uint=1` follows the rules for a variable of its type.
 - **Signed range offsets.** A range index stays `uint`. When both bounds fit `0..=0x7fff_ffff_ffff_ffff`, a direct index or its difference with another proven nonnegative `int`-sized value can flow into an `int` or `?int` destination. For example, `for x..640: dx int=x-320` produces offsets from −320 through 319. The rule applies to either subtraction order and nested ranges such as `for col..row`. It leaves untyped results and intermediate operations unsigned. An unknown `uint` bound still needs an explicit conversion.
 - **Bounded integer results** can flow into narrower integer destinations in bindings, assignments, arguments, fields, arrays and returns. A bitwise `&` with a known nonnegative mask on either side bounds the result by that mask. For unsigned `x` and a known nonnegative count `k`, shifts use the width of `x` and the effective count `k & 63`. A right shift bounds the result by the type’s maximum shifted right. A left shift uses the proven upper bound of `x` only if shifting that bound loses no bits. For unsigned results, `x % n` with unsigned `x` and positive `n` is bounded by `n - 1`. The checker uses integer literals, character literals, resolved integer constants and type sizes or alignments for these bounds. These bounds compose through `|`, `^` and `+` when both operands are provably nonnegative. Bitwise results fit the wider bit range of the operands. For addition the sum of the upper bounds must fit. Each operation keeps its own width, operand checks and effects. With `x uint`, `b byte = x & 255`, `b = (x & 15) << 4`, `b = 0x80 | (x & 63)` and `b = 48 + (x >> 61)` fit. Both `b = x & 256` and `b = (x & 255) + 1` fail with `E116`. Use `as` for intentional truncation.
 
