@@ -26,6 +26,27 @@ def build(trial, code, trap=None):
     require(trial.build(False, "--verify-output") == cached, "verified build differs from cache replay")
 
 
+def integer_result(trial):
+    source = """KEY=2
+ALT=2
+pick(k uint) uint:
+ match k:
+  0|KEY: 1
+  _: 0
+"""
+    change(trial.main, 'import core\nmain() uint: "ab"[core.pick(2)] as uint\n')
+    change(trial.core, source)
+    build(trial, 98)
+    seed = trial.records(pin=True)
+    changed = source.replace("KEY: 1", "KEY: 2")
+    change(trial.core, changed)
+    build(trial, 1, b"qq trap 0x05 (bounds) at main.qq:2")
+    require(len(seed) == 3 and trial.records() == seed, "a changed integer result replaced the checked graph")
+    change(trial.core, changed.replace("0|KEY", "0|ALT"))
+    build(trial, 1, b"qq trap 0x05 (bounds) at main.qq:2")
+    require(trial.records() != seed, "a renamed pattern kept the checked graph")
+
+
 def match_result(trial):
     source = r"""offset(s str) ?byte:
  c=s[0]
@@ -130,14 +151,15 @@ def scalar(trial):
 
 def width(trial):
     change(trial.main, ENTRY)
-    change(trial.core, SCALAR)
+    source = "const START=1\n" + SCALAR.replace("n=1", "n=START")
+    change(trial.core, source)
     build(trial, 13)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
     # The edited token shifts all following byte offsets. Recompute the
     # caller's bounds decision even though its own module is untouched.
     for digits, code, trap in (("12", 1, BOUNDS), ("123", 1, BOUNDS), ("03", 17, None), ("2", 13, None)):
-        change(trial.core, SCALAR.replace("+= 2", "+= " + digits))
+        change(trial.core, source.replace("+= 2", "+= " + digits))
         build(trial, code, trap)
         require(trial.records() == seed, "a scalar width edit replaced the checked graph")
 
@@ -313,6 +335,7 @@ def main():
         ("elif bounds", elif_bounds, ()),
         ("scalar", scalar, ()),
         ("decimal width", width, ()),
+        ("integer result", integer_result, ()),
         ("separator", spelling, ("1", "0_1")),
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
@@ -336,6 +359,7 @@ def main():
         ("call text", fallback, ('offset() uint: pick("a")+1\npick(s str) uint: s.len\n', '"a")+1', '"b")+2', 2, 3)),
         ("checked index", fallback, ("offset() uint:\n a uint[2]=[5,9]\n a[1]\n", "[1]", "[3]", 9, 1,
                                       b"qq trap 0x05 (bounds) at core.qq:3")),
+        ("constant name", fallback, ("A=2\nB=2\noffset() uint: A+1\n", "A+", "B+", 3, 3)),
         ("wider constant", fallback, ("const OFFSET=3\noffset() uint: OFFSET\n", "=3", "=13", 3, 13)),
         ("constant", fallback, ("const OFFSET=3\noffset() uint: OFFSET\n", "=3", "=5", 3, 5)),
     )

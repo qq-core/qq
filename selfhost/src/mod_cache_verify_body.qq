@@ -59,7 +59,10 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    edit.calls=true
    return _expr(sm,a,b,none,true,edit)
   if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
-  if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
+  if x.kind==EK_IDENT:
+   // A bare constant must keep its checked value and spelling.
+   if rk!=RK_LOCAL&&(rk!=RK_CONST||sm.einfo[a].r2!=0): return false
+  elif rk!=RK_NONE: return false
   if x.ival!=y.ival&&(!(x.kind in EK_INT,EK_CHAR)||!edit.consume(*x,*y)): return false
   if x.flag!=y.flag&&(ty!=T_BOOL||!edit.consume(*x,*y)): return false
  elif x.ival!=y.ival||x.flag!=y.flag: return false
@@ -85,7 +88,14 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    if t.kind!=TE_NAMED||scalar_by_name(t.s)!=ty||!serde.eq(t,&ctx.tys[y.a]): return false
    _expr(sm,x.b,y.b,edits)
   EK_BINARY:
-   if (x.a in BO_DIV,BO_REM)&&!_narrow(edits): return false
+   if x.a in BO_DIV,BO_REM:
+    if !_narrow(edits): return false
+    // Only a nonzero integer literal on an unsigned operation skips
+    // the verifier's division check in both bodies.
+    edit=edits else return false
+    old=&ctx.exprs[x.c]
+    next=&ctx.exprs[y.c]
+    if sm.is_signed(ty)||old.kind!=EK_INT||next.kind!=EK_INT||old.ival==0||next.ival==0: edit.div_checks=true
    if x.a!=y.a:
     edit=edits else return false
     if !edit.consume(*x,*y): return false
@@ -152,6 +162,8 @@ _stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool uses all
    if sm.ctx.exprs[x.a].s!=sm.ctx.exprs[y.a].s: return false
    if x.b!=AO_SET:
     if !_narrow(edits)||!(x.b in AO_ADD,AO_SUB,AO_MUL,AO_DIV,AO_REM,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR): return false
+    if x.b in AO_DIV,AO_REM:
+     if edit=edits: edit.div_checks=true
    _expr(sm,x.a,y.a,edits)&&_expr(sm,x.c,y.c,edits)
   SK_BREAK|SK_CONT: !_narrow(edits)
   SK_IF: (!_narrow(edits)||x.d==0)&&_if(sm,x.a,y.a,edits)
@@ -166,17 +178,22 @@ _block(sm const *Sema,a,n,b,m uint,edits ?*mod_cache_scalar_edit.Edits) bool use
   if !_stmt(sm,sm.ctx.ids[a+i],sm.ctx.ids[b+i],edits): return false
  true
 
-// Only a standalone byte literal may change. The typed walk below
-// compares all other expressions, including calls and indexed reads.
-_arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits) bool uses alloc:
+// Compare every pattern and allow only a standalone literal to change.
+// Integer lookup tables must have one integer result per arm.
+_arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits,table bool) bool uses alloc:
  ctx const *Ctx=sm.ctx
  if u.p_n!=v.p_n||u.b_n!=v.b_n||u.line!=v.line||u.col!=v.col: return false
  for i..u.p_n:
   a,b=(u.p_s+i,v.p_s+i)
   p=&ctx.pats[a]
-  if p.b_n!=0||!(p.kind in PK_CHAR,PK_WILD)||!serde.eq(p,&ctx.pats[b]): return false
-  if sm.pinfo[a].b_n!=0||!serde.eq(&sm.pinfo[a],&sm.pinfo[b]): return false
- if _block(sm,u.b_s,u.b_n,v.b_s,v.b_n,edit): return true
+  pi=&sm.pinfo[a]
+  if p.b_n!=0||pi.b_n!=0||!serde.eq(p,&ctx.pats[b])||!serde.eq(pi,&sm.pinfo[b]): return false
+  if table:
+   if p.kind==PK_VAR:
+    if !pi.is_const||pi.is_str: return false
+   elif !(p.kind in PK_INT,PK_WILD)||p.is_bool||p.neg: return false
+  elif !(p.kind in PK_CHAR,PK_WILD): return false
+ if !table&&_block(sm,u.b_s,u.b_n,v.b_s,v.b_n,edit): return true
  if u.b_n!=1: return false
  a,b=(ctx.ids[u.b_s],ctx.ids[v.b_s])
  x=ctx.stmts[a]
@@ -187,9 +204,12 @@ _arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits) bool 
  if !serde.eq(&x,&y)||!serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
  e=ctx.exprs[i]
  f=ctx.exprs[j]
- if !(e.kind in EK_CHAR,EK_INT)||e.kind!=f.kind||e.ival==f.ival||e.ival>255||f.ival>255: return false
- if sm.einfo[i].ty!=T_U8||sm.einfo[i].rk!=RK_NONE: return false
- if !serde.eq(&sm.einfo[i],&sm.einfo[j])||!edit.consume(e,f): return false
+ if e.kind!=f.kind||sm.einfo[i].rk!=RK_NONE||!serde.eq(&sm.einfo[i],&sm.einfo[j]): return false
+ if table:
+  if e.kind!=EK_INT||sm.einfo[i].ty!=T_U64: return false
+  if e.ival==f.ival: return serde.eq(&e,&f)
+ elif !(e.kind in EK_CHAR,EK_INT)||e.ival>255||f.ival>255||sm.einfo[i].ty!=T_U8: return false
+ if e.ival==f.ival||!edit.consume(e,f): return false
  e.ival=f.ival
  serde.eq(&e,&f)
 
@@ -199,7 +219,11 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  ctx const *Ctx=sm.ctx
  if live.fn_undo.len!=1||edit.sites.len!=1||!(edit.sites[0].kind in EK_CHAR,EK_INT): return false
  if edit.text.noted||edit.spelling: return false
- if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||f.sub_n!=0||sm.unwrap_opt(f.ret)!=T_U8: return false
+ if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||f.sub_n!=0: return false
+ table=f.ret==T_U64
+ if table:
+  if f.body_n!=1||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return false
+ elif sm.unwrap_opt(f.ret)!=T_U8: return false
  if (f.decl_eff|f.type_eff|f.inf_eff)!=0: return false
  for i in f.par_s..f.par_s+f.par_n:
   t=sm.fparams[i].ty
@@ -209,7 +233,10 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  a,b=(ctx.ids[old.body_s+n],ctx.ids[f.body_s+n])
  x=ctx.stmts[a]
  y=ctx.stmts[b]
- if x.kind!=SK_MATCH||x.d!=0||sm.einfo[x.a].ty!=T_U8: return false
+ if x.kind!=SK_MATCH||x.d!=0: return false
+ if table:
+  if ctx.exprs[x.a].kind!=EK_IDENT||sm.einfo[x.a].rk!=RK_LOCAL||sm.einfo[x.a].ty!=T_U64: return false
+ elif sm.einfo[x.a].ty!=T_U8: return false
  if y.kind!=SK_MATCH||!serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
  edit.arm_result=true
  if !_block(sm,old.body_s,n,f.body_s,n,edit)||!_expr(sm,x.a,y.a,edit): return false
@@ -218,7 +245,7 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  x.b=y.b
  if !serde.eq(&x,&y): return false
  for i..x.c:
-  if !_arm_result(sm,ctx.arms[s+i],ctx.arms[y.b+i],edit): return false
+  if !_arm_result(sm,ctx.arms[s+i],ctx.arms[y.b+i],edit,table): return false
  // Match the source prefix and suffix too. Another file-local change
  // could otherwise pass the parser check for same-length strings.
  returned=false

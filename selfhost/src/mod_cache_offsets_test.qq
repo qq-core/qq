@@ -324,6 +324,13 @@ test "only optional results can restore visited terminal reads":
  b="'\n  _: 0\nmain() uint: pick(\"a\") as uint\n"
  _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),false,true,1)
 
+test "a literal divisor still requires the same caller checks":
+ use pool=pool_new()
+ a,b=("width() uint: ","\nmain() uint: \"a\"[width()] as uint\n")
+ src=join3(&pool,a,"1/2",b)
+ _proof(src,join3(&pool,a,"1/3",b),true)
+ _proof(src,join3(&pool,a,"2/2",b),false)
+
 test "operator and literal changes preserve only matching caller checks":
  use pool=pool_new()
  a="width() uint: "
