@@ -90,7 +90,7 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
     binding=if t.binding.line!=0&&d.origin.line==0: t.binding else: src.binding
     if d.mutation!=src.mutation||d.binding.line==0||d.binding!=binding: continue
     if t.borrow.line==0||d.origin.line!=0: t.owner=SourceLoc{}
-  if t.conditional_close!=d.trace.conditional_close: continue
+  if t.conditional_close!=d.trace.conditional_close||t.partial_close!=d.trace.partial_close: continue
   // Named arguments can change which owner is reported first at this call.
   if t.conditional_close&&(t.owner.line==0||d.trace.binding!=t.owner): continue
   t.take=0

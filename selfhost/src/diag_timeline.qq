@@ -7,7 +7,7 @@ struct Trace:
  // The binding to check for a reassigned view or a conditional close.
  binding SourceLoc
  take uint
- conditional_close bool
+ conditional_close,partial_close bool
 
 pkg parameter(sm const *Sema,fid,slot uint) SourceLoc:
  if fid>=sm.fns.len: return SourceLoc{}
@@ -80,6 +80,7 @@ _advice(d const *Diag,t const *Trace,at SourceLoc) str:
   if d.close_help==CloseHelp.container: return "leave cleanup to the container, or remove the whole element outside iteration and let it close at scope exit"
   if d.close_help==CloseHelp.borrowed: return "remove the close here and let the owner handle cleanup"
   if t.take!=0&&d.suggest_end!=0: return ""
+  if t.partial_close&&d.origin.line==0: return "leave the fields live so the owner can close them together"
   if t.conditional_close: return "leave the value live on every path through the helper and let the caller close it after its last use"
   if t.ended.line!=0: return "close this value once on each path, after its last use"
   if t.cleanup.line!=0&&t.moved.line!=0:
@@ -179,8 +180,16 @@ pkg human_mapped(ctx const *Ctx,i uint,sb *Buf,sites const *SourceLoc[4],root st
  events=_events(&ctx.diags[i])
  _human(ctx,i,sb,&events,sites,root)
 
-pkg close_reason(owner,field str) Buf uses alloc:
- f"This call closes '{owner}.{field}'. Leave it live for cleanup of '{owner}'."
+pkg implicit_close(ctx *Ctx,at SourceLoc,owner,path str,loc SourceLoc) uses alloc mem io:
+ ctx.errs++
+ if ctx.silent: return
+ d=Diag{code="E123" file=at.file line=at.line col=at.col trace=Trace{partial_close=true}}
+ d.msg=pool.join3(&ctx.sp,"cannot implicitly close '",owner,"' with a closed field")
+ if loc.line!=0:
+  note=f"This call closes '{owner}{path}'. Leave it live for cleanup of '{owner}'."
+  d.origin=loc
+  d.origin_reason=ctx.sp.take(&note)
+ append_error(ctx,d)
 
 pkg report(ctx *Ctx,code str,at SourceLoc,msg str,trace Trace,mutation,binding ?SourceLoc) uses alloc mem io:
  ctx.errs++

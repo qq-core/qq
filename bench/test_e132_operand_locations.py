@@ -198,13 +198,11 @@ CUTOVER_CALLS = {
     "later_named_pair": 8, "nonadjacent_named_pair": 8, "literal_slot_before_pair": 8,
     "omitted_default_with_unique_pair": 8,
     "ambiguous_pair": 7, "two_repeated_addresses": 9, "explicit_computed_operand": 6,
+    "named_mutable_slot": 4, "implicit_scalar_field": 4, "interleaved_literal": 6, "omitted_computed_default": 6,
 }
 
 
-BOTH_CUTOVER = {"named_mutable_slot": 4, "implicit_scalar_field": 4, "interleaved_literal": 6, "omitted_computed_default": 6}
-
-
-def check(driver, directory, case, selfhost=False):
+def check(driver, directory, case):
     filename = "main.qq"
     (directory / filename).write_text(case.source, encoding="utf-8")
 
@@ -243,7 +241,7 @@ def check(driver, directory, case, selfhost=False):
         timeline = timeline[1:]
     if not (timeline == tail):
         raise AssertionError((case.name, timeline, tail))
-    call = BOTH_CUTOVER.get(case.name) or (selfhost and CUTOVER_CALLS.get(case.name))
+    call = CUTOVER_CALLS.get(case.name)
     if call:
         cut = run("--json", "--safety-cfg-cutover")
         data = json.loads(cut.stdout)
@@ -287,7 +285,7 @@ def main():
         folder = Path(temp)
         for driver in (args.qqc.resolve(), args.qq.resolve()):
             for case in CASES:
-                check(driver, folder, case, driver == args.qq.resolve())
+                check(driver, folder, case)
     print(f"PASS {len(CASES)} E132 location and repair cases in both compilers")
 
 

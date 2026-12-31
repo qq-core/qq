@@ -14,6 +14,7 @@ pub(crate) struct Timeline {
     pub conflict: Option<Span>,
     pub edit: Option<Span>,
     pub conditional_close: bool,
+    pub partial_close: bool,
 }
 
 // CFG sites can be zero-width even when the source operand covers an identifier.
@@ -116,6 +117,7 @@ impl Timeline {
         // A checked replacement already has a more specific suggestion.
         let help = match d.code {
             "E123" if self.edit.is_some() && d.hint.is_some() => None,
+            "E123" if self.partial_close && d.origin.is_none() => Some("leave the fields live so the owner can close them together"),
             "E123" if self.conditional_close => Some("leave the value live on every path through the helper and let the caller close it after its last use"),
             "E123" if end.is_some() => Some("close this value once on each path, after its last use"),
             "E123" if cleanup.is_some() && moved.is_some() => {
@@ -187,7 +189,7 @@ impl Timeline {
 
     // Named arguments can make two checkers report different owners at the same call.
     pub(crate) fn matches_close(&self, graph: &Self) -> bool {
-        if self.conflict.is_some() { return false; }
+        if self.conflict.is_some() || self.partial_close != graph.partial_close { return false; }
         self.conditional_close == graph.conditional_close && (!self.conditional_close
             || self.binding.zip(graph.owner).is_some_and(|(a, b)| same_site(a, b)))
     }

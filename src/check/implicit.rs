@@ -376,10 +376,11 @@ impl Checker<'_> {
             self.drops.implicit.owners[idx].method = Some(method);
         }
         if self.partial_drop(st, v, "", ty) || (self.explicit_close(ty) && st.closed_paths.keys().any(|(p, _)| *p == v)) {
-            let count = self.diags.items.len();
-            self.emit_e123(sc, id, span, format!("cannot implicitly close '{}' with a closed field", sc.name_of(v)));
-            if self.diags.items.len() > count {
-                self.diags.items.last_mut().unwrap().origin = e123::close_site(sc, st, v);
+            let msg = format!("cannot implicitly close '{}' with a closed field", sc.name_of(v));
+            if let Some(i) = self.emit_traced(sc, id, span, msg) {
+                let row = &mut self.diags.items[i];
+                row.origin = e123::close_site(sc, st, v);
+                if let Some(t) = &mut row.timeline { t.partial_close = true; }
             }
         }
         self.check_cleanup_borrow(arena, sc, st, v, ty, id, span, sum, true);

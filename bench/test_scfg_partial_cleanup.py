@@ -112,12 +112,19 @@ def main():
             actual = Counter((d["line"], d["col"], d["binding"]["line"], d["mutation"]["line"]) for d in rows)
             if actual != Counter(sites):
                 raise AssertionError((name, actual, sites))
-            if name in ("shared_exit_cleanup", "shared_return_cleanup"):
+            if name in ("m3a_closed_field_use", "shared_exit_cleanup", "shared_return_cleanup"):
                 reports = [rows] + [json.loads(run(binary, path.parent, path.name, "--json").stdout)["errors"]
                                     for binary in compilers]
-                want = Counter((f"cannot implicitly close '{owner}' with a closed field",
-                                (("owner_created", 5, col), ("conflict_op", line, 2)))
-                               for owner, col, line in (("arg", 8, 6), ("other", 12, 7)))
+                if name == "m3a_closed_field_use":
+                    want = Counter([("double-close of a field during cleanup of 'x'",
+                                     (("owner_created", 7, 2), ("conflict_op", 8, 2), ("deferred_cleanup", 7, 2)))])
+                    for (row,) in reports:
+                        if "let the scheduled cleanup run" not in row.get("help", ""):
+                            raise AssertionError((name, row))
+                else:
+                    want = Counter((f"cannot implicitly close '{owner}' with a closed field",
+                                    (("owner_created", 5, col), ("conflict_op", line, 2)))
+                                   for owner, col, line in (("arg", 8, 6), ("other", 12, 7)))
                 for report in reports:
                     events = Counter((row["msg"], tuple((e["kind"], e["line"], e["col"]) for e in row["timeline"]))
                                      for row in report)

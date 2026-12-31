@@ -28,7 +28,7 @@ pub(super) fn close_site(sc: &SCtx, st: &State, owner: VarId) -> Option<EffectOr
 
 impl Checker<'_> {
     // A more specific error on this call can already have claimed its diagnostic.
-    fn emit_traced(&mut self, sc: &mut SCtx, id: ExprId, span: Span, msg: String) -> Option<usize> {
+    pub(super) fn emit_traced(&mut self, sc: &mut SCtx, id: ExprId, span: Span, msg: String) -> Option<usize> {
         let next = self.diags.items.len();
         self.emit_e123(sc, id, span, msg);
         (self.diags.items.len() > next).then_some(next)

@@ -124,18 +124,18 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
     let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span == at && o.place == SC_NO && o.target >= 2)?;
     let arena = &c.program.arena;
     let (Expr::Call { args, .. }, _) = arena.exprs.get(op.origin_expr as usize)? else { return None };
-    let mut written = super::super::args::actual_args(c, op.origin_expr).take(args.len()).enumerate()
-        .filter(|(_, a)| !crate::check::safety_alias::literal(arena, a.expr));
-    let ((i, a), (j, b)) = (written.next()?, written.next()?);
+    let (i, j) = if op.target == 2 { (0, 1) }
+        else { crate::check::collect::Checker::direct_pair(arena, args, &c.expr_res, |id, _| is_scalar_ty(c, c.ty_of(id)))? };
+    let mut written = super::super::args::actual_args(c, op.origin_expr).take(args.len());
+    let (a, b) = (written.nth(i)?, written.nth(j - i - 1)?);
     // Two const reads can conflict with a separate global write in the callee.
     let ExprRes::Fn(fid) = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
     let f = c.fns.get(fid.0 as usize)?;
-    if written.next().is_some() || ![f.params.get(a.param?)?, f.params.get(b.param?)?].iter().any(|p| matches!(c.types.get(p.1), Ty::Ptr { is_const: false, .. })) {
+    if ![f.params.get(a.param?)?, f.params.get(b.param?)?].iter().any(|p| matches!(c.types.get(p.1), Ty::Ptr { is_const: false, .. })) {
         return None;
     }
     let address = |i: usize, id: ExprId| {
-        let (Expr::AddrOf(base), span) = arena.get_expr(id) else { return None };
-        if op.target > 2 && !(is_scalar_ty(c, c.ty_of(*base)) && matches!(c.expr_res.get(base), Some(ExprRes::Local(_)))) { return None; }
+        let (Expr::AddrOf(_), span) = arena.get_expr(id) else { return None };
         let dst = *cfg.values.get(op.aux as usize + i)?;
         let o = cfg.ops.iter().find(|o| o.kind == SC_BORROW && o.origin_expr == id.0 && o.dst == dst)?;
         // Packed keys lose index and dereference identity. Only compare complete field paths.
@@ -246,6 +246,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         events.borrow = element_borrow(c, cfg, owner, d.invalidation);
         events.conflict = Some(site);
         events.cleanup = managed(c, cfg, owner);
+        events.partial_close = events.cleanup.is_none();
         return;
     }
     if view || matches!(d.kind, DIAG_RESERVED_CALL | DIAG_ALIAS_MUT) {

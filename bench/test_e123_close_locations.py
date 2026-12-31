@@ -14,6 +14,7 @@ HANDLE = """struct Handle: n uint
 Handle.close(): _=n
 """
 PAIR = HANDLE + "struct Pair: a,b Handle\n"
+FIELDS = "leave the fields live so the owner can close them together"
 IMPLICIT = "cannot implicitly close '{}' with a closed field"
 
 
@@ -368,6 +369,11 @@ def check(compiler, folder, name, source, expected, *, plain=False, cutover=Fals
             if Path(origin["file"]).resolve() != path or origin.get("chain"):
                 raise AssertionError((compiler, name, item))
             origin = (origin["line"], origin["col"], origin["reason"])
+        if item["msg"].startswith("cannot implicitly close '") and item["msg"].endswith("with a closed field"):
+            if item.get("help") != (None if origin else FIELDS):
+                raise AssertionError((compiler, name, item))
+        elif item.get("help") == FIELDS:
+            raise AssertionError((compiler, name, item))
         rows.append((item["line"], item["col"], item["code"], item["msg"], origin))
     # The cutover solver tracks possible closes. Only the ordinary checker
     # proves which field remains closed on every cleanup path.
@@ -389,6 +395,9 @@ def check(compiler, folder, name, source, expected, *, plain=False, cutover=Fals
         proc = run()
         output = proc.stdout + proc.stderr
         if proc.returncode != 1:
+            raise AssertionError((compiler, name, output))
+        count = sum(item.get("help") == FIELDS for item in result["errors"])
+        if output.count("help: " + FIELDS) != count:
             raise AssertionError((compiler, name, output))
         for line, col, code, msg, origin in expected:
             if f":{line}:{col}: error[{code}]: {msg}" not in output:
@@ -415,7 +424,7 @@ if __name__ == "__main__":
         ordinary = CASES + MANAGED_MOVES + REPAIRS + MANAGED_REPAIRS
         for cutover, group in ((False, ordinary), (True, CUTOVER_CASES + RESETS)):
             for case in group:
-                plain = bool(case[2]) if cutover else any(row[4] for row in case[2])
+                plain = bool(case[2])
                 stage0 = check(options.qqc.resolve(), folder, *case, cutover=cutover, plain=plain)
                 selfhost = check(options.qq.resolve(), folder, *case, cutover=cutover, plain=plain)
                 if stage0 != selfhost:

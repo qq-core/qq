@@ -327,14 +327,9 @@ _e123_close_site(sc *SCtx, st *State, vid uint) (str,SourceLoc):
 _check_whole(sc *SCtx, st *State, v uint) uses alloc mem io:
  ld=sc.dl.loc_info[v]
  if !partial_drop(sc,st,v,"",ld.ty) || !set_has_add(&sc.seen_e123,v|(1<<26)): return
- nm=lname(sc,v); ctx=sc.sm.ctx
- msg=trust { pool.join3(&ctx.sp,"cannot implicitly close '",nm,"' with a closed field") }
  path,loc=_e123_close_site(sc,st,v)
- if loc.line==0: err_code(ctx,"E123",ld.fi,ld.ln,ld.col,msg)
- else:
-  note=diag_timeline.close_reason(nm,path[1..])
-  reason=ctx.sp.take(&note)
-  err_fix_at(ctx,"E123",ld.fi,ld.ln,ld.col,msg,FX_NONE,0,"",origin=loc,origin_reason=reason)
+ name=lname(sc,v)
+ diag_timeline.implicit_close(sc.sm.ctx,SourceLoc{ld.fi ld.ln ld.col},name,path,loc)
 
 note_replace(sc *SCtx, sid, slot, lid uint, st *State) uses alloc mem io:
  if sc.dl.pointees.len>0: _=sc.dl.pointees.remove(lid)

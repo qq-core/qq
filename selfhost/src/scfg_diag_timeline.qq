@@ -304,6 +304,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
     t.borrow=_element_borrow(sm,cfg,key,d.invalidation)
     t.conflict=site
     t.cleanup=_managed(sm,cfg,key)
+    t.partial_close=t.cleanup.line==0
     return t
  if view||(kind in SC_DIAG_RESERVED_CALL,SC_DIAG_ALIAS_MUT):
   if b=binding: if b!=at: t.borrow=b
