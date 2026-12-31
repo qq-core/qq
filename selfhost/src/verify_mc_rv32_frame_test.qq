@@ -1,0 +1,176 @@
+import rv_common.*
+import std/bytes
+import verify_mc_rv32: verify_raw
+
+_check(a *Asm,fail_at uint=~0) uses alloc mem:
+ assert(!a.overflow)
+ data=bytes.u32_le_view(a.words[..])
+ r=verify_raw(data,data.len)
+ if fail_at==~0: assert(r.ok)
+ else: assert(!r.ok&&r.err_off==fail_at*4)
+
+_size(a *Asm,n uint) uses alloc:
+ hi,lo=split12(n as int)
+ a.lui(T6,hi as uint)
+ a.addi(T6,T6,lo)
+
+_frame(a *Asm) uses alloc:
+ a.sub(SP,SP,T6)
+ a.add(T6,SP,T6)
+ a.sw(RA,T6,-4)
+ a.lw(RA,T6,-4)
+ a.mv(SP,T6)
+
+test "RV32 wide frames use aligned positive sizes with a signed low part":
+ for n in [2032,2048,4096,4112,4120,MAX_FRAME,1 <<31]:
+  use a=asm_new(false,16)
+  if n==4096: a.li(T6,n)
+  else: _size(&a,n)
+  at=a.pos()
+  _frame(&a)
+  a.ret()
+  if n==2032||n==4120||n==(1 <<31): _check(&a,at)
+  else: _check(&a)
+
+test "RV32 frame size must agree on every incoming path":
+ for short in [false,true]:
+  for n in [4096,8192]:
+   use a=asm_new(false,16)
+   a.short_br=short
+   a.li(T6,n)
+   j=a.b_fwd(BR_EQ,A0,ZERO)
+   _size(&a,4096)
+   a.patch_j_here(j)
+   at=a.pos()
+   _frame(&a)
+   a.ret()
+   if n==4096: _check(&a)
+   else: _check(&a,at)
+
+test "RV32 partial size calculations need the high part on both paths":
+ use a=asm_new(false,16)
+ a.short_br=true
+ j=a.b_fwd(BR_EQ,A0,ZERO)
+ a.lui(T6,4096)
+ a.patch_j_here(j)
+ a.addi(T6,T6,-2048)
+ at=a.pos()
+ _frame(&a)
+ a.ret()
+ _check(&a,at)
+
+test "RV32 frame setup supersedes different incoming constants":
+ use a=asm_new(false,16)
+ a.li(T6,4096)
+ j=a.b_fwd(BR_EQ,A0,ZERO)
+ a.li(T6,8192)
+ a.patch_j_here(j)
+ _size(&a,2048)
+ _frame(&a)
+ a.ret()
+ _check(&a)
+
+test "RV32 calls and writes discard the prior frame size":
+ for kind..4:
+  use a=asm_new(false,24)
+  skip=a.j_fwd()
+  callee=a.pos()
+  a.ret()
+  a.patch_j_here(skip)
+  a.addi(SP,SP,-16)
+  a.sw(RA,SP,12)
+  _size(&a,4096)
+  if kind==0: a.call_pos(callee)
+  elif kind==1: a.jalr(RA,A0,0)
+  elif kind==2: a.lw(T6,A0,0)
+  else: a.add(T6,A0,A1)
+  j=a.j_fwd()
+  _size(&a,4096)
+  a.patch_j_here(j)
+  at=a.pos()
+  _frame(&a)
+  a.lw(RA,SP,12)
+  a.addi(SP,SP,16)
+  a.ret()
+  _check(&a,at)
+
+test "RV32 stack addition needs a scalar offset and produces an address":
+ for offset in [false,true]:
+  use a=asm_new(false,8)
+  a.addi(SP,SP,-16)
+  if offset: a.li(T6,16)
+  else: a.mv(T6,SP)
+  at=a.pos()
+  a.add(T6,SP,T6)
+  a.addi(SP,T6,if offset: 0 else: 16)
+  a.ret()
+  if offset: _check(&a)
+  else: _check(&a,at)
+
+test "RV32 wide and narrow adjustments share one frame limit":
+ for n in [MAX_FRAME-4096,MAX_FRAME-4080,MAX_FRAME]:
+  use a=asm_new(false,16)
+  a.mv(A0,SP)
+  _size(&a,n)
+  a.sub(SP,SP,T6)
+  a.add(T6,SP,T6)
+  if n!=MAX_FRAME: _size(&a,4096)
+  at=a.pos()
+  if n==MAX_FRAME: a.addi(SP,SP,-16)
+  else:
+   a.sub(SP,SP,T6)
+   a.add(T6,SP,T6)
+  a.mv(SP,A0)
+  a.ret()
+  if n==MAX_FRAME-4096: _check(&a)
+  else: _check(&a,at)
+
+test "RV32 frame addresses must fit the target offset range":
+ for n in [MAX_FRAME,MAX_FRAME+16,1 <<31]:
+  use a=asm_new(false,8)
+  a.li(T6,n)
+  at=a.pos()
+  a.add(T6,SP,T6)
+  a.ret()
+  if n==MAX_FRAME: _check(&a)
+  else: _check(&a,at)
+ for delta in [0,16]:
+  use a=asm_new(false,8)
+  a.addi(SP,SP,-16)
+  a.li(T6,(0-(MAX_FRAME as int)+16-(delta as int)) as uint)
+  at=a.pos()
+  a.add(T6,SP,T6)
+  a.addi(SP,SP,16)
+  a.ret()
+  if delta==0: _check(&a)
+  else: _check(&a,at)
+
+test "RV32 stack restores keep every live save inside the frame":
+ for amount in [16,32]:
+  use a=asm_new(false,16)
+  a.addi(SP,SP,-48)
+  a.sw(RA,SP,44)
+  a.sw(S1,SP,16)
+  a.li(T6,amount)
+  a.add(T6,SP,T6)
+  at=a.pos()
+  a.mv(SP,T6)
+  a.addi(SP,SP,-(amount as int))
+  a.lw(S1,SP,16)
+  a.addi(SP,SP,32)
+  a.lw(RA,SP,12)
+  a.addi(SP,SP,16)
+  a.ret()
+  if amount==16: _check(&a)
+  else: _check(&a,at)
+
+test "RV32 stack adjustments cannot pass the entry pointer":
+ use a=asm_new(false,8)
+ a.addi(SP,SP,-16)
+ a.li(T6,32)
+ a.add(T6,SP,T6)
+ at=a.pos()
+ a.mv(SP,T6)
+ a.addi(SP,SP,-16)
+ a.ret()
+ _check(&a,at)
