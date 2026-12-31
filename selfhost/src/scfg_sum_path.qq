@@ -1,6 +1,6 @@
 /// Field-mask, receiver-storage, param-0, and bounded store-path helpers for Safety CFG summaries.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*
-import scfg_sum_storage; import owned; import safety_util; import std/vec; import scfg_slots.*; import scfg_string_fields
+import owned;import safety_util;import std/vec;import scfg_slots.*;import scfg_string_fields
 import scfg_store_order;import safety_flags;import scfg_sum_stability;import scfg_sum_field_writes
 
 pkg struct SumMask:
@@ -474,8 +474,3 @@ pkg cast_payload_type(sm *Sema, inner,target uint) uint:
   elem=sm.tys[ty].a
   if is_view_ty(sm,elem) || is_owns_ty(sm,elem): return ty
  target
-
-pkg memcpy_copies_views(w *SumWalk,dst SumMask,dst_eid,src_eid,count uint) bool:
- scfg_sum_storage.memcpy_copies_views(w,dst,dst_eid,src_eid,count)
-
-pkg detach_buffer(w *SumWalk): scfg_sum_storage.detach_buffer(w)

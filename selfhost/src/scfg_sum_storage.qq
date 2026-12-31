@@ -209,18 +209,12 @@ _scalar_slice_copy(sm *Sema,src,count uint) bool:
 _copy_length(sm *Sema,e,input uint) bool:
  local_ident(sm,scfg_ir.slice_field_base(sm,e,RK_SLICE_LEN))==input
 
-// The pointer and length must come from the same local string.
-_string_source(sm *Sema,src,count uint) uint:
- base=scfg_ir.slice_field_base(sm,src,RK_SLICE_PTR);v=local_ident(sm,base)
- if v!=NO&&sm.einfo[base].ty==T_STR&&_copy_length(sm,count,v): return v
- NO
-
 // Keep the arena loan when the reservation, copy and output cover one string.
-_arena_string_copy(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dest,src,count uint) bool:
+_arena_string_copy(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dest,s uint) bool:
  sm=w.sm;f=sm.fns[w.fid]
  if dst.b!=0||dst.a!=1||dst.high.start!=dst.high.end||dst.globals.start!=dst.globals.end: return false
  if f.recv==NO||f.ret!=T_STR||f.fallible||f.body_n<2: return false
- p=local_ident(sm,dest);s=_string_source(sm,src,count)
+ p=local_ident(sm,dest)
  if p==NO||p<f.par_n||s>=f.par_n: return false
  ty=sm.einfo[dest].ty
  if !_byte_ptr(sm,ty)||sm.tys[ty].flag: return false
@@ -246,9 +240,11 @@ pkg memcpy_copies_views(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dst_e
  sm=w.sm
  // Preserve lifetime edges for descriptor bytes carried through scalar storage.
  if w.const_validation&&_scalar_slice_copy(sm,src_eid,count): return false
- if _arena_string_copy(w,dst,dst_eid,src_eid,count): return false
  if !_scalar_storage_dst(sm,dst_eid):
-  if _string_source(sm,src_eid,count)!=NO&&_returned_byte_storage(sm,w.fid,dst_eid): return false
+  // Reservation and returned storage both require the pointer and length of one local string.
+  base=scfg_ir.slice_field_base(sm,src_eid,RK_SLICE_PTR);input=local_ident(sm,base)
+  if input!=NO&&sm.einfo[base].ty==T_STR&&_copy_length(sm,count,input):
+   if _arena_string_copy(w,dst,dst_eid,input)||_returned_byte_storage(sm,w.fid,dst_eid): return false
   return w.const_validation||!local_bytes(sm,w.fid,dst_eid,src_eid)
  cur=src_eid
  for _..16:

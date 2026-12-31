@@ -6,6 +6,7 @@ import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; impor
 import scfg_sum_match;import scfg_scalar_projection
 import scfg_sum_cleanup;import scfg_indirect
 import validate_const
+import scfg_sum_storage: memcpy_copies_views,detach_buffer
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
  if m.globals.end!=0: scfg_return_globals.record(w,m.globals)
