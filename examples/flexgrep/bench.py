@@ -27,6 +27,16 @@ def check(result: subprocess.CompletedProcess, expected: tuple[bytes, bytes]) ->
         raise RuntimeError(f"{result.args[0]} returned different records for {result.args[1:]}")
 
 
+def check_arguments(binary: pathlib.Path, root: pathlib.Path) -> None:
+    (root / "-i").write_bytes(b"prefix --help\n")
+    result = subprocess.run([binary, "--", "--help", "-i"], cwd=root, capture_output=True)
+    check(result, (b"-i:1:8:prefix --help\n",
+                   b"flexgrep: files=1 matches=1 skipped_binary=0 skipped_large=0 errors=0\n"))
+    result = subprocess.run([binary, "", "corpus"], cwd=root, capture_output=True)
+    if (result.returncode, result.stdout, result.stderr) != (2, b"", b"flexgrep: PATTERN is required\n"):
+        raise RuntimeError("an empty pattern must be rejected before searching any paths")
+
+
 def memory(cwd, commands, expected):
     bench = pathlib.Path(__file__).resolve().parent.parent.parent / "bench"
     if sys.platform != "linux" or sys.version_info < (3, 11) or not (bench / "apps/flagship.py").is_file():
@@ -60,6 +70,7 @@ def main() -> int:
         root = pathlib.Path(temp)
         corpus = root / "corpus"
         corpus.mkdir()
+        check_arguments(binary, root)
         file_count = 64
         lines_per_file = 4096
         expected_counts, expected_regex, expected_files = [], [], []

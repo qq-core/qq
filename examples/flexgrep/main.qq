@@ -17,7 +17,7 @@ const DEFAULT_MAX_BYTES uint=16 * 1024 * 1024
 struct RunStats: files,matches,skipped_binary,skipped_large,errors uint
 
 usage() uses io:
- puts("usage: flexgrep [--regex] [-i] [-c] [-l] [--max-bytes N] PATTERN [PATH ...]")
+ puts("usage: flexgrep [--regex] [-i] [-c] [-l] [--max-bytes N] [--] PATTERN [PATH ...]")
  puts("  By default, print each matching line once as path:line:column:text.")
  puts("  The column marks the first match. The first byte is column 1.")
  puts("  Search each directory in lexicographic order.")
@@ -98,30 +98,33 @@ _search(root str,scan Fn(str,str) void uses io alloc)!io uses io alloc:
   if entries.kind(i)==fs.PK_FILE: scan(entries.name(i),entries.relative(i))
 
 main() int uses io alloc:
- if args_len()<2 {usage();return 2}
+ n=args_len()
+ if n<2 {usage();return 2}
  regex_mode=false;fold=false;count=false;files_mode=false
- limit=DEFAULT_MAX_BYTES;pattern=""
- paths=vec.new<str>()
+ limit=DEFAULT_MAX_BYTES;options=true
+ supplied ?str=none;paths=vec.new<str>()
  i=1
- while i<args_len():
-  a=arg(i)
-  if a=="--help"||a=="-h" {usage();return 0}
-  if a=="--regex"||a=="-E" {regex_mode=true;i++;continue}
-  if a=="--ignore-case"||a=="-i" {fold=true;i++;continue}
-  if a=="--count"||a=="-c" {count=true;i++;continue}
-  if a=="--files-with-matches"||a=="-l" {files_mode=true;i++;continue}
-  if a=="--max-bytes":
-   if i+1>=args_len() {eputs("flexgrep: --max-bytes requires N");return 2}
-   limit=str.parse_u64(arg(i+1)) !_: {eputs("flexgrep: --max-bytes must be an unsigned integer");return 2}
-   i+=2;continue
-  if str.starts_with(a,"--max-bytes="):
-   limit=str.parse_u64(a[12..]) !_: {eputs("flexgrep: --max-bytes must be an unsigned integer");return 2}
-   i++;continue
-  if pattern.len==0: pattern=a else: paths.push(a)
-  i++
+ while i<n:
+  a=arg(i);i++
+  if options:
+   if a=="--" {options=false;continue}
+   if a=="--help"||a=="-h" {usage();return 0}
+   if a=="--regex"||a=="-E" {regex_mode=true;continue}
+   if a=="--ignore-case"||a=="-i" {fold=true;continue}
+   if a=="--count"||a=="-c" {count=true;continue}
+   if a=="--files-with-matches"||a=="-l" {files_mode=true;continue}
+   size=str.strip_prefix_opt(a,"--max-bytes=")
+   if a=="--max-bytes":
+    if i==n {eputs("flexgrep: --max-bytes requires N");return 2}
+    size=arg(i);i++
+   if value=size:
+    limit=str.parse_u64(value) !badint: {eputs("flexgrep: --max-bytes must be an unsigned integer");return 2}
+    continue
+  if supplied==none: supplied=a else: paths.push(a)
+ pattern=supplied ??""
  if pattern.len==0 {eputs("flexgrep: PATTERN is required");return 2}
- out=str.buf_new();stats=RunStats{}
  if paths.len==0: paths.push(".")
+ out=str.buf_new();stats=RunStats{}
  if regex_mode:
   pat_buf=if fold: str.buf_from(f"(?i){pattern}") else: str.buf_from(pattern)
   rx=regex.compile(pat_buf) !badregex: {eputs("flexgrep: invalid regular expression");return 2}
