@@ -66,6 +66,16 @@ def verify(compiler, root):
         if [m["file"] for m in mods] != paths or mods[0]["ifaces"][0]["methods"][0]["line"] != 3:
             raise AssertionError((compiler, flags, mods))
 
+    # Separate methods from grouped parameters and from the optional source line.
+    source = root / "methods.qq"
+    source.write_text("iface Reader:\n read(start, count uint) uint uses io\n stop()\n")
+    expected = "iface Reader: read(start, count) uint uses io; stop()"
+    for flags in ((), ("--no-deps",)):
+        for suffix, opts in (("", ()), (":1", ("--lines",))):
+            lines = run(compiler, root, source.name, *flags, *opts).splitlines()
+            if lines != [source.name, expected + suffix]:
+                raise AssertionError((compiler, flags, lines))
+
     def sig(name, label):
         return f"{name}<T>(f {label}, x T) uint"
 

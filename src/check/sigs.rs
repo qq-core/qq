@@ -146,14 +146,23 @@ impl Checked {
             }
             Decl::Iface { name, .. } => {
                 let ii = self.types.ifaces.iter().find(|i| i.module == mi && i.name == *name)?;
-                let ms: Vec<_> = ii.methods.iter().map(|im| {
-                    let ps = fmt_names(im.params.iter().map(|(n, t)| named(n, self.types.display(*t))), false, true);
-                    let mut s = if im.ret == self.types.void { format!("{}({})", im.name, ps) }
-                        else { format!("{}({}) {}", im.name, ps, grouped_result(self.types.display(im.ret))) };
-                    if !im.effects.is_empty() { s.push_str(&format!(" uses {}", im.effects.format())); }
-                    s
-                }).collect();
-                Some(format!("iface {name} {{{}}}", ms.join(", ")))
+                let mut text = format!("iface {name}");
+                for (i, im) in ii.methods.iter().enumerate() {
+                    text.push_str(if i == 0 { ": " } else { "; " });
+                    text.push_str(&im.name);
+                    text.push('(');
+                    text.push_str(&fmt_names(im.params.iter().map(|(n, t)| named(n, self.types.display(*t))), false, true));
+                    text.push(')');
+                    if im.ret != self.types.void {
+                        text.push(' ');
+                        text.push_str(&grouped_result(self.types.display(im.ret)));
+                    }
+                    if !im.effects.is_empty() {
+                        text.push_str(" uses ");
+                        text.push_str(&im.effects.format());
+                    }
+                }
+                Some(text)
             }
             Decl::ExternFn { name, .. } => {
                 let ex = self.externs.iter().find(|e| e.module == mi && e.name == *name)?;
