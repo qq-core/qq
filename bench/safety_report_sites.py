@@ -239,7 +239,7 @@ write(m *map.Map<uint,uint>) ?*uint: m.get_mut(7)
 """)
     require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
-    require(sites == {"map.Map._find", "map.Map.get", "map.Map.get_ref", "map.Map.get_mut"}, sites)
+    require(sites == {"map.Map._find", "map.Map.get", "_core_unsafe.empty"}, sites)
     d = report("import std/map\ncopy(m const *map.Map<str,uint>,k str) ?uint: m.get(k)\n")
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     require("mem.Uninit.as_const_ptr" not in sites, sites)

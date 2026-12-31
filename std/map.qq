@@ -257,21 +257,23 @@ pkg Map<K,V>.rebuild(nc uint) uses alloc mem: table.grow<Map<K,V>,K,V>(self,nc)
 Map<K,V>.spare() uint: cap-(cap>>3)-fill
 /// Ensures space for at least `extra` additional entries without rehashing.
 Map<K,V>.reserve(extra uint) uses alloc: if extra>spare(): table.reserve(self,extra,3)
-Map<K,V>._find(key K) uint:
+// Index lookups return U64_MAX on a miss. Borrowing lookups return a live value pointer or null.
+Map<K,V>._find<R>(key K) R:
  if K.has_close: comptime_error("Map lookup requires a non-owning key type")
- if len==0: return U64_MAX
- c=ctrl;sl=slots;gmask=(cap>>3)-1
+ if len==0: return if R.is_int: U64_MAX else: storage.empty<V>()
+ gmask=(cap>>3)-1
  h=if K.kind=="str": trust {if keyed: sip13_raw(seed,k1,key.ptr,key.len) else: hash_bytes(key.ptr,key.len,seed)}
  else: scalar_hash<K>(key,seed,k1,keyed)
  tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
  while true:
-  w=trust {c[g]};em=swar_eq(w,tpat)
+  w=trust {ctrl[g]};em=swar_eq(w,tpat)
   while em!=0:
    // A candidate has the live bit set. The tag alone cannot establish key equality.
-   idx=(g<<3)+(ctz(em)>>3);akp=trust {sl+idx*map_iter.Slot<K,V>.size}.key.view_live()
-   if (if K.kind=="str": *akp==key else: scalar_eq<K>(*akp,key)): return idx
+   idx=(g<<3)+(ctz(em)>>3);sp=trust {slots+idx*map_iter.Slot<K,V>.size};akp=sp.key.view_live()
+   if (if K.kind=="str": *akp==key else: scalar_eq<K>(*akp,key)):
+    return if R.is_int: idx else: trust {sp.val.borrow_live()}
    em&=em-1
-  if swar_empty(w)!=0: return U64_MAX
+  if swar_empty(w)!=0: return if R.is_int: U64_MAX else: storage.empty<V>()
   g=(g+1)&gmask
 Map<K,V>._set_slow(key K,val V) uses alloc:
  r=trust {table.insert<Map<K,V>,K,V>(self,key)};slot=trust { &slots[r>>1].val}
@@ -406,16 +408,18 @@ Map<K,V>.get(key K) ?V:
    if swar_empty(w)!=0: return none
    g=(g+1)&gmask
 /// Borrows the value for `key`, or returns `none` if absent.
-Map<K,V>.get_ref(key K) ?const *V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.view_live()}}
+Map<K,V>.get_ref(key K) ?const *V:
+ v=_find<*V>(key);if (v as uint)==0: none else: v as const *V
 /// Mutably borrows the value for `key`, or returns `none` if absent.
-Map<K,V>.get_mut(key K) ?*V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.borrow_live()}}
+Map<K,V>.get_mut(key K) ?*V:
+ v=_find<*V>(key);if (v as uint)==0: none else: v
 /// Returns `true` if `key` is present in the map.
-Map<K,V>.has(key K) bool: _find(key)!=U64_MAX
+Map<K,V>.has(key K) bool: _find<uint>(key)!=U64_MAX
 /// Removes `key` if present, drops its value and returns whether the entry existed.
 Map<K,V>.remove(key K) bool:
  if K.has_close: comptime_error("Map.remove requires a non-owning key type")
  if len==0: return false
- idx=_find(key);if idx==U64_MAX: return false
+ idx=_find<uint>(key);if idx==U64_MAX: return false
  if V.has_close: trust { &slots[idx].val}.drop_live()
  p=trust {&ctrl[idx>>3]};w=*p;sh=(idx&7)<<3
  v=w&(~(0xff<<sh))

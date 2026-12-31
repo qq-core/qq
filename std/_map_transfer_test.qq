@@ -332,3 +332,24 @@ test "cloning padded map values preserves a wrapped entry across a deletion":
   for i,k in keys if i!=1:
    p=c.get_ref(k) else trap()
    assert(p.tag==(k as byte)&&p.start==k+11&&p.end==k+22&&p.kind==3)
+
+test "an empty optional value keeps its map entry live":
+ for i..3: _closed[i]=0
+ m=map.new_fast<uint,?_Entry>()
+ m.set(3,none)
+ p=m.get_mut(3) else trap()
+ assert(opt.replace(p,_entry(0))==none)
+ m.reserve(50)
+ q=m.get_mut(3) else trap()
+ old=opt.replace(q,_entry(1)) else trap()
+ assert(old.id==0&&_closed[0]==0)
+ moved=opt.take(q) else trap()
+ assert(moved.id==1&&_closed[1]==0)
+ r=m.get_ref(3) else trap()
+ assert(*r==none&&m.len==1)
+ assert(m.remove(3)&&m.get_mut(3)==none&&m.get_ref(3)==none)
+ m.set(3,_entry(2))
+ m.close()
+ assert(_closed[0]==0&&_closed[1]==0&&_closed[2]==1)
+ old.close();moved.close()
+ assert(_closed[0]==1&&_closed[1]==1)
