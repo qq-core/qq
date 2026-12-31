@@ -119,6 +119,30 @@ def check(compiler, root):
 
     # The same recursive source changes position, symbol number, self share and raw count.
     a, b = capture(10, False), capture(20, True)
+    mac = copy.deepcopy(a)
+    mac["machine"] = "arm64"
+    mac["build"].update(target="aarch64", flags=["-t", "aarch64", "--profile", "-O3"], backend_verified=True)
+    mac["map_builds"] = []
+    mac["frames"] = {"walk": dict(image="qq-profiled", name="walk", symbol="walk",
+                                 image_start=64, image_end=80)}
+    mac["stacks"], mac["leaf_sites"] = [[["walk"], 10]], [[0, 71, 10]]
+    replay = result("--report", write("mac-direct.json", mac))
+    require(replay["source_samples"] == 0 and replay["self"][0]["name"] == "walk", replay)
+    require(replay["sites"][0]["image_offset"] == 71, replay)
+    require(diff(mac, mac)["stdout_equal"])
+    shared = copy.deepcopy(mac)
+    shared["frames"] = {"shared": dict(image="qq-profiled", name="shared", symbol="shared", alias_count=2)}
+    shared["stacks"], shared["leaf_sites"] = [[["shared"], 10]], []
+    shared["shared_symbols"] = {"shared": [{"symbol": "one", "file": "invented.qq"}, {"symbol": "two"}]}
+    mapped = dict(mac, frames={"qqf_1": dict(image="qq-profiled", name="walk", symbol="qqf_1",
+                                                file="invented.qq", line=1)},
+                  stacks=[[["qqf_1"], 10]], leaf_sites=[])
+    for bad in (dict(mac, machine="x86_64"), dict(mac, map_builds=a["map_builds"]),
+                dict(mac, build=dict(mac["build"], backend_verified=False)),
+                dict(mac, build={k: v for k, v in mac["build"].items() if k != "backend_verified"}),
+                dict(mac, build=dict(mac["build"], flags=["-t", "aarch64", "--release", "-O3"])),
+                mapped, dict(mac, pc_lines=[[71, "invented.qq", 1]]), shared):
+        result("--report", write("bad-mac-direct.json", bad), status=1)
     changes = diff(a, b)
     require(changes == compare.compare(a, b, 5), changes)
     require(changes["run"]["max_rss_bytes"]["delta"] == -10 and changes["variance"] is None)

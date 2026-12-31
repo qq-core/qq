@@ -18,7 +18,7 @@ pkg struct Location: frame,pc,line uint,file str
 pkg struct Profile:
  build,run,allocations,records,method,unit,machine,warnings,instrument str
  interval_ms,requested_seconds,samples,threads,mapped,mapped_leaves uint
- scoped bool
+ scoped,direct bool
  header Vec<(str,str)>
  frames Vec<Frame>
  aliases Vec<Alias>
@@ -95,6 +95,7 @@ _receipt(sp *pool.Pool,raw,target str,debug,events bool) _Identity!format uses a
  // Older captures can omit the flag or individual counts.
  verified=value(raw,f.get("backend_verified"))
  if flag=verified: flag in "true","false" else format
+ if target=="aarch64": verified=="true" else format
  for k in ["verified_functions","verified_instructions","verified_branches",
   "verified_syscalls","verified_indirect_calls"]:
   if s=value(raw,f.get(k)):
@@ -113,9 +114,10 @@ _receipt(sp *pool.Pool,raw,target str,debug,events bool) _Identity!format uses a
    text(sp,flags.next()??"")?==s else format
  else:
   for s in ["-t",target]: text(sp,flags.next()??"")?==s else format
-  if str.ends_with(target,"-linux"):
+  if str.ends_with(target,"-linux")||target=="aarch64":
    text(sp,flags.next()??"")?=="--profile" else format
    if events: text(sp,flags.next()??"")?=="--allocations" else format
+   if target=="aarch64": text(sp,flags.next()??"")?=="-O3" else format
   else:
    for s in ["--release","-O3"]: text(sp,flags.next()??"")?==s else format
    if debug: text(sp,flags.next()??"")?=="-g" else format
@@ -165,15 +167,20 @@ _metadata(sp *pool.Pool,p *Profile,h const *map.Map<str,Span>,doc str)!format us
   for k in ["calls","alloc_calls","realloc_calls","requested_bytes"]: _=uint_field(value(raw,counts.get(k))??"")?
  maps=json.arr_iter(value(doc,h.get("map_builds"))??"")
  if p.method in "macos.sample","c11.allocations":
-  target=if events: "instrumented-c11" else: "native"
+  use built=fields(sp,p.build)?
+  target=if events: "instrumented-c11" else: text(sp,value(p.build,built.get("target"))??"")?
   if !events:
+   target in "native","aarch64" else format
+   p.direct=target=="aarch64"
+   if p.direct: p.machine=="arm64" else format
    p.unit=="thread_samples" else format
    _uuid(text(sp,value(doc,h.get("image_uuid"))??"")?) else format
    (value(doc,h.get("sample_uuid_verified"))??"") in "true","false" else format
   id=_receipt(sp,p.build,target,false,events)?
-  for debug in [true,false]:
-   mapped=_receipt(sp,maps.next()??"","c11",debug,false)?
-   id.compiler==mapped.compiler&&id.source==mapped.source&&id.digest==mapped.digest else format
+  if !p.direct:
+   for debug in [true,false]:
+    mapped=_receipt(sp,maps.next()??"","c11",debug,false)?
+    id.compiler==mapped.compiler&&id.source==mapped.source&&id.digest==mapped.digest else format
  else:
   if !events:
    p.method in "linux.perf","linux.sigprof" else format
@@ -209,7 +216,7 @@ _source(f *Frame,linux bool) bool uses alloc:
  for c in f.symbol[4..]: if c<'0'||c>'9': return false
  str.starts_with(f.id,f.symbol)&&(f.symbol.len==f.id.len||f.id[f.symbol.len]=='@')
 
-_frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format uses alloc mem:
+_frames(sp *pool.Pool,linux,direct bool,raw_data str) (Vec<Frame>,map.StrMap)!format uses alloc mem:
  keys=map.str_new()
  frames=vec.new<Frame>()
  use ranges=vec.new<Span>()
@@ -219,6 +226,7 @@ _frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format us
   k=decode(sp,pair.0)?
   k!=""&&!keys.has(k) else format
   use f=fields(sp,pair.1)?
+  if direct: !f.has("file")&&!f.has("line")&&!f.has("column") else format
   !f.has("id")&&!f.has("self_samples")&&!f.has("inclusive_samples")&&!f.has("focus_samples") else format
   row=Frame{id=k raw=pair.1}
   row.name=text(sp,value(pair.1,f.get("name"))??"")?
@@ -255,7 +263,7 @@ _frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format us
  for i in 1..ranges.len: ranges[i-1].end<=ranges[i].start else format
  (frames,keys)
 
-_aliases(sp *pool.Pool,frames const []Frame,keys const *map.StrMap,raw_data str) Vec<Alias>!format uses alloc:
+_aliases(sp *pool.Pool,frames const []Frame,keys const *map.StrMap,direct bool,raw_data str) Vec<Alias>!format uses alloc:
  aliases=vec.new<Alias>()
  use seen=map.str_new()
  objs=json.obj_iter(raw_data)
@@ -269,6 +277,7 @@ _aliases(sp *pool.Pool,frames const []Frame,keys const *map.StrMap,raw_data str)
   it=json.arr_iter(pair.1)
   while it.next() as raw:
    use f=fields(sp,raw)?
+   if direct: !f.has("file")&&!f.has("line")&&!f.has("column") else format
    a=Alias{frame=idx}
    a.symbol=text(sp,value(raw,f.get("symbol"))??"")?
    !symbols.has(a.symbol) else format
@@ -359,6 +368,7 @@ _sites(sp *pool.Pool,p *Profile,leaves,source str)!format uses alloc:
   p.frames[leaf].start==0||sums[i]==path.weight else format
  lines=json.arr_iter(source)
  while lines.next() as raw:
+  if p.direct: fail format
   t=_triple(raw)?
   pc=pcs.get(uint_field(t.0)?) else fail format
   p.locations[pc].line==0 else format
@@ -374,9 +384,9 @@ pkg parse(sp *pool.Pool,raw str) Profile!format uses alloc mem:
   "requested_seconds","threads","samples","image_uuid","sample_uuid_verified","run","allocations","instrument"]:
   if v=value(raw,h.get(k)): p.header.push((k,v))
  if p.records!="": return p
- frames,keys=_frames(sp,p.method!="macos.sample",value(raw,h.get("frames"))??"")?
+ frames,keys=_frames(sp,p.method!="macos.sample",p.direct,value(raw,h.get("frames"))??"")?
  defer keys.close()
- aliases=_aliases(sp,frames[..],&keys,value(raw,h.get("shared_symbols"))??"{}")?
+ aliases=_aliases(sp,frames[..],&keys,p.direct,value(raw,h.get("shared_symbols"))??"{}")?
  drop_val(&p.frames)
  p.frames=frames
  drop_val(&p.aliases)

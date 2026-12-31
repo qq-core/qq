@@ -79,7 +79,7 @@ On Apple Silicon macOS, the Python driver can sample a direct ARM64 profiling bu
 python3 -B bench/qq_profile/run.py --direct --qq bin/qq --save "$out/direct.json" "$src" -- "$out/input"
 ```
 
-`--direct` uses function symbols without QQ source-line mapping. The direct profiling build adds symbols and frame pointers, so use ordinary release builds to measure speed. Read direct captures with the Python driver. The built-in `qq profile` reader does not accept macOS direct captures yet.
+`--direct` uses function symbols without QQ source-line mapping. The direct profiling build adds symbols and frame pointers, so use ordinary release builds to measure speed. Both the Python driver and built-in `qq profile --report` and `--compare` can replay direct captures.
 
 ```sh
 python3 -B bench/qq_profile/run.py --report "$out/direct.json" --top 20
