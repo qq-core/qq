@@ -94,18 +94,31 @@ skip() uint:
   for j,x in [1,2] if (if j==i: continue else: false): return _dead()
   return _dead()
  trust { 11 }
+indexed() uint:
+ for i in (1<<1)..4:
+  if i*2%4==3: return _dead()
+  for j in i..i+(1 as uint) if j+1==4:
+   return match j/2 { 1: trust { 12 }, _: _dead() }
+ _dead()
+wrapped() uint:
+ for i..1 if i - 1>0&&1<<65==2: return trust { 13 }
+ _dead()
+unknown(n uint) uint:
+ for i..1 if i+n==1: return trust { 14 }
+ trust { 15 }
 """)
     (p.src / "main.qq").write_text("""import calc
 entry(n byte,key str) uint:
  a=calc.choose()+calc.either(n)+calc.nested()
- a+calc.selected()+calc.dynamic(key)+calc.late()+calc.leave()+calc.skip()
+ b=calc.selected()+calc.dynamic(key)+calc.late()+calc.leave()+calc.skip()
+ a+b+calc.indexed()+calc.wrapped()+calc.unknown(n as uint)
 """)
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
     sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"), (20, "nested"),
              (26, "selected"), (30, "dynamic"), (31, "dynamic"), (34, "late"),
-             (40, "leave"), (45, "skip"))
+             (40, "leave"), (45, "skip"), (50, "indexed"), (53, "wrapped"), (56, "unknown"), (57, "unknown"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 

@@ -8,16 +8,27 @@ pkg struct Arms: taken,other bool
 
 struct _Comparison: early,current bool,truth ?bool
 
-pkg scalar(w *Walk,id uint,narrow bool=false) ?uint:
- if id>=w.sm.einfo.len: return none
+pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
+ r=w.sites else return none
+ if id>=w.sm.einfo.len||id>=w.sm.ctx.exprs.len: return none
  info=w.sm.einfo[id]
- if r=w.sites:
-  if value=scfg_lower_loop.range_bound(r.fc.sm,id): return value
-  // A comparison chain can give the literal beside a uint index a smaller unsigned type.
-  if narrow&&T_U8<=info.ty<T_U64:
-   value=bk_util.const_u64(r.fc.sm,id)
-   if value.ok: return value.v
- if info.rk!=RK_LOCAL||info.ty!=T_U64: return none
+ // Adjacent comparison operands can have narrower unsigned types.
+ if info.ty!=T_U64&&!(narrow&&T_U8<=info.ty<T_U64): return none
+ e=&w.sm.ctx.exprs[id]
+ // The walk has already visited operand effects. Bound the extra work per condition.
+ if info.ty==T_U64&&e.kind==EK_BINARY&&BO_OR<=e.a<=BO_REM:
+  if depth==0: return none
+  op=e.a
+  right=e.c
+  a=scalar(w,e.b,depth=depth - 1) else return none
+  b=scalar(w,right,depth=depth - 1) else return none
+  if b==0&&(op in BO_DIV,BO_REM): return none
+  return int_eval.word(op,a,b,false)
+ if info.rk!=RK_LOCAL:
+  value=bk_util.const_u64(r.fc.sm,id)
+  if value.ok: return value.v
+  return none
+ if info.ty!=T_U64: return none
  index=w.control.index
  while iter=index:
   if iter.lid==info.r1:
@@ -28,7 +39,7 @@ pkg scalar(w *Walk,id uint,narrow bool=false) ?uint:
 
 pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
  if r=w.sites: if known=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=narrow): return known
- if w.control.index==none||op<BO_EQ||op>BO_GE: return none
+ if op<BO_EQ||op>BO_GE: return none
  a=scalar(w,left,narrow) else return none
  b=scalar(w,right,narrow) else return none
  match op:
