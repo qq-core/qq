@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import gzip
 import os
+import random
 import select
 import subprocess
 
@@ -13,6 +14,19 @@ def _wait_for_reader(pipe):
     writable.register(pipe, select.POLLOUT)
     if writable.poll(30_000) != [(pipe.fileno(), select.POLLOUT)]:
         raise AssertionError("gzip input pipe closed or did not drain")
+
+
+def short_read_cases():
+    block = 65535
+    plain = (bytes(range(256)) * 257)[:block + 2]
+    yield "6", plain, (*range(0, block - 1, 4096), block - 1, len(plain))
+
+    # A third block repeats the oldest 258 bytes still in the second block's window.
+    blocks = random.Random(1).randbytes(2 * block)
+    plain = blocks + blocks[-32768:][:258]
+    # Short fragments cross the window edge and both block boundaries.
+    offsets = (0, *range(1, len(plain), 4096), 32767, block - 1, 2 * block - 1, len(plain))
+    yield "1", plain, sorted(offsets)
 
 
 def write_fragments(pipe, fragments):

@@ -20,7 +20,7 @@ APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.gzip.pipe_checks import check_open_pipe, write_fragments
+from apps.gzip.pipe_checks import check_open_pipe, short_read_cases, write_fragments
 from verify_receipts import build_probe, replay_receipt, verified_wasm
 
 
@@ -99,17 +99,13 @@ def check_redirected_input(binary, root, env):
             raise AssertionError("distinct output changed the input or decoded bytes")
 
 
-def check_short_reads(binary, root, env):
-    boundary = 65535
-    plain = (bytes(range(256)) * 257)[:boundary + 2]
+def check_short_reads(binary, root, env, level, plain, offsets):
     source = root / "fragmented.bin"
     source.write_bytes(plain)
-    named = subprocess.run([binary, source, "-", "6"], capture_output=True, env=env, timeout=30, check=True)
+    named = subprocess.run([binary, source, "-", level], capture_output=True, env=env, timeout=30, check=True)
 
-    # The last three-byte fragment crosses the encoder block boundary.
-    offsets = (*range(0, boundary - 1, 4096), boundary - 1, len(plain))
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as diagnostics:
-        with subprocess.Popen([binary, "-", "-", "6"], stdin=subprocess.PIPE, stdout=output,
+        with subprocess.Popen([binary, "-", "-", level], stdin=subprocess.PIPE, stdout=output,
                               stderr=diagnostics, env=env, pipesize=1, bufsize=0) as child:
             try:
                 with child.stdin as pipe:
@@ -122,7 +118,7 @@ def check_short_reads(binary, root, env):
         diagnostics.seek(0)
         encoded, error = output.read(), diagnostics.read()
     if status or error or named.stderr or encoded != named.stdout or decode_single_member(encoded) != plain:
-        raise AssertionError(f"fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
+        raise AssertionError(f"level {level}: fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
 
 
 def set_stream_address_space_limit():
@@ -477,7 +473,8 @@ def main() -> int:
         extract(0, "0")
         if sys.platform == "linux":
             check_descriptor_input(binary, root, child_env)
-            check_short_reads(binary, root, child_env)
+            for case in short_read_cases():
+                check_short_reads(binary, root, child_env, *case)
             check_open_pipe(binary, root, child_env)
             check_bounded_compression(binary, root, child_env)
             check_streaming(binary, joined, original, child_env)
