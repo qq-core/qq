@@ -404,7 +404,10 @@ verify_macho(data str) McVerifyRes uses alloc mem:
   stubs_s=(stubs_va - text_va)/4;stubs_e=(stubs_va+stubs_sz - text_va)/4
  dyn=verify_macho_dyn.check(data,&l)
  if !dyn.ok: return dyn
- _verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,3)
+ code=_verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,3)
+ if !code.ok: return code
+ signature=verify_macho_signature.check(data,&l)
+ if signature.ok: code else: signature
 
 // Raw code has no loader mapping.
 pkg verify_flat(data str) McVerifyRes uses alloc mem:

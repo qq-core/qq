@@ -12,12 +12,15 @@ _image(imports,constants bool) Buf uses io alloc mem:
  linked=macho_dyn.link_image(&g,&rt,&names,0,macho_dyn.Link{sp=&sp},[])
  linked.buf.take()
 
-_reject(b *Buf,at,v uint) bool uses alloc mem:
+_reject(b *Buf,at,v uint,signature bool=false) bool uses alloc mem:
  old=read_u32_le(b[..],at)
  write_u32_le(b[..],at,v)
  r=verify_mc_a64.verify_macho(b.as_str())
  write_u32_le(b[..],at,old)
- !r.ok
+ if r.ok: return false
+ l=verify_macho_dyn.Layout{}
+ assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+ (r.err_off>=read_u32_le(b[..],l.sig+8))==signature
 
 _TEXT=32+72
 _CODE=_TEXT+72
@@ -26,7 +29,8 @@ test "Mach-O writer places optional stubs and constants after code":
  for imports in [false,true]:
   for constants in [false,true]:
    use b=_image(imports,constants)
-   assert(verify_mc_a64.verify_macho(b.as_str()).ok)
+   verified=verify_mc_a64.verify_macho(b.as_str())
+   assert(verified.ok&&verified.fns>0&&verified.insns>0)
 
 test "Mach-O maps the code section at its file offset in executable text":
  use b=_image(false,false)
@@ -58,3 +62,20 @@ test "Mach-O requires a single main entry command":
  p=32
  while read_u32_le(b[..],p)!=a64_macho.LC_UUID: p+=read_u32_le(b[..],p+4)
  assert(_reject(&b,p,a64_macho.LC_MAIN))
+
+test "Mach-O checks the signature index, code limits and page slots":
+ use b=_image(true,true)
+ l=verify_macho_dyn.Layout{}
+ assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+ sig=read_u32_le(b[..],l.sig+8)
+ for at in [sig,sig+16,sig+20+16,sig+20+32,sig+20+72,sig+20+88]:
+  assert(_reject(&b,at,read_u32_le(b[..],at)^1,signature=true))
+
+test "Mach-O checks the contents of full and partial signed pages":
+ use b=_image(true,true)
+ l=verify_macho_dyn.Layout{}
+ assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+ sig=read_u32_le(b[..],l.sig+8)
+ assert(sig%a64_macho.PAGE!=0)
+ for at in [l.uuid+8,b.len-4]:
+  assert(_reject(&b,at,read_u32_le(b[..],at)^1,signature=true))

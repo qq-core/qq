@@ -1,0 +1,49 @@
+// The direct writer emits one ad-hoc CodeDirectory with no special slots.
+import verify_mc_a64: McVerifyRes
+import std/bytes: read_u32_be,read_u64_be,read_u32_le,read_u64_le
+import a64_macho: CS_PAGE_SHIFT
+
+_SUPER=20
+_IDENT=88
+_SHORT=_IDENT+3
+_LONG=_IDENT+36
+_PAGE=1<<CS_PAGE_SHIFT
+
+_identifier(cd,uuid str,hashes uint) bool uses mem:
+ if hashes==_SHORT: return cd[_IDENT..hashes]=="qq\0"
+ if cd[_IDENT.._IDENT+3]!="qq-"||cd[hashes-1]!=0: return false
+ digits byte[32]
+ crypto.hex_encode(uuid.ptr,uuid.len,digits.ptr)
+ cd[_IDENT+3..hashes-1]==(digits[..] as str)
+
+_directory(cd,uuid str,limit,exec_size,pages,hashes uint) bool uses mem:
+ if read_u32_be(cd,0)!=0xfade0c02||read_u32_be(cd,4)!=cd.len: return false
+ if read_u32_be(cd,8)!=0x20400||read_u32_be(cd,12)!=0x20002: return false
+ if read_u32_be(cd,16)!=hashes||read_u32_be(cd,20)!=_IDENT: return false
+ if read_u32_be(cd,24)!=0||read_u32_be(cd,28)!=pages||read_u32_be(cd,32)!=limit: return false
+ if cd[36]!=32||cd[37]!=2||cd[38]!=0||cd[39]!=CS_PAGE_SHIFT: return false
+ for b in cd[40..72]:
+  if b!=0: return false
+ if read_u64_be(cd,72)!=exec_size||read_u64_be(cd,80)!=1: return false
+ _identifier(cd,uuid,hashes)
+
+// The layout checks have bounded both commands and the terminal signature range.
+pkg check(d str,l const *verify_macho_dyn.Layout) McVerifyRes uses mem:
+ limit=read_u32_le(d,l.sig+8)
+ pages=(limit+_PAGE-1)>>CS_PAGE_SHIFT
+ sig=d[limit..]
+ hashes=if sig.len==_SUPER+_LONG+32*pages: _LONG else: _SHORT
+ if (sig.len!=_SUPER+hashes+32*pages||read_u32_be(sig,0)!=0xfade0cc0||read_u32_be(sig,4)!=sig.len||
+  read_u32_be(sig,8)!=1||read_u32_be(sig,12)!=0||read_u32_be(sig,16)!=_SUPER):
+  return McVerifyRes{err="invalid Mach-O signature container" err_off=limit}
+ cd=sig[_SUPER..]
+ if !_directory(cd,d[l.uuid+8..l.uuid+24],limit,read_u64_le(d,l.text+48),pages,hashes):
+  return McVerifyRes{err="invalid Mach-O code directory" err_off=limit+_SUPER}
+ for page..pages:
+  start=page*_PAGE
+  end=if start+_PAGE<=limit: start+_PAGE else: limit
+  at=hashes+page*32
+  hash=crypto.sha256_bytes(d[start..end])
+  if (hash[..] as str)!=cd[at..at+32]:
+   return McVerifyRes{err="Mach-O code page digest mismatch" err_off=limit+_SUPER+at}
+ McVerifyRes{ok=true}
