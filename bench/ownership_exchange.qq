@@ -333,4 +333,13 @@ _tagged_exchange() uses alloc state panic:
  _choice_rows(&current,4,5)
  assert(slot==none&&opt.take(&slot)==none)
  assert(opt.replace(&slot,_Choice.Item(_owner(6,"last")))==none)
+ // An empty variant still occupies the optional slot.
+ live=opt.as_mut(&slot) else trap()
+ displaced=mem.replace(live,_Choice.Empty)
+ _choice_item(&displaced,6,"last")
+ empty=opt.take(&slot) else trap()
+ match empty:
+  .Empty: assert(slot==none)
+  _: trap()
+ assert(opt.replace(&slot,displaced)==none)
  for count in _closed: assert(count==1)
