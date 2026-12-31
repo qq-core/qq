@@ -14,7 +14,7 @@ _check_load(load_op,alignment,shape uint) uses alloc mem:
  _push(&ins,I32_WRAP)
  if shape==2 {_push(&ins,LGET,1);_push(&ins,I32_WRAP);_push(&ins,0x73)}
  _push(&ins,END)
- if shape==0: _=pass_peep(&ins,&temporary,&flags)
+ if shape==0: _=pass_peep(&ins,&temporary)
  else: _=pass_spec_locals(&ins,1,&locals,&flags)
  // Four readable bytes at memory end still trap when the source access is eight bytes.
  assert(ins[1].op==(if load_op==I64_LD: I64_LD else: I32_LD) as byte)
@@ -29,7 +29,7 @@ test "Wasm low-word loads keep their access width through direct and local narro
 test "Wasm removes an integer zero identity before narrowing a loaded value":
  for identity in [I64_XOR,I64_OR]:
   for load_op in [I64_LD8_U,I64_LD16_U,I64_LD32_U]:
-   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>();use stk=vec.new<byte>()
+   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>()
    _push(&ins,LGET)
    _push(&ins,load_op,0,17)
    _push(&ins,I64_CONST)
@@ -37,15 +37,15 @@ test "Wasm removes an integer zero identity before narrowing a loaded value":
    _push(&ins,I32_WRAP)
    _push(&ins,I64_ZEXT32)
    _push(&ins,END)
-   _=pass_peep(&ins,&tmp,&stk)
-   _=pass_peep(&ins,&tmp,&stk)
+   _=pass_peep(&ins,&tmp)
+   _=pass_peep(&ins,&tmp)
    assert(ins.len==3)
    assert((ins[1].op as uint)==load_op&&ins[1].a==0&&ins[1].b==17)
 
 test "Wasm keeps the same load for identities visible after wrapping":
  for op in [I64_ADD,I64_SUB,I64_OR,I64_XOR,I64_AND,I64_SHL,I64_SHR_S,I64_SHR_U]:
   for load in [I64_LD8_U,I64_LD16_U,I64_LD32_U]:
-   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>();use stk=vec.new<byte>()
+   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>()
    rhs=if op==I64_AND: 0x100ffffffff else: 0x10000000000
    _push(&ins,LGET)
    _push(&ins,load,0,17)
@@ -54,7 +54,7 @@ test "Wasm keeps the same load for identities visible after wrapping":
    _push(&ins,I32_WRAP)
    _push(&ins,I64_ZEXT32)
    _push(&ins,END)
-   _=pass_peep(&ins,&tmp,&stk)
-   _=pass_peep(&ins,&tmp,&stk)
+   _=pass_peep(&ins,&tmp)
+   _=pass_peep(&ins,&tmp)
    assert(ins.len==3)
    assert((ins[1].op as uint)==load&&ins[1].a==0&&ins[1].b==17)
