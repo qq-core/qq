@@ -11,10 +11,7 @@ _selected_arm(sm *Sema,scrut,start,n uint,known ?uint) uint:
  info=sm.einfo[scrut]
  value=0;ty=info.ty;text=""
  if ty==T_STR:
-  ex=sm.ctx.exprs[scrut]
-  if ex.kind==EK_STR: text=ex.s
-  elif info.rk==RK_CONST_STR&&info.r1<sm.strs.len: text=sm.strs[info.r1]
-  else: return NO
+  text=pkg_audit_guard.known_str(sm,scrut) else return NO
  elif bound=known: value=bound
  else:
   if ty>=sm.tys.len||!sm.is_int(ty): return NO

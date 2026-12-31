@@ -47,6 +47,26 @@ count(p *uint,LIMIT uint) uint uses mem:
         _require(reachable == {"main", "late"}, (test, reachable))
 
 
+def _constants(p):
+    # The last membership operand is unreachable. A parameter with the
+    # constant's spelling can still select either branch.
+    p.package("calc", """const MODE="fast"
+_late() str: trust { "slow" }
+selected() uint:
+ if MODE!="fast"||-1>=0: return trust { 1 }
+ if (257 as byte)==(1 as byte)&&MODE in ("", "fast", _late()): return trust { 2 }
+ trust { 3 }
+dynamic(MODE str) uint:
+ if MODE=="fast": return trust { 4 }
+ trust { 5 }
+""")
+    (p.src / "main.qq").write_text('import calc\nentry(key str) uint: calc.selected()+calc.dynamic(key)\n')
+    p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    p.run("sync")
+    p.both()
+    _report(p, [_expect("calc", "trust", (5, "selected"), (8, "dynamic"), (9, "dynamic"))], "granted")
+
+
 def _match(p):
     # The parameter shadows HIGH. Both of its arms can run.
     p.package("calc", """const HIGH byte=255
@@ -128,7 +148,7 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for case in (_guards, _match):
+        for case in (_guards, _constants, _match):
             case(Project(Path(tmp) / case.__name__, args.qq.resolve(), args.qqc.resolve()))
     print("PASS resolved comparison and match effects and conservative safety reporting")
 

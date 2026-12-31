@@ -256,7 +256,7 @@ pkg has_array_frame_temp(sm *Sema, eid uint) bool:
 is_tagged_pat(sm *Sema, sty uint, pi PatInfo) bool:
  !pi.is_const && sm.tys[sty].kind == K_ENUM && sm.enums[sm.tys[sty].a].is_tagged
 
-pat_str(sm *Sema, pid uint, out *str) bool:
+pat_str(sm const *Sema,pid uint,out *str) bool:
  pt = sm.ctx.pats[pid]
  if pt.kind == PK_STR { *out = pt.s; return true }
  if pt.kind == PK_VAR && sm.pinfo[pid].is_str { *out = sm.strs[sm.pinfo[pid].vid]; return true }

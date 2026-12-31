@@ -12,8 +12,7 @@ pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
  r=w.sites else return none
  if id>=w.sm.einfo.len||id>=w.sm.ctx.exprs.len: return none
  info=w.sm.einfo[id]
- // Adjacent comparison operands can have narrower unsigned types.
- if info.ty!=T_U64&&!(narrow&&T_U8<=info.ty<T_U64): return none
+ if info.ty!=T_U64&&!(narrow&&T_U8<=info.ty<=T_I64): return none
  e=&w.sm.ctx.exprs[id]
  // The walk has already visited operand effects. Bound the extra work per condition.
  if info.ty==T_U64&&e.kind==EK_BINARY&&BO_OR<=e.a<=BO_REM:
@@ -37,18 +36,29 @@ pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
   index=iter.outer
  none
 
+pkg known_str(sm const *Sema,id uint) ?str:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return none
+ info=sm.einfo[id]
+ if info.ty!=T_STR: return none
+ if sm.ctx.exprs[id].kind==EK_STR: return sm.ctx.exprs[id].s
+ if info.rk==RK_CONST_STR&&info.r1<sm.strs.len: return sm.strs[info.r1]
+ none
+
 pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
- if r=w.sites: if known=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=narrow): return known
- if op<BO_EQ||op>BO_GE: return none
- a=scalar(w,left,narrow) else return none
- b=scalar(w,right,narrow) else return none
- match op:
-  BO_EQ: a==b
-  BO_NE: a!=b
-  BO_LT: a<b
-  BO_LE: a<=b
-  BO_GT: a>b
-  _: a>=b
+ r=w.sites else return none
+ sm=r.fc.sm
+ if op<BO_EQ||op>BO_GE||left>=sm.einfo.len||right>=sm.einfo.len: return none
+ if known=scfg_ir.guard_comparison(sm,left,op,right,narrow=narrow): return known
+ ty=sm.einfo[left].ty
+ if ty==T_STR&&(op in BO_EQ,BO_NE):
+  a=known_str(sm,left) else return none
+  b=known_str(sm,right) else return none
+  return if op==BO_EQ: a==b else: a!=b
+ // Normalize each checked integer at its own width before comparing it.
+ if ty!=sm.einfo[right].ty&&!(narrow&&T_U8<=ty<=T_U64&&T_U8<=sm.einfo[right].ty<=T_U64): return none
+ a=scalar(w,left,narrow=true) else return none
+ b=scalar(w,right,narrow=true) else return none
+ int_eval.word(op,a,b,sm.is_signed(ty))!=0
 
 // Membership stops after a match and a chain stops after a failed comparison.
 // Only a path reaching the next operand can change the locals there.
