@@ -60,6 +60,7 @@ collect_place_keys(sc *SCtx, grp, id uint, st *State, to_ar bool) uses alloc:
      if st.glob_alias.len > 0 { for g in st.glob_alias { if g.src == v { _push_pk(sc, to_ar, PlaceKey{grp=grp rk=safety_glob.glob_rk(g.own) pid=pid}) } } }
    _push_pk(sc, to_ar, PlaceKey{grp=grp rk=v pid=pid}); return
   if k == EK_FIELD { sc.c_segs.push(ex.s); cur = ex.a }
+  elif k==EK_ADDROF: cur=ex.a
   elif k == EK_INDEX:
    ix = &ctx.exprs[ex.b]
    if ix.kind == EK_INT { iv = ix.ival; cur = ex.a; sc.c_segs.push(trust { pool.join3(sc.sp, "[", pool.fmt_u(sc.sp, iv), "]") }) }

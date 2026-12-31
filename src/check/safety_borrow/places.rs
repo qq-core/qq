@@ -6,7 +6,7 @@ impl Checker<'_> {
         &self,
         arena: &Arena,
         mut cur: ExprId,
-        allow_cast: bool,
+        alias_key: bool,
     ) -> (ExprId, Vec<String>, bool) {
         let (mut segs, mut dynamic) = (Vec::new(), false);
         while !matches!(
@@ -27,8 +27,9 @@ impl Checker<'_> {
                     }
                     cur = *base;
                 }
-                Expr::Deref(inner) if !allow_cast && !segs.is_empty() => cur = *inner,
-                Expr::Cast { inner, .. } if allow_cast => cur = *inner,
+                Expr::Deref(inner) if !alias_key && !segs.is_empty() => cur = *inner,
+                // A field selected through &place still belongs to place.
+                Expr::Cast { inner, .. } | Expr::AddrOf(inner) if alias_key => cur = *inner,
                 _ => break,
             }
         }

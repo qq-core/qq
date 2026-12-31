@@ -2,6 +2,14 @@
 from . import ALL_RT_INTERP_PROFILES, Case
 from .destruction import _TRACE
 
+_PROJECTED = """struct Pair: x,y uint
+copy(dst *uint,src const *uint): *dst=*src
+probe():
+ p=Pair{1,2}
+ for f in Pair.fields:
+  if f.name=="x": copy(f.ptr(&p),&p.%s)
+"""
+
 _LABELS = (("labels.qq", r'''const A="x\0y"
 const EMPTY str=""
 const CRLF="\r\n"
@@ -148,6 +156,8 @@ main():
  copy(&a,&b)
  assert(b.x==7&&b.y)
 """),
+    _check("projected_address", "err:E132", _PROJECTED % "x"),
+    _check("projected_sibling", "pass", _PROJECTED % "y"),
     _run("returns", """struct Box: value uint
 first<T>(p *T) *uint:
  for f in T.fields: return f.ptr(p)
