@@ -43,5 +43,7 @@ Debug and profiling
   -g, --debug   Emit debug information or function symbols and request detailed traps where supported.
   --profile     Enable release mode with profiling symbols and frame pointers on supported binary targets.
   --strip-traps Omit trap locations and backtraces on C11 and Linux ELF. Keep runtime checks and symbols.
+On supported binary targets, -g and --profile limit tail-call optimization to keep callers visible.
+With either flag, -t native compiles the generated C as one translation unit.
 C compilation defaults to -O2, or -O3 in release mode. An explicit -O level takes precedence.
 "

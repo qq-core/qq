@@ -19,7 +19,12 @@ def check_codegen_help(pages):
         synopsis = page.splitlines()[0]
         for flag in (b"-g", b"--debug", b"--profile", b"--strip-traps"):
             assert flag in synopsis, (cmd, flag, synopsis)
-        blocks.append(page.split(b"\nDebug and profiling\n", 1)[1])
+        block = page.split(b"\nDebug and profiling\n", 1)[1]
+        for note in (b"-g and --profile limit tail-call optimization",
+                     b"-t native compiles the generated C as one translation unit"):
+            if note not in block:
+                raise AssertionError((cmd, note))
+        blocks.append(block)
     build, run = blocks
     assert build == run and b"defaults to -O2, or -O3 in release mode" in build, blocks
     assert b"An explicit -O level takes precedence" in build and b"-O0" not in build, build
