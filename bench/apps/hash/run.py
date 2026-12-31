@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import random
 import subprocess
 import tempfile
 from pathlib import Path
@@ -19,25 +18,14 @@ from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execut
 from hash_references import (GROUPS, REFERENCE_MANIFEST, binary_files, copy_references, read_references,
                              valid_library_records, verify_references)
 from hash_report import digest, tree_fingerprint
+from hash_schedule import MODES, check_rounds, schedule, schedule_name, schedule_seed, treatments
 
 from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, mount_identity, source_revision,
                            rss_page_size, valid_mount_records, valid_rss, vmhwm)
 
 BIN_NAMES = GROUPS["full"]
-MODES = ("--no-fsync", "--durable")
 BLOCK = len(BIN_NAMES) * len(MODES)
 VARIANTS = tuple(EXPECTED)
-
-
-def treatments(group):
-    if not isinstance(group, str) or group not in GROUPS:
-        raise ValueError("invalid hash comparison group")
-    return [(name, mode) for name in GROUPS[group] for mode in MODES]
-
-
-def check_rounds(rounds, block):
-    if type(rounds) is not int or rounds < 9 or rounds % block:
-        raise ValueError(f"rounds must be at least nine and a multiple of {block}")
 
 
 def hash_command(work, binary, root, dst, workers, mode):
@@ -159,20 +147,6 @@ def prepare(args):
     print(f"prepared {work}", flush=True)
 
 
-def schedule(rounds, seed, size):
-    # For an even number of treatments, alternate offsets +1, -1, +2, -2 after zero.
-    labels = list(range(size))
-    base = [(i + 1) // 2 if i % 2 else -(i // 2) for i in labels]
-    rng = random.Random(seed)
-    rng.shuffle(labels)
-    rows = []
-    while len(rows) < rounds:
-        block = [[labels[(x + shift) % size] for x in base] for shift in range(size)]
-        rng.shuffle(block)
-        rows.extend(block)
-    return rows[:rounds]
-
-
 def verified_binaries(work, info, *, live_runtime):
     if source_snapshot() != info["sources"] or digest(work / "timer") != info["timer_sha256"]:
         raise ValueError("source or timer changed after prepare")
@@ -225,10 +199,6 @@ def prepared_state(work, *, live_runtime):
                   "binary_sha256": verified_binaries(work, info, live_runtime=live_runtime)}
 
 
-def schedule_seed(variant, workers, rounds):
-    return int(hashlib.sha256(f"qq-hash:{variant}:{workers}:{rounds}".encode()).hexdigest()[:16], 16)
-
-
 def thread_environment(group, workers):
     programs = GROUPS[group]
     settings = {"go": "GOMAXPROCS", "blood": "BLOOD_THREADS"}
@@ -276,7 +246,7 @@ def measure(args):
     expected = verified_reference(work, info, variant)
     seed = schedule_seed(variant, args.workers, rounds)
     report = {**state, "variant": variant, "workers": args.workers, "cpus": effective_cpus,
-              "rounds": rounds, "schedule": f"Williams-{size}", "seed": seed, "host": measurement_host,
+              "rounds": rounds, "schedule": schedule_name(size), "seed": seed, "host": measurement_host,
               "reference_sha256": fixture["manifest_sha256"],
               "input_bytes": fixture["input_bytes"], "samples": [], "vmhwm_kib": {}}
 
@@ -291,12 +261,13 @@ def measure(args):
     report["thread_environment"] = overrides
     report["manifest_umask"] = f"{MANIFEST_UMASK:04o}"
     child_env = {key: value for key, value in {**os.environ, **overrides}.items() if value is not None}
-    rows = schedule(rounds, seed, size)
+    warmup, rows = schedule(rounds, seed, size)
     with tempfile.TemporaryDirectory(dir=work) as td:
         dst = Path(td) / "manifest"
         report["storage"] = storage(root, dst.parent)
-        for name, mode in cases:
+        for index in warmup:
             checkpoint(pause)
+            name, mode = cases[index]
             previous = seed_manifest(dst, b"warmup")
             cmd = hash_command(work, work / "bin" / name, root, dst, args.workers, mode)
             check_placement()
@@ -376,9 +347,9 @@ def validate_sample_coverage(data):
     if len(samples) != rounds * size:
         raise ValueError("result has the wrong sample count")
     seed = schedule_seed(data["variant"], workers, rounds)
-    if data.get("schedule") != f"Williams-{size}" or type(data.get("seed")) is not int or data["seed"] != seed:
+    if data.get("schedule") != schedule_name(size) or type(data.get("seed")) is not int or data["seed"] != seed:
         raise ValueError("schedule metadata mismatch")
-    rows = schedule(rounds, seed, size)
+    _, rows = schedule(rounds, seed, size)
     seen_slots = set()
     by_round = {round_no: set() for round_no in range(rounds)}
     treatment_positions = {(name, mode): [0] * size for name, mode in cases}

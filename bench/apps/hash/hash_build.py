@@ -70,7 +70,7 @@ def verify_qq_build(work, info):
 def source_snapshot():
     names = ("hash.qq", "hash.c", "hash.go", "rust/hash.rs", "rust/Cargo.toml", "rust/Cargo.lock",
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
-             "hash_build.py", "hash_references.py", "hash_isolation.py", "timer.c", "README.md")
+             "hash_build.py", "hash_references.py", "hash_isolation.py", "hash_schedule.py", "timer.c", "README.md")
     paths = [HERE / name for name in names]
     paths.extend(sorted(path for _, path, _ in tree_entries(REPO / "std") if path.match("*.qq")))
     inputs = ("apps/flagship.py", "apps/release.py", "apps/runtime.py", "direct_host.py", "verify_receipts.py",
