@@ -1,0 +1,52 @@
+/// Project a returned view through formal slots, independently of argument order.
+import ast.*;import tys.*;import scfg_typed_path.*;import safety_util;import drop_plan
+import scfg_sum_util: ScfgFnSum
+
+_direct(sm *Sema,call uint) uint:
+ if call>=sm.einfo.len: return NO
+ e=&sm.ctx.exprs[call]
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
+ fid=sm.einfo[e.a].r1
+ if fid>=sm.fns.len: return NO
+ f=sm.fns[fid]
+ if (f.recv!=NO||f.par_n!=e.ival||f.ret!=sm.einfo[call].ty||f.fallible||f.err_n!=0||
+  f.has_trust||f.has_arena_trust||f.erased_helper||f.body_n==0||f.req_n!=0||f.ens_n!=0||
+  (f.decl_eff|f.inf_eff)!=0||drop_plan.fn_has_drops(sm,fid)): return NO
+ fid
+
+// Only the outer call has evaluated operands in the caller's state. Substitute
+// each inner formal with its typed argument before interpreting its field path.
+_source(sm *Sema,fid,depth uint) ScfgTypedPlace:
+ if depth>=8||fid==NO: return typed_place_unknown()
+ f=sm.fns[fid]
+ result=safety_util.getter_result(sm,fid)
+ if result>=sm.einfo.len||sm.einfo[result].ty!=f.ret: return typed_place_unknown()
+ p=typed_expr_place(sm,fid,result)
+ if sm.ctx.exprs[result].kind==EK_CALL:
+  inner=_source(sm,_direct(sm,result),depth+1)
+  if inner.path.unknown: return inner
+  arg=sm.call_arg(result,inner.slot-1)
+  p=typed_place_select(typed_expr_place(sm,fid,arg),inner.path)
+ if p.slot==0||p.slot>f.par_n||p.address||p.path.unknown||p.path.key==0||p.path.loads!=1:
+  return typed_place_unknown()
+ formal=sm.fparams[f.par_s+p.slot-1]
+ if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty): return typed_place_unknown()
+ p
+
+// Zero keeps the backing of all fields when multiple exits return the same
+// record argument. NO leaves the ordinary transfer in charge of other calls.
+pkg returned_path(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint) uint:
+ if !sm.drops.cutover||cs.ret_all||cs.glob_all||cs.ret_a!=0||call>=sm.einfo.len||arg>=sm.einfo.len: return NO
+ ret=sm.einfo[call].ty;ty=sm.einfo[arg].ty
+ if ret>=sm.tys.len||!sm.is_slice_like(ret)||ty>=sm.tys.len||!sm.is_ptr(ty): return NO
+ base=sm.tys[ty].a
+ if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return NO
+ if (cs.has_defer||cs.has_cleanup_or_dispatch||
+  (cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0): return NO
+ fid=_direct(sm,call)
+ if fid==NO||slot==0||slot>sm.fns[fid].par_n: return NO
+ formal=sm.fparams[sm.fns[fid].par_s+slot-1]
+ if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty)||sm.tys[formal.ty].a!=base: return NO
+ p=_source(sm,fid,0)
+ if !p.path.unknown: return if p.slot==slot: p.path.key else: NO
+ if slot<63&&cs.wide==0&&cs.ret_b==1<<slot: 0 else: NO

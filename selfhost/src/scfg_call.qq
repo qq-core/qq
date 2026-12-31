@@ -390,9 +390,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       field=scfg_sum_match.payload_slot(sm,ctor.r1,ctor.r2,pi)
       prop_slot_to_dst(cfg,st,compose_field_key(dk,field),cfg.values[arg_s+i],op.span,d_k,false,true)
      if vo==SC_VEC_FROM&&pi==0: copy_elements(st,dk,place_key(cfg,cfg.values[arg_s+i]))
-     elif (pi==0&&cs.ret_p0_fmask!=0&&(cs.ret_p0_fmask & (1<<63))==0&&efid!=NO&&
-      param_precise(sm,cfg,st,cfg.values[arg_s+i],ae)):
-      param_returned(cfg,st,dk,cfg.values[arg_s+i],cs.ret_p0_fmask,d_k,op.span)
+     elif efid!=NO&&param_returned(sm,cfg,st,op,&cs,pi,ae,cfg.values[arg_s+i],dk,d_k): continue
      elif owned_val_ret||(owns_ret&&a_own):
       _copy_backing(cfg,st,dk,cfg.values[arg_s+i],d_k)
      elif !copied_slot(sm,cfg,st,eid,cfg.values[arg_s+i],ae):
