@@ -422,7 +422,7 @@ impl Checker<'_> {
         (expand_borrows, via, field, views): (bool, Option<WriteArg<'_>>, Option<(VarId, usize)>, bool), guard: Option<VarId>, key: u32, span: Span) {
         if st.param_roots != 0 && (expand_borrows || st.param_alias.contains(&v) || st.retained.contains(&v)) {
             let keep = self.keeps_row(st, v, key).then_some(v);
-            st.invalidate_rows(Some(v), Some(span), keep);
+            st.invalidate_rows(Some(v), Some(span), keep, guard);
         }
         let field_at = |owner| field.filter(|&(root, _)| root == owner).map(|(_, slot)| slot);
         if expand_borrows && let Some(mut bs) = st.borrows.get(&v).cloned() {

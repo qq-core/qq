@@ -50,10 +50,10 @@ impl State {
     // Stop proving disjointness on an indirect write. If the proof was already
     // used, even a derived view that lost its projection must be invalidated.
     pub(super) fn invalidate_param_views(&mut self, owner: Option<VarId>, site: Option<Span>) {
-        self.invalidate_rows(owner, site, None);
+        self.invalidate_rows(owner, site, None, None);
     }
 
-    pub(super) fn invalidate_rows(&mut self, owner: Option<VarId>, site: Option<Span>, keep: Option<VarId>) {
+    pub(super) fn invalidate_rows(&mut self, owner: Option<VarId>, site: Option<Span>, keep: Option<VarId>, guard: Option<VarId>) {
         if (self.param_views | self.param_roots) == 0 { return; }
         let mut active = self.param_views;
         self.fields.retain(|&(src, _), field| !param_vec(*field) || Some(src) == keep);
@@ -62,7 +62,8 @@ impl State {
         }
         if active == 0 { return; }
         for (&src, roots) in &self.borrows {
-            if Some(src) == owner { continue; }
+            // A write through a protected pointer preserves its guard. Other views still expire.
+            if Some(src) == owner || Some(src) == guard { continue; }
             if let Some(&root) = roots.iter().find(|&&r| r < 64 && active & (1 << r) != 0) {
                 let o = owner.unwrap_or(root);
                 // Allow a concrete write to supply the first reliable location.

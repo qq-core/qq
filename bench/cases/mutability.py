@@ -86,6 +86,14 @@ main() uses alloc sync panic:
 """
 
 
+_GUARD_RECORD = """import std/par
+struct Stats: count uint
+record(lock *par.SharedLock<Stats>) uses sync:
+ guard=lock.lock()
+ state=guard.as_mut()
+"""
+
+
 def _guard_projection_invalid(name, body):
     return Case("mutability_guard_projection_" + name, "temporal", "check", "err:E130",
                 _GUARD_VEC + "check() uses alloc sync:\n" + _GUARD_VEC_BEGIN + body,
@@ -150,6 +158,22 @@ check(sl const *par.SharedLock<uint>) uses sync:
  p=g.as_mut()
  g.close()
  *p=1""", "err:E130"),
+    Case("mutability_guard_record", "temporal", "run", "pass", _GUARD_RECORD + """ state.count++
+main() uses alloc sync panic:
+ lock=par.shared_lock(Stats{count=3})
+ record(&lock)
+ assert(lock.get().count==4)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("mutability_guard_record_sibling", "temporal", "check", "err:E130", _GUARD_RECORD + """ sibling=state
+ state.count++
+ _=sibling.count
+""", selfhost_strict=True, must_contain=("use of 'sibling' invalidated",),
+         must_not_contain_re=r"cleanup of 'guard' invalidated"),
+    Case("mutability_guard_record_close", "temporal", "check", "err:E130", _GUARD_RECORD + """ state.count++
+ guard.close()
+ _=state.count
+""", selfhost_strict=True, must_contain=("use of 'state' invalidated",),
+         must_not_contain_re=r"(use|cleanup) of 'guard' invalidated"),
     Case("mutability_guard_projection_write", "temporal", "run", "pass", _GUARD_PROJECTION,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     _guard_projection_invalid("close", """ if item=guard.as_mut().at_mut(0):

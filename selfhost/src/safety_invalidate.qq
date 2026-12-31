@@ -46,7 +46,7 @@ invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via
  field uint=0,index ?safety_index.WriteIndex=none,guard_vid uint=NO,
  view_slot bool=false,field_owner uint=NO) uses alloc mem io:
  if st.param_roots!=0&&(expand||(v<st.flags.len&&(st.flags[v]&(FL_PAL|FL_STORED))!=0)):
-  safety_rows.invalidate(sc,st,v,fi,ln,col,key)
+  safety_rows.invalidate(sc,st,v,fi,ln,col,key,guard_vid)
  if expand&&st.borrows.len > 0&&v < st.flags.len&&(st.flags[v] & FL_EDGED)!=0:
   m=sc.tmp_u.len
   for e in st.borrows {if e.src==v&&!(view_slot&&e.inherited): sc.tmp_u.push(e.own)}
