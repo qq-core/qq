@@ -94,28 +94,6 @@ _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool use
  if ch: compact_insns(ins)
  ch
 
-_kill_csrc(csrc, act *Vec<uint>, y uint):
- w = 0; n = act.len
- for k..n { z = act[k]; if z == y || csrc[z] == y { csrc[z] = ast.NO } else { act[w] = z; w++ } }
- act.len = w
-
-_pass_cprop(ins *Vec<WInsn>, nloc uint, csrc, act *Vec<uint>) bool uses alloc:
- _reset_map(csrc, nloc); act.clear()
- ip = ins.ptr; n = ins.len; ch = false; i = 0
- while i < n:
-  op = trust { ip[i].op as uint }
-  if is_ctrl(op) { for k..act.len { csrc[act[k]] = ast.NO }; act.clear(); i++; continue }
-  if op == LGET:
-   x = trust { ip[i].a }
-   if x < nloc && csrc[x] != ast.NO { x = csrc[x]; trust { ip[i].a = x }; ch = true }
-   if i + 1 < n && (trust { ip[i + 1].op } == (LSET as byte) || trust { ip[i + 1].op } == (LTEE as byte)):
-    y = trust { ip[i + 1].a }
-    if y < nloc { _kill_csrc(csrc, act, y); if x < nloc && x != y { csrc[y] = x; act.push(y) } }
-    i += 2; continue
-  elif op == LSET || op == LTEE { y = trust { ip[i].a }; if y < nloc: _kill_csrc(csrc, act, y) }
-  i++
- ch
-
 _pass_fp_fold(ins *Vec<WInsn>) bool:
  n = ins.len; ip = ins.ptr; fp = ast.NO; pro = 0; fsz = 0
  trust:
@@ -203,7 +181,7 @@ _opt_one_body(p const *byte, s, e, np uint, ptypes const *Vec<byte>, pt_s uint, 
  if pass_peep(ins,tmp) {_=_pass_unreach(ins);_=pass_peep(ins,tmp)}
  _= pass_zero_init(ins, np, lvt.len, flg, stk)
  c0 = pass_global_cprop(ins, np, lvt.len, rcnt, ldef, lmap)
- c1 = _pass_cprop(ins, lvt.len, rcnt, ldef)
+ c1=mirv2_wasm_local.forward(ins[..],lvt.len,rcnt)
  c2 = _pass_dead_locs(ins, lvt.len, rcnt, ldef, lmap)
  if c0||c1||c2 {if pass_peep(ins,tmp) {_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}}
  if pass_spec_locals(ins,np,lvt,flg) {_=pass_peep(ins,tmp);_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}

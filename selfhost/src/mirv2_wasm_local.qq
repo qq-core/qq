@@ -1,0 +1,75 @@
+/// Index local definitions once for address hoisting and for copy propagation.
+import ast: NO
+import wasm_enc.*
+import wasm_peep: WInsn,sleb_len,is_ctrl
+
+// A tee defines a base for hoisting, but its value also stays on the stack.
+pkg definitions(ip const []WInsn,nloc uint,writes,defs *Vec<uint>,reads []uint=[]) uses alloc:
+ writes.reset_zeros(nloc);defs.clear();defs.grow_fill(nloc,NO)
+ depth=0
+ for i..ip.len:
+  op=ip[i].op as uint
+  if op==LGET:
+   x=ip[i].a
+   if x<reads.len&&writes[x]==0: reads[x]=NO
+  elif op in LSET,LTEE:
+   x=ip[i].a
+   if x<nloc:
+    writes[x]++
+    if depth==0&&(op==LSET||reads.len==0): defs[x]=i
+  elif op==END {if depth>0: depth--}
+  elif op in BLOCK,LOOP,IF: depth++
+
+_copy(v WInsn,i uint,writes,defs const []uint) bool:
+ x=v.a
+ if v.op==LGET: return x<writes.len&&(writes[x]==0||writes[x]==1&&defs[x]<i)
+ if !(v.op in I32_CONST,I64_CONST): return false
+ sleb_len(if v.op==I32_CONST: (x as i32) as int else: x as int)==1
+
+// Select copies before rewriting. No selected local has a read before
+// its definition, so resolve each link when its set leaves the stream.
+pkg propagate(ins *Vec<WInsn>,np,nloc uint,writes,defs,reads *Vec<uint>) bool uses alloc:
+ if np>=nloc: return false
+ reads.reset_zeros(nloc)
+ ip=ins[..];first=ip.len
+ definitions(ip,nloc,writes,defs,reads[..])
+ for y in np..nloc:
+  if writes[y]!=1||reads[y]==NO: continue
+  i=defs[y]
+  if i==NO||i==0||!_copy(ip[i-1],i,writes[..],defs[..]): continue
+  writes[y]=0
+  if first>i: first=i
+ if first==ip.len: return false
+ // Reuse the two indices of each removed set for its resolved opcode and operand.
+ w=first
+ for i in first..ip.len:
+  v=ip[i];x=v.a
+  if x<nloc&&writes[x]==0&&defs[x]!=NO:
+   if v.op==LSET:
+    w--
+    defs[x]=ip[w].op as uint;reads[x]=ip[w].a
+    continue
+   if v.op==LGET: v=WInsn{op=defs[x] as byte a=reads[x]}
+  ip[w]=v;w++
+ ins.truncate(w)
+ true
+
+// A set follows the resolved get. Either local changing or a control boundary ends the copy.
+// Wasm numbers control instructions below the three consecutive local opcodes.
+pkg forward(ip []WInsn,nloc uint,last *Vec<uint>) bool uses alloc:
+ last.reset_zeros(nloc)
+ boundary=0;changed=false
+ for i..ip.len:
+  op=ip[i].op as uint
+  if op>LTEE: continue
+  if op<LGET:
+   if is_ctrl(op): boundary=i
+   continue
+  x=ip[i].a
+  if x>=nloc: continue
+  if op!=LGET {last[x]=i;continue}
+  j=last[x]
+  if j<=boundary||ip[j-1].op!=LGET: continue
+  src=ip[j-1].a
+  if src<nloc&&last[src]<j {ip[i].a=src;changed=true}
+ changed

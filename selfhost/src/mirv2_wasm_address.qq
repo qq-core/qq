@@ -35,19 +35,21 @@ reserve(lvt *Vec<byte>,keys const *Vec<uint>,cnts,hloc *Vec<uint>) bool uses all
 
 /// General unmodified `I32` base + const address hoisting (covers `fp`, `self_i32`, `sm_i32`, `ctx_i32`, `i32` params).
 pkg hoist(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,
- wcnt,defi,keys,cnts,hloc,bmap *Vec<uint>,tmp *Vec<WInsn>) bool uses alloc mem:
+ wcnt,defi,keys,cnts,hloc,bmap *Vec<uint>,tmp *Vec<WInsn>) bool uses alloc:
  nloc=lvt.len;ip=ins[..]
- wcnt.reset_zeros(nloc);defi.clear();defi.grow_fill(nloc,ast.NO)
- cd=0
- for i,w in ip:
-  if w.op in BLOCK,LOOP,IF: cd++
-  elif w.op==END {if cd>0: cd--}
-  elif (w.op in LSET,LTEE)&&w.a<nloc {wcnt[w.a]+=1;defi[w.a]=if cd==0: i else: ast.NO}
+ // Two non-overlapping address expressions need at least six instructions.
+ if ip.len<6: return false
+ indexed=false
  keys.clear();cnts.clear()
  hloc.clear();bmap.clear()
- for i,w in ip:
+ for end in 2..ip.len:
+  if ip[end].op!=I32_ADD: continue
+  i=end-2
   if tag=offset(ip,i):
-   p=w.a
+   p=ip[i].a
+   if !indexed:
+    mirv2_wasm_local.definitions(ip,nloc,wcnt,defi)
+    indexed=true
    if p>=nloc||lvt[p]!=I32||!(p<np&&wcnt[p]==0)&&!(wcnt[p]==1&&defi[p]!=ast.NO&&i>defi[p]): continue
    j=find(keys,bmap,p,tag)
    if j!=ast.NO: cnts[j]+=1
@@ -61,9 +63,10 @@ pkg hoist(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,
  i=0
  while i<ip.len:
   w=ip[i];p=w.a
-  if tag=offset(ip,i):
-   j=find(keys,bmap,p,tag)
-   if j!=ast.NO&&hloc[j]!=ast.NO&&(wcnt[p]==0||i>defi[p]) {tmp.push(WInsn{op=LGET as byte a=hloc[j]});i+=3+(tag&1);continue}
+  if w.op==LGET:
+   if tag=offset(ip,i):
+    j=find(keys,bmap,p,tag)
+    if j!=ast.NO&&hloc[j]!=ast.NO&&(wcnt[p]==0||i>defi[p]) {tmp.push(WInsn{op=LGET as byte a=hloc[j]});i+=3+(tag&1);continue}
   tmp.push(w)
   if (w.op in LSET,LTEE)&&p<nloc&&wcnt[p]==1&&defi[p]==i:
    for j..keys.len: if hloc[j]!=ast.NO&&bmap[j]==p: bind(tmp,p,keys[j],hloc[j])

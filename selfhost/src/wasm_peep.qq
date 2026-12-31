@@ -95,29 +95,8 @@ pass_zero_init(ins *Vec<WInsn>,np,nloc uint,dirty,stk *Vec<byte>) bool uses allo
  ch
 
 /// Whole-function immutable copy propagation for single-def top-level locals.
-pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool uses alloc mem:
- wcnt.reset_zeros(nloc);defi.clear();defi.grow_fill(nloc,ast.NO);frd.clear();frd.grow_fill(nloc,ast.NO)
- ip=ins[..];n=ip.len;cd=0
- for i..n:
-  op=ip[i].op as uint;a=ip[i].a
-  if op==BLOCK||op==LOOP||op==IF {cd++}
-  elif op==END {if cd > 0: cd--}
-  elif op==LGET&&a < nloc {if frd[a]==ast.NO: frd[a]=i}
-  elif (op==LSET||op==LTEE)&&a < nloc {wcnt[a]+=1;if cd==0&&op==LSET {defi[a]=i} else {defi[a]=ast.NO}}
- ch=false
- for y in np..nloc:
-  if wcnt[y]!=1||defi[y]==ast.NO: continue
-  di=defi[y];if di==0||(frd[y]!=ast.NO&&frd[y] < di): continue
-  prev=ip[di-1];pop=prev.op as uint
-  if pop==LGET:
-   x=prev.a
-   if x>=nloc||x==y||(wcnt[x]!=0&&!(wcnt[x]==1&&defi[x]!=ast.NO&&defi[x]<di)): continue
-  elif !(pop in I32_CONST,I64_CONST)||sleb_len(if pop==I32_CONST: (prev.a as i32) as int else: prev.a as int)!=1: continue
-  ip[di-1].op=DEL;ip[di].op=DEL
-  for i in (di+1)..n: if ip[i].op==LGET as byte&&ip[i].a==y: ip[i]=prev
-  wcnt[y]=0;ch=true
- if ch: compact_insns(ins)
- ch
+pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool uses alloc:
+ mirv2_wasm_local.propagate(ins,np,nloc,wcnt,defi,frd)
 
 /// Specializes non-param `I64` locals to native `F64`, `F32`, or `I32` when all reads/writes match box/unbox pairs.
 pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem:

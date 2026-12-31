@@ -1,0 +1,21 @@
+import wasm_enc: LGET,LSET
+import wasm_peep: WInsn,decode_body,pass_global_cprop
+
+test "WebAssembly copy chains stop at the initial value and the last stable source":
+ use ins=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ use writes=vec.new<uint>()
+ use defs=vec.new<uint>()
+ use reads=vec.new<uint>()
+ // Local 3 is read before its assignment. Copies 2 and 1 see only the new value.
+ chain="\x20\x03\x20\x00\x21\x03\x20\x03\x21\x02\x20\x02\x21\x01\x20\x01\x73\x0b"
+ assert(decode_body(chain.ptr,0,chain.len,&ins,&bt))
+ assert(pass_global_cprop(&ins,1,4,&writes,&defs,&reads))
+ assert(ins.len==6&&ins[0].op==LGET&&ins[0].a==3&&ins[2].op==LSET&&ins[2].a==3)
+ assert(ins[3].op==LGET&&ins[3].a==3)
+ // A later parameter write cannot change the saved value.
+ ins.clear()
+ saved="\x20\x00\x21\x02\x20\x02\x21\x01\x41\x01\x21\x00\x20\x01\x0b"
+ assert(decode_body(saved.ptr,0,saved.len,&ins,&bt))
+ assert(pass_global_cprop(&ins,1,3,&writes,&defs,&reads))
+ assert(ins.len==6&&ins[1].op==LSET&&ins[1].a==2&&ins[4].op==LGET&&ins[4].a==2)
