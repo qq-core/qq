@@ -1,6 +1,22 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
 OPTIONAL_ROUTES = [
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n write_flag((if x: &y else: &z),flag)\n"
+     " write_flag(&z,y)\n if z&&!x: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n"
+     " write_flag((if x: &y else: &z),(if flag {x=false; true} else {x=true; false}))\n"
+     " if x&&z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n"
+     " write_flag((if x: &y else: &z),(if flag {x=false; true} else {x=true; false}))\n"
+     " if y&&!x: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n write_flag((if x: &y else: &z),flag)\n"
+     " if y&&!x: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n write_flag(value=flag,out=(if x: &y else: &z))\n"
+     " if !x&&y: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n write_flag((if x: &y else: &z),flag)\n"
+     " if !y&&x: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n write_flag((if x: &y else: &z),flag)\n"
+     " if y!=x: return a.make().read(p)\n b.make().read(p)", "ab"),
     ("x=*p!=0\n y=true\n z=false\n q=&y\n if x: q=&z\n"
      " if *q&&x: return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=*p!=0\n flag=*p==2\n y=true\n z=false\n out=false\n q=&y\n if x: q=&z\n"

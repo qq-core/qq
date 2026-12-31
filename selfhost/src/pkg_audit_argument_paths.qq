@@ -21,7 +21,7 @@ pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses al
 
 // Give each unknown read a bit. A second read of the same local sees the
 // chosen value until an assignment changes it. Stop at eight paths.
-struct _Path: row,limit,left uint
+struct _Path: row,limit,left,destination uint,side ?bool
 
 _Path._choose() ?bool:
  if limit==8: return none
@@ -31,23 +31,18 @@ _Path._choose() ?bool:
 
 _Path._read(w *Walk,id uint) ?bool uses alloc:
  sm=w.sm
- invert=false
- while left>0&&sm.einfo[id].ty==T_BOOL:
-  left--
-  e=&sm.ctx.exprs[id]
-  if e.kind==EK_BOOL: return e.flag!=invert
-  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: return (sm.einfo[id].r1!=0)!=invert
-  if e.kind==EK_UNARY&&e.a==UO_NOT:
-   id=e.b
-   invert=!invert
-   continue
-  lid=opt.boolean_local(w,id)
-  if lid==NO: return none
-  if known=opt.known(w,lid): return known!=invert
-  bit=_choose() else return none
-  opt.assume(w,lid,bit)
-  return bit!=invert
- none
+ if left==0||sm.einfo[id].ty!=T_BOOL: return none
+ left--
+ term,invert=opt.strip(sm,id)
+ e=&sm.ctx.exprs[term]
+ if e.kind==EK_BOOL: return e.flag!=invert
+ if e.kind==EK_IDENT&&sm.einfo[term].rk==RK_CONST: return (sm.einfo[term].r1!=0)!=invert
+ lid=opt.boolean_local(w,term)
+ if lid==NO: return none
+ if known=opt.known(w,lid): return known!=invert
+ bit=_choose() else return none
+ opt.assume(w,lid,bit)
+ bit!=invert
 
 // Accept only direct local assignments followed by an expression.
 // A call, cleanup, new binding or indirect write needs the ordinary join.
@@ -88,17 +83,30 @@ _Path._call(w *Walk,id uint,store pkg_audit_bool.Store) bool uses alloc:
  call=&w.sm.ctx.exprs[id]
  start=call.d
  count=w.sm.ctx.explicit_args(call)
- write=opt.Write{}
+ write=opt.Write{};selector=NO
  for i..count:
   arg=_arm(w,w.sm.ctx.cargs[start+i].val) else return false
   if w.sm.einfo[arg].ty==T_BOOL:
-   value=_read(w,arg) else return false
-   write.input=value
+   // Reserve the last choice for a later conditional destination.
+   // A pure input read may stay unknown without changing the other local.
+   if limit==8||limit==4&&i+1<count&&w.sm.ctx.exprs[w.sm.ctx.cargs[start+i+1].val].kind==EK_IF:
+    if result=opt.read(w,arg): write.input=result.truth
+    elif value=_read(w,arg): write.input=value
+    else: return false
+   elif value=_read(w,arg): write.input=value
+   else: return false
   else:
    write.capture(w,arg,none,i==1)
    if write.target==0||write.other!=0: return false
+   source=&w.sm.ctx.exprs[w.sm.ctx.cargs[start+i].val]
+   if source.kind==EK_IF:
+    destination=write.target
+    selector=w.sm.ctx.ifs[source.a].cond
  if write.target==0: return false
  write.update(w,store)
+ // A later argument may have changed the selector since the address was
+ // captured. Partition by its final value without changing the store.
+ if selector!=NO: if result=opt.read(w,selector): side=result.truth
  true
 
 // The ordinary walk may have joined two arguments using a later condition.
@@ -107,7 +115,7 @@ _partition(w *Walk) opt.Binding:
  pivot=opt.Binding{lid=NO}
  r=w.sites else return pivot
  for b in r.bindings:
-  if b.arm==none&&b.other==0: continue
+  if !b.divided(): continue
   if b.other!=0||pivot.lid!=NO: return b
   pivot=b
  opt.Binding{lid=NO}
@@ -120,6 +128,7 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  seen=0
  row=0
  count=1
+ target=0
  while row<count:
   opt.restore(&work,before)
   r=w.sites else return
@@ -127,9 +136,9 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
   copy.bindings=&work
   branch=*w
   branch.sites=&copy
-  path=_Path{row 1 24}
+  path=_Path{row 1 24 0 none}
   for j..work.len:
-   if work[j].arm!=none||work[j].other!=0:
+   if work[j].divided():
     first=path._choose() else return
     opt.split(&branch,first)
     break
@@ -138,6 +147,11 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
   if pivot.lid!=NO:
    side=pivot.partition(&branch) else return
    first=side
+  elif selected=path.side: first=selected
+  elif path.destination!=0:
+   // Named arguments can evaluate the value before the destination.
+   if row==0: target=path.destination
+   first=path.destination==target
   bit=if first: 1 else: 2
   group=if first: &result else: &other
   if (seen&bit)==0: group.extend_slice(work[..])
