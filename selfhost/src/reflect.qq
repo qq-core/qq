@@ -124,8 +124,8 @@ ty_kind_str(sm *Sema, ty uint) str:
   K_ENUM: "enum", K_IFACE: "iface", K_FNPTR: "fn", K_CLOSURE: "closure", _: "error"
  }
 
-pkg type_prop_layout(sm *Sema,ty uint,prop str,where Expr,report bool) bool uses alloc mem io:
- !(prop in "size","align","field_count") || ffi_ty.value_type(sm,ty,where.file,where.line,where.col,report)!=T_ERR
+pkg type_prop_layout(sm *Sema,ty uint,prop str,fi,ln,col uint,report bool) bool uses alloc mem io:
+ !(prop in "size","align","field_count")||ffi_ty.value_type(sm,ty,fi,ln,col,report)!=T_ERR
 
 _close_prop(sm *Sema,ty uint) consts.CVal uses alloc mem io:
  consts.CVal{ok=true ty=T_BOOL val=if drop_plan.type_has_close(sm,ty): 1 else: 0}
@@ -162,12 +162,13 @@ eval_ty_prop_const(sm *Sema,ty uint,prop str,reflected bool=false) consts.CVal u
 // A concrete enum can shadow a property. A type parameter or f.type always asks for metadata.
 eval_ty_prop(fc *chk.FnCtx,ty uint,prop str,base uint,via_field bool=false) consts.CVal uses alloc mem io:
  sm=fc.sm
- if ty>=sm.tys.len||ty==T_ERR||!type_prop_layout(sm,ty,prop,sm.ctx.exprs[base],fc.report): return consts.CVal{}
+ if ty>=sm.tys.len||ty==T_ERR: return consts.CVal{}
+ b=sm.ctx.exprs[base]
  t=sm.tys[ty]
  if !via_field&&t.kind==K_ENUM&&sm.var_idx(t.a,prop)!=NO:
-  b=sm.ctx.exprs[base]
   if b.kind!=EK_IDENT: return consts.CVal{}
   if parse_rf_ty(b.s)==NO&&mono.subst_lookup(sm,fc.sub_s,fc.sub_n,b.s)==NO: return consts.CVal{}
+ if !type_prop_layout(sm,ty,prop,b.file,b.line,b.col,fc.report): return consts.CVal{}
  if prop=="has_close": return _close_prop(sm,ty)
  eval_ty_prop_const(sm,ty,prop,true)
 
@@ -177,11 +178,11 @@ depth0_ctrl(ctx *Ctx,s,n uint) (bool,bool):
  w=ast_control.Walk{ctx scope=.expansion};m=w.block(s,n)
  ((m&ast_control.BREAK)!=0,(m&ast_control.CONTINUE)!=0)
 
-_declares_value(sm const *Sema,mi uint,nm str) bool:
+pkg declares_value(sm const *Sema,mi uint,nm str,constant bool=false) bool:
  m=sm.ctx.mods[mi]
  for i..m.decl_n:
   d=sm.ctx.decls[m.decl_s+i]
-  if d.name==nm&&(d.kind in DK_CONST,DK_GLOBAL): return true
+  if d.name==nm&&(d.kind==DK_CONST||!constant&&d.kind==DK_GLOBAL): return true
  false
 
 pkg has_non_fn_val(sm const *Sema,mi uint,nm str,early bool=false) bool uses alloc mem io:
@@ -191,13 +192,13 @@ pkg has_non_fn_val(sm const *Sema,mi uint,nm str,early bool=false) bool uses all
  if imports.imported(sm,mi,nm,imports.PK_ASSIGN) < imports.IMP_AMBIG: return true
  // Module constants are evaluated before globals and fixed arrays enter the value maps.
  if !early: return false
- if _declares_value(sm,mi,nm): return true
+ if declares_value(sm,mi,nm): return true
  if mi>=sm.has_imp.len||sm.has_imp[mi]==0||pool.is_priv(nm): return false
  for head in [sm.sel_head.get(lk) ??NO,sm.glob_head[mi]]:
   cur=head
   while cur!=NO:
-   node=sm.imp_nodes[cur]
-   if _declares_value(sm,node.tmi,nm)&&!imports.hidden(sm.ctx,mi,node.tmi,nm): return true
+   node=sm.imp_nodes[cur];owner=sm.exports.owner(node.tmi,nm)
+   if declares_value(sm,owner,nm)&&!imports.hidden(sm.ctx,mi,owner,nm): return true
    cur=node.next
  false
 

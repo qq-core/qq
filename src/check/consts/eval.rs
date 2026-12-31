@@ -38,14 +38,8 @@ impl Checker<'_> {
             Expr::Char(c) => Some((ConstVal::Int(*c as i128), self.types.u8_, None, false)),
             Expr::Str(b) => Some((ConstVal::Str(self.intern_const_str(b)), self.types.str_, None, false)),
             Expr::Ident(n) => {
-                let (tmi, ct, raw) = self.lookup_const_mod(mi, n, span, report).ok()??;
-                let ex = self.const_untyped[tmi].get(n).copied();
-                Some((
-                    ex.map_or_else(|| self.const_val_of(ct, raw), |e| ConstVal::Int(e.to_i128())),
-                    ct,
-                    ex,
-                    self.const_untyped_float[tmi].contains(n),
-                ))
+                let (ct, raw, tmi) = self.lookup_const_val(mi, n, span, report).ok()??;
+                Some(self.named_constant(tmi, n, ct, raw))
             }
             Expr::Field { base, name } => self.eval_const_field(arena, mi, *base, name, span, report, subst),
             Expr::Call { callee, type_args, args } if type_args.is_empty() && (args.len() == 1 || args.len() == 2) => {
@@ -249,22 +243,18 @@ impl Checker<'_> {
         false
     }
 
-    pub(in crate::check) fn lookup_const_mod(
-        &mut self,
-        mi: usize,
-        name: &str,
-        span: Span,
-        report: bool,
-    ) -> Result<Option<(usize, TyId, u64)>, ()> {
-        if let Some(&(ct, raw, _)) = self.consts[mi].get(name) {
-            return Ok(Some((mi, ct, raw)));
-        }
-        if let Some(tmi) = self.resolve_imported_mod(mi, name, span, report, Self::has_const)?
-            && let Some(&(ct, raw, _)) = self.consts[tmi].get(name)
-        {
-            return Ok(Some((tmi, ct, raw)));
-        }
-        Ok(None)
+    fn named_constant(&self, mi: usize, name: &str, ty: TyId, raw: u64) -> EvalRes {
+        let exact = self.const_untyped[mi].get(name).copied();
+        let cv = exact.map_or_else(|| self.const_val_of(ty, raw), |e| ConstVal::Int(e.to_i128()));
+        (cv, ty, exact, self.const_untyped_float[mi].contains(name))
+    }
+
+    pub(in crate::check) fn const_type_name(
+        &mut self, mi: usize, name: &str, span: Span, report: bool, subst: Option<&FxMap<String, TyId>>,
+    ) -> Result<Option<TyId>, ()> {
+        if let Some(ty) = subst.and_then(|s| s.get(name)) { return Ok(Some(*ty)); }
+        if self.declared_value(mi, name) { return Ok(None); }
+        self.resolve_unqual_type(mi, name, span, report)
     }
 
     fn eval_const_type(
@@ -277,17 +267,11 @@ impl Checker<'_> {
     ) -> Option<TyId> {
         let (e, span) = arena.get_expr(id);
         match e {
-            Expr::Ident(n) if subst.is_some_and(|s| s.contains_key(n)) => subst.and_then(|s| s.get(n).copied()),
-            Expr::Ident(n) if !self.declared_value(mi, n) => {
-                self.resolve_unqual_type(mi, n, span, report).ok().flatten()
-            }
+            Expr::Ident(n) => self.const_type_name(mi, n, span, report, subst).ok().flatten(),
             Expr::Field { base, name } => {
                 let (Expr::Ident(m), _) = arena.get_expr(*base) else { return None };
-                if self.declared_value(mi, m) {
-                    return None;
-                }
                 let tmi = self.lookup_member_mod(mi, m, name)?;
-                if !self.check_privacy(mi, tmi, name, span, report) {
+                if self.declared_value(mi, m) || !self.check_privacy(mi, tmi, name, span, report) {
                     return None;
                 }
                 self.resolve_local_type(tmi, name)
@@ -326,21 +310,13 @@ impl Checker<'_> {
         }
         let (eid, idx) = match arena.get_expr(base).0 {
             Expr::Ident(bn) => {
-                if name == "len" {
-                    if let Some(v) = self.const_array_len(mi, bn) {
-                        return Some(v);
-                    }
-                    if let Ok(Some(tmi)) = self.find_imported_mod_ro(mi, bn, Self::has_const_array)
-                        && let Some(v) = self.const_array_len(tmi, bn)
-                    {
-                        return Some(v);
-                    }
-                }
+                if name == "len" && let Some(len) = self.const_array_len(mi, bn).or_else(|| {
+                    let owner = self.find_imported_mod_ro(mi, bn, Self::has_const_array).ok()??;
+                    self.const_array_len(owner, bn)
+                }) { return Some(len); }
                 let eid_opt = self.enum_map[mi].get(bn).copied().or_else(|| {
-                    self.resolve_imported_mod(mi, bn, span, report, Self::has_enum)
-                        .ok()
-                        .flatten()
-                        .and_then(|tmi| self.enum_map[tmi].get(bn).copied())
+                    let owner = self.resolve_imported_mod(mi, bn, span, report, Self::has_enum).ok()??;
+                    self.enum_map[owner].get(bn).copied()
                 });
                 if let Some(eid) = eid_opt
                     && let Some(idx) = self.types.enums[eid.0 as usize].variant_index(name)
@@ -352,13 +328,7 @@ impl Checker<'_> {
                     if !self.check_privacy(mi, tmi, name, span, report) {
                         return None;
                     }
-                    let ex = self.const_untyped[tmi].get(name).copied();
-                    return Some((
-                        ex.map_or_else(|| self.const_val_of(ct, raw), |e| ConstVal::Int(e.to_i128())),
-                        ct,
-                        ex,
-                        self.const_untyped_float[tmi].contains(name),
-                    ));
+                    return Some(self.named_constant(tmi, name, ct, raw));
                 }
             }
             Expr::Field { base: mb, name: en } => {

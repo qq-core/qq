@@ -7,7 +7,16 @@ const STRIDE = 3
 const SIZE = 32
 const A = 2
 const B = 5
-const SEED byte[3] = [1, 2, 3]
+const ZERO=-18446744073709551615+18446744073709551615
+const SMALL=-18446744073709551615+18446744073709551615+3
+const FORWARD=NEXT
+const NEXT=SMALL
+const HIGH byte=255
+const WRAP=HIGH+2
+const LOW i8=-128
+const POSITIVE=LOW-1
+const CAST=(18446744073709551615+2) as byte
+const SEED byte[FORWARD]=[1,2,3]
 
 // Forward constant reference inside an array-length expression.
 struct ForwardBuf: data byte[FWD_A * (FWD_B + 1)]
@@ -46,8 +55,17 @@ _generic_sizeof<T>() uint:
  buf byte[sizeof(T) + 8]
  buf.len
 
-// Zero-length computed expression and bitwise operators.
+struct Counts<T>: fields byte[T.field_count],variants byte[T.variant_count]
+enum Choice: Left,Right
+
+// Exact bounds, zero-length expressions and bitwise operators.
 struct EdgeExprs:
+ exact byte[ZERO]
+ small byte[SMALL]
+ forward byte[FORWARD]
+ typed byte[WRAP]
+ signed byte[POSITIVE]
+ cast byte[CAST]
  zero byte[4 - 4]
  bits byte[(1 << 3) | (1 << 1)]
  rem byte[17 % 5 + 2]
@@ -55,12 +73,8 @@ struct EdgeExprs:
 
 test "fixed array lengths accept compile-time arithmetic in fields, locals, params, returns, and globals":
  g Grid
- assert(g.verts.len == 15)
- assert(g.header.len == 5)
- assert(g.cells.len == 10)
- assert(g.mask.len == 16)
- assert(g.chunks.len == 8)
- assert(g.extra.len == 7)
+ assert(g.verts.len==15&&g.header.len==5&&g.cells.len==10)
+ assert(g.mask.len==16&&g.chunks.len==8&&g.extra.len==7)
  assert(g_buf.len == 15)
 
  fb ForwardBuf
@@ -76,19 +90,24 @@ test "fixed array lengths accept compile-time arithmetic in fields, locals, para
  made = _make_arr(10)
  assert(made.len == 5 && made[0] == 10 && made[4] == 14)
 
-test "generic type size expressions, bitwise arithmetic, and nested arrays":
+test "bounds preserve reflected counts, exact values and typed wrapping":
  p32 PairBuf<u32>
  p64 PairBuf<u64>
- assert(p32.raw.len == 12)
- assert(p64.raw.len == 20)
- assert(_generic_len<u16>() == 4)
- assert(_generic_len<Vertex>() == 24)
+ assert(p32.raw.len==12&&p64.raw.len==20)
+ assert(_generic_len<u16>()==4&&_generic_len<Vertex>()==24)
  assert(_generic_sizeof<u64>() == 16)
 
+ a Counts<Vertex>
+ b Counts<Choice>
+ fields byte[Vertex.field_count]
+ variants byte[Choice.variant_count]
+ assert(a.fields.len==3&&b.fields.len==0&&fields.len==3)
+ assert(a.variants.len==0&&b.variants.len==2&&variants.len==2)
+
  e EdgeExprs
- assert(e.zero.len == 0)
- assert(e.bits.len == 10)
- assert(e.rem.len == 4)
+ assert(e.zero.len==0&&e.bits.len==10&&e.rem.len==4)
+ assert(e.exact.len==0&&e.small.len==3&&e.forward.len==3&&SEED.len==3&&SEED[2]==3)
+ assert(e.typed.len==1&&e.signed.len==127&&e.cast.len==1)
  assert(e.nested.len == 4 && e.nested[0].len == 3)
 
 const CONST_GRID u32[A * B] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]

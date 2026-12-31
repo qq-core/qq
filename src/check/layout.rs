@@ -32,9 +32,35 @@ impl Checker<'_> {
         } else { Some(exact.map_or(raw, |v| v.mag)) }
     }
 
+    // A qualified constant keeps its spelling even before its value is ready.
+    fn count_bound(&self, mi: usize, base: &str, prop: &str) -> bool {
+        matches!(prop, "field_count" | "variant_count") && self.lookup_member_mod(mi, base, prop).is_none_or(|m| {
+            !self.modules[m].decls.iter().any(|d| matches!(d, Decl::Const { name, .. } if name == prop))
+        })
+    }
+
     pub(super) fn resolve_array_len(
         &mut self, arena: &Arena, mi: usize, len: &ArrayLen, span: Span, subst: Option<&FxMap<String, TyId>>, report: bool,
     ) -> Option<u64> {
+        if let ArrayLen::Prop(base, prop) = len {
+            let ty = match prop.as_str() {
+                "size" | "align" => Some(self.resolve_named_type(mi, base, span, subst, report)),
+                _ if self.count_bound(mi, base, prop) => self.const_type_name(mi, base, span, report, subst).ok()?,
+                _ => None,
+            };
+            if let Some(ty) = ty {
+                use super::reflect::PropSite;
+                let reflected = subst.is_some_and(|s| s.contains_key(base));
+                let site = if reflected { PropSite::Reflected } else { PropSite::Const };
+                if let Some((_, ConstVal::Int(n))) = self.eval_type_prop(ty, prop, site, (span, report)).ok()? {
+                    return Some(n as u64);
+                }
+                if report {
+                    self.diags.error("E116", span, format!("array length '{base}.{prop}' must be an integer"));
+                }
+                return None;
+            }
+        }
         match len {
             ArrayLen::Lit(n) => Some(*n),
             ArrayLen::Const(name) if name == "_" => {
@@ -54,15 +80,6 @@ impl Checker<'_> {
                 if report { self.diags.error("E116", span, format!("array length '{base}.len' requires a constant string or array")); }
                 None
             }
-            ArrayLen::Prop(base, prop) if prop == "size" || prop == "align" => {
-                let ty = self.resolve_named_type(mi, base, span, subst, report);
-                if ty == self.types.error { return None; }
-                use super::reflect::PropSite;
-                let site = if subst.is_some_and(|m| m.contains_key(base)) { PropSite::Reflected } else { PropSite::Const };
-                if let Some((_, ConstVal::Int(n))) = self.eval_type_prop(ty, prop, site, (span, report)).ok()? { return Some(n as u64); }
-                if report { self.diags.error("E116", span, format!("array length '{base}.{prop}' must be an integer")); }
-                None
-            }
             ArrayLen::Const(name) | ArrayLen::Prop(_, name) => {
                 let value = if let ArrayLen::Prop(base, _) = len {
                     let Some(m) = self.lookup_member_mod(mi, base, name) else {
@@ -71,9 +88,9 @@ impl Checker<'_> {
                         }
                         return None;
                     };
-                    self.consts[m].get(name).map(|&(ty, raw, _)| (m, ty, raw))
-                } else { self.lookup_const_mod(mi, name, span, report).ok()? };
-                if let Some((m, ty, raw)) = value {
+                    self.consts[m].get(name).map(|&(ty, raw, _)| (ty, raw, m))
+                } else { self.lookup_const_val(mi, name, span, report).ok()? };
+                if let Some((ty, raw, m)) = value {
                     if let ArrayLen::Prop(..) = len && !self.check_privacy(mi, m, name, span, report) {
                         return None;
                     }
@@ -285,12 +302,12 @@ impl Checker<'_> {
             };
             match d {
                 Decl::Const { value, ty, .. } => {
-                    if let Some(t) = ty { Self::lengths(arena, t, &mut add); }
+                    if let Some(t) = ty { self.lengths(mi, arena, t, &mut add); }
                     Self::const_deps(arena, *value, false, &mut add);
                 }
-                Decl::Struct { fields, .. } => for f in fields { Self::lengths(arena, &f.ty, &mut add); },
+                Decl::Struct { fields, .. } => for f in fields { self.lengths(mi, arena, &f.ty, &mut add); },
                 Decl::Enum { variants, .. } => for v in variants {
-                    for f in &v.fields { Self::lengths(arena, &f.ty, &mut add); }
+                    for f in &v.fields { self.lengths(mi, arena, &f.ty, &mut add); }
                 },
                 _ => {}
             }
@@ -349,20 +366,23 @@ impl Checker<'_> {
         }
     }
 
-    fn lengths(arena: &Arena, ty: &TypeExpr, add: &mut impl FnMut(&str, &str, bool)) {
+    fn lengths(&self, mi: usize, arena: &Arena, ty: &TypeExpr, add: &mut impl FnMut(&str, &str, bool)) {
         match ty {
             TypeExpr::Array { inner, len } => {
                 match len {
                     ArrayLen::Const(name) => add(name, "", false),
-                    ArrayLen::Prop(name, prop) => add(name, prop, matches!(prop.as_str(), "size" | "align")),
+                    ArrayLen::Prop(name, prop) => {
+                        let ty = matches!(prop.as_str(), "size" | "align") || self.count_bound(mi, name, prop);
+                        add(name, prop, ty);
+                    }
                     ArrayLen::Expr(eid) => Self::const_deps(arena, *eid, false, add),
                     ArrayLen::Lit(_) => {}
                 }
-                Self::lengths(arena, inner, add);
+                self.lengths(mi, arena, inner, add);
             }
-            TypeExpr::Opt(inner) => Self::lengths(arena, inner, add),
+            TypeExpr::Opt(inner) => self.lengths(mi, arena, inner, add),
             TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => {
-                for arg in args { Self::lengths(arena, arg, add); }
+                for arg in args { self.lengths(mi, arena, arg, add); }
             }
             _ => {}
         }

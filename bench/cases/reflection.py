@@ -346,6 +346,10 @@ main():
  assert(scan<Row>()==129)
  assert(collect<Row>()==6)
 """),
+    _check("reexported_global_shadow", "err:E124",
+           "import via: Match\nstruct Match: a,b,c byte\nstruct X: arr byte[(Match.field_count)]\n",
+           extra_files=(("leaf.qq", "mut Match byte\n"), ("via.qq", "pub import leaf: Match\n")),
+           must_contain=("array length must be a compile-time constant",)),
     _run("shadow", """struct R: a,b,c uint
 struct Info: name uint
 value() ?uint: 3

@@ -72,22 +72,25 @@ pkg float_literal_bits(s str,narrow bool) uint:
  f=parse_f64(s)
  if narrow: interp_expr.f32_to_u(f as f32) else: interp_expr.f64_to_u(f)
 
+pkg const_type_name(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uint uses alloc mem io:
+ if sn>0 {st=mono.subst_lookup(sm,ss,sn,name);if st!=NO: return st}
+ if reflect.has_non_fn_val(sm,mi,name,true): return NO
+ sc=scalar_by_name(name)
+ if sc!=NO: return sc
+ imports.resolve_unqual_ty(sm,mi,name,fi,ln,col,rep)
+
 pkg resolve_type_node(sm *Sema,mi uint,eid uint,rep bool,ss uint=0,sn uint=0) uint uses alloc mem io:
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
   return reflect.composite_type(reflect.TypeOperand{=sm mi ss sn report=rep},eid)
  if ex.kind==EK_IDENT:
-  if sn > 0 {st=mono.subst_lookup(sm,ss,sn,ex.s);if st!=NO: return st}
-  if reflect.has_non_fn_val(sm,mi,ex.s,true): return NO
-  sc=scalar_by_name(ex.s)
-  if sc!=NO: return sc
-  ut=imports.resolve_unqual_ty(sm,mi,ex.s,ex.file,ex.line,ex.col,rep)
+  ut=const_type_name(sm,mi,ex.s,ss,sn,ex.file,ex.line,ex.col,rep)
   return if ut==T_ERR: NO else: ut
  if ex.kind==EK_FIELD:
   be=sm.ctx.exprs[ex.a]
-  if be.kind==EK_IDENT&&!reflect.has_non_fn_val(sm,mi,be.s,true):
+  if be.kind==EK_IDENT:
    tmi=sm.lookup_member_mod(mi,be.s,ex.s)
-   if tmi!=NO:
+   if tmi!=NO&&!reflect.has_non_fn_val(sm,mi,be.s,true):
     if imports.hidden(sm.ctx,mi,tmi,ex.s):
      mono.check_priv(sm,mi,tmi,ex.s,ex.file,ex.line,ex.col,rep)
      return NO
@@ -108,7 +111,7 @@ _eval_const_field(sm *Sema,mi uint,ex Expr,rep bool,ss uint=0,sn uint=0) CVal us
  if reflect.is_any_ty_prop(ex.s):
   t=resolve_type_node(sm,mi,ex.a,rep,ss,sn)
   is_ref=sn > 0&&be.kind==EK_IDENT&&mono.subst_lookup(sm,ss,sn,be.s)!=NO
-  if t!=NO&&reflect.type_prop_layout(sm,t,ex.s,ex,rep):
+  if t!=NO&&reflect.type_prop_layout(sm,t,ex.s,ex.file,ex.line,ex.col,rep):
    rv=reflect.eval_ty_prop_const(sm,t,ex.s,is_ref)
    if rv.ok: return rv
  if ex.s=="len":

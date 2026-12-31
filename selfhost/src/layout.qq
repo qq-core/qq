@@ -13,6 +13,11 @@ _int_len(sm *Sema,cv consts.CVal,site,size_site SourceLoc,rep bool) ?uint uses i
 _missing_length(sm *Sema, name str, fi, ln, col uint) uses alloc mem io:
  err_code(sm.ctx,"E108",fi,ln,col,pool.join3(&sm.ctx.sp,"unknown array length constant '",name,"'"))
 
+_count_bound(sm const *Sema,mi uint,name,prop str) bool:
+ if !(prop in "field_count","variant_count"): return false
+ owner=sm.lookup_member_mod(mi,name,prop)
+ owner==NO||!reflect.declares_value(sm,owner,prop,constant=true)
+
 // Both type declarations and typed constant arrays use the same bound rules.
 array_len(sm *Sema, mi uint, te const *TyExpr, ss,sn,fi,ln,col uint, rep bool) ?uint uses alloc mem io:
  if te.c > 0:
@@ -27,9 +32,11 @@ array_len(sm *Sema, mi uint, te const *TyExpr, ss,sn,fi,ln,col uint, rep bool) ?
    return none
   return _int_len(sm,cv,SourceLoc{ex.file ex.line ex.col},SourceLoc{fi ln col},rep)
  name=te.s; prop=te.s2
- if prop in "size","align":
-  ty=mono.resolve_named(sm,mi,name,ss,sn,fi,ln,col,rep)
-  if ffi_ty.value_type(sm,ty,fi,ln,col,rep)==T_ERR: return none
+ ty=NO
+ if prop in "size","align": ty=mono.resolve_named(sm,mi,name,ss,sn,fi,ln,col,rep)
+ elif _count_bound(sm,mi,name,prop): ty=consts.const_type_name(sm,mi,name,ss,sn,fi,ln,col,rep)
+ if ty!=NO:
+  if ty==T_ERR||!reflect.type_prop_layout(sm,ty,prop,fi,ln,col,rep): return none
   v=reflect.eval_ty_prop_const(sm,ty,prop,mono.subst_lookup(sm,ss,sn,name)!=NO)
   if v.ok: return v.val
   if rep:
@@ -219,7 +226,9 @@ _lengths(sm const *Sema,g *Graph,key *pool.LookupKey,mi,tid uint) uses alloc mem
  te = sm.ctx.tys[tid]
  if te.kind == TE_ARRAY && te.flag:
   if te.c > 0: _const_deps(sm,g,key,mi,te.c - 1)
-  else: _ref(sm,g,key,mi,te.s,te.s2,(te.s2 in "size","align"))
+  else:
+   ty=(te.s2 in "size","align")||_count_bound(sm,mi,te.s,te.s2)
+   _ref(sm,g,key,mi,te.s,te.s2,ty)
  if te.kind==TE_ARRAY||te.kind==TE_OPT: _lengths(sm,g,key,mi,te.a)
  elif te.kind == TE_TUPLE || te.kind == TE_GENERIC:
   for i..te.b: _lengths(sm,g,key,mi,sm.ctx.ids[te.a+i])
