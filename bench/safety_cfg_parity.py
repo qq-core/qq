@@ -320,26 +320,42 @@ RECOVERY_CASES = (
 
 
 def validate(report):
-    assert set(report) == REPORT_KEYS, ("report keys", sorted(report))
-    assert report["ok"] and report["replay_ok"], report
-    assert report["summaries_converged"] and not report["state_saturated"] and not report["findings_truncated"], report
-    assert report["fns_failed"] == 0, report
-    assert report["globals_failed"] == 0, report
-    assert report["globals_total"] == report["globals_lowered"] == report["globals_solved"], report
-    assert report["globals_solved"] == report["globals_converged"] + report["globals_widened"], report
-    assert report["fns_total"] == report["fns_lowered"] == report["fns_solved"], report
-    assert report["fns_solved"] == report["fns_converged"] + report["fns_widened"], report
-    assert report["findings_count"] == len(report["findings"]), report
+    if set(report) != REPORT_KEYS:
+        raise AssertionError(("report keys", sorted(report)))
+    if not (report["ok"] and report["replay_ok"]):
+        raise AssertionError(report)
+    if not (report["summaries_converged"] and not report["state_saturated"] and not report["findings_truncated"]):
+        raise AssertionError(report)
+    if report["fns_failed"] != 0:
+        raise AssertionError(report)
+    if report["globals_failed"] != 0:
+        raise AssertionError(report)
+    if not (report["globals_total"] == report["globals_lowered"] == report["globals_solved"]):
+        raise AssertionError(report)
+    if report["globals_solved"] != report["globals_converged"] + report["globals_widened"]:
+        raise AssertionError(report)
+    if not (report["fns_total"] == report["fns_lowered"] == report["fns_solved"]):
+        raise AssertionError(report)
+    if report["fns_solved"] != report["fns_converged"] + report["fns_widened"]:
+        raise AssertionError(report)
+    if report["findings_count"] != len(report["findings"]):
+        raise AssertionError(report)
     for group in report["groups"]:
-        assert set(group) == {"name", "digest", "ops"}, group
+        if set(group) != {"name", "digest", "ops"}:
+            raise AssertionError(group)
     for finding in report["findings"]:
-        assert set(finding) == FINDING_KEYS, finding
+        if set(finding) != FINDING_KEYS:
+            raise AssertionError(finding)
         for key in ("primary", "origin", "invalidation"):
             span = finding[key]
-            assert set(span) == {"file", "line", "col"}, span
-            assert isinstance(span["file"], str), span
-            assert isinstance(span["line"], int) and isinstance(span["col"], int), span
-            assert not span["file"].startswith(str(ROOT) + os.sep), span
+            if set(span) != {"file", "line", "col"}:
+                raise AssertionError(span)
+            if not isinstance(span["file"], str):
+                raise AssertionError(span)
+            if not (isinstance(span["line"], int) and isinstance(span["col"], int)):
+                raise AssertionError(span)
+            if span["file"].startswith(str(ROOT) + os.sep):
+                raise AssertionError(span)
 
 
 def diagnostics(report):
@@ -350,12 +366,14 @@ def compare(stage0, selfhost):
     for report in (stage0, selfhost):
         validate(report)
     for key in sorted(REPORT_KEYS - {"elapsed_ms", "findings"}):
-        assert stage0[key] == selfhost[key], (key, stage0[key], selfhost[key])
+        if stage0[key] != selfhost[key]:
+            raise AssertionError((key, stage0[key], selfhost[key]))
     left, right = diagnostics(stage0), diagnostics(selfhost)
-    assert left == right, {
-        "stage0_only": list((left - right).elements()),
-        "selfhost_only": list((right - left).elements()),
-    }
+    if left != right:
+        raise AssertionError({
+            "stage0_only": list((left - right).elements()),
+            "selfhost_only": list((right - left).elements()),
+        })
 
 
 def run(binary, entry, expected_ok=True, *, cwd=ROOT, flags=(), clear_qq_std=False):
@@ -367,15 +385,18 @@ def run(binary, entry, expected_ok=True, *, cwd=ROOT, flags=(), clear_qq_std=Fal
     proc = subprocess.run([*command, "--safety-cfg-shadow", entry], cwd=cwd, env=environment,
                           capture_output=True, text=True, timeout=120)
     wall_ms = (time.perf_counter_ns() - started) / 1_000_000
-    assert proc.returncode == int(not expected_ok), (str(binary), proc.returncode, proc.stdout, proc.stderr)
+    if proc.returncode != int(not expected_ok):
+        raise AssertionError((str(binary), proc.returncode, proc.stdout, proc.stderr))
     data = json.loads(proc.stdout)
-    assert data["ok"] == expected_ok and "safety_cfg_shadow" in data, data
+    if not (data["ok"] == expected_ok and "safety_cfg_shadow" in data):
+        raise AssertionError(data)
     if not expected_ok:
         plain = subprocess.run([*command, entry], cwd=cwd, env=environment,
                                capture_output=True, text=True, timeout=120)
         without_shadow = {key: value for key, value in data.items() if key != "safety_cfg_shadow"}
-        assert plain.returncode == proc.returncode and json.loads(plain.stdout) == without_shadow, (
-            str(binary), "legacy diagnostic or exit status changed", plain.stdout, data)
+        if not (plain.returncode == proc.returncode and json.loads(plain.stdout) == without_shadow):
+            raise AssertionError((
+                str(binary), "legacy diagnostic or exit status changed", plain.stdout, data))
     report = data["safety_cfg_shadow"]
     validate(report)
     return report, wall_ms
@@ -395,16 +416,20 @@ def check_cases(binaries):
             except AssertionError as error:
                 raise AssertionError(name, *error.args) from error
             actual = Counter(row["code"] for row in reports[0]["findings"])
-            assert actual == Counter(codes), (name, actual, codes)
+            if actual != Counter(codes):
+                raise AssertionError((name, actual, codes))
             check_spans(name, reports[0]["findings"])
             if name == "projected_owner":
                 rows = reports[0]["findings"]
-                assert sorted(row["primary"]["line"] for row in rows) == list(range(7, 13)), rows
+                if sorted(row["primary"]["line"] for row in rows) != list(range(7, 13)):
+                    raise AssertionError(rows)
                 for row in rows:
                     line = row["primary"]["line"]
                     if line < 12:
-                        assert row["invalidation"] == row["primary"], row
-                        assert (row["origin"]["line"], row["origin"]["col"]) == (line, 6), row
+                        if row["invalidation"] != row["primary"]:
+                            raise AssertionError(row)
+                        if (row["origin"]["line"], row["origin"]["col"]) != (line, 6):
+                            raise AssertionError(row)
         for name, source in MALFORMED_INPUTS.items():
             path.write_text(source)
             # Recovery from a malformed call must preserve legacy errors and defined shadow output.
@@ -412,7 +437,8 @@ def check_cases(binaries):
             compare(*reports)
         names = (*RECOVERY_CASES, *CONTROL_FLOW_CASES)
         cases = {case.name: case for case in build_cases() if case.name in names}
-        assert set(cases) == set(names)
+        if set(cases) != set(names):
+            raise AssertionError((sorted(cases), names))
         for name in names:
             case = cases[name]
             directory = Path(folder) / name
@@ -426,7 +452,8 @@ def check_cases(binaries):
                 compare(*reports)
                 if name in CONTROL_FLOW_CASES:
                     actual = Counter(row["code"] for row in reports[0]["findings"])
-                    assert actual == Counter(CONTROL_FLOW_CASES[name]), (actual, CONTROL_FLOW_CASES[name])
+                    if actual != Counter(CONTROL_FLOW_CASES[name]):
+                        raise AssertionError((actual, CONTROL_FLOW_CASES[name]))
             except AssertionError as error:
                 raise AssertionError(name, *error.args) from error
 

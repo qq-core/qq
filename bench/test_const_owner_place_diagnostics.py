@@ -16,7 +16,8 @@ CONST_MOVE = CONST_OWNER + ". For read-only access, borrow it with '&'"
 CONST_FIELD_MOVE = CONST_MOVE + " and keep the owner alive"
 PLACE_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
 CONST_BUF_MOVE = "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
-FIELD_MOVE = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
+FIELD_MOVE = ("cannot move owning field out of struct. Borrow with '&' for access "
+              "or use 'mem.replace' on a live mutable field")
 FIELD = """import std/str
 import std/io
 struct Entry: key str.Buf
@@ -223,19 +224,26 @@ def check(binary, folder, file, mode, expected, sites, env):
                             cwd=folder, env=env, capture_output=True, text=True, timeout=15)
     report = json.loads(result.stdout)
     actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in report.get("errors", [])]
-    assert (actual, report["ok"], result.returncode) == (expected, not expected, int(bool(expected))), report
-    assert all(row["file"] == file for row in report.get("errors", [])), report
-    assert all(not row.get("fix") for row in report.get("errors", []) if row["code"] == "E114"), report
+    if (actual, report["ok"], result.returncode) != (expected, not expected, int(bool(expected))):
+        raise AssertionError(report)
+    if not all(row["file"] == file for row in report.get("errors", [])):
+        raise AssertionError(report)
+    if not all(not row.get("fix") for row in report.get("errors", []) if row["code"] == "E114"):
+        raise AssertionError(report)
     if mode == "shadow":
         shadow = report["safety_cfg_shadow"]
-        assert shadow["replay_ok"] and shadow["findings_count"] == len(sites), shadow
+        if not (shadow["replay_ok"] and shadow["findings_count"] == len(sites)):
+            raise AssertionError(shadow)
         findings = [(e["code"], e["primary"]["line"], e["primary"]["col"]) for e in shadow["findings"]]
-        assert findings == [site[:3] for site in sites], shadow
+        if findings != [site[:3] for site in sites]:
+            raise AssertionError(shadow)
         for e, site in zip(shadow["findings"], sites, strict=True):
-            assert e["primary"]["file"] == file, e
+            if e["primary"]["file"] != file:
+                raise AssertionError(e)
             if e["code"] == "E123":
                 msg = site[3] if len(site) == 4 else PLACE_MOVE
-                assert e["msg"] == msg and e["primary"] == e["origin"] == e["invalidation"], e
+                if not (e["msg"] == msg and e["primary"] == e["origin"] == e["invalidation"]):
+                    raise AssertionError(e)
 
 
 def run(stage0, selfhost):
@@ -266,8 +274,6 @@ def run(stage0, selfhost):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")

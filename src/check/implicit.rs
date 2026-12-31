@@ -7,7 +7,7 @@ use super::safety_sum::SafetySummaries;
 use super::*;
 
 pub(super) const FIELD_MOVE_MSG: &str =
-    "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field";
+    "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field";
 
 mod e123;
 mod temp;

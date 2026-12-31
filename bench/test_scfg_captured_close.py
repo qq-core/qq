@@ -43,7 +43,8 @@ def cases():
         yield case("helper", record, "@retire(&r.inner); _=r.inner.n", field)
         yield case("deref", owner, "p=&o; @(*p).close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")
-        field_move = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
+        field_move = ("cannot move owning field out of struct. Borrow with '&' for access "
+                      "or use 'mem.replace' on a live mutable field")
         yield case("by_value", owner, "finish(@o)", borrowed_move if literal == "||" else field_move)
         yield case("drop", owner, "@drop_val(&o)", captured)
         yield case("alias", owner, "p=&o; @p.close()", captured if literal == "||" else
@@ -94,27 +95,30 @@ def check(binaries, folder, name, marked, messages):
         report, _ = run(binary, "main.qq", not expected, cwd=folder)
         shadow = Counter((d["code"], d["primary"]["file"], d["primary"]["line"],
                           d["primary"]["col"], d["msg"]) for d in report["findings"])
-        assert shadow == expected, (binary, name, shadow, expected)
+        if shadow != expected:
+            raise AssertionError((binary, name, shadow, expected))
         rows, marker, rc = invoke(binary, case, "main.qq", folder, ROOT, (), 120, require_solver_work=True)
         direct = Counter((d["code"], d["file"], d["line"], d["col"], d["msg"]) for d in rows)
-        assert marker["frontend_ok"] and direct == expected and rc == int(bool(expected)), (binary, name, rows)
+        if not (marker["frontend_ok"] and direct == expected and rc == int(bool(expected))):
+            raise AssertionError((binary, name, rows))
         reports.append(report)
         markers.append(marker)
     if name == "erased":
         # Erasure adapters can occupy different function slots in the two compilers.
         for report in reports:
             finding, = report["findings"]
-            assert finding["fn_id"] != 0xffff_ffff
+            if finding["fn_id"] == 0xffff_ffff:
+                raise AssertionError((name, finding))
             finding.pop("fn_id")
-        assert reports[0]["findings"] == reports[1]["findings"], name
+        if reports[0]["findings"] != reports[1]["findings"]:
+            raise AssertionError(name)
     else:
         compare(*reports)
-    assert markers[0] == markers[1], (name, markers)
+    if markers[0] != markers[1]:
+        raise AssertionError((name, markers))
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")

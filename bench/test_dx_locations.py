@@ -70,12 +70,16 @@ def quoted_import_selectors(src, run):
             src.write_text(text, encoding="utf-8")
             report = run(*preview)
             row, = report["errors"]
-            assert (row["code"], row["line"], row["col"], row["msg"]) == ("E010", 1, at + 1, message), row
-            assert row["fix"] == {"line": 1, "p": [at, at + 1], "old": ".", "new": ":"}, row
-            assert report["edits"] == [{"file": src.name, "p": [at, at + 1], "s": ":"}], report
+            if (row["code"], row["line"], row["col"], row["msg"]) != ("E010", 1, at + 1, message):
+                raise AssertionError(row)
+            if row["fix"] != {"line": 1, "p": [at, at + 1], "old": ".", "new": ":"}:
+                raise AssertionError(row)
+            if report["edits"] != [{"file": src.name, "p": [at, at + 1], "s": ":"}]:
+                raise AssertionError(report)
             raw = text.encode()
             src.write_bytes(raw[:at] + b":" + raw[at + 1:])
-            assert run("check", status=0)["ok"]
+            if not run("check", status=0)["ok"]:
+                raise AssertionError((src.name, src.read_text(encoding="utf-8")))
 
         head = f'pub import "./{leaf.name}"'
         for suffix, fixes in ((".Shade", True), (".Shade as alias", False), (".Shade,,", False)):
@@ -85,15 +89,20 @@ def quoted_import_selectors(src, run):
             dot = len(head.encode())
             report = run(*preview)
             first, later = report["errors"]
-            assert (first["code"], first["col"], first["msg"]) == ("E010", dot + 1, message), first
-            assert (later["code"], later["line"], later["col"]) == ("E014", 1, raw.index(b"+") + 1), later
-            assert ("fix" in first) == fixes and bool(report.get("edits")) == fixes, report
+            if (first["code"], first["col"], first["msg"]) != ("E010", dot + 1, message):
+                raise AssertionError(first)
+            if (later["code"], later["line"], later["col"]) != ("E014", 1, raw.index(b"+") + 1):
+                raise AssertionError(later)
+            if not (("fix" in first) == fixes and bool(report.get("edits")) == fixes):
+                raise AssertionError(report)
 
         src.write_text(f'import "./{leaf.name}" . *' + body, encoding="utf-8")
-        assert run("check", status=0)["ok"]
+        if not run("check", status=0)["ok"]:
+            raise AssertionError((src.name, src.read_text(encoding="utf-8")))
         src.write_text(f'{head} . *\nmain(): _=1\n', encoding="utf-8")
         row, = run(*preview)["errors"]
-        assert row["code"] == "E012" and "fix" not in row, row
+        if not (row["code"] == "E012" and "fix" not in row):
+            raise AssertionError(row)
     finally:
         leaf.unlink()
 
@@ -124,29 +133,37 @@ def import_repairs(src, run):
         broken = marked.replace("@", "")
         src.write_text(broken + body)
         rows = run("check")["errors"]
-        assert [(e["code"], e["line"], e["col"], e["msg"]) for e in rows] == [
+        if [(e["code"], e["line"], e["col"], e["msg"]) for e in rows] != [
             (code, 1, at + 1, message)
-        ], (marked, rows)
+        ]:
+            raise AssertionError((marked, rows))
         if message == slash:
-            assert rows[0]["fix"] == {"line": 1, "p": [at, at + 2], "old": "::", "new": "/"}, rows
-            assert broken[:at] + rows[0]["fix"]["new"] + broken[at + 2:] == repaired
+            if rows[0]["fix"] != {"line": 1, "p": [at, at + 2], "old": "::", "new": "/"}:
+                raise AssertionError(rows)
+            if broken[:at] + rows[0]["fix"]["new"] + broken[at + 2:] != repaired:
+                raise AssertionError((broken, repaired, rows[0]))
         else:
-            assert "fix" not in rows[0], rows
+            if "fix" in rows[0]:
+                raise AssertionError(rows)
         if repaired is not None:
             src.write_text(repaired + body)
-            assert run("check", status=0)["ok"]
+            if not run("check", status=0)["ok"]:
+                raise AssertionError((src.name, src.read_text(encoding="utf-8")))
 
     src.write_text("import std/{\nstr,\nvec,\n}; bad(+): _=1\n")
     rows = run("check")["errors"]
-    assert [(e["code"], e["line"], e["col"]) for e in rows] == [("E010", 1, 12), ("E014", 4, 8)], rows
+    if [(e["code"], e["line"], e["col"]) for e in rows] != [("E010", 1, 12), ("E014", 4, 8)]:
+        raise AssertionError(rows)
 
     # A real path still goes to the resolver, even when the project also uses the SDK.
     src.write_text('import "../escape"' + body)
     rows = run("check")["errors"]
-    assert len(rows) == 1 and rows[0]["code"] == "E001" and "unsafe import path '../escape'" in rows[0]["msg"], rows
+    if not (len(rows) == 1 and rows[0]["code"] == "E001" and "unsafe import path '../escape'" in rows[0]["msg"]):
+        raise AssertionError(rows)
     (src.parent / "std.qq").write_text("n() uint: 1\n")
     src.write_text("import std\nmain(): assert(std.n()==1)\n")
-    assert run("check", status=0)["ok"]
+    if not run("check", status=0)["ok"]:
+        raise AssertionError((src.name, src.read_text(encoding="utf-8")))
     (src.parent / "std.qq").unlink()
 
 
@@ -181,13 +198,16 @@ def optional_owner_repairs(src, run):
         col = len(prefix.rsplit("\n", 1)[-1]) + 1
         src.write_text(marked.replace("@", ""))
         errors = run("check", *flags)["errors"]
-        assert [(e["code"], e["line"], e["col"]) for e in errors] == [("E123", row, col)], (marked, errors)
+        if [(e["code"], e["line"], e["col"]) for e in errors] != [("E123", row, col)]:
+            raise AssertionError((marked, errors))
         found = errors[0]["msg"]
-        assert (found == message if exact else found.startswith(message)), (marked, errors)
+        if not (found == message if exact else found.startswith(message)):
+            raise AssertionError((marked, errors))
 
     def repaired(source, flags):
         src.write_text(source, encoding="utf-8")
-        assert run("check", *flags, status=0)["ok"]
+        if not run("check", *flags, status=0)["ok"]:
+            raise AssertionError((src.name, src.read_text(encoding="utf-8")))
 
     for flags in ((), ("--safety-cfg-cutover",)):
         for decl, param, base in fields:
@@ -212,7 +232,8 @@ def check(tool, folder):
     def run(*args, status=1):
         p = subprocess.run([tool, *args, "--json", "main.qq"], cwd=folder, env=dict(os.environ, QQ_NO_CACHE="1"),
                            text=True, capture_output=True, timeout=20)
-        assert p.returncode == status, (tool, args, p.stdout, p.stderr)
+        if p.returncode != status:
+            raise AssertionError((tool, args, p.stdout, p.stderr))
         return json.loads(p.stdout)
 
     src = folder / "main.qq"
@@ -233,7 +254,7 @@ g():
 h() { _=3
 """)
     rows = run("check")["errors"]
-    assert [(e["line"], e["col"], e["code"], e["msg"]) for e in rows] == [
+    if [(e["line"], e["col"], e["code"], e["msg"]) for e in rows] != [
         (1, 12, "E011", "expected module path segment, found newline"),
         (2, 15, "E011", "expected imported symbol, found integer"),
         (3, 6, "E011", "expected error alias name, found '='"),
@@ -244,7 +265,8 @@ h() { _=3
         (9, 23, "E010", "expected `in`, found 'xs'"),
         (11, 5, "E010", "unexpected '..' in statement"),
         (13, 1, "E010", "expected `}`, found end of file"),
-    ], (tool, rows)
+    ]:
+        raise AssertionError((tool, rows))
     for code, marked in INVALID:
         expected = []
         for line, text in enumerate(marked.splitlines(), 1):
@@ -254,17 +276,45 @@ h() { _=3
                 expected.append((code, line, col))
         src.write_text(marked.replace("@", ""), encoding="utf-8")
         rows = run("check")["errors"]
-        assert [(e["code"], e["line"], e["col"]) for e in rows] == expected, (tool, marked, rows)
+        if [(e["code"], e["line"], e["col"]) for e in rows] != expected:
+            raise AssertionError((tool, marked, rows))
     # A later unresolved name cannot erase an earlier immutable conversion.
     src.write_text(K + "f(b bytes): _=[b,K,missing]\n")
     errors = run("check")["errors"]
-    assert sorted((e["code"], e["col"]) for e in errors) == [("E108", 20), ("E114", 18)], errors
+    if sorted((e["code"], e["col"]) for e in errors) != [("E108", 20), ("E114", 18)]:
+        raise AssertionError(errors)
     for marked in AMBIGUOUS_CLOSE:
         src.write_text(marked, encoding="utf-8")
         rows = run("check")["errors"]
-        assert [(e["code"], e["line"], e["col"]) for e in rows] == [
+        if [(e["code"], e["line"], e["col"]) for e in rows] != [
             ("E123", 6, 27), ("E123", 6, 42)
-        ], (tool, marked, rows)
+        ]:
+            raise AssertionError((tool, marked, rows))
+    field_move = ("cannot move owning field out of struct. Borrow with '&' for access "
+                  "or use 'mem.replace' on a live mutable field")
+
+    def reject_move(source, line, col, mode):
+        src.write_text(source, encoding="utf-8")
+        rows = run("check", *mode)["errors"]
+        actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in rows]
+        if actual != [("E123", line, col, field_move)]:
+            raise AssertionError((tool, mode, rows))
+
+    # Borrow the connection where the package-private take method is unavailable.
+    stream_move = """import std/net
+struct Job: stream net.TcpStream
+_touch(p *net.TcpStream): _=p
+serve(job Job) uses io net:
+ use s=job.stream
+ _touch(&s)
+"""
+    stream_borrow = stream_move.replace("use s=job.stream", "s=&job.stream").replace("_touch(&s)", "_touch(s)")
+    for mode in ((), ("--safety-cfg-shadow",), ("--safety-cfg-cutover",)):
+        reject_move(stream_move, 5, 8, mode)
+        src.write_text(stream_borrow, encoding="utf-8")
+        if not run("check", *mode, status=0)["ok"]:
+            raise AssertionError((tool, mode, stream_borrow))
+
     # A compound owning return cannot borrow from its local source. Extract its owning member.
     field_return = """import std/str
 struct Query: name str.Buf
@@ -273,13 +323,8 @@ parse() Query uses alloc:
  p=Parser{Query{str.buf_from("result")}, str.buf_from("token")}
  return p.q
 """
-    field_move = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
     for mode in ((), ("--safety-cfg-cutover",)):
-        src.write_text(field_return, encoding="utf-8")
-        rows = run("check", *mode)["errors"]
-        actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in rows]
-        if actual != [("E123", 6, 9, field_move)]:
-            raise AssertionError((tool, mode, rows))
+        reject_move(field_return, 6, 9, mode)
         for head, value in (("", "Query{p.q.name.take()}"),
                             ("import std/mem\n", 'mem.replace(&p.q, Query{str.buf_from("replacement")})')):
             src.write_text(head + field_return.replace("return p.q", "return " + value), encoding="utf-8")
@@ -287,7 +332,8 @@ parse() Query uses alloc:
                 raise AssertionError((tool, mode, value))
 
     src.write_text(VALID, encoding="utf-8")
-    assert run("test", "-t", "interp", status=0)["passed"] == 1
+    if run("test", "-t", "interp", status=0)["passed"] != 1:
+        raise AssertionError((tool, "expected one interpreter test to pass"))
 
 
 if __name__ == "__main__":
