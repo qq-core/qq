@@ -83,6 +83,45 @@ def check(qq, qqc, root):
         unchanged()
 
 
+def parent_alias(qq, qqc, root):
+    app, checkout = root / "app", root / "checkout"
+    units, scale = checkout / "units", checkout / "scale"
+    for path in app, units, scale, checkout / "step":
+        path.mkdir(parents=True)
+    (root / "alias").symlink_to(checkout / "step", target_is_directory=True)
+    (root / "shared").symlink_to(checkout, target_is_directory=True)
+    (app / "qq.toml").write_text('[deps]\nunits={path="../alias/../units"}\n')
+    (app / "main.qq").write_text("import units\nmain() int: units.value()\n")
+    (units / "qq.toml").write_text('[deps]\nscale={path="../../shared/scale"}\n')
+    (units / "lib.qq").write_text("import scale\nvalue() int: scale.factor()\n")
+    (scale / "qq.toml").write_text('name="scale"\n')
+    factor = scale / "lib.qq"
+    factor.write_text("factor() int: 7\n")
+    cache = root / "cache"
+    run = _runner(root, app, cache)
+    run(qq, "sync")
+    lock = (app / "qq.lock").read_bytes()
+    if b'path:../alias/../units"' not in lock or b'path:../checkout/scale"' not in lock:
+        raise AssertionError(lock)
+    run(qq, "sync", "--locked")
+    run(qq, "pkg-verify")
+    run(qq, "vendor")
+    cache.rename(root / "offline")
+    run(qq, "sync", "--locked")
+    for value in 7, 8:
+        factor.write_text(f"factor() int: {value}\n")
+        for tool in qq, qqc:
+            run(tool, "run", "-t", "interp", "main.qq", code=value)
+    if cache.exists() or (app / "qq.lock").read_bytes() != lock:
+        raise AssertionError("live alias changed the cache or lock")
+    units.rename(checkout / "moved")
+    units.symlink_to(checkout / "moved", target_is_directory=True)
+    for flags in (), ("--locked",):
+        issue = json.loads(run(qq, "sync", *flags, "--json", code=1))
+        if not issue["err"].startswith("symlink:"):
+            raise AssertionError(issue)
+
+
 def cached_edits(qq, qqc, base):
     # Size and timestamps alone cannot tell the compiler which code it is building.
     ws = base / "suite"
@@ -424,6 +463,9 @@ if __name__ == "__main__":
     qq, seed = args.qq.resolve(), args.qqc.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-live-path-") as folder:
         check(qq, seed, Path(folder).resolve())
+    if os.name != "nt":
+        with tempfile.TemporaryDirectory(prefix="qq-live-alias-") as folder:
+            parent_alias(qq, seed, Path(folder).resolve())
     with tempfile.TemporaryDirectory(prefix="qq-cached-edits-") as folder:
         cached_edits(qq, seed, Path(folder).resolve())
     with tempfile.TemporaryDirectory(prefix="qq-member-edits-") as folder:

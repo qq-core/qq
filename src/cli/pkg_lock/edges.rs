@@ -65,20 +65,28 @@ pub(super) fn same_recorded_path(expected: &Path, locked: &Path) -> bool {
     resolve_with_missing_tail(locked).is_some_and(|b| a == b)
 }
 
+// Compare two real checkouts or two absent checkouts with matching recorded paths.
+pub(super) fn same_checkout(a: &Path, b: &Path) -> bool {
+    match (directory(a), directory(b)) {
+        (Ok(true), Ok(true)) => same_live_dir(a, b),
+        (Ok(false), Ok(false)) => same_recorded_path(a, b),
+        _ => false,
+    }
+}
+
 fn child_path(root: &Path, parent: &str, relative: &str, source: &str, live: bool) -> Result<bool, String> {
     let parent = parent.strip_prefix("path:").ok_or("remote_path")?;
     let Some(pin) = source.strip_prefix("path:") else { return Ok(false) };
     let expected = root.join(parent).join(relative);
     let locked = root.join(pin);
-    if live && directory(&expected) == Ok(true) && directory(&locked) == Ok(true) {
-        return Ok(same_live_dir(&expected, &locked));
-    }
+    if live { return Ok(same_checkout(&expected, &locked)); }
     // A vendored manifest can retain an alias that the lock recorded canonically.
-    Ok(normalized(&expected) == normalized(&locked)
-        || (!live && same_recorded_path(&expected, &locked)))
+    Ok(normalized(&expected) == normalized(&locked) || same_recorded_path(&expected, &locked))
 }
 
-fn check_manifest(root: &Path, pins: &BTreeMap<String, Pin>, parent: &Pin, deps: &Dependencies, live: bool) -> Result<(), String> {
+fn check_manifest(
+    root: &Path, pins: &BTreeMap<String, Pin>, parent: &Pin, deps: &Dependencies, live: bool,
+) -> Result<(), String> {
     let mismatch = || format!("lock_deps_mismatch:{}", parent.name);
     for (name, spec) in deps {
         if !parent.deps.contains(name) { return Err(mismatch()); }
@@ -108,6 +116,44 @@ fn check_manifest(root: &Path, pins: &BTreeMap<String, Pin>, parent: &Pin, deps:
         }
     }
     Ok(())
+}
+
+pub(super) enum Route { Live, Recorded }
+
+// A missing checkout leaves its recorded descendants available offline.
+pub(super) fn route(root: &Path, pins: &BTreeMap<String, Pin>, pin: &Pin) -> Result<Route, String> {
+    let path = root.join(pin.source.strip_prefix("path:").ok_or("remote_path")?);
+    if !directory(&path)? { return Ok(Route::Recorded); }
+    let doc = metadata(&path.join("qq.toml"))?.unwrap_or_default();
+    check_manifest(root, pins, pin, &child_deps(&doc)?, true)?;
+    Ok(Route::Live)
+}
+
+// A reverse index lets each import visit only its candidate ancestors.
+pub(super) struct Parents(BTreeMap<String, Vec<String>>);
+
+impl Parents {
+    pub(super) fn new<'a>(pins: &BTreeMap<String, Pin>, names: impl Iterator<Item = &'a String>) -> Self {
+        let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in names {
+            let Some(pin) = pins.get(name) else { continue };
+            for child in &pin.deps {
+                parents.entry(child.clone()).or_default().push(name.clone());
+            }
+        }
+        Self(parents)
+    }
+
+    pub(super) fn relevant<'a>(&'a self, target: &'a str) -> BTreeSet<&'a str> {
+        let mut need = BTreeSet::from([target]);
+        let mut pending = vec![target];
+        while let Some(name) = pending.pop() {
+            if let Some(parents) = self.0.get(name) {
+                pending.extend(parents.iter().map(String::as_str).filter(|p| need.insert(p)));
+            }
+        }
+        need
+    }
 }
 
 // The lock describes reachability without requiring any checkout to exist.
@@ -200,19 +246,9 @@ impl LivePaths {
     // Restrict reads to local ancestors of the failed pin. Walk each candidate
     // once and let a complete, verified chain authorize the requested pin.
     fn has_alternate(&self, mf: &Manifest, pins: &BTreeMap<String, Pin>, target: &str, imports: &[(&str, String)]) -> bool {
-        let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for name in self.parents.keys() {
-            for child in pins[name].deps.iter().filter(|n| self.parents.contains_key(*n)) {
-                parents.entry(child).or_default().push(name);
-            }
-        }
-        let mut need = BTreeSet::from([target]);
-        let mut pending = vec![target];
-        while let Some(name) = pending.pop() {
-            if let Some(v) = parents.get(name) {
-                pending.extend(v.iter().copied().filter(|parent| need.insert(parent)));
-            }
-        }
+        let graph = Parents::new(pins, self.parents.keys());
+        let mut need = graph.relevant(target);
+        let mut pending = Vec::new();
         let mut seeds = BTreeMap::<&str, Vec<&str>>::new();
         for (name, rest) in imports.iter().filter(|(name, _)| need.contains(name)) {
             seeds.entry(name).or_default().push(rest);

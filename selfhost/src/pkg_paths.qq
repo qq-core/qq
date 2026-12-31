@@ -28,6 +28,13 @@ pkg join(sp *Pool,base,child str) str uses io alloc mem:
  elif path.is_abs(p): return p
  pkg_cache.join_raw(sp,base,p)
 
+// Resolve aliases in the parent before reading a live tree. The checkout must itself be a directory.
+pkg checkout(sp *Pool,declared str,err *str) str uses io alloc mem:
+ if !pkg_cache.require_real_dir(sp,declared,err): return ""
+ real=pkg_cache.canon(sp,declared)
+ if real.len==0: *err=join2(sp,"path_canon:",declared)
+ real
+
 // These paths come from the filesystem. A different volume has no relative path.
 pkg relative(sp *Pool,base,target str) str uses alloc:
  prefix=source_path.volume(base)
@@ -78,10 +85,8 @@ pkg resolve_with_missing_tail(sp *Pool,p str,win bool) str uses io alloc mem:
   cur=parent
  ""
 
-pkg enum PinFallback: lexical,offline
-
 // Child paths are relative to their parent. Pins are relative to the lock root.
-pkg pin_matches(sp *Pool,root,base,relative,source str,live bool,fallback PinFallback=.lexical) bool uses io alloc mem:
+pkg pin_matches(sp *Pool,root,base,relative,source str,live bool) bool uses io alloc mem:
  if !str.starts_with(source,"path:"): return false
  expected=join(sp,base,relative)
  locked=join(sp,root,source[5..])
@@ -92,9 +97,7 @@ pkg pin_matches(sp *Pool,root,base,relative,source str,live bool,fallback PinFal
    actual=pkg_cache.canon(sp,expected)
    return actual.len>0&&actual==pkg_cache.canon(sp,locked)
   // Resolve aliases in existing parents only while both checkouts are absent.
-  if fallback==.offline&&(kind!=fs.PK_MISSING||fs.path_kind(locked)!=fs.PK_MISSING): return false
- if !live||fallback==.lexical:
-  same=source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
-  if live||same: return same
+  if kind!=fs.PK_MISSING||fs.path_kind(locked)!=fs.PK_MISSING: return false
+ elif source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
  a=resolve_with_missing_tail(sp,expected,win)
  a.len>0&&a==resolve_with_missing_tail(sp,locked,win)

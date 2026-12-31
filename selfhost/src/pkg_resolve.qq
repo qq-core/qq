@@ -112,21 +112,22 @@ pkg live_ancestor(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps cons
 
 // Source loading and link collection read the same verified directory.
 pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,err *str,
- routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,snapshots ?const *pkg_vendor.Manifests=none,
- path_fallback pkg_paths.PinFallback=.lexical) str uses io alloc mem:
+ routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,
+ snapshots ?const *pkg_vendor.Manifests=none) str uses io alloc mem:
  p=&pins[li];base=""
  if str.starts_with(p.source,"path:"): base=pkg_paths.join(sp,root,p.source[5..])
- if live&&!pkg_cache.require_real_dir(sp,base,err): return ""
+ if live:
+  base=pkg_paths.checkout(sp,base,err)
+  if base.len==0: return ""
  dir=base;captured ?str=none
  if !live:
   if cache=snapshots: dir,captured=cache.find(sp,root,p.name,p.sha)
   if captured==none: dir=pkg_vendor.verified(sp,root,p.name,p.sha,err)
- if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured,path_fallback): return ""
+ if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured): return ""
  dir
 
 _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent const *LockedPkg,
- live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str,
- path_fallback pkg_paths.PinFallback) bool uses io alloc mem:
+ live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str) bool uses io alloc mem:
  scratch=pool_new();issue="";text=""
  children=vec.new<Dep>()
  ok=if raw=captured: parse_deps_str(&scratch,raw,&children,&issue,none)
@@ -143,7 +144,7 @@ _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent con
   source=pins[n].source
   if d.kind==SPEC_PATH:
    if base.len==0 { *err="remote_path";return false}
-   if pkg_paths.pin_matches(&scratch,root,base,d.val,source,live,path_fallback): continue
+   if pkg_paths.pin_matches(&scratch,root,base,d.val,source,live): continue
   elif pkg_source.matches(&scratch,root,d,source,""): continue
   *err=join2(sp,if d.kind==SPEC_VER: "lock_mvs_conflict:" else: "drift:",d.name)
   return false
@@ -210,20 +211,20 @@ _prepare(sp *Pool,root,registry str,plan *Plan,si uint,pins const *Vec<LockedPkg
  if locked||(use_cache&&pi!=ast.NO&&it.kind!=SPEC_PATH): cdir=pkg_vendor.verified(sp,root,it.name,exp_sha,err,!locked)
  if (*err).len>0||(locked&&cdir.len==0): return false
  p.cached=cdir.len>0
+ if it.kind==SPEC_PATH:
+  p.child_base=pkg_paths.checkout(sp,pkg_paths.join(sp,it.from_dir,it.val),err)
+  if p.child_base.len==0: return false
  if p.cached:
   if it.kind==SPEC_PATH:
-   p.child_base=pkg_paths.join(sp,it.from_dir,it.val)
    if pkg_cache.hash_dir(sp,p.child_base,err)!=exp_sha:
     if (*err).len==0: *err=join2(sp,"drift:",it.name)
     return false
   p.source=normalize_source(sp,pins[pi].source)
   p.ver=sp.dup(pins[pi].ver)
  elif it.kind==SPEC_PATH:
-  src_dir=pkg_paths.join(sp,it.from_dir,it.val)
-  if !pkg_cache.require_real_dir(sp,src_dir,err): return false
+  src_dir=p.child_base
   value=if it.direct: it.val else: pkg_source.project_path(sp,root,src_dir)
   p.source=join2(sp,"path:",value)
-  p.child_base=src_dir
  elif it.kind==SPEC_GIT:
   rev=if p.commit.len==0: it.rev else: p.commit
   if !plan.budget.request(err): return false

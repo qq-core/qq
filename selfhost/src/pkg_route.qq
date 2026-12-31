@@ -4,22 +4,26 @@ import pkg_cache;import pkg_lock;import pkg_resolve;import pool.*
 
 struct Parent: index,next uint
 
-_relevant(ps const *load.PkgState,target uint) Vec<bool> uses alloc:
- heads=vec.new<uint>();heads.grow_fill(ps.pkgs.len,ast.NO)
- edges=vec.new<Parent>()
- for i..ps.pkgs.len:
-  if ps.resolved[i].via==ast.NO: continue
-  for name in ps.pkgs[i].deps:
-   n=pkg_lock.find_pkg(&ps.pkgs,name)
-   if n==ast.NO||ps.resolved[n].via==ast.NO: continue
+pkg struct Parents: heads Vec<uint>,edges Vec<Parent>
+
+pkg Parents.index(pins const *Vec<pkg_lock.LockedPkg>,live ?const *Vec<load.PkgInfo>=none) uses alloc:
+ heads.grow_fill(pins.len,ast.NO)
+ for i..pins.len:
+  if paths=live: if paths[i].via==ast.NO: continue
+  for name in pins[i].deps:
+   n=pkg_lock.find_pkg(pins,name)
+   if n==ast.NO: continue
+   if paths=live: if paths[n].via==ast.NO: continue
    edges.push(Parent{index=i next=heads[n]});heads[n]=edges.len-1
- need=vec.zeros<bool>(ps.pkgs.len);need[target]=true
- pending=vec.new<uint>();pending.push(target)
- while i=pending.pop():
-  edge=heads[i]
+
+pkg Parents.relevant(target uint,order *Vec<uint>) Vec<bool> uses alloc:
+ need=vec.zeros<bool>(heads.len);need[target]=true
+ order.push(target);k=0
+ while k<order.len:
+  edge=heads[order[k]];k++
   while edge!=ast.NO:
    parent=edges[edge]
-   if !need[parent.index] {need[parent.index]=true;pending.push(parent.index)}
+   if !need[parent.index] {need[parent.index]=true;order.push(parent.index)}
    edge=parent.next
  need
 
@@ -48,8 +52,10 @@ _has_source(sp *Pool,src,name,rest str) bool uses alloc io mem:
 
 // Ignore alternate failures and publish no partially verified paths.
 pkg alternate(ps const *load.PkgState,target uint) bool uses io alloc mem:
- need=_relevant(ps,target)
  pending=vec.new<uint>();scratch=pool_new()
+ graph=Parents{};graph.index(&ps.pkgs,&ps.resolved)
+ need=graph.relevant(target,&pending)
+ pending.clear()
  layouts=Layouts{checked=vec.zeros<bool>(ps.pkgs.len) dirs=vec.filled<str>(ps.pkgs.len,"")}
  for imp in ps.live_imports:
   i=pkg_lock.find_pkg(&ps.pkgs,imp.name)

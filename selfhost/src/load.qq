@@ -12,7 +12,7 @@ struct PkgState:
  failed_route uint
  pkgs Vec<pkg_lock.LockedPkg>
  deps,dev Vec<pkg_manifest.Dep>
- active,inactive Vec<bool>
+ active pkg_load.Active,inactive Vec<bool>
  siblings Vec<str>
  live_imports Vec<LiveImport>
  resolved Vec<PkgInfo>

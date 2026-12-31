@@ -30,7 +30,7 @@ WhyWalk.enqueue(idx,parent uint,live bool=false) uses alloc:
 
 pkg snapshot_matches(sp *Pool,root,dir str,pin const *LockedPkg,dep Dep) bool uses io alloc mem:
  if dep.kind==SPEC_PATH:
-  return pkg_paths.pin_matches(sp,root,dir,dep.val,pin.source,true,fallback=.offline)
+  return pkg_paths.pin_matches(sp,root,dir,dep.val,pin.source,true)
  ignored=""
  pkg_resolve.check_direct(sp,root,dir,dep,pin,&ignored)
 
@@ -78,6 +78,16 @@ _declares(sp *Pool,text,name str) bool uses alloc mem:
  issue=""
  parse_deps_str(sp,text,&deps,&issue,none)&&find_pkg(&deps,name)!=ast.NO
 
+pkg enum Route: live,recorded,stale
+
+// Only a missing checkout can supply the rest of a route from the lock alone.
+pkg route(sp *Pool,root str,pins const *Vec<LockedPkg>,i uint,manifest ?*str=none) Route uses io alloc mem:
+ issue=""
+ dir=pkg_resolve.selected_dir(sp,root,pins,i,true,&issue,manifest=manifest)
+ if dir.len>0: return .live
+ if str.starts_with(issue,"missing:"): return .recorded
+ .stale
+
 _find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing str="") uint uses io alloc mem:
  cursor=0
  while cursor < walk.nodes.len:
@@ -86,17 +96,15 @@ _find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing str=
   live=walk.nodes[cursor].live
   if live:
    use scratch=pool_new()
-   issue="";text=""
+   text=""
    capture ?*str=if missing.len>0: &text else: none
-   dir=pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue,manifest=capture,path_fallback=.offline)
-   if dir.len==0:
-    if !str.starts_with(issue,"missing:"):
-     if _declares(&scratch,text,missing): walk.enqueue(target,cursor)
-     else: walk.stale.push(idx)
-     cursor++
-     continue
-    // With the checkout absent, the remaining route comes from the lock.
-    live=false
+   status=route(&scratch,root,pins,idx,capture)
+   if status==.stale:
+    if _declares(&scratch,text,missing): walk.enqueue(target,cursor)
+    else: walk.stale.push(idx)
+    cursor++
+    continue
+   live=status==.live
   for child in pins[idx].deps:
    if n=walk.indices.get(child):
     walk.enqueue(n,cursor,live&&n<pins.len&&str.starts_with(pins[n].source,"path:"))

@@ -16,6 +16,86 @@ from test_pkg_vendor import execute
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def live_registry(p):
+    # A live parent can stop declaring a registry route even when every snapshot still exists.
+    package(p.registry, "relay", common=V)
+    package(p.registry, "fallback", common=V)
+    p.select("ws/app")
+    ws = p.app.parent
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
+    p.lock = ws / "qq.lock"
+    bridge = 'bridge = { path = "../bridge" }\n'
+    live = manifest("bridge", V, {"relay": "^1.0.0"})
+    live += 'leaf = { path = "../real/leaf" }\n'
+    for name, text in (("real/leaf", manifest("leaf", V, {})), ("bridge", live),
+                       ("driver", manifest("driver", V, {}, "[deps]\n" + bridge)),
+                       ("backup", manifest("backup", V, {"common": V}))):
+        path = ws / name
+        path.mkdir(parents=True)
+        (path / "qq.toml").write_text(text)
+        (path / "lib.qq").write_text("value() int: 1\n")
+    direct = p.doc.read_text() + '[deps]\ndriver = { path = "../driver" }\n'
+    backup = 'backup = { path = "../backup" }\n'
+    fallback = f'fallback = "{V}"\n'
+    p.doc.write_text(direct + backup + fallback)
+    p.sync(driver=V, bridge=V, leaf=V, relay=V, common=V, backup=V, fallback=V)
+    p.cmd("vendor")
+    p.registry.rename(p.base / "offline-registry")
+    p.cache.rename(p.base / "offline-cache")
+
+    def imports(*names, hidden=""):
+        source = "".join(f"import {name}\n" for name in names)
+        body = " + ".join(f"{name}.value()" for name in names)
+        (p.app / "src/main.qq").write_text(f"{source}main() int: {body}\n")
+        before = p.snapshot()
+        for tool in p.qq, p.qqc:
+            row = p.query("check", tool=tool, ok=not hidden)
+            if hidden and (row["errors"][0]["code"] != "E108" or hidden not in row["errors"][0]["msg"]):
+                raise AssertionError((names, hidden, row))
+        if p.snapshot() != before or p.cache.exists():
+            raise AssertionError("import changed the offline project")
+
+    local = ws / "bridge/qq.toml"
+    p.doc.write_text(direct)
+    imports("common", "relay")
+    for changed in live.replace("[deps]", "[dev-deps]"), live.replace("^1.0.0", ">=1.5.0 <2.0.0"):
+        local.write_text(changed)
+        imports("common", hidden="common")
+        imports("relay", hidden="relay")
+    for alternate in backup, fallback:
+        p.doc.write_text(direct + alternate)
+        imports("common")
+        imports("common", "relay", hidden="relay")
+    # A local module must still resolve after its registry namesake goes out of scope.
+    module = p.app / "src/relay.qq"
+    module.write_text("local_only() int: 1\n")
+    for first, second in ("relay", "common"), ("common", "relay"):
+        source = f"import {first}\nimport {second}\nmain() int: relay.local_only() + common.value()\n"
+        (p.app / "src/main.qq").write_text(source)
+        p.check()
+    module.unlink()
+
+    # A missing driver can also supply a recorded path past the stale live bridge.
+    p.doc.write_text(direct + bridge)
+    (ws / "driver").rename(p.base / "offline-driver")
+    imports("common", "relay")
+    (p.base / "offline-driver").rename(ws / "driver")
+    p.doc.write_text(direct)
+    if os.name != "nt":
+        leaf, away = ws / "real/leaf", p.base / "offline-leaf"
+        (ws / "alias").symlink_to(leaf.parent, target_is_directory=True)
+        leaf.rename(away)
+        local.write_text(live.replace("../real/leaf", "../alias/leaf"))
+        imports("common", "bridge")
+        local.write_text(live)
+        leaf.symlink_to(away, target_is_directory=True)
+        imports("common", hidden="common")
+        (p.app / "src/main.qq").write_text("import bridge\nmain() int: bridge.value()\n")
+        p.check(fail="drift:leaf")
+    (ws / "bridge").rename(p.base / "offline-bridge")
+    imports("common", "relay")
+
+
 def vendored_path_alias(p):
     if os.name == "nt":
         return
@@ -387,6 +467,7 @@ def check(qq: Path, qqc: Path, root: Path):
     if failures:
         raise AssertionError("\n" + "\n".join(failures))
     vendored_path_alias(Project(root / "vendor-alias", qq, qqc))
+    live_registry(Project(root / "live-registry", qq, qqc))
 
 
 if __name__ == "__main__":

@@ -48,12 +48,65 @@ _mark(pins const *Vec<pkg_lock.LockedPkg>,deps const *Vec<pkg_manifest.Dep>,mask
  for d in *deps: _push(mask,&pending,pkg_lock.find_pkg(pins,d.name))
  _reach(pins,mask,&pending)
 
+// A recorded path to a remote import can cross live manifests. Keep confirmed
+// snapshots separate from the set of all possible routes through the lock.
+enum Visit: unseen,pending,done
+
+pkg struct Active:
+ possible,recorded Vec<bool>
+ visit Vec<Visit>
+ parents pkg_route.Parents
+
+Active._start(pins const *Vec<pkg_lock.LockedPkg>,roots const *Vec<uint>) uses alloc:
+ for i in *roots:
+  if !str.starts_with(pins[i].source,"path:"): continue
+  if visit.len==0: visit.grow_fill(pins.len,Visit.unseen)
+  visit[i]=.pending
+ if visit.len==0: return
+ recorded.grow_fill(pins.len,false)
+ fixed=vec.new<uint>()
+ for i in *roots:
+  if visit[i]!=.pending: _push(&recorded,&fixed,i)
+ _reach(pins,&recorded,&fixed)
+
+// Read only ancestors of the requested pin. One checked parent can supply
+// several imports, and a stale parent cannot hide a current alternate route.
+_visible(ps *load.PkgState,target uint) bool uses io alloc mem:
+ if ps.active.visit.len==0||ps.active.recorded[target]: return true
+ if str.starts_with(ps.pkgs[target].source,"path:"): return true
+ if ps.active.visit[target]==.done: return false
+ if ps.active.parents.heads.len==0: ps.active.parents.index(&ps.pkgs)
+ ps.active._expand(&ps.pkgs,ps.lock_root,target)
+
+Active._expand(pins const *Vec<pkg_lock.LockedPkg>,root str,target uint) bool uses io alloc mem:
+ fixed=vec.new<uint>();candidates=vec.new<uint>()
+ need=parents.relevant(target,&candidates)
+ while i=candidates.pop():
+  if visit[i]!=.pending||recorded[i]: continue
+  visit[i]=.done
+  use scratch=pool_new()
+  status=pkg_graph.route(&scratch,root,pins,i)
+  if status==.stale: continue
+  if status==.recorded: _push(&recorded,&fixed,i)
+  else:
+   for name in pins[i].deps:
+    n=pkg_lock.find_pkg(pins,name)
+    if n==ast.NO: continue
+    if !str.starts_with(pins[n].source,"path:"): _push(&recorded,&fixed,n)
+    elif visit[n]==.unseen:
+     visit[n]=.pending
+     if need[n]: candidates.push(n)
+  _reach(pins,&recorded,&fixed)
+  if recorded[target]: return true
+ visit[target]=.done
+ false
+
 // A stale requirement cannot make its descendants visible. A current route
 // wins over a stale route, which cannot act as a lock-only snapshot.
 _active(ps *load.PkgState) uses io alloc mem:
  local=pool_new()
  current=vec.new<uint>(); stale=vec.new<uint>()
- ps.active.grow_fill(ps.pkgs.len,false)
+ ps.active.possible.grow_fill(ps.pkgs.len,false)
  i=0
  while i<ps.deps.len:
   name=ps.deps[i].name
@@ -64,11 +117,12 @@ _active(ps *load.PkgState) uses io alloc mem:
     matches=pkg_graph.snapshot_matches(&local,ps.lock_root,ps.root,&ps.pkgs[pi],ps.deps[i])
    i++
   if pi==ast.NO: continue
-  if matches: _push(&ps.active,&current,pi)
+  if matches: _push(&ps.active.possible,&current,pi)
   else:
    if ps.inactive.len==0: ps.inactive.grow_fill(ps.pkgs.len,false)
    _push(&ps.inactive,&stale,pi)
- _reach(&ps.pkgs,&ps.active,&current)
+ ps.active._start(&ps.pkgs,&current)
+ _reach(&ps.pkgs,&ps.active.possible,&current)
  if ps.inactive.len>0:
   for j..ps.dev.len: _push(&ps.inactive,&stale,pkg_lock.find_pkg(&ps.pkgs,ps.dev[j].name))
   _reach(&ps.pkgs,&ps.inactive,&stale)
@@ -78,8 +132,8 @@ _active(ps *load.PkgState) uses io alloc mem:
 pkg visible(ps *load.PkgState,i uint) bool uses io alloc mem:
  if ps.deps.len==0 && ps.dev.len==0 && ps.siblings.len==0: return true
  if pkg_lock.find_pkg(&ps.deps,ps.pkgs[i].name)!=ast.NO: return true
- if ps.active.len==0: _active(ps)
- if ps.active[i]: return true
+ if ps.active.possible.len==0: _active(ps)
+ if ps.active.possible[i]: return _visible(ps,i)
  if ps.inactive.len==0:
   ps.inactive.grow_fill(ps.pkgs.len,false)
   _mark(&ps.pkgs,&ps.dev,&ps.inactive)
