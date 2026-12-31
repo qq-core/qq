@@ -1,0 +1,61 @@
+import rv_common.*
+import std/bytes
+import verify_mc_rv64: verify_elf64
+import rv64_rt: EM_RISCV
+
+_check(a const *Asm,bad uint=0,indirect uint=0) uses alloc mem:
+ data=bytes.u32_le_view(a.words[..])
+ use image=elf64.emit_elf64(EM_RISCV,elf64.BASE_VA,elf64.PAGE_X64,0,data,"","",0)
+ s=verify_elf64(image.as_str())
+ if bad==0:
+  assert(s.ok&&s.indirect_calls==indirect)
+ else:
+  layout=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,data.len,0,0)
+  assert(!s.ok&&s.err_off==layout.text_off+bad)
+
+test "RISC-V branches, calls and code addresses must reach the start of the jump pair":
+ for second in [false,true]:
+  for edge..5:
+   use a=asm_new(false,8)
+   start=if edge<2: 8 else: 12
+   dest=if second: start+4 else: start
+   if edge==0: a.emit(enc_b(0,T1,ZERO,dest as int))
+   elif edge==1: a.jal(RA,dest as int)
+   else:
+    a.emit(enc_u(0x17,T1,0))
+    if edge==2: a.addi(T1,T1,dest as int)
+    else: a.jalr(ZERO,T1,(dest+edge-3) as int)
+   a.ebreak()
+   a.emit(enc_u(0x17,T0,0))
+   a.jalr(ZERO,T0,8)
+   a.ebreak()
+   _check(&a,if second: dest else: 0)
+
+test "RISC-V backward edges distinguish matching and unrelated registers":
+ for base in [T0,T1]:
+  use a=asm_new(false,8)
+  a.emit(enc_u(0x17,T0,0))
+  a.jalr(ZERO,base,8)
+  a.jal(ZERO,-4)
+  a.ebreak()
+  if base==T0: _check(&a,4)
+  else: _check(&a,indirect=1)
+
+test "RV64 checks the ELF entry before following PC-relative jumps":
+ use a=asm_new(true,4)
+ a.emit(enc_u(0x17,T0,0))
+ a.jalr(ZERO,T0,8)
+ a.ebreak()
+ code=bytes.u32_le_view(a.words[..])
+ for entry in [0,4,8]:
+  use image=elf64.emit_elf64(EM_RISCV,elf64.BASE_VA,elf64.PAGE_X64,entry,code,"","",0)
+  r=verify_elf64(image.as_str())
+  assert(r.ok==(entry!=4))
+
+test "RISC-V clears only the low bit of a JALR destination":
+ for extra..4:
+  use a=asm_new(false,4)
+  a.emit(enc_u(0x17,T0,0))
+  a.jalr(ZERO,T0,(8+extra) as int)
+  a.ebreak()
+  _check(&a,if extra<2: 0 else: 4)

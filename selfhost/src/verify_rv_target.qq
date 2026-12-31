@@ -1,0 +1,37 @@
+/// Static RISC-V targets in an aligned text range. Callers check each destination before reading it.
+pkg read(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)}}
+
+pkg split_error() str: "control flow enters the second instruction of an AUIPC/JALR pair"
+
+_jalr(w uint) bool: (w&0x707f)==0x67&&((w>>7)&31)<=1
+
+_upper(up,reg uint) bool: reg!=0&&(up&0xfff)==((reg<<7)|0x17)
+
+// Check every known incoming edge before using the pair in the frame walk.
+// An edge into the second instruction need not have executed AUIPC.
+pkg split(p const *byte,off,pc uint) bool:
+ if pc==0: return false
+ w=read(p,off+pc*4)
+ _jalr(w)&&_upper(read(p,off+(pc-1)*4),(w>>15)&31)
+
+_low(w uint) int: ((w as i32) as int)>>20
+_high(up uint) int: ((up&0xfffff000) as i32) as int
+
+pkg jump(p const *byte,off,pc,va uint) (bool,int):
+ w=read(p,off+pc*4)
+ if !_jalr(w): return (false,0)
+ r=(w>>15)&31
+ lo=_low(w)
+ // JALR clears bit zero of the sum before the instruction alignment check.
+ if r==0: return (true,lo&~1)
+ if pc==0: return (false,0)
+ up=read(p,off+(pc-1)*4)
+ if !_upper(up,r): return (false,0)
+ (true,(((va+(pc-1)*4) as int)+_high(up)+lo)&~1)
+
+pkg address(p const *byte,off,pc,va uint) (bool,int):
+ up=read(p,off+pc*4)
+ add=read(p,off+(pc+1)*4)
+ r=(add>>15)&31
+ if !_upper(up,r)||(add&0x707f)!=0x13||((add>>7)&31)!=r: return (false,0)
+ (true,((va+pc*4) as int)+_high(up)+_low(add))

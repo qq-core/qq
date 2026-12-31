@@ -1,6 +1,7 @@
 /// Independent post-codegen verifier for RV64IMAFD ELF images.
 /// Decodes instruction fields locally and never imports backend encoder logic.
 import verify_mc_a64: McVerifyRes
+import verify_rv_target as rvt
 import verify_mc_rv64_state.*
 import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_iter as iter
@@ -8,8 +9,6 @@ import verify_mc_rv64_call
 import verify_mc_rv64_index as bounds
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
-_u16(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)}}
-_u32(p const *byte,o uint) uint: _u16(p,o)|(_u16(p,o+2)<<16)
 _rv_fp_cs(r uint) bool: r in 8,9||(r>=18&&r <=27)
 
 /// Accepts the RV64IMAFD encoding subset emitted by qq and its runtime.
@@ -64,25 +63,6 @@ _bimm(w uint) int:
  v=(((w>>31) & 1) <<12)|(((w>>7) & 1) <<11)|(((w>>25) & 63) <<5)|(((w>>8) & 15) <<1)
  rv_sext(v,13)
 
-_rv_jalr_target(p const *byte,off,pc,va uint) (bool,int):
- w=_u32(p,off+pc * 4)
- if (w & 0x707f)!=0x67||(((w>>7) & 31)!=0&&((w>>7) & 31)!=1): return (false,0)
- rs1=(w>>15) & 31
- if rs1==0: return (true,rv_sext(w>>20,12))
- if pc==0: return (false,0)
- prev=_u32(p,off+(pc - 1) * 4)
- rd=(prev>>7) & 31
- if (prev & 0x7f)!=0x17||rd==0||rs1!=rd: return (false,0)
- imm=rv_sext(prev & 0xfffff000,32)+rv_sext(w>>20,12)
- (true,((va+(pc - 1) * 4) as int)+imm)
-
-_rv_auipc_addi_target(p const *byte,off,pc,va uint) (bool,int):
- up=_u32(p,off+pc * 4);add=_u32(p,off+(pc+1) * 4)
- rd=(up>>7) & 31
- if (up & 0x7f)!=0x17||rd==0||(add & 0x707f)!=0x13||((add>>7) & 31)!=rd||((add>>15) & 31)!=rd: return (false,0)
- imm=rv_sext(up & 0xfffff000,32)+rv_sext(add>>20,12)
- (true,((va+pc * 4) as int)+imm)
-
 _text_pc(target int,va,size uint) bool:
  if target < (va as int): return false
  offset=(target as uint) - va
@@ -98,10 +78,10 @@ _is_noreturn_fn(
   while pc < n:
    if vgen[pc]==gen: break
    vgen[pc]=gen
-   w=_u32(p,off+pc * 4);op=w & 0x7f
+   w=rvt.read(p,off+pc * 4);op=w & 0x7f
    if op==0x73&&w==0x00100073 {has_brk=true;break}
    if op==0x67&&((w>>7) & 31)==0:
-    has_t,dt=_rv_jalr_target(p,off,pc,va)
+    has_t,dt=rvt.jump(p,off,pc,va)
     if !has_t||!_text_pc(dt,va,size): return false
     tu=((dt as uint) - va)/4
     if tu!=f_entry&&rv_bget(is_fn,tu): return false
@@ -124,18 +104,18 @@ _is_noreturn_fn(
 _countdown(p const *byte,off,n,pc,dest,w uint,st,nx *RvState):
  if st.countdown!=0:
   st.countdown=0
-  if nx.countdown>1: iter.back(nx,_u32(p,off+(pc-2)*4))
+  if nx.countdown>1: iter.back(nx,rvt.read(p,off+(pc-2)*4))
   return
  if st.index.source!=0||st.index.limit<2||pc+1>=n: return
- first,end=iter.body(pc,dest,w,_u32(p,off+(pc+1)*4))
+ first,end=iter.body(pc,dest,w,rvt.read(p,off+(pc+1)*4))
  if end>n||end<first+4: return
  j=end-1
- b=_u32(p,off+j*4)
+ b=rvt.read(p,off+j*4)
  if _bimm(b)!=(first as int-(j as int))*4: return
- r,left,hi=iter.bound(st,w,_u32(p,off+(j-2)*4),_u32(p,off+(j-1)*4),b)
+ r,left,hi=iter.bound(st,w,rvt.read(p,off+(j-2)*4),rvt.read(p,off+(j-1)*4),b)
  if r==0: return
  for i in first..j-2:
-  if !iter.preserves(_u32(p,off+i*4),r,left): return
+  if !iter.preserves(rvt.read(p,off+i*4),r,left): return
  arm=if first==pc+1: st else: nx
  arm.countdown=st.index.limit-1
  rv_set_reg(arm,r,3,st.addr_lo[r],hi)
@@ -167,7 +147,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     else:
      vidx[pc]=states.len
      states.push(st)
-    w=_u32(p,off+pc * 4);op=w & 0x7f
+    w=rvt.read(p,off+pc * 4);op=w & 0x7f
     reg=st.offset_reg as uint;delta=st.offset
     andi=st.andi
     st.andi=rv_next_andi(andi,w)
@@ -215,7 +195,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       rv_write(&st,rd)
       verify_mc_rv64_call.apply(&st)
       pc++;st.pc=pc;continue
-     has_target,direct_target=_rv_jalr_target(p,off,pc,va)
+     has_target,direct_target=rvt.jump(p,off,pc,va)
      if has_target&&!_text_pc(direct_target,va,size):
       return _fail("RV64 direct JALR target out of bounds",off+pc * 4)
      if has_target:
@@ -262,13 +242,13 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       else: rv_set_reg(&st,rd,0,0,0,!add_off&&imm==0&&rv_incoming(&st,rs1))
      pc++;st.pc=pc;continue
     if w==0x41f10133: // sub sp, sp, t6
-     if pc==0||pc+1>=n||_u32(p,off+(pc+1) * 4)!=0x01f10fb3||rv_bget(is_fn,pc+1):
+     if pc==0||pc+1>=n||rvt.read(p,off+(pc+1) * 4)!=0x01f10fb3||rv_bget(is_fn,pc+1):
       return _fail("invalid wide RV64 frame prologue",off+pc * 4)
      // A page multiple needs only LUI. The peephole removes ADDIW t6, t6, 0.
-     up=_u32(p,off+(pc - 1) * 4);low int=0
+     up=rvt.read(p,off+(pc - 1) * 4);low int=0
      if (up & 0xfffff)==0xf8f9b:
       if pc < 2: return _fail("invalid wide RV64 frame prologue",off+pc * 4)
-      low=rv_sext(up>>20,12);up=_u32(p,off+(pc - 2) * 4)
+      low=rv_sext(up>>20,12);up=rvt.read(p,off+(pc - 2) * 4)
      if (up & 0xfff)!=0xfb7: return _fail("invalid wide RV64 frame prologue",off+pc * 4)
      frame=rv_sext(up & 0xfffff000,32)+low
      if st.offset_reg!=31||st.offset!=frame||frame <=2032: return _fail("invalid wide RV64 frame size",off+pc * 4)
@@ -389,6 +369,7 @@ _is_term_word(w uint) bool:
 _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVerifyRes uses alloc mem:
  n=size/4
  if n==0||entry>=n: return _fail("invalid RV64 .text entry",off)
+ if rvt.split(p,off,entry): return _fail(rvt.split_error(),off+entry*4)
  branches=0
  syscalls=0
  indirect_calls=0
@@ -396,7 +377,7 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
  is_br=vec.zeros<uint>((n+63)/64);fns=vec.with_cap<uint>(128);nr_cands=vec.with_cap<uint>(32)
  fns.push(entry);is_fn[entry>>6]|=1 <<(entry & 63)
  for i..n:
-  w=_u32(p,off+i * 4)
+  w=rvt.read(p,off+i * 4)
   if !_valid(w): return _fail("illegal or unsupported RV64 instruction encoding",off+i * 4)
   op=w & 0x7f;rd=(w>>7) & 31
   if op==0x63||op==0x6f:
@@ -404,6 +385,7 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
    t=((i * 4) as int)+d
    if t < 0||(t as uint)>=size||((t as uint) & 3)!=0: return _fail("RV64 direct branch target out of bounds",off+i * 4)
    target=(t as uint)/4
+   if rvt.split(p,off,target): return _fail(rvt.split_error(),off+target*4)
    branches++
    if op==0x6f&&rd==1&&!rv_bget(&is_fn,target):
     is_fn[target>>6]|=1<<(target&63)
@@ -412,12 +394,13 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
    elif op==0x63: is_br[target>>6]|=1<<(target&63)
   elif op==0x73&&w==0x00000073: syscalls++
   if op==0x17&&i+1 < n:
-   has_ptr,ptr=_rv_auipc_addi_target(p,off,i,va)
+   has_ptr,ptr=rvt.address(p,off,i,va)
    if has_ptr&&_text_pc(ptr,va,size):
     ti=((ptr as uint) - va)/4
+    if rvt.split(p,off,ti): return _fail(rvt.split_error(),off+ti*4)
     if (is_fn[ti>>6] & (1 <<(ti & 63)))==0 {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
   if op==0x67:
-   has_target,t=_rv_jalr_target(p,off,i,va)
+   has_target,t=rvt.jump(p,off,i,va)
    rs1=(w>>15) & 31
    if has_target:
     if !_text_pc(t,va,size):
@@ -427,13 +410,14 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
       if dst>=plt.start&&dst<plt.end&&(dst-plt.start)%12==0 {indirect_calls++;continue}
      return _fail("RV64 direct JALR target out of bounds",off+i * 4)
     ti=((t as uint) - va)/4
+    if rvt.split(p,off,ti): return _fail(rvt.split_error(),off+ti*4)
     if rd==0: nr_cands.push(ti)
     elif !rv_bget(&is_fn,ti) {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
    elif rd==1||(rd==0&&!(rs1==1&&rv_sext(w>>20,12)==0)): indirect_calls++
  nr_gen=vec.zeros<uint>(n);nr_q=vec.with_cap<uint>(32);ng=1
  for ci..nr_cands.len:
   tu=nr_cands[ci]
-  standalone=rv_bget(&is_fn,tu)||((tu==0||_is_term_word(_u32(p,off+(tu - 1) * 4)))&&!rv_bget(&is_br,tu))
+  standalone=rv_bget(&is_fn,tu)||((tu==0||_is_term_word(rvt.read(p,off+(tu - 1) * 4)))&&!rv_bget(&is_br,tu))
   if standalone&&!rv_bget(&is_nr,tu)&&_is_noreturn_fn(p,off,size,va,tu,&is_fn,&nr_gen,ng,&nr_q):
    is_nr[tu>>6]|=1 <<(tu & 63)
    if !rv_bget(&is_fn,tu) {is_fn[tu>>6]|=1 <<(tu & 63);fns.push(tu)}
