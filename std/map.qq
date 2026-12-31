@@ -170,8 +170,9 @@ U64Map.reserve(extra uint) uses alloc: if extra>spare(): table.reserve(self,extr
 U64Map.set(key,val uint) uses alloc:
  trust:
   cp=cap
-  if fill>=cp-(cp>>2)||keyed {table.set_number(self,key,val);return}
-  h=wymix1(key^seed);gmask=(cp>>3)-1
+  if fill>=cp-(cp>>2) {table.set_number(self,key,val);return}
+  h=if keyed: sip13_u64(seed,k1,key) else: wymix1(key^seed)
+  gmask=(cp>>3)-1
   c=ctrl;p=kv
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
