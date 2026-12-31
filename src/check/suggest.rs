@@ -294,7 +294,33 @@ impl Checker<'_> {
         let kind = if call { "function" } else if module.is_some() { "symbol" } else { "identifier" };
         let mut msg = format!("undefined {kind} '{name}'");
         if let Some(mi) = module && choice.needs_guide() { Self::std_hint(self.std_name(mi), &mut msg); }
+        if call && module.is_none() && choice.hit.is_none() && !choice.ambiguous
+            && let Some(payload) = self.error_tag_call(ctx, name)
+        {
+            let arg = if payload { "(value)" } else { "" };
+            msg.push_str(&format!(". Raise this error with the statement 'fail {name}{arg}'"));
+        }
         choice.report(self, "E108", span, msg);
+    }
+
+    fn error_tag_call(&self, ctx: &FnCtx, tag: &str) -> Option<bool> {
+        if ctx.in_defer || ctx.in_ens { return None; }
+        let sig = &self.fns[ctx.fn_id?.0 as usize];
+        let errors = if let Some(set) = &sig.errs_explicit { set } else {
+            // A helper may have written the error set in place of its result type.
+            if sig.fallible || sig.ret != self.types.error { return None; }
+            let ret = self.modules[sig.module].decls.iter().find_map(|d| match d {
+                Decl::Fn(f) if f.span == sig.span => f.ret.as_ref(),
+                _ => None,
+            })?;
+            let TypeExpr::Named(alias) = ret else { return None };
+            if ctx.type_subst.contains_key(alias) { return None; }
+            let (mi, name) = self.err_alias_target(sig.module, alias)?;
+            self.err_aliases.get(&(mi, name.to_owned()))?
+        };
+        let ty = errors.member(tag)?.0;
+        if ty.is_some_and(|t| self.unresolved_named_arg(t)) { return None; }
+        Some(ty.is_some())
     }
 
     pub(super) fn check_map_key(&mut self, tmpl_mod: usize, name: &str, args: &[TyId], span: Span, report: bool) -> bool {

@@ -37,6 +37,34 @@ pkg conflict(sm *Sema,prev err_payload.Raised,t uint,at SourceLoc):
  msg.push(". Use a different tag or remap the error in a handler")
  err_code(sm.ctx,"E116",at.file,at.line,at.col,sm.ctx.sp.take(&msg))
 
+pkg tag_call(fc const *FnCtx,tag str) ?bool uses alloc mem:
+ if fc.fn_id==NO||fc.in_defer||fc.in_ens: return none
+ sm const *Sema=fc.sm
+ f=sm.fns[fc.fn_id]
+ start=f.exp_e_s
+ n=f.exp_e_n
+ if !f.has_err_exp:
+  // A helper may have written the error set in place of its result type.
+  if f.fallible||f.ret!=T_ERR||f.decl==0: return none
+  ret=sm.ctx.fndecls[(f.decl as uint)-1].ret
+  if ret==NO||sm.ctx.tys[ret].kind!=TE_NAMED: return none
+  name=sm.ctx.tys[ret].s
+  if mono.subst_lookup(sm,fc.sub_s,fc.sub_n,name)!=NO: return none
+  id=imports.lookup_err_alias(sm,f.module,name)
+  if id>=sm.ealiases.len: return none
+  start=sm.ealiases[id].s
+  n=sm.ealiases[id].n
+ slot=err_payload.find_slot(sm,start,n,tag)
+ if slot==NO: return none
+ ty=err_payload.ty(sm,slot)
+ if infer_unify.unresolved_arg(sm,ty): return none
+ ty!=NO
+
+pkg tag_suffix(ctx *Ctx,tag str,payload bool) str uses alloc mem:
+ arg=if payload: "(value)" else: ""
+ msg=f"'. Raise this error with the statement 'fail {tag}{arg}'"
+ ctx.sp.take(&msg)
+
 pkg missing(fc *FnCtx,fid uint) bool uses alloc mem io:
  sm=fc.sm;raised=err_payload.Set{fc.raised[..] fc.raised_types[..]}
  f=sm.fns[fid];sb=str.buf_new();may_fix=true

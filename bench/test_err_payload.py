@@ -189,6 +189,34 @@ def payload_binding_names(case, compilers):
         assert all(e["msg"] != binding for e in errors), errors
 
 
+def tag_calls(case, compilers):
+    case.write_text(
+        "type Read = short(uint)|eof\n"
+        "parse() uint!Read: short(1)\n"
+        "last() uint!Read: eof()\n"
+        "plain() uint: short(1)\n"
+        "partial() uint!Read-eof: eof()\n"
+        "helper() Read: short(2)\n"
+        "shadow<Read>() Read: short(1)\n"
+        "main() uint: shadow<Missing>()\n"
+        "nested() uint!bad(?Missing): bad(1)\n"
+    )
+    expected = [
+        (2, 20, "undefined function 'short'. Raise this error with the statement 'fail short(value)'"),
+        (3, 19, "undefined function 'eof'. Raise this error with the statement 'fail eof'"),
+        (4, 15, "undefined function 'short'"),
+        (5, 26, "undefined function 'eof'"),
+        (6, 16, "undefined function 'short'. Raise this error with the statement 'fail short(value)'"),
+        (7, 22, "undefined function 'short'"),
+        (9, 30, "undefined function 'bad'"),
+    ]
+    for compiler in compilers:
+        errors = json.loads(run(compiler, "check", "--json", case, status=1))["errors"]
+        rows = [(e["line"], e["col"], e["msg"]) for e in errors if e["code"] == "E108"]
+        if sorted(rows) != expected:
+            raise AssertionError((compiler, errors))
+
+
 def unique_keys(pairs):
     result = dict(pairs)
     assert len(result) == len(pairs), pairs
@@ -327,6 +355,7 @@ def check(*compilers):
         bare_aliases(case, compilers)
         alias_recovery(case, compilers)
         payload_binding_names(case, compilers)
+        tag_calls(case, compilers)
         stack_edges(case, compilers)
         (case.parent / "dep.qq").write_text(DEP)
         case.write_text(VALID)

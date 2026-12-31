@@ -45,7 +45,7 @@ impl Checker<'_> {
         result
     }
 
-    fn unresolved_named_arg(&self, ty: TyId) -> bool {
+    pub(in crate::check) fn unresolved_named_arg(&self, ty: TyId) -> bool {
         if ty == self.types.error { return true; }
         if ty == NO_TY { return false; }
         let has_error = |ty| self.unresolved_named_arg(ty);

@@ -283,14 +283,15 @@ name(fc *chk.FnCtx,ex Expr,mi uint,call bool) uses io mem alloc:
      msg=if empty: "undefined identifier 'move'. Use 'move || { x+1 }' or indent the body after 'move ||:'"
      else: "undefined identifier 'move'. Add a block after the closing '|', as in 'move |x uint| { x+1 }'"
      err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,msg);return
- if mi==NO && !call && ex.s=="null" && c.hit.len==0 && !c.ambiguous:
+ missing=mi==NO&&c.hit.len==0&&!c.ambiguous
+ if missing&&!call&&ex.s=="null":
   msg="undefined identifier 'null' (use 'none' for empty optionals)"
   if start=name_start(fc.sm.ctx,ex):
    err_fix_at(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,msg,FX_NONE,start,"none",start+ex.s.len)
    return
   err_code(fc.sm.ctx,"E108",ex.file,ex.line,ex.col,msg)
   return
- if mi==NO && !call && c.hit.len==0 && !c.ambiguous && fc.catch_tag.len>0:
+ if missing&&!call&&fc.catch_tag.len>0:
   nested=_nested_handler(fc.sm.ctx,ex)
   if nested || fc.catch_tag==ex.s:
    msg=if nested: f"undefined identifier '{ex.s}' (use '!{ex.s}: {{ ... }}' for a nested handler)"
@@ -299,6 +300,7 @@ name(fc *chk.FnCtx,ex Expr,mi uint,call bool) uses io mem alloc:
    return
  ctx=fc.sm.ctx
  end=if mi!=NO && _needs_guide(c): std_suffix(ctx,std_name(ctx,mi)) else: "'"
+ if call&&missing: if payload=err_payload_diag.tag_call(fc,ex.s): end=err_payload_diag.tag_suffix(ctx,ex.s,payload)
  _report(ctx,ex,c,"E108",if call: "undefined function '" elif mi==NO: "undefined identifier '" else: "undefined symbol '",end)
 
 typed(sm *Sema, code str, fi, ln, col uint, prefix str, ty uint, suffix str="") uses alloc mem io:
