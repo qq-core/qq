@@ -6,14 +6,54 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .cases.escapes import CASES as ESCAPES
     from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from cases.escapes import CASES as ESCAPES
     from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
 def cases():
+    # A capture names an enclosing slot. A parameter binding belongs to this call.
+    for label, kind, init, local, source in (
+        ("text", "str", '""', 'b=str.buf_from("short")', "b.as_str()"),
+        ("pointer", "*uint", "&outer", "b=9 as uint", "&b"),
+        ("slice", "[]uint", "arr[..]", "b=[7 as uint]", "b[..]"),
+    ):
+        for mode in ("capture", "parameter", "outer"):
+            bind = "value=" + init if mode != "parameter" else ""
+            formal = "value " + kind if mode == "parameter" else ""
+            arg = init if mode == "parameter" else ""
+            src = init if mode == "outer" else source
+            yield f"capture_{label}_{mode}", f'''import std/str
+probe() uses alloc:
+ outer=1 as uint
+ arr=[1 as uint]
+ {bind}
+ cb=|{formal}| {{
+  {local}
+  value={src}
+  _=value
+ }}
+ cb({arg})
+''', (("E122", 8, 9),) if mode == "capture" else ()
+
+    # A local alias keeps the position of its borrow when copied to a capture.
+    for label, source, expected in (
+        ("alias", "y=7; r=&y; q=r", (("E122", 4, 28),)),
+        ("borrowed", "q=p", ()),
+    ):
+        yield "store_" + label, f"""f(p *uint):
+ x=1
+ q=&x
+ c Fn() void = || {{ {source} }}
+ c()
+""", expected
+    captured = next(c for c in ESCAPES if c.name == "w69_clos_store_local_cap_e122_err")
+    yield captured.name, captured.code, (("E122", 4, 38),)
+
     for owner, expected in (("first", (("E130", 11, 4),)), ("second", ())):
         yield "replaced_" + owner, f"""import std/str
 struct Pair: a,b str

@@ -254,17 +254,19 @@ pkg check_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *
   has_loc=true; loc_tgt=sk
  use sdeps=vec.new<ScfgDep>()
  collect_source_deps(&st.deps, sk, &sdeps)
- for i..sdeps.len:
-  d=sdeps[i]
+ for d in sdeps:
   if _escapes(d,sk) || frame_array(sm,cfg,d) { has_loc=true; loc_tgt=d.target; loc_orig=d.origin; break }
  if !has_loc: return
  dk=place_key(cfg, op.dst); drk=root_key(cfg, op.dst)
  proj=op.dst<cfg.places.len && cfg.places[op.dst].projection_n>0
  if proj && local_store(sm,cfg,&st.deps,op.dst): return
- is_esc=key_root_kind(drk)==SC_ROOT_GLOBAL || (key_root_kind(drk)==SC_ROOT_PARAM && proj)
+ // A captured binding belongs to the enclosing frame.
+ capture=!proj&&key_root_kind(drk)==SC_ROOT_PARAM&&(drk&0x00ffffff)>=SC_CAPTURE_BASE
+ is_esc=capture||key_root_kind(drk)==SC_ROOT_GLOBAL||(key_root_kind(drk)==SC_ROOT_PARAM&&proj)
  direct=proj && cfg.places[op.dst].projection_n==1 && cfg.projections[cfg.places[op.dst].projection_s].kind==SC_PROJ_DEREF
  if is_esc || (proj && scfg_reach.external(&st.deps, dk, drk, direct)):
-  emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, loc_tgt, op.span, loc_orig, op.span)
+  site=if capture: loc_orig else: op.span
+  emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,loc_tgt,site,loc_orig,site)
 
 // An incoming table carries only a slice or vector pointer loan until a store adds backing.
 pkg table_anchor(sm *Sema, cfg const *Scfg, st const *ScfgState, src, base_eid uint) bool uses alloc:
