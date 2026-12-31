@@ -4,7 +4,7 @@ import safety_flags;import safety_sum;import safety_intra.*;import safety_intra_
 import safety_intra_collect.*
 
 _apply_callee(sc *IntraScan,sl,callee,cslot uint) bool uses alloc:
- if callee>=sc.sum.intra.cand_mask.len||(sc.sum.intra.cand_mask[callee] & (1 <<cslot))==0: return false
+ if cslot>=64||callee>=sc.sum.intra.cand_mask.len||(sc.sum.intra.cand_mask[callee] & (1 <<cslot))==0: return false
  st=sc.sum.intra.done[callee]
  if st==0: _dfs_fn(sc.sm,sc.sum,callee,sc.work,sc.iwork,&sc.hit_cyc)
  elif st==1: sc.hit_cyc=true
@@ -16,6 +16,7 @@ _apply_callee(sc *IntraScan,sl,callee,cslot uint) bool uses alloc:
 
 _apply_iface(sc *IntraScan,sl,idx,cslot uint) bool uses alloc:
  sc.has_ifc=true
+ if cslot>=64: return false
  if idx < sc.sum.intra.iface_done.len:
   st=sc.sum.intra.iface_done[idx]
   if st==0: _dfs_iface(sc.sm,sc.sum,idx,sc.work,sc.iwork,&sc.hit_cyc)
@@ -365,28 +366,44 @@ _scan_one(sm *Sema,sum *safety_sum.SafetySum,fi uint,work,iwork *Vec<uint>,hit_c
 
 _dfs_fn(sm *Sema,sum *safety_sum.SafetySum,fi uint,work,iwork *Vec<uint>,hit_cyc *bool) uses alloc:
  sum.intra.done[fi]=1;work.push(fi)
- _=_scan_one(sm,sum,fi,work,iwork,hit_cyc)
- sum.intra.done[fi]=2
+ pending=false
+ _=_scan_one(sm,sum,fi,work,iwork,&pending)
+ if pending: *hit_cyc=true
+ else: sum.intra.done[fi]=2
 
 _dfs_iface(sm *Sema,sum *safety_sum.SafetySum,idx uint,work,iwork *Vec<uint>,hit_cyc *bool) uses alloc:
  sum.intra.iface_done[idx]=1;iwork.push(idx)
+ pending=false
  for ii..sum.intra.if_fids.len:
   if sum.intra.if_ms[ii]!=idx: continue
   fid=sum.intra.if_fids[ii]
   if fid>=sum.intra.cand_mask.len||sum.intra.cand_mask[fid]==0: continue
   st=sum.intra.done[fid]
-  if st==0: _dfs_fn(sm,sum,fid,work,iwork,hit_cyc)
-  elif st==1: *hit_cyc=true
+  if st==0: _dfs_fn(sm,sum,fid,work,iwork,&pending)
+  elif st==1: pending=true
  _,_=merge_iface(&sum.intra,idx)
- sum.intra.iface_done[idx]=2
+ if pending: *hit_cyc=true
+ else: sum.intra.iface_done[idx]=2
 
 _fixpoint(sm *Sema,sum *safety_sum.SafetySum,work,iwork *Vec<uint>) uses alloc:
+ // A function or method that read an unfinished summary stays pending.
+ // Preserve discovery order among those readers and skip settled subtrees.
  for _it..7:
   ch=false;dummy=false;wi=work.len
-  while wi > 0 {wi--;if _scan_one(sm,sum,(*work)[wi],work,iwork,&dummy): ch=true}
+  while wi > 0:
+   wi--
+   fi=(*work)[wi]
+   if sum.intra.done[fi]==1&&_scan_one(sm,sum,fi,work,iwork,&dummy): ch=true
   ii=iwork.len
-  while ii > 0 {ii--;ich,_=merge_iface(&sum.intra,(*iwork)[ii]);if ich: ch=true}
+  while ii > 0:
+   ii--
+   idx=(*iwork)[ii]
+   if sum.intra.iface_done[idx]!=1: continue
+   ich,_=merge_iface(&sum.intra,idx)
+   if ich: ch=true
   if !ch: break
+ for fi in *work: sum.intra.done[fi]=2
+ for idx in *iwork: sum.intra.iface_done[idx]=2
 
 pkg ensure_fn(sm *Sema,sum *safety_sum.SafetySum,fid uint) uses alloc:
  if fid>=sum.intra.done.len||sum.intra.done[fid]!=0||sum.intra.cand_mask[fid]==0: return
