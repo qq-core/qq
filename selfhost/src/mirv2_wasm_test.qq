@@ -1,4 +1,6 @@
 import ast
+import mir2/ir
+import mir2/types
 import lex
 import prs
 import chk
@@ -66,3 +68,16 @@ _check(sm *Sema,names const []str,expected uint,limit uint=ast.NO) uses alloc me
  use out=wasm_gen.emit_wasm_ex(sm,sm.main_fn,true,false,false,false,names,mir=&count)
  assert(out.ok&&count==7+expected&&out.data.len<=limit)
  assert(receipt.verify_bytes("wasm32",out.data.as_str()).ok)
+
+test "MirV2 WebAssembly folds unsigned zero before deciding whether the body fits":
+ for ty in [types.I64,types.U64]:
+  use m=ir.Mir{result=types.BOOL}
+  b=m.start([ty])
+  zero=m.add(ir.Inst{op=ir.LIT =ty})
+  pred=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=zero y=0})
+  m.finish(b,ir.Term{kind=ir.RET value=pred})
+  // 0 < x fits seven bytes only for unsigned x. A signed x may be negative.
+  if code=mirv2_wasm.leaf(&m,7):
+   use bytes=code
+   assert(ty==types.U64&&bytes.as_str()=="\x00\x20\x00\x50\x45\xad\x0b")
+  else: assert(ty==types.I64)

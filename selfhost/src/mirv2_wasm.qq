@@ -1,6 +1,6 @@
 /// Stack expressions for acyclic, nontrapping word leaves. Keep the ordinary
 /// code section until the complete module passes the existing size check.
-import ast: NO,is_cmp
+import ast: NO,is_cmp,BO_NE,swap_cmp
 import mir2/ir
 import mir2/signatures: Signatures
 import mir2/types
@@ -26,6 +26,10 @@ struct Stack:
 
 Stack.close() uses alloc {slots.close();out.close()}
 
+Stack._zero(id uint) bool:
+ v=m.code[slots[id].source]
+ v.op==ir.LIT&&v.x==0
+
 // Values are local to one block. Forward its inputs back to the values
 // supplied by this path, without allocating a local for each join.
 Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
@@ -48,8 +52,22 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
    if f.count!=0: wasm_scalar.i64_imm(&out,wasm_scalar.i64_opcode(f.op,v.ty==types.I64),f.count)
   else:
    kind=mirv2_native_word.scalar_op(v.op)
-   if kind==NO||!_value(v.x,depth+1)||!_value(v.y,depth+1): return false
-   w.op(&out,wasm_scalar.i64_opcode(kind,m.code[v.x].ty==types.I64))
+   if kind==NO: return false
+   x=v.x
+   signed=m.code[x].ty==types.I64
+   test_op=NO
+   if is_cmp(kind):
+    if _zero(v.y): test_op=mirv2_word_ops.zero_test(kind,signed)
+    elif _zero(x):
+     test_op=mirv2_word_ops.zero_test(swap_cmp(kind),signed)
+     if test_op!=NO: x=v.y
+   if !_value(x,depth+1): return false
+   if test_op!=NO:
+    w.op(&out,w.I64_EQZ)
+    if test_op==BO_NE: w.op(&out,w.I32_EQZ)
+   else:
+    if !_value(v.y,depth+1): return false
+    w.op(&out,wasm_scalar.i64_opcode(kind,signed))
    if is_cmp(kind):
     if predicate&&slots[src].local==NO: return true
     w.op(&out,w.I64_ZEXT32)
@@ -97,6 +115,15 @@ Stack._emit() bool uses alloc:
  w.op(&out,w.END)
  true
 
+pkg leaf(body const *ir.Mir,size uint) ?Buf uses alloc:
+ if !mirv2_native_word.supported(body): return none
+ out=str.buf_new()
+ w.uleb(&out,0)
+ use stack=Stack{m=body limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
+ for i in 0..body.code.len: stack.slots.push(Slot{i,NO,NO})
+ if !stack._emit()||stack.out.len>size: return none
+ stack.out.take()
+
 pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Buf,start,size uint) uses alloc mem:
  old=prior.copied;at=prior.code.len
  prior.offer(g,fid,sec,start,size)
@@ -114,19 +141,15 @@ pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Bu
  pos=start
  if wasm_peep.r_uleb(sec.ptr,&pos,sec.len)!=size||pos!=sec.len-size: return
  use body=ir.Mir{}
- if !mirv2_native_word.lower(g.sm,table,fid,&body)||!mirv2_native_word.supported(&body): return
- out=str.buf_new()
- w.uleb(&out,0)
- use stack=Stack{m=&body limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
- for i in 0..body.code.len: stack.slots.push(Slot{i,NO,NO})
- if !stack._emit(): return
- if stack.out.len>size||stack.out.as_str()==sec.as_str()[pos..]: return
+ if !mirv2_native_word.lower(g.sm,table,fid,&body): return
+ use code=leaf(&body,size) else: return
+ if code.as_str()==sec.as_str()[pos..]: return
  if c.count==0:
   c.code.push(prior.code.as_str())
   c.copied=prior.copied
   c.count=prior.count
  c.code.push(sec.as_str()[c.copied..start])
- w.put_body(&c.code,&stack.out)
+ w.put_body(&c.code,&code)
  c.copied=sec.len
  c.count++
 

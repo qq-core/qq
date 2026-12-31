@@ -1,0 +1,7 @@
+import ast: BO_EQ,BO_NE,BO_GT,BO_LE,NO
+
+// Only unsigned ordering against zero can become an equality test.
+pkg zero_test(op uint,signed bool) uint:
+ if op==BO_EQ||op==BO_LE&&!signed: BO_EQ
+ elif op==BO_NE||op==BO_GT&&!signed: BO_NE
+ else: NO
