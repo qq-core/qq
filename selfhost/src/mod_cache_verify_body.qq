@@ -46,7 +46,7 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    // Match the whole call without consuming edits inside its arguments.
    edit.calls=true
    return _expr(sm,a,b,none,true)
-  if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_BINARY,EK_IN,EK_IF): return false
+  if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
   if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
   if x.ival!=y.ival&&(x.kind!=EK_INT||!edit.consume(*x,*y)): return false
  elif x.ival!=y.ival: return false
@@ -61,6 +61,11 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
   EK_IF: _narrow(edits)&&_if(sm,x.a,y.a,edits)
   EK_FIELD: _expr(sm,x.a,y.a,edits,exact)
   EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,edits,exact)
+  EK_CAST:
+   if !_narrow(edits)||ty==T_BOOL: return false
+   t=&ctx.tys[x.a]
+   if t.kind!=TE_NAMED||scalar_by_name(t.s)!=ty||!serde.eq(t,&ctx.tys[y.a]): return false
+   _expr(sm,x.b,y.b,edits)
   EK_BINARY:
    if x.a in BO_DIV,BO_REM: return false
    if x.a!=y.a:

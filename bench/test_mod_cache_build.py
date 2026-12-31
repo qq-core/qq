@@ -65,6 +65,21 @@ class Build:
                 os.utime(p, ns=(0, 0))
         return {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in paths}
 
+    def scalar_casts(self):
+        change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()]\n")
+        source = "offset() uint:\n n=256\n (n as byte) as uint\n"
+        change(self.core, source)
+        self.compare(exit_code=5)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        bounds = b"qq trap 0x05 (bounds) at main.qq:4"
+        change(self.core, source.replace("256", "260"))
+        self.compare(exit_code=1, trap=bounds)
+        require(self.records() == seed, "changed cast operand replaced the checked graph")
+        change(self.core, source.replace("byte", "half"))
+        self.compare(exit_code=1, trap=bounds)
+        require(self.records() != seed, "changed cast target kept the checked graph")
+
     def replay(self):
         # An unchecked stale return summary would elide the consumer's bounds check.
         change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()-1]\n")
@@ -351,7 +366,7 @@ def main():
         print("SKIP direct build cache test requires x86-64 Linux")
         return
     for case in ("replay", "fallback", "literal_width", "resized_locations", "location_undo", "source_sites",
-                 "branches", "aggregate_helper_order",
+                 "branches", "scalar_casts", "aggregate_helper_order",
                  "implicit_callers",
                  "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
