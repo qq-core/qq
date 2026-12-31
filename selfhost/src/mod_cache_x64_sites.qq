@@ -1,0 +1,115 @@
+/// Preserve fresh check decisions when reusing unrelated native rows.
+import std/bytes
+import tys: Sema
+
+struct Delta:
+ marks Vec<byte>
+ left uint
+
+// Toggle each ordinary ID once per stream. Only differing IDs remain.
+Delta.scan(raw str,start uint) ?uint:
+ if start>raw.len||(raw.len-start)%4!=0: return none
+ next=0
+ pos=start
+ while pos<raw.len:
+  id=bytes.read_u32_le(raw,pos)
+  if id>=1<<31: break
+  if id<next||id>=marks.len: return none
+  if marks[id]==0:
+   marks[id]=1
+   left++
+  else:
+   marks[id]=0
+   left--
+  next=id+1
+  pos+=4
+ pos
+
+// Require identical visits, contract masks and generated helper keys.
+Delta.compare(saved,current str,n uint) bool:
+ if saved.len<8+n||current.len<8+n||bytes.read_u32_le(current,0)!=n: return false
+ count=bytes.read_u32_le(current,4+n)
+ if count!=0&&count!=n: return false
+ start=8+n+count*16
+ if start>saved.len||start>current.len||saved[..start]!=current[..start]: return false
+ a=scan(saved,start) else return false
+ b=scan(current,start) else return false
+ left!=0&&saved[a..]==current[b..]
+
+// Visit every body that shares a site, including defaults and contracts.
+// If any changed site has no remaining owner, emit all rows afresh.
+Delta.find(sm *Sema,owners *Vec<byte>) bool uses alloc:
+ empty=reach.Reach{}
+ use out=vec.new<uint>()
+ use checks=vec.new<uint>()
+ for id..owners.len:
+  checks.clear()
+  w=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
+   wl=&out for_impact=true checks=&checks}
+  mod_cache_x64_deps.visit(&w,id,sm.fns.len)
+  for eid in checks:
+   if eid>=marks.len||marks[eid]==0: continue
+   (*owners)[id]=1
+   if marks[eid]==1:
+    marks[eid]=2
+    left--
+ left==0
+
+pkg refresh(sm *Sema,current str) bool uses alloc:
+ if !sm.reach_state.origin.edited||sm.reach_state.parts.mir: return false
+ n=sm.fns.len
+ limit=sm.reach_state.parts.expr_limit
+ if limit>sm.ctx.exprs.len||limit>=1<<31: return false
+ use delta=Delta{marks=vec.zeros<byte>(limit)}
+ if !delta.compare(sm.reach_state.parts.decisions(),current,n): return false
+ use owners=vec.zeros<byte>(n+sm.globals.len)
+ if !delta.find(sm,&owners): return false
+ raw=mem.replace(&sm.reach_state.parts.raw,str.buf_new())
+ pos=mod_cache_x64_deps.read(sm,raw.as_str(),owners[..]) !_: 0
+ use old=mem.replace(&sm.reach_state.parts.raw,raw)
+ pos!=0
+
+test "a changed bounds check invalidates the reader and every caller":
+ src=r"const DATA uint[2]=[7,13]
+read(i uint) uint: DATA[i]
+forward(i uint) uint: read(i)
+other() uint: 1
+main() uint: forward(1)+other()
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="sites.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ _check_callers(&sm)
+
+_check_callers(sm *Sema) uses alloc mem:
+ n=sm.fns.len
+ sm.reach_state.origin.functions=n
+ sm.reach_state.origin.edited=true
+ sm.reach_state.parts.file=ast.NO
+ sm.reach_state.parts.expr_limit=sm.ctx.exprs.len
+ use empty=vec.zeros<byte>(n)
+ sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
+ use before=_decisions(sm)
+ assert(before.len==8+n+4)
+ use w=bytes.writer_with_cap(128)
+ for i..4: w.u64_le(0)
+ assert(mod_cache_x64_deps.write(sm,&w))
+ w.u32_le(before.len)
+ sm.reach_state.parts.proof=w.buf.len
+ w.str(before.as_str())
+ sm.reach_state.parts.rows=w.buf.len
+ use old=mem.replace(&sm.reach_state.parts.raw,w.into_buf())
+ assert(refresh(sm,before.as_str()[..before.len-4]))
+ for id,f in sm.fns:
+  if f.name in "read","forward","main","other":
+   assert((sm.reach_state.parts.dirty[id]!=0)==(f.name!="other"))
+
+_decisions(sm *Sema) Buf uses alloc mem:
+ use live=reach.compute(sm,sm.main_fn,false)
+ use g=x64_gen.XGen{=sm release=true ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
+ mod_cache_x64_proof.fresh(&g,&live)
+ mod_cache_x64_proof.encode(&g)

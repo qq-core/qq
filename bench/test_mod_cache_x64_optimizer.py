@@ -153,7 +153,7 @@ def edited_parts(qq, root):
     calls = "".join(f" x=step{i}(x)\n" for i in range(64))
     # The child runtime stubs are always emitted fresh. Ordinary rows must still replay.
     change(trial.main, "import core\nimport side\nimport std/_child_proc as child\n"
-           "lookup() uint:\n a uint[2]=[7,13]\n a[core.offset()]\n"
+           "lookup() uint:\n a uint[2]=[7,13]\n 1/(3-core.offset())+a[core.offset()]\n"
            'check() uint uses io alloc:\n p,input,out,err=child.start("",[""]) !_ {return steps()}\n'
            " input.close()\n out.close()\n err.close()\n p.close()\n 255\n"
            "steps() uint:\n x=0\n"
@@ -173,16 +173,21 @@ def edited_parts(qq, root):
     change(trial.core, "offset() uint: 1\n")
     after = compare(trial, record, before)
     require(bank.stat().st_mtime_ns == 0 and requests(bank) == seed, "a native edit rewrote the optimizer bank")
-    # A changed bounds proof forces full emission even for a small edit.
+    # A changed bounds check only invalidates the reader and its callers.
     change(trial.core, "offset() uint: 2\n")
     trap = compare(trial, record, after)
     require(trap[2][2] == b"qq trap 0x05 (bounds) at main.qq:6\n", trap[2])
+    require(bank.stat().st_mtime_ns == 0 and requests(bank) == seed, "a bounds edit rewrote the optimizer bank")
+    # A changed division check still requires full emission.
+    change(trial.core, "offset() uint: 3\n")
+    zero = compare(trial, record, trap)
+    require(zero[2][2] == b"qq trap 0x10 (div0) at main.qq:6\n", zero[2])
     full = requests(bank)
     require(seed < full, "full emission did not update the optimizer bank")
     # An unchanged proof can still leave many new optimizer requests.
     change(trial.core, "offset() uint: 0\n")
     change(side, "delta() uint: 1\n")
-    many = compare(trial, record, trap)
+    many = compare(trial, record, zero)
     require(full < requests(bank), "a large edit did not update the optimizer bank")
     bank.unlink()
     change(side, "delta() uint: 2\n")

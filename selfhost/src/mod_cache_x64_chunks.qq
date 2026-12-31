@@ -50,6 +50,7 @@ pkg open(g *XGen,r *reach.Reach) Parts uses alloc:
  use current=proof.encode(g)
  if current.len==0: return Parts{}
  if valid&&proof.same_checks(g.sm.reach_state.parts.decisions(),current.as_str()): return _reader(g)
+ if valid&&mod_cache_x64_sites.refresh(g.sm,current.as_str()): return _reader(g)
  if g.sm.reach_state.origin.edited: return Parts{}
  digest=plan.prefix(g,r,current.as_str())
  out=bytes.writer_with_cap(1<<20)

@@ -35,6 +35,7 @@ struct Walk:
  payloads ?*err_runtime.Sites
  lint_paths bool
  stmt_ids,expr_ids ?*Vec<uint>
+ checks ?*Vec<uint>
 
 // A single reachable function value is a dispatch hint. Foreign pointers still need a fallback.
 pkg candidate(callbacks const *Vec<uint>, ty uint) uint:
@@ -194,9 +195,16 @@ _walk_e(w *Walk, id uint) bool:
   if cf!=NO: _mark_fn(w,cf)
  if k in EK_UNARY, EK_CAST: _walk_e(w, ex.b)
  elif k == EK_BINARY { _walk_e(w, ex.b); _walk_e(w, ex.c) }
- elif k in EK_INDEX, EK_COALESCE { _walk_e(w, ex.a); _walk_e(w, ex.b) }
+ elif k in EK_INDEX,EK_COALESCE:
+  if k==EK_INDEX: if checks=w.checks: checks.push(id)
+  _walk_e(w,ex.a)
+  _walk_e(w,ex.b)
  elif k in EK_ADDROF, EK_DEREF, EK_FIELD, EK_TRY: _walk_e(w, ex.a)
- elif k == EK_SLICE { _walk_e(w, ex.a); if ex.b != NO: _walk_e(w, ex.b); if ex.c != NO: _walk_e(w, ex.c) }
+ elif k==EK_SLICE:
+  if checks=w.checks: checks.push(id)
+  _walk_e(w,ex.a)
+  if ex.b!=NO: _walk_e(w,ex.b)
+  if ex.c!=NO: _walk_e(w,ex.c)
  elif k == EK_CALL:
   if w.watch_calls && !w.indirect:
    if ex.a>=sm.einfo.len: w.indirect=true

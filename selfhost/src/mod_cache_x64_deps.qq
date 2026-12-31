@@ -8,7 +8,7 @@ import mod_cache_x64_plan as plan
 // and one count. Remaining live bodies still participate in tree shaking.
 _LIST_LIMIT=plan.LIMIT/32
 
-_visit(w *reach.Walk,id,nf uint) uses alloc:
+pkg visit(w *reach.Walk,id,nf uint) uses alloc:
  if id<nf: reach.walk_fn(w,id)
  else: reach.walk_global(w,id-nf)
 
@@ -42,7 +42,7 @@ pkg cold(sm *Sema,entry uint) reach.Reach uses alloc mem:
   // Both walks select emitted code. Layout query operands stay unevaluated.
   w=reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&mask.ca_live wl=&known.edges
    for_impact=true runtime=true usage=&usage}
-  _visit(&w,id,nf)
+  visit(&w,id,nf)
   known.edges[start]=known.edges.len-start-1
   check_invoke=false
   for i in start+1..known.edges.len:
@@ -63,7 +63,7 @@ pkg cold(sm *Sema,entry uint) reach.Reach uses alloc mem:
   // whether this caller actually needs it before marking it for emission.
   if check_invoke:
    direct=reach.Walk{=sm fn_live=&mask.fn_live glob_live=&no_globals ca_live=&mask.ca_live wl=&pending runtime=true}
-   _visit(&direct,id,nf)
+   visit(&direct,id,nf)
  mask.installs_signal=usage.builtins[tys.BI_SIGNAL_INSTALL]
  use old=mem.replace(&sm.reach_state.parts.calls,known)
  mask
@@ -92,7 +92,7 @@ pkg write(sm *Sema,out *bytes.Writer) bool uses alloc mem:
 
 // Validate complete lists before indexing them. Start from the changed
 // source bodies, then follow static callers through the original graph.
-pkg read(sm *Sema,raw str) uint!short uses alloc:
+pkg read(sm *Sema,raw str,owners const []byte=[]) uint!short uses alloc:
  use r=bytes.reader_at(raw,32)
  size=r.u32_le()?
  n=sm.fns.len
@@ -110,7 +110,9 @@ pkg read(sm *Sema,raw str) uint!short uses alloc:
  if !sm.reach_state.origin.edited: return r.pos
  use work=vec.new<uint>()
  use dirty=vec.zeros<byte>(size)
- for fid,b in sm.reach_state.parts.dirty:
+ if sm.reach_state.parts.dirty.len>n||(owners.len!=0&&owners.len!=size): return 0
+ seeds=if owners.len==0: sm.reach_state.parts.dirty else: owners as str
+ for fid,b in seeds:
   if b!=0:
    dirty[fid]=1
    work.push(fid)
@@ -129,6 +131,11 @@ pkg read(sm *Sema,raw str) uint!short uses alloc:
    if dirty[caller]!=0: continue
    dirty[caller]=1
    work.push(caller)
+ // A second traversal adds proof consumers and all their callers.
+ // The original set includes whole-file rows outside the first traversal.
+ if owners.len!=0:
+  for fid,b in sm.reach_state.parts.dirty:
+   if b!=0: dirty[fid]=1
  file=sm.reach_state.parts.file
  for fid,f in sm.fns:
   if fid>=sm.reach_state.origin.functions||(file!=ast.NO&&(f.file==file||f.module==file)): dirty[fid]=1
