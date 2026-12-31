@@ -44,6 +44,56 @@ test "MirV2 word shifts distinguish signed data from a signed count":
     // ASRV or LSRV using the same argument registers.
     assert(words[0]==if ty==types.I64: 0x9ac12800 else: 0x9ac12400)
 
+test "MirV2 masks each shift before adding counts and keeps the sign past a word":
+ for ty in [types.I64,types.U64]:
+  other=if ty==types.I64: types.U64 else: types.I64
+  use table=signatures.new(1)
+  table.define(0,[ty as uint],ty)
+  for op in [ir.SHL,ir.SHR]:
+   for k in [65 as uint,126,~0]:
+    use m=ir.Mir{result=ty}
+    b=m.start([ty])
+    a=m.add(ir.Inst{op=ir.LIT ty=other x=66})
+    first=m.add(ir.Inst{=op =ty x=0 y=a})
+    c=m.add(ir.Inst{op=ir.LIT ty=other x=k})
+    value=m.add(ir.Inst{=op =ty x=first y=c})
+    m.finish(b,ir.Term{kind=ir.RET =value})
+    use body=ir.Mir{}
+    assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+    v=body.code[body.blocks[0].term.value]
+    if k!=65&&(op==ir.SHL||ty==types.U64): assert(v.op==ir.LIT&&v.x==0)
+    else:
+     assert(v.op==op&&v.x==0)
+     count=body.code[v.y]
+     assert(count.op==ir.LIT&&count.x==(if k==65: 3 else: 63))
+
+test "MirV2 preserves shared and repeated shifts and counts on block edges":
+ use t=signatures.new(1)
+ t.define(0,[types.I64 as uint],types.I64)
+ for shared in 0..3:
+  use m=ir.Mir{result=types.I64}
+  b=m.start([types.I64])
+  a=m.add(ir.Inst{op=ir.LIT ty=types.I64 x=9})
+  part=m.add(ir.Inst{op=ir.SHR ty=types.I64 x=0 y=a})
+  k=m.add(ir.Inst{op=ir.LIT ty=types.I64 x=67})
+  total=m.add(ir.Inst{op=ir.SHR ty=types.I64 x=part y=k})
+  other=if shared==0: k
+  elif shared==1: part
+  else: m.add(ir.Inst{op=ir.SHR ty=types.I64 x=0 y=a})
+  edge=m.edge(1,[total,other])
+  m.finish(b,ir.Term{kind=ir.JUMP yes=edge})
+  end=m.start([types.I64,types.I64])
+  value=m.add(ir.Inst{op=ir.BIT_XOR ty=types.I64 x=m.code.len-2 y=m.code.len-1})
+  m.finish(end,ir.Term{kind=ir.RET =value})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&t,0,&body))
+  shifts=0 as uint
+  for v in body.code:
+   if v.op==ir.SHR:
+    shifts++
+    assert(body.code[v.y].x==9||body.code[v.y].x==67)
+  assert(shifts==2)
+
 test "MirV2 folds a masked arithmetic shift into the right operand of subtraction":
  use table=signatures.new(1)
  table.define(0,[types.I64 as uint,types.I64],types.I64)

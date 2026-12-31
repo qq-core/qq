@@ -199,6 +199,7 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
   values[i]=id
  term=b.term
  if term.kind!=ir.JUMP: term.value=values[term.value]
+ if term.kind==ir.RET&&!bytes: mirv2_word_ops.compose_shift(dest,term.value)
  if term.kind!=ir.RET:
   yes=_edge(term.yes) else: return false
   term.yes=yes

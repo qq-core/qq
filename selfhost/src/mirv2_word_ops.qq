@@ -1,3 +1,5 @@
+import mir2/ir
+import mir2/types
 import ast: BO_EQ,BO_NE,BO_GT,BO_LE,BO_LT,BO_GE,NO
 
 // Shift at the operation width. Multiplication needs an exact power of two.
@@ -11,3 +13,25 @@ pkg zero_test(op uint,signed bool,rhs uint=0) uint:
  if op==BO_EQ||op==BO_LE&&!signed: BO_EQ
  elif op==BO_NE||op==BO_GT&&!signed: BO_NE
  else: NO
+
+// Only the returned shift can read the preceding shift and literal.
+// Rewriting a shared prefix before value numbering can cost another register.
+pkg compose_shift(m *ir.Mir,id uint):
+ if id+1!=m.code.len: return
+ v=m.code[id]
+ if !(v.op in ir.SHL,ir.SHR)||m.code[v.y].op!=ir.LIT: return
+ n=m.code[v.y].x&63
+ end=id
+ while v.x+2==end&&v.y+1==end:
+  first=m.code[v.x]
+  if first.op!=v.op||m.code[first.y].op!=ir.LIT: break
+  n+=m.code[first.y].x&63
+  end=v.x
+  v=first
+ if end==id: return
+ // Counts wrap independently. Only arithmetic right shifts keep the sign.
+ if n>=64&&(v.op!=ir.SHR||v.ty!=types.I64):
+  m.code[id]=ir.Inst{op=ir.LIT ty=v.ty loc=m.code[id].loc}
+ else:
+  m.code[id].x=v.x
+  m.code[id-1].x=if n<64: n else: 63
