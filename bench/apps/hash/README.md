@@ -2,7 +2,7 @@
 
 This workload walks a directory tree, streams each regular file through SHA-256 and IEEE CRC-32, sorts the relative paths and writes a binary manifest with an HMAC-SHA-256 tag. It compares 20,000 small files and eight 128 MiB files. The large case reads 1 GiB without buffering whole file contents. All programs keep the file paths in memory.
 
-qq writes the manifest to a temporary file in batches. With one worker, it writes records as it reads the files. With several workers, it first collects one result per file in memory. The other programs build the whole manifest in memory before writing it.
+qq writes the manifest to a temporary file in batches. With one worker, it writes records as it reads the files. With several workers, qq shares a buffer for up to 32,768 results. It adds each group to the manifest in path order, then reuses the buffer. The other programs build the whole manifest in memory before writing it.
 
 Each executable accepts `ROOT OUT WORKERS MODE`. `MODE` is either `--no-fsync` or `--durable`. Both modes use the same executable for each language and produce byte-identical manifests. A symlink supplied as `OUT` is atomically replaced as a directory entry, leaving its referent unchanged. A symlink supplied as `ROOT` is rejected, including when the path has trailing slashes. A directory root can have trailing slashes. `OUT` must name a file. A trailing slash, a final `.` or `..`, or a missing or non-directory parent makes publication fail. Durable mode flushes the staged file before its atomic rename, then flushes the containing directory. The measurement includes process startup, traversal, reads, hashing, output and exit.
 
