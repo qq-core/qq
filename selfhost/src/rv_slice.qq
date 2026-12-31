@@ -59,11 +59,18 @@ pkg emit_chk_idx(g *RGen, ex Expr, ty, dst uint) uses alloc mem:
  if high != NO: g.a.patch_j_here(high)
  g.a.patch_j_here(skip); fp_addr(g, A0, d)
 
-// Keep the expression id across pool writes so no source view outlives its borrow.
+// Keep source IDs across pool writes so no source view outlives its borrow.
+pkg enum Label: Pattern(uint),Tag(uint)
+
 _str_key<T>(sm const *Sema,src T) str:
  if T.type_id==uint.type_id:
   ei=sm.einfo[src]
   if ei.rk==RK_CONST_STR: sm.strs[ei.r1] else: sm.ctx.exprs[src].s
+ elif T.type_id==Label.type_id:
+  match src:
+   Label.Pattern(pid):
+    text="";_=bk_util.pat_str(sm,pid,&text);text
+   Label.Tag(id): if id==NO: "unknown" else: sm.strs[id]
  else: src
 
 pkg emit_literal(g *RGen,eid,dst uint) uses alloc mem:
@@ -92,12 +99,15 @@ pkg emit_field(g *RGen,base uint,ei const *ExprInfo) uses alloc mem:
   if g.a.rv64: rv64_expr.emit_addr(g,base) else: rv32_expr.emit_addr(g,base)
   if bk_util.rval_root(g.sm,base)!=NO: pin_tmp(g)
 
+pkg emit_str_eq_slot(g *RGen,slot,ro,n uint) uses alloc mem:
+ ld_w_fp(g,A0,slot);ld_w_fp(g,A1,slot - 8)
+ emit_ro_addr(&g.a,A2,ro);g.a.li(A3,n);call_rt(g,RT_STR_EQ)
+
 pkg emit_str_eq_slot_expr(g *RGen,ls,re uint) uses alloc mem:
  if g.sm.ctx.exprs[re].kind==EK_STR:
   n=_str_key(g.sm,re).len;ro=intern_ro(g,re)
-  ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8)
-  emit_ro_addr(&g.a,A2,ro);g.a.li(A3,n)
+  emit_str_eq_slot(g,ls,ro,n)
  else:
   if g.a.rv64: rv64_expr.emit_val(g,re,0) else: rv32_expr.emit_val(g,re,0)
   ld_fat_pair(&g.a,A2,A3,A0);ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8)
- call_rt(g,RT_STR_EQ)
+  call_rt(g,RT_STR_EQ)

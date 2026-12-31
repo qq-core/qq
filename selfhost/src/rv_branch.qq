@@ -143,22 +143,24 @@ pkg bind_while(g *RGen,sid,eid,lid,ty uint) (uint,uint) uses alloc mem:
  rv_packed_opt.bind_opt_cond(g,eid,lid,ty,slot);push_imp(g,lid,true)
  (end,base)
 
-_if_block(g *RGen,s,n,rslot,rty,base uint) uses alloc mem:
- if g.a.rv64: rv64_stmt.emit_block_val(g,s,n,rslot,rty,base)
- else: rv32_stmt.emit_block_val(g,s,n,rslot,rty,base)
+// Only an unmatched register result needs a zero before the successful arms rejoin.
+_finish_arms(g *RGen,ends const []uint,rslot,rty uint,miss bool) uses alloc mem:
+ if miss&&rslot==VAL_A0:
+  if is_pair(g,rty): rv32_asm.li64(&g.a,A0,A1,0) else: g.a.li(A0,0)
+ for e in ends: g.a.patch_j_here(e)
 
 _if_arm(g *RGen,cond,s,n,rslot,rty,mark uint,bind,more bool,kind,id,lid,ty uint,ends *Vec<uint>) uses alloc mem:
  if !bind:
   ct=g.sm.einfo[cond].ty
   use miss=vec.with_cap<uint>(4);emit(g,cond,ct,false,&miss)
-  reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,NO)
+  reset_tmp(g,mark);rv_stmt.emit_block_val(g,s,n,rslot,rty)
   if more: ends.push(g.a.j_fwd())
   for j in miss: g.a.patch_j_here(j)
   return
  miss,slot=_bind_test(g,cond)
  base=g.clean.len;flag=drop_plan.branch_act(g.sm,kind,id);if flag!=NO: set_drop_flag(g,flag,0)
  rv_packed_opt.bind_opt_cond(g,cond,lid,ty,slot)
- push_imp(g,lid,true);reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,base)
+ push_imp(g,lid,true);reset_tmp(g,mark);rv_stmt.emit_block_val(g,s,n,rslot,rty,base)
  if more: ends.push(g.a.j_fwd())
  g.a.patch_j_here(miss)
 
@@ -170,7 +172,73 @@ pkg emit_if_val(g *RGen,id,rslot,rty uint) uses alloc mem:
   eid=d.el_s+i;el=g.sm.ctx.elifs[eid];reset_tmp(g,mark)
   _if_arm(g,el.cond,el.b_s,el.b_n,rslot,rty,mark,el.has_bind,i+1<d.el_n||tail,drop_plan.BR_ELIF,eid,g.sm.elif_var[eid],g.sm.elif_ty[eid],&ends)
  reset_tmp(g,mark)
- if d.eb_n>0: _if_block(g,d.eb_s,d.eb_n,rslot,rty,NO)
- elif rslot==VAL_A0:
-  if is_pair(g,rty): rv32_asm.li64(&g.a,A0,A1,0) else: g.a.li(A0,0)
- for e in ends: g.a.patch_j_here(e)
+ if d.eb_n>0: rv_stmt.emit_block_val(g,d.eb_s,d.eb_n,rslot,rty)
+ _finish_arms(g,ends[..],rslot,rty,d.eb_n==0)
+
+pkg emit_match_val(g *RGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
+ sty,is_pe=match_value(g,scrut)
+ sc=is_scalar(g.sm,sty);sslot=alloc_tmp_ty(g,sty)
+ out=if is_pe||sc: 0 else: sslot
+ if g.a.rv64: rv64_expr.emit_val(g,scrut,out) else: rv32_expr.emit_val(g,scrut,out)
+ if sc:
+  if is_pe: ld_val_addr(g,A0,sty)
+  if g.a.rv64: st_w_fp(g,A0,sslot) else: st_val_fp(g,sslot,sty)
+ elif is_pe {fp_addr(g,T0,sslot);emit_copy(g,T0,A0,g.sm.ty_size(sty))}
+ tagged=g.sm.tys[sty].kind==tys.K_ENUM&&g.sm.enums[g.sm.tys[sty].a].is_tagged
+ ends=vec.new<uint>();last_miss=a_n==0
+ for i..a_n:
+  ar=g.sm.ctx.arms[a_s+i]
+  if ar.p_n==0 {if i+1==a_n: last_miss=true;continue}
+  hits=vec.new<uint>();miss=NO;bind=tagged&&g.sm.pinfo[ar.p_s].b_n!=0
+  for j..ar.p_n:
+   pid=ar.p_s+j;more=j+1 < ar.p_n
+   if more&&!bind {hit=_pat_branch(g,sslot,sty,pid,tagged,true);if hit!=NO {hits.push(hit)};continue}
+   miss=_pat_branch(g,sslot,sty,pid,tagged,false)
+   if bind: bind_match(g,sslot,sty,ar.p_s,pid)
+   if more {hits.push(g.a.j_fwd());if miss!=NO: g.a.patch_j_here(miss)}
+  for h in hits: g.a.patch_j_here(h)
+  mb=g.clean.len;ba=drop_plan.branch_act(g.sm,drop_plan.BR_MATCH,a_s+i);if ba!=NO {set_drop_flag(g,ba,0)}
+  if bind:
+   bp=g.sm.pinfo[ar.p_s]
+   for bi..bp.b_n:
+    lid=g.sm.pbinds[bp.b_s+bi].var_id
+    if lid!=NO: push_imp(g,lid,true)
+  emit_match_drops(g,a_s+i,sslot,sty,ar.p_n)
+  rv_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty,mb)
+  if i+1 < a_n||(rslot==VAL_A0&&miss!=NO): ends.push(g.a.j_fwd())
+  if miss!=NO: g.a.patch_j_here(miss)
+  if i+1==a_n: last_miss=miss!=NO
+ _finish_arms(g,ends[..],rslot,rty,last_miss)
+
+_pat_branch(g *RGen,sslot,sty,pid uint,tagged,hit bool) uint:
+ pt=g.sm.ctx.pats[pid];k=pt.kind
+ if k==PK_WILD: return if hit: g.a.j_fwd() else: NO
+ if k==PK_RANGE:
+  pair=is_pair(g,sty)
+  mask=if g.a.rv64||pair: ~0 else: 0xffff_ffff
+  lo_u,span_u,md=pt.range_bounds_mask(g.sm.is_signed(sty),mask)
+  if md!=1: return if (md==2)==hit: g.a.j_fwd() else: NO
+  if pair:
+   ld64_fp(g,A0,A1,sslot)
+   if lo_u!=0 {rv32_asm.li64(&g.a,T0,T1,lo_u);rv32_asm.sub64(&g.a)}
+   rv32_asm.li64(&g.a,T0,T1,span_u)
+   rv32_expr.emit_cmp64(g,if hit: BO_LE else: BO_GT,false)
+   return g.a.b_fwd(BR_NE,A0,ZERO)
+  ld_fp_sc(g,A0,sslot,sty)
+  if lo_u!=0 {g.a.li(T0,lo_u);g.a.sub(A0,A0,T0)}
+  g.a.li(T0,span_u);return g.a.b_fwd(if hit: BR_GEU else: BR_LTU,T0,A0)
+ ps=""
+ if bk_util.pat_str(g.sm,pid,&ps):
+  n=ps.len;ro=intern_ro(g,rv_slice.Label.Pattern(pid))
+  rv_slice.emit_str_eq_slot(g,sslot,ro,n)
+  return g.a.b_fwd(if hit: BR_NE else: BR_EQ,A0,ZERO)
+ want=bk_match.scalar_word(g.sm,pid,k) else return if hit: NO else: g.a.j_fwd()
+ if tagged: sty=g.sm.enums[g.sm.tys[sty].a].tag_ty()
+ elif is_pair(g,sty):
+  ld64_fp(g,A0,A1,sslot);rv32_asm.li64(&g.a,T0,T1,want)
+  rv32_expr.emit_cmp64(g,if hit: BO_EQ else: BO_NE,false);return g.a.b_fwd(BR_NE,A0,ZERO)
+ if !g.a.rv64:
+  // An immediate must extend to the same bits as the scrutinee.
+  narrow=if g.sm.is_signed(sty): ((want as i32) as int) as uint else: (want as u32) as uint
+  if narrow!=want: return if hit: NO else: g.a.j_fwd()
+ ld_fp_sc(g,A0,sslot,sty);g.a.li(T0,want);g.a.b_fwd(if hit: BR_EQ else: BR_NE,A0,T0)

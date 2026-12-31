@@ -1,19 +1,21 @@
 /// Shared RISC-V catch dispatch. RV64 returns errors in A1 and RV32 in A2.
 import ast.*;import tys.*;import rv_common.*;import rv_packed_opt.*
 
-_emit_bind(g *RGen, ai, es uint) uses alloc mem:
- if g.sm.ctx.carms[ai].bind.len == 0 || ai >= g.sm.carm_var.len || g.sm.carm_var[ai] == NO: return
- off = g.loc_off[g.sm.carm_var[ai]]; cs = g.sm.carm_es[ai]; cn = g.sm.carm_en[ai]
- if cn == 1:
-  s = g.sm.strs[cs]; ro = intern_ro(g, s); fp_addr(g, T2, off)
-  emit_ro_addr(&g.a, T0, ro); g.a.li(T1, s.len); st_fat_pair(&g.a, T2, T0, T1); return
- unk = intern_ro(g, "unknown"); fp_addr(g, T2, off); emit_ro_addr(&g.a, T0, unk); g.a.li(T1, 7); st_fat_pair(&g.a, T2, T0, T1)
- if cn == 0: return
- ld_w_fp(g, T3, es); use ends = vec.new<uint>()
+_bind_tag(g *RGen,off,id uint) uses alloc mem:
+ n=if id==NO: "unknown".len else: g.sm.strs[id].len
+ ro=intern_ro(g,rv_slice.Label.Tag(id))
+ fp_addr(g,T2,off);emit_ro_addr(&g.a,T0,ro);g.a.li(T1,n);st_fat_pair(&g.a,T2,T0,T1)
+
+_emit_bind(g *RGen,ai,es uint) uses alloc mem:
+ if g.sm.ctx.carms[ai].bind.len==0||ai>=g.sm.carm_var.len||g.sm.carm_var[ai]==NO: return
+ off=g.loc_off[g.sm.carm_var[ai]];cs=g.sm.carm_es[ai];cn=g.sm.carm_en[ai]
+ if cn==1 {_bind_tag(g,off,cs);return}
+ _bind_tag(g,off,NO)
+ if cn==0: return
+ ld_w_fp(g,T3,es);use ends=vec.new<uint>()
  for j..cn:
-  s = g.sm.strs[cs + j]; g.a.li(T1, pool.fnv1a_32(s)); j_no = g.a.b_fwd(BR_NE, T3, T1)
-  ro = intern_ro(g, s); fp_addr(g, T2, off); emit_ro_addr(&g.a, T0, ro); g.a.li(T1, s.len); st_fat_pair(&g.a, T2, T0, T1)
-  ends.push(g.a.j_fwd()); g.a.patch_j_here(j_no)
+  h=pool.fnv1a_32(g.sm.strs[cs+j]);g.a.li(T1,h);j_no=g.a.b_fwd(BR_NE,T3,T1)
+  _bind_tag(g,off,cs+j);ends.push(g.a.j_fwd());g.a.patch_j_here(j_no)
  for dn in ends: g.a.patch_j_here(dn)
 
 emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
@@ -35,18 +37,17 @@ emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
  j_ok = g.a.b_fwd(BR_EQ, er, ZERO); dones = vec.new<uint>(); has_w = false
  avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: join else: T_VOID
  for i..ex.c:
-  ai = ex.b + i; ca = g.sm.ctx.carms[ai]; has_w = ca.tag_n == 0; j_nx = NO
+  ai=ex.b+i;count=g.sm.ctx.carms[ai].tag_n;has_w=count==0;j_nx=NO
   if !has_w:
    ld_w_fp(g, T0, es); hb = dones.len
-   for j..ca.tag_n:
-    g.a.li(T1, g.sm.ctx.catch_hash(ca, j))
-    if j + 1 < ca.tag_n: dones.push(g.a.b_fwd(BR_EQ, T0, T1)) else: j_nx = g.a.b_fwd(BR_NE, T0, T1)
+   for j..count:
+    g.a.li(T1,g.sm.ctx.catch_hash(g.sm.ctx.carms[ai],j))
+    if j+1<count: dones.push(g.a.b_fwd(BR_EQ,T0,T1)) else: j_nx=g.a.b_fwd(BR_NE,T0,T1)
    for j in hb..dones.len: g.a.patch_j_here(dones[j])
    dones.len = hb
   _emit_bind(g, ai, es)
   st_w_fp(g, ZERO, es)
-  if g.a.rv64: rv64_stmt.emit_block_val(g, ca.b_s, ca.b_n, avs, arty)
-  else: rv32_stmt.emit_block_val(g, ca.b_s, ca.b_n, avs, arty)
+  arm=&g.sm.ctx.carms[ai];rv_stmt.emit_block_val(g,arm.b_s,arm.b_n,avs,arty)
   dones.push(g.a.j_fwd())
   if has_w: break
   g.a.patch_j_here(j_nx)

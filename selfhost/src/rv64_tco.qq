@@ -299,8 +299,7 @@ try_inline_call(g *RGen, eid uint, ex Expr, ei, ci ExprInfo) bool uses alloc mem
   else: rv64_stmt.emit_stmt(g, lsid)
  else:
   if lst.kind == SK_RETURN || lst.kind == SK_EXPR: rv64_expr.emit_coerce(g, lst.a, f.ret, 0)
-  elif lst.kind == SK_IF: rv64_stmt.emit_if_val(g, lst.a, VAL_A0, f.ret)
-  elif lst.kind == SK_TRUST: rv64_stmt.emit_block_val(g, lst.a, lst.b, VAL_A0, f.ret)
+  elif lst.kind in SK_IF,SK_TRUST: rv_stmt.tail(g,lsid,VAL_A0,f.ret)
   else { rv64_stmt.emit_stmt(g, lsid); g.a.li(A0, 0) }
  // 4. Restore caller frame state
  for i..sv.keep { g.loc_ty[i] = sv.ty[i]; g.loc_off[i] = sv.off[i]; g.loc_reg[i] = sv.reg[i]; g.loc_nopin[i] = sv.np[i] }

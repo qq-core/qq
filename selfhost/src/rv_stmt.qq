@@ -36,19 +36,99 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
  elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
  elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
  elif k in SK_IF,SK_TRUST,SK_MATCH: tail(g,sid,0,T_VOID)
+ elif k==SK_ASSIGN:
+  if wide: rv64_stmt.emit_assign(g,sid,st,si) else: rv32_stmt.emit_assign(g,sid,st,si)
+  if si.is_new: push_imp(g,si.var_id,true)
+  emit_stmt_acts(g,sid)
+ elif k==SK_WHILE: _emit_while(g,sid,st,si)
+ elif k==SK_FOR_RANGE:
+  if wide: rv64_stmt.emit_for_range(g,st,si) else: rv32_stmt.emit_for_range(g,st,si)
+ elif k==SK_FOR_ITER:
+  if wide: rv64_stmt.emit_for_iter(g,st,si) else: rv32_stmt.emit_for_iter(g,st,si)
  elif k==SK_GUARD:
   use skip=vec.with_cap<uint>(4)
-  if wide {rv64_opt.emit_br_list(g,st.a,true,&skip);rv64_stmt.control(g,sid,st,si)}
-  else {rv32_opt.emit_br_list32(g,st.a,true,&skip);rv32_stmt.control(g,sid,st,si)}
+  if wide: rv64_opt.emit_br_list(g,st.a,true,&skip) else: rv32_opt.emit_br_list32(g,st.a,true,&skip)
+  _emit_exit(g,st)
   for j in skip: g.a.patch_j_here(j)
- elif wide: rv64_stmt.control(g,sid,st,si)
- else: rv32_stmt.control(g,sid,st,si)
+ else: _emit_exit(g,st)
  reset_tmp(g,m)
 
+_emit_exit(g *RGen,st Stmt) uses alloc mem:
+ k=st.kind;guarded=k==SK_GUARD
+ if k==SK_FAIL||(guarded&&st.b==GK_FAIL):
+  if g.a.rv64 {g.a.li(A1,pool.fnv1a_32(st.s));rv64_stmt.emit_fail_a1(g)}
+  else {g.a.li(A2,pool.fnv1a_32(st.s));rv32_stmt.emit_fail_a2(g)}
+ elif k==SK_RETURN||(guarded&&st.b==GK_RETURN):
+  eid=if guarded: st.c else: st.a
+  if g.a.rv64: rv64_stmt.emit_return(g,eid) else: rv32_stmt.emit_return(g,eid)
+ elif (k in SK_BREAK,SK_CONT)||(guarded&&(st.b in GK_BREAK,GK_CONT)):
+  brk=if guarded: st.b==GK_BREAK else: k==SK_BREAK
+  loop=g.loops[g.loops.len-1]
+  emit_cleanups(g,if brk: loop.cbase else: loop.cont_base)
+  if brk: g.brks.push(g.a.j_fwd()) else: g.cnts.push(g.a.j_fwd())
+
+_contract(g *RGen,eid,code uint) uses alloc mem:
+ mark=g.tcur;use brs=vec.with_cap<uint>(4)
+ saved=if g.a.rv64: rv64_bt.enter(g,eid) else: g.a.bt.here
+ rv_branch.emit(g,eid,g.sm.einfo[eid].ty,true,&brs)
+ call_trap(g,code)
+ if g.a.rv64: g.a.bt.here=saved
+ for j in brs: g.a.patch_j_here(j)
+ reset_tmp(g,mark)
+
+pkg requirements(g *RGen,fid uint) uses alloc mem:
+ n=g.sm.fns[fid].req_n
+ if !g.con.has_req(fid,n,g.release,g.unchecked): return
+ start=g.sm.fns[fid].req_s
+ for i..n:
+  if g.con.need_req(fid,i,g.release,g.unchecked): _contract(g,g.sm.ctx.ids[start+i],2)
+
+pkg ensures(g *RGen) uses alloc mem:
+ fid=g.cur_fn;n=g.sm.fns[fid].ens_n
+ if !g.con.has_ens(fid,n,g.release,g.unchecked): return
+ start=g.sm.fns[fid].ens_s
+ for i..n:
+  if g.con.need_ens(fid,i,g.release,g.unchecked): _contract(g,g.sm.ctx.ids[start+i],3)
+
+pkg invariants(g *RGen,st Stmt,in_body bool=false) uses alloc mem:
+ if g.release||st.f==0: return
+ end=g.brks.len;target=bk_loop.suspend(&g.loops,in_body)
+ for q..st.f: _contract(g,g.sm.ctx.ids[st.e+q],6)
+ if in_body: bk_loop.restore(&g.loops,&g.brks,end,g.cnts.len,target)
+
+_emit_while(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
+ top=g.a.loop_top();mark=g.tcur
+ if !st.flag:
+  invariants(g,st)
+  use ends=vec.with_cap<uint>(4)
+  rv_branch.emit(g,st.a,g.sm.einfo[st.a].ty,false,&ends)
+  reset_tmp(g,mark);push_loop(g)
+  emit_block(g,st.b,st.c);patch_cont(g)
+  g.a.j_pos(top)
+  for j in ends: g.a.patch_j_here(j)
+  pop_loop(g);return
+ done,base=rv_branch.bind_while(g,sid,st.a,si.var_id,si.var_ty)
+ invariants(g,st,true);g.loops[g.loops.len-1].cont_base=g.clean.len
+ reset_tmp(g,mark);emit_block(g,st.b,st.c)
+ patch_cont(g);invariants(g,st,true)
+ emit_cleanups(g,base);g.clean.len=base
+ g.a.j_pos(top);g.a.patch_j_here(done);pop_loop(g)
+
+// Header transfers still target the enclosing loop. A rejected value skips both invariants.
+pkg for_body(g *RGen,st Stmt,filter uint) uses alloc mem:
+ use skips=vec.with_cap<uint>(4)
+ if filter!=NO:
+  mark=g.tcur
+  rv_branch.emit(g,filter,g.sm.einfo[filter].ty,false,&skips)
+  reset_tmp(g,mark)
+ push_loop(g);invariants(g,st,true)
+ emit_block(g,st.c,st.d);patch_cont(g)
+ invariants(g,st,true)
+ for j in skips: g.a.patch_j_here(j)
+
 _arms(g *RGen,k byte,a,b,c,slot,ty uint) uses alloc mem:
- if k==SK_IF:
-  if g.a.rv64: rv64_stmt.emit_if_val(g,a,slot,ty) else: rv32_stmt.emit_if_val(g,a,slot,ty)
- elif k==SK_MATCH: rv_match.emit(g,a,b,c,slot,ty)
+ if k==SK_IF: rv_branch.emit_if_val(g,a,slot,ty)
+ elif k==SK_MATCH: rv_branch.emit_match_val(g,a,b,c,slot,ty)
  elif ty==T_VOID: emit_block(g,a,b)
  else: emit_block_val(g,a,b,slot,ty)
 

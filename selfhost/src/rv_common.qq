@@ -352,8 +352,6 @@ emit_copy_fp(g *RGen,doff,soff,n uint) uses alloc:
 pub import rv_slice: intern_ro
 emit_str_eq_lit_a0(g *RGen, lit str) uses alloc mem { ld_fat_pair(&g.a, A0, A1, A0); ro = intern_ro(g, lit); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, lit.len); call_rt(g, RT_STR_EQ) }
 
-emit_pat_str(g *RGen, sslot uint, ps str, hit bool) uint uses alloc mem { ro = intern_ro(g, ps); ld_w_fp(g, A0, sslot); ld_w_fp(g, A1, sslot - 8); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, ps.len); call_rt(g, RT_STR_EQ); g.a.b_fwd(if hit: BR_NE else: BR_EQ, A0, ZERO) }
-
 reset_fn(g *RGen, fid uint):
  g.cur_fn = fid; g.fn_fx_start = g.a.fixups.len; g.fn_nodes = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear()
  g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.iter_slot.clear()
@@ -423,7 +421,7 @@ emit_cleanups(g *RGen,base uint,skip_lid uint=NO) uses alloc mem:
    saved=g.clean.len;tail=vec.with_cap<Cleanup>(saved - i)
    for k in i..saved: tail.push(g.clean[k])
    g.clean.len=i
-   if g.a.rv64: rv64_stmt.emit_block(g,cl.s,cl.n) else: rv32_stmt.emit_block(g,cl.s,cl.n)
+   rv_stmt.emit_block(g,cl.s,cl.n)
    g.clean.len=i
    for cl2 in tail: g.clean.push(cl2)
 
