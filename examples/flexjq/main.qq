@@ -42,13 +42,16 @@ struct _Cli:
  files vec.Vec<str>
 
 struct _ChunkJob:
- query,chunk str.Buf
+ prog par.Shared<expr.Program>
+ chunk str.Buf
  compact,raw_out bool
 
-struct _ChunkRes:
- out,err str.Buf
- ok,last_truthy bool
+struct _Output:
+ out str.Buf
  count uint
+ last_truthy bool
+
+enum _Chunk: Done(_Output),BadJson,EvalError
 
 _parse_cli() _Cli!bad_cli uses io alloc:
  c=_Cli{files=vec.new<str>()}
@@ -113,39 +116,28 @@ _emit_tmpl(st const *val.Store,id uint,t const *tmpl.Template,is_html bool,out,e
  if res.len==0||res[res.len - 1]!='\n': out.push_byte('\n')
  true
 
-_par_worker(job _ChunkJob) _ChunkRes uses alloc:
- res=_ChunkRes{out=str.buf_with_cap(job.chunk.len) err=str.buf_new() ok=true}
- d=expr.ParseDiag{span=expr.Span{line=0 col=0} msg=""}
- prog=expr.compile(job.query,&d) !bad_query:
-  res.ok=false
-  res.err.push(f"flexjq: query error at {d.span.line}:{d.span.col}: {d.msg}")
-  return res
+_par_worker(job _ChunkJob) _Chunk uses alloc:
+ prog=job.prog.as_ref()
+ res=_Output{out=str.buf_with_cap(job.chunk.len)}
  st=val.store_new()
  for raw_line in str.lines(job.chunk):
   line=str.trim(raw_line)
   if line.len==0: continue
   st.clear()
-  doc=val.parse_json(&st,line) !bad_json:
-   res.ok=false
-   res.err.push("flexjq: invalid JSON line")
-   return res
-  vals=eval.eval(&st,&prog,doc) !eval_err:
-   res.ok=false
-   res.err.push("flexjq: evaluation error")
-   return res
+  doc=val.parse_json(&st,line) !bad_json: return .BadJson
+  vals=eval.eval(&st,prog,doc) !eval_err: return .EvalError
   for v in vals:
    res.count++
    res.last_truthy=val.truthy(&st,v)
    _emit_val(&st,v,job.compact,job.raw_out,&res.out)
- res
+ .Done(res)
 
 _run_par_ndjson(
- query,raw str,compact,raw_out bool,workers uint,out,err_out *str.Buf,
- count *uint,last_truthy *bool
-) bool uses alloc sync panic:
- w=if workers==0: 1 else: workers
- if raw.len < 4096: w=1
- futs=vec.with_cap<par.Future<_ChunkRes>>(w)
+ prog expr.Program,raw str,compact,raw_out bool,workers uint
+) _Output!bad_json|eval_err|thread uses alloc sync panic:
+ shared=par.shared(prog)
+ w=if raw.len<4096||workers==0: 1 else: workers
+ futs=vec.with_cap<par.Future<_Chunk>>(w)
  chunk_sz=raw.len/w
  pos uint=0
  for wi..w:
@@ -154,20 +146,21 @@ _run_par_ndjson(
   if end > raw.len: end=raw.len
   while end < raw.len&&raw[end]!='\n': end++
   if end < raw.len: end++
-  job=_ChunkJob{query=str.buf_from(query) chunk=str.buf_from(raw[pos..end]) compact=compact raw_out=raw_out}
-  fut=par.go(_par_worker,job) !thread:
-   err_out.push("flexjq: failed to spawn worker thread")
-   return false
-  futs.push(fut)
+  job=_ChunkJob{prog=shared.clone() chunk=str.buf_from(raw[pos..end]) compact raw_out}
+  futs.push(par.go(_par_worker,job)?)
   pos=end
+ // Join in input order so the first failing record determines the exit code.
+ result=_Output{out=str.buf_new()}
  for i..futs.len:
-  r=futs[i].join()
-  if !r.ok:
-   err_out.push(r.err)
-   return false
-  out.push(r.out)
-  if r.count > 0 {*count+=r.count;*last_truthy=r.last_truthy}
- true
+  r=match futs[i].join():
+   .BadJson: fail bad_json
+   .EvalError: fail eval_err
+   .Done(chunk): chunk
+  result.out.push(r.out)
+  if r.count>0:
+   result.count+=r.count
+   result.last_truthy=r.last_truthy
+ result
 
 _run_demo() int!write uses io alloc:
  sample=str.join([
@@ -206,7 +199,7 @@ _read_inputs(files const []str) str.Buf!io_read uses io alloc:
   out.push(b)
  out
 
-_run() int!write uses io alloc sync panic:
+_run() int!write|bad_json|eval_err|thread uses io alloc sync panic:
  c=_parse_cli() !bad_cli: return 2
  if c.show_help {io.write_stdout(_HELP)?;return 0}
  if c.show_version {io.write_stdout("flexjq 0.1.0\n")?;return 0}
@@ -230,82 +223,96 @@ _run() int!write uses io alloc sync panic:
   eputs(f"flexjq: template syntax error at {derr.line}:{derr.col}: {derr.reason_str()} (`{derr.snippet_str()}`)")
   return 3
 
- out=str.buf_with_cap(4096)
- count uint=0
- last_truthy=false
+ result=_Output{out=str.buf_with_cap(4096)}
 
  if c.null_in:
   st=val.store_new()
   nid=st.add_null()
-  vals=eval.eval(&st,&prog,nid) !eval_err {eputs("flexjq: evaluation error");return 5}
+  vals=eval.eval(&st,&prog,nid)?
   for v in vals:
-   count++;last_truthy=val.truthy(&st,v)
+   result.count++
+   result.last_truthy=val.truthy(&st,v)
    if use_tmpl:
     eb=str.buf_new()
-    if !_emit_tmpl(&st,v,&compiled_t,is_html,&out,&eb) {eputs(eb);return 5}
-   else: _emit_val(&st,v,c.compact,c.raw_out,&out)
+    if !_emit_tmpl(&st,v,&compiled_t,is_html,&result.out,&eb) {eputs(eb);return 5}
+   else: _emit_val(&st,v,c.compact,c.raw_out,&result.out)
  else:
   raw=_read_inputs(c.files) !io_read {eputs("flexjq: failed to read input");return 2}
   if c.par_workers > 0&&!c.slurp&&!use_tmpl:
-   eb=str.buf_new()
-   if !_run_par_ndjson(c.query,raw,c.compact,c.raw_out,c.par_workers,&out,&eb,&count,&last_truthy):
-    eputs(eb);return 5
+   result=_run_par_ndjson(prog,raw,c.compact,c.raw_out,c.par_workers)?
   elif c.ndjson&&!c.slurp:
    st=val.store_new()
    for raw_line in str.lines(raw):
     line=str.trim(raw_line)
     if line.len==0: continue
     st.clear()
-    doc=val.parse_json(&st,line) !bad_json {eputs("flexjq: invalid JSON input");return 4}
-    vals=eval.eval(&st,&prog,doc) !eval_err {eputs("flexjq: evaluation error");return 5}
+    doc=val.parse_json(&st,line)?
+    vals=eval.eval(&st,&prog,doc)?
     for v in vals:
-     count++;last_truthy=val.truthy(&st,v)
+     result.count++
+     result.last_truthy=val.truthy(&st,v)
      if use_tmpl:
       eb=str.buf_new()
-      if !_emit_tmpl(&st,v,&compiled_t,is_html,&out,&eb) {eputs(eb);return 5}
-     else: _emit_val(&st,v,c.compact,c.raw_out,&out)
+      if !_emit_tmpl(&st,v,&compiled_t,is_html,&result.out,&eb) {eputs(eb);return 5}
+     else: _emit_val(&st,v,c.compact,c.raw_out,&result.out)
   else:
    st=val.store_new()
-   docs=val.parse_stream(&st,raw) !bad_json {eputs("flexjq: invalid JSON input");return 4}
+   docs=val.parse_stream(&st,raw)?
    if c.slurp:
     arr=st.add_arr(docs)
     docs.clear()
     docs.push(arr)
    for doc in docs:
-    vals=eval.eval(&st,&prog,doc) !eval_err {eputs("flexjq: evaluation error");return 5}
+    vals=eval.eval(&st,&prog,doc)?
     for v in vals:
-     count++;last_truthy=val.truthy(&st,v)
+     result.count++
+     result.last_truthy=val.truthy(&st,v)
      if use_tmpl:
       eb=str.buf_new()
-      if !_emit_tmpl(&st,v,&compiled_t,is_html,&out,&eb) {eputs(eb);return 5}
-     else: _emit_val(&st,v,c.compact,c.raw_out,&out)
+      if !_emit_tmpl(&st,v,&compiled_t,is_html,&result.out,&eb) {eputs(eb);return 5}
+     else: _emit_val(&st,v,c.compact,c.raw_out,&result.out)
 
- io.write_stdout(out)?
+ io.write_stdout(result.out)?
  if c.exit_status:
-  if count==0: return 4
-  if !last_truthy: return 1
+  if result.count==0: return 4
+  if !result.last_truthy: return 1
  0
 
+_error(reason str,status int) int uses io alloc:
+ eputs(f"flexjq: {reason}")
+ status
+
 main() int uses io alloc sync panic:
- _run() !write {eputs("flexjq: failed to write output");return 2}
+ _run() catch {
+  write: return _error("failed to write output",2)
+  bad_json: return _error("invalid JSON input",4)
+  eval_err: return _error("evaluation error",5)
+  thread: return _error("failed to spawn worker thread",5)
+ }
 
 test "parallel NDJSON preserves deterministic order across workers":
  raw=str.buf_new()
  for i..200:
   raw.push(f"{{\"id\":{i},\"v\":{i * 3},\"tag\":\"item-{i}\"}}\n")
- out_par=str.buf_new()
- err_par=str.buf_new()
- cnt uint=0
- lt=false
- ok=_run_par_ndjson("select(.v % 2 == 0) | {id, tag}",raw,true,false,4,&out_par,&err_par,&cnt,&lt)
- assert(ok&&cnt==100&&lt)
+ d=expr.ParseDiag{}
+ q="select(.v % 2 == 0) | {id, tag}"
+ many=_run_par_ndjson(expr.compile(q,&d)?,raw,true,false,4)?
+ one=_run_par_ndjson(expr.compile(q,&d)?,raw,true,false,1)?
+ assert(many.count==100&&many.last_truthy)
+ assert(one.count==many.count&&one.last_truthy&&one.out==many.out)
 
- out_seq=str.buf_new()
- err_seq=str.buf_new()
- cnt_seq uint=0
- lt_seq=false
- ok_seq=_run_par_ndjson("select(.v % 2 == 0) | {id, tag}",raw,true,false,1,&out_seq,&err_seq,&cnt_seq,&lt_seq)
- assert(ok_seq&&cnt_seq==100&&out_par==out_seq)
+test "parallel NDJSON reports the first failed record in input order":
+ for parse_first in [false,true]:
+  raw=str.buf_from(if parse_first: "{\n" else: "true\n")
+  for _..1600: raw.push("[]\n")
+  raw.push(if parse_first: "true\n" else: "{\n")
+  d=expr.ParseDiag{}
+  prog=expr.compile("map(.)",&d)?
+  _=_run_par_ndjson(prog,raw,true,false,3) catch {
+   bad_json: {assert(parse_first);continue}
+   eval_err: {assert(!parse_first);continue}
+  }
+  assert(false)
 
 test "template bridge renders safe HTML and rejects unsafe HTML contexts with diagnostics":
  st=val.store_new()
