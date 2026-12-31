@@ -30,15 +30,15 @@ pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
 }
 
 impl Checker<'_> {
-    fn array_write_hint(&self, arena: &Arena, target: ExprId, from: TyId) -> Option<String> {
-        let Expr::Index { base, idx, checked: false } = *arena.get_expr(target).0 else { return None };
+    fn array_element_hint(&self, arena: &Arena, id: ExprId, elem: TyId, write: bool) -> Option<String> {
+        let Expr::Index { base, idx, checked: false } = *arena.get_expr(id).0 else { return None };
         let Expr::Ident(name) = arena.get_expr(base).0 else { return None };
         let ptr = self.expr_ty[base.0 as usize];
         let index = self.expr_ty[idx.0 as usize];
         if ptr == NO_TY || index == NO_TY || !self.types.is_int(index) { return None; }
-        let Ty::Ptr { inner, is_const: false } = *self.types.get(ptr) else { return None };
+        let Ty::Ptr { inner, is_const } = *self.types.get(ptr) else { return None };
         let Ty::Array { inner, len } = *self.types.get(inner) else { return None };
-        if inner != from || len == 0 || self.vec_buf_elem(ptr).is_some() { return None; }
+        if inner != elem || len == 0 || (write && is_const) || self.vec_buf_elem(ptr).is_some() { return None; }
         let i = match arena.get_expr(idx).0 {
             Expr::Ident(i) => Cow::Borrowed(i.as_str()),
             Expr::Int(n) if *n < len => Cow::Owned(n.to_string()),
@@ -124,7 +124,7 @@ impl Checker<'_> {
             let first = self.diags.items.len();
             self.check_compat_expr(arena, ctx, value, from, to, span);
             if self.diags.items.len() == first + 1 && self.diags.items[first].code == "E116"
-                && let Some(target) = target && let Some(hint) = self.array_write_hint(arena, target, from)
+                && let Some(target) = target && let Some(hint) = self.array_element_hint(arena, target, from, true)
             {
                 self.diags.items[first].msg.push_str(&hint);
             }
@@ -185,7 +185,7 @@ impl Checker<'_> {
         if self.is_owned_closure(to) && self.is_owned_closure(from) && self.types.erased_signature(to).is_none() && self.types.erased_signature(from).is_none() {
             self.diags.error("E116", span, "type mismatch: each 'move' closure expression has a distinct type");
         } else {
-            let msg = match site {
+            let mut msg = match site {
                 CompatSite::Argument(ArgSite::Written(callee, index)) => {
                     let label = call_arg_name(arena, callee).unwrap_or_else(|| {
                         let ty = self.expr_ty[callee.0 as usize];
@@ -206,6 +206,11 @@ impl Checker<'_> {
                 }
                 _ => self.type_mismatch(Some(eid), from, to, None),
             };
+            if matches!(self.types.get(from), Ty::Array { .. }) && self.expr_ty.get(eid.0 as usize) == Some(&from)
+                && let Some(hint) = self.array_element_hint(arena, eid, to, false)
+            {
+                msg.push_str(&hint);
+            }
             self.emit_compat_mismatch(ctx, Some(eid), span, msg, site);
         }
     }

@@ -21,8 +21,19 @@ write(slots *uint[6], pos, x uint) uses mem:
  slots[pos] = x
 """
 ARRAY_MISMATCH = "type mismatch: expected 'uint[6]', got 'uint'"
+READ = """main(): return
+read(slots const *uint[6], pos uint) uint uses mem:
+ slots[pos]
+"""
+READ_MISMATCH = "type mismatch: expected 'uint', got 'uint[6]'"
+ELEMENT = " (use '(*slots)[pos]' for one element)"
 
 CASES = {
+    "reader": READ,
+    "reader_fixed": READ.replace("slots[pos]", "(*slots)[pos]"),
+    "reader_past_end": READ.replace("[pos]", "[6]"),
+    "reader_rows": READ.replace("const *uint[6]", "[]uint[6]"),
+    "reader_wrong_type": READ.replace(") uint uses", ") str uses"),
     "pointer": POINTER,
     "pointer_fixed": POINTER.replace("slots[pos]", "(*slots)[pos]"),
     "past_end": POINTER.replace("[pos]", "[6]"),
@@ -97,7 +108,12 @@ main():
 }
 
 EXPECTED = {
-    "pointer": (ARRAY_MISMATCH + " (use '(*slots)[pos]' for one element)",),
+    "reader": (READ_MISMATCH + ELEMENT,),
+    "reader_fixed": (),
+    "reader_past_end": (READ_MISMATCH,),
+    "reader_rows": (READ_MISMATCH,),
+    "reader_wrong_type": ("type mismatch: expected 'str', got 'uint[6]'",),
+    "pointer": (ARRAY_MISMATCH + ELEMENT,),
     "pointer_fixed": (),
     "past_end": (ARRAY_MISMATCH,),
     "rows": (ARRAY_MISMATCH,),
@@ -167,7 +183,7 @@ def main():
                 selfhost.returncode, selfhost.stdout, selfhost.stderr
             ):
                 failures.append(f"{name} compact parity failed")
-            if name == "pointer" and EXPECTED[name][0] not in candidate.stdout:
+            if name in ("pointer", "reader") and EXPECTED[name][0] not in candidate.stdout:
                 failures.append(f"missing element hint in compact mode: {candidate.stdout}")
 
         if args.old_qqc:
