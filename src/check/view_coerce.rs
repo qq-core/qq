@@ -57,6 +57,11 @@ impl Checker<'_> {
         while let Expr::Field { base, .. } = *arena.get_expr(root).0
             && matches!(self.expr_res.get(&root), Some(ExprRes::FieldAccess(..)))
             && self.is_ty(base, |t| matches!(t, Ty::Struct(_))) { root = base; }
+        if let Expr::Cast { inner, .. } = *arena.get_expr(root).0
+            && self.expr_ty[root.0 as usize] == self.expr_ty[inner.0 as usize] {
+            let base = self.field_root(arena, inner);
+            if base != inner || matches!(arena.get_expr(inner).0, Expr::Index { .. }) { return base; }
+        }
         root
     }
 

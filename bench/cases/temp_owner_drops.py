@@ -196,6 +196,10 @@ main() int uses alloc state:
  if "a"!=make()[0].default_view() || log!=21: return 6
  log=0
  if !("b" in make()[0].default_view(),after_close()) || log!=21: return 7
+ log=0
+ if !accept((make()[0] as Item).view()) || log!=21: return 8
+ log=0
+ if left()!=(make(mark(4))[0] as Item).b.as_str() || log!=3421: return 9
  0
 """
 

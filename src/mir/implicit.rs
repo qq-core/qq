@@ -45,6 +45,7 @@ impl Lowerer<'_> {
                 if matches!(c.drops.implicit.temps.get(&recv), Some((_, Temp::Pending))) { return; }
                 let base = match *c.program.arena.get_expr(recv).0 {
                     crate::ast::Expr::Field { base, .. } | crate::ast::Expr::Index { base, .. } => base,
+                    crate::ast::Expr::Cast { inner, .. } if c.ty_of(recv) == c.ty_of(inner) => inner,
                     _ => break,
                 };
                 recv = base;

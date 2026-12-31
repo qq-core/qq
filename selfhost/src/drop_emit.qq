@@ -25,11 +25,16 @@ pkg bind_view(sm *Sema, fid, view, owner, cf uint) uint uses alloc mem:
  local=bind_value(sm,fid,owner,cf)
  if view==owner: return local
  parent=view
- while sm.ctx.exprs[parent].a!=owner:
+ while true:
   ex=sm.ctx.exprs[parent]
+  // A cast stores its operand in b. Its a slot names the target type.
+  if ex.kind==EK_CAST:
+   if ex.b==owner {sm.ctx.exprs[parent].b=local;break}
+   parent=ex.b
+   continue
+  if ex.a==owner {sm.ctx.exprs[parent].a=local;break}
   assert((ex.kind in EK_FIELD,EK_INDEX,EK_SLICE,EK_DEREF,EK_CALL))
   parent=ex.a
- sm.ctx.exprs[parent].a=local
  view
 
 // A right-hand owner must be acquired after the left value, including its getter.

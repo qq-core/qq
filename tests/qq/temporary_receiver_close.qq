@@ -26,3 +26,51 @@ test "drop_val closes addressed temporaries once":
  drop_val(&make(1))
  drop_val(&Leaf{2})
  assert(trace==12)
+
+struct Digit: n uint
+struct Entry: part Digit
+Entry.close() uses state:
+ trace=trace*10+part.n
+ part.n=0
+Digit.present() bool uses state: n==trace+1
+entry(n uint) Entry: Entry{Digit{n}}
+entries() Entry[2]: [entry(1),entry(2)]
+
+test "a cast field borrows its owner until the method returns":
+ trace=0
+ if (entry(1).part as Digit).present(): assert(trace==1)
+ else: assert(false)
+ if ((entry(2).part as Digit) as Digit).present(): assert(trace==12)
+ else: assert(false)
+
+test "a cast between an index and field preserves the array owner":
+ trace=0
+ if (entries()[0] as Entry).part.present(): assert(trace==21)
+ else: assert(false)
+ trace=0
+ if true:
+  named=entries()
+  assert((named[0] as Entry).part.present()&&trace==0)
+ assert(trace==21)
+
+leaves(n uint) Leaf[2]: [Leaf{n},Leaf{n+1}]
+Leaf.number() ?uint:
+ if digit==3: return none
+ digit
+Leaf.nonempty() bool: digit>0
+
+test "a cast element keeps the entire temporary array through dispatch":
+ trace=0
+ assert(((leaves(1)[0] as Leaf).number() ??0)==1&&trace==21)
+ assert(((leaves(3)[0] as Leaf).number() ??9)==9&&trace==2143)
+ if (leaves(5)[0] as Leaf).nonempty(): assert(trace==214365)
+ else: assert(false)
+
+struct Pair: first Leaf,second Leaf
+pair() Pair: Pair{Leaf{1},Leaf{2}}
+observe(value,seen uint) uint: value*100+seen
+
+test "a scalar read through a cast closes its owner before the next argument":
+ trace=0
+ assert(observe(((pair().second as Leaf) as Leaf).digit,trace)==221)
+ assert(trace==21)

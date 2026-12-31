@@ -115,12 +115,21 @@ pkg view_getter(sm *Sema,source uint,slot uint=0) uint:
  if field.s=="as_const_slice" && pt!=NO && sm.tys[pt].kind==K_SLICE && sm.tys[pt].flag && sm.tys[pt].a==elem: return recv
  NO
 
+// Identity casts preserve field and index projections. A cast of the owner keeps its own cleanup site.
 pkg field_root(sm const *Sema,root uint) uint:
- while sm.ctx.exprs[root].kind==EK_FIELD && sm.einfo[root].rk==RK_FIELD:
-  p=sm.ctx.exprs[root].a
-  if sm.einfo[p].ty==NO || sm.tys[sm.einfo[p].ty].kind!=K_STRUCT: break
-  root=p
- root
+ owner=root
+ while true:
+  ex=sm.ctx.exprs[root]
+  if ex.kind==EK_CAST&&sm.einfo[root].ty==sm.einfo[ex.b].ty:
+   root=ex.b
+   continue
+  if ex.kind==EK_INDEX: return root
+  if ex.kind!=EK_FIELD||sm.einfo[root].rk!=RK_FIELD: break
+  ty=sm.einfo[ex.a].ty
+  if ty==NO||sm.tys[ty].kind!=K_STRUCT: break
+  root=ex.a
+  owner=root
+ owner
 
 pkg view_parts(sm *Sema,id uint) (uint,uint):
  source=slice_source(sm,id)

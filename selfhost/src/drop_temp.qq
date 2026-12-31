@@ -2,7 +2,7 @@
 
 // A cast may own the receiver cleanup even when its type is unchanged.
 // Use normal value emission to keep that cleanup and any drop flag updates.
-pkg peel_addr_cast(sm *tys.Sema, eid, inner uint) bool:
+pkg peel_addr_cast(sm const *tys.Sema,eid,inner uint) bool:
  sm.einfo[eid].ty == sm.einfo[inner].ty && !drop_plan.has_temp(sm, eid) && drop_plan.expr_acts(sm, eid).1 == 0
 
 c_push_pending(g *cgen.CGen, eid, m uint) uses alloc mem:
@@ -119,6 +119,7 @@ field_pending(sm const *tys.Sema,base uint) (uint,uint,uint):
   cf = drop_plan.pending_cf(sm, cur)
   if cf != ast.NO: return (cur, cf, off)
   ex = sm.ctx.exprs[cur]; ei = sm.einfo[cur]
+  if ex.kind==ast.EK_CAST&&peel_addr_cast(sm,cur,ex.b) {cur=ex.b;continue}
   if ex.kind != ast.EK_FIELD || ei.rk != tys.RK_FIELD || ei.r3 != 0: return (ast.NO, ast.NO, 0)
   off += sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off
   cur = ex.a
