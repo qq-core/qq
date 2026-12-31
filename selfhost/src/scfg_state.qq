@@ -442,12 +442,6 @@ ScfgState.kill_splits_touching(key uint):
    last=split_pairs.len-1; split_pairs[j]=split_pairs[last]; split_pairs.truncate(last)
   else: j++
 
-_pc_equal(a const *ScfgState, ai uint, b const *ScfgState, bi uint) bool:
- pa=a.partial_closed[ai]; pb=b.partial_closed[bi]
- if pa.owner!=pb.owner || pa.path_n!=pb.path_n: return false
- for k..pa.path_n { if a.pc_steps[pa.path_s+k]!=b.pc_steps[pb.path_s+k]: return false }
- true
-
 /// Monotone join of `other` into `self`. Returns true iff `self` changed.
 ScfgState.join_from(other const *ScfgState) bool uses alloc:
  if !other.reached: return false
@@ -460,23 +454,26 @@ ScfgState.join_from(other const *ScfgState) bool uses alloc:
   i=_find_event(&closed,e.place)
   if i==NO { closed.push(e); chg=true }
   elif closed[i].reported && !e.reported { closed[i]=e; chg=true }
- for i..other.uninit_tracked.len:
-  k=other.uninit_tracked[i]
+ for k in other.uninit_tracked:
   if _find_uint(&uninit_tracked, k)==NO { uninit_tracked.push(k); chg=true }
  if _intersect(&uninit_init,&other.uninit_init): chg=true
  if _intersect(&vacant,&other.vacant): chg=true
  if scfg_reach.join_deps(self,other): chg=true
  for i..other.inval_spans.len { if _add_event(&inval_spans, other.inval_spans[i].place, other.inval_spans[i].span): chg=true }
- for i..other.addressed.len:
-  k=other.addressed[i]
+ for k in other.addressed:
   if _find_uint(&addressed, k)==NO { addressed.push(k); chg=true }
- for oi..other.partial_closed.len:
+ for e in other.partial_closed:
+  path=other.pc_steps[e.path_s..e.path_s+e.path_n]
   found=false
-  for si..partial_closed.len { if _pc_equal(self, si, other, oi) { found=true; break } }
-  if !found:
-   op0=other.partial_closed[oi]; ps=pc_steps.len
-   for k..op0.path_n: pc_steps.push(other.pc_steps[op0.path_s+k])
-   partial_closed.push(ScfgPartialClose{owner=op0.owner path_s=ps path_n=op0.path_n span=op0.span}); chg=true
+  for old in partial_closed:
+   if old.owner!=e.owner||old.path_n!=path.len: continue
+   k=0
+   while k<path.len&&pc_steps[old.path_s+k]==path[k]: k++
+   if k==path.len {found=true;break}
+  if found: continue
+  partial_closed.push(ScfgPartialClose{owner=e.owner path_s=pc_steps.len path_n=path.len span=e.span})
+  pc_steps.extend_slice(path)
+  chg=true
  si=0
  while si<splits.len:
   s=splits[si]
