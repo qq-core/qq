@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
 SOURCE = """import std/io
 import std/vec
+import std/str
 
 word_digest(cap uint) uint uses alloc:
  values = vec.with_cap<uint>(cap)
@@ -29,7 +30,19 @@ byte_digest(cap uint) uint uses alloc:
  for i..values.len: sum = (sum ^ (values[i] as uint)) * 257 + i
  sum
 
-main() uses io alloc:
+append(out *str.Buf,v u32) uses alloc mem:
+ offset=out.len
+ if out.cap-offset<4: out.reserve(4)
+ trust:
+  memcpy(out.ptr+offset,&v as const *byte,4)
+  out.len=offset+4
+
+main() uses io alloc mem:
+ for n..6:
+  use b=str.buf_with_cap(n)
+  append(&b,513 as u32)
+  s=b.as_str()
+  assert(s.len==4&&s[0]==1&&s[1]==2&&s[2]==0&&s[3]==0)
  io.println(f"{word_digest(0)} {word_digest(8)} {word_digest(96)}")
  io.println(f"{byte_digest(0)} {byte_digest(8)} {byte_digest(96)}")
 """

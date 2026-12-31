@@ -71,9 +71,10 @@ _inline_call(sm *Sema,cur_fn,fid,sid uint,nodes *uint,cold bool) bool:
  ci=sm.einfo[ex.a]
  if !cold&&ci.rk==RK_BUILTIN&&ci.r1==BI_MEMCPY&&ex.ival==3:
   c=a64_opt.const_u64(sm,sm.ctx.cargs[ex.d+2].val)
-  return c.ok&&(c.v in 1,2,4,8)&&a64_opt.is_call_free(sm,fid,sm.ctx.cargs[ex.d].val)&&a64_opt.is_call_free(sm,fid,sm.ctx.cargs[ex.d+1].val)
- if ci.r1==fid||ci.r1==cur_fn||!(ci.rk in RK_FN,RK_METHOD): return false
- if cold:
+  // Both pointers still need the ordinary argument checks for address-taken locals.
+  if !c.ok||!(c.v in 1,2,4,8): return false
+ elif ci.r1==fid||ci.r1==cur_fn||!(ci.rk in RK_FN,RK_METHOD): return false
+ elif cold:
   cf=&sm.fns[ci.r1];if cf.fallible||cf.ret!=T_VOID: return false
   if ci.rk==RK_METHOD&&ci.r2==0:
    rb=sm.ctx.exprs[ex.a].a
