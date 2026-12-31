@@ -10,10 +10,8 @@ _record_write(out *Vec<uint>,key,fields uint) uses alloc:
 _pointer_value(sm *Sema,cfg const *Scfg,eid,key uint) uint:
  if sm.ctx.exprs[eid].kind==EK_IDENT: return key
  i=cfg.ops.len
- while i>0:
-  i--;op=cfg.ops[i]
-  if op.origin_expr!=eid||op.dst==NO||!(op.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW,SC_CALL): continue
-  dst=place_key(cfg,op.dst)
+ while prev=previous_result(cfg,eid,i):
+  i=prev;dst=place_key(cfg,cfg.ops[i].dst)
   if key_root_kind(dst)==SC_ROOT_TEMP&&dst==key_root_only(dst): return dst
  key
 

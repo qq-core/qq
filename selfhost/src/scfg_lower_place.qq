@@ -62,14 +62,6 @@ pkg external_elements(sm *Sema,fid,base uint) bool:
  if b.rk==RK_LOCAL: return sm.tys[b.ty].kind==K_SLICE&&local_root_kind(sm,fid,b.r1)==SC_ROOT_PARAM
  b.rk==RK_SELF_FIELD&&sm.tys[b.ty].kind==K_STRUCT&&sm.vec_buf_elem(b.ty)!=NO
 
-pkg previous_result(cfg const *Scfg,eid,fallback uint) uint:
- i=cfg.ops.len
- while i>0:
-  i--;o=cfg.ops[i]
-  if o.origin_expr==eid&&o.dst!=NO&&(o.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW,SC_CALL,SC_UNINIT):
-   return o.dst
- fallback
-
 pkg bind_source(sm *Sema,cfg const *Scfg,eid,val uint) bool:
  // A rejected projection never transferred its owner.
  if cfg.ops.len!=0:

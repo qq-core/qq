@@ -138,6 +138,14 @@ Scfg.record(op ScfgOp) uses alloc:
 Scfg.add_place(p ScfgPlace) uint uses alloc:
  id=places.len; places.push(p); id
 
+// Return the operation so callers can continue before it. Only lowering accepts an uninitialized address.
+pkg previous_result(c const *Scfg,eid,before uint,uninit bool=false) ?uint:
+ while before>0:
+  before--;o=&c.ops[before]
+  if o.origin_expr!=eid||o.dst==NO: continue
+  if (o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW,SC_CALL)||uninit&&o.kind==SC_UNINIT: return before
+ none
+
 /// Canonical place key ignoring generation so two references to the same root slot compare equal.
 pkg place_key(c const *Scfg, pid uint) uint:
  if pid==NO || pid>=c.places.len: return NO
