@@ -467,6 +467,8 @@ lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep 
  dl=sm.ctx.decls[gt.decl_idx]
  fd=sm.ctx.fndecls[dl.a]
  if extra.len!=fd.tp_n:
+  // The method exists. Stop here before looking for a property or suggesting another member.
+  sm.mono_limit_hit=true
   _bad_arity(sm,mname,fd.tp_n,extra.len,fi,ln,col,rep)
   return NO
  os,on,ts,tn=receiver_params(sm,sid,&fd)

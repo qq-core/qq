@@ -41,25 +41,7 @@ impl Checker<'_> {
         }
         let bt = self.check_expr(arena, ctx, base, None);
         if let Some(ty) = self.check_slice_field(arena, ctx, id, base, name, bt) { return ty; }
-        if let Some((s, _)) = self.types.source_record(bt) {
-            if let Some(idx) = self.types.structs[s.0 as usize].field_index(name) {
-                let ft = self.types.structs[s.0 as usize].fields[idx].ty;
-                self.check_field_access(ctx, s, idx, ft, id, span);
-                if ctx.report { self.expr_res.insert(id, ExprRes::FieldAccess(s, idx)); }
-                return ft;
-            }
-            if let Some(fid) = self.lookup_method(arena, s, name, &[], span, ctx.report) {
-                self.check_method_privacy(ctx.module, fid, name, span, ctx.report);
-                if !as_callee {
-                    if ctx.report { self.diags.error("E116", span, format!("method '{name}' must be called")); }
-                    return self.types.error;
-                }
-                self.record_caller(ctx, fid);
-                if ctx.report { self.expr_res.insert(id, ExprRes::MethodCall { recv: base, func: fid }); }
-                return self.fns[fid.0 as usize].ret;
-            }
-            if self.mono_limit_hit { return self.types.error; }
-        }
+        if let Some(ty) = self.check_receiver_member(arena, ctx, id, (base, bt), name, as_callee) { return ty; }
         if (name == "size" || name == "align" || name == "has_close") && bt != self.types.error {
             ctx.read_only.insert(id);
             if name == "has_close" { let h = u64::from(self.has_close(bt)); if ctx.report { self.expr_res.insert(id, ExprRes::Const(h)); } return self.types.bool_; }
@@ -71,6 +53,32 @@ impl Checker<'_> {
             self.suggest_member(ctx, span, bt, name, None);
         }
         self.failed_projection(ctx, bt)
+    }
+
+    fn check_receiver_member(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId,
+        (base, bt): (ExprId, TyId), name: &str, as_callee: bool) -> Option<TyId> {
+        let span = arena.get_expr(id).1;
+        let method = if let Some((s, _)) = self.types.source_record(bt) {
+            if let Some(idx) = self.types.structs[s.0 as usize].field_index(name) {
+                let ft = self.types.structs[s.0 as usize].fields[idx].ty;
+                self.check_field_access(ctx, s, idx, ft, id, span);
+                if ctx.report { self.expr_res.insert(id, ExprRes::FieldAccess(s, idx)); }
+                return Some(ft);
+            }
+            self.lookup_method(arena, s, name, &[], span, ctx.report)
+        } else {
+            let (eid, _) = self.types.enum_id_of(bt)?;
+            self.lookup_enum_method(arena, eid, name, &[], span, ctx.report)
+        };
+        let Some(fid) = method else { return self.mono_limit_hit.then_some(self.types.error); };
+        if !as_callee {
+            if ctx.report { self.diags.error("E116", span, format!("method '{name}' must be called")); }
+            return Some(self.types.error);
+        }
+        self.check_method_privacy(ctx.module, fid, name, span, ctx.report);
+        self.record_caller(ctx, fid);
+        if ctx.report { self.expr_res.insert(id, ExprRes::MethodCall { recv: base, func: fid }); }
+        Some(self.fns[fid.0 as usize].ret)
     }
 
     pub(in crate::check) fn check_slice_field(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, base: ExprId, name: &str, bt: TyId) -> Option<TyId> {

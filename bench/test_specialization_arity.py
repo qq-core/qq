@@ -44,6 +44,10 @@ def mismatches():
             arity("take", 2, 1),
         )
         yield (
+            f"bare_{kind}_method", decl + f"{recv}.take<U>() uint:\n" + BODY + init + " _ = v.take\n",
+            arity("take", 1, 0),
+        )
+        yield (
             f"{kind}_no_fallback",
             decl + "take<U,V>() uint:\n" + BODY + f"{recv}.take<U>() uint: 42\n"
             + f"{recv}.probe() uint: take<uint,byte>()\n" + init + " _ = v.probe()\n",
@@ -88,9 +92,9 @@ def main():
                       (arity("read", 1, 2), ("E108", "undefined identifier 'missing'")))
             for name, source, expected in mismatches():
                 check(compiler, work, name, source, (expected,))
-        check(args.qqc.resolve(), work, "bare_struct_method",
-              "struct Box: value uint\nBox.take<T>() uint: 42\nmain():\n b = Box{42}\n _ = b.take\n",
-              (arity("take", 1, 0),))
+            check(compiler, work, "enum_method_before_property",
+                  "enum Tag: empty\nTag.size() uint: 7\nmain():\n t = Tag.empty\n _ = t.size\n",
+                  (("E116", "method 'size' must be called"),))
     print("PASS generic arity checking and recovery in Stage 0 and Selfhost")
 
 
