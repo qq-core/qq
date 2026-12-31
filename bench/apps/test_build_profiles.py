@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent), str(HERE / "hash"), str(HERE / "http")]
-from apps import flagship
-from apps.hash import hash_build
-from apps.http import build
+with patch.object(sys, "path", [str(HERE.parent), str(HERE / "hash"), str(HERE / "http"), *sys.path]):
+    from apps import flagship
+    from apps.hash import hash_build
+    from apps.http import build
 
 
 class LinkedReleaseDirectoryTest(unittest.TestCase):

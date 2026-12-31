@@ -7,12 +7,12 @@ from pathlib import Path
 from statistics import median
 
 import load
-import run
-from apps.flagship import identity_json
-from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
 from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
                  summarize_trace)
+from apps.flagship import identity_json
+from apps.http import run
+from apps.runtime import validate_runtime
 
 
 def verify_settings(cfg, manifest):

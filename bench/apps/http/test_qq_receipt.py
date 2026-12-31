@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from audit_spread import verify_qq_receipt
 from build import digest, fingerprints
-from run import verify
+from apps.http.run import verify
 from verify_receipts import COUNTERS
 
 

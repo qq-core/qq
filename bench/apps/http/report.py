@@ -10,10 +10,10 @@ from statistics import median, quantiles
 from build import digest
 from check import require
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
-from run import (block_size, load_worker_count, read, read_settings, schedule, seal, verify,
-                 verify_controls, verify_rows)
 from apps.flagship import identity_json
 from apps.http import sibling_activity
+from apps.http.run import (block_size, load_worker_count, read, read_settings, schedule, seal, verify,
+                           verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
 PEAK_RSS = ("vmhwm_kib", "peak_kib")

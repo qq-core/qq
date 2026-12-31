@@ -17,7 +17,7 @@ from load import HEADER
 import load
 from rss import SAMPLER_SOURCE, capture, check_observer, observe, summarize, summarize_trace
 import rss_report
-import run
+from apps.http import run
 
 
 class RSSObservationTest(unittest.TestCase):

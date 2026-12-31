@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from check import response_sizes, totals
 from load import HEADER
-import run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apps.http import run
 
 
 def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending, duration):

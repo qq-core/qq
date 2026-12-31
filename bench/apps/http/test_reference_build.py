@@ -13,7 +13,7 @@ import audit_spread
 import build
 from build import (LABEL, REFERENCE_MANIFEST, copy_reference, digest, fingerprints,
                    go_toolchain, inputs, prepare, read_references)
-from run import verify
+from apps.http.run import verify
 
 
 class ReferenceBuildTest(unittest.TestCase):

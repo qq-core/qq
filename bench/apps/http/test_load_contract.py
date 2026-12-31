@@ -13,7 +13,7 @@ from unittest.mock import patch
 import audit_spread
 from check import bodies, reply_bounds, totals, workload
 from load import HEADER, sample
-import run
+from apps.http import run
 
 
 def csv(rows, sizes, *, first_delay=None):

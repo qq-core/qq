@@ -11,9 +11,8 @@ from unittest.mock import patch
 
 import load
 import report
-import run
 from check import ReplySizes
-from apps.http import sibling_activity as activity
+from apps.http import run, sibling_activity as activity
 from apps import sibling_snapshot
 
 NS = 1_000_000_000

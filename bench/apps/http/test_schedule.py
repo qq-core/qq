@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import audit_spread
-import run
+from apps.http import run
 from apps import flagship
 from check import response_sizes
 

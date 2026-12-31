@@ -10,13 +10,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import run
-
 from audit_spread import replay_csv
-from check import ReplySizes, response_sizes, totals
+from check import ReplySizes, bodies, response_sizes, totals, workload
 from load import HEADER, RSS, WINDOW_CLIENT, metrics
 from report import summarize
-from run import bodies, inputs, raw_file, read_settings, verify_rows, workload
+from apps.http import run
+from apps.http.run import inputs, raw_file, read_settings, verify_rows
 
 ROWS = [("0", "0.01", "0.04"), ("0.001", "0.01", "0.05"), ("0.09", "0", "0.01"),
         ("0.10", "0", "0.02"), ("0.22", "0", "0.03"), ("0.24", "0", "0.04"),

@@ -10,12 +10,15 @@ from pathlib import Path
 import resource
 import shutil
 from statistics import median
+import sys
 from threading import Event, Thread
 from time import monotonic_ns
 
 import load
-import run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.flagship import rss_page_size, valid_rss
+from apps.http import run
 from apps.http.sibling_activity import topology
 from apps.rg.isolation import MAX_TOPOLOGY_CPUS, cpu_group
 from check import PROFILES, bodies, require, workload

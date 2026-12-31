@@ -12,7 +12,7 @@ import audit_spread
 from check import response_sizes, workload
 import load
 from report import fmt, summarize
-import run
+from apps.http import run
 
 
 class ClientUsageTest(unittest.TestCase):
