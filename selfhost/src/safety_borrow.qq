@@ -282,9 +282,12 @@ _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
  if k==EK_INDEX:
   if safety_util.is_escape_expr_ty(sm,id): safety_field.index_owners(sc,ex.a,st,out)
   return
- if k==EK_CAST {safety_projection.stored_owners(sc,st,out,ex.b,sm.einfo[id].ty);return}
+ if k in EK_CAST,EK_COALESCE:
+  dst=sm.einfo[id].ty
+  if k==EK_COALESCE: collect_owners(sc,ex.a,st,out)
+  safety_projection.stored_owners(sc,st,out,ex.b,dst)
+  return
  if k==EK_TRY {collect_owners(sc,ex.a,st,out);return}
- if k==EK_COALESCE {collect_owners(sc,ex.a,st,out);collect_owners(sc,ex.b,st,out);return}
  if k==EK_BINARY {if ex.a==BO_ADD||ex.a==BO_SUB {collect_owners(sc,ex.b,st,out);collect_owners(sc,ex.c,st,out)};return}
  if k in EK_ARRAY,EK_STRUCT:
   n=if k==EK_ARRAY: ex.b else: ex.c

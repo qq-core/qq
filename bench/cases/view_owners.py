@@ -278,4 +278,47 @@ read(p *Leaf) uint!bad:
  r=p""" + ".link.next()?" * 24 + """
  r.n
 """),
+    # The fallback borrows its storage only when the optional payload expects a view.
+    *(
+        Case("coalesce_view_array_" + label, "temporal", "check", result, f"""
+main():
+ source int[2]
+ override ?{ty}=none
+ selected=override ?? source
+ source[0]=7
+ _=selected[0]
+""", selfhost_strict=True)
+        for label, ty, result in (
+            ("slice", "const []int", "err:E130"),
+            ("copy", "int[2]", "pass"),
+        )
+    ),
+    Case("coalesce_view_nested", "temporal", "check", "err:E130", """import std/str
+main() uses alloc:
+ use source=str.buf_new()
+ first ?str=none
+ second ?str=none
+ text=first ?? (second ?? source)
+ source.push("x")
+ _=text.len
+""", selfhost_strict=True),
+    Case("coalesce_view_vector", "temporal", "check", "err:E130", """import std/vec
+main() uses alloc:
+ use source=vec.new<int>()
+ override ?const []int=none
+ items=override ?? source
+ source.push(1)
+ _=items.len
+""", selfhost_strict=True),
+    *(
+        Case("coalesce_view_call_" + dst, "temporal", "check", result, f"""import std/str
+append(dst *str.Buf,text str) uses alloc: dst.push(text)
+main() uses alloc:
+ use source=str.buf_new()
+ use other=str.buf_new()
+ override ?str=none
+ append(&{dst},override ?? source)
+""", selfhost_strict=True)
+        for dst, result in (("source", "err:E132"), ("other", "pass"))
+    ),
 ]

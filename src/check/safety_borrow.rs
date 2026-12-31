@@ -197,7 +197,11 @@ impl Checker<'_> {
             }
             Expr::Cast { inner, .. } => self.stored_owners(arena, (*inner, self.expr_ty[id.0 as usize]), sum, sc, st, out),
             Expr::Try(base) => self.collect_owners(arena, *base, sum, sc, st, out),
-            Expr::Binary { op: BinOp::Add | BinOp::Sub, lhs, rhs } | Expr::Coalesce { lhs, rhs } => {
+            Expr::Coalesce { lhs, rhs } => {
+                self.collect_owners(arena, *lhs, sum, sc, st, out);
+                self.stored_owners(arena, (*rhs, self.expr_ty[id.0 as usize]), sum, sc, st, out);
+            }
+            Expr::Binary { op: BinOp::Add | BinOp::Sub, lhs, rhs } => {
                 self.collect_owners(arena, *lhs, sum, sc, st, out);
                 self.collect_owners(arena, *rhs, sum, sc, st, out);
             }
