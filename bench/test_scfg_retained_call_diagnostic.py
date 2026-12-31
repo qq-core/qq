@@ -186,6 +186,12 @@ def main():
                     result = check(pair, path, flags, help_text=CLOSED_HELP if owner_line is not None else None)
                     output = (result.stdout + result.stderr).decode()
                     require(result.returncode == 1 and output.count("E122") == len(sites), (flags, output))
+                    if not flags and owner_line is None:
+                        notes = [line for line in output.splitlines() if ": note: " in line]
+                        expected = [f"{path.name}:9:2: note: borrow invalidated here"] if name == "nested" else []
+                        expected.extend(f"{path.name}:{row}:{col}: note: borrow starts here"
+                                        for _, _, row, col in sites)
+                        require(notes == expected, (name, notes, expected))
                     if owner_line is not None:
                         require(output.count("E130") == 1 and "use of view after owner was closed" in output,
                                 (name, flags, output))

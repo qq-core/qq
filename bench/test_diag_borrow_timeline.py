@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from cases import build_cases
+from test_diag_display_columns import text_headers
 from test_diag_timeline import BORROW, CLEANUP, CONFLICT, CUTOVER, END, MOVE, NAME, OWNER, ROOT, events, require, run
 
 
@@ -111,6 +112,127 @@ def deferred_invalidation(binary, wd, sources):
             require(text.splitlines().count(chain) == 1, (name, binary, flags, text))
 
 
+def escape_sites(binary, wd):
+    source = """point() *uint:
+ item=1
+ &item
+escape() Fn(uint) uint:
+ n=42
+ |x| n+x
+echo(s const []byte) const []byte: s
+keep() uint uses alloc:
+ s=echo(str.buf_from("abc")[1..])
+ s.len
+"""
+    (wd / NAME).write_text(source, encoding="utf-8")
+    rows = json.loads(run(binary, wd, NAME, CUTOVER, "--json").stdout)["errors"]
+    primary = [(r["code"], r["line"], r["col"]) for r in rows]
+    require(primary == [("E122", 1, 1), ("E122", 6, 2), ("E122", 9, 4)], rows)
+    for row, start, end in zip(rows, [(3, 2), (6, 2), (9, 9)], [(1, 1), (6, 2), (9, 2)]):
+        require(row["binding"] == dict(file=NAME, line=start[0], col=start[1]), row)
+        require(row["mutation"] == dict(file=NAME, line=end[0], col=end[1]), row)
+    headers = text_headers(run(binary, wd, NAME, CUTOVER), NAME)
+    errors = [(r["line"], r["col"], b"error[E122]: " + r["msg"].encode()) for r in rows]
+    require(headers == [
+        errors[0], (3, 2, b"note: borrow starts here"),
+        errors[1],
+        errors[2], (9, 2, b"note: borrow invalidated here"), (9, 9, b"note: borrow starts here"),
+    ], headers)
+
+
+def repeated_borrow_sites(binary, wd, cases):
+    for name, flags, at, start, end, note in (
+        ("iteration_direct_for_u64map_mutate", (), (4, 2), (4, 2), (5, 3), b"note: borrow invalidated here"),
+        ("m3b_field_self_borrow", (CUTOVER,), (6, 2), (6, 28), (6, 2), b"note: borrow starts here"),
+    ):
+        (wd / NAME).write_text(cases[name], encoding="utf-8")
+        (row,) = json.loads(run(binary, wd, NAME, *flags, "--json").stdout)["errors"]
+        require((row["code"], row["line"], row["col"]) == ("E130", *at), row)
+        require(row["binding"] == dict(file=NAME, line=start[0], col=start[1]), row)
+        require(row["mutation"] == dict(file=NAME, line=end[0], col=end[1]), row)
+        headers = text_headers(run(binary, wd, NAME, *flags), NAME)
+        error = (*at, b"error[E130]: " + row["msg"].encode())
+        other = end if at == start else start
+        require(headers == [error, (*other, note)], headers)
+
+
+def non_borrow_headers(binary, wd, cases):
+    # A transfer and a capture can point to the same expression.
+    for name, expected in (
+        ("owned_fn_channel_view_element", [("E134", 3, 5), ("E134", 4, 4), ("E122", 4, 4)]),
+        ("receiver_format_result", [("E116", 3, 36)]),
+    ):
+        (wd / NAME).write_text(cases[name], encoding="utf-8")
+        rows = json.loads(run(binary, wd, NAME, CUTOVER, "--json").stdout)["errors"]
+        require([(r["code"], r["line"], r["col"]) for r in rows] == expected, rows)
+        for row in rows:
+            require(row["binding"] == row["mutation"] == dict(file=NAME, line=row["line"], col=row["col"]), row)
+        headers = text_headers(run(binary, wd, NAME, CUTOVER), NAME)
+        errors = [(r["line"], r["col"], f"error[{r['code']}]: {r['msg']}".encode()) for r in rows]
+        require(headers == errors, headers)
+
+
+def descriptor_writes(binary, wd):
+    choice = "if flag: &obj.item else: &direct"
+    buffers = "if flag: left.as_str() else: other.as_str()"
+    store = "alias[0]=next.as_str()"
+    call = "replace(alias,next.as_str())"
+    cases = (
+        ("&obj.item", "ptr[0]", store, "next", "obj", 9),
+        ("&obj.item", "ptr[0]", store, "left", "left", 10),
+        (choice, "ptr[0]", store, "next", "alias", 9),
+        (choice, buffers, store, "next", "alias", 9),
+        (choice, "ptr[0]", call, "next", "alias", 9),
+        (choice, "ptr[0]", "replace(s=next.as_str(),dst=alias)", "next", "alias", 9),
+        ("&obj.item", "ptr[0]", call, "next", "obj", 9),
+        (choice, "(&obj.item)[0]", store, "next", "obj", 9),
+        ("&obj.item", "&ptr", "ptr=&direct", "next", "ptr", 9),
+        ("identity(&obj.item)", "left.as_str()", store, "left", "left", 10),
+        ("identity(&obj.item)", "ptr[0]", store, "next", "obj", 9),
+    )
+    source = "import std/str\nstruct Entry: item str\n"
+    expected = []
+    for i, (target, view, write, clear, writer, end) in enumerate(cases):
+        source += f"""read{i}(left,other,next *str.Buf,flag bool) uses alloc mem:
+ obj=Entry{{left.as_str()}}
+ direct=other.as_str()
+ ptr={target}
+ held={view}
+ alias=ptr
+ {write}
+ {clear}.clear()
+ _=held
+"""
+        use = source.count("\n")
+        expected.append((writer, use - 4, end + i * 9, use))
+    source += """replace(dst *str,s str): *dst=s
+identity(p *str) *str: p
+nested() uses mem:
+ data byte[2]
+ slot=data[..]
+ ptr=&slot
+ held=data as const []byte
+ ptr[0][0]=7
+ _=held
+"""
+    use = source.count("\n")
+    expected.append(("data", use - 2, use - 1, use))
+    (wd / NAME).write_text(source, encoding="utf-8")
+    rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    plain = run(binary, wd, NAME).stderr.splitlines()
+    lines = []
+    for row, (writer, start, end, use) in zip(rows, expected, strict=True):
+        msg = f"use of 'held' invalidated by mutation of '{writer}'"
+        require(row["code"] == "E130" and row["msg"] == msg, row)
+        require(row["binding"] == dict(file=NAME, line=start, col=2), row)
+        require(row["mutation"] == dict(file=NAME, line=end, col=2), row)
+        require(row["timeline"] == events((BORROW, start, 2), (END, end, 2), (CONFLICT, use, 4)), row)
+        lines.append(f"{NAME}:{use}:4: error[E130]: {msg}".encode())
+        chain = f"borrow starts at {start}:2 -> borrow ends at {end}:2 -> conflict at {use}:4"
+        lines.append(f"  timeline: {chain}".encode())
+    require([s for s in plain if b"error[" in s or s.startswith(b"  timeline:")] == lines, plain)
+
+
 def mixed_post_safety(binary, wd):
     source = """struct Owner: n uint
 Owner.close(): n=0
@@ -164,13 +286,16 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     names = {"owned_fn_pending_global_drop", "owned_fn_index_exit_drop"}
-    sources = [(case.name, case.code) for case in build_cases() if case.name in names]
-    if not ({name for name, _ in sources} == names):
-        raise AssertionError(sources)
+    cases = {case.name: case.code for case in build_cases()}
+    sources = [(name, cases[name]) for name in sorted(names)]
     with tempfile.TemporaryDirectory(prefix="qq-borrow-timeline-") as folder:
         for binary in (args.qqc.resolve(), args.qq.resolve()):
             check(binary, Path(folder))
             deferred_invalidation(binary, Path(folder), sources)
             mixed_post_safety(binary, Path(folder))
             callback_declaration(binary, Path(folder))
-    print("PASS ordinary E123 and E130 ownership timelines and cutover E130 evidence in both compilers")
+            escape_sites(binary, Path(folder))
+            repeated_borrow_sites(binary, Path(folder), cases)
+            non_borrow_headers(binary, Path(folder), cases)
+        descriptor_writes(args.qq.resolve(), Path(folder))
+    print("PASS paired ownership timelines and borrow notes and selfhost descriptor writes")

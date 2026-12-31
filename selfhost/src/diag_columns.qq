@@ -140,8 +140,9 @@ print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],timeline const *
 
 _related_note(d const *Diag,site SourceLoc,mutation bool) str:
  primary=SourceLoc{d.file d.line d.col}
+ repeated=site==primary||!mutation&&site==d.mutation
  if d.code=="E132":
-  if site==primary||!mutation&&site==d.mutation: return ""
+  if repeated: return ""
   if mutation: return "conflicting call here"
   if d.trace.moved.line!=0: return "closure address needed here"
   return "conflicting operand here"
@@ -153,9 +154,10 @@ _related_note(d const *Diag,site SourceLoc,mutation bool) str:
   if d.trace.owner==site: return "owner created here"
   if d.trace.cleanup==site: return "cleanup scheduled here"
   if d.trace.borrow==site: return "view declared here"
+ if repeated: return ""
  if d.code=="E123":
-  if site==primary||!mutation&&site==d.mutation: return ""
   return if mutation: "related ownership operation here" else: "related ownership location"
+ if !mutation&&(d.code=="E122"||d.code=="E130"&&d.mutation==primary): return "borrow starts here"
  if mutation: "borrow invalidated here" else: "view declared here"
 
 _append_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],sb *Buf) uses alloc mem:

@@ -23,8 +23,9 @@ fn same_site(a: Span, b: Span) -> bool {
 
 pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'static str> {
     let at = |s: Option<Span>| s.is_some_and(|s| same_site(s, site));
+    let repeated = same_site(site, d.span) || !mutation && at(d.mutation);
     if d.code == "E132" {
-        if same_site(site, d.span) || !mutation && at(d.mutation) { return None; }
+        if repeated { return None; }
         return Some(if mutation { "conflicting call here" }
             else if d.timeline.as_ref().is_some_and(|t| t.moved.is_some()) { "closure address needed here" }
             else { "conflicting operand here" });
@@ -39,10 +40,12 @@ pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'sta
         }
     }
     // A note that adds neither a location nor a role can repeat the primary error.
-    if d.code == "E123" && (same_site(site, d.span) || !mutation && at(d.mutation)) { return None; }
+    if repeated { return None; }
     Some(match (d.code, mutation) {
         ("E123", true) => "related ownership operation here",
         ("E123", false) => "related ownership location",
+        ("E122", false) => "borrow starts here",
+        ("E130", false) if d.mutation.is_some_and(|s| same_site(s, d.span)) => "borrow starts here",
         (_, true) => "borrow invalidated here",
         (_, false) => "view declared here",
     })

@@ -33,7 +33,7 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
   if safety_field.separate_storage(st,skip,e.src,true)||safety_split.separate_writer(
    sc,st,skip,slice_id,e.src,key,via,&chain): continue
   inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)
-  if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own)
+  if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own,key)
   if current=names: inv.reported=safety_names.view_writer(sc,st,e,current)
   _=state_set_inv(st,e.src,inv,true)
 

@@ -145,16 +145,45 @@ _lock_source(st const *State,guard uint) uint:
 _guard_edge(sc *SCtx,b BEdge,writer uint) bool:
  b.src==writer&&!b.inherited&&_guard(sc,b.own)
 
-pkg struct GuardWriter: direct,projected uint
+enum _WriterKind: plain,direct,projected,slots
+pkg struct GuardWriter: id uint,kind _WriterKind
 
-pkg guard_writer(sc *SCtx,st const *State,writer,guard,owner uint) GuardWriter:
+// Only a replacement can write through a pointer to a read-only byte view.
+// Match the single written parameter to the local, including named calls.
+_writes_view(sc *SCtx,id,writer,ty uint) bool:
+ sm=sc.sm;call=sm.ctx.exprs[id];ci=sm.einfo[call.a]
+ if ci.rk!=RK_FN||!safety_cursor.bytes_view(sm,sm.tys[ty].a): return false
+ f=&sm.fns[ci.r1];mask=sc.sum.mut_param[ci.r1]
+ if f.par_n>63||mask<2||(mask&(mask-1))!=0: return false
+ if f.has_trust||f.has_arena_trust||f.calls_extern||((f.inf_eff|f.decl_eff)&EFF_MEM)!=0: return false
+ pi=ctz(mask)-1
+ if pi>=f.par_n||sm.fparams[f.par_s+pi].ty!=ty: return false
+ info=&sm.einfo[id]
+ if pi>=info.ord_n: return false
+ ai=if info.ord_s==0: pi else: sm.tids[info.ord_s+pi]
+ if ai>=call.ival||safety_util.arg_to_param(sm,id,ai)!=pi: return false
+ a=sm.einfo[sm.ctx.cargs[call.d+ai].val]
+ a.rk==RK_LOCAL&&a.r1==writer&&a.ty==ty
+
+pkg guard_writer(sc *SCtx,st const *State,writer,guard,owner,key uint) GuardWriter:
  direct=if guard==NO: writer else: guard
  if _guard(sc,direct):
-  return GuardWriter{if _borrows(st,direct,owner): direct else: NO,NO}
- if guard==NO&&writer<st.flags.len&&(st.flags[writer]&FL_EDGED)!=0:
+  if _borrows(st,direct,owner): return GuardWriter{direct kind=.direct}
+ elif guard==NO&&writer<st.flags.len&&(st.flags[writer]&FL_EDGED)!=0:
   for b in st.borrows:
-   if _guard_edge(sc,b,writer): return GuardWriter{NO writer}
- GuardWriter{NO NO}
+   if _guard_edge(sc,b,writer): return GuardWriter{writer kind=.projected}
+  // Only replacing a descriptor changes the slot. An element write still changes its backing storage.
+  if writer!=owner&&writer<sc.var_ty.len&&sc.var_ty[writer]!=0:
+   sm=sc.sm
+   ty=sc.var_ty[writer]-1
+   target=key & ~(1<<30)
+   if target<sm.einfo.len&&target<sm.ctx.exprs.len&&key!=target&&sm.is_ptr(ty)&&!sm.is_const_ptr(ty):
+    inner=sm.tys[ty].a
+    k=sm.ctx.exprs[target].kind
+    slot=sm.is_slice_like(inner)&&sm.einfo[target].ty==inner&&(k in EK_INDEX,EK_DEREF)
+    if slot||(k==EK_CALL&&_writes_view(sc,target,writer,ty)):
+     return GuardWriter{writer kind=.slots}
+ GuardWriter{}
 
 _relevant(st const *State,guard,view uint) bool:
  if _borrows(st,view,guard): return true
@@ -165,9 +194,23 @@ _relevant(st const *State,guard,view uint) bool:
 // Inspect the writer and view together so the reported name is independent
 // of which overlapping borrow root caused this invalidation.
 pkg view_writer(sc *SCtx,st const *State,e BEdge,names GuardWriter) uint:
- if names.direct!=NO&&_borrows(st,e.src,names.direct): return names.direct
- writer=names.projected
- if writer==NO: return e.own
+ if names.kind==.plain: return e.own
+ writer=names.id
+ if names.kind==.direct: return if _borrows(st,e.src,writer): writer else: e.own
+ // A descriptor write targets a slot. Its backing buffer can change later.
+ // Name the pointer unless the view identifies a single shared slot.
+ if names.kind==.slots:
+  slot=NO
+  for b in st.borrows:
+   if b.src!=writer||b.inherited||!_borrows(st,e.src,b.own): continue
+   // A helper returning a pointer can also forward the backing owner.
+   backing=false
+   for r in st.borrows:
+    if r.src==writer&&r.own!=b.own&&!r.inherited&&_borrows(st,r.own,b.own) {backing=true;break}
+   if backing: continue
+   if slot!=NO: return writer
+   slot=b.own
+  return if slot!=NO: slot else: writer
  first=NO;base=NO;multiple=false
  for b in st.borrows:
   if !_guard_edge(sc,b,writer)||!_relevant(st,b.own,e.src): continue
