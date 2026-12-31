@@ -217,9 +217,7 @@ def check_imports(binaries, sdk):
         "rv": (
             "bits", "branch", "const_clear", "inline_copy", "int", "lvn", "peep", "slice", "stlf", "unpack",
         ),
-        "rv32": (
-            "asm", "emit_retry",
-        ),
+        "rv32": ("asm", "gen"),
         "rv64": (
             "args", "asm", "bt", "call_line", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc",
             "reactor", "relax", "ret_copy", "rt", "sha2", "signal", "udp",

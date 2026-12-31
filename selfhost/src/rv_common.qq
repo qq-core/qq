@@ -218,6 +218,10 @@ emit_raw_bytes(a *Asm, ro *Buf, glob_off, data_sz uint) Buf uses alloc mem:
 init_gen(sm *Sema, rv64, release, is_raw, unchecked bool) RGen uses alloc:
  RGen{=sm a=asm_new(rv64, if rv64: 4096 else: 1024) ro=str.buf_with_cap(if rv64: 4096 else: 512) ro_map=map.str_new() glob_off=vec.with_cap<uint>(sm.globals.len) fn_pos=vec.zeros<uint>(sm.fns.len) fn_end=vec.zeros<uint>(sm.fns.len) fn_fxs=vec.zeros<uint>(sm.fns.len) fn_fxe=vec.zeros<uint>(sm.fns.len) fn_inl=vec.zeros<byte>(sm.fns.len) ca_off=vec.with_cap<uint>(sm.const_arrs.len) vtbl_off=vec.with_cap<uint>(sm.iimpls.len) cur_fn=NO empty_ro=NO tco_pos=NO =release =unchecked =is_raw err="" loc_off=vec.new<uint>() loc_ty=vec.new<uint>() loc_reg=vec.new<uint>() loc_wt=vec.new<uint>() loc_nopin=vec.new<byte>() sc_s=vec.new<uint>() sc_e=vec.new<uint>() sc_cpts=vec.new<uint>() clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() brks=vec.new<uint>() cnts=vec.new<uint>() elid=vec.new<bool>() con=verify_contract.con_elid_new()}
 
+pkg plan_checks(g *RGen,live *Vec<bool>) uses alloc:
+ if !g.unchecked&&(bk_util.has_seq_idx(g.sm)||(g.release&&verify_contract.has_any_con(g.sm,live))):
+  verify.compute_elidable_ex(g.sm.ctx,g.sm,live,false,false,&g.elid,&g.con)
+
 is_elid(g *RGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
 is_scalar(sm *Sema, ty uint) bool: bk_util.is_scalar(sm, ty)
 is_i64(sm *Sema, ty uint) bool: ty != NO && ty != T_ERR && sm.tys[ty].kind == K_INT && sm.tys[ty].a == 64
