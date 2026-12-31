@@ -319,12 +319,16 @@ safety_binary(sc *SCtx, id, op, eb, ec uint, st *State) bool uses alloc mem io:
   if left!=NO: drop_live.invalidate_temp(sc,st,left)
  offset && (le || re)
 
-/// Run `safety_if`/`safety_match`/`safety_block` for value-producing control expressions,
-/// propagating any slice/str arm view target type so coerced `Buf`/`Vec` arms stay borrowed.
-pkg safety_block_expr(sc *SCtx, id uint, st *State, dest byte) bool uses alloc mem io:
- sm = sc.sm; ex = &sm.ctx.exprs[id]; k = ex.kind
- ety = sm.einfo[id].ty; prev = sc.arm_view_ty
- sc.arm_view_ty = if dest != drop_live.DEST_RET && ety != NO && sm.is_slice_like(sm.unwrap_opts(ety)): ety else: NO
+/// Check the array elements while the arm's locals are still in scope.
+pkg arm_target(sm *Sema,ty uint,dest byte) uint:
+ if ty==NO||dest==drop_live.DEST_RET: return NO
+ inner=sm.unwrap_opts(ty)
+ if sm.is_slice_like(inner)||dest==drop_live.DEST_MOVE&&sm.tys[inner].kind==K_ARRAY: ty else: NO
+
+pkg safety_block_expr(sc *SCtx,id uint,st *State,dest byte) bool uses alloc mem io:
+ sm=sc.sm;prev=sc.arm_view_ty
+ sc.arm_view_ty=arm_target(sm,sm.einfo[id].ty,dest)
+ ex=&sm.ctx.exprs[id];k=ex.kind
  res = false
  if k == EK_IF: res = safety_branch.safety_if(sc, ex.a, st, dest)
  elif k == EK_MATCH: res = safety_branch.safety_match(sc, ex.a, ex.b, ex.c, st, dest)

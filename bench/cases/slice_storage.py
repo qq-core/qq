@@ -28,6 +28,13 @@ main() uses alloc:
  rows.push(vec.from<uint>([9,2]))
  assert(first(&rows,0)==3)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    _check("array_tail", """pick(a Vec<uint>[2],p bool) Vec<uint>[2] uses alloc:
+ out=if p {v=a;v} else {trust {v=a;v}}
+ return out
+get(a Vec<uint>[2],p bool) Vec<uint>[2]!bad uses alloc {p else bad;a}
+choose(a,b Vec<uint>[2],p bool) Vec<uint>[2] uses alloc:
+ out=get(a,p) !bad {v=b;v}
+ return out""", "pass"),
     _check("stored_string", """write(x bytes,v str): x[0]=v[0]
 run(rows []str,x bytes):
  v=rows[..]

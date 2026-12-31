@@ -186,7 +186,7 @@ impl Checker<'_> {
         if propagate && self.catch_has_unhandled(inner, arms) { self.check_exit(arena, sum, sc, st); }
         let base_st = st.clone();
         let mut ae = false;
-        if !ret_pos && ety != NO_TY && self.types.is_slice_like(self.types.unwrap_opts(ety)) { sc.arm_view_ty = ety; }
+        sc.arm_view_ty = self.arm_target(ety, dest);
         for (ai, a) in arms.iter().enumerate() {
             let mut as_ = base_st.clone();
             if !a.is_payload { self.invalidate_discard(arena, (id, Some(ai)), sum, sc, &mut as_); }

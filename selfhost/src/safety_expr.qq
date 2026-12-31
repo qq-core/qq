@@ -221,7 +221,7 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
   ie = safety_expr(sc, ea, st, id_d, caught=true)
   ie = safety_projection.stored_escape(sc, ea, ety, ie, st)
   bst = safety_defer.state_take_clone(sc, st); ae = false
-  if !ret_pos && ety != NO && sm.is_slice_like(sm.unwrap_opts(ety)): sc.arm_view_ty = ety
+  sc.arm_view_ty=view_coerce.arm_target(sm,ety,dest)
   for i..ec:
    ast_ = safety_defer.state_take_clone(sc, &bst)
    if safety_branch.catch_arm(sc, id, eb + i, &ast_, dest): ae = true

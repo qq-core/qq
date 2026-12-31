@@ -328,13 +328,18 @@ impl Checker<'_> {
         self.finish_receiver(arena, guard, sum, sc, st);
     }
 
-    /// Run `safety_if`/`safety_match`/`safety_block` for value-producing control expressions,
-    /// propagating any slice/str arm view target type so coerced `Buf`/`Vec` arms stay borrowed.
+    /// Check the array elements while the arm's locals are still in scope.
+    pub(super) fn arm_target(&self, ty: TyId, dest: Dest) -> TyId {
+        if ty == NO_TY || dest == Dest::Return { return NO_TY; }
+        let inner = self.types.unwrap_opts(ty);
+        let array = dest == Dest::Move && matches!(self.types.get(inner), Ty::Array { .. });
+        if array || self.types.is_slice_like(inner) { ty } else { NO_TY }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn safety_block_expr(&mut self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State, dest: Dest) -> Option<bool> {
         let ety = self.expr_ty[id.0 as usize];
-        let prev = sc.arm_view_ty;
-        sc.arm_view_ty = if dest != Dest::Return && ety != NO_TY && self.types.is_slice_like(self.types.unwrap_opts(ety)) { ety } else { NO_TY };
+        let prev = std::mem::replace(&mut sc.arm_view_ty, self.arm_target(ety, dest));
         let res = match arena.get_expr(id).0 {
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => Some(self.safety_if(
                 arena, &super::stmt::IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, sum, sc, st, dest,
