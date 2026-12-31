@@ -91,8 +91,8 @@ def check(folder, qq, flags, name, source, *, zero_window=False):
     )
     # Slicing keeps the volatile pointer checks small.
     solver = ("--slice-formula",) if gate or zero_window else () if sat else ("--z3",)
-    if name == "vector_exchange":
-        # Track individual bytes in the larger Stage 0 stack frame.
+    if append or name == "vector_exchange":
+        # Stage 0 keeps writer and vector slots in frames larger than CBMC's 64-byte default.
         solver = ("--max-field-sensitivity-array-size", "256")
     data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
