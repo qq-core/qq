@@ -68,6 +68,10 @@ const VIEW_ARG byte=35
 /// Check lo <= hi <= base length before making the descriptor.
 const VIEW_RANGE byte=36
 const VIEW_LEN byte=37
+/// A checked little-endian U64 from a shared byte view x. Check y <= length
+/// before reading bytes [(y-1)&~7,y). Zero extend the last partial word.
+const VIEW_WORD byte=55
+const VIEW_WORD_MAX=64
 const FN_REF byte=38
 const CALL_INDIRECT byte=39
 /// A direct call producing a shared descriptor. The operands index views and calls.

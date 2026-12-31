@@ -35,6 +35,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    place=m.places[v.x]
    life[place.base].last=id
    life[place.item].last=id
+  VIEW_WORD: life[v.x].last=id
   VIEW_RANGE:
    view=m.views[v.x]
    life[view.base].last=id

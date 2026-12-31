@@ -1,5 +1,5 @@
 import ir.*
-import types: U64,VOID,ERROR_TAG
+import types: U8,U64,VOID,ERROR_TAG
 import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_MUTABLE,VIEW_SHARED
 import storage: Storage
 import verify
@@ -102,3 +102,33 @@ test "a formal view keeps its exact source and access through range, index and f
  assert(verify.check_body(&m,&sigs,0)==none)
  m.code[n].x=0
  _reject(&m,&sigs,none,Issue.instruction,b,n)
+
+test "a checked byte word retains its view and treats the end as an immediate":
+ use sigs=signatures.new(1)
+ assert(sigs.define_borrows(0,[U8],[VIEW_SHARED],U64))
+ use m=Mir{result=U64}
+ b=m.start([])
+ src=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ word=m.add(Inst{op=VIEW_WORD ty=U64 x=src y=64 loc=_at()})
+ m.finish(b,Term{kind=RET value=word})
+ assert(verify.check_body(&m,&sigs,0)==none)
+ use life=liveness.measure(&m) else: trap()
+ assert(life[src].last==word&&life[word].last==m.blocks[b].end)
+ for end in [0,65,~0]:
+  m.code[word].y=end
+  _reject(&m,&sigs,none,Issue.instruction,b,word)
+ m.code[word].y=9
+ m.code[word].loc=SourceLoc{}
+ _reject(&m,&sigs,none,Issue.location,b,word)
+ m.code[word].loc=_at()
+ m.code[word].x=word
+ _reject(&m,&sigs,none,Issue.instruction,b,word)
+ m.code[word].x=src
+ assert(verify.check_body(&m,&sigs,0)==none)
+ assert(sigs.define_borrows(0,[U8],[VIEW_MUTABLE],U64))
+ m.views[0].read_only=false
+ _reject(&m,&sigs,none,Issue.instruction,b,word)
+ assert(sigs.define_borrows(0,[U64],[VIEW_SHARED],U64))
+ m.views[0].read_only=true
+ m.views[0].element=U64
+ _reject(&m,&sigs,none,Issue.instruction,b,word)
