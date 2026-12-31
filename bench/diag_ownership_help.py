@@ -198,8 +198,47 @@ probe(c bool):
     owners = [e for e in row["timeline"] if e["kind"] == "owner_created"]
     if row.get("help") != helper or "'x'" not in row["msg"] or owners not in ([], [dict(kind="owner_created", file=name, line=9, col=2)]):
         raise AssertionError((binary, row))
+    # Only a call that both reads and invalidates the view needs to be split.
+    path.write_text(next(c.code for c in build_cases() if c.name == "intra_hardening_err"))
+    rows = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    advice = "read the view in a separate call before the change, or copy its data into a separate owner that outlives the record"
+    calls = {(r["line"], r["col"]) for r in rows if advice in r["msg"]}
+    if calls != {(16, 88), (17, 88), (22, 121)} or run(binary, wd, name).stderr.count(advice.encode()) != len(calls):
+        raise AssertionError((binary, rows))
+    path.write_text("""import std/str
+struct Row: buf str.Buf, text str, cb Fn() void
+grow(r *Row) uses alloc:
+ r.buf.reserve(4096)
+ _=r.text.len
+probe(cb Fn() void) uses alloc:
+ r=Row{str.buf_from("ok"),"",cb}
+ r.text=r.buf.as_str()
+ grow(&r)
+ grow(&r)
+""")
+    first, later = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    if advice not in first["msg"] or advice in later["msg"] or first["mutation"] != later["mutation"]:
+        raise AssertionError((binary, first, later))
+    # Declare the copy first so it still exists when the record is cleaned up.
+    path.write_text("""import std/str
+struct Row: buf str.Buf, text str
+grow(r *Row) uses alloc:
+ r.buf.reserve(4096)
+ assert(r.text=="ok")
+main() uses alloc:
+ saved=str.buf_new()
+ r=Row{str.buf_from("ok"),""}
+ saved.push(r.buf.as_str())
+ r.text=saved.as_str()
+ grow(&r)
+""")
+    for flags in ((), (cutover,)):
+        run(binary, wd, name, *flags, status=0)
     # A repeated mutation at the conflict still identifies the invalidation.
     path.write_text(next(c.code for c in build_cases() if c.name == "m3b_field_self_borrow"))
+    (ordinary,) = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    if ordinary["code"] != "E130" or "copy the data into a separate owner that outlives the replacement" not in ordinary["msg"]:
+        raise AssertionError((binary, ordinary))
     (row,) = json.loads(run(binary, wd, name, "--json", cutover).stdout)["errors"]
     if row["mutation"]["line"] != row["line"] or row.get("help") == view:
         raise AssertionError((binary, row))

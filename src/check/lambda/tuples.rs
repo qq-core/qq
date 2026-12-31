@@ -259,7 +259,7 @@ impl Checker<'_> {
                     sc,
                     src.0,
                     span,
-                    "replacement value borrows from the record being updated".into(),
+                    crate::check::implicit::REPLACEMENT_BORROW.into(),
                     None,
                     None,
                 );

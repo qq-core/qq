@@ -409,9 +409,10 @@ invalidate_target(sc *SCtx, target uint, arena_mut bool, st *State, fi, ln, col 
     for e in st.borrows: if e.src == v && e.own != v && !(is_cl && e.inherited): ow.push(e.own)
     for o in ow: invalidate_off(st, o, ANY_OFF, 0, ANY_OFF, true, loc)
 
-pkg emit_field_e130(sc *SCtx, id, b, fi, ln, col uint, loc SourceLoc) uses alloc mem io:
+pkg emit_field_e130(sc *SCtx,id,b,fi,ln,col uint,loc SourceLoc,same_call bool=false) uses alloc mem io:
  nm = lname(sc, b)
- msg = trust { pool.join3(&sc.sm.ctx.sp, pool.join3(&sc.sm.ctx.sp, "use of field in '", nm, "' invalidated by mutation of '"), nm, "'") }
+ end=if same_call: "' (read the view in a separate call before the change, or copy its data into a separate owner that outlives the record)" else: "'"
+ msg=pool.join3(&sc.sm.ctx.sp,pool.join3(&sc.sm.ctx.sp,"use of field in '",nm,"' invalidated by mutation of '"),nm,end)
  emit_e130(sc, id, fi, ln, col, msg, loc, NO)
 
 check_read(sc *SCtx, id uint, st const *State) uses alloc mem io:

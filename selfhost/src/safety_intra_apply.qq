@@ -193,24 +193,26 @@ _apply_span(sc *SCtx, id, target uint, sp IntraSumSpan, fi, ln, col uint, st *St
  prefix = if fp.ok: fp.off else: 0; psize = if fp.ok: fp.sz else: ty_size(sm, _peel_ptr_ty(sm, sm.einfo[pl].ty)); elem = if fp.ok: fp.elem else: 0
  loc = SourceLoc{fi ln col}; use bs = vec.new<uint>(); bases(root, st, &bs)
  for b in bs:
+  hit=false;mloc=SourceLoc{}
   if st.intra_i.len > 0 && (sp.read_all || sp.rn > 0):
-   hit = false; mloc = SourceLoc{}
    if sp.read_all: hit, mloc = find_inv_overlap(st, b, prefix, psize, elem)
    else:
     for i..sp.rn { r = sc.sum.intra.reads[sp.rs + i]; h, ml = find_inv_overlap(st, b, prefix + r.off, r.sz, elem); if h { hit = true; mloc = ml; break } }
-   if hit: emit_field_e130(sc, id, b, fi, ln, col, mloc)
   for i..sp.swn { sw = sc.sum.intra.swaps[sp.sws + i]; swap_fields(st, b, prefix + sw.a, sw.a_sz, prefix + sw.b, sw.b_sz, elem) }
   for i..sp.cn { c = sc.sum.intra.clears[sp.cs + i]; clear_dst_range(st, b, prefix + c.off, c.sz, elem) }
   use nd = vec.new<uint>(); use nsz = vec.new<uint>()
   if sp.mut_all: invalidate_off(st, b, if elem == 0 && prefix == 0: ANY_OFF else: prefix, psize, elem, sp.mut_all_ar, loc, &nd, &nsz)
   for i..sp.mn { m = sc.sum.intra.muts[sp.ms + i]; invalidate_off(st, b, prefix + m.off, m.sz, elem, m.arena, loc, &nd, &nsz) }
+  conf=false
   if nd.len > 0 && (sp.read_all || sp.rn > 0):
-   conf = false
    for k..nd.len:
     if sp.read_all { conf = true; break }
     for i..sp.rn { r = sc.sum.intra.reads[sp.rs + i]; if ranges_overlap(nd[k], nsz[k], prefix + r.off, r.sz) { conf = true; break } }
     if conf: break
-   if conf: emit_field_e130(sc, id, b, fi, ln, col, loc)
+  if hit||conf:
+   // A callback can invalidate the field before the call summary reaches this read.
+   same=conf&&(!hit||mloc.file==fi&&mloc.line==ln&&mloc.col==col)
+   emit_field_e130(sc,id,b,fi,ln,col,(if hit: mloc else: loc),same_call=same)
   for i..sp.en:
    e = sc.sum.intra.edges[sp.es + i]; d = prefix + e.dst
    if elem == 0 && !e.invalid { w = 0; for j..st.intra_i.len { iv = st.intra_i[j]; if !(iv.vid == b && iv.elem == 0 && ranges_overlap(iv.dst, iv.dst_sz, d, e.dst_sz)) { st.intra_i[w] = iv; w++ } }; st.intra_i.truncate(w) }

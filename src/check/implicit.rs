@@ -7,6 +7,8 @@ use super::safety_state::{Dest, OwnerPair, SCtx, State, VarId};
 use super::safety_sum::SafetySummaries;
 use super::*;
 
+pub(super) const REPLACEMENT_BORROW: &str =
+    "replacement value borrows from the record being updated (copy the data into a separate owner that outlives the replacement)";
 pub(super) const FIELD_MOVE_MSG: &str =
     "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field";
 
@@ -322,7 +324,7 @@ impl Checker<'_> {
         if bits & LIVE != 0 {
             self.check_cleanup_borrow(arena, sc, st, v, ty, target, span, sum, false);
             if own.0.contains(&v) || own.1.contains(&v) {
-                self.emit_e130(sc, target.0, span, "replacement value borrows from the record being updated".into(), None, None);
+                self.emit_e130(sc, target.0, span, REPLACEMENT_BORROW.into(), None, None);
             }
             if self.drops.implicit.owners[idx].method.is_none() {
                 let method = self.lookup_close_fn(arena, ty, span, true);

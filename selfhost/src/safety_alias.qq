@@ -462,7 +462,7 @@ unpack(sc *SCtx,sid uint,st *State) uses alloc mem io:
     safety_pointer.store_ptrs(st,safety_pointer.PtrPath{lid 0 Projection{}},NO,&projected,true)
     bind_globals(sc,lid,src,st,ft)
    else: bind_globals(sc,lid,src,st)
-  if own_rebind && (intra_self || safety.self_edge(st,lid)): emit_e130(sc,src,fi,ln,col,"replacement value borrows from the record being updated",SourceLoc{})
+  if own_rebind&&(intra_self||safety.self_edge(st,lid)): emit_e130(sc,src,fi,ln,col,drop_field.REPLACEMENT_BORROW,SourceLoc{})
   if fresh: drop_live.reg_elig(sc,st,lid,ft,fi,ln,col,false,false)
  // A later binding can itself borrow the old destination.
  if rebind:

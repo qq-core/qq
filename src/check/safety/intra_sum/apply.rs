@@ -221,7 +221,9 @@ impl Checker<'_> {
                 && newly.iter().any(|&(d, dsz)| s.read_all || s.reads.iter().any(|r| ranges_overlap(d, dsz, prefix + r.off, r.sz)))
             {
                 let nm = sc.name_of(b).to_string();
-                self.emit_e130(sc, id.0, span, Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'"))), Some(span), None);
+                let mut msg = Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'")));
+                msg.push_str(" (read the view in a separate call before the change, or copy its data into a separate owner that outlives the record)");
+                self.emit_e130(sc, id.0, span, msg, Some(span), None);
             }
             if !s.edges.is_empty() {
                 let ib = st.intra.entry(b).or_default();

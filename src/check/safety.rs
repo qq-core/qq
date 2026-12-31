@@ -360,7 +360,7 @@ impl Checker<'_> {
                     self.check_managed_rebind(sc, st, (v, n), (target, span), false);
                     let owning = sum.is_owning_ty(&self.types, tt);
                     if owning && (own.0.contains(&v) || own.1.contains(&v) || self.self_intra_rebind(arena, v, value, sum, sc, st)) {
-                        self.emit_e130(sc, target.0, span, "replacement value borrows from the record being updated".into(), None, None);
+                        self.emit_e130(sc, target.0, span, crate::check::implicit::REPLACEMENT_BORROW.into(), None, None);
                     }
                     let range = self.replace_slice(arena, sc, st, v, tt, value);
                     self.drop_local(arena, sc, st, sum, v, Some(Binding::Local(sid, 0)));

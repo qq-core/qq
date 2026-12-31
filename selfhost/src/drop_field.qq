@@ -99,6 +99,8 @@ closed_slot(sc *SCtx, cid, v uint, path str, fi, ln, col uint) uint uses alloc m
  sc.dl.nloc+_slot(&sc.dl,v,member)
 
 pkg const CONDITIONAL_FIELD = "helper may leave an owning field only conditionally closed"
+pkg const REPLACEMENT_BORROW=(
+ "replacement value borrows from the record being updated (copy the data into a separate owner that outlives the replacement)")
 pkg const FIELD_MOVE_MSG=(
  "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field")
 
@@ -280,7 +282,7 @@ note_replace(sc *SCtx, st *State, sid, target uint, reinit bool, own *OwnPair) u
  s=sm.ctx.stmts[sid]
  if lv==0 { emit_e123(sc,target,s.file,s.line,s.col,"cannot replace a field with a closed subfield"); return }
  if (lv&LV_LIVE)!=0:
-  if has_u(&own.b,v) || has_u(&own.a,v): emit_e130(sc,target,s.file,s.line,s.col,"replacement value borrows from the record being updated",SourceLoc{})
+  if has_u(&own.b,v)||has_u(&own.a,v): emit_e130(sc,target,s.file,s.line,s.col,REPLACEMENT_BORROW,SourceLoc{})
   _=safety_defer.check_cleanup_borrow(sc,st,v,ei.ty,target,s.file,s.line,s.col,target)
   drop_live.invalidate_mask(sc,st,ei.ty,sid|(1<<30),s.file,s.line,s.col)
   sc.dl.active=true
