@@ -28,29 +28,42 @@ pkg emit_one(out *Buf,wide bool,next uint) bool uses alloc:
  if test_op==BO_NE: out.push_byte(I32_EQZ as byte)
  true
 
-// Zero extension preserves equality and unsigned order for both operands.
-pkg narrow(ip []WInsn,i uint) bool:
- if i+2>=ip.len||ip[i+1].a>0xffffffff: return false
- code=ip[i+2].op as uint
- if !(I64_EQ<=code<=I64_GE_U)||is_signed(code): return false
- ip[i].op=DEL
- ip[i+1].op=I32_CONST as byte
- ip[i+1].a=((ip[i+1].a as i32) as int) as uint
- ip[i+2].op=(code-(I64_EQ-I32_EQ)) as byte
- true
-
 // Drop a widening conversion or keep the load width and signedness.
 pkg wrapped(op,align uint) byte:
  if op in I64_SEXT32,I64_ZEXT32: return DEL
  if I64_LD8_S<=op<=I64_LD16_U: return (op-(I64_LD8_U-I32_LD8_U)) as byte
  if (op in I64_LD32_S,I64_LD32_U)&&align<=2: I32_LD as byte else: 0
 
-pkg narrow_result(ip []WInsn,i,op,next uint) bool:
+// A signed byte widened through u32 retains its sign bits up to bit 31.
+pkg convert(ip []WInsn,i,op,next uint) uint:
+ last=if i+2<ip.len: ip[i+2].op as uint else: NO
+ if I64_LD8_S<=op<=I64_LD32_U:
+  scale=(op-I64_LD8_S)>>1;skip=0
+  if I64_EXT8_S+scale<=next<=I64_EXT32_S:
+   if next==I64_EXT8_S+scale: ip[i].op=(op&~1) as byte
+   skip=1
+  elif next==I32_WRAP&&(last==I64_SEXT32||last==I64_ZEXT32&&((op&1)!=0||scale==2)):
+   if scale==2: ip[i].op=(I64_LD32_S+last-I64_SEXT32) as byte
+   skip=2
+  elif next==I64_CONST&&last==I64_AND&&ip[i+1].a==(1<<(8<<scale))-1:
+   ip[i].op=(op|1) as byte;skip=2
+  // Revisit the load with its next consumer before compacting the instruction list.
+  if skip!=0:
+   if skip==2: ip[i+1].op=DEL
+   ip[i+skip]=ip[i];ip[i].op=DEL;return skip
+ elif next==DROP {ip[i].op=DEL;return 2}
+ if !(next in I32_WRAP,I64_EQZ,I64_CONST): return 0
  code=wrapped(op,ip[i].a)
- if code==0: return false
- ip[i].op=code
- ip[i+1].op=if next==I32_WRAP: DEL else: I32_EQZ as byte
- true
+ if code==0: return 0
+ if next!=I64_CONST {ip[i].op=code;ip[i+1].op=if next==I32_WRAP: DEL else: I32_EQZ as byte;return 1}
+ c=ip[i+1].a
+ if !(I64_EQ<=last<=I64_GE_U)||is_signed(last)||c>0xffffffff: return 0
+ // Narrow unsigned comparisons when the extension or high constant can shrink.
+ if op!=I64_ZEXT32&&((op&1)==0||c<0x80000000): return 0
+ ip[i].op=code;ip[i+1].op=I32_CONST as byte
+ ip[i+1].a=((c as i32) as int) as uint
+ ip[i+2].op=(last-(I64_EQ-I32_EQ)) as byte
+ 3
 
 // Every comparison produces a bit, including an unordered float comparison.
 // Only integer comparisons can invert the predicate on a single zero test.

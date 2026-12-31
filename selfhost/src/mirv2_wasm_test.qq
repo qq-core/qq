@@ -125,3 +125,30 @@ test "MirV2 WebAssembly keeps an ordered float comparison through a double zero 
  assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
  assert(wasm_peep.pass_peep(&ins,&tmp))
  assert(ins.len==4&&ins[2].op==0x63&&ins[3].op==0x0b)
+
+test "MirV2 WebAssembly keeps a signed byte through an unsigned word and never shrinks a load":
+ use ins=vec.new<wasm_peep.WInsn>()
+ use bt=vec.new<uint>()
+ use tmp=vec.new<wasm_peep.WInsn>()
+ for raw in [
+  "\x20\x00\x30\x00\x13\xa7\xad\x0b",
+  "\x20\x00\x34\x02\x13\xa7\xad\x0b",
+  "\x20\x00\x32\x01\x13\x42\xff\x01\x83\x0b",
+  "\x20\x00\x33\x01\x13\xc3\x0b",
+  "\x20\x00\x31\x00\x13\xa7\xac\xa7\x0b"
+ ]:
+  assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+  _=wasm_peep.pass_peep(&ins,&tmp)
+  assert(ins[1].a==raw[3]&&ins[1].b==19)
+  match raw[2]:
+   0x30: assert(ins.len==4&&ins[1].op==0x2c&&ins[2].op==0xad)
+   0x31: assert(ins.len==3&&ins[1].op==0x2d)
+   0x34: assert(ins.len==3&&ins[1].op==0x35)
+   0x32: assert(ins.len==5&&ins[1].op==0x32&&ins[2].a==255&&ins[3].op==0x83)
+   _: assert(ins.len==3&&ins[1].op==0x32)
+ // Folding a signed word through u32 must still leave a short comparison with -1.
+ raw="\x20\x00\x34\x02\x13\xa7\xad\x42\xff\xff\xff\xff\x0f\x51\x0b"
+ assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+ assert(wasm_peep.pass_peep(&ins,&tmp))
+ assert(ins.len==5&&ins[1].op==0x28&&ins[1].a==2&&ins[1].b==19)
+ assert(ins[2].op==0x41&&ins[2].a==~(0 as uint)&&ins[3].op==0x46)

@@ -56,28 +56,19 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
   if op==0x01 {ip[i].op=DEL;ch=true;i++;continue}
   if i+1 < n:
    op2=ip[i+1].op as uint
-   if op==I32_CONST||op==I64_CONST:
-    step=wasm_fold.apply(ip,i)
-    if step!=0 {ch=true;i+=step;continue}
-   if (op==I64_ZEXT32||op==I64_SEXT32||op==I32_WRAP)&&op2==DROP {ip[i].op=DEL;ch=true;i+=2;continue}
-   if op==I64_ZEXT32&&op2==I64_CONST&&mirv2_wasm_compare.narrow(ip,i) {ch=true;i+=3;continue}
+   step=0
+   if op==LGET&&op2==LSET&&ip[i].a==ip[i+1].a||op2==DROP&&is_pure_push(op) {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
+   elif op in I32_CONST,I64_CONST: step=wasm_fold.apply(ip,i)
+   elif I64_LD8_S<=op<=I64_LD32_U||(op in I32_WRAP,I64_SEXT32,I64_ZEXT32): step=mirv2_wasm_compare.convert(ip,i,op,op2)
+   elif is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32): step=mirv2_wasm_compare.simplify(ip,i,op,op2)
    // Integer and float encodings are two apart for each width.
-   if I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2:
-    ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
-   if (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if (op2 in I32_ST,I64_ST)&&op==I32_REINT_F32+(op2-I32_ST) {ip[i].op=DEL;ip[i+1].op=(op2+2) as byte;ch=true;i+=2;continue}
-   if (op==I64_LD8_U||op==I64_LD16_U||op==I64_LD32_U)&&op2==I32_WRAP&&i+2 < n&&ip[i+2].op==(I64_ZEXT32 as byte):
-    ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   if (op2 in I32_WRAP,I64_EQZ)&&mirv2_wasm_compare.narrow_result(ip,i,op,op2):
-    ch=true;i++;continue
-   if is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32):
-    step=mirv2_wasm_compare.simplify(ip,i,op,op2)
-    if step!=0 {ch=true;i+=step;continue}
-   if op==I32_EQZ&&op2==IF&&_swap_if_else(ip,i+1,tmp) {ip[i].op=DEL;ch=true;i++;continue}
-   if op==LGET&&op2==LSET&&ip[i].a==ip[i+1].a {ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==LTEE&&op2==DROP {ip[i].op=LSET as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if is_pure_push(op)&&op2==DROP {ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue}
+   elif I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2 {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
+   elif (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;step=2}
+   elif (op2 in I32_ST,I64_ST)&&op==I32_REINT_F32+(op2-I32_ST) {ip[i].op=DEL;ip[i+1].op=(op2+2) as byte;step=2}
+   elif op==I32_EQZ&&op2==IF&&_swap_if_else(ip,i+1,tmp) {ip[i].op=DEL;step=1}
+   elif op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;step=2}
+   elif op==LTEE&&op2==DROP {ip[i].op=LSET as byte;ip[i+1].op=DEL;step=2}
+   if step!=0 {ch=true;i+=step;continue}
   i++
  if ch: compact_insns(ins)
  ch
