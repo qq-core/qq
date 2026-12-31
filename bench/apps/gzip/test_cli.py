@@ -210,7 +210,9 @@ def check_output_modes(binary, root, env):
                 raise AssertionError("permission handling left a staged file")
 
 
-def check_stdout_aliases(binary, root, env):
+def check_stdout_aliases(command, root, env=None):
+    from direct_host import OutputMismatch, require_output
+
     # A named output replaces a hard link. Appending to stdout writes the original file.
     archive, link = root / "redirect.gz", root / "redirect-link.gz"
     prefix = gzip.compress(b"skip", mtime=0)
@@ -219,7 +221,7 @@ def check_stdout_aliases(binary, root, env):
     archive.write_bytes(original)
     os.link(archive, link)
     with archive.open("rb") as source, archive.open("ab") as output:
-        for name in (link, "-"):
+        for name in (link.name, "-"):
             if name == "-":
                 # Only the open descriptors identify the input after both names disappear.
                 archive.unlink()
@@ -228,21 +230,22 @@ def check_stdout_aliases(binary, root, env):
             for args in ([name, "-"], ["-d", name, "-"]):
                 offset = source.tell()
                 stdin = source if name == "-" else subprocess.DEVNULL
-                done = subprocess.run([binary, *args], stdin=stdin, stdout=output, stderr=subprocess.PIPE,
-                                      env=env, timeout=30)
-                if done.returncode != 1 or b"output aliases input" not in done.stderr or source.tell() != offset:
-                    raise AssertionError(f"stdout alias accepted: {args}")
+                done = subprocess.run([*command, *args], stdin=stdin, stdout=output, stderr=subprocess.PIPE,
+                                      cwd=root, env=env, timeout=30)
+                if done.returncode != 1 or done.stderr != b"qq-gzip: output aliases input\n":
+                    raise OutputMismatch(f"stdout alias {args}", done.returncode, b"", done.stderr)
+                if source.tell() != offset:
+                    raise AssertionError(f"stdout alias consumed input: {args}")
         source.seek(0)
         if source.read() != original:
             raise AssertionError("stdout alias changed the input")
         # A distinct output must succeed from the caller's current offset.
         source.seek(len(prefix))
         with (root / "independent").open("w+b") as target:
-            done = subprocess.run([binary, "-d", "-", "-"], stdin=source, stdout=target, stderr=subprocess.PIPE,
-                                  env=env, timeout=30)
+            done = subprocess.run([*command, "-d", "-", "-"], stdin=source, stdout=target, stderr=subprocess.PIPE,
+                                  cwd=root, env=env, timeout=30)
             target.seek(0)
-            if done.returncode or done.stderr or target.read() != plain:
-                raise AssertionError(f"redirected extraction failed: {done.stderr}")
+            require_output("redirected extraction", done.returncode, target.read(), done.stderr, plain)
 
 
 def check_linked_output(binary, root, env):
@@ -356,7 +359,7 @@ def main() -> int:
         check_output_modes(binary, root / "modes", child_env)
         if sys.platform in ("linux", "darwin"):
             check_linked_output(binary, root / "links", child_env)
-            check_stdout_aliases(binary, root, child_env)
+            check_stdout_aliases([binary], root, child_env)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)

@@ -7,7 +7,7 @@ import os
 import subprocess
 from threading import Timer
 
-from apps.gzip.test_cli import decode_single_member
+from apps.gzip.test_cli import check_stdout_aliases, decode_single_member
 from apps.hash import fixtures as hashes
 from apps.http.check import contract
 from apps.rg import checks as search_checks
@@ -261,6 +261,8 @@ def _gzip(command, folder, *, windows=False):
     run(*args, str(len(content)), output=output)
     if output.read_bytes() != content:
         raise ValueError("wrong concatenated gzip extraction")
+    if not windows:
+        check_stdout_aliases(command, folder)
 
 
 def _data(command, folder):
