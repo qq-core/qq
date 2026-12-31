@@ -1,5 +1,5 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
-import scfg_row;import scfg_ptr_index
+import scfg_row;import scfg_ptr_index;import scfg_sum_stability: local_ident
 import scfg_sum_util;import scfg_alias;import scfg_ops;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
 pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
@@ -255,8 +255,7 @@ pkg identity_fn(sm *Sema,eid uint) uint:
  if f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
  if !(st.kind in SK_EXPR,SK_RETURN)||st.a>=sm.ctx.exprs.len||st.a>=sm.einfo.len: return NO
- arg=sm.einfo[st.a]
- if sm.ctx.exprs[st.a].kind==EK_IDENT&&arg.rk==RK_LOCAL&&arg.r1==0: fid else: NO
+ if local_ident(sm,st.a)==0: fid else: NO
 
 // A definite replacement through an alias reopens the selected field as well.
 pkg replace_owner(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:

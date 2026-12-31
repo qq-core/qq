@@ -113,6 +113,9 @@ _block(sm const *Sema,start,n uint,w Watch) bool:
   elif !(k in SK_BREAK,SK_CONT): return true
  false
 
+pkg local_ident(sm const *Sema,e uint) uint:
+ if e<sm.einfo.len&&sm.einfo[e].rk==RK_LOCAL&&sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
+
 pkg stable(sm *Sema,fid,slot uint) bool:
  stable_at(sm,fid,slot,NO)
 

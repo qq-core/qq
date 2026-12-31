@@ -1,11 +1,9 @@
 /// A direct close followed by replacement of the whole pointee.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*; import scfg_sum_path.*; import safety_util
+import scfg_sum_stability: local_ident
 import scfg_slots.*; import scfg_sum_close
 
 struct Continuation: sm *Sema, base,budget uint
-
-_local(sm *Sema, id uint) uint:
- if id<sm.einfo.len && sm.ctx.exprs[id].kind==EK_IDENT && sm.einfo[id].rk==RK_LOCAL: sm.einfo[id].r1 else: NO
 
 _value(p *Continuation, id uint) bool:
  sm=p.sm; ctx=sm.ctx
@@ -43,7 +41,7 @@ _replacement(p *Continuation,id uint) bool:
 _write(p *Continuation,id uint) bool:
  sm=p.sm;ex=sm.ctx.exprs[id]
  base=if ex.kind==EK_INDEX: ex.a else: id
- if _local(sm,base)==NO||sm.ctx.exprs[base].s==sm.ctx.exprs[p.base].s: return false
+ if local_ident(sm,base)==NO||sm.ctx.exprs[base].s==sm.ctx.exprs[p.base].s: return false
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len: return false
  if sm.tys[ty].kind==K_ARRAY: ty=sm.tys[ty].a
@@ -66,7 +64,7 @@ _reaches_next(p *Continuation,id uint) bool:
 _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
  sm=w.sm
  if next_n==0||base>=sm.ctx.exprs.len: return false
- local=_local(sm,base)
+ local=local_ident(sm,base)
  if local>=sm.fns[w.fid].par_n: return false
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR || sm.tys[ty].flag: return false
@@ -75,11 +73,11 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
   id=sm.ctx.ids[next_pos+i];st=sm.ctx.stmts[id]
   if st.kind==SK_ASSIGN && st.b==AO_SET:
    lhs=sm.ctx.exprs[st.a]
-   if lhs.kind==EK_DEREF && _local(sm,lhs.a)==local:
+   if lhs.kind==EK_DEREF&&local_ident(sm,lhs.a)==local:
     rhs=sm.ctx.exprs[st.c]
     rhs_ty=sm.einfo[st.c].ty; optional=sm.tys[inner].kind==K_OPT
     same=rhs_ty==inner||(optional&&rhs_ty==sm.tys[inner].a)
-    supported=if rhs.kind==EK_NONE: optional else: same&&(_local(sm,st.c)!=NO||(rhs.kind in EK_CALL,EK_STRUCT))
+    supported=if rhs.kind==EK_NONE: optional else: same&&(local_ident(sm,st.c)!=NO||(rhs.kind in EK_CALL,EK_STRUCT))
     return supported&&is_owns_ty(sm,inner)&&_replacement(&proof,st.c)&&safety_util.is_send_ty0(sm,inner)
   if !_reaches_next(&proof,id): return false
  false
