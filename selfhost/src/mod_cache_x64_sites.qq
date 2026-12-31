@@ -26,12 +26,14 @@ Delta.scan(raw str,start uint) ?uint:
  pos
 
 // Require identical visits, contract masks and generated helper keys.
-Delta.compare(saved,current str,n uint) bool:
+Delta.compare(saved,current str,n uint,mir bool) bool:
  if saved.len<8+n||current.len<8+n||bytes.read_u32_le(current,0)!=n: return false
  count=bytes.read_u32_le(current,4+n)
  if count!=0&&count!=n: return false
  start=8+n+count*16
  if start>saved.len||start>current.len||saved[..start]!=current[..start]: return false
+ // MIR check selection also depends on whether any elision exists.
+ if mir&&(saved.len==start||current.len==start): return false
  a=scan(saved,start) else return false
  b=scan(current,start) else return false
  left!=0&&saved[a..]==current[b..]
@@ -56,12 +58,12 @@ Delta.find(sm *Sema,owners *Vec<byte>) bool uses alloc:
  left==0
 
 pkg refresh(sm *Sema,current str) bool uses alloc:
- if !sm.reach_state.origin.edited||sm.reach_state.parts.mir: return false
+ if !sm.reach_state.origin.edited: return false
  n=sm.fns.len
  limit=sm.reach_state.parts.expr_limit
  if limit>sm.ctx.exprs.len||limit>=1<<31: return false
  use delta=Delta{marks=vec.zeros<byte>(limit)}
- if !delta.compare(sm.reach_state.parts.decisions(),current,n): return false
+ if !delta.compare(sm.reach_state.parts.decisions(),current,n,sm.reach_state.parts.mir): return false
  use owners=vec.zeros<byte>(n+sm.globals.len)
  if !delta.find(sm,&owners): return false
  raw=mem.replace(&sm.reach_state.parts.raw,str.buf_new())
@@ -71,7 +73,7 @@ pkg refresh(sm *Sema,current str) bool uses alloc:
 
 test "a changed bounds check invalidates the reader and every caller":
  src=r"const DATA uint[2]=[7,13]
-read(i uint) uint: DATA[i]
+read(i uint) uint: DATA[i]+DATA[i]
 forward(i uint) uint: read(i)
 other() uint: 1
 main() uint: forward(1)+other()
@@ -94,7 +96,7 @@ _check_callers(sm *Sema) uses alloc mem:
  use empty=vec.zeros<byte>(n)
  sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
  use before=_decisions(sm)
- assert(before.len==8+n+4)
+ assert(before.len==8+n+8)
  use w=bytes.writer_with_cap(128)
  for i..4: w.u64_le(0)
  assert(mod_cache_x64_deps.write(sm,&w))
@@ -103,7 +105,16 @@ _check_callers(sm *Sema) uses alloc mem:
  w.str(before.as_str())
  sm.reach_state.parts.rows=w.buf.len
  use old=mem.replace(&sm.reach_state.parts.raw,w.into_buf())
+ sm.reach_state.parts.mir=true
+ assert(!refresh(sm,before.as_str()[..before.len-8]))
  assert(refresh(sm,before.as_str()[..before.len-4]))
+ _dirty(sm)
+ sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
+ sm.reach_state.parts.mir=false
+ assert(refresh(sm,before.as_str()[..before.len-8]))
+ _dirty(sm)
+
+_dirty(sm const *Sema):
  for id,f in sm.fns:
   if f.name in "read","forward","main","other":
    assert((sm.reach_state.parts.dirty[id]!=0)==(f.name!="other"))
