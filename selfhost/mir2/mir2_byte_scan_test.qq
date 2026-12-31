@@ -5,7 +5,7 @@ import verify
 import mir2_byte_scan
 import mir2_bounds_test: observe
 
-_search(root,key,change uint,early,reverse,cursor_first bool,op byte=NE) Mir uses alloc:
+_search(root,key,change uint,early,reverse,cursor_first bool,op byte=NE,split bool=false,returns bool=false,step_first bool=false) Mir uses alloc:
  m=Mir{result=U64}
  entry=m.start([U64])
  go=m.edge(1,[0])
@@ -18,7 +18,7 @@ _search(root,key,change uint,early,reverse,cursor_first bool,op byte=NE) Mir use
  cmp=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=first y=len})
  yes=m.edge(2,[if change==2: len else: first])
  pos=if change==3: len else: first
- no=if cursor_first: m.edge(3,[pos,cmp]) else: m.edge(3,[cmp,pos])
+ no=if split: m.edge(6,[pos]) elif cursor_first: m.edge(3,[pos,cmp]) else: m.edge(3,[cmp,pos])
  m.finish(head,Term{kind=BRANCH value=cmp =yes =no})
  body=m.start([U64])
  i=m.blocks[body].first
@@ -31,24 +31,52 @@ _search(root,key,change uint,early,reverse,cursor_first bool,op byte=NE) Mir use
  if !early: byte_=m.add(lit)
  x=if reverse: byte_ else: value
  y=if reverse: value else: byte_
- more=m.add(Inst{op=if change==4: EQ else: op ty=BOOL =x y=if change==9: x else: y})
- done=if cursor_first: m.edge(3,[i,more]) else: m.edge(3,[more,i])
- m.finish(body,Term{kind=JUMP yes=done})
- join=if cursor_first: m.start([U64,BOOL]) else: m.start([BOOL,U64])
- j=m.blocks[join].first
- index=if cursor_first: j else: j+1
- again=m.edge(4,[index])
- stop=m.edge(5,[index])
- m.finish(join,Term{kind=BRANCH value=if cursor_first: j+1 else: j yes=if change==5: stop else: again no=if change==5: again else: stop})
+ more=m.add(Inst{op=if change==4: (if split: LT else: EQ) else: op ty=BOOL =x y=if change==9: x else: y})
+ if split: _branch(&m,body,i,more,op,returns,step_first,change)
+ else:
+  done=if cursor_first: m.edge(3,[i,more]) else: m.edge(3,[more,i])
+  m.finish(body,Term{kind=JUMP yes=done})
+  join=if cursor_first: m.start([U64,BOOL]) else: m.start([BOOL,U64])
+  j=m.blocks[join].first
+  index=if cursor_first: j else: j+1
+  again=m.edge(4,[index])
+  stop=m.edge(5,[index])
+  m.finish(join,Term{kind=BRANCH value=if cursor_first: j+1 else: j yes=if change==5: stop else: again no=if change==5: again else: stop})
+  _step(&m,1,change)
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+_step(m *Mir,target,change uint) uses alloc:
  step=m.start([U64])
  k=m.blocks[step].first
  one=m.add(Inst{op=LIT ty=U64 x=if change==6: 2 else: 1})
  next=m.add(Inst{op=if change==7: SUB else: ADD ty=U64 x=k y=one})
- back=m.edge(1,[if change==8: k else: next])
+ back=m.edge(target,[if change==8: k else: next])
  m.finish(step,Term{kind=JUMP yes=back})
- exit=m.start([U64])
- m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
- m
+
+_forward(m *Mir,target uint) uses alloc:
+ b=m.start([U64])
+ i=m.blocks[b].first
+ e=m.edge(target,[i])
+ m.finish(b,Term{kind=JUMP yes=e})
+
+_branch(m *Mir,body,i,more uint,op byte,returns,step_first bool,change uint) uses alloc:
+ hit=m.edge(3,[i])
+ miss=m.edge(4,[i])
+ equal=(op==EQ)!=(change==5)
+ m.finish(body,Term{kind=BRANCH value=more yes=if equal: hit else: miss no=if equal: miss else: hit})
+ if returns:
+  b=m.start([U64])
+  m.finish(b,Term{kind=RET value=m.blocks[b].first})
+ else: _forward(m,if change==10: 1 else: 6)
+ back=if change==10&&returns: 6 else: 1
+ if !step_first:
+  _forward(m,5)
+  _step(m,back,change)
+ else:
+  _step(m,5,change)
+  _forward(m,back)
 
 _define(s *Signatures,root uint) uses alloc panic:
  params=[U64 as uint,U64]
@@ -62,19 +90,28 @@ test "a search must keep the first hit, exact step and unchanged out-of-range st
   for reverse in [false,true]:
    for cursor_first in [false,true]: _check(early,reverse,cursor_first)
 
-_check(early,reverse,cursor_first bool) uses alloc panic:
+test "a break and a direct return must preserve the cursor on both exits":
+ for op in [EQ,NE]:
+  for reverse in [false,true]:
+   for returns in [false,true]:
+    for step_first in [false,true]:
+     _check(reverse,reverse,false,op,true,returns,step_first)
+
+_check(early,reverse,cursor_first bool,op byte=NE,split bool=false,returns bool=false,step_first bool=false) uses alloc panic:
  data=[0 as byte,9,47,255,9,10,47,0,9]
  for root in 0..2:
   use s=signatures.new(1)
   _define(&s,root)
-  for change in 0..10:
+  for change in 0..(if split: 11 else: 10):
    for key in [0,9,47,254,255]:
-    use m=_search(root,key,change,early,reverse,cursor_first)
+    use m=_search(root,key,change,early,reverse,cursor_first,op,split,returns,step_first)
     assert(verify.check_body(&m,&s,0)==none)
+    expected=change==0&&(!split||step_first)
+    if split: assert(mir2_byte_scan.ascii(&m,&s,0)==none)
     p=mir2_byte_scan.plan(&m,&s,0) else:
-     assert(change!=0)
+     assert(!expected)
      continue
-    assert(change==0&&p.view==root&&p.start==1-root&&p.needle==key)
+    assert(expected&&p.view==root&&p.start==1-root&&p.needle==key)
     for n in 0..=data.len:
      for start in [0,1,2,4,7,8,9,10,~0]:
       i=start
