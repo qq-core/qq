@@ -143,7 +143,7 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
  slot=b.m.slot(ty)
  root=b.m.root(slot)
  _=b.m.add(ir.Inst{op=ir.ZERO x=root =loc})
- b.initialized.push(slot)
+ b.initialize(slot)
  if eid!=NO:
   _=_fill(b,root,eid,source_ty,loc) else: return none
  slot
@@ -202,7 +202,7 @@ pkg copy_slot(b *Builder,src,ty uint,loc ir.SourceLoc) uint uses alloc:
  slot=b.m.slot(ty)
  dst=b.m.root(slot)
  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
- b.initialized.push(slot)
+ b.initialize(slot)
  slot
 
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:

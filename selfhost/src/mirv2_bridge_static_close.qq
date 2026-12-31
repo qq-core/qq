@@ -75,6 +75,7 @@ _move(b *Builder,eid,tag,base uint,loc ir.SourceLoc) ?uint uses alloc:
  if next<=base: return none
  for i in next..b.initialized.len: b.initialized[i-1]=b.initialized[i]
  b.initialized.len--
+ b.witness.count=0
  b.slots[ei.r1]=NO
  slot=b.m.slot(tag)
  dst=b.m.root(slot)
@@ -93,7 +94,7 @@ pkg bind(b *Builder,si StmtInfo,eid,action uint,loc ir.SourceLoc,base uint=NO) b
  tag=_tag(b,si.var_ty,cleanup) else: return false
  slot=if ex.kind==EK_IDENT: _move(b,eid,tag,base,loc) else: _literal(b,eid,tag,cleanup,loc) else: return false
  b.slots[lid]=slot
- b.initialized.push(slot)
+ b.initialize(slot)
  if action!=NO: b.pending.push(Pending{=slot =cleanup =loc})
  true
 

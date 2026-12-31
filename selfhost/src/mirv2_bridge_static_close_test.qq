@@ -52,6 +52,7 @@ step(n int) int!missing:
  n
 main() int!missing:
  first=Mark{9}
+ if first.digit>0: first.digit+=1
  other=Mark{7}
  middle=first
  if middle.digit>0: middle.digit+=1

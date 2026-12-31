@@ -22,6 +22,7 @@ pkg struct Builder:
  layouts ?*Storage
  storage_types Vec<NominalStorage>
  slots,initialized Vec<uint>
+ witness ir.Span
  held Vec<Held>
  view_locals Vec<mirv2_bridge_array.LocalView>
  loop_scope Scope
@@ -83,9 +84,19 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
 
 Builder.begin(params const []byte=[]) uint uses alloc:
  block=m.start(params)
- out=m
- out.set_init(block,initialized[..])
+ // Only a prefix at the tail can grow without overwriting an earlier block.
+ if initialized.len>witness.count:
+  if witness.first+witness.count!=m.init_slots.len: witness=ir.Span{first=m.init_slots.len}
+  out=m
+  _=out.append_init(initialized[witness.count..])
+  witness.count=initialized.len
+ m.blocks[block].init=ir.Span{first=witness.first count=initialized.len}
  block
+
+// Truncation keeps the recorded prefix valid until a slot replaces part of it.
+pkg Builder.initialize(slot uint) uses alloc:
+ if initialized.len<witness.count: witness.count=initialized.len
+ initialized.push(slot)
 
 pkg Builder.load_slot(slot uint,loc ir.SourceLoc) uint uses alloc:
  place=m.root(slot)
@@ -98,7 +109,7 @@ pkg Builder.store_slot(slot,value uint,loc ir.SourceLoc) uses alloc:
 pkg Builder.save_slot(value uint,loc ir.SourceLoc) uint uses alloc:
  slot=m.slot(m.code[value].ty)
  store_slot(slot,value,loc)
- initialized.push(slot)
+ initialize(slot)
  slot
 
 Builder.bind(lid uint,ty byte,value uint,loc ir.SourceLoc) bool uses alloc:

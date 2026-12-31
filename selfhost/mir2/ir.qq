@@ -337,8 +337,13 @@ Mir.capture(place uint) uint uses alloc: add(Inst{op=CAPTURE x=place})
 
 /// Record sorted slot IDs that are initialized on all incoming edges.
 Mir.set_init(block uint,initialized const []uint) uses alloc:
+ span=append_init(initialized)
+ blocks[block].init=span
+
+/// Append immutable slot IDs and return their span.
+Mir.append_init(initialized const []uint) Span uses alloc:
  first=init_slots.len
  init_slots.extend_slice(initialized)
- blocks[block].init=Span{=first count=initialized.len}
+ Span{=first count=initialized.len}
 
 Mir.finish(block uint,term Term): blocks[block].term=term

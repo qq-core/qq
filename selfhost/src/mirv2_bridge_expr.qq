@@ -142,7 +142,7 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
   b.initialized.len=live
   for i in 0..b.held.len:
    saved=b.held[i]
-   if saved.slot!=NO&&saved.slot>=first: b.initialized.push(saved.slot)
+   if saved.slot!=NO&&saved.slot>=first: b.initialize(saved.slot)
  result
 
 _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:

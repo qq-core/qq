@@ -73,6 +73,7 @@ test "MirV2 joins open match arms with only enclosing slots initialized":
  assert(fallback.kind==ir.JUMP&&body.blocks[first].term.yes.target==fallback.yes.target)
  witness=body.blocks[fallback.yes.target].init
  assert(body.slots.len==3&&witness.count==2)
+ assert(body.init_slots.len==2)
  assert(body.init_slots[witness.first]==0&&body.init_slots[witness.first+1]==1)
 
 test "MirV2 evaluates a wildcard subject once and joins only the enclosing slots":
@@ -183,8 +184,7 @@ test "MirV2 passes nested match results through typed edges with scoped slots":
  assert(body.code[body.args[edge.first]].op==ir.ADD)
  assert(body.blocks[body.successor(outer,0).target].term.kind==ir.RET)
  assert(nested_join.init.count==6&&join.init.count==4)
- for i in 0..join.init.count:
-  assert(body.init_slots[join.init.first+i]==body.init_slots[nested_join.init.first+i])
+ assert(body.init_slots.len==6&&join.init.first==nested_join.init.first)
 
 test "MirV2 preserves a boolean match result across short circuit branches":
  src=r"main() int:
