@@ -349,7 +349,11 @@ impl Parser<'_> {
     }
 
     fn parse_fn(&mut self, start: Span, mut fallible: bool, doc: String) -> FnDecl {
-        let (first, _) = self.expect_ident("function name");
+        let (first, _) = if self.at(&TokKind::Fail) {
+            self.recover_fail_name()
+        } else {
+            self.expect_ident("function name")
+        };
         let (first_tp, complete) = self.parse_type_params_with_receiver(&[]);
         let (recv, recv_type_params, name, type_params) = if self.eat(&TokKind::Dot) {
             let (m, _) = self.expect_member_ident("method name");

@@ -40,10 +40,17 @@ impl Parser<'_> {
             self.parse_expr();
             return (String::new(), None);
         }
-        let (tag, span) = self.expect_ident("error tag");
+        let (tag, span) = if explicit && self.at(&TokKind::LParen) {
+            let message = "write 'fail tag(value)' to return an error. Use a different name for a function";
+            self.diags.error("E011", self.cur().span, message);
+            (String::new(), self.cur().span)
+        } else {
+            self.expect_ident("error tag")
+        };
         if !self.eat(&TokKind::LParen) { return (tag, None); }
         let opener = self.prev_span;
         if self.eat(&TokKind::RParen) {
+            if explicit && tag.is_empty() { return (tag, None); }
             let message = if explicit {
                 "expected a payload inside '()'. Omit '()' for an error without a payload"
             } else {

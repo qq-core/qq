@@ -420,7 +420,7 @@ _prev_end(p *Parser) word:
  if end<=NO: end as word else: 0
 
 _parse_fn(p *Parser,ln,col uint,fall bool,head ptparams.FnHead=ptparams.FnHead{}) Decl:
- first=p.expect_id("function name")
+ first=if p.at(TK_FAIL): p.recover_fail_name() else: p.expect_id("function name")
  ftp,complete=ptparams.parse(p,known_end=head.receiver_end)
  rcv = ""; rtp = Span{}; nm = first; tp = ftp
  if p.eat(TK_DOT):

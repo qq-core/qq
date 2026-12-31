@@ -307,18 +307,6 @@ at_brace_block(p *Parser, match_arm bool) bool uses alloc:
   i++; k = p.peek_kind(i)
  false
 
-pkg end_payload(p *Parser) uses alloc mem io:
- if !p.at(TK_COMMA) { _=p.expect(TK_RPAREN,"`)`"); return }
- p.perr("an error tag carries one payload, use a tuple for multiple values","E010")
- depth=0
- while !p.at_stmt_end():
-  if p.at(TK_LPAREN): depth++
-  elif p.at(TK_RPAREN):
-   if depth==0: break
-   depth--
-  p.bump()
- _=p.eat(TK_RPAREN)
-
 pkg fail_term(p *Parser) (str,uint) uses alloc mem io:
  explicit=p.eat(TK_FAIL)
  if !explicit && !p.in_inline_if && p.pos > 0 && p.at_id() && p.peek_kind(1) == TK_DOT:
@@ -329,10 +317,16 @@ pkg fail_term(p *Parser) (str,uint) uses alloc mem io:
     "use '??' for an optional fallback value, as in 'opt ?? fallback'")
    _ = pexpr.parse_expr(p)
    return ("", NO)
- t=p.cur(); tag=p.expect_id("error tag")
+ t=p.cur()
+ tag=""
+ if explicit&&p.at(TK_LPAREN):
+  p.perr("write 'fail tag(value)' to return an error. Use a different name for a function","E011")
+ else:
+  tag=p.expect_id("error tag")
  opener=p.cur()
  if !p.eat(TK_LPAREN): return (tag,NO)
  if p.eat(TK_RPAREN):
+  if explicit&&tag.len==0: return (tag,NO)
   message=if explicit:
    "expected a payload inside '()'. Omit '()' for an error without a payload"
   else:
@@ -340,9 +334,13 @@ pkg fail_term(p *Parser) (str,uint) uses alloc mem io:
   err_code(p.ctx,"E010",p.file,opener.line,opener.col,message)
   return (tag,NO)
  p.ctx.has_fail_payload=true
- if !explicit: err_fix_at(p.ctx,"E018",p.file,t.line,t.col,"a guard with a payload requires 'else fail tag(value)'",FX_REPLACE,t.start,"fail ",t.start)
- sf=p.enter_sub(false); e=pexpr.parse_expr(p); p.leave_sub(sf)
- end_payload(p)
+ if !explicit:
+  err_fix_at(p.ctx,"E018",p.file,t.line,t.col,"a guard with a payload requires 'else fail tag(value)'",
+   FX_REPLACE,t.start,"fail ",t.start)
+ sf=p.enter_sub(false)
+ e=pexpr.parse_expr(p)
+ p.leave_sub(sf)
+ err_syntax.end_payload(p)
  (tag,e)
 
 pkg failure(p *Parser) uint uses alloc mem io:

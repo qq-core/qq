@@ -164,14 +164,17 @@ def reserved_field_diagnostic(compilers, cwd):
     source = cwd / "main.qq"
     hint = "'fail' is reserved. Use 'failed' or another name."
     invalid = "struct Row:\n fail byte\nmain():\n r=Row{fail=1}\n _=r.fail\n"
+    invalid += 'pub fn fail(reason str): _=reason\nreport(): fail("missing")\n'
     valid = invalid.replace("fail", "failed")
-    valid += "read() uint!bad: fail bad\n"
+    valid += "read() uint!bad: fail bad\ngive() uint!bad(uint): fail bad(1)\n"
+    expected = [("E011", line, col, hint) for line, col in ((2, 2), (4, 8), (5, 6), (6, 8))]
+    expected.append(("E011", 7, 15, "write 'fail tag(value)' to return an error. Use a different name for a function"))
     for exe in compilers:
         for mode in ((), ("--safety-cfg-cutover",)):
             source.write_text(invalid, encoding="utf-8")
             row = json.loads(invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1))
             actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
-            expect(actual, [("E011", line, col, hint) for line, col in ((2, 2), (4, 8), (5, 6))], (exe, mode))
+            expect(actual, expected, (exe, mode))
             source.write_text(valid, encoding="utf-8")
             invoke(exe, cwd, "check", *mode, "main.qq")
 

@@ -19,6 +19,20 @@ pkg lookup(ctx const *Ctx,slot uint) ?ErrorType:
 pkg ty(ctx const *Ctx,slot uint) uint:
  if item=lookup(ctx,slot): item.ty else: NO
 
+pkg end_payload(p *Parser) uses alloc mem io:
+ if !p.at(TK_COMMA):
+  _=p.expect(TK_RPAREN,"`)`")
+  return
+ p.perr("an error tag carries one payload, use a tuple for multiple values","E010")
+ depth=0
+ while !p.at_stmt_end():
+  if p.at(TK_LPAREN): depth++
+  elif p.at(TK_RPAREN):
+   if depth==0: break
+   depth--
+  p.bump()
+ _=p.eat(TK_RPAREN)
+
 _parse_payload_type(p *Parser,allowed bool) uint uses alloc mem io:
  if p.at_id():
   colon=p.peek_kind(1)==TK_COLON
@@ -58,7 +72,7 @@ pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors use
    if qual.len>0: err_code(p.ctx,"E010",p.file,open.line,open.col,"qualified error aliases do not take a payload type")
    elif remove: err_code(p.ctx,"E010",p.file,open.line,open.col,"subtract the bare error tag without its payload type")
    ty=_parse_payload_type(p,qual.len==0&&!remove)
-   phead.end_payload(p)
+   end_payload(p)
    if !remove: payloads.push(ErrorType{p.sc.strs.len-base ty t.line t.col})
   elif p.ctx.capture_error_aliases: p.ctx.error_alias_sites.push(AliasSite{p.file qual name})
   if remove: p.sc.strs2.push(tag) else: p.sc.strs.push(tag)
