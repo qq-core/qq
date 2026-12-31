@@ -173,18 +173,14 @@ rt_sc(r uint) uint:
 
 op(b *Buf, c uint) uses alloc: b.push_byte(c as byte)
 
-uleb(b *Buf, v uint) uses alloc:
- x = v
- while true:
-  bt = x & 0x7f; x >>= 7
-  if x != 0: b.push_byte((bt | 0x80) as byte) else { b.push_byte(bt as byte); return }
+uleb(b *Buf,v uint) uses alloc:
+ while v>=128 {b.push_byte((v|128) as byte);v>>=7}
+ b.push_byte(v as byte)
 
-sleb(b *Buf, v int) uses alloc:
- x = v
- while true:
-  bt = (x as uint) & 0x7f; x >>= 7
-  if (x == 0 && (bt & 0x40) == 0) || (x == -1 && (bt & 0x40) != 0) { b.push_byte(bt as byte); return }
-  b.push_byte((bt | 0x80) as byte)
+// The last group must still include the sign bit.
+sleb(b *Buf,v int) uses alloc:
+ while v < -64||v>63 {b.push_byte((v|128) as byte);v>>=7}
+ b.push_byte((v&127) as byte)
 
 f32(b *Buf, bits uint) uses alloc { for i..4: b.push_byte(((bits >> (i * 8)) & 0xff) as byte) }
 f64(b *Buf, bits uint) uses alloc { f32(b, bits); f32(b, bits >> 32) }

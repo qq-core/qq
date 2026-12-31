@@ -83,12 +83,8 @@ emit_epilog_ret(g *WGen) uses alloc:
  op(&g.b,RET);g.last_ret_pos=g.b.len
 
 _copy_word(g *WGen,n,dst,src uint) uses alloc:
- mem_op(&g.b,if n==8: I64_LD else: tag_ld64_op(n),0,src)
- mem_op(&g.b,if n==8: I64_ST else: tag_st64_op(n),0,dst)
-
-_zero_word(g *WGen,n,off uint) uses alloc:
- i64c(&g.b,0)
- mem_op(&g.b,if n==8: I64_ST else: tag_st64_op(n),0,off)
+ mem_op(&g.b,tag_ld64_op(n),0,src)
+ mem_op(&g.b,tag_st64_op(n),0,dst)
 
 emit_copy_n(g *WGen,n uint) uses alloc:
  if n==0 {op(&g.b,DROP);op(&g.b,DROP)}
@@ -96,16 +92,15 @@ emit_copy_n(g *WGen,n uint) uses alloc:
  elif n==16&&g.copy16_fn!=NO: call(&g.b,g.copy16_fn)
  elif g.mcpy_fn!=NO {i32c_u(&g.b,n);call(&g.b,g.mcpy_fn)}
  else {i32c_u(&g.b,n);mem_copy(&g.b)}
-emit_zero_n(g *WGen,n uint) uses alloc:
- if n==0 {op(&g.b,DROP)}
- elif n in 1,2,4,8: _zero_word(g,n,0)
- elif n==16&&g.zero16_fn!=NO: call(&g.b,g.zero16_fn)
+emit_zero_n(g *WGen,n uint,off uint=0) uses alloc:
+ if n==0 {op(&g.b,DROP);return}
+ if n in 1,2,4,8 {i64c(&g.b,0);mem_op(&g.b,tag_st64_op(n),0,off);return}
+ if off!=0 {i32c_u(&g.b,off);op(&g.b,I32_ADD)}
+ if n==16&&g.zero16_fn!=NO: call(&g.b,g.zero16_fn)
  elif g.mzero_fn!=NO {i32c_u(&g.b,n);call(&g.b,g.mzero_fn)}
  else {i32c(&g.b,0);i32c_u(&g.b,n);mem_fill(&g.b)}
 emit_zero_fp(g *WGen,off,n uint) uses alloc:
- if n==0: return
- if n in 1,2,4,8 {lget(&g.b,g.fp_loc);_zero_word(g,n,off);return}
- fp_addr_i32(g,off);emit_zero_n(g,n)
+ if n!=0 {lget(&g.b,g.fp_loc);emit_zero_n(g,n,off)}
 emit_copy_fp(g *WGen,doff,soff,n uint) uses alloc:
  if n==0: return
  if n in 1,2,4,8:
@@ -119,8 +114,10 @@ alloc_tmp(g *WGen,sz,al uint) uint:
  if g.tcur > g.tmax {g.tmax=g.tcur}
  off
 tag_ld32_op(sz uint) uint: if sz==1: I32_LD8_U elif sz==2: I32_LD16_U else: I32_LD
-tag_ld64_op(sz uint) uint: if sz==1: I64_LD8_U elif sz==2: I64_LD16_U else: I64_LD32_U
-tag_st64_op(sz uint) uint: if sz==1: I64_ST8 elif sz==2: I64_ST16 else: I64_ST32
+// Signed and unsigned loads form an opcode pair at each narrow width.
+tag_ld64_op(sz uint,sg bool=false) uint:
+ if sz in 1,2,4: I64_LD8_U+(sz&~1)-(sg as uint) else: I64_LD
+tag_st64_op(sz uint) uint: if sz in 1,2,4: I64_ST8+(sz>>1) else: I64_ST
 norm_i64(g *WGen,ty uint) uses alloc:
  t=g.sm.tys[ty]
  if t.kind==K_BOOL {op(&g.b,I64_EQZ);op(&g.b,I32_EQZ);op(&g.b,I64_ZEXT32)}

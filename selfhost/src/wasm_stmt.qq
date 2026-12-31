@@ -236,10 +236,9 @@ _emit_assign(g *WGen, sid uint, st Stmt, si tys.StmtInfo):
  if st.b == AO_SET:
   sz = g.sm.ty_size(tt); ce = g.sm.ctx.exprs[st.c]; cei = g.sm.einfo[st.c]
   if (ce.kind == EK_NONE || cei.rk == tys.RK_OPT_NONE) && sz > 0:
-   off = wasm_expr.emit_addr_i32_off(g, st.a)
-   if sz == 1 || sz == 2 || sz == 4 || sz == 8 { i64c(&g.b, 0); mem_op(&g.b, if sz == 1: I64_ST8 elif sz == 2: I64_ST16 elif sz == 4: I64_ST32 else: I64_ST, 0, off); return }
-   if off != 0 { i32c_u(&g.b, off); wasm_enc.op(&g.b, I32_ADD) }
-   emit_zero_n(g, sz); return
+   off=wasm_expr.emit_addr_i32_off(g,st.a)
+   emit_zero_n(g,sz,off)
+   return
   wasm_expr.emit_addr_i32(g, st.a); wasm_expr.emit_coerce_i32(g, st.c, tt); emit_copy_n(g, sz); return
  // Keep a call's result while reading the destination it may have changed.
  arithmetic = !(st.b in AO_QQ, AO_MAX, AO_MIN)
