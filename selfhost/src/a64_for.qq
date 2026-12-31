@@ -226,7 +226,10 @@ emit_fp_to(g *AGen, eid, target_ty, depth uint) uses alloc mem:
    g.a.fmov_to(edbl, fd, pb); _emit_fop(g, op, edbl, fd, fd, fd)
   else:
    e0 = ex.b; e1 = ex.c
-   if (op == BO_ADD || op == BO_MUL) && fp_const_bits(sm, e0, et).ok && !fp_const_bits(sm, e1, et).ok { e0 = ex.c; e1 = ex.b }
+   if op in BO_ADD,BO_MUL:
+    // Two NaNs can carry different payloads. Keep the left operand first.
+    c=fp_const_bits(sm,e0,et)
+    if c.ok&&_f_finite(c.bits,edbl)&&!fp_const_bits(sm,e1,et).ok {e0=ex.c;e1=ex.b}
    fd1 = _freg(depth + 1); emit_fp_to(g, e0, et, depth); emit_fp_to(g, e1, et, depth + 1)
    _emit_fop(g, op, edbl, fd, fd, fd1)
  if edbl != tdbl { if tdbl: g.a.fcvt_d_s(fd, fd) else: g.a.fcvt_s_d(fd, fd) }
