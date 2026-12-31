@@ -93,19 +93,30 @@ Loop.constant(m const *Mir,id uint) ?uint:
  if m.code[initial].op!=LIT: return none
  m.code[initial].x
 
-Loop.traverses(m const *Mir,place Place) bool:
- header=m.blocks[entry.target]
- cond=m.code[header.term.value]
- if !(cond.op in LT,GT,NE): return false
- i=cond.x
- initial=_arg(m,entry,i) else: return false
- next=_arg(m,back,i) else: return false
+// Follow the checked subscript back to the header. A forward loop
+// reads the cursor before its increment. A countdown reads the result
+// of subtraction. Swapping the guard operands never changes that order.
+Loop.forward(m const *Mir,place Place) ?bool:
+ cond=m.code[m.blocks[entry.target].term.value]
+ item=place.item
+ down=m.code[item].op==SUB
+ cursor=if down: m.code[item].x else: item
+ i=_arg(m,taken,cursor) else: return none
+ left=cond.x==i
+ if !left&&cond.y!=i: return none
+ bound=if left: cond.y else: cond.x
+ initial=_arg(m,entry,i) else: return none
+ next=_arg(m,back,i) else: return none
  step=m.code[next]
- if !(step.op in ADD,SUB)||step.ty!=U64||!_literal(m,step.y,1): return false
- if _arg(m,taken,step.x)!=i: return false
- if cond.op==LT:
-  return step.op==ADD&&place.item==step.x&&_literal(m,initial,0)&&limit(m,cond.y,place.root)
- step.op==SUB&&place.item==next&&_literal(m,cond.y,0)&&_length(m,initial,place.root)
+ if step.ty!=U64: return none
+ if down:
+  if cond.op!=NE&&cond.op!=(if left: GT else: LT): return none
+  if next!=item||!_literal(m,step.y,1)||!_literal(m,bound,0)||!_length(m,initial,place.root): return none
+  return false
+ if cond.op!=(if left: LT else: GT)||step.op!=ADD: return none
+ if !_literal(m,initial,0)||!limit(m,bound,place.root): return none
+ if step.x==item&&_literal(m,step.y,1)||step.y==item&&_literal(m,step.x,1): return true
+ none
 
 // Coefficients of the old accumulator and the one byte read this trip.
 // Stop before any narrow operation could wrap or a large DAG could expand.
@@ -153,7 +164,6 @@ Loop.recurrence(m const *Mir,view uint,scaled,ordered bool) ?Reduction:
  ordered=ordered&&op==MUL
  factor=1 as uint
  if ordered:
-  if m.code[m.blocks[entry.target].term.value].op!=LT: return none
   lhs=update.x
   n=constant(m,update.y)
   if n==none:
@@ -222,8 +232,8 @@ plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false,ordered boo
  latch=m.blocks[h.yes.target].term
  if latch.kind!=JUMP||latch.yes.target!=start.yes.target||m.blocks[h.no.target].term.kind!=RET: return none
  loop=Loop{entry=start.yes taken=h.yes back=latch.yes done=h.no}
- if !loop.traverses(m,p): return none
- loop.recurrence(m,p.root,scaled,ordered)
+ forward=loop.forward(m,p) else: return none
+ loop.recurrence(m,p.root,scaled,ordered&&forward)
 
 /// A window may be too long. The walk proves the first invalid index,
 /// and the sole checked read must execute on every trip. Only then can

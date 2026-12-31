@@ -197,3 +197,46 @@ test "a product after every byte needs an invariant word factor and forward orde
     use m=_build(s,change,257)
     assert(verify.check_body(&m,&table,0)==none)
     assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true,ordered=true)==none)
+
+test "the indexed byte fixes traversal order even when the guard or step is swapped":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ bytes=[0 as byte,255,128,127,3,9,1]
+ // Multiplying by a byte alone is different from scaling the updated word.
+ use mul=_build(Shape{op=MUL})
+ assert(verify.check_body(&mul,&table,0)==none)
+ assert(mir2_byte_reduce.plan(&mul,&table,0,scaled=true)==none)
+ for reverse in [false,true]:
+  for change in [0,1,2,3,4,5,6,8,14,15,16,17]:
+   if reverse&&(change in 1,6): continue
+   for product in [false,true]:
+    s=Shape{op=BIT_XOR =reverse}
+    use m=_build(s,change,if product: 257 else: none)
+    branch=m.blocks[1].term.value
+    inc=m.blocks[2].first+m.blocks[2].params+1
+    c=m.code[branch]
+    step=m.code[inc]
+    for variant in 0..4:
+     if variant>=2&&change!=0: continue
+     flip=(variant&1)!=0
+     op=if variant>=2: NE elif flip==reverse: LT else: GT
+     m.code[branch]=Inst{=op ty=BOOL x=if flip: c.y else: c.x y=if flip: c.x else: c.y}
+     for swap in [false,true]:
+      m.code[inc]=if swap: Inst{op=step.op ty=U64 x=step.y y=step.x} else: step
+      assert(verify.check_body(&m,&table,0)==none)
+      complete=(change in 0,16)||change==14&&product
+      ok=complete&&(if reverse: !swap&&!product else: variant<2)
+      plan=mir2_byte_reduce.plan(&m,&table,0,ordered=true)
+      assert((plan!=none)==ok)
+      if p=plan:
+       assert(p.ordered==product&&p.op==BIT_XOR&&p.seed==1)
+       for n in 0..=bytes.len:
+        got=observe(&m,~21,bytes[..n],n)
+        assert(got.trap==0&&got.value==_group(p,bytes[..n],~21))
+    if !reverse&&change==0:
+     m.code[branch]=c
+     for other in [step.x+1,step.x+2]:
+      for flip in [false,true]:
+       m.code[inc]=Inst{op=ADD ty=U64 x=if flip: step.y else: other y=if flip: other else: step.y}
+       assert(verify.check_body(&m,&table,0)==none)
+       assert(mir2_byte_reduce.plan(&m,&table,0,ordered=true)==none)
