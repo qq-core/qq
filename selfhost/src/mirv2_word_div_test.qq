@@ -1,0 +1,40 @@
+import mir2/ir
+import mir2/types
+import mir2/signatures
+
+test "MirV2 word division keeps a shared divisor intact at the high bit":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for op in [ir.DIV,ir.REM]:
+  for ty in [types.U64,types.I64]:
+   use m=ir.Mir{result=types.U64}
+   b=m.start([types.U64])
+   high=(1 as uint)<<63
+   bits=m.add(ir.Inst{op=ir.LIT ty=ty x=high})
+   d=if ty==types.U64: bits else: m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=bits})
+   part=m.add(ir.Inst{=op ty=types.U64 y=d loc=ir.SourceLoc{line=7 col=2}})
+   value=m.add(ir.Inst{op=ir.SUB ty=types.U64 x=part y=d})
+   m.finish(b,ir.Term{kind=ir.RET =value})
+   use body=ir.Mir{}
+   assert(mirv2_native_ssa.promote(&m,&table,0,&body,word_casts=true))
+   result=body.code[body.blocks[0].term.value]
+   kept=body.code[result.y]
+   if kept.op==ir.INT_CAST: kept=body.code[kept.x]
+   assert(result.op==ir.SUB&&kept.op==ir.LIT&&kept.x==high)
+   word=body.code[result.x]
+   assert(word.op==(if op==ir.DIV: ir.SHR else: ir.BIT_AND))
+   assert(body.code[word.y].x==(if op==ir.DIV: 63 else: high-1))
+
+test "MirV2 word division leaves zero, signed and unproven divisors checked":
+ for ty in [types.U64,types.I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty as uint],ty)
+  for op in [ir.DIV,ir.REM]:
+   for bits in [0 as uint,3,~0,8]:
+    use m=ir.Mir{result=ty}
+    b=m.start([ty])
+    y=if bits==8&&ty==types.U64: 0 else: m.add(ir.Inst{op=ir.LIT =ty x=bits})
+    value=m.add(ir.Inst{=op =ty =y loc=ir.SourceLoc{line=9 col=2}})
+    m.finish(b,ir.Term{kind=ir.RET =value})
+    use body=ir.Mir{}
+    assert(!mirv2_native_ssa.promote(&m,&table,0,&body))
