@@ -177,12 +177,13 @@ pkg Edits.complete() bool: matched==sites.len&&text.noted==text.seen
 
 // The checker must resolve the new name independently and confirm the exact read at this site.
 pkg Edits.note_identifier(a,b const *Expr,x,y str) bool uses alloc:
- if x.len!=y.len||a.s.len!=b.s.len||a.s.len==0||a.line==0||a.col==0: return false
+ if a.s.len==0||b.s.len==0||a.line==0||a.col==0: return false
  use lines=sigs.build_lines(x)
  if a.line>lines.nlines: return false
  start=lines.offs[a.line-1]+a.col-1
- end=start+a.s.len
- if end>x.len||x[start..end]!=a.s||y[start..end]!=b.s: return false
- if x[..start]!=y[..start]||x[end..]!=y[end..]||!note_text(*a,*b): return false
+ p=start+a.s.len
+ q=start+b.s.len
+ if p>x.len||q>y.len||x[start..p]!=a.s||y[start..q]!=b.s: return false
+ if x[..start]!=y[..start]||x[p..]!=y[q..]||!note_text(*a,*b): return false
  local=true
  true

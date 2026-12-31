@@ -146,7 +146,7 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
     if a.text.len==b.text.len||a.len==b.len||x[p]!='"'||y[p]!='"': return false
     if a.text!=edits.text.before.as_str()||b.text!=edits.text.after.as_str(): return false
     return _site(live,b,returned)
-   if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len: return false
+   if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT: return false
    return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
   if edits.sites.len!=1: return false
   site=&edits.sites[0]
@@ -166,7 +166,6 @@ pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edit
  // A single checked name or literal must stand alone.
  if edits.text.noted:
   if !edits.text.seen||edits.matched!=0||edits.sites.len!=0: return false
-  if !edits.resized()&&edits.text.before.len!=edits.text.after.len: return false
  elif edits.matched==0||edits.matched!=edits.sites.len: return false
  _checked(live,edits,returned)
 

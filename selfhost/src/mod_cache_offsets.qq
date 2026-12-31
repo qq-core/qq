@@ -127,6 +127,12 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
   row=edits.rows[0]
   if old.exprs[row].kind==EK_INT: edits.fixed_int=_tokens(old,fresh,row,left,right)
   return true
+ if edits.text_row!=0:
+  i=edits.text_row-1
+  a=old.exprs[i]
+  b=fresh.exprs[i]
+  if a.kind==EK_IDENT&&b.kind==EK_IDENT:
+   return _shift(old,fresh,&edits.moves,a.line,a.col+a.s.len,b.col+b.s.len)
  for i..old.exprs.len:
   a=&old.exprs[i]
   b=fresh.exprs[i]
@@ -167,6 +173,11 @@ _columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint,out *Vec<Move>) bool u
    if f.name=="col": _record(out,i,j,a.col,&b.col)
  true
 
+_shift(old const *Ctx,fresh *Ctx,moves *Moves,line,u,v uint) bool uses alloc:
+ (_columns(&old.exprs,&fresh.exprs,line,u,v,&moves.exprs)&&
+  _columns(&old.stmts,&fresh.stmts,line,u,v,&moves.stmts)&&
+  _columns(&old.lfields,&fresh.lfields,line,u,v,&moves.lfields))
+
 // The lexer must account for the full width change. Only a change
 // in value or operator also needs a matching typed edit.
 Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
@@ -185,11 +196,7 @@ Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) boo
    return false
   if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
   if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
-  u=x.col+x.len
-  v=y.col+y.len
-  if !_columns(&old.exprs,&fresh.exprs,a.line,u,v,&edits.moves.exprs): return false
-  if !_columns(&old.stmts,&fresh.stmts,a.line,u,v,&edits.moves.stmts): return false
-  if !_columns(&old.lfields,&fresh.lfields,a.line,u,v,&edits.moves.lfields): return false
+  if !_shift(old,fresh,&edits.moves,a.line,x.col+x.len,y.col+y.len): return false
   edits.spelling=literal&&a.ival==b.ival
   return true
  false

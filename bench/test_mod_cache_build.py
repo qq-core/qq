@@ -65,6 +65,20 @@ class Build:
                 os.utime(p, ns=(0, 0))
         return {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in paths}
 
+    def local_read(self):
+        change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.pick(0,1)]\n")
+        source = "pick(n,next uint) uint: n+1\n"
+        change(self.core, source)
+        self.compare(exit_code=9)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        change(self.core, source.replace("n+1", "next+1"))
+        self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
+        require(self.records() == seed, "changing the local read replaced the checked graph")
+        change(self.core, source.replace("n+1", "next-1"))
+        self.compare(exit_code=5)
+        require(self.records() != seed, "a second edit kept the checked graph")
+
     def scalar_casts(self):
         change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()]\n")
         source = "offset() uint:\n n=256\n (n as byte) as uint\n"
@@ -367,7 +381,7 @@ def main():
         print("SKIP direct build cache test requires x86-64 Linux")
         return
     for case in ("replay", "fallback", "literal_width", "resized_locations", "location_undo", "source_sites",
-                 "branches", "scalar_casts", "aggregate_helper_order",
+                 "branches", "local_read", "scalar_casts", "aggregate_helper_order",
                  "implicit_callers",
                  "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
