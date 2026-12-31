@@ -1,5 +1,6 @@
 //! Addresses borrowed from by-value parameter slots.
 use super::*;
+use crate::check::scfg::summary::identity_arg;
 
 // An explicit address or a view into an inline array borrows the parameter slot.
 // Stop at any indirection. Copied descriptors still refer to the caller's storage.
@@ -46,20 +47,4 @@ fn address_copy(c: &Checked, cfg: &Scfg, d: &Dep, src: u32) -> bool {
         if key == target { return true; }
     }
     false
-}
-
-// A recursive field can have the same pointer type as its parent.
-fn identity_arg(c: &Checked, eid: u32) -> bool {
-    use crate::ast::Stmt;
-    use crate::check::scfg::summary::direct_call_id;
-    let Some(fid) = direct_call_id(c, eid) else { return false };
-    let f = &c.fns[fid as usize];
-    let [(name, ty, _)] = f.params.as_slice() else { return false };
-    if f.ret != *ty || f.recv.is_some() || f.recv_enum.is_some() || f.fallible { return false; }
-    let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
-    let [stmt] = body.as_slice() else { return false };
-    let arena = &c.program.arena;
-    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = arena.get_stmt(*stmt).0 else { return false };
-    id.0 == fid && reqs.is_empty() && ens.is_empty() && matches!(arena.get_expr(*e).0, Expr::Ident(_))
-        && matches!(c.expr_res.get(e), Some(ExprRes::Local(n)) if n == name)
 }

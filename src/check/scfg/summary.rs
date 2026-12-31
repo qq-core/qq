@@ -170,7 +170,7 @@ fn constructor_return_mask(c: &Checked, facts: &super::Facts, sig: &crate::check
 
 mod calls;
 pub(crate) use calls::{call_intra_edges, call_store_edges, direct_call_id, resolved_call};
-pub(super) use calls::{call_summary_in, closes_value, fn_field, is_close};
+pub(super) use calls::{call_summary_in, closes_value, fn_field, identity_arg, is_close};
 
 fn interface_impls(c: &Checked) -> Vec<(usize, Vec<FnId>)> {
     let mut out: Vec<_> = c.vtables.iter().map(|(iid, _, fids)| (iid.0 as usize, fids.clone())).collect();

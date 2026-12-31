@@ -34,6 +34,21 @@ pub(crate) fn direct_call_id(c: &Checked, eid: u32) -> Option<u32> {
     call_target(c, eid).and_then(|(fid, _, _)| (fid != u32::MAX).then_some(fid))
 }
 
+// A recursive field can have the same pointer type as its parent.
+pub(in crate::check::scfg) fn identity_arg(c: &Checked, eid: u32) -> bool {
+    use crate::ast::Stmt;
+    let Some(fid) = direct_call_id(c, eid) else { return false };
+    let f = &c.fns[fid as usize];
+    let [(name, ty, _)] = f.params.as_slice() else { return false };
+    if f.ret != *ty || f.recv.is_some() || f.recv_enum.is_some() || f.fallible { return false; }
+    let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
+    let [stmt] = body.as_slice() else { return false };
+    let arena = &c.program.arena;
+    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = arena.get_stmt(*stmt).0 else { return false };
+    id.0 == fid && reqs.is_empty() && ens.is_empty() && matches!(arena.get_expr(*e).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(e), Some(ExprRes::Local(n)) if n == name)
+}
+
 pub(in crate::check::scfg) fn is_close(f: &crate::check::FnSig) -> bool {
     f.name.split('$').next() == Some("close") && f.params.is_empty() && (f.recv.is_some() || f.recv_enum.is_some())
 }
