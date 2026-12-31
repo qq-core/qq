@@ -50,6 +50,7 @@ main() int uses io mem:
 '''
 SQLITE = r'''extern struct sqlite3
 extern struct sqlite3_stmt
+extern sqlite3_initialize() i32
 extern sqlite3_open(path const *byte,out **sqlite3) i32
 extern sqlite3_prepare_v2(db *sqlite3,sql const *byte,n i32,out **sqlite3_stmt,tail uint) i32
 extern sqlite3_bind_double(stmt *sqlite3_stmt,param i32,x f64) i32
@@ -75,6 +76,7 @@ main() int uses mem:
  if values[0]!=-2||values[1]!=7||values[2]!=11: return 6
  db=0 as *sqlite3
  stmt=0 as *sqlite3_stmt
+ if sqlite3_initialize()!=0: return 8
  if sqlite3_open(":memory:\x00".ptr,&db)!=0: return 1
  if sqlite3_prepare_v2(db,"select ?1*7\x00".ptr,-1,&stmt,0)!=0: return 2
  if sqlite3_bind_double(stmt,1,ldexp(12.5,-1))!=0||sqlite3_step(stmt)!=100: return 3
