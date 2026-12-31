@@ -37,6 +37,28 @@ def check_arguments(binary: pathlib.Path, root: pathlib.Path) -> None:
         raise RuntimeError("an empty pattern must be rejected before searching any paths")
 
 
+def check_redirect(binary: pathlib.Path, root: pathlib.Path) -> None:
+    if sys.platform not in ("linux", "darwin"):
+        return
+    folder = root / "redirect"
+    folder.mkdir()
+    line = b"needle" + b"x" * 65536
+    (folder / "a").write_bytes(line + b"\n")
+    command = [binary, "needle", folder.name]
+    target = folder / "z"
+    with target.open("wb") as output:
+        result = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.PIPE)
+    if (result.returncode, target.read_bytes(), result.stderr) != (
+            0, b"a:1:1:" + line + b"\n", b"flexgrep: files=1 matches=1 skipped_binary=0 skipped_large=0 errors=0\n"):
+        raise RuntimeError("flexgrep counted its own output or changed a long record")
+    full = pathlib.Path("/dev/full")
+    if full.is_char_device():
+        with full.open("wb") as output:
+            result = subprocess.run(command, cwd=root, stdout=output, stderr=subprocess.PIPE)
+        if result.returncode != 1 or result.stderr != b"flexgrep: cannot write output\n":
+            raise RuntimeError("flexgrep missed a failed write")
+
+
 def memory(cwd, commands, expected):
     bench = pathlib.Path(__file__).resolve().parent.parent.parent / "bench"
     if sys.platform != "linux" or sys.version_info < (3, 11) or not (bench / "apps/flagship.py").is_file():
@@ -71,6 +93,7 @@ def main() -> int:
         corpus = root / "corpus"
         corpus.mkdir()
         check_arguments(binary, root)
+        check_redirect(binary, root)
         file_count = 64
         lines_per_file = 4096
         expected_counts, expected_regex, expected_files = [], [], []
