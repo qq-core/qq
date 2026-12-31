@@ -89,17 +89,13 @@ exec(argv_s const []str) int uses io alloc:
  _exec(argv_s,&mode,false)
 
 /// Sends both child output streams to stderr. The program name cannot start with `-`.
-/// Direct Linux and Windows targets redirect without a shell. The fallback returns the status of `/bin/sh`.
+/// Returns the exit status or -1 if the child cannot be launched.
 exec_stderr(argv_s const []str) int uses io alloc:
  mode=_RedirectCall{}
  rc=_exec(argv_s,&mode,true)
- if rc!=-2: return rc
- use av=vec.with_cap<str>(argv_s.len+4)
- av.push("/bin/sh");av.push("-c");av.push("exec \"$@\" >&2");av.push("qq-test")
- for a in argv_s: av.push(a)
- exec(av.as_slice())
+ if rc==-2: -1 else: rc
 
-// Direct Linux and Windows targets replace this stub with a child status or -1.
+// Hosted targets replace this stub. Keep unsupported hosts distinct from child exit codes.
 _run_proc_stderr(ptrs,lens *uint,n uint) int uses io mem: -2
 
 // Every target replaces this stub with pipe-based concurrent capture:

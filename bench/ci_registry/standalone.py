@@ -106,7 +106,7 @@ def suites(c):
         ("test_must_close_paths", c.pair),
         ("test_native_match_cleanup", (*c.sh, "--target", "aarch64-linux")),
         ("test_optional_pattern_recovery", c.both),
-        ("test_os_exec_dispatch", c.sh),
+        ("test_os_exec_dispatch", c.both),
         ("test_pkg_config_bundle_headers", [*c.both, "--require-tools"]),
         ("test_pkg_config_fallback", c.both),
         ("test_pkg_lock_only_link", c.both),

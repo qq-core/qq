@@ -246,6 +246,7 @@ impl<'a> Vm<'a> {
                     StepAct::Call { fn_idx: cf, args: av, dst, err, ret_val } => {
                         let value = match self.prog.fns.get(cf).and_then(|f| f.std_proc) {
                             Some(StdProc::Capture) => Some(self.rt_capture_proc(&av)?),
+                            Some(StdProc::RunStderr) => Some(self.rt_run_proc(&av, true)?),
                             #[cfg(target_os = "macos")]
                             Some(StdProc::DarwinPolicy) => Some(self.rt_darwin_policy(&av)?),
                             _ => None,
@@ -364,7 +365,7 @@ impl<'a> Vm<'a> {
             ArgsLen => Some(self.argv.len() as u64),
             ArgPtr => Some(usize::try_from(arg(0)).ok().and_then(|i| self.argv.get(i)).map_or(0, |x| x.0)),
             ArgLen => Some(usize::try_from(arg(0)).ok().and_then(|i| self.argv.get(i)).map_or(0, |x| x.1)),
-            RunProc => { self.require_os()?; self.rt_run_proc(arg(0), arg(1), arg(2)) }
+            RunProc => self.rt_run_proc(a, false),
             Getenv => { self.require_os()?; self.rt_getenv(arg(0), arg(1), arg(2)) }
             ClockNs => { self.require_os()?; Some(self.start.as_ref().and_then(Monotonic::elapsed_ns).unwrap_or(0)) }
             UnixMs => { self.require_os()?; Some(crate::interp_rt::unix_ms() as u64) }

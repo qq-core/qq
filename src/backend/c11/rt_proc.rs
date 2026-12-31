@@ -116,9 +116,9 @@ pub(crate) fn emit_capture_body(s: &mut String, f: &MirFn, fpp: &[bool]) {
 pub(super) fn emit_std_proc_guard(s: &mut String, f: &MirFn, fpp: &[bool]) {
     match f.std_proc {
         Some(StdProc::RunStderr) => {
-            s.push_str("#if defined(__APPLE__) || defined(QQ_WIN_LAUNCH)\n return (uint64_t)qq_run_proc_to(");
+            s.push_str(" return (uint64_t)qq_run_proc_to(");
             emit_proc_args(s, f, fpp);
-            s.push_str(",2);\n#endif\n");
+            s.push_str(",2);\n");
         }
         Some(StdProc::WinChild(op)) => emit_win_child_guard(s, f, op),
         Some(StdProc::DarwinLoader(op)) => emit_darwin_loader_guard(s, f, op),

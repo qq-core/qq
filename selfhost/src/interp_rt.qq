@@ -310,7 +310,7 @@ _ret_opt_str(vm *Vm, opt ?str, dst uint, free_host bool) uint:
 exec_child(args []str,redirect bool) int uses alloc io:
  if redirect: os.exec_stderr(args) else: os.exec(args)
 
-_bi_run_proc(vm *Vm, ptrs, lens, argc, p0, p1 uint) uint:
+pkg run_process(vm *Vm,ptrs,lens,argc,p0,p1 uint,redirect bool) uint:
  if argc == 0 || argc > 65536: return -1 as uint
  _=mem_r(vm, ptrs, argc * 8); _=mem_r(vm, lens, argc * 8)
  if vm.flow != FL_NONE: return 0
@@ -321,7 +321,7 @@ _bi_run_proc(vm *Vm, ptrs, lens, argc, p0, p1 uint) uint:
   arg_s=mem_str(vm,gp,gn,pp)
   if vm.flow!=FL_NONE: return 0
   args.push(arg_s)
- exec_child(args.as_slice(),vm.redirect) as uint
+ exec_child(args.as_slice(),redirect) as uint
 
 // CLI writes must observe closed pipes before the guest resumes. Differential
 // and interleaved runs keep capturing output within the same byte budget.
@@ -403,7 +403,7 @@ call_builtin_rt(vm *Vm, bid, a0, a1, a2, a3, dst, p0, p1, p2, p3 uint) uint uses
   if a0 < vm.argv_p.len { wr_u64(vm, d, vm.argv_p[a0], 0, interp_borrows.ro_intern(vm, vm.argv_p[a0], vm.argv_n[a0] + 1)); wr_u64(vm, d + 8, vm.argv_n[a0]) }
   else { wr_u64(vm, d, 0); wr_u64(vm, d + 8, 0) }
   return vm.slot_result(d)
- if bid == BI_RUN_PROC { if !req_os(vm) { return 0 }; return _bi_run_proc(vm, a0, a1, a2, p0, p1) }
+ if bid==BI_RUN_PROC {if !req_os(vm) {return 0};return run_process(vm,a0,a1,a2,p0,p1,vm.redirect)}
  if bid == BI_CLOCK_NS { if !req_os(vm) { return 0 }; return clock_ns() }
  if bid == BI_CLOCK_MS { if !req_os(vm) { return 0 }; return sys_clock_ms(a0 != 0) as uint }
  if bid == BI_UNIX_MS { if !req_os(vm) { return 0 }; return sys_unix_ms() as uint }

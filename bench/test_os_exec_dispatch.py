@@ -6,7 +6,10 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+from seed_fixture import seed_copy
 
 SOURCE = '''import std/os
 
@@ -39,9 +42,42 @@ def verify_windows_launchers(compiler, work, settings):
             print(f"PASS Win64 {profile} os.{method}")
 
 
+def verify_redirect(compiler, work, settings):
+    # The stdout and stderr writes must reach one stream in their original order.
+    program = work / "redirect.qq"
+    program.write_text("""import std/os
+
+main() int uses io alloc:
+ if os.exec_stderr([os.argv(1),os.argv(2),"","$HOME * ' λ"])!=37: return 1
+ if os.exec_stderr([os.argv(3)])!=-1: return 2
+ 0
+""", encoding="utf-8")
+    child = work / "emit output.py"
+    child.write_text("""import os
+import sys
+
+if sys.argv[1:] != ["", "$HOME * ' λ"]:
+    raise SystemExit(3)
+os.write(2, b"first ")
+os.write(1, b"middle ")
+os.write(2, b"last")
+raise SystemExit(37)
+""", encoding="utf-8")
+    for target in ("interp", "native"):
+        result = subprocess.run(
+            [compiler, "run", "--release", "-t", target, program, "--",
+             sys.executable, child, work / "no such program"],
+            cwd=work, env=settings, capture_output=True, timeout=60,
+        )
+        if (result.returncode, result.stdout, result.stderr) != (0, b"", b"first middle last"):
+            raise SystemExit(f"{compiler.name} {target} redirected child: {result}")
+        print(f"PASS {compiler.name} {target} ordered stderr, arguments and child status")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
+    parser.add_argument("--qqc", type=Path)
     parser.add_argument("--std", type=Path)
     args = parser.parse_args()
     settings = dict(os.environ, QQ_NO_CACHE="1")
@@ -50,6 +86,10 @@ def main():
     compiler = args.qq.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
+        if os.name == "posix":
+            verify_redirect(compiler, work, settings)
+            if args.qqc is not None:
+                verify_redirect(seed_copy(work, args.qqc.resolve()), work, settings)
         for method in ("exec", "exec_stderr"):
             src = work / f"{method}.qq"
             out = work / method

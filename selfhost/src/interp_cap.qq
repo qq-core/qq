@@ -1,4 +1,4 @@
-/// Selfhost interpreter host hook for `std/os._capture_proc`.
+/// Interpreter hooks for captured and redirected child output.
 import interp_rt.*
 import std/os
 
@@ -14,11 +14,17 @@ _copy_guest(vm *Vm, s str) (uint, uint) uses alloc mem:
  (gp, gpv)
 
 pkg try_capture(vm *Vm, fid, arg_s, arg_n uint) bool uses alloc mem io:
- if arg_n != 5 || !cgen_proc.is_capture_proc(vm.sm, &vm.sm.fns[fid]): return false
+ redirect=arg_n==3&&bk_util.is_run_proc_stderr(vm.sm,&vm.sm.fns[fid])
+ if !redirect&&(arg_n!=5||!cgen_proc.is_capture_proc(vm.sm,&vm.sm.fns[fid])): return false
  if !req_os(vm) { vm.ret_val = 0; vm.ret_prov = 0; return true }
  ptrs = vm.astack[arg_s]; p0 = interp_borrows.aprov_get(vm, arg_s)
  lens = vm.astack[arg_s + 1]; p1 = interp_borrows.aprov_get(vm, arg_s + 1)
  argc = vm.astack[arg_s + 2]
+ if redirect:
+  result=run_process(vm,ptrs,lens,argc,p0,p1,true)
+  vm.ret_val=result
+  vm.ret_prov=0
+  return true
  max_b = vm.astack[arg_s + 3]
  out_a = vm.astack[arg_s + 4]; p4 = interp_borrows.aprov_get(vm, arg_s + 4)
  _= mem_w(vm, out_a, 40, p4)

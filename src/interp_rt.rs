@@ -223,7 +223,9 @@ impl Vm<'_> {
         })
     }
 
-    pub(crate) fn rt_run_proc(&mut self, ptrs: u64, lens: u64, argc: u64) -> Option<u64> {
+    pub(crate) fn rt_run_proc(&mut self, args: &[u64], redirect: bool) -> Option<u64> {
+        self.require_os()?;
+        let &[ptrs, lens, argc] = args else { return Some(u64::MAX); };
         let n = self.tr(usize::try_from(argc).ok(), 0x20)?;
         if n == 0 { return Some(u64::MAX); }
         let bytes = self.tr(n.checked_mul(8), 0x20)?;
@@ -234,8 +236,20 @@ impl Vm<'_> {
             let (p, l) = (self.read_u64_at(po + i * 8), self.read_u64_at(lo + i * 8));
             cmd_args.push(self.read_string(p, l)?);
         }
-        let Ok(mut child) = Command::new(&cmd_args[0]).args(&cmd_args[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        else { return Some(u64::MAX); };
+        let mut cmd = Command::new(&cmd_args[0]);
+        cmd.args(&cmd_args[1..]);
+        // Merge before the child writes so the two streams keep their original order.
+        let merged = if redirect {
+            let Ok((reader, writer)) = std::io::pipe() else { return Some(u64::MAX); };
+            let Ok(err) = writer.try_clone() else { return Some(u64::MAX); };
+            cmd.stdout(writer).stderr(err);
+            Some(reader)
+        } else {
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+            None
+        };
+        let Ok(mut child) = cmd.spawn() else { return Some(u64::MAX); };
+        drop(cmd); // Release the parent's writers before waiting for EOF.
         let (tx, rx) = std::sync::mpsc::channel();
         let spawn_rd = |is_err: bool, r: Box<dyn Read + Send>, tx: std::sync::mpsc::Sender<(bool, Vec<u8>, bool)>| {
             std::thread::spawn(move || {
@@ -246,6 +260,7 @@ impl Vm<'_> {
             })
         };
         let mut threads = Vec::with_capacity(2);
+        if let Some(r) = merged { threads.push(spawn_rd(true, Box::new(r), tx.clone())); }
         if let Some(r) = child.stdout.take() { threads.push(spawn_rd(false, Box::new(r), tx.clone())); }
         if let Some(r) = child.stderr.take() { threads.push(spawn_rd(true, Box::new(r), tx.clone())); }
         drop(tx);

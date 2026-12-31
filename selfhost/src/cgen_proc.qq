@@ -35,7 +35,7 @@ pkg runtime_needs(sm *Sema,r const *reach.Reach) (bool,bool):
 pkg emit_run_stderr_guard(g *CGen,id uint) uses alloc mem:
  f=g.sm.fns[id]
  if bk_util.is_run_proc_stderr(g.sm,&f):
-  w(g,"#if defined(__APPLE__) || defined(QQ_WIN_LAUNCH)\nreturn qq_run_proc_to(qqv_0,qqv_1,qqv_2,2);\n#endif\n")
+  w(g,"return qq_run_proc_to(qqv_0,qqv_1,qqv_2,2);\n")
 
 pkg emit_chmod_exec(g *CGen) uses alloc mem:
  w(g,"static int64_t qq_chmod_exec(qqt_str s){\n")

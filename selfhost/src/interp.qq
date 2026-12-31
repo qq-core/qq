@@ -77,8 +77,6 @@ _call_finish(vm *Vm,fid,self_v,sret,rs,ocb,op,osa uint,is_tail bool,f const *tys
  if vm.borrows!=0: interp_borrows.exit_fn(vm,op,osa)
 
 call_fn(vm *Vm,fid,self_v,arg_s,arg_n,sret uint,self_prov uint=0) uses alloc mem io sync net:
- if interp_cap.try_capture(vm,fid,arg_s,arg_n): return
- if interp_darwin.try_policy(vm,fid,arg_s,arg_n): return
  if vm.call_depth>=MAX_DEPTH {interp_rt.trap(vm,TRAP_STACK);return}
  vm.call_depth++
  sm=vm.sm
@@ -89,6 +87,9 @@ call_fn(vm *Vm,fid,self_v,arg_s,arg_n,sret uint,self_prov uint=0) uses alloc mem
  otosp=vm.tail_osp;otcb=vm.tail_cb;otok=vm.tail_ok
  is_tc=false
  while true:
+  // Tail calls replace fid and restart here without reentering call_fn.
+  if interp_cap.try_capture(vm,fid,arg_s,arg_n): break
+  if interp_darwin.try_policy(vm,fid,arg_s,arg_n): break
   if test_hooks.is_thread(&sm.fns[fid]) {vm.ret_val=vm.tid;vm.ret_prov=0;break}
   if vm.fn_lay_s[fid]==NO: interp_layout.build_fn_lay(vm,fid)
   if vm.flow!=FL_NONE: break
