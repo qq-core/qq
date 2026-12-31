@@ -23,8 +23,8 @@ def exercise(qq, base):
 base(x uint) uint:
  s=Shape{val=x}
  s.val+1
-offset(x uint) uint: x+3
-apply(f fn(uint) uint,x uint) uint: f(x)
+offset(x uint,enabled bool) uint: if enabled: x+3 else: x
+apply(f fn(uint,bool) uint,x uint) uint: f(x,x!=0)
 pub bump(x uint) uint: apply(offset,base(x))
 """)
     # The executable must see the original bytes, including digits immediately after escaped characters.

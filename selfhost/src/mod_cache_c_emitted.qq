@@ -14,6 +14,10 @@ _builtin(name str) bool:
  (name in "__builtin_expect","__builtin_constant_p","__builtin_memcpy","__builtin_memmove",
   "__builtin_memset","__builtin_memcmp","__builtin_strlen")
 
+_digits(s str) bool:
+ for b in s: if !str.is_digit(b): return false
+ s.len!=0
+
 // The common header digest covers the binding. Allow a plain quoted symbol
 // only on the generated prototype, with no other use of the assembler macro.
 _symbol(line str) bool:
@@ -21,17 +25,23 @@ _symbol(line str) bool:
  if !str.starts_with(decl,"extern ")||str.contains(decl,"QQ_SYM"): return false
  ret,signature=str.split_once(decl[7..]," qqx_") else return false
  id,args=str.split_once(signature,"(") else return false
- if ret.len==0||id.len==0||args.len==0: return false
+ if ret.len==0||!_digits(id)||args.len==0: return false
  for b in ret: if !str.is_alnum(b)&&!(b in ' ','*'): return false
- for b in id: if !str.is_digit(b): return false
  for b in args: if !str.is_alnum(b)&&!(b in ' ','*',','): return false
  if tail.len<=3||!str.ends_with(tail,"\");")||!str.is_alpha(tail[0]): return false
  for b in tail[1..tail.len-3]: if !str.is_alnum(b): return false
  true
 
-_line(line str) bool:
+_assembly(line str) bool:
  if line in "#define QQ_SYM(s) __asm__(\"_\" s)","#define QQ_SYM(s) __asm__(s)": return true
- if str.contains(line,"asm")||!_directive(line): return false
+ // Clang's Boolean entry guard has an empty template and one numbered local.
+ tail=str.strip_prefix_opt(line,r#"__asm__("" : "+r"(qqv_"#) else return false
+ id=str.strip_suffix_opt(tail,"));") else return false
+ _digits(id)
+
+_line(line str) bool:
+ if str.contains(line,"asm"): return _assembly(line)
+ if !_directive(line): return false
  if str.contains(line,"QQ_SYM")&&!_symbol(line): return false
  i=0
  while i<line.len:
