@@ -9,6 +9,7 @@ import mir2/signatures: Signatures,SHARED,MUTABLE,BY_VALUE
 import mir2/verify
 import mir2/regalloc
 import mir_bridge: Body
+import mirv2_x64_record_flow
 import mirv2_x64_record_inputs
 import x64_asm.*
 
@@ -127,21 +128,6 @@ Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,id,site uint) ?ui
 
 struct Branch: cc,finish,reg,bits uint,tested ?Address
 
-_condition(m const *ir.Mir,b ir.Block,prior uint) uint:
- if b.term.value<b.first||b.term.value>=b.end||b.term.value+1!=b.end: return NO
- v=m.code[b.term.value]
- if v.op==ir.LOAD&&v.ty==types.BOOL&&m.code[v.x].op==ir.PLACE_FIELD:
-  t=m.blocks[0].term
-  if t.yes.count==0&&t.no.count==0: return NO
-  // A two-term chain can return the last byte directly.
-  if b.first!=0&&m.blocks.len==3: return NO
-  // Comparing a byte to zero clears carry. Keep the shared condition
-  // when an earlier unsigned comparison can also take the short edge.
-  return if prior==CC_A: CC_A else: CC_NE
- if !(v.op in ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE): return NO
- cond=mirv2_x64_emit.condition(v.op,types.signed(m.code[v.x].ty)) else: return NO
- cond
-
 _same(a,b Address) bool: a.base==b.base&&a.disp==b.disp&&a.ty==b.ty
 
 // Reuse a compared word only when the return reads that exact
@@ -190,12 +176,21 @@ _mem_cmp(a *Asm,addr Address,operand uint,sz byte) uses alloc:
  cmp=XInsn{kind=XI_CMP_M r1=addr.base as byte r2=operand as byte =sz aux=addr.disp as int}
  xinsn_emit(&a.code,&cmp,0)
 
+// Both operands have the same checked type. Comparing at the field
+// width preserves signed and unsigned conditions without a second load.
+_cmp_field(a *Asm,addr Address,reg,width uint) uses alloc:
+ if width==2: a.u8(0x66)
+ if width==1&&reg>=4&&reg<8&&addr.base<8: a.u8(0x40)
+ else: x64_fp.xrex(a,width==8,reg,0,addr.base)
+ a.u8(if width==1: 0x3a else: 0x3b)
+ x64_fp.xmem(a,reg,addr.base,addr.disp as int)
+
 Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,b ir.Block,branch *Branch) bool uses alloc:
  fold=mirv2_x64_record_inputs.empty()
  if b.first==0:
   fold=mirv2_x64_record_inputs.prepare(a,m,inputs[..]) else: return false
- cc=_condition(m,b,branch.cc)
+ cc=mirv2_x64_record_flow.condition(m,b,branch.cc)
  field_test=if cc!=NO: _field_test(m,b) else: b.end
  // Only a fallthrough between direct field tests can retain a literal.
  // Any emitted prefix may have reused its register.
@@ -266,7 +261,7 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     if x==RAX&&ty==m.result&&rhs.op==ir.LIT&&v.x+2==id&&v.y+1==id&&m.code[v.x].op==ir.LOAD:
      branch.tested=places[m.code[v.x].x]
     if addr=rhs_field:
-     _mem_cmp(a,addr,x,1)
+     _cmp_field(a,addr,x,_width(ty))
     elif rhs.op==ir.LIT&&rhs.x==0: a.test_(x,x)
     elif rhs.op==ir.LIT&&mirv2_native_ssa.word_type(ty)&&x64_opt.fits_i32(rhs.x): a.cmp_i(x,rhs.x as int)
     else:
@@ -287,10 +282,10 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if v.op==ir.LOAD:
    if !types.integer_or_bool(v.ty): return false
    addr=places[v.x]
-   // The final comparison consumes this word immediately. No edge keeps it.
-   if cc!=NO&&id+2==b.end&&v.ty in types.U64,types.I64:
+   // The final comparison consumes this field immediately. No edge keeps it.
+   if cc!=NO&&id+2==b.end:
     next=m.code[id+1]
-    if next.y==id&&next.x!=id:
+    if next.y==id&&next.x!=id&&m.code[next.x].ty==v.ty:
      rhs_field=addr
      continue
    if previous!=NO&&_same(addr,places[previous]):
@@ -335,24 +330,6 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  a.ret_()
  !a.overflow
 
-// Each short edge passes the tested value to the next join. The join only
-// branches on that parameter, or returns it at the end of the chain.
-_short(m const *ir.Mir,src uint,truth bool) ?ir.Block:
- t=m.blocks[src].term
- early=if truth: t.yes else: t.no
- next=if truth: t.no else: t.yes
- if early.count!=1||next.count!=0||early.target!=src+2||next.target!=src+1: return none
- if m.args[early.first]!=t.value: return none
- join=m.blocks[early.target]
- kind=if early.target+1==m.blocks.len: ir.RET else: ir.BRANCH
- if join.params!=1||join.end!=join.first+1||join.term.kind!=kind||join.term.value!=join.first: return none
- b=m.blocks[next.target]
- if b.params!=0||b.term.kind!=ir.JUMP: return none
- edge=b.term.yes
- if edge.target!=early.target||edge.count!=1: return none
- b.term=ir.Term{=kind value=m.args[edge.first]}
- b
-
 // Matching comparisons share one SETcc. Every taken edge reaches it with
 // the flags from its own comparison and skips all remaining field accesses.
 Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
@@ -363,8 +340,8 @@ Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  n=m.blocks.len/2
  if n>marks.len: return false
  for i..n:
-  tail=_short(m,i*2,truth) else: return false
-  if _condition(m,tail,branch.cc)!=branch.cc:
+  tail=mirv2_x64_record_flow.short(m,i*2,truth) else: return false
+  if mirv2_x64_record_flow.condition(m,tail,branch.cc)!=branch.cc:
    if n!=1: return false
    a.jcc_rel8(branch.cc^(truth as uint),0)
    mark=a.pos()
@@ -376,17 +353,47 @@ Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   a.jcc_rel8(branch.cc^((!truth) as uint),0)
   marks[i]=a.pos()
   if !_block(sm,fid,m,a,plan,places,tail,branch): return false
+ mirv2_x64_record_flow.finish(a,marks[..n],branch.finish)
+
+Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
+ places []Address,branch *Branch,mask uint) bool uses alloc:
+ marks uint[22]
+ n=m.blocks.len/3
+ if n>marks.len: return false
+ // Keep the path from the leading guards to the first ordering test straight.
+ guards=ctz(mask)
  for i..n:
-  mark=marks[i]
-  if branch.finish<mark||branch.finish-mark>127: return false
-  a.code[mark-1]=(branch.finish-mark) as byte
- true
+  if i<guards||mask&(1<<i)!=0:
+   a.jcc_rel8(if i<guards: branch.cc else: CC_NE,0)
+   marks[i]=a.pos()
+  else:
+   a.jcc_rel8(branch.cc^1,0)
+   skip=a.pos()
+   branch.reg=NO
+   if !_block(sm,fid,m,a,plan,places,m.blocks[3*i+1],branch): return false
+   if !mirv2_x64_record_flow.finish(a,[skip],a.pos()): return false
+  branch.reg=NO
+  if !_block(sm,fid,m,a,plan,places,m.blocks[3*i+3],branch): return false
+ if !mirv2_x64_record_flow.finish(a,marks[guards..n],branch.finish): return false
+ // Place each outer return after every branch inside its span is final.
+ while guards!=0:
+  guards--
+  taken=a.pos()
+  branch.reg=NO
+  if !_block(sm,fid,m,a,plan,places,m.blocks[3*guards+1],branch): return false
+  if !mirv2_x64_record_flow.finish_guard(a,marks[guards],taken): return false
+ !a.overflow
 
 Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
  mask=_bank(table.entries[fid].params.count)
  file=regalloc.RegisterFile{gp=regalloc.Bank{regs=mask}}
  use plan=regalloc.scalar_homes(m,file,&layouts) else: return false
- if plan.words!=0||plan.saves.len!=0: return false
+ if plan.saves.len!=0: return false
+ // Entry values stay in reserved argument registers. A later temporary
+ // can reuse the same stack slot, so check every other definition.
+ if plan.words!=0:
+  for id in m.blocks[0].params..m.code.len:
+   if plan.home_at(id,id).kind==.stack: return false
  use places=vec.filled(m.code.len,Address{})
  branch=Branch{reg=NO}
  if !_block(sm,fid,m,a,&plan,places[..],m.blocks[0],&branch): return false
@@ -395,9 +402,12 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
  t=m.blocks[0].term
  if t.yes.count!=0||t.no.count!=0:
   return _chain(sm,fid,m,a,&plan,places[..],&branch)
+ mask_order=mirv2_x64_record_flow.ordering(m)
+ if mask_order!=0: return _order(sm,fid,m,a,&plan,places[..],&branch,mask_order)
+ if m.blocks.len>4: return false
  branch.reg=NO
- yes=_arm(m,t.yes.target) else: return false
- no=_arm(m,t.no.target) else: return false
+ yes=mirv2_x64_record_flow.arm(m,t.yes.target) else: return false
+ no=mirv2_x64_record_flow.arm(m,t.no.target) else: return false
  // Keep the short arm first even when the other arm exceeds the branch range.
  shared=false
  if tested=branch.tested:
@@ -414,20 +424,6 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
  if span>127: return false
  a.code[skip-1]=span as byte
  shared||_block(sm,fid,m,a,&plan,places[..],no,&branch)
-
-// A statement with an early return can leave one empty fallthrough block.
-_arm(m const *ir.Mir,target uint) ?ir.Block:
- b=m.blocks[target]
- if b.term.kind==ir.JUMP&&b.first==b.end: b=m.blocks[b.term.yes.target]
- if b.params==0&&b.term.kind==ir.RET: b else: none
-
-_leaf(m const *ir.Mir) bool:
- if m.calls.len!=0||m.fallible||m.places.len==0: return false
- t=m.blocks[0].term
- if m.blocks.len==1: return t.kind==ir.RET
- if m.blocks.len<3: return false
- if m.blocks.len>4&&(m.blocks.len>65||(t.yes.count==0&&t.no.count==0)): return false
- t.kind==ir.BRANCH&&t.yes.target!=t.no.target&&t.yes.target!=0&&t.no.target!=0
 
 // Scalar parameters are dense in the entry block. Borrowed records still
 // take an ABI register even though the value list omits them.
@@ -465,7 +461,7 @@ pkg Records.select(sm *Sema,fid uint,text str) ?Body uses alloc mem:
  layouts.begin_body()
  use m=ir.Mir{}
  if !mirv2_bridge.lower_body(sm,fid,&table,&m,&layouts): return none
- if !_leaf(&m): return none
+ if !mirv2_x64_record_flow.leaf(&m): return none
  if verify.check_body(&m,&table,fid,&layouts)!=none: return none
  if !_inputs(sm,fid,&m): return none
  use a=Asm{}

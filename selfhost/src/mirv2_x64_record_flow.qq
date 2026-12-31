@@ -1,0 +1,147 @@
+/// Control flow for verified record leaves.
+import ast: NO
+import mir2/ir
+import mir2/types
+import x64_asm.*
+
+pkg condition(m const *ir.Mir,b ir.Block,prior uint) uint:
+ if b.term.value<b.first||b.term.value>=b.end||b.term.value+1!=b.end: return NO
+ v=m.code[b.term.value]
+ if v.op==ir.LOAD&&v.ty==types.BOOL&&m.code[v.x].op==ir.PLACE_FIELD:
+  t=m.blocks[0].term
+  if t.yes.count==0&&t.no.count==0: return NO
+  // A two-term chain can return the last byte directly.
+  if b.first!=0&&m.blocks.len==3: return NO
+  // Comparing a byte to zero clears carry. Keep the shared condition
+  // when an earlier unsigned comparison can also take the short edge.
+  return if prior==CC_A: CC_A else: CC_NE
+ if !(v.op in ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE): return NO
+ cond=mirv2_x64_emit.condition(v.op,types.signed(m.code[v.x].ty)) else: return NO
+ cond
+
+// Each short edge passes the tested value to the next join. The join only
+// branches on that parameter, or returns it at the end of the chain.
+pkg short(m const *ir.Mir,src uint,truth bool) ?ir.Block:
+ t=m.blocks[src].term
+ early=if truth: t.yes else: t.no
+ next=if truth: t.no else: t.yes
+ if early.count!=1||next.count!=0||early.target!=src+2||next.target!=src+1: return none
+ if m.args[early.first]!=t.value: return none
+ join=m.blocks[early.target]
+ kind=if early.target+1==m.blocks.len: ir.RET else: ir.BRANCH
+ if join.params!=1||join.end!=join.first+1||join.term.kind!=kind||join.term.value!=join.first: return none
+ b=m.blocks[next.target]
+ if b.params!=0||b.term.kind!=ir.JUMP: return none
+ edge=b.term.yes
+ if edge.target!=early.target||edge.count!=1: return none
+ b.term=ir.Term{=kind value=m.args[edge.first]}
+ b
+
+// A statement with an early return can leave one empty fallthrough block.
+pkg arm(m const *ir.Mir,target uint) ?ir.Block:
+ b=m.blocks[target]
+ if b.term.kind==ir.JUMP&&b.first==b.end: b=m.blocks[b.term.yes.target]
+ if b.params==0&&b.term.kind==ir.RET: b else: none
+
+pkg leaf(m const *ir.Mir) bool:
+ if m.calls.len!=0||m.fallible||m.places.len==0: return false
+ t=m.blocks[0].term
+ if m.blocks.len==1: return t.kind==ir.RET
+ if m.blocks.len<3: return false
+ if m.blocks.len>65: return false
+ t.kind==ir.BRANCH&&t.yes.target!=t.no.target&&t.yes.target!=0&&t.no.target!=0
+
+// These are two complete field paths, with no intervening store or
+// computation. Source field ordinals identify each step from the formal.
+_path(m const *ir.Mir,first,last uint) bool:
+ if last<first+2||m.code[first].op!=ir.PLACE_ARG: return false
+ load=m.code[last]
+ if load.op!=ir.LOAD||load.x+1!=last: return false
+ for j in first+1..last:
+  p=m.code[j]
+  if p.op!=ir.PLACE_FIELD||m.places[p.x].base+1!=j: return false
+ true
+
+_pair(m const *ir.Mir,b ir.Block) bool:
+ if b.term.value<b.first||b.term.value+1!=b.end: return false
+ v=m.code[b.term.value]
+ v.y+1==b.term.value&&_path(m,b.first,v.x)&&_path(m,v.x+1,v.y)
+
+_same(m const *ir.Mir,x,y uint) bool:
+ i=x
+ j=y
+ while i!=0&&j!=0:
+  i--
+  j--
+  a=m.code[i]
+  b=m.code[j]
+  if a.op!=b.op: return false
+  p=m.places[a.x]
+  q=m.places[b.x]
+  if p.root!=q.root||p.ty!=q.ty: return false
+  if a.op==ir.PLACE_ARG: return true
+  if p.item!=q.item: return false
+ false
+
+// Each early return leaves one empty jump to the next test. Only a
+// comparison of the same operands in the same order can use its flags.
+// Keep ordinary guards on their own taken path.
+pkg ordering(m const *ir.Mir) uint:
+ if m.result!=types.BOOL||m.blocks.len%3!=1: return 0
+ last=m.blocks[m.blocks.len-1]
+ if last.params!=0||last.term.kind!=ir.RET: return 0
+ cc=condition(m,last,NO)
+ if cc==NO||!(m.code[last.term.value].op in ir.LT,ir.LE,ir.GT,ir.GE): return 0
+ mask=0
+ for i..m.blocks.len/3:
+  at=i*3
+  b=m.blocks[at]
+  yes=m.blocks[at+1]
+  skip=m.blocks[at+2]
+  t=b.term
+  // Entry parameters and their checked bindings precede the first test.
+  if at==0: b.first+=b.params*3
+  elif b.params!=0: return 0
+  if t.kind!=ir.BRANCH||t.yes.target!=at+1||t.no.target!=at+2: return 0
+  if yes.params!=0||yes.term.kind!=ir.RET||skip.first!=skip.end: return 0
+  if skip.term.kind!=ir.JUMP||skip.term.yes.target!=at+3: return 0
+  if m.code[t.value].op!=ir.NE||condition(m,yes,NO)!=cc: continue
+  if !_pair(m,b)||!_pair(m,yes): continue
+  a=m.code[t.value]
+  r=m.code[yes.term.value]
+  if _same(m,a.x,r.x)&&_same(m,a.y,r.y): mask|=1<<i
+ mask
+
+// All marked branches target the same instruction. The long ones come
+// first, so widening them leaves every short displacement unchanged.
+pkg finish(a *Asm,marks const []uint,end uint) bool uses alloc:
+ growth=0
+ for mark in marks:
+  if mark==0: continue
+  if mark>end: return false
+  if end-mark>127: growth+=4
+  else: a.code[mark-1]=(end-mark) as byte
+ if growth==0: return !a.overflow
+ use original=a.code.take()
+ first=0
+ for mark in marks:
+  if mark==0||end-mark<=127: continue
+  a.code.push(original.as_str()[first..mark-2])
+  cc=original[mark-2]&15
+  a.jcc_pos(cc as uint,end+growth)
+  first=mark
+ a.code.push(original.as_str()[first..])
+ !a.overflow
+
+// Both regions return. If the fallthrough is long, put a short return
+// first instead. Every inner jump moves together with its destination.
+pkg finish_guard(a *Asm,mark,taken uint) bool uses alloc:
+ if a.overflow||mark<2||mark>taken||taken>a.pos(): return false
+ if taken-mark<=127||a.pos()-taken>127: return finish(a,[mark],taken)
+ use code=a.code.take()
+ a.code.push(code.as_str()[..mark])
+ a.code[mark-2]^=1
+ a.code[mark-1]=(code.len-taken) as byte
+ a.code.push(code.as_str()[taken..])
+ a.code.push(code.as_str()[mark..taken])
+ !a.overflow

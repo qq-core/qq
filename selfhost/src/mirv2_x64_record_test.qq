@@ -442,3 +442,53 @@ main() uses io:
  use m=mirv2_bridge_fixture.lower(&sm,id,&r.table,&r.layouts)
  assert(m.places.len!=0)
  assert(r.select(&sm,id,"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP")==none)
+
+test "MirV2 reuses unequal field comparisons after a separate Boolean guard":
+ src=r#"struct Item: id,ordinal uint,formal bool
+before(a,b const *Item) bool:
+ if a.formal!=b.formal: return b.formal
+ if a.id!=b.id: return a.id<b.id
+ a.ordinal<b.ordinal
+main() uses io:
+ a=Item{id=1 ordinal=3}
+ b=Item{id=arg(1).len ordinal=arg(2).len formal=arg(3).len!=0}
+ f fn(const *Item,const *Item) bool=before
+ print_u(f(&a,&b) as uint)
+"#
+ _check_order(src,"\x3a\x46\x10\x75\x17\x48\x8b\x07\x48\x3b\x06\x75\x08\x48\x8b\x47\x08\x48\x3b\x46\x08\x0f\x92\xc0")
+
+test "MirV2 keeps the early ordering result across a long field update":
+ use src=str.buf_new()
+ src.push(r"struct Row: pad uint[16],x,y uint,tag i8,rank u16,step i32,last i16
+before(a *Row,b const *Row,limit i8,rank u16,step i32,last i16) bool:
+ if limit<a.tag: return false
+ if rank>b.rank: return true
+ if step<a.step: return false
+ if last<b.last: return true
+ if a.y==0: return true
+ if a.x!=b.x: return a.x<b.x
+")
+ for i..8: src.push(" a.y+=b.y\n")
+ src.push(r" a.y<b.y
+main() uses io:
+ a=Row{x=3 y=7}
+ b=Row{x=arg(1).len y=11}
+ f fn(*Row,const *Row,i8,u16,i32,i16) bool=before
+ print_u(f(&a,&b,arg(2).len as i8,0,1,2) as uint)
+ print_u(a.y)
+")
+ // The guard skips a short return. The unequal edge crosses all eight stores.
+ expect="\x75\x06\xb8\x01\x00\x00\x00\xc3\x48\x8b\x87\x80\x00\x00\x00\x48\x3b\x86\x80\x00\x00\x00\x0f\x85"
+ _check_order(src.as_str(),expect)
+
+_check_order(src,expected str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="order.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.contains(code,expected))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
