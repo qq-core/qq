@@ -57,29 +57,57 @@ pkg scan_inner(src str,p uint,wide bool) uint:
 pkg unescape_inner(src str,p0 uint,quoted bool,out *str.Buf) uint uses alloc:
  out_saved=out.len
  p=p0;n=src.len
- run=p;has_hi=false
- trust:
-  ptr=src.ptr as const *byte
-  while p<n:
-   if ptr[p]!='\\': p=scan_inner(src,p,has_hi)
-   if p>=n: break
-   c=ptr[p]
-   if c<0x20 {out.truncate(out_saved);return 0}
-   if c>=0x80 {has_hi=true;p++;continue}
-   if p>run:
-    chunk=src[run..p]
-    if has_hi&&!str.is_utf8(chunk) {out.truncate(out_saved);return 0}
+ while true:
+  if p>=n:
+   if !quoted: return n+1
+   break
+  if src[p]!='\\':
+   start=p;high=0
+   if n>=8:
+    // With w&m zero, w&(m-1) keeps high bits before the first stop, or all if m is zero.
+    m=0
+    while p<=n-8:
+     w=scan.u64_at(src,p)
+     m=jx.ascii_marks(w)
+     if m!=0:
+      m&=~w
+      high|=w&(m-1)
+      if m!=0: break
+     p+=8
+    if m!=0: p+=ctz(m)>>3
+    elif p<n:
+     // The shifted tail is zero-padded, so its first stop is at or before EOF.
+     w=jx.pair_window(src,p)
+     m=jx.str_marks(w)
+     high|=w&(m-1)
+     p+=ctz(m)>>3
+   else:
+    while p<n:
+     c=src[p]
+     // XOR 2 keeps controls below 32 and maps the quote to 32.
+     if (c^2)<=32||c=='\\': break
+     high|=c as uint;p++
+   at_quote=false
+   if p>=n:
+    if quoted||p!=n: break
+   else:
+    c=src[p]
+    if c<32: break
+    at_quote=c=='"'
+   if p>start:
+    chunk=src[start..p]
+    if (high&_SWAR_HIGH)!=0&&!str.is_utf8(chunk): break
     out.push(chunk)
-   if c=='"' {if quoted {return p+1};out.truncate(out_saved);return 0}
-   cp=escape(src,p+1) else {out.truncate(out_saved);return 0}
-   if cp<128: out.push_byte(cp as byte) else: unicode.push(out,cp) !_: {out.truncate(out_saved);return 0}
-   p+=esc_len(ptr[p+1],cp);run=p;has_hi=false
- if !quoted:
-  if n>run:
-   chunk=src[run..n]
-   if has_hi&&!str.is_utf8(chunk) {out.truncate(out_saved);return 0}
-   out.push(chunk)
-  return n+1
+   if p>=n: return n+1
+   if at_quote:
+    if quoted: return p+1
+    break
+  next=p+1
+  if next>=n: break
+  tag=src[next]
+  cp=escape(src,next) else break
+  p+=esc_len(tag,cp)
+  if cp<128: out.push_byte(cp as byte) else: unicode.push(out,cp) !_: break
  out.truncate(out_saved);0
 
 pkg skip_str_tail(src str,p uint) uint:

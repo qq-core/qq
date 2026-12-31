@@ -84,6 +84,12 @@ def check(qq, seed, cwd, *, seed_checks_only=False):
 
     from safety_report_sites import check_sites
     check_sites(report, run, dep, MEM)
+    # The shared JSON decoder uses checked input reads. Buffer growth and UTF-8 validation have separate helpers.
+    d = report('import std/json\nimport std/str\nmain() uint uses alloc:\n'
+               ' b=str.buf_new()\n json.unescape_str("day\\\\tshift",&b) !badjson: return 1\n 0\n')
+    for site in d["reachable_trust_sites"]:
+        if site["fn"].startswith(("json.", "_json_scan.", "json_ext.")):
+            raise AssertionError(f"unexpected JSON trust site {site['fn']}")
     # Empty map constructors and their cleanup use the same storage primitives.
     d = report('import std/map\nmain() uses alloc:\n'
                ' _=map.str_new_keyed(1,2)\n _=map.u64_new_fast()\n _=map.u64_new_keyed(1,2)\n'
