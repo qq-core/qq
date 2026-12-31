@@ -3,12 +3,10 @@
 import ast.*; import cexpr.*; import tys.*
 inst_fn_c(fc *chk.FnCtx, tmi uint, nm str, targs Vec<uint>, fi, ln, col uint) uint uses alloc mem io:
  mono.check_priv(fc.sm,fc.module,tmi,nm,fi,ln,col,fc.report)
- os = fc.sm.ctx.silent; if fc.in_fp { fc.sm.ctx.silent = fc.old_sil }
- r = mono.inst_fn(fc.sm, tmi, nm, targs, fi, ln, col, fc.report); fc.sm.ctx.silent = os; r
+ mono.inst_fn(fc.sm,tmi,nm,targs,fi,ln,col,fc.report,fc.in_fp&&!fc.old_sil)
 
 lookup_method_c(fc *chk.FnCtx, sid uint, nm str, targs Vec<uint>, fi, ln, col uint,tmpl uint=NO) uint uses alloc mem io:
- os = fc.sm.ctx.silent; if fc.in_fp { fc.sm.ctx.silent = fc.old_sil }
- r = mono.lookup_method(fc.sm, sid, nm, targs, fi, ln, col, fc.report,tmpl); fc.sm.ctx.silent = os; r
+ mono.lookup_method(fc.sm,sid,nm,targs,fi,ln,col,fc.report,tmpl,fc.in_fp&&!fc.old_sil)
 
 _callable_field(sm const *Sema,ty uint) bool:
  (sm.tys[ty].kind in K_FNPTR,K_CLOSURE) || owned.is_closure(sm,ty)

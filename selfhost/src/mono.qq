@@ -320,11 +320,13 @@ _fill_param(sm *Sema,dst,src,ty,def_e uint,origin word):
  sm.fparams[dst]=FnParam{=name=p.name ty def_e use_fields=p.use_fields has_def=def_e!=NO origin}
 
 build_fn(sm *Sema,mi,recv uint,nm str,fdid,ss,sn uint,is_mono bool,validate_alias bool=true,
- probe bool=false) uint uses alloc mem io:
+ probe bool=false,report_sig bool=false) uint uses alloc mem io:
  fd=sm.ctx.fndecls[fdid]
  private=fd.is_pkg||pool.is_priv(fd.name)||(fd.recv.len>0&&sm.ctx.mods[mi].pkg_item(sm.ctx,fd.recv))
- old=sm.probe_named_types;sm.probe_named_types=probe
- defer {sm.probe_named_types=old}
+ // Inference can replay a rejected call, but a cached signature is built only once.
+ old=sm.probe_named_types;sm.probe_named_types=probe;quiet=sm.ctx.silent
+ if report_sig: sm.ctx.silent=false
+ defer {sm.probe_named_types=old;sm.ctx.silent=quiet}
  // Resolving OwnedFn can append the parameters of its dispatch method.
  ps=sm.fparams.len
  sm.fparams.grow_fill(ps+fd.par_n,FnParam{})
@@ -372,7 +374,8 @@ build_fn(sm *Sema,mi,recv uint,nm str,fdid,ss,sn uint,is_mono bool,validate_alia
  elif is_mono: coll.validate_fn_defaults(sm,fid)
  fid
 
-inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool) uint uses alloc mem io:
+inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool,
+ report_sig bool=false) uint uses alloc mem io:
  use args=args_in
  mk=_mono_key(sm,tmi,nm,args[..])
  if fid=sm.mono_f.get(mk): return fid
@@ -394,7 +397,7 @@ inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool) uint
  ss=push_subst(sm,fd.tp_s,args[..])
  probe=infer_unify.provisional_specialization(sm,ss,fd.tp_n)
  validate_alias=!probe&&sm.gfns[tidx].claim_alias();sm.mono_depth++
- fid=build_fn(sm,tmi,NO,mnm,dl.a,ss,fd.tp_n,true,validate_alias,probe)
+ fid=build_fn(sm,tmi,NO,mnm,dl.a,ss,fd.tp_n,true,validate_alias,probe,report_sig)
  sm.fn_mdepth.set(fid,sm.mono_depth)
  sm.set_inst(fid,fi,ln,col)
  sm.mono_depth--
@@ -421,7 +424,7 @@ pkg bind_receiver(sm *Sema,orig_s,orig_n,ts,tn uint) uses alloc:
   _fill_subst(sm,start+i,ts+i,ty)
 
 lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep bool,
- tmpl uint=NO) uint uses alloc mem io:
+ tmpl uint=NO,report_sig bool=false) uint uses alloc mem io:
  use extra=extra_in
  is_empty=extra.len==0;sm.mono_limit_hit=false
  if is_empty:
@@ -461,7 +464,7 @@ lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep 
  _=push_subst(sm,fd.tp_s,extra[..])
  probe=infer_unify.provisional_specialization(sm,ss,sn)
  validate_alias=!probe&&sm.gmethods[tidx].claim_alias();sm.mono_depth++
- fid=build_fn(sm,tmi,sid,mnm,dl.a,ss,sn,true,validate_alias,probe)
+ fid=build_fn(sm,tmi,sid,mnm,dl.a,ss,sn,true,validate_alias,probe,report_sig)
  sm.fn_mdepth.set(fid,sm.mono_depth)
  sm.set_inst(fid,fi,ln,col)
  sm.mono_depth--

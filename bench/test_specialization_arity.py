@@ -82,6 +82,10 @@ def main():
             check(compiler, work, "correct_arity", CONTROL)
             check(compiler, work, "receiver_only_iterator", "struct Iter<T>: value T\nIter<T>.next() ?T: none\n"
                   + ITERATOR.replace("Iter{", "Iter<uint>{"))
+            for name, receiver, call in (("call", "", ""), ("method", "Box.", "Box{1}.")):
+                check(compiler, work, "mixed_" + name,
+                      f"struct Box: n uint\n{receiver}read<T>(x uint) uint: x\nmain(): _={call}read<int,bool>(missing)\n",
+                      (arity("read", 1, 2), ("E108", "undefined identifier 'missing'")))
             for name, source, expected in mismatches():
                 check(compiler, work, name, source, (expected,))
         check(args.qqc.resolve(), work, "bare_struct_method",
