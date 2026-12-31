@@ -295,8 +295,8 @@ emit_copy(g *XGen, src, n uint, keep_args bool = false) uses alloc:
    for i..4: x64_fp.st_s_mem(&g.a, true, R10, (i * 8) as int, i)
    g.a.store(R10, 32, RCX, 8); if n == 48: g.a.store(R10, 40, RDX, 8)
    return
- if n >= 16 && (n <= 32 || (n <= 64 && (g.loops.len > 0 || g.is_lf))) && src != RBP { x64_vec.emit_copy_sse2(&g.a, src, n); return }
  if n < 16 {x64_vec.emit_copy_small(&g.a,src,n);return}
+ if n<=64&&src!=RBP&&(n<=48||n&7==0||g.is_lf||g.loops.len>0) {x64_vec.emit_copy_sse2(&g.a,src,n);return}
  g.a.mov_rr(R11, src); g.a.mov_ri64(RCX, n); call_rt(g, RT_MEMMOVE)
 
 _zero_small(a *Asm,base uint,disp int,n uint) uses alloc:

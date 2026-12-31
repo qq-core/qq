@@ -40,6 +40,7 @@ check(a const []byte, dst, src, n uint):
   origin = if i >= dst && i < dst + n: i - dst + src else: i
   assert(a[i] == initial(origin))
 """
+INLINE_RECORDS = {33: True, 48: True, 49: False, 56: True, 57: False, 64: True, 65: False}
 WIDTHS = {1: "1", 15: "15", 31: "NamedWidth", 32: "32", 33: "33"}
 
 
@@ -52,6 +53,17 @@ def source() -> str:
         f" reset(a[..]); trust {{ copy_{n}(a.ptr + {dst}, a.ptr + {src}) }}; check(a[..], {dst}, {src}, {n})"
         for n in WIDTHS for dst, src in ((7, 3), (3, 7), (3, 3))
     ]
+    for n in INLINE_RECORDS:
+        helpers.append(f"""
+struct Row{n}: data byte[{n}]
+record_{n}(dst *byte, src const *byte, st *Order):
+ off = stamp(st, 1)
+ trust: store((dst + off) as *Row{n}, load(src as const *Row{n}))
+""")
+        for dst, src in ((7, 3), (3, 7)):
+            calls.append(f""" reset(a[..])
+ trust: record_{n}(a.ptr + {dst - 1}, a.ptr + {src}, &order)
+ check(a[..], {dst}, {src}, {n})""")
     return "\n".join((PROGRAM, *helpers, """
 main():
  a byte[80]
@@ -91,7 +103,11 @@ def main() -> int:
             calls = len(re.findall(r"\bcallq?\b", functions[name]))
             if calls != count:
                 raise AssertionError(f"{name} emitted {calls} calls, expected {count}")
-        print("PASS small fixed copies inline and other counts keep the runtime call")
+        for n, inline in INLINE_RECORDS.items():
+            body = functions[f"record_{n}"]
+            if ("<__qq_rt_memmove>" not in body) != inline:
+                raise AssertionError(f"unexpected record copy at {n} bytes:\n{body}")
+        print("PASS inline limits for fixed byte counts and record transfers")
     return 0
 
 
