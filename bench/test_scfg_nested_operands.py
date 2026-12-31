@@ -148,6 +148,10 @@ def expected_trace(name, signature):
     mutation = dict(binding, col=end)
     row.update(binding=binding, mutation=mutation)
     if name != "rows_mixed":
+        # Only the paired trace identifies which two operands need separate storage.
+        if row.get("help") != "use separate storage, or finish the mutation before borrowing the value":
+            raise AssertionError((name, row))
+        row["help"] = "use separate storage for the two operands, or copy the data you need before the mutable borrow"
         row["timeline"] = [dict(binding, kind="borrow_origin"), dict(mutation, kind="conflict_op")]
         if name == "field_mixed":
             row["timeline"].insert(0, dict(binding, line=7, col=5, kind="owner_created"))
