@@ -47,6 +47,34 @@ main(): probe()
             require(row["msg"].encode() in run(binary, wd, NAME, *flags).stderr, binary, row)
 
 
+def cleanup_hold(binary, wd):
+    holder = "struct Holder: data str\nHolder.close(): _=data.len\n"
+    source = holder + 'run() uses alloc:\n b=str.buf_from("hi")\n'
+    note = "if cleanup can run before the change, move this binding and its uses into a helper"
+    for binding, tail, implicit in (
+        ("h", "", True),
+        ("use h", "", False),
+        ("h", " defer h.close()\n", False),
+    ):
+        path = wd / NAME
+        path.write_text(source + " " + binding + '=Holder{b.as_str()}\n' + tail + ' b.push("!")\n', encoding="utf-8")
+        row, = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+        require(row["code"] == "E130" and (note in row["msg"]) == implicit, row)
+        require(row["msg"].encode() in run(binary, wd, NAME).stderr and "suggest" not in row, row)
+        if implicit:
+            require(row["timeline"] == events((END, 6, 2), (CONFLICT, 5, 2)), row)
+    path.write_text(holder + """size(b const *str.Buf) uint:
+ h=Holder{b.as_str()}
+ h.data.len
+run() uses alloc:
+ b=str.buf_from("hi")
+ n=size(&b)
+ b.push("!")
+ _=n
+""", encoding="utf-8")
+    run(binary, wd, NAME, status=0)
+
+
 def continue_site(binary, wd):
     # Two continue paths and fallthrough all invalidate the same view.
     (wd / NAME).write_text("""import std/vec
@@ -69,6 +97,7 @@ f() uint uses alloc:
 
 
 def check(binary, wd):
+    cleanup_hold(binary, wd)
     continue_site(binary, wd)
     borrowed_cleanup(binary, wd)
     (wd / NAME).write_text(SOURCE, encoding="utf-8")

@@ -139,6 +139,10 @@ pkg result_view(sc *SCtx,snap *RetSnap,inv Invalidation,view uint) uses alloc me
   msg=sc.sm.ctx.sp.take(&wording)
  emit_e130(sc,snap.eid|(1<<28),snap.fi,snap.ln,snap.col,msg,inv.mutation,view,origin=site,reason="owner declared here")
 
+pkg later_mutation(st const *State,vid uint,m,at SourceLoc) bool:
+ if vid>=st.live.len||st.live[vid]!=0||m.line==0||m.file!=at.file: return false
+ m.line>at.line||m.line==at.line&&m.col>at.col
+
 // Check both bindings in one block. The holder need not have borrowed
 // anything when it was declared.
 pkg local_cleanup_order(sc *SCtx,st *State,vid,cid uint,inv Invalidation,at SourceLoc) bool uses alloc mem io:

@@ -241,22 +241,33 @@ pkg stale_use_msg(sc *SCtx,reported uint,name str) str uses alloc mem:
  if !_guard(sc,reported): return msg
  pool.join2(&sc.sm.ctx.sp,msg," (finish using the view before writing through or closing the guard)")
 
-invalidation_msg(sc *SCtx, reported uint, name str="", cleanup bool=false, path str="") str uses alloc mem:
+pkg ready_name(sc const *SCtx,vid uint) str:
+ if safety_glob.is_global_owner(vid) {return safety_glob.rk_glob_name(sc.sm,safety_glob.owner_rk(vid))}
+ if vid!=NO&&vid==sc.self_vid: return "self"
+ vid&=~(SLICE_PARAM|ROW_TABLE)
+ vid=label_slot(sc,vid)
+ if vid < sc.lid_name.len&&sc.lid_name[vid].name.len > 0: sc.lid_name[vid].name else: "?"
+
+invalidation_msg(sc *SCtx,reported uint,use_name str="",holder uint=NO,path str="",early bool=false) str uses alloc mem:
  owner = lname(sc,reported)
+ name=if holder!=NO: ready_name(sc,holder) else: use_name
  sp = &sc.sm.ctx.sp
  subject = ""
  if name.len != 0:
   if str.starts_with(name,"__iter$"): subject = "active loop iterator"
   else:
-   prefix = if cleanup: "cleanup of '" else: "use of '"
+   prefix=if holder!=NO: "cleanup of '" else: "use of '"
    suffix = if path.len == 0: "'" else: pool.join2(sp,path,"'")
    subject = pool.join3(sp,prefix,name,suffix)
  if str.starts_with(owner,"__source$"):
   if subject.len == 0: subject = "use of this value"
   return pool.join2(sp,subject," after the loop closed its temporary buffer (bind the buffer before the loop and any container that borrows it)")
  if subject.len == 0:
-  return pool.join3(sp,"value is invalidated by 'defer'/'use' cleanup of '",owner,"'")
- pool.join3(sp,subject," invalidated by mutation of '",pool.join2(sp,owner,"'"))
+  return pool.join3(sp,"cleanup of '",owner,"' invalidates this value (copy the data before cleanup or borrow from unaffected storage)")
+ end=if early&&!str.contains(name,"$")&&!str.contains(owner,"$"):
+  "' (if cleanup can run before the change, move this binding and its uses into a helper that returns first)"
+ else: "'"
+ pool.join3(sp,subject," invalidated by mutation of '",pool.join2(sp,owner,end))
 
 pkg global_escape(sc *SCtx,id,av,ai uint,kind str,receiver uint=NO,fallback bool=false) uses alloc mem io:
  ctx=sc.sm.ctx; e=ctx.exprs[id]; a=ctx.exprs[av]; sp=&ctx.sp

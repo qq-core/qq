@@ -15,7 +15,7 @@ impl Checker<'_> {
             let s = subject.to_string();
             format!("{} invalidated by mutation of '{owner}'", if s.contains("'__iter$") { "active loop iterator" } else { &s })
         } else {
-            format!("value is invalidated by 'defer'/'use' cleanup of '{owner}'")
+            format!("cleanup of '{owner}' invalidates this value (copy the data before cleanup or borrow from unaffected storage)")
         }
     }
     pub(super) fn emit_e130(&mut self, sc: &mut SCtx, key: u32, span: Span, msg: String, mutation: Option<Span>, view: Option<(&Arena, VarId)>) {

@@ -223,8 +223,7 @@ check_cleanup_borrow(sc *SCtx, st *State, vid,ty,cid,fi,ln,col uint,target uint=
  if vid>=st.inv_own.len || st.inv_own[vid].own==NO: return false
  inv=st.inv_own[vid]; owner=inv.own
  if !whole && local_root_vid(sm,target)==NO:
-  nm=lname(sc,vid)
-  msg=safety_names.invalidation_msg(sc,inv.reported,nm,cleanup=true,path=path)
+  msg=safety_names.invalidation_msg(sc,inv.reported,holder=vid,path=path)
   emit_e130(sc,cid,fi,ln,col,msg,inv.mutation,vid); return true
  if whole && drop_plan.drops_no_views(sc.fc,ty): return false
  if is_send_ty0(sm,ty): return false
@@ -238,8 +237,8 @@ check_cleanup_borrow(sc *SCtx, st *State, vid,ty,cid,fi,ln,col uint,target uint=
   if (si.name in "RwReadGuard","SemGuard") && is_sync_mod(sm.ctx,si.module): return false
  closed=sm.is_ptr(ty) && owner<st.flags.len && (st.flags[owner]&(FL_CLOSED|FL_MOVED))!=0
  if implicit&&!closed&&safety_cleanup_diag.local_cleanup_order(sc,st,vid,cid,inv,SourceLoc{fi ln col}): return false
- nm=lname(sc,vid)
- msg=safety_names.invalidation_msg(sc,if closed: owner else: inv.reported,nm,cleanup=true)
+ early=implicit&&!closed&&safety_cleanup_diag.later_mutation(st,vid,inv.mutation,SourceLoc{fi ln col})
+ msg=safety_names.invalidation_msg(sc,if closed: owner else: inv.reported,holder=vid,early=early)
  if closed: emit_e123(sc,cid,fi,ln,col,msg)
  else: emit_e130(sc,cid,fi,ln,col,msg,inv.mutation,vid)
  false

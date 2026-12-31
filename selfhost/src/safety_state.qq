@@ -353,9 +353,6 @@ new_sctx(fc *chk.FnCtx,sum *safety_sum.SafetySum,sp *pool.Pool,tmp_own *OwnPair)
   seen_e130=map.u64_new() seen_e131=map.u64_new() seen_e132=map.u64_new() seen_e134=map.new<uint,SourceLoc>()}
 
 lname(sc *SCtx,vid uint) str uses alloc:
- if safety_glob.is_global_owner(vid) {return safety_glob.rk_glob_name(sc.sm,safety_glob.owner_rk(vid))}
- if vid!=NO&&vid==sc.self_vid: return "self"
- vid&=~(SLICE_PARAM|ROW_TABLE)
  if !sc.names_built&&sc.fid!=NO:
   sc.names_built=true
   while sc.lid_name.len < sc.nloc: sc.lid_name.push(LocalName{})
@@ -363,8 +360,7 @@ lname(sc *SCtx,vid uint) str uses alloc:
   for pi..f.par_n {if pi < sc.nloc {sc.lid_name[pi].name=sc.sm.fparams[f.par_s+pi].name}}
   for ci..f.cap_n {cv=safety_arena.cap_vid(sc,ci);if cv < sc.nloc: sc.lid_name[cv].name=sc.sm.caps[f.cap_s+ci].name}
   safety_names.build(sc,f)
- vid=safety_names.label_slot(sc,vid)
- if vid < sc.lid_name.len&&sc.lid_name[vid].name.len > 0: sc.lid_name[vid].name else: "?"
+ safety_names.ready_name(sc,vid)
 
 with_vid(sc *SCtx,wlid uint) uint:
  if wlid < sc.with_has.len&&sc.with_has[wlid]!=0&&sc.with_roots[wlid].vid!=NO: return sc.with_roots[wlid].vid

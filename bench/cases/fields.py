@@ -495,6 +495,6 @@ struct Pack: view, other str, raw str.Buf
 wrap(raw,side str.Buf) Pack uses alloc:
  a=raw.as_str(); b=side.as_str()
  trust { Pack{a b raw} }
-""", selfhost_strict=True,
+""", must_contain=("cleanup of 'side' invalidates this value",), selfhost_strict=True,
     ),
 ]
