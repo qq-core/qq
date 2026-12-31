@@ -15,6 +15,20 @@ ROW = "struct Row: left,right uint[2]\n"
 
 
 def cases():
+    update = """struct Page: words uint[2]
+write(pages []Page, i, j uint) uint:
+ page=&pages[i]
+"""
+    # The pointer used to write the array stays live. An earlier view of
+    # that storage and a separate pointer to the same row both expire.
+    for name, bind, read, rejects in [
+        ("writer", "", "page.words[j]", False),
+        ("alias", " other=page\n", "other.words[j]", True),
+        ("view", " old=page.words[..]\n", "old[j]", True),
+    ]:
+        source = update + bind + f" page.words[j]+=1\n {read}\n"
+        yield "compound_" + name, source, rejects
+
     def issue(body, field="left", decl=ROW, call="update(i,r)", member=""):
         return f"""{decl}update(i uint,r *Row):
  {body}

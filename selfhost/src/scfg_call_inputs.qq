@@ -99,10 +99,18 @@ pkg array_store(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op Scf
   use owners=vec.new<ScfgDep>()
   complete=_array_targets(sm,cfg,st,sum,i,base,&owners)
   saved=place_key(cfg,o.dst)
-  if !complete&&pointer_expr(sm,base)&&op.subkind!=0&&op.subkind!=AO_SET:
-   for d in st.deps:
-    if d.place==saved&&key_field_tag(d.target)!=0&&d.gen==0&&dep_physical(d): owners.push(d)
-  for d in owners: st.invalidate_deps_on_except(d.target,saved,op.span,false)
+  use operands=vec.new<uint>()
+  if pointer_expr(sm,base)&&op.subkind!=0&&op.subkind!=AO_SET:
+   // The inline array and its pointer are evaluated before the index
+   // and the right hand side. Keep only the same live writing handle.
+   via=scfg_call_bindings.receiver(sm,cfg,st,base,0)
+   budget=4096
+   if via!=NO&&scfg_call_bindings.same(sm,cfg,st,via,place_key(cfg,o.src),st.current_op-1,&budget):
+    operands.push(via)
+   if !complete:
+    for d in st.deps:
+     if d.place==saved&&key_field_tag(d.target)!=0&&d.gen==0&&dep_physical(d): owners.push(d)
+  for d in owners: st.invalidate_deps_on_except(d.target,saved,op.span,false,NO,&operands)
   return complete
  false
 
