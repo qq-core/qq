@@ -4,7 +4,7 @@ import types: I64,U64,width,integer_or_bool
 import mir2_flow: Flow
 
 pkg struct Linear: factor,offset uint
-pkg struct Step: op byte,base,scale uint,series,after,complete bool,loc SourceLoc,linear Linear
+pkg struct Step: op byte,base,scale uint,series,after,complete,pair bool,loc SourceLoc,linear Linear
 
 _pure(m const *Mir,b Block) bool:
  // Keep this proof local even when the scalar pipeline gains new opcodes.
@@ -74,6 +74,31 @@ pkg Linear.extend(op byte,k uint,left bool):
   offset+=factor*k
   if op==SUB: factor=0-factor
 
+// A fixed product can lose the entire input even when its multiplier
+// is unknown. Check the scale in the block that supplied the column.
+_low(m const *Mir,arg uint) uint:
+ v=m.code[arg]
+ if v.op==SHL&&m.code[v.y].op==LIT: return m.code[v.y].x&63
+ if v.op!=MUL: return 0
+ k=m.code[v.y]
+ if k.op!=LIT: k=m.code[v.x]
+ if k.op!=LIT: return 0
+ if k.x==0: return 64
+ ctz(k.x)
+
+pkg vanishes(m const *Mir,g const *Flow,header,latch,column,trips uint) bool:
+ if header==0: return false
+ seen=false
+ for link in g.predecessors(header):
+  if link.source==latch: continue
+  if column>=link.edge.count: return false
+  zeros=_low(m,m.args[link.edge.first+column])
+  // At 64 trips even a single low zero is enough. Avoid overflowing
+  // the count for a full word interval.
+  if zeros==0||trips<64&&trips*zeros<64: return false
+  seen=true
+ seen
+
 // Compose two copies for each higher bit of the trip count. This
 // does not divide by factor - 1, which can be even or zero.
 Linear.repeat(count uint) Linear:
@@ -124,8 +149,35 @@ pkg trip_count(ty byte,lo,hi,stride uint) uint:
   n/=stride
  if n>=4: n else: 0
 
+// Match the old counter and its exact successor in either order.
+// Opposite signs leave a single stride. Equal signs or two XORs
+// contribute a pair of endpoints.
+pkg endpoints(m const *Mir,head,body const *Block,id,result,next uint) ?Step:
+ v=m.code[result]
+ if !(v.op in ADD,SUB,BIT_XOR): return none
+ counter=m.code[next]
+ for right in [false,true]:
+  if right&&v.op==SUB: break
+  inner=m.code[if right: v.y else: v.x]
+  last=if right: v.x else: v.y
+  if last!=next&&last!=counter.x: continue
+  if v.op==BIT_XOR:
+   if inner.op!=BIT_XOR: continue
+  elif !(inner.op in ADD,SUB): continue
+  other=if last==next: counter.x else: next
+  base=inner.x
+  if inner.y!=other:
+   if inner.op==SUB||inner.x!=other: continue
+   base=inner.y
+  if incoming(m,body,head,base)!=id: continue
+  if inner.op==v.op: return Step{op=v.op =base scale=~0 pair=true loc=v.loc}
+  sign=if last==next: v.op else: inner.op
+  op=if sign==counter.op: ADD else: SUB
+  return Step{=op =base scale=counter.y pair=true loc=v.loc}
+ none
+
 // Share the sum of counter values across independent results.
-pkg struct Series: n,lo,triangle,trips,bottom,stride uint,up,from_zero,lower bool
+pkg struct Series: n,lo,hi,triangle,trips,bottom,stride uint,up,from_zero,lower bool
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
 // multiplication so the top bit is retained even at the word limit.
@@ -150,6 +202,11 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
   form=step.linear
   if !step.complete: form=form.repeat(trips)
   return form.emit(out,ids[step.base],ty,step.loc,seed)
+ // An XOR of consecutive counters leaves only the two endpoints.
+ if step.op==BIT_XOR&&step.pair:
+  x=out.add(Inst{op=BIT_XOR =ty x=ids[step.base] y=hi loc=step.loc})
+  if from_zero: return x
+  return out.add(Inst{op=BIT_XOR =ty =x y=lo loc=step.loc})
  // AND and OR reach their final value after one step. For XOR this
  // builds the odd case. The even edge takes the original operand.
  if bitwise(step.op):
@@ -159,7 +216,8 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
  delta=n
  if trips!=0:
   value=trips
-  if step.series:
+  if step.pair&&step.scale==~0: value*=2*bottom+stride*trips
+  elif step.series:
    // Halve the even factor before scaling. Replacing the first
    // endpoint by the last adds the distance, one stride per trip.
    value=bottom*trips+stride*(trips/2)*((trips-1)|1)
@@ -169,6 +227,10 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
    form=Linear{factor=1 offset=if step.op==SUB: 0-value else: value}
    return form.emit(out,ids[step.base],ty,step.loc,seed)
   delta=out.add(Inst{op=LIT =ty x=value loc=step.loc})
+ elif step.pair&&step.scale==~0:
+  // Pair each old count with the new counts in reverse order.
+  // Each pair sums to lo+hi. The variable case starts or ends at zero.
+  delta=out.add(Inst{op=MUL =ty x=n y=n loc=step.loc})
  elif step.series:
   // A range covers lo+1 through lo+n, or lo through lo+n-1.
   if triangle==~0:

@@ -4,7 +4,8 @@ import ir.*
 import types: I64,U64,BOOL
 import mir2_flow: Flow
 import mir2_equiv
-import mir2_accumulate: Step,Series,bitwise,Linear,pure_path,trip_count,find_latch,incoming
+import mir2_accumulate: Step,Series,bitwise,Linear,pure_path,trip_count,find_latch,incoming,vanishes
+import mir2_thread: Layout
 import mir2_triangle
 import mir2_rewrite: Writer,writer
 import std/vec
@@ -12,7 +13,7 @@ import std/vec
 struct Loop:
  head,body Block
  latch_id,final_guard,lift,count,initial,limit,constant,trips,bottom,stride uint
- up,from_zero,direct,rotate,once bool
+ up,from_zero,direct,rotate,once,early bool
 
 // An edge column belongs to one exact block. PARAM alone is insufficient.
 _parameter(m const *Mir,b Block,id uint) bool:
@@ -113,7 +114,22 @@ Loop.update(m const *Mir,g const *Flow,id uint) ?Step:
 // Try dependent updates only after the cheaper single-input cases.
 Loop.change(m const *Mir,g const *Flow,id uint) ?Step:
  if step=update(m,g,id): return step
- if trips==0||!_isolated(m,g): return none
+ if !_isolated(m,g): return none
+ next=latch(m,id)
+ if next==~0: return none
+ if step=mir2_accumulate.endpoints(m,&head,&body,id,next,latch(m,initial)): return step
+ if trips==0: return none
+ v=m.code[next]
+ if v.op==MUL&&v.ty in I64,U64:
+  x=v.x
+  factor=v.y
+  if source(m,x)!=id:
+   x=v.y
+   factor=v.x
+  src=fixed_source(m,factor)
+  if source(m,x)==id&&src!=~0&&m.code[src].op==PARAM:
+   if vanishes(m,g,body.term.yes.target,latch_id,src-head.first,trips):
+    return Step{op=MUL base=x scale=~0 complete=true loc=v.loc}
  span=mir2_triangle.Span{=initial =trips =bottom =stride =up}
  span.solve(m,&head,&body,id)
 
@@ -311,8 +327,18 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
    if !loop.settles(m,id): return _lift(m,g,i,loop,suffix)
    loop.once=true
    continue
+  if step.pair:
+   // A countdown can receive a zero bound on every outside edge.
+   // Only replace a variable sum of pairs when one square suffices.
+   if !loop.up&&loop.trips==0&&!loop.from_zero:
+    loop.from_zero=mir2_equiv.bound(m,g,i,latch_id,test_id.y,false)==0
+   if step.op!=BIT_XOR&&step.scale==~0&&loop.trips==0&&!loop.from_zero: return none
+   // Keep the empty return next to the entry test.
+   if t.no.count==1&&loop.stride==1&&latch_id==i+1&&t.no.target==i+2:
+    last=m.blocks[t.no.target]
+    loop.early=last.term.kind==RET&&last.end==last.first+1
   if bitwise(step.op):
-   if step.op==BIT_XOR&&!step.identity(m): loop.rotate=true
+   if step.op==BIT_XOR&&!step.pair&&!step.identity(m): loop.rotate=true
    continue
   if step.op==MUL: continue
   if first==~0: first=id
@@ -347,7 +373,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
  hi=if up: end else: w.ids[count]
  n=hi
  if !from_zero&&!direct: n=out.add(Inst{op=SUB =ty x=hi y=lo loc=head.term.loc})
- sums=Series{=n =lo =trips =bottom =stride triangle=~0 =up =from_zero}
+ sums=Series{=n =lo =hi =trips =bottom =stride triangle=~0 =up =from_zero}
  w.args.clear()
  for id in m.args[edge.first..edge.first+edge.count]:
   if direct:
@@ -356,6 +382,11 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
   elif id==initial:
    w.args.push(~0)
   elif step=change(m,g,id):
+   // With no other use of the distance, add lo-hi to the seed
+   // so the final add can write the result register directly.
+   if edge.count==1&&step.pair&&step.op==SUB&&step.scale!=~0&&trips==0&&!from_zero:
+    out.code[n]=Inst{op=SUB =ty x=lo y=hi loc=step.loc}
+    step.op=ADD
    seed ?uint=none
    if trips!=0&&!bitwise(step.op)||edge.count==1&&step.op==ADD:
     // A completed form can depend on a different incoming column.
@@ -394,44 +425,6 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer) Term uses alloc:
   return Term{kind=RET value=w.args[0] loc=last.term.loc}
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
 
-// The threader put the latch immediately before the header. When
-// a loop folds, lay out the result after its guards. Otherwise keep
-// the initial header comparison at entry and the repeated one after
-// the body. Both successful paths fall through to the next test.
-struct Layout: order,rank,next Vec<uint>
-
-Layout.plan(m const *Mir,i uint,loop Loop) uses alloc:
- first=loop.latch_id
- last=loop.final_guard
- if loop.lift==0&&!loop.contiguous(m,i): return
- if order.len==0:
-  for j in 0..m.blocks.len:
-   order.push(j)
-   rank.push(j)
-   next.push(~0)
- if loop.lift!=0:
-  start=last+1-loop.lift
-  next[i-2]=start
-  next[last]=if start==i+1: first else: i+1
-  next[start-1]=first
-  for k in 0..loop.lift: order[first+k]=start+k
-  for k in i+1..start: order[k+loop.lift-2]=k
-  order[last-1]=first
-  order[last]=i
- else:
-  for k in first..last: order[k]=k+1
-  order[last]=first
- for j in first..last+1: rank[order[j]]=j
-
-Layout.map(i uint,t Term) Term:
- if rank.len==0: return t
- r=t
- if t.kind in JUMP,BRANCH:
-  target=if next[i]==~0: t.yes.target else: next[i]
-  r.yes.target=rank[target]
- if t.kind==BRANCH: r.no.target=rank[t.no.target]
- r
-
 _copy(m const *Mir,out *Mir,w *Writer,b Block) uses alloc:
  for id in b.first+b.params..b.end:
   value=w.emit(m,out,m.code[id])
@@ -446,7 +439,9 @@ pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses allo
   if b.term.kind!=BRANCH: continue
   if loop=_match(m,g,i,retry):
    if plans.len==0: plans.grow_fill(m.blocks.len,~0)
-   layout.plan(m,i,loop)
+   if loop.lift!=0||loop.contiguous(m,i):
+    layout.plan(m.blocks.len,i,loop.latch_id,loop.final_guard,loop.lift)
+   elif loop.early: layout.plan(m.blocks.len,i,i+1,i+2,0)
    target=if loop.lift!=0: i-2 else: loop.latch_id
    // A wider step starts strictly inside its interval. A lifted
    // loop still needs the header on later iterations.

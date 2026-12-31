@@ -97,6 +97,41 @@ _rotate(terms const []Term,order []uint):
    pos--
   order[first]=id
 
+// The threader put the latch immediately before the header. When
+// a loop folds, lay out the result after its guards. Otherwise keep
+// the initial header comparison at entry and the repeated one after
+// the body. Both successful paths fall through to the next test.
+pkg struct Layout: order,rank,next Vec<uint>
+
+pkg Layout.plan(blocks,i,first,last,lift uint) uses alloc:
+ if order.len==0:
+  for j in 0..blocks:
+   order.push(j)
+   rank.push(j)
+   next.push(~0)
+ if lift!=0:
+  start=last+1-lift
+  next[i-2]=start
+  next[last]=if start==i+1: first else: i+1
+  next[start-1]=first
+  for k in 0..lift: order[first+k]=start+k
+  for k in i+1..start: order[k+lift-2]=k
+  order[last-1]=first
+  order[last]=i
+ else:
+  for k in first..last: order[k]=k+1
+  order[last]=first
+ for j in first..last+1: rank[order[j]]=j
+
+pkg Layout.map(i uint,t Term) Term:
+ if rank.len==0: return t
+ r=t
+ if t.kind in JUMP,BRANCH:
+  target=if next[i]==~0: t.yes.target else: next[i]
+  r.yes.target=rank[target]
+ if t.kind==BRANCH: r.no.target=rank[t.no.target]
+ r
+
 // An eliminated branch can otherwise leave both arms jumping over
 // one another. Place a sole forward destination next to its new source
 // so pruning can merge them. Preserve call order for direct fixups.

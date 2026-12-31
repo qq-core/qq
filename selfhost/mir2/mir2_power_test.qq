@@ -1,0 +1,132 @@
+import ir.*
+import types: I64,U64,I32,BOOL
+import signatures
+import mir2_opt_test: check,run
+
+struct Shape:
+ start,limit,stride,amount uint
+ reverse,down,unequal,literal,computed,inside,outer,change,bias,other,trap,call,alternate,add,early bool
+
+// Feed (i,x,a,b) to the latch as (a,i,b,x). Only the first
+// factor has guaranteed zeros. The other can be odd.
+_product(ty byte,s Shape) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ counter=if ty==I32||s.add: I64 else: ty
+ start=m.add(Inst{op=LIT ty=counter x=s.start})
+ a=0
+ if s.literal:
+  scale=m.add(Inst{op=LIT =ty x=s.amount})
+  a=m.add(Inst{op=MUL =ty x=scale y=0})
+ elif !s.inside&&!s.outer:
+  k=m.add(Inst{op=LIT ty=U64 x=s.amount})
+  a=m.add(Inst{op=SHL =ty x=0 y=k})
+ if s.computed: a=m.add(Inst{op=ADD =ty x=a y=1})
+ first=m.edge(1,[start,2,a,1])
+ if s.alternate:
+  use_first=m.add(Inst{op=EQ ty=BOOL x=0 y=1})
+  second=m.edge(1,[start,2,1,a])
+  m.finish(entry,Term{kind=BRANCH value=use_first yes=first no=second})
+ else: m.finish(entry,Term{kind=JUMP yes=first})
+ h=m.code.len
+ head=m.start([counter,ty,ty,ty])
+ limit=m.add(Inst{op=LIT ty=counter x=s.limit})
+ cmp=if s.unequal: NE elif s.down: GT else: LT
+ more=m.add(Inst{op=cmp ty=BOOL x=h y=limit})
+ yes=m.edge(2,[h+2,h,h+3,h+1])
+ no=m.edge(3+(s.early as uint),[h+1])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ inputs=[ty,counter,ty,ty]
+ if s.early:
+  g=m.code.len
+  guard=m.start(inputs)
+  three=m.add(Inst{op=LIT ty=counter x=3})
+  active=m.add(Inst{op=LT ty=BOOL x=g+1 y=three})
+  go=m.edge(3,[g,g+1,g+2,g+3])
+  stop=m.edge(5,[g+3])
+  m.finish(guard,Term{kind=BRANCH value=active yes=go no=stop})
+ p=m.code.len
+ body=m.start(inputs)
+ step=m.add(Inst{op=LIT ty=counter x=if s.stride==0: 1 else: s.stride})
+ next=m.add(Inst{op=(if s.down: SUB else: ADD) ty=counter x=p+1 y=step})
+ k=m.add(Inst{op=LIT ty=U64 x=s.amount})
+ x=p+3
+ a=if s.other: p+2 else: p
+ if s.inside: x=m.add(Inst{op=SHL =ty =x y=k})
+ x=m.add(Inst{op=(if s.add: ADD else: MUL) =ty x=if s.reverse: a else: x y=if s.reverse: x else: a})
+ if s.outer: x=m.add(Inst{op=SHL =ty =x y=k})
+ if s.bias: x=m.add(Inst{op=ADD =ty =x y=step})
+ if s.trap: _=m.add(Inst{op=DIV =ty =x y=p+1 loc=SourceLoc{line=4 col=3}})
+ if s.call: _=m.call(1,ty,[x],SourceLoc{line=6 col=2})
+ back=m.edge(1,[next,x,if s.change: p+2 else: p,p+2])
+ m.finish(body,Term{kind=JUMP yes=back})
+ result=m.code.len
+ done=m.start([ty])
+ m.finish(done,Term{kind=RET value=result})
+ if s.early:
+  last=m.code.len
+  halt=m.start([ty])
+  m.finish(halt,Term{kind=RET value=last})
+ m
+
+_cycle(m const *Mir) bool:
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   if m.successor(b.term,arm).target<=i: return true
+ false
+
+_compare(ty byte,s Shape,fold bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty,ty],ty)
+ table.define(1,[ty],ty)
+ use before=_product(ty,s)
+ use m=_product(ty,s)
+ check(&m,&table)
+ assert(_cycle(&m)!=fold)
+ mask=if ty==I32: 0xffff_ffff else: ~0
+ for x in [1,3,~0,1<<63]:
+  for k in [0,1,3,~0,1<<63]:
+   args=[k&mask,3,x&mask]
+   assert(run(&before,args)==run(&m,args))
+
+test "count the low zeros of the actual fixed multiplier in either order":
+ for ty in [I64,U64]:
+  for reverse in [false,true]:
+   _compare(ty,Shape{=reverse limit=9 amount=8},true)
+   _compare(ty,Shape{=reverse limit=4 amount=80},true)
+   _compare(ty,Shape{=reverse limit=8 amount=0x300 literal=true},true)
+   _compare(ty,Shape{=reverse limit=8 amount=8 inside=true},true)
+   _compare(ty,Shape{=reverse limit=8 amount=8 outer=true},true)
+   _compare(ty,Shape{=reverse limit=8 amount=0x1fe literal=true},false)
+   _compare(ty,Shape{=reverse limit=9 amount=7},false)
+   _compare(ty,Shape{=reverse limit=4 amount=64},false)
+
+test "keep an odd, changing or differently sourced factor and retain bias":
+ _compare(U64,Shape{limit=8 amount=16 change=true},false)
+ _compare(U64,Shape{limit=8 amount=16 other=true},false)
+ _compare(U64,Shape{limit=8 amount=16 computed=true},false)
+ _compare(U64,Shape{limit=8 amount=16 alternate=true},false)
+ _compare(I64,Shape{limit=8 amount=16 bias=true},false)
+ // The I64 counter still qualifies when the result is narrow or
+ // when a word addition does not match the counter's type.
+ _compare(I32,Shape{limit=8 amount=16},false)
+ _compare(U64,Shape{limit=4 amount=16 add=true},false)
+
+test "keep all effects and require the exact interval":
+ _compare(U64,Shape{limit=8 amount=16 trap=true},false)
+ _compare(I64,Shape{limit=8 amount=16 call=true},false)
+ _compare(U64,Shape{limit=9 stride=2 amount=16},false)
+ _compare(I64,Shape{limit=8 stride=2 amount=16},true)
+ _compare(U64,Shape{limit=~0 start=7 down=true unequal=true amount=8},true)
+ _compare(U64,Shape{limit=64 amount=1},true)
+ _compare(U64,Shape{limit=8 amount=16 early=true},false)
+
+test "a long product loses all bits but an empty interval keeps the seed":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ for s in [Shape{limit=1<<63 amount=2},Shape{start=8 limit=4 amount=16},Shape{start=4 limit=8 amount=16 down=true}]:
+  use m=_product(U64,s)
+  check(&m,&table)
+  if s.start==0: assert(!_cycle(&m))
+  result=run(&m,[3,1,17])
+  assert(result.trap==0&&result.value==(if s.start==0: 0 else: 17))
