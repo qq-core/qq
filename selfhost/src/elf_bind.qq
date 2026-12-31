@@ -30,14 +30,16 @@ pkg split(input str) (str,str):
  (input,"")
 
 struct Choice: version str,bound,matched bool
-struct Alias: symbol uint,version str,flags byte
+struct Candidate: symbol,provider uint,version str,flags byte
 pkg struct Bindings:
  choices Vec<Choice>
- aliases Vec<Alias>
+ pending Vec<Candidate>
 
 // The first default definition sets the version required by the caller.
-// Earlier single-@ aliases can satisfy that requirement at load time.
+// An earlier single-@ alias may supply the function even if the default is data.
 pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,lib,records str) bool uses alloc:
+ // The caller just appended this provider. Keep its index through deferred alias checks.
+ provider=image.needed.len-1
  while choices.len<limit: choices.push(Choice{})
  while records.len>0:
   flags=records[0]
@@ -46,25 +48,26 @@ pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,lib,re
   if name.len==0: return false
   if symbol=seen.get(name):
    if symbol<limit&&!choices[symbol].bound:
-    if (flags&_COMPAT)!=0: aliases.push(Alias{=symbol =version =flags})
-    else:
+    if (flags&(_COMPAT|_DATA))!=0: pending.push(Candidate{=symbol =provider =version =flags})
+    if (flags&_COMPAT)==0:
      choices[symbol]=Choice{=version bound=true}
-     if (flags&_DATA)!=0:
-      if image.data_name==0: image.data_name=image.symbols[symbol]
-     elif version.len!=0&&!image.require_version(symbol,lib,version): return false
+     if version.len!=0&&!image.require_version(symbol,lib,version): return false
   records=rest
  true
 
-// glibc also accepts version index two for an unversioned reference.
+// Check aliases and data definitions in loader order. The first match wins.
 pkg Bindings.check_aliases(image *elf_dyn.Image):
- for i..aliases.len:
-  a=aliases[i]
+ for i..pending.len:
+  a=pending[i]
   choice=choices[a.symbol]
   if choice.matched: continue
-  if choice.version.len==0:
-   if (a.flags&_FIRST)==0: continue
-  elif a.version!=choice.version: continue
+  if (a.flags&_COMPAT)!=0:
+   // glibc also accepts version index two for an unversioned reference.
+   if choice.version.len==0:
+    if (a.flags&_FIRST)==0: continue
+   elif a.version!=choice.version: continue
   choices[a.symbol].matched=true
   if (a.flags&_DATA)!=0:
    image.data_name=image.symbols[a.symbol]
+   image.data_lib=a.provider
    return

@@ -1,7 +1,7 @@
 /// Look up definitions through the target's ELF64 dynamic tables.
 import std/bytes: read_u16_le,read_u32_le,read_u64_le
 import std/fs
-import elf_dso: Span,mapped
+import elf_dso: Load,Span,mapped
 import elf_verwrite: DT_VERSYM,FIRST_VERSION,VERSION_LIMIT
 
 pkg struct Tags:
@@ -120,11 +120,12 @@ Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_e
  def.name=sp.dup(text.as_str())
 
 struct Index:
+ loads const []Load
  symbols,strings,versym,hash Span
  buckets,chains,nbucket,first,limit,bloom,shift uint
  head,links,rows,names,ids Window
 
-Index._index(f const *fs.File,loads const []Span,tags Tags) !bad_elf uses io:
+Index._index(f const *fs.File,tags Tags) !bad_elf uses io:
  tags.ent==24&&tags.sym!=0 else bad_elf
  symbols=mapped(loads,tags.sym,24) else: fail bad_elf
  limit=symbols.size/24
@@ -160,6 +161,16 @@ _gnu_hash(name str) uint:
  for c in name: h=(h*33+(c as uint))&0xffffffff
  h
 
+// Assembly labels may omit .type. Include zero-filled storage, and
+// allow code if any covering load segment is executable.
+Index._data_address(va uint) bool:
+ covered=false
+ for load in loads:
+  if va>=load.file.va&&va-load.file.va<load.memsz:
+   if load.executable: return false
+   covered=true
+ covered
+
 Index._definition(f const *fs.File,i uint,name str) elf_bind.Match!bad_elf uses io:
  row=rows.read(f,symbols,24*i,24)?
  section=read_u16_le(row,6)
@@ -167,12 +178,14 @@ Index._definition(f const *fs.File,i uint,name str) elf_bind.Match!bad_elf uses 
  kind=row[4]&15
  if !(kind in 0,1,2,5,6,10)||!((row[5]&3) in 0,3): return elf_bind.Match{}
  // Only absolute symbols and TLS objects can have a zero value.
- if kind!=6&&section!=0xfff1&&read_u64_le(row,8)==0: return elf_bind.Match{}
+ value=read_u64_le(row,8)
+ if kind!=6&&section!=0xfff1&&value==0: return elf_bind.Match{}
  if !names.matches(f,strings,read_u32_le(row,0),name)?: return elf_bind.Match{}
  raw=if versym.size==0: 1 else: read_u16_le(ids.read(f,versym,2*i,2)?,0)
  id=raw&(VERSION_LIMIT-1)
  if raw>=VERSION_LIMIT&&id<FIRST_VERSION: return elf_bind.Match{}
- elf_bind.Match{=id data=(kind in 1,5,6) compat=raw>=VERSION_LIMIT}
+ data=(kind in 1,5,6)||(kind==0&&section<0xff00&&_data_address(value))
+ elf_bind.Match{=id =data compat=raw>=VERSION_LIMIT}
 
 Index.find(f const *fs.File,name str,found *Vec<elf_bind.Match>) !bad_elf uses io alloc:
  found.clear()
@@ -197,7 +210,7 @@ Index.find(f const *fs.File,name str,found *Vec<elf_bind.Match>) !bad_elf uses i
    i++
   else: i=link
 
-pkg Tags.bind(f const *fs.File,loads const []Span,strings Span,query elf_bind.Query,pairs *Buf) !bad_elf uses io alloc:
+pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Query,pairs *Buf) !bad_elf uses io alloc:
  // Grow read-ahead with the number of lookups, up to 32 KiB per table.
  width=256
  while width<32768&&width/32<query.ext.len: width*=2
@@ -206,9 +219,9 @@ pkg Tags.bind(f const *fs.File,loads const []Span,strings Span,query elf_bind.Qu
  use symbols=vec.zeros<byte>(width)
  use labels=vec.zeros<byte>(width)
  use versions_buf=vec.zeros<byte>(width)
- index=Index{=strings head=Window{data=buckets[..]} links=Window{data=chains[..]}
+ index=Index{=loads =strings head=Window{data=buckets[..]} links=Window{data=chains[..]}
   rows=Window{data=symbols[..]} names=Window{data=labels[..]} ids=Window{data=versions_buf[..]}}
- index._index(f,loads,*self)?
+ index._index(f,*self)?
  use sp=pool.pool_new()
  use indices=map.u64_new()
  use entries=vec.new<Definition>()

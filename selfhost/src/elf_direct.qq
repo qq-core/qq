@@ -13,14 +13,14 @@ pkg check_flags(sub,tgt str,dirs,libs uint,direct bool) bool uses io:
 pkg text_va(page uint,dynamic bool) uint:
  elf64.compute_layout(elf64.BASE_VA,page,0,0,0,if dynamic: elf_dyn.PHNUM else: 3).text_va
 
-struct SearchDir: path str,pinned,runtime bool,ext const []tys.ExtInfo
+struct SearchDir: path str,pinned,runtime,native bool,ext const []tys.ExtInfo
 
-_probe(sp *pool.Pool,d SearchDir,path,leaf str,machine uint,alias str) elf_dso.Info uses io alloc:
- if !d.runtime: return _inspect(sp,d,path,leaf,machine,alias)
+_probe(sp *pool.Pool,d SearchDir,path,leaf str,machine uint,alias str,literal bool) elf_dso.Info uses io alloc:
+ if !d.runtime||!literal: return _inspect(sp,d,path,leaf,machine,alias)
  // Disable the filename fallback. Optional metadata cannot redirect a runtime dependency.
  item=_inspect(sp,d,path,"",machine,"")
  name,_=elf_bind.split(item.name)
- if name==leaf: item else: elf_dso.Info{}
+ if name==leaf||(d.native&&(item.machine!=0||item.wrong_abi)): item else: elf_dso.Info{}
 
 _inspect(sp *pool.Pool,d SearchDir,path,leaf str,machine uint,alias str) elf_dso.Info uses io alloc:
  known=elf_dso.Request{=alias ext=d.ext}
@@ -47,14 +47,23 @@ _resolve(sp *pool.Pool,dirs const []SearchDir,lib,tgt str,err *str) str uses io 
   "libc.so": elf_dyn.library_name(sp,"c")
   "libm.so": elf_dyn.library_name(sp,"m")
   _: ""
+ known=elf_dyn.library_name(sp,lib)
+ // Without a search path, a short name can select an installed linker file and its SONAME.
+ literal=lib==leaf
+ fallback=known==leaf&&(literal||dirs[0].native)
  wrong=""
+ bad_native=false
  for d in dirs:
+  if d.runtime&&d.pinned: continue
+  // Check all user linker names and runtime names before installed libraries.
+  if d.native&&!fallback: break
   path=pkg_cache.join_raw(sp,d.path,leaf)
-  item=_probe(sp,d,path,leaf,machine,alias)
+  item=_probe(sp,d,path,leaf,machine,alias,literal)
   if item.glibc_alias:
    path=pkg_cache.join_raw(sp,d.path,alias)
-   item=_probe(sp,d,path,alias,machine,"")
+   item=_probe(sp,d,path,alias,machine,"",true)
   if item.name.len>0: return item.name
+  if d.native&&(item.machine!=0||item.wrong_abi): bad_native=true
   if item.machine!=0:
    if wrong.len==0:
     msg=f"{path}: ELF machine {item.machine}, expected {machine} for {tgt}"
@@ -64,8 +73,7 @@ _resolve(sp *pool.Pool,dirs const []SearchDir,lib,tgt str,err *str) str uses io 
   elif item.err.len>0:
    *err=pool.join3(sp,path,": ",item.err)
    return ""
- known=elf_dyn.library_name(sp,lib)
- if elf_dyn.literal_dso_name(lib): return known
+ if fallback&&!bad_native: return known
  // Search every directory for the linker name before trying the exact runtime name.
  if known!=leaf: return _resolve(sp,dirs,known,tgt,err)
  if wrong.len>0 {*err=wrong;return ""}
@@ -89,32 +97,36 @@ pkg link_libs(sp *pool.Pool,plan const *pkg_link.Plan,cli_libs,cli_dirs const []
    path=pkg_paths.join(sp,spec.dir,dir)
    dirs.push(SearchDir{path=sp.dup(path) pinned=spec.name!="." =ext})
   for lib in spec.libs: out.libs.push(sp.dup(lib))
+ // A cross build never reads the host's installed libraries.
+ if ext.len!=0||(out.libs.len!=0&&dirs.len==0):
+  host=source_path.native_target()
+  if tgt==host||(tgt=="x64-linux"&&host=="x86_64-linux"):
+   paths str[6]=[pool.join3(sp,"/lib/",host,"-gnu"),pool.join3(sp,"/usr/lib/",host,"-gnu"),
+    "/lib64","/usr/lib64","/lib","/usr/lib"]
+   for path in paths: dirs.push(SearchDir{=path =ext runtime=true native=true})
  for i..out.libs.len:
   err=""
   name=_resolve(sp,dirs[..],out.libs[i],tgt,&err)
   if err.len>0: return _error(file,err)
   out.libs[i]=pool.join2(sp,":",name)
- // Command line and root project paths precede pinned dependency paths.
- runtime=0
- if ext.len!=0:
-  while runtime<dirs.len&&!dirs[runtime].pinned:
-   dirs[runtime].runtime=true
-   runtime++
- if runtime!=0:
-  _runtime(sp,dirs[..runtime],&out.libs,elf_dyn.LIBM,tgt)
-  _runtime(sp,dirs[..runtime],&out.libs,elf_dyn.LIBC,tgt)
+ if ext.len!=0&&dirs.len!=0:
+  for i..dirs.len: dirs[i].runtime=true
+  names str[2]=[elf_dyn.LIBM,elf_dyn.LIBC]
+  for leaf in names:
+   err=_runtime(sp,dirs[..],&out.libs,leaf,tgt)
+   if err.len!=0: return _error(file,err)
  true
 
-// Only an exact SONAME in a supplied target directory can describe a
-// runtime provider. No compiler host directories participate in lookup.
-_runtime(sp *pool.Pool,dirs const []SearchDir,libs *Vec<str>,leaf,tgt str) uses io alloc mem:
+// Only the exact runtime SONAME can supply implicit version requirements.
+_runtime(sp *pool.Pool,dirs const []SearchDir,libs *Vec<str>,leaf,tgt str) str uses io alloc mem:
  for lib in libs[..]:
   name,_=elf_bind.split(lib[1..])
-  if name==leaf: return
+  if name==leaf: return ""
  err=""
  input=_resolve(sp,dirs,leaf,tgt,&err)
- // Keep libm before libc even when only libc has matching definitions.
- libs.push(pool.join2(sp,"\0",if input.len==0: leaf else: input))
+ if err.len!=0: return err
+ libs.push(pool.join2(sp,"\0",input))
+ ""
 
 // Lower-level emitter callers can supply the library names directly.
 pkg names(libs ?const []str,link ?const *pkg_link.Direct) ?const []str:

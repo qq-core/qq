@@ -11,11 +11,13 @@ pkg struct Info:
 pkg struct Request: alias str,ext const []tys.ExtInfo
 
 pkg struct Span: va,off,size uint
+pkg struct Load: file Span,memsz uint,executable bool
 
 _fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
 
-pkg mapped(loads const []Span,va,size uint) ?Span:
- for span in loads:
+pkg mapped(loads const []Load,va,size uint) ?Span:
+ for load in loads:
+  span=load.file
   if va>=span.va&&_fits(span.size,va-span.va,size):
    delta=va-span.va
    return Span{=va off=span.off+delta size=span.size-delta}
@@ -25,7 +27,7 @@ _bad(msg str) Info: Info{err=msg}
 
 _not_dso() Info: _bad("expected a little-endian ELF64 shared library. Use the compiled DSO or -t native")
 
-_name(sp *Pool,f const *fs.File,loads const []Span,dyn Span,file_name str,ext const []tys.ExtInfo) Info uses io alloc:
+_name(sp *Pool,f const *fs.File,loads const []Load,dyn Span,file_name str,ext const []tys.ExtInfo) Info uses io alloc:
  tags=elf_verread.Tags{}
  raw byte[256]
  table=0;size=0;idx=0
@@ -129,7 +131,7 @@ pkg inspect(sp *Pool,f const *fs.File,want uint,file_name str,known Request) Inf
   ph<hdr.len||n==0||n==0xffff||!_fits(meta.size,ph,n*56)):
   return _bad("invalid ELF program header table")
  dyn=Span{}
- use loads=vec.new<Span>()
+ use loads=vec.new<Load>()
  row byte[56]
  for i..n:
   f.pread_exact(row[..],ph+56*i) !_: return _bad("cannot read ELF program header")
@@ -138,7 +140,9 @@ pkg inspect(sp *Pool,f const *fs.File,want uint,file_name str,known Request) Inf
   va=read_u64_le(row[..],16);off=read_u64_le(row[..],8);size=read_u64_le(row[..],32);memsz=read_u64_le(row[..],40)
   if !_fits(meta.size,off,size)||size>memsz||memsz>0xffff_ffff_ffff_ffff-va:
    return _bad("invalid ELF segment range")
-  if kind==1: loads.push(Span{=va =off =size})
+  if kind==1:
+   execute=(read_u32_le(row[..],4)&1)!=0
+   loads.push(Load{file=Span{=va =off =size} =memsz executable=execute})
   elif dyn.size==0&&size!=0&&size%16==0: dyn=Span{=va =off =size}
   else: return _bad("invalid ELF dynamic segment")
  if dyn.size==0: return _bad("missing ELF dynamic segment")

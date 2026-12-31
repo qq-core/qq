@@ -93,6 +93,87 @@ def run(command, *, cwd=None, settings=None):
     return result.stdout
 
 
+def installed_library(qq, target, work, settings):
+    # A glibc development install has a linker name. Runtime installs need only the SONAME.
+    roots = (f"/lib/{target}-gnu", f"/usr/lib/{target}-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib")
+    for directory in roots:
+        link = Path(directory) / "libresolv.so"
+        runtime = link.with_name("libresolv.so.2")
+        if link.is_file() and runtime.is_file() and link.samefile(runtime):
+            break
+    else:
+        print(f"SKIP {target} installed SONAME needs the glibc resolver development symlink")
+        return
+    source, exe = work / "resolver.qq", work / "resolver"
+    source.write_text('extern ns_get16(p const *byte) u32\n'
+                      'main() int uses mem: (ns_get16("AZ".ptr)!=0x415a) as int\n', encoding="ascii")
+
+    def check(flag, needed, *extra):
+        run([qq, "build", "-t", target, "--verify-output", "--release", flag, *extra, "-o", exe, source],
+            cwd=work, settings=settings)
+        run([exe], cwd=work, settings=settings)
+        image = exe.read_bytes()
+        _require(needed.encode() + b"\0" in image, (target, flag, needed))
+        return image
+
+    image = check("-lresolv", runtime.name)
+    if readelf := shutil.which("readelf"):
+        report = run([readelf, "-Wdr", exe], settings={"LC_ALL": "C"})
+        _require(b"[libresolv.so.2]" in report and b"ns_get16@GLIBC_" in report, report)
+    _require(image == check("-lresolv", runtime.name, "-L", directory), "implicit library search changed the image")
+    check("-llibresolv.so", link.name)
+    source.write_text("main() int: 0\n", encoding="ascii")
+    check("-lresolv", runtime.name)
+    print(f"PASS {target} installed SONAME, explicit search and literal library name")
+
+
+def native_versions(qq, target, work, settings):
+    # On x86-64 glibc the compatibility version of realpath rejects a null destination.
+    source, exe = work / "canonical.qq", work / "canonical"
+    source.write_text(r'''extern realpath(path const *byte,buf *byte) *byte uses io mem
+extern free(buf *byte) uses mem
+main() int uses io mem:
+ p=realpath("/.\0".ptr,0 as *byte)
+ if p==0 as *byte: return 1
+ defer: free(p)
+ if *p!='/': return 2
+ 0
+''', encoding="ascii")
+    for flags in ((), ("--release", "-lc", "-L", work / "empty")):
+        run([qq, "build", "-t", target, "--verify-output", *flags, "-o", exe, source], cwd=work, settings=settings)
+        run([exe], cwd=work, settings=settings)
+        if readelf := shutil.which("readelf"):
+            report = run([readelf, "-Wr", exe], settings={"LC_ALL": "C"})
+            _require(b"realpath@GLIBC_2.3 " in report, report)
+    print(f"PASS {target} native libc default version with implicit and explicit linking")
+    # A loader name alone cannot show that a library defines timezone ahead of libc.
+    source.write_text("extern timezone() i32\nmain() int uses mem: (timezone()!=42) as int\n", encoding="ascii")
+    output = work / "timezone"
+    build = [qq, "build", "-t", target, "--verify-output", "-llibqq_clock.so.1", "-o", output, source]
+
+    def rejected(flags):
+        result = subprocess.run([*build, *flags], cwd=work, env=settings, capture_output=True, timeout=45)
+        _require(result.returncode == 1 and not output.exists(), result)
+        _require(b"ELF data symbol 'timezone' in 'libc.so.6' is not callable" in result.stderr, result.stderr)
+        _require(b"-L" in result.stderr, result.stderr)
+
+    rejected([])
+    print(f"PASS {target} native data provider and library search diagnostic")
+    if shutil.which("clang") and shutil.which("ld.lld"):
+        from test_direct_elf_versions import provider
+
+        # libc supplies the default version. Only a matching earlier function can satisfy it.
+        for version in ("OTHER", "GLIBC_2.2.5"):
+            provider(work, target, "gnu", "qq_clock",
+                     f'int clock_value(void) {{ return 42; }}\n__asm__(".symver clock_value,timezone@{version}");\n',
+                     version + " {};\n", "libqq_clock.so.1")
+            if version == "OTHER":
+                rejected(["-L", work])
+        run([*build, "-L", work], cwd=work, settings=settings)
+        run([output], cwd=work, settings=dict(settings, LD_LIBRARY_PATH=str(work)))
+        print(f"PASS {target} matching function alias before the default data definition")
+
+
 def inspect(path, target, dynamic, *, manifest_only=False):
     data = path.read_bytes()
     _require(data[:6] == b"\x7fELF\x02\x01", (target, "invalid ELF64 magic or byte order"))
@@ -110,7 +191,7 @@ def inspect(path, target, dynamic, *, manifest_only=False):
             _require(name in report, (target, name))
         _require(".hash" in report, (target, report))
         needed = [line.split("[", 1)[1].split("]", 1)[0] for line in report.splitlines() if "(NEEDED)" in line]
-        relocs = {line.split()[4] for line in report.splitlines() if "JUMP_SLOT" in line}
+        relocs = {line.split()[4].partition("@")[0] for line in report.splitlines() if "JUMP_SLOT" in line}
         if manifest_only:
             _require(needed == [INIT_SONAME, "libm.so.6", "libc.so.6"], (target, needed))
             symbols = {"__libc_start_main"}
@@ -191,6 +272,10 @@ def exercise(qq, target, args, work):
         run([qq, "build", "-t", target, "--verify-output", "-o", exe, src], cwd=work, settings=settings)
         images.append(exe.read_bytes())
     _require(images[0] == images[1], (target, "unevaluated call changed the static image"))
+    if hosted == ():
+        installed_library(qq, target, work, settings)
+        if target == "x86_64-linux":
+            native_versions(qq, target, work, settings)
     for dynamic, source, release in ((False, STATIC, True), (True, SOURCE, False), (True, SOURCE, True)):
         mode = "release" if release else "checked"
         name = f"dynamic-{mode}" if dynamic else "static"

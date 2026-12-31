@@ -18,7 +18,7 @@ pkg struct Image:
  core elf64.Layout
  versions elf_verwrite.Table
  invalid_version bool
- data_name uint
+ data_name,data_lib uint
  interp str
  machine,stride,plt,path,sym,strings,hash,rela,rela_end,rx_end,rw,got,file_end uint
  env_name,env_got uint
@@ -28,7 +28,11 @@ pkg Image.has_environment() bool: env_name!=0
 
 pkg Image.import_issue() Buf uses alloc:
  name,_=elf_bind.split(names.as_str()[data_name..])
- f"ELF data symbol '{name}' is not callable"
+ lib,_=elf_bind.split(names.as_str()[needed[data_lib]..])
+ msg=f"ELF data symbol '{name}' in '{lib}' is not callable"
+ if data_lib!=0:
+  msg.push(". If an earlier library defines the function, pass its directory with -L")
+ msg
 
 // Append the sole data import after the function imports.
 pkg Image.add_environment() uses alloc:

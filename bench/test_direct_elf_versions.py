@@ -177,6 +177,20 @@ def exercise(qq, target, work, sysroot):
             provider(work, target, style, "data", f"{storage} qq_number;\n", "OBJECTS { global: qq_number; };\n")
             checked(style + "-function-first", [*flags, "-ldata"], 42, "QQ_2", True)
             rejected(["-ldata", *flags])
+    # Assembly labels can omit .type for both functions and storage.
+    add = {
+        "x86_64-linux": "leal 5(%rdi), %eax",
+        "aarch64-linux": "add w0, w0, #5",
+        "riscv64-linux": "addiw a0, a0, 5",
+    }[target]
+    for section, body in (("text", add + r"\nret"), ("data", ".long 45"), ("bss", ".zero 4")):
+        asm = rf'__asm__(".{section}\n.globl qq_number\nqq_number:\n{body}");'
+        provider(work, target, "both", "assembly", asm)
+        if section == "text":
+            checked("assembly", ["-lassembly", *flags], 45, "", True)
+        else:
+            checked("assembly-" + section, [*flags, "-lassembly"], 42, "QQ_2", True)
+            rejected(["-lassembly", *flags])
     # Resolve an earlier single-@ definition only for a matching reference.
     # Version index two can also match an unversioned import.
     for version in ("EARLY", "QQ_2"):
@@ -225,6 +239,7 @@ def exercise(qq, target, work, sysroot):
     other.mkdir()
     shutil.copyfile(work / "libsimple.so", other / "libm.so.6")
     checked("implicit", ["-L", other, "-L", runtime], 42, "QQ_2", True, loader)
+    checked("literal-runtime", ["-L", runtime, "-llibm.so"], 42, "QQ_2", True, loader)
     checked("implicit-shadow", ["-L", work, "-lsimple", "-L", runtime], 45, "", True, loader)
     # Looking up a dead declaration must leave a static executable byte-for-byte unchanged.
     dead = work / "dead.qq"
