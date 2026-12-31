@@ -53,7 +53,7 @@ def check(tools, path, settings, source, expected=None):
 def condition_binding(tools, path, settings):
     rule = "condition binding requires an optional or non-floating scalar"
     for ty, expr, header in (
-        ("str", 'str.strip_prefix(v, "-")', "if rest = "),
+        ("str", 'str.trim(v)', "if rest = "),
         ("const []byte", "v", "while rest = "),
     ):
         prefix = f"import std/str\nprobe(v {ty}):\n "
@@ -62,6 +62,25 @@ def condition_binding(tools, path, settings):
         check(tools, path, settings, source, ("E116", 3, 2 + len(header), msg))
         check(tools, path, settings, prefix + "rest = " + expr + "\n")
         check(tools, path, settings, f"probe(v ?{ty}):\n {header}v: return\n")
+    for module, header, call, args in (
+        ("std/str", "if rest = ", "str.strip_prefix", 'v, "-"'),
+        ("std/str as text", "while rest = ", "text.strip_suffix", 'suf="-", s=v'),
+    ):
+        prefix = f"import {module}\nprobe(v str):\n {header}"
+        name = call.split(".")[1]
+        msg = f"{rule}, got 'str'. Use '{name}_opt' from 'std/str' to bind only on a match"
+        col = 2 + len(header)
+        check(tools, path, settings, f"{prefix}{call}({args}): return\n", ("E116", 3, col, msg))
+        check(tools, path, settings, f"{prefix}{call}_opt({args}): return\n")
+    decl = "strip_prefix(s, pre str) str: s\n"
+    probe = 'probe(v str):\n if rest = strip_prefix(v, "-"): return\n'
+    msg = f"{rule}, got 'str'. Use a plain assignment or bind '?str' to test for a value"
+    check(tools, path, settings, "import std/str.*\n" + decl + probe, ("E116", 4, 12, msg))
+    sdk = path.parent / "sdk"
+    sdk.mkdir()
+    for sibling in ("", "strip_prefix_opt(s, pre str) str: s\n"):
+        (sdk / "str.qq").write_text(decl + sibling, encoding="utf-8")
+        check(tools, path, dict(settings, QQ_STD=str(sdk)), "import std/str.*\n" + probe, ("E116", 3, 12, msg))
     check(tools, path, settings, "done(): return\nf(): if x = done(): return\n",
           ("E116", 2, 13, "condition binding requires a value, got 'void'"))
 

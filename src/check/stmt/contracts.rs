@@ -138,6 +138,8 @@ impl Checker<'_> {
                     _ if !clean => rule.into(),
                     Expr::Catch { .. } => rule.into(),
                     _ if t == self.types.void => "condition binding requires a value, got 'void'".into(),
+                    _ if t == self.types.str_ && let Some(name) = self.optional_strip(arena, id) =>
+                        format!("{rule}, got 'str'. Use '{name}' from 'std/str' to bind only on a match"),
                     _ => {
                         let ty = self.types.display(t);
                         format!("{rule}, got '{ty}'. Use a plain assignment or bind '?{ty}' to test for a value")
@@ -148,5 +150,24 @@ impl Checker<'_> {
         };
         self.diags.error("E116", arena.get_expr(id).1, msg);
         t
+    }
+
+    // The optional forms are re-exported. Check the loaded SDK before naming one.
+    fn optional_strip(&self, arena: &Arena, id: ExprId) -> Option<&'static str> {
+        let Expr::Call { callee, args, .. } = arena.get_expr(id).0 else { return None };
+        let ExprRes::Fn(fid) = self.expr_res.get(callee)? else { return None };
+        let f = &self.fns[fid.0 as usize];
+        let name = match f.name.as_str() {
+            "strip_prefix" => "strip_prefix_opt",
+            "strip_suffix" => "strip_suffix_opt",
+            _ => return None,
+        };
+        if args.len() != 2 || self.std_name(f.module) != Some("str") || f.is_private || f.is_mono { return None; }
+        let owner = self.exports.owner(f.module, name);
+        let opt = &self.fns[self.fn_map[owner].get(name)?.0 as usize];
+        (!opt.is_private && !opt.fallible && opt.effective_effects().0 == 0
+            && self.types.unwrap_opt(opt.ret) == Some(self.types.str_)
+            && opt.params == f.params && opt.params.len() == 2
+            && opt.params.iter().all(|p| p.1 == self.types.str_)).then_some(name)
     }
 }

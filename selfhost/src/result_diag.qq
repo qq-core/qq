@@ -152,12 +152,36 @@ pkg optional_guard_message(sm *Sema, eid, got, before uint) str uses alloc mem:
  msg=f"catch yields '{sm.fmt_ty(got)}'. 'else' requires an optional. Remove 'else' or use an optional result"
  sm.ctx.sp.take(&msg)
 
+// The optional forms are re-exported. Check the loaded SDK before naming one.
+_optional_strip(sm *Sema,eid uint) ?str uses alloc mem:
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.ival!=2||sm.einfo[ex.a].rk!=RK_FN: return none
+ f=sm.fns[sm.einfo[ex.a].r1]
+ if f.name!="strip_prefix"&&f.name!="strip_suffix": return none
+ name=if f.name=="strip_prefix": "strip_prefix_opt" else: "strip_suffix_opt"
+ if f.par_n!=2||f.is_priv||f.is_mono||suggest.std_name(sm.ctx,f.module)!="str": return none
+ owner=sm.exports.owner(f.module,name)
+ fid=imports.lookup_fn(sm,owner,"",name) else {return none}
+ opt=sm.fns[fid]
+ if opt.is_priv||opt.fallible||safety_util.fn_eff(opt)!=0||opt.par_n!=2: return none
+ ret=sm.tys[opt.ret]
+ if ret.kind!=K_OPT||ret.a!=T_STR: return none
+ for i..2:
+  p=sm.fparams[f.par_s+i]
+  q=sm.fparams[opt.par_s+i]
+  if p.ty!=T_STR||q.ty!=T_STR||p.name!=q.name||p.use_fields!=q.use_fields: return none
+ name
+
 pkg catch_binding_message(sm *Sema,eid,got,before uint) str uses alloc mem:
  fallback="condition binding requires an optional or non-floating scalar"
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CATCH:
   if sm.ctx.errs>before||sm.einfo[eid].fallible: return fallback
   if got==T_VOID: return "condition binding requires a value, got 'void'"
+  if got==T_STR:
+   if name=_optional_strip(sm,eid):
+    msg=f"{fallback}, got 'str'. Use '{name}' from 'std/str' to bind only on a match"
+    return sm.ctx.sp.take(&msg)
   ty=sm.fmt_ty(got)
   msg=f"{fallback}, got '{ty}'. Use a plain assignment or bind '?{ty}' to test for a value"
   return sm.ctx.sp.take(&msg)
