@@ -37,11 +37,19 @@ _push_lit(p *prs.Parser, lit *str.Buf, tail str) uses alloc mem:
   lit.push(tail); s=p.ctx.sp.dup(lit.as_str()); lit.clear()
  if s.len!=0 { p.sc.ids.push(NO); p.sc.strs.push(s) }
 
-_literal_pos(src str, at, end, ln, col uint) (uint, uint):
- while at<end:
-  if src[at]=='\n' { ln++; col=1 } else: col++
-  at++
- (ln, col)
+// A nested formatted token keeps its decoded text. Its source can include
+// backslashes removed by any enclosing interpolation.
+_original(ctx const *ast.Ctx,fi,start,len uint,raw str) (str,uint):
+ if len>=3&&fi<ctx.files.len:
+  src=ctx.files[fi].src
+  if start<=src.len&&len<=src.len-start:
+   whole=src[start..start+len]
+   prefix=1
+   while prefix<len&&whole[prefix]=='\\': prefix++
+   prefix++
+   // Only body offsets are mapped. The closing quote can have different padding.
+   if prefix+raw.len<len: return (whole[prefix..len-1],prefix)
+ (raw,2)
 
 // Keep the positions restored by the interpolation lexer, including escaped quotes.
 _record_links(sc *prs.Scratch,tokens const *Vec<Tok>) uses alloc:
@@ -53,8 +61,8 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
  p.sc.prelude|=4
  ctx=p.ctx; pos=p.toks[p.pos].start; len=p.toks[p.pos].len
  raw=p.bump_str()
- original,prefix=fstr_source.original(ctx,p.file,pos,len,raw)
- inherited=fstr_source.removed(original,raw)
+ original,prefix=_original(ctx,p.file,pos,len,raw)
+ inherited=lex_source.removed(original,raw)
  base=pos+prefix
  im=p.sc.ids.len; sm=p.sc.strs.len
  lit = str.buf_new(); start=0
@@ -74,14 +82,14 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
    if inner.len == 0 { err_code(ctx, "E018", p.file, ln, col, "empty interpolation '{}' in f-string"); continue }
    last=es+inner.len
    if inherited.len>0:
-    es+=fstr_source.before(inherited[..],es)
-    last+=fstr_source.before(inherited[..],last)
+    es+=lex_source.before(inherited[..],es)
+    last+=lex_source.before(inherited[..],last)
    source=original[es..last]
-   if has_eq: inner=fstr_source.decode(&p.ctx.sp,inner)
-   cuts=fstr_source.removed(source,inner)
+   if has_eq: inner=lex_source.decode(&p.ctx.sp,inner)
+   cuts=lex_source.removed(source,inner)
    if cuts.len==0: inner=source
-   esrc,spec=fstr_source.split_spec(inner)
-   el,ec=_literal_pos(original,at,es,el,ec)
+   esrc,spec=lex_source.split_spec(inner)
+   el,ec=lex_source.line_col(original,at,es,el,ec)
    at=es
    end=esrc.len+cuts.len
    stoks=if cuts.len>0:
@@ -115,8 +123,8 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
     elif c in 'u','U': msg="Unsupported Unicode escape in f-string text. Use UTF-8 or \\xHH for bytes. Double the backslash and any braces to keep the escape text."
     elif c in '\n','\r': msg="backslash followed by a line break in f-string"
     else: msg=pool.join3(&ctx.sp,"unknown escape '\\",spelling,"' in f-string")
-    off=i+fstr_source.before(inherited[..],i)
-    el,ec=_literal_pos(original,at,off,el,ec)
+    off=i+lex_source.before(inherited[..],i)
+    el,ec=lex_source.line_col(original,at,off,el,ec)
     at=off
     err_code(ctx,"E003",p.file,el,ec,msg)
     lit.push(spelling)
@@ -130,6 +138,16 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
  ss=prs.commit<str>(&ctx.strs,&p.sc.strs,sm)
  ex = mk_e(EK_FSTR, p.file, ln, col); ex.a = ps.s; ex.b = ss.s; ex.c = ps.n
  add_e(ctx, ex)
+
+// An ordinary call keeps both temporary views alive through dispatch.
+pkg comparison(ctx *Ctx,op,lhs,rhs uint) uint uses alloc:
+ file=ctx.exprs[lhs].file;line=ctx.exprs[lhs].line;col=ctx.exprs[lhs].col
+ base=add_e(ctx,Expr{kind=EK_IDENT =file =line =col s="std/str"})
+ callee=add_e(ctx,Expr{kind=EK_FIELD =file =line =col a=base s="eq"})
+ args=ctx.cargs.len
+ ctx.cargs.push(CallArg{val=lhs});ctx.cargs.push(CallArg{val=rhs})
+ call=add_e(ctx,Expr{kind=EK_CALL =file =line =col a=callee d=args ival=2})
+ if op==BO_NE: add_e(ctx,Expr{kind=EK_UNARY =file =line =col a=UO_NOT b=call}) else: call
 
 parse_tail(p *prs.Parser) prs.Span uses alloc mem io:
  end = p.cur(); tail = str.trim(p.fmt_tail)

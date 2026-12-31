@@ -18,6 +18,7 @@ pub struct StmtId(pub u32);
 pub struct Arena {
     pub exprs: Vec<(Expr, Span)>,
     pub stmts: Vec<(Stmt, Span)>,
+    pub(crate) format_specs: std::collections::HashMap<ExprId, Span>,
     contract_spans: std::collections::HashMap<ExprId, Span>,
     pub has_payload_type: bool,
     pub callable_sites: Vec<(Span, Option<Arc<ErrSetExpr>>)>,
@@ -45,6 +46,17 @@ impl Arena {
     pub fn get_expr(&self, id: ExprId) -> (&Expr, Span) {
         let (e, s) = &self.exprs[id.0 as usize];
         (e, *s)
+    }
+
+    // A compile-time branch can change the expression span without changing the format suffix.
+    pub(crate) fn map_fstr(&mut self, mut parts: Vec<FPart>, mut map: impl FnMut(&mut Self, ExprId) -> ExprId) -> Expr {
+        for part in &mut parts {
+            let FPart::Expr(id, code) = part else { continue };
+            let old = *id;
+            *id = map(self, old);
+            if *code != 0 && let Some(&at) = self.format_specs.get(&old) { self.format_specs.insert(*id, at); }
+        }
+        Expr::FStr(parts)
     }
 
     pub(crate) fn record_contract_span(&mut self, id: ExprId, full: Span) {

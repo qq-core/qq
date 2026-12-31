@@ -1,4 +1,4 @@
-use crate::ast::{BinOp, CallArg, Expr, ExprId, FPart, UnOp};
+use crate::ast::{Expr, ExprId, FPart};
 use crate::lexer::{TokKind, Token, interpolation_token_end, is_ident_byte, lex_at, scan_interpolation};
 use crate::span::{Diag, Span};
 
@@ -143,6 +143,7 @@ pub(super) fn valid_suffix(tail: &str) -> bool { parse_fmt_spec(&tail[1..]) != 0
 
 fn split_fmt_spec(s: &str) -> (&str, u32) {
     let b = s.as_bytes();
+    if !b.contains(&b':') { return (s, 0); }
     let (mut depth, mut last_colon, mut colon_cnt, mut has_match) = (0usize, None, 0usize, false);
     let mut i = 0usize;
     while i < b.len() {
@@ -183,20 +184,6 @@ impl<'a> Parser<'a> {
             bounded_annotation: false, brace_close: Vec::new(), scalar_receivers: None,
             arena: self.arena, diags: self.diags,
         }
-    }
-
-    pub(super) fn comparison(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, start: Span) -> Expr {
-        if !matches!(op, BinOp::Eq | BinOp::Ne)
-            || ![lhs, rhs].iter().any(|&id| matches!(self.arena.get_expr(id).0, Expr::FStr(_)))
-        {
-            return Expr::Binary { op, lhs, rhs };
-        }
-        // Reuse the ordinary non-retaining str argument and temporary cleanup rules.
-        let base = self.arena.expr(Expr::Ident("std/str".into()), start);
-        let callee = self.arena.expr(Expr::Field { base, name: "eq".into() }, start);
-        let args = [lhs, rhs].into_iter().map(|value| CallArg { name: None, value }).collect();
-        let call = Expr::Call { callee, type_args: vec![], args };
-        if op == BinOp::Ne { Expr::Unary { op: UnOp::Not, inner: self.expr(call, start) } } else { call }
     }
 
     pub(super) fn parse_fstr(&mut self, raw: &[u8], start: Span) -> ExprId {
@@ -280,7 +267,11 @@ impl<'a> Parser<'a> {
                     if !sub.at(&TokKind::Eof) {
                         sub.diags.error("E010", sub.cur().span, "unexpected trailing tokens in f-string interpolation");
                     }
-                    parts.push(FPart::Expr(eid, if sub.format_tail.is_some() { spec } else { 0 }));
+                    let code = if let Some((tail, at)) = sub.format_tail {
+                        sub.arena.format_specs.insert(eid, Span::new(start.file, at + 1, at + tail.len()));
+                        spec
+                    } else { 0 };
+                    parts.push(FPart::Expr(eid, code));
                 }
                 b => { lit.push(b); i += 1; }
             }

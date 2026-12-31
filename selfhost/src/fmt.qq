@@ -32,10 +32,6 @@ _scan_quote(s str,i uint,q byte) uint:
   if b == q: break
  j
 
-_scan_fstr(s str, i uint) uint:
- end,_,_,_=lex_source.scan_fstr(s,i)
- end
-
 /// Stop at a comment or line boundary outside literals, including multiline interpolations.
 _scan_line_comment(s str) (uint,bool):
  i = 0
@@ -48,7 +44,7 @@ _scan_line_comment(s str) (uint,bool):
     i=raw.end
     continue
   if b=='"'&&i>0&&s[i-1]=='f'&&(i==1||!str.is_alnum(s[i-2])):
-   i=_scan_fstr(s,i-1)
+   i,_=lex_source.scan_fstr(s,i-1)
    continue
   if b == '"' || b == '\'':
    i=_scan_quote(s,i,b)
@@ -220,7 +216,7 @@ _fmt_code_line(line str,mode uint,sb *Buf,depth,braces,offset uint,angles *Angle
    i=literal.end
    tc=_TC_LIT
   elif b == 'f' && i + 1 < line.len && line[i + 1] == '"':
-   i = _scan_fstr(line, i)
+   i,_=lex_source.scan_fstr(line,i)
    tc = _TC_LIT
   elif b == '"' || b == '\'':
    i=_scan_quote(line,i,b)

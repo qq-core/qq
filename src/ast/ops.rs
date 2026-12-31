@@ -1,3 +1,5 @@
+use super::{Arena, CallArg, Expr, ExprId, Span};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssignOp {
     Set,
@@ -81,5 +83,22 @@ impl BinOp {
 
     pub fn is_cmp(self) -> bool {
         matches!(self, Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge)
+    }
+}
+
+impl Arena {
+    pub(crate) fn binary(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> ExprId {
+        if !matches!(op, BinOp::Eq | BinOp::Ne)
+            || ![lhs, rhs].iter().any(|&id| matches!(self.get_expr(id).0, Expr::FStr(_)))
+        {
+            return self.expr(Expr::Binary { op, lhs, rhs }, span);
+        }
+        // A normal call keeps both temporary views alive through dispatch.
+        let start = self.get_expr(lhs).1;
+        let base = self.expr(Expr::Ident("std/str".into()), start);
+        let callee = self.expr(Expr::Field { base, name: "eq".into() }, start);
+        let args = [lhs, rhs].into_iter().map(|value| CallArg { name: None, value }).collect();
+        let id = self.expr(Expr::Call { callee, type_args: vec![], args }, span);
+        if op == BinOp::Ne { self.expr(Expr::Unary { op: UnOp::Not, inner: id }, span) } else { id }
     }
 }

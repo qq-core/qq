@@ -114,33 +114,22 @@ _parse_bin(p *Parser, min_p uint) uint:
    if _hit_chain(p, depth): break
    p.advance()
    ln = p.ctx.exprs.ptr[lhs].line; col = p.ctx.exprs.ptr[lhs].col
-   if is_cmp(op):
-    rhs = _parse_bin(p, 4)
-    no = _peek_binop(p)
-    if no == 0 || !is_cmp(no):
-     if (op == BO_EQ || op == BO_NE) && (p.ctx.exprs.ptr[lhs].kind == EK_FSTR || p.ctx.exprs.ptr[rhs].kind == EK_FSTR):
-      // Use the same lifetime and cleanup rules as an explicit str.eq call.
-      base = _mk_es(p, EK_IDENT, ln, col, 0, "std/str")
-      cal = _mk_es(p, EK_FIELD, ln, col, base, "eq")
-      args = p.ctx.cargs.len
-      p.ctx.cargs.push(CallArg{val=lhs}); p.ctx.cargs.push(CallArg{val=rhs})
-      lhs = add_e(p.ctx, Expr{kind=EK_CALL file=p.file line=ln =col a=cal d=args ival=2})
-      if op == BO_NE: lhs = _mk_e3(p, EK_UNARY, ln, col, UO_NOT, lhs, 0)
-     else: lhs = _mk_e3(p, EK_BINARY, ln, col, op, lhs, rhs)
-    else:
-     vm = p.sc.ids.len; om = p.sc.ids2.len
-     p.sc.ids.push(lhs); p.sc.ids.push(rhs); p.sc.ids2.push(op)
-     while no != 0 && is_cmp(no):
-      p.advance()
-      p.sc.ids2.push(no)
-      rv=_parse_bin(p,4)
-      p.sc.ids.push(rv)
-      no = _peek_binop(p)
-     vs = p.commit_ids(vm); os = commit<uint>(&p.ctx.ids, &p.sc.ids2, om)
-     lhs = add_e(p.ctx, Expr{kind=EK_CHAINED file=p.file line=ln =col a=vs.s b=vs.n c=os.s d=os.n})
-   else:
-    rhs = _parse_bin(p, pr + 1)
-    lhs = _mk_e3(p, EK_BINARY, ln, col, op, lhs, rhs)
+   rhs=_parse_bin(p,pr+1)
+   next=if is_cmp(op): _peek_binop(p) else: 0
+   if is_cmp(next):
+    vm=p.sc.ids.len;om=p.sc.ids2.len
+    p.sc.ids.push(lhs);p.sc.ids.push(rhs);p.sc.ids2.push(op)
+    while is_cmp(next):
+     p.advance()
+     p.sc.ids2.push(next)
+     rv=_parse_bin(p,pr+1)
+     p.sc.ids.push(rv)
+     next=_peek_binop(p)
+    vs=p.commit_ids(vm);os=commit<uint>(&p.ctx.ids,&p.sc.ids2,om)
+    lhs=add_e(p.ctx,Expr{kind=EK_CHAINED file=p.file line=ln =col a=vs.s b=vs.n c=os.s d=os.n})
+   elif (op in BO_EQ,BO_NE)&&(p.ctx.exprs.ptr[lhs].kind==EK_FSTR||p.ctx.exprs.ptr[rhs].kind==EK_FSTR):
+    lhs=fstr.comparison(p.ctx,op,lhs,rhs)
+   else: lhs=_mk_e3(p,EK_BINARY,ln,col,op,lhs,rhs)
   elif k == TK_IN && min_p <= 3:
    p.pos++; if _hit_chain(p, depth): break
    lhs = _parse_in(p, lhs)

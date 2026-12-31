@@ -324,25 +324,16 @@ impl<'a> Checker<'a> {
         Some(self.types.void)
     }
 
-    // Preserve the width spelling on errors. A comment between the expression
-    // and the spec can contain both a colon and a closing brace.
     #[cold]
-    fn bad_fstr_spec(&mut self, span: Span, expr: Span, code: u32, ty: TyId) {
-        let spec = self.sm.files.get(expr.file.0 as usize)
-            .and_then(|f| f.src.get(expr.end as usize..span.end as usize))
-            .and_then(|s| {
-                let (end, _) = crate::lexer::scan_interpolation(s.as_bytes(), 0, 0);
-                s.get(..end)?.trim_end().rsplit_once(':')
-            })
-            .map(|(_, sp)| sp);
+    fn bad_fstr_spec(&mut self, at: Option<&Span>, expr: Span, code: u32, ty: TyId) {
+        let spec = at.and_then(|s| self.sm.files.get(s.file.0 as usize)?.src.get(s.start as usize..s.end as usize));
+        let want = if code & 0x40000 != 0 { "float" }
+            else if code == u32::from(b'c') { "integer/byte" } else { "integer" };
         let msg = match (code, spec) {
             (0x20000, Some(sp)) => format!("invalid f-string format spec ':{sp}'"),
             (0x20000, None) => "invalid format specifier in f-string".into(),
-            (_, Some(sp)) => {
-                let want = if code & 0x40000 != 0 { "float" } else if code == u32::from(b'c') { "integer/byte" } else { "integer" };
-                format!("format ':{sp}' requires {want} type, got '{}'", self.types.display(ty))
-            }
-            (_, None) => format!("numeric format specifier requires integer type, got '{}'", self.types.display(ty)),
+            (_, Some(sp)) => format!("format ':{sp}' requires {want} type, got '{}'", self.types.display(ty)),
+            (_, None) => format!("numeric format specifier requires {want} type, got '{}'", self.types.display(ty)),
         };
         self.diags.error("E116", expr, msg);
     }
@@ -401,7 +392,7 @@ impl<'a> Checker<'a> {
                         if fixed && self.types.is_float(et) {
                             Some("push_fixed")
                         } else if fixed || *spec == 0x20000 || !self.types.is_int(et) {
-                            if ctx.report { self.bad_fstr_spec(span, esp, *spec, et); }
+                            if ctx.report { self.bad_fstr_spec(arena.format_specs.get(eid), esp, *spec, et); }
                             None
                         } else if *spec == u32::from(b'x') {
                             Some("push_hex")

@@ -69,17 +69,16 @@ impl Parser<'_> {
             self.bump();
             let start = self.arena.get_expr(lhs).1;
             let rhs = self.parse_bin(op.prec() + 1);
-            let node = if !op.is_cmp() {
-                Expr::Binary { op, lhs, rhs }
-            } else if let Some(next) = self.peek_binop() && next.is_cmp() {
+            if op.is_cmp() && let Some(next) = self.peek_binop() && next.is_cmp() {
                 self.bump();
-                let (mut vals, mut ops) = (vec![lhs, rhs, self.parse_bin(4)], vec![op, next]);
+                let (mut vals, mut ops) = (vec![lhs, rhs, self.parse_bin(op.prec() + 1)], vec![op, next]);
                 while let Some(next) = self.peek_binop() && next.is_cmp() {
-                    self.bump(); ops.push(next); vals.push(self.parse_bin(4));
+                    self.bump(); ops.push(next); vals.push(self.parse_bin(op.prec() + 1));
                 }
-                Expr::ChainedCmp { vals, ops }
-            } else { self.comparison(op, lhs, rhs, start) };
-            lhs = self.expr(node, start);
+                lhs = self.expr(Expr::ChainedCmp { vals, ops }, start);
+            } else {
+                lhs = self.arena.binary(op, lhs, rhs, self.span_from(start));
+            }
         }
         self.depth -= steps;
         lhs

@@ -1,4 +1,5 @@
-/// Byte boundaries shared by the lexer and formatter.
+/// Source boundaries shared by the lexer, interpolation parser and formatter.
+import tok.*
 
 // Detect invalid line breaks before a comment can consume the following code.
 pkg issue(s str) (uint,str):
@@ -50,7 +51,7 @@ pkg selector_number_start(s str,end uint) ?uint:
  if at<end&&str.is_digit(s[at]): at else: none
 
 // Return the exclusive end of a comment or quoted token. Punctuation in either is data.
-pkg interpolation_token_end(s str,start uint,nesting uint=0) ?uint:
+_interpolation_token_end(s str,start uint,nesting uint=0) ?uint:
  i=start+1
  quote=s[start]
  if quote=='/'&&i<s.len&&s[i]=='/':
@@ -61,7 +62,7 @@ pkg interpolation_token_end(s str,start uint,nesting uint=0) ?uint:
   if prefix==0||!str.is_alnum(s[prefix-1]):
    // Beyond the parser depth limit, scan ordinary quotes and let the parser report E020.
    if s[prefix]=='f'&&nesting<prs.MAX_NEST:
-    end,_=_fstr_end(s,start,nesting+1)
+    end,_=scan_fstr(s,start,nesting+1)
     return end
    if s[prefix]=='r':
     // A raw body can end with a backslash even when its delimiters are escaped.
@@ -90,7 +91,7 @@ pkg scan_interpolation(s str,i uint,nesting uint=0) (uint,bool):
  depth=0
  escaped=false
  while i<s.len:
-  if end=interpolation_token_end(s,i,nesting):
+  if end=_interpolation_token_end(s,i,nesting):
    if s[i]=='\\': escaped=true
    i=end
    continue
@@ -101,7 +102,7 @@ pkg scan_interpolation(s str,i uint,nesting uint=0) (uint,bool):
   i++
  (i,escaped)
 
-_fstr_end(s str,st,nesting uint) (uint,bool):
+pkg scan_fstr(s str,st uint,nesting uint=0) (uint,bool):
  i=st+2
  while i<s.len:
   b=s[i]
@@ -118,16 +119,110 @@ _fstr_end(s str,st,nesting uint) (uint,bool):
   i++
  (i,false)
 
-// Count each line break once, including those in nested literals.
-pkg scan_fstr(s str,st uint,ln uint=1,ls uint=0) (uint,bool,uint,uint):
- end,closed=_fstr_end(s,st,0)
- while off=str.index_of_byte(s[st..end],'\n'):
-  st+=off+1
+pkg line_col(s str,at,end,ln,col uint) (uint,uint):
+ while off=str.index_of_byte(s[at..end],'\n'):
+  at+=off+1
   ln++
-  ls=st
- (end,closed,ln,ls)
+  col=1
+ (ln,col+(end-at))
 
 pkg unknown_escape_hint(sp *pool.Pool,text str,c byte) str uses alloc:
  if c in 'u','U':
   return "Unsupported Unicode escape. Use UTF-8 in strings or \\xHH for bytes. Double the backslash to keep the escape."
  pool.join3(sp,"unknown escape '\\",text,"'")
+
+pkg decode(sp *pool.Pool,s str) str uses alloc mem:
+ out=str.buf_with_cap(s.len)
+ start=0
+ i=0
+ while i<s.len:
+  end=_interpolation_token_end(s,i) else {i++;continue}
+  if s[i]=='\\'&&end>=i+4&&str.ends_with(s[..end],"\\\""):
+   out.push(s[start..i])
+   out.push(s[i+1..end-2])
+   start=end-1
+  i=end
+ out.push(s[start..])
+ sp.take(&out)
+
+// Entry i is the decoded byte boundary before a removed delimiter escape.
+pkg removed(source,text str) Vec<uint> uses alloc:
+ cuts=vec.new<uint>()
+ if text.len<source.len:
+  for i..text.len:
+   j=i+cuts.len
+   if text[i]=='"':
+    while j<source.len&&source[j]=='\\' {cuts.push(i);j++}
+ cuts
+
+pkg before(cuts const []uint,at uint) uint:
+ lo=0;hi=cuts.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if cuts[mid]<at: lo=mid+1
+  else: hi=mid
+ lo
+
+// The first line can start in the middle of a source line.
+pkg position(cuts const []uint,at,col uint) (uint,uint):
+ n=before(cuts,at)
+ line=if col<=at: before(cuts,at-col+1) else: 0
+ (at+n,col+(n-line))
+
+pkg restore(t *Tok,source str,cuts const []uint) uses mem:
+ end=t.start+t.len
+ start,col=position(cuts,t.start,t.col)
+ t.start=start
+ t.col=col
+ end+=before(cuts,end)
+ if end>source.len: return
+ // Editor lookups use the identifier's address in the original source.
+ if t.kind==TK_IDENT: t.text=source[start..end]
+ t.len=end-start
+
+_ends_kw(s,kw str) bool:
+ return str.ends_with(s,kw)&&(s.len==kw.len||!str.is_alnum(s[s.len-kw.len-1]))
+
+_ends_catch_arm(pre str) bool:
+ i=pre.len
+ while i>0&&str.is_alnum(pre[i-1]): i--
+ if i==pre.len: return false
+ before=str.trim_right(pre[..i])
+ if _ends_kw(before,"as"):
+  rest=str.trim_right(before[..before.len-2])
+  j=rest.len
+  while j>0&&str.is_alnum(rest[j-1]): j--
+  if j<rest.len: before=str.trim_right(rest[..j])
+ if str.ends_with(before,"!"): return str.trim_right(before[..before.len-1]).len>0
+ _ends_kw(before,"catch")
+
+// A match arm or handler can own the last top-level colon.
+pkg split_spec(s str) (str,str):
+ if str.index_of_byte(s,':')==none: return (s,"")
+ depth=0
+ colon=s.len
+ count=0
+ has_match=false
+ i=0
+ while i<s.len:
+  if end=_interpolation_token_end(s,i):
+   i=end
+   continue
+  if (depth==0&&i+5<=s.len&&s[i..i+5]=="match"&&(i==0||!str.is_alnum(s[i-1]))&&
+   (i+5==s.len||!str.is_alnum(s[i+5]))): has_match=true
+  c=s[i]
+  if c in '(','[','{': depth++
+  elif (c in ')',']','}')&&depth>0: depth--
+  elif c==':'&&depth==0:
+   colon=i
+   count++
+  i++
+ if colon+1>=s.len||has_match&&count>=2: return (s,"")
+ spec=s[colon+1..]
+ for j..spec.len:
+  c=spec[j]
+  if j==0&&c=='.': continue
+  if c=='_'||!str.is_alnum(c): return (s,"")
+ pre=str.trim(s[..colon])
+ if pre.len==0||_ends_kw(pre,"else")||_ends_catch_arm(pre): return (s,"")
+ (s[..colon],spec)

@@ -196,14 +196,7 @@ impl Checker<'_> {
                 let arms = self.rf_expand_arms(arena, arms, ec, lim);
                 Expr::MatchExpr { scrut, arms }
             }
-            Expr::FStr(ps) => Expr::FStr(
-                ps.into_iter()
-                    .map(|p| match p {
-                        FPart::Lit(b) => FPart::Lit(b),
-                        FPart::Expr(e, f) => FPart::Expr(self.rf_expand_expr(arena, e, ec, lim), f),
-                    })
-                    .collect(),
-            ),
+            Expr::FStr(ps) => arena.map_fstr(ps, |a, e| self.rf_expand_expr(a, e, ec, lim)),
             Expr::ArrayLit(es) => Expr::ArrayLit(
                 es.into_iter()
                     .map(|x| self.rf_expand_expr(arena, x, ec, lim))

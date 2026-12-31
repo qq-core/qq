@@ -16,6 +16,8 @@ DIAGNOSTICS = {
     "indented_line": ('1\n 2', 3, 2, "E010", MESSAGE),
     "format_suffix": ('1\n2:02x', 3, 1, "E010", MESSAGE),
     "same_line": ('1 2', 2, 17, "E010", MESSAGE),
+    "reflected": ('(if uint.is_int {true} else {false}):.2f', 2, 32, "E116",
+                  "format ':.2f' requires float type, got 'bool'"),
     "comment_spec": ('true // :x }\n :0003x', 2, 15, "E116", "format ':0003x' requires integer type, got 'bool'"),
 }
 

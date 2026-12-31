@@ -55,7 +55,7 @@ Lexer._scan(ln,col uint) uses alloc mem io:
  if ln==1 && col==1:
   at,msg=lex_source.issue(src)
   if msg.len>0:
-   for k..at { if src[k]=='\n' { line++; lstart=k+1 } }
+   _advance_lines(0,at)
    err_at(at,"E006",msg)
    push_raw(TK_EOF,src.len,src.len,0,"",false)
    return
@@ -71,12 +71,12 @@ pkg lex_quoted(ctx *ast.Ctx,fi uint,src,original str,ln,col uint,cuts Vec<uint>)
  toks=vec.new<Tok>(); ind=vec.new<uint>()
  lx=Lexer{=ctx file=fi =src out=&toks indents=&ind cuts=cuts[..] interpolation=true}
  lx._scan(ln,col)
- fstr_source.restore(&toks,original,cuts[..])
+ for i..toks.len: lex_source.restore(&toks[i],original,cuts[..])
  toks
 
 Lexer.err_at(st uint, code, msg str) uses io alloc mem:
  col=st-lstart+1
- if skips=cuts: col=fstr_source.column(skips,st,col)
+ if skips=cuts: _,col=lex_source.position(skips,st,col)
  ast.err_code(ctx,code,file,line,col,msg)
 
 Lexer.push_raw(k byte, st uint, en uint, iv uint, tx str, ws bool) uses alloc:
@@ -406,15 +406,20 @@ Lexer.lex_esc(st uint) byte uses alloc mem io:
  i=lex_source.scalar_end(s,at)
  err_at(st,"E007",lex_source.unknown_escape_hint(&ctx.sp,s[at..i],c)); c
 
+Lexer._advance_lines(first,end uint) uses mem:
+ ln,col=lex_source.line_col(src,first,end,line,first-lstart+1)
+ line=ln
+ lstart=end+1-col
+
 Lexer.lex_fstr() uses alloc mem io:
  st=i
- end,closed,ln,ls=lex_source.scan_fstr(src,st,line,lstart)
+ end,closed=lex_source.scan_fstr(src,st)
  i=end
  if closed: push(TK_FSTR,st,i,0,src[st+2..i-1])
  else:
   err_at(st,"E003",if i<src.len: "unescaped newline in f-string literal, use '\\n' for a line break" else: "unterminated f-string literal")
   push(TK_FSTR,st,i,0,"")
- line=ln; lstart=ls
+ _advance_lines(st,i)
 
 Lexer.lex_raw_str(raw lex_source.RawLiteral) uses alloc mem io:
  s=src;st=i;i=raw.end
@@ -423,9 +428,7 @@ Lexer.lex_raw_str(raw lex_source.RawLiteral) uses alloc mem io:
   if raw.body-st>2: msg="unterminated raw string literal. Close with a quote and the same number of '#' characters."
   err_at(st,"E003",msg)
  push(TK_STR,st,i,0,s[raw.body..raw.close])
- cursor=raw.body
- while off=str.index_of_byte(s[cursor..raw.close],'\n'):
-  cursor+=off+1;line++;lstart=cursor
+ _advance_lines(raw.body,raw.close)
 
 // The fast scan stopped at the first escape, line break or EOF.
 Lexer.lex_str(j uint, sb *Buf) uses alloc mem io:

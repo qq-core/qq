@@ -446,7 +446,7 @@ impl Checker<'_> {
         let (e, span) = (a.get_expr(id).0.clone(), a.get_expr(id).1);
         let ne = match e {
             Expr::ArrayLit(es) => Expr::ArrayLit(self.clone_exprs(a, &es, mi, s)),
-            Expr::FStr(ps) => Expr::FStr(ps.into_iter().map(|p| match p { FPart::Lit(b) => FPart::Lit(b), FPart::Expr(e, sp) => FPart::Expr(self.clone_expr(a, e, mi, s), sp) }).collect()),
+            Expr::FStr(ps) => a.map_fstr(ps, |a, e| self.clone_expr(a, e, mi, s)),
             Expr::Unary { op, inner } => Expr::Unary { op, inner: self.clone_expr(a, inner, mi, s) },
             Expr::Binary { op, lhs, rhs } => Expr::Binary { op, lhs: self.clone_expr(a, lhs, mi, s), rhs: self.clone_expr(a, rhs, mi, s) },
             Expr::ChainedCmp { vals, ops } => Expr::ChainedCmp { vals: self.clone_exprs(a, &vals, mi, s), ops },
