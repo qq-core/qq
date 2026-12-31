@@ -377,6 +377,31 @@ f() uint uses mem:
  r[0]=9
  *v
 """, [("E130", 7, 3)]
+    yield "indexed_pair", """struct Pair: left,right uint
+update(a,b *uint):
+ *a=*a+1
+ *b=*b+2
+f(items []Pair):
+ update(&items[0].left,&items[0].right)
+""", []
+    for kind, ty in (("slice", "[]Row"), ("array", "Row[2]")):
+        header = """struct Cell: x,y uint
+struct Row: left,right Cell
+write(a,b *uint):
+ *a=1
+ *b=2
+parent(c *Cell,u *uint):
+ c.x=1
+ *u=2
+""" + f"f(items {ty}):\n"
+        for label, call, overlap in (
+            ("siblings", "write(&items[0].left.x,&items[0].left.y)", False),
+            ("branches", "write(&items[1].left.x,&items[1].right.x)", False),
+            ("same", "write(&items[0].left.x,&items[0].left.x)", True),
+            ("prefix", "parent(&items[0].left,&items[0].left.y)", True),
+            ("other", "parent(&items[0].left,&items[0].right.y)", False),
+        ):
+            yield f"indexed_{kind}_{label}", header + f" {call}\n", [("E132", 10, 2)] if overlap else []
     yield "direct_address_sibling_field_write", """struct Cell: n,spare uint
 f() uint uses mem:
  a=Cell{1,2}

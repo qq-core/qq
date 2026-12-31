@@ -6,6 +6,7 @@ import scfg_state.*
 import scfg_assign
 import scfg_alias
 import scfg_table
+import scfg_table_path
 
 // A field introduced by self or with comes before the explicit projections.
 pkg ident_key(sm *Sema,fn_id,id uint) uint:
@@ -100,7 +101,13 @@ pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey ui
   if akey!=bkey||st.saturated||key_root_kind(akey)!=SC_ROOT_PARAM||akey!=key_root_only(akey): return false
   if !x.valid: x=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,a,akey))
   if !y.valid: y=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,b,akey))
- if !x.valid||!y.valid||x.index==y.index: return false
+ if !x.valid||!y.valid: return false
  if saved&&!scfg_table.stable_input(sm,cfg,akey): return false
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)
- (key & (1<<52))==0&&key==scfg_alias.expr_place_key(sm,cfg.fn_id,y.base)
+ if (key & (1<<52))!=0||key!=scfg_alias.expr_place_key(sm,cfg.fn_id,y.base): return false
+ if x.index!=y.index: return true
+ // Both direct addresses must name this element. Keep separate backing
+ // dependencies and saved pointers on the ordinary conflict path.
+ if saved||st.saturated||!sm.drops.cutover||key!=akey||key!=bkey: return false
+ if !scfg_table.inline_address(sm,a)||!scfg_table.inline_address(sm,b): return false
+ scfg_table_path.disjoint_fields(sm,a,b,true)

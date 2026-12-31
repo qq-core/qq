@@ -13,11 +13,11 @@ struct FieldPath: leaf,n uint
 
 // Only traverse inline fields. A pointer may supply the root but a pointer
 // loaded from a field can lead back into a different part of the aggregate.
-_fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
+_fields(sm *Sema,id uint,path *FieldPath,indexed bool=false) bool uses alloc:
  if id>=sm.ctx.exprs.len: return false
  if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
  if id>=sm.einfo.len: return false
- if sm.ctx.exprs[id].kind==EK_INDEX:
+ if !indexed&&sm.ctx.exprs[id].kind==EK_INDEX:
   base=sm.ctx.exprs[id].a
   if !string_vector(sm,base): return false
   id=base
@@ -33,6 +33,8 @@ _fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
   elif t.kind!=K_STRUCT: return false
   path.n++;id=ex.a
  if id>=sm.einfo.len: return false
+ // The caller has matched the element. Compare only its inline fields.
+ if indexed: return path.n!=0&&id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_INDEX
  // An unqualified receiver or use field is the first path component.
  root=sm.einfo[id]
  if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
@@ -55,9 +57,9 @@ pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint use
   return if key_root_kind(k)!=SC_ROOT_TEMP&&saturated_path(k): k else: NO
  NO
 
-pkg disjoint_fields(sm *Sema,left,right uint) bool uses alloc:
+pkg disjoint_fields(sm *Sema,left,right uint,indexed bool=false) bool uses alloc:
  x=FieldPath{};y=FieldPath{}
- if !_fields(sm,left,&x)||!_fields(sm,right,&y): return false
+ if !_fields(sm,left,&x,indexed)||!_fields(sm,right,&y,indexed): return false
  // Compare fields at equal depth. A prefix still overlaps.
  while x.n>y.n {x.leaf=sm.ctx.exprs[x.leaf].a;x.n--}
  while y.n>x.n {y.leaf=sm.ctx.exprs[y.leaf].a;y.n--}
