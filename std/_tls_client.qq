@@ -31,17 +31,18 @@ pkg verify_chain<R>(roots R,msg str,spki *str.Buf)!badcert uses io alloc:
 const _SECP256R1 half=0x0017
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
-client_hello_config(sni str,group half,webpki bool=false) tls.TlsConfig uses alloc:
+client_hello_config(sni str,group half,webpki bool=false,http11 bool=false) tls.TlsConfig uses alloc:
  cfg=tls.client_config(sni,group,webpki)
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
  sa half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
   cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
- // The native HTTP client speaks HTTP/1.1 and does not negotiate ALPN.
- es half[6]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
+ es half[7]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_ALPN]
  cfg.set_ciphers(cs[..])
  ns=if webpki: sa.len else: 6
  cfg.set_sig_algs(sa[..ns])
- cfg.set_ext_order(es[..])
+ if http11: cfg.add_alpn(tls_hs.HTTP11)
+ count=if http11: es.len else: es.len-1
+ cfg.set_ext_order(es[..count])
  // PKCS#1 signatures are advertised for certificates only.
  legacy half[3]=[0x0401,0x0501,0x0601]
  cert_sigs byte[26];n=2*(ns+legacy.len)
@@ -87,7 +88,7 @@ pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
  tls13.kx_decaps(group,(*dk)[..],peer,(*ss)[..])?
 
 pkg struct ServerFlight<R>:
- webpki bool,server_pk str,roots R,stage byte,requested,sent_sni bool
+ webpki bool,server_pk str,roots R,stage byte,requested,sent_sni,http11 bool
 
 pkg ServerFlight<R>.complete() bool: stage==4
 
@@ -99,7 +100,7 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
   kind=s[off];size=read_u24_be(s,off+1);if size>s.len-off-4: break
   msg=s[off..off+4+size];off+=4+size
   if stage==0:
-   if !tls_hs.client_ee_ok(msg,sent_sni): fail badtls
+   if !tls_hs.client_ee_ok(msg,sent_sni,http11): fail badtls
    stage=1
   elif stage==1&&kind==_tls_cert.REQUEST:
    if requested||!webpki||!_tls_cert.request_ok(msg): fail badtls
@@ -193,3 +194,21 @@ test "Server extensions follow the client offer before the transcript advances":
    expected=sent&&id==tls.EXT_SNI
    assert(n==if expected: msg.len else: 0)
    assert(tr.buf.len==n&&flight.stage==(expected as byte))
+
+// An HTTPS selection is optional and must name the single protocol we sent.
+test "HTTPS protocol selection stays tied to the offer":
+ msg byte[21]
+ msg[0]=8
+ msg[3]=17
+ msg[5]=15
+ msg[7]=tls.EXT_ALPN as byte
+ msg[9]=11
+ msg[11]=9
+ msg[12]=8
+ for i,c in tls_hs.HTTP11: msg[13+i]=c
+ for offered in [false,true]:
+  assert(tls_hs.client_ee_ok(msg[..] as str,false,offered)==offered)
+ for pos in [11,12,20]:
+  msg[pos]=msg[pos]+1
+  assert(!tls_hs.client_ee_ok(msg[..] as str,false,true))
+  msg[pos]=msg[pos]-1

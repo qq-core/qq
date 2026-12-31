@@ -147,11 +147,11 @@ TlsStream.shutdown_timeout(timeout_ms int)!net uses io alloc net:
  shutdown_deadline(dl)
 
 _client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,
- webpki bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
+ webpki bool=false,http11 bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  if group!=tls13.GROUP_X25519_MLKEM768&&group!=tls13.GROUP_X25519: fail badtls
  hs=ClientHandshake{=group sid_len=32 tr=tls13.transcript_new() leaf_spki=str.buf_new()}
  rnd byte[32];rand.fill_random(rnd[..])?;rand.fill_random(hs.sid[..])?
- cfg=_tls_client.client_hello_config(sni,group,webpki)
+ cfg=_tls_client.client_hello_config(sni,group,webpki,http11)
  hs._sent_sni=cfg.sni.len!=0
  ks_buf byte[1216];ks_len=0
  if group==tls13.GROUP_X25519_MLKEM768 {x25519.hybrid_keygen(ks_buf[..],hs.dk[..])?;ks_len=x25519.HYBRID_EK_BYTES}
@@ -344,7 +344,7 @@ _dial_group_deadline(host str,port uint,server_pk,sni str,group half,
 /// Connects with WebPKI authentication under one absolute network deadline. macOS SecTrust may outlast it if the OS
 /// policy service stalls.
 pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
- connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ connect_ip str="",http11 bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  if connect_ip.len>0&&!_tls_x509.is_ip_host(connect_ip): fail net
  bundle str.Buf;system_store=false
  if bundle_path.len>0:
@@ -356,10 +356,10 @@ pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
   else: fail badcert
  rm=net.deadline_remaining(deadline_ns);rm>0 else fail net
  conn=net.connect_timeout(if connect_ip.len>0: connect_ip else: host,port,rm)?
- hs=_client_start_deadline(&conn,host,tls13.GROUP_X25519,deadline_ns,true)?
+ hs=_client_start_deadline(&conn,host,tls13.GROUP_X25519,deadline_ns,true,http11)?
  now_ms=time.unix_ms() !badtime {crypto.ct_zero_slice(hs.dk[..]);fail badcert}
  pem=_tls_client.pem_roots(host,bundle,(now_ms/1000) as int)
- auth=_tls_client.ServerFlight<_tls_client.SystemRoots>{webpki=true roots=_tls_client.system_roots(pem,system_store)}
+ auth=_tls_client.ServerFlight<_tls_client.SystemRoots>{webpki=true =http11 roots=_tls_client.system_roots(pem,system_store)}
  _client_finish_deadline(conn,&hs,auth,deadline_ns,true)?
 
 /// Connects with TLS 1.3 WebPKI validation using system trust, a PEM CA bundle or an OpenSSL hash directory.

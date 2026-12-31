@@ -262,12 +262,14 @@ def certificates():
     openssl("verify", "-purpose", "sslserver", "-CAfile", "p256.pem", "-verify_hostname", "localhost", "ec-leaf.pem")
 
 
-def server_context(leaf):
+def server_context(leaf, negotiate=False):
     import ssl
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(leaf.with_suffix(".pem"), leaf.with_suffix(".key"))
+    if negotiate:
+        context.set_alpn_protocols(["h2", "http/1.1"])
     return context
 
 
@@ -275,7 +277,7 @@ def pooled(binary, tmp):
     from contextlib import ExitStack
 
     names = []
-    default_ctx = server_context(tmp / "rsa-leaf")
+    default_ctx = server_context(tmp / "rsa-leaf", negotiate=True)
     override_ctx = server_context(tmp / "ec-leaf")
     for context in (default_ctx, override_ctx):
         context.sni_callback = lambda peer, name, ctx: names.append(name)
@@ -303,7 +305,10 @@ def pooled(binary, tmp):
             raw, _ = listeners[i].accept()
             raw.settimeout(7)
             context = override_ctx if i == 2 else default_ctx
-            return stack.enter_context(context.wrap_socket(raw, server_side=True))
+            peer = stack.enter_context(context.wrap_socket(raw, server_side=True))
+            if peer.selected_alpn_protocol() != (None if i == 2 else "http/1.1"):
+                raise AssertionError("unexpected HTTPS protocol selection")
+            return peer
 
         child = subprocess.Popen([binary, roots, *urls[:2], escaped, *urls[3:], urls[2]])
         try:
@@ -372,7 +377,7 @@ def one_exchange(peer, verb, route, authority):
 def serve(binary, suite, leaf, ca, host, expected, group=""):
     import ssl
     expected_sni = [None if host == IP else host]
-    context = server_context(Path(leaf))
+    context = server_context(Path(leaf), negotiate=True)
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
     names = []
@@ -394,6 +399,8 @@ def serve(binary, suite, leaf, ca, host, expected, group=""):
                         raise
                 else:
                     with peer:
+                        if peer.selected_alpn_protocol() is not None:
+                            raise AssertionError("generic WebPKI connection negotiated HTTP")
                         if expected == "reject" or peer.cipher()[0] != suite:
                             raise AssertionError(f"unexpected TLS handshake with {peer.cipher()[0]}")
                         if expected == "optional" and peer.getpeercert(binary_form=True) is not None:

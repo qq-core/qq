@@ -136,9 +136,15 @@ _ee_frame_ok(msg str) bool:
  (msg.len>=6&&msg[0]==_HS_ENC_EXTENSIONS&&read_u24_be(msg,1)==msg.len-4&&
   read_u16_be(msg,4)==msg.len-6&&exts_ok(msg,6,msg.len))
 
-// Of the extensions sent by the built-in clients, only server_name and supported_groups
-// can appear here (RFC 8446 §§4.2 and 4.3.1). The server's group list is advisory.
-pkg client_ee_ok(msg str,sent_sni bool) bool:
+pkg const HTTP11="http/1.1"
+
+// The server selects exactly one nonempty protocol (RFC 7301 §3.1).
+_selected_alpn(data str) ?str:
+ if data.len<4||read_u16_be(data,0)!=data.len-2||data[2] as uint!=data.len-3: return none
+ data[3..]
+
+// Only the native HTTPS callers offer HTTP/1.1. A server may omit ALPN.
+pkg client_ee_ok(msg str,sent_sni bool,http11 bool=false) bool:
  if !_ee_frame_ok(msg): return false
  pos=6
  while pos<msg.len:
@@ -147,6 +153,10 @@ pkg client_ee_ok(msg str,sent_sni bool) bool:
    if !sent_sni||n!=0: return false
   elif id==_EXT_GROUPS:
    if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return false
+  elif id==_EXT_ALPN:
+   if !http11: return false
+   protocol=_selected_alpn(msg[pos..pos+n]) else return false
+   if protocol!=HTTP11: return false
   else: return false
   pos+=n
  true
@@ -162,13 +172,7 @@ pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
   xn = read_u16_be(msg, o + 2)
   o += 4
   if eid == _EXT_ALPN:
-   if offered_alpn.len == 0 || xn < 4: return false
-   ed = msg[o..o + xn]
-   llen = read_u16_be(ed, 0)
-   if llen != ed.len - 2 || llen < 2: return false
-   plen = ed[2] as uint
-   if plen == 0 || 1 + plen != llen: return false
-   sel = ed[3..3 + plen]
+   sel=_selected_alpn(msg[o..o+xn]) else return false
    matched = false
    for oa in offered_alpn:
     if oa == sel { matched = true; break }

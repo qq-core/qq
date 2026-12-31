@@ -56,7 +56,7 @@ Client._connect(host,connect_ip str,port,deadline uint) uint!TlsDialErr uses io 
    _remove(i); continue
   if _pool[i].used<_pool[oldest].used: oldest=i
   i++
- stream=tls_net.dial_webpki_deadline(host,port,_ca.as_str(),deadline,connect_ip)?
+ stream=tls_net.dial_webpki_deadline(host,port,_ca.as_str(),deadline,connect_ip,true)?
  entry=_Link{host=str.buf_from(host) ip=str.buf_from(connect_ip) =port =stream}
  if _pool.len==_CAP { _pool.set(oldest,entry); return oldest }
  _pool.push(entry)
