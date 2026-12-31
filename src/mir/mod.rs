@@ -27,7 +27,7 @@ pub use fmt::sanitize_name;
 pub use lower::{lower, lower_opts, try_lower_opts};
 pub(crate) use lower::try_lower_traced;
 pub use opt::{eval_bin, eval_un, optimize};
-pub(crate) use opt::optimize_live;
+pub(crate) use opt::{optimize_live, trap_cleanup};
 pub use visit::{
     count_defs, for_each_def, for_each_def_mut,
     for_each_term_use, for_each_term_use_mut, for_each_use, for_each_use_mut,

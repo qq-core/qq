@@ -304,12 +304,14 @@ fn analyze_fn(f: &MirFn, cfg: &Cfg, stack: &StackInfo, budget: Budget, pool: &mu
 #[inline] fn is_eliminable(cfg: &Cfg, trap_bb: BlockId, other_bb: BlockId) -> bool { trap_bb != other_bb && cfg.trap_code.get(other_bb.0 as usize).copied().flatten().is_none() }
 pub(crate) fn eliminate_live(prog: &mut MirProgram, live: Option<&[bool]>) -> (usize, usize, usize) {
     let (mut total, mut bounds, mut div0, mut pool) = (0usize, 0usize, 0usize, Vec::new());
+    let mut cleanup = crate::mir::trap_cleanup();
     for (i, f) in prog.fns.iter_mut().enumerate() {
         if live.is_some_and(|mask| !mask[i]) { continue; }
         let n = f.blocks.len();
         if n <= 1 || n > Budget::FAST.max_blocks || (f.locals as usize).saturating_mul(n) > Budget::FAST.max_cells || !fn_has_elim_branch(f) { continue; }
         let (cfg, stack) = (build_cfg(f), StackInfo::build(f));
         let branch_live = analyze_fn(f, &cfg, &stack, Budget::FAST, &mut pool);
+        let before = total;
         for (b, bb) in f.blocks.iter_mut().enumerate() {
             if cfg.has_trap[b] || cfg.rpo_pos[b] == u32::MAX { continue; }
             let Term::Branch { then_bb, else_bb, .. } = bb.term else { continue };
@@ -323,6 +325,8 @@ pub(crate) fn eliminate_live(prog: &mut MirProgram, live: Option<&[bool]>) -> (u
                 }
             }
         }
+        // All branch proofs use the original block numbers.
+        if total != before { cleanup(f); }
     }
     (total, bounds, div0)
 }

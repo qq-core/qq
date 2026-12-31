@@ -400,13 +400,14 @@ fn fold_fn(f: &mut MirFn, env: &mut BlockEnv, defs: &mut Vec<u32>, out: &mut Vec
     changed
 }
 
-fn pure_dst(inst: &Inst) -> Option<Local> {
-    match *inst {
+fn is_dead(inst: &Inst, uses: &[u32]) -> bool {
+    let dst = match *inst {
         Inst::Const(d, _) | Inst::Copy(d, _) | Inst::GlobalAddr(d, _) | Inst::GlobalDataAddr(d, _)
         | Inst::StackAddr(d, _) | Inst::FnAddr(d, _) | Inst::Bin { dst: d, .. }
-        | Inst::Un { dst: d, .. } | Inst::Load { dst: d, volatile: false, .. } => Some(d),
-        _ => None,
-    }
+        | Inst::Un { dst: d, .. } | Inst::Load { dst: d, volatile: false, .. } => d,
+        _ => return false,
+    };
+    uses[dst.0 as usize] == 0
 }
 
 fn single_dst_mut(inst: &mut Inst, forbid: Local, want: Local) -> Option<&mut Local> {
@@ -420,6 +421,24 @@ fn single_dst_mut(inst: &mut Inst, forbid: Local, want: Local) -> Option<&mut Lo
     }
 }
 
+pub(crate) fn trap_cleanup() -> impl FnMut(&mut MirFn) {
+    let (mut uses, mut ls) = (Vec::new(), LoopScratch::default());
+    move |f| {
+        prune_blocks(f, &mut ls);
+        count_uses(f, &mut uses);
+        // A proven guard can discard a long expression. Avoid a full scan per operand.
+        for bb in f.blocks.iter_mut().rev() {
+            for inst in bb.insts.iter().rev() {
+                if is_dead(inst, &uses) {
+                    crate::mir::for_each_use(inst, |l| uses[l.0 as usize] -= 1);
+                }
+            }
+            bb.insts.retain(|i| !is_dead(i, &uses));
+        }
+        compact_locals(f, &mut uses);
+    }
+}
+
 fn dce_and_coalesce(f: &mut MirFn, uses: &mut Vec<u32>, ls: &mut LoopScratch, prune: bool) -> bool {
     let mut changed = prune && prune_blocks(f, ls);
     loop {
@@ -427,7 +446,7 @@ fn dce_and_coalesce(f: &mut MirFn, uses: &mut Vec<u32>, ls: &mut LoopScratch, pr
         let mut hit = false;
         for bb in &mut f.blocks {
             let before = bb.insts.len();
-            bb.insts.retain(|i| pure_dst(i).is_none_or(|d| uses[d.0 as usize] != 0));
+            bb.insts.retain(|i| !is_dead(i, uses));
             hit |= bb.insts.len() != before;
         }
         changed |= hit;

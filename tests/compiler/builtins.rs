@@ -163,14 +163,33 @@ pick(i uint) word:
     let (_, _, mut prog) = compile_src_opts(src, CheckOpts::default(), false, false).expect("compile");
     let (_, bounds, _) = verify::eliminate_proven_traps(&mut prog);
     assert_eq!(bounds, 1, "expected 1 bounds trap elided, got {bounds}");
-    qq::mir::optimize(&mut prog);
     let has_bounds = prog
         .fns
         .iter()
         .flat_map(|f| &f.blocks)
         .flat_map(|b| &b.insts)
         .any(|i| matches!(i, Inst::Trap { code } if *code == TRAP_BOUNDS));
-    assert!(!has_bounds, "TRAP_BOUNDS remained after verify + optimize:\n{}", prog.dump());
+    assert!(!has_bounds, "TRAP_BOUNDS remained after verification:\n{}", prog.dump());
+}
+
+#[test]
+fn verify_removes_dead_slice_length_load() {
+    let src = "\
+sum(a const []uint) uint:
+ v=0
+ for i..a.len: v+=a[i]
+ v
+main() uint:
+ x uint[2]=[2,3]
+ sum(x[..])
+";
+    let (_, _, mut prog) = compile_src(src).unwrap();
+    assert_eq!(verify::eliminate_proven_traps(&mut prog).1, 1);
+    let sum = prog.fns.iter().find(|f| f.name == "test_sum").unwrap();
+    let loads = sum.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Load { .. })).count();
+    // At most the loop bound, the data pointer and the element.
+    assert!(loads <= 3, "unused length reload after verification:\n{}", prog.dump());
+    run_all_backends("verified_slice_sum", &prog, 5, None);
 }
 
 #[test]
