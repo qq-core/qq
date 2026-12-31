@@ -1,3 +1,5 @@
+import std/vec
+
 mut closed uint=0
 
 struct Item: n uint
@@ -34,3 +36,27 @@ test "large optional keeps its tag across deferred cleanup":
  assert(page(0)==none)
  p=page(7) else {assert(false);return}
  assert(p.id==7)
+
+rows(n uint) vec.Vec<Item> uses alloc:
+ v=vec.new<Item>()
+ v.push(Item{n})
+ v
+missing() ?const []Item: none
+read(items const []Item) ?uint:
+ n=0
+ for i..items.len: n+=items[i].n
+ if n==2: return none
+ n
+present(items const []Item) bool: items.len>0
+
+test "close a temporary view after a call and before its branch":
+ closed=0
+ assert((read(missing() ??rows(1)) ??0)==1&&closed==1)
+ assert((read(missing() ??rows(2)) ??9)==9&&closed==12)
+ if present((missing() ??rows(3))[..]): assert(closed==123)
+ else: assert(false)
+ use live=rows(4)
+ for i..2:
+  source ?const []Item=if i==0: none else: live.as_const_slice()
+  n=read(source ??(missing() ??rows(5))) ??0
+  assert(n==5-i&&closed==1235)

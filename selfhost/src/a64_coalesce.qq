@@ -1,0 +1,96 @@
+/// Emit an optional payload or evaluate its fallback once.
+import a64_gen.*;import ast.*;import tys.*
+import a64_expr: emit_val,emit_coerce
+
+// The optional value is in x0 and the presence flag is in x1.
+_select(g *AGen,eid uint) bool:
+ reg=31
+ if a64_reg.small_imm(g.sm,eid)!=0:
+  reg=a64_reg.pinned_read(g,eid)
+  if reg==0:
+   reg=14
+   if !a64_reg.try_emit_simple(g,eid,reg): return false
+ g.a.cmp_imm(1,0)
+ g.a.csel(0,0,reg,a64_asm.CC_NE)
+ true
+
+_scalar(g *AGen,ex Expr,ty,isz uint):
+ pair=a64_inl.try_inline_ropt(g,ex.a)||a64_call.emit_reg_opt_call(g,ex.a)
+ simple=a64_peep.is_pure_simple_opt(g.sm,ex.b,ty)
+ if !pair:
+  emit_val(g,ex.a,0)
+  g.a.ldr_uoff(1,0,1,isz)
+  if !simple:
+   // Only the present path reads the payload. Both paths finish in x0.
+   missing=g.a.reserve()
+   ld_scalar(g,0,0,ty)
+   done=g.a.reserve()
+   g.a.patch_cbz_here(missing,1)
+   emit_coerce(g,ex.b,ty,0)
+   g.a.patch_b_here(done)
+   return
+  ld_scalar(g,0,0,ty)
+ if simple&&_select(g,ex.b): return
+ present=g.a.reserve()
+ emit_coerce(g,ex.b,ty,0)
+ g.a.patch_cbnz_here(present,1)
+
+_aggregate(g *AGen,ex Expr,lt,ty,dst,isz uint):
+ // An unassigned result can reuse the payload at offset zero in the optional.
+ if dst==0:
+  d=alloc_tmp_ty(g,lt)
+  emit_val(g,ex.a,d)
+  ld_fp_scalar(g,1,d+isz,T_U8)
+  present=g.a.reserve()
+  emit_coerce(g,ex.b,ty,d)
+  g.a.patch_cbnz_here(present,1)
+  fp_addr(g,0,d)
+  return
+ emit_val(g,ex.a,0)
+ g.a.add_sub_const(14,0,isz,16,false)
+ g.a.ldr_uoff(1,14,1,0)
+ missing=g.a.reserve()
+ g.a.mov_reg(15,0)
+ fp_addr(g,14,dst)
+ emit_copy(g,14,15,isz)
+ done=g.a.reserve()
+ g.a.patch_cbz_here(missing,1)
+ emit_coerce(g,ex.b,ty,dst)
+ g.a.patch_b_here(done)
+
+pkg emit(g *AGen,ex Expr,ty,dst uint):
+ lt=g.sm.einfo[ex.a].ty
+ if !g.sm.is_opt(lt) {emit_val(g,ex.a,dst);return}
+ isz=g.sm.ty_size(ty);sc=is_scalar(g.sm,ty)
+ if !drop_plan.expr_has_pending(g.sm,ex.b):
+  if a64_opt15.try_coalesce_idx_byte(g,ex,lt,ty): return
+  if sc: _scalar(g,ex,ty,isz)
+  else: _aggregate(g,ex,lt,ty,dst,isz)
+  return
+ // Arm cleanup flags must describe the chosen path even after nested fallbacks.
+ fl=alloc_tmp(g,8);pin_tmp(g)
+ g.a.movz(14,0,0);st_fp_scalar(g,14,fl,T_BOOL)
+ d=if !sc&&dst!=0: dst else: alloc_tmp_ty(g,ty)
+ emit_val(g,ex.a,0)
+ os=alloc_tmp(g,8);st64_fp(g,0,os)
+ g.a.add_sub_const(14,0,isz,16,false);g.a.ldr_uoff(1,14,1,0)
+ j_some=g.a.reserve()
+ cb=g.clean.len
+ emit_coerce(g,ex.b,ty,if sc: 0 else: d)
+ if sc {fp_addr(g,14,d);st_scalar(g,0,14,ty)}
+ used=false
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n==0:
+   g.clean[ci].n=fl+1;used=true
+ if used {g.a.movz(14,1,0);st_fp_scalar(g,14,fl,T_BOOL)}
+ j_end=g.a.reserve()
+ g.a.patch_cbnz_here(j_some,1)
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n!=0&&g.clean[ci].n!=fl+1:
+   g.a.movz(14,0,0);st_fp_scalar(g,14,g.clean[ci].n - 1,T_BOOL)
+ ld64_fp(g,15,os)
+ if sc {ld_scalar(g,0,15,ty);fp_addr(g,14,d);st_scalar(g,0,14,ty)}
+ else {fp_addr(g,14,d);emit_copy(g,14,15,isz)}
+ g.a.patch_b_here(j_end)
+ if sc {fp_addr(g,14,d);ld_scalar(g,0,14,ty)}
+ elif dst==0 {fp_addr(g,0,d)}

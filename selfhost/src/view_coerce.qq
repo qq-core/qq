@@ -126,6 +126,14 @@ pkg view_parts(sm *Sema,id uint) (uint,uint):
  source=slice_source(sm,id)
  (source,if source==id: source else: field_root(sm,source))
 
+// A borrowed argument can select its owner in either arm of a fallback.
+// Follow only view sources with a planned cleanup through the call.
+pkg pending_owner(sm *Sema,id uint) bool uses mem:
+ if drop_plan.pending_cf(sm,id)!=NO: return true
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_SLICE: return pending_owner(sm,field_root(sm,slice_source(sm,id)))
+ ex.kind==EK_COALESCE&&(pending_owner(sm,ex.a)||pending_owner(sm,ex.b))
+
 // Slices and inline array elements can alternate along a field path.
 // Stop at a borrowed descriptor. Only an explicit slice names its backing.
 pkg scoped_read_root(sm *Sema,id,root uint) uint:
