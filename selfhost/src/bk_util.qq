@@ -29,7 +29,8 @@ pkg fd_arg(bid, i uint) uint:
  if i == 1 && bid != BI_TRUNCATE_FD: NO else: T_U64
 
 // E120 guarantees that each runtime tag identifies a single name.
-pkg error_literal(ro *Buf, name str) (uint,uint) uses alloc:
+pkg error_literal(ro *Buf,sm const *Sema,slot uint) (uint,uint) uses alloc:
+ name=sm.strs[slot]
  off=ro.len
  ro.push("qq error: "); ro.push(name)
  (pool.fnv1a_32(name),off)
@@ -50,6 +51,17 @@ pkg entry_error_slots(sm const *Sema,entry uint) Vec<uint> uses alloc:
    if seen.has(name): continue
    seen.set(name,0);slots.push(f.err_s+i)
  slots
+
+// The strings precede four-byte aligned (tag, byte length) pairs. Zero ends the scan.
+pkg error_table(ro *Buf,sm const *Sema,slots const []uint) uint uses alloc:
+ use table=str.buf_new()
+ for slot in slots:
+  code,off=error_literal(ro,sm,slot)
+  a64_asm.put32(&table,code);a64_asm.put32(&table,ro.len-off)
+ while (ro.len&3)!=0: ro.push_byte(0)
+ start=ro.len
+ ro.push(table.as_str());a64_asm.put32(ro,0)
+ start
 
 // Shared eligibility for user-selected Wasm and automatic C library exports.
 pkg exportable(f const *FnInfo) bool:

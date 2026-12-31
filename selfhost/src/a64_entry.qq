@@ -22,8 +22,7 @@ _write_error(g *AGen,entry,fmt_pos uint,imps *Vec<str>):
  start=g.scr.len
  use slots=bk_util.entry_error_slots(g.sm,entry)
  for i..slots.len:
-  name=g.sm.strs[slots[i]]
-  code,off=bk_util.error_literal(&g.ro,name)
+  code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
   g.a.mov_imm64(2,code); g.a.cmp(1,2)
   skip=g.a.reserve()
   a64_rt.emit_ro_addr(&g.a,0,off); g.a.mov_imm64(1,g.ro.len-off)

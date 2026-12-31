@@ -10,7 +10,7 @@ from struct import unpack_from
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, require_output, verified_artifact
+from direct_host import build_verified, direct_runner, require_output
 from elf64_text import text_entry_range
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,16 +77,13 @@ def user_calls(image: bytes) -> tuple[list[int], list[int]]:
 
 
 def run(args: argparse.Namespace, runner: tuple[str, ...], work: Path) -> None:
-    source, binary, receipt = work / "layout.qq", work / "layout", work / "layout.json"
+    source, binary = work / "layout.qq", work / "layout"
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     for mode, flags in (("checked", []), ("release", ["--release", "-O3"])):
         for has_asm, code in ((False, PROGRAM), (True, ASM_PROGRAM)):
             layout = "inline assembly fallback" if has_asm else "nearby calls"
             source.write_text(code)
-            subprocess.run([args.qq.resolve(), "build", *flags, "-t", TARGET,
-                            "--verify-output", "--receipt", receipt, "-o", binary, source],
-                           env=settings, check=True, timeout=60)
-            verified_artifact(receipt.read_bytes(), binary, TARGET, mode == "release")
+            build_verified(args.qq.resolve(), TARGET, source, binary, *flags, env=settings)
             for argv, expected in (([], b"27\nlayout\n"), (["extra"], b"1247\nlayout\n")):
                 result = subprocess.run([*runner, binary, *argv], capture_output=True, timeout=15)
                 require_output(f"{TARGET} {mode} {layout} {argv}", result.returncode,
@@ -100,6 +97,22 @@ def run(args: argparse.Namespace, runner: tuple[str, ...], work: Path) -> None:
             elif not short or not min(short) < 0 < max(short):
                 raise ValueError("expected forward and backward direct JAL calls")
             print(f"PASS {TARGET} {mode} verified output and {layout}")
+
+    # The first and last error handlers used to be more than one JAL apart.
+    names = [f"paint{i:05}" for i in range(38_000)]
+    source.write_text(f"""main() int!{'|'.join(names)} uses io:
+ if args_len()==1: return 298
+ if args_len()==2: fail {names[0]}
+ fail {names[-1]}
+""")
+    build_verified(args.qq.resolve(), TARGET, source, binary, "--release", env=settings)
+    for count, name in enumerate((None, names[0], names[-1])):
+        result = subprocess.run([*runner, binary, *(["x"] * count)], capture_output=True, timeout=15)
+        expected = (42, b"", b"") if name is None else (1, b"", f"qq error: {name}\n".encode())
+        actual = result.returncode, result.stdout, result.stderr
+        if actual != expected:
+            raise ValueError(f"{TARGET} fallible main expected {expected}, got {actual}")
+    print(f"PASS {TARGET} verified fallible main with {len(names)} errors")
 
 
 def main() -> int:

@@ -65,8 +65,7 @@ _write_error(g *XGen,entry uint) uses alloc:
  use dones=vec.new<uint>()
  use slots=bk_util.entry_error_slots(g.sm,entry)
  for i..slots.len:
-  name=g.sm.strs[slots[i]]
-  code,off=bk_util.error_literal(&g.ro,name)
+  code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
   g.a.mov_ri64(RAX,code);g.a.cmp(RDX,RAX)
   skip=g.a.jcc_rel32(CC_NE)
   lea_ro(&g.a,arg_reg(g.is_win,0),off)

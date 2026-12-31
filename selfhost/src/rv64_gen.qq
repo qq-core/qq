@@ -304,19 +304,26 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
  pos
 
 _write_error(g *RGen,entry uint,exit_pos uint=NO):
- use dones=vec.new<uint>()
  use slots=bk_util.entry_error_slots(g.sm,entry)
- for i..slots.len:
-  name=g.sm.strs[slots[i]]
-  code,off=bk_util.error_literal(&g.ro,name)
-  g.a.li(T0,code)
-  skip=g.a.b_fwd(BR_NE,A1,T0)
+ if slots.len==0: return
+ short=g.a.short_br;g.a.short_br=true
+ skip=NO
+ if slots.len==1:
+  code,off=bk_util.error_literal(&g.ro,g.sm,slots[0])
+  g.a.li(T0,code);skip=g.a.b_fwd(BR_NE,A1,T0)
   emit_ro_addr(&g.a,A0,off);g.a.li(A1,g.ro.len-off)
-  call_rt(g,RT_EPUTS)
-  if exit_pos==NO: dones.push(g.a.j_fwd())
-  else {g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true)}
-  g.a.patch_j_here(skip)
- for done in dones: g.a.patch_j_here(done)
+ else:
+  emit_ro_addr(&g.a,A0,g.ro.len)
+  table=bk_util.error_table(&g.ro,g.sm,slots[..])
+  emit_ro_addr(&g.a,T1,table)
+  g.a.li(T2,0);lp=g.a.pos()
+  g.a.add(A0,A0,T2);lwu(&g.a,T0,T1,0);skip=g.a.b_fwd(BR_EQ,T0,ZERO)
+  lwu(&g.a,T2,T1,4);g.a.addi(T1,T1,8);g.a.b_pos(BR_NE,A1,T0,lp)
+  g.a.mv(A1,T2)
+ call_rt(g,RT_EPUTS)
+ // A standalone test handler cannot merge paths with different return address writes.
+ if exit_pos!=NO {g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true)}
+ g.a.patch_j_here(skip);g.a.short_br=short
 
 test "RV64 leaf frame retry preserves an earlier jump range error":
  src="main() int {x int=1; y int=2; z int=3; ((x+y)*(y+z))^((z+x)*(x+y))}\n"
