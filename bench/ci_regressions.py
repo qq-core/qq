@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections import Counter, deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -162,7 +163,11 @@ def main() -> int:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--jobs", type=int, default=6, help="number of concurrent regression suites")
+    parser.add_argument("--max-failures", type=int, default=0,
+                        help="stop starting suites after N failures and finish active suites (0 runs all)")
     args = parser.parse_args()
+    if args.max_failures < 0:
+        parser.error("--max-failures cannot be negative")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if sys.platform != "linux" or platform.machine() != "x86_64":
@@ -212,11 +217,16 @@ def main() -> int:
         # These suites exercise host compiler and linker selection.
         uncached = dict(settings, QQ_CLANG_CACHE="0")
 
-        def run(item):
-            name, cmd = item
+        # Leave room for another suite whenever the budget allows.
+        slot_job = "check_core_slots"
+        slot_jobs = 2 if args.jobs >= 3 else 1
+
+        def run(name, cmd):
             env = uncached if name in CLANG_SENSITIVE else settings
             if name == "TMPDIR alias":
                 env = dict(env, TMPDIR=str(alias))
+            elif name == slot_job:
+                env = dict(env, QQ_CORE_SLOT_JOBS=str(slot_jobs))
             t0 = time.monotonic()
             rc, out, err, expired = run_cmd(cmd, 120, ROOT, env)
             if expired or rc:
@@ -322,7 +332,7 @@ def main() -> int:
                     raise ValueError(f"{script} did not reject missing --qq path\n{out}{err}")
             return f"{len(runners)} runners reject missing --qq paths"
 
-        failures = 0
+        passed = failures = 0
         with ThreadPoolExecutor(args.jobs) as pool:
             # Start the longest suites before short jobs fill the queue.
             heavy_first = ("test_shared_mir", "fuzz_tier3_parsers", "safety_cfg_parity",
@@ -339,31 +349,52 @@ def main() -> int:
             missing = priority.keys() - jobs.keys() - {"verify_marks"}
             if missing:
                 raise ValueError(f"missing priority suites: {sorted(missing)}")
-            ordered = sorted([*jobs.items(), ("verify_marks", None)],
-                             key=lambda item: (item[0] not in priority,
-                                               priority.get(item[0], 0), item[0]))
-            pending = {}
-            slot_job = "check_core_slots"
             if slot_job in jobs:
-                # Give the bounded solver proof its own slot before parallel suites start.
-                pending[slot_job] = pool.submit(run, (slot_job, jobs[slot_job]))
-                wait((pending[slot_job],))
-            pending.update({
-                name: pool.submit(verify_marks, qq, qqc, settings) if name == "verify_marks"
-                else pool.submit(run, (name, cmd))
-                for name, cmd in ordered if name not in pending
-            })
-            pending["examples"] = pool.submit(examples)
-            pending["STABILITY"] = pool.submit(check_inventory, qq, qqc, tmp, settings)
-            pending["fuzz_binary_selection"] = pool.submit(fuzz_binary_selection)
-            for name, future in pending.items():
-                try:
-                    print(f"PASS {name} {future.result()}", flush=True)
-                except (ValueError, OSError, KeyError) as error:
-                    print(f"FAIL {name} {error}", file=sys.stderr, flush=True)
-                    failures += 1
-    print(f"Regression gate: {len(pending) - failures}/{len(pending)} passed in {time.monotonic() - start:.2f}s")
-    return int(bool(failures))
+                priority[slot_job] = -1
+            tasks = {name: partial(run, name, cmd) for name, cmd in jobs.items()}
+            tasks["verify_marks"] = partial(verify_marks, qq, qqc, settings)
+            ready = deque(sorted(tasks, key=lambda name: (name not in priority, priority.get(name, 0), name)))
+            extra = {
+                "examples": examples,
+                "STABILITY": partial(check_inventory, qq, qqc, tmp, settings),
+                "fuzz_binary_selection": fuzz_binary_selection,
+            }
+            if duplicate := jobs.keys() & (extra.keys() | {"verify_marks"}):
+                raise ValueError(f"duplicate suites: {sorted(duplicate)}")
+            ready.extend(extra)
+            tasks.update(extra)
+
+            # Keep the queue outside the executor so shutdown only waits for active suites.
+            active = {}
+            while True:
+                while ready and (not args.max_failures or failures < args.max_failures):
+                    reserved = slot_jobs - 1 if slot_job in active else 0
+                    if len(active) + reserved >= args.jobs:
+                        break
+                    # Another suite can finish while we report the previous results.
+                    if args.max_failures and any(job.done() for job in active.values()):
+                        break
+                    name = ready.popleft()
+                    active[name] = pool.submit(tasks[name])
+                if not active:
+                    break
+                done, _ = wait(active.values(), return_when=FIRST_COMPLETED)
+                for name, future in list(active.items()):
+                    if future not in done:
+                        continue
+                    del active[name]
+                    try:
+                        result = future.result()
+                    except Exception as error:
+                        print(f"FAIL {name} [{type(error).__name__}] {error}", file=sys.stderr, flush=True)
+                        failures += 1
+                    else:
+                        print(f"PASS {name} {result}", flush=True)
+                        passed += 1
+    if ready:
+        print(f"Stopped at --max-failures {args.max_failures}, {len(ready)} suites not run", file=sys.stderr)
+    print(f"Regression gate: {passed}/{len(tasks)} passed in {time.monotonic() - start:.2f}s")
+    return int(passed != len(tasks))
 
 
 if __name__ == "__main__":
