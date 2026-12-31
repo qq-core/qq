@@ -58,7 +58,8 @@ pkg try_imm(g *RGen,op,ty,d,x,v,tmp uint) bool uses alloc:
  n=rv64_asm.pnorm(v,g.a.rv64)
  code=imm_code(op,n)
  if code==NO: return false
- if n==0&&op!=BO_AND: g.a.mv(d,x) else: emit_imm(&g.a,code,d,x)
+ if n==0&&op==BO_AND {g.a.li(d,0);return true}
+ if n==0: g.a.mv(d,x) else: emit_imm(&g.a,code,d,x)
  ct=g.sm.tys[ty]
  keep=if g.a.rv64: !(ct.kind==tys.K_INT&&ct.flag)&&(ct.a>=16||n<=255) else: ty==tys.T_U8&&n<=255
  if op!=BO_AND||!keep||n as int<0: norm_reg(g,d,ty)
