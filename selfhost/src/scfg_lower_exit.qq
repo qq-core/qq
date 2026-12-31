@@ -18,7 +18,7 @@ pkg result(w *LowerWalk,eid uint,success bool) (uint,uint) uses alloc mem io:
 
 // The result is visible to predicates before function defers and local cleanup.
 _success(w *LowerWalk,v uint) uint uses alloc mem io:
- if w.cfg.fn_id>=w.sm.fns.len||w.sm.fns[w.cfg.fn_id].ens_n==0||operand_exited(w): return v
+ if !w.sm.drops.cutover||w.cfg.fn_id>=w.sm.fns.len||w.sm.fns[w.cfg.fn_id].ens_n==0||operand_exited(w): return v
  f=w.sm.fns[w.cfg.fn_id]
  if f.ret_lid!=NO:
   dst=mk_root(w,SC_ROOT_LOCAL,f.ret_lid,0)
