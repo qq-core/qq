@@ -87,6 +87,40 @@ f(mid uint,ok bool) int:
     ):
         yield label, writers + f" merge(left=x[..mid],n={expr},right=x[mid..])\n", conflict
 
+    field = """struct Packet: words int[4]
+merge(l []int,r const []int): l[0]+=r[0]
+split(p *Packet,i uint):
+"""
+    direct = " merge(p.words[..i],p.words[i..])\n"
+    for name, args, conflict in (
+        ("direct", "p.words[..i],p.words[i..]", False),
+        ("named", "r=p.words[..i],l=p.words[i..]", False),
+        ("gap", "p.words[..1],p.words[2..]", False),
+        ("same", "p.words[..i],p.words[..i]", True),
+        ("overlap", "p.words[..3],p.words[2..]", True),
+    ):
+        yield "field_" + name, field + f" merge({args})\n", conflict
+    inner = field.replace("struct Packet:", "struct Packet: page Page\nstruct Page:")
+    nested = direct.replace("p.words", "p.page.words")
+    yield "inline_field", inner + nested, False
+    yield "indirect_field", inner.replace("page Page", "page *Page") + nested, True
+    yield "slice_field", field.replace("int[4]", "[]int") + direct, True
+    yield "saved_field", field + " r=p.words[..i]\n i=0\n merge(r,p.words[i..])\n", True
+    yield "addressed_bound", field + " a=&i\n _=*a\n" + direct, True
+    writers = field.replace("r const []int): l[0]+=r[0]", "r []int) { l[0]+=r[0]; r[0]=0 }")
+    yield "field_writers", writers + direct, False
+    yield "field_writers_overlap", writers + direct.replace("[..i]", "[i..]"), True
+    computed = field.replace("r const []int)", "r const []int,n int)").replace("+=r[0]", "+=r[0]+n")
+    computed = computed.replace("i uint):", "i uint,ok bool):")
+    for name, expr, conflict in (
+        ("read", "if ok: 1 else: 0", False),
+        ("write", "if ok { i=0; 1 } else: 0", True),
+    ):
+        yield "field_" + name, computed + f" merge(l=p.words[..i],n={expr},r=p.words[i..])\n", conflict
+    extra = field.replace("r const []int", "r,x const []int").replace("+=r[0]", "+=r[0]+x[0]")
+    yield "field_extra_overlap", extra + " merge(p.words[..i],p.words[i..],p.words[..])\n", True
+    yield "field_extra_disjoint", extra + " merge(p.words[..i],p.words[i..],p.words[i..])\n", False
+
 
 def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))

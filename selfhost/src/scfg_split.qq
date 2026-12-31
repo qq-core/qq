@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import safety_flags;import safety_util;import lambda;import owned
 import borrowed_call;import err_payload
-import std/vec;import eff_blame_label;import scfg_rel;import scfg_sum_util.*;import scfg_replacement
+import std/vec;import eff_blame_label;import scfg_rel;import scfg_sum_util.*;import scfg_replacement;import scfg_typed_path
 
 /// Check E134 Send/Sync requirements for a type in `mode` (0=ordinary, 1=local Chan, 2=Send, 3=Sync).
 check_send_ty(sm *Sema,ty,mode uint,seen *Vec<uint>) uint uses alloc mem:
@@ -141,12 +141,20 @@ _extract_split(sm *Sema,fn_id,eid uint,dynamic,guarded bool) ?ScfgSplit:
   e=sm.ctx.exprs[eid]
  while e.kind==EK_SLICE&&e.b==NO&&e.c==NO&&e.a<sm.ctx.exprs.len&&sm.ctx.exprs[e.a].kind==EK_SLICE:
   eid=e.a;e=sm.ctx.exprs[eid]
- if e.kind!=EK_SLICE||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
- bei=sm.einfo[e.a]
- limit=_local_extent(sm,bei,dynamic,guarded) else return none
- base_key=local_root_key(sm,fn_id,bei.r1)
- lo=_parse_bound(sm,fn_id,e.b,0,bei.r1,limit,dynamic) else return none
- hi=_parse_bound(sm,fn_id,e.c,limit,bei.r1,limit,dynamic) else return none
+ if e.kind!=EK_SLICE||e.a>=sm.einfo.len: return none
+ bei=sm.einfo[e.a];lid=bei.r1
+ base_key=local_root_key(sm,fn_id,lid)
+ if bei.rk!=RK_LOCAL||sm.ctx.exprs[e.a].kind!=EK_IDENT:
+  // Only the call checks that evaluating all operands preserves this field.
+  if guarded||!dynamic||!sm.drops.cutover||bei.ty>=sm.tys.len||sm.tys[bei.ty].kind!=K_ARRAY: return none
+  place=scfg_typed_path.typed_expr_place(sm,fn_id,e.a)
+  if place.path.unknown||place.address||place.path.key==0||place.path.loads>1: return none
+  if place.local==NO: return none
+  base_key=local_root_key(sm,fn_id,place.local)|place.path.key
+  lid=NO
+ limit=_extent(sm,bei.ty,dynamic,guarded) else return none
+ lo=_parse_bound(sm,fn_id,e.b,0,lid,limit,dynamic) else return none
+ hi=_parse_bound(sm,fn_id,e.c,limit,lid,limit,dynamic) else return none
  if !lo.is_var&&!hi.is_var&&lo.val>hi.val: return none
  if (!lo.is_var&&lo.val>limit)||(!hi.is_var&&hi.val>limit): return none
  ScfgSplit{place=NO root=base_key lo=lo hi=hi}
@@ -160,9 +168,9 @@ _guarded_record(sm *Sema,ty uint) bool:
   if !is_scalar_ty(sm,sm.sfields[row.f_s+i].ty): return false
  true
 
-_local_extent(sm *Sema,bei ExprInfo,dynamic,guarded bool) ?uint:
- if bei.rk!=RK_LOCAL||bei.ty>=sm.tys.len: return none
- t=sm.tys[bei.ty]
+_extent(sm *Sema,ty uint,dynamic,guarded bool) ?uint:
+ if ty>=sm.tys.len: return none
+ t=sm.tys[ty]
  if t.kind!=K_ARRAY&&!(dynamic&&(t.kind in K_SLICE,K_BYTES)): return none
  if t.kind!=K_BYTES&&!is_scalar_ty(sm,t.a)&&!(guarded&&_guarded_record(sm,t.a)): return none
  if t.kind==K_ARRAY: t.b else: 0xffff_ffff_ffff_ffff
@@ -204,7 +212,8 @@ pkg resolve_expr_split(sm *Sema,fn_id uint,st const *ScfgState,eid uint,dynamic 
   si=st.find_split(lk)
   if si!=NO: return st.splits[si]
  sp=_extract_split(sm,fn_id,cur,dynamic,false) else return none
- if (sp.lo.is_var&&st.is_addressed(sp.lo.val))||(sp.hi.is_var&&st.is_addressed(sp.hi.val))||st.is_addressed(sp.root):
+ if key_field_tag(sp.root)!=0&&(st.saturated||st.trust_depth!=0): return none
+ if (sp.lo.is_var&&st.is_addressed(sp.lo.val))||(sp.hi.is_var&&st.is_addressed(sp.hi.val))||st.is_addressed(key_root_only(sp.root)):
   return none
  sp
 
@@ -230,7 +239,8 @@ _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
  e=sm.ctx.exprs[a.a]
  if e.kind!=EK_INDEX||e.flag||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
  base=sm.einfo[e.a]
- limit=_local_extent(sm,base,true,true) else return none
+ if base.rk!=RK_LOCAL: return none
+ limit=_extent(sm,base.ty,true,true) else return none
  id=e.b
  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
  x=sm.ctx.exprs[id];offset=0

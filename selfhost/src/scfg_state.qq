@@ -416,7 +416,7 @@ ScfgState.add_split_pair(a, b uint) uses alloc:
  if !has_split_pair(lo, hi): split_pairs.push(ScfgSplitPair{a=lo b=hi})
 
 ScfgState.set_split(place uint, sp ScfgSplit) uses alloc:
- if place==NO || sp.root==NO || is_addressed(place) || is_addressed(sp.root): return
+ if place==NO||sp.root==NO||key_field_tag(sp.root)!=0||is_addressed(place)||is_addressed(sp.root): return
  if (sp.lo.is_var && is_addressed(sp.lo.val)) || (sp.hi.is_var && is_addressed(sp.hi.val)): return
  sp.place=place
  idx=find_split(place)
