@@ -55,10 +55,13 @@ Context.clone() Context uses sync: Context{_state=_state.clone()}
 /// Use the earlier of `dl` and the inherited deadline.
 with_deadline(parent ?*Context,dl time.Instant) Context uses alloc sync:
  if p=parent:
-  use_dl ?time.Instant=dl
-  if prev=p.deadline(): if prev.ns<dl.ns: use_dl=prev
-  hub,chain=_parent_parts(p._state.as_ref())
-  return _new(use_dl,chain,hub,false)
+  state=p._state.as_ref()
+  if prev=state.deadline: if prev.ns<=dl.ns:
+   // Cloning a cancellation scope would let this child cancel its parent.
+   if !state.owns_cancel: return p.clone()
+   dl=prev
+  hub,chain=_parent_parts(state)
+  return _new(dl,chain,hub,false)
  _new(dl,none,_hub(),false)
 
 /// Set a timeout from now, preserving any earlier inherited deadline.
@@ -397,6 +400,12 @@ test "background, earliest deadline, and timeout saturation":
  outer=with_deadline(none,time.Instant{ns=17})
  later=with_deadline(&outer,time.Instant{ns=32})
  assert((later.deadline()??time.Instant{}).ns==17)
+ scope=with_cancel(&later)
+ child=with_deadline(&scope,time.Instant{ns=17})
+ child.cancel()
+ assert(!scope.is_canceled()&&!child.is_canceled())
+ scope.cancel()
+ assert(child.is_canceled()&&!later.is_canceled())
  earlier=with_deadline(&later,time.Instant{ns=3})
  assert((earlier.deadline()??time.Instant{}).ns==3)
  longest=time.from_ns(0xffff_ffff_ffff_ffff)
