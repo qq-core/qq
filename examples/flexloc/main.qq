@@ -65,17 +65,20 @@ _parse_cli() _Cli!bad_cli uses io alloc:
  if c.targets.len==0: c.targets.push(".")
  c
 
+_write(s str) int uses io:
+ io.write_stdout(s) !write {eputs("flexloc: failed to write output");return 1}
+ 0
+
 main() int uses io alloc:
  c=_parse_cli() !bad_cli: return 2
- if c.show_help {io.print(_HELP);return 0}
- if c.show_version {io.println("flexloc 0.1.0");return 0}
+ if c.show_help: return _write(_HELP)
+ if c.show_version: return _write("flexloc 0.1.0\n")
  rep=walk.scan_targets(c.targets,&c.cfg)
  out=if c.json_out:
   format.format_json(&rep,c.cfg.show_files)
  elif c.compact: format.format_compact(&rep)
  else: format.format_table(&rep,c.cfg.show_files)
- io.print(out)
- 0
+ _write(out)
 
 test "end-to-end scan with gitignore, types, exclude, and json":
  root=fs.temp_dir_new("flexloc_e2e")?

@@ -169,7 +169,7 @@ _run_par_ndjson(
   if r.count > 0 {*count+=r.count;*last_truthy=r.last_truthy}
  true
 
-_run_demo() int uses io alloc:
+_run_demo() int!write uses io alloc:
  sample=str.join([
   "{\"service\":\"edge-gw\",\"reqs\":[",
   "{\"path\": \"/health\",\"ms\": 4,\"status\": 200},",
@@ -188,13 +188,13 @@ _run_demo() int uses io alloc:
  res=eval.eval(&st,&prog,doc) !eval_err: return 1
  out=str.buf_new()
  _emit_val(&st,res[0],false,false,&out)
- io.print(out)
+ io.write_stdout(out)?
 
  ctx=val.to_tmpl_ctx(&st,res[0])
  html=r"<section><h2>{{ service }}</h2><ul>{% for e in errors
  %}<li>{{ e.path }} ({{ e.ms }}ms)</li>{% end %}</ul></section>"
  h=tmpl.render_html(html,&ctx) !bad_tmpl: return 1
- io.println(f"HTML report: {h}")
+ io.write_stdout(f"HTML report: {h}\n")?
  0
 
 _read_inputs(files const []str) str.Buf!io_read uses io alloc:
@@ -206,11 +206,11 @@ _read_inputs(files const []str) str.Buf!io_read uses io alloc:
   out.push(b)
  out
 
-main() int uses io alloc sync panic:
+_run() int!write uses io alloc sync panic:
  c=_parse_cli() !bad_cli: return 2
- if c.show_help {io.print(_HELP);return 0}
- if c.show_version {io.println("flexjq 0.1.0");return 0}
- if c.demo: return _run_demo()
+ if c.show_help {io.write_stdout(_HELP)?;return 0}
+ if c.show_version {io.write_stdout("flexjq 0.1.0\n")?;return 0}
+ if c.demo: return _run_demo()?
 
  d=expr.ParseDiag{span=expr.Span{line=0 col=0} msg=""}
  prog=expr.compile(c.query,&d) !bad_query:
@@ -280,11 +280,14 @@ main() int uses io alloc sync panic:
       if !_emit_tmpl(&st,v,&compiled_t,is_html,&out,&eb) {eputs(eb);return 5}
      else: _emit_val(&st,v,c.compact,c.raw_out,&out)
 
- io.print(out)
+ io.write_stdout(out)?
  if c.exit_status:
   if count==0: return 4
   if !last_truthy: return 1
  0
+
+main() int uses io alloc sync panic:
+ _run() !write {eputs("flexjq: failed to write output");return 2}
 
 test "parallel NDJSON preserves deterministic order across workers":
  raw=str.buf_new()
