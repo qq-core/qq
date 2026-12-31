@@ -1,7 +1,9 @@
 /// TLS 1.3 ServerHello extension framing and selection.
 
-import std/bytes: push_u16_be
+import std/bytes: push_u16_be,write_u16_be
+import std/crypto
 import std/str
+import std/tls
 import std/tls13
 
 _with_extensions(hello,exts str,at uint) str.Buf uses alloc:
@@ -43,3 +45,75 @@ test "non-PSK ServerHello requires one TLS 1.3 version and one offered share":
   buf.clear();buf.push(extra);buf.push(extensions)
   use before=_with_extensions(hello,buf.as_str(),at)
   assert(tls13.sh_extract(before.as_str(),group)==none)
+
+_bad_summary(msg str) bool uses alloc:
+ _=tls.parse_server_hello(msg) !badtls: return true
+ false
+
+test "ServerHello checks the selected version regardless of extension order":
+ random byte[32]
+ share byte[32]
+ use record=tls13.encode_server_hello(random[..] as str,"",tls13.GROUP_X25519,share[..] as str)
+ hello=record.as_str()[5..]
+ version=hello[44..50]
+ key=hello[50..]
+ use buf=str.buf_new()
+ // A PSK identity can appear before supported_versions and with or without key_share.
+ push_u16_be(&buf,41);push_u16_be(&buf,2);push_u16_be(&buf,0)
+ buf.push(version)
+ use psk=_with_extensions(hello,buf.as_str(),42)
+ summary=tls.parse_server_hello(psk.as_str())?
+ assert(summary.selected_ver==tls.VER_13&&summary.key_share_group==0)
+ buf.push(key)
+ use both=_with_extensions(hello,buf.as_str(),42)
+ selected=tls.parse_server_hello(both.as_str())?
+ assert(selected.key_share_group==tls13.GROUP_X25519)
+ buf.clear()
+ push_u16_be(&buf,41);push_u16_be(&buf,0)
+ buf.push(version);buf.push(key)
+ use short=_with_extensions(hello,buf.as_str(),42)
+ assert(_bad_summary(short.as_str()))
+ // The same extension body cannot select a group in TLS 1.2.
+ use missing=_with_extensions(hello,key,42)
+ write_u16_be(missing[..],39,tls.CS_ECDHE_RSA_AES_128_GCM)
+ assert(_bad_summary(missing.as_str()))
+ use empty=_with_extensions(hello,version,42)
+ assert(_bad_summary(empty.as_str()))
+ for id in [tls.EXT_SNI,tls.EXT_ALPN,tls.EXT_PSK_MODES,tls.EXT_GREASE,44]:
+  buf.clear()
+  push_u16_be(&buf,id);push_u16_be(&buf,0)
+  buf.push(key);buf.push(version)
+  use msg=_with_extensions(hello,buf.as_str(),42)
+  assert(_bad_summary(msg.as_str()))
+ // An older reply may acknowledge the server name without selecting TLS 1.3.
+ buf.clear()
+ push_u16_be(&buf,tls.EXT_SNI);push_u16_be(&buf,0)
+ use older=_with_extensions(hello,buf.as_str(),42)
+ write_u16_be(older[..],39,tls.CS_ECDHE_RSA_AES_128_GCM)
+ legacy=tls.parse_server_hello(older.as_str())?
+ assert(legacy.selected_ver==0&&!legacy.is_hrr)
+
+test "HelloRetryRequest accepts a cookie without a new group and checks the cookie vector":
+ random=crypto.sha256_bytes("HelloRetryRequest")
+ share byte[32]
+ use record=tls13.encode_server_hello(random[..] as str,"",tls13.GROUP_X25519,share[..] as str)
+ hello=record.as_str()[5..]
+ version=hello[44..50]
+ use only=_with_extensions(hello,version,42)
+ assert(tls.parse_server_hello(only.as_str())?.is_hrr)
+ use buf=str.buf_from(version)
+ push_u16_be(&buf,44);push_u16_be(&buf,3)
+ push_u16_be(&buf,1);buf.push_byte(1)
+ use good=_with_extensions(hello,buf.as_str(),42)
+ retry=tls.parse_server_hello(good.as_str())?
+ assert(retry.is_hrr&&retry.key_share_group==0)
+ use missing=_with_extensions(hello,buf.as_str()[version.len..],42)
+ assert(_bad_summary(missing.as_str()))
+ buf[version.len+5]=2
+ use wrong=_with_extensions(hello,buf.as_str(),42)
+ assert(_bad_summary(wrong.as_str()))
+ buf.truncate(version.len)
+ push_u16_be(&buf,51);push_u16_be(&buf,2);push_u16_be(&buf,tls13.GROUP_X25519)
+ push_u16_be(&buf,41);push_u16_be(&buf,2);push_u16_be(&buf,0)
+ use psk=_with_extensions(hello,buf.as_str(),42)
+ assert(_bad_summary(psk.as_str()))

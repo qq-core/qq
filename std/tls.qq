@@ -28,7 +28,7 @@ struct TlsConfig:
  ec_formats,psk_modes vec.Vec<byte>;alpn vec.Vec<str>;raw_exts vec.Vec<RawExt>;raw_buf str.Buf;raw_idx tls_hs.RawIdx
  session_id_len,pad_to uint;grease bool,grease_seed word
 /// True iff `v` is an RFC 8701 GREASE codepoint (`0x?a?a` with equal bytes).
-is_grease(v half) bool: (v&0x0f0f)==0x0a0a&&((v>>8)==(v&0xff))
+is_grease(v half) bool: tls_hs.is_grease(v)
 _grease_at(seed word,slot uint) half: ((((((seed as uint)+slot*3)&0x0f)<<4)|0x0a)*0x0101) as half
 _sub_g(v half,on bool,seed word,slot *uint) half { if on&&is_grease(v) { g=_grease_at(seed,*slot); *slot=*slot+1; return g }; v }
 _empty_cfg(sni str) TlsConfig: TlsConfig{=sni record_ver=0x0301 client_ver=0x0303 session_id_len=32 raw_idx=tls_hs.raw_idx_empty()}
