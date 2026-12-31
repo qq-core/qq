@@ -1,7 +1,4 @@
 import ast
-import lex
-import prs
-import chk
 
 // A checked row lookup followed by a continue admits a cursor. The
 // suffix can change the key and take either edge of the original loop.
@@ -34,18 +31,12 @@ main() uses io:
 
 _layout(src str) uint uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- mid=prs.parse_module(&ctx,"vec",0,tokens)
+ mid=mirv2_bridge_fixture.parse_module(&ctx,"vec",ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
  ctx.mods[mid].is_std=true
  keys="const ANY byte=255\n"
- ctx.files.push(ast.File{path="keys.qq" src=keys})
- names=lex.lex_vec(&ctx,1,keys)
- module=prs.parse_module(&ctx,"keys",1,names)
+ module=mirv2_bridge_fixture.parse_module(&ctx,"keys",ast.File{path="keys.qq" src=keys})
  ctx.imports[0].target=module
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ use sm=mirv2_bridge_fixture.check(&ctx)
  count=0
  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
  assert(out.ok&&count>0&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)

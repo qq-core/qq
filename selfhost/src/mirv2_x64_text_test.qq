@@ -1,16 +1,9 @@
 import ast
-import lex
-import prs
-import chk
 
 _layout(src str,expected uint) uint uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="keys.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"keys",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ _=mirv2_bridge_fixture.parse_module(&ctx,"keys",ast.File{path="keys.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  count=0
  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
  assert(out.ok&&count==expected&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)

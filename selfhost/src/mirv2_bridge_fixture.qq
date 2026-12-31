@@ -7,10 +7,14 @@ import mir2/signatures
 import mir2/storage: Storage
 import mir2/verify
 
-pkg parse(ctx *ast.Ctx,file ast.File) uses alloc mem:
+pkg parse_module(ctx *ast.Ctx,name str,file ast.File) uint uses alloc mem:
+ id=ctx.files.len
  ctx.files.push(file)
- tokens=lex.lex_vec(ctx,0,file.src)
- _=prs.parse_module(ctx,"app",0,tokens)
+ tokens=lex.lex_vec(ctx,id,file.src)
+ prs.parse_module(ctx,name,id,tokens)
+
+pkg parse(ctx *ast.Ctx,file ast.File) uses alloc mem:
+ _=parse_module(ctx,"app",file)
 
 // Keep the context in the caller until the checked program is closed.
 pkg check(ctx *ast.Ctx) tys.Sema uses alloc mem:

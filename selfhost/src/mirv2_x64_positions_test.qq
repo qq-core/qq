@@ -1,4 +1,4 @@
-import ast;import lex;import prs;import chk
+import ast
 import x64_asm: FX_TRAP,CC_B
 import mir/mir_flow
 import mir/mir_ir: BOUNDS
@@ -24,12 +24,8 @@ main() uses io:
 
 _layout(src str,expect,budget bool) uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="record.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- mid=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mid=mirv2_bridge_fixture.parse_module(&ctx,"app",ast.File{path="record.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  if budget:
   fid=imports.lookup_fn(&sm,mid,"","record") ??ast.NO
   assert(fid!=ast.NO)

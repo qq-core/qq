@@ -1,7 +1,4 @@
 import ast
-import lex
-import prs
-import chk
 import mirv2_x64
 import x64_asm: Fix,FX_TRAP,FX_FN
 import mir/mir_flow
@@ -10,12 +7,8 @@ import mir/mir_ir: BOUNDS,DIV_ZERO
 // Give the selector a fixed budget independently of earlier layout choices.
 _select(src str,expected bool) uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="scan.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="scan.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  use zero=vec.zeros<uint>(sm.fns.len)
  use end=vec.filled<uint>(sm.fns.len,64)
  use c=mirv2_x64.declare(&sm,zero[..],end[..],zero[..],zero[..])
@@ -97,12 +90,8 @@ main() uses io:
  print_u(g(1,arg(1)))
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="search.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="search.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  for release in [false,true]:
   n=0
   use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
