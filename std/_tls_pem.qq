@@ -3,6 +3,8 @@
 import std/bytes
 import std/encoding
 import std/fs
+import std/io
+import std/math
 import std/path
 import std/str
 import std/str_scan
@@ -121,6 +123,7 @@ _indexed(name str) bool:
 _directory(dir str) str.Buf!open|limit uses io alloc:
  entries=fs.list_dir(dir) !io: fail open
  bundle=str.buf_new();seen=0
+ use pem=str.buf_with_cap(4096)
  for name,_ in entries.iter():
   if !_indexed(name): continue
   seen++;if seen>_MAX_CERTS: fail limit
@@ -128,7 +131,11 @@ _directory(dir str) str.Buf!open|limit uses io alloc:
   // Follow the hash links, skipping non-regular targets and dangling links.
   n=fs.size(file.as_str()) !io {continue}
   if n>_MAX_PEM_BYTES: continue
-  pem=fs.read_limit(file.as_str(),_MAX_PEM_BYTES) !_ {continue}
+  use f=fs.open(file.as_str()) !open {continue}
+  // Stay within the byte limit as the input buffer doubles, even if the file grows.
+  pem.clear()
+  if n>pem.cap: pem.reserve(math.next_pow2(n))
+  io.read_limit_fd(f.fd as uint,_MAX_PEM_BYTES,&pem) !_ {continue}
   // A hash link can include a local description before or after its single PEM block.
   blocks=certs(pem.as_str())
   s=blocks._block() else continue
