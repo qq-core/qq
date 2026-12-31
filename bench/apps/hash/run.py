@@ -276,7 +276,8 @@ def measure(args):
             if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected, previous) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
-            hash_report.validate_vmhwm(peak, variant, rss_page_size(measurement_host))
+            hash_report.validate_vmhwm(peak, variant, rss_page_size(measurement_host),
+                                       require_isolation=args.require_isolation)
             report["vmhwm_kib"].setdefault(name, {})[mode] = peak
         for round_no, row in enumerate(rows):
             for position, index in enumerate(row):
@@ -295,7 +296,7 @@ def measure(args):
         check_placement()
         if storage(root, dst.parent) != report["storage"]:
             raise ValueError("measurement mounts changed while sampling")
-    validate_sample_coverage(report)
+    validate_sample_coverage(report, require_isolation=args.require_isolation)
     verdict = hash_isolation.assess(report)
     if digest(work / "prepared.json") != state["prepared_sha256"]:
         raise ValueError("prepared metadata changed during measurement")
@@ -314,7 +315,7 @@ def measure(args):
         hash_report.print_summary(report, programs, MODES)
 
 
-def validate_sample_coverage(data):
+def validate_sample_coverage(data, *, require_isolation=False):
     rounds, workers = data.get("rounds"), data.get("workers")
     cpus = data.get("cpus")
     samples = data.get("samples")
@@ -340,7 +341,7 @@ def validate_sample_coverage(data):
         if not isinstance(readings, dict) or set(readings) != set(MODES):
             raise ValueError("missing VmHWM measurements")
         for value in readings.values():
-            hash_report.validate_vmhwm(value, data["variant"], page_size)
+            hash_report.validate_vmhwm(value, data["variant"], page_size, require_isolation=require_isolation)
     if (not isinstance(cpus, list) or len(cpus) != workers or
             any(type(cpu) is not int or cpu < 0 for cpu in cpus) or cpus != sorted(set(cpus))):
         raise ValueError("invalid CPU metadata")
@@ -407,7 +408,7 @@ def report(args):
         for key, value in expected.items():
             if key not in data or identity_json(data[key]) != identity_json(value):
                 raise ValueError(f"{key} mismatch in {name}")
-        validate_sample_coverage(data)
+        validate_sample_coverage(data, require_isolation=args.require_isolation)
         hash_isolation.sibling_cpus(data["cpus"], data.get("cpu_topology"), prepared["host_cpus"])
         check_worker_count(data["workers"], fixture.get("files"))
         if variant not in checked:
@@ -459,7 +460,7 @@ def main():
                         help="replay a rejected measurement from the named directory under work")
     for command in (timed, replay):
         command.add_argument("--require-isolation", action="store_true",
-                             help="fail if sibling CPU checks fail or the timed programs record block input")
+                             help="require separate VmHWM, passing sibling CPU checks and no timed block input")
     args = parser.parse_args()
     {"check": check, "prepare": prepare, "measure": measure, "report": report}[args.action](args)
 

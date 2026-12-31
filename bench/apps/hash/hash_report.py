@@ -225,7 +225,9 @@ def read_reports(work):
         os.close(dir_fd)
 
 
-def validate_vmhwm(value, variant, page_size):
+def validate_vmhwm(value, variant, page_size, *, require_isolation):
+    if require_isolation and value is None:
+        raise ValueError("A comparison requires separate VmHWM readings for every program and mode")
     if not valid_rss(value, page_size, limit=65_536) or value is None and variant != "edge":
         raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
 

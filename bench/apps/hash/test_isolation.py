@@ -109,6 +109,33 @@ class ReplayTest(unittest.TestCase):
                 launch()
         return serial
 
+    def test_only_ordinary_edge_runs_allow_missing_vmhwm(self):
+        case = self.fixture
+        work = case.args.work
+        case.args.variant = "edge"
+        case.entry.parent.rename(work / "tree/edge")
+        (work / "reference/small.manifest").rename(work / "reference/edge.manifest")
+        case.info["fixtures"]["edge"] = case.info["fixtures"].pop("small")
+        case.meta.write_text(json.dumps(case.info))
+
+        def observe(command, **kwargs):
+            result, peak = case.observe(command, **kwargs)
+            missing = command[0].name == "qq" and command[-1] == "--durable"
+            return result, None if missing else peak
+
+        with (patch.dict(run.EXPECTED, edge=run.EXPECTED["small"]), patch.object(run, "vmhwm", observe)):
+            self.measure()
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                run.report(case.args)
+            self.assertEqual(output.getvalue().count("n/a"), 1)
+            case.args.require_isolation = True
+            with self.assertRaisesRegex(ValueError, "VmHWM"):
+                run.report(case.args)
+            with (patch.object(case, "sample", side_effect=AssertionError("timing started")),
+                  self.assertRaisesRegex(ValueError, "VmHWM")):
+                self.measure()
+
     def test_flagship_comparison_keeps_rejected_samples_out_of_results(self):
         def dispatch(argv, *, env):
             with patch.object(sys, "argv", argv[2:]):
