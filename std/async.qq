@@ -66,45 +66,48 @@ Waker.close() uses io {tx.close();rx.close()}
 // One counter increment at runtime creation keeps cancellation handles local even after moving a runtime.
 mut _origins sync.Atomic=sync.atomic(1)
 
-// Each turn holds its lowest slot plus one in head, or zero when empty.
-// A bitmap holds the rest of each turn. Higher levels mark nonempty words.
+// Keep the lowest nonempty word of each turn here. Its first set bit is the next slot.
+// Only later words enter the bitmap. Higher levels mark nonempty words.
 struct _Word: mask uint[2]
-struct _Ready: head uint[2],root _Word,levels vec.Vec<vec.Vec<_Word>>
+struct _Ready: head,base uint[2],root _Word,levels vec.Vec<vec.Vec<_Word>>
 
-_Ready._grow(id uint) uses alloc:
- n=id>>6
+_Ready._grow(n uint) uses alloc:
  while (n>>(levels.len*6))!=0:
   row=vec.new<_Word>()
   row.push(root)
-  for turn..2: if root.mask[turn]!=0: root.mask[turn]=1
+  for t..2: root.mask[t]=(root.mask[t]!=0) as uint
   levels.push(row)
  for i..levels.len:
   levels[i].grow_fill(n+1,_Word{})
   n>>=6
 
 _Ready.add(turn,id uint) uses alloc:
- // One runnable task needs no bitmap access, even after a large batch.
- first=head[turn]
- if first==0:
-  head[turn]=id+1
+ n=id&~63
+ bits=1<<(id&63)
+ first=base[turn]
+ if first==n:
+  head[turn]|=bits
   return
- if id+1<first:
-  head[turn]=id+1
-  id=first-1
- if id>=64&&(levels.len==0||id>>6>=levels[0].len): _grow(id)
- n=id
+ old=head[turn]
+ if old==0||n<first:
+  base[turn]=n
+  head[turn]=bits
+  if old==0: return
+  n=first
+  bits=old
+ n>>=6
+ if levels.len==0||n>=levels[0].len: _grow(n)
  for i..levels.len:
-  bit=1<<(n&63)
-  n>>=6
   word=&levels[i][n]
-  old=word.mask[turn]
-  word.mask[turn]=old|bit
-  if old!=0: return
- root.mask[turn]|=1<<n
+  prior=word.mask[turn]
+  word.mask[turn]=prior|bits
+  if prior!=0: return
+  bits=1<<(n&63)
+  n>>=6
+ root.mask[turn]|=bits
 
-_Ready._clear(turn,id uint):
- n=id
- for i..levels.len:
+_Ready._clear(turn,n,level uint):
+ for i in level..levels.len:
   bit=1<<(n&63)
   n>>=6
   word=&levels[i][n]
@@ -113,26 +116,28 @@ _Ready._clear(turn,id uint):
  root.mask[turn]&=~(1<<n)
 
 _Ready.remove(turn,id uint):
- if id+1!=head[turn]:
-  _clear(turn,id)
-  return
+ if id&~63==base[turn]:
+  head[turn]&=~(1<<(id&63))
+  if head[turn]==0&&root.mask[turn]!=0: _advance(turn)
+ else: _clear(turn,id,0)
+
+_Ready._advance(turn uint):
  mask=root.mask[turn]
- if mask==0:
-  head[turn]=0
-  return
  n=ctz(mask)
- if levels.len==0: root.mask[turn]=mask&(mask-1)
- else:
-  i=levels.len
-  while i!=0:
-   i--
-   n=n*64+ctz(levels[i][n].mask[turn])
-  _clear(turn,n)
- head[turn]=n+1
+ i=levels.len
+ while i>1:
+  i--
+  n=n*64+ctz(levels[i][n].mask[turn])
+ base[turn]=n*64
+ word=&levels[0][n]
+ next=word.mask[turn]
+ word.mask[turn]=0
+ head[turn]=next
+ _clear(turn,n,1)
 
 _Ready.close() uses alloc:
- for turn..2: head[turn]=0
  root=_Word{}
+ for t..2: head[t]=0
  levels.close()
 
 // A slot link is its ready turn, timer heap index or free list link.
@@ -288,8 +293,11 @@ Runtime<T>.run()!net uses alloc io net sync:
   through=_turn
   _turn^=1
   while _ready.head[through]!=0:
-   id=_ready.head[through]-1
-   _ready.remove(through,id)
+   bits=_ready.head[through]
+   id=_ready.base[through]+ctz(bits)
+   bits&=bits-1
+   _ready.head[through]=bits
+   if bits==0&&_ready.root.mask[through]!=0: _ready._advance(through)
    slot=_slots.ref_mut(id)
    slot.step.state=DONE
    gen=slot.gen
@@ -309,3 +317,17 @@ test "closed wakeups and timer saturation":
  wc=Waker{rx=net.TcpStream{fd=-1} tx=net.TcpStream{fd=-1}}
  assert(!wc.wake());wc.drain()
  sat=wait_ns(_UMAX);assert(sat.state==PENDING_TIMER&&sat.wake_ns==_UMAX)
+
+test "ready turns keep one word each until an earlier word arrives":
+ use q=_Ready{}
+ for id in [4159,4096,4127]: q.add(1,id)
+ q.add(0,262144);q.add(0,262145)
+ assert(q.levels.len==0)
+ q.add(1,63);q.add(0,64)
+ q.remove(1,4096);q.remove(0,262145)
+ q.remove(0,64);q.remove(1,63)
+ q.remove(1,4159)
+ assert(q.head[0]==1&&q.head[1]==1<<31)
+ assert(q.root.mask[0]==0&&q.root.mask[1]==0)
+ q.remove(0,262144);q.remove(1,4127)
+ assert(q.head[0]==0&&q.head[1]==0)
