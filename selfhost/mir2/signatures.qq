@@ -85,6 +85,9 @@ Signatures.define_extern(id uint,params const []uint,result uint) bool uses allo
  extern_entries[id]=row
  true
 
+/// Check the internal declaration and its parameter span before reading the entry.
+Signatures.has_entry(id uint) bool: lookup(id)!=none
+
 /// Encode a supported extern as a CALL target beyond the internal function IDs.
 Signatures.extern_callee(id uint) ?uint:
  if id>=extern_entries.len||!extern_entries[id].present||id>~0-entries.len: return none

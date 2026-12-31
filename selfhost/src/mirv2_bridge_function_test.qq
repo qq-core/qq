@@ -3,6 +3,44 @@ import mir2/types
 import mir2/storage: Storage
 import mir2/verify
 
+test "MirV2 checks the parameter span and arity before lowering a callback":
+ src=r"inc(x int) int: x+1
+seed() int: 7
+main() int:
+ f=inc
+ f(seed())
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="callback.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use layouts=Storage{}
+ mirv2_bridge_function.prepare(&sm,&funcs.table,&layouts)
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table,&layouts)
+ assert(body.calls.len==2)
+ // A call without arguments still needs an in-bounds empty span.
+ seed=body.calls[0].callee
+ saved=funcs.table.entries[seed].params
+ funcs.table.entries[seed].params.first=~0
+ use invalid=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,&invalid,&layouts))
+ assert(invalid.calls.len==0)
+ funcs.table.entries[seed].params=saved
+ for inst in body.code:
+  if inst.op!=ir.FN_REF: continue
+  id=inst.y
+  span=funcs.table.entries[id].params
+  funcs.table.entries[id].params.first=funcs.table.param_modes.len
+  assert(mirv2_bridge_calls.entry(&funcs.table,id)==none)
+  // A shorter span fits the table but cannot describe this call.
+  funcs.table.entries[id].params=ir.Span{first=span.first}
+  assert(mirv2_bridge_calls.entry(&funcs.table,id)!=none)
+  use short=ir.Mir{}
+  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,&short,&layouts))
+  assert(short.calls.len==0)
+  return
+ assert(false)
+
 test "MirV2 captures an immutable callback after nested split arguments":
  src=r"inc(x int) int: x+1
 add(x,y int) int: x+y

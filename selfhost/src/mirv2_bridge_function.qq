@@ -34,38 +34,41 @@ pkg bind(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
  if ei.rk!=RK_FNVAL||ei.ty!=ty||ei.fallible||ei.r1>=b.sm.fns.len: return none
  if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return none
  sig=mirv2_bridge_calls.entry(b.declarations,ei.r1) else: return none
- if sig.reference_type==0: return none
+ tag=sig.reference_type
+ if tag==0: return none
  layouts=b.layouts else: return none
- inputs=layouts.function_inputs(sig.reference_type,sig.result) else: return none
+ inputs=layouts.function_inputs(tag,sig.result) else: return none
  f=b.sm.fns[ei.r1]
  t=b.sm.tys[ty]
  if t.flag||inputs.len!=t.b||t.b!=f.par_n||t.c!=f.ret||scalar(t.c)!=sig.result: return none
  for i in 0..t.b:
   param=b.sm.tids[t.a+i]
   if param!=b.sm.fparams[f.par_s+i].ty||scalar(param)!=inputs[i]: return none
- ref=b.m.function_ref(sig.reference_type,ei.r1,loc)
- mirv2_bridge_record.copy_slot(b,ref,sig.reference_type,loc)
+ ref=b.m.function_ref(tag,ei.r1,loc)
+ mirv2_bridge_record.copy_slot(b,ref,tag,loc)
 
 pkg call(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  sm=b.sm
- ex=sm.ctx.exprs[eid]
- ci=sm.einfo[ex.a]
+ ex=&sm.ctx.exprs[eid]
+ ci=&sm.einfo[ex.a]
  if sm.ctx.exprs[ex.a].kind!=EK_IDENT||ci.r1>=b.slots.len||sm.einfo[eid].ord_n!=0: return none
  fid=closure.known_callee(sm,ex.a,ex.ival)
  sig=mirv2_bridge_calls.entry(b.declarations,fid) else: return none
  slot=b.slots[ci.r1]
+ if sig.params.count!=ex.ival: return none
  if slot==NO||sig.reference_type==0||b.m.slots[slot]!=sig.reference_type: return none
- f=sm.fns[fid]
+ inputs=sig.params.first
+ f=&sm.fns[fid]
  if sm.einfo[eid].ty!=f.ret: return none
  // The checker retires this binding on any write, address or capture.
  // Read it in the continuation so only scalars spill across argument splits.
  top=b.held.len
  for i in 0..ex.ival:
-  arg=b.sm.ctx.cargs[ex.d+i]
+  arg=&b.sm.ctx.cargs[ex.d+i]
   if arg.has_name: return none
   to=b.sm.fparams[f.par_s+i].ty
   value=mirv2_bridge_calls.coerce(b,arg.val,to,loc) else: return none
-  if value==NO||b.m.code[value].ty!=b.declarations.param_types[sig.params.first+i]: return none
+  if value==NO||b.m.code[value].ty!=b.declarations.param_types[inputs+i]: return none
   mirv2_bridge_logic.hold(b,value)
  use args=vec.with_cap<uint>(ex.ival)
  for i in top..b.held.len: args.push(mirv2_bridge_logic.read(b,i,loc))
