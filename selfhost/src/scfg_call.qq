@@ -428,7 +428,8 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     else:
      for di..st.deps.len:
       d=st.deps[di]
-      if d.place==ak&&dep_lifetime(d)&&key_is_local_or_temp(d.target):
+      // Passing a whole record also passes references stored in its fields.
+      if (d.place==ak||(sm.drops.cutover&&key_root_only(d.place)==ak))&&dep_lifetime(d)&&key_is_local_or_temp(d.target):
        emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,op.span,d.origin,op.span);break
   if efid<sum.close_paths.len:
    for edge in sum.close_paths[efid]:

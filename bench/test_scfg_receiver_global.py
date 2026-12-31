@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""A method may retain the selected receiver even when it takes no arguments."""
+"""Check which call operand can be retained in a global."""
 import argparse
 from pathlib import Path
 import tempfile
 
 from cases import Case
-from safety_cfg_cutover import invoke
+from safety_cfg_cutover import invoke, signature
 from safety_cfg_parity import ROOT, compare, run
 
 SAVE = """mut saved ?*uint=none
@@ -16,7 +16,32 @@ mut stable=R{2}
 OUTER = "struct Outer: r R\n"
 LINK = "struct Link: r *R\n"
 FACTORY = "f() uses state:\n "
+ESCAPE = "returned view escapes local or temporary storage"
+GROUP = "keep(p *uint) uses state: saved=p\nf(cb fn(*uint)) uses state:\n x=1; "
+LINKS = SAVE + """struct Links: left, right *uint
+mut saved_links ?Links=none
+mut other=0
+publish(v Links) uses state: saved_links=v
+keep(v *uint) uses state: saved=v
+"""
+FIELD = FACTORY + "x=1; a=Links{&other,&stable.x}; a.left=&x; "
+# Only Selfhost follows dependencies copied into individual fields at cutover.
+SELFHOST = (
+    ("record_field", FIELD + "publish(a)", "publish(", "&x", LINKS),
+    ("record_sibling", FIELD + "keep(a.right)", "", "", LINKS, False),
+    ("buffer_field", """struct RawBuf: p *byte, n uint
+extern stash(r RawBuf) uses mem
+f() uses alloc mem:
+ b=str.buf_from("local")
+ stash(RawBuf{p=b.ptr n=b.len})""", "stash(", "b.ptr", "import std/str\n", True),
+)
 CASES = (
+    ("interface_argument", "iface Sink: put(p *uint) uses state\nf(s Sink) uses state:\n x=1; s.put(&x)", "s.put", "&x"),
+    # Two calls on the same line must keep the first site and its binding.
+    ("direct_first", GROUP + "keep(&x); cb(&x)", "keep(", "&x"),
+    ("callback_first", GROUP + "cb(&x); keep(&x)", "cb(", "&x"),
+    ("temporary_argument", 'f(cb fn(str)) uses alloc:\n cb(str.repeat("a",1).as_str())', "cb(", "str.repeat", "import std/str\n"),
+    ("returned_local", "f() *uint { x=1; &x }", "f()", "&x"),
     ("temporary", FACTORY + "R{2}.save()", "R{2}"),
     ("parameter", "f(r R) uses state: r.save()", "r.save"),
     ("pointer_parameter", "f(r *R) uses state: r.save()", ""),
@@ -47,21 +72,34 @@ dispatch(src Work, short bool) uses mem:
 )
 
 
-def check_case(binaries, folder, name, body, site):
-    source = SAVE + body + "\n"
+def check_case(binaries, folder, name, body, site, origin="", prelude=SAVE, ordinary_ok=None, *, selfhost=False):
+    source = prelude + body + "\n"
     (folder / "main.qq").write_text(source)
     expected = [("E122", len(source.splitlines()), source.splitlines()[-1].index(site) + 1)] if site else []
     case = Case(name, "temporal", "check", "err:E122" if site else "pass", source)
-    pair = []
+    expected_ok = not site if ordinary_ok is None else ordinary_ok
+    pair, diagnostics = [], []
     for binary in binaries:
-        report, _ = run(binary, "main.qq", not site, cwd=folder)
+        report, _ = run(binary, "main.qq", expected_ok, cwd=folder)
         found = [(d["code"], d["primary"]["line"], d["primary"]["col"]) for d in report["findings"]]
-        assert found == expected, (name, binary, found, expected)
+        pair.append(report)
+        if not selfhost and found != expected:
+            raise AssertionError((name, binary, found, expected))
+        if selfhost and binary == binaries[0]:
+            continue
         rows, marker, rc = invoke(binary, case, "main.qq", folder, ROOT, (), 120, require_solver_work=True)
         actual = [(d["code"], d["line"], d["col"]) for d in rows]
-        assert rc == int(bool(site)) and marker["frontend_ok"] and actual == expected, (name, actual, marker)
-        pair.append(report)
+        if rc != int(bool(site)) or not marker["frontend_ok"] or actual != expected:
+            raise AssertionError((name, binary, actual, expected))
+        diagnostics.append(signature(rows, folder))
+        if origin:
+            binding = (len(source.splitlines()), source.splitlines()[-1].index(origin) + 1)
+            position = rows[0]["binding"]["line"], rows[0]["binding"]["col"]
+            if (position, rows[0]["msg"]) != (binding, ESCAPE):
+                raise AssertionError((name, binary, position, binding, rows[0]["msg"], ESCAPE))
     compare(*pair)
+    if not selfhost and diagnostics[0] != diagnostics[1]:
+        raise AssertionError((name, diagnostics))
 
 
 def main():
@@ -74,7 +112,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="receiver_global_", dir=ROOT / "target") as folder:
         for case in CASES:
             check_case(binaries, Path(folder), *case)
-    print(f"Receiver storage checked for {len(CASES)} paired cases")
+        for case in SELFHOST:
+            check_case(binaries, Path(folder), *case, selfhost=True)
+    print(f"Call storage checked for {len(CASES)} paired and {len(SELFHOST)} Selfhost cases")
 
 
 if __name__ == "__main__":
