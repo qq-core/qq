@@ -44,7 +44,7 @@ The tree contains C, C++, Rust, assembly, Python, Go, device tree and reStructur
 
 | Tier | Files | Bytes | Programs |
 | --- | ---: | ---: | --- |
-| Byte | 70,551 | 1,404,213,583 | qq and ripgrep with `--no-ignore --no-unicode`. With `--local-references`, also C, Rust, Go, Zig and Blood. |
+| Byte | 70,551 | 1,404,213,583 | qq and ripgrep with `--no-ignore --no-unicode --encoding=none`. With `--local-references`, also C, Rust, Go, Zig and Blood. |
 | Repository | 62,251 | 1,310,700,888 | qq with `repo` and standard ripgrep with Unicode and local ignore files enabled |
 
 The repository tier excludes `tools/`, `drivers/net/wireless/` and `*.dts` outside `arch/arm64/`. The Python oracle applies these path conditions directly. The qq program reads nested `.gitignore` files and applies ordered glob, directory, root-relative and negation rules. This covers the fixture's rules. It doesn't implement all of Git's ignore semantics. Ripgrep ignores parent and global rules so local machine settings can't change the input.
@@ -63,6 +63,8 @@ The timed patterns use shared ASCII semantics. A separate untimed query checks t
 From the search root, pass `WORKERS fixed PATTERN` or `WORKERS regex PATTERN` to each local executable. The worker count is 1 through 64. The pattern must be nonempty and contain no LF. Only qq accepts an optional fourth argument, `repo`. The runner invokes upstream ripgrep with its native command line.
 
 Skip dotfiles, hidden directories and symbolic links. Count lines containing at least one match. LF ends a line, CR stays in the line, and an unterminated final line counts. Write `./path`, NUL, the positive decimal count and LF for each matching file. Paths can contain line breaks. The driver rejects duplicates and compares sorted records outside the timed region. Each application returns success on an empty result. The runner handles ripgrep's exit code 1 for that case.
+
+Suppose a file starts with a UTF-8 byte order mark followed by `spin_lock`. In repository mode, qq and ripgrep skip one leading mark, so `^spin_lock` matches. In byte mode, the mark is part of the line and the pattern misses.
 
 All six local programs exclude an entire file if any block contains a NUL. The controls include a NUL after a matching line and a full block. Ripgrep can report matches before discovering a late NUL, so its controls use an early NUL. The timed trees contain only text.
 
