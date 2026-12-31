@@ -163,7 +163,7 @@ _forwarded_arg(sm *Sema,fid uint) uint:
 _invoke(w *Walk,t _Target,args,receiver uint) pkg_audit_frames.Outcome uses alloc mem io:
  r=w.sites else return pkg_audit_frames.Outcome{}
  sm=r.fc.sm;f=sm.fns[t.fid]
- miss=unknown(sm,f.ret)
+ miss=if r.overlap: unknown(sm,f.ret) else: 0
  references=origins.has_refs(r,args)||origins.has_refs(r,receiver)||origins.has_refs(r,t.captured)
  effects=safety_util.fn_eff(f)
  stateful=r.overlap&&sm.globals.len!=0&&(effects&EFF_STATE)!=0
@@ -340,7 +340,9 @@ pkg Arguments.finish(w *Walk,id uint) pkg_audit_frames.Outcome uses alloc mem io
  r=w.sites else return pkg_audit_frames.Outcome{}
  sm=r.fc.sm;ex=sm.ctx.exprs[id];ce=sm.einfo[ex.a]
  result=pkg_audit_frames.Outcome{}
- if ce.rk in RK_FN,RK_METHOD: result=resolved(w,ce.r1,selected,slots,receiver)
+ if ce.rk in RK_FN,RK_METHOD:
+  if !r.overlap: selected=r.group_for(sm.fns[ce.r1].module,ex.a)
+  result=resolved(w,ce.r1,selected,slots,receiver)
  elif ce.rk==RK_ENUM_VAL:
   result.value=pkg_audit_variants.constructor(r,ex.a,ce,slots)
  elif ce.rk==RK_BUILTIN&&_memory_builtin(ce.r1):
@@ -372,6 +374,7 @@ pkg Arguments.finish(w *Walk,id uint) pkg_audit_frames.Outcome uses alloc mem io
  record=w.sites else return result
  info=w.sm.einfo[id]
  result.failure=failures.bounded(record,result.failure,info)
+ if !record.overlap: return result
  if result.value==0: result.value=unknown(record.fc.sm,info.ty)
  record.results.set(id,result.value)
  result

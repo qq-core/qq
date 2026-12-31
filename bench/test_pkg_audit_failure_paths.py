@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from pkg_audit_fixture import AuditProject
+from test_pkg_audit import _expect, _report
 from test_pkg_audit_routes import ROOT, _RECEIVER_IMPORTS, packages
 
 ENTRY = """exercise(input *uint) uint uses mem:
@@ -127,6 +128,45 @@ def verify(project):
         raise AssertionError(problems)
 
 
+def single_package(project):
+    # A call can end all paths to the next statement even with just one mount.
+    project.package("calc", """type Problem=first|second
+_attempt(n uint) uint!Problem:
+ if n==0: fail first
+ trust { n }
+_done() uint!Problem: 7
+_stop() uint!Problem: fail second
+_relay() uint!Problem:
+ defer { _=trust { 8 } }
+ _=_stop()?
+ trust { 9 }
+run(n uint) uint:
+ a=_attempt(n) catch {
+  first: trust { 1 }
+  second: trust { 2 }
+ }
+ b=_done() catch {_: trust { 3 }}
+ c=_relay() catch {
+  first: trust { 4 }
+  second: trust { 5 }
+ }
+ a+b+c
+one() uint!first: fail first
+live() uint: trust { 6 }
+other() uint: trust { 7 }
+""")
+    # At the walk limit a deferred call can only fail with a declared tag.
+    client = """import calc
+deep() uint:
+ (calc.one() catch {first: calc.live(), _: calc.other()})""" + "+1" * 254
+    (project.src / "main.qq").write_text(client + "\nmain() uint: calc.run(3)+deep()\n")
+    project.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    project.run("sync")
+    project.run("check")
+    expected = _expect("calc", "trust", (4, "_attempt"), (8, "_relay"), (13, "run"), (19, "run"), (23, "live"))
+    _report(project, [expected], "granted")
+
+
 def audit_without_grants(project):
     main = packages(project, False)
     main.write_text("""import std/str
@@ -151,5 +191,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-audit-failure-") as folder:
         base = Path(folder)
         verify(AuditProject(base / "routes", qq, qq))
+        single_package(AuditProject(base / "single", qq, qq))
         audit_without_grants(AuditProject(base / "ungranted", qq, qq))
     print("PASS package audit error tags, caller state, and deferred propagation")

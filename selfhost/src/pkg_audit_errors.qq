@@ -57,12 +57,8 @@ pkg caught(w *Walk,id,d uint) Paths uses alloc mem io:
   return Paths{}
  route=if r.overlap: origins.expr(r,ex.a) else: 0
  result=Paths{exits=inner.only_failure =route}
- info=w.sm.einfo[ex.a]
- if !info.fallible||(r.overlap&&inner.failure==0): return result
+ if !w.sm.einfo[ex.a].fallible||inner.failure==0: return result
  failure=inner.failure
- if !r.overlap:
-  failure=failures.unknown(r)
-  failure=failures.bounded(r,failure,info)
  use arms=vec.filled(ex.c,failures.Edge{})
  use rest=vec.new<failures.Edge>()
  for i..failures.count(failure):

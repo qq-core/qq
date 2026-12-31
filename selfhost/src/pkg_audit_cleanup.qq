@@ -207,7 +207,7 @@ pkg temporary(w *Walk,id,d uint,failure uint) uses alloc mem io:
  e=w.sm.ctx.exprs[id]
  if e.kind==EK_TRY&&drop_live.try_can_exit(r.fc.sm,id,e.a):
   failed=w.sm.einfo[e.a].fallible
-  if !failed||!r.overlap||failure!=0: propagate(w,d,failure,failed)
+  if !failed||failure!=0: propagate(w,d,failure,failed)
  current=w.sites else return
  action=drop_plan.temp_action(current.fc.sm,id)
  if (action & drop_plan.TEMP_NO_SKIP)!=0: return

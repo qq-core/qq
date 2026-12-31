@@ -299,7 +299,12 @@ _record(w *Walk,id,d uint,callee bool,via,failure uint) uses alloc mem io:
 _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
  sm=w.sm
  if id>=sm.ctx.exprs.len: return Paths{}
- if d>=audit.WALK_DEPTH {_pending(w,id,NO);return Paths{}}
+ if d>=audit.WALK_DEPTH:
+  _pending(w,id,NO)
+  if r=w.sites: if id<sm.einfo.len&&sm.einfo[id].fallible:
+   unknown=pkg_audit_failures.unknown(r)
+   return Paths{failure=pkg_audit_failures.bounded(r,unknown,sm.einfo[id])}
+  return Paths{}
  if w.sites!=none&&id<sm.einfo.len:
   ei=sm.einfo[id]
   // Layout queries resolve to constants and do not evaluate their operands.
@@ -320,7 +325,7 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
  if ex.kind==EK_CALL:
   ce=w.sm.einfo[ex.a]
   handled=false
-  if r=w.sites: handled=r.overlap&&(ce.rk in RK_FN,RK_METHOD)
+  if r=w.sites: handled=(r.overlap||w.sm.einfo[id].fallible)&&(ce.rk in RK_FN,RK_METHOD)
   if !handled: _target(w,ex.a,if ex.ival==1: w.sm.ctx.cargs[ex.d].val else: NO)
   if r=w.sites: paths.exits=safety_util.expr_exits(r.fc.sm,id,false)
   paths.route=0
@@ -383,7 +388,8 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
      continue
    if _walk_e(w,ca.val,d+1).exits: return Paths{exits=true}
    if r=w.sites: if r.overlap: args.save(r,id,i)
-  if r=w.sites: if r.overlap:
+  // Single mounts still need the callee's success and error paths.
+  if r=w.sites: if r.overlap||w.sm.einfo[id].fallible:
    out=args.finish(w,id)
    return Paths{route=args.selected failure=out.failure only_failure=out.only_failure}
  elif k in EK_CHAINED,EK_IN: return pkg_audit_guard.compare(w,ex,d)
