@@ -1,0 +1,17 @@
+import mir2/ir
+import mir2/types: U64
+import mir2/signatures
+
+test "MirV2 requires the C11 high product helper before emitting a body":
+ use table=signatures.new(1)
+ table.define(0,[U64 as uint,U64],U64)
+ use m=ir.Mir{result=U64}
+ block=m.start([U64,U64])
+ hi=m.add(ir.Inst{op=ir.UMULH ty=U64 x=0 y=1})
+ m.finish(block,ir.Term{kind=ir.RET value=hi})
+ use g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(!mirv2_c11.emit(&g,&m,&table,0,1))
+ assert(g.out.len==0)
+ g.usage.builtins[tys.BI_UMULH]=true
+ assert(mirv2_c11.emit(&g,&m,&table,0,1))
+ assert(str.contains(g.out.as_str(),"uint64_t qqmv_2=qq_umulh(qqmv_0,qqmv_1);"))
