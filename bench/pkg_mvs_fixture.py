@@ -158,6 +158,9 @@ class Project:
         self.sync(**expected)
         self.check()
 
+    def lock_rows(self):
+        return {row["name"]: row for row in tomllib.loads(self.lock.read_text())["pkg"]}
+
     def expect_lock(self, **expected):
         text = self.lock.read_text()
         rows = [(pkg["name"], pkg["version"]) for pkg in tomllib.loads(text).get("pkg", [])]

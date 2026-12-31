@@ -1,12 +1,12 @@
 """Resolve intersecting package ranges offline and replay the locks in both compilers."""
 import argparse
 import itertools
-import json
 import os
 import subprocess
 import tempfile
 from pathlib import Path
 
+from pkg_mvs_components import check_fixture, scoped_source_replay
 from pkg_mvs_fixture import ROOT, Project, V, manifest, package, run
 from test_pkg_mvs_artifacts import check_provisional_artifacts
 from test_pkg_mvs_peers import (
@@ -18,7 +18,6 @@ from test_pkg_mvs_peers import (
     prepared_choices,
     terminal_choices,
 )
-from test_pkg_mvs_sources import scoped_source_replay
 
 
 __all__ = ["ROOT", "Project", "V", "manifest", "package", "run"]
@@ -468,11 +467,7 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    fixture = ROOT / "selfhost/src/pkg_mvs_fixed_test.qq"
-    result = subprocess.run([str(args.qq.resolve()), "test", "-t", "interp", "--json", str(fixture)],
-                            cwd=ROOT / "selfhost", text=True, capture_output=True, timeout=60, check=False)
-    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 4:
-        raise AssertionError((result.stdout, result.stderr))
+    check_fixture(args.qq, "fixed", 4)
     print("settled_prefix PASS")
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
               pins, add, versions, locked, metadata, mounted, origins, active_paths,

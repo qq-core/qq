@@ -174,7 +174,7 @@ def prepared_fixed_parents(p, sources, write_snapshot):
         p.select(client, anchor="^1.0.0", relay=MID)
         p.config["PATH"] = str(tools)
         p.sync_checked(anchor=MID, branch=MID, relay=MID, snapshot=V)
-        rows = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+        rows = p.lock_rows()
         if (rows["relay"]["deps"], rows["snapshot"]["deps"], rows["snapshot"]["source"]) != (
             ["snapshot"], ["branch"], "url:" + url
         ):
@@ -280,7 +280,7 @@ def rejected_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
     select("wide-alternate-fixed-order", zsettled=V)
     p.sync_checked(first=MID, second=V, target=MID, zsettled=V, snapshot=V, **leaves)
     p.cmd("pkg-verify")
-    rows = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+    rows = p.lock_rows()
     if rows["snapshot"]["source"] != "url:" + url or rows["zsettled"]["deps"] != sorted(
         [*leaves, "snapshot", "target"]
     ):
