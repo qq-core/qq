@@ -16,28 +16,40 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_cond_maybe_bind(&mut self) -> (Option<String>, ExprId) {
-        let first = usize::from(self.at(&TokKind::LParen));
-        if matches!(self.peek(first).kind, TokKind::Ident(_)) && self.peek(first + 1).kind == TokKind::Comma {
-            let mut i = first + 2;
-            while matches!(self.peek(i).kind, TokKind::Ident(_)) {
+        // Check the whole left side first. 'let' can itself be the binding or a function.
+        let prefix = match &self.cur().kind {
+            TokKind::Ident(s) if s == "let" && self.peek(1).kind != TokKind::Comma =>
+                1 + usize::from(self.peek(1).kind == TokKind::Mut),
+            TokKind::Mut => 1,
+            _ => 0,
+        };
+        let parens = usize::from(self.peek(prefix).kind == TokKind::LParen);
+        let first = prefix + parens;
+        let tuple = self.peek(first + 1).kind == TokKind::Comma;
+        if (tuple || prefix != 0) && matches!(self.peek(first).kind, TokKind::Ident(_)) {
+            let mut i = first + 1;
+            while self.peek(i).kind == TokKind::Comma {
                 i += 1;
-                if self.peek(i).kind != TokKind::Comma { break; }
+                if !matches!(self.peek(i).kind, TokKind::Ident(_)) { break; }
                 i += 1;
             }
-            if (first == 0 || self.peek(i).kind == TokKind::RParen)
-                && matches!(self.peek(i + first).kind, TokKind::Eq | TokKind::ColonEq)
+            if (parens == 0 || self.peek(i).kind == TokKind::RParen)
+                && matches!(self.peek(i + parens).kind, TokKind::Eq | TokKind::ColonEq)
             {
-                let span = self.peek(first + 1).span;
                 let keyword = match self.previous_source_token().map(|t| &t.kind) {
                     Some(TokKind::While) => "while",
                     Some(TokKind::Elif) => "elif",
                     _ => "if",
                 };
-                self.diags.error("E010", span, format!(
-                    "condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` for an optional pair \
-                     or `a, b = value` for a plain pair"
-                ));
-                for _ in 0..=i + first { self.bump(); }
+                let span = self.peek(if tuple { first + 1 } else { 0 }).span;
+                let msg = if tuple {
+                    format!("condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` for an optional pair \
+                             or `a, b = value` for a plain pair")
+                } else {
+                    format!("write `{keyword} name = value: ...` to bind an optional")
+                };
+                self.diags.error("E010", span, msg);
+                for _ in 0..=i + parens { self.bump(); }
                 let _ = self.parse_expr();
                 return (None, self.expr(Expr::Bool(true), span));
             }

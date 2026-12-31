@@ -38,6 +38,15 @@ CONTEXTUAL = """main() int:
 """
 
 
+LET_NAME = """let(a,b uint) bool: a==b
+main() uint:
+ item ?uint=42
+ if let(1,2): return 1
+ if let=item: return let-42
+ 2
+"""
+
+
 def run(cli, args, file, env):
     return subprocess.run([cli, *args, file.name], cwd=file.parent, env=env,
                           capture_output=True, text=True, timeout=20)
@@ -49,16 +58,22 @@ def condition_bindings(tools, root, env):
         head = "main() uint:\n item ?(uint,uint) = (17,25)\n"
         if keyword == "elif":
             head += " if false: return 0\n"
-        header = f" {keyword} {lhs} item:"
-        path.write_text(head + header + "\n  return a+b\n 0\n", encoding="utf-8")
-        msg = (f"condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` "
-               "for an optional pair or `a, b = value` for a plain pair")
-        row = {"level": "error", "code": "E010", "file": path.name, "line": head.count("\n") + 1,
-               "col": header.index(",") + 1, "msg": msg}
-        for cli in tools:
-            result = run(cli, ["check", "--json", "--fix", "--dry-run"], path, env)
-            if result.returncode != 1 or json.loads(result.stdout) != {"ok": False, "errors": [row]}:
-                raise AssertionError((cli, header, result))
+        pair = (f"condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` "
+                "for an optional pair or `a, b = value` for a plain pair")
+        single = f"write `{keyword} name = value: ...` to bind an optional"
+        for binding, marker, msg in (
+            (lhs, ",", pair), ("let (a,b) =", ",", pair),
+            ("let pair =", "let", single), ("let mut pair :=", "let", single), ("mut pair =", "mut", single),
+        ):
+            header = f" {keyword} {binding} item:"
+            value = "a+b" if marker == "," else "pair.0+pair.1"
+            path.write_text(head + header + f"\n  return {value}\n 0\n", encoding="utf-8")
+            row = {"level": "error", "code": "E010", "file": path.name, "line": head.count("\n") + 1,
+                   "col": header.index(marker) + 1, "msg": msg}
+            for cli in tools:
+                result = run(cli, ["check", "--json", "--fix", "--dry-run"], path, env)
+                if result.returncode != 1 or json.loads(result.stdout) != {"ok": False, "errors": [row]}:
+                    raise AssertionError((cli, header, result))
         body = f" {keyword} pair = item:\n  a, b = pair\n  if (a,b).0==17: return a+b\n  return 1\n 0\n"
         path.write_text(head + body, encoding="utf-8")
         for cli in tools:
@@ -87,7 +102,7 @@ def main():
                 compact = run(cli, ["check", "--no-cache", "--compact"], path, env)
                 assert compact.returncode == 1 and compact.stdout == f"{path.name}:3:2 E010 {MSG}\n", (
                     cli, name, compact)
-        for name, source in (("owning", OWNERS), ("contextual", CONTEXTUAL)):
+        for name, source in (("owning", OWNERS), ("contextual", CONTEXTUAL), ("let_name", LET_NAME)):
             path = Path(tmp) / f"{name}.qq"
             path.write_text(source, encoding="utf-8")
             for cli, flags in ((pair[0], []), (pair[1], ["--strict-borrows"])):
