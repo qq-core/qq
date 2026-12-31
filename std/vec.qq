@@ -11,8 +11,8 @@ const _IMAX=0x7fff_ffff_ffff_ffff
 /// Generic dynamic array with bounds-checked access and deterministic element drops.
 @zero_valid struct Vec<T>: ptr *T,len,cap uint
 
-// Use the allocator's out-of-memory trap for capacity overflows.
-pkg oom() uses alloc {p=trust {alloc(_UMAX)};assert((p as uint)==0x10)}
+// A byte count above PTRDIFF_MAX always raises the allocator's out-of-memory trap.
+pkg oom() uses alloc {_=slot.storage<byte>(_UMAX)}
 
 /// Create an empty vector without allocating storage.
 new<T>() Vec<T>: Vec<T>{}
@@ -209,15 +209,15 @@ Vec<T>.extend_slice(s const []T) uses alloc:
   if T.kind=="ptr"||T.kind=="slice":
    if l>c {push(s[0] as T);return}
   assert(l<=c)
-  src=s.ptr as const *byte
+  src=s.ptr
   if n>c-l:
    pu=ptr as uint;su=src as uint
    aliased=pu!=0&&su>=pu&&su-pu<c*T.size
    off=if aliased: su-pu else: 0
    // Reserve may move storage but leaves the live length unchanged.
    reserve(n)
-   if aliased: src=((ptr as uint)+off) as const *byte
-  if T.size>0: memcpy((ptr+l*T.size) as *byte,src,n*T.size)
+   if aliased: src=ptr+off
+  if T.size>0: memcpy(ptr+l*T.size,src,n*T.size)
   len=l+n
 /// Appends a copy of [start, end) from this vector. Non-owning T only.
 Vec<T>.extend_from_within(start,end uint) uses alloc:

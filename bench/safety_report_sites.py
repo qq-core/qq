@@ -159,7 +159,7 @@ exchange(a,b Stage) Stage:
     d = report('import std/vec\nmain() uses alloc:\n use v=vec.new<uint>()\n v.push(1)\n x=v.pop()??0\n assert(v.len==0&&x==1)\n')
     require(d["ok"] and d["root_unsafe_blocks"] == 0 and d["reachable_extern_count"] == 0, d)
     v_fns = {r["fn"] for r in d["reachable_trust_sites"]}
-    require(v_fns == {"vec.oom", "vec.Vec._grow", "vec.Vec.push", "vec.Vec._take_slot",
+    require(v_fns == {"_core_unsafe.storage", "vec.Vec._grow", "vec.Vec.push", "vec.Vec._take_slot",
                      "_core_unsafe.empty", "_core_unsafe.dispose"}, v_fns)
     require(all(r["is_std"] and r["file"] == "std/" + r["fn"].split(".")[0] + ".qq"
                for r in d["reachable_trust_sites"]), d["reachable_trust_sites"])
@@ -175,7 +175,7 @@ exchange(a,b Stage) Stage:
     sites = d["reachable_trust_sites"]
     require(all(r["is_std"] for r in sites), sites)
     require({(r["file"], r["fn"], r["trust_blocks"]) for r in sites} == {
-        ("std/vec.qq", "vec.oom", 1),
+        ("std/_core_unsafe.qq", "_core_unsafe.storage", 1),
         ("std/vec.qq", "vec.Vec._grow", 1),
         ("std/vec.qq", "vec.Vec.push", 1),
         ("std/_core_unsafe.qq", "_core_unsafe.empty", 1),
@@ -209,7 +209,8 @@ main() uses alloc sync panic:
  _=owned_map.with_cap<uint>(1)
 """)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
-    require("vec.oom" in sites and not ({"vec._oom", "str._oom", "sync._oom", "map_hash.oom"} & sites), sites)
+    require("_core_unsafe.storage" in sites, sites)
+    require(not ({"vec.oom", "vec._oom", "str._oom", "sync._oom", "map_hash.oom"} & sites), sites)
     require(d["root_uses_mem"] == 0, d)
     # Only elements with a close method need the per-element drop helper.
     vector = """import std/vec

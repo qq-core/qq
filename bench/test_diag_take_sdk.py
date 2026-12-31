@@ -132,22 +132,28 @@ def check_imports(binary, source, sdk, edits, traces):
         names.unlink()
 
 
-def check_vec_helpers(binary, source, sdk, edits, traces):
-    path = sdk / "vec.qq"
-    original = path.read_bytes()
-    # Each helper belongs to a single proof. Losing one must leave the other constructors alone.
-    try:
-        for helper, repair in ((b"_zero_from", "zeros.take()"), (b"push", "items.take()")):
-            prefix = b"Vec<T>." + helper + b"("
-            if original.count(prefix) != 1:
-                raise AssertionError(prefix)
+def check_helpers(binary, source, sdk, edits, traces):
+    # Only the empty buffer and vector skip both allocation and its overflow path.
+    allocating = set(REPAIRS) - {"empty.take()", "spare.take()"}
+    for module, prefix, affected in (
+        ("vec", b"Vec<T>._zero_from(", {"zeros.take()"}),
+        ("vec", b"Vec<T>.extend_slice(", {"items.take()"}),
+        ("vec", b"Vec<T>.push(", {"items.take()"}),
+        ("vec", b"pkg oom(", allocating),
+        ("_core_unsafe", b"pkg storage<T>(", allocating),
+    ):
+        path = sdk / f"{module}.qq"
+        original = path.read_bytes()
+        if original.count(prefix) != 1:
+            raise AssertionError(prefix)
+        try:
             path.write_bytes(original.replace(prefix, prefix + b" "))
-            expected = [edit for edit in edits if edit["s"] != repair]
+            expected = [edit for edit in edits if edit["s"] not in affected]
             actual = check_sites(binary, source, sdk)
             if actual != (expected, traces):
-                raise AssertionError((binary, helper, actual))
-    finally:
-        path.write_bytes(original)
+                raise AssertionError((binary, prefix, actual))
+        finally:
+            path.write_bytes(original)
 
 
 def check_repairs(binary, source, sdk, changed, unrelated):
@@ -158,7 +164,7 @@ def check_repairs(binary, source, sdk, changed, unrelated):
     if not (check_sites(binary, source, unrelated) == (edits, traces)):
         raise AssertionError
     check_imports(binary, source, unrelated, edits, traces)
-    check_vec_helpers(binary, source, unrelated, edits, traces)
+    check_helpers(binary, source, unrelated, edits, traces)
     if not (check_sites(binary, source, changed) == ([], traces)):
         raise AssertionError((binary, "changed helper still suggests a transfer"))
     invoke(binary, source, sdk, "check", "--no-cache", CUTOVER, "--fix", status=1)
