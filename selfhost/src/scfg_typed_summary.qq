@@ -1,5 +1,6 @@
 /// Project a returned view through formal slots, independently of argument order.
-import ast.*;import tys.*;import scfg_typed_path.*;import safety_util;import drop_plan
+import ast.*;import tys.*;import scfg_typed_path.*;import safety_util;import drop_plan;import return_flow
+import scfg_sum_close: simple_value,proof_step
 import scfg_sum_util: ScfgFnSum
 
 _direct(sm *Sema,call uint) uint:
@@ -14,39 +15,106 @@ _direct(sm *Sema,call uint) uint:
   (f.decl_eff|f.inf_eff)!=0||drop_plan.fn_has_drops(sm,fid)): return NO
  fid
 
-// Only the outer call has evaluated operands in the caller's state. Substitute
-// each inner formal with its typed argument before interpreting its field path.
-_source(sm *Sema,fid,depth uint) ScfgTypedPlace:
- if depth>=8||fid==NO: return typed_place_unknown()
- f=sm.fns[fid]
- result=safety_util.getter_result(sm,fid)
- if result>=sm.einfo.len||sm.einfo[result].ty!=f.ret: return typed_place_unknown()
- p=typed_expr_place(sm,fid,result)
- if sm.ctx.exprs[result].kind==EK_CALL:
-  inner=_source(sm,_direct(sm,result),depth+1)
-  if inner.path.unknown: return inner
-  arg=sm.call_arg(result,inner.slot-1)
-  p=typed_place_select(typed_expr_place(sm,fid,arg),inner.path)
- if p.slot==0||p.slot>f.par_n||p.address||p.path.unknown||p.path.key==0||p.path.loads!=1:
-  return typed_place_unknown()
- formal=sm.fparams[f.par_s+p.slot-1]
- if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty): return typed_place_unknown()
- p
+pkg struct ReturnedPaths: keys uint[8],len uint
 
-// Zero keeps the backing of all fields when multiple exits return the same
-// record argument. NO leaves the ordinary transfer in charge of other calls.
-pkg returned_path(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint) uint:
- if !sm.drops.cutover||cs.ret_all||cs.glob_all||cs.ret_a!=0||call>=sm.einfo.len||arg>=sm.einfo.len: return NO
+struct Scan:
+ sm *Sema
+ slot,budget uint
+ out *ReturnedPaths
+ fids,calls uint[8]
+
+// Resolve an exit against the caller's actual argument at each level.
+// Keep the load positions until the complete path names one inline field.
+_record(w *Scan,p ScfgTypedPlace,level uint) bool:
+ sm=w.sm
+ while true:
+  f=sm.fns[w.fids[level]]
+  if p.slot==0||p.slot>f.par_n||p.address||p.path.unknown||p.path.key==0||p.path.loads!=1: return false
+  formal=sm.fparams[f.par_s+p.slot-1]
+  if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty): return false
+  if level==0: break
+  arg=sm.call_arg(w.calls[level],p.slot-1)
+  level--
+  p=typed_place_select(typed_expr_place(sm,w.fids[level],arg),p.path)
+ if p.slot!=w.slot: return true
+ for i..w.out.len: if w.out.keys[i]==p.path.key: return true
+ if w.out.len==w.out.keys.len: return false
+ w.out.keys[w.out.len]=p.path.key
+ w.out.len++
+ true
+
+_function(w *Scan,fid,level uint) bool uses alloc:
+ if fid==NO||level>=w.fids.len: return false
+ w.fids[level]=fid
+ result=safety_util.getter_result(w.sm,fid)
+ if result!=NO: return _value(w,result,level)
+ f=w.sm.fns[fid]
+ _block(w,f.body_s,f.body_n,level,true)
+
+// Operand branches may return early, but their final expression is local.
+_value(w *Scan,id,level uint,result bool=true) bool uses alloc:
+ if !proof_step(&w.budget)||id>=w.sm.einfo.len: return false
+ fid=w.fids[level]
+ if result&&w.sm.einfo[id].ty!=w.sm.fns[fid].ret: return false
+ e=w.sm.ctx.exprs[id]
+ if e.kind==EK_IF: return _branches(w,e.a,level,result)
+ if e.kind==EK_MATCH: return _arms(w,e.a,e.b,e.c,level,result)
+ if !result: return simple_value(w.sm.ctx,id,&w.budget)
+ if e.kind!=EK_CALL: return _record(w,typed_expr_place(w.sm,fid,id),level)
+ if level+1>=w.calls.len: return false
+ for i..e.ival: if !_value(w,w.sm.ctx.cargs[e.d+i].val,level,false): return false
+ w.calls[level+1]=id
+ _function(w,_direct(w.sm,id),level+1)
+
+_branches(w *Scan,idx,level uint,tail bool) bool uses alloc:
+ d=w.sm.ctx.ifs[idx]
+ if d.has_bind||!_value(w,d.cond,level,false)||!_block(w,d.th_s,d.th_n,level,tail): return false
+ for i..d.el_n:
+  el=w.sm.ctx.elifs[d.el_s+i]
+  if el.has_bind||!_value(w,el.cond,level,false)||!_block(w,el.b_s,el.b_n,level,tail): return false
+ _block(w,d.eb_s,d.eb_n,level,tail)
+
+_arms(w *Scan,id,start,n,level uint,tail bool) bool uses alloc:
+ if !_value(w,id,level,false)||n==0||n>w.budget: return false
+ if tail&&!return_flow.exhaustive(w.sm,w.sm.einfo[id].ty,start,n): return false
+ for i..n:
+  arm=w.sm.ctx.arms[start+i]
+  if !_block(w,arm.b_s,arm.b_n,level,tail): return false
+ true
+
+// Only a result position forwards its last expression.
+_block(w *Scan,start,n,level uint,tail bool) bool uses alloc:
+ for i..n:
+  if !proof_step(&w.budget): return false
+  st=w.sm.ctx.stmts[w.sm.ctx.ids[start+i]]
+  last=tail&&i+1==n
+  if st.kind==SK_RETURN: return _value(w,st.a,level)
+  if st.kind==SK_EXPR:
+   if !_value(w,st.a,level,last): return false
+  elif st.kind==SK_IF:
+   if !_branches(w,st.a,level,last): return false
+  elif st.kind==SK_MATCH:
+   if !_arms(w,st.a,st.b,st.c,level,last): return false
+  elif st.kind==SK_GUARD&&!last&&st.b==GK_RETURN:
+   if !_value(w,st.a,level,false)||!_value(w,st.c,level): return false
+  else: return false
+ !tail||n!=0
+
+// The caller already selected this returned formal, including wide slots.
+// An empty set retains the entire record when any exit is unresolved.
+pkg returned_paths(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint,out *ReturnedPaths) bool uses alloc:
+ if !sm.drops.cutover||cs.ret_all||cs.glob_all||cs.ret_a!=0||call>=sm.einfo.len||arg>=sm.einfo.len: return false
  ret=sm.einfo[call].ty;ty=sm.einfo[arg].ty
- if ret>=sm.tys.len||!sm.is_slice_like(ret)||ty>=sm.tys.len||!sm.is_ptr(ty): return NO
+ if ret>=sm.tys.len||!sm.is_slice_like(ret)||ty>=sm.tys.len||!sm.is_ptr(ty): return false
  base=sm.tys[ty].a
- if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return NO
+ if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return false
  if (cs.has_defer||cs.has_cleanup_or_dispatch||
-  (cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0): return NO
+  (cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0): return false
  fid=_direct(sm,call)
- if fid==NO||slot==0||slot>sm.fns[fid].par_n: return NO
+ if fid==NO||slot==0||slot>sm.fns[fid].par_n: return false
  formal=sm.fparams[sm.fns[fid].par_s+slot-1]
- if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty)||sm.tys[formal.ty].a!=base: return NO
- p=_source(sm,fid,0)
- if !p.path.unknown: return if p.slot==slot: p.path.key else: NO
- if slot<63&&cs.wide==0&&cs.ret_b==1<<slot: 0 else: NO
+ if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty)||sm.tys[formal.ty].a!=base: return false
+ scan=Scan{=sm =slot =out budget=128}
+ if _function(&scan,fid,0): return out.len!=0
+ out.len=0
+ true

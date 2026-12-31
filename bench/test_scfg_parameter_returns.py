@@ -29,7 +29,47 @@ def getters():
     yield "bytes", "pick(i uint,r *Row) bytes: r.right", "pick(1,&row)", "b"
 
 
+def exits():
+    head = "pick(f bool,p const *Pair) str:"
+    choose = "either(f bool,x,y const *Row) str: if f: x.left else: y.right"
+    relay = "relay(p const *Pair,f bool) str: either(y=&p.b,f=f,x=&p.a)"
+    partial = "either(f bool,x,y const *Row) str:\n if f: return x.left\n v=y.right\n v"
+    branch = "take(i uint,p const *Pair) str: p.b.right\n" + head + "\n take(if f: 1 else: 2,p)"
+    for name, helper, call, owners in (
+        ("early", head + "\n if f: return p.a.left\n p.b.right", "pick(flag,&r)", "ad"),
+        ("guard", head + "\n f else return p.b.left\n p.a.right", "pick(flag,&r)", "bc"),
+        ("repeat", head + " if f: p.b.right else: p.b.right", "pick(flag,&r)", "d"),
+        ("match", head + " match f { true: p.a.left, false: p.a.right }", "pick(flag,&r)", "ab"),
+        ("slots", choose, "either(y=&r.b,x=&r.a,f=flag)", "ad"),
+        ("relay", choose + "\n" + relay, "relay(&r,flag)", "ad"),
+        ("partial", partial, "either(y=&r.b,x=&r.a,f=flag)", "ad"),
+        ("operand", branch, "pick(flag,&r)", "d"),
+    ):
+        # The unresolved local keeps at least both possible owners.
+        for owner in owners if name == "partial" else "abcd":
+            code = f"""import std/str
+struct Row: left,right str
+struct Pair: a,b Row
+{helper}
+run(flag bool) uint uses alloc:
+ use a=str.buf_from("one")
+ use b=str.buf_from("two")
+ use c=str.buf_from("three")
+ use d=str.buf_from("four")
+ r=Pair{{Row{{a.as_str(),b.as_str()}},Row{{c.as_str(),d.as_str()}}}}
+ v={call}
+ {owner}.clear()
+ v.len
+"""
+            lines = code.splitlines()
+            end = len(lines)
+            col = lines[-4].index(owner + ".as_str()") + 1
+            expected = [("E130", end, 2, end - 3, col, end - 1, 2)] if owner in owners else []
+            yield f"{name}_{owner}", code, expected
+
+
 def cases():
+    yield from exits()
     for name, helper, call, owners in getters():
         array = name == "slice"
         ty = "const []uint" if array else "bytes" if name == "bytes" else "str"

@@ -312,17 +312,20 @@ import scfg_typed_summary
 pkg param_returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *ScfgFnSum,
  pi,arg,src,dst uint,kind byte) bool uses alloc:
  fields=if pi==0&&cs.ret_p0_fmask>>63==0: cs.ret_p0_fmask else: 0
- path=if kind==0&&!st.saturated&&st.trust_depth==0: scfg_typed_summary.returned_path(sm,cs,op.origin_expr,pi+1,arg) else: NO
- if fields==0&&path==NO||!param_precise(sm,cfg,st,src,arg): return false
+ paths=scfg_typed_summary.ReturnedPaths{}
+ typed=kind==0&&!st.saturated&&st.trust_depth==0&&scfg_typed_summary.returned_paths(sm,cs,op.origin_expr,pi+1,arg,&paths)
+ if fields==0&&!typed||!param_precise(sm,cfg,st,src,arg): return false
  key=place_key(cfg,src)
- use phys=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&phys,path==NO)
- if path!=NO:
+ use phys=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&phys,!typed)
+ if typed:
+  // A partial set would discard one of the possible owners.
   for d in phys:
    if !dep_physical(d): return false
-   if saturated_path(project_write(d.target,path)): path=0
- if path!=NO&&path!=0:
-  _project_return(cfg,st,&phys,dst,path,kind,op.span)
-  return true
+   for i..paths.len:
+    if saturated_path(project_write(d.target,paths.keys[i])) {paths.len=0;break}
+  if paths.len!=0:
+   for i..paths.len: _project_return(cfg,st,&phys,dst,paths.keys[i],kind,op.span)
+   return true
  if fields==0:
   // Keep the original transfer too, including its lifetime and storage flags.
   for d in phys: if (d.flags & 1)!=0: copy_elements(st,dst,d.target,false)
