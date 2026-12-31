@@ -1,5 +1,6 @@
 /// Replay dominating scalar guards in the verifier's relational domain.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
+import scfg_typed_path
 import verify_rel;import verify_smt.*
 
 // A slice excludes its upper endpoint. A point includes it.
@@ -28,6 +29,7 @@ struct Guard:
  cfg const *Scfg
  st const *ScfgState
  root uint
+ extent ScfgBound
  first,second uint
  writes uint[8]
  writes_n uint
@@ -60,16 +62,19 @@ Guard._cross(op ScfgOp) bool:
 
 Guard._operand(id uint) ?ScfgBound:
  if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return none
- e=sm.ctx.exprs[id];ei=sm.einfo[id]
+ e=&sm.ctx.exprs[id];ei=&sm.einfo[id]
  if e.kind==EK_INT: return ScfgBound{val=e.ival}
  if e.kind==EK_IDENT&&ei.rk==RK_CONST: return ScfgBound{val=ei.r1}
  if e.kind==EK_IDENT&&ei.rk==RK_LOCAL:
   k=local_root_key(sm,cfg.fn_id,ei.r1)
   if !st.is_addressed(k)&&_unchanged(k): return ScfgBound{val=k is_var=true}
- if e.kind==EK_FIELD&&ei.rk==RK_SLICE_LEN&&e.a<sm.einfo.len:
-  b=sm.einfo[e.a]
-  if b.rk==RK_LOCAL&&local_root_key(sm,cfg.fn_id,b.r1)==root&&_unchanged(root):
-   return ScfgBound{val=root is_var=true}
+ elif e.kind==EK_FIELD:
+  n=ei.r1
+  if !scfg_typed_path.length_of(sm,cfg.fn_id,id,root): return none
+  // A fixed array keeps its extent across assignments to its owner.
+  if n!=NO: extent=ScfgBound{val=n}
+  elif !_unchanged(root): return none
+  return extent
  none
 
 Guard._whole(pid,key uint) bool:
@@ -96,21 +101,25 @@ Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
 Guard._element(id uint) ?uint:
  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
  e=sm.ctx.exprs[id]
- if e.kind!=EK_INDEX||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
- b=sm.einfo[e.a]
- if b.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,b.r1)!=root||!_unchanged(root): return none
+ if e.kind!=EK_INDEX||e.a>=sm.einfo.len||!_unchanged(root): return none
+ if scfg_typed_path.array_root(sm,cfg.fn_id,e.a,true,true)!=root: return none
  x=_operand(e.b) else return none
  ty=sm.einfo[id].ty
  if e.flag||!x.is_var||sm.ctx.exprs[e.b].kind!=EK_IDENT||ty>=sm.tys.len||!sm.is_int(ty): return NO
  x.val
 
-Guard._pair(a,b uint) bool:
- if a==NO||b==NO||a==b||st.saturated||st.trust_depth!=0: return false
- if !((first==a&&second==b)||(first==b&&second==a)): return false
- // The call's own address temporaries are expected. Exclude stored aliases.
- for d in st.deps:
-  if key_root_only(d.place)==root||(key_root_only(d.target)==root&&key_root_kind(d.place)!=SC_ROOT_TEMP): return false
+// Call operands may create address temporaries, but stored aliases can
+// change the storage identified by an earlier guard.
+pkg stable_root(st const *ScfgState,root uint) bool:
+ if st.saturated||st.trust_depth!=0: return false
+ for i..st.deps.len:
+  d=&st.deps[i]
+  if key_root_only(d.place)==root||key_root_only(d.target)==root&&key_root_kind(d.place)!=SC_ROOT_TEMP: return false
  true
+
+Guard._pair(a,b uint) bool:
+ if a==NO||b==NO||a==b: return false
+ ((first==a&&second==b)||(first==b&&second==a))&&stable_root(st,key_root_only(root))
 
 // Require every leaf to be pure, even on the right of a short circuit.
 Guard._assume(p *Proof,id uint,truth bool,depth uint,right bool) bool:
@@ -182,28 +191,36 @@ _available(st const *ScfgState,a,b ScfgBound) bool:
  if (!a.is_var&&!b.is_var)||a.val==~0||b.val==~0: return false
  !(a.is_var&&st.is_addressed(a.val))&&!(b.is_var&&st.is_addressed(b.val))
 
-// Equal endpoints leave no element to borrow from a half-open range.
-_empty(p Proof,st const *ScfgState,s Region) bool:
- if s.point||!_available(st,s.lo,s.hi): return false
- x=p._slot(s.lo);y=p._slot(s.hi)
- if x==NO||y==NO||p.facts.contradiction(): return false
- p.facts.proves(x,y,false)&&p.facts.proves(y,x,false)
+// A query appends at most two slots. Discard them and the ordering
+// they introduced before checking another direction or an earlier guard.
+Proof._query(a,b ScfgBound,rel uint) bool:
+ n=len
+ saved=facts
+ x=_slot(a);y=_slot(b)
+ ok=x!=NO&&y!=NO&&!facts.contradiction()
+ if ok&&rel in R_NE,R_LTU: ok=facts.proves(x,y,true)
+ if ok&&rel!=R_NE: ok=facts.proves(x,y,false)
+ if ok&&rel==R_EQ: ok=facts.proves(y,x,false)
+ len=n
+ facts=saved
+ ok
 
-// Query slots are local to this direction and this alternative.
-_before(p Proof,st const *ScfgState,lhs,rhs Region) bool:
+// Equal endpoints leave no element to borrow from a half-open range.
+_empty(p *Proof,st const *ScfgState,s Region) bool:
+ !s.point&&_available(st,s.lo,s.hi)&&p._query(s.lo,s.hi,R_EQ)
+
+Guard._before(p *Proof,lhs,rhs Region) bool:
  a=lhs.hi;b=rhs.lo
  if !_available(st,a,b): return false
  same=a.is_var==b.is_var&&a.val==b.val
  if lhs.point&&same: return false
- upper=if same: ScfgBound{val=lhs.root is_var=true} else: b
- x=p._slot(a);y=p._slot(upper)
- if x==NO||y==NO||p.facts.contradiction(): return false
- (!lhs.point||p.facts.proves(x,y,true))&&((lhs.point&&rhs.point)||p.facts.proves(x,y,false))
+ rel=if !lhs.point: R_LEU elif rhs.point: R_NE else: R_LTU
+ p._query(a,if same: extent else: b,rel)
 
-_disjoint(p const *Proof,st const *ScfgState,a,b Region) bool:
- if _before(*p,st,a,b): return true
+Guard._disjoint(p *Proof,a,b Region) bool:
+ if _before(p,a,b): return true
  if a.point&&b.point: return false
- _before(*p,st,b,a)||_empty(*p,st,a)||_empty(*p,st,b)
+ _before(p,b,a)||_empty(p,st,a)||_empty(p,st,b)
 
 Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at uint) bool:
  i=p._slot(ScfgBound{val=index is_var=true})
@@ -212,7 +229,7 @@ Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at 
   n=p._slot(hi)
   if n!=NO:
    p.facts.assume(i,R_LTU,n)
-   if _disjoint(&p,st,a,b): return true
+   if _disjoint(&p,a,b): return true
  if at==0: return false
  call=cfg.ops[at-1]
  if call.kind!=SC_CALL||call.subkind!=5||call.block!=edge.block||call.dst!=edge.src: return false
@@ -221,14 +238,14 @@ Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at 
  start=p._slot(lo)
  if start==NO: return false
  p.facts.assume(start,R_LEU,i)
- _disjoint(&p,st,a,b)
+ _disjoint(&p,a,b)
 
 pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
  if st.current_op==0||st.current_op>cfg.ops.len: return false
  root=a.root
  end=st.current_op-1;stop=end;block=cfg.ops[end].block
  use p=Proof{};other=Proof{}
- g=Guard{=sm cfg st root}
+ g=Guard{=sm cfg st root extent=ScfgBound{val=root is_var=true}}
  if a.point&&b.point&&a.offset==0&&b.offset==0&&a.lo.is_var&&b.lo.is_var {g.first=a.lo.val;g.second=b.lo.val}
  // Count only guards so early exits can add unconditional jumps.
  // Each step strictly decreases stop within a window of 256 operations.
@@ -256,10 +273,10 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
     return !p.forked||g._range_disjoint(other,a,b,index,hi,edge,stop)
    if edge.flags!=SC_GUARD: break
    truth=block==edge.target
-   if !p.forked: other=p
+   if !p.forked&&p.len!=0: other=p
    if !g._assume(&p,edge.aux,truth,6,false): break
    if p.forked&&!g._assume(&other,edge.aux,truth,6,true): break
-   if _disjoint(&p,st,a,b)&&(!p.forked||_disjoint(&other,st,a,b)): return true
+   if g._disjoint(&p,a,b)&&(!p.forked||g._disjoint(&other,a,b)): return true
    start=g._start(edge.aux,edge.block,stop,end)
    block=start.0;stop=start.1
   else: block=edge.block

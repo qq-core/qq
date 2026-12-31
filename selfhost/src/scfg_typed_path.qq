@@ -135,3 +135,23 @@ _complete(cfg const *Scfg,st const *ScfgState,pid uint) bool:
    if match_dep==f {found=true;break}
   if !found: return false
  exact&&scfg_table.local_copy(cfg,root)
+
+// Points, slices and guard reads must agree down to the last field.
+// Only an initial load of a record parameter may precede a guarded field.
+pkg array_root(sm *Sema,fid,id uint,dynamic,guarded bool) uint:
+ base=&sm.einfo[id]
+ if base.rk==RK_LOCAL&&sm.ctx.exprs[id].kind==EK_IDENT: return local_root_key(sm,fid,base.r1)
+ if !dynamic||!sm.drops.cutover||base.ty>=sm.tys.len||sm.tys[base.ty].kind!=K_ARRAY: return NO
+ place=typed_expr_place(sm,fid,id)
+ if place.local==NO||place.path.unknown||place.address||place.path.key==0||place.path.loads>1: return NO
+ if guarded&&place.path.loads!=0&&place.slot==NO: return NO
+ local_root_key(sm,fid,place.local)|place.path.key
+
+// Even a fixed length can evaluate a receiver. Match the full path so
+// a computed receiver cannot change either index between operands.
+pkg length_of(sm *Sema,fid,id,root uint) bool:
+ ei=&sm.einfo[id];base=sm.ctx.exprs[id].a
+ if root==NO||base>=sm.einfo.len||!(ei.rk in RK_SLICE_LEN,RK_ARRAY_LEN): return false
+ if key_field_tag(root)!=0: return ei.r1!=NO&&array_root(sm,fid,base,true,true)==root
+ b=&sm.einfo[base]
+ ei.rk==RK_SLICE_LEN&&b.rk==RK_LOCAL&&local_root_key(sm,fid,b.r1)==root

@@ -78,6 +78,109 @@ run(x []int,i,j uint):
     for guard, ok in (("i<=j", True), ("i!=j", False)):
         yield "slices_" + str(ok), slices + f" if {guard}: mix(x[..i],x[j..],&y[0])\n", [] if ok else [("E132", 5, 11)]
 
+    fields = """struct Row: a int[6],short int[3]
+struct Frame: left,right Row
+"""
+    record = fields + """send(a *int,b const *int): *a=*b
+step(x *Frame,i,j uint):
+"""
+    for name, guard, j, ok in (
+        ("named", "i<j", "j", True),
+        ("weak", "i<=j", "j", False),
+        ("same", "i<j", "i", False),
+        ("shift", "i<j", "j - 1", False),
+        ("neighbor", "i>0", "i+1", True),
+    ):
+        call = f"send(b=&x.left.a[{j}],a=&x.left.a[i])"
+        yield "field_" + name, record + f" if {guard}:\n  {call}\n", [] if ok else [("E132", 6, 3)]
+    point = "  send(&x.left.a[i],&x.left.a[j])\n"
+    for name, prefix, tail, ok in (
+        ("changed", " if i<j:\n  j=i\n", "", False),
+        ("addressed", " p=&i\n _=*p\n if i<j:\n", "", False),
+        ("last", " p=x.left.a[..]\n _=p.len\n if i<j:\n", "", True),
+        ("live", " p=x.left.a[..]\n if i<j:\n", "  _=p[i]\n", False),
+    ):
+        source = record + prefix
+        yield "field_" + name, source + point + tail, [] if ok else [("E132", source.count("\n") + 1, 3)]
+    trio = fields + """send(a *int,b,c const *int): *a=*b+*c
+step(i,j uint,x *Frame):
+"""
+    for name, init, other, ok in (
+        ("local", "y=Frame{}", "&y.left.a[i]", True),
+        ("sibling", "y=i", "&x.right.a[y]", True),
+        ("pointer", "y=x", "&y.left.a[i]", False),
+        ("view", "y=x.left.a[..]", "&y[i]", False),
+    ):
+        text = trio + f" {init}\n if i<j:\n  send(c=&x.left.a[j],b={other},a=&x.left.a[i])\n"
+        yield "field_third_" + name, text, [] if ok else [("E132", 7, 3)]
+    ranges = fields + """swap(a,b []int):
+ if a.len!=0&&b.len!=0:
+  a[0]=b[0]
+  b[0]=1
+step(i,j uint):
+ x=Frame{}
+"""
+    for name, guard, ok in (("gap", "i>=j", True), ("touch", "i>j", True), ("weak", "i<j", False)):
+        text = ranges + f" if {guard}: return\n swap(x.left.a[j..],x.left.a[..i])\n"
+        yield "field_slice_" + name, text, [] if ok else [("E132", 10, 2)]
+
+    for name, guard, ok in (
+        ("pair", "if i<j&&j<x.left.a.len", True),
+        ("weak", "if i<=j&&j<x.left.a.len", False),
+        ("chain", "if i<j<x.left.a.len", True),
+        ("different", "if i<j&&j<x.right.a.len", False),
+    ):
+        text = record + f" {guard}:\n" + point
+        yield "field_length_" + name, text, [] if ok else [("E132", 6, 3)]
+    for name, guard, ok in (
+        ("distinct", "x.left.a[i]!=x.left.a[j]", True),
+        ("branch", "i<j&&x.left.a[i]==x.left.a[j]", True),
+        ("same", "x.left.a[i]==x.left.a[j]", False),
+        ("either", "x.left.a[i]!=x.left.a[j]||i==j", False),
+        ("sibling", "x.left.a[i]!=x.right.a[j]", False),
+        ("other", "x.right.a[i]!=x.right.a[j]", False),
+    ):
+        text = record + f" if {guard}:\n" + point
+        yield "field_value_" + name, text, [] if ok else [("E132", 6, 3)]
+    indirect = record.replace("left,right Row", "left *Row")
+    yield "field_indirect", indirect + " if i<j:\n" + point, [("E132", 6, 3)]
+    extra = fields + scalar.replace("x []int", "x *Frame")
+    step = " if i>0:\n  send(&x.left.a[i],if i>0 { i--; 3 } else: 0,&x.left.a[i+1])\n"
+    yield "field_scalar_write", extra + step, [("E132", 6, 3)]
+    loop = " for i in 1..x.left.a.len: send(&x.left.a[0],&x.left.a[i])\n"
+    yield "field_length_loop", record + loop, []
+    for name, guard, ok in (("touch", "i>j", True), ("overlap", "i<j", False)):
+        text = ranges + f" if {guard}: return\n swap(x.left.a[j..x.left.a.len],x.left.a[..i])\n"
+        yield "field_limit_" + name, text, [] if ok else [("E132", 10, 2)]
+    for op, ok in (("==", True), ("!=", False)):
+        text = ranges + f" if i{op}x.left.a.len:\n  swap(x.left.a[i..x.left.a.len],x.left.a[..j])\n"
+        yield "field_empty_" + str(ok), text, [] if ok else [("E132", 10, 3)]
+        local = ranges.replace("x=Frame{}", "x int[6]")
+        text = local + f" if i{op}x.len:\n  swap(x[i..x.len],x[..j])\n"
+        yield "local_empty_" + str(ok), text, [] if ok else [("E132", 10, 3)]
+    for name, guard, span, ok in (
+        ("same", "a", "x.left.a.len..", True),
+        ("guard", "short", "i..x.left.a.len", False),
+        ("bound", "a", "x.left.short.len..", False),
+    ):
+        text = ranges + f" if i==x.left.{guard}.len:\n  swap(x.left.a[{span}],x.left.a[..j])\n"
+        yield "unequal_" + name, text, [] if ok else [("E132", 10, 3)]
+    boundary = fields + """mix(a *int,b []int): *a=b[0]
+step(x *Frame,i uint):
+ if i<x.left.a.len:
+"""
+    for span, ok in (("..i", True), ("i..x.left.a.len", False)):
+        text = boundary + f"  mix(&x.left.a[i],x.left.a[{span}])\n"
+        yield "field_prefix_" + str(ok), text, [] if ok else [("E132", 6, 3)]
+    choose = """choose(a *uint,x *Frame) *Frame:
+ *a=0
+ x
+"""
+    text = record + " if i<j&&j<choose(&j,x).left.a.len:\n" + point
+    yield "field_length_call", text + choose, [("E132", 6, 3)]
+    text = ranges + " if i<=j:\n  swap(x.left.a[j..choose(&i,&x).left.a.len],x.left.a[..i])\n"
+    yield "field_limit_call", text + choose, [("E132", 10, 3)]
+
 
 def main():
     tools, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))

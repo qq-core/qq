@@ -183,26 +183,16 @@ pkg thread_capabilities(sm *Sema,ty uint) (bool,bool) uses alloc mem:
 // Extract an explicit slice over a supported local with simple bounds.
 _extract_split(sm *Sema,fn_id,eid uint,dynamic,guarded bool) ?ScfgSplit:
  if eid==NO||eid>=sm.ctx.exprs.len: return none
- e=sm.ctx.exprs[eid]
- while e.kind==EK_CAST:
-  eid=e.b;if eid>=sm.ctx.exprs.len: return none
-  e=sm.ctx.exprs[eid]
+ e=&sm.ctx.exprs[eid]
  while e.kind==EK_SLICE&&e.b==NO&&e.c==NO&&e.a<sm.ctx.exprs.len&&sm.ctx.exprs[e.a].kind==EK_SLICE:
-  eid=e.a;e=sm.ctx.exprs[eid]
+  eid=e.a;e=&sm.ctx.exprs[eid]
  if e.kind!=EK_SLICE||e.a>=sm.einfo.len: return none
- bei=sm.einfo[e.a];lid=bei.r1
- base_key=local_root_key(sm,fn_id,lid)
- if bei.rk!=RK_LOCAL||sm.ctx.exprs[e.a].kind!=EK_IDENT:
-  // Only the call checks that evaluating all operands preserves this field.
-  if guarded||!dynamic||!sm.drops.cutover||bei.ty>=sm.tys.len||sm.tys[bei.ty].kind!=K_ARRAY: return none
-  place=scfg_typed_path.typed_expr_place(sm,fn_id,e.a)
-  if place.path.unknown||place.address||place.path.key==0||place.path.loads>1: return none
-  if place.local==NO: return none
-  base_key=local_root_key(sm,fn_id,place.local)|place.path.key
-  lid=NO
- limit=_extent(sm,bei.ty,dynamic,guarded) else return none
- lo=_parse_bound(sm,fn_id,e.b,0,lid,limit,dynamic) else return none
- hi=_parse_bound(sm,fn_id,e.c,limit,lid,limit,dynamic) else return none
+ base,low,high=(e.a,e.b,e.c)
+ base_key=scfg_typed_path.array_root(sm,fn_id,base,dynamic,guarded)
+ if base_key==NO: return none
+ limit=_extent(sm,sm.einfo[base].ty,dynamic,guarded) else return none
+ lo=_parse_bound(sm,fn_id,low,0,base_key,limit,dynamic) else return none
+ hi=_parse_bound(sm,fn_id,high,limit,base_key,limit,dynamic) else return none
  if !lo.is_var&&!hi.is_var&&lo.val>hi.val: return none
  if (!lo.is_var&&lo.val>limit)||(!hi.is_var&&hi.val>limit): return none
  ScfgSplit{place=NO root=base_key lo=lo hi=hi}
@@ -218,47 +208,44 @@ _guarded_record(sm *Sema,ty uint) bool:
 
 _extent(sm *Sema,ty uint,dynamic,guarded bool) ?uint:
  if ty>=sm.tys.len: return none
- t=sm.tys[ty]
- if t.kind!=K_ARRAY&&!(dynamic&&(t.kind in K_SLICE,K_BYTES)): return none
- if t.kind!=K_BYTES&&!is_scalar_ty(sm,t.a)&&!(guarded&&_guarded_record(sm,t.a)): return none
- if t.kind==K_ARRAY: t.b else: 0xffff_ffff_ffff_ffff
+ t=&sm.tys[ty]
+ kind,elem,size=(t.kind,t.a,t.b)
+ if kind!=K_ARRAY&&!(dynamic&&(kind in K_SLICE,K_BYTES)): return none
+ if kind!=K_BYTES&&!is_scalar_ty(sm,elem)&&!(guarded&&_guarded_record(sm,elem)): return none
+ if kind==K_ARRAY: size else: 0xffff_ffff_ffff_ffff
 
-_parse_bound(sm *Sema,fn_id,id,omitted,root_lid,limit uint,dynamic bool) ?ScfgBound:
+_parse_bound(sm *Sema,fn_id,id,omitted,root,limit uint,dynamic bool) ?ScfgBound:
  if id==NO: return ScfgBound{val=omitted is_var=false}
  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
- ei=sm.einfo[id];e=sm.ctx.exprs[id]
+ ei=&sm.einfo[id];e=&sm.ctx.exprs[id]
  if ei.ty!=T_U64: return none
  if e.kind==EK_INT: return ScfgBound{val=e.ival is_var=false}
- if ei.rk==RK_SLICE_LEN&&e.kind==EK_FIELD&&e.a<sm.einfo.len:
-  b=sm.einfo[e.a]
-  if b.rk==RK_LOCAL&&b.r1==root_lid: return ScfgBound{val=limit is_var=false}
  if e.kind==EK_IDENT:
   if ei.rk==RK_CONST: return ScfgBound{val=ei.r1 is_var=false}
   if dynamic&&ei.rk==RK_LOCAL:
    vk=local_root_key(sm,fn_id,ei.r1)
    return ScfgBound{val=vk is_var=true}
+ elif e.kind==EK_FIELD&&scfg_typed_path.length_of(sm,fn_id,id,root): return ScfgBound{val=limit}
  none
 
 /// Resolve a slice expression `eid` (either an explicit `EK_SLICE` or a named local slice) to a known split span.
 pkg resolve_expr_split(sm *Sema,fn_id uint,st const *ScfgState,eid uint,dynamic bool) ?ScfgSplit:
- if eid==NO||eid>=sm.ctx.exprs.len: return none
  cur=eid
  while cur<sm.ctx.exprs.len&&sm.ctx.exprs[cur].kind==EK_CAST: cur=sm.ctx.exprs[cur].b
- e=sm.ctx.exprs[cur]
- if e.kind==EK_SLICE&&e.b==NO&&e.c==NO&&e.a<sm.ctx.exprs.len&&sm.ctx.exprs[e.a].kind==EK_IDENT:
-  ty=if e.a<sm.einfo.len: sm.einfo[e.a].ty else: NO
-  if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY {cur=e.a;e=sm.ctx.exprs[cur]}
- if e.kind==EK_IDENT&&cur<sm.einfo.len&&sm.einfo[cur].rk==RK_LOCAL:
-  lk=local_root_key(sm,fn_id,sm.einfo[cur].r1)
-  if !dynamic: return none
-  si=st.find_split(lk)
-  return if si!=NO: st.splits[si] else: none
- // Sub-slice of an already-split local (`t = a[m..]` then `r = t[1..]`) stays inside `t`'s interval!
- if (dynamic&&e.kind==EK_SLICE&&e.a<sm.ctx.exprs.len&&sm.ctx.exprs[e.a].kind==EK_IDENT
-  &&e.a<sm.einfo.len&&sm.einfo[e.a].rk==RK_LOCAL):
-  lk=local_root_key(sm,fn_id,sm.einfo[e.a].r1)
-  si=st.find_split(lk)
-  if si!=NO: return st.splits[si]
+ if cur>=sm.ctx.exprs.len: return none
+ e=&sm.ctx.exprs[cur]
+ if !(e.kind in EK_IDENT,EK_SLICE): return none
+ // A sub-slice stays within the saved span of its local descriptor.
+ ident=e.kind==EK_IDENT;full=e.b==NO&&e.c==NO
+ id=if ident: cur else: e.a
+ if id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_IDENT:
+  if dynamic&&id<sm.einfo.len&&sm.einfo[id].rk==RK_LOCAL:
+   si=st.find_split(local_root_key(sm,fn_id,sm.einfo[id].r1))
+   if si!=NO: return st.splits[si]
+  if ident: return none
+  if full:
+   ty=if id<sm.einfo.len: sm.einfo[id].ty else: NO
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY: return none
  sp=_extract_split(sm,fn_id,cur,dynamic,false) else return none
  if key_field_tag(sp.root)!=0&&(st.saturated||st.trust_depth!=0): return none
  if (sp.lo.is_var&&st.is_addressed(sp.lo.val))||(sp.hi.is_var&&st.is_addressed(sp.hi.val))||st.is_addressed(key_root_only(sp.root)):
@@ -272,26 +259,26 @@ pkg split_contract(sm *Sema,sum const *ScfgSum,cei ExprInfo,cs ScfgFnSum) bool:
  if (cs.ret_b|cs.ret_a|cs.glob_p)!=0: return false
  sum.converged&&fid<sum.fns.len&&fid<sum.store_n.len&&sum.store_n[fid]==0
 
-_offset(sm *Sema,id uint) ?uint:
+_offset(sm const *Sema,id uint) ?uint:
  if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_U64: return none
- e=sm.ctx.exprs[id]
+ e=&sm.ctx.exprs[id]
  if e.kind==EK_INT: return e.ival
  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: sm.einfo[id].r1 else: none
 
 _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
- a=sm.ctx.exprs[id]
+ a=&sm.ctx.exprs[id]
  if a.kind==EK_SLICE:
   s=_extract_split(sm,fid,id,true,true) else return none
   return scfg_rel.Region{root=s.root lo=s.lo hi=s.hi}
  if a.kind!=EK_ADDROF||a.a>=sm.ctx.exprs.len: return none
- e=sm.ctx.exprs[a.a]
- if e.kind!=EK_INDEX||e.flag||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
- base=sm.einfo[e.a]
- if base.rk!=RK_LOCAL: return none
- limit=_extent(sm,base.ty,true,true) else return none
- id=e.b
+ e=&sm.ctx.exprs[a.a]
+ if e.kind!=EK_INDEX||e.flag||e.a>=sm.einfo.len: return none
+ base=e.a;id=e.b
+ root=scfg_typed_path.array_root(sm,fid,base,true,true)
+ if root==NO: return none
+ limit=_extent(sm,sm.einfo[base].ty,true,true) else return none
  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
- x=sm.ctx.exprs[id];offset=0
+ x=&sm.ctx.exprs[id];offset=0
  if x.kind==EK_BINARY:
   if sm.einfo[id].ty!=T_U64||!(x.a in BO_ADD,BO_SUB): return none
   if d=_offset(sm,x.c) {id=x.b;offset=if x.a==BO_SUB: 0 - d else: d}
@@ -299,8 +286,8 @@ _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
    offset=_offset(sm,x.b) else return none
    id=x.c
   else: return none
- i=_parse_bound(sm,fid,id,0,base.r1,limit,true) else return none
- scfg_rel.Region{root=local_root_key(sm,fid,base.r1) lo=i hi=i point=true =offset}
+ i=_parse_bound(sm,fid,id,0,root,limit,true) else return none
+ scfg_rel.Region{=root lo=i hi=i point=true =offset}
 
 import scfg_read
 
@@ -308,8 +295,8 @@ import scfg_read
 // only if no other argument reaches it through a saved descriptor.
 pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_start,arg_count uint) uint uses alloc:
  if arg_count<2||ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
- sig=sm.fns[ce.r1]
- if sig.par_n!=arg_count||sig.has_trust||sig.has_arena_trust||(safety_util.fn_eff(sig)&EFF_MEM)!=0: return NO
+ sig=&sm.fns[ce.r1]
+ if sig.par_n!=arg_count||sig.has_trust||sig.has_arena_trust||(safety_util.fn_eff(*sig)&EFF_MEM)!=0: return NO
  if arg_count==2:
   x=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start].val) else return NO
   y=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start+1].val) else return NO
@@ -325,7 +312,8 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_st
    if !scfg_read.scalar_operand(sm,id,&budget): return NO
    continue
   r=_region(sm,cfg.fn_id,id) else return NO
-  for d in st.deps: if key_root_only(d.place)==r.root: return NO
+  root=key_root_only(r.root)
+  for d in st.deps: if key_root_only(d.place)==root: return NO
   for prior in seen:
    if prior.root!=r.root: continue
    if pair!=NO: return NO
@@ -340,11 +328,12 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_st
   if op.subkind!=3&&(op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_ADDROF): continue
   key=root_key(cfg,op.place)
   if key==NO||!scfg_replacement.exposed(cfg,op,key)||!st.is_addressed(key): continue
-  for r in seen: if r.root==key: return NO
+  for r in seen: if key_root_only(r.root)==key: return NO
  pair
 
 _guarded_root(sm *Sema,cfg const *Scfg,st const *ScfgState,x,y scfg_rel.Region) uint uses alloc:
  if x.root!=y.root: return NO
+ if key_field_tag(x.root)!=0&&!scfg_rel.stable_root(st,key_root_only(x.root)): return NO
  // Equal translations preserve distinct points even on wrap, but give no ordering.
  if x.offset!=y.offset:
   if !x.point||!y.point||!x.lo.is_var||!y.lo.is_var: return NO
