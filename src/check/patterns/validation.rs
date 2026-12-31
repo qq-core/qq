@@ -85,6 +85,8 @@ impl Checker<'_> {
                             span,
                             "match alternatives must bind the same names with the same types",
                         );
+                    } else if ps.first().is_some_and(pat_binds) && conflicting_fields(ps, en) {
+                        self.diags.error("E116", span, "a repeated variant must bind each name to the same field");
                     }
                 }
             }
@@ -184,4 +186,14 @@ impl Checker<'_> {
             Pattern::Wild => {}
         }
     }
+}
+
+// The tag alone selects which fields to bind and which to close.
+fn conflicting_fields(ps: &[Pattern], en: &EnumInfo) -> bool {
+    let mut seen = fx::FxMap::default();
+    ps.iter().any(|p| {
+        let Pattern::Variant { name, binds, .. } = p else { return false };
+        let Some(tag) = en.variant_index(name) else { return false };
+        seen.insert(tag, binds).is_some_and(|prior| prior != binds)
+    })
 }

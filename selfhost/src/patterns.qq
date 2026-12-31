@@ -214,21 +214,35 @@ _same_bindings(sm *Sema, left, right uint) bool:
  n == m
 
 check_arm(fc *chk.FnCtx, st uint, ar MatchArm, fi uint) uses alloc mem io:
- sm = fc.sm; before = sm.ctx.errs
- optional = ar.p_n > 1 && st != NO && sm.is_opt(st)
+ before=fc.sm.ctx.errs
+ optional=ar.p_n>1&&st!=NO&&fc.sm.is_opt(st)
  seen_optional = false
  for j..ar.p_n:
   pid = ar.p_s + j
-  optional_variant = optional && sm.ctx.pats[pid].b_n != 0
+  optional_variant=optional&&fc.sm.ctx.pats[pid].b_n!=0
   if optional_variant:
    if seen_optional: continue
    seen_optional = true
   _check(fc, st, pid, fi, ar.line, ar.col, j == 0 || optional_variant)
+ sm=fc.sm
  if !fc.report || ar.p_n < 2 || sm.ctx.errs != before || st == NO || sm.tys[st].kind != K_ENUM: return
  for j in 1..ar.p_n:
   if !_same_bindings(sm, ar.p_s, ar.p_s + j):
    err_code(sm.ctx, "E116", fi, ar.line, ar.col, "match alternatives must bind the same names with the same types")
    return
+ // The tag alone selects which fields to bind and which to close.
+ if !numeric.arm_binds(sm.ctx,ar): return
+ use seen=map.u64_new_fast()
+ for pid in ar.p_s..(ar.p_s+ar.p_n):
+  tag=sm.pinfo[pid].vid
+  if prior=seen.get(tag):
+   a=sm.ctx.pats[prior];b=sm.ctx.pats[pid]
+   for i..b.b_n:
+    if sm.ctx.strs[a.b_s+i]!=sm.ctx.strs[b.b_s+i]:
+     err_code(sm.ctx,"E116",fi,ar.line,ar.col,"a repeated variant must bind each name to the same field")
+     return
+  else:
+   seen.set(tag,pid)
 
 _define_pattern_binding(fc *chk.FnCtx,index,ty uint) uint uses alloc:
  name=fc.sm.ctx.strs[index]

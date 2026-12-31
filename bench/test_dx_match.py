@@ -122,6 +122,22 @@ f(v V) int:
     yield "else_block", "value(x uint) uint: match x { 0 { 1 }, else { 2 } }" + check, [("E011", 1, 40)]
     yield "or_keyword", "value(x uint) uint: match x { 0 | else: 1, _: 2 }\n", [("E011", 1, 35)]
 
+    parts = """struct Part: n int
+Part.close(): _=n
+enum Pair: Left(Part,Part), Right(Part,Part)
+f(pair Pair):
+ match pair:
+"""
+    conflict = [("E116", 6, 3)]
+    for name, arm, expected in (
+        ("same", ".Left(a,_) | .Right(_,a) | Pair.Left(a,_): _=a.n", []),
+        ("shift", ".Left(a,_) | .Right(_,a) | Pair.Left(_,a): _=a.n", conflict),
+        ("later", ".Left(a,_) | .Right(_,a) | Right(a,_): _=a.n", conflict),
+        ("swap", ".Left(a,b) | .Left(b,a): _=a.n+b.n", conflict),
+        ("ignored", ".Left | .Left(_,_): return", []),
+    ):
+        yield "repeat_" + name, parts + "  " + arm + "\n  _: return\n", expected
+
 
 def check_qualified_match_variants(compilers, root, env):
     (root / "api.qq").write_text("enum Route<T>: Accept(T), Skip(T), Stop\n", encoding="utf-8")
