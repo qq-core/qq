@@ -2,7 +2,18 @@
 /// Parameters can widen from mutable to read-only. Results are invariant.
 import ast.*;import tys.*
 
-pkg struct Views: by_type,by_fn map.U64Map,slots Vec<uint>
+pkg struct Views: by_type,by_fn Index,slots Vec<uint>
+
+// Type and function IDs are dense. Grow only up to the last match.
+// An empty ABI needs no storage and offset zero is a valid first slot.
+pkg struct Index: entries Vec<uint>
+
+Index.set(id,value uint) uses alloc:
+ entries.grow_fill(id+1,NO)
+ entries[id]=value
+
+Index.has(id uint) bool: id<entries.len&&entries[id]!=NO
+pkg Index.get(id uint) ?uint: if has(id): entries[id] else: none
 
 // Rechecks and rolled-back edits can leave stale bits in the callback index.
 pkg struct FnValues: word,bits uint
@@ -34,26 +45,23 @@ _key(sm const *Sema,t Ty,b *Buf):
    b.push_byte(',');b.push_u64(id)
 
 // Plan a view only when the C emitter can declare its adapters.
-pkg slice_elem(sm const *Sema,names const []str,id uint) uint:
+pkg slice_elem(sm const *Sema,id uint) uint:
  if id in T_STR,T_BYTES: return T_U8
  t=sm.tys[id]
  if t.kind!=K_SLICE: return NO
- el=sm.tys[t.a]
- if el.kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
- if el.kind==K_STRUCT&&el.a<names.len&&names[el.a].len!=0: return t.a
- NO
+ if sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT,K_STR,K_STRUCT: t.a else: NO
 
-_view(sm const *Sema,names const []str,id uint) uint:
- el=slice_elem(sm,names,id)
+_view(sm const *Sema,id uint) uint:
+ el=slice_elem(sm,id)
  if el==NO: return NO
  // bytes and mutable []byte use the same public descriptor.
  if el==T_U8&&sm.is_mut_slice(id): T_BYTES else: id
 
 // Store the return view first, then one entry per parameter. An ambiguous
 // qualifier keeps only that parameter in the internal slice representation.
-pkg plan(sm const *Sema,names const []str,exposed const []uint) Views uses alloc mem:
+pkg plan(sm const *Sema,exposed const []uint) Views uses alloc mem:
  if exposed.len==0: return Views{}
- v=Views{by_type=map.u64_new() by_fn=map.u64_new()}
+ v=Views{}
  use sp=pool.pool_new()
  use groups=map.str_new()
  use key=str.buf_new()
@@ -62,11 +70,11 @@ pkg plan(sm const *Sema,names const []str,exposed const []uint) Views uses alloc
   _key(sm,t,&key)
   if start=groups.get(key.as_str()):
    for i..t.b:
-    if v.slots[start+1+i]!=_view(sm,names,sm.tids[t.a+i]): v.slots[start+1+i]=NO
+    if v.slots[start+1+i]!=_view(sm,sm.tids[t.a+i]): v.slots[start+1+i]=NO
   else:
    groups.set(sp.dup(key.as_str()),v.slots.len)
-   v.slots.push(_view(sm,names,t.c))
-   for i..t.b: v.slots.push(_view(sm,names,sm.tids[t.a+i]))
+   v.slots.push(_view(sm,t.c))
+   for i..t.b: v.slots.push(_view(sm,sm.tids[t.a+i]))
  for id..sm.tys.len:
   t=sm.tys[id]
   if t.kind!=K_FNPTR||t.flag||!relevant(sm,t): continue
@@ -75,7 +83,7 @@ pkg plan(sm const *Sema,names const []str,exposed const []uint) Views uses alloc
  values=FnValues{}
  while id=values.next(sm):
   ei=sm.einfo[id]
-  if v.by_type.has(ei.ty): v.by_fn.set(ei.r1,ei.ty)
+  if ei.r1<sm.fns.len&&v.by_type.has(ei.ty): v.by_fn.set(ei.r1,ei.ty)
  v
 
 pkg Views.slot(tid,i uint) uint:
@@ -88,7 +96,6 @@ test "callback views require a declared element adapter in each slot":
  ptr=sm.mk_ptr(false,T_I32)
  inner=sm.mk_slice(T_I32,true)
  mutable=sm.mk_slice(T_U8,false)
- names=[""]
  for el in [ptr,inner,T_BYTES,T_STR]:
   result=sm.mk_slice(el,true)
   start=sm.tids.len
@@ -96,7 +103,7 @@ test "callback views require a declared element adapter in each slot":
   sm.tids.push(result)
   cb=sm.mk_fnptr(start,2,result)
   exposed=[cb]
-  views=plan(&sm,names[..],exposed[..])
+  views=plan(&sm,exposed[..])
   expected=if el==T_STR: result else: NO
   assert(views.slot(cb,0)==expected)
   assert(views.slot(cb,1)==T_BYTES)

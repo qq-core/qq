@@ -214,19 +214,28 @@ SLOTS_TYPES = {
 COLLISION = """\
 import foreign
 struct Pair: value i32
-struct Labels: names *(const []str)
-extern consume(p *[]Pair, q *[]foreign.Pair, labels Labels) i32
+struct Labels: names *(const []str), local []Pair, remote const []foreign.Pair
+extern consume(p *[]Pair, q *(const []foreign.Pair), labels Labels, cb fn([]Pair) []Pair) i32
+relay(rows []Pair) []Pair: rows
 main() i32 uses mem:
  text=["item"]
  names const []str=text[..]
- consume(0 as *[]Pair,0 as *[]foreign.Pair,Labels{names=&names})
+ left=[Pair{value=8}]
+ right=[foreign.Pair{value=3.5}]
+ labels=Labels{names=&names,local=left[..],remote=right[..]}
+ consume(0 as *[]Pair,0 as *(const []foreign.Pair),labels,relay)
 """
+COLLISION_TYPES = {"consume": "int32_t (*)(Local *, Remote *, struct Labels, Local (*)(Local))"}
 COLLISION_CHECK = """\
-#include "collision.c"
-#ifdef QQ_SLICE_Pair_DEFINED
+#if defined(QQ_SLICE_Pair_DEFINED) || defined(QQ_CSLICE_Pair_DEFINED)
 #error "ambiguous record names must stay private"
 #endif
-_Static_assert(_Generic(((struct Labels *)0)->names, qq_cslice_str *:1, default:0), "pointer field type");
+#define LABELS ((struct Labels *)0)
+typedef __typeof__(LABELS->local) Local;
+typedef __typeof__(LABELS->remote) Remote;
+_Static_assert(_Generic(LABELS->local.ptr, void *:1, default:0), "private writable view");
+_Static_assert(_Generic(LABELS->remote.ptr, const void *:1, default:0), "private read-only view");
+_Static_assert(_Generic(LABELS->names, qq_cslice_str *:1, default:0), "pointer field type");
 _Static_assert(_Generic(((qq_cslice_str *)0)->ptr, const qq_str *:1, default:0), "string element type");
 """
 
@@ -255,7 +264,7 @@ def main():
                    "rows.qq": ROWS_PROGRAM, "rows_companion.c": ROWS_COMPANION,
                    "slots.qq": SLOTS_PROGRAM, "slots_companion.c": SLOTS_COMPANION,
                    "foreign.qq": "pub struct Pair: value f64\n",
-                   "collision.qq": COLLISION, "collision_check.c": COLLISION_CHECK}
+                   "collision.qq": COLLISION}
         for name, source in sources.items():
             (root / name).write_text(source, encoding="utf-8")
         run([args.qq.resolve(), "build", "-t", "staticlib", "--emit-header", "-o", "libapi.a", "api.qq"],
@@ -269,6 +278,7 @@ def main():
             run([compiler, "build", "-t", "c11", "-o", "collision.c", "collision.qq"], root, settings)
             row_sources = view_checks(root, stage, "rows.c", ROWS_TYPES, ROWS_CHECKS)
             slot_sources = view_checks(root, stage, "slots.c", SLOTS_TYPES)
+            collision_sources = view_checks(root, stage, "collision.c", COLLISION_TYPES, COLLISION_CHECK)
             pointer = (root / "pointer.c").read_text(encoding="utf-8")
             if "typedef struct PointerViews " not in pointer or "struct PointerViews {" in pointer:
                 raise SystemExit(f"{stage} must keep the pointer-only C record incomplete")
@@ -285,8 +295,9 @@ def main():
                 run([cc, *flags, "pointer.c", "pointer_companion.c", "-o", exe], root, settings)
                 run([exe], root, settings)
                 print(f"PASS {stage} {cc} pointer-only record with view fields")
-                run([cc, *flags, "-fsyntax-only", "collision_check.c"], root, settings)
-                print(f"PASS {stage} {cc} ambiguous slice tags and pointer-only string view")
+                for source in collision_sources:
+                    run([cc, *flags, "-fsyntax-only", source], root, settings)
+                print(f"PASS {stage} {cc} private slice qualifiers, callback and descriptor pointers")
                 for source in row_sources:
                     run([cc, *flags, source, "rows_companion.c", "-o", exe], root, settings)
                     run([exe], root, settings)
