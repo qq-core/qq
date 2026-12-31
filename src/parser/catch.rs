@@ -303,6 +303,11 @@ impl Parser<'_> {
         if (braced || colon) && self.peek(head).kind == TokKind::Return {
             self.diags.error("E010", self.cur().span, "write 'catch return' without braces or a colon, as in 'catch return 0'");
             if colon && head == 1 { self.bump(); }
+        } else if braced && matches!(self.peek(head).kind, TokKind::Ident(_))
+            && self.peek(head + 1).kind == TokKind::Dot && matches!(self.peek(head + 2).kind, TokKind::Ident(_))
+            && self.peek(head + 3).kind == TokKind::LParen
+        {
+            self.diags.error("E010", self.cur().span, "a braced catch needs an error tag. Use 'catch { _: ... }' to handle every error");
         } else if braced || colon && self.peek(1).kind == TokKind::Newline {
             return self.parse_framed(super::MATCH_OPTS, |p| {
                 let mut arm = p.catch_arm()?;

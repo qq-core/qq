@@ -15,6 +15,8 @@ EMPTY = "omit '()' to ignore the payload, or write '(name)' to bind it"
 INFERRED = "the payload binding type is inferred. Write '(name)' without a type"
 
 INVALID = (
+    ("missing_tag", "struct Fallback: value uint\nFallback.get() uint: value\nfield(s Fallback) uint: read() catch @{ s.get() }\n",
+     ("a braced catch needs an error tag. Use 'catch { _: ... }' to handle every error",)),
     ("inline_block", "f() uint!other((uint,uint)):\n v = read() @!bad(pair) { return pair.0 }\n v\n",
      ("unexpected '!' in statement (write '!tag(name): { ... }' for a payload handler)",)),
     ("inline_wildcard", "f() uint:\n v = read() @!bad(_) { return 0 }\n v\n",
@@ -36,6 +38,9 @@ INVALID = (
 VALID = """f() uint: read() catch {bad(p)|other(p): p.0+p.1}
 g() uint: read() !bad(p): p.0 !other(p): p.1
 h() uint: read() catch {bad: 0, other(p): p.1}
+struct Fallback: value uint
+Fallback.get() uint: value
+field(s Fallback) uint: read() catch { _: s.get() }
 """
 
 SCHEMA = "type Read=wide(byte)|bad(uint)|missing\nread() uint!Read: fail bad(41)\n"

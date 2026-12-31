@@ -360,6 +360,9 @@ catch_return(p *Parser) bool uses alloc mem io:
  if p.peek_kind(1)==TK_NL:
   if p.at(TK_LBRACE): head=2
   elif p.peek_kind(2)==TK_INDENT: head=3
+ if p.at(TK_LBRACE)&&p.peek_kind(head)==TK_IDENT&&p.peek_kind(head+1)==TK_DOT&&p.peek_kind(head+2)==TK_IDENT&&p.peek_kind(head+3)==TK_LPAREN:
+  p.perr("a braced catch needs an error tag. Use 'catch { _: ... }' to handle every error","E010")
+  return true
  if p.peek_kind(head)!=TK_RETURN: return false
  p.perr("write 'catch return' without braces or a colon, as in 'catch return 0'","E010")
  if head==1: _=p.eat(TK_COLON)
