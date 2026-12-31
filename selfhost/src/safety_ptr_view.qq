@@ -100,3 +100,145 @@ pkg retain_arg(sc *SCtx,st *State,id,dst,v,src,idx uint,ao bool=false) uses allo
    if sc.c_bp[sc.c_obs[idx]+i]==v:
     e=sm.ctx.exprs[id]; msg=pool.join3(&sm.ctx.sp,"cannot store a borrow of '",lname(sc,v),"' into itself"); emit_e132(sc,id,e.file,e.line,e.col,msg); break
  if ei.rk==RK_LOCAL && ei.r1<sc.is_param.len && sc.is_param[ei.r1]!=0 && ei.r1!=v: state_add_borrow(st,v,ei.r1)
+
+pkg fixed_index(sm *tys.Sema,id uint) ?uint:
+ if id>=sm.einfo.len: return none
+ ei=sm.einfo[id]
+ if ei.ty==NO||sm.tys[ei.ty].kind!=tys.K_INT: return none
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_INT: return bk_util.norm_const(e.ival,sm.tys[ei.ty])
+ if ei.rk==tys.RK_CONST&&ei.r2==0: return bk_util.norm_const(ei.r1,sm.tys[ei.ty])
+ none
+
+pkg slot_delta(sm *Sema,idx,elem uint,limit uint=NO) uint:
+ if n=fixed_index(sm,idx):
+  if n<limit&&n<=safety_pointee.ANY: return n*sm.ty_size(elem)
+ safety_pointee.ANY
+
+// Array storage has the same layout as its inline elements. A slice only refers to its backing table.
+pkg inline_elem(sm *Sema,ty uint,track bool) bool:
+ if ty==NO: return false
+ if sm.tys[ty].kind in K_STRUCT,K_ARRAY: return ty>=sm.ty_flags.len||(sm.ty_flags[ty]&safety_flags.ESCAPE)!=0
+ (track&&sm.is_ptr(ty))||safety_pointee.alias_elem(sm,ty)
+
+// Keep unresolved slots at their actual offsets so overwriting one leaves its siblings intact.
+pkg missing_inputs(sm *Sema,ty,off,v uint,out *Vec<PtrPath>) uses alloc:
+ // Bound the layout walk, including repeated nested records. Padding does not cost a slot.
+ first=out.len;budget=128
+ if !_layout(sm,ty,off,v,out,&budget):
+  out.truncate(first)
+  out.push(PtrPath{v safety_pointee.ANY Projection{partial=v==NO}})
+
+_layout(sm *Sema,ty,off,v uint,out *Vec<PtrPath>,budget *uint) bool uses alloc:
+ if ty==NO: return true
+ if *budget==0: return false
+ *budget-=1
+ if drop_capture.indirect(sm,ty):
+  out.push(PtrPath{v off Projection{partial=v==NO}})
+  return true
+ t=sm.tys[ty]
+ if !(t.kind in K_STRUCT,K_ARRAY)||ty<sm.ty_flags.len&&(sm.ty_flags[ty]&safety_flags.ESCAPE)==0: return true
+ if t.kind==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n:
+   f=sm.sfields[si.f_s+i]
+   if !_layout(sm,f.ty,slot_offset(off,f.off),v,out,budget): return false
+ elif t.b>0&&inline_elem(sm,t.a,true):
+  stride=sm.ty_size(t.a)
+  if stride==0: return true
+  if t.b>*budget: return false
+  for i..t.b: if !_layout(sm,t.a,slot_offset(off,i*stride),v,out,budget): return false
+ true
+
+// Keep an incoming alternative when a branch writes only one field of a parameter.
+pkg seed_slots(sm *Sema,st *State,vid,ty uint) uses alloc:
+ if ty==NO||!(sm.tys[ty].kind in K_STRUCT,K_ARRAY): return
+ use input=vec.new<PtrPath>()
+ missing_inputs(sm,ty,0,NO,&input)
+ for p in input: st.pointers.push(Pointer{vid p.base p.off p.via})
+
+pkg complete_inputs(sm *Sema,id,off,first uint,out *Vec<PtrPath>,ok bool) uses alloc:
+ ty=sm.einfo[id].ty
+ if ty==NO: return
+ if first==out.len: missing_inputs(sm,ty,off,NO,out)
+ elif !ok&&(drop_capture.indirect(sm,ty)||sm.ctx.exprs[id].kind==EK_CALL):
+  for i in first..out.len: out[i].via.partial=true
+
+pkg matches_slot(key,pos uint) bool:
+ key<PTR_ADDRESS&&(key==pos||key==safety_pointee.ANY||pos==safety_pointee.ANY)
+
+// Keep unknown positions on copies. Reading one pointer still writes it to a known destination.
+pkg copy_slot(k,pos,size,off uint,leaf bool) uint:
+ if k>=PTR_ADDRESS: return NO
+ if k==safety_pointee.ANY||pos==safety_pointee.ANY: return if leaf: off else: safety_pointee.ANY
+ if k<pos||k>=pos+size: return NO
+ if leaf: off else: slot_offset(off,k-pos)
+
+pkg project_inputs(sc *SCtx,st *State,id,off uint,leaf bool,out *Vec<PtrPath>) uses alloc:
+ sm=sc.sm;path=pointer_path(sm,id)
+ root=sm.einfo[path.base];bt=root.ty;ty=sm.einfo[id].ty
+ size=sm.ty_size(ty)
+ if (root.rk in RK_LOCAL,RK_CAPTURE,RK_WITH_FIELD,RK_SELF_FIELD)||(path.base!=id&&bt!=NO&&sm.is_ptr(bt)):
+  if st.pointers.len==0: return
+  use places=pointer_places(sc,st,id)
+  deref=sc.sm.ctx.exprs[id].kind==EK_DEREF
+  for p in places:
+   first=out.len
+   for e in st.pointers:
+    if e.src!=p.base: continue
+    cell=deref&&leaf&&p.off==0&&e.field>=PTR_ADDRESS&&e.own!=e.src
+    dst=if cell: off else: copy_slot(e.field,p.off,size,off,leaf)
+    if dst==NO: continue
+    via=e.via
+    if p.via.partial: via.partial=true
+    out.push(PtrPath{e.own dst via})
+   if sc.dl.track_first&&places.len>1&&first==out.len: missing_inputs(sc.sm,ty,off,NO,out)
+ elif path.base!=id&&bt!=NO&&(sm.tys[bt].kind in K_STRUCT,K_ARRAY):
+  use tmp=vec.new<PtrPath>()
+  _=collect_inputs(sc,st,path.base,NO,0,&tmp)
+  for p in tmp:
+   dst=copy_slot(p.off,path.off,size,off,leaf)
+   if dst!=NO: out.push(PtrPath{p.base dst p.via})
+
+// Two branches can take the same address at different source locations.
+pkg definite(places *Vec<PtrPath>) bool:
+ for place in *places: if place.via.partial: return false
+ if places.len<2: return true
+ p=places[0]
+ for i in 1..places.len:
+  if places[i].base!=p.base||places[i].off!=p.off: return false
+ true
+
+pkg store_target(sm *Sema,id uint,track bool=false) bool:
+ ei=sm.einfo[id]
+ if ei.ty==NO: return false
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_INDEX:
+  bt=sm.einfo[ex.a].ty
+  return bt!=NO&&sm.tys[bt].kind==K_ARRAY&&inline_elem(sm,ei.ty,track)
+ if ex.kind==EK_DEREF:
+  return (sm.tys[ei.ty].kind in K_STRUCT,K_ARRAY)||(track&&sm.is_ptr(ei.ty))||safety_pointee.alias_elem(sm,ei.ty)
+ (ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD)&&(sm.tys[ei.ty].kind in K_PTR,K_IFACE,K_STRUCT,K_ARRAY)
+
+// Retain fixed siblings around a dynamic subscript. Never expand beyond the tracked slot count.
+pkg spread(sm *Sema,id,base,budget uint,places *Vec<PtrPath>) uses alloc:
+ initial=places.len;delta=0
+ if initial==0: return
+ while id!=base:
+  ei=sm.einfo[id];e=sm.ctx.exprs[id]
+  if ei.rk==RK_FIELD: delta+=sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off
+  elif e.kind==EK_INDEX:
+   t=sm.tys[sm.einfo[e.a].ty];shift=slot_delta(sm,e.b,t.a,t.b)
+   if shift!=safety_pointee.ANY: delta+=shift
+   else:
+    n=places.len
+    if t.b==0||t.b>budget/n:
+     places.truncate(initial);delta=safety_pointee.ANY;break
+    size=sm.ty_size(t.a)
+    for i in 1..t.b:
+     for j..n:
+      p=(*places)[j];p.off=slot_offset(p.off,i*size)
+      places.push(p)
+  elif e.kind!=EK_DEREF {delta=safety_pointee.ANY;break}
+  id=e.a
+ for i..places.len: (*places)[i].off=slot_offset((*places)[i].off,delta)

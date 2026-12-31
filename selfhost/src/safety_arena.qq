@@ -16,12 +16,20 @@ struct_impls_iface(sm *Sema, sid, iid uint, fns *Vec<uint>) bool uses alloc mem:
   fns.push(fid)
  true
 
+struct IfaceEffects:
+ writes,closes,skips_close,stores_global uint
+ returns_receiver bool
+
 _iface_target(sum *safety_sum.SafetySum,idx,fid uint) uses alloc:
- sum.iface_cl[idx]|=sum.closes_arg[fid]
- sum.iface_sg[idx]|=sum.stores_global[fid]
+ e=&sum.iface_effects[idx]
+ e.writes|=safety_flow.writes(sum,fid)
+ e.skips_close|=~sum.must_closes_arg[fid]
+ e.closes|=sum.closes_arg[fid]
+ e.stores_global|=sum.stores_global[fid]
+ if ((sum.ret_b[fid]|sum.ret_a[fid])&1)!=0: e.returns_receiver=true
  sum.indirect.include(idx,&sum.stores,fid,0)
 
-/// Closed-world union of closes and stores across all concrete implementations.
+/// Closed-world union of writes, closes and stores across all concrete implementations.
 compute_iface_summaries(sm *Sema,sum *safety_sum.SafetySum) uses alloc mem:
  ni = sm.ifaces.len
  if ni == 0: return
@@ -43,9 +51,10 @@ compute_iface_summaries(sm *Sema,sum *safety_sum.SafetySum) uses alloc mem:
    ii = sm.ifaces[iid]
    for mi..ii.im_n:
     m = sm.imethods[ii.im_s + mi]
-    sum.iface_cl[ii.im_s + mi] = top
-    sum.indirect.include(ii.im_s+mi,&sum.stores,NO,0)
-    sum.iface_sg[ii.im_s + mi] = if (m.eff & (EFF_MEM | EFF_STATE)) != 0: top else: 0
+    idx=ii.im_s+mi
+    gm=if (m.eff&(EFF_MEM|EFF_STATE))!=0: top else: 0
+    sum.iface_effects[idx]=IfaceEffects{writes=top closes=top skips_close=top stores_global=gm returns_receiver=true}
+    sum.indirect.include(idx,&sum.stores,NO,0)
  cnt.close()
 
 struct FnPtrCache: fp_tys, taken, clos Vec<uint>, in_fp Vec<byte>
@@ -153,38 +162,20 @@ has_ext_mut_ptr0(sm *Sema, ty uint) bool uses alloc:
  if ty<sm.ty_flags.len: return (sm.ty_flags[ty]&safety_flags.EXTERNAL)!=0
  seen = vec.new<uint>(); r = has_ext_mut_ptr(sm, ty, &seen); seen.close(); r
 
-cap_vid(sc *SCtx, ci uint) uint:
- if sc.fid == NO: return NO
- cn = sc.sm.fns[sc.fid].cap_n
- if ci < cn && sc.nloc >= cn: sc.nloc - cn + ci else: NO
+pkg cap_slot(nloc,cn,ci uint) uint:
+ if ci<cn&&nloc>=cn: nloc-cn+ci else: NO
+
+cap_vid(sc *SCtx,ci uint) uint:
+ if sc.fid==NO: NO else: cap_slot(sc.nloc,sc.sm.fns[sc.fid].cap_n,ci)
 
 is_cap_vid(sc *SCtx, vid uint) bool:
  if sc.fid == NO: return false
  cn = sc.sm.fns[sc.fid].cap_n
  cn > 0 && vid < sc.nloc && vid >= sc.nloc - cn
 
-_receiver_effect(sc *SCtx,fid uint,returns bool) bool uses alloc:
- if returns: return ((sc.sum.ret_b[fid]|sc.sum.ret_a[fid])&1)!=0
- if sc.sum.mut_self[fid]!=0||sc.sum.mutates_slot(fid,0)||sc.sum.closes_slot(fid,0)||sc.sum.stores_to_global(fid,0): return true
- cet = safety_flags.cell_method_elem(sc.sm, fid, "Cell", "swap")
- if cet != NO && !contains_mut_ptr0(sc.sm, cet): return false
- if sc.sum.stores.has(fid):
-  for d in 1..sc.sum.stores.spans[fid].n: if sc.sum.stores_into(fid,d,0): return true
- false
-
-// Only const interface receivers need this extra implementation check.
-iface_receiver(sc *SCtx,iid,mi uint,returns bool) bool uses alloc mem:
- sm=sc.sm; known=false
- for imp in sm.iimpls:
-  if imp.iid==iid:
-   known=true
-   if _receiver_effect(sc,sm.tids[imp.fids_s+mi],returns): return true
- tmp=vec.new<uint>()
- for sid..sm.structs.len:
-  if struct_impls_iface(sm,sid,iid,&tmp):
-   known=true
-   if _receiver_effect(sc,tmp[mi],returns): return true
- !known
+returns_receiver(sc *SCtx,iid,mi uint) bool:
+ idx=sc.sm.ifaces[iid].im_s+mi
+ idx>=sc.sum.iface_effects.len||sc.sum.iface_effects[idx].returns_receiver
 
 struct ICallMeta: id, a, b, c, am, key, fi, ln, col uint, any_esc, resc bool
 
@@ -192,13 +183,15 @@ safety_iface_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
  sm = sc.sm; ctx = sm.ctx; top = ~0; id = m.id; rv = m.a; idx = sm.ifaces[m.b].im_s + m.c
  ex = &ctx.exprs[id]; ed = ex.d; eival = ex.ival
  fi = m.fi; ln = m.ln; col = m.col; key = m.key; any_esc = m.any_esc; resc = m.resc; am = m.am
- cm = if idx < sc.sum.iface_cl.len: sc.sum.iface_cl[idx] else: top
- gm = if idx < sc.sum.iface_sg.len: sc.sum.iface_sg[idx] else: top
+ skip=top;cm=top;gm=top
+ if idx<sc.sum.iface_effects.len:
+  effects=&sc.sum.iface_effects[idx]
+  skip=effects.skips_close;cm=effects.closes;gm=effects.stores_global
  rvid = local_root_vid(sm, rv)
  r_esc = rvid != NO && rvid < st.flags.len && (st.flags[rvid] & FL_ALIAS) != 0
  if (resc || r_esc) && (gm & 1) != 0:
   emit_e122(sc, fi, ln, col, "interface method may store a reference to the local receiver in a global (use a global receiver or copy the data)")
- if (cm & 1) != 0: safety.close_target(sc, id, rv, fi, ln, col, st, "close")
+ if (cm&1)!=0: drop_live.close_call_target(sc,id,rv,fi,ln,col,st,(skip&1)!=0)
  else { invalidate_target(sc, st, rv, key, fi, ln, col); if st.arena.len > 0 || st.intra_e.len > 0: invalidate_target_arena(sc, st, rv, fi, ln, col) }
  // A later argument can give the receiver error a more precise cause.
  first=sc.sm.ctx.diags.len;hint=sc.sm.ctx.sdk_hint
@@ -212,7 +205,7 @@ safety_iface_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
   av = unwrap_addr(ctx, av0)
   aty = sm.einfo[av0].ty
   if aty != NO && sm.tys[aty].kind != K_CLOSURE && !sc.sum.is_owning_ty(sm, aty) && (pi >= 63 || (cm & (1 << (pi + 1))) != 0) && contains_mut_ptr0(sm, aty):
-   safety.close_target(sc, id, av0, fi, ln, col, st, "close")
+   drop_live.close_call_target(sc,id,av0,fi,ln,col,st,pi>=63||(skip&(1<<(pi+1)))!=0)
   elif aty != NO && contains_mut_ptr0(sm, aty):
    invalidate_target(sc, st, av, key, fi, ln, col); if st.arena.len > 0 || st.intra_e.len > 0: invalidate_target_arena(sc, st, av, fi, ln, col)
   global=arg_escapes(am,aes,ai) && (pi>=63 || (gm & (1 << (pi+1)))!=0)

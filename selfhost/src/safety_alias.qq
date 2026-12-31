@@ -415,7 +415,13 @@ unpack(sc *SCtx,sid uint,st *State) uses alloc mem io:
  rebind=false
  for i..si.extra:
   if sc.sm.tids[si.var_id+i]!=NO&&!sc.sm.unpack_new(si,i) {rebind=true;break}
- shared=if literal: own_new() else: safety_borrow.expr_owners(sc,val,st)
+ use shared=if literal: own_new() else: safety_borrow.expr_owners(sc,val,st)
+ use pointers=vec.new<safety_pointer.PtrPath>()
+ ei=sc.sm.einfo[val]
+ exact=!literal&&shared.b.len>1&&ei.rk==RK_LOCAL&&safety_field.storage_info(st,ei.r1).addresses
+ snapshot=(!literal||rebind)&&safety_util.is_escape_ty0(sc.sm,si.var_ty)
+ if snapshot: _=safety_pointer.collect_inputs(sc,st,val,NO,0,&pointers)
+ use projected=vec.new<safety_pointer.PtrPath>()
  frozen=vec.new<OwnPair>()
  if literal&&rebind&&safety_util.is_escape_ty0(sc.sm,si.var_ty):
   for i..si.extra: frozen.push(safety_borrow.expr_owners(sc,sc.sm.ctx.lfields[rhs.b+i].val,st))
@@ -435,10 +441,26 @@ unpack(sc *SCtx,sid uint,st *State) uses alloc mem io:
   src=if literal: sc.sm.ctx.lfields[rhs.b+i].val else: val;intra_self=own_rebind&&safety.self_intra(sc,lid,src,st)
   if !safety_util.is_escape_ty0(sc.sm,ft): state_bind_expr(sc,st,lid,false,false,NO)
   else:
+   base=sc.sm.sfields[first+i].off;end=base+sc.sm.ty_size(ft)
+   indirect=drop_capture.indirect(sc.sm,ft)
+   projected.clear()
+   for p in pointers:
+    if base<=p.off<end:
+     pos=if indirect: safety_pointer.PTR_ADDRESS+p.via.off else: p.off-base
+     projected.push(safety_pointer.PtrPath{p.base pos p.via})
    if frozen.len>0: state_bind_ref(st,lid,esc,pa,&frozen[i])
    elif literal: state_bind_expr(sc,st,lid,esc,pa,src)
-   else { state_bind_ref(st,lid,esc,pa,&shared); safety_field_return.bind_edges(sc,st,lid,src,&shared) }
-   safety_index.note_const_view(sc,lid,ft); bind_globals(sc,lid,src,st)
+   else:
+    use part=own_new()
+    if exact:
+     for p in projected: safety_util.push_u_uniq(&part.b,p.base)
+    owners=if part.b.len==0: &shared else: &part
+    state_bind_ref(st,lid,esc,pa,owners)
+    safety_field_return.bind_edges(sc,st,lid,src,owners)
+   if snapshot&&(!literal||sc.sm.tys[ft].kind!=K_SLICE):
+    safety_pointer.store_ptrs(st,safety_pointer.PtrPath{lid 0 Projection{}},NO,&projected,true)
+    bind_globals(sc,lid,src,st,ft)
+   else: bind_globals(sc,lid,src,st)
   if own_rebind && (intra_self || safety.self_edge(st,lid)): emit_e130(sc,src,fi,ln,col,"replacement value borrows from the record being updated",SourceLoc{})
   if fresh: drop_live.reg_elig(sc,st,lid,ft,fi,ln,col,false,false)
  // A later binding can itself borrow the old destination.

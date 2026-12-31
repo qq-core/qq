@@ -298,7 +298,7 @@ function_exit(sc *SCtx,id uint,st *State,dest byte=drop_live.DEST_RET) uses allo
   run_cleanups_checking_ret(sc,0,&sn,st)
   sc.skip_ret_vid=skip
  sc.idx_base=outer
-
+ drop_capture.on_exit(sc,st)
 run_cleanups_to(sc *SCtx, from uint, st *State) uses alloc mem io:
  if from < sc.defer_base: return
  // Hide running and completed defers from diagnostics until the next exit.

@@ -23,6 +23,13 @@ struct LiveCtx:
  fid, nloc, arg_eid, br_key, proof_uses, allowed_addr uint; br_kind byte; active, in_ambig bool
  elig, exit_live, need_flag Vec<byte>
  fields Vec<drop_field.FieldSlot>
+ links Vec<drop_capture.Link>
+ incoming Vec<drop_capture.Incoming>
+ // The enclosing function and its thunks share these edges for one check.
+ capture_head,capture_first map.U64Map;changes Vec<uint>
+ indexed_flags uint
+ nodes Vec<drop_capture.Node>;redirects Vec<drop_capture.Redirect>
+ capture_n uint;track_first bool;rebound Vec<uint>
  guard_ptrs Vec<safety_pointee.GuardPtr>
  string_records Vec<safety_cursor.StringRecord>
  pointer_slots Vec<safety_projection.PointerSlot>
@@ -31,7 +38,11 @@ struct LiveCtx:
  rep_idx, act_seen, unp_seen, pend_seen, pointees map.U64Map
 
 live_new() LiveCtx:
- LiveCtx{fid=NO arg_eid=NO br_key=NO allowed_addr=NO rep_idx=map.u64_new() act_seen=map.u64_new() unp_seen=map.u64_new() pend_seen=map.u64_new() pointees=map.u64_new()}
+ LiveCtx{
+  fid=NO arg_eid=NO br_key=NO allowed_addr=NO
+  capture_head=map.u64_new() capture_first=map.u64_new() rep_idx=map.u64_new() act_seen=map.u64_new()
+  unp_seen=map.u64_new() pend_seen=map.u64_new() pointees=map.u64_new()
+ }
 
 live_reset(lc *LiveCtx, fid, nloc uint) uses alloc:
  lc.contract=NO
@@ -41,6 +52,9 @@ live_reset(lc *LiveCtx, fid, nloc uint) uses alloc:
  lc.loc_info.clear(); for _i..nloc: lc.loc_info.push(LocDrop{ty=NO cfid=NO flag_lid=NO})
  lc.fields.clear(); lc.pend_vid.clear(); lc.acts.clear(); lc.reps.clear(); lc.unps.clear(); lc.unp_sid.clear(); lc.pends.clear()
  lc.close_sites.clear()
+ lc.links.clear();lc.capture_n=0;lc.rebound.clear()
+ lc.track_first=false
+ lc.incoming.clear()
  if lc.rep_idx.len > 0: lc.rep_idx.clear()
  if lc.act_seen.len > 0: lc.act_seen.clear()
  if lc.unp_seen.len > 0: lc.unp_seen.clear()
@@ -68,7 +82,7 @@ transferred(lc *LiveCtx,v,id,parent uint) bool:
  lc.act_seen.has(_act_key(AK_EXPR,id,v,ACT_DISARM)) || (parent!=NO && lc.act_seen.has(_act_key(AK_EXPR,parent,v,ACT_DISARM)))
 
 _add_act(lc *LiveCtx, kind byte, key, lid uint, val byte) uses alloc mem:
- if key==NO || lid>=lc.nloc+lc.fields.len || (lid<lc.nloc && lc.elig[lid]==0): return
+ if key==NO||lid>=lc.nloc+lc.fields.len||(lid<lc.nloc&&lc.elig[lid]==0&&lc.loc_info[lid].flag_lid==NO): return
  k=_act_key(kind,key,lid,val)
  if lc.act_seen.has(k): return
  lc.act_seen.set(k, 1); lc.acts.push(RawAct{=key lid kind val})
@@ -162,7 +176,12 @@ on_close_vid(sc *SCtx, cid, vid uint, path str, st *State, fi, ln, col uint) use
  if vid>=sc.dl.nloc || sc.dl.elig[vid]==0: return
  if sc.dl.contract!=NO: drop_post.check_param(sc,vid)
  if path.len>0 { vid=drop_field.closed_slot(sc,cid,vid,path,fi,ln,col); if vid==NO: return }
- elif vid<st.live.len: st.live[vid]=LV_DEAD
+ elif vid<st.live.len:
+  if sc.dl.in_ambig&&(st.live[vid]&LV_LIVE)!=0&&(st.flags[vid]&FL_RD)==0:
+   msg=f"helper may leave '{lname(sc,vid)}' only conditionally closed"
+   text=sc.sm.ctx.sp.take(&msg)
+   drop_field.emit_conditional_close(sc,vid,cid,fi,ln,col,text)
+  st.live[vid]=LV_DEAD
  lc=&sc.dl
  if (cid & (1 << 29)) != 0: _add_act(lc, AK_STMT, cid & (~(1 << 29)), vid, ACT_DISARM)
  elif cid < sc.sm.ctx.exprs.len: _add_act(lc, AK_EXPR, cid, vid, ACT_DISARM)
@@ -183,41 +202,114 @@ note_defer_disarm(sc *SCtx, sid, vid uint, st *State) uses alloc mem:
 arm_first(sc *SCtx, st *State, sid, v uint) uses alloc mem:
  if st.live[v]!=LV_LIVE { st.live[v]=LV_LIVE; _add_act(&sc.dl,AK_STMT,sid,v,ACT_ARM) }
 
-note_arm(sc *SCtx, is_stmt bool, key, target uint, st *State) uses alloc mem:
- if !sc.dl.active || target == NO: return
- sm = sc.sm; pl = target; if sm.ctx.exprs[pl].kind == EK_ADDROF: pl = sm.ctx.exprs[pl].a
- v = local_root_vid(sm, pl)
- if st.first.len>0 && v!=NO:
-  i=drop_field.find_first(st,v)
-  if i!=NO: st.first[i].seen|=if is_stmt: drop_field.member_mask(sm,pl) else: NO
- if v != NO && v < sc.dl.nloc && sc.dl.elig[v] != 0 && v < st.live.len && (st.live[v] & LV_DEAD) != 0 && (st.flags[v] & (FL_CLOSED | FL_MOVED)) == 0:
-  st.live[v] = LV_LIVE; _add_act(&sc.dl, if is_stmt: AK_STMT else: AK_EXPR, key, v, ACT_ARM); return
- if v == NO && st.borrows.len > 0:
-  vp = safety_borrow.extract_var_path(sc, target)
-  if vp.ok:
-   for i..st.borrows.len:
-    if st.borrows[i].src == vp.vid:
-     o = st.borrows[i].own
-     if o < sc.dl.nloc && sc.dl.elig[o] != 0 && o < st.live.len && (st.live[o] & LV_DEAD) != 0 && (st.flags[o] & (FL_CLOSED | FL_MOVED)) == 0:
-      st.live[o] = LV_LIVE; _add_act(&sc.dl, if is_stmt: AK_STMT else: AK_EXPR, key, o, ACT_ARM)
+pkg add_arm(lc *LiveCtx,is_stmt bool,key,v uint) uses alloc mem:
+ _add_act(lc,if is_stmt: AK_STMT else: AK_EXPR,key,v,ACT_ARM)
 
-arm_call_args(sc *SCtx, id, rk, r1, ea, ed, eival uint, st *State) uses alloc mem:
- sm = sc.sm; ctx = sm.ctx
+_arm_local(sc *SCtx,st *State,key,v uint,is_stmt bool,mask uint) uses alloc mem:
+ if st.first.len>0:
+  i=drop_field.find_first(st,v)
+  if i!=NO: st.first[i].seen|=mask
+ if v>=sc.dl.nloc: return
+ if sc.dl.elig[v]==0:
+  if sc.dl.loc_info[v].flag_lid!=NO: add_arm(&sc.dl,is_stmt,key,v)
+  return
+ if v>=st.live.len: return
+ if (st.live[v]&LV_DEAD)!=0&&(st.flags[v]&(FL_CLOSED|FL_MOVED))==0:
+  st.live[v]=LV_LIVE
+  add_arm(&sc.dl,is_stmt,key,v)
+
+note_arm(sc *SCtx,is_stmt bool,key,target uint,st *State,receiver bool=false) uses alloc mem io:
+ if !sc.dl.active||target==NO: return
+ sm=sc.sm;arg=peel_casts(sm.ctx,target);pl=unwrap_addr(sm.ctx,arg)
+ // Passing a callback by value does not initialize its container.
+ if !is_stmt&&!receiver&&pl==arg:
+  ty=sm.einfo[pl].ty
+  if ty!=NO&&(sm.tys[sm.unwrap_opts(ty)].kind in K_CLOSURE,K_IFACE): return
+ base=safety_pointer.pointer_path(sm,pl).base
+ written=if !is_stmt&&pl==arg: pl else: base
+ path=safety_pointer.pointer_path(sm,written);root=path.base
+ v=local_root_vid(sm,root)
+ if v==NO&&sc.dl.capture_n!=0:
+  cap=safety_borrow.capture_id(sm,root)
+  if cap!=NO: v=safety_arena.cap_vid(sc,sm.einfo[cap].r1)
+ if root!=NO&&drop_capture.indirect(sm,sm.einfo[written].ty):
+  // Rebinding a pointer slot does not write through its old value.
+  if base==pl&&(is_stmt||pl!=arg): return
+  kind=sm.ctx.exprs[written].kind
+  if kind in EK_FIELD,EK_INDEX,EK_DEREF||safety_pointer.computed(sm.ctx.exprs[root].kind):
+   v=drop_capture.result_owner(sc,st,written,target,v)
+   if v==NO: return
+  elif v!=NO:
+   v=drop_capture.write_owner(sc,st,v,target)
+   if v==NO: return
+ if v!=NO:
+  drop_capture.written(sc,st,v,target)
+  _arm_local(sc,st,key,v,is_stmt,if is_stmt&&st.first.len>0: drop_field.member_mask(sc.sm,pl) else: NO)
+  return
+ if st.borrows.len>0:
+  vp=safety_borrow.extract_var_path(sc,target)
+  if vp.ok:
+   // A projected receiver can be written directly. Its captured owners need their own flags.
+   if !is_stmt&&sc.dl.links.len!=0&&safety_intra_apply.has_closure_ty(sc.sm,sc.sm.einfo[pl].ty,erased=true):
+    use places=safety_pointer.pointer_places(sc,st,pl)
+    for p in places: _arm_local(sc,st,key,p.base,false,0)
+    return
+   for i..st.borrows.len: if st.borrows[i].src==vp.vid: _arm_local(sc,st,key,st.borrows[i].own,is_stmt,0)
+
+// A callee may skip a callback or invoke it without reaching its write.
+_arm_callback(sc *SCtx,st *State,cb uint) uses alloc mem:
+ if st.first.len==0||sc.dl.links.len==0: return
+ ty=sc.sm.einfo[cb].ty
+ if !safety_intra_apply.has_closure_ty(sc.sm,ty,erased=true): return
+ use targets=vec.new<uint>()
+ safety_pointee.wrapper_targets(sc,st,cb,&targets)
+ // Include callbacks installed by a setter after the receiver was bound.
+ next=0
+ while next<targets.len:
+  v=targets[next];next++
+  if v<sc.var_ty.len&&sc.var_ty[v]!=0&&safety_intra_apply.has_closure_ty(sc.sm,sc.var_ty[v]-1,erased=true):
+   for e in st.borrows: if e.src==v&&e.own<st.flags.len: safety_util.push_u_uniq(&targets,e.own)
+  i=drop_field.find_first(st,v)
+  if i==NO||!drop_capture.shared(&sc.dl,v)||(st.flags[v]&(FL_CLOSED|FL_MOVED))!=0: continue
+  st.first[i].seen=NO
+  if st.live[v]==LV_DEAD: st.live[v]=LV_BOTH
+
+arm_call_args(sc *SCtx,id,rk,r1,ea,ed,eival uint,st *State) uses alloc mem io:
  if rk == RK_FN || rk == RK_METHOD:
-  f_pn = sm.fns[r1].par_n; f_ps = sm.fns[r1].par_s
+  if rk==RK_METHOD&&sc.sm.einfo[ea].r2==0&&sc.sum.mut_self[r1]!=0&&!sc.sum.scalar_receiver(r1):
+   _arm_callback(sc,st,sc.sm.ctx.exprs[ea].a)
+  f_pn=sc.sm.fns[r1].par_n;f_ps=sc.sm.fns[r1].par_s
   for ai..eival:
-   pi = arg_to_param(sm, id, ai)
-   if pi < f_pn && sc.sum.mutates_slot(r1, pi + 1) && !sc.sum.closes_slot(r1, pi + 1):
-    pty = sm.fparams[f_ps + pi].ty
-    if (sm.is_ptr(pty) && !sm.is_const_ptr(pty)) || contains_mut_ptr0(sm, pty): note_arm(sc, false, id, ctx.cargs[ed + ai].val, st)
+   pi=arg_to_param(sc.sm,id,ai)
+   if pi < f_pn&&sc.sum.mutates_slot(r1,pi+1):
+    pty=sc.sm.fparams[f_ps+pi].ty
+    av=sc.sm.ctx.cargs[ed+ai].val
+    _arm_callback(sc,st,av)
+    if pi<63&&(safety_flow.writes(sc.sum,r1)&(1<<(pi+1)))==0: continue
+    if contains_mut_ptr0(sc.sm,pty): note_arm(sc,false,id,av,st)
  elif rk == RK_BUILTIN:
   outputs=if r1==BI_STORE||r1==BI_REALLOC||safety_close.is_mut_bi0(r1): 1 else: io_outputs(r1)
   while outputs!=0:
    mi=ctz(outputs); outputs&=outputs-1
-   if mi<eival: note_arm(sc,false,id,peel_casts(ctx,ctx.cargs[ed+mi].val),st)
+   if mi<eival: note_arm(sc,false,id,peel_casts(sc.sm.ctx,sc.sm.ctx.cargs[ed+mi].val),st)
  elif rk != RK_ENUM_VAL:
-  if rk == RK_IFACE_CALL: note_arm(sc, false, id, ctx.exprs[ea].a, st)
-  for ai..eival { av = ctx.cargs[ed + ai].val; at = sm.einfo[av].ty; if at != NO && ((sm.is_ptr(at) && !sm.is_const_ptr(at)) || contains_mut_ptr0(sm, at)): note_arm(sc, false, id, peel_casts(ctx, av), st) }
+  cb=if rk==RK_IFACE_CALL: sc.sm.ctx.exprs[ea].a else: ea
+  _arm_callback(sc,st,cb)
+  writes=~0
+  if rk==RK_IFACE_CALL:
+   idx=sc.sm.ifaces[r1].im_s+sc.sm.einfo[ea].r2
+   if idx<sc.sum.iface_effects.len: writes=sc.sum.iface_effects[idx].writes
+   if (writes&1)!=0: note_arm(sc,false,id,cb,st,receiver=true)
+  for ai..eival:
+   av=sc.sm.ctx.cargs[ed+ai].val
+   at=sc.sm.einfo[av].ty
+   _arm_callback(sc,st,av)
+   if !contains_mut_ptr0(sc.sm,at): continue
+   if rk==RK_IFACE_CALL:
+    pi=arg_to_param(sc.sm,id,ai)
+    if pi<63&&(writes&(1<<(pi+1)))==0: continue
+   elif !safety_alias.call_arg_is_mut(sc.sm,ea,ai): continue
+   note_arm(sc,false,id,peel_casts(sc.sm.ctx,av),st)
 
 _e123_close_site(sc *SCtx, st *State, vid uint) (str,SourceLoc):
  pin=0; path=""
@@ -283,41 +375,11 @@ note_match_ignores(sc *SCtx, st *State, src, arm_idx, ap_s, ap_n, fi, ln, col ui
    if bi < pt.b_n && ctx.strs[pt.b_s + bi] == "_":
     note_unpack_ignore(sc, st, src, MATCH_UNP_TAG | arm_idx, (pi.vid << 16) | bi, sm.pbinds[pi.b_s + bi].ty, fi, ln, col)
 
-_live_for_conditional(sc const *SCtx, st const *State, v uint) bool:
- v<sc.dl.nloc && sc.dl.elig[v]!=0 && (st.flags[v]&FL_RD)==0 && v<st.live.len && (st.live[v]&LV_LIVE)!=0
-
-_conditional_owner_msg(sc *SCtx, v uint) str uses alloc:
- msg = f"helper may leave '{lname(sc,v)}' only conditionally closed"
- sc.sm.ctx.sp.take(&msg)
-
-_conditional_close_msg(sc *SCtx,target uint,st *State) (uint,str) uses alloc mem:
- if !sc.dl.active: return (NO,"")
- sm = sc.sm; t = peel_casts(sm.ctx, target)
- address = sm.ctx.exprs[t].kind == EK_ADDROF
- if address: t = peel_casts(sm.ctx, sm.ctx.exprs[t].a)
- vp = safety_borrow.extract_var_path(sc, t)
- if vp.ok && vp.path.len == 0:
-  v = vp.vid
-  if _live_for_conditional(sc,st,v): return (v,_conditional_owner_msg(sc,v))
-  if sm.is_ptr(sm.einfo[t].ty):
-   for b in st.borrows:
-    if b.src==v&&_live_for_conditional(sc,st,b.own): return (b.own,_conditional_owner_msg(sc,b.own))
-   return (NO,"")
- ow = safety_borrow.expr_owners(sc, target, st)
- for o in ow.b:
-  if !_live_for_conditional(sc,st,o): continue
-  if address && vp.ok && !vp.dynamic && vp.vid == o && vp.path.len > 0 && drop_field.close_member(sc,o,vp.path) != NO:
-   return (o,drop_field.CONDITIONAL_FIELD)
-  return (o,_conditional_owner_msg(sc,o))
- (NO,"")
-
 close_call_target(sc *SCtx, cid, target, fi, ln, col uint, st *State, amb bool) uses alloc mem io:
- v,msg=if amb: _conditional_close_msg(sc,target,st) else: (NO,"")
- if amb: sc.dl.in_ambig = true
+ old=sc.dl.in_ambig
+ sc.dl.in_ambig=amb
  safety.close_target(sc,cid,target,fi,ln,col,st,"close")
- if amb: sc.dl.in_ambig = false
- // The target can already explain why the close failed.
- if v!=NO: drop_field.emit_conditional_close(sc,v,cid,fi,ln,col,msg)
+ sc.dl.in_ambig=old
 
 run_imp_cleanup(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
  v = it.bind_vid
@@ -337,7 +399,7 @@ run_imp_cleanup(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
  state_mark_path_closed(sc, st, v, "", SourceLoc{})
 
 on_try_exit(sc *SCtx, st *State) uses alloc mem io:
- if sc.cleanups.len <= sc.defer_base: return
+ if sc.cleanups.len<=sc.defer_base&&sc.dl.incoming.len==0: return
  // The exit path runs pending drops and user defers in reverse order.
  // Their mutations must leave the successful path untouched.
  failed=safety_defer.state_take_clone(sc,st)
@@ -390,9 +452,10 @@ pkg move_frame(sm *Sema,src,dst uint) uses alloc:
 
 commit_fn(lc *LiveCtx, sm *Sema, fid uint, discards bool=false) uses alloc mem:
  _frames(&sm.drops,sm.fns.len)
- if !lc.active&&!discards: return
+ if !lc.active&&!discards&&lc.links.len==0: return
  orig=sm.fns[fid].nlocals
- any_act=discards||lc.unps.len>0||lc.pends.len>0||lc.reps.len>0
+ sm.fns[fid].nlocals+=lc.capture_n
+ any_act=lc.capture_n!=0||discards||lc.unps.len>0||lc.pends.len>0||lc.reps.len>0
  for lid..orig:
   if lc.elig[lid] == 0: continue
   el = lc.exit_live[lid]; nf_ = lc.need_flag[lid] != 0
@@ -403,6 +466,7 @@ commit_fn(lc *LiveCtx, sm *Sema, fid uint, discards bool=false) uses alloc mem:
   if (el & LV_LIVE) != 0 && !lc.loc_info[lid].scope_trusted: lc.loc_info[lid].in_trust = false
   if lc.fields.len>0: drop_field.assign_flags(lc,sm,fid,lid)
   if kd != DROP_NONE || lc.loc_info[lid].has_rep || lc.loc_info[lid].has_field_rep: any_act = true
+ drop_capture.commit(lc,sm,orig)
  if !any_act: return
  d = &sm.drops
  d.fn_has_drop[fid] = 1; d.fn_flag_s[fid] = orig; d.fn_flag_n[fid] = sm.fns[fid].nlocals - orig

@@ -65,9 +65,15 @@ safety_one(sc *SCtx,st *State,has_chan bool,fi uint,
  skip_s=(!has_chan||safety_util.is_sync_mod(sm.ctx,f_mod)||
   lambda.is_par_mod(sm.ctx,f_mod)||safety_flags.is_cell_mod(sm.ctx,f_mod))
  has_r=f_recv!=NO;nloc=f_nloc+(if has_r: 1 else: 0)+f_cn;svid=if has_r: f_nloc else: NO
+ first_capture=NO
+ if f_cn!=0:
+  at,extra=drop_capture.group(sm,&sc.dl,fi)
+  first_capture=at
+  nloc+=extra
  safety_defer.reset_sctx(sc,nloc,svid,fi,esc_ret,fn_mem,skip_s,sc.fc.warn_leaks);sc.has_rd=false
  sc.born.reset_zeros(nloc);sc.const_views.reset_zeros(nloc);sc.var_ty.reset_zeros(nloc);sc.lseq=0;sc.cloop=0
  drop_live.live_reset(&sc.dl,fi,nloc);safety_defer.state_reset_n(st,nloc)
+ if first_capture!=NO: drop_capture.enter(sm,&sc.dl,st,first_capture)
  for rec in sm.closure_intra:
   if rec.thunk!=fi||rec.ci>=f_cn: continue
   cv=safety_arena.cap_vid(sc,rec.ci)
@@ -103,9 +109,15 @@ safety_one(sc *SCtx,st *State,has_chan bool,fi uint,
   if !skip_s: check_chan_send(sc,pty,f_fi,f_ln,f_col)
  if !skip_s: check_chan_send(sc,f_ret,f_fi,f_ln,f_col)
  // Const diagnostics take precedence over dependent owner mutations.
- locals=validate.check_fn(sm,vf,fi)
+ // A pointer may be bound before the declaration of a later write target.
+ bare=false
+ locals=validate.check_fn(sc.sm,vf,fi,bare_owner=&bare)
+ sc.dl.track_first=bare||sc.dl.capture_n!=0
+ if sc.dl.track_first:
+  for pi..f_pn: safety_ptr_view.seed_slots(sc.sm,st,pi,sc.sm.fparams[f_ps+pi].ty)
  if sm.fns[fi].req_n!=0||sm.fns[fi].ens_n!=0: drop_post.check(sc,st,sm.fns[fi])
  _=safety_block(sc,f_bs,f_bn,st,if f_ret==tys.T_VOID: drop_live.DEST_STMT else: drop_live.DEST_RET,0)
+ drop_capture.finish(sc,st)
  if !verify:
   first=sm.drops.pend_drops.len
   discards=fi<sc.fc.error_closes.len&&sc.fc.error_closes[fi].len!=0

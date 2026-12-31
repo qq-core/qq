@@ -8,7 +8,7 @@ CONTINUE=4
 
 struct Deferred: s,n,locals,earlier uint
 struct Ctx:
- policy ConstCtx,facts const *ValidationFacts,ret,frame,exits uint,dead,frame_only,loop_tail bool
+ policy ConstCtx,facts const *ValidationFacts,ret,frame,exits uint,dead,frame_only,loop_tail,bare_owner bool
  defers Vec<Deferred>,temps ?*validate_frame.Collector,seen_projections map.U64Map
 Ctx.close() uses alloc {policy.close();defers.close();seen_projections.close()}
 
@@ -24,7 +24,8 @@ check_globals(sm *Sema,facts const *ValidationFacts) uses alloc mem io:
     err_code(sm.ctx,"E105",g.file,g.line,g.col,sm.ctx.sp.take(&msg))
   else {use vc=_ctx(facts);vc.policy.global=gi;_=validate_expr.expr(sm,g.val,&vc)}
 
-check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Collector=none) uint uses alloc mem io:
+check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Collector=none,
+ bare_owner ?*bool=none) uint uses alloc mem io:
  if sm.fns[fi].erased_helper||drop_plan.is_helper(sm,fi): return 0
  // Entry creates the default inside the method, even for an indirect call.
  ty=safety_flags.map_entry_val(sm,fi)
@@ -44,6 +45,7 @@ check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Co
  vc.temps=temps
  vc.policy.caller=fi;vc.policy.fn_has_mem=(eff&EFF_MEM)!=0;vc.ret=ret
  _=block(sm,first,count,&vc,ret,ret!=T_VOID)
+ if dst=bare_owner: *dst=vc.bare_owner
  // Lowering emits the false edge of literal true loops. Count its storage only.
  if vc.loop_tail:
   vc.policy.skip_checks=true
@@ -144,6 +146,7 @@ block(sm *Sema,s,n uint,vc *Ctx,target uint=NO,storing bool=false) bool uses all
   st=&sm.ctx.stmts[sid]
   si=&sm.sinfo[sid]
   k=st.kind
+  if k==SK_DECL&&st.b==NO&&si.var_id!=NO&&vc.facts.is_move(si.var_ty): vc.bare_owner=true
   a=st.a
   b=st.b
   c=st.c

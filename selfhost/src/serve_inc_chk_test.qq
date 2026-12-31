@@ -25,32 +25,47 @@ Overlay.try_edit(plan const *query_cache.Plan) bool uses alloc mem io:
  for i..edge.n: names.push(plan.names[edge.first+i])
  live.try_apply(&base,edge.prelude,&names,0)
 
-_check(ctx *ast.Ctx,plan const *query_cache.Plan,entry,original str)! uses alloc mem io panic:
+_check(ctx *ast.Ctx,plan const *query_cache.Plan,entry,original,same,changed str)! uses alloc mem io panic:
  use overlay=Overlay{live=serve_inc.new_live(ctx)}
  overlay.capture(plan.edges.len)
  assert(overlay.live.ready)
  assert(overlay.try_edit(plan)&&!overlay.live.active)
  fs.write_all(entry,"main() int: 0\n")?
  assert(!overlay.try_edit(plan)&&!overlay.live.active)
- use scalar_edit=_source(1,2)
- fs.write_all(entry,scalar_edit.as_str())?
+ fs.write_all(entry,same)?
  assert(overlay.try_edit(plan)&&overlay.live.active)
  overlay.live.revert()
- use owner_edit=_source(2,1)
- fs.write_all(entry,owner_edit.as_str())?
+ fs.write_all(entry,changed)?
  assert(!overlay.try_edit(plan)&&!overlay.live.active)
  assert(ctx.files[0].src==original)
 
-test "owning method body edits invalidate cached callers":
+_edits(original,same,changed str)! uses alloc mem io panic:
  use root=fs.temp_dir_new("qq_inc_method_")?
  defer: _=fs.remove_all(root.as_str())
  use entry=path.join(root.as_str(),"main.qq")
- use original=_source(1,1)
- fs.write_all(entry.as_str(),original.as_str())?
+ fs.write_all(entry.as_str(),original)?
  use files=vec.with_cap<str>(1)
  files.push(entry.as_str())
  use ctx=ast.ctx_new()
  defer: query_cache.trim_files(&ctx,0)
  use plan=query_cache.new(true)
  assert(load.load_plan(&ctx,&files,[],&plan))
- _check(&ctx,&plan,entry.as_str(),original.as_str())?
+ _check(&ctx,&plan,entry.as_str(),original,same,changed)?
+
+test "owning method body edits invalidate cached callers":
+ use original=_source(1,1)
+ use scalar_edit=_source(1,2)
+ use owner_edit=_source(2,1)
+ _edits(original.as_str(),scalar_edit.as_str(),owner_edit.as_str())?
+
+_conditional(step str) Buf uses alloc:
+ use src=str.buf_from("struct Item: n uint\nItem.close(): _=n\nmaybe(p *Item,stop bool) bool:\n ")
+ src.push(step)
+ src.push("\n if stop: p.close()\n stop\ncaller(p *Item,stop bool) bool: maybe(p,stop)\n")
+ src.take()
+
+test "conditional cleanup distinguishes a write from a read":
+ use original=_conditional("_=p.n+1")
+ use read_edit=_conditional("_=p.n+2")
+ use write_edit=_conditional("p.n=1")
+ _edits(original.as_str(),read_edit.as_str(),write_edit.as_str())?

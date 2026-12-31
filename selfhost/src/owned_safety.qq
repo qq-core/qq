@@ -83,8 +83,9 @@ check_fields(sc *SCtx, id uint, st *State) bool uses alloc mem io:
 
 // close_vid already resolves direct closes, forwarded arguments and aliases.
 close_captured(sc *SCtx, vid, cid, fi, ln, col uint) bool uses alloc mem io:
- if safety_arena.is_cap_vid(sc, vid):
-  msg = f"cannot close captured variable '{lname(sc, vid)}' inside closure"
+ capture=drop_capture.source(sc,vid)
+ if capture!=NO:
+  msg=f"cannot close captured variable '{lname(sc, capture)}' inside closure"
   emit_e123(sc, cid, fi, ln, col, sc.sm.ctx.sp.take(&msg))
   return true
  if vid != sc.self_vid || sc.fid == NO || !owned.is_invoke(sc.sm, sc.fid): return false

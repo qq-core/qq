@@ -113,7 +113,7 @@ pkg plan_owner_view(sc *SCtx,call,ai,source,arg,pt uint,writable bool=false) use
    if !fstr.accepts_views(sc.fc,ci.r1)||fstr.may_keep_view(sc,ci.r1,slot,writable): return
   elif ci.rk==RK_IFACE_CALL:
    slot=1+safety_util.arg_to_param(sm,call,ai);idx=sm.ifaces[ci.r1].im_s+ci.r2
-   gm=if idx < sc.sum.iface_sg.len: sc.sum.iface_sg[idx] else: ~0
+   gm=if idx<sc.sum.iface_effects.len: sc.sum.iface_effects[idx].stores_global else: ~0
    if indirect_may_keep_view(sc,call,idx,slot,64,gm): return
   elif ci.ty!=NO&&(sm.tys[ci.ty].kind in K_FNPTR,K_CLOSURE):
    slot=1+safety_util.arg_to_param(sm,call,ai)

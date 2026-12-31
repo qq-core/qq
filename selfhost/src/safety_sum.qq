@@ -4,7 +4,9 @@ import ast.*;import safety_util.*;import tys.*;import safety_flow: cleanup_input
 SCALAR_WRITE = 2
 struct SafetySum:
  owning, is_ar, has_ar, mut_self, self_export Vec<byte>
- rebound, ret_b, ret_a, stores_global, closes_arg, must_closes_arg, closes_ptr, mut_param, arena_mut, backing_mut, iface_cl, iface_sg Vec<uint>
+ rebound,ret_b,ret_a,stores_global,closes_arg,must_closes_arg,closes_ptr,mut_param,arena_mut,backing_mut Vec<uint>
+ close_only Vec<uint>
+ iface_effects Vec<safety_arena.IfaceEffects>
  stores, stores_a, stores_only_a, indirect, callback_args safety_store.Table; fnptr_glob, fnptr_env map.U64Map; cap_flows safety_store.CapFlows; globals safety_glob.GlobSum; self_stores safety_self_store.SelfStoreSum; intra safety_intra.IntraSum; has_any_ar bool
 
 SafetySum.stores_into(fid, dst, src uint) bool: stores.contains(fid,dst,src)
@@ -44,9 +46,8 @@ SafetySum.is_mut_owner_ptr(sm *Sema, ty uint) bool:
 
 // Reference collection recurses, but completes before another store is visited.
 struct StoreScratch: targets, refs Vec<uint>
-
 struct FlowCtx:
- scratch *StoreScratch; record, ret_ty uint
+ scratch *StoreScratch;record,ret_ty,close_mut uint
  sm *Sema; sum *SafetySum; any_m *Vec<uint>
  env_b, env_a, direct, read_stamp, pts_s, pts_d, cap_b, cap_a, cap_dir, cap_wb, cap_wa Vec<uint>
  local_flags, cap_glob Vec<byte>
@@ -214,7 +215,7 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
     if k == SK_USE && sm.is_ptr(sm.einfo[ve].ty):
      cf = sm.sinfo[sid].extra
      if cf != NO:
-      fl.close |= dm; fl.mut_p |= mb | ma
+      fl.close|=dm;fl.close_mut|=mb|ma
       if !fl.in_arena_trust && ((fl.sum.arena_mut[cf] & 1) != 0 || (sm.fns[cf].recv < fl.sum.has_ar.len && fl.sum.has_ar[sm.fns[cf].recv] != 0)): fl.ar_m |= mb
    lb = 0; la = 0
   elif k == SK_WITH:
@@ -298,7 +299,7 @@ _call_flow_in(fl *FlowCtx, id, recv, fid, ed, eival uint, slots []safety_store.F
   if (fa & 1) != 0: oa |= rmu
   if (fg & 1) != 0: fl.glob |= rmu
   if (fmp & 1) != 0 && writable!=0 && ((fc & 1) != 0 || recv==NO || !safety_flow.is_interior_target(fl, recv)):
-   fl.mut_p |= rd
+   safety_flow.call_mut(fl,fid,1,rd)
    if (rmu & ~fl.backing_m)!=0 && ((sum.backing_mut[fid]&1)!=0 || safety_field.mutates_storage(sm,recv)): fl.backing_m|=rmu
    elif (rmu&fl.record_vec)!=0 && recv!=NO && !safety_field.record_vector(sm,sm.einfo[recv].ty): fl.backing_m|=rmu&fl.record_vec
   if writable!=0 && rmb != 0 && (fl.ar_m & rmb) != rmb && !fl.in_arena_trust && ((fam & 1) != 0 || (sum.has_any_ar && (fmp & 1) != 0 && recv != NO && in_ar_place(sm, &sum.is_ar, recv))): fl.ar_m |= rmb
@@ -327,7 +328,7 @@ _call_flow_in(fl *FlowCtx, id, recv, fid, ed, eival uint, slots []safety_store.F
    if (fa & bit) != 0: oa |= au
    if (fg & bit) != 0: fl.glob |= au
    if (writable&bit)!=0 && (fmp & bit) != 0 && ((fc & bit) != 0 || !safety_flow.is_interior_ptr(fl, av)):
-    fl.mut_p |= au
+    safety_flow.call_mut(fl,fid,bit,au)
     if (au & ~fl.backing_m)!=0 && (sum.backing_mut[fid]&bit)!=0 && safety_field.transfers_storage(sm,av): fl.backing_m|=au
     elif (au&fl.record_vec)!=0 && !safety_field.record_vector(sm,sm.einfo[av].ty): fl.backing_m|=au&fl.record_vec
    if (writable&bit)!=0 && amb != 0 && (fl.ar_m & amb) != amb && !fl.in_arena_trust && ((fam & bit) != 0 || (sum.has_any_ar && (fmp & bit) != 0 && in_ar_place(sm, &sum.is_ar, av))): fl.ar_m |= amb
@@ -417,7 +418,7 @@ expr_flow(fl *FlowCtx,eid uint,place bool=false,ad bool=false,track bool=true) u
      safety_store.expand(fl, dmb | dma, vmb); safety_store.expand_a(fl, dmb | dma, vma); fl.last_a = 0; return 0
     if bid == BI_FREE && eival == 1:
      av = ctx.cargs[ed].val; mb = expr_flow(fl, av); ma = fl.last_a
-     fl.mut_p |= mb | ma; if !fl.in_arena_trust && safety_close.is_ar_bi(sm, &fl.sum.is_ar, &fl.sum.has_ar, av) { fl.ar_m |= mb }; fl.close |= direct_mask(fl, av); fl.last_a = 0; return 0
+     return safety_flow.free_input(fl,av,mb,ma)
     if bid == BI_DROP_VAL && eival == 1 && cei.r2 != NO: return _call_flow(fl, id, ctx.cargs[ed].val, cei.r2, ed, 0)
     if bid in BI_LOAD,BI_VOLATILE_LOAD,BI_CAST:
      if eival > 0 { mb = expr_flow(fl, ctx.cargs[ed].val); ma = fl.last_a; if (mb | ma) != 0 && contains_mut_ptr0(sm, sm.einfo[id].ty) { fl.mut_slots |= mb | ma }; fl.last_a = ma; return mb }

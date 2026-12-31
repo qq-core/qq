@@ -31,7 +31,7 @@ compute_closure_cap_flows(sm *Sema,out *safety_sum.SafetySum,any_m *Vec<uint>) u
   ps=0
   if cn < 63:
    ps=((if 63 < fl.store_n: fl.store[63] else: 0)|(if 63 < fl.store_an: fl.store_a[63] else: 0)) & pm
-  cm=fl.close|fl.ret_close;mc=(fl.mut_p|cm) & pm;ac=(fl.ar_m|cm) & pm
+  cm=fl.close|fl.ret_close;mc=(fl.mut_p|fl.close_mut|cm) & pm;ac=(fl.ar_m|cm) & pm
   cf=CapFlow{start=st n=cn addr_caps=fl.addr_caps & pm mut_caps=mc rebind_caps=fl.cap_mut & pm
    arena_caps=ac glob_src=fl.glob & pm param_src=ps param_to_cap=p2c}
   out.cap_flows.idx[fi]=out.cap_flows.meta.len;out.cap_flows.meta.push(cf)

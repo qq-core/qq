@@ -61,12 +61,12 @@ pkg check(sc *SCtx,st *State,f FnInfo) uses alloc mem io:
  sc.cleanups.clear()
  sc.cleanups.extend_slice(params[..])
 
-_stmt(sm *Sema,st Stmt) uint uses alloc:
+pkg plain_stmt(sm *Sema,st Stmt) uint uses alloc:
  typed.stmt(sm,st,StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO})
 
-_set(sm *Sema,flag uint,value bool) uint uses alloc:
+pkg set_flag(sm *Sema,flag uint,value bool) uint uses alloc:
  init=typed.boolean(sm,value)
- _stmt(sm,Stmt{kind=SK_ASSIGN a=flag b=AO_SET c=init})
+ plain_stmt(sm,Stmt{kind=SK_ASSIGN a=flag b=AO_SET c=init})
 
 // Use the same live flag as moves out of ret. An error exit runs the defer
 // after local cleanups. On success the caller takes over the result.
@@ -81,15 +81,15 @@ _wrap(sm *Sema,fid uint,f FnInfo,ld drop_plan.LocDrop,slot uint) uses alloc mem:
  close=typed.drop(sm,ptr,ld.cfid)
  ctx.ids.push(close)
  guard_id=drop_emit.push_if(sm,IfData{cond=flag th_s=ctx.ids.len-1 th_n=1})
- cleanup=_stmt(sm,Stmt{kind=SK_IF a=guard_id})
+ cleanup=plain_stmt(sm,Stmt{kind=SK_IF a=guard_id})
  ctx.ids.push(cleanup)
- pending=_stmt(sm,Stmt{kind=SK_DEFER a=ctx.ids.len-1 b=1})
+ pending=plain_stmt(sm,Stmt{kind=SK_DEFER a=sm.ctx.ids.len-1 b=1})
  mark=ctx.ids.len
- begin=_set(sm,flag,true)
+ begin=set_flag(sm,flag,true)
  ctx.ids.push(begin)
  ctx.ids.push(pending)
  result=drop_emit.bind_value(sm,fid,id,NO)
- finish=_set(sm,flag,false)
+ finish=set_flag(sm,flag,false)
  ctx.ids.push(finish)
  last=typed.expr_stmt(sm,result)
  ctx.ids.push(last)

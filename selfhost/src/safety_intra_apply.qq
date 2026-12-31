@@ -228,13 +228,29 @@ _check_glob_esc(sc *SCtx, fid, target, fi, ln, col uint, st const *State, writte
   origin=SourceLoc{e.file e.line e.col}
  emit_e122(sc,fi,ln,col,"call may store a reference to local data in a global (copy the referenced data or borrow global data)",origin,"reference to local data comes from here")
 
-_has_closure_ty(sm *Sema, ty uint, d uint = 0) bool:
- if ty == NO || ty >= sm.tys.len || d > 16: return false
- t = sm.tys[ty]; k = t.kind
- if k == K_CLOSURE: return true
- if k in K_PTR, K_SLICE, K_OPT, K_ARRAY: return _has_closure_ty(sm, t.a, d + 1)
- if k == K_STRUCT { si = sm.structs[t.a]; for i..si.f_n { if _has_closure_ty(sm, sm.sfields[si.f_s + i].ty, d + 1): return true }; return false }
- if k == K_ENUM { ei = sm.enums[t.a]; for i..ei.v_n { vi = sm.evars[ei.v_s + i]; for j..vi.f_n { if _has_closure_ty(sm, sm.vfields[vi.f_s + j].ty, d + 1): return true } }; return false }
+pkg has_closure_ty(sm *Sema,ty uint,erased bool=false) bool uses alloc:
+ use seen=vec.new<uint>()
+ _has_closure_ty(sm,ty,erased,&seen)
+
+_has_closure_ty(sm *Sema,ty uint,erased bool,seen *Vec<uint>) bool uses alloc:
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ k=t.kind
+ if k==K_CLOSURE: return true
+ if k==K_IFACE: return erased
+ if k in K_PTR,K_SLICE,K_OPT,K_ARRAY: return _has_closure_ty(sm,t.a,erased,seen)
+ if !(k in K_STRUCT,K_ENUM)||has_u(seen,ty): return false
+ seen.push(ty)
+ if k==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n:
+   if _has_closure_ty(sm,sm.sfields[si.f_s+i].ty,erased,seen): return true
+ else:
+  ei=sm.enums[t.a]
+  for i..ei.v_n:
+   vi=sm.evars[ei.v_s+i]
+   for j..vi.f_n:
+    if _has_closure_ty(sm,sm.vfields[vi.f_s+j].ty,erased,seen): return true
  false
 
 _vid_has_intra(v uint, st const *State) bool:
@@ -267,8 +283,8 @@ pkg apply_call(sc *SCtx, id, fid, rv, ed, eival, fi, ln, col uint, st *State) us
  if st.intra_e.len > 0:
   loc = SourceLoc{fi ln col}
   for ai..eival:
-   av = sm.ctx.cargs[ed + ai].val
-   if _has_closure_ty(sm, sm.einfo[av].ty):
+   av=sc.sm.ctx.cargs[ed+ai].val
+   if has_closure_ty(sc.sm,sc.sm.einfo[av].ty):
     use ow = safety_borrow.expr_owners(sc, av, st)
     for o in ow.b: invalidate_off(st, o, ANY_OFF, 0, ANY_OFF, true, loc)
     for o in ow.a: invalidate_off(st, o, ANY_OFF, 0, ANY_OFF, true, loc)
@@ -313,7 +329,8 @@ pkg apply_iface(sc *SCtx, id, idx, rv, ed, eival, fi, ln, col uint, st *State) u
  for ai..eival:
   pi = arg_to_param(sc.sm, id, ai)
   if si = sc.sum.intra.iface_map.get((idx << 8) | (pi + 1)) { any_sl = true; _apply_span(sc, id, sc.sm.ctx.cargs[ed + ai].val, sc.sum.intra.spans[si], fi, ln, col, st) }
- if !any_sl && (st.intra_e.len > 0 || st.intra_i.len > 0) && (idx >= sc.sum.iface_cl.len || sc.sum.iface_cl[idx] == ~0):
+ if (!any_sl&&(st.intra_e.len!=0||st.intra_i.len!=0)&&
+  (idx>=sc.sum.iface_effects.len||sc.sum.iface_effects[idx].closes==~0)):
   apply_fnptr(sc, id, ed, eival, fi, ln, col, st)
   pl = field_place(sc, rv)
   if pl.ok { use bs = vec.new<uint>(); bases(pl.vid, st, &bs); for b in bs: invalidate_off(st, b, ANY_OFF, 0, pl.elem, true, SourceLoc{fi ln col}) }

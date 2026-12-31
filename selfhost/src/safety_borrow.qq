@@ -263,6 +263,10 @@ _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
    else: for e in st.borrows {if e.src==sc.self_vid&&!e.inherited: safety_util.push_u_uniq(&out.b,e.own)}
   if owning_field_view(sc,id,sm.einfo[id].r1): collect_place_owners(sc,id,st,&out.a)
   return
+ if k==EK_IDENT&&sm.einfo[id].rk==RK_CAPTURE&&drop_capture.indirect(sm,sm.einfo[id].ty):
+  v=safety_arena.cap_vid(sc,sm.einfo[id].r1)
+  if v!=NO: safety_util.push_u_uniq(&out.b,drop_capture.borrow(sc,v))
+  return
  if k==EK_SLICE:
   bt=sm.einfo[ex.a].ty
   if sm.tys[bt].kind==K_ARRAY||sm.vec_buf_elem(bt)!=NO: collect_place_owners(sc,ex.a,st,&out.b)
@@ -360,15 +364,19 @@ expr_owners(sc *SCtx,id uint,st *State,view bool=false) OwnPair uses alloc:
  if view: collect_place_owners(sc,id,st,&out.b)
  out
 
-capture_root(sm *Sema,id uint) ?str:
+pkg capture_id(sm *Sema,id uint) uint:
  cur=id
  while cur!=NO&&cur < sm.ctx.exprs.len:
-  if sm.einfo[cur].rk==RK_CAPTURE: return sm.ctx.exprs[cur].s
+  if sm.einfo[cur].rk==RK_CAPTURE: return cur
   ex=sm.ctx.exprs[cur];k=ex.kind
   if k==EK_FIELD||k==EK_INDEX||k==EK_DEREF||k==EK_ADDROF: cur=ex.a
   elif k==EK_CAST: cur=ex.b
-  else: return none
- none
+  else: break
+ NO
+
+capture_root(sm *Sema,id uint) ?str:
+ root=capture_id(sm,id)
+ if root==NO: none else: sm.ctx.exprs[root].s
 
 // Append only fields below the most recent pointer, e.g. &q.data when q already denotes top.a.
 project_path(sc *SCtx,id,base,pid uint) uint uses alloc:

@@ -3,7 +3,7 @@ import ast.*; import tys.*; import fstr_effects
 
 struct SemaMark:
  tys, tids, strs, err_schema, structs, enums, fns, fparams, substs, caps, iimpls uint
- moved_rec, moved_calls, origins, closure_tails uint
+ moved_rec,moved_calls,origins,closure_tails,capture_flags uint
  fn_sources, fn_targets, lam_map, tup_map, mono_rep uint
  einfo, sinfo, pinfo, pbinds, if_var, elif_var, carm_var uint
  d_h_fids, d_fn_has_drop, d_loc_drops, d_fn_cfs, d_flag_acts, d_rep_acts, d_unp_drops, d_pend_drops uint
@@ -15,6 +15,7 @@ capture_mark(sm const *Sema) SemaMark:
   fns=sm.fns.len fparams=sm.fparams.len substs=sm.substs.len caps=sm.caps.len iimpls=sm.iimpls.len
   moved_rec=sm.moved.records.len moved_calls=sm.moved.calls.len
   origins=sm.origins.len closure_tails=sm.closure_tails.len
+  capture_flags=sm.erased.borrowed.capture_flags.len
   fn_sources=sm.fn_sources.len fn_targets=sm.fn_targets.len
   lam_map=sm.lam_map.len tup_map=sm.tup_map.len mono_rep=sm.mono_rep.len
   einfo=sm.einfo.len sinfo=sm.sinfo.len pinfo=sm.pinfo.len pbinds=sm.pbinds.len
@@ -65,6 +66,7 @@ DropUndo.restore(sm *Sema, mk SemaMark):
  d.loc_drops.truncate(mk.d_loc_drops); d.fn_cfs.truncate(mk.d_fn_cfs)
  d.flag_acts.truncate(mk.d_flag_acts); d.rep_acts.truncate(mk.d_rep_acts)
  d.unp_drops.truncate(mk.d_unp_drops); d.pend_drops.truncate(mk.d_pend_drops)
+ sm.erased.borrowed.capture_flags.truncate(mk.capture_flags)
  sm.einfo.truncate(mk.einfo); sm.sinfo.truncate(mk.sinfo)
  sm.pinfo.truncate(mk.pinfo); sm.pbinds.truncate(mk.pbinds)
  sm.if_var.truncate(mk.if_var); sm.if_ty.truncate(mk.if_var)
@@ -80,6 +82,7 @@ _tables_unchanged(sm const *Sema, mk SemaMark) bool:
  if sm.tys.len != mk.tys || sm.structs.len != mk.structs || sm.enums.len != mk.enums: return false
  if sm.fns.len != mk.fns || sm.fparams.len != mk.fparams || sm.substs.len != mk.substs: return false
  if sm.caps.len != mk.caps || sm.iimpls.len != mk.iimpls || sm.drops.h_fids.len != mk.d_h_fids: return false
+ if sm.erased.borrowed.capture_flags.len!=mk.capture_flags: return false
  if sm.moved.records.len != mk.moved_rec || sm.moved.calls.len != mk.moved_calls: return false
  if sm.origins.len != mk.origins || sm.closure_tails.len != mk.closure_tails: return false
  if sm.fn_sources.len != mk.fn_sources || sm.fn_targets.len != mk.fn_targets: return false
@@ -107,10 +110,8 @@ _callee_body_inspected(sm *Sema, sum *safety_sum.SafetySum, fid uint) bool uses 
  if f.recv == NO && f.par_n == 1 && sm.fparams[f.par_s].ty == T_STR:
   rt = sm.unwrap_opts(f.ret)
   if rt == T_STR || (rt < sm.tys.len && sm.tys[rt].kind == K_STRUCT && safety_util.is_escape_ty0(sm, f.ret)): return true
- if safety_pointer.single_body(sm, fid) != NO:
-  if (f.recv != NO && f.ret == T_VOID && f.par_n <= 1) || sum.ret_b[fid] != 0 || safety_field.scalar_storage(sm, f.ret): return true
- if safety_util.getter_result(sm, fid) != NO:
-  if sum.ret_b[fid] != 0 || safety_field.scalar_storage(sm, f.ret): return true
+ if f.recv!=NO&&f.ret==T_VOID&&f.par_n<=1&&safety_pointer.single_body(sm,fid)!=NO: return true
+ if safety_ptr_return.inspected_result(sm,fid,sum.ret_b[fid]): return true
  if fid < sum.intra.cand_mask.len && sum.intra.cand_mask[fid] != 0: return true
  // Guard readonly_self_call inspection for pure scalar methods called by cursor helpers.
  if f.recv != NO && sum.mut_param[fid] == 0 && f.ret != NO:
@@ -165,6 +166,7 @@ _check_fn_sum(sm *Sema, sum *safety_sum.SafetySum, any_m *Vec<uint>, indirect_cl
  for k..sn: st0[k] = fl.store[k]
  for k..san: sta[k] = fl.store_a[k]
  drop_val(&fl)
+ if res.only!=sum.close_only[fid]: return false
  ok = true
  if res.skip:
   ok = sum.ret_b[fid] == 0 && sum.ret_a[fid] == 0 && sum.stores_global[fid] == 0 && sum.closes_arg[fid] == 0 && sum.closes_ptr[fid] == 0 && sum.mut_param[fid] == 0 && sum.arena_mut[fid] == 0 && sum.backing_mut[fid] == 0 && sum.rebound[fid] == 0 && !sum.stores.has(fid) && !sum.stores_a.has(fid)

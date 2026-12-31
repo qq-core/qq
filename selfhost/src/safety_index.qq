@@ -434,7 +434,7 @@ const_rooted(sc *SCtx,id uint) bool uses alloc mem:
   elif k==EK_CALL:
    ce=sm.einfo[ex.a]
    if ce.rk==RK_METHOD&&ce.r2==0&&((sc.sum.ret_b[ce.r1]|sc.sum.ret_a[ce.r1])&1)!=0: id=ctx.exprs[ex.a].a
-   elif ce.rk==RK_IFACE_CALL: return const_rooted(sc,ctx.exprs[ex.a].a)&&safety_arena.iface_receiver(sc,ce.r1,ce.r2,true)
+   elif ce.rk==RK_IFACE_CALL: return const_rooted(sc,ctx.exprs[ex.a].a)&&safety_arena.returns_receiver(sc,ce.r1,ce.r2)
    else: return false
   elif k==EK_COALESCE: return const_rooted(sc,ex.a)||const_rooted(sc,ex.b)
   elif k==EK_IF:

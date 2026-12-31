@@ -188,11 +188,16 @@ bind_storage(sc *SCtx,st *State,vid,val uint) uses alloc:
  sm=sc.sm;ex=sm.ctx.exprs[val];ty=sm.einfo[val].ty
  if ex.kind!=EK_STRUCT||ty==NO||sm.tys[ty].kind!=K_STRUCT: return
  sid=sm.tys[ty].a;si=sm.structs[sid];mask=0
+ // A tuple of direct addresses has no hidden payload dependencies.
+ direct=ex.a==NO&&ex.c==si.f_n
  for i..ex.c:
   f=sm.ctx.lfields[ex.b+i]
   k=if f.has_name: sm.field_idx(sid,f.name) else: i
+  if direct:
+   src=sm.ctx.exprs[f.val]
+   direct=src.kind==EK_ADDROF&&sm.einfo[src.a].rk==RK_LOCAL&&!safety_util.is_escape_ty0(sm,sm.einfo[src.a].ty)
   if k<64&&k<si.f_n&&sm.sfields[si.f_s+k].ty==sm.einfo[f.val].ty&&_independent_storage(sc,st,f.val): mask|=1<<k
- if mask!=0: st.independent.push(Storage{vid mask})
+ if mask!=0||direct: st.independent.push(Storage{vid mask false direct})
 
 storage_info(st *State,vid uint) Storage:
  for i..st.independent.len {if st.independent[i].vid==vid: return st.independent[i]}
@@ -230,10 +235,11 @@ merge_storage(dst,src *State) bool:
  while i>0:
   i--;item=dst.independent[i];other=storage_info(src,item.vid)
   mask=item.mask & other.mask;isolated=item.isolated&&other.isolated
-  if mask==item.mask&&isolated==item.isolated: continue
+  direct=item.addresses&&other.addresses
+  if mask==item.mask&&isolated==item.isolated&&direct==item.addresses: continue
   changed=true
-  if mask==0: _=dst.independent.swap_remove(i)
-  else: dst.independent[i]=Storage{item.vid mask isolated}
+  if mask==0&&!direct: _=dst.independent.swap_remove(i)
+  else: dst.independent[i]=Storage{item.vid mask isolated direct}
  changed
 
 independent_receiver(sc *SCtx,st *State,id uint) bool:

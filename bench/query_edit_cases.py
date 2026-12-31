@@ -7,8 +7,36 @@ else:
     from query_client import same, session
 
 
+def check_returned_record(qq, cwd):
+    # Editing only the returned fields can change the first write in an unchanged caller.
+    main = cwd / "main.qq"
+    for branch in ("if t: return", "t else return"):
+        good = f"""struct Leaf: n uint
+Leaf.close(): _ = n
+struct Pair: a,b *uint
+pick(x,y *Leaf,t bool) Pair:
+ {branch} Pair{{b=&y.n,a=&x.n}}
+ Pair{{a=&x.n,b=&y.n}}
+trial(t bool):
+ x Leaf
+ y Leaf
+ pair=pick(&x,&y,t)
+ *pair.a=7
+"""
+        swapped = good.replace("a=&x.n,b=&y.n", "a=&y.n,b=&x.n")
+        main.write_text(good)
+        with session(qq, cwd, main.name) as query:
+            for edit, codes in ((None, []), (swapped, ["E123"]), (None, ["E123"]), (good, []), (swapped, ["E123"])):
+                if edit is not None:
+                    main.write_text(edit)
+                live, cold = query("c"), query("c", True)
+                if live != cold or cold["ok"] != (not codes) or [e["code"] for e in cold.get("errors", [])] != codes:
+                    raise AssertionError((branch, codes, live, cold))
+
+
 def check_incremental_adversarial(qq, cwd):
     """Adversarial stale-cache torture suite (a)-(k) verifying byte-identical JSON vs fresh qq."""
+    check_returned_record(qq, cwd)
     main = cwd / "main.qq"
     dep = cwd / "dep.qq"
 

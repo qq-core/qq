@@ -51,7 +51,6 @@ check_temp(sc *SCtx,st *State,id uint,ty uint=NO,consumes bool=false) uses alloc
  owners=safety_names.Borrowed{first=NO}
  for v in own.b: if owners.add_live(st,v): break
  owners.report(sc,id,ex.file,ex.line,ex.col)
-
 // A fresh &local also carries the borrows inside the local. Require its
 // original binding and exact address before selecting the whole owner.
 close_pointee(sc *SCtx,st *State,id uint) uint:
@@ -81,7 +80,6 @@ close_aliases(sc *SCtx,st *State,vid,tt,cid,fi,ln,col uint,kd str,owner uint) bo
    _close_alias(sc,st,vid,tt,b.own,cid,fi,ln,col,kd)
    any=true
  any
-
 _is_elem_ct(sm *Sema,ty uint) bool:
  if ty==NO||ty>=sm.tys.len: return false
  if sm.tys[ty].kind==K_SLICE||sm.vec_buf_elem(ty)!=NO: return true
@@ -203,9 +201,11 @@ affect_pointers(sc *SCtx,st *State,target,cid,fi,ln,col uint,kd str) uses alloc 
      if !t.ok||!root.ok||t.path.len<root.path.len: return
      suffix=t.path[root.path.len..]
     skip=_borrower(sm,cur)
-    use unique=vec.new<PtrPath>();live=false
+    use unique=vec.new<PtrPath>();live=false;missing=false
     for r in roots:
-     v=r.base;if v==root.vid: continue
+     v=r.base
+     if v==NO {missing=true;continue}
+     if v==root.vid: continue
      ct=r.via.pid!=0&&_elem_ct_owner(sc,v)
      if (r.via.pid==0||ct)&&_reject_elem_close(sc,cid,ei.ty,v,fi,ln,col,kd,ct,false,ct): return
      dup=false
@@ -216,7 +216,7 @@ affect_pointers(sc *SCtx,st *State,target,cid,fi,ln,col uint,kd str) uses alloc 
     if unique.len==0&&root.ok:
      for b in st.borrows:
       if b.src==root.vid&&b.own!=root.vid&&_reject_elem_close(sc,cid,ei.ty,b.own,fi,ln,col,kd,true,true): return
-    if unique.len>1&&live:
+    if (unique.len>1||missing)&&live:
      emit_e123(sc,cid,fi,ln,col,"ambiguous cleanup target, close each owner in its own branch")
      return
     if unique.len==0&&!sc.in_trust&&indirect_slot(sm,cur):
@@ -228,7 +228,7 @@ affect_pointers(sc *SCtx,st *State,target,cid,fi,ln,col uint,kd str) uses alloc 
     return
    base=pointer_path(sm,cur).base;root=sm.einfo[base]
    via=if root.rk==RK_LOCAL: root.r1 else: NO
-   for i..roots.len: invalidate_owner(sc,st,roots[i].base,via,key,fi,ln,col)
+   for p in roots: if p.base!=NO: invalidate_owner(sc,st,p.base,via,key,fi,ln,col)
   if sm.ctx.exprs[cur].kind==EK_DEREF {cur=sm.ctx.exprs[cur].a;continue}
   if ei.rk!=RK_FIELD: return
   cur=sm.ctx.exprs[cur].a
@@ -388,6 +388,9 @@ _wrap_tail(sc *SCtx,st *State,s,n uint,through,roots *Vec<uint>) uses alloc:
  if n==0: return
  stmt=sc.sm.ctx.stmts[sc.sm.ctx.ids[s+n-1]]
  if stmt.kind==SK_EXPR: _collect_wrapper(sc,st,stmt.a,through,roots)
+pkg wrapper_targets(sc *SCtx,st *State,id uint,through *Vec<uint>) uses alloc:
+ use roots=vec.new<uint>();_collect_wrapper(sc,st,id,through,&roots)
+ for v in roots: _push_tgt(st,through,v)
 _collect_wrapper(sc *SCtx,st *State,id uint,through,roots *Vec<uint>) uses alloc:
  if id==NO: return
  sm=sc.sm;ctx=sm.ctx

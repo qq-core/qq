@@ -23,13 +23,13 @@ struct SplitFact: vid,depth uint,span SplitSpan
 struct SplitPair: a,b uint
 
 SLICE_PARAM=1 <<61;ROW_TABLE=1 <<60 // Tag incoming data separately from its descriptor.
-struct Storage: vid,mask uint,isolated bool
+struct Storage: vid,mask uint,isolated,addresses bool
 struct IndexRoot: root,field,call uint
 struct Payload: vid uint,readonly bool
 struct BEdge: src,own,field uint,inherited bool
 // Joins keep the flow owner even when reporting an earlier source arm.
 struct Invalidation: own,reported uint,mutation SourceLoc
-struct Projection: off,pid uint
+struct Projection: off,pid uint,partial bool // Unresolved choices follow the pointer through copies.
 struct Pointer: src,own,field uint,via Projection
 struct CPath: vid,pid uint,maybe bool,pin uint
 struct OwnPair: b,a Vec<uint>
@@ -362,6 +362,7 @@ lname(sc *SCtx,vid uint) str uses alloc:
   for pi..f.par_n {if pi < sc.nloc {sc.lid_name[pi].name=sc.sm.fparams[f.par_s+pi].name}}
   for ci..f.cap_n {cv=safety_arena.cap_vid(sc,ci);if cv < sc.nloc: sc.lid_name[cv].name=sc.sm.caps[f.cap_s+ci].name}
   safety_names.build(sc,f)
+ vid=safety_names.label_slot(sc,vid)
  if vid < sc.lid_name.len&&sc.lid_name[vid].name.len > 0: sc.lid_name[vid].name else: "?"
 
 with_vid(sc *SCtx,wlid uint) uint:
@@ -464,19 +465,19 @@ expr_globals(sc *SCtx,eid uint,st *State,out *Vec<uint>) uses alloc:
   if k==EK_TRUST {ea=ex.a;eb=ex.b;_tail_globals(sc,ea,eb,st,out)}
   return
 
-bind_globals(sc *SCtx,vid,val uint,st *State) uses alloc:
+bind_globals(sc *SCtx,vid,val uint,st *State,member uint=NO) uses alloc:
  if vid>=st.flags.len: return
  safety_intra.record_local(sc,vid,val,st)
  sm=sc.sm;vty=if val!=NO&&val < sm.einfo.len: sm.einfo[val].ty else: NO
- safety_index.note_const_view(sc,vid,vty)
- if vty!=NO&&sm.is_ptr(vty) {safety_field.bind_param_alias(sc,st,vid,val);safety_pointer.bind_pointers(sc,st,vid,val)}
- elif vty!=NO&&(sm.tys[vty].kind in K_STRUCT,K_ARRAY,K_SLICE,K_IFACE): safety_pointer.bind_pointers(sc,st,vid,val)
+ safety_index.note_const_view(sc,vid,if member==NO: vty else: member)
+ if vty!=NO&&sm.is_ptr(vty): safety_field.bind_param_alias(sc,st,vid,val)
+ if member==NO&&vty!=NO: safety_pointer.bind_pointers(sc,st,vid,val)
  if vty!=NO&&(st.flags[vid]&FL_PAL)!=0: safety_field.move_retained(sc,st,vid,val)
- if sm.globals.len==0||!(vty < sm.ty_flags.len&&(sm.ty_flags[vty] & 1)!=0):
+ if sc.sm.globals.len==0||!(vty < sc.sm.ty_flags.len&&(sc.sm.ty_flags[vty] & 1)!=0):
   if st.glob_alias.len > 0&&(st.flags[vid] & FL_EDGED)!=0: state_clear_edges(&st.glob_alias,vid)
   return
  if (st.glob_alias.len==0&&(st.flags[vid] & FL_EDGED)==0&&
-  val < sm.ctx.exprs.len&&sm.ctx.exprs[val].kind==EK_IDENT&&sm.einfo[val].rk!=RK_GLOBAL): return
+  val < sc.sm.ctx.exprs.len&&sc.sm.ctx.exprs[val].kind==EK_IDENT&&sc.sm.einfo[val].rk!=RK_GLOBAL): return
  gs=vec.new<uint>();expr_globals(sc,val,st,&gs)
  if st.glob_alias.len > 0&&(st.flags[vid] & FL_EDGED)!=0: state_clear_edges(&st.glob_alias,vid)
  if gs.len > 0 {for i..gs.len {st.glob_alias.push(BEdge{src=vid own=gs[i]})};st.flags[vid]=st.flags[vid]|FL_EDGED}

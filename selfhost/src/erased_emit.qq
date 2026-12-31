@@ -262,6 +262,7 @@ pkg finish_callbacks(sm *Sema) uses alloc mem:
   if c=borrowed_call.contract(sm,p.ty):
    result=borrowed_call.outcome(sm,p.ty,c);sm.fns[p.thunk].ret=result
    _pack_call(sm,p.thunk,target,p.call,c)
+ drop_capture.materialize(sm)
  for i..sm.erased.borrowed.adapters.len:
   a=sm.erased.borrowed.adapters[i]
   if a.matches(sm): sm.einfo[a.id].r1=a.thunk

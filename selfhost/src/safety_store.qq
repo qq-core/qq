@@ -404,6 +404,7 @@ lambda_flow(fl *safety_sum.FlowCtx,id,bs,bn uint) uint uses alloc:
    sub.cap_glob.push(if ol < fl.local_flags.len: fl.local_flags[ol]&FROM_GLOBAL else: 0)
    if fl.in_lambda: cap_out|=cb
  _=safety_sum.stmts_flow(&sub,bs,bn,true)
+ fl.close_mut|=sub.close_mut
  fl.mut_slots|=sub.mut_slots;fl.mut_p|=sub.mut_p;fl.ar_m|=sub.ar_m;fl.backing_m|=sub.backing_m
  fl.close|=sub.close|sub.ret_close;fl.close_p|=sub.close_p;fl.glob|=sub.glob
  if sub.used_fp: fl.used_fp=true

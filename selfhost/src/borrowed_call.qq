@@ -13,12 +13,14 @@ struct Registry:
  packs Vec<Pack>
  readers Vec<Reader>
  sites Vec<Site>
+ capture_flags Vec<drop_capture.Link>
  by_site map.U64Map
  built uint
 
 Registry.clear():
  errors.clear();contracts.clear();results.clear();adapters.clear();adapter_by_site.clear();packs.clear()
  readers.clear();sites.clear();by_site.clear();built=0
+ capture_flags.clear()
 
 pkg contract(sm const *Sema,ty uint) ?erased.Contract:
  if ty==NO||!(sm.tys[ty].kind in K_FNPTR,K_CLOSURE)||!sm.tys[ty].flag: return none

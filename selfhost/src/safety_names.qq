@@ -113,6 +113,11 @@ _block(sc *SCtx,start,n uint):
    _expr(sc,st.a)
    if st.b in GK_RETURN,GK_FAIL: _expr(sc,st.c)
 
+// A copied field keeps its own identity but names the capture in diagnostics.
+pkg label_slot(sc const *SCtx,vid uint) uint:
+ for p in sc.dl.incoming: if p.owner==vid: return p.capture
+ vid
+
 build(sc *SCtx,f FnInfo):
  _items(sc,f.req_s,f.req_n)
  if f.ens_n!=0:
