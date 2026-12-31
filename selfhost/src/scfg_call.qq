@@ -416,6 +416,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       elements=local_vector_storage(sm,cfg,st,op,recv_e)||scfg_call_store.local_key_slices(sm,cfg,st,op,recv_e,ak)
       check_self_borrow(sm,cfg,st,rk,ak,true,op.span,emit,out,elements)
   if emit&&st.trust_depth==0&&(cs.glob_p!=0||cs.glob_all):
+   first=out.len
    for i..arg_n:
     if arg_s+i>=cfg.values.len||i>=ex.ival: break
     ae=sm.ctx.cargs[ex.d+i].val;pi=safety_util.arg_to_param(sm,eid,i)
@@ -431,6 +432,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       // Passing a whole record also passes references stored in its fields.
       if (d.place==ak||(sm.drops.cutover&&key_root_only(d.place)==ak))&&dep_lifetime(d)&&key_is_local_or_temp(d.target):
        emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,op.span,d.origin,op.span);break
+   for i in first..out.len: out[i].global_arg=out[i].kind==SC_DIAG_ESCAPE
   if efid<sum.close_paths.len:
    for edge in sum.close_paths[efid]:
     if edge.path==0&&slot_must_close(sum,efid,edge.slot): continue

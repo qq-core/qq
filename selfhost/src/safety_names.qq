@@ -275,9 +275,12 @@ invalidation_msg(sc *SCtx,reported uint,use_name str="",holder uint=NO,path str=
  else: "'"
  pool.join3(sp,subject," invalidated by mutation of '",pool.join2(sp,owner,end))
 
+pkg global_escape_msg(sp *pool.Pool,kind str) str uses alloc mem:
+ pool.join2(sp,kind," may store a local reference in a global (pass a value or borrow global data)")
+
 pkg global_escape(sc *SCtx,id,av,ai uint,kind str,receiver uint=NO,fallback bool=false) uses alloc mem io:
  ctx=sc.sm.ctx; e=ctx.exprs[id]; a=ctx.exprs[av]; sp=&ctx.sp
- msg=pool.join2(sp,kind," may store a local reference in a global (pass a value or borrow global data)")
+ msg=global_escape_msg(sp,kind)
  reason=pool.join3(sp,"argument ",pool.fmt_u(sp,ai+1)," borrows local data")
  origin=SourceLoc{a.file a.line a.col}
  // The receiver can already have a generic report at the call site.

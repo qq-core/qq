@@ -110,7 +110,7 @@ impl Checker<'_> {
     }
 
     pub(in super::super) fn global_escape(&mut self, sc: &mut SCtx, span: Span, arg: Span, ai: usize, kind: &str, ptr_reports: std::ops::Range<usize>) {
-        let msg = format!("{kind} may store a local reference in a global (pass a value or borrow global data)");
+        let msg = format!("{kind} {}", crate::check::view_coerce::GLOBAL_BORROW);
         let origin = crate::span::EffectOrigin {
             span: arg, reason: format!("argument {} borrows local data", ai + 1), chain: Vec::new(),
         };

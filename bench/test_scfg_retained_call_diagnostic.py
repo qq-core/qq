@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a retained view of a temporary explains the call once."""
+"""Check the diagnostic and source locations for calls that retain a reference."""
 
 import argparse
 import json
@@ -18,6 +18,7 @@ CHAIN = RECORD + "Saved.save(value str) *Saved:\n self.value=value\n self\n"
 PROBE = 'probe() uint uses alloc:\n dst=Saved{""}\n'
 READ = " dst.value.len\n"
 TEMP = 'str.buf_from("x")'
+GLOBAL = "call may store a local reference in a global (pass a value or borrow global data)"
 HINT = "cannot keep a view of a temporary owner (bind the owner first)"
 CLOSED_HELP = ("save the data before the change or rebuild the view from a live owner. "
                "Copying the view keeps the same borrow")
@@ -77,6 +78,34 @@ def cases():
     yield "bound", SAVE + PROBE + f" owner={TEMP}\n save(&dst,owner)\n" + READ, []
     yield "read_only", RECORD + f"read(v str) uint: v.len\nprobe() uint uses alloc: read({TEMP})\n", []
     yield "true_return", RECORD + f"probe() str uses alloc: {TEMP}.as_str()\n", None
+
+
+def global_cases():
+    # A call can store a reference without returning a value.
+    save = "mut saved ?*uint\nsave(x *uint) uses state: saved=x\n"
+    yield "global_alias", save + "probe() uses state:\n n=42\n q=&n\n save(q)\n", [(6, 2, 5, 4)]
+    yield "global_temporary", ('import std/str\nmut saved str=""\nsave(x str) uses state: saved=x\n'
+                               f'probe() uses alloc state: save({TEMP}.as_str())\n'), [(4, 27, 4, 32)]
+    named = "mut saved ?*uint\nmut g uint=2\nsave(a,b *uint) uses state: saved=b\nprobe() uses state:\n n=1\n"
+    yield "global_named", named + " save(b=&n,a=&g)\n", [(6, 2, 6, 9)]
+    yield "global_other_slot", named + " save(b=&g,a=&n)\n", []
+
+
+def receiver_case():
+    # Both inputs can escape. The earlier receiver diagnostic already covers this call.
+    src = """struct R: x uint
+mut saved ?*uint
+mut other ?*uint
+R.save(y *uint) uses state:
+ saved=&x
+ other=y
+probe() uses state:
+ r=R{4}
+ n=5
+ r.save(&n)
+"""
+    msg = "method may store a reference to the local receiver in a global (use a global receiver or copy the data)"
+    return "global_receiver", src, [(10, 2, 10, 2)], None, msg
 
 
 def branch_cases():
@@ -140,9 +169,11 @@ def main():
     if pair[0].samefile(pair[1]):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     count = 0
-    all_cases = [(*case, None) for case in cases()] + list(branch_cases())
+    all_cases = [(*case, None, HINT) for case in cases()] + [(*case, HINT) for case in branch_cases()]
+    all_cases.extend((*case, None, GLOBAL) for case in global_cases())
+    all_cases.append(receiver_case())
     with tempfile.TemporaryDirectory(prefix="qq-retained-call-") as folder:
-        for name, text, sites, owner_line in all_cases:
+        for name, text, sites, owner_line, message in all_cases:
             path = Path(folder) / (name + ".qq")
             path.write_text(text, encoding="utf-8")
             result, data = check(pair, path, ["--json"])
@@ -155,7 +186,7 @@ def main():
                 require(len(errors) == 1 and errors[0]["code"] == "E122"
                         and "returned view" in errors[0]["msg"], (name, errors))
             else:
-                expected = [dict(level="error", code="E122", **location(path, line, col), msg=HINT,
+                expected = [dict(level="error", code="E122", **location(path, line, col), msg=message,
                                  mutation=location(path, line, 2 if name == "nested" or name.startswith(
                                      "forwarded_") else col), binding=location(path, arg_line, arg_col))
                             for line, col, arg_line, arg_col in sites]
@@ -181,7 +212,7 @@ def main():
             error_sites = [{k: v for k, v in row.items() if k not in ("timeline", "help")} for row in errors]
             require(projected == error_sites, (name, projected, error_sites))
             if owner_line is not None or name in (
-                    "nested", "chained", "chained_two_owners", "chained_multi_arg_read", "branch_argument"):
+                    "nested", "chained", "chained_two_owners", "chained_multi_arg_read", "branch_argument", "global_alias"):
                 for flags in ([], ["--compact"]):
                     result = check(pair, path, flags, help_text=CLOSED_HELP if owner_line is not None else None)
                     output = (result.stdout + result.stderr).decode()
@@ -196,7 +227,7 @@ def main():
                         require(output.count("E130") == 1 and "use of view after owner was closed" in output,
                                 (name, flags, output))
                     for line, col, arg_line, arg_col in sites:
-                        require(HINT in output and f"{line}:{col}" in output and
+                        require(message in output and f"{line}:{col}" in output and
                                 f"{arg_line}:{arg_col}" in output, (flags, output))
             count += 1
     print(f"Retained call diagnostics passed {count}/{count} paired default, shadow and cutover cases")

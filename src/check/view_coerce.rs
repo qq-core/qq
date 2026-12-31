@@ -5,6 +5,7 @@ use super::{collect::Checker, fx::NO_TY, safety_state::*, safety_sum::SafetySumm
 mod call;
 mod retaining;
 
+pub(super) const GLOBAL_BORROW: &str = "may store a local reference in a global (pass a value or borrow global data)";
 pub(super) const TEMP_VIEW: &str = "cannot keep a view of a temporary owner (bind the owner first)";
 
 impl Checker<'_> {

@@ -7,6 +7,7 @@ import tempfile
 from cases import Case
 from safety_cfg_cutover import invoke, signature
 from safety_cfg_parity import ROOT, compare, run
+from test_scfg_retained_call_diagnostic import GLOBAL
 
 SAVE = """mut saved ?*uint=none
 struct R: x uint
@@ -16,7 +17,7 @@ mut stable=R{2}
 OUTER = "struct Outer: r R\n"
 LINK = "struct Link: r *R\n"
 FACTORY = "f() uses state:\n "
-ESCAPE = "returned view escapes local or temporary storage"
+RETURN = "returned view escapes local or temporary storage"
 GROUP = "keep(p *uint) uses state: saved=p\nf(cb fn(*uint)) uses state:\n x=1; "
 LINKS = SAVE + """struct Links: left, right *uint
 mut saved_links ?Links=none
@@ -41,7 +42,7 @@ CASES = (
     ("direct_first", GROUP + "keep(&x); cb(&x)", "keep(", "&x"),
     ("callback_first", GROUP + "cb(&x); keep(&x)", "cb(", "&x"),
     ("temporary_argument", 'f(cb fn(str)) uses alloc:\n cb(str.repeat("a",1).as_str())', "cb(", "str.repeat", "import std/str\n"),
-    ("returned_local", "f() *uint { x=1; &x }", "f()", "&x"),
+    ("returned_local", "f() *uint { x=1; &x }", "f()", "&x", SAVE, False, RETURN),
     ("temporary", FACTORY + "R{2}.save()", "R{2}"),
     ("parameter", "f(r R) uses state: r.save()", "r.save"),
     ("pointer_parameter", "f(r *R) uses state: r.save()", ""),
@@ -72,7 +73,8 @@ dispatch(src Work, short bool) uses mem:
 )
 
 
-def check_case(binaries, folder, name, body, site, origin="", prelude=SAVE, ordinary_ok=None, *, selfhost=False):
+def check_case(binaries, folder, name, body, site, origin="", prelude=SAVE, ordinary_ok=None,
+               message=GLOBAL, *, selfhost=False):
     source = prelude + body + "\n"
     (folder / "main.qq").write_text(source)
     expected = [("E122", len(source.splitlines()), source.splitlines()[-1].index(site) + 1)] if site else []
@@ -95,8 +97,8 @@ def check_case(binaries, folder, name, body, site, origin="", prelude=SAVE, ordi
         if origin:
             binding = (len(source.splitlines()), source.splitlines()[-1].index(origin) + 1)
             position = rows[0]["binding"]["line"], rows[0]["binding"]["col"]
-            if (position, rows[0]["msg"]) != (binding, ESCAPE):
-                raise AssertionError((name, binary, position, binding, rows[0]["msg"], ESCAPE))
+            if (position, rows[0]["msg"]) != (binding, message):
+                raise AssertionError((name, binary, position, binding, rows[0]["msg"], message))
     compare(*pair)
     if not selfhost and diagnostics[0] != diagnostics[1]:
         raise AssertionError((name, diagnostics))

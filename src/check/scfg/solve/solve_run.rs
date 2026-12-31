@@ -29,6 +29,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
             }
         }
     }
+    if d.global_arg { return Some(format!("call {}", crate::check::view_coerce::GLOBAL_BORROW)); }
     if d.kind == DIAG_ESCAPE && d.primary == d.origin && d.primary == d.invalidation && root_kind(d.place) == SC_ROOT_LOCAL
         && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary && o.place != SC_NO && place_key(cfg, o.place) == d.place
             && call::receiver(c, *o).is_some_and(|id| matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))

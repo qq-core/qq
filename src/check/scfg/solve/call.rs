@@ -426,6 +426,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         }
     }
     if emit_it && st.trust == 0 && (cs.glob_p != 0 || cs.glob_all) {
+        let first = out.len();
         for (i, arg) in args.clone().enumerate().take(op.target as usize) {
             if !view_arg(arg) && !facts.owns(c.ty_of(arg.expr)) { continue; }
             if !sum.slot_facts(cs, arg.param.unwrap_or(i) + 1).glob_p { continue; }
@@ -437,6 +438,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 emit(out, diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, op.span));
             }
         }
+        for d in &mut out[first..] { d.global_arg = d.kind == DIAG_ESCAPE; }
     }
     close_effects::apply(c, cfg, st, sum, op, emit_it, out);
     if !before_result { argument_effects(st, out); }
