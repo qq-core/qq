@@ -158,7 +158,10 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   if ex.kind==EK_IN&&sm.einfo[ex.a].ty==T_STR: return mirv2_bridge_text.lower(b,eid,loc)
   if ex.kind==EK_BINARY&&(ex.a in BO_EQ,BO_NE)&&sm.einfo[ex.b].ty==T_STR&&sm.einfo[ex.c].ty==T_STR:
    return mirv2_bridge_text.lower(b,eid,loc)
- if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
+ if ex.kind==EK_CALL&&ei.rk==RK_NONE:
+  if ex.ival==1&&sm.einfo[ex.a].rk==RK_BUILTIN:
+   return _word(b,sm.einfo[ex.a].r1,ex.d,ei.ty,loc)
+  return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none
  if ei.rk==RK_GLOBAL: return mirv2_bridge_global.load(b,ei.r1,ty,loc)
@@ -228,3 +231,16 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
     return binary(b,BO_SUB,ty,zero,x,loc)
    none
   _: none
+
+_word(b *Builder,bid,first,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ op byte=0
+ match bid:
+  BI_POPCNT: op=ir.POPCNT
+  BI_CLZ: op=ir.CLZ
+  BI_CTZ: op=ir.CTZ
+  BI_BSWAP32,BI_BSWAP64: op=ir.BSWAP
+  _: return none
+ if ty!=(if bid==BI_BSWAP32: T_U32 else: T_U64): return none
+ arg=b.sm.ctx.cargs[first].val
+ x=mirv2_bridge_calls.coerce(b,arg,ty,loc) else: return none
+ b.m.add(ir.Inst{=op ty=scalar(ty) =x =loc})

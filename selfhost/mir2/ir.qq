@@ -9,6 +9,12 @@ const SUB byte=4
 const MUL byte=5
 /// Upper 64 bits of the exact product of two unsigned 64-bit words.
 const UMULH byte=49
+/// Count bits in one unsigned 64-bit word. CLZ and CTZ return 64 for zero.
+const POPCNT byte=50
+const CLZ byte=51
+const CTZ byte=52
+/// Reverse the bytes of an unsigned 32-bit or 64-bit word without changing its width.
+const BSWAP byte=53
 const EQ byte=6
 const NE byte=7
 const LT byte=8

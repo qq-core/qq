@@ -1,0 +1,23 @@
+import ir.*
+import types: U32,I64,U64,F64,BOOL
+import verify
+import liveness
+
+test "word operations preserve their width and read only the first operand":
+ for op in [POPCNT,CLZ,CTZ,BSWAP]:
+  for input in [U32,I64,U64,F64,BOOL]:
+   for out in [U32,I64,U64,F64,BOOL]:
+    use m=Mir{result=out}
+    b=m.start([U64,input])
+    id=m.add(Inst{=op ty=out x=1})
+    m.finish(b,Term{kind=RET value=id})
+    valid=input==out&&(input==U64||(op==BSWAP&&input==U32))
+    assert((verify.check_for(&m,[U64 as uint,input as uint],out)==none)==valid)
+    if !valid: continue
+    use life=liveness.measure(&m) else: trap()
+    assert(life[0].last==0&&life[1].last==id)
+    m.code[id].y=1
+    assert(verify.check(&m)!=none)
+    m.code[id].y=0
+    m.code[id].x=id
+    assert(verify.check(&m)!=none)

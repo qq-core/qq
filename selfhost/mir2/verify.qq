@@ -56,6 +56,8 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
    else: v.ty==VOID&&prior_type(m,b,v.y,id)==ty
   LIT: literal_bits(v.ty,v.x)&&v.y==0
   INT_CAST: v.y==0&&integer_or_bool(v.ty)&&integer_or_bool(prior_type(m,b,v.x,id))
+  POPCNT,CLZ,CTZ,BSWAP:
+   v.y==0&&(v.ty==U64||(v.op==BSWAP&&v.ty==U32))&&prior_type(m,b,v.x,id)==v.ty
   FNEG: v.y==0&&floating(v.ty)&&prior_type(m,b,v.x,id)==v.ty
   FLOAT_CAST: v.y==0&&_float_cast(prior_type(m,b,v.x,id),v.ty)
   OPT_NONE,OPT_SOME: _option(m,b,v,id,layouts)

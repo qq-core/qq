@@ -6,6 +6,21 @@ import mir2/ir
 import mir2/types
 import mir2/verify
 
+_word_main(src str) ir.Mir uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="high.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ body=ir.Mir{}
+ assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
+ assert(verify.check_body(&body,&table,sm.main_fn)==none)
+ body
+
 test "MirV2 widens both upper product operands and preserves the first across an invoke":
  src=r"word(n uint) uint!missing:
  if n==0: fail missing
@@ -16,18 +31,7 @@ main() int!missing:
  b=umulh(a,word(0xffffffffffffffff)?)
  umulh(0xffffffffffffffff,b as u32) as int
 "
- use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="high.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- use body=ir.Mir{}
- assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
- assert(verify.check_body(&body,&table,sm.main_fn)==none)
+ use body=_word_main(src)
  invoke=body.blocks[0].term
  assert(invoke.kind==ir.INVOKE)
  seen=0
@@ -142,3 +146,22 @@ main() int!missing:
   assert(body.blocks[next.no.target].term.kind==ir.JUMP)
   checked=true
  assert(checked)
+
+test "MirV2 widens word inputs before counting bits or reversing bytes":
+ src=r"get(n byte) byte!missing:
+ if n==0: fail missing
+ n
+main() int!missing:
+ a=get(43)?
+ (popcnt(bswap64(clz(a)))+ctz(bswap32(a))) as int
+"
+ use body=_word_main(src)
+ assert(body.calls.len==1&&body.blocks[0].term.kind==ir.INVOKE)
+ ops=[ir.CLZ,ir.BSWAP,ir.POPCNT,ir.BSWAP,ir.CTZ]
+ seen=0 as uint
+ for v in body.code:
+  if !(v.op in ir.CLZ,ir.CTZ,ir.POPCNT,ir.BSWAP): continue
+  assert(v.op==ops[seen]&&v.ty==(if seen==3: types.U32 else: types.U64))
+  if seen in 0,3,4: assert(body.code[v.x].op==ir.INT_CAST)
+  seen++
+ assert(seen==ops.len)
