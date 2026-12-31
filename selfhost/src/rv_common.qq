@@ -399,11 +399,18 @@ dispatch_slots(g *RGen, slots const []uint, is_ind bool, fn_slot, fx_kind, fx_id
  else: call_fn(g,fx_id)
  if extra > 0: g.a.add_imm(SP, SP, extra as int)
 
-call_close_slot(g *RGen, lo, cfid uint, is_ptr bool) uses alloc:
- cf = g.sm.fns[cfid]; hs = has_sret(g.sm, cf.ret); a0 = if hs: A1 else: A0
- if hs: fp_addr(g, A0, alloc_tmp_ty(g, cf.ret))
- if is_ptr: ld_w_fp(g, a0, lo) else: fp_addr(g, a0, lo)
- call_fn(g, cfid)
+// The receiver arrives in A0. Only an indirect result moves it to A1.
+pkg call_close_reg(g *RGen,cfid uint) uses alloc:
+ cf=g.sm.fns[cfid]
+ if fn_has_sret(g,cf.ret,cf.fallible):
+  g.a.mv(A1,A0)
+  slot=alloc_tmp_ty(g,cf.ret)
+  fp_addr(g,A0,slot)
+ call_fn(g,cfid)
+
+call_close_slot(g *RGen,lo,cfid uint,is_ptr bool) uses alloc:
+ if is_ptr: ld_w_fp(g,A0,lo) else: fp_addr(g,A0,lo)
+ call_close_reg(g,cfid)
 
 emit_cleanups(g *RGen,base uint,skip_lid uint=NO) uses alloc mem:
  i=g.clean.len
@@ -437,10 +444,11 @@ push_pending(g *RGen, eid, dst, act uint) uses alloc:
   g.clean.push(Cleanup{is_use=true is_guard=is_g lid=NO =s cfid=cf}); return
  dcf = act & ~drop_plan.TEMP_DISCARD; fal = g.sm.einfo[eid].fallible; sc = is_scalar(g.sm, ty); j_sk = NO; err_r = if g.a.rv64: A1 else: A2
  if fal { if g.a.rv64 { g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32) }; j_sk = g.a.b_fwd(BR_NE, err_r, ZERO) }
- cf_fn = g.sm.fns[dcf]; hs = has_sret(g.sm, cf_fn.ret); a0 = if hs: A1 else: A0; ps = 0
- if sc { ps = alloc_tmp_ty(g, ty); st_val_fp(g, ps, ty); fp_addr(g, a0, ps) } elif dst != 0: fp_addr(g, a0, dst) else { ps = alloc_w(g); st_w_fp(g, A0, ps); g.a.mv(a0, A0) }
- if hs: fp_addr(g, A0, alloc_tmp_ty(g, cf_fn.ret))
- call_fn(g, dcf)
+ ps=0
+ if sc {ps=alloc_tmp_ty(g,ty);st_val_fp(g,ps,ty);fp_addr(g,A0,ps)}
+ elif dst!=0: fp_addr(g,A0,dst)
+ else {ps=alloc_w(g);st_w_fp(g,A0,ps)}
+ call_close_reg(g,dcf)
  if sc: ld_val_fp(g, ps, ty) elif dst != 0: fp_addr(g, A0, dst) else: ld_w_fp(g, A0, ps)
  if fal { g.a.li(err_r, 0); g.a.patch_j_here(j_sk) }
 

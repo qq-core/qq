@@ -131,9 +131,8 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
  if bid == BI_RESET_CHILD_SIGNAL: return
  if bid == BI_DROP_VAL:
   if cty != NO:
-   cf = g.sm.fns[cty]; _ev(g, ex, 0, NO)
-   if has_sret(g.sm, cf.ret) { g.a.mv(A1, A0); fp_addr(g, A0, alloc_tmp_ty(g, cf.ret)) }
-   call_fn(g, cty)
+   _ev(g,ex,0,NO)
+   call_close_reg(g,cty)
   elif !bk_util.pure_drop(g.sm, g.sm.ctx.cargs[ex.d].val): _ev(g, ex, 0, NO)
   return
  set_err(g,bk_util.unsupported_builtin(g.sm.ctx,"riscv32-raw",ex.a,bid))

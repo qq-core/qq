@@ -1,0 +1,59 @@
+import rv_common.*
+import std/bytes: read_u32_le
+
+// Use method signatures directly so the emitter test does not depend on which
+// result types the front end permits for automatic cleanup.
+test "RV32 cleanup calls keep the receiver in A0 for register optionals":
+ use ctx=ast.ctx_new()
+ ctx.exprs.push(ast.Expr{kind=ast.EK_INT ival=32})
+ ctx.cargs.push(ast.CallArg{val=0})
+ use sm=tys.sema_new(&ctx)
+ sm.einfo.push(tys.ExprInfo{ty=tys.T_U32})
+ sm.einfo.push(tys.ExprInfo{rk=tys.RK_BUILTIN r1=tys.BI_DROP_VAL})
+ sm.einfo.push(tys.ExprInfo{ty=tys.T_VOID})
+ for inner in [tys.T_U64,tys.T_I64]:
+  ret=sm.mk_opt(inner)
+  for fallible in [false,true]:
+   fid=sm.fns.len
+   sm.fns.push(tys.FnInfo{=ret =fallible ret_lid=ast.NO})
+   sm.einfo[1].r2=fid
+   for path..3: _receiver(&sm,fid,fallible,path)
+
+_receiver(sm *tys.Sema,fid uint,indirect bool,path uint) uses alloc mem:
+ g=init_gen(sm,false,false,true,false)
+ if path==0: call_close_slot(&g,32,fid,false)
+ elif path==1: push_pending(&g,0,0,drop_plan.TEMP_DISCARD|fid)
+ else: rv32_call.emit_call(&g,2,ast.Expr{a=1},0)
+ assert(g.err.len==0&&g.a.fixups.len==1)
+ fix=g.a.fixups[0]
+ assert(fix.kind==FX_FN&&fix.a==fid)
+ // Evaluate the ADDI and MV instructions up to the call. Stores leave registers unchanged.
+ regs int[32]
+ regs[FP]=256
+ for i..fix.idx:
+  op=g.a.words[i] as uint
+  if (op&127)==0x23: continue
+  assert((op&0x707f)==0x13)
+  regs[(op>>7)&31]=regs[(op>>15)&31]+rv64_asm.imm_i(op)
+ saved=if path==1: 4 else: 0
+ expected=if path==2: 32 elif path==1: regs[FP]-4 else: regs[FP]-32
+ assert(regs[if indirect: A1 else: A0]==expected)
+ assert((g.tmax>saved)==indirect)
+ if indirect: assert(regs[A0]==regs[FP]-(g.tmax as int))
+
+test "RV32 raw entry reserves result storage only for indirect returns":
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ ret=sm.mk_opt(tys.T_U64)
+ for fallible in [false,true]:
+  fid=sm.fns.len
+  sm.fns.push(tys.FnInfo{name="produce" =ret =fallible recv=ast.NO ret_lid=ast.NO})
+  use image=rv32_gen.emit_raw_ex(&sm,fid,false,false)
+  assert(image.ok)
+  // Only an indirect call receives the new stack pointer in A0.
+  passes_sp=false
+  for i..image.code_len/4:
+   op=read_u32_le(image.data.as_str(),i*4)
+   if (op&127)==0x6f: break
+   if op==enc_i(0x13,A0,0,SP,0): passes_sp=true
+  assert(passes_sp==fallible)
