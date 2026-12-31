@@ -415,6 +415,7 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
   validate_facts.ValidationFacts{}
  }
  if ctx.errs>0: return 1
+ doc_values.prepare(&sm)
  out=Buf{}
  for mi..ctx.mods.len:
   m=ctx.mods[mi]

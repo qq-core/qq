@@ -1,0 +1,169 @@
+/// Show checked values when a caller cannot name a signature constant.
+import ast.*
+import tys: Sema,ConstInfo,T_BOOL,T_STR,T_U64,RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR
+
+_private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo uses alloc mem:
+ name=if member.len>0: member else: base
+ owner=mi
+ if member.len>0:
+  owner=sm.lookup_member_mod(mi,base,name)
+ elif !imports.has_sym(sm,mi,name,imports.PK_ASSIGN):
+  owner=imports.imported(sm,mi,name,imports.PK_ASSIGN)
+ if owner>=sm.ctx.mods.len: return none
+ m=sm.ctx.mods[owner]
+ if !pool.is_priv(name)&&!m.pkg_item(sm.ctx,name):
+  if member.len==0&&sm.exports.owner(mi,name)==owner: return none
+  scope=if member.len>0: sm.lookup_mod(mi,base) else: owner
+  if scope>=sm.ctx.mods.len||!pool.is_priv(str.path_stem(sm.ctx.mods[scope].name)): return none
+ use key=pool.LookupKey{}
+ k=key.make(owner,name)
+ if length:
+  if a=sm.const_arr_map.get(k): return ConstInfo{ty=T_U64 val=sm.const_arrs[a].len}
+ id=sm.const_map.get(k)?
+ c=sm.consts[id]
+ if !c.ready||c.ovf: return none
+ if !length: return c
+ if c.ty==T_STR: return ConstInfo{ty=T_U64 val=c.ftxt.len}
+ none
+
+// Generic contracts may have no resolved expression roles yet.
+_shadowed(ctx const *Ctx,mi,fd uint,name str) bool:
+ if fd==NO: return false
+ f=ctx.fndecls[fd]
+ for i..f.par_n {if ctx.params[f.par_s+i].name==name: return true}
+ if f.recv.len==0: return false
+ m=ctx.mods[mi]
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_STRUCT||d.name!=f.recv: continue
+  for j..d.d {if ctx.fields[d.c+j].name==name: return true}
+ false
+
+_leaf(sm const *Sema,mi,id,fd uint,length bool=false) ?ConstInfo uses alloc mem:
+ if id>=sm.ctx.exprs.len: return none
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_FIELD&&e.s=="len"&&!length: return _leaf(sm,mi,e.a,fd,true)
+ if id<sm.einfo.len&&!(sm.einfo[id].rk in RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR): return none
+ if e.kind!=EK_IDENT&&(e.kind!=EK_FIELD||sm.ctx.exprs[e.a].kind!=EK_IDENT): return none
+ base=if e.kind==EK_FIELD: sm.ctx.exprs[e.a].s else: e.s
+ c=_private(sm,mi,base,if e.kind==EK_FIELD: e.s else: "",length)?
+ if _shadowed(sm.ctx,mi,fd,base): return none
+ c
+
+_replace(sm *Sema,mi,id,fd uint) uses alloc mem:
+ with sm.ctx
+ e=exprs[id]
+ v=_leaf(sm,mi,id,fd) else return
+ neg=false
+ if v.ty==T_BOOL {e.kind=EK_BOOL;e.flag=v.val!=0}
+ elif v.ty==T_STR {e.kind=EK_STR;e.s=v.ftxt}
+ elif v.is_float:
+  text=str.strip_prefix(v.ftxt,"-")
+  neg=text.len<v.ftxt.len
+  e.kind=EK_FLOAT;e.s=text
+ elif sm.is_int(v.ty):
+  neg=sm.is_signed(v.ty)&&(v.val as int)<0
+  e.kind=EK_INT
+  e.ival=if neg: 0-v.val else: v.val
+ else:
+  ei=sm.enum_of(v.ty)
+  if ei==NO||v.val>=sm.enums[ei].v_n: return
+  e.kind=EK_DOTIDENT;e.s=sm.evars[sm.enums[ei].v_s+v.val].name
+ // Keep minus as an operator so the printer groups nested negation.
+ if neg:
+  inner=add_e(sm.ctx,e)
+  e.kind=EK_UNARY;e.a=UO_NEG;e.b=inner
+ exprs[id]=e
+
+// Walk only the expressions the declaration printer shows. A left-associated
+// chain may be much deeper than the parser stack.
+_expr(sm *Sema,mi,root uint,fd uint=NO) uses alloc mem:
+ with sm.ctx
+ if root>=exprs.len: return
+ use todo=Vec<uint>{}
+ id=root
+ while true:
+  e=exprs[id]
+  match e.kind:
+   EK_IDENT: _replace(sm,mi,id,fd)
+   EK_FIELD:
+    _replace(sm,mi,id,fd)
+    if exprs[id].kind==EK_FIELD&&exprs[e.a].kind!=EK_IDENT: todo.push(e.a)
+   EK_UNARY,EK_CAST: todo.push(e.b)
+   EK_GENERIC_REF,EK_TRY,EK_ADDROF,EK_DEREF: todo.push(e.a)
+   EK_BINARY {todo.push(e.c);todo.push(e.b)}
+   EK_INDEX,EK_SLICE,EK_COALESCE:
+    if e.kind==EK_SLICE&&e.c!=NO: todo.push(e.c)
+    if e.b!=NO: todo.push(e.b)
+    todo.push(e.a)
+   EK_CHAINED,EK_ARRAY:
+    for i..e.b: todo.push(ids[e.a+i])
+   EK_IN:
+    todo.push(e.a)
+    for i..e.c: todo.push(ids[e.b+i])
+   EK_CALL:
+    for i..sm.ctx.explicit_args(&e): todo.push(cargs[e.d+i].val)
+    if exprs[e.a].kind!=EK_IDENT: todo.push(e.a)
+   EK_STRUCT:
+    for i..e.c: todo.push(lfields[e.b+i].val)
+   _: {}
+  id=todo.pop()??NO
+  if id>=exprs.len: return
+
+_type(sm *Sema,mi,id uint) uses alloc mem:
+ with sm.ctx
+ if id>=tys.len: return
+ t=tys[id]
+ if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY:
+  _type(sm,mi,t.a)
+  if t.kind!=TE_ARRAY||!t.flag: return
+  if t.c!=0: return _expr(sm,mi,t.c-1)
+  c=if t.s2=="len": _private(sm,mi,t.s,"",true) else: _private(sm,mi,t.s,t.s2)
+  v=c else return
+  if sm.is_int(v.ty): tys[id]=TyExpr{kind=TE_ARRAY a=t.a b=v.val}
+ elif t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  for i..t.b: _type(sm,mi,ids[t.a+i])
+  if t.kind in TE_FNPTR,TE_CLOSURE: _type(sm,mi,t.c)
+
+_signature(sm *Sema,mi,start,count,ret uint) uses alloc mem:
+ for j..count:
+  p=sm.ctx.params[start+j]
+  if p.def_e!=NO: _expr(sm,mi,p.def_e)
+  _type(sm,mi,p.ty)
+ _type(sm,mi,ret)
+
+_contracts(sm *Sema,mi,rs,rn,es,en uint,fd uint=NO) uses alloc mem:
+ for j..rn: _expr(sm,mi,sm.ctx.ids[rs+j],fd)
+ for j..en: _expr(sm,mi,sm.ctx.ids[es+j],fd)
+
+// Only the doc command owns this tree. Resolve names in the declaring module
+// before rendering aliases, reexports or selected members.
+pkg prepare(sm *Sema) uses alloc mem:
+ with sm.ctx
+ for mi..mods.len:
+  m=mods[mi]
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=decls[i]
+   if !doc.pub_decl(d): continue
+   match d.kind:
+    DK_FN:
+     f=fndecls[d.a]
+     _signature(sm,mi,f.par_s,f.par_n,f.ret)
+     _contracts(sm,mi,f.req_s,f.req_n,f.ens_s,f.ens_n,d.a)
+    DK_EXTERN:
+     _signature(sm,mi,d.a,d.b,d.ty)
+     if d.val<ext_clauses.len:
+      c=ext_clauses[d.val]
+      _contracts(sm,mi,c.req_s,c.req_n,c.ens_s,c.ens_n)
+    DK_IFACE:
+     for j..d.b:
+      f=imethods[d.a+j]
+      _signature(sm,mi,f.par_s,f.par_n,f.ret)
+    DK_STRUCT:
+     for j..d.d: _type(sm,mi,fields[d.c+j].ty)
+    DK_ENUM:
+     for j..d.d:
+      v=variants[d.c+j]
+      for k..v.f_n: _type(sm,mi,fields[v.f_s+k].ty)
+    DK_CONST,DK_GLOBAL: _type(sm,mi,d.ty)
+    _: {}

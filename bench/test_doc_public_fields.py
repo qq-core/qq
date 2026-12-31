@@ -15,9 +15,8 @@ def check(qq, std, root):
             [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
-        assert result.returncode == status, (args, result)
-        if not partial:
-            assert not (result.stderr if status == 0 else result.stdout), (args, result)
+        if result.returncode != status or (not partial and (result.stderr if status == 0 else result.stdout)):
+            raise AssertionError((args, result))
         return result
 
     fd = 'std/net.TcpStream.fd'
@@ -30,6 +29,36 @@ def check(qq, std, root):
 
     sdk = root / 'std'
     sdk.mkdir()
+    (sdk / '_limits.qq').write_text('pkg const COUNT uint=5\n', encoding='utf-8')
+    (sdk / 'bounds.qq').write_text('''import std/_limits as size
+const _CAP half=2+1
+const _HALF f64=-0.5
+const KEEP uint=9
+struct Frame<T>:
+ data T[_CAP]
+ bytes byte[size.COUNT]
+ mixed byte[_CAP+KEEP]
+take(x uint=_CAP, y uint=size.COUNT, z uint=KEEP) uint req x<=_CAP+size.COUNT: x+y+z
+shadow<T>(data T, _CAP uint, f f64=-_HALF) uint req 0<=_CAP<=size.COUNT: _CAP
+read(data const []byte) uint req data.len>_CAP&&data[_CAP]!=0: data.len
+''', encoding='utf-8')
+    fields = 'data T[3], bytes byte[5], mixed byte[3 + KEEP]'
+    batch = run('doc', 'std/bounds.Frame', 'std/bounds.take', 'std/bounds.shadow',
+                'std/bounds.read', sdk=sdk).stdout
+    signatures = [
+        'struct Frame<T> {' + fields + '}',
+        'take(x uint = 3, y uint = 5, z uint = KEEP) uint req x <= (3 + 5)',
+        'shadow<T>(data T, _CAP uint, f f64 = -(-0.5)) uint req 0 <= _CAP <= 5',
+        'read(data const []byte) uint req (data.len > 3) && (data[3] != 0)',
+    ]
+    if [line for line in batch.splitlines() if line.startswith('Signature: ')] != [
+            'Signature: ' + signature for signature in signatures]:
+        raise AssertionError(batch)
+    for flags in [(), ('--compact', '--all'), ('--html',)]:
+        page = run('doc', *flags, 'std/bounds', sdk=sdk).stdout
+        if fields not in page or 'take(x = 3, y = 5, z = KEEP) uint' not in page:
+            raise AssertionError(page)
+
     (sdk / 'fields.qq').write_text('''struct Frame<T>:
  /// The payload.
  payload T

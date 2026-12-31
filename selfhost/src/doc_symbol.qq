@@ -300,6 +300,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  if wants_receivers: chk.check_into(&sm,false,false,false,0,base=&base)
  else: chk.check_into(&sm,false,false,false,0)
  if ctx.errs>0: return 1
+ doc_values.prepare(&sm)
  win=source_path.windows(&files)
  use modules=vec.with_cap<uint>(requested)
  for i..requested: modules.push(_module(&sm,sp,source_path.input(sp,files[i],win)))

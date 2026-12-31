@@ -30,6 +30,7 @@ fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true) bool uses a
  true
 
 format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_html bool) Buf uses alloc mem io:
+ doc_values.prepare(sm)
  doc_pages.format(sm,no_deps,no_std,root_files,as_html)
 
 pkg declaration_tags(sm const *tys.Sema,fd FnDecl,f *tys.FnInfo) uses alloc:
