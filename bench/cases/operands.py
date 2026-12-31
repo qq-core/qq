@@ -89,9 +89,10 @@ empty() bool: skip()==skip()
 callback(f fn(uint) uint) bool: f==0
 """),
     Case("operands_array_repeat_e010", "cap", "check", "err:E010", """f(n uint):
+ indices = [-1; 16]
  buf = [byte(0); 32]
  pair = ([byte(1); n], 2)
-""", min_count=2, must_contain=("buf byte[32]", "vec.filled<T>(n, value)"),
+""", min_count=3, must_contain=("buf byte[32]", "a int[4]", "for i..a.len: a[i]=-1", "vec.filled<T>(n, value)"),
          must_not_contain_re=r"\b(?:expected|unexpected)\b", selfhost_strict=True),
     Case("operands_fixed_array_literal_diagnostic", "cap", "check", "err:E116", """struct Rec:
  dig byte[32]

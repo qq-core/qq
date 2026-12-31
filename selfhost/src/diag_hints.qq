@@ -271,8 +271,8 @@ eat_is_none_habit(p *Parser) uint uses alloc mem io:
 missing_array_end(p *Parser,items uint) uses alloc mem io:
  if (items==1&&p.at(TK_SEMI)&&p.pos > 0&&p.toks[p.pos - 1].kind!=TK_COMMA&&
   (p.peek_kind(1) in TK_INT,TK_IDENT)&&p.peek_kind(2)==TK_RBRACK):
-  msg=pool.join2(&p.ctx.sp,"array literals list each element. Use 'buf byte[32]' for 32 zero bytes ",
-   "or 'vec.filled<T>(n, value)' for a vector of non-owning values")
+  msg=pool.join2(&p.ctx.sp,"array literals list each element. 'buf byte[32]' is zeroed. Fill 'a int[4]' ",
+   "with 'for i..a.len: a[i]=-1'. For a vector of non-owning values, use 'vec.filled<T>(n, value)'")
   p.perr(msg,"E010")
   p.pos+=2
  _=p.expect(TK_RBRACK,"`]`")
