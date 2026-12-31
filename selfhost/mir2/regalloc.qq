@@ -45,7 +45,8 @@ struct Events: save,expire uint
 struct Scan:
  file RegisterFile
  free_gp,free_fp,words uint
- // After the scan consumes a site, its row holds the links for the value defined there.
+ // Each definition links into later sites. Once consumed, a row can hold
+ // links for the value defined there without clearing the old heads.
  events Vec<Events>
  spare Vec<uint>
 
@@ -64,7 +65,6 @@ Scan.release(home Home) uses alloc:
 
 Scan.before(p *Plan,at uint) uses alloc:
  site=events[at]
- events[at]=Events{}
  link=site.save
  while link!=0:
   id=link-1
@@ -127,10 +127,9 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
   scan.words=0
   scan.spare.clear()
   for id in b.first..b.end:
-   scan.before(&p,id)
    v=m.code[id]
    if life[id].last!=id&&(v.ty!=VOID||_function_value(m,b,id,layouts)): scan.define(&p,id,life[id],floating(v.ty))
-  scan.before(&p,b.end)
+   scan.before(&p,id+1)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
  mir2_coalesce.align(m,&p,life[..])
