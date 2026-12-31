@@ -130,6 +130,26 @@ class ReportTest(unittest.TestCase):
         self.assertEqual({size: col["high"] for size, col in counts.items()},
                          {"38": 14, "43": 14, "55": 113, "82": 113})
 
+    def test_request_mix_compares_bodies_within_each_round_and_configuration(self):
+        manifest = {"arms": {name: {"binary_sha256": name} for name in ("qq", "c", "go")}}
+        cfg = dict(workers=[1], connections=[2, 4], rounds=2, profile="varied")
+        sample = metrics(*batch(139))
+        sample.update(dict.fromkeys(RSS, 1024))
+        rows = []
+        # Equal byte counts and identical totals across rounds hide swaps between two 38-byte bodies.
+        for connections in cfg["connections"]:
+            for i in range(2):
+                for name in manifest["arms"]:
+                    hits = [1] * 54
+                    shift = {"qq": 0, "c": 30, "go": -30}[name] if connections == 4 else 0
+                    if i:
+                        shift = -shift
+                    hits[0] += 50 + shift
+                    hits[4] += 50 - shift
+                    rows.append(dict(sample, id=[i, connections, 1, name], hits=hits))
+        results = list(summarize(manifest, cfg, rows))
+        self.assertEqual([row["max_unmatched_requests"] for row in results], [0, 0, 0, 30, 60, 60])
+
     def render(self, sample, masks=("1", "2")):
         hardware = dict(server_cpus=[0], load_cpus=[1, 2], siblings=["0", *masks], governors=[None] * 3,
                         model="Test CPU", kernel="test")

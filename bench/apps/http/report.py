@@ -1,8 +1,9 @@
 """Verify and summarize a completed Linux qq-http run."""
 
 import argparse
+import itertools
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -59,6 +60,21 @@ def peak_rss_consistent(checks):
     )
 
 
+def max_unmatched_requests(rows):
+    # Hit counts share the same body order within a round. Each replacement removes
+    # one surplus and fills one deficit, so half the absolute difference suffices.
+    by_round = defaultdict(list)
+    for row in rows:
+        by_round[row["id"][0]].append(row)
+    worst = Counter()
+    for batch in by_round.values():
+        for a, b in itertools.combinations(batch, 2):
+            changed = sum(abs(x - y) for x, y in zip(a["hits"], b["hits"], strict=True)) // 2
+            for name in (a["id"][-1], b["id"][-1]):
+                worst[name] = max(worst[name], changed)
+    return worst
+
+
 def varied_counts(row):
     tasks = workload("varied", row["id"][0])
     counts = Counter()
@@ -70,10 +86,14 @@ def varied_counts(row):
 def summarize(manifest, cfg, rows, *, after_first_replies=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
+            batches = [row for row in rows if row["id"][1:3] == [c, n]]
+            unmatched = max_unmatched_requests(batches)
             for name, arm in manifest["arms"].items():
-                selected = [row for row in rows if row["id"][1:] == [c, n, name]]
+                selected = [row for row in batches if row["id"][-1] == name]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
+                if len(manifest["arms"]) > 1:
+                    result["max_unmatched_requests"] = unmatched[name]
                 if cfg.get("profile") == "varied":
                     mixes = [varied_counts(row) for row in selected]
                     result["request_body_bytes"] = spread(sum(size * n for size, n in mix.items()) for mix in mixes)
@@ -165,6 +185,11 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. "
              "Each pair has its own increment. Counter probes recover each observed frequency. "
              "The random draw sequence can differ across batches.")
+    compare_mix = cfg["profile"] != "hot" and len(arms) > 1
+    if compare_mix:
+        line("For each server pair in a round, count how many request bodies would need to change to match "
+             "their frequencies. Max unmatched shows the largest count for that server across rounds and peers "
+             "with the same number of workers and connections.")
     varied = cfg["profile"] == "varied"
     if varied:
         line("The JSON varies field order, spacing and body size. "
@@ -205,7 +230,7 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
              "Parentheses give the number of qualifying batches.")
         line()
     table(["Server", "Workers", "C", "Requests/s"] + (["JSON bytes/batch"] if varied else []) +
-          [p + " µs" for p in PERCENTILES] +
+          (["Max unmatched"] if compare_mix else []) + [p + " µs" for p in PERCENTILES] +
           (["With setup / total ≥ p99.9", "p99.9 µs after first replies (n)"] if after_first_replies else []))
     for row in results:
         tail = ([f'{row["p999_with_setup"]:,} / {row["p999_requests"]:,}',
@@ -213,6 +238,7 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
                 if after_first_replies else [])
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "rps")] +
              ([fmt(row, "request_body_bytes")] if varied else []) +
+             ([f'{row["max_unmatched_requests"]:,}'] if compare_mix else []) +
              [fmt(row, p, 1) for p in PERCENTILES] + tail)
     line()
     if "window_ms" in cfg:
