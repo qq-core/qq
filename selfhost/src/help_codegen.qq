@@ -9,6 +9,7 @@ Targets
   riscv64-linux, riscv64-raw, riscv32-raw, thumbv7em-raw, wasm32, wasm32-wasi, web,
   c11, native, dylib, so, dll, staticlib
 -L dir and -l lib supply linker search paths and libraries on native, dylib, so and dll.
+On x86_64-linux and aarch64-linux, -L dir adds a search path for shared libraries named by -l lib.
 On aarch64 and x86_64-windows, -l lib names a library to import, for example -lsqlite3.
 --verify-output checks supported machine code or Wasm before writing. --receipt - writes JSON to stdout.
 thumbv7em-raw requires --freestanding and Clang with LLD.
@@ -30,6 +31,7 @@ Targets
 riscv64-linux also accepts rv64-linux. x86_64-windows also accepts x64-windows and pe and requires Windows.
 On Linux, cross-architecture runs can use QEMU from PATH. wasm32 and web use Node.js.
 -L dir and -l lib pass linker flags on native.
+On x86_64-linux and aarch64-linux, -L dir adds a search path for shared libraries named by -l lib.
 On interp, --interleave[=N] samples up to N seeded schedules. The bare flag samples up to 16.
 --strict-borrows checks pointer aliasing and provenance during each run.
 --profile supports native, x86_64-linux, aarch64-linux, riscv64-linux and aarch64 (ARM64 macOS).
