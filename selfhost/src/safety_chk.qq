@@ -446,6 +446,7 @@ check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint, zero_local bool) ui
   if fc.sm.tys[vt].kind==K_CLOSURE: closure.check_use(fc,st.c,vt,rexp,st.a)
   first=fc.sm.ctx.diags.len
   _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col,assignment=if op==AO_SET&&vt==T_I64&&rexp==T_U64: st.a else: NO)
+  if op==AO_SET&&first<fc.sm.ctx.diags.len: result_diag.array_write(fc.sm,st,vt,first)
   receiver_field_diag.hint(fc,st.a,st.file,st.line,st.col,first)
  tt
 

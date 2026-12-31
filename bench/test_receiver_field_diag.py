@@ -16,7 +16,17 @@ IMPLICIT_MISMATCH = f"{MISMATCH} ({HINT}. {LOCAL_HINT})"
 WITH_MISMATCH = f"{MISMATCH} (name 'flags' resolves to a field introduced by 'with'. {LOCAL_HINT})"
 COALESCE = "coalescing assignment '??=' requires an optional target"
 
+POINTER = """main(): return
+write(slots *uint[6], pos, x uint) uses mem:
+ slots[pos] = x
+"""
+ARRAY_MISMATCH = "type mismatch: expected 'uint[6]', got 'uint'"
+
 CASES = {
+    "pointer": POINTER,
+    "pointer_fixed": POINTER.replace("slots[pos]", "(*slots)[pos]"),
+    "past_end": POINTER.replace("[pos]", "[6]"),
+    "rows": POINTER.replace("*uint[6]", "[]uint[6]"),
     "bare_bad": """struct S: flags uint
 S.set():
  flags = "bad"
@@ -87,6 +97,10 @@ main():
 }
 
 EXPECTED = {
+    "pointer": (ARRAY_MISMATCH + " (use '(*slots)[pos]' for one element)",),
+    "pointer_fixed": (),
+    "past_end": (ARRAY_MISMATCH,),
+    "rows": (ARRAY_MISMATCH,),
     "bare_bad": (IMPLICIT_MISMATCH,),
     "bare_valid": (),
     "typed_local": (MISMATCH,),
@@ -153,6 +167,8 @@ def main():
                 selfhost.returncode, selfhost.stdout, selfhost.stderr
             ):
                 failures.append(f"{name} compact parity failed")
+            if name == "pointer" and EXPECTED[name][0] not in candidate.stdout:
+                failures.append(f"missing element hint in compact mode: {candidate.stdout}")
 
         if args.old_qqc:
             old = invoke(args.old_qqc, ["check", "--json"], Path(scratch) / "bare_bad.qq", env)

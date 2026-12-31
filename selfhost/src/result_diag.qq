@@ -85,6 +85,23 @@ _generic_signature_type(sm const *Sema,fid,id uint,function_result bool) bool:
   if mono_closure.mentions(sm.ctx,param,name)||mono_closure.mentions(sm.ctx,result,name): return true
  false
 
+pkg array_write(sm *Sema,st *Stmt,fr,first uint) uses alloc mem:
+ if sm.ctx.diags.len!=first+1||sm.ctx.diags[first].code!="E116": return
+ ex=sm.ctx.exprs[st.a]
+ if ex.kind!=EK_INDEX||ex.flag: return
+ base=sm.ctx.exprs[ex.a]
+ if base.kind!=EK_IDENT: return
+ bt=sm.einfo[ex.a].ty;it=sm.einfo[ex.b].ty
+ if bt==NO||it==NO||!sm.is_int(it)||!sm.is_ptr(bt)||sm.is_const_ptr(bt): return
+ arr=sm.tys[sm.elem_ty(bt)]
+ if arr.kind!=K_ARRAY||arr.a!=fr||arr.b==0||sm.vec_buf_elem(bt)!=NO: return
+ i=sm.ctx.exprs[ex.b]
+ if i.kind!=EK_IDENT&&(i.kind!=EK_INT||i.ival>=arr.b): return
+ use index=if i.kind==EK_IDENT: str.buf_from(i.s) else: f"{i.ival}"
+ msg=f"{sm.ctx.diags[first].msg} (use '(*{base.s})[{index.as_str()}]' for one element)"
+ saved=sm.ctx.sp.take(&msg)
+ sm.ctx.diags[first].msg=saved
+
 pkg compat_mismatch(sm *Sema,fid,id uint,at SourceLoc,msg *Buf,function_result bool) uses alloc mem io:
  inst=SourceLoc{sm.cur_inst_file sm.cur_inst_line sm.cur_inst_col}
  if inst.line!=0&&_generic_signature_type(sm,fid,id,function_result):

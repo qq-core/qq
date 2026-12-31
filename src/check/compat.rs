@@ -30,6 +30,23 @@ pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
 }
 
 impl Checker<'_> {
+    fn array_write_hint(&self, arena: &Arena, target: ExprId, from: TyId) -> Option<String> {
+        let Expr::Index { base, idx, checked: false } = *arena.get_expr(target).0 else { return None };
+        let Expr::Ident(name) = arena.get_expr(base).0 else { return None };
+        let ptr = self.expr_ty[base.0 as usize];
+        let index = self.expr_ty[idx.0 as usize];
+        if ptr == NO_TY || index == NO_TY || !self.types.is_int(index) { return None; }
+        let Ty::Ptr { inner, is_const: false } = *self.types.get(ptr) else { return None };
+        let Ty::Array { inner, len } = *self.types.get(inner) else { return None };
+        if inner != from || len == 0 || self.vec_buf_elem(ptr).is_some() { return None; }
+        let i = match arena.get_expr(idx).0 {
+            Expr::Ident(i) => Cow::Borrowed(i.as_str()),
+            Expr::Int(n) if *n < len => Cow::Owned(n.to_string()),
+            _ => return None,
+        };
+        Some(format!(" (use '(*{name})[{i}]' for one element)"))
+    }
+
     fn satisfies_iface(&mut self, arena: &Arena, sid: StructId, iid: IfaceId, receiver: TyId) -> Result<u32, String> {
         if let Some(&idx) = self.vtable_map.get(&(iid, sid)) { return Ok(idx); }
         self.ensure_iface_methods(arena, sid, iid, self.struct_spans[sid.0 as usize]);
@@ -104,7 +121,13 @@ impl Checker<'_> {
             let site = CompatSite::ZeroInitializer(arena.get_expr(*decl).1);
             self.check_resolved_expr(arena, ctx, value, (from, to), span, site);
         } else {
+            let first = self.diags.items.len();
             self.check_compat_expr(arena, ctx, value, from, to, span);
+            if self.diags.items.len() == first + 1 && self.diags.items[first].code == "E116"
+                && let Some(target) = target && let Some(hint) = self.array_write_hint(arena, target, from)
+            {
+                self.diags.items[first].msg.push_str(&hint);
+            }
         }
     }
 
