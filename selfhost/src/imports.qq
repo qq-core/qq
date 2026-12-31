@@ -98,7 +98,7 @@ visible_enum_module(sm const *Sema,from,eid uint) uint:
  en.module
 
 resolve_imp_mod(sm const *Sema, imp Import) uint uses mem:
- if imp.target!=NO: return imp.target
+ if imp.target!=NO||sm.ctx.scoped_imports: return imp.target
  sm.mod_map.get(imp.path) ?? NO
 
 _list_has(sm *Sema, head uint, tmi uint) bool:
@@ -122,7 +122,6 @@ reg_imports(sm *Sema) uses alloc mem:
  sm.glob_head.grow_fill(nm, NO); sm.has_imp.reset_zeros(nm)
  for ai..sm.ctx.package_aliases.len:
   a=sm.ctx.package_aliases[ai]
-  if a.name==sm.ctx.mods[a.target].name&&!pkg_route.locked_module(sm.ctx,a.target): continue
   sm.alias_map.set(key_mi(&sm.ctx.sp,a.from,a.name),a.target)
  for mi..nm:
   m = sm.ctx.mods[mi]
@@ -236,19 +235,31 @@ resolve_prelude(sm const *Sema, mi uint, nm str, pk uint) uint uses alloc mem:
   if t!=mi && sm.ctx.mods[t].is_std && has_sym(sm,t,nm,pk) && !hidden(sm.ctx,mi,t,nm): return t
  NO
 
+// Rank the visible spellings of a declaration together. The loader can
+// rename a peer internally when two source files have the same stem.
+_repair_alias(sm const *Sema,from,owner,i uint,name,chosen str) str uses alloc mem:
+ m=sm.ctx.mods[from]
+ alias=""
+ if i<m.imp_n:
+  imp=sm.ctx.imports[m.imp_s+i]
+  if resolve_imp_mod(sm,imp)==NO: return ""
+  alias=import_alias(imp)
+ else:
+  peer=sm.ctx.package_aliases[i-m.imp_n]
+  if peer.from!=from: return ""
+  alias=peer.name
+ if chosen.len!=0&&!str_lt(alias,chosen): return ""
+ if !tok.source_identifier(alias)||sm.lookup_member_mod(from,alias,name)!=owner: return ""
+ alias
+
 _ambiguity_qualifier(sm *Sema, mi, owner uint, name str, scope ?*chk.FnCtx) str uses alloc mem io:
  defined = sm.ctx.mods[owner].name
  if sm.lookup_member_mod(mi, defined, name) == owner && tok.source_identifier(defined):
   if !_qualifier_shadowed(sm, mi, defined, scope): return defined
- m = sm.ctx.mods[mi]
  chosen = ""
- for i..m.imp_n:
-  imp = sm.ctx.imports[m.imp_s + i]
-  if resolve_imp_mod(sm, imp) == NO: continue
-  alias = import_alias(imp)
-  if chosen.len != 0 && !str_lt(alias, chosen): continue
-  if sm.lookup_member_mod(mi, alias, name) != owner || !tok.source_identifier(alias): continue
-  if !_qualifier_shadowed(sm, mi, alias, scope): chosen = alias
+ for i..sm.ctx.mods[mi].imp_n+sm.ctx.package_aliases.len:
+  alias=_repair_alias(sm,mi,owner,i,name,chosen)
+  if alias.len!=0&&!_qualifier_shadowed(sm,mi,alias,scope): chosen=alias
  chosen
 
 // A qualified value can be parsed as a receiver, enum variant, or type property.
@@ -265,18 +276,11 @@ _qualifier_shadowed(sm *Sema, mi uint, name str, scope ?*chk.FnCtx) bool uses al
 pkg type_repair_qualifier(sm const *Sema,from,owner uint,name str) ?str uses alloc mem:
  if owner>=sm.ctx.mods.len || !tok.source_identifier(name) || hidden(sm.ctx,from,owner,name): return none
  if owner==from: return if scalar_by_name(name)==NO: "" else: none
- m=sm.ctx.mods[from]; chosen=""
- for i..m.imp_n:
-  imp=sm.ctx.imports[m.imp_s+i]
-  if resolve_imp_mod(sm,imp)==NO: continue
-  alias=import_alias(imp)
-  if chosen.len>0 && !str_lt(alias,chosen): continue
-  if tok.source_identifier(alias) && sm.lookup_member_mod(from,alias,name)==owner: chosen=alias
- if chosen.len>0: return chosen
- // A peer may have an internal name when two files share a stem.
- for a in sm.ctx.package_aliases:
-  if a.from!=from||chosen.len>0&&!str_lt(a.name,chosen): continue
-  if tok.source_identifier(a.name)&&sm.lookup_member_mod(from,a.name,name)==owner: chosen=a.name
+ m=sm.ctx.mods[from]
+ chosen=""
+ for i..m.imp_n+sm.ctx.package_aliases.len:
+  alias=_repair_alias(sm,from,owner,i,name,chosen)
+  if alias.len!=0: chosen=alias
  if chosen.len>0: return chosen
  // A new prelude request can change which module owns an existing name.
  bit=prs.prelude_bit(name)

@@ -218,6 +218,14 @@ main() uses alloc:
          "import user/std_str as a\nimport user/std_vec as b\nf(x *Buf,y *Vec<uint>) uint: a.size(x)+b.size(y)\n",
          extra_files=(("user/std_str.qq", "size(x *Buf) uint: x.len\n"),
                       ("user/std_vec.qq", "size(x *Vec<uint>) uint: x.len\n")), selfhost_strict=True),
+    Case("fstr_sdk_collision", "cap", "check", "err:E108",
+         'import other/str as helper\nimport std/nested/str as nested\nf(n uint) uses alloc: _=f"{n:d}"\n',
+         extra_files=(("qq.toml", 'name = "tiny"\nstd = "std"\n'),
+                      ("src/other/str.qq", "struct Buf: n uint\nbuf_with_cap(n uint) Buf: Buf{}\n"),
+                      ("std/nested/str.qq", "struct Other: n uint\n"),
+                      ("std/str.qq", "struct Buf: n uint\n")),
+         src_rel="src/main.qq", clear_qq_std=True, selfhost_strict=True,
+         must_contain=("str.buf_with_cap(uint) Buf",)),
     # A package boundary is independent of a file's module name or local alias.
     *[
         Case("pkg_" + label, "cap", "check", verdict, src + "\n",

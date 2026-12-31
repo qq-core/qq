@@ -33,12 +33,16 @@ def check(qq, root):
         'facade': 'pub import left: count\npub import right: count\n',
     }.items():
         (root / f'{name}.qq').write_text(text)
+    (root / 'sub').mkdir()
+    (root / 'sub' / 'helper.qq').write_text(OTHER)
     main = root / 'main.qq'
     uri = main.as_uri()
     direct = {'count': 'Count the input.', 'count_unlisted': None, 'count_package': None}
     exported = {'count': 'Count the input.'}
     cases = (
         ('import leaf.*', 'coun', direct),
+        ('import sub/helper as api', 'api.coun(', {'count': 'Count a different input.'}),
+        ('import sub/helper as api', 'helper.coun(', {}),
         ('import leaf.*', 'coun(', direct),
         ('import facade.*', 'coun(', exported),
         ('import facade: count', 'coun(', exported),

@@ -17,6 +17,11 @@ PRIVATE = "struct _Row: n uint\nread() uint!bad(_Row): fail bad(_Row{1})\n"
 
 CASES = (
     (
+        "peer_and_alias", {"a.qq": DECL},
+        "import a as z\nf(x a.Row) uint!gone: fail bad(z.Row{1})\n",
+        "|bad(a.Row)",
+    ),
+    (
         "scoped",
         {"data/shapes.qq": DECL},
         "import data/shapes as _api\nstruct Row: n bool\nf() uint!gone: fail bad(_api.Row{1})\n",
@@ -146,7 +151,7 @@ SELFHOST = (
             "d/Left.qq": "other() uint: 1\n", "Left.qq": DECL,
             "api.qq": "import Left as d\nrow() d.Row: d.Row{1}\n",
         },
-        "import d/Left as rival\nimport api\ng() uint: Left.other()\nf() uint!gone: fail bad(api.row())\n", None,
+        "import d/Left\nimport api\ng() uint: Left.other()\nf() uint!gone: fail bad(api.row())\n", None,
     ),
     (
         "prelude_order",
@@ -156,7 +161,8 @@ SELFHOST = (
             "sub/d_vec.qq": "other() uint: 1\n",
             "api.qq": "make() Vec<uint> uses alloc: vec.new<uint>()\n",
         },
-        "import project\nimport api\ng() uint: d_vec.other()\nf() uint!gone uses alloc: fail bad(api.make())\n",
+        "import project\nimport api\nimport sub/d_vec\ng() uint: d_vec.other()\n"
+        "f() uint!gone uses alloc: fail bad(api.make())\n",
         None,
     ),
     ("prelude", {}, "f(x Vec<uint>) uint!gone uses alloc: fail bad(x)\n", "|bad(Vec<uint>)"),

@@ -1,5 +1,5 @@
 /// Propose checked x86-64 bodies. Function folding decides whether to keep the replacement layout.
-import mir/mir_flow;import mir/mir_native
+import mir/mir_flow;import mir/mir_native;import mir/mir_x64
 import verify_x64_decode;import mir_x64_emit;import mir_x64_pack;import x64_asm.*
 
 _wasm(t str) bool: t in "wasm32","wasm32-wasi"

@@ -120,6 +120,43 @@ def field_signatures(compilers, cwd):
                 assert "struct Batch {a api.Row, b leaf.Row, rows api.Row[api.N], flags byte[api.N + 1]}" in texts[0], texts
 
 
+def peer_scope(compilers, cwd):
+    for folder, value in (("a", 3), ("b", 7)):
+        (cwd / folder).mkdir(parents=True)
+        write(cwd, folder + "/leaf", f"size() uint: {value}\n")
+    a, b = "import a/leaf as left\n", "import b/leaf as right\n"
+    for imports in (a + b, b + a):
+        # Neither the first file's stem nor a generated collision name is an import.
+        for source in ("import leaf\nmain() uint: 0\n", "main() uint: leaf.size()\n",
+                       "main() uint: a_leaf.size()\n", "main() uint: b_leaf.size()\n"):
+            write(cwd, "main", imports + source)
+            for exe in compilers:
+                result = json.loads(run(exe, cwd, "check", "--json", status=1))
+                if [(e["code"], e["line"]) for e in result["errors"]] != [("E108", 3)]:
+                    raise AssertionError((exe, imports, source, result))
+        write(cwd, "main", imports + "main() uint: 10*left.size()+right.size()\n")
+        for exe in compilers:
+            run(exe, cwd, "run", "-t", "interp", status=37)
+
+    # One module keeps its own leaf while the root gains and loses a peer.
+    write(cwd, "a/api", "read() uint: leaf.size()\n")
+    write(cwd, "main", "import a/api\nmain() uint: 10*api.read()+leaf.size()\n")
+    with session(compilers[1], cwd, "main.qq") as query:
+        for present in (False, True, False):
+            if present:
+                write(cwd, "leaf", "size() uint: 9\n")
+            else:
+                (cwd / "leaf.qq").unlink(missing_ok=True)
+            live = query("c")
+            if live != query("c", fresh=True) or live["ok"] != present:
+                raise AssertionError((present, live))
+            for exe in compilers:
+                if present:
+                    run(exe, cwd, "run", "-t", "interp", status=39)
+                elif json.loads(run(exe, cwd, "check", "--json", status=1)) != live:
+                    raise AssertionError((exe, live))
+
+
 def ambiguity_hints(compilers, cwd):
     for module, value in (("a/leaf", 3), ("b/leaf", 7), ("other", 11)):
         (cwd / module).parent.mkdir(parents=True, exist_ok=True)
@@ -131,8 +168,8 @@ def ambiguity_hints(compilers, cwd):
         ordered = f"import a/leaf{suffix}\nimport relay{suffix}\nimport b/leaf{suffix}\nimport other{suffix}\n"
         for imports, qualifiers in (
             (shadowed + "import a/leaf as left\nimport b/leaf as left\n", ()),
-            (shadowed + "import a/leaf as left\n", (("b_leaf", 7), ("left", 3))),
-            (ordered + "import relay as zed\nimport relay as ace\n", (("ace", 3), ("b_leaf", 7))),
+            (shadowed + "import a/leaf as left\n", (("leaf", 7), ("left", 3))),
+            (ordered + "import relay as zed\nimport relay as ace\n", (("ace", 3), ("leaf", 7))),
         ):
             forms = [f"{alias}.clash" for alias, _ in qualifiers]
             hint = f"qualify as '{forms[0]}' or '{forms[1]}'" if forms else "use separate import aliases to qualify it"
@@ -151,6 +188,22 @@ def ambiguity_hints(compilers, cwd):
 
     shadowed_qualifier_hints(compilers, cwd)
 
+    # Loading a/leaf first gives b/leaf an internal name. The peer is still
+    # available as leaf, even when a local hides the reexporting module.
+    write(cwd, "b/alpha", "clash() uint: 11\n")
+    write(cwd, "b/bridge", "pub import leaf: clash\n")
+    write(cwd, "main", "import a/leaf as first\nimport b/app\nmain() uint: app.get()+first.clash()\n")
+    base = "import alpha: clash\nimport bridge: clash\nget() uint:\n bridge=1\n _=leaf.clash()\n"
+    for exe in compilers:
+        write(cwd, "b/app", base + " clash()\n")
+        result = json.loads(run(exe, cwd, "check", "--json", status=1))
+        hint = prefix + "qualify as 'alpha.clash' or 'leaf.clash'"
+        if [(e["code"], e["msg"]) for e in result["errors"]] != [("E118", hint)]:
+            raise AssertionError((exe, result))
+        for alias, value in (("alpha", 11), ("leaf", 7)):
+            write(cwd, "b/app", base + f" {alias}.clash()\n")
+            run(exe, cwd, "run", "-t", "interp", status=value + 3)
+
 
 def shadowed_qualifier_hints(compilers, cwd):
     cases = (
@@ -162,7 +215,7 @@ def shadowed_qualifier_hints(compilers, cwd):
     for alias, name, body in cases:
         for extra in ("", "import a/leaf as values\n"):
             imports = f"import a/leaf.*\nimport b/leaf.*\nimport a/leaf as {alias}\n" + extra
-            forms = (f"b_leaf.{name}", f"values.{name}")
+            forms = (f"leaf.{name}", f"values.{name}")
             hint = (f"qualify as '{forms[0]}' or '{forms[1]}'" if extra
                     else "use separate import aliases to qualify it")
             lead = imports + body.split("@")[0]
@@ -262,6 +315,7 @@ def check(compilers, cwd):
             if not exported:
                 assert [e["code"] for e in live["errors"]] == ["E108"], live
 
+    peer_scope(compilers, cwd / "peers")
     ambiguity_hints(compilers, cwd / "ambiguous")
     enum_alias_lookup(compilers, cwd / "enum_alias")
 

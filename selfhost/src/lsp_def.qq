@@ -304,7 +304,7 @@ Search._expression(sm *Sema,root,i uint):
      ctx=sm.ctx
      record(ctx,fi,ctx.exprs[callee].s,loc)
   ctx=sm.ctx
-  if ctx.errs>0&&sm.mod_map.len==0&&callee<ctx.exprs.len:
+  if ctx.errs>0&&sm.import_syms.first.len==0&&callee<ctx.exprs.len:
    cal=ctx.exprs[callee]
    if cal.kind==EK_IDENT&&wants(cal.s)&&!lsp_complete.shadowed(sm,root,callee,cal.s):
     if loc=_decl(sm,root,root,cal.s,imports.PK_CALLABLE): record(ctx,fi,cal.s,loc)

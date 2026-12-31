@@ -345,7 +345,7 @@ shadowed(sm const *Sema,root,key uint,name str) bool uses alloc mem:
 
 // A parse error may leave loaded modules available before registration.
 _loaded(sm const *Sema,name str) uint:
- if sm.mod_map.len!=0: return NO
+ if sm.ctx.scoped_imports||sm.import_syms.first.len!=0: return NO
  target=NO
  for i..sm.ctx.mods.len:
   if sm.ctx.mods[i].name!=name||pkg_route.locked_module(sm.ctx,i): continue
@@ -371,7 +371,7 @@ qualifier(sm const *Sema,root,key uint) uint uses alloc mem:
  // A sibling module can be referenced without an explicit import.
  if target==NO:
   target=sm.lookup_mod(root,base.s)
-  if target==NO && sm.mod_map.len==0:
+  if target==NO&&sm.import_syms.first.len==0:
    for a in ctx.package_aliases:
     if a.from==root && a.name==base.s { target=a.target; break }
    if target==NO: target=_loaded(sm,base.s)

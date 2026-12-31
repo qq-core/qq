@@ -365,6 +365,7 @@ struct Ctx:
  silent, quiet, sdk_hint, editor_single_file, has_fail_payload, has_payload_type, has_callable_type, capture_error_aliases bool
  editor_roots Vec<EditorRoot>, error_alias_sites Vec<err_syntax.AliasSite>
  grants Vec<pkg_policy.Grant>
+ scoped_imports bool // File loading resolved imports and implicit peers for each source.
  package_aliases Vec<pkg_route.Alias>, package_alias_pool pool.Pool, package_modules Vec<bool>
 
 // These rewrites preserve expression text and source spans. Extend the

@@ -85,26 +85,33 @@ impl Checker<'_> {
     pub(super) fn register_modules(&mut self, modules: &mut [Module]) {
         for (mi, m) in modules.iter().enumerate() {
             // Locked modules enter a source's namespace through the loader's resolved bindings.
-            if self.sm.files.get(m.file.0 as usize).is_some_and(|f| f.locked_package) { continue; }
-            self.mod_names.insert(m.name.clone(), mi);
-            match self.std_source(m) {
+            let file = self.sm.files.get(m.file.0 as usize);
+            if file.is_some_and(|f| f.locked_package) { continue; }
+            // Only in-memory programs use bare module names. Lowering uses SDK paths.
+            if !file.is_some_and(|f| f.scoped_imports) { self.mod_names.insert(m.name.clone(), mi); }
+            let sdk = self.std_source(m).or_else(|| {
+                let f = file?;
+                (f.in_sdk && f.sdk_name.as_deref() == Some("std/str.qq")).then_some("str")
+            });
+            match sdk {
                 Some("str") => { self.mod_names.insert("std/str".into(), mi); }
                 Some("vec") => { self.mod_names.insert("std/vec".into(), mi); }
                 _ => {}
             }
         }
         for alias in &self.sm.package_aliases {
-            if self.mod_names.get(&alias.name) != Some(&alias.target) {
-                self.mod_aliases[alias.from].insert(alias.name.clone(), alias.target);
-            }
+            self.mod_aliases[alias.from].insert(alias.name.clone(), alias.target);
         }
         for (mi, m) in modules.iter_mut().enumerate() {
+            let scoped = self.sm.files.get(m.file.0 as usize).is_some_and(|f| f.scoped_imports);
             for imp in &mut m.imports {
                 let last = imp.path.rsplit('/').next().unwrap_or(&imp.path);
                 let stem = last.strip_suffix(".qq").unwrap_or(last);
                 let alias = imp.alias.as_deref().unwrap_or(stem);
                 // In-memory modules can be supplied by name, never by an unrelated path's stem.
-                if imp.target.is_none() { imp.target = self.mod_names.get(&imp.path).copied(); }
+                if imp.target.is_none() && !scoped {
+                    imp.target = self.mod_names.get(&imp.path).copied();
+                }
                 let Some(tmi) = imp.target else {
                     let msg = self.unknown_module(&imp.path);
                     self.diags.error("E108", imp.span, msg);

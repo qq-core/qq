@@ -175,6 +175,10 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
             Some("vec.qq") => Some("std/vec"),
             _ => None,
         };
+        // F-string lowering needs the exact fallback file even without JSON labels.
+        let sdk_name = sdk_name.or_else(|| {
+            (!is_std && prelude == Some("std/str")).then(|| "std/str.qq".into())
+        });
         let mi = *seen_paths.entry(canon).or_insert(modules.len());
         if let Some(binding) = from { binding.apply(&mut modules, &mut sm.package_aliases, mi); }
         if sharing && literal && (in_sdk || mi != modules.len()) { return Err((sm, diags)); }
@@ -220,8 +224,10 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
         let label = search.labels.source_name(&path, literal, local_labels, terminal_local);
         if json && !in_sdk && label.starts_with("std/") { search.labels.local_std.push(sm.files.len()); }
         let fid = sm.add(label, Some(path.clone()), src);
-        sm.files[fid.0 as usize].in_sdk = in_sdk;
-        sm.files[fid.0 as usize].locked_package = owner.is_some();
+        let file = &mut sm.files[fid.0 as usize];
+        file.in_sdk = in_sdk;
+        file.scoped_imports = true;
+        file.locked_package = owner.is_some();
         if in_sdk && !is_std {
             let missing = match prelude {
                 Some("std/vec") => Some("unknown generic type 'Vec'"),
@@ -308,9 +314,6 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
     if modules.iter().any(|m| m.has_pkg) {
         assign_origins(&mut modules, &sm, std_canon.as_deref(), &origins, &search.packages);
     }
-    sm.package_aliases.retain(|a| {
-        sm.files[modules[a.target].file.0 as usize].locked_package || a.name != modules[a.target].name
-    });
     sm.sdk_dir = std_canon;
     let prog = Program { arena, modules };
     // A recovered syntax tree can produce spurious type errors and conflicting edits.

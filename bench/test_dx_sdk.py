@@ -294,6 +294,29 @@ def check_modules(qq, qqc, work):
     require([m["m"] for m in query(qq, "map", "--json", "--no-std", "app.qq")["mods"]] == ["app", "units", "local"])
     doc = query(qq, "doc", "--no-std", "app.qq", text=True)
     require("# units" in doc and "# local" in doc and "# mathlib" not in doc, doc)
+    check_sdk_cache(qq, qqc, work / "manifest")
+
+
+def check_sdk_cache(qq, qqc, work):
+    # Only the manifest changes. Both resolutions load the same two files.
+    (work / "src/std").mkdir(parents=True)
+    (work / "empty_std").mkdir()
+    (work / "src/std/str.qq").write_text(
+        "struct Buf: n uint\nbuf_with_cap(n uint) Buf: Buf{}\nBuf.push(s str): _=s\n", encoding="utf-8")
+    (work / "src/main.qq").write_text(
+        'import std/str as helper\nf(s str) uses alloc: _=f"{s}"\n', encoding="utf-8")
+    for i, exe in enumerate(filter(None, (qq, qqc))):
+        cache = work / f"cache{i}"
+        settings = dict(os.environ, QQ_CACHE_DIR=str(cache), QQ_NO_CACHE="0")
+        settings.pop("QQ_STD", None)
+        for std, errors in (("src/std", []), ("empty_std", ["E108"]), ("src/std", [])):
+            (work / "qq.toml").write_text(f'name="demo"\nstd="{std}"\n', encoding="utf-8")
+            for flags in ([], ["--no-cache"]):
+                p = subprocess.run([exe, "check", "--json", *flags, "src/main.qq"], cwd=work, env=settings,
+                                   capture_output=True, timeout=20)
+                report = json.loads(p.stdout)
+                require(p.returncode == int(bool(errors)) and not p.stderr, (exe, std, p))
+                require([e["code"] for e in report.get("errors", [])] == errors, (exe, std, flags, report))
 
 
 def check_serve_reparse(qq, work):

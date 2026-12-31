@@ -99,15 +99,10 @@ Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,
  elif from!=ast.NO&&ir.st==load.ST_OK:
   peers.push(Peer{=from selected=ir.selected path=ir.item.canon name=sp.dup(selector)})
 
-// Keep the selectors already used by the caller for typed error repairs.
-_keep_alias(ctx const *ast.Ctx,b Peer,target uint) bool:
- target!=ast.NO&&(ctx.has_fail_payload||ctx.has_payload_type||locked_module(ctx,target)||ctx.mods[target].name!=b.name)
-
 pkg Retries.same_aliases(ctx const *ast.Ctx,seen const *map.StrMap) bool:
  i=0
  for b in peers:
-  target=seen.get(b.path) ??ast.NO
-  if _keep_alias(ctx,b,target):
+  if target=seen.get(b.path):
    if i>=ctx.package_aliases.len: return false
    a=ctx.package_aliases[i]
    if a.from!=b.from||a.target!=target||a.name!=b.name: return false
@@ -120,6 +115,7 @@ pkg clear_aliases(ctx *ast.Ctx) uses alloc mem:
  query_cache.rewind_checked(&ctx.package_alias_pool,PoolMark{})
 
 pkg clear_namespace(ctx *ast.Ctx) uses alloc mem:
+ ctx.scoped_imports=false
  ctx.package_modules.clear()
  clear_aliases(ctx)
 
@@ -146,8 +142,7 @@ Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan
  if same_aliases(ctx,seen): return
  clear_aliases(ctx)
  for b in peers:
-  target=seen.get(b.path) ??ast.NO
-  if _keep_alias(ctx,b,target):
+  if target=seen.get(b.path):
    ctx.package_aliases.push(Alias{from=b.from =target name=ctx.package_alias_pool.dup(b.name)})
  plan.changed=true
 
@@ -208,6 +203,7 @@ pkg Retries.finish(ctx *ast.Ctx,sc *load.Scope,plan *query_cache.Plan,count uint
  if !ok: restore(ctx,sc)
  if ok&&sc.err.len==0&&count<plan.edges.len: plan.rewind(ctx,count)
  // Editor requests can inspect the parsed prefix after a load error.
+ ctx.scoped_imports=true
  _bind_modules(ctx,plan)
  if sc.err.len>0: return load.load_error(ctx,sc.err.as_str())
  if !ok {clear_aliases(ctx);return false}

@@ -4,14 +4,14 @@ import ast.*;import pool.*;import tys.*
 reg_mods(sm *Sema) uses alloc mem:
  sm.import_syms.prepare(sm.ctx.mods.len)
  for mi..sm.ctx.mods.len:
-  // Locked modules have resolved bindings in each source that uses them.
+  // Only in-memory programs use bare module names. Lowering uses SDK paths.
   if pkg_route.locked_module(sm.ctx,mi): continue
-  name=sm.ctx.mods[mi].name
-  sm.mod_map.set(name,mi)
-  if !sm.ctx.mods[mi].is_std: continue
-  sdk=sm.ctx.files[sm.ctx.mods[mi].file].sdk_name
-  if sdk=="std/str.qq"||(sdk.len==0&&name in "str","std_str"): sm.mod_map.set("std/str",mi)
-  if sdk=="std/vec.qq"||(sdk.len==0&&name in "vec","std_vec"): sm.mod_map.set("std/vec",mi)
+  m=sm.ctx.mods[mi]
+  if !sm.ctx.scoped_imports: sm.mod_map.set(m.name,mi)
+  if !m.is_std&&!m.sdk_fallback: continue
+  sdk=sm.ctx.files[m.file].sdk_name
+  if sdk=="std/str.qq"||(m.is_std&&sdk.len==0&&m.name in "str","std_str"): sm.mod_map.set("std/str",mi)
+  if m.is_std&&(sdk=="std/vec.qq"||(sdk.len==0&&m.name in "vec","std_vec")): sm.mod_map.set("std/vec",mi)
  imports.reg_imports(sm)
 
 // These tables only track membership. A second insertion leaves the size unchanged.
