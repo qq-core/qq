@@ -57,6 +57,21 @@ run(p *sync.Pool) uses alloc sync state:
  s.spawn(task) !thread: return
  other=move || { Result{2} }
  _=par.pool_spawn(p,other)""", "err:E134", min_count=2, must_contain=("uses state",)),
+    _check("scope_method_names", _BOUND + """struct Job: topic str
+work(j Job): _=j
+run(s *par.Scope,h Handle,j Job) uses alloc sync:
+ s.go(work,j) !thread: return
+ task=move || { _=h.raw }
+ s.spawn(task) !thread: return""", "err:E134", min_count=2,
+           must_contain=("'par.Scope.go' requires a Send argument, got 'Job'. Field 'topic' has type 'str'.",
+                         "'par.Scope.spawn' requires a Send closure, capture 'h' has type 'Handle'")),
+    _check("scope_method_state", """mut count uint
+work(j uint) uses state: count+=j
+run(s *par.Scope) uses alloc sync state:
+ s.go(work,1 as uint) !thread: return
+ _=par.go_void(work,1 as uint) !thread: return""", "err:E134", min_count=2,
+           must_contain=("'par.Scope.go' worker cannot access mutable global state",
+                         "'par.go_void' worker cannot access mutable global state")),
     _check("worker_local_result", _BOUND + """run() uses alloc sync:
  task=move || { Handle{_thread=os.ThreadBound{}} }
  s=par.scope()

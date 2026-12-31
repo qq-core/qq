@@ -102,11 +102,11 @@ impl Checker<'_> {
             .is_some_and(|f| f.params.is_empty() && f.effects.iter().any(|e| e == "state"))
     }
 
-    fn par_worker_state_error(&self, func: FnId, name: &str, call: Option<(ExprId, &[CallArg])>) -> Option<String> {
+    fn par_worker_state_error(&self, sig: &FnSig, owner: &str, name: &str,
+        call: Option<(ExprId, &[CallArg])>) -> Option<String> {
         if self.globals.is_empty() || !matches!(name, "go" | "go_void" | "pool_submit" | "for_each" | "map" | "reduce" | "join" | "join2") {
             return None;
         }
-        let sig = &self.fns[func.0 as usize];
         let bad = if let Some((cid, args)) = call {
             let ord = self.call_arg_order.get(&cid);
             args.iter().enumerate().any(|(ai, a)| {
@@ -121,7 +121,7 @@ impl Checker<'_> {
         } else {
             sig.params.iter().any(|&(_, pt, _)| matches!(self.types.get(pt), Ty::FnPtr { .. }) && self.fnptr_uses_state(pt))
         };
-        bad.then(|| format!("'par.{name}' worker cannot access mutable global state ('uses state') across threads"))
+        bad.then(|| format!("'{owner}.{name}' worker cannot access mutable global state ('uses state') across threads"))
     }
 
     pub(in super::super) fn check_par_call_send(&mut self, func: FnId, call: Option<(ExprId, &[CallArg])>, span: Span, sc: &mut SCtx) {
@@ -159,16 +159,20 @@ impl Checker<'_> {
             tys.sort_by_key(|(k, _)| *k);
             tys
         });
+        let (owner, kind) = match sig.recv.map(|id| &self.types.structs[id.0 as usize]) {
+            Some(r) if r.module == sig.module && r.name == "Scope" => ("par.Scope", "argument"),
+            _ => ("par", "type argument"),
+        };
         let error = if let Some(&(_, bad)) = tys.iter().find(|&&(_, t)| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
             if let Ty::Struct(sid) = *self.types.get(bad)
                 && self.types.owned_invoke(sid).is_some() && self.types.erased_signature(bad).is_none()
                 && let Some(field) = self.types.structs[sid.0 as usize].fields.iter()
                     .find(|f| !is_send_ty(&self.types, mm, f.ty, &mut Vec::new()))
             {
-                Some(format!("'par.{name}' requires a Send closure, capture '{}' has type '{}'",
+                Some(format!("'{owner}.{name}' requires a Send closure, capture '{}' has type '{}'",
                     field.name, self.diagnostic_type(field.ty)))
             } else {
-                let mut msg = format!("'par.{name}' requires a Send type argument, got '{}'", self.diagnostic_type(bad));
+                let mut msg = format!("'{owner}.{name}' requires a Send {kind}, got '{}'", self.diagnostic_type(bad));
                 self.append_send_field(bad, &mut msg);
                 Some(msg)
             }
@@ -179,7 +183,7 @@ impl Checker<'_> {
                     worker_cleanup_uses_state(&self.types, &self.fns, &self.drops, name, sig.recv.is_some(), param, ty)
                         .then(|| "worker result cleanup cannot access mutable global state ('uses state') across threads".into())
                 })
-            }).or_else(|| self.par_worker_state_error(func, name, call))
+            }).or_else(|| self.par_worker_state_error(sig, owner, name, call))
         };
         if let Some(msg) = error && sc.seen_e134.insert((span.file.0, span.start)) {
             self.diags.error("E134", span, msg);
