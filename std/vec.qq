@@ -225,11 +225,14 @@ Vec<T>.extend_from_within(start,end uint) uses alloc:
  l=len;assert(start<=end&&end<=l&&l<=cap)
  if start==end: return
  // Reserve may move storage. Initialized source elements end before the fresh tail.
- n=end-start;reserve(n)
- trust:
-  if n==1&&T.size<=16&&T.size>0:
-   dst=ptr+l*T.size;*dst=self[start]
-  elif T.size>0: memcpy(ptr+l*T.size,ptr+start*T.size,n*T.size)
+ n=end-start
+ if n>cap-l: reserve(n)
+ // A zero-sized element still has to be copyable.
+ if T.size==0: _element=self[start]
+ else: trust:
+  dst=ptr+l*T.size
+  if n==1: *dst=ptr[start]
+  else: memcpy(dst,ptr+start*T.size,n*T.size)
  len=l+n
 /// Drop remaining elements, free storage and reset length and capacity to zero.
 Vec<T>.close() uses alloc:

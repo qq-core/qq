@@ -675,6 +675,7 @@ f() uses alloc:
              selfhost_strict=True, expected_file="std/vec.qq")
         for name, src in (
             ("within", "f(v *vec.Vec<cell.Cell<Z>>) uses alloc: v.extend_from_within(0,1)"),
+            ("within_wide", "f(v *vec.Vec<cell.Cell<uint[4]>>) uses alloc: v.extend_from_within(0,1)"),
             ("slice", "f(v *vec.Vec<cell.Cell<uint[4]>>,s const []cell.Cell<uint[4]>) uses alloc: v.extend_slice(s)"),
         )
     ],
