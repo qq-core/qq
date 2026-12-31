@@ -173,14 +173,15 @@ impl Checker<'_> {
         eid: EnumId,
         name: &str,
         call: &crate::check::call::CallSite<'_>,
+        extra: &mut Vec<TyId>,
     ) -> Option<TyId> {
         let fid = if call.type_args.is_empty()
             && let Some(&f) = self.enum_method_map.get(&(eid, name.to_string()))
         {
             f
         } else if !call.type_args.is_empty() {
-            let extra: Vec<TyId> = self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span);
-            match self.lookup_enum_method(call.arena, eid, name, &extra, call.span, ctx.report) {
+            *extra = self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span);
+            match self.lookup_enum_method(call.arena, eid, name, extra, call.span, ctx.report) {
                 Some(f) => f,
                 None => {
                     return self.mono_limit_hit.then(|| {

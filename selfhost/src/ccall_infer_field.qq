@@ -25,3 +25,12 @@ pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses a
    mt=infer.try_infer_method_call(fc,id,ex,rid0,false,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
    if mt!=NO: return mt
  none
+
+pkg finish_method(fc *chk.FnCtx,id uint,ex Expr,fid uint,is_self bool,exp uint=NO) uint:
+ inferred=ex.c==0
+ if inferred||!is_self:
+  callee=fc.sm.ctx.exprs[ex.a]
+  ccall.check_method(fc,fid,callee.s,if inferred: ex else: callee)
+ info=&fc.sm.einfo[ex.a]
+ info.rk=RK_METHOD;info.r1=fid;info.r2=if is_self: 1 else: 0
+ ccall.finish_fn_call(fc,id,ex,fid,exp)

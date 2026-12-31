@@ -46,9 +46,16 @@ push_subst(sm *Sema,tp_s uint,args const []uint) uint uses alloc:
  st
 
 // Internal lookup only. Identifiers contain no dot, so the suffix can be raw type IDs.
+_arg_key(args const []uint) str uses mem:
+ if args.len==0: "" else: (args.ptr as const *byte)[..args.len*8] as str
+
 _mono_key(sm *Sema,mi uint,base str,args const []uint) str uses alloc mem:
- data=if args.len==0: "" else: (args.ptr as const *byte)[..args.len*8] as str
- key_mi2(&sm.ctx.sp,mi,base,data)
+ key_mi2(&sm.ctx.sp,mi,base,_arg_key(args))
+
+pkg cached_method(sm const *Sema,sid uint,name str,extra const []uint) ?uint uses alloc mem:
+ use key=pool.LookupKey{}
+ if extra.len>0: return sm.mono_m.get(key.make_pair(sid,name,_arg_key(extra)))
+ sm.method_map.get(key.make(sid,name))
 
 _fn_name_collision(sm const *Sema,mi,recv uint,name str) bool:
  for f in sm.fns: if f.module==mi&&f.recv==recv&&f.name==name: return true
@@ -404,7 +411,7 @@ inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool,
  sm.mono_f.set(mk,fid)
  fid
 
-method_template(sm *Sema,sid uint,mname str) uint uses alloc mem:
+method_template(sm const *Sema,sid uint,mname str) uint uses alloc mem:
  if sm.gmethod_map.len==0: return NO
  mi=0;nm=""
  if sid>=RECV_ENUM:
@@ -413,8 +420,22 @@ method_template(sm *Sema,sid uint,mname str) uint uses alloc mem:
  else:
   s=&sm.structs[sid]
   mi=s.module;nm=if s.is_mono: s.orig_name else: s.name
- mk=trust {key_mi2(&sm.ctx.sp,mi,nm,mname)}
- sm.gmethod_map.get(mk) ??NO
+ use key=pool.LookupKey{}
+ sm.gmethod_map.get(key.make_pair(mi,nm,mname)) ??NO
+
+// Shorthand receiver declarations inherit the type parameters of their record or enum.
+pkg receiver_params(sm const *Sema,sid uint,fd const *FnDecl) (uint,uint,uint,uint):
+ os=0;on=0;di=NO
+ if sid>=RECV_ENUM:
+  e=&sm.enums[sid-RECV_ENUM]
+  if e.is_mono {os=e.orig_s;on=e.orig_n;di=e.decl_idx}
+ else:
+  s=&sm.structs[sid]
+  if s.is_mono {os=s.orig_s;on=s.orig_n;di=s.decl_idx}
+ if fd.rtp_n==0&&di!=NO:
+  gd=&sm.ctx.decls[di]
+  return (os,on,gd.a,gd.b)
+ (os,on,fd.rtp_s,fd.rtp_n)
 
 pkg bind_receiver(sm *Sema,orig_s,orig_n,ts,tn uint) uses alloc:
  start=sm.substs.len
@@ -435,17 +456,12 @@ lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep 
  mk=_mono_key(sm,sid,mname,extra[..])
  if fid=sm.mono_m.get(mk): return fid
  gt=sm.gmethods[tidx];tmi=gt.module
- is_e=sid>=RECV_ENUM
- is_m=if is_e: sm.enums[sid-RECV_ENUM].is_mono else: sm.structs[sid].is_mono
  dl=sm.ctx.decls[gt.decl_idx]
  fd=sm.ctx.fndecls[dl.a]
  if extra.len!=fd.tp_n:
   _bad_arity(sm,mname,fd.tp_n,extra.len,fi,ln,col,rep)
   return NO
- os=0;on=0
- if is_m:
-  os=if is_e: sm.enums[sid - RECV_ENUM].orig_s else: sm.structs[sid].orig_s
-  on=if is_e: sm.enums[sid - RECV_ENUM].orig_n else: sm.structs[sid].orig_n
+ os,on,ts,tn=receiver_params(sm,sid,&fd)
  if !_mono_ok(sm,sm.tids[os..os+on])||!_mono_ok(sm,extra[..]):
   emit_mono_limit(sm,fi,ln,col,rep)
   return NO
@@ -454,10 +470,6 @@ lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep 
  if mono_name.is_compact_name(mnm)&&_fn_name_collision(sm,tmi,sid,mnm):
   emit_mono_limit(sm,fi,ln,col,rep,"generic specialization name fingerprint collision")
   return NO
- ts=fd.rtp_s;tn=fd.rtp_n
- if tn==0&&is_m:
-  di=if is_e: sm.enums[sid - RECV_ENUM].decl_idx else: sm.structs[sid].decl_idx
-  gd=sm.ctx.decls[di];ts=gd.a;tn=gd.b
  // Bind receiver names before build_fn can grow sm.tids.
  ss=sm.substs.len;sn=tn+extra.len
  bind_receiver(sm,os,on,ts,tn)

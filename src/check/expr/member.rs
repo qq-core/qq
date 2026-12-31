@@ -68,7 +68,7 @@ impl Checker<'_> {
             return self.types.u64_;
         }
         if ctx.report && bt != self.types.error {
-            self.suggest_member(ctx, span, bt, name, false);
+            self.suggest_member(ctx, span, bt, name, None);
         }
         self.failed_projection(ctx, bt)
     }

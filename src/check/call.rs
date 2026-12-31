@@ -5,6 +5,16 @@ use super::collect::*;
 use super::fx::*;
 use super::*;
 
+// The inference hint for the left side of '??' can differ from the expected payload.
+#[derive(Clone, Copy, Default)]
+pub(super) enum ResultUse<'a> {
+    #[default]
+    Value,
+    Handled,
+    Propagate(&'a Self),
+    Coalesce(Option<TyId>, &'a Expr, &'a Self),
+}
+
 pub(super) struct CallSite<'b> {
     pub(super) arena: &'b Arena,
     pub(super) id: ExprId,
@@ -13,6 +23,7 @@ pub(super) struct CallSite<'b> {
     pub(super) args: &'b [CallArg],
     pub(super) expected: Option<TyId>,
     pub(super) literal_hint: bool,
+    pub(super) result: ResultUse<'b>,
     pub(super) span: Span,
 }
 
@@ -28,9 +39,10 @@ pub(super) struct ClosureArg {
 enum ParamList { Fn(FnId), Extern(ExternId), Enum(EnumId, usize), Iface(IfaceId, usize) }
 
 impl Checker<'_> {
-    pub(super) fn check_call(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>, literal_hint: bool) -> TyId {
+    pub(super) fn check_call(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>,
+        literal_hint: bool, result: ResultUse<'_>) -> TyId {
         let (Expr::Call { callee, type_args, args }, span) = arena.get_expr(id) else { unreachable!() };
-        let call = CallSite { arena, id, callee: *callee, type_args, args, expected, literal_hint, span };
+        let call = CallSite { arena, id, callee: *callee, type_args, args, expected, literal_hint, result, span };
         let ty = match arena.get_expr(*callee).0 {
             Expr::Ident(n) => self.check_ident_call(ctx, n, &call),
             Expr::DotIdent(vname) => {
@@ -105,8 +117,10 @@ impl Checker<'_> {
                 return self.check_fn_ptr_call(ctx, ft, call);
             }
         }
-        if let Some(sid) = ctx.recv && let Some(rt) = self.try_method_call(ctx, None, sid, name, call) { return rt; }
-        if let Some(eid) = ctx.recv_enum && let Some(rt) = self.try_enum_method_call(ctx, None, eid, name, call) { return rt; }
+        if let Some(sid) = ctx.recv
+            && let Some(rt) = self.try_method_call(ctx, None, sid, name, call, &mut Vec::new()) { return rt; }
+        if let Some(eid) = ctx.recv_enum
+            && let Some(rt) = self.try_enum_method_call(ctx, None, eid, name, call, &mut Vec::new()) { return rt; }
         if let Some(rt) = self.try_mod_call(ctx, ctx.module, name, call) { return rt; }
         match self.resolve_imported_body(ctx, name, call.span, |s, m, n| {
             s.has_callable(m, n) || s.has_rejected_const(m, n)
@@ -171,6 +185,7 @@ impl Checker<'_> {
         {
             return self.check_value_call(ctx, ft, call, self.diags.items.len() == prev_d);
         }
+        let mut extra = Vec::new();
         if let Some((sid, _)) = self.types.source_record(bt) {
             let field = self.types.structs[sid.0 as usize].field_index(name).map(|i| (i, self.types.structs[sid.0 as usize].fields[i].ty));
             if let Some((i, ft)) = field && self.callable_field(ft) {
@@ -179,15 +194,17 @@ impl Checker<'_> {
                 self.expr_ty[call.callee.0 as usize] = ft;
                 return self.check_fn_ptr_call(ctx, ft, call);
             }
-            if let Some(rt) = self.try_method_call(ctx, Some(base), sid, name, call) { return rt; }
+            if let Some(rt) = self.try_method_call(ctx, Some(base), sid, name, call, &mut extra) { return rt; }
             if let Some((i, ft)) = field {
                 self.check_field_access(ctx, sid, i, ft, call.callee, call.arena.get_expr(call.callee).1);
                 return self.check_value_call(ctx, ft, call, self.diags.items.len() == prev_d);
             }
         }
-        if let Some((eid, _)) = self.types.enum_id_of(bt) && let Some(rt) = self.try_enum_method_call(ctx, Some(base), eid, name, call) { return rt; }
+        if let Some((eid, _)) = self.types.enum_id_of(bt)
+            && let Some(rt) = self.try_enum_method_call(ctx, Some(base), eid, name, call, &mut extra) { return rt; }
         if ctx.report && bt != self.types.error {
-            self.suggest_member(ctx, call.arena.get_expr(call.callee).1, bt, name, true);
+            let span = call.arena.get_expr(call.callee).1;
+            self.suggest_member(ctx, span, bt, name, Some((call, &extra)));
         }
         self.check_args_untyped(ctx, call);
         self.failed_projection(ctx, bt)
@@ -238,12 +255,16 @@ impl Checker<'_> {
         }
     }
 
-    fn try_method_call(&mut self, ctx: &mut FnCtx, recv: Option<ExprId>, sid: StructId, name: &str, call: &CallSite<'_>) -> Option<TyId> {
+    fn try_method_call(&mut self, ctx: &mut FnCtx, recv: Option<ExprId>, sid: StructId,
+        name: &str, call: &CallSite<'_>, extra: &mut Vec<TyId>) -> Option<TyId> {
         let fid = if call.type_args.is_empty() && let Some(&fid) = self.method_map[sid.0 as usize].get(name) {
             fid
         } else if !call.type_args.is_empty() {
-            let extra: Vec<TyId> = self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span);
-            match self.lookup_method(call.arena, sid, name, &extra, call.span, ctx.report) { Some(f) => f, None => return self.mono_limit_hit.then(|| self.check_args_untyped(ctx, call)) }
+            *extra = self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span);
+            match self.lookup_method(call.arena, sid, name, extra, call.span, ctx.report) {
+                Some(f) => f,
+                None => return self.mono_limit_hit.then(|| self.check_args_untyped(ctx, call)),
+            }
         } else {
             if self.generic_methods.is_empty() { return None; }
             let (tmod, tname, rargs) = match &self.types.structs[sid.0 as usize].generic_origin {

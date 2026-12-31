@@ -192,12 +192,24 @@ pkg LookupKey.make(mi uint,name str) str uses alloc mem:
  spill.reserve(n)
  _write_mi(spill.ptr,mi,name)
 
-key_mi2(sp *Pool,mi uint,a str,b str) str uses alloc mem:
+_pair_len(a,b str) uint:
  first=9+a.len;tot=first+b.len;assert(first>=a.len&&tot>=first)
- p=sp.alloc_bytes(tot)
+ tot
+
+_write_pair(p *byte,mi uint,a,b str,tot uint) str uses mem:
  off=_write_mi(p,mi,a).len;p[off]='.'
  _=_copy(p,off+1,b)
  p[..tot] as str
+
+key_mi2(sp *Pool,mi uint,a str,b str) str uses alloc mem:
+ n=_pair_len(a,b)
+ _write_pair(sp.alloc_bytes(n),mi,a,b,n)
+
+pkg LookupKey.make_pair(mi uint,a,b str) str uses alloc mem:
+ n=_pair_len(a,b)
+ if n<=buf.len: return _write_pair(buf.ptr,mi,a,b,n)
+ spill.reserve(n)
+ _write_pair(spill.ptr,mi,a,b,n)
 
 // Escape ASCII/C1 control bytes and Unicode bidi overrides before writing diagnostics to a terminal.
 push_term_esc(sb *str.Buf,s str) uses alloc:

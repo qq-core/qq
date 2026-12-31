@@ -18,7 +18,7 @@ is_str_cmp(sm *Sema, lt, rt uint) bool:
  (sm.is_slice_like(lt) || is_str_buf_ty(sm, lt)) && (sm.is_slice_like(rt) || is_str_buf_ty(sm, rt))
 
 /// True iff `fr` implicitly coerces to read-only view `to` (`Buf -> str`/`const []byte`, `Vec<T> -> const []T`).
-is_owner_view(sm *Sema, fr, to uint) bool:
+is_owner_view(sm const *Sema,fr,to uint) bool:
  if fr == NO || to == NO || fr == T_ERR || to == T_ERR: return false
  tin = sm.unwrap_opts(to)
  t = sm.tys[tin]

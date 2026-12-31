@@ -1,4 +1,4 @@
-/// Shows the written numeric selector when member lookup fails.
+/// Diagnostic helpers for field and method selectors.
 import ast.*
 
 _written(ctx const *Ctx,ex Expr) ?str:
@@ -16,3 +16,218 @@ pkg report(fc *chk.FnCtx,ex Expr,bt uint) bool uses io mem alloc:
  text=sm.ctx.sp.take(&msg)
  err_code(sm.ctx,"E109",ex.file,line,col,text)
  true
+
+// A new qualifier can load a local peer before a transitive SDK import.
+pkg str_prefix(fc *chk.FnCtx,name str) str uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx;m=ctx.mods[fc.module]
+ mi=NO
+ for i..m.imp_n:
+  target=ctx.imports[m.imp_s+i].target
+  if suggest.std_name(ctx,target)=="str" {mi=target;break}
+ if mi==NO: return ""
+ kb byte[128]
+ id=sm.fn_map.get(pool.key_mi_buf(kb,mi,name,&ctx.sp)) else return ""
+ f=&sm.fns[id]
+ if f.is_priv||f.par_n==0||sm.fparams[f.par_s].ty!=tys.T_STR: return ""
+ for i..m.imp_n+1:
+  prefix=if i<m.imp_n: ctx.imports[m.imp_s+i].alias else: "str"
+  if prefix.len>0&&sm.lookup_mod(fc.module,prefix)==mi&&fc.lookup(prefix)==NO:
+   if !cexpr.shadows_type(fc,prefix): return prefix
+ ""
+
+_args_fit(fc const *chk.FnCtx,fd const *FnDecl,call Expr,recv uint,extra const []uint,
+ cached ?uint) ?bool uses alloc mem:
+ sm const *tys.Sema=fc.sm;ctx const *Ctx=sm.ctx
+ if call.ival>fd.par_n: return false
+ named=false
+ for i..call.ival:
+  if ctx.cargs[call.d+i].has_name {named=true;break}
+ use filled=vec.new<bool>()
+ if named: filled.grow_fill(fd.par_n,false)
+ elif call.ival<fd.par_n&&ctx.params[fd.par_s+call.ival].def_e==NO: return false
+ known=true
+ for i..call.ival:
+  arg=&ctx.cargs[call.d+i];slot=i
+  if arg.has_name:
+   slot=0
+   while slot<fd.par_n&&ctx.params[fd.par_s+slot].name!=arg.name: slot++
+   if slot==fd.par_n: return false
+  if named:
+   if filled[slot]: return false
+   filled[slot]=true
+  ty=NO;layers=0
+  if fid=cached:
+   f=&sm.fns[fid]
+   if slot<f.par_n: ty=sm.fparams[f.par_s+slot].ty
+  else: ty,layers=_template_type(sm,recv,fd,extra,ctx.params[fd.par_s+slot].ty)
+  if fits=_value_fits(fc,arg.val,ty,layers):
+   if !fits: return false
+  else: known=false
+ for i..filled.len:
+  if !filled[i]&&ctx.params[fd.par_s+i].def_e==NO: return false
+ if known: return true
+ none
+
+_named_result(sm const *tys.Sema,recv uint,fd const *FnDecl,extra const []uint,name str) uint:
+ for i..fd.tp_n:
+  if sm.ctx.strs[fd.tp_s+i]==name: return if i<extra.len: extra[i] else: NO
+ os,on,ts,tn=mono.receiver_params(sm,recv,fd)
+ for i..tn:
+  if sm.ctx.strs[ts+i]==name: return if i<on: sm.tids[os+i] else: NO
+ tys.scalar_by_name(name)
+
+_template_type(sm const *tys.Sema,recv uint,fd const *FnDecl,extra const []uint,ti uint) (uint,uint):
+ if ti==NO: return (NO,0)
+ layers=0
+ while sm.ctx.tys[ti].kind==TE_OPT {layers++;ti=sm.ctx.tys[ti].a}
+ te=&sm.ctx.tys[ti]
+ if te.kind==TE_NAMED: return (_named_result(sm,recv,fd,extra,te.s),layers)
+ if te.kind==TE_VOID: return (tys.T_VOID,layers)
+ (NO,layers)
+
+// Check arguments and coalescing fallbacks without inferring an expression twice.
+_value_fits(fc const *chk.FnCtx,rhs,payload,layers uint) ?bool:
+ if payload in NO,tys.T_ERR: return none
+ sm const *tys.Sema=fc.sm
+ e=&sm.ctx.exprs[rhs];ty=sm.unwrap_opts(payload)
+ neg=e.kind==EK_UNARY&&e.a==UO_NEG
+ if neg: e=&sm.ctx.exprs[e.b]
+ if e.kind==EK_INT:
+  t=&sm.tys[ty]
+  if t.kind==tys.K_INT: return consts.exact_fits(e.ival,neg,false,t.a,t.flag)
+  if t.kind==tys.K_FLOAT: return numeric.fits_float(e.ival,ty)
+  return false
+ elif e.kind==EK_FLOAT: return sm.is_float(ty)
+ elif neg: return none
+ elif e.kind==EK_CHAR: return e.ival<=255&&sm.can_widen(tys.T_U8,payload)
+ elif e.kind==EK_STR:
+  as_bytes=ty==tys.T_BYTES&&(fc.in_trust||(fc.decl_eff&tys.EFF_MEM)!=0)
+  return as_bytes||sm.can_widen(tys.T_STR,payload)
+ elif e.kind==EK_BOOL: return ty==tys.T_BOOL
+ elif e.kind==EK_NONE: return layers!=0||sm.is_opt(payload)
+ elif e.kind==EK_CAST&&sm.ctx.exprs[e.b].kind in EK_INT,EK_FLOAT:
+  te=&sm.ctx.tys[e.a]
+  if te.kind!=TE_NAMED: return none
+  cast=mono.subst_lookup(sm,fc.sub_s,fc.sub_n,te.s)
+  if cast==NO: cast=tys.scalar_by_name(te.s)
+  if cast==NO||!(sm.is_int(cast)||sm.is_float(cast)): return none
+  return sm.can_widen(cast,payload)
+ elif e.kind==EK_IDENT:
+  i=fc.lookup(e.s)
+  if i==NO: return none
+  local=fc.scopes[i].ty
+  if local in NO,tys.T_ERR: return none
+  if fc.scopes[i].is_const&&!fc.in_trust&&(fc.decl_eff&tys.EFF_MEM)==0:
+   if sm.tys[local].kind==tys.K_ARRAY&&sm.is_mut_slice(ty): return false
+  if sm.can_widen(local,payload)||view_coerce.is_owner_view(sm,local,payload): return true
+  if (local==tys.T_U64&&ty==tys.T_I64)||sm.tys[ty].kind==tys.K_IFACE: return none
+  // An optional local must match one of the template layers exactly.
+  for i..layers:
+   if !sm.is_opt(local): break
+   local=sm.unwrap_opt(local)
+   if local==payload: return true
+  return false
+ none
+
+_result_fits(fc const *chk.FnCtx,site cexpr.CallSite,ret,want,layers uint,fallible bool) ?bool uses alloc mem:
+ sm const *tys.Sema=fc.sm
+ if ret==NO||ret==tys.T_ERR: return none
+ // Only a missing method needs to replay the operators from inside out.
+ if root=site.root:
+  use ops=vec.new<uint>()
+  want=site.outer
+  while root!=site.id:
+   op=&sm.ctx.exprs[root]
+   if !(op.kind in EK_TRY,EK_COALESCE): return none
+   ops.push(root)
+   root=op.a
+  for i..ops.len:
+   op=&sm.ctx.exprs[ops[ops.len-1-i]]
+   optional=layers!=0||sm.is_opt(ret)
+   if op.kind==EK_COALESCE:
+    if !optional||fallible: return false
+   else:
+    if fallible:
+     if fc.in_defer||fc.in_ens: return false
+     fallible=false
+     continue
+    if !optional: continue
+    if fc.in_defer||fc.in_ens||fc.fn_id==NO: return false
+    f=&sm.fns[fc.fn_id]
+    if !f.is_test&&(f.ret==NO||!sm.is_opt(f.ret)): return false
+   if layers==0: ret=sm.unwrap_opt(ret)
+   else: layers--
+   if op.kind==EK_COALESCE:
+    fits=_value_fits(fc,op.b,ret,layers) else return none
+    if !fits: return false
+ if want in NO,tys.T_ERR,tys.T_VOID: return true
+ if ret==tys.T_VOID: return false
+ if layers==0:
+  if sm.can_widen(ret,want)||view_coerce.is_owner_view(sm,ret,want): return true
+  // Checking whether a pointer implements an interface can instantiate methods.
+  if sm.tys[sm.unwrap_opts(want)].kind==tys.K_IFACE&&sm.is_ptr(ret)&&!sm.tys[ret].flag: return none
+  return false
+ // Lifting can add outer layers, but cannot widen an optional payload.
+ while sm.is_opt(want):
+  want=sm.unwrap_opt(want)
+  if layers>0: layers--
+  if layers==0&&ret==want: return true
+ false
+
+_effects_fit(fc const *chk.FnCtx,effects uint,fid uint=NO) bool:
+ sm const *tys.Sema=fc.sm
+ if fc.fn_id!=NO:
+  f=&sm.fns[fc.fn_id]
+  if f.is_priv||f.is_test: return true
+  effects&=~f.decl_eff
+  if fid!=NO&&f.is_mono&&f.sub_n!=0: effects&=~owned.forwarded_effects(sm,fc.fn_id,fid)
+ if fc.in_trust: effects&=~tys.EFF_MEM
+ (effects&tys.EFF_ENF)==0
+
+// An uninstantiated body can infer errors even without a written error set.
+_simple_body(ctx const *Ctx,fd const *FnDecl) bool:
+ if fd.body_n!=1: return fd.body_n==0
+ st=&ctx.stmts[ctx.ids[fd.body_s]]
+ if st.kind==SK_ASSIGN: return ctx.exprs[st.a].kind==EK_IDENT&&ctx.exprs[st.c].kind<=EK_IDENT
+ st.kind in SK_EXPR,SK_RETURN&&st.a!=NO&&ctx.exprs[st.a].kind<=EK_IDENT
+
+// An unresolved result leaves the spelling ambiguous until an instance exists.
+pkg method_accepts(fc const *chk.FnCtx,mi,recv,expected uint,
+ fd const *FnDecl,site cexpr.CallSite,extra const []uint) ?bool uses alloc mem:
+ sm const *tys.Sema=fc.sm
+ if site.id==NO: return true
+ cached=mono.cached_method(sm,recv,fd.name,extra)
+ args=_args_fit(fc,fd,sm.ctx.exprs[site.id],recv,extra,cached)
+ if ok=args:
+  if !ok: return false
+ if fid=cached:
+  f=&sm.fns[fid]
+  if !_effects_fit(fc,safety_util.fn_eff(*f),fid): return false
+  fallible=f.fallible||f.err_n!=0
+  if fallible:
+   if !site.handled: return false
+   if site.root!=none&&!err_payload.can_propagate(sm,fc.fn_id,f.err_s,f.err_n): return false
+  if expected==NO&&site.root==none: return args
+  fits=_result_fits(fc,site,f.ret,expected,0,fallible) else return none
+  if !fits: return false
+  return args
+ if !fd.is_pkg&&!pool.is_priv(fd.name)&&!sm.ctx.mods[mi].pkg_item(sm.ctx,fd.recv):
+  effects=0
+  for i..fd.eff_n: effects|=tys.eff_bit(sm.ctx.strs[fd.eff_s+i])
+  if !_effects_fit(fc,effects): return false
+ if fd.fallible&&!site.handled: return false
+ known=(site.handled&&site.root==none)||(!fd.fallible&&_simple_body(sm.ctx,fd))
+ if expected==NO&&site.root==none:
+  if known: return args
+  return none
+ ty,layers=_template_type(sm,recv,fd,extra,fd.ret)
+ // A '?' can consume an inferred error instead of an optional layer.
+ fits=_result_fits(fc,site,ty,expected,layers,fd.fallible) else return none
+ if fits:
+  if known: return args
+  return none
+ if known: return false
+ if !fd.fallible&&site.handled&&site.root!=none:
+  with_error=_result_fits(fc,site,ty,expected,layers,true) else return none
+  if with_error: return none
+ false

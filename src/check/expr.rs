@@ -3,6 +3,7 @@ mod member;
 mod name;
 mod place;
 
+use super::call::ResultUse;
 use super::collect::*;
 use super::fx::*;
 use super::stmt::IfParts;
@@ -18,9 +19,16 @@ impl Checker<'_> {
         self.check_expr_inner(arena, ctx, id, expected, MODE_VAL)
     }
 
+    #[inline]
     pub(super) fn check_expr_inner(
         &mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>, mode: u8
     ) -> TyId {
+        let usage = if mode & (MODE_ALLOW_ERR | MODE_DISCARD) == 0 { ResultUse::Value } else { ResultUse::Handled };
+        self.check_operand(arena, ctx, id, expected, mode, usage)
+    }
+
+    fn check_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>,
+        mode: u8, result: ResultUse<'_>) -> TyId {
         let (e, span) = arena.get_expr(id);
         let as_callee = mode & MODE_CALLEE != 0;
         if matches!(e, Expr::Call { .. } | Expr::Catch { .. }) { self.clear_expr_err(id); }
@@ -85,7 +93,7 @@ impl Checker<'_> {
             Expr::InList { val, items } =>
                 self.check_comparisons(arena, ctx, std::iter::once(*val).chain(items.iter().copied()), true),
             Expr::Field { base, name } => self.check_field(arena, ctx, id, *base, name, (exp_in, mode)),
-            Expr::Call { .. } => self.check_call(arena, ctx, id, expected, peer == MODE_VAL),
+            Expr::Call { .. } => self.check_call(arena, ctx, id, expected, peer == MODE_VAL, result),
             Expr::Index { base, idx, checked } => {
                 let bt = self.check_expr(arena, ctx, *base, None);
                 let vb = self.vec_buf_elem(bt);
@@ -183,7 +191,8 @@ impl Checker<'_> {
                 r
             }
             Expr::Try(inner) => {
-                let it = self.check_expr_inner(arena, ctx, *inner, expected, MODE_ALLOW_ERR | disc | peer);
+                let usage = ResultUse::Propagate(&result);
+                let it = self.check_operand(arena, ctx, *inner, expected, MODE_ALLOW_ERR | disc | peer, usage);
                 let fallible = self.expr_has_err[inner.0 as usize];
                 if ctx.in_defer && ctx.report && (fallible || self.types.is_opt(it)) {
                     let msg = if fallible { "'?' cannot exit a 'defer' block" }
@@ -246,7 +255,8 @@ impl Checker<'_> {
                 it
             }
             Expr::Coalesce { lhs, rhs } => {
-                let ty = self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected, (mode & MODE_CAUGHT, peer));
+                let ty = self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected,
+                    (mode & MODE_CAUGHT, peer, result));
                 self.closure_store(arena, ctx, *rhs, ty);
                 ty
             }

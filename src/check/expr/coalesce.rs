@@ -2,7 +2,9 @@ use super::*;
 use crate::check::safety_util::std_short_name;
 
 impl Checker<'_> {
-    pub(super) fn check_coalesce(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, (lhs, rhs): (ExprId, ExprId), expected: Option<TyId>, (mode, peer): (u8, u8)) -> TyId {
+    pub(super) fn check_coalesce(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId,
+        (lhs, rhs): (ExprId, ExprId), expected: Option<TyId>,
+        (mode, peer, result): (u8, u8, ResultUse<'_>)) -> TyId {
         let fallback_mode = mode | MODE_BRACED_FALLBACK;
         let literal_none = matches!(arena.get_expr(lhs).0, Expr::None);
         let ty = if literal_none && expected.is_none() {
@@ -20,7 +22,8 @@ impl Checker<'_> {
                 if fallback == opt { hint = Some(self.types.opt(opt)); }
                 Some(fallback)
             } else { None };
-            let left = self.check_expr_inner(arena, ctx, lhs, hint, peer);
+            let usage = ResultUse::Coalesce(expected, arena.get_expr(rhs).0, &result);
+            let left = self.check_operand(arena, ctx, lhs, hint, peer, usage);
             let inner = self.types.unwrap_opt(left);
             let ty = inner.unwrap_or(left);
             let rhs_mode = if inner.is_some() { fallback_mode } else { mode };

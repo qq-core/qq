@@ -11,7 +11,10 @@ _peer(mode uint) uint: if (mode&(consts.MODE_CMP|MODE_PEER))!=0: MODE_PEER else:
 check_expr(fc *FnCtx, id uint, exp uint) uint uses alloc mem io:
  check_expr_m(fc, id, exp, 0)
 
-check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
+// Keep the outer expectation separate from the inference hint on the left of '??'.
+pkg struct CallSite: id,outer uint,root ?uint,handled bool
+
+check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses alloc mem io:
  k=fc.sm.ctx.exprs[id].kind
  if mode==MODE_WRITE && k!=EK_IDENT: closure.retire_place(fc,id)
  ctx=fc.sm.ctx
@@ -77,11 +80,12 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   if itt.kind == K_PTR: ty = ffi_ty.value_type(fc.sm,itt.a,ex.file,ex.line,ex.col,fc.report)
   else { if fc.report && it != T_ERR { suggest.typed(fc.sm, "E116", ex.file, ex.line, ex.col, "cannot dereference non-pointer type", it) }; ty = infer.projection(fc,it) }
  elif k == EK_FIELD:
-  ty = _check_field(fc, id, ex, ein, mode)
+  ty=_check_field(fc,id,ex,exp,mode,site)
   if fc.sm.drops.in_global_init&&!fc.in_probe&&mode!=MODE_WRITE&&fc.sm.einfo[id].rk==RK_FIELD&&drop_snapshot.independent_scalar(fc.sm,ty):
    fc.sm.drops.global_reads.push(drop_global_projection.Read{ex.a,fc.in_trust})
  elif k == EK_CALL:
-  ty = ccall.check_call(fc, id, ex, exp, _peer(mode)==0)
+  site.id=id;site.handled=allow_err
+  ty=ccall.check_call(fc,site,ex,exp,_peer(mode)==0)
   crk = fc.sm.einfo[ex.a].rk
   if crk == RK_FN || crk == RK_METHOD: fc.record_call(fc.sm.einfo[ex.a].r1, site=id)
  elif k == EK_INDEX:
@@ -144,7 +148,8 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   err_payload.remember_callback_error_type(fc,id,ty,ein,ex.flag)
  elif k == EK_TRY:
   fc.sm.einfo[id].rk = RK_NONE // A later pass may discover that the call is fallible.
-  ty = check_expr_m(fc, ex.a, exp, 2 | (mode & 12) | _peer(mode))
+  if site.root==none {site.root=id;site.outer=exp}
+  ty=check_expr_m(fc,ex.a,exp,2|(mode&12)|_peer(mode),site)
   fallible = fc.sm.einfo[ex.a].fallible
   if fc.in_defer && fc.report && (fallible || fc.sm.is_opt(ty)):
    msg = if fallible: "'?' cannot exit a 'defer' block" else:
@@ -153,7 +158,8 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   if !fallible && fc.sm.is_opt(ty): ty = tuple_chk.check_opt_try(fc, id, SourceLoc{ex.file ex.line ex.col}, ty)
   else: err_payload.propagate(fc,fc.sm.einfo[ex.a],ex)
  elif k == EK_COALESCE:
-  ty=coalesce_chk.check(fc,ex,exp,mode & MODE_CAUGHT,_peer(mode))
+  if site.root==none {site.root=id;site.outer=exp}
+  ty=coalesce_chk.check(fc,ex,exp,mode & MODE_CAUGHT,_peer(mode),site)
   closure.store(fc,ex.b,ty)
   fc.sm.einfo[id].arr_flags |= fc.sm.einfo[ex.a].arr_flags | fc.sm.einfo[ex.b].arr_flags
  if fc.sm.erased.types.len!=0: ty=erased.convert(fc,id,ty,ein,mode)
@@ -297,7 +303,7 @@ _ty_prop(fc *FnCtx, id, ty uint, ex Expr) uint:
   fc.sm.einfo[id].rk = RK_CONST_STR; fc.sm.einfo[id].r1 = idx; return T_STR
  fc.sm.einfo[id].rk = RK_CONST; fc.sm.einfo[id].r1 = rv.val; rv.ty
 
-_check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
+_check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
  as_cal = (mode & 1) != 0
  is_val_prop = ex.s in "size","align","has_close"
  if reflect.is_any_ty_prop(ex.s):
@@ -333,6 +339,7 @@ _check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
    if geid!=NO: return _named_variant(fc,id,ex,geid,as_cal)
   tmi = reexport.prefix(fc, ex.a, ex.s)
   if tmi != NO:
+   ein=if exp==NO: NO else: fc.sm.unwrap_opts(exp)
    mv = check_mod_val(fc, id, tmi, ex.s, ein, mode, ex.file, ex.line, ex.col)
    if mv != NO: return mv
    if fc.report: suggest.name(fc,ex,tmi,as_cal)
@@ -397,7 +404,7 @@ _check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
    fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid; fc.sm.einfo[id].r2 = 0; return fc.sm.fns[mfid].ret
   if fc.sm.mono_limit_hit: return T_ERR
  if is_val_prop && bt != T_ERR { fc.sm.einfo[id].rk = RK_CONST; if ex.s == "has_close" { hc = if drop_plan.has_close(fc, bt): 1 else: 0; fc.sm.einfo[id].r1 = hc; return T_BOOL }; fc.sm.einfo[id].r1 = if ex.s == "size": fc.sm.ty_size(bt) else: fc.sm.ty_align(bt); return T_U64 }
- if fc.report && bt != T_ERR: suggest.member(fc,ex,bt,as_cal)
+ if fc.report&&bt!=T_ERR: suggest.member(fc,ex,bt,as_cal,exp,site)
  infer.projection(fc,bt)
 
 _check_arr_lit(fc *FnCtx, ex Expr, ein uint) uint:

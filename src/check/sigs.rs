@@ -428,7 +428,7 @@ impl Checker<'_> {
         }
     }
 
-    fn propagation_refusal(&self, fid: FnId, actual: &ErrSet) -> Option<Cow<'static, str>> {
+    pub(super) fn propagation_refusal(&self, fid: FnId, actual: &ErrSet) -> Option<Cow<'static, str>> {
         if let Some(reason) = self.callback_propagation_refusal(fid, actual) { return Some(reason); }
         let f = &self.fns[fid.0 as usize];
         let closed = f.errs_explicit.is_some();

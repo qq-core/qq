@@ -38,7 +38,7 @@ pkg brace_error(sm *Sema,e Expr,st,mode uint) bool uses alloc mem io:
   return true
  false
 
-pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
+pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint,site cexpr.CallSite) uint uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx;fallback_mode=mode|BRACED_FALLBACK
  literal_none=ctx.exprs[ex.a].kind==EK_NONE
  if literal_none&&exp==NO:
@@ -56,7 +56,7 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
   rhs_hint=if ctx.exprs[ex.b].kind==EK_NONE&&!sm.is_opt(payload): exp else: payload
   fallback=cexpr.check_expr_m(fc,ex.b,rhs_hint,fallback_mode)
   if fallback==exp: hint=sm.mk_opt(exp)
- left=cexpr.check_expr_m(fc,ex.a,hint,peer)
+ left=cexpr.check_expr_m(fc,ex.a,hint,peer,site)
  inner=sm.unwrap_opt(left)
  has_payload=sm.is_opt(left)
  if !contextual: fallback=cexpr.check_expr_m(fc,ex.b,inner,if has_payload: fallback_mode else: mode)

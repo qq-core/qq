@@ -440,9 +440,7 @@ try_infer_method_call(fc *FnCtx,id uint,ex Expr,rid uint,is_self bool,
  }
  mfid=ccall.lookup_method_c(fc,rid,nm,targs,ex.file,ex.line,ex.col,tidx)
  if mfid==NO: return ccall.check_args_err(fc,ex)
- ccall.check_method(fc,mfid,nm,ex)
- fc.sm.einfo[ex.a].rk=RK_METHOD;fc.sm.einfo[ex.a].r1=mfid;fc.sm.einfo[ex.a].r2=if is_self: 1 else: 0
- ccall.finish_fn_call(fc,id,ex,mfid,exp)
+ ccall_infer_field.finish_method(fc,id,ex,mfid,is_self,exp)
 
 // A value with the same name takes precedence over a type or module.
 enum_base(fc *FnCtx,base uint) uint uses alloc mem io:

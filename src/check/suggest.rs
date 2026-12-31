@@ -1,4 +1,6 @@
 // Scope-aware spelling suggestions are offered for review, never applied by --fix.
+mod methods;
+use methods::MethodUse;
 use super::collect::Checker;
 use super::fx::{FnCtx, ImplicitField, NO_TY};
 use super::*;
@@ -73,27 +75,6 @@ impl<'a> Choice<'a> {
         if !self.ambiguous && let Some(hit) = self.hit {
             c.diags.suggest(code, name, msg, hit);
         } else { c.diags.error(code, name, msg); }
-    }
-
-    fn fields(&mut self, c: &Checker<'_>, ctx: &FnCtx, sid: StructId, call: bool) {
-        let info = &c.types.structs[sid.0 as usize];
-        let visible = |n: &str| info.module == ctx.module || !n.starts_with('_');
-        if call {
-            for (n, fid) in &c.method_map[sid.0 as usize] {
-                if !c.method_hidden(ctx.module, *fid, n) { self.add(n); }
-            }
-            let name = info.generic_origin.as_ref().map_or(&info.name, |(_, n, _)| n);
-            for ((mi, recv, n), f) in &c.generic_methods {
-                if *mi != info.module || recv != name || !visible(n) { continue; }
-                if *mi != ctx.module && c.modules[*mi].outside(&c.modules[ctx.module])
-                    && (f.is_pkg || c.modules[*mi].pkg_item(recv)) { continue; }
-                self.add(n);
-            }
-        } else {
-            for (i, f) in info.fields.iter().enumerate() {
-                if !c.field_hidden(ctx.module, sid, i) { self.add(&f.name); }
-            }
-        }
     }
 }
 
@@ -253,8 +234,8 @@ impl Checker<'_> {
             for (n, t, _) in ctx.scopes.iter().chain(&ctx.captures) {
                 if !call || matches!(self.types.get(*t), Ty::FnPtr { .. } | Ty::Closure { .. }) { choice.add(n); }
             }
-            if let Some(s) = ctx.recv { choice.fields(self, ctx, s, call); }
-            if !call { for binding in &ctx.withs { choice.fields(self, ctx, binding.record, false); } }
+            if let Some(s) = ctx.recv { choice.fields(self, ctx, s, call.then(MethodUse::default)); }
+            if !call { for binding in &ctx.withs { choice.fields(self, ctx, binding.record, None); } }
         }
         let mut add = |n: &String| if !self.hidden(ctx.module, mi, n) { choice.add(n); };
         self.fn_map[mi].keys().for_each(&mut add);
@@ -358,7 +339,7 @@ impl Checker<'_> {
         let mut choice = Choice::new(name);
         // A shorthand key is also the binding used to supply its value.
         if span.start != value.start && let Ty::Struct(sid) = *self.types.get(ty) {
-            choice.fields(self, ctx, sid, false);
+            choice.fields(self, ctx, sid, None);
             if let Some(hit) = &choice.hit && !choice.ambiguous {
                 choice.ambiguous = self.types.structs[sid.0 as usize].field_index(hit).is_some_and(|k| occupied[k]);
             }
@@ -384,7 +365,8 @@ impl Checker<'_> {
             .then(|| (Span::new(span.file, end - written.len(), end), written))
     }
 
-    pub(super) fn suggest_member(&mut self, ctx: &FnCtx, span: Span, ty: TyId, name: &str, call: bool) {
+    pub(super) fn suggest_member(&mut self, ctx: &FnCtx, span: Span, ty: TyId, name: &str,
+        method: Option<(&super::call::CallSite<'_>, &[TyId])>) {
         if let Some((site, written)) = self.written_numeric_selector(span, name) {
             let message = format!("type '{}' has no positional member '.{written}'", self.diagnostic_type(ty));
             self.diags.error("E109", site, message);
@@ -392,16 +374,20 @@ impl Checker<'_> {
         }
         let mut choice = Choice::new(name);
         let mut enum_id = None;
+        let call = method.is_some();
+        let usage = method.map(|(site, extra)| MethodUse {
+            site: Some(site),
+            extra,
+            expected: site.expected.filter(|&t| t != NO_TY && t != self.types.void && t != self.types.error),
+        });
         let record = self.types.source_record(ty);
         if let Some((sid, _)) = record {
-            choice.fields(self, ctx, sid, call);
+            choice.fields(self, ctx, sid, usage);
         } else if !call && (self.types.is_slice_like(ty) || matches!(self.types.get(ty), Ty::Array { .. })) {
             choice.add("len"); choice.add("ptr");
-        } else if call && let Some((eid, _)) = self.types.enum_id_of(ty) {
+        } else if let Some(usage) = usage && let Some((eid, _)) = self.types.enum_id_of(ty) {
             enum_id = Some(eid);
-            for ((id, n), fid) in &self.enum_method_map {
-                if *id == eid && !self.method_hidden(ctx.module, *fid, n) { choice.add(n); }
-            }
+            choice.enum_methods(self, ctx, eid, usage);
         }
         let kind = if call { "method" } else { "field or method" };
         let mut msg = format!("type '{}' has no {kind} '{name}'", self.diagnostic_type(ty));
