@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from direct_host import direct_runner, require_output, verified_artifact
+from direct_host import direct_runner, require_output, strace_can_trace, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,8 +28,18 @@ extern SSL_CTX_new(method const *ssl_method_st) *ssl_ctx_st uses io mem
 extern SSL_CTX_free(context *ssl_ctx_st) uses io mem
 extern OPENSSL_version_major() u32
 extern sqlite3_libversion_number() i32
+extern struct sqlite3
+extern sqlite3_open(path const *byte,db **sqlite3) i32 uses io mem
+extern sqlite3_close(db *sqlite3) i32 uses io mem
+extern sqlite3_exec(db *sqlite3,s const *byte,cb fn(*uint,i32,**byte,**byte) i32,p *uint,err **byte) i32 uses io mem
 extern "abs" magnitude(x i32) i32
 extern "puts" buffered(s const *byte) i32 uses io mem
+
+row(index *uint,n i32,values,names **byte) i32 uses mem:
+ if n!=1||**names!='n': return 1
+ divisors uint[3]=[1,0,2]
+ *index=(**values-'0') as uint/divisors[*index]
+ if *index==3: 1 else: 0
 
 main() int uses io mem:
  if OPENSSL_version_major()!=3: return 1
@@ -37,7 +47,16 @@ main() int uses io mem:
  if ctx==0 as *ssl_ctx_st: return 2
  defer: SSL_CTX_free(ctx)
  if sqlite3_libversion_number()<3000000||magnitude(-42)!=42: return 3
- if buffered("direct libraries ok\0".ptr)<0: return 4
+ db=0 as *sqlite3
+ if sqlite3_open(":memory:\0".ptr,&db)!=0: return 4
+ result=args_len()-1
+ rc=sqlite3_exec(db,"select 6 as n\0".ptr,row,&result,0 as **byte)
+ if sqlite3_close(db)!=0: return 5
+ // A nonzero callback result requests SQLITE_ABORT.
+ if args_len()==3:
+  if rc!=4||result!=3: return 6
+ elif rc!=0||result!=6: return 7
+ if buffered("direct libraries ok\0".ptr)<0: return 8
  0
 '''
 
@@ -92,6 +111,20 @@ def _needed(report):
     return [row.split("[", 1)[1].split("]", 1)[0] for row in report.splitlines() if "(NEEDED)" in row]
 
 
+def _callback_runs(exe, settings, release):
+    # SQLite passes the argument count minus one back to qq through its context pointer.
+    line = next(i for i, row in enumerate(SYSTEM_CLIENT.splitlines(), 1) if "divisors[" in row)
+    for count in range(4):
+        result = subprocess.run([exe] + ["x"] * count, env=settings, capture_output=True, timeout=30)
+        if count in (0, 2):
+            require_output(exe.name, result.returncode, result.stdout, result.stderr, b"direct libraries ok\n")
+            continue
+        code, reason = ("10", "div0") if count == 1 else ("05", "bounds")
+        detail = f" ({reason}) at main.qq:{line}" if release else ""
+        expected = f"qq trap 0x{code}{detail}\n".encode()
+        _require((result.returncode, result.stdout, result.stderr) == (1, b"", expected), (expected, result))
+
+
 def _system_imports(qq, host, work, settings):
     """Short library names must work without the development symlinks."""
     source, exe, receipt = work / "main.qq", work / "client", work / "receipt.json"
@@ -103,21 +136,40 @@ def _system_imports(qq, host, work, settings):
             ctypes.CDLL(name)
     except OSError:
         live = False
+    # An empty PATH alone cannot detect a compiler helper invoked by absolute path.
+    trace = work / "build.trace"
+    prefix = []
+    tracer = shutil.which("strace")
+    if tracer and strace_can_trace(tracer):
+        prefix = [Path(tracer).resolve(), "-qq", "-f", "-e", "trace=execve,execveat",
+                  "-e", "signal=none", "-o", trace]
+
+    def build(flags, *options):
+        _run([*prefix, qq, "build", "-t", host, "--strict-borrows", *flags, "-o", exe, *options, source], settings)
+        if prefix:
+            calls = trace.read_text().splitlines()
+            _require(len(calls) == 1 and "execve(" in calls[0], (host, flags, calls))
+
     for flags in ([], ["--release"]):
-        build = [qq, "build", "-t", host, *flags, "-o", exe]
-        _run([*build, *(f"-l{name}" for name in names), source], settings)
+        build(flags, *(f"-l{name}" for name in names))
         exact = exe.read_bytes()
-        _run([*build, "--verify-output", "--receipt", receipt, "-lssl", "-lcrypto", "-lsqlite3", source], settings)
+        build(flags, "--verify-output", "--receipt", receipt, "-lssl", "-lcrypto", "-lsqlite3")
         verified_artifact(receipt.read_bytes(), exe, host, bool(flags))
         _require(exe.read_bytes() == exact, (host, flags, "short names differ from explicit runtime names"))
         if readelf := shutil.which("readelf"):
             needed = _needed(_run([readelf, "-Wd", exe], settings).decode())
             _require(needed == [*names, "libm.so.6", "libc.so.6"], (host, needed))
         if live:
-            run = subprocess.run([exe], env=settings, capture_output=True, timeout=30)
-            require_output(host, run.returncode, run.stdout, run.stderr, b"direct libraries ok\n")
-    status = "live calls" if live else "SKIP execution without the host loader and runtime libraries"
-    print(f"PASS {host} OpenSSL 3, SQLite and libc import names in both profiles, {status}")
+            _callback_runs(exe, settings, bool(flags))
+    if prefix:
+        print(f"PASS {host} each direct link executed only qq")
+    else:
+        print(f"SKIP {host} compiler process check requires working strace")
+    print(f"PASS {host} OpenSSL 3, SQLite and libc import names in both profiles")
+    if live:
+        print(f"PASS {host} SQLite callback return values, division and bounds traps in both profiles")
+    else:
+        print(f"SKIP {host} live callback checks require the host loader and runtime libraries")
 
 
 def _inspect(exe, target, settings, environment=False, versioned=False):
