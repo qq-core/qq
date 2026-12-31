@@ -92,6 +92,7 @@ ACCEPT = (
     f"if {PRESSURE}: swap(&s[j],&s[k])",
     f"if {CHAIN} && d!=e: swap(&s[b],&s[e])",
     f"if d!=e && {CHAIN}: swap(&s[c],&s[e])",
+    f"if {CHAIN} && h!=g: swap(&s[e],&s[h])",
     f"if i<j: {SWAP}",
     f"if i<j:\n  t=k+1\n  {SWAP}",
     f"if i<=j:\n  t uint=k\n  {MERGE}",
