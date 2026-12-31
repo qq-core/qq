@@ -1,0 +1,30 @@
+/// Bind only the names left live by native code emission.
+
+// A direct link input holds :SONAME followed by NUL-separated symbol and
+// version pairs. An empty version denotes a plain definition. None of the
+// fields can contain a NUL in ELF.
+pkg struct Query: soname str,ext const []tys.ExtInfo
+
+pkg Query.append(data *Buf,name,version str) uses alloc:
+ if data.len==0: data.push(soname)
+ data.push_byte(0)
+ data.push(name)
+ data.push_byte(0)
+ data.push(version)
+
+pkg split(input str) (str,str):
+ if end=str.index_of_byte(input,0): return (input[..end],input[end+1..])
+ (input,"")
+
+// The first provider wins, even when it exports an unversioned definition.
+pkg apply(image *elf_dyn.Image,seen const *map.StrMap,bound []bool,lib,pairs str) bool uses alloc:
+ while pairs.len>0:
+  name,tail=split(pairs)
+  version,rest=split(tail)
+  if name.len==0: return false
+  if symbol=seen.get(name):
+   if symbol<bound.len&&!bound[symbol]:
+    bound[symbol]=true
+    if version.len!=0&&!image.require_version(symbol,lib,version): return false
+  pairs=rest
+ true

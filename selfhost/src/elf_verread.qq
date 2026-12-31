@@ -1,0 +1,222 @@
+/// Look up default definitions through the target's ELF64 dynamic tables.
+import std/bytes: read_u16_le,read_u32_le,read_u64_le
+import std/fs
+import elf_dso: Span,mapped
+import elf_verwrite: DT_VERSYM,FIRST_VERSION,VERSION_LIMIT
+
+pkg struct Tags:
+ sym,ent,gnu,sysv,versions,defs,count uint
+
+_once(field *uint,value uint) bool:
+ if *field!=0||value==0: return false
+ *field=value
+ true
+
+pkg Tags.add(tag,value uint) bool:
+ match tag:
+  4: _once(&sysv,value)
+  6: _once(&sym,value)
+  11: _once(&ent,value)
+  0x6ffffef5: _once(&gnu,value)
+  DT_VERSYM: _once(&versions,value)
+  0x6ffffffc: _once(&defs,value)
+  0x6ffffffd: _once(&count,value)
+  _: true
+
+// Each window holds only file-backed bytes from the specified load segment.
+struct Window:
+ data bytes
+ off,n uint
+
+Window.covers(at,size uint) bool: at>=off&&at-off<=n&&size<=n-(at-off)
+
+Window.read(f const *fs.File,s Span,pos,size uint) str!bad_elf uses io:
+ pos<=s.size&&size<=s.size-pos&&size<=data.len else bad_elf
+ at=s.off+pos
+ if !covers(at,size):
+  // Align to the table so adjacent lookups share a window in either order.
+  delta=pos&(data.len-1)
+  base=if delta+size<=data.len: pos-delta else: pos
+  off=s.off+base
+  n=if s.size-base<data.len: s.size-base else: data.len
+  f.pread_exact(data[..n],off) !_: fail bad_elf
+ i=at-off
+ data[i..i+size] as str
+
+Window.word_at(f const *fs.File,s Span,at uint) uint!bad_elf uses io:
+ read_u32_le(read(f,s,at,4)?,0)
+
+Window.matches(f const *fs.File,s Span,at uint,name str) bool!bad_elf uses io:
+ at<s.size else bad_elf
+ if name.len>=s.size-at: return false
+ done=0
+ while done<name.len:
+  left=name.len-done
+  take=if left<data.len: left else: data.len
+  if read(f,s,at+done,take)?!=name[done..done+take]: return false
+  done+=take
+ last=read(f,s,at+done,1)?
+ last[0]==0
+
+struct Definition: pos,hash uint,name str
+
+// Keep only the offsets until a declaration matches a default version.
+_definitions(f const *fs.File,defs Span,count uint,indices *map.U64Map,
+ entries *Vec<Definition>,other *Window) !bad_elf uses io alloc:
+ buf byte[4096]
+ w=Window{data=buf[..]}
+ use tails=map.u64_new()
+ at=0
+ for i..count:
+  head=w.read(f,defs,at,20)?
+  id=read_u16_le(head,4)
+  names=read_u16_le(head,6)
+  hash=read_u32_le(head,8)
+  aux=read_u32_le(head,12)
+  next=read_u32_le(head,16)
+  read_u16_le(head,0)==1&&id>0&&id<VERSION_LIMIT&&!indices.has(id) else bad_elf
+  rem=defs.size-at
+  if i+1<count: next>=20&&next<=rem-20 else bad_elf
+  else: next==0 else bad_elf
+  names>0&&aux>=20 else bad_elf
+  // Headers can precede all the names, and definitions can share ancestor lists.
+  for j..names:
+   aux<=rem&&rem-aux>=8 else bad_elf
+   pos=at+aux
+   // A packed list can be many pages away. Keep the header window warm.
+   entry=if aux<next||w.covers(defs.off+pos,8): w.read(f,defs,pos,8)? else: other.read(f,defs,pos,8)?
+   step=read_u32_le(entry,4)
+   if j==0:
+    indices.set(id,entries.len)
+    entries.push(Definition{pos=read_u32_le(entry,0) =hash})
+   if j+1==names:
+    step==0 else bad_elf
+    break
+   step>=8&&step<=rem-aux-8 else bad_elf
+   // Follow each nonterminal offset once, plus one final lookup per header.
+   if left=tails.get(pos):
+    left==names-j else bad_elf
+    break
+   tails.len<defs.size/8 else bad_elf
+   tails.set(pos,names-j)
+   aux+=step
+  at+=next
+
+Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_elf uses io alloc:
+ if def.name.len!=0: return
+ pos=def.pos
+ pos!=0 else bad_elf
+ use text=str.buf_new()
+ while true:
+  _=read(f,strings,pos,1)?
+  start=strings.off+pos-off
+  part=data[start..n] as str
+  if end=str.index_of_byte(part,0):
+   text.push(part[..end])
+   break
+  text.push(part)
+  pos+=part.len
+ text.len!=0&&elf64.sysv_hash(text.as_str())==def.hash else bad_elf
+ def.name=sp.dup(text.as_str())
+
+struct Index:
+ symbols,strings,versym,hash Span
+ buckets,chains,nbucket,first,limit,bloom,shift uint
+ head,links,rows,names,ids Window
+
+Index._index(f const *fs.File,loads const []Span,tags Tags) !bad_elf uses io:
+ tags.ent==24&&tags.sym!=0 else bad_elf
+ symbols=mapped(loads,tags.sym,24) else: fail bad_elf
+ limit=symbols.size/24
+ if tags.versions!=0:
+  versym=mapped(loads,tags.versions,2) else: fail bad_elf
+ if tags.sysv!=0:
+  hash=mapped(loads,tags.sysv,8) else: fail bad_elf
+  h=head.read(f,hash,0,8)?
+  buckets_count=read_u32_le(h,0)
+  limit=read_u32_le(h,4)
+  nbucket=buckets_count
+  nbucket!=0&&limit!=0&&limit<=symbols.size/24 else bad_elf
+  buckets=8
+  chains=buckets+4*nbucket
+  chains+4*limit<=hash.size else bad_elf
+ if tags.gnu==0:
+  tags.sysv!=0 else bad_elf
+  return
+ hash=mapped(loads,tags.gnu,16) else: fail bad_elf
+ h=head.read(f,hash,0,16)?
+ gnu_buckets=read_u32_le(h,0)
+ offset=read_u32_le(h,4)
+ words=read_u32_le(h,8)
+ shift=read_u32_le(h,12)
+ nbucket=gnu_buckets;first=offset;bloom=words
+ nbucket!=0&&bloom!=0&&(bloom&(bloom-1))==0&&shift<32&&first<=limit else bad_elf
+ buckets=16+8*bloom
+ chains=buckets+4*nbucket
+ chains<=hash.size else bad_elf
+
+_gnu_hash(name str) uint:
+ h=5381
+ for c in name: h=(h*33+(c as uint))&0xffffffff
+ h
+
+// A hidden version (single @) is a compatibility entry, never the default.
+Index._definition(f const *fs.File,i uint,name str) uint!bad_elf uses io:
+ row=rows.read(f,symbols,24*i,24)?
+ if read_u16_le(row,6)==0||!((row[4]>>4) in 1,2,10): return 0
+ if !((row[4]&15) in 0,2,10)||!((row[5]&3) in 0,3): return 0
+ if !names.matches(f,strings,read_u32_le(row,0),name)?: return 0
+ if versym.size==0: return 1
+ id=read_u16_le(ids.read(f,versym,2*i,2)?,0)
+ if id>=VERSION_LIMIT: 0 else: id
+
+Index.find(f const *fs.File,name str) uint!bad_elf uses io:
+ h=if bloom!=0: _gnu_hash(name) else: elf64.sysv_hash(name)
+ if bloom!=0:
+  bits=read_u64_le(head.read(f,hash,16+8*((h>>6)&(bloom-1)),8)?,0)
+  mask=(1<<(h&63))|(1<<((h>>shift)&63))
+  if (bits&mask)!=mask: return 0
+ i=head.word_at(f,hash,buckets+4*(h%nbucket))?
+ left=limit
+ while i!=0:
+  i>=first&&i<limit&&left>0 else bad_elf
+  left--
+  link=links.word_at(f,hash,chains+4*(i-first))?
+  if bloom==0||(link|1)==(h|1):
+   id=_definition(f,i,name)?
+   if id!=0: return id
+  if bloom!=0:
+   if (link&1)!=0: break
+   i++
+  else: i=link
+ 0
+
+pkg Tags.bind(f const *fs.File,loads const []Span,strings Span,query elf_bind.Query,pairs *Buf) !bad_elf uses io alloc:
+ // Grow read-ahead with the number of lookups, up to 32 KiB per table.
+ width=256
+ while width<32768&&width/32<query.ext.len: width*=2
+ use buckets=vec.zeros<byte>(width)
+ use chains=vec.zeros<byte>(width)
+ use symbols=vec.zeros<byte>(width)
+ use labels=vec.zeros<byte>(width)
+ use versions_buf=vec.zeros<byte>(width)
+ index=Index{=strings head=Window{data=buckets[..]} links=Window{data=chains[..]}
+  rows=Window{data=symbols[..]} names=Window{data=labels[..]} ids=Window{data=versions_buf[..]}}
+ index._index(f,loads,*self)?
+ use sp=pool.pool_new()
+ use indices=map.u64_new()
+ use entries=vec.new<Definition>()
+ if defs!=0||count!=0:
+  defs!=0&&count!=0&&count<VERSION_LIMIT&&index.versym.size!=0 else bad_elf
+  table=mapped(loads,defs,20) else: fail bad_elf
+  // The version index buffer is idle until symbol lookup starts.
+  _definitions(f,table,count,&indices,&entries,&index.ids)?
+ for e in query.ext:
+  name=e.link
+  id=index.find(f,name)?
+  if id==0: continue
+  if id<FIRST_VERSION: query.append(pairs,name,"")
+  else:
+   slot=indices.get(id) else: fail bad_elf
+   index.names.label(f,strings,&entries[slot],&sp)?
+   query.append(pairs,name,entries[slot].name)

@@ -19,8 +19,9 @@ pkg Plan.size() uint: RECORD+(if signals: linux_abi.SIG_STACK_SIZE else: 0)
 pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint,
  starts,joins,need_signal bool) uint uses alloc:
  if !image.active()&&libs.len==0: return NO
+ declared=image.symbols.len
  if need_signal: aux=image.intern(seen,"getauxval")
- if !starts&&!joins: return image.finish(seen,libs,arch)
+ if !starts&&!joins: return image.finish(seen,libs,arch,declared)
  spawn=starts
  signals=spawn&&need_signal
  // A failed sigaltstack needs a join even if the program never calls thread_join.
@@ -37,4 +38,4 @@ pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint
  use deps=vec.with_cap<str>(libs.len+1)
  for lib in libs: deps.push(lib)
  deps.push("pthread")
- image.finish(seen,deps[..],arch)
+ image.finish(seen,deps[..],arch,declared)

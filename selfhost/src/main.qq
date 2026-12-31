@@ -282,8 +282,8 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
    source_only=_dll_source(fl.target,out)
    if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
-  elif linux&&!elf_direct.link_libs(paths,&plan,fl.link_libs[..],fl.link_dirs[..],&direct,fl.files[0],fl.target):
-   return 1
+  elif linux&&!elf_direct.link_libs(paths,&plan,fl.link_libs[..],fl.link_dirs[..],&direct,
+   fl.files[0],fl.target,sm.externs[..]): return 1
  if path=runner:
   if _is_wasm(fl.target)||_is_web(fl.target): *path=c_hdr.replace_ext(paths,out,".cjs")
  nmir=0
@@ -434,7 +434,7 @@ _cmd_test(st,n uint,cmd str) int:
    ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(direct_target||linux)&&!c_linked)
    if ready&&direct_target: plan.direct(&sp,libs[..],&direct,compare.len!=0,dirs.len!=0,_is_x64_win(target),dirs[..])
    if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct) {target="native";compare=""}
-   if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,fl.link_libs[..],dirs[..],&direct,fpath,target)
+   if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,fl.link_libs[..],dirs[..],&direct,fpath,target,sm.externs[..])
    if ready&&(c_linked||_is_clink(target)):
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
     if ready&&linux: elf_direct.prepare_compare_libs(&sp,&libs)

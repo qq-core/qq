@@ -15,6 +15,7 @@ pkg struct Image:
  symbols,hashes,needed Vec<uint>
  core elf64.Layout
  versions elf_verwrite.Table
+ invalid_version bool
  interp str
  machine,stride,plt,path,sym,strings,hash,rela,rela_end,rx_end,rw,got,file_end uint
  env_name,env_got uint
@@ -72,12 +73,21 @@ Image._need(seen *map.StrMap,name str) uses alloc:
  names.push(name)
  names.push_byte(0)
 
-pkg Image.finish(seen *map.StrMap,libs const []str,arch uint) uint uses alloc:
+pkg Image.finish(seen *map.StrMap,libs const []str,arch uint,declared uint=ast.NO) uint uses alloc:
  if !active()&&libs.len==0: return ast.NO
+ // Only explicit calls use provider versions. A dead declaration must not affect runtime imports.
+ limit=if declared<symbols.len: declared else: symbols.len
  start=intern(seen,"__libc_start_main")
  use sp=pool.pool_new()
  use dsos=map.str_new()
- for lib in libs: _need(&dsos,library_name(&sp,lib))
+ use bound=vec.new<bool>()
+ for lib in libs:
+  name,pairs=elf_bind.split(library_name(&sp,lib))
+  prior=needed.len
+  _need(&dsos,name)
+  if pairs.len==0||prior==needed.len: continue
+  bound.grow_zeros(limit)
+  if !elf_bind.apply(self,seen,bound[..],name,pairs): invalid_version=true
  // These libraries are implicit in the hosted C driver too.
  _need(&dsos,"libm.so.6")
  _need(&dsos,"libc.so.6")
@@ -126,7 +136,7 @@ pkg Image.layout(page,code,ro uint) bool:
  core.bss_va=BASE_VA+align_up(file_end,page)
  core.data_va=core.bss_va
  // All RIP-relative offsets, dynstr indices and symbol indices fit their fields.
- file_end<=0x7fffffff
+ !invalid_version&&file_end<=0x7fffffff
 
 pkg Image.target(id uint) uint: BASE_VA+plt+stride*id
 

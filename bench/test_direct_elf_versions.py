@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Bind the default symbol version from the selected shared object."""
+
+import argparse
+from pathlib import Path
+import shutil
+import struct
+import sys
+import tempfile
+
+from direct_host import direct_runner, verified_artifact
+from test_direct_elf_image import LOADERS, _section_offset
+from test_direct_elf_search import ROOT, TARGETS, require, run
+
+
+CLIENT = """\
+extern qq_number(n i32) i32
+extern qq_marker() i32
+extern qq_unused() i32
+main() int uses mem: (qq_number(40)+qq_marker()) as int
+test "versioned library": assert(qq_number(40)==42)
+"""
+
+PROVIDER = """\
+int compat(int n) { return n + 1; }
+int current(int n) { return n + 2; }
+int qq_marker(void) { return 0; }
+int qq_unused(void) { return 3; }
+__asm__(".symver compat,qq_number@QQ_1");
+__asm__(".symver current,qq_number@@QQ_2");
+"""
+MAP = """\
+QQ_1 { global: qq_marker; };
+QQ_2 {} QQ_1;
+QQ_3 { global: qq_unused; } QQ_2;
+"""
+
+
+def provider(work, target, style, lib, source, layout=None):
+    c = work / (lib + ".c")
+    c.write_text(source, encoding="ascii")
+    path = work / f"lib{lib}.so"
+    soname = path.name + ".2"
+    flags = []
+    if layout:
+        script = work / (lib + ".map")
+        script.write_text(layout, encoding="ascii")
+        flags.append(f"-Wl,--version-script={script}")
+    run(["clang", f"--target={target}-gnu", "-fuse-ld=lld", "-nostdlib", "-shared", "-fPIC",
+         f"-Wl,--hash-style={style}", f"-Wl,-soname,{soname}", *flags, "-o", path, c], work)
+    data = bytearray(path.read_bytes())
+    versions = _section_offset(data, b".gnu.version_d") if layout else None
+    # The program headers and dynamic tags suffice even without a section table.
+    struct.pack_into("<Q", data, 40, 0)
+    struct.pack_into("<HHH", data, 58, 0, 0, 0)
+    path.write_bytes(data)
+    (work / soname).write_bytes(data)
+    return path, versions
+
+
+def pack_versions(lib, offset):
+    # Group the four headers, then store BASE and one shared QQ_3 -> QQ_2 -> QQ_1 list.
+    original = lib.read_bytes()
+    data = bytearray(original)
+    at = offset
+    for i, (count, slot) in enumerate(((1, 0), (1, 3), (2, 2), (3, 1))):
+        rev, flags, index, _, digest, aux, step = struct.unpack_from("<HHHHIII", original, at)
+        name, = struct.unpack_from("<I", original, at + aux)
+        head = offset + 20 * i
+        pos = offset + 80 + 8 * slot
+        struct.pack_into("<HHHHIII", data, head, rev, flags, index, count, digest, pos - head, 20 if i < 3 else 0)
+        struct.pack_into("<II", data, pos, name, 8 if count > 1 else 0)
+        at += step
+    lib.write_bytes(data)
+    (lib.parent / (lib.name + ".2")).write_bytes(data)
+
+
+def invalid_versions(qq, target, work, settings, lib, offset):
+    original = lib.read_bytes()
+    binary = work / "invalid"
+    receipt = work / "invalid.json"
+    # Follow vd_next from the base record to the version of qq_marker.
+    record = offset + struct.unpack_from("<I", original, offset + 16)[0]
+    aux = record + struct.unpack_from("<I", original, record + 12)[0]
+    # QQ_3 cannot declare a different length for its shared QQ_2 suffix.
+    shared_count = offset + 3 * 20 + 6
+    for field, fmt, value in ((record + 8, "<I", 0), (record + 12, "<I", 0xFFFFFFFF),
+                              (record + 16, "<I", 4), (aux + 4, "<I", 0xFFFF), (shared_count, "<H", 4)):
+        data = bytearray(original)
+        struct.pack_into(fmt, data, field, value)
+        lib.write_bytes(data)
+        result = run([qq, "build", "-t", target, "--verify-output", "--receipt", receipt,
+                      "-L", work, "-lchoice", "-o", binary, work / "main.qq"], work, settings, status=1)
+        require(b"invalid ELF symbol or version table" in result.stderr, result.stderr)
+        require(not binary.exists() and not receipt.exists(), field)
+    lib.write_bytes(original)
+
+
+def unused_startup(qq, target, work, settings):
+    # This link-only provider defines a name used by the runtime entry point.
+    provider(work, target, "gnu", "startup", "int __libc_start_main(void) { return 0; }\n",
+             "EXTRA { global: __libc_start_main; };\n")
+    source = work / "entry.qq"
+    output = work / "entry"
+    source.write_text(CLIENT + 'extern "__libc_start_main" dead_start() i32\n', encoding="ascii")
+    run([qq, "build", "-t", target, "--verify-output", "-L", work, "-lstartup", "-lchoice",
+         "-o", output, source], work, settings)
+    rows = run(["readelf", "-WdrV", output], work).stdout
+    require(b"__libc_start_main" in rows and b"EXTRA" not in rows and b"qq_number@QQ_2" in rows, rows)
+
+
+def exercise(qq, target, work, sysroot):
+    work.mkdir()
+    source = work / "main.qq"
+    source.write_text(CLIENT, encoding="ascii")
+    empty = work / "empty"
+    empty.mkdir()
+    settings = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "LC_ALL": "C",
+                "QQ_HOME": str(work / "home"), "TMPDIR": str(work)}
+    prefix = direct_runner(target, ROOT, test_driver=True)
+    launch = dict(settings)
+    sysroot = (sysroot or Path("/usr") / (target + "-gnu")).resolve() if prefix else Path("/")
+    if prefix is None or not (sysroot / LOADERS[target].lstrip("/")).is_file():
+        prefix = None
+    elif prefix:
+        launch.update(QEMU_LD_PREFIX=str(sysroot), QEMU_SET_ENV=f"LD_LIBRARY_PATH={work}")
+    else:
+        launch["LD_LIBRARY_PATH"] = str(work)
+
+    def checked(label, flags, expected, version, release):
+        binary = work / label
+        receipt = work / (label + ".json")
+        build = [qq, "build", "-t", target, *flags, "-o", binary, source]
+        if release:
+            build.insert(2, "--release")
+        run([*build, "--verify-output", "--receipt", receipt], work, settings)
+        verified_artifact(receipt.read_bytes(), binary, target, release)
+        report = run(["readelf", "-WdrV", "--dyn-syms", binary], work).stdout.decode()
+        slots = {row.split()[4] for row in report.splitlines() if "JUMP_SLOT" in row}
+        require(("qq_number@" + version if version else "qq_number") in slots, report)
+        marker = "QQ_2" if label == "shared-label" else "QQ_1"
+        require(f"qq_marker@{marker}" in slots and "qq_unused" not in report and "QQ_3" not in report, report)
+        if label == "shared-label":
+            require(report.count("Name: QQ_2 ") == 2, report)
+        require(report.count("Shared library: [libchoice.so.2]") == 1, report)
+        if prefix is not None:
+            run([*prefix, binary], work, launch, expected)
+        if release:
+            verified = binary.read_bytes()
+            binary.unlink()
+            run(build, work, settings)
+            require(binary.read_bytes() == verified, (target, label, "ordinary release changed image"))
+
+    flags = ["-L", work, "-lchoice", "-lchoice"]
+    provider(work, target, "both", "simple", "int qq_number(int n) { return n + 5; }\n")
+    for style in ("gnu", "sysv", "both"):
+        lib, versions = provider(work, target, style, "choice", PROVIDER, MAP)
+        for release in (False, True):
+            checked(f"{style}-{release}", flags, 42, "QQ_2", release)
+        # An unversioned definition in the first provider takes precedence.
+        checked(style + "-shadow", ["-lsimple", *flags], 45, "", True)
+    pack_versions(lib, versions)
+    checked("packed", flags, 42, "QQ_2", True)
+    invalid_versions(qq, target, work, settings, lib, versions)
+    unused_startup(qq, target, work, settings)
+    # A single-at compatibility alias does not supply the default definition.
+    provider(work, target, "gnu", "legacy",
+             'int old(int n) { return n + 7; }\n__asm__(".symver old,qq_number@EARLY");\n', "EARLY {};\n")
+    checked("legacy-first", ["-llegacy", *flags], 42, "QQ_2", True)
+    # The two SONAMEs use the same version label for different symbols.
+    provider(work, target, "gnu", "second", "int qq_marker(void) { return 0; }\n",
+             "QQ_2 { global: qq_marker; };\n")
+    checked("shared-label", ["-lsecond", *flags], 42, "QQ_2", True)
+    (work / "qq.toml").write_text('name = "client"\n[link]\nlibs = ["choice"]\nsearch = ["."]\n',
+                                  encoding="ascii")
+    checked("package", [], 42, "QQ_2", True)
+    if prefix == ():
+        result = run([qq, "test", "-t", target, "--verify-output", source], work, launch)
+        require(b"1 passed, 0 failed" in result.stdout, result.stdout)
+    # Change the default version under the same SONAME without touching the client.
+    provider(work, target, "gnu", "choice", PROVIDER.replace("QQ_2", "QQ_4"), MAP.replace("QQ_2", "QQ_4"))
+    checked("replaced", [], 42, "QQ_4", True)
+    print(f"PASS {target} GNU and System V version selection, provider order, package and rebuild"
+          + (" (inspection only)" if prefix is None else " with execution"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--target", choices=TARGETS, action="append")
+    for arch in ("aarch64", "riscv64"):
+        parser.add_argument(f"--{arch}-sysroot", type=Path)
+    args = parser.parse_args()
+    if sys.platform != "linux" or not all(shutil.which(tool) for tool in ("clang", "ld.lld", "readelf")):
+        print("SKIP ELF version fixtures need Linux, readelf, Clang and LLD")
+        return
+    with tempfile.TemporaryDirectory(prefix="qq-elf-versions-") as directory:
+        for target in dict.fromkeys(args.target or TARGETS):
+            exercise(args.qq.resolve(), target, Path(directory).resolve() / target,
+                     getattr(args, f"{target.partition('-')[0]}_sysroot", None))
+
+
+if __name__ == "__main__":
+    main()
