@@ -12,12 +12,12 @@ pub(super) fn extract_param_defaults(f: &FnDecl) -> Vec<Option<ExprId>> {
 }
 
 // The template has no resolved names yet. The concrete pass checks each name.
-fn type_parts(arena: &Arena, id: ExprId, leaf: &impl Fn(&Expr) -> bool) -> bool {
+pub(super) fn type_parts(arena: &Arena, id: ExprId, leaf: &mut impl FnMut(ExprId) -> bool) -> bool {
     match arena.get_expr(id).0 {
         Expr::Deref(inner) => type_parts(arena, *inner, leaf),
         Expr::StructLit { ty: Some(TypeExpr::Tuple(marker)), fields } if marker.is_empty() && fields.len() > 1 =>
             fields.iter().all(|f| type_parts(arena, f.value, leaf)),
-        expr => leaf(expr),
+        _ => leaf(id),
     }
 }
 
@@ -45,7 +45,7 @@ fn const_template(arena: &Arena, id: ExprId) -> bool {
         | Expr::DotIdent(_) | Expr::Ident(_) => true,
         Expr::Field { base, name } if super::reflect::is_any_type_prop(name)
             && matches!(arena.get_expr(*base).0, Expr::Deref(_) | Expr::StructLit { .. }) =>
-            type_parts(arena, *base, &|e| match e {
+            type_parts(arena, *base, &mut |part| match arena.get_expr(part).0 {
                 Expr::Ident(_) => true,
                 Expr::Field { base, .. } | Expr::GenericRef { base, .. } => const_template(arena, *base),
                 _ => false,
@@ -263,7 +263,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_const_type_node(&self, arena: &Arena, mi: usize, id: ExprId, subst: &FxMap<String, TyId>) -> bool {
-        type_parts(arena, id, &|expr| match expr {
+        type_parts(arena, id, &mut |part| match arena.get_expr(part).0 {
             Expr::Ident(n) => {
                 subst.contains_key(n)
                     || self.types.scalar_by_name(n).is_some()
@@ -277,7 +277,7 @@ impl Checker<'_> {
             Expr::GenericRef { base, .. } => match arena.get_expr(*base).0 {
                 Expr::Ident(n) => {
                     self.has_generic_type(mi, n)
-                        || matches!(self.find_imported_mod_ro(mi, n, Self::has_generic_type), Ok(Some(_)))
+                        || !matches!(self.find_imported_mod_ro(mi, n, Self::has_generic_type), Ok(None))
                         || self.resolve_prelude_mod(mi, n, Self::has_generic_type).is_some()
                 }
                 Expr::Field { base: mb, name } => {

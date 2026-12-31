@@ -20,6 +20,49 @@ impl FieldBind {
 }
 
 impl Checker<'_> {
+    pub(in crate::check) fn rf_eval_type(
+        &mut self, arena: &mut Arena, id: ExprId, ec: &mut ExpCtx, lim: &mut RfLim, report: bool
+    ) -> Option<TyId> {
+        // A later tuple element can be a value. Check names before expanding any arguments.
+        if matches!(arena.get_expr(id).0, Expr::Deref(_) | Expr::StructLit { .. })
+            && !crate::check::defaults::type_parts(arena, id, &mut |part| match arena.get_expr(part).0 {
+                Expr::GenericRef { base, .. } => self.rf_generic_type(arena, *base, ec, false).is_some(),
+                _ => self.rf_named_type(arena, part, ec).is_some(),
+            })
+        { return None; }
+        self.rf_operand_type(arena, id, ec, lim, report)
+    }
+
+    fn rf_operand_type(
+        &mut self, arena: &mut Arena, id: ExprId, ec: &mut ExpCtx, lim: &mut RfLim, report: bool
+    ) -> Option<TyId> {
+        let (e, span) = arena.get_expr(id);
+        match e {
+            Expr::GenericRef { base, type_args } => {
+                let Ok((tmi, name)) = self.rf_generic_type(arena, *base, ec, report)? else {
+                    return Some(self.types.error);
+                };
+                let name = name.to_owned();
+                let rargs: Vec<_> = type_args.clone().iter()
+                    .map(|ta| self.rf_type_arg(arena, ta, ec, lim, span, report)).collect();
+                if rargs.contains(&self.types.error) { return Some(self.types.error); }
+                let ty = if self.generic_structs[tmi].contains_key(&name) {
+                    self.instantiate_struct(arena, tmi, &name, &rargs, span, report).map(Ty::Struct)
+                } else {
+                    self.instantiate_enum(arena, tmi, &name, &rargs, span, report).map(Ty::Enum)
+                };
+                // A rejected specialization still denotes a type. Skip the loop body.
+                Some(ty.map_or(self.types.error, |t| self.types.intern(t)))
+            }
+            Expr::Deref(_) | Expr::StructLit { .. } => {
+                let node = e.clone();
+                self.compound_type_expr((&node, span), report, |ck, child|
+                    ck.rf_operand_type(arena, child, ec, lim, report))
+            }
+            _ => self.rf_named_type(arena, id, ec),
+        }
+    }
+
     // Even an invalid bound can resolve to a zero-length array. Keep the
     // original condition for ordinary checking when a type probe fails.
     pub(in crate::check) fn rf_type_arg(

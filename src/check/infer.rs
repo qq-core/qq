@@ -26,6 +26,8 @@ pub(super) struct Callbacks {
 }
 
 impl Callbacks {
+    pub(super) fn initial_inference(&self) -> bool { self.probing && self.from == 0 }
+
     fn settle(&mut self, i: usize) {
         if i >= self.settled.len() { self.settled.resize(i + 1, false); }
         self.settled[i] = true;

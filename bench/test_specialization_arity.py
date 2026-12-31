@@ -30,6 +30,14 @@ def arity(name, expected, supplied):
 
 
 def mismatches():
+    yield (
+        "reflected_fields", "struct Pair<A,B>: x A, y B\nmain():\n for f in Pair<uint>.fields: _ = missing\n",
+        arity("Pair", 2, 1),
+    )
+    yield (
+        "reflected_variants", "enum Mark<T>: yes(T), no\nmain():\n for v in Mark<uint,byte>.variants: _ = missing\n",
+        arity("Mark", 1, 2),
+    )
     yield ("struct_type", "struct Pair<T,U>: x T, y U, other Missing\nread(p Pair<uint>) uint: 0\n", arity("Pair", 2, 1))
     yield ("enum_type", "enum Tag<T>: value(T), other(Missing)\nread(t Tag<uint,byte>) uint: 0\n", arity("Tag", 1, 2))
     yield ("call", "choose<T>() uint:\n" + BODY + "main(): _ = choose<uint,byte>()\n", arity("choose", 1, 2))
@@ -92,6 +100,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-specialization-arity-") as directory:
         work = Path(directory)
         for compiler in (args.qqc.resolve(), args.qq.resolve()):
+            check(compiler, work, "mixed_reflection",
+                  "struct P<A,B>: x A, y B\nstruct R: y byte\nmain():\n for g in R.fields: _ = g.name\n"
+                  " x = 12\n for f in (P<byte>,x).fields: _ = f.name\n",
+                  (("E108", "generic type arguments require a generic function or type"),
+                   ("E109", "type '(<err>, uint)' has no field or method 'fields'")))
+            check(compiler, work, "reflected_layout",
+                  "struct Box<T>: item T\nstruct P<T>: x T, y Missing\n"
+                  "main():\n for f in Box<P<byte>>.fields: _ = f.name\n",
+                  (("E102", "unknown type 'Missing'"),))
             check(compiler, work, "correct_arity", CONTROL)
             check(compiler, work, "receiver_only_iterator", "struct Iter<T>: value T\nIter<T>.next() ?T: none\n"
                   + ITERATOR.replace("Iter{", "Iter<uint>{"))

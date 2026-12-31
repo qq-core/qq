@@ -41,7 +41,7 @@ pkg struct TypeOperand: sm *Sema,ordinary ?*chk.FnCtx,expanded ?*ExpCtx,mi,ss,sn
 
 TypeOperand._resolve(id uint,lim ?*reflect_exp.RfLim) uint uses alloc mem io:
  if ec=expanded:
-  if budget=lim: return rf_eval_type(ec,budget,id,report)
+  if budget=lim: return _operand_type(ec,budget,id,report)
   return NO
  if fc=ordinary: return cexpr.resolve_type_node(fc,id)
  consts.resolve_type_node(sm,mi,id,report,ss,sn)
@@ -231,10 +231,13 @@ pkg has_non_fn_val(sm const *Sema,mi uint,nm str,early bool=false) bool uses all
    cur=node.next
  false
 
-rf_eval_type(ec *ExpCtx,lim *reflect_exp.RfLim,id uint,report bool) uint uses alloc mem io:
- sm = ec.fc.sm; ctx = sm.ctx; ex = ctx.exprs[id]
- if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
-  return composite_type(TypeOperand{=sm expanded=ec =report},id,lim)
+pkg ExpCtx.type_path(name str) bool uses alloc mem io:
+ !_bound(name)&&!has_non_fn_val(fc.sm,mi,name)
+
+pkg named_type(ec *ExpCtx,id uint) uint uses alloc mem io:
+ sm=ec.fc.sm
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
  if ex.kind == EK_IDENT:
   rt = parse_rf_ty(ex.s); if rt != NO: return rt
   if ec._bound(ex.s): return NO
@@ -246,61 +249,58 @@ rf_eval_type(ec *ExpCtx,lim *reflect_exp.RfLim,id uint,report bool) uint uses al
  if ex.kind == EK_FIELD:
   be = ctx.exprs[ex.a]
   if ex.s == "type" && be.kind == EK_IDENT { fi = ec.find_field(be.s); if fi != NO && !ec.fenv[fi].variant: return ec.fenv[fi].fty }
-  if be.kind!=EK_IDENT||ec._bound(be.s)||has_non_fn_val(sm,ec.mi,be.s): return NO
+  if be.kind!=EK_IDENT||!ec.type_path(be.s): return NO
   tmi = sm.lookup_member_mod(ec.mi, be.s, ex.s)
   if tmi == NO || imports.hidden(ctx,ec.mi,tmi,ex.s): return NO
   return sm.lookup_user_ty(tmi, ex.s)
- if ex.kind == EK_GENERIC_REF:
-  be = ctx.exprs[ex.a]; tmi = NO; nm = ""
-  if be.kind==EK_IDENT&&!ec._bound(be.s)&&!has_non_fn_val(sm,ec.mi,be.s):
-   nm = be.s; kb byte[128]; lk = key_mi_buf(kb, ec.mi, nm, &ctx.sp)
-   if sm.gstruct_map.has(lk) || sm.genum_map.has(lk): tmi = ec.mi
-   else:
-    itmi=imports.imported(sm,ec.mi,nm,imports.PK_GTYPE)
-    if itmi < imports.IMP_AMBIG: tmi = itmi
-    elif itmi == NO: tmi = imports.resolve_prelude(sm, ec.mi, nm, imports.PK_GTYPE)
-  elif be.kind == EK_FIELD:
-   mb = ctx.exprs[be.a]
-   if mb.kind==EK_IDENT&&!ec._bound(mb.s)&&!has_non_fn_val(sm,ec.mi,mb.s):
-    m = sm.lookup_member_mod(ec.mi, mb.s, be.s)
-    if m != NO && !imports.hidden(ctx,ec.mi,m,be.s) { tmi = m; nm = be.s }
-  if tmi == NO: return NO
-  gk=key_mi(&sm.ctx.sp,tmi,nm)
-  if !sm.gstruct_map.has(gk) && !sm.genum_map.has(gk): return NO
-  // A failed bound can recover as zero. Leave a failed probe for ordinary checking.
-  silent,mark,probe=(ctx.silent,ctx.errs,ec.probing)
-  ec.probing=probe||!report
-  ctx.silent=ec.silent||ec.probing
-  rargs = vec.with_cap<uint>(ex.c)
-  invalid=false
-  for i..ex.c:
-   ta=reflect_types.rf_expand_te(ec,lim,ec.fc.sm.ctx.ids[ex.b+i],SourceLoc{ex.file ex.line ex.col})
-   if lim.hit:
-    invalid=true
-    break
-   ty=mono.resolve_ty(ec.fc.sm,ec.mi,ta,ec.sub_s,ec.sub_n,ex.file,ex.line,ex.col,true,opaque_ok=true)
-   if ty==T_ERR: invalid=true
-   rargs.push(ty)
+ NO
+
+rf_eval_type(ec *ExpCtx,lim *reflect_exp.RfLim,id uint,report bool) uint uses alloc mem io:
+ ex=ec.fc.sm.ctx.exprs[id]
+ if (ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag))&&!reflect_scan.type_operand(ec,id): return NO
+ _operand_type(ec,lim,id,report)
+
+_operand_type(ec *ExpCtx,lim *reflect_exp.RfLim,id uint,report bool) uint uses alloc mem io:
+ sm=ec.fc.sm
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
+  return composite_type(TypeOperand{=sm expanded=ec =report},id,lim)
+ if ex.kind!=EK_GENERIC_REF: return named_type(ec,id)
+ // A failed bound can recover as zero. Leave a failed probe for ordinary checking.
+ silent,mark,probe=(ctx.silent,ctx.errs,ec.probing)
+ ec.probing=probe||!report
+ ctx.silent=ec.silent||ec.probing
+ defer:
   ec.probing=probe
   ec.fc.sm.ctx.silent=silent
-  if ec.fc.sm.ctx.errs!=mark:
+ tmi,record=reflect_scan.generic_type(ec,ex.a,report)
+ if tmi==NO: return NO
+ if tmi==imports.IMP_AMBIG: return T_ERR
+ rargs=vec.with_cap<uint>(ex.c)
+ invalid=false
+ for i..ex.c:
+  ta=reflect_types.rf_expand_te(ec,lim,ec.fc.sm.ctx.ids[ex.b+i],SourceLoc{ex.file ex.line ex.col})
+  if lim.hit:
    invalid=true
-   if !report&&!lim.hit:
-    ec.fc.sm.ctx.errs=mark
-  if invalid:
-   rargs.close()
-   return T_ERR
-  sm2=ec.fc.sm
-  name=sm2.ctx.exprs[ex.a].s
-  gk=key_mi(&sm2.ctx.sp,tmi,name)
-  if sm2.gstruct_map.has(gk):
-   sid=mono.inst_struct(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,false)
-   return if sid==NO: NO else: sm2.mk_struct(sid)
-  if sm2.genum_map.has(gk):
-   eid=mono.inst_enum(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,false)
-   return if eid==NO: NO else: sm2.mk_enum(eid)
+   break
+  ty=mono.resolve_ty(ec.fc.sm,ec.mi,ta,ec.sub_s,ec.sub_n,ex.file,ex.line,ex.col,true,opaque_ok=true)
+  if ty==T_ERR: invalid=true
+  rargs.push(ty)
+ if ec.fc.sm.ctx.errs!=mark:
+  invalid=true
+  if !report&&!lim.hit:
+   ec.fc.sm.ctx.errs=mark
+ if invalid:
   rargs.close()
- NO
+  return T_ERR
+ sm2=ec.fc.sm
+ name=sm2.ctx.exprs[ex.a].s
+ if record:
+  sid=mono.inst_struct(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,report)
+  return if sid==NO: T_ERR else: sm2.mk_struct(sid)
+ eid=mono.inst_enum(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,report)
+ return if eid==NO: T_ERR else: sm2.mk_enum(eid)
 
 _rf_const_to_ct(sm *Sema, ci ConstInfo) CtVal:
  if !ci.ready || ci.ovf || ci.is_neg: return CtVal{}

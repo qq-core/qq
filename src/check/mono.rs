@@ -221,6 +221,8 @@ impl Checker<'_> {
         None
     }
 
+    // During initial inference, step_mono_types_from will report each new layout once.
+    // Reject invalid arguments at the use site even if no layout is created.
     pub(super) fn instantiate_struct(&mut self, arena: &Arena, tmpl_mod: usize, name: &str, args: &[TyId], span: Span, report: bool) -> Option<StructId> {
         let expected = self.generic_structs[tmpl_mod][name].type_params.len();
         let args = self.check_type_args(name, expected, args, span, report)?;
@@ -243,7 +245,8 @@ impl Checker<'_> {
         self.mono_depth += 1;
         self.ty_mono_depth.insert(TypeNode::Struct(sid), self.mono_depth as u16);
         let subst = Self::make_subst(&tmpl.type_params, args);
-        self.layout_struct(arena, sid, tmpl_mod, &tmpl.fields, Some(&subst), report);
+        self.layout_struct(arena, sid, tmpl_mod, &tmpl.fields, Some(&subst),
+            report && !self.callbacks.initial_inference());
         self.mono_depth -= 1;
         Some(sid)
     }
@@ -270,7 +273,8 @@ impl Checker<'_> {
         self.mono_depth += 1;
         self.ty_mono_depth.insert(TypeNode::Enum(eid), self.mono_depth as u16);
         let subst = Self::make_subst(&tmpl.type_params, args);
-        self.layout_enum(arena, eid, tmpl_mod, &tmpl.variants, Some(&subst), report);
+        self.layout_enum(arena, eid, tmpl_mod, &tmpl.variants, Some(&subst),
+            report && !self.callbacks.initial_inference());
         self.mono_depth -= 1;
         Some(eid)
     }

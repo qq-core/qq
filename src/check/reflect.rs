@@ -262,9 +262,7 @@ impl Checker<'_> {
         }))
     }
 
-    pub(super) fn rf_eval_type(
-        &mut self, arena: &mut Arena, id: ExprId, ec: &mut ExpCtx, lim: &mut RfLim, report: bool
-    ) -> Option<TyId> {
+    pub(super) fn rf_named_type(&mut self, arena: &Arena, id: ExprId, ec: &ExpCtx) -> Option<TyId> {
         let (e, span) = arena.get_expr(id);
         match e {
             Expr::Ident(n) => {
@@ -283,40 +281,35 @@ impl Checker<'_> {
                 if self.hidden(ec.mi, tmi, name) { return None; }
                 self.lookup_user_type(tmi, name)
             }
-            Expr::GenericRef { base, type_args } => {
-                let (tmi, name) = match arena.get_expr(*base).0 {
-                    Expr::Ident(n) if !ec.bound(n) && !self.module_value(ec.mi, n) => {
-                        let m = if self.has_generic_type(ec.mi, n) { ec.mi }
-                        else if let Ok(Some(m)) = self.find_imported_mod_ro(ec.mi, n, Self::has_generic_type) { m }
-                        else { self.resolve_prelude_mod(ec.mi, n, Self::has_generic_type)? };
-                        (m, n.clone())
-                    }
-                    Expr::Field { base: mb, name } => {
-                        let Expr::Ident(m) = arena.get_expr(*mb).0 else { return None };
-                        if ec.bound(m) || self.module_value(ec.mi, m) { return None; }
-                        let tmi = self.lookup_member_mod(ec.mi, m, name)?;
-                        if self.hidden(ec.mi, tmi, name) { return None; }
-                        (tmi, name.clone())
-                    }
-                    _ => return None,
-                };
-                if !self.has_generic_type(tmi, &name) { return None; }
-                let rargs: Vec<_> = type_args.clone().iter()
-                    .map(|ta| self.rf_type_arg(arena, ta, ec, lim, span, report)).collect();
-                if rargs.contains(&self.types.error) { return Some(self.types.error); }
-                if self.generic_structs[tmi].contains_key(&name) {
-                    self.instantiate_struct(arena, tmi, &name, &rargs, span, false).map(|s| self.types.intern(Ty::Struct(s)))
-                } else if self.generic_enums[tmi].contains_key(&name) {
-                    self.instantiate_enum(arena, tmi, &name, &rargs, span, false).map(|e| self.types.intern(Ty::Enum(e)))
-                } else { None }
-            }
-            Expr::Deref(_) | Expr::StructLit { .. } => {
-                let node = e.clone();
-                self.compound_type_expr((&node, span), report, |ck, child|
-                    ck.rf_eval_type(arena, child, ec, lim, report))
-            }
             _ => None,
         }
+    }
+
+    pub(super) fn rf_generic_type<'a>(
+        &mut self, arena: &'a Arena, base: ExprId, ec: &ExpCtx, report: bool,
+    ) -> Option<Result<(usize, &'a str), ()>> {
+        let (tmi, name) = match arena.get_expr(base).0 {
+            Expr::Ident(n) if !ec.bound(n) && !self.module_value(ec.mi, n) => {
+                let m = if self.has_generic_type(ec.mi, n) { ec.mi }
+                else {
+                    match self.resolve_imported_mod(ec.mi, n, arena.get_expr(base).1, report, Self::has_generic_type) {
+                        Ok(Some(m)) => m,
+                        Ok(None) => self.resolve_prelude_mod(ec.mi, n, Self::has_generic_type)?,
+                        Err(()) => return Some(Err(())),
+                    }
+                };
+                (m, n.as_str())
+            }
+            Expr::Field { base: mb, name } => {
+                let Expr::Ident(m) = arena.get_expr(*mb).0 else { return None };
+                if ec.bound(m) || self.module_value(ec.mi, m) { return None; }
+                let tmi = self.lookup_member_mod(ec.mi, m, name)?;
+                if self.hidden(ec.mi, tmi, name) { return None; }
+                (tmi, name.as_str())
+            }
+            _ => return None,
+        };
+        self.has_generic_type(tmi, name).then_some(Ok((tmi, name)))
     }
 
     pub(super) fn rf_eval_ct(
