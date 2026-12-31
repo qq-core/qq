@@ -77,7 +77,7 @@ resolve_effect(ctx *Ctx,name str,fi,ln,col uint,rep bool) uint uses alloc mem io
  if bit==0&&rep: err_code(ctx,"E101",fi,ln,col,join3(&ctx.sp,"unknown effect '",name,"'"))
  bit
 
-resolve_named(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uint uses alloc mem io:
+resolve_named(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool,signature bool=false) uint uses alloc mem io:
  rt=reflect.parse_rf_ty(name);if rt!=NO&&rt < sm.tys.len: return rt
  st=subst_lookup(sm,ss,sn,name)
  if st!=NO: return st
@@ -91,7 +91,13 @@ resolve_named(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uint uses
    msg=f"'{name}' names an error set. Write '!{name}' after the return type"
    text=sm.ctx.sp.take(&msg)
    err_code(sm.ctx,"E102",fi,ln,col,text)
-  else: err_code(sm.ctx,"E102",fi,ln,col,join3(&sm.ctx.sp,"unknown type '",name,"'"))
+  else:
+   alias=if signature&&!sm.ctx.silent: imports.signature_qualifier(sm,mi,name) else: ""
+   if alias.len>0:
+    msg=f"unknown type '{name}', qualify as '{alias}.{name}'"
+    text=sm.ctx.sp.take(&msg)
+    err_code(sm.ctx,"E102",fi,ln,col,text)
+   else: err_code(sm.ctx,"E102",fi,ln,col,join3(&sm.ctx.sp,"unknown type '",name,"'"))
  return T_ERR
 
 resolve_ty(sm *Sema,mi,te_id,ss,sn,fi,ln,col uint,rep bool,
@@ -99,7 +105,7 @@ resolve_ty(sm *Sema,mi,te_id,ss,sn,fi,ln,col uint,rep bool,
  te=sm.ctx.tys[te_id]
  k=te.kind
  if k==TE_VOID: return T_VOID
- if k==TE_NAMED {ty=resolve_named(sm,mi,te.s,ss,sn,fi,ln,col,rep);return ffi_ty.value_type(
+ if k==TE_NAMED {ty=resolve_named(sm,mi,te.s,ss,sn,fi,ln,col,rep,recover);return ffi_ty.value_type(
   sm,ty,fi,ln,col,rep,opaque_ok)}
  tmi=mi
  if k==TE_QUAL||(k==TE_GENERIC&&te.s.len > 0):

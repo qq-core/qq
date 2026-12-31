@@ -341,6 +341,24 @@ _generic_qualifier(sm *Sema, mi uint, nm str, arity uint) (str, uint) uses alloc
   if sdk!=NO&&sm.ctx.mods[hit].file!=sdk: return ("",NO)
  (chosen, hit)
 
+pkg signature_qualifier(sm const *Sema,mi uint,name str) str uses alloc mem:
+ if !tok.source_identifier(name)||name=="Buf"&&sdk_fallback_file(sm.ctx,"std/str.qq")!=NO: return ""
+ m=sm.ctx.mods[mi];hit=NO;chosen=""
+ use key=LookupKey{}
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=sm.ctx.imports[i]
+  target=resolve_imp_mod(sm,imp);if target==NO: continue
+  owner=sm.exports.owner(target,name)
+  if owner==mi||hidden(sm.ctx,mi,owner,name)||!has_sym(sm,owner,name,PK_TYPE): continue
+  if hit!=NO&&hit!=owner: return ""
+  hit=owner
+  if sid=sm.struct_map.get(key.make(owner,name)):
+   if sm.structs[sid].is_opaque: return ""
+  alias=import_alias(imp)
+  if !is_upper(name)&&!is_upper(alias)&&!is_scalar_name(alias): continue
+  if sm.lookup_mod(mi,alias)==target&&tok.source_identifier(alias)&&(chosen.len==0||str_lt(alias,chosen)): chosen=alias
+ chosen
+
 /// Resolves an unqualified non-generic user type (local -> imports -> prelude).
 /// Returns concrete `TyId`, `tys.T_ERR` on ambiguity, or `ast.NO` if not found.
 resolve_unqual_ty(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint uses alloc mem io:

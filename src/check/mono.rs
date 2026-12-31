@@ -131,7 +131,7 @@ impl Checker<'_> {
         self.iface_map[mi].get(name).copied().map(|iid| self.types.intern(Ty::Iface(iid)))
     }
 
-    pub(super) fn resolve_named_type(&mut self, mi: usize, n: &str, span: Span, subst: Option<&FxMap<String, TyId>>, report: bool) -> TyId {
+    pub(super) fn resolve_named_type(&mut self, mi: usize, n: &str, span: Span, subst: Option<&FxMap<String, TyId>>, (report, signature): (bool, bool)) -> TyId {
         if let Some(ty) = super::reflect::parse_rf_ty(n) { return ty; }
         if let Some(s) = subst && let Some(&t) = s.get(n) { return t; }
         match self.resolve_unqual_type(mi, n, span, report) {
@@ -139,6 +139,8 @@ impl Checker<'_> {
             Ok(None) if report => {
                 let msg = if self.err_alias_target(mi, n).is_some() {
                     format!("'{n}' names an error set. Write '!{n}' after the return type")
+                } else if signature && let Some(alias) = self.signature_qualifier(mi, n) {
+                    format!("unknown type '{n}', qualify as '{alias}.{n}'")
                 } else { format!("unknown type '{n}'") };
                 self.diags.error("E102", span, msg);
             }
@@ -150,7 +152,7 @@ impl Checker<'_> {
     pub(super) fn form_type_mode(&mut self, arena: &Arena, mi: usize, te: &TypeExpr, span: Span, subst: Option<&FxMap<String, TyId>>, (report, recover): (bool, bool)) -> TyId {
         match te {
             TypeExpr::Void => self.types.void,
-            TypeExpr::Named(n) => self.resolve_named_type(mi, n, span, subst, report),
+            TypeExpr::Named(n) => self.resolve_named_type(mi, n, span, subst, (report, recover)),
             TypeExpr::Qual(m, n) => {
                 if let Some(tmi) = self.lookup_member_mod(mi, m, n) && let Some(ty) = self.lookup_user_type(tmi, n) {
                     let from_subst = subst.is_some_and(|s| s.values().any(|&v| v == ty));

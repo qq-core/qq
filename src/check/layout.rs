@@ -44,7 +44,7 @@ impl Checker<'_> {
     ) -> Option<u64> {
         if let ArrayLen::Prop(base, prop) = len {
             let ty = match prop.as_str() {
-                "size" | "align" => Some(self.resolve_named_type(mi, base, span, subst, report)),
+                "size" | "align" => Some(self.resolve_named_type(mi, base, span, subst, (report, false))),
                 _ if self.count_bound(mi, base, prop) => self.const_type_name(mi, base, span, report, subst).ok()?,
                 _ => None,
             };

@@ -295,6 +295,29 @@ impl Checker<'_> {
         Some((alias, tmi))
     }
 
+    pub(super) fn signature_qualifier(&self, mi: usize, name: &str) -> Option<&str> {
+        if !is_qualifier_ident(name) || name == "Buf" && self.sm.sdk_fallback.iter()
+            .any(|&(_, missing)| missing == Some("unknown type 'Buf'")) { return None; }
+        let mut found = None;
+        let mut chosen = None;
+        for imp in &self.modules[mi].imports {
+            let Some(target) = imp.target else { continue };
+            let owner = self.exports.owner(target, name);
+            if owner == mi || self.hidden(mi, owner, name) || !self.has_type(owner, name) { continue; }
+            if found.is_some_and(|prev| prev != owner) { return None; }
+            found = Some(owner);
+            if self.struct_map[owner].get(name).is_some_and(|id| self.types.structs[id.0 as usize].opaque) { return None; }
+            let last = imp.path.rsplit('/').next()?;
+            let alias = imp.alias.as_deref().unwrap_or_else(|| last.strip_suffix(".qq").unwrap_or(last));
+            // A lowercase array return can lose its type lookahead after qualification.
+            if !crate::parser::is_upper_ident(name) && !crate::parser::is_upper_ident(alias)
+                && !crate::types::is_scalar_type_name(alias) { continue; }
+            if self.lookup_module(mi, alias) == Some(target) && is_qualifier_ident(alias)
+                && chosen.is_none_or(|prev| alias < prev) { chosen = Some(alias); }
+        }
+        chosen
+    }
+
     pub(super) fn bare_error_tag(&self, mi: usize, tag: &str) -> bool {
         self.known_aliases.is_empty() || (!self.has_err_alias(mi, tag)
             && matches!(self.find_imported_mod_ro(mi, tag, Self::has_err_alias), Ok(None)))

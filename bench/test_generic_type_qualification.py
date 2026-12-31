@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check qualification hints and recovery for imported generic types."""
+"""Check qualification hints and recovery for imported types."""
 import argparse
 import json
 from pathlib import Path
@@ -75,6 +75,24 @@ def check(work, compilers):
         line = next(i for i, s in enumerate(src.splitlines(), 1) if s.startswith('add('))
         expect(src, ('E102', *extra), (line, 5, hint('OwnedStrMap', module)))
         expect(src.replace('*OwnedStrMap<', f'*{module}.OwnedStrMap<'), fixed)
+
+    (work / 'records.qq').write_text('struct Item: n uint\n', encoding='utf-8')
+    (work / 'other.qq').write_text('struct Item: x uint\n', encoding='utf-8')
+    (work / 'public_api.qq').write_text('pub import records: Item\n', encoding='utf-8')
+    signature = 'read(x *Item): _=x\n'
+    prefix = 'import records as z\nimport public_api as api\n'
+    plain = "unknown type 'Item'"
+    expect(prefix + signature, ('E102',), (3, 6, plain + ", qualify as 'api.Item'"))
+    expect(prefix + signature.replace('*Item', '*api.Item'))
+    expect(prefix + 'import other as z\n' + signature, ('E102',), (4, 6, plain))
+    expect('import records\nread():\n v Item\n _=v\n', ('E102',), messages=(plain,))
+
+    # A lowercase array looks like a return type until a lowercase module prefix hides the bracket.
+    (work / 'lower.qq').write_text('struct item: n uint\n', encoding='utf-8')
+    callback = 'probe(f fn() item[1]): _=f\n'
+    expect('import lower\n' + callback, ('E102',), (2, 7, "unknown type 'item'"))
+    expect('import lower as API\n' + callback, ('E102',), (2, 7, "unknown type 'item', qualify as 'API.item'"))
+    expect('import lower as API\n' + callback.replace('item', 'API.item'))
 
     # Keep the operators adjacent. Formatting the source would hide a split equality token.
     expect('import left\nid<T>(v T) T: v\n'
