@@ -153,7 +153,14 @@ def check_linux_sync(binaries, sdk, module):
         caller.unlink()
 
 
-def check_imports(binaries, sdk):
+def check_imports(binaries, sdk, part="all"):
+    if part in ("all", "compiler"):
+        check_compiler_imports(binaries, sdk)
+    if part in ("all", "mir"):
+        check_mir_sources(binaries, sdk)
+
+
+def check_compiler_imports(binaries, sdk):
     source = ROOT / "selfhost/src"
     groups = {
         "scfg": (
@@ -301,8 +308,10 @@ def check_imports(binaries, sdk):
     )
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
+
+def check_mir_sources(binaries, sdk):
     # Standalone MIR sources and tests need their own entry points.
-    mir_sources = sorted((source.parent / "mir2").rglob("*.qq"))
+    mir_sources = sorted((ROOT / "selfhost/mir2").rglob("*.qq"))
     if not mir_sources:
         raise AssertionError("standalone MIR sources are missing")
     for path in mir_sources:
@@ -370,7 +379,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--sdk-part", nargs=2, type=int, metavar=("PART", "TOTAL"))
-    group.add_argument("--imports-only", action="store_true")
+    group.add_argument("--imports-only", nargs="?", const="all", choices=("all", "compiler", "mir"))
     group.add_argument("--callers-only", action="store_true")
     binaries, sdk, args = arguments(parser)
     if args.sdk_part:
@@ -379,7 +388,7 @@ def main():
             parser.error("expected 1 <= PART <= TOTAL")
         check_modules(binaries, sdk, part, total)
     elif args.imports_only:
-        check_imports(binaries, sdk)
+        check_imports(binaries, sdk, args.imports_only)
     elif args.callers_only:
         check_callers(binaries, sdk)
     else:
