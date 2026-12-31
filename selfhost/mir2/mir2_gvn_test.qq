@@ -181,14 +181,14 @@ test "a missing local constant keeps its literal instead of rebuilding it":
  assert(m.code.len==2&&m.code[1].op==LIT&&m.code[1].x==1)
 
 test "an extraction mask must cover every bit left by the shift":
- for ty in [I8,U8,I32,U32,I64,U64]:
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
   use table=signatures.new(1)
   table.define(0,[ty],ty)
   full=(~(0 as uint))>>(64-width(ty))
   for op in [SHL,SHR]:
    for k in [1,8,32,56,63,64,65,~0]:
     bits=if op==SHL: (full<<(k&63))&full else: full>>(k&63)
-    for mask in [bits,bits&(bits-1),full]:
+    for mask in [bits,bits&(bits-1),full,full^bits]:
      use m=Mir{result=ty}
      b=m.start([ty])
      amount=m.add(Inst{op=LIT ty=U64 x=k})
@@ -200,8 +200,10 @@ test "an extraction mask must cover every bit left by the shift":
      check(&m,&table)
      assert(run(&m,[full])==before)
      // With all input bits set the shift exhibits every possible one.
-     kept=m.code[m.blocks[0].term.value].op==BIT_AND
-     assert(kept==(before.value!=(if op==SHR&&signed(ty): full else: bits)))
+     result=m.code[m.blocks[0].term.value]
+     possible=if op==SHR&&signed(ty): full else: bits
+     if before.value==0: assert(result.op==LIT&&result.x==0)
+     else: assert((result.op==BIT_AND)==(before.value!=possible))
 
 test "both incoming counts must leave the extraction mask redundant":
  use table=signatures.new(1)
@@ -446,3 +448,43 @@ test "a shared packed word keeps the extraction after intervening work":
   assert(n.local[field]==field)
   check(&m,&table)
   assert(run(&m,[777,~0])==before)
+
+test "disjoint masks preserve a call and a checked divisor":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for overlap in [false,true]:
+  use m=Mir{result=U64}
+  entry=m.start([U64,U64])
+  call=m.call(1,U64,[0],SourceLoc{line=4 col=2})
+  quot=m.add(Inst{op=DIV ty=U64 x=0 y=1 loc=SourceLoc{line=5 col=3}})
+  lo=m.add(Inst{op=LIT ty=U64 x=if overlap: 31 else: 15})
+  hi=m.add(Inst{op=LIT ty=U64 x=240})
+  a=m.add(Inst{op=BIT_AND ty=U64 x=call y=lo})
+  b=m.add(Inst{op=BIT_AND ty=U64 x=hi y=quot})
+  both=m.add(Inst{op=BIT_AND ty=U64 x=a y=b})
+  m.finish(entry,Term{kind=RET value=both})
+  normal=run(&m,[17,1])
+  trapped=run(&m,[17,0])
+  check(&m,&table)
+  assert((m.code[m.blocks[0].term.value].op==LIT)!=overlap)
+  assert(run(&m,[17,1])==normal&&run(&m,[17,0])==trapped)
+
+test "a shift past the last bit shares its zero with every masked use":
+ use table=signatures.new(2)
+ table.define(0,[U8],U64)
+ table.define(1,[U8,U8,U8],U64)
+ use m=Mir{result=U64}
+ b=m.start([U8])
+ n=m.add(Inst{op=LIT ty=U64 x=8})
+ s=m.add(Inst{op=SHL ty=U8 y=n})
+ one=m.add(Inst{op=LIT ty=U8 x=1})
+ two=m.add(Inst{op=LIT ty=U8 x=2})
+ a=m.add(Inst{op=BIT_AND ty=U8 x=s y=one})
+ c=m.add(Inst{op=BIT_AND ty=U8 x=two y=s})
+ call=m.call(1,U64,[s,a,c],SourceLoc{line=8 col=3})
+ m.finish(b,Term{kind=RET value=call})
+ expected=run(&m,[255])
+ check(&m,&table)
+ assert(m.code.len==3&&m.code[1].op==LIT&&m.code[1].x==0)
+ assert(run(&m,[255])==expected)

@@ -159,6 +159,19 @@ _ones(m const *Mir,name const []uint,id,full uint) ?uint:
    return full>>(count.x&63)
  none
 
+// Two fields with no possible one bit in common intersect at zero.
+// A value number can supply this bound without a local copy.
+pkg empty_field(m const *Mir,name const []uint,id uint) bool:
+ v=&m.code[id]
+ full=(~(0 as uint))>>(64-width(v.ty))
+ if v.op!=BIT_AND:
+  // A narrow shift can discard every bit. Fold it once for all users.
+  bits=_ones(m,name,id,full) else: return false
+  return bits==0
+ a=_ones(m,name,v.x,full) else: return false
+ b=_ones(m,name,v.y,full) else: return false
+ a&b==0
+
 // Keep the mask's value number for range analysis. Only the local
 // replacement changes when the mask preserves all possible one bits.
 _unmask(m const *Mir,n const *Numbers,id uint) uint:

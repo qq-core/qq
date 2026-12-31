@@ -138,6 +138,11 @@ Mark.need(n const *Numbers,id uint) uses alloc:
  live[k]=true
  pending.push(k)
 
+Mark.zero(m const *Mir,id uint) uses alloc:
+ if zeros.len==0: zeros.grow_zeros(m.code.len)
+ zeros[id]=true
+ live[id]=false
+
 Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks const []uint,cancel bool) uses alloc:
  use owners=vec.zeros<uint>(m.code.len)
  negated=~0 as uint
@@ -219,9 +224,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     block=owners[id]
     known=&m.code[n.name[id]]
     if terms[block].kind==RET&&known.op==LIT&&known.x==0:
-     if zeros.len==0: zeros.grow_zeros(m.code.len)
-     zeros[id]=true
-     live[id]=false
+     zero(m,id)
      continue
     offset=id-m.blocks[block].first
     for link in g.predecessors(block):
@@ -238,6 +241,11 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      need(n,pairs[id].x)
      need(n,pairs[id].y)
      continue
+    if v.op==BIT_AND||(v.op in SHL,SHR)&&!(v.ty in I64,U64):
+     if mir2_gvn.empty_field(m,n.name[..],id):
+      // Calls and checked divisions are already separate roots.
+      zero(m,id)
+      continue
     if v.op==SUB&&(v.ty in I64,U64):
      left=&m.code[n.local[v.x]]
      if left.op==LIT&&left.x==0:
@@ -408,9 +416,10 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
   // parameters first, then resolve local aliases in definition order.
   for id in b.first..b.end:
    if alias[id]!=id: w.ids[id]=w.ids[alias[id]]
-   elif id<end:
-    if roots.zeros.len!=0&&roots.zeros[id]: w.ids[id]=out.add(m.code[n.name[id]])
-   elif roots.live[id]:
+   elif roots.zeros.len!=0&&roots.zeros[id]:
+    v=m.code[if id<end: n.name[id] else: id]
+    w.ids[id]=out.add(Inst{op=LIT ty=v.ty loc=v.loc})
+   elif id>=end&&roots.live[id]:
     v=m.code[id]
     if id==end+1&&roots.recast.len!=0&&roots.recast[i]:
      w.ids[id]=w.recast(m,out,end,v)
