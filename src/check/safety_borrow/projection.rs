@@ -163,6 +163,10 @@ impl Checker<'_> {
             "use a 'move' closure with OwnedFn or keep it local"
         } else if result != NO_TY && matches!(self.types.get(result), Ty::Ptr { .. }) {
             "return the value itself or borrow from a parameter"
+        } else if result != NO_TY && self.vec_buf_elem(result).is_some()
+            && !safety::thread::is_view_free_ty(&self.types, self.mod_meta(), result, &mut Vec::new())
+        {
+            "a view stored in a vector still borrows its source. Borrow the source from the caller or store elements that own their data"
         } else { "return owned data or borrow from a parameter" };
         let msg = format!("returned value refers to local or temporary storage ({hint})");
         self.emit_e122_origin(sc, span, msg, source.map(|(_, origin)| origin));

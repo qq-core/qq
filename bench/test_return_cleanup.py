@@ -29,6 +29,29 @@ get() str.Buf uses alloc:
 """
 
 
+def vector_return(compiler, work):
+    text = """import std/vec
+struct Entry: label str
+copy_all(src Vec<Entry>) Vec<Entry> uses alloc:
+ out=vec.new<Entry>()
+ i=0
+ while i<src.len:
+  item=src.ref(i)
+  out.push(Entry{item.label})
+  i++
+ return out
+"""
+    result = check(compiler, work, text, ["check", "--json"])
+    row, = json.loads(result.stdout)["errors"]
+    if (result.returncode, row["code"], row["line"], row["col"]) != (1, "E122", 10, 9):
+        raise AssertionError(row)
+    if "a view stored in a vector still borrows its source" not in row["msg"]:
+        raise AssertionError(row)
+    fixed = check(compiler, work, text.replace("src Vec", "src const *Vec"), ["check", "--json"])
+    if fixed.returncode or not json.loads(fixed.stdout)["ok"]:
+        raise AssertionError(fixed)
+
+
 def check(compiler, work, src, command):
     path = work / "main.qq"
     path.write_text(src, encoding="utf-8")
@@ -75,3 +98,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-return-") as tmp:
         for binary in (args.qqc, args.qq):
             exercise(binary.resolve(), Path(tmp))
+            vector_return(binary.resolve(), Path(tmp))

@@ -397,9 +397,9 @@ pkg trusted_own_param_pack(sc *SCtx,st *State,id uint,ret_pos bool,pk_own const 
  has_moved
 
 pkg return_escape(sc *SCtx,st *State,id uint) uses alloc mem io:
- sm=sc.sm; e=sm.ctx.exprs[id]
- ret=if sc.fid==NO: NO else: sm.fns[sc.fid].ret
+ ret=if sc.fid==NO: NO else: sc.sm.fns[sc.fid].ret
  site,reason,ty=_escape_source(sc,st,id,ret)
+ sm=sc.sm;e=sm.ctx.exprs[id]
  result=if ret==NO: NO else: sm.unwrap_opts(ret)
  view=result!=NO && sm.is_slice_like(result)
  hint=
@@ -408,6 +408,8 @@ pkg return_escape(sc *SCtx,st *State,id uint) uses alloc mem io:
   elif view && ty!=NO && !sm.is_ptr(ty) && sm.vec_buf_elem(ty)!=NO: "return the buffer and take the view in the caller"
   elif result!=NO && sm.tys[result].kind==K_CLOSURE: "use a 'move' closure with OwnedFn or keep it local"
   elif result!=NO && sm.is_ptr(result): "return the value itself or borrow from a parameter"
+  elif result!=NO&&sm.vec_buf_elem(result)!=NO&&!safety_flags.is_view_free_ty0(sm,result):
+   "a view stored in a vector still borrows its source. Borrow the source from the caller or store elements that own their data"
   else: "return owned data or borrow from a parameter"
  msg=pool.join3(&sm.ctx.sp,"returned value refers to local or temporary storage (",hint,")")
  emit_e122(sc,e.file,e.line,e.col,msg,site,reason)
