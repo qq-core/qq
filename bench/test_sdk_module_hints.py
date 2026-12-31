@@ -77,6 +77,25 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     result(hit, 0)
     assert "filter(" in hit.stdout, hit
 
+    # A symbol can be in a module with an unrelated name.
+    missing = run("std", "utf8")
+    if missing.returncode != 1 or missing.stdout or missing.stderr.split("`")[1::2] != ["qq find utf8"]:
+        raise AssertionError(missing)
+    search = run("find", "utf8", "--json")
+    if search.returncode or search.stderr or not any(
+        (hit["mod"], hit["name"]) == ("str", "is_utf8") for hit in json.loads(search.stdout)
+    ):
+        raise AssertionError(search)
+    silent = run("std", "--json", "utf8")
+    if silent.returncode != 1 or silent.stderr or json.loads(silent.stdout) != {
+        "ok": False, "err": "qq std: module not found", "query": "utf8"
+    }:
+        raise AssertionError(silent)
+    for query in ("utf 8", "foo/bar", "_private"):
+        miss = run("std", query)
+        if not miss.returncode or "qq find" in miss.stderr:
+            raise AssertionError(miss)
+
     result(run("std", "std/zzzzzzzzzz"), 1)
     result(run("std", "std/../collections"), 2)
     for args in (("std", "std/collections"), ("doc", "--compact", "std/collections"),

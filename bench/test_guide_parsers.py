@@ -45,6 +45,7 @@ SIGNATURES = {
         "Iter.next() ?str",
     ),
     "str": (
+        "is_utf8(s str) bool",
         "lines(s str) Lines",
         "Lines.next() ?str",
     ),

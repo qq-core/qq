@@ -126,7 +126,7 @@ run(n uint) int uses io alloc mem:
    "str"
    r"buf_new buf_with_cap buf_from Buf.push Buf.push_byte Buf.push_bytes Buf.push_u64 Buf.reserve
    Buf.push_hex_slice Buf.as_str Buf.clear Buf.take contains starts_with split_once split_by SplitByte.next
-   lines Lines.next trim parse_u64_strict parse_i64_strict"
+   lines Lines.next trim is_utf8 parse_u64_strict parse_i64_strict"
   }
   _Group{
    "bytes"
