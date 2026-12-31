@@ -1,0 +1,36 @@
+/// Keep each legacy cdecl name in its own archive member. The SDK may supply any other name.
+import pool.*
+
+pkg struct Archive:
+ types Buf
+ members Vec<Buf>
+
+pkg Archive.close() uses alloc:
+ types.close()
+ members.close()
+
+pkg compile(a const *Archive,sp *Pool,dir str,compiler const []str,
+ objects *Vec<str>) bool uses io alloc mem:
+ if a.members.len==0: return true
+ header=join2(sp,dir,"/qq_abi.h")
+ includes="#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
+ fs.write_atomic(header,join2(sp,includes,a.types.as_str())) !_:
+  io.eprint("qq: failed to write ");io.eprintln(header)
+  return false
+ use args=vec.with_cap<str>(compiler.len+3)
+ args.extend_slice(compiler)
+ prefix=join2(sp,dir,"/qq_compat_")
+ for i..a.members.len:
+  base=join_u(sp,prefix,i)
+  src=join2(sp,base,".c")
+  obj=join2(sp,base,".o")
+  fs.write_atomic(src,join2(sp,"#include \"qq_abi.h\"\n",a.members[i].as_str())) !_:
+   io.eprint("qq: failed to write ");io.eprintln(src)
+   return false
+  args.truncate(compiler.len)
+  args.push(src)
+  args.push("-o")
+  args.push(obj)
+  if os.exec(args[..])!=0: return false
+  objects.push(obj)
+ true

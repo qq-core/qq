@@ -1,0 +1,109 @@
+/// COFF import libraries can define a same-named thunk even when the call uses the import address table.
+
+import tys: Sema
+
+// An extern can explicitly request a name that the C header reserves for generated identifiers.
+const BASE="qqr_export_"
+
+pkg prefix_len(sm const *Sema) uint:
+ n=BASE.len
+ for x in sm.externs:
+  name=if str.starts_with(x.link,"_"): x.link[1..] else: x.link
+  if !str.starts_with(name,BASE): continue
+  i=BASE.len
+  while i<name.len&&name[i]=='_': i++
+  if i>=n: n=i+1
+ n
+
+pkg push_prefix(b *str.Buf,n uint) uses alloc:
+ if n==0: return
+ b.push(BASE)
+ for _i..n-BASE.len: b.push_byte('_')
+
+_def_name(b *str.Buf,prefix,name str,alias uint=0) uses alloc:
+ if name.len==0: return
+ plain=true;segment_start=true
+ for ch in name:
+  if ch < ' '||ch=='"': return
+  // Lowercase names avoid DEF keywords. GNU tools read digit-led components as numbers.
+  if !('a'<=ch<='z'||(ch in '.','-','_')||(!segment_start&&str.is_digit(ch))): plain=false
+  segment_start=ch=='.'
+ b.push(prefix)
+ if !plain: b.push_byte('"')
+ b.push(name)
+ if !plain: b.push_byte('"')
+ if alias!=0 {b.push_byte('=');push_prefix(b,alias);b.push(name)}
+ b.push_byte('\n')
+
+/// Emits a Windows Module-Definition `.def` export table for `-t dll`.
+pkg emit_def(sm *Sema,fids const []uint,prefix uint,lib_name str) str uses alloc mem:
+ use b=str.buf_with_cap(128)
+ _def_name(&b,"LIBRARY ",lib_name)
+ b.push("EXPORTS\n")
+ for fid in fids:
+  name=sm.fns[fid].name
+  _def_name(&b,"    ",name,if pe_exports.kernel(name): prefix else: 0)
+ sm.ctx.sp.dup(b.as_str())
+
+// Inspect only the compiler's runtime templates. User declarations, messages and functions never enter this slice.
+pkg link_alias(runtime,name str,reports bool) bool:
+ if !pe_exports.kernel(name): return false
+ // Even an empty program pulls these thunks from the MinGW startup objects.
+ if (name in "Sleep","GetLastError","InitializeCriticalSection","EnterCriticalSection","LeaveCriticalSection",
+  "DeleteCriticalSection","TlsGetValue","VirtualProtect","VirtualQuery","SetUnhandledExceptionFilter"): return true
+ if reports&&(name in "IsDBCSLeadByteEx","MultiByteToWideChar","WideCharToMultiByte"): return true
+ tail=runtime
+ while pos=str.find(tail,name):
+  end=pos+name.len
+  if (pos==0||!str.is_alnum(tail[pos-1]))&&end<tail.len&&tail[end]=='(': return true
+  tail=tail[end..]
+ false
+
+// The Microsoft C compiler lacks GNU declaration labels.
+pkg begin_msvc(b *str.Buf,dll bool) uses alloc:
+ b.push("#if defined(_WIN32) && defined(_MSC_VER) && !defined(__clang__)")
+ if dll: b.push(" && defined(QQ_STATIC)")
+ b.push_byte('\n')
+
+pkg static_label(b *str.Buf,name str,prefix uint,dll bool) uses alloc:
+ b.push("\n#if defined(_WIN32)")
+ if dll: b.push(" && defined(QQ_STATIC)")
+ _label(b,name,prefix)
+ b.push("\n#endif\n")
+
+// GNU and Clang can retain an ordinary cdecl label for existing static callers.
+// Keep the SDK identifier out of the translation unit even for unused imports.
+pkg legacy_alias(b *str.Buf,name str,prefix uint) uses alloc:
+ b.push(";\nextern __typeof__(")
+ push_prefix(b,prefix);b.push(name)
+ b.push(") qqr_compat_");b.push(name)
+ _label(b,name,0)
+ b.push("__attribute__((alias(\"")
+ push_prefix(b,prefix);b.push(name)
+ b.push("\")));\n#endif\n")
+
+_label(b *str.Buf,name str,prefix uint) uses alloc:
+ b.push("\n#if defined(__i386__)\n__asm__(\"_")
+ push_prefix(b,prefix);b.push(name)
+ b.push("\")\n#else\n__asm__(\"")
+ push_prefix(b,prefix);b.push(name);b.push("\")\n#endif\n")
+
+// The i686 import library needs the cdecl underscore on both sides of the directive.
+_link(b *str.Buf,name str,prefix uint,lead str="") uses alloc:
+ b.push(lead);b.push(name);b.push_byte('=')
+ b.push(lead);push_prefix(b,prefix);b.push(name)
+
+// qq also builds DLLs directly from C, without passing a DEF file to the linker.
+pkg begin(b *str.Buf,name str,prefix uint,static_alias bool) uses alloc:
+ b.push("#if defined(_WIN32)")
+ b.push("\n#ifndef QQ_STATIC\n#ifdef _MSC_VER\n#ifdef _M_IX86\n#pragma comment(linker, \"/export:")
+ _link(b,name,prefix,"_")
+ b.push("\")\n#else\n#pragma comment(linker, \"/export:")
+ _link(b,name,prefix)
+ b.push("\")\n#endif\n#else\n__asm__(\".section .drectve\\n.ascii \\\" -export:")
+ _link(b,name,prefix)
+ b.push("\\\"\\n.text\");\n__attribute__((used))\n#endif\n")
+ // On i686 the Windows stdcall import has an @N suffix distinct from the cdecl name.
+ b.push("#elif (defined(__GNUC__) || defined(__clang__))")
+ if static_alias: b.push(" && defined(__i386__)")
+ b.push_byte('\n')

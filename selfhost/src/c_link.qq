@@ -204,7 +204,8 @@ pkg move_link(src,dst str) bool uses io alloc:
 /// Compiles and links C11 source into a native executable or C-ABI library.
 compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
- release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none) bool uses io alloc mem sync state:
+ release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none,
+ archive ?const *c_hdr_win_static.Archive=none) bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
  policy=reuse_policy??mod_cache_c_build.Reuse{}
  is_sh = tgt in "dylib","so"
@@ -282,6 +283,10 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
    av.push("-DQQ_STATIC"); av.push("-c")
    if is_win: av.push("-mno-incremental-linker-compatible") // Zero the timestamp inside each COFF archive member.
    else { av.push("-fPIC"); av.push("-fvisibility=hidden") }
+   if a=archive:
+    if !c_hdr_win_static.compile(a,sp,stage_dir,av[..],&bundle_objects):
+     fs.remove_all(stage_dir) !_: _=0
+     return false
   elif is_dll { av.push("-shared") }
   if is_mac && !is_st && !is_dll: av.push("-Wl,-reproducible")
   if is_sh && !is_win:

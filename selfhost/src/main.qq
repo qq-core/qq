@@ -169,15 +169,15 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  if status!=0: return status
  use plan = c_hdr.build_plan(sm)
  if plan.fids.len == 0 { io.eprintln("qq build: no C-ABI exportable public functions found in root module"); return 1 }
- c_src=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug)
- if c_src.len == 0 { io.eprintln("qq build: failed to generate C-ABI library source"); return 1 }
+ use lib=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug,win&&fl.target=="staticlib")
+ if lib.body.len==0 {io.eprintln("qq build: failed to generate C-ABI library source");return 1}
  if source_only:
-  if !write_file_out(out, c_src, false): return 1
- elif !c_link.compile_c(sp,c_src,out,fl.opt,fl.target,_mac_host(),_win_host(),fl.link_dirs[..],fl.link_libs[..],
-  fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release): return 1
+  if !write_file_out(out,lib.body,false): return 1
+ elif !c_link.compile_c(sp,lib.body,out,fl.opt,fl.target,_mac_host(),win,fl.link_dirs[..],fl.link_libs[..],
+  fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release,archive=&lib.win): return 1
  if def_p.len > 0:
   lib_nm = c_hdr.replace_ext(sp, c_hdr.path_base(out,win), ".dll")
-  if !write_file_out(def_p, c_hdr.emit_def(sm, &plan, lib_nm), false): return 1
+  if !write_file_out(def_p,c_hdr_win.emit_def(sm,plan.fids[..],plan.win_prefix,lib_nm),false): return 1
  if hdr_p.len > 0:
   if !write_file_out(hdr_p, c_hdr.emit_header(sm, &plan, is_dll), false): return 1
  0

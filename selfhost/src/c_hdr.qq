@@ -3,6 +3,7 @@
 import ast.*; import c_hdr_guard; import pool.*; import tys.*
 
 struct AbiPlan:
+ win_prefix uint
  fids, sids, sl_elems Vec<uint>
  s_names Vec<str>
  used_sn map.StrMap
@@ -314,10 +315,11 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
   if si.is_packed: b.push(c_hdr_guard.PACK_POP)
   if header: c_hdr_guard.close_record(b,start) else: b.push_byte('\n')
 
-_push_fn_sig(p const *AbiPlan, sm *Sema, fid uint, prefix str, b *str.Buf) uses alloc mem:
+_push_fn_sig(p const *AbiPlan,sm *Sema,fid uint,prefix str,b *str.Buf,private_name bool=false) uses alloc mem:
  f = sm.fns[fid]
  b.push(prefix); _push_pub_ty(p, sm, f.ret, b)
  if sm.tys[f.ret].kind != K_PTR: b.push_byte(' ')
+ if private_name: c_hdr_win.push_prefix(b,p.win_prefix)
  b.push(f.name); b.push_byte('(')
  if f.par_n == 0: b.push("void")
  else:
@@ -326,6 +328,18 @@ _push_fn_sig(p const *AbiPlan, sm *Sema, fid uint, prefix str, b *str.Buf) uses 
    fp = sm.fparams[f.par_s + pi]
    _push_decl(p, sm, fp.ty, _c_param(p, &sm.ctx.sp, fp.name, pi), b)
  b.push_byte(')')
+
+_forward(p const *AbiPlan,sm *Sema,fid uint,b *str.Buf,storage str) uses alloc mem:
+ _push_fn_sig(p,sm,fid,"extern ",b,true)
+ b.push(";\n")
+ _push_fn_sig(p,sm,fid,storage,b)
+ f=sm.fns[fid]
+ b.push(if f.ret==T_VOID: " { " else: " { return ")
+ c_hdr_win.push_prefix(b,p.win_prefix);b.push(f.name);b.push_byte('(')
+ for j..f.par_n:
+  if j>0: b.push(", ")
+  b.push(_c_param(p,&sm.ctx.sp,sm.fparams[f.par_s+j].name,j))
+ b.push("); }\n")
 
 /// Emits a self-contained C11/C++11 `.h` header for all exported root-module functions.
 emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
@@ -344,35 +358,18 @@ emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
  pfx = if is_dll:
   "#ifdef QQ_API\nQQ_API\n#elif defined(_WIN32) && !defined(QQ_STATIC)\n__declspec(dllimport)\n#else\nextern\n#endif\n"
  else: "extern "
- for i..p.fids.len:
-  _push_fn_sig(p, sm, p.fids[i], pfx, &b)
-  b.push(";\n")
+ for fid in p.fids:
+  alias=pe_exports.kernel(sm.fns[fid].name)
+  if alias:
+   c_hdr_win.begin_msvc(&b,is_dll)
+   _forward(p,sm,fid,&b,"static __inline ")
+   b.push("#else\n")
+  _push_fn_sig(p,sm,fid,pfx,&b)
+  if alias: c_hdr_win.static_label(&b,sm.fns[fid].name,p.win_prefix,is_dll)
+  b.push(if alias: ";\n#endif\n" else: ";\n")
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],false)
  if aliases: b.push("#pragma pop_macro(\"QQ_ABI_TYPE\")\n")
  b.push("\n#ifdef __cplusplus\n}\n#endif\n")
- sm.ctx.sp.dup(b.as_str())
-
-_push_def_name(b *str.Buf, prefix, name str) uses alloc:
- if name.len == 0: return
- plain = true; segment_start = true
- for ch in name:
-  if ch < ' ' || ch == '"': return
-  // Lowercase names avoid DEF keywords. GNU tools read digit-led components as numbers.
-  if !('a'<=ch<='z' || (ch in '.', '-', '_') || (!segment_start && str.is_digit(ch))): plain = false
-  segment_start = ch == '.'
- b.push(prefix)
- if !plain: b.push_byte('"')
- b.push(name)
- if !plain: b.push_byte('"')
- b.push_byte('\n')
-
-/// Emits a Windows Module-Definition `.def` export table for `-t dll`.
-emit_def(sm *Sema, p const *AbiPlan, lib_name str) str uses alloc mem:
- use b = str.buf_with_cap(128)
- _push_def_name(&b, "LIBRARY ", lib_name)
- b.push("EXPORTS\n")
- for i..p.fids.len:
-  _push_def_name(&b, "    ", sm.fns[p.fids[i]].name)
  sm.ctx.sp.dup(b.as_str())
 
 _emit_static_asserts(p const *AbiPlan, sm const *Sema, b *str.Buf) uses alloc:
@@ -390,9 +387,25 @@ _emit_static_asserts(p const *AbiPlan, sm const *Sema, b *str.Buf) uses alloc:
    b.push("_Static_assert(offsetof("); b.push(nm); b.push(", "); b.push(field_nm.as_str())
    b.push(")==offsetof(qqs_"); b.push_u64(sid); b.push(", qqm_"); b.push(fnm); b.push("),\"qq field ABI mismatch\");\n")
 
-_emit_wrapper_fn(p const *AbiPlan, sm *Sema, fid uint, b *str.Buf) uses alloc mem:
- f = sm.fns[fid]
- _push_fn_sig(p, sm, fid, "QQ_EXPORT ", b)
+_emit_wrapper_fn(p const *AbiPlan,sm *Sema,fid uint,b *str.Buf,private_name bool,
+ archive ?*c_hdr_win_static.Archive) uses alloc mem:
+ if !pe_exports.kernel(sm.fns[fid].name): _push_fn_sig(p,sm,fid,"QQ_EXPORT ",b)
+ elif a=archive:
+  adapter=str.buf_new()
+  if private_name: adapter.push("#ifdef __i386__\n")
+  _forward(p,sm,fid,&adapter,"")
+  if private_name: adapter.push("#endif\n")
+  a.members.push(adapter)
+  _push_fn_sig(p,sm,fid,"",b,true)
+ else:
+  c_hdr_win.begin(b,sm.fns[fid].name,p.win_prefix,private_name)
+  _push_fn_sig(p,sm,fid,"",b,true)
+  c_hdr_win.legacy_alias(b,sm.fns[fid].name,p.win_prefix)
+  _push_fn_sig(p,sm,fid,"",b,true)
+  b.push("\n#else\n")
+  _push_fn_sig(p,sm,fid,"QQ_EXPORT ",b)
+  b.push("\n#endif\n")
+ f=sm.fns[fid]
  b.push(" {\n")
  for pi..f.par_n:
   fp = sm.fparams[f.par_s + pi]; pn = _c_param(p, &sm.ctx.sp, fp.name, pi); pt = sm.tys[fp.ty]
@@ -437,18 +450,28 @@ _emit_wrapper_fn(p const *AbiPlan, sm *Sema, fid uint, b *str.Buf) uses alloc me
   b.push("    return "); b.push(call.as_str()); b.push(";\n")
  b.push("}\n")
 
+pkg struct Library: body str,win c_hdr_win_static.Archive
+
+pkg Library.close() uses alloc: win.close()
+
 /// Emits complete C11 shared-library source (reachability-shaken `cgen` + constructor + C-ABI exports).
-emit_shared_c(sm *Sema,p const *AbiPlan,release,unchecked bool,opts trap_table.Options) str uses alloc mem:
+emit_shared_c(sm *Sema,p *AbiPlan,release,unchecked bool,opts trap_table.Options,
+ win_static bool) Library uses alloc mem:
+ p.win_prefix=c_hdr_win.prefix_len(sm)
  abi = cgen_extern.records(sm, &p.s_names)
  decls = str.buf_new()
  c_hdr_guard.opaque_macros(&decls,sm,p.sids[..],true)
  _emit_abi_types(p, sm, &decls)
  c_hdr_guard.opaque_macros(&decls,sm,p.sids[..],false)
  declarations = sm.ctx.sp.adopt_buf(&decls)
+ archive=c_hdr_win_static.Archive{}
+ if win_static: archive.types.push(declarations)
  // The driver rejected empty plans. Seed reachability with the first export
  // to avoid pulling in main and pass the complete set as explicit roots.
+ runtime=cgen.RuntimeSpan{}
  raw=cgen.emit_with_abi(sm,abi,p.fids[0],release,false,unchecked,debug=opts.detailed(),library=declarations,
-  strip_traps=opts.strip,profile=opts.symbols(),exports=&p.fids)
+  strip_traps=opts.strip,profile=opts.symbols(),exports=&p.fids,runtime=&runtime)
+ helpers=raw[runtime.start..runtime.end]
  use b = str.buf_with_cap(raw.len + 4096)
  b.push(raw)
  if opts.symbols(): b.push("\n#line 1 \"qq.c\"\n")
@@ -468,6 +491,8 @@ emit_shared_c(sm *Sema,p const *AbiPlan,release,unchecked bool,opts trap_table.O
  b.push(cframe.LIBRARY_INIT);b.push("(); }\n}\n")
  b.push("#endif\n\n")
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],true)
- for i..p.fids.len: _emit_wrapper_fn(p, sm, p.fids[i], &b)
+ for fid in p.fids:
+  alias=c_hdr_win.link_alias(helpers,sm.fns[fid].name,runtime.reports)
+  _emit_wrapper_fn(p,sm,fid,&b,alias,if win_static: &archive else: none)
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],false)
- sm.ctx.sp.adopt_buf(&b)
+ Library{body=sm.ctx.sp.adopt_buf(&b) win=archive}
