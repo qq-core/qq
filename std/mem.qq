@@ -128,9 +128,9 @@ Arena.dup(s str) ?str uses alloc:
  if b==0||used>_UMAX-b||s.len>cap||used>cap-s.len: return none
  trust arena:
   off=used
-  memcpy((b+off) as *byte,s.ptr,s.len)
+  dst=base+off;memcpy(dst,s.ptr,s.len)
   used=off+s.len
-  base[off..used] as str
+  dst[..s.len] as str
 
 /// Invalidate all arena allocations and reuse the storage from the beginning.
 Arena.reset(): used=0
