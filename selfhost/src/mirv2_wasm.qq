@@ -9,6 +9,16 @@ import wasm_enc as w
 import wasm_gen: WGen
 import std/str: Buf
 
+// A trailing continue runs the same cleanups and step as falling through.
+pkg needs_step_block(g const *WGen,s,n uint) bool:
+ if n==0: return false
+ ctx const *ast.Ctx=g.sm.ctx
+ tail=ctx.stmts[ctx.ids[s+n-1]]
+ if tail.kind==ast.SK_TRUST: return wasm_iface.has_cont(g,s,n-1)||needs_step_block(g,tail.a,tail.b)
+ wasm_iface.has_cont(g,s,if tail.kind==ast.SK_CONT: n-1 else: n)
+
+pkg falls_through(g const *WGen) bool: g.b.len==0||g.last_ret_pos!=g.b.len
+
 pkg prepare(g *WGen,enabled bool) Signatures uses alloc mem:
  if !enabled||!g.release||g.unchecked||g.trace||g.simd: return Signatures{}
  use live=vec.zeros<bool>(g.sm.fns.len)

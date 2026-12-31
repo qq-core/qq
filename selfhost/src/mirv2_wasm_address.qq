@@ -1,0 +1,71 @@
+/// Match and rebuild a 32-bit base plus offset. Bit zero records the optional widening.
+import wasm_enc.*
+import wasm_peep: WInsn,sleb_len
+
+offset(ip const []WInsn,i uint) ?uint:
+ if ip[i].op!=LGET||i+2>=ip.len||ip[i+1].op!=I32_CONST||ip[i+2].op!=I32_ADD: return none
+ wide=i+3<ip.len&&ip[i+3].op==I64_ZEXT32
+ ((ip[i+1].a&0xffffffff)<<1)|(wide as uint)
+
+find(keys,bases const *Vec<uint>,p,key uint) uint:
+ for j..keys.len: if bases[j]==p&&keys[j]==key: return j
+ ast.NO
+
+bind(out *Vec<WInsn>,base,key,local uint) uses alloc:
+ out.push(WInsn{op=LGET as byte a=base})
+ out.push(WInsn{op=I32_CONST as byte a=(((key>>1) as i32) as int) as uint})
+ out.push(WInsn{op=I32_ADD as byte})
+ if (key&1)!=0: out.push(WInsn{op=I64_ZEXT32 as byte})
+ out.push(WInsn{op=LSET as byte a=local})
+
+// Reserve locals in order of estimated byte savings.
+reserve(lvt *Vec<byte>,keys const *Vec<uint>,cnts,hloc *Vec<uint>) bool uses alloc:
+ before=lvt.len
+ for j..keys.len:
+  cost=4+sleb_len(((keys[j]>>1) as i32) as int)+(keys[j]&1)
+  gain=cnts[j]*(cost-2)
+  cnts[j]=if gain>cost+2: gain-cost-2 else: 0
+ for _step..32:
+  bi=ast.NO;bs=0
+  for j..keys.len: if cnts[j]>bs {bs=cnts[j];bi=j}
+  if bi==ast.NO: break
+  cnts[bi]=0;hloc[bi]=lvt.len
+  lvt.push(if (keys[bi]&1)==0: I32 as byte else: I64 as byte)
+ lvt.len!=before
+
+/// General unmodified `I32` base + const address hoisting (covers `fp`, `self_i32`, `sm_i32`, `ctx_i32`, `i32` params).
+pkg hoist(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,
+ wcnt,defi,keys,cnts,hloc,bmap *Vec<uint>,tmp *Vec<WInsn>) bool uses alloc mem:
+ nloc=lvt.len;ip=ins[..]
+ wcnt.reset_zeros(nloc);defi.clear();defi.grow_fill(nloc,ast.NO)
+ cd=0
+ for i,w in ip:
+  if w.op in BLOCK,LOOP,IF: cd++
+  elif w.op==END {if cd>0: cd--}
+  elif (w.op in LSET,LTEE)&&w.a<nloc {wcnt[w.a]+=1;defi[w.a]=if cd==0: i else: ast.NO}
+ keys.clear();cnts.clear()
+ hloc.clear();bmap.clear()
+ for i,w in ip:
+  if tag=offset(ip,i):
+   p=w.a
+   if p>=nloc||lvt[p]!=I32||!(p<np&&wcnt[p]==0)&&!(wcnt[p]==1&&defi[p]!=ast.NO&&i>defi[p]): continue
+   j=find(keys,bmap,p,tag)
+   if j!=ast.NO: cnts[j]+=1
+   elif keys.len<160:
+    keys.push(tag);cnts.push(1)
+    hloc.push(ast.NO);bmap.push(p)
+ if !reserve(lvt,keys,cnts,hloc): return false
+ tmp.clear()
+ for j..keys.len:
+  if hloc[j]!=ast.NO&&wcnt[bmap[j]]==0: bind(tmp,bmap[j],keys[j],hloc[j])
+ i=0
+ while i<ip.len:
+  w=ip[i];p=w.a
+  if tag=offset(ip,i):
+   j=find(keys,bmap,p,tag)
+   if j!=ast.NO&&hloc[j]!=ast.NO&&(wcnt[p]==0||i>defi[p]) {tmp.push(WInsn{op=LGET as byte a=hloc[j]});i+=3+(tag&1);continue}
+  tmp.push(w)
+  if (w.op in LSET,LTEE)&&p<nloc&&wcnt[p]==1&&defi[p]==i:
+   for j..keys.len: if hloc[j]!=ast.NO&&bmap[j]==p: bind(tmp,p,keys[j],hloc[j])
+  i++
+ ins.clear();ins.extend_slice(tmp[..]);true

@@ -52,16 +52,11 @@ _swap_if_else(ip []WInsn,if_i uint,tmp *Vec<WInsn>) bool uses alloc:
  for q..tmp.len: ip[if_i+1+q]=tmp[q]
  true
 
-pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
- ip=ins[..];n=ip.len;ch=false;i=0;stk.clear()
- while i < n:
+pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
+ ip=ins[..];n=ip.len;ch=false;i=0
+ while i<n:
   op=ip[i].op as uint
   if op==0x01 {ip[i].op=DEL;ch=true;i++;continue}
-  if op==BLOCK||op==LOOP||op==IF {stk.push(op as byte);i++;continue}
-  if op==END {if stk.len > 0: stk.len--;i++;continue}
-  if op==RET&&i+1==n - 1&&ip[i+1].op==(END as byte) {ip[i].op=DEL;ch=true;i++;continue}
-  if op==BR&&ip[i].a==0&&i+1 < n&&ip[i+1].op==(END as byte)&&stk.len > 0&&stk[stk.len - 1]!=(LOOP as byte):
-   ip[i].op=DEL;ch=true;i++;continue
   if i+1 < n:
    op2=ip[i+1].op as uint
    if op==I32_CONST||op==I64_CONST:
@@ -156,131 +151,54 @@ pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool us
 pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem:
  nloc=lvt.len;flg.reset_zeros(nloc)
  for k in np..nloc {if lvt[k]==(I64 as byte): flg[k]=7}
- ip=ins.ptr;n=ins.len
+ ip=ins[..];n=ip.len
  for i..n:
-  op=trust {ip[i].op as uint};x=trust {ip[i].a}
+  op=ip[i].op as uint;x=ip[i].a
   if x < np||x>=nloc||flg[x]==0: continue
   // A tee must satisfy both its consumer and its producer.
   if op in LGET,LTEE:
    m=16 as uint
    if i+1<n:
-    next=trust {ip[i+1].op as uint}
+    next=ip[i+1].op as uint
     if next==F64_REINT_I64: m|=1
     if next==I32_WRAP:
      m|=4
-     if i+2<n&&trust {ip[i+2].op}==(F32_REINT_I32 as byte): m|=2
+     if i+2<n&&ip[i+2].op==(F32_REINT_I32 as byte): m|=2
    flg[x]=(flg[x]&(m as byte))|8
   if op in LSET,LTEE:
    m=8 as uint
    if i>0:
-    po=trust {ip[i-1].op as uint}
-    pa=trust {ip[i-1].a}
+    po=ip[i-1].op as uint
+    pa=ip[i-1].a
     if po==I64_CONST&&op==LSET: m|=if pa>>32==0: 7 else: 5
     if po in I64_REINT_F64,I64_LD: m|=1
-    if po==I64_LD32_U||(po==I64_ZEXT32&&i>1&&trust {ip[i-2].op}==(I32_REINT_F32 as byte)): m|=2
-    if (po in I64_ZEXT32,I64_SEXT32,I64_LD8_U)||((po in I64_LD32_U,I64_LD32_S)&&pa<=2): m|=4
+    if po==I64_LD32_U||(po==I64_ZEXT32&&i>1&&ip[i-2].op==(I32_REINT_F32 as byte)): m|=2
+    if (po in I64_ZEXT32,I64_SEXT32)||mirv2_wasm_compare.wrapped_load(po,pa)!=0: m|=4
    flg[x]=(flg[x]&(m as byte))|16
  any=false
  for x in np..nloc:
   f=flg[x] as uint
-  if (f & 24)==24&&(f & 7)!=0:
-   if (f & 1)!=0 {flg[x]=1;lvt[x]=F64 as byte;any=true}
-   elif (f & 2)!=0 {flg[x]=2;lvt[x]=F32 as byte;any=true}
-   elif (f & 4)!=0 {flg[x]=4;lvt[x]=I32 as byte;any=true}
-  else: flg[x]=0
+  // Both access bits and at least one common representation.
+  if f<=24 {flg[x]=0;continue}
+  flg[x]=(if (f&1)!=0: F64 elif (f&2)!=0: F32 else: I32) as byte
+  lvt[x]=flg[x]
+  any=true
  if !any: return false
  for i..n:
-  op=trust {ip[i].op as uint};x=trust {ip[i].a}
+  op=ip[i].op as uint;x=ip[i].a
   if x < np||x>=nloc||flg[x]==0: continue
   k=flg[x] as uint
-  trust:
-   if op==LGET||op==LTEE:
-    if k==1||k==4 {ip[i+1].op=DEL} else {ip[i+1].op=DEL;ip[i+2].op=DEL}
-   if op==LSET||op==LTEE:
-    po=ip[i - 1].op as uint
-    if k==1:
-     if po==I64_CONST {ip[i - 1].op=0x44 as byte}
-     elif po==I64_LD {ip[i - 1].op=0x2b as byte}
-     else {ip[i - 1].op=DEL}
-    elif k==2:
-     if po==I64_CONST {ip[i - 1].op=0x43 as byte}
-     elif po==I64_LD32_U {ip[i - 1].op=0x2a as byte}
-     else {ip[i - 2].op=DEL;ip[i - 1].op=DEL}
-    else:
-     if po==I64_CONST {ip[i - 1].op=I32_CONST as byte;ip[i - 1].a=((ip[i - 1].a as i32) as int) as uint}
-     elif po==I64_LD32_U||po==I64_LD32_S {ip[i - 1].op=I32_LD as byte}
-     elif po==I64_LD8_U {ip[i - 1].op=I32_LD8_U as byte}
-     else {ip[i - 1].op=DEL}
+  if op in LGET,LTEE {ip[i+1].op=DEL;if k==F32: ip[i+2].op=DEL}
+  if !(op in LSET,LTEE): continue
+  po=ip[i-1].op as uint
+  if k==F64: ip[i-1].op=if po==I64_CONST: 0x44 elif po==I64_LD: 0x2b else: DEL
+  elif k==F32:
+   if po==I64_ZEXT32 {ip[i-2].op=DEL;ip[i-1].op=DEL}
+   else: ip[i-1].op=if po==I64_CONST: 0x43 else: 0x2a
+  elif po==I64_CONST {ip[i-1].op=I32_CONST as byte;ip[i-1].a=((ip[i-1].a as i32) as int) as uint}
+  elif po in I64_ZEXT32,I64_SEXT32: ip[i-1].op=DEL
+  else: ip[i-1].op=mirv2_wasm_compare.wrapped_load(po,ip[i-1].a)
  compact_insns(ins);true
-
-/// General unmodified `I32` base + const address hoisting (covers `fp`, `self_i32`, `sm_i32`, `ctx_i32`, `i32` params).
-pass_base_hoist(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,
- wcnt,defi,keys,cnts,hloc,bmap *Vec<uint>,tmp *Vec<WInsn>) bool uses alloc mem:
- nloc=lvt.len;ip=ins.ptr;n=ins.len
- wcnt.reset_zeros(nloc);defi.clear();defi.grow_fill(nloc,ast.NO)
- cd=0
- for i..n:
-  op=trust {ip[i].op as uint};a=trust {ip[i].a}
-  if op==BLOCK||op==LOOP||op==IF {cd++}
-  elif op==END {if cd > 0: cd--}
-  elif (op==LSET||op==LTEE)&&a < nloc {wcnt[a]+=1;if cd==0 {defi[a]=i} else {defi[a]=ast.NO}}
- keys.clear();cnts.clear();hloc.clear();bmap.clear();i=0
- while i+2 < n:
-  if trust {ip[i].op==(LGET as byte)&&ip[i+1].op==(I32_CONST as byte)&&ip[i+2].op==(I32_ADD as byte)}:
-   p=trust {ip[i].a}
-   if p < nloc&&lvt[p]==(I32 as byte):
-    ok_p=(p < np&&wcnt[p]==0)||(wcnt[p]==1&&defi[p]!=ast.NO&&i > defi[p])
-    if ok_p:
-     kv=trust {ip[i+1].a & 0xffffffff}
-     z=if i+3 < n&&trust {ip[i+3].op}==(I64_ZEXT32 as byte): 1 else: 0
-     tag=(kv <<1)|z;found=ast.NO
-     for j..keys.len {if bmap[j]==p&&keys[j]==tag {found=j;break}}
-     if found!=ast.NO: cnts[found]+=1
-     elif keys.len < 160 {keys.push(tag);cnts.push(1);hloc.push(ast.NO);bmap.push(p)}
-     i+=3+z;continue
-  i++
- nh=0
- for _step..32:
-  bi=ast.NO;bs=0
-  for j..keys.len:
-   if hloc[j]!=ast.NO||cnts[j] < 2: continue
-   kv=((keys[j]>>1) as i32) as int;z=keys[j] & 1
-   cost=3+sleb_len(kv)+1+z
-   c=cnts[j];sv=if c * (cost - 2) > cost+2: c * (cost - 2) - cost - 2 else: 0
-   if sv > bs {bs=sv;bi=j}
-  if bi==ast.NO: break
-  hloc[bi]=lvt.len;lvt.push(if (keys[bi] & 1)==0: I32 as byte else: I64 as byte);nh++
- if nh==0: return false
- tmp.clear()
- for j..keys.len:
-  if hloc[j]!=ast.NO&&bmap[j] < np&&wcnt[bmap[j]]==0:
-   kv=((keys[j]>>1) as i32) as int
-   tmp.push(WInsn{op=LGET as byte a=bmap[j] b=0})
-   tmp.push(WInsn{op=I32_CONST as byte a=kv as uint b=0})
-   tmp.push(WInsn{op=I32_ADD as byte a=0 b=0})
-   if (keys[j] & 1)==1: tmp.push(WInsn{op=I64_ZEXT32 as byte a=0 b=0})
-   tmp.push(WInsn{op=LSET as byte a=hloc[j] b=0})
- i=0
- while i < n:
-  if i+2 < n&&trust {ip[i].op==(LGET as byte)&&ip[i+1].op==(I32_CONST as byte)&&ip[i+2].op==(I32_ADD as byte)}:
-   p=trust {ip[i].a};kv=trust {ip[i+1].a & 0xffffffff}
-   z=if i+3 < n&&trust {ip[i+3].op}==(I64_ZEXT32 as byte): 1 else: 0
-   tag=(kv <<1)|z;hl=ast.NO
-   for j..keys.len {if bmap[j]==p&&keys[j]==tag&&((p < np&&wcnt[p]==0)||i > defi[p]) {hl=hloc[j];break}}
-   if hl!=ast.NO {tmp.push(WInsn{op=LGET as byte a=hl b=0});i+=3+z;continue}
-  w=trust {ip[i]};tmp.push(w)
-  op=w.op as uint
-  if (op==LSET||op==LTEE)&&w.a < nloc&&wcnt[w.a]==1&&defi[w.a]==i:
-   for j..keys.len:
-    if hloc[j]!=ast.NO&&bmap[j]==w.a:
-     kv=((keys[j]>>1) as i32) as int
-     tmp.push(WInsn{op=LGET as byte a=w.a b=0})
-     tmp.push(WInsn{op=I32_CONST as byte a=kv as uint b=0})
-     tmp.push(WInsn{op=I32_ADD as byte a=0 b=0})
-     if (keys[j] & 1)==1: tmp.push(WInsn{op=I64_ZEXT32 as byte a=0 b=0})
-     tmp.push(WInsn{op=LSET as byte a=hloc[j] b=0})
-  i++
- ins.clear();ins.extend_slice(tmp[..]);true
 
 /// Pack live locals by type, minimizing the encoded size of local indices.
 compact_locals_4(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,rcnt,lmap,ord *Vec<uint>,out *Buf) uses alloc:

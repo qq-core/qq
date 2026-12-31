@@ -31,7 +31,7 @@ pkg emit_while(g *WGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
  if st.flag && hi { _emit_invs(g, st); begin_blk(g, VOID) }
  cb = if st.flag && hi: g.clean.len else: wb
  g.loops.push(LoopCtx{brk_d=bd cnt_d=if st.flag && hi: g.depth else: ld cbase=wb cont_base=cb})
- emit_block(g, st.b, st.c, cb)
+ emit_block(g,st.b,st.c,cb,at_step=true)
  g.loops.len--
  if st.flag && hi:
   end_blk(g); _emit_invs(g, st)
@@ -69,10 +69,10 @@ pkg emit_for_range(g *WGen, st Stmt, si tys.StmtInfo) uses alloc mem:
   wasm_cond.emit_cond_i32(g, st.filter, false); begin_if(g, VOID)
   reset_tmp(g, m); g.wcur = mw
  if paired: _emit_invs(g, st)
- hc=wasm_iface.has_cont(g,st.c,st.d)
+ hc=mirv2_wasm.needs_step_block(g,st.c,st.d)
  if hc: begin_blk(g, VOID)
  g.loops.push(LoopCtx{brk_d=bd cnt_d=g.depth cbase=g.clean.len cont_base=g.clean.len})
- emit_block(g, st.c, st.d); g.loops.len--
+ emit_block(g,st.c,st.d,at_step=true);g.loops.len--
  if hc: end_blk(g)
  if paired: _emit_invs(g, st)
  if st.filter != NO: end_blk(g)
@@ -95,7 +95,7 @@ pkg emit_for_iter(g *WGen, st Stmt, si tys.StmtInfo) uses alloc mem:
   mem_op(&g.b, I64_LD, 0, ao); lset(&g.b, ploc)
   lget(&g.b, g.ti0); mem_op(&g.b, I64_LD, 0, ao + 8); lset(&g.b, lloc)
  vprom = wasm_reg.is_prom(g, si.var_id); voff = if vprom: 0 else: g.loc_off[si.var_id]; esz = g.sm.ty_size(si.var_ty)
- hi=!g.release&&st.f > 0;hc=st.b!=NO||wasm_iface.has_cont(g,st.c,st.d)
+ hi=!g.release&&st.f>0;hc=st.b!=NO||mirv2_wasm.needs_step_block(g,st.c,st.d)
  pbump = !st.flag && esz != 0 && !hi
  iprom = false; iw = 0; ioff = 0; eloc = 0
  if pbump:
@@ -126,7 +126,7 @@ pkg emit_for_iter(g *WGen, st Stmt, si tys.StmtInfo) uses alloc mem:
  if st.b != NO { mf = g.tcur; mw = g.wcur; wasm_cond.emit_cond_i32(g, st.b, true); br_if(&g.b, 0); reset_tmp(g, mf); g.wcur = mw }
  if hi { _emit_invs(g, st); begin_blk(g, VOID) }
  g.loops.push(LoopCtx{brk_d=bd cnt_d=if hi: g.depth else: cd cbase=g.clean.len cont_base=g.clean.len})
- emit_block(g, st.c, st.d)
+ emit_block(g,st.c,st.d,at_step=true)
  g.loops.len--
  if hi { end_blk(g); _emit_invs(g, st) }
  if hc: end_blk(g)

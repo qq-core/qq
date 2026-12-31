@@ -336,7 +336,7 @@ _partial(code *Buf,out *Buf,mode str) uses alloc mem:
  use ins=vec.new<WInsn>(); use temporary=vec.new<WInsn>()
  use tables=vec.new<uint>(); use blocks=vec.new<byte>()
  assert(decode_body(p,pos,end,&ins,&tables))
- if mode=="peep": _=pass_peep(&ins,&temporary,&blocks)
+ if mode=="peep": _=pass_peep(&ins,&temporary)
  else: _=pass_spec_locals(&ins,1,&locals,&blocks)
  use body=str.buf_new()
  uleb(&body,locals.len-1)

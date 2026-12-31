@@ -218,7 +218,7 @@ emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
   ai=ex.b+i;ca=g.sm.ctx.carms[ai]
   if ca.tag_n==0:
    has_w=true;_emit_catch_bind(g,ai,eloc);_clear_err(g,eloc)
-   wasm_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty);br(&g.b,0);break
+   wasm_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty);break
   for j..ca.tag_n:
    lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,g.sm.ctx.catch_hash(ca,j));wasm_enc.op(&g.b,I32_EQ)
    if j > 0: wasm_enc.op(&g.b,I32_OR)

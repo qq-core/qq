@@ -39,9 +39,14 @@ pkg narrow(ip []WInsn,i uint) bool:
  ip[i+2].op=(code-(I64_EQ-I32_EQ)) as byte
  true
 
-// Truncation and zero tests preserve the access width, offset and signedness.
+// The narrower result keeps the original access width and signedness.
+pkg wrapped_load(op,align uint) byte:
+ if I64_LD8_S<=op<=I64_LD16_U: return (op-(I64_LD8_U-I32_LD8_U)) as byte
+ if (op in I64_LD32_S,I64_LD32_U)&&align<=2: I32_LD as byte else: 0
+
 pkg narrow_load(ip []WInsn,i,op,next uint) bool:
- if (next!=I32_WRAP&&next!=I64_EQZ)||(op>=I64_LD32_S&&ip[i].a>2): return false
- ip[i].op=(if op<I64_LD32_S: op-(I64_LD8_U-I32_LD8_U) else: I32_LD) as byte
+ code=wrapped_load(op,ip[i].a)
+ if code==0||!(next in I32_WRAP,I64_EQZ): return false
+ ip[i].op=code
  ip[i+1].op=if next==I32_WRAP: DEL else: I32_EQZ as byte
  true

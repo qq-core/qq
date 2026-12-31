@@ -200,15 +200,15 @@ _opt_one_body(p const *byte, s, e, np uint, ptypes const *Vec<byte>, pt_s uint, 
   for _k..c: lvt.push(vt)
  if !can_compact || !decode_body(p, pos, e, ins, bt) { buf_copy(out, p, s, e); return }
  _= _pass_unreach(ins)
- if pass_peep(ins, tmp, stk) { _= _pass_unreach(ins); _= pass_peep(ins, tmp, stk) }
+ if pass_peep(ins,tmp) {_=_pass_unreach(ins);_=pass_peep(ins,tmp)}
  _= pass_zero_init(ins, np, lvt.len, flg, stk)
  c0 = pass_global_cprop(ins, np, lvt.len, rcnt, ldef, lmap)
  c1 = _pass_cprop(ins, lvt.len, rcnt, ldef)
  c2 = _pass_dead_locs(ins, lvt.len, rcnt, ldef, lmap)
- if c0 || c1 || c2 { if pass_peep(ins, tmp, stk) { _= _pass_dead_locs(ins, lvt.len, rcnt, ldef, lmap) } }
- if pass_spec_locals(ins, np, lvt, flg) { _= pass_peep(ins, tmp, stk); _= _pass_dead_locs(ins, lvt.len, rcnt, ldef, lmap) }
- if _pass_fp_fold(ins) { _= pass_peep(ins, tmp, stk) }
- if pass_base_hoist(ins, np, lvt, rcnt, ldef, keys, cnts, hloc, lmap, tmp) { _= pass_peep(ins, tmp, stk) }
+ if c0||c1||c2 {if pass_peep(ins,tmp) {_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}}
+ if pass_spec_locals(ins,np,lvt,flg) {_=pass_peep(ins,tmp);_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}
+ if _pass_fp_fold(ins) {_=pass_peep(ins,tmp)}
+ if mirv2_wasm_address.hoist(ins,np,lvt,rcnt,ldef,keys,cnts,hloc,lmap,tmp) {_=pass_peep(ins,tmp)}
  _= _pass_hoist_c(ins, np, lvt, keys, cnts, hloc, rcnt, ldef, tmp)
  compact_locals_4(ins, np, lvt, rcnt, lmap, keys, out)
  encode_insns(out, ins, bt)
