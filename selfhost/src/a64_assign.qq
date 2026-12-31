@@ -96,12 +96,16 @@ pkg emit(g *AGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  p0=g.a.pos();emit_addr(g,st.a)
  if is_scalar(g.sm,tt):
   if st.b==AO_SET:
-   rhs=st.c;narrow=false
-   if g.sm.tys[tt].kind==tys.K_INT&&g.sm.tys[tt].a<64:
+   rhs=st.c;narrow=false;dst=g.sm.tys[tt]
+   if dst.kind==tys.K_INT&&dst.a<64:
     re=g.sm.ctx.exprs[rhs]
-    if (re.kind==EK_CAST&&g.sm.tys[g.sm.einfo[re.b].ty].kind==tys.K_INT&&
-     g.sm.tys[g.sm.einfo[re.b].ty].a>=g.sm.tys[tt].a&&_no_rhs_acts(g.sm,g.cur_fn,rhs)):
-     rhs=re.b;narrow=true
+    if re.kind==EK_CAST:
+     cast=g.sm.tys[g.sm.einfo[rhs].ty]
+     // The store can replace truncation only when the cast keeps all stored bits.
+     if cast.kind==tys.K_INT&&cast.a>=dst.a:
+      src=g.sm.tys[g.sm.einfo[re.b].ty]
+      if src.kind==tys.K_INT&&src.a>=dst.a&&_no_rhs_acts(g.sm,g.cur_fn,rhs):
+       rhs=re.b;narrow=true
    if a64_reg.small_imm(g.sm,rhs)==0 {st_scalar(g,31,0,tt);return}
    if !narrow&&a64_reg.can_simple(g.sm,rhs,tt):
     _=a64_reg.try_emit_simple(g,rhs,1)

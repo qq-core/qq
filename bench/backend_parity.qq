@@ -178,6 +178,14 @@ numbers(n uint) uses io:
  print_u(((x+(65534.75 as f32)) as u16) as uint)
  print_i(((y+2147483646.75) as i32) as int)
  assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
+ // A wider integer store must preserve an earlier truncation and sign extension.
+ words=[0 as word,0 as word]
+ signed=[0 as i32,0 as i32]
+ i=n&1
+ u=256+n;s=128+n as int
+ words[i]=u as byte
+ signed[i]=s as i8
+ assert(words[i]==n&&signed[i]==(n as int)-128)
 
 contract(n uint) uint uses io state req n!=17 ens ret!=19:
  defer: print_u(trace)
