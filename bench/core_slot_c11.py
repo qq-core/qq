@@ -1,0 +1,107 @@
+"""Model the C11 runtime and check each generated slot operation with CBMC."""
+import json
+import re
+
+from check_sync_gate_interleavings import install_copy_model
+from torture_output import run_cmd
+
+# The host builtins are opaque to some CBMC releases. Snapshot before
+# storing to model rotation. Stage 0 also moves 24-byte arena descriptors.
+COPY = """static void *slot_move(void *dst, const void *src, size_t n) {
+ unsigned char b[24];
+ __CPROVER_assert(n<=sizeof b, "bounded host copy");
+ for (size_t i=0;i<n;i++) b[i]=((const unsigned char *)src)[i];
+ for (size_t i=0;i<n;i++) ((unsigned char *)dst)[i]=b[i];
+ return dst;
+}
+static void *slot_copy(void *dst, const void *src, size_t n) {
+ uintptr_t a=(uintptr_t)dst, b=(uintptr_t)src;
+ __CPROVER_assert((a<b ? b-a : a-b)>=n, "disjoint memcpy");
+ return slot_move(dst,src,n);
+}
+#define memcpy slot_copy
+#define memmove slot_move"""
+TRAP = """static _Noreturn void qq_trap(uint32_t c) {
+ __CPROVER_assert(0, "unexpected trap");
+ __CPROVER_assume(0);
+}"""
+
+
+# In one thread, load and compare-exchange see the actual current word.
+# The emitted gate code still decides whether to admit, retry or seal.
+ATOMIC_WORD = """static uint64_t word_load(uint64_t address) {
+ return *(const uint64_t *)(uintptr_t)address;
+}
+static uint64_t word_compare(uint64_t address, uint64_t expected, uint64_t desired) {
+ uint64_t *p=(uint64_t *)(uintptr_t)address;
+ uint64_t old=*p;
+ if (old==expected) *p=desired;
+ return old;
+}
+#define qq_at_ld(p) word_load(p)
+#define qq_cas(p,e,d) word_compare(p,e,d)
+"""
+
+
+def model(text, name):
+    text = install_copy_model(text, COPY)
+    text, traps = re.subn(r"^QQ_COLD static _Noreturn void qq_trap\(uint32_t c\) ?\{.*\}$",
+                          TRAP, text, flags=re.M)
+    if traps != 1 or "qq_trap(1)" not in text or text.count('QQ_SYM("nondet_uint")') != 1:
+        raise ValueError("unrecognized C11 runtime or missing assertion")
+    if name == "vector_exchange" and "QQ_EXTENT(" in text:
+        # CBMC lacks dynamic object size. Any result lets it check both index paths,
+        # including the zero returned by the fallback when the size is unknown.
+        text, queries = re.subn(r'^extern uint64_t (\w+)\(void\) QQ_SYM\("nondet_uint"\);$',
+                                r'\g<0>\n#undef QQ_EXTENT\n#define QQ_EXTENT(p) ((void)(p), \1())',
+                                text, flags=re.M)
+        if queries != 1:
+            raise ValueError("unrecognized C11 extent query")
+    if name == "gate_word":
+        text, atomic = re.subn(r'^extern .*QQ_SYM\("nondet_uint"\);$',
+                               lambda m: ATOMIC_WORD + m[0], text, flags=re.M)
+        if atomic != 1 or any(text.count(op + "(") < 3 for op in ("qq_at_ld", "qq_cas")):
+            raise ValueError("unrecognized C11 gate operations")
+    return re.sub(r"signal\(SIGPIPE, ?SIG_IGN\);", "", text)
+
+
+def check(folder, qq, flags, name, source, *, zero_window=False):
+    def run(*cmd):
+        rc, out, err, expired = run_cmd(list(map(str, cmd)), 90, folder)
+        if rc or expired or err:
+            raise ValueError(f"{name} exit={rc} timeout={expired}\n{out[-2000:]}{err}")
+        return out
+
+    (folder / "main.qq").write_text(source, encoding="utf-8")
+    run(qq, "build", "-t", "c11", "--release", *flags, "-o", "driver.c", "main.qq")
+    gate = name == "gate_word"
+    c = model((folder / "driver.c").read_text(encoding="utf-8"), name)
+    (folder / "model.c").write_text(c, encoding="utf-8")
+    # Arena and writer setup can copy 24-byte descriptors.
+    # Require the unwinding assertion for every loop.
+    unwind = ("--unwind", "9" if zero_window else "26" if name == "arena" else "18")
+    append = name.startswith("append_")
+    exchange = name.endswith("_exchange")
+    if append or gate or exchange:
+        steps = "3" if gate else "5" if exchange else "10"
+        unwind = ("--unwind", steps, "--unwindset", "slot_move.0:26,slot_move.1:26")
+    # SAT avoids long array reasoning for symbolic permutations and heap copies.
+    sat = append or exchange or name in (
+        "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
+    )
+    # Slicing keeps the volatile pointer checks small.
+    solver = ("--slice-formula",) if gate or zero_window else () if sat else ("--z3",)
+    if name == "vector_exchange":
+        # Track individual bytes in the larger Stage 0 stack frame.
+        solver = ("--max-field-sensitivity-array-size", "256")
+    data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
+                          "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
+                          "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
+    results = [p for row in data for p in row.get("result", [])]
+    if ([row["cProverStatus"] for row in data if "cProverStatus" in row] != ["success"]
+            or not any(p["description"] == "unexpected trap" for p in results)
+            or any(p["status"] != "SUCCESS" for p in results)
+            or any("no body for function" in row.get("messageText", "") and
+                   "nondet_uint" not in row["messageText"] for row in data)):
+        raise ValueError(f"incomplete bounded proof of {name}")
+    print(f"PASS {qq.name} {name} with {len(results)} checked properties")
