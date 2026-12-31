@@ -1,4 +1,4 @@
-/// Compare shared strings and dispatch short literal alternatives.
+/// Compare shared strings and dispatch literal alternatives by byte length.
 import ast: NO,EK_STR,EK_IN,BO_NE
 import tys: T_STR
 import mir2/ir
@@ -6,20 +6,30 @@ import mir2/types
 import mirv2_bridge: Builder
 import mirv2_bridge_array: formal,index_place,slice_view,view_length,Pending,hold,resume
 
-const _WIDTHS=17
+const _WIDTHS=ir.VIEW_WORD_MAX+1
+const _WORDS=(ir.VIEW_WORD_MAX+7)/8
 
-struct Key: size,lo,hi uint
+struct Key: size uint,words uint[_WORDS]
+
+_compare(a,c const *Key) int:
+ if a.size!=c.size: return if a.size<c.size: -1 else: 1
+ for j in 0..(a.size+7)/8:
+  x=a.words[j]
+  y=c.words[j]
+  if x!=y: return if x<y: -1 else: 1
+ 0
 
 // Only literal alternatives can be regrouped without changing evaluation order.
-_key(b *Builder,id uint) ?Key:
- ex=b.sm.ctx.exprs[id]
- ei=b.sm.einfo[id]
- if ex.kind!=EK_STR||ei.ty!=T_STR||ei.fallible||ex.s.len>=_WIDTHS: return none
- if drop_plan.has_temp(b.sm,id)||drop_plan.expr_acts(b.sm,id).1!=0: return none
- n=ex.s.len
- lo=packed(ex.s,0,if n<8: n else: 8)
- hi=if n>8: packed(ex.s,8,n-8) else: 0
- Key{size=n =lo =hi}
+_key(b *Builder,id uint,k *Key) bool:
+ ex=&b.sm.ctx.exprs[id]
+ ei=&b.sm.einfo[id]
+ if ex.kind!=EK_STR||ei.ty!=T_STR||ei.fallible||ex.s.len>=_WIDTHS: return false
+ if drop_plan.has_temp(b.sm,id)||drop_plan.expr_acts(b.sm,id).1!=0: return false
+ k.size=ex.s.len
+ for j in 0..(k.size+7)/8:
+  n=k.size-j*8
+  k.words[j]=if n>=8: bytes.read_u64_le(ex.s,j*8) else: packed(ex.s,j*8,n)
+ true
 
 pkg packed(s str,off,n uint) uint:
  value=0
@@ -29,22 +39,6 @@ pkg packed(s str,off,n uint) uint:
 _lit(b *Builder,x uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.LIT ty=types.U64 =x =loc})
 
-// Each read is dominated by the matching length edge. Packing bytes here
-// keeps the key independent of host byte order and alignment.
-_word(b *Builder,view,first,end uint,loc ir.SourceLoc) uint uses alloc:
- value=NO
- for i in first..end:
-  index=_lit(b,i,loc)
-  place=index_place(b,view,types.U8,index,loc)
-  item=b.m.add(ir.Inst{op=ir.LOAD ty=types.U8 x=place =loc})
-  byte_value=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=item =loc})
-  if i==first: value=byte_value
-  else:
-   count=_lit(b,8*(i-first),loc)
-   shifted=b.m.add(ir.Inst{op=ir.SHL ty=types.U64 x=byte_value y=count =loc})
-   value=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.U64 x=value y=shifted =loc})
- value
-
 _cmp(b *Builder,x,bits uint,neg bool,loc ir.SourceLoc) uint uses alloc:
  y=_lit(b,bits,loc)
  b.m.add(ir.Inst{op=if neg: ir.NE else: ir.EQ ty=types.BOOL =x =y =loc})
@@ -52,15 +46,18 @@ _cmp(b *Builder,x,bits uint,neg bool,loc ir.SourceLoc) uint uses alloc:
 _group(b *Builder,view uint,keys const []Key,neg bool,loc ir.SourceLoc) uint uses alloc:
  n=keys[0].size
  if n==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(!neg) as uint =loc})
- lo=_word(b,view,0,if n<8: n else: 8,loc)
- hi=if n>8: _word(b,view,8,n,loc) else: NO
+ // The length edge dominates every checked word, including a partial tail.
+ words uint[_WORDS]
+ count=(n+7)/8
+ for j in 0..count:
+  end=if j+1==count: n else: (j+1)*8
+  words[j]=b.m.add(ir.Inst{op=ir.VIEW_WORD ty=types.U64 x=view y=end =loc})
  result=NO
- for i,k in keys:
-  if i!=0&&keys[i-1].lo==k.lo&&keys[i-1].hi==k.hi: continue
-  hit=_cmp(b,lo,k.lo,neg,loc)
-  if n>8:
-   tail=_cmp(b,hi,k.hi,neg,loc)
-   hit=b.m.add(ir.Inst{op=if neg: ir.BIT_OR else: ir.BIT_AND ty=types.BOOL x=hit y=tail =loc})
+ for i in 0..keys.len:
+  hit=_cmp(b,words[0],keys[i].words[0],neg,loc)
+  for j in 1..count:
+   part=_cmp(b,words[j],keys[i].words[j],neg,loc)
+   hit=b.m.add(ir.Inst{op=if neg: ir.BIT_OR else: ir.BIT_AND ty=types.BOOL x=hit y=part =loc})
   if i==0: result=hit
   else: result=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=result y=hit =loc})
  result
@@ -119,16 +116,34 @@ pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if drop_plan.has_temp(b.sm,subject)||drop_plan.expr_acts(b.sm,subject).1!=0: return none
  if !member:
   id=if reversed: ex.b else: ex.c
-  k=_key(b,id) else: return none
+  k=Key{}
+  if !_key(b,id,&k): return none
   return _match(b,subject,[k],neg,loc)
  count=ex.c
- use keys=vec.with_cap<Key>(count)
+ use keys=vec.filled(count,Key{})
  for i in 0..count:
   id=b.sm.ctx.ids[ex.b+i]
-  k=_key(b,id) else: return none
-  keys.push(k)
- keys.sort_by(|a,c|if a.size<c.size: -1 elif a.size>c.size: 1 elif a.lo<c.lo: -1 elif a.lo>c.lo: 1 elif a.hi<c.hi: -1 elif a.hi>c.hi: 1 else: 0)
- _match(b,subject,keys[..],false,loc)
+  if !_key(b,id,&keys[i]): return none
+ keys.sort_by(_compare)
+ // Compact before reserving comparison instructions for distinct keys.
+ used=0 as uint
+ for i in 0..keys.len:
+  if i!=0&&_compare(&keys[i-1],&keys[i])==0: continue
+  if used!=i: keys[used]=keys[i]
+  used++
+ _match(b,subject,keys[..used],false,loc)
+
+// A local str can refer to a whole writable byte parameter. Keep the
+// formal mode and share exactly the bytes on the matching length edge.
+_read_view(b *Builder,view,n uint,loc ir.SourceLoc) uint uses alloc:
+ data=b.m.views[b.m.code[view].x]
+ arg=b.m.view(ir.VIEW_ARG,data)
+ if data.read_only: return arg
+ data.base=arg
+ data.lo=_lit(b,0,loc)
+ data.hi=_lit(b,n,loc)
+ data.read_only=true
+ b.m.view(ir.VIEW_RANGE,data,loc)
 
 _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint uses alloc mem:
  count=keys.len
@@ -144,43 +159,47 @@ _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint
  // Evaluate the subject once and reuse its checked bounds in each length arm.
  direct=b.m.code[view].op==ir.VIEW_ARG
  if !direct: saved=hold(b,saved.view)
- // Each distinct length reads its bytes once, with up to seven instructions per byte.
- bytes=keys[0].size
+ // A group reads each word once. Every distinct key needs up to
+ // three instructions per word for the literal, comparison and join.
  groups=1 as uint
+ loads=(keys[0].size+7)/8
+ parts=loads
  for j in 1..count:
+  width=(keys[j].size+7)/8
   if keys[j].size!=keys[j-1].size:
-   bytes+=keys[j].size
+   loads+=width
    groups++
- b.m.code.reserve(7*bytes+groups+2)
- b.m.places.reserve(bytes)
+  parts+=width
+ b.m.code.reserve(loads+3*parts+groups+2)
  b.m.blocks.reserve(groups+1)
  b.m.views.reserve(groups)
  from=b.block
  miss=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=neg as uint =loc})
  mirv2_bridge_logic.spill(b,loc)
  // Keys of the same size share one switch case, including the empty key.
- cases ir.SwitchCase[_WIDTHS]
+ first=b.m.switch_cases.len
+ b.m.switch_cases.reserve(groups)
  results uint[_WIDTHS]
- used=0 as uint
  i=0
  while i<count:
   end=i+1
   while end<count&&keys[end].size==keys[i].size: end++
   group=b.begin()
   current=if keys[i].size==0: NO elif direct:
-   data=b.m.views[b.m.code[view].x]
-   b.m.view(ir.VIEW_ARG,data)
+   _read_view(b,view,keys[i].size,loc)
   else:
    replay=resume(b,saved) else: return none
    replay.id
-  results[used]=_group(b,current,keys[i..end],neg,loc)
-  cases[used]=ir.SwitchCase{bits=keys[i].size edge=b.m.edge(group,[])}
-  used++
+  results[b.m.switch_cases.len-first]=_group(b,current,keys[i..end],neg,loc)
+  edge=b.m.edge(group,[])
+  b.m.switch_cases.push(ir.SwitchCase{bits=keys[i].size =edge})
   i=end
  if !direct: mirv2_bridge_logic.release(b,saved.top)
  join=b.begin([types.BOOL])
- for j,c in cases[..used]: b.jump(c.edge.target,join,loc,[results[j]])
+ for j in 0..groups:
+  target=b.m.switch_cases[first+j].edge.target
+  b.jump(target,join,loc,[results[j]])
  fallback=b.m.edge(join,[miss])
- term=b.m.switch_term(size,cases[..used],fallback,loc)
- b.m.finish(from,term)
+ span=ir.Span{=first count=groups}
+ b.m.finish(from,ir.Term{kind=ir.SWITCH value=size yes=fallback cases=span =loc})
  b.m.blocks[join].first

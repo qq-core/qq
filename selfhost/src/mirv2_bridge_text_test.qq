@@ -64,12 +64,12 @@ test "MirV2 reads a string once per length and preserves a pending operand":
   tests=0
   for id in block.first..block.end:
    inst=body.code[id]
-   if inst.op==ir.PLACE_INDEX:
-    index=body.code[body.places[inst.x].item]
-    assert(index.op==ir.LIT&&index.x==reads)
+   assert(inst.op!=ir.PLACE_INDEX)
+   if inst.op==ir.VIEW_WORD:
+    assert(body.code[inst.x].op==ir.VIEW_ARG&&inst.y==n)
     reads++
    if inst.op==ir.EQ: tests++
-  assert(reads==n&&tests==i)
+  assert(reads==(n!=0) as uint&&tests==i)
   assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
 
 test "MirV2 compares string bytes only after equal lengths and a nonempty range":
@@ -107,8 +107,8 @@ test "MirV2 evaluates a fallible substring once before literal dispatch":
  if n==0: fail bad
  n
 score(k int,s str,n uint) int!bad:
- k+((s[1..][..end(n)?] in ("","q","xy")) as int)
-main() int!bad: score(41,"!xy",2)?
+ k+((s[1..][..end(n)?] in ("","q","0123456789abcdef\xff","0123456789abcdef\0","0123456789abcdef\x00")) as int)
+main() int!bad: score(41,"!0123456789abcdef\xff",17)?
 "#
  use body=_score(src)
  entry=body.blocks[0].term
@@ -116,14 +116,54 @@ main() int!bad: score(41,"!xy",2)?
  t=body.blocks[entry.yes.target].term
  assert(t.kind==ir.SWITCH&&t.cases.count==3)
  assert(body.code[t.value].op==ir.VIEW_LEN&&body.code[body.code[t.value].x].op==ir.VIEW_RANGE)
- for i in 0..t.cases.count:
+ widths=[0,1,17]
+ for i,n in widths:
   arm=body.switch_cases[t.cases.first+i]
+  assert(arm.bits==n)
   block=body.blocks[arm.edge.target]
   ranges=0
+  end=0 as uint
+  tails=0
+  tests=0
   for j in block.first..block.end:
    inst=body.code[j]
+   assert(inst.op!=ir.PLACE_INDEX)
+   if inst.op==ir.VIEW_WORD:
+    assert(end<n)
+    end=if n-end>8: end+8 else: n
+    assert(body.code[inst.x].op==ir.VIEW_RANGE&&inst.y==end)
+   if n==17&&inst.op==ir.EQ:
+    tests++
+    word=body.code[inst.x]
+    if word.op==ir.VIEW_WORD&&word.y==17:
+     tail=body.code[inst.y]
+     assert(tail.op==ir.LIT&&(tail.x==0||tail.x==255))
+     tails|=if tail.x==0: 1 else: 2
    if inst.op!=ir.VIEW_RANGE: continue
    view=body.views[inst.x]
    assert(body.code[view.lo].op==ir.LOAD&&body.code[view.hi].op==ir.LOAD)
    ranges++
-  assert(ranges==(arm.bits!=0) as uint)
+  assert(ranges==(n!=0) as uint&&end==n)
+  if n==17: assert(tests==6&&tails==3)
+
+test "MirV2 keeps a writable byte parameter when a local string reads it":
+ src=r#"score(a bytes) bool:
+ s str=a
+ s in ("","xyz","abc")
+main() int:
+ a=[97 as byte,98 as byte,99 as byte]
+ score(a[..]) as int
+"#
+ use body=_score(src)
+ found=false
+ for inst in body.code:
+  if inst.op!=ir.VIEW_WORD: continue
+  part=body.code[inst.x]
+  assert(part.op==ir.VIEW_RANGE)
+  d=body.views[part.x]
+  arg=body.code[d.base]
+  assert(d.read_only&&arg.op==ir.VIEW_ARG&&!body.views[arg.x].read_only)
+  assert(body.code[d.lo].op==ir.LIT&&body.code[d.lo].x==0)
+  assert(body.code[d.hi].op==ir.LIT&&body.code[d.hi].x==3)
+  found=true
+ assert(found)
