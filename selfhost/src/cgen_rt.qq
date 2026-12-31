@@ -1,7 +1,7 @@
 /// On-demand C11 concurrency (atomics, threads, mutex, cond), networking, and indexing helpers.
 
 import ast.*;import cgen.*;import cgen_signal;import cgen_accept_flags;import cgen_cond;import cgen_tcp_connect;import cval.*;import tys.*
-import cgen_random;import cgen_atomic
+import cgen_random;import cgen_atomic;import std/bytes
 import cgen_winsock;import cgen_tcp_socket;import cgen_tcp_port;import cgen_tcp_listen;import cgen_set_nb
 
 emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
@@ -228,8 +228,11 @@ emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:
   start=g.out.len
   w(g,"static const ")
   decl=g.out.len
-  w(g,"union { uint8_t b[")
-  wu(g,if ca.byte_n==0: 1 else: ca.byte_n)
+  // Constants are stored little endian. Give C one unsigned value per
+  // element so the target supplies the byte order, including for floats.
+  size=if ca.len==0: 1 else: sm.ty_size(ca.elem_ty)
+  w(g,"union { uint");wu(g,size*8);w(g,"_t b[")
+  wu(g,if ca.len==0: 1 else: ca.len)
   w(g,"]; ")
   cgen_cty.write(g,ca.ty)
   w(g," a; } ")
@@ -237,10 +240,15 @@ emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:
   w(g,"qqc_");wu(g,i)
   init=g.out.len
   w(g," = { .b = {")
-  if ca.byte_n == 0: wb(g, '0')
-  else:
-   for j..ca.byte_n { if j > 0: wb(g, ','); wu(g, sm.const_bytes[ca.byte_s + j] as uint) }
-  w(g, "} };\n")
+  if ca.len==0: wb(g,'0')
+  data=sm.const_bytes[ca.byte_s..ca.byte_s+ca.byte_n]
+  for j..ca.len:
+   if j!=0: wb(g,',')
+   pos=j*size
+   bits=if size==1: data[pos] as uint elif size==2: bytes.read_u16_le(data,pos) elif size==4: bytes.read_u32_le(data,pos) else: bytes.read_u64_le(data,pos)
+   wu(g,bits)
+   if bits>>63!=0: w(g,"ULL")
+  w(g,"} };\n")
   if g.layout.enabled: g.layout.arrays.push(mod_cache_c_layout.Array{=start =decl =name =init end=g.out.len})
 
 idx_needs_chk(g *CGen, eid uint, ex ast.Expr) bool:

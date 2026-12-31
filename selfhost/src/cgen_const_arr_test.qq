@@ -1,0 +1,35 @@
+import ast
+import chk
+import lex
+import prs
+
+// A byte initializer would freeze the compiler's storage order into the C output.
+test "C11 constant arrays let the target lay out integer and floating point bits":
+ src=r"const S i16[2]=[-32768,4660]
+const F f32[2]=[1.5,-2.5]
+const D f64[2]=[-0.0,4.9406564584124654e-324]
+const B bool[2]=[false,true]
+const E u16[0]=[]
+main() int:
+ if B[0]: return E[S[0] as uint] as int
+ S[0] as int+F[1] as int+D[0] as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="constants.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ entry=sm.main_fn
+ use live=reach.compute(sm,entry,false)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ cgen_rt.emit_const_arrs(&g,&live)
+ text=g.out.as_str()
+ assert(str.contains(text,"uint16_t b[2]")&&str.contains(text,"32768,4660"))
+ assert(str.contains(text,"uint32_t b[2]")&&str.contains(text,"1069547520,3223322624"))
+ assert(str.contains(text,"uint64_t b[2]")&&str.contains(text,"9223372036854775808ULL,1"))
+ assert(str.contains(text,"uint8_t b[2]")&&str.contains(text,"{0,1}"))
+ assert(str.contains(text,"uint8_t b[1]")&&str.contains(text,"{0}"))
