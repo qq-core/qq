@@ -1,0 +1,68 @@
+/// Resolve unqualified type names in the current declaration before consulting wildcard imports.
+import ast.*
+
+pkg struct Scope:
+ local,named map.StrMap
+ wildcard bool
+
+pkg struct Params: tp_s,tp_n,recv_s,recv_n uint
+
+pkg Scope.close() uses alloc:
+ local.close()
+ named.close()
+
+pkg init() Scope: Scope{local=map.str_new() named=map.str_new()}
+
+pkg Scope.collect(ctx const *Ctx,md Mod) uses alloc:
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  im=ctx.imports[i]
+  if im.kind==IK_LIST:
+   for j..im.item_n: named.set(ctx.imp_items[im.item_s+j].name,i)
+  elif im.kind!=IK_NONE: wildcard=true
+ if wildcard||named.len>0:
+  for i in md.decl_s..md.decl_s+md.decl_n:
+   d=ctx.decls[i]
+   if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: local.set(d.name,i)
+
+// A method can inherit the generic parameters of its receiver.
+pkg Scope.params(ctx const *Ctx,index uint) Params:
+ if !wildcard&&named.len==0: return Params{}
+ dl=ctx.decls[index]
+ if dl.kind in DK_STRUCT,DK_ENUM: return Params{tp_s=dl.a tp_n=dl.b}
+ if dl.kind!=DK_FN: return Params{}
+ f=ctx.fndecls[dl.a]
+ p=Params{f.tp_s f.tp_n f.rtp_s f.rtp_n}
+ if p.recv_n==0&&f.recv.len>0:
+  if slot=local.get(f.recv):
+   r=ctx.decls[slot]
+   if r.kind in DK_STRUCT,DK_ENUM:
+    p.recv_s=r.a
+    p.recv_n=r.b
+ p
+
+pkg Scope.imported(ctx const *Ctx,p Params,name str) bool:
+ if !wildcard&&named.len==0: return false
+ if tys.scalar_by_name(name)!=NO||local.has(name): return false
+ for i..p.tp_n: if ctx.strs[p.tp_s+i]==name: return false
+ for i..p.recv_n: if ctx.strs[p.recv_s+i]==name: return false
+ if named.has(name): return true
+ wildcard&&!(name in "Buf","Vec")
+
+// Keep syntax positions across mutations of the audit state.
+pkg struct Effects: mask,slot,start,n uint,callable bool
+
+_text(ctx const *Ctx,slot uint,callable bool) str:
+ if callable: ctx.tys[slot].s else: ctx.strs[slot]
+
+pkg Effects.name(ctx const *Ctx) str: _text(ctx,slot,callable)[start..start+n]
+
+pkg effects(ctx const *Ctx,slot uint,callable bool) Effects:
+ text=_text(ctx,slot,callable)
+ start=0
+ mask=0
+ for name in str.split_by(text,' '):
+  bit=tys.eff_bit(name)
+  if bit==0: return Effects{=slot =start n=name.len =callable}
+  mask|=bit
+  start+=name.len+1
+ Effects{=mask}

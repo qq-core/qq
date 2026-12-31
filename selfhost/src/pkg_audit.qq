@@ -146,18 +146,13 @@ _std_method_eff(mod, method str, argc uint) uint:
  if mod == "h2" && method in "send", "send_timeout": return EFF_IO | EFF_NET
  0
 
-_add_eff_list(sp *Pool, ctx const *Ctx, es, en uint, mask *uint, err *str) bool uses alloc:
- for ei..en:
-  enm = ctx.strs[es + ei]
-  b = tys.eff_bit(enm)
-  if b == 0 { *err = join2(sp, "unknown_eff:", enm); return false }
-  *mask |= b
- true
-
 struct _Ref: slot uint, owner,member str
 struct _Method: name str, argc uint
 struct AuditW:
+ unknown pkg_audit_scope.Effects
  ctx const *Ctx
+ scope const *pkg_audit_scope.Scope
+ params pkg_audit_scope.Params
  mid,mask uint
  err str
  sites []byte
@@ -184,6 +179,7 @@ _sdk_effect(path,member str) uint:
 
 // Resolve an imported member without treating an entire mixed-purpose module as effectful.
 _import_member_eff(w *AuditW, owner, member str, bare bool) uint uses alloc:
+ listed=bare&&w.scope.named.has(member)
  md = w.ctx.mods[w.mid]
  res = 0
  matched=false
@@ -191,7 +187,7 @@ _import_member_eff(w *AuditW, owner, member str, bare bool) uint uses alloc:
   im = w.ctx.imports[md.imp_s + ii]
   if !bare && import_alias(im) != owner: continue
   if bare:
-   if im.kind == IK_NONE: continue
+   if im.kind==IK_NONE||(listed&&im.kind!=IK_LIST): continue
    if im.kind == IK_LIST:
     found = false
     for ji..im.item_n:
@@ -215,21 +211,56 @@ _import_method_eff(w *AuditW, method str, argc uint) uint uses alloc:
   res |= _std_method_eff(ip, method, argc)
  res
 
-_import_type_eff(w *AuditW, te TyExpr) uint uses alloc:
- if te.kind==TE_NAMED: return _import_member_eff(w,"",te.s,true)
- if te.kind in TE_QUAL,TE_GENERIC: return _import_member_eff(w,te.s,te.s2,te.s.len==0)
- 0
+_import_type_eff(w *AuditW,te TyExpr) uint uses alloc:
+ if !(te.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return 0
+ if te.kind!=TE_NAMED&&te.s.len>0: return _import_member_eff(w,te.s,te.s2,false)
+ name=if te.kind==TE_NAMED: te.s else: te.s2
+ if !w.scope.imported(w.ctx,w.params,name): return 0
+ _import_member_eff(w,"",name,true)
 
-_aw_ty(w *AuditW, tid, d uint) uses alloc:
- if tid == NO || tid >= w.ctx.tys.len || w.err.len > 0: return
- if d > 64: return
- te = w.ctx.tys[tid]; k = te.kind
+AuditW._select(index uint):
+ params=scope.params(ctx,index)
+
+AuditW._effects(slot uint,callable bool=false,declared bool=true):
+ if err.len>0: return
+ info=pkg_audit_scope.effects(ctx,slot,callable)
+ if info.n>0:
+  unknown=info
+  err="unknown_eff"
+ elif declared: mask|=info.mask
+
+AuditW._signature(start,n,ret,es,en uint) uses alloc:
+ for i..en: _effects(es+i)
+ for i..n:
+  p=ctx.params[start+i]
+  _aw_ty(self,p.ty,0)
+  if p.def_e!=NO: _aw_e(self,p.def_e,0)
+ _aw_ty(self,ret,0)
+
+AuditW._payloads(start,n,d uint,declared bool=true) uses alloc:
+ for i..n: _aw_ty(self,err_syntax.ty(ctx,start+i),d,declared)
+
+// A cast can widen a callback contract without introducing an effect.
+// Validate all effect names, but only charge declarations for their contracts.
+_aw_ty(w *AuditW,tid,d uint,declared bool=true) uses alloc:
+ if tid==NO||tid>=w.ctx.tys.len||w.err.len>0: return
+ if d>256 {w.err="audit_depth";return}
+ k=w.ctx.tys[tid].kind
+ callable=k in TE_CLOSURE,TE_FNPTR
+ if callable: w._effects(tid,true,declared)
+ te=w.ctx.tys[tid]
+ a=te.a;b=te.b
+ ret=te.c
+ contract=te.error_contract
  w.mask|=_import_type_eff(w,te)
- if k==TE_GENERIC:
-  for i..te.b: _aw_ty(w, w.ctx.ids[te.a + i], d + 1)
- elif k in TE_PTR, TE_SLICE, TE_OPT, TE_ARRAY: _aw_ty(w, te.a, d + 1)
- elif k == TE_TUPLE:
-  for i..te.b: _aw_ty(w, w.ctx.ids[te.a + i], d + 1)
+ if callable||(k in TE_GENERIC,TE_TUPLE):
+  for i..b: _aw_ty(w,w.ctx.ids[a+i],d+1,declared)
+ elif k in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: _aw_ty(w,a,d+1,declared)
+ if callable:
+  _aw_ty(w,ret,d+1,declared)
+  if contract!=0:
+   ec=w.ctx.callable_errors[(contract as uint)-1]
+   w._payloads(ec.add_s,ec.add_n,d+1,declared)
 
 _aw_if(w *AuditW, id, d uint) uses alloc:
  if id >= w.ctx.ifs.len || w.err.len > 0: return
@@ -275,7 +306,7 @@ _aw_e(w *AuditW, id, d uint) uses alloc:
  ex = w.ctx.exprs[id]; k = ex.kind
  if w.sources.len!=0&&pkg_pointer.expr_mem(w.ctx,w.sources,ex,w.sites[id]): w.mask|=EFF_MEM
  if k == EK_UNARY: _aw_e(w, ex.b, d + 1)
- elif k == EK_CAST { _aw_ty(w, ex.a, 0); _aw_e(w, ex.b, d + 1) }
+ elif k==EK_CAST {_aw_ty(w,ex.a,0,declared=false);_aw_e(w,ex.b,d+1)}
  elif k == EK_BINARY { _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }
  elif k == EK_INDEX || k == EK_COALESCE { _aw_e(w, ex.a, d + 1); _aw_e(w, ex.b, d + 1) }
  elif k == EK_ADDROF || k == EK_DEREF || k == EK_TRY: _aw_e(w, ex.a, d + 1)
@@ -352,33 +383,33 @@ _audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_
  n=if names.len==0: ctx.exprs.len else: 0
  use sources=vec.filled<peer_refs.Source>(n,peer_refs.Source{NO NO})
  use slots=if n==0: names.take() else: graph.bindings(ctx,md,0,n,sources[..],data)
- use w=AuditW{=ctx mid=mid mask=*mask sites=slots[..] sources=sources[..]}
- ok = true
+ use scope=pkg_audit_scope.init()
+ scope.collect(ctx,md)
+ use w=AuditW{=ctx =mid mask=*mask sites=slots[..] sources=sources[..] scope=&scope}
  for di..md.decl_n:
+  w._select(md.decl_s+di)
   dl = ctx.decls[md.decl_s + di]
   if dl.kind == DK_TEST:
    _aw_ss(&w, dl.a, dl.b, 0)
   elif dl.kind == DK_FN:
    fd = ctx.fndecls[dl.a]
-   if !_add_eff_list(sp, ctx, fd.eff_s, fd.eff_n, &w.mask, err) { ok = false; break }
-   for pi..fd.par_n:
-    de = ctx.params[fd.par_s + pi].def_e
-    if de != NO: _aw_e(&w, de, 0)
+   w._signature(fd.par_s,fd.par_n,fd.ret,fd.eff_s,fd.eff_n)
+   w._payloads(fd.ea_s,fd.ea_n,0)
    for ri..fd.req_n: _aw_e(&w, ctx.ids[fd.req_s + ri], 0)
    for ei..fd.ens_n: _aw_e(&w, ctx.ids[fd.ens_s + ei], 0)
    _aw_ss(&w, fd.body_s, fd.body_n, 0)
   elif dl.kind == DK_EXTERN:
    w.mask |= EFF_MEM
-   if !_add_eff_list(sp, ctx, dl.c, dl.d, &w.mask, err) { ok = false; break }
+   w._signature(dl.a,dl.b,dl.ty,dl.c,dl.d)
    if dl.val != NO && dl.val < ctx.ext_clauses.len:
     ec = ctx.ext_clauses[dl.val]
     for ri..ec.req_n: _aw_e(&w, ctx.ids[ec.req_s + ri], 0)
     for ei..ec.ens_n: _aw_e(&w, ctx.ids[ec.ens_s + ei], 0)
-  elif dl.kind == DK_GLOBAL:
-   w.mask |= EFF_STATE
-   if dl.val != NO: _aw_e(&w, dl.val, 0)
-  elif dl.kind == DK_CONST:
-   if dl.val != NO: _aw_e(&w, dl.val, 0)
+  elif dl.kind in DK_GLOBAL,DK_CONST:
+   if dl.kind==DK_GLOBAL: w.mask|=EFF_STATE
+   _aw_ty(&w,dl.ty,0)
+   if dl.val!=NO: _aw_e(&w,dl.val,0)
+  elif dl.kind==DK_ERRALIAS: w._payloads(dl.a,dl.b,0)
   elif dl.kind == DK_STRUCT:
    for fi..dl.d: _aw_ty(&w, ctx.fields[dl.c + fi].ty, 0)
   elif dl.kind == DK_ENUM:
@@ -388,14 +419,15 @@ _audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_
   elif dl.kind == DK_IFACE:
    for ji..dl.b:
     ifm = ctx.imethods[dl.a + ji]
-    if !_add_eff_list(sp, ctx, ifm.eff_s, ifm.eff_n, &w.mask, err) { ok = false; break }
-  if !ok || w.err.len > 0 { if w.err.len > 0: *err = "audit_depth"; ok = false; break }
- *mask = w.mask
- if !ok: return false
- // A parameter can be the only reference to a forwarded receiver type.
- // Its module contributes method effects without charging for the type itself.
+    w._signature(ifm.par_s,ifm.par_n,ifm.ret,ifm.eff_s,ifm.eff_n)
+  if w.err.len>0:
+   *err=if w.unknown.n>0: join2(sp,"unknown_eff:",w.unknown.name(ctx)) else: "audit_depth"
+   return false
+ *mask=w.mask
+ // Expression types can also name a module that supplies a method.
  used=w.refs.len
  if w.methods.len>0:
+  w.params=pkg_audit_scope.Params{}
   for te in ctx.tys: _=_import_type_eff(&w,te)
  use seen=map.str_new()
  for i..w.refs.len:

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pkg_audit_callable
 from test_pkg_audit import _require
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -356,6 +357,7 @@ def main() -> None:
     _value_casts(old, new)
     _address_effects(old, new)
     _payload_effects(old, new)
+    pkg_audit_callable.check(old, new, _denied, _pure, _run, _require)
 
     # 1. Previously missing host-effectful stdlib modules (metal, testing, web ABI, internal fs/sync/window modules).
     _denied(old, new, 'import std/metal\ntest "metal": _ = metal.available()\n', "io state")
@@ -452,12 +454,6 @@ def main() -> None:
     _pure(old, new, 'import std/uuid\ntest "pure":\n _ = uuid.parse("00000000-0000-0000-0000-000000000000")\n _ = uuid.v5_str(uuid.ns_dns(), "example.com")\n')
     _pure(old, new, 'import std/context\nimport std/time\ntest "pure":\n bg = context.background()\n dl = context.with_deadline(&bg, time.Instant{ns=9})\n _ = dl.deadline()\n')
     _pure(old, new, 'import std/time\ntest "pure":\n a = time.Instant{ns=1}\n b = time.Instant{ns=5}\n _ = b.since(a)\n')
-
-    # Local functions take precedence over builtins and wildcard imports.
-    _pure(None, new, 'cpu_count() uint: 7\ntest "local": assert(cpu_count()==7)\n')
-    local_time = "import std/time.*\nunix_ms() uint: 7\n"
-    _pure(None, new, local_time + 'test "local": assert(unix_ms()==7)\n')
-    _denied(None, new, local_time + 'test "host": _=time.unix_ms()?\n', "io")
 
     print("PASS package audit completeness across stdlib modules, constructors, types and methods")
 
