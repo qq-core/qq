@@ -2,15 +2,18 @@
 use super::{Diag, SourceMap, Span, json_esc, terminal_esc};
 use std::fmt::Write;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Timeline {
     pub owner: Option<Span>,
     pub borrow: Option<Span>,
+    // The binding to check when reconciling a reassigned view or a conditional close.
+    pub binding: Option<Span>,
     pub moved: Option<Span>,
     pub end: Option<Span>,
     pub cleanup: Option<Span>,
     pub conflict: Option<Span>,
     pub edit: Option<Span>,
+    pub conditional_close: bool,
 }
 
 // CFG sites can be zero-width even when the source operand covers an identifier.
@@ -100,6 +103,7 @@ impl Timeline {
         // A checked replacement already has a more specific suggestion.
         let help = match d.code {
             "E123" if self.edit.is_some() && d.hint.is_some() => None,
+            "E123" if self.conditional_close => Some("leave the value live on every path through the helper and let the caller close it after its last use"),
             "E123" if end.is_some() => Some("close this value once on each path, after its last use"),
             "E123" if cleanup.is_some() && moved.is_some() => {
                 // The later cleanup can repeat an error already reported at the move.
@@ -113,6 +117,7 @@ impl Timeline {
                 Some("finish iterating before changing the collection, or save the changes to apply after the loop")
             }
             "E130" if end.is_some() => Some("save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"),
+            "E130" if borrow.is_some() && d.mutation.is_none() => Some("keep the owner live until the last use of the view, or copy the data while the view is valid"),
             "E132" if borrow.is_some() && moved.is_some() => Some("pass an argument that leaves the closure in place until the call returns"),
             "E132" if borrow.is_some() => Some("use separate storage for the two operands, or copy the data you need before the mutable borrow"),
             "E132" => Some("use separate storage, or finish the mutation before borrowing the value"),
@@ -156,5 +161,20 @@ impl Timeline {
         }
         out.push(']');
         if let Some(help) = help { let _ = write!(out, ",\"help\":\"{}\"", json_esc(help)); }
+    }
+}
+
+// Check graph evidence before attaching it to an ordinary diagnostic.
+impl Timeline {
+    // A reassigned view has a distinct declaration and borrow expression.
+    pub(crate) fn matches_borrow(&self, ordinary: &Diag, graph: &Diag) -> bool {
+        let binding = self.binding.filter(|_| ordinary.origin.is_none()).or(graph.binding);
+        ordinary.binding.zip(binding).is_some_and(|(a, b)| same_site(a, b))
+    }
+
+    // Named arguments can make two checkers report different owners at the same call.
+    pub(crate) fn matches_close(&self, graph: &Self) -> bool {
+        self.conditional_close == graph.conditional_close && (!self.conditional_close
+            || self.binding.zip(graph.owner).is_some_and(|(a, b)| same_site(a, b)))
     }
 }

@@ -53,9 +53,7 @@ _index(ctx const *Ctx,sp *Pool,sites *map.StrMap,i uint,at SourceLoc) uses alloc
  j=sites.get(key) ??i
  if j==NO: return
  if j!=i:
-  a=ctx.diags[j].trace;b=row.trace
-  a.take=0;b.take=0
-  if a!=b: sites.set(key,NO)
+  if ctx.diags[j].trace!=row.trace: sites.set(key,NO)
   return
  sites.set(key,i)
 
@@ -83,14 +81,15 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
   // A move can be reported at its statement or at the moved operand.
   if d.code=="E130":
    if d.mutation.line==0||src.mutation.line==0: continue
-   if t.moved.line==0:
-    // Both checkers must identify the same invalidation and borrow.
-    agrees=d.mutation==src.mutation&&d.binding.line!=0&&d.binding==src.binding
-    if agrees:
-     if t.borrow.line!=0&&d.origin.line==0&&d.trace.owner.line==0: ctx.diags[i].trace.owner=t.owner
-     if t.cleanup.line!=0&&d.trace.cleanup.line==0: ctx.diags[i].trace.cleanup=t.cleanup
-    continue
-   if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
+   if t.moved.line!=0:
+    if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
+   else:
+    binding=if t.binding.line!=0&&d.origin.line==0: t.binding else: src.binding
+    if d.mutation!=src.mutation||d.binding.line==0||d.binding!=binding: continue
+    if t.borrow.line==0||d.origin.line!=0: t.owner=SourceLoc{}
+  if t.conditional_close!=d.trace.conditional_close: continue
+  // Named arguments can change which owner is reported first at this call.
+  if t.conditional_close&&(t.owner.line==0||d.trace.binding!=t.owner): continue
   t.take=0
   // An explicit conflict uses the ordinary checker's cleanup evidence.
   if d.code=="E123"&&d.trace.conflict.line!=0: continue

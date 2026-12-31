@@ -12,15 +12,7 @@ type TakeSites<'a> = FxMap<(FileId, u32, u32), Option<&'a Diag>>;
 fn index(by_site: &mut Index, rows: &[Diag], i: usize, at: Span) {
     let row = &rows[i];
     let entry = by_site.entry((row.code, at.file, at.start)).or_insert(Some(i));
-    let Some(j) = *entry else { return };
-    if i == j { return; }
-    let Some(a) = &rows[j].timeline else { return };
-    let Some(b) = &row.timeline else { return };
-    if (a.owner, a.borrow, a.moved, a.end, a.cleanup, a.conflict)
-        != (b.owner, b.borrow, b.moved, b.end, b.cleanup, b.conflict)
-    {
-        *entry = None;
-    }
+    if entry.is_some_and(|j| j != i && rows[j].timeline != row.timeline) { *entry = None; }
 }
 
 fn take_site(row: &Diag) -> Option<(FileId, u32, u32)> {
@@ -68,18 +60,13 @@ fn attach(diags: &mut [Diag], rows: &[Diag]) {
         // A move can be reported at its statement or at the moved operand.
         if d.code == "E130" {
             let (Some(a), Some(b)) = (d.mutation, src.mutation) else { continue };
-            let Some(moved) = t.moved else {
-                // Both checkers must identify the same invalidation and borrow.
-                if same(a, b) && d.binding.zip(src.binding).is_some_and(|(a, b)| same(a, b))
-                    && let Some(trace) = &mut d.timeline
-                {
-                    if t.borrow.is_some() && d.origin.is_none() { trace.owner = trace.owner.or(t.owner); }
-                    trace.cleanup = trace.cleanup.or(t.cleanup);
-                }
-                continue;
-            };
-            if !same(a, b) && !same(a, moved) { continue; }
+            if !same(a, b) && !t.moved.is_some_and(|moved| same(a, moved)) { continue; }
+            if t.moved.is_none() {
+                if !t.matches_borrow(d, src) { continue; }
+                if t.borrow.is_none() || d.origin.is_some() { t.owner = None; }
+            }
         }
+        if !d.timeline.as_ref().is_some_and(|own| own.matches_close(&t)) { continue; }
         t.edit = None;
         d.timeline = Some(t);
     }

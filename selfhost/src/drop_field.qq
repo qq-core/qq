@@ -80,11 +80,18 @@ _slot(lc *LiveCtx, parent, member uint) uint uses alloc:
   if f.parent==parent && f.member==member: return i
  lc.fields.push(FieldSlot{parent member NO false}); lc.fields.len-1
 
+pkg emit_conditional_close(sc *SCtx,v,id,fi,ln,col uint,msg str) uses alloc mem io:
+ if set_has_add(&sc.seen_e123,id):
+  loc=sc.dl.loc_info[v]
+  at=if loc.is_param: diag_timeline.parameter(sc.sm,sc.dl.fid,v+1) else: SourceLoc{loc.fi loc.ln loc.col}
+  t=diag_timeline.Trace{conditional_close=true binding=at}
+  diag_timeline.report(sc.sm.ctx,"E123",SourceLoc{fi ln col},msg,t,none,none)
+
 closed_slot(sc *SCtx, cid, v uint, path str, fi, ln, col uint) uint uses alloc mem io:
  member=close_member(sc,v,path)
  if member==NO: return NO
  if sc.dl.in_ambig:
-  emit_e123(sc,cid,fi,ln,col,CONDITIONAL_FIELD)
+  emit_conditional_close(sc,v,cid,fi,ln,col,CONDITIONAL_FIELD)
   return NO
  sc.dl.nloc+_slot(&sc.dl,v,member)
 

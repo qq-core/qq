@@ -140,6 +140,75 @@ once():
 """
 
 
+def partial(binary, wd, name, cutover):
+    from cases import build_cases
+
+    helper = "leave the value live on every path through the helper and let the caller close it after its last use"
+    view = "keep the owner live until the last use of the view, or copy the data while the view is valid"
+    source = """import std/str
+struct Handle: n uint
+Handle.close(): _=n
+struct Pair: a,b Handle
+maybe(q *Handle,c bool):
+ if c: q.close()
+probe(c bool):
+ a=Handle{1}
+ maybe(&a,c)
+field(p Pair,c bool):
+ maybe(&p.a,c)
+ p.a=Handle{2}
+view(c bool) uses alloc:
+ saved=""
+ if c:
+  local=str.buf_from("one")
+  saved=local.as_str()
+ _=saved.len
+"""
+    path = wd / name
+    path.write_text(source)
+    for flags in ((), (cutover,)):
+        rows = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
+        expected = {9: helper, 11: helper, 18: COPY if flags else view}
+        if len(rows) != 3 or {r["line"]: r.get("help") for r in rows} != expected:
+            raise AssertionError((binary, flags, rows))
+        field = next(r for r in rows if r["line"] == 11)
+        if field["timeline"][0] != dict(kind="owner_created", file=name, line=10, col=7):
+            raise AssertionError((binary, field))
+        if not flags and any(e["kind"] == "borrow_end" for r in rows for e in r["timeline"]):
+            raise AssertionError(rows)
+        plain = run(binary, wd, name, *flags).stderr.splitlines()
+        if Counter(s for s in plain if s.startswith(b"help: ")) != Counter(f"help: {v}".encode() for v in expected.values()):
+            raise AssertionError(plain)
+    # A prior close takes precedence over the helper's conditional effect.
+    path.write_text(source.split("field(p Pair")[0].replace(" maybe(&a,c)", " a.close()\n maybe(&a,c)"))
+    for flags in ((), (cutover,)):
+        rows = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
+        if not any(r.get("help") == CLOSED for r in rows) or any(r.get("help") == helper for r in rows):
+            raise AssertionError((binary, flags, rows))
+    # The two checkers can choose different owners at the same call.
+    path.write_text(source.split("maybe(q")[0] + """maybe(a,b *Handle,c bool):
+ if c: a.close()
+ if !c: b.close()
+probe(c bool):
+ x=Handle{1}
+ y=Handle{2}
+ maybe(b=&x,a=&y,c)
+""")
+    (row,) = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    owners = [e for e in row["timeline"] if e["kind"] == "owner_created"]
+    if row.get("help") != helper or "'x'" not in row["msg"] or owners not in ([], [dict(kind="owner_created", file=name, line=9, col=2)]):
+        raise AssertionError((binary, row))
+    # A repeated mutation at the conflict still identifies the invalidation.
+    path.write_text(next(c.code for c in build_cases() if c.name == "m3b_field_self_borrow"))
+    (row,) = json.loads(run(binary, wd, name, "--json", cutover).stdout)["errors"]
+    if row["mutation"]["line"] != row["line"] or row.get("help") == view:
+        raise AssertionError((binary, row))
+    repaired = source.replace("q.close()", "_=q.n").replace('saved=""', "saved=0")
+    path.write_text(repaired.replace("=local.as_str()", "=local.as_str().len").replace("_=saved.len", "_=saved"))
+    for flags in ((), (cutover,)):
+        run(binary, wd, name, *flags, status=0)
+
+
 def verify(binary, wd, name, cutover, rows, legacy):
     path = wd / name
     for flags, report in (((), legacy), ((cutover,), rows)):
@@ -150,6 +219,7 @@ def verify(binary, wd, name, cutover, rows, legacy):
         hints = Counter(s for s in plain if s.startswith(b"help: "))
         if hints != Counter(f"help: {h}".encode() for h in EXPECTED.values()):
             raise AssertionError((binary, flags, hints))
+    partial(binary, wd, name, cutover)
     path.write_text(ALIASES)
     for flags in ((), (cutover,)):
         report = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
@@ -214,3 +284,16 @@ joined(flag bool):
     path.write_text(REPAIRED)
     for flags in ((), (cutover,)):
         run(binary, wd, name, *flags, status=0)
+
+
+def reassigned(binary, wd):
+    from test_diag_timeline import BORROW, CONFLICT, END, NAME, OWNER, events, require
+
+    ordinary = {r["line"]: r for r in json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]}
+    require(ordinary[8]["binding"] == dict(file=NAME, line=5, col=2), ordinary)
+    require(ordinary[8]["timeline"] == events((OWNER, 4, 2), (BORROW, 6, 7), (END, 7, 2), (CONFLICT, 8, 4)), ordinary)
+    # One arm still holds the original view. Do not claim that both took the second borrow.
+    require(ordinary[14]["timeline"] == events((BORROW, 11, 2), (END, 13, 2), (CONFLICT, 14, 4)), ordinary)
+    plain = run(binary, wd, NAME).stderr
+    require(b"owner created at 4:2 -> borrow starts at 6:7 -> borrow ends at 7:2 -> conflict at 8:4" in plain, plain)
+    require(b"owner.qq:5:2: note: view declared here" in plain, plain)

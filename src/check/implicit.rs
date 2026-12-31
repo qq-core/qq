@@ -332,7 +332,7 @@ impl Checker<'_> {
         let Some(&parent) = sc.auto.ids.get(&v) else { return };
         let Some(field) = path.strip_prefix('.').and_then(|nm| self.field_slot(parent, nm)) else { return };
         if sc.auto.conditional {
-            self.emit_e123(sc, id, span, "helper may leave an owning field only conditionally closed".into());
+            self.emit_conditional_close(sc, v, id, span, "helper may leave an owning field only conditionally closed".into());
         }
         self.drops.implicit.record(id, field, false);
     }

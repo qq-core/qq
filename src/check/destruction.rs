@@ -487,7 +487,7 @@ impl Checker<'_> {
         else if st.is_path_deferred(vid, path) { self.emit_e123(sc, call_id, span, format!("cannot manually {kind} '{nm}{path}' (already scheduled in 'defer')")); }
         else if self.already_closed(call_id, vid, path, st, kind) { self.emit_e123(sc, call_id, span, format!("double-{kind} of already-closed '{nm}{path}'")); }
         if path.is_empty() {
-            if sc.auto.conditional && st.live.contains_key(&vid) { self.emit_e123(sc, call_id, span, format!("helper may leave '{nm}' only conditionally closed")); }
+            if sc.auto.conditional && st.live.contains_key(&vid) { self.emit_conditional_close(sc, vid, call_id, span, format!("helper may leave '{nm}' only conditionally closed")); }
             self.drops.implicit.disarm(sc, st, vid, call_id);
         } else { self.close_field(sc, vid, path, call_id, span); }
         st.mark_path_closed(vid, path, sc.auto.conditional, span);

@@ -289,6 +289,7 @@ def causal_sites(binary, wd):
         events((OWNER, 10, 4), (CONFLICT, 11, 4)),
     ], existing)
     (wd / NAME).write_text(REBOUND, encoding="utf-8")
+    diag_ownership_help.reassigned(binary, wd)
     actual = {r["line"]: r["timeline"] for r in errors(binary, wd)}
     # A later assignment to the view or the owner must not change which value was borrowed.
     require(actual[8] == events((OWNER, 4, 2), (BORROW, 6, 7), (END, 7, 2), (CONFLICT, 8, 4)))

@@ -4,7 +4,20 @@ import tys.*
 
 struct Trace:
  owner,borrow,moved,ended,cleanup,conflict SourceLoc
+ // The binding to check for a reassigned view or a conditional close.
+ binding SourceLoc
  take,closed_field uint
+ conditional_close bool
+
+pkg parameter(sm const *Sema,fid,slot uint) SourceLoc:
+ if fid>=sm.fns.len: return SourceLoc{}
+ f=&sm.fns[fid]
+ if f.decl==0||slot==0||slot>f.par_n: return SourceLoc{}
+ fd=&sm.ctx.fndecls[(f.decl as uint)-1]
+ if slot>fd.par_n: return SourceLoc{}
+ p=&sm.ctx.params[fd.par_s+slot-1]
+ if p.name!=sm.fparams[f.par_s+slot-1].name: return SourceLoc{}
+ SourceLoc{fd.file p.line p.col}
 
 struct _Event: kind,label str,at SourceLoc
 
@@ -60,6 +73,7 @@ struct _Chain: steps _Event[4],help str
 _advice(d const *Diag,t const *Trace,at SourceLoc) str:
  if d.code=="E123":
   if t.take!=0&&d.suggest_end!=0: return ""
+  if t.conditional_close: return "leave the value live on every path through the helper and let the caller close it after its last use"
   if t.ended.line!=0: return "close this value once on each path, after its last use"
   if t.cleanup.line!=0&&t.moved.line!=0:
    // The later cleanup can repeat an error already reported at the move.
@@ -73,6 +87,7 @@ _advice(d const *Diag,t const *Trace,at SourceLoc) str:
   if t.borrow.line!=0&&d.origin_reason=="iteration starts here":
    return "finish iterating before changing the collection, or save the changes to apply after the loop"
   if t.ended.line!=0: return "save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"
+  if t.borrow.line!=0&&d.mutation.line==0: return "keep the owner live until the last use of the view, or copy the data while the view is valid"
  elif d.code=="E132":
   if t.borrow.line==0: return "use separate storage, or finish the mutation before borrowing the value"
   if t.moved.line!=0: return "pass an argument that leaves the closure in place until the call returns"

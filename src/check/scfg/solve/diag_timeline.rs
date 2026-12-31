@@ -1,7 +1,6 @@
 //! Translate resolved CFG evidence before releasing the function's typed operation table.
 use super::*;
 use super::call::close_effects::{DIAG_CLEANUP_MUT, DIAG_MANAGED_CLOSE};
-use crate::ast::Decl;
 use crate::span::{FileId, SourceMap, Span};
 
 #[path = "diag_take_sdk.rs"]
@@ -68,11 +67,7 @@ fn declaration(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span
         1 => {
             let sig = cfg.function(c)?;
             let index = (owner as u32 & 0x00ff_ffff).checked_sub(1)? as usize;
-            let name = &sig.params.get(index)?.0;
-            c.program.modules[sig.module].decls.iter().find_map(|d| match d {
-                Decl::Fn(f) if f.span == sig.span => f.params.get(index).filter(|p| &p.name == name).map(|p| p.span),
-                _ => None,
-            })
+            sig.parameter_site(&c.program.modules, index)
         }
         id => point(cfg.ops[(id - 2) as usize].span),
     }
@@ -223,6 +218,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     let anchor = if view && d.origin.line != 0 { d.origin }
         else if d.invalidation.line != 0 { d.invalidation } else { d.primary };
     events.owner = declaration(c, cfg, owner, anchor);
+    events.conditional_close = d.kind == super::call::close_effects::DIAG_CONDITIONAL_CLOSE;
     if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED | DIAG_VIEW_MOVED | DIAG_RESERVED_CALL) {
         events.moved = transfer(c, cfg, owner, d.invalidation).or(row.mutation);
     }
@@ -247,6 +243,16 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     }
     if view {
         events.end = events.moved.or(row.mutation).filter(distinct);
+    }
+    if d.kind == DIAG_VIEW_MUT && root_kind(d.place) == SC_ROOT_LOCAL
+        && let Some(id) = creator(cfg, d.place, d.primary).checked_sub(2)
+        && let Some(ScfgOp { kind: SC_ASSIGN, subkind: 1, origin_expr, .. }) = cfg.ops.get(id as usize)
+        && let Some((_, rhs)) = c.program.arena.exprs.get(*origin_expr as usize)
+        && rhs.file.0 == d.origin.file && rhs.start == d.origin.start
+        && !cfg.ops.iter().any(|o| o.kind == SC_BORROW && root_key(cfg, o.place) == d.place)
+        && let Some(first) = cfg.ops[..id as usize].iter().find(|o| o.kind == SC_ASSIGN && place_key(cfg, o.dst) == d.place)
+    {
+        events.binding = point(first.span);
     }
     if d.kind == DIAG_ALIAS_MUT {
         if let Some(first) = events.borrow {

@@ -59,15 +59,8 @@ _declaration(sm *Sema,cfg const *Scfg,key uint,at ScfgSpan) SourceLoc uses alloc
  id=_creator(cfg,key,at)
  if id==0||id==NO: return SourceLoc{}
  if id!=1: return _location(cfg.ops[id-2].span)
- if cfg.is_global||cfg.fn_id>=sm.fns.len: return SourceLoc{}
- f=&sm.fns[cfg.fn_id]
- slot=key & 0x00ffffff
- if f.decl==0||slot==0||slot>f.par_n: return SourceLoc{}
- fd=&sm.ctx.fndecls[(f.decl as uint)-1]
- if slot>fd.par_n: return SourceLoc{}
- p=&sm.ctx.params[fd.par_s+slot-1]
- if p.name!=sm.fparams[f.par_s+slot-1].name: return SourceLoc{}
- SourceLoc{fd.file p.line p.col}
+ if cfg.is_global: return SourceLoc{}
+ diag_timeline.parameter(sm,cfg.fn_id,key & 0x00ffffff)
 
 // Rebinding changes the owner but the registered cleanup stays at the use statement.
 _managed(sm *Sema,cfg const *Scfg,key uint) SourceLoc:
@@ -431,13 +424,28 @@ _partial_field_close(sm *Sema,cfg const *Scfg,d ScfgDiag) uint uses alloc:
   if fields[group]!=0&&!_fields_at_cleanup(sm,cfg,d,&blocked,group,fields[group],target): return 0
  source
 
+// Only the last direct write on every path can replace the declaration as the borrow site.
+_view_binding(sm const *Sema,cfg const *Scfg,d ScfgDiag) SourceLoc uses alloc:
+ if key_root_kind(d.place)!=SC_ROOT_LOCAL: return SourceLoc{}
+ id=_creator(cfg,d.place,d.primary)
+ if id<2||id==NO: return SourceLoc{}
+ op=cfg.ops[id-2]
+ if op.kind!=SC_ASSIGN||op.subkind!=1||op.origin_expr>=sm.ctx.exprs.len: return SourceLoc{}
+ rhs=sm.ctx.exprs[op.origin_expr]
+ if rhs.file!=d.origin.file||rhs.line!=d.origin.line||rhs.col!=d.origin.col: return SourceLoc{}
+ first=SourceLoc{}
+ for i,o in cfg.ops:
+  if o.kind==SC_BORROW&&root_key(cfg,o.place)==d.place: return SourceLoc{}
+  if first.line==0&&i<id-2&&o.kind==SC_ASSIGN&&place_key(cfg,o.dst)==d.place: first=_location(o.span)
+ first
+
 pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc mem:
  key=key_root_only(if d.owner==0: d.place else: d.owner)
  kind=d.kind
  if kind==SC_DIAG_FIELD_MOVE: key=_field_owner(sm,cfg,d)
  view=kind in SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_CLEANUP_MUT
  anchor=if view&&d.origin.line!=0: d.origin elif d.invalidation.line!=0: d.invalidation else: d.primary
- t=diag_timeline.Trace{owner=_declaration(sm,cfg,key,anchor)}
+ t=diag_timeline.Trace{owner=_declaration(sm,cfg,key,anchor) conditional_close=kind==SC_DIAG_CONDITIONAL_CLOSE}
  if d.iteration_read&&d.origin==d.primary: t.borrow=_iteration_origin(sm,cfg,d.primary)
  if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_VIEW_MOVED,SC_DIAG_RESERVED_CALL:
   t.moved=_transfer(sm,cfg,key,d.invalidation)
@@ -457,6 +465,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  if view:
   end=if t.moved.line!=0: t.moved else: mutation ??SourceLoc{}
   if end!=at: t.ended=end
+ if kind==SC_DIAG_VIEW_MUT: t.binding=_view_binding(sm,cfg,d)
  if kind==SC_DIAG_ALIAS_MUT:
   // A later argument invalidated an earlier operand during evaluation.
   if t.borrow.line!=0:
