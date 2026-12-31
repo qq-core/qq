@@ -52,6 +52,8 @@ Sum.delta(m const *Mir,head,body const *Block) ?uint:
  col=incoming(m,body,head,y)
  next=incoming(m,head,body,col)
  if next==~0: return none
+ // A forwarded column has zero step, even if the body reordered it.
+ if incoming(m,body,head,next)==col: return 0
  v=m.code[next]
  if !(v.op in ADD,SUB): return none
  if incoming(m,body,head,v.x)!=col||m.code[v.y].op!=LIT: return none

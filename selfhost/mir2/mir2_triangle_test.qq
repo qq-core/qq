@@ -6,7 +6,7 @@ import mir2_opt_test: check,run
 struct Shape:
  start,limit,amount,stride uint
  op byte
- down,after,packed,reverse,literal,known,swap,checked,visible,variable,wrapping,guard bool
+ down,after,packed,reverse,literal,known,swap,checked,visible,variable,wrapping,guard,forward,duplicate bool
 
 // The header passes (i,x,y) as (y,i,x). Read both updated columns,
 // a second copy of x and the final counter on exit.
@@ -22,7 +22,7 @@ _loop(ty byte,s Shape) Mir uses alloc:
  limit=m.add(Inst{op=LIT =ty x=s.limit})
  cmp=if s.wrapping: NE elif s.down: GT else: LT
  more=m.add(Inst{op=cmp ty=BOOL x=h y=limit})
- yes=m.edge(2,[h+2,h,h+1])
+ yes=if s.duplicate: m.edge(2,[h+2,h,h+1,h+2]) else: m.edge(2,[h+2,h,h+1])
  end=if s.guard: 4 else: 3
  // Observing the second update separately can hide a bad first one.
  no=m.edge(end,[h+1,if s.swap: h else: h+2,h+1,h])
@@ -36,11 +36,13 @@ _loop(ty byte,s Shape) Mir uses alloc:
   leave=m.edge(end+1,[g+2])
   m.finish(guard,Term{kind=BRANCH value=keep yes=go no=leave})
  p=m.code.len
- body=m.start([ty,ty,ty])
+ body=if s.duplicate: m.start([ty,ty,ty,ty]) else: m.start([ty,ty,ty])
  step=m.add(Inst{op=LIT =ty x=if s.stride==0: 1 else: s.stride})
  next=m.add(Inst{op=if s.down: SUB else: ADD, =ty x=p+1 y=step})
- delta=m.add(Inst{op=LIT =ty x=23})
- y=m.add(Inst{op=if s.reverse: SUB else: ADD, =ty x=if s.swap: p+2 else: p y=delta})
+ y=if s.swap: p+2 elif s.duplicate: p+3 else: p
+ if !s.forward:
+  delta=m.add(Inst{op=LIT =ty x=23})
+  y=m.add(Inst{op=if s.reverse: SUB else: ADD, =ty x=y y=delta})
  k=m.add(Inst{op=LIT ty=U64 x=s.amount})
  x=m.add(Inst{op=SHL =ty x=p+2 y=k})
  if s.packed:
@@ -105,6 +107,15 @@ test "the result uses the entering second column even with a fixed first column"
   _exercise(ty,Shape{op=SUB start=11 limit=0 down=true amount=13 reverse=true after=true},true)
   _exercise(ty,Shape{op=ADD start=7 limit=15 amount=48 known=true},true)
   _exercise(ty,Shape{op=BIT_XOR start=0 limit=64 amount=6},true)
+
+test "an unchanged second word contributes on every trip":
+ for ty in [U64,I64]:
+  _exercise(ty,Shape{op=ADD amount=8 start=8 down=true forward=true},true)
+  _exercise(ty,Shape{op=SUB amount=16 limit=12 stride=3 reverse=true forward=true},true)
+  _exercise(ty,Shape{op=ADD amount=8 limit=8 forward=true duplicate=true},true)
+  _exercise(ty,Shape{op=ADD amount=8 limit=8 forward=true guard=true},true)
+  _exercise(ty,Shape{op=ADD amount=8 limit=7 forward=true},false)
+  _exercise(ty,Shape{op=ADD amount=8 limit=8 forward=true swap=true},false)
 
 test "keep overlapping fields, a surviving first column and a changing step":
  _exercise(U64,Shape{op=BIT_XOR amount=16 start=65533 limit=65537},false)
