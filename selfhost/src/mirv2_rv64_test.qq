@@ -1,0 +1,41 @@
+import ast
+import lex
+import prs
+import chk
+
+test "MirV2 RV64 keeps address-taken leaves separate across initializer and call relaxation":
+ src=r"early(x,y int) int:
+ if x>y: return x-y
+ y-x
+gap(x,y int) int:
+ if x>y: return x-y
+ y-x
+other(x,y int) int:
+ if x>y: return x-y
+ y-x
+mut first fn(int,int) int=gap
+mut second fn(int,int) int=other
+main() int uses state:
+ if first==second: return 4
+ if early(15,42)!=27: return 3
+ if first(19,2)!=17: return 1
+ if second(7,43)!=36: return 2
+ first(55,13)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="gap.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  count=0
+  opts=trap_table.Options{}
+  use direct=rv64_gen.emit_linux_elf_ex(&sm,sm.main_fn,release,false,false,opts)
+  assert(direct.ok)
+  limit=direct.data.len
+  use out=rv64_gen.emit_linux_elf_ex(&sm,sm.main_fn,release,false,false,opts,mir=&count)
+  assert(out.ok&&count==3)
+  assert(out.data.len<=limit)
+  assert(receipt.verify_bytes("riscv64-linux",out.data.as_str()).ok)

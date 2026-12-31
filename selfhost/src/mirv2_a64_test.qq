@@ -2,8 +2,6 @@ import ast
 import lex
 import prs
 import chk
-import mir2/ir
-import mir2/types
 
 test "MirV2 AArch64 compacts sparse arguments and carries a swap around a loop":
  src=r"rotate(a,b,c,d,e,f,g,h int) int:
@@ -40,16 +38,3 @@ main() uses io:
   assert(out.ok&&count==2)
   assert(out.buf.len<=direct.buf.len)
   assert(receipt.verify_bytes("aarch64-linux",out.buf.as_str()).ok)
-
-test "AArch64 word leaves decline narrow comparisons and storage operands":
- use m=ir.Mir{result=types.BOOL}
- b=m.start([types.I32,types.I32])
- value=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=1})
- m.finish(b,ir.Term{kind=ir.RET =value})
- use narrow=mirv2_a64_emit.leaf(&m)
- assert(narrow==none)
- m.code[0].ty=types.I64
- m.code[1].ty=types.I64
- m.code[value]=ir.Inst{op=ir.GLOBAL_LOAD ty=types.BOOL x=19}
- use load=mirv2_a64_emit.leaf(&m)
- assert(load==none)

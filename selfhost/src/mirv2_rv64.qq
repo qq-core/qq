@@ -1,0 +1,49 @@
+/// Reuse the RV64 fold groups and relocate shorter leaves with the ordinary layout.
+import tys: Sema
+import rv_common: Asm
+import mir2/signatures: Signatures
+
+pkg struct Request:
+ sm *Sema
+ count *uint
+
+Request._words(table const *Signatures,fid uint) ?Vec<word> uses alloc mem:
+ use enc=mirv2_rv64_emit.Encoder{a=Asm{rv64=true}}
+ mirv2_native_word.select(sm,table,fid,&enc,14)
+
+// Ordinary code can agree even when MIR cannot lower every member.
+Request._group(table const *Signatures,live const []bool,next const []uint,root uint,code const []word) ?uint uses alloc mem:
+ members=1
+ id=next[root]
+ while id!=root:
+  if !live[id]: return none
+  use other=_words(table,id) else: return none
+  if other.len!=code.len: return none
+  for k,w in other: if w!=code[k]: return none
+  members+=1
+  id=next[id]
+ members
+
+pkg Request.replace(a *Asm,pos const []uint,end []uint,first,last,canon const []uint) bool uses alloc mem:
+ use live=vec.zeros<bool>(canon.len)
+ // A pinned root may follow an alias. Link the whole group before selection.
+ use next=vec.from(canon)
+ for i,id in canon:
+  live[i]=pos[i]<end[i]&&first[i]==last[i]
+  if id!=i:
+   next[i]=next[id]
+   next[id]=i
+ use table=mirv2_native_ssa.declare(sm,live[..],max_args=8)
+ shorter=false
+ for fid,id in canon:
+  if id!=fid||!live[fid]: continue
+  use code=_words(&table,fid) else: continue
+  span=a.words[pos[fid]..end[fid]]
+  if !mirv2_native_word.prefer(code[..],span): continue
+  members=_group(&table,live[..],next[..],fid,code[..]) else: continue
+  if code.len<span.len:
+   for k,w in code: a.words[pos[fid]+k]=w
+   end[fid]=pos[fid]+code.len
+   shorter=true
+  *count+=members
+ shorter

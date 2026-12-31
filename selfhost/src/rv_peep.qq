@@ -294,17 +294,17 @@ opt_fn(a *Asm,start,fx_start uint) uses alloc mem:
 // --- Safe Identical Code Folding (ICF) for RV64 & RV32 ---
 /// Safe deterministic ICF over emitted functions `[raw_hdr..init_s)` plus relocation of `init`.
 icf_compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,
- nf,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint) uint uses alloc mem:
- if nf < 2: return init_s
+ nf,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint,mir ?mirv2_rv64.Request=none) uint uses alloc mem:
+ if nf<2&&mir==none: return init_s
  code=word_icf.Code{words=a.words[..] pos=fn_pos[..nf] end=fn_end[..] fxs=fn_fxs[..] fxe=fn_fxe[..]
   call_kind=FX_FN addr_kind=FX_FNADDR}
  use canon=word_icf.fold(&code,a.fixups[..])
+ changed=if r=mir: r.replace(a,fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..],canon[..]) else: false
+ if !changed:
+  for i,id in canon {if id!=i {changed=true;break}}
+ if !changed: return init_s
  trust:
-  wp=a.words.ptr;fxp=a.fixups.ptr;fpp=fn_pos.ptr;fep=fn_end.ptr;fxsp=fn_fxs.ptr;fxep=fn_fxe.ptr
-  canp=canon.ptr
-  any_merged=false
-  for fid..nf {if fep[fid] > fpp[fid]&&canp[fid]!=fid {any_merged=true;break}}
-  if !any_merged: return init_s
+  wp=a.words.ptr;fxp=a.fixups.ptr;canp=canon.ptr
   use out_w=vec.with_cap<word>(a.words.len);use out_fx=vec.with_cap<Fixup>(a.fixups.len)
   for k..raw_hdr: out_w.push(wp[k])
   for fi..raw_fx {fx=fxp[fi];if fx.kind==FX_FN&&fx.a < nf {fx.a=canp[fx.a]};out_fx.push(fx)}

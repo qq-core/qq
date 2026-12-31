@@ -1,14 +1,6 @@
 /// Try checked scalar bodies before placing the Linux runtime and interface slots.
 import std/mem
-import tys: Sema
-import mir2/ir
-import mir2/signatures: Signatures
 import a64_gen: AGen
-
-_select(sm *Sema,table const *Signatures,fid uint) ?Vec<word> uses alloc mem:
- use body=ir.Mir{}
- if !mirv2_native_word.lower(sm,table,fid,&body): return none
- mirv2_a64_emit.leaf(&body)
 
 // Leave ordinary spans intact and append independent candidates beyond
 // the initializer. The fold and layout steps use only the chosen spans.
@@ -27,15 +19,11 @@ _choose(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const
  selected=0
  for fid in 0..n:
   if !live[fid]: continue
-  use code=_select(g.sm,&table,fid) else: continue
-  size=ends[fid]-pos[fid]
-  if code.len>size: continue
-  if code.len==size:
-   same=true
-   for k,w in code:
-    if g.a.words[pos[fid]+k]!=w {same=false;break}
-   if !same: continue
-  else:
+  use enc=mirv2_a64_emit.Encoder{}
+  use code=mirv2_native_word.select(g.sm,&table,fid,&enc,16) else: continue
+  direct=g.a.words[pos[fid]..ends[fid]]
+  if !mirv2_native_word.prefer(code[..],direct): continue
+  if code.len<direct.len:
    pos[fid]=g.a.pos()
    for w in code: g.a.words.push(w)
    ends[fid]=g.a.pos()

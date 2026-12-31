@@ -2,6 +2,23 @@ import mir2/ir
 import mir2/types
 import mir2/signatures
 
+_a64(m const *ir.Mir) ?Vec<word> uses alloc:
+ use e=mirv2_a64_emit.Encoder{}
+ mirv2_native_word.leaf(m,&e,16)
+
+test "AArch64 word leaves decline narrow comparisons and storage operands":
+ use m=ir.Mir{result=types.BOOL}
+ b=m.start([types.I32,types.I32])
+ value=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=1})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ use narrow=_a64(&m)
+ assert(narrow==none)
+ m.code[0].ty=types.I64
+ m.code[1].ty=types.I64
+ m.code[value]=ir.Inst{op=ir.GLOBAL_LOAD ty=types.BOOL x=19}
+ use load=_a64(&m)
+ assert(load==none)
+
 // Shift signedness follows the data word even when the count has the other type.
 test "MirV2 word shifts distinguish signed data from a signed count":
  for ty in [types.I64,types.U64]:
@@ -16,7 +33,7 @@ test "MirV2 word shifts distinguish signed data from a signed count":
    m.finish(b,ir.Term{kind=ir.RET value=v})
    use body=ir.Mir{}
    assert(mirv2_native_ssa.promote(&m,&table,0,&body))
-   use words=mirv2_a64_emit.leaf(&body) else:
+   use words=_a64(&body) else:
     assert(false)
     return
    assert(words.len==2)
@@ -38,7 +55,7 @@ test "MirV2 folds a masked arithmetic shift into the right operand of subtractio
  m.finish(entry,ir.Term{kind=ir.RET value=result})
  use body=ir.Mir{}
  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
- use words=mirv2_a64_emit.leaf(&body) else:
+ use words=_a64(&body) else:
   assert(false)
   return
  // SUB X0, X0, X1, ASR #1 followed by RET.
@@ -55,9 +72,173 @@ test "MirV2 masks a shift count without truncating its second use":
  m.finish(entry,ir.Term{kind=ir.RET value=sum})
  use body=ir.Mir{}
  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
- use words=mirv2_a64_emit.leaf(&body) else:
+ use words=_a64(&body) else:
   assert(false)
   return
  // ADD reads 65 from the unshifted register and shifts the input by one.
  assert(words.len==3&&(words[0]&0xffffffe0)==0xd2800820)
  assert((words[1]&0xfffffc1f)==0x8b400400&&(words[0]&31)==((words[1]>>5)&31))
+
+test "MirV2 keeps the full multiplier when its bits look like a missing immediate":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for left in [true,false]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64])
+  k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=0xffffffff})
+  product=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=if left: k else: 0 y=if left: 0 else: k})
+  m.finish(entry,ir.Term{kind=ir.RET value=product})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+  use words=_a64(&body) else:
+   assert(false)
+   return
+  // LSL X16, X0, #32 then SUB X0, X16, X0.
+  assert(words.len==3&&words[0]==0xd3607c10&&words[1]==0xcb000200)
+  use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  use rv=mirv2_native_word.leaf(&body,&enc,14) else:
+   assert(false)
+   return
+  // SLLI T6, A0, 32 then SUB A0, T6, A0.
+  assert(rv.len==3&&rv[0]==0x02051f93&&rv[1]==0x40af8533)
+
+test "MirV2 keeps a multiplier live when a shifted add needs it twice":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for left in [true,false]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64])
+  k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=2})
+  product=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=if left: k else: 0 y=if left: 0 else: k})
+  sum=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=product y=k})
+  m.finish(entry,ir.Term{kind=ir.RET value=sum})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+  use words=_a64(&body) else:
+   assert(false)
+   return
+  // The shift uses an immediate, but ADD still reads the original two.
+  assert(words.len==3&&(words[0]&0xffffffe0)==0xd2800040)
+  assert((words[1]&0xfffffc1f)==0x8b000400&&(words[0]&31)==((words[1]>>5)&31))
+
+test "MirV2 extracts a field without erasing an arithmetic sign bit":
+ use table=signatures.new(1)
+ for ty in [types.U64,types.I64]:
+  table.define(0,[ty as uint],ty)
+  for n in [17 as uint,127 as uint]:
+   use m=ir.Mir{result=ty}
+   entry=m.start([ty])
+   count=m.add(ir.Inst{op=ir.LIT =ty x=n})
+   shr=m.add(ir.Inst{op=ir.SHR =ty x=0 y=count})
+   mask=m.add(ir.Inst{op=ir.LIT =ty x=0xfff})
+   field=m.add(ir.Inst{op=ir.BIT_AND =ty x=shr y=mask})
+   m.finish(entry,ir.Term{kind=ir.RET value=field})
+   use body=ir.Mir{}
+   assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+   use words=_a64(&body) else:
+    assert(false)
+    return
+   use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+   use rv=mirv2_native_word.leaf(&body,&enc,14) else:
+    assert(false)
+    return
+   if n==17:
+    // UBFX X0, X0, #17, #12 or SLLI 35 and SRLI 52.
+    assert(words.len==2&&words[0]==0xd3517000)
+    assert(rv.len==3&&rv[0]==0x02351513&&rv[1]==0x03455513)
+   elif ty==types.U64:
+    assert(words.len==2&&words[0]==0xd37ffc00)
+    assert(rv.len==2&&rv[0]==0x03f55513)
+   else:
+    assert(words.len>=3&&(words[0]&0xfffffc00)==0x937ffc00)
+    assert(rv.len>=3&&(rv[0]&0xfff0707f)==0x43f05013)
+
+test "MirV2 combines an adjacent word product only on the subtracting side":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint,types.U64 as uint],types.U64)
+ for left in [true,false]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64,types.U64])
+  p=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=0 y=1})
+  d=m.add(ir.Inst{op=ir.SUB ty=types.U64 x=if left: p else: 0 y=if left: 0 else: p})
+  m.finish(entry,ir.Term{kind=ir.RET value=d})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+  use words=_a64(&body) else:
+   assert(false)
+   return
+  if left: assert(words.len==3)
+  else: assert(words.len==2&&words[0]==0x9b018000)
+
+test "A reversed unsigned zero test keeps its polarity on a fallthrough edge":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for op in [ir.LT,ir.GE]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64])
+  zero=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+  flag=m.add(ir.Inst{=op ty=types.BOOL x=zero y=0})
+  a=m.start([])
+  x=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=42})
+  b=m.start([])
+  y=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=7})
+  yes=m.edge(a,[])
+  no=m.edge(b,[])
+  m.finish(entry,ir.Term{kind=ir.BRANCH value=flag =yes =no})
+  m.finish(a,ir.Term{kind=ir.RET value=x})
+  m.finish(b,ir.Term{kind=ir.RET value=y})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+  use words=_a64(&body) else:
+   assert(false)
+   return
+  assert(words.len==5&&words[0]==(if op==ir.LT: 0xb4000060 else: 0xb5000060))
+  use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  use rv=mirv2_native_word.leaf(&body,&enc,14) else:
+   assert(false)
+   return
+  assert(rv.len==5&&rv[0]==(if op==ir.LT: 0x00050663 else: 0x00051663))
+
+test "A shared literal can outlive the available leaf registers":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ use m=ir.Mir{result=types.U64}
+ b=m.start([types.U64])
+ x=0
+ for i,k in [3 as uint,5,7,3]:
+  y=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=k})
+  x=m.add(ir.Inst{op=if (i&1)==0: ir.ADD else: ir.BIT_XOR ty=types.U64 =x =y})
+ m.finish(b,ir.Term{kind=ir.RET value=x})
+ use body=ir.Mir{}
+ use original=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&body,previous=&original))
+ use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+ use miss=mirv2_native_word.leaf(&body,&enc,2)
+ assert(original.blocks.len==1)
+ assert(miss==none&&enc.a.pos()==0)
+ use words=mirv2_native_word.leaf(&body,&enc,2,&original) else:
+  assert(false)
+  return
+ use prior=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+ use direct=mirv2_native_word.leaf(&original,&prior,2) else:
+  assert(false)
+  return
+ assert(words.len==direct.len)
+ for i,w in words: assert(w==direct[i])
+
+test "Sparse inputs keep their argument registers through later reuses":
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64,types.U64,types.U64])
+ sub=m.add(ir.Inst{op=ir.SUB ty=types.U64 x=1 y=2})
+ r=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=sub y=2})
+ m.finish(entry,ir.Term{kind=ir.RET value=r})
+ use arm=_a64(&m) else:
+  assert(false)
+  return
+ // SUB X1, X1, X2 and EOR X0, X1, X2 followed by RET.
+ assert(arm.len==3&&arm[0]==0xcb020021&&arm[1]==0xca020020)
+ use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+ use rv=mirv2_native_word.leaf(&m,&enc,14) else:
+  assert(false)
+  return
+ assert(rv.len==3&&rv[0]==0x40c585b3&&rv[1]==0x00c5c533)

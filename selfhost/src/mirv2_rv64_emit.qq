@@ -1,0 +1,47 @@
+/// RV64 leaf instructions. Reserve T6 for a cycle in the edge copies.
+import ast.*
+import mirv2_native_word: Jump,scalar_op
+import rv_common.*
+
+pkg struct Encoder: a Asm
+
+pkg Encoder.reg(i uint) uint:
+ if i<8: A0+i elif i<11: T0+(i-8) else: T3+(i-11)
+
+pkg Encoder.move(dst,src uint) uses alloc: a.mv(dst,src)
+pkg Encoder.literal(dst,bits uint) uses alloc: a.li(dst,bits)
+pkg Encoder.extract(d,x,n,width uint) uses alloc:
+ if n+width==64: a.srli(d,x,n)
+ elif n==0&&width<=11: a.andi(d,x,((1<<width)-1) as int)
+ else {a.slli(d,x,64-width-n);a.srli(d,d,64-width)}
+pkg Encoder.shift(d,x,op,n uint,signed bool,_combine uint) bool uses alloc:
+ rv_int.shift_imm(&a,op,d,x,n,signed)
+ false
+pkg Encoder.nonzero(r uint) Jump: Jump{cc=BR_NE x=r y=ZERO}
+
+pkg Encoder.patch(j Jump,to uint):
+ w=if j.cc==NO: NOP as uint else: enc_b(j.cc,j.x,j.y,0)
+ next=mirv2_rv_target.encode(w,j.at,to)
+ if next==0: a.overflow=true else: a.words[j.at]=next
+
+pkg Encoder.product(d,x,y,k,_combine uint) bool uses alloc:
+ if y==NO: a.mul_imm(d,x,k,T6) else: a.mul(d,x,y)
+ false
+
+// Compare against the zero register without materializing a literal.
+pkg Encoder.immediate(op byte,bits uint) uint:
+ kind=scalar_op(op)
+ if bits==0&&is_cmp(kind): 0 else: rv_int.imm_code(kind,bits)
+
+pkg Encoder.binary(op byte,d,x,rhs,imm uint,signed,fuse,pending bool,flags *Jump) bool uses alloc:
+ if pending: return false
+ kind=scalar_op(op)
+ y=if imm==0: ZERO else: rhs
+ if fuse&&is_cmp(kind):
+  cc,swap=rv_int.cmp_br_f3(kind,signed,true)
+  *flags=if swap: Jump{=cc x=y y=x} else: Jump{=cc =x =y}
+ elif (kind in BO_EQ,BO_NE)&&y==ZERO:
+  if kind==BO_EQ: a.seqz(d,x) else: a.snez(d,x)
+ elif imm!=NO&&imm!=0: rv_int.emit_imm(&a,imm,d,x)
+ else: return rv_int.emit_reg_rr(&a,kind,d,x,y,signed)
+ true

@@ -328,15 +328,21 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
   return 0
  // Only publish a selected image after its requested checks. A declined
  // image falls through to the ordinary native emitter with its original count.
- if tgt=="aarch64-linux"&&!debug.symbols()&&!sm.preserve_calls:
+ if (tgt=="aarch64-linux"||_is_rv64_linux(tgt))&&!debug.symbols()&&!sm.preserve_calls:
   if n=mir:
-   before=*n
-   use r=a64_gen.emit_linux_elf_ex(sm,sm.main_fn,release,false,unchecked,debug,elf_direct.names(libs,link),n)
-   if *n==before: return _finish_direct(sp,sm,&files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,true)
+   selected=0
+   use r=if tgt=="aarch64-linux":
+    a64_gen.emit_linux_elf_ex(sm,sm.main_fn,release,false,unchecked,debug,elf_direct.names(libs,link),&selected)
+   else:
+    use rv=rv64_gen.emit_linux_elf_ex(sm,sm.main_fn,release,false,unchecked,debug,mir=&selected)
+    a64_linux.LinkOut{ok=rv.ok err=rv.err buf=rv.data.take()}
    if r.ok:
     check=if verify_out: verify_bytes(tgt,r.buf.as_str()) else: McVerifyRes{}
-    if !verify_out||check.ok: return _write_direct(sp,sm,&files,tgt,release,verify_out,rpath,out,check,&r.buf,true)
-   *n=before
+    if selected==0||!verify_out||check.ok:
+     rc=_write_direct(sp,sm,&files,tgt,release,verify_out,rpath,out,check,&r.buf,true)
+     if rc==0: *n+=selected
+     return rc
+   elif selected==0: return _raw_error(if r.err.len!=0: r.err else: r.buf.as_str())
  if is_native(tgt):
   return emit_native(sp,sm,sm.main_fn,tgt,release,false,unchecked,out,debug,&files,verify_out,rpath,mir,libs,link)
  if _is_rv32_raw(tgt):

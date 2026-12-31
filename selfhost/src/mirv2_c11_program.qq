@@ -37,7 +37,7 @@ _startup(g *CGen,r *reach.Reach,table const *Signatures) bool uses alloc mem:
 pkg handles(target str) bool: target in "c11","native"
 
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io alloc:
- if !handles(target)&&target!="aarch64-linux": return mir_bridge.allowed(target,debug,unchecked,limited)
+ if !handles(target)&&!(target in "aarch64-linux","riscv64-linux","rv64-linux"): return mir_bridge.allowed(target,debug,unchecked,limited)
  if !debug&&!unchecked&&!limited: return true
  io.eprintln(f"qq build --mir -t {target} does not support --debug, --profile, --unchecked or --stack-limit")
  false

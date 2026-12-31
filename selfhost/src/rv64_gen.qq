@@ -32,14 +32,15 @@ emit_epilog(g *RGen) uses alloc:
  emit_rest_sregs(g);g.a.ld(RA,FP,-8);g.a.mv(T6,FP);g.a.ld(FP,T6,-16);g.a.mv(SP,T6);g.a.ret()
 
 // --- Public entrypoints ---
-emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_table.Options) RvOut uses alloc mem:
+emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_table.Options,mir ?*uint=none) RvOut uses alloc mem:
  debug=opts.symbols()
  g=init_gen(sm,true,release,false,unchecked)
  g.a.bt.active=opts.detailed()
  g.a.bt.symbols=debug
  g.a.bt.compact=opts.compact(release)
  usage=reach.Usage{}
- _emit_reach_fns(&g,entry,is_test,debug,if debug: none else: &usage)
+ _emit_reach_fns(&g,entry,is_test,debug,if debug: none else: &usage,
+  if debug||is_test||unchecked||opts.record!=0: none else: mir)
  g.a.bt.active=false
  if g.err.len > 0 {em=g.err;return err_out(em)}
  // Inline instruction words can contain offsets the backend does not track.
@@ -85,7 +86,7 @@ emit_raw_ex(sm *Sema,entry uint,release,unchecked bool) RvOut uses alloc mem:
  RvOut{ok=true err="" data=out code_len=0}
 
 // --- Reachability, function, init, and main emission ---
-_emit_reach_fns(g *RGen,entry uint,is_test bool,debug bool=false,usage ?*reach.Usage=none):
+_emit_reach_fns(g *RGen,entry uint,is_test bool,debug bool=false,usage ?*reach.Usage=none,mir ?*uint=none):
  if !is_test&&entry>=g.sm.fns.len {set_err(g,"riscv64 entry function not found");return}
  r=reach.compute(g.sm,entry,is_test,usage=usage)
  g.need_signal=!g.is_raw&&r.installs_signal
@@ -108,8 +109,13 @@ _emit_reach_fns(g *RGen,entry uint,is_test bool,debug bool=false,usage ?*reach.U
   _emit_init(g,r.glob_live.as_slice())
   if !debug: rv_peep.opt_fn(&g.a,init_s,init_fxs)
  init_e=g.a.pos();init_fxe=g.a.fixups.len
+ request ?mirv2_rv64.Request=none
+ if count=mir:
+  if u=usage:
+   if !u.builtins[BI_ASM_U32]&&!g.a.overflow&&g.err.len==0:
+    request=mirv2_rv64.Request{sm=g.sm =count}
  g.init_pos=if debug: init_s else: rv_peep.icf_compact(&g.a,&g.fn_pos,&g.fn_end,&g.fn_fxs,&g.fn_fxe,
-  g.sm.fns.len,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe)
+  g.sm.fns.len,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,request)
  if !need_init: g.init_pos=NO
 
 _ld_arg(g *RGen,rd,sl uint) uint:

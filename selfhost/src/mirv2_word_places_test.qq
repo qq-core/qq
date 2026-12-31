@@ -1,0 +1,45 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/verify
+
+test "MirV2 word leaves keep an index from a copied record and reject a varying index":
+ src=r"struct Pair: index,value uint
+snapshot(x,i uint) uint:
+ p=Pair{1,x}
+ q=p
+ p.index=i
+ data=[p.index,q.value]
+ data[q.index]
+varying(x,i uint) uint:
+ p=Pair{1,x}
+ q=p
+ p.index=i
+ data=[p.index,q.value]
+ data[p.index]
+main() int:
+ if snapshot(42,7)!=42||varying(42,0)!=0: return 1
+ 42
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="places.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_native_ssa.declare(&sm,live.fn_live[..],max_args=8)
+ seen=0
+ for fid,needed in live.fn_live:
+  if !needed||fid==sm.main_fn: continue
+  use m=ir.Mir{}
+  ok=mirv2_native_word.lower(&sm,&table,fid,&m)
+  assert(ok==(sm.fns[fid].name=="snapshot"))
+  if ok:
+   assert(verify.check_body(&m,&table,fid)==none)
+   assert(m.slots.len==0&&mirv2_native_word.supported(&m))
+  seen++
+ assert(seen==2)

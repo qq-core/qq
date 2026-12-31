@@ -3,13 +3,17 @@ import ast.*
 import mir2/ir
 import mir2/types
 import mir2/verify
+import mir2/storage: Storage
+import mir2/regalloc
+import mir2/edge_transfer
 import mir2/signatures: Signatures
 import tys: Sema
 
-pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir) bool uses alloc mem:
+pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir,previous ?*ir.Mir=none) bool uses alloc mem:
  use raw=ir.Mir{}
- if !mirv2_bridge.lower_body(sm,fid,table,&raw): return false
- if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8): return false
+ use layouts=Storage{}
+ if !mirv2_bridge.lower_body(sm,fid,table,&raw,&layouts): return false
+ if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8,layouts=&layouts,previous=previous): return false
  !_interval(body)||verify.check_body(body,table,fid)==none
 
 struct Bound: param,op,k uint
@@ -66,21 +70,14 @@ _interval(m *ir.Mir) bool uses alloc:
 
 pkg struct Shift: value,op,count uint
 
-// The low six bits select a word shift, even for a negative signed count.
 pkg fixed_shift(m const *ir.Mir,v ir.Inst) ?Shift:
- if v.op in ir.SHL,ir.SHR:
-  n=m.code[v.y]
-  if n.op==ir.LIT: return Shift{v.x,scalar_op(v.op),n.x&63}
-  return none
- // Reinterpreting a word as unsigned preserves all bits, just like a zero shift.
  if v.op==ir.INT_CAST&&v.ty==types.U64&&m.code[v.x].ty==types.I64: return Shift{v.x,BO_SHL,0}
- // A power of two gives the same low product bits for either signedness.
- if v.op!=ir.MUL: return none
- left=m.code[v.x].op==ir.LIT
- if left==(m.code[v.y].op==ir.LIT): return none
- n=m.code[if left: v.x else: v.y].x
- if n==0||(n&(n-1))!=0: return none
- Shift{value=if left: v.y else: v.x op=BO_SHL count=ctz(n)}
+ if !(v.op in ir.SHL,ir.SHR,ir.MUL): return none
+ mul=v.op==ir.MUL;x=v.x;y=v.y
+ if mul&&m.code[x].op==ir.LIT {x=v.y;y=v.x}
+ if m.code[y].op!=ir.LIT||(mul&&m.code[x].op==ir.LIT): return none
+ n=mirv2_word_ops.shift_count(m.code[y].x,mul) else: return none
+ Shift{x,if v.op==ir.SHR: BO_SHR else: BO_SHL,n}
 
 // Promotion verifies the operands. Count uses only when an encoder needs
 // to distinguish a single immediate or branch from a reusable value.
@@ -119,3 +116,222 @@ pkg scalar_op(op byte) uint:
   ir.GT: BO_GT
   ir.GE: BO_GE
   _: NO
+
+pkg select<T>(sm *Sema,table const *Signatures,fid uint,enc *T,regs uint) ?Vec<word> uses alloc mem:
+ use body=ir.Mir{}
+ use previous=ir.Mir{}
+ if !lower(sm,table,fid,&body,&previous): return none
+ leaf(&body,enc,regs,&previous)
+
+// Keep the direct choice on a size tie unless every word already agrees.
+pkg prefer(code,direct const []word) bool:
+ if code.len!=direct.len: return code.len<direct.len
+ for k,w in code:
+  if direct[k]!=w: return false
+ true
+
+pkg struct Jump:
+ at,target,cc,x,y uint
+
+struct Code<T>:
+ m const *ir.Mir
+ plan const *regalloc.Plan
+ refs const []uint
+ moves edge_transfer.Transfers
+ enc *T
+ regs uint
+ jumps Vec<Jump>
+
+Code<T>._reg(value,site uint) ?uint:
+ h=plan.home_at(value,site)
+ if h.kind==.gp&&h.index<regs: enc.reg(h.index) else: none
+
+// Reserve one caller-saved register beyond the plan to break copy cycles.
+Code<T>._transfer(id uint) ?uint:
+ h=edge_transfer.location(id)
+ if h.kind==.gp&&h.index<regs: return enc.reg(h.index)
+ if h.kind==.stack&&h.index==0: return enc.reg(regs)
+ none
+
+Code<T>._edge(s ir.Span,target,next uint) bool uses alloc:
+ for k in s.first..s.first+s.count:
+  pair=moves.moves[k]
+  src=_transfer(pair.src) else: return false
+  dst=_transfer(pair.dst) else: return false
+  enc.move(dst,src)
+ if target!=next: jumps.push(Jump{at=enc.a.reserve() =target cc=NO})
+ true
+
+Code<T>._branch(i uint,t ir.Term,cond Jump) bool uses alloc:
+ yes=moves.edge(m,plan,i,0) else: return false
+ no=moves.edge(m,plan,i,1) else: return false
+ // Put the edge with copies on the fallthrough path where possible.
+ flip=if yes.count==0&&no.count==0: t.yes.target==i+1 elif no.count==0: true else: yes.count!=0&&t.no.target==i+1
+ taken=if flip: no else: yes
+ other=if flip: yes else: no
+ dest=if flip: t.no.target else: t.yes.target
+ rest=if flip: t.yes.target else: t.no.target
+ j=cond
+ j.at=enc.a.reserve()
+ j.target=dest
+ if flip: j.cc^=1
+ if taken.count==0:
+  jumps.push(j)
+  return _edge(other,rest,i+1)
+ if !_edge(other,rest,NO): return false
+ target=enc.a.pos()
+ enc.patch(j,target)
+ _edge(taken,dest,i+1)
+
+// A contiguous mask after a constant right shift extracts one field.
+// A signed shift may leave sign bits inside the mask. Keep both operations then.
+Code<T>._field(id,end uint) uint:
+ if id+2>=end||refs[id]!=1||refs[id+1]!=1: return 0
+ v=m.code[id];bits=m.code[id+1];op=m.code[id+2]
+ if op.op!=ir.BIT_AND||op.x!=id||op.y!=id+1||bits.op!=ir.LIT: return 0
+ count=m.code[v.y]
+ if count.op!=ir.LIT||bits.x==0||bits.x==~0||(bits.x&(bits.x+1))!=0: return 0
+ width=ctz(bits.x+1);left=64-(count.x&63)
+ if width<=left: width elif v.ty==types.U64: left else: 0
+
+// Keep a product or shift in its inputs only through its sole adjacent use.
+// Subtraction can take a folded right operand but cannot exchange operands.
+Code<T>._combine(id,end uint) uint:
+ if refs[id]!=1||id+1>=end: return NO
+ v=m.code[id+1]
+ if v.y==id||(v.x==id&&v.op!=ir.SUB): scalar_op(v.op) else: NO
+
+Code<T>._block(i uint,b ir.Block) bool uses alloc:
+ t=b.term
+ flags=Jump{cc=NO}
+ returned=false
+ pending=false
+ imm=NO
+ pos=b.first+b.params
+ while pos<b.end:
+  start=pos
+  width=if m.code[start].op==ir.SHR: _field(start,b.end) else: 0
+  id=if width==0: start else: start+2
+  pos=id+1
+  v=m.code[id]
+  if plan.home_at(id,id).kind==.absent:
+   imm=NO
+   pending=false
+   continue
+  dst=_reg(id,id) else: return false
+  last=id+1==b.end&&t.value==id
+  if last&&t.kind==ir.RET:
+   dst=enc.reg(0)
+   returned=true
+  if width!=0:
+   // No instruction separates the original source from the final destination.
+   shift=m.code[start]
+   src=_reg(shift.x,start) else: return false
+   enc.extract(dst,src,m.code[shift.y].x&63,width)
+   imm=NO
+   continue
+  if v.op==ir.LIT:
+   imm=NO
+   if refs[id]==0: continue
+   if refs[id]==1&&id+1<b.end:
+    next=m.code[id+1]
+    // A sole comparison against zero can branch on the original register.
+    if v.x==0&&id+2==b.end&&t.kind==ir.BRANCH&&t.value==id+1&&refs[id+1]==1:
+     cmp=scalar_op(next.op)
+     if is_cmp(cmp)&&(next.x==id||next.y==id):
+      if next.x==id: cmp=swap_cmp(cmp)
+      test_op=mirv2_word_ops.zero_test(cmp,v.ty==types.I64)
+      if test_op!=NO:
+       src=_reg(if next.x==id: next.y else: next.x,id+1) else: return false
+       flags=enc.nonzero(src)
+       if test_op==BO_EQ: flags.cc^=1
+       break
+    // A multiply saves the index since the literal itself can equal NO.
+    // A folded shift already ignores its multiplier, so keep any other use.
+    if next.op!=ir.LIT&&(next.y==id||(next.op==ir.MUL&&next.x==id))&&fixed_shift(m,next)==none:
+     imm=if next.op==ir.MUL: id else: enc.immediate(next.op,v.x)
+   if imm==NO: enc.literal(dst,v.x)
+   continue
+  if f=fixed_shift(m,v):
+   src=_reg(f.value,id) else: return false
+   imm=NO
+   pending=enc.shift(dst,src,f.op,f.count,v.ty==types.I64,_combine(id,b.end))
+   continue
+  scaled=v.op==ir.MUL&&imm!=NO
+  lhs=if (pending||scaled)&&v.x==id-1: v.y else: v.x
+  x=_reg(lhs,id) else: return false
+  y=NO
+  if imm==NO&&!pending:
+   rhs=_reg(v.y,id) else: return false
+   y=rhs
+  if v.op==ir.MUL:
+   k=if scaled: m.code[imm].x else: 0
+   pending=enc.product(dst,x,y,k,_combine(id,b.end))
+   imm=NO
+   continue
+  fuse=last&&t.kind==ir.BRANCH&&refs[id]==1
+  if !enc.binary(v.op,dst,x,y,imm,m.code[v.x].ty==types.I64,fuse,pending,&flags): return false
+  pending=false
+  imm=NO
+ match t.kind:
+  ir.RET:
+   if !returned:
+    result=_reg(t.value,b.end) else: return false
+    enc.move(enc.reg(0),result)
+   enc.a.ret()
+   true
+  ir.JUMP:
+   span=moves.edge(m,plan,i,0) else: return false
+   _edge(span,t.yes.target,i+1)
+  ir.BRANCH:
+   if flags.cc!=NO: return _branch(i,t,flags)
+   flag=_reg(t.value,b.end) else: return false
+   nz=enc.nonzero(flag)
+   _branch(i,t,nz)
+  _: false
+
+// A single block has no incoming edge copies. Keep sparse inputs in their
+// argument registers by permuting their homes and every later reuse together.
+_arguments<T>(m const *ir.Mir,plan *regalloc.Plan,enc *T,regs uint) bool uses alloc:
+ n=m.blocks[0].params
+ remap=m.blocks.len==1&&n<=regs
+ names=[0 as uint,1,2,3,4,5,6,7]
+ changed=false
+ for i..n:
+  h=plan.home_at(i,i)
+  if h.kind==.absent: continue
+  if h.kind!=.gp||h.index>i: return false
+  if h.index==i: continue
+  if !remap:
+   enc.move(enc.reg(h.index),enc.reg(i))
+   continue
+  names[i]=names[h.index]
+  names[h.index]=i
+  changed=true
+ if changed:
+  for id..plan.assignments.len:
+   h=plan.assignments[id].initial
+   if h.kind==.gp&&h.index<n: plan.assignments[id].initial.index=names[h.index]
+ true
+
+pkg leaf<T>(m const *ir.Mir,enc *T,regs uint,previous ?const *ir.Mir=none) ?Vec<word> uses alloc:
+ use refs=vec.zeros<uint>(m.code.len)
+ if !supported(m,refs[..]): return none
+ file=regalloc.RegisterFile{gp=regalloc.Bank{regs=((1 as uint)<<regs)-1}}
+ use plan=regalloc.scalar_homes(m,file) else: return none
+ if plan.words!=0||plan.saves.len!=0:
+  // Shared values can extend live ranges. Retry the verified original before emitting any words.
+  old=previous else: return none
+  if old.blocks.len==0: return none
+  return leaf(old,enc,regs)
+ if !_arguments(m,&plan,enc,regs): return none
+ use c=Code<T>{=m =enc =regs plan=&plan refs=refs[..] moves=edge_transfer.prepare(&plan)}
+ use labels=vec.zeros<uint>(m.blocks.len)
+ for i,b in m.blocks:
+  labels[i]=enc.a.pos()
+  if !c._block(i,b): return none
+ for i in 0..c.jumps.len:
+  j=c.jumps[i]
+  enc.patch(j,labels[j.target])
+ if enc.a.overflow: return none
+ enc.a.words.take()
