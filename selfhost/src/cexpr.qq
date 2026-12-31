@@ -423,7 +423,7 @@ _check_arr_lit(fc *FnCtx, ex Expr, ein uint) uint:
  view=fc.sm.is_slice_like(fc.sm.unwrap_opts(ety))
  for i..ex.b:
   el=fc.sm.ctx.ids[ex.a+i]; t=fc.sm.einfo[el].ty
-  closure.store(fc,el,ety)
+  closure.store(fc,el,ety,inferred=ee==NO)
   if t==ety && !view: continue
   v=fc.sm.ctx.exprs[el]; _=ccall.check_iface_box(fc,el,t,ety,v.file,v.line,v.col)
  fc.sm.mk_array(ety, ex.b)

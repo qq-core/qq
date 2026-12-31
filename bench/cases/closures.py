@@ -91,7 +91,33 @@ main(){effects}:
     return Case(f"closure_stored_cleanup_{form}", "cap", "check", check, code,
                 must_contain=required, selfhost_strict=True)
 
+_STORED_IO = """send(n uint) uses io: print_u(n)
+probe(n uint):
+"""
+
 CASES = [
+    Case("closure_inferred_storage_array", "cap", "check", "pass", """import std/str
+main() uint uses alloc:
+ b=str.buf_new()
+ callbacks=[|| { b.push("hello") }]
+ callbacks[0]()
+ b.as_str().len
+""", selfhost_strict=True),
+    Case("closure_inferred_storage_unused", "cap", "check", "pass",
+         _STORED_IO + " slots=[|| { send(n) }]\n _=slots\n", selfhost_strict=True),
+    Case("closure_inferred_storage_explicit", "cap", "check", "err:E105", """send(n uint) uses io: print_u(n)
+probe(n uint) uses io:
+ slots=[|| { send(n) },|| { send(n) }]
+ kept (Fn() void,uint)=(|| { send(n) },0)
+ slots[1]()
+ _=kept
+""", must_contain=(":4:25: error[E105]: closure performs undeclared effect(s): io",),
+         must_not_contain_re=r":3:\d+: error\[E105\]", selfhost_strict=True),
+    Case("closure_inferred_storage_tuple", "cap", "check", "err:E105",
+         _STORED_IO + " slots=(|| { send(n) },0)\n slots.0()\n",
+         must_contain=(":2:1: error[E105]: function 'probe' performs undeclared effect(s): io",
+                       ":4:2: note: calling closure requires io"),
+         selfhost_strict=True),
     *(_stored_cleanup(form, body) for form, body in (
         ("address", " p=&f\n _=p"),
         ("cast", " g=f as Fn() uint\n _=g"),
