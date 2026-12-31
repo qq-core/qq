@@ -272,3 +272,68 @@ test "rotations, shared values, width changes and signed shifts keep the loop co
     v=m.code[b.first+b.params]
     assert(v.op==INT_CAST&&v.ty==ty&&v.x==b.first+1)
     assert(run(&m,[x,7,13])==want)
+
+test "a wide negation preserves the word type, source and next check":
+ for ty in [I64,U64,U32]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  for k in [0x7fff_ffff as uint,0x8000_0000,0x8000_0000_0000_0000,0xffff_ffff_7fff_ffff,0xffff_ffff_8000_0000]:
+   if ty==U32&&k>0xffff_ffff: continue
+   use m=Mir{result=ty}
+   b=m.start([ty])
+   z=m.add(Inst{op=LIT =ty})
+   n=m.add(Inst{op=LIT =ty x=k})
+   loc=SourceLoc{line=4 col=6}
+   value=m.add(Inst{op=SUB =ty x=z y=n =loc})
+   _=m.add(Inst{op=REM =ty x=value y=0 loc=SourceLoc{line=6 col=2}})
+   m.finish(b,Term{kind=RET =value})
+   good=run(&m,[7])
+   bad=run(&m,[0])
+   check(&m,&table)
+   v=m.code[m.blocks[0].term.value]
+   if ty!=U32&&(k in 0x8000_0000,0x8000_0000_0000_0000,0xffff_ffff_7fff_ffff):
+    assert(m.code.len==3&&v.op==LIT&&v.ty==ty&&v.loc==loc&&v.x==0-k)
+   else: assert(v.op==SUB)
+   assert(run(&m,[7])==good&&run(&m,[0])==bad)
+
+// Only the second magnitude has a use outside its negation. Both
+// negations name the same zero after local value numbering.
+test "multiple negations restore the shared zero through aliases":
+ use table=signatures.new(2)
+ table.define(0,[U64],U64)
+ table.define(1,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ z=m.add(Inst{op=LIT ty=U64})
+ k=m.add(Inst{op=LIT ty=U64 x=1<<50})
+ first=m.add(Inst{op=SUB ty=U64 x=z y=k})
+ copy=m.add(Inst{op=LIT ty=U64})
+ scale=m.add(Inst{op=LIT ty=U64 x=1<<47})
+ alias=m.add(Inst{op=INT_CAST ty=U64 x=scale})
+ second=m.add(Inst{op=SUB ty=U64 x=copy y=alias})
+ _=m.call(1,U64,[first,scale],SourceLoc{line=5 col=2})
+ m.finish(b,Term{kind=RET value=second})
+ want=run(&m,[7])
+ check(&m,&table)
+ assert(run(&m,[7])==want)
+ assert(m.code[m.args[0]].op==LIT&&m.code[m.blocks[0].term.value].op==SUB)
+
+test "a variable or a nonzero offset keeps the subtraction":
+ use table=signatures.new(2)
+ table.define(0,[U64],U64)
+ table.define(1,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ offset=m.add(Inst{op=LIT ty=U64 x=9})
+ k=m.add(Inst{op=LIT ty=U64 x=1<<38})
+ a=m.add(Inst{op=SUB ty=U64 x=offset y=k})
+ high=m.add(Inst{op=LIT ty=U64 x=1<<49})
+ x=m.add(Inst{op=SUB ty=U64 y=high})
+ _=m.call(1,U64,[a,x],SourceLoc{line=5 col=2})
+ z=m.add(Inst{op=LIT ty=U64})
+ square=m.add(Inst{op=MUL ty=U64})
+ value=m.add(Inst{op=SUB ty=U64 x=z y=square})
+ m.finish(b,Term{kind=RET =value})
+ want=run(&m,[7])
+ check(&m,&table)
+ assert(run(&m,[7])==want)

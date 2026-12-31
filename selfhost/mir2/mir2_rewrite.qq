@@ -97,6 +97,7 @@ Mark.need(n const *Numbers,id uint) uses alloc:
 
 Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks const []uint) uses alloc:
  use owners=vec.zeros<uint>(m.code.len)
+ negated=~0 as uint
  for i,b in m.blocks:
   if blocks[i]==~0: continue
   if source=mir2_gvn.returned(m,g,n,terms,i):
@@ -134,6 +135,14 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     for arg in m.args[s.first..s.first+s.count]: need(n,arg)
    INT_CAST: need(n,v.x)
    _:
+    if v.op==SUB&&(v.ty in I64,U64):
+     left=m.code[n.local[v.x]]
+     k=m.code[n.local[v.y]]
+     if left.op==LIT&&left.x==0&&k.op==LIT&&k.x>0x7fff_ffff&&k.x<0xffff_ffff_8000_0000:
+      // Only parameters need an owner. Link pending negations here.
+      owners[id]=negated
+      negated=id
+      continue
     if p=_product(m,v):
      products=true
      need(n,p.base)
@@ -142,6 +151,12 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     need(n,v.x)
     if v.op in SHL,SHR: need(n,_count(m,n.local[v.y]))
     else: need(n,v.y)
+ // Reuse a shared literal. Restoring a zero has no dependencies
+ // and cannot make another pending magnitude live.
+ while negated!=~0:
+  v=m.code[negated]
+  negated=owners[negated]
+  if live[n.local[v.y]]: live[n.local[v.x]]=true
 
 // Count only edges from reachable sources. A synthetic input keeps
 // the entry live. No verified edge targets it.
@@ -273,6 +288,9 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
     v=m.code[id]
     if id==end+1&&roots.recast.len!=0&&roots.recast[i]:
      w.ids[id]=w.recast(m,out,end,v)
+     continue
+    if v.op==SUB&&!roots.live[alias[v.y]]&&m.code[alias[v.y]].op==LIT:
+     w.ids[id]=out.add(Inst{op=LIT ty=v.ty x=0-m.code[alias[v.y]].x loc=v.loc})
      continue
     if roots.products:
      if p=_product(m,v):
