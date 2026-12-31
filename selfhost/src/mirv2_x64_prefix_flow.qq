@@ -78,7 +78,7 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
   if op==ir.CALL:
    if call!=NO||pos!=NO: return none
    call=i
-  elif op==ir.PLACE_INDEX:
+  elif op in ir.PLACE_INDEX,ir.VIEW_WORD:
    if pos!=NO||call!=NO: return none
    pos=i
   elif i!=id&&!(op in ir.VIEW_ARG,ir.VIEW_LEN,ir.LIT,ir.INT_CAST,ir.LOAD): return none
@@ -100,6 +100,13 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
 
  if rhs.op!=ir.LIT||rhs.x>255: return none
  load=m.code[v.x]
+ if m.code[pos].op==ir.VIEW_WORD:
+  // A one-byte literal arm reads exactly byte zero. The packed
+  // value of a longer literal may also fit in a byte.
+  if v.x!=pos||load.y!=1: return none
+  root=_root(m,load.x) else: return none
+  if f.positive&(1<<root)==0: return none
+  return Test{kind=HEAD =root bits=rhs.x =cc}
  if load.op==ir.INT_CAST:
   if load.ty!=U64: return none
   load=m.code[load.x]

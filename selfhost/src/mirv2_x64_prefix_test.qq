@@ -60,6 +60,13 @@ main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 ",false,false)
 
+test "MirV2 keeps the width of a zero-padded string literal":
+ _probe(r#"match_key(x,key str) bool:
+ if key=="a\0": return true
+ x==key
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+"#,false,false)
+
 test "MirV2 needs strict ordering on every edge reaching an indexed suffix":
  _probe(r#"prefix(x,key str) bool: key.len<=x.len&&x[..key.len]==key
 match_key(x,key str) bool:
