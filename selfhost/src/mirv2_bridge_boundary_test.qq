@@ -1,7 +1,5 @@
 import ast
 import chk
-import lex
-import prs
 import mir2/ir
 import mir2/signatures: VIEW_MUTABLE,VIEW_SHARED
 import mir2/storage: Storage
@@ -63,9 +61,7 @@ main() int!empty:
  group(x[..],2)+first(1,true)+second(x[..],2)?+step(1,2,3)?+saved(1)?+literal()
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="boundary.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="boundary.qq" =src})
  use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
  drop_emit.materialize_views(&sm)
@@ -74,10 +70,8 @@ main() int!empty:
  checked=0 as uint
  for fid,needed in live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
   use layouts=Storage{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
   checked++
   name=sm.fns[fid].name
   if name=="step":

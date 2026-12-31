@@ -1,8 +1,4 @@
 import ast
-import lex
-import prs
-import tok
-import chk
 import mir2/ir
 import mir2/types
 import mir2/verify
@@ -32,18 +28,11 @@ _join=r"main() int:
 
 _lower(src str,body *ir.Mir) bool uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="integer-match.qq" =src})
- tokens=vec.new<tok.Tok>()
- use indents=vec.new<uint>()
- lex.Lexer{ctx=&ctx out=&tokens indents=&indents}.scan()
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- if !mirv2_bridge.lower_body(&sm,sm.main_fn,&table,body): return false
- assert(verify.check_body(body,&table,sm.main_fn)==none)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="integer-match.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ if !mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,body): return false
+ assert(verify.check_body(body,&funcs.table,sm.main_fn)==none)
  true
 
 _dispatch(body const *ir.Mir) uint:

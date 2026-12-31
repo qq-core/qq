@@ -1,7 +1,4 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/signatures: MUTABLE,SHARED
 import mir2/storage: Storage
@@ -30,21 +27,15 @@ main() int!missing:
  forward(&p.left,&p.right,true)?+p.left
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="mutable.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="mutable.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  use live=reach.compute(&sm,sm.main_fn,false)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
  checked=0 as uint
  for fid,needed in live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
   use layouts=Storage{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
   checked++
   p=table.entries[fid].params.first
   name=sm.fns[fid].name

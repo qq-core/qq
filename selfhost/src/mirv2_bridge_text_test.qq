@@ -3,12 +3,8 @@ import mir2/verify
 
 _score(src str) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="text.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="text.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  use live=reach.compute(&sm,sm.main_fn,false)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
  body=ir.Mir{}
