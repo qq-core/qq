@@ -10,6 +10,8 @@ const _ARG uint=10
 
 pkg struct Store: bits uint
 
+pkg assign() Store: Store{_ARG}
+
 pkg Store.result(old,arg ?bool) ?bool:
  possible=_ALL
  if v=old: possible&=if v: _OLD else: _ALL^_OLD

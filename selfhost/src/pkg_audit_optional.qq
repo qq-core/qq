@@ -219,9 +219,19 @@ Read._copy() _Sides:
  if b=sides.right: out.right=!b
  out
 
+pkg constant(sm const *tys.Sema,term uint,invert bool) ?bool:
+ if term>=sm.einfo.len||sm.einfo[term].ty!=tys.T_BOOL: return none
+ e=&sm.ctx.exprs[term]
+ if e.kind==EK_BOOL: return e.flag!=invert
+ if e.kind==EK_IDENT&&sm.einfo[term].rk==tys.RK_CONST: return (sm.einfo[term].r1!=0)!=invert
+ none
+
 pkg read(w *Walk,id uint) ?Read:
+ term,invert=strip(w.sm,id)
+ _read(w,term,invert)
+
+_read(w *Walk,term uint,invert bool) ?Read:
  sm=w.sm
- term,invert=strip(sm,id)
  if term>=sm.einfo.len||sm.einfo[term].ty!=tys.T_BOOL: return none
  lid=boolean_local(w,term)
  if lid!=NO:
@@ -315,10 +325,17 @@ pkg Write.capture(w *Walk,id uint,truth ?bool,last bool):
    target=addressed(sm,id)
    if target==0: sides=_Sides{}
   return
+ if !_input(w,id,truth)&&last&&other!=0 {target=0;other=0}
+
+Write._input(w *Walk,id uint,truth ?bool) bool:
  input=truth
- if result=read(w,id):
+ term,invert=strip(w.sm,id)
+ if result=_read(w,term,invert):
   if input==none {input=result.truth;sides=result._copy()}
- elif last&&other!=0&&kind!=EK_BOOL {target=0;other=0}
+  return true
+ value=constant(w.sm,term,invert) else return false
+ input=value
+ true
 
 // The pointer may refer to any Boolean local. Keep a value only when
 // the write and the path where that local is untouched agree.
@@ -375,12 +392,7 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
   if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_": return
   info=w.sm.einfo[st.a]
   if info.rk!=tys.RK_LOCAL:
-   // A literal cannot change the target between address evaluation and the store.
-   literal=st.b==AO_SET&&st.c<w.sm.einfo.len&&w.sm.ctx.exprs[st.c].kind==EK_BOOL
-   dest=if literal: _pointee(w,st.a) else: 0
-   if dest!=0: assume(w,dest-1,w.sm.ctx.exprs[st.c].flag)
-   elif literal&&target.kind==EK_DEREF&&info.ty==tys.T_BOOL: _may_write(w,w.sm.ctx.exprs[st.c].flag)
-   else: values.clear()
+   values.clear()
    return
   lid=info.r1
   ty=info.ty
@@ -443,8 +455,17 @@ pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
  if st.b==AO_QQ&&target.presence.layers!=0: return false
  skip=st.b==AO_QQ&&!target.presence.absent
  place=0
+ pointer=NO
+ replay=NO
+ use before=vec.new<Binding>()
  use join=pkg_audit_origins.Join{}
  if r=w.sites:
+  if st.b==AO_SET&&w.sm.ctx.exprs[st.a].kind==EK_DEREF&&w.sm.einfo[st.a].ty==tys.T_BOOL:
+   pointer=w.sm.ctx.exprs[st.a].a
+   if w.sm.ctx.exprs[st.c].kind==EK_IF&&(w.sm.ctx.exprs[pointer].kind in EK_IDENT,EK_ADDROF):
+    // A direct address still names its local when no value is known yet.
+    replay=st.c
+    before.extend_slice(r.bindings[..])
   if r.overlap:
    ei=w.sm.einfo[st.a]
    if ei.rk!=tys.RK_LOCAL: place=pkg_audit_lvalue.address(r,st.a)
@@ -460,5 +481,14 @@ pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
   info=w.sm.einfo[st.a]
   if info.rk==tys.RK_LOCAL&&info.ty==tys.T_BOOL:
    rhs.presence.truth=eager_truth(ao_to_bo(st.b),_local(w,info.r1).truth,rhs.truth)
- bind(w,sid,rhs.presence,skip)
+ if pointer!=NO:
+  write=Write{}
+  if write._input(w,st.c,none):
+   // A pure read keeps the address chosen before the right side ran.
+   write.capture(w,pointer,none,false)
+   write.update(w,pkg_audit_bool.assign())
+  else:
+   forget(w)
+   if replay!=NO: pkg_audit_argument_paths.refine(w,pointer,pkg_audit_bool.assign(),before[..],replay)
+ else: bind(w,sid,rhs.presence,skip)
  false

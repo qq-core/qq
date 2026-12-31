@@ -1,4 +1,4 @@
-/// Keep a conditional call's value and destination together until the store.
+/// Keep a conditional value and its destination together until the store.
 /// The ordinary walk records effects. This pass only refines Boolean bindings.
 import ast.*
 import tys.*
@@ -34,9 +34,7 @@ _Path._read(w *Walk,id uint) ?bool uses alloc:
  if left==0||sm.einfo[id].ty!=T_BOOL: return none
  left--
  term,invert=opt.strip(sm,id)
- e=&sm.ctx.exprs[term]
- if e.kind==EK_BOOL: return e.flag!=invert
- if e.kind==EK_IDENT&&sm.einfo[term].rk==RK_CONST: return (sm.einfo[term].r1!=0)!=invert
+ if value=opt.constant(sm,term,invert): return value
  lid=opt.boolean_local(w,term)
  if lid==NO: return none
  if known=opt.known(w,lid): return known!=invert
@@ -79,7 +77,17 @@ _Path._arm(w *Walk,id uint) ?uint uses alloc:
   else: return none
  none
 
-_Path._call(w *Walk,id uint,store pkg_audit_bool.Store) bool uses alloc:
+_Path._store(w *Walk,id,rhs uint,store pkg_audit_bool.Store) bool uses alloc:
+ // An assignment fixes the address before the expression can rebind the pointer.
+ if rhs!=NO:
+  write=opt.Write{}
+  write.capture(w,id,none,false)
+  if write.target==0||write.other!=0: return false
+  expr=_arm(w,rhs) else return false
+  value=_read(w,expr) else return false
+  write.input=value
+  write.update(w,store)
+  return true
  call=&w.sm.ctx.exprs[id]
  start=call.d
  count=w.sm.ctx.explicit_args(call)
@@ -120,7 +128,7 @@ _partition(w *Walk) opt.Binding:
   pivot=b
  opt.Binding{lid=NO}
 
-pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding) uses alloc:
+pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding,rhs uint=NO) uses alloc:
  use work=vec.new<opt.Binding>()
  use result=vec.new<opt.Binding>()
  use other=vec.new<opt.Binding>()
@@ -142,7 +150,7 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
     first=path._choose() else return
     opt.split(&branch,first)
     break
-  if !path._call(&branch,id,store): return
+  if !path._store(&branch,id,rhs,store): return
   first=(row&1)==0
   if pivot.lid!=NO:
    side=pivot.partition(&branch) else return
