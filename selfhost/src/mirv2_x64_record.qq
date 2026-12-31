@@ -9,6 +9,7 @@ import mir2/signatures: Signatures,SHARED,MUTABLE,BY_VALUE
 import mir2/verify
 import mir2/regalloc
 import mir_bridge: Body
+import mirv2_x64_record_inputs
 import x64_asm.*
 
 const _ARGS=6
@@ -26,7 +27,7 @@ _candidate(sm *Sema,id uint) bool:
  record=false
  for i in f.par_s..f.par_s+f.par_n:
   ptr=sm.fparams[i].ty
-  if ptr in tys.T_U64,tys.T_I64: continue
+  if types.integer(mirv2_bridge_expr.scalar(ptr)): continue
   if !sm.is_ptr(ptr): return false
   ty=sm.elem_ty(ptr)
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
@@ -102,12 +103,21 @@ _reg(plan const *regalloc.Plan,id,site uint) ?uint:
 
 _width(ty byte) uint: if ty==types.BOOL: 1 else: types.width(ty)/8
 
+// Each scalar argument stays in its incoming register. Its extension
+// already supplies the full word for an integer cast of that binding.
+_input(m const *ir.Mir,v ir.Inst) uint:
+ source=v
+ if v.op==ir.INT_CAST&&v.ty in types.U64,types.I64: source=m.code[v.x]
+ if source.op!=ir.LOAD||m.code[source.x].op!=ir.PLACE_ROOT: return NO
+ m.places[m.code[source.x].x].root
+
 // A literal used only as a shift count or right immediate needs no move.
 // A narrow signed load and a literal of the same type extend identically.
 Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,id,site uint) ?uint uses alloc:
  v=m.code[id]
  if id<m.blocks[0].params: return inputs[id]
- if v.op==ir.LOAD&&m.code[v.x].op==ir.PLACE_ROOT: return inputs[m.places[m.code[v.x].x].root]
+ root=_input(m,v)
+ if root!=NO: return inputs[root]
  reg=_reg(plan,id,site) else: return none
  if v.op==ir.LIT:
   n=64-types.width(v.ty)
@@ -132,7 +142,9 @@ _condition(m const *ir.Mir,b ir.Block,prior uint) uint:
  cond=mirv2_x64_emit.condition(v.op,types.signed(m.code[v.x].ty)) else: return NO
  cond
 
-// Reuse a compared or stored word only when the return reads that exact
+_same(a,b Address) bool: a.base==b.base&&a.disp==b.disp&&a.ty==b.ty
+
+// Reuse a compared word only when the return reads that exact
 // field and the intervening instructions just name places.
 Records._reload(sm *Sema,fid uint,m const *ir.Mir,places []Address,b ir.Block,tested Address) bool:
  if b.term.value+1!=b.end: return false
@@ -142,8 +154,7 @@ Records._reload(sm *Sema,fid uint,m const *ir.Mir,places []Address,b ir.Block,te
   p=m.code[id]
   if !(p.op in ir.PLACE_ARG,ir.PLACE_FIELD): return false
   places[id]=address(sm,fid,m,p,places) else: return false
- a=places[v.x]
- a.base==tested.base&&a.disp==tested.disp&&a.ty==tested.ty
+ _same(places[v.x],tested)
 
 // Consume the last field load directly. A byte immediate stays unsigned
 // after zero extension. A word uses a sign-extended byte or a register.
@@ -181,6 +192,9 @@ _mem_cmp(a *Asm,addr Address,operand uint,sz byte) uses alloc:
 
 Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,b ir.Block,branch *Branch) bool uses alloc:
+ fold=mirv2_x64_record_inputs.empty()
+ if b.first==0:
+  fold=mirv2_x64_record_inputs.prepare(a,m,inputs[..]) else: return false
  cc=_condition(m,b,branch.cc)
  field_test=if cc!=NO: _field_test(m,b) else: b.end
  // Only a fallthrough between direct field tests can retain a literal.
@@ -189,11 +203,13 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  held=branch.reg
  branch.reg=NO
  rhs_field ?Address=none
+ stored=NO
+ saved=NO
  first=if b.first==0: b.params*3 else: b.first
  for id in first..b.end:
-  if id>=field_test&&id+1<b.end: continue
+  if id==fold.field||id>=field_test&&id+1<b.end: continue
   v=m.code[id]
-  if v.op==ir.PLACE_ROOT||(v.op==ir.LOAD&&m.code[v.x].op==ir.PLACE_ROOT): continue
+  if v.op==ir.PLACE_ROOT||_input(m,v)!=NO: continue
   if v.op in ir.PLACE_ARG,ir.PLACE_FIELD:
    addr=address(sm,fid,m,v,places) else: return false
    places[id]=addr
@@ -201,6 +217,10 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if v.op==ir.LIT:
    if !types.integer_or_bool(v.ty): return false
    continue
+  // Place names, incoming bindings and literals emit no code here.
+  // Any other instruction can reuse the stored register.
+  previous=stored
+  stored=NO
   if v.op==ir.STORE:
    if m.code[v.x].op!=ir.PLACE_FIELD: return false
    addr=places[v.x]
@@ -213,13 +233,9 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     continue
    src=_read(a,m,plan,v.y,id) else: return false
    a.store(addr.base,addr.disp as int,src,_width(ty))
-   if b.term.kind==ir.RET&&ty==m.result&&ty in types.U64,types.I64:
-    tail=b
-    tail.first=id+1
-    if _reload(sm,fid,m,places,tail,addr):
-     a.mov_rr(RAX,src)
-     a.ret_()
-     return !a.overflow
+   if ty in types.U64,types.I64:
+    stored=v.x
+    saved=src
    continue
   if cc!=NO&&id+1==b.end:
    if field_test==id:
@@ -264,6 +280,10 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     return !a.overflow
    continue
   dst=_reg(plan,id,id) else: return false
+  if id==fold.site:
+   addr=places[m.code[fold.field].x]
+   if !fold.emit(a,m.code[fold.root].ty,inputs[fold.root],dst,addr.base,addr.disp): return false
+   continue
   if v.op==ir.LOAD:
    if !types.integer_or_bool(v.ty): return false
    addr=places[v.x]
@@ -273,6 +293,13 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     if next.y==id&&next.x!=id:
      rhs_field=addr
      continue
+   if previous!=NO&&_same(addr,places[previous]):
+    if b.term.kind==ir.RET&&id==b.term.value&&id+1==b.end:
+     a.mov_rr(RAX,saved)
+     a.ret_()
+     return !a.overflow
+    a.mov_rr(dst,saved)
+    continue
    if types.signed(v.ty): a.load_s(dst,addr.base,addr.disp as int,_width(v.ty))
    else: a.load(dst,addr.base,addr.disp as int,_width(v.ty))
    continue
@@ -417,7 +444,8 @@ Records._inputs(sm *Sema,fid uint,m const *ir.Mir) bool uses alloc mem:
   tag=table.param_types[slot]
   ty=sm.fparams[f.par_s+i].ty
   if table.param_modes[slot]==BY_VALUE:
-   if !(ty in tys.T_I64,tys.T_U64)||mirv2_bridge_expr.scalar(ty)!=tag||j>=n: return false
+   scalar=mirv2_bridge_expr.scalar(ty)
+   if !types.integer(scalar)||scalar!=tag||j>=n: return false
    root=n+2*j
    p=m.code[root]
    v=m.code[root+1]

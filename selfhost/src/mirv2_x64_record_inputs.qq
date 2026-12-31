@@ -1,0 +1,81 @@
+/// Form a word operation from one extended input and one field read.
+import ast: NO
+import mir2/ir
+import mir2/types
+import x64_asm.*
+import x64_rmw
+
+pkg struct Fold: root,field,site uint,op byte
+
+pkg empty() Fold: Fold{root=NO field=NO site=NO}
+
+// The incoming register supplies only the low bits of a narrow argument.
+_extend(a *Asm,ty byte,dst,src uint) bool uses alloc:
+ match ty:
+  types.I8: a.movsx8(dst,src)
+  types.I16: a.movsx16(dst,src)
+  types.I32: a.movsx32(dst,src)
+  types.U8: a.movzx8(dst,src)
+  types.U16: a.movzx16(dst,src)
+  types.U32: a.mov_rr32(dst,src)
+  types.I64,types.U64: return dst==src
+  _: return false
+ true
+
+// Only names and the two operands may precede the operation. No store
+// can move ahead of its load, even through another formal.
+_first(m const *ir.Mir) ?Fold uses alloc:
+ b=m.blocks[0]
+ if m.blocks.len!=1||b.params==0: return none
+ field=NO
+ input=NO
+ cast=NO
+ for i in b.params*3..b.end:
+  v=m.code[i]
+  if v.op in ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_ROOT: continue
+  if v.op==ir.LOAD:
+   p=m.code[v.x]
+   if field==NO&&p.op==ir.PLACE_FIELD&&v.ty in types.I64,types.U64: field=i
+   elif input==NO&&p.op==ir.PLACE_ROOT&&types.width(v.ty)<64: input=i
+   else: return none
+   continue
+  if v.op==ir.INT_CAST&&cast==NO&&v.x==input&&v.ty in types.I64,types.U64:
+   cast=i
+   continue
+  if field==NO||cast==NO: return none
+  if !(v.x==cast&&v.y==field||v.x==field&&v.y==cast&&v.op!=ir.SUB): return none
+  op=match v.op:
+   ir.ADD: x64_rmw.RMW_ADD_R
+   ir.SUB: x64_rmw.RMW_SUB_R
+   ir.BIT_AND: x64_rmw.RMW_AND_R
+   ir.BIT_OR: x64_rmw.RMW_OR_R
+   ir.BIT_XOR: x64_rmw.RMW_XOR_R
+   _: return none
+  root=m.places[m.code[m.code[input].x].x].root
+  // A later use of either value or another load of this binding needs
+  // the ordinary extension in the incoming register.
+  if m.result!=types.VOID&&b.term.value in field,input,cast,root: return none
+  for j in i+1..b.end:
+   later=m.code[j]
+   if later.op in ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_ROOT,ir.LIT: continue
+   if later.op==ir.LOAD:
+    p=m.code[later.x]
+    if p.op==ir.PLACE_ROOT&&m.places[p.x].root==root: return none
+    continue
+   if later.x in field,input,cast,root: return none
+   if later.op!=ir.INT_CAST&&later.y in field,input,cast,root: return none
+  return Fold{=root =field site=i =op}
+ none
+
+pkg prepare(a *Asm,m const *ir.Mir,inputs const []uint) ?Fold uses alloc:
+ fold=_first(m) else: empty()
+ for i..m.blocks[0].params:
+  if i!=fold.root&&!_extend(a,m.code[i].ty,inputs[i],inputs[i]): return none
+ fold
+
+pkg Fold.emit(a *Asm,ty byte,src,dst,base,disp uint) bool uses alloc:
+ if !_extend(a,ty,dst,src): return false
+ // The read direction puts the result in the register.
+ x=XInsn{kind=XI_RMW r1=(base|128) as byte r2=(dst<<4) as byte sz=(op<<2)|3 aux=disp as int}
+ x64_rmw.rmw_emit(&a.code,&x)
+ !a.overflow

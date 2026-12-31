@@ -231,7 +231,29 @@ main() uses io:
   assert(str.contains(out.code.as_str(),"\x48\x39\xd0"))
  assert(matched==3)
 
-test "MirV2 returns the stored word only from the same record field":
+test "MirV2 extends narrow inputs on both sides of a record argument":
+ src=r#"struct Row: prefix uint[2],x,y uint
+update(delta i16,p *Row,n u32) uint:
+ p.y=p.x+delta as uint
+ p.y^n as uint
+main() uses io:
+ r=Row{x=arg(1).len}
+ f fn(i16,*Row,u32) uint=update
+ print_u(f(-32768,&r,0xffffffff))
+ print_u(r.y)
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="update.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x89\xd2\x48\x0f\xbf\xc7\x48\x03\x46\x10"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 reuses the stored word only for the next read of the same record field":
  src=r#"struct Row: prefix uint[2],x,y uint
 put(p *Row,n uint) uint:
  p.x=n
@@ -239,6 +261,9 @@ put(p *Row,n uint) uint:
 other(p *Row,q const *Row,n uint) uint:
  p.x=n
  q.x
+sibling(p *Row,n uint) uint:
+ p.x=n
+ p.y
 next(p *Row,n uint) uint:
  p.x=n
  p.x+=1
@@ -248,6 +273,7 @@ main() uses io:
  b=Row{x=4}
  print_u(put(&a,12))
  print_u(other(&a,&b,14))
+ print_u(sibling(&a,15))
  print_u(next(&a,16))
 "#
  use ctx=ast.ctx_new()
@@ -261,18 +287,20 @@ main() uses io:
  text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
  for id..n:
   name=sm.fns[id].name
-  if !(name in "put","other","next"): continue
+  if !(name in "put","other","sibling","next"): continue
   put=name=="put"
   other=name=="other"
+  sibling=name=="sibling"
   use out=r.select(&sm,id,text) else:
    assert(false)
    return
   code=out.code.as_str()
   if put: assert(code=="\x48\x89\x77\x10\x48\x89\xf0\xc3")
   elif other: assert(code=="\x48\x89\x57\x10\x48\x8b\x46\x10\xc3")
-  else: assert(code=="\x48\x89\x77\x10\x4c\x8b\x57\x10\x49\x8d\x42\x01\x48\x89\x47\x10\xc3")
+  elif sibling: assert(code=="\x48\x89\x77\x10\x48\x8b\x47\x18\xc3")
+  else: assert(code=="\x48\x89\x77\x10\x49\x89\xf2\x49\x8d\x42\x01\x48\x89\x47\x10\xc3")
   count++
- assert(count==3)
+ assert(count==4)
 
 test "MirV2 keeps ordered record comparisons on the short path":
  src=r#"struct Row: prefix uint[2],kind,slot,mode byte
