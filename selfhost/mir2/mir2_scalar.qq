@@ -1,5 +1,5 @@
 /// Scalar passes between promotion and register allocation.
-import ir: Mir,MUL,LIT
+import ir: Mir,MUL,LIT,BIT_AND,SHL,JUMP
 import signatures: Signatures
 import verify
 import storage: Storage
@@ -7,6 +7,7 @@ import mir2_flow
 import mir2_thread
 import mir2_licm
 import mir2_reduce
+import mir2_accumulate: candidate
 import mir2_gvn
 import mir2_bce
 import mir2_rewrite
@@ -24,6 +25,16 @@ _products(m const *Mir) Products:
   elif popcnt(k.x)>1: cost.scaled++
  cost
 
+// Extracting a high field can expose a recurrence without deleting
+// a block. Look for a shift replacing a mask in the latch itself.
+_field(m const *Mir,g const *mir2_flow.Flow,n const *mir2_gvn.Numbers,first const *Mir) bool:
+ if first.code.len>=m.code.len||g.links.len!=m.blocks.len: return false
+ for i,b in m.blocks:
+  if b.term.kind!=JUMP||g.rank[b.term.yes.target]>=g.rank[i]: continue
+  for id in b.first+b.params..b.end:
+   if m.code[id].op==BIT_AND&&m.code[n.local[id]].op==SHL: return true
+ false
+
 // Preserve a reduction before trying new shifts. Keep the first
 // pruned body if a new product would delay a short dependent sum.
 // Powers of two can use shifts or scaled addresses.
@@ -38,7 +49,7 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
   use first=Mir{}
   changed=mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first)
   use trial=Mir{}
-  if changed&&first.blocks.len<m.blocks.len&&mir2_reduce.candidate(&first):
+  if changed&&(first.blocks.len<m.blocks.len||_field(m,g,&numbers,&first))&&candidate(&first):
    if verify.check_body(&first,table,fid,layouts)!=none: return false
    use smaller=mir2_flow.analyze(&first)
    _=mir2_reduce.shorten(&first,&smaller,&trial,retry=true)

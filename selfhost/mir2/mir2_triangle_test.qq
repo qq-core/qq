@@ -1,0 +1,189 @@
+import ir.*
+import types: I64,U64,I32,BOOL
+import signatures
+import mir2_opt_test: check,run
+
+struct Shape:
+ start,limit,amount,stride uint
+ op byte
+ down,after,packed,reverse,literal,known,swap,checked,visible,variable,wrapping,guard bool
+
+// The header passes (i,x,y) as (y,i,x). Read both updated columns,
+// a second copy of x and the final counter on exit.
+_loop(ty byte,s Shape) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ start=if s.variable: 2 else: m.add(Inst{op=LIT =ty x=s.start})
+ seed=if s.literal||s.known: m.add(Inst{op=LIT =ty x=31}) else: 0
+ init=m.edge(1,[start,seed,if s.known: start else: 1])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([ty,ty,ty])
+ limit=m.add(Inst{op=LIT =ty x=s.limit})
+ cmp=if s.wrapping: NE elif s.down: GT else: LT
+ more=m.add(Inst{op=cmp ty=BOOL x=h y=limit})
+ yes=m.edge(2,[h+2,h,h+1])
+ end=if s.guard: 4 else: 3
+ // Observing the second update separately can hide a bad first one.
+ no=m.edge(end,[h+1,if s.swap: h else: h+2,h+1,h])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ if s.guard:
+  g=m.code.len
+  guard=m.start([ty,ty,ty])
+  five=m.add(Inst{op=LIT =ty x=5})
+  keep=m.add(Inst{op=LT ty=BOOL x=g y=five})
+  go=m.edge(3,[g,g+1,g+2])
+  leave=m.edge(end+1,[g+2])
+  m.finish(guard,Term{kind=BRANCH value=keep yes=go no=leave})
+ p=m.code.len
+ body=m.start([ty,ty,ty])
+ step=m.add(Inst{op=LIT =ty x=if s.stride==0: 1 else: s.stride})
+ next=m.add(Inst{op=if s.down: SUB else: ADD, =ty x=p+1 y=step})
+ delta=m.add(Inst{op=LIT =ty x=23})
+ y=m.add(Inst{op=if s.reverse: SUB else: ADD, =ty x=if s.swap: p+2 else: p y=delta})
+ k=m.add(Inst{op=LIT ty=U64 x=s.amount})
+ x=m.add(Inst{op=SHL =ty x=p+2 y=k})
+ if s.packed:
+  low=m.add(Inst{op=LIT =ty x=(1<<(s.amount&63))-1})
+  a=m.add(Inst{op=BIT_AND =ty x=p y=low})
+  word=m.add(Inst{op=BIT_OR =ty =x y=a})
+  high=m.add(Inst{op=LIT =ty x=~m.code[low].x})
+  x=m.add(Inst{op=BIT_AND =ty x=word y=high})
+ i=if s.after: next else: p+1
+ x=m.add(Inst{op=s.op =ty x=if s.reverse: i else: x y=if s.reverse: x else: i})
+ factor=m.add(Inst{op=LIT =ty x=17})
+ x=m.add(Inst{op=MUL =ty x=factor y=x})
+ x=m.add(Inst{op=ADD =ty =x y=if s.after: y else: p})
+ if s.checked: _=m.add(Inst{op=REM =ty =x y=p+1 loc=SourceLoc{line=19 col=2}})
+ if s.visible: _=m.call(1,ty,[x],SourceLoc{line=20 col=2})
+ back=m.edge(1,[next,x,y])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ done=m.start([ty,ty,ty,ty])
+ a=m.add(Inst{op=ADD =ty x=q y=q+1})
+ b=m.add(Inst{op=BIT_XOR =ty x=a y=q+2})
+ combined=m.add(Inst{op=ADD =ty x=b y=q})
+ result=m.add(Inst{op=ADD =ty x=combined y=q+3})
+ m.finish(done,Term{kind=RET value=result})
+ if s.guard:
+  // A separate return keeps this a single cycle even with the guard.
+  final=m.code.len
+  stop=m.start([ty])
+  m.finish(stop,Term{kind=RET value=final})
+ m
+
+_cycle(m const *Mir) bool:
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   if m.successor(b.term,arm).target<=i: return true
+ false
+
+_exercise(ty byte,s Shape,fold bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty,ty],ty)
+ table.define(1,[ty],ty)
+ use before=_loop(ty,s)
+ use m=_loop(ty,s)
+ check(&m,&table)
+ assert(_cycle(&m)!=fold)
+ for x in [0,7,1<<31,~0,1<<63]:
+  for y in [0,1,17,(1<<63)-1,~0]:
+   args=[x,y,s.start]
+   assert(run(&before,args)==run(&m,args))
+
+test "a high field can expose a fixed recurrence after local pruning":
+ for ty in [I64,U64]:
+  for op in [BIT_OR,BIT_XOR]:
+   _exercise(ty,Shape{=op amount=17 limit=11 packed=true},true)
+   _exercise(ty,Shape{=op amount=81 limit=11 literal=true reverse=true},true)
+   _exercise(ty,Shape{=op amount=16 start=65532 limit=65536},true)
+   _exercise(ty,Shape{=op amount=16 start=65535 limit=65527 stride=2 down=true},true)
+
+test "the result uses the entering second column even with a fixed first column":
+ for ty in [U64,I64]:
+  _exercise(ty,Shape{op=ADD start=1 limit=13 stride=3 amount=16 after=true literal=true},true)
+  _exercise(ty,Shape{op=SUB start=11 limit=0 down=true amount=13 reverse=true after=true},true)
+  _exercise(ty,Shape{op=ADD start=7 limit=15 amount=48 known=true},true)
+  _exercise(ty,Shape{op=BIT_XOR start=0 limit=64 amount=6},true)
+
+test "keep overlapping fields, a surviving first column and a changing step":
+ _exercise(U64,Shape{op=BIT_XOR amount=16 start=65533 limit=65537},false)
+ _exercise(U64,Shape{op=BIT_OR amount=16 start=65536 limit=65528 stride=2 down=true},false)
+ _exercise(U64,Shape{op=BIT_XOR amount=16 start=~0 limit=7 wrapping=true},false)
+ _exercise(I64,Shape{op=BIT_OR amount=17 start=~0 limit=5},false)
+ _exercise(U64,Shape{op=BIT_XOR amount=17 limit=11 after=true},false)
+ _exercise(U64,Shape{op=ADD amount=15 limit=4},false)
+ _exercise(U64,Shape{op=ADD amount=64 limit=11},false)
+ _exercise(U64,Shape{op=ADD amount=17 limit=11 swap=true},false)
+ _exercise(I32,Shape{op=ADD amount=17 limit=11},false)
+
+test "the last decrement can wrap but an interior wrap prevents disjointness":
+ for op in [BIT_XOR,BIT_OR]:
+  _exercise(U64,Shape{=op amount=16 start=7 limit=~0 down=true wrapping=true},true)
+  _exercise(U64,Shape{=op amount=16 start=0 limit=~3 down=true wrapping=true},false)
+
+test "preserve diagnostics, calls and a variable count":
+ _exercise(U64,Shape{op=ADD amount=17 limit=11 checked=true},false)
+ _exercise(U64,Shape{op=ADD amount=17 limit=11 visible=true},false)
+ _exercise(U64,Shape{op=ADD amount=17 limit=11 variable=true},false)
+ _exercise(U64,Shape{op=ADD amount=16 limit=8 guard=true packed=true},false)
+
+// The XOR needs the even exit. A direct copy of an advancing y
+// must still take y from the penultimate trip.
+_copy(keep bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ init=m.edge(1,[zero,zero,0,1,zero])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([U64,U64,U64,U64,U64])
+ end=m.add(Inst{op=LIT ty=U64 x=4})
+ cmp=m.add(Inst{op=LT ty=BOOL x=h y=end})
+ yes=m.edge(2,[h+2,h,h+3,h+4])
+ no=m.edge(3,[h+1,h+3,h+4])
+ m.finish(head,Term{kind=BRANCH value=cmp =yes =no})
+ b=m.code.len
+ body=m.start([U64,U64,U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ y=m.add(Inst{op=ADD ty=U64 x=b y=one})
+ next=m.add(Inst{op=ADD ty=U64 x=b+1 y=one})
+ z=m.add(Inst{op=BIT_XOR ty=U64 x=b+2 y=one})
+ mask=b+3
+ if keep:
+  high=m.add(Inst{op=LIT ty=U64 x=~2})
+  set=m.add(Inst{op=BIT_OR ty=U64 x=mask y=one})
+  mask=m.add(Inst{op=BIT_AND ty=U64 x=set y=high})
+ back=m.edge(1,[next,b,y,z,mask])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ done=m.start([U64,U64,U64])
+ x=m.add(Inst{op=BIT_XOR ty=U64 x=q y=q+1})
+ result=m.add(Inst{op=BIT_XOR ty=U64 =x y=q+2})
+ m.finish(done,Term{kind=RET value=result})
+ m
+
+test "the even XOR exit preserves a completed copy with or without a retained mask":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ for keep in [true,false]:
+  use before=_copy(keep)
+  use m=_copy(keep)
+  check(&m,&table)
+  assert(!_cycle(&m))
+  for y in [10,0,~0,1<<63]:
+   args=[y,7]
+   assert(run(&m,args)==run(&before,args))
+
+test "a full word interval only needs the last two terms of a shift by 63":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ n=~(0 as uint)
+ use m=_loop(U64,Shape{op=ADD amount=63 limit=n})
+ check(&m,&table)
+ assert(!_cycle(&m))
+ for y in [0 as uint,1,17,~0,1<<63]:
+  // On each trip the nonrepeated part is 17*i + y + 23*i.
+  x=((y+40*(n-2))<<63)+y+40*(n-1)
+  expected=((x+y+23*n)^x)+x+n
+  assert(run(&m,[73,y,0]).value==expected)

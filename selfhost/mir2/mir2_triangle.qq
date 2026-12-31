@@ -1,0 +1,86 @@
+/// Reduce a fixed word recurrence x' = a*x + b*y + c*i + d where
+/// y and the counter i advance by constants. An even a can discard
+/// the initial x completely, leaving one product of the incoming y.
+import ir.*
+import mir2_accumulate: incoming,Step,Linear
+
+pkg struct Span: initial,trips,bottom,stride uint,up bool
+struct Sum: target,counter,largest,y,a,b,c,d,seen uint
+
+// Treat a bitwise merge as addition only when every counter value
+// fits entirely below the other operand's trailing zeros.
+Sum.disjoint(m const *Mir,head,body const *Block,left,right uint) bool:
+ v=m.code[left]
+ if v.op!=SHL||m.code[v.y].op!=LIT||incoming(m,body,head,right)!=counter: return false
+ k=m.code[v.y].x&63
+ k!=0&&largest<(1 as uint)<<k
+
+// Count visits, including shared subexpressions, to bound work on a DAG.
+Sum.add(m const *Mir,head,body const *Block,id,weight uint) bool:
+ if seen==24: return false
+ seen++
+ v=m.code[id]
+ match v.op:
+  LIT: d+=weight*v.x
+  PARAM:
+   src=incoming(m,body,head,id)
+   if src==target: a+=weight
+   elif src==counter: c+=weight
+   else:
+    if y!=~0&&y!=id: return false
+    y=id
+    b+=weight
+  SHL:
+   k=m.code[v.y]
+   if k.op!=LIT: return false
+   return add(m,head,body,v.x,weight<<(k.x&63))
+  MUL:
+   left=m.code[v.x]
+   right=m.code[v.y]
+   if left.op==LIT: return add(m,head,body,v.y,weight*left.x)
+   if right.op==LIT: return add(m,head,body,v.x,weight*right.x)
+   return false
+  ADD,SUB,BIT_XOR,BIT_OR:
+   if v.op in BIT_XOR,BIT_OR:
+    if !disjoint(m,head,body,v.x,v.y)&&!disjoint(m,head,body,v.y,v.x): return false
+   if !add(m,head,body,v.x,weight): return false
+   return add(m,head,body,v.y,if v.op==SUB: 0-weight else: weight)
+  _: return false
+ true
+
+Sum.delta(m const *Mir,head,body const *Block) ?uint:
+ col=incoming(m,body,head,y)
+ next=incoming(m,head,body,col)
+ if next==~0: return none
+ v=m.code[next]
+ if !(v.op in ADD,SUB): return none
+ if incoming(m,body,head,v.x)!=col||m.code[v.y].op!=LIT: return none
+ step=m.code[v.y].x
+ if v.op==ADD: step else: 0-step
+
+pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
+ root=incoming(m,head,body,id)
+ if root==~0||m.code[root].ty!=m.code[initial].ty: return none
+ // Use the two included endpoints. On a countdown the final
+ // decrement can wrap even though no value seen in the body did.
+ first=if up: bottom else: bottom+stride
+ last=first+stride*(trips-1)
+ largest=if last<first: ~0 else: last
+ s=Sum{target=id counter=initial =largest y=~0}
+ if !s.add(m,head,body,root,1)||s.b==0||s.a&1!=0: return none
+ dy=s.delta(m,head,body) else: return none
+ // Start at the final update and work backwards. Each earlier
+ // contribution is scaled by another a. At most 64 can survive.
+ i=if up: last else: first
+ term=s.b*dy*(trips-1)+s.c*i+s.d
+ diff=s.b*dy+s.c*(if up: stride else: 0-stride)
+ form=Linear{}
+ power=1
+ while power!=0:
+  if trips==0: return none
+  trips--
+  form.factor+=power*s.b
+  form.offset+=power*term
+  term-=diff
+  power*=s.a
+ Step{op=MUL base=s.y scale=~0 complete=true linear=form loc=m.code[root].loc}

@@ -4,7 +4,7 @@ import types: I64,U64,width,integer_or_bool
 import mir2_flow: Flow
 
 pkg struct Linear: factor,offset uint
-pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc,linear Linear
+pkg struct Step: op byte,base,scale uint,series,after,complete bool,loc SourceLoc,linear Linear
 
 _pure(m const *Mir,b Block) bool:
  // Keep this proof local even when the scalar pipeline gains new opcodes.
@@ -22,6 +22,33 @@ _pure(m const *Mir,b Block) bool:
     if !earlier(b,v.x,id)||!earlier(b,v.y,id): return false
    _: return false
  true
+
+// A second look after pruning only pays for a surviving loop shape.
+// Bound the scan on long chains. The retry sees newly written targets
+// before verification, so check each index before following its edge.
+pkg find_latch(m const *Mir,i uint,t Term) ?uint:
+ if t.kind!=BRANCH||t.no.target==i: return none
+ next=t.yes.target
+ for _ in 0..5:
+  if next==i||next>=m.blocks.len: return none
+  tail=m.blocks[next].term
+  if tail.kind==JUMP&&tail.yes.target==i: return next
+  if tail.kind!=BRANCH: return none
+  next=tail.yes.target
+ none
+
+pkg candidate(m const *Mir) bool:
+ if m.blocks.len<4: return false
+ for i,b in m.blocks:
+  if find_latch(m,i,b.term)!=none: return true
+ false
+
+// Follow a parameter through the edge that supplies it. Each
+// intermediate guard on a pure path forwards the same columns.
+pkg incoming(m const *Mir,b,src const *Block,id uint) uint:
+ if !earlier(*b,id,b.first+b.params)||m.code[id].op!=PARAM: return ~0
+ arg=m.args[src.term.yes.first+(id-b.first)]
+ if earlier(*src,arg,src.end): arg else: ~0
 
 // Keep the original tests on entry. Every intermediate block must pass
 // the same columns to the body. Then a guard parameter has the same
@@ -120,7 +147,8 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
  if step.identity(m): return ids[step.base]
  ty=m.code[step.base].ty
  if step.op==MUL:
-  form=step.linear.repeat(trips)
+  form=step.linear
+  if !step.complete: form=form.repeat(trips)
   return form.emit(out,ids[step.base],ty,step.loc,seed)
  // AND and OR reach their final value after one step. For XOR this
  // builds the odd case. The even edge takes the original operand.
