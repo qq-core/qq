@@ -61,6 +61,32 @@ class WorkloadTest(unittest.TestCase):
                     check_concurrent(0, sha256(), tasks, sentinels=(6, 6), varied=True)
             self.assertEqual(seen, expected)
 
+    def test_shared_keys_with_different_increments_check_intermediate_totals(self):
+        tasks = [(7, 9, 13), (7, 2, 11), (3, 9, 17), (7, 9, 5)]
+
+        def run(order, wrong=False):
+            lock = threading.Lock()
+            accounts, regions = Counter(), Counter()
+
+            def reply(_, body):
+                data = json.loads(body)
+                a, r, n = data["account"], data["region"], data["units"]
+                with lock:
+                    accounts[a] += n
+                    regions[r] += n
+                    # Shift just the first reply for region 9. Its final value stays correct.
+                    offset = int(wrong and r == 9 and regions[r] == n)
+                    return totals(a, r, accounts[a], regions[r] + offset)
+
+            digest = sha256()
+            with patch("check.connection"), patch("check.send", side_effect=reply):
+                check_concurrent(0, digest, order, sentinels=None)
+            return digest.digest()
+
+        self.assertEqual(run(tasks), run(tasks[::-1]))
+        with self.assertRaisesRegex(ValueError, "misrouted increments"):
+            run(tasks, wrong=True)
+
     def test_concurrent_totals_must_allow_the_next_request_on_each_connection(self):
         def check(first, second):
             tail = [((n, n), (n + 1, n + 1)) for n in range(5, 17, 2)]

@@ -2,7 +2,7 @@
 
 from array import array
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from graphlib import CycleError, TopologicalSorter
@@ -203,8 +203,9 @@ def contract(port, *, qq_checks=False):
         check_head(port)
         check_progress(port)
 
-    # Earlier requests use counters outside the 10–63 range of the spread workload.
-    check_concurrent(port, digest, [(7, 9, 3)], sentinels=(9, 7), repeats=32)
+    # Account 7 and region 9 each get 4,320 updates, crossing 2**32 independently.
+    shared = [(7, 9, 1_000_000), (7, 2, 999_999), (3, 9, 999_998), (7, 9, 999_997)]
+    check_concurrent(port, digest, shared, repeats=180)
     check_concurrent(port, digest, workload("varied", 0), sentinels=(6, 6), varied=True)
     return digest.hexdigest()
 
@@ -228,9 +229,11 @@ def check_workloads(port, cases):
 ACCOUNT_SEED, REGION_SEED = 23, 89
 
 
-def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False):
-    # Use the same unequal starting totals as the timed requests so a copied field cannot pass.
-    probe(port, tasks, sentinels=sentinels)
+def check_concurrent(port, digest, tasks, *, sentinels=None, repeats=1, varied=False):
+    seeds = (0, 0)
+    if sentinels:
+        probe(port, tasks, sentinels=sentinels)
+        seeds = (ACCOUNT_SEED, REGION_SEED)
     clients = 8
     barrier = threading.Barrier(clients, timeout=10)
 
@@ -249,7 +252,7 @@ def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False)
         finally:
             client.close()
 
-    counts = [(Counter(), Counter()) for _ in tasks]
+    changes = defaultdict(list)
     updates = TopologicalSorter()
     with ThreadPoolExecutor(clients) as pool:
         for replies in pool.map(batch, range(clients)):
@@ -262,18 +265,19 @@ def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False)
                         ("unexpected response body", tasks[i], message))
                 # Both updates follow the previous reply on this connection. Within a request,
                 # each update only needs its own counter's predecessor.
-                current = ((i, 0, local - ACCOUNT_SEED), (i, 1, area - REGION_SEED))
-                for task, side, value in current:
-                    counts[task][side][value] += 1
-                    updates.add((task, side, value), (task, side, value - units), *previous)
+                current = ((0, a, local), (1, r, area))
+                for side, key, value in current:
+                    changes[side, key].append((value - units, value))
+                    updates.add((side, key, value), (side, key, value - units), *previous)
                 previous = current
-    # The two atomics can interleave. Each counter must still return every rank once.
-    for (a, r, units), (local, area) in zip(tasks, counts, strict=True):
-        ranks = range(units, (clients * repeats + 1) * units, units)
-        expected = Counter(ranks)
-        require(local == area == expected, (a, r, "lost, duplicate or misrouted increments"))
-        for n in ranks:
-            digest.update(totals(a, r, ACCOUNT_SEED + n, REGION_SEED + n) + b"\n")
+    # Increments may differ across requests sharing just one key. Their intervals must
+    # tile each counter from its seed. Only the final total is independent of order.
+    for (side, key), intervals in sorted(changes.items()):
+        total = seeds[side]
+        for start, end in sorted(intervals):
+            require(start == total, (side, key, "lost, duplicate or misrouted increments", total, start))
+            total = end
+        digest.update(encode(side=side, key=key, updates=len(intervals), total=total) + b"\n")
     try:
         updates.prepare()
     except CycleError as exc:
