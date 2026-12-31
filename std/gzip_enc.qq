@@ -241,6 +241,9 @@ _encode_chunk(s str,pos0,cend,bfinal uint,head,prev []u32,mask,pmask uint,
   return _emit_stored(s,pos0,cend,bfinal,blk_start,saved_bb,saved_bn,out)
  (bb,bn)
 
+// Fixed codes use at most nine bits per byte. Leave room for framing.
+_fixed_room(n uint) uint: n+(n>>3)+32
+
 // Appends a single fixed-Huffman or stored block, including final padding.
 _deflate_fixed_into(src str,out *str.Buf,chain_limit uint) uses alloc:
  n=src.len
@@ -261,7 +264,6 @@ _deflate_fixed_into(src str,out *str.Buf,chain_limit uint) uses alloc:
  use prev_v=vec.zeros<u32>(pslots)
  head=head_v.as_slice();prev=prev_v.as_slice()
  wbuf byte[4096]
- out.reserve(n+(n>>3)+32)
  bb,bn=_encode_chunk(src,0,n,1,head,prev,mask,pmask,wbuf[..],out,0,0,chain_limit)
  if bn>0: out.push_byte((bb&0xff) as byte)
 
@@ -273,9 +275,13 @@ deflate_level_into(src str,out *str.Buf,level uint) uses alloc:
   dynamic.deflate_level_into(src,out,level)
   return
  chain=if level<=1: 4 elif level>=9: 128 else: 18
- // The dynamic header cannot beat the fixed block through nine input bytes.
  if n<=9 {_deflate_fixed_into(src,out,chain);return}
- use fixed=str.buf_new();_deflate_fixed_into(src,&fixed,chain)
+ use fixed=str.buf_with_cap(_fixed_room(n));_deflate_fixed_into(src,&fixed,chain)
+ // A nonempty dynamic block needs at least 89 bits. Describing 258 widths
+ // costs at least 16 bits. With shortest width 1 or 2, the fields cost at
+ // least 71 or 65 bits and the data at least 2 or 8. Otherwise both trees
+ // have at least eight used symbols of three or more bits each.
+ if fixed.len<=12 {out.push(fixed.as_str());return}
  use dyn=dynamic.deflate_level(src,level)
  out.push(if dyn.len>0&&dyn.len<fixed.len: dyn.as_str() else: fixed.as_str())
 
@@ -306,7 +312,7 @@ _trailer(out *str.Buf,crc,n uint) uses alloc:
 
 _compress_str_crc_level(s str,crc,level uint) str.Buf uses alloc:
  n=s.len;chunk=if n<_CHUNK: n else: _CHUNK
- out=str.buf_with_cap(chunk+(chunk>>3)+42)
+ out=str.buf_with_cap(_fixed_room(chunk)+10)
  _header(&out);deflate_level_into(s,&out,level);_trailer(&out,crc,n)
  out
 
@@ -434,3 +440,15 @@ test "incremental gzip drains a block before finish and resets":
  _,_,table=dynamic.history_block_into(s,0,&expected,1,0,0,6,dynamic.window(s.len,6),&base)
  table.close()
  assert(dst.as_str()[10..dst.len-8]==expected.as_str())
+
+test "one-shot compression keeps the destination when the winning stream fits":
+ use run=str.repeat("z",4096)
+ for n in [9,4096]:
+  s=run.as_str()[..n]
+  use raw=deflate_str(s)
+  for room in [raw.len,2*n+32]:
+   use dst=str.buf_with_cap(7+room)
+   dst.push(s[..7])
+   cap=dst.cap
+   deflate_into(s,&dst)
+   assert(dst.cap==cap&&dst.as_str()[..7]==s[..7]&&dst.as_str()[7..]==raw.as_str())

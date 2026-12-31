@@ -45,6 +45,7 @@ CASES = {
         "deflate and gzip encoder basics",
         "dynamic Huffman is selected when skewed literals repay its header",
         "incremental gzip drains a block before finish and resets",
+        "one-shot compression keeps the destination when the winning stream fits",
     ),
     "std/crypto.qq": (
         "sha256 NIST FIPS 180-4 vectors",
