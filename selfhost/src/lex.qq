@@ -117,6 +117,27 @@ Lexer._line_start_loop() uses alloc mem io:
 
 // Call-free leaf hot scanner: runs until lim or a slow token (returns 0=done/lim, 1=line_start, 2=slow_tok).
 Lexer._run_fast(sp const *byte, n, lim uint) uint uses mem:
+ // Fast stores pack kind and ws into a little-endian word and write text as pointer then length.
+ // Reject a change to either record before writing through the shared buffer.
+ if Tok.has_close||_RawTok.has_close: comptime_error("unexpected token cleanup")
+ if Tok.size!=64||Tok.field_count!=8||Tok.align!=_RawTok.align||_RawTok.size!=64||_RawTok.field_count!=8:
+  comptime_error("unexpected token layout")
+ for i,f in Tok.fields:
+  if i==0:
+   if f.name!="kind"||f.offset!=0||f.type.type_id!=byte.type_id: comptime_error("unexpected token kind")
+  elif i==1:
+   if f.name!="ws"||f.offset!=1||f.type.type_id!=bool.type_id: comptime_error("unexpected token spacing")
+  elif i==7:
+   if f.name!="text"||f.offset!=48||f.type.type_id!=str.type_id: comptime_error("unexpected token text")
+  else:
+   if f.offset!=(i-1)*8||f.type.type_id!=uint.type_id: comptime_error("unexpected token word")
+   if i==2&&f.name!="start"||i==3&&f.name!="len"||i==4&&f.name!="ival": comptime_error("unexpected token span")
+   if i==5&&f.name!="line"||i==6&&f.name!="col": comptime_error("unexpected token position")
+ for i,f in _RawTok.fields:
+  if f.offset!=i*8||f.type.type_id!=uint.type_id: comptime_error("unexpected token slot")
+  if i==0&&f.name!="hdr"||i==1&&f.name!="start"||i==2&&f.name!="len": comptime_error("unexpected token slot header")
+  if i==3&&f.name!="ival"||i==4&&f.name!="line"||i==5&&f.name!="col": comptime_error("unexpected token slot data")
+  if i==6&&f.name!="tptr"||i==7&&f.name!="tlen": comptime_error("unexpected token slot text")
  ccp = _CC.ptr
  ci = i; ln = line; ls1 = lstart - 1
  fl = last_k | (if saw_ws: 256 else: 0)
