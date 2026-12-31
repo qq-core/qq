@@ -70,12 +70,7 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
    if (op==I64_ZEXT32||op==I64_SEXT32)&&op2==I32_WRAP {ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue}
    if (op==I64_ZEXT32||op==I64_SEXT32)&&op2==I64_EQZ {ip[i].op=I32_EQZ as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
    if (op==I64_ZEXT32||op==I64_SEXT32||op==I32_WRAP)&&op2==DROP {ip[i].op=DEL;ch=true;i+=2;continue}
-   if op==I64_ZEXT32&&op2==I64_CONST&&ip[i+1].a <=0xffffffff&&i+2 < n:
-    o3=ip[i+2].op as uint
-    if o3 in I64_EQ,I64_NE,I64_LT_U,I64_LE_U,I64_GT_U,I64_GE_U:
-     ip[i].op=DEL;ip[i+1].op=I32_CONST as byte;ip[i+1].a=((ip[i+1].a as i32) as int) as uint
-     ip[i+2].op=(o3-(I64_EQ-I32_EQ)) as byte
-     ch=true;i+=3;continue
+   if op==I64_ZEXT32&&op2==I64_CONST&&mirv2_wasm_compare.narrow(ip,i) {ch=true;i+=3;continue}
    if ((op==I64_REINT_F64&&op2==F64_REINT_I64)||(op==F64_REINT_I64&&op2==I64_REINT_F64)||
     (op==I32_REINT_F32&&op2==F32_REINT_I32)||(op==F32_REINT_I32&&op2==I32_REINT_F32)):
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
@@ -103,7 +98,7 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
     (ip[i+2].op==(IF as byte)||ip[i+2].op==(BR_IF as byte)||ip[i+2].op==(SELECT as byte))):
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
    if op2==I32_EQZ||(op2==I64_ZEXT32&&i+2<n&&ip[i+2].op==I64_EQZ as byte):
-    ic=wasm_fold.inv_icmp(op)
+    ic=mirv2_wasm_compare.inv_icmp(op)
     if ic!=0:
      ip[i].op=ic as byte;ip[i+1].op=DEL;ch=true
      if op2==I64_ZEXT32 {ip[i+2].op=DEL;i++}
@@ -397,8 +392,9 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>) bool uses allo
 
 encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
  ip=ins.ptr;btp=bt.ptr;n=ins.len
- for i..n:
-  w=trust {ip[i]};op=w.op as uint
+ i=0
+ while i<n:
+  w=trust {ip[i]};op=w.op as uint;i++
   if op==(DEL as uint): continue
   if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4):
    out.push_byte(w.op)
@@ -407,8 +403,9 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
   elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,trust {btp[w.a+k]})}
   elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
   elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
-  elif op==I32_CONST {out.push_byte(w.op);sleb(out,(w.a as i32) as int)}
-  elif op==I64_CONST {out.push_byte(w.op);sleb(out,w.a as int)}
+  elif op==I32_CONST||op==I64_CONST:
+   if w.a==1&&i<n&&mirv2_wasm_compare.emit_one(out,op==I64_CONST,ins[i].op as uint): i++
+   else {out.push_byte(w.op);sleb(out,if op==I64_CONST: w.a as int else: (w.a as i32) as int)}
   elif op==0x43 {out.push_byte(w.op);f32(out,w.a)}
   elif op==0x44 {out.push_byte(w.op);f64(out,w.a)}
   elif op==0xfd: simd(out,w.a,w.b)

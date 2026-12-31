@@ -3,28 +3,18 @@ import wasm_enc.*
 import ast.*
 import wasm_peep: DEL,WInsn,is_bool_op,expr_depth
 
-// Each width has the same comparison order, with signed before unsigned.
-const _CMP byte[10]=[BO_EQ,BO_NE,BO_LT,BO_LT,BO_GT,BO_GT,BO_LE,BO_LE,BO_GE,BO_GE]
 const _BITS byte[6]=[BO_AND,BO_OR,BO_XOR,BO_SHL,BO_SHR,BO_SHR]
-
-_signed(op uint) bool: op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
-
-pkg inv_icmp(op uint) uint:
- delta=if I32_EQ<=op<=I32_GE_U: I64_EQ-I32_EQ else: 0
- if delta==0&&!(I64_EQ<=op<=I64_GE_U): return 0
- code=op+delta
- wasm_scalar.i64_opcode(bk_util.inv_cmp(_CMP[code-I64_EQ]),_signed(code))-delta
 
 _fold_bin(op,a,b uint,is64 bool) ?uint:
  if !is64:
   if I32_EQ<=op<=I32_GE_U: op+=I64_EQ-I32_EQ
   elif I32_ADD<=op<=I32_MUL||I32_AND<=op<=I32_SHR_U: op+=I64_ADD-I32_ADD
   else: return none
- signed=_signed(op)
+ signed=mirv2_wasm_compare.is_signed(op)
  if !is64:
   a=if signed: ((a as i32) as int) as uint else: a&0xffffffff
   b=if op>=I64_SHL: b&31 elif signed: ((b as i32) as int) as uint else: b&0xffffffff
- if I64_EQ<=op<=I64_GE_U: return int_eval.word(_CMP[op-I64_EQ],a,b,signed)
+ if I64_EQ<=op<=I64_GE_U: return int_eval.word(mirv2_wasm_compare.kind(op),a,b,signed)
  if I64_ADD<=op<=I64_MUL: return int_eval.word(BO_ADD+(op-I64_ADD),a,b,false)
  if I64_AND<=op<=I64_SHR_U: int_eval.word(_BITS[op-I64_AND],a,b,signed) else: none
 
@@ -40,7 +30,7 @@ _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
    prev=ip[k - 1].op as uint
    if !is_bool_op(prev): return false
    if inv:
-    ic=inv_icmp(prev)
+    ic=mirv2_wasm_compare.inv_icmp(prev)
     if ic!=0: ip[k - 1].op=ic as byte
     elif prev==I32_EQZ&&k > i+3&&ip[k - 2].op==(I64_EQZ as byte): ip[k - 1].op=DEL
     else: return false
@@ -77,7 +67,7 @@ pkg apply(ip []WInsn,i uint) uint:
   ip[i].op=I32_CONST as byte;ip[i].a=if c==0: 1 else: 0;ip[i+1].op=DEL
   return 2
  if c==0&&I64_EQ<=cmp_op<=I64_GE_U:
-  test_op=mirv2_word_ops.zero_test(_CMP[cmp_op-I64_EQ],_signed(cmp_op))
+  test_op=mirv2_wasm_compare.zero(cmp_op,c)
   if test_op==NO: return 0
   ip[i].op=if is64: I64_EQZ as byte else: I32_EQZ as byte
   ip[i+1].op=if test_op==BO_EQ: DEL else: I32_EQZ as byte

@@ -1,0 +1,40 @@
+import ast.*
+import wasm_enc.*
+import wasm_peep: WInsn,DEL
+
+// Each width has the same comparison order, with signed before unsigned.
+const _CMP byte[10]=[BO_EQ,BO_NE,BO_LT,BO_LT,BO_GT,BO_GT,BO_LE,BO_LE,BO_GE,BO_GE]
+
+pkg is_signed(op uint) bool: op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
+
+pkg kind(code uint) uint: _CMP[code-I64_EQ]
+
+pkg inv_icmp(op uint) uint:
+ delta=if I32_EQ<=op<=I32_GE_U: I64_EQ-I32_EQ else: 0
+ if delta==0&&!(I64_EQ<=op<=I64_GE_U): return 0
+ code=op+delta
+ wasm_scalar.i64_opcode(bk_util.inv_cmp(kind(code)),is_signed(code))-delta
+
+pkg zero(code,c uint) uint:
+ if !(I64_EQ<=code<=I64_GE_U): return NO
+ mirv2_word_ops.zero_test(kind(code),is_signed(code),c)
+
+// Keep comparisons against one intact until constants and selects have folded.
+pkg emit_one(out *Buf,wide bool,next uint) bool uses alloc:
+ code=if wide: next else: next+(I64_EQ-I32_EQ)
+ test_op=zero(code,1)
+ if test_op==NO: return false
+ out.push_byte((if wide: I64_EQZ else: I32_EQZ) as byte)
+ if test_op==BO_NE: out.push_byte(I32_EQZ as byte)
+ true
+
+// Zero extension preserves equality and unsigned order for both operands.
+pkg narrow(ip []WInsn,i uint) bool:
+ if i+2>=ip.len||ip[i+1].a>0xffffffff: return false
+ code=ip[i+2].op as uint
+ if !(I64_EQ<=code<=I64_GE_U)||is_signed(code): return false
+ ip[i].op=DEL
+ ip[i+1].op=I32_CONST as byte
+ ip[i+1].a=((ip[i+1].a as i32) as int) as uint
+ ip[i+2].op=(code-(I64_EQ-I32_EQ)) as byte
+ true

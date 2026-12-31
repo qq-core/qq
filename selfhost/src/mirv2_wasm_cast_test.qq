@@ -30,3 +30,14 @@ main() int: probe(1)+probe(0)
 main() int: probe(1)+probe(0)
 ",&cast)
  assert(cast.as_str()==plain.as_str())
+
+test "WebAssembly reduces the unsigned boundary at one after widening a byte":
+ use zero=str.buf_new()
+ use one=str.buf_new()
+ _emit(r"probe(x byte) int: if (x as uint)==0: 3 else: 7
+main() int: probe(0)+probe(255)
+",&zero)
+ _emit(r"probe(x byte) int: if (x as uint)<1: 3 else: 7
+main() int: probe(0)+probe(255)
+",&one)
+ assert(one.as_str()==zero.as_str())
