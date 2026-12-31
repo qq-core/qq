@@ -168,7 +168,7 @@ pkg check_opt_try(fc *FnCtx, id uint, at SourceLoc, it uint) uint uses alloc mem
  sm.unwrap_opt(it)
 
 pkg apply_close(fc *FnCtx,cf,fi,ln,col uint,drop bool) uses alloc mem io:
- if fc.report { msg = drop_plan.invalid_close(fc.sm, cf); if msg.len > 0: err_code(fc.sm.ctx, "E116", fi, ln, col, msg) }
+ if fc.report: drop_plan.check_close(fc,cf,fi,ln,col)
  fc.record_call(cf,drop)
  safety_util.apply_effects(fc,cf,drop)
 

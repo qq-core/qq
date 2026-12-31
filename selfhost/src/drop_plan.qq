@@ -352,10 +352,31 @@ lookup_close_fn(fc *chk.FnCtx,ty,fi,ln,col uint) uint uses alloc mem io:
 resolve_close(fc *chk.FnCtx, cfs *Vec<uint>, ty, fi, ln, col uint, tf bool=false) uint uses alloc mem io:
  sm = fc.sm; cf = lookup_close_fn(fc, ty, fi, ln, col)
  if cf == NO: return NO
- msg = invalid_close(sm, cf)
- if msg.len > 0: err_code(sm.ctx, "E116", fi, ln, col, msg)
+ check_close(fc,cf,fi,ln,col)
  fc.in_trust = tf; fc.record_call(cf, true); fc.in_trust = false
  safety_util.push_u_uniq(cfs, cf); cf
+
+struct _CloseSite: cf,fi,ln,col uint
+pkg struct CloseChecks: settled ?uint,sites Vec<_CloseSite>
+
+_report_close(sm *Sema,site _CloseSite) uses alloc mem io:
+ msg=invalid_close(sm,site.cf)
+ if msg.len!=0: err_code(sm.ctx,"E116",site.fi,site.ln,site.col,msg)
+
+// Reporting can specialize a method or build a helper over one. Its return
+// and error set are provisional until the new bodies have been inferred.
+pkg check_close(fc *chk.FnCtx,cf,fi,ln,col uint) uses alloc mem io:
+ site=_CloseSite{cf fi ln col}
+ if end=fc.close_checks.settled:
+  if cf>=end:
+   fc.close_checks.sites.push(site)
+   return
+ _report_close(fc.sm,site)
+
+pkg finish_closes(fc *chk.FnCtx) uses alloc mem io:
+ sm=fc.sm
+ for site in fc.close_checks.sites: _report_close(sm,site)
+ fc.close_checks.sites.clear()
 
 invalid_close(sm *Sema, fid uint) str uses alloc mem:
  use pending = vec.new<uint>(); use seen = vec.new<uint>()
@@ -457,8 +478,20 @@ already_closed(sc *safety_state.SCtx, cid, vid uint, path str, st *safety_state.
 pkg pre_resolve_std_closes(fc *chk.FnCtx) uses alloc mem io: drop_pre_resolve.std_closes(fc)
 
 finalize_implicit_drops(fc *chk.FnCtx, sum_out ?*safety_sum.SafetySum = none, flows ?*ownership.Flows = none) uses alloc mem io:
- sm = fc.sm; nf = sm.fns.len
- if sm.drops.fn_has_drop.len == 0: return
- chk.resolve_drops(fc, 0, nf)
- if sm.fns.len > nf: chk.check_new_fns(fc, nf, sum_out, flows)
+ sm=fc.sm
+ if sm.drops.fn_has_drop.len==0: return
+ cur=sm.fns.len
+ chk.resolve_drops(fc,0,cur)
+ // A specialized close can itself introduce more implicit drops.
+ while cur<sm.fns.len:
+  while cur<sm.fns.len&&is_helper(sm,cur): cur++
+  if cur==sm.fns.len||!chk.infer_new_suffix(fc,cur): break
+  end=sm.fns.len
+  unp0=sm.drops.unp_drops.len
+  pend0=sm.drops.pend_drops.len
+  rep0=sm.drops.rep_acts.len
+  owned.materialize(sm)
+  _=safety.check_safety_cg(fc,cur,end,false,flows,false,sum_out)
+  chk.resolve_drops(fc,cur,end,unp0,pend0,rep0)
+  cur=end
  fc.in_fp = false; call_graph.propagate_effects(fc)
