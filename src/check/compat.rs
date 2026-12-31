@@ -173,6 +173,8 @@ impl Checker<'_> {
                     let mut msg = self.type_mismatch(Some(eid), from, to, Some((&label, index)));
                     if let Some(hint) = self.mutable_arg_hint(from, to) {
                         msg.push_str(" ("); msg.push_str(hint); msg.push(')');
+                    } else if let Some(name) = self.local_borrow(arena, ctx, eid, from, to, callee) {
+                        msg.push_str(&format!(" (pass '&{name}' to borrow it)"));
                     }
                     msg
                 }
@@ -201,6 +203,28 @@ impl Checker<'_> {
             }
         }
         self.diags.error("E116", span, msg);
+    }
+
+    fn local_borrow<'a>(
+        &self, arena: &'a Arena, ctx: &FnCtx, id: ExprId, from: TyId, to: TyId, callee: ExprId,
+    ) -> Option<&'a str> {
+        let Ty::Ptr { is_const: true, inner } = *self.types.get(to) else { return None };
+        if inner != from || self.expr_ty[id.0 as usize] != from || !self.is_local_expr(id) { return None; }
+        // Taking a callback's address can change its inferred effects.
+        if self.cur_inst_span.is_some() || self.callable_field(from) { return None; }
+        let fid = self.free_call(callee)?;
+        let f = &self.fns[fid.0 as usize];
+        if f.params.len() != 1 || !self.independent_result(f) { return None; }
+        let (Stmt::Expr(value) | Stmt::Return(Some(value))) = self.single_body(arena, fid)? else { return None };
+        if super::fstr::may_exit(arena, *value) { return None; }
+        let (Expr::Ident(name), span) = arena.get_expr(id) else { return None };
+        if name == "self" || name.contains('$') { return None; }
+        // Reflected copies can pass different types at the same written argument.
+        let index = id.0 as usize;
+        if index >= ctx.parsed_exprs && arena.exprs[ctx.parsed_exprs..].iter().enumerate().any(|(i, (other, at))| {
+            ctx.parsed_exprs + i != index && *at == span && matches!(other, Expr::Ident(s) if s == name)
+        }) { return None; }
+        Some(name)
     }
 
     pub(super) fn mutable_arg_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {

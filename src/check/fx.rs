@@ -97,6 +97,7 @@ impl WithBinding {
 
 #[derive(Default)]
 pub(super) struct FnCtx {
+    pub parsed_exprs: usize,
     pub fn_id: Option<FnId>,
     pub module: usize,
     pub recv: Option<StructId>,

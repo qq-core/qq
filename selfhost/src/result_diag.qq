@@ -183,6 +183,26 @@ pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
  msg = f"condition must have type 'bool', got '{sm.fmt_ty(got)}'{hint}"
  sm.ctx.sp.take(&msg)
 
+// Reflected copies can pass different types at the same written argument.
+pkg local_borrow(fc *chk.FnCtx,id,fr,to,callee uint) ?str:
+ sm=fc.sm
+ if id==NO||callee==NO||sm.cur_inst_line!=0||sm.einfo[callee].rk!=RK_FN: return none
+ if !sm.is_const_ptr(to)||sm.tys[to].a!=fr: return none
+ if sm.einfo[id].ty!=fr||sm.einfo[id].rk!=RK_LOCAL: return none
+ fid=sm.einfo[callee].r1;f=&sm.fns[fid]
+ if f.recv!=NO||f.par_n!=1||f.body_n!=1||!fstr.independent_result(sm,f.ret,f.fallible): return none
+ value=safety_util.getter_result(sm,fid)
+ if value==NO||fstr.expr_may_exit(sm.ctx,value): return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_IDENT||ex.s=="self"||str.contains(ex.s,"$"): return none
+ parsed=if sm.ctx.parsed_exprs!=0: sm.ctx.parsed_exprs else: fc.parsed_exprs
+ if id>=parsed:
+  for i in parsed..sm.ctx.exprs.len:
+   other=&sm.ctx.exprs[i]
+   if i==id||other.kind!=EK_IDENT||other.file!=ex.file: continue
+   if other.line==ex.line&&other.col==ex.col&&other.s==ex.s: return none
+ ex.s
+
 pkg optional_mismatch_hint(sm const *Sema,fr,to uint) ?str:
  src=sm.tys[fr]
  dst=sm.tys[to]

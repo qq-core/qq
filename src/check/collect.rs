@@ -178,7 +178,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
     c.eff_callees = vec![Vec::new(); c.fns.len()];
     c.expr_ty = vec![NO_TY; arena.exprs.len()];
     c.expr_has_err = vec![false; arena.exprs.len()];
-    let mut ctx = FnCtx::default();
+    let mut ctx = FnCtx { parsed_exprs: arena.exprs.len(), ..FnCtx::default() };
     if let Err(span) = c.infer_bodies(&mut arena, &mut ctx, 0) {
         c.diags.error("E116", span, "type inference did not converge, add an explicit type");
     } else {
