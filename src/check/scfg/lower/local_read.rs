@@ -2,7 +2,7 @@ use super::*;
 
 impl Walker<'_> {
     pub(super) fn test_value(&mut self, id: ExprId) -> Lowered {
-        let mut value = self.lower(id, false, false, false);
+        let mut value = self.lower(id, false, false, Read::Value);
         if value.truth.is_none() && !self.cfg.failed { value.truth = self.guard_constant(id); }
         value
     }
@@ -18,20 +18,35 @@ impl Walker<'_> {
         if self.c.ty_of(id) != bool_ty { return None; }
         if let Some(value) = self.guard_scalar(id, bool_ty) { return Some((value != 0) ^ invert); }
         let Expr::Binary { op, lhs, rhs } = *self.expr(id) else { return None };
-        let ty = self.c.ty_of(lhs);
-        if !op.is_cmp() || !(ty == bool_ty || ty == self.c.types.u64_) { return None; }
-        let a = self.guard_scalar(lhs, ty)?;
-        let b = self.guard_scalar(rhs, ty)?;
-        Some((match op {
+        Some(self.guard_comparison(lhs, op, rhs, false)? ^ invert)
+    }
+
+    // Comparison lists may give adjacent literals different unsigned widths.
+    pub(super) fn guard_comparison(&self, lhs: ExprId, op: BinOp, rhs: ExprId, narrow: bool) -> Option<bool> {
+        if !op.is_cmp() { return None; }
+        let left = self.c.ty_of(lhs);
+        let right = self.c.ty_of(rhs);
+        let types = &self.c.types;
+        let (a, b) = if narrow && left != types.bool_ {
+            let unsigned = |id, ty| {
+                let Ty::Int { bits, signed: false } = *types.get(ty) else { return None };
+                let n = self.guard_scalar(id, ty)?;
+                (u64::BITS - n.leading_zeros() <= u32::from(bits)).then_some(n)
+            };
+            (unsigned(lhs, left)?, unsigned(rhs, right)?)
+        } else {
+            if left != right || !(left == types.bool_ || left == types.u64_) { return None; }
+            (self.guard_scalar(lhs, left)?, self.guard_scalar(rhs, right)?)
+        };
+        Some(match op {
             BinOp::Eq => a == b, BinOp::Ne => a != b,
             BinOp::Lt => a < b, BinOp::Le => a <= b,
             BinOp::Gt => a > b, BinOp::Ge => a >= b,
             _ => return None,
-        }) ^ invert)
+        })
     }
 
     fn guard_scalar(&self, id: ExprId, ty: TyId) -> Option<u64> {
-        if self.c.ty_of(id) != ty { return None; }
         let value = match (self.expr(id), self.c.expr_res.get(&id)) {
             (_, Some(ExprRes::Const(n))) => *n,
             (_, Some(ExprRes::TypeSize(n) | ExprRes::TypeAlign(n))) if ty == self.c.types.u64_ => *n,
@@ -43,7 +58,7 @@ impl Walker<'_> {
                 }
             }
             (Expr::Bool(b), None) => u64::from(*b),
-            (Expr::Int(n), None) if ty == self.c.types.u64_ => *n,
+            (Expr::Int(n), None) if ty != self.c.types.bool_ => *n,
             _ => return None,
         };
         (ty != self.c.types.bool_ || value <= 1).then_some(value)
@@ -60,7 +75,7 @@ impl Walker<'_> {
     // increment or decrement needs the scalar result as an assignment input.
     pub(super) fn store_target(&mut self, id: ExprId, step: bool) -> (u32, u32) {
         if let Expr::Field { base, .. } = *self.expr(id)
-            && let Some(p) = self.scalar_field(id, base)
+            && let Some(p) = self.scalar_field(id, base, false)
         {
             self.cfg.expr_seen |= 1 << expr_kind(self.expr(id));
             let read = if step { self.temp() } else { SC_NO };
@@ -72,25 +87,48 @@ impl Walker<'_> {
     }
 
     // Read inline scalar storage without loading sibling fields of a copied record.
-    pub(super) fn scalar_field(&mut self, id: ExprId, mut base: ExprId) -> Option<u32> {
+    pub(super) fn scalar_field(&mut self, id: ExprId, mut base: ExprId, value_read: bool) -> Option<u32> {
         if !matches!(self.c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
             || !matches!(self.c.types.get(self.c.ty_of(id)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
         { return None; }
+        // A Boolean read may skip an owning local, but never an intermediate move field.
+        let mut owning_read = self.cfg.cutover && value_read && self.c.ty_of(id) == self.c.types.bool_;
         let mut depth = self.depth;
-        loop {
+        let owning = loop {
             let ty = self.c.ty_of(base);
             if depth >= 512 || !matches!(self.c.types.get(ty), Ty::Struct(_)) { return None; }
             match (self.expr(base), self.c.expr_res.get(&base)) {
-                (Expr::Field { base: parent, .. }, Some(ExprRes::FieldAccess(..))) => base = *parent,
-                (Expr::Ident(_), Some(ExprRes::Local(_))) if !self.facts.moves(ty) => break,
+                (Expr::Field { base: parent, .. }, Some(ExprRes::FieldAccess(..))) => {
+                    owning_read = owning_read && !self.facts.moves(ty);
+                    base = *parent;
+                }
+                (Expr::Ident(_), Some(ExprRes::Local(_))) => break self.facts.moves(ty),
                 _ => return None,
             }
             depth += 1;
-        }
+        };
+        if owning && !owning_read { return None; }
         let p = self.place(id);
+        if owning && (self.borrowed_payload(p) != 0 || saturated_path(solve::place_key(&self.cfg, p))) { return None; }
         if self.cfg.places.get(p as usize)?.root_kind != SC_ROOT_LOCAL { return None; }
         self.cfg.expr_seen |= 1 << expr_kind(self.expr(base));
         Some(p)
+    }
+
+    // A copied scalar ends its own inline owner. An indirect field still needs the storage.
+    pub(super) fn finish_scalar_field(&mut self, id: ExprId) {
+        let n = self.temp_drops.len();
+        if !self.cfg.cutover || n <= self.temp_base || self.closed()
+            || !matches!(self.c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+            || !self.scalar_test(self.c.types.unwrap_opts(self.c.ty_of(id))) { return; }
+        let mut root = id;
+        while let Expr::Field { base, .. } = *self.expr(root)
+            && matches!(self.c.expr_res.get(&root), Some(ExprRes::FieldAccess(..)))
+            && matches!(self.c.types.get(self.c.ty_of(base)), Ty::Struct(_)) { root = base; }
+        if self.temp_drops[n - 1].0 == root {
+            self.pending_drops(self.span(id), SC_NO, n - 1);
+            self.temp_drops.pop();
+        }
     }
 
     pub(super) fn local_take(&self, place: u32) -> u8 {

@@ -116,7 +116,7 @@ impl<'a> Walker<'a> {
         // Clean up the body on both back edges. Keep the item until its post-check.
         let cont = if paired { self.cfg.new_block() } else { head };
         let cont_locals = if paired { self.locals.len() } else { mark.locals };
-        self.loops.push(LoopMark { brk: done, cont, mark, cont_locals });
+        self.loops.push(LoopMark { brk: done, cont, mark, cont_locals, temp_mark: self.temp_drops.len() });
         if paired { self.invariants(invs); }
         self.stmts(body);
         if paired {
@@ -133,7 +133,9 @@ impl<'a> Walker<'a> {
     pub(super) fn jump_loop(&mut self, id: StmtId, brk: bool) {
         let Some(lp) = self.loops.last().copied() else { self.cfg.failed = true; return };
         let mark = if brk { lp.mark } else { Mark { locals: lp.cont_locals, ..lp.mark } };
-        self.cleanup(mark, None, self.stmt_ref(id).1, SC_NO, true);
+        let span = self.stmt_ref(id).1;
+        if self.cfg.cutover { self.pending_drops(span, SC_NO, lp.temp_mark); }
+        self.cleanup(mark, None, span, SC_NO, true);
         let target = if brk { lp.brk } else { lp.cont };
         self.stmt_op(id, jump(target, target));
     }

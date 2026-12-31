@@ -132,13 +132,13 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         let module = &c.program.modules[sig.module];
         let grp = group(&module.name);
         report.fns_total += 1;
-        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums));
+        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums), false);
         if cfg.failed {
             report.fns_failed += 1;
             report.ok = false;
             continue;
         }
-        let replay = Walker::function(c, sm, &facts, sig, body, Some(&sums));
+        let replay = Walker::function(c, sm, &facts, sig, body, Some(&sums), false);
         let same = !cfg.failed
             && !replay.failed
             && cfg_digest(&cfg) == cfg_digest(&replay)
@@ -192,13 +192,13 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
     }
     for (gi, _) in globals {
         report.globals_total += 1;
-        let cfg = lower_global(c, sm, &facts, gi);
+        let cfg = lower_global(c, sm, &facts, gi, false);
         if cfg.failed {
             report.globals_failed += 1;
             report.ok = false;
             continue;
         }
-        let replay = lower_global(c, sm, &facts, gi);
+        let replay = lower_global(c, sm, &facts, gi, false);
         if replay.failed || cfg_digest(&cfg) != cfg_digest(&replay) || cfg.blocks.len() != replay.blocks.len() {
             report.ok = false;
             report.replay_ok = false;

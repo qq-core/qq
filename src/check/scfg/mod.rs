@@ -123,7 +123,7 @@ impl Facts {
 struct Mark { defers: usize, locals: usize, bindings: usize }
 
 #[derive(Clone, Copy)]
-struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize }
+struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize, temp_mark: usize }
 
 struct Local { place: u32, ty: TyId, stmt: StmtId, managed: bool }
 struct Defer<'a> { stmt: StmtId, start: usize, locals: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }
@@ -155,10 +155,12 @@ impl<'a> Walker<'a> {
     fn span(&self, id: ExprId) -> Span { self.c.program.arena.get_expr(id).1 }
     fn stmt_ref(&self, id: StmtId) -> (&'a Stmt, Span) { self.c.program.arena.get_stmt(id) }
     fn closed(&self) -> bool { self.cfg.failed || self.cfg.blocks[self.block as usize].closed }
+    fn operand_exited(&self) -> bool { self.cfg.cutover && self.closed() }
     fn mark(&self) -> Mark {
         Mark { defers: self.defers.len(), locals: self.locals.len(), bindings: self.bindings.len() }
     }
     fn record(&mut self, origin: Option<ExprId>, span: Span, mut op: ScfgOp) {
+        if self.operand_exited() { return; }
         if self.cfg.ops.len() >= SC_MAX_OPS { self.cfg.failed = true; return; }
         let (line, col) = self.sm.get(span.file).line_byte_col(span.start);
         op.block = self.block;
@@ -350,17 +352,19 @@ impl<'a> Walker<'a> {
         matches!(*self.c.types.get(ty), Ty::Struct(s) if is_uninit_struct(&self.c.types, &self.c.program.modules, s))
     }
     fn add_temp_drop(&mut self, id: ExprId, dst: u32) {
-        if dst != SC_NO && self.facts.owns(self.c.ty_of(id)) { self.temp_drops.push((id, dst)); }
+        if dst != SC_NO && !self.operand_exited() && self.facts.owns(self.c.ty_of(id)) { self.temp_drops.push((id, dst)); }
     }
     fn consume_temp(&mut self, val: u32) {
         if let Some(i) = self.temp_drops.iter().rposition(|&(_, p)| p == val) { self.temp_drops.swap_remove(i); }
     }
     fn flush(&mut self, span: Span, keep: u32) {
-        self.pending_drops(span, keep);
+        self.pending_drops(span, keep, self.temp_base);
         self.temp_drops.truncate(self.temp_base);
     }
-    fn pending_drops(&mut self, span: Span, keep: u32) {
-        for i in (self.temp_base..self.temp_drops.len()).rev() {
+    // Emit only the suffix crossed by this edge. Sibling paths retain the pending entries.
+    fn pending_drops(&mut self, span: Span, keep: u32, first: usize) {
+        let first = if self.cfg.cutover { first } else { self.temp_base };
+        for i in (first..self.temp_drops.len()).rev() {
             let (expr, p) = self.temp_drops[i];
             if p != keep { self.point(None, span, op(SC_DROP).sub(2).data(SC_NO, SC_NO, p).aux(expr.0).targets(self.c.ty_of(expr).0, 0)); }
         }
@@ -389,7 +393,7 @@ impl Walker<'_> {
 }
 
 pub(super) fn lower_fn(c: &Checked, sm: &SourceMap, facts: &Facts, sig: &FnSig, body: &[StmtId]) -> Scfg {
-    Walker::function(c, sm, facts, sig, body, None)
+    Walker::function(c, sm, facts, sig, body, None, false)
 }
 
 pub(super) fn reserved_call_message() -> &'static str { solve::diag_msg(solve::DIAG_RESERVED_CALL) }

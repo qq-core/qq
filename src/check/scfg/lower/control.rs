@@ -139,7 +139,7 @@ impl<'a> Walker<'a> {
 
     // A cast of a named condition still transfers only on the binding arm.
     pub(super) fn binding_value(&mut self, id: ExprId, bind: bool) -> Lowered {
-        self.lower(id, bind && !matches!(self.expr(id), Expr::Cast { .. }), false, false)
+        self.lower(id, bind && !matches!(self.expr(id), Expr::Cast { .. }), false, Read::Value)
     }
 
     // Identity casts preserve the place that supplies a payload or receiver.
@@ -225,7 +225,7 @@ impl<'a> Walker<'a> {
     // temporary call receiver. The failed operand never produced an owner.
     pub(super) fn failed_operand(&mut self, block: u32, id: ExprId, failed: u32) {
         self.block = block;
-        self.pending_drops(self.span(id), failed);
+        self.pending_drops(self.span(id), failed, 0);
         self.cleanup(Mark::default(), Some(id), self.span(id), SC_NO, true);
     }
 
@@ -294,6 +294,7 @@ impl<'a> Walker<'a> {
         let (input @ MatchInput { source, value: val, .. }, scrut_truth) = if let Dispatch::Catch(value) = dispatch {
             (MatchInput { source: value, value, temporary: false, projection: None }, None)
         } else { self.match_input(scrut, arms.len() != 0) };
+        if self.operand_exited() { return; }
         let join = self.cfg.new_block();
         let mut can_probe = true;
         while let Some((body, binding)) = arms.next() {
@@ -341,7 +342,7 @@ impl<'a> Walker<'a> {
             let value = self.expr_value(base);
             let source = self.source_place(base, value);
             let usage = self.projection_use(base, source, false);
-            let projection = if usage == 0 { None }
+            let projection = if usage == 0 || self.operand_exited() { None }
                 else if self.cfg.ops.last().is_some_and(|op| op.kind == SC_COPY && op.origin_expr == base.0 && op.dst == value) {
                     Some((self.cfg.ops.len() - 1, usage))
                 } else { self.cfg.failed = true; None };

@@ -281,6 +281,7 @@ pub struct Scfg {
     pub fn_id: u32,
     pub global_id: u32,
     pub is_global: bool,
+    pub cutover: bool,
     pub entry: u32,
     pub ops: Vec<ScfgOp>,
     pub blocks: Vec<ScfgBlock>,

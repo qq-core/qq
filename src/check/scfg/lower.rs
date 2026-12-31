@@ -12,6 +12,9 @@ mod loops;
 #[derive(Clone, Copy)]
 struct Tail { dst: u32, origin: Option<ExprId>, take: bool, returning: bool }
 
+#[derive(Clone, Copy)]
+enum Read { Value, Callback, Address }
+
 enum ArmBinding<'a> {
     Match(&'a Pattern, Span),
     Catch(ExprId, usize, &'a CatchArm),
@@ -23,17 +26,17 @@ impl<'a> Walker<'a> {
     pub(super) fn input(&mut self, id: ExprId, take: bool) -> u32 { self.value(id, take, false, false) }
 
     fn value(&mut self, id: ExprId, take: bool, returning: bool, callback: bool) -> u32 {
-        self.lower(id, take, returning, callback).place
+        self.lower(id, take, returning, if callback { Read::Callback } else { Read::Value }).place
     }
 
-    fn lower(&mut self, id: ExprId, take: bool, returning: bool, callback: bool) -> Lowered {
+    fn lower(&mut self, id: ExprId, take: bool, returning: bool, read: Read) -> Lowered {
         if self.cfg.failed || self.depth >= 512 { self.cfg.failed = true; return Lowered::unknown(SC_NO); }
         self.depth += 1;
         let e = self.expr(id);
         self.cfg.expr_seen |= 1 << expr_kind(e);
         let dst = self.temp();
-        let take = take || (callback && self.computed_receiver(id));
-        let val = self.eval(id, e, dst, take, returning, callback);
+        let take = take || (matches!(read, Read::Callback) && self.computed_receiver(id));
+        let val = self.eval(id, e, dst, take, returning, read);
         if matches!(e, Expr::StructLit { .. } | Expr::ArrayLit(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. }
             | Expr::Catch { .. } | Expr::Try(_) | Expr::Coalesce { .. }) {
             self.add_temp_drop(id, val.place);
@@ -42,8 +45,10 @@ impl<'a> Walker<'a> {
         val
     }
 
-    fn eval(&mut self, id: ExprId, e: &'a Expr, dst: u32, take: bool, returning: bool, callback: bool) -> Lowered {
+    fn eval(&mut self, id: ExprId, e: &'a Expr, dst: u32, take: bool, returning: bool, read: Read) -> Lowered {
         let mut truth = None;
+        let mut copied_field = false;
+        let callback = matches!(read, Read::Callback);
         let out = Tail { dst, origin: Some(id), take, returning };
         let assign = op(SC_ASSIGN).data(dst, SC_NO, SC_NO);
         let mut operation = match *e {
@@ -60,8 +65,10 @@ impl<'a> Walker<'a> {
             Expr::Unary { inner, .. } | Expr::Deref(inner) | Expr::Field { base: inner, .. }
             | Expr::GenericRef { base: inner, .. } => {
                 let recv = matches!(e, Expr::Field { .. }) && (callback || self.callback_field(id));
-                let selected = if matches!(e, Expr::Field { .. }) { self.scalar_field(id, inner) } else { None };
-                let a = selected.map_or_else(|| self.lower(inner, false, false, recv), Lowered::unknown);
+                let selected = if matches!(e, Expr::Field { .. }) { self.scalar_field(id, inner, true) } else { None };
+                let inner_read = if recv { Read::Callback } else { Read::Value };
+                let a = selected.map_or_else(|| self.lower(inner, false, false, inner_read), Lowered::unknown);
+                copied_field = matches!(e, Expr::Field { .. }) && !matches!(read, Read::Address) && selected.is_none();
                 if matches!(e, Expr::Unary { op: UnOp::Not, .. }) { truth = a.truth.map(|v| !v); }
                 let p = selected.unwrap_or_else(|| if matches!(e, Expr::Deref(_) | Expr::Field { .. }) { self.place(id) } else { SC_NO });
                 op(SC_COPY).sub(self.scalar(id)).data(dst, a.place, p)
@@ -73,11 +80,15 @@ impl<'a> Walker<'a> {
                 assign.sub(bin_code(bin)).data(dst, a, b)
             }
             Expr::ChainedCmp { ref vals, ref ops } => {
+                if let Some((&head, rest)) = vals.split_first() && self.scalar_comparisons(head, rest) {
+                    return self.comparisons(id, dst, head, rest, Some(ops));
+                }
                 let mut last = SC_NO;
                 for &x in vals { last = self.expr_value(x); }
                 assign.data(dst, last, SC_NO).targets(ops.len() as u32, 0)
             }
             Expr::InList { val, ref items } => {
+                if self.scalar_comparisons(val, items) { return self.comparisons(id, dst, val, items, None); }
                 let a = self.expr_value(val);
                 let mut b = SC_NO;
                 for &x in items { b = self.expr_value(x); }
@@ -95,12 +106,15 @@ impl<'a> Walker<'a> {
                 op(SC_BORROW).data(dst, a, self.bind_temp(base, a)).aux(start.map_or(SC_NO, |x| x.0))
                     .targets(end.map_or(SC_NO, |x| x.0), 0).flag(true)
             }
-            Expr::AddrOf(inner) | Expr::Cast { inner, .. } => {
-                let borrow = matches!(e, Expr::AddrOf(_)) || self.view_target(inner, self.c.ty_of(id));
+            Expr::AddrOf(inner) => {
+                let a = self.lower(inner, false, false, Read::Address).place;
+                op(SC_BORROW).data(dst, a, self.address_place(inner, a, 0)).flag(true)
+            }
+            Expr::Cast { inner, .. } => {
+                let borrow = self.view_target(inner, self.c.ty_of(id));
                 let a = self.operand(inner, take && !borrow, returning);
                 if borrow {
-                    let p = if matches!(e, Expr::AddrOf(_)) { self.address_place(inner, a, 0) } else { self.bind_temp(inner, a) };
-                    op(SC_BORROW).data(dst, a, p).flag(true)
+                    op(SC_BORROW).data(dst, a, self.bind_temp(inner, a)).flag(true)
                 } else {
                     if take && returning {
                         self.transfer_return_cast(id, inner, a, dst);
@@ -145,6 +159,7 @@ impl<'a> Walker<'a> {
             }
             Expr::Try(inner) | Expr::Coalesce { lhs: inner, .. } => {
                 let a = self.operand(inner, take, false);
+                if self.operand_exited() { return Lowered::unknown(SC_NO); }
                 let yes = self.cfg.new_block();
                 let no = self.cfg.new_block();
                 let join = self.cfg.new_block();
@@ -178,7 +193,7 @@ impl<'a> Walker<'a> {
             Expr::FStr(ref parts) => {
                 for part in parts { if let FPart::Expr(x, _) = part { self.expr_value(*x); } }
                 // Formatting materializes an owning buffer even when the call consumes a read-only view.
-                self.temp_drops.push((id, dst));
+                if !self.operand_exited() { self.temp_drops.push((id, dst)); }
                 // Interpolations are evaluated above and do not occupy call operand slots.
                 op(SC_CALL).data(dst, SC_NO, SC_NO).flag(true)
             }
@@ -187,6 +202,7 @@ impl<'a> Walker<'a> {
             operation.flags = self.projection_use(id, operation.place, returning);
         }
         self.expr_op(id, operation);
+        if copied_field { self.finish_scalar_field(id); }
         if matches!(e, Expr::Ident(_) | Expr::Field { .. } | Expr::GenericRef { .. })
             && matches!(self.c.expr_res.get(&id), Some(ExprRes::FnVal(_)))
         {
@@ -273,6 +289,7 @@ impl<'a> Walker<'a> {
 
     fn if_else(&mut self, origin: ExprId, parts: IfParts<'a>, output: Option<Tail>) {
         let cond = self.optional_value(parts.cond, parts.cond_bind.is_some());
+        if self.operand_exited() { return; }
         let yes = self.cfg.new_block();
         let mut no = self.cfg.new_block();
         let join = self.cfg.new_block();
@@ -320,7 +337,8 @@ impl<'a> Walker<'a> {
             } else if matches!(self.expr(e), Expr::Ident(_)) { skip = self.place(e); }
         }
         let span = sid.map_or(self.source_span, |s| self.stmt_ref(s).1);
-        self.flush(span, v);
+        self.pending_drops(span, v, 0);
+        self.temp_drops.truncate(self.temp_base);
         self.cleanup(Mark::default(), None, span, skip, sid.is_some());
         let ret = op(SC_EXIT).sub(SC_RETURN).data(SC_NO, v, SC_NO).flag(failed);
         if let Some(id) = sid { self.stmt_op(id, ret); }

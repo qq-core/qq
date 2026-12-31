@@ -288,7 +288,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
     let mut bodies = rep.count_declarations(c, sm);
     // Global initializers can seed the captured inputs of a function body.
     for (gi, global) in c.globals.iter().enumerate() {
-        let cfg = lower_global(c, sm, &facts, gi);
+        let cfg = lower_global(c, sm, &facts, gi, true);
         if cfg.failed {
             rep.globals_failed += 1;
             diags.error("E122", global.span, format!("Safety CFG lowering failed for global '{}'", global.name));
@@ -314,7 +314,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             continue;
         }
         rep.fns_eligible += 1;
-        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums));
+        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums), true);
         if cfg.failed {
             rep.fns_failed += 1;
             diags.error("E122", sig.span, format!("Safety CFG lowering failed for '{}'", sig.display_name(&c.types)));

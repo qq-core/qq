@@ -25,11 +25,16 @@ impl Lowered {
     }
 }
 
+fn logical_truth(left: Option<bool>, right: Option<bool>, on: bool) -> Option<bool> {
+    if left == Some(on) || right == Some(!on) { right } else { left }
+}
+
 impl Walker<'_> {
     pub(in crate::check::scfg::lower) fn logical(
         &mut self, id: ExprId, dst: u32, bin: BinOp, lhs: ExprId, rhs: ExprId,
     ) -> Lowered {
         let a = self.condition(lhs);
+        if self.operand_exited() { return a; }
         let rhs_block = self.cfg.new_block();
         let join = self.cfg.new_block();
         let on = bin == BinOp::LogAnd;
@@ -40,7 +45,7 @@ impl Walker<'_> {
         self.block = join;
         self.expr_op(id, op(SC_ASSIGN).sub(bin_code(bin)).data(dst, a.place, b.place));
         // A decisive RHS fixes the result even when the LHS can skip it.
-        let truth = if a.truth == Some(on) || b.truth == Some(!on) { b.truth } else { a.truth };
+        let truth = logical_truth(a.truth, b.truth, on);
         Lowered { place: dst, truth }
     }
 
@@ -56,7 +61,7 @@ impl Walker<'_> {
         if self.block != join { self.expr_goto(join, origin); }
     }
 
-    pub(super) fn scalar_test(&self, ty: TyId) -> bool {
+    pub(in crate::check::scfg::lower) fn scalar_test(&self, ty: TyId) -> bool {
         matches!(self.c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
     }
 
@@ -65,11 +70,78 @@ impl Walker<'_> {
     pub(in crate::check::scfg::lower) fn condition(&mut self, id: ExprId) -> Lowered {
         let mark = self.temp_drops.len();
         let value = self.test_value(id);
+        self.finish_condition(id, mark);
+        value
+    }
+
+    fn finish_condition(&mut self, id: ExprId, mark: usize) {
         if self.temp_drops.len() > mark && self.scalar_test(self.c.ty_of(id)) {
             let base = std::mem::replace(&mut self.temp_base, mark);
             self.flush(self.span(id), SC_NO);
             self.temp_base = base;
         }
-        value
+    }
+
+    pub(in crate::check::scfg::lower) fn scalar_comparisons(&self, head: ExprId, items: &[ExprId]) -> bool {
+        self.cfg.cutover && !items.is_empty() && self.scalar_test(self.c.ty_of(head))
+            && items.iter().all(|&id| self.scalar_test(self.c.ty_of(id)))
+    }
+
+    // Plain unsigned reads preserve the range facts of a linear chain.
+    fn plain_operand(&self, id: ExprId) -> bool {
+        if self.c.ty_of(id) != self.c.types.u64_ { return false; }
+        match (self.expr(id), self.c.expr_res.get(&id)) {
+            (Expr::Int(_), None) | (Expr::Ident(_), Some(ExprRes::Local(_) | ExprRes::Const(_))) => true,
+            (Expr::Field { base, .. }, Some(ExprRes::SliceLen)) => matches!(self.expr(*base), Expr::Ident(_))
+                && matches!(self.c.expr_res.get(base), Some(ExprRes::Local(_)))
+                && self.c.types.is_slice_like(self.c.ty_of(*base)),
+            _ => false,
+        }
+    }
+
+    fn comparison_operand(&mut self, id: ExprId, skipped: bool) {
+        let mark = self.temp_drops.len();
+        self.expr_value(id);
+        if skipped || self.closed() { self.temp_drops.truncate(mark); }
+        else { self.finish_condition(id, mark); }
+    }
+
+    // A chain stops on the first false comparison. Membership stops on the first match.
+    pub(in crate::check::scfg::lower) fn comparisons(
+        &mut self, id: ExprId, dst: u32, head: ExprId, items: &[ExprId], ops: Option<&[BinOp]>,
+    ) -> Lowered {
+        let chain = ops.is_some();
+        let linear = chain && self.plain_operand(head) && items.iter().all(|&e| self.plain_operand(e));
+        self.comparison_operand(head, false);
+        let mut lhs = head;
+        let mut truth = Some(chain);
+        let mut join = None;
+        let mut skipped = None;
+        let mut stopped = None;
+        for (i, &rhs) in items.iter().enumerate() {
+            if self.cfg.failed { return Lowered::unknown(SC_NO); }
+            if self.closed() {
+                if skipped.is_none() { stopped = Some(self.block); }
+                let dead = self.cfg.new_block();
+                skipped = skipped.or(self.enter_arm(dead));
+            }
+            self.comparison_operand(rhs, skipped.is_some());
+            let cmp = ops.map_or(BinOp::Eq, |ops| ops[i]);
+            let known = self.guard_comparison(lhs, cmp, rhs, true);
+            truth = logical_truth(truth, known, chain);
+            if chain { lhs = rhs; }
+            if self.closed() || skipped.is_some() || i + 1 == items.len()
+                || known == Some(chain) || (linear && known.is_none()) { continue; }
+            let end = *join.get_or_insert_with(|| self.cfg.new_block());
+            let next = self.cfg.new_block();
+            let advance = if known.is_some() { end } else { next };
+            self.expr_op(id, if chain { jump(advance, end) } else { jump(end, advance) }.aux(SC_NO));
+            skipped = self.enter_arm(next);
+        }
+        if let Some(mark) = skipped { self.temp_drops.truncate(mark); }
+        else if let Some(end) = join { self.expr_goto(end, id); }
+        if let Some(block) = join.or(stopped) { self.block = block; }
+        self.expr_op(id, op(SC_ASSIGN).data(dst, SC_NO, SC_NO));
+        Lowered { place: dst, truth }
     }
 }

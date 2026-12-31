@@ -14,8 +14,9 @@ impl<'a> Walker<'a> {
 
     // Cleanup planning runs before summaries. The solver can also pin deferred helper arguments.
     pub(super) fn function(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: &'a FnSig,
-            body: &'a [StmtId], sum: Option<&'a summary::Summary>) -> Scfg {
+            body: &'a [StmtId], sum: Option<&'a summary::Summary>, cutover: bool) -> Scfg {
         let mut w = Self::new(c, sm, facts, Some(sig), sig.span, sig.ret, Scfg::new(sig.id.0));
+        w.cfg.cutover = cutover;
         w.defer_sum = sum;
         if let Some(&ty) = c.drops.helpers.get(&sig.id) { w.cleanup_body(ty); }
         else { w.body(body); }
@@ -27,10 +28,11 @@ impl<'a> Walker<'a> {
     }
 }
 
-pub(super) fn lower_global(c: &Checked, sm: &SourceMap, facts: &Facts, gi: usize) -> Scfg {
+pub(super) fn lower_global(c: &Checked, sm: &SourceMap, facts: &Facts, gi: usize, cutover: bool) -> Scfg {
     let g = &c.globals[gi];
     let mut cfg = Scfg::new(SC_NO);
     cfg.is_global = true;
+    cfg.cutover = cutover;
     cfg.global_id = g.id.0;
     let mut w = Walker::new(c, sm, facts, None, g.span, g.ty, cfg);
     if facts.send(g.ty) { w.point(None, g.span, op(SC_CHECK_SEND).sub(2).aux(g.ty.0)); }
@@ -85,7 +87,7 @@ mod tests {
             let module = crate::parser::parse_module("globals".into(), file, &tokens, &mut arena, &mut diags);
             let c = crate::check::check(Program { arena, modules: vec![module] }, &sm, &mut diags);
             let facts = Facts::new(&c);
-            let cfg = lower_global(&c, &sm, &facts, 0);
+            let cfg = lower_global(&c, &sm, &facts, 0, false);
             assert!(!cfg.failed);
             assert!(cfg.function(&c).is_none());
             assert_eq!(cfg.global_id, 0);
