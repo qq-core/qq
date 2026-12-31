@@ -19,6 +19,8 @@ PROBE = 'probe() uint uses alloc:\n dst=Saved{""}\n'
 READ = " dst.value.len\n"
 TEMP = 'str.buf_from("x")'
 HINT = "cannot keep a view of a temporary owner (bind the owner first)"
+CLOSED_HELP = ("save the data before the change or rebuild the view from a live owner. "
+               "Copying the view keeps the same borrow")
 CUTOVER = "--safety-cfg-cutover"
 SHADOW = "--safety-cfg-shadow"
 
@@ -90,7 +92,7 @@ def require(condition, context):
         raise AssertionError(context)
 
 
-def check(pair, path, flags, mode=CUTOVER):
+def check(pair, path, flags, mode=CUTOVER, help_text=None):
     results = [subprocess.run([binary, "check", "--no-cache", *([mode] if mode else []), *flags, path.name],
                               cwd=path.parent, env={**os.environ, "QQ_STD": str(ROOT / "std")},
                               capture_output=True, timeout=30) for binary in pair]
@@ -117,6 +119,11 @@ def check(pair, path, flags, mode=CUTOVER):
         require((a.stdout, a.stderr) == (b.stdout, b.stderr), (path, flags, a, b))
     else:
         require(diagnostic_lines(a) == diagnostic_lines(b), (path, a, b))
+        if help_text is not None:
+            for result in results:
+                lines = (result.stdout + result.stderr).decode().splitlines()
+                require([line for line in lines if line.startswith("help: ")] == ["help: " + help_text],
+                        (path, lines))
     return a
 
 
@@ -154,7 +161,7 @@ def main():
                             for line, col, arg_line, arg_col in sites]
                 if owner_line is not None:
                     expected.append(dict(level="error", code="E130", **location(path, 12, 2),
-                                         msg="use of view after owner was closed",
+                                         msg="use of view after owner was closed", help=CLOSED_HELP,
                                          binding=location(path, owner_line, 14),
                                          mutation=location(path, owner_line + 1, 3),
                                          timeline=[dict(kind=kind, **location(path, line, col))
@@ -170,13 +177,13 @@ def main():
             require((shadow.returncode, legacy) == (ordinary.returncode, default), (name, legacy, default))
             projected = [dict(level="error", code=row["code"], **row["primary"], msg=row["msg"],
                               binding=row["origin"], mutation=row["invalidation"]) for row in findings]
-            # Shadow findings carry the location fields. Check the full cutover timeline above.
-            error_sites = [{k: v for k, v in row.items() if k != "timeline"} for row in errors]
+            # Shadow findings carry locations. The full comparison above checks the timeline and help.
+            error_sites = [{k: v for k, v in row.items() if k not in ("timeline", "help")} for row in errors]
             require(projected == error_sites, (name, projected, error_sites))
             if owner_line is not None or name in (
                     "nested", "chained", "chained_two_owners", "chained_multi_arg_read", "branch_argument"):
                 for flags in ([], ["--compact"]):
-                    result = check(pair, path, flags)
+                    result = check(pair, path, flags, help_text=CLOSED_HELP if owner_line is not None else None)
                     output = (result.stdout + result.stderr).decode()
                     require(result.returncode == 1 and output.count("E122") == len(sites), (flags, output))
                     if owner_line is not None:
