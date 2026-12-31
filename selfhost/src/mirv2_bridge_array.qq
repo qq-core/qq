@@ -6,7 +6,7 @@ import mir2/types
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,scalar
 import mirv2_bridge_logic
-import mir2/signatures: VIEW_SHARED
+import mir2/signatures: VIEW_SHARED,VIEW_MUTABLE,MUTABLE
 
 pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
  src=b.m.code[base]
@@ -14,7 +14,7 @@ pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses a
   d=b.m.views[src.x]
   return b.m.place(ir.PLACE_INDEX,ir.Place{root=d.root ty=element =base item=index formal=d.formal read_only=d.read_only},loc)
  p=b.m.places[src.x]
- b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index},loc)
+ b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index formal=p.formal read_only=p.read_only},loc)
 
 pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  sm=b.sm
@@ -60,10 +60,10 @@ pkg formal(b *Builder,eid uint) ?uint uses alloc:
 pkg view_length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
 
-// A formal retains its parameter expression. An array retains the first
-// materialized place, even when a later index transfers control.
-pkg base(b *Builder,origin,home uint,input bool) ?uint uses alloc:
- if input: formal(b,origin) else: mirv2_bridge_record.replay(b,origin,home,persistent=true)
+// Only a slice parameter has no saved place. An array projected from a
+// borrowed record retains the same index slots as a local array.
+pkg base(b *Builder,origin,home uint) ?uint uses alloc:
+ if home==NO: formal(b,origin) else: mirv2_bridge_record.replay(b,origin,home,persistent=true)
 
 // A range carries its absolute endpoints in addition to the block-local view.
 // These are absent for an entire formal, which can be rebuilt in any block.
@@ -71,7 +71,7 @@ pkg struct ViewAt: id,origin,lo,hi,home uint
 
 _whole(b *Builder,eid uint) ?ViewAt uses alloc:
  id=formal(b,eid) else: return none
- ViewAt{=id origin=eid lo=NO hi=NO}
+ ViewAt{=id origin=eid lo=NO hi=NO home=NO}
 
 pkg struct LocalView: lid,block,lo,hi uint,view ViewAt
 
@@ -85,9 +85,11 @@ _find_local(b *Builder,eid uint) ?uint:
 _replay(b *Builder,view ViewAt,lo,hi uint,write bool) ?ViewAt uses alloc mem:
  inst=b.m.code[view.id]
  d=b.m.views[inst.x]
- d.base=base(b,view.origin,view.home,d.formal) else: return none
+ d.base=base(b,view.origin,view.home) else: return none
  // A cached view can change access without changing an earlier projection.
- if write&&d.formal&&b.m.views[b.m.code[d.base].x].read_only: return none
+ if write&&d.formal:
+  mode=if view.home==NO: VIEW_MUTABLE else: MUTABLE
+  if b.declarations.param_modes[b.formals.first+d.root]!=mode: return none
  d.read_only=!write
  d.lo=lo
  d.hi=hi
@@ -173,8 +175,9 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false,write bool=
    hi=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=current.lo y=hi =loc})
   return ViewAt{=id origin=current.origin =lo =hi home=current.home}
  base=mirv2_bridge_record.replay(b,origin,home,persistent=true) else: return none
- root=b.m.places[b.m.code[base].x].root
- id=b.m.view(ir.VIEW_RANGE,ir.View{=root =element =base =lo =hi read_only=!write},site)
+ p=b.m.places[b.m.code[base].x]
+ if write&&p.formal&&b.declarations.param_modes[b.formals.first+p.root]!=MUTABLE: return none
+ id=b.m.view(ir.VIEW_RANGE,ir.View{root=p.root formal=p.formal =element =base =lo =hi read_only=!write},site)
  ViewAt{=id =origin =lo =hi =home}
 
 pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:

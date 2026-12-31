@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
+import mir2/storage: Storage
 import mir2/signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
@@ -16,8 +17,15 @@ pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
  if drop_plan.fn_has_drops(sm,fid)&&(!owners||!mirv2_bridge_static_close.eligible(sm,fid)): return false
  !test_hooks.is_thread(&f)
 
+pkg parameter(sm *Sema,source uint,layouts ?*Storage) (uint,byte):
+ if sm.is_ptr(source):
+  mode=if sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
+  return (mirv2_bridge_record.pointee(sm,layouts,source),mode)
+ if sm.is_slice_like(source): return (scalar(sm.elem_ty(source)) as uint,view_mode(sm,source))
+ (scalar(source) as uint,signatures.BY_VALUE)
+
 pkg declare(sm *Sema,live const []bool,globals const []bool=[],
- owners bool=false) signatures.Signatures uses alloc:
+ owners bool=false,records ?*Storage=none) signatures.Signatures uses alloc:
  table=signatures.new(sm.fns.len,global_count=globals.len)
  for id,needed in globals:
   if needed&&id<sm.globals.len: _=table.define_global(id,scalar(sm.globals[id].ty))
@@ -32,14 +40,9 @@ pkg declare(sm *Sema,live const []bool,globals const []bool=[],
   params.clear()
   modes.clear()
   for i in 0..f.par_n:
-   source=sm.fparams[f.par_s+i].ty
-   pointer=sm.is_ptr(source)
-   view=sm.is_slice_like(source)
-   ty=scalar(if pointer||view: sm.elem_ty(source) else: source)
+   ty,mode=parameter(sm,sm.fparams[f.par_s+i].ty,records)
    if ty==types.VOID: break
    params.push(ty)
-   mode=if view: view_mode(sm,source) elif !pointer: signatures.BY_VALUE
-   elif sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
    modes.push(mode)
   if params.len==f.par_n: _=table.define_borrows(fid,params[..],modes[..],ret,fallible=f.fallible)
  table

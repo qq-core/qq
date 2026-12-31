@@ -1,0 +1,226 @@
+import chk
+import mir2/verify_order: Orders
+import ast
+import mir2/ir
+import mir2/signatures: MUTABLE,SHARED
+import mir2/storage: Storage,AGGREGATE_BASE
+import mir2/types
+import mir2/verify
+
+test "MirV2 replays nested record borrows and saved array ranges across bodies":
+ src=r"struct Pair: left,right uint
+struct Same: left,right uint
+struct Row: p Pair,other Same,items uint[4]
+read(p const *Pair) uint: p.left+p.right
+mutate(l,r *uint) { *l+=2; *r+=3 }
+forward(n uint,row *Row) uint:
+ mutate(&row.p.left,&row.p.right)
+ row.items[n]+=read(&row.p)
+ row.items[n]
+tail(row const *Row,flag bool) uint:
+ v=row.items[1..]
+ x=0 as uint
+ if flag: x=v[0]
+ for i in v: x+=i
+ x
+main() int:
+ row=Row{p=Pair{left=2 right=3} items=[0,1,2,3]}
+ if forward(1,&row)!=11: return 1
+ if tail(&row,true)!=27: return 2
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="records.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(layouts.array(types.U8,3)!=none)
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ visits=0
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+  visits++
+  name=sm.fns[fid].name
+  first=table.entries[fid].params.first
+  if name=="forward":
+   key=first+1
+   tag=table.param_types[key]
+   left=layouts.field(tag,0) else: 0
+   right=layouts.field(tag,1) else: 0
+   assert(left>=AGGREGATE_BASE&&right>=AGGREGATE_BASE&&left!=right)
+   assert(layouts.field(left,0)==(types.U64 as uint)&&layouts.field(right,0)==(types.U64 as uint))
+   assert(table.param_modes[key]==MUTABLE&&body.calls.len==2)
+   table.param_modes[key]=SHARED
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   use denied=ir.Mir{}
+   assert(!mirv2_bridge.lower_body(&sm,fid,&table,&denied,&layouts))
+   table.param_modes[key]=MUTABLE
+   call=body.calls[0].args
+   other=body.args[call.first+1]
+   body.args[call.first+1]=body.args[call.first]
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   body.args[call.first+1]=other
+   callee=table.entries[body.calls[1].callee].params.first
+   assert(table.param_types[callee]==left)
+   table.param_types[callee]=right
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   use wrong=ir.Mir{}
+   assert(!mirv2_bridge.lower_body(&sm,body.calls[1].callee,&table,&wrong,&layouts))
+   table.param_types[callee]=left
+  elif name=="tail":
+   assert(table.param_modes[first]==SHARED&&body.views.len>0)
+   for v in body.views: assert(v.formal&&v.root==0&&v.read_only)
+   for p in body.places:
+    if p.formal: assert(p.root==0)
+ assert(visits==5)
+
+test "MirV2 declines to expose records with unsupported nested fields":
+ src=r"struct Inner: name str
+struct Row: n uint,inner Inner
+length(row const *Row) uint: row.n
+
+main() int:
+ row=Row{}
+ length(&row) as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="hidden.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ found=false
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="length": continue
+  assert(!table.entries[fid].present)
+  found=true
+ assert(found)
+
+test "MirV2 evaluates a borrowed field index once across a fallible argument":
+ src=r"struct Node: value int
+struct Group: items Node[3]
+idx(n uint) uint: n-1
+inc(p *Node,n int) { p.value+=n }
+choose(ok bool) int!missing:
+ if !ok: fail missing
+ 8
+step(a *Group,n uint,ok bool) int!missing:
+ inc(&a.items[idx(n)],choose(ok)?)
+ a.items[1].value
+forward(a *Group,n uint,ok bool) int!missing: step(a,n,ok)?
+main() int!missing:
+ group=Group{}
+ if forward(&group,2,true)?!=8: return 1
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="split.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ found=false
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+  if sm.fns[fid].name!="step": continue
+  found=true
+  assert(body.calls.len==3&&body.blocks[0].term.kind==ir.INVOKE)
+  assert(sm.fns[body.calls[0].callee].name=="idx")
+  assert(sm.fns[body.calls[1].callee].name=="choose")
+  c=body.calls[2]
+  assert(sm.fns[c.callee].name=="inc")
+  id=body.args[c.args.first]
+  arg=body.code[id]
+  assert(arg.op==ir.PLACE_INDEX)
+  p=body.places[arg.x]
+  assert(p.formal&&p.root==0&&body.code[p.item].op==ir.LOAD)
+  body.places[arg.x].formal=false
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+ assert(found)
+
+test "MirV2 keeps local index proofs when a formal registered the same array type":
+ src=r"struct Row: items int[3]
+struct Other: items int[3]
+ignore(row const *Row) int: 2
+size(row const *Other) int: row.items[0]
+send(a *int,b const *int) int:
+ *a=*b+3
+ *a
+local(i,j uint) int:
+ x int[3]=[4,8,16]
+ if i<j: return send(b=&x[i],a=&x[j])
+ 0
+main() int:
+ r=Row{}
+ s=Other{}
+ local(0,2)+ignore(&r)+size(&s)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="local.qq" =src})
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ use report=scfg_cutover.run(&sm)
+ assert(ctx.errs==0&&report.complete)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ count=0
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="local": continue
+  layouts.begin_body()
+  use body=ir.Mir{}
+  use orders=Orders{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts,&orders))
+  assert(orders.facts.len==1&&orders.steps.len==1)
+  assert(verify.check_body(&body,&table,fid,&layouts,&orders)==none)
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+  count++
+ assert(count==1)
+ other=0 as uint
+ for fid,needed in live.fn_live:
+  if needed&&sm.fns[fid].name=="size": other=table.param_types[table.entries[fid].params.first]
+ assert(other>=AGGREGATE_BASE)
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="ignore": continue
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+  key=table.entries[fid].params.first
+  tag=table.param_types[key]
+  assert(tag!=other&&layouts.field(tag,0)==layouts.field(other,0))
+  table.param_types[key]=other
+  use wrong=ir.Mir{}
+  assert(!mirv2_bridge.lower_body(&sm,fid,&table,&wrong,&layouts))
+  table.param_types[key]=tag
+  table.param_modes[key]=MUTABLE
+  use changed=ir.Mir{}
+  assert(!mirv2_bridge.lower_body(&sm,fid,&table,&changed,&layouts))
+  count++
+ assert(count==2)
+
+test "source layout registration is one to one and excludes recycled local IDs":
+ use layouts=Storage{}
+ a=layouts.record([types.U8]) else: 0
+ b=layouts.record([types.U8]) else: 0
+ unnamed=layouts.array(a,2) else: 0
+ assert(a!=b&&unnamed>=AGGREGATE_BASE)
+ assert(!layouts.register([a,a])&&!layouts.register([a,~0])&&!layouts.register([a,types.U8]))
+ assert(layouts.layout_source(a)==none&&layouts.source_layout(0)==none)
+ assert(layouts.register([b,types.VOID,a])&&!layouts.register([a,b]))
+ assert(layouts.layout_source(b)==0&&layouts.layout_source(a)==2)
+ assert(layouts.source_layout(0)==b&&layouts.source_layout(1)==none&&layouts.source_layout(2)==a)
+ assert(layouts.layout_source(unnamed)==none&&layouts.layout_source(~0)==none&&layouts.source_layout(~0)==none)
+ layouts.begin_body()
+ slot=layouts.record([types.U64]) else: 0
+ assert(layouts.layout_source(slot)==none&&!layouts.register([slot]))
+ layouts.begin_body()
+ assert(layouts.record([a,b])==slot&&layouts.layout_source(slot)==none)
+ assert(layouts.layout_source(b)==0&&layouts.source_layout(2)==a&&layouts.field(slot,1)==b)

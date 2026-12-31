@@ -1,4 +1,4 @@
-/// Lower by-value aggregates whose storage remains within a single body.
+/// Map local aggregates and borrowed record inputs to nominal storage.
 import ast.*
 import tys.*
 import mir2/ir
@@ -7,8 +7,40 @@ import mir2/storage: AGGREGATE_BASE,Storage
 import mirv2_bridge: Builder,NominalStorage
 import mirv2_bridge_expr: scalar,location
 
+// Register shared layouts before declaring the ABI. Each nested type keeps
+// its identity when a local is passed directly or through a field projection.
+pkg prepare(sm *Sema,live const []bool,layouts *Storage) bool uses alloc mem:
+ use tags=vec.zeros<uint>(sm.tys.len)
+ use known=vec.new<NominalStorage>()
+ for fid,needed in live:
+  if !needed||sm.fns[fid].recv!=NO: continue
+  first,count=(sm.fns[fid].par_s,sm.fns[fid].par_n)
+  for i in first..first+count:
+   ptr=sm.fparams[i].ty
+   if !sm.is_ptr(ptr): continue
+   ty=sm.elem_ty(ptr)
+   if ty>=tags.len||sm.tys[ty].kind!=K_STRUCT||tags[ty]!=0: continue
+   tags[ty]=_value(sm,layouts,&known,ty) else: NO
+ for row in known:
+  if row.source>=tags.len: return false
+  tags[row.source]=row.layout
+ for i in 0..tags.len:
+  if tags[i]==NO: tags[i]=0
+ layouts.register(tags[..])
+
+pkg pointee(sm *Sema,layouts ?*Storage,source uint) uint:
+ ty=sm.elem_ty(source)
+ tag=scalar(ty)
+ if tag!=types.VOID: return tag
+ table=layouts else: return types.VOID
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return types.VOID
+ if value=table.source_layout(ty): value else: types.VOID
+
 pkg storage_type(b *Builder,ty uint) ?uint uses alloc mem:
- _value(b.sm,b.layouts,&b.storage_types,ty)
+ tag=_value(b.sm,b.layouts,&b.storage_types,ty) else: return none
+ // A registered array can be local even when it needs no new layout.
+ if tag>=AGGREGATE_BASE&&b.sm.tys[ty].kind==K_ARRAY: b.has_array=true
+ tag
 
 // A standalone element gets its own nominal types, including its nested fields.
 pkg element_type(sm *Sema,layouts *Storage,ty uint) ?uint uses alloc mem:
@@ -19,6 +51,7 @@ _value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint) ?uint uses
  code=scalar(ty)
  if code!=types.VOID: return code as uint
  table=layouts else: return none
+ if tag=table.source_layout(ty): return tag
  if ty>=sm.tys.len: return none
  t=sm.tys[ty]
  if !(t.kind in K_STRUCT,K_ARRAY,K_OPT): return none
@@ -51,7 +84,7 @@ _field(b *Builder,base,ordinal,ty uint,loc ir.SourceLoc) uint uses alloc:
  p=b.m.places[b.m.code[base].x]
  b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root formal=p.formal =ty =base item=ordinal},loc)
 
-// Writes require a local or the cleanup receiver. Reads can also use plain literals.
+// Writes require a local, a mutable borrow or the cleanup receiver.
 pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  if eid==NO||!_plain(b,eid): return none
  ex=b.sm.ctx.exprs[eid]
@@ -79,7 +112,18 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.m.root(slot)
  if ex.kind==EK_INDEX: return mirv2_bridge_array.place(b,eid,read)
- if ex.kind!=EK_FIELD||ei.rk!=RK_FIELD||ei.r3!=0: return none
+ if ex.kind==EK_DEREF&&ty>=AGGREGATE_BASE:
+  if !_plain(b,ex.a): return none
+  return mirv2_bridge_borrow.place(b,ex.a,ty,write=!read)
+ if ex.kind!=EK_FIELD||ei.rk!=RK_FIELD: return none
+ if ei.r3==1:
+  source=b.sm.einfo[ex.a].ty
+  if !_plain(b,ex.a)||!b.sm.is_ptr(source): return none
+  tag=pointee(b.sm,b.layouts,source)
+  if tag<AGGREGATE_BASE: return none
+  root=mirv2_bridge_borrow.place(b,ex.a,tag,write=!read) else: return none
+  return _field(b,root,ei.r2,ty,location(ex.file,ex.line,ex.col))
+ if ei.r3!=0: return none
  base=place(b,ex.a,read) else: return none
  _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
 

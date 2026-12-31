@@ -24,7 +24,7 @@ _read(op byte) bool:
 
 // A direct writable base must already exist on entry to a guarded block.
 _writable(b *Builder) bool:
- if b.storage_types.len!=0: return true
+ if b.has_array: return true
  for i in b.formals.first..b.formals.first+b.formals.count:
   if b.declarations.param_modes[i]==VIEW_MUTABLE: return true
  false

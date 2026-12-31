@@ -30,6 +30,7 @@ pkg struct Builder:
  formals ir.Span
  guards ?*Vec<Guard>
  block uint
+ has_array bool
 
 Builder.close() uses alloc:
  pending.close()
@@ -63,8 +64,15 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
  formals=inputs
  use params=vec.with_cap<byte>(inputs.count)
+ f=sm.fns[fid]
+ if f.recv==NO&&inputs.count!=f.par_n: return false
  for i in inputs.first..inputs.first+inputs.count:
-  if declarations.param_modes[i]!=signatures.BY_VALUE: continue
+  mode=declarations.param_modes[i]
+  if f.recv==NO:
+   source=sm.fparams[f.par_s+(i-inputs.first)].ty
+   ty,expected=mirv2_bridge_calls.parameter(sm,source,layouts)
+   if ty==types.VOID||ty!=declarations.param_types[i]||mode!=expected: return false
+  if mode!=signatures.BY_VALUE: continue
   param=scalar_tag(declarations.param_types[i])
   if param==types.VOID: return false
   params.push(param)

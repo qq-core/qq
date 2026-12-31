@@ -15,9 +15,11 @@ const OWNER byte=7
 /// Fields describe members or function inputs. Element holds an array type, result or cleanup ID.
 struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
 pkg struct LayoutPrefix: layouts,fields uint
+pkg struct SourceLayouts: first,layouts,types uint
 struct Storage:
  _layouts Vec<Layout>
  _fields Vec<uint>
+ _sources SourceLayouts
  _prefix ?LayoutPrefix
 
 /// Call before each body, after registration and once the previous body is gone.
@@ -33,6 +35,36 @@ Storage.close() uses alloc:
  _prefix=none
  _layouts.close()
  _fields.close()
+ _sources=SourceLayouts{}
+
+/// Register source types once before the first body. The inverse index
+/// precedes the source tags. A zero entry leaves that layout anonymous.
+Storage.register(tags const []uint) bool uses alloc:
+ if _prefix!=none||_sources.types!=0||tags.len==0: return false
+ first=_fields.len
+ count=_layouts.len
+ _fields.grow_zeros(first+count+tags.len)
+ for key,tag in tags:
+  if tag==VOID: continue
+  i=tag-AGGREGATE_BASE
+  if i>=count||!(_layouts[i].kind in RECORD,OPTIONAL,ARRAY)||_fields[first+i]!=0:
+   _fields.truncate(first)
+   return false
+  _fields[first+i]=key+1
+  _fields[first+count+key]=tag
+ _sources=SourceLayouts{=first layouts=count types=tags.len}
+ true
+
+Storage.source_layout(key uint) ?uint:
+ if key>=_sources.types: return none
+ tag=_fields[_sources.first+_sources.layouts+key]
+ if tag!=VOID: tag else: none
+
+Storage.layout_source(tag uint) ?uint:
+ i=tag-AGGREGATE_BASE
+ if i>=_sources.layouts: return none
+ key=_fields[_sources.first+i]
+ if key!=0: key-1 else: none
 
 Storage.cleanup(ty uint) ?uint:
  layout=lookup(ty) else: return none
