@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -16,17 +17,29 @@ MAX_FILE_BYTES = 16 * 1024 * 1024
 MIN_COMPARISON_ROUNDS = 9
 
 
-def run(command: list[str], cwd: pathlib.Path) -> tuple[int, str]:
-    start = time.perf_counter_ns()
-    proc = subprocess.run(command, cwd=cwd, text=True, capture_output=True)
-    elapsed = time.perf_counter_ns() - start
-    if proc.returncode != 0:
-        raise RuntimeError(f"{command[0]} failed ({proc.returncode}): {proc.stderr}")
-    return elapsed, proc.stdout
+def check(result: subprocess.CompletedProcess, expected: tuple[bytes, bytes]) -> None:
+    if result.returncode:
+        raise RuntimeError(f"{result.args[0]} failed ({result.returncode}): {result.stderr[:240]!r}")
+    stdout, stderr = expected
+    if result.stderr != stderr:
+        raise RuntimeError(f"{result.args[0]} unexpected diagnostics: {result.stderr[:240]!r}")
+    if result.stdout != stdout:
+        raise RuntimeError(f"{result.args[0]} returned different records for {result.args[1:]}")
 
 
-def relative_rows(output: str) -> list[str]:
-    return sorted(row.removeprefix("corpus/") for row in output.splitlines())
+def memory(cwd, commands, expected):
+    bench = pathlib.Path(__file__).resolve().parent.parent.parent / "bench"
+    if sys.platform != "linux" or sys.version_info < (3, 11) or not (bench / "apps/flagship.py").is_file():
+        return ["unavailable"] * len(commands)
+    sys.path.insert(0, str(bench))
+    from apps.flagship import vmhwm
+
+    peaks = []
+    for command, outputs in zip(commands, expected):
+        result, peak = vmhwm(command, cwd=cwd)
+        check(result, outputs)
+        peaks.append(f"{peak} KiB" if peak is not None else "unobserved")
+    return peaks
 
 
 def main() -> int:
@@ -50,6 +63,7 @@ def main() -> int:
         file_count = 64
         lines_per_file = 4096
         expected_counts, expected_regex, expected_files = [], [], []
+        total_hits = 0
         for file_index in range(file_count):
             prefix = "." if file_index == 1 else ""
             filename = f"{prefix}part-{file_index:02d}.txt"
@@ -64,61 +78,64 @@ def main() -> int:
                 hits += bucket == 0
                 if bucket < 2:
                     expected_regex.append(f"{filename}:{line_index + 1}:{len(leading) + 1}:{line}")
-            (corpus / filename).write_text("".join(rows), encoding="utf-8")
+            (corpus / filename).write_bytes("".join(rows).encode("ascii"))
+            total_hits += hits
             expected_counts.append(f"{filename}:{hits}")
             if hits:
                 expected_files.append(filename)
         expected_counts.sort()
-        expected_regex.sort()
         expected_files.sort()
+        # Sort paths while keeping each file's records in numeric line order.
+        expected_regex.sort(key=lambda row: row.partition(":")[0])
         (root / ".ignore").write_text("part-00.txt\n", encoding="ascii")
         (corpus / "binary.bin").write_bytes(b"needle\x00not text\n")
         with (corpus / "oversized.txt").open("wb") as file:
             file.write(b"needle\n")
             file.truncate(MAX_FILE_BYTES + 1)
 
+        def outputs(rows, matches):
+            # The example reports paths relative to the root. rg includes the root in each path.
+            summary = (f"flexgrep: files={file_count} matches={matches} "
+                       "skipped_binary=1 skipped_large=1 errors=0\n")
+            stdout = "".join(row + "\n" for row in rows).encode("ascii")
+            reference = "".join("corpus/" + row + "\n" for row in rows).encode("ascii")
+            return (stdout, summary.encode("ascii")), (reference, b"")
+
         qq_base = [str(binary), "--max-bytes", str(MAX_FILE_BYTES)]
         rg_base = [rg, "--no-config", "--no-ignore", "--hidden", "--no-unicode", "-j1",
-                   "--max-filesize", str(MAX_FILE_BYTES), "--no-heading", "--color", "never"]
-        qq = [*qq_base, "--count", "needle", "corpus"]
-        ref = [*rg_base, "--count", "--include-zero", "--fixed-strings", "needle", "corpus"]
-        _, qq_out = run(qq, root)
-        _, rg_out = run(ref, root)
-        if relative_rows(qq_out) != expected_counts or relative_rows(rg_out) != expected_counts:
-            raise SystemExit(
-                "FAIL: flexgrep or ripgrep counts differ from the generated corpus\n"
-                f"flexgrep:\n{qq_out}ripgrep:\n{rg_out}"
-            )
-
+                   "--max-filesize", str(MAX_FILE_BYTES), "--no-heading", "--color", "never",
+                   "--sort", "path", "--path-separator", "/"]
+        counts = ([*qq_base, "--count", "needle", "corpus"],
+                  [*rg_base, "--count", "--include-zero", "--fixed-strings", "needle", "corpus"])
         pattern = "token=needl[eo]"
-        qq_regex = run([*qq_base, "--regex", pattern, "corpus"], root)[1]
-        rg_regex = run([*rg_base, "--line-number", "--column", pattern, "corpus"], root)[1]
-        if relative_rows(qq_regex) != expected_regex or relative_rows(rg_regex) != expected_regex:
-            raise SystemExit("FAIL: flexgrep or ripgrep regex records differ from the generated corpus")
+        regex = ([*qq_base, "--regex", pattern, "corpus"],
+                 [*rg_base, "--line-number", "--column", pattern, "corpus"])
+        paths_only = ([*qq_base, "--files-with-matches", "needle", "corpus"],
+                      [*rg_base, "--files-with-matches", "--fixed-strings", "needle", "corpus"])
+        wanted = outputs(expected_counts, total_hits)
+        for pair, expected in ((counts, wanted), (regex, outputs(expected_regex, len(expected_regex))),
+                               (paths_only, outputs(expected_files, total_hits))):
+            for command, output in zip(pair, expected):
+                check(subprocess.run(command, cwd=root, capture_output=True), output)
 
-        qq_files = run([*qq_base, "--files-with-matches", "needle", "corpus"], root)[1]
-        rg_files = run([*rg_base, "--files-with-matches", "--fixed-strings", "needle", "corpus"], root)[1]
-        if relative_rows(qq_files) != expected_files or relative_rows(rg_files) != expected_files:
-            raise SystemExit("FAIL: flexgrep or ripgrep matching paths differ from the generated corpus")
-
-        qq_times: list[float] = []
-        rg_times: list[float] = []
-        for run_index in range(args.runs):
-            pair = ((qq, ref) if run_index % 2 == 0 else (ref, qq))
-            for command in pair:
-                elapsed, output = run(command, root)
-                if relative_rows(output) != expected_counts:
-                    raise RuntimeError(f"{command[0]} count output changed on round {run_index + 1}")
-                (qq_times if command is qq else rg_times).append(elapsed / 1e6)
+        times = ([], [])
+        for i in range(args.runs):
+            for arm in ((0, 1) if i % 2 == 0 else (1, 0)):
+                command = counts[arm]
+                start = time.perf_counter_ns()
+                proc = subprocess.run(command, cwd=root, capture_output=True)
+                elapsed = time.perf_counter_ns() - start
+                check(proc, wanted[arm])
+                times[arm].append(elapsed / 1e6)
         print(f"PASS literal counts, regex records and matching paths for {file_count * lines_per_file} text lines "
               "with one binary and one oversized file skipped")
         if args.runs < MIN_COMPARISON_ROUNDS:
             print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds for a comparison.")
             return 0
-        qq_med = statistics.median(qq_times)
-        rg_med = statistics.median(rg_times)
-        print(f"flexgrep median {qq_med:.3f} ms across {args.runs} runs")
-        print(f"ripgrep median {rg_med:.3f} ms across {args.runs} runs")
+        peaks = memory(root, counts, wanted)
+        qq_med, rg_med = map(statistics.median, times)
+        for name, median, peak in zip(("flexgrep", "ripgrep"), (qq_med, rg_med), peaks):
+            print(f"{name} median {median:.3f} ms across {args.runs} runs, separate VmHWM {peak}")
         print(f"ratio flexgrep/ripgrep {qq_med / rg_med:.2f}x")
         print("Single worker and ASCII literal search. Includes hidden and ignored paths and zero counts.")
         print("Includes process startup, filesystem cache is warm, and compilation is excluded")
