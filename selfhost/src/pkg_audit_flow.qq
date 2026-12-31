@@ -124,40 +124,39 @@ pkg Walk.postcheck(s,n,d uint) uses alloc mem io:
  invariants(s,n,d)
  if loop=control.frame: if r=sites: loop.transfer(r,false)
 
-_next_condition(w *Walk,sid,d uint,first bool) bool uses alloc mem io:
+_next_condition(w *Walk,sid,d uint,first bool,exits *pkg_audit_origins.Join) bool uses alloc mem io:
  st=w.sm.ctx.stmts[sid]
  if !st.flag: w.invariants(st.e,st.f,d)
- cond=_walk_e(w,st.a,d+1)
- if cond.exits: return false
- // Re-evaluate both successors after each change to the incoming origins.
- if !(cond.truth??false):
-  if loop=w.control.frame: if r=w.sites: loop.transfer(r,true)
- if cond.truth??true:
-  if st.flag:
-   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
-   if lid!=NO:
-    if first: _condition(w,lid,st.a)
-    else: w._payload(lid,st.a)
-   w.invariants(st.e,st.f,d)
-  return true
- false
+ // The body sees only true paths. A skipped operand can preserve a different receiver on exit.
+ if !pkg_audit_guard.condition(w,st.a,d+1,true,exits).taken: return false
+ if st.flag:
+  lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
+  if lid!=NO:
+   if first: _condition(w,lid,st.a)
+   else: w._payload(lid,st.a)
+  w.invariants(st.e,st.f,d)
+ true
 
 _repeat(w *Walk,sid,d uint) bool uses alloc mem io:
  st=w.sm.ctx.stmts[sid]
  use loop=pkg_audit_loops.Frame{}
+ // The condition and break statements can both leave the loop.
+ use exits=pkg_audit_origins.Join{}
  if r=w.sites: loop.start(r,w.control.frame)
  first=true
  while true:
   header=*w
   header.control=LoopExits{frame=&loop target=w.control.target index=w.control.index scope=w.control.scope}
-  if !_next_condition(&header,sid,d,first): break
+  if !_next_condition(&header,sid,d,first,&exits): break
   header.loop_body(st.b,st.c,d)
   if st.flag&&st.f!=0: header.postcheck(st.e,st.f,d)
   r=w.sites else return false
   if !loop.advance(r): break
   first=false
  r=w.sites else return false
- loop.finish(r,w.control.frame)
+ stopped=loop.finish(r,w.control.frame)
+ exits.resume(r,stopped)
+ stopped&&!exits.live
 
 // A deferred subtree has unknown flow until it is revisited.
 _pending(w *Walk,id,n uint) uses alloc:

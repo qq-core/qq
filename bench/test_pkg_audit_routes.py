@@ -191,6 +191,9 @@ read(p *uint) uint uses mem:
         ("seed ?a.R=r\n while x=seed inv x.read(p)>0:\n  if *p==0: break\n  x=b.make()\n  continue\n 0", "ab"),
         # The first test is true. The next one exits the loop.
         ("state=State.Go(1)\n while (match state { .Go(_): true, _: false }): state=State.Done\n r.read(p)", "a"),
+        (f"while {land}: return r.read(p)\n 0", "b"),
+        (f"while {lor}: return 0\n r.read(p)", "b"),
+        (f"while {land} {{ r=c.make(); continue }}\n r.read(p)", "ac"),
         (f"if {land}: return r.read(p)\n 0", "b"),
         (f"if {land}: return 0\n r.read(p)", "a"),
         (f"if {lor}: return r.read(p)\n 0", "a"),
