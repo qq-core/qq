@@ -30,7 +30,8 @@ _products(m const *Mir) Products:
 _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out,reduced *Mir) bool uses alloc:
  use numbers=mir2_gvn.number(m,g)
- use choices=mir2_bce.branches(m,g,numbers.name[..])
+ // A rejected guard must stay intact during final cleanup.
+ use choices=mir2_bce.branches(m,g,numbers.name[..],reduce=true)
  use saved=Mir{}
  shifted=false
  while true:
@@ -50,10 +51,15 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
    mem.swap(out,&first)
    return true
   if verify.check_body(&trial,table,fid,layouts)!=none: return false
-  if shifted||choices.masks.len!=0:
+  if shifted||choices.masks.len!=0||choices.used_orders():
    before=_products(&first)
    after=_products(&trial)
    if after.variable>before.variable||shifted&&after.scaled>before.scaled:
+    // A new product in one loop must not cancel a cheaper reduction
+    // in another. Retry the earlier guards alone before giving up.
+    if choices.used_orders():
+     choices.restore_orders(m)
+     continue
     if shifted:
      mem.swap(out,&saved)
      return true

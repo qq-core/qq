@@ -189,8 +189,8 @@ _arm(g const *Flow,dom const []uint,parent,child uint) ?bool:
 
 // A new jump can split a previously reducible chain of guards.
 // Defer shift decisions until the original reduction has had its turn.
-struct Shift: block uint,yes bool
-pkg struct Choices: terms Vec<Term>,masks Vec<uint>,shifts Vec<Shift>
+struct Decision: block uint,yes bool
+pkg struct Choices: terms Vec<Term>,masks Vec<uint>,shifts,orders Vec<Decision>
 
 pkg Choices.restore(m const *Mir):
  while masks.pop() as id: terms[id]=m.blocks[id].term
@@ -198,8 +198,20 @@ pkg Choices.restore(m const *Mir):
 _jump(t Term,yes bool) Term:
  Term{kind=JUMP yes=if yes: t.yes else: t.no loc=t.loc}
 
+Choices.apply_orders():
+ for i in 0..orders.len:
+  d=orders[i]
+  terms[d.block]=_jump(terms[d.block],d.yes)
+
 pkg Choices.apply_shifts():
+ if shifts.len==0: return
  while shifts.pop() as d: terms[d.block]=_jump(terms[d.block],d.yes)
+ apply_orders()
+
+pkg Choices.used_orders() bool: shifts.len==0&&orders.len!=0
+
+pkg Choices.restore_orders(m const *Mir):
+ while orders.pop() as d: terms[d.block]=m.blocks[d.block].term
 
 Test.bits(m const *Mir,name const []uint,shift bool) ?bool:
  a=_range(m,name,x,exact=true,shift=shift)
@@ -208,9 +220,59 @@ Test.bits(m const *Mir,name const []uint,shift bool) ?bool:
  if (want in 2,5)&&((a.lo^b.lo)&a.fixed&b.fixed)!=0: return want==5
  known()
 
+// In unsigned order clearing bits can only decrease a value, and
+// setting bits can only increase it. Equality remains possible.
+_covered(m const *Mir,name const []uint,x,y uint) bool:
+ if x==y: return true
+ v=m.code[y]
+ v.op==BIT_OR&&(name[v.x]==x||name[v.y]==x)
+
+_subset(m const *Mir,name const []uint,x,y uint) bool:
+ if _covered(m,name,x,y): return true
+ v=m.code[x]
+ v.op==BIT_AND&&(_covered(m,name,name[v.x],y)||_covered(m,name,name[v.y],y))
+
+Test.ordered(m const *Mir,name const []uint) ?bool:
+ if want in 2,5||signed(m.code[x].ty): return none
+ if want in 3,4:
+  if _subset(m,name,x,y): return want==3
+ elif _subset(m,name,y,x): return want==6
+ none
+
+// Removing a guard can change loop selection even for a single trip.
+// Require a fixed run of at least four before changing that choice.
+// Value numbers follow copies through the guard and preserve literals.
+_repeated(m const *Mir,g const *Flow,name const []uint,block uint,yes bool) bool:
+ if g.incoming[block].count!=1: return false
+ id=g.predecessors(block)[0].source
+ head=m.blocks[id]
+ t=head.term
+ if t.kind!=BRANCH||t.yes.target!=block||g.incoming[id].count!=2: return false
+ latch=_jump(m.blocks[block].term,yes).yes.target
+ tail=m.blocks[latch].term
+ if tail.kind!=JUMP||tail.yes.target!=id||g.incoming[latch].count!=1: return false
+ cmp=m.code[t.value]
+ if !(cmp.op in LT,GT)||m.code[cmp.x].op!=PARAM: return false
+ limit=name[cmp.y]
+ if m.code[limit].op!=LIT: return false
+ column=cmp.x-head.first
+ next=m.code[m.args[tail.yes.first+column]]
+ up=cmp.op==LT
+ if next.op!=(if up: ADD else: SUB)||name[next.x]!=name[cmp.x]: return false
+ one=m.code[name[next.y]]
+ if one.op!=LIT||one.x!=1: return false
+ for link in g.predecessors(id):
+  if link.source==latch: continue
+  start=name[m.args[link.edge.first+column]]
+  if m.code[start].op!=LIT: return false
+  a=_range(m,name,start).lo
+  b=_range(m,name,limit).lo
+  return if up: b>a&&b-a>=4 else: a>b&&a-b>=4
+ false
+
 // A dominating branch alone says nothing about its outcome. The block
 // entered along the selected arm must also dominate the later test.
-Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool uses alloc:
+Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint,reduce bool) ?bool uses alloc:
  value=name[m.blocks[block].term.value]
  v=m.code[value]
  if v.op==LIT: return v.x!=0
@@ -238,22 +300,31 @@ Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?boo
  if cmp.want!=0:
   left=m.code[cmp.x].op
   right=m.code[cmp.y].op
-  if (left in BIT_AND,BIT_OR)||(right in BIT_AND,BIT_OR):
+  masked=(left in BIT_AND,BIT_OR)||(right in BIT_AND,BIT_OR)
+  if masked:
    if take=cmp.bits(m,name,false):
     masks.push(block)
     return take
   if (left in SHL,SHR)||(right in SHL,SHR):
    if take=cmp.bits(m,name,true):
-    shifts.push(Shift{=block yes=take})
+    shifts.push(Decision{=block yes=take})
+    return none
+  if masked&&reduce:
+   if take=cmp.ordered(m,name):
+    if _repeated(m,g,name,block,take):
+     orders.push(Decision{=block yes=take})
  none
 
-pkg branches(m const *Mir,g const *Flow,name const []uint) Choices uses alloc:
+pkg branches(m const *Mir,g const *Flow,name const []uint,reduce bool=false) Choices uses alloc:
  out=Choices{terms=vec.with_cap<Term>(m.blocks.len)}
  use dom=g.dominators()
  for id,b in m.blocks:
   t=b.term
   if t.kind==BRANCH:
-   if yes=out.decide(m,g,name,dom[..],id):
+   if yes=out.decide(m,g,name,dom[..],id,reduce):
     t=_jump(t,yes)
   out.terms.push(t)
+ // A successful reduction consumes the only retry. Group these guards
+ // with deferred shifts if present, otherwise with the other masks.
+ if out.shifts.len==0: out.apply_orders()
  out

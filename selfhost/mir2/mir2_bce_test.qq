@@ -308,3 +308,145 @@ test "both shift counts must agree before dropping a comparison after division":
    assert(run(&m,[0,side]).line==4)
    assert(run(&m,[2,side]).value==2)
    assert(run(&m,[1,side]).line==(if k==0&&side==0: 5 else: 0))
+
+struct MaskOrder:
+ first,last,cmp byte
+ reverse,disjoint,keep,checked,down bool
+ short,vary,wide bool
+
+_relative(ty byte,p MaskOrder,left,right bool,trips uint=4) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty,ty,U64])
+ lo=m.add(Inst{op=LIT ty=U64 x=7})
+ hi=if p.vary: 4 else: m.add(Inst{op=LIT ty=U64 x=if p.short: 10 else: 7+trips})
+ begin=m.edge(1,[0,1,2,3,if p.down: hi else: lo,if p.down: lo else: hi])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ cols=[ty,ty,ty,ty,U64,U64]
+ h=m.code.len
+ head=m.start(cols)
+ more=m.add(Inst{op=if p.down: GT else: LT ty=BOOL x=h+4 y=h+5})
+ go=m.edge(2,[h,h+1,h+2,h+3,h+4,h+5])
+ leave=m.edge(4,[h])
+ m.finish(head,Term{kind=BRANCH value=more yes=go no=leave})
+ a=m.code.len
+ guard=m.start(cols)
+ mask=a+1
+ if p.checked: mask=m.add(Inst{op=DIV =ty x=a+1 y=a+2 loc=SourceLoc{line=6 col=2}})
+ x=a
+ y=if p.disjoint: a+3 else: a
+ if p.first!=0: x=m.add(Inst{op=p.first =ty x=if left: mask else: a y=if left: a else: mask})
+ if p.last!=0: y=m.add(Inst{op=p.last =ty x=if right: y else: a+2 y=if right: a+2 else: y})
+ cond=m.add(Inst{op=p.cmp ty=BOOL x=if p.reverse: y else: x y=if p.reverse: x else: y})
+ again=m.edge(3,[a,a+1,a+2,a+3,a+4,a+5])
+ bad=m.edge(5,[])
+ take=p.cmp in LE,GE
+ m.finish(guard,Term{kind=BRANCH value=cond yes=if take: again else: bad no=if take: bad else: again})
+ b=m.code.len
+ body=m.start(cols)
+ sum=m.add(Inst{op=ADD =ty x=b y=b+1})
+ k=m.add(Inst{op=LIT ty=U64 x=if p.wide: 2 else: 1})
+ next=m.add(Inst{op=if p.down: SUB else: ADD ty=U64 x=b+4 y=k})
+ back=m.edge(1,[sum,b+1,b+2,b+3,next,b+5])
+ m.finish(body,Term{kind=JUMP yes=back})
+ ok=m.start([ty])
+ m.finish(ok,Term{kind=RET value=m.blocks[ok].first})
+ stop=m.start([])
+ m.finish(stop,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=8 col=1}})
+ m
+
+test "an unsigned mask can clear or set bits without crossing the shared input":
+ for ty in [U8,I8,U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,ty,U64],ty)
+  top=(~(0 as uint))>>(64-width(ty))
+  for p in [
+   MaskOrder{first=BIT_AND cmp=LE},
+   MaskOrder{first=BIT_AND cmp=LT reverse=true down=true},
+   MaskOrder{last=BIT_OR cmp=GT down=true},
+   MaskOrder{last=BIT_OR cmp=GE reverse=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=LE},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=GT checked=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=GE reverse=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=LT reverse=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=LT keep=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=GE keep=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=EQ reverse=true keep=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=NE keep=true},
+   MaskOrder{first=BIT_AND last=BIT_OR cmp=LE disjoint=true keep=true},
+   MaskOrder{first=BIT_XOR last=BIT_OR cmp=LE keep=true},
+   MaskOrder{first=BIT_AND last=BIT_XOR cmp=LE keep=true},
+   MaskOrder{first=BIT_AND cmp=LE short=true keep=true},
+   MaskOrder{last=BIT_OR cmp=GT short=true down=true keep=true},
+   MaskOrder{first=BIT_AND cmp=LE wide=true keep=true},
+   MaskOrder{last=BIT_OR cmp=GT down=true vary=true keep=true},
+   MaskOrder{first=BIT_AND cmp=GT vary=true keep=true}]:
+   for flip in 0..4:
+    use m=_relative(ty,p,flip&1!=0,flip&2!=0)
+    use old=_relative(ty,p,flip&1!=0,flip&2!=0)
+    check(&m,&table)
+    found=false
+    for b in m.blocks:
+     if b.term.kind==TRAP: found=true
+    assert(found==(signed(ty)||p.keep))
+    for x in [0,1,top>>1,(top>>1)+1,top]:
+     for y in [0,2,top]:
+      args=[x,y,x^y,top^x,12]
+      assert(run(&m,args)==run(&old,args))
+
+test "a new mask proof preserves the reduction of a later guarded sum":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64,U64],U64)
+ for variant in 0..4:
+  shift=variant&1!=0
+  trips=if variant<2: 4 else: 11
+  use m=_relative(U64,MaskOrder{first=BIT_AND cmp=GT},false,false,trips=trips)
+  prev=m.blocks[4].first
+  start=m.edge(6,[prev])
+  m.finish(4,Term{kind=JUMP yes=start})
+  a=m.code.len
+  entry=m.start([U64])
+  zero=m.add(Inst{op=LIT ty=U64})
+  begin=m.edge(7,[a,zero])
+  m.finish(entry,Term{kind=JUMP yes=begin})
+  h=m.code.len
+  head=m.start([U64,U64])
+  limit=m.add(Inst{op=LIT ty=U64 x=37})
+  more=m.add(Inst{op=LT ty=BOOL x=h+1 y=limit})
+  body=m.edge(8,[h,h+1])
+  leave=m.edge(10,[h])
+  m.finish(head,Term{kind=BRANCH value=more yes=body no=leave})
+  g=m.code.len
+  guard=m.start([U64,U64])
+  k=m.add(Inst{op=LIT ty=U64 x=if shift: 2 else: 6})
+  masked=m.add(Inst{op=if shift: SHL else: BIT_AND ty=U64 x=g y=k})
+  bound=m.add(Inst{op=LIT ty=U64 x=if shift: 3 else: 1})
+  hit=m.add(Inst{op=EQ ty=BOOL x=masked y=bound})
+  stop=m.edge(5,[])
+  go=m.edge(9,[g,g+1])
+  m.finish(guard,Term{kind=BRANCH value=hit yes=stop no=go})
+  b=m.code.len
+  latch=m.start([U64,U64])
+  five=m.add(Inst{op=LIT ty=U64 x=5})
+  one=m.add(Inst{op=LIT ty=U64 x=1})
+  sum=m.add(Inst{op=ADD ty=U64 x=b y=five})
+  next=m.add(Inst{op=ADD ty=U64 x=b+1 y=one})
+  back=m.edge(7,[sum,next])
+  m.finish(latch,Term{kind=JUMP yes=back})
+  done=m.start([U64])
+  m.finish(done,Term{kind=RET value=m.blocks[done].first})
+  args=[~(1 as uint),7,3,9,11]
+  expected=run(&m,args)
+  check(&m,&table)
+  assert(expected.value==183+trips*7&&run(&m,args)==expected)
+  // The later sum must fold even if the earlier product by eleven
+  // exceeds the cost limit for a deferred reduction.
+  for v in m.code: assert(v.op!=LIT||v.x!=37)
+  if shift&&trips==11:
+   kept=false
+   for v in m.code:
+    if v.op==BIT_AND: kept=true
+   assert(kept)
+   continue
+  for i,block in m.blocks:
+   for arm in 0..successor_count(block.term):
+    assert(m.successor(block.term,arm).target>i)
