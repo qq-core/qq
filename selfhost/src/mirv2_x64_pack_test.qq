@@ -4,6 +4,7 @@ import prs
 import chk
 import mir2/ir
 import mir2/storage: Storage
+import mir/mir_flow
 import mir/mir_ir: BOUNDS
 import x64_asm: Fix,FX_TRAP
 
