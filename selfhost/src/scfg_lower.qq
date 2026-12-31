@@ -434,11 +434,13 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
     lid=if si.var_id!=NO && si.var_id+i<w.sm.tids.len: w.sm.tids[si.var_id+i] else: NO
     if lid==NO { discard_field(w,sid,base,tsid,i,st.c); continue }
     p=mk_root(w,local_root_kind(w.sm,w.cfg.fn_id,lid),local_root_id(w.sm,w.cfg.fn_id,lid),0)
-    is_new=if i<64: (si.var2_id & (1<<i))!=0 else: (w.sm.tids[si.var_id+si.extra+(i>>6)-1] & (1<<(i & 63)))!=0
-    if is_new && tsid!=NO && i<w.sm.structs[tsid].f_n:
-     ft=w.sm.sfields[w.sm.structs[tsid].f_s+i].ty
-     if is_owns_ty(w.sm,ft): w.locals.push(LocalEntry{place=p ty=ft stmt=sid})
-    src=proj_place(w,base,SC_PROJ_FIELD,i,st.c); stmt_op(w,SC_MOVE,1,sid,p,src,p,i,0,0,0)
+    replace_ty=0
+    if tsid!=NO&&i<w.sm.structs[tsid].f_n:
+     ft=w.sm.unpack_ty(si,i)
+     if is_owns_ty(w.sm,ft):
+      if w.sm.unpack_new(si,i): w.locals.push(LocalEntry{place=p ty=ft stmt=sid})
+      else: replace_ty=ft
+    src=proj_place(w,base,SC_PROJ_FIELD,i,st.c);stmt_op(w,SC_MOVE,1,sid,p,src,p,i,replace_ty,0,0)
    if owning && base<w.cfg.places.len && w.cfg.places[base].root_kind!=SC_ROOT_TEMP:
     stmt_op(w,SC_MOVE,1,sid,NO,base,NO,NO,0,0,0)
   _: w.cfg.failed=true
