@@ -56,6 +56,10 @@ BATCHES = (
 
 # Exercise checked code generation in both profiles on these portable boundary cases.
 BOUNDARY_CASES = {
+    "std/_owned_buf_transfer_test.qq": (
+        "adopt keeps the original allocation for each source type",
+        "growing a borrowed buffer copies its prefix and transfers only the new allocation",
+    ),
     "std/opt.qq": ("scalar exchange distinguishes absence and narrow payloads",),
     "tests/qq/time_unix_ns.qq": (
         "Unix nanoseconds round-trip signed endpoints and pre-epoch fractions",

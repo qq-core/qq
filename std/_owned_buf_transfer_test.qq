@@ -1,0 +1,38 @@
+import std/_core_unsafe as raw
+import std/_owned_buf: adopt
+import std/str
+
+test "adopt keeps the original allocation for each source type":
+ s="owned"
+ for text in [false,true]:
+  p=raw.storage<byte>(s.len)
+  memcpy(p,s.ptr,s.len)
+  addr=p as uint
+  use b=if text: adopt(0,p[..s.len] as str) else: adopt(addr,s.len)
+  assert((b.ptr as uint)==addr&&b.len==s.len&&b.cap==s.len)
+  b.push_byte(33)
+  assert(b.as_str()=="owned!")
+
+test "growing a borrowed buffer copies its prefix and transfers only the new allocation":
+ // A byte past an aligned word has the odd address used for borrowed storage.
+ backing uint=0
+ p=((&backing) as *byte)+1
+ assert((p as uint)&1==1)
+ first=str.Buf{ptr=p len=0 cap=3}
+ first.push_byte(17)
+ first.close()
+ assert(p[0]==17)
+ b=str.Buf{ptr=p len=1 cap=3}
+ b.push_byte(23)
+ b.push_byte(41)
+ assert(b.ptr==p)
+ b.extend_from_within(1,3)
+ addr=b.ptr as uint
+ assert(addr!=0&&addr&1==0)
+ use out=b.take()
+ assert((b.ptr as uint)==0&&b.len==0&&b.cap==0)
+ b.push_byte(7)
+ assert((out.ptr as uint)==addr&&out.len==5)
+ for i,v in [17,23,41,23,41]: assert(out[i]==v)
+ out[1]=31
+ assert(p[0]==17&&p[1]==23&&p[2]==41&&p[3]==0&&b[0]==7)
