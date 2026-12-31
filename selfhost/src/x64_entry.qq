@@ -62,17 +62,32 @@ pkg emit_host_value(g *XGen,bid uint) uses alloc:
  g.a.mark_call(0,g.is_win)
 
 _write_error(g *XGen,entry uint) uses alloc:
- use dones=vec.new<uint>()
  use slots=bk_util.entry_error_slots(g.sm,entry)
- for i..slots.len:
-  code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
-  g.a.mov_ri64(RAX,code);g.a.cmp(RDX,RAX)
-  skip=g.a.jcc_rel32(CC_NE)
-  lea_ro(&g.a,arg_reg(g.is_win,0),off)
-  g.a.mov_ri64(arg_reg(g.is_win,1),g.ro.len-off)
-  call_rt(g,RT_EPUTS);dones.push(g.a.jmp_rel32())
-  g.a.patch_here(skip)
- for done in dones: g.a.patch_here(done)
+ ptr=arg_reg(g.is_win,0);n=arg_reg(g.is_win,1)
+ miss=ast.NO
+ if slots.len>2:
+  lea_ro(&g.a,ptr,g.ro.len)
+  table=bk_util.error_table(&g.ro,g.sm,slots[..])
+  lea_ro(&g.a,R8,table)
+  // On Windows the second argument shares RDX with the tag. Keep it until a match.
+  g.a.xor32(RAX,RAX);lp=g.a.pos()
+  g.a.add(ptr,RAX);g.a.load(R9,R8,0,4)
+  g.a.test_(R9,R9);miss=g.a.jcc_rel32(CC_E)
+  g.a.load(RAX,R8,4,4);g.a.add_i(R8,8)
+  g.a.cmp(RDX,R9);g.a.jcc_pos(CC_NE,lp)
+  g.a.mov_rr32(n,RAX)
+ else:
+  hit=ast.NO
+  for i..slots.len:
+   code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
+   if miss!=ast.NO: g.a.patch_here(miss)
+   g.a.mov_ri64(RAX,code);g.a.cmp(RDX,RAX)
+   miss=g.a.jcc_rel32(CC_NE)
+   lea_ro(&g.a,ptr,off);g.a.mov_ri64(n,g.ro.len-off)
+   if i+1<slots.len: hit=g.a.jmp_rel32()
+  if hit!=ast.NO: g.a.patch_here(hit)
+ if miss!=ast.NO:
+  call_rt(g,RT_EPUTS);g.a.patch_here(miss)
  g.a.mov_ri64(RAX,1)
 
 pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
