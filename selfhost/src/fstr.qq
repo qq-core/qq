@@ -267,7 +267,7 @@ reject_format_view(sc *safety_state.SCtx, fid, slot, rv, av uint) bool uses allo
   a = ctx.exprs[av]
   if scalar:
    safety_state.emit_e122(sc, a.file, a.line, a.col, FORMAT_ESCAPE)
-  elif safety_util.set_has_add(&sc.seen_e122, (a.file << 36) ^ (a.line << 12) ^ a.col):
+  elif diag_buffer.fresh(&sc.seen_e122,a.file,a.line,a.col):
    // A record whose independence is unproven keeps the original type diagnostic.
    err_code(ctx,"E116",a.file,a.line,a.col,format_mismatch(sm,sm.einfo[av].ty))
   return true

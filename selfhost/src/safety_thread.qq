@@ -76,7 +76,7 @@ ThreadIssue.message(sm *Sema,lock ?uint) str uses alloc mem:
  sm.ctx.sp.dup(b.as_str())
 
 _fresh(sc *safety_state.SCtx, fi, ln, col uint) bool uses alloc mem:
- fi!=NO && safety_util.set_has_add(&sc.seen_e134,(fi << 36) ^ (ln << 12) ^ col)
+ fi!=NO&&diag_buffer.fresh(&sc.seen_e134,fi,ln,col)
 
 pkg emit_typed(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix, suffix str) bool uses alloc mem io:
  if _fresh(sc,fi,ln,col): err_code(sc.sm.ctx,"E134",fi,ln,col,_typed_message(sc.sm,ty,prefix,suffix))

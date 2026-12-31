@@ -104,6 +104,31 @@ def check_case(qq: Path, qqc: Path, wd: Path, baseline: Path | None, case: tuple
         )
 
 
+def check_wide_sites(qq: Path, qqc: Path, wd: Path) -> None:
+    # Line 7, column 4098 used to share a diagnostic key with line 6, column 2.
+    gap = " " * 4096
+    tags = "|".join(f"tag{i}" for i in range(510))
+    param = f"f OwnedFn() uint!{tags}) uses alloc: _=f\n"
+    cases = (
+        ("E020", 7, "\n" * 5 + f"first({param}other({gap}{param}"),
+        ("E122", 2, "mut Saved ?*uint\nkeep(p *uint) uses state: Saved=p\n"
+         f"f() uses state {{\n n=1\n\n keep(&n)\n{gap} keep(&n)\n}}\n"),
+        ("E134", 8, "import std/sync\nstruct Job: topic str\nf() uses alloc sync panic {\n\n\n"
+         f" use a=sync.chan<Job>(1)\n{gap} use b=sync.chan<Job>(1)\n _=&a\n _=&b\n}}\n"),
+    )
+    for code, col, source in cases:
+        name = f"wide_{code}.qq"
+        (wd / name).write_text(source, encoding="utf-8")
+        expected = [(6, col), (7, col + len(gap))]
+        for driver in (qqc, qq):
+            errors = baseline_json(run(driver, wd, name, "--json"))["errors"]
+            sites = [(e["line"], e["col"]) for e in errors if e["code"] == code and e["file"] == name]
+            headers = text_headers(run(driver, wd, name), name)
+            shown = [(ln, c) for ln, c, text in headers if text.startswith(f"error[{code}]".encode())]
+            if len(errors) != 2 or sites != expected or shown != expected:
+                raise AssertionError((driver, name, expected, sites, shown))
+
+
 def check_deferred_output(qq: Path, qqc: Path, wd: Path) -> None:
     name = "unicode_alias.qq"
     for binary in (qqc, qq):
@@ -213,11 +238,12 @@ def main() -> None:
         wd = Path(d)
         for case in CASES:
             check_case(qq, qqc, wd, baseline, case)
+        check_wide_sites(qq, qqc, wd)
         check_deferred_output(qq, qqc, wd)
         check_fix_previews(qq, qqc, wd)
         check_warning(qq, qqc, wd, baseline)
         check_unavailable(qq, wd, baseline)
-    print(f"PASS {len(CASES)} paired column fixtures, 5 fix previews, warning severity and 2 unavailable sources")
+    print(f"PASS {len(CASES)} paired column fixtures, 3 wide pairs, 5 previews, warnings and 2 unavailable sources")
 
 
 if __name__ == "__main__":

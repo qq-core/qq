@@ -5,9 +5,12 @@ MAX_MONO_TOTAL=16384;MAX_MONO_TYPE_NODES=512
 
 emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="monomorphization depth limit exceeded") uses alloc mem io:
  sm.mono_limit_hit=true
- if rep:
-  k=(fi <<36)^(ln <<12)^col
-  if !sm.mono_rep.has(k) {sm.mono_rep.set(k,1);err_code(sm.ctx,"E020",fi,ln,col,msg)}
+ if !rep: return
+ // Keep all three coordinates in a key the checked module cache can store.
+ use key=f"{fi}:{ln}:{col}"
+ if sm.mono_rep.has(key.as_str()): return
+ sm.mono_rep.set(sm.ctx.sp.dup(key.as_str()),1)
+ err_code(sm.ctx,"E020",fi,ln,col,msg)
 
 pkg callable_contract_fits(sm const *Sema,sig uint,members ?const *err_payload.Set=none) bool:
  budget=MAX_MONO_TYPE_NODES-1

@@ -382,7 +382,7 @@ run_cleanups_checking_ret(sc *SCtx, from uint, snap *RetSnap, st *State) uses al
     for i..snap.vids.len:
      v = snap.vids[i]
      if v < st.inv_own.len && st.inv_own[v].own != NO && (i >= 64 || ((pre_inv >> i) & 1) == 0) { inv = st.inv_own[v]; break }
-   if inv.own != NO && !sc.seen_e122.has((snap.fi << 36) ^ (snap.ln << 12) ^ snap.col):
+   if inv.own!=NO&&diag_buffer.fresh(&sc.seen_e122,snap.fi,snap.ln,snap.col,record=false):
     view=NO
     if snap.vids.len==1 && (sc.sm.ctx.exprs[snap.eid].kind in EK_IDENT,EK_FIELD):
      v=snap.vids[0]

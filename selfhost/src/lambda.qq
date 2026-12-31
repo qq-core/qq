@@ -52,7 +52,7 @@ _par_worker_state(sc *safety_state.SCtx,fid,call_id uint,bn str,fi,ln,col uint) 
   for pi..f.par_n:
    pt=sm.fparams[f.par_s+pi].ty
    if sm.tys[pt].kind==K_FNPTR&&safety_flags.fnptr_uses_state(sm,pt) {bad=true;break}
- if bad&&safety_util.set_has_add(&sc.seen_e134,(fi <<36)^(ln <<12)^col):
+ if bad&&diag_buffer.fresh(&sc.seen_e134,fi,ln,col):
   msg=trust {pool.join3(&sm.ctx.sp,"'par.",bn,
    "' worker cannot access mutable global state ('uses state') across threads")}
   err_code(sm.ctx,"E134",fi,ln,col,msg)
@@ -94,7 +94,7 @@ check_par_call_send(sc *safety_state.SCtx,fid,call_id,fi,ln,col uint) uses alloc
   sub=sm.substs[f.sub_s+i]
   shared=(bn in "shared","for_each","reduce")||(bn=="map"&&sub.name=="T")
   if check_thread_type(sc,sub.ty,fi,ln,col,if shared: 3 else: 2): return
-  if worker_cleanup_uses_state(sm,bn,f.recv,sub)&&safety_util.set_has_add(&sc.seen_e134,(fi<<36)^(ln<<12)^col):
+  if worker_cleanup_uses_state(sm,bn,f.recv,sub)&&diag_buffer.fresh(&sc.seen_e134,fi,ln,col):
    err_code(sm.ctx,"E134",fi,ln,col,
     "worker result cleanup cannot access mutable global state ('uses state') across threads")
    return

@@ -1,5 +1,16 @@
-/// Move formatted diagnostic text into the context pool before recording it.
+/// Record diagnostics and distinguish source locations.
 import ast.*
+
+// A long column can overlap the line bits. Only an exact location is a repeat.
+// Deferred cleanup consults the same table without reserving the location.
+pkg fresh(sites *map.Map<uint,SourceLoc>,fi,ln,col uint,record bool=true) bool uses alloc:
+ at=SourceLoc{fi ln col}
+ k=(fi<<36)^(ln<<12)^col
+ while prior=sites.get(k):
+  if prior==at: return false
+  k++
+ if record: sites.set(k,at)
+ true
 
 pkg emit(ctx *Ctx,code str,file,line,col uint,buffer *Buf) uses alloc mem io:
  text=ctx.sp.take(buffer)

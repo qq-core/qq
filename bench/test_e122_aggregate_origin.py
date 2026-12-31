@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check which written operand carries a reference into a global."""
+"""Check which written operand carries a local reference through a call."""
 
 import argparse
 from dataclasses import dataclass
@@ -14,6 +14,15 @@ NOTE = "reference to local data comes from here"
 RECORD = "struct Record: n uint, view ?*uint\nRecord.bind(): view=&n\n"
 LOCAL = "f() uses state:\n r=Record{n=1 view=none}\n r.bind()\n"
 SINGLE = RECORD + "mut saved ?*uint\nretain(r Record, pad uint=0) uses state { saved=r.view; _=pad }\n" + LOCAL
+STORE = "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)"
+DEFERRED = """mut saved str=""
+keep(dst **uint,x *uint,label str="ok") uses state:
+ *dst=x
+ saved=label
+f(dst **uint) uses state:
+ n=1
+ defer:
+"""
 DOUBLE = (RECORD + "mut saved ?*uint\nmut other ?*uint\n"
           "retain(a,b Record) uses state { saved=a.view; other=b.view }\nf() uses state:\n"
           " a=Record{n=1 view=none}\n a.bind()\n b=Record{n=2 view=none}\n b.bind()\n")
@@ -30,6 +39,7 @@ class Case:
     source: str
     primary: tuple[int, int] | None = None
     origin: tuple[int, int] | None = None
+    message: str = MESSAGE
 
 
 def many_parameters(count):
@@ -42,6 +52,8 @@ def many_parameters(count):
 CASES = (
     Case("named_argument", SINGLE + " retain(pad=0, r=r)\n", (8, 2), (8, 18)),
     Case("positional_default", SINGLE + " retain(\n  r)\n", (8, 2), (9, 3)),
+    Case("deferred_default", DEFERRED + "  keep(x=&n,dst=dst)\n", (8, 3), (8, 10), STORE),
+    Case("deferred_written", DEFERRED + '  keep(x=&n,dst=dst,label="ok")\n', (8, 3), message=STORE),
     Case("member_operand", MEMBER, (9, 2), (9, 9)),
     Case("last_known_slot", many_parameters(63), (8, 2), (8, 9)),
     Case("overflow_slot", many_parameters(64), (8, 2)),
@@ -70,7 +82,7 @@ def check(driver, directory, case):
         return
     row, = errors
     row.pop("level", None)
-    expected = {"code": "E122", "file": filename, "line": case.primary[0], "col": case.primary[1], "msg": MESSAGE}
+    expected = {"code": "E122", "file": filename, "line": case.primary[0], "col": case.primary[1], "msg": case.message}
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
                               "reason": NOTE, "chain": []}

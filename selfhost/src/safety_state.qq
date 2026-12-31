@@ -84,7 +84,8 @@ struct SCtx:
  cl_vids Vec<safety_cleanup_diag.DeferRoot>
  ret_snap RetSnap
  owned Vec<OwnedItem>
- seen_e122,seen_e123,seen_e130,seen_e131,seen_e132,seen_e134 map.U64Map;retaining_call safety_retaining.Call
+ seen_e123,seen_e130,seen_e131,seen_e132 map.U64Map
+ seen_e122,seen_e134 map.Map<uint,SourceLoc>;retaining_call safety_retaining.Call
  spool Vec<State>
  al_grps,al_muts Vec<PlaceBorrow>
  al_reads,al_arena Vec<PlaceKey>
@@ -347,8 +348,8 @@ new_sctx(fc *chk.FnCtx,sum *safety_sum.SafetySum,sp *pool.Pool,tmp_own *OwnPair)
  SCtx{sm=fc.sm =fc sum sp tmp_own dl=drop_live.live_new()
   self_vid=NO fid=NO skip_ret_vid=NO arm_view_ty=NO skip_send=true
   owner_walk=OwnerWalk{pairs=map.new_fast<uint,OwnPair>()}
-  cp_map=map.str_new() seen_e122=map.u64_new() seen_e123=map.u64_new()
-  seen_e130=map.u64_new() seen_e131=map.u64_new() seen_e132=map.u64_new() seen_e134=map.u64_new()}
+  cp_map=map.str_new() seen_e122=map.new<uint,SourceLoc>() seen_e123=map.u64_new()
+  seen_e130=map.u64_new() seen_e131=map.u64_new() seen_e132=map.u64_new() seen_e134=map.new<uint,SourceLoc>()}
 
 lname(sc *SCtx,vid uint) str uses alloc:
  if safety_glob.is_global_owner(vid) {return safety_glob.rk_glob_name(sc.sm,safety_glob.owner_rk(vid))}
@@ -368,8 +369,8 @@ with_vid(sc *SCtx,wlid uint) uint:
  wlid
 
 emit_e122(sc *SCtx,fi,ln,col uint,msg str,origin ?SourceLoc=none,reason str="") uses alloc mem io:
- key=safety_retaining.record(&sc.retaining_call,fi,ln,col)
- if set_has_add(&sc.seen_e122,key):
+ safety_retaining.record(&sc.retaining_call,fi,ln,col)
+ if diag_buffer.fresh(&sc.seen_e122,fi,ln,col):
   err_fix_at(sc.sm.ctx,"E122",fi,ln,col,msg,FX_NONE,0,"",origin=origin,origin_reason=reason)
 emit_e123(sc *SCtx,eid,fi,ln,col uint,msg str) uses alloc mem io {
  if set_has_add(&sc.seen_e123,eid) {err_code(sc.sm.ctx,"E123",fi,ln,col,msg)}
