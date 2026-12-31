@@ -183,6 +183,12 @@ CASES = (
     Case("shared_stored_pointer", WRAPPER + VISIT.replace(' *', ' const *') + FIELD + ' _=visit(h.ctx,&h)\n'),
     Case("distinct_places", SWAP + " y=2\n swap(&x,&y)\n"),
     Case("separate_named_addresses", SET3 + " z=3\n set(c=&z,a=&x,b=&y)\n"),
+    Case("named_mutable_slot",
+         "set(a const *uint,n uint,b *uint): *b=*a+n\nf():\n x=1\n set(b=&x,a=&x,n=3)\n",
+         "x", (4, 13), (4, 8)),
+    Case("implicit_scalar_field",
+         "struct Pair: x uint\nset(a const *uint,n uint,b *uint): *b=*a+n\nPair.show():\n set(b=&x,n=3,a=&x)\n",
+         "self", (4, 17), (4, 8)),
     Case("separate_owner", RECEIVER + ' other=str.buf_from("y")\n b.push(other.as_str())\n'),
 )
 
@@ -190,9 +196,12 @@ CASES = (
 # Keep the call as the cutover primary while pointing to the two written operands.
 CUTOVER_CALLS = {
     "later_named_pair": 8, "nonadjacent_named_pair": 8, "literal_slot_before_pair": 8,
-    "omitted_default_with_unique_pair": 8, "interleaved_literal": 6,
+    "omitted_default_with_unique_pair": 8,
     "ambiguous_pair": 7, "two_repeated_addresses": 9, "explicit_computed_operand": 6,
 }
+
+
+BOTH_CUTOVER = {"named_mutable_slot": 4, "implicit_scalar_field": 4, "interleaved_literal": 6, "omitted_computed_default": 6}
 
 
 def check(driver, directory, case, selfhost=False):
@@ -234,7 +243,8 @@ def check(driver, directory, case, selfhost=False):
         timeline = timeline[1:]
     if not (timeline == tail):
         raise AssertionError((case.name, timeline, tail))
-    if selfhost and case.name in CUTOVER_CALLS:
+    call = BOTH_CUTOVER.get(case.name) or (selfhost and CUTOVER_CALLS.get(case.name))
+    if call:
         cut = run("--json", "--safety-cfg-cutover")
         data = json.loads(cut.stdout)
         actual, = data["errors"]
@@ -242,9 +252,14 @@ def check(driver, directory, case, selfhost=False):
         if sites[0]["kind"] == "owner_created":
             sites = sites[1:]
         evidence = data["safety_cfg_cutover"]
+        # Calls with extra slots require two resolved scalar locals in graph mode.
+        graph_help = expected["help"]
+        if case.name == "implicit_scalar_field":
+            tail = [event("conflict_op", (call, 2))]
+            graph_help = ALIAS_FALLBACK
         if (cut.returncode != 1 or evidence["legacy_safety_runs"] or not evidence["complete"]
-                or sites != tail or actual.get("help") != expected["help"]
-                or (actual["code"], actual["line"], actual["col"]) != ("E132", CUTOVER_CALLS[case.name], 2)):
+                or sites != tail or actual.get("help") != graph_help
+                or (actual["code"], actual["line"], actual["col"]) != ("E132", call, 2)):
             raise AssertionError((case.name, tail, actual))
     row.pop("level", None)
     if not (row == expected):

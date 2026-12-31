@@ -74,7 +74,7 @@ impl Operand {
     }
 }
 
-fn literal(arena: &Arena, id: ExprId) -> bool {
+pub(super) fn literal(arena: &Arena, id: ExprId) -> bool {
     matches!(arena.get_expr(id).0,
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Float(_) | Expr::Char(_) | Expr::None)
 }
