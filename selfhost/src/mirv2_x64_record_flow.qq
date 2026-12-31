@@ -21,7 +21,7 @@ pkg condition(m const *ir.Mir,b ir.Block,prior uint) uint:
 
 // Each short edge passes the tested value to the next join. The join only
 // branches on that parameter, or returns it at the end of the chain.
-pkg short(m const *ir.Mir,src uint,truth bool) ?ir.Block:
+_short(m const *ir.Mir,src uint,truth bool) ?ir.Block:
  t=m.blocks[src].term
  early=if truth: t.yes else: t.no
  next=if truth: t.no else: t.yes
@@ -36,6 +36,51 @@ pkg short(m const *ir.Mir,src uint,truth bool) ?ir.Block:
  if edge.target!=early.target||edge.count!=1: return none
  b.term=ir.Term{=kind value=m.args[edge.first]}
  b
+
+// A run of && or || has one short result. When the operator changes,
+// that result enters the next right operand, past its conditional jump.
+pkg struct Chain:
+ marks uint[32]
+ count,shared,starts uint
+ truth bool
+
+pkg Chain.resolve(a *Asm,target uint) bool uses alloc:
+ // Resolve from the last run back. Its first jump may widen, moving
+ // the point where the preceding run resumes by four bytes.
+ end=target
+ while count!=0:
+  first=count-1
+  while first!=0&&starts&(1<<first)==0: first--
+  if !finish(a,marks[first..count],end): return false
+  mark=marks[first]
+  end=if end-mark>127: mark+4 else: mark
+  count=first
+ !a.overflow
+
+pkg Chain.step(a *Asm,m const *ir.Mir,i,cc uint) ?(ir.Block,bool) uses alloc:
+ take=m.blocks[2*i].term.yes.count!=0
+ tail=_short(m,2*i,take) else: return none
+ joined=count!=0&&truth!=take
+ truth=take
+ if count==0||joined: shared=cc
+ elif shared!=cc: shared=NO
+ // Only identical conditions can all use the last comparison's return.
+ // Otherwise keep the constant return near the branches that select it.
+ if tail.term.kind==ir.RET&&(shared==NO||condition(m,tail,cc)!=shared):
+  a.jcc_rel8(cc^(take as uint),0)
+  skip=a.pos()
+  a.mov_ri64(RAX,take as uint)
+  a.ret_()
+  if a.overflow: return none
+  a.code[skip-1]=(a.pos()-skip) as byte
+  if !resolve(a,if joined: a.pos() else: skip): return none
+ else:
+  a.jcc_rel8(cc^((!take) as uint),0)
+  if joined: starts|=1<<count
+  if count>=marks.len: return none
+  marks[count]=a.pos()
+  count++
+ (tail,joined)
 
 // A statement with an early return can leave one empty fallthrough block.
 pkg arm(m const *ir.Mir,target uint) ?ir.Block:

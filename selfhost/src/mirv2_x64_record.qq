@@ -351,30 +351,16 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  a.ret_()
  !a.overflow
 
-// Matching comparisons share one return. Every taken edge reaches it with
-// the flags from its own comparison and skips all remaining field accesses.
 Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,branch *Branch) bool uses alloc:
  if m.result!=types.BOOL||m.blocks.len%2==0: return false
- truth=m.blocks[0].term.yes.count!=0
- marks uint[32]
- n=m.blocks.len/2
- if n>marks.len: return false
- for i..n:
-  tail=mirv2_x64_record_flow.short(m,i*2,truth) else: return false
-  if mirv2_x64_record_flow.condition(m,tail,branch.cc)!=branch.cc:
-   if n!=1: return false
-   a.jcc_rel8(branch.cc^(truth as uint),0)
-   mark=a.pos()
-   a.mov_ri64(RAX,truth as uint)
-   a.ret_()
-   if a.overflow: return false
-   a.code[mark-1]=(a.pos()-mark) as byte
-   return _block(sm,fid,m,a,plan,places,tail,branch)
-  a.jcc_rel8(branch.cc^((!truth) as uint),0)
-  marks[i]=a.pos()
+ chain=mirv2_x64_record_flow.Chain{}
+ for i..m.blocks.len/2:
+  tail,joined=chain.step(a,m,i,branch.cc) else: return false
+  // A short edge may have skipped the move that supplied this literal.
+  if joined: branch.reg=NO
   if !_block(sm,fid,m,a,plan,places,tail,branch): return false
- mirv2_x64_record_flow.finish(a,marks[..n],branch.finish)
+ chain.resolve(a,branch.finish)
 
 Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,branch *Branch,mask uint) bool uses alloc:

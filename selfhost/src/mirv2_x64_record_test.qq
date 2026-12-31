@@ -303,32 +303,45 @@ main() uses io:
  assert(count==4)
 
 test "MirV2 keeps ordered record comparisons on the short path":
- src=r#"struct Row: prefix uint[2],kind,slot,mode byte
+ use src=str.buf_from(r#"struct Row: prefix uint[2],kind,slot,mode byte
 all(p const *Row) bool: p.kind==30&&(p.slot as uint)==3&&p.mode==1
 any(p const *Row) bool: p.kind==30||(p.slot as uint)==3||p.mode==1
-mixed(p const *Row) bool: p.kind==30&&(p.slot as uint)==3||p.mode==1
+mixed(p const *Row) bool: p.kind==30&&(p.slot as uint)<3||p.mode==1
+nested(p const *Row) bool: p.kind==30||((p.slot as uint)<3&&p.mode==1)
+span(p const *Row) bool: p.kind==30&&(p.slot as uint)==3"#)
+ for i..22: src.push(f"||p.mode=={i}")
+ src.push(r#"
 main() uses io:
  p=Row{kind=arg(1).len as byte slot=arg(2).len as byte mode=arg(3).len as byte}
  f fn(const *Row) bool=all
  g fn(const *Row) bool=any
  h fn(const *Row) bool=mixed
+ k fn(const *Row) bool=nested
+ t fn(const *Row) bool=span
  print_u(f(&p) as uint)
  print_u(g(&p) as uint)
  print_u(h(&p) as uint)
-"#
+ print_u(k(&p) as uint)
+ print_u(t(&p) as uint)"#)
+ _check_chain(src.as_str())
+
+_check_chain(src str) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="chain.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  for release in [false,true]:
   count=0
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==2)
+  assert(out.ok&&count==4)
   code=out.data.as_str()
   first="\x80\x7f\x10\x1e"
   rest="\x80\x7f\x11\x03"
   last="\x80\x7f\x12\x01\x0f\x94\xc0"
   assert(str.contains(code,f"{first}\x75\x0a{rest}\x75\x04{last}"))
   assert(str.contains(code,f"{first}\x74\x0a{rest}\x74\x04{last}"))
+  assert(str.contains(code,f"{first}\x75\x0c{rest}\x73\x06\xb8\x01\x00\x00\x00\xc3{last}"))
+  // The first short edge resumes after the next six-byte jump.
+  assert(str.contains(code,f"{first}\x75\x0a{rest}\x0f\x84\x82\x00\x00\x00"))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
 
 test "MirV2 keeps the full literal when a word comparison cannot sign extend one byte":
