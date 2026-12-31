@@ -61,7 +61,7 @@ pkg identity_reborrow(sm *Sema,cfg const *Scfg,op ScfgOp,source uint) bool:
  sm.is_ptr(sm.einfo[inner.a].ty)&&expr_place_key(sm,cfg.fn_id,inner.a)==source
 
 _valid_owner(st const *ScfgState,owner uint) bool:
- if owner==NO||((compose_field_key(owner,0)|compose_field_key(owner,1))&(1<<52))!=0: return false
+ if owner==NO||(compose_field_key(owner,1)&(1<<52))!=0: return false
  for d in st.deps:
   if keys_overlap(d.place,owner): return false
  true
@@ -75,7 +75,7 @@ _inline_base(sm *Sema,expr uint) uint:
 // Verify both expressions that initialize this pointer. A borrow summary
 // can identify the source of a view without naming the exact address.
 _direct_choice(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint,d ScfgDep) bool:
- if key!=key_root_only(key)||st.is_addressed(key)||_inline_base(sm,id)!=id: return false
+ if key!=key_root_only(key)||st.is_addressed(key)||sm.ctx.exprs[id].kind!=EK_IDENT: return false
  rhs=NO
  for op in cfg.ops:
   if op.kind==SC_SWAP&&(root_key(cfg,op.place)==key||root_key(cfg,op.src)==key): return false
@@ -93,7 +93,7 @@ _direct_choice(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint,d ScfgDe
  if sm.ctx.exprs[addr].kind!=EK_ADDROF||sm.ctx.exprs[call].kind!=EK_CALL: return false
  if sm.einfo[addr].ty!=sm.einfo[id].ty||sm.einfo[call].ty!=sm.einfo[id].ty: return false
  target=sm.ctx.exprs[addr].a;target_ty=sm.einfo[target].ty;root=_inline_base(sm,target)
- if root==NO||sm.einfo[root].rk!=RK_LOCAL||sm.is_ptr(sm.einfo[root].ty)||sm.is_ptr(target_ty)||sm.vec_buf_elem(target_ty)==NO: return false
+ if root==NO||sm.einfo[root].rk!=RK_LOCAL||sm.is_ptr(sm.einfo[root].ty)||sm.vec_buf_elem(target_ty)==NO: return false
  owner=expr_place_key(sm,cfg.fn_id,target)
  if key_root_kind(owner)!=SC_ROOT_LOCAL||d.target!=owner||!_valid_owner(st,owner): return false
  exact=false;region=false
@@ -131,21 +131,18 @@ pkg returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,fid,recv,dst uint)
  if st.saturated||st.trust_depth!=0: return false
  elem=accessor(sm,fid,recv)
  if elem==NO||sm.ty_size(elem)==0: return false
- pointer=sm.is_ptr(sm.einfo[recv].ty)
  eid=op.origin_expr
  if eid>=sm.einfo.len||sm.einfo[eid].ty>=sm.tys.len: return false
  out=sm.unwrap_opts(sm.einfo[eid].ty)
  if !sm.is_ptr(out)||sm.tys[out].a!=elem: return false
- receiver=recv;key=place_key(cfg,op.place);explicit=false
- if sm.ctx.exprs[recv].kind==EK_DEREF:
-  inner=sm.ctx.exprs[recv].a
-  if sm.ctx.exprs[inner].kind!=EK_IDENT||!sm.is_ptr(sm.einfo[inner].ty): return false
-  receiver=inner;key=expr_place_key(sm,cfg.fn_id,inner);explicit=true
- if key_root_kind(key)!=SC_ROOT_LOCAL||(key&(1<<52))!=0||expr_place_key(sm,cfg.fn_id,receiver)!=key: return false
+ deref=sm.ctx.exprs[recv].kind==EK_DEREF
+ receiver=if deref: sm.ctx.exprs[recv].a else: recv
+ if deref&&(sm.ctx.exprs[receiver].kind!=EK_IDENT||!sm.is_ptr(sm.einfo[receiver].ty)): return false
+ key=if deref: expr_place_key(sm,cfg.fn_id,receiver) else: place_key(cfg,op.place)
+ if key_root_kind(key)!=SC_ROOT_LOCAL||(key&(1<<52))!=0||!deref&&expr_place_key(sm,cfg.fn_id,receiver)!=key: return false
  base=_inline_base(sm,receiver)
  if base==NO: return false
- indirect=explicit||pointer||sm.is_ptr(sm.einfo[base].ty)
- if !indirect:
+ if !sm.is_ptr(sm.einfo[base].ty):
   if !_valid_owner(st,key): return false
   _attach(st,dst,key,op.span)
   _=st.add_dep(dst,key_root_only(key),0,op.span,3,1)
