@@ -103,7 +103,7 @@ impl Checker<'_> {
             }
             _ => return,
         };
-        if !self.fresh_global_record(arena, source, ty, 0) { return; }
+        if !self.fresh_global_record(arena, source, ty) { return; }
         let span = arena.get_expr(root).1;
         if let Some(method) = self.lookup_close_fn(arena, ty, span, true) {
             self.apply_close(ctx, method, span, false);
@@ -113,16 +113,24 @@ impl Checker<'_> {
 
     // Check declared field types. A pointer load or an opaque handle does
     // not establish that the returned record owns its backing storage.
-    fn fresh_global_record(&self, arena: &Arena, source: ExprId, ty: TyId, depth: u8) -> bool {
-        let Expr::StructLit { fields, .. } = arena.get_expr(source).0 else { return false };
-        let Ty::Struct(sid) = *self.types.get(ty) else { return false };
-        let record = &self.types.structs[sid.0 as usize];
-        depth < 8 && fields.iter().enumerate().all(|(i, f)| {
-            let Some(slot) = f.name.as_deref().map_or(Some(i), |n| record.field_index(n)) else { return false };
-            let Some(field) = record.fields.get(slot) else { return false };
-            self.independent_scalar(field.ty) && !crate::check::fstr::may_exit(arena, f.value)
-                || matches!(arena.get_expr(f.value).0, Expr::Str(_) | Expr::None)
-                || self.fresh_global_record(arena, f.value, field.ty, depth + 1)
-        })
+    fn fresh_global_record(&self, arena: &Arena, source: ExprId, ty: TyId) -> bool {
+        // Only descend into literal fields. Their syntax bounds the walk.
+        let mut pending = Vec::new();
+        let mut next = Some((source, ty));
+        while let Some((source, ty)) = next {
+            let Expr::StructLit { fields, .. } = arena.get_expr(source).0 else { return false };
+            let Ty::Struct(sid) = *self.types.get(ty) else { return false };
+            let record = &self.types.structs[sid.0 as usize];
+            next = None;
+            for (i, f) in fields.iter().enumerate() {
+                let Some(slot) = f.name.as_deref().map_or(Some(i), |n| record.field_index(n)) else { return false };
+                let Some(field) = record.fields.get(slot) else { return false };
+                if self.independent_scalar(field.ty) && !crate::check::fstr::may_exit(arena, f.value) { continue; }
+                if matches!(arena.get_expr(f.value).0, Expr::Str(_) | Expr::None) { continue; }
+                if let Some(other) = next.replace((f.value, field.ty)) { pending.push(other); }
+            }
+            if next.is_none() { next = pending.pop(); }
+        }
+        true
     }
 }
