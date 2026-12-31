@@ -280,9 +280,9 @@ peep_mov_cbz_thread(wp *word, tp *uint, tot, body uint, has_jtab, ret_x1 bool) b
     wp[j] = 0
     if target: tp[dest >> 6] |= 1 << (dest & 63)
    else:
-    off = (dest as int) - (j as int)
-    if !fits26(off): continue
-    wp[j] = encode_b(off)
+    branch=encode_b((dest as int)-(j as int))
+    if branch==NOP: continue
+    wp[j]=branch
     if dead && target: tp[j >> 6] |= 1 << (j & 63)
     tp[dest >> 6] |= 1 << (dest & 63)
    if dead: wp[i] = 0

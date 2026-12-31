@@ -306,42 +306,52 @@ Asm.ldp_post(r1, r2, rn uint, off int) uses alloc: _pair(0xa8c00000, r1, r2, rn,
 Asm.stp_off(r1, r2, rn uint, off int) uses alloc: _pair(0xa9000000, r1, r2, rn, off >> 3)
 Asm.ldp_off(r1, r2, rn uint, off int) uses alloc: _pair(0xa9400000, r1, r2, rn, off >> 3)
 
-// --- Branches & PC-relative ---
-encode_adr(rd uint, off int) word:
- u = off as uint
- (0x10000000 | ((u & 3) << 29) | (((u >> 2) & 0x7ffff) << 5) | rd) as word
-encode_adrp(rd uint, pages int) word:
- u = pages as uint
- (0x90000000 | ((u & 3) << 29) | (((u >> 2) & 0x7ffff) << 5) | rd) as word
-encode_b(imm int) word: (0x14000000 | ((imm as uint) & 0x03ffffff)) as word
-encode_bl(imm int) word: (0x94000000 | ((imm as uint) & 0x03ffffff)) as word
-encode_b_cond(cc uint, imm int) word: (0x54000000 | (((imm as uint) & 0x7ffff) << 5) | (cc & 0xf)) as word
-encode_cbz(rt uint, imm int) word: (0xb4000000 | (((imm as uint) & 0x7ffff) << 5) | rt) as word
-encode_cbnz(rt uint, imm int) word: (0xb5000000 | (((imm as uint) & 0x7ffff) << 5) | rt) as word
-encode_cbz_w(rt uint, imm int) word: (0x34000000 | (((imm as uint) & 0x7ffff) << 5) | rt) as word
-encode_tbz(rt, bit uint, imm int, nz bool) word:
- ((((bit >> 5) & 1) << 31) | (if nz: 0x37000000 else: 0x36000000) | ((bit & 31) << 19) | (((imm as uint) & 0x3fff) << 5) | (rt & 31)) as word
-
-Asm.chk14(imm int): if imm < -8192 || imm >= 8192 { overflow = true }
-Asm.chk19(imm int): if imm < -262144 || imm >= 262144 { overflow = true }
-fits26(imm int) bool: imm >= -33554432 && imm < 33554432
-Asm.chk26(imm int): if !fits26(imm) { overflow = true }
-Asm.patch_branch(idx uint,d int,tail bool):
- if !fits26(d):
-  overflow=true
-  return
- words[idx]=if tail: encode_b(d) else: encode_bl(d)
+// Branches count words, ADR counts bytes and ADRP counts pages.
+// NOP signals an unencodable offset. Emitters keep the slot and fixups keep the original word.
+_fits14(d int) bool: d>=-8192&&d < 8192
+_fits19(d int) bool: d>=-262144&&d < 262144
 pkg fits21(imm int) bool: imm>=-1048576&&imm < 1048576
+fits26(imm int) bool: imm>=-33554432&&imm < 33554432
+Asm.chk14(imm int): if !_fits14(imm): overflow=true
+Asm.chk19(imm int): if !_fits19(imm): overflow=true
+Asm.chk26(imm int): if !fits26(imm): overflow=true
+
+_adr(op uint,d int) word:
+ if !fits21(d): return NOP
+ u=d as uint
+ (op|((u&3)<<29)|(((u>>2)&0x7ffff)<<5)) as word
+encode_adr(rd uint,off int) word: _adr(0x10000000|rd,off)
+encode_adrp(rd uint,pages int) word: _adr(0x90000000|rd,pages)
 pkg adrp_pages(pc,target uint) int: ((target>>12) as int) - ((pc>>12) as int)
-Asm.adr(rd uint,off int) uses alloc:
- if !fits21(off): overflow=true
- emit(encode_adr(rd,off) as uint)
-Asm.b(imm int) uses alloc { chk26(imm); emit(encode_b(imm) as uint) }
-Asm.bl(imm int) uses alloc { chk26(imm); emit(encode_bl(imm) as uint) }
-Asm.b_cc(cc uint, imm int) uses alloc { chk19(imm); emit(encode_b_cond(cc, imm) as uint) }
-Asm.cbz(rt uint, imm int) uses alloc { chk19(imm); emit(encode_cbz(rt, imm) as uint) }
-Asm.cbnz(rt uint, imm int) uses alloc { chk19(imm); emit(encode_cbnz(rt, imm) as uint) }
-Asm.tbz(rt, bit uint, imm int) uses alloc { chk14(imm); emit(encode_tbz(rt, bit, imm, false) as uint) }
+_branch(op uint,d int) word: if fits26(d): (op|((d as uint)&0x03ffffff)) as word else: NOP
+encode_b(imm int) word: _branch(0x14000000,imm)
+encode_bl(imm int) word: _branch(0x94000000,imm)
+
+// Keep the condition or register and bit fields when retargeting an existing branch.
+pkg encode_cond(w uint,d int) word:
+ if (w&0x7e000000)==0x36000000:
+  if !_fits14(d): return NOP
+  return ((w&0xfff8001f)|(((d as uint)&0x3fff)<<5)) as word
+ if !_fits19(d): return NOP
+ ((w&0xff00001f)|(((d as uint)&0x7ffff)<<5)) as word
+encode_b_cond(cc uint,imm int) word: encode_cond(0x54000000|(cc&15),imm)
+encode_cbz(rt uint,imm int) word: encode_cond(0xb4000000|rt,imm)
+encode_cbnz(rt uint,imm int) word: encode_cond(0xb5000000|rt,imm)
+encode_cbz_w(rt uint,imm int) word: encode_cond(0x34000000|rt,imm)
+encode_tbz(rt,bit uint,imm int,nz bool) word:
+ op=if nz: 0x37000000 else: 0x36000000
+ encode_cond(op|((bit&32)<<26)|((bit&31)<<19)|(rt&31),imm)
+
+Asm._emit_pc(w word) uses alloc:
+ if w==NOP: overflow=true
+ emit(w as uint)
+Asm.adr(rd uint,off int) uses alloc: _emit_pc(encode_adr(rd,off))
+Asm.b(imm int) uses alloc: _emit_pc(encode_b(imm))
+Asm.bl(imm int) uses alloc: _emit_pc(encode_bl(imm))
+Asm.b_cc(cc uint,imm int) uses alloc: _emit_pc(encode_b_cond(cc,imm))
+Asm.cbz(rt uint,imm int) uses alloc: _emit_pc(encode_cbz(rt,imm))
+Asm.cbnz(rt uint,imm int) uses alloc: _emit_pc(encode_cbnz(rt,imm))
+Asm.tbz(rt,bit uint,imm int) uses alloc: _emit_pc(encode_tbz(rt,bit,imm,false))
 Asm.blr(rn uint) uses alloc:
  i=words.len
  emit(0xd63f0000|(rn <<5))
@@ -351,23 +361,27 @@ Asm.br(rn uint) uses alloc: emit(0xd61f0000 | (rn << 5))
 Asm.ret() uses alloc: emit(0xd65f03c0)
 Asm.brk(imm16 uint) uses alloc: emit(0xd4200000 | ((imm16 & 0xffff) << 5))
 
-Asm.patch_b_here(idx uint) { d = (words.len as int) - (idx as int); chk26(d); words[idx] = encode_b(d); no_retarget = words.len }
-Asm.patch_cc_here(idx, cc uint) { d = (words.len as int) - (idx as int); chk19(d); words[idx] = encode_b_cond(cc, d); no_retarget = words.len }
-Asm.patch_cbz_here(idx, rt uint) { d = (words.len as int) - (idx as int); chk19(d); words[idx] = encode_cbz(rt, d); no_retarget = words.len }
-Asm.patch_cbz_w_here(idx, rt uint) { d = (words.len as int) - (idx as int); chk19(d); words[idx] = encode_cbz_w(rt, d); no_retarget = words.len }
-Asm.patch_cbnz_here(idx, rt uint) { d = (words.len as int) - (idx as int); chk19(d); words[idx] = encode_cbnz(rt, d); no_retarget = words.len }
-Asm.patch_tbz_here(idx, rt, bit uint) { d = (words.len as int) - (idx as int); chk14(d); words[idx] = encode_tbz(rt, bit, d, false); no_retarget = words.len }
-Asm.patch_tbnz_here(idx, rt, bit uint) { d = (words.len as int) - (idx as int); chk14(d); words[idx] = encode_tbz(rt, bit, d, true); no_retarget = words.len }
+Asm._patch_pc(idx uint,w word): if w==NOP: overflow=true else: words[idx]=w
+Asm.patch_branch(idx uint,d int,tail bool): _patch_pc(idx,if tail: encode_b(d) else: encode_bl(d))
+Asm._delta(idx uint) int: (words.len as int)-(idx as int)
+Asm._patch_here(idx uint,w word):
+ _patch_pc(idx,w)
+ no_retarget=words.len
+Asm.patch_b_here(idx uint): _patch_here(idx,encode_b(_delta(idx)))
+Asm.patch_cc_here(idx,cc uint): _patch_here(idx,encode_b_cond(cc,_delta(idx)))
+Asm.patch_cbz_here(idx,rt uint): _patch_here(idx,encode_cbz(rt,_delta(idx)))
+Asm.patch_cbz_w_here(idx,rt uint): _patch_here(idx,encode_cbz_w(rt,_delta(idx)))
+Asm.patch_cbnz_here(idx,rt uint): _patch_here(idx,encode_cbnz(rt,_delta(idx)))
+Asm.patch_tbz_here(idx,rt,bit uint): _patch_here(idx,encode_tbz(rt,bit,_delta(idx),false))
+Asm.patch_tbnz_here(idx,rt,bit uint): _patch_here(idx,encode_tbz(rt,bit,_delta(idx),true))
 Asm.align16() uses alloc: no_retarget = words.len
 Asm.bl_pos(target uint) uses alloc: bl((target as int) - (words.len as int))
 
-Asm.patch_adrp_add(idx, rd, pc, target uint):
- pages=adrp_pages(pc,target)
- if !fits21(pages):
-  overflow=true
-  return
- words[idx] = encode_adrp(rd, pages)
- words[idx + 1] = (0x91000000 | ((target & 0xfff) << 10) | (rd << 5) | rd) as word
+pkg Asm.patch_adr(idx,rd uint,off int): _patch_pc(idx,encode_adr(rd,off))
+Asm.patch_adrp_add(idx,rd,pc,target uint):
+ w=encode_adrp(rd,adrp_pages(pc,target))
+ _patch_pc(idx,w)
+ if w!=NOP: words[idx+1]=(0x91000000|((target&0xfff)<<10)|(rd<<5)|rd) as word
 
 // --- Byte-buffer helpers ---
 put16(b *Buf, v uint) uses alloc:

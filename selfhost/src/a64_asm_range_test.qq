@@ -1,0 +1,99 @@
+import a64_asm as arm
+
+test "AArch64 raw encoders reject displacements before masking":
+ for d in [-33554433,33554432]:
+  assert(arm.encode_b(d)==arm.NOP&&arm.encode_bl(d)==arm.NOP)
+ for d in [-1048577,1048576]:
+  assert(arm.encode_adr(9,d)==arm.NOP&&arm.encode_adrp(9,d)==arm.NOP)
+ for d in [-262145,262144]:
+  assert(arm.encode_b_cond(arm.CC_NE,d)==arm.NOP&&arm.encode_cbz_w(7,d)==arm.NOP)
+  assert(arm.encode_cbz(7,d)==arm.NOP&&arm.encode_cbnz(7,d)==arm.NOP)
+ for d in [-8193,8192]:
+  assert(arm.encode_tbz(5,63,d,false)==arm.NOP&&arm.encode_tbz(5,63,d,true)==arm.NOP)
+
+_rejected(a *arm.Asm,idx uint):
+ assert(a.overflow&&a.pos()==idx+1&&a.words[idx]==arm.NOP)
+ a.overflow=false
+
+test "AArch64 rejected emissions preserve instruction positions and sticky overflow":
+ use a=arm.asm_with_cap(8)
+ a.b(33554432)
+ _rejected(&a,0)
+ a.bl(-33554433)
+ _rejected(&a,1)
+ a.b_cc(arm.CC_EQ,-262145)
+ _rejected(&a,2)
+ a.cbz(7,262144)
+ _rejected(&a,3)
+ a.cbnz(7,-262145)
+ _rejected(&a,4)
+ a.tbz(5,63,8192)
+ _rejected(&a,5)
+ a.adr(9,-1048577)
+ a.bl(-1)
+ assert(a.overflow&&a.pos()==8&&a.words[6]==arm.NOP&&a.words[7]==0x97ffffff)
+
+test "AArch64 rejected forward patches retain their original instructions":
+ use a=arm.asm_with_cap(8192)
+ a.tbz(5,63,0)
+ a.words.grow_zeros(8192)
+ a.patch_tbnz_here(0,5,63)
+ assert(a.overflow&&a.words[0]==0xb6f80005&&a.no_retarget==8192)
+ a.patch_tbz_here(1,5,63)
+ assert(a.overflow&&a.words[1]==0xb6fbffe5)
+
+test "AArch64 signed field endpoints keep the sign bit and operand fields":
+ use a=arm.asm_with_cap(8)
+ a.b(-33554432)
+ a.bl(33554431)
+ a.b_cc(arm.CC_NE,-262144)
+ a.cbz(7,262143)
+ a.cbnz(7,-262144)
+ a.tbz(5,63,-8192)
+ a.adr(9,-1048576)
+ a.adr(9,1048575)
+ assert(!a.overflow&&a.pos()==8)
+ assert(a.words[0]==0x16000000&&a.words[1]==0x95ffffff)
+ assert(a.words[2]==0x54800001&&a.words[3]==0xb47fffe7)
+ assert(a.words[4]==0xb5800007&&a.words[5]==0xb6fc0005)
+ assert(a.words[6]==0x10800009&&a.words[7]==0x707fffe9)
+ assert(arm.encode_adrp(9,-1048576)==0x90800009&&arm.encode_adrp(9,1048575)==0xf07fffe9)
+
+test "AArch64 conditional fixups distinguish adjacent positions at the 19 bit limit":
+ use a=arm.asm_with_cap(262144)
+ a.cbz(7,0)
+ a.words.grow_zeros(262144)
+ a.patch_cbz_w_here(0,7)
+ assert(a.overflow&&a.no_retarget==a.pos()&&a.words[0]==0xb4000007)
+ a.overflow=false
+ a.patch_cbz_w_here(1,7)
+ assert(!a.overflow&&a.words[1]==0x347fffe7)
+
+test "AArch64 ADR fixups preserve the destination on byte displacement overflow":
+ for d in [-1048577,1048576,0x8000000000000000 as int,0x7fffffffffffffff as int]:
+  use a=arm.asm_with_cap(1)
+  a.adr(9,4)
+  a.patch_adr(0,9,d)
+  assert(a.overflow&&a.words[0]==0x10000029)
+  a.patch_adr(0,9,-1048576)
+  assert(a.overflow&&a.words[0]==0x10800009)
+
+test "AArch64 latch copies keep condition, register, bit and fallthrough targets":
+ // A forward branch targets the ADD at word six. The following branch returns to word zero.
+ for op in [0x54000001,0x34000007,0xb5000007,0xb7f80005]:
+  use a=arm.asm_with_cap(12)
+  a.emit(op|(6<<5))
+  a.ret()
+  for _..4: a.nop()
+  a.add_imm(2,2,1)
+  mask=if op==0xb7f80005: 0x3fff else: 0x7ffff
+  a.emit(op|((mask-6)<<5))
+  a.ret()
+  use traps=vec.new<uint>()
+  use scratch=vec.new<uint>()
+  cfg=0
+  assert(a64_opt9.peep_latch_dup(&a.words,&a.fixups,&traps,&scratch,0,0,0,0,false,&cfg))
+  invert=if op==0x54000001: 1 else: 0x01000000
+  assert(a.pos()==12&&a.words[0]==((op^invert)|(4<<5)) as word)
+  assert(a.words[1]==a.words[9]&&a.words[2]==(op|((mask-1)<<5)) as word)
+  assert(a.words[3]==0x14000008&&a.words[11]==0xd65f03c0)

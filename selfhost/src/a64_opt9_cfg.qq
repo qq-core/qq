@@ -268,17 +268,18 @@ _latch_dup_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, sw, bo
    if fl >= tot: continue
    rep word[5]; rn = 0; add_n = ln + (if is_cb: 2 else: 1)
    if is_cb:
-    ni = add_n + 1
-    rep[0] = (if (w & 0xff000010) == 0x54000000: ((w & 0xff00001f) ^ 1) | ((ni & 0x7ffff) << 5) elif (w & 0x7e000000) == 0x34000000: ((w & 0xff00001f) ^ 0x01000000) | ((ni & 0x7ffff) << 5) else: ((w & 0xfff8001f) ^ 0x01000000) | ((ni & 0x3fff) << 5)) as word
+    invert=if (w&0xff000010)==0x54000000: 1 else: 0x01000000
+    rep[0]=encode_cond(w^invert,(add_n+1) as int)
+    if rep[0]==NOP: continue
     rn = 1
    for j..ln { rep[rn] = lb[j]; rn++ }
-   wb = wp[bk] as uint; nd_b = (top as int) - ((k + rn) as int)
-   if (wb & 0x7e000000) == 0x36000000:
-    if nd_b < -8192 || nd_b >= 8192: continue
-    rep[rn] = ((wb & 0xfff8001f) | (((nd_b as uint) & 0x3fff) << 5)) as word
-   else:
-    rep[rn] = ((wb & 0xff00001f) | (((nd_b as uint) & 0x7ffff) << 5)) as word
-   rn++; rep[rn] = encode_b((fl as int) - (k as int)); rn++
+   rep[rn]=encode_cond(wp[bk] as uint,(top as int)-((k+rn) as int))
+   if rep[rn]==NOP: continue
+   rn++
+   // The splice moves the fallthrough and the new B forward by add_n words.
+   rep[rn]=encode_b((fl as int)-(k as int))
+   if rep[rn]==NOP: continue
+   rn++
    splice_ph(words, fixups, trap_brs, sw, tot, sf, st_tr, k + 1, 0, ((rep.ptr as uint) + 4) as *word, add_n)
    wp2p = (words.ptr as uint + sw * 4) as *word; wp2p[k] = rep[0]; *cfg_nb = 0xffffffff
    return (true, k + rn)
