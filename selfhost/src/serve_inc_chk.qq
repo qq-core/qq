@@ -102,6 +102,9 @@ _may_have_callers(sm const *Sema, base const *chk.Baseline, fid uint) bool:
   for im in sm.imethods: if im.name == f.name: return true
  false
 
+pkg intra_candidate(sum const *safety_sum.SafetySum,fid uint) bool:
+ fid<sum.intra.cand_mask.len&&sum.intra.cand_mask[fid]!=0
+
 // Conservatively guard every callee-body-inspection heuristic used by callers in safety/drop passes.
 _callee_body_inspected(sm *Sema, sum *safety_sum.SafetySum, fid uint) bool uses alloc:
  f = sm.fns[fid]
@@ -112,7 +115,7 @@ _callee_body_inspected(sm *Sema, sum *safety_sum.SafetySum, fid uint) bool uses 
   if rt == T_STR || (rt < sm.tys.len && sm.tys[rt].kind == K_STRUCT && safety_util.is_escape_ty0(sm, f.ret)): return true
  if f.recv!=NO&&f.ret==T_VOID&&f.par_n<=1&&safety_pointer.single_body(sm,fid)!=NO: return true
  if safety_ptr_return.inspected_result(sm,fid,sum.ret_b[fid]): return true
- if fid < sum.intra.cand_mask.len && sum.intra.cand_mask[fid] != 0: return true
+ if intra_candidate(sum,fid): return true
  // Guard readonly_self_call inspection for pure scalar methods called by cursor helpers.
  if f.recv != NO && sum.mut_param[fid] == 0 && f.ret != NO:
   rt = sm.unwrap_opts(f.ret)

@@ -14,7 +14,8 @@ pkg blocks(sm const *tys.Sema,base const *chk.Baseline) Vec<byte> uses alloc:
   // The live checker needs both checkpoints to recheck an edited body.
   missing=fid>=base.fn_limit.len||base.fn_limit[fid]==0||fid>=sm.type_limits.len||sm.type_limits[fid]==0
   called=fid<base.cg_head.len&&base.cg_head[fid]!=ast.NO
-  if missing||(f.ret_inf&&called): out[(f.decl as uint)-1]=1
+  // A caller may use the aggregate summary inferred from this body.
+  if missing||(called&&(f.ret_inf||serve_inc_chk.intra_candidate(&base.sum,fid))): out[(f.decl as uint)-1]=1
  // Keep the file condition separate from the per-function recheck bit.
  for i,d in sm.ctx.fndecls:
   if d.file<sites.len: out[i]|=sites[d.file]

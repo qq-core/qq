@@ -69,3 +69,22 @@ test "conditional cleanup distinguishes a write from a read":
  use read_edit=_conditional("_=p.n+2")
  use write_edit=_conditional("p.n=1")
  _edits(original.as_str(),read_edit.as_str(),write_edit.as_str())?
+
+test "only called aggregate helpers block restoration before rechecking":
+ use ctx=ast.ctx_new()
+ source=r"
+struct Item: text str
+called(x *Item) uint: x.text.len+1
+unused(x *Item) uint: x.text.len+1
+scalar(n uint) uint: n+1
+work(x *Item) uint: called(x)+scalar(1)
+"
+ ctx.files.push(ast.File{src=source})
+ toks=lex.lex_vec(&ctx,0,source)
+ assert(prs.parse_module(&ctx,"helpers",0,toks)==0&&ctx.errs==0)
+ use overlay=Overlay{live=serve_inc.new_live(&ctx)}
+ overlay.capture(1)
+ assert(overlay.live.ready&&ctx.errs==0)
+ use blocked=mod_cache_edit.blocks(&overlay.live.sm,&overlay.base)
+ assert(blocked.len==4)
+ assert(blocked[0]!=0&&blocked[1]==0&&blocked[2]==0)
