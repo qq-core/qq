@@ -153,13 +153,13 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     use crate::check::{owned::diagnostic_type, safety::thread::append_send_field, safety_util::{is_send_ty, std_short_name}};
 
     let span = d.primary;
-    if d.place != 0 || !span.has_end || span.end <= span.start { return None; }
-    let mut checks = cfg.ops.iter().filter(|o| o.kind == SC_CHECK_SEND && o.subkind == 1 && o.span == span);
+    let mut checks = cfg.ops.iter().filter(|o| o.kind == SC_CHECK_SEND && o.span == span
+        && if d.place == 0 { o.subkind == 1 } else { o.subkind == 2 && place_key(cfg, o.src) == d.place });
     let op = checks.next()?;
-    if checks.next().is_some() || op.aux != op.origin_expr { return None; }
-    let (fid, method) = match super::super::summary::resolved_call(c, op.aux)? {
+    if span.end <= span.start || checks.next().is_some() || d.place == 0 && op.aux != op.origin_expr { return None; }
+    let (fid, method) = match super::super::summary::resolved_call(c, op.origin_expr)? {
         ExprRes::Fn(fid) => (fid, false),
-        ExprRes::MethodCall { func, .. } => (func, true),
+        ExprRes::MethodCall { func, .. } if d.place == 0 => (func, true),
         _ => return None,
     };
     let f = c.fns.get(fid.0 as usize)?;
@@ -187,12 +187,16 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     });
     let (param, &ty) = failed.next()?;
     if failed.next().is_some() { return None; } // Multiple transfers can fail.
+    let ty = if d.place == 0 { ty } else if (module, name, f.ret.0) == ("par", "spawn", op.aux)
+        && let ("Future", [result]) = super::super::send_container_args(&c.types, modules, f.ret)?
+    { *result } else { return None };
     let kind = || diagnostic_type(&c.types, ty);
     let mut msg = match (module, name, substs.len()) {
         ("par", "spawn" | "pool_spawn" | "Scope.spawn", 1) if param == "F" && send::check_ty(c, None, f.ret, 0, &mut Vec::new()).is_none() =>
             return crate::check::safety::thread::send_capture(&c.types, modules, ty, "par", name, true),
         ("par", "Scope.go", 1) if param == "A" => format!("'par.Scope.go' requires a Send argument, got '{}'", kind()),
-        ("par", "go", 2) if param == "R" => format!("'Future<{}>' requires a Send result type", kind()),
+        ("par", "go", 2) | ("par", "spawn", 1) if d.place != 0 || param == "R" =>
+            format!("'Future<{}>' requires a Send result type", kind()),
         ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)
         | ("par", "go" | "map" | "with" | "with_mut", 2) | ("par", "join" | "join2", 4) =>
             format!("'par.{name}' requires a Send type argument, got '{}'", kind()),

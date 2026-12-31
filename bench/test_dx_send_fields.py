@@ -82,6 +82,8 @@ def check(cli, path, env, *flags):
 
 def boundary_cases():
     yield "future_result", RESULT, (6, 4, RESULT_MESSAGE)
+    spawn = RESULT.replace("par.go(make,0)", "par.spawn(task=move || { make(0) })")
+    yield "spawn_result", spawn, (6, 4, RESULT_MESSAGE)
     for call, handle in (("shared_lock", "SharedLock"), ("shared", "Shared")):
         message = (f"'{handle}<Ledger>' requires a Send element type. "
                    "Field 'tenants[].buckets' has type 'Map<uint, uint>'.")
@@ -124,6 +126,14 @@ def ordinary_cases():
 def cutover_cases():
     for name, source, issue in (*boundary_cases(), *capture_cases()):
         yield f"cutover_{name}", source, [issue] if issue else []
+    # One deferred call can be checked at more than one exit.
+    yield "deferred_spawn_result", """import std/par
+struct Job: title str
+make() Job: Job{"hello"}
+submit(early bool) uses alloc sync panic:
+ defer { _=par.spawn(make) !thread { trap() } }
+ if early: return
+""", [(5, 12, "'Future<Job>' requires a Send result type. Field 'title' has type 'str'.")]
     for name, source, issue in cases():
         if name in ("nested", "vector_nested", "borrowed") or name.startswith("array_"):
             message = worker_message(*issue) if name != "borrowed" else GENERIC

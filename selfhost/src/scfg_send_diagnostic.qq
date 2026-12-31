@@ -4,15 +4,23 @@ import safety_thread;import safety_util;import scfg_split;import eff_blame_label
 
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  span=d.primary
- if d.place!=0 || !span.has_end || span.end<=span.start || span.file>=sm.ctx.files.len: return ""
+ if !span.has_end||span.end<=span.start||span.file>=sm.ctx.files.len: return ""
  if span.file<sm.ctx.mods.len && sm.ctx.mods[span.file].file==span.file:
   mod=sm.ctx.mods[span.file]
   if mod.is_std || mod.sdk_fallback: return ""
+ // Calls check their type arguments at place zero. A result check carries the destination and type.
  eid=NO
+ result_ty=NO
  for op in cfg.ops:
-  if op.kind!=SC_CHECK_SEND || op.subkind!=1 || op.span!=span: continue
-  if eid!=NO || op.aux==NO || op.aux!=op.origin_expr: return ""
-  eid=op.aux
+  if op.kind!=SC_CHECK_SEND||op.span!=span: continue
+  if d.place==0:
+   if op.subkind!=1: continue
+   if op.aux!=op.origin_expr: return ""
+  else:
+   if op.subkind!=2||place_key(cfg,op.src)!=d.place: continue
+   result_ty=op.aux
+  if eid!=NO||op.origin_expr==NO: return ""
+  eid=op.origin_expr
  if eid>=sm.ctx.exprs.len: return ""
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return ""
@@ -21,6 +29,11 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  f=sm.fns[callee.r1]
  module=safety_util.std_short_name(sm.ctx,f.module)
  name=eff_blame_label.strip_mono(f.name)
+ if d.place!=0:
+  if callee.rk!=RK_FN||module!="par"||name!="spawn"||f.ret!=result_ty||f.sub_n!=1: return ""
+  elem=safety_util.send_container_elem(sm,f.ret)
+  if elem==NO||sm.structs[sm.tys[f.ret].a].orig_name!="Future": return ""
+  return _future_result(sm,elem)
  if callee.rk==RK_METHOD&&module=="sync":
   if !(name in "send","try_send")||ex.ival!=1||f.recv>=sm.structs.len||f.sub_n!=1: return ""
   recv=sm.structs[f.recv];arg=sm.ctx.cargs[ex.d].val
@@ -61,7 +74,7 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   sub=sm.substs[bad]
   label=eff_blame_label.strip_mono(sm.fns[callee.r1].name)
   if label=="go"&&sub.name=="R":
-   return safety_thread.send_field_message(sm,sub.ty,"'Future<",">' requires a Send result type")
+   return _future_result(sm,sub.ty)
   prefix=f"'par.{label}' requires a Send type argument, got '"
   return safety_thread.send_field_message(sm,sub.ty,prefix.as_str(),"'")
  if f.sub_n!=1: return ""
@@ -85,6 +98,9 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   prefix=if name=="locked": "'Locked<" elif name=="oneshot": "'OneShot<" else: "'SharedLock<"
   return safety_thread.send_field_message(sm,ty,prefix,">' requires a Send element type")
  ""
+
+_future_result(sm *Sema,ty uint) str uses alloc mem:
+ safety_thread.send_field_message(sm,ty,"'Future<",">' requires a Send result type")
 
 _sendable(sm *Sema,ty,mode uint) bool uses alloc mem:
  use seen=vec.new<uint>()
