@@ -438,7 +438,8 @@ def main():
     p = sub.add_parser("prepare")
     p.add_argument("work", type=Path)
     p.add_argument("--group", choices=GROUPS, default="full",
-                   help="openssl uses OpenSSL and zlib. rust adds Rust. rust-go adds Go")
+                   help="All groups include qq and the OpenSSL and zlib reference. "
+                        "Choose go, rust or rust-go to add Go, Rust or both.")
     p.add_argument("--linux-archive", type=Path, help="add the Linux 6.12 search tree from linux-6.12.tar.xz")
     p.add_argument("--reuse-references", type=Path, metavar="PREPARED",
                    help="reuse reference executables from a trusted local preparation")

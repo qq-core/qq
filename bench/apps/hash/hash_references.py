@@ -19,7 +19,8 @@ INPUTS = {
 }
 GROUPS = {
     "full": ("qq", *INPUTS), "openssl": ("qq", "c"),
-    "rust": ("qq", "c", "rust"), "rust-go": ("qq", "c", "go", "rust"),
+    "go": ("qq", "c", "go"), "rust": ("qq", "c", "rust"),
+    "rust-go": ("qq", "c", "go", "rust"),
 }
 NATIVE = {"c", "rust", "zig-fast", "zig-safe"}
 BUILD_ENV = {"go_environment", "cargo_environment", "cargo_incremental"}
