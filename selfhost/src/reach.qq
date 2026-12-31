@@ -28,7 +28,7 @@ struct Walk:
  fn_live, glob_live, ca_live *Vec<bool>
  wl *Vec<uint>
  for_impact, watch_calls, indirect, scoped bool
- skip_invariants,runtime bool
+ skip_invariants,runtime,installs_signal bool
  limit, current uint
  callbacks, refs ?*Vec<uint>
  usage ?*Usage
@@ -111,7 +111,9 @@ _walk_ss(w *Walk, s, n uint) bool:
  sm = w.sm; ctx = sm.ctx; lint = w.lint_paths
  if w.current != 0: if u = w.usage: u.costs[w.current - 1].stmts += n
  for i..n:
-  sid = ctx.ids[s + i]; st = ctx.stmts[sid]; k = st.kind
+  sid=ctx.ids[s+i]
+  st=&ctx.stmts[sid]
+  k=st.kind
   if ids=w.stmt_ids: ids.push(sid)
   if sites=w.payloads: sites.statement(sm,if w.current==0: NO else: w.current-1,sid)
   if u = w.usage:
@@ -152,6 +154,7 @@ _walk_e(w *Walk, id uint) bool:
   if k <= EK_DOTIDENT && rk <= RK_SELF && ei.iface_impl == NO: return false
   if rk == RK_BUILTIN:
    if u = w.usage: u.builtins[ei.r1] = true
+   elif ei.r1==BI_SIGNAL_INSTALL: w.installs_signal=true
    if ei.r1 == BI_DROP_VAL && ei.r2 != NO: _mark_fn(w, ei.r2)
   elif rk in RK_FN, RK_METHOD, RK_FNVAL, RK_CLOSURE:
    if rk in RK_FNVAL, RK_CLOSURE:
@@ -233,11 +236,18 @@ startup(sm const *Sema,gi uint) bool:
  cleanups=&sm.drops.global_cleanup
  id!=NO&&(gi<cleanups.len&&(*cleanups)[gi]||has_call(sm.ctx,id))
 
-_run_walk(sm *Sema, entry uint, is_test bool, fl, gl, cl *Vec<bool>,
- roots ?const *Vec<uint>, callbacks ?*Vec<uint>, include_tests bool,refs ?*Vec<uint>, usage ?*Usage, lint_paths bool) uses alloc:
- ctx = sm.ctx; nf = sm.fns.len; ng = sm.globals.len
+/// Computes reachable functions and globals with a deterministic worklist (zero string allocs).
+compute(sm *Sema,entry uint,is_test bool,
+ roots ?const *Vec<uint> =none,callbacks ?*Vec<uint> =none,include_tests bool=false,
+ refs ?*Vec<uint> =none,usage ?*Usage=none,lint_paths bool=false) Reach uses alloc mem:
+ ctx=sm.ctx
+ nf=sm.fns.len
+ ng=sm.globals.len
+ fl=vec.zeros<bool>(nf)
+ gl=vec.zeros<bool>(ng)
+ cl=vec.zeros<bool>(sm.const_arrs.len)
  use wl = vec.with_cap<uint>(if nf < 32: 32 else: (nf >> 2) + 8)
- w = Walk{=sm fn_live=fl glob_live=gl ca_live=cl wl=&wl =callbacks =refs =usage =lint_paths}
+ w=Walk{=sm fn_live=&fl glob_live=&gl ca_live=&cl wl=&wl =callbacks =refs =usage =lint_paths}
  w.runtime=!include_tests&&refs==none&&!lint_paths
  if is_test { for fid..nf { if sm.fns[fid].is_test: _mark_fn(&w, fid) } }
  elif entry != NO: _mark_fn(&w, entry)
@@ -263,10 +273,15 @@ _run_walk(sm *Sema, entry uint, is_test bool, fl, gl, cl *Vec<bool>,
   qi = 0
   while qi < w.wl.len:
    walk_fn(&w, w.wl[qi]); qi++
+ // A call to take can precede the installer in emission order or run on a worker.
+ installed=if u=usage: u.builtins[BI_SIGNAL_INSTALL] else: w.installs_signal
+ Reach{fn_live=fl glob_live=gl ca_live=cl installs_signal=installed}
 
 /// Visit the checked dependencies of a single function.
 walk_fn(w *Walk, fid uint) uses alloc:
- sm = w.sm; ctx = sm.ctx; f = sm.fns[fid]
+ sm=w.sm
+ ctx=sm.ctx
+ f=&sm.fns[fid]
  if u = w.usage:
   if u.costs.len != 0: w.current = fid + 1
   if f.fallible: u.fallible = true
@@ -292,20 +307,6 @@ pkg calls_before(sm *Sema, fid, limit uint) bool uses alloc:
  walk_fn(&w, fid)
  w.limit != 0
 
-/// Computes reachable functions and globals with a deterministic worklist (zero string allocs).
-compute(sm *Sema, entry uint, is_test bool,
- roots ?const *Vec<uint> = none, callbacks ?*Vec<uint> = none, include_tests bool = false,
- refs ?*Vec<uint> = none, usage ?*Usage = none, lint_paths bool = false) Reach uses alloc mem:
- nf = sm.fns.len; ng = sm.globals.len; nc = sm.const_arrs.len
- fl = vec.zeros<bool>(nf)
- gl = vec.zeros<bool>(ng)
- cl = vec.zeros<bool>(nc)
- // A call to take can precede the installer in emission order or run on a worker.
- local=Usage{}
- used=usage ??&local
- _run_walk(sm,entry,is_test,&fl,&gl,&cl,roots,callbacks,include_tests,refs,used,lint_paths)
- Reach{fn_live=fl glob_live=gl ca_live=cl installs_signal=used.builtins[BI_SIGNAL_INSTALL]}
-
 pkg is_dead_user(sm *Sema, r *Reach, fid uint) bool:
  ctx = sm.ctx
  if fid < r.fn_live.len && r.fn_live[fid]: return false
@@ -326,3 +327,27 @@ format_dead_to(sm *Sema, r *Reach, sb *Buf) uses alloc mem:
   if f.recv != NO: sb.push(f" {ctx.mods[f.module].name}.{sm.recv_name(f.recv)}.{f.name}")
   else: sb.push(f" {ctx.mods[f.module].name}.{f.name}")
  sb.push_byte('\n')
+
+test "signal installation follows the selected roots with or without link information":
+ src=r"install() uint uses io sync: signal_install()
+main() int uses io sync: signal_take() as int
+"
+ use ctx=ctx_new()
+ ctx.files.push(File{path="signal.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=NO)
+ use roots=vec.new<uint>()
+ for fid,f in sm.fns:
+  if f.name=="install": roots.push(fid)
+ assert(roots.len==1)
+ use poll=compute(&sm,sm.main_fn,false)
+ assert(!poll.installs_signal)
+ use both=compute(&sm,sm.main_fn,false,&roots)
+ assert(both.installs_signal)
+ usage=Usage{}
+ use linked=compute(&sm,sm.main_fn,false,&roots,usage=&usage)
+ assert(linked.installs_signal&&usage.builtins[BI_SIGNAL_INSTALL]&&usage.builtins[BI_SIGNAL_TAKE])
+ use retained=compute(&sm,sm.main_fn,false,usage=&usage)
+ assert(retained.installs_signal)
