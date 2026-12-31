@@ -116,7 +116,7 @@ _pick(by_name *map.StrMap,picks *vec.Vec<uint>,name str) bool:
  false
 
 run(n uint) int uses io alloc mem:
- if n==3&&os.argv(2)=="lang":
+ if n==3&&(os.argv(2) in "lang","syntax"):
   io.eprintln(USAGE)
   io.eprintln(_LANGUAGE_REFERENCE)
   return 2

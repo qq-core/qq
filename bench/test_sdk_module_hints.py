@@ -100,9 +100,16 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     syntax_form = "qq guide [std] [mod...]"
     usage = "usage: " + syntax_form
     reference = "For language syntax, see https://qq-lang.com/reference/"
-    syntax = run("guide", "lang")
-    result(syntax, 2)
-    assert not syntax.stdout and syntax.stderr.splitlines() == [usage, reference], syntax
+    for topic in ("lang", "syntax"):
+        hint = run("guide", topic)
+        result(hint, 2)
+        if hint.stdout or hint.stderr.splitlines() != [usage, reference]:
+            raise AssertionError(hint)
+    (custom / "syntax.qq").write_text("item() uint: 1\n", encoding="utf-8")
+    module = run("guide", "std", "syntax", std=custom)
+    result(module, 2)
+    if module.stdout or "Use qq doc --compact std/syntax." not in module.stderr:
+        raise AssertionError(module)
     topics = run("guide", std=work / "missing-guide-sdk")
     result(topics, 0)
     topic_lines = topics.stdout.splitlines()
