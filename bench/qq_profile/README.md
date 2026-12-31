@@ -73,6 +73,20 @@ This separate build counts emitted function entries and direct allocation and re
 
 The Python 3.9+ driver uses the same capture format. Put flags before the source and program arguments immediately after it. Set `--qq PATH` or `QQ_BIN` to override `bin/qq`.
 
+On Apple Silicon macOS, the Python driver can sample a direct ARM64 profiling build:
+
+```sh
+python3 -B bench/qq_profile/run.py --direct --qq bin/qq --save "$out/direct.json" "$src" -- "$out/input"
+```
+
+`--direct` uses function symbols without QQ source-line mapping. The direct profiling build adds symbols and frame pointers, so use ordinary release builds to measure speed. Read direct captures with the Python driver. The built-in `qq profile` reader does not accept macOS direct captures yet.
+
+```sh
+python3 -B bench/qq_profile/run.py --report "$out/direct.json" --top 20
+```
+
+Python `--compare` can compare captures from the same direct binary. When the binaries differ, it groups symbol-only frames whose identity cannot be verified. Use ordinary release builds to measure speed changes.
+
 On macOS, `image_uuid` identifies the executable. If the sampler omitted its image list, ordinary reports show `"sample_uuid_verified":false`. Comparisons show this flag for `before` and `after`. To require a match for each executable during capture, replay or comparison, add `--require-sample-uuid`.
 
 ```sh
@@ -88,7 +102,7 @@ qq profile --report "$out/other.json" --top 4
 ```
 
 - Linux x86-64 and ARM64 use `perf_event_open` and the direct `--profile` build. This needs pidfd support, `addr2line` and permission to sample user CPU time.
-- macOS uses `sample`, Xcode command line tools and `-t native --release -O3`. Thread samples include waits. The driver checks the binary and two C11 builds to map declarations.
+- macOS uses `sample` and Xcode command line tools. The default `-t native --release -O3` route maps two C11 builds to source declarations. On Apple Silicon, Python `--direct` uses a verified `-t aarch64 --profile -O3` build and Mach-O function symbols. Thread samples include waits.
 - `--allocations` uses Clang to build a separate C11 executable with counters. Compare it with another capture made by the same recorder.
 
 The Python driver also supports `--live` for a separate C11 build. It follows requests to malloc, calloc and realloc through free and resize.

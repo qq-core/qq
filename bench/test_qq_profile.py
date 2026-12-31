@@ -108,6 +108,24 @@ class Mapping(unittest.TestCase):
 
 
 class Sampling(unittest.TestCase):
+    def test_direct_ranges_without_header(self):
+        nm = ("0000000100000440 t _Report.read\n"
+              "0000000100000480 t _std/json.ObjIter.next\n")
+        commands = ("segname __TEXT\n vmaddr 0x100000000\n vmsize 0x1000\n"
+                    "sectname __text\n segname __TEXT\n addr 0x100000440\n size 0x80\n")
+        self.assertEqual(sampling.direct_text_ranges(nm, commands), {
+            0x440: (0x480, ["Report.read"]),
+            0x480: (0x4c0, ["std/json.ObjIter.next"]),
+        })
+        header = "0000000100000000 T __mh_execute_header\n" + nm
+        self.assertEqual(sampling.direct_text_ranges(header, commands), sampling.direct_text_ranges(nm, commands))
+        collision = nm.replace("_Report.read", "__mh_execute_header")
+        self.assertEqual(sampling.direct_text_ranges(collision, commands)[0x440],
+                         (0x480, ["_mh_execute_header"]))
+        for bad in ("", commands + commands, commands.replace("size 0x80", "size 0x1000")):
+            with self.subTest(commands=bad), self.assertRaises(ValueError):
+                sampling.direct_text_ranges(nm, bad)
+
     def setUp(self):
         self.data = dict(schema=report.SCHEMA, method="macos.sample", unit="thread_samples",
                          warnings=[], interval_ms=1, requested_seconds=2, build=receipt("native", "c"),
@@ -319,6 +337,27 @@ Total number in stack
             maps[i] = {**maps[i], key: value}
             with self.subTest(field=key), self.assertRaises(ValueError):
                 build.validate(dict(self.data, map_builds=maps))
+
+    def test_direct_macos_receipt(self):
+        frames = {"walk": dict(name="walk", image="app", symbol="walk", image_start=0x40, image_end=0x80)}
+        direct = dict(self.data, machine="arm64", map_builds=[],
+                      build=dict(receipt("aarch64", "c"), flags=build.flags("aarch64"),
+                                 backend_verified=True), frames=frames, shared_symbols={},
+                      stacks=[[["walk"], 13]], leaf_sites=[[0, None, 13]])
+        build.validate(direct)
+        self.assertEqual(report.rank(direct, 2)["source_samples"], 0)
+        for bad in (dict(direct, machine="x86_64"),
+                    dict(direct, map_builds=self.data["map_builds"]),
+                    dict(direct, build=dict(direct["build"], backend_verified=False)),
+                    dict(direct, build={k: v for k, v in direct["build"].items() if k != "backend_verified"}),
+                    dict(direct, build=dict(direct["build"], flags=build.flags("native")))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build.validate(bad)
+        for bad in (dict(direct, frames={"walk": dict(frames["walk"], file="invented.qq", line=1)}),
+                    dict(direct, pc_lines=[[12, "invented.qq", 1]]),
+                    dict(direct, shared_symbols={"shared": [{"symbol": "a", "file": "invented.qq"}]})):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "no source locations"):
+                report.rank(bad, 2)
 
     def test_sample_uuid_policy(self):
         verified = self.folded.with_name("verified.json")

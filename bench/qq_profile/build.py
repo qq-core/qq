@@ -33,6 +33,8 @@ def digest(path):
 def flags(target, debug=False):
     if target.endswith("-linux"):
         return ["-t", target, "--profile"]
+    if target == "aarch64":
+        return ["-t", target, "--profile", "-O3"]
     return ["-t", target, "--release", "-O3"] + (["-g"] if debug else [])
 
 
@@ -41,7 +43,7 @@ def build(qq, source, out, target, debug=False):
     identity = digest(compiler)
     receipt = out.with_suffix(out.suffix + ".json")
     options = flags(target, debug)
-    verify = ["--verify-output"] if target.endswith("-linux") else []
+    verify = ["--verify-output"] if target.endswith("-linux") or target == "aarch64" else []
     subprocess.run([compiler, "build", *options, *verify, "--receipt", receipt, "-o", out, source],
                    env=dict(os.environ, QQ_STD=os.getenv("QQ_STD", str(ROOT / "std"))), check=True)
     metadata = json.loads(receipt.read_text())
@@ -139,8 +141,14 @@ def validate(profile):
         if (type(profile["sample_uuid_verified"]) is not bool or
                 not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", profile["image_uuid"])):
             raise ValueError("missing image identity")
-        debug, plain = profile["map_builds"]
-        expected = [(debug, "c11", True), (plain, "c11", False), (primary, "native", False)]
+        if primary["target"] == "aarch64":
+            if (profile["machine"] != "arm64" or profile["map_builds"] != []
+                    or primary.get("backend_verified") is not True):
+                raise ValueError("unexpected direct macOS capture identity")
+            expected = [(primary, "aarch64", False)]
+        else:
+            debug, plain = profile["map_builds"]
+            expected = [(debug, "c11", True), (plain, "c11", False), (primary, "native", False)]
     same_source(primary, *profile["map_builds"])
     for r, target, debug in expected:
         validate_receipt(r, target, flags(target, debug) + (["--allocations"] if direct else []))

@@ -35,12 +35,17 @@ def profile(args, dest):
         attribution = "ELF DWARF"
         warnings = result.pop("warnings")
     elif sys.platform == "darwin":
-        receipt = build.build(args.qq, args.program, binary, "native")
-        artifacts, mapping = build.map_build(args.qq, args.program, dest)
-        build.same_source(receipt, *artifacts)
-        result = sampling.capture(binary, args.argv, args.seconds, args.interval_ms, mapping)
-        attribution = "C11 declaration"
+        receipt = build.build(args.qq, args.program, binary, "aarch64" if args.direct else "native")
+        if args.direct:
+            artifacts, mapping = [], {}
+        else:
+            artifacts, mapping = build.map_build(args.qq, args.program, dest)
+            build.same_source(receipt, *artifacts)
+        result = sampling.capture(binary, args.argv, args.seconds, args.interval_ms, mapping, direct=args.direct)
+        attribution = "Mach-O function symbol" if args.direct else "C11 declaration"
         warnings = ["Thread samples include waits. Inlined calls may appear in their caller."]
+        if args.direct:
+            warnings.append("Direct profiling changes code generation and has no QQ source-line mapping.")
         if not result["sample_uuid_verified"]:
             warnings.append("Sampler omitted image UUIDs. Checked child PID, name and binary digest.")
     else:
@@ -90,6 +95,7 @@ def main():
     parser.add_argument("--qq", default=build.QQ)
     parser.add_argument("--seconds", default=10, type=int, help="maximum sampling duration")
     parser.add_argument("--interval-ms", default=1, type=int)
+    parser.add_argument("--direct", action="store_true", help="sample direct ARM64 on Apple Silicon macOS")
     diagnostic = parser.add_mutually_exclusive_group()
     diagnostic.add_argument("--live", action="store_true", help="track current and peak requested heap bytes in generated C")
     diagnostic.add_argument("--allocations", action="store_true",
@@ -113,6 +119,9 @@ def main():
         parser.error("--save requires a program and --folded requires a program or --report")
     if (args.allocations or args.live) and (not args.program or args.folded):
         parser.error(("--live" if args.live else "--allocations") + " requires a program and cannot export sampled stacks")
+    if args.direct and (sys.platform != "darwin" or platform.machine() != "arm64" or not args.program
+                        or args.allocations or args.live):
+        parser.error("--direct requires Apple Silicon macOS program sampling")
     if args.callers_in and (not args.focus or args.compare or args.allocations or args.live):
         parser.error("--callers-in requires --focus with sampled stacks from one capture")
     if min(args.seconds, args.interval_ms, args.top) < 1:

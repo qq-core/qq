@@ -28,14 +28,33 @@ def text_ranges(nm):
     if len(headers) != 1:
         raise ValueError("missing or ambiguous native executable header")
     base, = headers
-    boundaries = sorted({pc - base for pc, _, _ in entries if pc >= base})
+    return _ranges(entries, base, base)
+
+
+def _ranges(entries, base, lower, upper=None):
+    boundaries = sorted({pc - base for pc, _, _ in entries if pc >= lower and (upper is None or pc <= upper)}
+                        | ({upper - base} if upper is not None else set()))
     ends = dict(zip(boundaries, boundaries[1:]))
     symbols = {}
     for pc, kind, name in entries:
         start = pc - base
-        if kind in "tT" and start in ends and start > 0:
+        if kind in "tT" and lower <= pc and (upper is None or pc < upper) and start in ends and start > 0:
             symbols.setdefault(start, set()).add(name.removeprefix("_"))
     return {start: (ends[start], sorted(names)) for start, names in symbols.items()}
+
+
+def direct_text_ranges(nm, commands):
+    """Use Mach-O load commands for direct text bounds and image base."""
+    segment = re.findall(r"^[ \t]*segname __TEXT\s+vmaddr (0x[0-9a-fA-F]+)\s+vmsize (0x[0-9a-fA-F]+)", commands, re.M)
+    section = re.findall(r"^[ \t]*sectname __text\s+segname __TEXT\s+addr (0x[0-9a-fA-F]+)\s+size (0x[0-9a-fA-F]+)", commands, re.M)
+    if len(segment) != 1 or len(section) != 1:
+        raise ValueError("missing or ambiguous direct executable text bounds")
+    base, extent = (int(value, 16) for value in segment[0])
+    start, size = (int(value, 16) for value in section[0])
+    if not base < start < start + size <= base + extent:
+        raise ValueError("invalid direct executable text bounds")
+    entries = [(int(addr, 16), kind, name) for addr, kind, name in NM.findall(nm)]
+    return _ranges(entries, base, start, start + size)
 
 
 def location(label, name, load, ranges, limit):
@@ -204,14 +223,16 @@ def image_bounds(text, name, pid, uuid):
     return load, last - first + 1
 
 
-def capture(binary, args, duration, interval, mapping):
+def capture(binary, args, duration, interval, mapping, *, direct=False):
     if sys.platform != "darwin":
         raise ValueError("native sample capture needs macOS")
     dump = subprocess.check_output(["xcrun", "dwarfdump", "--uuid", binary], text=True)
     identity = re.search(r"UUID: ([0-9A-Fa-f-]{36})", dump)
     if not identity:
         raise ValueError("no executable UUID")
-    ranges = text_ranges(subprocess.check_output(["xcrun", "nm", "-n", binary], text=True))
+    symbols = subprocess.check_output(["xcrun", "nm", "-n", binary], text=True)
+    ranges = (direct_text_ranges(symbols, subprocess.check_output(["xcrun", "otool", "-l", binary], text=True))
+              if direct else text_ranges(symbols))
     dest = binary.parent / "sample.txt"
 
     def sampler(pid):

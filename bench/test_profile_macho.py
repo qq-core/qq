@@ -6,7 +6,10 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+
+from qq_profile import sampling
 
 ROOT = Path(__file__).resolve().parents[1]
 # Methods on two different types named Row must have distinct profiler symbols.
@@ -103,6 +106,13 @@ def main():
                 start = found[name]
                 pair = struct.unpack_from("<II", data, start + 4)
                 assert pair == (0xA9007BFD, 0x910003FD), (name, pair, found)
+            if flags == ["--profile"] and sys.platform == "darwin":
+                nm = subprocess.check_output(["xcrun", "nm", "-n", exe], text=True, timeout=10)
+                commands = subprocess.check_output(["xcrun", "otool", "-l", exe], text=True, timeout=10)
+                ranges = sampling.direct_text_ranges(nm, commands)
+                for name in ("walk", "main"):
+                    if not any(name in labels for _, labels in ranges.values()):
+                        raise AssertionError((name, ranges))
             if shutil.which("llvm-nm"):
                 names = subprocess.check_output(["llvm-nm", "--defined-only", exe], text=True, timeout=10)
                 assert "_walk" in names and "_main" in names, names

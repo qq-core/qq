@@ -130,6 +130,12 @@ def rank(profile, top, focus="", folded=None, *, comparison=False, callers_in=""
             or profile["threads"] > profile["samples"]):
         raise ValueError("invalid sample count, thread count or interval")
     frames = profile["frames"]
+    if profile["method"] == "macos.sample" and profile["build"]["target"] == "aarch64" and (
+            profile.get("pc_lines") or
+            any(field in frame for frame in frames.values() for field in ("file", "line", "column")) or
+            any(field in alias for aliases in profile.get("shared_symbols", {}).values()
+                for alias in aliases for field in ("file", "line", "column"))):
+        raise ValueError("direct macOS captures have no source locations")
     labels = _labels(frames, direct)
     keys = {key for key, value in labels.items() if focus in value or focus in key}
     mapped = {k for k, frame in frames.items() if frame.get("file")
