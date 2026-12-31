@@ -3,27 +3,44 @@ use crate::lexer::TokKind;
 use crate::parser::Parser;
 
 impl Parser<'_> {
-    pub(super) fn parse_pattern(&mut self) -> Pattern {
+    pub(super) fn parse_pattern(&mut self, indents: &mut usize) -> Pattern {
         let first = self.parse_single_pattern();
-        if !self.eat_pattern_separator() { return first; }
+        if !self.eat_pattern_separator(indents) { return first; }
         let mut items = vec![first, self.parse_single_pattern()];
-        while self.eat_pattern_separator() { items.push(self.parse_single_pattern()); }
+        while self.eat_pattern_separator(indents) { items.push(self.parse_single_pattern()); }
         Pattern::Or(items)
     }
 
     pub(super) fn at_pattern_separator(&self, off: usize) -> bool {
         match self.peek(off).kind {
             TokKind::Pipe | TokKind::Comma => true,
-            TokKind::Newline => self.peek(off + 1).kind == TokKind::Pipe,
+            TokKind::Newline => match self.peek(off + 1).kind {
+                TokKind::Pipe => true,
+                TokKind::Indent => self.peek(off + 2).kind == TokKind::Pipe,
+                _ => false,
+            },
             _ => false,
         }
     }
 
-    fn eat_pattern_separator(&mut self) -> bool {
+    fn eat_pattern_separator(&mut self, indents: &mut usize) -> bool {
         if !self.at_pattern_separator(0) { return false; }
-        self.eat(&TokKind::Newline);
+        if self.eat(&TokKind::Newline) && self.eat(&TokKind::Indent) { *indents += 1; }
         self.bump();
         true
+    }
+
+    // The body consumes its own dedent. Close only the levels opened by leading pipes.
+    pub(super) fn close_pattern_indents(&mut self, indents: usize, errors: usize) {
+        self.eat(&TokKind::Comma);
+        self.skip_nl();
+        for _ in 0..indents {
+            if self.eat(&TokKind::Dedent) || self.at(&TokKind::Eof) { continue; }
+            if self.diags.items.len() == errors {
+                self.diags.error("E016", self.cur().span, "align the next match arm with the first pattern");
+            }
+            self.recover_indent();
+        }
     }
 
     fn parse_range_bound(&mut self) -> Option<i128> {

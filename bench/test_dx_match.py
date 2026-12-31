@@ -47,6 +47,19 @@ def cases():
   | "terminal": true
   _: false
 """, []
+    indented = """pick(x uint) uint:
+ match x:
+  1
+   | 2
+   | 3:
+    10
+  4
+   | 5: 20
+  _: 0
+"""
+    yield "indented_alternatives", indented, []
+    yield "indented_sibling", indented.replace("  _: 0", "   6: 30\n  _: 0"), [("E016", 9, 4)]
+    yield "flat_arm_body", indented.replace("    10", "   10"), [("E016", 6, 4)]
     bound = """enum Token: Word(uint), Number(uint), End
 read(t Token) uint:
  match t {
@@ -162,10 +175,11 @@ def check_qualified_match_variants(compilers, root, env):
         ("""import std/xml
 pick(v xml.TokKind) uint:
  match v:
-  xml.TokKind.eof: 7
+  xml.TokKind.start
+   | xml.TokKind.eof: 7
   _: 3
 main() uint: pick(xml.TokKind.eof)
-""", "xml.TokKind", ("eof",)),
+""", "xml.TokKind", ("start", "eof")),
         ("""import api as wire
 pick(v wire.Route<uint>) uint:
  match v { wire.Route.Accept(n) | wire.Route.Skip(n) => n, _ => 3 }

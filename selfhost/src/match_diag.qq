@@ -4,7 +4,18 @@ import tok.*
 
 pkg pattern_separator(p *Parser,off uint) bool:
  k=p.peek_kind(off)
- (k in TK_PIPE,TK_COMMA)||(k==TK_NL&&p.peek_kind(off+1)==TK_PIPE)
+ if k!=TK_NL: return (k in TK_PIPE,TK_COMMA)
+ next=p.peek_kind(off+1)
+ next==TK_PIPE||(next==TK_INDENT&&p.peek_kind(off+2)==TK_PIPE)
+
+// The body consumes its own dedent. Close only the levels opened by leading pipes.
+pkg close_pattern_indents(p *Parser,indents,errors uint) uses alloc mem io:
+ _=p.eat(TK_COMMA)
+ p.skip_nl()
+ for _..indents:
+  if p.eat(TK_DEDENT)||p.at(TK_EOF): continue
+  if p.ctx.errs==errors: p.perr("align the next match arm with the first pattern","E016")
+  p.recover_indent()
 
 pkg recover_qualified_match_variant(p *Parser) uses alloc mem io:
  if p.peek_kind(3)!=TK_DOT||p.peek_kind(1)!=TK_DOT||!p.at_id()||p.cur().text=="_": return

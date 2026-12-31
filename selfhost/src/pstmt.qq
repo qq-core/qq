@@ -403,6 +403,7 @@ parse_match(p *Parser, ln, col uint, val_block bool = false) uint uses alloc mem
 _parse_arm(p *Parser, val_block bool) MatchArm:
  t = p.cur()
  pm = p.sc.pats.len
+ indents=0;errors=p.ctx.errs
  p0=if t.kind==TK_ELSE&&(p.peek_kind(1) in TK_COLON,TK_FATARROW,TK_LBRACE) {
   p.bump()
   err_fix_at(p.ctx,"E011",p.file,t.line,t.col,"use '_' for the catch-all match arm",FX_REPLACE,t.start,"_",t.start+t.len)
@@ -410,7 +411,7 @@ _parse_arm(p *Parser, val_block bool) MatchArm:
  } else: _parse_pat(p)
  p.sc.pats.push(p0)
  while match_diag.pattern_separator(p,0):
-  _=p.eat(TK_NL)
+  if p.eat(TK_NL)&&p.eat(TK_INDENT): indents++
   p.advance()
   p1=_parse_pat(p)
   p.sc.pats.push(p1)
@@ -426,6 +427,7 @@ _parse_arm(p *Parser, val_block bool) MatchArm:
  else:
   if phead.at_brace_block(p, true): p.bump()
   bd = parse_block_in(p, val_block, false)
+ if indents!=0: match_diag.close_pattern_indents(p,indents,errors)
  MatchArm{p_s=pp.s p_n=pp.n b_s=bd.s b_n=bd.n line=t.line col=t.col}
 
 _parse_pat_range(p *Parser, lo_k, lo_v uint, lo_neg bool) Pat:

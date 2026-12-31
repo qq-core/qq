@@ -397,12 +397,14 @@ impl Parser<'_> {
 
     fn parse_match_arm(&mut self, val_block: bool) -> MatchArm {
         let asp = self.cur().span;
+        let mut indents = 0;
+        let errors = self.diags.items.len();
         let pat = if self.at(&TokKind::Else) && matches!(self.peek(1).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace) {
             self.bump();
             self.diags.error_fix("E011", asp, "use '_' for the catch-all match arm",
                 Fix { line: 0, at: asp.start as usize, old: "else".into(), new: "_".into() });
             Pattern::Wild
-        } else { self.parse_pattern() };
+        } else { self.parse_pattern(&mut indents) };
         let body = if self.eat(&TokKind::FatArrow) {
             if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, None) } else {
                 let pv = self.val_end(); self.set_val_end(if val_block { 3 } else { 0 });
@@ -414,6 +416,8 @@ impl Parser<'_> {
             if self.at_brace_block(true) { self.bump(); }
             self.parse_block_in(val_block, None)
         };
-        MatchArm { pat, body, span: self.span_from(asp) }
+        let span = self.span_from(asp);
+        if indents != 0 { self.close_pattern_indents(indents, errors); }
+        MatchArm { pat, body, span }
     }
 }
