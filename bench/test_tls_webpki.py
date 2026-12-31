@@ -280,7 +280,10 @@ def pooled(binary, tmp):
     for context in (default_ctx, override_ctx):
         context.sni_callback = lambda peer, name, ctx: names.append(name)
     roots = tmp / "pool-ca.pem"
-    roots.write_bytes((tmp / "rsa.pem").read_bytes() + (tmp / "p256.pem").read_bytes())
+    common_ca = (tmp / "p384.pem").read_bytes()
+    default_roots = (tmp / "rsa.pem").read_bytes() + common_ca
+    override_roots = common_ca + (tmp / "p256.pem").read_bytes()
+    roots.write_bytes(default_roots)
     with ExitStack() as stack:
         listeners = []
         for _ in range(3):
@@ -307,6 +310,11 @@ def pooled(binary, tmp):
             peers = []
             for i, authority in enumerate(authorities):
                 peer = accept(i)
+                # Only the third peer uses the override CA. The next dial waits for this response.
+                if i in (1, 2):
+                    pending = roots.with_suffix(".new")
+                    pending.write_bytes(override_roots if i == 1 else default_roots)
+                    pending.replace(roots)
                 one_exchange(peer, b"POST", b"/upload", authority.encode())
                 peers.append(peer)
             if peers[0].recv(1):
@@ -331,7 +339,7 @@ def pooled(binary, tmp):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    print("HTTPS origin isolation, eviction, reuse, response framing and no retry passed", flush=True)
+    print("HTTPS origin isolation, CA rotation, eviction, reuse, response framing and no retry passed", flush=True)
 
 
 def one_exchange(peer, verb, route, authority):
