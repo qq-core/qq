@@ -12,8 +12,7 @@ pkg struct Table:
 // Positive frequencies occupy consecutive ordinals before the log-8 permutation.
 // Invert the spread by visiting states in ascending order within each symbol.
 Table._inverse(freq const []uint):
- offsets uint[53];symbol byte[256]
- pos=offsets[..freq.len]
+ pos uint[53];symbol byte[256]
  // RFC 8878 distributes 256 rows with stride 128 + 32 + 3.
  prefix=0;state=0;log=8
  for i..freq.len:
