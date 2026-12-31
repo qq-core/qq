@@ -24,6 +24,7 @@ DESCRIPTORS = (
     "poll_fd_width_linux",
     "reactor_del_linux",
     "reactor_update_linux",
+    "reactor_remove_linux",
     "reactor_batches_linux",
     "reactor_empty_wait_linux",
 )

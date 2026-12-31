@@ -63,3 +63,49 @@ test "updating an existing poll registration clears only its old result":
  assert(p.wait(0)?==0)
  assert(p.set(1,rx.fd,net.POLL_IN))
  assert(p.wait(0)?==1&&p.ready_at(0)==1&&p.revents(1)==net.POLL_IN)
+
+test "removing a descriptor preserves other ready slots and a pending wake":
+ p,w=net.poller_with_waker()?
+ ln=net.listen("127.0.0.1",0)?
+ a=net.connect("127.0.0.1",ln.port()?)?;b=ln.accept()?
+ _=a.write_str("a")?;_=b.write_str("b")?
+ assert(a.poll_read(1500)&&b.poll_read(1500))
+ for fallback in [false,true]:
+  p.clear()
+  p.add(a.fd,net.POLL_IN);p.add(b.fd,net.POLL_IN)
+  p.add(a.fd,if fallback: 0 else: net.POLL_IN);p.add(-1,0)
+  p.add(b.fd,net.POLL_OUT);p.add(a.fd,net.POLL_IN)
+  assert(w.wake())
+  n=p.wait(1500)?
+  assert(n==(if fallback: 4 else: 5)&&p.woken())
+  first=p.ready_at(0)
+  assert(p.remove(-1)==0&&p.remove(ln.fd)==0&&p.ready_at(0)==first&&p.revents(0)==net.POLL_IN)
+  // Save the order chosen by the backend. Replacing a slot clears its old result.
+  start=0
+  for j..n:
+   i=p.ready_at(j) else trap()
+   if i==1||i==4 {start=i;break}
+  assert(start!=0)
+  if fallback: assert(p.set(4,b.fd,net.POLL_OUT))
+  assert(w.wake()&&p.remove(a.fd)==3&&p.len()==3&&p.woken())
+  assert(p.revents(0)==net.POLL_IN&&p.revents(1)==0&&p.revents(4)==0)
+  if fallback:
+   assert(p.revents(2)==0&&p.ready_at(0)==0&&p.ready_at(1)==none)
+  else:
+   assert(p.revents(2)==net.POLL_OUT&&p.ready_at(2)==none)
+   assert(p.ready_at(0)==(if start==1: 0 else: 2)&&p.ready_at(1)==(if start==1: 2 else: 0))
+  assert(p.wait(1500)?==2&&p.woken()&&p.remove(b.fd)==2&&p.len()==1)
+  assert(p.ready_at(0)==none&&p.wait(0)?==0&&!p.woken())
+  assert(p.set(0,a.fd,net.POLL_IN)&&p.wait(0)?==1&&p.ready_at(0)==0)
+
+test "remove also unlinks staged replacements before the next wait":
+ p=net.poller()
+ ln=net.listen("127.0.0.1",0)?
+ a=net.connect("127.0.0.1",ln.port()?)?;b=ln.accept()?
+ // Only the final sockets are polled. Earlier slots fill the deferred update list.
+ for i..5: p.add(1000000+i as int,net.POLL_IN)
+ for j..25: assert(p.set(j%5,1000010+j as int,net.POLL_IN))
+ for i..5: assert(p.set(i,if i%2==0: a.fd else: b.fd,net.POLL_IN))
+ assert(p.remove(a.fd)==3&&p.len()==2&&p.remove(a.fd)==0)
+ _=a.write_str("x")?
+ assert(p.wait(1500)?==2&&p.revents(0)==net.POLL_IN&&p.revents(1)==net.POLL_IN)

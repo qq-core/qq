@@ -1,0 +1,24 @@
+import std/net
+
+_wake(s *net.UdpSocket) bool uses io net:
+ addr=s.local_addr() !_: return false
+ n=s.try_send_to("x",addr) !_: return false
+ n==1&&((s.poll_events(net.POLL_IN,1500) !_: 0)==net.POLL_IN)
+
+main() int uses alloc io net sync:
+ old=net.udp_bind("127.0.0.1",0)?
+ use spare=net.udp_bind("127.0.0.1",0)?
+ use p=net.poller()
+ fd=old.fd()
+ p.add(fd,net.POLL_IN);p.add(spare.fd(),net.POLL_OUT);p.add(fd,net.POLL_OUT)
+ if !_wake(&old)||p.wait(0)?!=3: return 1
+ if p.remove(fd)!=2||p.ready_at(0)!=0||p.revents(0)!=net.POLL_OUT: return 2
+ // Reuse the descriptor before the next wait while the other socket stays ready.
+ old.close()
+ use again=net.udp_bind("127.0.0.1",0)?
+ if again.fd()!=fd: return 3
+ p.add(fd,net.POLL_IN)
+ if p.wait(0)?!=1||p.ready_at(0)!=0||p.revents(1)!=0: return 4
+ if !_wake(&again)||p.wait(0)?!=2||p.revents(1)!=net.POLL_IN: return 5
+ p.clear()
+ 0

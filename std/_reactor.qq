@@ -61,6 +61,50 @@ pkg Queue.arm_wake(fd int,once bool):
  assert(_wake_fd<0&&fd>=0)
  _wake_fd=fd;_wake_once=once
 
+// Remove a descriptor including pending replacements that have no index entry yet.
+pkg Queue.remove_fd(fd int) uint:
+ if fd<0||(_staged==0&&!_index.has(fd as uint)): return 0
+ for i.._fds.len:
+  if _fds[i]==fd: return _compact(fd)
+ 0
+
+// A set can clear a result while its index is still in the last batch.
+// Keep only live masks in delivery order. Store their one-based positions in the slots.
+Queue._compact(fd int) uint:
+ n=0
+ for j.._count:
+  i=_ready[j]
+  if _fds[i]==fd||_results[i]==0: continue
+  _ready[n]=_results[i];n++
+  _results[i]=n
+ _count=n
+ k=0
+ for i.._fds.len:
+  if _fds[i]==fd {remove(i);continue}
+  if k!=i:
+   _fds[k]=_fds[i];_masks[k]=_masks[i]
+   if _fds[k]>=0: _relink(i,k)
+  pos=_results[i]
+  if pos!=0:
+   _results[k]=_ready[pos-1]
+   _ready[pos-1]=k
+  else: _results[k]=0
+  k++
+ removed=_fds.len-k
+ _fds.truncate(k);_masks.truncate(k);_links.truncate(k)
+ _results.truncate(k);_ready.truncate(k)
+ removed
+
+// A group cursor can point past idle slots. Move it independently of both neighbors.
+Queue._relink(i,k uint):
+ link=_links[i];_links[k]=link
+ if link.prev!=0: _links[link.prev-1].next=k+1
+ if link.next!=0: _links[link.next-1].prev=k+1
+ if link.group==_STAGED:
+  if link.prev==0: _staged=k+1
+  if link.next==0: _tail=k+1
+ elif _groups[link.group].first==i+1: _groups[link.group].first=k+1
+
 Queue._change(g uint):
  if _groups[g].dirty: return
  _groups[g].dirty=true

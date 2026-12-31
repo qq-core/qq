@@ -357,6 +357,9 @@ Poller.len() uint: _q.len()
 Poller.clear(): _q.clear()
 /// Appends a descriptor and event mask in revents index order.
 Poller.add(fd int,events uint) uses alloc: _q.set(_q.len(),fd,events)
+/// Remove all slots for `fd` and return their count. Negative descriptors leave the poller unchanged.
+/// Remaining slots shift down in order. Ready events keep their masks and use the new indices.
+Poller.remove(fd int) uint: _q.remove_fd(fd)
 /// Replace a slot without renumbering its peers. A negative descriptor disables it.
 Poller.set(i uint,fd int,events uint) bool uses alloc:
  if i>=_q.len(): return false
