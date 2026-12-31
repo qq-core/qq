@@ -142,6 +142,10 @@ impl Checker<'_> {
                     }) {
                         continue;
                     }
+                    // A named function must satisfy the closure's effect bound at conversion.
+                    if shift == 0 && let Ty::Closure { effects, .. } = t
+                        && s.effective_effects().union(self.closure_bounds.ceiling(fid)).diff(*effects).0 & Effects::ENFORCED.0 != 0
+                    { continue; }
                     mm |= gs.fn_mut[fid.0 as usize];
                     rm |= gs.fn_ret[fid.0 as usize];
                     any = true;

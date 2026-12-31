@@ -281,6 +281,8 @@ pkg refresh_indirect(sm *Sema, fpc const *safety_arena.FnPtrCache, gs *GlobSum) 
    for pi..t.b:
     pt = sm.fparams[s.par_s + pi].ty; slot = sm.tids[t.a + pi]
     if pt != slot && (is_cl || !closure.fn_param_accepts(sm, pt, slot)) { ok = false; break }
+   // A named function must satisfy the closure's effect bound at conversion.
+   if ok&&is_cl&&(forward.erased_effects(sm,fid) & EFF_ENF & ~clos_eff(*t))!=0: continue
    if ok { mm |= gs.fn_mut[fid]; rm |= gs.fn_ret[fid]; any = true }
   if is_cl:
    for k..fpc.clos.len:

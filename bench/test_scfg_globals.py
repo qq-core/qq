@@ -28,6 +28,15 @@ class GlobalCase:
 
 
 CASES = (
+    GlobalCase("bounded_closure_with_unrelated_writer", """mut cell uint=1
+store(n uint) uint uses state {cell=n; n}
+read(x const *uint,op Fn(uint) uint) uint: op(*x)
+main() int uses state:
+ f fn(uint) uint=store
+ _=f(2)
+ _=read(&cell,|n|n)
+ 0
+"""),
     GlobalCase("global_only", "mut G=if true {x=1; x+2} else {0}\n"),
     GlobalCase("closed_read", RESOURCE + "mut G=if true {r=R{1}; r.close(); r.x} else {0}\n", ("E123",)),
     GlobalCase("owning_result", RESOURCE + "mut G=if true {r=R{1}; r} else {R{2}}\n"),
