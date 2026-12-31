@@ -9,22 +9,6 @@ FIT_SEED=1
 FIT_INT=2
 FIT_UINT=4
 
-struct _IntAtom: mag uint,neg,ovf bool
-
-_atom(fc *FnCtx,id uint) ?_IntAtom uses alloc mem io:
- sm=fc.sm
- e=sm.ctx.exprs[id]
- neg=e.kind==EK_UNARY&&e.a==UO_NEG
- lit=if neg: e.b else: id
- le=sm.ctx.exprs[lit]
- if le.kind==EK_INT: return _IntAtom{mag=le.ival neg=neg&&le.ival!=0}
- if le.kind in EK_IDENT,EK_FIELD:
-  cid=consts.untyped_id(fc,lit)
-  if cid!=NO&&!sm.consts[cid].is_float:
-   c=sm.consts[cid]
-   return _IntAtom{mag=c.mag neg=c.mag!=0&&neg!=c.is_neg ovf=c.ovf}
- none
-
 _single_expr(ctx *Ctx,bs,bn uint) uint:
  if bn!=1: return NO
  st=ctx.stmts[ctx.ids[bs]]
@@ -67,11 +51,11 @@ _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
    mask=_nested_int_fits(fc,value,t,depth + 1) else return none
    fits &= mask
   return fits
- n=_atom(fc,id) else return none
+ n=numeric_bounds.exact_int(fc,id) else return none
  fits=0
- if consts.exact_fits(n.mag,n.neg,n.ovf,t.a,t.flag): fits|=FIT_SEED
- if consts.exact_fits(n.mag,n.neg,n.ovf,64,true): fits|=FIT_INT
- if consts.exact_fits(n.mag,n.neg,n.ovf,64,false): fits|=FIT_UINT
+ if n.fits(t.a,t.flag): fits|=FIT_SEED
+ if n.fits(64,true): fits|=FIT_INT
+ if n.fits(64,false): fits|=FIT_UINT
  fits
 
 pkg arm_rank(fc *FnCtx,id uint) uint uses alloc mem io:
@@ -91,19 +75,19 @@ _hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
    if (fits&FIT_UINT)!=0&&sm.can_widen(seed,T_U64): return T_U64
    if (fits&FIT_INT)!=0&&sm.can_widen(seed,T_I64): return T_I64
    return seed
- if peer!=ARM||(int_seed&&k in EK_IF,EK_BINARY,EK_UNARY):
+ if (peer!=ARM||int_seed)&&numeric.compound(k):
   rank=numeric.rank(fc,id)
   if rank==numeric.INT_EXPR: return NO
   if peer!=ARM&&rank>numeric.NEG: return seed
  if int_seed:
-  if n=_atom(fc,id):
-   t=sm.tys[seed]
-   if !consts.exact_fits(n.mag,n.neg,n.ovf,t.a,t.flag):
-    wide=if n.neg||(t.flag&&!n.ovf&&n.mag < (1 <<63)): T_I64 else: T_U64
-    if sm.can_widen(seed,wide):
+  if n=numeric_bounds.exact_int(fc,id):
+   t=fc.sm.tys[seed]
+   if !n.fits(t.a,t.flag):
+    wide=n.wide(t.flag)
+    if fc.sm.can_widen(seed,wide):
      if peer==ARRAY: return NO
      // A positive atom must get an int hint to join with a signed peer.
-     if consts.exact_fits(n.mag,n.neg,n.ovf,64,wide==T_I64): return wide
+     if n.fits(64,wide==T_I64): return wide
  seed
 
 pkg for_array(fc *FnCtx,id,seed uint) uint uses alloc mem io: _hint(fc,id,seed,ARRAY)

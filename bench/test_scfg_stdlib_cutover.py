@@ -295,7 +295,7 @@ def check_compiler_imports(binaries, sdk):
         "dwarf_line", "eh_frame", "elf64", "elf_dso", "elf_verwrite", "ffi_ty",
         "f32_loop", "help_pages", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm",
         "linux_pthread", "linux_slab", "linux_sync", "macho_dyn",
-        "macho_symbols", "magic", "mir_bridge_traps", "numeric_mask", "pe", "pe_crt_exports", "pe_exports",
+        "macho_symbols", "magic", "mir_bridge_traps", "numeric_bounds", "pe", "pe_crt_exports", "pe_exports",
         "reg_alloc",
         "rv_frame", "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp",
         "word_icf",

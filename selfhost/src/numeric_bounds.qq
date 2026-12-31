@@ -1,6 +1,29 @@
-/// Nonnegative integer bounds for checked expressions.
+/// Exact integer operands and nonnegative bounds for checked expressions.
 import ast.*
 import tys.*
+
+pkg struct Exact: mag uint,neg,ovf bool
+
+pkg Exact.fits(bits uint,signed bool) bool: consts.exact_fits(mag,neg,ovf,bits,signed)
+
+pkg Exact.wide(signed bool) uint: if neg||signed&&self.fits(64,true): T_I64 else: T_U64
+
+// Keep the magnitude and overflow flag until the operand has a type.
+pkg exact_int(fc *chk.FnCtx,id uint) ?Exact uses alloc mem io:
+ e=fc.sm.ctx.exprs[id];minus=e.kind==EK_UNARY&&e.a==UO_NEG
+ if minus {id=e.b;e=fc.sm.ctx.exprs[id]}
+ if e.kind==EK_INT: return Exact{e.ival minus&&e.ival!=0 false}
+ if !(e.kind in EK_IDENT,EK_FIELD): return none
+ cid=consts.untyped_id(fc,id)
+ if cid==NO: return none
+ c=fc.sm.consts[cid]
+ if c.is_float: return none
+ Exact{c.mag if minus: c.mag!=0&&!c.is_neg else: c.is_neg c.ovf}
+
+// The other operand can provide a wider type for a positive mask.
+pkg oversized(fc *chk.FnCtx,id,goal uint) uint uses alloc mem io:
+ n=exact_int(fc,id) else return 0
+ if !n.neg&&!n.ovf&&n.mag>numeric.integer_max(fc.sm.tys[goal]): n.mag else: 0
 
 pkg number(sm const *Sema,id uint) ?uint:
  e=sm.ctx.exprs[id];info=sm.einfo[id]

@@ -128,6 +128,15 @@ c(v byte) byte: v+300
     _reject("chain_sign", """a(x byte) bool: x < -1 < 0xffff_ffff_ffff_ffff
 b(x word) bool: 0xffff_ffff_ffff_ffff < -1 < x
 """, 2, "cannot compare signed and unsigned integers"),
+    Case("compare_overflow", "arith", "check", "err:E116", """const HUGE=0xffff_ffff_ffff_ffff+1
+const NEG=-0x8000_0000_0000_0000*2
+chain(b byte) bool: b < HUGE < 3
+member(s int) bool: HUGE in s, 0
+signed(x i32) bool: [x,NEG][0]<x
+unsigned(x uint) bool: [x,NEG][0]<x
+""", min_count=5, must_contain=("'HUGE' (overflow) out of range for 'uint'", "cannot compare signed and unsigned",
+                                "'NEG' (overflow) out of range for 'int'", "'NEG' (overflow) out of range for 'uint'"),
+         must_not_contain_re="out of range for '(?:byte|i32)'|type mismatch", selfhost_strict=True),
     Case("compare_exact", "arith", "run", "pass", """const N=-1
 const P=1
 const B=300

@@ -259,29 +259,26 @@ opt_arg(sm *Sema,a,b uint) uint: if sm.ctx.exprs[a].kind==EK_NONE: b else: a
 // A small nonnegative value can widen on either adjacent edge of a chain.
 _cmp_goal(fc *FnCtx,id,t uint,chain bool) uint uses alloc mem io:
  sm=fc.sm
- if (!chain && (t==T_U64 || t==T_I64)) || !sm.is_int(t): return t
- e=sm.ctx.exprs[id]; neg=e.kind==EK_UNARY && e.a==UO_NEG
- if neg { id=e.b; e=sm.ctx.exprs[id] }
- mag=e.ival
- if e.kind!=EK_INT:
-  if !chain || (e.kind!=EK_IDENT && e.kind!=EK_FIELD): return t
-  cid=consts.untyped_id(fc,id)
-  if cid==NO || sm.consts[cid].is_float: return t
-  c=sm.consts[cid]; mag=c.mag; neg=neg!=c.is_neg
- if mag==0: neg=false
- ty=sm.tys[t]
- if chain && !neg && mag<=0xffff_ffff:
-  small=if mag<=255: T_U8 elif mag<=65535: T_U16 else: T_U32
-  if !ty.flag || sm.can_widen(small,t): return small
- if consts.exact_fits(mag,neg,false,ty.a,ty.flag): return t
- if !chain && !consts.exact_fits(mag,neg,false,64,ty.flag || neg): return t
- if neg || (ty.flag && mag<(1<<63)): T_I64 else: T_U64
+ if !sm.is_int(t): return t
+ if !chain&&(t==T_U64||t==T_I64||!(sm.ctx.exprs[id].kind in EK_INT,EK_UNARY)): return t
+ n=numeric_bounds.exact_int(fc,id) else return t
+ ty=fc.sm.tys[t]
+ if chain&&n.fits(32,false):
+  small=if n.mag<=255: T_U8 elif n.mag<=65535: T_U16 else: T_U32
+  if !ty.flag||fc.sm.can_widen(small,t): return small
+ if n.fits(ty.a,ty.flag): return t
+ if !chain&&!n.fits(64,ty.flag||n.neg): return t
+ n.wide(ty.flag)
 
-_dual_sign(sm *Sema,id uint) bool:
- e=sm.ctx.exprs[id]; neg=e.kind==EK_UNARY && e.a==UO_NEG
- if neg { id=e.b; e=sm.ctx.exprs[id] }
- v=if e.kind==EK_INT: e.ival elif sm.einfo[id].rk==RK_CONST: sm.einfo[id].r1 else: return false
- (if neg: 0-v else: v)<(1<<63)
+_dual_sign(fc *FnCtx,id uint) bool uses alloc mem io:
+ n=numeric_bounds.exact_int(fc,id) else return false
+ !n.neg&&n.fits(64,true)
+
+_negative(fc *FnCtx,id uint) bool uses alloc mem io:
+ if n=numeric_bounds.exact_int(fc,id): n.neg else: false
+
+// Only compound expressions can rank as INT_EXPR. Skip the rank lookup when the exact value suffices.
+pkg compound(k uint) bool: k in EK_IF,EK_BINARY,EK_UNARY
 
 comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
  member=e.kind==EK_IN; ctx=fc.sm.ctx
@@ -305,7 +302,7 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
  skip=if keep: e.a else: first
  t=if keep: hint else: peer
  // An untyped head in 0..=INT64_MAX works with signed and unsigned list items.
- both=member && (keep || best<=NEG) && fc.sm.is_int(t) && _dual_sign(fc.sm,e.a)
+ both=member&&(keep||best<=NEG)&&fc.sm.is_int(t)&&_dual_sign(fc,e.a)
  prev=NO
  byte_chain=false
  for i..n:
@@ -313,11 +310,12 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
   v=
    if id==skip: t
    elif id==first: peer
-   elif both && rank(fc,id)<=NEG: check_expr(fc,id,NO)
-   elif rank(fc,id)==INT_EXPR && !fc.sm.is_float(t): check_expr_m(fc,id,NO,consts.MODE_CMP)
    else:
-    expected=_cmp_goal(fc,id,if anchor==NO: t else: anchor,!member)
-    check_expr_m(fc,id,expected,consts.MODE_CMP)
+    r=if both||compound(fc.sm.ctx.exprs[id].kind): rank(fc,id) else: FIXED
+    if both&&r<=NEG: check_expr(fc,id,NO)
+    else:
+     expected=if r==INT_EXPR&&!fc.sm.is_float(t): NO else: _cmp_goal(fc,id,if anchor==NO: t else: anchor,!member)
+     check_expr_m(fc,id,expected,consts.MODE_CMP)
   left=if member: t else: prev
   prev=v
   if !fc.report || (left==v && v==t && T_BOOL<=t<=T_F64): continue
@@ -385,17 +383,17 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
   return T_BOOL
  if op in BO_AND,BO_SHR,BO_REM: peer=cexpr.MODE_PEER
  ic = is_cmp(op); aexp = if !ic && ein != NO && (fc.sm.is_int(ein) || fc.sm.is_float(ein)): ein else: NO
- mask=if op==BO_AND&&aexp!=NO&&aexp!=T_U64&&fc.sm.is_int(aexp): numeric_mask.oversized(fc,ex.b,aexp) else: 0
+ mask=if op==BO_AND&&aexp!=NO&&aexp!=T_U64&&fc.sm.is_int(aexp): numeric_bounds.oversized(fc,ex.b,aexp) else: 0
  mask_peer=mask!=0&&rank(fc,ex.c)==FIXED
  a=if aexp==NO || aexp==T_F32 || aexp==T_F64: rank(fc,ex.b) else: FIXED
  b=if a==FIXED: a else: rank(fc,ex.c)
  if ic && a<=NEG && b<=NEG:
-  neg=(a==NEG && _cmp_goal(fc,ex.b,T_U64,true)==T_I64) || (b==NEG && _cmp_goal(fc,ex.c,T_U64,true)==T_I64)
+  neg=(a==NEG&&_negative(fc,ex.b))||(b==NEG&&_negative(fc,ex.c))
   aexp=if neg: T_I64 else: T_U64
  right=mask_peer||a<b||((op in BO_EQ,BO_NE)&&agg_eq.contextual(fc.sm.ctx,ex.b)&&!agg_eq.contextual(fc.sm.ctx,ex.c))
  first,second,sr=if right: (ex.c,ex.b,a) else: (ex.b,ex.c,b)
  ft=check_expr_m(fc,first,aexp,if mask_peer: consts.MODE_CMP else: peer)
- goal=if mask_peer: numeric_mask.width(fc.sm,mask,aexp,ft)
+ goal=if mask_peer: if fc.sm.is_int(ft)&&mask<=integer_max(fc.sm.tys[ft]): ft else: aexp
  elif sr==INT_EXPR&&right&&!fc.sm.is_float(ft)&&!fc.sm.is_opt(ft): NO
  elif ic&&ft!=T_U64&&ft!=T_I64: _cmp_goal(fc,second,ft,false) else: ft
  st=check_expr_m(fc,second,goal,if mask_peer: peer else: consts.MODE_CMP)
