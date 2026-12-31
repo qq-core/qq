@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Review complete definitions and imports. Only top-level documentation and the line ending style may vary.
 REVIEWED = {
     "std/_owned_buf.qq": "8f62b5f62e8a3d941c8c3f1fc15ebe31eda198d7e6de81143856c8e0525a5e95",
-    "std/web.qq": "82d8d5ee10efce844afcf445062333283be05a01336b3172de7bbb99818186e0",
+    "std/web.qq": "e0e972aaa4d1e79fff5b8a4f0c678bacba6d7576fee9d3dba1c0882ac651fdf4",
     "std/webaudio.qq": "a3bed00196a7eb2e0cbe3cc48dd6c76e8db71b8ccad5b91d347f3282a3e8aa79",
     "std/webaudio_abi.qq": "99051e624b923acc07a98b440e4ef261363c7a65da6b1b4ae645cf2a71ad6a26",
     "std/webgl.qq": "94c2e15e281e4bbac46630bc0d8817b94373ce7a28cf6ef992bc2a95c605e15f",
@@ -43,7 +43,7 @@ MUTABLE = {
 REGION = re.compile(r"\btrust[ \t]*\{((?:[^{}]|\{[^{}]*\})*)\}")
 ADDRESS = re.compile(r"\((\w+)\.ptr as uint\) as word$")
 SCALAR = re.compile(
-    r"[a-zA-Z_]\w*(?:\.id)?|opts\.(?:power_preference|render_size|sample_rate|silent)|2|transparent as word"
+    r"[a-zA-Z_]\w*(?:\.id)?|opts\.(?:power_preference|render_size|sample_rate|silent)"
 )
 BYTE_LENGTH = {
     "buffer_data", "buffer_sub_data", "get_buffer_sub_data", "read_pixels",
@@ -225,7 +225,7 @@ def check_module(module, lines, sites, declarations, mutable):
 
 
 def check(report, lines):
-    kinds = {"trust": 501, "uses_mem": 457 + len(MEMORY), "extern": 499}
+    kinds = {"trust": 500, "uses_mem": 457 + len(MEMORY), "extern": 499}
     total = sum(len(rows) - (rows[-1] == "") for rows in lines.values())
     if report["files"] != len(lines) or report["tcb_files"] != 6 or report["lines"] != total:
         raise SystemExit("Unexpected browser file counts")

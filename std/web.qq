@@ -313,17 +313,15 @@ blit(c Ctx2d, fb *gfx.Framebuffer) uses io:
  if fb.w <= 0xffff_ffff && fb.h <= 0xffff_ffff:
   blit_rgba(c, fb.as_bytes(), fb.w as word, fb.h as word)
 
+El._gl_init(alpha word) bool uses io: id!=0&&trust {_web_gl_init(id,alpha)}!=0
+
 /// Prepares an opaque WebGL2 canvas or accepts straight RGBA when transparent is true.
 /// The first successful context acquisition fixes the alpha mode. The default is opaque.
-gl_init(e El, transparent bool = false) bool uses io:
- if !e.valid(): return false
- trust { _web_gl_init(e.id, transparent as word) != 0 }
+gl_init(e El,transparent bool=false) bool uses io: e._gl_init(transparent as word)
 
 /// Use premultiplied RGBA, as produced by rasterizing over transparent black.
 /// Call before the first blit. No pixel conversion is needed.
-gl_init_premultiplied(e El) bool uses io:
- if !e.valid(): return false
- trust { _web_gl_init(e.id, 2) != 0 }
+gl_init_premultiplied(e El) bool uses io: e._gl_init(2)
 
 /// Free the blitter's GPU objects. The canvas retains its original WebGL context attributes.
 gl_release(e El) uses io: trust { _web_gl_release(e.id) }

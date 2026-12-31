@@ -130,6 +130,13 @@ put(d *collections.Deque<Token>,i uint) bool uses state: d.set(i,Token{})
     assert d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d
     assert {"par.Shared.take_last", "par.SharedLock.take_last"} <= sites, sites
     assert "mem.Uninit.take" not in sites, sites
+    # Both canvas alpha APIs share one host call without exposing memory effects to the caller.
+    d = report("import std/web\ninit(e web.El,premul bool) bool uses io:\n"
+               " if premul: web.gl_init_premultiplied(e) else: web.gl_init(e)\n")
+    blocks = [r["trust_blocks"] for r in d["reachable_trust_sites"]]
+    hosts = [r["c_name"] for r in d["reachable_externs"]]
+    if blocks != [1] or hosts != ["web_gl_init"] or d["root_unsafe_blocks"] or d["root_uses_mem"]:
+        raise AssertionError((blocks, hosts, d["root_unsafe_blocks"], d["root_uses_mem"]))
     # Transitive reachability: two externs where only one is reachable from main lists ONLY the reachable extern.
     d = report('extern "c_used_sym" used_ext(x uint) uint\nextern "c_dead_sym" dead_ext(x uint) uint\n'
                'helper(x uint) uint uses mem: used_ext(x)\ndead_helper(x uint) uint uses mem: dead_ext(x)\n'
