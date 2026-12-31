@@ -64,7 +64,7 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
   if a.kind==EK_STR&&b.kind==EK_STR&&a.s!=b.s:
    if a.s.len==b.s.len||!edits.note_text(*a,b): return false
    fresh.exprs[i].s=a.s
- edits.resized()||shift._scalar(old,fresh,&edits.moves)
+ edits.resized()||shift._scalar(old,fresh,edits)
 
 // At an insertion point both adjacent tokens can touch the edit. Keep
 // the integer and operator candidates until the parser identifies the site.
@@ -98,22 +98,29 @@ _columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint,out *Vec<Move>) bool u
    if f.name=="col": _record(out,i,j,a.col,&b.col)
  true
 
-// The lexer must account for the full width change. The typed body
-// check must then consume this same pair of parser sites.
-Splice._scalar(old const *Ctx,fresh *Ctx,moves *Moves) bool uses alloc:
+// The lexer must account for the full width change. Only a change
+// in value or operator also needs a matching typed edit.
+Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
  for i,a in old.exprs:
   if !(a.kind in EK_INT,EK_BINARY): continue
   b=fresh.exprs[i]
   if a.kind!=b.kind: continue
   number=a.kind==EK_INT
-  if (if number: a.ival==b.ival else: a.a==b.a): continue
-  if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
+  if !number&&a.a==b.a: continue
   x=if number: first.number else: first.symbol
   y=if number: last.number else: last.symbol
+  // A separator or radix can change the width without changing the value.
+  // Skip equal literals elsewhere, including the operand of a wider operator.
+  if !x._matches(a,old.files[0].src)||!y._matches(b,fresh.files[0].src):
+   if number&&a.ival==b.ival: continue
+   return false
+  if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
   if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
-  if !x._matches(a,old.files[0].src)||!y._matches(b,fresh.files[0].src): return false
   u=x.col+x.len
   v=y.col+y.len
-  return (_columns(&old.exprs,&fresh.exprs,a.line,u,v,&moves.exprs)&&
-   _columns(&old.stmts,&fresh.stmts,a.line,u,v,&moves.stmts))
+  if !_columns(&old.exprs,&fresh.exprs,a.line,u,v,&edits.moves.exprs): return false
+  if !_columns(&old.stmts,&fresh.stmts,a.line,u,v,&edits.moves.stmts): return false
+  if !_columns(&old.lfields,&fresh.lfields,a.line,u,v,&edits.moves.lfields): return false
+  edits.spelling=number&&a.ival==b.ival
+  return true
  false

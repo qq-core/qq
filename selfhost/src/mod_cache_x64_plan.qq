@@ -30,7 +30,10 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  for row in live.fn_undo:
   if row.fid>=n||row.old.file!=live.file: return
   changed[row.fid]=1
- equal=mod_cache_x64_proof.equivalent(live)
+ // A single respelled integer keeps its checked value and verifier decisions.
+ spelling=false
+ if edit=edits: spelling=edit.spelling&&edit.sites.len==0&&live.fn_undo.len==0
+ equal=spelling||mod_cache_x64_proof.equivalent(live)
  if live.fn_undo.len==0&&!equal: return
  target=0
  leaf=Leaf{}
@@ -46,8 +49,8 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  parts.candidate=target
  parts.leaf=leaf
  parts.equal=equal
- // If no checked body changed, the token and line comparison covers the entire file.
- parts.file=if live.fn_undo.len==0: ast.NO else: live.file
+ // Regenerate the edited module when a wider or narrower token moved columns.
+ parts.file=if live.fn_undo.len==0&&!spelling: ast.NO else: live.file
  parts.expr_limit=live.counts.exprs
  parts.stmt_limit=live.counts.stmts
  parts.dirty=dirty

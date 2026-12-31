@@ -108,6 +108,22 @@ def shifted_operand(trial):
     require(trial.records() != seed, "a changed copied default kept the checked graph")
 
 
+def spelling(trial, old, new):
+    # Equal values move later columns even when no typed operand changes.
+    change(trial.main, ENTRY)
+    source = "offset() uint:\n a,b=(1+" + old + ",1)\n a+b\n"
+    change(trial.core, source)
+    build(trial, 13)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    change(trial.core, source.replace("+" + old + ",", "+" + new + ","))
+    build(trial, 13)
+    require(trial.records() == seed, f"changing {old} to {new} replaced the checked graph")
+    change(trial.core, source)
+    build(trial, 13)
+    require(trial.records() == seed, "reverting the spelling lost the original checked generation")
+
+
 def mixed(trial):
     source = 'offset() uint:\n n=3\n n ^= 1\n n\nlabel() bool: "on"=="on"\n'
     change(trial.main, "import core\nmain() uint: core.offset()+(if core.label(): 7 else: 0)\n")
@@ -162,6 +178,9 @@ def main():
         ("elif bounds", elif_bounds, ()),
         ("scalar", scalar, ()),
         ("decimal width", width, ()),
+        ("separator", spelling, ("1", "0_1")),
+        ("radix", spelling, ("0x1", "1")),
+        ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),

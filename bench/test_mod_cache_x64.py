@@ -57,6 +57,8 @@ check() uint:
     change(trial.core, source)
     record, before = baseline(trial)
     require(b"right.qq:3" in before[2][2], before[2])
+    change(trial.core, source.replace(": 1", ": 0x1"))
+    require(watched(trial, record, True) == before, "a respelled integer changed the trap or lost native rows")
     comment = source.replace("first", "other")
     change(trial.core, comment)
     require(watched(trial, record, True) == before, "comment edit changed the trap or lost native rows")

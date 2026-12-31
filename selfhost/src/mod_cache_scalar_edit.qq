@@ -11,7 +11,7 @@ struct TextSite:
 // Only fields changed by the parser comparison are journaled. Their
 // module-relative indices still apply after the loader's earlier modules.
 pkg struct Move: row,field,before,after uint
-pkg struct Moves: decls,fndecls,cargs,carms,pats,exprs,stmts Vec<Move>
+pkg struct Moves: decls,fndecls,cargs,carms,pats,exprs,stmts,lfields Vec<Move>
 
 pkg struct Edits:
  moves Moves
@@ -21,7 +21,7 @@ pkg struct Edits:
  widths query_cache.Counts
  positions map.U64Map
  text TextSite
- local bool
+ local,spelling bool
 
 _pos(e Expr) uint: (e.line<<32)|e.col
 
@@ -71,6 +71,7 @@ _restore<T>(x *T,m Move,write bool) bool:
  else: false
 
 _relocate<T>(changes const *Vec<Move>,table *Vec<T>,start,count uint,write bool) bool:
+ if start>table.len||count>table.len-start: return false
  for m in *changes:
   if m.row>=count||m.field>=T.field_count: return false
   target=&(*table)[start+m.row]
@@ -81,12 +82,21 @@ _relocate<T>(changes const *Vec<Move>,table *Vec<T>,start,count uint,write bool)
     if !_restore(f.ptr(target),m,write): return false
  true
 
+Edits._locations(ctx *ast.Ctx,lo query_cache.Counts,write bool) bool:
+ for f in Moves.fields:
+  if !_relocate(f.ptr(&moves),f.ptr(ctx),f.get(lo),f.get(widths),write): return false
+ true
+
+// Location replay walks bodies. Require every shifted parser row to agree,
+// including expressions that belong to a type instead of its initializer.
+pkg Edits.current(ctx *ast.Ctx,lo query_cache.Counts) bool: _locations(ctx,lo,false)
+
 // Check both ends of every table and every loaded site before writing.
 // Nested binary expressions can share a location, so use parser indices.
 pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.Plan) bool uses alloc:
  if widths.exprs==0||sites.len!=rows.len||text_row>widths.exprs: return false
  if text_row==0:
-  if sites.len==0||text.noted: return false
+  if (sites.len==0&&!spelling)||text.noted: return false
  elif sites.len!=0: return false
  if file>=plan.boundaries.len: return false
  for f in query_cache.Counts.fields:
@@ -105,9 +115,7 @@ pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.P
   x=&ctx.exprs[lo.exprs+text_row-1]
   if x.file!=file||x.kind!=text.kind||!(x.kind in ast.EK_STR,ast.EK_IDENT): return false
   if _pos(*x)!=text.pos||x.end!=text.after_end||x.s!=text.after.as_str(): return false
- for pass..2:
-  for f in Moves.fields:
-   if !_relocate(f.ptr(&moves),f.ptr(ctx),f.get(lo),f.get(widths),pass==1): return false
+ if !current(ctx,lo)||!_locations(ctx,lo,true): return false
  if text_row!=0:
   // The comparison buffers are released before emission.
   previous=ctx.sp.dup(text.before.as_str())
@@ -155,7 +163,7 @@ pkg Edits.consume_text(before,after Expr) bool:
  text.seen=true
  true
 
-pkg Edits.changed() bool: sites.len!=0||text.noted
+pkg Edits.changed() bool: sites.len!=0||text.noted||spelling
 pkg Edits.resized() bool: text.noted&&!local
 pkg Edits.scalar() bool: sites.len!=0||local
 pkg Edits.complete() bool: matched==sites.len&&text.noted==text.seen
