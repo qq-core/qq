@@ -332,6 +332,7 @@ def report(args, *, require_isolation=False):
     lines = []
     cpu_isolation = {}
     warm_reads = []
+    missing_memory = []
     saved_cases = []
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
@@ -346,13 +347,18 @@ def report(args, *, require_isolation=False):
         if cache == "warm" and any(s["input_blocks"] for row in rows for s in row["samples"]):
             warm_reads.append(path.stem)
             diagnostic = True
+        # Keep the entire comparison diagnostic if any program exited before observation.
+        memory = rows[0]["vmhwm_kib"]
+        if None in memory.values():
+            missing_memory.extend(f"{path.stem}/{name}" for name in programs if memory[name] is None)
+            diagnostic = True
         marker = "  diagnostic" if diagnostic else ""
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
             median, iqr = median_iqr_ms(data)
             rss = [s["peak_kib"] for s in data if s["peak_kib"]]
             peak = max(rss, default=None)
-            vmhwm = rows[0]["vmhwm_kib"][name]
+            vmhwm = memory[name]
             fractions = [s["resident"] / s["pages"] for s in data]
             blocks = [s["input_blocks"] for s in data]
             total = sum(blocks)
@@ -369,8 +375,13 @@ def report(args, *, require_isolation=False):
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
     if require_isolation and failed:
         raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
-    if require_isolation and warm_reads:
-        raise ValueError(f"Warm searches recorded input blocks for {', '.join(warm_reads)}")
+    issues = []
+    if warm_reads:
+        issues.append(f"Warm searches recorded input blocks for {', '.join(warm_reads)}")
+    if missing_memory:
+        issues.append(f"Missing isolated VmHWM for {', '.join(missing_memory)}")
+    if require_isolation and issues:
+        raise ValueError(". ".join(issues))
     labels = ["-".join(case) for case in selected]
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
@@ -391,8 +402,8 @@ def report(args, *, require_isolation=False):
             print(f"{label}  Passed the sibling CPU counter checks.")
     if "local-references" in comparisons.values():
         print("The byte tier is diagnostic. The local implementations use different regex prefilters.")
-    if warm_reads:
-        print(f"Diagnostic timing. Warm searches recorded input blocks for {', '.join(warm_reads)}.")
+    for issue in issues:
+        print(f"Diagnostic timing. {issue}.")
     print("\n".join(lines))
 
 
@@ -423,7 +434,7 @@ def main():
             p.add_argument("--query", choices=fixtures.QUERIES)
             p.add_argument("--cache", choices=CACHES)
             p.add_argument("--require-isolation", action="store_true",
-                           help="Require sibling CPU checks and zero input blocks for warm searches. "
+                           help="Require isolated VmHWM, sibling CPU checks and zero input blocks for warm searches. "
                                 "Report after all selected rounds finish.")
         if action == "measure":
             p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")

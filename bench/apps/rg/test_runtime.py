@@ -220,11 +220,20 @@ class RuntimeTest(unittest.TestCase):
                 write_rows(samples, [bad, *observed[1:]])
                 with self.subTest(kib=reading), self.assertRaisesRegex(ValueError, "Invalid isolated VmHWM"):
                     read_rounds(samples, cohort, programs, pages)
-            missing = dict(first, vmhwm_kib=dict(first["vmhwm_kib"], qq=None))
-            write_rows(samples, [missing, *observed[1:]])
-            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
-                report(args, require_isolation=True)
-            self.assertIn("separate VmHWM unavailable", stdout.getvalue())
+            for name in programs:
+                missing = dict(first, vmhwm_kib=dict(first["vmhwm_kib"], **{name: None}))
+                write_rows(samples, [missing, *observed[1:]])
+                previous = summary_path.read_bytes()
+                with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                    with self.assertRaisesRegex(ValueError, f"Missing isolated VmHWM for byte-literal-warm/{name}"):
+                        report(args, require_isolation=True)
+                    self.assertEqual(summary_path.read_bytes(), previous)
+                    self.assertEqual(stdout.getvalue(), "")
+                    report(args)
+                self.assertIn("separate VmHWM unavailable", stdout.getvalue())
+                rows = json.loads(summary_path.read_bytes())["results"]
+                self.assertTrue(all(row["diagnostic"] for row in rows))
+                self.assertEqual([row["name"] for row in rows if row["vmhwm_kib"] is None], [name])
             with patch("run.verify"):
                 for invalid in ([], dict(first, cohort=[]), dict(first, cohort=dict(cohort, host=[cohort["host"]]))):
                     write_rows(work / "runs/byte-literal-warm.jsonl", [invalid, *observed[1:]])
