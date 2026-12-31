@@ -27,16 +27,29 @@ def fixture(source, groups=40, *, tables=False):
             code.extend((f"leaf_{j}(x uint) uint:", f" v=x+{i * leaves + j}"))
             code.extend(f" v=(v^{k})&65535" for k in range(23))
             code.append(" v")
-        code.extend(("pub run(x uint) uint:", " v=x"))
+        if tables and i == 3:
+            # Captures insert storage before a real call next to a long string.
+            data = "qqf_0." * 90
+            code.extend(("local(x uint) uint: x+1", "pub run(x uint) uint:", " y=local(x)",
+                         f' s="{data}"', " v=if s[0]=='q': y-1 else: y"))
+            for k in range(8):
+                code.extend((f" f{k}=|z uint| z+x", f" v=f{k}(v)-x"))
+        else:
+            code.extend(("pub run(x uint) uint:", " v=x"))
         code.extend(f" v=leaf_{j}(v)" for j in range(leaves))
         code.append(" v")
         (source / f"{name}.qq").write_text("\n".join(code) + "\n")
     entry = source / "main.qq"
     code = ["import step", *(f"import {m}" for m in modules)]
     if tables:
-        # A string in a small helper resembles a thunk name but has no dependency on the table.
+        # Hashes in string data must not disqualify a small helper from local placement.
+        label = "qqit_" + "#" * 65 + "7"
+        # Names in the startup string must not pull unrelated helper bodies into the first unit.
+        names = "".join(f"qqf_{i}." for i in range(32))
+        banner = ("abc." * 11250)[:-len(names)] + names
+        code.append(f'_label() str: "{label}"')
+        code.append(f'mut _banner str = "{banner}"')
         code.append("""const K word[4] = [1,2,3,4]
-_label() str: "qqit_ok"
 _inc(x uint) uint: x+1
 mut _fn fn(uint) uint = _inc
 iface Acc:
@@ -48,13 +61,14 @@ Sum.add(v uint) uint:
  total
 apply(a Acc,x uint) uint uses state:
  a.add(_fn(x))+(K[x&3] as uint)
-main() uint uses io state:""")
+main() uint uses io state:
+ if _banner[1]=='s': return 13""")
     else:
         code.append("main() uint uses io:")
     code.append(" v=args_len()")
     code.extend(f" v={m}.run(v)" for m in modules)
     if tables:
-        code.extend((" s=Sum{total=_label().len}", " apply(&s,step.bump(v)&255)&255"))
+        code.extend((" s=Sum{total=_label().len&15}", " apply(&s,step.bump(v)&255)&255"))
     else:
         code.append(" step.bump(v)&255")
     entry.write_text("\n".join(code) + "\n")
@@ -123,6 +137,10 @@ def check(qq, clang, std, root):
     before = run_build(qq, std, root, entry, "before", 191)
     shared = (before / "qq_common.h").read_bytes()
     expect(b"static inline qqt_str qqf_" in shared, "an interface prefix in a string prevented helper inlining")
+    label = b'"qqit_'
+    expect(label not in shared, "a hash in a string moved the helper into the shared header")
+    uses = sum(label in p.read_bytes() for p in before.glob("u*.c"))
+    expect(uses == 1, f"expected the label in just the calling unit, found it in {uses}")
     saved = step.stat()
     step.write_text(step.read_text().replace("x+1", "x+2"))
     os.utime(step, ns=(saved.st_atime_ns, saved.st_mtime_ns))
@@ -135,6 +153,11 @@ def check(qq, clang, std, root):
     widen(source)
     wider = run_build(qq, std, root, entry, "wider", 19)
     check_link(clang, root, after, wider, 19)
+
+    # A change in the C spelling of a global initializer must not redistribute other functions.
+    entry.write_text(entry.read_text().replace("abc.", "asm."))
+    startup = run_build(qq, std, root, entry, "startup", 13)
+    check_link(clang, root, wider, startup, 13)
 
     # Fewer source modules than translation units still permit stable placement.
     entry, _ = fixture(source, groups=8)

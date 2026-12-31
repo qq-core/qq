@@ -27,6 +27,11 @@ offset(x uint) uint: x+3
 apply(f fn(uint) uint,x uint) uint: f(x)
 pub bump(x uint) uint: apply(offset,base(x))
 """)
+    # The executable must see the original bytes, including digits immediately after escaped characters.
+    label = r'__FILE__7###7%:/*asmQQ_SYM_Pragma__has_include__DATE____builtin_popcountll\u1234\U00000035??/"'
+    step.write_text(step.read_text() + f"pub label() str: {json.dumps(label)}\n")
+    probe = " if args_len()>1: return if arg(1)==step.label(): 0 else: 1\n"
+    entry.write_text(entry.read_text().replace(" v=args_len()", probe + " v=args_len()"))
     cache = base / "cache"
     output = base / "app"
     settings = dict(QQ_STD=str(ROOT / "std"), PATH="/usr/bin:/bin", LC_ALL="C", QQ_CLANG_JOBS="2",
@@ -52,13 +57,15 @@ pub bump(x uint) uint: apply(offset,base(x))
     require(not records(), "disabled cache published generated objects")
     require(build(181, QQ_CLANG_JOBS="1") == original, "single-worker fill changed the linked image")
     n = len(records())
-    require(n > 1, "a function value prevented caching split objects")
+    require(n > 1, "function values and strings must allow caching split objects")
     for p in records():
         require(p.read_bytes().startswith(b"\x7fELF") and p.stat().st_mode & 0o777 == 0o600, p)
         os.utime(p, ns=(0, 0))
     initial = records()
     require(build(181, TZ="UTC+09") == original and records() == initial,
             "time zone formatting in file metadata changed the object identity")
+    for arg, status in ((label, 0), (label.replace("###", "##!"), 1)):
+        require(subprocess.run([output, arg], timeout=5).returncode == status, "string bytes changed")
     plan, = cache.rglob("*.cplan")
     proof = plan.read_bytes()
     plan.write_bytes(proof[:-1] + bytes([proof[-1] ^ 1]))
@@ -85,6 +92,15 @@ pub bump(x uint) uint: apply(offset,base(x))
     require(build(181) == original and first.read_bytes() == wanted, "accepted a truncated record")
 
     warm = records()
+    # Placement ignores the contents of strings, but object keys must include them.
+    same_stamp_edit(step, b"###", b"##!")
+    literal = build(181)
+    require(changed(warm) == 1 and literal != original, "a string edit must change just the calling unit")
+    warm = records()
+    require(build(181, QQ_NO_CACHE="1") == literal and records() == warm, "string edit differed from fresh")
+    same_stamp_edit(step, b"##!", b"###")
+    require(build(181) == original and records() == warm, "reverting a string edit lost the original object")
+
     same_stamp_edit(step, b"val+1", b"val+2")
     edited = build(182, QQ_CLANG_JOBS="1")
     require(edited != original and changed(warm) == 1, "a private helper edit should replace one compiled unit")

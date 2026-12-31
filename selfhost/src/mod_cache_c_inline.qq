@@ -1,10 +1,69 @@
 /// Keep generated C helpers in the translation units that can call them.
-// Text matches in literals or larger identifiers add conservative dependencies.
-struct Names: source str,limit,pos uint
+// Look at the emitted C after frame insertion. Leave the quotes in the
+// surrounding pieces so tokens cannot join across a data string.
+pkg struct Code: src str,pos uint
+
+_quoted(src str,i uint) ?uint:
+ quote=src[i]
+ i++
+ while i<src.len:
+  b=src[i]
+  if b==quote: return i
+  if b<32||b>126: return none
+  if b=='\\':
+   i++
+   if i==src.len||src[i]<32||src[i]>126: return none
+  i++
+ none
+
+_data(src str,first,last uint) bool:
+ if !str.ends_with(src[..first],"uint8_t*)")||last+2>=src.len||src[last+1]!=',': return false
+ i=last+2
+ while i<src.len&&str.is_digit(src[i]): i++
+ i>last+2&&str.starts_with(src[i..],"ULL}")
+
+pkg Code.next() ?str:
+ start=pos
+ if start>=src.len: return none
+ if start==0:
+  if !str.contains(src,"uint8_t*)\"")||str.contains(src,"??"):
+   pos=src.len
+   return src
+ else: pos++
+ directive=false
+ while pos<src.len:
+  b=src[pos]
+  if b=='\n': directive=false
+  if b=='#': directive=true
+  if b=='/'&&pos+1<src.len:
+   if src[pos+1]=='/':
+    n=str.find(src[pos..],"\n") else break
+    pos+=n
+    continue
+   if src[pos+1]=='*':
+    n=str.find(src[pos+2..],"*/") else break
+    pos+=n+4
+    continue
+  if b in '"','\'':
+   end=_quoted(src,pos) else break
+   if b=='"'&&!directive&&_data(src,pos,end):
+    stop=pos+1
+    pos=end
+    return src[start..stop]
+   pos=end
+  pos++
+ pos=src.len
+ src[start..]
+
+struct Names: code Code,source str,limit,pos uint
 
 Names.next() ?uint:
- while pos < source.len:
-  at=str.find(source[pos..],"qqf_") else return none
+ while true:
+  at=str.find(source[pos..],"qqf_") else:
+   part=code.next() else return none
+   source=part
+   pos=0
+   continue
   pos+=at+4
   start=pos
   id=0
@@ -16,12 +75,24 @@ Names.next() ?uint:
 
 // Header definitions must not change the C preprocessor state.
 pkg movable(body str) bool:
+ if _movable(body): return true
+ code=Code{src=body}
+ while part=code.next(): if part.len==body.len||!_movable(part): return false
+ true
+
+_movable(body str) bool:
  for token in ["#","%:","??","_Pragma","__pragma"]:
   if str.contains(body,token): return false
  true
 
 // Preserve the placement of source-sensitive C builtins and token pasting.
 pkg supported(source str) bool:
+ if plain(source): return true
+ code=Code{src=source}
+ while part=code.next(): if part.len==source.len||!plain(part): return false
+ true
+
+pkg plain(source str) bool:
  for token in ["##","%:%:","??=","??/"]:
   if str.contains(source,token): return false
  pos=0
@@ -59,13 +130,13 @@ pkg Plan.close() uses alloc:
 
 pkg Plan.root(source str,units uint,inline const []byte,skip uint=ast.NO):
  if uses_by_id.len==0: return
- names=Names{=source limit=inline.len}
+ names=Names{code=Code{src=source} limit=inline.len}
  while id=names.next():
   if id!=skip&&inline[id]!=0: uses_by_id[id]|=units
 
 pkg Plan.body(id uint,source str,inline const []byte) uses alloc:
  start=refs.len
- names=Names{=source limit=inline.len}
+ names=Names{code=Code{src=source} limit=inline.len}
  while ref=names.next():
   if ref!=id&&inline[ref]!=0: refs.push(ref)
  bodies[id]=Range{=start end=refs.len}

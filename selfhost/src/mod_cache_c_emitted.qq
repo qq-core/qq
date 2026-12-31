@@ -63,8 +63,20 @@ _after(s,first,last str) ?str:
  if (at>0&&s[at-1]!='\n')||!str.starts_with(s[end..],last)||!_lines(s[..at]): return none
  s[end+last.len..]
 
-pkg raw(s str) bool:
- if s.len==0||!mod_cache_c_inline.supported(s): return false
+pkg raw(s str) bool uses alloc:
+ if s.len==0: return false
+ if _raw(s): return true
+ // Validate the preamble once, even when several literals interrupt the source.
+ code=mod_cache_c_inline.Code{src=s}
+ first=code.next() else return false
+ if first.len==s.len: return false
+ use visible=str.buf_with_cap(first.len)
+ visible.push(first)
+ while part=code.next(): visible.push(part)
+ _raw(visible.as_str())
+
+_raw(s str) bool:
+ if !mod_cache_c_inline.plain(s): return false
  for needle in ["??","%:","/*","\\u","\\U","__has_","__TIME__","__DATE__","_Pragma","__pragma"]:
   if str.contains(s,needle): return false
  for b in s:
