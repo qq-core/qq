@@ -227,6 +227,18 @@ test "pull reads nested values once and can retry a mismatched type":
  assert(p.next_key()==""&&p.parse_raw_str()=="🚀")
  assert(p.next_key()==none&&p.finish()&&!p.skip_val())
 
+test "pull appends decoded keys and restores the prefix on a missing colon":
+ b=str.buf_from("prefix")
+ p=pull("{\"a\\u0062\\uD83D\\uDE80\" :{\"\":0},\"c\":true}")
+ assert(p.enter_object()&&p.next_key_into(&b)&&b.as_str()=="prefixab🚀")
+ assert(!p.next_key_into(&b)&&p.enter_object()&&p.next_key_into(&b)&&p.parse_u64()==0)
+ assert(!p.next_key_into(&b)&&b.as_str()=="prefixab🚀")
+ assert(p.next_key()=="c"&&p.parse_bool()==true&&!p.next_key_into(&b)&&p.finish())
+ for bad in ["{\"long enough to grow the buffer\" 1}","{\"ab\\uD800\":0}","{\"a\x80\":0}","{\"ok\""]:
+  q=pull(bad)
+  assert(q.enter_object()&&!q.next_key_into(&b)&&b.as_str()=="prefixab🚀")
+  assert(q.next_key()==none&&!q.skip_val()&&!q.finish())
+
 test "pull restores unread numbers and string output on failure":
  for invalid in ["+1","00","-01","- 1"]:
   v=pull(invalid)

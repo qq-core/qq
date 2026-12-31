@@ -13,6 +13,7 @@ CASES = {
         "json ObjIter scans compact key delimiters across word boundaries",
         "JSON unsigned member spans preserve numeric grammar and overflow",
         "pull reads nested values once and can retry a mismatched type",
+        "pull appends decoded keys and restores the prefix on a missing colon",
         "pull restores unread numbers and string output on failure",
         "pull cannot complete a malformed member, delimiter or document",
         "pull shares the depth budget across typed and skipped values",

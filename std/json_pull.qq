@@ -58,6 +58,11 @@ Pull._next(close byte) ?uint:
 Pull._start_value(p uint):
  _value=true;_first=false;_pos=p
 
+Pull._key_value(end uint) bool:
+ colon=_ws(end)
+ if colon>=_src.len||_src[colon]!=':': return false
+ _start_value(colon+1);true
+
 /// Returns the next key without its quotes, preserving escapes as in `json.ObjIter.next`.
 /// Use or decode the key with `json.unescape_str` before reading its value.
 /// Returns `none` on a closing brace or error. Check `finish` after the root.
@@ -66,10 +71,17 @@ Pull.next_key() ?str:
  if _src[p]!='"': return none
  end=jx.pair_plain_end(_src,p)
  if end==0: end=skip_at(_src,p,MAX_DEPTH-_depth) !_: return none
- colon=_ws(end)
- if colon>=_src.len||_src[colon]!=':': return none
- _start_value(colon+1)
+ if !_key_value(end): return none
  _src[p+1..end-1]
+
+/// Appends the next decoded key to `out`. Read its value before asking for another key.
+/// A closing brace or error returns false and leaves `out` unchanged. Check `finish` after the root.
+Pull.next_key_into(out *str.Buf) bool uses alloc:
+ let p=_next('}') else: return false
+ n=out.len
+ if !str_at(_src,&p,out): return false
+ if _key_value(p): return true
+ out.truncate(n);false
 
 /// Advances to the next array element. A closing bracket or error returns false.
 Pull.next_element() bool:
