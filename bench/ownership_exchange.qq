@@ -253,8 +253,11 @@ _protected_retirement<T>(make fn() T) uses alloc sync panic:
  assert(v.len==1&&_protected_drops.load()==3)
  v.close()
  assert(_protected_drops.load()==4)
- tail=vec.with_cap<T>(2)
- for i..2: tail.push(make())
+ tail=vec.with_cap<T>(3)
+ for i..3: tail.push(make())
+ // Each zero-sized owner has its own lifetime even when the addresses are equal.
+ removed=tail.swap_remove(1)
+ assert(tail.len==2&&_protected_drops.load()==4)
  it=tail.into_iter()
  first=it.next() else trap()
  assert(_protected_drops.load()==4)
@@ -262,6 +265,8 @@ _protected_retirement<T>(make fn() T) uses alloc sync panic:
  assert(_protected_drops.load()==5)
  _=first
  assert(_protected_drops.load()==6)
+ _=removed
+ assert(_protected_drops.load()==7)
 
 // Grow with the head at the last slot. The wrapped prefix contains both empty and owning optionals.
 _wrapped() uses alloc state panic:
