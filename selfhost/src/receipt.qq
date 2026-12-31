@@ -98,9 +98,10 @@ _finish_raw_stack(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,image const
   io.eprintln(f"error[E136]: {name} stack verification cannot account for these inline instructions")
   return 1
  data=image.as_str()
- vres=verify_bytes(fl.target,data,code_len)
+ use tables=Vec<uint>{}
+ vres=verify_bytes(fl.target,data,code_len,&tables)
  if !vres.ok {print_verify_err(vres);return 1}
- bound=if rv32: verify_rv32_raw_stack.estimate(data,code_len) else: verify_a64_raw_stack.estimate(data,code_len)
+ bound=if rv32: verify_rv32_raw_stack.estimate(data,code_len) else: verify_a64_raw_stack.estimate(data,code_len,tables.as_slice())
  if bound.err.len>0:
   io.eprintln(f"error[E136]: cannot verify {name} machine stack at offset 0x{bound.off:x}: {bound.err}")
   return 1
@@ -132,14 +133,14 @@ canon_target(t str) str:
 
 verify_wasm(data str) McVerifyRes uses alloc: verify_mc_wasm.verify(data)
 
-verify_bytes(tgt, data str, code_len uint=0) McVerifyRes uses alloc mem:
+verify_bytes(tgt,data str,code_len uint=0,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
  if _is_a64(tgt): verify_mc_a64.verify_macho(data)
  elif tgt == "aarch64-linux": verify_mc_a64.verify_elf64(data)
  elif _is_x64_lin(tgt): verify_mc_x64.verify_elf64(data)
  elif _is_x64_win(tgt): verify_mc_x64.verify_pe(data)
  elif _is_rv64_linux(tgt): verify_mc_rv64.verify_elf64(data)
  elif _is_rv32_raw(tgt): verify_mc_rv32.verify_raw(data, code_len)
- elif tgt=="aarch64-raw": verify_a64_raw.verify(data,code_len)
+ elif tgt=="aarch64-raw": verify_a64_raw.verify(data,code_len,tables)
  elif _is_wasm(tgt) || _is_wasi(tgt) || _is_web(tgt): verify_wasm(data)
  else: McVerifyRes{ok=false err="unsupported verify-output target" err_off=0}
 

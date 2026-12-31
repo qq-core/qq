@@ -74,6 +74,22 @@ main() uint uses mem state:
 """
 
 
+LEAF_MATCH = f"""choose(n uint) uint:
+ match n:
+  0: 22
+  1: 10
+  2: 34
+  3: n
+  4: 8
+  5: 73
+  _: n
+
+main() uint uses mem:
+ n=load({INPUT:#x} as const *uint)
+ choose(n)^choose(n^1)
+"""
+
+
 BARRIER = """main() uint uses mmio:
  asm_u32(0xd5033f9f)
  17
@@ -176,7 +192,7 @@ def check_stack_schema(image, valid, peak):
 def check_rejection(cmd, peak, name):
     failure = subprocess.run([*cmd, "--stack-limit", str(peak - 1)], capture_output=True, timeout=60)
     expected = f"exceeding --stack-limit {peak - 1}"
-    if name == "outgoing":
+    if name in ("outgoing", "leaf-match"):
         expected = f"AArch64 machine stack bound is {peak} bytes, {expected}"
     if failure.returncode != 1 or b"E136" not in failure.stderr or expected.encode() not in failure.stderr:
         raise AssertionError(failure)
@@ -184,9 +200,10 @@ def check_rejection(cmd, peak, name):
 
 def check(compiler, qemu, work, profile, source, inputs):
     bare, cmd, image, receipt, raw, ordinary, samples = observe(compiler, qemu, work, profile, source, inputs)
-    if work.name == "dispatch":
+    if work.name in ("dispatch", "leaf-match"):
         if struct.pack("<I", 0xd61f0220) not in raw:
             raise AssertionError("the fixture must reach the guarded jump table")
+    if work.name == "dispatch":
         ordinary_arm, deeper_arm, fallback = samples
         if deeper_arm <= max(ordinary_arm, fallback):
             raise AssertionError(f"jump table fixture did not reach a deeper frame: {samples}")
@@ -260,6 +277,7 @@ def cases():
         ("initializer", INIT, [(None, (b"R", a + mixed))]),
         ("bounds", BOUNDS, [(599, (b"R", 106)), (600, (b"T", 5))]),
         ("dispatch", DISPATCH, [(0, (b"R", 14)), (5, (b"R", 42)), (8, (b"R", 73))]),
+        ("leaf-match", LEAF_MATCH, [(0, (b"R", 28)), (3, (b"R", 33)), (5, (b"R", 65)), (8, (b"R", 1))]),
         ("barrier", BARRIER, [(None, (b"R", 17))]),
     )
 

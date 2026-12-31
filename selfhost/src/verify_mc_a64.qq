@@ -312,7 +312,7 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
  has_brk
 
 _verify_text(p const *byte,text_off,text_sz,text_va,
- entry_w,stubs_s,stubs_e,stub_words uint) McVerifyRes uses alloc mem:
+ entry_w,stubs_s,stubs_e,stub_words uint,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
  n=text_sz/4
  bw=(n+63)/64
  lit=vec.zeros<uint>(bw)
@@ -382,6 +382,8 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
   for pc in fn_list: targets[pc]=1
   for pc in nq:
    if !dispatch.valid(p,text_off,n,pc,&targets,&lit): return _fail("invalid AArch64 jump table",text_off+pc*4)
+  // Preserve the sorted sites before the next pass reuses its work list.
+  if out=tables: out.extend_slice(nq.as_slice())
  vgen=vec.zeros<uint>(n);is_nr=vec.zeros<uint>(bw)
  for fi..fn_list.len:
   if _is_noreturn_fn(p,text_off,n,fn_list[fi],&is_fn,&lit,&vgen,fi+1,&nq): _bset(&is_nr,fn_list[fi])
@@ -427,9 +429,9 @@ verify_macho(data str) McVerifyRes uses alloc mem:
  if signature.ok: code else: signature
 
 // Raw code has no loader mapping.
-pkg verify_flat(data str) McVerifyRes uses alloc mem:
+pkg verify_flat(data str,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
  if data.len==0||(data.len&3)!=0: return _fail("invalid AArch64 raw text length",data.len)
- _verify_text(data.ptr,0,data.len,0,0,0,0,4)
+ _verify_text(data.ptr,0,data.len,0,0,0,0,4,tables)
 
 /// Independently verifies an ELF64 AArch64 (`aarch64-linux`) binary from raw artifact bytes.
 verify_elf64(data str) McVerifyRes uses alloc mem:

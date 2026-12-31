@@ -48,5 +48,8 @@ pkg valid(p const *byte,off,n,pc uint,entry,lit *Vec<uint>) bool uses mem:
  for i in (pc+1)..(pc+1+size):
   if _literal(lit,i): return false
   w=bytes.r_u32_le(p,off+i*4)
-  if (w&0xfc000000)!=0x14000000&&w!=0xd65f03c0: return false
+  if !valid_entry(w): return false
  true
+
+// An arm can return directly when the compiler folds its final branch.
+pkg valid_entry(w uint) bool: (w&0xfc000000)==0x14000000||w==0xd65f03c0
