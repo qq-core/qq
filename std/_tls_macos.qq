@@ -2,6 +2,7 @@
 import std/_darwin_loader as loader
 import std/str
 import std/vec
+import std/_tls_x509: MAX_CHAIN_DEPTH
 
 const _UTF8 u32=0x08000100
 // kSecRevocationUseAnyAvailableMethod and kSecRevocationNetworkAccessDisabled.
@@ -55,7 +56,8 @@ _check(api const *_Api,chain const []str,host str) bool uses io alloc mem:
  if offline==0: return false
  defer api.release(offline as *byte)
  // Null callbacks borrow the elements. Keep every policy and certificate alive through evaluation.
- use slots=vec.zeros<uint>(chain.len+3)
+ // Reserve two policies, one output reference and the bounded certificate list.
+ use slots=vec.zeros<uint>(MAX_CHAIN_DEPTH+3)
  slots[0]=ssl
  slots[1]=offline
  policy=api.array(0 as *byte,slots.ptr as **byte,2,0 as *byte) as uint
@@ -88,7 +90,7 @@ _run(chain const []str,host str) bool uses io alloc mem:
 // The interpreter forwards only checked DER and host bytes to this same policy.
 verify(chain const []str,host str) bool uses io alloc:
  name=str.strip_suffix(host,".")
- if chain.len==0||chain.len>16||name.len==0||name.len>253: return false
+ if chain.len==0||chain.len>MAX_CHAIN_DEPTH||name.len==0||name.len>253: return false
  total=0
  for der in chain:
   if der.len==0||der.len>1_048_576-total: return false

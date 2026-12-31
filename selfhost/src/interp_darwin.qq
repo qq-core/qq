@@ -1,6 +1,7 @@
 /// Run the SDK policy on host views after validating the guest descriptors.
 import interp_rt.*
 import std/_tls_macos
+import std/_tls_x509: MAX_CHAIN_DEPTH
 
 _policy(sm const *tys.Sema,f const *tys.FnInfo) bool:
  if f.name!="verify"||f.par_n!=2||f.ret!=tys.T_BOOL||f.recv!=ast.NO||f.is_priv||f.fallible: return false
@@ -10,23 +11,37 @@ _policy(sm const *tys.Sema,f const *tys.FnInfo) bool:
  t=sm.fparams[f.par_s].ty
  sm.is_const_slice(t)&&sm.tys[t].a==tys.T_STR&&sm.fparams[f.par_s+1].ty==tys.T_STR
 
-// Native function addresses and retained objects never enter the guest.
+// A guest string and a slice of strings both carry a pointer and an element count.
+struct _Region: base,n,prov uint
+
+_read(vm *Vm,desc,prov uint,chain bool=false) _Region uses alloc mem:
+ base=rd_u64(vm,desc,prov)
+ origin=vm.last_prov
+ n=rd_u64(vm,desc+8,prov)
+ if vm.flow!=FL_NONE||n==0||chain&&n>MAX_CHAIN_DEPTH: return _Region{}
+ _=mem_r_init(vm,base,if chain: n*16 else: n,origin)
+ if vm.flow!=FL_NONE: return _Region{}
+ _Region{=base =n prov=origin}
+
+_view(vm const *Vm,r _Region) str uses mem:
+ if r.n==0: return ""
+ offset=r.base-MEM_BASE
+ vm.mem.ptr[offset..offset+r.n] as str
+
+// Complete every mutable descriptor and provenance check before borrowing fixed guest memory.
 _verify(vm *Vm,start uint) bool uses io alloc mem:
  if !req_os(vm): return false
- p=interp_borrows.aprov_get(vm,start)
- view=vm.astack[start]
- base=rd_u64(vm,view,p);prov=vm.last_prov
- n=rd_u64(vm,view+8,p)
- if vm.flow!=FL_NONE||n==0||n>16: return false
- _=mem_r_init(vm,base,n*16,prov)
+ chain=_read(vm,vm.astack[start],interp_borrows.aprov_get(vm,start),true)
+ if chain.n==0: return false
+ host=_read(vm,vm.astack[start+1],interp_borrows.aprov_get(vm,start+1))
  if vm.flow!=FL_NONE: return false
- host=rd_gstr(vm,vm.astack[start+1],interp_borrows.aprov_get(vm,start+1))
- if vm.flow!=FL_NONE: return false
- ders str[16]
- for i..n:
-  ders[i]=rd_gstr(vm,base+i*16,prov)
+ parts _Region[MAX_CHAIN_DEPTH]
+ for i..chain.n:
+  parts[i]=_read(vm,chain.base+i*16,chain.prov)
   if vm.flow!=FL_NONE: return false
- _tls_macos.verify(ders[..n],host)
+ ders str[MAX_CHAIN_DEPTH]
+ for i..chain.n: ders[i]=_view(vm,parts[i])
+ _tls_macos.verify(ders[..chain.n],_view(vm,host))
 
 pkg try_policy(vm *Vm,fid,start,count uint) bool uses alloc mem io:
  if count!=2||!_policy(vm.sm,&vm.sm.fns[fid]): return false
