@@ -190,8 +190,8 @@ _try_gemm_kjam(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
  w_lv(g, klid); w(g, ")*8ULL);\nuintptr_t "); w_tm(g, t_ae); w(g, "=(uintptr_t)"); w_lv(g, ar.plid); w(g, "+(uintptr_t)((")
  if ar.blid != NO { w_lv(g, ar.blid); wb(g, '+') }
  w_tm(g, t_ke); w(g, ")*8ULL);\nif("); w_tm(g, t_cb); w(g, "<="); w_tm(g, t_ce); w(g, "&&"); w_tm(g, t_bb); w(g, "<="); w_tm(g, t_be); w(g, "&&"); w_tm(g, t_ab); w(g, "<="); w_tm(g, t_ae)
- // A top-byte tag can hide an overlap from integer range comparisons.
- w(g,"&&!((");w_tm(g,t_ce);wb(g,'|');w_tm(g,t_be);wb(g,'|');w_tm(g,t_ae);w(g,")&0xff00000000000000ULL)")
+ w(g,"&&!((");w_tm(g,t_ce);wb(g,'|') // Check tags and row alignment.
+ w_tm(g,t_be);wb(g,'|');w_tm(g,t_ae);w(g,")&0xff00000000000007ULL)")
  w(g, "&&("); w_tm(g, t_ce); w(g, "<="); w_tm(g, t_bb); w(g, "||"); w_tm(g, t_be); w(g, "<="); w_tm(g, t_cb)
  w(g, ")&&("); w_tm(g, t_ce); w(g, "<="); w_tm(g, t_ab); w(g, "||"); w_tm(g, t_ae); w(g, "<="); w_tm(g, t_cb); w(g, ")){\n")
  w(g, "double * restrict "); w_tm(g, t_cp); wb(g, '='); w_lv(g, cr.plid); if cr.blid != NO { wb(g, '+'); w_lv(g, cr.blid) }

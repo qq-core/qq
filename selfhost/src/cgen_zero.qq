@@ -1,0 +1,94 @@
+/// C storage and checked indexing for values with zero size.
+import ast.*;import cgen.*;import tys.*
+
+_field(rk uint) bool: rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD
+
+pkg address(g *CGen,eid,ptr uint) bool uses alloc mem:
+ sm=g.sm
+ k=sm.ctx.exprs[eid].kind
+ if k!=EK_DEREF&&!_field(sm.einfo[eid].rk):
+  if k!=EK_CAST&&k!=EK_INDEX: return false
+  base=bk_util.storage_step(sm,eid)
+  if base==NO||base==eid: return false
+ if sm.ty_size(sm.einfo[eid].ty)!=0: return false
+ ro=!sm.is_const_ptr(ptr)&&cgen_self.const_self_place(g,eid)
+ _place(g,eid,ptr,ro,false)
+ true
+
+// Empty fields have no C member. Their address belongs to the first enclosing storage.
+_place(g *CGen,id,ptr uint,ro,pin bool) uses alloc mem:
+ sm=g.sm
+ while true:
+  base=bk_util.storage_step(sm,id)
+  if base==NO||base==id||sm.ty_size(sm.einfo[base].ty)!=0: break
+  if sm.ctx.exprs[id].kind==EK_INDEX:
+   // All dimensions share one address. Evaluate and check the indices from the inside out.
+   _place(g,base,ptr,ro,true)
+   _check(g,id,NO,NO)
+   return
+  id=base
+ m=g.eb.len
+ ex=sm.ctx.exprs[id]
+ ei=sm.einfo[id]
+ off=0
+ if _field(ei.rk):
+  sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
+  off=sm.sfields[sm.structs[sid].f_s+ei.r2].off
+ _begin(g,ptr,off,ro)
+ if ei.rk==RK_SELF_FIELD: ew(g,"qqv_self")
+ elif ei.rk==RK_WITH_FIELD:
+  if ei.r3==0: ewb(g,'&')
+  ew_lv(g,ei.r1)
+ elif ei.rk==RK_FIELD&&ei.r3!=0: cval.emit_expr(g,ex.a)
+ else:
+  base=if ei.rk==RK_FIELD: ex.a else: id
+  if sm.ctx.exprs[base].kind==EK_DEREF: cval.emit_expr(g,sm.ctx.exprs[base].a)
+  else {ew(g,"&(");cval.emit_base(g,base,true);ewb(g,')')}
+ _end(g,off)
+ if pin: cframe.save_arg(g,m,ptr,ro=ro)
+
+// A discarded field can own cleanup even when it occupies no bytes.
+pkg temp_field(g *CGen,tm,ty,off uint) uses alloc mem:
+ m=g.eb.len
+ ptr=g.sm.mk_ptr(false,ty)
+ _begin(g,ptr,off,false)
+ ewb(g,'&');ew_tm(g,tm)
+ _end(g,off)
+ eb_flush(g,m)
+
+_begin(g *CGen,ptr,off uint,ro bool) uses alloc mem:
+ ew(g,"((")
+ if ro: ew(g,"const ")
+ cgen_cty.write_expr(g,ptr)
+ ew(g,if off==0: ")(" else: ")((uintptr_t)(")
+
+_end(g *CGen,off uint) uses alloc mem:
+ if off!=0 {ew(g,")+");ewu(g,off);ew(g,"ULL))")}
+ else: ew(g,"))")
+
+pkg index(g *CGen,eid uint,ex Expr,ty uint) uses alloc mem:
+ bt=g.sm.einfo[ex.a].ty
+ mb=g.eb.len
+ hd=c_packed.header(g,ex.a,bt,g.sm.vec_buf_elem(bt)!=NO)
+ btm=cframe.temp_lhs(g,hd,false)
+ eb_flush(g,mb);w(g,";\n")
+ _check(g,eid,btm,hd)
+ ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,"){0})")
+
+_check(g *CGen,eid,btm,hd uint) uses alloc mem:
+ mi=g.eb.len
+ cval.emit_expr(g,g.sm.ctx.exprs[eid].b)
+ ex=g.sm.ctx.exprs[eid]
+ if !cgen_rt.idx_needs_chk(g,eid,ex):
+  w(g,"(void)(");eb_flush(g,mi);w(g,");\n")
+  return
+ bt=g.sm.einfo[ex.a].ty
+ if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
+ g.need_idx=true
+ w(g,"(void)qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
+ cgen_rt.write_index(g,ex.b,mi);wb(g,',')
+ bty=&g.sm.tys[bt]
+ if bty.kind==K_ARRAY {wu(g,bty.b);w(g,"ULL")}
+ elif g.sm.vec_buf_elem(bt)!=NO {w_tm(g,btm);w(g,if g.sm.is_ptr(hd): "->qqm_len" else: ".qqm_len")}
+ else {w_tm(g,btm);w(g,".len")}
+ w(g,");\n")

@@ -1,7 +1,7 @@
 /// C storage for QQ values whose addresses can survive the declaring block.
 import ast.*; import tys.*; import cgen.*
 
-struct Storage: locals Vec<uint>, temps Buf
+struct Storage: locals Vec<uint>,const_with Vec<bool>,temps Buf
 
 // Queue a declaration once even if defer emits the same binding on multiple exits.
 hold(g *CGen, lid, ty uint) bool uses alloc mem:
@@ -58,39 +58,6 @@ pkg value_lhs(g *CGen,eid,ty uint) uint uses alloc mem:
  if ei.rk==RK_SELF&&ei.ty==ty&&cgen_self.const_self_place(g,eid): w(g,"const ")
  temp_lhs(g,ty,false)
 
-_zero_field(sm const *Sema,eid uint) bool:
- ei=&sm.einfo[eid]
- (ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD)&&sm.ty_size(ei.ty)==0
-
-// Empty fields have no C member. Walk through empty parents to the storage that owns the offset.
-pkg zero_field_addr(g *CGen,eid,ptr uint) bool uses alloc mem:
- sm=g.sm
- if !_zero_field(sm,eid): return false
- id=eid
- while sm.einfo[id].rk==RK_FIELD&&sm.einfo[id].r3==0:
-  base=sm.ctx.exprs[id].a
-  if !_zero_field(sm,base): break
-  id=base
- ei=sm.einfo[id]
- sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
- off=sm.sfields[sm.structs[sid].f_s+ei.r2].off
- ew(g,"((")
- if !sm.is_const_ptr(ptr)&&cgen_self.const_self_place(g,eid): ew(g,"const ")
- cgen_cty.write_expr(g,ptr)
- ew(g,if off==0: ")(" else: ")((uintptr_t)(")
- if ei.rk==RK_SELF_FIELD: ew(g,"qqv_self")
- elif ei.rk==RK_WITH_FIELD:
-  if ei.r3==0: ewb(g,'&')
-  ew_lv(g,ei.r1)
- else:
-  base=sm.ctx.exprs[id].a
-  if ei.r3!=0: cval.emit_expr(g,base)
-  elif sm.ctx.exprs[base].kind==EK_DEREF: cval.emit_expr(g,sm.ctx.exprs[base].a)
-  else {ew(g,"&(");cval.emit_base(g,base,true);ewb(g,')')}
- if off!=0 {ew(g,")+");ewu(g,off);ew(g,"ULL))")}
- else: ew(g,"))")
- true
-
 // Freeze scalar parts of a place before a later index can change them.
 // Keep the original storage, including packed fields, for both reads and writes.
 pkg emit_operand(g *CGen, eid uint, pin bool) uses alloc mem:
@@ -99,25 +66,54 @@ pkg emit_operand(g *CGen, eid uint, pin bool) uses alloc mem:
   tm=value_lhs(g,eid,g.sm.einfo[eid].ty)
   eb_flush(g,m); w(g,";\n"); ew_tm(g,tm)
 
-array_data(g *CGen, eid uint) uses alloc mem:
- backing(g,eid,false); ew(g,".d")
+array_data(g *CGen,eid,to uint,local bool=false) uses alloc mem:
+ sm=g.sm
+ ty=sm.einfo[eid].ty
+ elem=sm.tys[ty].a
+ ro=local||!sm.is_mut_slice(to)
+ // Byte views share a single address slot in qqt_str. Preserve const until that ABI boundary.
+ if ro&&!local&&elem==T_U8: ew(g,"(uintptr_t)")
+ if sm.ty_size(ty)==0:
+  pt=sm.mk_ptr(ro,elem)
+  if cgen_zero.address(g,eid,pt): return
+ backing(g,eid,false);ew(g,".d")
 
 /// Materialize an implicit `Buf -> str` / `Vec<T> -> const []T` view coercion in C11.
 owner_view(g *CGen, eid, fr, to uint) uses alloc mem:
- m = g.eb.len; cval.emit_expr(g, eid)
- tm=temp_lhs(g,fr,false)
+ m=g.eb.len;hd=c_packed.header(g,eid,fr,true)
+ tm=temp_lhs(g,hd,false)
  eb_flush(g,m)
  w(g,";\n")
  elem=g.sm.elem_ty(to)
- sep=if g.sm.is_ptr(fr): "->qqm_" else: ".qqm_"
+ sep=if g.sm.is_ptr(hd): "->qqm_" else: ".qqm_"
  cval_slots.slice_start(g,to,elem)
  ewb(g,'(')
  ew_tm(g,tm)
  ew(g,sep)
- ew(g,if g.bare: "ptr))," else: "ptr),")
+ if g.bare: ew(g,"ptr)),")
+ else {ew(g,"ptr)");ew(g,cgen_cty.slice_len_field(elem))}
  ew_tm(g,tm)
  ew(g,sep)
  ew(g,if g.bare: "len)" else: "len})")
+
+// Return whether the receiver address may need saving before argument evaluation.
+pkg receiver(g *CGen,base,rt uint,ro bool) bool uses alloc mem:
+ sm=g.sm
+ ei=sm.einfo[base]
+ k=sm.ctx.exprs[base].kind
+ ptr=sm.is_ptr(ei.ty)
+ if !ptr&&sm.ty_size(rt)==0:
+  pt=sm.mk_ptr(ro,rt)
+  if cgen_zero.address(g,base,pt): return true
+ addr=ptr||is_addr(g,base)
+ if !addr&&(drop_plan.pending_cf(g.sm,base)!=NO||k==EK_FSTR&&ei.r3>=fstr.FSTR_VIEW):
+  ewb(g,'&');cval.emit_expr(g,base)
+  return false
+ ew(g,if ro: "(const " else: "(");cgen_cty.write_expr(g,rt);ew(g,"*)(")
+ if ptr: cval.emit_expr(g,base)
+ else {ewb(g,'&');backing(g,base,true)}
+ ewb(g,')')
+ ptr||addr&&k!=EK_IDENT
 
 // Direct infallible calls already materialize a result. Use its original
 // address through projections. A receiver needs frame storage only if retained.
@@ -141,7 +137,7 @@ emit(g *CGen) uses alloc mem:
   if ty == NO: continue
   name = cty(g, ty)
   bf_decl(&g.eb, name, 'v', lid)
- g.frame.locals.clear()
+ g.frame.locals.clear();g.frame.const_with.clear()
  if g.frame.temps.len > 0:
   g.eb.push_buf(&g.frame.temps)
   g.frame.temps.clear()

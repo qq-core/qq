@@ -13,6 +13,13 @@ _mark(sm *Sema,refs *Refs,ty uint):
   si=sm.structs[t.a]
   for i..si.f_n: _mark(sm,refs,sm.sfields[si.f_s+i].ty)
 
+_include(sm *Sema,refs *Refs,ty uint) uses alloc:
+ if ty>=sm.tys.len||sm.ty_align(ty)<=1: return
+ if refs.types.len==0:
+  refs.types.grow_zeros(sm.tys.len)
+  refs.records.grow_zeros(sm.structs.len)
+ _mark(sm,refs,ty)
+
 // Skip the expression scan when no packed records were declared. Allocate
 // the two tables only when a pointer can actually carry weaker alignment.
 pkg collect(sm *Sema,refs *Refs) uses alloc:
@@ -20,16 +27,22 @@ pkg collect(sm *Sema,refs *Refs) uses alloc:
   if !sm.structs[i].is_packed: continue
   for j..sm.einfo.len:
    ei=sm.einfo[j]
-   if (ei.mem_ops & MEM_UNALIGNED)==0:
+   // Calling a method on a record can borrow its address implicitly.
+   if ei.rk==RK_METHOD&&ei.r2==0:
+    callee=sm.ctx.exprs[j]
+    if callee.kind==EK_FIELD&&safety_flags.packed_place(sm,callee.a,project_optionals=true):
+     ty=sm.einfo[callee.a].ty
+     if ty<sm.tys.len&&!sm.is_ptr(ty): _include(sm,refs,ty)
+    continue
+   if (ei.mem_ops&MEM_UNALIGNED)==0:
     if ei.rk!=RK_SLICE_PTR||ei.r1==0: continue
     if !safety_flags.packed_place(sm,sm.ctx.exprs[j].a,project_optionals=true): continue
-   if ei.ty>=sm.tys.len||!sm.is_ptr(ei.ty): continue
-   ty=sm.tys[ei.ty].a
-   if sm.ty_align(ty)<=1: continue
-   if refs.types.len==0:
-    refs.types.grow_zeros(sm.tys.len)
-    refs.records.grow_zeros(sm.structs.len)
-   _mark(sm,refs,ty)
+   if ei.ty<sm.tys.len&&sm.is_ptr(ei.ty): _include(sm,refs,sm.tys[ei.ty].a)
+  // Replacing a field calls its cleanup with the original field address.
+  for k..sm.drops.rep_acts.len:
+   r=sm.drops.rep_acts[k]
+   if r.kind==drop_plan.REP_ADDR&&safety_flags.packed_place(sm,r.target,project_optionals=true):
+    _include(sm,refs,sm.einfo[r.target].ty)
   break
 
 pkg Refs.has(ty uint) bool: ty<types.len&&types[ty]

@@ -1,0 +1,135 @@
+/// Keep the declared field alignment when a pointer passes through a call.
+import ast.*;import cgen.*
+
+pkg struct Layout: fields bk_packed.Refs,views Vec<bool>,checked bool
+
+// Layout depends on the full set of addressable fields. Discover it
+// once, on the first emitted pointer or field that can need a view.
+_prepare(g *CGen) uses alloc:
+ if !g.abi.layout.checked:
+  collect(g.sm,&g.abi.layout.fields)
+  g.abi.layout.checked=true
+
+pkg record(g *CGen,sid uint) bool uses alloc:
+ _prepare(g)
+ g.abi.layout.fields.record(sid)
+
+pkg place(g *CGen,eid uint) bool uses alloc:
+ _prepare(g)
+ g.abi.layout.fields.place(g.sm,eid)
+
+pkg bind(g *CGen,si tys.StmtInfo) uses alloc:
+ if !g.sm.is_const_ptr(si.var_ty)||!record(g,si.extra): return
+ g.frame.const_with.grow_zeros(si.var_id+1)
+ g.frame.const_with[si.var_id]=true
+
+// A pointer to T can be passed as a pointer to its identical Uninit<T>
+// storage. Taking the address of the member must also use the packed view.
+collect(sm *tys.Sema,refs *bk_packed.Refs) uses alloc:
+ bk_packed.collect(sm,refs)
+ if refs.types.len==0: return
+ for ty..sm.tys.len:
+  t=sm.tys[ty]
+  if t.kind!=tys.K_STRUCT||!safety_flags.is_uninit_struct(sm,t.a): continue
+  si=sm.structs[t.a]
+  if si.f_n==1&&refs.has(sm.sfields[si.f_s].ty):
+   refs.types[ty]=true;refs.records[t.a]=true
+
+// A single packed member keeps the value's size and array stride. Its lvalue
+// carries byte alignment through reads, writes and nested field projections.
+_begin(g *CGen,ty uint,ro bool) uses alloc mem:
+ g.abi.layout.views.grow_zeros(ty+1)
+ if !g.abi.layout.views[ty]:
+  g.abi.layout.views[ty]=true
+  _=cty(g,ty)
+ ew(g,if ro: "((const struct qqp_" else: "((struct qqp_")
+ ewu(g,ty);ew(g,"*)(")
+
+_view(g *CGen,ty uint) bool uses alloc:
+ _prepare(g)
+ g.abi.layout.fields.has(ty)&&g.sm.ty_align(ty)>1
+
+_begin_ptr(g *CGen,ty uint,ro bool) bool uses alloc mem:
+ view=_view(g,ty)
+ if view: _begin(g,ty,ro) else: ew(g,"(*(")
+ view
+
+pkg indirect(g *CGen,base uint,pin bool) uses alloc mem:
+ ei=g.sm.einfo[base];pt=g.sm.tys[ei.ty]
+ ro=pt.flag||ei.rk==tys.RK_SELF&&_readonly(g,NO)
+ view=_begin_ptr(g,pt.a,ro)
+ cframe.emit_operand(g,base,pin)
+ ew(g,if view: "))->v" else: "))")
+
+// The index emitter already preserves operand order and performs the bounds
+// check. Take the address of its place before reading or writing the value.
+pkg index(g *CGen,eid uint,ex Expr,keep,pin bool) uses alloc mem:
+ base=g.sm.tys[g.sm.einfo[ex.a].ty]
+ ty=g.sm.einfo[eid].ty
+ view=(base.kind in tys.K_PTR,tys.K_SLICE)&&base.a==ty&&_view(g,ty)
+ if view {_begin(g,ty,base.flag);ew(g,"&(")}
+ cgen_rt.emit_index(g,eid,ex,keep,pin)
+ if view: ew(g,")))->v")
+
+// A Vec or Buf can itself be a packed field. Copy its header before
+// extracting the length and data pointer from a byte-aligned address.
+pkg header(g *CGen,eid,ty uint,owner bool) uint uses alloc mem:
+ if owner&&g.sm.is_ptr(ty):
+  inner=g.sm.tys[ty].a
+  ro=g.sm.einfo[eid].rk==tys.RK_SELF&&_readonly(g,NO)
+  if ro||_view(g,inner) {indirect(g,eid,false);return inner}
+ cval.emit_expr(g,eid);ty
+
+// A slice passed through a call can still point into a packed array.
+pkg read_item(g *CGen,ty,base,rk,idx,bt uint) uses alloc mem:
+ field=cval_slots.member(g.sm,bt)
+ view=_view(g,ty)
+ if view:
+  m=g.eb.len;_begin(g,ty,true);ew_tm(g,base)
+  ew(g,field);ew(g,"))[");eb_flush(g,m)
+ else {w_tm(g,base);w(g,field);wb(g,'[')}
+ w_rvar(g,rk,idx);w(g,if view: "].v" else: "]")
+
+// The old value must be dropped before the new value reaches its address.
+pkg replace(g *CGen,ty,ptr,rhs uint) uses alloc mem:
+ if _view(g,ty):
+  m=g.eb.len;_begin(g,ty,false)
+  ew_tm(g,ptr);ew(g,"))->v");eb_flush(g,m)
+ else {wb(g,'*');w_tm(g,ptr)}
+ wb(g,'=');w_tm(g,rhs);w(g,";\n")
+
+pkg scrutinee(g *CGen,eid uint) uint uses alloc mem:
+ ty=g.sm.einfo[eid].ty
+ if ty==tys.T_VOID: cval.emit_discard(g,eid)
+ elif g.sm.is_ptr(ty)&&g.sm.tys[g.sm.tys[ty].a].kind==tys.K_ENUM:
+  indirect(g,eid,false)
+  return g.sm.tys[ty].a
+ else: cval.emit_expr(g,eid)
+ ty
+
+// Field parameters and with bindings need the qualifier of their declared pointer.
+_readonly(g *CGen,lid uint) bool:
+ if lid==NO: return g.cur_fn<g.const_self.len&&g.const_self[g.cur_fn]!=0
+ if g.cur_fn!=NO:
+  f=g.sm.fns[g.cur_fn]
+  if lid<f.par_n: return g.sm.is_const_ptr(g.sm.fparams[f.par_s+lid].ty)
+ lid<g.frame.const_with.len&&g.frame.const_with[lid]
+
+pkg receiver(g *CGen,sid uint,lid uint=NO) bool uses alloc mem:
+ view=record(g,sid)
+ if view:
+  ty=g.sm.recv_ty(sid);ro=_readonly(g,lid);_begin(g,ty,ro)
+ if lid==NO: ew(g,"qqv_self") else: ew_lv(g,lid)
+ if view: ew(g,"))->v")
+ !view
+
+pkg declare(g *CGen) uses alloc mem:
+ if g.abi.layout.views.len==0: return
+ w(g,"#if defined(__GNUC__) || defined(__clang__)\n#define QQ_VIEW __attribute__((packed,may_alias))\n")
+ w(g,"#else\n#define QQ_VIEW QQ_PACKED\n#endif\n")
+ w(g,c_hdr_guard.PACK_PUSH)
+ for ty..g.abi.layout.views.len:
+  if !g.abi.layout.views[ty]: continue
+  w(g,"struct QQ_VIEW qqp_");wu(g,ty);w(g," { ")
+  cgen_cty.write(g,ty);w(g," v; };\n")
+ w(g,c_hdr_guard.PACK_POP);w(g,"#undef QQ_VIEW\n")

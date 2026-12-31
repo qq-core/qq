@@ -55,3 +55,15 @@ test "zero-sized element addresses survive growth and vector moves":
  check_borrows(&moved)
  v.grow_fill(2,Marker{})
  check_borrows(&v)
+
+enum Owners: Pair(Owner,Owner)
+
+test "tuple and enum patterns close discarded zero-sized owners":
+ drops=0
+ _,n,_=(Owner{},7,Owner{})
+ assert(n==7&&drops==2)
+ match Owners.Pair(Owner{},Owner{}):
+  .Pair(x,_):
+   assert(drops==3)
+   x.close()
+ assert(drops==4)

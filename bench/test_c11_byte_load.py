@@ -46,6 +46,123 @@ main() uses io:
 """.replace("@LE@", LE)
 
 
+PACKED = """
+struct Batch: xs f64[4]
+packed struct Packet: tag byte,batch Batch,tail byte
+
+next(n *uint) uint:
+ i=*n
+ (*n)++
+ i
+
+product(a,b const *f64,c *f64,n,m uint) uses mem:
+ for k..n:
+  x=a[k]
+  row=k*m
+  for j..m: c[j]+=x*b[row+j]
+
+first(p const *Batch) f64: p.xs[0]
+Batch.last() f64: xs[3]
+Batch.read(n *uint) f64: self.xs[next(n)]
+Batch.write(n *uint): self.xs[next(n)]=self.xs[next(n)]
+last(p *Batch) f64: p.last()
+copy(p const *Batch) Batch: *p
+
+update(p *f64,n *uint) uses mem:
+ p[next(n)]+=2.0
+
+check(v const []f64,i uint) f64: v[i]
+
+read_view(p const *Batch,n *uint) f64:
+ start=next(n)
+ row=p.xs[start..next(n)+2]
+ check(p.xs,1)+check(row[1..],0)+(row?[2]??0.0)
+
+
+indexed(p *Batch,n *uint) uses mem:
+ update(p.xs.ptr,n)
+ v=p.xs[..]
+ v[next(n)]+=3.0
+ assert(check(v,0)==8.0&&check(v,1)==5.0)
+ assert((v?[2]??0.0)==3.0&&(v?[4]??7.0)==7.0)
+ sum=0.0
+ for i,x in v if i!=1: sum+=x
+ assert(sum==15.0)
+
+at(p const *Batch,i uint) f64:
+ with p
+ xs[i]
+
+adjust(p *Batch,n *uint) uses mem:
+ with p
+ inputs=[3.0,5.0]
+ add=inputs[..]
+ xs[next(n)]+=add[next(n)]
+
+suffix(p const *Batch,start uint) f64:
+ with p
+ sum=0.0
+ i=start
+ for x in xs[next(&i)..]: sum+=x
+ assert(i==start+1)
+ sum
+
+packed struct Values: tag byte,items Vec<uint>
+
+total(v const []uint) uint:
+ sum=0
+ for x in v: sum+=x
+ sum
+
+verify(v *Vec<uint>) uses mem:
+ assert(v?[0]==4&&v?[3]==none)
+ v[0]+=1
+ assert(v[0]==5&&total(v[1..])==9)
+ sum=0
+ for x in v: sum+=x
+ assert(sum==14&&total(v)==sum)
+
+main() uses mem alloc:
+ values=[Values{1,[4,8,1]},Values{2,[4,8,1]}]
+ for i..2: verify(&values[i].items)
+ packets Packet[2]
+ weights=[1.0,2.0,1.0,2.0,1.0,2.0,1.0,2.0]
+ for i..2:
+  packets[i]=Packet{tag=37 batch=Batch{xs=[1.0,2.0,3.0,4.0]} tail=41}
+  n=0
+  assert(at(&packets[i].batch,1)==2.0)
+  assert(read_view(&packets[i].batch,&n)==7.0&&n==2)
+  n=0
+  adjust(&packets[i].batch,&n)
+  assert(suffix(&packets[i].batch,1)==9.0)
+  value=copy(&packets[i].batch)
+  out f64[2]
+  product(packets[i].batch.xs.ptr,weights.ptr,out.ptr,4,2)
+  assert(out[0]==15.0&&out[1]==30.0)
+  assert(n==2&&first(&packets[i].batch)==6.0&&value.xs[1]==2.0)
+  n=0
+  indexed(&packets[i].batch,&n)
+  assert(n==2&&last(&packets[i].batch)==4.0&&packets[i].tag==37&&packets[i].tail==41)
+  p=&packets[i].batch
+  n=0
+  assert(p.read(&n)==8.0&&n==1)
+  p.write(&n)
+  assert(n==3&&p.xs[1]==3.0&&p.xs[2]==3.0)
+"""
+
+
+def packed_bindings(qq, cc, tmp):
+    src, c, exe = tmp / "packed.qq", tmp / "packed.c", tmp / "packed"
+    src.write_text(PACKED)
+    for flags in ([], ["--release"]):
+        subprocess.run([qq, "build", *flags, "-t", "c11", "-o", c, src], check=True, timeout=60)
+        subprocess.run([cc, "-std=c11", "-O2", "-fsanitize=alignment", "-fno-sanitize-recover=alignment",
+                        "-Werror", "-Wcast-qual", "-Wno-address-of-packed-member", c, "-o", exe],
+                       check=True, timeout=30)
+        subprocess.run([exe], check=True, timeout=10)
+    print("PASS packed pointer projections, field updates and index order")
+
+
 def check(qq, cc, tmp):
     src, c, exe = tmp / "read.qq", tmp / "read.c", tmp / "read"
     src.write_text(PROGRAM)
@@ -76,3 +193,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
         check(args.qq.resolve(), args.cc, Path(work))
+        packed_bindings(args.qq.resolve(), args.cc, Path(work))

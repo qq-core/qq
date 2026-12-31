@@ -104,6 +104,7 @@ _emit_slice_slot(g *CGen,tid uint):
  bf_w(b,"){._slot0=p,.len=n};}\n")
  _layout(b,tag,size,align)
  _offset(b,tag,"ptr",0)
+ if tid!=T_STR: _offset(b,tag,"view",0)
  _offset(b,tag,"len",8)
 
 _fnptr(g *CGen,tid,start,count uint) uses alloc mem:
@@ -196,10 +197,12 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
   if t.kind == K_SLICE && tvis[t.a] != 0:
    tvis[t.a] = 0
    w(g,"struct qqsl_");wu(g,t.a);w(g," { ")
-   if g.bare: w(g,"union { uint64_t _slot0; ")
-   cgen_cty.write(g,t.a)
-   w(g," *ptr;")
-   if g.bare: w(g," };")
+   // A mutable slice can pass to a read-only callback without changing
+   // the descriptor. C11 6.2.5 gives both pointers the same representation.
+   w(g,"union { ")
+   if g.bare: w(g,"uint64_t _slot0; ")
+   cgen_cty.write(g,t.a);w(g," *ptr; ")
+   cgen_cty.write(g,t.a);w(g," const *view; };")
    w(g," uint64_t len; };\n")
    if g.bare: _emit_slice_slot(g,tid)
  svis=vec.zeros<byte>(names.records.len)
@@ -208,6 +211,7 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
  for eid..names.enums.len: if names.enums[eid]: _dfs_enum(g,eid,&svis,&evis,&tvis)
  for tid..names.types.len: if names.types[tid]: _dfs_ty(g,tid,&svis,&evis,&tvis)
  svis.close(); evis.close(); tvis.close()
+ c_packed.declare(g)
  w(g, "typedef struct { uint32_t e; } qqr_"); wu(g, T_VOID); w(g, ";\n")
  rvis=vec.zeros<byte>(names.types.len)
  for fi..g.sm.fns.len:

@@ -124,11 +124,17 @@ emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  _label(g,stop)
 
 emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
- it_ty = g.sm.einfo[st.a].ty; m = g.eb.len; emit_expr(g, st.a); it_t = next_tmp(g)
- idx_rk = if st.flag: 1 else: 2
- idx_id = if st.flag: si.var2_id else: next_tmp(g)
- ity = g.sm.tys[it_ty]; vbe = g.sm.vec_buf_elem(it_ty)
- wb(g, '{'); w(g, cty(g, it_ty)); wb(g, ' '); w_tm(g, it_t); wb(g, '='); eb_flush(g, m); w(g, ";\n")
+ it_ty=g.sm.einfo[st.a].ty;vbe=g.sm.vec_buf_elem(it_ty)
+ hd=it_ty;it_t=NO
+ if !g.bare&&g.sm.is_const_slice(it_ty)&&g.sm.ctx.exprs[st.a].kind==EK_SLICE&&!drop_plan.has_temp(g.sm,st.a):
+  it_t=cgen_rt.slice_temp(g,st.a,g.sm.ctx.exprs[st.a],it_ty,true)
+  wb(g,'{')
+ else:
+  m=g.eb.len;hd=c_packed.header(g,st.a,it_ty,vbe!=NO)
+  wb(g,'{');it_t=cframe.temp_lhs(g,hd,false);eb_flush(g,m);w(g,";\n")
+ idx_rk=if st.flag: 1 else: 2
+ idx_id=if st.flag: si.var2_id else: next_tmp(g)
+ ity=g.sm.tys[hd]
  pt_v = NO; ln_v = NO
  if vbe != NO:
   sep = if ity.kind == tys.K_PTR: "->qqm_" else: ".qqm_"
@@ -142,9 +148,12 @@ emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  wb(g, ';'); w_rvar(g, idx_rk, idx_id); w(g, "++){\n")
  cframe.bind(g,si.var_id,si.var_ty)
  if g.sm.ty_size(si.var_ty) == 0 { cframe.empty(g, si.var_ty); w(g, ";\n") }
+ elif vbe==NO&&ity.kind!=tys.K_ARRAY:
+  c_packed.read_item(g,si.var_ty,it_t,idx_rk,idx_id,it_ty)
+  w(g,";\n")
  else:
-  if vbe != NO { w_tm(g, pt_v); wb(g, '[') } else { w_tm(g, it_t); w(g, if ity.kind == tys.K_ARRAY: ".d[" else: ".ptr[") }
-  w_rvar(g, idx_rk, idx_id); w(g, "];\n")
+  if vbe!=NO {w_tm(g,pt_v);wb(g,'[')} else {w_tm(g,it_t);w(g,".d[")}
+  w_rvar(g,idx_rk,idx_id);w(g,"];\n")
  stop=_body(g,sid,st,st.b,true)
  w(g, "}}\n")
  cov_emit.loop(g,sid,false)

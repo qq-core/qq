@@ -407,29 +407,23 @@ _emit_wrapper_fn(p const *AbiPlan,sm *Sema,fid uint,b *str.Buf,private_name bool
   b.push("\n#endif\n")
  f=sm.fns[fid]
  b.push(" {\n")
+ use call=str.buf_with_cap(64)
+ call.push("qqf_");call.push_u64(fid);call.push_byte('(')
  for pi..f.par_n:
-  fp = sm.fparams[f.par_s + pi]; pn = _c_param(p, &sm.ctx.sp, fp.name, pi); pt = sm.tys[fp.ty]
-  if pt.kind==K_BOOL: cgen_cty.bool_wrapper(b,pn)
-  elif pt.kind==K_STR:
-   b.push("    qqt_str __qqw_a"); b.push_u64(pi); b.push(" = { (uint8_t *)(uintptr_t)"); b.push(pn); b.push(".ptr, "); b.push(pn); b.push(".len };\n")
-  elif pt.kind == K_BYTES || (pt.kind == K_SLICE && pt.a == T_U8):
-   b.push("    qqt_str __qqw_a"); b.push_u64(pi); b.push(" = { (uint8_t *)(uintptr_t)"); b.push(pn); b.push(".ptr, "); b.push(pn); b.push(".len };\n")
-  elif pt.kind == K_SLICE:
-   b.push("    qqsl_"); b.push_u64(pt.a); b.push(" __qqw_a"); b.push_u64(pi); b.push(" = { (")
-   _push_int_ty(sm, pt.a, b); b.push(" *)(uintptr_t)"); b.push(pn); b.push(".ptr, "); b.push(pn); b.push(".len };\n")
-  elif pt.kind == K_STRUCT:
-   b.push("    qqs_"); b.push_u64(pt.a); b.push(" __qqw_a"); b.push_u64(pi)
-   b.push("; memcpy(&__qqw_a"); b.push_u64(pi); b.push(", &"); b.push(pn); b.push(", sizeof(__qqw_a"); b.push_u64(pi); b.push("));\n")
- use call = str.buf_with_cap(64)
- call.push("qqf_"); call.push_u64(fid); call.push_byte('(')
- for pi..f.par_n:
-  if pi > 0: call.push(", ")
-  fp = sm.fparams[f.par_s + pi]; pn = _c_param(p, &sm.ctx.sp, fp.name, pi); pt = sm.tys[fp.ty]
-  if pt.kind in K_STR, K_BYTES, K_SLICE, K_STRUCT:
-   call.push("__qqw_a"); call.push_u64(pi)
-  elif pt.kind == K_PTR && _needs_ptr_cast(sm, fp.ty):
-   call.push_byte('('); _push_int_ty(sm, fp.ty, &call); call.push(")(uintptr_t)"); call.push(pn)
-  else: call.push(pn)
+  idx=f.par_s+pi;ty=sm.fparams[idx].ty;pt=sm.tys[ty]
+  seq=pt.kind in K_STR,K_BYTES,K_SLICE
+  if pi>0: call.push(", ")
+  if seq:
+   b.push("    ");_push_int_ty(sm,ty,b);b.push(" __qqw_a")
+   b.push_u64(pi);b.push(" = { ")
+   if pt.kind!=K_SLICE||pt.a==T_U8: b.push("(uint8_t *)(uintptr_t)")
+   else:
+    b.push(cval_slots.member(sm,ty));b.push(if pt.flag: " = (const " else: " = (")
+    _push_int_ty(sm,pt.a,b);b.push(" *)")
+  elif pt.kind==K_PTR&&_needs_ptr_cast(sm,ty):
+   call.push_byte('(');_push_int_ty(sm,ty,&call);call.push(")(uintptr_t)")
+  pn=_c_param(p,&sm.ctx.sp,sm.fparams[idx].name,pi)
+  cgen_cty.wrapper_arg(b,&call,pn,pt.kind,pt.a,pi)
  call.push_byte(')')
  rt = sm.tys[f.ret]
  if f.ret == T_VOID:
@@ -441,7 +435,8 @@ _emit_wrapper_fn(p const *AbiPlan,sm *Sema,fid uint,b *str.Buf,private_name bool
   _push_pub_ty(p, sm, f.ret, b); b.push(if rt.kind == K_SLICE && rt.flag: "){ (const uint8_t *)__qqw_r.ptr, __qqw_r.len };\n" else: "){ __qqw_r.ptr, __qqw_r.len };\n")
  elif rt.kind == K_SLICE:
   b.push("    qqsl_"); b.push_u64(rt.a); b.push(" __qqw_r = "); b.push(call.as_str()); b.push(";\n    return (")
-  _push_pub_ty(p, sm, f.ret, b); b.push(if rt.flag: "){ (const " else: "){ ("); _push_pub_ty(p, sm, rt.a, b); b.push(" *)(uintptr_t)__qqw_r.ptr, __qqw_r.len };\n")
+  _push_pub_ty(p,sm,f.ret,b);b.push(if rt.flag: "){ (const " else: "){ (");_push_pub_ty(p,sm,rt.a,b)
+  b.push(" *)__qqw_r");b.push(cval_slots.member(sm,f.ret));b.push(", __qqw_r.len };\n")
  elif rt.kind == K_STRUCT:
   b.push("    qqs_"); b.push_u64(rt.a); b.push(" __qqw_r = "); b.push(call.as_str()); b.push(";\n    ")
   _push_pub_ty(p, sm, f.ret, b); b.push(" __qqw_out; memcpy(&__qqw_out, &__qqw_r, sizeof(__qqw_out));\n    return __qqw_out;\n")

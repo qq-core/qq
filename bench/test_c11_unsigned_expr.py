@@ -18,10 +18,19 @@ fold(x,y uint) uint: (
 group(x,y,z u32) u32: ((x-(y-z))*(y+z))^((x|y)&z)
 step(p *uint) uint {{ *p+=1; *p }}
 struct Marker:
+Marker.address() uint: self as uint
 struct Header: start Marker
-struct Record: start Marker,h Header,n uint,end Marker
+struct Record: bytes0 byte[0],start Marker,h Header,n uint,end Marker,items Header[2],tags Marker[2]
 same(a,b const *Marker) bool: a==b
-Record.check() bool: same(&start,&self.h.start)&&!same(&self.start,&self.end)
+view(p const *Marker,a const []Marker) bool uses mem: same(p,a.ptr)&&same(p,&a[0])
+check_bytes(r const *Record) bool uses mem:
+ s=r.bytes0[0..0]
+ s.ptr==r.bytes0.ptr
+Record.check(t *uint) bool uses mem:
+ if !same(&start,&self.h.start)||same(&self.start,&self.end): return false
+ if end.address()!=(&end as uint)||tags[1].address()!=end.address(): return false
+ if !view(tags.ptr,tags[1..])||!view(&end,tags): return false
+ same(&end,&items[step(t)-1].start)&&same(&self.end,&(self.tags as Marker[2])[step(t)-1])
 struct Cell: x uint
 struct Row: cells Cell[2]
 Cell.plus(n uint) uint: x+n
@@ -30,9 +39,10 @@ Row.read(t *uint) uint:
  match self:
   _: self.cells[step(t)-1].plus(step(t))
 Row.update(t *uint): self.cells[step(t)-2].add(step(t))
-main() uses io:
+main() uses io mem:
  r Record
- assert(r.check())
+ checks=0
+ assert(check_bytes(&r)&&r.check(&checks)&&checks==2)
  n=args_len()
  print_u(fold(n,n+1))
  print_u(group(n as u32,7,3) as uint)

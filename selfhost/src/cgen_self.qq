@@ -70,13 +70,16 @@ pkg compute(sm *Sema, r *reach.Reach) Vec<byte> uses alloc:
 pkg const_self_place(g *cgen.CGen,eid uint) bool:
  g.cur_fn<g.const_self.len&&g.const_self[g.cur_fn]!=0&&_self_root(g.sm,eid)
 
-_self_root(sm *Sema, eid uint) bool:
- if eid == NO: return false
- ei = sm.einfo[eid]; ex = sm.ctx.exprs[eid]
- if ei.rk in RK_SELF, RK_SELF_FIELD: return true
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD: return if ei.r3 == 0: _self_root(sm, ex.a) else: sm.einfo[ex.a].rk == RK_SELF
- if ex.kind == EK_DEREF: return sm.einfo[ex.a].rk == RK_SELF
- ex.kind == EK_INDEX && !ex.flag && sm.tys[sm.einfo[ex.a].ty].kind == K_ARRAY && _self_root(sm, ex.a)
+_self_root(sm *Sema,eid uint) bool:
+ while eid!=NO:
+  ei=&sm.einfo[eid]
+  if ei.rk in RK_SELF,RK_SELF_FIELD: return true
+  ex=&sm.ctx.exprs[eid]
+  if ex.kind==EK_DEREF||ei.rk==RK_FIELD&&ei.r3!=0: return sm.einfo[ex.a].rk==RK_SELF
+  base=bk_util.storage_step(sm,eid)
+  if base==eid: break
+  eid=base
+ false
 
 _ex(scan *_Scan, eid uint, allow_s bool) bool:
  sm = scan.sm

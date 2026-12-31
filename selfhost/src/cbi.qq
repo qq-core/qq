@@ -110,11 +110,6 @@ _w_ord(g *CGen, ei ExprInfo, par_n, ab, n_ev uint, any0 bool, ext uint = ast.NO)
   else: eb_span_w(g, g.aoff[ab + ai], g.alen[ab + ai])
   any = true
 
-_iface_params(g *CGen, im ImInfo, names bool):
- for p..im.par_n:
-  wb(g,',');cgen_cty.write(g,g.sm.fparams[im.par_s+p].ty)
-  if names { wb(g, ' '); w_lv(g, p) }
-
 _thunk_name(g *CGen, i, j uint) { w(g, "qqit_"); wu(g, i); wb(g, '_'); wu(g, j) }
 
 // A direct call converts void* to the concrete receiver. The indirect call must match exactly.
@@ -123,7 +118,7 @@ emit_itable(g *CGen, i uint, ii IfaceImpl) uses alloc mem:
  for j..ii.fids_n:
   im = g.sm.imethods[g.sm.ifaces[ii.iid].im_s + j]
   w(g,"static ");cgen_cty.write(g,im.ret);wb(g,' ');_thunk_name(g,i,j)
-  w(g, "(void *d"); _iface_params(g, im, true); w(g, "){")
+  w(g,"(void *d");cbi_slot.iface_params(g,im.par_s,im.par_n,true);w(g,"){")
   if im.ret != T_VOID: w(g, "return ")
   w(g, "qqf_"); wu(g, g.sm.tids[ii.fids_s + j]); w(g, "(d")
   for p..im.par_n { wb(g, ','); w_lv(g, p) }
@@ -141,18 +136,22 @@ emit_itable(g *CGen, i uint, ii IfaceImpl) uses alloc mem:
 
 _emit_iface_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  im = g.sm.imethods[g.sm.ifaces[ci.r1].im_s + ci.r2]
+ start=im.par_s;count=im.par_n;ret=im.ret
  base = g.sm.ctx.exprs[ex.a].a
- eb_m = g.eb.len; cval.emit_expr(g, base); rt = next_tmp(g)
- w(g, "qqi_fat "); w_tm(g, rt); wb(g, '=')
- if g.sm.is_ptr(g.sm.einfo[base].ty) { w(g, "*("); eb_flush(g, eb_m); wb(g, ')') } else: eb_flush(g, eb_m)
+ eb_m=g.eb.len
+ if g.sm.is_ptr(g.sm.einfo[base].ty): c_packed.indirect(g,base,false)
+ else: cval.emit_expr(g,base)
+ rt=next_tmp(g)
+ w(g,"qqi_fat ");w_tm(g,rt);wb(g,'=')
+ eb_flush(g,eb_m)
  w(g, ";\n")
- ab = _eval_ord(g, ex, ei, im.par_s, false)
+ ab=_eval_ord(g,ex,ei,start,false)
  rtm = ast.NO
- if im.ret!=T_VOID {rtm=next_tmp(g);cgen_cty.write(g,im.ret);wb(g,' ');w_tm(g,rtm);wb(g,'=')}
- w(g,"((");cgen_cty.write(g,im.ret);w(g,"(*)(void*")
- _iface_params(g, im, false)
+ if ret!=T_VOID {rtm=next_tmp(g);cgen_cty.write(g,ret);wb(g,' ');w_tm(g,rtm);wb(g,'=')}
+ w(g,"((");cgen_cty.write(g,ret);w(g,"(*)(void*")
+ cbi_slot.iface_params(g,start,count,false)
  w(g, "))"); w_tm(g, rt); w(g, ".v["); wu(g, ci.r2); w(g, "])("); w_tm(g, rt); w(g, ".d")
- _w_ord(g, ei, im.par_n, ab, ex.ival, true)
+ _w_ord(g,ei,count,ab,ex.ival,true)
  w(g, ");\n")
  g.aoff.len = ab; g.alen.len = ab; g.eb.len = eb_m
  if rtm != ast.NO: ew_tm(g, rtm)
@@ -179,17 +178,9 @@ _emit_fn_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  if ci.rk == RK_METHOD:
   if ci.r2 != 0 { ew(g, "qqv_self") }
   else:
-   base = g.sm.ctx.exprs[ex.a].a; bt = g.sm.einfo[base].ty
-   ptr = g.sm.is_ptr(bt); addr = ptr || is_addr(g, base)
+   base=g.sm.ctx.exprs[ex.a].a
    rt=g.sm.recv_ty(f.recv);ro=g.const_self[fid]!=0
-   if ptr:
-    ew(g,if ro: "(const " else: "(");cgen_cty.write_expr(g,rt);ew(g,"*)(")
-    cval.emit_expr(g,base);ewb(g,')')
-   elif !addr && (drop_plan.pending_cf(g.sm, base) != ast.NO || (g.sm.ctx.exprs[base].kind == ast.EK_FSTR && g.sm.einfo[base].r3 >= fstr.FSTR_VIEW)) { ewb(g, '&'); cval.emit_expr(g, base) }
-   else:
-    ew(g,if ro: "(const " else: "(");cgen_cty.write_expr(g,rt);ew(g,"*)(&")
-    cframe.backing(g,base,true);ewb(g,')')
-   if addr && ex.ival > 0 && (ptr || g.sm.ctx.exprs[base].kind != ast.EK_IDENT):
+   if cframe.receiver(g,base,rt,ro)&&ex.ival>0:
     last = _last_effect(g, ex)
     if last>0: cframe.save_arg(g,eb_m,rt,true,ro)
   rp_n = g.eb.len - eb_m

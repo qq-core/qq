@@ -33,9 +33,22 @@ emit_base(g *CGen, eid uint, keep bool, pin bool=false) uses alloc mem:
  else: emit_expr(g,eid)
 
 _emit_field_member(g *CGen,sid,fi uint,ptr,slot bool) uses alloc mem:
- ew(g,if ptr: "->" else: ".")
- if slot {ew(g,"_slot");ewu(g,fi)}
- else {ew(g,"qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[sid].f_s+fi)}
+ if slot:
+  ew(g,if ptr: "->_slot" else: "._slot")
+  ewu(g,fi)
+ else:
+  ew(g,if ptr: "->qqm_" else: ".qqm_")
+  bf_w_sfield(&g.eb,g.sm,g.sm.structs[sid].f_s+fi)
+
+_emit_projection(g *CGen,base,sid,fi uint,ptr bool,keep bool=false,pin bool=false,slot bool=false) uses alloc mem:
+ ewb(g,'(')
+ if !ptr: emit_base(g,base,keep,pin)
+ elif c_packed.record(g,sid):
+  c_packed.indirect(g,base,pin)
+  ptr=false
+ else: cframe.emit_operand(g,base,pin)
+ ewb(g,')')
+ _emit_field_member(g,sid,fi,ptr,slot)
 
 emit_lval(g *CGen,eid uint,keep bool=false,pin bool=false,slot bool=false) uses alloc mem:
  rk = trust { g.sm.einfo.ptr[eid].rk }
@@ -53,27 +66,27 @@ emit_lval(g *CGen,eid uint,keep bool=false,pin bool=false,slot bool=false) uses 
   ewu(g, ei.r1); ew(g, "])"); return
  if rk == RK_SELF_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
-  ew(g,"qqv_self");_emit_field_member(g,ei.r1,ei.r2,true,slot);return
+  ptr=c_packed.receiver(g,ei.r1)
+  _emit_field_member(g,ei.r1,ei.r2,ptr,slot);return
  if rk == RK_WITH_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
-  ew_lv(g, ei.r1)
-  _emit_field_member(g,ei.r4,ei.r2,ei.r3!=0,slot);return
+  ptr=false
+  if ei.r3!=0: ptr=c_packed.receiver(g,ei.r4,ei.r1)
+  else: ew_lv(g,ei.r1)
+  _emit_field_member(g,ei.r4,ei.r2,ptr,slot);return
  if ex.kind == EK_DEREF:
   if g.sm.ty_size(ei.ty) == 0:
    if !is_pure_expr(g, ex.a): emit_discard(g, ex.a)
    if ei.ty != T_VOID { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})") }
    return
-  ew(g, "(*("); cframe.emit_operand(g,ex.a,pin); ew(g, "))"); return
+  c_packed.indirect(g,ex.a,pin);return
  if ex.kind == EK_FIELD && rk == RK_FIELD:
   if g.sm.ty_size(ei.ty) == 0:
    if !is_pure_expr(g, ex.a) { m = g.eb.len; emit_expr(g, ex.a); w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
    ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return
-  ewb(g, '(')
-  if ei.r3!=0: cframe.emit_operand(g,ex.a,pin)
-  else: emit_base(g,ex.a,keep,pin)
-  ewb(g,')');_emit_field_member(g,ei.r1,ei.r2,ei.r3!=0,slot);return
+  _emit_projection(g,ex.a,ei.r1,ei.r2,ei.r3!=0,keep,pin,slot);return
  if ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty { emit_lval(g, ex.b, keep, pin); return }
- if ex.kind == EK_INDEX && !ex.flag { cgen_rt.emit_index(g, eid, ex, keep, pin); return }
+ if ex.kind==EK_INDEX&&!ex.flag {c_packed.index(g,eid,ex,keep,pin);return}
  emit_expr(g, eid)
 
 emit_coerce(g *CGen, eid uint, to uint) uses alloc mem:
@@ -170,16 +183,14 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if g.sm.ty_size(ty0) == 0: emit_lval(g, eid) else:
    r1 = trust { g.sm.einfo.ptr[eid].r1 }; r2 = trust { g.sm.einfo.ptr[eid].r2 }; r3 = trust { g.sm.einfo.ptr[eid].r3 }
    ea = trust { g.sm.ctx.exprs.ptr[eid].a }
-   ewb(g, '(')
-   if r3 != 0 { emit_expr(g, ea); ew(g, ")->qqm_") }
-   else { if is_addr(g, ea): emit_lval(g, ea) else: emit_expr(g, ea); ew(g, ").qqm_") }
-   bf_w_sfield(&g.eb,g.sm,g.sm.structs[r1].f_s+r2)
+   _emit_projection(g,ea,r1,r2,r3!=0)
   if g.clean.len > cb && drop_temp.finishes_field(g.sm, eid, ty0): drop_temp.c_projection(g, ty0, cb, m)
   return
  if rk == RK_SELF { ew(g, "qqv_self"); return }
  if rk==RK_SELF_FIELD&&g.sm.ty_size(trust {g.sm.einfo.ptr[eid].ty})!=0:
   r1=trust {g.sm.einfo.ptr[eid].r1};r2=trust {g.sm.einfo.ptr[eid].r2}
-  ew(g,"qqv_self->qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[r1].f_s+r2);return
+  ptr=c_packed.receiver(g,r1)
+  _emit_field_member(g,r1,r2,ptr,false);return
  if rk == RK_GLOBAL { ew(g, "qqg_"); ewu(g, trust { g.sm.einfo.ptr[eid].r1 }); return }
  if rk == RK_CONST:
   if trust { g.sm.einfo.ptr[eid].r2 } != 0:
@@ -217,7 +228,7 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if g.bare: _=cty(g,ei.ty)
   aex=g.sm.ctx.exprs[ex.a]
   if aex.kind==EK_DEREF {emit_expr(g,aex.a);return}
-  if cframe.zero_field_addr(g,ex.a,ei.ty): return
+  if cgen_zero.address(g,ex.a,ei.ty): return
   ew(g, "(&("); emit_base(g,ex.a,true); ew(g, "))"); return
  if k == EK_DEREF { emit_lval(g, eid); return }
  if k == EK_FIELD:
@@ -225,14 +236,15 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if rk == RK_SLICE_LEN && ei.r1 != NO { ewu(g, ei.r1); ew(g, "ULL"); return }
   if rk == RK_SLICE_LEN { ewb(g, '('); emit_expr(g, ex.a); ew(g, ").len"); return }
   if rk == RK_SLICE_PTR:
+   if ei.r1!=0&&cgen_zero.address(g,ex.a,ei.ty): return
    ewb(g, '(')
    if ei.r1 != 0 { emit_base(g,ex.a,true); ew(g, ").d") }
-   else { emit_expr(g, ex.a); ew(g, ").ptr") }
+   else {emit_expr(g,ex.a);ewb(g,')');ew(g,cval_slots.member(g.sm,g.sm.einfo[ex.a].ty))}
    return
   emit_lval(g, eid); return
  if k == EK_INDEX:
   cb = g.clean.len; m = g.eb.len
-  if !ex.flag { if g.sm.ty_size(ei.ty) == 0: cgen_rt.emit_zst_idx(g, eid, ex, ei.ty) else: emit_lval(g, eid) }
+  if !ex.flag {if g.sm.ty_size(ei.ty)==0: cgen_zero.index(g,eid,ex,ei.ty) else: emit_lval(g,eid)}
   else: cgen_rt.emit_chk_idx(g, ex, ei.ty)
   if g.clean.len > cb: drop_temp.c_projection(g, ei.ty, cb, m)
   return

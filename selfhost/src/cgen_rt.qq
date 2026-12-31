@@ -246,7 +246,7 @@ emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:
 idx_needs_chk(g *CGen, eid uint, ex ast.Expr) bool:
  !g.unchecked && !is_elid(g, eid) && bk_util.seq_check(g.sm, ex.kind, ex.a, ex.b)
 
-_w_u64_idx(g *CGen, ieid, m uint) uses alloc mem:
+pkg write_index(g *CGen,ieid,m uint) uses alloc mem:
  if g.sm.is_signed(g.sm.einfo[ieid].ty): w(g, "(uint64_t)(int64_t)(") else: w(g, "(uint64_t)(")
  eb_flush(g, m); wb(g, ')')
 
@@ -257,12 +257,14 @@ _snap_idx(g *CGen,etc str,pt,ln uint,is_sl bool,ex Expr,chk,zst bool) uses alloc
   it=next_tmp(g);if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   g.need_idx = true
   w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
-  _w_u64_idx(g,ieid,mi);wb(g,',')
+  write_index(g,ieid,mi);wb(g,',')
   w_tm(g, ln); if is_sl: w(g, ".len")
   w(g, ");\n")
  elif zst { w(g, "(void)("); eb_flush(g, mi); w(g, ");\n") }
- etm = next_tmp(g); w(g, etc); w(g, " *"); w_tm(g, etm); w(g, if zst: "=" else: "=&"); w_tm(g, pt)
- if is_sl: w(g, ".ptr")
+ bt=g.sm.einfo[ex.a].ty
+ etm=next_tmp(g);w(g,etc);w(g,if is_sl&&cval_slots.readonly(g.sm,bt): " const *" else: " *")
+ w_tm(g,etm);w(g,if zst: "=" else: "=&");w_tm(g,pt)
+ if is_sl: w(g,cval_slots.member(g.sm,bt))
  if !zst { wb(g, '['); if it != ast.NO: w_tm(g, it) else: eb_flush(g, mi); wb(g, ']') }
  w(g, ";\n"); ew(g, "(*"); ew_tm(g, etm); ewb(g, ')')
 
@@ -270,14 +272,16 @@ emit_index(g *CGen, eid uint, ex ast.Expr, keep, pin bool) uses alloc mem:
  bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; chk = idx_needs_chk(g, eid, ex)
  vbe = g.sm.vec_buf_elem(bt); zst = g.sm.ty_size(g.sm.einfo[eid].ty) == 0
  if vbe != ast.NO:
-  is_p = bty.kind == K_PTR; sep = if is_p: ")->qqm_" else: ").qqm_"
+  is_p=bty.kind==K_PTR;hd=bt
   aei = g.sm.einfo[ex.a]; bkind = 1; bid = aei.r1
   if is_p || aei.rk != RK_LOCAL:
    // A field can be packed. Copy the descriptor once without flushing outer temp cleanups.
    mb = g.eb.len
-   if !is_p && is_addr(g, ex.a): emit_lval(g, ex.a, keep) else: emit_expr(g, ex.a)
-   bid = cframe.temp_lhs(g, bt, false)
-   eb_flush(g, mb); w(g, ";\n"); bkind = 2
+   if !is_p&&is_addr(g,ex.a): emit_lval(g,ex.a,keep)
+   else: hd=c_packed.header(g,ex.a,bt,vbe!=ast.NO)
+   bid=cframe.temp_lhs(g,hd,false)
+   eb_flush(g,mb);w(g,";\n");bkind=2
+  sep=if g.sm.is_ptr(hd): ")->qqm_" else: ").qqm_"
   if zst || chk || pin || !is_pure_expr(g, ex.b):
    etc = cty(g, vbe); pt = next_tmp(g); ln = ast.NO
    w(g, etc); w(g, " *"); w_tm(g, pt); w(g, "=("); w_rvar(g, bkind, bid); w(g, sep); w(g, "ptr;")
@@ -316,7 +320,7 @@ emit_index(g *CGen, eid uint, ex ast.Expr, keep, pin bool) uses alloc mem:
    if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
    g.need_idx = true
    w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
-   _w_u64_idx(g,ex.b,mi);wb(g,',');wu(g,bty.b);w(g,"ULL);\n");ew_tm(g,it)
+   write_index(g,ex.b,mi);wb(g,',');wu(g,bty.b);w(g,"ULL);\n");ew_tm(g,it)
   else: cframe.emit_operand(g, ex.b, pin)
   ewb(g, ']'); return
  if zst || chk || pin || !is_pure_expr(g, ex.a) || !is_pure_expr(g, ex.b):
@@ -329,36 +333,15 @@ emit_index(g *CGen, eid uint, ex ast.Expr, keep, pin bool) uses alloc mem:
   eb_flush(g,mb)
   w(g,";\n")
   _snap_idx(g,etc,btm,btm,true,ex,chk,zst);return
- ewb(g, '('); emit_expr(g, ex.a); ew(g, ").ptr["); emit_expr(g, ex.b); ewb(g, ']')
-
-emit_zst_idx(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
- bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; chk = idx_needs_chk(g, eid, ex); vbe = g.sm.vec_buf_elem(bt)
- mb = g.eb.len; emit_expr(g, ex.a); btm = next_tmp(g)
- cgen_cty.write(g,bt)
- wb(g,' ')
- w_tm(g,btm)
- wb(g,'=')
- eb_flush(g,mb)
- w(g,";\n")
- mi = g.eb.len; emit_expr(g, ex.b)
- if chk:
-  if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
-  g.need_idx=true
-  w(g,"(void)qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
-  _w_u64_idx(g,ex.b,mi);wb(g,',')
-  if vbe!=ast.NO {w_tm(g,btm);w(g,if bty.kind==K_PTR: "->qqm_len" else: ".qqm_len")}
-  elif bty.kind==K_ARRAY {wu(g,bty.b);w(g,"ULL")}
-  else {w_tm(g,btm);w(g,".len")}
-  w(g,");\n")
- else { w(g, "(void)("); eb_flush(g, mi); w(g, ");\n") }
- ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,"){0})")
+ ewb(g,'(');emit_expr(g,ex.a);ewb(g,')');ew(g,cval_slots.member(g.sm,bt))
+ ewb(g,'[');emit_expr(g,ex.b);ewb(g,']')
 
 emit_chk_idx(g *CGen, ex ast.Expr, ty uint) uses alloc mem:
  bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; vbe = g.sm.vec_buf_elem(bt)
- mb = g.eb.len; emit_expr(g, ex.a); btm = next_tmp(g)
- cgen_cty.write(g,bt);wb(g,' ');w_tm(g,btm);wb(g,'=');eb_flush(g,mb);w(g,";\n")
- pt = ast.NO; ln = ast.NO
- if vbe != ast.NO && bty.kind == K_PTR:
+ mb=g.eb.len;hd=c_packed.header(g,ex.a,bt,vbe!=ast.NO)
+ btm=cframe.temp_lhs(g,hd,false);eb_flush(g,mb);w(g,";\n")
+ pt=ast.NO;ln=ast.NO
+ if vbe!=ast.NO&&g.sm.is_ptr(hd):
   pt = next_tmp(g); ln = next_tmp(g)
   cgen_cty.write(g,vbe);w(g," *");w_tm(g,pt);wb(g,'=');w_tm(g,btm);w(g,"->qqm_ptr;uint64_t ")
   w_tm(g, ln); wb(g, '='); w_tm(g, btm); w(g, "->qqm_len;\n")
@@ -373,17 +356,25 @@ emit_chk_idx(g *CGen, ex ast.Expr, ty uint) uses alloc mem:
  elif bty.kind == K_ARRAY:
   wu(g, bty.b); w(g, "ULL){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, btm); w(g, ".d["); w_tm(g, itm); w(g, "];") }
  else:
-  w_tm(g, btm); w(g, ".len){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, btm); w(g, ".ptr["); w_tm(g, itm); w(g, "];") }
+  w_tm(g,btm);w(g,".len){")
+  if !zval:
+   w_tm(g,otm);w(g,".v=")
+   c_packed.read_item(g,g.sm.unwrap_opt(ty),btm,2,itm,bt);wb(g,';')
  w_tm(g, otm); w(g, ".ok=1;}\n")
  ew_tm(g, otm)
 
-emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
+emit_slice(g *CGen,eid uint,ex ast.Expr,ty uint) uses alloc mem:
+ tm=slice_temp(g,eid,ex,ty,false);ew_tm(g,tm)
+
+// Immediate iteration can keep the source qualification in a local view.
+pkg slice_temp(g *CGen,eid uint,ex ast.Expr,ty uint,local bool) uint uses alloc mem:
+ ro=local||cval_slots.readonly(g.sm,ty)
  bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; vbe = g.sm.vec_buf_elem(bt)
  mbp = g.eb.len; bkind = 0; pt = ast.NO; ln = ast.NO; alen = 0
  if vbe != ast.NO:
-  emit_expr(g, ex.a); btm = next_tmp(g)
-  cgen_cty.write(g,bt);wb(g,' ');w_tm(g,btm);wb(g,'=');eb_flush(g,mbp);w(g,";\n")
-  sep = if bty.kind == K_PTR: "->qqm_" else: ".qqm_"
+  hd=c_packed.header(g,ex.a,bt,true)
+  btm=cframe.temp_lhs(g,hd,false);eb_flush(g,mbp);w(g,";\n")
+  sep=if g.sm.is_ptr(hd): "->qqm_" else: ".qqm_"
   pt = next_tmp(g); ln = next_tmp(g)
   cgen_cty.write(g,vbe);w(g," *");w_tm(g,pt);wb(g,'=');w_tm(g,btm);w(g,sep);w(g,"ptr;uint64_t ");
   w_tm(g,ln);wb(g,'=');w_tm(g,btm);w(g,sep);w(g,"len;\n")
@@ -391,7 +382,7 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
  elif bty.kind == K_PTR:
   emit_expr(g, ex.a); bkind = 2
  elif bty.kind == K_ARRAY:
-  cframe.array_data(g,ex.a); bkind = 3
+  cframe.array_data(g,ex.a,ty,local);bkind=3
   alen = bty.b
  else:
   emit_expr(g, ex.a); pt = next_tmp(g)
@@ -402,11 +393,11 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
  if (bkind == 2 || bkind == 3) && ((ex.b != ast.NO && !is_pure_expr(g, ex.b)) || (ex.c != ast.NO && !is_pure_expr(g, ex.c))):
   ptr = next_tmp(g)
   cgen_cty.write(g,et)
-  w(g," *")
+  w(g,if ro: " const *" else: " *")
   w_tm(g,ptr)
   w(g,"=(")
   cgen_cty.write(g,et)
-  w(g,"*)(")
+  w(g,if ro: " const*)(" else: "*)(")
   eb_flush(g, mbp); w(g, ");\n"); ew_tm(g, ptr)
  nbp = g.eb.len - mbp
  ms = g.eb.len; if ex.b != ast.NO: emit_coerce(g, ex.b, T_U64)
@@ -433,37 +424,39 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
   elif bkind == 3 { wu(g, alen); w(g, "ULL") }
   else { w_tm(g, pt); w(g, ".len") }
   w(g, ");\n")
- cgen_cty.write(g,ty)
+ if local&&et==T_U8:
+  w(g,"struct {");cgen_cty.write(g,et);w(g," const *ptr;uint64_t len;}")
+ else: cgen_cty.write(g,ty)
  wb(g,' ')
  w_tm(g,rtm)
  if g.bare:
   w(g,"={0};")
   w_tm(g,rtm)
   w(g,"._slot0=(uint64_t)(uintptr_t)((")
- else: w(g,"={(")
+ elif et==T_U8: w(g,"={(")
+ else {w(g,"={");w(g,cval_slots.member(g.sm,ty));w(g,"=(")}
  cgen_cty.write(g,et)
- w(g,"*)(")
+ w(g,if ro: " const*)(" else: "*)(")
  if g.sm.ty_size(et) == 0:
   if bkind == 1: w_tm(g, pt)
   elif bkind == 2 || bkind == 3: eb_span_w(g, mbp, nbp)
-  else { w_tm(g, pt); w(g, ".ptr") }
- elif bkind == 1 { w_tm(g, stm); wb(g, '?'); w_tm(g, pt); wb(g, '+'); w_tm(g, stm); wb(g, ':'); w_tm(g, pt) }
+  else {w_tm(g,pt);w(g,cval_slots.member(g.sm,bt))}
+ elif bkind==1||bkind==5:
+  field=if bkind==1: "" else: cval_slots.member(g.sm,bt)
+  w_tm(g,stm);wb(g,'?')
+  w_tm(g,pt);w(g,field);wb(g,'+');w_tm(g,stm)
+  wb(g,':');w_tm(g,pt);w(g,field)
  elif bkind==2:
-  w(g,"(uintptr_t)(")
-  eb_span_w(g,mbp,nbp)
-  w(g,")+(uintptr_t)")
-  w_tm(g,stm)
-  w(g,"*sizeof(")
-  cgen_cty.write(g,et)
-  wb(g,')')
- elif bkind == 3 { eb_span_w(g, mbp, nbp); wb(g, '+'); w_tm(g, stm) }
- else { w_tm(g, stm); wb(g, '?'); w_tm(g, pt); w(g, ".ptr+"); w_tm(g, stm); wb(g, ':'); w_tm(g, pt); w(g, ".ptr") }
+  w(g,"(uintptr_t)(");eb_span_w(g,mbp,nbp)
+  w(g,")+(uintptr_t)");w_tm(g,stm)
+  w(g,"*sizeof(");cgen_cty.write(g,et);wb(g,')')
+ else {eb_span_w(g,mbp,nbp);wb(g,'+');w_tm(g,stm)}
  if g.bare {w(g,"));");w_tm(g,rtm);w(g,".len=")}
- else: w(g,"),")
+ else {wb(g,')');w(g,cgen_cty.slice_len_field(et))}
  if ltm != ast.NO: w_tm(g, ltm) else { w_tm(g, etm); wb(g, '-'); w_tm(g, stm) }
  w(g,if g.bare: ";\n" else: "};\n")
  g.eb.len = mbp
- ew_tm(g, rtm)
+ rtm
 
 // Resolve SDK names once per file. User files keep their source path even in directories named std.
 pkg debug_paths(ctx *Ctx) Vec<str> uses alloc mem:

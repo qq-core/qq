@@ -1,4 +1,4 @@
-/// Enum payloads and closures for the selected C ABI.
+/// Enum payloads, interface parameters and closures for the selected C ABI.
 
 import cgen.*;import cval.*;import tys.*
 
@@ -46,3 +46,8 @@ pkg emit_closure(g *CGen,ei ExprInfo) uses alloc mem:
  ewu(g,ei.r1)
  if g.bare {ew(g,",._slot1=(uint64_t)(uintptr_t)(uint8_t*)");ew_lv(g,ei.r2);ew(g,"})")}
  else {ew(g,",(uint8_t*)");ew_lv(g,ei.r2);ew(g,"})")}
+
+pkg iface_params(g *CGen,start,count uint,names bool) uses alloc mem:
+ for p..count:
+  wb(g,',');cgen_cty.write(g,g.sm.fparams[start+p].ty)
+  if names {wb(g,' ');w_lv(g,p)}

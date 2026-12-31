@@ -6,7 +6,7 @@ const _POINTER=1 as byte
 const _VALUE=2 as byte
 const _POINTER_ALIAS="qqt_ptr_"
 
-pkg struct Abi: records Vec<str>,views cgen_callback_views.Views,ptr_views Vec<uint>
+pkg struct Abi: records Vec<str>,views cgen_callback_views.Views,ptr_views Vec<uint>,layout c_packed.Layout
 
 struct _RecordUses: kinds Vec<byte>,values,pointers Vec<uint>,ptr_views *Vec<uint>
 
@@ -406,12 +406,13 @@ _define_direct_slice(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
   if into_c: _slice_ty(g,id,el) else: cgen_cty.write(g,id)
   w(g,"){")
   // The C backend compiles with aliasing optimizations disabled.
-  if el==T_STR||g.sm.tys[el].kind==K_STRUCT||(!into_c&&ic):
-   wb(g,'(')
-   if into_c&&ic: w(g,"const ")
+  if !into_c&&el!=T_U8 {w(g,cval_slots.member(g.sm,id));wb(g,'=')}
+  if el==T_STR||g.sm.tys[el].kind==K_STRUCT||(!into_c&&ic&&el==T_U8):
+   w(g,if ic&&(into_c||el!=T_U8): "(const " else: "(")
    if into_c: _element_ty(g,el) else: cgen_cty.write(g,el)
    w(g,"*)")
-  w(g,"v.ptr,v.len};}\n")
+  wb(g,'v');w(g,if into_c: cval_slots.member(g.sm,id) else: ".ptr")
+  w(g,if into_c: "," else: cgen_cty.slice_len_field(el));w(g,"v.len};}\n")
 
 _open_view(g *CGen,id uint,into_c bool) bool:
  _slice_adapter(g,id,into_c);wb(g,'(')

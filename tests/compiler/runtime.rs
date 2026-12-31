@@ -31,6 +31,20 @@ main() uint uses state:
 }
 
 #[test]
+fn empty_array_views_keep_the_field_address() {
+    let src = "\
+struct Tag:
+struct Row: n uint,anchor Tag,tags Tag[2],tail uint
+at(a const []Tag,p const *Tag) bool uses mem: a.ptr==p && &a[0]==p
+main() uint uses mem:
+ r Row
+ if r.tags.ptr==&r.anchor&&at(r.tags,&r.anchor)&&at(r.tags[1..],&r.anchor): 1 else: 0
+";
+    let (_, _, p) = compile_src(src).unwrap();
+    run_all_backends("empty_array_views", &p, 1, None);
+}
+
+#[test]
 fn test_driver_checks_exit_status() {
     let dir = TempDir::new("test_exit");
     dir.write("exits.qq", r#"stop() uses io: exit(271)

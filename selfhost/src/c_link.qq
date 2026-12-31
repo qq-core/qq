@@ -155,13 +155,14 @@ compile_split(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,link_out,of
  n_units=c_paths.len
 
  nw=mod_cache_c_jobs.limit(n_units)
- use av=vec.with_cap<str>(compiler.len+14)
+ use av=vec.with_cap<str>(compiler.len+15)
  av.extend_slice(compiler)
  if !is_win&&need_pthread: av.push("-pthread")
  av.push(join3(sp,"-ffile-prefix-map=",stage_dir,"=."))
  av.extend_slice(["-Wno-unused-label","-Wno-unused-variable","-Wno-unused-function",
   "-Wno-incompatible-pointer-types","-Wno-incompatible-pointer-types-discards-qualifiers",
-  "-Wno-pointer-sign","-Wno-parentheses-equality","-c",c_paths[0],"-o",o_paths[0]])
+  "-Wno-pointer-sign","-Wno-parentheses-equality","-Wno-address-of-packed-member",
+  "-c",c_paths[0],"-o",o_paths[0]])
  job=_CompileJob{compiler=av[..] =n_units
   c_paths=c_paths[..] o_paths=o_paths[..] mu=mutex_new()}
  defer mutex_free(job.mu)
@@ -298,6 +299,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
   av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
   av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")
   av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
+  av.push("-Wno-address-of-packed-member")
   if !is_st && save_temps: av.push("-save-temps=obj")
   av.push(tmp_c)
   planned=if plain: c_link_plan.compile(sp,compiler[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none

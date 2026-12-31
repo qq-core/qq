@@ -196,45 +196,14 @@ emit_stmt(g *CGen, sid uint) uses alloc mem:
  if k == SK_MATCH { emit_match_val(g, st.a, st.b, st.c, 0, 0, tys.T_VOID); return }
  if k == SK_DEFER { emit_stmt_acts(g, sid); g.clean.push(Cleanup{is_use=false is_ptr=false s=st.a n=st.b lid=0 cfid=NO flag_lid=0}); return }
  if k in SK_WITH, SK_USE:
-  if si.var_id != NO: _emit_local(g, st.a, si.var_id, si.var_ty, implicit=false)
+  if si.var_id!=NO:
+   _emit_local(g,st.a,si.var_id,si.var_ty,implicit=false)
+   if k==SK_WITH&&si.flag: c_packed.bind(g,si)
   if k == SK_USE:
    emit_stmt_acts(g, sid)
    g.clean.push(Cleanup{is_use=true is_ptr=si.flag lid=si.var_id cfid=si.extra})
   return
- if k == SK_UNPACK:
-  m = g.eb.len; emit_expr(g, st.c)
-  if si.var_id == NO || si.var_ty == NO || g.sm.tys[si.var_ty].kind != tys.K_STRUCT { g.eb.len = m; return }
-  tm=next_tmp(g);cgen_cty.write(g,si.var_ty);wb(g,' ');w_tm(g,tm);wb(g,'=');eb_flush(g,m);w(g,";\n")
-  sti = g.sm.structs[g.sm.tys[si.var_ty].a]
-  for j..si.extra:
-   ul = g.sm.tids[si.var_id + j]; if ul == NO: continue
-   sf = g.sm.sfields[sti.f_s + j]; is_decl = g.sm.unpack_new(si, j)
-   ra = if is_decl: drop_plan.RepAct{lid=NO cfid=NO flag_lid=NO} else: drop_plan.rep_act(g.sm, sid, j)
-   if ra.lid != NO: emit_rep_drop(g, ra)
-   to = g.sm.unpack_ty(si,j)
-   if is_decl: cframe.declare(g, ul, to)
-   w_lv(g, ul); wb(g, '=')
-   if g.sm.ty_size(to) == 0 { cframe.empty(g, to); w(g, ";\n") }
-   else { _unpack_field(g, tm, sf, to); w(g, ";\n") }
-   if is_decl: push_imp(g, ul, true)
-   elif ra.flag_lid != NO: w_flag_set(g, ra.flag_lid, 1)
-  us, un = drop_plan.unp_drops_of(g.sm, sid)
-  for k..un { ud = g.sm.drops.unp_drops[us + k]; if ud.cfid != NO { w(g, "qqf_"); wu(g, ud.cfid); w(g, "(&"); w_tm(g, tm); w(g, ".qqm_"); w(g, g.sm.sfields[sti.f_s + ud.idx].name); w(g, ");\n") } }
-
-// C assignment widens scalars. Add only the missing optional tags.
-_unpack_field(g *CGen, tm uint, sf tys.SField, to uint):
- if sf.ty != to && g.sm.is_opt(to):
-  inner = g.sm.unwrap_opt(to)
-  wb(g, '('); w(g, cty(g, to)); w(g, "){.ok=1")
-  if g.sm.ty_size(inner) > 0:
-   slot=cval.is_slot_pointer(g,inner)
-   w(g,if slot: ",._slot0=(uint64_t)(uintptr_t)(" else: ",.v=")
-   _unpack_field(g,tm,sf,inner)
-   if slot: wb(g,')')
-  wb(g, '}')
- else:
-  if sf.ty != to && g.sm.is_ptr(to) { wb(g, '('); w(g, cty(g, to)); wb(g, ')') }
-  w_tm(g, tm); w(g, ".qqm_"); w(g, sf.name)
+ if k==SK_UNPACK: cval_slots.unpack(g,sid,st.c,si)
 
 emit_opt_none_ret(g *CGen) uses alloc mem:
  f = g.sm.fns[g.cur_fn]
@@ -292,7 +261,8 @@ _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
    cgen_cty.write(g,tt);w(g," *");w_tm(g,lp);w(g,"=&(");eb_flush(g,m);w(g,");\n")
    emit_coerce(g, st.c, tt); rt = next_tmp(g)
    cgen_cty.write(g,tt);wb(g,' ');w_tm(g,rt);wb(g,'=');eb_flush(g,m);w(g,";\n")
-   w(g, "qqf_"); wu(g, ra.cfid); wb(g, '('); w_tm(g, lp); w(g, "); *"); w_tm(g, lp); wb(g, '='); w_tm(g, rt); w(g, ";\n"); return
+   w(g,"qqf_");wu(g,ra.cfid);wb(g,'(');w_tm(g,lp);w(g,"); ")
+   c_packed.replace(g,tt,lp,rt);return
   if ra.lid != NO:
    m = g.eb.len; emit_coerce(g, st.c, tt); rt = next_tmp(g)
    wb(g,'{');cgen_cty.write(g,tt);wb(g,' ');w_tm(g,rt);wb(g,'=');eb_flush(g,m);w(g,";\n")
@@ -363,13 +333,10 @@ emit_if_val(g *CGen, id uint, rk, rid uint, rty uint) uses alloc mem:
  w(g, "}\n")
 
 emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc mem:
- m = g.eb.len; sty = g.sm.einfo[scrut].ty
- if sty == tys.T_VOID: emit_discard(g, scrut) else: emit_expr(g, scrut)
- deref = g.sm.is_ptr(sty) && g.sm.tys[g.sm.tys[sty].a].kind == tys.K_ENUM
- if deref: sty = g.sm.tys[sty].a
+ m=g.eb.len;sty=c_packed.scrutinee(g,scrut)
  wb(g,'{');st=cframe.value_lhs(g,scrut,if sty==tys.T_VOID: tys.T_U64 else: sty)
  if sty == tys.T_VOID: wb(g, '0')
- elif deref { w(g, "(*("); eb_flush(g, m); w(g, "))") } else: eb_flush(g, m)
+ else: eb_flush(g,m)
  w(g, ";\n")
  for i..a_n:
   arm_idx = a_s + i; ar = g.sm.ctx.arms[arm_idx]; b0 = g.clean.len
@@ -394,15 +361,7 @@ emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc
    pi0 = g.sm.pinfo[ar.p_s]
    if !pi0.is_const { for bi..pi0.b_n { vid = g.sm.pbinds[pi0.b_s + bi].var_id; if vid != NO: push_imp(g, vid, true) } }
   ms, mn = drop_plan.match_drops_of(g.sm, arm_idx)
-  for k..mn:
-   ud = g.sm.drops.unp_drops[ms + k]
-   if ud.cfid != NO:
-    if ud.idx==NO:
-     w(g,"qqf_"); wu(g,ud.cfid); w(g,"(&"); w_tm(g,st); w(g,");\n")
-     continue
-    vid = ud.idx >> 16; bi = ud.idx & 0xffff
-    if ar.p_n > 1 { w(g, "if("); w_tm(g, st); w(g, ".tag=="); wu(g, vid); w(g, "U)") }
-    w(g, "qqf_"); wu(g, ud.cfid); w(g, "(&"); w_tm(g, st); w(g, ".v"); wu(g, vid); w(g, ".f"); wu(g, bi); w(g, ");\n")
+  for k..mn: cval_slots.discard_field(g,st,sty,g.sm.drops.unp_drops[ms+k],ar.p_n>1)
   emit_block_val(g, ar.b_s, ar.b_n, rk, rid, rty, b0); wb(g, '}')
  w(g, "\n}\n")
 
