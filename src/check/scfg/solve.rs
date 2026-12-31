@@ -428,7 +428,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                 && let Some(r) = cfg.ops.last() && (r.kind, r.subkind, r.flags) == (SC_EXIT, SC_RETURN, 0)
                 && (r.src == op.src || cfg.ops.iter().any(|o| o.kind == SC_COPY && o.src == op.src && o.dst == r.src
                     && matches!(arena.exprs.get(o.origin_expr as usize), Some((Expr::Try(_), _)))))
-                && owner_message(c, cfg, &diag(kind, cfg, place_key(cfg, op.src), at, at, at)).is_none() { return; }
+                && solve_run::send_field_message(c, cfg, &diag(kind, cfg, place_key(cfg, op.src), at, at, at)).is_none() { return; }
             if kind == DIAG_NON_SEND && at.has_end && super::args::actual_args(c, op.origin_expr).any(|mut a| {
                 while let Expr::Try(x) | Expr::Catch { inner: x, .. } = *arena.get_expr(a.expr).0 { a.expr = x; }
                 let (ty, (e, s)) = (c.ty_of(a.expr), arena.get_expr(a.expr));

@@ -150,7 +150,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
     None
 }
 
-fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+pub(super) fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     use crate::check::{owned::diagnostic_type, safety::thread::append_send_field, safety_util::{is_send_ty, std_short_name}};
 
     let span = d.primary;
