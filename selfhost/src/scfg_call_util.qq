@@ -19,7 +19,7 @@ _pushed_vector(sm *Sema,callee,pi uint,nested bool) uint:
  if method.kind!=EK_FIELD||method.s!="push"||method.a>=sm.einfo.len||fid>=sm.fns.len: return NO
  field=sm.ctx.exprs[method.a]; ei=sm.einfo[method.a]
  if field.kind!=EK_FIELD||ei.rk!=RK_FIELD||ei.r2>=31||ei.ty>=sm.tys.len||sm.tys[ei.ty].kind!=K_STRUCT: return NO
- sid=sm.tys[ei.ty].a; push=sm.fns[fid]
+ sid=sm.tys[ei.ty].a;push=&sm.fns[fid]
  if push.recv!=sid||push.module!=sm.structs[sid].module||!is_scalar_ty(sm,sm.vec_buf_elem(ei.ty)): return NO
  base=field.a
  if nested:
@@ -30,13 +30,12 @@ _pushed_vector(sm *Sema,callee,pi uint,nested bool) uint:
  root=sm.einfo[base]
  if root.rk!=RK_LOCAL||root.r1!=pi||!sm.is_ptr(root.ty)||sm.is_const_ptr(root.ty): return NO
  for i..f.par_n:
-  p=sm.fparams[f.par_s+i]
+  p=&sm.fparams[f.par_s+i]
   if p.has_def||(i!=pi&&p.ty!=T_STR&&!is_scalar_ty(sm,p.ty)): return NO
- val=sm.ctx.cargs[call.d].val; ex=sm.ctx.exprs[val]; info=sm.einfo[val]
- if ex.kind==EK_INT||ex.kind==EK_IDENT&&info.rk==RK_LOCAL&&is_scalar_ty(sm,info.ty): return method.a
- if ex.kind==EK_FIELD&&info.rk==RK_SLICE_LEN&&sm.ctx.exprs[ex.a].kind==EK_IDENT&&sm.einfo[ex.a].rk==RK_LOCAL:
-  return method.a
- NO
+ val=sm.ctx.cargs[call.d].val;ex=sm.ctx.exprs[val]
+ if ex.kind==EK_INT: return method.a
+ local=if ex.kind==EK_FIELD&&sm.einfo[val].rk==RK_SLICE_LEN: ex.a elif is_scalar_ty(sm,sm.einfo[val].ty): val else: NO
+ if local!=NO&&sm.ctx.exprs[local].kind==EK_IDENT&&sm.einfo[local].rk==RK_LOCAL: method.a else: NO
 
 pkg pushed_field(sm *Sema,callee,pi uint) uint:
  v=_pushed_vector(sm,callee,pi,false)
@@ -52,10 +51,10 @@ _nested_push(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,expr,key uint,d Sc
  record=sm.structs[ptr.r1]
  for i..record.f_n:
   if i!=ptr.r2&&!is_scalar_ty(sm,sm.sfields[record.f_s+i].ty): return false
- table=sm.structs[sm.einfo[v].r1]
+ checked=sm.einfo[v];table=sm.structs[checked.r1]
  for i..table.f_n:
   ty=sm.sfields[table.f_s+i].ty
-  if is_scalar_ty(sm,ty): continue
+  if is_scalar_ty(sm,ty)||ty==checked.ty: continue
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||!is_scalar_ty(sm,sm.vec_buf_elem(ty)): return false
  // Taking the address of an element does not expose the parameter slot.
  slot=key & 0x00ffffff
