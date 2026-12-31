@@ -357,7 +357,12 @@ impl Checker<'_> {
                 let recv_is_local = recv_esc || (!by_val && (recv_is_temp || (!recv_is_ptr && rvid.is_some_and(|v| !sc.is_ref_param(v)))))
                     || rvid.is_some_and(|v| st.alias.contains(&v) || st.raii.contains(&v) || st.deferred.contains(&v));
                 if recv_is_local && sum.stores_to_global(*func, 0) && !self.erased.generated.contains(func) {
-                    self.emit_e122(sc, span, "method may store a reference to the local receiver in a global (use a global receiver or copy the data)".into());
+                    let site = rvid.filter(|_| self.is_local_expr(*recv)).and_then(|v| self.view_site(arena, sc, v));
+                    let msg = "method may store a reference to the local receiver in a global \
+                               (use a global receiver or copy the data)";
+                    self.emit_e122_origin(sc, span, msg.into(), site.map(|span| crate::span::EffectOrigin {
+                        span, reason: "local receiver declared here".into(), chain: Vec::new(),
+                    }));
                 }
                 if sum.closes_slot(*func, 0) { self.close_argument(arena, id, *recv, *func, 0, span, sum, sc, st); }
                 else if sum.mutates_receiver(*func) {
