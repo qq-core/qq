@@ -28,6 +28,7 @@ def check(qq, std, root):
     miss('doc', 'std/fs.wrtie_atomic', hint='Did you mean std/fs.write_atomic?')
     miss('doc', 'std/http.listen', hint='Did you mean std/http.serve_listen?')
     miss('doc', 'std/str.Buf.push_hex_u64', hint='Did you mean std/str.Buf.push_hex?')
+    miss('doc', 'std/str.Buf.push_str', hint='Did you mean std/str.Buf.push?')
     miss('doc', 'std/str.Buf.push_hex_u128')
     miss('doc', 'std/str.Buf.push_hex_tail')
     miss('doc', 'std/sync.pool', hint='Did you mean std/sync.Pool, std/sync.pool_new?')
@@ -66,6 +67,14 @@ struct Device:
  read_fill uint
  pkg serial uint
  _secret uint
+Device.send(b str) uint: b.len
+Device.pack(b str, n uint) uint: b.len+n
+Device.save(b *str): _=b
+Device.store<str>(v str) str: v
+struct Tray<bytes>: slot bytes
+Tray<bytes>.write(b bytes) bytes: b
+Tray.take(b bytes) bytes: b
+Tray<T>.insert(b bytes) bytes: b
 Device.read_file() uint: 5
 Device._hidden() uint: 6
 device_new() uint: 7
@@ -81,6 +90,14 @@ pkg struct PackageOwner: token uint
 struct _PrivateOwner: token uint
 ''', encoding='utf-8')
     miss('doc', 'std/spelling.Device.read_file_u8', sdk=sdk, hint='Did you mean std/spelling.Device.read_file?')
+    miss('doc', '--compact', 'std/spelling.Device.send_str', sdk=sdk, hint='Did you mean std/spelling.Device.send?')
+    for method in ('send_byte', 'pack_str', 'save_str'):
+        miss('doc', f'std/spelling.Device.{method}', sdk=sdk)
+    (sdk / 'shelf.qq').write_text('pub import "std/spelling": Tray, Device\n', encoding='utf-8')
+    for mod in ('std/spelling', 'std/shelf'):
+        for selector in ('Device.store_str', 'Tray<uint>.write_bytes', 'Tray<uint>.take_bytes'):
+            miss('doc', f'{mod}.{selector}', sdk=sdk)
+        miss('doc', f'{mod}.Tray<uint>.insert_bytes', sdk=sdk, hint=f'Did you mean {mod}.Tray.insert?')
     for name in ('Device', 'Unit', 'Ring'):
         miss('doc', 'std/spelling.' + name.lower(), sdk=sdk, hint=f'Did you mean std/spelling.{name}?')
     miss('doc', 'std/spelling.read_fily', sdk=sdk)

@@ -157,6 +157,30 @@ _constructor(ctx const *Ctx,entries const []doc_exports.Entry,name,make str) boo
   factory=e.owner
  owner!=NO&&owner==factory
 
+// Try a trailing scalar type only when the public method takes that single argument.
+_typed_method(ctx const *Ctx,entries const []doc_exports.Entry,q Selector) ?str:
+ name,suffix=str.rsplit_once(q.symbol,"_") else return none
+ if tys.scalar_by_name(suffix)==NO: return none
+ for e in entries:
+  if e.recv!=q.recv: continue
+  dl=ctx.decls[e.decl]
+  if dl.kind!=DK_FN||dl.name!=name: continue
+  fd=ctx.fndecls[dl.a]
+  if fd.par_n!=1: continue
+  ty=ctx.params[fd.par_s].ty
+  if ty>=ctx.tys.len||ctx.tys[ty].kind!=TE_NAMED||ctx.tys[ty].s!=suffix: continue
+  // A method can inherit the receiver's type parameters or name them explicitly.
+  if fd.rtp_n==0:
+   for item in entries:
+    rec=ctx.decls[item.decl]
+    if rec.name==q.recv&&rec.kind in DK_STRUCT,DK_ENUM:
+     fd.rtp_s=rec.a;fd.rtp_n=rec.b
+     break
+  for i..fd.rtp_n: if ctx.strs[fd.rtp_s+i]==suffix: return none
+  for i..fd.tp_n: if ctx.strs[fd.tp_s+i]==suffix: return none
+  return name
+ none
+
 _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
  io.eprintln(f"qq doc: public symbol not found: {arg}")
  if mi>=sm.ctx.mods.len: return
@@ -178,6 +202,8 @@ _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
    if q.recv.len>0: hint._offer(q,dl.name,name)
    elif q.symbol==name: method._offer_owner(dl.name,name)
  if method.symbol.len>0: hint=method
+ if hint.symbol.len==0&&q.recv.len>0:
+  if name=_typed_method(ctx,entries[..],q): hint._offer_owner(q.recv,name)
  modpath,_=str.split_once(arg,".") else return
  if hint.symbol.len>0&&!hint.tie:
   selector=if hint.recv.len==0: f"{modpath}.{hint.symbol}" else: f"{modpath}.{hint.recv}.{hint.symbol}"
