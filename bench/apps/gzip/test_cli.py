@@ -68,6 +68,37 @@ def check_descriptor_input(binary, root, env):
                     raise AssertionError(f"regular file descriptor alias accepted: {args}")
 
 
+def check_redirected_input(binary, root, env):
+    original = gzip.compress(b"redirected input", mtime=0)
+    archive, other = root / "redirect.gz", root / "redirect.gz (deleted)"
+    archive.write_bytes(original)
+    with archive.open("rb") as source:
+        # Restore the same inode under its old name without restoring the original directory entry.
+        link = root / "replacement"
+        os.link(archive, link)
+        archive.unlink()
+        link.replace(archive)
+        for shadow in (False, True):
+            if shadow:
+                other.write_bytes(b"unrelated")
+            entries = set(root.iterdir())
+            for args in (["-", archive], ["-d", "-", archive]):
+                done = subprocess.run([binary, *args], stdin=source, capture_output=True, env=env, timeout=30)
+                if (done.returncode != 1 or done.stdout or done.stderr != b"qq-gzip: output aliases input\n"
+                        or source.tell() or not os.path.samestat(os.fstat(source.fileno()), archive.stat())
+                        or archive.read_bytes() != original or set(root.iterdir()) != entries
+                        or (shadow and other.read_bytes() != b"unrelated")):
+                    raise AssertionError(f"redirected input alias accepted: {args}")
+        # Replacing a distinct destination does not require permission to read it.
+        other.chmod(0)
+        done = subprocess.run([binary, "-d", "-", other], stdin=source, capture_output=True, env=env, timeout=30)
+        if done.returncode or done.stdout or done.stderr or stat.S_IMODE(other.stat().st_mode):
+            raise AssertionError(f"distinct redirected output failed: {done}")
+        other.chmod(0o600)
+        if other.read_bytes() != b"redirected input" or archive.read_bytes() != original:
+            raise AssertionError("distinct output changed the input or decoded bytes")
+
+
 def check_short_reads(binary, root, env):
     boundary = 65535
     plain = (bytes(range(256)) * 257)[:boundary + 2]
@@ -254,6 +285,8 @@ def check_linked_output(binary, root, env):
         raise AssertionError("compression through a linked parent wrote to the wrong directory")
     if set(nested.iterdir()) != {output, final_link}:
         raise AssertionError("linked output handling left a staged file")
+    check_redirected_input(binary, root, env)
+    check_redirected_input(binary, link, env)
 
 
 def check_wasi(qq, wasmtime, binary, root, env):

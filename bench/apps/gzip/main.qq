@@ -6,6 +6,7 @@ import std/fs
 import std/path
 import cli
 
+const _ALIAS_ERROR="qq-gzip: output aliases input"
 const _CREATE_ERROR="qq-gzip: cannot create output"
 
 _output_at(src *cli.Input,source ?str,target str,
@@ -13,10 +14,14 @@ _output_at(src *cli.Input,source ?str,target str,
  kind=fs.path_kind(target)
  mode=0o644
  if kind!=fs.PK_MISSING:
-  dst_path=fs.real_path(target) !io: return cli.error("qq-gzip: cannot resolve output path")
   if path=source:
-   if path==dst_path.as_str(): return cli.error("qq-gzip: output aliases input")
+   dst_path=fs.real_path(target) !io: return cli.error("qq-gzip: cannot resolve output path")
+   if path==dst_path.as_str(): return cli.error(_ALIAS_ERROR)
   if kind==fs.PK_FILE:
+   // A path recovered from stdin may already name another file.
+   if src.file==none:
+    same=fs.same_file_entry(0,target) !unsupported: false !io: fail open
+    if same: return cli.error(_ALIAS_ERROR)
    info=fs.stat(target) !io: return cli.error("qq-gzip: cannot read output permissions")
    mode=info.mode&0o777
  // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
@@ -53,13 +58,11 @@ _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|wri
   // Compare the open files before a write can extend the input through a hard link.
   fd=if file=src.file: file.fd else: 0
   same=fs.same_regular_file(fd,1) !unsupported: false !io: fail write
-  if same: return cli.error("qq-gzip: output aliases input")
+  if same: return cli.error(_ALIAS_ERROR)
   return t.stdout(src)?
- // On Linux redirected stdin can name the output file. Pipes need no canonical path.
- stdin=source=="-"
- if stdin&&!fs.dir_ops_supported(): return _output(src,none,dst,t)?
- real=fs.real_path(if stdin: "/proc/self/fd/0" else: source) !io:
-  if stdin||_unnamed(src): return _output(src,none,dst,t)?
+ if source=="-": return _output(src,none,dst,t)?
+ real=fs.real_path(source) !io:
+  if _unnamed(src): return _output(src,none,dst,t)?
   return cli.error("qq-gzip: cannot resolve input path")
  _output(src,real.as_str(),dst,t)?
 
