@@ -84,6 +84,59 @@ relay(g Grid) *str: identity(&g.row[0].word)
 loaded(g Grid) str { p=&g.row[1].word; value(p) }
 known(g Grid) *str { f=identity; f(&g.row[0].word) }
 """, [("E122", 5, 1), ("E122", 6, 1), ("E122", 8, 1)]
+    yield "copied_parameter_pointer", """struct Row: slot,other **uint
+address(p *uint,q **uint) **uint:
+ row=Row{&p,q}
+ row.slot
+conditional(p,x *uint,q,r **uint,f bool) **uint:
+ p=x
+ slot=if f: &p else: r
+ pair=Row{slot,q}
+ row=pair
+ row.slot
+loaded(p,x *uint,q **uint) *uint:
+ p=x
+ pair=Row{&p,q}
+ row=pair
+ *row.slot
+sibling(p *uint,q **uint) **uint:
+ pair=Row{&p,q}
+ row=pair
+ row.other
+struct Value: item *uint
+value(p,x *uint) *uint:
+ p=x
+ row=Value{p}
+ row.item
+""", [("E122", 2, 1), ("E122", 5, 1)]
+    yield "copied_slice_backing", """struct Row: slot,other *[]uint, view []uint
+loaded(s,v []uint,o *[]uint) []uint:
+ pair=Row{&s,o,v}
+ row=pair
+ (*row.slot)[1..]
+sibling(s,v []uint,o *[]uint) []uint:
+ row=Row{&s,o,v}
+ (*row.other)[..]
+field(s,v []uint,o *[]uint) []uint:
+ row=Row{&s,o,v}
+ row.view[..]
+backing(s,v []uint,o *[]uint) []uint:
+ a=[1,2]
+ s=a[..]
+ row=Row{&s,o,v}
+ (*row.slot)[..]
+struct BytesRow: slot *bytes
+loaded_bytes(b bytes) bytes:
+ row=BytesRow{&b}
+ (*row.slot)[..]
+struct PointerRow: slot,other **uint
+slot_slice(p *uint,q **uint) []*uint uses mem:
+ row=PointerRow{&p,q}
+ row.slot[..1]
+other_slice(p *uint,q **uint) []*uint uses mem:
+ row=PointerRow{&p,q}
+ row.other[..1]
+""", [("E122", 12, 1), ("E122", 22, 1)]
     yield "recursive_field", """struct Item: next *Item, value uint
 next(p *Item) *Item: p.next
 follow(item Item) *Item: next(&item)

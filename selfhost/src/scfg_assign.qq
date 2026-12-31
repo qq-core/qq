@@ -226,7 +226,8 @@ pkg frame_array(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
    else: return false
   if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: return true
   if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_ADDROF: return false
-  if d.place==place_key(cfg,op.dst)||!scfg_sum_util.is_view_ty(sm,ty): return true
+  // Projecting a copied record can preserve the slot address. Loading its value does not.
+  if d.place==place_key(cfg,op.dst)||!scfg_sum_util.is_view_ty(sm,ty)||d.kind==1&&(d.flags & 1)!=0: return true
   return _address_copy(sm,cfg,d,op.dst)
  false
 

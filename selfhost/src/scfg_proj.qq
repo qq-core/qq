@@ -164,10 +164,13 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
  if dk==NO || tk==NO: return
  if key_root_kind(drk)!=SC_ROOT_TEMP && dk==drk: st.clear_moved_closed(drk)
  with_ptr=op.subkind==2 && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].ty<sm.tys.len && sm.tys[sm.einfo[op.origin_expr].ty].kind==K_PTR
- vw_base=false
+ vw_base=false;loaded=false;raw=false
  if has_ex:
   oex=sm.ctx.exprs[op.origin_expr]
-  if oex.kind==EK_SLICE && (_is_slice_or_str_expr(sm, oex.a) || (oex.a<sm.einfo.len && sm.einfo[oex.a].ty<sm.tys.len && sm.tys[sm.einfo[oex.a].ty].kind==K_PTR)): vw_base=true
+  if oex.kind==EK_SLICE:
+   raw=oex.a<sm.einfo.len&&sm.einfo[oex.a].ty<sm.tys.len&&sm.tys[sm.einfo[oex.a].ty].kind==K_PTR
+   vw_base=raw||_is_slice_or_str_expr(sm,oex.a)
+   loaded=vw_base&&(sm.ctx.exprs[oex.a].kind in EK_DEREF,EK_FIELD)
   elif oex.kind==EK_CAST && _is_slice_or_str_expr(sm, oex.b): vw_base=true
  if !vw_base && op.place<cfg.places.len && cfg.places[op.place].projection_n>0 && cfg.projections[cfg.places[op.place].projection_s].kind==SC_PROJ_DEREF:
   vw_base=true
@@ -202,6 +205,10 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
   elif has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE && scfg_reach.incoming_string_table(sm,cfg,st,sm.ctx.exprs[op.origin_expr].a,tk)!=NO:
    st.clear_deps_of(dk); borrow_table(st,dk,tk,op.span)
   elif brw_fld: st.reborrow_or_anchor(dk, place_key(cfg, op.src), tk, op.span, op.flags, 0)
+  elif loaded:
+   // A slice retains the backing of the evaluated field or descriptor.
+   st.reborrow_deps(dk,place_key(cfg,op.src))
+   dir_addr=raw
   elif vw_base:
    target=_slice_anchor(sm,cfg,st,op.origin_expr,tk)
    st.reborrow_or_anchor(dk, trk, target, op.span, op.flags, 0)
