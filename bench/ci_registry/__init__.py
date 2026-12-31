@@ -9,14 +9,21 @@ DIGEST_TARGETS = "interp-sh,interp-s0,c11,native,x86_64-linux,aarch64-linux,risc
 
 # Catch missing or truncated domains after the migration. Adding suites needs no central edit.
 _MIN_SUITES = {
-    "backends": 12,
+    "backends": 91,
+    "compiler_cases": 23,
+    "dx": 27,
     "fs_exec": 1,
-    "packages": 16,
-    "safety": 7,
-    "scfg": 27,
-    "standalone": 186,
-    "stdlib": 13,
-    "tooling": 13,
+    "mir_abi": 9,
+    "module_cache": 17,
+    "packages": 37,
+    "qq_profile": 6,
+    "safety": 16,
+    "scfg": 49,
+    "sdk_catalog_path": 2,
+    "standalone": 231,
+    "stdlib": 24,
+    "tooling": 23,
+    "verify_programs": 7,
 }
 
 
@@ -44,10 +51,16 @@ class Registry:
         for path in files:
             if not path.is_file() or not path.stem.isidentifier():
                 raise ValueError(f"invalid registry module: {path}")
-            rows = import_module(f".{path.stem}", __name__).suites(self)
+            domain = import_module(f".{path.stem}", __name__)
+            minimum = _MIN_SUITES.get(path.stem, 1)
+            if path.stem == "qq_profile":
+                tools = domain.profile_tools()
+                minimum += sum(tools)
+                rows = domain.suites(self, tools=tools)
+            else:
+                rows = domain.suites(self)
             if not isinstance(rows, list) or not rows:
                 raise ValueError(f"{path.name}: expected a nonempty suite list")
-            minimum = _MIN_SUITES.get(path.stem, 1)
             if len(rows) < minimum:
                 raise ValueError(f"{path.name}: expected at least {minimum} suites")
             for row in rows:

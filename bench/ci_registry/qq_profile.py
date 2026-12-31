@@ -1,7 +1,15 @@
 import shutil
 
+from validate_bins import _objdump_cmd
 
-def suites(c):
+
+def profile_tools() -> tuple[bool, bool]:
+    if not shutil.which("readelf"):
+        return False, False
+    return bool(shutil.which("addr2line")), bool(shutil.which(_objdump_cmd()))
+
+
+def suites(c, *, tools=None):
     checks = [
         ("test_qq_profile", []),
         ("test_profile_compare", []),
@@ -10,6 +18,9 @@ def suites(c):
         ("test_profile_macho", c.sh),
         ("test_cli_profile", c.sh),
     ]
-    if shutil.which("readelf") and shutil.which("addr2line"):
+    elf, frames = profile_tools() if tools is None else tools
+    if elf:
         checks.append(("test_profile_elf", c.sh))
+    if frames:
+        checks.append(("test_profile_paths", c.sh))
     return checks
