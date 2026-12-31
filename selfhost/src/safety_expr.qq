@@ -238,6 +238,11 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
  if ret_pos: safety_projection.check_return(sc,st,id,esc)
  if !part&&st.cpaths.len>0:
   if k==EK_ADDROF: safety_path.check_closed_path(sc,ea,st)
+  elif k==EK_IDENT&&(rk in RK_LOCAL,RK_CAPTURE):
+   // A whole copy also reads the closed pointer fields of its elements.
+   ty=sc.sm.einfo[id].ty
+   if ty!=NO&&(sc.sm.tys[ty].kind in K_STRUCT,K_ARRAY)&&!sc.sum.is_owning_ty(sc.sm,ty):
+    safety_path.check_closed_path(sc,id,st)
   elif k==EK_FIELD&&projected: safety_path.check_closed_field(sc,id,st)
  if projection: sc.indexed_read=prev
  _finish(sc,id,st,dest,caught,esc)
@@ -415,37 +420,46 @@ _safety_call(sc *SCtx, id uint, st *State, keep_result bool) bool uses alloc mem
    pf2 = sm.einfo[id].r2; pf3 = sm.einfo[id].r3
    safety_glob.invalidate_globals(sc, st, sc.sum.globals.fn_mut_mask(pf2) | (if pf3 != NO: sc.sum.globals.fn_mut_mask(pf3) else: 0), NO, key, fi, ln, col)
   retaining ?safety_retaining.Mark=none; if need_own && (any_esc || recv_is_local): retaining=safety_retaining.begin(sc, fi, ln, col)
+  if rk==RK_METHOD&&rv!=NO&&st.pointers.len>0: safety_ptr_call.method(sc,st,id,fid,rv)
+  globals=sc.sum.globals.fn_out_mask(fid).0;exact_outputs=false
   if eival > 0:
    update ?safety_projection.Rebind=none
    if outputs && rk==RK_FN && eival==2:
     update=safety_projection.rebind(sc,st,id,fid,om,am)
-   safety_call_mutation.invalidate_args(sc,id,fid,st)
-   if eival>1 && rk==RK_FN && need_own: safety_pointer.apply_setter(sc,st,id,fid)
+   if !transient||sc.sum.mut_param[fid]!=0: safety_call_mutation.invalidate_args(sc,id,fid,st)
+   handled=NO;copied=NO
+   if rk==RK_FN:
+    active=st.pointers.len!=0
+    setter=need_own||active&&(eival==1||globals!=0||(safety_util.fn_eff(sc.sm.fns[fid])&EFF_STATE)!=0)
+    if setter||globals!=0||active&&eival<=2:
+     handled,copied=safety_ptr_call.transfer(sc,st,id,fid,eival,need_own,globals,setter,&exact_outputs)
    need_loop = any_esc || (sc.sum.closes_arg[fid] & (~1)) != 0 || (sc.sum.stores_global[fid] & (~1)) != 0 || (fm & (~1)) != 0 || eival >= 64 || sm.fns[fid].par_n >= 64 || (can_st && sc.sum.stores.has(fid))
    if need_loop:
     for ai..eival:
      pi = safety_util.arg_to_param(sm, id, ai); av = ctx.cargs[ed + ai].val
      ae = safety_util.arg_escapes(am, &aes, ai); at = sm.einfo[av].ty
-     if sc.sum.closes_slot(fid,pi+1) && at!=NO && sc.sum.is_owning_ty(sm,at):
+     closes=pi!=handled&&pi!=copied&&sc.sum.closes_slot(fid,pi+1)&&at!=NO
+     if closes&&sc.sum.is_owning_ty(sc.sm,at):
       if (sc.sum.closes_ptr[fid] & (1 << (if pi>=63: 63 else: pi+1)))!=0:
        safety_pointee.check_temp(sc,st,av,consumes=true)
-     elif sc.sum.closes_slot(fid,pi+1) && at!=NO && safety_util.contains_mut_ptr0(sm,at):
+     elif closes&&safety_util.contains_mut_ptr0(sc.sm,at):
       drop_live.close_call_target(sc, id, av, fi, ln, col, st, !sc.sum.must_closes_slot(fid, pi + 1))
      global,temp_global=view_coerce.check_call_temp_owner_view(sc,id,fid,pi,av,ae)
      if ae && fstr.is_format_view_ty(sm, at) && ctx.exprs[av].kind == EK_FSTR && fstr.reject_format_view(sc, fid, pi + 1, rv, av): continue
      if pi>=63 && need_own && safety_view.wide_forward(sc,id,av,om+ai): ret=ret||ae
-     elif global:
+     elif global&&pi!=copied:
       if ae && !temp_global: safety_names.global_escape(sc,id,av,ai,"call")
       elif !ae && sm.globals.len > 0 { use gow = safety_borrow.expr_owners(sc, av, st); safety_glob.check_global_view_escape(sc, &gow, fi, ln, col) }
      if can_st && sc.sum.stores_into(fid, 0, pi + 1):
-      if ae: safety_retaining.taint(sc, st, rv, av, fi, ln, col)
+      if ae: safety_ptr_literal.taint_receiver(sc,st,rv,av,fi,ln,col)
       safety_borrow.check_temp_view(sc, av)
       is_c = safety_flags.is_cell_method(sm, fid, "set") || safety_flags.is_cell_method(sm, fid, "replace"); safety_intra.record_store(sc, rv, av, !is_c && sc.sum.stores_only_arena(fid, 0, pi + 1), !is_c, st)
       if need_own: safety_pointee.retain_recv(sc,st,id,rv,rvid,av,om+ai,sc.sum.stores_only_arena(fid,0,pi+1))
      if ae && pi < 63 && (fm & (1 << (pi + 1))) != 0: ret = true
    if outputs: safety_projection.taint_mut_args(sc, id, fid, rv, recv_is_local, am, &aes, om, st)
    if binding=update: safety_projection.apply_rebind(sc,st,binding)
-  safety_glob.apply_out_globals(sc, id, fid, rv, ed, eival, st); safety_self_store.apply_call(sc, id, fid, rv, ed, eival, fi, ln, col, st); safety_intra.apply_call(sc, id, fid, rv, ed, eival, fi, ln, col, st)
+  if globals!=0&&!exact_outputs: safety_glob.apply_out_globals(sc,id,fid,rv,ed,eival,st)
+  safety_self_store.apply_call(sc,id,fid,rv,ed,eival,fi,ln,col,st);safety_intra.apply_call(sc,id,fid,rv,ed,eival,fi,ln,col,st)
   if mark=retaining: safety_retaining.finish(sc, mark, id, fid, rv)
  elif rk == RK_IFACE_CALL:
   ret = safety_arena.safety_iface_call(sc, safety_arena.ICallMeta{id=id a=ce_a b=r1 c=r2 am=am key=key fi=fi ln=ln col=col any_esc=any_esc resc=resc}, &aes, om, st)

@@ -127,7 +127,7 @@ _callee_body_inspected(sm *Sema, sum *safety_sum.SafetySum, fid uint) bool uses 
    st = &sm.ctx.stmts[sm.ctx.ids[f.body_s + i]]
    if st.kind != SK_EXPR || sm.ctx.exprs[st.a].kind != EK_CALL { all_calls = false; break }
   if all_calls: return true
- false
+ safety_ptr_call.inspected(sm,fid)
 
 _fn_view_unsafe(sm *Sema, head const *Vec<uint>, edges const *Vec<chk.EffEdge>, fid uint) bool uses alloc mem:
  use todo = vec.new<uint>(); todo.push(fid); i = 0
@@ -314,6 +314,8 @@ _recheck_body(fc chk.FnCtx,base *chk.Baseline,mk SemaMark,old_fns const *Vec<_Ol
   for fid in *fids:
    safety.safety_one(&sc, &st, has_ch, fid, false, &vf)
    _record_dl_keys(&sc.dl, tmp_du)
+  // A partial pass can omit the thunk that reads a captured path.
+  if sc.captured_paths.len!=0: vu_ok=false
   drop_val(&sc); drop_val(&st)
   safety_intra.intra_end_inc(&base.sum.intra, &iu)
  for i..fids.len: base.eff_head[fids[i]] = old_eh[i]

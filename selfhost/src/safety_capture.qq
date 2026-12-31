@@ -97,6 +97,16 @@ record_capture_intra(sm *Sema,sc *SCtx,st *State,thunk uint,vids *Vec<uint>,cn u
       if (*vids)[oi]==l.own:
        _push_closure_intra(sm,ClosureIntra{thunk ci 3 0 0 l.src l.src_sz l.elem oi l.arena SourceLoc{}})
 
+// Local numbers change in each thunk. Interned paths live in the pool for the whole pass.
+pkg struct ClosedPath: thunk,slot,pid uint
+
+pkg enter(sc *SCtx,st *State,thunk uint) uses alloc mem:
+ for i..sc.captured_paths.len:
+  item=sc.captured_paths[i]
+  if item.thunk!=thunk: continue
+  v=safety_arena.cap_vid(sc,item.slot)
+  if v!=NO: st.cpaths.push(CPath{vid=v pid=item.pid})
+
 record_capture_edges(sm *Sema,sc *SCtx,st *State,thunk,cs,cn uint) uses alloc:
  if cn==0: return
  // A global initializer has locals but no enclosing function or captures.
@@ -111,6 +121,8 @@ record_capture_edges(sm *Sema,sc *SCtx,st *State,thunk,cs,cn uint) uses alloc:
   if cp.is_self: v=sc.self_vid
   elif cp.outer_cap < outer_cn: v=sc.nloc - outer_cn+cp.outer_cap
   vids.push(v)
+  for cp in st.cpaths:
+   if cp.vid==v: sc.captured_paths.push(ClosedPath{thunk ci cp.pid})
  record_capture_intra(sm,sc,st,thunk,&vids,cn)
  use ptrs=vec.new<Pointer>();for p in st.pointers: ptrs.push(p)
  use bors=vec.new<BEdge>();for e in st.borrows: bors.push(e)

@@ -97,10 +97,17 @@ pkg project_path(sc *SCtx,id,base,pid uint,local bool=false) uint uses alloc:
    cur=ex.a
   path=build(sc,id,n,pid=pid)
  if path.len==0: return 0
- for i..sc.cp_strs.len:
-  if sc.cp_strs[i]==path: return i+1
- sc.cp_strs.push(path)
- sc.cp_strs.len
+ intern_pooled(sc,path)+1
+
+// Both path builders allocate from the pass pool. Temporary inputs are copied in intern_cpath.
+pkg intern_pooled(sc *SCtx,path str) uint uses alloc:
+ if id=sc.cp_map.get(path): return id
+ insert(sc,path)
+
+pkg insert(sc *SCtx,s str) uint uses alloc:
+ id=sc.cp_strs.len
+ sc.cp_strs.push(s);sc.cp_map.set(s,id)
+ id
 
 // Parameters occupy the first local slots, before any with statements.
 use_field(sc const *SCtx, slot uint) bool:

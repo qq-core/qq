@@ -24,11 +24,7 @@ struct ArgRange: arg,start,end uint
 _project(sc *SCtx,fi,off,pid uint) Projection uses alloc:
  prefix=if pid==0: "" else: sc.cp_strs[pid-1]
  use buf=f"{prefix}.{sc.sm.sfields[fi].name}"
- for j..sc.cp_strs.len:
-  if sc.cp_strs[j]==buf.as_str(): return Projection{off j+1 false}
- path=sc.sp.dup(buf.as_str())
- sc.cp_strs.push(path)
- Projection{off sc.cp_strs.len false}
+ Projection{off intern_cpath(sc,buf.as_str())+1 false}
 
 // The address of a pointer slot and the value held in it are different places.
 _project_values(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uint,
@@ -77,12 +73,12 @@ _project_at(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uint,
    dst=safety_ptr_view.copy_slot(p.off,path.off,size,off,leaf)
    if dst!=NO: _put(out,p.base,dst,p.via,first)
 
-pkg getter(sc *SCtx,st *State,call,val,off uint,out *Vec<PtrPath>) bool uses alloc:
+pkg getter(sc *SCtx,st *State,call,val,off uint,out *Vec<PtrPath>,outer uint=NO) bool uses alloc:
  use args=vec.new<PtrPath>();use seen=vec.new<ArgRange>()
- _getter(sc,st,call,val,off,out,&args,&seen)
+ _getter(sc,st,call,val,off,out,&args,&seen,outer)
 
 // A getter can return an inline value, its address or an indirect pointer.
-_getter(sc *SCtx,st *State,call,val,off uint,out,input *Vec<PtrPath>,seen *Vec<ArgRange>) bool uses alloc:
+_getter(sc *SCtx,st *State,call,val,off uint,out,input *Vec<PtrPath>,seen *Vec<ArgRange>,outer uint=NO) bool uses alloc:
  sm=sc.sm;ex=sm.ctx.exprs[val];take=ex.kind==EK_ADDROF
  field=if take: ex.a else: val
  if !(sm.einfo[field].rk in RK_FIELD,RK_SELF_FIELD)&&sm.ctx.exprs[field].kind!=EK_INDEX: return false
@@ -102,8 +98,9 @@ _getter(sc *SCtx,st *State,call,val,off uint,out,input *Vec<PtrPath>,seen *Vec<A
   return _project_values(sc,st,field,path,take,true,off,out,&bases,0,bases.len)
  ce=sm.ctx.exprs[call];arg=NO
  if root.rk==RK_LOCAL:
+  pi=if outer==NO: root.r1 else: outer
   for i..ce.ival:
-   if safety_util.arg_to_param(sm,call,i)==root.r1:
+   if safety_util.arg_to_param(sm,call,i)==pi:
     arg=sm.ctx.cargs[ce.d+i].val
     break
  elif root.rk in RK_SELF_FIELD,RK_SELF:
@@ -364,3 +361,12 @@ pkg resolve(sc *SCtx,st *State,refs,out *Vec<PtrPath>) bool uses alloc:
     r=refs[k]
     if r.base==p.base&&r.off!=p.off: out.push(PtrPath{v.base slot_offset(r.off,v.off) v.via})
  ok
+
+// The getter takes slot zero. Read the matching argument of the outer call.
+pkg setter_getter(sc *SCtx,st *State,id,fid,dst,src uint,out *Vec<PtrPath>) bool uses alloc:
+ sm=sc.sm;outer=NO
+ if sm.ctx.exprs[src].kind==EK_CALL:
+  outer=safety_ptr_literal.field_copy(sm,fid,dst,src)
+  if outer==NO: return false
+  src=safety_util.getter_result(sm,sm.einfo[sm.ctx.exprs[src].a].r1)
+ getter(sc,st,id,src,0,out,outer)

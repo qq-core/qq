@@ -484,7 +484,6 @@ reset_sctx(sc *SCtx, nloc, self_vid, fid uint, esc_ret, fn_has_mem, skip_send, w
  sc.with_has.clear(); sc.with_roots.clear(); sc.with_aliases.clear(); sc.lid_name.clear()
  sc.is_param.reset_zeros(nloc)
  sc.seen_owned.reset_zeros(if warn_leaks: nloc else: 0)
- if sc.cp_strs.len > 0 { sc.cp_strs.clear(); sc.cp_map.clear() }
  sc.esc_ret = esc_ret; sc.in_trust = false; sc.fn_has_mem = fn_has_mem
  sc.skip_send = skip_send; sc.warn_leaks = warn_leaks; sc.names_built = false
  sc.iter_own.clear(); sc.idx_own.clear(); sc.idx_base=0; sc.match_own.clear()

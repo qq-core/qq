@@ -196,7 +196,7 @@ _inputs(sc *SCtx,st *State,id,call,off uint,out *Vec<PtrPath>) bool uses alloc:
  elif k==EK_ADDROF:
   src=&sm.einfo[a];kind=src.rk;vid=src.r1
   // Keep global alternatives at their own offset, even in a record with other local pointers.
-  if sc.dl.track_first:
+  if sc.dl.track_first||sc.sum.is_mut_owner_ptr(sm,ty):
    path=pointer_path(sm,a);owner=&sm.einfo[path.base]
    if owner.rk==RK_GLOBAL:
     pos=if address: PTR_ADDRESS+path.off else: off
@@ -272,8 +272,7 @@ _intern_dot_path(sc *SCtx,names const *Vec<str>) uint uses alloc:
   }
   p[0..tot] as str
  }
- for j..sc.cp_strs.len: if sc.cp_strs[j]==path: return j+1
- sc.cp_strs.push(path);sc.cp_strs.len
+ safety_path.intern_pooled(sc,path)+1
 
 isolated_ptr_field(sc *SCtx,id uint) bool uses alloc:
  ty=sc.sm.einfo[id].ty
@@ -354,9 +353,9 @@ write_pointer(sc *SCtx,st *State,target,val uint) uses alloc:
  _=collect_inputs(sc,st,val,NO,0,&input)
  _store(sc,st,target,&places,&input)
 
-_store(sc *SCtx,st *State,target uint,places,input *Vec<PtrPath>) uses alloc:
+_store(sc *SCtx,st *State,target uint,places,input *Vec<PtrPath>,exact bool=true) uses alloc:
  sm=sc.sm;ei=sm.einfo[target];ex=sm.ctx.exprs[target]
- definite=safety_ptr_view.definite(places);size=sm.ty_size(ei.ty)
+ definite=exact&&safety_ptr_view.definite(places);size=sm.ty_size(ei.ty)
  for p in *places:
   // A local pointer has an address slot. Its pointee's fields live below that slot.
   if sc.dl.track_first&&ex.kind==EK_DEREF&&p.off==0&&p.base<sc.var_ty.len&&sc.var_ty[p.base]==ei.ty+1&&sm.is_ptr(ei.ty):
@@ -383,31 +382,31 @@ view_slot(sc *SCtx,id uint) bool uses alloc:
  if e.rk!=RK_LOCAL||e.ty==NO: return false
  safety_ptr_view.view_record_ptr(sc,id)||safety_split.row_storage(sc,sc.sm.unwrap_opts(e.ty))
 
-// A setter with a single assignment writes the projected field in the caller.
-apply_setter(sc *SCtx,st *State,id,fid uint) uses alloc:
- sm=sc.sm;sid=single_body(sm,fid)
- if sid==NO: return
+apply_setter(sc *SCtx,st *State,id,fid uint) uint uses alloc:
+ n=safety_ptr_call.count(sc.sm,fid,sc)
+ for i..n: if !_install(sc,st,id,fid,n,i): return 0
+ n
+
+_install(sc *SCtx,st *State,id,fid,n,i uint) bool uses alloc:
+ sm=sc.sm;guarded=false;sid,src,dst=safety_ptr_call.store(sm,fid,sc,&guarded,n,i)
+ if sid==NO: return false
  s=sm.ctx.stmts[sid]
- if s.kind!=SK_ASSIGN||s.b!=AO_SET: return
- if !safety_ptr_view.store_target(sm,s.a,sc.dl.track_first): return
- path=pointer_path(sm,s.a);base=sm.einfo[path.base]
- if base.rk!=RK_LOCAL||base.ty==NO||!sm.is_ptr(base.ty): return
- ex=sm.ctx.exprs[id]
- for i..ex.ival:
-  if safety_util.arg_to_param(sm,id,i)!=base.r1: continue
-  v=sm.ctx.cargs[ex.d+i].val
-  use places=vec.new<PtrPath>()
-  if !collect_inputs(sc,st,v,NO,PTR_ADDRESS,&places)||places.len==0: return
-  for j..places.len:
-   if places[j].off<PTR_ADDRESS: return
-   places[j].off-=PTR_ADDRESS
-   if path.off!=safety_pointee.ANY: places[j].off=slot_offset(places[j].off,path.off)
-  if path.off==safety_pointee.ANY: safety_ptr_view.spread(sc.sm,s.a,path.base,st.pointers.len,&places)
-  use refs=vec.new<PtrPath>();use input=vec.new<PtrPath>()
-  if collect_inputs(sc,st,s.c,id,0,&refs): _=safety_ptr_return.resolve(sc,st,&refs,&input)
-  elif !safety_ptr_return.getter(sc,st,id,s.c,0,&input): return
-  _store(sc,st,s.a,&places,&input)
-  return
+ if dst!=s.a&&!sm.is_ptr(sm.einfo[dst].ty):
+  p=pointer_path(sm,dst);root=sm.einfo[p.base]
+  if root.rk==RK_LOCAL&&!sm.is_ptr(root.ty): return true
+ use places=vec.new<PtrPath>()
+ if !safety_ptr_call.targets(sc,st,id,dst,&places,dst!=s.a): return false
+ if dst!=s.a:
+  delta=pointer_path(sc.sm,s.a).off
+  for i..places.len: places[i].off=slot_offset(places[i].off,delta)
+ use refs=vec.new<PtrPath>();use input=vec.new<PtrPath>();complete=true
+ if safety_ptr_call.global_address(sc.sm,src):
+  complete=collect_inputs(sc,st,src,NO,0,&input)&&input.len!=0
+ elif collect_inputs(sc,st,src,id,0,&refs): complete=safety_ptr_return.resolve(sc,st,&refs,&input)
+ elif !safety_ptr_return.setter_getter(sc,st,id,fid,dst,src,&input): return false
+ if complete&&input.len==1: safety_ptr_literal.replace_slot(sc,st,id,s.a,&places,input[0],!guarded&&n==1)
+ _store(sc,st,s.a,&places,&input,complete&&!guarded)
+ return complete
 
 pointer_values(sc *SCtx,st *State,id uint,incoming bool=false) Vec<PtrPath> uses alloc:
  input=vec.new<PtrPath>();ei=sc.sm.einfo[id]

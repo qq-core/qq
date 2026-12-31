@@ -1,13 +1,36 @@
 /// Ownership checks and cleanup planning for assignments.
 import ast.*;import safety_borrow.*;import safety_state.*;import safety_store.*;import safety_view.*
 
+// A fixed store through a parameter needs the slot address while the RHS still sees the closed pointer.
+_field_reinit(sc *SCtx,st *State,id uint,p VarPath) bool uses alloc:
+ if !p.ok||p.dynamic||p.path.len==0: return false
+ v=p.vid
+ if v>=sc.is_param.len||sc.is_param[v]!=2||v>=st.flags.len||(st.flags[v]&(FL_CLOSED|FL_MOVED))!=0: return false
+ if v<st.inv_own.len&&st.inv_own[v].own!=NO: return false
+ if !safety_pointer.isolated_ptr_field(sc,id): return false
+ slot=safety_pointer.pointer_path(sc.sm,id);root=sc.sm.einfo[slot.base]
+ if slot.off==safety_pointee.ANY||root.rk!=tys.RK_LOCAL||root.r1!=v||root.ty==NO||!sc.sm.is_ptr(root.ty): return false
+ found=false
+ for cp in st.cpaths:
+  if cp.vid!=v: continue
+  path=sc.cp_strs[cp.pid]
+  if path==p.path&&!cp.maybe: found=true
+  elif paths_overlap(path,p.path): return false
+ found
+
 pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
  before=sc.sm.ctx;s0=&before.stmts[sid];sa=s0.a;sb=s0.b;sc_=s0.c
  fi=s0.file;ln=s0.line;col=s0.col;im=sc.idx_own.len;tek=before.exprs[sa].kind;vk=before.exprs[sc_].kind
  if tek==EK_DEREF&&sb==AO_SET: drop_projection.plan_deref(sc,sa,sid)
  indirect=if tek==EK_IDENT: NO else: safety_util.indirect_target(sc.sm,sa)
  reserved=reserve.target_first(sc.sm,indirect)
- if reserved: _=safety_expr.safety_expr(sc,sa,st,drop_live.DEST_PLACE)
+ vp VarPath
+ if reserved:
+  fill=false
+  if sb==AO_SET&&tek==EK_FIELD&&st.cpaths.len>0&&sc.sm.ctx.exprs[indirect].kind==EK_INDEX:
+   vp=extract_var_path(sc,sa)
+   fill=_field_reinit(sc,st,sa,vp)
+  _=safety_expr.safety_expr(sc,sa,st,drop_live.DEST_PLACE,projected=fill,path_base=fill)
  // Pure reads need no reservation. An owning name can move even without a call.
  if indirect!=NO&&(vk>EK_IDENT||(vk==EK_IDENT&&sc.sum.is_move_expr(sc.sm,sc_))):
   reserve.address(sc,st,sa,if tek==EK_INDEX: sc.sm.ctx.exprs[sa].a else: sa)
@@ -60,7 +83,6 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
  own=if need_own: expr_owners(sc,sc_,st,view) else: own_new()
  owning=is_set&&sc.sum.is_owning_expr(sc.sm,sa)
  restored=owning&&tek==EK_DEREF&&drop_field.restore_param(sc,st,sc.sm.ctx.exprs[sa].a)
- vp VarPath
  skip_t=restored
  shorthand=sc.sm.einfo[sa].rk==tys.RK_WITH_FIELD
  if !is_set||tek!=EK_IDENT||shorthand:
@@ -69,7 +91,14 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
    if vp.ok&&!vp.dynamic&&vp.path.len>0&&vp.vid<st.flags.len:
     live=(st.flags[vp.vid] & (FL_CLOSED|FL_MOVED))==0
     if live&&state_is_path_closed(sc,st,vp.vid,vp.path):
-     if !shorthand: _=safety_expr.safety_expr(sc,sc.sm.ctx.exprs[sa].a,st,drop_live.DEST_READ)
+     if !shorthand:
+      // A field replacement projects its base. A closed ancestor is still read.
+      project=true
+      for cp in st.cpaths:
+       if cp.vid!=vp.vid: continue
+       path=sc.cp_strs[cp.pid]
+       if path.len<vp.path.len&&path_covers(path,vp.path) {project=false;break}
+      _=safety_expr.safety_expr(sc,sc.sm.ctx.exprs[sa].a,st,drop_live.DEST_READ,project,path_base=project)
      skip_t=true
   if !reserved&&!skip_t: _=safety_expr.safety_expr(sc,sa,st,drop_live.DEST_PLACE)
  replacing=owning&&!restored

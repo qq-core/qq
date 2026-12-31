@@ -3,12 +3,13 @@ import argparse
 import os
 from tempfile import TemporaryDirectory
 
-from cases import Case
+from cases import Case, projected_cleanup
 from cases.implicit import _check, _run
 from safety_matrix import DEFAULT_SELFHOST, STD_DIR, run_case
 
 
 CASES = [
+    *projected_cleanup.CASES,
     _run("indexed_pointer_temporary", """struct Pair: p,q *Leaf
 struct Table: rows Pair[2]
 ROW=257 as byte

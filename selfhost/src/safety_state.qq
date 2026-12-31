@@ -90,13 +90,14 @@ struct SCtx:
  al_grps,al_muts Vec<PlaceBorrow>
  al_reads,al_arena Vec<PlaceKey>
  al_paths Vec<str>
+ captured_paths Vec<safety_capture.ClosedPath>
  c_bp,c_ap,c_obs,c_obn,c_oas,c_oan,tmp_u Vec<uint>
  c_segs Vec<str>
  tmp_own *OwnPair
  owner_walk OwnerWalk
  born,view_seen,var_ty Vec<uint>
  const_views,view_types Vec<byte>
- lseq,cloop uint
+ lseq,cloop,stmt_s,stmt_n uint
 
 own_new() OwnPair: OwnPair{b=vec.new<uint>() a=vec.new<uint>()}
 OwnPair.close() uses alloc {b.close();a.close()}
@@ -154,9 +155,9 @@ merge_edge(v *Vec<BEdge>,e BEdge,joining bool=false) bool uses alloc:
 
 state_add_edge(v *Vec<BEdge>,src,own uint) bool uses alloc: merge_edge(v,BEdge{src=src own=own})
 
-state_clear_edges(v *Vec<BEdge>,lid uint):
+state_clear_edges(v *Vec<BEdge>,lid uint,own uint=NO):
  w=0
- for i..v.len {if v[i].src!=lid {v[w]=v[i];w++}}
+ for i..v.len {if v[i].src!=lid||(own!=NO&&v[i].own!=own) {v[w]=v[i];w++}}
  v.truncate(w)
 
 _or_flags(dp *byte,sp *byte,n uint) bool uses mem:
@@ -288,11 +289,10 @@ state_add_owners(st *State,vid uint,own *OwnPair) uses alloc:
  for i..own.a.len: _=state_add_edge(&st.arena,vid,own.a[i])
  st.flags[vid]=st.flags[vid]|FL_EDGED
 
-intern_cpath(sc *SCtx,path str) uint uses alloc mem:
+intern_cpath(sc *SCtx,path str) uint uses alloc:
  if id=sc.cp_map.get(path): return id
- id=sc.cp_strs.len;s=sc.sp.dup(path)
- sc.cp_strs.push(s);sc.cp_map.set(s,id)
- id
+ saved=sc.sp.dup(path)
+ safety_path.insert(sc,saved)
 
 state_is_path_closed(sc *SCtx,st *State,vid uint,path str) bool:
  if vid < st.flags.len&&(st.flags[vid] & FL_CLOSED)!=0: return true

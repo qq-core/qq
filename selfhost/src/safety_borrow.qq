@@ -399,6 +399,9 @@ extract_var_path(sc *SCtx,id uint,read bool=false,captured uint=NO) VarPath uses
    return VarPath{ok=true dynamic=dynamic||root.dynamic vid=root.vid path=safety_path.build(sc,start,n,"",ei.r1,fi)}
   ex=&ctx.exprs[cur];k=ex.kind
   if k==EK_IDENT:
+   if read&&ei.rk==RK_CAPTURE:
+    v=safety_arena.cap_vid(sc,ei.r1)
+    return VarPath{ok=v!=NO dynamic=dynamic vid=v path=safety_path.build(sc,start,n)}
    if !safety_util.is_local_expr(sm,cur): break
    return VarPath{ok=true dynamic=dynamic vid=ei.r1 path=safety_path.build(sc,start,n,"")}
   if k==EK_FIELD {n+=ex.s.len+1;cur=ex.a}

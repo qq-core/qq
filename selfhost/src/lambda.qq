@@ -317,23 +317,23 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  infer.fn_ptr_ty(fc,fid)
 
 safety_lambda(sc *safety_state.SCtx,id,fi,ln,col uint,st *safety_state.State) bool uses alloc mem io:
- sm=sc.sm;ctx=sm.ctx;ei=&sm.einfo[id];thunk=ei.r1;cs=sm.fns[thunk].cap_s;cn=sm.fns[thunk].cap_n
+ sm=sc.sm;ei=&sm.einfo[id];thunk=ei.r1;cs=sm.fns[thunk].cap_s;cn=sm.fns[thunk].cap_n
  safety_capture.record_capture_edges(sm,sc,st,thunk,cs,cn)
  for ci..cn:
-  cp=sm.caps[cs+ci]
-  if !cp.is_self&&cp.outer_cap==NO&&cp.outer_lid < st.flags.len:
-   safety_split.address(sc,st,cp.outer_lid,cp.ty)
-   fl=st.flags[cp.outer_lid]
+  cp=sc.sm.caps[cs+ci];lid=cp.outer_lid
+  if !cp.is_self&&cp.outer_cap==NO&&lid < st.flags.len:
+   safety_split.address(sc,st,lid,cp.ty)
+   fl=st.flags[lid]
    if (fl & safety_state.FL_CLOSED)!=0:
     safety_state.emit_e123(sc,id,fi,ln,col,
-    trust {pool.join3(&ctx.sp,"closure captures closed/freed variable '",cp.name,"'")})
+    trust {pool.join3(&sc.sm.ctx.sp,"closure captures closed/freed variable '",sc.sm.caps[cs+ci].name,"'")})
    elif (fl & safety_state.FL_MOVED)!=0:
     safety_state.emit_e123(sc,id,fi,ln,col,
-    trust {pool.join3(&ctx.sp,"closure captures moved owning value '",cp.name,"'")})
-   elif cp.outer_lid < st.inv_own.len&&st.inv_own[cp.outer_lid].own!=NO:
-    inv=st.inv_own[cp.outer_lid]
-    msg=safety_names.stale_use_msg(sc,inv.reported,cp.name)
-    safety_state.emit_e130(sc,id,fi,ln,col,msg,inv.mutation,cp.outer_lid)
+    trust {pool.join3(&sc.sm.ctx.sp,"closure captures moved owning value '",sc.sm.caps[cs+ci].name,"'")})
+   elif lid < st.inv_own.len&&st.inv_own[lid].own!=NO:
+    inv=st.inv_own[lid]
+    msg=safety_names.stale_use_msg(sc,inv.reported,sc.sm.caps[cs+ci].name)
+    safety_state.emit_e130(sc,id,fi,ln,col,msg,inv.mutation,lid)
  if thunk < sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[thunk]!=NO&&cn > 0:
   lambda_capture_flow.apply(sc,st,thunk,cs,cn,fi,ln,col)
  cn > 0

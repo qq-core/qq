@@ -45,13 +45,16 @@ _close_pin(lc *LiveCtx, loc SourceLoc) uint uses alloc:
 
 mark_closed(sc *SCtx, st *State, vid uint, path str, loc SourceLoc) uses alloc mem:
  pid=intern_cpath(sc,path)
+ mark_id(sc,st,vid,pid,loc)
+
+pkg mark_id(sc *SCtx,st *State,vid,pid uint,loc SourceLoc) uses alloc:
  lc=&sc.dl
  for i..st.cpaths.len:
   p=st.cpaths[i]
   if p.vid==vid && p.pid==pid:
    if p.pin!=0 && (lc.in_ambig || !_same_loc(lc.close_sites[p.pin-1],loc)): st.cpaths[i].pin=0
    return
- pin=if !lc.in_ambig && loc.line!=0 && vid<lc.nloc && lc.elig[vid]!=0 && is_direct_close_path(path): _close_pin(lc,loc) else: 0
+ pin=if !lc.in_ambig&&loc.line!=0&&vid<lc.nloc&&lc.elig[vid]!=0&&is_direct_close_path(sc.cp_strs[pid]): _close_pin(lc,loc) else: 0
  st.cpaths.push(CPath{vid=vid pid=pid maybe=lc.in_ambig pin=pin})
 
 // Keep a close site only if both incoming edges identify the same definite close.

@@ -74,6 +74,7 @@ safety_one(sc *SCtx,st *State,has_chan bool,fi uint,
  sc.born.reset_zeros(nloc);sc.const_views.reset_zeros(nloc);sc.var_ty.reset_zeros(nloc);sc.lseq=0;sc.cloop=0
  drop_live.live_reset(&sc.dl,fi,nloc);safety_defer.state_reset_n(st,nloc)
  if first_capture!=NO: drop_capture.enter(sm,&sc.dl,st,first_capture)
+ if f_cn!=0&&sc.captured_paths.len>0: safety_capture.enter(sc,st,fi)
  for rec in sm.closure_intra:
   if rec.thunk!=fi||rec.ci>=f_cn: continue
   cv=safety_arena.cap_vid(sc,rec.ci)
@@ -319,6 +320,7 @@ note_local(sc *SCtx,v uint): safety_loop.mark_born(sc,v)
 
 _safety_stmt(sc *SCtx,sid uint,st *State,dest byte,s,n uint) bool uses alloc mem io:
  sm=sc.sm;ctx=sm.ctx;s0=&ctx.stmts[sid];k=s0.kind
+ sc.stmt_s=s;sc.stmt_n=n
  if k==SK_EXPR: return view_coerce.safety_tail_expr(sc,s0.a,st,dest)
  if k==SK_ASSIGN {safety_assign.check(sc,sid,st,s,n);return false}
  if k==SK_IF {sa=s0.a;return safety_branch.safety_if(sc,sa,st,dest)}

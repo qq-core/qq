@@ -54,8 +54,10 @@ push_address(sc *SCtx,grp,ea uint,em bool,st *State,to_mut bool) uses alloc:
  if rk in RK_LOCAL,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD:
   v=if rk==RK_LOCAL: ei.r1 elif rk==RK_WITH_FIELD: with_vid(sc,ei.r1) else: sc.self_vid
   if v!=NO&&v<st.flags.len&&(st.flags[v]&FL_EDGED)!=0:
-   for e in st.borrows:
+   for i..st.borrows.len:
+    e=st.borrows[i]
     if e.src==v:
+     if !to_mut&&rk==RK_LOCAL&&!e.inherited&&safety_ptr_literal.other_field(sc,st,ea,v,e.own): continue
      _push_addr_pb(sc,to_mut,PlaceBorrow{grp safety_glob.owner_rk(e.own) 0 trans_mut&&!e.inherited false})
    for e in st.glob_alias:
     if e.src==v:

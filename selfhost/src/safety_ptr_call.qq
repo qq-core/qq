@@ -1,0 +1,499 @@
+/// Transfer a direct helper's projected cleanup to the caller.
+import ast.*;import safety_pointer.*;import safety_state.*;import tys.*
+
+// A body-only edit can change which local the caller must clean up.
+pkg inspected(sm *Sema,fid uint) bool:
+ n=count(sm,fid)
+ (n!=0&&store(sm,fid,none,n=n).0!=NO)||_resolve(sm,fid).1!=NO||safety_ptr_literal.scalar_store(sm,fid)||safety_ptr_literal.observer(sm,fid)
+
+// Only a final assignment, branch or call can set a slot. Check trailing calls in order.
+pkg count(sm *Sema,fid uint,sc ?*SCtx=none) uint:
+ f=&sm.fns[fid]
+ start=f.body_s;size=f.body_n;n=0
+ while n<size:
+  s=&sm.ctx.stmts[sm.ctx.ids[start+size-1-n]]
+  if n==0:
+   if s.kind==SK_ASSIGN: return 1
+   if f.recv!=NO||f.ret!=T_VOID||f.fallible||f.has_trust||f.has_arena_trust: return 0
+   if s.kind==SK_IF: return 1
+  if s.kind!=SK_EXPR||s.a==NO||sm.ctx.exprs[s.a].kind!=EK_CALL: break
+  n++
+ if n<2: return n
+ for i..size-n: if !scalar_read(sm,sm.ctx.ids[start+i],sc): return 1
+ for i..n:
+  sid,src,_=store(sm,fid,sc,n=n,index=i)
+  if sid==NO: return 1
+  // An earlier rebind must not change the address of a later store.
+  if i+1<n:
+   ty=sm.einfo[src].ty
+   if ty==NO||!sm.is_ptr(ty): return 1
+   base=sm.tys[ty].a
+   if base>=sm.ty_flags.len||(sm.ty_flags[base]&1)!=0: return 1
+ n
+
+// The incremental check includes every scalar discard. Actual transfer also requires a pure read.
+pkg scalar_read(sm *Sema,sid uint,sc ?*SCtx) bool:
+ s=sm.ctx.stmts[sid]
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET: return false
+ lhs=sm.ctx.exprs[s.a];ty=sm.einfo[s.c].ty
+ if lhs.kind!=EK_IDENT||lhs.s!="_"||ty==NO||!(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT): return false
+ if caller=sc: return safety_expr.is_pure_ret_expr(caller,s.c,0)
+ true
+
+_assignment(sm *Sema,id uint,sc ?*SCtx) bool:
+ s=sm.ctx.stmts[id];track=true
+ if caller=sc: track=caller.dl.track_first
+ s.kind==SK_ASSIGN&&s.b==AO_SET&&safety_ptr_view.store_target(sm,s.a,track)
+
+// Walk from the one field store back through fresh copies of its source.
+_setter(sm *Sema,start,i uint,sc ?*SCtx) (uint,uint,uint):
+ sid=NO;src=NO
+ while i>0:
+  i--;id=sm.ctx.ids[start+i];s=sm.ctx.stmts[id]
+  if scalar_read(sm,id,sc): continue
+  if sid==NO:
+   if !_assignment(sm,id,sc): return (NO,NO,NO)
+   sid=id;src=s.c
+   continue
+  if s.kind!=SK_DECL&&!sm.sinfo[id].is_new: return (NO,NO,NO)
+  init=safety_util.local_init(sm,id,src)
+  if init==NO||!(sm.einfo[init].rk in RK_LOCAL,RK_FIELD)||sm.einfo[init].ty!=sm.einfo[src].ty: return (NO,NO,NO)
+  src=init
+ if sid==NO: return (NO,NO,NO)
+ (sid,src,sm.ctx.stmts[sid].a)
+
+pkg global_address(sm *Sema,src uint) bool:
+ e=sm.ctx.exprs[src]
+ if e.kind!=EK_ADDROF: return false
+ path=pointer_path(sm,e.a)
+ sm.einfo[path.base].rk==RK_GLOBAL
+
+// A direct relay can forward the address of a subrecord. The inner field's
+// offset is relative to that subrecord, and a global source needs no remapping.
+pkg store(sm *Sema,fid uint,sc ?*SCtx,guarded ?*bool=none,n uint=1,index uint=0,leaf bool=false) (uint,uint,uint):
+ f=&sm.fns[fid]
+ if f.body_n==0||f.req_n!=0||f.ens_n!=0: return (NO,NO,NO)
+ i=f.body_n-n;last=sm.ctx.stmts[sm.ctx.ids[f.body_s+i+index]]
+ if n==1&&last.kind==SK_ASSIGN: return _setter(sm,f.body_s,f.body_n,sc)
+ if f.recv!=NO||f.ret!=T_VOID||f.fallible||f.has_trust||f.has_arena_trust: return (NO,NO,NO)
+ params=f.par_n
+ if last.kind==SK_IF:
+  branch=sm.ctx.ifs[last.a]
+  if branch.has_bind||branch.el_n!=0||branch.th_n!=1: return (NO,NO,NO)
+  for j..branch.eb_n:
+   if !scalar_read(sm,sm.ctx.ids[branch.eb_s+j],sc): return (NO,NO,NO)
+  if caller=sc: if !safety_expr.is_pure_ret_expr(caller,branch.cond,0): return (NO,NO,NO)
+  if flag=guarded: *flag=true
+  sid=sm.ctx.ids[branch.th_s];last=sm.ctx.stmts[sid]
+  if i==0&&_assignment(sm,sid,sc):
+   if global_address(sm,last.c)||safety_ptr_literal.field_copy(sm,fid,last.a,last.c)!=NO:
+    return (sid,last.c,last.a)
+ if leaf||last.kind!=SK_EXPR||last.a==NO: return (NO,NO,NO)
+ e=sm.ctx.exprs[last.a]
+ if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_FN: return (NO,NO,NO)
+ cid=sm.einfo[e.a].r1;g=&sm.fns[cid]
+ slots=g.par_n;base_slot=g.par_s
+ if g.recv!=NO||slots!=e.ival||g.ret!=T_VOID||g.fallible||g.has_trust||g.has_arena_trust: return (NO,NO,NO)
+ // Only one argument may supply storage. Scalar guards may be passed by name.
+ dst=NO;ty=NO;pi=NO
+ for j..e.ival:
+  arg=sm.ctx.cargs[e.d+j];slot=safety_util.arg_to_param(sm,last.a,j)
+  if slot>=slots: return (NO,NO,NO)
+  t=sm.fparams[base_slot+slot].ty
+  if !arg.is_def&&_holder(sm,t)&&dst==NO&&sm.einfo[arg.val].ty==t:
+   dst=arg.val;ty=t;pi=slot
+   continue
+  if t==NO||!(sm.tys[t].kind in K_INT,K_BOOL,K_FLOAT): return (NO,NO,NO)
+  if caller=sc: if !safety_expr.is_pure_ret_expr(caller,arg.val,0): return (NO,NO,NO)
+ if dst==NO: return (NO,NO,NO)
+ dst=safety_ptr_literal.forward(sm,fid,if n==1: i else: 0,dst,ty,sc)
+ if dst==NO: return (NO,NO,NO)
+ a=sm.ctx.exprs[dst]
+ if a.kind!=EK_IF:
+  if !(a.kind in EK_ADDROF,EK_IDENT,EK_FIELD): return (NO,NO,NO)
+  if a.kind==EK_ADDROF: dst=a.a
+  p=pointer_path(sm,dst);base=sm.einfo[p.base]
+  if p.off==safety_pointee.ANY: return (NO,NO,NO)
+  if base.rk==RK_LOCAL:
+   if base.r1>=params: return (NO,NO,NO)
+  elif base.rk!=RK_FIELD||safety_ptr_literal.copy_root(sm,dst)>=params||!_holder(sm,base.ty): return (NO,NO,NO)
+  if a.kind==EK_IDENT&&!_holder(sm,base.ty): return (NO,NO,NO)
+ inner,value,_=store(sm,cid,sc,guarded,leaf=true)
+ if inner==NO||!global_address(sm,value): return (NO,NO,NO)
+ path=pointer_path(sm,sm.ctx.stmts[inner].a);root=sm.einfo[path.base]
+ if root.rk!=RK_LOCAL||root.r1!=pi||root.ty!=ty||path.off==safety_pointee.ANY: return (NO,NO,NO)
+ (inner,value,dst)
+
+_holder(sm *Sema,ty uint) bool:
+ ty!=NO&&sm.is_ptr(ty)&&(sm.tys[sm.tys[ty].a].kind in K_STRUCT,K_ARRAY)
+
+// One direct call forwarding each pointer once. A permutation of two slots is a single bit.
+_resolve(sm *Sema,fid uint) (uint,uint,uint):
+ ctx=sm.ctx;flip=0;checkpoint=NO
+ for step in 1..=sm.fns.len:
+  if fid==checkpoint: break
+  if (step&(step-1))==0: checkpoint=fid
+  f=&sm.fns[fid]
+  if f.recv!=NO||f.fallible||f.has_trust||f.has_arena_trust: break
+  if f.req_n!=0||f.ens_n!=0||f.body_n==0||f.par_n==0||f.par_n>2: break
+  if f.ret!=T_VOID&&(f.ret==NO||!(sm.tys[f.ret].kind in K_INT,K_BOOL,K_FLOAT)): break
+  first=f.body_s;size=f.body_n
+  base_slot=f.par_s;slots=f.par_n
+  ret=f.ret;holder=false
+  for i..slots:
+   if _holder(sm,sm.fparams[base_slot+i].ty): holder=true
+  if !holder: break
+  for j..size:
+   if _receiver(sm,ctx.ids[first+j])!=NO: return (fid,j,flip)
+  if size!=1: break
+  call=safety_util.getter_result(sm,fid)
+  if call==NO: break
+  e=ctx.exprs[call]
+  if e.kind!=EK_CALL||e.ival!=slots||sm.einfo[e.a].rk!=RK_FN: break
+  callee=sm.einfo[e.a].r1;g=&sm.fns[callee];inner_slot=g.par_s
+  if g.par_n!=slots||g.ret!=ret: break
+  swap=NO
+  for i..e.ival:
+   arg=ctx.cargs[e.d+i];a=sm.einfo[arg.val];pi=safety_util.arg_to_param(sm,call,i)
+   if arg.is_def||ctx.exprs[arg.val].kind!=EK_IDENT||a.rk!=RK_LOCAL||a.r1>=slots||pi>=slots: return (NO,NO,0)
+   if a.ty==NO||!sm.is_ptr(a.ty)||a.ty!=sm.fparams[base_slot+a.r1].ty||a.ty!=sm.fparams[inner_slot+pi].ty: return (NO,NO,0)
+   if i==0: swap=pi^a.r1
+   elif (pi^a.r1)!=swap: return (NO,NO,0)
+  flip=flip^swap;fid=callee
+ (NO,NO,0)
+
+_receiver(sm *Sema,sid uint) uint:
+ s=sm.ctx.stmts[sid]
+ if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return NO
+ op=sm.ctx.exprs[s.a]
+ if op.kind!=EK_CALL||op.ival!=0: return NO
+ ci=sm.einfo[op.a]
+ if ci.rk!=RK_METHOD||ci.r2!=0||sm.fns[ci.r1].par_n!=0: return NO
+ if sm.fns[ci.r1].name!="close": return NO
+ recv=sm.ctx.exprs[op.a].a;ei=sm.einfo[recv]
+ if ei.rk!=RK_FIELD||ei.ty==NO||!sm.is_ptr(ei.ty): return NO
+ recv
+
+_arg(sc *SCtx,st *State,id,pi,ty uint,offset ?*uint=none) uint:
+ sm=sc.sm;call=sm.ctx.exprs[id]
+ for i..call.ival:
+  if safety_util.arg_to_param(sm,id,i)!=pi: continue
+  a=sm.ctx.cargs[call.d+i].val;arg=sm.ctx.exprs[a]
+  if sm.einfo[a].ty!=ty: return NO
+  if arg.kind==EK_ADDROF:
+   if sm.einfo[arg.a].rk==RK_LOCAL: return sm.einfo[arg.a].r1
+   if dst=offset:
+    path=pointer_path(sm,arg.a);root=sm.einfo[path.base]
+    if root.rk==RK_LOCAL&&root.ty!=NO&&!sm.is_ptr(root.ty)&&path.off!=safety_pointee.ANY:
+     *dst=path.off
+     return root.r1
+   return NO
+  path=pointer_path(sm,a);root=sm.einfo[path.base]
+  if root.rk!=RK_LOCAL: return NO
+  direct=sm.einfo[a].rk==RK_LOCAL
+  if !direct&&(sm.einfo[a].rk!=RK_FIELD||root.ty==NO||sm.is_ptr(root.ty)): return NO
+  field=if direct: PTR_ADDRESS else: path.off
+  if field==safety_pointee.ANY: return NO
+  v=NO
+  for p in st.pointers:
+   if p.src!=root.r1: continue
+   if direct&&p.field<PTR_ADDRESS||!direct&&!safety_ptr_view.matches_slot(p.field,field): continue
+   if v!=NO||p.field!=field||p.via.pid!=0||p.via.off!=0||p.via.partial: return NO
+   v=p.own
+  if v<sc.var_ty.len&&sc.var_ty[v]==sm.tys[ty].a+1: return v
+ NO
+
+// Recognize a direct store to the same field, independent of argument order.
+_replacement(sc *SCtx,st *State,id,sid,ptr,pi,off,flip uint) uint:
+ sm=sc.sm;s=sm.ctx.stmts[sid]
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET||sm.einfo[s.a].rk!=RK_FIELD: return NO
+ pos=pointer_path(sm,s.a);base=sm.einfo[pos.base];rhs=sm.einfo[s.c]
+ if base.rk!=RK_LOCAL||base.r1!=pi||pos.off!=off||sm.einfo[s.a].ty!=ptr: return NO
+ if rhs.rk!=RK_LOCAL||rhs.r1!=1-pi||rhs.ty!=ptr: return NO
+ _arg(sc,st,id,rhs.r1^flip,ptr)
+
+// Subsequent observations can read the stored pointer but cannot change the caller's field.
+_observes(sc *SCtx,start,n,depth uint) bool:
+ if depth>=8: return false
+ sm=sc.sm;ctx=sm.ctx
+ for i..n:
+  sid=ctx.ids[start+i]
+  if scalar_read(sm,sid,sc)||safety_ptr_literal.scalar_global(sm,sid,sc): continue
+  st=ctx.stmts[sid]
+  if st.kind==SK_IF:
+   cond=ctx.ifs[st.a]
+   if cond.has_bind||cond.el_n>0||!safety_expr.is_pure_ret_expr(sc,cond.cond,0): return false
+   if !_observes(sc,cond.th_s,cond.th_n,depth+1)||!_observes(sc,cond.eb_s,cond.eb_n,depth+1): return false
+  elif st.kind==SK_EXPR&&safety_ptr_literal.scalar_call(sc,st.a): continue
+  elif (st.kind in SK_RETURN,SK_EXPR)&&depth==0&&i+1==n:
+   return safety_expr.is_pure_ret_expr(sc,st.a,0)
+  else: return false
+ true
+
+// A field close may set the enclosing parameter's pointer bit. A whole-owner close stays generic.
+_projected(sc *SCtx,fid,pi uint) bool:
+ !sc.sum.closes_slot(fid,pi+1)||(!sc.sum.must_closes_slot(fid,pi+1)&&(sc.sum.closes_ptr[fid]&(2<<pi))!=0)
+
+// A receiver may be an inline record. Ordinary output arguments are pointers.
+_places(sc *SCtx,st *State,arg uint,out *Vec<PtrPath>) bool uses alloc:
+ sm=sc.sm;ty=sm.einfo[arg].ty
+ if ty==NO: return false
+ if !sm.is_ptr(ty):
+  use places=pointer_places(sc,st,arg)
+  for p in places: out.push(p)
+  return out.len!=0
+ complete=collect_inputs(sc,st,arg,NO,PTR_ADDRESS,out)
+ _unpack(out)&&complete
+
+_unpack(out *Vec<PtrPath>) bool:
+ for i..out.len:
+  if out[i].off<PTR_ADDRESS: return false
+  out[i].off-=PTR_ADDRESS
+ out.len!=0
+
+// Start a new allocation at each pointer-valued projection.
+pkg targets(sc *SCtx,st *State,id,dst uint,out *Vec<PtrPath>,relay bool=false) bool uses alloc:
+ sm=sc.sm;path=pointer_path(sm,dst)
+ base=sm.einfo[path.base];call=sm.ctx.exprs[id]
+ if base.ty==NO: return false
+ // A relay passing a pointer field writes to its pointee, even in a record passed by value.
+ if relay&&sm.ctx.exprs[dst].kind==EK_IF:
+  use refs=vec.new<PtrPath>()
+  if !collect_inputs(sc,st,dst,id,PTR_ADDRESS,&refs)||!safety_ptr_return.resolve(sc,st,&refs,out)||!_unpack(out): return false
+ elif relay&&sm.einfo[dst].rk==RK_FIELD&&sm.is_ptr(sm.einfo[dst].ty):
+  if !safety_ptr_return.getter(sc,st,id,dst,PTR_ADDRESS,out)||!_unpack(out): return false
+  path.off=0
+ elif base.rk==RK_LOCAL&&sm.is_ptr(base.ty):
+  arg=NO
+  for i..call.ival:
+   if safety_util.arg_to_param(sm,id,i)==base.r1 {arg=sm.ctx.cargs[call.d+i].val;break}
+  if arg==NO||!_places(sc,st,arg,out): return false
+ elif base.rk==RK_SELF||(base.rk==RK_SELF_FIELD&&(dst==path.base||!sm.is_ptr(base.ty))):
+  ce=sm.einfo[call.a]
+  if ce.rk!=RK_METHOD||ce.r2!=0||!_places(sc,st,sm.ctx.exprs[call.a].a,out): return false
+  if base.rk==RK_SELF_FIELD:
+   delta=sc.sm.sfields[sc.sm.structs[base.r1].f_s+base.r2].off
+   for i..out.len: out[i].off=slot_offset(out[i].off,delta)
+ elif (base.rk in RK_FIELD,RK_SELF_FIELD)&&sm.is_ptr(base.ty):
+  if !safety_ptr_return.getter(sc,st,id,path.base,PTR_ADDRESS,out)||!_unpack(out): return false
+ else: return false
+ for p in *out: if p.via.partial: return false
+ if path.off==safety_pointee.ANY: safety_ptr_view.spread(sc.sm,dst,path.base,st.pointers.len,out)
+ else: for i..out.len: out[i].off=slot_offset(out[i].off,path.off)
+ out.len!=0
+
+// A pointer field assignment changes the slot and keeps its old pointee alive.
+// Require a known writer and either a global address or a copy within the same record.
+pkg invalidate_slot(sc *SCtx,st *State,id,fid,pi,arg uint) bool uses alloc mem io:
+ sm=sc.sm
+ if sm.fns[fid].ret!=T_VOID||sm.fns[fid].fallible||sm.einfo[sm.ctx.exprs[id].a].rk!=RK_FN: return false
+ if sc.idx_own.len!=0||sc.iter_own.len!=0||sc.match_own.len!=0||sc.splits.string_input: return false
+ if st.arena.len!=0||st.intra_e.len!=0||st.param_roots!=0: return false
+ n=count(sc.sm,fid,sc);found=false
+ for i..n:
+  sid,src,dst=store(sc.sm,fid,sc,n=n,index=i)
+  if sid==NO: return false
+  if safety_ptr_literal.copy_root(sc.sm,dst)!=pi: continue
+  if !_invalidate(sc,st,id,fid,pi,arg,sid,src,dst): return false
+  found=true
+ found
+
+_invalidate(sc *SCtx,st *State,id,fid,pi,arg,sid,src,dst uint) bool uses alloc mem io:
+ sm=sc.sm;call=sm.ctx.exprs[id]
+ if !global_address(sm,src)||sm.einfo[sm.ctx.exprs[src].a].rk!=RK_GLOBAL:
+  if safety_ptr_literal.field_copy(sm,fid,dst,src)!=pi: return false
+ lhs=sm.ctx.stmts[sid].a
+ if sm.einfo[lhs].rk!=RK_FIELD||safety_ptr_literal.copy_root(sm,lhs)==NO: return false
+ ty=sm.fparams[sm.fns[fid].par_s+pi].ty
+ // An address of an inline field in a record copy never leaves this call.
+ if !sm.is_ptr(ty)&&!sm.is_ptr(sm.einfo[dst].ty):
+  path=pointer_path(sm,dst)
+  if sm.einfo[path.base].rk==RK_LOCAL: return true
+ writer=sm.einfo[arg]
+ if writer.rk!=RK_LOCAL&&sm.ctx.exprs[arg].kind!=EK_STRUCT: return false
+ use places=vec.new<PtrPath>()
+ if !targets(sc,st,id,dst,&places,dst!=lhs)||places.len!=1: return false
+ p=places[0]
+ if p.off==safety_pointee.ANY||p.base>=sc.var_ty.len||p.via.partial: return false
+ skip=if writer.rk==RK_LOCAL: writer.r1 else: NO
+ invalidate_owner(sc,st,p.base,skip,id|(1<<30),call.file,call.line,call.col)
+ true
+
+// A summarized store has no precise destination until the setter transfer succeeds.
+_mark(sc *SCtx,st *State,arg,ty uint,by_value bool=false) uses alloc:
+ use places=vec.new<PtrPath>()
+ // Only pointers in a value argument reach the caller's storage.
+ if by_value: _=collect_inputs(sc,st,arg,NO,0,&places)
+ else: _=_places(sc,st,arg,&places)
+ sm=sc.sm;use follow=vec.new<uint>()
+ for place in places:
+  target=if by_value: safety_ptr_return.pointee_at(sm,ty,place.off) else: ty
+  start=if by_value: place.via.off else: place.off
+  _mark_fields(sm,st,place.base,start,target,&follow)
+ // A store through a nested pointer may reach a different local. Visit each edge once.
+ i=0
+ while i<follow.len:
+  p=st.pointers[follow[i]];i++
+  target=NO
+  if p.src<sc.var_ty.len&&sc.var_ty[p.src]!=0:
+   target=safety_ptr_return.pointee_at(sm,sc.var_ty[p.src]-1,p.field)
+  _mark_fields(sm,st,p.own,p.via.off,target,&follow)
+
+_mark_fields(sm *Sema,st *State,base,start,ty uint,follow *Vec<uint>) uses alloc:
+ end=if ty==NO: NO else: start+sm.ty_size(ty)
+ for j..st.pointers.len:
+  p=st.pointers[j]
+  if p.src!=base||p.field>=PTR_ADDRESS: continue
+  if start==safety_pointee.ANY||p.field==safety_pointee.ANY||start<=p.field<end:
+   st.pointers[j].via.partial=true
+   if !safety_glob.is_global_owner(p.own): safety_util.push_u_uniq(follow,j)
+
+_unknown_store(sc *SCtx,st *State,id,fid uint,recv uint=NO) uses alloc:
+ // Stores from globals have no parameter source row.
+ globals,_=sc.sum.globals.fn_out_mask(fid)
+ if globals==0&&!sc.sum.stores.has(fid): return
+ writes=safety_flow.writes(sc.sum,fid)
+ sm=sc.sm;f=sm.fns[fid];span=sc.sum.stores.spans[fid]
+ if recv!=NO&&((globals&1)!=0||((writes&1)!=0&&span.n>0&&sc.sum.stores.rows[span.start]!=0)):
+  ty=sm.einfo[recv].ty
+  if ty!=NO: _mark(sc,st,recv,if sm.is_ptr(ty): sm.tys[ty].a else: ty)
+ if ((writes|globals)&~1)==0: return
+ call=sc.sm.ctx.exprs[id]
+ for ai..call.ival:
+  pi=safety_util.arg_to_param(sc.sm,id,ai)
+  if pi>=f.par_n: continue
+  slot=safety_store.slot(pi);bit=1<<slot
+  if (globals&bit)==0&&((writes&bit)==0||slot>=span.n||sc.sum.stores.rows[span.start+slot]==0): continue
+  ty=sc.sm.fparams[f.par_s+pi].ty
+  arg=sc.sm.ctx.cargs[call.d+ai].val
+  if _holder(sc.sm,ty): _mark(sc,st,arg,sc.sm.tys[ty].a)
+  elif ty!=NO&&(sc.sm.tys[ty].kind in K_STRUCT,K_ARRAY): _mark(sc,st,arg,ty,true)
+
+pkg method(sc *SCtx,st *State,id,fid,recv uint) uses alloc:
+ if !safety_borrow.checked_caller(sc): return
+ if apply_setter(sc,st,id,fid)==0: _unknown_store(sc,st,id,fid,recv)
+
+// An invalidated projection already has a diagnostic on the argument's root.
+_reported(sc *SCtx,id,pi uint) bool:
+ if sc.seen_e130.len==0: return false
+ sm=sc.sm;call=sm.ctx.exprs[id]
+ for i..call.ival:
+  if safety_util.arg_to_param(sm,id,i)!=pi: continue
+  arg=sm.ctx.cargs[call.d+i].val
+  root=pointer_path(sm,safety_util.unwrap_addr(sm.ctx,arg)).base
+  return sc.seen_e130.has(root)
+ false
+
+// A uniquely stored pointer in an inline subrecord closes that field. Keep
+// the closed path on its holder so a sibling can still be read independently.
+_close_field(sc *SCtx,st *State,id,pi,owner,v,off,recv uint) bool uses alloc mem:
+ sm=sc.sm;call=sm.ctx.exprs[id]
+ if call.ival!=1||pi!=0||owner>=sc.var_ty.len: return false
+ arg=sm.ctx.exprs[sm.ctx.cargs[call.d].val]
+ if arg.kind!=EK_ADDROF||sm.einfo[arg.a].rk!=RK_FIELD: return false
+ path=pointer_path(sm,arg.a);root=sm.einfo[path.base]
+ if root.rk!=RK_LOCAL||root.r1!=owner||root.ty==NO||sm.is_ptr(root.ty): return false
+ if sc.sum.is_owning_ty(sm,root.ty)||path.off==safety_pointee.ANY: return false
+ for p in st.pointers:
+  if p.src!=owner: continue
+  if p.via.partial||p.field==safety_pointee.ANY||p.own==v&&p.field!=off: return false
+ field=safety_path.project_path(sc,arg.a,path.base,0)
+ if field==0: return false
+ nested=safety_path.project_path(sc,recv,pointer_path(sc.sm,recv).base,field)
+ if nested==0: return false
+ drop_field.mark_id(sc,st,owner,nested-1,SourceLoc{call.file call.line call.col})
+ true
+
+// A handled close and an exact account of the helper's stores are independent.
+_apply(sc *SCtx,st *State,id,fid uint) (uint,bool) uses alloc mem io:
+ sm=sc.sm
+ if sm.fns[fid].par_n>2: return (NO,false)
+ leaf,first,flip=_resolve(sm,fid)
+ if first==NO: return (NO,false)
+ f=sm.fns[leaf];call=sm.ctx.exprs[id]
+ if call.ival!=f.par_n: return (NO,false)
+ fi=call.file;ln=call.line;col=call.col
+ if first>0&&!_observes(sc,f.body_s,first,1):
+  // The close may already target the stored value before caller outputs are merged.
+  if sc.sum.stores.has(fid)||sc.sum.globals.fn_out_mask(fid).0!=0:
+   emit_e123(sc,id,fi,ln,col,"cannot determine the owner after a store before cleanup")
+  return (NO,false)
+ i=first
+ while i<f.body_n:
+  recv=_receiver(sc.sm,sc.sm.ctx.ids[f.body_s+i])
+  if recv==NO:
+   if _observes(sc,f.body_s+i,f.body_n-i,0): return (NO,true)
+   // A depth-one observation also passes at top level, so the failed suffix starts later.
+   start=i
+   while i<f.body_n&&_observes(sc,f.body_s+i,1,1): i++
+   if i!=start: continue
+   emit_e123(sc,id,fi,ln,col,"cannot determine the owner after this cleanup")
+   return (NO,false)
+  if !isolated_ptr_field(sc,recv): return (NO,false)
+  s=sc.sm.ctx.stmts[sc.sm.ctx.ids[f.body_s+i]]
+  cf=sc.sm.einfo[sc.sm.ctx.exprs[s.a].a].r1;ptr=sc.sm.einfo[recv].ty;ty=sc.sm.tys[ptr].a
+  if !sc.sum.must_closes_slot(cf,0)||drop_plan.known_close_fn(sc.sm,ty)!=cf: return (NO,false)
+  path=pointer_path(sc.sm,recv);base=sc.sm.einfo[path.base];pi=base.r1
+  if base.rk!=RK_LOCAL||base.ty==NO||!sc.sm.is_ptr(base.ty)||pi>=f.par_n: return (NO,false)
+  mapped=pi^flip
+  summary=sc.sum.closes_slot(leaf,pi+1)||sc.sum.closes_slot(fid,mapped+1)
+  if summary&&(!_projected(sc,leaf,pi)||!_projected(sc,fid,mapped)||i!=first): return (NO,false)
+  delta=0;owner=_arg(sc,st,id,mapped,base.ty,&delta)
+  if owner==NO: return (NO,false)
+  // The caller may pass the address of an inline record.
+  off=slot_offset(delta,path.off)
+  v=NO;exact=off!=safety_pointee.ANY
+  for p in st.pointers:
+   if p.src!=owner||!safety_ptr_view.matches_slot(p.field,off): continue
+   if v!=NO||p.field!=off||p.via.partial||p.via.pid!=0||p.via.off!=0: exact=false
+   if p.own!=NO: v=p.own
+  if v==NO:
+   // A merged dependency can survive an opaque pointer-producing call.
+   for e in st.borrows:
+    if e.src==owner:
+     emit_e123(sc,id,fi,ln,col,"cannot determine the owner of this pointer field")
+     return (NO,false)
+   i++;continue
+  if !exact:
+   if _reported(sc,id,mapped): return (mapped,false)
+   emit_e123(sc,id,fi,ln,col,"ambiguous cleanup target, close each owner in its own branch")
+   return (mapped,false)
+  if !safety_glob.is_global_owner(v):
+   if v>=sc.var_ty.len||sc.var_ty[v]!=ty+1: return (NO,false)
+   if safety_defer.check_cleanup_borrow(sc,st,v,ty,id,fi,ln,col): return (NO,false)
+  i++;q=NO
+  if f.par_n==2&&i<f.body_n&&s.kind==SK_EXPR:
+   q=_replacement(sc,st,id,sc.sm.ctx.ids[f.body_s+i],ptr,pi,path.off,flip)
+   if q!=NO: i++
+  if summary&&i!=f.body_n: return (NO,false)
+  skip=NO
+  if q!=NO:
+   if q==v:
+    emit_e123(sc,id,fi,ln,col,"cannot replace a closed pointer with the same owner")
+    return (NO,false)
+   prev=if first+2==i&&_observes(sc,f.body_s+i,f.body_n-i,0): mapped else: NO
+   if safety_ptr_literal.sole_slot(sc,id,owner,v,off,prev): skip=owner
+  elif _close_field(sc,st,id,mapped,owner,v,off,recv): skip=owner
+  safety.close_vid(sc,id,v,"",fi,ln,col,st,"close",id|(1<<30),skip)
+  if q!=NO:
+   if skip==owner: state_clear_edges(&st.borrows,owner,v)
+   state_add_borrow(st,owner,q)
+   use input=vec.new<PtrPath>()
+   input.push(PtrPath{q 0 Projection{}})
+   store_ptrs(st,PtrPath{owner off Projection{}},sc.sm.ty_size(ptr),&input,true)
+  if summary: return (mapped,true)
+  if i==f.body_n||s.kind==SK_RETURN: return (NO,true)
+ (NO,false)
+
+pkg transfer(sc *SCtx,st *State,id,fid,n uint,need bool,globals uint,setter bool,exact *bool) (uint,uint) uses alloc mem io:
+ written=if setter: apply_setter(sc,st,id,fid) else: 0
+ if written!=0:
+  if written>1&&n>1: *exact=safety_ptr_literal.projected_outputs(sc,id,fid,written)
+  return (NO,if sc.sm.fns[fid].par_n>=64: safety_ptr_literal.wide_copy(sc,fid) else: NO)
+ if globals!=0&&safety_ptr_literal.scalar_store(sc.sm,fid,sc):
+  *exact=true
+  return (NO,NO)
+ if st.pointers.len==0||n>2&&!need&&globals==0||!safety_borrow.checked_caller(sc): return (NO,NO)
+ closed,complete=_apply(sc,st,id,fid)
+ if !complete&&(need||globals!=0): _unknown_store(sc,st,id,fid)
+ (closed,NO)
