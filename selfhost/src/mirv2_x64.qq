@@ -6,7 +6,7 @@ import mir2/types: BOOL,U8
 import mir2/storage: Storage
 import mir2/signatures: Signatures
 import mir_bridge: Body
-import x64_asm: Fix,FX_FN,FX_TRAP,R10
+import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP,R10
 import mir/mir_ir: BOUNDS
 import mir/mir_flow
 import verify_x64_decode: XK_MUL,XK_XMM_LOAD,XK_XMM_STORE,XK_JMP
@@ -58,16 +58,18 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
   if fixes.len>1: return none
  else:
   view=mirv2_x64_scan.argument(&c.table,fid) else: return none
+ literal=!positions&&view==0&&fixes.len!=0&&fixes[0].kind==FX_RO
  if view==NO:
   if !_direct(text,c.pos[fid],fixes): return none
- else:
+ elif !literal:
   for f in fixes:
    if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
  use raw=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none
- if view==0&&fixes.len==0&&(raw.result in BOOL,U8):
-  return mirv2_x64_text.emit(&raw,&c.table,fid,text)
+ if literal||view==0&&fixes.len==0&&(raw.result in BOOL,U8):
+  if fid>=c.pos.len: return none
+  return mirv2_x64_text.emit(&raw,&c.table,fid,c.pos[fid],text,fixes)
  if view==NO&&raw.calls.len!=fixes.len: return none
  if !positions&&view!=NO&&raw.blocks.len==1:
   if b=mirv2_x64_pack.select(&raw,&c.table,fid,view,text,fixes): return b

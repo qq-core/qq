@@ -41,4 +41,109 @@ main() uses io:
 main() uses io:
  f fn(str) bool=member
  print_u(f(arg(1)) as uint)
+"#,1)
+ _=_layout(r#"member(s str) bool: s in ("Q","0123456789abcdef","abcdef0123456789")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
+"#,1)
+ _=_layout(r#"member(s str) bool: s in ("Q","0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefX")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
 "#,0)
+
+_long(first,last str) uint uses alloc mem io:
+ use src=str.buf_new()
+ src.push(r#"code(s str) byte:
+ if s=="abcdefghI\0K\xffMNO": return "#)
+ src.push(first)
+ src.push(r#"
+ if s in ("abcdefghI\0K\xffMNP","abcdefghI\0K\xffMNQ","XYcdefghI\0K\xffMNO"): return 127
+ if "abcdefghI\0K\xffMNO"==s: return "#)
+ src.push(last)
+ src.push(r"
+ 42
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+")
+ _layout(src.as_str(),1)
+
+test "MirV2 compares the whole suffix after a shared prefix and keeps the first result":
+ a=_long("9","17")
+ assert(a==_long("9","18"))
+ assert(a!=_long("10","17"))
+
+test "MirV2 checks a literal call against the full word plan before dropping either fixup":
+ _=_layout(r#"code(s str) byte:
+ if s=="abcdefgh12345678X": return 7
+ if s in ("","Q","abcdefgh12345678Y"): return 9
+ 17
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+"#,1)
+
+_ordered(middle str) uint uses alloc mem io:
+ use src=str.buf_new()
+ src.push(r#"code(s str) byte:
+ if s=="abcdefgh1": return 12
+"#)
+ src.push(middle)
+ src.push(r#" if s=="abcdefgh1": return 99
+ 37
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+"#)
+ _layout(src.as_str(),1)
+
+test "MirV2 shares a repeated prefix across unrelated keys after resolving duplicates":
+ a=_ordered(r#" if s=="123456781": return 23
+ if s=="abcdefgh2": return 34
+"#)
+ b=_ordered(r#" if s=="abcdefgh2": return 34
+ if s=="123456781": return 23
+"#)
+ assert(a==b)
+
+test "MirV2 declines a partial, overlapping or unrelated sequence of equality fixups":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="calls.qq" src=r#"member(s str) bool:
+ s in ("","Q","0123456789abcdefX","0123456789abcdefY")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
+"#})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ fid=ast.NO
+ for i,f in sm.fns:
+  if f.name=="member": fid=i
+ assert(fid!=ast.NO)
+ use starts=vec.filled<uint>(sm.fns.len,32)
+ use ends=vec.filled<uint>(sm.fns.len,352)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use c=mirv2_x64.declare(&sm,starts[..],ends[..],pos[..],pos[..])
+ for variant..13:
+  use a=x64_asm.Asm{}
+  for i..320: a.u8(0x90)
+  for i..2:
+   off=a.lea_rip(if variant==1: x64_asm.RSI else: x64_asm.RDX)
+   a.mov_ri64(x64_asm.RCX,if variant==2: 16 elif variant==12: 273 else: 17)
+   if variant==3: a.u8(0x90)
+   at=a.call_rel32()
+   a.add_fix(if variant==4: x64_asm.FX_FN else: x64_asm.FX_RO,32+off,17*i)
+   a.add_fix(x64_asm.FX_RT,32+at,if variant==5: x64_asm.RT_PRINT_U else: x64_asm.RT_STR_EQ)
+  if variant==6: a.fixes[3].off++
+  if variant==7:
+   a.fixes[2]=a.fixes[0]
+   a.fixes[3]=a.fixes[1]
+  if variant==8: a.fixes[0].off=1
+  if variant==9: a.fixes[0].off=0xffffffffffffffff
+  end=if variant==10: a.code.len-1 else: a.code.len
+  count=if variant==11: 3 else: 4
+  use out=mirv2_x64.select(&sm,&c,fid,a.code.as_str()[..end],a.fixes[..count]) else:
+   assert(variant!=0)
+   continue
+  assert(variant==0&&out.fixes.len==0)

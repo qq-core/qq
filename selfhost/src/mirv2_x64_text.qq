@@ -1,4 +1,4 @@
-/// Share a checked string length and one packed word across short keys.
+/// Share checked lengths and common words across string keys.
 import mir2/ir
 import mir2/signatures: Signatures
 import mir2/mir2_text
@@ -7,14 +7,14 @@ import x64_asm.*
 
 // The length branch dominates both loads. Seven bytes need two
 // overlapping words. Their common byte occupies the same bits.
-_load(a *Asm,n uint) uses alloc:
+_load(a *Asm,start,n uint) uses alloc:
  width=1<<(63-clz(n))
- a.load(RAX,RDI,0,width)
+ a.load(RAX,RDI,start as int,width)
  if width==n: return
  rest=n-width
  tail=if rest==3: 4 else: rest
  off=n-tail
- a.load(RDX,RDI,off as int,tail)
+ a.load(RDX,RDI,(start+off) as int,tail)
  a.shl_i(RDX,off*8)
  a.or_(RAX,RDX)
 
@@ -25,11 +25,62 @@ _compare(a *Asm,bits uint) uses alloc:
   a.mov_ri64(RDX,bits)
   a.cmp(RAX,RDX)
 
+// The length test guards the whole group. Each descent proves one more
+// common word, so only a complete key can branch to its result.
+_group(a *Asm,d *mir2_text.Dispatch,first,end,j uint,hits []uint) uses alloc:
+ off=j*8
+ left=d.keys[first].size-off
+ if left<=8:
+  _load(a,off,left)
+  for i in first..end:
+   _compare(a,d.word(i,j))
+   hits[i]=a.jcc_rel32(CC_E)
+  return
+ i=first
+ while i<end:
+  bits=d.word(i,j)
+  last=i+1
+  // The plan already removed duplicate keys. Gather equal words
+  // before assigning any branches in this range.
+  for k in i+1..end:
+   if d.word(k,j)==bits:
+    if k!=last: d.keys.swap(k,last)
+    last++
+  a.load(RAX,RDI,off as int,8)
+  _compare(a,bits)
+  skip=a.jcc_rel32(CC_NE)
+  _group(a,d,i,last,j+1,hits)
+  a.patch_here(skip)
+  i=last
+
+// A direct long literal comparison loads a read-only address into RDX,
+// its size into ECX and calls string equality. Only a complete, ordered
+// sequence of these pairs can disappear with a checked dispatch.
+_calls(d const *mir2_text.Dispatch,start uint,text str,fixes const []Fix) bool:
+ if fixes.len&1!=0: return false
+ end=0
+ for i in 0..fixes.len/2:
+  ro=fixes[i*2]
+  call=fixes[i*2+1]
+  if ro.kind!=FX_RO||call.kind!=FX_RT||call.a!=RT_STR_EQ: return false
+  if ro.off<start||call.off<ro.off||call.off-ro.off!=10: return false
+  at=ro.off-start
+  if at<3||at-3<end||at>text.len||text.len-at<14: return false
+  if text[at-3..at]!="\x48\x8d\x15"||text[at+4]!=0xb9||text[at+6..at+10]!="\0\0\0\xe8": return false
+  found=false
+  for k in d.keys:
+   if k.size>0&&k.size==text[at+5] as uint:
+    found=true
+    break
+  if !found: return false
+  end=at+14
+ true
+
 // The plan groups equal lengths and retains the first result for each
 // distinct key. Branches with the same result share a single return.
-pkg emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
+pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc:
  use plan=mir2_text.plan(m,t,fid) else: return none
- if plan.keys.len<2||plan.keys.len>24: return none
+ if plan.keys.len<2||plan.keys.len>24||!_calls(&plan,start,text,fixes): return none
  use a=Asm{}
  a.begin_fl()
  a.load(RCX,RDI,8,8)
@@ -38,18 +89,16 @@ pkg emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc
  i=0
  while i<plan.keys.len:
   size=plan.keys[i].size
-  if size>8: return none
+  if size>ir.VIEW_WORD_MAX: return none
   a.cmp_i(RCX,size as int)
   if size==0:
    hits[i]=a.jcc_rel32(CC_E)
    i++
    continue
   next=a.jcc_rel32(CC_NE)
-  _load(&a,size)
-  while i<plan.keys.len&&plan.keys[i].size==size:
-   _compare(&a,plan.keys[i].bits)
-   hits[i]=a.jcc_rel32(CC_E)
-   i++
+  first=i
+  while i<plan.keys.len&&plan.keys[i].size==size: i++
+  _group(&a,&plan,first,i,0,hits[..])
   a.patch_here(next)
  for j in 0..plan.keys.len+1:
   if j>0&&hits[j-1]==0: continue
