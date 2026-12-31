@@ -88,6 +88,51 @@ class Trial:
             self.compare()
             require(stale.read_bytes() == current[stale], "a mismatched checked row was accepted")
 
+    def call_cleanup(self):
+        def edits(prefix, initial, *steps):
+            change(self.core, prefix + initial + "\n")
+            self.compare()
+            for body, reuse in steps:
+                graph, = self.records("graph")
+                os.utime(graph, ns=(0, 0))
+                change(self.core, prefix + body + "\n")
+                self.compare()
+                kept = self.records("graph") == {graph: 0}
+                require(kept == reuse, f"expected reuse={reuse} after editing the body to {body}")
+
+        # Keep local edits cheap, then add and remove a call through a parameter.
+        edits("value() uint: 19\napply(f fn(uint) uint,x uint) uint: ", "x+1",
+              ("x+2", True), ("f(x)", False), ("f(x+1)", True), ("x+3", False))
+        # An implicit close changes the globals visible to unchanged callers.
+        edits("mut hits uint=0\nstruct Counter: n uint\nCounter.close() uses state: hits+=n\n"
+              "make() Counter: Counter{7}\nvalue() uint: 19\nrun() uses state:\n ", "_=hits",
+              ("_=hits+1", True), ("_=make()", False), ("_=hits+2", False), ("_=hits+3", True))
+        # An unrelated stateful close must not rule out cleanup with no global writes.
+        edits("mut hits uint=0\nstruct Counter: n uint\nCounter.close() uses state: hits+=n\n"
+              "struct Local: n uint\nLocal.close(): _=n\nmake() Local: Local{7}\n"
+              "value() uint: 19\nrun() uses state:\n _=hits\n ", "_=1",
+              ("_=make()", True), ("_=make().n", True), ("_=2", True))
+        # Removing the last write must also clear the mask carried by a recursive call.
+        edits("mut hits uint=0\nvalue() uint: 19\nrun(n uint) uint uses state:\n"
+              " if n>0: _=run(n-1)\n ", "hits+=1\n 1",
+              ("hits+=2\n 1", True), ("_=hits\n 1", False), ("_=hits+1\n 1", True))
+
+    def cleanup_caller(self):
+        from query_client import session
+
+        # The caller keeps a slice across run. Only the new implicit close changes G.
+        source = ("import std/vec\nmut G=vec.new<uint>()\nstruct Counter: n uint\n"
+                  "Counter.close() uses state: G.clear()\nmake() Counter: Counter{7}\n"
+                  "run() uint uses state:\n _=EXPR\n 1\n"
+                  "value() uint uses alloc state:\n G.push(42)\n s=G[..]\n _=run()\n s[0]\n")
+        change(self.main, "import core\nmain() uint uses alloc state: core.value()\n")
+        with session(self.qq, self.root, self.main.name, raw=True) as query:
+            for expr, status in (("G.len", 0), ("make()", 1), ("G.len+1", 0), ("make().n", 1), ("G.len", 0)):
+                change(self.core, source.replace("EXPR", expr))
+                result = self.compare(status)
+                live = query("c")
+                require(live == result[1] and (b"E130" in live) == bool(status), (expr, live, result))
+
     def overlays(self):
         pristine = self.compare()
         graph, rows = self.records("graph"), self.records("qmi")
@@ -487,8 +532,9 @@ def main():
             check_without_running_image(Trial(Path(tmp).resolve(), args.qq.resolve()))
         print("PASS fresh checks without a running compiler image handle", flush=True)
         return
-    for group in ("overlays", "guard_form", "self_store", "sdk_record_source", "damage", "interfaces", "cycles_and_types",
-                  "resolution", "diagnostics", "compiler_image", "source_labels",
+    for group in ("overlays", "call_cleanup", "guard_form", "self_store", "sdk_record_source", "damage",
+                  "cleanup_caller", "interfaces", "cycles_and_types", "resolution", "diagnostics",
+                  "compiler_image", "source_labels",
                   "copied_defaults", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:
             getattr(Trial(Path(tmp).resolve(), args.qq.resolve()), group)()

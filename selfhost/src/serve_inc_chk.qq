@@ -29,7 +29,7 @@ struct FnUndo: fid uint, old FnInfo
 struct _OldFn:
  ret, err_s, err_n, inf_eff, type_eff uint
  closure_forbid, closure_called half
- settled_void, fallible, has_trust, has_arena_trust, sole_write, calls_extern bool
+ settled_void,fallible,has_trust,has_arena_trust,sole_write,calls_extern,has_ind_call bool
 struct DropFnUndo: fid uint, has byte, loc_s, loc_n, flag_s, flag_n, cf_s, cf_n uint
 
 struct DropUndo:
@@ -202,13 +202,23 @@ _check_fn_sum(sm *Sema, sum *safety_sum.SafetySum, any_m *Vec<uint>, indirect_cl
   ms = if safety_cursor.scalar(sm, sum, fid): safety_sum.SCALAR_WRITE else: 1
  if ms != sum.mut_self[fid]: return false
  se = (if safety_view.fn_exports_self(sm, sum, fid): 1 else: 0) as byte
- if fid < sum.self_export.len && se != sum.self_export[fid]: return false
- if sm.globals.len > 0:
-  use gloc = vec.with_cap<uint>(32)
-  mg, rg, od, og = safety_glob.eval_one(sm, sum, &sum.globals, fid, esc, &gloc)
-  dm0, gm0 = sum.globals.fn_out_mask(fid)
-  if mg != sum.globals.fn_mut_mask(fid) || rg != sum.globals.fn_ret_mask(fid) || od != dm0 || og != gm0: return false
- true
+ fid>=sum.self_export.len||se==sum.self_export[fid]
+
+// An implicit close can change the globals seen by unchanged callers.
+// Compare against the cleanup edges resolved for the edited body.
+_same_globals(sm *Sema,sum const *safety_sum.SafetySum,fid uint,called bool) bool uses alloc mem:
+ if sm.globals.len==0: return true
+ use gloc=vec.with_cap<uint>(32)
+ esc=safety_flow.is_esc_ret(sm,fid)
+ mg,rg,od,og=safety_glob.eval_one(sm,sum,&sum.globals,fid,esc,&gloc)
+ dm,gm=sum.globals.fn_out_mask(fid)
+ if mg!=sum.globals.fn_mut_mask(fid)||rg!=sum.globals.fn_ret_mask(fid)||od!=dm||og!=gm: return false
+ if !called||(mg|rg|od|og)==0: return true
+ // A cycle can keep a former write alive after its last source disappears.
+ // Require the edited body to establish the same facts without callee summaries.
+ use empty=safety_glob.glob_sum_new()
+ m,r,d,g=safety_glob.eval_one(sm,sum,&empty,fid,esc,&gloc)
+ m==mg&&r==rg&&d==od&&g==og
 
 _local_prop_eff(fc *chk.FnCtx, fids const *Vec<uint>):
  // Converge effects across the changed subset using baseline callee effects.
@@ -237,10 +247,9 @@ _has_new_fstr(ctx const *Ctx, from uint) bool:
  for i in from..ctx.exprs.len: if ctx.exprs[i].kind == EK_FSTR: return true
  false
 
-_recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_OldFn>, old_rf const *Vec<uint>, old_vu, called const *Vec<byte>, fids const *Vec<uint>, tmp_du *DropUndo) bool uses alloc mem io:
- if sm.drops.call_views.len!=0: return false
+_recheck_body(fc chk.FnCtx,base *chk.Baseline,mk SemaMark,old_fns const *Vec<_OldFn>,
+ old_rf const *Vec<uint>,old_vu,called const *Vec<byte>,fids const *Vec<uint>,tmp_du *DropUndo) bool uses alloc mem io:
  // 3. Silent fixpoint typecheck pass (records local eff_edges for fids).
- fc = chk.FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<chk.ScopeVar>(32) inf_ret=T_VOID ret_lid=NO edge_seen=map.u64_new() warn_leaks=true indirect_close=base.indirect_close}
  old_sil = fc.sm.ctx.silent; fc.old_sil = true; fc.sm.ctx.silent = true; fc.in_fp = true
  use saw_diag = vec.zeros<byte>(fids.len)
  conv = false
@@ -263,7 +272,8 @@ _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_Old
   fid = fids[i]; f = fc.sm.fns[fid]; old = old_fns[i]
   if f.ret != old.ret || f.settled_void != old.settled_void || !_same_errs(fc.sm, f, old): return false
   if f.has_trust != old.has_trust || f.has_arena_trust != old.has_arena_trust || f.sole_write != old.sole_write: return false
-  if f.calls_extern != old.calls_extern || f.closure_forbid != old.closure_forbid || f.closure_called != old.closure_called: return false
+  if f.calls_extern!=old.calls_extern||f.has_ind_call!=old.has_ind_call: return false
+  if f.closure_forbid!=old.closure_forbid||f.closure_called!=old.closure_called: return false
   if called[i] != 0 && (safety_cursor.return_field(fc.sm, fid) != old_rf[i] || _callee_body_inspected(fc.sm, &base.sum, fid)): return false
   if !_check_fn_sum(fc.sm, &base.sum, &base.any_m, base.indirect_close, fid): return false
  // 6. Temporarily splice new eff_edges onto base.eff_head/eff_edges for view_unsafe & safety_one.
@@ -330,18 +340,22 @@ _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_Old
    for j..cn:
     cf = fc.sm.drops.fn_cfs[cs + j]
     if cf < base.sum.closes_ptr.len && (base.sum.closes_ptr[cf] & 1) != 0 { ok_fin = false; break }
- if ok_fin:
-  fc.in_fp = false
-  _local_prop_eff(&fc, fids)
-  for i..fids.len:
-   fid = fids[i]; f = fc.sm.fns[fid]; old = old_fns[i]
-   if f.inf_eff != old.inf_eff || f.type_eff != old.type_eff { ok_fin = false; break }
- if ok_fin:
-  for fid in *fids: chk.report_miss_eff(&fc, fid)
- ok_fin
+ if !ok_fin: return false
+ fc.in_fp=false
+ _local_prop_eff(&fc,fids)
+ for i..fids.len:
+  fid=fids[i]
+  f=&fc.sm.fns[fid]
+  old=old_fns[i]
+  if f.inf_eff!=old.inf_eff||f.type_eff!=old.type_eff: return false
+  incoming=called[i]!=0||f.name=="close"||(fid < fc.cg_head.len&&fc.cg_head[fid]!=NO)
+  if !_same_globals(fc.sm,&base.sum,fid,incoming): return false
+ for fid in *fids: chk.report_miss_eff(&fc,fid)
+ true
 
 recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new_bs, new_bn const *Vec<uint>) bool uses alloc mem io:
  if fids.len == 0: return true
+ if live.sm.drops.call_views.len!=0: return false
  // An edited invocation or destructor can affect a distant erased packing site.
  if live.sm.erased.types.len!=0: return false
  // A disk overlay can leave unrelated, fully materialized function adapters
@@ -376,7 +390,10 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
  // 2. Save baseline FnInfo and reset inferred fields before typechecking.
  for i..fids.len:
   fid = fids[i]; old = live.sm.fns[fid]
-  old_fns.push(_OldFn{ret=old.ret err_s=old.err_s err_n=old.err_n inf_eff=old.inf_eff type_eff=old.type_eff settled_void=old.settled_void fallible=old.fallible has_trust=old.has_trust has_arena_trust=old.has_arena_trust sole_write=old.sole_write calls_extern=old.calls_extern closure_forbid=old.closure_forbid closure_called=old.closure_called})
+  old_fns.push(_OldFn{ret=old.ret err_s=old.err_s err_n=old.err_n inf_eff=old.inf_eff type_eff=old.type_eff
+   settled_void=old.settled_void fallible=old.fallible has_trust=old.has_trust has_arena_trust=old.has_arena_trust
+   sole_write=old.sole_write calls_extern=old.calls_extern has_ind_call=old.has_ind_call
+   closure_forbid=old.closure_forbid closure_called=old.closure_called})
   live.fn_undo.push(FnUndo{=fid old})
   f = &live.sm.fns[fid]
   f.body_s = new_bs[i]; f.body_n = new_bn[i]
@@ -384,12 +401,19 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   if !f.has_err_exp && !f.is_test { f.fallible = if f.decl != 0: live.sm.ctx.fndecls[(f.decl as uint) - 1].fallible else: false; f.err_s = 0; f.err_n = 0 }
   f.inf_eff = 0; f.type_eff = 0; f.has_trust = false; f.has_arena_trust = false
   // Live._apply_src already checked the replacement body for reflection.
-  f.sole_write = false; f.calls_extern = false; f.nlocals = 0; f.ret_lid = NO; f.rf_done = true
+  f.sole_write=false
+  f.calls_extern=false
+  f.has_ind_call=false
+  f.nlocals=0
+  f.ret_lid=NO
+  f.rf_done=true
  live.sm.sync_tables()
  use tmp_du = DropUndo{}
  old_type=live.sm.highest_type
  live.sm.highest_type=0
- ok = _recheck_body(&live.sm, base, live.smark, &old_fns, &old_rf, &old_vu, &called, fids, &tmp_du)
+ fc=chk.FnCtx{sm=&live.sm fn_id=NO recv=NO scopes=vec.with_cap<chk.ScopeVar>(32) inf_ret=T_VOID ret_lid=NO
+  edge_seen=map.u64_new() warn_leaks=true indirect_close=base.indirect_close global_close=base.global_close}
+ ok=_recheck_body(fc,base,live.smark,&old_fns,&old_rf,&old_vu,&called,fids,&tmp_du)
  if live.sm.highest_type>=bound: ok=false
  live.sm.highest_type=old_type
  live.drop_undo.fns.extend_slice(tmp_du.fns[..])

@@ -14,9 +14,9 @@ struct Baseline:
  eff_edges Vec<EffEdge>
  taken_fns Vec<byte>
  fn_limit Vec<word>
- has_chan, indirect_close, flow_failed, valid bool
-
+ has_chan,indirect_close,global_close,flow_failed,valid bool
 Baseline.clear():
+ global_close=false
  safety_flow.clear_sum(&sum); cg_head.clear(); eff_head.clear(); any_m.clear()
  cg_edges.clear(); eff_edges.clear(); taken_fns.clear(); fn_limit.clear()
  has_chan = false; indirect_close = false; flow_failed = false; valid = false
@@ -167,6 +167,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
    b.flow_failed = fc.flow_failed
    if valid && fc.sm.ctx.errs == 0 && !fc.flow_failed:
     safety_flow.extend_helpers(fc.sm, &b.sum)
+    b.global_close=fc.global_close
     b.has_chan = hc; b.indirect_close = fc.indirect_close; b.valid = true
     b.cg_head.clear(); b.cg_head.extend_slice(fc.cg_head[..])
     b.eff_head.clear(); b.eff_head.extend_slice(fc.eff_head[..])
