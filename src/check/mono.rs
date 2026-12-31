@@ -3,16 +3,23 @@ use super::fx::*;
 use super::*;
 
 pub(super) fn mentions(ty: &TypeExpr, name: &str) -> bool {
-    let has = |t| mentions(t, name);
-    match ty {
-        TypeExpr::Named(n) => n == name,
-        TypeExpr::Ptr { inner, .. } | TypeExpr::Slice { inner, .. }
-        | TypeExpr::Array { inner, .. } | TypeExpr::Opt(inner) => has(inner),
-        TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => args.iter().any(has),
-        TypeExpr::FnPtr { params, ret, err_set, .. }
-        | TypeExpr::Closure { params, ret, err_set, .. } => params.iter().any(has) || ret.as_deref().is_some_and(has)
-            || err_set.as_ref().is_some_and(|es| es.payloads.iter().any(|(_, ty, _)| has(ty))),
-        TypeExpr::Qual(..) | TypeExpr::Void => false,
+    ty.any_node(&|node| matches!(node, TypeExpr::Named(n) if n == name))
+}
+
+impl TypeExpr {
+    // Visit the same children as map_children without rebuilding the type.
+    pub(super) fn any_node(&self, test: &impl Fn(&Self) -> bool) -> bool {
+        if test(self) { return true; }
+        let has = |t: &Self| t.any_node(test);
+        match self {
+            Self::Ptr { inner, .. } | Self::Slice { inner, .. }
+            | Self::Array { inner, .. } | Self::Opt(inner) => has(inner),
+            Self::Generic { args, .. } | Self::Tuple(args) => args.iter().any(has),
+            Self::FnPtr { params, ret, err_set, .. } | Self::Closure { params, ret, err_set, .. } =>
+                params.iter().any(has) || ret.as_deref().is_some_and(has)
+                || err_set.as_ref().is_some_and(|es| es.payloads.iter().any(|(_, ty, _)| has(ty))),
+            Self::Named(_) | Self::Qual(..) | Self::Void => false,
+        }
     }
 }
 

@@ -73,6 +73,8 @@ pkg float_literal_bits(s str,narrow bool) uint:
  if narrow: interp_expr.f32_to_u(f as f32) else: interp_expr.f64_to_u(f)
 
 pkg const_type_name(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uint uses alloc mem io:
+ ty=reflect.parse_rf_ty(name)
+ if ty!=NO: return ty
  if sn>0 {st=mono.subst_lookup(sm,ss,sn,name);if st!=NO: return st}
  if reflect.has_non_fn_val(sm,mi,name,true): return NO
  sc=scalar_by_name(name)
@@ -109,8 +111,9 @@ _eval_const_field(sm *Sema,mi uint,ex Expr,rep bool,ss uint=0,sn uint=0) CVal us
     mono.check_priv(sm,mi,owner,be.s,ex.file,ex.line,ex.col,rep)
     return _cbad()
  if reflect.is_any_ty_prop(ex.s):
+  is_ref=be.kind==EK_IDENT&&(reflect.parse_rf_ty(be.s)!=NO||
+   sn > 0&&mono.subst_lookup(sm,ss,sn,be.s)!=NO)
   t=resolve_type_node(sm,mi,ex.a,rep,ss,sn)
-  is_ref=sn > 0&&be.kind==EK_IDENT&&mono.subst_lookup(sm,ss,sn,be.s)!=NO
   if t!=NO&&reflect.type_prop_layout(sm,t,ex.s,ex.file,ex.line,ex.col,rep):
    rv=reflect.eval_ty_prop_const(sm,t,ex.s,is_ref)
    if rv.ok: return rv

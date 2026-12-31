@@ -27,7 +27,13 @@ impl Checker<'_> {
     pub(super) fn compound_type_node(
         &mut self, arena: &Arena, id: ExprId, report: bool, resolve: impl Fn(&mut Self, ExprId) -> Option<TyId>,
     ) -> Option<TyId> {
-        let (expr, span) = arena.get_expr(id);
+        self.compound_type_expr(arena.get_expr(id), report, resolve)
+    }
+
+    pub(super) fn compound_type_expr(
+        &mut self, (expr, span): (&Expr, Span), report: bool,
+        mut resolve: impl FnMut(&mut Self, ExprId) -> Option<TyId>,
+    ) -> Option<TyId> {
         match expr {
             Expr::Deref(inner) => {
                 let ty = resolve(self, *inner)?;

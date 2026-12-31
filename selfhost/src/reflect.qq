@@ -15,50 +15,77 @@ FieldBind.number(sm *Sema, prop str) ?uint:
  if prop == "align": return sm.ty_align(fty)
  none
 
-struct ExpCtx: fc *chk.FnCtx, mi, sub_s, sub_n uint, scope Vec<str>, fenv Vec<FieldBind>, has_brk_flag bool, brk_flag str, gen_id uint, ce_shadowed bool
+struct ExpCtx:
+ fc *chk.FnCtx
+ mi,sub_s,sub_n uint
+ scope Vec<str>
+ fenv Vec<FieldBind>
+ has_brk_flag bool
+ brk_flag str
+ gen_id uint
+ ce_shadowed,probing,silent bool
 
 ExpCtx.close() uses alloc { scope.close(); fenv.close() }
 
 // Reflection expands once, even when the ordinary inference pass is silent.
-ExpCtx.require_value_layout(ty uint,site Expr) uint uses alloc mem io:
+ExpCtx.require_value_layout(ty uint,site SourceLoc,report bool=true) uint uses alloc mem io:
  if !ffi_ty.is_opaque(fc.sm,ty): return ty
- silent=fc.sm.ctx.silent
- if fc.in_fp: fc.sm.ctx.silent=fc.old_sil
- out=ffi_ty.value_type(fc.sm,ty,site.file,site.line,site.col,true)
- fc.sm.ctx.silent=silent
+ prior=fc.sm.ctx.silent
+ fc.sm.ctx.silent=silent||probing
+ out=ffi_ty.value_type(fc.sm,ty,site.file,site.line,site.col,report)
+ fc.sm.ctx.silent=prior
  out
 
 // Composite operands share construction while each caller retains its own name lookup.
 pkg struct TypeOperand: sm *Sema,ordinary ?*chk.FnCtx,expanded ?*ExpCtx,mi,ss,sn uint,report bool
 
-TypeOperand._resolve(id uint) uint uses alloc mem io:
- if ec=expanded: return rf_eval_type(ec,id)
+TypeOperand._resolve(id uint,lim ?*reflect_exp.RfLim) uint uses alloc mem io:
+ if ec=expanded:
+  if budget=lim: return rf_eval_type(ec,budget,id,report)
+  return NO
  if fc=ordinary: return cexpr.resolve_type_node(fc,id)
  consts.resolve_type_node(sm,mi,id,report,ss,sn)
 
-pkg composite_type(op TypeOperand, id uint) uint uses alloc mem io:
- sm=op.sm; ex=sm.ctx.exprs[id]
+pkg composite_type(op TypeOperand,id uint,lim ?*reflect_exp.RfLim=none) uint uses alloc mem io:
+ ex=op.sm.ctx.exprs[id]
  if ex.kind==EK_DEREF:
-  inner=op._resolve(ex.a)
-  return if inner==NO || inner==T_ERR: inner else: sm.mk_ptr(false,inner)
+  inner=op._resolve(ex.a,lim)
+  return if inner==NO||inner==T_ERR: inner else: op.sm.mk_ptr(false,inner)
  if ex.kind!=EK_STRUCT || !ex.flag || ex.c<2: return NO
+ first=ex.b
+ site=SourceLoc{ex.file ex.line ex.col}
  parts=vec.with_cap<uint>(ex.c)
  report=op.report
  if fc=op.ordinary: report=fc.report
  for i..ex.c:
-  ty=op._resolve(sm.ctx.lfields[ex.b+i].val)
-  if ec=op.expanded: ty=ec.require_value_layout(ty,ex)
-  else: ty=ffi_ty.value_type(sm,ty,ex.file,ex.line,ex.col,report)
-  if ty==NO || ty==T_ERR { parts.close(); return ty }
+  ty=op._resolve(op.sm.ctx.lfields[first+i].val,lim)
+  if ty==NO:
+   parts.close()
+   return NO
   parts.push(ty)
- tuple_chk.intern_tuple(sm,parts)
+ // Only a tuple of types requires value layouts. A later operand can still be a value.
+ for i..parts.len:
+  ty=parts[i]
+  if ec=op.expanded: ty=ec.require_value_layout(ty,site,report)
+  else: ty=ffi_ty.value_type(op.sm,ty,site.file,site.line,site.col,report)
+  if ty==T_ERR:
+   parts.close()
+   return T_ERR
+ tuple_chk.intern_tuple(op.sm,parts)
+
+// All parameter types see the enclosing scope. Only the body sees the names.
+pkg bind_lambda(scope *Vec<str>,ctx *Ctx,s,n uint) uses alloc:
+ for i..n: _bind_param(scope,ctx.lam_params[s+i])
+
+_bind_param(scope *Vec<str>,param LamParam) uses alloc: scope.push(param.name)
 
 ExpCtx.in_scope(name str) bool:
  for i..scope.len { if scope[i] == name: return true }
  false
 
 // An inner index can hide an outer field and vice versa.
-ExpCtx._binding(name str) uint:
+pkg ExpCtx.binding(name str) uint:
+ if name=="_": return NO
  i=fenv.len
  while i>0:
   i--
@@ -67,8 +94,10 @@ ExpCtx._binding(name str) uint:
    return i
  NO
 
+ExpCtx._bound(name str) bool: in_scope(name)||binding(name)!=NO
+
 ExpCtx.find_field(name str) uint:
- i=self._binding(name)
+ i=self.binding(name)
  if i!=NO&&fenv[i].var==name: return i
  NO
 
@@ -81,7 +110,7 @@ ExpCtx.field_visibility(ex Expr) ?bool:
  fenv[i].is_pub
 
 ExpCtx.find_idx(name str) uint:
- i=self._binding(name)
+ i=self.binding(name)
  if i!=NO&&fenv[i].has_idx&&fenv[i].idx_var==name: return fenv[i].fidx
  NO
 
@@ -202,12 +231,13 @@ pkg has_non_fn_val(sm const *Sema,mi uint,nm str,early bool=false) bool uses all
    cur=node.next
  false
 
-rf_eval_type(ec *ExpCtx, id uint) uint uses alloc mem io:
+rf_eval_type(ec *ExpCtx,lim *reflect_exp.RfLim,id uint,report bool) uint uses alloc mem io:
  sm = ec.fc.sm; ctx = sm.ctx; ex = ctx.exprs[id]
- if ex.kind==EK_DEREF || (ex.kind==EK_STRUCT && ex.flag): return composite_type(TypeOperand{=sm expanded=ec},id)
+ if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
+  return composite_type(TypeOperand{=sm expanded=ec =report},id,lim)
  if ex.kind == EK_IDENT:
   rt = parse_rf_ty(ex.s); if rt != NO: return rt
-  if ec.in_scope(ex.s) || ec.find_field(ex.s) != NO || ec.find_idx(ex.s) != NO: return NO
+  if ec._bound(ex.s): return NO
   st = mono.subst_lookup(sm, ec.sub_s, ec.sub_n, ex.s); if st != NO: return st
   if has_non_fn_val(sm, ec.mi, ex.s): return NO
   sc = scalar_by_name(ex.s); if sc != NO: return sc
@@ -216,13 +246,13 @@ rf_eval_type(ec *ExpCtx, id uint) uint uses alloc mem io:
  if ex.kind == EK_FIELD:
   be = ctx.exprs[ex.a]
   if ex.s == "type" && be.kind == EK_IDENT { fi = ec.find_field(be.s); if fi != NO && !ec.fenv[fi].variant: return ec.fenv[fi].fty }
-  if be.kind != EK_IDENT || ec.in_scope(be.s) || ec.find_field(be.s) != NO || has_non_fn_val(sm,ec.mi,be.s): return NO
+  if be.kind!=EK_IDENT||ec._bound(be.s)||has_non_fn_val(sm,ec.mi,be.s): return NO
   tmi = sm.lookup_member_mod(ec.mi, be.s, ex.s)
   if tmi == NO || imports.hidden(ctx,ec.mi,tmi,ex.s): return NO
   return sm.lookup_user_ty(tmi, ex.s)
  if ex.kind == EK_GENERIC_REF:
   be = ctx.exprs[ex.a]; tmi = NO; nm = ""
-  if be.kind == EK_IDENT && !ec.in_scope(be.s) && ec.find_field(be.s) == NO && !has_non_fn_val(sm,ec.mi,be.s):
+  if be.kind==EK_IDENT&&!ec._bound(be.s)&&!has_non_fn_val(sm,ec.mi,be.s):
    nm = be.s; kb byte[128]; lk = key_mi_buf(kb, ec.mi, nm, &ctx.sp)
    if sm.gstruct_map.has(lk) || sm.genum_map.has(lk): tmi = ec.mi
    else:
@@ -231,19 +261,44 @@ rf_eval_type(ec *ExpCtx, id uint) uint uses alloc mem io:
     elif itmi == NO: tmi = imports.resolve_prelude(sm, ec.mi, nm, imports.PK_GTYPE)
   elif be.kind == EK_FIELD:
    mb = ctx.exprs[be.a]
-   if mb.kind == EK_IDENT && !ec.in_scope(mb.s) && ec.find_field(mb.s) == NO && !has_non_fn_val(sm,ec.mi,mb.s):
+   if mb.kind==EK_IDENT&&!ec._bound(mb.s)&&!has_non_fn_val(sm,ec.mi,mb.s):
     m = sm.lookup_member_mod(ec.mi, mb.s, be.s)
     if m != NO && !imports.hidden(ctx,ec.mi,m,be.s) { tmi = m; nm = be.s }
   if tmi == NO: return NO
   gk=key_mi(&sm.ctx.sp,tmi,nm)
   if !sm.gstruct_map.has(gk) && !sm.genum_map.has(gk): return NO
+  // A failed bound can recover as zero. Leave a failed probe for ordinary checking.
+  silent,mark,probe=(ctx.silent,ctx.errs,ec.probing)
+  ec.probing=probe||!report
+  ctx.silent=ec.silent||ec.probing
   rargs = vec.with_cap<uint>(ex.c)
+  invalid=false
   for i..ex.c:
-   ta = rf_expand_te(ec, ctx.ids[ex.b + i])
-   rargs.push(mono.resolve_ty(ec.fc.sm, ec.mi, ta, ec.sub_s, ec.sub_n, ex.file, ex.line, ex.col, false, opaque_ok=true))
-  sm2 = ec.fc.sm; gk = key_mi(&sm2.ctx.sp, tmi, nm)
-  if sm2.gstruct_map.has(gk) { sid = mono.inst_struct(sm2, tmi, nm, rargs, ex.file, ex.line, ex.col, false); return if sid == NO: NO else: sm2.mk_struct(sid) }
-  if sm2.genum_map.has(gk) { eid = mono.inst_enum(sm2, tmi, nm, rargs, ex.file, ex.line, ex.col, false); return if eid == NO: NO else: sm2.mk_enum(eid) }
+   ta=reflect_types.rf_expand_te(ec,lim,ec.fc.sm.ctx.ids[ex.b+i],SourceLoc{ex.file ex.line ex.col})
+   if lim.hit:
+    invalid=true
+    break
+   ty=mono.resolve_ty(ec.fc.sm,ec.mi,ta,ec.sub_s,ec.sub_n,ex.file,ex.line,ex.col,true,opaque_ok=true)
+   if ty==T_ERR: invalid=true
+   rargs.push(ty)
+  ec.probing=probe
+  ec.fc.sm.ctx.silent=silent
+  if ec.fc.sm.ctx.errs!=mark:
+   invalid=true
+   if !report&&!lim.hit:
+    ec.fc.sm.ctx.errs=mark
+  if invalid:
+   rargs.close()
+   return T_ERR
+  sm2=ec.fc.sm
+  name=sm2.ctx.exprs[ex.a].s
+  gk=key_mi(&sm2.ctx.sp,tmi,name)
+  if sm2.gstruct_map.has(gk):
+   sid=mono.inst_struct(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,false)
+   return if sid==NO: NO else: sm2.mk_struct(sid)
+  if sm2.genum_map.has(gk):
+   eid=mono.inst_enum(sm2,tmi,name,rargs,ex.file,ex.line,ex.col,false)
+   return if eid==NO: NO else: sm2.mk_enum(eid)
   rargs.close()
  NO
 
@@ -254,27 +309,27 @@ _rf_const_to_ct(sm *Sema, ci ConstInfo) CtVal:
  if ci.ty == T_U64: return CtVal{kind=CT_INT u=ci.val}
  CtVal{}
 
-_rf_eval_in(ec *ExpCtx,ex Expr) CtVal uses alloc mem io:
- lv=rf_eval_ct(ec,ex.a)
+_rf_eval_in(ec *ExpCtx,lim *reflect_exp.RfLim,ex Expr) CtVal uses alloc mem io:
+ lv=rf_eval_ct(ec,lim,ex.a)
  kind=lv.kind
  if kind==CT_NONE: return CtVal{}
  lb=lv.b;lu=lv.u
  matched=false;rf=lv.rf
  // Check every item before erasing the condition.
  for i..ex.c:
-  rv=rf_eval_ct(ec,ec.fc.sm.ctx.ids[ex.b+i])
+  rv=rf_eval_ct(ec,lim,ec.fc.sm.ctx.ids[ex.b+i])
   if rv.kind!=kind: return CtVal{}
   if !matched:
    rf=rf||rv.rf
    matched=if kind==CT_STR: lv.s==rv.s elif kind==CT_BOOL: lb==rv.b else: lu==rv.u
  CtVal{kind=CT_BOOL b=matched rf=rf}
 
-rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
+rf_eval_ct(ec *ExpCtx,lim *reflect_exp.RfLim,id uint) CtVal uses alloc mem io:
  sm = ec.fc.sm; ctx = sm.ctx; ex = ctx.exprs[id]; k = ex.kind
  if k == EK_BOOL: return CtVal{kind=CT_BOOL b=ex.flag}
  if k == EK_INT: return CtVal{kind=CT_INT u=ex.ival}
  if k == EK_STR: return CtVal{kind=CT_STR s=ex.s}
- if k==EK_IN: return _rf_eval_in(ec,ex)
+ if k==EK_IN: return _rf_eval_in(ec,lim,ex)
  if k == EK_IDENT:
   idx = ec.find_idx(ex.s); if idx != NO: return CtVal{kind=CT_INT u=idx rf=true}
   if ec.in_scope(ex.s) || ec.find_field(ex.s) != NO: return CtVal{}
@@ -291,7 +346,7 @@ rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
     if n = fb.number(sm, ex.s): return CtVal{kind=CT_INT u=n rf=true}
     return CtVal{}
   if is_any_ty_prop(ex.s):
-   tty = rf_eval_type(ec, ex.a)
+   tty=rf_eval_type(ec,lim,ex.a,false)
    if tty != NO:
     via_field = false
     if be.kind == EK_FIELD && be.s == "type":
@@ -302,8 +357,10 @@ rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
      if cv.ty == T_BOOL: return CtVal{kind=CT_BOOL b=cv.val != 0 rf=true}
      if cv.ty == T_STR: return CtVal{kind=CT_STR s=cv.ftxt rf=true}
      if !cv.is_fl: return CtVal{kind=CT_INT u=cv.val rf=true}
-  if ex.s == "len" { bv = rf_eval_ct(ec, ex.a); if bv.kind == CT_STR: return CtVal{kind=CT_INT u=bv.s.len rf=bv.rf} }
-  if be.kind == EK_IDENT && !ec.in_scope(be.s):
+  if ex.s=="len":
+   bv=rf_eval_ct(ec,lim,ex.a)
+   if bv.kind==CT_STR: return CtVal{kind=CT_INT u=bv.s.len rf=bv.rf}
+  if be.kind==EK_IDENT&&!ec._bound(be.s):
    tmi = ec.fc.sm.lookup_member_mod(ec.mi, be.s, ex.s)
    if tmi != NO:
     kb byte[128]; sm2 = ec.fc.sm
@@ -311,24 +368,27 @@ rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
      ci = sm2.consts[cid]
      if !imports.hidden(sm2.ctx,ec.mi,tmi,ex.s): return _rf_const_to_ct(sm2, ci)
   return CtVal{}
- if k == EK_UNARY && ex.a == UO_NOT { iv = rf_eval_ct(ec, ex.b); return if iv.kind == CT_BOOL: CtVal{kind=CT_BOOL b=!iv.b rf=iv.rf} else: CtVal{} }
+ if k==EK_UNARY&&ex.a==UO_NOT:
+  iv=rf_eval_ct(ec,lim,ex.b)
+  return if iv.kind==CT_BOOL: CtVal{kind=CT_BOOL b=!iv.b rf=iv.rf} else: CtVal{}
  if k == EK_BINARY:
-  op = ex.a; lv = rf_eval_ct(ec, ex.b)
+  op=ex.a
+  lv=rf_eval_ct(ec,lim,ex.b)
   left_kind=lv.kind
   if left_kind==CT_NONE: return CtVal{}
   left_reflected=lv.rf;left_bool=lv.b
   if op == BO_LAND:
    if left_kind!=CT_BOOL: return CtVal{}
    if !left_bool: return CtVal{kind=CT_BOOL b=false rf=left_reflected}
-   rv = rf_eval_ct(ec, ex.c)
+   rv=rf_eval_ct(ec,lim,ex.c)
    return if rv.kind==CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=left_reflected||rv.rf} else: CtVal{}
   if op == BO_LOR:
    if left_kind!=CT_BOOL: return CtVal{}
    if left_bool: return CtVal{kind=CT_BOOL b=true rf=left_reflected}
-   rv = rf_eval_ct(ec, ex.c)
+   rv=rf_eval_ct(ec,lim,ex.c)
    return if rv.kind==CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=left_reflected||rv.rf} else: CtVal{}
   left_int=lv.u
-  rv = rf_eval_ct(ec, ex.c)
+  rv=rf_eval_ct(ec,lim,ex.c)
   if rv.kind!=left_kind: return CtVal{}
   rf=left_reflected||rv.rf
   if left_kind==CT_STR:
@@ -382,50 +442,6 @@ rf_match_pat(sm *Sema, mi uint, cv CtVal, pid uint) uint uses alloc mem io:
   if cv.kind == CT_INT: return if cv.u == pv.u: 1 else: 0
   if cv.kind == CT_BOOL: return if cv.b == pv.b: 1 else: 0
  2
-
-rf_expand_tes(ec *ExpCtx, s, n uint) uint uses alloc mem:
- if n == 0: return 0
- use tmp = vec.with_cap<uint>(n)
- for i..n: tmp.push(rf_expand_te(ec, ec.fc.sm.ctx.ids[s + i]))
- push_ids(ec.fc.sm.ctx, &tmp)
-
-rf_expand_te(ec *ExpCtx, tid uint) uint uses alloc mem:
- if tid == NO: return NO
- ctx = ec.fc.sm.ctx; te = ctx.tys[tid]; k = te.kind
- if k == TE_QUAL && te.s2 == "type":
-  fi = ec.find_field(te.s)
-  if fi != NO && !ec.fenv[fi].variant { ns = join_u(&ctx.sp, "__rf$", ec.fenv[fi].fty); return add_te(ctx, TyExpr{kind=TE_NAMED s=ns}) }
- if k == TE_GENERIC { na = rf_expand_tes(ec, te.a, te.b); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_GENERIC a=na b=te.b s=te.s s2=te.s2}) }
- if k in TE_PTR, TE_SLICE, TE_OPT { na = rf_expand_te(ec, te.a); return add_te(ec.fc.sm.ctx, TyExpr{kind=k a=na flag=te.flag}) }
- if k == TE_ARRAY { na = rf_expand_te(ec, te.a); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_ARRAY a=na b=te.b c=te.c s=te.s s2=te.s2 flag=te.flag}) }
- if k in TE_FNPTR, TE_CLOSURE:
-  na=rf_expand_tes(ec,te.a,te.b)
-  nc=if te.c==NO: NO else: rf_expand_te(ec,te.c)
-  errors=_expand_callable_errors(ec,te.error_contract)
-  return add_te(ctx,TyExpr{kind=k a=na b=te.b c=nc s=te.s flag=te.flag error_contract=errors})
- if k == TE_TUPLE { na = rf_expand_tes(ec, te.a, te.b); return add_te(ec.fc.sm.ctx, TyExpr{kind=TE_TUPLE a=na b=te.b}) }
- tid
-
-_expand_callable_errors(ec *ExpCtx,source word) word uses alloc mem:
- if source==0: return 0
- ctx=ec.fc.sm.ctx; contract=ctx.callable_errors[(source as uint)-1]
- use payloads=Vec<err_syntax.ErrorType>{}
- for i..contract.add_n:
-  if p=err_syntax.lookup(ctx,contract.add_s+i):
-   tid=rf_expand_te(ec,p.ty)
-   if tid!=p.ty: payloads.push(err_syntax.ErrorType{i tid p.line p.col})
- if payloads.len==0: return source
- start=ctx.strs.len
- for i..contract.add_n: ctx.strs.push(ctx.strs[contract.add_s+i])
- pi=0
- for i..contract.add_n:
-  if pi<payloads.len && payloads[pi].slot==i:
-   p=payloads[pi]; ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col}); pi++
-  elif p=err_syntax.lookup(ctx,contract.add_s+i):
-   ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col})
- contract.add_s=start
- ctx.callable_errors.push(contract)
- ctx.callable_errors.len as word
 
 pkg comptime_err_shadowed(sm *Sema, fid uint) bool uses alloc mem io:
  ce = "comptime_error"; f = sm.fns[fid]

@@ -86,45 +86,86 @@ _RfScan._list(start, n uint) bool:
  for i..n: if _expr(sm.ctx.ids[start + i]): return true
  false
 
+_RfScan._types(start,n uint) bool:
+ for i..n:
+  if _type(sm.ctx.ids[start+i]): return true
+ false
+
+_RfScan._type(id uint) bool:
+ if id==NO: return false
+ t=sm.ctx.tys[id]
+ if t.kind==TE_ARRAY&&t.flag&&t.c > 0&&_expr(t.c - 1): return true
+ if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return _type(t.a)
+ if t.kind in TE_GENERIC,TE_TUPLE: return _types(t.a,t.b)
+ if t.kind in TE_FNPTR,TE_CLOSURE:
+  if _types(t.a,t.b)||_type(t.c): return true
+  if t.error_contract!=0:
+   e=sm.ctx.callable_errors[(t.error_contract as uint) - 1]
+   for i..e.add_n:
+    if _type(err_syntax.ty(sm.ctx,e.add_s+i)): return true
+ false
+
 _RfScan._expr(id uint) bool:
- ctx = sm.ctx
- while id < ctx.exprs.len:
-  e = &ctx.exprs[id]
+ while id < sm.ctx.exprs.len:
+  e=&sm.ctx.exprs[id]
   if e.kind <= EK_DOTIDENT: return false
   match e.kind:
-   EK_ADDROF|EK_DEREF|EK_TRY|EK_GENERIC_REF: id=e.a
-   EK_UNARY | EK_CAST: id = e.b
+   EK_ADDROF|EK_DEREF|EK_TRY: id=e.a
+   EK_GENERIC_REF:
+    id=e.a
+    if _types(e.b,e.c): return true
+   EK_UNARY: id=e.b
+   EK_CAST:
+    id=e.b
+    if _type(e.a): return true
    EK_BINARY:
+    id=e.c
     if _expr(e.b): return true
-    id = e.c
    EK_INDEX | EK_COALESCE:
+    id=e.b
     if _expr(e.a): return true
-    id = e.b
    EK_CALL:
-    for i..e.ival: if _expr(ctx.cargs[e.d + i].val): return true
     id = e.a
+    start=e.d
+    n=e.ival
+    if _types(e.b,e.c): return true
+    for i..n:
+     if _expr(sm.ctx.cargs[start+i].val): return true
    EK_FIELD:
     id=e.a
     if value_props&&(reflect.is_any_ty_prop(e.s)||reflect.is_member_list(e.s))&&_base(id): return true
    EK_IF: return _if(e.a)
    EK_MATCH: return _match(e.a, e.b, e.c)
    EK_TRUST: return _block(e.a, e.b)
-   EK_LAMBDA: return _block(e.c, e.d)
+   EK_LAMBDA:
+    start=e.a
+    body=e.c
+    n=e.d
+    for i..e.b:
+     if _type(sm.ctx.lam_params[start+i].ty): return true
+    return _block(body,n)
    EK_CATCH:
+    start=e.b
+    n=e.c
     if _expr(e.a): return true
-    for i..e.c:
-     arm = &ctx.carms[e.b + i]
+    for i..n:
+     arm=&sm.ctx.carms[start+i]
      if _block(arm.b_s, arm.b_n): return true
     return false
    EK_SLICE:
-    if _expr(e.a) || _expr(e.b): return true
     id = e.c
+    end=e.b
+    if _expr(e.a)||_expr(end): return true
    EK_CHAINED | EK_ARRAY: return _list(e.a, e.b)
    EK_IN:
-    if _list(e.b, e.c): return true
     id = e.a
+    if _list(e.b,e.c): return true
    EK_STRUCT:
-    for i..e.c: if _expr(ctx.lfields[e.b + i].val): return true
+    start=e.b
+    n=e.c
+    if _type(e.a): return true
+    for i..n:
+     if _expr(sm.ctx.lfields[start+i].val): return true
     return false
    EK_FSTR: return _list(e.a, e.c)
    _: return false
@@ -136,12 +177,11 @@ _RfScan._members(id uint) bool:
  e.kind == EK_FIELD && reflect.is_member_list(e.s) && _base(e.a)
 
 _RfScan._block(start, n uint) bool:
- ctx = sm.ctx
  for i..n:
-  st = &ctx.stmts[ctx.ids[start + i]]
+  st=sm.ctx.stmts[sm.ctx.ids[start+i]]
   match st.kind:
    SK_ASSIGN: if _expr(st.a) || _expr(st.c): return true
-   SK_DECL: if _expr(st.b): return true
+   SK_DECL: if _expr(st.b)||_type(st.a): return true
    SK_EXPR:
     id=st.a
     if !saw_comptime&&reflect_control.comptime_call(sm.ctx,id): saw_comptime=true
@@ -149,12 +189,12 @@ _RfScan._block(start, n uint) bool:
    SK_RETURN|SK_FAIL|SK_INCDEC|SK_WITH|SK_USE: if _expr(st.a): return true
    SK_IF: if _if(st.a): return true
    SK_MATCH: if _match(st.a, st.b, st.c): return true
-   SK_WHILE: if _expr(st.a) || _block(st.b, st.c): return true
+   SK_WHILE: if _expr(st.a)||_list(st.e,st.f)||_block(st.b,st.c): return true
    SK_FOR_RANGE | SK_FOR_ITER:
     if st.kind == SK_FOR_ITER && _members(st.a): return true
     if _expr(st.a) || _expr(st.b): return true
     if st.kind == SK_FOR_RANGE && _expr(st.filter): return true
-    if _block(st.c, st.d): return true
+    if _list(st.e,st.f)||_block(st.c,st.d): return true
    SK_GUARD: if _expr(st.a)||((st.b in GK_RETURN,GK_FAIL)&&_expr(st.c)): return true
    SK_DEFER | SK_TRUST: if _block(st.a, st.b): return true
    SK_UNPACK: if _expr(st.c): return true

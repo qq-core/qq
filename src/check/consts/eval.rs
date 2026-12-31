@@ -252,6 +252,7 @@ impl Checker<'_> {
     pub(in crate::check) fn const_type_name(
         &mut self, mi: usize, name: &str, span: Span, report: bool, subst: Option<&FxMap<String, TyId>>,
     ) -> Result<Option<TyId>, ()> {
+        if let Some(ty) = crate::check::reflect::parse_rf_ty(name) { return Ok(Some(ty)); }
         if let Some(ty) = subst.and_then(|s| s.get(name)) { return Ok(Some(*ty)); }
         if self.declared_value(mi, name) { return Ok(None); }
         self.resolve_unqual_type(mi, name, span, report)
@@ -292,7 +293,9 @@ impl Checker<'_> {
         report: bool,
         subst: Option<&FxMap<String, TyId>>,
     ) -> Option<EvalRes> {
-        let site = if subst.is_some_and(|s| matches!(arena.get_expr(base).0, Expr::Ident(n) if s.contains_key(n))) {
+        let site = if let Expr::Ident(n) = arena.get_expr(base).0
+            && (crate::check::reflect::parse_rf_ty(n).is_some() || subst.is_some_and(|s| s.contains_key(n)))
+        {
             crate::check::reflect::PropSite::Reflected
         } else {
             crate::check::reflect::PropSite::Const

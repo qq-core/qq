@@ -6,7 +6,7 @@ mod branch;
 mod expr;
 
 const MAX_RF_NODES: u32 = 16384;
-struct RfLim { left: u32, hit: bool }
+pub(super) struct RfLim { left: u32, hit: bool }
 
 fn set_bool(arena: &mut Arena, name: String, val: bool, span: Span) -> StmtId {
     let t = arena.expr(Expr::Ident(name), span);
@@ -161,7 +161,7 @@ impl Checker<'_> {
             Stmt::ForIter { idx_var, var, iter, filter, invs, body } => {
                 if let Expr::Field { base, name } = arena.get_expr(iter).0.clone()
                     && matches!(name.as_str(), "fields" | "variants")
-                    && let Some(tty) = self.rf_eval_type(arena, base, ec, true)
+                    && let Some(tty) = self.rf_eval_type(arena, base, ec, lim, true)
                 {
                     if tty == self.types.error
                         || name == "fields" && !self.require_value_layout(tty, arena.get_expr(iter).1, true)
@@ -214,7 +214,7 @@ impl Checker<'_> {
                         let invs2: Vec<ExprId> = invs.iter().map(|&e| self.rf_expand_expr(arena, e, ec, lim)).collect();
                         let (mut skip, mut rt_flt) = (false, None);
                         if let Some(fl) = filter {
-                            match self.rf_eval_ct(arena, fl, ec) {
+                            match self.rf_eval_ct(arena, fl, ec, lim) {
                                 Some((CtVal::Bool(false), true)) => skip = true,
                                 Some((CtVal::Bool(true), true)) => {}
                                 _ => rt_flt = Some(self.rf_expand_expr(arena, fl, ec, lim)),
@@ -274,7 +274,8 @@ impl Checker<'_> {
             }
             Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
                 let guard = arena.guard_exits.get(&sid).copied();
-                let (live, fallback) = self.rf_simplify_if(arena, (cond_bind, cond, then_body), elifs, else_body, ec);
+                let (live, fallback) =
+                    self.rf_simplify_if(arena, (cond_bind, cond, then_body), elifs, else_body, ec, lim);
                 let Some((first, elifs)) = self.rf_expand_branches(arena, live, ec, lim) else {
                     if !fallback.is_empty() {
                         let eb = self.rf_expand_stmts(arena, &fallback, ec, lim);
@@ -296,7 +297,7 @@ impl Checker<'_> {
             }
             Stmt::Match { scrut, arms } => {
                 let guard = arena.guard_exits.get(&sid).copied();
-                if guard.is_none() && let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec)
+                if guard.is_none() && let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec, lim)
                     && let Some(arm_body) = self.rf_prune_match(ec.mi, &cv, &arms)
                 {
                     if !arm_body.is_empty() {
@@ -352,7 +353,7 @@ impl Checker<'_> {
                     out.push(wrap_scope(arena, eb, span));
                     return true;
                 }
-                let ty2 = ty.map(|t| self.rf_expand_te(&t, ec));
+                let ty2 = ty.map(|t| self.rf_expand_te(arena, &t, ec, lim, span));
                 let v2 = value.map(|e| self.rf_expand_expr(arena, e, ec, lim));
                 ec.scope.push(name.clone());
                 out.push(arena.stmt(Stmt::DeclVar { name, ty: ty2, value: v2 }, span));

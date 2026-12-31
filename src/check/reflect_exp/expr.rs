@@ -7,6 +7,12 @@ fn reflected_field<'a>(arena: &Arena, base: ExprId, ec: &'a ExpCtx) -> Option<&'
     ec.find_field(name)
 }
 
+impl TypeExpr {
+    pub(in crate::check) fn any_bound(&self, test: impl Fn(ExprId) -> bool) -> bool {
+        self.any_node(&|t| matches!(t, Self::Array { len: ArrayLen::Expr(e), .. } if test(*e)))
+    }
+}
+
 impl FieldBind {
     fn kind(&self) -> &'static str {
         match self.member { Member::Variant { .. } => "variant", Member::Field { .. } => "field" }
@@ -14,6 +20,50 @@ impl FieldBind {
 }
 
 impl Checker<'_> {
+    // Even an invalid bound can resolve to a zero-length array. Keep the
+    // original condition for ordinary checking when a type probe fails.
+    pub(in crate::check) fn rf_type_arg(
+        &mut self, arena: &mut Arena, te: &TypeExpr, ec: &mut ExpCtx, lim: &mut RfLim, span: Span, report: bool,
+    ) -> TyId {
+        let mark = self.diags.items.len();
+        let expanded = self.rf_expand_te(arena, te, ec, lim, span);
+        if lim.hit { return self.types.error; }
+        let ty = self.form_type(arena, ec.mi, &expanded, span, Some(ec.subst), true);
+        if self.diags.items.len() == mark { return ty; }
+        if !report { self.diags.items.truncate(mark); }
+        self.types.error
+    }
+
+    pub(in crate::check) fn rf_expand_te(
+        &mut self, arena: &mut Arena, te: &TypeExpr, ec: &mut ExpCtx, lim: &mut RfLim, span: Span,
+    ) -> TypeExpr {
+        match te {
+            TypeExpr::Qual(m, n) if n == "type" && let Some(fb) = ec.find_field(m)
+                && let Member::Field { ty, .. } = fb.member => TypeExpr::Named(format!("__rf${}", ty.0)),
+            TypeExpr::Array { inner, len } => {
+                let inner = Box::new(self.rf_expand_te(arena, inner, ec, lim, span));
+                // Keep the operators and their spans for the ordinary array length checks.
+                let len = match len {
+                    ArrayLen::Const(n) if let Some(i) = ec.find_idx(n) => ArrayLen::Lit(i),
+                    ArrayLen::Prop(n, prop) if let Some(fb) = ec.find_field(n)
+                        && let Some(CtVal::Int(v)) = self.member_value(fb, prop) => ArrayLen::Lit(v),
+                    ArrayLen::Expr(e) => ArrayLen::Expr(self.rf_expand_expr(arena, *e, ec, lim)),
+                    ArrayLen::Const(n) | ArrayLen::Prop(n, _)
+                        if ec.find_field(n).is_some() || ec.find_idx(n).is_some() => {
+                        let mut id = arena.expr(Expr::Ident(n.clone()), span);
+                        if let ArrayLen::Prop(_, name) = len {
+                            id = arena.expr(Expr::Field { base: id, name: name.clone() }, span);
+                        }
+                        ArrayLen::Expr(self.rf_expand_expr(arena, id, ec, lim))
+                    }
+                    _ => len.clone(),
+                };
+                TypeExpr::Array { inner, len }
+            }
+            _ => te.map_children(|child| self.rf_expand_te(arena, child, ec, lim, span)),
+        }
+    }
+
     fn rf_block_to_expr(
         &mut self,
         arena: &mut Arena,
@@ -149,7 +199,7 @@ impl Checker<'_> {
                     };
                 }
                 let c2 = self.rf_expand_expr(arena, callee, ec, lim);
-                let tas = type_args.iter().map(|t| self.rf_expand_te(t, ec)).collect();
+                let tas = type_args.iter().map(|t| self.rf_expand_te(arena, t, ec, lim, span)).collect();
                 let args2 = args
                     .into_iter()
                     .map(|a| CallArg {
@@ -171,7 +221,7 @@ impl Checker<'_> {
                 else_body,
             } => {
                 let (live, fallback) =
-                    self.rf_simplify_if(arena, (cond_bind, cond, then_body), elifs, else_body, ec);
+                    self.rf_simplify_if(arena, (cond_bind, cond, then_body), elifs, else_body, ec, lim);
                 let Some((first, elifs)) = self.rf_expand_branches(arena, live, ec, lim) else {
                     return self.rf_block_to_expr(arena, &fallback, ec, lim, span);
                 };
@@ -186,7 +236,7 @@ impl Checker<'_> {
                 }
             }
             Expr::MatchExpr { scrut, arms } => {
-                if let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec)
+                if let Some((cv, true)) = self.rf_eval_ct(arena, scrut, ec, lim)
                     && let Some(picked) = self.rf_prune_match(ec.mi, &cv, &arms)
                     && !block_diverges(arena, &picked)
                 {
@@ -236,11 +286,11 @@ impl Checker<'_> {
                 end: end.map(|x| self.rf_expand_expr(arena, x, ec, lim)),
             },
             Expr::Cast { ty, inner } => Expr::Cast {
-                ty: self.rf_expand_te(&ty, ec),
+                ty: self.rf_expand_te(arena, &ty, ec, lim, span),
                 inner: self.rf_expand_expr(arena, inner, ec, lim),
             },
             Expr::StructLit { ty, fields } => Expr::StructLit {
-                ty: ty.map(|t| self.rf_expand_te(&t, ec)),
+                ty: ty.map(|t| self.rf_expand_te(arena, &t, ec, lim, span)),
                 fields: fields
                     .into_iter()
                     .map(|f| LitField {
@@ -279,7 +329,7 @@ impl Checker<'_> {
             Expr::Deref(x) => Expr::Deref(self.rf_expand_expr(arena, x, ec, lim)),
             Expr::GenericRef { base, type_args } => Expr::GenericRef {
                 base: self.rf_expand_expr(arena, base, ec, lim),
-                type_args: type_args.iter().map(|t| self.rf_expand_te(t, ec)).collect(),
+                type_args: type_args.iter().map(|t| self.rf_expand_te(arena, t, ec, lim, span)).collect(),
             },
             Expr::Lambda {
                 params,
@@ -287,17 +337,13 @@ impl Checker<'_> {
                 move_captures,
             } => {
                 let mark = ec.scope.len();
-                let ps: Vec<LambdaParam> = params
-                    .into_iter()
-                    .map(|p| {
-                        ec.scope.push(p.name.clone());
-                        LambdaParam {
-                            name: p.name,
-                            ty: p.ty.map(|t| self.rf_expand_te(&t, ec)),
-                            span: p.span,
-                        }
-                    })
-                    .collect();
+                let mut ps = params;
+                for p in &mut ps {
+                    if let Some(t) = &p.ty {
+                        p.ty = Some(self.rf_expand_te(arena, t, ec, lim, p.span));
+                    }
+                }
+                ec.scope.extend(ps.iter().map(|p| p.name.clone()));
                 let saved = ec.brk_flag.take();
                 let b2 = self.rf_expand_stmts(arena, &body, ec, lim);
                 ec.brk_flag = saved;

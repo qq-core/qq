@@ -1,6 +1,10 @@
 use super::collect::Checker;
 use super::fx::{ConstVal, FxMap};
+use super::reflect_exp::RfLim;
 use super::*;
+
+mod scan;
+pub(super) use scan::stmts_need_reflect;
 
 pub(super) fn parse_rf_ty(name: &str) -> Option<TyId> {
     name.strip_prefix("__rf$")?.parse::<u32>().ok().map(TyId)
@@ -65,8 +69,10 @@ impl ExpCtx<'_> {
         PropSite::of(arena, base, self.subst)
     }
     pub fn in_scope(&self, name: &str) -> bool { self.scope.iter().any(|s| s == name) }
+    fn bound(&self, name: &str) -> bool { self.in_scope(name) || self.binding(name).is_some() }
     // An inner index can hide an outer field and vice versa.
     fn binding(&self, name: &str) -> Option<&FieldBind> {
+        if name == "_" { return None; }
         let fb = self.fenv.iter().rev().find(|b| b.var == name || b.idx_var.as_deref() == Some(name))?;
         (!self.scope[fb.scope_len..].iter().any(|s| s == name)).then_some(fb)
     }
@@ -77,50 +83,6 @@ impl ExpCtx<'_> {
         self.binding(name).filter(|b| b.idx_var.as_deref() == Some(name)).map(|b| b.fidx)
     }
     pub fn fresh(&mut self, pfx: &str) -> String { let id = self.gen_id; self.gen_id += 1; format!("{pfx}{id}") }
-}
-
-fn expr_mentions_reflect(arena: &Arena, id: ExprId, is_type: &impl Fn(ExprId) -> bool) -> bool {
-    let expr = |e| expr_mentions_reflect(arena, e, is_type);
-    let block = |b: &[StmtId]| stmts_need_reflect(arena, b, is_type);
-    match arena.get_expr(id).0 {
-        Expr::Field { base, name } => ((matches!(name.as_str(), "fields" | "variants") || is_any_type_prop(name)) && is_type(*base)) || expr(*base),
-        Expr::Unary { inner, .. } | Expr::Deref(inner) | Expr::AddrOf(inner) | Expr::Cast { inner, .. } | Expr::Try(inner) => expr(*inner),
-        Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } | Expr::Index { base: lhs, idx: rhs, .. } => expr(*lhs) || expr(*rhs),
-        Expr::ChainedCmp { vals, .. } | Expr::ArrayLit(vals) => vals.iter().copied().any(expr),
-        Expr::InList { val, items } => expr(*val) || items.iter().copied().any(expr),
-        Expr::Call { callee, args, .. } => expr(*callee) || args.iter().any(|a| expr(a.value)),
-        Expr::Slice { base, start, end } => expr(*base) || start.is_some_and(expr) || end.is_some_and(expr),
-        Expr::StructLit { fields, .. } => fields.iter().any(|f| expr(f.value)),
-        Expr::FStr(ps) => ps.iter().any(|p| matches!(p, FPart::Expr(e, _) if expr(*e))),
-        Expr::IfExpr { cond, then_body, elifs, else_body, .. } => expr(*cond) || block(then_body)
-            || elifs.iter().any(|(_, c, b)| expr(*c) || block(b)) || block(else_body),
-        Expr::MatchExpr { scrut, arms } => expr(*scrut) || arms.iter().any(|a| block(&a.body)),
-        Expr::Trust { body, .. } | Expr::Lambda { body, .. } => block(body),
-        Expr::Catch { inner, arms, .. } => expr(*inner) || arms.iter().any(|a| block(&a.body)),
-        Expr::GenericRef { base, .. } => expr(*base),
-        _ => false,
-    }
-}
-
-pub(super) fn stmts_need_reflect(arena: &Arena, stmts: &[StmtId], is_type: &impl Fn(ExprId) -> bool) -> bool {
-    let expr = |e| expr_mentions_reflect(arena, e, is_type);
-    let block = |b: &[StmtId]| stmts_need_reflect(arena, b, is_type);
-    stmts.iter().any(|&sid| arena.fail_payloads.get(&sid).is_some_and(|&e| expr(e)) || match arena.get_stmt(sid).0 {
-        Stmt::ForIter { iter, filter, body, .. } => expr(*iter) || filter.is_some_and(expr) || block(body),
-        Stmt::If { cond, then_body, elifs, else_body, .. } => expr(*cond) || block(then_body)
-            || elifs.iter().any(|(_, c, b)| expr(*c) || block(b)) || block(else_body),
-        Stmt::Match { scrut, arms } => expr(*scrut) || arms.iter().any(|a| block(&a.body)),
-        Stmt::While { cond, body, .. } => expr(*cond) || block(body),
-        Stmt::ForRange { start, end, filter, body, .. } =>
-            expr(*start) || expr(*end) || filter.is_some_and(expr) || block(body),
-        Stmt::Defer(b) | Stmt::Trust { body: b, .. } => block(b),
-        Stmt::Assign { target, value, .. } => expr(*target) || expr(*value),
-        Stmt::DeclVar { value, .. } => value.is_some_and(expr),
-        Stmt::Expr(e) | Stmt::With(e) | Stmt::UseBind { value: e, .. } | Stmt::Unpack { value: e, .. } | Stmt::IncDec { target: e, .. } => expr(*e),
-        Stmt::Return(v) => v.is_some_and(expr),
-        Stmt::Guard { cond, action } => expr(*cond) || matches!(action, GuardAction::Return(Some(e)) if expr(*e)),
-        Stmt::Fail(_) | Stmt::Break | Stmt::Continue => false,
-    })
 }
 
 fn expr_depth0_ctrl(arena: &Arena, id: ExprId) -> (bool, bool) {
@@ -300,13 +262,14 @@ impl Checker<'_> {
         }))
     }
 
-    pub(super) fn rf_eval_type(&mut self, arena: &Arena, id: ExprId, ec: &ExpCtx, report: bool) -> Option<TyId> {
+    pub(super) fn rf_eval_type(
+        &mut self, arena: &mut Arena, id: ExprId, ec: &mut ExpCtx, lim: &mut RfLim, report: bool
+    ) -> Option<TyId> {
         let (e, span) = arena.get_expr(id);
-        let bound = |n: &str| ec.in_scope(n) || ec.find_field(n).is_some() || ec.find_idx(n).is_some();
         match e {
             Expr::Ident(n) => {
                 if let Some(ty) = parse_rf_ty(n) { return Some(ty); }
-                if bound(n) { return None; }
+                if ec.bound(n) { return None; }
                 if let Some(&ty) = ec.subst.get(n) { return Some(ty); }
                 if self.module_value(ec.mi, n) { return None; }
                 self.resolve_unqual_type(ec.mi, n, span, false).ok().flatten()
@@ -315,14 +278,14 @@ impl Checker<'_> {
                 if name == "type" && let Expr::Ident(fv) = arena.get_expr(*base).0 && let Some(fb) = ec.find_field(fv)
                     && let Member::Field { ty, .. } = fb.member { return Some(ty); }
                 let Expr::Ident(m) = arena.get_expr(*base).0 else { return None };
-                if bound(m) || self.module_value(ec.mi, m) { return None; }
+                if ec.bound(m) || self.module_value(ec.mi, m) { return None; }
                 let tmi = self.lookup_member_mod(ec.mi, m, name)?;
                 if self.hidden(ec.mi, tmi, name) { return None; }
                 self.lookup_user_type(tmi, name)
             }
             Expr::GenericRef { base, type_args } => {
                 let (tmi, name) = match arena.get_expr(*base).0 {
-                    Expr::Ident(n) if !bound(n) && !self.module_value(ec.mi, n) => {
+                    Expr::Ident(n) if !ec.bound(n) && !self.module_value(ec.mi, n) => {
                         let m = if self.has_generic_type(ec.mi, n) { ec.mi }
                         else if let Ok(Some(m)) = self.find_imported_mod_ro(ec.mi, n, Self::has_generic_type) { m }
                         else { self.resolve_prelude_mod(ec.mi, n, Self::has_generic_type)? };
@@ -330,17 +293,16 @@ impl Checker<'_> {
                     }
                     Expr::Field { base: mb, name } => {
                         let Expr::Ident(m) = arena.get_expr(*mb).0 else { return None };
-                        if bound(m) || self.module_value(ec.mi, m) { return None; }
+                        if ec.bound(m) || self.module_value(ec.mi, m) { return None; }
                         let tmi = self.lookup_member_mod(ec.mi, m, name)?;
                         if self.hidden(ec.mi, tmi, name) { return None; }
                         (tmi, name.clone())
                     }
                     _ => return None,
                 };
-                let rargs: Vec<TyId> = type_args.iter().map(|ta| {
-                    let expanded = self.rf_expand_te(ta, ec);
-                    self.form_type(arena, ec.mi, &expanded, span, Some(ec.subst), report)
-                }).collect();
+                if !self.has_generic_type(tmi, &name) { return None; }
+                let rargs: Vec<_> = type_args.clone().iter()
+                    .map(|ta| self.rf_type_arg(arena, ta, ec, lim, span, report)).collect();
                 if rargs.contains(&self.types.error) { return Some(self.types.error); }
                 if self.generic_structs[tmi].contains_key(&name) {
                     self.instantiate_struct(arena, tmi, &name, &rargs, span, false).map(|s| self.types.intern(Ty::Struct(s)))
@@ -348,11 +310,18 @@ impl Checker<'_> {
                     self.instantiate_enum(arena, tmi, &name, &rargs, span, false).map(|e| self.types.intern(Ty::Enum(e)))
                 } else { None }
             }
-            _ => self.compound_type_node(arena, id, report, |ck, child| ck.rf_eval_type(arena, child, ec, report)),
+            Expr::Deref(_) | Expr::StructLit { .. } => {
+                let node = e.clone();
+                self.compound_type_expr((&node, span), report, |ck, child|
+                    ck.rf_eval_type(arena, child, ec, lim, report))
+            }
+            _ => None,
         }
     }
 
-    pub(super) fn rf_eval_ct(&mut self, arena: &Arena, id: ExprId, ec: &ExpCtx) -> Option<(CtVal, bool)> {
+    pub(super) fn rf_eval_ct(
+        &mut self, arena: &mut Arena, id: ExprId, ec: &mut ExpCtx, lim: &mut RfLim
+    ) -> Option<(CtVal, bool)> {
         let (e, span) = (arena.get_expr(id).0.clone(), arena.get_expr(id).1);
         match e {
             Expr::Bool(b) => Some((CtVal::Bool(b), false)),
@@ -368,7 +337,7 @@ impl Checker<'_> {
                 if let Expr::Ident(fv) = arena.get_expr(base).0 && let Some(fb) = ec.find_field(fv) {
                     return self.member_value(fb, &name).map(|v| (v, true));
                 }
-                if is_any_type_prop(&name) && let Some(ty) = self.rf_eval_type(arena, base, ec, false)
+                if is_any_type_prop(&name) && let Some(ty) = self.rf_eval_type(arena, base, ec, lim, false)
                     && let Some((rty, cv)) = self.eval_type_prop(ty, &name, ec.prop_site(arena, base), (span, false)).ok()?
                 {
                     let v = match cv {
@@ -379,10 +348,11 @@ impl Checker<'_> {
                     };
                     return Some((v, true));
                 }
-                if name == "len" && let Some((CtVal::Str(b), rf)) = self.rf_eval_ct(arena, base, ec) {
+                if name == "len" && let Some((CtVal::Str(b), rf)) = self.rf_eval_ct(arena, base, ec, lim) {
                     return Some((CtVal::Int(b.len() as u64), rf));
                 }
-                if let Expr::Ident(m) = arena.get_expr(base).0 && !ec.in_scope(m) && let Some(tmi) = self.lookup_member_mod(ec.mi, m, &name)
+                if let Expr::Ident(m) = arena.get_expr(base).0 && !ec.bound(m)
+                    && let Some(tmi) = self.lookup_member_mod(ec.mi, m, &name)
                     && let Some(&(ct, raw, _)) = self.consts[tmi].get(&name)
                 {
                     if self.hidden(ec.mi, tmi, &name) { return None; }
@@ -390,16 +360,16 @@ impl Checker<'_> {
                 }
                 None
             }
-            Expr::Unary { op: UnOp::Not, inner } => match self.rf_eval_ct(arena, inner, ec)? {
+            Expr::Unary { op: UnOp::Not, inner } => match self.rf_eval_ct(arena, inner, ec, lim)? {
                 (CtVal::Bool(b), rf) => Some((CtVal::Bool(!b), rf)),
                 _ => None,
             },
             Expr::InList { val, items } => {
-                let (lv, mut rf) = self.rf_eval_ct(arena, val, ec)?;
+                let (lv, mut rf) = self.rf_eval_ct(arena, val, ec, lim)?;
                 let mut matched = false;
                 // Check every item before erasing the condition.
                 for id in items {
-                    let (rv, rrf) = self.rf_eval_ct(arena, id, ec)?;
+                    let (rv, rrf) = self.rf_eval_ct(arena, id, ec, lim)?;
                     if std::mem::discriminant(&lv) != std::mem::discriminant(&rv) { return None; }
                     rf |= !matched && rrf;
                     matched = matched || lv == rv;
@@ -407,14 +377,14 @@ impl Checker<'_> {
                 Some((CtVal::Bool(matched), rf))
             }
             Expr::Binary { op, lhs, rhs } => {
-                let (lv, lrf) = self.rf_eval_ct(arena, lhs, ec)?;
+                let (lv, lrf) = self.rf_eval_ct(arena, lhs, ec, lim)?;
                 if matches!(op, BinOp::LogAnd | BinOp::LogOr) {
                     let CtVal::Bool(lv) = lv else { return None };
                     if lv == (op == BinOp::LogOr) { return Some((CtVal::Bool(lv), lrf)); }
-                    let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec)?;
+                    let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec, lim)?;
                     return matches!(rv, CtVal::Bool(_)).then_some((rv, lrf || rrf));
                 }
-                let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec)?;
+                let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec, lim)?;
                 let rf = lrf || rrf;
                 match (lv, rv) {
                     (CtVal::Str(a), CtVal::Str(b)) => match op { BinOp::Eq => Some((CtVal::Bool(a == b), rf)), BinOp::Ne => Some((CtVal::Bool(a != b), rf)), _ => None },
@@ -465,14 +435,6 @@ impl Checker<'_> {
                 }
             }
             _ => None,
-        }
-    }
-
-    pub(super) fn rf_expand_te(&self, te: &TypeExpr, ec: &ExpCtx) -> TypeExpr {
-        match te {
-            TypeExpr::Qual(m, n) if n == "type" && let Some(fb) = ec.find_field(m)
-                && let Member::Field { ty, .. } = fb.member => TypeExpr::Named(format!("__rf${}", ty.0)),
-            _ => te.map_children(|child| self.rf_expand_te(child, ec)),
         }
     }
 

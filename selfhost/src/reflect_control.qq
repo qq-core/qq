@@ -79,3 +79,14 @@ pkg bind_pattern(ec *reflect.ExpCtx,ar MatchArm) uses alloc:
   for j..pt.b_n:
    bn=ctx.strs[pt.b_s+j]
    if bn!="_": ec.scope.push(bn)
+
+MATCH_EMPTY=0xfffffffe
+
+pkg prune_match(sm *tys.Sema,mi uint,cv reflect.CtVal,a_s,a_n uint) uint uses alloc mem io:
+ for i..a_n:
+  ar=sm.ctx.arms[a_s+i]
+  for j..ar.p_n:
+   r=reflect.rf_match_pat(sm,mi,cv,ar.p_s+j)
+   if r==2: return NO
+   if r==1: return a_s+i
+ MATCH_EMPTY

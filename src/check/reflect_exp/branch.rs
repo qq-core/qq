@@ -18,22 +18,22 @@ impl Checker<'_> {
                 elifs,
                 else_body,
             } => {
-                let (live, fallback) = self.rf_simplify_if(
-                    arena,
+                let (first, elifs, fallback) = (
                     (cond_bind.clone(), *cond, then_body.clone()),
                     elifs.clone(),
                     else_body.clone(),
-                    ec,
                 );
+                let (live, fallback) = self.rf_simplify_if(arena, first, elifs, fallback, ec, lim);
                 (live.is_empty()
                     && (block_diverges(arena, &fallback)
                         || block_stops_comptime(arena, &fallback, ec)))
                 .then(|| self.rf_expand_stmts(arena, &fallback, ec, lim))
             }
-            Expr::MatchExpr { scrut, arms } => {
-                let (cv, true) = self.rf_eval_ct(arena, *scrut, ec)? else {
+            Expr::MatchExpr { scrut, .. } => {
+                let (cv, true) = self.rf_eval_ct(arena, *scrut, ec, lim)? else {
                     return None;
                 };
+                let Expr::MatchExpr { arms, .. } = arena.get_expr(id).0 else { unreachable!() };
                 let picked = self.rf_prune_match(ec.mi, &cv, arms)?;
                 (block_diverges(arena, &picked) || block_stops_comptime(arena, &picked, ec))
                     .then(|| self.rf_expand_stmts(arena, &picked, ec, lim))
@@ -110,16 +110,17 @@ impl Checker<'_> {
 
     pub(super) fn rf_simplify_if(
         &mut self,
-        arena: &Arena,
+        arena: &mut Arena,
         first: IfBranch,
         elifs: Vec<IfBranch>,
         mut fallback: Vec<StmtId>,
-        ec: &ExpCtx,
+        ec: &mut ExpCtx,
+        lim: &mut RfLim,
     ) -> (Vec<IfBranch>, Vec<StmtId>) {
         let mut live = Vec::new();
         for (bind, c, body) in std::iter::once(first).chain(elifs) {
             if bind.is_none()
-                && let Some((CtVal::Bool(b), true)) = self.rf_eval_ct(arena, c, ec)
+                && let Some((CtVal::Bool(b), true)) = self.rf_eval_ct(arena, c, ec, lim)
             {
                 if b {
                     fallback = body;

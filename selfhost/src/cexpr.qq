@@ -322,6 +322,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
  is_val_prop = ex.s in "size","align","has_close"
  if reflect.is_any_ty_prop(ex.s):
   rt = resolve_type_node(fc, ex.a)
+  if rt==T_ERR: return T_ERR
   if rt != NO { pt = _ty_prop(fc, id, rt, ex); if pt != NO: return pt }
  be = fc.sm.ctx.exprs[ex.a]; bt = NO; loc = NO
  if be.kind == EK_IDENT:

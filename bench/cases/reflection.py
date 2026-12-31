@@ -143,6 +143,93 @@ main() uses alloc:
  p=Pair{0,4}
  check(&p)
 """),
+    _run("array_type_condition", """read<T>() uint:
+ a byte[if T.size == 4: 8 else: 16]
+ a.size
+width<V>() uint: V.size
+probe<T>(n uint) uses panic:
+ for i..1 inv width<byte[if T.size==4: 8 else: 16]>()==n: _=i
+main() uses panic:
+ assert(read<u32>()==8 && read<byte>()==16)
+ probe<u32>(8)
+ probe<byte>(16)
+"""),
+    _run("array_lengths", """struct f: pad byte[13]
+const i=9
+enum Op: size,align,End
+struct Row: a byte,b word,c uint,d Op
+struct Box<T>: item T
+probe<T>():
+ for i,f in T.fields:
+  width byte[f.size]
+  raw byte[i]
+  plus byte[i+1]
+  read=|i uint,buf byte[i+1]| buf.len+i
+  assert(read(4,plus)==i+5)
+  for g in Box<byte[f.size+i]>.fields: assert(g.size==f.size+i)
+  nested Box<byte[sizeof(f.type)+f.type.size+i]>
+  assert(nested.item.len==2*f.size+i)
+  assert(width.len==f.size&&raw.len==f.index&&plus.len==i+1)
+ outside byte[f.size+i]
+ assert(outside.len==22)
+main(): probe<Row>()
+"""),
+    _run("array_variants", """enum Op: Pair(uint,uint), End
+struct Row: a byte,b word
+main():
+ for i,f in Row.fields:
+  for i,v in Op.variants:
+   payload byte[v.field_count]
+   mixed byte[f.size+(i << 1)]
+   assert(payload.len==v.field_count&&mixed.len==f.size+2*v.index)
+  restored byte[i]
+  assert(restored.len==f.index)
+"""),
+    _check("array_negative", "err:E015", """const i=9
+struct R: a byte
+main():
+ for i,f in R.fields:
+  x byte[i-1]
+  _=x
+"""),
+    _check("array_folded", "err:E015", """const i=9
+struct Row: a byte
+struct Box<T>: item T
+main():
+ for i,f in Row.fields:
+  if Box<byte[i-1]>.size==0: _=i
+"""),
+    _check("array_discard_index", "err:E116", """struct Row: a byte
+main():
+ for _,f in Row.fields:
+  buf byte[_]
+  assert(buf.len==0)
+"""),
+    _check("array_unresolved_fields", "err:E102", """struct Box<T>: item T
+main():
+ for f in Box<NoSuch>.fields: _=missing
+""", must_contain=("NoSuch",), must_not_contain_re=r"(?s)E102.*E102|E108"),
+    _check("array_conditional", "err:E015", """struct Row: a byte
+struct Box<T>: item T
+probe(flag bool):
+ for i,f in Row.fields:
+  if Box<byte[i-1]>.size==0 && flag: _=i
+main(): probe(true)
+""", must_not_contain_re=r"(?s)E015.*E015"),
+    _check("array_opaque_tuple", "err:E116", """extern struct Handle
+struct Row: a byte
+struct Box<T>: item T
+main():
+ for i,f in Row.fields:
+  if (Handle,Box<byte[i]>).size==0: _=i
+""", must_contain=("opaque C record",), must_not_contain_re=r"(?s)E116.*E116|E108"),
+    _check("array_index_shadows_module", "err:E124", """import i
+struct Row: a byte
+main():
+ for i,f in Row.fields:
+  buf byte[if i.N==0&&f.size>0: 1 else: 2]
+  _=buf
+""", extra_files=(("i.qq", "const N=0\n"),)),
     _run("types", """struct Box<T>: v T
 struct Foo: x uint,y bool
 copy<T>(p *T,q *T):

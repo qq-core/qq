@@ -1,0 +1,91 @@
+/// Expand types inside a reflected body using the enclosing reflection bindings.
+import ast.*
+import pool.*
+import reflect: ExpCtx
+
+// Keep the operators and their source positions for the ordinary array length checks.
+_array_bound(ec *ExpCtx,lim *reflect_exp.RfLim,tid uint,site SourceLoc) TyExpr uses alloc mem io:
+ te=ec.fc.sm.ctx.tys[tid]
+ id=te.c
+ if id > 0: id--
+ else:
+  bind=ec.binding(te.s)
+  if bind==NO: return te
+  fb=ec.fenv[bind]
+  if fb.var==te.s:
+   if n=fb.number(ec.fc.sm,te.s2): return TyExpr{kind=TE_ARRAY a=te.a b=n}
+  elif te.s2.len==0: return TyExpr{kind=TE_ARRAY a=te.a b=fb.fidx}
+  ctx=ec.fc.sm.ctx
+  id=add_e(ctx,Expr{kind=EK_IDENT file=site.file line=site.line col=site.col s=te.s})
+  prop=ctx.tys[tid].s2
+  if prop.len > 0:
+   id=add_e(ctx,Expr{kind=EK_FIELD file=site.file line=site.line col=site.col a=id s=prop})
+ bound=reflect_exp.expand_bound(ec,lim,id)
+ TyExpr{kind=TE_ARRAY flag=true c=bound+1}
+
+pkg rf_expand_tes(ec *ExpCtx,lim *reflect_exp.RfLim,s,n uint,site SourceLoc) uint uses alloc mem io:
+ if n==0: return 0
+ use tmp=vec.with_cap<uint>(n)
+ for i..n: tmp.push(rf_expand_te(ec,lim,ec.fc.sm.ctx.ids[s+i],site))
+ push_ids(ec.fc.sm.ctx,&tmp)
+
+pkg rf_expand_te(ec *ExpCtx,lim *reflect_exp.RfLim,tid uint,site SourceLoc) uint uses alloc mem io:
+ if tid==NO: return NO
+ te=ec.fc.sm.ctx.tys[tid]
+ k=te.kind
+ if k==TE_QUAL&&te.s2=="type":
+  fi=ec.find_field(te.s)
+  if fi!=NO&&!ec.fenv[fi].variant:
+   name=join_u(&ec.fc.sm.ctx.sp,"__rf$",ec.fenv[fi].fty)
+   return add_te(ec.fc.sm.ctx,TyExpr{kind=TE_NAMED s=name})
+ if k in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY:
+  expand=k==TE_ARRAY&&te.flag&&(te.c>0||ec.fenv.len>0)
+  child=rf_expand_te(ec,lim,te.a,site)
+  node=if expand: _array_bound(ec,lim,tid,site) else: ec.fc.sm.ctx.tys[tid]
+  node.a=child
+  return add_te(ec.fc.sm.ctx,node)
+ if k in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  // Recursive expansion may grow the type table. Copy the original node afterward.
+  args=rf_expand_tes(ec,lim,te.a,te.b,site)
+  if k in TE_FNPTR,TE_CLOSURE:
+   ret=rf_expand_te(ec,lim,ec.fc.sm.ctx.tys[tid].c,site)
+   errors=_expand_callable_errors(ec,lim,ec.fc.sm.ctx.tys[tid].error_contract,site)
+   node=ec.fc.sm.ctx.tys[tid]
+   node.a=args
+   node.c=ret
+   node.error_contract=errors
+   return add_te(ec.fc.sm.ctx,node)
+  node=ec.fc.sm.ctx.tys[tid]
+  node.a=args
+  return add_te(ec.fc.sm.ctx,node)
+ tid
+
+_expand_callable_errors(ec *ExpCtx,lim *reflect_exp.RfLim,source word,site SourceLoc) word uses alloc mem io:
+ if source==0: return 0
+ contract=ec.fc.sm.ctx.callable_errors[(source as uint) - 1]
+ use payloads=Vec<err_syntax.ErrorType>{}
+ for i..contract.add_n:
+  if p=err_syntax.lookup(ec.fc.sm.ctx,contract.add_s+i):
+   tid=rf_expand_te(ec,lim,p.ty,SourceLoc{site.file p.line p.col})
+   if tid!=p.ty: payloads.push(err_syntax.ErrorType{i tid p.line p.col})
+ if payloads.len==0: return source
+ start=ec.fc.sm.ctx.strs.len
+ ec.fc.sm.ctx.strs.extend_from_within(contract.add_s,contract.add_s+contract.add_n)
+ pi=0
+ for i..contract.add_n:
+  if pi<payloads.len&&payloads[pi].slot==i:
+   p=payloads[pi]
+   ec.fc.sm.ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col})
+   pi++
+  elif p=err_syntax.lookup(ec.fc.sm.ctx,contract.add_s+i):
+   ec.fc.sm.ctx.err_tys.push(err_syntax.ErrorType{start+i p.ty p.line p.col})
+ contract.add_s=start
+ ec.fc.sm.ctx.callable_errors.push(contract)
+ ec.fc.sm.ctx.callable_errors.len as word
+
+pkg expand_params(ec *ExpCtx,lim *reflect_exp.RfLim,file,s,n uint) uses alloc mem io:
+ for i..n:
+  lp=ec.fc.sm.ctx.lam_params[s+i]
+  ty=rf_expand_te(ec,lim,lp.ty,SourceLoc{file lp.line lp.col})
+  ec.fc.sm.ctx.lam_params[s+i].ty=ty
+ reflect.bind_lambda(&ec.scope,ec.fc.sm.ctx,s,n)
