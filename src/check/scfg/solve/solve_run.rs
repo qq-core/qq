@@ -150,10 +150,9 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let span = d.primary;
     if d.place != 0 || !span.has_end || span.end <= span.start { return None; }
     let mut checks = cfg.ops.iter().filter(|o| o.kind == SC_CHECK_SEND && o.subkind == 1 && o.span == span);
-    let check = checks.next()?;
-    if checks.next().is_some() || check.aux != check.origin_expr { return None; }
-    let (Expr::Call { callee, .. }, _) = c.program.arena.exprs.get(check.aux as usize)? else { return None };
-    let (fid, method) = match c.expr_res.get(callee).or_else(|| c.expr_res.get(&ExprId(check.aux)))? {
+    let op = checks.next()?;
+    if checks.next().is_some() || op.aux != op.origin_expr { return None; }
+    let (fid, method) = match super::super::summary::resolved_call(c, op.aux)? {
         ExprRes::Fn(fid) => (fid, false),
         ExprRes::MethodCall { func, .. } => (func, true),
         _ => return None,
@@ -165,7 +164,12 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let substs = c.thread_substs.get(fid)?;
     let module = std_short_name(modules, f.module)?;
     let mut name = f.name.split('$').next()?;
-    if method && !super::super::summary::shared_lock_scoped_call(c, check.aux) {
+    if method && module == "sync" && matches!(name, "send" | "try_send") {
+        let (mi, sender, ts) = c.types.structs.get(f.recv?.0 as usize)?.generic_origin.as_ref()?;
+        if *mi != f.module || ts.as_slice() != [*substs.get("T")?] { return None; }
+        if super::super::args::actual_args(c, op.aux).map(|a| c.ty_of(a.expr)).ne(ts.iter().copied()) { return None; }
+        name = sender;
+    } else if method && !super::super::summary::shared_lock_scoped_call(c, op.aux) {
         let recv = c.types.structs.get(f.recv?.0 as usize)?;
         if module != "par" || name != "go" || recv.module != f.module || recv.name != "Scope" { return None; }
         name = "Scope.go";
@@ -185,6 +189,7 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
         ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)
         | ("par", "go" | "map" | "with" | "with_mut", 2) | ("par", "join" | "join2", 4) =>
             format!("'par.{name}' requires a Send type argument, got '{}'", kind()),
+        ("sync", sender, 1) if method => format!("'{sender}<{}>' requires a Send element type", kind()),
         ("sync", "chan", 1) | ("par", "shared" | "shared_lock" | "locked" | "oneshot", 1) =>
             format!("'{}' requires a Send element type", diagnostic_type(&c.types, f.ret)),
         _ => return None,

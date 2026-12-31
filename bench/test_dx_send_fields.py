@@ -214,6 +214,13 @@ submit(j Job) uses alloc state sync:
  g=sync.chan<Job>
  _=g
 """, [(5, 4, GENERIC)]
+    channel = "import std/sync as pipes\n" + nested + """submit(j Job) uses alloc sync:
+ use ch=pipes.chan<Job>(1)
+ _=ch.send(val=j)
+"""
+    detail = "'Chan<Job>' requires a Send element type. Field 'request.topic' has type 'str'."
+    yield "channel_send", channel, [(5, 9, detail), (6, 4, detail)]
+    yield "channel_repaired", channel.replace("topic str", "topic uint"), []
     yield "cutover_signature", "import std/sync\n" + nested + """ask(q *sync.Chan<Job>, j Job) uses sync:
  _=q.try_send(j)
 """, [(4, 1, GENERIC)]
