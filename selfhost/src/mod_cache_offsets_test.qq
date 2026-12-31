@@ -181,6 +181,44 @@ test "moved pattern and catch tokens keep exact source offsets and revert":
  _check("// abcdef\n")
  _check("// \n")
 
+_same_patterns(actual,fresh const *Ctx):
+ assert(actual.files[0].src==fresh.files[0].src&&actual.pats.len==fresh.pats.len)
+ for i..fresh.pats.len: assert(serde.eq(&actual.pats[i],&fresh.pats[i]))
+
+Trial.alternatives(original,edited,rejected str) uses io alloc mem:
+ use old=ctx_new()
+ _parse(&old,original)
+ use fresh=ctx_new()
+ _parse(&fresh,edited)
+ // A newline became a space before the second alternative. Both name offsets stayed put.
+ a=old.pats[1];b=fresh.pats[1]
+ assert(a.ival==b.ival&&a.ival2==b.ival2&&a.line==3&&a.col==41&&b.line==2&&b.col==42)
+ assert(fresh.pats[4].kind==PK_RANGE&&fresh.pats[4].line==3&&fresh.pats[4].col==37)
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ assert(live.sm.ctx.errs==0)
+ live.capture(&base,1)
+ assert(live.ready)
+ // Changing the function that creates an array type declines after locations are patched.
+ assert(!live.apply_loaded(&base,0,rejected)&&!live.active)
+ _same_patterns(live.sm.ctx,&old)
+ assert(live.apply_loaded(&base,0,edited)&&live.active)
+ _same_patterns(live.sm.ctx,&fresh)
+ live.revert()
+ _same_patterns(live.sm.ctx,&old)
+
+test "match alternatives keep their own positions through declined and reverted edits":
+ use pool=pool_new()
+ head="enum Choice: first second third\n"
+ before="\npick(c Choice) uint: match c { .first | Choice.second: 1, _: 2 }\nrank(n uint) uint: match n { 1 | 4..=6: 3, _: 5 }\n"
+ after="pick(c Choice) uint: match c { .first |  Choice.second: 1, _: 2 }\nrank(n uint) uint: match n { 1 |    4..=6: 3, _: 5 }\n"
+ tail="unused() uint:\n a byte[37]\n a.len"
+ use ctx=ctx_new()
+ original=join3(&pool,head,before,join2(&pool,tail,"\n"))
+ _parse(&ctx,original)
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ text=join3(&pool,head,after,tail)
+ trial.alternatives(original,join2(&pool,text,"\n"),join2(&pool,text,"+1\n"))
+
 _argument(text str,accepted bool,control str="2") uses io alloc mem:
  use pool=pool_new()
  head="sink(s str): _=s\nshow():\n if "

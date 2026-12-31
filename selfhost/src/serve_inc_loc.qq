@@ -18,12 +18,12 @@ struct ArgNextUndo: idx uint,next word
 struct FnPosUndo: fid,line,col uint
 struct GlobPosUndo: kind byte,idx,line,col uint
 
-struct NameOffsetUndo: idx,start,member uint
+struct PatternUndo: idx,start,member uint,line,col word
 struct CatchOffsetUndo: idx uint,end word
 
 struct PositionUndo:
  sites Vec<PosUndo>
- patterns Vec<NameOffsetUndo>
+ patterns Vec<PatternUndo>
  catches Vec<CatchOffsetUndo>
 
 PositionUndo.clear():
@@ -101,6 +101,7 @@ LocUndo.restore(ctx *Ctx,sm *Sema):
  while i > 0:
   i--;u=pos.patterns[i]
   p=&ctx.pats[u.idx]
+  p.line=u.line;p.col=u.col
   p.ival=u.start;p.ival2=u.member
  i=pos.catches.len
  while i > 0 {i--;u=pos.catches[i];ctx.carms[u.idx].wild_end=u.end}
@@ -143,13 +144,15 @@ _patch_arms(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
   for j..aa.p_n:
    pi=aa.p_s+j
    a=&live.sm.ctx.pats[pi]
-   if !serve_inc_ast.has_name_offsets(*a): continue
    b=&live.tmp.pats[ab.p_s+j]
+   line,col=(b.line,b.col)
    start,member=(b.ival,b.ival2)
-   if a.ival==start&&a.ival2==member: continue
-   live.loc_undo.pos.patterns.push(NameOffsetUndo{idx=pi start=a.ival member=a.ival2})
-   live.sm.ctx.pats[pi].ival=start
-   live.sm.ctx.pats[pi].ival2=member
+   // Numeric bounds already match. A named pattern can move both token offsets.
+   if a.line==line&&a.col==col&&a.ival==start&&a.ival2==member: continue
+   live.loc_undo.pos.patterns.push(PatternUndo{pi a.ival a.ival2 a.line a.col})
+   p=&live.sm.ctx.pats[pi]
+   p.line=line;p.col=col
+   p.ival=start;p.ival2=member
   patch_stmts(live,aa.b_s,ab.b_s,aa.b_n)
 
 _patch_expr_text(live *serve_inc.Live,ea,eb uint):
