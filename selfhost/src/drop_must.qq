@@ -2,8 +2,7 @@
 import ast.*;import tys.*
 import safety_util: arg_to_param,indirect_target,match_is_exhaustive,peel_casts
 import drop_plan: is_helper
-import drop_must_path as paths
-import drop_must_roots: roots,single_root,receiver_root,write_roots,captured_roots
+import drop_must_roots: roots,single_root,receiver_root,write_roots,captured_roots,save_names,restore_names,merge_names
 
 pkg struct MustDefer: roots uint;late bool
 
@@ -53,6 +52,32 @@ struct MustPath:
 
 _mc_path() MustPath uses alloc: MustPath{roots=vec.new<uint>()}
 
+_mc_save(mc *MustCtx,path *MustPath) uses alloc:
+ save_names(mc,&path.roots)
+ path.closed=mc.cur;path.live=!mc.div;path.exit_pending=mc.dmask
+ // Preserve shared invalidations across loops and partially ordered operands.
+ if mc.isolate_pending&&!mc.varying:
+  for i in mc.d_base..mc.d_stk.len: path.roots.push(mc.d_stk[i].roots)
+
+_mc_restore(mc *MustCtx,path const *MustPath):
+ mc.div=!path.live
+ if mc.div: return
+ mc.cur=path.closed;restore_names(mc,&path.roots)
+ base=mc.direct.len
+ if path.roots.len==base: return
+ pending=0
+ for i in base..path.roots.len:
+  roots=path.roots[i];mc.d_stk[mc.d_base+(i-base)].roots=roots;pending|=roots
+ mc.dmask=pending
+
+_mc_join(mc *MustCtx,path *MustPath) uses alloc:
+ if mc.div: return
+ if !path.live {_mc_save(mc,path);return}
+ path.closed&=mc.cur;merge_names(mc,&path.roots)
+ // Branch-local defers have popped. The remaining cleanup slots match.
+ base=mc.direct.len
+ for i in base..path.roots.len: path.roots[i]&=mc.d_stk[mc.d_base+(i-base)].roots
+
 pkg is_div_bi(ctx *Ctx,r1,ed,eival uint) bool:
  (r1==BI_TRAP||r1==BI_EXIT||r1==BI_COMPTIME_ERR||
   (r1==BI_ASSERT&&eival==1&&!ctx.cargs[ed].has_name&&
@@ -61,26 +86,26 @@ pkg is_div_bi(ctx *Ctx,r1,ed,eival uint) bool:
 _mc_if(mc *MustCtx,id uint) uses alloc:
  sm=mc.sm;d=&sm.ctx.ifs[id];_mc_expr(mc,d.cond)
  if mc.div: return
- use entry=_mc_path();use joined=_mc_path();paths.save(mc,&entry)
- _mc_block(mc,d.th_s,d.th_n);paths.join(mc,&joined)
+ use entry=_mc_path();use joined=_mc_path();_mc_save(mc,&entry)
+ _mc_block(mc,d.th_s,d.th_n);_mc_join(mc,&joined)
  for i..d.el_n:
-  el=&sm.ctx.elifs[d.el_s+i];paths.restore(mc,&entry);_mc_expr(mc,el.cond)
-  if mc.div {paths.restore(mc,&joined);return}
-  paths.save(mc,&entry)
-  _mc_block(mc,el.b_s,el.b_n);paths.join(mc,&joined)
- paths.restore(mc,&entry);_mc_block(mc,d.eb_s,d.eb_n);paths.join(mc,&joined)
- paths.restore(mc,&joined)
+  el=&sm.ctx.elifs[d.el_s+i];_mc_restore(mc,&entry);_mc_expr(mc,el.cond)
+  if mc.div {_mc_restore(mc,&joined);return}
+  _mc_save(mc,&entry)
+  _mc_block(mc,el.b_s,el.b_n);_mc_join(mc,&joined)
+ _mc_restore(mc,&entry);_mc_block(mc,d.eb_s,d.eb_n);_mc_join(mc,&joined)
+ _mc_restore(mc,&joined)
 
 _mc_match(mc *MustCtx,scrut,a_s,a_n uint) uses alloc:
  sm=mc.sm;_mc_expr(mc,scrut)
  if mc.div: return
- use entry=_mc_path();use joined=_mc_path();paths.save(mc,&entry)
+ use entry=_mc_path();use joined=_mc_path();_mc_save(mc,&entry)
  sty=sm.einfo[scrut].ty
- if sty==NO||!match_is_exhaustive(sm,sty,a_s,a_n): paths.join(mc,&joined)
+ if sty==NO||!match_is_exhaustive(sm,sty,a_s,a_n): _mc_join(mc,&joined)
  for i..a_n:
-  ar=&sm.ctx.arms[a_s+i];paths.restore(mc,&entry);_mc_block(mc,ar.b_s,ar.b_n)
-  paths.join(mc,&joined)
- paths.restore(mc,&joined)
+  ar=&sm.ctx.arms[a_s+i];_mc_restore(mc,&entry);_mc_block(mc,ar.b_s,ar.b_n)
+  _mc_join(mc,&joined)
+ _mc_restore(mc,&joined)
 
 _mc_exit(mc *MustCtx,closed uint):
  mc.exits&=closed|mc.dmask
@@ -96,18 +121,18 @@ _mc_result(mc *MustCtx,eid uint,error *MustPath) bool uses alloc:
  if k==EK_CATCH: return _mc_catch(mc,eid,error)
  _mc_expr(mc,eid)
  if mc.div||k!=EK_CALL||!sm.einfo[eid].fallible: return false
- paths.save(mc,error)
+ _mc_save(mc,error)
  true
 
 _mc_catch(mc *MustCtx,eid uint,error *MustPath) bool uses alloc:
  sm=mc.sm;ctx=sm.ctx;ex=ctx.exprs[eid]
  if !_mc_result(mc,ex.a,error): return false
  if sm.einfo[eid].r3!=0: _mc_error_exit(mc,error)
- use joined=_mc_path();paths.join(mc,&joined)
+ use joined=_mc_path();_mc_join(mc,&joined)
  for i..ex.c:
-  ca=&ctx.carms[ex.b+i];paths.restore(mc,error)
-  _mc_block(mc,ca.b_s,ca.b_n);paths.join(mc,&joined)
- paths.restore(mc,&joined)
+  ca=&ctx.carms[ex.b+i];_mc_restore(mc,error)
+  _mc_block(mc,ca.b_s,ca.b_n);_mc_join(mc,&joined)
+ _mc_restore(mc,&joined)
  sm.einfo[eid].fallible
 
 // Bounds may run before the base. Each early exit gets only the facts
@@ -126,9 +151,9 @@ _mc_lazy_rhs(mc *MustCtx,lhs,rhs uint) uses alloc:
  _mc_expr(mc,lhs)
  if mc.div: return
  // Exits in the right operand see cleanup already done by the left.
- use skip=_mc_path();paths.save(mc,&skip)
+ use skip=_mc_path();_mc_save(mc,&skip)
  _mc_expr(mc,rhs)
- paths.join(mc,&skip);paths.restore(mc,&skip)
+ _mc_join(mc,&skip);_mc_restore(mc,&skip)
 
 _mc_comparisons(mc *MustCtx,first,s,n uint) uses alloc:
  ctx=mc.sm.ctx;before=mc.cur;required=2
@@ -137,9 +162,9 @@ _mc_comparisons(mc *MustCtx,first,s,n uint) uses alloc:
  for i..first_n: _mc_expr(mc,ctx.ids[s+i])
  if mc.div: return
  varying=mc.varying;mc.varying=true
- use skip=_mc_path();paths.save(mc,&skip)
+ use skip=_mc_path();_mc_save(mc,&skip)
  for i in first_n..n: _mc_expr(mc,ctx.ids[s+i])
- paths.join(mc,&skip);paths.restore(mc,&skip)
+ _mc_join(mc,&skip);_mc_restore(mc,&skip)
  mc.varying=varying;mc.cur&=before
 
 _mc_expr(mc *MustCtx,eid uint) uses alloc: _mc_eval(mc,eid,true)
@@ -182,7 +207,7 @@ _mc_eval(mc *MustCtx,eid uint,used bool) uses alloc:
  if k==EK_CATCH:
   use error=_mc_path()
   if _mc_catch(mc,eid,&error):
-   paths.join(mc,&error);paths.restore(mc,&error)
+   _mc_join(mc,&error);_mc_restore(mc,&error)
   return
  if k==EK_CALL: _mc_call(mc,eid)
 
@@ -235,12 +260,12 @@ _mc_assign(mc *MustCtx,sid,target,op,value uint) uses alloc:
   if mc.div: return
   reserved=write_roots(mc,target,op)
   use skip=_mc_path()
-  if op==AO_QQ: paths.save(mc,&skip)
+  if op==AO_QQ: _mc_save(mc,&skip)
   _mc_expr(mc,value)
   if !mc.div&&!_mc_write_local(mc,sid,target,op,value):
    mc.lost|=reserved
    if op==AO_QQ: mc.lost|=write_roots(mc,target,op)
-  if op==AO_QQ {paths.join(mc,&skip);paths.restore(mc,&skip)}
+  if op==AO_QQ {_mc_join(mc,&skip);_mc_restore(mc,&skip)}
   return
  if indirect==NO:
   _mc_expr(mc,value)
@@ -253,17 +278,17 @@ _mc_assign(mc *MustCtx,sid,target,op,value uint) uses alloc:
  use entry=vec.new<uint>();use dst=vec.new<uint>()
  before=mc.cur;varying=mc.varying
  mc.varying=true
- paths.save_names(mc,&entry)
+ save_names(mc,&entry)
  _mc_expr(mc,target)
  target_cur=mc.cur;target_div=mc.div
  reserved=write_roots(mc,target,op)
- paths.save_names(mc,&dst)
- mc.cur=before;mc.div=false;paths.restore_names(mc,&entry)
+ save_names(mc,&dst)
+ mc.cur=before;mc.div=false;restore_names(mc,&entry)
  _mc_expr(mc,value);mc.varying=varying
  mc.div=mc.div||target_div
  if !mc.div:
   lost=write_roots(mc,target,op);mc.lost|=reserved|lost;mc.cur|=target_cur
-  paths.merge_names(mc,&dst);paths.restore_names(mc,&dst)
+  merge_names(mc,&dst);restore_names(mc,&dst)
 
 _mc_block(mc *MustCtx,s,n uint) uses alloc:
  sm=mc.sm;ctx=sm.ctx;dm0=mc.d_stk.len
@@ -297,10 +322,10 @@ _mc_block(mc *MustCtx,s,n uint) uses alloc:
   elif k==SK_GUARD:
    _mc_expr(mc,st.a)
    if !mc.div&&st.b in GK_RETURN,GK_FAIL:
-    use entry=_mc_path();paths.save(mc,&entry)
+    use entry=_mc_path();_mc_save(mc,&entry)
     _mc_expr(mc,st.c)
     if !mc.div: _mc_exit(mc,mc.cur)
-    paths.restore(mc,&entry)
+    _mc_restore(mc,&entry)
   elif k in SK_BREAK,SK_CONT: mc.div=true
   elif k==SK_IF: _mc_if(mc,st.a)
   elif k==SK_MATCH: _mc_match(mc,st.a,st.b,st.c)
@@ -326,7 +351,7 @@ _mc_block(mc *MustCtx,s,n uint) uses alloc:
 
 _mc_defer(mc *MustCtx,s,n uint) uses alloc:
  use names=vec.new<uint>()
- if mc.prefix: paths.save_names(mc,&names)
+ if mc.prefix: save_names(mc,&names)
  oc=mc.cur;od=mc.div
  oe=mc.exits
  odb=mc.d_base;orb=mc.rebound
@@ -339,7 +364,7 @@ _mc_defer(mc *MustCtx,s,n uint) uses alloc:
  mc.cur=oc;mc.div=od
  mc.exits=oe
  mc.d_base=odb;mc.rebound=orb
- if mc.prefix: paths.restore_names(mc,&names)
+ if mc.prefix: restore_names(mc,&names)
  _mc_refresh(mc);_mc_invalidate_pending(mc,rb);_mc_schedule(mc,dm,true)
 
 _mc_param_root(sm *Sema,par_s,par_n,pi uint) uint:

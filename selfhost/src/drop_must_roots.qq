@@ -62,3 +62,15 @@ pkg write_roots(mc *MustCtx,target,op uint) uint:
  if ty!=NO&&(mc.sum.is_owning_ty(sm,ty)||sm.is_ptr(sm.unwrap_opts(ty))):
   return _write_origin(mc,target,false)
  0
+
+pkg save_names(mc *MustCtx,names *Vec<uint>) uses alloc:
+ names.clear();names.extend_slice(mc.direct[..])
+
+pkg restore_names(mc *MustCtx,names const *Vec<uint>):
+ for i..mc.direct.len: mc.direct[i]=names[i]
+
+pkg merge_names(mc *MustCtx,names *Vec<uint>):
+ for i..mc.direct.len:
+  a=names[i];b=mc.direct[i]
+  // An untracked origin cannot prove a close of any tracked owner.
+  if a!=b: names[i]=if a!=0&&b!=0: a|b else: ~0
