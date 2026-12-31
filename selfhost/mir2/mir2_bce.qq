@@ -23,7 +23,10 @@ _known(have,want uint) ?bool:
 
 struct Range: lo,hi,fixed uint
 
-_range(m const *Mir,name const []uint,id uint,exact bool=false) Range:
+_masked_range(sign,mask uint) Range:
+ Range{lo=sign&~mask hi=sign|mask fixed=~mask}
+
+_range(m const *Mir,name const []uint,id uint,exact bool=false,shift bool=false) Range:
  v=m.code[id]
  // Flip the sign bit to compare the endpoints in unsigned order.
  sign=if signed(v.ty): (1 as uint)<<(width(v.ty)-1) else: 0
@@ -33,6 +36,18 @@ _range(m const *Mir,name const []uint,id uint,exact bool=false) Range:
   src=m.code[v.x].ty
   if !signed(src)&&width(src)+(sign!=0) as uint<=width(v.ty):
    high=(~(0 as uint))>>(64-width(src))
+ if shift&&(v.op in SHL,SHR):
+  count=m.code[name[v.y]]
+  if count.op==LIT:
+   k=count.x&63
+   // An arithmetic shift still maps negative inputs to at most -1,
+   // even when the count reaches the width of a narrow word.
+   if v.op==SHR&&sign!=0:
+    span=sign>>k
+    span max=1
+    return Range{lo=sign-span hi=sign+(span-1)}
+   mask=if v.op==SHL: (high<<k)&high else: high>>k
+   return _masked_range(sign,mask)
  if v.op==BIT_AND||(exact&&v.op==BIT_OR):
   // In biased order the sign bit has the opposite constraint.
   // AND can clear it and OR can set it even when the other bits vary.
@@ -44,7 +59,7 @@ _range(m const *Mir,name const []uint,id uint,exact bool=false) Range:
    else: mask|=k.x
   if v.op==BIT_AND:
    if !exact&&mask&sign!=0: return Range{hi=high}
-   return Range{lo=sign&~mask hi=sign|mask fixed=~mask}
+   return _masked_range(sign,mask)
   return Range{lo=mask&~sign hi=high^(mask&sign) fixed=mask}
  if sign==0&&(v.op in SHR,REM):
   rhs=m.code[name[v.y]]
@@ -172,17 +187,23 @@ _arm(g const *Flow,dom const []uint,parent,child uint) ?bool:
  if found: return yes
  none
 
-// Record only decisions that depend on a tighter mask bound or
-// conflicting fixed bits. Other interval and path proofs stand alone.
-pkg struct Choices: terms Vec<Term>,masks Vec<uint>
+// A new jump can split a previously reducible chain of guards.
+// Defer shift decisions until the original reduction has had its turn.
+struct Shift: block uint,yes bool
+pkg struct Choices: terms Vec<Term>,masks Vec<uint>,shifts Vec<Shift>
 
 pkg Choices.restore(m const *Mir):
  while masks.pop() as id: terms[id]=m.blocks[id].term
 
-Test.bits(m const *Mir,name const []uint) ?bool:
- if !(m.code[x].op in BIT_AND,BIT_OR)&&!(m.code[y].op in BIT_AND,BIT_OR): return none
- a=_range(m,name,x,exact=true)
- b=_range(m,name,y,exact=true)
+_jump(t Term,yes bool) Term:
+ Term{kind=JUMP yes=if yes: t.yes else: t.no loc=t.loc}
+
+pkg Choices.apply_shifts():
+ while shifts.pop() as d: terms[d.block]=_jump(terms[d.block],d.yes)
+
+Test.bits(m const *Mir,name const []uint,shift bool) ?bool:
+ a=_range(m,name,x,exact=true,shift=shift)
+ b=_range(m,name,y,exact=true,shift=shift)
  // Both lower endpoints agree with their fixed bits before refinement.
  if (want in 2,5)&&((a.lo^b.lo)&a.fixed&b.fixed)!=0: return want==5
  known()
@@ -215,9 +236,15 @@ Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?boo
     if result=cmp.guard(m,name,m.code[prior],yes): return result
   child=parent
  if cmp.want!=0:
-  if take=cmp.bits(m,name):
-   masks.push(block)
-   return take
+  left=m.code[cmp.x].op
+  right=m.code[cmp.y].op
+  if (left in BIT_AND,BIT_OR)||(right in BIT_AND,BIT_OR):
+   if take=cmp.bits(m,name,false):
+    masks.push(block)
+    return take
+  if (left in SHL,SHR)||(right in SHL,SHR):
+   if take=cmp.bits(m,name,true):
+    shifts.push(Shift{=block yes=take})
  none
 
 pkg branches(m const *Mir,g const *Flow,name const []uint) Choices uses alloc:
@@ -227,6 +254,6 @@ pkg branches(m const *Mir,g const *Flow,name const []uint) Choices uses alloc:
   t=b.term
   if t.kind==BRANCH:
    if yes=out.decide(m,g,name,dom[..],id):
-    t=Term{kind=JUMP yes=if yes: t.yes else: t.no loc=t.loc}
+    t=_jump(t,yes)
   out.terms.push(t)
  out

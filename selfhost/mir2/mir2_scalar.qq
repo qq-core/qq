@@ -12,34 +12,53 @@ import mir2_bce
 import mir2_rewrite
 import std/mem
 
-_products(m const *Mir) uint:
- count=0
- for v in m.code:
-  if v.op==MUL&&m.code[v.x].op!=LIT&&m.code[v.y].op!=LIT: count++
- count
+struct Products: variable,scaled uint
 
-// Pruning a side exit can expose a counted loop. A new variable
-// multiply delays a dependent sum on short trips. If that happens,
-// restore only the mask decisions and retry with the same value numbers.
+_products(m const *Mir) Products:
+ cost=Products{}
+ for v in m.code:
+  if v.op!=MUL: continue
+  k=m.code[v.y]
+  if k.op!=LIT: k=m.code[v.x]
+  if k.op!=LIT: cost.variable++
+  elif popcnt(k.x)>1: cost.scaled++
+ cost
+
+// Preserve a reduction before trying new shifts. Keep the first
+// pruned body if a new product would delay a short dependent sum.
+// Powers of two can use shifts or scaled addresses.
 _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out,reduced *Mir) bool uses alloc:
  use numbers=mir2_gvn.number(m,g)
  use choices=mir2_bce.branches(m,g,numbers.name[..])
+ use saved=Mir{}
+ shifted=false
  while true:
   use first=Mir{}
-  if !mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first): return true
+  changed=mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first)
   use trial=Mir{}
-  if first.blocks.len<m.blocks.len&&mir2_reduce.candidate(&first):
+  if changed&&first.blocks.len<m.blocks.len&&mir2_reduce.candidate(&first):
    if verify.check_body(&first,table,fid,layouts)!=none: return false
    use smaller=mir2_flow.analyze(&first)
    _=mir2_reduce.shorten(&first,&smaller,&trial,retry=true)
   if trial.blocks.len==0:
+   if choices.shifts.len!=0:
+    mem.swap(&saved,&first)
+    choices.apply_shifts()
+    shifted=true
+    continue
    mem.swap(out,&first)
    return true
   if verify.check_body(&trial,table,fid,layouts)!=none: return false
-  if choices.masks.len!=0&&_products(&trial)>_products(&first):
-   choices.restore(m)
-   continue
+  if shifted||choices.masks.len!=0:
+   before=_products(&first)
+   after=_products(&trial)
+   if after.variable>before.variable||shifted&&after.scaled>before.scaled:
+    if shifted:
+     mem.swap(out,&saved)
+     return true
+    choices.restore(m)
+    continue
   mem.swap(reduced,&trial)
   return true
 
@@ -54,6 +73,7 @@ _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  use updated=mir2_flow.analyze(&reduced)
  use numbers=mir2_gvn.number(&reduced,&updated)
  use choices=mir2_bce.branches(&reduced,&updated,numbers.name[..])
+ choices.apply_shifts()
  if !mir2_rewrite.prune(&reduced,&updated,&numbers,choices.terms[..],out): mem.swap(out,&reduced)
  true
 

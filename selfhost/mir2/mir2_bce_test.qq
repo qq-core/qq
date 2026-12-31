@@ -154,23 +154,27 @@ test "ordered guards refine signed and unsigned limits on the taken edge only":
     x=raw^bottom
     assert(run(&m,[x])==run(&original,[x]))
 
-// Both guards reject an impossible value. The first fails the interval
-// test. The second lies inside the interval but has the wrong low bits.
-_sum(gap,variable bool) Mir uses alloc:
+// Both guards rule out the side exit. The first needs a mask proof
+// for the shift cases and an ordinary interval for the other cases.
+_sum(w Mask,scale uint,late bool=false) Mir uses alloc:
  m=Mir{result=I64}
  entry=m.start([I64,I64,I64])
- // An independent interval proof must survive either choice.
- low=m.add(Inst{op=LIT ty=I64 x=1})
+ low=m.add(Inst{op=LIT ty=I64 x=if w.op==SHL: 4 else: 1})
  bit=m.add(Inst{op=BIT_AND ty=I64 x=1 y=low})
- within=m.add(Inst{op=LE ty=BOOL x=bit y=low})
- start=m.edge(3,[0,1,2])
+ unit=m.add(Inst{op=LIT ty=I64 x=1})
+ within=m.add(Inst{op=(if w.op==SHL: NE else: LE) ty=BOOL x=bit y=unit})
+ invariant=1
+ if late:
+  two=m.add(Inst{op=LIT ty=I64 x=2})
+  invariant=m.add(Inst{op=SHL ty=I64 x=1 y=two})
+ start=m.edge(3,[0,invariant,2])
  early=m.edge(5,[])
  m.finish(entry,Term{kind=BRANCH value=within yes=start no=early})
  a=m.code.len
  guard=m.start([I64,I64,I64])
- mask=m.add(Inst{op=LIT ty=I64 x=if gap: 252 else: 3})
- bits=m.add(Inst{op=BIT_AND ty=I64 x=a y=mask})
- bad=m.add(Inst{op=LIT ty=I64 x=if gap: 3 else: 4})
+ mask=m.add(Inst{op=LIT ty=I64 x=w.bits})
+ bits=m.add(Inst{op=w.op ty=I64 x=a y=mask})
+ bad=m.add(Inst{op=LIT ty=I64 x=w.bound})
  reject=m.add(Inst{op=EQ ty=BOOL x=bits y=bad})
  stop=m.edge(5,[])
  body=m.edge(2,[a,a+1,a+2])
@@ -178,7 +182,8 @@ _sum(gap,variable bool) Mir uses alloc:
  b=m.code.len
  step=m.start([I64,I64,I64])
  one=m.add(Inst{op=LIT ty=I64 x=1})
- sum=m.add(Inst{op=ADD ty=I64 x=b y=if variable: b+1 else: one})
+ amount=if scale==0: b+1 else: m.add(Inst{op=LIT ty=I64 x=scale})
+ sum=m.add(Inst{op=ADD ty=I64 x=b y=amount})
  next=m.add(Inst{op=SUB ty=I64 x=b+2 y=one})
  back=m.edge(3,[sum,b+1,next])
  m.finish(step,Term{kind=JUMP yes=back})
@@ -186,7 +191,7 @@ _sum(gap,variable bool) Mir uses alloc:
  header=m.start([I64,I64,I64])
  zero=m.add(Inst{op=LIT ty=I64})
  more=m.add(Inst{op=GT ty=BOOL x=h+2 y=zero})
- yes=m.edge(1,[h,h+1,h+2])
+ yes=m.edge((if late: 6 else: 1),[h,h+1,h+2])
  no=m.edge(4,[h,h+1])
  m.finish(header,Term{kind=BRANCH value=more =yes =no})
  q=m.code.len
@@ -195,24 +200,111 @@ _sum(gap,variable bool) Mir uses alloc:
  m.finish(end,Term{kind=RET =value})
  trap_id=m.start([])
  m.finish(trap_id,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
+ if late:
+  last=m.code.len
+  extra=m.start([I64,I64,I64])
+  three=m.add(Inst{op=LIT ty=I64 x=3})
+  ok=m.add(Inst{op=NE ty=BOOL x=last+1 y=three})
+  valid=m.edge(1,[last,last+1,last+2])
+  rejected=m.edge(5,[])
+  m.finish(extra,Term{kind=BRANCH value=ok yes=valid no=rejected})
  m
 
-test "folding a mask preserves existing reductions without adding a variable product":
+test "shift proofs preserve earlier reductions and avoid new dependent products":
  use table=signatures.new(1)
  table.define(0,[I64,I64,I64],I64)
- for gap in [false,true]:
-  for variable in [false,true]:
-   use m=_sum(gap,variable)
-   use original=_sum(gap,variable)
+ for w in [Mask{op=BIT_AND bits=3 bound=4},Mask{op=BIT_AND bits=252 bound=3},Mask{op=SHL bits=2 bound=3}]:
+  // Zero selects the variable input. Eight reduces to a shift.
+  for scale in [0,1,8,13]:
+   use m=_sum(w,scale)
+   use original=_sum(w,scale)
    check(&m,&table)
    product=false
-   masked=false
+   guarded=false
    for inst in m.code:
-    if inst.op==BIT_AND: masked=true
+    if inst.op==EQ: guarded=true
     if inst.op==MUL: product=true
-   assert(masked==(gap&&variable))
-   assert(product==(!gap&&variable))
-   if masked: assert(m.blocks[0].term.kind==JUMP)
+   keep=w.bound==3&&scale==0||w.op==SHL&&scale==13
+   assert(guarded==keep)
+   assert(product==(!keep&&(scale==0||scale==13)))
+   if guarded: assert(m.blocks[0].term.kind==JUMP)
    for n in [0,1,2,3,63,1<<63,~0]:
     for y in [0,17,1<<63,~0]:
      assert(run(&m,[~1,y,n])==run(&original,[~1,y,n]))
+
+test "a guard after the exit must not hide a counted reduction":
+ // Folding the last guard first leaves a backward jump to the step
+ // instead of a chain of branches ending at the loop header.
+ // Both the countdown and the extra comparison should disappear.
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ w=Mask{op=BIT_AND bits=3 bound=4}
+ for scale in [1,8,13]:
+  use m=_sum(w,scale,late=true)
+  use original=_sum(w,scale,late=true)
+  check(&m,&table)
+  for v in m.code: assert(v.op!=SUB&&v.op!=NE)
+  for n in [0,1,2,63,1<<63,~0]:
+   for y in [0,3,~0]:
+    assert(run(&m,[~1,y,n])==run(&original,[~1,y,n]))
+
+test "shift bounds keep reachable endpoints and exclude gaps in the low bits":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  top=(~(0 as uint))>>(64-width(ty))
+  high=if signed(ty): top>>1 else: top
+  low=if signed(ty): top^(high>>3) else: 0
+  for w in [
+   Mask{op=SHL bits=3 cmp=GT bound=high-7},
+   Mask{op=SHL bits=3 cmp=GE bound=high-7 keep=true},
+   Mask{op=SHL bits=65 cmp=EQ bound=3},
+   Mask{op=SHL bits=64 cmp=EQ bound=3 keep=true},
+   Mask{op=SHL bits=8 cmp=NE keep=width(ty)>8},
+   Mask{op=SHL bits=2 cmp=NE bound=2 pair=true},
+   Mask{op=SHR bits=3 cmp=GT bound=high>>3},
+   Mask{op=SHR bits=3 cmp=GE bound=high>>3 keep=true},
+   Mask{op=SHR bits=3 cmp=LT bound=low},
+   Mask{op=SHR bits=3 cmp=LE bound=low keep=true},
+   Mask{op=SHR bits=63 cmp=LT bound=top},
+   Mask{op=SHR bits=63 cmp=EQ bound=top keep=signed(ty)}]:
+   use m=_masked(ty,w,false)
+   use original=_masked(ty,w,false)
+   check(&m,&table)
+   assert((m.blocks[0].term.kind==BRANCH)==w.keep)
+   for x in [0,1,2,3,7,8,high>>3,high,high+1,top-1,top]:
+    assert(run(&m,[x&top])==run(&original,[x&top]))
+
+test "both shift counts must agree before dropping a comparison after division":
+ use table=signatures.new(1)
+ table.define(0,[U64,BOOL],U64)
+ for k in [0,1]:
+  use m=Mir{result=U64}
+  b=m.start([U64,BOOL])
+  one=m.add(Inst{op=LIT ty=U64 x=1})
+  other=m.add(Inst{op=LIT ty=U64 x=k})
+  yes=m.edge(1,[0,one])
+  no=m.edge(1,[0,other])
+  m.finish(b,Term{kind=BRANCH value=1 =yes =no})
+  a=m.code.len
+  join=m.start([U64,U64])
+  unit=m.add(Inst{op=LIT ty=U64 x=1})
+  q=m.add(Inst{op=DIV ty=U64 x=unit y=a loc=SourceLoc{line=4 col=2}})
+  shifted=m.add(Inst{op=SHL ty=U64 x=q y=a+1})
+  odd=m.add(Inst{op=EQ ty=BOOL x=shifted y=unit})
+  bad=m.edge(2,[])
+  good=m.edge(3,[a])
+  m.finish(join,Term{kind=BRANCH value=odd yes=bad no=good})
+  stop=m.start([])
+  m.finish(stop,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=1}})
+  end=m.start([U64])
+  m.finish(end,Term{kind=RET value=m.blocks[end].first})
+  check(&m,&table)
+  kept=false
+  for v in m.code:
+   if v.op==EQ: kept=true
+  assert(kept==(k==0))
+  for side in [0,1]:
+   assert(run(&m,[0,side]).line==4)
+   assert(run(&m,[2,side]).value==2)
+   assert(run(&m,[1,side]).line==(if k==0&&side==0: 5 else: 0))
