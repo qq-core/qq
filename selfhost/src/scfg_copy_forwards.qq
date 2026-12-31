@@ -1,0 +1,83 @@
+/// Propagate pointer sources through wrappers that return a single call.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_sum_copies: CopyTable,direct_callee,input_slot
+import safety_util
+import std/vec
+
+// A forwarded call keeps the callee's cell masks. Only the formal
+// numbers change. Check evaluated argument copies in source order.
+pkg struct Forward:
+ caller,callee,next uint
+ actual uint[8]
+
+pkg detect(sm *Sema,cfg const *Scfg) ?Forward:
+ f=&sm.fns[cfg.fn_id]
+ if f.recv!=NO||cfg.blocks.len!=1: return none
+ edge=Forward{caller=cfg.fn_id callee=NO}
+ result=NO
+ ret=f.ret
+ count=f.par_n
+ params=f.par_s
+ for i..cfg.ops.len:
+  op=&cfg.ops[i]
+  if op.kind==SC_CHECK_SEND: continue
+  if op.kind==SC_EXIT:
+   if op.subkind!=SC_RETURN||edge.callee==NO: return none
+   if op.src!=result&&(op.src!=NO||ret!=T_VOID): return none
+   return edge
+  if edge.callee!=NO: return none
+  if op.kind==SC_COPY:
+   if op.flags!=0||op.dst>=cfg.places.len||cfg.places[op.dst].root_kind!=SC_ROOT_TEMP: return none
+   if cfg.places[op.dst].projection_n!=0||op.place!=NO&&op.place!=op.src: return none
+   continue
+  if op.kind!=SC_CALL||op.target>edge.actual.len||op.aux+op.target>cfg.values.len: return none
+  inner=direct_callee(sm,op.origin_expr)
+  if inner>=sm.fns.len||inner==cfg.fn_id: return none
+  g=&sm.fns[inner]
+  if g.recv!=NO||g.ret!=ret||op.target!=g.par_n: return none
+  inner_params=g.par_s
+  for j..op.target:
+   pid=cfg.values[op.aux+j]
+   if pid>=cfg.places.len||cfg.places[pid].projection_n!=0: return none
+   slot=input_slot(cfg,pid,i)
+   arg=safety_util.arg_to_param(sm,op.origin_expr,j)
+   if slot==0||slot>count||arg>=op.target||edge.actual[arg]!=0: return none
+   if sm.fparams[params+slot-1].ty!=sm.fparams[inner_params+arg].ty: return none
+   edge.actual[arg]=slot
+  edge.callee=inner
+  result=op.dst
+ none
+
+// Each wrapper has a single callee. Wake its callers once the row is known.
+// Recursive groups without a concrete transfer stay unresolved.
+pkg resolve(table *CopyTable,edges *Vec<Forward>) uses alloc:
+ if edges.len==0: return
+ use waiting=vec.filled<uint>(table.inputs.len,NO)
+ use ready=vec.new<uint>()
+ for j..edges.len:
+  callee=edges[j].callee
+  if table.inputs[callee]!=0: ready.push(j)
+  else:
+   edges[j].next=waiting[callee]
+   waiting[callee]=j
+ at=0
+ while at<ready.len:
+  e=edges[ready[at]]
+  at++
+  i=table.inputs[e.callee]
+  row=table.rows[i-1]
+  same=true
+  for j..row.n:
+   mapped=e.actual[row.slots[j]-1]
+   if row.slots[j]!=mapped: same=false
+   row.slots[j]=mapped
+  if !same:
+   table.rows.push(row)
+   i=table.rows.len
+  table.inputs[e.caller]=i
+  j=waiting[e.caller]
+  while j!=NO:
+   ready.push(j)
+   j=edges[j].next

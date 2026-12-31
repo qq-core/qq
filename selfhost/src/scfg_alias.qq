@@ -1,4 +1,6 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
+import scfg_call_inputs
+import scfg_call_bindings
 import scfg_alias_slot
 import scfg_alias_text
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
@@ -225,6 +227,7 @@ _receiver_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,call uint,p _P
  prove=p.write&&!st.saturated;write=p.write
  for d in st.deps:
   if !dep_physical(d): continue
+  if key_field_tag(d.place)==0||key_root_only(d.place)!=key_root_only(p.key): continue
   access=scfg_table.field_storage(sm,cfg,st,sid,p.key,d,bytes_arg,_scalar_backing(sm,cfg,d.target))
   if access==0: continue
   if prove {write=!record_store(sm,call,NO);prove=false}
@@ -266,6 +269,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   elif cei.rk==RK_FN: dynamic=false
  bytes_arg=st.deps.len>0&&_byte_operand(sm,ex)
  use vals=vec.with_cap<_Place>(total*3)
+ use inputs=vec.new<ScfgDep>()
  use nested=OperandEffects{indexed=true}
  retained_call=false
  if sum.converged&&!cs.glob_all&&(cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p)==0&&cei.rk in RK_FN,RK_METHOD:
@@ -339,17 +343,21 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
     if ty.kind==K_STR||ty.kind==K_SLICE&&ty.flag: bytes_only=scfg_alias_proof.scalar_bytes(sm,cfg,st,sum,op,pi,ae)
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    record=kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT
+   inputs.clear()
+   exact=record&&ptr_fld&&!st.saturated&&scfg_call_inputs.alias_inputs(sm,cfg,st,sum,ae,ak,&inputs)
+   known=exact&&scfg_call_inputs.accesses(sm,cfg,st,sum,eid,pi+1,ak,&inputs)
    slot_only=false;prove=record&&am&&!st.saturated
    copied_text=retained_call&&record&&dep_m!=0&&!cs.has_defer&&!cs.has_cleanup_or_dispatch
    copied_text=copied_text&&scfg_table.retained_text_backing(sm,st,ae,apk,ak)
    for d in st.deps:
     if !dep_physical(d): continue
+    if known&&d.place==ak&&d.kind==1&&scfg_call_bindings.live_dep(d): continue
     // A slice expression can also resolve directly to its backing array.
     plain=bytes_only!=NO&&scfg_alias_proof.plain_slice(d)
     if plain&&bytes_only==d.place&&d.place==apk: continue
     hit=scfg_reach.matches(d.place,ak);owner=if hit: ak else: apk
     field=0
-    if record:
+    if record&&key_field_tag(d.place)!=0&&key_root_only(d.place)==key_root_only(owner):
      sid=sm.tys[sm.tys[at].a].a
      field=scfg_table.field_storage(sm,cfg,st,sid,owner,d,bytes_arg,_scalar_backing(sm,cfg,d.target))
     if hit||field!=0||scfg_reach.matches(d.place,apk):
@@ -379,6 +387,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
       if write_key&&record_address&&dm!=0:
        if copied_text&&same||_retained_input(sm,cfg,st,d.target,key): write_key=false
       vals.push(_Place{key,g,ae,write_key,false,false})
+   // Resolved record arguments contribute only their evaluated addresses.
+   for d in inputs: vals.push(_Place{d.target,g,ae,am,scalar_slot_write,indexed})
   if (arg.kind in EK_ARRAY,EK_STRUCT,EK_CALL)&&(has_glob_mut||!scfg_alias_proof.literal_choice(sm,sum,op,ae)):
    _push_expr_borrows(sm,cfg.fn_id,st,g,ae,am,&vals,0)
   if am&&apk!=NO&&arg.kind==EK_SLICE:

@@ -1,0 +1,293 @@
+/// Track inline array loans and stores at their evaluated base.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_ops
+import scfg_typed_path.*
+import scfg_call_storage: Storage
+import scfg_sum_util: project_write
+import std/vec
+import scfg_sum_util: ScfgSum,is_view_ty
+import scfg_call_origins: resolve
+
+import scfg_call_bindings: live_dep
+
+// The base is evaluated before the subscript or the right hand side.
+_array(sm *Sema,id uint) uint:
+ if id>=sm.einfo.len||sm.einfo[id].rk!=RK_FIELD: return NO
+ ty=sm.einfo[id].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY||is_view_ty(sm,ty)||is_owns_ty(sm,ty): return NO
+ field=sm.ctx.exprs[id]
+ if field.kind!=EK_FIELD||field.a>=sm.einfo.len: return NO
+ field.a
+
+_array_targets(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,at,base uint,
+ owners *Vec<ScfgDep>) bool uses alloc:
+ op=cfg.ops[at]
+ if op.flags!=0||op.src==NO: return false
+ // An inline record adds a field to the path. Stop at the evaluated
+ // pointer so a load through another record retains its own address.
+ path=typed_path_field(ScfgTypedPath{},sm.einfo[op.origin_expr].r2)
+ if !pointer_expr(sm,base):
+  storage=Storage{=sm cfg budget=4096}
+  while !pointer_expr(sm,base):
+   if base>=sm.einfo.len||sm.einfo[base].rk!=RK_FIELD: return false
+   path=typed_path_append(typed_path_field(ScfgTypedPath{},sm.einfo[base].r2),path)
+   if path.unknown: return false
+   at=storage.evaluated(base,at)
+   if at==NO||cfg.ops[at].dst!=op.src: return false
+   op=cfg.ops[at]
+   if op.kind!=SC_COPY||op.flags!=0||op.src==NO: return false
+   base=sm.ctx.exprs[base].a
+ complete=resolve(sm,cfg,st,sum,base,place_key(cfg,op.src),owners,at)
+ for i..owners.len:
+  target=project_write(owners[i].target,path.key)
+  if (target & (1<<52))!=0:
+   owners.clear()
+   return false
+  owners[i].target=target
+ complete
+
+pkg array_loan(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,dst,src uint) bool uses alloc:
+ if st.saturated||op.flags!=0||st.current_op==0: return false
+ base=_array(sm,op.origin_expr)
+ if base==NO: return false
+ for d in st.deps:
+  if d.place==src&&!live_dep(d): return false
+ use owners=vec.new<ScfgDep>()
+ complete=_array_targets(sm,cfg,st,sum,st.current_op-1,base,&owners)
+ if owners.len==0: return false
+ if complete: st.clear_deps_of(dst)
+ else: scfg_ops.copy_temp_deps(sm,cfg,st,op,dst,src,dst)
+ flags=if complete&&owners.len==1: 0 as byte else: 2 as byte
+ for d in owners: _=st.add_dep(dst,d.target,0,op.span,0,flags)
+ true
+
+pkg array_store(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp) bool uses alloc:
+ if st.deps.len==0||st.saturated||op.flags!=0||op.dst!=op.place||st.current_op==0: return false
+ p=cfg.places[op.dst]
+ if p.projection_n==0: return false
+ pr=cfg.projections[p.projection_s+p.projection_n-1]
+ if pr.origin_expr>=sm.ctx.exprs.len: return false
+ if pr.kind==SC_PROJ_FIELD:
+  base=_array(sm,pr.origin_expr)
+  if base==NO: return false
+  i=st.current_op-1
+  while i>0:
+   i--
+   o=cfg.ops[i]
+   if o.origin_expr!=base||o.dst==NO||key_root_kind(root_key(cfg,o.dst))!=SC_ROOT_TEMP: continue
+   use owners=vec.new<ScfgDep>()
+   saved=place_key(cfg,o.dst)
+   complete=resolve(sm,cfg,st,sum,base,saved,&owners)
+   for d in owners:
+    target=compose_field_key(d.target,pr.value)
+    if saturated_path(target)||(d.flags & 1)==0: complete=false
+    st.invalidate_deps_on_except(target,saved,op.span,false)
+   return complete
+  return false
+ if pr.kind!=SC_PROJ_INDEX: return false
+ id=sm.ctx.exprs[pr.origin_expr].a
+ base=_array(sm,id)
+ if base==NO: return false
+ i=st.current_op-1
+ while i>0:
+  i--
+  o=cfg.ops[i]
+  if o.origin_expr!=id||o.kind!=SC_COPY||o.dst==NO: continue
+  use owners=vec.new<ScfgDep>()
+  complete=_array_targets(sm,cfg,st,sum,i,base,&owners)
+  saved=place_key(cfg,o.dst)
+  if !complete&&pointer_expr(sm,base)&&op.subkind!=0&&op.subkind!=AO_SET:
+   for d in st.deps:
+    if d.place==saved&&key_field_tag(d.target)!=0&&d.gen==0&&dep_physical(d): owners.push(d)
+  for d in owners: st.invalidate_deps_on_except(d.target,saved,op.span,false)
+  return complete
+ false
+
+import scfg_sum_util: is_scalar_ty
+
+// A saved pointer retains the address evaluated by the callee, even if the
+// caller later changes the field that supplied it. Validate the entire result
+// before replacing the aggregate and per-field dependencies.
+pkg install_result(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,fid,rid uint) uses alloc:
+ if op.origin_expr>=sm.einfo.len: return
+ if fid>=sum.fns.len||sm.fns[fid].recv!=NO: return
+ cs=&sum.fns[fid]
+ if cs.ret_b==0||cs.ret_all||cs.wide!=0||cs.glob_all||cs.is_arena: return
+ if (cs.ret_a|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0: return
+ dst=place_key(cfg,op.dst)
+ if key_root_kind(dst)!=SC_ROOT_TEMP||key_field_tag(dst)!=0: return
+ found=false
+ checked=false
+ for d in st.deps:
+  // An earlier argument or source load may already have been invalidated.
+  if key_root_only(d.place)!=dst:
+   if !live_dep(d): checked=true
+   continue
+  if !live_dep(d): return
+  if d.kind>1||key_root_kind(d.target)!=SC_ROOT_PARAM||saturated_path(d.target): return
+  if (d.flags & 1)==0: found=true
+ if !found: return
+ ret=sm.einfo[op.origin_expr].ty
+ if ret>=sm.tys.len: return
+ row=sum.field_writes.copies.rows[rid]
+ if row.count==0: return
+ types uint[8]
+ if sm.is_ptr(ret):
+  if row.count!=1||row.outputs[0]!=0: return
+  types[0]=ret
+ else:
+  if sm.tys[ret].kind!=K_STRUCT||is_owns_ty(sm,ret)||is_move_ty(sm,ret): return
+  si=sm.structs[sm.tys[ret].a]
+  n=0
+  for i..si.f_n:
+   ty=sm.sfields[si.f_s+i].ty
+   if is_scalar_ty(sm,ty): continue
+   if n>=row.count||!sm.is_ptr(ty)||row.outputs[n]!=compose_field_key(0,i): return
+   types[n]=ty
+   n++
+  if n!=row.count: return
+ use deps=vec.new<ScfgDep>()
+ use owners=vec.new<ScfgDep>()
+ for j..row.count:
+  owners.clear()
+  if !scfg_call_origins.result(sm,cfg,st,sum,&row,row.results[j],types[j],checked,&owners): return
+  for d in owners:
+   if !scfg_call_bindings.stable_owner(sm,cfg,d,types[j]): return
+   if st.deps.len+2*(deps.len+1)>SC_DEP_LIMIT: return
+   flags=if owners.len==1: 1 as byte else: 3 as byte
+   deps.push(ScfgDep{place=dst|row.outputs[j] target=d.target origin=op.span =flags})
+ // Preserve the binding and evaluation order of every surviving argument.
+ // A newly resolved owner follows the old inputs and uses the call span.
+ n=0
+ for old in st.deps:
+  if old.place!=dst: continue
+  for i in n..deps.len:
+   d=deps[i]
+   if d.target!=old.target: continue
+   // A resolved owner can still be borrowed. Preserve its loan on
+   // nested fields when several outputs share the same storage.
+   if (old.flags & 1)==0: d.flags&=~1
+   d.origin=old.origin
+   deps[i]=deps[n]
+   deps[n]=d
+   n++
+ st.clear_deps_of(dst)
+ for d in deps:
+  _=st.add_dep(dst,d.target,0,d.origin,1,d.flags)
+  if d.place!=dst: _=st.add_dep(d.place,d.target,0,d.origin,1,d.flags)
+
+// Resolve only the address held in this argument. Field and backing
+// loans still participate in the ordinary reachability walk.
+pkg alias_inputs(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,expr,key uint,
+ out *Vec<ScfgDep>) bool uses alloc:
+ if key_root_kind(key)!=SC_ROOT_TEMP||key_field_tag(key)!=0: return false
+ complete=resolve(sm,cfg,st,sum,expr,key,out,invalid=true)
+ n=0
+ for i..out.len:
+  d=out[i]
+  if !scfg_call_bindings.stable_owner(sm,cfg,d,sm.einfo[expr].ty):
+   complete=false
+   continue
+  out[n]=d
+  n++
+ out.truncate(n)
+ complete&&n!=0
+
+import scfg_alias_read_fields
+import scfg_sum_field_writes: access_base
+import scfg_sum_copies
+
+// Each set bit in the path loads an address. Read its value at the
+// call site before interpreting fields relative to that new address.
+_follow(storage *Storage,st const *ScfgState,sum const *ScfgSum,inputs *Vec<ScfgDep>,key,base,t uint,
+ path ScfgTypedPath,replaced const *Vec<uint>) bool uses alloc:
+ fields uint[8]
+ tag=key_field_tag(path.key)
+ pos=field_suffix(&tag,fields[..])
+ if tag!=0: return false
+ use current=vec.new<uint>()
+ use next=vec.new<ScfgDep>()
+ current.push(base)
+ for step in 1..path.len:
+  if t>=storage.sm.tys.len||!storage.spend(current.len+1): return false
+  if (path.loads & (1<<step))!=0:
+   if !storage.sm.is_ptr(t): return false
+   // A preceding unconditional assignment already evaluated the source.
+   // Loading this slot again must not add its previous value to the call.
+   if current.len==1&&key_root_only(current[0])==base:
+    for key in *replaced: if key_field_tag(current[0])==key: return true
+   use owners=vec.new<ScfgDep>()
+   for place in current:
+    next.clear()
+    if !scfg_call_origins.loaded(storage,st,sum,place,t,&next): return false
+    for d in next:
+     if !scfg_call_bindings.stable_owner(storage.sm,storage.cfg,d,t): return false
+     scfg_call_bindings.target_dep(&owners,key,d.target)
+   current.clear()
+   for d in owners:
+    scfg_call_bindings.target_dep(inputs,key,d.target)
+    current.push(d.target)
+   t=storage.sm.tys[t].a
+   continue
+  if storage.sm.tys[t].kind!=K_STRUCT||pos>=fields.len: return false
+  si=storage.sm.structs[storage.sm.tys[t].a]
+  field=fields[pos]
+  if field>=si.f_n: return false
+  t=storage.sm.sfields[si.f_s+field].ty
+  for j..current.len: current[j]=compose_field_key(current[j],field)
+  pos++
+ pos==fields.len
+
+// A write to the record can also read a pointer field. Replace the
+// general reachability walk only when every access can be projected.
+pkg accesses(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,slot,key uint,
+ inputs *Vec<ScfgDep>) bool uses alloc:
+ if !sum.converged||slot==0: return false
+ fid=scfg_sum_copies.direct_callee(sm,eid)
+ if fid>=sum.fns.len||fid>=sm.fns.len: return false
+ f=&sm.fns[fid]
+ if f.recv!=NO||slot>f.par_n||f.fallible||f.ret!=T_VOID: return false
+ ty=sm.fparams[f.par_s+slot-1].ty
+ if !sm.is_ptr(ty): return false
+ cs=&sum.fns[fid]
+ if cs.has_defer||cs.has_cleanup_or_dispatch||cs.glob_all||cs.is_arena: return false
+ if (cs.invoke_p|cs.glob_p|cs.glob_mut|cs.close_p|cs.close_borrow|cs.reset_p)!=0: return false
+ use paths=vec.new<scfg_alias_read_fields.Access>()
+ use proj=vec.new<scfg_alias_read_fields.Projection>()
+ use roots=vec.new<uint>()
+ b=scfg_alias_read_fields.Bindings{=cfg st returned=none roots=&roots}
+ if !scfg_alias_read_fields.accesses(sm,sum,fid,&b,&paths,&proj): return false
+ use replaced=vec.new<uint>()
+ changed=false
+ nested=false
+ found=false
+ n=inputs.len
+ storage=Storage{=sm cfg budget=4096}
+ for a in paths:
+  if a.local!=0||a.base!=0||a.outer!=0||a.scope!=0: return false
+  id=access_base(sm,a.expr)
+  if id==NO: return false
+  p=typed_expr_place(sm,fid,id)
+  if p.path.unknown||p.address||p.slot==NO||p.local==NO: return false
+  if a.store&&(a.src!=NO||is_view_ty(sm,sm.einfo[id].ty)): changed=true
+  if p.slot!=slot: continue
+  path=p.path
+  if (path.loads & 1)==0||path.key==0: return false
+  // Copying a pointer into a local or another record may make the
+  // loaded address available through that binding for a later write.
+  if is_view_ty(sm,sm.einfo[id].ty)&&!a.store:
+   if !a.operand||!sm.is_ptr(sm.einfo[id].ty): return false
+   path=typed_path_append(path,ScfgTypedPath{loads=1 len=1})
+   if path.unknown: return false
+  if a.store&&a.join==0&&a.src!=NO&&path.loads==1&&sm.is_ptr(sm.einfo[id].ty):
+   replaced.push(key_field_tag(path.key))
+  if path.loads!=1:
+   nested=true
+   for i..n:
+    root=inputs[i].target
+    if !_follow(&storage,st,sum,inputs,key,root,sm.tys[ty].a,path,&replaced): return false
+  found=true
+ found&&!(changed&&nested)

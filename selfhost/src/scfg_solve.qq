@@ -53,6 +53,7 @@ _is_slice_or_str_expr(sm *Sema,eid uint) bool:
 _is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&is_owns_ty(sm,sm.einfo[eid].ty)
 _is_view_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&is_view_ty(sm,sm.einfo[eid].ty)
 
+import scfg_call_inputs
 _unpack_scalar(sm *Sema,op ScfgOp) bool:
  if op.origin_expr>=sm.einfo.len: return false
  ty=sm.einfo[op.origin_expr].ty
@@ -143,8 +144,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
        if key_field_tag(d.target)!=0&&dep_lifetime(d)&&dep_invalidated(d,dk) {addr_sc=true;break}
     if op.subkind==0||op.subkind==AO_SET:
      use aliases=vec.new<ScfgDep>()
-     if p_dst.projection_n>0:
-      for di..st.deps.len: aliases.push(st.deps[di])
+     if p_dst.projection_n>0: aliases.extend_slice(st.deps[..])
      if p_dst.projection_n==0&&key_root_kind(drk)==SC_ROOT_PARAM: rebind_parameter(sm,cfg,st,op,dk,sk)
      is_idx=assign_indexed(sm,cfg,st,op,&aliases)
      if key_root_kind(drk)!=SC_ROOT_TEMP&&!(_single_deref(cfg,op.dst)&&local_store(sm,cfg,&aliases,op.dst)):
@@ -156,6 +156,9 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
        (key_root_kind(sk)==SC_ROOT_PARAM||key_root_kind(sk)==SC_ROOT_GLOBAL)&&
        op.src<cfg.places.len&&cfg.places[op.src].projection_n>0):
        if !has_dep_at(&st.deps,dk): _=st.add_dep(dk,sk,0,op.span,0)
+     if !selected&&p_dst.projection_n!=0&&scfg_call_inputs.array_store(sm,cfg,st,sum,op):
+      selected=true
+      addr_sc=false
      if !selected: assign_transfer(sm,cfg,st,op,&aliases,sc)
      if key_root_kind(drk)!=SC_ROOT_TEMP:
       is_arr_w=p_dst.projection_n>0&&cfg.projections[p_dst.projection_s].kind==SC_PROJ_INDEX
@@ -167,7 +170,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       update_split_fact(sm,cfg,st,dk,sk,op.origin_expr)
     else:
      st.kill_splits_touching(drk)
-     if !sc||addr_sc: st.invalidate_deps_on(inv_key,op.span)
+     if !sc||(!selected&&!scfg_call_inputs.array_store(sm,cfg,st,sum,op)&&addr_sc):
+      st.invalidate_deps_on(inv_key,op.span)
    elif (op.subkind!=0&&op.origin_expr<sm.einfo.len&&
     sm.einfo[op.origin_expr].ty==T_BOOL&&sm.ctx.exprs[op.origin_expr].kind==EK_BINARY):
     // The completed comparison retains neither operand's loan.
@@ -218,7 +222,9 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     if rk==RK_METHOD&&_ended_receiver(cfg,st,op.place): st.copy_deps(dk,sk)
     elif !(rk in RK_METHOD,RK_IFACE_CALL): st.clear_deps_of(dk)
     elif op.src!=NO: copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
-   elif op.src!=NO: copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
+   elif op.src!=NO:
+    if rk!=RK_FIELD||dk!=drk||!scfg_call_inputs.array_loan(sm,cfg,st,sum,op,dk,sk):
+     copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
    if emit&&st.trust_depth==0&&op.flags==SC_BIND_INTERIOR:
     emit_diag(out,SC_DIAG_BIND_INTERIOR,cfg.fn_id,sk,op.span,op.span,op.span)
    elif emit&&op.flags==SC_TAKE_MANAGED:
@@ -396,7 +402,9 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
  skip_emit=_is_synth_helper(sm,cfg.fn_id)
  nb=cfg.blocks.len;idx=_index_blocks(cfg)
  base=sm.ctx.exprs.len
- use temps=scfg_temps.local_temps(sm,cfg,base)
+ term0=cfg.blocks[cfg.entry].terminator_op
+ local=nb==1&&(term0>=cfg.ops.len||cfg.ops[term0].subkind!=SC_BRANCH)
+ use temps=if local: vec.new<uint>() else: scfg_temps.local_temps(sm,cfg,base)
  entries=vec.with_cap<ScfgState>(nb)
  for _..nb: entries.push(state_new())
  entries[cfg.entry].reached=true
@@ -441,7 +449,8 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
   scfg_optional_address.optional_reads(sm,cfg,sum,&res.diags)
   for b..nb:
    if !entries[b].reached: continue
-   st=entries[b].clone()
+   // Convergence is complete. No later block reads this entry.
+   st=entries.replace(b,state_new())
    for k in idx.op_starts[b]..idx.op_starts[b+1]:
     i=idx.op_ids[k];op=cfg.ops[i]
     if op.kind==SC_BORROW&&op.subkind==3&&op.aux==0: inputs.collect(sm,cfg,&st,&returned,i)

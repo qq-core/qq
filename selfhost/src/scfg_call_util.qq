@@ -354,17 +354,37 @@ pkg mutate_inline(st *ScfgState,key uint,paths const []uint,sp ScfgSpan,shared b
  if paths.len==0||st.saturated: return false
  use phys=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&phys,true)
  // Indexed storage has no complete field key.
- for d in phys: if d.storage_place!=0: return false
+ _inline_targets(st,&phys,key,paths,sp,shared,active)
+
+import scfg_call_origins
+
+pkg mutate_inputs(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,src,expr uint,paths const []uint,
+ sp ScfgSpan,shared bool) bool uses alloc:
+ if paths.len==0||st.saturated||!pointer_expr(sm,expr): return false
+ key=place_key(cfg,src)
+ if key==NO: return false
+ if st.deps.len==0: return true
+ active=expr_place_key(sm,cfg.fn_id,expr)
+ use phys=vec.new<ScfgDep>()
+ complete=scfg_call_origins.resolve(sm,cfg,st,sum,expr,key,&phys)
+ ordinary=!complete&&param_precise(sm,cfg,st,src,expr)
+ // A partial search contributes known targets and retains the original transfer.
+ if phys.len!=0&&!_inline_targets(st,&phys,key,paths,sp,shared,active): return false
+ complete||ordinary&&mutate_inline(st,key,paths,sp,shared,active)
+
+_inline_targets(st *ScfgState,phys const *Vec<ScfgDep>,key uint,paths const []uint,
+ sp ScfgSpan,shared bool,active uint) bool uses alloc:
+ for d in *phys: if d.storage_place!=0: return false
  local=key_root_kind(key)!=SC_ROOT_TEMP
  // Check every projection before changing the state.
  for p in paths:
   if local&&(project_write(key,p) & (1<<52))!=0: return false
-  for d in phys:
+  for d in *phys:
    if (project_write(d.target,p) & (1<<52))!=0: return false
- _expire_projected_aliases(st,&phys,key,sp,shared,active)
+ _expire_projected_aliases(st,phys,key,sp,shared,active)
  for p in paths:
   if local: st.invalidate_deps_on(project_write(key,p),sp,false)
-  for d in phys: st.invalidate_deps_on_except(project_write(d.target,p),key,sp,false)
+  for d in *phys: st.invalidate_deps_on_except(project_write(d.target,p),key,sp,false)
  true
 
 _expire_projected_aliases(st *ScfgState,phys const *Vec<ScfgDep>,key uint,sp ScfgSpan,shared bool,active uint) uses alloc:

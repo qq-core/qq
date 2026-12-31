@@ -1,0 +1,477 @@
+/// Pointer inputs reaching an evaluated call argument.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_typed_path
+import std/vec
+import safety_util
+import scfg_call_util
+import scfg_call_storage: Storage
+import scfg_sum_copies: pointer_input
+import scfg_assign
+import scfg_call_bindings: receiver,prior,pointee,outside,reaches
+import scfg_call_loans
+import scfg_sum_util.*
+
+struct _Read: key,end,via uint
+
+_push(work *Vec<_Read>,key,end uint,via uint=NO) bool uses alloc:
+ if key==NO: return false
+ for item in *work: if item.key==key&&item.end==end&&item.via==via: return true
+ if work.len>=512: return false
+ work.push(_Read{=key end via})
+ true
+
+struct _Search:
+ st const *ScfgState
+ sum const *ScfgSum
+ ty,key,depth,via uint
+ work *Vec<_Read>
+ predecessors *Vec<Vec<uint>>
+ storage *Storage
+ invalid bool
+
+_Search._live(src uint) bool:
+ if !invalid: return true
+ if !storage.spend(st.deps.len): return false
+ for d in st.deps: if keys_overlap(d.place,src)&&!scfg_call_bindings.live_dep(d): return false
+ true
+
+// A field path can cross a pointer. Resolve the intervening load at
+// call entry before testing the destination for overlap.
+_Search._project(base,expr,path,i uint,indirect bool=false) uint uses alloc:
+ if base==NO||expr>=storage.sm.einfo.len||saturated_path(path): return NO
+ tag=key_field_tag(path)
+ fields uint[8]
+ start=field_suffix(&tag,fields[..])
+ if tag!=0: return NO
+ t=storage.sm.einfo[expr].ty
+ if pointer_expr(storage.sm,expr): t=storage.sm.tys[t].a
+ for j in start..fields.len:
+  if j>start&&t<storage.sm.tys.len&&storage.sm.is_ptr(t):
+   use owners=vec.new<ScfgDep>()
+   if !_owners(i,base,t,&owners)||owners.len!=1||(owners[0].flags & 1)==0: return NO
+   base=owners[0].target
+   t=storage.sm.tys[t].a
+  if t>=storage.sm.tys.len||storage.sm.tys[t].kind!=K_STRUCT: return NO
+  si=storage.sm.structs[storage.sm.tys[t].a]
+  if fields[j]>=si.f_n: return NO
+  t=storage.sm.sfields[si.f_s+fields[j]].ty
+  base=compose_field_key(base,fields[j])
+  if saturated_path(base): return NO
+ if indirect&&path!=0:
+  if t>=storage.sm.tys.len||!storage.sm.is_ptr(t): return NO
+  use targets=vec.new<ScfgDep>()
+  if !_owners(i,base,t,&targets)||targets.len!=1: return NO
+  base=targets[0].target
+  t=storage.sm.tys[t].a
+ if pointer_input(storage.sm,t,ty): base else: NO
+
+_Search._owners(at,src,t uint,out *Vec<ScfgDep>) bool uses alloc:
+ if src==NO||depth>=8||at>=storage.cfg.ops.len||!storage.spend(1): return false
+ use stack=vec.new<_Read>()
+ nested=_Search{=st sum ty=t key=src =storage work=&stack depth=depth+1 =predecessors invalid}
+ nested._walk(at,out)
+
+_Search._address(pr ScfgProjection,i,root uint,weak *bool) uint uses alloc:
+ id=pr.origin_expr
+ base=scfg_call_bindings.projection_base(storage.sm,pr)
+ if base==NO: return NO
+ at=storage.evaluated(base,i)
+ if pr.kind==SC_PROJ_FIELD:
+  addr=storage.field(id,at)
+  if addr!=NO: return addr
+ if !pointer_expr(storage.sm,base): return NO
+ if at==NO: return NO
+ op=storage.cfg.ops[at]
+ pid=if op.dst==NO: op.src else: op.dst
+ use owners=vec.new<ScfgDep>()
+ // A conditional expression initializes the same temporary in several blocks.
+ end=if op.block==storage.cfg.ops[i].block||op.dst==NO: at+1 else: i
+ if !_owners(end,place_key(storage.cfg,pid),storage.sm.einfo[base].ty,&owners): return NO
+ addr=NO
+ hit=NO
+ for d in owners:
+  addr=d.target
+  if pr.kind==SC_PROJ_FIELD: addr=compose_field_key(addr,pr.value)
+  if saturated_path(addr): return NO
+  // Preserve the field prefix when only one alternative writes this slot.
+  if owners.len>1&&keys_overlap(addr,root)&&key_field_tag(addr)<=key_field_tag(root):
+   if hit!=NO&&hit!=addr: return NO
+   hit=addr
+ if hit==NO: return addr
+ *weak=true
+ hit
+
+_Search._storage(root uint) bool:
+ if key_root_kind(root)==SC_ROOT_TEMP: return false
+ key_field_tag(root)!=0||st.is_addressed(root)||pointee(storage.sm,storage.cfg,ty,root)
+
+_Search._same(dst,i uint) bool:
+ if via==NO||key_root_kind(dst)!=SC_ROOT_LOCAL: return false
+ scfg_call_bindings.same(storage.sm,storage.cfg,st,dst,via,i,&storage.budget)
+
+// Translate the suffix too when a containing record is replaced.
+_Search._assign(root uint,op ScfgOp,i uint) uint uses alloc:
+ if op.dst>=storage.cfg.places.len: return root
+ p=storage.cfg.places[op.dst]
+ dst=root_key(storage.cfg,op.dst)
+ weak=false
+ if p.projection_n==0:
+  if dst!=key_root_only(root)||dst==root: return root
+  if op.origin_expr>=storage.sm.einfo.len: return NO
+  if pointer_expr(storage.sm,op.origin_expr): return root
+  // Literal completion follows the individual initializers.
+  if (op.kind==SC_ASSIGN&&op.subkind==0&&op.src==NO&&op.place==NO&&p.root_kind==SC_ROOT_TEMP&&
+   storage.sm.ctx.exprs[op.origin_expr].kind==EK_STRUCT): return root
+ elif op.kind==SC_COPY:
+  dst=place_key(storage.cfg,op.dst)
+  if !keys_overlap(dst,root): return root
+  if p.root_kind!=SC_ROOT_TEMP||(dst & (1<<52))!=0: return NO
+ else:
+  if !_storage(root): return root
+  pr=storage.cfg.projections[p.projection_s+p.projection_n-1]
+  if pr.origin_expr>=storage.sm.einfo.len: return NO
+  if pr.kind==SC_PROJ_INDEX&&!pointer_expr(storage.sm,storage.sm.ctx.exprs[pr.origin_expr].a): return root
+  if pr.kind==SC_PROJ_FIELD&&p.projection_n==1&&_same(place_key(storage.cfg,op.dst),i): dst=root
+  else: dst=_address(pr,i,root,&weak)
+  // A write below the pointer changes its contents and leaves the binding intact.
+  if dst!=NO&&(!keys_overlap(dst,root)||key_field_tag(dst)>key_field_tag(root)): return root
+  if dst==NO:
+   if op.origin_expr>=storage.sm.einfo.len: return NO
+   if !reaches(storage.sm,op.origin_expr,ty):
+    if key_field_tag(root)==0||pointer_expr(storage.sm,op.origin_expr): return root
+    return NO
+   if !_push(work,place_key(storage.cfg,op.src),i): return NO
+   return root
+ if op.kind==SC_ASSIGN&&(op.dst!=op.place||op.subkind!=AO_SET): return NO
+ if op.origin_expr<storage.sm.einfo.len:
+  if outside(storage.sm,ty,root,dst,storage.sm.einfo[op.origin_expr].ty): return root
+ src=place_key(storage.cfg,op.src)
+ if src==NO||op.flags!=0: return NO
+ if op.kind==SC_COPY&&op.place!=NO&&op.place!=op.src:
+  src=storage.inline(scfg_typed_path.typed_expr_place(storage.sm,storage.cfg.fn_id,op.origin_expr),i)
+  if src==NO: return NO
+ next=copy_dep_place(root,src,dst)
+ if (next & (1<<52))!=0: return NO
+ if !weak: return next
+ if _push(work,next,i): root else: NO
+
+// Follow a load through its evaluated base at the time of the read.
+// A later store to that record is visible through a saved pointer.
+_Search._load(o ScfgOp,i uint) uint uses alloc:
+ id=o.origin_expr
+ p=scfg_typed_path.typed_expr_place(storage.sm,storage.cfg.fn_id,id)
+ if !p.address&&p.path.len!=0:
+  src=storage.inline(p,i)
+  if src!=NO: return src
+ ex=storage.sm.ctx.exprs[id]
+ if !(ex.kind in EK_FIELD,EK_DEREF)||!pointer_expr(storage.sm,ex.a): return NO
+ use owners=vec.new<ScfgDep>()
+ ok=_owners(i,place_key(storage.cfg,o.src),storage.sm.einfo[ex.a].ty,&owners)
+ same=NO
+ if owners.len>1&&ex.kind==EK_FIELD:
+  same=receiver(storage.sm,storage.cfg,st,ex.a,compose_field_key(0,storage.sm.einfo[id].r2))
+ for d in owners:
+  addr=d.target
+  if ex.kind==EK_FIELD: addr=compose_field_key(addr,storage.sm.einfo[id].r2)
+  if saturated_path(addr)||!_push(work,addr,i,same): return NO
+ if ok: 0 else: NO
+
+struct _Cell: owner,place uint
+
+// Paths name fields of the evaluated arguments. When an assignment
+// reads and writes the same formal, both sides see the same receiver.
+_Search._cells(row const *scfg_sum_copies.FieldCopies,j uint,op ScfgOp,i uint,
+ cells *Vec<_Cell>,bound uint=NO,owner uint=NO,wanted uint=NO) bool uses alloc:
+ if j>=row.n||!storage.spend(op.target+1): return false
+ slot=row.slots[j]
+ id=scfg_call_util.call_receiver_expr(storage.sm,op)
+ pid=op.place
+ if slot!=0:
+  k=scfg_call_loans.argument_index(storage.sm,op.origin_expr,op.target,slot) else return false
+  if op.aux+k>=storage.cfg.values.len||k>=storage.sm.ctx.exprs[op.origin_expr].ival: return false
+  pid=storage.cfg.values[op.aux+k]
+  id=storage.sm.ctx.cargs[storage.sm.ctx.exprs[op.origin_expr].d+k].val
+ src=place_key(storage.cfg,pid)
+ if src==NO||id>=storage.sm.einfo.len||!_live(src): return false
+ path=row.paths[j]
+ load=(row.indirect & (1<<j))!=0
+ if path==0&&!load:
+  cells.push(_Cell{NO src})
+  return true
+ base=if bound==slot: owner else: storage.actual(src,id)
+ if base!=NO:
+  dst=_project(base,id,path,i,load)
+  if dst==NO: return false
+  cells.push(_Cell{base dst})
+  return true
+ if !pointer_expr(storage.sm,id): return false
+ use owners=vec.new<ScfgDep>()
+ ok=_owners(i,src,storage.sm.einfo[id].ty,&owners)
+ same=wanted!=NO&&via!=NO&&!load&&path!=0&&_same(receiver(storage.sm,storage.cfg,st,id,path),i)
+ for d in owners:
+  dst=_project(d.target,id,path,i,load)
+  if dst==NO: ok=false
+  elif !same||dst==wanted: cells.push(_Cell{d.target dst})
+ ok&&owners.len!=0&&(same||cells.len!=0)
+
+_Search._sources(row const *scfg_sum_copies.FieldCopies,mask uint,op ScfgOp,i uint,
+ bound uint=NO,owner uint=NO) bool uses alloc:
+ if mask==0: return false
+ use cells=vec.new<_Cell>()
+ ok=true
+ while mask!=0:
+  bit=ctz(mask)
+  mask&=mask-1
+  if !_cells(row,bit,op,i,&cells,bound,owner): ok=false
+ for c in cells: if !_push(work,c.place,i): ok=false
+ ok
+
+_Search._copies(row const *scfg_sum_copies.FieldCopies,root uint,op ScfgOp,i uint) uint uses alloc:
+ use cells=vec.new<_Cell>()
+ bits=row.written
+ unknown=false
+ replaced=false
+ while bits!=0:
+  j=ctz(bits)
+  bits&=bits-1
+  // A store to a different pointee type cannot replace this binding.
+  if storage.sm.tys[row.types[j]].a!=storage.sm.tys[ty].a: continue
+  cells.clear()
+  if !_cells(row,j,op,i,&cells,wanted=root):
+   _=_sources(row,row.masks[j],op,i)
+   unknown=true
+   continue
+  all=cells.len!=0
+  for c in cells:
+   if c.place!=root:
+    all=false
+    continue
+   known=_sources(row,row.masks[j],op,i,row.slots[j],c.owner)
+   if !known: unknown=true
+  if all: replaced=true
+ if unknown:
+  _=_push(work,root,i)
+  return NO
+ if replaced: 0 else: root
+
+_Search._store(root uint,op ScfgOp,i uint) uint uses alloc:
+ field=key_field_tag(root)
+ // A range step only tests the evaluated bounds.
+ if op.subkind==5||!_storage(root): return root
+ eid=op.origin_expr
+ fid=scfg_sum_copies.direct_callee(storage.sm,eid)
+ if fid>=sum.store_n.len||fid>=sum.fns.len||eid>=storage.sm.ctx.exprs.len: return NO
+ if !storage.spend(op.target+sum.store_n[fid]+1): return NO
+ if rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid):
+  row=sum.field_writes.copies.rows[rid]
+  transfer=_copies(&row,root,op,i)
+  if transfer!=NO: return transfer
+  storage.limited=true
+ cs=sum.fns[fid]
+ // Store edges are possible writes. Only a proven replacement can
+ // discharge the incoming value on every return.
+ uncertain=false
+ for j..op.target+1:
+  slot=0
+  k=place_key(storage.cfg,op.place)
+  actual=scfg_call_util.call_receiver_expr(storage.sm,op)
+  if j==0:
+   if storage.sm.fns[fid].recv==NO: continue
+  else:
+   if op.aux+j>storage.cfg.values.len||j>storage.sm.ctx.exprs[eid].ival: return NO
+   slot=safety_util.arg_to_param(storage.sm,eid,j-1)+1
+   actual=storage.sm.ctx.cargs[storage.sm.ctx.exprs[eid].d+j-1].val
+   k=place_key(storage.cfg,storage.cfg.values[op.aux+j-1])
+  sf=slot_facts(sum,cs,slot)
+  if !sf.mut_p&&!sf.scalar_mut: continue
+  if actual>=storage.sm.einfo.len||!pointer_expr(storage.sm,actual)&&slot!=0: return NO
+  address=pointer_expr(storage.sm,actual)&&pointer_input(storage.sm,storage.sm.tys[storage.sm.einfo[actual].ty].a,ty)
+  if !address&&field==0&&sum.store_n[fid]==0: continue
+  base=storage.actual(k,actual,address)
+  possible=base==NO||keys_overlap(base,root)
+  if !storage.spend(sum.store_n[fid]): return NO
+  for x in sum.store_s[fid]..sum.store_s[fid]+sum.store_n[fid]:
+   edge=sum.stores[x]
+   if edge.dst_slot!=slot||edge.borrow_src||edge.src_slot==0: continue
+   dest=if edge.dst_path<=MAX_STORE_PATH: _project(base,actual,edge.dst_path<<24,i) else: NO
+   if dest!=NO&&dest!=root: continue
+   if !storage.spend(op.target): return NO
+   src=scfg_call_loans.argument_index(storage.sm,eid,op.target,edge.src_slot) else return NO
+   if op.aux+src>=storage.cfg.values.len||src>=storage.sm.ctx.exprs[eid].ival: return NO
+   source=place_key(storage.cfg,storage.cfg.values[op.aux+src])
+   if edge.src_path!=0:
+    expr=storage.sm.ctx.cargs[storage.sm.ctx.exprs[eid].d+src].val
+    owner=storage.actual(source,expr)
+    if edge.src_path>MAX_STORE_PATH: return NO
+    source=_project(owner,expr,edge.src_path<<24,i)
+   if source==NO: return NO
+   if dest==root&&scfg_call_loans.unconditional_setter(storage.sm,edge,op): return source
+   if !_push(work,source,i): return NO
+   possible=true
+  if possible: uncertain=true
+ if uncertain:
+  _=_push(work,root,i)
+  return NO
+ root
+
+// A copied field on the argument represents contents. Follow the pointer
+// value back through copies and joins to find the record that contains it.
+_Search._read(read _Read,out *Vec<ScfgDep>) bool uses alloc:
+ root=read.key
+ i=read.end
+ block=storage.cfg.ops[i].block
+ via=read.via
+ checked=NO
+ left=if storage.cfg.blocks[block].terminator_op==i: storage.cfg.blocks[block].op_count-1 else: i
+ while i>0&&left!=0:
+  if !storage.spend(1): return false
+  if checked!=root:
+   if !_live(root): return false
+   checked=root
+  i--
+  o=storage.cfg.ops[i]
+  if o.block!=block: continue
+  left--
+  if via!=NO:
+   via=prior(storage.sm,storage.cfg,st,o,via)
+   if key_root_kind(via)==SC_ROOT_PARAM:
+    if via!=root&&storage.binding(key_root_only(via),false)!=NO: return true
+    via=NO
+  if o.kind==SC_SWAP:
+   if keys_overlap(place_key(storage.cfg,o.src),root)||keys_overlap(place_key(storage.cfg,o.place),root): return false
+  if o.kind==SC_CALL&&key_field_tag(root)!=0&&root_key(storage.cfg,o.dst)==key_root_only(root):
+   fid=scfg_sum_copies.direct_callee(storage.sm,o.origin_expr)
+   if rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid):
+    row=sum.field_writes.copies.rows[rid]
+    mask=scfg_sum_copies.result_mask(&row,key_field_tag(root)<<24)
+    if mask!=0: return _sources(&row,mask,o,i)
+   if fid>=sum.fns.len: return false
+   root=scfg_call_bindings.returned(storage.sm,storage.cfg,o,ty,root,sum.fns[fid].ret_b)
+   if root==NO: return false
+   via=NO
+   continue
+  if o.kind in SC_ASSIGN,SC_COPY,SC_CALL:
+   next=if o.kind==SC_CALL: _store(root,o,i) else: _assign(root,o,i)
+   if next==NO: return false
+   if next==0: return true
+   if next!=root:
+    root=next
+    via=NO
+    continue
+  if o.dst>=storage.cfg.places.len: continue
+  dst=&storage.cfg.places[o.dst]
+  if dst.projection_n!=0: continue
+  if root_key(storage.cfg,o.dst)!=root||pointee(storage.sm,storage.cfg,ty,root): continue
+  if !reaches(storage.sm,o.origin_expr,ty): return false
+  if o.kind==SC_BORROW:
+   p=scfg_typed_path.typed_expr_place(storage.sm,storage.cfg.fn_id,o.origin_expr)
+   if p.path.unknown||p.local==NO: return false
+   if p.address:
+    addr=storage.inline(p,i)
+    if addr==NO: return false
+    scfg_call_bindings.target_dep(out,key,addr)
+    return true
+   if p.path.key!=0:
+    root=storage.inline(p,i)
+    if root==NO: return false
+    continue
+   root=local_root_key(storage.sm,storage.cfg.fn_id,p.local)
+   if p.path.len!=0: return false
+  elif o.kind==SC_CALL:
+   if o.target==1&&o.aux<storage.cfg.values.len&&scfg_assign.identity_fn(storage.sm,o.origin_expr)!=NO:
+    root=place_key(storage.cfg,storage.cfg.values[o.aux])
+    continue
+   if o.aux+o.target>storage.cfg.values.len||!storage.spend(o.target+1): return false
+   fid=scfg_sum_copies.direct_callee(storage.sm,o.origin_expr)
+   if rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid):
+    row=sum.field_writes.copies.rows[rid]
+    mask=scfg_sum_copies.result_mask(&row,0)
+    if mask!=0: return _sources(&row,mask,o,i)
+   cs=call_summary(storage.sm,sum,o.origin_expr)
+   for j..o.target:
+    if slot_facts(sum,cs,safety_util.arg_to_param(storage.sm,o.origin_expr,j)+1).ret_b:
+     if !_push(work,place_key(storage.cfg,storage.cfg.values[o.aux+j]),i): return false
+   return false
+  elif o.kind in SC_ASSIGN,SC_COPY:
+   // The source of a projected read may have the same type as its field.
+   if o.kind==SC_COPY&&o.place!=NO&&o.src!=o.place:
+    root=_load(o,i)
+    if root==0: return true
+    if root==NO: return false
+    continue
+   if o.src>=storage.cfg.places.len||storage.cfg.places[o.src].projection_n!=0: return false
+   root=root_key(storage.cfg,o.src)
+  else: return false
+  if root==NO: return false
+ if block==storage.cfg.entry:
+  if key_root_kind(root)!=SC_ROOT_PARAM||!_live(root): return false
+  scfg_call_bindings.target_dep(out,key,root,key_field_tag(root)==0&&!pointee(storage.sm,storage.cfg,ty,root))
+  return true
+ incoming=storage.cfg.blocks[block].incoming
+ if incoming!=NO:
+  return incoming!=0&&_push(work,root,incoming-1,via)
+ pred=predecessors
+ if pred.len==0:
+  if !storage.spend(storage.cfg.blocks.len): return false
+  for _..storage.cfg.blocks.len: pred.push(vec.new<uint>())
+  for index..storage.cfg.blocks.len:
+   j=storage.cfg.blocks[index].terminator_op
+   if j>=storage.cfg.ops.len: continue
+   edge=storage.cfg.ops[j]
+   if edge.kind!=SC_EXIT||edge.subkind!=SC_BRANCH: continue
+   if edge.target<pred.len: pred[edge.target].push(j)
+   if edge.target2!=edge.target&&edge.target2<pred.len: pred[edge.target2].push(j)
+ for k..pred[block].len:
+  j=pred[block][k]
+  if !_push(work,root,j,via): return false
+ true
+
+_Search._walk(end uint,out *Vec<ScfgDep>) bool uses alloc:
+ _push(work,key,end)&&_drain(out)
+
+_Search._drain(out *Vec<ScfgDep>) bool uses alloc:
+ at=0
+ complete=true
+ while at<work.len:
+  item=work[at]
+  at++
+  if !_read(item,out): complete=false
+ complete&&!storage.limited&&out.len!=0
+
+pkg resolve(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,expr,key uint,
+ out *Vec<ScfgDep>,at_op uint=NO,invalid bool=false) bool uses alloc:
+ if st.current_op==0||st.current_op>cfg.ops.len||!pointer_expr(sm,expr): return false
+ lookup=Storage{=sm cfg budget=4096}
+ if !invalid&&cfg.ops.len<=lookup.budget/4:
+  p=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,expr)
+  if p.local!=NO&&!p.address&&!p.path.unknown&&p.path.len==0:
+   // An unchanged input needs no predecessor search.
+   input=lookup.binding(local_root_key(sm,cfg.fn_id,p.local),false)
+   if input!=NO:
+    scfg_call_bindings.target_dep(out,key,input)
+    return true
+ use work=vec.new<_Read>()
+ use pred=vec.new<Vec<uint>>()
+ search=_Search{=st sum ty=sm.einfo[expr].ty =key invalid storage=&lookup work=&work predecessors=&pred}
+ search._walk(if at_op==NO: st.current_op-1 else: at_op,out)
+
+pkg result(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,row const *scfg_sum_copies.FieldCopies,
+ mask,ty uint,invalid bool,out *Vec<ScfgDep>) bool uses alloc:
+ use work=vec.new<_Read>()
+ use pred=vec.new<Vec<uint>>()
+ lookup=Storage{=sm cfg budget=4096}
+ search=_Search{=st sum ty invalid storage=&lookup work=&work predecessors=&pred}
+ i=st.current_op-1
+ search._sources(row,mask,cfg.ops[i],i)&&search._drain(out)
+
+// Look up a pointer field before the call, including earlier callee
+// stores. All the fields of an argument share a single lookup budget.
+pkg loaded(storage *Storage,st const *ScfgState,sum const *ScfgSum,slot,ty uint,out *Vec<ScfgDep>) bool uses alloc:
+ if st.current_op==0||slot==NO||saturated_path(slot): return false
+ use work=vec.new<_Read>()
+ use pred=vec.new<Vec<uint>>()
+ search=_Search{=st sum ty key=slot invalid=true =storage work=&work predecessors=&pred}
+ search._walk(st.current_op-1,out)

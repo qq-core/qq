@@ -1,0 +1,93 @@
+/// Resolve stable input addresses and evaluated pointer bindings.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_assign
+import scfg_table
+import scfg_replacement
+import scfg_typed_path
+import scfg_sum_util: project_write
+
+// Nested lookups draw from the same budget as their caller.
+pkg struct Storage:
+ sm *Sema
+ cfg const *Scfg
+ budget uint
+ limited bool
+
+pkg Storage.spend(n uint) bool:
+ if n>budget:
+  limited=true
+  return false
+ budget-=n
+ true
+
+// A pointer can name a whole incoming record, an inline subrecord or
+// a slot containing another pointer. Compose only the inline steps.
+pkg Storage.binding(slot uint,address bool,at uint=NO) uint:
+ suffix=0
+ for _..12:
+  if slot==NO||key_root_only(slot)!=slot: return NO
+  if key_root_kind(slot)==SC_ROOT_PARAM:
+   if !spend(cfg.ops.len): return NO
+   return if !address&&scfg_table.stable_input(sm,cfg,slot): slot|suffix else: NO
+  if !spend(cfg.ops.len): return NO
+  def=NO
+  latest=NO
+  count=0
+  for j..cfg.ops.len:
+   o=cfg.ops[j]
+   if scfg_replacement.exposed(cfg,o,slot): return NO
+   if o.kind==SC_SWAP&&(place_key(cfg,o.src)==slot||place_key(cfg,o.place)==slot): return NO
+   if root_key(cfg,o.dst)!=slot||cfg.places[o.dst].projection_n!=0: continue
+   if !(o.kind in SC_ASSIGN,SC_COPY,SC_BORROW,SC_CALL): return NO
+   if at<cfg.ops.len&&j<at&&o.block==cfg.ops[at].block: latest=j
+   def=j
+   count++
+  if count!=1: def=latest
+  if def==NO: return NO
+  at=def
+  id=cfg.ops[at].origin_expr
+  for _..8:
+   if scfg_assign.identity_fn(sm,id)==NO||sm.ctx.exprs[id].ival!=1: break
+   id=sm.ctx.cargs[sm.ctx.exprs[id].d].val
+  p=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,id)
+  if p.local==NO||p.path.unknown: return NO
+  slot=local_root_key(sm,cfg.fn_id,p.local)
+  if p.address:
+   suffix=project_write(p.path.key,suffix)
+   if saturated_path(suffix): return NO
+   if p.path.loads==0: return slot|suffix
+   if p.path.loads!=1||p.path.key==0: return NO
+   address=false
+  elif p.path.len!=0: return NO
+ NO
+
+pkg Storage.inline(p scfg_typed_path.ScfgTypedPlace,at uint=NO) uint:
+ if p.local==NO||p.path.unknown||p.path.loads>1: return NO
+ base=local_root_key(sm,cfg.fn_id,p.local)
+ if p.path.loads==1: base=binding(base,false,at)
+ if base==NO: return NO
+ k=project_write(base,p.path.key)
+ if saturated_path(k): NO else: k
+
+pkg Storage.field(id,at uint) uint:
+ p=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,id)
+ if p.address||p.path.key==0: NO else: inline(p,at)
+
+pkg Storage.actual(k,id uint,address bool=false) uint:
+ p=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,id)
+ if p.address||!pointer_expr(sm,id): return inline(p)
+ binding(k,address)
+
+// Read the pointer value evaluated before the subscript and RHS.
+pkg Storage.evaluated(id,at uint) uint:
+ while at!=0:
+  if !spend(1): return NO
+  at--
+  op=cfg.ops[at]
+  if op.origin_expr!=id||op.kind==SC_EXIT: continue
+  if op.kind==SC_COPY&&op.subkind==SC_COPY_ADDRESS: return at
+  if op.dst!=NO&&key_root_kind(root_key(cfg,op.dst))==SC_ROOT_TEMP: return at
+ NO

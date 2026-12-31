@@ -49,6 +49,8 @@ _incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,root uint) boo
   return expr_place_key(sm,cfg.fn_id,ex.a)==root&&scfg_ops.incoming_parameter(sm,cfg,st,ex.a,root)
  false
 
+import scfg_sum_copies
+
 // Only the checked result is fresh. Earlier copies still observe the call's write.
 // A store through the result field must also reach the original dependency.
 pkg returned_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,
@@ -65,15 +67,20 @@ pkg returned_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,o
  if !sm.is_ptr(ty): return false
  selected=expr_place_key(sm,cfg.fn_id,expr);root=key_root_only(selected)
  if selected==root||(selected & (1<<52))!=0||key_root_kind(root)!=SC_ROOT_PARAM: return false
- // An intervening argument write would have set the first invalidation to a different operation.
+ // A field write can preserve the argument pointer. An earlier
+ // invalidation during argument evaluation still rules out a fresh result.
  ex=sm.ctx.exprs[expr];seen=false;origin=ScfgSpan{}
  for d in st.deps:
   if key_root_only(d.place)!=key: continue
-  if seen||d.place!=key||d.target!=selected||d.gen!=st.current_op+1||d.kind!=0||d.flags!=0: return false
+  if seen||d.place!=key||d.target!=selected||(d.gen!=0&&d.gen!=st.current_op+1)||d.kind!=0||d.flags!=0: return false
   if d.storage_place!=0||d.storage_tail!=0: return false
   if d.origin.file!=ex.file||d.origin.line!=ex.line||d.origin.col!=ex.col: return false
   seen=true;origin=d.origin
  if !seen||!_incoming_field(sm,cfg,st,expr,root): return false
+ fid=scfg_sum_copies.direct_callee(sm,eid)
+ rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid) else return false
+ row=&sum.field_writes.copies.rows[rid]
+ if !scfg_sum_copies.identity_result(row,slot): return false
  ret=sm.einfo[eid].ty
  if ret!=ty:
   if ret>=sm.tys.len||sm.tys[ret].kind!=K_STRUCT||sm.vec_buf_elem(ret)!=NO: return false

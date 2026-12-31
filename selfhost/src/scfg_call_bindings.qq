@@ -1,0 +1,143 @@
+/// Distinguish pointer bindings in a frame from the storage they name.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util: project_write
+
+// Keep the local name until its next definition in the backward walk.
+// An addressed binding can change through a different name.
+pkg receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,id,path uint) uint:
+ if !pointer_expr(sm,id)||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return NO
+ local=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
+ if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): NO else: project_write(local,path)
+
+pkg prior(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,via uint) uint:
+ if via==NO: return NO
+ local=key_root_only(via)
+ if op.kind==SC_SWAP&&(place_key(cfg,op.place)==local||place_key(cfg,op.src)==local): return NO
+ if place_key(cfg,op.dst)!=local||cfg.places[op.dst].projection_n!=0: return via
+ if op.flags!=0||op.src>=cfg.places.len||cfg.places[op.src].projection_n!=0: return NO
+ if op.kind==SC_ASSIGN:
+  if op.subkind!=AO_SET||op.dst!=op.place: return NO
+ elif op.kind!=SC_COPY||op.subkind!=0||(op.place!=NO&&op.place!=op.src): return NO
+ src=root_key(cfg,op.src)
+ if !(key_root_kind(src) in SC_ROOT_TEMP,SC_ROOT_LOCAL,SC_ROOT_PARAM)||st.is_addressed(src): return NO
+ project_write(src,key_field_tag(via)<<24)
+
+// Compare the two evaluated names on every incoming edge. A loop
+// or an unresolved definition cannot establish a definite update.
+pkg same(sm *Sema,cfg const *Scfg,st const *ScfgState,dst,src,i uint,budget *uint,depth uint=0) bool:
+ if src==NO||dst==NO||key_field_tag(dst)!=key_field_tag(src)||depth>=8: return false
+ if st.is_addressed(key_root_only(dst)): return false
+ block=cfg.ops[i].block
+ stop=i
+ left=if cfg.blocks[block].terminator_op==i: cfg.blocks[block].op_count-1 else: i
+ while dst!=src&&i!=0&&left!=0:
+  if *budget==0: return false
+  *budget-=1
+  i--
+  op=cfg.ops[i]
+  if op.block!=block: continue
+  left--
+  dst=prior(sm,cfg,st,op,dst)
+  src=prior(sm,cfg,st,op,src)
+  if dst==NO||src==NO: return false
+ if dst==src: return true
+ if block==cfg.entry: return false
+ edge=cfg.blocks[block].incoming
+ if edge!=NO: return edge!=0&&edge<=stop&&same(sm,cfg,st,dst,src,edge-1,budget,depth+1)
+ if *budget<cfg.blocks.len: return false
+ *budget-=cfg.blocks.len
+ seen=false
+ for b in cfg.blocks:
+  j=b.terminator_op
+  if j>=cfg.ops.len: continue
+  op=cfg.ops[j]
+  if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH||(op.target!=block&&op.target2!=block): continue
+  if j>=stop||!same(sm,cfg,st,dst,src,j,budget,depth+1): return false
+  seen=true
+ seen
+
+import scfg_ptr_index
+pkg projection_base(sm *Sema,pr ScfgProjection) uint:
+ id=pr.origin_expr
+ if id>=sm.einfo.len: return NO
+ if pr.kind==SC_PROJ_FIELD:
+  if sm.ctx.exprs[id].kind!=EK_FIELD: return NO
+ elif pr.kind==SC_PROJ_INDEX:
+  if !scfg_ptr_index.precise_index(sm,id): return NO
+ elif pr.kind!=SC_PROJ_DEREF: return NO
+ sm.ctx.exprs[id].a
+
+import scfg_sum_copies: pointer_input
+pkg reaches(sm *Sema,id,ty uint) bool:
+ id<sm.einfo.len&&pointer_input(sm,sm.einfo[id].ty,ty)
+
+// An incoming pointer may address the slot itself. Its pointee is
+// distinct from the binding of the parameter in the current frame.
+pkg pointee(sm *Sema,cfg const *Scfg,ty,root uint) bool:
+ if key_root_kind(root)!=SC_ROOT_PARAM||cfg.fn_id>=sm.fns.len: return false
+ slot=root & 0xffffff
+ f=&sm.fns[cfg.fn_id]
+ if slot==0||slot>f.par_n: return false
+ t=sm.fparams[f.par_s+slot-1].ty
+ while t<sm.tys.len&&sm.is_ptr(t):
+  t=sm.tys[t].a
+  if pointer_input(sm,t,ty): return true
+ false
+
+// A pointer copied out of a record survives replacement of its slot.
+// Only fields contained inline in the new value follow the replacement.
+pkg outside(sm *Sema,ty,root,dst,t uint) bool:
+ tag=key_field_tag(root)
+ prefix=key_field_tag(dst)
+ fields uint[8]
+ start=field_suffix(&tag,fields[..],prefix)
+ if tag!=prefix: return false
+ for j in start..fields.len:
+  if t>=sm.tys.len: return false
+  if sm.is_ptr(t): return true
+  if sm.tys[t].kind!=K_STRUCT: return false
+  si=&sm.structs[sm.tys[t].a]
+  if fields[j]>=si.f_n: return false
+  t=sm.sfields[si.f_s+fields[j]].ty
+ t<sm.tys.len&&sm.is_ptr(t)&&ty<sm.tys.len&&sm.is_ptr(ty)&&sm.tys[t].a!=sm.tys[ty].a
+
+import scfg_typed_returns
+import scfg_call_loans
+
+// Translate a field of a returned record to its evaluated argument.
+pkg returned(sm *Sema,cfg const *Scfg,op ScfgOp,ty,root,required uint) uint uses alloc:
+ id=op.origin_expr
+ if id>=sm.einfo.len: return NO
+ ret=sm.einfo[id].ty
+ if ret>=sm.tys.len||sm.tys[ret].kind!=K_STRUCT: return NO
+ use map=scfg_typed_returns.RecordMap{}
+ if !scfg_typed_returns.collect(sm,id,ret,required,&map): return NO
+ for i in map.start..map.rows.len:
+  row=map.rows[i]
+  if !pointer_input(sm,row.ty,ty)||row.path.key!=key_field_tag(root)<<24: continue
+  j=scfg_call_loans.argument_index(sm,id,op.target,row.slot) else return NO
+  if op.aux+j>=cfg.values.len: return NO
+  return place_key(cfg,cfg.values[op.aux+j])
+ NO
+
+import std/vec
+
+pkg target_dep(out *Vec<ScfgDep>,key,target uint,address bool=true) uses alloc:
+ for i..out.len:
+  if out[i].target==target:
+   if address: out[i].flags|=1
+   return
+ out.push(ScfgDep{place=key =target kind=1 flags=if address: 1 as byte else: 0 as byte})
+
+pkg live_dep(d ScfgDep) bool:
+ d.gen==0&&d.storage_place==0&&d.storage_tail==0&&dep_physical(d)&&(d.flags & SC_FLAG_CARRIED)==0
+
+import scfg_table
+
+pkg stable_owner(sm *Sema,cfg const *Scfg,d ScfgDep,ty uint) bool:
+ if d.flags!=1||key_root_kind(d.target)!=SC_ROOT_PARAM||key_field_tag(d.target)!=0: return false
+ if !scfg_table.stable_input(sm,cfg,d.target): return false
+ pointer_input(sm,sm.fparams[sm.fns[cfg.fn_id].par_s+(d.target & 0xffffff)-1].ty,ty)

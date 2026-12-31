@@ -104,15 +104,13 @@ import scfg_call_util
 
 struct _FieldCall: row,pid,expr uint
 
-_field_call(sm *Sema,cfg const *Scfg,sum const *ScfgSum,op ScfgOp) ?_FieldCall:
+_field_call(sm *Sema,cfg const *Scfg,sum const *ScfgSum,op ScfgOp,fid uint=NO) ?_FieldCall:
+ if fid==NO: fid=scfg_sum_copies.direct_callee(sm,op.origin_expr)
+ if fid>=sum.field_writes.copies.index.len: return none
+ idx=sum.field_writes.copies.index[fid]
+ if idx==0||sum.store_n[fid]!=0||sum.fns[fid].has_defer: return none
  eid=op.origin_expr
- if eid>=sm.ctx.exprs.len: return none
  ex=sm.ctx.exprs[eid]
- if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return none
- ce=sm.einfo[ex.a]
- if !(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sum.field_writes.copies.index.len: return none
- idx=sum.field_writes.copies.index[ce.r1]
- if idx==0||sum.store_n[ce.r1]!=0||sum.fns[ce.r1].has_defer: return none
  row=&sum.field_writes.copies.rows[idx-1]
  pid=op.place
  expr=scfg_call_util.call_receiver_expr(sm,op)
@@ -267,9 +265,16 @@ _copy_fields(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp
    flags=if many: d.flags|2 else: d.flags
    _=st.add_dep(fields[i],d.target,d.gen,d.origin,d.kind,flags,d.storage_place,d.storage_tail)
 
+import scfg_call_inputs
+
 pkg install_field_copies(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp) uses alloc:
  if st.saturated||st.current_op==0: return
- input=_field_call(sm,cfg,sum,op) else return
+ fid=scfg_sum_copies.direct_callee(sm,op.origin_expr)
+ if fid==NO: return
+ if op.dst!=NO&&st.trust_depth==0:
+  if rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid):
+   scfg_call_inputs.install_result(sm,cfg,st,sum,op,fid,rid)
+ input=_field_call(sm,cfg,sum,op,fid) else return
  row=&sum.field_writes.copies.rows[input.row]
  pid=input.pid
  expr=input.expr
@@ -306,6 +311,44 @@ pkg join_field_copies(st *ScfgState,other const *ScfgState) bool uses alloc:
    if st.add_dep(key,d.target,d.gen,d.origin,d.kind,d.flags|2,d.storage_place,d.storage_tail): changed=true
    if st.saturated: return true
  st.join_from(other)||changed
+
+import scfg_call_origins
+import scfg_call_bindings
+
+// A pointer loaded from a field may still carry a loan on its source
+// slot. A typed store updates the record addressed by the saved value.
+pkg store_input(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge ScfgStoreEdge,
+ op ScfgOp,pid,expr uint,src const *StoreContent) bool uses alloc:
+ if st.saturated||st.trust_depth!=0||edge.arena_src||edge.borrow_src: return false
+ if edge.dst_path==0||edge.dst_path>MAX_STORE_PATH||edge.dst_slot==0||expr>=sm.einfo.len: return false
+ fid=edge.fid
+ rid=scfg_sum_copies.input_copies(&sum.field_writes.copies,fid) else return false
+ if fid>=sm.fns.len||edge.dst_slot>sm.fns[fid].par_n: return false
+ if fid!=scfg_sum_copies.direct_callee(sm,op.origin_expr): return false
+ row=&sum.field_writes.copies.rows[rid]
+ ty=sm.einfo[expr].ty
+ if ty!=sm.fparams[sm.fns[fid].par_s+edge.dst_slot-1].ty: return false
+ written=row.written & ~row.indirect
+ while written!=0:
+  j=ctz(written)
+  written&=written-1
+  path=row.paths[j]
+  if row.slots[j]!=edge.dst_slot||path!=edge.dst_path<<24: continue
+  field_ty=row.types[j]
+  operand=place_key(cfg,pid)
+  if !sm.is_ptr(field_ty)||key_root_kind(operand)!=SC_ROOT_TEMP||src.deps.len==0: return false
+  for d in src.deps:
+   if d.place!=src.key||d.kind!=1||!scfg_call_bindings.live_dep(d): return false
+   if !scfg_call_bindings.stable_owner(sm,cfg,d,field_ty): return false
+  use owners=vec.new<ScfgDep>()
+  if !scfg_call_origins.resolve(sm,cfg,st,sum,expr,operand,&owners,invalid=true): return false
+  if owners.len==0: return false
+  for d in owners: if !scfg_call_bindings.stable_owner(sm,cfg,d,ty): return false
+  // The evaluated argument holds the record address. A source slot
+  // that supplied it does not itself retain the stored pointer.
+  content_propagate(src,st,project_write(operand,path),op.span)
+  return true
+ false
 
 pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op ScfgOp,slot_pid,expr uint) uses alloc:
  use dests=vec.new<uint>();dty=NO;ddef=false

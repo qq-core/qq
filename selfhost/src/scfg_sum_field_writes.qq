@@ -34,7 +34,7 @@ _row(t const *FieldWriteTable,fid,slot uint) uint:
 
 pkg FieldWriteTable.clear():
  rows.clear();heads.clear()
- copies.index.clear();copies.rows.clear()
+ copies.clear()
 
 _record(t *FieldWriteTable,fid,slot,i uint,paths FieldWrites) bool uses alloc:
  if i==0:
@@ -115,3 +115,8 @@ pkg record(w *SumWalk,m SumMask,expr uint,store bool,call,callee_slot uint) uses
   paths=if origin.flags==SLOT_BORROW: _paths(w.sm,w.fid,expr,origin.slot,store,callee) else: FieldWrites{}
   if paths.len!=0&&i==0&&!scfg_sum_stability.stable_binding(w.sm,w.fid,origin.slot): paths=FieldWrites{}
   if _record(&w.sum.field_writes,w.fid,origin.slot,i,paths): w.changed=true
+
+// Use the same inline array boundary for writes and operand reads.
+pkg access_base(sm *Sema,id uint) uint:
+ if id>=sm.einfo.len: return NO
+ if sm.ctx.exprs[id].kind==EK_INDEX: _store_base(sm,id) else: id

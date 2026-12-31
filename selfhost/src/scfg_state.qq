@@ -141,14 +141,14 @@ ScfgState.close() uses alloc:
 
 ScfgState.clone() ScfgState uses alloc:
  out=state_new(); out._copy_from(self); out
-
 ScfgState._copy_from(src const *ScfgState) uses alloc:
  for key in src.copied_fields: copied_fields.push(key)
  reached=src.reached; trust_depth=src.trust_depth; saturated=src.saturated
  for i..src.moved.len { moved.push(src.moved[i]) }; for i..src.closed.len { closed.push(src.closed[i]) }
  for k in src.vacant { vacant.push(k) }
  for i..src.uninit_tracked.len { uninit_tracked.push(src.uninit_tracked[i]) }; for i..src.uninit_init.len { uninit_init.push(src.uninit_init[i]) }
- for i..src.deps.len { deps.push(src.deps[i]) }; for i..src.inval_spans.len { inval_spans.push(src.inval_spans[i]) }
+ deps.extend_slice(src.deps[..])
+ inval_spans.extend_slice(src.inval_spans[..])
  for i..src.splits.len { splits.push(src.splits[i]) }; for i..src.split_pairs.len { split_pairs.push(src.split_pairs[i]) }
  for i..src.addressed.len { addressed.push(src.addressed[i]) }; for i..src.partial_closed.len { partial_closed.push(src.partial_closed[i]) }
  for i..src.pc_steps.len { pc_steps.push(src.pc_steps[i]) }
@@ -306,10 +306,13 @@ ScfgState._push_dep(d ScfgDep) bool uses alloc:
  if deps.len>=SC_DEP_LIMIT {saturated=true;return false}
  deps.push(d); true
 
-ScfgState.add_dep(place, target, gen uint, origin ScfgSpan, kind byte, flags byte = 0, st_pl uint = 0, st_tail uint = 0) bool uses alloc:
+ScfgState.add_dep(place,target,gen uint,origin ScfgSpan,kind byte,
+ flags byte=0,st_pl uint=0,st_tail uint=0,conditional_on_insert bool=false) bool uses alloc:
  if place==NO || target==NO || place==target: return false
  d=ScfgDep{=place target gen origin kind flags storage_place=st_pl storage_tail=st_tail}
- for i..deps.len { if _dep_same_id(deps[i],d): return _merge_dep(i,gen,flags) }
+ for i..deps.len:
+  if deps[i].place==place&&deps[i].target==target&&_dep_same_id(deps[i],d): return _merge_dep(i,gen,flags)
+ if conditional_on_insert: d.flags|=2
  _push_dep(d)
 
 /// Use the first matching dependency after reparenting, including repeated identities.
@@ -326,11 +329,8 @@ pkg ScfgState.join_targets(other const *ScfgState) bool uses alloc:
    found=false
    for j..other.deps.len { if _dep_same_id(deps[i],other.deps[j]) { found=true; break } }
    if !found && (deps[i].flags&2)==0 { deps[i].flags|=2; chg=true }
-  for i..other.deps.len:
-   d=other.deps[i]; found=false
-   for j..n { if _dep_same_id(deps[j],d) { found=true; break } }
-   if !found: d.flags|=2
-   if add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail): chg=true
+  for d in other.deps:
+   if add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail,true): chg=true
   return chg
  // Slots hold the first index plus one and a low bit for incoming membership.
  cap=128; while cap<2*(n+other.deps.len): cap*=2

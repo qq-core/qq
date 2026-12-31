@@ -469,11 +469,12 @@ pkg lower_expr(w *LowerWalk,eid uint,take bool=false) uint uses alloc mem io: _e
 pkg cleanup_scope(w *LowerWalk, skip_p uint=NO) uses alloc mem io:
  sp=w.source; _cleanup(w,0,0,NO,sp.file,sp.line,sp.col,skip_p)
 
-lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none) Scfg uses alloc mem io:
+lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none,offsets bool=true) Scfg uses alloc mem io:
  cfg=scfg_ir.new()
  if fid>=sm.fns.len { cfg.failed=true; return cfg }
  cfg.fn_id=fid; f=sm.fns[fid]
- use lines=sigs.build_lines(source_text(sm,f.file))
+ use lines=sigs.empty_lines()
+ if offsets: sigs.build_lines_into(source_text(sm,f.file),&lines)
  w=new_walk(sm,&cfg,f.ret,ScfgSpan{file=f.file line=f.line col=f.col},&lines,drop_plan.is_helper(sm,fid));w.defer_sum=sum
  for pi..f.par_n { pt=sm.fparams[f.par_s+pi].ty; if check_send_decl(sm, pt): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,pt,0,0,0) }
  if check_send_decl(sm, f.ret): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,f.ret,0,0,0)
