@@ -242,28 +242,37 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call) uses alloc mem:
 _edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none) uses alloc mem:
  dst=m.blocks[e.target].first
  bound=(field!=0) as uint
- count=e.count+bound
+ args=m.args[e.first..e.first+e.count]
  w(g,"{\n")
- // Read the bound value and explicit arguments before assigning block parameters.
- for i in 0..count:
-  w(g,scalar(m.code[dst+i].ty))
+ // On a self-edge, save sources that an earlier parameter assignment could overwrite.
+ for j,src in args:
+  i=j+bound
+  if !_edge_needs_temp(src,dst,i): continue
+  w(g,scalar(m.code[src].ty))
   wb(g,' ')
   _edge_temp(g,i)
   wb(g,'=')
-  if i<bound:
-   if id=option: name(g,id) else: w(g,"qqmr")
-   wb(g,'.')
-   wb(g,field)
-  else: name(g,m.args[e.first+i-bound])
+  name(g,src)
   w(g,";\n")
- for i in 0..count:
+ if field!=0:
+  name(g,dst)
+  wb(g,'=')
+  if id=option: name(g,id) else: w(g,"qqmr")
+  wb(g,'.')
+  wb(g,field)
+  w(g,";\n")
+ for j,src in args:
+  i=j+bound
+  if src==dst+i: continue
   name(g,dst+i)
   wb(g,'=')
-  _edge_temp(g,i)
+  if _edge_needs_temp(src,dst,i): _edge_temp(g,i) else: name(g,src)
   w(g,";\n")
  w(g,"goto ")
  _label(g,e.target)
  w(g,";\n}\n")
+
+_edge_needs_temp(src,dst,i uint) bool: src>=dst&&src<dst+i
 
 _ret(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
  if g.debug: cgen_trap.leave(g)

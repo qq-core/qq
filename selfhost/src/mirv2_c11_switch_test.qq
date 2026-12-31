@@ -23,7 +23,7 @@ _dispatch(ty byte) ir.Mir uses alloc:
  body.finish(other,ir.Term{kind=ir.RET value=body.blocks[other].first})
  body
 
-test "MirV2 C11 switches on signed lane bits and snapshots each arm":
+test "MirV2 C11 switches on signed lane bits and binds each arm in order":
  for ty in [types.I8,types.I16,types.I32,types.I64]:
   use table=signatures.new(1)
   table.define(0,[ty as uint,types.U64 as uint,types.U64 as uint],types.U64)
@@ -32,9 +32,9 @@ test "MirV2 C11 switches on signed lane bits and snapshots each arm":
   assert(mirv2_c11.emit(&g,&body,&table,0,1))
   out=g.out.as_str()
   assert(str.contains(out,f"switch((uint{types.width(ty)}_t)qqmv_0)"))
-  assert(str.contains(out,"case 0ULL:{\nuint64_t qqme_0=qqmv_1;\nuint64_t qqme_1=qqmv_2;"))
+  assert(str.contains(out,"case 0ULL:{\nqqmv_3=qqmv_1;\nqqmv_4=qqmv_2;"))
   key=body.switch_cases[1].bits
-  assert(str.contains(out,f"case {key}ULL:{{\nuint64_t qqme_0=qqmv_2;\nuint64_t qqme_1=qqmv_1;"))
+  assert(str.contains(out,f"case {key}ULL:{{\nqqmv_3=qqmv_2;\nqqmv_4=qqmv_1;"))
   assert(str.contains(out,"default:{"))
   before=g.out.len
   body.switch_cases[1].bits=0

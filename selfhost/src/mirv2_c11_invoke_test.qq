@@ -64,22 +64,30 @@ test "MirV2 C11 evaluates a scalar invoke once and snapshots its cyclic edge":
  assert(str.contains(out,f"qqr_{tys.T_U64} qqmr=qqf_1(qqmv_3);"))
  assert(str.contains(out,r"qqmr=qqf_1(qqmv_3);
 if(qqmr.e==0U){
-uint64_t qqme_0=qqmr.v;
-uint64_t qqme_1=qqmv_5;
 uint64_t qqme_2=qqmv_4;
-qqmv_3=qqme_0;
-qqmv_4=qqme_1;
+qqmv_3=qqmr.v;
+qqmv_4=qqmv_5;
 qqmv_5=qqme_2;
 goto qqmb_1;
 }
 else{
-uint32_t qqme_0=qqmr.e;
-uint64_t qqme_1=qqmv_4;
-uint64_t qqme_2=qqmv_5;
-qqmv_6=qqme_0;
-qqmv_7=qqme_1;
-qqmv_8=qqme_2;
+qqmv_6=qqmr.e;
+qqmv_7=qqmv_4;
+qqmv_8=qqmv_5;
 goto qqmb_2;
+"))
+ // The bound result overwrites the first source, while the last parameter stays put.
+ edge=body.blocks[1].term.yes
+ first=body.blocks[edge.target].first
+ body.args[edge.first]=first
+ body.args[edge.first+1]=first+2
+ g.out.clear()
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(str.contains(g.out.as_str(),r"if(qqmr.e==0U){
+uint64_t qqme_1=qqmv_3;
+qqmv_3=qqmr.v;
+qqmv_4=qqme_1;
+goto qqmb_1;
 "))
 
 test "MirV2 C11 binds no success result for a void invoke and rejects a mismatched wrapper":
@@ -104,15 +112,12 @@ test "MirV2 C11 binds no success result for a void invoke and rejects a mismatch
  assert(str.count(out,"qqf_1(")==1)
  assert(str.contains(out,f"qqr_{tys.T_VOID} qqmr=qqf_1(qqmv_0);"))
  assert(str.contains(out,r"if(qqmr.e==0U){
-uint64_t qqme_0=qqmv_1;
-qqmv_2=qqme_0;
+qqmv_2=qqmv_1;
 goto qqmb_1;
 }
 else{
-uint32_t qqme_0=qqmr.e;
-uint64_t qqme_1=qqmv_1;
-qqmv_3=qqme_0;
-qqmv_4=qqme_1;
+qqmv_3=qqmr.e;
+qqmv_4=qqmv_1;
 goto qqmb_2;
 "))
 

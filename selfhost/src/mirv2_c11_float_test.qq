@@ -35,7 +35,8 @@ test "MirV2 C11 keeps f32 arithmetic and block arguments at their lane width":
  code=g.out.as_str()
  assert(str.contains(code,"float qqmf_0"))
  assert(str.contains(code,"float qqmv_5=qqmv_0/qqmv_1;"))
- assert(str.contains(code,"float qqme_0=qqmv_1;"))
+ assert(str.contains(code,"float qqmv_7;"))
+ assert(str.contains(code,"qqmv_7=qqmv_1;"))
  assert(str.contains(code,"float qqmv_12=-qqmv_11;"))
  assert(!g.need_div&&!g.need_trap)
 

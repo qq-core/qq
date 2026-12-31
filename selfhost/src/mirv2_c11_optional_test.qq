@@ -36,11 +36,11 @@ test "MirV2 C11 snapshots a local optional and binds its payload only when prese
  out=g.out.as_str()
  assert(str.contains(out,"qqmv_5=qqms_0;")&&str.contains(out,"qqms_0=qqmv_6;"))
  assert(str.contains(out,r"if(qqmv_5.ok){
-uint64_t qqme_0=qqmv_5.v;
-uint64_t qqme_1=qqmv_1;
+qqmv_8=qqmv_5.v;
+qqmv_9=qqmv_1;
 "))
  assert(str.contains(out,r"else{
-uint64_t qqme_0=qqmv_1;
+qqmv_11=qqmv_1;
 "))
 
 test "MirV2 C11 checks slotless optional constructors before emission":
