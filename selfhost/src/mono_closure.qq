@@ -1,7 +1,8 @@
 /// Resolve callable error contracts and locate type parameters in their payloads.
 import ast.*;import tys.*
 
-pkg resolve(sm *Sema,mi uint,te TyExpr,ss,sn,ps,pn,ret,eff uint,at SourceLoc,report bool) uint uses alloc mem io:
+pkg resolve(sm *Sema,mi,id,ss,sn,ps,pn,ret,eff uint,at SourceLoc,report bool) uint uses alloc mem io:
+ te=sm.ctx.tys[id]
  src=sm.ctx.callable_errors[(te.error_contract as uint)-1]
  if !te.flag&&!src.closed: return borrowed_call.invalid(sm,at,report)
  if !src.closed: return erased.intern(sm,ps,pn,ret,eff,at.file,at.line,at.col,report,open_errors=true)

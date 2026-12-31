@@ -93,36 +93,14 @@ impl BlameScan<'_, '_> {
         })
     }
 
-    // Only branch results can supply this argument. An earlier conversion in the same arm is unrelated.
-    fn callback_tail(&self, body: &[StmtId]) -> Option<(Span, FnId)> {
-        match self.arena.get_stmt(*body.last()?).0 {
-            Stmt::Expr(id) => self.callback_source(*id),
-            Stmt::Trust { body, .. } => self.callback_tail(body),
-            Stmt::If { then_body, elifs, else_body, .. } => self.callback_if(then_body, elifs, else_body),
-            Stmt::Match { arms, .. } => arms.iter().find_map(|a| self.callback_tail(&a.body)),
-            _ => None,
-        }
-    }
-
-    fn callback_if(&self, first: &[StmtId], elifs: &[(Option<String>, ExprId, Vec<StmtId>)],
-                   last: &[StmtId]) -> Option<(Span, FnId)> {
-        self.callback_tail(first).or_else(|| elifs.iter().find_map(|(_, _, b)| self.callback_tail(b)))
-            .or_else(|| self.callback_tail(last))
-    }
-
     fn callback_source(&self, id: ExprId) -> Option<(Span, FnId)> {
-        match self.arena.get_expr(id).0 {
-            Expr::Trust { body, .. } => self.callback_tail(body),
-            Expr::IfExpr { then_body, elifs, else_body, .. } => self.callback_if(then_body, elifs, else_body),
-            Expr::MatchExpr { arms, .. } => arms.iter().find_map(|a| self.callback_tail(&a.body)),
-            _ => {
-                // Lowering consumes fn_sites. The bound still identifies the written argument.
-                let &(span, target, _) = self.ck.erased.fn_bounds.get(&id)?;
-                let &ExprRes::Closure { thunk, .. } = self.ck.expr_res.get(&id)? else { return None };
-                (self.ck.erased.generated.contains(&thunk)
-                    && self.ck.fns[thunk.0 as usize].effective_effects().0 & self.bit.0 != 0).then_some((span, target))
-            }
-        }
+        crate::check::callback_input::find_source(self.arena, id, &mut |id| {
+            // Lowering consumes fn_sites. The bound still identifies the written argument.
+            let &(span, target, _) = self.ck.erased.fn_bounds.get(&id)?;
+            let &ExprRes::Closure { thunk, .. } = self.ck.expr_res.get(&id)? else { return None };
+            (self.ck.erased.generated.contains(&thunk)
+                && self.ck.fns[thunk.0 as usize].effective_effects().0 & self.bit.0 != 0).then_some((span, target))
+        })
     }
 
     pub(super) fn fn_value_reason(&self, fid: FnId) -> Option<String> {

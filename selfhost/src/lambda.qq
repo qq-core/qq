@@ -231,6 +231,11 @@ pkg refresh_inputs(fc *FnCtx,fid uint,ptys const []uint,ret,off uint=0,caps uint
   sm.fns[fid].cap_s=caps;sm.fns[fid].cap_n=count
  if changed&&fc.in_fp: fc.lambda_inputs.push(fid)
 
+_lambda_arity(sm *Sema,ex Expr,line,col,want uint) uses alloc mem:
+ msg=f"wrong number of closure parameters. Expected {want}, found {ex.b}"
+ text=sm.ctx.sp.take(&msg)
+ err_code(sm.ctx,"E116",ex.file,line,col,text)
+
 check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  sm=fc.sm;ep_s=0;ep_n=0;er=NO;has_clos=false;ee=0;is_fp_exp=false
  hint=if ex.flag&&exp!=NO&&!(fc.in_probe&&sm.tys[exp].kind==K_CLOSURE): erased.signature(
@@ -241,26 +246,36 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
   elif et.kind==K_CLOSURE:
    ep_s=et.a;ep_n=et.b;has_clos=true;ee=clos_eff(et);rt0=clos_ret(et)
    if rt0!=NO&&rt0!=T_ERR: er=rt0
- ptys=vec.with_cap<uint>(ex.b);missing=false;report_arity=true
+ saved=NO;want=ep_n
+ if sm.bad_inputs.len!=0:
+  if index=sm.bad_lambda_inputs.get(id):
+   inputs=sm.bad_inputs[index]
+   if inputs.direct:
+    saved=inputs.start;want=inputs.count
+    if er==NO&&inputs.ret!=T_ERR: er=inputs.ret
+ ptys=vec.with_cap<uint>(ex.b);missing=false;arity=false
  for i..ex.b:
   lp=sm.ctx.lam_params[ex.a+i];pt=T_ERR
+  // A rejected signature skips compatibility checks even for annotated inputs.
+  if fc.report&&i>=want&&!arity&&(saved!=NO||((has_clos||is_fp_exp)&&lp.ty==NO)):
+   _lambda_arity(sm,ex,lp.line,lp.col,want);arity=true
   if lp.ty!=NO:
    pt=mono.resolve_ty(sm,fc.module,lp.ty,fc.sub_s,fc.sub_n,ex.file,lp.line,lp.col,fc.report)
-  elif i < ep_n&&sm.tids[ep_s+i]!=NO&&sm.tids[ep_s+i]!=T_ERR:
+  elif i<ep_n&&!(sm.tids[ep_s+i] in NO,T_ERR):
    pt=sm.tids[ep_s+i]
-  elif fc.report&&(has_clos||is_fp_exp)&&i>=ep_n:
-   missing=true
-   if report_arity:
-    msg=f"wrong number of closure parameters. Expected {ep_n}, found {ex.b}"
-    err_code(sm.ctx,"E116",ex.file,lp.line,lp.col,sm.ctx.sp.take(&msg))
-    report_arity=false
+  elif saved!=NO&&i<want&&!(sm.tids[saved+i] in NO,T_ERR):
+   pt=sm.tids[saved+i]
   else:
    missing=true
-   if fc.report:
-    msg=pool.join3(&sm.ctx.sp,"cannot infer type for lambda parameter '",lp.name,"' (add a type annotation)")
+   if fc.report&&!arity&&!(saved!=NO&&i<want&&sm.tids[saved+i]==NO):
+    name=sm.ctx.lam_params[ex.a+i].name
+    msg=pool.join3(&sm.ctx.sp,"cannot infer type for lambda parameter '",name,"' (add a type annotation)")
     err_code(sm.ctx,"E116",ex.file,lp.line,lp.col,msg)
   ptys.push(pt)
- if missing {ptys.close();return T_ERR}
+ if saved!=NO&&ex.b<want:
+  if fc.report: _lambda_arity(sm,ex,ex.line,ex.col,want)
+  missing=true
+ if missing||arity {ptys.close();return T_ERR}
  if ex.flag: return owned.check_literal(fc,id,ex,ptys[..],if er==T_VOID: NO else: er)
  if !is_fp_exp:
   caps=capture.find_captures(fc,ex)

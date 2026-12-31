@@ -324,6 +324,7 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
   fc.capture_revs[fid]++
  prev_md = sm.mono_depth; sm.mono_depth = sm.fn_mdepth.get(fid) ?? 0; prev_inst = sm.swap_inst(fid)
  reflect_exp.maybe_expand_fn(fc, fid)
+ if fc.sm.bad_inputs.len!=0: callback_input.bind_tail(fc.sm,fid)
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if fid<fc.len_sites.len: fc.len_sites[fid]=suggest.LenSite{}
  f = sm.fns[fid]
@@ -457,6 +458,7 @@ _check_ret(fc *FnCtx, sid, eid uint):
   return
  fc.value_return=true
  exp = if f.ret_inf: NO else: f.ret
+ if fc.sm.bad_inputs.len!=0: callback_input.bind_return(fc.sm,fc.fn_id,eid)
  vt = cexpr.check_expr(fc, eid, exp); ex = fc.sm.ctx.exprs[eid]
  closure.return_flow(fc, vt, eid)
  if f.ens_n!=0: tuple_chk.note_return(fc,eid,vt)

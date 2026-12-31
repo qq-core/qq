@@ -347,10 +347,20 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
      for arg in targs: args.push(if arg==NO: T_ERR else: arg)
      break
   targs.close();return none
+ tentative=fc.in_probe&&infer_unify.missing_arg(sm.ctx,fd.ret,ts,tn,&targs)
  if recover_lambda&&lambdas==1&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
  for i..tn:
   if targs[i]==NO:
    targs[i]=if variant||narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
+ // A later hint can replace the default. Recover the inferred error set
+ // from the call checked with that hint, without caching a guessed signature.
+ if tentative:
+  *provisional=infer_unify.partial_named_call(sm,id,fdid,mi,&targs,rs,rn)
+  if !fd.has_err:
+   if fid=sm.probed_calls.get(id):
+    if fid!=NO: _probe_errors(sm,id,fid)
+   else: sm.probed_calls.set(id,NO)
+  targs.close();return none
  targs
 
 // In a callback cycle a generic can discard its result before its
@@ -410,7 +420,10 @@ _probe_named_call(fc *FnCtx,id uint,ex Expr,tmi uint,nm str,args Vec<uint>,rid u
  if fid==NO: return
  mark_named_probe(sm,fid)
  if fc.fn_id!=NO: call_graph.record_edge(fc,fc.fn_id,fid,false,false,true)
- sm=fc.sm;f=sm.fns[fid]
+ _probe_errors(fc.sm,id,fid)
+
+_probe_errors(sm *Sema,id,fid uint):
+ f=sm.fns[fid]
  if f.fallible||f.err_n!=0:
   sm.einfo[id].fallible=true;sm.einfo[id].err_s=f.err_s;sm.einfo[id].err_n=f.err_n
 

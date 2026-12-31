@@ -46,6 +46,11 @@ struct Param {
 #[derive(Default)]
 pub(super) struct ClosureBounds {
     pub inferred: FxMap<(FnId, usize), u32>,
+    pub bad_inputs: Vec<super::callback_input::Inputs>,
+    pub bad_callbacks: FxMap<(FnId, usize), usize>,
+    pub bad_lambda_inputs: FxMap<ExprId, usize>,
+    pub bad_returns: FxMap<FnId, usize>,
+    pub probed_calls: FxMap<ExprId, Option<FnId>>,
     params: Vec<Param>,
     flows: Vec<Flow>,
     links: Vec<(Origin, u32)>,
@@ -457,6 +462,12 @@ impl Checker<'_> {
                 let mut ts = Vec::with_capacity(es.len());
                 for e in es { let t = self.try_subst_hint(arena, ctx, e, subst, span); if t == self.types.error { return self.types.error; } ts.push(t); }
                 self.intern_tuple(&ts, span)
+            }
+            // A compound hint must not resolve an unbound T as a module type either.
+            _ if tparams.iter().any(|n| !subst.contains_key(n) && super::mono::mentions(te, n)) => {
+                let mut partial = subst.clone();
+                for n in tparams { partial.entry(n.clone()).or_insert(self.types.error); }
+                self.resolve_type_impl(arena, module, te, span, Some(&partial), false)
             }
             _ => self.resolve_type_impl(arena, module, te, span, Some(subst), false),
         }

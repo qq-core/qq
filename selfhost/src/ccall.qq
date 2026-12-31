@@ -3,10 +3,10 @@
 import ast.*; import cexpr.*; import tys.*
 inst_fn_c(fc *chk.FnCtx, tmi uint, nm str, targs Vec<uint>, fi, ln, col uint) uint uses alloc mem io:
  mono.check_priv(fc.sm,fc.module,tmi,nm,fi,ln,col,fc.report)
- mono.inst_fn(fc.sm,tmi,nm,targs,fi,ln,col,fc.report,fc.in_fp&&!fc.old_sil)
+ mono.inst_fn(fc.sm,tmi,nm,targs,fi,ln,col,fc.report)
 
 lookup_method_c(fc *chk.FnCtx, sid uint, nm str, targs Vec<uint>, fi, ln, col uint,tmpl uint=NO) uint uses alloc mem io:
- mono.lookup_method(fc.sm,sid,nm,targs,fi,ln,col,fc.report,tmpl,fc.in_fp&&!fc.old_sil)
+ mono.lookup_method(fc.sm,sid,nm,targs,fi,ln,col,fc.report,tmpl)
 
 _callable_field(sm const *Sema,ty uint) bool:
  (sm.tys[ty].kind in K_FNPTR,K_CLOSURE) || owned.is_closure(sm,ty)
@@ -230,7 +230,9 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
    coll.check_def_expr_in_callee(sm, ci.r1, ca.val, pt, fc.report && (pi==NO || !sm.fparams[ps + pi].default_error))
   else:
    via=if pt!=NO&&allow_def: forward.argument(sm,ps+pi,ex.c!=0) else: 0 as word
-   vt = check_expr(fc, ca.val, if via!=0 && closure.own_hint(sm,ca.val,pt,via): NO else: pt)
+   hint=if via!=0&&closure.own_hint(fc.sm,ca.val,pt,via): NO else: pt
+   if !fc.in_probe&&allow_def&&hint!=NO&&fc.sm.bad_inputs.len!=0: callback_input.bind(fc.sm,ca.val,ps+pi)
+   vt=check_expr(fc,ca.val,hint)
    if pt != NO && fstr.is_format_view_ty(sm, pt) && vt != pt && allow_def && sm.ctx.exprs[ca.val].kind == EK_FSTR:
     views ??= fstr.accepts_views(fc, ci.r1)
     if (views ?? false) && fstr.borrow_arg(fc, ca.val, pt, ci.r1): continue
@@ -262,6 +264,8 @@ finish_fn_call(fc *chk.FnCtx, id uint, ex Expr, fid uint, exp uint=NO, by_type b
   if fstr.can_fuse_push(fc.sm, fid, ex): return fstr.check_push_fstr(fc, id, ex, fid)
  _check_args(fc, id, ex, f.par_s, f.par_n, f.name, exp)
  f2 = fc.sm.fns[fid]
+ if f2.is_mono&&!fc.in_probe&&fc.sm.probed_calls.len!=0&&fc.sm.probed_calls.get(id)!=none:
+  fc.sm.probed_calls.set(id,fid)
  if f2.fallible:
   fc.sm.einfo[id].fallible = true
   fc.sm.einfo[id].err_s = if f2.has_err_exp: f2.exp_e_s else: f2.err_s

@@ -213,7 +213,7 @@ impl Checker<'_> {
 
     pub(super) fn infer_call_targs(
         &mut self, ctx: &mut FnCtx, tparams: &[String], (module, params): (usize, &[Param]),
-        call: &CallSite<'_>, (ret, errors): (Option<&TypeExpr>, Option<&ErrSetExpr>), preset: &mut FxMap<String, TyId>,
+        call: &CallSite<'_>, template: Option<&FnDecl>, preset: &mut FxMap<String, TyId>,
     ) -> Result<Vec<TyId>, DeferredCall> {
         if !call.type_args.is_empty() {
             return Ok(self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span));
@@ -250,6 +250,8 @@ impl Checker<'_> {
                 pending |= self.contains_void(arg_tys[i]);
             }
         }
+        let ret = template.and_then(|t| t.ret.as_ref());
+        let errors = template.and_then(|t| t.err_set.as_ref());
         let ret_exp = self.result_shape(ret, call.expected);
         if has_lam && !pending {
             let inp = InferInput {
@@ -307,9 +309,27 @@ impl Checker<'_> {
             }
             return Err(DeferredCall { ty: self.types.void, args: None });
         }
-        Ok(tparams.iter().map(|tp| {
+        let args: Vec<_> = tparams.iter().map(|tp| {
             preset.get(tp).copied().unwrap_or_else(|| self.slot_default(&inp, module, tp))
-        }).collect())
+        }).collect();
+        // A later argument can change this result default. Only the call checked
+        // with its final hint can supply the body's inferred error payloads.
+        if ctx.in_probe && ret.is_some_and(|r| tparams.iter().any(|n| !preset.contains_key(n) && super::mono::mentions(r, n))) {
+            preset.extend(tparams.iter().cloned().zip(args));
+            let ty = self.partial_named_call(module, (ret, errors), call, preset, &[]);
+            if errors.is_none() {
+                let callee = *self.closure_bounds.probed_calls.entry(call.id).or_default();
+                if let Some(fid) = callee {
+                    let f = &self.fns[fid.0 as usize];
+                    if f.fallible || !f.errs.is_empty() { self.set_expr_err(call.id, f.errs.clone()); }
+                } else if template.is_some_and(|t| t.fallible) {
+                    // An open error contract makes '?' propagate even before any tags are known.
+                    self.set_expr_err(call.id, ErrSet::new());
+                }
+            }
+            return Err(DeferredCall { ty, args: None });
+        }
+        Ok(args)
     }
 
     // Never visit another call or default while inferring a template.

@@ -130,7 +130,10 @@ impl Checker<'_> {
             }
             _ => (None, None),
         };
-        let Some(ptys) = self.lambda_param_types(arena, ctx, params, hints.as_deref()) else { return self.types.error };
+        let Some((ptys, recovered)) = self.lambda_param_types(arena, ctx, params, hints.as_deref(), id) else {
+            return self.types.error;
+        };
+        let result = result.or(recovered);
         let mut names = FxSet::default();
         for (p, &ty) in params.iter().zip(&ptys) {
             if p.name == "self" {
@@ -200,6 +203,7 @@ impl Checker<'_> {
             (s, fid)
         };
         if !ctx.in_probe {
+            self.register_callback_result(id, invoke);
             let changed = self.owned.active.insert(id, sid).is_some_and(|previous| previous != sid);
             if changed { self.recheck_owned_lambda(invoke); }
         }

@@ -81,37 +81,43 @@ impl Checker<'_> {
         self.instantiate_fn(arena, tmi, &name, &resolved, span, ctx.report)
     }
 
+    fn lambda_arity(&mut self, span: Span, want: usize, got: usize) {
+        self.diags.error("E116", span, format!("wrong number of closure parameters. Expected {want}, found {got}"));
+    }
+
     pub(super) fn lambda_param_types(
         &mut self,
         arena: &Arena,
         ctx: &FnCtx,
         params: &[LambdaParam],
         exp_params: Option<&[TyId]>,
-    ) -> Option<Vec<TyId>> {
+        id: ExprId,
+    ) -> Option<(Vec<TyId>, Option<TyId>)> {
         let mut ptys = Vec::with_capacity(params.len());
-        let (mut missing, mut report_arity) = (false, true);
+        let (mut missing, mut arity) = (false, false);
+        let bounds = &self.closure_bounds;
+        let slot = bounds.bad_lambda_inputs.get(&id).copied().filter(|&i| bounds.bad_inputs[i].direct);
+        let want = slot.map(|i| bounds.bad_inputs[i].params.len())
+            .or_else(|| exp_params.map(<[_]>::len));
         for (i, lp) in params.iter().enumerate() {
+            // A rejected signature skips compatibility checks even for annotated inputs.
+            if ctx.report && !arity && (slot.is_some() || lp.ty.is_none())
+                && let Some(n) = want.filter(|&n| i >= n)
+            {
+                self.lambda_arity(lp.span, n, params.len());
+                arity = true;
+            }
+            let input = slot.and_then(|k| self.closure_bounds.bad_inputs[k].params.get(i));
+            let concrete = |&&t: &&TyId| t != NO_TY && t != self.types.error;
             let pt = if let Some(te) = &lp.ty {
                 self.resolve_type_ctx(arena, ctx, te, lp.span)
-            } else if let Some(&et) =
-                exp_params.and_then(|ps| ps.get(i)).filter(|&&t| t != NO_TY && t != self.types.error)
+            } else if let Some(&et) = exp_params.and_then(|ps| ps.get(i)).filter(concrete)
+                .or_else(|| input.and_then(Option::as_ref).filter(concrete))
             {
                 et
-            } else if ctx.report
-                && let Some(want) = exp_params.map(|ps| ps.len()).filter(|&n| i >= n)
-            {
-                missing = true;
-                if std::mem::take(&mut report_arity) {
-                    self.diags.error(
-                        "E116",
-                        lp.span,
-                        format!("wrong number of closure parameters. Expected {want}, found {}", params.len()),
-                    );
-                }
-                self.types.error
             } else {
                 missing = true;
-                if ctx.report {
+                if ctx.report && !arity && input != Some(&None) {
                     let msg = format!("cannot infer type for lambda parameter '{}' (add a type annotation)", lp.name);
                     self.diags.error("E116", lp.span, msg);
                 }
@@ -119,7 +125,12 @@ impl Checker<'_> {
             };
             ptys.push(pt);
         }
-        (!missing).then_some(ptys)
+        if slot.is_some() && let Some(n) = want.filter(|&n| params.len() < n) {
+            if ctx.report { self.lambda_arity(arena.get_expr(id).1, n, params.len()); }
+            return None;
+        }
+        let result = slot.and_then(|i| self.closure_bounds.bad_inputs[i].result);
+        (!missing && !arity).then_some((ptys, result))
     }
 
     pub(super) fn check_lambda(
@@ -142,9 +153,10 @@ impl Checker<'_> {
                 }
                 _ => (None, None, None, false),
             };
-        let Some(ptys) = self.lambda_param_types(arena, ctx, params, exp_params.as_deref()) else {
+        let Some((ptys, result)) = self.lambda_param_types(arena, ctx, params, exp_params.as_deref(), id) else {
             return self.types.error;
         };
+        let exp_ret = exp_ret.or(result);
         if !exp_fnptr {
             let caps = self.find_lambda_captures(arena, ctx, params, body, false);
             if exp_clos.is_some() || !caps.is_empty() {
@@ -201,6 +213,7 @@ impl Checker<'_> {
             s.inferred_effects = lctx.used_effects;
             fid
         };
+        self.register_callback_result(id, fid);
         if let Some(to) = self.pointer_callback(ctx, id, fid, expected, span) {
             return to;
         }

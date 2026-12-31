@@ -105,6 +105,7 @@ impl Checker<'_> {
 
         let before = self.diags.items.len();
         ctx.in_inf_ret_tail = ret_inferred;
+        if !self.closure_bounds.bad_returns.is_empty() { self.bind_callback_tail(arena, fid, &body); }
         let tail_ty = self.check_block(arena, ctx, &body, (!ret_inferred && old_ret != self.types.void).then_some(old_ret));
         ctx.in_inf_ret_tail = false;
         self.closure_return(arena, ctx, tail_ty, &body, None);
@@ -439,6 +440,7 @@ impl Checker<'_> {
         let (ret, ret_inferred) = (self.fns[fid.0 as usize].ret, self.fns[fid.0 as usize].ret_inferred);
         match val {
             Some(v) => {
+                if let Some(&i) = self.closure_bounds.bad_returns.get(&fid) { self.bind_callback_value(arena, v, i); }
                 let vt = self.check_expr(arena, ctx, v, (!ret_inferred).then_some(ret));
                 self.closure_return(arena, ctx, vt, &[], Some(v));
                 if ctx.scopes.watch_returns && (vt != self.types.void || !self.return_operand_exits(arena, v)) {

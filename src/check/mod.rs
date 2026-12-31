@@ -2,6 +2,7 @@ mod agg_eq;
 mod builtin;
 mod call;
 mod callable_errors;
+mod callback_input;
 mod mono_te;
 mod capture;
 mod closure;

@@ -276,7 +276,7 @@ impl Checker<'_> {
                 let rps = if tmpl.recv_type_params.is_empty() && !rargs.is_empty() { self.generic_structs[tmod].get(&tname).map_or_else(Vec::new, |g| g.type_params.clone()) } else { tmpl.recv_type_params.clone() };
                 let mut preset = Self::make_subst(&rps, &rargs);
                 self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call,
-                    (tmpl.ret.as_ref(), tmpl.err_set.as_ref()), &mut preset)
+                    Some(&tmpl), &mut preset)
             };
             let inferred = match inferred {
                 Ok(args) => args,
@@ -304,7 +304,7 @@ impl Checker<'_> {
         let tmpl = self.generic_fns[tmod][name].clone();
         let mut map = FxMap::default();
         let mut targs = match self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call,
-            (tmpl.ret.as_ref(), tmpl.err_set.as_ref()), &mut map) {
+            Some(&tmpl), &mut map) {
             Ok(args) => args,
             Err(hold) => {
                 if let Some(ty) = self.probe_named_call(ctx, call, &hold, |this, args| {
@@ -360,7 +360,7 @@ impl Checker<'_> {
         let vparams: Vec<Param> = tmpl.variants[vidx].fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone(), use_fields: false, default: None, span: f.span }).collect();
         let mut map = FxMap::default();
         let targs = match self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &vparams), call,
-            (None, None), &mut map) {
+            None, &mut map) {
             Ok(args) => args,
             Err(hold) => return hold.ty,
         };
@@ -383,6 +383,11 @@ impl Checker<'_> {
         if matches!(self.types.get(self.fns[fid.0 as usize].ret), Ty::Closure { .. }) { self.closure_bounds.reset_value(call.id); }
         self.check_named_args(ctx, ParamList::Fn(fid), call);
         let s = &self.fns[fid.0 as usize];
+        if s.is_mono && !ctx.in_probe && !self.closure_bounds.probed_calls.is_empty()
+            && let Some(slot) = self.closure_bounds.probed_calls.get_mut(&call.id)
+        {
+            *slot = Some(fid);
+        }
         let ret = s.ret;
         if ret == self.types.void && !ctx.report && !ctx.in_probe && ctx.in_inf_ret_tail
             && s.ret_inferred && ctx.fn_id == Some(fid) {

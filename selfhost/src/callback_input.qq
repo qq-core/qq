@@ -1,0 +1,110 @@
+/// Only a declared callback input that produced its own diagnostic can silence a missing annotation.
+import ast.*;import tys.*
+
+struct Inputs: start,count,ret,child uint,owned,direct,rejected_contract bool
+
+pkg parameter(sm *Sema,mi,id,ss,sn,fi,ln,col uint,rep,recover bool,slot ?*uint=none) uint uses alloc mem io:
+ te=sm.ctx.tys[id];k=te.kind
+ if k==TE_OPT:
+  it=parameter(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover,slot)
+  return sm.mk_opt(it)
+ if !(k in TE_FNPTR,TE_CLOSURE): return mono.resolve_ty(sm,mi,id,ss,sn,fi,ln,col,rep,recover)
+ use ps=vec.with_cap<uint>(te.b)
+ use errors=Vec<uint>{}
+ for i..te.b:
+  before=sm.ctx.diags.len
+  ty=mono.resolve_ty(sm,mi,sm.ctx.ids[te.a+i],ss,sn,fi,ln,col,rep,recover)
+  if slot!=none&&ty==T_ERR&&sm.ctx.diags.len>before: errors.push(i)
+  ps.push(ty)
+ p_s=sm.push_tids(&ps);p_n=ps.len
+ child=NO
+ rt=if te.c==NO: T_VOID elif slot==none: mono.resolve_ty(sm,mi,te.c,ss,sn,fi,ln,col,rep,recover)
+ else: parameter(sm,mi,te.c,ss,sn,fi,ln,col,rep,recover,&child)
+ sig=T_ERR
+ if k==TE_FNPTR&&te.error_contract==0: sig=sm.mk_fnptr(p_s,p_n,rt)
+ else:
+  ef=closure.parse_eff_str(sm.ctx.tys[id].s,sm.ctx,fi,ln,col,rep)
+  if te.error_contract!=0: sig=mono_closure.resolve(sm,mi,id,ss,sn,p_s,p_n,rt,ef,SourceLoc{fi ln col},rep)
+  elif te.flag: sig=erased.intern(sm,p_s,p_n,rt,ef,fi,ln,col,rep)
+  else: sig=sm.mk_closure(p_s,p_n,rt,ef)
+ // A return or error contract can erase the signature even when every input is known.
+ direct=sig==T_ERR||errors.len!=0
+ if rep&&(direct||child!=NO)&&slot!=none:
+  owned=k==TE_CLOSURE&&te.flag
+  if owned:
+   for i..p_n: if infer.contains_void(sm,ps[i]): errors.push(i)
+  start=p_s
+  if errors.len!=0:
+   for i in errors: ps[i]=NO
+   start=sm.push_tids(&ps)
+  if out=slot: *out=sm.bad_inputs.len
+  sm.bad_inputs.push(Inputs{start p_n rt child owned direct sig==T_ERR&&te.error_contract!=0})
+ sig
+
+pkg rejected_contract(sm const *Sema,id uint) bool:
+ if index=sm.bad_lambda_inputs.get(id): return sm.bad_inputs[index].rejected_contract
+ false
+
+pkg bind(sm *Sema,id,slot uint) uses alloc:
+ if index=sm.bad_callbacks.get(slot):
+  _=find_source(sm,id,Bind{index})
+
+// A moved or reclassified literal can have a cloned body. Follow its active function.
+pkg register_result(sm *Sema,id uint) uses alloc:
+ index=sm.bad_lambda_inputs.get(id) else return
+ inputs=sm.bad_inputs[index]
+ if inputs.child==NO: return
+ fid=sm.lam_map.get(id) else return
+ f=sm.fns[fid]
+ if (if f.ret_inf: T_ERR else: f.ret)==inputs.ret: sm.bad_returns.set(fid,inputs.child)
+
+pkg bind_tail(sm *Sema,fid uint) uses alloc:
+ if index=sm.bad_returns.get(fid):
+  f=sm.fns[fid]
+  _=_tail(sm,f.body_s,f.body_n,Bind{index})
+
+pkg bind_return(sm *Sema,fid,id uint) uses alloc:
+ if index=sm.bad_returns.get(fid): _=find_source(sm,id,Bind{index})
+
+struct Bind: index uint
+
+pkg Bind.source(sm *Sema,id uint) ?uint uses alloc:
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_LAMBDA&&e.flag==sm.bad_inputs[index].owned: sm.bad_lambda_inputs.set(id,index)
+ // Only the operand receives the hint, except for a bare none with a fallback.
+ if e.kind in EK_TRY,EK_CATCH,EK_COALESCE:
+  next=if e.kind==EK_COALESCE&&sm.ctx.exprs[e.a].kind==EK_NONE: e.b else: e.a
+  _=find_source(sm,next,Bind{index})
+ none
+
+// Effect diagnostics stop at the first matching source. Input recovery visits every result.
+pkg find_source<T>(sm *Sema,id uint,visit T) ?uint uses alloc:
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_TRUST: return _tail(sm,e.a,e.b,visit)
+ if e.kind==EK_IF: return _branches(sm,e.a,visit)
+ if e.kind==EK_MATCH: return _arms(sm,e.b,e.c,visit)
+ visit.source(sm,id)
+
+// Only the last statement of an arm can supply this argument.
+_tail<T>(sm *Sema,s,n uint,visit T) ?uint uses alloc:
+ if n==0: return none
+ st=sm.ctx.stmts[sm.ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR: return find_source(sm,st.a,visit)
+ if st.kind==SK_TRUST: return _tail(sm,st.a,st.b,visit)
+ if st.kind==SK_IF: return _branches(sm,st.a,visit)
+ if st.kind==SK_MATCH: return _arms(sm,st.b,st.c,visit)
+ none
+
+_branches<T>(sm *Sema,i uint,visit T) ?uint uses alloc:
+ d=sm.ctx.ifs[i]
+ if hit=_tail(sm,d.th_s,d.th_n,visit): return hit
+ for j..d.el_n:
+  el=sm.ctx.elifs[d.el_s+j]
+  if hit=_tail(sm,el.b_s,el.b_n,visit): return hit
+ _tail(sm,d.eb_s,d.eb_n,visit)
+
+_arms<T>(sm *Sema,s,n uint,visit T) ?uint uses alloc:
+ for j..n:
+  a=sm.ctx.arms[s+j]
+  if hit=_tail(sm,a.b_s,a.b_n,visit): return hit
+ none

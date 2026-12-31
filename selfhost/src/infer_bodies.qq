@@ -30,7 +30,9 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
  fc.infer_from=from;fc.has_callbacks=false;fc.revised_callbacks.clear()
  sm=fc.sm
  sm.infer_named_errors=true;sm.has_named_probes=false
- defer {fc.sm.infer_named_errors=false}
+ // A lambda, interface conversion or implicit method can be the first to cache a signature.
+ sm.report_signatures=!fc.old_sil
+ defer {fc.sm.infer_named_errors=false;fc.sm.report_signatures=false}
  for fi in from..sm.fns.len: sm.fns[fi].named_error_state=0
  ng=sm.globals.len;has_ext=false
  for xi..sm.externs.len {ex=sm.externs[xi];if ex.req_n!=0||ex.ens_n!=0 {has_ext=true;break}}

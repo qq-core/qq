@@ -144,6 +144,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  elif k == EK_FSTR: ty = fstr.check_fstr(fc, id, ex)
  elif k==EK_LAMBDA:
   ty=lambda.check_lambda(fc,id,ex,exp)
+  if !fc.in_probe&&fc.sm.bad_inputs.len!=0: callback_input.register_result(fc.sm,id)
   err_payload.remember_callback_error_type(fc,id,ty,ein,ex.flag)
  elif k == EK_TRY:
   fc.sm.einfo[id].rk = RK_NONE // A later pass may discover that the call is fallible.

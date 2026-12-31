@@ -104,21 +104,25 @@ pkg needs_named_payload(ctx const *Ctx,source word,tp_s,tp_n uint,args const *Ve
    if mono_closure.mentions(ctx,te,ctx.strs[tp_s+i]): return true
  false
 
+// An unresolved name still shadows a module type inside a compound hint.
+_hint_subst(sm *Sema,tp uint,args const *Vec<uint>,rs,rn uint) uint uses alloc:
+ ss=mono.push_subst(sm,tp,args[..])
+ for i,ty in args[..]: if ty==NO: sm.substs[ss+i].ty=T_ERR
+ if rn!=0: sm.substs.extend_from_within(rs,rs+rn)
+ ss
+
 // Keep the declared result and the known payloads available to other bodies.
 // A provisional signature does not create a generic specialization.
 pkg partial_named_call(sm *Sema,id,fdid,mi uint,args const *Vec<uint>,rs,rn uint) uint uses alloc mem io:
  if fdid==NO: return T_VOID
  fd=sm.ctx.fndecls[fdid]
- ss=mono.push_subst(sm,fd.tp_s,args[..]);sn=fd.tp_n
- for i..sn: if args[i]==NO: sm.substs[ss+i].ty=T_ERR
- if rn!=0:
-  sm.substs.extend_from_within(rs,rs+rn)
-  sn+=rn
+ ss=_hint_subst(sm,fd.tp_s,args,rs,rn);sn=fd.tp_n+rn
  if fd.has_err:
   at=SourceLoc{fd.file fd.line fd.col}
   tags,items=err_payload.gather(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,at,ss=ss,ns=sn,report=false,partial=true)
   s,n=err_payload.save(sm,tags,items)
   sm.einfo[id].fallible=true;sm.einfo[id].err_s=s;sm.einfo[id].err_n=n
+ elif fd.fallible: sm.einfo[id].fallible=true
  // Let an outer generic wait for the result instead of defaulting its arguments.
  if fd.ret==NO||mono_closure.mentions_unresolved(sm,fd.ret,ss,sn): return T_VOID
  mono.resolve_ty(sm,mi,fd.ret,ss,sn,fd.file,fd.line,fd.col,false)
@@ -175,11 +179,8 @@ _try_subst_hint(sm *Sema,te_id uint,h *_CallbackHint,args const *Vec<uint>) uint
    es.push(et)
   return tuple_chk.intern_tuple(sm,es)
  if h.ss==NO:
-  h.ss=sm.substs.len
-  for i,ty in args:
-   if ty!=NO: _=mono.push_subst(sm,h.tp_s+i,[ty])
-  if h.rn!=0: sm.substs.extend_from_within(h.rs,h.rs+h.rn)
-  h.sn=sm.substs.len-h.ss
+  h.ss=_hint_subst(sm,h.tp_s,args,h.rs,h.rn)
+  h.sn=args.len+h.rn
  mono.resolve_ty(sm,h.module,te_id,h.ss,h.sn,h.at.file,h.at.line,h.at.col,false)
 
 pkg callable_hint(sm *Sema,mi,te_id,tp_s uint,args const *Vec<uint>,rs,rn uint,at SourceLoc) uint uses alloc mem io:

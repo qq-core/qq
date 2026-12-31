@@ -117,6 +117,7 @@ pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem io:
  if fc.probe_named_arg==id+1: fc.probe_named_fid=fid
  if expected!=NO:
   ty=sm.unwrap_opts(expected);t=sm.tys[ty]
+  if ty==T_ERR&&callback_input.rejected_contract(sm,id): return T_ERR
   if t.kind!=K_FNPTR||!t.flag: return NO
   if infer.defer_callback(fc,fid): return T_VOID
   if t.b!=f.par_n||t.c!=f.ret: return NO

@@ -215,7 +215,7 @@ impl Checker<'_> {
                     &tmpl.type_params,
                     (tmod, &tmpl.params),
                     call,
-                    (tmpl.ret.as_ref(), tmpl.err_set.as_ref()),
+                    Some(&tmpl),
                     &mut preset,
                 )
             };

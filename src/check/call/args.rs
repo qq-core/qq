@@ -112,6 +112,11 @@ impl Checker<'_> {
                 _ => None,
             };
             let hint = exp.filter(|&pt| !param.is_some_and(|p| !p.shared && this.own_hint(call.arena, id, pt)));
+            if !ctx.in_probe && !this.closure_bounds.bad_callbacks.is_empty() && hint.is_some()
+                && let (ParamList::Fn(fid), Some(i)) = (pl, index)
+            {
+                this.bind_callback_inputs(call.arena, id, (fid, i));
+            }
             let ty = this.check_expr(call.arena, ctx, id, hint);
             let Some(pt) = exp else { return };
             if this.is_format_view_ty(pt) && ty != pt && let ParamList::Fn(fid) = pl

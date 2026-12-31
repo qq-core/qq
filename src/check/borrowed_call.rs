@@ -80,6 +80,7 @@ impl Checker<'_> {
         let named_schema = self.callbacks.note_named_arg(id, fid);
         let to = if let Some(ty) = expected {
             let to = self.types.unwrap_opts(ty);
+            if to == self.types.error && self.rejected_callback_contract(id) { return Some(to); }
             let Ty::FnPtr { params, ret, errors: Some(_) } = self.types.get(to) else { return None };
             if f.params.len() != params.len() || f.ret != *ret
                 || !f.params.iter().zip(params).all(|((_, given, _), &slot)| self.types.fn_param_accepts(*given, slot)) {

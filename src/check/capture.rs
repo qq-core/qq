@@ -143,11 +143,12 @@ impl Checker<'_> {
             s.inferred_effects = lctx.used_effects;
             fid
         };
+        self.register_callback_result(id, fid);
         self.record_caller(ctx, fid);
         let feff = self.fns[fid.0 as usize].effective_effects();
         if ctx.report {
             let sig = &self.fns[fid.0 as usize];
-            if slot.is_none() && (sig.fallible || !sig.errs.is_empty()) {
+            if slot.is_none() && (sig.fallible || !sig.errs.is_empty()) && !self.rejected_callback_contract(id) {
                 self.diags.error("E116", span, "cannot convert fallible lambda to closure");
             }
             for &(_, _, _, kind) in &caps { self.fn_values.retire(kind); }
