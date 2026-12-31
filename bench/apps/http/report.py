@@ -14,7 +14,7 @@ from check import bodies, require, workload
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
 from apps.flagship import identity_json
 from apps.http import sibling_activity
-from apps.http.run import (block_size, check_vmhwm, load_worker_count, read, read_settings, schedule, seal,
+from apps.http.run import (block_size, check_isolation, load_worker_count, read, read_settings, schedule, seal,
                            verify, verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
@@ -392,8 +392,7 @@ def main():
     controls = verify_controls(out, names, cfg["workers"])
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file,
                        after_first_replies=args.after_first_replies)
-    cpu, note = sibling_activity.check_limits(parser, cfg, rows)
-    memory_complete = check_vmhwm(rows, required=args.require_isolation)
+    cpu, note, memory_complete = check_isolation(parser, cfg, rows, required=args.require_isolation)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:

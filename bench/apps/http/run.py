@@ -201,10 +201,15 @@ def record_csv(seen, index, sample):
     require(first == index, (index, "repeated HTTP CSV from batch", first))
 
 
-def check_vmhwm(rows, *, required):
-    missing = sum(row["vmhwm_kib"] is None for row in rows)
-    require(not required or not missing, f"Missing server VmHWM in {missing} of {len(rows)} HTTP batches")
-    return not missing
+def check_isolation(parser, cfg, rows, *, required):
+    missing = [i for i, row in enumerate(rows) if row["vmhwm_kib"] is None]
+    status, note, failures = sibling_activity.limits(cfg, rows)
+    if failures:
+        if missing:
+            failures["missing_vmhwm_batches"] = missing
+        parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(failures, sort_keys=True)}\n")
+    require(not required or not missing, f"Missing server VmHWM in {len(missing)} of {len(rows)} HTTP batches")
+    return status, note, not missing
 
 
 def verify_rss(row, hw, index):
@@ -455,8 +460,7 @@ def main():
     save(out / "complete.json", final)
     if args.comparison:
         sibling_activity.require_comparison(settings, args.rounds % block_size(names) == 0)
-        sibling_activity.check_limits(parser, settings, rows)
-        check_vmhwm(rows, required=True)
+        check_isolation(parser, settings, rows, required=True)
 
 
 if __name__ == "__main__":

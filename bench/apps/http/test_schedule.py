@@ -217,11 +217,12 @@ class ScheduleTest(unittest.TestCase):
             pin.assert_not_called()
 
     def test_comparison_retains_verified_batches_when_isolation_fails(self):
-        # Each sample stays within 5%. Sustained 2% activity must take precedence over a missing peak.
-        self.check_failed_comparison(2)
-        self.check_failed_comparison(0)
+        # Each sample stays within 5%. A 2% aggregate must retain any missing memory observations.
+        self.check_failed_comparison(2, [0, 9, 19])
+        self.check_failed_comparison(2, [])
+        self.check_failed_comparison(0, [9])
 
-    def check_failed_comparison(self, busy):
+    def check_failed_comparison(self, busy, missing):
         def replay(out, cfg, manifest, jobs, *, full, pause):
             rows = []
             for i, job in enumerate(jobs):
@@ -229,7 +230,7 @@ class ScheduleTest(unittest.TestCase):
                 times = [ns + t for t in (1, 2, 3, 1_200_000_003, 1_200_000_004, 1_200_000_005)]
                 counters = {"2": [i * busy, ns, (i + 1) * busy, ns + busy * 10_000_000]}
                 rows.append(dict(id=job, relative_trace_sha256=str(i), server_cpus=[0], load_cpus=[1], span_s=1,
-                                 client_usage=dict(wall_ns=1_100_000_000), vmhwm_kib=None if i == 9 else 512,
+                                 client_usage=dict(wall_ns=1_100_000_000), vmhwm_kib=None if i in missing else 512,
                                  sibling_counters=dict(window_ns=times, counters=counters)))
             if not full:
                 (out / "samples.ndjson").write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -259,6 +260,10 @@ class ScheduleTest(unittest.TestCase):
                     reason = json.loads(error.getvalue().split("limit. ")[1])
                     self.assertEqual(reason["samples_over_limit"], [])
                     self.assertEqual(reason["groups_over_limit"]["all"], [2])
+                    if missing:
+                        self.assertEqual(reason["missing_vmhwm_batches"], missing)
+                    else:
+                        self.assertNotIn("missing_vmhwm_batches", reason)
                 else:
                     with self.assertRaisesRegex(ValueError, "Missing server VmHWM in 1 of 20"):
                         run.main()
