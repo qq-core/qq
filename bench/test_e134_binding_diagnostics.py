@@ -56,6 +56,10 @@ CASES = {
     "vector_field": ("struct Box: rows Vec<Zone>\n" + MAIN
                      + " s=par.shared(Box{rows=vec.new<Zone>()})\n _=s\n 0\n",
                      [(7, 4, sync_error("Cell<uint>", "rows[].idx") + LOCK_HINT)]),
+    "vector_root": ("share(zones Vec<Zone>) uses alloc sync:\n use s=par.shared(zones)\n _=s.strong_count()\n",
+                    [(6, 8, MAP_ERROR + LOCK_HINT)]),
+    "vector_cell": ("share(rows Vec<cell.Cell<uint>>) uses alloc sync:\n use s=par.shared(rows)\n _=s.strong_count()\n",
+                    [(6, 8, CELL_ERROR + LOCK_HINT)]),
     "array_field": ("struct Item: len cell.Cell<uint>\nstruct Grid: rows Vec<Item[2]>\n"
                     "share(grid Grid) uses alloc sync:\n use s=par.shared(grid)\n _=s.strong_count()\n",
                     [(8, 8, sync_error("Cell<uint>", "rows[][].len") + LOCK_HINT)]),
@@ -126,15 +130,6 @@ main() int uses alloc sync panic:
 }
 
 
-# Keep the seed's exact wording until it can render collection elements.
-SEED_SITES = {
-    "stateful_closure": [(8, 4, "owned closure with 'uses state' cannot run across threads (use par.SharedLock)")],
-    "vector_field": [(7, 4, sync_error("Cell<uint>", "rows.idx") + LOCK_HINT)],
-    "array_field": [(8, 8, sync_error("Cell<uint>", "rows.len") + LOCK_HINT)],
-    "slice_field": [(7, 1, sync_error("Cell<uint>", "rows.len"))],
-}
-
-
 def run(stage0: Path, selfhost: Path) -> None:
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq-e134-") as tmp:
@@ -142,10 +137,11 @@ def run(stage0: Path, selfhost: Path) -> None:
             return subprocess.run([cli, "check", "--no-cache", *flags, file.name], cwd=tmp, env=env,
                                   capture_output=True, text=True, timeout=15)
 
-        for name, (src, expected_sites) in CASES.items():
+        cases = CASES | map_order_cases()
+        for name, (src, sites) in cases.items():
             file = Path(tmp) / (name + ".qq")
             file.write_text(ZONE + src, encoding="utf-8")
-            for cli, sites in ((stage0, SEED_SITES.get(name, expected_sites)), (selfhost, expected_sites)):
+            for cli in (stage0, selfhost):
                 cp = check(cli, file, "--json")
                 report = json.loads(cp.stdout)
                 rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]
@@ -183,12 +179,11 @@ def run(stage0: Path, selfhost: Path) -> None:
                                     capture_output=True, text=True, timeout=15)
                 if cp.returncode != 0:
                     raise AssertionError((cli, cp.stdout, cp.stderr))
-        order_cases = check_map_order(check, tmp, stage0, selfhost)
-        order_cases += check_channel_constructor_origins(check, tmp, stage0, selfhost)
-    print(f"PASS {len(CASES) + order_cases + 1} E134 diagnostic cases and {len(LOCKED)} locked controls in both compilers")
+        channels = check_channel_constructor_origins(check, tmp, stage0, selfhost)
+    print(f"PASS {len(cases) + channels + 1} E134 diagnostic cases and {len(LOCKED)} locked controls in both compilers")
 
 
-def check_map_order(check, tmp, stage0, selfhost):
+def map_order_cases():
     map_send = """import std/sync
 struct Input: request str
 struct Output: response str
@@ -198,32 +193,21 @@ submit(p const *sync.Pool, src const []Input, dst []Output) uses sync:
 """
     map_sync = """import std/sync
 mut completed uint=0
-struct Input: counter cell.Cell<uint>
+struct Input: id uint, marker cell.NoSync
 struct Output: response uint
 Output.close() uses state: completed+=response
 work(input Input) Output: Output{response=1}
 submit(p const *sync.Pool, src const []Input, dst []Output) uses sync state:
  par.map(p,src,dst,work)
 """
-    order_cases = (
-        ("map_send", map_send, "'par.map' requires a Send type argument, got 'Input'"),
+    send = "'par.map' requires a Send type argument, got"
+    cases = (
+        ("map_send", map_send, f"{send} 'Input'. Field 'request' has type 'str'."),
         ("map_result_send", map_send.replace("request str", "request uint"),
-         "'par.map' requires a Send type argument, got 'Output'"),
-        ("map_sync", map_sync, sync_error("Cell<uint>", "counter")),
+         f"{send} 'Output'. Field 'response' has type 'str'."),
+        ("map_sync", map_sync, sync_error("NoSync", "marker")),
     )
-
-    for name, src, message in order_cases:
-        file = Path(tmp) / (name + ".qq")
-        written = ZONE + src
-        file.write_text(written, encoding="utf-8")
-        expected = [(file.name, written.count("\n"), 2, message)]
-        for cli in (stage0, selfhost):
-            cp = check(cli, file, "--json")
-            report = json.loads(cp.stdout)
-            rows = [(e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"] if e["code"] == "E134"]
-            if cp.returncode != 1 or report["ok"] is not False or rows != expected:
-                raise AssertionError((cli, report, expected))
-    return len(order_cases)
+    return {name: (src, [((ZONE + src).count("\n"), 2, message)]) for name, src, message in cases}
 
 
 def check_channel_constructor_origins(check, tmp, stage0, selfhost):

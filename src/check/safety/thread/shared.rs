@@ -20,13 +20,18 @@ impl Checker<'_> {
         self.check_call_send(ty, span, sc, None);
     }
 
-    pub(in crate::check) fn check_call_send(&mut self, ty: TyId, span: Span, sc: &mut SCtx, callee: Option<ExprId>) {
+    pub(in crate::check) fn check_call_send(&mut self, ty: TyId, span: Span, sc: &mut SCtx,
+                                            call: Option<(ExprId, &Arena, &Expr)>) {
         if sc.in_trust || sc.fn_has_mem || sc.skip_send { return; }
         if let Some(mut msg) = self.thread_error(ty, 0, &mut Vec::new())
             && sc.seen_e134.insert((span.file.0, span.start))
         {
-            if callee.is_some_and(|f| self.can_lock_shared_payload(f)) {
-                msg.push_str(" (use par.shared_lock and read via .with)");
+            if let Some((id, arena, callee)) = call && self.can_lock_shared_payload(id) {
+                if let Expr::Field { base, .. } = callee && let Expr::Ident(name) = arena.get_expr(*base).0
+                    && let Some(mi) = self.modules.iter().position(|m| m.file == span.file)
+                    && self.lookup_member_mod(mi, name, "shared_lock").is_some_and(|m| is_par_mod(self.mod_meta(), m)) {
+                    msg.push_str(&format!(" (use {name}.shared_lock and read via .with)"));
+                } else { msg.push_str(" (use shared_lock from std/par and read via .with)"); }
             }
             // Later implicit cleanup specializations can have different origins across stages.
             let at = sc.auto.caller.filter(|_| self.legacy_safety_runs == 1)
@@ -57,10 +62,10 @@ impl Checker<'_> {
             ThreadIssue::Text(msg) => msg,
             ThreadIssue::Sync { ty, fields } => {
                 let mut msg = format!("'{}'", self.diagnostic_type(ty));
-                if !fields.is_empty() {
+                if let Some(last) = fields.iter().rposition(|&name| name != "[]") {
                     msg.push_str(" in field '");
-                    for (i, name) in fields.into_iter().rev().enumerate() {
-                        if i > 0 { msg.push('.'); }
+                    for (i, &name) in fields[..=last].iter().rev().enumerate() {
+                        if i > 0 && name != "[]" { msg.push('.'); }
                         msg.push_str(name);
                     }
                     msg.push('\'');
@@ -71,10 +76,6 @@ impl Checker<'_> {
         })
     }
 
-    fn thread_source_field(&self, ty: TyId) -> bool {
-        source_field_record(&self.types, self.mod_meta(), ty).is_some()
-    }
-
     // An ordinary value can contain a Shared even under another transfer handle.
     // The same payload can occur behind a lock and in a directly shared field.
     // mode: 0 = ordinary, 1 = local Chan, 2 = across thread boundary (Send), 3 = shared reads (Sync).
@@ -83,6 +84,7 @@ impl Checker<'_> {
         seen.push((ty, mode));
         let shared = mode == 3;
         let mm = self.mod_meta();
+        let at_element = |issue| ThreadIssue::at_field(issue, Some("[]"));
         let sync_error = || ThreadIssue::Sync { ty, fields: Vec::new() };
         if let Some((name, args)) = send_container_args(&self.types, mm, ty) {
             if let Some(&bad) = args.iter().find(|&&t| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
@@ -97,7 +99,7 @@ impl Checker<'_> {
             return args.iter().find_map(|&t| self.thread_issue(t, next, seen));
         }
         if matches!(self.types.get(ty), Ty::Struct(_)) {
-            if let Some((_, _, elem)) = self.vec_buf_elem(ty) { return self.thread_issue(elem, mode, seen); }
+            if let Some((_, _, t)) = self.vec_buf_elem(ty) { return self.thread_issue(t, mode, seen).map(at_element); }
             if let Some(elem) = box_elem(&self.types, mm, ty) { return self.thread_issue(elem, mode, seen); }
         }
         if let Ty::Struct(sid) = *self.types.get(ty) && let Some(elem) = cell_generic_elem(&self.types, mm, sid, "Cell") {
@@ -120,27 +122,23 @@ impl Checker<'_> {
                         "'{}' may access mutable global state ('uses state') across threads", self.diagnostic_type(ty)
                     )));
                 }
-                if mode >= 2 {
-                    return CallableErrors::result_types(ret, errors.as_deref())
-                        .find_map(|result| self.thread_issue(result, 2, seen))
-                        .map(|issue| issue.at_field(None));
-                }
                 // A local channel can carry an error payload that later crosses a worker boundary.
-                errors.as_deref().into_iter().flat_map(CallableErrors::payload_types)
+                CallableErrors::result_types(ret, errors.as_deref()).skip(usize::from(mode == 1))
                     .find_map(|result| self.thread_issue(result, 2, seen))
                     .map(|issue| issue.at_field(None))
             }
-            Ty::Ptr { inner, .. } | Ty::Opt(inner) | Ty::Slice { inner, .. } | Ty::Array { inner, .. } =>
+            Ty::Slice { inner, .. } | Ty::Array { inner, .. } => self.thread_issue(inner, mode, seen).map(at_element),
+            Ty::Ptr { inner, .. } | Ty::Opt(inner) =>
                 self.thread_issue(inner, mode, seen),
             Ty::Struct(sid) => {
                 if mode > 0 && let Some(fid) = self.types.owned_invoke(sid)
                     && (self.fns[fid.0 as usize].effective_effects().0 & Effects::STATE.0) != 0
                 {
-                    return Some(ThreadIssue::Text("owned closure with 'uses state' cannot run across threads (use par.SharedLock)".into()));
+                    return Some(ThreadIssue::Text("owned closure with 'uses state' cannot run across threads".into()));
                 }
                 self.types.structs[sid.0 as usize].fields.iter()
                     .find_map(|f| self.thread_issue(f.ty, mode, seen).map(|issue| {
-                        issue.at_field(self.thread_source_field(ty).then_some(f.name.as_str()))
+                        issue.at_field(source_field_record(&self.types, mm, ty).map(|_| f.name.as_str()))
                     }))
             }
             Ty::Enum(eid) => self.types.enums[eid.0 as usize].variants.iter().flat_map(|v| &v.fields)

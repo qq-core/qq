@@ -233,8 +233,8 @@ impl Checker<'_> {
     }
     #[allow(clippy::too_many_arguments)]
     fn safety_call(&mut self, arena: &Arena, id: ExprId, callee: ExprId, args: &[CallArg], span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) -> bool {
-        self.check_call_send(self.expr_ty[id.0 as usize], span, sc, Some(id));
         let ce = arena.get_expr(callee).0;
+        self.check_call_send(self.expr_ty[id.0 as usize], span, sc, Some((id, arena, ce)));
         let res = self.expr_res.get(&id).cloned();
         if let Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) = res.as_ref() {
             self.check_par_call_send(*f, Some((id, args)), span, sc);

@@ -17,7 +17,7 @@ def cases(root):
     for name in ("array_field", "mixed_lock", "nosync_handle"):
         body, expected = CASES[name]
         yield name, ZONE + body, expected
-    body, [(line, col, message)] = CASES["array_field"]
+    body, [(line, col, message)] = CASES["cell_field"]
     source = ZONE.replace("import std/par", "import std/par as threads") + body.replace("par.", "threads.")
     yield "alias", source, [(line, col, message.replace("par.", "threads."))]
     yield "repair", source.replace("threads.shared(", "threads.shared_lock("), []
@@ -42,7 +42,9 @@ share(job Job) uses alloc state sync:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    cli = parser.parse_args().qq.resolve()
+    parser.add_argument("--stage0", type=Path)
+    args = parser.parse_args()
+    cli = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-shared-") as tmp:
         for name, source, expected in cases(Path(tmp)):
             path = Path(tmp) / f"check_{name}.qq"
@@ -51,11 +53,13 @@ def main():
             options = dict(cwd=tmp, timeout=20, capture_output=True, text=True,
                            env=dict(os.environ, QQ_STD=str(ROOT / "std")))
             if name in ("alias", "partial", "facade"):
-                plain = subprocess.run([*check, path.name], **options)
-                errors = json.loads(plain.stdout)["errors"]
-                actual = [(row["line"], row["col"], row["msg"]) for row in errors if row["file"] == path.name]
-                if plain.returncode != 1 or actual != expected or plain.stderr:
-                    raise AssertionError((name, expected, errors, plain.stderr))
+                for driver in filter(None, (cli, args.stage0)):
+                    plain = subprocess.run([driver.resolve(), *check[1:], path.name], **options)
+                    errors = json.loads(plain.stdout)["errors"]
+                    actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in errors if e["file"] == path.name]
+                    wanted = [("E134", *row) for row in expected]
+                    if plain.returncode != 1 or actual != wanted or plain.stderr:
+                        raise AssertionError((driver, name, expected, errors, plain.stderr))
             result = subprocess.run([*check, "--safety-cfg-cutover",
                                      "--fix", "--dry-run", path.name], **options)
             rows = check_report(json.loads(result.stdout), result.returncode, require_solver_work=True)

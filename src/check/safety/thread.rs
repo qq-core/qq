@@ -169,7 +169,7 @@ impl Checker<'_> {
                     field.name, self.diagnostic_type(field.ty)))
             } else {
                 let mut msg = format!("'par.{name}' requires a Send type argument, got '{}'", self.diagnostic_type(bad));
-                if worker { self.append_send_field(bad, &mut msg); }
+                self.append_send_field(bad, &mut msg);
                 Some(msg)
             }
         } else {
