@@ -5,6 +5,7 @@ import scfg_ir.*
 import scfg_state.*
 import scfg_sum_util.*
 import safety_util
+import fstr
 
 _local(sm *Sema,id,ty uint) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
@@ -16,6 +17,58 @@ _scalar(sm *Sema,id,ptr uint) bool:
  if e.kind in EK_INT,EK_BOOL: return true
  if e.kind==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
  e.kind==EK_FIELD&&e.s=="len"&&_local(sm,e.a,ptr)
+
+pkg local_table(sm *Sema,cfg const *Scfg,id,key uint) uint:
+ if id>=sm.einfo.len: return NO
+ info=sm.einfo[id];ty=info.ty
+ if info.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
+ if local_root_key(sm,cfg.fn_id,info.r1)!=key: return NO
+ si=sm.structs[sm.tys[ty].a]
+ if si.name=="StrMap"&&safety_util.is_map_mod(sm.ctx,si.module): ty else: NO
+
+_constructs(sm *Sema,ty,fid uint) bool:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.fallible||f.ret!=ty||f.module!=sm.structs[sm.tys[ty].a].module: return false
+ for i..f.par_n {if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return false}
+ true
+
+pkg private_receiver(sm *Sema,cfg const *Scfg,table,ty uint) bool:
+ sid=sm.tys[ty].a;record=sm.structs[sid]
+ bound=false
+ for i,r in cfg.ops:
+  if root_key(cfg,r.dst)==table:
+   if bound||i==0||r.kind!=SC_MOVE||r.flags!=0||r.subkind!=0||r.target!=0||r.dst!=r.place: return false
+   if cfg.places[r.dst].projection_n!=0||key_root_kind(root_key(cfg,r.src))!=SC_ROOT_TEMP: return false
+   init=cfg.ops[i-1]
+   if init.kind!=SC_CALL||init.block!=r.block||init.dst!=r.src||init.origin_expr!=r.origin_expr: return false
+   if !_constructs(sm,ty,resolved_callee_fid(sm,init.origin_expr)): return false
+   bound=true
+   continue
+  if root_key(cfg,r.src)!=table&&root_key(cfg,r.place)!=table: continue
+  if !bound: return false
+  if r.kind==SC_DROP: continue
+  if r.kind in SC_CALL,SC_CLOSE:
+   fid=resolved_callee_fid(sm,r.origin_expr)
+   if fid>=sm.fns.len: return false
+   f=sm.fns[fid]
+   if f.recv!=sid||f.module!=record.module||!fstr.independent_result(sm,f.ret,f.fallible): return false
+   for j..f.par_n:
+    param=sm.fparams[f.par_s+j].ty
+    if param!=T_STR&&!is_scalar_ty(sm,param): return false
+   continue
+  // Receiver evaluation copies the local and then selects a method or scalar field.
+  if r.kind!=SC_COPY||r.flags!=0||key_root_kind(root_key(cfg,r.dst))!=SC_ROOT_TEMP: return false
+  if r.origin_expr>=sm.einfo.len: return false
+  info=sm.einfo[r.origin_expr]
+  if r.subkind==1&&info.rk==RK_FIELD&&is_scalar_ty(sm,info.ty): continue
+  if r.subkind!=0: return false
+  if r.src==r.place:
+   if i+1>=cfg.ops.len: return false
+   next=cfg.ops[i+1]
+   if next.kind!=SC_COPY||next.src!=r.dst||root_key(cfg,next.place)!=table||next.block!=r.block: return false
+  elif info.rk!=RK_METHOD: return false
+ bound
 
 // Only scalar operations and direct key insertions leave the table private.
 _insertion(sm *Sema,eid,sid,ptr uint) bool:
@@ -63,10 +116,7 @@ _private_table(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep,
   if root_key(cfg,op.dst)==key:
    if fresh||op.kind!=SC_MOVE||op.subkind!=0||place_key(cfg,op.dst)!=key: return false
    ce=call_callee_expr(sm,op.origin_expr)
-   if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||sm.einfo[ce].r1>=sm.fns.len: return false
-   f=sm.fns[sm.einfo[ce].r1]
-   if f.module!=si.module||f.recv!=NO||f.fallible||f.ret!=ty: return false
-   for j..f.par_n {if !is_scalar_ty(sm,sm.fparams[f.par_s+j].ty): return false}
+   if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||!_constructs(sm,ty,sm.einfo[ce].r1): return false
    fresh=true
   elif pending!=NO&&op.kind==SC_CALL:
    if op.block!=block||op.subkind!=0||op.place!=NO||op.target!=2: return false
@@ -107,12 +157,8 @@ pkg retained(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep) b
  if d.flags!=1||d.storage_place!=0: return false
  if key_root_kind(d.place)!=SC_ROOT_TEMP||expr>=sm.einfo.len||sm.ctx.exprs[expr].kind!=EK_ADDROF: return false
  id=sm.ctx.exprs[expr].a
- if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
- ty=sm.einfo[id].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||cfg.fn_id>=sm.fns.len: return false
- sid=sm.tys[ty].a;si=sm.structs[sid]
- if si.name!="StrMap"||!safety_util.is_map_mod(sm.ctx,si.module): return false
- if local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)!=key: return false
+ ty=local_table(sm,cfg,id,key)
+ if ty==NO||sm.ctx.exprs[id].kind!=EK_IDENT||cfg.fn_id>=sm.fns.len: return false
  caller=sm.fns[cfg.fn_id]
  if caller.has_trust||caller.has_arena_trust: return false
  found=false
