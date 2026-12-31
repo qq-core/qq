@@ -8,7 +8,7 @@ import mir2/verify
 import mir2/storage: Storage
 import std/vec
 import mir2/signatures
-import mir2/signatures: BY_VALUE,SHARED,MUTABLE,VIEW_SHARED
+import mir2/signatures: BY_VALUE,SHARED,MUTABLE,VIEW_SHARED,VIEW_MUTABLE
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
@@ -83,8 +83,8 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
   if f.par_n!=sig.params.count||f.par_s>sm.fparams.len||f.par_n>sm.fparams.len-f.par_s: return false
   ty=sm.fparams[f.par_s+(i-sig.params.first)].ty
   if ty>=sm.tys.len: return false
-  if mode==VIEW_SHARED:
-   if ty!=tys.T_STR&&!sm.is_const_slice(ty): return false
+  if mode in VIEW_SHARED,VIEW_MUTABLE:
+   if !sm.is_slice_like(ty)||sm.is_mut_slice(ty)!=(mode==VIEW_MUTABLE): return false
   elif mode!=BY_VALUE:
    if !(mode in SHARED,MUTABLE)||!sm.is_ptr(ty)||sm.is_const_ptr(ty)!=(mode==SHARED): return false
   value=if mode==BY_VALUE: ty else: sm.elem_ty(ty)
@@ -139,7 +139,7 @@ _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
    callee=m.calls[v.x].callee
    _abi(sm,table,callee)&&!table.entries[callee].fallible
   ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE
-  ir.VIEW_ARG,ir.VIEW_LEN: true
+  ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES: true
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
@@ -182,6 +182,14 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
 _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  match v.op:
   ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
+  ir.VIEW_WORD: mirv2_c11_place.view_word(g,m,v,id)
+  ir.ARG_BYTES:
+   span=m.byte_spans[v.x]
+   w(g,"qqt_str ")
+   name(g,id)
+   wb(g,'=')
+   cgen_str_slot.literal(&g.out,g.bare,m.byte_data[span.first..span.first+span.count],true)
+   w(g,";\n")
   ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
   ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: mirv2_c11_place.value(g,m,v,id)
   ir.PLACE_ROOT,ir.PLACE_ARG,ir.VIEW_ARG: {}

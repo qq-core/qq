@@ -1,0 +1,54 @@
+import cgen
+import mir2/ir.*
+import mir2/signatures
+import mir2/types: U8,U64
+import std/str
+import tys
+
+_string_parameter(sm *tys.Sema) uses alloc:
+ for i in 0..tys.T_STR: sm.tys.push(tys.Ty{})
+ sm.tys.push(tys.Ty{kind=tys.K_STR})
+ sm.fparams.push(tys.FnParam{ty=tys.T_STR})
+ sm.fns.push(tys.FnInfo{par_n=1})
+
+test "MirV2 C11 checks the view before reading a partial second word at its nested offset":
+ use sigs=signatures.new(1)
+ assert(sigs.define_borrows(0,[U8],[signatures.VIEW_SHARED],U64))
+ use m=Mir{result=U64}
+ b=m.start([])
+ loc=SourceLoc{line=1 col=1}
+ src=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=src})
+ tail=m.view(VIEW_RANGE,View{element=U8 formal=true read_only=true base=src lo=one hi=n},loc)
+ len=m.add(Inst{op=VIEW_LEN ty=U64 x=tail})
+ part=m.view(VIEW_RANGE,View{element=U8 formal=true read_only=true base=tail lo=one hi=len},loc)
+ value=m.add(Inst{op=VIEW_WORD ty=U64 x=part y=10 =loc})
+ m.finish(b,Term{kind=RET =value})
+ use sm=tys.Sema{}
+ _string_parameter(&sm)
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&m,&sigs,0,1))
+ text=g.out.as_str()
+ at=str.find(text,f"qq_idx(9,qqmv_len_{part})")??text.len
+ assert(str.contains(text[at..],f"[qqmv_off_{part}+8]|"))
+ assert(str.contains(text[at..],f"[qqmv_off_{part}+9]<<8;"))
+
+test "MirV2 C11 passes the exact length and bytes of a static argument":
+ use sigs=signatures.new(2)
+ assert(sigs.define_borrows(0,[U8],[signatures.VIEW_SHARED],U64))
+ sigs.define(1,[],U64)
+ use m=Mir{result=U64}
+ b=m.start([])
+ loc=SourceLoc{line=1 col=1}
+ _=m.arg_bytes("prefix",loc)
+ arg=m.arg_bytes("A\0\xff7",loc)
+ value=m.call(0,U64,[arg],loc)
+ m.finish(b,Term{kind=RET =value})
+ use sm=tys.Sema{}
+ _string_parameter(&sm)
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&m,&sigs,1,1))
+ text=g.out.as_str()
+ assert(str.contains(text,"\"A\\000\\3777\",4ULL"))
+ assert(str.contains(text,f"qqf_0(qqmv_{arg})"))

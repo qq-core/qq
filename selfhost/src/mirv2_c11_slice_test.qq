@@ -1,0 +1,58 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/storage: Storage
+
+test "MirV2 C11 writes through one half of a slice after reading the other":
+ src=r"read(xs const []int) int: xs[0]
+merge(dst []int,src const []int,n int) int:
+ dst[0]+=read(src)+n
+ read(dst)
+
+split(xs []int,mid uint,ok bool) int:
+ merge(src=xs[mid..],dst=xs[..mid],n=(ok&&mid==1) as int)
+
+main() int:
+ a int[3]=[10,11,12]
+ split(a[1..],1,true)+a[1]-6
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="slices.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ drop_emit.materialize_views(sm)
+ abi=cgen_extern.records(sm)
+ count=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==4)
+ use live=reach.compute(sm,entry,false)
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..])
+ merge=ast.NO
+ split=ast.NO
+ for i,f in sm.fns:
+  if f.name=="merge": merge=i
+  if f.name=="split": split=i
+ assert(merge!=ast.NO&&split!=ast.NO)
+ first=sm.fns[merge].par_s
+ for fid in [merge,split]:
+  use layouts=Storage{}
+  use m=ir.Mir{}
+  assert(mirv2_bridge.lower_body(sm,fid,&table,&m,&layouts))
+  use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+  cgen.w(&g,"keep")
+  // The callee and its caller must agree on which half can be written.
+  for i..2:
+   ty=sm.fparams[first+i].ty
+   sm.fparams[first+i].ty=sm.fparams[first+1-i].ty
+   assert(!mirv2_c11.emit(&g,&m,&table,fid,sm.ctx.files.len,&layouts))
+   assert(g.out.as_str()=="keep"&&g.eb.len==0)
+   sm.fparams[first+i].ty=ty
+  assert(mirv2_c11.emit(&g,&m,&table,fid,sm.ctx.files.len,&layouts))

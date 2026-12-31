@@ -306,3 +306,32 @@ pkg view_length(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
  wb(g,'=')
  _extent(g,m,v.x)
  w(g,";\n")
+
+// Check the last byte before touching the data, including the partial final word.
+pkg view_word(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+ g.need_idx=true
+ cgen_trap.site(g,v.loc.file,v.loc.line)
+ w(g,"(void)qq_idx(")
+ cgen_trap.bounds(g,v.loc.file,v.loc.line)
+ wu(g,v.y-1)
+ wb(g,',')
+ _extent(g,m,v.x)
+ w(g,");\n")
+ mirv2_c11_ops.decl(g,v.ty,id)
+ wb(g,'=')
+ base=_root_data(m,v.x)
+ first=(v.y-1)&~7
+ for i in first..v.y:
+  if i!=first: wb(g,'|')
+  w(g,"(uint64_t)")
+  _data(g,m,base)
+  wb(g,'[')
+  if base!=v.x:
+   _offset(g,m,v.x)
+   wb(g,'+')
+  wu(g,i)
+  wb(g,']')
+  if i!=first:
+   w(g,"<<")
+   wu(g,(i-first)*8)
+ w(g,";\n")
