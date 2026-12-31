@@ -1,0 +1,30 @@
+import std/par
+import std/sync
+
+// The left result puts the queued job over the inline storage limit.
+struct _Parcel: item par.Shared<uint>,data byte[256]
+_pack(item par.Shared<uint>) _Parcel:
+ out=_Parcel{=item}
+ out.data[255]=out.item.get() as byte
+ out
+
+test "join2 replaces both owners before returning":
+ p=sync.pool_new(1)?
+ a=par.shared<uint>(11);b=par.shared<uint>(22)
+ c=par.shared<uint>(33);d=par.shared<uint>(44)
+ if true:
+  x=_pack(a.clone());y=b.clone()
+  // Hold the only worker so the caller takes its branch back.
+  gate=par.oneshot<uint>()
+  assert(par.pool_submit(&p,|g par.OneShot<uint>| {_=g.recv()},gate.clone()))
+  par.join2(&p,_pack,c.clone(),|s|s,d.clone(),&x,&y)
+  gate.cancel()
+  assert(x.item.get()==33&&x.data[255]==33&&y.get()==44)
+  assert(a.strong_count()==1&&b.strong_count()==1)
+  assert(c.strong_count()==2&&d.strong_count()==2)
+  p.wait()
+  par.join2(&p,_pack,b.clone(),|s|s,a.clone(),&x,&y)
+  assert(x.item.get()==22&&x.data[255]==22&&y.get()==11)
+  assert(c.strong_count()==1&&d.strong_count()==1)
+  assert(a.strong_count()==2&&b.strong_count()==2)
+ assert(a.strong_count()==1&&b.strong_count()==1)
