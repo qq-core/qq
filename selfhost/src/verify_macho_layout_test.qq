@@ -100,3 +100,16 @@ test "Mach-O checks the contents of full and partial signed pages":
  assert(sig%a64_macho.PAGE!=0)
  for at in [l.uuid+8,b.len-4]:
   assert(_reject(&b,at,read_u32_le(b[..],at)^1,signature=true))
+
+test "Mach-O signed bytes fit the signature offset with and without imports":
+ limit=1<<32
+ page=a64_macho.PAGE
+ for n in [0,1]:
+  // At the last encodable GOT page the stub displacement still fits.
+  use l=a64_macho.compute_layout(4,n,limit-(1+n)*page,0,macho_dyn.Dylibs{})
+  assert(l.le_fileoff==limit)
+  if n==1: assert(a64_asm.fits21(a64_asm.adrp_pages(l.stubs_off,l.dc_off)))
+  assert(l.signature_offset(0)==none)
+  use prev=a64_macho.compute_layout(4,n,limit-(2+n)*page,0,macho_dyn.Dylibs{})
+  assert((prev.signature_offset(page-16) ??0)==limit-16)
+  assert(prev.signature_offset(page)==none)

@@ -109,6 +109,12 @@ _put_at(base uint, end *uint, off uint, src const *byte, n uint):
  if n > 0: memcpy((base + off) as *byte, src, n)
  if off + n > *end: *end = off + n
 
+// LC_CODE_SIGNATURE and CodeDirectory store the end of the signed
+// bytes in 32 bits. Section, fixup and symbol offsets fit within the same bound.
+pkg MachoLayout.signature_offset(prefix uint) ?uint:
+ if le_fileoff>0xffffffff||prefix>0xffffffff-le_fileoff: return none
+ le_fileoff+prefix
+
 pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,imps *Vec<str>,
  data_sz,entry_off uint,syms const []elf64.Sym) Buf uses alloc mem:
  // Wide ordinals above 0xfff0 are reserved. Each chained bind has a 24-bit import index.
@@ -124,11 +130,10 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
   put32(&stubs, 0xf9400210 | (((gvm & 0xfff) / 8) << 10))
   put32(&stubs, 0xd61f0200)
  // 2. __got chained bind entries + fixups
- got = str.buf_with_cap(imps.len * 8)
- fixups = str.buf_new()
+ use got=str.buf_with_cap(imps.len*8)
+ np=l.dc_size/PAGE
  if l.has_imports:
   per_p = PAGE / 8
-  np = l.dc_size / PAGE
   for p..np:
    first = p * per_p
    last = (p + 1) * per_p
@@ -136,13 +141,12 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
    for i in first..last:
     nx = if i + 1 < last: 2 else: 0
     put64(&got, (1 << 63) | (nx << 51) | (i & 0xffffff))
-  fixups.close()
-  fixups=macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs)
- le_pre = str.buf_with_cap(fixups.len + 16)
+ use fixups=if l.has_imports: macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs) else: str.buf_new()
+ use le_pre=str.buf_with_cap(fixups.len+16)
  le_pre.push(fixups.as_str())
  pad_to(&le_pre, 16)
  symbols=macho_symbols.append(&le_pre,l,imps[..],syms)
- cs_off = l.le_fileoff + le_pre.len
+ cs_off=l.signature_offset(le_pre.len) ??return str.buf_new()
  cpg = 1 << CS_PAGE_SHIFT
  nslots = (cs_off + cpg - 1) / cpg
  cs_sz=_CS_HEADER+nslots * 32
@@ -217,7 +221,6 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  if le_pre.len > 0: _put_at(base, &end, l.le_fileoff, le_pre.ptr, le_pre.len)
  if cs_off > end: memzero((base + end) as *byte, cs_off - end)
  _sign(&out,l.text_size,uuid_off,nslots)
- got.close();fixups.close();le_pre.close()
  out
 
 // --- Safe, deterministic AArch64 Identical Code Folding (ICF) + trap-island compaction ---
