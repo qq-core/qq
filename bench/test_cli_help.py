@@ -58,6 +58,19 @@ def check_help(qq, work, *, seed=False):
             if report["ok"] is not False or error["code"] != "E001" or bad not in error["msg"]:
                 raise AssertionError((cmd, flags, report))
 
+    # Check levels before loading any files, including when a valid level follows.
+    for cmd in ("build", "run", "test"):
+        for level in ("-Ofast", "-O4", "-O2extra"):
+            error = run(cmd, level, "-O2", str(work / "missing.qq"), status=2).stderr
+            if level.encode() not in error:
+                raise AssertionError((cmd, level, error))
+    program = work / "args.qq"
+    program.write_text("main() uses io: io.println(os.argv(1))\n", encoding="utf-8")
+    for level in ("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"):
+        result = run("run", "-t", "interp", level, "--release", str(program), "--", "-Ofast")
+        if result.stdout != b"-Ofast\n":
+            raise AssertionError(result)
+
     # Timing output must leave signatures on stdout byte-for-byte unchanged.
     source = work / "timed.qq"
     source.write_text("pub twice(n uint) uint: n+n\n", encoding="utf-8")

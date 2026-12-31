@@ -260,7 +260,7 @@ fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<Buil
             "--no-opt" => f.mir_opt = false,
             "--timings" => f.timings = true,
             "--json" if cmd == "build" => f.json = true,
-            s if s.starts_with("-O") && s.len() >= 3 => {
+            s @ ("-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz") => {
                 f.opt = s[2..].to_string();
                 f.opt_explicit = true;
             }

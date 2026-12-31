@@ -111,7 +111,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif a=="--release"||(!is_test&&a=="--profile") {fl.release=true;if a=="--profile": fl.debug.profile=true}
   elif a in "-g","--debug": fl.debug.trace=true
   elif !is_test&&a=="--strip-traps": fl.debug.strip=true
-  elif str.starts_with(a, "-O") && a.len >= 3: fl.opt = a[2..]
+  elif a in "-O0","-O1","-O2","-O3","-Os","-Oz": fl.opt=a[2..]
   elif a == "--unchecked": fl.unchecked = true
   elif a == "--freestanding": fl.freestanding = true
   elif !is_test&&a=="--no-installed-sdk": fl.no_installed_sdk=true
