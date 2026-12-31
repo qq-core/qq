@@ -235,7 +235,7 @@ def check_dependency_grants(qq):
             raise AssertionError(p.stdout)
         (dep / "src" / "dep.c").write_text("int dep(void) { return 1; }\n")
         (dep / "qq.toml").write_text(
-            'name = "dep"\nversion = "0.1.0"\nsrc = "src"\n[link]\nc_sources = ["src/dep.c"]\n'
+            'name = "dep"\nversion = "0.1.0"\nsrc = "src"\n["l\\u0069nk"]\nc_sources = ["src/dep.c"]\n'
         )
         denied = run(qq, ["sync", "--json"], app, env, 1)
         if json.loads(denied.stdout) != {"ok": False, "err": "link_requires_extern:dep"}:
