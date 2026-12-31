@@ -73,9 +73,11 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
   if declarations.param_modes[inputs.first+i]!=signatures.BY_VALUE: continue
   if !bind(i,params[value],value,ir.SourceLoc{}): return false
   value++
- if !sequence(first,count,m.result!=types.VOID): return false
+ tail=result_type!=T_VOID
+ if tail!=(m.result!=types.VOID): return false
+ if !sequence(first,count,tail): return false
  if block==NO: return true
- if m.result!=types.VOID: return false
+ if tail: return false
  ret(0,loc)
  true
 

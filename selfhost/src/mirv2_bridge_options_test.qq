@@ -12,6 +12,22 @@ main() int!missing:
  left+(n??other()?)
 ",false)
 
+test "MirV2 rejects a void signature for an implicit optional result":
+ src=r"some(v int) ?int: v
+main() int: some(42)??0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="result.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=ast.NO
+ for id,f in sm.fns:
+  if f.name=="some": fid=id
+ assert(fid!=ast.NO)
+ funcs.table.define(fid,[types.I64 as uint],types.VOID)
+ use body=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,fid,&funcs.table,&body))
+
 test "MirV2 binds a fresh option payload on each loop iteration":
  _check(r"main() int:
  n ?int=19
