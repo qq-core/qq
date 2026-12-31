@@ -264,7 +264,14 @@ test "visited scalar leaves preserve known bits and parameter relations":
  src=join3(&pool,a,"64",b)
  _proof(src,join3(&pool,a,"60",b),true)
  _proof(src,join3(&pool,a,"63",b),false)
+ // An equivalent spelling in the other branch preserves the graph alone.
+ tail="\nmain() uint: \"a\"[width(32)&3] as uint\n"
+ x=join3(&pool,a,"64 else: n*0x0a",tail)
+ _proof(x,join3(&pool,a,"60 else: n*0x0A",tail),false,recheck=true)
  src=join2(&pool,"/// Width\n",src)
+ same=join2(&pool,"/// Count\n",a)
+ _proof(src,join3(&pool,same,"60",b),true)
+ _proof(src,join3(&pool,same,"63",b),false)
  a=join2(&pool,"/// Width in bits\n",a)
  _proof(src,join3(&pool,a,"60",b),true)
  _proof(src,join3(&pool,a,"63",b),false)

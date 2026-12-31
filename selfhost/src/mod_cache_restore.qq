@@ -68,28 +68,32 @@ pkg Parser.capture(ctx const *ast.Ctx,fi uint) uses alloc:
  mods.extend_slice(ctx.mods[..])
  for imp in ctx.imports: targets.push(imp.target)
 
-_parse_module(ctx *ast.Ctx,fi uint,shift ?*mod_cache_offsets.Splice=none,
- edited bool=false) uint uses alloc mem io:
- use toks=vec.new<tok.Tok>()
+// Token text can point into the source or the parser pool.
+struct Parsed:
+ ctx ast.Ctx
+ tokens Vec<tok.Tok>
+
+Parsed.read(text str) uint uses alloc mem io:
+ ctx.quiet=true
+ ctx.files.push(ast.File{src=text})
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
- lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
- if s=shift: s.capture(toks[..],edited)
- prs.parse_module_with(ctx,"",fi,&toks,&scratch)
+ lex.Lexer{ctx=&ctx out=&tokens indents=&ind}.scan()
+ prs.parse_module_with(&ctx,"",0,&tokens,&scratch)
 
 // Emission requires identical parser indices and source sites. Track
 // changed integers for the narrower typed scalar check.
 _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Edits,
- shift *mod_cache_offsets.Splice) bool uses alloc mem io:
- use fresh=ast.ctx_new()
- fresh.quiet=true
- fresh.files.push(ast.File{src=source})
- mid=_parse_module(&fresh,0,shift,true)
+ before const []tok.Tok) bool uses alloc mem io:
+ use parsed=Parsed{ctx=ast.ctx_new()}
+ mid=parsed.read(source)
+ use after=parsed.tokens.take()
+ fresh=&parsed.ctx
  if fresh.errs!=0||mid!=0: return false
- if !mod_cache_offsets.normalize(old,&fresh,edits,shift): return false
+ if !mod_cache_offsets.normalize(old,fresh,edits,before,after[..]): return false
  for f in Counts.fields:
   a=f.ptr(old)
-  b=f.ptr(&fresh)
+  b=f.ptr(fresh)
   if a.len!=b.len: return false
   if f.name!="exprs":
    for i..a.len:
@@ -110,16 +114,14 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
    y.a=x.a
   if !_same(x,&y): return false
  a=query_cache.error_syntax(old)
- b=query_cache.error_syntax(&fresh)
+ b=query_cache.error_syntax(fresh)
  _same(&a,&b)
 
 // Reject edits that require a full check before decoding the previous graph.
 pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scalar_edit.Edits) bool uses alloc mem io:
- use old=ast.ctx_new()
- old.quiet=true
- old.files.push(ast.File{src=text})
- shift=if edits==none: mod_cache_offsets.Splice{} else: mod_cache_offsets.between(text,ctx.files[fi].src)
- prev=_parse_module(&old,0,&shift)
+ use parsed=Parsed{ctx=ast.ctx_new()}
+ prev=parsed.read(text)
+ old=&parsed.ctx
  if old.errs!=0||prev>=old.mods.len: return false
  if blocked.len!=0&&old.fndecls.len!=blocked.len: return false
  a=old.mods[prev]
@@ -128,20 +130,24 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
  for i..a.decl_n:
   da=old.decls[a.decl_s+i]
   db=ctx.decls[b.decl_s+i]
-  if !serve_inc_ast.same_decl_non_body(&old,ctx,da,db): return false
+  if !serve_inc_ast.same_decl_non_body(old,ctx,da,db): return false
   if da.kind==ast.DK_FN:
    fa=old.fndecls[da.a]
    fb=ctx.fndecls[db.a]
-   if serve_inc_ast.same_stmts(&old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n): continue
+   if serve_inc_ast.same_stmts(old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n): continue
    if blocked.len!=0&&blocked[da.a]!=0: return false
-   if serve_inc_ast.has_lambda_stmts(&old,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(ctx,fb.body_s,fb.body_n):
+   if serve_inc_ast.has_lambda_stmts(old,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(ctx,fb.body_s,fb.body_n):
     return false
- if e=edits: return _same_native_parse(&old,ctx.files[fi].src,e,&shift)
+ if e=edits: return _same_native_parse(old,ctx.files[fi].src,e,parsed.tokens[..])
  true
 
 _parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses alloc mem io:
  // The caller retains the loaded module record, including its name.
- ix=_parse_module(ctx,mid)
+ use toks=vec.new<tok.Tok>()
+ use ind=vec.new<uint>()
+ use scratch=prs.scratch_new()
+ lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
+ ix=prs.parse_module_with(ctx,"",mid,&toks,&scratch)
  if ctx.errs!=0||ix>=ctx.mods.len: return false
  old=ctx.mods[ix]
  if old.imp_s!=first||old.imp_n!=count: return false
