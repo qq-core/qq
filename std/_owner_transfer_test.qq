@@ -8,6 +8,30 @@ mut _drops=0
 struct _Owner: tag uint
 _Owner.close() uses state: _drops=_drops*10+tag
 
+test "nested box replacements keep the slot and transfer each allocation":
+ _drops=0
+ a=box.new(_Owner{1})
+ b=box.new(_Owner{2})
+ c=box.new(_Owner{3})
+ pa=a.as_ref() as uint
+ pb=b.as_ref() as uint
+ pc=c.as_ref() as uint
+ slot=box.new(a)
+ addr=slot.as_ref() as uint
+ first=slot.replace(b)
+ assert(slot.as_ref() as uint==addr)
+ second=mem.replace(slot.as_mut(),c)
+ last=slot.take()
+ slot.close()
+ assert(_drops==0)
+ assert(first.as_ref() as uint==pa&&first.as_ref().tag==1)
+ assert(second.as_ref() as uint==pb&&second.as_ref().tag==2)
+ assert(last.as_ref() as uint==pc&&last.as_ref().tag==3)
+ second.close()
+ last.close()
+ first.close()
+ assert(_drops==231)
+
 test "Box owning drop, replace, set, and take drop counts":
  _drops=0
  if true:
