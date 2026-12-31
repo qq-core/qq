@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check indexed cleanup through local arrays and slice descriptors."""
+"""Check indexed cleanup through arrays, slices and vectors."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -62,15 +62,25 @@ def main():
         ("fixed_descriptor_rebind", " p=[&x,&y]\n s=p[..1]\n t=s\n s=p[1..]\n t[0].close()\n _=y.n\n", ""),
         ("fixed_slice_join", " z=Owner{3}\n p=[&y,&x]\n s=if i==0: p[1..] else: p[..1]\n s[0].close()\n _=z.n\n", ""),
     )
+    pointers = "import std/vec\n" + HEADER.replace("f(i uint):", "f(i uint) uses alloc:")
+    pointers += " v=vec.new<*Owner>()\n v.push(&x)\n v.push(&y)\n"
+    vector_cases = (
+        ("selected_first", " v[0].close()\n _=@x.n\n", CLOSED_X),
+        ("selected_last", " v[1].close()\n _=@y.n\n", "use of closed/freed variable 'y'"),
+        ("unknown_position", " @v[i].close()\n", AMBIGUOUS),
+        ("other_slot", " v[1].close()\n _=x.n\n", ""),
+    )
     writer_header = HEADER.replace(
         "f(i uint):", "struct SlotUpdate: slot []*Owner, next *Owner\nSlotUpdate.close(): slot[0]=next\nf(i uint):"
     )
     with tempfile.TemporaryDirectory(prefix="scfg_dynamic_close_") as folder:
         for case in cases:
             check(binaries, Path(folder), *case)
+        for case in vector_cases:
+            check(binaries, Path(folder), *case, header=pointers)
         check(binaries, Path(folder), "implicit_close_write",
               " p=[&x]\n s=p[..]\n _=SlotUpdate{s,&y}\n s[0].close()\n _=x.n\n", header=writer_header)
-    print(f"Indexed close passed for {len(cases) + 1} {mode} cases")
+    print(f"Indexed close passed for {len(cases) + len(vector_cases) + 1} {mode} cases")
 
 
 if __name__ == "__main__":

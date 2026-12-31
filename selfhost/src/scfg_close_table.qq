@@ -1,5 +1,6 @@
-/// Recover a single close receiver from local arrays and slices in the entry block.
+/// Recover a single close receiver from local indexed storage in the entry block.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
+import scfg_sum_util;import scfg_state.*;import safety_util
 
 // Bound the work per indexed close in generated and heavily unrolled functions.
 _MAX_OPS=128
@@ -124,15 +125,55 @@ _slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
   break
  NO
 
+// Only pushes into a fresh local establish positions. Stop at an operation
+// that can replace the vector, write its elements or expose its address.
+_vector_slot(sm *Sema,cfg const *Scfg,count uint,ix _Index) uint:
+ root=_local(sm,cfg,ix.base)
+ n=0;value=NO;active=false
+ for i..count:
+  op=cfg.ops[i]
+  if op.block!=cfg.entry: return NO
+  if root_key(cfg,op.dst)==root:
+   if active||op.kind!=SC_MOVE||cfg.places[op.dst].projection_n!=0: return NO
+   fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+   if scfg_sum_util.vec_op(sm,fid)!=scfg_sum_util.SC_VEC_FRESH: return NO
+   active=true
+  elif active:
+   if op.kind==SC_CALL:
+    if place_key(cfg,op.place)!=root: return NO
+    fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+    if scfg_sum_util.vec_op(sm,fid)!=scfg_sum_util.SC_VEC_PUSH: return NO
+    ex=sm.ctx.exprs[op.origin_expr]
+    if ex.ival!=1: return NO
+    if n==ix.at: value=sm.ctx.cargs[ex.d].val
+    n++
+   elif op.kind in SC_CLOSE,SC_DROP,SC_SWAP,SC_TRUST: return NO
+   elif op.kind==SC_MOVE&&root_key(cfg,op.src)==root: return NO
+   elif op.kind==SC_BORROW&&root_key(cfg,op.place)==root: return NO
+ value
+
+// A pushed pointer remains a loan on the table when its position is unknown.
+pkg pointer_targets(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,subject uint,keys *Vec<uint>) bool uses alloc:
+ if subject>=sm.einfo.len||!sm.is_ptr(sm.einfo[subject].ty): return false
+ ex=sm.ctx.exprs[subject]
+ if ex.kind!=EK_INDEX||ex.a>=sm.einfo.len||inline_vector_element(sm,sm.einfo[ex.a].ty)!=sm.einfo[subject].ty: return false
+ table=place_key(cfg,op.place)
+ for d in st.deps:
+  if d.place!=table||!dep_closes_target(d)||d.storage_place!=0||d.target==table: continue
+  if !safety_util.has_u(keys,d.target): keys.push(d.target)
+ keys.len!=0
+
 pkg owner(sm *Sema,cfg const *Scfg,current uint,op ScfgOp,subject uint) uint uses alloc:
  if op.block!=cfg.entry||current==0||current>_MAX_OPS||current>cfg.ops.len: return NO
  ix=_index(sm,cfg,op.place)
  if ix.id==NO||ix.id!=subject: return NO
- ty=sm.tys[sm.einfo[ix.base].ty]
- if !(ty.kind in K_ARRAY,K_SLICE)||sm.einfo[subject].ty!=ty.a: return NO
- elem=sm.tys[ty.a]
+ ty=sm.einfo[ix.base].ty
+ element=array_elem(sm,ty);vector=element==NO
+ if vector: element=inline_vector_element(sm,ty)
+ if element>=sm.tys.len||sm.einfo[subject].ty!=element: return NO
+ elem=sm.tys[element]
  if elem.kind!=K_PTR||elem.flag||!(sm.tys[elem.a].kind in K_STRUCT,K_ENUM): return NO
- value=_slot(sm,cfg,current-1,ix.base,ix.at,ty.a)
+ value=if vector: _vector_slot(sm,cfg,current-1,ix) else: _slot(sm,cfg,current-1,ix.base,ix.at,element)
  if value==NO||sm.ctx.exprs[value].kind!=EK_ADDROF: return NO
  target=sm.ctx.exprs[value].a
  if sm.einfo[target].ty!=elem.a: return NO

@@ -252,6 +252,11 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
    keys.push(key)
    _close_selected(cfg,st,op,mask,&keys,0,true,emit,out)
    return
+  if scfg_close_table.pointer_targets(sm,cfg,st,op,subject,&keys):
+   if emit&&st.trust_depth==0&&scfg_captured_close.ambiguous_targets(cfg,st,&keys,0):
+    emit_diag(out,SC_DIAG_AMBIGUOUS_CLOSE,cfg.fn_id,tk,op.span,ScfgSpan{},ScfgSpan{})
+   _close_selected(cfg,st,op,mask,&keys,0,false,emit,out)
+   return
   cidx=NO
   for pi in ps_s..ps_s+ps_n:
    if cfg.projections[pi].kind==SC_PROJ_INDEX:
