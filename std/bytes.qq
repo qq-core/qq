@@ -468,6 +468,11 @@ test "24-bit fields reject short and wrapped offsets":
   for off in [0,1,2,3,4,5,6,0xffff_ffff_ffff_ffff]:
    want=if off<n&&n-off>=3: expected[off] else: 0
    assert(read_u24_be(raw[..n],off)==want)
+ for cap..16:
+  use b=str.buf_with_cap(cap);b.push_byte(17)
+  _core_unsafe.append_fixed_le(&b,513 as u32);_core_unsafe.append_fixed_le(&b,259 as u16)
+  _core_unsafe.append_fixed_le(&b,1<<48)
+  s=b.as_str();assert(s.len==15&&s[0]==17&&read_u32_le(s,1)==513&&read_u16_le(s,5)==259&&read_u64_le(s,7)==1<<48)
  out=str.buf_with_cap(1)
  out.push_byte(0xa5)
  push_u16_be(&out,0xdead_1234);push_u24_be(&out,0xdead_56789a);push_u32_be(&out,0xdead_bcdef012)
