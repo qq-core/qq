@@ -226,6 +226,7 @@ impl Checker<'_> {
         if self.post_return(ctx, span, "optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback") {
             return inner_ty;
         }
+        ctx.note_return();
         let is_test = ctx.fn_id.is_some_and(|fid| self.fns[fid.0 as usize].is_test);
         let ok =
             is_test || ctx.fn_id.is_some_and(|fid| matches!(self.types.get(self.fns[fid.0 as usize].ret), Ty::Opt(_)));

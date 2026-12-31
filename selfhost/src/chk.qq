@@ -35,7 +35,7 @@ struct FnCtx:
  eff, decl_eff, type_eff, loop_d uint
  sole_write bool; catch_tag str
  report, in_fp, old_sil, need_rep, loop_break, in_defer, in_ens, in_trust, has_trust, has_arena_trust, called_extern, in_inf_ret_tail, discard_tail, in_probe, warn_leaks bool
- ret_lid, tail_mode uint // Peer inference and an enclosing handler follow the block result.
+ ret_lid,ens_limit,tail_mode uint // Peer inference and an enclosing handler follow the block result.
  cg_head, eff_head Vec<uint>
  cg_edges Vec<CgEdge>
  eff_edges Vec<EffEdge>
@@ -83,7 +83,7 @@ FnCtx._reset(fid, mi, rv, ss, sn uint, rep bool):
  fn_id = fid; module = mi; recv = rv; sub_s = ss; sub_n = sn; cap_s = 0; cap_n = 0
  scopes.len = 0; depth = 0; withs.len = 0
  track_global_effects=false
- names.clear()
+ names.clear();ens_limit=NO
  next_lid = 0; inf_ret = T_VOID; has_inf = false; inf_ret_af = 0; value_return = false; discard_tail = false; tail_mode = 0
  raised.len = 0; raised_types.len = 0; eff = 0; type_eff = 0; loop_d = 0; report = rep; need_rep = false; ret_lid = NO; empty_return = NO
  in_defer = false; in_ens = false; in_trust = false; has_trust = false; has_arena_trust = false; called_extern = false; in_inf_ret_tail = false; in_probe = false; decl_eff = 0; sole_write = false; catch_tag = ""
@@ -278,10 +278,12 @@ _check_externs(fc *FnCtx, rep bool):
 
 _check_ens(fc *FnCtx,start,n,ret uint) uses alloc mem io:
  if n==0: return
+ fc.push_scope()
  if ret!=T_VOID: fc.ret_lid=fc.define("ret",ret)
  fc.in_ens=true
- for i..n: _=check_cond(fc,fc.sm.ctx.ids[start+i])
+ for i..n: tuple_chk.check_ens_cond(fc,fc.sm.ctx.ids[start+i])
  fc.in_ens=false
+ fc.pop_scope()
 
 // Record breaks while checking the body, including guards and expressions.
 check_loop(fc *FnCtx,inv_s,inv_n,bs,bn uint) bool uses alloc mem io:
@@ -446,6 +448,7 @@ _check_ret(fc *FnCtx, sid, eid uint):
  if fc.fn_id == NO: return
  f = fc.sm.fns[fc.fn_id]
  if eid == NO:
+  tuple_chk.note_return(fc)
   if fc.report && f.ret_inf { if fc.empty_return == NO: fc.empty_return = sid }
   elif fc.report && f.ret != T_VOID && f.ret != T_ERR: suggest.typed(fc.sm, "E116", st.file, st.line, st.col, "missing return value of type", f.ret)
   return
@@ -453,6 +456,7 @@ _check_ret(fc *FnCtx, sid, eid uint):
  exp = if f.ret_inf: NO else: f.ret
  vt = cexpr.check_expr(fc, eid, exp); ex = fc.sm.ctx.exprs[eid]
  closure.return_flow(fc, vt, eid)
+ if f.ens_n!=0: tuple_chk.note_return(fc,eid,vt)
  if exp != NO:
   if vt == T_VOID && exp != vt && return_flow.operand_exits(fc.sm, eid): return
   _=ccall.check_iface_box(fc,eid,vt,exp,ex.file,ex.line,ex.col,fn_result=true)

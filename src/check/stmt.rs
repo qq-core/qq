@@ -100,6 +100,7 @@ impl Checker<'_> {
         if !self.fn_captures.is_empty() && let Some(cs) = self.fn_captures.get(&fid) {
             ctx.captures.clone_from(cs);
         }
+        ctx.scopes.watch_returns = ctx.report && !ens.is_empty();
         for &r in &reqs { self.check_cond(arena, ctx, r, None, None); }
 
         let before = self.diags.items.len();
@@ -440,6 +441,9 @@ impl Checker<'_> {
             Some(v) => {
                 let vt = self.check_expr(arena, ctx, v, (!ret_inferred).then_some(ret));
                 self.closure_return(arena, ctx, vt, &[], Some(v));
+                if ctx.scopes.watch_returns && (vt != self.types.void || !self.return_operand_exits(arena, v)) {
+                    ctx.note_return();
+                }
                 if ret_inferred {
                     if ctx.report && vt == self.types.void && !self.expr_exits(arena, v, false) { ctx.empty_return.get_or_insert(span); }
                     if vt != self.types.error { self.merge_inferred_ret_expr(arena, ctx, vt, Some(v), arena.get_expr(v).1); }
@@ -447,11 +451,7 @@ impl Checker<'_> {
                     self.check_compat_site(arena, ctx, v, (vt, ret), arena.get_expr(v).1, CompatSite::FunctionResult);
                 }
             }
-            None if ret_inferred && ctx.report => { ctx.empty_return.get_or_insert(span); }
-            None if ret != self.types.void && ret != self.types.error && ctx.report => {
-                self.diags.error("E116", span, format!("missing return value of type '{}'", self.types.display(ret)));
-            }
-            None => {}
+            None => self.check_empty_return(ctx, span, ret, ret_inferred),
         }
     }
 

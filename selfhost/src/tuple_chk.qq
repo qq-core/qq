@@ -127,6 +127,23 @@ pkg check_unpack(fc *FnCtx, sid uint, st Stmt) uses alloc mem io:
  sm.sinfo[sid].flag = sm.tids.len > ts
  sm.sinfo[sid].var_id = ls; sm.sinfo[sid].extra = st.b; sm.sinfo[sid].var2_id = nmask
 
+pkg check_ens_cond(fc *FnCtx,id uint) uses alloc mem io:
+ before=fc.sm.ctx.errs
+ _=safety_util.check_cond(fc,id)
+ if !fc.report||fc.sm.ctx.errs!=before||fc.ens_limit==NO: return
+ i=capture.post_index(fc,id)
+ if i!=NO:
+  msg=f"'ens' can run before '{fc.scopes[i].name}' is defined"
+  text=fc.sm.ctx.sp.take(&msg)
+  e=fc.sm.ctx.exprs[id]
+  err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,text)
+
+// Outer declarations after the first successful exit can miss that exit.
+pkg note_return(fc *FnCtx,id uint=NO,ty uint=T_VOID) uses alloc:
+ if fc.ens_limit!=NO||fc.in_defer||fc.in_probe: return
+ if id!=NO&&ty==T_VOID&&return_flow.operand_exits(fc.sm,id): return
+ fc.ens_limit=fc.next_lid
+
 // Successful returns evaluate postconditions. Error exits skip them.
 pkg post_return(fc *FnCtx,at SourceLoc,msg str) bool uses alloc mem io:
  if !fc.in_ens || fc.in_defer: return false
@@ -136,6 +153,7 @@ pkg post_return(fc *FnCtx,at SourceLoc,msg str) bool uses alloc mem io:
 pkg check_opt_try(fc *FnCtx, id uint, at SourceLoc, it uint) uint uses alloc mem io:
  sm = fc.sm
  if post_return(fc,at,"optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback"): return sm.unwrap_opt(it)
+ note_return(fc)
  is_test = fc.fn_id != NO && sm.fns[fc.fn_id].is_test
  if is_test { sm.register_tag("none", at.file, at.line, at.col, fc.report); fc.add_err("none") }
  elif fc.report && !fc.in_defer:

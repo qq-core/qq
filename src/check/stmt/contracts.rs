@@ -1,13 +1,85 @@
 use super::*;
+use crate::ast::visit::Visit;
 use crate::span::Level;
+
+// Resolve postconditions normally. Hiding a late declaration would silently rebind
+// an assignment or a capture to an earlier local of the same name.
+struct PostScope<'a, 't> {
+    arena: &'a Arena,
+    ctx: &'a FnCtx,
+    locals: Vec<&'a str>,
+    checker: &'a Checker<'t>,
+    late: Option<(usize, &'a str)>,
+    in_lambda: bool,
+    moving: bool,
+}
+
+impl<'a> Visit<'a> for PostScope<'a, '_> {
+    fn arena(&self) -> &'a Arena { self.arena }
+    fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
+    fn assign(&mut self, name: &'a str) {
+        if !self.locals.contains(&name) && let Some(i) = self.ctx.late_local(name) {
+            // Bindings have a stable order even when arguments are checked out of order.
+            if self.late.is_none_or(|(best, _)| i < best) { self.late = Some((i, name)); }
+        }
+    }
+    fn unpack(&mut self, name: &'a str) {
+        if self.in_lambda && name != "self" { self.bind(name); } else { self.assign(name); }
+    }
+    fn expr(&mut self, id: ExprId) {
+        match self.arena.get_expr(id).0 {
+            Expr::Ident(n) if self.in_lambda || matches!(self.checker.expr_res.get(&id), Some(ExprRes::Local(_))) => {
+                self.assign(n);
+            }
+            // Generic references name declarations. Inference knows which lambdas
+            // are function pointers before the checker reports their bodies.
+            Expr::GenericRef { .. } if !self.moving => {}
+            Expr::Lambda { .. } if !self.moving && self.checker.is_ty(id, |t| matches!(t, Ty::FnPtr { .. })) => {}
+            e @ Expr::Lambda { move_captures, .. } => {
+                // A move literal copies every lexical capture into its record.
+                let outer = (self.in_lambda, self.moving);
+                self.in_lambda = true;
+                self.moving |= *move_captures;
+                self.children(e);
+                (self.in_lambda, self.moving) = outer;
+            }
+            e => self.children(e),
+        }
+    }
+}
 
 impl Checker<'_> {
     pub(super) fn check_ens(&mut self, arena: &Arena, ctx: &mut FnCtx, ens: &[ExprId], ret: TyId) {
         if ens.is_empty() { return; }
+        ctx.push_scope();
         if ret != self.types.void { ctx.define("ret", ret); }
         ctx.in_ens = true;
-        for &e in ens { self.check_cond(arena, ctx, e, None, None); }
+        for &e in ens {
+            let before = self.diags.items.len();
+            self.check_cond(arena, ctx, e, None, None);
+            if ctx.scopes.post_end.is_none() || self.diags.items[before..].iter().any(|d| d.level == Level::Error) {
+                continue;
+            }
+            let mut scan = PostScope {
+                arena, ctx, checker: self, locals: Vec::new(), late: None, in_lambda: false, moving: false,
+            };
+            scan.expr(e);
+            if let Some((_, name)) = scan.late {
+                self.diags.error("E116", arena.get_expr(e).1, format!("'ens' can run before '{name}' is defined"));
+            }
+        }
         ctx.in_ens = false;
+        ctx.pop_scope();
+    }
+
+    pub(super) fn check_empty_return(&mut self, ctx: &mut FnCtx, span: Span, ret: TyId, inferred: bool) {
+        ctx.note_return();
+        if !ctx.report { return; }
+        if inferred { ctx.empty_return.get_or_insert(span); }
+        else if ret != self.types.void && ret != self.types.error {
+            let ty = self.types.display(ret);
+            self.diags.error("E116", span, format!("missing return value of type '{ty}'"));
+        }
     }
 
     // Successful returns evaluate postconditions. Error exits skip them.

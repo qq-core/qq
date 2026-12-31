@@ -121,6 +121,6 @@ impl Checker<'_> {
         self.check_expr(arena, ctx, binding.init, Some(goal));
         self.expr_ty[binding.decl.0 as usize] = goal;
         self.expr_ty[target.0 as usize] = goal;
-        ctx.define(name, goal);
+        ctx.refine_local(name, goal);
     }
 }

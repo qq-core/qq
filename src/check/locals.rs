@@ -226,6 +226,8 @@ impl Checked {
 pub(super) struct Locals {
     entries: Vec<ScopeBinding>,
     marks: Vec<usize>,
+    pub watch_returns: bool,
+    pub post_end: Option<usize>,
     heads: Vec<usize>,
     prev: Vec<usize>,
 }
@@ -236,6 +238,8 @@ impl Locals {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.marks.clear();
+        self.watch_returns = false;
+        self.post_end = None;
         self.heads.clear();
         self.prev.clear();
     }
@@ -298,12 +302,39 @@ impl FnCtx {
     }
 
     #[inline]
-    pub fn local(&self, name: &str) -> Option<&ScopeBinding> {
+    fn local_index(&self, name: &str) -> Option<usize> {
         let s = &self.scopes;
         if s.heads.is_empty() {
-            return s.entries.iter().rev().find(|(n, ..)| n.as_ref() == name);
+            s.entries.iter().rposition(|(n, ..)| n.as_ref() == name)
+        } else {
+            s.bucket_entries(name).find(|&i| s.entries[i].0.as_ref() == name)
         }
-        s.bucket_entries(name).find_map(|i| (s.entries[i].0.as_ref() == name).then_some(&s.entries[i]))
+    }
+
+    pub fn late_local(&self, name: &str) -> Option<usize> {
+        let s = &self.scopes;
+        let end = s.post_end?;
+        self.local_index(name).filter(|&i| i >= end && i < s.marks[0])
+    }
+
+    #[inline]
+    pub fn local(&self, name: &str) -> Option<&ScopeBinding> {
+        self.local_index(name).map(|i| &self.scopes.entries[i])
+    }
+
+    pub fn refine_local(&mut self, name: &str, ty: TyId) {
+        let i = self.local_index(name).expect("checked zero binding");
+        let entry = &mut self.scopes.entries[i];
+        (entry.1, entry.2) = (ty, BindingKind::Local);
+    }
+
+    // Only outer bindings in scope on the first successful exit reach every postcondition.
+    pub fn note_return(&mut self) {
+        let s = &mut self.scopes;
+        if s.watch_returns && !self.in_defer && !self.in_probe {
+            s.post_end = Some(s.marks.first().copied().unwrap_or(s.entries.len()));
+            s.watch_returns = false;
+        }
     }
 
     #[inline]
@@ -320,7 +351,10 @@ impl FnCtx {
         let start = s.marks.last().copied().unwrap_or(0);
         // Redefinition targets the first match in this block. Lookup sees
         // the newest entry, including parameters appended by the lambda checker.
-        let slot = if s.heads.is_empty() {
+        let slot = if s.post_end.is_some() && s.marks.is_empty() {
+            // Retain the order of shadowing declarations after an early exit.
+            None
+        } else if s.heads.is_empty() {
             s.entries[start..].iter().position(|(n, ..)| n.as_ref() == name).map(|i| i + start)
         } else {
             s.bucket_entries(name).take_while(|&i| i >= start).filter(|&i| s.entries[i].0.as_ref() == name).last()

@@ -28,6 +28,38 @@ propagate() uint!bad(byte) ens (read() catch { gone: true }?): 1
 stop() uint!stop ens (probe() else fail stop): 1
 before() ?uint req (probe()?): 1
 after() ?bool: probe()?
+struct Range: limit uint
+Range.pick(x uint) uint ens ret<=limit && ret<=x && ret<=bound:
+ bound=limit
+ if x<limit: return x
+ limit
+take_if(pass bool) uint!missing ens ret==candidate:
+ pass else missing
+ candidate=1
+ candidate
+choose(stop bool) uint uses panic ens ret==candidate:
+ if stop: return trap()
+ candidate=1
+ candidate
+FLAG=true
+get(f fn() bool) bool: f()
+read_flag(x bool=FLAG) bool: x
+identity<T>(x T) T: x
+scope(first bool) uint ens get(|| FLAG) && read_flag() && (identity<bool>)(true):
+ if first: return 1
+ FLAG bool=false
+ identity bool=false
+ 2
+nested(first bool) uint ens apply(|| get(|| FLAG) && (identity<bool>)(ret>0)):
+ if first: return 1
+ FLAG bool=false
+ identity bool=false
+ 2
+pair() (bool,bool): (true,true)
+local_pair(first bool) uint ens apply(|| {valid,_=pair();valid}):
+ if first: return 1
+ valid=false
+ 2
 """
 
 
@@ -77,9 +109,66 @@ def main():
             code, line, _, message = left[0]
             assert code == "E116" and line == source[:source.index(" ens ")].count("\n") + 1, left
             assert "'ens'" in message and op in message, left
+        # Each successful exit can run ens before the body declaration.
+        source = """pick(first bool) uint ens allowed:
+ if first: return 1
+ allowed=true
+ 2
+take(item ?uint) ?uint ens ready:
+ value=item?
+ ready=true
+ value
+give(pass bool) uint ens valid:
+ pass else return 0
+ valid=true
+ 1
+shadow(first bool, limit uint) uint ens ret<=limit:
+ if first: return limit
+ limit uint=1
+ 0
+apply(f Fn() bool) bool: f()
+captured(first bool) uint ens apply(|| present):
+ if first: return 1
+ present=true
+ 2
+written(first bool) uint ens (if first {done=true;true} else {true}):
+ if first: return 1
+ done=false
+ 2
+rank(first bool) uint ens a && b:
+ if first: return 1
+ a bool=true
+ b bool=true
+ a bool=false
+ 2
+identity<T>(x T) T: x
+nested(first bool) uint ens apply(|| apply(|| (identity<bool>)(ready))):
+ if first: return 1
+ identity bool=false
+ ready=true
+ 2
+copied(first,identity bool) uint ens (move || {(identity<bool>)(true)})():
+ if first: return 1
+ identity bool=false
+ 2
+"""
         for tool in tools:
+            errors = check(tool, source, path)
+            if errors != [
+                ("E116", 1, 27, "'ens' can run before 'allowed' is defined"),
+                ("E116", 5, 28, "'ens' can run before 'ready' is defined"),
+                ("E116", 9, 26, "'ens' can run before 'valid' is defined"),
+                ("E116", 13, 41, "'ens' can run before 'limit' is defined"),
+                ("E116", 18, 31, "'ens' can run before 'present' is defined"),
+                ("E116", 22, 31, "'ens' can run before 'done' is defined"),
+                ("E116", 26, 27, "'ens' can run before 'b' is defined"),
+                ("E116", 33, 29, "'ens' can run before 'ready' is defined"),
+                ("E116", 38, 38, "'ens' can run before 'identity' is defined"),
+            ]:
+                raise AssertionError((tool, errors))
             errors = check(tool, GOOD, path)
-            assert not errors, (tool, errors)
+            if errors:
+                raise AssertionError((tool, errors))
             check_repair(tool, path)
     print("PASS postcondition exits and handled paths in both compilers")
 

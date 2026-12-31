@@ -3,15 +3,16 @@
 import ast.*;import chk.*;import tys.*
 
 struct CapScan:
- ctx *Ctx
  fc *FnCtx
  sh_names Vec<str>
  out *Vec<CapItem>
- moving bool
+ moving,post,inner bool
+ late uint
  watch str
  found bool
 
-_sh_has(cs *CapScan,nm str) bool:
+_sh_has(cs const *CapScan,nm str,assign bool) bool:
+ if nm.len==0||(assign&&nm=="_"): return true
  for name in cs.sh_names: if name==nm: return true
  false
 
@@ -24,9 +25,16 @@ _sh_def(cs *CapScan,nm str,pattern bool=false) uses alloc:
  if cs.watch.len>0 {cs.found=cs.found||nm==cs.watch;return}
  if nm.len > 0&&(!pattern||nm!="_"): cs.sh_names.push(nm)
 
+_post_name(cs const *CapScan,nm str,assign bool) uint:
+ if _sh_has(cs,nm,assign): return cs.late
+ i=cs.fc.lookup(nm)
+ if i<cs.late&&cs.fc.scopes[i].depth==0&&cs.fc.scopes[i].lid>=cs.fc.ens_limit: return i
+ cs.late
+
 _note_id(cs *CapScan,nm str,assign bool=false) uses alloc:
  if cs.watch.len>0 {_sh_def(cs,nm);return}
- if nm.len==0||(assign&&nm=="_")||_sh_has(cs,nm)||_out_has(cs,nm): return
+ if cs.post {cs.late=_post_name(cs,nm,assign);return}
+ if _sh_has(cs,nm,assign)||_out_has(cs,nm): return
  fc=cs.fc
  if nm=="self"&&cs.moving:
   cs.out.push(CapItem{name=nm ty=T_ERR outer_lid=NO outer_cap=NO is_self=true})
@@ -50,30 +58,31 @@ _note_id(cs *CapScan,nm str,assign bool=false) uses alloc:
  elif assign: _sh_def(cs,nm)
 
 _scan_pat(cs *CapScan,pid uint) uses alloc:
- pt=cs.ctx.pats[pid]
+ pt=cs.fc.sm.ctx.pats[pid]
  if pt.kind==PK_VAR:
-  for j..pt.b_n: _sh_def(cs,cs.ctx.strs[pt.b_s+j],true)
+  for j..pt.b_n: _sh_def(cs,cs.fc.sm.ctx.strs[pt.b_s+j],true)
 
 _scan_stmt(cs *CapScan,id uint) uses alloc:
- st=cs.ctx.stmts[id];k=st.kind
+ st=cs.fc.sm.ctx.stmts[id];k=st.kind
  if k==SK_EXPR||k==SK_WITH: _scan_e(cs,st.a)
  elif k in SK_DECL,SK_USE:
   init=if k==SK_DECL: st.b else: st.a
   _scan_e(cs,init)
-  _sh_def(cs,cs.ctx.stmts[id].s)
+  _sh_def(cs,cs.fc.sm.ctx.stmts[id].s)
  elif k==SK_ASSIGN:
   dst=st.a;assign=st.b==AO_SET
   _scan_e(cs,st.c)
-  te=cs.ctx.exprs[dst]
+  te=cs.fc.sm.ctx.exprs[dst]
   if te.kind==EK_IDENT: _note_id(cs,te.s,assign)
   else: _scan_e(cs,dst)
  elif k==SK_UNPACK:
   start=st.a;n=st.b;decl=st.flag
   _scan_e(cs,st.c)
-  // Tuple destinations shadow captures except for the immutable receiver.
+  // An outer postcondition can assign to a local. Nested tuple bindings shadow it.
   for j..n:
-   nm=cs.ctx.strs[start+j]
-   if !decl&&nm=="self": _note_id(cs,"self",true)
+   nm=cs.fc.sm.ctx.strs[start+j]
+   if !decl&&cs.post&&!cs.inner: cs.late=_post_name(cs,nm,true)
+   elif !decl&&nm=="self": _note_id(cs,"self",true)
    else: _sh_def(cs,nm,true)
  elif k==SK_INCDEC: _scan_e(cs,st.a)
  elif k in SK_RETURN,SK_FAIL {if st.a!=NO: _scan_e(cs,st.a)}
@@ -91,21 +100,21 @@ _scan_stmt(cs *CapScan,id uint) uses alloc:
   _scan_e(cs,first)
   if k==SK_FOR_RANGE: _scan_e(cs,second)
   mark=cs.sh_names.len
-  if k==SK_FOR_ITER&&bind: _sh_def(cs,cs.ctx.stmts[id].s2)
-  if k!=SK_WHILE||bind: _sh_def(cs,cs.ctx.stmts[id].s)
+  if k==SK_FOR_ITER&&bind: _sh_def(cs,cs.fc.sm.ctx.stmts[id].s2)
+  if k!=SK_WHILE||bind: _sh_def(cs,cs.fc.sm.ctx.stmts[id].s)
   _scan_e(cs,filter)
-  for q..n_extra: _scan_e(cs,cs.ctx.ids[extra+q])
+  for q..n_extra: _scan_e(cs,cs.fc.sm.ctx.ids[extra+q])
   _scan_stmts(cs,body,n_body,mark)
  elif k==SK_MATCH: _scan_match(cs,st.a,st.b,st.c)
  elif k in SK_TRUST,SK_DEFER: _scan_stmts(cs,st.a,st.b,cs.sh_names.len)
 
 // Restore the lexical scope, including any binders installed by the caller.
 _scan_stmts(cs *CapScan,s,n,base uint) uses alloc:
- for i..n: _scan_stmt(cs,cs.ctx.ids[s+i])
+ for i..n: _scan_stmt(cs,cs.fc.sm.ctx.ids[s+i])
  cs.sh_names.truncate(base)
 
 _scan_if(cs *CapScan,id uint) uses alloc:
- d=cs.ctx.ifs[id]
+ d=cs.fc.sm.ctx.ifs[id]
  then_s=d.th_s
  then_n=d.th_n
  elif_s=d.el_s
@@ -114,22 +123,22 @@ _scan_if(cs *CapScan,id uint) uses alloc:
  else_n=d.eb_n
  _scan_e(cs,d.cond)
  mark=cs.sh_names.len
- if cs.ctx.ifs[id].has_bind: _sh_def(cs,cs.ctx.ifs[id].bind)
+ if cs.fc.sm.ctx.ifs[id].has_bind: _sh_def(cs,cs.fc.sm.ctx.ifs[id].bind)
  _scan_stmts(cs,then_s,then_n,mark)
  for i..elif_n:
   slot=elif_s+i
-  el=cs.ctx.elifs[slot]
+  el=cs.fc.sm.ctx.elifs[slot]
   start=el.b_s
   count=el.b_n
   _scan_e(cs,el.cond)
-  if cs.ctx.elifs[slot].has_bind: _sh_def(cs,cs.ctx.elifs[slot].bind)
+  if cs.fc.sm.ctx.elifs[slot].has_bind: _sh_def(cs,cs.fc.sm.ctx.elifs[slot].bind)
   _scan_stmts(cs,start,count,mark)
  if else_n>0: _scan_stmts(cs,else_s,else_n,mark)
 
 _scan_match(cs *CapScan,scrut,a_s,a_n uint) uses alloc:
  _scan_e(cs,scrut)
  for i..a_n:
-  ar=cs.ctx.arms[a_s+i];mark=cs.sh_names.len
+  ar=cs.fc.sm.ctx.arms[a_s+i];mark=cs.sh_names.len
   // Only the first alternative installs bindings, even on an invalid arm.
   for j..ar.p_n:
    if cs.watch.len>0&&j>0: break
@@ -138,35 +147,60 @@ _scan_match(cs *CapScan,scrut,a_s,a_n uint) uses alloc:
 
 _scan_e(cs *CapScan,id uint) uses alloc:
  if id==NO: return
- ex=cs.ctx.exprs[id];k=ex.kind
+ ex=cs.fc.sm.ctx.exprs[id];k=ex.kind
+ if cs.post&&!cs.moving:
+  sm=cs.fc.sm
+  if k==EK_IDENT&&!cs.inner&&sm.einfo[id].rk!=RK_LOCAL: return
+  // Generic references name declarations. A function pointer has its own scope.
+  if k==EK_GENERIC_REF: return
+  if k==EK_LAMBDA:
+   ty=sm.einfo[id].ty
+   if ty<sm.tys.len&&sm.tys[ty].kind==K_FNPTR: return
  if k==EK_IDENT: _note_id(cs,ex.s)
  elif k==EK_UNARY||k==EK_CAST: _scan_e(cs,ex.b)
  elif k==EK_ADDROF||k==EK_DEREF||k==EK_FIELD||k==EK_TRY||k==EK_GENERIC_REF: _scan_e(cs,ex.a)
  elif k==EK_BINARY {_scan_e(cs,ex.b);_scan_e(cs,ex.c)}
  elif k==EK_INDEX||k==EK_COALESCE {_scan_e(cs,ex.a);_scan_e(cs,ex.b)}
  elif k==EK_SLICE {_scan_e(cs,ex.a);if ex.b!=NO {_scan_e(cs,ex.b)};if ex.c!=NO {_scan_e(cs,ex.c)}}
- elif k==EK_CALL {_scan_e(cs,ex.a);for i..ex.ival: _scan_e(cs,cs.ctx.cargs[ex.d+i].val)}
- elif k==EK_CHAINED||k==EK_ARRAY {for i..ex.b: _scan_e(cs,cs.ctx.ids[ex.a+i])}
- elif k==EK_FSTR {for i..ex.c {pe=cs.ctx.ids[ex.a+i];if pe!=NO: _scan_e(cs,pe)}}
- elif k==EK_IN {_scan_e(cs,ex.a);for i..ex.c: _scan_e(cs,cs.ctx.ids[ex.b+i])}
- elif k==EK_STRUCT {for i..ex.c: _scan_e(cs,cs.ctx.lfields[ex.b+i].val)}
+ elif k==EK_CALL:
+  start=ex.d
+  n=if cs.post: cs.fc.sm.ctx.explicit_args(&ex) else: ex.ival
+  _scan_e(cs,ex.a)
+  for i..n: _scan_e(cs,cs.fc.sm.ctx.cargs[start+i].val)
+ elif k==EK_CHAINED||k==EK_ARRAY {for i..ex.b: _scan_e(cs,cs.fc.sm.ctx.ids[ex.a+i])}
+ elif k==EK_FSTR {for i..ex.c {pe=cs.fc.sm.ctx.ids[ex.a+i];if pe!=NO: _scan_e(cs,pe)}}
+ elif k==EK_IN {_scan_e(cs,ex.a);for i..ex.c: _scan_e(cs,cs.fc.sm.ctx.ids[ex.b+i])}
+ elif k==EK_STRUCT {for i..ex.c: _scan_e(cs,cs.fc.sm.ctx.lfields[ex.b+i].val)}
  elif k==EK_IF: _scan_if(cs,ex.a)
  elif k==EK_MATCH: _scan_match(cs,ex.a,ex.b,ex.c)
  elif k==EK_CATCH:
   _scan_e(cs,ex.a)
   for i..ex.c:
-   ca=cs.ctx.carms[ex.b+i];mk=cs.sh_names.len
+   ca=cs.fc.sm.ctx.carms[ex.b+i];mk=cs.sh_names.len
    if ca.bind.len>0: _sh_def(cs,ca.bind)
    _scan_stmts(cs,ca.b_s,ca.b_n,mk)
  elif k==EK_TRUST: _scan_stmts(cs,ex.a,ex.b,cs.sh_names.len)
  elif k==EK_LAMBDA:
-  mark=cs.sh_names.len;for i..ex.b {_sh_def(cs,cs.ctx.lam_params[ex.a+i].name)}
+  // A move literal copies every lexical capture into its record.
+  outer=cs.inner;moving=cs.moving;cs.inner=true
+  if cs.post: cs.moving=moving||ex.flag
+  mark=cs.sh_names.len;for i..ex.b {_sh_def(cs,cs.fc.sm.ctx.lam_params[ex.a+i].name)}
   _scan_stmts(cs,ex.c,ex.d,mark)
+  cs.inner=outer;cs.moving=moving
+
+// Preserve normal resolution, including assignments and captures of a shadowing local.
+pkg post_index(fc *FnCtx,id uint) uint uses alloc mem:
+ use out=vec.new<CapItem>()
+ cs=CapScan{=fc sh_names=vec.new() out=&out post=true late=NO}
+ _scan_e(&cs,id)
+ i=cs.late
+ drop_val(&cs)
+ i
 
 // Include binders, tuple destinations and the final value without recording captures.
 pkg mentions(fc *FnCtx,s,n uint,watch str,value uint) bool uses alloc mem:
  use out=vec.new<CapItem>()
- cs=CapScan{=ctx=fc.sm.ctx fc sh_names=vec.new() out=&out watch}
+ cs=CapScan{=fc sh_names=vec.new() out=&out watch}
  _scan_stmts(&cs,s,n,0)
  if !cs.found: _scan_e(&cs,value)
  found=cs.found
@@ -175,7 +209,7 @@ pkg mentions(fc *FnCtx,s,n uint,watch str,value uint) bool uses alloc mem:
 
 find_captures(fc *FnCtx,ex Expr) Vec<CapItem> uses alloc mem:
  out=vec.new<CapItem>()
- cs=CapScan{=ctx=fc.sm.ctx fc sh_names=vec.new() out=&out moving=ex.flag}
+ cs=CapScan{=fc sh_names=vec.new() out=&out moving=ex.flag}
  for i..ex.b: _sh_def(&cs,fc.sm.ctx.lam_params[ex.a+i].name)
  _scan_stmts(&cs,ex.c,ex.d,0)
  drop_val(&cs)
