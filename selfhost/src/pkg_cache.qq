@@ -391,21 +391,21 @@ store_dir(sp *Pool,src str,expected_sha str,err *str,replace str="",after str=""
  if (*err).len==0: *err="rename_cache"
  ""
 
-_read_src_rel(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
+_manifest_text(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
  tp=join_raw(sp,pkg_dir,"qq.toml")
  k=fs.path_kind(tp)
  if k==fs.PK_MISSING: return ""
  if k!=fs.PK_FILE:
   *err=join2(sp,"symlink:",tp)
   return ""
- text=pkg_manifest.read_text(sp,tp,err)
- if (*err).len > 0: return ""
- pkg_manifest.project_paths(sp,text,err).src
+ pkg_manifest.read_text(sp,tp,err)
 
 /// Resolves a package dir's `src/` safely (rejecting traversal and symlinks).
-dir_src_dir(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
+dir_src_dir(sp *Pool,pkg_dir str,err *str,manifest ?str=none) str uses io alloc mem:
  if !require_real_dir(sp,pkg_dir,err): return ""
- rel=_read_src_rel(sp,pkg_dir,err)
+ text=manifest??_manifest_text(sp,pkg_dir,err)
+ if (*err).len > 0: return ""
+ rel=pkg_manifest.project_paths(sp,text,err).src
  if (*err).len > 0: return ""
  if rel.len > 0:
   if !is_safe_rel_path(rel):

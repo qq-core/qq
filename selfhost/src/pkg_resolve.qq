@@ -476,9 +476,9 @@ pkg resolve_dep_dir(sp *Pool,root,project,name str,pins const *Vec<LockedPkg>,li
   return none
  pin=&pins[li]
  if !_matches_direct(sp,root,project,pin,deps,err): return none
- dir=selected_dir(sp,root,pins,li,live,err,routes)
+ text="";dir=selected_dir(sp,root,pins,li,live,err,routes,manifest=&text)
  if dir.len==0: return none
- sd=pkg_cache.dir_src_dir(sp,dir,err)
+ sd=pkg_cache.dir_src_dir(sp,dir,err,text)
  if sd.len==0: return none
  // dir_src_dir preserves the selected directory as a prefix, even without a manifest.
  routes[li].dir_len=dir.len
