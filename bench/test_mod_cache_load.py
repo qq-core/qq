@@ -66,8 +66,18 @@ def replay(trial):
     require(same(trial, 128) == shifted, 'lost the shifted module after a graph miss')
     require(stamp(record) == pinned, 'graph recovery changed the saved resolution')
 
-    change(core, peer_core.replace('"ab"', '"cd"'))
-    same(trial, 130)
+    edited = peer_core.replace('"ab"', r'"\x63de"')
+    change(core, edited)
+    expected = same(trial, 130)
+    overlay, = images(trial, 'x64edit')
+    saved, checked = stamp(overlay), trial.records(pin=True)
+    # A comment moves the string in the file without moving its line or column.
+    annotated = edited.replace('a,b uint', 'a,b uint // pair')
+    change(core, annotated)
+    require(same(trial, 130) == expected and trial.records() == checked and stamp(overlay) == saved,
+            'comment rebuilt the edited string')
+    change(core, annotated.replace(r'"\x63de"', r'"\x65de"'))
+    same(trial, 132)
     change(core, peer_core)
     require(same(trial, 128) == shifted, 'late edit changed the shifted baseline')
 

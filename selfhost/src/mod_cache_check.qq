@@ -82,7 +82,7 @@ TokenPair._matches(x,y str,mode _Match) bool:
   if x[t.start..t.start+t.len]!=y[offset..offset+t.len]: return false
  true
 
-// A comment can move the integer within its own file. Rebuild the
+// A comment can move a literal within its own file. Rebuild the
 // single-token edit at its original offset and check the resulting source
 // again. This keeps token boundaries, whitespace flags and trap sites exact.
 _image_source(sp *Pool,x,y,selected str) str uses io alloc mem:
@@ -90,9 +90,9 @@ _image_source(sp *Pool,x,y,selected str) str uses io alloc mem:
  if !pair.scan(x,y): return selected
  if pair._matches(x,y,_Match.Image): return ""
  for i,a in pair.before:
-  if a.kind!=tok.TK_INT: continue
+  if !(a.kind in tok.TK_INT,tok.TK_STR): continue
   b=pair.after[i]
-  if b.kind!=tok.TK_INT||a.len!=b.len: return selected
+  if a.kind!=b.kind: return selected
   p,q=(a.start+a.len,b.start+b.len)
   if p>x.len||q>y.len: return selected
   if x[a.start..p]==y[b.start..q]: continue
