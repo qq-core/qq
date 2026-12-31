@@ -101,7 +101,10 @@ _receiver(r *Recorder,id,value uint) uint uses alloc:
  place=places.address(r,recv)
  if place==0: freeze(r,value) else: place
 
-_memory_builtin(bid uint) bool: bid in BI_LOAD,BI_STORE,BI_MEMZERO,BI_MEMCPY
+// Share the output positions used by the safety and drop analyses.
+_outputs(bid uint) uint: if safety_close.is_mut_bi0(bid): 1 else: io_outputs(bid)
+
+_memory_builtin(bid uint) bool: bid in BI_LOAD,BI_VOLATILE_LOAD,BI_AT_LOAD||_outputs(bid)!=0
 
 pkg Arguments.start(r *Recorder,id uint) uses alloc:
  sm=r.fc.sm;ex=sm.ctx.exprs[id]
@@ -277,12 +280,22 @@ _opaque_call(r *Recorder,id,args,receiver uint) uses alloc:
 _memory_call(r *Recorder,id,bid,args uint) uint uses alloc:
  if args==0: return 0
  dest=origins.part(r,args,0)
- if bid==BI_LOAD: return places.load(r,dest)
+ if bid in BI_LOAD,BI_VOLATILE_LOAD,BI_AT_LOAD: return places.load(r,dest)
  src=origins.part(r,args,1)
- if bid==BI_STORE {places.store(r,dest,src);return 0}
- if bid in BI_MEMZERO,BI_MEMCPY:
+ if bid in BI_STORE,BI_VOLATILE_STORE,BI_AT_STORE {places.store(r,dest,src);return 0}
+ // Atomic updates return the old word. Compare and swap may leave it intact.
+ if bid in BI_AT_XCHG,BI_AT_CAS,BI_AT_ADD,BI_AT_SUB:
+  old=places.load(r,dest)
+  if bid==BI_AT_CAS: src=origins.either(r,old,origins.part(r,args,2))
+  elif bid!=BI_AT_XCHG:
+   op=if bid==BI_AT_ADD: AO_ADD else: AO_SUB
+   src=places.compound_address(r,old,r.fc.sm.call_arg(id,1),T_U64,op)
+  places.store(r,dest,src)
+  return old
+ if bid in BI_MEMZERO,BI_MEMCPY,BI_SYS_RANDOM,BI_READ_FD,BI_PREAD_FD:
   sm=r.fc.sm
-  n=pkg_audit_layout.literal(sm,sm.call_arg(id,if bid==BI_MEMCPY: 2 else: 1))
+  len_arg=if bid in BI_MEMZERO,BI_SYS_RANDOM: 1 else: 2
+  n=pkg_audit_layout.literal(sm,sm.call_arg(id,len_arg))
   if n==0: return 0
   if bid==BI_MEMCPY:
    to=sm.einfo[sm.call_arg(id,0)].ty;fr=sm.einfo[sm.call_arg(id,1)].ty
@@ -290,7 +303,10 @@ _memory_call(r *Recorder,id,bid,args uint) uint uses alloc:
     value=places.load(r,src)
     places.store(r,dest,value)
     return 0
-  places.clobber_backing(r,dest)
+ // A partial write can change any address in the output buffer.
+ outputs=_outputs(bid)
+ for i..origins.size(args):
+  if (outputs&(1<<i))!=0: places.clobber_backing(r,origins.part(r,args,i))
  0
 
 _unknown_outcome(r *Recorder,value uint,failed bool) pkg_audit_frames.Outcome uses alloc:
