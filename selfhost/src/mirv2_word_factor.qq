@@ -5,13 +5,15 @@ pkg power(v uint) uint:
  if (v&(v+1))==0: v+1 else: 0
 
 /// AArch64 can absorb a trailing shift. X16 holds a partial product.
-pkg a64(a *a64_asm.Asm,rd,rn,v uint,acc ?uint=none,sub bool=false) bool uses alloc:
+pkg a64(a *a64_asm.Asm,rd,rn,v uint,acc ?uint=none,sub bool=false,single bool=false) bool uses alloc:
  if v==0:
   if acc==none: a.movz(rd,0,0)
   return acc==none
  t=ctz(v);odd=v>>t;p=power(odd)
  // A fused product must fit one shifted add before the accumulator.
  if p==0||acc!=none&&(p>odd||p>8): return false
+ // One instruction is a shift or a shifted add with no trailing shift.
+ if single&&p!=odd&&(p>odd||t!=0): return false
  s=ctz(p);src=rn
  if p<odd:
   src=if t!=0||acc!=none: 16 else: rd

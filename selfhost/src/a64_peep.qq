@@ -40,18 +40,16 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
  if k==EK_BINARY&&tk==tys.K_INT&&ta==64:
   op=sm.ctx.exprs[eid].a;eb=sm.ctx.exprs[eid].b;ec=sm.ctx.exprs[eid].c
   if op==BO_ADD||op==BO_SUB:
-   imm=small_imm(sm,ec)
-   if imm <=0xfff {lr=pinned_read(g,eb);if lr==0 {a64_expr.emit_val(g,eb,0)};
-    if op==BO_ADD {g.a.add_imm(pr,lr,imm)} else {g.a.sub_imm(pr,lr,imm)};return true}
-   if op==BO_ADD {limm=small_imm(sm,eb);if limm <=0xfff {rr=pinned_read(g,ec);if rr==0 {a64_expr.emit_val(g,ec,0)};
-    g.a.add_imm(pr,rr,limm);return true}}
+   imm=small_imm(sm,ec);value=eb
+   if op==BO_ADD&&imm>0xfff {imm=small_imm(sm,eb);value=ec}
+   if imm<=0xfff {src=a64_opt.lhs_reg(g,value);g.a.alu_imm(a64_scalar.add_sub_code(op,imm<<10),pr,src,0);return true}
    if try_madd_msub(g,op,eb,ec,tt,pr): return true
   enc=a64_scalar.register_enc(op)
   if enc!=0&&sm.einfo[eb].ty==tt&&sm.einfo[ec].ty==tt:
    lr=pinned_read(g,eb);rr=pinned_read(g,ec);is_hc=false
-   // A power of two, optionally plus one, needs just a shift or a shifted add.
-   if op==BO_MUL&&lr==0&&rr!=0 {c=a64_opt.const_u64(sm,eb);if c.ok&&popcnt(c.v>>1) <=1&&try_mul_const(g,pr,rr,c.v,
-    tt): return true}
+   if op==BO_MUL&&lr==0&&rr!=0:
+    c=a64_opt.const_u64(sm,eb)
+    if c.ok&&mirv2_word_factor.a64(&g.a,pr,rr,c.v,single=true): return true
    if rr==0 {c=a64_opt.const_u64(sm,ec);if c.ok {rr=find_hoisted(g,c.v);is_hc=rr!=0}}
    if rr!=0:
     if lr!=0 {g.a.rrr(enc,pr,lr,rr);return true}
@@ -154,14 +152,12 @@ try_spill_assign(g *AGen,st Stmt,tt uint) bool uses alloc mem:
   vr=pinned_read(g,st.c);if vr!=0&&g.sm.einfo[st.c].ty==tt {st_fp_scalar(g,vr,off,tt);return true}
   a64_expr.emit_coerce(g,st.c,tt,0);st_fp_scalar(g,0,off,tt);return true
  if (st.b==AO_ADD||st.b==AO_SUB)&&g.sm.tys[tt].kind==tys.K_INT:
-  imm=small_imm(g.sm,st.c)
-  if imm <=0xfff {ld_fp_scalar(g,0,off,tt);if st.b==AO_ADD {g.a.add_imm(0,0,imm)} else {g.a.sub_imm(0,0,imm)};
-   norm_reg(g,0,tt);st_fp_scalar(g,0,off,tt);return true}
-  qr=pinned_of(g,st.c)
-  if qr!=0&&g.sm.einfo[st.c].ty==tt {ld_fp_scalar(g,0,off,tt);if st.b==AO_ADD {g.a.add(0,0,qr)} else {g.a.sub(0,0,qr)};
-   norm_reg(g,0,tt);st_fp_scalar(g,0,off,tt);return true}
-  a64_expr.emit_val(g,st.c,0);g.a.mov_reg(1,0);ld_fp_scalar(g,0,off,tt)
-  if st.b==AO_ADD {g.a.add(0,0,1)} else {g.a.sub(0,0,1)}
+  imm=small_imm(g.sm,st.c);op=ao_to_bo(st.b)
+  if imm<=0xfff {ld_fp_scalar(g,0,off,tt);g.a.alu_imm(a64_scalar.add_sub_code(op,imm<<10),0,0,0)}
+  else:
+   src=pinned_of(g,st.c)
+   if src==0||g.sm.einfo[st.c].ty!=tt {a64_expr.emit_val(g,st.c,0);src=1;g.a.mov_reg(src,0)}
+   ld_fp_scalar(g,0,off,tt);g.a.rrr(a64_scalar.register_enc(op),0,0,src)
   norm_reg(g,0,tt);st_fp_scalar(g,0,off,tt);return true
  false
 /// Emits fast return of `?T` in `(X0=val, X1=tag)` (non-fallible) or direct `sret` (fallible).
