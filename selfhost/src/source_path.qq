@@ -124,7 +124,9 @@ may_repeat(files const *Vec<str>) bool uses io alloc mem:
 
 // Only after checking the file kind. A symlink must still get its diagnostic.
 duplicate(sp *Pool,seen *map.StrMap,path str) bool uses io alloc mem:
- key=pkg_cache.canon(sp,path)
+ duplicate_key(seen,pkg_cache.canon(sp,path))
+
+pkg duplicate_key(seen *map.StrMap,key str) bool uses alloc mem:
  if key.len==0: return false
  n=seen.len
  seen.set(key,1)

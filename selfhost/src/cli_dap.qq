@@ -15,7 +15,7 @@ _executable(path str) bool:
  st=fs.stat(path) !_: return false
  st.mode&0o170000==0o100000&&st.mode&0o111!=0
 
-_tool(sp *Pool,name str,until uint=0) (str,str):
+_tool(sp *Pool,name str,until uint=0,older ?*str=none) (str,str):
  dirs=str.split_by(os.env_or("PATH",""),':')
  use seen=map.str_new()
  while dirs.next() as dir:
@@ -24,7 +24,8 @@ _tool(sp *Pool,name str,until uint=0) (str,str):
   if !_executable(path): continue
   if until==0: return (path,"")
   if os.now_ns()>=until: break
-  if source_path.duplicate(sp,&seen,path): continue
+  target=pkg_cache.canon(sp,path)
+  if source_path.duplicate_key(&seen,target): continue
   if name=="xcrun":
    // Xcode can provide the adapter outside PATH. Probe the selected
    // executable just like a standalone installation.
@@ -35,19 +36,27 @@ _tool(sp *Pool,name str,until uint=0) (str,str):
    path=sp.dup(found)
   use output=dap_child.probe(path,if name=="xcrun": "lldb-dap" else: name,until)
   backend=_backend(name,output.as_str())
-  if backend.len>0: return (path,backend)
+  if backend.len==0: continue
+  if fallback=older:
+   if str.ends_with(target,"/lldb-dap-18")||str.ends_with(target,"/llvm-18/bin/lldb-dap"):
+    if *fallback=="": *fallback=path
+    continue
+  return (path,backend)
  ("","")
 
 _adapter(sp *Pool,kind str) ?(str,str):
  // Allow a second candidate after one stalled probe.
  until=os.now_ns()+6_000_000_000
- // Some LLDB 18 builds abort on shutdown. Prefer GDB to this fallback.
+ // Some LLDB 18 builds abort on shutdown. Keep a working alias for
+ // the versioned slot so another LLDB or GDB can take precedence.
+ older=""
  for name in [
   "lldb-dap","lldb-dap-22","lldb-dap-21","lldb-dap-20","lldb-dap-19","xcrun","gdb","lldb-dap-18","lldb-vscode",
  ]:
   if name=="xcrun"&&!source_path.on_macos(): continue
   if kind!="auto"&&(name=="gdb")!=(kind=="gdb"): continue
-  path,backend=_tool(sp,name,until)
+  if name=="lldb-dap-18"&&older.len>0: return (older,"lldb")
+  path,backend=_tool(sp,name,until,if kind=="auto"&&name=="lldb-dap": &older else: none)
   if signal.take()!=0: return none
   if path.len>0: return (path,backend)
  ("","")

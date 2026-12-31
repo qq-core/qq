@@ -35,7 +35,7 @@ def unavailable(qq, tools, adapter, label):
     require(response["command"] == "initialize" and label in response["message"], response)
 
 
-def stalled_debugger():
+def stalled_debugger(*, stall=True):
     if "--help" in sys.argv:
         print("--launch-target --comm-file")
         return
@@ -112,7 +112,9 @@ def stalled_debugger():
             sys.stderr.buffer.flush()
             return
         if command == "disconnect":
-            time.sleep(30)
+            if stall:
+                time.sleep(30)
+            return
 
 
 @contextlib.contextmanager
@@ -228,6 +230,48 @@ def probe_limits(qq, tools):
         require(not marker.exists(), f"accepted {mode} probe")
 
 
+def adapter_aliases(opts, tools):
+    root = tools / "versions"
+    legacy = root / "llvm-18/bin/lldb-dap"
+    current = root / "llvm-20/bin/lldb-dap"
+    gdb = root / "gdb"
+    record = root / "selected"
+    for path in (legacy, current, gdb):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"#!{sys.executable} -B\nimport sys\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            "from test_dap_adapters import stalled_debugger\n"
+            "if '--help' not in sys.argv and '--batch' not in sys.argv:\n"
+            f"    Path({str(record)!r}).write_text(str(Path(sys.argv[0]).resolve()))\n"
+            "stalled_debugger(stall=False)\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+
+    def selected(expected, *extra, adapter="auto"):
+        fake = copy.copy(opts)
+        fake.adapter = adapter
+        record.unlink(missing_ok=True)
+        search = os.pathsep.join(map(str, (root, *extra)))
+        with patch.dict(os.environ, PATH=search), session(fake, root):
+            actual = Path(record.read_text())
+            require(actual == expected.resolve(), (actual, expected))
+
+    alias = root / "lldb-dap"
+    alias.symlink_to("lldb-dap-18")
+    version = root / "lldb-dap-18"
+    version.symlink_to(legacy)
+    selected(gdb)
+    selected(legacy, adapter="lldb")
+    selected(current, current.parent)
+    gdb.unlink()
+    version.unlink()
+    alias.unlink()
+    alias.symlink_to(legacy)
+    selected(legacy)
+
+
 def gdb_startup(opts, tools):
     sdk = tools / 'qq SDK ☃ "local"'
     sdk.mkdir()
@@ -283,6 +327,7 @@ def check(opts, tools):
             pass
         if opts.adapter != "auto":
             return
+    adapter_aliases(opts, tools)
     probe_limits(opts.qq, tools)
     lldb = tools / "lldb-dap"
     lldb.write_text("#!/bin/sh\nexec /bin/sleep 30\n", encoding="utf-8")
