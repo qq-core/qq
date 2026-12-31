@@ -116,12 +116,12 @@ struct ScfgPartialClose:
 struct ScfgState:
  reached, saturated bool
  trust_depth, current_op uint
- moved Vec<ScfgEvent>
- closed Vec<ScfgEvent>
+ // Cache the binding walk only during diagnostic emission. Recheck each call and loan.
+ checked_table uint,table_private bool
+ moved,closed Vec<ScfgEvent>
  // Replacement skips cleanup only when every incoming path lacks an owner.
  vacant Vec<uint>
- uninit_tracked Vec<uint>
- uninit_init Vec<uint>
+ uninit_tracked,uninit_init Vec<uint>
  deps Vec<ScfgDep>
  inval_spans Vec<ScfgEvent>
  splits Vec<ScfgSplit>

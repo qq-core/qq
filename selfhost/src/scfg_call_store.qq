@@ -388,24 +388,52 @@ pkg store_install(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>
 
 import fstr
 
-// A local table can borrow the caller's text without sharing its buckets.
-// Check later uses too, since they can expose the table after the store.
-pkg StoreContent.local_key_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,edge ScfgStoreEdge,
+pkg StoreContent.local_key_storage(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,edge ScfgStoreEdge,
  expr uint) bool:
- table=root_key(cfg,op.place)
- if edge.dst_slot!=0||edge.src_slot!=1||edge.src_path!=0||edge.borrow_src||edge.arena_src||st.saturated: return false
- if key_root_kind(table)!=SC_ROOT_LOCAL||st.is_addressed(table)||cfg.places[op.place].projection_n!=0: return false
- if expr>=sm.einfo.len||sm.einfo[expr].rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,sm.einfo[expr].r1)!=table: return false
+ if edge.dst_slot!=0||edge.src_slot!=1||edge.src_path!=0||edge.borrow_src||edge.arena_src||deps.len==0: return false
  if edge.fid>=sm.fns.len||resolved_callee_fid(sm,op.origin_expr)!=edge.fid: return false
- method=sm.fns[edge.fid]
- if method.par_n==0||sm.fparams[method.par_s].ty!=T_STR: return false
- ty=sm.einfo[expr].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
- sid=sm.tys[ty].a;record=sm.structs[sid]
- if record.name!="StrMap"||!safety_util.is_map_mod(sm.ctx,record.module)||deps.len==0: return false
+ table=root_key(cfg,op.place)
  for d in deps:
   if d.gen!=0||d.storage_place!=0||d.kind>1||(d.flags & (4|SC_FLAG_CARRIED))!=0: return false
   if d.target==table||d.target!=key_root_only(d.target)||!(key_root_kind(d.target) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return false
+ local_key_table(sm,cfg,st,op,expr)
+
+import scfg_alias_proof
+
+// A private table can retain multiple slices of the same local bytes.
+// Keep the ordinary alias check for indirect, projected and merged sources.
+pkg local_key_slices(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,expr,key uint) bool:
+ if !local_key_table(sm,cfg,st,op,expr): return false
+ target=NO
+ for d in st.deps:
+  if d.place!=key: continue
+  if !scfg_alias_proof.plain_slice(d)||key_root_kind(d.target)!=SC_ROOT_LOCAL: return false
+  if d.target!=key_root_only(d.target)||target!=NO: return false
+  target=d.target
+ target!=NO&&!st.is_addressed(target)
+
+// Retained keys can share a source without pointing into the table's buckets.
+// Check all uses of a fresh binding, including aliases created after the store.
+pkg local_key_table(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,expr uint) bool:
+ if expr>=sm.einfo.len||sm.einfo[expr].rk!=RK_LOCAL: return false
+ ty=sm.einfo[expr].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.tys[ty].a;record=sm.structs[sid]
+ if record.name!="StrMap"||!safety_util.is_map_mod(sm.ctx,record.module): return false
+ table=root_key(cfg,op.place)
+ if st.saturated||key_root_kind(table)!=SC_ROOT_LOCAL||st.is_addressed(table)||cfg.places[op.place].projection_n!=0: return false
+ if local_root_key(sm,cfg.fn_id,sm.einfo[expr].r1)!=table: return false
+ callee=resolved_callee_fid(sm,op.origin_expr)
+ if callee>=sm.fns.len: return false
+ method=sm.fns[callee]
+ if method.par_n==0||sm.fparams[method.par_s].ty!=T_STR: return false
+ if st.checked_table!=table:
+  st.table_private=_private_table(sm,cfg,table,ty,sid)
+  st.checked_table=table
+ st.table_private
+
+_private_table(sm *Sema,cfg const *Scfg,table,ty,sid uint) bool:
+ record=sm.structs[sid]
  bound=false
  for i,r in cfg.ops:
   if root_key(cfg,r.dst)==table:

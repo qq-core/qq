@@ -110,26 +110,77 @@ probe(m *map.StrMap) uses alloc:
  record(m, b.as_str())
 """, (("E122", 8, 2),)
 
+    yield "map_key_parameter_slice", """import std/map
+probe(bytes []byte) uint uses alloc:
+ use seen=map.str_new()
+ for i..bytes.len: seen.set(bytes[i..i+1] as str,1)
+ seen.len
+""", (("E130", 4, 20),)
+
+    yield "map_key_from_record", """import std/map
+import std/vec
+struct Item: name str
+probe(items const *Vec<Item>) uint uses alloc:
+ use seen=map.str_new()
+ for i..items.len: seen.set(items[i].name,1)
+ seen.len
+""", (("E130", 6, 20),)
+
+
+def map_key_cases():
+    slices = """import std/map
+probe() uint uses alloc:
+ bytes byte[2]=[65,66]
+ use seen=map.str_new()
+ for i..bytes.len: seen.set(bytes[i..i+1] as str,1)
+"""
+    lookup = ' seen.get("A") ?? 0\n'
+    yield "map_key_slices", slices + lookup, ()
+    yield "map_key_later_alias", """import std/map
+probe() uint uses alloc:
+ bytes byte[2]=[65,66]
+ use seen=map.str_new()
+ use other=map.str_new()
+ for i..bytes.len:
+  key=bytes[i..i+1] as str
+  seen.set(key,1)
+  other.inc(key,1)
+  seen.set(key,2)
+ p=&other
+ seen.len+p.len
+""", (("E130", 9, 3),)
+    # Updating an equal key changes its value and keeps the first key's bytes.
+    yield "map_key_update", slices + """ copy byte[1]=[65]
+ seen.inc(copy[..] as str,1)
+ bytes[0]=67
+""" + lookup, (("E130", 9, 2),)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     binaries, mode = parse_compilers(parser)
-    passed = total = 0
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_retained_input_", dir=ROOT / "target") as folder:
-        for name, source, expected in cases():
-            total += 1
-            path = Path(folder) / f"{name}.qq"
-            path.write_text(source, encoding="utf-8")
-            reports = [check(binary, path) for binary in binaries]
-            want = Counter(expected)
-            drift = len(reports) == 2 and reports[0] != reports[1]
-            if drift or any(local != want or outside for local, outside, _ in reports):
-                print("FAIL", name, *(result[:2] for result in reports), "expected", expected)
-                continue
-            passed += 1
+        shared = exercise(folder, binaries, cases(), mode)
+        keys = exercise(folder, binaries[-1:], map_key_cases(), "Selfhost map key")
+    return int(not (shared and keys))
+
+
+def exercise(folder, binaries, fixtures, mode):
+    passed = total = 0
+    for name, source, expected in fixtures:
+        total += 1
+        path = Path(folder) / f"{name}.qq"
+        path.write_text(source, encoding="utf-8")
+        reports = [check(binary, path) for binary in binaries]
+        want = Counter(expected)
+        drift = len(reports) == 2 and reports[0] != reports[1]
+        if drift or any(local != want or outside for local, outside, _ in reports):
+            print("FAIL", name, *(result[:2] for result in reports), "expected", expected)
+            continue
+        passed += 1
     print(f"Retained string inputs passed {passed}/{total} {mode} cases")
-    return int(passed != total)
+    return passed == total
 
 
 if __name__ == "__main__":
