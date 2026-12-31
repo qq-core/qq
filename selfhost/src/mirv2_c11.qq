@@ -15,7 +15,10 @@ pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files ui
  layouts ?const *Storage=none,fallible_type ?uint=none) bool uses alloc mem:
  if g.debug&&!_debug_frame(g,fid): return false
  if !_return_abi(m,fallible_type): return false
- if verify.check_body(m,table,fid,layouts)!=none||!_abi(g.sm,table,fid): return false
+ if verify.check_body(m,table,fid,layouts)!=none: return false
+ if !_abi(g.sm,table,fid):
+  local_types=layouts else: return false
+  if !mirv2_c11_owner.compatible(g,local_types,table,fid): return false
  _emit_verified(g,m,table,files,layouts,fallible_type,fid)
 
 pkg emit_startup(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint) bool uses alloc mem:
@@ -28,7 +31,7 @@ _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files 
  use empty=Storage{}
  local_types=if available=layouts: available else: &empty
  use required=Vec<bool>{}
- if !mirv2_c11_place.select(&required,m,local_types): return false
+ if !mirv2_c11_place.select(&required,m,local_types,g,table): return false
  if g.debug:
   fid=frame else: return false
   // A later callee can trap even when this body has no local checks.
@@ -62,6 +65,8 @@ _debug_frame(g const *CGen,fid uint) bool:
 
 _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
  if fid>=table.entries.len: return false
+ // A method binds its receiver as self, never as a numbered scalar.
+ if _function(sm,fid)&&sm.fns[fid].recv<sm.structs.len: return false
  sig=table.entries[fid]
  if sig.result!=types.VOID&&scalar(sig.result).len==0: return false
  for i in sig.params.first..sig.params.first+sig.params.count:
@@ -118,7 +123,7 @@ _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
   ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
   ir.GLOBAL_LOAD,ir.GLOBAL_STORE:
    (sm as uint)!=0&&v.x<sm.globals.len&&mirv2_bridge_expr.scalar(sm.globals[v.x].ty)==table.global_type(v.x)
-  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: true
+  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE,ir.OWNER_INIT,ir.OWNER_MOVE,ir.OWNER_DROP: true
   ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
@@ -170,6 +175,7 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
   ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
   ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: mirv2_c11_place.value(g,m,v,id)
   ir.PLACE_ROOT,ir.PLACE_ARG,ir.VIEW_ARG: {}
+  ir.OWNER_INIT,ir.OWNER_MOVE,ir.OWNER_DROP: mirv2_c11_owner.emit(g,m,v,layouts)
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')

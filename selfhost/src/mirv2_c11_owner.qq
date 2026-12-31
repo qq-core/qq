@@ -1,0 +1,60 @@
+/// Use the source record and cleanup signature for verified local owners.
+import cgen.*
+import mir2/ir
+import mir2/types: VOID
+import mir2/storage: Storage
+import mir2/signatures: Signatures,SHARED
+import mirv2_bridge_static_close: receiver,mode
+import mirv2_c11_ops: name
+
+// The verifier matched the cleanup ID and layout in the signature table.
+// Also match the C header and the source fields before emitting any storage.
+pkg compatible(g *CGen,layouts const *Storage,table const *Signatures,fid uint) bool uses alloc mem:
+ if (g.sm as uint)==0||(g.sm.ctx as uint)==0: return false
+ sig=mirv2_bridge_calls.entry(table,fid) else: return false
+ i=sig.params.first
+ if sig.result!=VOID||sig.fallible||sig.params.count!=1: return false
+ if table.param_modes[i]!=mode(g.const_self[..],fid): return false
+ tag=table.param_types[i]
+ if layouts.cleanup(tag)!=fid||receiver(g.sm,fid)==none: return false
+ info=layouts.lookup(tag) else: return false
+ src=g.sm.structs[g.sm.fns[fid].recv]
+ if info.fields.count!=src.f_n: return false
+ for j..src.f_n:
+  ty=g.sm.sfields[src.f_s+j].ty
+  if layouts.field(tag,j)!=(mirv2_bridge_expr.scalar(ty) as uint): return false
+ true
+
+pkg readonly(g const *CGen,fid uint) bool: mode(g.const_self[..],fid)==SHARED
+
+pkg field(g *CGen,fid,j uint) uses alloc mem:
+ src=g.sm.structs[g.sm.fns[fid].recv]
+ w(g,"qqm_")
+ bf_w_sfield(&g.out,g.sm,src.f_s+j)
+
+pkg emit(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc mem:
+ if v.op==ir.OWNER_DROP:
+  w(g,"qqf_")
+  wu(g,v.y)
+  w(g,"(&")
+  mirv2_c11_place.write(g,m,v.x)
+  w(g,");\n")
+  return
+ mirv2_c11_place.write(g,m,v.x)
+ wb(g,'=')
+ if v.op==ir.OWNER_MOVE: mirv2_c11_place.write(g,m,v.y)
+ else:
+  tag=m.places[m.code[v.x].x].ty
+  fid=layouts.cleanup(tag) else: return
+  row=m.initializers[v.y]
+  w(g,"(qqmt_")
+  wu(g,tag)
+  w(g,"){")
+  for i..row.count:
+   if i!=0: wb(g,',')
+   wb(g,'.')
+   field(g,fid,i)
+   wb(g,'=')
+   name(g,m.args[row.first+i])
+  wb(g,'}')
+ w(g,";\n")

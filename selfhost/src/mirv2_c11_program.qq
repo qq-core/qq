@@ -2,21 +2,26 @@
 import cgen.*
 import mir2/ir
 import mir2/signatures: Signatures
-import mir2/storage: Storage
+import mir2/storage: Storage,AGGREGATE_BASE
 
 pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  if g.trace||g.debug||g.unchecked||g.need_capture||g.need_run_stderr: return false
- use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..],r.glob_live[..])
+ use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..],r.glob_live[..],owners=true)
+ use shared=Storage{}
+ mirv2_bridge_static_close.declare(g.sm,r.fn_live[..],g.const_self[..],&table,&shared)
+ // Explicit use can require a cleanup even without an automatic drop.
+ owners=shared.lookup(AGGREGATE_BASE)!=none
  count=0
  for fid,live in r.fn_live:
   if !live: continue
   cgen_signature.header(g,fid)
   if !g.sm.freestanding: cgen_win_child.emit_guard(g,fid)
   use body=ir.Mir{}
-  use layouts=Storage{}
-  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,&layouts): return false
+  use local=Storage{}
+  layouts=if owners: &shared else: &local
+  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,layouts): return false
   wrap=if body.fallible: g.sm.fns[fid].ret else: none
-  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,&layouts,fallible_type=wrap): return false
+  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,layouts,fallible_type=wrap): return false
   w(g,"}\n")
   count++
  g.layout.startup=g.out.len

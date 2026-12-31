@@ -1,13 +1,15 @@
 /// Emit local C11 storage for verified records, fixed arrays and scalar optionals.
 import cgen.*
 import mir2/ir
-import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL
+import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER
+import mir2/signatures: Signatures
 import mirv2_c11_ops: scalar,name
 import std/vec
 
 // Nominal storage types only reference earlier entries. Walk the used closure
 // backwards to validate it, then forwards to declare dependencies first.
-pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage) bool uses alloc:
+pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
+ g *CGen,table const *Signatures) bool uses alloc mem:
  for ty in m.slots:
   if !_mark(required,layouts,ty): return false
  // A constructor can branch directly without ever occupying a slot.
@@ -21,6 +23,8 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage) bool uses
   ty=AGGREGATE_BASE+i
   info=layouts.lookup(ty) else: return false
   match info.kind:
+   OWNER:
+    if !mirv2_c11_owner.compatible(g,layouts,table,info.element): return false
    OPTIONAL:
     if scalar(info.element).len==0: return false
    ARRAY:
@@ -70,6 +74,14 @@ pkg declare(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool
   if !required[i]: continue
   ty=AGGREGATE_BASE+i
   info=layouts.lookup(ty) else: continue
+  if info.kind==OWNER:
+   w(g,"typedef ")
+   source=g.sm.recv_ty(g.sm.fns[info.element].recv)
+   cgen_cty.write(g,source)
+   wb(g,' ')
+   _type(g,ty)
+   w(g,";\n")
+   continue
   w(g,"typedef struct{")
   if info.kind==OPTIONAL:
    w(g,"bool ok;")
@@ -128,14 +140,22 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
    length=info.length
   g.need_idx=true
   cgen_trap.site(g,v.loc.file,v.loc.line)
+ owner ?uint=none
+ if v.op==ir.PLACE_FIELD:
+  owner=layouts.cleanup(m.places[m.code[source].x].ty)
+  if cleanup=owner:
+   if p.formal&&mirv2_c11_owner.readonly(g,cleanup): w(g,"const ")
  _type(g,p.ty)
  w(g," *")
  _pointer(g,id)
  w(g,"=&")
  if v.op==ir.PLACE_FIELD:
-  write(g,m,source)
-  wb(g,'.')
-  _field(g,p.item)
+  if p.formal&&owner!=none: w(g,"qqv_self->")
+  else:
+   write(g,m,source)
+   wb(g,'.')
+  if cleanup=owner: mirv2_c11_owner.field(g,cleanup,p.item)
+  else: _field(g,p.item)
  else:
   _data(g,m,source)
   wb(g,'[')
