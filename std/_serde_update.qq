@@ -9,12 +9,12 @@ pkg has_record<T>(v const *T) bool:
  false
 
 // A record without a destructor can still contain move-only fields.
-// Limit staging to small records with scalar fields.
+// Keep short field copies inline. Copy a wide record once after checking every field.
 pkg copy_fields<T>(staged *T,old const *T) bool:
- if T.field_count>8||T.size>64: return false
  for f in T.fields:
-  if f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum: *f.ptr(staged)=*f.ptr(old)
-  else: return false
+  if !(f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum): return false
+  if T.field_count<=8&&T.size<=64: *f.ptr(staged)=*f.ptr(old)
+ if T.field_count>8||T.size>64: *staged=*old
  true
 
 // Build a small value before parsing so a late error leaves the caller untouched.

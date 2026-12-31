@@ -73,3 +73,14 @@ test "exact JSON tracks keys on both sides of the 64 field boundary":
  doc.truncate(end)
  doc.push(",\"f64\":2}")
  _bad_shape<Wide>(doc.as_str())
+
+test "wide JSON updates preserve omitted fields and publish only after the final byte":
+ row=Wide{f00=2 f01=9 f63=1 f64=3}
+ serde.from_json_into("{\"f64\":5,\"f00\":0,\"f6\\u0034\":7}",&row)?
+ assert(row.f00==0&&row.f01==9&&row.f63==1&&row.f64==7)
+ rejected=0
+ serde.from_json_into("{\"f63\":3,\"f64\":256}",&row) !overflow {rejected++} !_ {assert(false)}
+ serde.from_json_into(" { \t } 0",&row) !trailing {rejected++} !_ {assert(false)}
+ serde.from_json_into("{\"f00\":4}[]",&row) !trailing {rejected++} !_ {assert(false)}
+ _=serde.from_json_exact<Wide>(" {} 1") !missing {rejected++} !_ {assert(false)}
+ assert(rejected==4&&row.f00==0&&row.f01==9&&row.f63==1&&row.f64==7)

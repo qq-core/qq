@@ -315,7 +315,12 @@ pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
   staged T
   if !T.has_close:
    replay=false
-   if T.kind=="struct": replay=!update.copy_fields(&staged,dst)
+   if T.kind=="struct":
+    pos=0;expect_json_char(src,&pos,'{')?;pos++
+    if (peek_json(src,&pos) else badjson)=='}':
+     pos++;if peek_json(src,&pos)!=none: fail trailing
+     return
+    replay=!update.copy_fields(&staged,dst)
    elif T.kind in "tuple","array":
     replay=if T.kind=="array"&&T.size>0: update.has_record(&(*dst)[0]) else: update.has_record(dst)
     if T.size<=64&&replay:
