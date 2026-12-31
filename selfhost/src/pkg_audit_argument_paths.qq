@@ -1,0 +1,151 @@
+/// Keep a conditional call's value and destination together until the store.
+/// The ordinary walk records effects. This pass only refines Boolean bindings.
+import ast.*
+import tys.*
+import pkg_audit_flow: Walk
+import pkg_audit_optional as opt
+
+pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses alloc:
+ r=w.sites else return none
+ ctx const *Ctx=w.sm.ctx
+ call=&ctx.exprs[id]
+ if call.ival>2||w.sm.einfo[call.a].rk!=RK_FN: return none
+ for i..call.ival:
+  arg=&ctx.cargs[call.d+i]
+  if !arg.is_def&&ctx.exprs[arg.val].kind==EK_IF:
+   store=pkg_audit_bool.summarize(r.fc.sm,id) else return none
+   if store.unchanged(): return none
+   before.extend_slice(r.bindings[..])
+   return store
+ none
+
+// Give each unknown read a bit. A second read of the same local sees the
+// chosen value until an assignment changes it. Stop at eight paths.
+struct _Path: row,limit,left uint
+
+_Path._choose() ?bool:
+ if limit==8: return none
+ value=(row&limit)!=0
+ limit*=2
+ value
+
+_Path._read(w *Walk,id uint) ?bool uses alloc:
+ sm=w.sm
+ invert=false
+ while left>0&&sm.einfo[id].ty==T_BOOL:
+  left--
+  e=&sm.ctx.exprs[id]
+  if e.kind==EK_BOOL: return e.flag!=invert
+  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: return (sm.einfo[id].r1!=0)!=invert
+  if e.kind==EK_UNARY&&e.a==UO_NOT:
+   id=e.b
+   invert=!invert
+   continue
+  lid=opt.boolean_local(w,id)
+  if lid==NO: return none
+  if known=opt.known(w,lid): return known!=invert
+  bit=_choose() else return none
+  opt.assume(w,lid,bit)
+  return bit!=invert
+ none
+
+// Accept only direct local assignments followed by an expression.
+// A call, cleanup, new binding or indirect write needs the ordinary join.
+_Path._arm(w *Walk,id uint) ?uint uses alloc:
+ if w.sm.ctx.exprs[id].kind!=EK_IF: return id
+ choice=w.sm.ctx.exprs[id].a
+ while left>0:
+  cond=&w.sm.ctx.ifs[choice]
+  if cond.has_bind||cond.el_n!=0: return none
+  take=_read(w,cond.cond) else return none
+  f=&w.sm.ctx.ifs[choice]
+  start=if take: f.th_s else: f.eb_s
+  count=if take: f.th_n else: f.eb_n
+  if count==0||count>left: return none
+  left-=count
+  for i..count-1:
+   sid=w.sm.ctx.ids[start+i]
+   st=&w.sm.ctx.stmts[sid]
+   if st.kind!=SK_ASSIGN||st.b!=AO_SET||w.sm.sinfo[sid].is_new: return none
+   if w.sm.ctx.exprs[st.a].kind!=EK_IDENT||w.sm.einfo[st.a].rk!=RK_LOCAL: return none
+   info=w.sm.einfo[st.a]
+   if info.ty==T_BOOL:
+    value=_read(w,st.c) else return none
+    opt.assume(w,info.r1,value)
+   elif w.sm.is_ptr(info.ty)&&opt.addressed(w.sm,st.c)!=0: opt.bind(w,sid,opt.Presence{})
+   else: return none
+  end=&w.sm.ctx.stmts[w.sm.ctx.ids[start+count-1]]
+  // A final if in a block is a statement. Parentheses make it an expression.
+  if end.kind==SK_IF: choice=end.a
+  elif end.kind==SK_EXPR:
+   id=end.a
+   if w.sm.ctx.exprs[id].kind!=EK_IF: return id
+   choice=w.sm.ctx.exprs[id].a
+  else: return none
+ none
+
+_Path._call(w *Walk,id uint,store pkg_audit_bool.Store) bool uses alloc:
+ call=&w.sm.ctx.exprs[id]
+ start=call.d
+ count=w.sm.ctx.explicit_args(call)
+ write=opt.Write{}
+ for i..count:
+  arg=_arm(w,w.sm.ctx.cargs[start+i].val) else return false
+  if w.sm.einfo[arg].ty==T_BOOL:
+   value=_read(w,arg) else return false
+   write.input=value
+  else:
+   write.capture(w,arg,none,i==1)
+   if write.target==0||write.other!=0: return false
+ if write.target==0: return false
+ write.update(w,store)
+ true
+
+// The ordinary walk may have joined two arguments using a later condition.
+// Preserve its partition when it relates locals or distinguishes two addresses.
+_partition(w *Walk) opt.Binding:
+ pivot=opt.Binding{lid=NO}
+ r=w.sites else return pivot
+ for b in r.bindings:
+  if b.arm==none&&b.other==0: continue
+  if b.other!=0||pivot.lid!=NO: return b
+  pivot=b
+ opt.Binding{lid=NO}
+
+pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding) uses alloc:
+ use work=vec.new<opt.Binding>()
+ use result=vec.new<opt.Binding>()
+ use other=vec.new<opt.Binding>()
+ pivot=_partition(w)
+ seen=0
+ row=0
+ count=1
+ while row<count:
+  opt.restore(&work,before)
+  r=w.sites else return
+  copy=*r
+  copy.bindings=&work
+  branch=*w
+  branch.sites=&copy
+  path=_Path{row 1 24}
+  for j..work.len:
+   if work[j].arm!=none||work[j].other!=0:
+    first=path._choose() else return
+    opt.split(&branch,first)
+    break
+  if !path._call(&branch,id,store): return
+  first=(row&1)==0
+  if pivot.lid!=NO:
+   side=pivot.partition(&branch) else return
+   first=side
+  bit=if first: 1 else: 2
+  group=if first: &result else: &other
+  if (seen&bit)==0: group.extend_slice(work[..])
+  else: opt.intersect(group,work[..])
+  seen|=bit
+  if path.limit>count: count=path.limit
+  row++
+ if seen==3: opt.intersect(&result,other[..])
+ r=w.sites else return
+ if seen==2: opt.restore(r.bindings,other[..])
+ else: opt.restore(r.bindings,result[..])

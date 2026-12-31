@@ -275,11 +275,10 @@ pkg condition(w *Walk,id,d uint,want bool,other *Join) Arms uses alloc mem io:
      choice=Choice{=want =other}
      value=pkg_audit_flow.walk_if(w,ex.a,d+1,&choice)
      return Arms{taken=!value.exits other=choice.saved}
-    lid=pkg_audit_optional.boolean_local(w,id)
-    if lid!=NO:
+    if result=pkg_audit_optional.read(w,id):
      value=w.walk_expr(id,d)
      if value.exits||value.truth!=none: return _at(w,!value.exits,value.truth,want,other)
-     pkg_audit_optional.choose(w,lid,want,other)
+     result.choose(w,want,other)
      return Arms{true true}
     if ex.kind==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): return _logic(w,ex,d,want,other)
     if ex.kind==EK_UNARY&&ex.a==UO_NOT: return condition(w,ex.b,d+1,!want,other)

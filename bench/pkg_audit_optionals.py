@@ -1,6 +1,43 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
 OPTIONAL_ROUTES = [
+    ("x=*p!=0\n y=true\n z=false\n q=&y\n if x: q=&z\n"
+     " if *q&&x: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=true\n z=false\n out=false\n q=&y\n if x: q=&z\n"
+     " write_flag(value=(if flag {q=&y; true} else {q=&z; false}),out=&out)\n"
+     " if out==*q: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=*p!=0\n y=false\n z=false\n q=&y\n if x: q=&z\n"
+     " if *q: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n if x: y=true\n"
+     " write_flag(&z,(if flag {y=true; true} else {y=false; false}))\n"
+     " if flag==y: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n if x: y=true\n"
+     " write_flag(value=(if flag {y=false; true} else {y=true; false}),out=&z)\n"
+     " if z==y: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n q=&y\n if x: q=&z\n"
+     " write_flag(value=x,out=(if flag {x=true; if x: q else: &y} else: &z))\n"
+     " if y: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n"
+     " write_flag(value=(if flag {x=false; true} else: false),out=(if x: &y else: &z))\n"
+     " if y: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n q=&y\n if x: q=&z\n"
+     " write_flag((if flag: q else: &z),(if x {q=&y; false} else: flag))\n"
+     " if z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=false\n z=false\n u=false\n v=false\n q=&y\n r=&u\n if x { q=&z; r=&v }\n"
+     " write_flag((if !true: q else: r),true)\n if y: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=true\n z=false\n write_flag(value=x,out=(if x: &y else: &z))\n"
+     " if y: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=*p!=0\n y=false\n write_flag((if x: &x else: &y),false)\n"
+     " if x: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n u=false\n v=false\n q=&y\n r=&u\n if x { q=&z; r=&v }\n"
+     " write_flag((if flag: q else: r),true)\n if v: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=false\n keep=false\n"
+     " write_flag((if flag: &y else: &z),(if x: true else: false))\n"
+     " if keep: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=true\n q=&y\n if x: q=&z\n"
+     " write_flag(value=x,out=(if flag: q else: &y))\n if z: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=*p!=0\n flag=*p==2\n y=false\n z=true\n q=&y\n if x: q=&z\n"
+     " write_flag((if flag: q else: &y),x)\n if y: return a.make().read(p)\n b.make().read(p)", "ab"),
     ("x=*p!=0\n y=false\n if x: y=true\n finish(&y,x)\n if y: return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=*p!=0\n y=false\n q=&x\n if x: q=&y\n write_flag(out=q,value=!*q)\n if x: return a.make().read(p)\n b.make().read(p)", "a"),
     ("x=*p!=0\n y=false\n if x: y=true\n set_if(&y,x)\n if x==y: return a.make().read(p)\n b.make().read(p)", "a"),
