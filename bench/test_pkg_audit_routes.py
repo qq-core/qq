@@ -220,6 +220,19 @@ read(p *uint) ?uint uses mem:
     from pkg_audit_optionals import OPTIONAL_ROUTES
     receiver_cases(p, header, OPTIONAL_ROUTES)
 
+    # A caller and its callee can both use local zero. Contracts run before the function body.
+    helper = p.base / "outer/bridge/leaf/helper.qq"
+    helper.write_text("""checkflag(f bool) uint req f||(trust { true }): 17
+read() uint:
+ x=true
+ if x: return checkflag(false)
+ 0
+""")
+    (p.src / "main.qq").write_text(_RECEIVER_IMPORTS + "main() uint: a.read()+b.read()+c.read()\n")
+    p.run("check")
+    check_rows(p, [(pkg, "trust", path, 1, "helper.checkflag") for pkg, path in (
+        ("bridge", "leaf/helper.qq"), ("leaf", "helper.qq"), ("outer", "bridge/leaf/helper.qq"))], "contract")
+
 
 def diamond(p):
     program = packages(p, False)

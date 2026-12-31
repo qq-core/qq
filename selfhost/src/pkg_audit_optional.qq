@@ -9,7 +9,7 @@ _value(w *Walk,id,d uint) Paths uses alloc mem io:
 
 // Each wrap adds a present layer. The next layer is absent for a known
 // none and unknown for a parameter or a call result.
-pkg struct Presence: ty,layers uint,absent bool
+pkg struct Presence: ty,layers uint,absent bool,truth ?bool
 
 pkg Presence.convert(sm const *tys.Sema,to uint) Presence:
  if ty==to: return *self
@@ -19,13 +19,13 @@ pkg Presence.convert(sm const *tys.Sema,to uint) Presence:
  while inner<sm.tys.len&&sm.is_opt(inner):
   inner=sm.tys[inner].a
   added+=1
-  if inner==ty: return Presence{to layers+added absent}
+  if inner==ty: return Presence{to layers+added absent truth}
  Presence{ty=to}
 
 pkg Presence.common(other Presence) Presence:
  if ty!=other.ty: return Presence{}
  if layers!=other.layers: return Presence{=ty layers=if layers<other.layers: layers else: other.layers}
- Presence{ty layers absent&&other.absent}
+ Presence{ty layers absent&&other.absent if truth==other.truth: truth else: none}
 
 // The left operand has already executed. Save its origin before the fallback
 // can modify the same local. Coalescing removes just the outer layer.
@@ -48,19 +48,75 @@ pkg fallback(w *Walk,a,b,d uint,value Presence) Paths uses alloc mem io:
 // after evaluating its operand and running its cleanup.
 pkg Presence.payload(sm const *tys.Sema) Presence:
  if layers==0: return Presence{}
- Presence{sm.tys[ty].a layers-1 absent}
+ Presence{sm.tys[ty].a layers-1 absent truth}
 
-// Remember direct writes until a call, an indirect write or a nested
-// block can change a binding through an alias.
+// Calls, indirect writes and cleanup can change a binding through an alias.
 pkg struct Binding: lid uint,value Presence
 
 pkg forget(w *Walk):
  if r=w.sites: r.bindings.clear()
 
-pkg local(w *Walk,lid uint) Presence:
- if r=w.sites:
-  for i..r.bindings.len: if r.bindings[i].lid==lid: return r.bindings[i].value
+// Binding lists are ordered by local ID so a join can scan both lists once.
+_find(values const []Binding,lid uint) uint:
+ lo=0;hi=values.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if values[mid].lid<lid: lo=mid+1
+  else: hi=mid
+ lo
+
+_local(w *Walk,lid uint) Presence:
+ r=w.sites else return Presence{}
+ i=_find(r.bindings[..],lid)
+ if i<r.bindings.len&&r.bindings[i].lid==lid: return r.bindings[i].value
  Presence{}
+
+Presence._known() bool: layers!=0||absent||truth!=none
+
+pkg remember(w *Walk,lid uint,value Presence) uses alloc:
+ r=w.sites else return
+ if lid==NO: return
+ values=r.bindings
+ i=_find(values[..],lid)
+ if i<values.len&&values[i].lid==lid {values[i].value=value;return}
+ if !value._known(): return
+ values.push(Binding{lid value})
+ j=values.len-1
+ while j>i {values.swap(j,j-1);j--}
+
+pkg restore(values *Vec<Binding>,saved const []Binding) uses alloc:
+ values.clear()
+ values.extend_slice(saved)
+
+pkg intersect(values *Vec<Binding>,other const []Binding):
+ out=0;j=0
+ for i..values.len:
+  lid=values[i].lid
+  while j<other.len&&other[j].lid<lid: j++
+  if j==other.len: break
+  if other[j].lid!=lid: continue
+  value=values[i].value.common(other[j].value)
+  if value._known() {values[out]=Binding{lid value};out++}
+ values.truncate(out)
+
+// A Boolean payload becomes a condition only after the outer tags are removed.
+pkg resolve(w *Walk,id uint,paths *Paths) bool:
+ if id>=w.sm.einfo.len {paths.truth=none;return false}
+ info=w.sm.einfo[id]
+ kind=w.sm.ctx.exprs[id].kind
+ if info.rk==tys.RK_LOCAL&&(info.ty==tys.T_BOOL||(info.ty<w.sm.tys.len&&w.sm.is_opt(info.ty))):
+  paths.presence=_local(w,info.r1)
+ present=false
+ if kind==EK_TRY&&info.rk==tys.RK_OPT_TRY:
+  present=paths.presence.layers!=0
+  if !present&&paths.presence.absent: paths.only_failure=true
+  paths.presence=paths.presence.payload(w.sm)
+ paths.presence=paths.presence.convert(w.sm,info.ty)
+ if kind==EK_NONE: paths.presence.absent=true
+ if info.ty!=tys.T_BOOL: paths.truth=none
+ elif paths.truth!=none: paths.presence.truth=paths.truth
+ else: paths.truth=paths.presence.truth
+ present
 
 pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  r=w.sites else return
@@ -76,17 +132,45 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
   if info.rk!=tys.RK_LOCAL {values.clear();return}
   lid=info.r1
   ty=info.ty
- if lid==NO||ty>=w.sm.tys.len||!w.sm.is_opt(ty): return
+ if lid==NO||ty>=w.sm.tys.len||(ty!=tys.T_BOOL&&!w.sm.is_opt(ty)): return
  // If the fallback runs, its value is the new payload. A skipped write
  // guarantees only the outer layer.
  tag=Presence{=ty layers=1}
  if st.kind!=SK_ASSIGN||st.b!=AO_QQ: tag=value.convert(w.sm,ty)
  elif !maybe_skipped:
   inner=value.convert(w.sm,w.sm.tys[ty].a)
-  tag=Presence{ty inner.layers+1 inner.absent}
- for i..values.len:
-  if values[i].lid==lid {values[i].value=tag;return}
- if tag.absent||tag.layers!=0: values.push(Binding{lid tag})
+  tag=Presence{ty inner.layers+1 inner.absent inner.truth}
+ remember(w,lid,tag)
+
+// Tuple targets take effect together after the right side has run. A
+// surviving tuple literal can supply constants, never a later local read.
+pkg unpack(w *Walk,sid,literal uint) uses alloc:
+ if w.sites==none||sid>=w.sm.sinfo.len: return
+ si=w.sm.sinfo[sid]
+ if si.var_id==NO {forget(w);return}
+ for i..si.extra:
+  sm=w.sm
+  lid=sm.tids[si.var_id+i]
+  if lid==NO: continue
+  value=Presence{}
+  if literal!=0:
+   tuple=&sm.ctx.exprs[literal-1]
+   if i<tuple.c:
+    id=sm.ctx.lfields[tuple.b+i].val
+    field=&sm.ctx.exprs[id];info=sm.einfo[id]
+    value.ty=info.ty
+    if field.kind==EK_BOOL: value.truth=field.flag
+    elif field.kind==EK_NONE: value.absent=true
+    elif info.rk==tys.RK_CONST&&info.ty==tys.T_BOOL: value.truth=info.r1!=0
+    value=value.convert(sm,sm.unpack_ty(si,i))
+  remember(w,lid,value)
+
+// Both operands of a Boolean compound assignment execute. Their values
+// combine only after the right operand has finished.
+_compound(op uint,left,right ?bool) ?bool:
+ if op in AO_AND,AO_OR: return scfg_lower_util.logical_truth(left,right,op==AO_AND)
+ if op==AO_XOR: if a=left: if b=right: return a!=b
+ none
 
 // Evaluate the address first. A completing fallback is the only path
 // that writes the target or updates its cleanup flags.
@@ -109,5 +193,10 @@ pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
   if r=w.sites: r.stmt(sid,place)
  if skip: if r=w.sites: join.resume(r,rhs.exits)
  if !skip&&rhs.exits: return true
+ if (st.b in AO_AND,AO_OR,AO_XOR)&&st.a<w.sm.einfo.len:
+  // The address is fixed first, but the right side can reassign the local.
+  info=w.sm.einfo[st.a]
+  if info.rk==tys.RK_LOCAL&&info.ty==tys.T_BOOL:
+   rhs.presence.truth=_compound(st.b,_local(w,info.r1).truth,rhs.truth)
  bind(w,sid,rhs.presence,skip)
  false

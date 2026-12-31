@@ -4,13 +4,14 @@ import ast.*
 import tys.*
 
 // Only paths that reach the next expression can supply its value.
-pkg struct Paths: exits,only_failure bool,truth ?bool,route,failure uint,presence pkg_audit_optional.Presence
+pkg struct Paths: exits,only_failure bool,truth ?bool,route,failure,literal uint,presence pkg_audit_optional.Presence
 
 pkg merge(w *Walk,a,b Paths) Paths uses alloc:
  if a.exits: return b
  if b.exits: return a
  out=a
  if a.truth!=b.truth: out.truth=none
+ if a.literal!=b.literal: out.literal=0
  out.presence=a.presence.common(b.presence)
  if a.route!=b.route: if r=w.sites: out.route=pkg_audit_origins.either(r,a.route,b.route)
  out
@@ -23,7 +24,9 @@ pkg struct LoopExits:
  scope pkg_audit_cleanup.Scope
 
 Walk._transfer(is_break bool) uses alloc:
- if loop=control.target: if r=sites: loop.transfer(r,is_break)
+ if loop=control.target: if r=sites:
+  r.bindings.clear()
+  loop.transfer(r,is_break)
 
 pkg struct Walk:
  sm const *Sema
@@ -55,9 +58,10 @@ pkg Walk.mark_ext(xid uint,id uint=NO) uses alloc:
 
 // The parser lowers a bound optional with an else clause into an if
 // expression whose first arm returns the synthetic payload local.
-_condition(w *Walk,lid,id uint) uses alloc mem:
+_condition(w *Walk,lid,id uint,value pkg_audit_optional.Presence) uses alloc mem:
  pkg_audit_cleanup.local(w,lid,id)
  w._payload(lid,id)
+ pkg_audit_optional.remember(w,lid,value)
 
 Walk._payload(lid,id uint) uses alloc:
  if r=sites: pkg_audit_origins.payload(r,lid,id)
@@ -69,7 +73,7 @@ Walk.optional_condition(id,d uint,other *pkg_audit_origins.Join) pkg_audit_guard
   if (ty<sm.tys.len&&sm.is_opt(ty))||(id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_NONE):
    paths=walk_expr(id,d)
    if paths.exits: return pkg_audit_guard.Arms{}
-   if paths.presence.layers!=0: return pkg_audit_guard.Arms{taken=true}
+   if paths.presence.layers!=0: return pkg_audit_guard.Arms{taken=true payload=paths.presence.payload(sm)}
    if r=sites: other.include(r)
    return pkg_audit_guard.Arms{taken=!paths.presence.absent other=true}
  pkg_audit_guard.condition(self,id,d,true,other)
@@ -95,9 +99,9 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
   exits=true
   if arms.taken:
    if w.sites!=none:
-    if i==0&&df.has_bind: _condition(w,w.sm.if_var[id],cond)
-    elif i>0&&w.sm.ctx.elifs[df.el_s+i-1].has_bind: _condition(w,w.sm.elif_var[df.el_s+i-1],cond)
-   branch=_walk_ss(w,s,n,d+1)
+    if i==0&&df.has_bind: _condition(w,w.sm.if_var[id],cond,arms.payload)
+    elif i>0&&w.sm.ctx.elifs[df.el_s+i-1].has_bind: _condition(w,w.sm.elif_var[df.el_s+i-1],cond,arms.payload)
+   branch=_walk_ss(w,s,n,d+1,arm=true)
    paths=merge(w,paths,branch)
    exits=branch.exits
   if !arms.other:
@@ -106,7 +110,7 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
   if r=w.sites:
    if !exits: join.include(r)
    other.finish(r)
- branch=_walk_ss(w,df.eb_s,df.eb_n,d+1)
+ branch=_walk_ss(w,df.eb_s,df.eb_n,d+1,arm=true)
  if r=w.sites: join.resume(r,branch.exits)
  merge(w,paths,branch)
 
@@ -145,7 +149,7 @@ _next_condition(w *Walk,sid,d uint,first bool,exits *pkg_audit_origins.Join) boo
  if st.flag:
   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
   if lid!=NO:
-   if first: _condition(w,lid,st.a)
+   if first: _condition(w,lid,st.a,pkg_audit_optional.Presence{})
    else: w._payload(lid,st.a)
   w.invariants(st.e,st.f,d)
  true
@@ -173,6 +177,7 @@ _repeat(w *Walk,sid,d uint) bool uses alloc mem io:
 
 // A deferred subtree has unknown flow until it is revisited.
 _pending(w *Walk,id,n uint) uses alloc:
+ pkg_audit_optional.forget(w)
  w._transfer(true);w._transfer(false)
  w.pending.push(audit.Pending{id n})
 
@@ -194,14 +199,14 @@ _return_value(w *Walk,id,d uint,tag uint=0) uses alloc mem io:
 _jump(w *Walk,d uint,breaks bool) uses alloc mem io:
  if !pkg_audit_cleanup.exit(w,d,w.control.scope): w._transfer(breaks)
 
-_walk_ss(w *Walk,s,n,d uint,top bool=false,binding uint=NO) Paths uses alloc mem io:
+_walk_ss(w *Walk,s,n,d uint,top bool=false,binding uint=NO,arm bool=false) Paths uses alloc mem io:
  r=w.sites else return _block(w,s,n,d)
  start=pkg_audit_cleanup.scope(r)
  if top: pkg_audit_cleanup.params(w)
  if binding!=NO: pkg_audit_cleanup.local(w,binding,later=true)
- pkg_audit_optional.forget(w)
+ if !arm: pkg_audit_optional.forget(w)
  paths=_block(w,s,n,d)
- pkg_audit_optional.forget(w)
+ if !arm: pkg_audit_optional.forget(w)
  if !paths.exits: paths.exits=pkg_audit_cleanup.exit(w,d,start)
  if current=w.sites:
   current.drops.truncate(start.locals)
@@ -219,7 +224,7 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
   if sid>=ctx.stmts.len: continue
   st=&ctx.stmts[sid];k=st.kind
   paths=Paths{}
-  if k in SK_UNPACK,SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER,SK_INCDEC: pkg_audit_optional.forget(w)
+  if k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER,SK_INCDEC: pkg_audit_optional.forget(w)
   if k==SK_EXPR: paths=_walk_e(w,st.a,d+1)
   elif k in SK_INCDEC,SK_WITH,SK_USE:
    paths.exits=_walk_e(w,st.a,d+1).exits
@@ -228,7 +233,10 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
    init=_walk_e(w,st.b,d+1)
    paths.exits=init.exits
    if !paths.exits: pkg_audit_optional.bind(w,sid,init.presence)
-  elif k==SK_UNPACK: paths.exits=_walk_e(w,st.c,d+1).exits
+  elif k==SK_UNPACK:
+   value=_walk_e(w,st.c,d+1)
+   paths.exits=value.exits
+   if !paths.exits: pkg_audit_optional.unpack(w,sid,value.literal)
   elif k==SK_ASSIGN: paths.exits=pkg_audit_optional.assignment(w,sid,d+1)
   elif k in SK_RETURN,SK_FAIL:
    _return_value(w,st.a,d,if k==SK_FAIL: pkg_audit_failures.code(st.s) else: 0)
@@ -319,7 +327,6 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
  sm=w.sm
  if id>=sm.ctx.exprs.len: return Paths{}
  if d>=audit.WALK_DEPTH:
-  pkg_audit_optional.forget(w)
   _pending(w,id,NO)
   if r=w.sites: if id<sm.einfo.len&&sm.einfo[id].fallible:
    unknown=pkg_audit_failures.unknown(r)
@@ -331,7 +338,7 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
   if ei.rk==RK_CONST:
    value=Paths{}
    value.presence.ty=ei.ty
-   if ei.ty==T_BOOL: value.truth=ei.r1!=0
+   if ei.ty==T_BOOL {value.truth=ei.r1!=0;value.presence.truth=value.truth}
    return value
  ex=&sm.ctx.exprs[id]
  if ex.kind==EK_TRUST:
@@ -339,17 +346,7 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
  paths=_operands(w,id,d)
  if ex.kind in EK_CALL,EK_ADDROF,EK_LAMBDA: pkg_audit_optional.forget(w)
  if paths.exits: return paths
- if id>=w.sm.einfo.len||w.sm.einfo[id].ty!=T_BOOL: paths.truth=none
- present=false
- if w.sites!=none&&id<w.sm.einfo.len:
-  info=w.sm.einfo[id]
-  if info.rk==RK_LOCAL&&info.ty<w.sm.tys.len&&w.sm.is_opt(info.ty): paths.presence=pkg_audit_optional.local(w,info.r1)
-  if ex.kind==EK_TRY&&info.rk==RK_OPT_TRY:
-   present=paths.presence.layers!=0
-   if !present&&paths.presence.absent: paths.only_failure=true
-   paths.presence=paths.presence.payload(w.sm)
-  paths.presence=paths.presence.convert(w.sm,info.ty)
-  if ex.kind==EK_NONE: paths.presence.absent=true
+ present=w.sites!=none&&pkg_audit_optional.resolve(w,id,&paths)
  if ex.kind in EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH:
   if r=w.sites: if r.overlap: r.results.set(id,paths.route)
  via=if ex.kind==EK_CALL: paths.route else: 0
@@ -367,7 +364,7 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
 pkg Walk.walk_expr(id,d uint) Paths uses alloc mem io: _walk_e(self,id,d)
 
 _conditional_operand(w *Walk,id,d uint,may_skip bool) Paths uses alloc mem io:
- if r=w.sites: if may_skip&&r.locals.len!=0:
+ if r=w.sites: if may_skip:
   use join=pkg_audit_origins.Join{}
   join.include(r)
   paths=_walk_e(w,id,d)
@@ -436,6 +433,7 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
    if _walk_e(w,field,d+1).exits: return Paths{exits=true}
    if value!=0: if r=w.sites: pkg_audit_origins.aggregate_body(r,id,value,i,field)
   if value!=0: if r=w.sites: r.results.set(id,value)
+  if !array&&ex.flag&&w.sites!=none: return Paths{literal=id+1}
  elif k==EK_FSTR:
   // Each push follows its interpolation. An early exit can still close the buffer.
   ei=if id < sm.einfo.len: sm.einfo[id] else: ExprInfo{r1=NO r2=NO}
@@ -490,5 +488,6 @@ pkg Walk.drain(has_main bool) uses alloc mem io:
 
 pkg Walk.drain_pending() uses alloc mem io:
  while part=pending.pop():
+  pkg_audit_optional.forget(self)
   if part.n==NO: _walk_e(self,part.id,0)
   else: _walk_ss(self,part.id,part.n,0)

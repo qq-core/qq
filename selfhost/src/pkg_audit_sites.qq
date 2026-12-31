@@ -110,6 +110,8 @@ pkg Recorder.cleanup(fid,file,line,id,via uint) uses alloc mem:
  if (eff & (EFF_MEM|EFF_MMIO))!=0&&_boundary(f.module,id,via): _effects(file,line,eff)
 
 pkg Recorder.enter(owner,selected uint) uses alloc mem:
+ // Local IDs restart in each function, including its contracts.
+ bindings.clear()
  sm=fc.sm
  active=false
  label=""

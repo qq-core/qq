@@ -165,15 +165,25 @@ pkg either(r *Recorder,a,b uint) uint uses alloc:
 
 // Restore the incoming locals before the next arm. Only paths reaching
 // the exit of the branch can supply a later receiver.
-pkg struct Join: before,after Vec<uint>,live bool
+pkg struct Join:
+ before,after Vec<uint>
+ initial,common Vec<pkg_audit_optional.Binding>
+ live bool
 
-Join.close() uses alloc {before.close();after.close()}
+Join.close() uses alloc:
+ before.close()
+ after.close()
+ initial.close()
+ common.close()
 
 pkg Join.start(r *Recorder) uses alloc:
- if r.locals.len==0||before.len!=0: return
+ if before.len!=0||initial.len!=0: return
+ initial.extend_slice(r.bindings[..])
  before.extend_slice(r.locals[..])
 
 pkg Join.include(r *Recorder) uses alloc:
+ if live: pkg_audit_optional.intersect(&common,r.bindings[..])
+ else: pkg_audit_optional.restore(&common,r.bindings[..])
  live=true
  if after.len==0: after.extend_slice(r.locals[..])
  else:
@@ -182,17 +192,18 @@ pkg Join.include(r *Recorder) uses alloc:
    after[i]=g
 
 pkg Join.arm(r *Recorder,exits bool) uses alloc:
- if before.len==0: return
  if !exits: include(r)
+ pkg_audit_optional.restore(r.bindings,initial[..])
  for i..before.len: r.locals[i]=before[i]
 
 pkg Join.finish(r *Recorder,fallthrough bool=false) uses alloc:
  if fallthrough: arm(r,false)
+ if live: pkg_audit_optional.restore(r.bindings,common[..])
  for i..after.len: r.locals[i]=after[i]
 
 // Merge each saved short-circuit path with the current path if it survives.
 pkg Join.resume(r *Recorder,exits bool) uses alloc:
- if after.len==0: return
+ if !live: return
  if !exits: include(r)
  finish(r)
 

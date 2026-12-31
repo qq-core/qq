@@ -4,7 +4,7 @@ import tys.*
 import pkg_audit_flow: Walk,Paths
 import pkg_audit_origins: Join
 
-pkg struct Arms: taken,other bool
+pkg struct Arms: taken,other bool,payload pkg_audit_optional.Presence
 
 struct _Comparison: early,current bool,truth ?bool
 
@@ -215,7 +215,7 @@ _logic(w *Walk,ex const *Expr,d uint,want bool,other *Join) Arms uses alloc mem 
 pkg condition(w *Walk,id,d uint,want bool,other *Join) Arms uses alloc mem io:
  if r=w.sites:
   sm=w.sm
-  if r.locals.len!=0&&id<sm.einfo.len&&id<sm.ctx.exprs.len&&d<audit.WALK_DEPTH:
+  if (r.locals.len!=0||r.bindings.len!=0)&&id<sm.einfo.len&&id<sm.ctx.exprs.len&&d<audit.WALK_DEPTH:
    info=sm.einfo[id]
    if info.rk!=RK_CONST&&info.ty==T_BOOL:
     ex=&sm.ctx.exprs[id]
