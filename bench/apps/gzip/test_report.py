@@ -74,7 +74,7 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
     if external_python:
         hashes["zlib-ng-cli"] = "f" * 64
     report = dict(schema=schema, operation=operation, profile="file", input=original, timed_input=timed,
-                  level=None if decode else 6,
+                  level=None if decode else 6, tools={"gzip": "gzip 1.13"},
                   programs=programs, sha256=hashes, runner_fsync=False,
                   atomic_gnu="zlib-ng-native" in names or external_python,
                   block_size=block, balanced=rounds % block == 0, qq=build, warmup=rows[0], rounds=rows[1:],

@@ -12,8 +12,8 @@ if __name__ == "__main__":
 from apps.flagship import (SAFETY_CHECKS, check_safety_counts, identity_json, parse_build_json, rss_page_size,
                            valid_rss)
 from apps.gzip import isolation
-from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
-                                inline_stage, native_args, python_codec)
+from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables,
+                                check_gzip_version, gnu_args, inline_stage, native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
                                     check_corpus, check_storage, comparison_ready, compression_size_comparison,
                                     schedule, schedule_kind, summary_rows)
@@ -85,6 +85,9 @@ def check_release(report):
 
 
 def check_commands(report):
+    if report["schema"] >= 3 or "tools" in report:
+        require(isinstance(report.get("tools"), dict), "invalid gzip tool versions")
+        check_gzip_version(report["tools"].get("gzip"))
     programs, hashes = report["programs"], report["sha256"]
     decode, level = report["operation"] == "decompress", report["level"]
     require((decode and level is None) or (type(level) is int and level in LEVELS), "invalid gzip level")

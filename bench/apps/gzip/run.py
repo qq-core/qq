@@ -24,7 +24,7 @@ from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest,
                            source_revision)
 from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
-                                native_args, python_codec)
+                                native_args, probe_gzip, python_codec)
 from apps.gzip.measurements import (CHUNK, MIB, MIN_COMPARISON_ROUNDS, MIN_CORPUS_MIB, OUTPUT_MODE, PROFILES,
                                     ROUND_TRANSITIONS, MeasurementPaused, check_corpus, check_storage,
                                     balance_block, checkpoint, compare, comparison_ready, print_summary,
@@ -328,8 +328,10 @@ def main() -> int:
         if inspect_runtime:
             harness["runtime"] = ROOT / "bench/apps/runtime.py"
         pinned = {name: digest(path) for name, path in harness.items()}
+        gzip_sha = digest(gzip)
         revision = source_revision() if args.json else None
         checkpoint(args.pause_file)
+        gzip_version = probe_gzip(gzip, temp, child_env)
         qq_build = build_qq(qq, binary, child_env)
         checkpoint(args.pause_file)
         level = args.level
@@ -343,9 +345,7 @@ def main() -> int:
         level_label = "unknown" if args.decode_archive else level
         print(f"input_bytes={expected_size} input_sha256={expected_sha} profile={profile} level={level_label}",
               flush=True)
-        versions = dict(python=sys.version.split()[0], verifier_zlib=zlib.ZLIB_RUNTIME_VERSION,
-                        gzip=subprocess.check_output([gzip, "--version"], text=True,
-                                                     cwd=temp, env=child_env).splitlines()[0])
+        versions = dict(python=sys.version.split()[0], verifier_zlib=zlib.ZLIB_RUNTIME_VERSION, gzip=gzip_version)
         print(" ".join(f"{tool}={version}" for tool, version in versions.items()))
         print(f"host={host['platform']}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
@@ -416,8 +416,8 @@ def main() -> int:
         check_executables(jobs, hashes)
         for name, sha in hashes.items():
             print(f"component={name} sha256={sha}")
-        if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:
-            raise RuntimeError("qq executable changed after build")
+        if hashes["qq"] != qq_build["receipt"]["artifact_sha256"] or hashes["gzip"] != gzip_sha:
+            raise RuntimeError("qq or gzip executable changed during preparation")
         checkpoint(args.pause_file)
         storage = measurement_storage(corpus, source, temp) if args.json else None
         runtime_paths = inputs.copy()

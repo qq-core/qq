@@ -1,5 +1,8 @@
 """Command arguments shared by the gzip benchmark and offline replay."""
 
+import re
+import subprocess
+
 LEVELS = (1, 6, 9)
 REFERENCE_ENCODERS = {
     "flate2-rust": "flate2-rust-backend",
@@ -19,6 +22,20 @@ def check_executables(programs, hashes):
         previous = seen.setdefault(hashes[name], name)
         if previous != name:
             raise ValueError(f"{previous} and {name} use the same executable")
+
+
+def check_gzip_version(line):
+    if not isinstance(line, str) or not re.fullmatch(r"gzip [0-9]+\.[0-9][A-Za-z0-9.+~-]*", line):
+        raise ValueError(f"expected GNU gzip, got {line!r}")
+
+
+def probe_gzip(executable, cwd, env):
+    output = subprocess.check_output([executable, "--version"], text=True, cwd=cwd, env=env, timeout=30)
+    line, _, details = output.partition("\n")
+    check_gzip_version(line)
+    if "Free Software Foundation" not in details:
+        raise ValueError(f"{executable} did not report a GNU gzip copyright")
+    return line
 
 
 def gnu_args(source, level, *, decode=False):

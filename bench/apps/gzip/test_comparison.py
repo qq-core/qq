@@ -35,6 +35,29 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertIn(str(path), errors.getvalue())
 
+    def test_reference_identity_before_archive_creation_and_on_replay(self):
+        alternate = "pigz 2.8"
+        with TemporaryDirectory() as directory:
+            args = ["run.py", "--qq-bin", sys.executable, "--decode"]
+            with (patch.object(sys, "argv", args), patch.object(run.shutil, "which", return_value=sys.executable),
+                  patch.object(run.tempfile, "mkdtemp", return_value=directory),
+                  patch.object(run.subprocess, "check_output", return_value=alternate + "\n"),
+                  patch.object(run, "build_qq") as build, redirect_stderr(StringIO()) as errors):
+                self.assertEqual(run.main(), 1)
+            build.assert_not_called()
+            self.assertIn("expected GNU gzip", errors.getvalue())
+        report = recorded(schema=2)
+        replay(report)
+        for version in (alternate, "gzip 1.13\nother", None):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "expected GNU gzip"):
+                report["tools"]["gzip"] = version
+                replay(report)
+        del report["tools"]
+        replay(report)
+        report["schema"] = 3
+        with self.assertRaisesRegex(ValueError, "tool versions"):
+            replay(report)
+
     def test_only_archives_generated_for_the_run_have_a_level(self):
         for path, generated in (("/reference.gz", True), ("/inputs/reference.gz", False), ("/archive", False)):
             data = recorded(schema=2)
@@ -70,6 +93,7 @@ class Comparison(unittest.TestCase):
 
             with (patch.object(sys, "argv", args), patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),
                   patch.object(run.shutil, "which", return_value=sys.executable),
+                  patch.object(run, "probe_gzip", return_value="gzip 1.13"),
                   patch.object(run, "build_qq", side_effect=build),
                   patch.object(run, "make_corpus", side_effect=lambda path, *args: path.write_bytes(b"input")),
                   patch.object(run, "capture_runtime", return_value={}),
