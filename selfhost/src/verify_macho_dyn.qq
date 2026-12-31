@@ -214,6 +214,24 @@ _import_symbols(d str,l const *Layout,n,linkedit,after_fixups uint,out *_ImportS
   end>sig||align_up(end,16)!=sig||(size==0)!=(count==0)||(size!=0&&d[names]!=0)):
   return _bad("invalid Mach-O import symbol layout",l.sym)
  *out=_ImportSymbols{first=start+16*locals =locals =indirect strings=names limit=end}
+ _local_symbols(d,l,start,locals,count,names,size)
+
+// Local function names occupy the start of the string table in record order.
+// The next record delimits each name, including the last one before imports.
+_local_symbols(d str,l const *Layout,start,locals,count,names,size uint) McVerifyRes:
+ base=TEXT_VMADDR+l.text_off
+ for i..locals:
+  at=start+i*16
+  if read_u32_le(d,at+4)!=0x010e: return _bad("invalid Mach-O local symbol section",at+4)
+  addr=read_u64_le(d,at+8)
+  if addr<base||addr-base>=l.text_sz||(addr&3)!=0:
+   return _bad("invalid Mach-O local function address",at+8)
+  off=read_u32_le(d,at)
+  end=if i+1<count: read_u32_le(d,at+16) else: size
+  if (i==0&&off!=1)||end>size||end<off+3||d[names+off]!='_'||d[names+end-1]!=0:
+   return _bad("invalid Mach-O local symbol name",at)
+  for c in d[names+off+1..names+end-1]:
+   if c<32||c==127: return _bad("invalid Mach-O local symbol name",at)
  McVerifyRes{ok=true}
 
 _symbol_matches(d str,m const *_ImportSymbols,i,n,ord uint,name str) bool:

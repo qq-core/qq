@@ -1,10 +1,16 @@
 import bytes: read_u32_le,write_u32_le
 
-_image(imports,constants bool) Buf uses io alloc mem:
+_image(imports,constants bool,symbols bool=false) Buf uses io alloc mem:
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ _link(&sm,imports,constants,symbols)
+
+_link(sm *tys.Sema,imports,constants,symbols bool) Buf uses io alloc mem:
  use sp=pool.pool_new()
- use sm=tys.Sema{}
- g=a64_gen.AGen{sm=&sm}
+ g=a64_gen.AGen{sm=sm}
  g.a.ret()
+ g.a.bt.symbols=symbols
+ if symbols: g.init_end=1
  if constants: g.ro.push("read only")
  rt=a64_rt.RtOut{data_sz=17}
  use names=vec.new<str>()
@@ -56,6 +62,21 @@ test "Mach-O distinguishes code, stubs and constant ranges":
  assert(_reject(&b,ro+48,read_u32_le(b[..],_CODE+48)))
  assert(_reject(&b,ro+64,a64_macho.S_ATTR_CODE))
  assert(_reject(&b,_CODE+80+52,0))
+
+test "Mach-O local symbols describe named functions in the code section":
+ for imports in [false,true]:
+  use b=_image(imports,false,true)
+  l=verify_macho_dyn.Layout{}
+  assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+  assert(verify_macho_dyn.check(b.as_str(),&l).ok)
+  assert(read_u32_le(b[..],l.dysym+12)==2)
+  first=read_u32_le(b[..],l.sym+8)
+  names=read_u32_le(b[..],l.sym+16)
+  assert(_reject(&b,first+4,0))
+  assert(_reject(&b,first+8,l.text_off+1))
+  assert(_reject(&b,first+8,l.text_off+l.text_sz))
+  assert(_reject(&b,first+16,1))
+  assert(_reject(&b,names+1,0))
 
 test "Mach-O requires a single main entry command":
  use b=_image(false,false)
