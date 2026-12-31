@@ -1,0 +1,44 @@
+/// Control transfers and memory displacements for RV32 and RV64.
+import rv64_asm: imm_b,imm_j,is_j,PDEAD,imm_i,imm_s,next_live,reg_dead_after
+import rv_common: enc_i,enc_s,fits12
+
+// A target at the end of the region is legal. Return one past it on failure.
+pkg index(i,w,op,n uint) uint:
+ off=if op==0x63: imm_b(w) else: imm_j(w)
+ dst=(i as int)+(off>>2)
+ if (off&3)!=0||(dst as uint)>n: n+1 else: dst as uint
+
+pkg fits(at,to uint,short bool) bool:
+ d=((to as int)-(at as int))*4
+ if short: rv_disp.fits_branch(d) else: rv_disp.fits_jump(d)
+
+// Both opcodes are nonzero. Keep the slot intact if the new target is too far.
+pkg encode(w,at,to uint) word:
+ short=(w&0x7f)==0x63
+ if !fits(at,to,short): return 0
+ rv_disp.relocate(w,((to as int)-(at as int))*4,short) as word
+
+pkg live(ws const *word,n,t uint) uint uses mem:
+ while t<n&&ws[t]==PDEAD {t++}
+ t
+
+// Two individually encodable jumps need not fit as one. Keep the last
+// reachable target and leave any unresolved fixup to its owner.
+pkg follow(ws const *word,tgt const *uint,fix const *byte,n,at uint) uint uses mem:
+ t=tgt[at]
+ for _..8:
+  if t>=n||fix[t]!=0||!is_j(ws[t] as uint): break
+  next=live(ws,n,tgt[t])
+  if next==t||!fits(at,next,false): break
+  t=next
+ t
+
+// Fold a low displacement only when the address register dies at the memory op.
+pkg memory(ws *word,tgt const *uint,fix const *byte,n,i,base,src uint,lo int) bool uses mem:
+ w=ws[i] as uint;op=w&127
+ d=(w>>7)&31;f=(w>>12)&7;r=(w>>20)&31
+ if ((w>>15)&31)!=base||!(op in 3,7,0x23,0x27)||(op==0x23&&r==base): return false
+ sum=lo+(if op<0x20: imm_i(w) else: imm_s(w))
+ if !fits12(sum)||(!(op==3&&d==base)&&!reg_dead_after(ws,tgt,fix,n,next_live(ws,n,i),base,0)): return false
+ ws[i]=(if op<0x20: enc_i(op,d,f,src,sum) else: enc_s(op,f,src,r,sum)) as word
+ true

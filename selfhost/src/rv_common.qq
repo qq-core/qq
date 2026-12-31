@@ -136,10 +136,10 @@ Asm.load64(rd_lo, rd_hi, base uint, off int) uses alloc:
 
 Asm.store64(rs_lo, rs_hi, base uint, off int) uses alloc { b, o = _addr(base, off, true); sw(rs_lo, b, o); sw(rs_hi, b, o + 4) }
 
-Asm.jal(rd uint, byte_off int) uses alloc { if byte_off < -1048576 || byte_off > 1048574 || ((byte_off as uint) & 1) != 0 { overflow = true }; emit(enc_j(rd, byte_off)) }
+Asm.jal(rd uint,byte_off int) uses alloc {if !rv_disp.fits_jump(byte_off)||((byte_off as uint) & 1)!=0 {overflow=true};emit(enc_j(rd,byte_off))}
 Asm.jalr(rd, rs1 uint, imm int) uses alloc: emit(enc_i(0x67, rd, 0, rs1, imm))
 Asm.ret() uses alloc: emit(RET_W as uint)
-Asm.bcc(f3, rs1, rs2 uint, word_off int) uses alloc { bo = word_off * 4; if bo < -4096 || bo > 4094 { overflow = true }; emit(enc_b(f3, rs1, rs2, bo)) }
+Asm.bcc(f3,rs1,rs2 uint,word_off int) uses alloc {bo=word_off * 4;if !rv_disp.fits_branch(bo) {overflow=true};emit(enc_b(f3,rs1,rs2,bo))}
 Asm.j_fwd() uint uses alloc: reserve()
 Asm.j_pos(target uint) uses alloc: jal(ZERO, ((target as int) - (words.len as int)) * 4)
 Asm.call_pos(target uint) uses alloc: jal(RA, ((target as int) - (words.len as int)) * 4)
@@ -149,13 +149,12 @@ Asm.b_fwd(f3, rs1, rs2 uint) uint uses alloc:
  a0_off = oo; a0_sz = os; p
 Asm.b_pos(f3, rs1, rs2, target uint) uses alloc:
  d = ((target as int) - (words.len as int)) * 4
- if d >= -4096 && d <= 4094: emit(enc_b(f3, rs1, rs2, d)) else { bcc(f3 ^ 1, rs1, rs2, 2); jal(ZERO, d - 4) }
+ if rv_disp.fits_branch(d): emit(enc_b(f3,rs1,rs2,d)) else {bcc(f3^1,rs1,rs2,2);jal(ZERO,d - 4)}
 
 Asm.patch_j_here(idx uint):
- a0_off = 0; d = ((words.len as int) - (idx as int)) * 4; w = words[idx] as uint
- if (w & 0x7f) == 0x63 { if d < -4096 || d > 4094 { overflow = true }; words[idx] = enc_b((w >> 12) & 7, (w >> 15) & 31, (w >> 20) & 31, d) as word; return }
- if d < -1048576 || d > 1048574: overflow = true
- words[idx] = enc_j(ZERO, d) as word
+ a0_off=0
+ next=mirv2_rv_target.encode(words[idx] as uint,idx,words.len)
+ if next!=0: words[idx]=next else: overflow=true
 
 Asm.patch_auipc_pair(idx, base, link, op2, pc, target uint):
  hi, lo = split12((target as int) - (pc as int))

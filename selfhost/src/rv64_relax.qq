@@ -1,13 +1,7 @@
 /// Shorten nearby RV64 direct calls before startup and runtime code are emitted.
 import ast: NO
 import rv_common.*
-import rv64_asm: imm_b,imm_j;import rv_disp
-
-_target(i,w,op,n uint) uint:
- off=if op==0x63: imm_b(w) else: imm_j(w)
- dst=(i as int)+(off>>2)
- if (off & 3)!=0||dst < 0||(dst as uint) > n: return NO
- dst as uint
+import rv_disp
 
 pkg compact_calls(a *Asm,fn_pos *Vec<uint>,init_pos *uint) uses alloc:
  n=a.words.len
@@ -18,8 +12,7 @@ pkg compact_calls(a *Asm,fn_pos *Vec<uint>,init_pos *uint) uses alloc:
   if fx.kind!=FX_FN||fx.idx>=n - 1||fx.a>=fn_pos.len: continue
   to=fn_pos[fx.a]
   if to>=n: continue
-  d=((to as int) - (fx.idx as int)) * 4
-  if !rv_disp.fits_jump(d): continue
+  if !mirv2_rv_target.fits(fx.idx,to,false): continue
   if a.words[fx.idx]!=NOP||a.words[fx.idx+1]!=NOP: continue
   if pos.len==0: pos.reset_zeros(n+1)
   if pos[fx.idx+1]!=0: return
@@ -31,7 +24,7 @@ pkg compact_calls(a *Asm,fn_pos *Vec<uint>,init_pos *uint) uses alloc:
  for i..n:
   w=a.words[i] as uint;op=w & 0x7f
   if op==0x17: return // A resolved PC-relative address would also need relocation.
-  if op in 0x63,0x6f {dst=_target(i,w,op,n);if dst==NO||pos[dst]!=0: return}
+  if op in 0x63,0x6f {dst=mirv2_rv_target.index(i,w,op,n);if dst>n||pos[dst]!=0: return}
  for fi..a.fixups.len:
   i=a.fixups[fi].idx
   if i>=n||pos[i]!=0: return
@@ -50,9 +43,8 @@ pkg compact_calls(a *Asm,fn_pos *Vec<uint>,init_pos *uint) uses alloc:
   if p==pos[i+1]: continue
   w=a.words[i] as uint;op=w & 0x7f
   if op in 0x63,0x6f:
-   dst=_target(i,w,op,n)
-   off=((pos[dst] as int) - (p as int)) * 4
-   w=rv_disp.relocate(w,off,op==0x63)
+   dst=pos[mirv2_rv_target.index(i,w,op,n)]
+   w=rv_disp.relocate(w,((dst as int)-(p as int))*4,op==0x63)
   a.words[p as uint]=w as word
  a.words.truncate(end as uint)
  keep=0
