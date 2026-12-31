@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Wasm image and exercise Linux filename bytes through its Node launcher."""
+"""Verify the Wasm image and exercise Linux file modes and filename bytes through its Node launcher."""
 
 import argparse
 import os
@@ -41,6 +41,12 @@ probe(dir, want, moved str) int uses io alloc:
 
 main() int uses io alloc:
  mode=arg(1)
+ if mode=="create":
+  for i,permissions in [0,1<<32,(1<<32)|0o600]:
+   path=f"mode-{i}"
+   fd=open_fd(path.as_str(),4,permissions)
+   if fd<0||close_fd(fd)!=0: return 17
+  return 0
  if mode=="ascii": return probe("ascii","name","moved")
  if mode=="utf8": return probe("utf8-\xc3\xa9","\xef\xbb\xbfname","moved-\xe2\x82\xac")
  if mode=="raw_file": return probe("raw-file","name-\xff","moved-\xfe")
@@ -71,6 +77,13 @@ def run_roundtrips(launcher, checked, root, settings, profile):
             failures.append((profile, case, proc.returncode, proc.stdout, proc.stderr, remaining))
         else:
             print(f"PASS {profile} verified Node Wasm filename round trip for {case}")
+    proc = subprocess.run([*command, "create"], cwd=root, env=settings, capture_output=True, timeout=30, umask=0o022)
+    if proc.returncode or proc.stdout or proc.stderr:
+        failures.append((profile, "create", proc.returncode, proc.stdout, proc.stderr))
+    else:
+        modes = tuple((root / f"mode-{i}").stat().st_mode & 0o777 for i in range(3))
+        if modes != (0o644, 0, 0o600):
+            failures.append((profile, "create", tuple(map(oct, modes))))
     return failures
 
 

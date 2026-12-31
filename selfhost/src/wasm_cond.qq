@@ -359,6 +359,15 @@ _fd_arg(g *WGen, ex Expr, i, ty, max uint):
  lget(&g.b, g.t0); i64c(&g.b, max); wasm_enc.op(&g.b, I64_LE_U)
  wasm_enc.op(&g.b, SELECT); emit_wrap(g)
 
+// Node receives the creation mode as i32. Only a full-width zero requests the default.
+_open_mode(g *WGen,ex Expr):
+ if g.is_wasi||g.is_web {_ev(g,ex,2,T_U64);emit_wrap(g);return}
+ mode=const_u64(g.sm,g.sm.ctx.cargs[ex.d+2].val)
+ if mode.ok {i32c_u(&g.b,if mode.v==0: 0o644 else: mode.v);return}
+ i64c(&g.b,0o644);_ev(g,ex,2,T_U64);ltee(&g.b,g.t0)
+ lget(&g.b,g.t0);op(&g.b,I64_EQZ)
+ op(&g.b,SELECT);emit_wrap(g)
+
 _emit_fs(g *WGen, ex Expr, bid uint):
  if bid == BI_PATH_STAT: _ev_str_pair(g, ex, 0)
  else: _fd_arg(g, ex, 0, T_U64, 0x7fff_ffff)
@@ -451,7 +460,9 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
  if bid == BI_PUTS || bid == BI_EPUTS { _ev_str_pair(g, ex, 0); call_rt(g, if bid == BI_PUTS: RT_PUTS else: RT_EPUTS); return }
  if (bid >= BI_FILE_EXISTS && bid <= BI_CHMOD_EXEC) || bid == BI_PATH_KIND || bid == BI_REMOVE_DIR { _ev_str_pair(g, ex, 0); call_rt(g, if bid >= BI_PATH_KIND: bid - 13 else: bid - 10); wasm_enc.op(&g.b, if bid == BI_FILE_EXISTS: I64_ZEXT32 else: I64_SEXT32); return }
  if bid == BI_RENAME { _ev_str_pair(g, ex, 0); _ev_str_pair(g, ex, 1); call_rt(g, RT_RENAME); wasm_enc.op(&g.b, I64_SEXT32); return }
- if bid == BI_OPEN_FD { _ev_str_pair(g, ex, 0); _fd_arg(g, ex, 1, T_U64, 5); _ev(g, ex, 2, T_U64); emit_wrap(g); call_rt(g, RT_OPEN_FD); wasm_enc.op(&g.b, I64_SEXT32); return }
+ if bid==BI_OPEN_FD:
+  _ev_str_pair(g,ex,0);_fd_arg(g,ex,1,T_U64,5);_open_mode(g,ex)
+  call_rt(g,RT_OPEN_FD);op(&g.b,I64_SEXT32);return
  if bid == BI_WRITE_FD || bid == BI_READ_FD { _fd_arg(g, ex, 0, T_U64, 0x7fff_ffff); _ev(g, ex, 1, NO); wasm_enc.op(&g.b, I32_WRAP); _ev(g, ex, 2, T_U64); wasm_enc.op(&g.b, I32_WRAP); call_rt(g, bid - 10); wasm_enc.op(&g.b, I64_SEXT32); return }
  if bid == BI_RUN_PROC { _ev(g, ex, 0, NO); wasm_enc.op(&g.b, I32_WRAP); _ev(g, ex, 1, NO); wasm_enc.op(&g.b, I32_WRAP); _ev(g, ex, 2, T_U64); wasm_enc.op(&g.b, I32_WRAP); call_rt(g, RT_RUN_PROC); wasm_enc.op(&g.b, I64_SEXT32); return }
  if bid == BI_CPU_COUNT { i64c(&g.b, 1); return }

@@ -258,7 +258,8 @@ pkg push_file_imports(sb *Buf) uses alloc:
  sb.push("  const of=fMap[fl>>>0];if(of===undefined)return -1;\n")
  // Avoid an fstat per append when no seek can observe the resulting position.
  sb.push("  const append=fl===3&&(hasSeek??=WebAssembly.Module.imports(mod).some(i=>i.name==='seek_fd'));\n")
- sb.push("  try{const fd=fs.openSync(pathArg(p,n),of,(m>>>0)||0o644),id=nextFd++;fds.set(id,{fd,pos:0,at:false,append});return id;}catch(_){return -1;}\n },\n")
+ sb.push("  try{const fd=fs.openSync(pathArg(p,n),of,m>>>0),id=nextFd++;")
+ sb.push("fds.set(id,{fd,pos:0,at:false,append});return id;}catch(_){return -1;}\n },\n")
  sb.push(" close_fd(fd){\n")
  sb.push("  const k=fd|0,r=fds.get(k);if(!r)return -1;\n")
  sb.push("  fds.delete(k);try{fs.closeSync(r.fd);return 0;}catch(_){return -1;}\n },\n")
