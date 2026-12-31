@@ -221,6 +221,29 @@ def check_untyped_empty_branch(compiler: Path, source: Path):
             raise AssertionError((compiler, flags, row))
 
 
+def check_indented_arm(compiler: Path, source: Path):
+    raw = (b'enum E: A,B,C\r\npick(e E) uint:\r\n\tmatch e:\r\n\t\t.A => 1\r\n'
+           b'\t\t.B =>\r\n\t\t\tx=2\r\n\t\t\tx\r\n\t\t.C: 3\r\n')
+    at = raw.rindex(b"=>")
+    expected = [("E010", 5, 6, "use ':' before an indented match arm body")]
+    edit = {"line": 5, "p": [at, at + 2], "old": "=>", "new": ":"}
+    for flags in ((), ("--safety-cfg-cutover",)):
+        source.write_bytes(raw)
+        rc, row = run(compiler, source, *flags, "--fix", "--dry-run")
+        if rc != 1 or diagnostic_signature(row) != expected or row["errors"][0].get("fix") != edit or source.read_bytes() != raw:
+            raise AssertionError((compiler, flags, row))
+        rc, row = run(compiler, source, *flags, "--fix")
+        if rc or row.get("fixed") != 1 or source.read_bytes() != raw[:at] + b":" + raw[at + 2:]:
+            raise AssertionError((compiler, flags, row))
+        # An indented brace after a colon would start a record.
+        braced = raw.replace(b"x=2\r\n\t\t\tx", b"/// Handle B\r\n\t\t\t{ return 2 }")
+        source.write_bytes(braced)
+        rc, row = run(compiler, source, *flags, "--fix")
+        message = "put '{' on the same line as '=>' for a braced arm, or use ':' for an indented body"
+        if rc != 1 or diagnostic_signature(row) != [("E010", 5, 6, message)] or "fix" in row["errors"][0] or source.read_bytes() != braced:
+            raise AssertionError((compiler, flags, row))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -248,6 +271,7 @@ def main():
             check_braced_interpolation(compiler, source)
             check_enclosing_brace(compiler, source)
             check_untyped_empty_branch(compiler, source)
+            check_indented_arm(compiler, source)
     print("Missing and indented statement branch diagnostics and repairs agree")
 
 

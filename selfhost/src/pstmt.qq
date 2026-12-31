@@ -427,6 +427,7 @@ _parse_arm(p *Parser, val_block bool) MatchArm:
  bd = Span{}
  if p.eat(TK_FATARROW):
   if p.at(TK_LBRACE): bd = parse_block_in(p, val_block, false)
+  elif p.at(TK_NL)&&match_diag.recover_indented_arm(p,errors): bd=Span{}
   else { pv = p.val_end; p.val_end = if val_block: 3 else: 0; one = parse_stmt(p); p.val_end = pv; bd = p.one_id(one) }
  elif diag_hints.recover_braced_arm(p): bd = Span{}
  elif pp.n == 1 && p.ctx.pats[pp.s].kind == PK_WILD && diag_hints.empty_wild_arm(p):

@@ -392,7 +392,9 @@ impl Parser<'_> {
             Pattern::Wild
         } else { self.parse_pattern(&mut indents) };
         let body = if self.eat(&TokKind::FatArrow) {
-            if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, None) } else {
+            if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, None) }
+            else if self.at(&TokKind::Newline) && self.recover_indented_arm(errors) { Vec::new() }
+            else {
                 let pv = self.val_end(); self.set_val_end(if val_block { 3 } else { 0 });
                 let s = self.parse_stmt(); self.set_val_end(pv); vec![s]
             }

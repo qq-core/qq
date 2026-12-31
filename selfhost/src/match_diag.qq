@@ -17,6 +17,24 @@ pkg close_pattern_indents(p *Parser,indents,errors uint) uses alloc mem io:
   if p.ctx.errs==errors: p.perr("align the next match arm with the first pattern","E016")
   p.recover_indent()
 
+// Recover before parsing an expression so a following dot or minus starts the next pattern.
+pkg recover_indented_arm(p *Parser,errors uint) bool uses alloc mem io:
+ if p.brace_depth!=0||p.peek_kind(1)!=TK_INDENT: return false
+ arrow=p.toks[p.pos-1]
+ p.advance()
+ p.advance()
+ p.skip_nl_doc()
+ if p.ctx.errs==errors:
+  if p.at(TK_LBRACE):
+   err_code(p.ctx,"E010",p.file,arrow.line,arrow.col,"put '{' on the same line as '=>' for a braced arm, or use ':' for an indented body")
+  elif p.cur().kind in TK_INDENT,TK_DEDENT,TK_EOF:
+   err_code(p.ctx,"E010",p.file,arrow.line,arrow.col,"expected a match arm body after '=>'")
+  else:
+   err_fix_at(p.ctx,"E010",p.file,arrow.line,arrow.col,"use ':' before an indented match arm body",
+    FX_REPLACE,arrow.start,":",arrow.start+arrow.len)
+ p.recover_indent()
+ true
+
 pkg recover_qualified_match_variant(p *Parser) uses alloc mem io:
  if p.peek_kind(3)!=TK_DOT||p.peek_kind(1)!=TK_DOT||!p.at_id()||p.cur().text=="_": return
  if p.peek_kind(2)!=TK_IDENT||p.peek_kind(4)!=TK_IDENT: return

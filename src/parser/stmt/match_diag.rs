@@ -77,4 +77,25 @@ impl Parser<'_> {
         self.pos += end;
         true
     }
+
+    // Recover before parsing an expression so a following dot or minus starts the next pattern.
+    pub(super) fn recover_indented_arm(&mut self, errors: usize) -> bool {
+        if self.brace_depth != 0 || self.peek(1).kind != TokKind::Indent { return false; }
+        let arrow = self.prev_span;
+        self.bump();
+        self.bump();
+        self.skip_nl_and_docs();
+        if self.diags.items.len() == errors {
+            if self.at(&TokKind::LBrace) {
+                self.diags.error("E010", arrow, "put '{' on the same line as '=>' for a braced arm, or use ':' for an indented body");
+            } else if matches!(self.cur().kind, TokKind::Indent | TokKind::Dedent | TokKind::Eof) {
+                self.diags.error("E010", arrow, "expected a match arm body after '=>'");
+            } else {
+                self.diags.error_fix("E010", arrow, "use ':' before an indented match arm body",
+                    crate::span::Fix { line: 0, at: arrow.start as usize, old: "=>".into(), new: ":".into() });
+            }
+        }
+        self.recover_indent();
+        true
+    }
 }
