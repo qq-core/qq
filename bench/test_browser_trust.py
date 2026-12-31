@@ -225,7 +225,7 @@ def check_module(module, lines, sites, declarations, mutable):
 
 
 def check(report, lines):
-    kinds = {"trust": 501, "uses_mem": 2, "extern": 499}
+    kinds = {"trust": 501, "uses_mem": 457 + len(MEMORY), "extern": 499}
     total = sum(len(rows) - (rows[-1] == "") for rows in lines.values())
     if report["files"] != len(lines) or report["tcb_files"] != 6 or report["lines"] != total:
         raise SystemExit("Unexpected browser file counts")
@@ -235,6 +235,9 @@ def check(report, lines):
         raise SystemExit("Unexpected browser operation counts")
     imports = {p: {} for p in lines}
     sites = {p: [] for p in lines}
+    # Check declared memory effects by source location, even when the audit lists the effect first.
+    declared_mem = set()
+    reported_mem = set()
     seen = set()
     for item in report["items"]:
         p, name, kind, i = (item[k] for k in ("file", "name", "kind", "line"))
@@ -246,14 +249,20 @@ def check(report, lines):
             if not declaration.startswith("extern ") or f" {name}(" not in declaration:
                 raise SystemExit(f"{p} expected declaration of {name} at line {i}")
             imports[p][name] = declaration
+            if declaration.endswith(" uses io mem"):
+                declared_mem.add((p, name, i))
         elif kind == "trust":
             if "trust" not in lines[p][i-1]:
                 raise SystemExit(f"{p} expected a trust expression on line {i}")
             sites[p].append(item)
+        elif lines[p][i-1].startswith("extern "):
+            reported_mem.add((p, name, i))
         else:
             body = tuple(line.strip() for line in definition(lines[p], i-1).splitlines() if line.strip())
             if p != "std/web.qq" or body != MEMORY.get(name):
                 raise SystemExit(f"{p} unexpected memory wrapper {name}")
+    if reported_mem != declared_mem:
+        raise SystemExit("Browser memory effects differ from import declarations")
     if [r["name"] for r in sites["std/_owned_buf.qq"]] != ["adopt"]:
         raise SystemExit("Expected one owned buffer transfer")
     mutable = set()
