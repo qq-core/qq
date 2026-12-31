@@ -131,7 +131,9 @@ _can_copy_param_descriptors(g *RGen,f FnInfo,nslots uint) bool:
   if !(g.sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE)||g.sm.ty_size(pt)!=16||off < 16||off > 2048: return false
  true
 
-_emit_params(g *RGen,f FnInfo,hs,copy_descriptors bool):
+struct _Params: par_s,par_n,recv uint
+
+_emit_params(g *RGen,f const *_Params,hs,copy_descriptors bool):
  dsts uint[16];srcs uint[16];nm=0;sl=0
  // 1. Store stack-spilled reg args (sl < 8) before shuffling A0..A7
  if hs {if g.sret_reg==0 {st_sret(g,A0)} else {dsts[nm]=g.sret_reg;srcs[nm]=A0;nm++};sl++}
@@ -159,12 +161,12 @@ _emit_params(g *RGen,f FnInfo,hs,copy_descriptors bool):
   if sl>=8 {pt=g.sm.fparams[f.par_s+i].ty;g.a.load_sz(T0,FP,((sl - 8) * 8) as int,8,false);st_loc_from(g,T0,i,pt)}
   sl++
 
-_emit_fn_once(g *RGen,fid uint,f FnInfo,hs,any_agg,frameless bool,tco_k uint):
+_emit_fn_once(g *RGen,fid uint,f const *_Params,hs,any_agg,frameless bool,tco_k uint):
  g.frameless=frameless;g.used_fp=false
  fp_p=if frameless: NO else: rv64_cfi.begin(g)
  if !frameless&&g.n_saved > 0: emit_save_sregs(g)
  nslots=(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)+f.par_n
- copy_descriptors=any_agg&&_can_copy_param_descriptors(g,f,nslots)
+ copy_descriptors=any_agg&&_can_copy_param_descriptors(g,g.sm.fns[fid],nslots)
  if any_agg&&!copy_descriptors:
   raw=vec.with_cap<uint>(nslots);m_raw=g.tcur
   // Stage all other arguments before a leaf reuses an argument register for the result address.
@@ -186,35 +188,36 @@ _emit_fn_once(g *RGen,fid uint,f FnInfo,hs,any_agg,frameless bool,tco_k uint):
  if !frameless: rv64_cfi.finish(g,fp_p)
 
 _emit_fn(g *RGen,fid uint):
- f=g.sm.fns[fid]
- if !g.is_raw&&test_hooks.is_thread(&f) {g.a.li(A7,178);g.a.ecall();g.a.ret();return}
- if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,&f):
+ f=&g.sm.fns[fid]
+ if !g.is_raw&&test_hooks.is_thread(f) {g.a.li(A7,178);g.a.ecall();g.a.ret();return}
+ if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,f):
   g.a.li(A3,1);g.rt_used|=1 <<RT_RUN_PROC
   emit_call_fix(&g.a,FX_RT,RT_RUN_PROC,true);return
- if !g.is_raw&&cgen_proc.is_capture_proc(g.sm,&f):
+ if !g.is_raw&&cgen_proc.is_capture_proc(g.sm,f):
   g.rt_used|=1 <<RT_CAPTURE_PROC
   emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC,true);return
- if !g.is_raw&&cgen_proc.is_capture_proc_timeout(g.sm,&f):
+ if !g.is_raw&&cgen_proc.is_capture_proc_timeout(g.sm,f):
   g.a.need_capture_timeout=true
   emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC_TIMEOUT,true);return
+ params=_Params{f.par_s,f.par_n,f.recv};scan=g.release&&!g.a.bt.active&&!g.is_raw&&f.nlocals==3
  if rv64_tco.try_emit_shrinkwrap(g,fid): return
- wide=bk_scan.widen(g.sm,fid,g.release&&!g.a.bt.active&&!g.is_raw,true)
+ wide=if scan: bk_scan.widen(g.sm,fid,true) else: none
+ defer {if mark=wide: bk_scan.restore(g.sm,mark)}
  hs=rv_reg.plan_fn(g,fid)
  tco_k=rv64_tco.setup_tco_acc(g,fid)
- nslots=(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)+f.par_n
+ nslots=(if hs: 1 else: 0)+(if params.recv!=NO: 1 else: 0)+params.par_n
  any_agg=false
- for i..f.par_n {if !is_scalar(g.sm,g.sm.fparams[f.par_s+i].ty): any_agg=true}
+ for i..params.par_n {if !is_scalar(g.sm,g.sm.fparams[params.par_s+i].ty): any_agg=true}
  base=(2+g.n_saved)*8
  try_fl=!g.a.bt.symbols&&g.is_leaf&&g.n_saved==0&&g.tmax==base&&nslots<=8&&!any_agg&&(!hs||g.sret_reg!=0)&&tco_k!=2
  fn_s=g.a.pos();fx_s=g.a.fixups.len;t0=g.tcur;m0=g.tmax;p0=g.tpin
  overflow=g.a.overflow
- _emit_fn_once(g,fid,f,hs,any_agg,try_fl,tco_k)
+ _emit_fn_once(g,fid,&params,hs,any_agg,try_fl,tco_k)
  if try_fl&&g.used_fp:
   g.a.words.len=fn_s;g.a.fixups.len=fx_s;g.a.overflow=overflow
   g.clean.len=0;g.loops.len=0;g.brks.len=0;g.cnts.len=0
   g.tcur=t0;g.tmax=m0;g.tpin=p0
-  _emit_fn_once(g,fid,f,hs,any_agg,false,tco_k)
- if mark=wide: bk_scan.restore(g.sm,fid,f,mark)
+  _emit_fn_once(g,fid,&params,hs,any_agg,false,tco_k)
  g.tco_pos=NO;g.tco_acc_reg=0
 
 _emit_init(g *RGen,glive const []bool):

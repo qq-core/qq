@@ -58,24 +58,26 @@ pkg direction(sm *Sema,fid uint) ?bool:
  if dec.kind!=SK_INCDEC||dec.flag||!is_local(sm,dec.a,2)||!_hit(sm,lp.b+1,2): return none
  true
 
-pkg struct ScanMark: exprs,stmts,ids,args,types uint
+pkg struct ScanMark: exprs,stmts,ids,types,fid,body_s,body_n,nlocals uint
 
-pkg restore(sm *Sema,fid uint,f FnInfo,m ScanMark):
- sm.fns[fid]=f;sm.ctx.exprs.len=m.exprs;sm.einfo.len=m.exprs;sm.ctx.stmts.len=m.stmts;sm.sinfo.len=m.stmts
- sm.ctx.ids.len=m.ids;sm.ctx.cargs.len=m.args;sm.tys.len=m.types
+pkg restore(sm *Sema,m ScanMark):
+ sm.fns[m.fid].body_s=m.body_s;sm.fns[m.fid].body_n=m.body_n;sm.fns[m.fid].nlocals=m.nlocals
+ sm.ctx.exprs.len=m.exprs;sm.einfo.len=m.exprs;sm.ctx.stmts.len=m.stmts;sm.sinfo.len=m.stmts
+ sm.ctx.ids.len=m.ids;sm.tys.len=m.types
 
 // Skip only full words without matches. The original loop selects the first or last
 // matching byte even when the subtraction borrows into an adjacent lane.
 _word_local(sm *Sema,lid,value uint) uint uses alloc:
  typed.stmt(sm,Stmt{kind=SK_DECL a=NO b=value},StmtInfo{var_id=lid var2_id=NO var_ty=T_U64 is_new=true extra=NO})
 
-pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
- if !enabled||sm.fns[fid].nlocals!=3||sm.ctx.exprs.len!=sm.einfo.len||sm.ctx.stmts.len!=sm.sinfo.len: return none
+pkg widen(sm *Sema,fid uint,align bool) ?ScanMark uses alloc mem:
+ if sm.ctx.exprs.len!=sm.einfo.len||sm.ctx.stmts.len!=sm.sinfo.len: return none
  rev=direction(sm,fid)?
- mark=ScanMark{sm.ctx.exprs.len,sm.ctx.stmts.len,sm.ctx.ids.len,sm.ctx.cargs.len,sm.tys.len}
+ f=sm.fns[fid]
+ mark=ScanMark{sm.ctx.exprs.len,sm.ctx.stmts.len,sm.ctx.ids.len,sm.tys.len,fid,f.body_s,f.body_n,f.nlocals}
  // Temporary pointer types stay out of the shared interning table.
  sm.tys.push(Ty{kind=K_PTR a=T_U8 flag=true});sm.tys.push(Ty{kind=K_PTR a=T_U64 flag=true})
- f=sm.fns[fid];start=f.body_s;tail=sm.ctx.ids[start+f.body_n-2]
+ start=f.body_s;tail=sm.ctx.ids[start+f.body_n-2]
  idx=typed.local(sm,2,T_U64,"")
  ch=typed.local(sm,1,T_U8,"");src=typed.local(sm,0,sm.fparams[f.par_s].ty,"")
  zero=typed.integer(sm,0,T_U64);step=typed.integer(sm,8,T_U64)
@@ -94,7 +96,8 @@ pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
  p=typed.cast(sm,ptr,T_U64);base=_word_local(sm,5,p);base_id=typed.local(sm,5,T_U64,"")
  off=if rev: typed.binary(sm,BO_SUB,idx,step,T_U64) else: idx
  addr=typed.binary(sm,BO_ADD,base_id,off,T_U64)
- ap=typed.cast(sm,addr,mark.types+1);load_word=typed.builtin(sm,BI_LOAD,"load",[ap],T_U64)
+ ap=typed.cast(sm,addr,mark.types+1)
+ load_word=sm.add_typed_expr(Expr{kind=EK_DEREF a=ap},ExprInfo{ty=T_U64 iface_impl=NO})
  pat_id=typed.local(sm,3,T_U64,"");v=typed.binary(sm,BO_XOR,load_word,pat_id,T_U64);read=_word_local(sm,4,v)
  x=typed.local(sm,4,T_U64,"")
  inv=sm.add_typed_expr(Expr{kind=EK_UNARY a=UO_BNOT b=x},ExprInfo{ty=T_U64 iface_impl=NO})
@@ -109,7 +112,7 @@ pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
  prefix=NO
  if align:
   // Peel single bytes until the next word is naturally aligned.
-  edge=typed.binary(sm,BO_ADD,base_id,idx,T_U64)
+  edge=if rev: typed.binary(sm,BO_ADD,base_id,idx,T_U64) else: addr
   mask=typed.binary(sm,BO_AND,edge,shift,T_U64)
   mis=typed.binary(sm,BO_NE,mask,zero,T_BOOL);peel=typed.binary(sm,BO_LAND,enough,mis,T_BOOL)
   pair=loop_at

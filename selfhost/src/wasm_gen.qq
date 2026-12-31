@@ -422,16 +422,17 @@ _reset_fn(g *WGen,fid,nslots uint):
  g.t0=nslots+3;g.t1=nslots+4;g.wbase=nslots+5
 
 _emit_fn(g *WGen,fid uint,sec,body *Buf):
- f=g.sm.fns[fid];hs=has_sret_ty(g.sm,f.ret)
- _reset_fn(g,fid,(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)+f.par_n)
- g.sret_loc=if hs: 0 else: NO;g.cur_has_ret=!hs&&f.ret!=T_VOID
- if !g.is_web&&!g.is_wasi&&cgen_proc.is_capture_proc(g.sm,&f):
+ f=&g.sm.fns[fid];ret=f.ret;scan=g.release&&!g.trace&&f.nlocals==3
+ slots=(if f.recv!=NO: 1 else: 0)+f.par_n;hs=has_sret_ty(g.sm,ret)
+ _reset_fn(g,fid,(if hs: 1 else: 0)+slots)
+ g.sret_loc=if hs: 0 else: NO;g.cur_has_ret=!hs&&ret!=T_VOID
+ if !g.is_web&&!g.is_wasi&&cgen_proc.is_capture_proc(g.sm,&g.sm.fns[fid]):
   wasm_node.emit_capture_fn(g)
   g._wrap_body(sec,body,false);return
- wide=bk_scan.widen(g.sm,fid,g.release&&!g.trace,false)
+ wide=if scan: bk_scan.widen(g.sm,fid,false) else: none
+ defer {if mark=wide: bk_scan.restore(g.sm,mark)}
  wasm_reg.plan_fn(g,fid,if hs: 1 else: 0);pin_tmp(g)
  wasm_stmt.emit_fn_body(g,fid);g._wrap_body(sec,body,false)
- if mark=wide: bk_scan.restore(g.sm,fid,f,mark)
 
 _emit_init(g *WGen,sec,body *Buf):
  _reset_fn(g,NO,0);g.sret_loc=NO
