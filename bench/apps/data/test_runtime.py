@@ -1,7 +1,9 @@
 """Bind the data preparation controls and all samples to one runtime."""
 from argparse import Namespace
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import pairwise, permutations
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +15,18 @@ import run
 
 
 class RuntimeTest(unittest.TestCase):
+    def check_schedule(self, measured):
+        rows = [[s["program"] for s in row] for row in measured["rounds"]]
+        warmup = [s["program"] for s in measured["warmup"]]
+        self.assertCountEqual(warmup, run.PROGRAMS)
+        edges = [(a[-1], b[0]) for a, b in pairwise([warmup, *rows])]
+        self.assertEqual(len(set(edges)), run.BLOCK)
+        self.assertTrue(all(a != b for a, b in edges))
+        for column in zip(*rows, strict=True):
+            self.assertCountEqual(column, run.PROGRAMS * 2)
+        pairs = Counter(permutations(run.PROGRAMS, 2))
+        self.assertEqual(Counter(p for row in rows for p in pairwise(row)), pairs + pairs)
+
     def test_changed_runtime_cannot_publish_a_measurement(self):
         with TemporaryDirectory() as temporary:
             work = Path(temporary).resolve()
@@ -80,6 +94,8 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(prepared["runtime"], measured["runtime"])
                 self.assertEqual(measured["cpu_isolation"]["status"], "qualified")
                 self.assertTrue(all(s["input_blocks"] == 8 for s in measured["warmup"]))
+                self.check_schedule(measured)
+                self.assertIn("../interleave.py", prepared["sources"])
                 self.assertIn("../sibling_counters.h", prepared["sources"])
                 self.assertIn("../rg/isolation.py", prepared["sources"])
                 self.assertEqual(set(measured["runtime"]["libraries"]), {"sample", *run.PROGRAMS})

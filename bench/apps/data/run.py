@@ -12,7 +12,8 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, parse_build_json, valid_rss, verify_prepared_qq, vmhwm
+from apps.flagship import parse_build_json, valid_rss, verify_prepared_qq, vmhwm
+from apps.interleave import even_blocks
 from apps.rg import isolation
 from apps.runtime import capture_runtime
 
@@ -191,10 +192,11 @@ def measure(args):
     siblings = isolation.siblings(topology(info["host"]))
     info["labels"] = LABELS
     info["started_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    info["warmup"] = [sample(work, args.cpu, name, expected) for name in PROGRAMS]
+    warmup, rows = even_blocks(PROGRAMS, args.rounds // len(PROGRAMS))
+    info["warmup"] = [sample(work, args.cpu, name, expected) for name in warmup]
     rounds = []
-    for i in range(args.rounds):
-        rounds.append([sample(work, args.cpu, name, expected, siblings) for name in order(PROGRAMS, i)])
+    for i, row in enumerate(rows):
+        rounds.append([sample(work, args.cpu, name, expected, siblings) for name in row])
         print(f"Completed round {i + 1}/{args.rounds}", flush=True)
     memory = {name: memory_sample(work, args.cpu, name, expected) for name in PROGRAMS}
     verify(work, info)

@@ -22,8 +22,9 @@ SOURCES = {
     "blood": ["blood/input.blood", "blood/main.blood", "blood/output.blood", "blood/policy.blood"],
 }
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "go/go.mod", "go/go.sum", "blood/package.blood"]
-DRIVER = ["../flagship.py", "../runtime.py", "../../measure.py", "../../agent_cost/compare_langs.py",
-          "../sibling_counters.h", "../rg/isolation.py", "run.py", "build.py", "fixtures.py", "sample.c"]
+DRIVER = ["../flagship.py", "../interleave.py", "../runtime.py", "../../measure.py",
+          "../../agent_cost/compare_langs.py", "../sibling_counters.h", "../rg/isolation.py", "run.py",
+          "build.py", "fixtures.py", "sample.c"]
 PROGRAMS = (*QQ_PROGRAMS, "c", "rust", "go", "zig", "blood")
 C_DEPS = {
     "yyjson": ("ibireme/yyjson/0.12.0/src",
