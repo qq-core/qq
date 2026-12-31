@@ -239,7 +239,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  t0=os.now_ns()
  ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
  cache=mod_cache_build.admit(fl,cmd)
- fl.debug.x64_opt_reuse=cache
+ fl.debug.x64_opt_reuse=cache&&!fl.verify_out&&fl.receipt.len==0
  use checked=mod_cache_check.checked(&ctx,cache)
  t1=mod_cache_build.prepare(paths,fl,&checked,cache,_is_clib(fl.target)) else return 1
  if checked.executable.len>0: return mod_cache_build.write(&checked.executable,out,fl.timings,t0,t1)

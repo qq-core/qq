@@ -50,12 +50,29 @@ def damage(path):
     path.write_bytes(data)
 
 
+def verified_receipt(trial, image):
+    graph, = trial.cache.rglob('*.graph')
+    for flags in (('--verify-output',), ('--receipt', '-')):
+        fresh = trial.build(False, *flags)
+        require(fresh[0][0] == 0, fresh[0])
+        require(watched(trial, graph, True, *flags) == fresh, 'build bypassed the checked graph')
+        require(watched(trial, image, False, *flags) == fresh, 'build read the executable cache')
+    flags = ('--verify-output', '--receipt', '-')
+    original = trial.compare(*flags, exit_code=128)
+    change(trial.core, '// new source digest\n' + CORE)
+    edited = trial.compare(*flags, exit_code=128)
+    require(edited[1] == original[1] and edited[0][1] != original[0][1],
+            'a comment edit should change the receipt and preserve the executable')
+    change(trial.core, CORE)
+
+
 def replay(trial):
     change(trial.main, ENTRY)
     change(trial.core, CORE)
     baseline = same(trial, 128)
     require(len(images(trial)) == 1, 'cold build did not write a static x86-64 image record')
     image, = images(trial)
+    verified_receipt(trial, image)
     reach, = trial.cache.rglob('*.xreach')
     reach.unlink()
     saved = image.read_bytes()

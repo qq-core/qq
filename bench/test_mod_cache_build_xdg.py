@@ -143,14 +143,21 @@ def exercise(qq, root):
     seed = records(xdg_cache, pin=True)
     require(seed.keys() == expected.keys(), "expected a checked graph and two module records in the XDG cache")
     require(build(1, XDG_CACHE_HOME="relative-xdg") == cold, "ignored XDG setting changed the executable")
-    require(not (root / "relative-xdg").exists() and not (root / ".cache").exists(),
-            "a relative XDG setting opted into checked build records")
+    home = root / ".cache/qq/check_cache"
+    fallback = records(home, pin=True)
+    require(not (root / "relative-xdg").exists() and fallback.keys() == expected.keys(),
+            "a relative XDG setting should fall back to HOME")
     same_stamp_edit(core, b'"on"=="on"', b'"no"=="on"')
     edited = build(0, XDG_CACHE_HOME=str(xdg))
     require(records(xdg_cache) == seed and records(explicit) == expected,
             "edited build did not replay XDG records in isolation")
     require(build(0, XDG_CACHE_HOME=str(xdg), QQ_NO_CACHE="1") == edited and records(xdg_cache) == seed,
             "uncached build changed the executable or the existing XDG records")
+    require(build(0) == edited and records(home) == fallback, "HOME did not reuse the checked records after an edit")
+    profile = root / "profile"
+    require(build(0, HOME="", USERPROFILE=str(profile)) == edited
+            and records(profile / ".cache/qq/check_cache").keys() == expected.keys(),
+            "an empty HOME did not fall back to USERPROFILE")
     disabled = root / "disabled-xdg"
     require(build(0, XDG_CACHE_HOME=str(disabled), QQ_NO_CACHE="1") == edited and not disabled.exists(),
             "expected QQ_NO_CACHE to skip XDG records and preserve the result")

@@ -355,7 +355,8 @@ hold(a,b A,c,d B) bool:
         opted_in = self.build(True)
         self.settings.pop("QQ_CACHE_DIR")
         require(self.build(True) == opted_in, "the default cache selection changed the result")
-        require(not (self.root / ".cache").exists(), "build used the default check cache without opting in")
+        home = self.root / ".cache/qq/check_cache"
+        require(len(self.records(cache=home)) == len(seed), "expected one generation under HOME")
 
 
 def main():
