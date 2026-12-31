@@ -1,13 +1,34 @@
 // The low two bits count FP inputs. Only a store reads Rd in place of Rn.
 pkg const STORE=5
 pkg const WRITE=8
-pkg sources(w uint) uint:
- if ((w&0xffa00c00)==0x1e200800&&((w>>12)&15)<=3)||(w&0xffa00c00)==0x1e200c00: return 2|WRITE
+// Whole-register substitution also covers other store widths and fused operations.
+pkg sources(w uint,whole bool=false) uint:
+ if ((w&0xffa00c00)==0x1e200800&&((w>>12)&15)<(if whole: 8 else: 4))||(w&0xffa00c00)==0x1e200c00: return 2|WRITE
  if (w&0xffa0fc1f)==0x1e202000: return 2
  if (w&0xffa07c00)==0x1e204000: return 1|WRITE
  if (w&0xffbffc1f)==0x1e202008||(w&0x7fbffc00)==0x1e260000||(w&0x7fbefc00)==0x1e380000: return 1
- if (w&0xbfc00000)==0xbd000000||(w&0xbfe00c00)==0xbc200800: return STORE
+ if (w&0xbfc00000)==0xbd000000||(w&0xbfe00c00) in 0xbc200800,0xbc000000: return STORE
+ if whole:
+  if (w&0x3f400000)==0x3d000000||(w&0x3f600c00)==0x3c200800: return STORE
+  if (w&0xffa00000)==0x1f000000: return 3|WRITE
  0
+
+pkg shift(fields,i uint) uint: if fields==STORE: 0 elif i==0: 5 elif i==1: 16 else: 10
+pkg width(w,fields uint) uint: (w>>(if fields==STORE: 30 else: 22))&1
+
+// The low five bits name the replacement. The next bit records its width.
+// Return each replaced register once, even for a repeated source.
+pkg forward(w,mask uint,aliases const *byte) (uint,uint) uses mem:
+ fields=sources(w);db=width(w,fields);changed=0
+ for i..(fields&3):
+  pos=shift(fields,i)
+  r=(w>>pos)&31
+  if (mask&(1<<r))==0: continue
+  a=aliases[r] as uint
+  if a>>5!=db: continue
+  w^=(r^(a&31))<<pos
+  changed|=1<<r
+ (w,changed)
 
 pkg masks(w uint) (uint,uint):
  d=1<<(w&31);n=1<<((w>>5)&31)

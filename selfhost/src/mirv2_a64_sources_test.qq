@@ -1,0 +1,41 @@
+// Unscaled stores read the value in Rt. Neither the address nor the signed
+// displacement is an FP source, even when its bits match the copied register.
+test "AArch64 forwards a floating copy to STUR only at the matching width":
+ for dbl in [false,true]:
+  for wide in [false,true]:
+   move word=if dbl: 0x1e604055 else: 0x1e204055
+   store word=if wide: 0xfc1f81f5 else: 0xbc1f81f5
+   words=[move,store,0xd65f03c0 as word]
+   marks uint[6]
+   _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],3,0,0xffffffff,false,false)
+   if wide==dbl:
+    assert(words[0]==0&&words[1]==store-19)
+   else:
+    assert(words[0]==move&&words[1]==store)
+
+test "AArch64 block substitution preserves STUR addressing and fused operands":
+ for op in [0xfc1f81f5,0xbc1f81f5,0x1f5556b5]:
+  words=[op as word]
+  tags uint[1]
+  ok,n=a64_opt9_sub.can_sub_bb9(&words[0],&tags[0],0,1,21,0,false,true)
+  assert(ok&&n==1)
+  a64_opt9_sub.apply_sub_bb9(&words[0],&tags[0],0,n,21,2,false,true)
+  want=if op==0x1f5556b5: 0x1f420855 else: op-19
+  assert(words[0]==want as word)
+
+test "AArch64 keeps indexed and wide stores out of scalar STUR forwarding":
+ for store in [0xfc1f85f5,0xfc1f8df5,0x3c9f81f5,0x3d8001f5]:
+  words=[0x1e604055 as word,store as word,0xd65f03c0 as word]
+  marks uint[6]
+  _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],3,0,0xffffffff,false,false)
+  assert(words[0]==0x1e604055&&words[1]==store as word)
+
+test "AArch64 keeps the upper lane clear after a scalar round trip":
+ for store in [0xfd0001e2,0xfc0001e2]:
+  for i..3:
+   first=if i==0: 0 elif i==1: 0x1e204043 else: 0x1e260043
+   last=if i==0: 0x1e204042 elif i==1: 0x1e204062 else: 0x1e270062
+   words=[first as word,last as word,store as word,0xd65f03c0 as word]
+   marks uint[6]
+   _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],4,0,0xffffffff,false,false)
+   assert(words[1]!=0&&words[2]==store as word)

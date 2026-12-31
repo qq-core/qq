@@ -70,26 +70,12 @@ _subst_rd9(w,old_r,new_r uint) uint: _rename_gpr(w,old_r,new_r,false)
 pkg rename_gpr9_impl(w,old_r,new_r uint) uint: _rename_gpr(w,old_r,new_r,true)
 
 _subst_fp_rd9(w, old_f, new_f uint) uint:
- g5 = (w >> 25) & 15; r1 = (w >> 5) & 31; r2 = (w >> 16) & 31; rt = w & 31
- if (g5 & 5) == 4 && (w & 0x04000000) != 0:
-  if (w & 0x3f400000) == 0x3d000000 || (w & 0x3f600c00) == 0x3c200800:
-   return if rt == old_f: (w & ~31) | new_f else: w
-  return 0
- if g5 == 7 || g5 == 15:
-  if (w & 0x7fbffc00) == 0x1e260000 || (w & 0x7fbefc00) == 0x1e380000 || (w & 0xffbffc1f) == 0x1e202008 || (w & 0xffa07c00) == 0x1e204000:
-   return if r1 == old_f: (w & ~0x3e0) | (new_f << 5) else: w
-  if (w & 0xffa0fc1f) == 0x1e202000 || ((w & 0xffa00c00) == 0x1e200800 && ((w >> 12) & 15) <= 7) || (w & 0xffa00c00) == 0x1e200c00:
-   nw = w
-   if r1 == old_f: nw = (nw & ~0x3e0) | (new_f << 5)
-   if r2 == old_f: nw = (nw & ~0x1f0000) | (new_f << 16)
-   return nw
-  if (w & 0xffa00000) == 0x1f000000:
-   ra = (w >> 10) & 31; nw = w
-   if r1 == old_f: nw = (nw & ~0x3e0) | (new_f << 5)
-   if r2 == old_f: nw = (nw & ~0x1f0000) | (new_f << 16)
-   if ra == old_f: nw = (nw & ~0x7c00) | (new_f << 10)
-   return nw
- 0
+ fields=mirv2_a64_float.sources(w,true)
+ if fields==0: return 0
+ for i..(fields&3):
+  shift=mirv2_a64_float.shift(fields,i)
+  if ((w>>shift)&31)==old_f: w^=(old_f^new_f)<<shift
+ w
 
 pkg is_pure_inv_alu9(w uint) bool:
  rd = w & 31; if rd >= 31 || rd == 29: return false
