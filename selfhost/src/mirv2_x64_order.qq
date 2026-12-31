@@ -1,0 +1,55 @@
+/// Block layout for verified scalar functions. Keep the original block
+/// numbers so edge copies and jump targets still use the checked graph.
+import ast: NO
+import mir2/ir
+import mir2/regalloc: Plan
+
+// With moves on the edge into the body the branch cannot jump
+// directly there. Keep the test first to avoid a second jump.
+_moves(m const *ir.Mir,p const *Plan,b ir.Block) bool:
+ edge=b.term.yes
+ first=m.blocks[edge.target].first
+ for j in 0..edge.count:
+  dst=p.home_at(first+j,first+j)
+  if dst.kind==.absent: continue
+  src=p.home_at(m.args[edge.first+j],b.end)
+  if src.kind!=dst.kind||src.index!=dst.index: return true
+ false
+
+// A test call must stay ahead of calls in the body because the layout
+// check compares the sequence of direct call targets.
+_test_call(m const *ir.Mir,i uint) bool:
+ if m.calls.len<2: return false
+ b=m.blocks[i]
+ for id in b.first+b.params..b.end:
+  if m.code[id].op==ir.CALL: return true
+ false
+
+// A backward scan finds a jump to the header. Each path through the
+// body must return or run forward to that jump. Moving the test after
+// the body lets its conditional jump alone repeat the loop.
+pkg blocks(m const *ir.Mir,p const *Plan) Vec<uint> uses alloc:
+ n=m.blocks.len
+ use order=vec.zeros<uint>(n+1)
+ order[n]=NO
+ latch=NO
+ i=n
+ while i>1:
+  i-=1
+  order[i]=i
+  t=m.blocks[i].term
+  if t.kind==ir.JUMP&&t.yes.target<i:
+   latch=i
+   continue
+  if latch==NO||t.kind==ir.RET: continue
+  if t.kind==ir.BRANCH&&t.yes.target==i+1&&m.blocks[latch].term.yes.target==i:
+   // Keep the existing single-block layout. A longer body must fall
+   // through to the loop exit immediately after the relocated test.
+   if latch==i+1||t.no.target==latch+1&&!_test_call(m,i)&&!_moves(m,p,m.blocks[i]):
+    for j in i..latch: order[j]=j+1
+    order[latch]=i
+   latch=NO
+   continue
+  if !(t.kind in ir.JUMP,ir.BRANCH)||!(i<t.yes.target<=latch): latch=NO
+  elif t.kind==ir.BRANCH&&!(i<t.no.target<=latch): latch=NO
+ order.take()

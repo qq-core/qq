@@ -76,6 +76,35 @@ main() uses io:
 "
  _choose(src,3)
 
+test "MirV2 keeps a conditional backedge after a diamond with live words":
+ _choose(r"mix(x,y,n int) int:
+ for i..n as uint:
+  if (i&1)==0:
+   t=x-y
+   y=x^y
+   x=t
+  else:
+   t=y-x
+   y=x^y
+   x=t
+ x-y
+main() uses io:
+ f fn(int,int,int) int=mix
+ print_i(f(-7,13,arg(1).len as int))
+",1)
+
+test "MirV2 preserves early returns from a loop with a conditional backedge":
+ _choose(r"scan(x,y,n int) int:
+ for i..n as uint:
+  if x<y: return x-y
+  x-=y
+  y+=1
+ x+y
+main() uses io:
+ f fn(int,int,int) int=scan
+ print_i(f(23,3,arg(1).len as int))
+",1)
+
 test "MirV2 selects both identical sums and their caller across a word cast":
  _choose(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
 s(a,b,c,d,e int) int: (a+b+c+d+e) as int
@@ -424,3 +453,43 @@ test "MirV2 preserves a sum input already in the return register":
  expected.alu_ri(x64_asm.ALU_XOR,x64_asm.RAX,127)
  expected.ret_()
  assert(out.code.as_str()==expected.code.as_str())
+
+test "MirV2 combines product halves before another word operation only when both halves die":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint,types.U64],types.U64)
+ for keep in [false,true]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64,types.U64])
+  high=m.add(ir.Inst{op=ir.UMULH ty=types.U64 x=0 y=1})
+  low=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=1 y=0})
+  mix=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=high y=low})
+  value=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=mix y=if keep: low else: 0})
+  m.finish(entry,ir.Term{kind=ir.RET =value})
+  assert(verify.check_body(&m,&table,0)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else:
+   assert(false)
+   return
+  assert(str.contains(out.code.as_str(),"\x0f\xaf")==keep)
+
+test "MirV2 branches directly on the flags from a combined product":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint,types.U64],types.U64)
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64,types.U64])
+ high=m.add(ir.Inst{op=ir.UMULH ty=types.U64 x=0 y=1})
+ low=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=0 y=1})
+ bits=m.add(ir.Inst{op=ir.BIT_AND ty=types.U64 x=high y=low})
+ zero=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ cond=m.add(ir.Inst{op=ir.NE ty=types.BOOL x=bits y=zero})
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ m.finish(entry,ir.Term{kind=ir.BRANCH value=cond =yes =no})
+ for n in [7 as uint,19]:
+  exit=m.start([])
+  value=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=n})
+  m.finish(exit,ir.Term{kind=ir.RET =value})
+ assert(verify.check_body(&m,&table,0)==none)
+ use out=mirv2_x64_emit.emit(&m,0) else:
+  assert(false)
+  return
+ assert(str.contains(out.code.as_str(),"\x48\x21\xd0\x74"))
