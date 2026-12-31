@@ -45,7 +45,7 @@ Vec<T>._zero_from(start,n uint) uses alloc:
  if n<start: return
  if n>cap: _grow(n)
  // Capacity bounds n*T.size. Publish only fully initialized elements.
- if n>start: trust {memzero((ptr+start*T.size) as *byte,(n-start)*T.size)}
+ if n>start: trust {memzero(ptr+start*T.size,(n-start)*T.size)}
  len=n
 /// Replaces all elements with n zeros, reusing capacity. Integers, floats and bool only.
 Vec<T>.reset_zeros(n uint) uses alloc: _zero_from(0,n)

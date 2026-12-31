@@ -337,12 +337,12 @@ Map<K,V>.entry(key K) *V uses alloc:
      sh=ctz(emp)&56;c[g]=w|((tpat&0xff)<<sh)
      fill++;len++;sp=sl+((g<<3)+(sh>>3))*map_iter.Slot<K,V>.size
      store(sp.key.as_ptr(),key)
-     if V.size>0: memzero(sp.val.as_ptr() as *byte,V.size)
+     if V.size>0: memzero(sp.val.as_ptr(),V.size)
      return sp.val.borrow_live()
     if ((~w)&SWAR_HIGH)!=0: break
     g=(g+1)&gmask
   r=table.insert<Map<K,V>,K,V>(self,key);sp=slots+(r>>1)*map_iter.Slot<K,V>.size
-  if (r&1)!=0&&V.size>0: memzero(sp.val.as_ptr() as *byte,V.size)
+  if (r&1)!=0&&V.size>0: memzero(sp.val.as_ptr(),V.size)
   sp.val.borrow_live()
 /// Returns `*V` for `key`, inserting `def` only if `key` is absent. Drops unused `def` on hit.
 Map<K,V>.get_or_put(key K,def V) *V uses alloc:

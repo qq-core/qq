@@ -103,7 +103,7 @@ pkg dispose<T>(s **T) uses alloc:
 pkg zero_words_prefix(p *uint,n uint):
  trust:
   if n==2*uint.size {p[0]=0;p[1]=0}
-  else: memzero(p as *byte,n)
+  else: memzero(p,n)
 
 // The underlying cell never escapes. Only atomic operations observe its word.
 pkg word_new(v uint) cell.SyncCell<uint>: trust {cell.sync_cell(v)}
