@@ -1,5 +1,6 @@
 /// Writes to globals and closes through borrowed fields during cleanup.
 import scfg_partial
+import scfg_liveness
 import scfg_assign
 import scfg_storage
 import scfg_replacement
@@ -412,7 +413,7 @@ direct_view_site(cfg const *Scfg,current_op,k uint,loan ScfgDep,kind byte,sp,ori
  // Direct reads of named values carry the same source and place.
  o.kind==SC_COPY && o.subkind==0 && o.src!=NO && o.src==o.place && k==place_key(cfg,o.src) && o.span==sp && !_failed_guard(cfg,k,at,kind,sp,origin,inv,out)
 
-pkg view(cfg const *Scfg, d ScfgDep, sp, inv ScfgSpan, kind byte, out *Vec<ScfgDiag>, current_op uint=0, checked_place uint=NO) uses alloc:
+pkg view(cfg const *Scfg,d ScfgDep,sp,inv ScfgSpan,kind byte,out *Vec<ScfgDiag>,current_op uint=0,checked_place uint=NO) bool uses alloc:
  key=d.place; at=d.origin; mutation=inv
  if key_root_kind(d.target)==SC_ROOT_GLOBAL:
   key=key_root_only(d.target)
@@ -422,10 +423,44 @@ pkg view(cfg const *Scfg, d ScfgDep, sp, inv ScfgSpan, kind byte, out *Vec<ScfgD
     if o.kind==SC_ASSIGN && o.src==b.dst && key_root_kind(root_key(cfg,o.dst))==SC_ROOT_LOCAL { at=o.span; break }
    break
   if d.gen>=2 && d.gen-2<cfg.ops.len: mutation=_cleanup_site(cfg,cfg.ops[d.gen-2])
- start=out.len
- exact=direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out)
- emit_loan(out,kind,cfg.fn_id,key,d.target,sp,at,mutation,exact)
- // The generated cursor read uses the loop header as its source location.
- if out.len>start && kind==SC_DIAG_VIEW_MUT && current_op>0 && current_op<=cfg.ops.len:
+ cursor=false
+ if kind==SC_DIAG_VIEW_MUT&&current_op>0&&current_op<=cfg.ops.len:
   op=cfg.ops[current_op-1]
-  out[start].iteration_read=op.kind==SC_CALL && op.subkind==4 && op.span==sp
+  if op.span==sp:
+   cursor=op.kind==SC_CALL&&op.subkind==4
+   if out.len>0&&_rejected_iterable(cfg,current_op-1,sp,at,mutation,d.gen,out): return false
+ start=out.len
+ exact=cursor||direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out)
+ emit_loan(out,kind,cfg.fn_id,key,d.target,sp,at,mutation,exact)
+ if cursor&&out.len>start: out[start].iteration_read=true
+ true
+
+// A reset can affect the next step only if it reaches the head without
+// evaluating the input again. An exit from a nested loop can instead
+// invalidate the input on the next pass through its enclosing loop.
+_repeats(cfg const *Scfg,gen,head,init uint) bool uses alloc:
+ if gen<2||gen-2>=cfg.ops.len: return true
+ use order=scfg_liveness.postorder(cfg,cfg.ops[gen-2].block,init)
+ for b in order:
+  if b==head: return true
+ false
+
+// The step, branch and item binding can all repeat a rejected input.
+// An argument can fail at the call site while a different borrow supplies
+// the result. Check the origin before skipping a loan with the same reset.
+_rejected_iterable(cfg const *Scfg,j uint,header,origin,mutation ScfgSpan,gen uint,out const *Vec<ScfgDiag>) bool uses alloc:
+ while j>0:
+  j--
+  init=cfg.ops[j]
+  if init.span!=header: break
+  if init.kind!=SC_CALL||init.subkind!=3: continue
+  head=cfg.ops[j+1].target
+  while j>init.aux:
+   j--
+   input=cfg.ops[j]
+   for row in *out:
+    if row.kind!=SC_DIAG_VIEW_MUT||row.primary!=input.span: continue
+    if row.invalidation==mutation&&row.origin==origin: return true
+    if !_repeats(cfg,gen,head,init.block): return true
+  break
+ false

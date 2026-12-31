@@ -390,9 +390,9 @@ impl<'a> Walker<'a> {
                 self.loop_stmt(id, body, invs, filter, Loop::Range(lo, hi, var, inclusive));
             }
             Stmt::ForIter { iter, ref idx_var, ref var, ref body, filter, ref invs } => {
-                let iv = self.expr_value(iter);
+                let (first, iv) = (self.cfg.ops.len() as u32, self.expr_value(iter));
                 let it = self.temp();
-                self.stmt_op(id, op(SC_CALL).sub(3).data(it, iv, SC_NO).flag(self.facts.moves(self.var_ty(id))));
+                self.stmt_op(id, op(SC_CALL).sub(3).data(it, iv, SC_NO).aux(first).flag(self.facts.moves(self.var_ty(id))));
                 self.loop_stmt(id, body, invs, filter, Loop::Iter(it, var, idx_var.as_deref()));
             }
             Stmt::Match { scrut, ref arms } => self.match_arms(Err(id), scrut, arms, output),

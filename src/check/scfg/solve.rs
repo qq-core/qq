@@ -208,6 +208,12 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
             let d = reach::stale_origin(cfg, st, d);
             let mut fault = drop_mut::view(cfg, *d, span, invalidation_span(cfg, st, *d, span));
             if reach::operand_conflict(cfg, st, *d) { fault.kind = DIAG_ALIAS_MUT; }
+            let mut ops = cfg.ops.get(..st.current_op as usize).unwrap_or_default().windows(2);
+            if fault.kind == DIAG_VIEW_MUT && !out.is_empty() && let Some([init, edge]) = ops.by_ref().rev().take_while(|p| p[1].span == span)
+                .find(|p| p[0].span == span && p[0].kind == SC_CALL && p[0].subkind == 3)
+                && ops.skip(init.aux as usize).any(|p| out.iter().any(|r| r.kind == fault.kind && r.primary == p[0].span
+                    && (r.invalidation == fault.invalidation && r.origin == fault.origin || cfg.ops.get(d.reset_op.wrapping_sub(1) as usize)
+                        .is_some_and(|reset| !solve_run::postorder_from(cfg, reset.block, init.block).contains(&(edge.target as usize)))))) { continue; }
             emit_view_read(cfg, st, key, *d, fault, out);
             return;
         }

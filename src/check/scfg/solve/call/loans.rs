@@ -100,25 +100,16 @@ pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum:
 // Follow only the copies feeding the cursor, preserving projected fields.
 fn iterator_sources(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64) {
     let Some(end) = st.current_op.checked_sub(1) else { return };
-    let Some(ops) = cfg.ops.get(..end as usize) else { return };
+    let Some(ops) = cfg.ops.get(op.aux as usize..end as usize) else { return };
     if op.src >= op.dst || op.dst as usize >= cfg.places.len()
         || ops.last().is_some_and(|step| step.kind == SC_CALL && step.dst == op.src) { return; }
-    // Lowering emits the first entrance to each block before its back edges.
-    let mut live = vec![false; cfg.blocks.len()];
-    live[cfg.entry as usize] = true;
-    for step in ops {
-        if step.kind != SC_EXIT || step.subkind != SC_BRANCH || !live[step.block as usize] { continue; }
-        for target in [step.target, step.target2] {
-            if let Some(b) = live.get_mut(target as usize) { *b = true; }
-        }
-    }
     // The expression's result is allocated first and its cursor last.
     let mut sources = vec![u64::MAX; (op.dst - op.src) as usize];
     sources[0] = place_key(cfg, op.src);
     for step in ops.iter().rev() {
         if !matches!(step.kind, SC_COPY | SC_BORROW | SC_ASSIGN) || step.src == SC_NO || !(op.src..op.dst).contains(&step.dst) { continue; }
         let wanted = sources[(step.dst - op.src) as usize];
-        if wanted == u64::MAX || !live[step.block as usize] { continue; }
+        if wanted == u64::MAX || cfg.blocks[step.block as usize].first_live >= st.current_op { continue; }
         let key = place_key(cfg, step.dst);
         if step.kind != SC_COPY {
             let Some((expr, _)) = c.program.arena.exprs.get(step.origin_expr as usize) else { continue };

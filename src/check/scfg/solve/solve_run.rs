@@ -308,12 +308,13 @@ pub(crate) fn solve_cfg(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts) -
 }
 
 // Iterative depth-first traversal avoids recursive calls for deep branches.
-pub(super) fn postorder(cfg: &Scfg) -> Vec<usize> {
+pub(super) fn postorder(cfg: &Scfg) -> Vec<usize> { postorder_from(cfg, cfg.entry, SC_NO) }
+pub(super) fn postorder_from(cfg: &Scfg, start: u32, stop: u32) -> Vec<usize> {
     let n = cfg.blocks.len();
     if n == 1 { return vec![cfg.entry as usize]; }
     let mut order = Vec::with_capacity(n);
     let mut seen = vec![false; n];
-    let mut stack = vec![cfg.entry as usize];
+    let mut stack = vec![start as usize];
     while let Some(b) = stack.pop() {
         if b >= n {
             order.push(b - n);
@@ -323,7 +324,7 @@ pub(super) fn postorder(cfg: &Scfg) -> Vec<usize> {
         seen[b] = true;
         stack.push(b + n);
         let Some(op) = cfg.ops.get(cfg.blocks[b].terminator_op as usize) else { continue };
-        if op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
+        if b as u32 == stop || op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
         if (op.target as usize) < n { stack.push(op.target as usize); }
         if (op.target2 as usize) < n && op.target2 != op.target { stack.push(op.target2 as usize); }
     }

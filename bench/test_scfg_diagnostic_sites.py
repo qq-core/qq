@@ -30,6 +30,89 @@ main() uint:
  if payload=v: return *payload+*other
  0
 """, [(10, 13), (10, 33)]
+    # The headers share a line. Both writes in the first loop affect one cursor.
+    yield "sibling_cursors", "E130", """f(c bool,a,b []uint):
+ if c { for x in a { a[0]=x; a[1]=x } } else { for y in b { b[0]=y } }
+""", [(2, 9), (2, 48)]
+    yield "nested_cursors", "E130", """f(a,b []uint):
+ for x in a: for y in b { a[0]=x; b[0]=y }
+""", [(2, 2), (2, 14)]
+    # Re-entering the inner loop reads saved again. Keep that error at saved.
+    for name, inner, outer, sites in (
+        ("repeat_both", "", "", [(5, 24)]),
+        ("repeat_outer", "; break", "", [(5, 24)]),
+        ("repeat_inner", "", "; break", [(5, 15)]),
+        ("repeat_neither", "; break", "; break", []),
+    ):
+        yield name, "E130", f"""import std/str
+f(a []uint) uses alloc:
+ b=str.buf_from("abc")
+ saved=b.as_str()
+ for _ in a {{ for _ in saved {{ b.push("!"){inner} }}{outer} }}
+""", sites
+    # A rejected input and an independent step can share a line.
+    for name, expr, sites in (
+        ("saved_then_cursor", "saved", [(6, 11), (6, 26)]),
+        ("conditional_iterable", '(if c: saved else: "abc")', [(6, 18), (6, 46)]),
+        ("split_iterable", "(\n  saved\n )", [(7, 3), (8, 13)]),
+    ):
+        yield name, "E130", f"""import std/str
+f(c bool,a []uint) uses alloc:
+ b=str.buf_from("abc")
+ saved=b.as_str()
+ b.push("0")
+ for _ in {expr} {{ _=c }}; for x in a {{ a[0]=x }}
+""", sites
+    # The condition and the loop read different views of the same buffer.
+    yield "condition_and_cursor", "E130", """import std/str
+f(a []uint) uses alloc:
+ b=str.buf_from("abc")
+ saved=b.as_str()
+ for _ in a: for _ in (if saved.len!=0: b.as_str() else: b.as_str()) { b.push("!") }
+""", [(5, 14), (5, 27)]
+    # Either array element can supply the first loan. The stale input and the
+    # later cursor read have different owners and require separate fixes.
+    for name, values in (("left_stale", "a.as_str(),b.as_str()"), ("right_stale", "b.as_str(),a.as_str()")):
+        yield name, "E130", f"""import std/str
+f() uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ items=[{values}]
+ a.push("0")
+ for _ in items: b.push("!")
+""", [(7, 2), (7, 11)]
+    # A reset on a break path affects the next entry through the input.
+    yield "reenter_array", "E130", """import std/str
+f(outer []uint,c bool) uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ items=[a.as_str(),b.as_str()]
+ a.push("0")
+ for _ in outer {
+  for _ in (
+   items
+  ) { if c { b.push("!"); break } }
+ }
+""", [(9, 4)]
+    # The first loop can be empty. The second write then changes a live view.
+    yield "distinct_writes", "E130", """import std/str
+f(a []uint) uses alloc:
+ b=str.buf_from("b")
+ saved=b.as_str()
+ for _ in a: b.push("1")
+ for _ in saved: b.push("2")
+""", [(6, 2), (6, 11)]
+    # A stale argument and the fresh result can share a write and owner.
+    yield "argument_and_cursor", "E130", """import std/str
+fresh(s,old str) str: s
+f(outer []uint) uses alloc:
+ b=str.buf_from("b")
+ saved=b.as_str()
+ for _ in outer:
+  for _ in fresh(b.as_str(),
+   saved
+  ): b.push("!")
+""", [(7, 3), (7, 12), (8, 4)]
     yield "thread_calls", "E134", """import std/os
 import std/par
 

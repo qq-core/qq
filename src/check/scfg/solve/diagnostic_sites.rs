@@ -179,7 +179,7 @@ pub(super) fn emit_view_read(cfg: &Scfg, st: &State, key: u64, loan: Dep, mut d:
         read.kind == SC_CALL && read.subkind == 4 && read.span == d.primary);
     // Direct reads of named values carry the same source and place. A projection may check the copied value again.
     let exact_loan = d.kind != DIAG_VIEW_MUT || (loan.place == key && root_kind(loan.target) == SC_ROOT_LOCAL && loan.physical());
-    let exact = view_kind(d.kind) && exact_loan && root_kind(key) != SC_ROOT_TEMP
+    let exact = d.iteration_read || view_kind(d.kind) && exact_loan && root_kind(key) != SC_ROOT_TEMP
         && current.is_some_and(|(&read, earlier)|
             read.kind == SC_COPY && read.subkind == 0 && read.src != SC_NO && read.src == read.place
             && key == place_key(cfg, read.src) && read.span == d.primary && !failed_guard(cfg, earlier, key, &d, out));

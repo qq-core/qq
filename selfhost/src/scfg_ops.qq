@@ -105,7 +105,7 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
   if d.gen!=0:
    inv_sp=_invalidation_span(cfg, st, d, sp)
    kind=if scfg_reach.operand_conflict(cfg,st,d): SC_DIAG_ALIAS_MUT else: SC_DIAG_VIEW_MUT
-   scfg_drop_mut.view(cfg,d,sp,inv_sp,kind as byte,out,st.current_op,k); return
+   if scfg_drop_mut.view(cfg,d,sp,inv_sp,kind as byte,out,st.current_op,k): return
 
 /// A store through a slice also changes the backing table and other handles to it.
 pkg table_targets(old const *Vec<ScfgDep>, key uint, through_slice bool, tables *Vec<uint>) uses alloc:

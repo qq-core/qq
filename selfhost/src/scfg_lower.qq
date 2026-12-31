@@ -408,7 +408,10 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
   SK_FOR_RANGE:
    lo=_expr(w,st.a);hi=_expr(w,st.b);_loop(w,sid,lo,hi)
   SK_FOR_ITER:
-   it=_expr(w,st.a); iter=mk_temp(w); stmt_op(w,SC_CALL,3,sid,iter,it,NO,0,0,0,if is_move_ty(w.sm,si.var_ty): 1 else: 0)
+   // The cursor only needs the operations that evaluate its input.
+   first=w.cfg.ops.len
+   it=_expr(w,st.a);iter=mk_temp(w)
+   stmt_op(w,SC_CALL,3,sid,iter,it,NO,first,0,0,if is_move_ty(w.sm,si.var_ty): 1 else: 0)
    _loop(w,sid,iter)
   SK_MATCH: _match(w,st.a,st.b,st.c,dst_out,eid,sid,take,returning)
   SK_DEFER: w.defers.push(DeferEntry{s=st.a n=st.b stmt=sid start=w.cfg.ops.len locals=w.locals.len})

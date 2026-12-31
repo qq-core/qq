@@ -258,7 +258,7 @@ pub struct ScfgOp {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScfgBlock {
-    pub id: u32,
+    pub first_live: u32, // One-based first reachable edge, zero at entry and SC_NO if unreachable.
     pub op_count: u32,
     pub terminator_op: u32,
     // One-based predecessor op, zero before the first edge, SC_NO at joins.
@@ -301,21 +301,23 @@ impl Scfg {
 
     pub fn new(fn_id: u32) -> Self {
         let mut cfg = Self { fn_id, entry: 0, ..Self::default() };
-        cfg.blocks.push(ScfgBlock { id: 0, terminator_op: SC_NO, ..ScfgBlock::default() });
+        cfg.blocks.push(ScfgBlock { terminator_op: SC_NO, ..ScfgBlock::default() });
         cfg
     }
 
     pub fn new_block(&mut self) -> u32 {
         let id = self.blocks.len() as u32;
-        self.blocks.push(ScfgBlock { id, terminator_op: SC_NO, ..ScfgBlock::default() });
+        self.blocks.push(ScfgBlock { first_live: SC_NO, terminator_op: SC_NO, ..ScfgBlock::default() });
         id
     }
 
     pub fn record(&mut self, op: ScfgOp) {
         let index = self.ops.len() as u32;
         if op.kind == SC_EXIT && op.subkind == SC_BRANCH {
+            let live = self.blocks.get(op.block as usize).is_some_and(|b| b.first_live != SC_NO);
             let mut edge = |target: u32| {
                 if let Some(block) = self.blocks.get_mut(target as usize) {
+                    if live && block.first_live == SC_NO { block.first_live = index + 1; }
                     block.incoming = if block.incoming == 0 { index + 1 } else { SC_NO };
                 }
             };
