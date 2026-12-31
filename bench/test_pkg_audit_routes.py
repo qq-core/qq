@@ -219,7 +219,8 @@ def optional_values(p):
  _=a.safe(p)+b.safe(p)+c.safe(p)
  """
     for i, (body, routes) in enumerate([
-        ("(b.maybe(p) ?? b.make()).read(p)", "b"),
+        ("((b.make() as ?b.R) ?? a.make()).read(p)", "b"),
+        ("((b.maybe(p) as ?b.R) ?? a.make()).read(p)", "ab"),
         ("((trust { v=b.maybe(p); v }) ?? b.make()).read(p)", "b"),
         ("((if *p!=0: b.maybe(p) else: none) ?? a.make()).read(p)", "ab"),
         ("(none ?? b.make()).read(p)", "b"),

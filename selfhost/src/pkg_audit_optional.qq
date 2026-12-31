@@ -10,9 +10,14 @@ _value(w *Walk,id,d uint) Paths uses alloc mem io:
 // The left operand has already executed. Save its origin before the fallback
 // can modify the same local.
 pkg fallback(w *Walk,a,b,d uint) Paths uses alloc mem io:
- if w.sm.ctx.exprs[a].kind==EK_NONE: return _value(w,b,d)
+ ex=&w.sm.ctx.exprs[a]
+ if ex.kind==EK_NONE: return _value(w,b,d)
  r=w.sites else return _value(w,b,d)
  left=if r.overlap: pkg_audit_origins.expr(r,a) else: 0
+ // Wrapping the payload always produces a present optional. An identity cast can preserve none.
+ if ex.kind==EK_CAST:
+  ty=w.sm.einfo[a].ty
+  if ty<w.sm.tys.len&&w.sm.tys[ty].kind==tys.K_OPT&&w.sm.tys[ty].a==w.sm.einfo[ex.b].ty: return Paths{route=left}
  use join=pkg_audit_origins.Join{}
  join.include(r)
  right=_value(w,b,d)
