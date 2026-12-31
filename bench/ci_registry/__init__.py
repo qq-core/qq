@@ -8,7 +8,16 @@ from typing import NamedTuple
 DIGEST_TARGETS = "interp-sh,interp-s0,c11,native,x86_64-linux,aarch64-linux,riscv64-linux,wasm32"
 
 # Catch missing or truncated domains after the migration. Adding suites needs no central edit.
-_MIN_SUITES = {"backends": 12, "fs_exec": 1, "packages": 16, "safety": 7, "scfg": 27, "stdlib": 13, "tooling": 13}
+_MIN_SUITES = {
+    "backends": 12,
+    "fs_exec": 1,
+    "packages": 16,
+    "safety": 7,
+    "scfg": 27,
+    "standalone": 186,
+    "stdlib": 13,
+    "tooling": 13,
+}
 
 
 class Variant(NamedTuple):
