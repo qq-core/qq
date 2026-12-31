@@ -16,6 +16,7 @@ from hash_report import digest, parse_record
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+from agent_cost import compare_langs
 from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
 from apps.hash.fixtures import tree_entries
 from apps.release import check_release_receipt
@@ -79,33 +80,43 @@ def source_snapshot():
     return {str(path.relative_to(REPO)): digest(path) for path in paths}
 
 
+def o200k_counts(sources):
+    directory = compare_langs.resolve_tiktoken()
+    if directory:
+        manifest = Path(directory) / "package.json"
+        package = parse_record(manifest.read_bytes()) if manifest.is_file() else {}
+        if package.get("name") == "js-tiktoken":
+            tokens = compare_langs.tokenize_batch(sources)
+            if tokens:
+                return {key: row["o200k"] for key, row in tokens.items()}, f"js-tiktoken {package['version']}"
+
+    # Python installations may specify either the package or its parent.
+    root = Path(directory) if directory else None
+    if root and root.name == "tiktoken" and not (root / "tiktoken").is_dir():
+        root = root.parent
+    add_path = root and (root / "tiktoken").is_dir()
+    if add_path:
+        sys.path.insert(0, str(root))
+    try:
+        import tiktoken
+        encoding = tiktoken.get_encoding("o200k_base")
+    except (ImportError, AttributeError) as error:
+        raise RuntimeError("Install tiktoken or set QQ_TIKTOKEN_PATH to the js-tiktoken package directory") from error
+    finally:
+        if add_path:
+            sys.path.pop(0)
+    counts = {key: len(encoding.encode_ordinary(text)) for key, text in sources.items()}
+    return counts, getattr(tiktoken, "__version__", "unknown")
+
+
 def source_tokens(qq, programs):
-    for directory in (None, os.environ.get("QQ_TIKTOKEN_PATH")):
-        if directory:
-            root = Path(directory)
-            if root.name == "tiktoken" and not (root / "tiktoken").is_dir():
-                root = root.parent
-            sys.path.insert(0, str(root))
-        try:
-            import tiktoken
-            if hasattr(tiktoken, "get_encoding"):
-                break
-        except ImportError:
-            pass
-        sys.modules.pop("tiktoken", None)
-    else:
-        raise RuntimeError("install tiktoken or set QQ_TIKTOKEN_PATH for o200k_base counts")
-    encoding = tiktoken.get_encoding("o200k_base")
-    files = {"qq": (HERE / "hash.qq",),
-             "c": (HERE / "hash.c",), "go": (HERE / "hash.go",),
-             "rust": (HERE / "rust/hash.rs",), "zig-fast": (HERE / "hash.zig",),
-             "zig-safe": (HERE / "hash.zig",), "blood": (HERE / "hash.blood",)}
-    counts = {name: sum(len(encoding.encode(path.read_text())) for path in paths)
-              for name, paths in files.items() if name in programs}
-    pretty = execute([qq, "fmt", "--pretty", HERE / "hash.qq"])
-    return {"prod_o200k": counts,
-            "qq_pretty_prod_o200k": len(encoding.encode(pretty)),
-            "tokenizer_version": getattr(tiktoken, "__version__", "unknown")}
+    files = {"qq": "hash.qq", "c": "hash.c", "go": "hash.go", "rust": "rust/hash.rs",
+             "zig-fast": "hash.zig", "zig-safe": "hash.zig", "blood": "hash.blood"}
+    sources = {name: (HERE / files[name]).read_text(encoding="utf8") for name in programs}
+    sources["pretty"] = execute([qq, "fmt", "--pretty", HERE / "hash.qq"])
+    counts, version = o200k_counts(sources)
+    pretty = counts.pop("pretty")
+    return {"prod_o200k": counts, "qq_pretty_prod_o200k": pretty, "tokenizer_version": version}
 
 
 def execute(args, cwd=None, timeout=300, env=None):

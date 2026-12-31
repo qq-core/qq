@@ -127,6 +127,7 @@ def prepare(args):
         host = host_info(programs, built=built, go=go)
         raw, rows = read_references(donor, reused, sources, host)
     safety = check_qq(qq, HERE / "hash.qq")
+    counts = source_tokens(qq, programs)
     metadata = build_all(work, qq, built, go=go)
     if donor:
         copy_references(donor, work, rows)
@@ -135,7 +136,7 @@ def prepare(args):
             receipt.write(raw)
     else:
         host = host_info(programs, go=go)
-    info = {"base": source_revision(), "group": args.group,
+    info = {**counts, "base": source_revision(), "group": args.group,
             "sources": sources, "binaries": metadata, "fixtures": {},
             "test_o200k": 0, "host": host,
             "host_cpus": online_cpus(), "build_cpus": sorted(os.sched_getaffinity(0)),
@@ -150,7 +151,6 @@ def prepare(args):
         verified_binaries(work, info, live_runtime=True)
     from fixtures import prepare as make_fixtures
     info["fixtures"] = make_fixtures(work, linux_archive=args.linux_archive)
-    info.update(source_tokens(qq, programs))
     check_all(work, programs)
     if compiler != digest(qq):
         raise ValueError("qq changed during preparation")

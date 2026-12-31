@@ -1,6 +1,7 @@
 """Check receipt continuity and reject inconsistent hash reference builds."""
 import copy
 import json
+import os
 import tempfile
 import unittest
 from hashlib import sha256
@@ -352,6 +353,29 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "donor fixtures"):
                 run.prepare(args)
             self.assertEqual(run.tree_fingerprint(root), before)
+
+    def test_tokenizer_failure_leaves_work_reusable(self):
+        args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl",
+                               reuse_references=None, build_reference=[])
+        with (patch.object(run, "check_qq"), patch.object(run, "source_snapshot", return_value={}),
+              patch.object(run, "build_all", side_effect=AssertionError("started a build")),
+              patch.object(run, "source_tokens", side_effect=RuntimeError("missing tokenizer")),
+              self.assertRaisesRegex(RuntimeError, "missing tokenizer")):
+            run.prepare(args)
+        self.assertEqual(list(self.copy.iterdir()), [])
+
+    def test_js_tokenizer_counts_only_the_selected_sources_and_pretty_qq(self):
+        manifest = {"name": "js-tiktoken", "version": "1.2.3"}
+        (self.root / "package.json").write_text(json.dumps(manifest))
+        tokens = {key: {"o200k": n} for key, n in (("qq", 10), ("c", 20), ("pretty", 12))}
+        with (patch.dict(os.environ, QQ_TIKTOKEN_PATH=str(self.root)),
+              patch("agent_cost.compare_langs.tokenize_batch", return_value=tokens) as tokenize,
+              patch("hash_build.execute", return_value="formatted")):
+            result = run.source_tokens("qq", refs.GROUPS["openssl"])
+        tokenize.assert_called_once_with({"qq": (run.HERE / "hash.qq").read_text(),
+                                          "c": (run.HERE / "hash.c").read_text(), "pretty": "formatted"})
+        self.assertEqual(result, dict(prod_o200k={"qq": 10, "c": 20}, qq_pretty_prod_o200k=12,
+                                      tokenizer_version="js-tiktoken 1.2.3"))
 
     def test_invalid_runtime_fails_before_build_or_fixture_generation(self):
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl",
