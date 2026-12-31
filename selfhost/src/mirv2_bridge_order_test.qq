@@ -129,7 +129,7 @@ main() int!missing:
   use layouts=Storage{}
   use orders=Orders{}
   assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts,&orders))
-  assert(verify.check_body(&body,&table,fid,&layouts,&orders)==none)
+  assert(verify.check_body(&body,&table,fid,&layouts,mirv2_bridge_order.witness(&orders))==none)
   checked++
   name=sm.fns[fid].name
   if name in "either","early","guarded","choice","on_error":
@@ -184,7 +184,12 @@ main() int!missing:
    for block in body.blocks:
     if block.term.kind==ir.BRANCH: assert(block.term.yes.count==0&&body.blocks[block.term.yes.target].params==0)
   if !(name in "first","second","split","gap","same","index","nested"):
-   assert(orders.facts.len==0&&orders.steps.len==0)
+   assert(orders.blocks.len==0&&orders.edges.len==0&&orders.facts.len==0&&orders.steps.len==0)
+   if name=="plain":
+    assert(verify.check_body(&body,&table,fid,&layouts,&orders)!=none)
+    orders.edges.push(ir.Span{})
+    error=verify.check_body(&body,&table,fid,&layouts,mirv2_bridge_order.witness(&orders)) else: assert(false)
+    assert(error.issue==Issue.order)
    continue
   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
   assert(orders.facts.len==1&&orders.steps.len==1)

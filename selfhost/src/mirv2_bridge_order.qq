@@ -196,17 +196,22 @@ _cite(m *Mir,table const *Signatures,g Guard) ?Order:
  if fact!=none: m.calls[id].borrow_fact=0
  fact
 
+/// Replay a lowered body with this witness. An uncited table stays empty.
+/// Pass any partial table through so the verifier can reject it.
+pkg witness(rows const *Orders) ?const *Orders:
+ if rows.blocks.len==0&&rows.facts.len==0&&rows.edges.len==0&&rows.steps.len==0: return none
+ rows
+
+_fill(m const *Mir,rows *Orders,limit uint) uses alloc:
+ for id in rows.blocks.len..limit: rows.add_block([],successor_count(m.blocks[id].term))
+
 pkg emit(m *Mir,table const *Signatures,guards const []Guard,orders *Orders) uses alloc:
- next=0 as uint
- for id in 0..m.blocks.len:
-  count=successor_count(m.blocks[id].term)
-  if next<guards.len&&guards[next].block==id:
-   cited=_cite(m,table,guards[next])
-   next++
-   if fact=cited:
-    orders.add_block([fact],count)
-    continue
-  orders.add_block([],count)
+ for g in guards:
+  fact=_cite(m,table,g) else: continue
+  _fill(m,orders,g.block)
+  orders.add_block([fact],successor_count(m.blocks[g.block].term))
+ if orders.blocks.len==0: return
+ _fill(m,orders,m.blocks.len)
  for id,b in m.blocks:
   for arm in 0..successor_count(b.term):
    target=m.successor(b.term,arm).target
