@@ -89,7 +89,7 @@ main() uses io:
   assert(out.ok&&n>=1&&out.data.len<size)
   assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
 
-_step(src str,expected bool,by_word bool=false) uses alloc mem:
+_step(src str,expected bool,by_word bool=false,twice bool=false) uses alloc mem:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="step.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -102,14 +102,24 @@ _step(src str,expected bool,by_word bool=false) uses alloc mem:
  use ends=vec.filled<uint>(sm.fns.len,64)
  use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
  call=Fix{kind=FX_FN a=callee off=10}
- text="\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
- use out=mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call]) else:
+ second=call
+ second.off+=5
+ fixes Fix[2]=[call,second]
+ n=if twice: 2 else: 1
+ both="\xe8\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ text=if twice: both else: both[5..]
+ use out=mirv2_x64_pair.select(&sm,&c.table,fid,9,text,fixes[..n]) else:
   assert(!expected)
   return
  assert(expected&&out.fixes.len==0&&out.code.len!=0)
  if !by_word: assert(str.starts_with(out.code.as_str(),"\x40\x0f\xb6\xc6"))
- call.off++
- assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call])==none)
+ if twice:
+  assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call])==none)
+  assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text[5..],[call])==none)
+  second.a=fid
+  assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call,second])==none)
+ fixes[0].off++
+ assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,fixes[..n])==none)
 
 test "MirV2 widens a byte for the projected low product and rejects an unrelated fixup":
  for pair in ["umulh(a,b),a*b","a*b,umulh(a,b)","a/b,a*b"]:
@@ -133,3 +143,24 @@ test "MirV2 projects the captured word before an argument changes on a branch":
 main() uses io: print_u(fold(arg(1).len,arg(2).len))
 ")
   _step(src.as_str(),high=="a+b",by_word=true)
+
+test "MirV2 rebinds both words between two calls to the same helper":
+ _step(r"pair(a,b uint) (uint,uint): (a+b,a*b)
+fold(x,y uint) uint:
+ x,y=pair(x,y)
+ y,x=pair(x,y)
+ x-y
+main() uses io: print_u(fold(arg(1).len,arg(2).len))
+",true,by_word=true,twice=true)
+
+test "MirV2 returns the carry from a word pair after rebinding the sum":
+ _step(r"pair(a,b uint) (uint,bool):
+ sum=a+b
+ (sum,sum<a)
+fold(x,y uint) bool:
+ sum,carry=pair(x,y)
+ x=sum
+ if x==0: return carry
+ x<y
+main() uses io: print_u(fold(arg(1).len,arg(2).len) as uint)
+",true,by_word=true)

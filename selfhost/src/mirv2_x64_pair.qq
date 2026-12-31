@@ -1,11 +1,11 @@
 /// A word expression or byte fold can use scalar results of a pair helper.
-/// Replay the exact helper and the caller before dropping its call.
+/// Replay the exact helper and the caller before dropping any of its calls.
 import ast: NO
 import tys: Sema,T_U64,T_U8
 import mir/mir_flow
 import mir/mir_ir: BOUNDS
 import mir2/ir
-import mir2/types: I64,U64,U8
+import mir2/types: U64,U8
 import mir2/signatures: Signatures
 import mir2/storage: Storage
 import mir2/mir2_tuple
@@ -14,14 +14,14 @@ import mir2/mir2_byte_reduce
 import mir_bridge: Body
 import x64_asm.*
 
-_callee(start uint,text str,fixes const []Fix) ?uint:
+_callee(fixes const []Fix) ?uint:
  id=NO
  for f in fixes:
   if f.kind==FX_FN:
-   if id!=NO||f.a==NO: return none
+   if f.a==NO||id!=NO&&id!=f.a: return none
    id=f.a
   elif f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
- if id==NO||mirv2_x64_sites.direct(text,start,fixes,FX_TRAP)!=1: return none
+ if id==NO: return none
  id
 
 // Only a word and an unsigned byte passed by value can use this path.
@@ -95,16 +95,19 @@ _emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
  _finish(&a,fid,text)
 
 pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
- if fid>=sm.fns.len||fid>=native.entries.len||fixes.len==0||fixes.len>2: return none
+ if fid>=sm.fns.len||fid>=native.entries.len||fixes.len==0||fixes.len>32: return none
  view=NO
  single=fixes.len==1&&_single(sm,fid)
  if !single:
-  if !native.entries[fid].present||!(native.entries[fid].result in I64,U64): return none
+  if !native.entries[fid].present||!mirv2_native_ssa.word_type(native.entries[fid].result): return none
   view=mirv2_x64_scan.argument(native,fid) else: return none
-  if view==NO&&fixes.len!=1: return none
- callee=_callee(start,text,fixes) else: return none
+  if view!=NO&&fixes.len>2: return none
+ callee=_callee(fixes) else: return none
  if callee>=sm.fns.len||fid==callee||sm.fns[callee].decl==0: return none
  if tuple_chk.tuple_sid(sm,sm.fns[callee].ret)==NO: return none
+ // Only scalar callers can repeat the same helper. A byte fold may carry a bounds check.
+ calls=if view==NO: fixes.len else: 1
+ if mirv2_x64_sites.direct(text,start,fixes,FX_TRAP)!=calls: return none
  // Keep the temporary pair declaration out of the scalar ABI.
  use live=vec.zeros<bool>(sm.fns.len)
  live[fid]=true
@@ -116,13 +119,15 @@ pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const
  use raw=ir.Mir{}
  if !mirv2_bridge.lower_body(sm,callee,&table,&helper,&layouts): return none
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw,&layouts): return none
- if raw.calls.len!=1||raw.calls[0].callee!=callee: return none
+ if raw.calls.len!=calls: return none
+ for c in raw.calls:
+  if c.callee!=callee: return none
  use projected=mir2_tuple.project(&raw,fid,&helper,callee,&table,&layouts) else: return none
  if single: return _step(&projected,&table,fid,text)
  use body=ir.Mir{}
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&projected,&table,fid,&body,previous=&previous,word_casts=true,view=view): return none
- // Projection removed the only call. A word replacement must have no fixups.
+ // Projection removed every call. A word replacement must have no fixups.
  if view==NO: return mirv2_x64.words(&body,&previous,fid,text,[])
  if chosen=_emit(&body,&table,fid,text): return chosen
  if previous.blocks.len==0: return none
