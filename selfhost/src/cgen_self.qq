@@ -66,6 +66,10 @@ pkg compute(sm *Sema, r *reach.Reach) Vec<byte> uses alloc:
    if scan.const_ok[fi] != 0 && !_body(&scan, fi): scan.reject(fi)
  scan.const_ok.take()
 
+// C qualifies the receiver after type checking. Only its own storage inherits that qualifier.
+pkg const_self_place(g *cgen.CGen,eid uint) bool:
+ g.cur_fn<g.const_self.len&&g.const_self[g.cur_fn]!=0&&_self_root(g.sm,eid)
+
 _self_root(sm *Sema, eid uint) bool:
  if eid == NO: return false
  ei = sm.einfo[eid]; ex = sm.ctx.exprs[eid]
@@ -121,13 +125,23 @@ _ex(scan *_Scan, eid uint, allow_s bool) bool:
    else:
     b = sm.ctx.exprs[ex.a].a
     if _self_root(sm, b):
-     if !sm.is_ptr(sm.einfo[b].ty) && ex.ival > 0: return false
      if !scan.require_const(ci.r1): return false
     if !_ex(scan, b, true): return false
   elif ci.rk == RK_BUILTIN && ci.r1 == BI_DROP_VAL { if ex.ival > 0 && _self_root(sm, sm.ctx.cargs[ex.d].val): return false }
   elif ci.rk == RK_IFACE_CALL { if !_ex(scan, sm.ctx.exprs[ex.a].a, false): return false }
   elif !(ci.rk in RK_FN, RK_EXTERN, RK_BUILTIN, RK_ENUM_VAL) { if !_ex(scan, ex.a, false): return false }
-  for i..ex.ival { if !_ex(scan, sm.ctx.cargs[ex.d + i].val, false): return false }
+  for i..ex.ival:
+   av=sm.ctx.cargs[ex.d+i].val
+   arg=sm.ctx.exprs[av]
+   // A direct call may take the address of a field through a read-only parameter.
+   if arg.kind==EK_ADDROF&&ci.rk in RK_FN,RK_METHOD&&_self_root(sm,arg.a):
+    f=sm.fns[ci.r1]
+    pi=sm.arg_slot(ei.ord_s,ei.ord_n,i)
+    if pi>=f.par_n: return false
+    ty=sm.fparams[f.par_s+pi].ty
+    if !sm.is_const_ptr(ty)||sm.tys[ty].a!=sm.einfo[arg.a].ty: return false
+    av=arg.a
+   if !_ex(scan,av,false): return false
  true
 
 _es(scan *_Scan, s, n uint) bool:

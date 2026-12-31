@@ -367,7 +367,7 @@ emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc
  if sty == tys.T_VOID: emit_discard(g, scrut) else: emit_expr(g, scrut)
  deref = g.sm.is_ptr(sty) && g.sm.tys[g.sm.tys[sty].a].kind == tys.K_ENUM
  if deref: sty = g.sm.tys[sty].a
- st = next_tmp(g); wb(g, '{'); w(g, if sty == tys.T_VOID: "uint64_t" else: cty(g, sty)); wb(g, ' '); w_tm(g, st); wb(g, '=')
+ wb(g,'{');st=cframe.value_lhs(g,scrut,if sty==tys.T_VOID: tys.T_U64 else: sty)
  if sty == tys.T_VOID: wb(g, '0')
  elif deref { w(g, "(*("); eb_flush(g, m); w(g, "))") } else: eb_flush(g, m)
  w(g, ";\n")

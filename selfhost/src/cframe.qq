@@ -42,12 +42,61 @@ temp_lhs(g *CGen, ty uint, frame bool) uint uses alloc mem:
  w_tm(g, id); wb(g, '=')
  id
 
+// Capture a deferred C expression before a later operand can change its value.
+pkg save_arg(g *CGen,m,ty uint,ptr bool=false,ro bool=false) uses alloc mem:
+ tm=next_tmp(g)
+ if ro: w(g,"const ")
+ cgen_cty.write(g,ty)
+ w(g,if ptr: " *" else: " ");w_tm(g,tm);wb(g,'=')
+ eb_flush(g,m);w(g,";\n")
+ ew_tm(g,tm)
+
+// The C signature can qualify self even when its qq pointer type is mutable.
+// A match that has already loaded an enum stores the value instead of the pointer.
+pkg value_lhs(g *CGen,eid,ty uint) uint uses alloc mem:
+ ei=g.sm.einfo[eid]
+ if ei.rk==RK_SELF&&ei.ty==ty&&cgen_self.const_self_place(g,eid): w(g,"const ")
+ temp_lhs(g,ty,false)
+
+_zero_field(sm const *Sema,eid uint) bool:
+ ei=&sm.einfo[eid]
+ (ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD)&&sm.ty_size(ei.ty)==0
+
+// Empty fields have no C member. Walk through empty parents to the storage that owns the offset.
+pkg zero_field_addr(g *CGen,eid,ptr uint) bool uses alloc mem:
+ sm=g.sm
+ if !_zero_field(sm,eid): return false
+ id=eid
+ while sm.einfo[id].rk==RK_FIELD&&sm.einfo[id].r3==0:
+  base=sm.ctx.exprs[id].a
+  if !_zero_field(sm,base): break
+  id=base
+ ei=sm.einfo[id]
+ sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
+ off=sm.sfields[sm.structs[sid].f_s+ei.r2].off
+ ew(g,"((")
+ if !sm.is_const_ptr(ptr)&&cgen_self.const_self_place(g,eid): ew(g,"const ")
+ cgen_cty.write_expr(g,ptr)
+ ew(g,if off==0: ")(" else: ")((uintptr_t)(")
+ if ei.rk==RK_SELF_FIELD: ew(g,"qqv_self")
+ elif ei.rk==RK_WITH_FIELD:
+  if ei.r3==0: ewb(g,'&')
+  ew_lv(g,ei.r1)
+ else:
+  base=sm.ctx.exprs[id].a
+  if ei.r3!=0: cval.emit_expr(g,base)
+  elif sm.ctx.exprs[base].kind==EK_DEREF: cval.emit_expr(g,sm.ctx.exprs[base].a)
+  else {ew(g,"&(");cval.emit_base(g,base,true);ewb(g,')')}
+ if off!=0 {ew(g,")+");ewu(g,off);ew(g,"ULL))")}
+ else: ew(g,"))")
+ true
+
 // Freeze scalar parts of a place before a later index can change them.
 // Keep the original storage, including packed fields, for both reads and writes.
 pkg emit_operand(g *CGen, eid uint, pin bool) uses alloc mem:
  m = g.eb.len; cval.emit_expr(g,eid)
  if pin && g.sm.ctx.exprs[eid].kind > EK_NONE:
-  ty = g.sm.einfo[eid].ty; tm = temp_lhs(g,ty,false)
+  tm=value_lhs(g,eid,g.sm.einfo[eid].ty)
   eb_flush(g,m); w(g,";\n"); ew_tm(g,tm)
 
 array_data(g *CGen, eid uint) uses alloc mem:

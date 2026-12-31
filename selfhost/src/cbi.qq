@@ -70,12 +70,6 @@ _emit_call(g *CGen, eid uint, ex ast.Expr):
  g.aoff.len = ab; g.alen.len = ab; g.eb.len = eb_m
  if rtm != ast.NO: ew_tm(g, rtm)
 
-// Capture a deferred C expression before a later operand can change its value.
-_save(g *CGen, m uint, ty str, ptr bool=false):
- tm = next_tmp(g)
- w(g, ty); w(g, if ptr: " *" else: " "); w_tm(g, tm); wb(g, '='); eb_flush(g, m); w(g, ";\n")
- ew_tm(g, tm)
-
 // Ordinary calls already emit a distinct result temporary. Builtins may leave inline C.
 _deferred(g *CGen, av uint) bool:
  k = g.sm.ctx.exprs[av].kind
@@ -101,7 +95,7 @@ _eval_ord(g *CGen, ex ast.Expr, ei ExprInfo, par_s uint, flat bool, last uint=as
   av = g.sm.ctx.cargs[ex.d + ai].val
   m = g.eb.len; cval.emit_coerce(g, av, pt)
   if ai < end && ai + 1 < ex.ival && _deferred(g, av):
-   _save(g, m, cgen.cty(g, pt))
+   cframe.save_arg(g,m,pt)
   g.aoff.push(m); g.alen.push(g.eb.len - m)
  if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
  ab
@@ -181,14 +175,18 @@ _emit_fn_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
   if ci.r2 != 0 { ew(g, "qqv_self") }
   else:
    base = g.sm.ctx.exprs[ex.a].a; bt = g.sm.einfo[base].ty
-   rt_ = g.sm.recv_ty(f.recv); rt_s = cgen.cty(g, rt_)
    ptr = g.sm.is_ptr(bt); addr = ptr || is_addr(g, base)
-   if ptr { ewb(g, '('); ew(g, rt_s); ew(g, "*)("); cval.emit_expr(g, base); ewb(g, ')') }
+   rt=g.sm.recv_ty(f.recv);ro=g.const_self[fid]!=0
+   if ptr:
+    ew(g,if ro: "(const " else: "(");cgen_cty.write_expr(g,rt);ew(g,"*)(")
+    cval.emit_expr(g,base);ewb(g,')')
    elif !addr && (drop_plan.pending_cf(g.sm, base) != ast.NO || (g.sm.ctx.exprs[base].kind == ast.EK_FSTR && g.sm.einfo[base].r3 >= fstr.FSTR_VIEW)) { ewb(g, '&'); cval.emit_expr(g, base) }
-   else { ewb(g, '('); ew(g, rt_s); ew(g, "*)(&"); cframe.backing(g, base, true); ewb(g, ')') }
+   else:
+    ew(g,if ro: "(const " else: "(");cgen_cty.write_expr(g,rt);ew(g,"*)(&")
+    cframe.backing(g,base,true);ewb(g,')')
    if addr && ex.ival > 0 && (ptr || g.sm.ctx.exprs[base].kind != ast.EK_IDENT):
     last = _last_effect(g, ex)
-    if last > 0: _save(g, eb_m, rt_s, true)
+    if last>0: cframe.save_arg(g,eb_m,rt,true,ro)
   rp_n = g.eb.len - eb_m
  ab = _eval_ord(g, ex, ei, f.par_s, false, last)
  tm = ast.NO
@@ -207,7 +205,7 @@ _a_eb(g *CGen, ex ast.Expr, i, to uint):
  av = g.sm.ctx.cargs[ex.d + i].val; m = g.eb.len
  cval.emit_coerce(g, av, to)
  if i + 1 < ex.ival && _deferred(g, av) && i + 1 < _last_effect(g, ex, i + 1):
-  _save(g, m, cgen.cty(g, if to == ast.NO: g.sm.einfo[av].ty else: to))
+  cframe.save_arg(g,m,if to==ast.NO: g.sm.einfo[av].ty else: to)
 
 _eb_call1(g *CGen, pre str, ex ast.Expr, t0 uint, suf str):
  ew(g, pre); _a_eb(g, ex, 0, t0); ew(g, suf)

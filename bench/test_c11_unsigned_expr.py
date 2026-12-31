@@ -17,19 +17,41 @@ fold(x,y uint) uint: (
  {chain})
 group(x,y,z u32) u32: ((x-(y-z))*(y+z))^((x|y)&z)
 step(p *uint) uint {{ *p+=1; *p }}
+struct Marker:
+struct Header: start Marker
+struct Record: start Marker,h Header,n uint,end Marker
+same(a,b const *Marker) bool: a==b
+Record.check() bool: same(&start,&self.h.start)&&!same(&self.start,&self.end)
+struct Cell: x uint
+struct Row: cells Cell[2]
+Cell.plus(n uint) uint: x+n
+Cell.add(n uint): x+=n
+Row.read(t *uint) uint:
+ match self:
+  _: self.cells[step(t)-1].plus(step(t))
+Row.update(t *uint): self.cells[step(t)-2].add(step(t))
 main() uses io:
+ r Record
+ assert(r.check())
  n=args_len()
  print_u(fold(n,n+1))
  print_u(group(n as u32,7,3) as uint)
  print_u(n+step(&n)-step(&n)+(step(&n)-step(&n)))
  print_u(n)
+ row=Row{{[Cell{{n}},Cell{{0}}]}}
+ t=0
+ print_u(row.read(&t))
+ row.update(&t)
+ print_u(row.cells[1].x)
+ print_u(t)
 """)
     subprocess.run([qq, "build", "--release", "-t", "c11", "-o", c, src], check=True, timeout=60)
-    subprocess.run([cc, "-std=c11", "-O3", "-Werror=parentheses", c, "-o", exe], check=True, timeout=30)
+    flags = ["-std=c11", "-O3", "-Wparentheses", "-Wcast-qual", "-Werror"]
+    subprocess.run([cc, *flags, c, "-o", exe], check=True, timeout=30)
     for n in (1, 3, 6):
         got = subprocess.check_output([exe] + ["x"] * (n - 1), timeout=10)
         group = ((n - (7 - 3)) * (7 + 3)) ^ ((n | 7) & 3)
-        expected = [64 * (n - 1), group % (1 << 32), (n - 2) % (1 << 64), n + 4]
+        expected = [64 * (n - 1), group % (1 << 32), (n - 2) % (1 << 64), n + 4, n + 6, 4, 4]
         if list(map(int, got.split())) != expected:
             raise SystemExit(f"Wrong expression result for n={n}, expected {expected}, got {got!r}")
     print("PASS long C11 chain, grouped arithmetic, bitwise operations and ordered calls")
