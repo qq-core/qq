@@ -144,7 +144,13 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  _load_file(&rules,folder,".rgignore",base,_RG_IGNORE,rg_ignore)?
  _prepend(rules,base)
 
+_recursive_end(s str,i uint) uint:
+ while str.starts_with(s[i..],"**/"): i+=3
+ i
+
 _ignore_pattern(s str,path_rule *bool) ?_Pattern uses alloc:
+ // A recursive prefix on its own matches any path. The rule still checks the entry kind.
+ if *path_rule&&_recursive_end(s,0)==s.len: s="**"
  suffix=!*path_rule&&s.len>0&&s[0]=='*'
  wild=false
  for c in s[(suffix as uint)..]:
@@ -328,8 +334,7 @@ _stars(s str,i uint,nested,first,slash bool,out *vec.Vec<_Step>) uint uses alloc
  while j<s.len&&s[j]=='*': j++
  if j==i+2:
   if (i==0||first||slash)&&j<s.len&&s[j]=='/':
-   j++
-   while str.starts_with(s[j..],"**/"): j+=3
+   j=_recursive_end(s,j+1)
    if first&&str.starts_with(s[j..],"**")&&j+2<s.len&&(s[j+2] in ',','}'): j+=2
    out.push(.Split(out.len+2))
    out.push(.Directory)

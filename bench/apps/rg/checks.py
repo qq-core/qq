@@ -248,6 +248,8 @@ def check_ignore_rules(folder, programs):
         "merge/last": 1, "merge/x/last": 0, "merge/x/y/last": 1,
         "flat/log": 1, "flat/x/log": 0, "flat/x/y/log": 1,
         "tree/log": 0, "tree/x/log": 0, "tree/x/y/log": 0,
+        "dirs/file": 1, "dirs/a/file": 0, "dirs/open/file": 1, "dirs/open/sub/file": 0,
+        "reopen/a/b/file": 1, "prefixed/a/b/file": 1,
         "b/f/x/end": 0, "b/f,c/end": 1,
         "drop.aa.01": 0, "drop.hh.08": 0, "src/drop.ii.01": 0, "drop.ii.08": 0, "drop.ii.09": 1,
         "restore.ii.08": 1, "restore.jj.08": 0, "src/restore.ii.08": 0,
@@ -297,6 +299,10 @@ def check_ignore_rules(folder, programs):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"spin_lock\n")
+        # A recursive prefix alone matches every directory after removing the final slash.
+        (root / "dirs/.gitignore").write_bytes(b"**//\n!**/open/\n")
+        (root / "reopen/.gitignore").write_bytes(b"*/\n!/**/**//\n")
+        (root / "prefixed/.gitignore").write_bytes(b"a/**//\n")
         return check_ignore_case(root, programs, "ignore_rules", sample, modes=("repo",))
 
 
