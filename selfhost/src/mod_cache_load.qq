@@ -190,6 +190,8 @@ Replay._unpack(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,no_installed_sdk bool
   if imp.target!=ast.NO&&imp.target>=n: return false
  for a in ctx.package_aliases: if a.from>=n||a.target>=n: return false
  if !load.load_plan(ctx,files,[],&plan,paths=&snap,saved=true): return false
+ // The saved plan just verified each import target and implicit peer.
+ ctx.scoped_imports=true
  _sources(ctx,&plan)
 
 pkg Replay.read(sp *Pool,key str,ctx *ast.Ctx,files const *Vec<str>,

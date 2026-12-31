@@ -485,13 +485,13 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   return opened.same_missed(expected)
  if tail.end>ctx.mods.len: query_cache.trim_files(ctx,ctx.mods.len)
  ok=rq.finish(ctx,&sc,plan,count,ok)
- if ok:
+ if ok||docs.len>0:
   for b in bindings:
    slot=b.slot; target=sc.seen.get(b.path) ?? NO
+   if !ok&&(target>=count||target>=ctx.mods.len): target=NO
    if ctx.imports[slot].target!=target { ctx.imports[slot].target=target; plan.changed=true }
    if sharing&&target==NO: return false
-   if target==NO && str.starts_with(ctx.imports[slot].path,"std/"):
-    plan.changed=true; if tstd.len>0: suggest.native_sdk_hint(ctx,slot,tstd_c)
+   if ok&&target==NO&&str.starts_with(ctx.imports[slot].path,"std/") {plan.changed=true;if tstd.len>0: suggest.native_sdk_hint(ctx,slot,tstd_c)}
  if ok && (ctx.errs==0 || docs.len>0): source_path.assign_origins(ctx,&lsp,&q,&seen_p,tstd_c,plan,test_source!=none)
  if ok&&ctx.errs==0: pkg_policy.bind(ctx,&ps,plan,&q,&seen_p,&bindings,&rq.peers,audit)
  if docs.len>0 && ps.deps.len>0: pkg_resolve.editor_roots(ctx,&ps)
