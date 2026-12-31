@@ -17,6 +17,9 @@ _immediate(w uint) bool:
 // The Darwin thread hook reads TPIDRRO_EL0. MRS writes its low five-bit destination.
 pkg system_read(w uint) bool: (w&0xffffffe0)==0xd53bd060
 
+// Only a return through the link register uses the checked return address.
+pkg is_ret(w uint) bool: w==0xd65f03c0
+
 _branch_system(w uint) bool:
  if (w&0x7c000000)==0x14000000||(w&0xff000010)==0x54000000: return true
  if (w&0x7e000000) in 0x34000000,0x36000000: return true
@@ -25,7 +28,7 @@ _branch_system(w uint) bool:
  if (w&0xfffff01f)==0xd503201f: return ((w>>5)&127)<=5 // NOP through SEVL
  if (w&0xfffff0ff) in 0xd503309f,0xd50330bf: return ((w>>8)&3)!=0 // DSB and DMB
  if w==0xd5033fdf||(w&0xfffff0ff)==0xd503305f||system_read(w): return true // ISB and CLREX
- (w&0xfffffc1f) in 0xd61f0000,0xd63f0000,0xd65f0000
+ is_ret(w)||(w&0xfffffc1f) in 0xd61f0000,0xd63f0000
 
 _load_store(w uint) bool:
  if (w&0x3f000000)==0x08000000: return true

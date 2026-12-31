@@ -24,10 +24,21 @@ _bset(bs *Vec<uint>,i uint): bs[i>>6]|=1 <<(i & 63)
 _cs_gpr_idx(r uint) uint: if r>=19&&r <=30: r - 19 else: 32
 _cs_fp_idx(r uint) uint: if r>=8&&r <=15: 12+(r - 8) else: 32
 
-_save_reg(st *Frame,idx uint,addr int):
- if idx>=20: return
+_save_reg(st *Frame,idx uint,addr int) bool:
+ if idx>=20: return true
  bit=1 <<idx
- if (st.sv & bit)==0&&(st.dirty & bit)==0 {st.sv|=bit;st.slots[idx]=addr}
+ if (st.sv & bit)==0&&(st.dirty & bit)==0:
+  if addr<st.sp||addr > -8: return false
+  st.sv|=bit;st.slots[idx]=addr
+ true
+
+// A post-indexed restore consumes its slots before the frame shrinks.
+_frame_live(st const *Frame) bool:
+ live=st.sv
+ while live!=0:
+  if st.slots[ctz(live)]<st.sp: return false
+  live&=live-1
+ true
 
 _rest_reg(st *Frame,idx uint,addr int):
  if idx>=20: return
@@ -131,7 +142,12 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
  while wl.len > 0:
   st=wl[wl.len - 1];wl.len--
   pc=st.pc
+  previous_sp=st.sp
   while pc < n:
+   if st.sp > previous_sp:
+    if st.sp > 0: return (false,"SP above AArch64 frame entry",text_off+(pc-1) * 4)
+    if !_frame_live(&st): return (false,"unrestored callee-saved register below SP",text_off+(pc-1) * 4)
+   previous_sp=st.sp
    if _bget(lit,pc): return (false,"execution fell into literal pool",text_off+pc * 4)
    w=_u32(p,text_off+pc * 4)
    // A shared trap has no successor that needs a common frame. Raw code uses BRK in place of BL.
@@ -149,7 +165,7 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
     if action==0: break
     if action<0: return (false,"inconsistent stack frame depth at control-flow merge",text_off+pc*4)
    // RET
-   if (w & 0xfffffc1f)==0xd65f0000:
+   if verify_a64_decode.is_ret(w):
     if st.sp!=0: return (false,"unbalanced stack pointer at ret",text_off+pc * 4)
     if st.sv!=0: return (false,"unrestored callee-saved register at ret",text_off+pc * 4)
     if st.dirty!=0: return (false,"clobbered unsaved callee-saved register at ret",text_off+pc * 4)
@@ -235,7 +251,8 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
      else {addr=st.fp+off}
      i1=if is_fp: _cs_fp_idx(rt) else: _cs_gpr_idx(rt);i2=if is_fp: _cs_fp_idx(rt2) else: _cs_gpr_idx(rt2)
      if is_ld {_rest_reg(&st,i1,addr);_rest_reg(&st,i2,addr+8);if !is_fp&&(rt==16||rt2==16): st.x16_ok=false}
-     else {_save_reg(&st,i1,addr);_save_reg(&st,i2,addr+8)}
+     elif !_save_reg(&st,i1,addr)||!_save_reg(&st,i2,addr+8):
+      return (false,"AArch64 save outside allocated stack frame",text_off+pc * 4)
      pc++;continue
    // STR/LDR 64-bit GPR (`0xf8`/`0xf9`) or FP (`0xfc`/`0xfd`) on SP or X29
    if (w & 0xfb800000)==0xf9000000||(w & 0xfba00400)==0xf8000400:
@@ -259,7 +276,7 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
       }
      i1=if is_fp: _cs_fp_idx(rt) else: _cs_gpr_idx(rt)
      if is_ld {_rest_reg(&st,i1,addr);if !is_fp&&rt==16: st.x16_ok=false}
-     else {_save_reg(&st,i1,addr)}
+     elif !_save_reg(&st,i1,addr): return (false,"AArch64 save outside allocated stack frame",text_off+pc * 4)
      pc++;continue
    if !_track_other_writes(&st,w): return (false,"untracked SP modification",text_off+pc * 4)
    pc++
@@ -278,7 +295,7 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
    if _bget(lit,pc)||vgen[pc]==gen: break
    vgen[pc]=gen
    w=_u32(p,text_off+pc * 4)
-   if (w & 0xfffffc1f)==0xd65f0000: return false
+   if verify_a64_decode.is_ret(w): return false
    if (w & 0xffe0001f)==0xd4200000 {has_brk=true;break}
    if (w & 0xfc000000)==0x14000000:
     t=((pc as int)+_sext(w & 0x03ffffff,26)) as uint

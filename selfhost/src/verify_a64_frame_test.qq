@@ -1,0 +1,47 @@
+import a64_asm: Asm,asm_with_cap,SP,FP,LR,X0,encode_bl
+import verify_mc_a64: verify_flat
+import std/bytes
+
+_ok(a *Asm) bool uses alloc mem: verify_flat(bytes.u32_le_view(a.words[..])).ok
+
+test "AArch64 returns use the checked link register":
+ for r..32:
+  use a=asm_with_cap(1)
+  a.ret()
+  a.words[0]=((a.words[0]&~(31<<5))|(r<<5)) as word
+  assert(_ok(&a)==(r==LR))
+
+test "AArch64 saves need both words inside the current frame":
+ for off in [0,8,16]:
+  use a=asm_with_cap(6)
+  a.sub_imm(SP,SP,16)
+  a.stp_off(FP,LR,SP,off as int)
+  a.blr(X0)
+  a.ldp_off(FP,LR,SP,off as int)
+  a.add_imm(SP,SP,16)
+  a.ret()
+  assert(_ok(&a)==(off==0))
+
+test "AArch64 cannot borrow caller space for a temporary frame":
+ use a=asm_with_cap(4)
+ a.add_imm(SP,SP,16)
+ a.blr(X0)
+ a.sub_imm(SP,SP,16)
+ a.brk(0)
+ assert(!_ok(&a))
+
+test "AArch64 saved words stay live across both kinds of call":
+ for direct in [false,true]:
+  for offset in [0,16]:
+   use a=asm_with_cap(10)
+   a.sub_imm(SP,SP,32)
+   a.stp_off(FP,LR,SP,offset as int)
+   a.add_imm(SP,SP,16)
+   if direct: a.emit(encode_bl(5))
+   else: a.blr(X0)
+   a.sub_imm(SP,SP,16)
+   a.ldp_off(FP,LR,SP,offset as int)
+   a.add_imm(SP,SP,32)
+   a.ret()
+   a.ret()
+   assert(_ok(&a)==(offset==16))
