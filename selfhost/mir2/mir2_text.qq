@@ -1,73 +1,87 @@
 /// Share a length dispatch across consecutive tests of a single byte view.
-/// Each key describes one exact length and a little-endian packed value.
+/// Each key describes one exact length and its little-endian words.
 import ir.*
 import types: BOOL,U8,U64
 import signatures: Signatures,VIEW_SHARED
 import verify
 
-struct Key: size,bits,result uint
-struct Dispatch: keys Vec<Key>,miss uint
+const _KEYS=24
+const _WORDS=(VIEW_WORD_MAX+7)/8
+struct Key: size,bits,result,first uint
+struct Dispatch: keys Vec<Key>,miss uint,more Vec<uint>
 
-// Across separate tests the first matching return wins. A later duplicate
-// must not replace that result when keys of equal length are brought together.
-Dispatch._insert(size,bits,result uint) bool uses alloc:
- if size<8&&bits>>(8*size)!=0: return false
- for k in keys:
-  if k.size==size&&k.bits==bits: return true
- if keys.len>=24: return false
+/// The first word is inline. Longer keys share one buffer for their tails.
+Dispatch.word(i,j uint) uint:
+ assert(j<(keys[i].size+7)/8)
+ if j==0: keys[i].bits else: more[keys[i].first+j-1]
+
+// A repeated key keeps its first result, even across separate tests.
+Dispatch._insert(size,result uint,words const []uint=[]) bool uses alloc:
+ bits=if size==0: 0 else: words[0]
+ tail=size&7
+ if tail!=0&&words[words.len-1]>>(8*tail)!=0: return false
+ for i in 0..keys.len:
+  k=&keys[i]
+  if k.size!=size||k.bits!=bits: continue
+  j=1 as uint
+  while j<words.len&&more[k.first+j-1]==words[j]: j++
+  if j>=words.len: return true
+ if keys.len>=_KEYS: return false
  at=keys.len
- keys.push(Key{})
+ key=Key{=size =bits =result first=more.len}
+ if words.len>1: more.extend_slice(words[1..])
+ keys.push(key)
  while at>0&&keys[at-1].size>size:
   keys[at]=keys[at-1]
   at--
- keys[at]=Key{=size =bits =result}
+ if at+1!=keys.len: keys[at]=key
  true
 
-_is(v Inst,op,ty byte,x uint,y uint=0) bool: v.op==op&&v.ty==ty&&v.x==x&&v.y==y
+_is(v const *Inst,op,ty byte,x uint,y uint=0) bool: v.op==op&&v.ty==ty&&v.x==x&&v.y==y
 
-// The switch must cover exactly the bytes read by the word or byte sequence.
-_packed(m const *Mir,b Block,n uint) ?uint:
- if n==0||n>8||b.end-b.first<4||m.code[b.first].op!=VIEW_ARG: return none
- at=b.first+1
- if _is(m.code[at],VIEW_WORD,U64,b.first,n): return at
- if b.end-b.first<7*n: return none
- value=0
- for i in 0..n:
-  if !_is(m.code[at],LIT,U64,i)||m.code[at+1].op!=PLACE_INDEX: return none
-  p=m.places[m.code[at+1].x]
-  if p.base!=b.first||p.item!=at||!p.read_only: return none
-  if !_is(m.code[at+2],LOAD,U8,at+1)||!_is(m.code[at+3],INT_CAST,U64,at+2): return none
-  at+=4
-  if i!=0:
-   if !_is(m.code[at],LIT,U64,8*i)||!_is(m.code[at+1],SHL,U64,at-1,at): return none
-   if !_is(m.code[at+2],BIT_OR,U64,value,at+1): return none
-   at+=3
-  value=at-1
- value
-
-Dispatch._group(m const *Mir,c SwitchCase,join,result uint) bool uses alloc:
- b=m.blocks[c.edge.target]
- e=b.term.yes
+Dispatch._group(m const *Mir,c const *SwitchCase,join,result uint) bool uses alloc:
+ b=&m.blocks[c.edge.target]
+ e=&b.term.yes
  if b.params!=0||b.term.kind!=JUMP||e.target!=join||e.count!=1: return false
  if c.bits==0:
-  if b.end!=b.first+1||!_is(m.code[b.first],LIT,BOOL,1): return false
-  return _insert(0,0,result)
- word=_packed(m,b,c.bits) else: return false
- at=word+1
- last=word
- while at<b.end:
-  if b.end-at<2: return false
-  k=m.code[at]
-  if k.op!=LIT||k.ty!=U64||!_is(m.code[at+1],EQ,BOOL,word,at): return false
-  if !_insert(c.bits,k.x,result): return false
-  at+=2
-  if last!=word:
-   if at==b.end||!_is(m.code[at],BIT_OR,BOOL,last,at-1): return false
+  if b.end!=b.first+1||!_is(&m.code[b.first],LIT,BOOL,1): return false
+  return _insert(0,result)
+ if c.bits>VIEW_WORD_MAX||b.first==b.end||m.code[b.first].op!=VIEW_ARG: return false
+ count=(c.bits+7)/8
+ first=b.first+1
+ at=first+count
+ if at>=b.end: return false
+ // The switch must cover each checked word, including a partial tail.
+ for j in 0..count:
+  end=if j+1==count: c.bits else: (j+1)*8
+  if !_is(&m.code[first+j],VIEW_WORD,U64,b.first,end): return false
+ // Each key uses two instructions per word and one fewer conjunction.
+ // Disjunctions between keys leave the whole group one instruction short.
+ width=3*count
+ span=b.end-at+1
+ if span%width!=0: return false
+ n=span/width
+ if n>keys.cap-keys.len&&n<=_KEYS-keys.len: keys.reserve(n)
+ last=first
+ words uint[_WORDS]
+ for i in 0..n:
+  // Compare every word of a key before combining alternatives.
+  for j in 0..count:
+   k=&m.code[at]
+   if k.op!=LIT||k.ty!=U64||!_is(&m.code[at+1],EQ,BOOL,first+j,at): return false
+   words[j]=k.x
+   at+=2
+   if j!=0:
+    if !_is(&m.code[at],BIT_AND,BOOL,at-3,at-1): return false
+    at++
+  if !_insert(c.bits,result,words[..count]): return false
+  if i!=0:
+   if !_is(&m.code[at],BIT_OR,BOOL,last,at-1): return false
    at++
   last=at-1
- last!=word&&m.args[e.first]==last
+ m.args[e.first]==last
 
-_return(m const *Mir,b Block) ?uint:
+_return(m const *Mir,b const *Block) ?uint:
  if b.params!=0||b.end!=b.first+1||b.term.kind!=RET||m.code[b.first].op!=LIT: return none
  m.code[b.first].x
 
@@ -75,30 +89,30 @@ struct Choice: result,next uint
 
 // A membership expression can return its boolean directly. In a chain
 // each success arm must return a literal without any other instructions.
-_choice(m const *Mir,t Term,id uint) ?Choice:
+_choice(m const *Mir,t const *Term,id uint) ?Choice:
  if t.value!=id: return none
  if t.kind==RET&&m.result==BOOL: return Choice{result=1 next=m.blocks.len}
  if t.kind!=BRANCH||t.no.count!=0: return none
- hit=_return(m,m.blocks[t.yes.target]) else: return none
+ hit=_return(m,&m.blocks[t.yes.target]) else: return none
  Choice{result=hit next=t.no.target}
 
-Dispatch._test(m const *Mir,b Block) ?uint uses alloc:
- t=b.term
+Dispatch._test(m const *Mir,b const *Block) ?uint uses alloc:
+ t=&b.term
  if b.params!=0||b.end-b.first<3||m.code[b.first].op!=VIEW_ARG: return none
- if !_is(m.code[b.first+1],VIEW_LEN,U64,b.first): return none
+ if !_is(&m.code[b.first+1],VIEW_LEN,U64,b.first): return none
  // A comparison against the empty string needs only the length.
  if b.end==b.first+4:
-  if !_is(m.code[b.first+2],LIT,U64,0)||!_is(m.code[b.first+3],EQ,BOOL,b.first+1,b.first+2): return none
+  if !_is(&m.code[b.first+2],LIT,U64,0)||!_is(&m.code[b.first+3],EQ,BOOL,b.first+1,b.first+2): return none
   hit=_choice(m,t,b.first+3) else: return none
-  if !_insert(0,0,hit.result): return none
+  if !_insert(0,hit.result): return none
   return hit.next
  if b.end!=b.first+3||t.kind!=SWITCH||t.value!=b.first+1||t.cases.count==0: return none
- if !_is(m.code[b.first+2],LIT,BOOL,0)||t.yes.count!=1||m.args[t.yes.first]!=b.first+2: return none
- join=m.blocks[t.yes.target]
+ if !_is(&m.code[b.first+2],LIT,BOOL,0)||t.yes.count!=1||m.args[t.yes.first]!=b.first+2: return none
+ join=&m.blocks[t.yes.target]
  if join.params!=1||join.first+1!=join.end: return none
- hit=_choice(m,join.term,join.first) else: return none
- for c in m.switch_cases[t.cases.first..t.cases.first+t.cases.count]:
-  if !_group(m,c,t.yes.target,hit.result): return none
+ hit=_choice(m,&join.term,join.first) else: return none
+ for i in t.cases.first..t.cases.first+t.cases.count:
+  if !_group(m,&m.switch_cases[i],t.yes.target,hit.result): return none
  hit.next
 
 /// Verify the original body before sharing any loads. The consumer must
@@ -114,14 +128,14 @@ plan(m const *Mir,table const *Signatures,fid uint) ?Dispatch uses alloc:
  // A successful transition always follows the miss edge. Reaching
  // more blocks than the body contains would repeat a test or jump.
  for _ in 0..m.blocks.len:
-  b=m.blocks[at]
+  b=&m.blocks[at]
   if b.term.kind==JUMP&&b.first==b.end:
    at=b.term.yes.target
    continue
   if miss=_return(m,b):
    if d.keys.len==0: return none
-   return Dispatch{keys=d.keys.take() =miss}
+   return Dispatch{keys=d.keys.take() more=d.more.take() =miss}
   next=d._test(m,b) else: return none
-  if next==m.blocks.len: return Dispatch{keys=d.keys.take()}
+  if next==m.blocks.len: return Dispatch{keys=d.keys.take() more=d.more.take()}
   at=next
  none

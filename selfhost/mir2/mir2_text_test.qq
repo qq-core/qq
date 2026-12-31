@@ -13,84 +13,109 @@ _hit(m *Mir,bits uint) uses alloc:
  v=_lit(m,U8,bits)
  m.finish(b,Term{kind=RET value=v})
 
-_pack(m *Mir,n,change,word_end uint) uint uses alloc:
- base=_view(m)
- if word_end!=0: return m.add(Inst{op=VIEW_WORD ty=U64 x=base y=word_end loc=SourceLoc{line=2 col=1}})
- word=0
- for i in 0..n:
-  index=_lit(m,U64,if change==1&&i==0: n else: i)
-  p=m.place(PLACE_INDEX,Place{=base ty=U8 item=index formal=true read_only=true},SourceLoc{line=2 col=1})
-  item=m.add(Inst{op=LOAD ty=U8 x=p})
-  value=m.add(Inst{op=INT_CAST ty=U64 x=item})
-  if i==0:
-   word=value
-   continue
-  count=_lit(m,U64,if change==2: 8*i-1 else: 8*i)
-  shifted=m.add(Inst{op=SHL ty=U64 x=value y=count})
-  word=m.add(Inst{op=BIT_OR ty=U64 x=word y=shifted})
- word
+_key(m *Mir,input uint,words const []uint,change uint) uint uses alloc:
+ check=0 as uint
+ for j,bits in words:
+  value=_lit(m,U64,bits)
+  word=if change==9: input+1 else: input+j+1
+  if change==4: _=m.add(Inst{op=DIV ty=U64 x=value y=word loc=SourceLoc{line=4 col=1}})
+  eq=m.add(Inst{op=if change==5: NE else: EQ ty=BOOL x=word y=value})
+  if j==0: check=eq
+  else: check=m.add(Inst{op=if change==2: BIT_OR else: BIT_AND ty=BOOL x=check y=eq})
+ check
 
-_test(m *Mir,n,bits,result uint,change uint=0,word_end uint=0) uses alloc:
+_test(m *Mir,n,result uint,words const []uint,change uint=0,other const []uint=[]) uses alloc:
  from=m.start([])
  view=_view(m)
  size=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
  miss=_lit(m,BOOL,(change==3) as uint)
  group=m.start([])
- word=_pack(m,n,change,word_end)
- value=_lit(m,U64,bits)
- if change==4: _=m.add(Inst{op=DIV ty=U64 x=value y=word loc=SourceLoc{line=4 col=1}})
- check=m.add(Inst{op=if change==5: NE else: EQ ty=BOOL x=word y=value})
+ input=_view(m)
+ for j in 0..words.len:
+  end=if change==1&&j==0: 7 elif j+1==words.len: n else: (j+1)*8
+  _=m.add(Inst{op=VIEW_WORD ty=U64 x=input y=end loc=SourceLoc{line=2 col=1}})
+ check=_key(m,input,words,change)
+ if other.len!=0:
+  alternative=_key(m,input,other,0)
+  check=m.add(Inst{op=BIT_OR ty=BOOL x=check y=alternative})
+ if change==11: _=m.add(Inst{op=DIV ty=U64 x=input+1 y=input+2 loc=SourceLoc{line=4 col=1}})
  join=m.start([BOOL])
  yes=m.edge(join+1,[])
  no=m.edge(if change==6: from else: join+2,[])
  m.finish(join,Term{kind=BRANCH value=m.blocks[join].first =yes =no})
- matched=m.edge(join,[check])
+ matched=m.edge(join,[if change==10: check-1 else: check])
  m.finish(group,Term{kind=JUMP yes=matched})
  arm=m.edge(group,[])
  fallback=m.edge(join,[miss])
- sw=m.switch_term(size,[SwitchCase{bits=if change==7: n-1 else: n edge=arm}],fallback)
+ sw=m.switch_term(size,[SwitchCase{bits=if change==7: n-1 elif change==8: 65 else: n edge=arm}],fallback)
  m.finish(from,sw)
  _hit(m,result)
 
-test "sharing a length keeps the first return for repeated keys including embedded zero bytes":
+test "sharing a length keeps the first result for complete keys including embedded zeros":
  use table=signatures.new(1)
  assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
  use m=Mir{result=U8}
- _test(&m,8,0xff00_0000_0000_0061,5)
- _test(&m,2,0x61,9)
- _test(&m,1,0x61,12)
- _test(&m,2,0x61,7,word_end=2)
- _test(&m,2,0x8000,17)
+ _test(&m,17,5,[0x61,0,0xff])
+ _test(&m,2,9,[0x61])
+ _test(&m,1,12,[0x61])
+ _test(&m,17,13,[0x61,1,0xff])
+ _test(&m,17,7,[0x61,0,0xff])
+ _test(&m,17,17,[0x61,0,0x80])
+ _test(&m,9,20,[0x61,0])
  _hit(&m,255)
  assert(verify.check_body(&m,&table,0)==none)
  use d=mir2_text.plan(&m,&table,0) else: trap()
- assert(d.keys.len==4&&d.miss==255)
+ assert(d.keys.len==6&&d.miss==255)
  for i,k in d.keys:
-  assert(k.result==[12,9,17,5][i]&&k.size==[1,2,2,8][i])
-  assert(k.bits==[0x61,0x61,0x8000,0xff00_0000_0000_0061][i])
+  assert(k.result==[12,9,20,5,13,17][i]&&k.size==[1,2,9,17,17,17][i])
+  assert(k.bits==0x61)
+ assert(d.word(2,1)==0&&d.word(3,1)==0&&d.word(3,2)==0xff)
+ assert(d.word(4,1)==1&&d.word(4,2)==0xff&&d.word(5,2)==0x80)
 
-test "a length dispatch must cover every index, packed bit, effect and exit":
+test "a length dispatch must cover every checked word, comparison, effect and exit":
  use table=signatures.new(1)
  assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
- for change in 0..8:
+ for change in 0..12:
   use m=Mir{result=U8}
   b=m.start([])
   e=m.edge(1,[])
   m.finish(b,Term{kind=JUMP yes=e})
-  _test(&m,3,0x800001,4,change)
+  _test(&m,9,4,[0x800001,0x80],change)
   if change!=6: _hit(&m,7)
   assert(verify.check_body(&m,&table,0)==none)
   use d=mir2_text.plan(&m,&table,0)
   assert((d!=none)==(change==0))
 
-test "a checked word must read exactly the bytes selected by its length edge":
+test "a group must combine complete alternatives and pass their disjunction to the join":
  use table=signatures.new(1)
  assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
- for n in [1,3,8,9]:
-  for end in [1,3,8,9]:
-   use m=Mir{result=U8}
-   _test(&m,n,0x61,4,word_end=end)
-   _hit(&m,7)
-   assert(verify.check_body(&m,&table,0)==none)
-   use d=mir2_text.plan(&m,&table,0)
-   assert((d!=none)==(end==n&&n<=8))
+ use m=Mir{result=U8}
+ _test(&m,9,4,[1,2],other=[3,4])
+ _hit(&m,7)
+ assert(verify.check_body(&m,&table,0)==none)
+ use d=mir2_text.plan(&m,&table,0) else: trap()
+ assert(d.keys.len==2&&d.word(0,1)==2&&d.word(1,1)==4)
+ edge=m.blocks[1].term.yes.first
+ last=m.args[edge]
+ first=m.code[last].x
+ assert(m.code[last].op==BIT_OR&&m.code[first].op==BIT_AND)
+ m.code[last].x=m.code[first].y
+ assert(verify.check_body(&m,&table,0)==none)
+ use partial=mir2_text.plan(&m,&table,0)
+ assert(partial==none)
+ m.code[last].x=first
+ m.args[edge]=first
+ assert(verify.check_body(&m,&table,0)==none)
+ use skipped=mir2_text.plan(&m,&table,0)
+ assert(skipped==none)
+
+test "a partial last word permits no bits beyond the checked tail":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
+ for n in 57..65:
+  use m=Mir{result=U8}
+  _test(&m,n,4,[1,2,3,4,5,6,7,0x8000_0000_0000_0000])
+  _hit(&m,7)
+  assert(verify.check_body(&m,&table,0)==none)
+  use d=mir2_text.plan(&m,&table,0)
+  assert((d!=none)==(n==64))
