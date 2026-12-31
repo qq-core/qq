@@ -70,7 +70,7 @@ _subst_rd9(w,old_r,new_r uint) uint: _rename_gpr(w,old_r,new_r,false)
 pkg rename_gpr9_impl(w,old_r,new_r uint) uint: _rename_gpr(w,old_r,new_r,true)
 
 _subst_fp_rd9(w, old_f, new_f uint) uint:
- fields=mirv2_a64_float.sources(w,true)
+ fields=mirv2_a64_float.whole_sources(w)
  if fields==0: return 0
  for i..(fields&3):
   shift=mirv2_a64_float.shift(fields,i)

@@ -4,7 +4,7 @@ test "AArch64 forwards a floating copy to STUR only at the matching width":
  for dbl in [false,true]:
   for wide in [false,true]:
    move word=if dbl: 0x1e604055 else: 0x1e204055
-   store word=if wide: 0xfc1f81f5 else: 0xbc1f81f5
+   store word=if wide: 0xfc1502b5 else: 0xbc1502b5
    words=[move,store,0xd65f03c0 as word]
    marks uint[6]
    _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],3,0,0xffffffff,false,false)
@@ -14,7 +14,7 @@ test "AArch64 forwards a floating copy to STUR only at the matching width":
     assert(words[0]==move&&words[1]==store)
 
 test "AArch64 block substitution preserves STUR addressing and fused operands":
- for op in [0xfc1f81f5,0xbc1f81f5,0x1f5556b5]:
+ for op in [0xfc1502b5,0xbc1502b5,0x1f5556b5]:
   words=[op as word]
   tags uint[1]
   ok,n=a64_opt9_sub.can_sub_bb9(&words[0],&tags[0],0,1,21,0,false,true)
@@ -39,3 +39,20 @@ test "AArch64 keeps the upper lane clear after a scalar round trip":
    marks uint[6]
    _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],4,0,0xffffffff,false,false)
    assert(words[1]!=0&&words[2]==store as word)
+
+test "AArch64 floating reload ends an alias at either register":
+ for reg in [2,21,4]:
+  for load in [0xfc4001e0,0xbc4001e0,0xfc4085e0,0x3cc001e0]:
+   // D21 copied D2. A load into either register ends their equality.
+   words=[0x1e604055 as word,(load|reg) as word,0xfd0001f5 as word,0xd65f03c0 as word]
+   marks uint[6]
+   _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],4,0,0xffffffff,false,false)
+   if reg==4&&load!=0xfc4085e0:
+    assert(words[0]==0&&words[2]==0xfd0001e2)
+   else: assert(words[2]==0xfd0001f5)
+
+test "AArch64 forwards both floating operands before retiring either copy":
+ words=[0x1e604055 as word,0x1e604074 as word,0x1e742aa0 as word,0xfd0001e0 as word,0xd65f03c0 as word]
+ marks uint[6]
+ _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],5,0,0xffffffff,false,false)
+ assert(words[0]==0&&words[1]==0&&words[2]==0x1e632840)
