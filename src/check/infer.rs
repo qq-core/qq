@@ -271,10 +271,12 @@ impl Checker<'_> {
             for (i, (arg, &ty)) in call.args.iter().zip(&arg_tys).enumerate() {
                 let Ty::Struct(sid) = *self.types.get(ty) else { continue };
                 let Some(invoke) = self.types.owned_invoke(sid) else { continue };
-                if matches!(param_type(params, arg, i), Some(TypeExpr::Closure { owned: true, ret: Some(_), .. })) {
-                    self.record_caller(ctx, invoke);
-                    pending |= self.pending_callback(invoke);
-                }
+                let Some(TypeExpr::Closure { owned: true, ret, err_set, .. }) = param_type(params, arg, i) else { continue };
+                let pattern = err_set.as_ref().filter(|p| !p.payloads.is_empty());
+                if ret.is_none() && pattern.is_none() { continue; }
+                self.record_caller(ctx, invoke);
+                if let Some(pat) = pattern && self.pending_named_errors(invoke) { named_wait.push(pat); }
+                if ret.is_some() { pending |= self.pending_callback(invoke); }
             }
         }
         (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs) = (sr, sp, se, ser);

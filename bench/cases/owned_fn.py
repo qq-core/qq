@@ -119,6 +119,26 @@ main() uses alloc state panic:
  assert(count==8)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    Case(
+        "owned_fn_payload_inference", "temporal", "run", "pass",
+        """struct Detail: code int
+apply<T,E>(x T,f OwnedFn(T) T!bad(E)) T!bad(E) uses alloc: f(x)?
+recover<E>(cb OwnedFn(int)!bad(E)) int uses alloc:
+ cb(-12) !bad(v): return v.code
+ 0
+main() uses alloc panic:
+ n=apply(-11 as int,move |x| { pay(x)? }) !bad(e): e.code
+ assert(n==11)
+ assert(recover(move |x| { check(x)? })==12)
+ m=apply(4 as int,move |x int| { pay(x)? }) !bad: 0
+ assert(m==5)
+pay(x int) int!bad(Detail):
+ check(x)?
+ x+1
+check(x int)!:
+ if x<0: fail bad(Detail{-x})
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
     _check("result_range", "E116", """bad() uses alloc:
  f OwnedFn() byte=move || { 256 }
 """, "out of range for 'byte'"),

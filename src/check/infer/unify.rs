@@ -26,13 +26,14 @@ impl Checker<'_> {
     ) {
         if actual == NO_TY || actual == self.types.error { return; }
         let concrete = actual;
-        let actual = if let TypeExpr::Closure { owned: true, params, ret, .. } = pat {
+        let actual = if let TypeExpr::Closure { owned: true, params, ret, err_set, .. } = pat {
             if let Some(sig) = self.types.erased_signature(actual) { sig } else {
                 let Ty::Struct(sid) = *self.types.get(actual) else { return };
                 let Some(id) = self.types.owned_invoke(sid) else { return };
                 let f = &self.fns[id.0 as usize];
                 for (p, &(_, t, _)) in params.iter().zip(&f.params) { self.match_type_expr(tparams, p, t, out); }
                 if let Some(r) = ret && f.ret != self.types.void { self.match_type_expr(tparams, r, f.ret, out); }
+                if let Some(pattern) = err_set { self.match_error_payloads(tparams, pattern, &f.errs, out); }
                 return;
             }
         } else { actual };

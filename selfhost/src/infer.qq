@@ -252,18 +252,6 @@ _defer_lambda(ctx const *Ctx,id uint) bool:
  for i..e.b: if ctx.lam_params[e.a+i].ty==NO: return true
  false
 
-// A concrete closure's result can bind a type parameter even when the
-// enclosing call returns void. Retry once the move method has settled.
-_pending_owned(fc *FnCtx,pt,at uint) bool uses alloc:
- sm=fc.sm
- if pt==NO||!owned.is_closure(sm,at): return false
- te=sm.ctx.tys[pt]
- if te.kind!=TE_CLOSURE||!te.flag||te.c==NO: return false
- fid=owned.invoke(sm,sm.tys[at].a)
- if !defer_callback(fc,fid): return false
- if fc.fn_id!=NO: call_graph.record_edge(fc,fc.fn_id,fid,false,false,true)
- true
-
 _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint,literal_hint bool=true,
  recover_lambda bool=false,probe_args ?*Vec<uint>=none,fdid uint=NO,
  rs uint=0,rn uint=0) ?Vec<uint> uses alloc mem io:
@@ -309,7 +297,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
     continue
    if pt==NO: continue
-   if !lit_pass&&_pending_owned(fc,pt,at) {pending=true;continue}
+   if !lit_pass&&infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
    if context&&(lit||hintable)&&_infer_hint(fc.sm,fd,pt,at,ret,want,&targs,lit_pass): delayed=true
    elif lit==lit_pass:
     unify_type(fc.sm,pt,at,ts,tn,&targs)
@@ -325,7 +313,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    pt=param_type(ctx,fd,ca,i,variant)
    hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
-   if at==T_VOID||_pending_owned(fc,pt,at) {pending=true;continue}
+   if at==T_VOID||infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
    if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs)
  fc.report=sr;fc.in_probe=sp;fc.eff=se;fc.raised.len=srl
  fc.lambda_probe_errors=probe_errors

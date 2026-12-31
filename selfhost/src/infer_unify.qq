@@ -14,6 +14,7 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
     if i>=f.par_n: break
     unify_type(sm,sm.ctx.ids[te.a+i],sm.fparams[f.par_s+i].ty,tp_s,tp_n,out)
    if te.c!=NO&&f.ret!=T_VOID: unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
+   if te.error_contract!=0: unify_named_errors(sm,te.error_contract,fid,tp_s,tp_n,out)
    return
   ty=sm.tys[sig]
  if te.kind==TE_NAMED:
@@ -87,11 +88,28 @@ pkg result_shape(sm *Sema,ret,exp uint) (uint,uint):
 
 pkg named_payload_pattern(ctx const *Ctx,te_id uint) word:
  te=ctx.tys[te_id]
- if te.error_contract==0||(te.kind!=TE_FNPTR&&(te.kind!=TE_CLOSURE||te.flag)): return 0
- pattern=ctx.callable_errors[(te.error_contract as uint)-1]
+ if te.kind!=TE_FNPTR&&(te.kind!=TE_CLOSURE||te.flag): return 0
+ payload_pattern(ctx,te.error_contract)
+
+pkg payload_pattern(ctx const *Ctx,source word) word:
+ if source==0: return 0
+ pattern=ctx.callable_errors[(source as uint)-1]
  for i..pattern.add_n:
-  if err_syntax.ty(ctx,pattern.add_s+i)!=NO: return te.error_contract
+  if err_syntax.ty(ctx,pattern.add_s+i)!=NO: return source
  0
+
+// The invoke body can supply a payload even when the closure returns void.
+pkg pending_owned(fc *FnCtx,pt,at uint,waiting *Vec<word>) bool uses alloc:
+ sm=fc.sm
+ if pt==NO||!owned.is_closure(sm,at): return false
+ te=sm.ctx.tys[pt]
+ if te.kind!=TE_CLOSURE||!te.flag: return false
+ fid=owned.invoke(sm,sm.tys[at].a)
+ pattern=payload_pattern(sm.ctx,te.error_contract)
+ if pattern!=0&&infer.defer_named_errors(fc,fid): waiting.push(pattern)
+ if te.c==NO||!infer.defer_callback(fc,fid): return false
+ if fc.fn_id!=NO: call_graph.record_edge(fc,fc.fn_id,fid,false,false,true)
+ true
 
 pkg unresolved_arg(sm const *Sema,ty uint) bool:
  if ty==T_ERR: return true
