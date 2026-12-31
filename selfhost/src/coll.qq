@@ -143,10 +143,10 @@ step_types(sm *Sema,rep bool) uint uses alloc mem io:
    idx=m.decl_s+di;dl=sm.ctx.decls[idx]
    if dl.kind==DK_STRUCT&&dl.b==0:
     if sid=sm.struct_map.get(key_mi_buf(kb,mi,dl.name,&sm.ctx.sp)):
-     if sm.structs[sid].decl_idx==idx&&mono.layout_struct(sm,sid,mi,dl.c,dl.d,0,0,dl.file,rep): chg=idx
+     if sm.structs[sid].decl_idx==idx&&mono.layout_struct(sm,sid,rep): chg=idx
    elif dl.kind==DK_ENUM&&dl.b==0:
     if eid=sm.enum_map.get(key_mi_buf(kb,mi,dl.name,&sm.ctx.sp)):
-     if sm.enums[eid].decl_idx==idx&&mono.layout_enum(sm,eid,mi,dl.c,dl.d,0,0,dl.file,rep): chg=idx
+     if sm.enums[eid].decl_idx==idx&&mono.layout_enum(sm,eid,rep): chg=idx
    elif dl.kind==DK_IFACE:
     if iid=sm.iface_map.get(key_mi_buf(kb,mi,dl.name,&sm.ctx.sp)):
      inf=sm.ifaces[iid]
@@ -182,28 +182,17 @@ _step_iface(sm *Sema,iid uint,mi uint,dl Decl,rep bool) bool:
    sm.imethods[ms+j].ret=rt;sm.imethods[ms+j].eff=ef;chg=true
  chg
 
-step_mono_types(sm *Sema,rep bool) bool uses alloc mem io: step_mono_from(sm,0,rep)
-
-step_mono_from(sm *Sema,min_s uint,rep bool) bool uses alloc mem io: step_mono_se(sm,min_s,0,rep)
+step_mono_types(sm *Sema,rep bool) bool uses alloc mem io: step_mono_se(sm,0,0,rep)
 
 step_mono_se(sm *Sema,min_s,min_e uint,rep bool) bool uses alloc mem io:
- chg=false;prev=sm.mono_depth;si=min_s
- while si < sm.structs.len:
-  info=sm.structs[si]
-  if info.is_mono:
-   sm.mono_depth=sm.st_mdepth.get(si) ??0
-   dl=sm.ctx.decls[info.decl_idx]
-   if mono.layout_struct(sm,si,info.orig_mod,dl.c,dl.d,info.sub_s,dl.b,dl.file,rep): chg=true
+ chg=false;si=min_s
+ while si<sm.structs.len:
+  if sm.structs[si].is_mono&&mono.layout_struct(sm,si,rep): chg=true
   si++
  ei=min_e
- while ei < sm.enums.len:
-  einfo=sm.enums[ei]
-  if einfo.is_mono:
-   sm.mono_depth=sm.en_mdepth.get(ei) ??0
-   dl=sm.ctx.decls[einfo.decl_idx]
-   if mono.layout_enum(sm,ei,einfo.orig_mod,dl.c,dl.d,einfo.sub_s,dl.b,dl.file,rep): chg=true
+ while ei<sm.enums.len:
+  if sm.enums[ei].is_mono&&mono.layout_enum(sm,ei,rep): chg=true
   ei++
- sm.mono_depth=prev
  chg
 
 reg_vals_fns(sm *Sema,dup const []bool) uses alloc mem io:

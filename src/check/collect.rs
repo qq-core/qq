@@ -1,8 +1,6 @@
 use super::fx::*;
 use super::*;
 
-mod layout;
-
 pub(super) struct Checker<'a> {
     pub types: TypeArena,
     pub fns: Vec<FnSig>,

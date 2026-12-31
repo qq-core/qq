@@ -170,19 +170,9 @@ impl Checker<'_> {
                     }
                     let count = match *self.types.get(tty) {
                         Ty::Struct(s) if name == "fields" && self.types.source_record(tty).is_some() => {
-                            let sid = s.0 as usize;
-                            if self.types.structs[sid].fields.is_empty() {
-                                self.step_mono_types_from(arena, 0, 0, false);
-                            }
-                            self.types.structs[sid].fields.len()
+                            self.types.structs[s.0 as usize].fields.len()
                         }
-                        Ty::Enum(e) if name == "variants" => {
-                            let eid = e.0 as usize;
-                            if self.types.enums[eid].variants.is_empty() {
-                                self.step_mono_types_from(arena, 0, 0, false);
-                            }
-                            self.types.enums[eid].variants.len()
-                        }
+                        Ty::Enum(e) if name == "variants" => self.types.enums[e.0 as usize].variants.len(),
                         _ => 0,
                     };
                     let (has_brk, has_cont) = depth0_ctrl(arena, &body);

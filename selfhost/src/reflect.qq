@@ -29,12 +29,12 @@ ExpCtx.require_value_layout(ty uint,site Expr) uint uses alloc mem io:
  out
 
 // Composite operands share construction while each caller retains its own name lookup.
-pkg struct TypeOperand: sm *Sema, ordinary ?*chk.FnCtx, expanded ?*ExpCtx, mi uint, report bool
+pkg struct TypeOperand: sm *Sema,ordinary ?*chk.FnCtx,expanded ?*ExpCtx,mi,ss,sn uint,report bool
 
 TypeOperand._resolve(id uint) uint uses alloc mem io:
  if ec=expanded: return rf_eval_type(ec,id)
  if fc=ordinary: return cexpr.resolve_type_node(fc,id)
- consts.resolve_type_node(sm,mi,id,report)
+ consts.resolve_type_node(sm,mi,id,report,ss,sn)
 
 pkg composite_type(op TypeOperand, id uint) uint uses alloc mem io:
  sm=op.sm; ex=sm.ctx.exprs[id]

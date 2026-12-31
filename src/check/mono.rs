@@ -32,26 +32,24 @@ impl Checker<'_> {
     pub(super) fn step_mono_types_from(&mut self, arena: &Arena, min_s: usize, min_e: usize, report: bool) -> bool {
         if self.mono_structs.is_empty() && self.mono_enums.is_empty() { return false; }
         let mut changed = false;
-        let mut slist: Vec<_> = self.mono_structs.iter().filter(|(_, v)| v.0 as usize >= min_s).map(|(k, &v)| (v, k.clone())).collect();
-        slist.sort_by_key(|(id, _)| id.0);
         let prev = self.mono_depth;
-        for (sid, (mi, name, args)) in slist {
-            if let Some(t) = self.generic_structs[mi].get(&name).cloned() {
-                self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Struct(sid)).copied().unwrap_or(0));
-                let s = Self::make_subst(&t.type_params, &args);
-                let rep = report && self.reported_gen_sigs.insert((mi, format!("s:{}", sid.0)));
-                changed |= self.layout_struct(arena, sid, mi, &t.fields, Some(&s), rep);
-            }
+        for i in min_s..self.types.structs.len() {
+            let Some((mi, name, args)) = &self.types.structs[i].generic_origin else { continue };
+            let Some(t) = self.generic_structs[*mi].get(name) else { continue };
+            let id = StructId(i as u32);
+            self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Struct(id)).copied().unwrap_or(0));
+            let s = Self::make_subst(&t.type_params, args);
+            let rep = report && self.reported_gen_sigs.insert((*mi, format!("s:{i}")));
+            changed |= self.layout_struct(arena, id, *mi, &t.fields.clone(), Some(&s), rep);
         }
-        let mut elist: Vec<_> = self.mono_enums.iter().filter(|(_, v)| v.0 as usize >= min_e).map(|(k, &v)| (v, k.clone())).collect();
-        elist.sort_by_key(|(id, _)| id.0);
-        for (eid, (mi, name, args)) in elist {
-            if let Some(t) = self.generic_enums[mi].get(&name).cloned() {
-                self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Enum(eid)).copied().unwrap_or(0));
-                let s = Self::make_subst(&t.type_params, &args);
-                let rep = report && self.reported_gen_sigs.insert((mi, format!("e:{}", eid.0)));
-                changed |= self.layout_enum(arena, eid, mi, &t.variants, Some(&s), rep);
-            }
+        for i in min_e..self.types.enums.len() {
+            let Some((mi, name, args)) = &self.types.enums[i].generic_origin else { continue };
+            let Some(t) = self.generic_enums[*mi].get(name) else { continue };
+            let id = EnumId(i as u32);
+            self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Enum(id)).copied().unwrap_or(0));
+            let s = Self::make_subst(&t.type_params, args);
+            let rep = report && self.reported_gen_sigs.insert((*mi, format!("e:{i}")));
+            changed |= self.layout_enum(arena, id, *mi, &t.variants.clone(), Some(&s), rep);
         }
         self.mono_depth = prev;
         changed

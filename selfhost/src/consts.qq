@@ -75,7 +75,7 @@ pkg float_literal_bits(s str,narrow bool) uint:
 pkg resolve_type_node(sm *Sema,mi uint,eid uint,rep bool,ss uint=0,sn uint=0) uint uses alloc mem io:
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
-  return reflect.composite_type(reflect.TypeOperand{=sm mi report=rep},eid)
+  return reflect.composite_type(reflect.TypeOperand{=sm mi ss sn report=rep},eid)
  if ex.kind==EK_IDENT:
   if sn > 0 {st=mono.subst_lookup(sm,ss,sn,ex.s);if st!=NO: return st}
   if reflect.has_non_fn_val(sm,mi,ex.s,true): return NO

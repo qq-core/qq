@@ -41,18 +41,6 @@ impl Checker<'_> {
                 if report { self.diags.error("E116", span, "inferred array length '_' is only allowed on const arrays"); }
                 None
             }
-            ArrayLen::Const(name) => match self.lookup_const_mod(mi, name, span, report).ok()? {
-                Some((owner, ty, raw)) if self.types.is_int(ty) =>
-                    self.array_int_len(ty, raw, self.const_untyped[owner].get(name).copied(), span, span, report),
-                Some(_) => {
-                    if report { self.diags.error("E116", span, format!("array length constant '{name}' must be an integer")); }
-                    None
-                }
-                None => {
-                    if report { self.diags.error("E108", span, format!("unknown array length constant '{name}'")); }
-                    None
-                }
-            },
             ArrayLen::Prop(base, prop) if prop == "len" => {
                 let owner = if self.has_non_fn_value(mi, base) { Some(mi) }
                     else { self.resolve_imported_mod(mi, base, span, report, Self::has_non_fn_value).ok()? };
@@ -75,20 +63,33 @@ impl Checker<'_> {
                 if report { self.diags.error("E116", span, format!("array length '{base}.{prop}' must be an integer")); }
                 None
             }
-            ArrayLen::Prop(base, prop) => {
-                if let Some(tmi) = self.lookup_member_mod(mi, base, prop) {
-                    if let Some(&(ty, raw, _)) = self.consts[tmi].get(prop) {
-                        if !self.check_privacy(mi, tmi, prop, span, report) { return None; }
-                        if !self.types.is_int(ty) {
-                            if report { self.diags.error("E116", span, format!("array length constant '{base}.{prop}' must be an integer")); }
-                            return None;
+            ArrayLen::Const(name) | ArrayLen::Prop(_, name) => {
+                let value = if let ArrayLen::Prop(base, _) = len {
+                    let Some(m) = self.lookup_member_mod(mi, base, name) else {
+                        if report {
+                            self.diags.error("E015", span, "expected T.size, T.align or NAME.len for array length");
                         }
-                        return self.array_int_len(ty, raw, self.const_untyped[tmi].get(prop).copied(), span, span, report);
+                        return None;
+                    };
+                    self.consts[m].get(name).map(|&(ty, raw, _)| (m, ty, raw))
+                } else { self.lookup_const_mod(mi, name, span, report).ok()? };
+                if let Some((m, ty, raw)) = value {
+                    if let ArrayLen::Prop(..) = len && !self.check_privacy(mi, m, name, span, report) {
+                        return None;
                     }
-                    if report { self.diags.error("E108", span, format!("unknown array length constant '{base}.{prop}'")); }
-                    return None;
+                    if self.types.is_int(ty) {
+                        let exact = self.const_untyped[m].get(name).copied();
+                        return self.array_int_len(ty, raw, exact, span, span, report);
+                    }
                 }
-                if report { self.diags.error("E015", span, "expected T.size, T.align or NAME.len for array length"); }
+                if report {
+                    let label = if let ArrayLen::Prop(base, _) = len { format!("{base}.{name}") } else { name.clone() };
+                    if value.is_none() {
+                        self.diags.error("E108", span, format!("unknown array length constant '{label}'"));
+                    } else {
+                        self.diags.error("E116", span, format!("array length constant '{label}' must be an integer"));
+                    }
+                }
                 None
             }
             ArrayLen::Expr(eid) => {
@@ -112,12 +113,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_types_and_consts(&mut self, arena: &Arena, modules: &[Module], aliases: Option<&super::err_alias::ErrAliasPlan<'_>>) {
+        let (first_s, first_e) = (self.types.structs.len(), self.types.enums.len());
         let mut pending = None;
         let mut settled = false;
         let mut cyclic = false;
         for pass in 0..modules.iter().map(|m| m.decls.len()).sum::<usize>() + 8 {
             let source = self.step_types(arena, modules, false);
-            let changed = source.is_some() | self.step_mono_types_from(arena, 0, 0, false) | self.step_consts(arena, modules, false);
+            let mono = self.step_mono_types_from(arena, first_s, first_e, false);
+            let changed = source.is_some() | mono | self.step_consts(arena, modules, false);
             // A callable field needs its alias schema, and payload arrays can depend on these layouts.
             let alias = aliases.and_then(|plan| self.step_err_aliases(arena, plan, false));
             pending = source.or(alias).or(pending);
@@ -133,7 +136,7 @@ impl Checker<'_> {
             if cyclic && pass >= 64 { break; }
         }
         self.step_types(arena, modules, true);
-        self.step_mono_types_from(arena, 0, 0, true);
+        self.step_mono_types_from(arena, first_s, first_e, true);
         self.step_consts(arena, modules, true);
         self.check_type_cycles();
         if !settled && !self.diags.has_errors() && let Some(span) = pending.or_else(|| self.struct_spans.first().or(self.enum_spans.first()).copied()) {
@@ -240,7 +243,7 @@ impl Checker<'_> {
                 if self.is_dup(mi, di) { continue; }
                 let (name, node) = match d {
                     Decl::Struct { name, type_params, .. } | Decl::Enum { name, type_params, .. } if !type_params.is_empty() => {
-                        templates.insert((mi, name), d);
+                        templates.insert((mi, name), (d, type_params));
                         continue;
                     }
                     Decl::Struct { name, .. } => (name, self.struct_map[mi][name].0 as usize),
@@ -253,31 +256,42 @@ impl Checker<'_> {
                     _ => continue,
                 };
                 names[mi].insert(name, node);
-                jobs[node] = Some((mi, d));
+                jobs[node] = Some((mi, d, None));
             }
         }
         for (i, origin) in self.types.structs.iter().map(|s| &s.generic_origin)
             .chain(self.types.enums.iter().map(|e| &e.generic_origin)).enumerate() {
-            if let Some((mi, name, _)) = origin && let Some(&d) = templates.get(&(*mi, name)) {
-                jobs[i] = Some((*mi, d));
+            if let Some((mi, name, args)) = origin && let Some(&(d, params)) = templates.get(&(*mi, name)) {
+                jobs[i] = Some((*mi, d, Some(Self::make_subst(params, args))));
             }
         }
         for (i, job) in jobs.iter().enumerate() {
-            let Some(&(mi, d)) = job.as_ref() else { continue };
-            let mut add = |owner: usize, name: &str| {
-                let find = |m: usize| names[self.exports.owner(m, name)].get(name);
-                if let Some(&id) = find(owner).or_else(|| self.sel_imports[owner].get(name)?.iter().find_map(|&m| find(m)))
-                    .or_else(|| self.glob_imports[owner].iter().find_map(|&m| find(m))) {
-                    deps[i].push(id);
+            let Some(&(mi, d, ref subst)) = job.as_ref() else { continue };
+            let lookup = |owner: usize, name: &str| {
+                let find = |m: usize| names[self.exports.owner(m, name)].get(name).copied();
+                find(owner).or_else(|| self.sel_imports[owner].get(name)?.iter().find_map(|&m| find(m)))
+                    .or_else(|| self.glob_imports[owner].iter().find_map(|&m| find(m)))
+            };
+            let mut add = |name: &str, field: &str, type_arg: bool| {
+                if type_arg
+                    && let Some(&ty) = subst.as_ref().and_then(|s| s.get(name)) {
+                    deps[i].extend(value_node(&self.types, ty, true));
+                    return;
                 }
+                if !field.is_empty() && let Some(m) = self.lookup_member_mod(mi, name, field) {
+                    deps[i].extend(lookup(m, field));
+                }
+                deps[i].extend(lookup(mi, name));
             };
             match d {
                 Decl::Const { value, ty, .. } => {
-                    if let Some(t) = ty { self.lengths(arena, t, mi, &mut add); }
-                    self.const_deps(arena, mi, *value, &mut add);
+                    if let Some(t) = ty { Self::lengths(arena, t, &mut add); }
+                    Self::const_deps(arena, *value, false, &mut add);
                 }
-                Decl::Struct { fields, .. } => for f in fields { self.lengths(arena, &f.ty, mi, &mut add); },
-                Decl::Enum { variants, .. } => for v in variants { for f in &v.fields { self.lengths(arena, &f.ty, mi, &mut add); } },
+                Decl::Struct { fields, .. } => for f in fields { Self::lengths(arena, &f.ty, &mut add); },
+                Decl::Enum { variants, .. } => for v in variants {
+                    for f in &v.fields { Self::lengths(arena, &f.ty, &mut add); }
+                },
                 _ => {}
             }
         }
@@ -285,72 +299,140 @@ impl Checker<'_> {
         let (order, acyclic) = self.postorder(deps, false);
         for i in order {
             if i < ns && self.synthetic(i) {
-                let elems: Vec<_> = self.types.structs[i].fields.iter().map(|f| f.ty).collect();
-                self.intern_tuple(&elems, self.struct_spans[i]);
+                self.layout_inline_record(StructId(i as u32));
                 continue;
             }
-            let Some((mi, d)) = jobs[i] else { continue };
+            let Some((mi, d, subst)) = jobs[i].take() else { continue };
             match d {
                 Decl::Const { .. } => { self.step_const(arena, mi, d, false); }
-                Decl::Struct { fields, type_params, .. } => {
+                Decl::Struct { fields, .. } => {
                     let sid = StructId(i as u32);
-                    let subst = self.types.structs[i].generic_origin.as_ref().map(|(_, _, args)| Self::make_subst(type_params, args));
                     self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Struct(sid)).copied().unwrap_or(0));
                     self.layout_struct(arena, sid, mi, fields, subst.as_ref(), false);
                 }
-                Decl::Enum { variants, type_params, .. } => {
+                Decl::Enum { variants, .. } => {
                     let j = i - ns;
                     let eid = EnumId(j as u32);
-                    let subst = self.types.enums[j].generic_origin.as_ref().map(|(_, _, args)| Self::make_subst(type_params, args));
                     self.mono_depth = u32::from(self.ty_mono_depth.get(&TypeNode::Enum(eid)).copied().unwrap_or(0));
                     self.layout_enum(arena, eid, mi, variants, subst.as_ref(), false);
                 }
                 _ => {}
             }
+            self.mono_depth = saved;
         }
-        self.mono_depth = saved;
         acyclic
     }
 
-    fn const_deps(&self, arena: &Arena, mi: usize, id: ExprId, add: &mut impl FnMut(usize, &str)) {
+    fn const_deps(arena: &Arena, id: ExprId, as_path: bool, add: &mut impl FnMut(&str, &str, bool)) {
         match arena.get_expr(id).0 {
-            Expr::Ident(name) => add(mi, name),
-            Expr::Field { base, name } => {
-                if let Expr::Ident(module) = arena.get_expr(*base).0 && let Some(m) = self.lookup_member_mod(mi, module, name) {
-                    add(m, name);
-                }
-                self.const_deps(arena, mi, *base, add);
-            }
-            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => self.const_deps(arena, mi, *inner, add),
+            Expr::Ident(name) => add(name, "", as_path),
+            Expr::Field { base, name } => match arena.get_expr(*base).0 {
+                Expr::Ident(owner) => add(owner, name, !as_path && super::reflect::is_any_type_prop(name)),
+                // In m.Type.size or m.table.len the inner member belongs to the module.
+                _ => Self::const_deps(arena, *base, true, add),
+            },
+            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => Self::const_deps(arena, *inner, false, add),
             Expr::Binary { lhs, rhs, .. } => {
-                self.const_deps(arena, mi, *lhs, add);
-                self.const_deps(arena, mi, *rhs, add);
+                Self::const_deps(arena, *lhs, false, add);
+                Self::const_deps(arena, *rhs, false, add);
             }
-            Expr::Call { args, .. } if args.len() == 1 || args.len() == 2 => {
-                for a in args { self.const_deps(arena, mi, a.value, add); }
+            Expr::Call { callee, args, .. } if matches!(args.len(), 1 | 2) => {
+                let ty = matches!(arena.get_expr(*callee).0,
+                    Expr::Ident(f) if args.len() == 1 && matches!(f.as_str(), "sizeof" | "alignof"));
+                for a in args { Self::const_deps(arena, a.value, ty, add); }
             }
-            Expr::ArrayLit(items) => for &item in items { self.const_deps(arena, mi, item, add); },
+            Expr::StructLit { ty: Some(TypeExpr::Tuple(_)), fields } if as_path => {
+                for f in fields { Self::const_deps(arena, f.value, true, add); }
+            }
+            Expr::ArrayLit(items) => for &item in items { Self::const_deps(arena, item, false, add); },
             _ => {}
         }
     }
 
-    fn lengths(&self, arena: &Arena, ty: &TypeExpr, mi: usize, add: &mut impl FnMut(usize, &str)) {
+    fn lengths(arena: &Arena, ty: &TypeExpr, add: &mut impl FnMut(&str, &str, bool)) {
         match ty {
             TypeExpr::Array { inner, len } => {
                 match len {
-                    ArrayLen::Const(name) => add(mi, name),
-                    ArrayLen::Prop(name, prop) => {
-                        if let Some(m) = self.lookup_member_mod(mi, name, prop) { add(m, prop); }
-                        add(mi, name);
-                    }
-                    ArrayLen::Expr(eid) => self.const_deps(arena, mi, *eid, add),
+                    ArrayLen::Const(name) => add(name, "", false),
+                    ArrayLen::Prop(name, prop) => add(name, prop, matches!(prop.as_str(), "size" | "align")),
+                    ArrayLen::Expr(eid) => Self::const_deps(arena, *eid, false, add),
                     ArrayLen::Lit(_) => {}
                 }
-                self.lengths(arena, inner, mi, add);
+                Self::lengths(arena, inner, add);
             }
-            TypeExpr::Opt(inner) => self.lengths(arena, inner, mi, add),
-            TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => for arg in args { self.lengths(arena, arg, mi, add); },
+            TypeExpr::Opt(inner) => Self::lengths(arena, inner, add),
+            TypeExpr::Generic { args, .. } | TypeExpr::Tuple(args) => {
+                for arg in args { Self::lengths(arena, arg, add); }
+            }
             _ => {}
         }
     }
+    pub(super) fn layout_struct(&mut self, arena: &Arena, sid: StructId, mi: usize, fields: &[FieldDecl],
+        subst: Option<&FxMap<String, TyId>>, report: bool) -> bool {
+        let i = sid.0 as usize;
+        if self.types.structs[i].opaque { return false; }
+        let packed = self.types.structs[i].packed;
+        let (mut off, mut align, mut infos, mut ovf) = (0, 1, Vec::with_capacity(fields.len()), false);
+        for (j, f) in fields.iter().enumerate() {
+            let ty = self.resolve_type_impl(arena, mi, &f.ty, f.span, subst, report);
+            let offset = place_field(self.types.layout(ty), packed, &mut off, &mut align, &mut ovf);
+            if f.is_pkg { self.pkg_fields.insert((sid, j)); }
+            if f.readonly { self.readonly_fields.insert((sid, j)); }
+            infos.push(StructFieldInfo { name: f.name.clone(), ty, offset });
+        }
+        let cur = &mut self.types.structs[i];
+        let size = align_up(off, align);
+        if report && (ovf || size > MAX_TYPE_BYTES) {
+            let nm = cur.generic_origin.as_ref().map_or(&cur.name, |(_, n, _)| n);
+            self.diags.error("E117", self.struct_spans[i], format!("struct '{nm}' exceeds maximum size of 1 GiB"));
+        }
+        let layout = Layout { size: if ovf || size > MAX_TYPE_BYTES { 0 } else { size }, align };
+        let changed = cur.layout != layout || cur.fields.len() != infos.len()
+            || cur.fields.iter().zip(&infos).any(|(a, b)| a.ty != b.ty || a.offset != b.offset);
+        (cur.fields, cur.layout) = (infos, layout);
+        changed
+    }
+
+    pub(super) fn layout_enum(&mut self, arena: &Arena, eid: EnumId, mi: usize, variants: &[EnumVariant],
+        subst: Option<&FxMap<String, TyId>>, report: bool) -> bool {
+        let i = eid.0 as usize;
+        if !self.types.enums[i].is_tagged { return false; }
+        let tag = self.types.enums[i].tag_size();
+        let (mut end, mut align, mut infos, mut ovf) = (tag, tag, Vec::with_capacity(variants.len()), false);
+        for v in variants {
+            let (mut off, mut fields) = (tag, Vec::with_capacity(v.fields.len()));
+            for f in &v.fields {
+                let ty = self.resolve_type_impl(arena, mi, &f.ty, f.span, subst, report);
+                let offset = place_field(self.types.layout(ty), false, &mut off, &mut align, &mut ovf);
+                fields.push((f.name.clone(), ty, offset));
+            }
+            end = end.max(off);
+            infos.push(fields);
+        }
+        let cur = &mut self.types.enums[i];
+        let size = align_up(end, align);
+        if report && (ovf || size > MAX_TYPE_BYTES) {
+            let nm = cur.generic_origin.as_ref().map_or(&cur.name, |(_, n, _)| n);
+            self.diags.error("E117", self.enum_spans[i], format!("enum '{nm}' exceeds maximum size of 1 GiB"));
+        }
+        let layout = Layout { size: if ovf || size > MAX_TYPE_BYTES { 4 } else { size }, align };
+        let mut changed = cur.layout != layout;
+        for (v, fields) in cur.variants.iter_mut().zip(infos) {
+            changed |= v.fields.len() != fields.len()
+                || v.fields.iter().zip(&fields).any(|(a, b)| a.1 != b.1 || a.2 != b.2);
+            v.fields = fields;
+        }
+        cur.layout = layout;
+        changed
+    }
+}
+
+fn place_field(fl: Layout, packed: bool, end: &mut u64, align: &mut u64, overflow: &mut bool) -> u64 {
+    let a = if packed { 1 } else { fl.align.max(1) };
+    *align = (*align).max(a);
+    let offset = align_up(*end, a);
+    let size = offset.saturating_add(fl.size);
+    *overflow |= size > MAX_TYPE_BYTES;
+    *end = size.min(MAX_TYPE_BYTES);
+    offset
 }

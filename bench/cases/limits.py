@@ -348,6 +348,14 @@ f(e E<uint>, b Box<byte>): _=0
 """, min_count=2, selfhost_strict=True,
     ),
     Case(
+        "layout_type_parameter", "arith", "run", "pass",
+        "struct T: root S0\nstruct Bytes<T>: data byte[T.size]\n"
+        "struct Body<T>: data byte[sizeof((T,byte))-1]\n"
+        + "".join(f"struct S{i}: payload Bytes<Body<S{i+1}>>\n" for i in range(72))
+        + "struct S72: payload byte[7]\nmain(): assert(S0.size==7)\n",
+        profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "w113_unstable_layout", "arith", "check", "err:E117",
         """struct Packet: data byte[N]
 const N=Packet.size+1
