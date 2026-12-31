@@ -2,6 +2,8 @@ import ast
 import lex
 import prs
 import chk
+import mir2/ir
+import rv_common
 
 test "MirV2 RV64 keeps address-taken leaves separate across initializer and call relaxation":
  src=r"early(x,y int) int:
@@ -39,3 +41,19 @@ main() int uses state:
   assert(out.ok&&count==3)
   assert(out.data.len<=limit)
   assert(receipt.verify_bytes("riscv64-linux",out.data.as_str()).ok)
+
+test "MirV2 RV64 comparison thresholds fit after taking the successor":
+ use e=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+ assert(e.immediate(ir.LE,2047)==ast.NO&&e.immediate(ir.GT,0xffffffffffffffff)==ast.NO)
+ assert(e.immediate(ir.LE,0xffffffffffffffff)==ast.NO&&e.immediate(ir.GT,0xffffffff)==ast.NO)
+ assert(e.immediate(ir.EQ,2049)==ast.NO&&e.immediate(ir.EQ,2048)!=ast.NO)
+ assert(e.immediate(ir.NE,0-2048)!=ast.NO&&e.immediate(ir.NE,0-2049)==ast.NO)
+ flags=mirv2_native_word.Jump{}
+ for signed in [false,true]:
+  imm=e.immediate(ir.GT,2046)
+  assert(imm!=ast.NO)
+  assert(e.binary(ir.GT,10,11,ast.NO,imm,signed,true,false,&flags))
+  assert(flags.cc==rv_common.BR_EQ&&flags.x==10&&flags.y==rv_common.ZERO)
+  word0=rv_common.enc_i(0x13,10,if signed: 2 else: 3,11,2047)
+  assert(e.a.words.len==1&&e.a.words[0] as uint==word0)
+  e.a.words.clear()

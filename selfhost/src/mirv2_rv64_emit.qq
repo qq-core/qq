@@ -28,16 +28,20 @@ pkg Encoder.product(d,x,y,k,_combine uint) bool uses alloc:
  if y==NO: a.mul_imm(d,x,k,T6) else: a.mul(d,x,y)
  false
 
-// Compare against the zero register without materializing a literal.
+// Use the zero register or a comparison immediate when it fits.
 pkg Encoder.immediate(op byte,bits uint) uint:
  kind=scalar_op(op)
- if bits==0&&is_cmp(kind): 0 else: rv_int.imm_code(kind,bits)
+ if is_cmp(kind): return if bits==0: 0 else: cmp_code(kind,bits)
+ rv_int.imm_code(kind,bits)
 
 pkg Encoder.binary(op byte,d,x,rhs,imm uint,signed,fuse,pending bool,flags *Jump) bool uses alloc:
  if pending: return false
  kind=scalar_op(op)
  y=if imm==0: ZERO else: rhs
- if fuse&&is_cmp(kind):
+ if imm!=NO&&imm!=0&&is_cmp(kind):
+  cc=emit_cmp(&a,kind,imm,d,x,d,signed,fuse)
+  if fuse: *flags=Jump{=cc x=d y=ZERO}
+ elif fuse&&is_cmp(kind):
   cc,swap=rv_int.cmp_br_f3(kind,signed,true)
   *flags=if swap: Jump{=cc x=y y=x} else: Jump{=cc =x =y}
  elif (kind in BO_EQ,BO_NE)&&y==ZERO:
@@ -45,3 +49,32 @@ pkg Encoder.binary(op byte,d,x,rhs,imm uint,signed,fuse,pending bool,flags *Jump
  elif imm!=NO&&imm!=0: rv_int.emit_imm(&a,imm,d,x)
  else: return rv_int.emit_reg_rr(&a,kind,d,x,y,signed)
  true
+
+/// RV64 comparisons against a sign-extended 12-bit immediate.
+
+pkg cmp_code(op,bits uint,direct bool=false,signed bool=false) uint:
+ if op in BO_EQ,BO_NE:
+  if bits==0: return 0
+  if direct&&bits==0-2048: return NO
+  // XOR covers -2048 and subtraction covers 2048.
+  return rv_int.imm_code(if bits==0-2048: BO_XOR else: BO_SUB,bits)
+ k=bits
+ if op in BO_LE,BO_GT:
+  // The unsigned maximum has no successor. Signed overflow cannot fit in 12 bits.
+  if !signed&&bits==0xffffffffffffffff: return NO
+  k++
+ // Direct emission can share a loaded constant between comparisons.
+ if direct&&!signed&&k>2047: return NO
+ if fits12(k as int): enc_i(0x13,0,2,0,k as int) else: NO
+
+// A branch can use the difference or less-than result directly.
+pkg emit_cmp(a *Asm,op,imm,d,x,tmp uint,signed,branch bool) uint uses alloc:
+ eq=op in BO_EQ,BO_NE
+ r=if eq: tmp else: d
+ if imm==0: r=x
+ else: rv_int.emit_imm(a,if signed||eq: imm else: imm|(1<<12),r,x)
+ if branch: return if op in BO_EQ,BO_GT,BO_GE: BR_EQ else: BR_NE
+ if op==BO_EQ: a.seqz(d,r)
+ elif op==BO_NE: a.snez(d,r)
+ elif op in BO_GT,BO_GE: a.xori(d,r,1)
+ NO

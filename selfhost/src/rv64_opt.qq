@@ -65,7 +65,7 @@ _emit_sdiv_const(g *RGen, lhs, du, cty, rd uint, is_rem bool) bool uses alloc me
  true
 
 _emit_bin_imm(g *RGen, op, lhs, v, cty, rd uint) bool uses alloc mem:
- ct = g.sm.tys[cty]; sg = ct.kind == K_INT && ct.flag; sv = v as int
+ ct=g.sm.tys[cty];sg=ct.kind==K_INT&&ct.flag
  if op == BO_SHL || op == BO_SHR:
   lr = _lhs_reg(g, lhs); sh = v & 63
   shift_imm(&g.a,op,rd,lr,sh,sg)
@@ -83,16 +83,9 @@ _emit_bin_imm(g *RGen, op, lhs, v, cty, rd uint) bool uses alloc mem:
   _emit_imm_scratch(g,op,cty,rd,lr,v,T0);return true
  if is_cmp(op):
   lr = _lhs_reg(g, lhs)
-  if op == BO_EQ && v == 0 { g.a.seqz(rd, lr); return true }
-  if op == BO_NE && v == 0 { g.a.snez(rd, lr); return true }
-  if (op == BO_EQ || op == BO_NE) && sv >= -2047 && sv <= 2048 { g.a.addi(T0, lr, 0 - sv); if op == BO_EQ: g.a.seqz(rd, T0) else: g.a.snez(rd, T0); return true }
-  if (op == BO_LT || op == BO_GE) && (if sg: fits12(sv) else: v <= 2047):
-   if sg: g.a.slti(rd, lr, sv) else: g.a.sltiu(rd, lr, sv)
-   if op == BO_GE: g.a.xori(rd, rd, 1)
-   return true
-  if (op == BO_LE || op == BO_GT) && (if sg: sv >= -2049 && sv <= 2046 else: v <= 2046):
-   if sg: g.a.slti(rd, lr, sv + 1) else: g.a.sltiu(rd, lr, sv + 1)
-   if op == BO_GT: g.a.xori(rd, rd, 1)
+  code=mirv2_rv64_emit.cmp_code(op,v,true,sg)
+  if code!=NO:
+   _=mirv2_rv64_emit.emit_cmp(&g.a,op,code,rd,lr,T0,sg,false)
    return true
   g.a.li(T0, v); emit_int_rr(g, op, cty, rd, lr, T0); return true
  false
