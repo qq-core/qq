@@ -100,6 +100,7 @@ def run(args: argparse.Namespace, runner: tuple[str, ...], work: Path) -> None:
 
     # The first and last error handlers used to be more than one JAL apart.
     names = [f"paint{i:05}" for i in range(38_000)]
+    names[1] = "ink"  # The last lookup must advance by each name's byte length.
     source.write_text(f"""main() int!{'|'.join(names)} uses io:
  if args_len()==1: return 298
  if args_len()==2: fail {names[0]}

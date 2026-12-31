@@ -54,7 +54,7 @@ pkg entry_error_slots(sm const *Sema,entry uint) Vec<uint> uses alloc:
 
 // The strings precede four-byte aligned (tag, byte length) pairs. Zero ends the scan.
 pkg error_table(ro *Buf,sm const *Sema,slots const []uint) uint uses alloc:
- use table=str.buf_new()
+ use table=str.buf_with_cap(slots.len*8)
  for slot in slots:
   code,off=error_literal(ro,sm,slot)
   a64_asm.put32(&table,code);a64_asm.put32(&table,ro.len-off)
