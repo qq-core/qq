@@ -147,6 +147,8 @@ def check_fixes(c):
     errors = c.edit("Change", branch, 11, other)
     join = {"start": {"line": 3, "character": units(header)}, "end": {"line": 4, "character": 3}}
     require([d["code"] for d in errors] == ["E016"] and fixes(other, 11, errors) == [[(" ", join)]], errors)
+    action, = actions(other, errors)
+    require(action["title"] == "Replace with a space", action)
     require(not c.edit("Change", branch.replace(":\r\n   return", ": return"), 12, other), errors)
 
     for version, (code, source, typo, name) in enumerate((
@@ -208,6 +210,20 @@ def check_fixes(c):
     require(fixes(URI, version + 4, [moved]) == [[("greeting.take()", moved["range"])]], errors)
     fixed = cleanup.replace("consume(greeting)", "consume(greeting.take())")
     require(not c.edit("Change", fixed, version + 5) and not actions(URI, [moved]), fixed)
+
+    # Keep the whole edit even when the replacement is too long for a menu.
+    for v, (left, right, title) in enumerate((
+        ("a", "b", "Replace with (b,a)"),
+        ("previous_request_position", "current_request_position", "Replace highlighted code"),
+    ), version + 6):
+        target, value = f"{left},{right}=", f"{right},{left}"
+        swap = f"main() uint:\n {left}=1\n {right}=2\n {target}{value}\n {left}\n"
+        diagnostics = c.edit("Change", swap, v)
+        action, = actions(URI, diagnostics)
+        require(action["title"] == title, action)
+        start = units(" " + target)
+        expected = [[(f"({value})", span(3, start, start + units(value)))]]
+        require(fixes(URI, v, diagnostics) == expected, action)
     assert not c.edit("Close", uri=other)
     assert not c.edit("Close")
 

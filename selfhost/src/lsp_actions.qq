@@ -166,12 +166,16 @@ _wants_fix(params str) bool:
 _title(sb *Buf,d const *Diag):
  if d.fix_kind==FX_REMOVE_COLON {sb.push("Remove colon before statement block");return}
  if d.fix_kind==FX_ADD_TRY {sb.push("Propagate the error with ?");return}
- if d.fix_kind==FX_REPLACE:
-  if d.fix_arg.len==0:
-   title=if d.code=="E111": "Remove whitespace before '{'" else: "Remove unexpected keyword"
-   sb.push(title);return
-  sb.push("Replace with ");sb.push(d.fix_arg);return
- if d.suggest_end>0: sb.push("Replace with ")
+ if d.fix_kind==FX_REPLACE&&d.fix_arg.len==0:
+  title=if d.code=="E111": "Remove whitespace before '{'" else: "Remove unexpected keyword"
+  sb.push(title);return
+ if d.fix_kind==FX_REPLACE||d.suggest_end>0:
+  // The edit carries the full replacement, including any comments and line breaks.
+  text=d.fix_arg
+  if text==" " {sb.push("Replace with a space");return}
+  if text.len>48||str.contains(text,"\n")||str.contains(text,"\r"):
+   sb.push("Replace highlighted code");return
+  sb.push("Replace with ")
  elif d.fix_kind==FX_ADD_VIEW: sb.push("Convert to a string with ")
  elif d.fix_kind==FX_ADD_ERR: sb.push("Declare error ")
  else: sb.push("Declare effects ")
