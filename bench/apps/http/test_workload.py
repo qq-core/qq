@@ -87,25 +87,37 @@ class WorkloadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "misrouted increments"):
             run(tasks, wrong=True)
 
-    def test_concurrent_totals_must_allow_the_next_request_on_each_connection(self):
+    def test_counter_updates_must_fit_their_request_intervals(self):
         def check(first, second):
-            tail = [((n, n), (n + 1, n + 1)) for n in range(5, 17, 2)]
+            # Overlap all eight sends in each wave. Client 1 starts its second request
+            # before client 2 receives its first reply, so their outer requests cannot overlap.
+            wave = threading.Barrier(8, timeout=10)
+            overlap = threading.Barrier(2, timeout=10)
+            tail = [((n, n), (n + 8, n + 8)) for n in range(3, 9)]
             clients = [Mock(replies=iter(pairs)) for pairs in (first, second, *tail)]
 
             def reply(client, _):
                 account, region = next(client.replies)
+                if account == first[1][0]:
+                    overlap.wait()
+                wave.wait()
+                if account == second[0][0]:
+                    overlap.wait()
                 return totals(7, 9, 23 + account * 3, 89 + region * 3)
 
             with (patch("check.probe"), patch("check.connection", side_effect=clients),
                   patch("check.send", side_effect=reply)):
                 check_concurrent(0, sha256(), [(7, 9, 3)], sentinels=(9, 7), repeats=2)
 
-        # The first two clients can update the region in the opposite order.
-        check(((1, 2), (3, 3)), ((2, 1), (4, 4)))
-        # Every rank appears once and both clients see increasing totals.
-        # The first needs region 3 before account 2, the second needs account 3 before region 2.
+        # Concurrent updates can take opposite orders on the two counters.
+        check(((2, 1), (10, 10)), ((1, 2), (9, 9)))
+        # Every rank appears once and both clients see increasing totals. Region
+        # rank 9 has already returned when the request for rank 2 starts.
         with self.assertRaisesRegex(ValueError, "impossible counter order"):
-            check(((1, 3), (2, 4)), ((3, 1), (4, 2)))
+            check(((2, 9), (10, 10)), ((1, 1), (9, 2)))
+        # Each client also needs both updates before it can start its next request.
+        with self.assertRaisesRegex(ValueError, "impossible counter order"):
+            check(((1, 9), (2, 10)), ((9, 1), (10, 2)))
 
     def test_workload_control_catches_same_length_reply_from_a_later_round(self):
         cases = [(tasks, bodies(tasks, "varied")) for tasks in (workload("varied", 0), workload("varied", 1))]

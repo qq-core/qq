@@ -5,7 +5,6 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from heapq import merge
 from http.client import HTTPConnection, parse_headers
@@ -237,6 +236,15 @@ def check_concurrent(port, digest, tasks, *, sentinels=None, repeats=1, varied=F
     clients = 8
     barrier = threading.Barrier(clients, timeout=10)
 
+    event = 0
+    lock = threading.Lock()
+
+    def mark():
+        nonlocal event
+        with lock:
+            event += 1
+            return event
+
     def batch(worker):
         client = connection(port)
         try:
@@ -247,41 +255,35 @@ def check_concurrent(port, digest, tasks, *, sentinels=None, repeats=1, varied=F
                 j = (i + worker) % len(tasks)
                 task = tasks[j]
                 body = varied_usage(task, (j + worker) % 4) if varied else usage(*task)
-                replies.append((j, send(client, body)))
+                start = mark()
+                message = send(client, body)
+                replies.append((j, message, start, mark()))
             return replies
         finally:
             client.close()
 
     changes = defaultdict(list)
-    updates = TopologicalSorter()
     with ThreadPoolExecutor(clients) as pool:
         for replies in pool.map(batch, range(clients)):
-            previous = ()
-            for i, message in replies:
+            for i, message, start, end in replies:
                 a, r, units = tasks[i]
                 record = json.loads(message)
                 local, area = record["account_units"], record["region_units"]
                 require(type(local) is int and type(area) is int and message == totals(a, r, local, area),
                         ("unexpected response body", tasks[i], message))
-                # Both updates follow the previous reply on this connection. Within a request,
-                # each update only needs its own counter's predecessor.
-                current = ((0, a, local), (1, r, area))
-                for side, key, value in current:
-                    changes[side, key].append((value - units, value))
-                    updates.add((side, key, value), (side, key, value - units), *previous)
-                previous = current
-    # Increments may differ across requests sharing just one key. Their intervals must
-    # tile each counter from its seed. Only the final total is independent of order.
+                for side, key, value in ((0, a, local), (1, r, area)):
+                    changes[side, key].append((value - units, value, start, end))
+    # Each counter advances independently. In counter order, every earlier
+    # request must have started before the current reply arrived.
     for (side, key), intervals in sorted(changes.items()):
         total = seeds[side]
-        for start, end in sorted(intervals):
-            require(start == total, (side, key, "lost, duplicate or misrouted increments", total, start))
-            total = end
+        latest = 0
+        for before, after, start, end in sorted(intervals):
+            require(before == total, (side, key, "lost, duplicate or misrouted increments", total, before))
+            latest = max(latest, start)
+            require(latest < end, (side, key, "impossible counter order across connections", after))
+            total = after
         digest.update(encode(side=side, key=key, updates=len(intervals), total=total) + b"\n")
-    try:
-        updates.prepare()
-    except CycleError as exc:
-        raise ValueError("impossible counter order across connections") from exc
 
 
 def workload(profile, r):
