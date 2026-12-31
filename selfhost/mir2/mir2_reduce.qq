@@ -4,7 +4,7 @@ import ir.*
 import types: I64,U64,BOOL
 import mir2_flow: Flow
 import mir2_equiv
-import mir2_accumulate: Step,Series,bitwise,Linear,pure_path,trip_count,find_latch,incoming,vanishes
+import mir2_accumulate: Step,Series,bitwise,Linear,pure_path,trip_count,find_latch,incoming,vanishes,parameter,contiguous,can_lift
 import mir2_thread: Layout
 import mir2_triangle
 import mir2_rewrite: Writer,writer
@@ -14,10 +14,6 @@ struct Loop:
  head,body Block
  latch_id,final_guard,lift,count,initial,limit,constant,trips,bottom,stride uint
  up,from_zero,direct,rotate,once,early bool
-
-// An edge column belongs to one exact block. PARAM alone is insufficient.
-_parameter(m const *Mir,b Block,id uint) bool:
- earlier(b,id,b.first+b.params)&&m.code[id].op==PARAM
 
 Loop.source(m const *Mir,id uint) uint: incoming(m,&body,&head,id)
 
@@ -45,9 +41,12 @@ _isolated(m const *Mir,g const *Flow) bool: g.links.len==m.blocks.len
 Loop.coefficient(m const *Mir,g const *Flow,id uint) ?uint:
  if m.code[id].op==LIT: return m.code[id].x
  if !_isolated(m,g): return none
- src=fixed_source(m,id)
- if src==~0: return none
- mir2_equiv.bound(m,g,body.term.yes.target,latch_id,src,true)
+ // Body and header parameters can have different column numbers.
+ // Only a header parameter needs a proof that its value never changes.
+ if m.code[id].op==PARAM:
+  id=source(m,id)
+  if id==~0||m.code[id].op==PARAM&&fixed(m,id)==~0: return none
+ mir2_equiv.bound(m,g,body.term.yes.target,latch_id,id,true)
 
 // Work back to one body parameter, keeping factor * value + offset.
 // A fixed left shift scales the word by a power of two. Only the
@@ -111,13 +110,51 @@ Loop.update(m const *Mir,g const *Flow,id uint) ?Step:
  step.after=true
  step
 
+// Distinct body parameters can carry the same header counter.
+Loop.counter(m const *Mir,id uint) bool: id==count||source(m,id)==initial
+
+// Measure an endpoint from the old counter, including the actual
+// stride if the expression uses the updated counter instead.
+Loop.displacement(m const *Mir,g const *Flow,next,arg uint) ?uint:
+ k=0
+ if arg!=next&&!counter(m,arg):
+  v=m.code[arg]
+  if !(v.op in ADD,SUB): return none
+  arg=v.x
+  lit=v.y
+  if v.op==ADD&&(lit==next||counter(m,lit)):
+   arg=v.y
+   lit=v.x
+  if arg!=next&&!counter(m,arg): return none
+  k=coefficient(m,g,lit) else: return none
+  if v.op==SUB: k=0-k
+ if arg!=next: return k
+ if up: k+stride else: k-stride
+
+Loop.endpoints(m const *Mir,g const *Flow,id,result uint) ?Step:
+ p=mir2_accumulate.endpoints(m,&head,&body,id,result) else: return none
+ v=m.code[result]
+ next=latch(m,initial)
+ exact=p.last==next&&counter(m,p.first)||p.first==next&&counter(m,p.last)
+ if p.same:
+  if !exact: return none
+  return Step{op=v.op base=p.base scale=~0 pair=true loc=v.loc}
+ // Opposite signs leave a constant change, even across a word boundary.
+ // Its magnitude fits through the sign bit and never uses the pair marker.
+ a=displacement(m,g,next,p.first) else: return none
+ b=displacement(m,g,next,p.last) else: return none
+ delta=if v.op==ADD: b-a else: a-b
+ neg=delta>>63!=0
+ op=if neg: SUB else: ADD
+ Step{=op base=p.base scale=if neg: 0-delta else: delta pair=true displaced=!exact loc=v.loc}
+
 // Try dependent updates only after the cheaper single-input cases.
 Loop.change(m const *Mir,g const *Flow,id uint) ?Step:
  if step=update(m,g,id): return step
  if !_isolated(m,g): return none
  next=latch(m,id)
  if next==~0: return none
- if step=mir2_accumulate.endpoints(m,&head,&body,id,next,latch(m,initial)): return step
+ if step=endpoints(m,g,id,next): return step
  if trips==0: return none
  v=m.code[next]
  if v.op==MUL&&v.ty in I64,U64:
@@ -168,8 +205,8 @@ Loop.stable(m const *Mir,b Block,strict bool) bool:
  if !earlier(b,b.term.value,b.end): return false
  v=m.code[b.term.value]
  if !(v.op in LT,LE,GT,GE,EQ,NE): return false
- left=_parameter(m,b,v.x)
- right=_parameter(m,b,v.y)
+ left=parameter(m,b,v.x)
+ right=parameter(m,b,v.y)
  x=body.first+(v.x-b.first)
  y=body.first+(v.y-b.first)
  fixed_x=m.code[v.x].op==LIT||left&&invariant(m,x)
@@ -180,38 +217,9 @@ Loop.stable(m const *Mir,b Block,strict bool) bool:
  if right&&fixed_x&&source(m,y)==initial: return if up: v.op in LT,LE else: v.op in GT,GE
  false
 
-// Only rotate a contiguous chain. The latch and last guard can
-// enclose unrelated blocks, including another loop and its latch.
-Loop.contiguous(m const *Mir,i uint) bool:
- if m.calls.len!=0||i<2||latch_id!=i-1||final_guard<=i||final_guard-i>4: return false
- for k in i..final_guard+1:
-  target=if k==final_guard: latch_id else: k+1
-  if m.blocks[k].term.yes.target!=target: return false
- true
-
-// A stable suffix may run just once after the initial header test.
-// Reordering those guards with the remaining tests requires identical
-// exits. Only the outside jump and the latch may reach the header.
-Loop.can_lift(m const *Mir,g const *Flow,i uint) bool:
- if g.incoming[i].count!=2||!contiguous(m,i): return false
- t=m.blocks[i-2].term
- if t.kind!=JUMP||t.yes.target!=i: return false
- leave=head.term.no
- if head.term.yes.count!=head.params: return false
- for j in 0..head.params:
-  if m.args[head.term.yes.first+j]!=head.first+j: return false
- for k in i..final_guard+1:
-  b=m.blocks[k]
-  e=b.term.no
-  if e.target!=leave.target: return false
-  for j in 0..e.count:
-   id=m.args[leave.first+j]
-   if !_parameter(m,head,id)||m.args[e.first+j]!=b.first+(id-head.first): return false
- true
-
 // Even without a closed form, a stable suffix can leave the back edge.
 _lift(m const *Mir,g const *Flow,i uint,loop Loop,suffix uint) ?Loop:
- if suffix==0||!loop.can_lift(m,g,i): return none
+ if suffix==0||!can_lift(m,g,i,loop.latch_id,loop.final_guard): return none
  loop.lift=suffix
  loop
 
@@ -261,7 +269,7 @@ Loop.endpoint(m const *Mir,t Inst) bool:
 Loop.only_counter(m const *Mir,g const *Flow,i uint) bool:
  e=head.term.no
  for id in m.args[e.first..e.first+e.count]:
-  if !_parameter(m,head,id): return false
+  if !parameter(m,head,id): return false
   if id==initial||fixed(m,id)!=~0: continue
   if !mir2_equiv.carried(m,g,i,id,initial): return false
  true
@@ -277,7 +285,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  loop=Loop{=head =body =latch_id}
  if !loop.endpoint(m,test_id): return none
  initial=loop.initial
- if !_parameter(m,head,initial)||!(m.code[initial].ty in I64,U64): return none
+ if !parameter(m,head,initial)||!(m.code[initial].ty in I64,U64): return none
  next=loop.latch(m,initial)
  if !earlier(body,next,body.end): return none
  loop.up=m.code[next].op==ADD
@@ -311,7 +319,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  shared=false
  series=false
  for id in m.args[t.no.first..t.no.first+t.no.count]:
-  if !_parameter(m,head,id): return none
+  if !parameter(m,head,id): return none
   if id==initial: continue
   // The entry test rules out zero trips. If three copies equal one,
   // all positive counts select either the first or the second source.
@@ -333,6 +341,10 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
    if !loop.up&&loop.trips==0&&!loop.from_zero:
     loop.from_zero=mir2_equiv.bound(m,g,i,latch_id,test_id.y,false)==0
    if step.op!=BIT_XOR&&step.scale==~0&&loop.trips==0&&!loop.from_zero: return none
+   // Computing a distance and then multiplying it can cost more
+   // than a short loop. A zero endpoint gives the distance for free.
+   if step.displaced&&!loop.from_zero&&loop.trips==0:
+    if popcnt(step.scale)>1&&!(step.scale in 3,5,9): return none
    // Keep the empty return next to the entry test.
    if t.no.count==1&&loop.stride==1&&latch_id==i+1&&t.no.target==i+2:
     last=m.blocks[t.no.target]
@@ -340,7 +352,9 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
   if bitwise(step.op):
    if step.op==BIT_XOR&&!step.pair&&!step.identity(m): loop.rotate=true
    continue
-  if step.op==MUL: continue
+  // A displaced difference may cancel altogether. It cannot by
+  // itself pay for expanding a separate sum on a short interval.
+  if step.op==MUL||step.displaced: continue
   if first==~0: first=id
   elif id!=first: shared=true
   if step.series: series=true
@@ -352,7 +366,7 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  // For a guarded sum over a general interval, subtracting and then
  // multiplying by a variable delays short dependent sums. Keep one
  // addition per trip and test the stable guards only on entry.
- if !series&&first!=~0&&!shared&&!loop.from_zero&&suffix!=0&&loop.can_lift(m,g,i):
+ if !series&&first!=~0&&!shared&&!loop.from_zero&&suffix!=0&&can_lift(m,g,i,loop.latch_id,loop.final_guard):
   step=loop.update(m,g,first) else: return none
   if m.code[step.scale].op!=LIT: loop.lift=suffix
  loop
@@ -439,7 +453,7 @@ pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses allo
   if b.term.kind!=BRANCH: continue
   if loop=_match(m,g,i,retry):
    if plans.len==0: plans.grow_fill(m.blocks.len,~0)
-   if loop.lift!=0||loop.contiguous(m,i):
+   if loop.lift!=0||contiguous(m,i,loop.latch_id,loop.final_guard):
     layout.plan(m.blocks.len,i,loop.latch_id,loop.final_guard,loop.lift)
    elif loop.early: layout.plan(m.blocks.len,i,i+1,i+2,0)
    target=if loop.lift!=0: i-2 else: loop.latch_id

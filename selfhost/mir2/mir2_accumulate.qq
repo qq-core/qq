@@ -4,7 +4,7 @@ import types: I64,U64,width,integer_or_bool
 import mir2_flow: Flow
 
 pkg struct Linear: factor,offset uint
-pkg struct Step: op byte,base,scale uint,series,after,complete,pair bool,loc SourceLoc,linear Linear
+pkg struct Step: op byte,base,scale uint,series,after,complete,pair,displaced bool,loc SourceLoc,linear Linear
 
 _pure(m const *Mir,b Block) bool:
  // Keep this proof local even when the scalar pipeline gains new opcodes.
@@ -43,12 +43,46 @@ pkg candidate(m const *Mir) bool:
   if find_latch(m,i,b.term)!=none: return true
  false
 
+// An edge column belongs to one exact block. PARAM alone is insufficient.
+pkg parameter(m const *Mir,b Block,id uint) bool:
+ earlier(b,id,b.first+b.params)&&m.code[id].op==PARAM
+
 // Follow a parameter through the edge that supplies it. Each
 // intermediate guard on a pure path forwards the same columns.
 pkg incoming(m const *Mir,b,src const *Block,id uint) uint:
- if !earlier(*b,id,b.first+b.params)||m.code[id].op!=PARAM: return ~0
+ if !parameter(m,*b,id): return ~0
  arg=m.args[src.term.yes.first+(id-b.first)]
  if earlier(*src,arg,src.end): arg else: ~0
+
+// Only rotate a contiguous chain. The latch and last guard can
+// enclose unrelated blocks, including another loop and its latch.
+pkg contiguous(m const *Mir,i,latch_id,final_guard uint) bool:
+ if m.calls.len!=0||i<2||latch_id!=i-1||final_guard<=i||final_guard-i>4: return false
+ for k in i..final_guard+1:
+  target=if k==final_guard: latch_id else: k+1
+  if m.blocks[k].term.yes.target!=target: return false
+ true
+
+// A stable suffix may run just once after the initial header test.
+// Reordering those guards with the remaining tests requires identical
+// exits. Only the outside jump and the latch may reach the header.
+pkg can_lift(m const *Mir,g const *Flow,i,latch_id,final_guard uint) bool:
+ if g.incoming[i].count!=2||!contiguous(m,i,latch_id,final_guard): return false
+ t=m.blocks[i-2].term
+ if t.kind!=JUMP||t.yes.target!=i: return false
+ head=m.blocks[i]
+ leave=head.term.no
+ if head.term.yes.count!=head.params: return false
+ for j in 0..head.params:
+  if m.args[head.term.yes.first+j]!=head.first+j: return false
+ for k in i..final_guard+1:
+  b=m.blocks[k]
+  e=b.term.no
+  if e.target!=leave.target: return false
+  for j in 0..e.count:
+   id=m.args[leave.first+j]
+   if !parameter(m,head,id)||m.args[e.first+j]!=b.first+(id-head.first): return false
+ true
 
 // Keep the original tests on entry. Every intermediate block must pass
 // the same columns to the body. Then a guard parameter has the same
@@ -129,6 +163,7 @@ pkg bitwise(op byte) bool: op in BIT_AND,BIT_OR,BIT_XOR
 // An identity needs neither a product nor a parity test. AND uses
 // ones at the operand width, including a single bit for a boolean.
 pkg Step.identity(m const *Mir) bool:
+ if pair: return scale==0
  if scale==~0: return false
  d=m.code[scale]
  if d.op!=LIT: return false
@@ -149,32 +184,32 @@ pkg trip_count(ty byte,lo,hi,stride uint) uint:
   n/=stride
  if n>=4: n else: 0
 
-// Match the old counter and its exact successor in either order.
-// Opposite signs leave a single stride. Equal signs or two XORs
-// contribute a pair of endpoints.
-pkg endpoints(m const *Mir,head,body const *Block,id,result,next uint) ?Step:
+// The inner update must start from the right accumulator column.
+// A subtraction can only take that accumulator on its left.
+pkg struct Pair: base,first,last uint,same bool
+
+pkg endpoints(m const *Mir,head,body const *Block,id,result uint) ?Pair:
  v=m.code[result]
  if !(v.op in ADD,SUB,BIT_XOR): return none
- counter=m.code[next]
  for right in [false,true]:
   if right&&v.op==SUB: break
   inner=m.code[if right: v.y else: v.x]
   last=if right: v.x else: v.y
-  if last!=next&&last!=counter.x: continue
   if v.op==BIT_XOR:
    if inner.op!=BIT_XOR: continue
   elif !(inner.op in ADD,SUB): continue
-  other=if last==next: counter.x else: next
   base=inner.x
-  if inner.y!=other:
-   if inner.op==SUB||inner.x!=other: continue
-   base=inner.y
-  if incoming(m,body,head,base)!=id: continue
-  if inner.op==v.op: return Step{op=v.op =base scale=~0 pair=true loc=v.loc}
-  sign=if last==next: v.op else: inner.op
-  op=if sign==counter.op: ADD else: SUB
-  return Step{=op =base scale=counter.y pair=true loc=v.loc}
+  first=inner.y
+  if incoming(m,body,head,base)!=id:
+   if inner.op==SUB||incoming(m,body,head,first)!=id: continue
+   base=first
+   first=inner.x
+  return Pair{=base =first =last same=inner.op==v.op}
  none
+
+Step.multiplier(m const *Mir,ty byte) Inst:
+ if pair: return Inst{op=LIT =ty x=scale =loc}
+ m.code[scale]
 
 // Share the sum of counter values across independent results.
 pkg struct Series: n,lo,hi,triangle,trips,bottom,stride uint,up,from_zero,lower bool
@@ -222,8 +257,8 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
    // endpoint by the last adds the distance, one stride per trip.
    value=bottom*trips+stride*(trips/2)*((trips-1)|1)
    if step.after==up: value+=stride*trips
-  if step.scale==~0||m.code[step.scale].op==LIT:
-   if step.scale!=~0: value*=m.code[step.scale].x
+  if step.scale==~0||step.multiplier(m,ty).op==LIT:
+   if step.scale!=~0: value*=step.multiplier(m,ty).x
    form=Linear{factor=1 offset=if step.op==SUB: 0-value else: value}
    return form.emit(out,ids[step.base],ty,step.loc,seed)
   delta=out.add(Inst{op=LIT =ty x=value loc=step.loc})
@@ -243,7 +278,7 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
   if (step.after!=up)!=lower:
    delta=out.add(Inst{op=if lower: ADD else: SUB, =ty x=triangle y=n loc=step.loc})
  if step.scale!=~0:
-  d=m.code[step.scale]
+  d=step.multiplier(m,ty)
   if d.op!=LIT||d.x!=1:
    scale=if d.op==LIT: out.add(d) else: ids[step.scale]
    delta=out.add(Inst{op=MUL =ty x=delta y=scale loc=step.loc})
