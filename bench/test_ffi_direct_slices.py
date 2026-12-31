@@ -28,6 +28,7 @@ match_label(key str, labels const []str) uint:
  if labels.len != 2 || labels[1] != key: return 0
  labels[0].len
 first_byte(data const []byte) uint: data[0] as uint
+discarded() *byte uses mem: first_byte as *byte
 main() int uses mem:
  if check_text(trim_start) != 1: return 1
  cb = foreign_text()

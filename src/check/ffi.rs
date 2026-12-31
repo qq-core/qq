@@ -1,7 +1,7 @@
 //! Validate resolved extern signatures after all close methods are registered.
 use super::collect::Checker;
 use crate::ast::Decl;
-use crate::types::{Ty, TyId};
+use crate::types::{FnId, Ty, TyId};
 
 struct Abi {
     seen: Vec<bool>,
@@ -11,6 +11,15 @@ struct Abi {
 }
 
 impl Abi {
+    fn new(count: usize) -> Self {
+        Self {
+            seen: vec![false; count],
+            pending: Vec::new(),
+            error_seen: vec![false; count],
+            error_pending: Vec::new(),
+        }
+    }
+
     // Arrays decay at a C call boundary. Only record fields retain their layout.
     fn add(&mut self, c: &Checker<'_>, mut ty: TyId, mut void: bool, mut field: bool) -> bool {
         loop {
@@ -160,17 +169,30 @@ fn valid_link_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$'))
 }
 
+impl super::Checked {
+    pub(crate) fn callback_casts(&self) -> &[(Option<FnId>, TyId)] {
+        &self.fn_values.callback_casts
+    }
+}
+
 impl Checker<'_> {
+    // A qq-only signature can pass through raw storage too. Give it a C
+    // bridge only if the same type would be valid in an extern declaration.
+    pub(super) fn finish_callback_casts(&mut self) {
+        let mut casts = std::mem::take(&mut self.fn_values.callback_casts);
+        if casts.is_empty() || self.diags.has_errors() { return; }
+        casts.sort_unstable_by_key(|&(owner, ty)| (ty.0, owner.map(|f| f.0)));
+        casts.dedup();
+        let mut abi = Abi::new(self.types.tys.len());
+        casts.retain(|&(_, ty)| abi.accepts(self, ty, false));
+        self.fn_values.callback_casts = casts;
+    }
+
     pub(super) fn check_extern_types(&mut self) {
         if self.externs.is_empty() {
             return;
         }
-        let mut abi = Abi {
-            seen: vec![false; self.types.tys.len()],
-            pending: Vec::new(),
-            error_seen: vec![false; self.types.tys.len()],
-            error_pending: Vec::new(),
-        };
+        let mut abi = Abi::new(self.types.tys.len());
         for (mi, names) in self.extern_map.iter().enumerate() {
             if names.is_empty() {
                 continue;

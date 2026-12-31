@@ -50,25 +50,47 @@ pub struct Callbacks {
     pub sigs: Vec<ExternSig>,
     pub by_type: HashMap<TyId, usize>,
     pub by_fn: HashMap<FnId, usize>,
+    pub casts: HashMap<Option<FnId>, HashSet<usize>>,
 }
 
-// Keep callback roots per extern and collect opaque tags during the same walk.
-fn callbacks(c: &Checked, opaque: &mut Vec<StructId>) -> (Vec<TyId>, Vec<Vec<TyId>>) {
-    if c.externs.is_empty() { return (Vec::new(), Vec::new()); }
+impl Callbacks {
+    // A raw pointer cast is a no-op in MIR. Its ABI must follow the body
+    // when the last call to the function that made the cast disappears.
+    pub(super) fn inline(&mut self, caller: FnId, callee: FnId) {
+        if let Some(slots) = self.casts.get(&Some(callee)).cloned() {
+            self.casts.entry(Some(caller)).or_default().extend(slots);
+        }
+    }
+}
+
+struct CallbackRoot {
+    ty: TyId,
+    cast: bool,
+}
+
+// Walk each extern and each raw cast separately so reachability controls
+// the whole signature, including callbacks nested inside records.
+fn callbacks(c: &Checked, opaque: &mut Vec<StructId>) -> (Vec<CallbackRoot>, Vec<Vec<TyId>>) {
+    let casts = c.callback_casts();
+    if c.externs.is_empty() && casts.is_empty() { return (Vec::new(), Vec::new()); }
     let mut seen = vec![usize::MAX; c.types.tys.len()];
     let mut work = Vec::new();
     let mut result = Vec::new();
-    let mut roots = vec![Vec::new(); c.externs.len()];
-    for (i, ex) in c.externs.iter().enumerate() {
-        work.push(ex.ret);
-        work.extend(ex.params.iter().map(|p| p.1));
+    let mut roots = vec![Vec::new(); c.externs.len() + casts.len()];
+    for (i, root) in roots.iter_mut().enumerate() {
+        if let Some(ex) = c.externs.get(i) {
+            work.push(ex.ret);
+            work.extend(ex.params.iter().map(|p| p.1));
+        } else {
+            work.push(casts[i - c.externs.len()].1);
+        }
         while let Some(ty) = work.pop() {
             let prev = std::mem::replace(&mut seen[ty.0 as usize], i);
             if prev == i { continue; }
             match c.types.get(ty) {
                 Ty::FnPtr { params, ret, errors: None } => {
-                    if prev == usize::MAX { result.push(ty); }
-                    roots[i].push(ty);
+                    if prev == usize::MAX { result.push(CallbackRoot { ty, cast: i >= c.externs.len() }); }
+                    root.push(ty);
                     work.push(*ret);
                     work.extend(params);
                 }
@@ -82,8 +104,9 @@ fn callbacks(c: &Checked, opaque: &mut Vec<StructId>) -> (Vec<TyId>, Vec<Vec<TyI
             }
         }
     }
-    // Nested pointer signatures are interned before their parents.
-    result.sort_unstable_by_key(|t| t.0);
+    // Prefer declared C types over compatible casts. Each group includes
+    // its nested callbacks, whose types are interned before their parents.
+    result.sort_unstable_by_key(|root| (root.cast, root.ty.0));
     (result, roots)
 }
 
@@ -216,7 +239,7 @@ impl Records {
 
     // The full set of by-value records is known only after lowering all signatures.
     fn pointers(&mut self, types: &TypeArena, externs: &[ExternFn]) -> HashMap<TyId, ExternPtr> {
-        if externs.is_empty() { return HashMap::new(); }
+        if externs.is_empty() && self.callbacks.sigs.is_empty() { return HashMap::new(); }
         let signatures = externs.iter().flat_map(|ex| ex.params.iter().chain([&ex.ret]))
             .chain(self.callbacks.sigs.iter().flat_map(|sig| sig.params.iter().chain([&sig.ret])));
         let fields = self.defs.iter().flat_map(|record| record.fields.iter().map(|(_, ty, _)| ty)
@@ -320,18 +343,18 @@ fn callback_key(types: &TypeArena, params: &[TyId], ret: TyId) -> (TyId, Vec<(Ty
 }
 
 impl Records {
-    fn collect_callbacks(&mut self, c: &Checked, ids: Vec<TyId>) -> Result<(), String> {
+    fn collect_callbacks(&mut self, c: &Checked, ids: Vec<CallbackRoot>) -> Result<(), String> {
         let types = &c.types;
         let mut slots = HashMap::new();
         let mut exposed = Vec::new();
         let mut mixed = HashSet::new();
-        for id in ids {
+        for CallbackRoot { ty: id, cast } in ids {
             let Ty::FnPtr { params, ret, errors: None } = types.get(id) else { unreachable!() };
             let next = exposed.len();
             let slot = *slots.entry(callback_key(types, params, *ret)).or_insert(next);
             if slot == next {
-                exposed.push((params, *ret));
-            } else {
+                exposed.push((params, *ret, cast));
+            } else if exposed[slot].2 == cast {
                 for (i, (p, first)) in params.iter().zip(exposed[slot].0.iter()).enumerate() {
                     if Self::slice_key(types, *p) != Self::slice_key(types, *first) { mixed.insert((slot, i)); }
                 }
@@ -345,7 +368,7 @@ impl Records {
                 self.callbacks.by_type.insert(TyId(i as u32), n);
             }
         }
-        for (slot, (params, ret)) in exposed.into_iter().enumerate() {
+        for (slot, (params, ret, _)) in exposed.into_iter().enumerate() {
             let params = params.iter().enumerate()
                 // One function address serves all compatible slots. Only conflicting
                 // parameter qualifiers need the common internal representation.
@@ -375,7 +398,8 @@ pub(super) fn lower(c: &Checked) -> Result<Lowered, String> {
     let (ids, roots) = callbacks(c, &mut records.opaque_ids);
     records.collect_callbacks(c, ids)?;
     let mut externs = Vec::with_capacity(c.externs.len());
-    for (ex, callbacks) in c.externs.iter().zip(roots) {
+    let mut roots = roots.into_iter();
+    for (ex, callbacks) in c.externs.iter().zip(&mut roots) {
         externs.push(ExternFn {
             id: ex.id,
             callbacks: callbacks.into_iter().map(|id| records.callbacks.by_type[&id]).collect(),
@@ -383,6 +407,10 @@ pub(super) fn lower(c: &Checked) -> Result<Lowered, String> {
             params: ex.params.iter().map(|p| records.direct_ty(&c.types, p.1)).collect::<Result<_, _>>()?,
             ret: records.direct_ty(&c.types, ex.ret)?,
         });
+    }
+    for (&(owner, _), callbacks) in c.callback_casts().iter().zip(roots) {
+        let slots = records.callbacks.casts.entry(owner).or_default();
+        slots.extend(callbacks.iter().map(|ty| records.callbacks.by_type[ty]));
     }
     Ok(Lowered {
         extern_ptrs: records.pointers(&c.types, &externs),

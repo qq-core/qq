@@ -211,6 +211,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         }
     }
     let format_views = c.finish_format_views();
+    c.finish_callback_casts();
     let thread_substs = c.fn_type_subst.into_iter().filter(|(f, _)| matches!(safety_util::std_short_name(&modules, c.fns[f.0 as usize].module), Some("par" | "sync"))).collect();
     Checked {
         library_mode: c.library_mode, format_views, unsupported_callable,

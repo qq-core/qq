@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from ffi_bool_callbacks import ERASED, cases as bool_cases
 from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,15 +204,36 @@ def check_symbols(output: Path) -> None:
                 raise SystemExit(f"{obj.name} missing extern references: {sorted(missing)}")
 
 
-def check_abi_roundtrip(exe: Path, stage: str, directory: Path) -> list[str]:
+# With no extern, the casts alone require the callback bridge.
+WORD = ("""shift(x f64) f64: x+1.5
+main() int uses mem:
+ cb=(shift as uint) as fn(f64) f64
+ if cb(2.5)==4.0: 0 else: 72
+""", "")
+
+RESTORED = (
+    """extern lookup() *byte uses mem
+restore(p *byte) fn(f64) i32 uses mem: p as fn(f64) i32
+main() int uses mem:
+ cb=restore(lookup())
+ if cb(6.25)==73&&cb(2.5)==2: 0 else: 71
+""",
+    """static int score(double x) { return x == 6.25 ? 73 : 2; }
+unsigned char *lookup(void) { return (unsigned char *)score; }
+""",
+)
+
+
+def check_abi_roundtrip(exe: Path, stage: str, directory: Path, fixture: tuple[str, str],
+                        *, host_only: bool = False) -> list[str]:
     source = directory / f"abi_roundtrip-{stage}.qq"
-    source.write_text(ABI_ROUNDTRIP, encoding="utf-8")
+    source.write_text(fixture[0], encoding="utf-8")
     output = directory / f"abi_roundtrip-{stage}.c"
     built = run(exe, ["build", "-t", "c11", "-o", str(output), str(source)])
     if built.returncode != 0 or not output.exists():
         raise SystemExit(f"{exe.name} failed to emit C ABI round-trip: rc={built.returncode}\n{built.stdout}{built.stderr}")
     support = directory / f"abi_support-{stage}.c"
-    support.write_text(ABI_C, encoding="utf-8")
+    support.write_text(fixture[1], encoding="utf-8")
 
     host_tools = [tool for tool in ("gcc", "clang") if shutil.which(tool)]
     targets = []
@@ -224,7 +247,7 @@ def check_abi_roundtrip(exe: Path, stage: str, directory: Path) -> list[str]:
 
     cross = shutil.which("aarch64-linux-gnu-gcc")
     runner = shutil.which("qemu-aarch64")
-    if cross and runner:
+    if cross and runner and not host_only:
         binary = directory / f"abi_roundtrip-{stage}-aarch64"
         subprocess.run([cross, "-std=c11", "-O2", "-fno-lto", "-static", str(output), str(support), "-o", binary], check=True, timeout=60)
         result = subprocess.run([runner, str(binary)], capture_output=True, timeout=30)
@@ -443,7 +466,13 @@ def main() -> None:
                 paired_unresolved.setdefault(name, []).append(tuple(
                     (e["code"], e["line"], e["col"], e["msg"]) for e in errors
                 ))
-            abi_targets.extend(f"{stage}/{target}" for target in check_abi_roundtrip(exe, stage, directory))
+            fixtures = {"records": (ABI_ROUNDTRIP, ABI_C), "erased": ERASED, "restored": RESTORED, "word": WORD}
+            if stage == "stage0" and sys.platform == "linux" and platform.machine() == "x86_64":
+                fixtures["register"] = bool_cases(x64=True)["bool_erased"]
+            for name, fixture in fixtures.items():
+                route = f"{stage}-{name}"
+                targets = check_abi_roundtrip(exe, route, directory, fixture, host_only=name == "register")
+                abi_targets.extend(f"{route}/{target}" for target in targets)
         if len(compilers) == 2:
             for name, results in paired_bad.items():
                 if results[0] != results[1]:

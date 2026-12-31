@@ -281,6 +281,14 @@ fn thunk(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig, decl: bool
     prototype(s, prog, &sig.params, true);
     if decl { s.push_str(");\n"); return; }
     s.push_str(") {\n");
+    // SysV AMD64 leaves the register bits above a Boolean byte unspecified.
+    // Clang otherwise assumes the caller zero-extended the argument to int.
+    for (i, ty) in sig.params.iter().enumerate() {
+        if matches!(ty, Bool) {
+            s.push_str("#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)\n");
+            let _ = writeln!(s, "__asm__(\"\" : \"+r\"(a{i}));\n#endif");
+        }
+    }
     match sig.ret {
         Record(n) => { let _ = write!(s, "qq_rec{n} r;"); }
         Void => {}
@@ -324,7 +332,7 @@ pub(super) fn emit_thunks(s: &mut String, prog: &MirProgram, live: &[bool], call
 }
 
 pub(super) fn emit(s: &mut String, prog: &MirProgram, used: &Used) {
-    if used.externs.is_empty() { return; }
+    if used.externs.is_empty() && !used.callbacks.contains(&true) { return; }
     // Private function identifiers avoid collisions with libc declarations and macros.
     s.push_str("#ifdef __APPLE__\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n");
     emit_types(s, prog, used);

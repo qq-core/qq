@@ -15,6 +15,8 @@ const LINEAR_LIMIT: usize = 16;
 // whole binding, including calls preceding a write on a loop back edge.
 #[derive(Default)]
 pub(super) struct FnValues {
+    // A raw pointer erases the signature before MIR can see the cast.
+    pub(super) callback_casts: Vec<(Option<FnId>, TyId)>,
     // Keep the immediate source binding and either the selected function leaf
     // or, for a whole-record copy, the original literal used for field lookup.
     links: FxMap<ExprId, (ExprId, ExprId)>,

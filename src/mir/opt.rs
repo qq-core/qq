@@ -160,6 +160,7 @@ fn inline_all(prog: &mut MirProgram, live: Option<&[bool]>) {
                         || blocked.get(fi) != Some(&false) || args.len() != prog.fns[fi].params.len()
                     { out.push(Inst::Call { dst, err: None, func, args }); continue; }
                     let (caller, callee) = borrow_pair(&mut prog.fns, ci, fi);
+                    prog.callbacks.inline(caller.id, callee.id);
                     let base_loc = caller.locals;
                     caller.locals += callee.locals;
                     out.extend(callee.params.iter().zip(&args).map(|(&p, &a)| Inst::Copy(Local(p.0 + base_loc), a)));

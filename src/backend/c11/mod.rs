@@ -137,6 +137,11 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
             }
         }
     }
+    for (owner, slots) in &prog.callbacks.casts {
+        if owner.is_none_or(|f| live[f.0 as usize]) {
+            for &n in slots { u.callbacks[n] = true; }
+        }
+    }
     u.floats |= u.has(RuntimeFn::PrintF) || extern_abi::active(prog, &u).any(|(_, sig)| uses_float(&sig.params, sig.ret));
     u.has_trap |= u.any(&[RuntimeFn::Alloc, RuntimeFn::Realloc, RuntimeFn::RunProc, RuntimeFn::MutexNew, RuntimeFn::CondNew, RuntimeFn::CondWaitTimeout, RuntimeFn::HashSeed]) || u.need_cstr();
     u

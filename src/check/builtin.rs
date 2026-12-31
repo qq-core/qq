@@ -65,6 +65,15 @@ impl Checker<'_> {
     }
 
     fn check_cast_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, (from, to): (TyId, TyId)) {
+        if ctx.report && !ctx.in_probe && from != NO_TY && to != NO_TY {
+            let raw = |ty| matches!(self.types.get(ty), Ty::Ptr { .. } | Ty::Int { bits: 64, .. });
+            let callback = |ty| matches!(self.types.get(ty), Ty::FnPtr { errors: None, .. });
+            if callback(from) && raw(to) {
+                self.fn_values.callback_casts.push((ctx.fn_id, from));
+            } else if callback(to) && raw(from) {
+                self.fn_values.callback_casts.push((ctx.fn_id, to));
+            }
+        }
         if from == self.types.void && to != NO_TY {
             let payload = self.types.unwrap_opts(to);
             if payload != self.types.void {
