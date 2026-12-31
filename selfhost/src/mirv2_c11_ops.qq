@@ -61,13 +61,21 @@ _finish(g *CGen,ty byte,id uint) uses alloc mem:
  w(g,";\n")
 
 pkg literal(g *CGen,ty byte,id,bits uint) uses alloc mem:
- _start(g,ty,id)
- if ty==types.F32: w(g,"((union{uint32_t u;float f;}){")
- elif ty==types.F64: w(g,"((union{uint64_t u;double f;}){")
- wu(g,bits)
- w(g,"ULL")
- if types.floating(ty): w(g,"}).f")
- _finish(g,ty,id)
+ decl(g,ty,id)
+ wb(g,'=')
+ if types.signed(ty):
+  // The positive magnitude of INT64_MIN need not fit any signed C type.
+  sign=1<<(types.width(ty)-1)
+  if bits<sign: wu(g,bits)
+  elif bits==0x8000000000000000: w(g,"INT64_MIN")
+  else {wb(g,'-');wu(g,sign-(bits-sign))}
+ else:
+  if ty==types.F32: w(g,"((union{uint32_t u;float f;}){")
+  elif ty==types.F64: w(g,"((union{uint64_t u;double f;}){")
+  wu(g,bits)
+  w(g,"ULL")
+  if types.floating(ty): w(g,"}).f")
+ w(g,";\n")
 
 pkg arithmetic(g *CGen,ty byte,id,lhs,rhs uint,op byte) uses alloc mem:
  _start(g,ty,id)
