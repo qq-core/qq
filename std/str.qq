@@ -324,7 +324,7 @@ Buf._append_hex(data const *byte,n uint,table const *u16[256]) uses alloc mem:
   dp=data as uint;pb=ptr as uint;off=dp-pb
   if off<cap&&dp>=pb&&pb!=0: assert(off<=len&&n<=len-off)
  src=data[..n];q=(ptr+len) as *str_hex.Pair
- for i..n {w=(*table)[src[i]];q.hi=w as byte;q.lo=(w>>8) as byte;q=((q as *byte)+2) as *str_hex.Pair};len+=n*2
+ for i..n {w=(*table)[src[i]];q.hi=w as byte;q.lo=(w>>8) as byte;q=q+str_hex.Pair.size};len+=n*2
 pkg Buf.append_hex(data const []byte,upper bool) uses alloc:
  if data.len>0: trust {_append_hex(data.ptr,data.len,if upper: &str_hex.UPPER_WORDS else: &str_hex.LOWER_WORDS)}
 pkg Buf.decode_hex(s str) bool uses alloc:
