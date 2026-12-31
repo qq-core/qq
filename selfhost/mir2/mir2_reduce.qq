@@ -1,15 +1,16 @@
-/// Collapse a finite unit-step loop with additive modular recurrences.
-/// Preserve the original entry test, including the signed zero-trip case.
+/// Collapse a finite unit-step loop with additive updates and copies.
+/// Keep ordered entry tests, including the signed zero-trip case.
 import ir.*
-import types: I64,U64,integer_or_bool
+import types: I64,U64,BOOL,integer_or_bool
 import mir2_flow: Flow
+import mir2_equiv
 import mir2_rewrite: Writer,writer
 import std/vec
 
 struct Loop:
  head,body Block
- latch_id,final_guard,lift,count,initial,limit uint
- up,from_zero,zero_sum bool
+ latch_id,final_guard,lift,count,initial,limit,constant uint
+ up,from_zero,zero_sum,direct,rotate bool
 
 // An edge column belongs to one exact block. PARAM alone is insufficient.
 _parameter(m const *Mir,b Block,id uint) bool:
@@ -26,12 +27,19 @@ Loop.latch(m const *Mir,id uint) uint:
  src=m.args[body.term.yes.first+(id-head.first)]
  if earlier(body,src,body.end): src else: ~0
 
+// One parallel copy, expressed in the header's numbering.
+Loop.copied(m const *Mir,id uint) uint: source(m,latch(m,id))
+
+// Use a header literal or the exact body parameter returned unchanged.
+Loop.fixed(m const *Mir,id uint) uint:
+ if m.code[id].op==LIT: return id
+ arg=latch(m,id)
+ if source(m,arg)==id: arg else: ~0
+
 Loop.invariant(m const *Mir,id uint) bool:
  if m.code[id].op==LIT: return true
  src=source(m,id)
- if src==~0: return false
- if m.code[src].op==LIT: return true
- source(m,latch(m,src))==src
+ src!=~0&&fixed(m,src)!=~0
 
 Loop.advance(m const *Mir,id uint) bool:
  d=m.code[id]
@@ -193,6 +201,56 @@ _lift(m const *Mir,g const *Flow,i uint,loop Loop,suffix uint) ?Loop:
  loop.lift=suffix
  loop
 
+// A unit step visits every word. Invert a bijection under != only
+// when the result is a constant or an existing value. Computing a
+// new bound on the exit path can delay short dependent loops.
+Loop.endpoint(m const *Mir,t Inst) bool:
+ initial=t.x
+ limit=fixed(m,t.y)
+ if t.op!=NE: return limit!=~0
+ if limit==~0:
+  initial=t.y
+  limit=fixed(m,t.x)
+  if limit==~0: return false
+ v=m.code[initial]
+ if v.op==PARAM: return true
+ if !(v.op in ADD,SUB,BIT_XOR): return false
+ op=if v.op==ADD: SUB elif v.op==SUB: ADD else: BIT_XOR
+ initial=v.x
+ offset=fixed(m,v.y)
+ if offset==~0:
+  initial=v.y
+  offset=fixed(m,v.x)
+  if offset==~0: return false
+  if v.op==SUB:
+   // k - x != z stops at x = k - z.
+   op=SUB
+   other=limit
+   limit=offset
+   offset=other
+ x=m.code[limit]
+ y=m.code[offset]
+ if y.op==LIT&&y.x==0: return true
+ if op!=SUB&&x.op==LIT&&x.x==0:
+  limit=offset
+  return true
+ if x.op==LIT&&y.op==LIT:
+  constant=if op==ADD: x.x+y.x elif op==SUB: x.x-y.x else: x.x^y.x
+ elif limit==offset&&op!=ADD: constant=0
+ else: return false
+ limit=~0
+ true
+
+// Every changing result must already equal the counter. Check the entry
+// and the back edge together, including permuted or duplicate arguments.
+Loop.only_counter(m const *Mir,g const *Flow,i uint) bool:
+ e=head.term.no
+ for id in m.args[e.first..e.first+e.count]:
+  if !_parameter(m,head,id): return false
+  if id==initial||fixed(m,id)!=~0: continue
+  if !mir2_equiv.carried(m,g,i,id,initial): return false
+ true
+
 _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  head=m.blocks[i]
  t=head.term
@@ -202,21 +260,23 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  if !earlier(head,t.value,head.end)||!_pure(m,head)||!_pure(m,body): return none
  test_id=m.code[t.value]
  if !(test_id.op in GT,LT,NE): return none
- initial=test_id.x
- bound=test_id.y
+ loop=Loop{=head =body =latch_id}
+ if !loop.endpoint(m,test_id): return none
+ initial=loop.initial
  if !_parameter(m,head,initial)||!(m.code[initial].ty in I64,U64): return none
- loop=Loop{=head =body =latch_id =initial limit=~0}
  next=loop.latch(m,initial)
  if !earlier(body,next,body.end): return none
  loop.up=m.code[next].op==ADD
  if test_id.op!=NE&&loop.up!=(test_id.op==LT): return none
  if !loop.advance(m,next): return none
  loop.count=m.code[next].x
- if _parameter(m,head,bound):
-  loop.limit=loop.latch(m,bound)
-  if loop.source(m,loop.limit)!=bound: return none
- elif m.code[bound].op!=LIT: return none
  node=t.yes.target
+ // An endpoint covers zero trips too. Only use a reversed or
+ // computed test when we can replace all changing results at once.
+ if test_id.op==NE&&node==latch_id&&loop.only_counter(m,g,i):
+  loop.direct=true
+  return loop
+ if initial!=test_id.x: return none
  suffix=0
  changing=false
  while node!=latch_id:
@@ -230,13 +290,23 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
    suffix=0
  if changing: return _lift(m,g,i,loop,suffix)
  if loop.up: loop.from_zero=_zero(m,g,i,latch_id,initial-head.first)
- else: loop.from_zero=loop.limit==~0&&m.code[bound].x==0
+ else: loop.from_zero=m.code[loop.limit].op==LIT&&m.code[loop.limit].x==0
  first=~0 as uint
  shared=false
  series=false
  for id in m.args[t.no.first..t.no.first+t.no.count]:
   if !_parameter(m,head,id): return none
-  if id==initial||loop.source(m,loop.latch(m,id))==id: continue
+  if id==initial: continue
+  // The entry test rules out zero trips. If three copies equal one,
+  // all positive counts select either the first or the second source.
+  src=loop.copied(m,id)
+  if src!=~0:
+   if src==id: continue
+   second=loop.copied(m,src)
+   if second==src: continue
+   if second!=~0&&loop.copied(m,second)==src:
+    loop.rotate=true
+    continue
   step=loop.update(m,id) else: return _lift(m,g,i,loop,suffix)
   if t.no.count==1&&step.op==ADD: loop.zero_sum=_zero(m,g,i,latch_id,id-head.first)
   if first==~0: first=id
@@ -277,19 +347,22 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
  ty=m.code[count].ty
  // On the taken arm a strict unit step reaches the endpoint without
  // passing it. For != the modular difference also covers a wrapped trip.
- bound=m.code[m.code[head.term.value].y]
  end=~0 as uint
- if limit!=~0: end=w.ids[limit]
- elif up||!from_zero: end=out.add(bound)
+ if limit==~0: end=out.add(Inst{op=LIT =ty x=constant loc=head.term.loc})
+ elif m.code[limit].op!=LIT: end=w.ids[limit]
+ elif up||!from_zero: end=out.add(m.code[limit])
  lo=if up: w.ids[count] else: end
  hi=if up: end else: w.ids[count]
  n=hi
- if !from_zero: n=out.add(Inst{op=SUB =ty x=hi y=lo loc=head.term.loc})
+ if !from_zero&&!direct: n=out.add(Inst{op=SUB =ty x=hi y=lo loc=head.term.loc})
  triangle=~0 as uint
  lower=false
  w.args.clear()
  for id in m.args[edge.first..edge.first+edge.count]:
-  if id==initial:
+  if direct:
+   arg=fixed(m,id)
+   w.args.push(if arg==~0: end else: w.ids[arg])
+  elif id==initial:
    w.args.push(~0)
   elif step=update(m,id):
    if step.scale!=~0&&m.code[step.scale].op==LIT&&m.code[step.scale].x==0:
@@ -320,10 +393,23 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
  // Emit a literal endpoint only if the exit observes it.
  for k in 0..w.args.len:
   if w.args[k]!=~0: continue
-  if end==~0: end=out.add(bound)
+  if end==~0: end=out.add(m.code[limit])
   w.args[k]=end
+ if rotate:
+  // Both edges read the original body parameters, even for duplicates.
+  odd=out.edge(edge.target,w.args[..])
+  for k in 0..edge.count:
+   src=copied(m,m.args[edge.first+k])
+   if src!=~0: w.args[k]=w.ids[latch(m,src)]
+  loc=body.term.loc
+  one=out.add(Inst{op=LIT =ty x=1 =loc})
+  bit=out.add(Inst{op=BIT_AND =ty x=n y=one =loc})
+  zero=out.add(Inst{op=LIT =ty =loc})
+  test_id=out.add(Inst{op=NE ty=BOOL x=bit y=zero =loc})
+  return Term{kind=BRANCH value=test_id yes=odd no=out.edge(edge.target,w.args[..]) =loc}
  last=m.blocks[edge.target]
- if edge.count==1&&last.end==last.first+1&&last.term.kind==RET:
+ // Keep the sole edge to the return when we removed the entry test.
+ if !direct&&edge.count==1&&last.end==last.first+1&&last.term.kind==RET:
   return Term{kind=RET value=w.args[0] loc=last.term.loc}
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
 
@@ -381,6 +467,7 @@ pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses allo
    if plans.len==0: plans.grow_fill(m.blocks.len,~0)
    layout.plan(m,i,loop)
    target=if loop.lift!=0: i-2 else: loop.latch_id
+   if loop.direct: plans[i]=loops.len
    plans[target]=loops.len
    loops.push(loop)
  if plans.len==0: return false
@@ -391,13 +478,15 @@ pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses allo
   block=out.start([])
   for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
   out.blocks[block].params=b.params
-  if plans[i]!=~0&&loops[plans[i]].lift==0:
+  if plans[i]!=~0&&loops[plans[i]].latch_id==i:
    term=loops[plans[i]].exit(m,out,&w)
    out.finish(block,layout.map(i,term))
    continue
   _copy(m,out,&w,b)
   t=b.term
-  if plans[i]!=~0:
+  if plans[i]!=~0&&loops[plans[i]].direct:
+   t=Term{kind=JUMP yes=t.yes loc=t.loc}
+  elif plans[i]!=~0:
    // Translate the original entry test through the outside jump.
    // All of its inputs are still in the predecessor's numbering.
    head=loops[plans[i]].head
