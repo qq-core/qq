@@ -5,27 +5,29 @@ import mir2_opt_test: check,run
 
 struct Shape:
  start,limit,stride,amount uint
- reverse,down,unequal,literal,computed,inside,outer,change,bias,other,trap,call,alternate,add,early bool
+ reverse,down,unequal,literal,computed,inside,outer,change,bias,other,trap,call,alternate,add,early,reflect,known bool
 
-// Feed (i,x,a,b) to the latch as (a,i,b,x). Only the first
-// factor has guaranteed zeros. The other can be odd.
+// Feed (i,x,a,b) to the latch as (a,i,b,x). Only a
+// has a known value or guaranteed low zeros.
 _product(ty byte,s Shape) Mir uses alloc:
  m=Mir{result=ty}
  entry=m.start([ty,ty,ty])
  counter=if ty==I32||s.add: I64 else: ty
  start=m.add(Inst{op=LIT ty=counter x=s.start})
  a=0
- if s.literal:
+ if s.reflect: a=m.add(Inst{op=LIT =ty x=s.amount})
+ elif s.literal:
   scale=m.add(Inst{op=LIT =ty x=s.amount})
   a=m.add(Inst{op=MUL =ty x=scale y=0})
  elif !s.inside&&!s.outer:
   k=m.add(Inst{op=LIT ty=U64 x=s.amount})
   a=m.add(Inst{op=SHL =ty x=0 y=k})
  if s.computed: a=m.add(Inst{op=ADD =ty x=a y=1})
- first=m.edge(1,[start,2,a,1])
+ seed=if s.known: m.add(Inst{op=LIT =ty x=~3}) else: 2
+ first=m.edge(1,[start,seed,a,1])
  if s.alternate:
   use_first=m.add(Inst{op=EQ ty=BOOL x=0 y=1})
-  second=m.edge(1,[start,2,1,a])
+  second=m.edge(1,[start,seed,1,a])
   m.finish(entry,Term{kind=BRANCH value=use_first yes=first no=second})
  else: m.finish(entry,Term{kind=JUMP yes=first})
  h=m.code.len
@@ -53,9 +55,11 @@ _product(ty byte,s Shape) Mir uses alloc:
  x=p+3
  a=if s.other: p+2 else: p
  if s.inside: x=m.add(Inst{op=SHL =ty =x y=k})
- x=m.add(Inst{op=(if s.add: ADD else: MUL) =ty x=if s.reverse: a else: x y=if s.reverse: x else: a})
+ if s.reflect&&s.bias: x=m.add(Inst{op=SUB =ty x=step y=x})
+ op=if s.reflect: SUB elif s.add: ADD else: MUL
+ x=m.add(Inst{=op =ty x=if s.reverse: a else: x y=if s.reverse: x else: a})
  if s.outer: x=m.add(Inst{op=SHL =ty =x y=k})
- if s.bias: x=m.add(Inst{op=ADD =ty =x y=step})
+ if s.bias&&!s.reflect: x=m.add(Inst{op=ADD =ty =x y=step})
  if s.trap: _=m.add(Inst{op=DIV =ty =x y=p+1 loc=SourceLoc{line=4 col=3}})
  if s.call: _=m.call(1,ty,[x],SourceLoc{line=6 col=2})
  back=m.edge(1,[next,x,if s.change: p+2 else: p,p+2])
@@ -130,3 +134,28 @@ test "a long product loses all bits but an empty interval keeps the seed":
   if s.start==0: assert(!_cycle(&m))
   result=run(&m,[3,1,17])
   assert(result.trap==0&&result.value==(if s.start==0: 0 else: 17))
+
+test "a fixed left operand alternates between the input and its difference":
+ for ty in [I64,U64]:
+  for n in 0..6:
+   for k in [0,1,~0,1<<63]:
+    s=Shape{start=1 limit=n+1 amount=k reflect=true reverse=true}
+    _compare(ty,s,n>=4)
+    s.start=n
+    s.limit=0
+    s.down=true
+    s.bias=true
+    _compare(ty,s,n>=4)
+    s.bias=false
+    s.known=true
+    _compare(ty,s,n>=4)
+
+test "a changing left operand or observable step keeps the original order":
+ for ty in [I64,U64]:
+  for shape in [Shape{change=true},Shape{alternate=true},Shape{computed=true},Shape{trap=true},Shape{call=true},Shape{early=true}]:
+   s=shape
+   s.reflect=true
+   s.amount=17
+   s.reverse=true
+   s.limit=5
+   _compare(ty,s,false)

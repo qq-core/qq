@@ -51,14 +51,15 @@ Loop.coefficient(m const *Mir,g const *Flow,id uint) ?uint:
 // Work back to one body parameter, keeping factor * value + offset.
 // A fixed left shift scales the word by a power of two. Only the
 // low six bits of the count matter, even for a narrower count type.
+// Subtracting the carried word from a constant scales it by -1.
 Loop.linear_step(m const *Mir,g const *Flow,id uint) ?Step:
  root=m.code[id]
  if !(root.ty in I64,U64): return none
  form=Linear{factor=1}
- product=false
+ scaled=false
  for _ in 0..12:
   v=m.code[id]
-  if v.op==PARAM&&product: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
+  if v.op==PARAM&&scaled: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
   if !(v.op in ADD,SUB,MUL,SHL): return none
   value=coefficient(m,g,v.y)
   left=v.op!=SHL&&value==none
@@ -66,7 +67,7 @@ Loop.linear_step(m const *Mir,g const *Flow,id uint) ?Step:
   k=value else: return none
   id=if left: v.y else: v.x
   form.extend(v.op,k,left)
-  if v.op in MUL,SHL: product=true
+  if v.op in MUL,SHL||v.op==SUB&&left: scaled=true
  none
 
 Loop.increment(m const *Mir,id uint) uint:
