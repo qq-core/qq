@@ -214,11 +214,6 @@ pkg emit_br_cmp(g *RGen,op,lb,rc_id,lt,rt uint,on_true bool,brs *Vec<uint>) bool
   else: fle(&g.a, dbl, T0, FT1, FT0)
   brs.push(g.a.b_fwd(if on_true != neg: BR_NE else: BR_EQ, T0, ZERO)); return true
  sg = t.kind == K_INT && t.flag; rc = const_u64(sm, rc_id)
- if rc.ok:
-  if rc.v == 0 && (op == BO_EQ || op == BO_NE):
-   le = sm.ctx.exprs[lb]
-   if le.kind==EK_BINARY&&le.a==BO_AND&&rv_branch.try_andi(g,le.b,le.c):
-    brs.push(_emit_br_single(g,op,sg,on_true,T0,ZERO));return true
  rv_branch.try_emit(g,op,lb,rc_id,rc,sg,on_true,brs)
 
 _try_br_range(g *RGen, xr, ty, lo, span uint, open_lo, open_hi, on_true bool, brs *Vec<uint>) bool uses alloc:

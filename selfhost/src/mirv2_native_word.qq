@@ -212,6 +212,17 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
  pending=false
  imm=NO
  pos=b.first+b.params
+ // Peel adjacent comparisons with false only if no edge needs their values.
+ invert=false
+ while t.kind==ir.BRANCH&&t.value+1==b.end&&b.end>=pos+3&&refs[t.value]==1:
+  eq=m.code[t.value]
+  if eq.op!=ir.EQ||eq.x+2!=t.value||eq.y+1!=t.value: break
+  zero=m.code[eq.y]
+  if zero.op!=ir.LIT||zero.ty!=types.BOOL||zero.x!=0: break
+  if refs[eq.x]!=1||refs[eq.y]!=1||!is_cmp(scalar_op(m.code[eq.x].op)): break
+  invert=!invert
+  t.value=eq.x
+  b.end-=2
  while pos<b.end:
   start=pos
   width=if m.code[start].op==ir.SHR: _field(start,b.end) else: 0
@@ -239,12 +250,12 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
    if refs[id]==0: continue
    if refs[id]==1&&id+1<b.end:
     next=m.code[id+1]
-    // A sole comparison against zero can branch on the original register.
-    if v.x==0&&id+2==b.end&&t.kind==ir.BRANCH&&t.value==id+1&&refs[id+1]==1:
+    // A sole unsigned comparison with one can also test the register for zero.
+    if v.x<=1&&id+2==b.end&&t.kind==ir.BRANCH&&t.value==id+1&&refs[id+1]==1:
      cmp=scalar_op(next.op)
      if is_cmp(cmp)&&(next.x==id||next.y==id):
       if next.x==id: cmp=swap_cmp(cmp)
-      test_op=mirv2_word_ops.zero_test(cmp,v.ty==types.I64)
+      test_op=mirv2_word_ops.zero_test(cmp,v.ty==types.I64,v.x)
       if test_op!=NO:
        src=_reg(if next.x==id: next.y else: next.x,id+1) else: return false
        flags=enc.nonzero(src)
@@ -289,10 +300,11 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
    span=moves.edge(m,plan,i,0) else: return false
    _edge(span,t.yes.target,i+1)
   ir.BRANCH:
-   if flags.cc!=NO: return _branch(i,t,flags)
-   flag=_reg(t.value,b.end) else: return false
-   nz=enc.nonzero(flag)
-   _branch(i,t,nz)
+   if flags.cc==NO:
+    flag=_reg(t.value,b.end) else: return false
+    flags=enc.nonzero(flag)
+   if invert: flags.cc^=1
+   _branch(i,t,flags)
   _: false
 
 // A single block has no incoming edge copies. Keep sparse inputs in their

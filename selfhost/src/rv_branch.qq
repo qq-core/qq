@@ -10,7 +10,7 @@ _reg(g *RGen,eid uint) uint uses alloc mem:
  if r!=0: r else: _value(g,eid)
 
 // ANDI sign-extends its twelve-bit immediate to the target register width.
-pkg try_andi(g *RGen,lhs,rhs uint) bool uses alloc mem:
+try_andi(g *RGen,lhs,rhs uint) bool uses alloc mem:
  c=if g.a.rv64: rv64_mem.const_u64(g.sm,rhs) else: bk_util.const_u64(g.sm,rhs)
  if !c.ok: return false
  mask=if g.a.rv64: c.v as int else: (c.v as i32) as int
@@ -24,8 +24,15 @@ pkg try_emit(g *RGen,op,lhs,rhs uint,rc bk_util.OptU,sg,on_true bool,brs *Vec<ui
  if c.ok:
   eid=if rc.ok: lhs else: rhs
   if !rc.ok: op=swap_cmp(op)
-  lr=_reg(g,eid)
   v=if g.a.rv64: c.v else: c.v&0xffffffff
+  zero=mirv2_word_ops.zero_test(op,sg,v);lr=0
+  if zero!=NO:
+   op=zero;v=0
+   e=sm.ctx.exprs[eid]
+   if e.kind==EK_BINARY&&e.a==BO_AND:
+    a=e.b;b=e.c
+    if try_andi(g,a,b)||try_andi(g,b,a): lr=T0
+  if lr==0: lr=_reg(g,eid)
   rr=ZERO
   if v!=0 {g.a.li(T0,v);rr=T0}
  else:
@@ -60,10 +67,6 @@ pkg try_cmp(g *RGen,op,lhs,rhs uint,on_true bool,brs *Vec<uint>) bool uses alloc
    g.a.xor_(T3,A1,T1)
    g.a.or_(A0,T2,T3)
   brs.push(g.a.b_fwd(if (op==BO_NE)==on_true: BR_NE else: BR_EQ,A0,ZERO));return true
- if rc.ok&&(rc.v&0xffffffff)==0&&(op in BO_EQ,BO_NE):
-  le=sm.ctx.exprs[lhs]
-  if le.kind==EK_BINARY&&le.a==BO_AND&&try_andi(g,le.b,le.c):
-   brs.push(g.a.b_fwd(if (op==BO_NE)==on_true: BR_NE else: BR_EQ,T0,ZERO));return true
  sg=g.sm.is_signed(ut)
  try_emit(g,op,lhs,rhs,rc,sg,on_true,brs)
 
