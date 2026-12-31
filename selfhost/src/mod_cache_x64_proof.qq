@@ -171,6 +171,10 @@ _checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=no
  sm=&live.sm
  f=&sm.fns[live.fn_undo[0].fid]
  if !_ordinary(sm,f,live.file): return false
+ // Offset normalization already matched both integer tokens and every
+ // other spelling and site. The typed check consumed this single change.
+ if e=edits:
+  if e.fixed_int: return e.file==live.file&&!e.text.noted&&e.sites.len==1&&e.sites[0].kind==EK_INT
  _token(live.saved_src,sm.ctx.files[live.file].src,live,edits,returned)
 
 // The scheduling scan sees the same operations for a scalar edit or a

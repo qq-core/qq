@@ -137,6 +137,28 @@ def adjacent_call(trial):
         require(trial.records() == seed, "an unchanged call discarded the checked graph")
 
 
+def comment_offsets(trial):
+    # Compare sites after a longer doc line, an unchanged call and a shorter suffix.
+    change(trial.main, ENTRY)
+    source = ("/// Original\r\noffset() uint:\r\n n=adjust(1) // value\r\n n +  2 // sum\r\n"
+              "adjust(n uint) uint: n\r\n")
+    change(trial.core, source)
+    build(trial, 13)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for edit, code, trap in (
+        (source.replace("Original", "Offset in bytes").replace("value", "n").replace("n +  2", "n +  4"), 1, BOUNDS),
+        (source.replace("Original", "Byte offsets").replace("value", "n").replace("n +  2", "n +  1"), 11, None),
+        (source.replace("n +  2 // sum", "n -  2 // difference"), 1, BOUNDS),
+    ):
+        change(trial.core, edit)
+        build(trial, code, trap)
+        require(trial.records() == seed, "moving byte offsets discarded a checked scalar edit")
+    change(trial.core, source.replace("Original", "Offset in bytes").replace("n +  2", "n  - 2"))
+    build(trial, 1, BOUNDS)
+    require(trial.records() != seed, "a moved operator reused the original source layout")
+
+
 def mixed(trial):
     source = 'offset() uint:\n n=3\n n ^= 1\n n\nlabel() bool: "on"=="on"\n'
     change(trial.main, "import core\nmain() uint: core.offset()+(if core.label(): 7 else: 0)\n")
@@ -195,6 +217,7 @@ def main():
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
         ("adjacent call", adjacent_call, ()),
+        ("comment offsets", comment_offsets, ()),
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),

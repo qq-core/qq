@@ -264,6 +264,10 @@ test "visited scalar leaves preserve known bits and parameter relations":
  src=join3(&pool,a,"64",b)
  _proof(src,join3(&pool,a,"60",b),true)
  _proof(src,join3(&pool,a,"63",b),false)
+ src=join2(&pool,"/// Width\n",src)
+ a=join2(&pool,"/// Width in bits\n",a)
+ _proof(src,join3(&pool,a,"60",b),true)
+ _proof(src,join3(&pool,a,"63",b),false)
  a="pick(x,y uint) uint: "
  b="\nmain() uint: \"a\"[pick(0,1)] as uint\n"
  _proof(join3(&pool,a,"x",b),join3(&pool,a,"y",b),false)

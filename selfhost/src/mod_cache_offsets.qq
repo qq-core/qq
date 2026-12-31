@@ -1,4 +1,4 @@
-/// Compare parser byte offsets around a single changed token.
+/// Compare parser byte offsets after token and comment edits.
 import ast.*
 import mod_cache_scalar_edit: Move,Moves
 
@@ -21,8 +21,12 @@ pkg between(before,after str) Splice:
  if str.contains(before[left..a],"\n")||str.contains(after[left..b],"\n"): return Splice{}
  Splice{prefix=left before_end=a after_end=b}
 
-Splice._matches(before,after uint) bool:
+Splice._matches(before,after uint,boundaries ?const *map.U64Map) bool:
  if before==0||after==0: return before==after
+ if sites=boundaries:
+  if before==after: return true
+  next=sites.get(before) else return false
+  return next==after
  if before<=prefix&&after==before: return true
  before>=before_end&&after>=after_end&&before-before_end==after-after_end
 
@@ -33,7 +37,8 @@ _record<T>(out *Vec<Move>,row,field uint,before T,after *T) uses alloc:
 
 // Record the exact pair while normalizing the comparison copy. At a
 // deletion boundary a moved offset can equal the end of the common prefix.
-Splice._rows<T>(before const *Vec<T>,after *Vec<T>,out *Vec<Move>) bool uses alloc:
+Splice._rows<T>(before const *Vec<T>,after *Vec<T>,out *Vec<Move>,
+ boundaries ?const *map.U64Map=none) bool uses alloc:
  if before.len!=after.len: return false
  for i,a in *before:
   b=&(*after)[i]
@@ -43,21 +48,73 @@ Splice._rows<T>(before const *Vec<T>,after *Vec<T>,out *Vec<Move>) bool uses all
   for j,f in T.fields:
    if ((f.name in "end_at","eff_at","err_at","next","wild_end","end")||
     (T.type_id==Pat.type_id&&f.name in "ival","ival2")):
-    if !_matches(f.get(a),f.get(*b)): return false
+    if !_matches(f.get(a),f.get(*b),boundaries): return false
     _record(out,i,j,f.get(a),f.ptr(b))
  true
+
+// A comment can move offsets on later lines without moving any executable
+// site. Match both ends of each token and keep the usual typed edit check.
+_comments(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ if edits.rows.len!=1||edits.text_row!=0: return false
+ row=edits.rows[0]
+ a=old.exprs[row]
+ b=fresh.exprs[row]
+ if a.kind!=b.kind||!(a.kind in EK_INT,EK_BINARY): return false
+ x=old.files[0].src
+ y=fresh.files[0].src
+ use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
+ if !pair.scan(x,y): return false
+ use sites=map.u64_new()
+ changed=false
+ for i,t in pair.before:
+  u=pair.after[i]
+  if t.line!=u.line||t.ws!=u.ws: return false
+  if t.kind==u.kind&&(t.kind in tok.TK_NL,tok.TK_EOF): continue
+  if t.col!=u.col: return false
+  if t.kind==tok.TK_DOC&&u.kind==tok.TK_DOC: continue
+  if t.len!=u.len: return false
+  p=t.start+t.len
+  q=u.start+u.len
+  if p>x.len||q>y.len: return false
+  if x[t.start..p]!=y[u.start..q]:
+   if changed: return false
+   if a.kind==EK_INT&&(t.kind!=tok.TK_INT||u.kind!=tok.TK_INT): return false
+   if !_span(t)._matches(a,x)||!_span(u)._matches(b,y): return false
+   changed=true
+  elif t.kind!=u.kind: return false
+  if p!=q&&t.len!=0:
+   sites.set(t.start,u.start)
+   sites.set(p,q)
+ if !changed: return false
+ shift=Splice{}
+ for f in Moves.fields:
+  if !shift._rows(f.ptr(old),f.ptr(fresh),f.ptr(&edits.moves),&sites): return false
+ edits.fixed_int=a.kind==EK_INT
+ true
+
+_span(t tok.Tok) Span: Span{line=t.line col=t.col start=t.start len=t.len value=t.ival}
 
 // The temporary parse is used only for equality. The later typed body
 // check must find the same token in the edited program before reuse.
 pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
- shift const *Splice) bool uses alloc:
+ shift const *Splice) bool uses alloc mem io:
  before=old.files[0].src
  after=fresh.files[0].src
  edits.index_rows(old,fresh)
- if before.len==after.len: return true
- if shift.before_end==shift.after_end: return false
+ same=before.len==after.len
+ if same:
+  if edits.rows.len!=1||edits.text_row!=0: return true
+ elif edits.rows.len!=0:
+  number=shift.first.number.len!=0&&shift.last.number.len!=0
+  symbol=shift.first.symbol.len!=0&&shift.last.symbol.len!=0
+  if !number&&!symbol: return _comments(old,fresh,edits)
+ elif shift.before_end==shift.after_end: return false
  for f in Moves.fields:
-  if !shift._rows(f.ptr(old),f.ptr(fresh),f.ptr(&edits.moves)): return false
+  if !shift._rows(f.ptr(old),f.ptr(fresh),f.ptr(&edits.moves)):
+   // Equal total length can hide opposite shifts. The empty splice
+   // rejects the first moved offset before changing the comparison copy.
+   return same&&_comments(old,fresh,edits)
+ if same: return true
  for i..old.exprs.len:
   a=&old.exprs[i]
   b=fresh.exprs[i]
@@ -75,7 +132,7 @@ pkg Splice.capture(tokens const []tok.Tok,edited bool):
  for t in tokens:
   if t.start>prefix: break
   if t.len==0||t.start+t.len<stop: continue
-  x=Span{line=t.line col=t.col start=t.start len=t.len value=t.ival}
+  x=_span(t)
   if t.kind==tok.TK_INT: site.number=x
   elif t.start+t.len==stop: site.symbol=x
  if edited: last=site
