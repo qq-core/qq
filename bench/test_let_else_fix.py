@@ -125,6 +125,19 @@ def check_binding_prefixes(exe, path):
     ):
         check_no_fix(exe, path, source, SPELLING)
 
+    # A misplaced fallback must not turn a shadow binding into an assignment.
+    split = "put 'else' on the same line as the value, as in 'let x = value else: return'"
+    for binding in (
+        b"let x=o\n  @else: return 0",
+        b"let x=\n   o\n  @else { let y=0; return y }",
+        b"let x=o // absent\n   @else:\n    return 0",
+    ):
+        check_no_fix(exe, path, SHADOW.replace(b"let x=o @else return 0", binding), split)
+    check_no_fix(exe, path, b"f(p ?(uint,uint)) uint { let a,b=p\n@else { return 0 }\n a+b }\n", split)
+
+    check_no_fix(exe, path, b"f(o ?uint):\n if true: @let x=o\n else: return\n",
+                 "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'")
+
     # The last arm owns the guard. Deleting the prefix could write the outer x.
     nested = "write 'x = ...' for a local or 'let x = (value) else: ...' for an optional binding"
     for binding in (

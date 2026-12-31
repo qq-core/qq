@@ -43,6 +43,8 @@ pkg parse(p *Parser) uint uses alloc mem io:
   canonical=is_let&&!has_mut&&p.peek_kind(op)==TK_EQ
   id,cond=_parse_binding(p,t0_line,t0_col,off,canonical)
   if id!=NO: return id
+  if _recover_split_else(p):
+   return add_s(p.ctx,Stmt{kind=SK_EXPR file=p.file line=t0_line col=t0_col a=cond})
   plain=cond
  // A final inline arm can consume a guard that looks like the binding's fallback.
  guarded=false
@@ -146,6 +148,21 @@ _binding_stmt(p *Parser,ln,col uint,name str,names Span,canonical,inline_if bool
  // Keep an owning wildcard live for cleanup without introducing a readable name.
  st.s=if name=="_": "$discard" else: name
  (add_s(p.ctx,st),NO)
+
+// A wrapped initializer can already have consumed its final newline and dedent.
+// Never remove the prefix when the fallback starts on the next line.
+_recover_split_else(p *Parser) bool uses alloc mem io:
+ if p.in_inline_if: return false
+ i=if p.at(TK_NL): 1 else: 0
+ indented=p.peek_kind(i)==TK_INDENT
+ if indented: i++
+ if p.peek_kind(i)!=TK_ELSE: return false
+ p.pos+=i
+ p.perr("put 'else' on the same line as the value, as in 'let x = value else: return'","E010")
+ block=p.peek_kind(1) in TK_COLON,TK_LBRACE
+ _recover_else(p,block)
+ if indented: p.recover_indent()
+ true
 
 _recover_else(p *Parser,delimited bool) uses alloc mem io:
  p.bump()

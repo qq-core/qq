@@ -57,6 +57,7 @@ impl Parser<'_> {
             let canonical = is_let && !has_mut && self.peek(op).kind == TokKind::Eq;
             match self.try_let_else(sp, off, canonical) {
                 Ok(id) => return Some(id),
+                Err(value) if self.recover_split_else() => return Some(self.stmt(Stmt::Expr(value), sp)),
                 Err(value) => Some(value),
             }
         } else { None };
@@ -138,6 +139,21 @@ impl Parser<'_> {
             let bad = self.expr(Expr::Int(0), self.prev_span);
             Ok(self.stmt(Stmt::Expr(bad), start))
         })
+    }
+
+    // A wrapped initializer can already have consumed its final newline and dedent.
+    // Never remove the prefix when the fallback starts on the next line.
+    fn recover_split_else(&mut self) -> bool {
+        if self.in_inline_if() { return false; }
+        let nl = usize::from(self.at(&TokKind::Newline));
+        let indented = self.peek(nl).kind == TokKind::Indent;
+        let offset = nl + usize::from(indented);
+        if self.peek(offset).kind != TokKind::Else { return false; }
+        for _ in 0..offset { self.bump(); }
+        self.diags.error("E010", self.cur().span, "put 'else' on the same line as the value, as in 'let x = value else: return'");
+        self.recover_let_else(matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace));
+        if indented { self.recover_indent(); }
+        true
     }
 
     fn recover_let_else(&mut self, block: bool) {
