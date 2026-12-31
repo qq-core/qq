@@ -44,7 +44,21 @@ static void _qq_hs_wait(void){
     atomic_store_explicit(&_qq_hs_ready,1,memory_order_release);
 }
 
-#define _QQ_SR(v0,v1,v2,v3) do{v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0;v0=(v0<<32)|(v0>>32);v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2;v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0;v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2;v2=(v2<<32)|(v2>>32);}while(0)
+#define _QQ_SR(v0,v1,v2,v3) do{v0+=v1;\
+v1=(v1<<13)|(v1>>51);\
+v1^=v0;\
+v0=(v0<<32)|(v0>>32);\
+v2+=v3;\
+v3=(v3<<16)|(v3>>48);\
+v3^=v2;\
+v0+=v3;\
+v3=(v3<<21)|(v3>>43);\
+v3^=v0;\
+v2+=v1;\
+v1=(v1<<17)|(v1>>47);\
+v1^=v2;\
+v2=(v2<<32)|(v2>>32);\
+}while(0)
 static uint64_t qq_hash_seed(void){
     if(QQ_UNLIKELY(!atomic_load_explicit(&_qq_hs_ready,memory_order_acquire)))_qq_hs_wait();
     uint64_t c=atomic_fetch_add_explicit(&_qq_hs_c,1ULL,memory_order_relaxed)+1ULL;
