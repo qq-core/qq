@@ -2,6 +2,7 @@
 
 import std/_bit_repr: bitcast,r_u64_le
 import std/str
+import std/str_int as dec
 import std/str_float: Mant,POW10,POW10_HI;import std/str_scan as scan
 
 struct _BinaryFormat: fraction uint,bias int
@@ -301,52 +302,67 @@ pkg pair_plain_end(s str,p uint) uint:
   if w==0x736c_6166&&n-p>=5&&s[p+4]=='e': return p+5
  0
 
-// Include the closing quote and colon so a key cannot match a longer prefix.
-// For keys outside the compact ASCII path, no word masked by zero can equal one.
+// Match through the colon. For other keys, no word masked by zero can equal one.
 _pair_key_sig(key str) (uint,uint):
  n=key.len
  if n>6: return (1,0)
- w=0
- for i..n: w|=(key[i] as uint)<<(i<<3)
  mask=0xffff_ffff_ffff_ffff>>((6-n)<<3)
+ w=0x3a22
+ while n>0:
+  n--
+  w=(w<<8)|(key[n] as uint)
  if (ascii_marks(w)&(mask>>16))!=0: return (1,0)
- (w|(0x3a22<<(n<<3)),mask)
+ (w,mask)
 
 _key_result<R>(a,b,c,d uint) R: if R.size==16: (a,b) else: (a,b,c,d)
 
-// Scan a compact ASCII object and return one or two raw value spans.
-pkg key_spans<R>(s,a,b str) ?R:
- // Long keys need the complete iterator, which can scan the full key.
- if R.size==16&&a.len>6: return none
+// Cursor 0 means done and 1 starts a full scan. Otherwise cursor-1 is the next opening quote.
+pkg key_spans<R>(s,a,b str) (R,uint):
  n=s.len
- if n==2&&s[0]=='{'&&s[1]=='}': return _key_result<R>(0,0,0,0)
- if n<8||s[0]!='{'||s[1]!='"'||s[n-1]!='}': return none
+ if n==2&&s[0]=='{'&&s[1]=='}': return (_key_result<R>(0,0,0,0),0)
+ if n<8||s[0]!='{'||s[1]!='"'||s[n-1]!='}': return (_key_result<R>(0,0,0,0),1)
  aw,am=_pair_key_sig(a)
  bw,bm=if R.size==16: (0 as uint,0 as uint) else: _pair_key_sig(b)
  ks=2;al=0;ah=0;bl=0;bh=0
  // A key that fits this scan is plain ASCII with room for both delimiters.
- while n-ks>=3:
-  w=pair_window(s,ks);vs=0;hit=0
+ while ks!=0:
+  w=pair_window(s,ks)
+  vs=0
   if (w&am)==aw:
-   vs=ks+a.len+2;hit=1
+   vs=ks+a.len+2
+   w=aw
   elif R.size!=16&&(w&bm)==bw:
-   vs=ks+b.len+2;hit=2
+   vs=ks+b.len+2
+   w=bw
   else:
    m=ascii_marks(w)
    shift=ctz(m|0x8000_0000_0000_0000)&56
-   if ((w>>shift)&0xffff)!=0x3a22: return none
+   if ((w>>shift)&0xffff)!=0x3a22: break
    vs=ks+(shift>>3)+2
-  ve=pair_plain_end(s,vs)
-  if ve==0||ve>=n: return none
-  if hit==1&&ah==0:
-   al=vs;ah=ve
-   if R.size!=16&&aw==bw {bl=al;bh=ah}
-  elif R.size!=16&&hit==2&&bh==0:
-   bl=vs;bh=ve
-  if ve==n-1: return if s[ve]=='}': _key_result<R>(al,ah,bl,bh) else: none
-  if s[ve]!=','||s[ve+1]!='"': return none
-  ks=ve+2
- none
+   w=0
+  // The final brace follows every colon and stops every plain value.
+  c=s[vs]
+  ve=0
+  if c-'0'<=9:
+   ve=vs+1
+   if c!='0'&&s[ve]-'0'<=9:
+    ve++
+    while ve<=n-8&&dec.nondigits(scan.u64_at(s,ve)^dec.EIGHT_ZEROS)==0: ve+=8
+    while s[ve]-'0'<=9: ve++
+  else:
+   ve=pair_plain_end(s,vs)
+   if ve==0: break
+  // Advance only after a complete member. A fraction or exponent can follow the digits.
+  if ve>=n-1: ks=0
+  elif ((s[ve] as uint)|((s[ve+1] as uint)<<8))==0x222c: ks=ve+2
+  else: break
+  if w==aw&&ah==0:
+   al=vs
+   ah=ve
+  if R.size!=16&&w==bw&&bh==0:
+   bl=vs
+   bh=ve
+ (_key_result<R>(al,ah,bl,bh),ks)
 
 pkg push_str_esc(b *str.Buf,s str,i,o uint,close_quote bool=true) uses alloc:
  n=s.len

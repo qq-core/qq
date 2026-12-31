@@ -1,4 +1,5 @@
 import std/json
+import std/str
 
 test "json obj_get_pair returns first decoded duplicate and raw nested value":
  doc="{\"a\\u0062\":1,\"ab\":2,\"nested\":{\"x\":[1,\"z\"]},\"tail\":false}"
@@ -66,3 +67,60 @@ test "json single-key lookup commits only after the last valid member":
  assert(json.obj_get("{\"k\":1,\"é\":2}","é")=="2")
  assert(json.obj_get("{\"abcdefg\":4,\"abcdefg\":5}","abcdefg")=="4")
  assert(json.obj_get("{\"abcdefg\":4,\"z\":falseX}","abcdefg")==none)
+
+test "compact lookup keeps the first value for each key and checks the whole object":
+ a,b=json.obj_get_pair("{\"abcdef\":1,\"abcdef\":2}","abcdef","abcdef") else trap()
+ assert(a=="1"&&b==a)
+ // An empty object with whitespace still requires a clean end of input.
+ x,y=json.obj_get_pair(" \n{ } ","a","b") else trap()
+ assert(x==""&&y==""&&json.obj_get_pair("{ }x","a","b")==none)
+ // A zero in a query is distinct from padding and can match an escaped key.
+ doc="{\"a\":1,\"\":2}"
+ miss,empty=json.obj_get_pair(doc,"\x00a","\x00") else trap()
+ assert(miss==""&&empty==""&&json.obj_get(doc,"")=="2")
+ miss,found=json.obj_get_pair(doc,"\x00","") else trap()
+ assert(miss==""&&found=="2")
+ assert(json.obj_get(doc,"a\":1,\"")==none)
+ assert(json.obj_get("{\"\\u0000a\":1,\"a\":2}","\x00a")=="1")
+ // Even after a hit, a truncated key or value must invalidate the object.
+ for tail in ["\"\x00a\":2","\"","\"abc\":","\"abcdefg\":2x","\"b\":01","\"b\":fals","\"b\":\"","\"b\":\"x\x01"]:
+  bad=f"{{\"a\":1,{tail}}}"
+  assert(json.obj_get(bad,"a")==none&&json.obj_get_pair(bad,"a","a")==none)
+ flags="{\"a\":true,\"b\":false}"
+ assert(json.obj_get(flags,"b")=="false")
+ for i..2:
+  it=json.obj_iter(flags[..flags.len-1-i])
+  assert(it.next()!=none&&it.next()==none&&!it.ok())
+ // A fraction after two full digit words belongs to the same value.
+ assert(json.obj_get("{\"a\":123456789012345678.25e-2,\"a\":7}","a")=="123456789012345678.25e-2")
+ for i..8:
+  head=str.repeat("7",i+2)
+  // The high byte can carry into the next lane when the digit check adds six.
+  bad=f"{{\"a\":0,\"b\":{head}\xca12345678}}"
+  assert(json.obj_get(bad,"a")==none&&json.obj_get_pair(bad,"a","b")==none)
+  good=f"{{\"a\":{head}12345678,\"b\":{head}123456789}}"
+  x,y=json.obj_get_pair(good,"a","b") else trap()
+  assert(x==f"{head}12345678"&&y==f"{head}123456789")
+
+test "lookup preserves earlier matches when a number continues past the compact prefix":
+ doc="{\"a\":1,\"b\":123456789012345678.75,\"a\":2,\"b\":3}"
+ a,b=json.obj_get_pair(doc,"a","b") else trap()
+ assert(a=="1"&&b=="123456789012345678.75"&&json.obj_get(doc,"b")==b)
+ x,y=json.obj_get_pair(doc,"b","a") else trap()
+ assert(x==b&&y==a)
+ first,again=json.obj_get_pair("{\"a\":1,\"b\":2e-3 }","b","b") else trap()
+ assert(first=="2e-3"&&again==first)
+ nested="{\"a\":1,\"s\":\"x\",\"child\":{},\"\\u0062\":false,\"a\":9}"
+ later,earlier=json.obj_get_pair(nested,"b","a") else trap()
+ assert(later=="false"&&earlier=="1")
+ assert(json.obj_get_pair("{\"a\":1,\"b\":2,\"b\":1234567890e}","a","b")==none)
+ // A supplementary character in the next key uses two Unicode escapes.
+ doc="{\"a\":1,\"\\uD834\\uDD1E\":2e-3,\"\\u0061\":9}"
+ a,b=json.obj_get_pair(doc,"a","𝄞") else trap()
+ assert(a=="1"&&b=="2e-3"&&json.obj_get(doc,"𝄞")==b)
+ bad="{\"a\":1,\"\\uD834\\uDD1E\":2e-3,\"\\u0061\":9e}"
+ assert(json.obj_get_pair(bad,"a","𝄞")==none&&json.obj_get(bad,"a")==none)
+ // Only the first six bytes match. The iterator must compare the complete long key.
+ doc="{\"abcdef\":1,\"abcdefg\":17.25,\"abcdefg\":2}"
+ assert(json.obj_get(doc,"abcdefg")=="17.25")
+ assert(json.obj_get("{\"abcdef\":1,\"abcdef\\u0067\":2,\"abcdefg\":3}","abcdefg")=="2")
