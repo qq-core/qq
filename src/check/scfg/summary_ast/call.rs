@@ -1,6 +1,7 @@
 //! Propagate call summaries through receiver and argument slots.
 use super::*;
 #[path = "storage.rs"] mod storage;
+pub(super) use storage::Copy as ByteCopy;
 use super::super::summary::{call_invoke_args, call_store_edges, call_summary_in, closes_value, direct_call_id, resolved_call, InvokeArg};
 use super::super::args::actual_args;
 
@@ -145,10 +146,7 @@ impl Walk<'_> {
         if dst.0 != 0 || dst.1 != 1 || dst.5 != NONE || dst.7 != NONE
             || self.sig.recv.is_none() || self.sig.ret != c.types.str_ || self.sig.fallible { return false; }
         let expr = |e| c.program.arena.get_expr(e).0;
-        let local = |id| match c.expr_res.get(&id) {
-            Some(ExprRes::Local(name)) if matches!(expr(id), Expr::Ident(_)) => Some(name),
-            _ => None,
-        };
+        let local = |id| ByteCopy::local(c, id);
         let Some(base) = storage::string_bytes(c, source, count) else { return false };
         let (Some(p), Some(s)) = (local(destination), local(base)) else { return false };
         if !self.direct_param(base) || self.direct_param(destination)

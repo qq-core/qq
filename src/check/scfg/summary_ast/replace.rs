@@ -16,13 +16,6 @@ impl Continuation<'_> {
         true
     }
 
-    fn local(&self, id: ExprId) -> Option<&str> {
-        match self.c.expr_res.get(&id) {
-            Some(ExprRes::Local(name)) if matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_)) => Some(name),
-            _ => None,
-        }
-    }
-
     fn value(&mut self, id: ExprId) -> bool {
         if !self.step() { return false; }
         let c = self.c;
@@ -71,9 +64,9 @@ impl Continuation<'_> {
         let c = self.c;
         if let Expr::Index { base, idx, .. } = *c.program.arena.get_expr(id).0 {
             return is_scalar(c, c.ty_of(id)) && self.scalar_storage(c.ty_of(base))
-                && self.local(base).is_some_and(|n| n != self.param) && self.value(idx);
+                && call::ByteCopy::local(c, base).is_some_and(|n| n != self.param) && self.value(idx);
         }
-        self.local(id).is_some_and(|n| n != self.param) && self.scalar_storage(c.ty_of(id))
+        call::ByteCopy::local(c, id).is_some_and(|n| n != self.param) && self.scalar_storage(c.ty_of(id))
     }
 
     fn reaches_next(&mut self, st: &Stmt) -> bool {
@@ -105,22 +98,21 @@ impl Walk<'_> {
     pub(super) fn replaces(&self, base: ExprId, next: &[StmtId]) -> bool {
         if next.is_empty() || !self.direct_param(base) || self.receiver_ident(base) { return false; }
         let c = self.c;
-        let Some(ExprRes::Local(param)) = c.expr_res.get(&base) else { return false };
-        if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) { return false; }
+        let Some(param) = call::ByteCopy::local(c, base) else { return false };
         let Ty::Ptr { inner, is_const: false } = *c.types.get(c.ty_of(base)) else { return false };
         let mut proof = Continuation { c, param, budget: 128 };
         for &sid in next {
             let st = c.program.arena.get_stmt(sid).0;
             if let Stmt::Assign { target, op: AssignOp::Set, value } = *st
                 && let Expr::Deref(ptr) = *c.program.arena.get_expr(target).0
-                && proof.local(ptr) == Some(param)
+                && call::ByteCopy::local(c, ptr) == Some(param)
             {
                 let rhs = c.program.arena.get_expr(value).0;
                 let rhs_ty = c.ty_of(value);
                 let supported = match rhs {
                     Expr::None => matches!(c.types.get(inner), Ty::Opt(_)),
                     _ => (rhs_ty == inner || matches!(*c.types.get(inner), Ty::Opt(payload) if rhs_ty == payload))
-                        && (proof.local(value).is_some() || matches!(rhs, Expr::Call { .. } | Expr::StructLit { .. })),
+                        && (call::ByteCopy::local(c, value).is_some() || matches!(rhs, Expr::Call { .. } | Expr::StructLit { .. })),
                 };
                 return supported && self.facts.owns(inner) && proof.replacement(value)
                     && crate::check::safety_util::is_send_ty(&c.types, &c.program.modules, inner, &mut Vec::new());

@@ -2,7 +2,7 @@
 use super::*;
 use crate::ast::{AssignOp, BinOp};
 
-struct Copy<'a> {
+pub(in super::super) struct Copy<'a> {
     c: &'a Checked,
     owner: &'a str,
     sig: &'a FnSig,
@@ -21,7 +21,7 @@ struct Copy<'a> {
 }
 
 impl Copy<'_> {
-    fn local(c: &Checked, e: ExprId) -> Option<&str> {
+    pub(in super::super) fn local(c: &Checked, e: ExprId) -> Option<&str> {
         match c.expr_res.get(&e) {
             Some(ExprRes::Local(name)) if matches!(c.program.arena.get_expr(e).0, Expr::Ident(_)) => Some(name),
             _ => None,
