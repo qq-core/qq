@@ -1,0 +1,31 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+static int64_t qq_kind_narrow(char *name) {
+ DWORD attr = GetFileAttributesA(name);
+ free(name);
+ return attr == INVALID_FILE_ATTRIBUTES ? -1 : qq_win_kind(attr);
+}
+
+static int64_t qq_kind_wide(const uint8_t *p, uint64_t n) {
+ wchar_t *name = qq_win_path_wide(p, n);
+ if (!name) return -1;
+ DWORD attr = GetFileAttributesW(name);
+ free(name);
+ return attr == INVALID_FILE_ATTRIBUTES ? -1 : qq_win_kind(attr);
+}
+
+#define QQ_PATH_KIND(p,n,dup) (qq_win_path_extended((p),(n)) \
+ ? qq_kind_wide((p),(n)) : qq_win_path_narrow((p),(n)) ? qq_kind_narrow(dup) : -1)
+#else
+static int64_t qq_kind_narrow(char *name) {
+ struct stat st;
+ int rc = lstat(name, &st);
+ free(name);
+ if (rc) return -1;
+ return S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : S_ISLNK(st.st_mode) ? 3 : 0;
+}
+#define QQ_PATH_KIND(p,n,dup) qq_kind_narrow(dup)
+#endif
+")

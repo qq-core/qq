@@ -12,10 +12,7 @@ pub(super) const STAT: &str = r#"static uint64_t qq_stat(uint64_t kind, uint64_t
  if (!out) return UINT64_MAX;
  void *dst = (void*)(uintptr_t)out;
  if (!kind) return (uint64_t)qq_file_stat(a0, dst);
- char *path = qq_cstr(a0, a1);
- int64_t rc = qq_stat_cstr(path, dst);
- free(path);
- return (uint64_t)rc;
+ return (uint64_t)QQ_PATH_STAT((const uint8_t*)(uintptr_t)a0, a1, qq_cstr(a0, a1), dst);
 }
 "#;
 

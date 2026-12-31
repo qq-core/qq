@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify Win64 directory operations on CP932 filenames containing backslash bytes."""
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+
+from direct_host import verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = r'''import std/fs
@@ -24,18 +24,30 @@ probe(path, label, self_name str) int uses io alloc:
  for i..entries.len():
   name = entries.name(i)
   kind = entries.kind(i)
-  if name == "leaf.txt" && kind == fs.PK_FILE: seen |= 1
+  if name == "leaf\x95\x5c" && kind == fs.PK_FILE: seen |= 1
   elif name == "nested" && kind == fs.PK_DIR: seen |= 2
   elif name == self_name && kind == fs.PK_DIR: seen |= 4
   elif name == f"{self_name}.decoy" && kind == fs.PK_FILE: seen |= 8
  if entries.len() == 2 && seen == 3:
-  io.println(f"{label} children leaf.txt:file nested:dir")
+  io.println(f"{label} children leaf:file nested:dir")
   return 0
  if entries.len() == 2 && seen == 12:
   io.println(f"{label} siblings self:dir decoy:file")
   return 1
  io.println(f"{label} unexpected entries={entries.len()} seen={seen}")
  1
+
+reject_listing(path str) bool uses io alloc:
+ use entries = fs.list_dir(path) !_: return true
+ false
+
+kinds(path str) bool uses io alloc:
+ file = f"{path}\\leaf\x95\x5c"
+ missing = f"{path}\\missing\x95\x5c"
+ if fs.path_kind(path) != fs.PK_DIR || fs.path_kind(file) != fs.PK_FILE: return false
+ if fs.path_kind(missing) != fs.PK_MISSING: return false
+ use empty = fs.list_dir(f"{path}\\nested") !_: return false
+ empty.len() == 0 && reject_listing(file) && reject_listing(missing)
 
 suite(root, label str) int uses io alloc:
  trail_backslash = "\x83\x5c"
@@ -45,6 +57,9 @@ suite(root, label str) int uses io alloc:
  bare = probe(first, f"{label}-bare", trail_backslash)
  separated = probe(f"{first}\\", f"{label}-real-separator", trail_backslash)
  after_pair = probe(f"{second}\\", f"{label}-separator-after-pair", trail_lead_value)
+ if !kinds(first) || !kinds(second):
+  io.println(f"{label} wrong path kind or listing result")
+  return 1
  bare + separated + after_pair
 
 mkdir_cases(root str, extended bool) int uses io alloc:
@@ -111,61 +126,111 @@ def windows_runner(root, wine):
     return [wine], settings, server
 
 
-def check(qq, sdk, root, wine):
-    src = root / 'wildcard.qq'
-    src.write_text(SOURCE, encoding='ascii')
-    expected = [f'{scope}-{case} children leaf.txt:file nested:dir'.encode()
-                for scope in ('ordinary', 'extended')
-                for case in ('bare', 'real-separator', 'separator-after-pair')]
-    runner, settings, server = windows_runner(root, wine)
-    build_env = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE='1')
-    cases = [('dev', ()), ('release', ('--release', '-O3'))]
-    expected_dirs = {'terminal/ソ', 'trailing/表', 'parent/ソ/child', 'parent/ソ/direct',
-                     'interior/ソword/child', 'pair/ャ/child', 'removed'}
-    expected_dirs |= {parent.as_posix() for name in expected_dirs for parent in Path(name).parents if parent != Path('.')}
-    failures = []
+def prepare(case_dir, _base):
+    for name in ("ソ", "ャ"):
+        directory = case_dir / "tree" / name
+        (directory / "nested").mkdir(parents=True)
+        (directory / "leaf表").write_bytes(b"child")
+        (directory.parent / f"{name}.decoy").write_bytes(b"sibling")
+    for name in ("mkdir-ordinary", "mkdir-extended"):
+        (case_dir / name / "interior").mkdir(parents=True)
+        (case_dir / name / "removed" / "ソ" / "child").mkdir(parents=True)
+    return [f"{scope}-{case} children leaf:file nested:dir".encode()
+            for scope in ("ordinary", "extended")
+            for case in ("bare", "real-separator", "separator-after-pair")]
+
+
+def check_trees(case_dir):
+    expected = {"terminal/ソ", "trailing/表", "parent/ソ/child", "parent/ソ/direct",
+                "interior/ソword/child", "pair/ャ/child", "removed"}
+    expected |= {p.as_posix() for name in expected for p in Path(name).parents if p != Path(".")}
+    for name in ("mkdir-ordinary", "mkdir-extended"):
+        base = case_dir / name
+        want = expected if name == "mkdir-ordinary" else expected - {"parent/ソ/direct"}
+        actual = {p.relative_to(base).as_posix() if p.is_dir() else f"{p.relative_to(base)} (file)"
+                  for p in base.rglob("*")}
+        if actual != want:
+            raise AssertionError(f"{case_dir.name} {name} missing {sorted(want - actual)} "
+                                 f"extra {sorted(actual - want)}")
+
+
+def cp932_builds(args, root, label, fixture, libs=()):
+    source = root / f"{label}.qq"
+    source.write_text(fixture, encoding="ascii")
+    qq, qqc, sdk = args.qq.resolve(), args.qqc.resolve(), args.std.resolve()
+    profiles = [("debug", ()), ("release", ("--release",))]
+    env = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1")
+    cc = shutil.which("gcc" if os.name == "nt" else "x86_64-w64-mingw32-gcc")
+    builds = []
+    for name, flags in profiles:
+        exe, receipt = (root / f"{name}{suffix}" for suffix in (".exe", ".json"))
+        subprocess.run([qq, "build", "-t", "x86_64-windows", *flags, "--verify-output",
+                        "--receipt", receipt, "-o", exe, source], env=env, check=True, timeout=50)
+        verified_artifact(receipt.read_bytes(), exe, "x86_64-windows", bool(flags))
+        builds.append(exe)
+        if cc:
+            for tag, compiler in (("stage0", qqc), ("selfhost", qq)):
+                generated = root / f"{tag}-{name}.c"
+                binary = generated.with_suffix(".exe")
+                subprocess.run([compiler, "build", "-t", "c11", *flags, "-o", generated, source],
+                               env=env, check=True, timeout=50)
+                subprocess.run([cc, "-std=c11", "-O2", "-Werror=implicit-function-declaration",
+                                generated, "-o", binary, *libs], check=True, timeout=60)
+                builds.append(binary)
+    if not cc:
+        print(f"SKIP Windows C11 {label} requires MinGW")
+    return builds
+
+
+def cp932_runner(args, root):
+    if os.name != "nt" and args.allow_no_wine and args.wine is None and not shutil.which("wine64"):
+        if not Path("/usr/lib/wine/wine64").is_file():
+            return None, None, None
+    return windows_runner(root, args.wine)
+
+
+def run_cp932(args, root, label, fixture, prepare, verify):
+    builds = cp932_builds(args, root, label, fixture)
+    runner, settings, server = cp932_runner(args, root)
+    if runner is None:
+        print(f"PASS {len(builds)} Win64 {label} builds. Wine unavailable for CP932 execution.")
+        return
     try:
-        for profile, flags in cases:
-            case_dir = (root / 'wine' / 'drive_c' if runner else root) / f'run-{profile}'
-            for raw in (b'\x83\x5c', b'\x83\x83'):
-                name = raw.decode('cp932')
-                directory = case_dir / 'tree' / name
-                (directory / 'nested').mkdir(parents=True)
-                (directory / 'leaf.txt').write_bytes(b'child')
-                (directory.parent / f'{name}.decoy').write_bytes(b'sibling')
-            for name in ('mkdir-ordinary', 'mkdir-extended'):
-                (case_dir / name / 'interior').mkdir(parents=True)
-                (case_dir / name / 'removed' / 'ソ' / 'child').mkdir(parents=True)
-            exe, receipt = (root / f'{profile}{suffix}' for suffix in ('.exe', '.json'))
-            subprocess.run([qq, 'build', '-t', 'x86_64-windows', *flags, '--verify-output',
-                            '--receipt', receipt, '-o', exe, src], env=build_env, check=True, timeout=35)
-            proof = json.loads(receipt.read_bytes())
-            assert proof['target'] == 'x86_64-windows' and proof['backend_verified']
-            assert hashlib.sha256(exe.read_bytes()).hexdigest() == proof['artifact_sha256']
-            run = subprocess.run([*runner, exe], cwd=case_dir, env=settings,
-                                 capture_output=True, timeout=40)
-            if run.returncode or run.stderr or run.stdout.splitlines() != expected:
-                failures.append(f'{profile} exit {run.returncode}\n{run.stdout!r}\n{run.stderr!r}')
-            for name in ('mkdir-ordinary', 'mkdir-extended'):
-                base = case_dir / name
-                actual = {path.relative_to(base).as_posix() for path in base.rglob('*') if path.is_dir()}
-                want = expected_dirs if name == 'mkdir-ordinary' else expected_dirs - {'parent/ソ/direct'}
-                if actual != want:
-                    failures.append(f'{profile} {name} missing {sorted(want - actual)} '
-                                    f'extra {sorted(actual - want)}')
+        failures = []
+        for exe in builds:
+            name = exe.stem
+            case_dir = (root / "wine" / "drive_c" if runner else root) / f"{label}-{name}"
+            base = f"C:/{case_dir.name}" if runner else case_dir.as_posix()
+            expected = prepare(case_dir, base)
+            output = subprocess.run([*runner, exe], cwd=case_dir, env=settings,
+                                    capture_output=True, timeout=40)
+            if output.returncode or output.stderr or output.stdout.splitlines() != expected:
+                failures.append(f"{name} exit {output.returncode}\n{output.stdout!r}\n{output.stderr!r}")
+            elif verify:
+                verify(case_dir)
+        if failures:
+            raise AssertionError("\n".join(failures))
     finally:
         if server and Path(server).is_file():
-            subprocess.run([server, '-k'], env=settings, capture_output=True, timeout=15)
-    if failures:
-        raise AssertionError('\n'.join(failures))
-    print('PASS 12 CP932 listings and four exact directory trees on verified Win64')
+            subprocess.run([server, "-k"], env=settings, capture_output=True, timeout=15)
+    print(f"PASS {len(builds)} Win64 CP932 {label} runs")
 
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--qq', type=Path, default=ROOT / 'bin' / ('qq.exe' if os.name == 'nt' else 'qq'))
-    parser.add_argument('--std', type=Path, default=ROOT / 'std')
-    parser.add_argument('--wine', type=Path)
-    args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='qq_cp932_list_') as tmp:
-        check(args.qq.resolve(), args.std.resolve(), Path(tmp).resolve(), args.wine)
+def cp932_args(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / ("qq.exe" if os.name == "nt" else "qq"))
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release" / ("qqc.exe" if os.name == "nt" else "qqc"))
+    parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--wine", type=Path)
+    parser.add_argument("--allow-no-wine", action="store_true")
+    return parser.parse_args()
+
+
+def cp932_suite(description, label, fixture, prepare, verify=None):
+    args = cp932_args(description)
+    with tempfile.TemporaryDirectory(prefix=f"qq_win_{label}_") as tmp:
+        run_cp932(args, Path(tmp).resolve(), label, fixture, prepare, verify)
+
+
+if __name__ == "__main__":
+    cp932_suite(__doc__, "read_dir", SOURCE, prepare, check_trees)

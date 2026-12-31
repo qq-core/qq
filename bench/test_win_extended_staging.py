@@ -1,18 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Exercise Win64 staged writes that cross MAX_PATH in the sibling name."""
-import argparse
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 
-from direct_host import verified_artifact
-from test_win_read_dir_dbcs import windows_runner
+from test_win_read_dir_dbcs import cp932_args, cp932_builds, cp932_runner
 
-ROOT = Path(__file__).resolve().parents[1]
-TARGET = "x86_64-windows"
 PAIR = "ソ/ャ"
 MIX_IN = "from-extended-01234567890123456789012ャ"
 MIX_OUT = "to-extended-0123456789012345678901234ソ"
@@ -49,11 +45,12 @@ run(prefix,label str) uses io alloc:
  use dst=f"{prefix}copy\x83\x5c"
  use atom=f"{prefix}atomic\x83\x5c"
  use cancelled=f"{prefix}cancel\x83\x5c"
+ stat=metadata(dst.as_str())
  same=copy_case(src.as_str(),src.as_str())
  copied=copy_case(src.as_str(),dst.as_str())
  written=atomic_case(atom.as_str())
  discarded=discard_case(cancelled.as_str())
- io.println(f"{label} same={same} copy={copied} atomic={written} discard={discarded}")
+ io.println(f"{label} stat={stat} same={same} copy={copied} atomic={written} discard={discarded}")
 
 metadata(path str) bool uses io:
  if !fs.exists(path): return false
@@ -62,7 +59,7 @@ metadata(path str) bool uses io:
 
 directory(path str) bool uses io:
  fs.mkdir_all(path) !io: return false
- if !fs.is_dir(path): return false
+ if !fs.exists(path)||!fs.is_dir(path): return false
  fs.remove_dir(path) !io: return false
  !fs.exists(path)
 
@@ -100,12 +97,13 @@ main() uses io alloc:
  use outgoing=f"{long}{MIX_OUT}"
  use missing=f"{long}missing\\leaf"
  has_meta=metadata(incoming.as_str())
+ same=copy_case(incoming.as_str(),incoming.as_str())
  into=rename_case("mixed\\.\\source\x83\x83",outgoing.as_str())
  out=rename_case(incoming.as_str(),"mixed\\.\\target\x83\x5c")
  failed=!rename_case("mixed\\spare",missing.as_str())
  use dir=f"{long}directory-crossing-max-path"
  made=directory(dir.as_str())
- io.println(f"mixed into={into} out={out} failed={failed} stat={has_meta} dir={made}")
+ io.println(f"mixed into={into} out={out} failed={failed} stat={has_meta} same={same} dir={made}")
  use list=f"{long}@LIST_DIR@"
  use separated=f"{list.as_str()}\\"
  use empty=f"{list.as_str()}\\\x83\x5c"
@@ -139,14 +137,15 @@ def fixture(base):
     short = base + "short\\ソ\\ャ\\"
     segment = "a" * (244 - units(base + "\\ソ\\ャ\\"))
     long = base + segment + "\\ソ\\ャ\\"
-    assert segment and units(long) == 244, (base, long)
-    assert units(long + "atomicソ") < 260 < units(long) + 38
-    assert min(units(long + name) for name in (MIX_IN, MIX_OUT, "directory-crossing-max-path")) > 260
+    if not segment or units(long) != 244 or not units(long + "atomicソ") < 260 < units(long) + 38:
+        raise AssertionError((base, long))
+    for name in (MIX_IN, MIX_OUT, "directory-crossing-max-path", LIST_DIR):
+        if units(long + name) <= 260:
+            raise AssertionError(long + name)
     source = SOURCE
     for name, value in (("SHORT", short), ("LONG", long), ("MIX_IN", MIX_IN), ("MIX_OUT", MIX_OUT)):
         source = source.replace(f"@{name}@", windows_bytes(value))
     source = source.replace("@LIST_DIR@", windows_bytes(LIST_DIR)[1:-1])
-    assert units(long + LIST_DIR) > 260
     return source, segment
 
 
@@ -166,81 +165,76 @@ def exercise(exe, case, segment, runner, settings):
         (mixed / "sourceャ").write_bytes(b"ordinary\0input")
         (mixed / "targetソ").write_bytes(OLD)
         (mixed / "spare").write_bytes(OLD)
-        (stages[-1] / MIX_IN).write_bytes(b"extended\0input")
+        incoming = stages[-1] / MIX_IN
+        incoming.write_bytes(b"extended\0input")
+        original = incoming.stat()
+        incoming_id = (original.st_ino, original.st_mtime_ns)
         (stages[-1] / MIX_OUT).write_bytes(OLD)
         listing = stages[-1] / LIST_DIR
         (listing / "ソ").mkdir(parents=True)
         long_names = tuple(prefix + "ソ" * 84 for prefix in "abc")
-        assert sum(len(name.encode("cp932")) + 2 for name in long_names) > 512
+        if sum(len(name.encode("cp932")) + 2 for name in long_names) <= 512:
+            raise AssertionError("listing must grow past its initial capacity")
         for name in ("leaf.txt", *long_names):
             (listing / name).write_bytes(name.encode("cp932"))
         run = subprocess.run([*runner, exe], cwd=case, env=settings, capture_output=True, timeout=45)
         expected = [
-            label + b" same=true copy=true atomic=true discard=true"
+            label + b" stat=true same=true copy=true atomic=true discard=true"
             for label in (b"ordinary", b"extended-short", b"extended-long")
-        ] + [b"mixed into=true out=true failed=true stat=true dir=true",
+        ] + [b"mixed into=true out=true failed=true stat=true same=true dir=true",
              b"listing bare=true separator=true empty=true invalid=true"]
-        assert run.returncode == 0 and not run.stderr and run.stdout.splitlines() == expected, (
-            run.returncode, run.stdout, run.stderr
-        )
+        if run.returncode or run.stderr or run.stdout.splitlines() != expected:
+            raise AssertionError((run.returncode, run.stdout, run.stderr))
         for d in stages:
             contents = {"atomicソ": PAYLOAD, "copyソ": PAYLOAD, "cancelソ": OLD, "sourceャ": PAYLOAD}
             if d == stages[-1]:
                 contents[MIX_OUT] = b"ordinary\0input"
             directories = {LIST_DIR} if d == stages[-1] else set()
-            assert {p.name for p in d.iterdir()} == contents.keys() | directories, d
-            assert all((d / name).read_bytes() == data for name, data in contents.items()), d
+            if {p.name for p in d.iterdir()} != contents.keys() | directories:
+                raise AssertionError(f"unexpected names or leftover stages in {d}")
+            for name, data in contents.items():
+                if (d / name).read_bytes() != data:
+                    raise AssertionError(f"wrong bytes in {d / name}")
             after = (d / "sourceャ").stat()
-            assert (after.st_ino, after.st_mtime_ns) == originals[d], d
-        assert {p.name for p in listing.iterdir()} == {"leaf.txt", "ソ", *long_names}
-        assert not any((listing / "ソ").iterdir())
-        assert {p.name: p.read_bytes() for p in mixed.iterdir()} == {"targetソ": b"extended\0input", "spare": OLD}
+            if (after.st_ino, after.st_mtime_ns) != originals[d]:
+                raise AssertionError(f"source replaced in {d}")
+        if {p.name for p in listing.iterdir()} != {"leaf.txt", "ソ", *long_names} or any((listing / "ソ").iterdir()):
+            raise AssertionError(f"listing changed in {listing}")
+        if {p.name: p.read_bytes() for p in mixed.iterdir()} != {"targetソ": b"extended\0input", "spare": OLD}:
+            raise AssertionError(f"unexpected rename results in {mixed}")
+        after = (mixed / "targetソ").stat()
+        if (after.st_ino, after.st_mtime_ns) != incoming_id:
+            raise AssertionError("the long source was replaced during same-file copy or rename")
     finally:
         if host.exists():
             shutil.rmtree(host)
 
 
-def check(qq, sdk, root, wine, allow_no_wine):
-    if (os.name != "nt" and allow_no_wine and wine is None and not shutil.which("wine64")
-            and not Path("/usr/lib/wine/wine64").is_file()):
-        runner, settings, server = None, None, None
-    else:
-        runner, settings, server = windows_runner(root, wine)
+def check(args, root):
+    case = (root if os.name == "nt" else root / "wine" / "drive_c") / "qq-staging"
+    win_case = str(case) if os.name == "nt" else rf"C:\{case.name}"
+    program, segment = fixture(extended(win_case) + "\\")
+    builds = cp932_builds(args, root, "staging", program, ("-lbcrypt",))
+    runner, settings, server = cp932_runner(args, root)
+    if runner is None:
+        print(f"PASS {len(builds)} Win64 staging builds. Wine unavailable for CP932 execution.")
+        return
     errors = []
     try:
-        for label, release in (("dev", False), ("release", True)):
-            case = (root / "wine" / "drive_c" if runner else root) / f"qq-staging-{label}"
-            win_case = str(case) if os.name == "nt" else rf"C:\{case.name}"
-            program, segment = fixture(extended(win_case) + "\\")
-            src, exe, receipt = (root / f"{label}.{suffix}" for suffix in ("qq", "exe", "json"))
-            src.write_text(program, encoding="ascii")
-            flags = ["--release"] if release else []
-            build_env = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1")
-            subprocess.run([qq, "build", "-t", TARGET, *flags, "--verify-output", "--receipt", receipt,
-                            "-o", exe, src], env=build_env, cwd=root, check=True, timeout=60)
-            verified_artifact(receipt.read_bytes(), exe, TARGET, release)
-            if runner is not None:
-                try:
-                    exercise(exe, case, segment, runner, settings)
-                except AssertionError as exc:
-                    errors.append(f"{label} {exc}")
+        for exe in builds:
+            try:
+                exercise(exe, case, segment, runner, settings)
+            except AssertionError as exc:
+                errors.append(f"{exe.stem} {exc}")
     finally:
         if server and Path(server).is_file():
             subprocess.run([server, "-k"], env=settings, capture_output=True, timeout=15)
     if errors:
         raise AssertionError("\n".join(errors))
-    if runner is None:
-        print("PASS both Win64 staging receipts. Wine unavailable for CP932 execution.")
-    else:
-        print("PASS both Win64 profiles for staged writes, mixed renames, metadata and long directory listings.")
+    print(f"PASS {len(builds)} Win64 CP932 runs of staged writes, mixed renames, metadata and long listings.")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / ("qq.exe" if os.name == "nt" else "qq"))
-    parser.add_argument("--std", type=Path, default=ROOT / "std")
-    parser.add_argument("--wine", type=Path)
-    parser.add_argument("--allow-no-wine", action="store_true")
-    args = parser.parse_args()
+    args = cp932_args(__doc__)
     with tempfile.TemporaryDirectory(prefix="qq_win_extended_staging_") as tmp:
-        check(args.qq.resolve(), args.std.resolve(), Path(tmp).resolve(), args.wine, args.allow_no_wine)
+        check(args, Path(tmp).resolve())

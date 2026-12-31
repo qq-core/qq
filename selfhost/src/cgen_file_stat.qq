@@ -2,7 +2,7 @@ import cgen.*
 
 pkg emit_path(g *CGen) uses alloc mem:
  w(g,"static int64_t qq_path_stat(qqt_str s,void *out){\n")
- w(g," char *p=qq_cstr(s);int64_t r=qq_stat_cstr(p,out);free(p);return r;\n}\n")
+ w(g," return QQ_PATH_STAT(s.ptr,s.len,qq_cstr(s),out);\n}\n")
 
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifdef _WIN32
@@ -69,35 +69,48 @@ static inline int64_t qq_file_stat(uint64_t fd, void *out) {
  if (QQ_CRT_FSTAT((int)fd, &st)) return -1;
  return qq_stat_result((uint64_t)st.st_size, (int64_t)st.st_mtime, (uint64_t)st.st_mode, out);
 }
-static inline int64_t qq_stat_cstr(const char *path, void *out) {
 #ifdef _WIN32
- size_t n = strlen(path);
- /* Keep the CRT's handling of drive-only and trailing-separator paths. */
- if (n && (path[n-1] == '\\' || path[n-1] == '/' || (n == 2 && path[1] == ':'))) {
+static inline int64_t qq_win_stat_name(const char *path, size_t n, const void *name, int wide, void *out) {
+ // Keep the CRT check for drives and separators. A trail byte is part of the filename.
+ if ((n == 2 && path[1] == ':') || path[n-1] == '/' ||
+     (path[n-1] == '\\' && (n == 1 || (uint8_t)path[n-2] < 128 || qq_win_prefix_decodes(path, n-1)))) {
   qq_stat_info st;
-  if (_stat64(path, &st)) return -1;
+  if (wide ? _wstat64(name, &st) : _stat64(name, &st)) return -1;
  }
  int executable = qq_win_executable_path(path, n);
  WIN32_FILE_ATTRIBUTE_DATA data;
- if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) return -1;
+ if (!(wide ? GetFileAttributesExW(name, GetFileExInfoStandard, &data)
+            : GetFileAttributesExA(name, GetFileExInfoStandard, &data))) return -1;
  if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
   FILETIME time = data.ftLastWriteTime;
   return qq_win_stat_result(qq_win_u64(data.nFileSizeHigh, data.nFileSizeLow),
                             qq_win_u64(time.dwHighDateTime, time.dwLowDateTime), data.dwFileAttributes, executable, out);
  }
- /* Open through the reparse point so path_stat reports the target. */
- HANDLE handle = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+ HANDLE handle = qq_win_open_meta(name, wide, 1);
  if (handle == INVALID_HANDLE_VALUE) return -1;
  int64_t rc = qq_win_stat_handle(handle, executable, out);
  CloseHandle(handle);
  return rc;
-#else
- qq_stat_info st;
- if (QQ_CRT_STAT(path, &st)) return -1;
- return qq_stat_result((uint64_t)st.st_size, (int64_t)st.st_mtime, (uint64_t)st.st_mode, out);
-#endif
 }
+static inline int64_t qq_stat_path(const uint8_t *p, uint64_t n, char *narrow, void *out) {
+ void *name = narrow ? (void *)narrow : qq_win_path_wide(p, n);
+ if (!name) return -1;
+ int64_t rc = qq_win_stat_name((const char *)p, (size_t)n, name, narrow == NULL, out);
+ free(name);
+ return rc;
+}
+#define QQ_PATH_STAT(p,n,dup,out) (qq_win_path_extended((p),(n)) ? qq_stat_path((p),(n),NULL,(out)) \
+ : qq_win_path_narrow((p),(n)) ? qq_stat_path((p),(n),(dup),(out)) : -1)
+#else
+static inline int64_t qq_stat_path(char *path, void *out) {
+ qq_stat_info st;
+ int rc = QQ_CRT_STAT(path, &st);
+ free(path);
+ if (rc) return -1;
+ return qq_stat_result((uint64_t)st.st_size, (int64_t)st.st_mtime, (uint64_t)st.st_mode, out);
+}
+#define QQ_PATH_STAT(p,n,dup,out) qq_stat_path((dup),(out))
+#endif
 #undef QQ_CRT_STAT
 #undef QQ_CRT_FSTAT
 ")

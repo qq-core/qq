@@ -1,0 +1,37 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+static inline int qq_wide_action(const uint8_t *p, uint64_t n, BOOL (WINAPI *action)(LPCWSTR)) {
+ wchar_t *name = qq_win_path_wide(p, n);
+ int rc = name && action(name) ? 0 : -1;
+ free(name);
+ return rc;
+}
+static inline BOOL WINAPI qq_win_exists(LPCWSTR name) {
+ return GetFileAttributesW(name) != INVALID_FILE_ATTRIBUTES;
+}
+#define QQ_PATH_ACTION(p,n,dup,wide,narrow) (qq_win_path_extended((p),(n)) \
+ ? qq_wide_action((p),(n),(wide)) : qq_win_path_narrow((p),(n)) ? narrow(dup) : -1)
+#else
+#define QQ_PATH_ACTION(p,n,dup,wide,narrow) narrow(dup)
+#endif
+static inline int qq_access_path(char *name) {
+ int rc = access(name, F_OK);
+ free(name);
+ return rc;
+}
+static inline int qq_unlink_path(char *name) {
+ int rc = unlink(name);
+ free(name);
+ return rc;
+}
+static inline int qq_rmdir_path(char *name) {
+ int rc = rmdir(name);
+ free(name);
+ return rc;
+}
+#define QQ_EXISTS(p,n,dup) (QQ_PATH_ACTION(p,n,dup,qq_win_exists,qq_access_path) == 0)
+#define QQ_UNLINK(p,n,dup) QQ_PATH_ACTION(p,n,dup,DeleteFileW,qq_unlink_path)
+#define QQ_RMDIR(p,n,dup) QQ_PATH_ACTION(p,n,dup,RemoveDirectoryW,qq_rmdir_path)
+")

@@ -16,16 +16,12 @@ static char *qq_dos_name(wchar_t *path, DWORD n, uint64_t *len) {
  // Normalize before encoding. A multibyte character can end in a backslash byte.
  for (DWORD i = 0; i < n; i++)
   if (path[i] == '\\') path[i] = '/';
- UINT cp = AreFileApisANSI() ? GetACP() : GetOEMCP();
- // UTF-8 and GB18030 do not accept a default character.
- BOOL lost = FALSE;
- BOOL *used = cp == CP_UTF8 || cp == 54936 ? NULL : &lost;
- DWORD flags = used ? WC_NO_BEST_FIT_CHARS : WC_ERR_INVALID_CHARS;
- int bytes = WideCharToMultiByte(cp, flags, path, (int)n, NULL, 0, NULL, used);
- if (bytes <= 0 || lost) return NULL;
+ UINT cp = qq_win_file_cp();
+ int bytes = qq_win_encode(cp, path, (int)n, NULL, 0);
+ if (bytes <= 0) return NULL;
  char *out = malloc((size_t)bytes + 1);
  if (!out) qq_trap(0x12);
- if (WideCharToMultiByte(cp, flags, path, (int)n, out, bytes, NULL, used) != bytes || lost) {
+ if (qq_win_encode(cp, path, (int)n, out, bytes) != bytes) {
   free(out);
   return NULL;
  }
@@ -33,15 +29,10 @@ static char *qq_dos_name(wchar_t *path, DWORD n, uint64_t *len) {
  *len = (uint64_t)bytes;
  return out;
 }
-static int qq_realpath_narrow(const uint8_t *p, uint64_t n) {
- return p && n && n <= 32766 && !memchr(p, 0, (size_t)n);
-}
 static char *qq_final_path(void *name, int wide, uint64_t *len) {
  *len = 0;
  if (!name) return NULL;
- DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
- HANDLE h = wide ? CreateFileW(name, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)
-                 : CreateFileA(name, 0, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+ HANDLE h = qq_win_open_meta(name, wide, 1);
  free(name);
  if (h == INVALID_HANDLE_VALUE) return NULL;
  wchar_t local[512], *path = local;
@@ -59,7 +50,7 @@ static char *qq_final_path(void *name, int wide, uint64_t *len) {
 }
 #define QQ_REALPATH(p,n,dup,len) (qq_win_path_extended((p),(n)) \
  ? qq_final_path(qq_win_path_wide((p),(n)), 1, (len)) \
- : qq_final_path(qq_realpath_narrow((p),(n)) ? (dup) : NULL, 0, (len)))
+ : qq_final_path(qq_win_path_narrow((p),(n)) ? (dup) : NULL, 0, (len)))
 #else
 static char *qq_final_path(char *path, uint64_t *len) {
  char *out = realpath(path, NULL);

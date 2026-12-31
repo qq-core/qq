@@ -8,19 +8,59 @@ static inline int qq_win_path_extended(const uint8_t *p, uint64_t n) {
  return n >= 4 && p && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\';
 }
 
-static inline wchar_t *qq_win_path_wide(const uint8_t *p, uint64_t n) {
+static inline UINT qq_win_file_cp(void) {
+ return AreFileApisANSI() ? GetACP() : GetOEMCP();
+}
+
+static inline int qq_win_prefix_decodes(const char *p, uint64_t n) {
+ if (n > INT32_MAX) return -2;
+ return !n || MultiByteToWideChar(qq_win_file_cp(), MB_ERR_INVALID_CHARS, p, (int)n, NULL, 0) > 0;
+}
+
+static inline wchar_t *qq_win_path_decode(UINT cp, const uint8_t *p, uint64_t n, int *pattern_units) {
  if (!p || !n || n > INT32_MAX || memchr(p, 0, (size_t)n)) return NULL;
- UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
  int units = MultiByteToWideChar(cp, 0, (const char *)p, (int)n, NULL, 0);
  if (units <= 0 || units > 32766) return NULL;
- wchar_t *w = malloc(((size_t)units + 1) * sizeof *w);
- if (!w) qq_trap(0x12);
+ // Directory searches may append a separator and wildcard before the terminator.
+ wchar_t *w = malloc(((size_t)units + (pattern_units ? 3 : 1)) * sizeof *w);
+ if (!w) return NULL;
  if (MultiByteToWideChar(cp, 0, (const char *)p, (int)n, w, units) != units) {
   free(w);
   return NULL;
  }
+ if (pattern_units) *pattern_units = units;
  w[units] = 0;
  return w;
+}
+static inline wchar_t *qq_win_path_wide(const uint8_t *p, uint64_t n) {
+ return qq_win_path_decode(qq_win_file_cp(), p, n, NULL);
+}
+
+static inline int qq_win_path_narrow(const uint8_t *p, uint64_t n) {
+ return p && n && n <= 32766 && !memchr(p, 0, (size_t)n);
+}
+
+// Identity uses the directory entry. Stat and realpath follow reparse points.
+static inline HANDLE qq_win_open_meta(const void *name, int wide, int follow) {
+ DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+ DWORD access = follow ? 0 : FILE_READ_ATTRIBUTES;
+ DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
+ return wide ? CreateFileW(name, access, share, NULL, OPEN_EXISTING, flags, NULL)
+             : CreateFileA(name, access, share, NULL, OPEN_EXISTING, flags, NULL);
+}
+
+static inline int qq_win_kind(DWORD attr) {
+ if (attr & FILE_ATTRIBUTE_REPARSE_POINT) return 3;
+ return (attr & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+}
+
+static inline int qq_win_encode(UINT cp, const wchar_t *p, int n, char *out, int capacity) {
+ // UTF-8 and GB18030 do not accept a default character.
+ BOOL lost = FALSE;
+ BOOL *used = cp == CP_UTF8 || cp == 54936 ? NULL : &lost;
+ DWORD flags = used ? WC_NO_BEST_FIT_CHARS : WC_ERR_INVALID_CHARS;
+ int size = WideCharToMultiByte(cp, flags, p, n, out, capacity, NULL, used);
+ return lost ? 0 : size;
 }
 #endif
 ")

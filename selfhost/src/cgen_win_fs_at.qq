@@ -1,0 +1,49 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <io.h>
+
+static inline HANDLE qq_win_open_entry(const uint8_t *p, uint64_t n) {
+ int wide = qq_win_path_extended(p, n);
+ void *name = NULL;
+ if (wide) name = qq_win_path_wide(p, n);
+ else if (qq_win_path_narrow(p, n)) {
+  name = malloc((size_t)n + 1);
+  if (name) {
+   memcpy(name, p, (size_t)n);
+   ((char *)name)[n] = 0;
+  }
+ }
+ if (!name) return INVALID_HANDLE_VALUE;
+ HANDLE entry = qq_win_open_meta(name, wide, 0);
+ free(name);
+ return entry;
+}
+
+static int64_t qq_win_fs_at(uint64_t f, uint64_t op, const char *p, uint64_t n, uint64_t qn) {
+ if((op&255)==15){
+  uint64_t k=op>>8;
+  if(n||qn||f>INT32_MAX||k<1||k>5)return -2;
+  intptr_t raw=_get_osfhandle((int)f);if(raw==-1)return -2;
+  HANDLE h=(HANDLE)raw;OVERLAPPED ov={0};
+  if(k==5)return UnlockFileEx(h,0,UINT32_MAX,UINT32_MAX,&ov)?0:-2;
+  DWORD fl=(k==2||k==4)?LOCKFILE_EXCLUSIVE_LOCK:0;
+  if(k==3||k==4)fl|=LOCKFILE_FAIL_IMMEDIATELY;
+  if(LockFileEx(h,fl,0,UINT32_MAX,UINT32_MAX,&ov))return 0;
+  return k>=3&&GetLastError()==ERROR_LOCK_VIOLATION?1:-2;
+ }
+ if(op==13)return qq_win_prefix_decodes(p,n);
+ if(op!=8||qn||f>INT32_MAX)return -2;
+ HANDLE src=(HANDLE)_get_osfhandle((int)f);
+ if(src==INVALID_HANDLE_VALUE)return -2;
+ HANDLE dst=qq_win_open_entry((const uint8_t*)p,n);
+ if(dst==INVALID_HANDLE_VALUE)return -2;
+ FILE_ID_INFO si,di;
+ BOOL ok=GetFileInformationByHandleEx(src,FileIdInfo,&si,sizeof(si))&&
+         GetFileInformationByHandleEx(dst,FileIdInfo,&di,sizeof(di));
+ if(!CloseHandle(dst)||!ok)return -2;
+ return si.VolumeSerialNumber==di.VolumeSerialNumber&&!memcmp(si.FileId.Identifier,di.FileId.Identifier,16);
+}
+#endif
+")

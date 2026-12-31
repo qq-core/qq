@@ -1,0 +1,126 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"typedef struct {
+ char *bytes;
+ size_t capacity, size, count;
+} qq_listing;
+
+// Entries are a kind byte and a NUL-terminated name. Skip dot entries after encoding.
+static int qq_dir_add(qq_listing *out, int kind, const char *name, size_t len) {
+ if (name[0] == '.' && (len == 1 || (len == 2 && name[1] == '.'))) return 1;
+ if (!len || out->count >= QQ_DIR_ENTRIES || len + 2 > QQ_DIR_BYTES - out->size) return 0;
+ size_t needed = out->size + len + 2;
+ if (needed > out->capacity) {
+  size_t cap = out->capacity;
+  do { cap *= 2; } while (cap < needed);
+  char *grown = realloc(out->bytes, cap);
+  if (!grown) return 0;
+  out->bytes = grown;
+  out->capacity = cap;
+ }
+ out->bytes[out->size] = (char)kind;
+ memcpy(out->bytes + out->size + 1, name, len + 1);
+ out->size = needed;
+ out->count++;
+ return 1;
+}
+
+#ifdef _WIN32
+static int qq_dir_entries(qq_listing *out, const uint8_t *p, uint64_t n) {
+ int extended = qq_win_path_extended(p, n);
+ if (!extended && n > 32765) return 0;
+ UINT cp = qq_win_file_cp();
+ int units;
+ wchar_t *path = qq_win_path_decode(cp, p, n, &units);
+ if (!path) return 0;
+ DWORD attr = GetFileAttributesW(path);
+ if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+  free(path);
+  return 0;
+ }
+ // Append the wildcard in UTF-16 so a trail byte cannot act as a separator.
+ wchar_t last = path[units - 1];
+ int separator = last != '\\' && (extended || (last != '/' && last != ':'));
+ // Ordinary patterns are limited in bytes, extended patterns in UTF-16 units.
+ if ((extended ? (uint64_t)units : n) + separator > 32765) {
+  free(path);
+  return 0;
+ }
+ if (separator) path[units++] = '\\';
+ path[units++] = '*';
+ path[units] = 0;
+ WIN32_FIND_DATAW data;
+ HANDLE h = FindFirstFileW(path, &data);
+ DWORD error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+ free(path);
+ if (h == INVALID_HANDLE_VALUE) return error == ERROR_FILE_NOT_FOUND;
+ int ok = 0;
+ do {
+  int len = 0;
+  while (len < MAX_PATH && data.cFileName[len]) len++;
+  if (!len || len == MAX_PATH) goto done;
+  char name[4 * MAX_PATH];
+  int size = qq_win_encode(cp, data.cFileName, len + 1, name, sizeof name);
+  if (size < 2 || !qq_dir_add(out, qq_win_kind(data.dwFileAttributes), name, (size_t)size - 1)) goto done;
+ } while (FindNextFileW(h, &data));
+ ok = GetLastError() == ERROR_NO_MORE_FILES;
+done:
+ return FindClose(h) && ok;
+}
+#else
+#include <dirent.h>
+static int qq_dir_entries(qq_listing *out, char *name, int64_t fd) {
+ DIR *dir;
+ if (name) {
+  dir = opendir(name);
+  free(name);
+ } else {
+  const char dot[] = {'.', 0};
+  int copy = openat((int)fd, dot, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  if (copy < 0) return 0;
+  dir = fdopendir(copy);
+  if (!dir) close(copy);
+ }
+ if (!dir) return 0;
+ int ok = 0;
+ for (;;) {
+  errno = 0;
+  struct dirent *e = readdir(dir);
+  if (!e) {
+   ok = !errno;
+   break;
+  }
+  int kind = e->d_type == DT_REG ? 1 : e->d_type == DT_DIR ? 2 : e->d_type == DT_LNK ? 3 : 0;
+  if (!qq_dir_add(out, kind, e->d_name, strlen(e->d_name))) break;
+ }
+ return closedir(dir) == 0 && ok;
+}
+#endif
+
+static char *qq_dir_read(const uint8_t *p, uint64_t n, int64_t fd, uint64_t *len) {
+ *len = 0;
+#ifdef _WIN32
+ (void)qq_cstr; // Only POSIX needs the narrow path copy.
+ if (fd != -1) return NULL;
+#else
+ if (!p || !n || n >= SIZE_MAX) return NULL;
+ if (fd == -1) {
+  if (memchr(p, 0, (size_t)n)) return NULL;
+ } else if (fd < 0 || fd > INT32_MAX || n != 1 || *p != '.') return NULL;
+#endif
+ qq_listing out = {malloc(64), 64, 0, 0};
+ if (!out.bytes) return NULL;
+#ifdef _WIN32
+ int ok = qq_dir_entries(&out, p, n);
+#else
+ int ok = qq_dir_entries(&out, fd == -1 ? QQ_DIR_COPY(p,n) : NULL, fd);
+#endif
+ if (!ok) {
+  free(out.bytes);
+  return NULL;
+ }
+ *len = out.size;
+ return out.bytes;
+}
+")

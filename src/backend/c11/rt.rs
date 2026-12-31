@@ -139,62 +139,40 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(OpenFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_open_fd.qq"))),
         (u.has(OpenFd), "static uint64_t qq_open_fd(uint64_t p, uint64_t n, uint64_t fl, uint64_t m) { int of = \
             qq_open_flags(fl); return of < 0 ? UINT64_MAX : (uint64_t)qq_open_path(qq_cstr(p, n), of, m); }\n"),
+        (u.any(&[FileSize, Stat, FileExists, RemoveFile, RemoveDir, FsAt, Mkdir, RealPath, PathKind, ReadDir]),
+         super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
+        (u.any(&[FileExists, RemoveFile, RemoveDir]),
+         super::embedded_runtime(include_str!("../../../selfhost/src/cgen_path_ops.qq"))),
         (u.any(&[FileSize, Stat]), super::file_pos::stat_helpers()),
         (u.has(TruncateFd), "static uint64_t qq_truncate_fd(uint64_t fd, uint64_t n) { if (fd > INT32_MAX || n > INT64_MAX) return UINT64_MAX;\n#ifdef _WIN32\n return _chsize_s((int)fd, (int64_t)n) ? UINT64_MAX : 0;\n#else\n if ((uint64_t)(off_t)n != n) return UINT64_MAX; int r; do { r = ftruncate((int)fd, (off_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)r;\n#endif\n}\n"),
         (u.has(FileSync), "static uint64_t qq_file_sync(uint64_t fd, uint64_t data_only) { if (fd > INT32_MAX) return UINT64_MAX; int r; do {\n#if defined(_WIN32)\n r = _commit((int)fd);\n#elif defined(__linux__) || defined(__FreeBSD__)\n r = data_only ? fdatasync((int)fd) : fsync((int)fd);\n#else\n (void)data_only; r = fsync((int)fd);\n#endif\n } while (r < 0 && errno == EINTR); return (uint64_t)(int64_t)r; }\n"),
         (u.has(SeekFd), super::file_pos::seek_helper()),
         (u.has(Stat), super::file_pos::STAT),
-        (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t ok = access(r, F_OK) == 0 ? 1 : 0; free(r); return ok; }\n"),
-        (u.has(RemoveFile), "static uint64_t qq_remove_file(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t rc = (uint64_t)(int64_t)unlink(r); free(r); return rc; }\n"),
-        (u.any(&[Mkdir, RealPath]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
+        (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { \
+         return QQ_EXISTS((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+        (u.has(RemoveFile), "static uint64_t qq_remove_file(uint64_t p, uint64_t n) { \
+         return (uint64_t)QQ_UNLINK((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
         (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_mkdir.qq"))),
         (u.has(Mkdir), "static int64_t qq_mkdir(uint64_t p,uint64_t n){
  return QQ_MKDIR_PATH((const uint8_t*)(uintptr_t)p,n,qq_cstr(p,n));
 }\n"),
         (u.has(ChmodExec), super::rt_proc::C11_CHMOD_EXEC),
-        (u.has(PathKind), "static uint64_t qq_path_kind(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); struct stat st; int rc = lstat(r, &st); free(r); if (rc != 0) return UINT64_MAX; return S_ISREG(st.st_mode) ? 1ULL : S_ISDIR(st.st_mode) ? 2ULL : S_ISLNK(st.st_mode) ? 3ULL : 0ULL; }\n"),
+        (u.has(PathKind), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_path_kind.qq"))),
+        (u.has(PathKind), "static uint64_t qq_path_kind(uint64_t p, uint64_t n) { \
+         return (uint64_t)QQ_PATH_KIND((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+        (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_fs_at.qq"))),
         (u.has(FsAt), super::fs_at::C11_FS_AT),
-        (u.has(ReadDir), r#"static uint64_t qq_read_dir(uint64_t p, uint64_t n, uint64_t ol, uint64_t fd) {
- uint64_t len=0; if(ol) memcpy((void*)(uintptr_t)ol,&len,8);
- DIR *d=NULL;
- if(fd==UINT64_MAX){
-  if(n&&memchr((const void*)(uintptr_t)p,0,(size_t)n))return 0;
-  char *r=qq_cstr(p,n); d=opendir(r); free(r);
- }
-#ifndef _WIN32
- else if(fd<=INT32_MAX&&n==1&&*(const char*)(uintptr_t)p=='.'){
-  int h=openat((int)fd,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-  if(h>=0){d=fdopendir(h);if(!d)close(h);}
- }
-#endif
- if(!d) return 0;
- size_t cap=64,used=0,count=0; char *buf=malloc(cap); if(!buf) goto bad;
- for(;;) {
-  errno=0; struct dirent *e=readdir(d);
-  if(!e) { if(errno) goto bad; break; }
-  const char *nm=e->d_name;
-  if(nm[0]=='.' && (!nm[1] || (nm[1]=='.' && !nm[2]))) continue;
-  size_t nl=strlen(nm);
-  if(++count>1000000 || nl+2>16777216-used) goto bad;
-  if(used+nl+2>cap) {
-   do { cap*=2; } while(cap<used+nl+2);
-   char *b=realloc(buf,cap); if(!b) goto bad;
-   buf=b;
-  }
-  buf[used++]=e->d_type==DT_REG?1:e->d_type==DT_DIR?2:e->d_type==DT_LNK?3:0;
-  memcpy(buf+used,nm,nl+1); used+=nl+1;
- }
- if(closedir(d)) { free(buf); return 0; }
- len=used; if(ol) memcpy((void*)(uintptr_t)ol,&len,8);
- return (uint64_t)(uintptr_t)buf;
-bad:
- closedir(d); free(buf); return 0;
-}
-"#),
+        (u.has(ReadDir), "#define QQ_DIR_ENTRIES 1000000\n#define QQ_DIR_BYTES 16777216\n\
+         #define QQ_DIR_COPY(p,n) qq_cstr((uint64_t)(uintptr_t)(p),(n))\n"),
+        (u.has(ReadDir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_read_dir.qq"))),
+        (u.has(ReadDir), "static uint64_t qq_read_dir(uint64_t p, uint64_t n, uint64_t ol, uint64_t fd) { \
+         uint64_t len; char *v = qq_dir_read((const uint8_t*)(uintptr_t)p, n, (int64_t)fd, &len); \
+         if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return (uint64_t)(uintptr_t)v; }\n"),
         (u.has(Rename), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_rename.qq"))),
         (u.has(Rename), "static uint64_t qq_rename(uint64_t op, uint64_t on, uint64_t np, uint64_t nn) { \
          char *a = qq_cstr(op, on), *b = qq_cstr(np, nn); int rc = QQ_RENAME_PATH(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
-        (u.has(RemoveDir), "static uint64_t qq_rmdir(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); int rc = rmdir(r); free(r); return (uint64_t)(int64_t)rc; }\n"),
+        (u.has(RemoveDir), "static uint64_t qq_rmdir(uint64_t p, uint64_t n) { \
+         return (uint64_t)QQ_RMDIR((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
         (u.has(RealPath), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_realpath.qq"))),
         (u.has(RealPath), "static uint64_t qq_realpath(uint64_t p, uint64_t n, uint64_t ol) { \
          uint64_t len; char *v = QQ_REALPATH((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n), &len); \

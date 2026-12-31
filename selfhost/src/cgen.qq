@@ -354,7 +354,12 @@ _emit_runtime(g *CGen, library bool):
  if has(g, BI_OPEN_FD):
   cgen_open_fd.emit(g)
   w(g, "static int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=qq_open_flags(fl);return of<0?-1:qq_open_path(qq_cstr(s),of,m);}\n")
- if has(g,BI_FILE_SIZE)||has(g,BI_FILE_STAT)||has(g,BI_PATH_STAT): cgen_file_stat.emit(g)
+ stat=has(g,BI_FILE_SIZE)||has(g,BI_FILE_STAT)||has(g,BI_PATH_STAT)
+ actions=has(g,BI_FILE_EXISTS)||has(g,BI_REMOVE_FILE)||has(g,BI_REMOVE_DIR)
+ if stat||actions||has(g,BI_FS_AT)||has(g,BI_MKDIR)||has(g,BI_REALPATH)||has(g,BI_PATH_KIND)||has(g,BI_READ_DIR):
+  cgen_win_path.emit(g)
+ if actions: cgen_path_ops.emit(g)
+ if stat: cgen_file_stat.emit(g)
  if has(g, BI_TRUNCATE_FD):
   w(g, "static int64_t qq_truncate_fd(uint64_t fd,uint64_t n){if(fd>INT32_MAX||n>INT64_MAX)return -1;\n#ifdef _WIN32\nreturn _chsize_s((int)fd,(int64_t)n)?-1:0;\n#else\nif((uint64_t)(off_t)n!=n)return -1;int r;do{r=ftruncate((int)fd,(off_t)n);}while(r<0&&errno==EINTR);return r;\n#endif\n}\n")
  if has(g, BI_FILE_SYNC):
@@ -368,33 +373,28 @@ _emit_runtime(g *CGen, library bool):
   w(g,"static inline int64_t qq_pwrite_fd(uint64_t fd,const uint8_t *p,uint64_t n,uint64_t off){")
   w(g,"return qq_positioned_fd(fd,NULL,p,n,off,1);}\n")
  if has(g,BI_PATH_STAT): cgen_file_stat.emit_path(g)
- if has(g, BI_FILE_EXISTS): w(g, "static bool qq_file_exists(qqt_str s){char *r=qq_cstr(s);bool ok=access(r,F_OK)==0;free(r);return ok;}\n")
- if has(g, BI_REMOVE_FILE): w(g, "static int64_t qq_remove_file(qqt_str s){char *r=qq_cstr(s);int64_t rc=(int64_t)unlink(r);free(r);return rc;}\n")
- if has(g,BI_MKDIR)||has(g,BI_REALPATH): cgen_win_path.emit(g)
+ if has(g,BI_FILE_EXISTS): w(g,"static bool qq_file_exists(qqt_str s){return QQ_EXISTS(s.ptr,s.len,qq_cstr(s));}\n")
+ if has(g,BI_REMOVE_FILE): w(g,"static int64_t qq_remove_file(qqt_str s){return QQ_UNLINK(s.ptr,s.len,qq_cstr(s));}\n")
  if has(g,BI_MKDIR):
   cgen_mkdir.emit(g)
   w(g,"static int64_t qq_mkdir(qqt_str s){return QQ_MKDIR_PATH(s.ptr,s.len,qq_cstr(s));}\n")
  if has(g, BI_CHMOD_EXEC): cgen_proc.emit_chmod_exec(g)
- if has(g, BI_PATH_KIND): w(g, "static int64_t qq_path_kind(qqt_str s){char *r=qq_cstr(s);struct stat st;int rc=lstat(r,&st);free(r);if(rc!=0)return -1;return S_ISREG(st.st_mode)?1:S_ISDIR(st.st_mode)?2:S_ISLNK(st.st_mode)?3:0;}\n")
- if has(g, BI_READ_DIR):
-  w(g, "static const char *qq_read_dir(qqt_str s,uint64_t *ol,int64_t fd){*ol=0;DIR *d=NULL;\n")
-  w(g, "if(fd==-1){if(s.len&&memchr(s.ptr,0,s.len))return NULL;char *r=qq_cstr(s);d=opendir(r);free(r);}\n")
-  w(g, "#ifndef _WIN32\nelse if(fd>=0&&fd<=INT32_MAX&&s.len==1&&s.ptr[0]=='.'){\n")
-  w(g, " int h=openat((int)fd,\".\",O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);if(h>=0){d=fdopendir(h);if(!d)close(h);}}\n#endif\nif(!d)return NULL;\n")
-  w(g, "size_t cap=64,used=0,count=0;char *buf=malloc(cap);if(!buf)goto bad;\n")
-  w(g, "for(;;){errno=0;struct dirent *e=readdir(d);if(!e){if(errno)goto bad;break;}const char *nm=e->d_name;\n")
-  w(g, "if(nm[0]=='.'&&(!nm[1]||(nm[1]=='.'&&!nm[2])))continue;size_t nl=strlen(nm);\n")
-  w(g, "if(++count>"); wu(g,dir_limits.ENTRIES); w(g, "||nl+2>"); wu(g,dir_limits.BYTES); w(g, "-used)goto bad;\n")
-  w(g, "if(used+nl+2>cap){do{cap*=2;}while(cap<used+nl+2);char *b=realloc(buf,cap);if(!b)goto bad;buf=b;}\n")
-  w(g, "buf[used++]=e->d_type==DT_REG?1:e->d_type==DT_DIR?2:e->d_type==DT_LNK?3:0;memcpy(buf+used,nm,nl+1);used+=nl+1;}\n")
-  w(g, "if(closedir(d)){free(buf);return NULL;}*ol=used;return buf;bad:closedir(d);free(buf);return NULL;}\n")
+ if has(g,BI_PATH_KIND):
+  cgen_path_kind.emit(g)
+  w(g,"static int64_t qq_path_kind(qqt_str s){return QQ_PATH_KIND(s.ptr,s.len,qq_cstr(s));}\n")
+ if has(g,BI_READ_DIR):
+  w(g,"#define QQ_DIR_ENTRIES ");wu(g,dir_limits.ENTRIES)
+  w(g,"\n#define QQ_DIR_BYTES ");wu(g,dir_limits.BYTES)
+  w(g,"\n#define QQ_DIR_COPY(p,n) qq_cstr((qqt_str){(uint8_t*)(p),(n)})\n")
+  cgen_read_dir.emit(g)
+  w(g,"static const char *qq_read_dir(qqt_str s,uint64_t *ol,int64_t fd){return qq_dir_read(s.ptr,s.len,fd,ol);}\n")
  if has(g,BI_FS_LOCK_RANGE): cgen_fs_lock_range.emit(g)
  if has(g, BI_FS_AT): cgen_fs_at.emit(g)
  if has(g,BI_RENAME):
   cgen_rename.emit(g)
   w(g,"static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);")
   w(g,"int rc=QQ_RENAME_PATH(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
- if has(g, BI_REMOVE_DIR): w(g, "static int64_t qq_rmdir(qqt_str s){char *r=qq_cstr(s);int rc=rmdir(r);free(r);return(int64_t)rc;}\n")
+ if has(g,BI_REMOVE_DIR): w(g,"static int64_t qq_rmdir(qqt_str s){return QQ_RMDIR(s.ptr,s.len,qq_cstr(s));}\n")
  if has(g,BI_REALPATH):
   cgen_realpath.emit(g)
   w(g,"static const char *qq_realpath(qqt_str s,uint64_t *ol){return QQ_REALPATH(s.ptr,s.len,qq_cstr(s),ol);}\n")

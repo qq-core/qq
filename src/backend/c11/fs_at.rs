@@ -6,32 +6,8 @@ static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t 
  const char *p=(const char*)(uintptr_t)pp,*q=(const char*)(uintptr_t)qp;
 #ifdef _WIN32
  if(!op)return 2;
- if((op&255)==15){
-  uint64_t k=op>>8;
-  if(n||qn||f>INT32_MAX||k<1||k>5)return -2;
-  intptr_t raw=_get_osfhandle((int)f);if(raw==-1)return -2;
-  HANDLE h=(HANDLE)raw;OVERLAPPED ov={0};
-  if(k==5)return UnlockFileEx(h,0,UINT32_MAX,UINT32_MAX,&ov)?0:-2;
-  DWORD fl=(k==2||k==4)?LOCKFILE_EXCLUSIVE_LOCK:0;
-  if(k==3||k==4)fl|=LOCKFILE_FAIL_IMMEDIATELY;
-  if(LockFileEx(h,fl,0,UINT32_MAX,UINT32_MAX,&ov))return 0;
-  return k>=3&&GetLastError()==ERROR_LOCK_VIOLATION?1:-2;
- }
- if(op==13){if(n>INT32_MAX)return -2;return !n||MultiByteToWideChar(AreFileApisANSI()?CP_ACP:CP_OEMCP,MB_ERR_INVALID_CHARS,p,(int)n,NULL,0)>0;}
- if(op!=8||qn||!n||n>32766||f>INT32_MAX||memchr(p,0,n))return -2;
- HANDLE src=(HANDLE)_get_osfhandle((int)f);
- if(src==INVALID_HANDLE_VALUE)return -2;
- char *path=malloc(n+1);
- if(!path)return -2;
- memcpy(path,p,n);path[n]=0;
- HANDLE dst=CreateFileA(path,FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
-  NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,NULL);
- free(path);
- if(dst==INVALID_HANDLE_VALUE)return -2;
- FILE_ID_INFO si,di;
- BOOL ok=GetFileInformationByHandleEx(src,FileIdInfo,&si,sizeof(si))&&GetFileInformationByHandleEx(dst,FileIdInfo,&di,sizeof(di));
- if(!CloseHandle(dst)||!ok)return -2;
- return si.VolumeSerialNumber==di.VolumeSerialNumber&&!memcmp(si.FileId.Identifier,di.FileId.Identifier,16);
+ (void)q;
+ return (uint64_t)qq_win_fs_at(f,op,p,n,qn);
 #elif defined(__linux__) || defined(__APPLE__)
  if(!op)return 0;
  unsigned a=op&255;
