@@ -4,7 +4,9 @@ import ir.*
 import types: I64,U64
 import mir2_flow: Flow
 import mir2_gvn: Numbers
+import mir2_factor
 import std/vec
+import std/mem
 
 pkg struct Writer:
  ids,args Vec<uint>
@@ -42,8 +44,8 @@ pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[
 // Keep the original literal intact for other reads in the same block.
 struct Product: base,factor uint,shift bool
 
-_product(m const *Mir,v Inst) ?Product:
- if v.op!=MUL||!(v.ty in I64,U64): return none
+_product(m const *Mir,v const *Inst) ?Product:
+ if !(v.ty in I64,U64): return none
  base=v.x
  factor=v.y
  if m.code[v.x].op==LIT:
@@ -82,11 +84,35 @@ _count(m const *Mir,id uint) uint:
  keep=if v.op==BIT_AND: 63 elif v.op==MUL: 1 else: 0
  if low==keep: base else: id
 
+struct Pair: op byte,x,y uint
+
+// Look through one pair of additions and subtractions. A repeated
+// operand must have opposite signs in the full expression. For XOR,
+// two occurrences always cancel. Keep the two local residual operands.
+_cancel(n const *Numbers,op byte,a,b const *Inst) ?Pair:
+ for i in [false,true]:
+  left=if i: a.y else: a.x
+  for j in [false,true]:
+   right=if j: b.y else: b.x
+   if n.name[left]!=n.name[right]: continue
+   x=if i: a.x else: a.y
+   y=if j: b.x else: b.y
+   if op==BIT_XOR: return Pair{op=BIT_XOR =x =y}
+   flip=op==SUB
+   if (i&&a.op==SUB)==((j&&b.op==SUB)!=flip): continue
+   neg_x=!i&&a.op==SUB
+   neg_y=(!j&&b.op==SUB)!=flip
+   if neg_x&&neg_y: continue
+   if neg_x: return Pair{op=SUB x=y y=x}
+   return Pair{op=if neg_y: SUB else: ADD, =x =y}
+ none
+
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
  live,zeros,recast Vec<bool>
  pending,returns Vec<uint>
+ pairs Vec<Pair>
  products bool
 
 Mark.need(n const *Numbers,id uint) uses alloc:
@@ -95,7 +121,7 @@ Mark.need(n const *Numbers,id uint) uses alloc:
  live[k]=true
  pending.push(k)
 
-Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks const []uint) uses alloc:
+Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks const []uint,cancel bool) uses alloc:
  use owners=vec.zeros<uint>(m.code.len)
  negated=~0 as uint
  for i,b in m.blocks:
@@ -105,14 +131,53 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
    returns[i]=source+1
    need(n,source)
    continue
-  for id in b.first..b.first+b.params:
-   owners[id]=i
-   if i==0: need(n,id)
-  for id in b.first+b.params..b.end:
-   if m.code[id].op in CALL,DIV,REM: need(n,id)
+  start=b.first+b.params
+  after=start
+  // The result may be skipped on an early return. Limit the trade of
+  // entry moves for fewer operations to the entry and loop back edges.
+  eligible=cancel&&(i==0||terms[i].kind==JUMP&&g.rank[terms[i].yes.target]<=g.rank[i])
+  counted=false
+  for id in start..b.end:
+   op=m.code[id].op
+   if op in CALL,DIV,REM:
+    need(n,id)
+    if op==CALL: after=id+1
+    continue
+   if !eligible||!(op in ADD,SUB,BIT_XOR)||id<after+2: continue
+   v=&m.code[id]
+   if v.x<after||v.y<after||v.x==v.y||!(v.ty in I64,U64): continue
+   a=&m.code[v.x]
+   c=&m.code[v.y]
+   if op==BIT_XOR:
+    if a.op!=BIT_XOR||c.op!=BIT_XOR: continue
+   elif !(a.op in ADD,SUB)||!(c.op in ADD,SUB): continue
+   pair=_cancel(n,op,a,c) else: continue
+   if n.local[id]!=id||n.local[v.x]!=v.x||n.local[v.y]!=v.y: continue
+   if !counted:
+    // Include edge arguments and uses of equivalent local values.
+    // Keeping a shared child can extend both inputs to the parent.
+    // Blocks are closed. Their slice is still zero, and only the
+    // parameter positions need owners after this scan.
+    if !mir2_factor.count(m,b,owners[..]):
+     eligible=false
+     continue
+    for j in start..b.end:
+     if n.local[j]!=j: owners[n.local[j]]+=owners[j]
+    counted=true
+   if owners[v.x]!=1||owners[v.y]!=1: continue
+   if pairs.len==0: pairs.grow_fill(m.code.len,Pair{})
+   pairs[id]=pair
+  for id in b.first..start: owners[id]=i
   if terms[i].kind in RET,BRANCH: need(n,terms[i].value)
+ // Removing an input can displace a variable shift count from its
+ // fixed register and add a save and restore on every iteration.
+ if pairs.len!=0:
+  for v in m.code:
+   if (v.op in SHL,SHR)&&m.code[v.y].op!=LIT:
+    pairs.clear()
+    break
  while pending.pop() as id:
-  v=m.code[id]
+  v=&m.code[id]
   match v.op:
    PARAM:
     // Recreate a known zero at a return instead of carrying it
@@ -135,6 +200,10 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     for arg in m.args[s.first..s.first+s.count]: need(n,arg)
    INT_CAST: need(n,v.x)
    _:
+    if pairs.len!=0&&pairs[id].op!=0:
+     need(n,pairs[id].x)
+     need(n,pairs[id].y)
+     continue
     if v.op==SUB&&(v.ty in I64,U64):
      left=m.code[n.local[v.x]]
      k=m.code[n.local[v.y]]
@@ -143,11 +212,12 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
       owners[id]=negated
       negated=id
       continue
-    if p=_product(m,v):
-     products=true
-     need(n,p.base)
-     if !p.shift: need(n,p.factor)
-     continue
+    if v.op==MUL:
+     if p=_product(m,v):
+      products=true
+      need(n,p.base)
+      if !p.shift: need(n,p.factor)
+      continue
     need(n,v.x)
     if v.op in SHL,SHR: need(n,_count(m,n.local[v.y]))
     else: need(n,v.y)
@@ -157,6 +227,18 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
   v=m.code[negated]
   negated=owners[negated]
   if live[n.local[v.y]]: live[n.local[v.x]]=true
+
+// Each live argument after a newly unused one can require a move.
+// Compare to the original live inputs before declining a rewrite.
+// An existing hole may already account for all the moves.
+Mark.expensive(count uint,before const []bool=[]) bool:
+ gap=false
+ moves=0
+ for id in 0..count:
+  if live[id]:
+   if gap: moves++
+  elif before.len==0||before[id]: gap=true
+ moves>2
 
 // Count only edges from reachable sources. A synthetic input keeps
 // the entry live. No verified edge targets it.
@@ -245,8 +327,15 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
  use blocks=remap(m,terms)
  alias=n.local[..]
  use roots=Mark{live=vec.zeros<bool>(m.code.len)}
- roots.visit(m,g,n,terms,blocks[..])
- changed=roots.products
+ roots.visit(m,g,n,terms,blocks[..],true)
+ params=m.blocks[0].params
+ if roots.pairs.len!=0&&roots.expensive(params):
+  use retry=Mark{live=vec.zeros<bool>(m.code.len)}
+  retry.visit(m,g,n,terms,blocks[..],false)
+  if roots.expensive(params,retry.live[..]): mem.swap(&roots,&retry)
+ // Preserve all ABI positions. No edge enters the first block.
+ for id in 0..params: roots.live[id]=true
+ changed=roots.products||roots.pairs.len!=0
  for i,b in m.blocks:
   if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
   roots.plan_cast(m,g,n,i)
@@ -289,11 +378,18 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
     if id==end+1&&roots.recast.len!=0&&roots.recast[i]:
      w.ids[id]=w.recast(m,out,end,v)
      continue
+    if roots.pairs.len!=0&&roots.pairs[id].op!=0:
+     p=roots.pairs[id]
+     v.op=p.op
+     v.x=w.ids[p.x]
+     v.y=w.ids[p.y]
+     w.ids[id]=out.add(v)
+     continue
     if v.op==SUB&&!roots.live[alias[v.y]]&&m.code[alias[v.y]].op==LIT:
      w.ids[id]=out.add(Inst{op=LIT ty=v.ty x=0-m.code[alias[v.y]].x loc=v.loc})
      continue
-    if roots.products:
-     if p=_product(m,v):
+    if roots.products&&v.op==MUL:
+     if p=_product(m,&v):
       w.ids[id]=p.emit(m,&w,out,v)
       continue
     // Keep the original operand when another use still needs it.

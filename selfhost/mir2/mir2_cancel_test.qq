@@ -1,0 +1,206 @@
+import ir.*
+import types: I64,U64,BOOL
+import regalloc: RegisterFile,Bank,scalar_homes
+import signatures
+import mir2_opt_test: check,run
+
+struct Shape: shared,checked byte,different bool
+
+_pair(ty,a,b,op byte,left,right bool,s Shape) Mir uses alloc:
+ m=Mir{result=ty}
+ block=m.start([ty,ty,ty,ty])
+ common=2
+ if s.checked!=0: common=m.add(Inst{op=s.checked =ty x=2 y=3 loc=SourceLoc{line=28 col=1}})
+ x=m.add(Inst{op=a =ty x=if left: common else: 0 y=if left: 0 else: common})
+ if s.different: common=3
+ y=m.add(Inst{op=b =ty x=if right: common else: 1 y=if right: 1 else: common})
+ value=m.add(Inst{=op =ty =x =y})
+ if s.shared!=0: value=m.add(Inst{op=MUL =ty x=value y=if s.shared==1: x else: y})
+ m.finish(block,Term{kind=RET =value})
+ m
+
+_compare(ty,a,b,op byte,left,right,fold bool,s Shape=Shape{}) uses alloc panic:
+ use table=signatures.new(1)
+ table.define(0,[ty,ty,ty,ty],ty)
+ use original=_pair(ty,a,b,op,left,right,s)
+ use m=_pair(ty,a,b,op,left,right,s)
+ check(&m,&table)
+ assert(m.code.len+2*(fold as uint)==original.code.len)
+ for x in [0,1,1<<63,~0]:
+  for d in [0,1,~0,17]:
+   args=[x,x*9+3,x^d,d]
+   got=run(&m,args[..])
+   assert(got==run(&original,args[..]))
+   if s.checked!=0&&d==0: assert(got.trap==TRAP_DIV_ZERO&&got.line==28)
+
+test "a repeated word cancels with the opposite sign or under XOR":
+ for ty in [I64,U64]:
+  for left in [false,true]:
+   for right in [false,true]:
+    _compare(ty,ADD,ADD,SUB,left,right,true)
+    _compare(ty,BIT_XOR,BIT_XOR,BIT_XOR,left,right,true)
+   _compare(ty,ADD,SUB,ADD,left,false,true)
+   _compare(ty,SUB,ADD,ADD,false,left,true)
+  _compare(ty,SUB,SUB,SUB,true,true,true)
+  _compare(ty,SUB,SUB,SUB,false,false,true)
+  _compare(ty,SUB,SUB,ADD,true,false,true)
+
+test "cancelled division and remainder still report their original location":
+ for ty in [I64,U64]:
+  for op in [DIV,REM]: _compare(ty,ADD,ADD,SUB,true,false,true,Shape{checked=op})
+
+test "leave shared results, mixed operations and two negative terms alone":
+ for ty in [I64,U64]:
+  _compare(ty,ADD,ADD,ADD,false,true,false)
+  _compare(ty,SUB,ADD,SUB,false,true,false)
+  _compare(ty,SUB,ADD,SUB,true,false,false)
+  _compare(ty,BIT_XOR,ADD,SUB,false,true,false)
+  for s in [Shape{different=true},Shape{shared=1},Shape{shared=2}]:
+   _compare(ty,ADD,ADD,SUB,false,true,false,s)
+
+test "equivalent common inputs cancel locally without extending values across a call":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64,U64],U64)
+ table.define(1,[U64],U64)
+ for before in [false,true]:
+  use m=Mir{result=U64}
+  b=m.start([U64,U64,U64,U64])
+  site=SourceLoc{line=19 col=4}
+  if before: _=m.call(1,U64,[2],site)
+  u=m.add(Inst{op=MUL ty=U64 x=2 y=3})
+  a=m.add(Inst{op=ADD ty=U64 x=0 y=u})
+  if !before: _=m.call(1,U64,[2],site)
+  v=m.add(Inst{op=MUL ty=U64 x=3 y=2})
+  c=m.add(Inst{op=ADD ty=U64 x=v y=1})
+  d=m.add(Inst{op=SUB ty=U64 x=a y=c})
+  m.finish(b,Term{kind=RET value=d})
+  check(&m,&table)
+  assert(m.code.len==(if before: 6 else: 9))
+  got=run(&m,[1,7,9,~0])
+  assert(got.value==1-7&&got.calls==40)
+
+test "equivalent additions on parallel edges still use both original sums":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  use m=Mir{result=ty}
+  b=m.start([ty,ty,ty])
+  a=m.add(Inst{op=ADD =ty x=0 y=2})
+  c=m.add(Inst{op=ADD =ty x=1 y=2})
+  u=m.add(Inst{op=ADD =ty x=2 y=0})
+  v=m.add(Inst{op=ADD =ty x=2 y=1})
+  d=m.add(Inst{op=SUB =ty x=a y=c})
+  test_id=m.add(Inst{op=NE ty=BOOL x=d y=v})
+  yes=m.edge(1,[u,d])
+  no=m.edge(1,[d,u])
+  m.finish(b,Term{kind=BRANCH value=test_id =yes =no})
+  first=m.code.len
+  tail=m.start([ty,ty])
+  r=m.add(Inst{op=SUB =ty x=first y=first+1})
+  m.finish(tail,Term{kind=RET value=r})
+  check(&m,&table)
+  file=RegisterFile{gp=Bank{regs=7}}
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file)&&p.words==0)
+  for x in [0,7,1<<63,~0]:
+   for y in [0,1,7,~0]:
+    z=x-2*y
+    for k in [z,z+1]:
+     value=if k==z: (x-y)-(x+k) else: (x+k)-(x-y)
+     assert(run(&m,[x,y,k]).value==value)
+
+test "retain the register position of a variable shift count":
+ for variable in [false,true]:
+  use table=signatures.new(1)
+  table.define(0,[U64,U64,U64,U64],U64)
+  use m=Mir{result=U64}
+  b=m.start([U64,U64,U64,U64])
+  left=m.add(Inst{op=ADD ty=U64 x=0 y=1})
+  right=m.add(Inst{op=ADD ty=U64 x=2 y=1})
+  sub=m.add(Inst{op=SUB ty=U64 x=left y=right})
+  count=if variable: 3 else: m.add(Inst{op=LIT ty=U64 x=5})
+  value=m.add(Inst{op=SHL ty=U64 x=sub y=count})
+  m.finish(b,Term{kind=RET =value})
+  check(&m,&table)
+  assert(m.code.len==(if variable: 8 else: 7))
+  assert(run(&m,[3,~0,7,69]).value==(3-7)<<5)
+
+test "discarding a leading argument can move every following argument":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64,U64],U64)
+ for middle in [false,true]:
+  for live in [false,true]:
+   use m=Mir{result=U64}
+   b=m.start([U64,U64,U64,U64,U64])
+   c=if middle: m.add(Inst{op=MUL ty=U64 x=0 y=3}) else: 0
+   left=m.add(Inst{op=ADD ty=U64 x=1 y=c})
+   right=m.add(Inst{op=ADD ty=U64 x=2 y=c})
+   sub=m.add(Inst{op=SUB ty=U64 x=left y=right})
+   part=m.add(Inst{op=BIT_XOR ty=U64 x=sub y=3})
+   value=m.add(Inst{op=MUL ty=U64 x=part y=if live: 0 else: 4})
+   m.finish(b,Term{kind=RET =value})
+   first=m.code.len
+   check(&m,&table)
+   assert(m.code.len==(if live: 8 else: first))
+   assert(run(&m,[5,1,7,9,13]).value==((1-7)^9)*(if live: 5 else: 13))
+
+test "cancel sums on the back edge and leave a conditional return alone":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ for repeat in [false,true]:
+  use m=Mir{result=U64}
+  if repeat:
+   entry=m.start([U64,U64,U64])
+   begin=m.edge(1,[0,1,2])
+   m.finish(entry,Term{kind=JUMP yes=begin})
+  top=m.code.len
+  head=m.start([U64,U64,U64])
+  zero=m.add(Inst{op=LIT ty=U64})
+  test_id=m.add(Inst{op=NE ty=BOOL x=top+2 y=zero})
+  yes=m.edge(head+1,[top,top+1,top+2])
+  no=m.edge(head+2,[top])
+  m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
+  x=m.code.len
+  body=m.start([U64,U64,U64])
+  a=m.add(Inst{op=ADD ty=U64 =x y=x+2})
+  b=m.add(Inst{op=ADD ty=U64 x=x+1 y=x+2})
+  r=m.add(Inst{op=SUB ty=U64 x=a y=b})
+  if repeat:
+   one=m.add(Inst{op=LIT ty=U64 x=1})
+   count=m.add(Inst{op=SUB ty=U64 x=x+2 y=one})
+   back=m.edge(head,[r,x,count])
+   m.finish(body,Term{kind=JUMP yes=back})
+  else: m.finish(body,Term{kind=RET value=r})
+  value=m.code.len
+  last=m.start([U64])
+  m.finish(last,Term{kind=RET =value})
+  check(&m,&table)
+  additions=0
+  for v in m.code:
+   if v.op==ADD: additions++
+  assert(additions==(if repeat: 0 else: 2))
+  for n in [0,1,2,23]:
+   u=1 as uint
+   v=~0 as uint
+   for _ in 0..n:
+    next=u-v
+    v=u
+    u=next
+    if !repeat: break
+   assert(run(&m,[1,~0,n]).value==u)
+
+test "unused entry positions do not charge a second time for the same moves":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64,U64,U64,U64])
+ a=m.add(Inst{op=ADD ty=U64 x=1 y=3})
+ c=m.add(Inst{op=ADD ty=U64 x=2 y=3})
+ diff=m.add(Inst{op=SUB ty=U64 x=a y=c})
+ mixed=m.add(Inst{op=BIT_XOR ty=U64 x=diff y=3})
+ value=m.add(Inst{op=MUL ty=U64 x=mixed y=4})
+ m.finish(b,Term{kind=RET =value})
+ check(&m,&table)
+ assert(m.code.len==8&&m.blocks[0].params==5)
+ for x in [0,1,1<<63,~0]:
+  assert(run(&m,[7,x,3,11,13]).value==((x-3)^11)*13)
