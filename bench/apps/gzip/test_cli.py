@@ -20,7 +20,7 @@ APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.gzip.pipe_checks import check_open_pipe, short_read_cases, write_fragments
+from apps.gzip.pipe_checks import check_open_pipe, check_stdout_aliases, short_read_cases, write_fragments
 from verify_receipts import build_probe, replay_receipt, verified_wasm
 
 
@@ -206,44 +206,6 @@ def check_output_modes(binary, root, env):
                 raise AssertionError("permission handling left a staged file")
 
 
-def check_stdout_aliases(command, root, env=None):
-    from direct_host import OutputMismatch, require_output
-
-    # A named output replaces a hard link. Appending to stdout writes the original file.
-    archive, link = root / "redirect.gz", root / "redirect-link.gz"
-    prefix = gzip.compress(b"skip", mtime=0)
-    plain = b"redirected input"
-    original = prefix + gzip.compress(plain, mtime=0)
-    archive.write_bytes(original)
-    os.link(archive, link)
-    with archive.open("rb") as source, archive.open("ab") as output:
-        for name in (link.name, "-"):
-            if name == "-":
-                # Only the open descriptors identify the input after both names disappear.
-                archive.unlink()
-                link.unlink()
-                source.seek(len(prefix))
-            for args in ([name, "-"], ["-d", name, "-"]):
-                offset = source.tell()
-                stdin = source if name == "-" else subprocess.DEVNULL
-                done = subprocess.run([*command, *args], stdin=stdin, stdout=output, stderr=subprocess.PIPE,
-                                      cwd=root, env=env, timeout=30)
-                if done.returncode != 1 or done.stderr != b"qq-gzip: output aliases input\n":
-                    raise OutputMismatch(f"stdout alias {args}", done.returncode, b"", done.stderr)
-                if source.tell() != offset:
-                    raise AssertionError(f"stdout alias consumed input: {args}")
-        source.seek(0)
-        if source.read() != original:
-            raise AssertionError("stdout alias changed the input")
-        # A distinct output must succeed from the caller's current offset.
-        source.seek(len(prefix))
-        with (root / "independent").open("w+b") as target:
-            done = subprocess.run([*command, "-d", "-", "-"], stdin=source, stdout=target, stderr=subprocess.PIPE,
-                                  cwd=root, env=env, timeout=30)
-            target.seek(0)
-            require_output("redirected extraction", done.returncode, target.read(), done.stderr, plain)
-
-
 def check_linked_output(binary, root, env):
     physical = root / "physical"
     nested = physical / "nested"
@@ -341,21 +303,26 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="qq-gzip-cli-") as tmp:
         root = pathlib.Path(tmp).resolve()
         child_env["TMPDIR"] = str(root)
-        binary = root / "qq-gzip"
         if args.verify_output:
             probe = build_probe(qq, ROOT, root, child_env, direct=True)
-            replay_receipt(qq, probe, "x86_64-linux", APP, binary, child_env, cwd=ROOT)
-        else:
-            build = subprocess.run([qq, "build", "--release", APP, "-o", binary],
-                                   capture_output=True, text=True, env=child_env, timeout=60)
-            if build.returncode:
-                raise RuntimeError(build.stderr or build.stdout)
+
+        def compile_app(source, binary):
+            if args.verify_output:
+                replay_receipt(qq, probe, "x86_64-linux", source, binary, child_env, cwd=ROOT)
+            else:
+                subprocess.run([qq, "build", "--release", source, "-o", binary],
+                               cwd=ROOT, env=child_env, check=True, timeout=60)
+            return binary
+
+        binary = compile_app(APP, root / "qq-gzip")
         if args.wasmtime:
             check_wasi(qq, args.wasmtime, binary, root, child_env)
         check_output_modes(binary, root / "modes", child_env)
         if sys.platform in ("linux", "darwin"):
             check_linked_output(binary, root / "links", child_env)
-            check_stdout_aliases([binary], root, child_env)
+            stream = compile_app(APP.with_name("stream.qq"), root / "qq-gzip-stream")
+            for program in (binary, stream):
+                check_stdout_aliases([program], root, child_env)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)

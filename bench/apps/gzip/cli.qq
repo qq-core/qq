@@ -6,6 +6,8 @@ import std/gzip_enc
 import std/io
 import std/str
 
+pkg const ALIAS_ERROR="qq-gzip: output aliases input"
+
 pkg error(message str,status int=1) int uses io:
  eputs(message)
  status
@@ -44,6 +46,10 @@ pkg Transfer.write_to<W>(src *Input,dst *W)!read|write|badgzip|bomb|crc uses io 
 
 // A read or checksum error can leave a decoded prefix on stdout.
 pkg Transfer.stdout(src *Input) int!read|write|badgzip|bomb|crc uses io alloc:
+ // A write through a hard link can extend the input before the next read.
+ fd=if file=src.file: file.fd else: 0
+ same=fs.same_regular_file(fd,1) !unsupported: false !io: fail write
+ if same: return error(ALIAS_ERROR)
  out _Stdout
  write_to(src,&out)?
  0

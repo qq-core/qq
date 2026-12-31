@@ -6,7 +6,6 @@ import std/fs
 import std/path
 import cli
 
-const _ALIAS_ERROR="qq-gzip: output aliases input"
 const _CREATE_ERROR="qq-gzip: cannot create output"
 
 _output_at(src *cli.Input,source ?str,target str,
@@ -16,12 +15,12 @@ _output_at(src *cli.Input,source ?str,target str,
  if kind!=fs.PK_MISSING:
   if path=source:
    dst_path=fs.real_path(target) !io: return cli.error("qq-gzip: cannot resolve output path")
-   if path==dst_path.as_str(): return cli.error(_ALIAS_ERROR)
+   if path==dst_path.as_str(): return cli.error(cli.ALIAS_ERROR)
   if kind==fs.PK_FILE:
    // A path recovered from stdin may already name another file.
    if src.file==none:
     same=fs.same_file_entry(0,target) !unsupported: false !io: fail open
-    if same: return cli.error(_ALIAS_ERROR)
+    if same: return cli.error(cli.ALIAS_ERROR)
    info=fs.stat(target) !io: return cli.error("qq-gzip: cannot read output permissions")
    mode=info.mode&0o777
  // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
@@ -54,12 +53,7 @@ struct _Files:
 _Files.target() str: "OUTPUT|-"
 
 _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
- if dst=="-":
-  // Compare the open files before a write can extend the input through a hard link.
-  fd=if file=src.file: file.fd else: 0
-  same=fs.same_regular_file(fd,1) !unsupported: false !io: fail write
-  if same: return cli.error(_ALIAS_ERROR)
-  return t.stdout(src)?
+ if dst=="-": return t.stdout(src)?
  if source=="-": return _output(src,none,dst,t)?
  real=fs.real_path(source) !io:
   if _unnamed(src): return _output(src,none,dst,t)?

@@ -1,4 +1,4 @@
-"""Linux checks for gzip input fragments and output visibility before EOF."""
+"""Check gzip streams, redirected files and output visibility before EOF."""
 
 from contextlib import contextmanager
 import gzip
@@ -77,3 +77,41 @@ def check_open_pipe(binary, root, env):
             raise AssertionError("gzip did not replace the previous file atomically")
     if target.read_bytes() != first + b"last":
         raise AssertionError("gzip published incomplete output")
+
+
+def check_stdout_aliases(command, root, env=None):
+    from direct_host import OutputMismatch, require_output
+
+    # A named output replaces a hard link. Appending to stdout writes the original file.
+    archive, link = root / "redirect.gz", root / "redirect-link.gz"
+    prefix = gzip.compress(b"skip", mtime=0)
+    plain = b"redirected input"
+    original = prefix + gzip.compress(plain, mtime=0)
+    archive.write_bytes(original)
+    os.link(archive, link)
+    with archive.open("rb") as source, archive.open("ab") as output:
+        for name in (link.name, "-"):
+            if name == "-":
+                # Only the open descriptors identify the input after both names disappear.
+                archive.unlink()
+                link.unlink()
+                source.seek(len(prefix))
+            for args in ([name, "-"], ["-d", name, "-"]):
+                offset = source.tell()
+                stdin = source if name == "-" else subprocess.DEVNULL
+                done = subprocess.run([*command, *args], stdin=stdin, stdout=output, stderr=subprocess.PIPE,
+                                      cwd=root, env=env, timeout=30)
+                if done.returncode != 1 or done.stderr != b"qq-gzip: output aliases input\n":
+                    raise OutputMismatch(f"stdout alias {args}", done.returncode, b"", done.stderr)
+                if source.tell() != offset:
+                    raise AssertionError(f"stdout alias consumed input: {args}")
+        source.seek(0)
+        if source.read() != original:
+            raise AssertionError("stdout alias changed the input")
+        # A distinct output must succeed from the caller's current offset.
+        source.seek(len(prefix))
+        with (root / "independent").open("w+b") as target:
+            done = subprocess.run([*command, "-d", "-", "-"], stdin=source, stdout=target, stderr=subprocess.PIPE,
+                                  cwd=root, env=env, timeout=30)
+            target.seek(0)
+            require_output("redirected extraction", done.returncode, target.read(), done.stderr, plain)
