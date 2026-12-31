@@ -57,6 +57,41 @@ main() uses io: print_u(scan(1,arg(1)))
 main() uses io: print_u(scan(arg(1)))
 ",true)
 
+test "MirV2 saves the initial count before loading a different lower bound":
+ _select(r"scan(n uint,d str) uint:
+ for i in 3..d.len:
+  if d[i]==10: n+=1
+ n
+main() uses io: print_u(scan(7,arg(1)))
+",true)
+ _select(r"scan(d str,lo uint) uint:
+ n=1 as uint
+ for i in lo..d.len:
+  if d[i]==10: n+=1
+ n
+main() uses io: print_u(scan(arg(1),7))
+",true)
+
+test "MirV2 takes independent count and start arguments around a byte view":
+ _select(r"scan(n uint,d str,lo uint) uint:
+ for i in lo..d.len:
+  if d[i]==10: n+=1
+ n
+main() uses io: print_u(scan(7,arg(1),3))
+",true)
+ _select(r"scan(lo,n uint,d const []byte) uint:
+ for i in lo..d.len:
+  if d[i]==10: n+=1
+ n
+main() uses io: print_u(scan(3,7,arg(1)))
+",true)
+ _select(r"scan(d str,n,limit uint) uint:
+ for i in 0..limit:
+  if d[i]==10: n+=1
+ n
+main() uses io: print_u(scan(arg(1),7,3))
+",false)
+
 test "MirV2 retains unknown bounds and non-counting hit work":
  _select(r"scan(d str,limit uint) uint:
  n=0 as uint

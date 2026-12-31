@@ -7,14 +7,14 @@ import mir2/signatures: Signatures,BY_VALUE,VIEW_SHARED
 import mir2/mir2_byte_scan
 import mir2/mir2_byte_filter
 import mir_bridge: Body
-import x64_asm: Asm,RAX,RCX,RDX,RSI,RDI,CC_AE,CC_NE,CC_E
+import x64_asm: Asm,RAX,RCX,RDX,CC_AE,CC_NE,CC_E
 
 pkg argument(table const *Signatures,fid uint) ?uint:
  params=table.entries[fid].params
  view=NO
  for i in params.first..params.first+params.count:
   if table.param_modes[i]==BY_VALUE: continue
-  if view!=NO||params.count>2||table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=U8: return none
+  if view!=NO||params.count>3||table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=U8: return none
   view=i-params.first
  view
 
@@ -31,47 +31,42 @@ _increment(m const *ir.Mir,p mir2_byte_filter.Filter) bool:
  if one.op!=ir.LIT||one.x!=1||add.op!=ir.ADD: return false
  add.x==b.first&&add.y==k||add.x==k&&add.y==b.first
 
-_zero(m const *ir.Mir,id uint) bool:
- v=m.code[id]
- if mirv2_native_ssa.word_cast(m,v): v=m.code[v.x]
- v.op==ir.LIT&&v.x==0
+_initial(a *Asm,m const *ir.Mir,dst,view,id uint) bool uses alloc:
+ while mirv2_native_ssa.word_cast(m,m.code[id]): id=m.code[id].x
+ // Scalar entry parameters skip the view in the ABI argument list.
+ if id<m.blocks[0].params: a.mov_rr(dst,x64_rt_linux.arg_reg(false,id+((id>=view) as uint)))
+ elif m.code[id].op==ir.LIT: a.mov_ri64(dst,m.code[id].x)
+ else: return false
+ true
 
 // A caller-supplied limit could exceed the view. Require the saved
 // length of this exact argument, even when the loop starts at zero.
-_count(m const *ir.Mir,table const *Signatures,fid,view uint) ?(uint,uint) uses alloc:
+_count(m const *ir.Mir,table const *Signatures,fid,view uint) ?(uint,uint,uint) uses alloc:
  if m.blocks.len!=7||m.result!=U64||m.fallible||m.calls.len!=0||m.slots.len!=0: return none
  p=mir2_byte_filter.plan(m,table,fid,1) else: return none
  if p.view!=view||!_increment(m,p): return none
  entry=m.blocks[0]
  e=entry.term.yes
- if entry.params>1||entry.term.kind!=ir.JUMP||e.target!=1||e.count!=3: return none
+ if entry.params>2||entry.term.kind!=ir.JUMP||e.target!=1||e.count!=3: return none
  for i in entry.params..entry.end:
   v=m.code[i]
-  if _zero(m,i): continue
+  if v.op==ir.LIT||mirv2_native_ssa.word_cast(m,v): continue
   if v.op==ir.VIEW_ARG&&m.views[v.x].root==view: continue
   if v.op==ir.VIEW_LEN&&m.code[v.x].op==ir.VIEW_ARG: continue
   return none
- if !_zero(m,m.args[e.first])||m.code[m.args[e.first+2]].op!=ir.VIEW_LEN: return none
- start=m.args[e.first+1]
- if entry.params==1:
-  if start!=0: return none
- elif !_zero(m,start): return none
+ if m.code[m.args[e.first+2]].op!=ir.VIEW_LEN: return none
  header=m.blocks[1]
  exit=header.term.no
  if exit.count!=1||m.args[exit.first]!=header.first: return none
  end=m.blocks[exit.target]
  if end.params!=1||end.end!=end.first+1||end.term.kind!=ir.RET||end.term.value!=end.first: return none
- (p.needle,if entry.params==1: 1-view else: NO)
+ (p.needle,m.args[e.first],m.args[e.first+1])
 
 // An unsigned borrow means at least one byte remains. The offset
 // from the end then reaches zero exactly after the last valid byte.
 // Adding the length back also recovers an out-of-range start.
-_loop(a *Asm,view,start,needle uint,count bool) uses alloc:
+_loop(a *Asm,view,i,needle uint,count bool) uses alloc:
  src=x64_rt_linux.arg_reg(false,view)
- i=if !count: RAX elif src==RDI: RSI else: RDI
- if count: a.xor32(RAX,RAX)
- if start==NO: a.xor32(i,i)
- elif !count: a.mov_rr(i,x64_rt_linux.arg_reg(false,start))
  a.load(RCX,src,8,8)
  a.load(RDX,src,0,8)
  a.sub(i,RCX)
@@ -100,9 +95,15 @@ pkg emit(m const *ir.Mir,table const *Signatures,fid,view uint,text str) ?Body u
  use a=Asm{}
  if p=mir2_byte_scan.plan(m,table,fid):
   if p.view!=view: return none
-  _loop(&a,view,p.start,p.needle,false)
+  if p.start==NO: a.xor32(RAX,RAX)
+  else: a.mov_rr(RAX,x64_rt_linux.arg_reg(false,p.start))
+  _loop(&a,view,RAX,p.needle,false)
  else:
-  key,start=_count(m,table,fid,view) else: return none
-  _loop(&a,view,start,key,true)
+  key,seed,start=_count(m,table,fid,view) else: return none
+  // Preserve the count first. Keep the index out of RDX, which becomes
+  // the data pointer even when it originally holds the view or a scalar.
+  i=x64_rt_linux.arg_reg(false,(view==0) as uint)
+  if !_initial(&a,m,RAX,view,seed)||!_initial(&a,m,i,view,start): return none
+  _loop(&a,view,i,key,true)
  if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}
