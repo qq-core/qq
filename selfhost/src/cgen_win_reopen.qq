@@ -1,0 +1,49 @@
+/// Windows file operations that need a cursor or lock independent of the original handle.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <io.h>
+#include <string.h>
+#include <windows.h>
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+#include <stdlib.h>
+#ifdef __MINGW32__
+_CRTIMP _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
+#endif
+static void __cdecl qq_win_invalid_fd(const wchar_t *expr,const wchar_t *func,const wchar_t *file,unsigned line,uintptr_t reserved) {
+    (void)expr;
+    (void)func;
+    (void)file;
+    (void)line;
+    (void)reserved;
+}
+#endif
+static HANDLE qq_win_fd_handle(int fd) {
+    /* UCRT can invoke its invalid-parameter handler for a closed descriptor. */
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+    _invalid_parameter_handler prior=_set_thread_local_invalid_parameter_handler(qq_win_invalid_fd);
+#endif
+    HANDLE file=(HANDLE)_get_osfhandle(fd);
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+    _set_thread_local_invalid_parameter_handler(prior);
+#endif
+    return file;
+}
+static HANDLE qq_win_reopen(HANDLE original,DWORD access) {
+    HANDLE file=ReOpenFile(original,access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0);
+    if(file==INVALID_HANDLE_VALUE) return file;
+    FILE_ID_INFO a,b;
+    DWORD error;
+    if(GetFileInformationByHandleEx(original,FileIdInfo,&a,sizeof(a)) &&
+       GetFileInformationByHandleEx(file,FileIdInfo,&b,sizeof(b))) {
+        if(a.VolumeSerialNumber==b.VolumeSerialNumber &&
+           !memcmp(a.FileId.Identifier,b.FileId.Identifier,sizeof(a.FileId.Identifier))) return file;
+        error=ERROR_INVALID_DATA;
+    } else error=GetLastError();
+    CloseHandle(file);
+    SetLastError(error);
+    return INVALID_HANDLE_VALUE;
+}
+#endif
+")

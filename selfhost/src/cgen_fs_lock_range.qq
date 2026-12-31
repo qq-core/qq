@@ -4,32 +4,6 @@ import cgen.*
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#include <stdint.h>
 #ifdef _WIN32
-#include <io.h>
-#include <windows.h>
-#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
-#include <stdlib.h>
-#ifdef __MINGW32__
-_CRTIMP _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
-#endif
-static void __cdecl qq_range_invalid_fd(const wchar_t *expr,const wchar_t *func,const wchar_t *file,unsigned line,uintptr_t reserved) {
-    (void)expr;
-    (void)func;
-    (void)file;
-    (void)line;
-    (void)reserved;
-}
-#endif
-static HANDLE qq_range_file(int fd) {
-    /* UCRT can invoke its invalid-parameter handler for a closed descriptor. */
-#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
-    _invalid_parameter_handler prior=_set_thread_local_invalid_parameter_handler(qq_range_invalid_fd);
-#endif
-    HANDLE file=(HANDLE)_get_osfhandle(fd);
-#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
-    _set_thread_local_invalid_parameter_handler(prior);
-#endif
-    return file;
-}
 static int64_t qq_range_win_error(DWORD error,int acquiring) {
     if(acquiring && error==ERROR_LOCK_VIOLATION) return 1;
     if(error==ERROR_INVALID_FUNCTION || error==ERROR_NOT_SUPPORTED || error==ERROR_CALL_NOT_IMPLEMENTED) return -3;
@@ -52,12 +26,12 @@ static inline int64_t qq_fs_lock_range(int64_t fd,int64_t op,uint64_t offset,uin
     if(fd<0 || fd>INT32_MAX || op<1 || op>5 || !len || len>INT64_MAX ||
        offset>(uint64_t)INT64_MAX-len) return -2;
 #ifdef _WIN32
-    HANDLE file=qq_range_file((int)fd);
+    HANDLE file=qq_win_fd_handle((int)fd);
     if(file==INVALID_HANDLE_VALUE || !file) return -2;
     int query=op>=4;
     if(query) {
         /* An independent file object prevents the probe from changing a held lock. */
-        file=ReOpenFile(file,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0);
+        file=qq_win_reopen(file,GENERIC_READ);
         if(file==INVALID_HANDLE_VALUE) return qq_range_win_error(GetLastError(),0);
     }
     OVERLAPPED range={0};

@@ -363,9 +363,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     for (cond, code) in core {
         if cond { s.push_str(code); }
     }
-    if u.has(RuntimeFn::FsLockRange) {
-        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_fs_lock_range.qq")));
-    }
+    file_pos::emit_reopen(s, u);
     rt::emit_rt_helpers(s, u, report_mode, driver == Driver::Library);
 
     if u.rodata {

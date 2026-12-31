@@ -77,6 +77,7 @@ main() int uses io mem:
  trust:
   fd=open_fd("position.bin",5,0)
   if fd<0: return 16
+  if sys_fs_lock_range(fd,4,0,1)!=0: return 21
   wide=0x1_0000_0000+(fd as uint)
   if pwrite_fd(wide,"!".ptr,1,0)!=-1: return 17
   if pwrite_fd(fd as uint,"!".ptr,0,0x8000_0000_0000_0000)!=-1: return 18
@@ -85,9 +86,64 @@ main() int uses io mem:
  0
 '''
 
+# Each query first reopens the original file and then receives a different file.
+RANGE = r'''extern probes_ok() uint uses mem
+
+main() int uses io mem:
+ fd=open_fd("query.bin",5,0)
+ if fd<0: return 1
+ for op in [4 as int,5]:
+  if sys_fs_lock_range(fd,op,7,1)!=0: return 2
+  if sys_fs_lock_range(fd,op,7,1)!=-2: return 3
+ if probes_ok()!=1: return 4
+ if close_fd(fd as uint)!=0: return 5
+ 0
+'''
+
+REOPEN = r'''#include <windows.h>
+#include <stdint.h>
+static HANDLE probe;
+static unsigned opened,locked,closed;
+static HANDLE reopen(HANDLE file,DWORD access,DWORD share,DWORD flags) {
+    if(probe) ExitProcess(21);
+    probe=++opened%2 ? ReOpenFile(file,access,share,flags) :
+        CreateFileW(L"other.bin",access,share,NULL,OPEN_EXISTING,flags,NULL);
+    if(probe==INVALID_HANDLE_VALUE) ExitProcess(22);
+    return probe;
+}
+static BOOL lock_probe(HANDLE file,DWORD flags,DWORD reserved,DWORD lo,DWORD hi,OVERLAPPED *p) {
+    if(file!=probe || !(opened%2)) ExitProcess(23);
+    locked++;
+    return LockFileEx(file,flags,reserved,lo,hi,p);
+}
+static BOOL close_probe(HANDLE file) {
+    if(file==probe) {
+        probe=NULL;
+        if(!CloseHandle(file)) ExitProcess(24);
+        closed++;
+        SetLastError(ERROR_NOT_SUPPORTED);
+        return TRUE;
+    }
+    return CloseHandle(file);
+}
+uint64_t probes_ok(void) {
+    return opened==4 && locked==2 && closed==4;
+}
+#define ReOpenFile reopen
+#define LockFileEx lock_probe
+#define CloseHandle close_probe
+'''
+
 
 def check(tmp, compilers, cc, runner, settings):
-    for mode, program in (("read", READ), ("write", WRITE)):
+    cases = [("read", READ), ("write", WRITE)]
+    if runner:
+        (tmp / "query.bin").write_bytes(b"original")
+        (tmp / "other.bin").write_bytes(b"different")
+        (tmp / "reopen.h").write_text(REOPEN, encoding="ascii")
+        cases.append(("range", RANGE))
+    for mode, program in cases:
+        include = ["-include", "reopen.h"] if mode == "range" else []
         source = tmp / f"{mode}.qq"
         source.write_text(program, encoding="ascii")
         for name, compiler in compilers:
@@ -97,7 +153,11 @@ def check(tmp, compilers, cc, runner, settings):
                 binary = generated.with_suffix(".exe" if runner else ".out")
                 build([compiler, "build", *flags, "-t", "c11", "-o", generated, source], tmp, settings)
                 build([cc, "-std=c11", "-Werror=implicit-function-declaration",
-                       "-O2" if flags else "-O0", generated, "-o", binary], tmp, settings)
+                       "-O2" if flags else "-O0", *include, generated, "-o", binary], tmp, settings)
+                if mode == "range":
+                    build([*runner, binary], tmp, settings)
+                    print(f"PASS {label}", flush=True)
+                    continue
                 path = tmp / "position.bin"
                 with path.open("wb") as file:
                     file.write(b"abcd")

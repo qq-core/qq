@@ -16,6 +16,16 @@ pub(super) const STAT: &str = r#"static uint64_t qq_stat(uint64_t kind, uint64_t
 }
 "#;
 
+pub(super) fn emit_reopen(s: &mut String, u: &super::Used) {
+    use super::RuntimeFn::{FsLockRange, PreadFd, PwriteFd};
+    if u.any(&[FsLockRange, PreadFd, PwriteFd]) {
+        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_win_reopen.qq")));
+    }
+    if u.has(FsLockRange) {
+        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_fs_lock_range.qq")));
+    }
+}
+
 pub(super) fn emit_positioned(s: &mut String, pread: bool, pwrite: bool) {
     s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_positioned_io.qq")));
     if pread {
