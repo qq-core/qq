@@ -124,6 +124,47 @@ test "MirV2 declines points whose source comparison cannot use a unique switch k
   assert(!_lower(src,&body))
   assert(body.switch_cases.len==0)
 
+test "MirV2 catches grouped tags on the error edge with a pending operand":
+ src=r"read(n int) int!busy|empty|late:
+ if n==0: fail busy
+ if n==1: fail empty
+ if n==2: fail late
+ n
+retry() int: 19
+main() int!late:
+ n int=1
+ n+(read(n) catch {busy|empty: retry()}?)
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ call=body.blocks[0].term
+ assert(call.kind==ir.INVOKE&&body.calls.len==2)
+ dispatch=body.blocks[call.no.target].term
+ assert(dispatch.kind==ir.SWITCH&&body.code[dispatch.value].ty==types.ERROR_TAG)
+ assert(dispatch.cases.count==2&&body.blocks[dispatch.yes.target].term.kind==ir.RET_ERROR)
+ first=body.switch_cases[dispatch.cases.first].edge.target
+ assert(first==body.switch_cases[dispatch.cases.first+1].edge.target)
+ arm=body.blocks[first]
+ assert(body.code[arm.first].op==ir.CALL&&arm.term.yes.target==call.yes.target)
+ join=body.blocks[call.yes.target]
+ sum=body.code[join.term.value]
+ assert(sum.op==ir.ADD&&sum.y==join.first&&body.code[sum.x].op==ir.LOAD)
+
+test "MirV2 enters a wildcard conditional only on the error path":
+ src=r"read() int!empty: fail empty
+main() int:
+ read() catch:
+  _:
+   n int=9
+   if n>8: n*2 else: 7
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ call=body.blocks[0].term
+ assert(call.kind==ir.INVOKE&&body.blocks[call.no.target].term.kind==ir.BRANCH)
+ join=body.blocks[call.yes.target]
+ assert(join.init.count==0&&join.term.kind==ir.RET&&join.term.value==join.first)
+
 test "MirV2 passes nested match results through typed edges with scoped slots":
  src=r"main() int:
  n i8=-1

@@ -1,4 +1,4 @@
-/// Lower checked bare errors through a separate SSA continuation.
+/// Route tag-only failures through typed continuations.
 import ast: EK_CALL,SK_FAIL,NO
 import tys: FnInfo,Sema
 import mir2/ir
@@ -24,6 +24,16 @@ pkg failure(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc:
 
 pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if !b.m.fallible: return none
+ _invoke(b,eid,expected,loc,NO)
+
+pkg recover(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ info=b.sm.einfo[eid]
+ if info.r4!=0: return none
+ _invoke(b,b.sm.ctx.exprs[eid].a,info.ty,loc,eid)
+
+struct Exit: block,value uint
+
+_invoke(b *Builder,eid,expected uint,loc ir.SourceLoc,handler uint) ?uint uses alloc mem:
  sm=b.sm
  call=sm.ctx.exprs[eid]
  if call.kind!=EK_CALL||sm.einfo[eid].ty!=expected: return none
@@ -35,10 +45,52 @@ pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc me
  mirv2_bridge_logic.spill(b,loc)
  source=b.block
  error=b.begin([types.ERROR_TAG])
- b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
+ use exits=Vec<Exit>{}
+ if handler==NO: b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
+ elif !_handlers(b,handler,expected,loc,&exits): return none
+ // The success edge supplies the call result directly to the join.
  success=if result==types.VOID: b.begin() else: b.begin([result])
+ for exit in exits: b.jump(exit.block,success,loc,[exit.value])
  yes=b.m.edge(success,[])
  no=b.m.edge(error,[])
  term=b.m.invoke(callee,args[..],yes,no,loc,borrow_order=witness[..])
  b.m.finish(source,term)
  if result==types.VOID: NO else: b.m.blocks[success].first
+
+_handlers(b *Builder,handler,expected uint,loc ir.SourceLoc,exits *Vec<Exit>) bool uses alloc mem:
+ ex=b.sm.ctx.exprs[handler]
+ dispatch=b.block
+ tag=b.m.blocks[dispatch].first
+ before=b.initialized.len
+ use cases=Vec<ir.SwitchCase>{}
+ fallback=NO
+ lone=ex.c==1&&b.sm.ctx.carms[ex.b].tag_n==0
+ for i in 0..ex.c:
+  entry=if lone: dispatch else: b.begin()
+  edge=b.m.edge(entry,[])
+  arm=b.sm.ctx.carms[ex.b+i]
+  if arm.is_payload||arm.bind.len!=0||fallback!=NO: return false
+  if arm.tag_n==0: fallback=entry
+  for j in 0..arm.tag_n:
+   bits=b.sm.ctx.catch_hash(arm,j)
+   if bits==0: return false
+   cases.push(ir.SwitchCase{=bits =edge})
+  value=mirv2_bridge_match.arm_value(b,arm.b_s,arm.b_n,expected,loc) else: return false
+  if b.block!=NO: exits.push(Exit{block=b.block =value})
+  b.initialized.len=before
+ if cases.len==0: return fallback==dispatch
+ cases.sort_by_key(|c|c.bits)
+ for i in 1..cases.len:
+  if cases[i-1].bits==cases[i].bits: return false
+ residual=if fallback!=NO: b.m.edge(fallback,[])
+ elif ex.flag&&b.m.fallible:
+  miss=b.begin([types.ERROR_TAG])
+  b.ret(b.m.blocks[miss].first,loc,ir.RET_ERROR)
+  b.m.edge(miss,[tag])
+ else:
+  miss=b.begin()
+  b.m.finish(miss,ir.Term{kind=ir.TRAP value=ir.TRAP_UNHANDLED_ERR =loc})
+  b.m.edge(miss,[])
+ term=b.m.switch_term(tag,cases[..],residual,loc)
+ b.m.finish(dispatch,term)
+ true

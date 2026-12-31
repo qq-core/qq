@@ -79,18 +79,21 @@ _tests(b *Builder,value uint,patterns const []Pattern,tests *Vec<Test>,loc ir.So
   condition=_contains(b,p,key,loc)
   tests.push(Test{block=b.block subject=key =condition})
 
-_arm_value(b *Builder,arm MatchArm,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
- if arm.b_n==0: return none
+pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if count==0: return none
  depth=b.pending.len
  defer b.leave(depth)
- if !b.sequence(arm.b_s,arm.b_n-1,false,keep=true): return none
+ if !b.sequence(first,count-1,false,keep=true): return none
  if b.block==NO: return NO
- sid=b.sm.ctx.ids[arm.b_s+arm.b_n-1]
+ sid=b.sm.ctx.ids[first+count-1]
+ if drop_plan.stmt_acts(b.sm,sid).1!=0: return none
  st=b.sm.ctx.stmts[sid]
+ if st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
+  at=mirv2_bridge_expr.location(st.file,st.line,st.col)
+  return mirv2_bridge_logic.select(b,st.a,mirv2_bridge_expr.scalar(ty),at)
  if st.kind!=SK_EXPR:
   if !b.statement(sid,false)||b.block!=NO: return none
   return NO
- if drop_plan.stmt_acts(b.sm,sid).1!=0: return none
  if handled=mirv2_bridge_logic.trap_stmt(b,st.a):
   if !handled||b.block!=NO: return none
   return NO
@@ -122,11 +125,11 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
  before=b.initialized.len
  use targets=vec.with_cap<Target>(count+(plan.partial as uint))
  for i in 0..count:
-  arm=b.sm.ctx.arms[first+i]
+  arm MatchArm=b.sm.ctx.arms[first+i]
   entry=if patterns.len==0: dispatch else: b.begin()
   result=NO
   if valued:
-   result=_arm_value(b,arm,expected,loc) else: return none
+   result=arm_value(b,arm.b_s,arm.b_n,expected,loc) else: return none
   else:
    if !b.sequence(arm.b_s,arm.b_n,tail): return none
    if tail&&b.block!=NO: return none
