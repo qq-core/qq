@@ -145,6 +145,7 @@ _related_note(d const *Diag,site SourceLoc,mutation bool) str:
   if mutation: return "conflicting call here"
   if d.trace.moved.line!=0: return "closure address needed here"
   return "conflicting operand here"
+ if d.code=="E123"&&mutation&&site==d.origin: return d.origin_reason
  if mutation:
   conflict=if d.trace.conflict.line!=0: d.trace.conflict else: primary
   if d.trace.moved==site&&site!=conflict: return "owner moved here"
@@ -173,7 +174,7 @@ _append_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],sb *Buf) uses 
   if note.len==0: continue
   _push_location(sb,(*sites)[i+1])
   sb.push(": note: ")
-  sb.push(note)
+  pool.push_term_esc(sb,note)
   if d.code=="E105"&&d.origin_cn>1:
    sb.push(" (via ")
    for j..d.origin_cn:

@@ -238,8 +238,9 @@ _check_whole(sc *SCtx, st *State, v uint) uses alloc mem io:
  path,loc=_e123_close_site(sc,st,v)
  if loc.line==0: err_code(ctx,"E123",ld.fi,ld.ln,ld.col,msg)
  else:
-  note=f"This call closes '{nm}{path}'. Leave it live for cleanup of '{nm}'."
-  err_fix_at(ctx,"E123",ld.fi,ld.ln,ld.col,msg,FX_NONE,0,"",origin=loc,origin_reason=ctx.sp.take(&note))
+  note=diag_timeline.close_reason(nm,path[1..])
+  reason=ctx.sp.take(&note)
+  err_fix_at(ctx,"E123",ld.fi,ld.ln,ld.col,msg,FX_NONE,0,"",origin=loc,origin_reason=reason)
 
 note_replace(sc *SCtx, sid, slot, lid uint, st *State) uses alloc mem io:
  if sc.dl.pointees.len>0: _=sc.dl.pointees.remove(lid)

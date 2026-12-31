@@ -45,20 +45,22 @@ MESSAGE = ("cannot move owning element out of iterator in 'for' "
            "(use '.iter_ref()' to borrow, '.into_iter()' to consume, or index with '&')")
 VIEW_MESSAGE = "use of view invalidated by owner mutation"
 ITERATION_MESSAGE = "iteration uses a view invalidated by owner mutation"
-# Each row gives the read, view origin, mutation and whether the read advances the cursor.
+# Read, binding, mutation and expected cursor origin. Ordinary reads
+# have no cursor and retain their binding as the borrow origin.
 ITERATION_SITES = {
-    **{"iteration_choice_" + name: [((13, 2), (13, 2), (13, col), True)] for name, col in (
+    **{"iteration_choice_" + name: [((13, 2), (13, 2), (13, col), (13, 12))] for name, col in (
         ("fields", 42), ("match", 56), ("projected", 38), ("fallback", 38), ("optional", 36), ("mixed", 47),
     )},
+    "deferred_iteration": [((4, 10), (4, 10), (4, 22), (4, 19))],
     "joined_pointers": [
-        ((6, 2), (6, 2), (6, 31), True),
-        ((14, 2), (14, 2), (14, 38), True),
+        ((6, 2), (6, 2), (6, 31), (6, 12)),
+        ((14, 2), (14, 2), (14, 38), (14, 12)),
     ],
-    "slice_iter_table": [((1, 17), (1, 26), (1, 29), True)],
-    "w127_iter_continue": [((6, 2), (6, 2), (6, 22), True)],
+    "slice_iter_table": [((1, 17), (1, 26), (1, 29), (1, 26))],
+    "w127_iter_continue": [((6, 2), (6, 2), (6, 22), (6, 11))],
     "iteration_reserve_backing": [
-        ((7, 2), (6, 9), (8, 3), True),
-        ((9, 5), (6, 9), (8, 3), False),
+        ((7, 2), (6, 9), (8, 3), (6, 9)),
+        ((9, 5), (6, 9), (8, 3), None),
     ],
 }
 REBORROW_SITES = {
@@ -139,6 +141,11 @@ def cases():
     for name, source, sites in by_value():
         yield name, source, [("E123", line, col, MESSAGE) for line, col in sites]
     fixtures = {c.name: c.code for c in build_cases()}
+    fixtures["deferred_iteration"] = """import std/str
+f() uses alloc:
+ a=str.buf_from("xyz")
+ defer { for _ in a: a.push("x") }
+"""
     fixtures["joined_pointers"] = JOINED_POINTERS
     for name in ("iteration_indexed_owner", "iteration_choice_siblings"):
         yield name, fixtures[name], []
@@ -209,7 +216,7 @@ def check(binary, path, expected):
     if sites:
         actual = [(position(r), position(r["binding"]), position(r["mutation"])) for r in local_rows]
         assert actual == locations, (actual, locations)
-        iterations = {primary for primary, _, _, advances in sites if advances}
+        iterations = {primary for primary, _, _, cursor in sites if cursor}
         expected = [(code, line, col, ITERATION_MESSAGE if (line, col) in iterations else message)
                     for code, line, col, message in expected]
     if path.stem.startswith("stale_after_"):
@@ -235,7 +242,7 @@ def check(binary, path, expected):
     local = [(r["code"], *position(r), r["msg"]) for r in local_rows]
     if sorted(local) != expected:
         raise AssertionError((local, expected))
-    return report
+    return report, local_rows
 
 
 def main():
@@ -254,7 +261,20 @@ def main():
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
             try:
-                compare(*(check(binary, path, expected) for binary in binaries))
+                stage0, _ = check(binaries[0], path, expected)
+                selfhost, rows = check(binaries[1], path, expected)
+                compare(stage0, selfhost)
+                if sites := ITERATION_SITES.get(name):
+                    for row, (_, binding, _, cursor) in zip(rows, sites, strict=True):
+                        origins = [position(e) for e in row["timeline"] if e["kind"] == "borrow_origin"]
+                        if origins != [cursor or binding]:
+                            raise AssertionError((origins, cursor or binding, row))
+                if name == "deferred_iteration":
+                    # The cleanup retains its place when all four events are needed.
+                    timeline = [(e["kind"], *position(e)) for e in rows[0]["timeline"]]
+                    if timeline != [("borrow_origin", 4, 19), ("borrow_end", 4, 22),
+                                    ("conflict_op", 4, 10), ("deferred_cleanup", 4, 2)]:
+                        raise AssertionError(timeline)
             except AssertionError as error:
                 print("FAIL", name, error)
                 failures += 1

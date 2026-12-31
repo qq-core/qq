@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import scfg_ir.*
 import diag_take_sdk
+import scfg_sum_util
 import std/vec
 
 _location(at ScfgSpan) SourceLoc:
@@ -174,6 +175,19 @@ _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc:
 
 _at(e Expr,at ScfgSpan) bool: e.file==at.file&&e.line==at.line&&e.col==at.col
 
+// Cursor reads use the loop header. Keep the iterable as a distinct origin.
+_iteration_origin(sm const *Sema,cfg const *Scfg,at ScfgSpan) SourceLoc:
+ found=SourceLoc{}
+ for op in cfg.ops:
+  if op.kind!=SC_CALL||op.subkind!=4||op.span!=at: continue
+  if op.origin_expr>=sm.ctx.exprs.len: return SourceLoc{}
+  ex=sm.ctx.exprs[op.origin_expr]
+  if ex.file!=at.file||ex.line<at.line||(ex.line==at.line&&ex.col<=at.col): return SourceLoc{}
+  site=SourceLoc{ex.file ex.line ex.col}
+  if found.line!=0&&found!=site: return SourceLoc{}
+  found=site
+ found
+
 // Walk backwards to encounter the innermost defer first. All operations at
 // this site must agree, including copies lowered on different exit edges.
 _scheduled(cfg const *Scfg,at ScfgSpan) SourceLoc:
@@ -238,6 +252,185 @@ _suggest_take(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace) uses a
  if callee.rk!=RK_FN: return
  if diag_take_sdk.audited(sm,sm.tys[info.ty].a,elem,callee.r1,cleanup): t.take=id+1
 
+_direct_field(cfg const *Scfg,slot uint) uint:
+ if slot>=cfg.places.len: return NO
+ p=cfg.places[slot]
+ if p.projection_n!=1: return NO
+ pr=cfg.projections[p.projection_s]
+ if pr.kind==SC_PROJ_FIELD: pr.value else: NO
+
+// Each bit represents a field with an explicit close. At every cleanup the selected close must
+// still hold and all the other fields must be live. A block can overwrite some or all of its input.
+struct _FieldFlow:
+ input,written,bad,needed,failed,closed uint
+ reached,cleanup bool
+
+_field_bit(index,group uint) uint:
+ if index>>6==group: 1<<(index&63) else: 0
+
+// Field access can implicitly follow a pointer. A write through a different
+// root can still reopen a field of this owner.
+_inline_place(sm const *Sema,cfg const *Scfg,id uint) bool:
+ if id>=cfg.places.len: return true
+ p=cfg.places[id]
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  if pr.kind!=SC_PROJ_FIELD||pr.origin_expr>=sm.ctx.exprs.len: return false
+  ex=sm.ctx.exprs[pr.origin_expr]
+  if ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: return false
+  base=sm.einfo[ex.a].ty
+  if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return false
+ true
+
+// A scalar update leaves the containing field in place.
+_nested_store(sm const *Sema,cfg const *Scfg,op ScfgOp) bool:
+ if op.kind!=SC_ASSIGN||op.flags!=0||op.place!=op.dst||op.dst>=cfg.places.len: return false
+ p=cfg.places[op.dst]
+ if p.projection_n<2||!_inline_place(sm,cfg,op.dst): return false
+ leaf=cfg.projections[p.projection_s+p.projection_n-1].origin_expr
+ if leaf>=sm.einfo.len: return false
+ ty=sm.einfo[leaf].ty
+ ty<sm.tys.len&&sm.tys[ty].kind in K_INT,K_FLOAT,K_BOOL
+
+_fields_at_cleanup(sm *Sema,cfg const *Scfg,d ScfgDiag,skip const *Vec<uint>,group,fields,target uint) bool uses alloc:
+ owner=d.place
+ selected=_field_bit(target,group)
+ parameter=key_root_kind(owner)==SC_ROOT_PARAM
+ use flow=vec.filled<_FieldFlow>(cfg.blocks.len,_FieldFlow{})
+ for op in cfg.ops:
+  f=&flow[op.block]
+  cleanup=if parameter:
+   op.kind==SC_EXIT&&op.subkind==SC_RETURN&&root_key(cfg,op.src)!=owner
+  else: op.kind==SC_DROP&&op.subkind==0&&op.flags==0&&place_key(cfg,op.place)==owner
+  if cleanup:
+   f.cleanup=true
+   f.failed|=f.bad
+   f.needed|=fields & ~f.written
+  moved=op.kind==SC_MOVE&&root_key(cfg,op.src)==owner
+  mask=fields
+  good=0
+  if op.kind==SC_CLOSE&&root_key(cfg,op.place)==owner:
+   mask&=_field_bit(_direct_field(cfg,op.place),group)
+   f.closed|=mask
+   if op.span==d.invalidation: good=selected
+  elif (op.kind in SC_MOVE,SC_ASSIGN)&&root_key(cfg,op.dst)==owner&&!moved:
+   if _nested_store(sm,cfg,op): continue
+   index=_direct_field(cfg,op.dst)
+   if index!=NO: mask&=_field_bit(index,group)
+   store=op.place==op.dst&&op.src!=NO&&op.flags==0&&(
+    op.kind==SC_MOVE&&op.subkind==0||op.kind==SC_ASSIGN&&op.subkind==AO_SET)
+   init=op.target==0&&op.span==d.origin&&place_key(cfg,op.dst)==owner
+   if store&&(index!=NO||init): good=fields & ~selected
+  elif !(moved
+   ||op.kind==SC_UNINIT&&root_key(cfg,op.dst)==owner
+   ||(op.kind in SC_MOVE,SC_ASSIGN)&&!_inline_place(sm,cfg,op.dst)
+   ||op.kind==SC_SWAP&&(root_key(cfg,op.src)==owner||root_key(cfg,op.place)==owner
+    ||!_inline_place(sm,cfg,op.src)||!_inline_place(sm,cfg,op.place))): continue
+  f.written|=mask
+  f.bad=(f.bad & ~mask)|(mask & ~good)
+
+ // Parameters enter with live siblings. Merge possible conflicts, including loop backedges.
+ flow[cfg.entry].input=if parameter: selected else: fields
+ flow[cfg.entry].reached=true
+ use pending=vec.new<uint>()
+ pending.push(cfg.entry)
+ found=false;conflicts=0;closed=0
+ while b=pending.pop():
+  f=flow[b]
+  closed|=f.closed
+  if f.cleanup:
+   found=true
+   conflicts|=f.failed|(f.needed & f.input)
+  term=cfg.blocks[b].terminator_op
+  if term>=cfg.ops.len: continue
+  op=&cfg.ops[term]
+  if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
+  output=f.bad|(f.input & ~f.written)
+  for t in [op.target,op.target2]:
+   if t>=flow.len: continue
+   next=flow[t].input|output
+   if flow[t].reached&&next==flow[t].input: continue
+   flow[t].input=next;flow[t].reached=true;pending.push(t)
+ for block in skip: if flow[block].reached: return false
+ // A close in a dead arm cannot make a sibling relevant at cleanup.
+ found&&(closed & selected)==selected&&(closed & conflicts)==0
+
+// A call may close a sibling that has no explicit close anywhere in this function.
+// Range bounds have their own operations. The test itself only advances the counter.
+_may_close_field(sm const *Sema,op ScfgOp) bool:
+ if op.subkind==5: return false
+ if op.subkind!=0||op.flags!=0||op.place!=NO||op.target!=0||op.origin_expr>=sm.ctx.exprs.len: return true
+ ex=sm.ctx.exprs[op.origin_expr]
+ if ex.kind!=EK_CALL||ex.ival!=0||ex.a>=sm.einfo.len: return true
+ callee=sm.einfo[ex.a]
+ if callee.rk!=RK_FN||callee.r1>=sm.fns.len: return true
+ f=&sm.fns[callee.r1]
+ f.recv!=NO||f.par_n!=0||f.cap_n!=0||f.decl_eff!=0||f.inf_eff!=0
+
+// A different owner can still hold a pointer into this one. Only accept plain scalar records.
+_scalar_record(sm *Sema,ty uint) bool:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ id=sm.tys[ty].a
+ if id>=sm.structs.len: return false
+ s=sm.structs[id]
+ if s.invoke_plus_one!=0: return false
+ for i..s.f_n:
+  if !scfg_sum_util.is_scalar_ty(sm,sm.sfields[s.f_s+i].ty): return false
+ true
+
+// Return the projection plus one, zero for an independent value, or NO for a possible alias.
+_close_projection(sm *Sema,cfg const *Scfg,op ScfgOp,owner uint) uint:
+ if op.flags!=0||op.place>=cfg.places.len: return NO
+ p=cfg.places[op.place]
+ if p.projection_n!=1||!(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_PARAM): return NO
+ pr=cfg.projections[p.projection_s]
+ id=pr.origin_expr
+ if pr.kind!=SC_PROJ_FIELD||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return NO
+ ex=sm.ctx.exprs[id];info=sm.einfo[id]
+ if ex.kind!=EK_FIELD||info.rk!=RK_FIELD||info.r2!=pr.value||ex.a>=sm.einfo.len: return NO
+ base=sm.einfo[ex.a]
+ if sm.ctx.exprs[ex.a].kind!=EK_IDENT||base.rk!=RK_LOCAL||base.ty>=sm.tys.len: return NO
+ root=root_key(cfg,op.place)
+ if sm.tys[base.ty].kind!=K_STRUCT||local_root_key(sm,cfg.fn_id,base.r1)!=root: return NO
+ record=sm.tys[base.ty].a
+ if record>=sm.structs.len||pr.value>=sm.structs[record].f_n: return NO
+ if op.origin_expr>=sm.ctx.exprs.len: return NO
+ call=sm.ctx.exprs[op.origin_expr]
+ if call.kind!=EK_CALL||call.ival!=0||call.a>=sm.einfo.len: return NO
+ field=sm.ctx.exprs[call.a];method=sm.einfo[call.a]
+ if field.kind!=EK_FIELD||field.a!=id||method.rk!=RK_METHOD||method.r2!=0: return NO
+ if root!=owner: return if _scalar_record(sm,info.ty): 0 else: NO
+ p.projection_s+1
+
+_partial_field_close(sm *Sema,cfg const *Scfg,d ScfgDiag) uint uses alloc:
+ if d.primary.file!=d.invalidation.file: return 0
+ owner=d.place
+ if !(key_root_kind(owner) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return 0
+ use fields=vec.new<uint>()
+ use blocked=vec.new<uint>()
+ source=0;target=NO
+ for op in cfg.ops:
+  // A later explicit close cannot rule out a sibling closed by a helper or a managed pointer.
+  if (op.kind==SC_CALL&&_may_close_field(sm,op)
+   ||op.kind==SC_DROP&&op.subkind==0&&op.flags!=0&&sm.is_ptr(op.target)): blocked.push(op.block)
+  if op.kind!=SC_CLOSE: continue
+  index=_close_projection(sm,cfg,op,owner)
+  if index==0: continue
+  if index==NO:
+   blocked.push(op.block)
+   continue
+  pr=cfg.projections[index-1]
+  group=pr.value>>6
+  while fields.len<=group: fields.push(0)
+  fields[group]|=1<<(pr.value&63)
+  if op.span==d.invalidation:
+   if target!=NO&&target!=pr.value: return 0
+   target=pr.value;source=pr.origin_expr+1
+ if source==0: return 0
+ for group..fields.len:
+  if fields[group]!=0&&!_fields_at_cleanup(sm,cfg,d,&blocked,group,fields[group],target): return 0
+ source
+
 pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc mem:
  key=key_root_only(if d.owner==0: d.place else: d.owner)
  kind=d.kind
@@ -245,6 +438,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  view=kind in SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_CLEANUP_MUT
  anchor=if view&&d.origin.line!=0: d.origin elif d.invalidation.line!=0: d.invalidation else: d.primary
  t=diag_timeline.Trace{owner=_declaration(sm,cfg,key,anchor)}
+ if d.iteration_read&&d.origin==d.primary: t.borrow=_iteration_origin(sm,cfg,d.primary)
  if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_VIEW_MOVED,SC_DIAG_RESERVED_CALL:
   t.moved=_transfer(sm,cfg,key,d.invalidation)
  elif kind in SC_DIAG_FIELD_MOVE,SC_DIAG_PLACE_MOVE,SC_DIAG_GLOBAL_MOVE,SC_DIAG_CAPTURE_MOVE: t.moved=at
@@ -256,6 +450,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
     t.borrow=_element_borrow(sm,cfg,key,d.invalidation)
     t.conflict=site
     t.cleanup=_managed(sm,cfg,key)
+    if t.cleanup.line==0: t.closed_field=_partial_field_close(sm,cfg,d)
     return t
  if view||(kind in SC_DIAG_RESERVED_CALL,SC_DIAG_ALIAS_MUT):
   if b=binding: if b!=at: t.borrow=b

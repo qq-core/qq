@@ -44,6 +44,11 @@ probe(p Pair) uses alloc:
  if c: _=p.b.n
  _=p.b.n
 """, (partial(4, 1, "p", (5, 2, "a")),)),
+    ("independent-owners", PAIR + """probe(p Pair):
+ q=Pair{Handle{1},Handle{2}}
+ p.a.close()
+ q.b.close()
+""", (partial(4, 1, "p", (6, 2, "a")), partial(5, 2, "q", (7, 2, "b")))),
     ("two-fields", PAIR + """probe(p Pair):
  p.a.close()
  p.b.close()
@@ -86,6 +91,23 @@ probe(p Pair,c bool):
  p.a=Handle{2}
  p.a.close()
 """, (partial(4, 1, "p", (7, 2, "a")),)),
+    ("reset-before-sibling", PAIR + """probe(p Pair,c bool):
+ p.a.close()
+ if c: p.a=Handle{2} else: p.a=Handle{3}
+ p.b.close()
+""", (partial(4, 1, "p", (7, 2, "b")),)),
+    ("reset-or-untouched", PAIR + """probe(c bool):
+ p=Pair{Handle{0},Handle{1}}
+ if c:
+  p.a.close()
+  p.a=Handle{2}
+ p.b.close()
+""", (partial(5, 2, "p", (9, 2, "b")),)),
+    ("conditional-sibling-reset", PAIR + """probe(p Pair,c bool):
+ p.a.close()
+ p.b.close()
+ if c: p.a=Handle{2}
+""", (partial(4, 1, "p"),)),
     ("reinit-clears-only-one-path", PAIR + """probe(p Pair):
  p.a.close()
  p.b.close()
@@ -185,36 +207,170 @@ MANAGED_REPAIRS = (
 )
 
 
-def check(compiler, folder, name, source, expected, *, plain=False):
+CUTOVER_CASES = tuple(
+    case for case in CASES + REPAIRS if case[0] in (
+        "stdlib-field", "conditional-close", "different-branch-sites", "same-site-on-both-edges",
+        "independent-owners", "two-fields", "nested", "leave-stdlib-field-live",
+    )
+)
+CUTOVER_CASES += (
+    ("local-close", PAIR + """probe():
+ p=Pair{Handle{1},Handle{2}}
+ p.a.close()
+""", (partial(5, 2, "p", (6, 2, "a")),)),
+    ("aliased-close", PAIR + """probe(p Pair):
+ h=&p.a
+ h.close()
+""", (partial(4, 1, "p"),)),
+    ("separate-branch-sites", PAIR + """probe(p Pair,c bool):
+ q=Pair{Handle{1},Handle{2}}
+ if c: q.b.close() else: q.b.close()
+ p.a.close()
+""", (partial(4, 1, "p", (7, 2, "a")), partial(5, 2, "q"))),
+    ("helper-closes-sibling", PAIR + """close_b(p *Pair): p.b.close()
+probe(p Pair):
+ close_b(&p)
+ p.a.close()
+""", (partial(5, 1, "p"),)),
+    ("method-closes-sibling", PAIR + """Pair.close_b(): b.close()
+probe(p Pair):
+ p.close_b()
+ p.a.close()
+""", (partial(5, 1, "p"),)),
+    ("dead-helper-close", PAIR + """close_b(p *Pair): p.b.close()
+probe(p Pair):
+ for i..0: close_b(&p)
+ p.a.close()
+""", (partial(5, 1, "p", (7, 2, "a")),)),
+    ("managed-sibling-close", PAIR + """probe(p Pair):
+ if true:
+  use q=&p.b
+ p.a.close()
+""", (partial(4, 1, "p"),)),
+    ("dead-managed-close", PAIR + """probe(p Pair):
+ for i..0:
+  use q=&p.b
+ p.a.close()
+""", (partial(4, 1, "p", (7, 2, "a")),)),
+    ("wrapped-sibling-close", PAIR + """struct Ref: target *Handle
+struct Guard: link Ref
+Guard.close(): link.target.close()
+struct Holder: b Guard
+probe(p Pair):
+ h=Holder{Guard{Ref{&p.b}}}
+ p.a.close()
+ h.b.close()
+""", (partial(9, 2, "h", (11, 2, "b")), partial(8, 1, "p"))),
+    ("pointer-receiver", PAIR + """probe(p Pair,q *Pair):
+ p.a.close()
+ q.b.close()
+""", (partial(4, 1, "p"),)),
+    ("dead-pointer-close", PAIR + """probe(p Pair,q *Pair):
+ p.a.close()
+ for i..0: q.b.close()
+""", (partial(4, 1, "p", (5, 2, "a")),)),
+    ("restored-sibling-write", PAIR + """probe(p Pair,n uint):
+ p.a.close()
+ for i..n:
+  p.b.close()
+  p.b=Handle{i}
+  p.b.n=i
+""", (partial(4, 1, "p", (5, 2, "a")),)),
+    ("increment-sibling", PAIR + """probe(p Pair):
+ p.a.close()
+ p.b.n++
+""", (partial(4, 1, "p", (5, 2, "a")),)),
+    ("dead-sibling-close", PAIR + """ping(): _=0
+probe(p Pair):
+ ping()
+ p.a.close()
+ for i..0: p.b.close()
+""", (partial(5, 1, "p", (7, 2, "a")),)),
+    ("alias-restores-before-return", PAIR + """probe(p Pair,c bool):
+ p.a.close()
+ if c:
+  q=&p
+  q.a=Handle{2}
+  return
+""", (partial(4, 1, "p"), (8, 3, "E123", "cannot drop the old value automatically "
+                           "(mutate in place or assign directly to the owner)", None))),
+    ("earlier-return", PAIR + """probe(p Pair,c bool):
+ if c: return
+ p.a.close()
+""", (partial(4, 1, "p"),)),
+)
+
+
+# The first and last fields have the same bit in different groups. Check both loop exits.
+WIDE = HANDLE + "struct Group: " + ",".join(f"slot{i}" for i in range(65)) + """ Handle
+probe(p Group,n uint):
+ p.slot64.close()
+ for i..n:
+  p.slot63.close()
+  p.slot0.close()
+  p.slot63=Handle{i}
+"""
+RESETS = tuple(
+    case for case in CASES if case[0] in (
+        "reinit-close", "branch-reinit-close", "reinit-clears-only-one-path",
+        "reset-before-sibling", "conditional-sibling-reset", "reset-or-untouched",
+    )
+) + (
+    ("range-restored", WIDE + "  p.slot0=Handle{i}\n  if i==1: return\n", (partial(4, 1, "p", (5, 2, "slot64")),)),
+    ("range-early-return", WIDE + "  if i==1: return\n  p.slot0=Handle{i}\n",
+     (partial(4, 1, "p"), partial(10, 12, "p"))),
+)
+
+
+def check(compiler, folder, name, source, expected, *, plain=False, cutover=False):
     path = folder / "main.qq"
     path.write_text(source, encoding="utf-8")
 
     def run(*flags):
+        mode = ("--safety-cfg-cutover",) if cutover else ()
         return subprocess.run(
-            [str(compiler), "check", "--no-cache", *flags, str(path)], text=True, capture_output=True,
+            [str(compiler), "check", "--no-cache", *mode, *flags, str(path)], text=True, capture_output=True,
             timeout=30, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
         )
 
     proc = run("--json")
-    assert proc.returncode == int(bool(expected)), (compiler, name, proc.stdout, proc.stderr)
+    if proc.returncode != int(bool(expected)):
+        raise AssertionError((compiler, name, proc.stdout, proc.stderr))
+    result = json.loads(proc.stdout)
+    if cutover:
+        report = result["safety_cfg_cutover"]
+        if not report["frontend_ok"] or not report["complete"] or report["legacy_safety_runs"] != 0:
+            raise AssertionError((compiler, name, report))
     rows = []
-    for item in json.loads(proc.stdout).get("errors", []):
-        assert Path(item["file"]).resolve() == path, (compiler, name, item)
+    for item in result.get("errors", []):
+        if Path(item["file"]).resolve() != path:
+            raise AssertionError((compiler, name, item))
         origin = item.get("origin")
         if origin:
-            assert Path(origin["file"]).resolve() == path and not origin.get("chain"), (compiler, name, item)
+            if Path(origin["file"]).resolve() != path or origin.get("chain"):
+                raise AssertionError((compiler, name, item))
+            if cutover:
+                site = {key: origin[key] for key in ("file", "line", "col")}
+                if item.get("mutation") != site or {"kind": "conflict_op", **site} not in item.get("timeline", []):
+                    raise AssertionError((compiler, name, item))
             origin = (origin["line"], origin["col"], origin["reason"])
         rows.append((item["line"], item["col"], item["code"], item["msg"], origin))
-    assert Counter(rows) == Counter(expected), (compiler, name, rows, expected)
+    if Counter(rows) != Counter(expected):
+        raise AssertionError((compiler, name, rows, expected))
     if plain:
         proc = run()
         output = proc.stdout + proc.stderr
-        assert proc.returncode == 1, (compiler, name, output)
+        if proc.returncode != 1:
+            raise AssertionError((compiler, name, output))
         for line, col, code, msg, origin in expected:
-            assert f":{line}:{col}: error[{code}]: {msg}" in output, (compiler, name, output)
+            if f":{line}:{col}: error[{code}]: {msg}" not in output:
+                raise AssertionError((compiler, name, output))
             if origin:
-                assert f":{origin[0]}:{origin[1]}: note: {origin[2]}" in output, (compiler, name, output)
-    return rows
+                note = f":{origin[0]}:{origin[1]}: note: {origin[2]}"
+                generic = f":{origin[0]}:{origin[1]}: note: related ownership operation here"
+                if output.count(note) != 1 or cutover and generic in output:
+                    raise AssertionError((compiler, name, output))
+    return result.get("errors", []), result.get("warnings", [])
 
 
 if __name__ == "__main__":
@@ -227,5 +383,11 @@ if __name__ == "__main__":
         for case in CASES + MANAGED_MOVES + REPAIRS + MANAGED_REPAIRS:
             stage0 = check(options.qqc.resolve(), folder, *case, plain=case in MANAGED_MOVES)
             selfhost = check(options.qq.resolve(), folder, *case, plain=case in MANAGED_MOVES)
-            assert stage0 == selfhost, (case[0], stage0, selfhost)
-    print(f"PASS {len(CASES + MANAGED_MOVES)} E123 cleanup cases and {len(REPAIRS + MANAGED_REPAIRS)} repairs in both compilers")
+            if stage0 != selfhost:
+                raise AssertionError((case[0], stage0, selfhost))
+        for case in CUTOVER_CASES + RESETS:
+            check(options.qq.resolve(), folder, *case, cutover=True, plain=bool(case[2]))
+    cases = len(CASES + MANAGED_MOVES)
+    repairs = len(REPAIRS + MANAGED_REPAIRS)
+    print(f"PASS {cases} E123 cleanup cases and {repairs} repairs in both compilers "
+          f"plus {len(CUTOVER_CASES + RESETS)} selfhost cutover cases")

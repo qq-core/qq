@@ -215,8 +215,10 @@ _bind_fallback(ctx *Ctx, source _Owner, name str) uses alloc:
  // break marks entry into the original fallback at the same source location.
  for sid in stop..ctx.stmts.len: ctx.stmts[sid].implicit=true
  if ex.kind==EK_CATCH: ctx.stmts[stop].implicit=false
+ // Keep the projected field's location when replacing the entire expression.
+ at=ctx.exprs[site]
  ctx.save_expr(site)
- ctx.exprs[site]=Expr{kind=EK_IF file=fi line=ln =col a=iff}
+ ctx.exprs[site]=Expr{kind=EK_IF file=at.file line=at.line col=at.col a=iff}
 
 _arm_source(fc *chk.FnCtx, start,n uint, out *Vec<_Owner>) bool uses alloc mem io:
  if n==0: return false
