@@ -39,7 +39,8 @@ _key(b *str.Buf,k str) uses alloc { b.push_byte(','); json.push_str(b,k); b.push
 
 /// Begin a structured log event with Unix epoch milliseconds, level, and message.
 event(lvl,msg str) Event uses alloc io:
- cap=if msg.len<65536&&lvl.len<64: 64+lvl.len+msg.len else: 128
+ // Keep room for JSON syntax and the line ending when adding both lengths.
+ cap=if (msg.len|lvl.len)>>61==0: 64+lvl.len+msg.len else: 128
  b=str.buf_with_cap(cap)
  b.push("{\"ts\":"); b.push_i64(sys_unix_ms()); b.push(",\"lvl\":"); json.push_str(&b,lvl)
  b.push(",\"msg\":"); json.push_str(&b,msg)
@@ -146,3 +147,11 @@ test "log NDJSON escaping, non-finite floats, and level filtering":
   assert(e6.emit_to(&shared))
  assert(shared.writes.load()==3)
  set_level(99); assert(!enabled(ERR)&&level_name(99)=="off"); set_level(DEBUG)
+
+test "plain log records have room for the line ending":
+ use level=str.repeat("l",64)
+ use msg=str.repeat("m",65536)
+ for lvl in ["info",level.as_str()]:
+  e=event(lvl,msg.as_str())
+  assert(e.buf.len+2<=e.buf.cap)
+  e.close()
