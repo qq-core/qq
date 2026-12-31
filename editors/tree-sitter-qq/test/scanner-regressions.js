@@ -54,11 +54,12 @@ function checkSources(parser) {
       .map(entry => path.join(dir, entry.name)).sort()
     assert.ok(files.length, `No qq sources in ${dir}`)
     // The pinned CLI marks a recovered CST root. Only clean trees start with a plain source_file line.
-    // Keep each output below the buffer limit and run the slower error query only for suspect batches.
-    for (let i = 0; i < files.length; i += 8) {
-      const batch = files.slice(i, i + 8)
+    // Match LF-delimited rows. Unicode line separators can occur inside token text.
+    const batchSize = 16
+    for (let i = 0; i < files.length; i += batchSize) {
+      const batch = files.slice(i, i + batchSize)
       const result = parseWithParser(parser, ['--cst', '--no-ranges', ...batch])
-      const roots = result.stdout?.match(/^source_file$/gm)
+      const roots = result.stdout?.match(/(?:^|\n)source_file(?=\r?\n)/g)
       if (!result.error && result.status === 0 && roots?.length === batch.length) continue
       const rows = output(query(parser, errors, batch))
       // A clean query prints one line per path. Errors add captures and the CLI silently skips missing files.
