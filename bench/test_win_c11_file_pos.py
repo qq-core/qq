@@ -31,6 +31,8 @@ main() int uses io:
  fd_stat=f.stat() !_: return 3
  path_stat=fs.stat(path) !_: return 4
  if fd_stat.mode!=path_stat.mode: return 5
+ folder=fs.stat("files/") !_: return 11
+ if (folder.mode&0o170000)!=0o040000: return 12
  end=f.seek(0,fs.SEEK_END) !_: return 6
  far=f.seek(0x1_0000_0007,fs.SEEK_SET) !_: return 7
  back=f.seek(-5,fs.SEEK_CUR) !_: return 8
@@ -50,15 +52,18 @@ def check(
     source = tmp / "position.qq"
     source.write_text(SOURCE, encoding="ascii")
     fixtures = []
+    (tmp / "files").mkdir()
     for size, mtime_ns in FIXTURES:
-        path = tmp / f"length-{size}"
+        # Windows path and handle permissions must agree even on an executable suffix.
+        suffix = ".exe" if size == 0 else ""
+        path = tmp / "files" / f"length-{size}{suffix}"
         with path.open("wb") as file:
             file.truncate(size)
         os.utime(path, ns=(mtime_ns, mtime_ns))
         seconds = mtime_ns // SECOND
         if path.stat().st_mtime_ns // SECOND != seconds:
             raise AssertionError(f"{path}: fixture filesystem lost mtime {mtime_ns} ns")
-        fixtures.append((path.name, size, seconds))
+        fixtures.append((path.relative_to(tmp).as_posix(), size, seconds))
 
     failures = []
     for name, compiler in compilers:
