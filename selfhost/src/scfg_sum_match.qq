@@ -12,8 +12,8 @@ select_enum(sm *Sema,scrut,start,n uint) EnumSelection:
  if !en.is_tagged: return EnumSelection{arm=NO alt=NO}
  if !(ex.kind in EK_CALL,EK_IDENT,EK_DOTIDENT,EK_FIELD): return EnumSelection{arm=NO alt=NO}
  ei=sm.einfo[if ex.kind==EK_CALL: ex.a else: scrut]
- if ei.rk!=RK_ENUM_VAL||ei.r1!=enid||ei.r2>=en.v_n: return EnumSelection{arm=NO alt=NO}
- v=sm.evars[en.v_s+ei.r2]
+ if ei.rk!=RK_ENUM_VAL||ei.r1!=enid: return EnumSelection{arm=NO alt=NO}
+ v=_variant(sm,en,ei.r2) else return EnumSelection{arm=NO alt=NO}
  count=if ex.kind==EK_CALL: ex.ival else: 0
  if count!=v.f_n: return EnumSelection{arm=NO alt=NO}
  if sm.einfo[scrut].ord_s!=0:
@@ -29,6 +29,14 @@ select_enum(sm *Sema,scrut,start,n uint) EnumSelection:
    if pat.kind!=PK_VAR||pi.is_const||pi.vid>=en.v_n: return EnumSelection{arm=NO alt=NO}
    if pi.vid==ei.r2: return EnumSelection{arm=i alt=pid field_start=v.f_s field_count=v.f_n}
  EnumSelection{arm=n field_start=v.f_s field_count=v.f_n}
+
+_variant(sm const *Sema,en EInfo,tag uint) ?VInfo:
+ if tag<en.v_n: sm.evars[en.v_s+tag] else: none
+
+pkg constructor_param_ty(sm const *Sema,ei ExprInfo,slot uint) uint:
+ if ei.r1>=sm.enums.len: return NO
+ v=_variant(sm,sm.enums[ei.r1],ei.r2) else return NO
+ if slot<v.f_n: sm.vfields[v.f_s+slot].ty else: NO
 
 arg_field(sm *Sema,scrut,i uint) uint:
  ei=sm.einfo[scrut]

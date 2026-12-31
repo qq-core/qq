@@ -382,10 +382,12 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       _copy_backing(cfg,st,dk,cfg.values[arg_s+i],0)
       continue
      if !a_own&&!a_vw: continue
-     if emit&&st.trust_depth==0&&!owns_ret&&a_vw: check_forwarded_view(cfg,st,cfg.values[arg_s+i],op.span,out)
+     // A constructor only packs the loan. Its consumer can finish before the statement drops the owner.
+     ctor=sm.einfo[ex0.a]
+     if emit&&st.trust_depth==0&&!owns_ret&&a_vw&&ctor.rk!=RK_ENUM_VAL:
+      check_forwarded_view(cfg,st,cfg.values[arg_s+i],op.span,out)
      d_k=if sf.ret_a&&!sf.ret_b: 3 as byte else: 0 as byte
      // Keep the aggregate loan alongside the selected payload.
-     ctor=sm.einfo[ex0.a]
      if ctor.rk==RK_ENUM_VAL&&sm.is_ptr(sm.einfo[ae].ty):
       field=scfg_sum_match.payload_slot(sm,ctor.r1,ctor.r2,pi)
       prop_slot_to_dst(cfg,st,compose_field_key(dk,field),cfg.values[arg_s+i],op.span,d_k,false,true)

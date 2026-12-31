@@ -57,6 +57,58 @@ run(flag bool) uint:
             expected = [("E132", len(code.splitlines()), 2)] if owner in sources else []
             yield f"{name}_{owner}", code, expected
 
+    yield from constructor_cases()
+
+
+def constructor_cases():
+    packet = """enum Packet<T>: Empty, Frame(tag uint,label T,count uint), Slice(data const []byte,count uint)
+"""
+    source = packet + "struct Source: bytes byte[2]\n"
+    for name, ty, expr in (
+        ("position", "str", "Packet.Frame(0,s.bytes,1)"),
+        ("named", "str", "Packet.Frame(label=s.bytes,count=2,tag=0)"),
+        ("explicit", "str", "(Packet<str>.Frame(count=3,tag=0,label=s.bytes))"),
+        ("slice", "str", "Packet.Slice(count=4,data=s.bytes)"),
+        ("view", "str", "Packet.Slice(data=s.bytes[..],count=5)"),
+        ("array", "byte[2]", "Packet.Frame(label=s.bytes,count=6,tag=0)"),
+    ):
+        result = f"Packet<{ty}>"
+        local = source + f"build() {result}:\n s=Source{{}}\n {expr}\n"
+        yield "local_" + name, local, [("E122", 3, 1)] if ty == "str" else []
+        yield "caller_" + name, source + f"build(s const *Source) {result}: {expr}\n", []
+        write = source + f"""build(s *Source):
+ p {result} = {expr}
+ s.bytes=[3 as byte,4 as byte]
+ _=p
+"""
+        yield "write_" + name, write, [("E130", 6, 4)] if ty == "str" else []
+
+    wrap = source + "wrap(s const *Source) Packet<str>: Packet.Frame(label=s.bytes,count=7,tag=0)\n"
+    yield "wrap_local", wrap + "build() Packet<str>:\n s=Source{}\n wrap(&s)\n", [("E122", 4, 1)]
+    yield "wrap_caller", wrap + "build(s const *Source) Packet<str>: wrap(s)\n", []
+
+    # Packing a view does not extend or end the statement that owns it.
+    temp = """import std/str
+enum V: S(str)
+size(v V) uint: match v { V.S(s): s.len }
+run() uint uses alloc:
+"""
+    value = 'V.S(str.buf_from("ok"))'
+    yield "consume", temp + f" size({value})\n", []
+    yield "retain", temp + f" v={value}\n size(v)\n", [("E122", 5, 4)]
+    yield "select", temp + f" match {value} {{ V.S(s): s.len }}\n", []
+
+    owner = packet + "struct Owner: n uint\nOwner.close(): _=n\n"
+    for name, expr in (
+        ("position", "Packet.Frame(0,x,1)"),
+        ("named", "Packet.Frame(label=x,count=2,tag=0)"),
+        ("explicit", "(Packet<Owner>.Frame(count=3,tag=0,label=x))"),
+    ):
+        start = owner + f"build(x Owner) Packet<Owner>:\n p={expr}\n"
+        yield "take_" + name, start + " p\n", []
+        yield "read_" + name, start + " _=x.n\n p\n", [("E123", 6, 4)]
+        yield "reset_" + name, start + " x=Owner{}\n _=x.n\n p\n", []
+
 
 def main():
     tools, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))

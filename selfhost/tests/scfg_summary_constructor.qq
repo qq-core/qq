@@ -1,0 +1,68 @@
+import ast
+import chk
+import lex
+import prs
+import scfg_ir.*
+import scfg_lower
+import scfg_sum
+
+test "constructor arguments keep source order and use their declared payload slots":
+ src=r"struct Source: bytes byte[2]
+struct Owner: n uint
+Owner.close(): _=n
+enum Packet<T>: Empty, Frame(tag uint,label T,count uint), Slice(data const []byte,count uint)
+plain(label str,count uint) Packet<str>: Packet.Frame(0,label,count)
+position(p const *Source) Packet<str>: Packet.Frame(0,p.bytes,3)
+named(p const *Source) Packet<str>: Packet.Frame(label=p.bytes,count=4,tag=0)
+explicit(p const *Source) Packet<str>: (Packet<str>.Frame(count=5,tag=0,label=p.bytes))
+sliced(p const *Source) Packet<str>: Packet.Slice(count=6,data=p.bytes)
+view(p const *Source) Packet<str>: Packet.Slice(count=6,data=p.bytes[..])
+function(p const *Source) Packet<str>: plain(count=7,label=p.bytes)
+copied(p const *Source) Packet<byte[2]>: Packet.Frame(label=p.bytes,count=8,tag=0)
+owned(x Owner) Packet<Owner>: Packet.Frame(count=9,tag=0,label=x)
+temporary() Packet<Owner>:
+ _=Owner{1}.n
+ Packet.Frame(0,Owner{2},10)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="packets.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"packets",0,tokens)
+ use sm=chk.check_ex(&ctx,false,false,false,0,true)
+ assert(ctx.errs==0)
+ use sum=scfg_sum.build_summaries(&sm)
+ assert(sum.converged)
+ seen=0
+ n=sm.fns.len
+ for fid..n:
+  f=sm.fns[fid]
+  moving=f.name=="owned"
+  copy=f.name=="copied"
+  temp=f.name=="temporary"
+  if f.name in "position","named","explicit","sliced","view","function":
+   assert(sum.fns[fid].ret_b==2)
+  elif copy: assert(sum.fns[fid].ret_b==0)
+  elif !moving&&!temp: continue
+  if f.name in "view","function" {seen++;continue}
+  actual=if f.name in "named","copied": 0 elif f.name=="explicit"||moving: 2 else: 1
+  formal=if f.name=="sliced": 0 else: 1
+  use cfg=scfg_lower.lower_fn(&sm,fid)
+  assert(!cfg.failed)
+  drops=0
+  for call in cfg.ops:
+   if call.kind==SC_DROP&&call.subkind==2:
+    assert(temp&&call.aux<ctx.exprs.len&&ctx.exprs[call.aux].kind==ast.EK_STRUCT)
+    drops++
+   if call.kind!=SC_CALL: continue
+   assert(actual<call.target)
+   value=cfg.values[call.aux+actual]
+   converted=0
+   for op in cfg.ops:
+    if op.dst!=value||!(op.kind in SC_MOVE,SC_BORROW): continue
+    assert(op.aux==formal)
+    assert(op.kind==(if moving: SC_MOVE else: SC_BORROW))
+    converted++
+   assert(converted==(if copy||temp: 0 else: 1))
+   seen++
+  if temp: assert(drops==1)
+ assert(seen==9)
