@@ -52,18 +52,21 @@ pkg parse_header_expr(p *Parser) uint:
  ex
 
 parse_cond(p *Parser) CondBind uses alloc mem io:
- if p.type_tail==0&&p.pos+2 < p.toks.len&&p.toks.ptr[p.pos].kind==TK_IDENT&&p.toks.ptr[p.pos+1].kind==TK_COMMA:
-  j=p.pos; tuple=false
-  while j<p.toks.len && p.toks.ptr[j].kind==TK_IDENT:
-   j++
-   if j<p.toks.len && p.toks.ptr[j].kind==TK_COMMA:
-    tuple=true
-    j++
-   else: break
-  if tuple && j<p.toks.len && p.toks.ptr[j].kind in TK_EQ,TK_COLONEQ:
-   comma=p.toks.ptr[p.pos+1]
-   err_code(p.ctx,"E010",p.file,comma.line,comma.col,"condition bindings accept one name. Use `if pair = value: a, b = pair` to unpack the result in the body")
-   p.pos=j+1
+ first=if p.at(TK_LPAREN): 1 else: 0
+ if p.peek_kind(first)==TK_IDENT&&p.peek_kind(first+1)==TK_COMMA:
+  i=first+2
+  while p.peek_kind(i)==TK_IDENT:
+   i++
+   if p.peek_kind(i)!=TK_COMMA: break
+   i++
+  if (first==0||p.peek_kind(i)==TK_RPAREN)&&(p.peek_kind(i+first) in TK_EQ,TK_COLONEQ):
+   comma=p.peek(first+1)
+   prev=if p.pos>0: p.toks[p.pos - 1].kind else: TK_IF
+   kw=if prev==TK_WHILE: "while" elif prev==TK_ELIF: "elif" else: "if"
+   msg=pool.join3(&p.ctx.sp,"condition bindings accept one name. Use `",kw,
+    " pair = value: a, b = pair` for an optional pair or `a, b = value` for a plain pair")
+   err_code(p.ctx,"E010",p.file,comma.line,comma.col,msg)
+   p.pos+=i+first+1
    _=parse_header_expr(p)
    z=mk_e(EK_BOOL,p.file,comma.line,comma.col); z.flag=true
    return CondBind{bind="" cond=add_e(p.ctx,z)}

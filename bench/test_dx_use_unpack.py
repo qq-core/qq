@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check recovery and cleanup for tuple destructuring after use."""
+"""Check recovery and cleanup for tuple destructuring in conditions and after use."""
 import argparse
 import json
 import os
@@ -43,6 +43,30 @@ def run(cli, args, file, env):
                           capture_output=True, text=True, timeout=20)
 
 
+def condition_bindings(tools, root, env):
+    path = root / "condition.qq"
+    for keyword, lhs in (("while", "a, b :="), ("if", "(a, b) ="), ("elif", "(a, b) :=")):
+        head = "main() uint:\n item ?(uint,uint) = (17,25)\n"
+        if keyword == "elif":
+            head += " if false: return 0\n"
+        header = f" {keyword} {lhs} item:"
+        path.write_text(head + header + "\n  return a+b\n 0\n", encoding="utf-8")
+        msg = (f"condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` "
+               "for an optional pair or `a, b = value` for a plain pair")
+        row = {"level": "error", "code": "E010", "file": path.name, "line": head.count("\n") + 1,
+               "col": header.index(",") + 1, "msg": msg}
+        for cli in tools:
+            result = run(cli, ["check", "--json", "--fix", "--dry-run"], path, env)
+            if result.returncode != 1 or json.loads(result.stdout) != {"ok": False, "errors": [row]}:
+                raise AssertionError((cli, header, result))
+        body = f" {keyword} pair = item:\n  a, b = pair\n  if (a,b).0==17: return a+b\n  return 1\n 0\n"
+        path.write_text(head + body, encoding="utf-8")
+        for cli in tools:
+            result = run(cli, ["run", "-t", "interp"], path, env)
+            if result.returncode != 42 or result.stderr:
+                raise AssertionError((cli, body, result))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -51,6 +75,7 @@ def main():
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     pair = (args.qqc.resolve(), args.qq.resolve())
     with tempfile.TemporaryDirectory(prefix="qq-use-unpack-") as tmp:
+        condition_bindings(pair, Path(tmp), env)
         for name, source in BAD.items():
             path = Path(tmp) / f"{name}.qq"
             path.write_text(source, encoding="utf-8")

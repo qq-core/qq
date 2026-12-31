@@ -16,30 +16,28 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_cond_maybe_bind(&mut self) -> (Option<String>, ExprId) {
-        if self.at_ident() && self.peek(1).kind == TokKind::Comma {
-            let mut i = 0;
-            let mut tuple = false;
-            loop {
-                if !matches!(self.peek(i).kind, TokKind::Ident(_)) {
-                    break;
-                }
+        let first = usize::from(self.at(&TokKind::LParen));
+        if matches!(self.peek(first).kind, TokKind::Ident(_)) && self.peek(first + 1).kind == TokKind::Comma {
+            let mut i = first + 2;
+            while matches!(self.peek(i).kind, TokKind::Ident(_)) {
                 i += 1;
-                if self.peek(i).kind != TokKind::Comma {
-                    break;
-                }
-                tuple = true;
+                if self.peek(i).kind != TokKind::Comma { break; }
                 i += 1;
             }
-            if tuple && matches!(self.peek(i).kind, TokKind::Eq | TokKind::ColonEq) {
-                let span = self.peek(1).span;
-                self.diags.error(
-                    "E010",
-                    span,
-                    "condition bindings accept one name. Use `if pair = value: a, b = pair` to unpack the result in the body",
-                );
-                for _ in 0..=i {
-                    self.bump();
-                }
+            if (first == 0 || self.peek(i).kind == TokKind::RParen)
+                && matches!(self.peek(i + first).kind, TokKind::Eq | TokKind::ColonEq)
+            {
+                let span = self.peek(first + 1).span;
+                let keyword = match self.previous_source_token().map(|t| &t.kind) {
+                    Some(TokKind::While) => "while",
+                    Some(TokKind::Elif) => "elif",
+                    _ => "if",
+                };
+                self.diags.error("E010", span, format!(
+                    "condition bindings accept one name. Use `{keyword} pair = value: a, b = pair` for an optional pair \
+                     or `a, b = value` for a plain pair"
+                ));
+                for _ in 0..=i + first { self.bump(); }
                 let _ = self.parse_expr();
                 return (None, self.expr(Expr::Bool(true), span));
             }
