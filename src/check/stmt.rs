@@ -54,6 +54,7 @@ impl Checker<'_> {
                 self.flush_pending_mono(arena);
                 if self.flush_iter_desugars(arena).is_empty() { break; }
                 self.diags.items.truncate(mark);
+                while ctx.try_edits.last().is_some_and(|e| e.2 >= mark) { ctx.try_edits.pop(); }
             }
         }
     }

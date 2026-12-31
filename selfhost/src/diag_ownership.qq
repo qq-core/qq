@@ -7,6 +7,9 @@ pkg struct Batch: first,warnings uint,quiet,active bool
 
 pkg begin(ctx *Ctx,cutover bool) Batch:
  if cutover||ctx.errs!=0||ctx.silent: return Batch{}
+ buffer(ctx)
+
+pkg buffer(ctx *Ctx) Batch:
  batch=Batch{first=ctx.diags.len warnings=ctx.warnings.len quiet=ctx.quiet active=true}
  ctx.quiet=true
  batch
@@ -126,7 +129,10 @@ _enrich(sm *Sema,first uint) uses alloc mem io:
 pkg finish(sm *Sema,batch Batch) uses alloc mem io:
  if !batch.active: return
  if sm.ctx.errs!=0: _enrich(sm,batch.first)
- sm.ctx.quiet=batch.quiet
+ flush(sm.ctx,batch)
+
+pkg flush(ctx *Ctx,batch Batch) uses alloc mem io:
+ ctx.quiet=batch.quiet
  if batch.quiet: return
- for i in batch.first..sm.ctx.diags.len: diag_columns.print_error(sm.ctx,i)
- for i in batch.warnings..sm.ctx.warnings.len: diag_columns.print_warning(sm.ctx,i)
+ for i in batch.first..ctx.diags.len: diag_columns.print_error(ctx,i)
+ for i in batch.warnings..ctx.warnings.len: diag_columns.print_warning(ctx,i)

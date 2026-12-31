@@ -1,0 +1,261 @@
+/// Trace proposed error propagation through resolved calls on the diagnostic path.
+import ast.*
+import drop_plan
+import mono
+import imports
+import tys.*
+import err_payload
+import chk: FnCtx
+import err_payload_diag
+import reach
+import closure
+
+pkg struct TryEdit: fid,id,site,start,count,row uint,allowed,sdk_hint bool
+
+pkg unhandled_call(fc *FnCtx,id uint,msg str,allowed bool) uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx;ex=ctx.exprs[id]
+ info=sm.einfo[id]
+ row=ctx.diags.len;hint=ctx.sdk_hint
+ if allowed: err_fix_at(ctx,"E112",ex.file,ex.line,ex.col,msg,FX_ADD_TRY,ex.end as uint,"")
+ else: err_code(ctx,"E112",ex.file,ex.line,ex.col,msg)
+ if ctx.silent||fc.in_fp||fc.in_probe||fc.fn_id==NO: return
+ // The same source edit may already have a row from a different specialization.
+ if ctx.diags.len==row: row=NO
+ fc.try_edits.push(TryEdit{fc.fn_id,id,(ex.file<<32)|(ex.end as uint),info.err_s,info.err_n,row,allowed,ctx.sdk_hint!=hint})
+
+pkg finish(fc *FnCtx) uses alloc mem:
+ if fc.try_edits.len==0: return
+ use blocked=map.u64_new()
+ _check(fc.sm,fc.try_edits[..],&blocked)
+ _pending_closes(fc.sm,fc.parsed_exprs,fc.try_edits[..],&blocked)
+ for i..fc.try_edits.len:
+  e=fc.try_edits[i]
+  if !e.allowed||e.row==NO: continue
+  reason=blocked.get(e.site) else continue
+  err_payload_diag.revise_try_edit(fc.sm,e,reason)
+ fc.try_edits.clear()
+
+struct _Edge: caller,next,filter uint
+struct _Arrival: key,site,slot uint
+
+// A propagating catch passes only its residual set.
+_handled(ctx const *Ctx,id uint,tag str) bool:
+ for _..ctx.exprs.len:
+  if id>=ctx.exprs.len: break
+  ex=ctx.exprs[id]
+  if ex.kind!=EK_CATCH: break
+  if ex.b>ctx.carms.len||ex.c>ctx.carms.len-ex.b: return true
+  for i..ex.c: if ctx.catch_has(ctx.carms[ex.b+i],tag): return true
+  id=ex.a
+ false
+
+_edge(sm const *Sema,heads *Vec<uint>,edges *Vec<_Edge>,caller,id uint) uses alloc:
+ ctx const *Ctx=sm.ctx;filter=id
+ for _..ctx.exprs.len:
+  if id>=ctx.exprs.len||ctx.exprs[id].kind!=EK_CATCH: break
+  id=ctx.exprs[id].a
+ if id>=ctx.exprs.len: return
+ ex=ctx.exprs[id]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return
+ cal=sm.einfo[ex.a]
+ target=if cal.rk in RK_FN,RK_METHOD,RK_FNVAL,RK_CLOSURE: cal.r1 elif cal.ty<sm.tys.len: closure.known_callee(sm,ex.a,ex.ival) else: NO
+ if target>=heads.len||sm.fns[target].has_err_exp: return
+ if filter==id: filter=NO
+ edges.push(_Edge{caller,(*heads)[target],filter})
+ (*heads)[target]=edges.len-1
+
+// A formerly infallible operand of '?' can gain errors after the edit.
+_collect(sm *Sema,heads *Vec<uint>,edges *Vec<_Edge>) uses alloc mem:
+ use ids=vec.new<uint>()
+ use work=vec.new<uint>()
+ use empty=reach.Reach{}
+ for fid..heads.len:
+  ids.clear()
+  walk=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
+   wl=&work expr_ids=&ids current=fid+1}
+  reach.walk_fn(&walk,fid)
+  for id in ids:
+   ex=sm.ctx.exprs[id]
+   if ex.kind==EK_TRY: _edge(sm,heads,edges,fid,ex.a)
+   elif ex.kind==EK_CATCH&&ex.flag: _edge(sm,heads,edges,fid,id)
+
+// Check a new member against fixed declarations and the caller's settled
+// errors. If the same member is already present it adds nothing upstream.
+_known(sm const *Sema,fid,slot uint,site uint,blocked *map.U64Map) bool uses alloc:
+ f=&sm.fns[fid]
+ start=if f.has_err_exp: f.exp_e_s else: f.err_s
+ count=if f.has_err_exp: f.exp_e_n else: f.err_n
+ other=err_payload.find_slot(sm,start,count,sm.strs[slot])
+ if err_payload.can_propagate(sm,fid,slot,1): return other!=NO||f.has_err_exp
+ if other!=NO&&err_payload.ty(sm,other)!=err_payload.ty(sm,slot)&&err_payload.ty(sm,other)!=T_ERR:
+  blocked.set(site,(slot<<32)|other)
+ elif !blocked.has(site): blocked.set(site,NO)
+ true
+
+// One visit per function per proposed member, even for cycles and diamonds.
+_trace(sm const *Sema,seeds const []_Arrival,heads const []uint,edges const []_Edge,
+ arrivals *Vec<_Arrival>,blocked *map.U64Map) uses alloc mem:
+ use seen=vec.zeros<uint>(heads.len)
+ use work=vec.new<uint>()
+ for i,a in seeds:
+  origin=a.key>>32
+  if sm.fns[origin].has_err_exp||blocked.has(a.site): continue
+  slot=a.slot;tag=sm.strs[slot]
+  pass=i+1
+  work.push(origin)
+  seen[origin]=pass
+  while fid=work.pop():
+   if _known(sm,fid,slot,a.site,blocked):
+    if blocked.has(a.site) {work.clear();break}
+    continue
+   arrivals.push(_Arrival{(fid<<32)|(a.key&0xffffffff),a.site,slot})
+   edge=heads[fid]
+   while edge!=NO:
+    link=edges[edge];edge=link.next
+    if seen[link.caller]==pass: continue
+    if link.filter!=NO&&_handled(sm.ctx,link.filter,tag): continue
+    seen[link.caller]=pass
+    work.push(link.caller)
+ _conflicts(sm,arrivals[..],blocked)
+
+// Keep two distinct members per function and tag. Even duplicate source
+// locations count, since different specializations can report the same call.
+_conflicts(sm const *Sema,arrivals const []_Arrival,blocked *map.U64Map) uses alloc mem:
+ use pairs=map.u64_new()
+ for a in arrivals:
+  if blocked.has(a.site): continue
+  pair=pairs.get(a.key) ??a.slot
+  if pair>>32==0&&err_payload.ty(sm,pair)!=err_payload.ty(sm,a.slot): pair=((a.slot+1)<<32)|pair
+  pairs.set(a.key,pair)
+ for a in arrivals:
+  if blocked.has(a.site): continue
+  pair=pairs.get(a.key) else continue
+  if pair>>32==0: continue
+  other=pair&0xffffffff
+  if err_payload.ty(sm,other)==err_payload.ty(sm,a.slot): other=(pair>>32)-1
+  blocked.set(a.site,(a.slot<<32)|other)
+
+_check(sm *Sema,edits const []TryEdit,blocked *map.U64Map) uses alloc mem:
+ // Reject inconsistent specializations first, then direct conflicts. Only
+ // remaining candidates can contribute new error tags to other functions.
+ for e in edits: if !e.allowed: blocked.set(e.site,0)
+ use seeds=vec.new<_Arrival>()
+ use tags=map.str_new()
+ for e in edits:
+  if e.fid>=sm.fns.len||blocked.has(e.site): continue
+  for j..e.count:
+   slot=e.start+j
+   if slot>=sm.strs.len||err_payload.ty(sm,slot)==T_ERR: continue
+   tag=sm.strs[slot]
+   name=tags.get(tag) ??slot
+   if name==slot: tags.set(tag,name)
+   seeds.push(_Arrival{(e.fid<<32)|name,e.site,slot})
+ _conflicts(sm,seeds[..],blocked)
+ needed=false
+ for e in edits:
+  if e.fid<sm.fns.len&&!sm.fns[e.fid].has_err_exp&&e.count>0&&!blocked.has(e.site) {needed=true;break}
+ if !needed: return
+ use heads=vec.filled<uint>(sm.fns.len,NO)
+ use edges=vec.new<_Edge>()
+ _collect(sm,&heads,&edges)
+ // First reject edits that fail on existing paths. Freeze the remaining
+ // proposed links before tracing error tags across them.
+ use arrivals=vec.new<_Arrival>()
+ n=edges.len
+ if n>0: _trace(sm,seeds[..],heads[..],edges[..],&arrivals,blocked)
+ for e in edits:
+  if e.fid<heads.len&&!blocked.has(e.site): _edge(sm,&heads,&edges,e.fid,e.id)
+ if edges.len>n:
+  arrivals.clear()
+  _trace(sm,seeds[..],heads[..],edges[..],&arrivals,blocked)
+
+// With frontend errors a generic close may have no checked body yet.
+// Follow calls in the template only to withhold an unverified edit.
+PENDING=NO-1
+_pending_closes(sm *Sema,parsed uint,edits const []TryEdit,blocked *map.U64Map) uses alloc mem:
+ if !sm.drops.cutover||sm.gmethods.len==0: return
+ needed=false
+ for e in edits: if sm.fns[e.fid].is_mono&&!blocked.has(e.site) {needed=true;break}
+ if !needed: return
+ use work=vec.new<GenTmpl>()
+ for i..sm.tys.len:
+  t=sm.tys[i]
+  if !(t.kind in K_STRUCT,K_ENUM): continue
+  rid=if t.kind==K_STRUCT: t.a else: RECV_ENUM|t.a
+  if !sm.recv_is_mono(rid): continue
+  status,_=drop_plan.declared_recv(sm,rid)
+  if status==drop_plan.CL_NEEDED: work.push(sm.gmethods[mono.method_template(sm,rid,"close")])
+ if work.len==0: return
+ _unseen(sm,parsed,&work,edits,blocked)
+
+// A template can name a free function, a method on self, or an as yet
+// untyped receiver. Only the last case needs to keep all matching methods.
+_matches(sm const *Sema,mi uint,recv str,call Expr,owner uint,other str) bool uses alloc mem:
+ if call.kind==EK_FIELD:
+  if call.a>=sm.ctx.exprs.len||sm.ctx.exprs[call.a].kind!=EK_IDENT: return other.len>0
+  q=sm.ctx.exprs[call.a].s
+  if q=="self": return mi==owner&&other==recv
+  target=sm.lookup_member_mod(mi,q,call.s)
+  if target==NO: return other.len>0
+  return target==owner&&other.len==0
+ if other.len>0: return mi==owner&&other==recv
+ if imports.has_sym(sm,mi,call.s,imports.PK_CALLABLE): return mi==owner
+ imports.imported(sm,mi,call.s,imports.PK_CALLABLE,false)==owner
+
+// Parsed expressions follow declaration order. Ignore checked copies, which
+// can have the same source positions in a different order.
+struct _Cursor: decl,end uint
+struct _Ref: callee,next uint
+_index(ctx const *Ctx,parsed uint,heads *Vec<uint>,calls *Vec<_Ref>) uses alloc mem:
+ use files=vec.filled<_Cursor>(ctx.files.len,_Cursor{0,0})
+ for m in ctx.mods: if m.file<files.len: files[m.file]=_Cursor{m.decl_s,m.decl_s+m.decl_n}
+ if ctx.parsed_exprs!=0: parsed=ctx.parsed_exprs
+ for ex in ctx.exprs[..parsed]:
+  if !(ex.kind in EK_CALL,EK_GENERIC_REF)||ex.a>=parsed||ex.file>=files.len: continue
+  if !(ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD): continue
+  r=&files[ex.file]
+  if r.decl>=r.end: continue
+  while r.decl+1<r.end:
+   d=&ctx.decls[r.decl+1]
+   if d.line>ex.line||d.line==ex.line&&d.col>ex.col: break
+   r.decl++
+  decl=ctx.decls[r.decl]
+  if decl.kind!=DK_FN: continue
+  fi=decl.a
+  if ctx.fndecls[fi].tp_n==0&&ctx.fndecls[fi].recv.len==0: continue
+  calls.push(_Ref{ex.a,(*heads)[fi]})
+  (*heads)[fi]=calls.len-1
+
+_unseen(sm const *Sema,parsed uint,work *Vec<GenTmpl>,edits const []TryEdit,blocked *map.U64Map) uses alloc mem:
+ ctx const *Ctx=sm.ctx
+ use seen=vec.zeros<bool>(ctx.fndecls.len)
+ use heads=vec.filled<uint>(seen.len,NO)
+ use calls=vec.new<_Ref>()
+ _index(ctx,parsed,&heads,&calls)
+ use names=map.str_new()
+ use links=vec.new<uint>()
+ use decls=vec.new<GenTmpl>()
+ for t in sm.gfns: decls.push(t)
+ for t in sm.gmethods: decls.push(t)
+ for i,t in decls:
+  name=ctx.fndecls[ctx.decls[t.decl_idx].a].name
+  links.push(names.get(name) ??NO)
+  names.set(name,i)
+ while t=work.pop():
+  di=ctx.decls[t.decl_idx].a
+  if seen[di]: continue
+  seen[di]=true
+  edge=heads[di]
+  while edge!=NO:
+   call=ctx.exprs[calls[edge].callee]
+   edge=calls[edge].next
+   index=names.get(call.s) else continue
+   while index!=NO:
+    target=decls[index]
+    fd=ctx.decls[target.decl_idx].a
+    if !seen[fd]&&_matches(sm,t.module,ctx.fndecls[di].recv,call,target.module,ctx.fndecls[fd].recv):
+     work.push(target)
+    index=links[index]
+ for e in edits:
+  f=sm.fns[e.fid]
+  if f.is_mono&&f.decl!=0&&seen[(f.decl as uint)-1]&&!blocked.has(e.site): blocked.set(e.site,PENDING)

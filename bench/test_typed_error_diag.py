@@ -268,6 +268,80 @@ def check_nominal_tag_order(exe, path, settings, flags):
             raise AssertionError((exe, name, result))
 
 
+PAIR = "a() uint!bad(byte): fail bad(byte(1))\nb() uint!bad(uint): fail bad(2)\n"
+REPEATED = PAIR + "f() uint:\n x = a()\n x + b() + a()\n"
+GENERIC = ("a<T>(v T) uint!bad(T): fail bad(v)\nb() uint!bad(uint): fail bad(2)\n"
+           "f<T>(v T) uint:\n x = a(v)\n x + b()\n")
+LATE = GENERIC + ("struct Box<T>: value T\nBox<T>.close(): _=f(self.value)\n"
+                  "g() uint:\n box=Box<byte>{byte(1)}\n f(uint(1))\n")
+COMPETING = (
+    (REPEATED, "bad(byte)", 3),
+    (PAIR.replace("bad(byte): fail bad(byte(1))", "bad: fail bad") + "f() uint:\n x = b()\n x + a()\n", "bad", 2),
+    (GENERIC + "g() uint: f(uint(1)) + f(byte(1))\n", "bad(byte)", 2),
+    (LATE, "bad(byte)", 2),
+    (PAIR + "struct Reader: n uint\nReader.read() uint: a()\ng(r Reader) uint: r.read()? + b()\n", "bad(byte)", 2),
+)
+COMPATIBLE = (
+    "f() uint: a()@ + a()@\ng() uint: b()@\n",
+    "f() uint: a()@\ng() uint!bad(byte): f()?\n",
+    "c() uint!other: fail other\nf() uint: a()@ + c()?\ng() uint: (f() catch {bad: 0}?) + b()@\n",
+)
+
+
+def check_competing_edits(exe, path, settings, flags):
+    for source, first, sites in COMPETING:
+        path.write_text(source, encoding="utf-8")
+        for mode in (("--dry-run",), (), ("--atomic",)):
+            result = check(exe, path, settings, *flags, "--fix", *mode)
+            data = json.loads(result.stdout)
+            errors = data["errors"]
+            pending = "--safety-cfg-cutover" in flags and source == LATE
+
+            def explains(e):
+                msg = e["msg"]
+                if pending:
+                    return "A generic 'close' may call another specialization" in msg and "conflicts" not in msg
+                return ("Use 'catch' on at least one call" in msg
+                        and f"'{first}'" in msg and "'bad(uint)'" in msg)
+
+            if (result.returncode != 1 or result.stderr or data.get("edits") or data.get("fixed")
+                    or path.read_text(encoding="utf-8") != source
+                    or {e["line"] for e in errors} != {4, 5}
+                    or len({(e["line"], e["col"]) for e in errors}) != sites
+                    or any(e["code"] != "E112" or "fix" in e or not explains(e)
+                           for e in errors)):
+                raise AssertionError(("competing edits", exe, source, result))
+    source = REPEATED + 'later() uint: "x"\n'
+    path.write_text(source, encoding="utf-8")
+    result = subprocess.run([exe, "check", *flags, str(path)], cwd=path.parent, env=settings,
+                            capture_output=True, text=True, timeout=20)
+    human = result.stdout + result.stderr
+    errors = [line.split("error[")[1][:4] for line in human.splitlines() if "error[" in line]
+    if result.returncode != 1 or errors != ["E112", "E112", "E112", "E116"] or TIP in human:
+        raise AssertionError(("competing edit order", exe, result))
+    # A closed downstream caller must not acquire a new public error.
+    source = PAIR + "f() uint: a()\ng() uint!other: f()?\n"
+    path.write_text(source, encoding="utf-8")
+    code, line, msg, fix = run(exe, path, settings, *flags, "--fix")
+    if (code, line, fix) != ("E112", 3, None) or "A caller cannot propagate this error" not in msg or path.read_text(encoding="utf-8") != source:
+        raise AssertionError(("closed caller", exe, msg, fix))
+    # A rejected edit on f() cannot carry the proposed error from a() to h().
+    for first in (True, False):
+        f = "f() uint: a() + c()?\n"
+        g = "g() uint: f()\n"
+        source = PAIR + "c() uint!other: fail other\n" + (f + g if first else g + f) + "h() uint!stop: g()?\n"
+        path.write_text(source, encoding="utf-8")
+        result = check(exe, path, settings, *flags, "--fix")
+        expected = source.replace("a() +", "a()? +")
+        if result.returncode != 1 or result.stderr or path.read_text(encoding="utf-8") != expected:
+            raise AssertionError(("rejected forwarding", exe, result))
+    for body in COMPATIBLE:
+        path.write_text(PAIR + body.replace("@", ""), encoding="utf-8")
+        result = check(exe, path, settings, *flags, "--fix")
+        if result.returncode or result.stderr or path.read_text(encoding="utf-8") != PAIR + body.replace("@", "?"):
+            raise AssertionError(("compatible edits", exe, result))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -311,9 +385,10 @@ def main() -> None:
                 check_declared_caller(exe, path, settings, flags)
                 check_nominal_payload(exe, root / "nominal.qq", settings, flags)
                 check_nominal_tag_order(exe, root / "nominal.qq", settings, flags)
+                check_competing_edits(exe, root / "competing.qq", settings, flags)
             check_propagation_repairs(compilers, root / "propagation.qq", settings, flags)
     count = sum(map(len, (CASES, DECLARED_CALLERS, CALLBACK_REPAIRS, INFERRED_REPAIRS,
-                          NOMINAL_REPAIRS, NOMINAL_TAG_ORDER)))
+                          NOMINAL_REPAIRS, NOMINAL_TAG_ORDER, COMPETING, COMPATIBLE))) + 3
     print(f"PASS {count} E112 cases in both compilers")
 
 

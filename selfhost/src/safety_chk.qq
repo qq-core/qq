@@ -463,13 +463,10 @@ emit_e112(fc *chk.FnCtx, id uint, caught bool) uses alloc mem io:
   tail=if reason.len!=0: "'" else: "': propagate with '?' or handle with 'catch'"
   msg=pool.join3(&sm.ctx.sp,"unhandled error(s) '",tags.as_str(),tail)
  elif reason.len!=0: msg="unhandled error"
- if reason.len!=0:
-  msg=pool.join3(&sm.ctx.sp,msg,". Use 'catch' here. ",reason)
-  err_code(sm.ctx,"E112",ex.file,ex.line,ex.col,msg)
-  return
- end=ex.end as uint
- fk=if ex.kind==EK_CALL&&end!=0: FX_ADD_TRY else: FX_NONE
- err_fix_at(sm.ctx,"E112",ex.file,ex.line,ex.col,msg,fk,end,"")
+ if reason.len!=0: msg=pool.join3(&sm.ctx.sp,msg,". Use 'catch' here. ",reason)
+ if ex.kind==EK_CALL&&ex.end!=0:
+  try_edits.unhandled_call(fc,id,msg,reason.len==0)
+ else: err_code(sm.ctx,"E112",ex.file,ex.line,ex.col,msg)
 
 _is_num_cast(t Ty) bool: t.kind == K_INT || t.kind == K_FLOAT || t.kind == K_BOOL
 _is_plain_enum(sm *Sema, t Ty) bool: t.kind == K_ENUM && !sm.enums[t.a].is_tagged

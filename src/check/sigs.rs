@@ -399,7 +399,7 @@ pub(super) fn emit_insert(sm: &SourceMap, diags: &mut DiagBag, code: &'static st
     } else { diags.error(code, span, msg); }
 }
 
-fn error_label(types: &TypeArena, set: &ErrSet) -> String {
+pub(super) fn error_label(types: &TypeArena, set: &ErrSet) -> String {
     set.iter().map(|tag| set.payload(tag).map_or_else(|| tag.clone(), |ty| format!("{tag}({})", types.display(ty)))).collect::<Vec<_>>().join("|")
 }
 
@@ -466,7 +466,7 @@ impl Checker<'_> {
         self.propagation_reason(actual, known, closed, reason)
     }
 
-    pub(super) fn emit_e112(&mut self, expr: &Expr, span: Span, id: ExprId, ctx: &fx::FnCtx, caught: bool) {
+    pub(super) fn emit_e112(&mut self, expr: &Expr, span: Span, id: ExprId, ctx: &mut fx::FnCtx, caught: bool) {
         let Some(errs) = self.expr_err.get(&id) else { return };
         let reason = if caught { "Adding '?' would bypass the outer handler".into() }
             else if ctx.in_defer { "A 'defer' block cannot propagate errors".into() }
@@ -479,6 +479,9 @@ impl Checker<'_> {
                 format!("unhandled error(s) '{tags}': propagate with '?' or handle with 'catch'")
             } else { format!("unhandled error(s) '{tags}'") }
         };
+        if !ctx.in_probe && matches!(expr, Expr::Call { .. }) && let Some(fid) = ctx.fn_id {
+            ctx.try_edits.push((fid, id, self.diags.items.len()));
+        }
         if !reason.is_empty() {
             self.diags.error("E112", span, format!("{msg}. Use 'catch' here. {reason}"));
         } else if matches!(expr, Expr::Call { .. }) && let Some(fix) = self.sm.files.get(span.file.0 as usize).and_then(|f| f.try_fix(span)) {

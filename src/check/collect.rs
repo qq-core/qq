@@ -196,13 +196,17 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         c.vtable_map.clear();
         c.stmt_var_ty.reserve(arena.stmts.len() / 2);
         c.check_bodies_report(&mut arena, &mut ctx);
-        if c.check_retired_owned_shapes(&arena) {
+        let valid = c.check_retired_owned_shapes(&arena);
+        if valid {
             if c.types.structs.len() + c.types.enums.len() > ntypes { c.check_type_cycles(); }
             if c.reported_cycles.is_empty() && opts.safety_cfg_cutover {
                 c.materialize_owned(&mut arena);
                 c.validate_cutover(&mut arena, &modules, &mut ctx);
             } else if c.reported_cycles.is_empty() { c.complete_drops(&mut arena, &mut ctx); }
             if c.reported_cycles.is_empty() { c.validate_map_entries(); }
+        }
+        c.finish_try_edits(&mut ctx, &arena, opts.safety_cfg_cutover);
+        if valid {
             c.report_effects(&arena, &mut ctx);
             c.check_erased_effects(&arena);
             c.finish_callbacks(&mut arena);

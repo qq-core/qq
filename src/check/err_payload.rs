@@ -3,6 +3,8 @@ use super::{collect::Checker, fx::*, sigs::emit_insert, *};
 use super::{safety_state::{SCtx, State}, safety_sum::SafetySummaries};
 use crate::ast::visit::Visit;
 
+mod try_edits;
+
 struct Initializer<'a> {
     arena: &'a Arena,
     locals: Vec<&'a str>,
@@ -31,16 +33,20 @@ impl Checker<'_> {
         (a != b).then_some((a, b))
     }
 
-    fn conflict(&mut self, tag: &str, prev: (Option<TyId>, Span), ty: Option<TyId>, span: Span) {
-        let (mut actual, mut previous) = (ty.map(|t| self.types.display(t)), prev.0.map(|t| self.types.display(t)));
-        if let (Some(a), Some(b)) = (ty, prev.0) && actual == previous
+    fn conflict_labels(&self, tag: &str, ty: Option<TyId>, prev: Option<TyId>) -> (String, String) {
+        let (mut actual, mut previous) = (ty.map(|t| self.types.display(t)), prev.map(|t| self.types.display(t)));
+        if let (Some(a), Some(b)) = (ty, prev) && actual == previous
             && let Some((a, b)) = self.qualified_payload_labels(a, b)
         { (actual, previous) = (Some(a), Some(b)); }
         let label = |name: Option<String>| name.map_or_else(|| tag.to_owned(), |name| format!("{tag}({name})"));
+        (label(actual), label(previous))
+    }
+
+    fn conflict(&mut self, tag: &str, prev: (Option<TyId>, Span), ty: Option<TyId>, span: Span) {
+        let (actual, previous) = self.conflict_labels(tag, ty, prev.0);
         let loc = self.sm.get(prev.1.file);
         let line = loc.line_number(prev.1.start);
-        self.diags.error("E116", span, format!("error '{}' conflicts with '{}' at {}:{line}. Use a different tag or remap the error in a handler",
-            label(actual), label(previous), loc.name));
+        self.diags.error("E116", span, format!("error '{actual}' conflicts with '{previous}' at {}:{line}. Use a different tag or remap the error in a handler", loc.name));
     }
 
     fn insert_member(&mut self, set: &mut ErrSet, tag: &str, ty: Option<TyId>, span: Span, report: bool) {

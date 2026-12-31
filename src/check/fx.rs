@@ -113,6 +113,7 @@ pub(super) struct FnCtx {
     pub type_effects: Effects,
     pub effect_global: Option<usize>,
     pub raised_errs: ErrSet,
+    pub try_edits: Vec<(FnId, ExprId, usize)>,
     pub ambiguous_fail: bool,
     pub inferred_ret: Option<TyId>,
     pub inferred_ret_ca: bool,

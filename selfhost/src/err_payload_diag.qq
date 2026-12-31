@@ -4,6 +4,27 @@ import tys.*
 import chk: FnCtx
 import err_payload
 import ty_text
+import try_edits
+
+pkg revise_try_edit(sm *Sema,e try_edits.TryEdit,reason uint) uses alloc mem:
+ msg=Buf{};msg.push("unhandled error")
+ if reason in 0,NO,try_edits.PENDING:
+  if e.count!=0:
+   msg.push("(s) '");err_payload.write_set(sm,e.start,e.count,&msg);msg.push_byte('\'')
+  if reason==NO: msg.push(". Use 'catch' here. A caller cannot propagate this error")
+  elif reason==try_edits.PENDING: msg.push(". Use 'catch' here. A generic 'close' may call another specialization")
+  else: msg.push(". Use 'catch' here. This call cannot propagate in every specialization")
+ else:
+  slot=reason>>32
+  actual,previous=_labels(sm,err_payload.ty(sm,slot),err_payload.ty(sm,reason&0xffffffff))
+  _write_conflict(&msg,sm.strs[slot],actual.as_str(),previous.as_str())
+  msg.push(". Use 'catch' on at least one call")
+ ctx=sm.ctx
+ text=ctx.sp.take(&msg)
+ if e.sdk_hint: text=sdk_fallback_msg(&ctx.sp,text)
+ d=&ctx.diags[e.row]
+ d.fix_kind=FX_NONE;d.fix_at=0;d.fix_arg=""
+ d.suggest_end=0;d.msg=text
 
 pkg write_member(sb *Buf,tag,label str):
  sb.push(tag)
@@ -23,17 +44,24 @@ pkg nominal_propagation_reason(sm *Sema,reason,tag str,actual,expected uint) str
  msg.push("' conflicts with '");write_member(&msg,tag,b.as_str());msg.push_byte('\'')
  sm.ctx.sp.take(&msg)
 
+_labels(sm *Sema,t,prev uint) (Buf,Buf) uses alloc mem:
+ actual=_display_member(sm,t)
+ previous=_display_member(sm,prev)
+ if t!=NO&&prev!=NO&&actual.as_str()==previous.as_str():
+  a=_display_member(sm,t,qualified=true)
+  b=_display_member(sm,prev,qualified=true)
+  if a.as_str()!=b.as_str() {actual=a;previous=b}
+ (actual,previous)
+
+_write_conflict(msg *Buf,tag,actual,previous str) uses alloc:
+ msg.push(" '");write_member(msg,tag,actual)
+ msg.push("' conflicts with '");write_member(msg,tag,previous);msg.push_byte('\'')
+
 pkg conflict(sm *Sema,prev err_payload.Raised,t uint,at SourceLoc):
  if prev.ty==t||prev.ty==T_ERR||t==T_ERR: return
- actual=_display_member(sm,t)
- previous=_display_member(sm,prev.ty)
- if t!=NO&&prev.ty!=NO&&actual.as_str()==previous.as_str():
-  a=_display_member(sm,t,qualified=true)
-  b=_display_member(sm,prev.ty,qualified=true)
-  if a.as_str()!=b.as_str() {actual=a;previous=b}
- msg=Buf{};msg.push("error '");write_member(&msg,prev.tag,actual.as_str())
- msg.push("' conflicts with '");write_member(&msg,prev.tag,previous.as_str())
- msg.push("' at ");msg.push(sm.ctx.files[prev.origin.file].path);msg.push_byte(':');msg.push_u64(prev.origin.line)
+ actual,previous=_labels(sm,t,prev.ty)
+ msg=Buf{};msg.push("error");_write_conflict(&msg,prev.tag,actual.as_str(),previous.as_str())
+ msg.push(" at ");msg.push(sm.ctx.files[prev.origin.file].path);msg.push_byte(':');msg.push_u64(prev.origin.line)
  msg.push(". Use a different tag or remap the error in a handler")
  err_code(sm.ctx,"E116",at.file,at.line,at.col,sm.ctx.sp.take(&msg))
 

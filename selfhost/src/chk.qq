@@ -33,6 +33,7 @@ struct FnCtx:
  next_lid, glob_lid, last_glob, inf_ret, empty_return, probe_fid, pending_recursive_call uint
  has_inf, has_callbacks, value_return, flow_failed, indirect_close, global_close bool; inf_ret_af byte
  raised Vec<str>; raised_types Vec<err_payload.Raised>; error_closes Vec<Vec<uint>>
+ try_edits Vec<try_edits.TryEdit>
  eff, decl_eff, type_eff, loop_d uint
  sole_write bool; catch_tag str
  report, in_fp, old_sil, need_rep, loop_break, in_defer, in_ens, in_trust, has_trust, has_arena_trust, called_extern, in_inf_ret_tail, discard_tail, in_probe, warn_leaks bool
@@ -115,6 +116,8 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   _=coll.step_mono_se(fc.sm, ms0, me0, true); ms0 = fc.sm.structs.len; me0 = fc.sm.enums.len
   settled=fc.sm.fns.len
   fc.close_checks.settled=settled
+  // Later specializations and callback checks can revise earlier diagnostics.
+  output=diag_ownership.buffer(fc.sm.ctx)
   for gi..fc.sm.globals.len:
    if fc.sm.globals[gi].val != NO:
     _=_check_global(&fc,gi,true,audit_init_slots)
@@ -124,7 +127,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   _check_externs(&fc, true)
   _recheck(&fc,&saw_diag,0,settled,any_mono)
   _=coll.step_mono_se(fc.sm,ms0,me0,true);fc.ms0=fc.sm.structs.len;fc.me0=fc.sm.enums.len
-  if !infer_new_suffix(&fc,settled): return
+  if !infer_new_suffix(&fc,settled) {try_edits.finish(&fc);diag_ownership.flush(fc.sm.ctx,output);return}
   fc.warn_leaks=warn_leaks
   valid = layout.valid(fc.sm, pending)
   hc = false
@@ -158,7 +161,9 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   if valid: global_effects.report_late(&fc,freestanding)
   eff_blame.resolve_glob_origins(&fc)
   erased.check_bounds(&fc)
+  try_edits.finish(&fc)
   callback_diag.finish(&fc)
+  diag_ownership.flush(fc.sm.ctx,output)
   for fi2..fc.sm.fns.len: report_miss_eff(&fc, fi2)
   eff_blame.report_iface_effects(&fc)
   pkg_policy.check_sema(fc.sm)
