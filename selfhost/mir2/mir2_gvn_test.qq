@@ -1,6 +1,8 @@
 import ir.*
 import types.*
 import signatures
+import mir2_gvn
+import mir2_flow
 import mir2_opt_test: check,run
 
 // Both paths carry a value computed in the entry block through the join.
@@ -280,3 +282,167 @@ test "an integer round trip shared with a call or arithmetic keeps the operands"
   check(&m,&table)
   assert(run(&m,[~0])==before)
   assert(m.code.len==4&&m.code[v].op==INT_CAST)
+
+_field(ty,op byte,mask,k uint,flip bool) Mir uses alloc:
+ m=Mir{result=ty}
+ b=m.start([ty,ty])
+ lit=m.add(Inst{op=LIT =ty x=mask})
+ amount=m.add(Inst{op=LIT ty=U64 x=k})
+ a=m.add(Inst{op=BIT_AND =ty x=lit y=0})
+ high=m.add(Inst{op=SHL =ty x=1 y=amount})
+ word=m.add(Inst{=op =ty x=if flip: high else: a y=if flip: a else: high})
+ value=m.add(Inst{op=BIT_AND =ty x=if flip: lit else: word y=if flip: word else: lit})
+ m.finish(b,Term{kind=RET =value})
+ m
+
+test "a packed field survives only a disjoint shift and an exact mask":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  full=(~(0 as uint))>>(64-width(ty))
+  for op in [BIT_OR,BIT_XOR,ADD,SUB]:
+   for k in [3,4,7,64,68,~0]:
+    for flip in [false,true]:
+     use before=_field(ty,op,15,k,flip)
+     use m=_field(ty,op,15,k,flip)
+     check(&m,&table)
+     fold=op!=SUB&&k&63>=4
+     assert((m.code.len==4)==fold)
+     for x in [0,7,full]:
+      for y in [1,full]:
+       assert(run(&m,[x,y])==run(&before,[x,y]))
+
+test "a sparse mask keeps every selected bit and excludes the other field":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for mask in [0x51,0x55,0x57]:
+  for high in [0xaa,0xba]:
+   use m=Mir{result=U64}
+   b=m.start([U64,U64])
+   low=m.add(Inst{op=LIT ty=U64 x=0x55})
+   a=m.add(Inst{op=BIT_AND ty=U64 y=low})
+   call=m.call(1,U64,[0],SourceLoc{line=1 col=1})
+   q=m.add(Inst{op=DIV ty=U64 x=call y=1 loc=SourceLoc{line=4 col=3}})
+   bits=m.add(Inst{op=LIT ty=U64 x=high})
+   other=m.add(Inst{op=BIT_AND ty=U64 x=q y=bits})
+   word=m.add(Inst{op=ADD ty=U64 x=a y=other})
+   take=m.add(Inst{op=LIT ty=U64 x=mask})
+   value=m.add(Inst{op=BIT_AND ty=U64 x=word y=take})
+   m.finish(b,Term{kind=RET =value})
+   good=run(&m,[0x75,1])
+   bad=run(&m,[0x75,0])
+   check(&m,&table)
+   kept=false
+   for v in m.code:
+    if v.op==ADD: kept=true
+   assert(kept==(mask!=0x55||high!=0xaa))
+   assert(m.calls.len==1&&bad.line==4)
+   assert(run(&m,[0x75,0])==bad&&run(&m,[0x75,1])==good)
+
+test "a join that receives only the packed word cannot use either arm's field":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ use m=Mir{result=U64}
+ e=m.start([U64,U64,BOOL])
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[0,1])
+ m.finish(e,Term{kind=BRANCH value=2 =yes =no})
+ for flip in [false,true]:
+  p=m.code.len
+  arm=m.start([U64,U64])
+  mask=m.add(Inst{op=LIT ty=U64 x=15})
+  k=m.add(Inst{op=LIT ty=U8 x=4})
+  a=m.add(Inst{op=BIT_AND ty=U64 x=p y=mask})
+  b=m.add(Inst{op=SHL ty=U64 x=p+1 y=k})
+  word=m.add(Inst{op=BIT_OR ty=U64 x=if flip: a else: b y=if flip: b else: a})
+  next=m.edge(3,[word])
+  m.finish(arm,Term{kind=JUMP yes=next})
+ q=m.code.len
+ join=m.start([U64])
+ lit=m.add(Inst{op=LIT ty=U64 x=15})
+ value=m.add(Inst{op=BIT_AND ty=U64 x=q y=lit})
+ m.finish(join,Term{kind=RET =value})
+ use g=mir2_flow.analyze(&m)
+ use n=mir2_gvn.number(&m,&g)
+ assert(m.code[n.name[q]].op==BIT_OR&&n.local[value]==value)
+ check(&m,&table)
+ for side in [0,1]: assert(run(&m,[0x93,7,side]).value==3)
+
+test "a field needs disjoint bits on the other arm and on the next iteration":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ for loop in [false,true]:
+  for change in [false,true]:
+   use m=Mir{result=U64}
+   e=m.start([U64,U64,BOOL])
+   mask=m.add(Inst{op=LIT ty=U64 x=15})
+   low=m.add(Inst{op=BIT_AND ty=U64 y=mask})
+   k=m.add(Inst{op=LIT ty=U8 x=4})
+   first=m.edge(1,[low,1,k,2])
+   if loop: m.finish(e,Term{kind=JUMP yes=first})
+   else:
+    alt=m.add(Inst{op=LIT ty=U8 x=if change: 3 else: 4})
+    other=m.edge(1,[low,1,alt,2])
+    m.finish(e,Term{kind=BRANCH value=2 yes=other no=first})
+   p=m.code.len
+   h=m.start([U64,U64,U8,BOOL])
+   high=m.add(Inst{op=SHL ty=U64 x=p+1 y=p+2})
+   word=m.add(Inst{op=BIT_OR ty=U64 x=p y=high})
+   lit=m.add(Inst{op=LIT ty=U64 x=15})
+   value=m.add(Inst{op=BIT_AND ty=U64 x=word y=lit})
+   if loop:
+    done=m.add(Inst{op=LIT ty=BOOL})
+    next=if change: m.add(Inst{op=LIT ty=U8 x=3}) else: p+2
+    back=m.edge(1,[p,p+1,next,done])
+    exit=m.edge(2,[value])
+    m.finish(h,Term{kind=BRANCH value=p+3 yes=back no=exit})
+    last=m.start([U64])
+    m.finish(last,Term{kind=RET value=m.blocks[last].first})
+   else: m.finish(h,Term{kind=RET =value})
+   use g=mir2_flow.analyze(&m)
+   use n=mir2_gvn.number(&m,&g)
+   assert(n.local[value]==(if change: value else: p))
+   check(&m,&table)
+   assert(run(&m,[0,1,0]).value==0)
+   assert(run(&m,[0,1,1]).value==(if change: 8 else: 0))
+
+test "the sign fill of a narrow right shift can extend past the field":
+ use table=signatures.new(1)
+ table.define(0,[I8,I8],I8)
+ use m=Mir{result=I8}
+ b=m.start([I8,I8])
+ k=m.add(Inst{op=LIT ty=U8 x=4})
+ a=m.add(Inst{op=SHR ty=I8 y=k})
+ high=m.add(Inst{op=SHL ty=I8 x=1 y=k})
+ word=m.add(Inst{op=BIT_OR ty=I8 x=a y=high})
+ lit=m.add(Inst{op=LIT ty=I8 x=15})
+ value=m.add(Inst{op=BIT_AND ty=I8 x=word y=lit})
+ m.finish(b,Term{kind=RET =value})
+ check(&m,&table)
+ assert(run(&m,[0x80,0]).value==8)
+
+test "a shared packed word keeps the extraction after intervening work":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for call in [false,true]:
+  use m=Mir{result=U64}
+  b=m.start([U64,U64])
+  low=m.add(Inst{op=LIT ty=U64 x=255})
+  k=m.add(Inst{op=LIT ty=U64 x=8})
+  a=m.add(Inst{op=BIT_AND ty=U64 y=low})
+  high=m.add(Inst{op=SHL ty=U64 x=1 y=k})
+  word=m.add(Inst{op=BIT_OR ty=U64 x=a y=high})
+  r=if call: m.call(1,U64,[word],SourceLoc{line=4 col=3})
+  else: m.add(Inst{op=MUL ty=U64 x=word y=1})
+  field=m.add(Inst{op=BIT_AND ty=U64 x=word y=low})
+  sum=m.add(Inst{op=ADD ty=U64 x=r y=word})
+  value=m.add(Inst{op=BIT_XOR ty=U64 x=sum y=field})
+  m.finish(b,Term{kind=RET =value})
+  before=run(&m,[777,~0])
+  use g=mir2_flow.analyze(&m)
+  use n=mir2_gvn.number(&m,&g)
+  assert(n.local[field]==field)
+  check(&m,&table)
+  assert(run(&m,[777,~0])==before)

@@ -129,9 +129,26 @@ _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint
   if k==_key(m.code[entry-1],name): return entry-1
  id
 
-// Keep the mask's value number for range analysis. A left shift can
-// leave low zeros that bound the result below the unsigned maximum.
-// For local uses reuse the shift if every possible one survives.
+// A value number can bound the bits in a field even if the local
+// instruction is a parameter. An arithmetic right shift can fill
+// every high bit with the sign.
+_ones(m const *Mir,name const []uint,id,full uint) ?uint:
+ v=m.code[name[id]]
+ if v.op==LIT: return v.x
+ if v.op==BIT_AND:
+  for arg in [v.x,v.y]:
+   mask=m.code[name[arg]]
+   if mask.op==LIT: return mask.x
+ if v.op in SHL,SHR:
+  count=m.code[name[v.y]]
+  if count.op==LIT:
+   if v.op==SHL: return (full<<(count.x&63))&full
+   if signed(v.ty): return full
+   return full>>(count.x&63)
+ none
+
+// Keep the mask's value number for range analysis. Only the local
+// replacement changes when the mask preserves all possible one bits.
 _unmask(m const *Mir,n const *Numbers,id uint) uint:
  v=m.code[id]
  x=v.x
@@ -139,16 +156,24 @@ _unmask(m const *Mir,n const *Numbers,id uint) uint:
  if m.code[n.name[x]].op==LIT:
   x=v.y
   y=v.x
- shift=m.code[n.name[x]]
  mask=m.code[n.name[y]]
- if mask.op!=LIT||!(shift.op in SHL,SHR): return id
- count=m.code[n.name[shift.y]]
- if count.op!=LIT: return id
+ if mask.op!=LIT: return id
  full=(~(0 as uint))>>(64-width(v.ty))
- bits=full
- if shift.op==SHL: bits=(full<<(count.x&63))&full
- elif !signed(v.ty): bits>>=count.x&63
- if (bits&mask.x)==bits: n.local[x] else: id
+ if m.code[n.name[x]].op in SHL,SHR:
+  if bits=_ones(m,n.name[..],x,full):
+   if bits&mask.x==bits: return n.local[x]
+ // Only an adjacent local merge has operands we can reuse without
+ // keeping an extra field live across unrelated work or a call.
+ word=n.local[x]
+ if word+1!=id&&!(word+2==id&&y==word+1): return id
+ pair=m.code[word]
+ if pair.op in BIT_OR,BIT_XOR,ADD:
+  if a=_ones(m,n.name[..],pair.x,full):
+   if b=_ones(m,n.name[..],pair.y,full):
+    // The fields are disjoint, so addition cannot carry.
+    if a&mask.x==a&&b&mask.x==0: return n.local[pair.x]
+    if b&mask.x==b&&a&mask.x==0: return n.local[pair.y]
+ id
 
 pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
  n=m.code.len
