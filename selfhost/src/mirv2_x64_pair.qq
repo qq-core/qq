@@ -94,7 +94,7 @@ _emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
  a.code[skip-1]=(a.pos()-skip) as byte
  _finish(&a,fid,text)
 
-pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
+pkg select(sm *Sema,native *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
  if fid>=sm.fns.len||fid>=native.entries.len||fixes.len==0||fixes.len>32: return none
  view=NO
  single=fixes.len==1&&_single(sm,fid)
@@ -108,27 +108,41 @@ pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const
  // Only scalar callers can repeat the same helper. A byte fold may carry a bounds check.
  calls=if view==NO: fixes.len else: 1
  if mirv2_x64_sites.direct(text,start,fixes,FX_TRAP)!=calls: return none
- // Keep the temporary pair declaration out of the scalar ABI.
+ if !single: return _project(sm,native,fid,callee,calls,view,text,false)
+ // The byte parameter is absent from the native word table.
  use live=vec.zeros<bool>(sm.fns.len)
  live[fid]=true
  use table=mirv2_bridge_calls.declare(sm,live[..])
  if !table.entries[fid].present: return none
+ return _project(sm,&table,fid,callee,calls,view,text,true)
+
+_project(sm *Sema,table *Signatures,fid,callee,calls,view uint,text str,single bool) ?Body uses alloc mem:
+ if callee>=table.entries.len: return none
+ // Pair results need a temporary record layout. Restore the scalar
+ // declaration table even when lowering or replay rejects the body.
+ saved=table.entries[callee]
+ mark=table.param_types.len
+ if mark!=table.param_modes.len: return none
  use layouts=Storage{}
- if !mirv2_bridge_pair.declare(sm,callee,&table,&layouts): return none
+ if !mirv2_bridge_pair.declare(sm,callee,table,&layouts): return none
+ defer:
+  table.entries[callee]=saved
+  table.param_types.truncate(mark)
+  table.param_modes.truncate(mark)
  use helper=ir.Mir{}
  use raw=ir.Mir{}
- if !mirv2_bridge.lower_body(sm,callee,&table,&helper,&layouts): return none
- if !mirv2_bridge.lower_body(sm,fid,&table,&raw,&layouts): return none
+ if !mirv2_bridge.lower_body(sm,callee,table,&helper,&layouts): return none
+ if !mirv2_bridge.lower_body(sm,fid,table,&raw,&layouts): return none
  if raw.calls.len!=calls: return none
  for c in raw.calls:
   if c.callee!=callee: return none
- use projected=mir2_tuple.project(&raw,fid,&helper,callee,&table,&layouts) else: return none
- if single: return _step(&projected,&table,fid,text)
+ use projected=mir2_tuple.project(&raw,fid,&helper,callee,table,&layouts) else: return none
+ if single: return _step(&projected,table,fid,text)
  use body=ir.Mir{}
  use previous=ir.Mir{}
- if !mirv2_native_ssa.promote(&projected,&table,fid,&body,previous=&previous,word_casts=true,view=view): return none
+ if !mirv2_native_ssa.promote(&projected,table,fid,&body,previous=&previous,word_casts=true,view=view): return none
  // Projection removed every call. A word replacement must have no fixups.
  if view==NO: return mirv2_x64.words(&body,&previous,fid,text,[])
- if chosen=_emit(&body,&table,fid,text): return chosen
+ if chosen=_emit(&body,table,fid,text): return chosen
  if previous.blocks.len==0: return none
- _emit(&previous,&table,fid,text)
+ _emit(&previous,table,fid,text)

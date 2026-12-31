@@ -39,6 +39,11 @@ _check(src str,expected bool) uses alloc mem:
  text="\x0f\x83\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
  check=Fix{kind=FX_TRAP a=mir_flow.trap_code(BOUNDS) off=start+2}
  call=Fix{kind=FX_FN a=pair off=start+7}
+ // Both successful selection and late rejection must retire the helper.
+ mark=c.table.param_types.len
+ defer:
+  assert(!c.table.entries[pair].present&&!c.table.entries[other].present)
+  assert(c.table.param_types.len==mark&&c.table.param_modes.len==mark)
  use b=mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call]) else:
   assert(!expected)
   return
@@ -164,3 +169,49 @@ fold(x,y uint) bool:
  x<y
 main() uses io: print_u(fold(arg(1).len,arg(2).len) as uint)
 ",true,by_word=true)
+
+test "MirV2 retires a rejected pair before checking the next caller":
+ src=r"ratio(x,y uint) uint: x/y
+first(a,b uint) (uint,uint): (ratio(a,b),a*b)
+second(a,b uint) (uint,uint): (a+b,a*b)
+bad(x,y uint) uint:
+ _,z=first(x,y)
+ z
+good(x,y uint) uint:
+ _,z=second(x,y)
+ z
+main() uses io: print_u(bad(4,2)+good(3,5))
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="reuse.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ first,second,bad,good,ratio=(ast.NO,ast.NO,ast.NO,ast.NO,ast.NO)
+ for i,f in sm.fns:
+  if f.name=="first": first=i
+  if f.name=="second": second=i
+  if f.name=="bad": bad=i
+  if f.name=="good": good=i
+  if f.name=="ratio": ratio=i
+ assert(first!=ast.NO&&second!=ast.NO&&bad!=ast.NO&&good!=ast.NO&&ratio!=ast.NO)
+ use zero=vec.zeros<uint>(sm.fns.len)
+ use ends=vec.filled<uint>(sm.fns.len,64)
+ use c=mirv2_x64.declare(&sm,zero[..],ends[..],zero[..],zero[..])
+ use fresh=mirv2_x64.declare(&sm,zero[..],ends[..],zero[..],zero[..])
+ assert(c.table.entries[ratio].present&&c.table.entries[bad].present)
+ text="\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ call=Fix{kind=FX_FN a=second off=1}
+ use expected=mirv2_x64_pair.select(&sm,&fresh.table,good,0,text,[call]) else:
+  assert(false)
+  return
+ mark=c.table.param_types.len
+ call.a=first
+ assert(mirv2_x64_pair.select(&sm,&c.table,bad,0,text,[call])==none)
+ assert(!c.table.entries[first].present&&c.table.entries[ratio].present)
+ call.a=second
+ for _ in 0..2:
+  use b=mirv2_x64_pair.select(&sm,&c.table,good,0,text,[call]) else:
+   assert(false)
+   return
+  assert(b.fixes.len==0&&b.code.as_str()==expected.code.as_str())
+  assert(!c.table.entries[second].present&&c.table.entries[good].present)
+  assert(c.table.param_types.len==mark&&c.table.param_modes.len==mark)
