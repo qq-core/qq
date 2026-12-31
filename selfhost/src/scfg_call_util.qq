@@ -69,10 +69,8 @@ _nested_push(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,expr,key uint,d Sc
  true
 
 pkg call_receiver_expr(sm *Sema, op ScfgOp) uint:
- ce_id=call_callee_expr(sm, op.origin_expr)
- if ce_id==NO || ce_id>=sm.ctx.exprs.len: return NO
- ce=sm.ctx.exprs[ce_id]
- if ce.kind==EK_FIELD: ce.a else: NO
+ id=call_callee_expr(sm,op.origin_expr)
+ if id!=NO&&id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_FIELD: sm.ctx.exprs[id].a else: NO
 
 pkg direct_vector_field(sm *Sema, key, ty uint) bool:
  field=key_field_tag(key)
@@ -101,9 +99,10 @@ pkg vector_receiver(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, r
   target=d.target
  target
 
-pkg receiver_keys(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, out *Vec<uint>) uses alloc:
- expr=call_receiver_expr(sm,op); vector=false
- if expr<sm.einfo.len && cfg.fn_id<sm.fns.len:
+pkg receiver_keys(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<uint>,receiver uint=NO) uses alloc:
+ expr=if receiver!=NO: receiver else: call_receiver_expr(sm,op)
+ vector=false
+ if st.deps.len!=0&&expr<sm.einfo.len&&cfg.fn_id<sm.fns.len:
   ty=sm.einfo[expr].ty
   key=place_key(cfg,op.place)
   if scfg_reach.retained_table(sm,cfg,st,op,expr,key,true) { out.clear(); out.push(key); return }
@@ -214,15 +213,13 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
   if !indirect&&is_scalar_ty(sm,elem)&&_vector_field(sm,cfg,st,op,dst): return true
   fk=compose_field_key(key,0)
   // Borrowed storage can outlive a local copy of its handle.
-  if !indirect||!key_is_local_or_temp(fk):
-   for di..st.deps.len:
-    d=st.deps[di]
-    if d.place==fk&&dep_physical(d) {_=st.add_dep(dst,fk,0,op.span,0);break}
+  if (!indirect||!key_is_local_or_temp(fk))&&has_dep_at(&st.deps,fk,true):
+   _=st.add_dep(dst,fk,0,op.span,0)
  local=direct&&elem!=NO&&key_root_kind(key)==SC_ROOT_LOCAL&&!scfg_reach.has_ptr_base(sm,re)
  if local&&vector&&key_field_tag(key)!=0: _=st.add_dep(dst,key,0,op.span,0)
  mask=cs.ret_self_fmask
  if mask==0||mask>>63!=0: return false
- si=sm.structs[sm.tys[ty].a]
+ sid=sm.tys[ty].a;offset=sm.structs[sid].f_s;count=sm.structs[sid].f_n
  metadata=cs.ret_self_anchor
  if owning:
   // Raw pointers also need the owner's extent. Sized views carry their own.
@@ -231,8 +228,8 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
   bits=mask
   while bits!=0&&(cleanup||project):
    fi=ctz(bits);bits&=bits-1
-   if fi>=si.f_n: break
-   ft=sm.sfields[si.f_s+fi].ty
+   if fi>=count: break
+   ft=sm.sfields[offset+fi].ty
    if ft>=sm.tys.len: continue
    if sm.is_ptr(ft):
     if !cleanup: continue
@@ -241,30 +238,27 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
     cleanup=false
    elif project&&sm.vec_buf_elem(ft)==elem: _=st.add_dep(dst,compose_field_key(key,fi),0,op.span,0)
   if metadata==0: return false
-  if metadata>>63!=0: metadata=~(1<<63)
- use rks=vec.new<uint>();receiver_keys(sm,cfg,st,op,&rks)
- if owning:
-  for root in rks:
-   bits=metadata
-   while bits!=0:
-    fi=ctz(bits);bits&=bits-1
-    if fi>=si.f_n: break
-    if is_scalar_ty(sm,sm.sfields[si.f_s+fi].ty): _=st.add_dep(dst,compose_field_key(root,fi),0,op.span,0,4)
-  return false
+  mask=if metadata>>63!=0: ~(1<<63) else: metadata
+ use rks=vec.new<uint>()
+ if !indirect&&(local||!scfg_reach.has_ptr_base(sm,re))&&expr_place_key(sm,cfg.fn_id,re)==key: rks.push(key)
+ else: receiver_keys(sm,cfg,st,op,&rks,re)
  // Only a definite pointer into a tracked caller keeps the local slot as an epoch alone.
  borrowed=false
- if cs.ret_self_anchor!=0&&key_root_kind(key)==SC_ROOT_LOCAL&&rks.len>1&&(key & (1<<52))==0&&(sm.ctx.exprs[re].kind in EK_IDENT,EK_FIELD)&&cfg.fn_id<sm.fns.len:
+ if !owning&&cs.ret_self_anchor!=0&&key_root_kind(key)==SC_ROOT_LOCAL&&rks.len>1&&(key & (1<<52))==0&&(sm.ctx.exprs[re].kind in EK_IDENT,EK_FIELD)&&cfg.fn_id<sm.fns.len:
   use keys=vec.new<uint>(); definite=false
   first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,false,indirect)
   if definite && first==1 && keys.len==2 && key_root_kind(keys[1])==SC_ROOT_PARAM && safety_util.has_u(&rks,keys[1]):
-   slot=keys[1] & 0x00ffffff; f=sm.fns[cfg.fn_id]
+   slot=keys[1] & 0x00ffffff;f=&sm.fns[cfg.fn_id]
    borrowed=if slot==0: f.recv!=NO else: slot<=f.par_n && sm.is_ptr(sm.fparams[f.par_s+slot-1].ty)
  use pend=vec.new<ScfgDep>()
  for root in rks:
   fields=mask
   while fields!=0:
    fi=ctz(fields);fields&=fields-1
-   if fi>=si.f_n: break
+   if fi>=count: break
+   if owning:
+    if is_scalar_ty(sm,sm.sfields[offset+fi].ty): _=st.add_dep(dst,compose_field_key(root,fi),0,op.span,0,4)
+    continue
    fk=compose_field_key(root,fi);start=pend.len
    for d in st.deps:
     if d.target!=dst&&copy_dep_place(d.place,dst,fk)!=NO: pend.push(d)
@@ -274,7 +268,7 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
    lifetime=(cs.ret_self_anchor & (1<<fi))!=0&&!(borrowed&&root==key)
    pend.push(ScfgDep{target=fk origin=op.span flags=if lifetime: 0 as byte else: 4 as byte})
  for d in pend: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
- true
+ !owning
 
 // Retained string fields can be the only dependencies on the argument copy.
 // The helper still writes the incoming record.
