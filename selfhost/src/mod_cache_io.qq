@@ -52,19 +52,22 @@ _tag(key,kind,data str) byte[32]:
 // Identify the verified contents of a record together with its key.
 pkg struct Stamp: key str,digest byte[32],valid bool
 
+// An edited image carries the exact source tag and the tag for the
+// same code with unchanged comments. Check again after reading the file.
+pkg image_tag(tags,expected str) bool:
+ tags.len==64&&expected.len==32&&(tags[32..]==expected||tags[..32]==expected)
+
 pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
- stamp ?*Stamp=none,suffix str="") Buf uses io alloc mem:
+ stamp ?*Stamp=none,edited str="") Buf uses io alloc mem:
  use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
  use f=slot.open_read() !_: return str.buf_new()
- // A different tag before the digest rules out a hit. A match still
- // requires the complete record and the tag from those same bytes.
- if suffix.len!=0:
-  n=f.seek(-64,fs.SEEK_END) !_: return str.buf_new()
-  if n==0||n+32>limit: return str.buf_new()
-  tail byte[32]
+ if edited.len!=0:
+  n=f.seek(-96,fs.SEEK_END) !_: return str.buf_new()
+  if n==0||n+64>limit: return str.buf_new()
+  tail byte[64]
   f.read_exact(tail[..]) !_: return str.buf_new()
-  if tail[..] as str!=suffix: return str.buf_new()
+  if !image_tag(tail[..] as str,edited): return str.buf_new()
   _=f.seek(0,fs.SEEK_SET) !_: return str.buf_new()
  raw=f.read_limit(limit+32) !_: return str.buf_new()
  if raw.len>32:

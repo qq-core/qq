@@ -23,14 +23,20 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
 // generations, including races between writers, are cache misses.
 struct Row: source,record,blocked str,end query_cache.Counts
 
+enum _Match: Exact Layout Image
+
+_text(r *bytes.Reader) str!short:
+ n=codec.get(r)?
+ r.take_str(n)?
+
 // Keep one recheck slot for a body edit when other files changed only
 // between tokens. Preserve spelling, whitespace flags and physical sites.
-_trivia(sp *Pool,ctx const *ast.Ctx,row Row,i uint,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+_trivia(sp *Pool,ctx const *ast.Ctx,row Row,i uint,key str,dir const *check_cache.Entry,
+ mode _Match) bool uses io alloc mem:
  use raw=disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
  r=bytes.reader(raw.as_str())
- n=codec.get(&r) !_: return false
- x=r.take_str(n) !_: return false
- same_tokens(x,ctx.files[i].src)
+ x=_text(&r) !_: return false
+ _same_tokens(x,ctx.files[i].src,mode)
 
 // Keep both token streams in one source context and reuse the indent stack.
 pkg struct TokenPair:
@@ -47,16 +53,54 @@ pkg TokenPair.scan(x,y str) bool uses io alloc mem:
  ctx.errs==0&&before.len==after.len
 
 pkg same_tokens(x,y str) bool uses io alloc mem:
- if x.len!=y.len: return false
- for j,c in x:
-  if c!=y[j]&&((c in '\r','\n')||(y[j] in '\r','\n')): return false
+ _same_tokens(x,y,_Match.Exact)
+
+// Release builds can ignore doc text skipped by the parser. Rechecking a body
+// still needs every byte offset. Replaying an image needs only physical sites.
+_same_tokens(x,y str,mode _Match) bool uses io alloc mem:
+ if mode!=_Match.Image:
+  if x.len!=y.len: return false
+  for j,c in x:
+   if c!=y[j]&&((c in '\r','\n')||(y[j] in '\r','\n')): return false
  use pair=TokenPair{ctx=ast.ctx_new()}
- if !pair.scan(x,y): return false
- for j,t in pair.before:
-  if !serde.eq(&t,&pair.after[j]): return false
-  end=t.start+t.len
-  if end>x.len||x[t.start..end]!=y[t.start..end]: return false
+ pair.scan(x,y)&&pair._matches(x,y,mode)
+
+TokenPair._matches(x,y str,mode _Match) bool:
+ image=mode==_Match.Image
+ for j,t in before:
+  u=after[j]
+  offset=u.start
+  doc=mode!=_Match.Exact&&u.kind==tok.TK_DOC
+  if doc: u.text=t.text
+  if image:
+   u.start=t.start
+   if doc: u.len=t.len
+   if u.kind==tok.TK_NL: u.col=t.col
+  if !serde.eq(&t,&u): return false
+  if doc: continue
+  if t.start+t.len>x.len||offset+t.len>y.len: return false
+  if x[t.start..t.start+t.len]!=y[offset..offset+t.len]: return false
  true
+
+// A comment can move the integer within its own file. Rebuild the
+// single-token edit at its original offset and check the resulting source
+// again. This keeps token boundaries, whitespace flags and trap sites exact.
+_image_source(sp *Pool,x,y,selected str) str uses io alloc mem:
+ use pair=TokenPair{ctx=ast.ctx_new()}
+ if !pair.scan(x,y): return selected
+ if pair._matches(x,y,_Match.Image): return ""
+ for i,a in pair.before:
+  if a.kind!=tok.TK_INT: continue
+  b=pair.after[i]
+  if b.kind!=tok.TK_INT||a.len!=b.len: return selected
+  p,q=(a.start+a.len,b.start+b.len)
+  if p>x.len||q>y.len: return selected
+  if x[a.start..p]==y[b.start..q]: continue
+  if a.start==b.start&&x[..a.start]==y[..b.start]&&x[p..]==y[q..]: return selected
+  code=join3(sp,x[..a.start],y[b.start..q],x[p..])
+  if _same_tokens(code,y,_Match.Image): return _src(sp,ast.File{src=code})
+  break
+ selected
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
@@ -165,8 +209,7 @@ Checked._load_rows(sp *Pool,rows const *Vec<Row>,
   if i==fi:
    if !_replace_module(lo,hi,sp.dup(text),plan,edits): return false
   else:
-   n=codec.get(&s.input) !_: return false
-   _=s.input.take_str(n) !_: return false
+   _=_text(&s.input) !_: return false
   mod_cache_restore.changes(&s,sp,live.sm.ctx,lo,hi) !_: return false
   codec.vector(&s,sp,&live.sm.einfo) !_: return false
   codec.vector(&s,sp,&live.sm.sinfo) !_: return false
@@ -178,6 +221,7 @@ Checked._load_rows(sp *Pool,rows const *Vec<Row>,
 pkg struct Checked:
  executable Buf
  input_error bool
+ current Vec<ast.File>
  parser mod_cache_restore.Parser
  live serve_inc.Live
  base chk.Baseline
@@ -187,6 +231,8 @@ pkg checked(ctx *ast.Ctx,cache bool=true) Checked uses alloc mem:
  Checked{live=serve_inc.Live{sm=tys.sema_new(ctx)}}
 
 pkg Checked.close() uses alloc mem:
+ mod_cache_load.restore(live.sm.ctx,&current)
+ current.close()
  executable.close()
  drop_val(&base)
  parser.close()
@@ -199,6 +245,19 @@ Checked._apply_loaded(rows const *Vec<Row>,edits const *mod_cache_scalar_edit.Ed
  if !edits.spelling: return true
  lo=if fi==0: query_cache.Counts{} else: (*rows)[fi-1].end
  live.fn_undo.len==0&&edits.current(live.sm.ctx,lo)
+
+// Only a fresh parse can borrow the original offsets for the other
+// modules. Their tokens and physical sites have already matched.
+Checked._layout(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,key str,
+ hashes const []str,fi uint) bool uses io alloc mem:
+ mod_cache_load.save(live.sm.ctx,&current)
+ for i,row in *rows:
+  if i==fi||hashes[i]==row.source: continue
+  use raw=disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
+  r=bytes.reader(raw.as_str())
+  text=_text(&r) !_: return false
+  live.sm.ctx.files[i].src=sp.dup(text)
+ true
 
 // A complete static image can skip materializing the checked tables.
 // Keep the same recovery path for a missing or mixed module generation.
@@ -218,6 +277,10 @@ Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
  use old=mem.replace(&executable,data.take())
  true
 
+_difference(h *crypto.Sha256,i uint,source str):
+ disk.num(h,i)
+ disk.field(h,source)
+
 Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  request ?const *Vec<str>,hashes const []str) bool uses io alloc mem:
  ctx=live.sm.ctx
@@ -231,25 +294,34 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  codec.vector(&s,sp,&rows) !_: return false
  if rows.len!=ctx.files.len: return false
  fi=ast.NO
+ mixed=false
+ selected=""
+ mode=if native: _Match.Layout else: _Match.Exact
  delta=crypto.sha256_init()
  for i,row in rows:
   source=if hashes.len!=0: hashes[i] else: _src(sp,ctx.files[i])
   if row.source!=source:
    if ctx.mods[i].is_std: return false
    // Include every difference, even when only one file needs rechecking.
-   disk.num(&delta,i)
-   disk.field(&delta,source)
+   _difference(&delta,i,source)
    if fi!=ast.NO:
-    if _trivia(sp,ctx,row,i,key,&dir): continue
-    if !_trivia(sp,ctx,rows[fi],fi,key,&dir): return false
+    mixed=true
+    if _trivia(sp,ctx,row,i,key,&dir,mode): continue
+    if !_trivia(sp,ctx,rows[fi],fi,key,&dir,mode):
+     // Either file can contain the code edit. All other files must keep
+     // their physical sites even when the byte offsets move.
+     if request==none||mode==_Match.Image: return false
+     mode=_Match.Image
+     if _trivia(sp,ctx,row,i,key,&dir,mode): continue
+     if !_trivia(sp,ctx,rows[fi],fi,key,&dir,mode): return false
    fi=i
+   selected=source
  origin=mod_cache_reach.Origin{=stamp edited=fi!=ast.NO}
  if origin.edited: origin.overlay=delta.finish_bytes()
  if files=request:
   if files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
    live.sm.reach_state.origin=origin
    return true
- if hashes.len!=0&&plan.boundaries.len==0&&!mod_cache_load.parse(ctx,plan): return false
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
@@ -257,10 +329,36 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  if fi!=ast.NO:
   data=changed.as_str()
   src=bytes.reader(data)
-  n=codec.get(&src) !_: return false
-  text=src.take_str(n) !_: return false
-  if !mod_cache_restore.preflight(ctx,fi,text,rows[fi].blocked,if native: &edits else: none): return false
+  text=_text(&src) !_: return false
   payload=data[src.pos..]
+  // Try the original image or the exact single edit still in the cache.
+  // Keep the full origin so the loader retains its original source hashes.
+  if origin.image_miss:
+   if files=request:
+    prior=mod_cache_reach.Origin{=stamp}
+    source=_image_source(sp,text,ctx.files[fi].src,selected)
+    original=source.len==0
+    // Every other edited file passed the token check.
+    if !original&&(mixed||source!=selected):
+     single=crypto.sha256_init()
+     _difference(&single,fi,source)
+     prior.edited=true
+     prior.overlay=single.finish_bytes()
+    if files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
+     live.sm.reach_state.origin=origin
+     return true
+    if original&&mode==_Match.Image: return false
+    if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
+ if mode==_Match.Image:
+  files=request else return false
+  if files.len==0||hashes.len==0||plan.boundaries.len!=0: return false
+  if !_layout(sp,&dir,&rows,key,hashes,fi): return false
+ if hashes.len!=0&&plan.boundaries.len==0&&!mod_cache_load.parse(live.sm.ctx,plan,&current): return false
+ if fi!=ast.NO:
+  if !mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none):
+   // The normal row checkpoint has not run. Reparse the owned sources on recovery.
+   if current.len!=0: parser.capture(live.sm.ctx,fi)
+   return false
  if !_load_rows(sp,&rows,plan,&edits,text,payload,key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
@@ -279,7 +377,9 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key str,native,unchecked bool,
  live.sm.ctx.swap_rewrites(false)
  // Emission and indirect calls require the same typed code shape.
  if native||live.sm.erased.fn_sites.len!=0:
-  if !mod_cache_verify_body.same(&live,if edits.changed(): &edits else: none): return false
+  if !mod_cache_verify_body.same(&live,if edits.changed(): &edits else: none):
+   if native||!mod_cache_restore.scalar_parse(text,parser.source,&edits): return false
+   if !mod_cache_verify_body.same(&live,&edits): return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 
@@ -302,6 +402,7 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
   live.sm.tys.clear()
   live.sm.tids.clear()
   if _replay(plan,sp,key,native,unchecked,request,hashes): return
+  mod_cache_load.restore(live.sm.ctx,&current)
   parser.recover(live.sm.ctx)
   live.clear_inc()
   live.sm.reset()

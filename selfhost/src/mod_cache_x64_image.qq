@@ -21,9 +21,9 @@ pkg running_build() bool uses io:
 
 // The checked origin binds the compiler image, flags, resolved graph and
 // every original source. The overlay binds each changed module and its new digest.
-_tag(origin const *mod_cache_reach.Origin,unchecked bool) byte[32]:
+pkg image_tag(origin const *mod_cache_reach.Origin,unchecked bool) byte[32]:
  h=crypto.sha256_init()
- disk.field(&h,"qq-x64-static-main-v2")
+ disk.field(&h,"qq-x64-static-main-v3")
  h.update_bytes(origin.stamp.digest[..])
  disk.num(&h,unchecked as uint)
  disk.num(&h,origin.edited as uint)
@@ -39,11 +39,13 @@ _graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
 _kind(edited bool) str: if edited: "x64edit" else: "x64image"
 
 _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32]) Buf uses io alloc mem:
- suffix=if edited: tag[..] as str else: ""
- use data=disk.read(sp,key,_kind(edited),_LIMIT+_TAG_LEN,dir,suffix=suffix)
- if data.len>_TAG_LEN:
-  n=data.len-_TAG_LEN
-  if data.as_str()[n..]==tag[..] as str:
+ size=if edited: 2*_TAG_LEN else: _TAG_LEN
+ expected=tag[..] as str
+ use data=disk.read(sp,key,_kind(edited),_LIMIT+size,dir,edited=if edited: expected else: "")
+ if data.len>size:
+  n=data.len-size
+  tags=data.as_str()[n..]
+  if (if edited: disk.image_tag(tags,expected) else: tags==expected):
    data.truncate(n)
    return data.take()
  str.buf_new()
@@ -53,7 +55,7 @@ _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32
 pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
  unchecked bool) Buf uses io alloc mem:
  if !origin.stamp.valid||!running_build(): return str.buf_new()
- use data=_read(sp,dir,origin.stamp.key,origin.edited,_tag(origin,unchecked))
+ use data=_read(sp,dir,origin.stamp.key,origin.edited,image_tag(origin,unchecked))
  origin.image_miss=data.len==0
  data.take()
 
@@ -64,7 +66,7 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  edited=sm.reach_state.origin.edited
  tag byte[32]
  if dir.name.len!=0:
-  tag=_tag(&sm.reach_state.origin,unchecked)
+  tag=image_tag(&sm.reach_state.origin,unchecked)
   if !sm.reach_state.origin.image_miss:
    use data=_read(sp,&dir,graph.as_str(),edited,tag)
    if data.len!=0:
@@ -74,6 +76,9 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,libs=names)
  if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
   n=out.data.len
+  if edited:
+   single=sm.reach_state.origin.single ??tag
+   out.data.push(single[..] as str)
   out.data.push(tag[..] as str)
   disk.write(sp,graph.as_str(),_kind(edited),out.data.as_str(),&dir)
   out.data.truncate(n)

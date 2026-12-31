@@ -121,7 +121,8 @@ def replay(trial):
 
 
 def live_inputs(trial):
-    change(trial.main, ENTRY + "// old\n")
+    source = '/// Main\n' + ENTRY
+    change(trial.main, source + "// old\n")
     change(trial.core, CORE)
     manifest = trial.root / 'qq.toml'
     plain = 'name="simple"\nversion="0.1.0"\n'
@@ -129,6 +130,17 @@ def live_inputs(trial):
     base = same(trial, 128)
     image, = images(trial)
     saved = stamp(image)
+    change(trial.main, source + "// new\n")
+    require(same(trial, 128) == base and stamp(image) == saved and not images(trial, 'x64edit'),
+            'a comment consumed the edited image slot')
+    change(trial.main, source.replace('/// Main', '/// Entry point') + "// changed\n")
+    require(same(trial, 128) == base and stamp(image) == saved and not images(trial, 'x64edit'),
+            'a longer comment displaced the original image')
+    change(trial.core, CORE.replace('const K=5', 'const K=5 // default'))
+    require(same(trial, 128) == base and stamp(image) == saved and not images(trial, 'x64edit'),
+            'comments in two modules replaced the checked graph')
+    change(trial.core, CORE)
+    change(trial.main, source + "// old\n")
     module = next(trial.cache.rglob('*.qmi'))
     payload = module.read_bytes()
     damage(module)
@@ -154,11 +166,141 @@ def live_inputs(trial):
     require(trial.build(True) == edited and stamp(image) == saved and stamp(overlay) == before,
             'restoring an empty link plan did not preserve the static images')
 
-    original = overlay.read_bytes()[-64:-32]
+    change(trial.core, CORE)
+    change(trial.main, source.replace('/// Main', '/// Run the program') + "// old\n")
+    require(same(trial, 128) == base and stamp(overlay) == before,
+            'a comment overwrote a saved code edit')
+    change(trial.core, CORE.replace('"ab"', '"cd"'))
+    change(trial.main, source + "// old\n")
+    require(same(trial, 130) == edited and stamp(overlay) == before,
+            'an earlier code edit lost its image after a comment')
     records = trial.records(pin=True)
-    change(trial.main, ENTRY + "// new\n")
-    require(same(trial, 130) == edited and overlay.read_bytes()[-64:-32] != original and trial.records() == records,
-            'the image tag omitted a second module with a comment edit')
+    change(trial.main, source.replace('/// Main', '/// Run the program') + "// old\n")
+    require(same(trial, 130) == edited and stamp(overlay) == before and trial.records() == records,
+            'a longer comment hid the cached code edit')
+    # A saved edit remains valid across comment changes of either width.
+    original = overlay.read_bytes()[-64:-32]
+    change(trial.main, source + "// new\n")
+    require(same(trial, 130) == edited and stamp(overlay) == before and trial.records() == records,
+            'an equal-width comment hid the cached code edit')
+    previous = original
+    for title in ('Root', 'Code'):
+        # Force a new emission to check both source tags independently.
+        overlay.unlink()
+        change(trial.main, source.replace('/// Main', f'/// {title}') + "// old\n")
+        current = same(trial, 130)
+        mixed = overlay.read_bytes()
+        require(current == edited and trial.records() == records and mixed[-96:-64] == original,
+                'an equal-width doc edit displaced the graph or changed the code-only tag')
+        require(mixed[-64:-32] not in (previous, original), 'the image tag omitted the edited doc comment')
+        previous = mixed[-64:-32]
+        before = stamp(overlay)
+        change(trial.main, source + "// old\n")
+        require(same(trial, 130) == edited and stamp(overlay) == before,
+                'undoing an equal-width doc edit rebuilt the same image')
+
+    wider = source.replace('/// Main', '/// Main entry')
+    moved = '\n' + wider
+    ordinary = moved.replace('/// ', '//  ')
+    semantic = ordinary.replace('v=os.argc()', 'v=os.argc()+1')
+    change(trial.main, wider + "// old\n")
+    change(manifest, plain + '[link]\nlibs="m"\n')
+    change(trial.core, CORE.replace('"ab"', '1234'))
+    error = trial.compare(status=1)
+    require(b'E116' in error[0][2], 'a link setting hid the error in the edited module')
+    change(manifest, plain)
+    change(trial.core, CORE.replace('"ab"', '"ij"'))
+    prior = overlay.read_bytes()[-64:-32]
+    current = same(trial, 136)
+    require(trial.records() == records and overlay.read_bytes()[-64:-32] != prior,
+            'a wider comment displaced the graph for a new code edit')
+    before = stamp(overlay)
+    require(trial.build(True) == current and stamp(overlay) == before, 'a new mixed image missed on repeat')
+    mixed = overlay.read_bytes()
+    change(trial.main, source + "// old\n")
+    require(same(trial, 136) == current and stamp(overlay) == before and trial.records() == records,
+            'undoing a wider comment rebuilt the same edited image')
+    overlay.unlink()
+    require(same(trial, 136) == current and trial.records() == records, 'rebuilding the image displaced the graph')
+    single = overlay.read_bytes()[-64:-32]
+    require(single == mixed[-96:-64] and single != mixed[-64:-32], 'missing code-only or full source tag')
+    for text, label, result in ((moved, 'ef', 132), (ordinary, 'gh', 134), (semantic, 'ij', 137)):
+        records = trial.records(pin=True)
+        change(trial.main, text + "// old\n")
+        change(trial.core, CORE.replace('"ab"', f'"{label}"'))
+        same(trial, result)
+        require(trial.records() != records, f'changed layout or code shared a checked graph for {label}')
+
+
+def edit_order(trial):
+    leaf = trial.root / 'leaf.qq'
+    source = '/// Main\n' + ENTRY.replace('v+core.', 'v+extra()[0] as uint-97+core.') + 'extra() str: "ab"\n'
+    core = 'import leaf\n' + CORE.replace('"ab"', 'leaf.text()')
+    label = 'text() str: "ab"\n'
+    change(trial.main, source)
+    change(trial.core, core)
+    change(leaf, label)
+    same(trial, 128)
+    records = trial.records(pin=True)
+    for first in (True, False):
+        main = source.replace('"ab"', '"ef"') if first else source
+        change(trial.main, main)
+        change(trial.core, core)
+        change(leaf, label if first else label.replace('"ab"', '"cd"'))
+        result = 132 if first else 130
+        edited = same(trial, result)
+        overlay, = images(trial, 'x64edit')
+        before = stamp(overlay)
+        if not first:
+            change(trial.main, main.replace('/// Main', '/// Entry point'))
+        change(trial.core, core.replace('const K=5', 'const K=5 // default'))
+        require(same(trial, result) == edited and stamp(overlay) == before and trial.records() == records,
+                'the order of modules changed which edit was replayed')
+
+
+def same_file(trial):
+    change(trial.main, ENTRY.replace('v+core.layout()', 'v+core.amount()+core.layout()'))
+    source = CORE + '/// Value 3\namount() uint: 3 // old\n'
+    change(trial.core, source)
+    same(trial, 131)
+    records = trial.records(pin=True)
+    code = source.replace(': 3 //', ': 7 //')
+    change(trial.core, code)
+    edited = same(trial, 135)
+    image, = images(trial, 'x64edit')
+    before = stamp(image)
+    original = image.read_bytes()[-64:-32]
+    for label in ('Count 7', 'Current value 7'):
+        change(trial.core, code.replace('Value 3', label))
+        require(same(trial, 135) == edited and stamp(image) == before and trial.records() == records,
+                'a comment in the edited file displaced a saved integer change')
+
+    image.unlink()
+    change(trial.core, code.replace('// old', '// new'))
+    require(same(trial, 135) == edited and trial.records() == records, 'a trailing comment changed the graph')
+    mixed = image.read_bytes()
+    require(mixed[-96:-64] == original != mixed[-64:-32], 'missing separate integer and full image tags')
+    before = stamp(image)
+    change(trial.core, code)
+    require(same(trial, 135) == edited and stamp(image) == before, 'comment undo rebuilt a saved integer edit')
+    change(trial.core, code.replace('Value 3', 'Count 7').replace('K=5', 'K=8'))
+    same(trial, 138)
+    require(trial.records() != records, 'a changed constant used the saved integer edit')
+
+
+def trap_sites(trial):
+    prefix = '/// Main\nmain() uint uses io:\n v=os.argc()\n' + ' v=v^3\n' * 512
+    source = prefix + ' a uint[1]=[5]\n a[v]\n'
+    change(trial.main, source)
+    base = trial.compare(exit_code=1, trap=b'bounds) at main.qq:517')
+    image, = images(trial)
+    saved = stamp(image)
+    wider = source.replace('/// Main', '/// Entry point')
+    change(trial.main, wider)
+    require(trial.build(True) == base and stamp(image) == saved and not images(trial, 'x64edit'),
+            'a longer comment displaced an image with unchanged trap locations')
+    change(trial.main, '\n' + wider)
+    trial.compare(exit_code=1, trap=b'bounds) at main.qq:518')
 
 
 def main():
@@ -172,6 +314,12 @@ def main():
         replay(Build(Path(directory).resolve(), args.qq.resolve()))
     with tempfile.TemporaryDirectory(prefix='qq_image_inputs_') as directory:
         live_inputs(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_image_order_') as directory:
+        edit_order(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_same_file_') as directory:
+        same_file(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_image_sites_') as directory:
+        trap_sites(Build(Path(directory).resolve(), args.qq.resolve()))
     print('PASS static image replay, bounded variants and invalidation')
 
 

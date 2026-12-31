@@ -12,6 +12,7 @@ pkg struct Origin:
  compiler,request,resolution str
  stamp disk.Stamp
  overlay byte[32]
+ single ?byte[32]
  functions,call_edges uint
  edited,image_miss bool
 

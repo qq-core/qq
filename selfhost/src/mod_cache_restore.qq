@@ -117,6 +117,13 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
  b=query_cache.error_syntax(fresh)
  _same(&a,&b)
 
+// Checking can also require the native body comparison when the graph
+// contains function adapters. Rebuild the same proof only on a mismatch.
+pkg scalar_parse(text,source str,edits *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ use parsed=Parsed{ctx=ast.ctx_new()}
+ if parsed.read(text)!=0||parsed.ctx.errs!=0: return false
+ _same_native_parse(&parsed.ctx,source,edits,parsed.tokens[..])&&!edits.spelling&&edits.scalar()
+
 // One moved site in an unchanged body is enough to rule out replay.
 // Check direct calls here and leave nested expressions to stable_copies.
 _moved(a,b const *ast.Ctx,x,y ast.FnDecl) bool:

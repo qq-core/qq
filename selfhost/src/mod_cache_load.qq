@@ -105,9 +105,20 @@ _parse(ctx *ast.Ctx,plan *query_cache.Plan) bool uses alloc mem io:
  ctx.quiet=false
  true
 
-pkg parse(ctx *ast.Ctx,plan *query_cache.Plan) bool uses alloc mem io:
+// Checked rows can refer to offsets before a comment changed width. Keep
+// the matching text through emission and return the owned sources before
+// rewinding the parser or closing the context.
+pkg save(ctx const *ast.Ctx,files *Vec<ast.File>) uses alloc:
+ files.extend_slice(ctx.files[..])
+
+pkg restore(ctx *ast.Ctx,files *Vec<ast.File>):
+ for i,f in *files: ctx.files[i].src=f.src
+ files.clear()
+
+pkg parse(ctx *ast.Ctx,plan *query_cache.Plan,current ?*Vec<ast.File>=none) bool uses alloc mem io:
  if ctx.files.len==0: return false
  if _parse(ctx,plan): return true
+ if files=current: restore(ctx,files)
  plan.boundaries.clear()
  plan.rewind(ctx,0)
  ctx.quiet=false

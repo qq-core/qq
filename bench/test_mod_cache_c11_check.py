@@ -56,7 +56,7 @@ def c11(root, qq):
     root.mkdir()
     trial = Build(root, qq, "main.qq", ("-t", "c11"))
     entry, provider = root / trial.entry, root / "core.qq"
-    entry.write_text("import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()-1]\n")
+    entry.write_text("/// Main\nimport core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()-1]\n")
     provider.write_text("offset() uint:\n n=1\n n\n")
     _, cold = trial.compare()
     seed = trial.records(pin=True)
@@ -66,6 +66,8 @@ def c11(root, qq):
     same_stamp_edit(provider, b"n=1", b"n=3")
     _, edited = trial.compare()
     require(edited != cold and trial.records() == seed, "C11 build did not replay the same-size scalar edit")
+    same_stamp_edit(entry, b"/// Main", b"/// Root")
+    require(trial.compare()[1] == edited and trial.records() == seed, "doc text displaced the C11 scalar edit")
     for flag in ("-g", "--profile", "--strip-traps"):
         trial.compare(flags=(flag,))
         require(trial.records() == seed, (flag, "C11 build changed checked records"))
