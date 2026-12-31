@@ -87,40 +87,49 @@ _literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
  bits=if width==64: x else: x&((1<<width)-1)
  b.m.add(ir.Inst{op=ir.LIT =ty x=bits =loc})
 
-struct Miss: src,hit,next,key uint
+struct ComparisonEdge: src,value,next,key uint
 
-// Literal comparisons can share a block. Each later expression that
-// could have effects receives the original subject only on a miss.
-_member(b *Builder,subject,items,count uint,loc ir.SourceLoc) ?uint uses alloc mem:
+// A chain carries the original right operand on success. Membership carries
+// the original subject on failure. Only literals can skip the branch.
+_comparisons(b *Builder,subject,items,count,ops uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ chain=ops!=NO
  left=b.sm.einfo[subject].ty
- ty=scalar(left)
- if !types.integer_or_bool(ty): return none
+ if !types.integer_or_bool(scalar(left))&&!(chain&&types.floating(scalar(left))): return none
  key=lower(b,subject) else return none
  if count==0: return _literal(b,types.BOOL,0,loc)
- use misses=Vec<Miss>{}
- hit=NO
+ use edges=Vec<ComparisonEdge>{}
+ value=NO
  for i in 0..count:
   item=b.sm.ctx.ids[items+i]
   info=b.sm.einfo[item]
-  if !types.integer_or_bool(scalar(info.ty)): return none
+  if !types.integer_or_bool(scalar(info.ty))&&!(chain&&types.floating(scalar(info.ty))): return none
   literal=info.rk==RK_CONST||(info.rk==RK_NONE&&b.sm.ctx.exprs[item].kind in EK_INT,EK_CHAR,EK_BOOL)
-  if hit!=NO&&!literal:
+  if value!=NO&&!literal:
    mirv2_bridge_logic.spill(b,loc)
    src=b.block
-   next=b.begin([ty])
-   misses.push(Miss{=src =hit =next =key})
+   next=b.begin([scalar(left)])
+   edges.push(ComparisonEdge{=src =value =next =key})
    key=b.m.blocks[next].first
-   hit=NO
-  x,y=mirv2_bridge_logic.operands(b,key,item,loc) else return none
-  key=x
-  equal=_pair(b,BO_EQ,types.BOOL,key,y,left,info.ty,loc) else return none
-  if hit==NO: hit=equal
-  else: hit=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=hit y=equal =loc})
- if misses.len==0: return hit
+   value=NO
+  x,y=if literal:
+   bits=lower(b,item) else: return none
+   (key,bits)
+  else:
+   pair=mirv2_bridge_logic.operands(b,key,item,loc) else: return none
+   pair
+  op=if chain: b.sm.ctx.ids[ops+i] else: BO_EQ
+  test_value=_pair(b,op,types.BOOL,x,y,left,info.ty,loc) else return none
+  if value==NO: value=test_value
+  else: value=b.m.add(ir.Inst{op=if chain: ir.BIT_AND else: ir.BIT_OR ty=types.BOOL x=value y=test_value =loc})
+  key=if chain: y else: x
+  if chain: left=info.ty
+ if edges.len==0: return value
  end=b.block
  join=b.begin([types.BOOL])
- for m in misses: b.branch(m.src,m.hit,join,m.next,loc,[m.hit],[m.key])
- b.jump(end,join,loc,[hit])
+ for e in edges:
+  if chain: b.branch(e.src,e.value,e.next,join,loc,[e.key],[e.value])
+  else: b.branch(e.src,e.value,join,e.next,loc,[e.value],[e.key])
+ b.jump(end,join,loc,[value])
  b.m.blocks[join].first
 
 /// Return NO on successful void propagation when explicitly allowed.
@@ -177,7 +186,10 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_CHAR: if ty==types.U8: _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
-  EK_IN: if ty==types.BOOL: _member(b,ex.a,ex.b,ex.c,loc) else: none
+  EK_IN: if ty==types.BOOL: _comparisons(b,ex.a,ex.b,ex.c,NO,loc) else: none
+  EK_CHAINED:
+   if ty!=types.BOOL||ex.d<2||ex.b!=ex.d+1: return none
+   _comparisons(b,sm.ctx.ids[ex.a],ex.a+1,ex.d,ex.c,loc)
   EK_DEREF: mirv2_bridge_borrow.read(b,ex.a,ty,loc)
   EK_FLOAT:
    if !types.floating(ty): return none

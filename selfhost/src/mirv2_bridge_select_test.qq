@@ -1,11 +1,55 @@
 import mir2/ir
 import mir2/verify
+import mir2/types
 
 test "MirV2 keeps division in the selected arm across a pending call argument":
  src=r"mix(a,b int) int: a+b
 pick(x,y int) int: mix(x+1,if y==0: 41 elif y<0: 0 else: x/y)
 main() int: pick(0,0)
 "
+ use body=ir.Mir{}
+ _pick(src,&body)
+ t=body.blocks[0].term
+ assert(t.kind==ir.BRANCH)
+ first=body.blocks[t.yes.target].term
+ next=body.blocks[t.no.target].term
+ assert(first.kind==ir.JUMP&&next.kind==ir.BRANCH)
+ second=body.blocks[next.yes.target].term
+ no=body.blocks[next.no.target]
+ assert(second.kind==ir.JUMP&&no.term.kind==ir.JUMP)
+ assert(first.yes.target==second.yes.target&&first.yes.target==no.term.yes.target)
+ divisions=0
+ for i,inst in body.code:
+  if inst.op==ir.DIV:
+   assert(i>=no.first&&i<no.end)
+   divisions++
+ assert(divisions==1)
+
+test "MirV2 forwards the original middle value only on a successful comparison":
+ src=r"step(x byte) byte: x
+mix(x uint,ok bool) uint: if ok: x else: 0
+pick(lo uint,x byte,d uint) uint: mix(lo+1,lo<=step(x)<12/d)
+main() uint: pick(9,2,0)
+"
+ use body=ir.Mir{}
+ _pick(src,&body)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH&&first.yes.count==1&&first.no.count==1)
+ middle=body.args[first.yes.first]
+ assert(body.code[middle].op==ir.CALL&&body.code[middle].ty==types.U8)
+ assert(body.args[first.no.first]==first.value&&body.code[first.value].op==ir.LE)
+ next=body.blocks[first.yes.target]
+ assert(next.params==1&&body.code[next.first].ty==types.U8)
+ assert(next.term.kind==ir.JUMP&&next.term.yes.target==first.no.target)
+ assert(body.code[body.args[next.term.yes.first]].op==ir.LT)
+ divisions=0
+ for i,v in body.code:
+  if v.op==ir.DIV:
+   assert(i>=next.first&&i<next.end)
+   divisions++
+ assert(divisions==1&&body.calls.len==2)
+
+_pick(src str,body *ir.Mir) uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="pick.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
@@ -17,23 +61,7 @@ main() int: pick(0,0)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
  for fid,needed in live.fn_live:
   if !needed||sm.fns[fid].name!="pick": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
-  t=body.blocks[0].term
-  assert(t.kind==ir.BRANCH)
-  first=body.blocks[t.yes.target].term
-  next=body.blocks[t.no.target].term
-  assert(first.kind==ir.JUMP&&next.kind==ir.BRANCH)
-  second=body.blocks[next.yes.target].term
-  no=body.blocks[next.no.target]
-  assert(second.kind==ir.JUMP&&no.term.kind==ir.JUMP)
-  assert(first.yes.target==second.yes.target&&first.yes.target==no.term.yes.target)
-  divisions=0
-  for i,inst in body.code:
-   if inst.op==ir.DIV:
-    assert(i>=no.first&&i<no.end)
-    divisions++
-  assert(divisions==1)
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,body))
+  assert(verify.check_body(body,&table,fid)==none)
   return
  assert(false)
