@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from diag_timeline_projection_cases import DEFERRED_RECEIVER, ITERATOR_FIELD_MOVE, PROJECTED
+from diag_timeline_projection_cases import DEFERRED_RECEIVER, ITERATOR_FIELD_MOVE, PROJECTED, STORED_VIEW
 from test_diag_display_columns import ROOT, run
 
 
@@ -456,6 +456,21 @@ def repairs(binary, wd):
     require(b".take()" not in run(binary, wd, NAME, CUTOVER).stderr)
 
 
+def held_argument(binary, wd):
+    (wd / NAME).write_text(STORED_VIEW)
+    rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    require([(r["code"], r["line"], r["col"]) for r in rows] == [
+        ("E130", 9, 22), ("E130", 10, 5), ("E130", 19, 4), ("E130", 27, 4),
+    ], rows)
+    for row in rows[:2]:
+        require(row["binding"] == dict(file=NAME, line=6, col=2), row)
+        require(row["timeline"] == events((OWNER, 5, 2), (BORROW, 9, 8), (END, 8, 3), (CONFLICT, row["line"], row["col"])), row)
+    # The two checkers can select different owners at a shared mutation site.
+    require(rows[2]["timeline"] == events((BORROW, 16, 2), (END, 18, 2), (CONFLICT, 19, 4)), rows[2])
+    # The borrow in the first arm never reaches the clear in the second.
+    require(rows[3]["timeline"] == events((BORROW, 22, 2), (END, 26, 3), (CONFLICT, 27, 4)), rows[3])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -470,6 +485,7 @@ def main():
             e132_related_notes(binary, Path(folder))
             deferred_bodies(binary, Path(folder))
             repairs(binary, Path(folder))
+            held_argument(binary, Path(folder))
     print("PASS ownership timelines and checked cleanup suggestions in both compilers")
 
 

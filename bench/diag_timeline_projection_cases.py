@@ -47,3 +47,32 @@ Entry.finish() str.Buf uses alloc:
  _=self.full.len
  full
 """
+
+STORED_VIEW = """import std/str
+import std/vec
+save(s str, out *Vec<str>) uses alloc: out.push(s)
+scan(n uint) uses alloc:
+ buf=str.buf_new()
+ rows=vec.new<str>()
+ for i..n:
+  buf.clear()
+  save(buf.as_str(),&rows)
+  _=rows.len
+both(a,b str, out *Vec<str>) uses alloc { out.push(a); out.push(b) }
+clear(a,b *str.Buf) { a.clear(); b.clear() }
+ambiguous() uses alloc:
+ a=str.buf_new()
+ b=str.buf_new()
+ rows=vec.new<str>()
+ both(a.as_str(),b.as_str(),&rows)
+ clear(&a,&b)
+ _=rows.len
+branch(flag bool) uses alloc:
+ buf=str.buf_new()
+ rows=vec.new<str>()
+ if flag: rows.push(buf.as_str())
+ else:
+  rows.push(buf.as_str())
+  buf.clear()
+ _=rows.len
+"""

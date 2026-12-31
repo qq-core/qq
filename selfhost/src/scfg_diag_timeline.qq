@@ -265,6 +265,16 @@ _view_binding(sm const *Sema,cfg const *Scfg,d ScfgDiag) SourceLoc uses alloc:
   if first.line==0&&i<id-2&&o.kind==SC_ASSIGN&&place_key(cfg,o.dst)==d.place: first=_location(o.span)
  first
 
+// A stored view can start after its declaration. Require both sole
+// receiver calls in one block so a join cannot mix opposite branches.
+_receiver_block(cfg const *Scfg,at ScfgSpan,owner uint) uint:
+ found=NO
+ for op in cfg.ops:
+  if op.kind!=SC_CALL||op.span!=at||op.target!=0||!_whole(cfg,op.place,owner): continue
+  if found!=NO: return NO
+  found=op.block
+ found
+
 pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc mem:
  key=key_root_only(if d.owner==0: d.place else: d.owner)
  kind=d.kind
@@ -290,7 +300,12 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  if view:
   end=if t.moved.line!=0: t.moved else: mutation ??SourceLoc{}
   if end!=at: t.ended=end
- if kind==SC_DIAG_VIEW_MUT: t.binding=_view_binding(sm,cfg,d)
+ if kind==SC_DIAG_VIEW_MUT:
+  t.binding=_view_binding(sm,cfg,d)
+  if t.binding.line==0&&t.owner.line!=0&&d.place!=d.owner:
+   block=_receiver_block(cfg,d.origin,d.owner)
+   if block!=NO&&block==_receiver_block(cfg,d.invalidation,d.owner):
+    t.binding=_declaration(sm,cfg,d.place,d.primary)
  if kind==SC_DIAG_ALIAS_MUT:
   // A later argument invalidated an earlier operand during evaluation.
   if t.borrow.line!=0:
