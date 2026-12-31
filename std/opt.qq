@@ -18,7 +18,7 @@ take<T>(slot *?T) ?T:
   (!T.has_close&&(T.is_plain_enum||(T.kind=="struct"&&T.field_count==0)))):
   old=*slot
   *slot=none
-  old
+  return old
  else: raw.replace<?T>(slot,none)
 
 /// Store `val` and return the previous value, or `none` if the slot was empty.
@@ -27,7 +27,7 @@ replace<T>(slot *?T,val T) ?T:
   (!T.has_close&&(T.is_plain_enum||(T.kind=="struct"&&T.field_count==0)))):
   old=*slot
   *slot=val
-  old
+  return old
  else: raw.replace<?T>(slot,val)
 
 enum _Tag: First,Middle,Last
