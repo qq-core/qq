@@ -21,14 +21,27 @@ _write_tag(g *AGen, fmt_pos uint, imps *Vec<str>):
 _write_error(g *AGen,entry,fmt_pos uint,imps *Vec<str>):
  start=g.scr.len
  use slots=bk_util.entry_error_slots(g.sm,entry)
- for i..slots.len:
-  code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
-  g.a.mov_imm64(2,code); g.a.cmp(1,2)
-  skip=g.a.reserve()
-  a64_rt.emit_ro_addr(&g.a,0,off); g.a.mov_imm64(1,g.ro.len-off)
-  call_rt(g,a64_rt.RT_EPUTS)
+ // One or two inline comparisons take less space than the loop and table.
+ if slots.len>2:
+  a64_rt.emit_ro_addr(&g.a,0,g.ro.len)
+  table=bk_util.error_table(&g.ro,g.sm,slots[..])
+  a64_rt.emit_ro_addr(&g.a,3,table)
+  g.a.movz(4,0,0);lp=g.a.pos()
+  g.a.add(0,0,4);g.a.ldr_uoff(2,3,4,0);miss=g.a.reserve()
+  g.a.ldr_uoff(4,3,4,4);g.a.add_imm(3,3,8)
+  g.a.cmp(1,2);g.a.b_cc(CC_NE,(lp as int)-(g.a.pos() as int))
+  g.a.mov_reg(1,4);call_rt(g,a64_rt.RT_EPUTS)
   g.scr.push(g.a.reserve())
-  g.a.patch_cc_here(skip,CC_NE)
+  g.a.patch_cbz_here(miss,2)
+ else:
+  for i..slots.len:
+   code,off=bk_util.error_literal(&g.ro,g.sm,slots[i])
+   g.a.mov_imm64(2,code);g.a.cmp(1,2)
+   skip=g.a.reserve()
+   a64_rt.emit_ro_addr(&g.a,0,off);g.a.mov_imm64(1,g.ro.len-off)
+   call_rt(g,a64_rt.RT_EPUTS)
+   g.scr.push(g.a.reserve())
+   g.a.patch_cc_here(skip,CC_NE)
  _write_tag(g,fmt_pos,imps)
  for i in start..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len=start
@@ -72,11 +85,10 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
   g.a.mov_sp(31, 29)
   j_err = NO
   if ef.fallible:
-   // The diagnostic for a large error union can exceed the conditional branch range.
-   g.a.mov32(1,1);g.a.cbnz(1,2);j_ok=g.a.reserve()
+   j_ok=g.a.reserve();g.a.mov32(1,1)
    _write_error(g,entry,fmt_pos,imps)
-   g.a.movz(0, 1, 0); j_err = g.a.reserve()
-   g.a.patch_b_here(j_ok)
+   g.a.movz(0,1,0);j_err=g.a.reserve()
+   g.a.patch_cbz_w_here(j_ok,1)
   if g.sm.is_int(ef.ret) { g.a.movz(2, 0xff, 0); g.a.and_(0, 0, 2) } else { g.a.movz(0, 0, 0) }
   if j_err != NO: g.a.patch_b_here(j_err)
  else:
