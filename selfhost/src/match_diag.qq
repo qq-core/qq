@@ -2,10 +2,14 @@ import ast.*
 import prs.*
 import tok.*
 
+pkg pattern_separator(p *Parser,off uint) bool:
+ k=p.peek_kind(off)
+ (k in TK_PIPE,TK_COMMA)||(k==TK_NL&&p.peek_kind(off+1)==TK_PIPE)
+
 pkg recover_qualified_match_variant(p *Parser) uses alloc mem io:
  if p.peek_kind(3)!=TK_DOT||p.peek_kind(1)!=TK_DOT||!p.at_id()||p.cur().text=="_": return
  if p.peek_kind(2)!=TK_IDENT||p.peek_kind(4)!=TK_IDENT: return
- if !(p.peek_kind(5) in TK_COLON,TK_FATARROW,TK_LBRACE,TK_LPAREN,TK_PIPE,TK_COMMA): return
+ if !(p.peek_kind(5) in TK_COLON,TK_FATARROW,TK_LBRACE,TK_LPAREN)&&!pattern_separator(p,5): return
  dot=p.peek(3);name=p.peek(4).text
  message=f"write '.{name}' in a match pattern. The matched value supplies the enum type"
  text=p.ctx.sp.take(&message)

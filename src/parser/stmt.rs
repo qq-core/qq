@@ -17,6 +17,7 @@ pub(super) struct IfParts {
 
 mod for_header;
 mod match_diag;
+mod pattern;
 use for_header::ForSeparator;
 
 impl Parser<'_> {
@@ -414,87 +415,5 @@ impl Parser<'_> {
             self.parse_block_in(val_block, None)
         };
         MatchArm { pat, body, span: self.span_from(asp) }
-    }
-
-    fn parse_pattern(&mut self) -> Pattern {
-        let mut items = vec![self.parse_single_pattern()];
-        while self.eat(&TokKind::Pipe) || self.eat(&TokKind::Comma) {
-            items.push(self.parse_single_pattern());
-        }
-        if items.len() == 1 { items.pop().unwrap() } else { Pattern::Or(items) }
-    }
-
-    fn parse_range_bound(&mut self) -> Option<i128> {
-        match &self.cur().kind {
-            TokKind::Int(v) => { let v = i128::from(*v); self.bump(); Some(v) }
-            TokKind::Minus => {
-                self.bump();
-                if let TokKind::Int(v) = self.cur().kind { self.bump(); Some(-i128::from(v)) } else {
-                    self.diags.error("E011", self.cur().span, "expected integer after `-` in range pattern");
-                    None
-                }
-            }
-            TokKind::Char(c) => { let c = i128::from(*c); self.bump(); Some(c) }
-            _ => {
-                self.diags.error("E011", self.cur().span, "expected integer or char upper bound in range pattern");
-                None
-            }
-        }
-    }
-
-    fn parse_single_pattern(&mut self) -> Pattern {
-        self.recover_qualified_match_variant();
-        let pat = match &self.cur().kind {
-            TokKind::Ident(s) if s == "_" => { self.bump(); Pattern::Wild }
-            TokKind::True => { self.bump(); Pattern::Bool(true) }
-            TokKind::False => { self.bump(); Pattern::Bool(false) }
-            TokKind::Int(v) => { let v = i128::from(*v); self.bump(); Pattern::Int(v) }
-            TokKind::Minus => {
-                self.bump();
-                if let TokKind::Int(v) = self.cur().kind { self.bump(); Pattern::Int(-i128::from(v)) } else {
-                    self.diags.error("E011", self.cur().span, "expected integer after `-` in pattern");
-                    Pattern::Wild
-                }
-            }
-            TokKind::Char(c) => { let c = *c; self.bump(); Pattern::Char(c) }
-            TokKind::Str(b) => { let b = b.clone(); self.bump(); Pattern::Str(b) }
-            TokKind::Dot => {
-                self.bump();
-                let (name, _) = self.expect_ident("variant");
-                Pattern::Variant { name, dot: true, binds: self.parse_pat_binds() }
-            }
-            TokKind::Ident(s) => {
-                let mut name = s.clone();
-                self.bump();
-                if self.eat(&TokKind::Dot) {
-                    name.push('.');
-                    name.push_str(&self.expect_ident("variant").0);
-                }
-                Pattern::Variant { name, dot: false, binds: self.parse_pat_binds() }
-            }
-            _ => {
-                self.diags.error("E011", self.cur().span, if self.at(&TokKind::None) { "bind the optional with 'if value = optional:' and handle 'none' with 'else:'" } else { "expected match pattern" });
-                self.bump();
-                Pattern::Wild
-            }
-        };
-        if let Some(lo) = match pat { Pattern::Int(v) => Some(v), Pattern::Char(c) => Some(i128::from(c)), _ => None } {
-            let inc = self.eat(&TokKind::DotDotEq);
-            if inc || self.eat(&TokKind::DotDot) {
-                return self.parse_range_bound().map_or(Pattern::Wild, |hi| Pattern::Range { lo, hi, inclusive: inc });
-            }
-        }
-        pat
-    }
-
-    fn parse_pat_binds(&mut self) -> Vec<String> {
-        if !self.eat(&TokKind::LParen) { return Vec::new(); }
-        let binds = self.parse_csv(&TokKind::RParen, |p| {
-            if p.recover_nested_variant_pattern() { return None; }
-            let (b, _) = p.expect_ident("binding name");
-            (!b.is_empty()).then_some(b)
-        });
-        self.expect(&TokKind::RParen, "`)`");
-        binds
     }
 }

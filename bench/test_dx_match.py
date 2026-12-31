@@ -40,6 +40,23 @@ def statement(source):
 
 
 def cases():
+    yield "continued_alternatives", """keyword(s str) bool:
+ match s:
+  "workflow" | "var"
+  | "state"
+  | "terminal": true
+  _: false
+""", []
+    bound = """enum Token: Word(uint), Number(uint), End
+read(t Token) uint:
+ match t {
+  .Word(n)
+    | .Number(n): n
+  .End: 0
+ }
+"""
+    yield "continued_bindings", bound, []
+    yield "continued_binding_names", bound.replace(".Number(n)", ".Number(m)"), [("E116", 4, 3)]
     for name, form in (("value", str), ("statement", statement)):
         yield name, form(PAD), [("E016", 5, 10), ("E016", 10, 4)]
         yield name + "_nested", form(NESTED), [("E016", 5, 10), ("E016", 11, 4)]
@@ -154,6 +171,14 @@ pick(v wire.Route<uint>) uint:
  match v { wire.Route.Accept(n) | wire.Route.Skip(n) => n, _ => 3 }
 main() uint: pick(wire.Route<uint>.Accept(7))
 """, "wire.Route", ("Accept", "Skip")),
+        ("""import std/xml
+pick(v xml.TokKind) uint:
+ match v {
+  xml.TokKind.start
+  | .eof => 7, _ => 3
+ }
+main() uint: pick(xml.TokKind.eof)
+""", "xml.TokKind", ("start",)),
     )
     source = root / "qualified_variants.qq"
     for invalid, prefix, names in forms:

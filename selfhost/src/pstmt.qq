@@ -409,7 +409,11 @@ _parse_arm(p *Parser, val_block bool) MatchArm:
   Pat{kind=PK_WILD}
  } else: _parse_pat(p)
  p.sc.pats.push(p0)
- while p.eat(TK_PIPE) || p.eat(TK_COMMA) { p1 = _parse_pat(p); p.sc.pats.push(p1) }
+ while match_diag.pattern_separator(p,0):
+  _=p.eat(TK_NL)
+  p.advance()
+  p1=_parse_pat(p)
+  p.sc.pats.push(p1)
  pp = commit<Pat>(&p.ctx.pats, &p.sc.pats, pm)
  bd = Span{}
  if p.eat(TK_FATARROW):

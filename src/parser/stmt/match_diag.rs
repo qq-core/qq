@@ -6,8 +6,8 @@ impl Parser<'_> {
         if self.peek(3).kind != TokKind::Dot || self.peek(1).kind != TokKind::Dot
             || !matches!(&self.cur().kind, TokKind::Ident(n) if n != "_")
             || !matches!(self.peek(2).kind, TokKind::Ident(_))
-            || !matches!(self.peek(5).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace
-                | TokKind::LParen | TokKind::Pipe | TokKind::Comma)
+            || !(matches!(self.peek(5).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace | TokKind::LParen)
+                || self.at_pattern_separator(5))
         { return; }
         let TokKind::Ident(variant) = &self.peek(4).kind else { return };
         let message = format!("write '.{variant}' in a match pattern. The matched value supplies the enum type");
