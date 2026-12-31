@@ -1,7 +1,6 @@
 //! Address and lifetime of a borrowed element in an owned vector.
 use super::*;
 use crate::ast::{AssignOp, Stmt};
-use crate::check::safety_util::std_short_name;
 use crate::types::TyId;
 
 fn length_of(key: u64) -> Option<u64> {
@@ -136,11 +135,8 @@ fn attach(st: &mut State, dst: u64, owner: u64, origin: ScfgSpan) {
 }
 
 pub(super) fn accessor(c: &Checked, callee: Option<u32>, recv: Option<ExprId>) -> Option<(bool, TyId)> {
-    let f = c.fns.get(callee? as usize)?;
-    let (sid, pointer, elem) = c.vec_buf_elem(c.ty_of(recv?))?;
-    (f.recv == Some(sid) && f.module == c.types.structs[sid.0 as usize].module
-        && matches!(f.name.split('$').next(), Some("at" | "at_mut" | "ref" | "ref_mut"))
-        && std_short_name(&c.program.modules, f.module) == Some("vec")).then_some((pointer, elem))
+    let (name, pointer, elem) = vec_storage::vector_method(c, callee, recv?)?;
+    matches!(name.split('$').next(), Some("at" | "at_mut" | "ref" | "ref_mut")).then_some((pointer, elem))
 }
 
 pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, callee: Option<u32>,

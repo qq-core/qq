@@ -17,15 +17,8 @@ pub(super) fn receiver_keys(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> 
     let expr = receiver(c, op);
     let key = place_key(cfg, op.place);
     if expr.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, key, true)) { return vec![key]; }
-    let vector = expr.is_some_and(|id| {
-        let ty = c.ty_of(id);
-        let Some((sid, ptr, elem)) = c.vec_buf_elem(ty) else { return false };
-        let eligible = if ptr { matches!(c.types.get(elem), Ty::Str) } else { direct_vector_field(c, key, ty) };
-        eligible && direct_call_id(c, op.origin_expr).is_some_and(|fid| {
-            let f = &c.fns[fid as usize];
-            f.recv == Some(sid) && f.module == c.types.structs[sid.0 as usize].module
-        })
-    });
+    let vector = expr.and_then(|id| vec_storage::vector_method(c, direct_call_id(c, op.origin_expr), id))
+        .is_some_and(|(_, ptr, elem)| if ptr { matches!(c.types.get(elem), Ty::Str) } else { receiver_write::parameter_field(key) });
     collect_keys(c, cfg, st, op.place, expr, vector, true)
 }
 

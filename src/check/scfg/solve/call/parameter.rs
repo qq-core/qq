@@ -29,10 +29,7 @@ fn pushed_vector(c: &Checked, eid: u32, param: usize, nested: bool) -> Option<Ex
     let root = if nested {
         let Expr::Field { base: root, .. } = *expr(base) else { return None };
         if !matches!(c.expr_res.get(&base), Some(ExprRes::FieldAccess(..))) || !pointer(base)
-            || sig.has_trust || sig.has_arena_trust
-            || crate::check::safety_util::std_short_name(&c.program.modules, push.module) != Some("vec") {
-            return None;
-        }
+            || sig.has_trust || sig.has_arena_trust || c.types.structs[sid.0 as usize].generic_origin.is_none() { return None; }
         root
     } else { base };
     if !pointer(root) || !matches!(c.expr_res.get(&root), Some(ExprRes::Local(n)) if *n == sig.params[param].0) {

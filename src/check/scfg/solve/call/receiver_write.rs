@@ -1,9 +1,12 @@
 //! Follow selected vector fields to the storage a receiver can mutate.
 use super::*;
 
-pub(super) fn direct_vector_field(c: &Checked, key: u64, ty: crate::types::TyId) -> bool {
+pub(super) fn parameter_field(key: u64) -> bool {
     root_kind(key) == SC_ROOT_PARAM && (1..=31).contains(&field_tag(key)) && key & (1 << 52) == 0
-        && c.vec_buf_elem(ty).is_some_and(|(sid, ptr, _)| !ptr && c.types.structs[sid.0 as usize].name != "Buf")
+}
+
+pub(super) fn direct_vector_field(c: &Checked, key: u64, ty: crate::types::TyId) -> bool {
+    parameter_field(key) && c.vec_buf_elem(ty).is_some_and(|(sid, ptr, _)| !ptr && c.types.structs[sid.0 as usize].generic_origin.is_some())
 }
 
 // Only a unique receiver replaces the contents of the entire vector.
