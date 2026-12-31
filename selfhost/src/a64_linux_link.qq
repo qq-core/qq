@@ -61,6 +61,7 @@ pkg finish(g *a64_gen.AGen,entry uint,is_test bool,opt trap_table.Options,libs c
   return _error(
    "aarch64-linux direct externs require plain C values or scalar bool, integer, pointer or float callbacks")
  start=_imports(g,libs)
+ if g.dyn.data_name!=0: return LinkOut{buf=g.dyn.import_issue()}
  need_fmt=is_test||(entry!=NO&&g.sm.fns[entry].fallible)
  use lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),
   need_fmt||g.a.bt.bounds,g.need_cap,g.need_fs_at,g.need_signal,g.need_reactor,

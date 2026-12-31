@@ -237,7 +237,10 @@ write_receipt(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verified boo
  write_file_out(rpath, jb.as_str(), false)
 
 _finish_direct(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verify_out bool, rpath, out str, em_ok bool, em_err str, b const *Buf, exe bool, code_len uint=0, roots ?const *Vec<uint> = none) int uses io alloc mem:
- if !em_ok { io.eprint("qq: "); io.eprintln(em_err); return 1 }
+ if !em_ok:
+  // An emitter that cannot borrow its diagnostic transfers it in the result buffer.
+  io.eprint("qq: ");io.eprintln(if em_err.len!=0: em_err else: b.as_str())
+  return 1
  vres = McVerifyRes{}
  if verify_out: vres=verify_bytes(tgt,b.as_str(),code_len)
  _write_direct(sp,sm,files,tgt,release,verify_out,rpath,out,vres,b,exe,roots)

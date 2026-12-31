@@ -11,6 +11,7 @@ pkg finish(g *XGen,entry uint,is_test bool,libs const []str,opt trap_table.Optio
  use exits=if opt.record!=0&&rt_bit(g.rt_used,RT_EXIT): x64_elf_start.exit_calls(&g.a) else: vec.new<uint>()
  threads=linux_pthread.Plan{}
  start=x64_elf_start.x64_imports(g,libs,&threads)
+ if g.dyn.data_name!=0: return X64Out{data=g.dyn.import_issue()}
  used=g.rt_used
  // The hosted worker stubs replace the generic spawn and join entries.
  if threads.spawn||threads.join: g.rt_used&=~((1<<RT_TH_SPAWN)|(1<<RT_TH_JOIN))

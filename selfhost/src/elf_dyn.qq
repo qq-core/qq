@@ -6,6 +6,8 @@ import elf64: BASE_VA,EM_AARCH64,align_up,pad_off,put_phdr,put_shdr_ex,put_sym,s
 
 pkg const PHNUM=8
 pkg const NSECT=8
+pkg const LIBM="libm.so.6"
+pkg const LIBC="libc.so.6"
 pkg const ENVIRON="__environ"
 const _PHOFF=64
 const _RELA_SIZE=24
@@ -16,12 +18,17 @@ pkg struct Image:
  core elf64.Layout
  versions elf_verwrite.Table
  invalid_version bool
+ data_name uint
  interp str
  machine,stride,plt,path,sym,strings,hash,rela,rela_end,rx_end,rw,got,file_end uint
  env_name,env_got uint
 
 pkg Image.active() bool: symbols.len!=0
 pkg Image.has_environment() bool: env_name!=0
+
+pkg Image.import_issue() Buf uses alloc:
+ name,_=elf_bind.split(names.as_str()[data_name..])
+ f"ELF data symbol '{name}' is not callable"
 
 // Append the sole data import after the function imports.
 pkg Image.add_environment() uses alloc:
@@ -47,8 +54,8 @@ pkg Image.intern(seen *map.StrMap,name str) uint uses alloc:
 
 _soname(sp *pool.Pool,lib str) str uses alloc:
  match lib:
-  "c"|"libc.so": "libc.so.6"
-  "m"|"libm.so": "libm.so.6"
+  "c"|"libc.so": LIBC
+  "m"|"libm.so": LIBM
   "pthread": "libpthread.so.0"
   "dl": "libdl.so.2"
   "rt": "librt.so.1"
@@ -63,7 +70,7 @@ _soname(sp *pool.Pool,lib str) str uses alloc:
 pkg literal_dso_name(lib str) bool: str.contains(lib,".so.")||str.ends_with(lib,".so")
 
 pkg library_name(sp *pool.Pool,lib str) str uses alloc:
- if str.starts_with(lib,":"): return lib[1..]
+ if str.starts_with(lib,":")||elf_bind.implicit(lib): return lib[1..]
  _soname(sp,lib)
 
 Image._need(seen *map.StrMap,name str) uses alloc:
@@ -74,23 +81,23 @@ Image._need(seen *map.StrMap,name str) uses alloc:
  names.push_byte(0)
 
 pkg Image.finish(seen *map.StrMap,libs const []str,arch uint,declared uint=ast.NO) uint uses alloc:
- if !active()&&libs.len==0: return ast.NO
+ if !active()&&!elf_bind.requested(libs): return ast.NO
  // Only explicit calls use provider versions. A dead declaration must not affect runtime imports.
  limit=if declared<symbols.len: declared else: symbols.len
  start=intern(seen,"__libc_start_main")
  use sp=pool.pool_new()
  use dsos=map.str_new()
- use bound=vec.new<bool>()
+ use bindings=elf_bind.Bindings{}
  for lib in libs:
   name,pairs=elf_bind.split(library_name(&sp,lib))
   prior=needed.len
   _need(&dsos,name)
   if pairs.len==0||prior==needed.len: continue
-  bound.grow_zeros(limit)
-  if !elf_bind.apply(self,seen,bound[..],name,pairs): invalid_version=true
+  if !bindings.apply(self,seen,limit,name,pairs): invalid_version=true
+ bindings.check_aliases(self)
  // These libraries are implicit in the hosted C driver too.
- _need(&dsos,"libm.so.6")
- _need(&dsos,"libc.so.6")
+ _need(&dsos,LIBM)
+ _need(&dsos,LIBC)
  machine=arch
  interp=match machine:
   EM_AARCH64: "/lib/ld-linux-aarch64.so.1"
@@ -136,7 +143,7 @@ pkg Image.layout(page,code,ro uint) bool:
  core.bss_va=BASE_VA+align_up(file_end,page)
  core.data_va=core.bss_va
  // All RIP-relative offsets, dynstr indices and symbol indices fit their fields.
- !invalid_version&&file_end<=0x7fffffff
+ !invalid_version&&data_name==0&&file_end<=0x7fffffff
 
 pkg Image.target(id uint) uint: BASE_VA+plt+stride*id
 

@@ -1,30 +1,70 @@
 /// Bind only the names left live by native code emission.
 
-// A direct link input holds :SONAME followed by NUL-separated symbol and
-// version pairs. An empty version denotes a plain definition. None of the
-// fields can contain a NUL in ELF.
-pkg struct Query: soname str,ext const []tys.ExtInfo
+// The driver appends optional runtime definitions after explicit inputs.
+// A leading NUL distinguishes them from any -l name.
+pkg implicit(lib str) bool: lib.len!=0&&lib[0]==0
+pkg requested(libs const []str) bool: libs.len!=0&&!implicit(libs[0])
 
-pkg Query.append(data *Buf,name,version str) uses alloc:
- if data.len==0: data.push(soname)
- data.push_byte(0)
- data.push(name)
- data.push_byte(0)
- data.push(version)
+// A direct link input holds :SONAME followed by NUL-separated records.
+// Each record has one flag byte, a name, a NUL and an optional version.
+pkg struct Query: soname str,ext const []tys.ExtInfo
+pkg struct Match: id uint,data,compat bool
+const _DATA=1
+const _COMPAT=2
+const _FIRST=4
+
+pkg Query.append(records *Buf,name,version str,m Match) uses alloc:
+ if records.len==0: records.push(soname)
+ flags=if m.data: _DATA else: 0
+ if m.compat:
+  flags|=_COMPAT
+  if m.id==elf_verwrite.FIRST_VERSION: flags|=_FIRST
+ records.push_byte(0)
+ records.push_byte(flags as byte)
+ records.push(name)
+ records.push_byte(0)
+ records.push(version)
 
 pkg split(input str) (str,str):
  if end=str.index_of_byte(input,0): return (input[..end],input[end+1..])
  (input,"")
 
-// The first provider wins, even when it exports an unversioned definition.
-pkg apply(image *elf_dyn.Image,seen const *map.StrMap,bound []bool,lib,pairs str) bool uses alloc:
- while pairs.len>0:
-  name,tail=split(pairs)
+struct Choice: version str,bound,matched bool
+struct Alias: symbol uint,version str,flags byte
+pkg struct Bindings:
+ choices Vec<Choice>
+ aliases Vec<Alias>
+
+// The first default definition sets the version required by the caller.
+// Earlier single-@ aliases can satisfy that requirement at load time.
+pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,lib,records str) bool uses alloc:
+ while choices.len<limit: choices.push(Choice{})
+ while records.len>0:
+  flags=records[0]
+  name,tail=split(records[1..])
   version,rest=split(tail)
   if name.len==0: return false
   if symbol=seen.get(name):
-   if symbol<bound.len&&!bound[symbol]:
-    bound[symbol]=true
-    if version.len!=0&&!image.require_version(symbol,lib,version): return false
-  pairs=rest
+   if symbol<limit&&!choices[symbol].bound:
+    if (flags&_COMPAT)!=0: aliases.push(Alias{=symbol =version =flags})
+    else:
+     choices[symbol]=Choice{=version bound=true}
+     if (flags&_DATA)!=0:
+      if image.data_name==0: image.data_name=image.symbols[symbol]
+     elif version.len!=0&&!image.require_version(symbol,lib,version): return false
+  records=rest
  true
+
+// glibc also accepts version index two for an unversioned reference.
+pkg Bindings.check_aliases(image *elf_dyn.Image):
+ for i..aliases.len:
+  a=aliases[i]
+  choice=choices[a.symbol]
+  if choice.matched: continue
+  if choice.version.len==0:
+   if (a.flags&_FIRST)==0: continue
+  elif a.version!=choice.version: continue
+  choices[a.symbol].matched=true
+  if (a.flags&_DATA)!=0:
+   image.data_name=image.symbols[a.symbol]
+   return

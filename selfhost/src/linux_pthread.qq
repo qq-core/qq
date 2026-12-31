@@ -18,7 +18,7 @@ pkg Plan.size() uint: RECORD+(if signals: linux_abi.SIG_STACK_SIZE else: 0)
 
 pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint,
  starts,joins,need_signal bool) uint uses alloc:
- if !image.active()&&libs.len==0: return NO
+ if !image.active()&&!elf_bind.requested(libs): return NO
  declared=image.symbols.len
  if need_signal: aux=image.intern(seen,"getauxval")
  if !starts&&!joins: return image.finish(seen,libs,arch,declared)
@@ -36,6 +36,11 @@ pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint
  free_id=image.intern(seen,"free")
  // Older glibc releases resolve pthread symbols from a separate library.
  use deps=vec.with_cap<str>(libs.len+1)
- for lib in libs: deps.push(lib)
+ // Thread symbols must resolve before the implicit runtime providers.
+ for lib in libs:
+  if elf_bind.implicit(lib): break
+  deps.push(lib)
+ first=deps.len
  deps.push("pthread")
+ for lib in libs[first..]: deps.push(lib)
  image.finish(seen,deps[..],arch,declared)

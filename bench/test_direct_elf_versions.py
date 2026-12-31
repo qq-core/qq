@@ -36,11 +36,11 @@ QQ_3 { global: qq_unused; } QQ_2;
 """
 
 
-def provider(work, target, style, lib, source, layout=None):
+def provider(work, target, style, lib, source, layout=None, soname=None):
     c = work / (lib + ".c")
     c.write_text(source, encoding="ascii")
     path = work / f"lib{lib}.so"
-    soname = path.name + ".2"
+    soname = soname or path.name + ".2"
     flags = []
     if layout:
         script = work / (lib + ".map")
@@ -127,7 +127,7 @@ def exercise(qq, target, work, sysroot):
     else:
         launch["LD_LIBRARY_PATH"] = str(work)
 
-    def checked(label, flags, expected, version, release):
+    def checked(label, flags, expected, version, release, runtime=None):
         binary = work / label
         receipt = work / (label + ".json")
         build = [qq, "build", "-t", target, *flags, "-o", binary, source]
@@ -142,14 +142,27 @@ def exercise(qq, target, work, sysroot):
         require(f"qq_marker@{marker}" in slots and "qq_unused" not in report and "QQ_3" not in report, report)
         if label == "shared-label":
             require(report.count("Name: QQ_2 ") == 2, report)
-        require(report.count("Shared library: [libchoice.so.2]") == 1, report)
+        if runtime:
+            needed = [row.split("[")[1].split("]")[0] for row in report.splitlines() if "(NEEDED)" in row]
+            explicit = ["libsimple.so.2"] if "-lsimple" in flags else []
+            require(needed == [*explicit, "libm.so.6", "libc.so.6"], report)
+        else:
+            require(report.count("Shared library: [libchoice.so.2]") == 1, report)
         if prefix is not None:
-            run([*prefix, binary], work, launch, expected)
+            run([*prefix, binary], work, runtime or launch, expected)
         if release:
             verified = binary.read_bytes()
             binary.unlink()
             run(build, work, settings)
             require(binary.read_bytes() == verified, (target, label, "ordinary release changed image"))
+
+    def rejected(flags):
+        binary, receipt = work / "bad-call", work / "bad-call.json"
+        bad = [qq, "build", "-t", target, *flags, "-o", binary, source]
+        for options in (["--release"], ["--verify-output", "--receipt", receipt]):
+            result = run([*bad, *options], work, settings, 1)
+            require(result.stderr.startswith(b"qq: "), result.stderr)
+            require(not binary.exists() and not receipt.exists(), (target, flags))
 
     flags = ["-L", work, "-lchoice", "-lchoice"]
     provider(work, target, "both", "simple", "int qq_number(int n) { return n + 5; }\n")
@@ -159,6 +172,34 @@ def exercise(qq, target, work, sysroot):
             checked(f"{style}-{release}", flags, 42, "QQ_2", release)
         # An unversioned definition in the first provider takes precedence.
         checked(style + "-shadow", ["-lsimple", *flags], 45, "", True)
+        if style != "both":
+            storage = "int" if style == "gnu" else "_Thread_local int"
+            provider(work, target, style, "data", f"{storage} qq_number;\n", "OBJECTS { global: qq_number; };\n")
+            checked(style + "-function-first", [*flags, "-ldata"], 42, "QQ_2", True)
+            rejected(["-ldata", *flags])
+    # Resolve an earlier single-@ definition only for a matching reference.
+    # Version index two can also match an unversioned import.
+    for version in ("EARLY", "QQ_2"):
+        provider(work, target, "gnu", "data",
+                 f'int old, qq_unused;\n__asm__(".symver old,qq_number@{version}");\n', version + " {};\n")
+        if version == "EARLY":
+            checked("data-alias", ["-ldata", *flags], 42, "QQ_2", True)
+            rejected(["-ldata", "-lsimple", *flags])
+        else:
+            rejected(["-ldata", *flags])
+    provider(work, target, "sysv", "early",
+             'int early(int n) { return n + 7; }\n__asm__(".symver early,qq_number@QQ_2");\n', "QQ_2 {};\n")
+    checked("first-alias", ["-learly", "-ldata", *flags], 47, "QQ_2", True)
+    # Replace the same SONAME without changing the client or the build flags.
+    indirect = ('static int add(int n) { return n + 5; }\n'
+                'static int (*resolve(void))(int) { return add; }\n'
+                'int qq_number(int) __attribute__((ifunc("resolve")));\n')
+    for i in range(2):
+        provider(work, target, "gnu", "data", indirect)
+        checked(f"ifunc-{i}", ["-ldata", *flags], 45, "", True)
+        if i == 0:
+            provider(work, target, "gnu", "data", "int qq_number;\n")
+            rejected(["-ldata", *flags])
     pack_versions(lib, versions)
     checked("packed", flags, 42, "QQ_2", True)
     invalid_versions(qq, target, work, settings, lib, versions)
@@ -171,8 +212,31 @@ def exercise(qq, target, work, sysroot):
     provider(work, target, "gnu", "second", "int qq_marker(void) { return 0; }\n",
              "QQ_2 { global: qq_marker; };\n")
     checked("shared-label", ["-lsecond", *flags], 42, "QQ_2", True)
-    (work / "qq.toml").write_text('name = "client"\n[link]\nlibs = ["choice"]\nsearch = ["."]\n',
-                                  encoding="ascii")
+    # Only the client loader sees this stand-in for the implicit math library.
+    runtime = work / "runtime"
+    runtime.mkdir()
+    provider(runtime, target, "gnu", "math", "int qq_number;\n", soname="libm.so.6")
+    rejected(["-L", runtime])
+    provider(runtime, target, "gnu", "math", PROVIDER, MAP, soname="libm.so.6")
+    path = f"{runtime}:{work}"
+    loader = dict(launch, QEMU_SET_ENV=f"LD_LIBRARY_PATH={path}") if prefix else dict(launch, LD_LIBRARY_PATH=path)
+    # A matching filename with a different SONAME cannot describe this dependency.
+    other = work / "other"
+    other.mkdir()
+    shutil.copyfile(work / "libsimple.so", other / "libm.so.6")
+    checked("implicit", ["-L", other, "-L", runtime], 42, "QQ_2", True, loader)
+    checked("implicit-shadow", ["-L", work, "-lsimple", "-L", runtime], 45, "", True, loader)
+    # Looking up a dead declaration must leave a static executable byte-for-byte unchanged.
+    dead = work / "dead.qq"
+    dead.write_text("extern qq_number(n i32) i32\nmain() int: 0\n", encoding="ascii")
+    for name, args in (("static", []), ("unused", ["-L", runtime])):
+        run([qq, "build", "-t", target, "--verify-output", *args, "-o", work / name, dead], work, settings)
+    require((work / "static").read_bytes() == (work / "unused").read_bytes(), (target, "unused library"))
+    manifest = work / "qq.toml"
+    manifest.write_text('name = "client"\n[link]\nsearch = ["other", "runtime"]\n', encoding="ascii")
+    checked("project", [], 42, "QQ_2", True, loader)
+    require((work / "project").read_bytes() == (work / "implicit").read_bytes(), (target, "project search"))
+    manifest.write_text('name = "client"\n[link]\nlibs = ["choice"]\nsearch = ["."]\n', encoding="ascii")
     checked("package", [], 42, "QQ_2", True)
     if prefix == ():
         result = run([qq, "test", "-t", target, "--verify-output", source], work, launch)
