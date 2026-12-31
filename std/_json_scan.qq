@@ -123,14 +123,17 @@ pkg skip_str_tail(src str,p uint) uint:
   p+=esc_len(src[p+1],cp)
  0
 
-_skip_frac_exp(ptr const *byte,n,p uint) uint:
- if p<n&&ptr[p]=='.':
-  p++;if p>=n||(ptr[p]-'0')>9: return 0
-  while p<n&&(ptr[p]-'0')<=9: p++
- if p<n&&((ptr[p]|0x20)=='e'):
-  p++;if p<n&&(ptr[p]=='+'||ptr[p]=='-'): p++
-  if p>=n||(ptr[p]-'0')>9: return 0
-  while p<n&&(ptr[p]-'0')<=9: p++
+pkg skip_frac_exp(s str,p uint) uint:
+ n=s.len
+ if p<n&&s[p]=='.':
+  p++
+  if p>=n||(s[p]-'0')>9: return 0
+  while p<n&&(s[p]-'0')<=9: p++
+ if p<n&&((s[p]|0x20)=='e'):
+  p++
+  if p<n&&(s[p]=='+'||s[p]=='-'): p++
+  if p>=n||(s[p]-'0')>9: return 0
+  while p<n&&(s[p]-'0')<=9: p++
  p
 
 // The stack holds 128 containers. Typed decoding can impose a smaller budget.
@@ -185,7 +188,7 @@ pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
       if m!=0 {p+=ctz(m)>>3;break}
       p+=8
     if p<n&&(ptr[p]=='.'||((ptr[p]|0x20)=='e')):
-     p=_skip_frac_exp(ptr,n,p)
+     p=skip_frac_exp(src,p)
      if p==0: break
    elif c=='{'||c=='[':
     if (sp>>1)>=limit:

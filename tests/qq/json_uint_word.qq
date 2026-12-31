@@ -30,7 +30,7 @@ test "JSON unsigned member word scan keeps tails, separators, and overflow":
 
 test "JSON spaces keep precise spans and validate the next key":
  for val in ["0","1234567890123456","18446744073709551615","18446744073709551616","-0","1.5","123e-2",
-  "true","\"x\"","\"a\\n\"","[42]"]:
+  "0.25E+2","18446744073709551616.0","-1.2e-3","{\"x\":[1.25]}","true","\"x\"","\"a\\n\"","[42]"]:
   for pad in [""," \t\r\n"]:
    src=f"{{\"a\":  {val}{pad},   \"b\": 7{pad}}}"
    check(src)
@@ -40,8 +40,11 @@ test "JSON spaces keep precise spans and validate the next key":
    b=it.next() else trap()
    assert(b.0=="b"&&b.1=="7"&&it.next_span_with_u64()==none&&it.ok())
  for bad in ["01}","1e+}","7.}","123x}","42,   }","42,  ","42,  false}","42, \x0b\"b\":0}",
-  "1 .5}","2 e3}","3\x0b}","\"a\" false}"]:
+  "1 .5}","2 e3}","3\x0b}","\"a\" false}","1.2.3}","1e2e3}","-1e2e3}","true.5}",
+  "\"x\"e2}","[]e2}","{}.5}","[1,]}","[1]","-1","\"x\""]:
   src=f"{{\"a\":  {bad}"
+  raw=json.obj_iter(src)
+  assert(raw.next()==none&&!raw.ok())
   it=json.obj_iter(src)
   assert(it.next_span_with_u64()==none&&!it.ok()&&it.next()==none)
 

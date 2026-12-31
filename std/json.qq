@@ -4,7 +4,7 @@
 import std/_bit_repr: bitcast,r_u64_le
 import std/str_int as dec;import std/str_scan as scan
 import std/_unicode_codec as unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
-import std/_json_scan: MAX_DEPTH,is_ws,skip_at,skip_str_tail,scan_inner,escape,esc_len,unescape_inner
+import std/_json_scan: MAX_DEPTH,is_ws,skip_at,skip_frac_exp,skip_str_tail,scan_inner,escape,esc_len,unescape_inner
 const _U64_MAX_DIV10=1844674407370955161
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 
@@ -241,15 +241,15 @@ ObjIter._next_span<R>() R:
       // The shifted final word has a zero stop at EOF.
       elif q<n: q+=ctz(jx.ascii_marks(jx.pair_window(s,q)))>>3
       if q<n&&s[q]=='"': end=q+1
-      else:
-       end=_finish_quote(s,q)
-       if end==0:
-        _fail()
-        return if R.kind=="bool": false else: none
+      else: end=_finish_quote(s,q)
      elif c==' ':
       v++
       continue
-     else: end=jx.pair_plain_end(s,v)
+     else:
+      end=jx.pair_plain_end(s,v)
+      if end==0:
+       if c in '-','[','{': end=skip_at(s,v,MAX_DEPTH-1) !_: 0
+       else: break
     else:
      if c=='0' {number=0;end=v+1}
      else:
@@ -294,7 +294,8 @@ ObjIter._next_span<R>() R:
      ok=_next_span_slow(e,end)
      if R.kind=="bool": return ok
      else: return if ok&&_ve==end: number else: none
-    break
+    _fail()
+    return if R.kind=="bool": false else: none
  if R.kind=="bool": _next_span_slow(e,0,first)
  else: if _next_span_slow(e,0,first)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
 _finish_quote(s str,stop uint) uint:
@@ -327,7 +328,12 @@ ObjIter._next_span_slow(plain_end,end uint,first uint=0) bool:
   p++
  if p<n&&s[p]<=0x20: p=_ws(s,p)
  vstart=p
- if end!=0&&end<n&&(s[end]<=0x20||s[end] in ',','}'): p=end
+ if p<end&&end<n:
+  // Signed numbers and other complete values cannot take another suffix.
+  if s[end] in '.','e','E'&&s[p]-'0'<=9:
+   p=skip_frac_exp(s,end)
+   if p==0: return _fail()
+  else: p=end
  else: p=skip_at(s,p,MAX_DEPTH-1) !_: return _fail()
  ve=p
  if p<n&&s[p]<=0x20: p=_ws(s,p)
