@@ -208,7 +208,7 @@ pkg with_process_args<T,H>(head H,args const []str,mode *T) int uses io alloc:
    slots[1]=head[1].ptr as uint;slots[count+1]=head[1].len
   _pack_process_args<H>(slots,args,count)
   result=mode.launch(slots,slots+count*uint.size,n)
-  if n>_PROCESS_STACK_ARGC: free(slots as *byte)
+  if n>_PROCESS_STACK_ARGC: free(slots)
   result
 
 // Float encodings and same-width signed keys admit every bit pattern.
