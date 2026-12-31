@@ -3,7 +3,7 @@ import mir2/ir.*
 import mir2/types: U64
 import mirv2_bridge_borrow: Root
 
-_read(op byte) bool: op in PLACE_ROOT,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN
+_read(op byte) bool: op in PLACE_ROOT,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD
 
 // A saved view writes its endpoints to separate slots. Those stores do
 // not change the local read by either bound.
@@ -36,16 +36,22 @@ _same(m const *Mir,a,b uint,suffix *uint) bool:
   if dst.op!=PLACE_ROOT||m.places[dst.x].root==m.places[left.x].root: return false
  true
 
-_direct(m const *Mir,id uint) ?uint:
- inst=&m.code[id]
- if inst.op!=VIEW_RANGE: return none
- v=&m.views[inst.x]
- if !(m.code[v.base].op in PLACE_ROOT,VIEW_ARG): return none
- inst.x
+// A named range can be replayed with different access. Its original
+// bounds and backing place still identify the same coordinate system.
+_window(m const *Mir,a,b uint) bool:
+ if a==b: return true
+ x=m.code[a]
+ y=m.code[b]
+ if x.op!=y.op: return false
+ if x.op in PLACE_ROOT,VIEW_ARG: return true
+ if x.op!=VIEW_RANGE: return false
+ p=m.views[x.x]
+ q=m.views[y.x]
+ p.base==q.base&&p.lo==q.lo&&p.hi==q.hi
 
 // Borrow order keeps each root contiguous. A shared boundary applies
 // to a pair on that root even when other arguments use separate storage.
-pkg share(m *Mir,roots const []Root,order const []uint):
+pkg share(m *Mir,roots const []Root,order []uint) uses alloc:
  suffix=m.code.len
  first=0 as uint
  while first+1<roots.len:
@@ -55,16 +61,17 @@ pkg share(m *Mir,roots const []Root,order const []uint):
   if end==first+2: _pair(m,a,&roots[first+1],order,&suffix)
   first=end
 
-_pair(m *Mir,a,b const *Root,order const []uint,suffix *uint):
+_pair(m *Mir,a,b const *Root,order []uint,suffix *uint) uses alloc:
  if a.view.block!=b.view.block: return
  first=order[a.ordinal]
  second=order[b.ordinal]
  if m.code[first].op!=VIEW_RANGE||m.code[second].op!=VIEW_RANGE: return
- ix=_direct(m,a.view.view.id) else: return
- iy=_direct(m,b.view.view.id) else: return
- x=&m.views[ix]
- y=&m.views[iy]
- if x.read_only&&y.read_only: return
+ u=m.code[a.view.view.id]
+ v=m.code[b.view.view.id]
+ if u.op!=VIEW_RANGE||v.op!=VIEW_RANGE: return
+ x=&m.views[u.x]
+ y=&m.views[v.x]
+ if x.read_only&&y.read_only||!_window(m,x.base,y.base): return
  // Test the original endpoints before any spills. Only the equivalent
  // block-local values used by the call can be shared after a later split.
  forward=_same(m,x.hi,y.lo,suffix)
@@ -73,11 +80,20 @@ _pair(m *Mir,a,b const *Root,order const []uint,suffix *uint):
  j=m.code[second].x
  left=m.views[i]
  right=m.views[j]
- base=if left.base<right.base: left.base else: right.base
- m.views[i].base=base
- m.views[j].base=base
  if forward:
   if left.hi<right.lo: m.views[j].lo=left.hi
   else: m.views[i].hi=right.lo
  elif left.lo<right.hi: m.views[j].hi=left.lo
  else: m.views[i].lo=right.hi
+ base=if left.base<right.base: left.base else: right.base
+ // If the shared argument came first, its original check must stay there.
+ // Check the same bounds against the later writable parent for the call.
+ if left.base!=right.base&&m.code[base].op==VIEW_RANGE&&m.views[m.code[base].x].read_only:
+  before=left.base==base
+  shared=m.views[if before: i else: j]
+  shared.base=if before: right.base else: left.base
+  site=m.code[if before: first else: second].loc
+  order[if before: a.ordinal else: b.ordinal]=m.view(VIEW_RANGE,shared,site)
+  return
+ m.views[i].base=base
+ m.views[j].base=base
