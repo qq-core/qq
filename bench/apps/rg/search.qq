@@ -162,10 +162,14 @@ Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io
 
 // Owners take their latest job. Idle workers steal an older one.
 // Pending counts queued and active jobs, including the root.
-Worker.next() ?Job uses sync:
+Worker.next(finished bool) ?Job uses sync:
  while true:
   guard=work.lock()
   w=guard.as_mut()
+  if finished:
+   w.pending--
+   if w.pending==0: ready.as_ref().shutdown()
+   finished=false
   if w.failed||w.pending==0: return none
   if w.stacks[id].len!=0: return w.stacks[id].pop()
   for i..w.stacks.len:
@@ -182,6 +186,7 @@ Worker.publish(batch *vec.Vec<Job>) uses alloc sync:
  w.pending+=wake
  while batch.pop() as task: w.stacks[id].push(task)
  guard.close()
+ if !parallel: return
  for i..wake:
   if !ready.as_ref().try_send(1): break
 
@@ -258,17 +263,15 @@ run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  q=query.as_ref();block=vec.zeros<byte>(65536)
  wide=lines.matcher(&q.pattern)
  walk Traversal
- while job.next() as task:
+ finished=false
+ while job.next(finished) as task:
   walk.visit(&job,task,&block,&wide,q) !io:
    guard=job.work.lock()
    w=guard.as_mut()
    w.failed=true
    job.ready.as_ref().shutdown()
    return false
-  guard=job.work.lock()
-  w=guard.as_mut()
-  w.pending--
-  if w.pending==0: job.ready.as_ref().shutdown()
+  finished=true
  job.flush()
 
 main() int uses io alloc sync panic:
