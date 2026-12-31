@@ -9,7 +9,21 @@ import mir2_affine
 import std/vec
 import mir2_opt_test: check,run
 
-struct Shape: shared,changing,scale_only,late_trap bool
+struct Shape:
+ shared,changing,scale_only,late_trap bool
+ shift,reverse,outer,variable,left,second,rival bool
+ dynamic,once,up,literal,negated,early bool
+ amount uint
+
+_shift(m *Mir,ty byte,x,k,n uint,s Shape) uint uses alloc:
+ count=if s.variable: n else: m.add(Inst{op=LIT ty=U64 x=s.amount})
+ nine=m.add(Inst{op=LIT =ty x=9})
+ if s.outer: x=m.add(Inst{op=MUL =ty x=k y=x})
+ x=m.add(Inst{op=SUB =ty x=if s.reverse: nine else: x y=if s.reverse: x else: nine})
+ v=m.add(Inst{op=SHL =ty x=if s.left: nine else: x y=if s.left: x else: count})
+ if s.shared: _=m.call(1,ty,[v],SourceLoc{line=5 col=9})
+ if s.outer: return v
+ m.add(Inst{op=MUL =ty x=v y=k})
 
 _chain(m *Mir,ty byte,x,k uint,s Shape) uint uses alloc:
  nine=m.add(Inst{op=LIT =ty x=9})
@@ -17,45 +31,73 @@ _chain(m *Mir,ty byte,x,k uint,s Shape) uint uses alloc:
   scaled=m.add(Inst{op=MUL =ty x=nine y=x})
   return m.add(Inst{op=MUL =ty x=scaled y=k})
  seven=m.add(Inst{op=LIT =ty x=7})
- delta=m.add(Inst{op=SUB =ty =x y=seven})
+ delta=if s.reverse: m.add(Inst{op=SUB =ty x=seven y=x}) else: m.add(Inst{op=SUB =ty =x y=seven})
  product=m.add(Inst{op=MUL =ty x=k y=delta})
  if s.shared: _=m.call(1,ty,[product],SourceLoc{line=19 col=3})
  scaled=m.add(Inst{op=MUL =ty x=nine y=product})
  m.add(Inst{op=SUB =ty x=scaled y=seven})
 
-// Carry (n,k,x) to the body as (x,n,k). The header uses the same
-// expression on exit. Keep the observation before a final division.
+// Carry (n,k,x) to the body as (x,n,k). Optionally reuse the chain
+// on exit or observe the result before a final division.
 _loop(ty byte,s Shape) Mir uses alloc:
  m=Mir{result=ty}
  entry=m.start([ty,ty,ty])
- initial=m.edge(1,[0,1,2])
+ fixed=(s.shift||s.reverse||s.rival||s.literal)&&!s.dynamic
+ limit=if s.once: 1 else: 7
+ n=if fixed: m.add(Inst{op=LIT =ty x=if s.up: 0 else: limit}) else: 0
+ k=if s.literal: m.add(Inst{op=LIT =ty x=3}) else: 1
+ if s.negated:
+  zero=m.add(Inst{op=LIT =ty})
+  k=m.add(Inst{op=SUB =ty x=zero y=k})
+ initial=m.edge(1,[n,k,2])
  m.finish(entry,Term{kind=JUMP yes=initial})
  h=m.code.len
  head=m.start([ty,ty,ty])
- value=_chain(&m,ty,h+2,h+1,s)
- zero=m.add(Inst{op=LIT =ty})
- more=m.add(Inst{op=NE ty=BOOL x=h y=zero})
+ value=if s.shift||s.reverse||s.literal: h+2 else: _chain(&m,ty,h+2,h+1,s)
+ last=m.add(Inst{op=LIT =ty x=if s.up: limit else: 0})
+ op=if s.up: LT elif fixed||s.dynamic: GT else: NE
+ more=m.add(Inst{=op ty=BOOL x=h y=last})
  yes=m.edge(2,[h+2,h,h+1])
  no=m.edge(3,[value])
  m.finish(head,Term{kind=BRANCH value=more =yes =no})
  p=m.code.len
  body=m.start([ty,ty,ty])
- result=_chain(&m,ty,p,p+2,s)
+ result=if s.shift: _shift(&m,ty,p,p+2,p+1,s) else: _chain(&m,ty,p,p+2,s)
+ if s.rival:
+  other=_shift(&m,ty,p,p+2,p+1,Shape{amount=5})
+  result=m.add(Inst{op=BIT_XOR =ty x=result y=other})
  one=m.add(Inst{op=LIT =ty x=1})
- next=m.add(Inst{op=SUB =ty x=p+1 y=one})
+ next=m.add(Inst{op=if s.up: ADD else: SUB, =ty x=p+1 y=one})
  if s.late_trap: _=m.call(1,ty,[result],SourceLoc{line=26 col=3})
  x=if s.late_trap: m.add(Inst{op=DIV =ty x=result y=next loc=SourceLoc{line=27 col=6}}) else: result
  back=m.edge(1,[next,if s.changing: p else: p+2,x])
- m.finish(body,Term{kind=JUMP yes=back})
+ if s.early:
+  keep=m.add(Inst{op=NE ty=BOOL x=p+2 y=one})
+  leave=m.edge(4,[x])
+  m.finish(body,Term{kind=BRANCH value=keep yes=back no=leave})
+ else: m.finish(body,Term{kind=JUMP yes=back})
+ if s.second:
+  // A second cycle reduces the result to its low bit.
+  q=m.code.len
+  tail=m.start([ty])
+  mask=m.add(Inst{op=LIT =ty x=1})
+  low=m.add(Inst{op=BIT_AND =ty x=q y=mask})
+  again=m.add(Inst{op=NE ty=BOOL x=q y=low})
+  repeat=m.edge(3,[low])
+  done=m.edge(4,[q])
+  m.finish(tail,Term{kind=BRANCH value=again yes=repeat no=done})
  end=m.start([ty])
  m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ if s.early:
+  done=m.start([ty])
+  m.finish(done,Term{kind=RET value=m.blocks[done].first})
  m
 
-_products(m const *Mir) uint:
+_ops(m const *Mir,op byte) uint:
  count=0
  for b in m.blocks[1..]:
   for v in m.code[b.first..b.end]:
-   if v.op==MUL: count++
+   if v.op==op: count++
  count
 
 _exercise(ty byte,s Shape,expect uint) uses alloc panic:
@@ -72,9 +114,16 @@ _exercise(ty byte,s Shape,expect uint) uses alloc panic:
   assert(lifted.blocks[0].term.yes.count==3+expect)
  use m=_loop(ty,s)
  check(&m,&table)
- if expect!=0: assert(_products(&original)==4&&_products(&m)==2)
+ if expect!=0:
+  if s.shift: assert(_ops(&m,SHL)==0&&_ops(&m,MUL)==1)
+  else:
+   extra=if s.rival: 1 else: 0
+   chains=if s.reverse||s.literal: 1 else: 2
+   assert(_ops(&original,MUL)==2*chains+extra&&_ops(&m,MUL)==chains+extra)
+   assert(_ops(&m,SHL)==extra)
  for n in [0,1,2,11]:
-  for k in [0,1,~0,1<<63]:
+  if n!=0&&(s.shift||s.reverse||s.rival||s.literal)&&!s.dynamic: continue
+  for k in [0,1,13,~0,1<<63]:
    for x in [0,7,~0,(1<<63)-1]:
     args=[n,k,x]
     observed=run(&original,args[..])
@@ -91,6 +140,41 @@ test "preserve changing coefficients, shared products and narrower words":
  _exercise(U64,Shape{changing=true},0)
  _exercise(I64,Shape{shared=true},0)
  _exercise(I32,Shape{},0)
+
+test "a left shift scales either subtraction order before or after the invariant product":
+ for ty in [I64,U64]:
+  for outer in [false,true]:
+   for reverse in [false,true]:
+    for amount in [1,5,63,64,67,~0]:
+     _exercise(ty,Shape{shift=true =amount =outer =reverse},if amount&63==0: 0 else: 2)
+  _exercise(ty,Shape{reverse=true},2)
+  _exercise(ty,Shape{shift=true amount=5 reverse=true late_trap=true},2)
+
+test "a shared shift, varying count or exchanged multiplier cannot supply a fixed scale":
+ _exercise(U64,Shape{shift=true amount=6 shared=true},0)
+ _exercise(I64,Shape{shift=true amount=6 changing=true},0)
+ _exercise(U64,Shape{shift=true variable=true},0)
+ _exercise(I64,Shape{shift=true left=true},0)
+ _exercise(I32,Shape{shift=true amount=6},0)
+
+test "require a second trip before setting up a new scale":
+ _exercise(U64,Shape{shift=true amount=5 up=true},2)
+ _exercise(I64,Shape{shift=true amount=5 once=true},0)
+ _exercise(U64,Shape{reverse=true once=true up=true},0)
+ _exercise(I64,Shape{shift=true amount=5 dynamic=true},0)
+ _exercise(U64,Shape{reverse=true dynamic=true},0)
+
+test "leave fixed factors visible to loop reduction and skip a conditional latch":
+ _exercise(U64,Shape{shift=true amount=5 literal=true},0)
+ _exercise(I64,Shape{reverse=true literal=true negated=true},0)
+ _exercise(U64,Shape{literal=true},2)
+ _exercise(I64,Shape{shift=true amount=5 early=true},0)
+
+test "keep established products when another chain competes or a second cycle is present":
+ _exercise(U64,Shape{shift=true amount=6 second=true},0)
+ _exercise(I64,Shape{reverse=true second=true},0)
+ _exercise(U64,Shape{second=true},2)
+ _exercise(U64,Shape{rival=true},2)
 
 test "product readers decline global IDs even outside the scalar pipeline":
  use table=signatures.new(1,global_count=98)

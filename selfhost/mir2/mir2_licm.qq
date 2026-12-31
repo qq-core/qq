@@ -2,6 +2,7 @@
 /// SSA crosses a block boundary only via an explicit parallel transfer.
 import ir.*
 import mir2_factor
+import types: I64,U64
 import mir2_affine
 import mir2_flow: Flow,Link
 import mir2_rewrite: Writer,writer
@@ -43,6 +44,35 @@ Motion.seed(m const *Mir,g const *Flow,path const []uint,entry,back Edge):
   id=head.first+i
   origin[id]=if origin[m.args[back.first+i]]==id: m.args[entry.first+i] else: ~0
 
+// Require room for a second iteration before paying for a new scale.
+// Read the starting counter on the entry edge and the stride on the
+// latch edge. This is only a cost test. Keep the original loop guards.
+_worth(m const *Mir,path const []uint,entry,back Edge) bool:
+ if path.len!=2||m.blocks[path[0]].term.kind!=JUMP: return false
+ head=m.blocks[entry.target]
+ t=head.term
+ if t.kind!=BRANCH||t.yes.target!=path[0]: return false
+ cmp=m.code[t.value]
+ if !(cmp.op in LT,GT): return false
+ counter=m.code[cmp.x]
+ bound=m.code[cmp.y]
+ if counter.op!=PARAM||!(counter.ty in I64,U64)||bound.op!=LIT: return false
+ column=cmp.x-head.first
+ start=m.code[m.args[entry.first+column]]
+ if start.op!=LIT: return false
+ step=m.code[m.args[back.first+column]]
+ up=cmp.op==LT
+ if step.op!=(if up: ADD else: SUB)||m.code[step.x].op!=PARAM: return false
+ if m.args[t.yes.first+(step.x-m.blocks[path[0]].first)]!=cmp.x: return false
+ stride=m.code[step.y]
+ if stride.op!=LIT||stride.x==0: return false
+ lo=if up: start.x else: bound.x
+ hi=if up: bound.x else: start.x
+ if counter.ty==I64:
+  if (lo as int)>=(hi as int): return false
+ elif lo>=hi: return false
+ hi-lo>stride.x
+
 Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,g const *Flow,
  path const []uint,entry,back Link) uses alloc:
  if m.blocks[entry.source].term.kind!=JUMP||routes[entry.source].count!=0: return
@@ -51,12 +81,14 @@ Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,
  seed(m,g,path,entry.edge,back.edge)
  start=recipes.len
  count=0
+ products=0
  for k in 0..path.len:
   node=path[path.len-1-k]
   b=m.blocks[node]
   if k!=0: forward(m,g,node)
   for id in b.first+b.params..b.end:
    v=m.code[id]
+   if v.op==MUL: products++
    if v.op==LIT:
     recipes.push(Recipe{=id =v})
     origin[id]=id
@@ -86,7 +118,11 @@ Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,
     position[id]=count
  form=0
  if count==0&&recipes.len>start:
-  form=affine.scan(m,origin[..],path)
+  // More live inputs can displace another loop's reduction at selection.
+  // Two products for an existing chain and one for a separate shifted
+  // chain would also compete for the same preheader.
+  extend=products>0&&products<=2&&g.links.len==m.blocks.len&&_worth(m,path,entry.edge,back.edge)
+  form=affine.scan(m,origin[..],path,extend=extend)
   if form!=0: count=affine.register(form,&tags)
  if count==0:
   recipes.truncate(start)

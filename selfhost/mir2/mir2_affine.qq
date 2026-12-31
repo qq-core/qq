@@ -11,25 +11,40 @@ pkg struct Plans: forms Vec<Form>,sources,readers Vec<uint>
 // Walk towards the varying parameter. Before encountering k the
 // remaining expression is scale * v + constant. After k it is
 // (scale * v + linear) * k + constant. All operations wrap at 64 bits.
-_chain(m const *Mir,origin,readers const []uint,root uint) ?(Form,uint):
+_chain(m const *Mir,origin,readers const []uint,root uint,extend bool) ?(Form,uint):
  id=root
  ty=m.code[id].ty
  if !(ty in I64,U64): return none
  form=Form{=ty factor=~0 scale=1}
  products=0
+ expanded=false
  for _ in 0..12:
   v=m.code[id]
   if v.op==PARAM:
    if origin[id]!=~0||products<2||form.factor==~0: return none
+   // Keep entry constants visible to loop reduction. A computed
+   // preheader product can hide a fixed step from the next pass.
+   if expanded&&m.code[form.factor].op!=PARAM: return none
    return (form,id)
   // An interior value with another reader would keep the original
   // product alive. Include calls and outgoing edges in that count.
   if id!=root&&readers[id]!=1: return none
+  // A fixed left shift multiplies by a power of two. Only its
+  // right operand can be the shift count.
+  if extend&&v.op==SHL:
+   k=m.code[v.y]
+   if k.op!=LIT: return none
+   expanded=true
+   amount=k.x&63
+   if amount!=0: products++
+   form.scale<<=amount
+   id=v.x
+   continue
   if !(v.op in MUL,ADD,SUB): return none
   arg=v.y
   id=v.x
   if origin[arg]==~0:
-   if v.op==SUB||origin[id]==~0: return none
+   if origin[id]==~0||v.op==SUB&&!extend: return none
    id=v.y
    arg=v.x
   value=m.code[arg]
@@ -41,28 +56,35 @@ _chain(m const *Mir,origin,readers const []uint,root uint) ?(Form,uint):
   else:
    if value.op!=LIT: return none
    delta=form.scale*value.x
-   if v.op==SUB: delta=0-delta
+   // c - x adds scale * c before negating the remaining scale.
+   if v.op==SUB:
+    if id==v.x: delta=0-delta
+    else:
+     expanded=true
+     form.scale=0-form.scale
    if form.factor==~0: form.constant+=delta
    else: form.linear+=delta
  none
 
 // Reuse one pair of preheader values across the guard and latch.
 // Select the outermost compatible chain in each block.
-pkg Plans.scan(m const *Mir,origin,path const []uint) uint uses alloc:
+pkg Plans.scan(m const *Mir,origin,path const []uint,extend bool=false) uint uses alloc:
  found=0
  for node in path:
   b=m.blocks[node]
   products=0
+  shift=false
   for v in m.code[b.first+b.params..b.end]:
    if v.op==MUL: products++
-  if products<2: continue
+   elif v.op==SHL: shift=true
+  if products<2&&!(extend&&products==1&&shift): continue
   if readers.len==0: readers.grow_zeros(m.code.len)
   if !mir2_factor.count(m,b,readers[..]): continue
   id=b.end
   while id>b.first+b.params:
    id--
-   if !(m.code[id].op in ADD,SUB,MUL): continue
-   if match_pair=_chain(m,origin,readers[..],id):
+   if !(m.code[id].op in ADD,SUB,MUL,SHL): continue
+   if match_pair=_chain(m,origin,readers[..],id,extend):
     form,x=match_pair
     if found==0:
      forms.push(form)
