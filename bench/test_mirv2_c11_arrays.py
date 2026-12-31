@@ -437,13 +437,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--cc", default="clang")
+    builds = {"checked": (), "release": ("--release",)}
+    parser.add_argument("--profile", choices=builds, help="run one build profile (default: both)")
     args = parser.parse_args()
+    profiles = (args.profile,) if args.profile else tuple(builds)
     with TemporaryDirectory(prefix="qq_mirv2_c11_arrays_") as name:
         work = Path(name)
-        for flags in ((), ("--release",)):
+        for profile in profiles:
+            flags = builds[profile]
             check_arrays(args.qq.resolve(), args.cc, work, flags)
             check_declines(args.qq.resolve(), work, flags)
-    print("Strict MIR C11 fixed arrays agree with ordinary C11 in checked and release builds")
+    print(f"Strict MIR C11 fixed arrays agree with ordinary C11 in {' and '.join(profiles)} builds")
 
 
 if __name__ == "__main__":
