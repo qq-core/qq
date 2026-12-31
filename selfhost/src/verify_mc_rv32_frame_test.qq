@@ -174,3 +174,15 @@ test "RV32 stack adjustments cannot pass the entry pointer":
  a.addi(SP,SP,-16)
  a.ret()
  _check(&a,at)
+
+test "RV32 system call results replace both incoming frame addresses":
+ for r in [A0,A1,A2,T0]:
+  use a=asm_new(false,8)
+  a.addi(SP,SP,-16)
+  a.mv(r,SP)
+  a.ecall()
+  at=a.pos()
+  a.addi(SP,r,16)
+  a.ret()
+  if r in A0,A1: _check(&a,at)
+  else: _check(&a)

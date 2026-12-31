@@ -113,15 +113,16 @@ _rv_add_t6_sp(w uint) bool:
 _FRAME_LIMIT int=0x7fff0000
 _rv_offset(off int) bool: off>=-_FRAME_LIMIT&&off<=_FRAME_LIMIT
 
-_rv_set_sp(st *_RvSt,next int) bool:
- if next>0||!_rv_offset(next)||(next & 15)!=0: return false
+_rv_set_sp(st *_RvSt,next int) (bool,str):
+ if (next & 15)!=0: return (false,"misaligned RV32 stack pointer")
+ if next>0||!_rv_offset(next): return (false,"invalid RV32 stack pointer")
  if next>st.sp&&st.sv!=0:
   live=st.sv
   while live!=0:
-   if st.slots[ctz(live)]<next: return false
+   if st.slots[ctz(live)]<next: return (false,"invalid RV32 stack pointer")
    live&=live-1
  st.sp=next
- true
+ (true,"")
 
 _rv_save(st *_RvSt,idx uint,addr int) bool:
  bit=1 <<idx
@@ -262,14 +263,19 @@ _verify_frames(p const *byte,size uint,fns,is_fn *Vec<uint>) McVerifyRes uses al
      if !ok: return _fail("unrestored RV32 frame at indirect tail call",pc * 4)
      break
     if op==0x73&&w==0x00100073: break
-    if op==0x73&&w==0x00000073&&(st.sp & 15)!=0: return _fail("misaligned RV32 stack at syscall",pc * 4)
+    if w==0x00000073:
+     if (st.sp & 15)!=0: return _fail("misaligned RV32 stack at syscall",pc * 4)
+     // The two integer result words no longer name their input stack slots.
+     st.addr_valid&=~((1<<10)|(1<<11))
+     pc++;st.pc=pc;continue
     if op==0x13&&((w>>12) & 7)==0:
      rd=(w>>7) & 31;rs1=(w>>15) & 31;imm=_sext(w>>20,12)
      known,base=_rv_addr(&st,rs1)
      if known&&rd!=0&&rd!=2&&!_rv_offset(base+imm): return _fail("RV32 stack offset out of range",pc * 4)
      if rd==2:
       if !known: return _fail("untracked RV32 stack pointer modification",pc * 4)
-      if !_rv_set_sp(&st,base+imm): return _fail("invalid RV32 stack pointer",pc * 4)
+      ok,msg=_rv_set_sp(&st,base+imm)
+      if !ok: return _fail(msg,pc * 4)
      elif rd==8:
       _rv_write(&st,rd)
       st.fp_ok=known
@@ -289,7 +295,9 @@ _verify_frames(p const *byte,size uint,fns,is_fn *Vec<uint>) McVerifyRes uses al
      // A zero low part can disappear in the peephole pass. Use the
      // size that reached this subtraction, including at a branch target.
      if pc+1>=n||!_rv_add_t6_sp(_u32(p,(pc+1) * 4)): return _fail("invalid wide RV32 frame prologue",pc * 4)
-     if st.t6_kind!=_T6_IMM||st.t6 <=2032||!_rv_set_sp(&st,st.sp-st.t6): return _fail("invalid wide RV32 frame size",pc * 4)
+     if st.t6_kind!=_T6_IMM||st.t6 <=2032: return _fail("invalid wide RV32 frame size",pc * 4)
+     ok,_=_rv_set_sp(&st,st.sp-st.t6)
+     if !ok: return _fail("invalid wide RV32 frame size",pc * 4)
      pc++;st.pc=pc;continue
     if _rv_add_t6_sp(w):
      if st.t6_kind!=_T6_IMM: return _fail("untracked RV32 stack offset",pc * 4)
