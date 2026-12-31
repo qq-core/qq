@@ -128,7 +128,8 @@ _single<H,R>(s str,start uint,out *str.Buf,final,bb,bn,level,links uint,table []
  lf uint[286];df uint[30]
  used,extra,_=_parse<H,R>(s,start,level,0,links,table,lf[..],df[..])
  offset=H.size/4+links
- return block.write(s[start..],table[offset..offset+used],lf[..],df[..],extra,out,final,bb,bn,R.size==_SMALL*4)
+ split=block.split_candidate(s[start..],level)
+ return block.write(s[start..],table[offset..offset+used],lf[..],df[..],extra,out,final,bb,bn,R.size==_SMALL*4,split)
 
 /// Writes one dynamic-Huffman block and preserves the pending bit state.
 pkg block_into(s str,out *str.Buf,bfinal,bb,bn,level uint) (uint,uint) uses alloc:
@@ -212,9 +213,9 @@ _history(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32
  hs=if deferred: _STREAM_HSIZE else: _head_count(table.len)
  rs=if deferred||table.len==hs+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
  full=rs==_SCAN_SIZE&&s.len-start==_CHUNK
- split=input.len==0&&1<level<9&&full&&block.split_candidate(s[start..])
+ split=block.split_candidate(s[start..],level,deferred&&full&&input.len>0)
  if deferred:
-  if full&&!split:
+  if full&&split==0:
    table.reset_zeros(hs)
    if _repeat_bound(s,start,table[..]):
     group.stored(s[start..],out,bfinal,bb,bn)

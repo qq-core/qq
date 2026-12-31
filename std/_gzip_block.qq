@@ -28,19 +28,20 @@ _stored(s str,out *str.Buf,final,bb,bn uint) uses alloc:
 // Build the canonical lengths before allocating output or assigning bit patterns.
 // The joined literal and distance trees need at most one run code per length.
 struct _Tree:
- ll byte[286]
- dl byte[30]
+ // Put distance lengths directly after the last used literal or length
+ // symbol. The two alphabets form one sequence in the block header.
+ lengths byte[316]
  cl byte[19]
  run u32[316]
  hlit,hdist,hclen,count_run uint
 
-_Tree._runs(seq const []byte,cf []uint):
- n=seq.len
+_Tree._runs(cf []uint):
+ n=hlit+hdist
  count_run=0
  i=0
  while i<n:
-  val=seq[i] as uint;end=i+1
-  while end<n&&seq[end]==seq[i]: end++
+  val=lengths[i] as uint;end=i+1
+  while end<n&&lengths[end]==lengths[i]: end++
   count=end-i
   if val==0:
    left=count
@@ -60,37 +61,37 @@ _Tree._runs(seq const []byte,cf []uint):
    for _..left {run[count_run]=val as u32;count_run++;cf[val]++}
   i=end
 
-_Tree.price(lf,df []uint,extra uint,shared bool=false) uint uses alloc:
+_Tree.price(lf,df []uint,extra uint,shared bool=false) uint:
  lf[256]++
  has_dist=false
  for i..30: if df[i]>0: has_dist=true
- if !has_dist: df[0]=1
- if !ht.build_codes(lf,ll[..],15)||!ht.build_codes(df,dl[..],15):
-  return 0
- hlit=286;while hlit>257&&ll[hlit-1]==0: hlit--
- hdist=30;while hdist>1&&dl[hdist-1]==0: hdist--
- use seq=vec.with_cap<byte>(hlit+hdist)
- seq.extend_slice(ll[..hlit])
- seq.extend_slice(dl[..hdist])
+ if !ht.build_codes(lf,lengths[..286],15): return 0
+ hlit=286;while hlit>257&&lengths[hlit-1]==0: hlit--
+ // Keep a placeholder code out of the distance counts used to price a split.
+ if has_dist:
+  if !ht.build_codes(df,lengths[hlit..hlit+30],15): return 0
+ else: lengths[hlit]=1
+ hdist=30;while hdist>1&&lengths[hlit+hdist-1]==0: hdist--
  cf uint[19]
- _runs(seq[..],cf[..])
+ _runs(cf[..])
  if !ht.build_codes(cf[..],cl[..],7): return 0
  // A short run of common lengths can cost less than code 16 and its two extra bits.
  if shared&&cf[16]>0:
   for j..19: cf[j]=0
-  _runs(seq[..],cf[..])
+  _runs(cf[..])
   if !ht.build_codes(cf[..],cl[..],7): return 0
  hclen=19;while hclen>4&&cl[_ORDER[hclen-1] as uint]==0: hclen--
  bits=17+3*hclen+cf[16]*2+cf[17]*3+cf[18]*7+extra
  for i..19: bits+=cf[i]*(cl[i] as uint)
- for i..hlit: bits+=lf[i]*(ll[i] as uint)
+ for i..hlit: bits+=lf[i]*(lengths[i] as uint)
  if has_dist:
-  for i..hdist: bits+=df[i]*(dl[i] as uint)
+  for i..hdist: bits+=df[i]*(lengths[hlit+i] as uint)
  bits
 
 _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) uses alloc:
+ ll=lengths[..hlit];dl=lengths[hlit..hlit+hdist]
  lc uint[286];dc uint[30];cc uint[19]
- if !ht.assign_codes(ll[..],lc[..],15)||!ht.assign_codes(dl[..],dc[..],15)||!ht.assign_codes(cl[..],cc[..],7):
+ if !ht.assign_codes(ll,lc[..],15)||!ht.assign_codes(dl,dc[..],15)||!ht.assign_codes(cl[..],cc[..],7):
   return (0,0,false)
  _put(out,&bb,&bn,bfinal|4,3);_put(out,&bb,&bn,hlit-257,5);_put(out,&bb,&bn,hdist-1,5);_put(out,&bb,&bn,hclen-4,4)
  for i..hclen: _put(out,&bb,&bn,cl[_ORDER[i] as uint] as uint,3)
@@ -100,11 +101,11 @@ _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) u
   _put(out,&bb,&bn,cc[sym],cl[sym] as uint)
   if eb>0: _put(out,&bb,&bn,extra,eb)
  // Include extra bits in the width of each match code. Literals keep their original representation.
- for i in 257..286:
+ for i in 257..hlit:
   width=ll[i] as uint
   if 265<=i<285: width+=(i-261)>>2
   lc[i]|=width<<16
- for i..30:
+ for i..hdist:
   width=dl[i] as uint
   if i>=4: width+=(i>>1)-1
   dc[i]|=width<<16
@@ -139,25 +140,57 @@ _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) u
  if bfinal!=0: _finish(out,bb,bn)
  (bb,bn,true)
 
-// Count 32 samples per half in eight independent byte lanes.
-pkg split_candidate(s str) bool:
+const _BIAS=0x8080808080808080 as u64
+
+_difference(delta u64) u64:
+ positive=(((delta&_BIAS)>>7)*255)&(delta^_BIAS)
+ // The sum of positive changes is at most 64 and is half the absolute difference.
+ (positive*(0x0101010101010101 as u64))>>56
+
+// The prefix score increases when a sample is more common at the start.
+// A score offset of 64 per sample covers the largest possible decrease.
+_change(s str,delta u64) uint:
+ score=64*256
+ best=score
+ prefix=128
+ for i..256:
+  p=((2*i+1)*s.len)>>9
+  lane=(s[p] as uint)>>5<<3
+  score+=((delta>>lane)&255) as uint
+  score-=128
+  if score>best {best=score;prefix=i+1}
+ cut=(prefix*s.len)>>8
+ // Keep two substantial blocks. Ignore small shifts near the midpoint.
+ if cut<s.len/8||cut>s.len-s.len/8: return s.len/2
+ if s.len/2-s.len/32<=cut<=s.len/2+s.len/32: return s.len/2
+ cut
+
+// Compare the two outer quarters. A second sample confirms the change
+// before we spend time rebuilding a deferred dictionary.
+pkg split_candidate(s str,level uint,confirm bool=false) uint:
  left u64;right u64
  half=s.len/2
- if half<=128+31*1025: return false
- for i..32:
-  p=128+i*1025
-  left+=(1 as u64) <<((s[p] as uint)>>5<<3)
-  right+=(1 as u64) <<((s[p+half] as uint)>>5<<3)
- // Bias each lane before subtraction to prevent a borrow across lanes.
- bias=0x8080808080808080 as u64
- delta=(left|bias)-right
- positive=(((delta&bias)>>7)*255)&(delta^bias)
- // The sum of positive changes is at most 32 and is half the absolute difference.
- total=(positive*(0x0101010101010101 as u64))>>56
- total>=13
+ if level<=1||level>=9||half<16384: return 0
+ // With at least 256 bytes per interval, an odd stride and a small
+ // offset keep both sets in range even when the block is partial.
+ step=(half/64+1)|1
+ first=step/8
+ delta u64
+ for round..2:
+  for i..32:
+   p=first+i*step
+   left+=(1 as u64) <<((s[p] as uint)>>5<<3)
+   right+=(1 as u64) <<((s[s.len-p-1] as uint)>>5<<3)
+  // Bias each lane before subtraction. Even after 64 samples,
+  // each difference stays in 64..192 and the lanes remain independent.
+  delta=(left|_BIAS)-right
+  if _difference(delta)<(round+1)*13: return 0
+  if !confirm: break
+  first=0;step-=2
+ _change(s,delta)
 
 pkg write(s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,final,bb,bn uint,
- small bool=false,split bool=false) (uint,uint) uses alloc:
+ small bool=false,split uint=0) (uint,uint) uses alloc:
  start=out.len
  align=(8-((bn+3)&7))&7
  stored=3+align+32+s.len*8
@@ -170,10 +203,10 @@ pkg write(s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,final,bb
  else:
   tree _Tree
   bits=tree.price(lf,df,extra)
-  if split&&bits>0:
+  if split>0&&bits>0:
    limit=bits
    limit min=stored
-   next,pending,ok=_emit_midpoint(s.len,tokens,lf,df,extra,out,final,bb,bn,limit)
+   next,pending,ok=_emit_split(split,tokens,lf,df,extra,out,final,bb,bn,limit)
    if ok: return (next,pending)
   if bits!=0&&bits<stored:
    value,width,ok=tree.emit(tokens,out,final,bb,bn)
@@ -236,9 +269,9 @@ _length(t uint) uint:
  if sym<256: return 1
  (tables.lit_entry(0,sym)>>19)+((t>>9)&31)
 
-// Price the settled tokens on both sides of a complete match near the midpoint.
+// Prefer a complete match near the selected position. A literal can end the block in a long run.
 // The unsplit tree is already priced. Reuse it when two trees would cost more.
-_emit_midpoint(size uint,tokens const []u32,lf,df const []uint,
+_emit_split(cut uint,tokens const []u32,lf,df const []uint,
  extra uint,out *str.Buf,final,bb,bn,limit uint) (uint,uint,bool) uses alloc:
  left_l uint[286]
  left_d uint[30]
@@ -255,8 +288,9 @@ _emit_midpoint(size uint,tokens const []u32,lf,df const []uint,
    n+=_length(t)
    kept=used
   else: n++
-  if n>=size/2: break
- if kept==0||kept>=tokens.len||used-kept>=258: return (0,0,false)
+  if n>=cut: break
+ if kept==0||used-kept>=258: kept=used
+ if kept>=tokens.len: return (0,0,false)
  // The tokens after the retained match are literals.
  for t in tokens[kept..used]: left_l[t as uint]--
  tail_l uint[286]
@@ -265,12 +299,14 @@ _emit_midpoint(size uint,tokens const []u32,lf,df const []uint,
  // The unsplit tree added its own end code to the histogram.
  tail_l[256]=0
  for i..30: tail_d[i]=df[i]-left_d[i]
- left_extra=_extra(left_l[..],left_d[..])
+ // The same matches contribute the same extra bits on either side.
+ if extra>=limit: return (0,0,false)
+ limit-=extra
  left _Tree
  right _Tree
- a=left.price(left_l[..],left_d[..],left_extra)
+ a=left.price(left_l[..],left_d[..],0)
  if a==0||a>=limit: return (0,0,false)
- b=right.price(tail_l[..],tail_d[..],extra-left_extra)
+ b=right.price(tail_l[..],tail_d[..],0)
  if b==0||a+b>=limit: return (0,0,false)
  start=out.len
  value,width,ok=left.emit(tokens[..kept],out,0,bb,bn)
@@ -376,7 +412,7 @@ pkg Group.stored(s str,out *str.Buf,final,bb,bn uint) uses alloc:
  _stored(s,out,final,bb,bn)
 
 pkg Group.append(input,s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,
- final,bb,bn uint,split bool=false) (uint,uint) uses alloc:
+ final,bb,bn uint,split uint=0) (uint,uint) uses alloc:
  if input.len>0:
   sparse=tokens.len*16<=s.len&&s.len>=_MIN_BYTES
   if _parts.len>0&&(!sparse||_tokens.len+tokens.len>_MAX_TOKENS):

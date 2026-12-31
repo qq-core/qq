@@ -39,3 +39,49 @@ test "streaming gzip keeps a midpoint match intact before the final block":
   use decoded=gzip.decompress_str(wire.as_str(),raw.len+tail.len)?
   data=decoded.as_str()
   assert(data[..raw.len]==raw.as_str()&&data[raw.len..]==tail)
+
+test "one-shot gzip splits a full block with and without a following byte":
+ use raw=_midpoint_input()
+ raw.push_byte(0)
+ for n in [raw.len-1,raw.len]:
+  data=raw.as_str()[..n]
+  use wire=enc.compress_str(data)
+  // The match crosses the alphabet change. Stay below six bits per input byte.
+  assert(wire.len*8<n*6)
+  use decoded=gzip.decompress_str(wire.as_str(),n)?
+  assert(decoded.as_str()==data)
+
+// Concatenate the length-one and length-three Lyndon words over 32 symbols.
+// Every triple is unique, so there is no match on which to end the first block.
+test "gzip can split a block made entirely of literals":
+ use raw=str.buf_with_cap(65536)
+ for base in [0,128]:
+  for i..32:
+   raw.push_byte((base+i) as byte)
+   for j in i..32:
+    for k in i+1..32:
+     raw.push_byte((base+i) as byte)
+     raw.push_byte((base+j) as byte)
+     raw.push_byte((base+k) as byte)
+ use wire=enc.compress_str(raw.as_str())
+ assert(wire.len*8<raw.len*6)
+ use decoded=gzip.decompress_str(wire.as_str(),raw.len)?
+ assert(decoded.as_str()==raw.as_str())
+
+ // The first alphabet occupies four fifths of this prefix. A midpoint
+ // cut would leave both alphabets in the second tree.
+ uneven=raw.as_str()[..40960]
+ use shorter=enc.compress_str(uneven)
+ assert(shorter.len*32<uneven.len*21)
+ use plain=gzip.decompress_str(shorter.as_str(),uneven.len)?
+ assert(plain.as_str()==uneven)
+
+ // Finish a partial stream exactly at the split threshold.
+ part=raw.as_str()[16384..49152]
+ use stream=enc.encoder(6)
+ use partial=str.buf_new()
+ stream.write(part,&partial)
+ stream.finish(&partial)
+ assert((partial[10]&7)==4)
+ use result=gzip.decompress_str(partial.as_str(),part.len)?
+ assert(result.as_str()==part)
