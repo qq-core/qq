@@ -7,28 +7,21 @@ _p2_rw(w,r uint) uint: a64_opt9.pair_rw(w,r)
 _p2_dead(wp *word, tp *uint, tot, start, r, dep uint, ret_x1 bool) bool:
  a64_opt9.dead_in_window(wp,tp,tot,start,r,dep,ret_x1,.pair)
 
-_next_unmarked(wp *word,tp *uint,tot,i uint) uint:
- trust:
-  for j in i+1..tot:
-   if (tp[j>>6]&(1<<(j&63)))!=0: break
-   if wp[j]!=0: return j
- tot
-
 // Pair two independent frame copies. The second load must still leave its value in the original register.
 _frame_copy(wp *word,tp *uint,tot,i,w uint,ret_x1 bool) bool:
  r=w&31
  if i+3>=tot||r>=FP||r==X16: return false
  trust:
-  j=_next_unmarked(wp,tp,tot,i)
+  j=mirv2_a64_float.next_unmarked(wp,tp,tot,i)
   if j>=tot: return false
   s=wp[j] as uint
   if (s&0xffc003ff)!=(0xf9000000|(FP<<5)|r): return false
   src=(w>>10)&0xfff
   dst=(s>>10)&0xfff
   if src>63||dst>63||(src<=dst+1&&dst<=src+1): return false
-  k=_next_unmarked(wp,tp,tot,j)
+  k=mirv2_a64_float.next_unmarked(wp,tp,tot,j)
   if k>=tot||wp[k] as uint!=w+1024: return false
-  l=_next_unmarked(wp,tp,tot,k)
+  l=mirv2_a64_float.next_unmarked(wp,tp,tot,k)
   if l>=tot||wp[l] as uint!=s+1024: return false
   if !_p2_dead(wp,tp,tot,l+1,X16,0,ret_x1): return false
   regs=(r<<10)|(FP<<5)|X16

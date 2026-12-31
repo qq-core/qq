@@ -64,3 +64,32 @@ test "AArch64 raw address fixups report page overflow before emitting an image":
  use out=_link(&a,1<<30,true)
  assert(!out.ok&&out.buf.len==0&&a.overflow)
  assert(a.words[idx]==arm.NOP&&a.words[idx+1]==arm.NOP)
+
+test "AArch64 sign folding respects marked slots and live FP temporaries":
+ for dbl in [false,true]:
+  for v..10:
+   use a=arm.asm_with_cap(6)
+   s=if v==0: 0 else: 1
+   if v>=8:
+    a.fmov_from(dbl,3,1);a.cbz(5,2);a.emit(0xd65f03c0)
+   elif v==7:
+    // TBZ cannot move one word farther to the CBZ target.
+    a.words.reset_zeros(8188);a.words[0]=arm.encode_tbz(4,0,8191,false)
+    a.fmov_from(dbl,3,s);a.cbz(5,3)
+    a.emit(0xd65f03c0);a.emit(0)
+   a.fmov_to(dbl,s,3*s)
+   if v==6: a.emit(0)
+   if v<7: a.fneg(dbl,2*s,s)
+   if v<8: a.fmov_from(if v==2: !dbl else: dbl,0,if v==7: s else: 2*s)
+   if v==3||v==4: a.fmov_from(dbl,1,v-2)
+   a.emit(0xd65f03c0)
+   if v==9: a.emit(0x97fffffe) // BL also reaches the restore.
+   use labels=vec.zeros<uint>(6*((a.words.len+63)>>6))
+   if v>=7: _=a64_for.peep_mark(a.words.ptr,labels.ptr,a.words.len)
+   elif v>=5: labels[0]=2
+   _=a64_fp_peep.peep_fp_opt(a.words.ptr,labels.ptr,a.words.len,0,1<<3,false,true)
+   if v<2:
+    assert(a.words[0]==((if dbl: 0xd2410000 else: 0x52010000)|(3*s<<5)) as word&&a.words[1]==0&&a.words[2]==0)
+   elif v>=8: assert((a.words[3]==0)==(v==8))
+   elif v==7: assert(a.words[8192]==(if dbl: 0x9e670061 else: 0x1e270061))
+   else: assert(a.words[if v==6: 2 else: 1]!=0)
