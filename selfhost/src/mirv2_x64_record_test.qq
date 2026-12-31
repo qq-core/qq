@@ -181,8 +181,8 @@ main() uses io:
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
   assert(out.ok&&count==2)
   code=out.data.as_str()
-  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x0f\x92\xc0"))
-  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x0f\x93\xc0"))
+  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xf7\xd8"))
+  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xff\xc0"))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
 
 test "MirV2 counts scalar inputs past borrowed records":
@@ -455,7 +455,8 @@ main() uses io:
  f fn(const *Item,const *Item) bool=before
  print_u(f(&a,&b) as uint)
 "#
- _check_order(src,"\x3a\x46\x10\x75\x17\x48\x8b\x07\x48\x3b\x06\x75\x08\x48\x8b\x47\x08\x48\x3b\x46\x08\x0f\x92\xc0")
+ expect="\x3a\x46\x10\x75\x15\x48\x8b\x07\x48\x3b\x06\x75\x08\x48\x8b\x47\x08\x48\x3b\x46\x08\x19\xc0\xf7\xd8"
+ _check_order(src,expect)
 
 test "MirV2 keeps the early ordering result across a long field update":
  use src=str.buf_new()

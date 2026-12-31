@@ -269,8 +269,14 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
      a.cmp(x,y)
    if b.term.kind==ir.RET:
     branch.finish=a.pos()
-    a.setcc(cc,RAX)
-    a.movzx8(RAX,RAX)
+    if cc in CC_B,CC_AE:
+     // SBB EAX,EAX yields zero or -1 from carry. NEG returns
+     // carry as a Boolean and INC returns its complement.
+     a.code.push("\x19\xc0")
+     a.code.push(if cc==CC_B: "\xf7\xd8" else: "\xff\xc0")
+    else:
+     a.setcc(cc,RAX)
+     a.movzx8(RAX,RAX)
     a.ret_()
     return !a.overflow
    continue
@@ -330,7 +336,7 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  a.ret_()
  !a.overflow
 
-// Matching comparisons share one SETcc. Every taken edge reaches it with
+// Matching comparisons share one return. Every taken edge reaches it with
 // the flags from its own comparison and skips all remaining field accesses.
 Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,branch *Branch) bool uses alloc:
