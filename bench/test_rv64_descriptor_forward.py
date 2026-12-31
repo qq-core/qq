@@ -78,7 +78,16 @@ array_tail() uses io:
  counts[args_len()] = 7
  print_u(counts[args_len()] as uint)
 
+// Keep two slice lengths live across wide frame displacements.
+wide_views():
+ a u16[2048]
+ b u16[2052]
+ for i..3:
+  a[1] = i as u16
+  assert(split_view(a[..], b[..]) == 2047 * 100 + 2052 * 10 + i)
+
 main() uses io state:
+ wide_views()
  a u16[3] = [11,29,7]
  data const []u16 = a[..]
  print_u(forward("echo", data, 5))

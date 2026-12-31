@@ -10,8 +10,9 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  for i..13:
   if (st.sv & (1 <<i))!=0&&prev.slots[i]!=st.slots[i]: return (-1,"inconsistent RV64 frame state at control-flow merge")
  if prev.offset_reg!=st.offset_reg||prev.offset!=st.offset: st.offset_reg=0
+ if !prev.t6_literal||prev.t6_delta!=st.t6_delta: st.t6_literal=false
  st.nonlocal_frame=st.nonlocal_frame||prev.nonlocal_frame
- alias_changed=prev.offset_reg!=st.offset_reg||prev.nonlocal_frame!=st.nonlocal_frame
+ alias_changed=prev.offset_reg!=st.offset_reg||prev.t6_literal!=st.t6_literal||prev.nonlocal_frame!=st.nonlocal_frame
  if prev.index!=st.index:
   // A spill on only one path leaves the checked registers intact.
   prior=prev.index

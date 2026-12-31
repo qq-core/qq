@@ -94,12 +94,50 @@ test "wide frame displacements follow signed arithmetic and require the same val
  assert(b.offset_reg==7&&b.offset==-8194)
  changed,_=rv_join_state(&a,&b)
  assert(changed==1&&a.offset_reg==0)
+ rv_offset_step(&a,0x000013b7) // lui t2,1
  rv_offset_step(&a,0x40000fb7) // lui t6,0x40000
  rv_offset_step(&a,0x001f9f93) // slli t6,t6,1
- assert(a.offset_reg==0)
- rv_offset_step(&a,0x000013b7)
+ assert(!rv_displacement(&a,31).0&&rv_displacement(&a,7)==(true,4096))
  rv_offset_step(&a,0x00053383) // ld t2,0(a0)
  assert(a.offset_reg==0)
  rv_offset_step(&a,0x000013b7)
  rv_call(&a)
  assert(a.offset_reg==0)
+
+_displacement(low uint) RvState:
+ st=RvState{}
+ rv_offset_step(&st,0xffff_ffb7) // lui t6,-1
+ rv_offset_step(&st,low)
+ rv_offset_step(&st,0x01f4_0533) // add a0,s0,t6
+ st
+
+test "a slice length and a wide displacement remain independent on both paths":
+ a=_displacement(0xfe8f_8f9b) // addiw t6,t6,-24
+ b=a
+ rv_offset_step(&b,0x0000_1337) // lui t1,1
+ rv_offset_step(&b,0x0005_0293) // mv t0,a0
+ assert(rv_displacement(&b,6)==(true,4096))
+ assert(rv_displacement(&b,31)==(true,-4120))
+ changed,_=rv_join_state(&b,&a)
+ assert(changed==1&&!rv_displacement(&b,6).0)
+ assert(rv_displacement(&b,31)==(true,-4120))
+ rv_offset_step(&b,0x001f_9f93) // slli t6,t6,1
+ assert(rv_displacement(&b,31)==(true,-8240))
+ rv_offset_step(&b,0x01f4_0fb3) // add t6,s0,t6 now holds an address
+ assert(!rv_displacement(&b,31).0)
+
+test "a scaled displacement needs the same live t6 on every incoming path":
+ s=_displacement(0xfe8f_8f9b)
+ other=_displacement(0xff0f_8f9b) // addiw t6,t6,-16
+ a=s
+ changed,_=rv_join_state(&a,&other)
+ assert(changed==1)
+ rv_offset_step(&a,0x001f_9f93)
+ assert(!rv_displacement(&a,31).0)
+ for w in [0x0005_3f83,0x73]: // ld t6,0(a0) or ecall
+  b=s
+  rv_offset_step(&b,w)
+  rv_offset_step(&b,0x001f_9f93)
+  assert(!rv_displacement(&b,31).0)
+ rv_call(&s)
+ assert(!rv_displacement(&s,31).0)

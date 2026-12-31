@@ -148,7 +148,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      vidx[pc]=states.len
      states.push(st)
     w=rvt.read(p,off+pc * 4);op=w & 0x7f
-    reg=st.offset_reg as uint;delta=st.offset
+    known,delta=rv_displacement(&st,(w>>20)&31)
     andi=st.andi
     st.andi=rv_next_andi(andi,w)
     rv_offset_step(&st,w)
@@ -217,7 +217,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      st.incoming=0;st.store_ranges=0;st.stride_reg=0
      rv_forget_recent_store(&st)
     // A materialized signed displacement has the same frame effects as ADDI.
-    add_off=reg!=0&&(w&0xfff0_707f)==(reg<<20|0x33)
+    add_off=known&&(w&0xfe00_707f)==0x33
     wide_sp=w==0x01f10133
     if wide_sp&&!add_off: return _fail("untracked RV64 stack pointer modification",off+pc * 4)
     if (w&0x707f)==0x13||add_off:
@@ -251,11 +251,11 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       low=rv_sext(up>>20,12);up=rvt.read(p,off+(pc - 2) * 4)
      if (up & 0xfff)!=0xfb7: return _fail("invalid wide RV64 frame prologue",off+pc * 4)
      frame=rv_sext(up & 0xfffff000,32)+low
-     if st.offset_reg!=31||st.offset!=frame||frame <=2032: return _fail("invalid wide RV64 frame size",off+pc * 4)
+     if !st.t6_literal||st.t6_delta!=frame||frame <=2032: return _fail("invalid wide RV64 frame size",off+pc * 4)
      base=st.sp
      err=rv_move_sp(&st,base,-frame,true)
      if err.len!=0: return _fail(err,off+pc * 4)
-     rv_set_reg(&st,31,1,base,base);st.offset_reg=0
+     rv_set_reg(&st,31,1,base,base);st.t6_literal=false
      st.index=bounds.Index{} // The second instruction overwrites t6.
      pc+=2;st.pc=pc;continue
     if op==0x2f:

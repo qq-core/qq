@@ -13,11 +13,11 @@ RV_MIN_LO=-0x8000_0000
 pkg struct RvState:
  pc uint
  sp,fp,t6 int
- offset int
+ offset,t6_delta int
  andi uint
  index Index
  offset_reg byte
- fp_ok,t6_ok,nonlocal_frame bool
+ fp_ok,t6_ok,t6_literal,nonlocal_frame bool
  sv,dirty uint
  slots int[13]
  addr_valid,addr_bound,addr_maybe,store_ranges uint
@@ -416,36 +416,40 @@ pkg rv_fp_step(st *RvState,w uint):
 pkg rv_fp_store_kind(st const *RvState,r uint) byte:
  if !st.addr_uncertain&&((st.fp_scalar as uint)&(1<<r))!=0: 0 else: 2
 
-// Keep a materialized wide frame displacement across unrelated instructions.
-// LUI may target a loop-invariant temporary instead of the usual t6.
+// The optimizer reuses t6 for wide frame displacements while another
+// register holds the slice length. Neither literal is itself a frame address.
+pkg rv_displacement(st const *RvState,r uint) (bool,int):
+ if r==31: return (st.t6_literal,st.t6_delta)
+ (r!=0&&r==st.offset_reg as uint,st.offset)
+
 pkg rv_offset_step(st *RvState,w uint):
  op=w&127
- if st.offset_reg==0&&op!=0x37&&((w>>7)&31)!=31: return
- if w==0x73 {st.offset_reg=0;return}
+ if st.offset_reg==0&&!st.t6_literal&&op!=0x37&&((w>>7)&31)!=31: return
+ if w==0x73 {st.offset_reg=0;st.t6_literal=false;return}
  rd=rv_rd(w)
  if rd==0||rd>=32: return
  src=(w>>15)&31
- prev=st.offset_reg as uint
- if rd==prev: st.offset_reg=0
- if op==0x37:
-  st.offset=rv_sext(w&0xffff_f000,32)
+ known,base=rv_displacement(st,src)
+ if rd==31: st.t6_literal=false
+ elif rd==st.offset_reg as uint: st.offset_reg=0
+ value int=0
+ if op==0x37: value=rv_sext(w&0xffff_f000,32)
  elif (w&0x707f) in 0x13,0x1b:
   low=rv_sext(w>>20,12)
-  if src==0&&rd==31: st.offset=low
-  elif src==prev&&prev!=0:
-   if op==0x1b: st.offset=rv_sext((st.offset as uint)+(low as uint),32)
-   else:
-    ok,next=rv_add_off(st.offset,low)
-    if !ok: return
-    st.offset=next
-  else: return
- elif (w&0xfc00_707f)==0x1013&&src==prev&&prev!=0:
+  if src==0&&rd==31: value=low
+  elif !known: return
+  elif op==0x1b: value=rv_sext((base as uint)+(low as uint),32)
+  else:
+   ok,next=rv_add_off(base,low)
+   if !ok: return
+   value=next
+ elif (w&0xfc00_707f)==0x1013&&known:
   shift=w>>20
-  scaled=((st.offset as uint)<<shift) as int
-  if (scaled>>shift)!=st.offset||scaled<RV_MIN_LO||scaled>0x7fff_ffff: return
-  st.offset=scaled
+  value=((base as uint)<<shift) as int
+  if (value>>shift)!=base||value<RV_MIN_LO||value>0x7fff_ffff: return
  else: return
- st.offset_reg=rd as byte
+ if rd==31 {st.t6_delta=value;st.t6_literal=true}
+ else {st.offset=value;st.offset_reg=rd as byte}
 
 // An arbitrary destination can alias a later load even through another register.
 // Forgetting a local spill or clobbering its source does not undo that write.
@@ -467,7 +471,7 @@ pkg rv_call(st *RvState):
  st.addr_valid&=keep;st.addr_bound&=keep
  st.addr_maybe&=keep;st.store_ranges&=keep
  st.t6_ok=false
- st.offset_reg=0
+ st.offset_reg=0;st.t6_literal=false
  st.fp_ptr_maybe=false;st.fp_scalar=0
 
 pkg rv_save(st *RvState,idx uint,addr int) bool:
