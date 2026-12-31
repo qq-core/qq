@@ -1,7 +1,7 @@
 /// C11 expression emission, lvalues, casts, coercions, and binary ops (zero-alloc direct to g.eb / g.out).
 
 import ast.*; import cgen.*; import tys.*
-import cval_cast;import cgen_str_slot;import cval_slots
+import cval_cast;import cval_cmp;import cgen_str_slot;import cval_slots
 
 pkg is_slot_pointer(g *CGen,tid uint) bool:
  g.bare&&(g.sm.tys[tid].kind in K_PTR,K_FNPTR)
@@ -119,7 +119,7 @@ const_u64(sm *Sema, eid, bits uint) uint:
  t = &sm.tys[ei.ty]; if t.kind != K_INT || t.flag: return 0
  v = _mask_bits(v, t.a); if v == 0 || _mask_bits(v, bits) != v: 0 else: v
 
-_emit_lhs(g *CGen, ltm, ex_b uint) uses alloc mem:
+pkg emit_operand(g *CGen,ltm,ex_b uint) uses alloc mem:
  if ltm != NO: ew_tm(g, ltm) else: emit_expr(g, ex_b)
 
 w_bin_spans(g *CGen,op,ty,ml,nl,mr,nr uint,file uint=0,line uint=0) uses alloc mem:
@@ -221,8 +221,8 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if g.sm.is_float(it) { ew(g, "(-("); emit_expr(g, ex.b); ew(g, "))"); return }
   ew(g, "(("); ew(g, cty(g, it)); ew(g, ")(0ULL-(uint64_t)("); emit_expr(g, ex.b); ew(g, ")))"); return
  if k==EK_BINARY {_emit_bin_bare(g,eid,ex.a,ex.b,ex.c,ei.ty,wrap);return}
- if k == EK_CHAINED { _emit_chained(g, ex); return }
- if k == EK_IN { _emit_in(g, ex); return }
+ if k==EK_CHAINED {cval_cmp.emit_chain(g,ex.a,ex.c,ex.d);return}
+ if k==EK_IN {cval_cmp.emit_membership(g,ex.a,ex.b,ex.c);return}
  if k == EK_CAST { emit_coerce(g, ex.b, ei.ty); emit_expr_acts(g, eid); return }
  if k == EK_ADDROF:
   if g.bare: _=cty(g,ei.ty)
@@ -332,11 +332,11 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   cgen_cty.write(g,lt);wb(g,' ');w_tm(g,ltm);wb(g,'=');eb_flush(g,m);w(g,";\n")
  if (op == BO_EQ || op == BO_NE) && g.sm.is_str_like(lt) && g.sm.is_str_like(rt):
   if op == BO_NE: ew(g, "(!")
-  cgen.string_eq(g, true); _emit_lhs(g, ltm, eb); ewb(g, ','); emit_expr(g, ec); ewb(g, ')')
+  cgen.string_eq(g,true);emit_operand(g,ltm,eb);ewb(g,',');emit_expr(g,ec);ewb(g,')')
   if op == BO_NE: ewb(g, ')')
   return
  if (op == BO_ADD || op == BO_SUB) && (g.sm.is_ptr(lt) || g.sm.is_ptr(rt)):
-  ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,")((uintptr_t)(");_emit_lhs(g,ltm,eb)
+  ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,")((uintptr_t)(");emit_operand(g,ltm,eb)
   ew(g, if op == BO_ADD: ")+(uintptr_t)(" else: ")-(uintptr_t)("); emit_expr(g, ec); ew(g, ")))"); return
  op_ty=if !is_cmp(op): ty elif lt==rt: lt else: g.sm.unify(lt,rt)
  t = g.sm.tys[op_ty]; same = lt == rt && lt == op_ty
@@ -345,7 +345,8 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  if t.kind==K_INT&&(op in BO_ADD,BO_SUB,BO_MUL):
   sym=binary_op(op)
   uc = _unsigned_cty(t.a)
-  ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")(("); ew(g, uc); ew(g, ")("); _emit_lhs(g, ltm, eb); ewb(g, ')'); ew(g, sym)
+  ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")((");ew(g,uc);ew(g,")(")
+  emit_operand(g,ltm,eb);ewb(g,')');ew(g,sym)
   ewb(g, '('); ew(g, uc); ew(g, ")("); emit_expr(g, ec); ew(g, ")))"); return
  if t.kind != K_FLOAT && (op == BO_DIV || op == BO_REM):
   if t.kind == K_INT && !t.flag:
@@ -353,7 +354,8 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
    if k != 0:
     wt = _unsigned_cty(t.a)
     sfx = if t.a == 64: "ULL))" else: "U))"
-    ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")((("); ew(g, wt); ew(g, ")("); _emit_lhs(g, ltm, eb); ew(g, "))")
+    ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")(((");ew(g,wt);ew(g,")(")
+    emit_operand(g,ltm,eb);ew(g,"))")
     if (k & (k - 1)) == 0:
      if op == BO_DIV { ew(g, ">>"); ewu(g, ctz(k)); ew(g, "U))") }
      else { ewb(g, '&'); ewu(g, k - 1); ew(g, sfx) }
@@ -361,11 +363,12 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
     return
   sg = t.kind == K_INT && t.flag; ic = if sg: "int64_t" else: "uint64_t"
   if t.kind==K_INT&&is_elid(g,eid)&&!(g.bare&&t.a==64):
-   ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")((("); ew(g, ic); ew(g, ")("); _emit_lhs(g, ltm, eb)
+   ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")(((");ew(g,ic);ew(g,")(")
+   emit_operand(g,ltm,eb)
    ew(g, if op == BO_DIV: "))/((" else: "))%(("); ew(g, ic); ew(g, ")("); emit_expr(g, ec); ew(g, "))))"); return
   ex=g.sm.ctx.exprs[eid];m=g.eb.len
   cgen_trap.division(g,sg,op,cty(g,op_ty),ic,ex.file,ex.line,true)
-  _emit_lhs(g,ltm,eb)
+  emit_operand(g,ltm,eb)
   ew(g,"),(");ew(g,ic);ew(g,")(");emit_expr(g,ec);ew(g,")))")
   if g.has_lines(): cgen_trap.checked_temp(g,eid,op_ty,m)
   return
@@ -376,100 +379,22 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
    cgen.shift_right(g,true)
    cgen_cty.write_expr(g,op_ty)
    ew(g,")(")
-   _emit_lhs(g,ltm,eb)
+   emit_operand(g,ltm,eb)
    ew(g, "),(uint64_t)("); emit_expr(g, ec); ew(g, ")))"); return
   ew(g,"((")
   cgen_cty.write_expr(g,op_ty)
   ew(g,")(((uint64_t)")
   if t.kind == K_INT && t.a < 64 { ewb(g, '('); ew(g, _uwidth_cty(t.a)); ewb(g, ')') }
-  ewb(g, '('); _emit_lhs(g, ltm, eb)
+  ewb(g,'(');emit_operand(g,ltm,eb)
   ew(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); emit_expr(g, ec); ew(g, "))&63)))"); return
  if is_cmp(op):
   if wrap: ewb(g,'(')
-  _compare(g,op,ltm,NO,eb,ec,op_ty,same)
+  cval_cmp.emit_compare(g,op,ltm,NO,eb,ec,op_ty,same)
   if wrap: ewb(g,')')
   return
  sym=binary_op(op)
- ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")((");_emit_lhs(g,ltm,eb);
+ ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")((");emit_operand(g,ltm,eb);
  ewb(g,')');ew(g,sym);ewb(g,'(');emit_expr(g,ec);ew(g,")))")
-
-// Chained comparisons already saved both operands in temporaries.
-_compare(g *CGen,op,l,r,eb,ec,ty uint,same bool):
- k=g.sm.tys[ty].kind
- sym=binary_op(op)
- if k==K_INT&&!same:
-  tc=cty(g,ty)
-  ew(g,"((");ew(g,tc);ew(g,")(")
-  _emit_lhs(g,l,eb);ew(g,"))");ew(g,sym)
-  ew(g,"((");ew(g,tc);ew(g,")(")
-  _emit_lhs(g,r,ec);ew(g,"))")
- elif k==K_FNPTR&&op>=BO_LT:
-  // C restricts relational comparisons to object pointers.
-  ew(g,"(uintptr_t)(");_emit_lhs(g,l,eb);ewb(g,')')
-  ew(g,sym)
-  ew(g,"(uintptr_t)(");_emit_lhs(g,r,ec);ewb(g,')')
- else:
-  ewb(g,'(');_emit_lhs(g,l,eb);ewb(g,')')
-  ew(g,sym)
-  ewb(g,'(');_emit_lhs(g,r,ec);ewb(g,')')
-
-_emit_chained(g *CGen, ex Expr):
- tm = next_tmp(g)
- w(g, "bool "); w_tm(g, tm); w(g, "=false;\n{\n")
- v0 = g.sm.ctx.ids[ex.a]; prev_t = g.sm.einfo[v0].ty; prev = next_tmp(g)
- m0 = g.eb.len; emit_expr(g, v0)
- cgen_cty.write(g,prev_t);wb(g,' ');w_tm(g,prev);wb(g,'=');eb_flush(g,m0);w(g,";\n")
- for i..ex.d:
-  vid = g.sm.ctx.ids[ex.a + i + 1]; op = g.sm.ctx.ids[ex.c + i]
-  cur_t = g.sm.einfo[vid].ty; cur = next_tmp(g)
-  mc = g.eb.len; emit_expr(g, vid)
-  w(g, cty(g, cur_t)); wb(g, ' '); w_tm(g, cur); wb(g, '='); eb_flush(g, mc); w(g, ";\n")
-  ty=if prev_t==cur_t: cur_t else: g.sm.unify(prev_t,cur_t)
-  m=g.eb.len
-  _compare(g,op,prev,cur,NO,NO,ty,prev_t==cur_t)
-  if i+1==ex.d:
-   w_tm(g,tm);wb(g,'=');eb_flush(g,m);w(g,";\n")
-  else:
-   w(g,"if(");active=cov_emit.open_branch(g,vid)
-   eb_flush(g,m)
-   w(g,if active: ")){\n" else: "){\n")
-  prev=cur;prev_t=cur_t
- for _i..ex.d - 1: w(g, "}\n")
- w(g, "}\n"); ew_tm(g, tm)
-
-_emit_in(g *CGen, ex Expr):
- vt = g.sm.einfo[ex.a].ty
- if g.coverage==none&&!g.sm.is_str_like(vt)&&ex.c>0:
-  all_in = true
-  for i..ex.c { if !can_inline_c(g, g.sm.ctx.ids[ex.b + i]) { all_in = false; break } }
-  if all_in:
-   ark = trust { g.sm.einfo.ptr[ex.a].rk }
-   use_lv = ark == RK_LOCAL || ark == RK_SELF || ark == RK_GLOBAL
-   tv = NO
-   if !use_lv { m = g.eb.len; emit_expr(g, ex.a); tv = next_tmp(g); w(g, cty(g, vt)); wb(g, ' '); w_tm(g, tv); wb(g, '='); eb_flush(g, m); w(g, ";\n") }
-   ewb(g, '(')
-   for i..ex.c:
-    if i > 0: ew(g, "||")
-    iid = g.sm.ctx.ids[ex.b + i]; it = g.sm.einfo[iid].ty; ct = g.sm.unify(vt, it)
-    ewb(g, '(')
-    if g.sm.tys[ct].kind == K_INT && (vt != ct || it != ct) { ew(g, "(("); ew(g, cty(g, ct)); ew(g, ")("); if use_lv { emit_lval(g, ex.a) } else { ew_tm(g, tv) }; ew(g, "))==(("); ew(g, cty(g, ct)); ew(g, ")("); emit_expr(g, iid); ew(g, "))") }
-    else { if use_lv { emit_lval(g, ex.a) } else { ew_tm(g, tv) }; ew(g, "=="); emit_expr(g, iid) }
-    ewb(g, ')')
-   ewb(g, ')'); return
- m = g.eb.len; emit_expr(g, ex.a)
- tv = next_tmp(g); tm = next_tmp(g)
- w(g, cty(g, vt)); wb(g, ' '); w_tm(g, tv); wb(g, '='); eb_flush(g, m); w(g, ";\nbool "); w_tm(g, tm); w(g, "=false;\n")
- for i..ex.c:
-  w(g, "if(!"); w_tm(g, tm); w(g, "){\n")
-  iid = g.sm.ctx.ids[ex.b + i]; it = g.sm.einfo[iid].ty; ct = g.sm.unify(vt, it)
-  mi = g.eb.len; emit_expr(g, iid)
-  w(g,"if(");active=i+1<ex.c&&cov_emit.open_branch(g,iid)
-  if g.sm.is_str_like(vt) { cgen.string_eq(g, false); w_tm(g, tv); wb(g, ','); eb_flush(g, mi); wb(g, ')') }
-  elif g.sm.tys[ct].kind == K_INT && (vt != ct || it != ct) { w(g, "(("); w(g, cty(g, ct)); w(g, ")("); w_tm(g, tv); w(g, "))==(("); w(g, cty(g, ct)); w(g, ")("); eb_flush(g, mi); w(g, "))") }
-  else { w_tm(g, tv); w(g, "=="); eb_flush(g, mi) }
-  if active: wb(g,')')
-  w(g, ")"); w_tm(g, tm); w(g, "=true;\n}\n")
- ew_tm(g, tm)
 
 reassoc_scan(g *CGen, eid, lid, d uint) uint:
  if d >= 16: return 0

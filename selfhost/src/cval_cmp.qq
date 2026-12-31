@@ -1,0 +1,113 @@
+/// C11 comparisons, chains, and list membership.
+
+import ast.*;import cgen.*;import cval.*;import tys.*
+
+// Use the type chosen by the checker before C applies its usual conversions.
+_needs_cast(g const *CGen,ty uint,same bool) bool:
+ !same&&(g.sm.tys[ty].kind in K_INT,K_FLOAT)
+
+_open_cast(g *CGen,ty uint,expr bool) uses alloc mem:
+ if expr:
+  ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,")(")
+ else:
+  w(g,"((");cgen_cty.write(g,ty);w(g,")(")
+
+// Chained comparisons already saved both operands in temporaries.
+pkg emit_compare(g *CGen,op,l,r,eb,ec,ty uint,same bool) uses alloc mem:
+ sym=binary_op(op)
+ if _needs_cast(g,ty,same):
+  _open_cast(g,ty,true)
+  cval.emit_operand(g,l,eb);ew(g,"))");ew(g,sym)
+  _open_cast(g,ty,true)
+  cval.emit_operand(g,r,ec);ew(g,"))")
+ elif g.sm.tys[ty].kind==K_FNPTR&&op>=BO_LT:
+  // C restricts relational comparisons to object pointers.
+  ew(g,"(uintptr_t)(");cval.emit_operand(g,l,eb);ewb(g,')')
+  ew(g,sym)
+  ew(g,"(uintptr_t)(");cval.emit_operand(g,r,ec);ewb(g,')')
+ else:
+  ewb(g,'(');cval.emit_operand(g,l,eb);ewb(g,')')
+  ew(g,sym)
+  ewb(g,'(');cval.emit_operand(g,r,ec);ewb(g,')')
+
+pkg emit_chain(g *CGen,values,ops,count uint) uses alloc mem:
+ tm=next_tmp(g)
+ w(g,"bool ");w_tm(g,tm);w(g,"=false;\n{\n")
+ v0=g.sm.ctx.ids[values];prev_t=g.sm.einfo[v0].ty;prev=next_tmp(g)
+ m0=g.eb.len;emit_expr(g,v0)
+ cgen_cty.write(g,prev_t)
+ wb(g,' ');w_tm(g,prev);wb(g,'=')
+ eb_flush(g,m0);w(g,";\n")
+ for i..count:
+  vid=g.sm.ctx.ids[values+i+1];op=g.sm.ctx.ids[ops+i]
+  cur_t=g.sm.einfo[vid].ty;cur=next_tmp(g)
+  mc=g.eb.len;emit_expr(g,vid)
+  cgen_cty.write(g,cur_t)
+  wb(g,' ');w_tm(g,cur);wb(g,'=')
+  eb_flush(g,mc);w(g,";\n")
+  ty=if prev_t==cur_t: cur_t else: g.sm.unify(prev_t,cur_t)
+  m=g.eb.len
+  emit_compare(g,op,prev,cur,NO,NO,ty,prev_t==cur_t)
+  if i+1==count:
+   w_tm(g,tm);wb(g,'=')
+   eb_flush(g,m);w(g,";\n")
+  else:
+   w(g,"if(");active=cov_emit.open_branch(g,vid)
+   eb_flush(g,m)
+   w(g,if active: ")){\n" else: "){\n")
+  prev=cur;prev_t=cur_t
+ for _i..count - 1: w(g,"}\n")
+ w(g,"}\n");ew_tm(g,tm)
+
+pkg emit_membership(g *CGen,value,items,count uint) uses alloc mem:
+ vt=g.sm.einfo[value].ty
+ if g.coverage==none&&!g.sm.is_str_like(vt)&&count>0:
+  all_in=true
+  for i..count {if !can_inline_c(g,g.sm.ctx.ids[items+i]) {all_in=false;break}}
+  if all_in:
+   ark=trust {g.sm.einfo.ptr[value].rk}
+   use_lv=ark==RK_LOCAL||ark==RK_SELF||ark==RK_GLOBAL
+   tv=NO
+   if !use_lv:
+    m=g.eb.len;emit_expr(g,value);tv=next_tmp(g)
+    cgen_cty.write(g,vt)
+    wb(g,' ');w_tm(g,tv);wb(g,'=')
+    eb_flush(g,m);w(g,";\n")
+   ewb(g,'(')
+   for i..count:
+    if i > 0: ew(g,"||")
+    iid=g.sm.ctx.ids[items+i];it=g.sm.einfo[iid].ty;ct=g.sm.unify(vt,it)
+    ewb(g,'(')
+    cast=_needs_cast(g,ct,vt==ct&&it==ct)
+    if cast: _open_cast(g,ct,true)
+    if use_lv {emit_lval(g,value)} else {ew_tm(g,tv)}
+    if cast {ew(g,"))==");_open_cast(g,ct,true)} else: ew(g,"==")
+    emit_expr(g,iid)
+    if cast: ew(g,"))")
+    ewb(g,')')
+   ewb(g,')');return
+ m=g.eb.len;emit_expr(g,value)
+ tv=next_tmp(g);tm=next_tmp(g)
+ cgen_cty.write(g,vt)
+ wb(g,' ');w_tm(g,tv);wb(g,'=')
+ eb_flush(g,m)
+ w(g,";\nbool ");w_tm(g,tm);w(g,"=false;\n")
+ for i..count:
+  w(g,"if(!");w_tm(g,tm);w(g,"){\n")
+  iid=g.sm.ctx.ids[items+i];it=g.sm.einfo[iid].ty;ct=g.sm.unify(vt,it)
+  mi=g.eb.len;emit_expr(g,iid)
+  w(g,"if(");active=i+1<count&&cov_emit.open_branch(g,iid)
+  if g.sm.is_str_like(vt):
+   cgen.string_eq(g,false)
+   w_tm(g,tv);wb(g,',')
+   eb_flush(g,mi);wb(g,')')
+  else:
+   cast=_needs_cast(g,ct,vt==ct&&it==ct)
+   if cast: _open_cast(g,ct,false)
+   w_tm(g,tv)
+   if cast {w(g,"))==");_open_cast(g,ct,false)} else: w(g,"==")
+   eb_flush(g,mi)
+   if cast: w(g,"))")
+  if active: wb(g,')')
+  w(g,")");w_tm(g,tm);w(g,"=true;\n}\n")
+ ew_tm(g,tm)
