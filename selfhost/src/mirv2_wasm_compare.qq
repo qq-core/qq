@@ -39,14 +39,15 @@ pkg narrow(ip []WInsn,i uint) bool:
  ip[i+2].op=(code-(I64_EQ-I32_EQ)) as byte
  true
 
-// The narrower result keeps the original access width and signedness.
-pkg wrapped_load(op,align uint) byte:
+// Drop a widening conversion or keep the load width and signedness.
+pkg wrapped(op,align uint) byte:
+ if op in I64_SEXT32,I64_ZEXT32: return DEL
  if I64_LD8_S<=op<=I64_LD16_U: return (op-(I64_LD8_U-I32_LD8_U)) as byte
  if (op in I64_LD32_S,I64_LD32_U)&&align<=2: I32_LD as byte else: 0
 
-pkg narrow_load(ip []WInsn,i,op,next uint) bool:
- code=wrapped_load(op,ip[i].a)
- if code==0||!(next in I32_WRAP,I64_EQZ): return false
+pkg narrow_result(ip []WInsn,i,op,next uint) bool:
+ code=wrapped(op,ip[i].a)
+ if code==0: return false
  ip[i].op=code
  ip[i+1].op=if next==I32_WRAP: DEL else: I32_EQZ as byte
  true
