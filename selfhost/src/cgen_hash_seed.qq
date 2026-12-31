@@ -1,0 +1,66 @@
+import cgen.*
+
+/// Split translation units must share both the once control and the initialized state.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#include <stdatomic.h>
+QQ_SHARED atomic_bool _qq_hs_ready;
+QQ_SHARED _Atomic uint64_t _qq_hs_c;
+QQ_SHARED uint64_t _qq_hs_k0,_qq_hs_k1;
+
+static void _qq_hs_init(void){
+    uint64_t k[2]={0,0};
+    if(qq_os_random((uint8_t*)k,sizeof(k)))qq_trap(0x22);
+    _qq_hs_k0=k[0];
+    _qq_hs_k1=k[1];
+}
+
+#ifdef _WIN32
+#ifdef QQ_SECONDARY
+extern INIT_ONCE _qq_hs_once;
+#else
+QQ_SHARED INIT_ONCE _qq_hs_once=INIT_ONCE_STATIC_INIT;
+#endif
+static BOOL CALLBACK _qq_hs_start(PINIT_ONCE control,PVOID arg,PVOID *context){
+    (void)control;
+    (void)arg;
+    (void)context;
+    _qq_hs_init();
+    return TRUE;
+}
+#else
+#ifdef QQ_SECONDARY
+extern pthread_once_t _qq_hs_once;
+#else
+QQ_SHARED pthread_once_t _qq_hs_once=PTHREAD_ONCE_INIT;
+#endif
+#endif
+
+static void _qq_hs_wait(void){
+#ifdef _WIN32
+    if(!InitOnceExecuteOnce(&_qq_hs_once,_qq_hs_start,NULL,NULL))qq_trap(0x22);
+#else
+    if(pthread_once(&_qq_hs_once,_qq_hs_init))qq_trap(0x22);
+#endif
+    atomic_store_explicit(&_qq_hs_ready,1,memory_order_release);
+}
+
+#define _QQ_SR(v0,v1,v2,v3) do{v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0;v0=(v0<<32)|(v0>>32);v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2;v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0;v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2;v2=(v2<<32)|(v2>>32);}while(0)
+static uint64_t qq_hash_seed(void){
+    if(QQ_UNLIKELY(!atomic_load_explicit(&_qq_hs_ready,memory_order_acquire)))_qq_hs_wait();
+    uint64_t c=atomic_fetch_add_explicit(&_qq_hs_c,1ULL,memory_order_relaxed)+1ULL;
+    uint64_t v0=_qq_hs_k0^0x736f6d6570736575ULL,v1=_qq_hs_k1^0x646f72616e646f6dULL,v2=_qq_hs_k0^0x6c7967656e657261ULL,v3=_qq_hs_k1^0x7465646279746573ULL^c;
+    _QQ_SR(v0,v1,v2,v3);
+    v0^=c;
+    uint64_t b=0x0800000000000000ULL;
+    v3^=b;
+    _QQ_SR(v0,v1,v2,v3);
+    v0^=b;
+    v2^=0xffULL;
+    _QQ_SR(v0,v1,v2,v3);
+    _QQ_SR(v0,v1,v2,v3);
+    _QQ_SR(v0,v1,v2,v3);
+    uint64_t r=v0^v1^v2^v3;
+    return r?r:1ULL;
+}
+#undef _QQ_SR
+")

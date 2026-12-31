@@ -235,7 +235,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         // Keep the runtime headers in the first KiB for both link paths.
         (u.any(&[SysRandom, HashSeed]), "#ifdef _WIN32\n#include <windows.h>\n#include <bcrypt.h>\n#endif\n"),
         (need_pthread, "#include <pthread.h>\n"),
-        (!need_pthread && driver != Driver::Library && u.has(PollFds), "#ifndef _WIN32\n#include <pthread.h>\n#endif\n"),
+        (!need_pthread && (u.has(HashSeed) || driver != Driver::Library && u.has(PollFds)), "#ifndef _WIN32\n#include <pthread.h>\n#endif\n"),
         (u.any(&[OpenFd, ReadDir, FsAt, ChmodExec, FdSetNonblock, TcpListen, TcpAccept, TcpConnect]), "#include <fcntl.h>\n"),
         (need_unistd, "#include <unistd.h>\n"),
         (!need_unistd && u.has(CloseFd), "#ifndef QQ_WINSOCK\n#include <unistd.h>\n#endif\n"),

@@ -1,6 +1,6 @@
 /// On-demand C11 ISA helpers: CRC-32 (ARM64 HW / x86-64 PCLMULQDQ / slicing-by-8), bitops, `umulh`, `sys_random`, SHA-256.
 
-import ast.*; import cgen.*; import cgen_crc32; import cgen_sha256; import tys.*
+import ast.*;import cgen.*;import cgen_crc32;import cgen_hash_seed;import cgen_sha256;import tys.*
 
 emit_crc32_pclmul_guard(g *CGen) uses alloc mem:
  w(g, "#ifdef QQ_X64_PCLMUL\nif(_qq_pclmul_for(qqv_1.len))return _qq_crc32_pclmul((uint32_t)qqv_0,qqv_1.ptr,qqv_1.len);\n#endif\n")
@@ -15,19 +15,8 @@ emit_isa_helpers(g *CGen) uses alloc mem:
  if has(g, BI_BSWAP64): w(g, "#if defined(__GNUC__) || defined(__clang__)\nstatic inline uint64_t qq_bswap64(uint64_t x){return __builtin_bswap64(x);}\n#else\nstatic inline uint64_t qq_bswap64(uint64_t x){uint64_t r=0;for(int i=0;i<8;i++){r=(r<<8)|(x&0xffULL);x>>=8;}return r;}\n#endif\n")
  if has(g, BI_UMULH): w(g, "#if defined(__SIZEOF_INT128__)\nstatic inline uint64_t qq_umulh(uint64_t a,uint64_t b){return(uint64_t)(((__uint128_t)a*b)>>64);}\n#else\nstatic inline uint64_t qq_umulh(uint64_t a,uint64_t b){uint64_t al=a&0xffffffffULL,ah=a>>32,bl=b&0xffffffffULL,bh=b>>32,ll=al*bl,lh=al*bh,hl=ah*bl,mid=(ll>>32)+(lh&0xffffffffULL)+(hl&0xffffffffULL);return ah*bh+(lh>>32)+(hl>>32)+(mid>>32);}\n#endif\n")
  if has(g,BI_SYS_RANDOM): w(g,"static int64_t qq_sys_random(uint8_t *p,uint64_t n){return qq_os_random(p,n);}\n")
- if has(g, BI_HASH_SEED): _emit_hash_seed(g)
+ if has(g,BI_HASH_SEED): cgen_hash_seed.emit(g)
  if has(g, BI_SHA256_BLOCK): _emit_sha256(g)
-
-_emit_hash_seed(g *CGen) uses alloc mem:
- w(g,"#include <stdatomic.h>\nQQ_SHARED _Atomic uint64_t _qq_hs_st,_qq_hs_c;\nQQ_SHARED uint64_t _qq_hs_k0,_qq_hs_k1;\n")
- w(g,"static int _qq_os_seed16(uint64_t k[2]){return qq_os_random((uint8_t*)k,16);}\n")
- w(g, "#define _QQ_HS_LD(p) atomic_load_explicit((p),memory_order_acquire)\n")
- w(g, "#define _QQ_HS_ST(p,v) atomic_store_explicit((p),(v),memory_order_release)\n")
- w(g, "#define _QQ_HS_CAS(p,e,d) atomic_compare_exchange_strong_explicit((p),(e),(d),memory_order_acq_rel,memory_order_acquire)\n")
- w(g, "#define _QQ_HS_ADD(p) (atomic_fetch_add_explicit((p),1ULL,memory_order_relaxed)+1ULL)\n")
- w(g, "#define _QQ_SR(v0,v1,v2,v3) do{v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0;v0=(v0<<32)|(v0>>32);v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2;v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0;v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2;v2=(v2<<32)|(v2>>32);}while(0)\n")
- w(g, "static uint64_t qq_hash_seed(void){if(QQ_UNLIKELY(_QQ_HS_LD(&_qq_hs_st)!=2ULL)){uint64_t exp=0ULL;if(_QQ_HS_CAS(&_qq_hs_st,&exp,1ULL)){uint64_t k[2]={0,0};if(_qq_os_seed16(k)!=0)qq_trap(0x22);_qq_hs_k0=k[0];_qq_hs_k1=k[1];_QQ_HS_ST(&_qq_hs_st,2ULL);}else{while(_QQ_HS_LD(&_qq_hs_st)!=2ULL){}}}uint64_t c=_QQ_HS_ADD(&_qq_hs_c),v0=_qq_hs_k0^0x736f6d6570736575ULL,v1=_qq_hs_k1^0x646f72616e646f6dULL,v2=_qq_hs_k0^0x6c7967656e657261ULL,v3=_qq_hs_k1^0x7465646279746573ULL^c;_QQ_SR(v0,v1,v2,v3);v0^=c;uint64_t b=0x0800000000000000ULL;v3^=b;_QQ_SR(v0,v1,v2,v3);v0^=b;v2^=0xffULL;_QQ_SR(v0,v1,v2,v3);_QQ_SR(v0,v1,v2,v3);_QQ_SR(v0,v1,v2,v3);uint64_t r=v0^v1^v2^v3;return r?r:1ULL;}\n")
- w(g, "#undef _QQ_SR\n#undef _QQ_HS_LD\n#undef _QQ_HS_ST\n#undef _QQ_HS_CAS\n#undef _QQ_HS_ADD\n")
 
 _emit_crc32(g *CGen) uses alloc mem:
  u8 = has(g, BI_CRC32_U8); u32 = has(g, BI_CRC32_U32); u64 = has(g, BI_CRC32_U64)
