@@ -3,7 +3,7 @@ import mir2/ir.*
 import mir2/types: U64
 import mirv2_bridge_borrow: Root
 
-_read(op byte) bool: op in PLACE_ROOT,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD
+_read(op byte) bool: op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD
 
 // A saved view writes its endpoints to separate slots. Those stores do
 // not change the local read by either bound.
@@ -36,18 +36,25 @@ _same(m const *Mir,a,b uint,suffix *uint) bool:
   if dst.op!=PLACE_ROOT||m.places[dst.x].root==m.places[left.x].root: return false
  true
 
-// A named range can be replayed with different access. Its original
-// bounds and backing place still identify the same coordinate system.
+// A named range must keep its original bounds. For an inline array,
+// compare every field back to the common root before sharing a base.
 _window(m const *Mir,a,b uint) bool:
- if a==b: return true
- x=m.code[a]
- y=m.code[b]
- if x.op!=y.op: return false
- if x.op in PLACE_ROOT,VIEW_ARG: return true
- if x.op!=VIEW_RANGE: return false
- p=m.views[x.x]
- q=m.views[y.x]
- p.base==q.base&&p.lo==q.lo&&p.hi==q.hi
+ i,j=(a,b)
+ while i!=j:
+  x=&m.code[i]
+  y=&m.code[j]
+  if x.op!=y.op: return false
+  if x.op in PLACE_ROOT,PLACE_ARG,VIEW_ARG: return true
+  if x.op==VIEW_RANGE:
+   p=&m.views[x.x]
+   q=&m.views[y.x]
+   return p.base==q.base&&p.lo==q.lo&&p.hi==q.hi
+  if x.op!=PLACE_FIELD: return false
+  left=&m.places[x.x]
+  right=&m.places[y.x]
+  if left.item!=right.item||left.base>=i||right.base>=j: return false
+  i,j=(left.base,right.base)
+ true
 
 // Borrow order keeps each root contiguous. A shared boundary applies
 // to a pair on that root even when other arguments use separate storage.

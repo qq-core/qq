@@ -113,16 +113,8 @@ main() int!empty:
   assert(!left.read_only&&right.read_only==(name=="first"))
   entry=body.blocks[0]
   if name=="first":
-   // Both checks run in source order before the scalar argument splits.
-   assert(entry.term.kind==ir.BRANCH&&a>=entry.end&&b>=entry.end)
    assert(body.code[left.base].op==ir.PLACE_ROOT)
-   prior=0 as uint
-   for id in entry.first..entry.end:
-    if body.code[id].op!=ir.VIEW_RANGE: continue
-    site=if prior==0: body.code[b].loc else: body.code[a].loc
-    assert(site.line==body.code[id].loc.line&&site.col==body.code[id].loc.col)
-    prior++
-   assert(prior==2)
+   _checks_before_branch(&body,b,a)
   else:
    assert(entry.term.kind==ir.INVOKE&&a<b)
    assert(body.code[left.base].op==ir.VIEW_ARG)
@@ -176,12 +168,41 @@ _nested(m const *ir.Mir):
   return
  assert(false)
 
+// Both original checks precede the scalar argument that splits the block.
+_checks_before_branch(body const *ir.Mir,first,second uint):
+ entry=body.blocks[0]
+ assert(entry.term.kind==ir.BRANCH&&first>=entry.end&&second>=entry.end)
+ count=0
+ for inst in body.code[entry.first..entry.end]:
+  if inst.op!=ir.VIEW_RANGE: continue
+  id=if count==0: first else: second
+  assert(inst.loc==body.code[id].loc)
+  count++
+ assert(count==2)
+
 test "MirV2 keeps adjacent slices in the same checked window":
  src=r"struct Row: a,b int[6]
+struct Frame: left,right Row
 mix(l []int,r const []int,n int) int:
  if l.len==0||r.len==0: return 0
  l[0]+=r[0]+n
  l[0]
+exchange(row *Row,i uint):
+ swap(row.a[..i],row.a[i..])
+swap(l,r []int):
+ if l.len==0||r.len==0: return
+ v=l[0]
+ l[0]=r[0]
+ r[0]=v
+nested(x *Frame,i uint,ok bool) int:
+ mix(r=x.left.a[i..],l=x.left.a[..i],n=if ok: 1 else: 0)
+other(x *Frame,i uint) int:
+ mix(r=x.right.a[i..],l=x.left.a[..i],n=0)
+leaf(x *Frame,i uint) int:
+ mix(r=x.left.b[i..],l=x.left.a[..i],n=0)
+local(i uint) int:
+ x=Row{}
+ mix(x.a[..i],x.a[i..],1)
 direct(mid uint) int:
  row=Row{}
  v=row.a[1..5]
@@ -196,33 +217,44 @@ sibling(mid uint,ok bool) int:
  w=row.b[1..5]
  mix(r=w[mid..],l=v[..mid],n=if ok: 4 else: 2)
 main() int:
- direct(2)+split(2,true)+sibling(2,false)
+ x=Frame{}
+ exchange(&x.left,2)
+ direct(2)+split(2,true)+sibling(2,false)+nested(&x,3,true)+other(&x,2)+leaf(&x,2)+local(1)
 "
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="window.qq" =src})
  use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ use report=scfg_cutover.run(&sm)
+ assert(ctx.errs==0&&report.complete&&report.summaries_converged&&report.legacy_safety_runs==0)
  drop_emit.materialize_views(&sm)
- use funcs=mirv2_bridge_fixture.declare(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
  checked=0
- for fid,needed in funcs.live.fn_live:
+ for fid,needed in live.fn_live:
   if !needed: continue
-  if !(sm.fns[fid].name in "direct","split","sibling"): continue
-  use layouts=Storage{}
-  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
+  if sm.fns[fid].name in "main","mix","swap": continue
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
   name=sm.fns[fid].name
   checked++
-  assert(body.calls.len==1)
+  assert(body.calls.len==1&&body.calls[0].borrow_fact==none)
   args=body.calls[0].args.first
   left=body.views[body.code[body.args[args]].x]
   second=body.code[body.args[args+1]].x
   right=body.views[second]
-  assert(!left.read_only&&right.read_only&&left.root==right.root)
-  if name=="sibling":
+  assert(!left.read_only&&right.read_only==(name!="exchange")&&left.root==right.root)
+  assert(left.formal==(name in "exchange","nested","other","leaf"))
+  if name in "sibling","other","leaf":
    assert(left.base!=right.base)
    continue
   assert(left.base==right.base&&left.hi==right.lo)
   assert(body.code[left.base].op==(if name=="direct": ir.VIEW_RANGE else: ir.PLACE_FIELD))
+  if name=="nested":
+   assert(left.base>=body.blocks[0].end)
+   _checks_before_branch(&body,body.args[args+1],body.args[args])
   if name=="direct":
    // The first check still runs before the writable view is available.
    site=body.code[body.args[args+1]].loc
@@ -234,5 +266,5 @@ main() int:
      first=true
    assert(first)
   body.views[second].lo=left.lo
-  assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
- assert(checked==3)
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+ assert(checked==8)
