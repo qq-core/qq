@@ -5,7 +5,7 @@ import storage: Storage,ARRAY
 import signatures: view_mode,can_write,VIEW_SHARED
 import verify_graph: Issue
 
-pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN
+pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN,ARG_BYTES
 
 _range(m const *Mir,b Block,d View,id uint,modes const []byte,layouts ?const *Storage,
  initialized const []uint,stamp uint) ?Issue:
@@ -26,6 +26,9 @@ _range(m const *Mir,b Block,d View,id uint,modes const []byte,layouts ?const *St
 pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
  layouts ?const *Storage,initialized const []uint,stamp uint) ?Issue:
  if v.y!=0: return Issue.instruction
+ if v.op==ARG_BYTES:
+  if v.ty!=VOID||m.byte_span(v.x)==none: return Issue.instruction
+  return none
  if v.op==VIEW_LEN:
   if v.ty!=U64||prior_view(m,b,v.x,id)==none: return Issue.instruction
   return none

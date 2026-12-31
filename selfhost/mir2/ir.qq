@@ -47,6 +47,8 @@ const PLACE_FIELD byte=24
 const PLACE_INDEX byte=25
 /// Initialize the whole byte array at x from byte_spans[y].
 const INIT_BYTES byte=47
+/// An immutable byte span at x for a shared call argument. It has no local root.
+const ARG_BYTES byte=54
 const ZERO byte=26
 const COPY byte=27
 
@@ -168,11 +170,24 @@ Mir.slot(ty uint) uint uses alloc:
  slots.push(ty)
  id
 
-Mir.init_bytes(root uint,data const []byte,loc SourceLoc) uint uses alloc:
+Mir.byte_span(index uint) ?Span:
+ if index>=byte_spans.len: return none
+ s=byte_spans[index]
+ if span_within(s.first,s.count,byte_data.len): s else: none
+
+Mir._save_bytes(data const []byte) uint uses alloc:
  first=byte_data.len
  byte_data.extend_slice(data)
  byte_spans.push(Span{=first count=data.len})
- add(Inst{op=INIT_BYTES x=root y=byte_spans.len-1 =loc})
+ byte_spans.len-1
+
+Mir.arg_bytes(data const []byte,loc SourceLoc) uint uses alloc:
+ span=_save_bytes(data)
+ add(Inst{op=ARG_BYTES x=span =loc})
+
+Mir.init_bytes(root uint,data const []byte,loc SourceLoc) uint uses alloc:
+ span=_save_bytes(data)
+ add(Inst{op=INIT_BYTES x=root y=span =loc})
 
 /// Append a root or projected place. Place definitions yield no scalar value.
 Mir.place(op byte,p Place,loc SourceLoc) uint uses alloc:

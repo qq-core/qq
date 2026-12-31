@@ -43,6 +43,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
   OWNER_INIT:
    life[v.x].last=id
    _read_args(m,m.initializers[v.y],life,id)
+  ARG_BYTES: return true
   VIEW_CALL: _reads_call(m,v.y,life,id)
   CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
   OPT_SOME:

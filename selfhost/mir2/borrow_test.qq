@@ -48,6 +48,47 @@ test "borrow witnesses cover each borrowed ABI operand and permit shared aliases
  m.args[w.first+2]=~0
  _reject(&m,&table,none,Issue.instruction,call)
 
+test "static byte arguments leave exactly the initialized local in the borrow order":
+ use s=signatures.new(2)
+ s.define(0,[],VOID)
+ assert(s.define_borrows(1,[U8,U64,U8],[VIEW_SHARED,MUTABLE,VIEW_SHARED],VOID))
+ use m=Mir{}
+ b=m.start([])
+ slot=m.slot(U64)
+ other=m.slot(U64)
+ left=m.root(slot)
+ right=m.root(other)
+ n=m.add(Inst{op=LIT ty=U64 x=1})
+ _=m.add(Inst{op=STORE x=left y=n})
+ text=m.arg_bytes("a\0b",_at())
+ empty=m.arg_bytes("",_at())
+ call=m.call(1,VOID,[text,left,empty],_at(),borrow_order=[1])
+ late=m.arg_bytes("z",_at())
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0)==none)
+ args=m.calls[0].args.first
+ w=m.calls[0].borrows.first
+ m.args[args+1]=right
+ _reject(&m,&s,none,Issue.instruction,call)
+ m.args[args+1]=left
+ m.args[w]=0
+ _reject(&m,&s,none,Issue.instruction,call)
+ m.args[w]=1
+ m.calls[0].borrows.count=0
+ _reject(&m,&s,none,Issue.instruction,call)
+ m.calls[0].borrows.count=1
+ m.args[args]=late
+ _reject(&m,&s,none,Issue.instruction,call)
+ m.args[args]=text
+ s.param_modes[0]=VIEW_MUTABLE
+ _reject(&m,&s,none,Issue.instruction,call)
+ s.param_modes[0]=VIEW_SHARED
+ s.param_types[0]=U64
+ _reject(&m,&s,none,Issue.instruction,call)
+ s.param_types[0]=U8
+ m.byte_spans[0].count=~0
+ _reject(&m,&s,none,Issue.instruction,text)
+
 test "a mutable local field excludes another borrow of that field":
  use layout=Storage{}
  pair=layout.record([U64,U64]) else: return

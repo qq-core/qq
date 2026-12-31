@@ -62,6 +62,26 @@ test "forwarded descriptors follow the actual operand after argument ordering":
  _=m.call(1,VOID,[right,part],_at(),borrow_order=[1,0])
  assert(verify.check_body(&m,&s,0)!=none)
 
+test "only a rooted view can supply a returned descriptor alongside literal bytes":
+ use s=new(2)
+ assert(s.define_borrows(0,[U8],[VIEW_SHARED],VOID,view_from=0))
+ assert(s.define_borrows(1,[U8,U8],[VIEW_SHARED,VIEW_SHARED],VOID,view_from=1))
+ use m=Mir{}
+ b=m.start([])
+ bytes=m.arg_bytes("",_at())
+ src=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ d=View{base=src element=U8 formal=true read_only=true}
+ result=m.view_call(1,[bytes,src],d,_at(),[1])
+ m.finish(b,Term{kind=RET_VIEW value=result})
+ assert(verify.check_body(&m,&s,0)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[bytes].last==result)
+ s.entries[1].view_from=0
+ m.views[m.code[result].x].base=bytes
+ assert(verify.check_body(&m,&s,0)!=none)
+
 test "a local array can back an immediate read but cannot supply a returned view":
  use storage=Storage{}
  ty=storage.array(U8,4) else:

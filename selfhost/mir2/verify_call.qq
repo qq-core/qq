@@ -146,9 +146,13 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
  for i in 0..a.count:
   formal=s.params.first+i
   if storage.is_owner(table.param_types[formal],layouts): return none
-  if table.param_modes[formal]==BY_VALUE:
-   ty=prior_abi_type(m,b,m.args[a.first+i],limit)
+  id=m.args[a.first+i]
+  mode=table.param_modes[formal]
+  if mode==BY_VALUE:
+   ty=prior_abi_type(m,b,id,limit)
    if ty==VOID||ty!=table.param_types[formal]: return none
+  elif earlier(b,id,limit)&&m.code[id].op==ARG_BYTES:
+   if mode!=signatures.VIEW_SHARED||table.param_types[formal]!=types.U8: return none
   else: borrowed+=1
  if !_borrows(m,b,c,limit,table,s,initialized,caller_modes,block,borrowed,orders,output_slot): return none
  if source=s.view_from:
