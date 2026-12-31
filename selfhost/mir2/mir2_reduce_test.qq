@@ -8,7 +8,7 @@ import mir2_opt_test: check,run
 
 // Header and body permute all four arguments. The exit observes both
 // accumulators and the counter, including the signed zero-trip value.
-_counted(effect,changing bool,scaled bool) Mir uses alloc:
+_counted(effect,changing bool,scaled bool,op byte=ADD,zero_mask bool=false) Mir uses alloc:
  m=Mir{result=I64}
  entry=m.start([I64,I64,I64,I64])
  start=m.edge(1,[2,0,3,1])
@@ -25,8 +25,9 @@ _counted(effect,changing bool,scaled bool) Mir uses alloc:
  one=m.add(Inst{op=LIT ty=I64 x=1})
  next=m.add(Inst{op=SUB ty=I64 x=p y=one})
  step=p+1
+ if zero_mask: step=m.add(Inst{op=LIT ty=I64})
  if scaled: step=m.add(Inst{op=MUL ty=I64 x=step y=p})
- a=m.add(Inst{op=ADD ty=I64 x=step y=p+2})
+ a=m.add(Inst{=op ty=I64 x=step y=p+2})
  b=m.add(Inst{op=SUB ty=I64 x=p+3 y=one})
  if effect: _=m.call(1,I64,[a,b],SourceLoc{line=11 col=3})
  back=m.edge(1,[a,next,b,if changing: p+2 else: p+1])
@@ -257,7 +258,7 @@ test "changes to the offset, step, seed, guard or effects prevent an endpoint sh
 
 // The body receives [y,n,z,x,end]. The first trip discards z, so
 // selecting the original tuple on even counts would give a stale z.
-_rotation(ty byte,third,effect bool) Mir uses alloc:
+_rotation(ty byte,third,effect bool,toggle bool=false) Mir uses alloc:
  m=Mir{result=ty}
  e=m.start([ty,ty,ty,ty,ty])
  start=m.edge(1,[1,2,3,0,4])
@@ -273,7 +274,9 @@ _rotation(ty byte,third,effect bool) Mir uses alloc:
  one=m.add(Inst{op=LIT =ty x=1})
  next=m.add(Inst{op=SUB =ty x=p+1 y=one})
  if effect: _=m.add(Inst{op=DIV =ty x=p y=p+2 loc=SourceLoc{line=17 col=3}})
- back=m.edge(1,[p,if third: p+2 else: p+3,p+3,next,p+4])
+ z=p+3
+ if toggle: z=m.add(Inst{op=BIT_XOR =ty x=p+2 y=p+4})
+ back=m.edge(1,[p,if third: p+2 else: p+3,z,next,p+4])
  m.finish(body,Term{kind=JUMP yes=back})
  q=m.code.len
  done=m.start([ty,ty,ty,ty,ty])
@@ -328,3 +331,53 @@ test "a longer rotation or an observable division keeps the loop":
    check(&m,&table)
    assert(run(&m,[1,23,7,0,0]).line==17)
    assert(run(&m,[0,23,7,0,0]).trap==0)
+
+test "a repeated bitwise update needs a fixed operand even on the other side":
+ use table=signatures.new(2)
+ table.define(0,[I64,I64,I64,I64],I64)
+ table.define(1,[I64,I64],I64)
+ for op in [BIT_AND,BIT_OR,BIT_XOR]:
+  for mode in 0..3:
+   // A fixed factor times the counter is an additive series only.
+   use original=_counted(false,mode==1,mode==2,op)
+   use m=_counted(false,mode==1,mode==2,op)
+   check(&m,&table)
+   back=false
+   for i,b in m.blocks:
+    if b.term.kind==JUMP&&b.term.yes.target<=i: back=true
+   assert(back==(mode!=0))
+   for n in [0,1,2,3,8,~0,1<<63]:
+    for mask in [0,13,1<<63,~0]:
+     args=[n,mask,23,3]
+     assert(run(&m,args)==run(&original,args))
+
+test "a swap and two copies of a toggled word share the trip parity across wrap":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64,U64],U64)
+ use original=_rotation(U64,false,false,true)
+ use m=_rotation(U64,false,false,true)
+ check(&m,&table)
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term): assert(m.successor(b.term,arm).target>i)
+ for end in [13,1<<63,~0]:
+  for n in [0,1,2,3,8,1<<63,~0]:
+   args=[end+n,23,7,55,end]
+   result=run(&m,args)
+   z=if n&1==0: 55 else: 55^end
+   diff=if n&1==0: 23-7 else: 7-23
+   assert(result.value==((diff+3*z)^end))
+   if n<=8: assert(result==run(&original,args))
+
+test "zero clears AND but needs no parity edge for XOR":
+ for op in [BIT_AND,BIT_OR,BIT_XOR]:
+  use m=_counted(false,false,false,op,true)
+  assert(verify.check(&m)==none)
+  use g=mir2_flow.analyze(&m)
+  use out=Mir{}
+  assert(mir2_reduce.shorten(&m,&g,&out))
+  assert(verify.check(&out)==none&&out.blocks[2].term.kind==JUMP)
+  for n in [0,1,2,17]:
+   args=[n,13,23,3]
+   r=run(&out,args)
+   assert(r==run(&m,args))
+   assert(r.value==3-n+(if n!=0&&op==BIT_AND: 0 else: 23))

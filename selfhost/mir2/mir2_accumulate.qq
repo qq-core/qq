@@ -1,0 +1,64 @@
+/// Build the observed result of an update after a positive trip count.
+import ir.*
+import types: I64,U64,width
+
+pkg struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc
+
+pkg bitwise(op byte) bool: op in BIT_AND,BIT_OR,BIT_XOR
+
+// An identity needs neither a product nor a parity test. AND uses
+// ones at the operand width, including a single bit for a boolean.
+pkg Step.identity(m const *Mir) bool:
+ if scale==~0: return false
+ d=m.code[scale]
+ if d.op!=LIT: return false
+ if op==BIT_AND: return d.x==((~(0 as uint))>>(64-width(d.ty)))
+ d.x==0
+
+// Share the sum of counter values across independent results.
+pkg struct Series: n,lo,triangle uint,up,from_zero,zero_sum,lower bool
+
+// Sum n through 1 as ceil(n/2) times (n | 1), halving before
+// multiplication so the top bit is retained even at the word limit.
+// For 0 through n-1 use floor(n/2) times ((n-1) | 1).
+_triangle(out *Mir,count uint,ty byte,loc SourceLoc,lower bool) uint uses alloc:
+ n=count
+ if ty==I64: n=out.add(Inst{op=INT_CAST ty=U64 x=count =loc})
+ one=out.add(Inst{op=LIT ty=U64 x=1 =loc})
+ half_n=out.add(Inst{op=SHR ty=U64 x=n y=one =loc})
+ pairs=half_n
+ if lower: n=out.add(Inst{op=SUB ty=U64 x=n y=one =loc})
+ else: pairs=out.add(Inst{op=SUB ty=U64 x=n y=half_n =loc})
+ odd=out.add(Inst{op=BIT_OR ty=U64 x=n y=one =loc})
+ sum=out.add(Inst{op=MUL ty=U64 x=pairs y=odd =loc})
+ if ty==I64: return out.add(Inst{op=INT_CAST ty=I64 x=sum =loc})
+ sum
+
+pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step) uint uses alloc:
+ if step.identity(m): return ids[step.base]
+ ty=m.code[step.base].ty
+ // AND and OR reach their final value after one step. For XOR this
+ // builds the odd case. The even edge takes the original operand.
+ if bitwise(step.op):
+  d=m.code[step.scale]
+  arg=if d.op==LIT: out.add(d) else: ids[step.scale]
+  return out.add(Inst{op=step.op =ty x=ids[step.base] y=arg loc=step.loc})
+ delta=n
+ if step.series:
+  // A range covers lo+1 through lo+n, or lo through lo+n-1.
+  if triangle==~0:
+   lower=step.after!=up
+   triangle=_triangle(out,n,ty,step.loc,lower)
+   if !from_zero:
+    base=out.add(Inst{op=MUL =ty x=lo y=n loc=step.loc})
+    triangle=out.add(Inst{op=ADD =ty x=base y=triangle loc=step.loc})
+  delta=triangle
+  if (step.after!=up)!=lower:
+   delta=out.add(Inst{op=if lower: ADD else: SUB, =ty x=triangle y=n loc=step.loc})
+ if step.scale!=~0:
+  d=m.code[step.scale]
+  if d.op!=LIT||d.x!=1:
+   scale=if d.op==LIT: out.add(d) else: ids[step.scale]
+   delta=out.add(Inst{op=MUL =ty x=delta y=scale loc=step.loc})
+ if zero_sum: return delta
+ out.add(Inst{op=step.op =ty x=ids[step.base] y=delta loc=step.loc})

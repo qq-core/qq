@@ -1,9 +1,10 @@
-/// Collapse a finite unit-step loop with additive updates and copies.
+/// Collapse a finite unit-step loop with independent updates and copies.
 /// Keep ordered entry tests, including the signed zero-trip case.
 import ir.*
 import types: I64,U64,BOOL,integer_or_bool
 import mir2_flow: Flow
 import mir2_equiv
+import mir2_accumulate: Step,Series,bitwise
 import mir2_rewrite: Writer,writer
 import std/vec
 
@@ -47,22 +48,21 @@ Loop.advance(m const *Mir,id uint) bool:
  one=m.code[d.y]
  one.op==LIT&&one.x==1
 
-// A step can be a constant, the counter before or after its step,
-// or either counter value times a loop invariant. No evolving multiplier.
-struct Step: op byte,base,scale uint,series,after bool,loc SourceLoc
-
+// Only a fixed operand can repeat a bitwise update. Additive steps
+// can also use the counter before or after the step, with a fixed scale.
 Loop.update(m const *Mir,id uint) ?Step:
  next=latch(m,id)
  if next==~0: return none
  v=m.code[next]
- if !(v.op in ADD,SUB)||v.ty!=m.code[count].ty: return none
+ if !bitwise(v.op)&&(!(v.op in ADD,SUB)||v.ty!=m.code[count].ty): return none
  if source(m,v.x)!=id:
-  if v.op!=ADD||source(m,v.y)!=id: return none
+  if v.op==SUB||source(m,v.y)!=id: return none
   other=v.x
   v.x=v.y
   v.y=other
  step=Step{op=v.op base=v.x scale=v.y loc=v.loc}
  if invariant(m,v.y): return step
+ if bitwise(v.op): return none
  step.series=true
  step.scale=~0
  term=v.y
@@ -308,6 +308,9 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
     loop.rotate=true
     continue
   step=loop.update(m,id) else: return _lift(m,g,i,loop,suffix)
+  if bitwise(step.op):
+   if step.op==BIT_XOR&&!step.identity(m): loop.rotate=true
+   continue
   if t.no.count==1&&step.op==ADD: loop.zero_sum=_zero(m,g,i,latch_id,id-head.first)
   if first==~0: first=id
   elif id!=first: shared=true
@@ -325,22 +328,6 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
   if m.code[step.scale].op!=LIT: loop.lift=suffix
  loop
 
-// Sum n through 1 as ceil(n/2) times (n | 1), halving before
-// multiplication so the top bit is retained even at the word limit.
-// For 0 through n-1 use floor(n/2) times ((n-1) | 1).
-_triangle(out *Mir,count uint,ty byte,loc SourceLoc,lower bool) uint uses alloc:
- n=count
- if ty==I64: n=out.add(Inst{op=INT_CAST ty=U64 x=count =loc})
- one=out.add(Inst{op=LIT ty=U64 x=1 =loc})
- half_n=out.add(Inst{op=SHR ty=U64 x=n y=one =loc})
- pairs=half_n
- if lower: n=out.add(Inst{op=SUB ty=U64 x=n y=one =loc})
- else: pairs=out.add(Inst{op=SUB ty=U64 x=n y=half_n =loc})
- odd=out.add(Inst{op=BIT_OR ty=U64 x=n y=one =loc})
- sum=out.add(Inst{op=MUL ty=U64 x=pairs y=odd =loc})
- if ty==I64: return out.add(Inst{op=INT_CAST ty=I64 x=sum =loc})
- sum
-
 // Exit arguments are computed in parallel, using the original counter.
 Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
  edge=head.term.no
@@ -355,8 +342,7 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
  hi=if up: end else: w.ids[count]
  n=hi
  if !from_zero&&!direct: n=out.add(Inst{op=SUB =ty x=hi y=lo loc=head.term.loc})
- triangle=~0 as uint
- lower=false
+ sums=Series{=n =lo triangle=~0 =up =from_zero =zero_sum}
  w.args.clear()
  for id in m.args[edge.first..edge.first+edge.count]:
   if direct:
@@ -365,30 +351,7 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
   elif id==initial:
    w.args.push(~0)
   elif step=update(m,id):
-   if step.scale!=~0&&m.code[step.scale].op==LIT&&m.code[step.scale].x==0:
-    w.args.push(w.ids[step.base])
-    continue
-   delta=n
-   if step.series:
-    // A range covers lo+1 through lo+n, or lo through lo+n-1.
-    if triangle==~0:
-     lower=step.after!=up
-     triangle=_triangle(out,n,ty,step.loc,lower)
-     if !from_zero:
-      base=out.add(Inst{op=MUL =ty x=lo y=n loc=step.loc})
-      triangle=out.add(Inst{op=ADD =ty x=base y=triangle loc=step.loc})
-    delta=triangle
-    if (step.after!=up)!=lower:
-     delta=out.add(Inst{op=if lower: ADD else: SUB, =ty x=triangle y=n loc=step.loc})
-   if step.scale!=~0:
-    d=m.code[step.scale]
-    if d.op!=LIT||d.x!=1:
-     scale=if d.op==LIT: out.add(d) else: w.ids[step.scale]
-     delta=out.add(Inst{op=MUL =ty x=delta y=scale loc=step.loc})
-   if zero_sum:
-    w.args.push(delta)
-    continue
-   w.args.push(out.add(Inst{op=step.op =ty x=w.ids[step.base] y=delta loc=step.loc}))
+   w.args.push(sums.apply(m,out,w.ids[..],step))
   else: w.args.push(w.ids[latch(m,id)])
  // Emit a literal endpoint only if the exit observes it.
  for k in 0..w.args.len:
@@ -399,8 +362,12 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
   // Both edges read the original body parameters, even for duplicates.
   odd=out.edge(edge.target,w.args[..])
   for k in 0..edge.count:
-   src=copied(m,m.args[edge.first+k])
+   id=m.args[edge.first+k]
+   src=copied(m,id)
    if src!=~0: w.args[k]=w.ids[latch(m,src)]
+   elif step=update(m,id):
+    // Two identical XOR steps cancel. Other results keep their value.
+    if step.op==BIT_XOR: w.args[k]=w.ids[step.base]
   loc=body.term.loc
   one=out.add(Inst{op=LIT =ty x=1 =loc})
   bit=out.add(Inst{op=BIT_AND =ty x=n y=one =loc})
