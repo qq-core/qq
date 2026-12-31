@@ -23,6 +23,7 @@ def ownership(answers, run, src, exe):
         result = run("check", "--json", src.name, status=1 if code else 0, exe=exe)
         if code and not any(row["code"] == code for row in result["errors"]):
             raise AssertionError(result)
+        return result.get("errors", [])
 
     vec = "import std/vec\nstruct Item: n uint\nItem.close(): n=0\n"
     put = vec + "put(v *vec.Vec<Item>, i uint, next Item): "
@@ -38,6 +39,34 @@ def ownership(answers, run, src, exe):
     check(signature + ":\n i=*pos\n if i>=text.len: return none\n *pos=i+1\n text[i..i+1]\n"
           "pair(text str) bool:\n pos uint=0\n a=next(text,&pos) else return false\n"
           " b=next(text,&pos) else return false\n a==b\n")
+
+    # Keep the stored argument distinct from the other string in both orders.
+    store = """import std/str
+import std/vec
+struct Entry: name {storage}
+struct Route: name str
+struct Policy: routes Vec<Route>
+struct Report: entries Vec<Entry>
+add(out *Vec<Entry>,code,name str) {effects}:
+ _=code
+ out.push(Entry{{{value}}})
+run(p const *Policy,r *Report) uses alloc:
+ for i in 0..p.routes.len:
+  item=p.routes.get(i)
+  add({args})
+"""
+    for call in ('&r.entries,"one",item.name', 'name=item.name,out=&r.entries,code="one"'):
+        source = store.format(storage="str", effects="uses alloc", value="name", args=call)
+        row, = check(source, "E132")
+        if row["msg"] != "conflicting borrows of 'p'. 'add' may retain the string passed as 'name'":
+            raise AssertionError(row)
+        check(store.format(storage=example("E132", "str.Buf"), effects=example("E132", "uses alloc"),
+                           value=example("E132", "str.buf_from(name)"), args=call))
+
+    copy = "import std/str\nput(out *str.Buf,s str) uses alloc: out.push(s)\n"
+    row, = check(copy + 'run() uses alloc:\n use b=str.buf_from("one")\n put(&b,b.as_str())\n', "E132")
+    if "retain" in row["msg"]:
+        raise AssertionError(row)
 
     dup = "import std/vec\ndup(v *vec.Vec<str>) uses alloc:\n "
     check(dup + "for s in v.as_const_slice(): v.push(s)\n", "E132")

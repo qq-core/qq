@@ -80,12 +80,35 @@ _rk_name(sc *SCtx, rk uint) str uses alloc:
  if (rk&safety_alias.RK_TAG_GLOB)!=0: return safety_glob.rk_glob_name(sc.sm,rk)
  lname(sc,rk)
 
+// Match both directions of the reported pair in parameter order.
+// Wide store summaries can stand for several parameters.
+_keeps_text(sc *SCtx,id,i,j uint) (uint,uint):
+ sm=sc.sm;call=&sm.ctx.exprs[id]
+ if i>=j||j>=sm.ctx.explicit_args(call): return (NO,NO)
+ cal=sm.einfo[call.a]
+ if cal.rk!=RK_FN: return (NO,NO)
+ a=safety_util.arg_to_param(sm,id,i);b=safety_util.arg_to_param(sm,id,j)
+ if a>=63||b>=63: return (NO,NO)
+ f=&sm.fns[cal.r1]
+ for src in [a,b]:
+  if src>=f.par_n: continue
+  p=&sm.fparams[f.par_s+src]
+  dst=if src==a: b else: a
+  if p.ty!=T_STR||!sc.sum.stores_into(cal.r1,dst+1,src+1): continue
+  return (cal.r1,f.par_s+src)
+ (NO,NO)
+
 emit(sc *SCtx,st *State,id,start uint,at SourceLoc,owner,i,j uint,direct_only,indexed,reserved bool) uses alloc mem io:
  sites=_sites(sc,id,start,i,j,at,direct_only,indexed)
  named=if sites!=none && !indexed: safety_alias_name.stored_pointer_owner(sc,st,id,start,i,j) else: NO
  msg=if reserved: scfg_state.diag_msg(scfg_ir.SC_DIAG_RESERVED_CALL as byte) else: trust {
-  pool.join3(&sc.sm.ctx.sp,"cannot borrow '",
-   _rk_name(sc,if named==NO: owner else: named),"' as mutable while also borrowed in the same call")
+  root=_rk_name(sc,if named==NO: owner else: named)
+  fid,arg=if sites!=none&&direct_only&&!indexed: _keeps_text(sc,id,i,j) else: (NO,NO)
+  if arg!=NO&&sc.sm.fparams[arg].name.len!=0 {
+   head=pool.join3(&sc.sm.ctx.sp,"conflicting borrows of '",root,"'. '")
+   body=pool.join3(&sc.sm.ctx.sp,head,sc.sm.fns[fid].name,"' may retain the string passed as '")
+   pool.join3(&sc.sm.ctx.sp,body,sc.sm.fparams[arg].name,"'")
+  } else: pool.join3(&sc.sm.ctx.sp,"cannot borrow '",root,"' as mutable while also borrowed in the same call")
  }
  if site=sites:
   if safety_util.set_has_add(&sc.seen_e132,id):
