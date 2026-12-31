@@ -27,17 +27,24 @@ _bound(m const *ir.Mir,id uint) ?Bound:
  if c.op!=ir.SUB||m.code[c.x].op!=ir.LIT||m.code[c.y].op!=ir.LIT: return none
  Bound{x,op,m.code[c.x].x-m.code[c.y].x}
 
-// A short-circuit conjunction returns the first comparison on a miss.
-// Its other edge must test the same parameter and return that result.
+// A short circuit returns the first comparison on one path and tests the
+// same parameter on the other. For OR, take the complement of the interval.
 _interval(m *ir.Mir) bool uses alloc:
  if m.result!=types.BOOL||m.blocks.len!=3: return false
  a=m.blocks[0];b=m.blocks[1];c=m.blocks[2]
  t=a.term;u=b.term
- if t.kind!=ir.BRANCH||t.yes.target!=1||t.no.target!=2||u.kind!=ir.JUMP||u.yes.target!=2: return false
- if c.params!=1||c.term.kind!=ir.RET||c.term.value!=c.first||m.args[t.no.first]!=t.value: return false
+ if t.kind!=ir.BRANCH||u.kind!=ir.JUMP||u.yes.target!=2: return false
+ outside=t.yes.target==2
+ test_edge=if outside: t.no else: t.yes
+ done=if outside: t.yes else: t.no
+ if test_edge.target!=1||done.target!=2: return false
+ if c.params!=1||c.term.kind!=ir.RET||c.term.value!=c.first||m.args[done.first]!=t.value: return false
  x=_bound(m,t.value) else: return false
  y=_bound(m,m.args[u.yes.first]) else: return false
- if m.args[t.yes.first+(y.param-b.first)]!=x.param: return false
+ if m.args[test_edge.first+(y.param-b.first)]!=x.param: return false
+ if outside:
+  x.op=bk_util.inv_cmp(x.op)
+  y.op=bk_util.inv_cmp(y.op)
  p=mirv2_interval.ordered(x.k,x.param,y.k,swap_cmp(x.op),y.op) else: return false
  value=p.mid;ty=m.code[value].ty
  if !(ty in types.I64,types.U64): return false
@@ -53,7 +60,7 @@ _interval(m *ir.Mir) bool uses alloc:
   value=m.add(ir.Inst{op=if neg: ir.ADD else: ir.SUB ty=ty x=value y=base =loc})
  if ty==types.I64: value=m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
  end=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=span =loc})
- result=m.add(ir.Inst{op=ir.LE ty=types.BOOL x=value y=end =loc})
+ result=m.add(ir.Inst{op=if outside: ir.GT else: ir.LE ty=types.BOOL x=value y=end =loc})
  m.finish(0,ir.Term{kind=ir.RET value=result loc=c.term.loc})
  true
 
