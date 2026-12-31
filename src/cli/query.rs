@@ -301,18 +301,28 @@ fn render_compact(sm: &SourceMap, diags: &DiagBag) -> String {
             else { let _ = write!(out, "{name}:"); }
             let (l, c) = sf.line_byte_col(d.span.start);
             let _ = write!(out, "{l}:{c} {} {}", d.code, terminal_esc(&d.msg));
-            for (kind, site) in d.related() {
-                let Some(file) = sm.files.get(site.file.0 as usize) else { continue };
+            let origin = d.origin.as_ref().map(|o| o.span).filter(|_| d.mutation.is_none());
+            let mut location = |kind: &str, site: crate::span::Span| {
+                let Some(file) = sm.files.get(site.file.0 as usize) else { return false };
                 let (line, col) = file.line_byte_col(site.start);
                 let _ = write!(out, " ({kind} at ");
                 if site.file != d.span.file { let _ = write!(out, "{}:", terminal_esc(&file.name)); }
                 let _ = write!(out, "{line}:{col})");
-            }
-            if d.mutation.is_none() && let Some(ref orig) = d.origin && let Some(file) = sm.files.get(orig.span.file.0 as usize) {
-                let (line, col) = file.line_byte_col(orig.span.start);
-                let _ = write!(out, " (origin at ");
-                if orig.span.file != d.span.file { let _ = write!(out, "{}:", terminal_esc(&file.name)); }
-                let _ = write!(out, "{line}:{col})");
+                true
+            };
+            for (kind, site) in d.related() { location(kind, site); }
+            if let Some(site) = origin { location("origin", site); }
+            if let Some(t) = &d.timeline {
+                // One extra cause at most. A move can already be the mutation or the error.
+                for (kind, site) in [("move", t.moved), ("borrow", t.borrow), ("cleanup", t.cleanup), ("conflict", t.conflict)] {
+                    let Some(site) = site else { continue };
+                    let mut shown = [Some(d.span), d.mutation, d.binding, origin].into_iter().flatten();
+                    if shown.any(|s| (s.file, s.start) == (site.file, site.start)) { continue; }
+                    if location(kind, site) { break; }
+                }
+                if t.edit.is_some() && let Some(hint) = &d.hint {
+                    let _ = write!(out, " (try `{}`)", terminal_esc(hint));
+                }
             }
             out.push('\n');
         }

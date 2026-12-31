@@ -256,6 +256,18 @@ render_check(ctx *Ctx, compact, as_json, has_err bool, fixed_n, fixed_f uint, dr
  print_fix_summary(fixed_n,fixed_f,dry_run)
  if ds.len > 0: io.print(ds)
 
+_site(ctx const *Ctx,out *Buf,fi uint,kind str,m SourceLoc) uses alloc:
+ out.push(" (")
+ out.push(kind)
+ out.push(" at ")
+ if m.file!=fi:
+  push_term_esc(out,ctx.files[m.file].path)
+  out.push_byte(':')
+ out.push_u64(m.line)
+ out.push_byte(':')
+ out.push_u64(m.col)
+ out.push_byte(')')
+
 append_check_text(ctx *Ctx,compact bool,out,err *Buf) uses alloc mem:
  if ctx.quiet:
   for i..ctx.warnings.len: diag_columns.append_warning(ctx,i,err,!compact)
@@ -275,15 +287,22 @@ append_check_text(ctx *Ctx,compact bool,out,err *Buf) uses alloc mem:
     else {push_term_esc(out,fp);out.push_byte(':')}
     out.push_u64(d.line);out.push_byte(':');out.push_u64(d.col)
     out.push_byte(' ');out.push(cd);out.push_byte(' ');push_term_esc(out,d.msg)
-    for slot,m in [d.mutation,d.binding]:
-     if m.line==0 || m.file>=ctx.files.len: continue
-     out.push(if slot==0: " (mutation at " else: " (binding at ")
-     if m.file!=fi {push_term_esc(out,ctx.files[m.file].path);out.push_byte(':')}
-     out.push_u64(m.line);out.push_byte(':');out.push_u64(m.col);out.push_byte(')')
-    if d.mutation.line==0&&d.origin.line!=0&&d.origin.file<ctx.files.len:
-     out.push(" (origin at ")
-     if d.origin.file!=fi {push_term_esc(out,ctx.files[d.origin.file].path);out.push_byte(':')}
-     out.push_u64(d.origin.line);out.push_byte(':');out.push_u64(d.origin.col);out.push_byte(')')
+    origin=if d.mutation.line==0: d.origin else: SourceLoc{}
+    for slot,m in [d.mutation,d.binding,origin]:
+     if m.line==0||m.file>=ctx.files.len: continue
+     _site(ctx,out,fi,["mutation","binding","origin"][slot],m)
+    if cd in "E123","E130","E132":
+     t=d.trace
+     // One extra cause at most. A move can already be the mutation or the error.
+     for slot,m in [t.moved,t.borrow,t.cleanup,t.conflict]:
+      if m.line==0||m.file>=ctx.files.len||m==d.mutation||m==d.binding||m==origin: continue
+      if m.file==fi&&m.line==d.line&&m.col==d.col: continue
+      _site(ctx,out,fi,["move","borrow","cleanup","conflict"][slot],m)
+      break
+     if t.take!=0&&d.suggest_end!=0:
+      out.push(" (try `")
+      push_term_esc(out,d.fix_arg)
+      out.push("`)")
     out.push_byte('\n')
    i = j
  elif ctx.quiet:

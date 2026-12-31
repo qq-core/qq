@@ -431,6 +431,8 @@ def repairs(binary, wd):
     path = wd / NAME
     src = POSITIVE.replace("\n", "\r\n").encode()
     path.write_bytes(src)
+    compact = run(binary, wd, NAME, "--compact").stdout.splitlines()
+    require(compact[1].endswith(b"(try `greeting.take()`)") and compact[2].endswith(b"(move at 8:10)"), compact)
     legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     move = next(r for r in legacy if r["code"] == "E123" and r["line"] == 8)
     require(move["timeline"][-3:] == events((MOVE, 8, 10), (CONFLICT, 8, 10), (CLEANUP, 7, 2)))
