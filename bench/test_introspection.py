@@ -17,8 +17,9 @@ from query_session import session
 RECEIVER_NOTES = (
     " [accepts const receiver]",
     " [const receiver requires mem]",
-    " [verify const receiver with qq check]",
+    " [const?]",
 )
+CONST_HELP = " [const receiver? Run qq check.]"
 
 
 def overflow_rows(module, lines):
@@ -39,8 +40,16 @@ def overflow_rows(module, lines):
     return lines[:split], names, tail, examples
 
 
+def card_signatures(text: str) -> list[str]:
+    rows = text.splitlines()
+    notes = [line for line in rows if line.endswith((CONST_HELP, RECEIVER_NOTES[-1]))]
+    if notes and (not notes[0].endswith(CONST_HELP) or text.count(CONST_HELP) != 1):
+        raise AssertionError(text)
+    return [strip_receiver_note(line) for line in rows]
+
+
 def strip_receiver_note(line: str) -> str:
-    for note in RECEIVER_NOTES:
+    for note in (*RECEIVER_NOTES, CONST_HELP):
         if line.endswith(note):
             return line.removesuffix(note)
     return line
@@ -305,7 +314,11 @@ def check(qq: Path, std: Path) -> None:
         full = run(qq, std, "doc", "--compact", "--all", mod)
         if not (full.returncode == 0 and "qq doc --compact --all" not in full.stdout):
             raise AssertionError(full)
-        full_lines = [strip_receiver_note(line) for line in full.stdout.splitlines()]
+        full_lines = card_signatures(full.stdout)
+        if mod == "std/vec" and not any(
+            "Vec<T>.push(" in line and line.endswith(RECEIVER_NOTES[-1]) for line in full.stdout.splitlines()
+        ):
+            raise AssertionError(full)
         if not (set(previews) <= set(full_lines)):
             raise AssertionError((previews, full))
         full_names = {re.sub(r"<[^<>]*>", "", line.strip().partition("(")[0]) for line in full_lines}
@@ -338,7 +351,8 @@ def check(qq: Path, std: Path) -> None:
         raise AssertionError(more)
 
     doc_help = run(qq, std, "help", "doc")
-    if not (doc_help.returncode == 0 and "qq doc --compact" in doc_help.stdout and "qq api" not in doc_help.stdout):
+    if (doc_help.returncode or "qq doc --compact" not in doc_help.stdout
+            or "qq doc --all std/vec" not in doc_help.stdout or "qq api" in doc_help.stdout):
         raise AssertionError(doc_help)
     main_help = run(qq, std, "--help")
     if not (main_help.returncode == 0 and "api <mod...>" not in main_help.stdout):

@@ -9,7 +9,7 @@ import shlex
 import tempfile
 
 from seed_fixture import seed_copy
-from test_introspection import RECEIVER_NOTES, overflow_rows, run
+from test_introspection import CONST_HELP, RECEIVER_NOTES, card_signatures, overflow_rows, run
 
 
 def check_lookup_hint(compiler, sdk):
@@ -72,7 +72,7 @@ def check_lookup_hint(compiler, sdk):
 
 
 def check_receiver_notes(compiler, sdk):
-    modules = ("std/sync", "std/regex", "std/par")
+    modules = ("std/sync", "std/regex", "std/par", "std/vec")
     readonly, mutating, generic = RECEIVER_NOTES
     expected = (
         "  Semaphore.acquire() uses sync" + mutating,
@@ -81,11 +81,18 @@ def check_receiver_notes(compiler, sdk):
         "  SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f" + generic,
     )
     full = run(compiler, sdk, "doc", "--compact", "--all", *modules)
+    for args in (("--all", *modules), (*modules, "--all", "--compact")):
+        alias = run(compiler, sdk, "doc", *args)
+        if alias.returncode or alias.stderr or alias.stdout != full.stdout:
+            raise AssertionError(alias)
+    for module, card in zip(modules, full.stdout.rstrip().split("\n\n"), strict=True):
+        if card_signatures(card)[0] != module:
+            raise AssertionError(card)
     missing = set(expected).difference(full.stdout.splitlines())
     if full.returncode or full.stderr or missing:
         raise AssertionError((sorted(missing), full.returncode, full.stderr))
     overview = run(compiler, sdk, "doc", "--compact", *modules)
-    if overview.returncode or overview.stderr or any(note in overview.stdout for note in (mutating, readonly, generic)):
+    if overview.returncode or overview.stderr or any(note in overview.stdout for note in (*RECEIVER_NOTES, CONST_HELP)):
         raise AssertionError(overview)
 
 
@@ -226,6 +233,7 @@ def check_option_delimiter(compiler, sdk, cwd):
         ((), names, 'probe4()'),
         (('--html',), names[:1], '<!doctype html>'),
         (('--compact',), names[2:], 'probe3()'),
+        (('--all',), names[1:], 'probe1()'),
         ((), (query,), 'Signature: write_atomic('),
         (('--compact',), (query, names[0]), 'Signature: write_atomic('),
     ):
@@ -239,16 +247,12 @@ def check_option_delimiter(compiler, sdk, cwd):
         raise AssertionError(report)
     for args, bad in (
         (('--json', '--all', '--', '--json'), '--json'),
-        (('--all', 'std/fs'), '--all'),
-        (('std/fs', '--all', '--json'), '--all'),
-        (('--all', '--', '--compact'), '--all'),
+        (('std/fs', '--all', '--json'), '--json'),
         (('--compact', '--compact', '--', names[0]), '--compact'),
         (('--all', '--html', '--compact', '--', names[0]), '--html'),
     ):
         result = call(*args)
-        reason = ('--all requires --compact. Use qq doc --compact --all <mod...>'
-                  if bad == '--all' else f'unknown flag {bad}')
-        if result != (2, '', f'qq doc: {reason}\n'):
+        if result != (2, '', f'qq doc: unknown flag {bad}\n'):
             raise AssertionError(result)
 
 
@@ -347,12 +351,6 @@ def check(qq, qqc, sdk, root):
             invalid = run(compiler, sdk, 'doc', '--compact', *args)
             if not (invalid.returncode == 2 and not invalid.stdout and 'expands module cards' in invalid.stderr):
                 raise AssertionError(invalid)
-        full = run(compiler, sdk, 'doc', '--compact', '--all', 'std/regex')
-        if not (full.returncode == 0 and full.stdout.startswith('std/regex\n') and 'Regex.find_from(' in full.stdout):
-            raise AssertionError(full)
-        moved = run(compiler, sdk, 'doc', 'std/regex', '--all', '--compact')
-        if not ((moved.returncode, moved.stdout, moved.stderr) == (0, full.stdout, '')):
-            raise AssertionError(moved)
         for name, marker in (('route.literal', 'literal_marker'), ('route.dotted.qq', 'dotted_marker')):
             literal = run(compiler, local, 'doc', 'std/' + name, '--compact')
             if not (literal.returncode == 0 and not literal.stderr and marker in literal.stdout):

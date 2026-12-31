@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 
 from seed_fixture import seed_copy
-from test_introspection import run, strip_receiver_note
+from test_introspection import card_signatures, run
 
 LEAF = """/// Errors when restoring a ticket.
 type Fault = bad | missing
@@ -188,8 +188,8 @@ def check(qq, qqc, root):
                 raise AssertionError()
         cards = checked(exe, "doc", "--compact", "std/facade", "std/override", "std/wide").strip().split("\n\n")
         facade, override, wide_card = cards
-        full = checked(exe, "doc", "--compact", "--all", "std/facade")
-        if facade != "\n".join(map(strip_receiver_note, full.strip().splitlines())):
+        full = checked(exe, "doc", "--all", "std/facade")
+        if facade != "\n".join(card_signatures(full)):
             raise AssertionError((facade, full))
         for sig in ("type Fault=bad|missing", "read(id) uint!bad|missing uses io", "struct Ticket<T>",
                     "enum State", "iface Sink", "Ticket<T>.get() T", "Ticket<T>.facade_only()",

@@ -80,12 +80,13 @@ pkg std() uses io:
 
 pkg doc() uses io:
  _write([
-  "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq ",
+  "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq ",
   "doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
   "Generate Markdown or a searchable offline HTML page. Explicit std/ modules list only those modules by default. ",
-  "Use --deps to include dependencies. Use --compact for concise module listings or name ",
+  "Use --deps to include dependencies. Use --compact for concise module listings and --all for all signatures. Name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
   "  ex: qq doc --compact std/fs std/vec\n",
+  "      qq doc --all std/vec\n",
   "      qq doc std/fs.write_atomic\n",
   "      qq doc --html -o api.html std/fs std/vec\n",
  ],io.print)

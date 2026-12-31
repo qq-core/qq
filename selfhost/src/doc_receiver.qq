@@ -29,9 +29,12 @@ pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf
  elif policy==_Policy.accepts_const:
   out.push(f"Accepts a const *{recv} receiver.\n")
 
-pkg push_compact(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf) uses alloc mem:
+pkg push_compact(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf,explained bool) bool uses alloc mem:
  match _policy(sm,mi,id,facts):
   _Policy.not_a_method: {}
   _Policy.accepts_const: out.push(" [accepts const receiver]")
   _Policy.needs_mem: out.push(" [const receiver requires mem]")
-  _Policy.check_call: out.push(" [verify const receiver with qq check]")
+  _Policy.check_call:
+   out.push(if explained: " [const?]" else: " [const receiver? Run qq check.]")
+   return true
+ false

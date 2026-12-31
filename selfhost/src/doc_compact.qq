@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*
 import source_path.*;import tys.*;import doc_receiver;import validate_facts
 
-const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
+const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 const SIGNATURE_BYTES=800
 const PREVIEW_BYTES=220
 const FUNCTION_PREVIEW_BYTES=150
@@ -107,6 +107,7 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,
  facts ?const *validate_facts.ValidationFacts) _Layout uses alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
+ explained=false
  phases=if show_all: 3 else: 5
  for phase..phases:
   for i..entries.len:
@@ -118,7 +119,8 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,
    if heading: _type_heading(sm.ctx,dl,&line)
    elif !_signature(sm,e,&line): continue
    if dl.kind==DK_FN:
-    if known=facts: doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line)
+    if known=facts:
+     if doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line,explained): explained=true
    end=body.len+line.len+3
    if !show_all&&end>SIGNATURE_BYTES: return _Layout.mixed
    if heading: types.push(_TypeRow{i,body.len,end})
