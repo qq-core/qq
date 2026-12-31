@@ -279,7 +279,9 @@ main() int uses sync alloc mem io:
         symbol, = (line.split() for line in symbols.splitlines() if line.endswith(f" {name}"))
         lo, size = int(symbol[1], 16), int(symbol[2])
         frame, = (part for part in table.split("\n\n") if f"pc={lo:016x}..{lo+size:016x}" in part)
-        rows = [(int(pc, 16), cfa, ra) for pc, cfa, ra in re.findall(r"(?m)^(\w{16})\s+(rsp\+\d+)\s+(\S+)", frame)]
+        lines = frame.splitlines()
+        ra_index = lines[1].split().index("ra")
+        rows = [(int(r[0], 16), r[1], r[ra_index]) for r in map(str.split, lines[2:])]
         disasm = run("objdump", "-d", "-M", "intel", "--no-show-raw-insn", f"--disassemble={name}", exe).stdout
         code = [(int(pc, 16), op, arg) for pc, op, arg in re.findall(r"(?m)^\s+([0-9a-f]+):\s+(\S+) *([^\n]*)", disasm)]
         lock, = (i for i, (_, op, arg) in enumerate(code) if op == "call" and "__qq_rt_heap_lock" in arg)
