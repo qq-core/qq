@@ -247,22 +247,27 @@ test "TLS polling reads the body of a maximum protected record":
  plain byte[tls13.MAX_PLAINTEXT]
  plain[0]=123
  plain[plain.len-1]=42
- wire byte[tls13.MAX_PLAINTEXT+22]
+ wire byte[tls13.MAX_PLAINTEXT+22+24]
  wn=tls13.encrypt_record(&server.tx,tls13.CT_APP_DATA,plain[..],wire[..])?
- assert(wn==plain.len+22&&server.conn.write_str(wire[..5] as str)?==5)
+ assert(wn==plain.len+22)
  dl=net.deadline_after(5000)?
- _wait(&stream,dl)?
- probe byte[1]=[123]
- blocked=false
- _=stream.try_read_into(probe) !wouldblock {blocked=true;0}
- assert(blocked&&stream.buffered()==0&&stream.fd()>=0&&probe[0]==123)
- assert(server.conn.write_str(wire[5..wn] as str)?==wn-5)
- while true:
+ probe byte[1]=[17];start=0
+ // Pause on both sides of the header boundary and midway through the body.
+ for end in [4,5,6,wn/2]:
+  assert(server.conn.write_str(wire[start..end] as str)?==end-start)
+  start=end
   _wait(&stream,dl)?
-  buf byte[1]=[0]
-  count=stream.try_read_into(buf) !wouldblock: continue
-  assert(count==1&&buf[0]==123&&stream.buffered()==plain.len-1)
-  break
+  blocked=false
+  _=stream.try_read_into(probe) !wouldblock {blocked=true;0}
+  assert(blocked&&stream.buffered()==0&&stream.fd()>=0&&probe[0]==17)
+ // Queue a second record with the tail. A small read must leave both boundaries intact.
+ second=tls13.encrypt_record(&server.tx,tls13.CT_APP_DATA,plain[..2],wire[wn..])?
+ assert(wn+second==wire.len&&server.conn.write_str(wire[start..] as str)?==wire.len-start)
+ assert(_read(&stream,probe)?==1&&probe[0]==123&&stream.buffered()==plain.len-1)
+ assert(stream.try_read_into(wire[..])?==plain.len-1&&wire[..plain.len-1] as str==plain[1..] as str)
+ assert(stream.buffered()==0)
+ _wait(&stream,dl)?
+ assert(_read(&stream,wire[..])?==2&&wire[..2] as str==plain[..2] as str)
 
 test "TLS blocking readers distinguish an oversized header from a missing body":
  for mode in ["read","record"]:
