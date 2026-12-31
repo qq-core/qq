@@ -114,16 +114,16 @@ impl Checker<'_> {
 
     fn unique_direct_args(&self, arena: &Arena, args: &[CallArg], sc: &SCtx, (i, j): (usize, usize)) -> Option<(ExprId, ExprId)> {
         let (first, second) = (args.get(i)?.value, args.get(j)?.value);
-        (Self::direct_pair(arena, args, &self.expr_res, |id, name| self.number(id) && sc.lookup(name).is_some()) == Some((i, j))).then_some((first, second))
+        (Self::direct_pair(arena, args, |id| self.expr_res.get(&id), |id, name| self.number(id) && sc.lookup(name).is_some()) == Some((i, j))).then_some((first, second))
     }
 
-    pub(in crate::check) fn direct_pair<S: std::hash::BuildHasher>(arena: &Arena, args: &[CallArg],
-        res: &std::collections::HashMap<ExprId, ExprRes, S>, scalar: impl Fn(ExprId, &str) -> bool) -> Option<(usize, usize)> {
+    pub(in crate::check) fn direct_pair<'a>(arena: &Arena, args: &[CallArg],
+        res: impl Fn(ExprId) -> Option<&'a ExprRes>, scalar: impl Fn(ExprId, &str) -> bool) -> Option<(usize, usize)> {
         let (mut seen, mut pair) = (crate::check::fx::FxMap::default(), None);
         for (i, arg) in args.iter().enumerate() {
             if literal(arena, arg.value) { continue; }
             let Expr::AddrOf(base) = *arena.get_expr(arg.value).0 else { return None };
-            let ExprRes::Local(name) = res.get(&base)? else { return None };
+            let ExprRes::Local(name) = res(base)? else { return None };
             if !matches!(arena.get_expr(base).0, Expr::Ident(_)) || !scalar(base, name) { return None; }
             if let Some(j) = seen.insert(name, i) && pair.replace((j, i)).is_some() { return None; }
         }

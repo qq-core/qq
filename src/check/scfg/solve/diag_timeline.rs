@@ -125,7 +125,7 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
     let arena = &c.program.arena;
     let (Expr::Call { args, .. }, _) = arena.exprs.get(op.origin_expr as usize)? else { return None };
     let (i, j) = if op.target == 2 { (0, 1) }
-        else { crate::check::collect::Checker::direct_pair(arena, args, &c.expr_res, |id, _| is_scalar_ty(c, c.ty_of(id)))? };
+        else { crate::check::collect::Checker::direct_pair(arena, args, |id| c.expr_res.get(&id), |id, _| is_scalar_ty(c, c.ty_of(id)))? };
     let mut written = super::super::args::actual_args(c, op.origin_expr).take(args.len());
     let (a, b) = (written.nth(i)?, written.nth(j - i - 1)?);
     // Two const reads can conflict with a separate global write in the callee.
