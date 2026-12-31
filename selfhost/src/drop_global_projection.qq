@@ -1,24 +1,33 @@
 /// Resolve cleanup for a scalar copied during global initialization.
+import std/vec
 import ast.*
 import tys.*
 
 pkg struct Read: base uint,trusted bool
+struct _Literal: expr,ty uint
 
 // Factory bodies have not been checked yet. A pointer load or opaque
 // returned handle does not prove that its storage belongs to this value.
-_fresh(sm *Sema,source,ty,depth uint) bool:
- ex=sm.ctx.exprs[source]
- if depth>=8||ex.kind!=EK_STRUCT||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
- sid=sm.tys[ty].a
- record=sm.structs[sid]
- for i..ex.c:
-  f=sm.ctx.lfields[ex.b+i]
-  slot=if f.has_name: sm.field_idx(sid,f.name) else: i
-  if slot>=record.f_n: return false
-  ft=sm.sfields[record.f_s+slot].ty
-  if drop_snapshot.independent_scalar(sm,ft)&&!fstr.expr_may_exit(sm.ctx,f.val): continue
-  if sm.ctx.exprs[f.val].kind in EK_STR,EK_NONE: continue
-  if !_fresh(sm,f.val,ft,depth+1): return false
+_fresh(sm *Sema,source,ty uint) bool uses alloc:
+ // Walk only literal fields. Keep single-child chains off the worklist.
+ use pending=vec.new<_Literal>()
+ next ?_Literal=_Literal{source,ty}
+ while current=next:
+  ex=sm.ctx.exprs[current.expr]
+  if ex.kind!=EK_STRUCT||current.ty>=sm.tys.len||sm.tys[current.ty].kind!=K_STRUCT: return false
+  sid=sm.tys[current.ty].a
+  record=sm.structs[sid]
+  next=none
+  for i..ex.c:
+   f=sm.ctx.lfields[ex.b+i]
+   slot=if f.has_name: sm.field_idx(sid,f.name) else: i
+   if slot>=record.f_n: return false
+   ft=sm.sfields[record.f_s+slot].ty
+   if drop_snapshot.independent_scalar(sm,ft)&&!fstr.expr_may_exit(sm.ctx,f.val): continue
+   if sm.ctx.exprs[f.val].kind in EK_STR,EK_NONE: continue
+   if other=next: pending.push(other)
+   next=_Literal{f.val,ft}
+  if next==none: next=pending.pop()
  true
 
 // No function owns the cleanup edge. Charge its effects to the initializer.
@@ -34,7 +43,7 @@ _cleanup(fc *chk.FnCtx,base uint) uses alloc mem io:
   if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!safety_field.simple_call(sm,root): return
   source=safety_util.getter_result(sm,ci.r1)
   if source==NO: return
- if !_fresh(sm,source,ty,0): return
+ if !_fresh(sm,source,ty): return
  cf=drop_plan.lookup_close_fn(fc,ty,ex.file,ex.line,ex.col)
  if cf==NO: return
  tuple_chk.apply_close(fc,cf,ex.file,ex.line,ex.col,false)
