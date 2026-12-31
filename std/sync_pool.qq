@@ -284,6 +284,35 @@ _block_job(raw uint) uses mem sync:
 _inc_job(raw uint) uses mem sync {c=raw as *sync.Atomic;_=c.inc()}
 _sum_range(lo,hi,ctx uint) uses mem sync {c=ctx as *sync.Atomic;_=c.add(hi-lo)}
 
+_finish_join(slot uint) uses mem sync:
+ addr=take_join(slot)
+ if addr!=0: _inc_job(addr)
+
+test "a full join queue can reuse its last slot through pool close":
+ p=sync.pool_new(1)?
+ tc=_TryCtx{started=atomic(0) gate=atomic(0) done=atomic(0)}
+ assert(p.try_submit(_block_job,(&tc) as uint))
+ // The blocker precedes every helper on the only worker.
+ kept=atomic(0);a=atomic(0);b=atomic(0)
+ st,ok=p.enter_state()
+ assert(ok)
+ cap=st.jobs.cap/2
+ live=vec.with_cap<JoinTicket>(cap)
+ for _..(cap-1):
+  t=offer_join(st,_finish_join,(&kept) as uint) else trap()
+  live.push(t)
+ last=offer_join(st,_finish_join,(&a) as uint) else trap()
+ assert(offer_join(st,_finish_join,(&b) as uint)==none)
+ assert(last.reclaim((&a) as uint))
+ next=offer_join(st,_finish_join,(&b) as uint) else trap()
+ assert(st.pending.load()==cap+1)
+ p.leave_state()
+ tc.gate.store(1)
+ p.close()
+ assert(!next.reclaim((&b) as uint))
+ while t=live.pop(): assert(!t.reclaim((&kept) as uint))
+ assert(kept.load()==cap-1&&a.load()==0&&b.load()==1)
+
 test "sync try_submit, par_for cancel safety, Semaphore overflow":
  sm=sync.semaphore(0xffff_ffff_ffff_ffff);sm.release();assert(sm.available()==0xffff_ffff_ffff_ffff)
  p1=sync.pool_new(1)?;tc=_TryCtx{started=atomic(0) gate=atomic(0) done=atomic(0)}
