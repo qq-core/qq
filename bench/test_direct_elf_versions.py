@@ -256,9 +256,10 @@ def exercise(qq, target, work, sysroot):
     if prefix == ():
         result = run([qq, "test", "-t", target, "--verify-output", source], work, launch)
         require(b"1 passed, 0 failed" in result.stdout, result.stdout)
-    # Change the default version under the same SONAME without touching the client.
-    provider(work, target, "gnu", "choice", PROVIDER.replace("QQ_2", "QQ_4"), MAP.replace("QQ_2", "QQ_4"))
-    checked("replaced", [], 42, "QQ_4", True)
+    # A version label can cross several read windows. Replace it under the same SONAME.
+    version = "QQ_" + "X" * 4096
+    provider(work, target, "gnu", "choice", PROVIDER.replace("QQ_2", version), MAP.replace("QQ_2", version))
+    checked("replaced", [], 42, version, True)
     print(f"PASS {target} GNU and System V version selection, provider order, package and rebuild"
           + (" (inspection only)" if prefix is None else " with execution"))
 

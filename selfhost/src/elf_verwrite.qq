@@ -1,4 +1,5 @@
 /// ELF64 version requirements on undefined dynamic symbols.
+import std/bytes: read_u64_le
 import a64_asm: put16,put32,put64
 import elf64: BASE_VA,align_up,pad_off,put_shdr_ex,sysv_hash
 
@@ -10,47 +11,95 @@ pkg const SHT_VERSYM=0x6fffffff
 pkg const FIRST_VERSION=2
 pkg const VERSION_LIMIT=0x8000
 
-struct Provider: file,first,last,count uint
-struct Version: name,hash,next uint
+// The first name of each length also indexes lengths for its library.
+// Within a length, branches test bits that distinguish unequal names.
+// All links point forward. Only next determines the output order.
+struct Provider: file uint,first,last,count half
+struct Version: name,size,at uint,hash word,next,low,high,even,odd half,bit,tag byte
 
 pkg struct Table:
- ids Vec<uint>
- providers Vec<Provider>
+ ids Vec<half>
+ primary Provider
+ others Vec<Provider>
  versions Vec<Version>
  sym,need,symbol_count uint
 
 pkg Table.active() bool: versions.len!=0
 
-_matches(names str,off uint,version str) bool:
- version.len<names.len-off&&names[off..off+version.len]==version&&names[off+version.len]==0
+Version.high_bit(s str) bool: (s[at]>>bit)&1!=0
+
+Version.split(a,b str):
+ if a[a.len-1]!=b[b.len-1]: at=a.len-1
+ while a.len-at>=8&&read_u64_le(a,at)==read_u64_le(b,at): at+=8
+ while a[at]==b[at]: at++
+ bit=ctz((a[at]^b[at]) as uint) as byte
+
+_tag(v str) byte: v[0]^v[v.len>>1]^v[v.len-1]
+
+Table._intern(names *Buf,p *Provider,version str) uint uses alloc:
+ text=names.as_str()
+ tag=_tag(version)
+ parent=0
+ node=p.first as uint
+ // Match the length first. Each mismatch consumes one more bit.
+ bits=version.len
+ odd=false
+ while node!=0&&versions[node-1].size!=version.len:
+  parent=node
+  odd=bits&1!=0
+  bits>>=1
+  node=if odd: versions[parent-1].odd as uint else: versions[parent-1].even as uint
+ fresh=node==0
+ while node!=0:
+  v=versions[node-1]
+  if v.tag==tag&&text[v.name..v.name+v.size]==version: return node
+  parent=node
+  if v.low==0&&v.high==0: break
+  node=if v.high_bit(version): v.high as uint else: v.low as uint
+ if versions.len>=VERSION_LIMIT-FIRST_VERSION||str.contains(version,"\0"): return 0
+ link=versions.len+1
+ entry=Version{=tag name=names.len size=version.len hash=sysv_hash(version) as word}
+ if fresh:
+  if parent!=0:
+   if odd: versions[parent-1].odd=link as half
+   else: versions[parent-1].even=link as half
+ else:
+  if node!=0:
+   old=versions[node-1]
+   versions[node-1].split(version,text[old.name..old.name+old.size])
+  if versions[parent-1].high_bit(version): versions[parent-1].high=link as half
+  else: versions[parent-1].low=link as half
+ if p.last==0: p.first=link as half
+ else: versions[p.last as uint-1].next=link as half
+ p.last=link as half
+ p.count++
+ versions.push(entry)
+ names.push(version)
+ names.push_byte(0)
+ link
 
 // The local version index is two plus the auxiliary record's storage index.
 pkg Table.require(names *Buf,symbol,file uint,version str) bool uses alloc:
- if version.len==0||str.contains(version,"\0"): return false
+ if version.len==0: return false
  if symbol<ids.len&&ids[symbol]!=0: return false
- p=0
- while p<providers.len&&providers[p].file!=file: p++
- link=if p<providers.len: providers[p].first else: 0
- while link!=0:
-  entry=versions[link-1]
-  if _matches(names.as_str(),entry.name,version):
-   ids.grow_zeros(symbol+1)
-   ids[symbol]=link+1
-   return true
-  link=entry.next
- if versions.len>=VERSION_LIMIT-FIRST_VERSION: return false
- if p==providers.len: providers.push(Provider{=file})
- link=versions.len+1
- versions.push(Version{name=names.len hash=sysv_hash(version)})
- names.push(version)
- names.push_byte(0)
- last=providers[p].last
- if last!=0: versions[last-1].next=link
- else: providers[p].first=link
- providers[p].last=link
- providers[p].count++
- ids.grow_zeros(symbol+1)
- ids[symbol]=link+1
+ p=primary
+ i=0
+ if p.count!=0&&p.file!=file:
+  i=1
+  while i<=others.len&&others[i-1].file!=file: i++
+  p=if i<=others.len: others[i-1] else: Provider{}
+ before=versions.len
+ link=_intern(names,&p,version)
+ if link==0: return false
+ if link>before:
+  p.file=file
+  if i==0: primary=p
+  elif i>others.len: others.push(p)
+  else: others[i-1]=p
+ if symbol==ids.len: ids.push((link+1) as half)
+ else:
+  ids.grow_zeros(symbol+1)
+  ids[symbol]=(link+1) as half
  true
 
 pkg Table.layout(off,count uint) uint:
@@ -58,38 +107,38 @@ pkg Table.layout(off,count uint) uint:
  symbol_count=count
  sym=align_up(off,2)
  need=align_up(sym+2*count,4)
- need+16*(providers.len+versions.len)
+ need+16*(others.len+1+versions.len)
 
 pkg Table.payload(out *Buf) uses alloc:
  if !active(): return
  pad_off(out,sym)
  put16(out,0)
  for i..symbol_count-1:
-  id=if i<ids.len: ids[i] else: 0
+  id=if i<ids.len: ids[i] as uint else: 0
   put16(out,if id!=0: id else: 1)
  pad_off(out,need)
- for i..providers.len:
-  p=providers[i]
+ for i..(others.len+1):
+  p=if i==0: primary else: others[i-1]
   put16(out,1)
-  put16(out,p.count)
+  put16(out,p.count as uint)
   put32(out,p.file)
   put32(out,16)
-  put32(out,if i+1<providers.len: 16*(1+p.count) else: 0)
-  link=p.first
+  put32(out,if i<others.len: 16*(1+p.count as uint) else: 0)
+  link=p.first as uint
   while link!=0:
    v=versions[link-1]
-   put32(out,v.hash)
+   put32(out,v.hash as uint)
    put16(out,0)
    put16(out,link+1)
    put32(out,v.name)
    put32(out,if v.next!=0: 16 else: 0)
-   link=v.next
+   link=v.next as uint
 
 pkg Table.tags(out *Buf) uses alloc:
  if !active(): return
  put64(out,DT_VERSYM);put64(out,BASE_VA+sym)
  put64(out,DT_VERNEED);put64(out,BASE_VA+need)
- put64(out,DT_VERNEEDNUM);put64(out,providers.len)
+ put64(out,DT_VERNEEDNUM);put64(out,(others.len+1))
 
 pkg Table.names(out *Buf) uses alloc:
  if active(): out.push(".gnu.version\0.gnu.version_r\0")
@@ -97,5 +146,5 @@ pkg Table.names(out *Buf) uses alloc:
 pkg Table.sections(out *Buf,name,sym_index,str_index uint) uses alloc:
  if !active(): return
  put_shdr_ex(out,name,SHT_VERSYM,2,BASE_VA+sym,sym,2*symbol_count,sym_index,0,2,2)
- bytes=16*(providers.len+versions.len)
- put_shdr_ex(out,name+13,SHT_VERNEED,2,BASE_VA+need,need,bytes,str_index,providers.len,4,0)
+ bytes=16*(others.len+1+versions.len)
+ put_shdr_ex(out,name+13,SHT_VERNEED,2,BASE_VA+need,need,bytes,str_index,(others.len+1),4,0)
