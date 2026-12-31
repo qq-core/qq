@@ -8,9 +8,8 @@ import tempfile
 from functools import partial
 from pathlib import Path
 
-from find_contracts import check_contracts
-from find_words import check_calls, check_words
-from query_session import same, session
+from find_cases import check_calls, check_contracts, check_words
+from query_client import same, session
 from seed_fixture import seed_copy
 from test_builtin_discovery import check_builtin
 
@@ -64,10 +63,11 @@ def check_ref_positions(run, wd, forward):
 
 
 def check(qq, qqc, wd):
-    def run(*args, std=wd, status=0, exe=qq):
+    def run(*args, std=wd, status=0, exe=qq, text=True):
         p = subprocess.run([exe, *args], cwd=wd, env=dict(os.environ, QQ_STD=str(std)),
-                           capture_output=True, text=True, timeout=8)
-        assert p.returncode == status and not p.stderr, (args, p)
+                           capture_output=True, text=text, timeout=8)
+        if p.returncode != status or p.stderr:
+            raise AssertionError((args, p))
         return json.loads(p.stdout) if "--json" in args else p.stdout
 
     # Of the commands here, only long-form sigs has an independent seed implementation.
@@ -80,8 +80,9 @@ def check(qq, qqc, wd):
     forward = seed_copy(wd, qqc, forward_to=qq) if qqc else qq
     check_ref_positions(run, wd, forward)
     check_contracts(run, qqc, qq)
-    check_words(forward, wd)
-    check_calls(forward, wd)
+    find_all = partial(run, "find", "--all", "--json", exe=forward, text=False)
+    check_words(forward, wd, find_all)
+    check_calls(forward, wd, find_all)
     check_builtin(qq, wd)
     if qqc:
         check_builtin(forward, wd)

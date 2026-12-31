@@ -1,10 +1,96 @@
-"""Check lexical SDK search and exact call spelling in both search paths."""
-import json
+"""Check SDK search, contract expressions and query sessions."""
 import os
+import tempfile
 from pathlib import Path
-import subprocess
 
-from query_session import session
+from query_client import same, session
+
+
+def check_contracts(run, qqc, qq):
+    specs = {
+        "outside": ("x uint", "uint", "!(0 < x < 4)", "x"),
+        "selected": ("x uint", "uint", "yes((x in (1, 2, 3)))", "x"),
+        "coalesced": ("x ?uint", "uint", "(x ?? 4) < 5", "x ?? 4"),
+        "prefix": ("xs []uint", "uint", "xs[..].len == xs.len", "xs.len"),
+        "address": ("x uint", "uint", "*&x == x", "x"),
+        "explicit": ("x uint", "uint", "same<uint>(x) == x", "x"),
+        "aggregate": ("x uint", "uint", "Wrap{n=x}.n == x", "x"),
+        "array": ("x uint", "uint", "[x, 2][0] == x", "x"),
+        "checked": ("xs []uint, i uint", "uint", "(xs?[i] ?? 0) == 0", "0"),
+        "tried": ("", "?bool", "(getopt()?)[0] == 'a'", "true"),
+        "tried_twice": ("", "?bool", "((getslice()?)?)[0] == 'a'", "true"),
+        "tried_checked": ("", "?bool", "((getopt()?)?[0] ?? 'x') == 'a'", "true"),
+    }
+    support = ("struct Wrap: n uint\nsame<T>(v T) T: v\nyes(v bool) bool: v\n"
+               'getopt() ?str: "abc"\ngetslice() ? ?str: "abc"\n'
+               'trusted(x uint) uint req x==3 ens ret==x: trust { x }\n')
+    main = """main():
+ assert(outside(5)==5)
+ assert(selected(2)==2)
+ assert(coalesced(none)==4)
+ xs=[1,2,3]
+ assert(prefix(xs)==3)
+ assert(address(3)==3)
+ assert(explicit(3)==3)
+ assert(aggregate(3)==3)
+ assert(array(3)==3)
+ assert(checked(xs,9)==0)
+ assert(tried() ?? false)
+ assert(tried_twice() ?? false)
+ assert(tried_checked() ?? false)
+"""
+    source = support + "".join(f"{name}({ps}) {ty} req {req}"
+                               + (" ens !(0 < ret < 4)" if name == "outside" else "") + f": {body}\n"
+                               for name, (ps, ty, req, body) in specs.items()) + main
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "contracts.qq"
+        path.write_text(source)
+        for flags in ((), ("--layout",)):
+            mod, = run("sigs", "--no-deps", *flags, "--json", path)["modules"]
+            for fn in mod["fns"]:
+                if fn["name"] in specs:
+                    if fn["req"] != [specs[fn["name"]][2]]:
+                        raise AssertionError(fn)
+                if fn["name"] == "outside":
+                    if fn["ens"] != ["!(0 < ret < 4)"]:
+                        raise AssertionError(fn)
+        texts = [run("sigs", "--no-deps", *flags, path).splitlines()[1:]
+                 for flags in ((), ("--layout",))]
+        texts.append([s[5:-1] for s in run("doc", "--no-deps", path).splitlines()
+                      if s.startswith("### `")])
+        for signatures in texts:
+            if "trusted(x) uint req x == 3 ens ret == x [trust]" not in signatures:
+                raise AssertionError(signatures)
+            bodies = []
+            for sig in signatures:
+                name = sig.partition("(")[0]
+                if name in specs:
+                    if " req " + specs[name][2] not in sig:
+                        raise AssertionError(sig)
+                    bodies.append(sig + ": " + specs[name][3] + "\n")
+            if len(bodies) != len(specs):
+                raise AssertionError(signatures)
+            path.write_text(support + "".join(bodies) + main)
+            if (output := run("run", "-t", "interp", path)) != "":
+                raise AssertionError(output)
+            if qqc:
+                if (output := run("run", "-t", "interp", path, exe=qqc)) != "":
+                    raise AssertionError(output)
+            path.write_text(source)
+        edits = (source, source.replace("0 < x < 4", "0 < x < 6"),
+                 source.replace("1, 2, 3", "2, 3, 4"), source + "broken(\n", source)
+        with session(qq, path.parent, path) as query:
+            for text in edits:
+                saved = path.stat()
+                path.write_text(text)
+                os.utime(path, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+                if text.endswith("broken(\n"):
+                    bad = same(query, "c", "safety", "cost")
+                    signatures = query("s")
+                    if bad["ok"] or signatures != bad:
+                        raise AssertionError((bad, signatures))
+                else:
+                    same(query, "s", "c", "s", "safety", "s", "cost", "s")
 
 
 def check_hits(query, terms, name, want):
@@ -17,16 +103,8 @@ def check_hits(query, terms, name, want):
     return rows
 
 
-def find_cli(exe, wd, sdk, query):
-    result = subprocess.run([exe, "find", "--all", "--json", query], cwd=wd,
-                            env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, timeout=8)
-    if result.returncode != 0 or result.stderr:
-        raise AssertionError(result)
-    return json.loads(result.stdout)
-
-
-def check_batch(exe, wd, sdk, expected):
-    got = find_cli(exe, wd, sdk, ",".join(expected))
+def check_batch(find_all, sdk, expected):
+    got = find_all(",".join(expected), std=sdk)
     if got != [{"query": terms, "hits": hits} for terms, hits in expected.items()]:
         raise AssertionError((got, expected))
 
@@ -44,7 +122,7 @@ def check_module_doc_matches(exe, wd):
                 raise AssertionError((terms, live, cold))
 
 
-def check_words(exe, wd):
+def check_words(exe, wd, find_all):
     check_module_doc_matches(exe, wd)
     sdk = wd / "words"
     sdk.mkdir()
@@ -113,14 +191,14 @@ meter() uint: 0
     with session(exe, wd, std=sdk) as query:
         expected = {terms: check_hits(query, terms, lambda row: row["name"], want)
                     for terms, want in cases.items()}
-    check_batch(exe, wd, sdk, expected)
+    check_batch(find_all, sdk, expected)
     for terms in ("std/packet_io.qq write", "std/absent_module.write"):
-        rows = find_cli(exe, wd, sdk, terms)
+        rows = find_all(terms, std=sdk)
         if rows != expected[terms]:
             raise AssertionError((terms, rows, expected[terms]))
 
 
-def check_calls(exe, wd):
+def check_calls(exe, wd, find_all):
     sdk = wd / "calls"
     sdk.mkdir()
     (sdk / "a.qq").write_text(
@@ -178,6 +256,6 @@ def check_calls(exe, wd):
         check_hits(query, "std/take", name, [])
         module.unlink()
         check_hits(query, "std/take", name, cases["std/take"])
-    check_batch(exe, wd, sdk, expected)
-    if find_cli(exe, wd, sdk, "std/take") != expected["std/take"]:
+    check_batch(find_all, sdk, expected)
+    if find_all("std/take", std=sdk) != expected["std/take"]:
         raise AssertionError("streamed std/take differs from the index")
