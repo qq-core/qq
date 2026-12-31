@@ -74,7 +74,8 @@ valid_bits(s str,t Tlv) bool:
  if t.end-t.head==1: return unused==0
  unused==0||(s[t.end-1]&((1<<unused)-1))==0
 
-_tree(s str,t Tlv,depth uint,nodes *uint) bool:
+// Continue a DER walk with the depth and node count of the enclosing value.
+pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
  if depth>24||*nodes>=4096: return false
  (*nodes)++
  if (t.tag>>6)==0:
@@ -88,7 +89,7 @@ _tree(s str,t Tlv,depth uint,nodes *uint) bool:
    if x=read_tlv(s,p,t.end):
     raw=s[p..x.end]
     if t.tag==0x31&&prev.len>0&&str.cmp(prev,raw)>0: return false
-    if !_tree(s,x,depth+1,nodes): return false
+    if !valid_subtree(s,x,depth+1,nodes): return false
     prev=raw;p=x.end
    else: return false
   return true
@@ -129,7 +130,7 @@ _tree(s str,t Tlv,depth uint,nodes *uint) bool:
 /// Recursively validates constructed DER with a 24-level and 4096-node cap.
 valid_tree(s str,t Tlv) bool:
  nodes=0
- _tree(s,t,0,&nodes)
+ valid_subtree(s,t,0,&nodes)
 
 test "DER rejects noncanonical framing and primitive values":
  for bad in ["\x30\x80\x00\x00","\x04\x81\x01x","\x1f\x01\x00","\x04\x82\x00\x80"]:

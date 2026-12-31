@@ -86,12 +86,16 @@ _der_gt(a,b str) bool:
  for i..n: if a[i]!=b[i]: return a[i]>b[i]
  a.len>b.len
 
-_attr_valid(s str,at _tls_der.Tlv) bool:
+_attr_valid(s str,at _tls_der.Tlv,deep bool,nodes *uint) bool:
  if at.tag!=0x30: return false
  oid=_tls_der.read_tlv(s,at.head,at.end) else return false
  if !_tls_der.valid_oid(s,oid): return false
  value=_tls_der.read_tlv(s,oid.end,at.end) else return false
  if value.end!=at.end: return false
+ if deep:
+  // Count the attribute sequence and its OID before walking the value.
+  *nodes+=2
+  if !_tls_der.valid_subtree(s,value,3,nodes): return false
  raw=s[oid.head..oid.end]
  if _ci_directory_oid(raw):
   n=value.end-value.head
@@ -122,18 +126,21 @@ _attr_valid(s str,at _tls_der.Tlv) bool:
  true
 
 _valid_name(s str,t _tls_der.Tlv,allow_empty,deep bool) bool:
- if t.tag!=0x30||(!allow_empty&&t.head==t.end)||deep&&!_tls_der.valid_tree(s,t): return false
+ if t.tag!=0x30||(!allow_empty&&t.head==t.end): return false
+ // Count the Name and each RDN here. Each attribute checks its own subtree.
+ nodes=1
  p=t.head
  while p<t.end:
   r=_tls_der.read_tlv(s,p,t.end) else return false
   if r.tag!=0x31||r.head==r.end: return false
+  nodes++
   q=r.head
   previous=0
   previous_end=0
   has_previous=false
   while q<r.end:
    a=_tls_der.read_tlv(s,q,r.end) else return false
-   if !_attr_valid(s,a): return false
+   if !_attr_valid(s,a,deep,&nodes): return false
    if has_previous&&_der_gt(s[previous..previous_end],s[q..a.end]): return false
    previous=q
    previous_end=a.end
@@ -204,6 +211,20 @@ equal_parsed(a,b str) bool: _equal(a,b,false)
 // Compare against a parsed issuer before spending a full DER walk on an unrelated root.
 // A match is provisional until parse_anchor validates the entire certificate.
 pkg may_match_issuer(issuer,subject str) bool: _equal(issuer,subject,false)
+
+test "Name attribute values share the enclosing DER depth limit":
+ for levels in [21,22]:
+  // The value follows a Name, one RDN and an attribute with an unknown OID.
+  use wire=str.buf_new()
+  for i..3:
+   wire.push_byte(if i==1: 49 else: 48)
+   wire.push_byte((2*levels+9-2*i) as byte)
+  wire.push_byte(6);wire.push_byte(1);wire.push_byte(42)
+  for i..levels:
+   wire.push_byte(48);wire.push_byte((2*(levels-i)) as byte)
+  wire.push_byte(5);wire.push_byte(0)
+  t=_tls_der.read_tlv(wire.as_str(),0,wire.len)?
+  assert(t.end==wire.len&&valid_name(wire.as_str(),t,false)==(levels==21))
 
 test "X.501 name matching accepts equivalent ASCII DirectoryString encodings":
  ca_printable="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x13\x02CA"
