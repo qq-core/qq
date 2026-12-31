@@ -147,5 +147,13 @@ def qualified(verdict):
     return verdict is not None and verdict["status"] == "qualified"
 
 
+def memory_issue(results, verdict):
+    if qualified(verdict):
+        missing = [s["program"] for s in results["warmup"] if s["vmhwm_kib"] is None]
+        if missing:
+            return f"Missing isolated VmHWM for {', '.join(missing)}. Timing is diagnostic."
+    return None
+
+
 def reason(verdict):
     return "No saved gzip sibling observations" if verdict is None else verdict["reason"]

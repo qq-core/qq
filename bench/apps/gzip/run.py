@@ -227,7 +227,7 @@ def main() -> int:
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
     ap.add_argument("--comparison", action="store_true", help="require at least nine rounds and no partial blocks")
     ap.add_argument("--require-isolation", action="store_true",
-                    help="require Linux single-CPU affinity and pass the sibling CPU counter checks")
+                    help="require Linux single-CPU affinity, isolated VmHWM and sibling CPU checks")
     ap.add_argument("--level", type=int, choices=LEVELS, default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     decode_reference = "flate2-rust"
@@ -438,7 +438,7 @@ def main() -> int:
             raise RuntimeError("CPU topology or affinity changed during the run")
         if isolation.REPORT_SCHEMA == 3:
             print("Linux input blocks include program and library reads. Zero does not establish cache residency.")
-        issue = isolation.input_read_issue(results, isolation.REPORT_SCHEMA)
+        issue = isolation.input_read_issue(results, isolation.REPORT_SCHEMA) or isolation.memory_issue(results, verdict)
         eligible = issue is None and (verdict is None or isolation.qualified(verdict))
         if verdict is not None:
             print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")

@@ -257,8 +257,9 @@ def replay(report, *, require_isolation=False):
                 and all(is_sha256(hashes.get(name)) for name in isolation.SOURCE_FILES),
                 "gzip isolation verdict or source identity differs")
     issue = isolation.input_read_issue(report, schema)
-    if require_isolation and issue:
-        raise ValueError(issue)
+    memory = isolation.memory_issue(report, verdict)
+    if require_isolation and (issue or memory):
+        raise ValueError(issue or memory)
     if require_isolation and not isolation.qualified(verdict):
         raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
     # Earlier standalone reports can contain verified medians for an incomplete block.
@@ -268,13 +269,14 @@ def replay(report, *, require_isolation=False):
     elif verdict is None:
         present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
     else:
-        present = ready and isolation.qualified(verdict)
+        # Validate older summaries with missing memory readings before withholding them.
+        present = ready and isolation.qualified(verdict) and (not memory or saved is not None)
     summary = summary_rows(report, names, source["bytes"]) if present else None
     require(identity_json(summary) == identity_json(saved), "summary differs from saved samples")
     result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
-                  summary=summary if ready else None)
-    if issue:
-        result["diagnostic"] = issue
+                  summary=summary if ready and not memory else None)
+    if issue or memory:
+        result["diagnostic"] = issue or memory
     if verdict is not None:
         result[isolation.VERDICT] = verdict
     if result["summary"] is not None and operation == "compress":
@@ -286,7 +288,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      epilog="Replay uses the saved JSON. Artifact digests are recorded values.")
     parser.add_argument("report", type=Path)
-    parser.add_argument("--require-isolation", action="store_true", help="require saved sibling CPU observations")
+    parser.add_argument("--require-isolation", action="store_true", help="require VmHWM and sibling CPU checks")
     args = parser.parse_args()
     try:
         result = replay(parse_build_json(args.report.read_bytes()), require_isolation=args.require_isolation)

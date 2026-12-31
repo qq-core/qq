@@ -47,10 +47,31 @@ def save_verdict(report):
 
 
 def fixture():
-    return recorded(schema=2, arms=NATIVE_AND_FLATE2)
+    report = recorded(schema=2, arms=NATIVE_AND_FLATE2)
+    for sample in report["warmup"]:
+        sample["vmhwm_kib"] = 1024
+        report["summary"][sample["program"]]["vmhwm_kib"] = 1024
+    return report
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_missing_memory_withholds_the_whole_isolated_comparison(self):
+        report = fixture()
+        sample = report["warmup"][-1]
+        sample["vmhwm_kib"] = None
+        attach(report, siblings=False)
+        with self.assertRaisesRegex(ValueError, "Missing isolated VmHWM"):
+            replay(report, require_isolation=True)
+        # Older captures could include a summary. Check it even when it cannot be displayed.
+        result = replay(report)
+        self.assertIn(sample["program"], result["diagnostic"])
+        self.assertIsNone(result["summary"])
+        report["summary"][sample["program"]]["vmhwm_kib"] = 1024
+        with self.assertRaisesRegex(ValueError, "summary"):
+            replay(report)
+        report["summary"] = None
+        self.assertEqual(replay(report), result)
+
     def test_input_blocks_apply_to_the_whole_series_and_only_to_timed_jobs(self):
         for strict in (False, True):
             data = fixture()
@@ -254,8 +275,12 @@ class GzipIsolation(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("gzip"), "requires GNU gzip")
     def test_strict_runner_saves_dirty_raw_samples_without_printing_a_comparison(self):
+        self.check_diagnostic({(0, "qq"): (6, 0)}, "sibling CPU counter checks")
+        self.check_diagnostic({}, "Missing isolated VmHWM")
+
+    def check_diagnostic(self, activity, reason):
         donor = recorded(operation="compress", schema=2, arms=NATIVE_AND_FLATE2)
-        attach(donor, {(0, "qq"): (6, 0)})
+        attach(donor, activity)
         topology = donor["host"][isolation.TOPOLOGY]
         samples = {key: donor[key] for key in ("warmup", "rounds")}
         if isolation.REPORT_SCHEMA == 3:
@@ -286,10 +311,11 @@ class GzipIsolation(unittest.TestCase):
             self.assertEqual(compare.call_args.kwargs["siblings"], [28])
             summary_rows.assert_not_called()
             self.assertNotIn("median ", output.getvalue())
-            self.assertIn("sibling CPU counter checks", errors.getvalue())
+            self.assertIn(reason, errors.getvalue())
             self.assertIn(f"artifacts={scratch}", errors.getvalue())
             saved = json.loads(report.read_bytes())
             self.assertIsNone(saved["summary"])
+            self.assertEqual(saved["warmup"], samples["warmup"])
             self.assertEqual(saved["rounds"], samples["rounds"])
             self.assertEqual(saved[isolation.VERDICT], donor[isolation.VERDICT])
 
