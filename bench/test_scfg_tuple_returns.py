@@ -26,6 +26,29 @@ probe(a,b *str.Buf,flag bool) uint uses alloc:
 
 
 def cases():
+    for name, helper, call in (
+        ("input", "pack(x const *str.Buf) (const *str.Buf,int): (x,1)", "pack(&a)"),
+        ("field", "pack(x *str.Buf) (const *str.Buf,int): (x,1)", "pack(&a)"),
+        ("local", "pack(x *str.Buf) (const *str.Buf,int):\n p const *str.Buf=x\n (p,1)", "pack(&a)"),
+        ("nested", "pack(x const *str.Buf) (const *str.Buf,int): (x,1)\nwrap(x *str.Buf) (const *str.Buf,int): pack(x)", "wrap(&a)"),
+        ("named", "pack(x,y const *str.Buf) (const *str.Buf,const *str.Buf): (y,x)", "pack(y=&a,x=&b)"),
+    ):
+        for owner in "ab":
+            binding = f" p,_={call}"
+            code = f"""import std/str
+{helper}
+run() uint uses alloc:
+ use a=str.buf_from("first")
+ use b=str.buf_from("second")
+{binding}
+ s=p.as_str()
+ {owner}.push("more")
+ s.len
+"""
+            end = len(code.splitlines())
+            error = ("E130", end, 2, end - 3, binding.index("&a") + 1, end - 1, 2)
+            yield f"const_pointer_{name}_{owner}", code, [error] if owner == "a" else []
+
     for name, call, sources in (
         ("named", "pair(b=b.as_str(),a=a.as_str())", ("a", "b")),
         ("generic", "flip(a.as_str(),b.as_str())", ("b", "a")),
@@ -44,6 +67,54 @@ def cases():
                     col = binding.index(f"{owner}.as_str()") + 1
                     expected.append(("E130", line, 2, line - 2, col, line - 1, 2))
                 yield f"{name}_{index}_{owner}", code, expected
+    # The sibling of a converted pointer remains usable through its named owner.
+    yield "named_active_pointer", """import std/str
+struct W: sm *str.Buf, lines const *uint
+W.close(): _=*lines
+pack(sm *str.Buf,lines const *uint) W: W{sm,lines}
+touch(i uint,w *W) uses alloc: if i==0: w.sm.push("!")
+probe(sm *str.Buf) uint uses alloc:
+ marker=1 as uint
+ w=pack(sm,&marker)
+ touch(0,&w)
+ n=w.sm.as_str().len
+ w.close()
+ n
+""", []
+
+    for label, helper in (
+        ("arg", "pack(s *str.Buf,p const *uint) (W,int): (W{s,p},1)"),
+        ("field", "pack(s *str.Buf,p *uint) (W,int): (W{s,p},1)"),
+        ("copy", "pack(s *str.Buf,p *uint) (W,int):\n q=p\n (W{s,q},1)"),
+        ("forward", "make(s *str.Buf,p const *uint) W: W{s,p}\npack(s *str.Buf,p *uint) (W,int): (make(s,p),1)"),
+    ):
+        yield "named_in_tuple_" + label, f"""import std/str
+struct W: sm *str.Buf, lines const *uint
+{helper}
+touch(i uint,w *W) uses alloc: if i==0: w.sm.push("!")
+probe(sm *str.Buf) uint uses alloc:
+ marker=1 as uint
+ w,_=pack(sm,&marker)
+ touch(0,&w)
+ w.sm.as_str().len
+""", []
+
+    for owner in "ab":
+        code = f"""import std/str
+pack(x *str.Buf) ((const *str.Buf,int),int):
+ q=x
+ ((q,1),2)
+run() uint uses alloc:
+ use a=str.buf_from("first")
+ use b=str.buf_from("second")
+ t,_=pack(&a)
+ p,_=t
+ s=p.as_str()
+ {owner}.push("more")
+ s.len
+"""
+        yield "nested_tuple_" + owner, code, [("E130", 12, 2, 8, 11, 11, 2)] if owner == "a" else []
+
     yield "scalar_only", SOURCE + ' t=first(a.as_str(),1)\n _,n=t\n a.push("more")\n n\n', []
 
     for name, ty, view, effect in (

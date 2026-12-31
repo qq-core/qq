@@ -365,6 +365,20 @@ pkg argument_index(sm *Sema,eid,count,slot uint) ?uint:
 import scfg_typed_returns
 import tuple_chk
 
+// A named record keeps its aggregate loan even when returned inside a tuple.
+_tuple_ptr(sm *Sema,ty,actual uint,pos scfg_typed_returns.Origin) bool:
+ if !scfg_typed_returns.ptr_fits(sm,actual,pos.ty): return false
+ tag=key_field_tag(pos.path.key)
+ if tag==0||pos.path.loads!=0: return false
+ fields uint[8]
+ start=field_suffix(&tag,fields[..])
+ if tag!=0: return false
+ for i in start..fields.len:
+  sid=tuple_chk.tuple_sid(sm,ty)
+  if sid==NO||fields[i]>=sm.structs[sid].f_n: return false
+  ty=sm.sfields[sm.structs[sid].f_s+fields[i]].ty
+ ty==pos.ty
+
 // Validate every field before publishing either the result or a projection.
 // A copied descriptor retains its backing storage, without borrowing the slot itself.
 pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *ScfgFnSum,dst uint) bool uses alloc:
@@ -385,7 +399,9 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
   ai=argument_index(sm,eid,op.target,pos.slot) else return false
   if op.aux+ai>=cfg.values.len: return false
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
-  if src>=cfg.places.len||arg>=sm.einfo.len||sm.einfo[arg].ty!=ft: return false
+  if src>=cfg.places.len||arg>=sm.einfo.len: return false
+  actual=sm.einfo[arg].ty
+  if actual!=ft&&!_tuple_ptr(sm,ty,actual,pos): return false
   key=place_key(cfg,src);target=project_write(dst,pos.path.key)
   if key==NO||saturated_path(target): return false
   if !view:
