@@ -13,8 +13,9 @@ _hit(m *Mir,bits uint) uses alloc:
  v=_lit(m,U8,bits)
  m.finish(b,Term{kind=RET value=v})
 
-_pack(m *Mir,n uint,change uint) uint uses alloc:
+_pack(m *Mir,n,change,word_end uint) uint uses alloc:
  base=_view(m)
+ if word_end!=0: return m.add(Inst{op=VIEW_WORD ty=U64 x=base y=word_end loc=SourceLoc{line=2 col=1}})
  word=0
  for i in 0..n:
   index=_lit(m,U64,if change==1&&i==0: n else: i)
@@ -29,13 +30,13 @@ _pack(m *Mir,n uint,change uint) uint uses alloc:
   word=m.add(Inst{op=BIT_OR ty=U64 x=word y=shifted})
  word
 
-_test(m *Mir,n,bits,result uint,change uint=0) uses alloc:
+_test(m *Mir,n,bits,result uint,change uint=0,word_end uint=0) uses alloc:
  from=m.start([])
  view=_view(m)
  size=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
  miss=_lit(m,BOOL,(change==3) as uint)
  group=m.start([])
- word=_pack(m,n,change)
+ word=_pack(m,n,change,word_end)
  value=_lit(m,U64,bits)
  if change==4: _=m.add(Inst{op=DIV ty=U64 x=value y=word loc=SourceLoc{line=4 col=1}})
  check=m.add(Inst{op=if change==5: NE else: EQ ty=BOOL x=word y=value})
@@ -58,7 +59,7 @@ test "sharing a length keeps the first return for repeated keys including embedd
  _test(&m,8,0xff00_0000_0000_0061,5)
  _test(&m,2,0x61,9)
  _test(&m,1,0x61,12)
- _test(&m,2,0x61,7)
+ _test(&m,2,0x61,7,word_end=2)
  _test(&m,2,0x8000,17)
  _hit(&m,255)
  assert(verify.check_body(&m,&table,0)==none)
@@ -81,3 +82,15 @@ test "a length dispatch must cover every index, packed bit, effect and exit":
   assert(verify.check_body(&m,&table,0)==none)
   use d=mir2_text.plan(&m,&table,0)
   assert((d!=none)==(change==0))
+
+test "a checked word must read exactly the bytes selected by its length edge":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
+ for n in [1,3,8,9]:
+  for end in [1,3,8,9]:
+   use m=Mir{result=U8}
+   _test(&m,n,0x61,4,word_end=end)
+   _hit(&m,7)
+   assert(verify.check_body(&m,&table,0)==none)
+   use d=mir2_text.plan(&m,&table,0)
+   assert((d!=none)==(end==n&&n<=8))

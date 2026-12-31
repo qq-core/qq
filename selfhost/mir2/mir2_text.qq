@@ -25,11 +25,12 @@ Dispatch._insert(size,bits,result uint) bool uses alloc:
 
 _is(v Inst,op,ty byte,x uint,y uint=0) bool: v.op==op&&v.ty==ty&&v.x==x&&v.y==y
 
-// Match the complete pack, including the zero extension, each checked
-// index and its shift distance. The switch selects exactly n bytes.
+// The switch must cover exactly the bytes read by the word or byte sequence.
 _packed(m const *Mir,b Block,n uint) ?uint:
- if n==0||n>8||b.end-b.first<7*n||m.code[b.first].op!=VIEW_ARG: return none
+ if n==0||n>8||b.end-b.first<4||m.code[b.first].op!=VIEW_ARG: return none
  at=b.first+1
+ if _is(m.code[at],VIEW_WORD,U64,b.first,n): return at
+ if b.end-b.first<7*n: return none
  value=0
  for i in 0..n:
   if !_is(m.code[at],LIT,U64,i)||m.code[at+1].op!=PLACE_INDEX: return none
