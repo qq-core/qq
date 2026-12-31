@@ -174,8 +174,12 @@ _https_once(address str,max_body,dl uint) (str.Buf,uint,str.Buf)!io|fetch|limit 
    found=true; location.push(raw.as_str()[h.val_off..h.val_off+h.val_len])
  hs.close()
  if head.boff>raw.len: fail fetch
- body=str.buf_from(raw.as_str()[head.boff..])
- (body,head.status,location)
+ if !(200<=head.status<300): return (str.buf_new(),head.status,location)
+ // As in HTTP get_url, keep the response allocation only if at least half is body.
+ n=raw.len-head.boff
+ if raw.cap-n>n: return (str.buf_from(raw.as_str()[head.boff..]),head.status,location)
+ http_frame.shift_buf(&raw,head.boff,n)
+ (raw,head.status,location)
 
 // RFC 3986 §4.2 reserves a colon in the first path segment for a scheme.
 _first_segment_colon(s str) ?uint:
