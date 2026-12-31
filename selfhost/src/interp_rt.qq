@@ -144,7 +144,7 @@ wr_u8(vm *Vm, addr, v uint, aprov uint = 0) uses alloc mem:
  p = mem_w(vm, addr, 1, aprov); if vm.flow != FL_NONE: return
  p[0] = (v & 0xff) as byte; interp_mem.mark_init(vm, addr, 1, true); if vm.borrows != 0: interp_borrows.shadow_clear(vm, addr, 1)
 
-norm_val(sm *Sema, v, ty uint) uint: bk_util.norm_const(v, sm.tys[ty])
+norm_val(sm const *Sema,v,ty uint) uint: bk_util.norm_const(v,sm.tys[ty])
 
 rd_scalar(vm *Vm, addr, ty uint, aprov uint = 0) uint uses alloc mem:
  if ty == T_U8: return rd_u8(vm, addr, aprov)

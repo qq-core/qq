@@ -193,17 +193,11 @@ pkg lval_addr(g *RGen,id uint) (bool,bool):
  (true,t.kind==K_ARRAY&&(g.unchecked||is_elid(g,id)||bk_util.idx_const_ok(sm,e.b,t.b)))
 
 // --- 2. Direct RV64FD FP expression trees (FT0..FT7, zero GPR ping-pong) ---
-_fp_const(sm *Sema, eid, tty uint) (bool, uint):
- tdbl = sm.tys[tty].a == 64; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty
- if ei.rk == RK_CONST && ei.r2 != 0 && sm.tys[et].kind == K_FLOAT:
-  if (sm.tys[et].a == 64) == tdbl: return (true, ei.r1)
-  if tdbl { w = ei.r1 as word; f = (trust { load(&w as *f32) }) as f64; return (true, trust { load(&f as *uint) }) }
-  f3 = (trust { load(&ei.r1 as *f64) }) as f32; return (true, trust { load(&f3 as *word) } as uint)
- if ex.kind == EK_FLOAT && sm.tys[et].kind == K_FLOAT:
-  f = consts.parse_f64(ex.s)
-  if tdbl: return (true, trust { load(&f as *uint) })
-  f3 = f as f32; return (true, trust { load(&f3 as *word) } as uint)
- if ex.kind == EK_UNARY && ex.a == UO_NEG && sm.tys[et].kind == K_FLOAT:
+_fp_const(sm const *Sema,eid,tty uint) (bool,uint):
+ ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid]
+ if bits=bk_util.float_constant(sm,ex,ei,tty): return (true,bits)
+ if ex.kind==EK_UNARY&&ex.a==UO_NEG&&sm.tys[ei.ty].kind==K_FLOAT:
+  tdbl=sm.tys[tty].a==64
   ok, b = _fp_const(sm, ex.b, tty)
   if ok: return (true, b ^ (if tdbl: (1 << 63) else: (1 << 31)))
  (false, 0)

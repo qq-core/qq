@@ -2,6 +2,23 @@
 
 import ast.*; import tys.*
 
+// A minus sign is a separate expression. Apply it to the rounded bits to preserve negative zero.
+pkg float_literal(ctx const *Ctx,ex const *Expr,ty uint) ?uint:
+ narrow=ty==T_F32
+ if ex.kind==EK_FLOAT: return consts.float_literal_bits(ex.s,narrow)
+ if ex.kind!=EK_UNARY||ex.a!=UO_NEG||!(ty in T_F32,T_F64): return none
+ arg=&ctx.exprs[ex.b]
+ if arg.kind!=EK_FLOAT: return none
+ consts.float_literal_bits(arg.s,narrow)^(if narrow: 0x80000000 else: 1 <<63)
+
+// Convert after rounding at the expression's own width, including f32 operands widened to f64.
+pkg float_constant(sm const *Sema,ex const *Expr,ei const *ExprInfo,to uint) ?uint:
+ if sm.tys[ei.ty].kind!=K_FLOAT: return none
+ if ei.rk==RK_CONST&&ei.r2!=0: return interp_expr.eval_cast_scalar(sm,ei.r1,ei.ty,to)
+ if ex.kind!=EK_FLOAT: return none
+ bits=consts.float_literal_bits(ex.s,ei.ty==T_F32)
+ interp_expr.eval_cast_scalar(sm,bits,ei.ty,to)
+
 // Only fold the hosted sys_fs_at(-1,0,"","") probe. Other calls must evaluate every operand.
 pkg literal_platform(ctx const *Ctx,args uint,raw bool,win bool=false) ?uint:
  if raw: return none

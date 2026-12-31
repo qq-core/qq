@@ -194,7 +194,8 @@ emit_fval(g *WGen, eid uint, dbl bool) uses alloc mem:
   return
  if ft.kind != tys.K_FLOAT || drop_plan.temp_action(g.sm, eid) != drop_plan.TEMP_NO_SKIP || drop_plan.expr_acts(g.sm, eid).1 > 0 { emit_coerce(g, eid, if dbl: tys.T_F64 else: tys.T_F32, NO); unbox_fval(g, dbl); return }
  if ei.rk == tys.RK_CONST { _emit_fconst(g, ei.r1, dbl); return }
- if k == EK_FLOAT { f = consts.parse_f64(ex.s); if dbl: _emit_fconst(g, load(&f as *uint), true) else { f3 = f as f32; _emit_fconst(g, load(&f3 as *word) as uint, false) }; return }
+ if k in EK_FLOAT,EK_UNARY:
+  if bits=bk_util.float_literal(g.sm.ctx,&ex,ei.ty) {_emit_fconst(g,bits,dbl);return}
  if k == EK_UNARY && ex.a == UO_NEG { emit_fval(g, ex.b, dbl); wasm_enc.op(&g.b, if dbl: F64_NEG else: F32_NEG); return }
  if k == EK_BINARY && (ex.a == BO_ADD || ex.a == BO_SUB || ex.a == BO_MUL || ex.a == BO_DIV):
   emit_fval(g, ex.b, dbl); emit_fval(g, ex.c, dbl)
@@ -219,7 +220,6 @@ emit_fval(g *WGen, eid uint, dbl bool) uses alloc mem:
   off = emit_addr_i32_off(g, eid); mem_op(&g.b, if dbl: _F64_LD else: _F32_LD, 0, off); return
  emit_val(g, eid, NO); unbox_fval(g, dbl)
 
-_emit_float_lit(g *WGen, s str, ty uint) { f = consts.parse_f64(s); if g.sm.tys[ty].a == 32 { f3 = f as f32; i64c(&g.b, load(&f3 as *word) as uint) } else: i64c(&g.b, load(&f as *uint)) }
 _load_lval(g *WGen, eid, ty, dst uint):
  ei = g.sm.einfo[eid]
  if ty == tys.T_VOID && (ei.rk in tys.RK_LOCAL,tys.RK_CAPTURE): return
@@ -249,7 +249,8 @@ _emit_val(g *WGen, eid, dst uint) uses alloc mem:
   lget(&g.b, g.fp_loc); i64c(&g.b, ei.r2); mem_op(&g.b, tag_st64_op(en.tag_size()), 0, d)
   fp_addr(g, d); return
  if k == EK_INT { i64c(&g.b, wasm_reg.norm_const(ex.ival, g.sm.tys[ei.ty])); return }
- if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
+ if k in EK_FLOAT,EK_UNARY:
+  if bits=bk_util.float_literal(g.sm.ctx,&ex,ei.ty) {i64c(&g.b,bits);return}
  if k == EK_BOOL { i64c(&g.b, if ex.flag: 1 else: 0); return }
  if k == EK_CHAR { i64c(&g.b, ex.ival & 0xff); return }
  if k == EK_STR || ei.rk == tys.RK_CONST_STR:

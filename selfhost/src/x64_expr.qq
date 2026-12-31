@@ -205,11 +205,6 @@ emit_cast_scalar(g *XGen, fr, to uint) uses alloc:
  if a.kind != tys.K_FLOAT && x64_reg.is_noop_cast(g.sm, fr, to): return
  norm_reg(g, RAX, to)
 
-_emit_float_lit(g *XGen, s str, ty uint):
- f = consts.parse_f64(s)
- g.a.mov_ri64(RAX, load(&f as *uint))
- if g.sm.tys[ty].a == 32 { g.a.mov_xr(true, 0, RAX); g.a.cvtsd2ss(0, 0); g.a.mov_rx(false, RAX, 0) }
-
 _load_lval(g *XGen, eid, ty, dst uint):
  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
  if ei.rk == tys.RK_LOCAL && is_scalar(g.sm, ty) { ld_loc(g, RAX, ei.r1, ty); return }
@@ -258,7 +253,8 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  if ei.rk==tys.RK_FNVAL {x64_linux_callback.address(g,ei.ty,ei.r1);return}
  if ei.rk in tys.RK_CLOSURE,tys.RK_ENUM_VAL {emit_closure.emit(g,&ei,dst);return}
  if k == EK_INT { g.a.mov_ri64(RAX, ex.ival); norm_reg(g, RAX, ei.ty); return }
- if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
+ if k in EK_FLOAT,EK_UNARY:
+  if bits=bk_util.float_literal(g.sm.ctx,&ex,ei.ty) {g.a.mov_ri64(RAX,bits);return}
  if k == EK_BOOL { g.a.mov_ri64(RAX, if ex.flag: 1 else: 0); return }
  if k == EK_CHAR { g.a.mov_ri64(RAX, ex.ival & 0xff); return }
  if k == EK_STR || ei.rk == tys.RK_CONST_STR:

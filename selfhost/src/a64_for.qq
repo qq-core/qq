@@ -5,13 +5,8 @@ import a64_expr.*; import a64_gen.*; import a64_stmt.*; import ast.*
 struct FpConst: ok bool, bits uint
 
 _freg(d uint) uint: if d < 8: d else: 8 + d
-_f64_bits(v f64) uint: trust { load(&v as *uint) }
-_bits_f64(b uint) f64: trust { load(&b as *f64) }
-_f32_bits(v f32) uint: trust { load(&v as *word) } as uint
-_bits_f32(b uint) f32 { w = b as word; trust { load(&w as *f32) } }
 _f_finite(b uint, dbl bool) bool: if dbl: ((b >> 52) & 0x7ff) != 0x7ff else: ((b >> 23) & 0xff) != 0xff
 _f_zero(b uint, dbl bool) bool: if dbl: (b & 0x7fffffffffffffff) == 0 else: (b & 0x7fffffff) == 0
-_f_conv(b uint, fdbl, tdbl bool) uint: if fdbl == tdbl: b elif fdbl: _f32_bits(_bits_f64(b) as f32) else: _f64_bits(_bits_f32(b) as f64)
 
 /// Encodes an IEEE-754 f64/f32 bit pattern into ARM64 8-bit `fmov #imm8`, or `NO`.
 encode_fp_imm8(bits uint, dbl bool) uint:
@@ -26,23 +21,26 @@ pkg fp_immediate(a *a64_asm.Asm,dbl bool,d,bits uint) bool uses alloc:
  a.emit((if dbl: 0x1e601000 else: 0x1e201000)|(imm<<13)|d)
  true
 
-pkg fp_literal_bits(s str, dbl bool) uint { f = consts.parse_f64(s); if dbl: _f64_bits(f) else: _f32_bits(f as f32) }
-
 /// Compile-time exact IEEE-754 float constant folding (literals, consts, neg, cast, finite +-*/).
-fp_const_bits(sm *tys.Sema, eid, target_ty uint) FpConst uses mem:
- tdbl = sm.tys[target_ty].a == 64; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; tk = sm.tys[et].kind
- if ei.rk == tys.RK_CONST:
-  if ei.r2 != 0 && tk == tys.K_FLOAT: return FpConst{ok=true bits=_f_conv(ei.r1, sm.tys[et].a == 64, tdbl)}
-  if ei.r2 == 0 && (tk == tys.K_INT || tk == tys.K_BOOL) { v = a64_chk.norm_const(ei.r1, sm.tys[et]); return FpConst{ok=true bits=if tdbl: _f64_bits(if sm.is_signed(et): (v as int) as f64 else: v as f64) else: _f32_bits(if sm.is_signed(et): (v as int) as f32 else: v as f32)} }
- if ex.kind == EK_FLOAT && tk == tys.K_FLOAT: return FpConst{ok=true bits=fp_literal_bits(ex.s, tdbl)}
- if ex.kind == EK_INT && tk == tys.K_INT { v = a64_chk.norm_const(ex.ival, sm.tys[et]); return FpConst{ok=true bits=if tdbl: _f64_bits(if sm.is_signed(et): (v as int) as f64 else: v as f64) else: _f32_bits(if sm.is_signed(et): (v as int) as f32 else: v as f32)} }
- if ex.kind == EK_UNARY && ex.a == UO_NEG && tk == tys.K_FLOAT { c = fp_const_bits(sm, ex.b, et); if c.ok: return FpConst{ok=true bits=_f_conv(c.bits ^ (if sm.tys[et].a == 64: (1 << 63) else: (1 << 31)), sm.tys[et].a == 64, tdbl)} }
- if ex.kind == EK_CAST && tk == tys.K_FLOAT { c = fp_const_bits(sm, ex.b, et); if c.ok: return FpConst{ok=true bits=_f_conv(c.bits, sm.tys[et].a == 64, tdbl)} }
- if ex.kind == EK_BINARY && tk == tys.K_FLOAT && (ex.a == BO_ADD || ex.a == BO_SUB || ex.a == BO_MUL || ex.a == BO_DIV):
-  edbl = sm.tys[et].a == 64; ca = fp_const_bits(sm, ex.b, et); cb = fp_const_bits(sm, ex.c, et)
-  if ca.ok && cb.ok && _f_finite(ca.bits, edbl) && _f_finite(cb.bits, edbl) && !(ex.a == BO_DIV && _f_zero(cb.bits, edbl)):
-   rb = if edbl: _f64_bits(if ex.a == BO_ADD: _bits_f64(ca.bits) + _bits_f64(cb.bits) elif ex.a == BO_SUB: _bits_f64(ca.bits) - _bits_f64(cb.bits) elif ex.a == BO_MUL: _bits_f64(ca.bits) * _bits_f64(cb.bits) else: _bits_f64(ca.bits) / _bits_f64(cb.bits)) else: _f32_bits(if ex.a == BO_ADD: _bits_f32(ca.bits) + _bits_f32(cb.bits) elif ex.a == BO_SUB: _bits_f32(ca.bits) - _bits_f32(cb.bits) elif ex.a == BO_MUL: _bits_f32(ca.bits) * _bits_f32(cb.bits) else: _bits_f32(ca.bits) / _bits_f32(cb.bits))
-   if _f_finite(rb, edbl): return FpConst{ok=true bits=_f_conv(rb, edbl, tdbl)}
+fp_const_bits(sm const *tys.Sema,eid,target_ty uint) FpConst:
+ ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid];et=ei.ty;tk=sm.tys[et].kind
+ if bits=bk_util.float_constant(sm,ex,ei,target_ty): return FpConst{ok=true bits=bits}
+ if (ei.rk==tys.RK_CONST&&ei.r2==0&&tk in tys.K_INT,tys.K_BOOL)||(ex.kind==EK_INT&&tk==tys.K_INT):
+  v=a64_chk.norm_const(if ei.rk==tys.RK_CONST: ei.r1 else: ex.ival,sm.tys[et])
+  return FpConst{ok=true bits=interp_expr.eval_cast_scalar(sm,v,et,target_ty)}
+ if tk!=tys.K_FLOAT: return FpConst{}
+ edbl=sm.tys[et].a==64
+ if (ex.kind==EK_UNARY&&ex.a==UO_NEG)||ex.kind==EK_CAST:
+  c=fp_const_bits(sm,ex.b,et)
+  if c.ok:
+   bits=c.bits
+   if ex.kind==EK_UNARY: bits^=if edbl: 1 <<63 else: 1 <<31
+   return FpConst{ok=true bits=interp_expr.eval_cast_scalar(sm,bits,et,target_ty)}
+ if ex.kind==EK_BINARY&&ex.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV:
+  ca=fp_const_bits(sm,ex.b,et);cb=fp_const_bits(sm,ex.c,et)
+  if ca.ok&&cb.ok&&_f_finite(ca.bits,edbl)&&_f_finite(cb.bits,edbl)&&!(ex.a==BO_DIV&&_f_zero(cb.bits,edbl)):
+   rb=interp_expr.float_op(ex.a,ca.bits,cb.bits,et)
+   if _f_finite(rb,edbl): return FpConst{ok=true bits=interp_expr.eval_cast_scalar(sm,rb,et,target_ty)}
  FpConst{}
 
 _emit_fp_const(g *AGen, fd, bits uint, dbl bool) uses alloc:
@@ -268,7 +266,7 @@ try_fp_bin(g *AGen, op, lhs, rhs, cty uint) bool uses alloc mem:
  if op == BO_MUL && dbl && a64_fp.try_ucvtf_fix(g, lhs, rhs): return true
  ca = fp_const_bits(sm, lhs, cty); cb = fp_const_bits(sm, rhs, cty)
  if ca.ok && cb.ok && _f_finite(ca.bits, dbl) && _f_finite(cb.bits, dbl) && !(op == BO_DIV && _f_zero(cb.bits, dbl)):
-  rb = if dbl: _f64_bits(if op == BO_ADD: _bits_f64(ca.bits) + _bits_f64(cb.bits) elif op == BO_SUB: _bits_f64(ca.bits) - _bits_f64(cb.bits) elif op == BO_MUL: _bits_f64(ca.bits) * _bits_f64(cb.bits) else: _bits_f64(ca.bits) / _bits_f64(cb.bits)) else: _f32_bits(if op == BO_ADD: _bits_f32(ca.bits) + _bits_f32(cb.bits) elif op == BO_SUB: _bits_f32(ca.bits) - _bits_f32(cb.bits) elif op == BO_MUL: _bits_f32(ca.bits) * _bits_f32(cb.bits) else: _bits_f32(ca.bits) / _bits_f32(cb.bits))
+  rb=interp_expr.float_op(op,ca.bits,cb.bits,cty)
   if _f_finite(rb, dbl):
    if dbl { g.a.mov_imm64(0, rb) } else { lo = rb & 0xffff; hi = (rb >> 16) & 0xffff; if hi == 0: g.a.movz(0, lo, 0) elif lo == 0: g.a.movz(0, hi, 1) else { g.a.movz(0, lo, 0); g.a.movk(0, hi, 1) } }
    return true

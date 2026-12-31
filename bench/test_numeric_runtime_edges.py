@@ -13,6 +13,7 @@ import tempfile
 
 from direct_host import OutputMismatch, direct_runner
 from direct_linux import TARGETS, fixture_receipt, programs
+from elf64_text import parse_elf64_text
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,37 @@ def verified_profiles(selfhost, source, target, profiles):
         yield artifact
 
 
+def check_f32_literals(selfhost, directory, profiles):
+    # A source decimal rounds through binary64, then to binary32, even at a halfway point.
+    decimals = ("-0.0", "0.0", "-0.1", "0.1", "1.0000000596046448", "1.000000178813934326171875",
+                "3.4028234663852886e38", "1.401298464324817e-45", "-7.006492321624085e-46")
+    rounded = (struct.unpack("<f", struct.pack("<f", float(s)))[0] for s in decimals)
+    expected = b"".join(b"%d\n" % struct.unpack("<Q", struct.pack("<d", x)) for x in rounded)
+    names = [f"V{i}" for i in range(len(decimals))]
+    sizes = {}
+    for kind, values in (("named", names), ("inline", decimals)):
+        lines = ["import std/math"]
+        if kind == "named":
+            lines.extend(f"const {name} f32 = {s}" for name, s in zip(names, decimals))
+        lines.append("value(i uint) f32:")
+        lines.extend(f" if i == {i}: return {s}" for i, s in enumerate(values[:-1]))
+        lines.extend((f" {values[-1]}", "main() uses io:", f" for i..{len(values)}: print_u(math.f64_bits(value(i)))"))
+        source = directory / f"{kind}.qq"
+        source.write_text("\n".join(lines) + "\n")
+        for target in TARGETS:
+            runner = direct_runner(target, ROOT)
+            if runner is None:
+                raise RuntimeError(f"no runner available for {target}")
+            for artifact in verified_profiles(selfhost, source, target, profiles):
+                tag = f"{target} {artifact.name} f32 literals"
+                compare([*runner, artifact], f"{tag} {kind}", expected)
+                _, size = parse_elf64_text(artifact.read_bytes())
+                if kind == "named":
+                    sizes[tag] = size
+                elif size > sizes[tag]:
+                    raise AssertionError(f"{tag}: inline .text {size} bytes exceeds named {sizes[tag]}")
+
+
 def check_rounding_payloads(selfhost, directory):
     sign, inf, one, half = 1 << 63, 0x7ff0000000000000, 0x3ff0000000000000, 0x3fe0000000000000
     quiet, signal = inf | (1 << 51), inf | 0x12
@@ -100,6 +132,7 @@ def check_rounding_payloads(selfhost, directory):
     if runner is None:
         raise RuntimeError(f"no runner available for {target}")
     profiles = (("checked", ()), ("release", ("--release", "-O3")))
+    check_f32_literals(selfhost, directory, profiles)
     for artifact in verified_profiles(selfhost, source, target, profiles):
         profile = artifact.name
         compare([*runner, artifact], f"{target} {profile} rounding payloads",

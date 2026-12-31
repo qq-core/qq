@@ -1,5 +1,6 @@
 /// Pure-`.qq` reference interpreter hot-path expression, lvalue, cast, binary-op, and call evaluator.
 
+import std/math
 import ast.*; import interp_rt.*; import tys.*
 
 eval_into(vm *Vm, eid, ty, addr uint, aprov uint = 0) uses alloc mem io sync net:
@@ -73,12 +74,21 @@ eval_coerce(vm *Vm, eid, to, dst uint) uint uses alloc mem io sync net:
  if to == NO || to == T_ERR || to == T_VOID || fr == to { vm.tail_ok = tk; return eval_val(vm, eid, dst) }
  interp_ops.eval_coerce_slow(vm, eid, fr, to, dst)
 
-pkg u_to_f64(bits uint) f64 { x = bits; load(&x as *f64) }
-pkg f64_to_u(f f64) uint { x = f; load(&x as *uint) }
-pkg u_to_f32(bits uint) f32 { w = bits as word; load(&w as *f32) }
-pkg f32_to_u(f f32) uint { x = f; load(&x as *word) as uint }
+pkg u_to_f64(bits uint) f64: math.f64_from_bits(bits)
+pkg f64_to_u(f f64) uint: math.f64_bits(f)
 
-eval_cast_scalar(sm *Sema, v, fr, to uint) uint uses mem:
+// Both types occupy four bytes. Copy their representation without widening a NaN.
+pkg u_to_f32(bits uint) f32:
+ w=bits as word
+ f f32=0
+ trust {memcpy(&f,&w,4)}
+ f
+pkg f32_to_u(f f32) uint:
+ w word=0
+ trust {memcpy(&w,&f,4)}
+ w as uint
+
+eval_cast_scalar(sm const *Sema,v,fr,to uint) uint:
  if fr == to || to == T_ERR || to == T_VOID: return v
  a = &sm.tys[fr]; b = &sm.tys[to]
  if a.kind == K_FLOAT && b.kind == K_FLOAT:
@@ -167,8 +177,8 @@ _eval_none(vm *Vm, ty, dst uint) uint uses alloc mem:
  if vm.flow == FL_NONE: mem_zero(vm, d, sz)
  d
 
-float_value(v,ty uint) f64 uses mem: if ty==T_F64: u_to_f64(v) else: u_to_f32(v) as f64
-float_op(op,lv,rv,ty uint) uint uses mem:
+float_value(v,ty uint) f64: if ty==T_F64: u_to_f64(v) else: u_to_f32(v) as f64
+float_op(op,lv,rv,ty uint) uint:
  if ty==T_F32 && !is_cmp(op):
   x=u_to_f32(lv); y=u_to_f32(rv)
   return f32_to_u(match op { BO_ADD: x+y, BO_SUB: x-y, BO_MUL: x*y, _: x/y })

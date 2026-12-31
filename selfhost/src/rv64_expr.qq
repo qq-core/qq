@@ -58,10 +58,6 @@ pkg emit_truth(g *RGen, ty uint) uses alloc:
  if g.sm.is_float(ty): g.a.slli(A0, A0, if g.sm.tys[ty].a == 64: 1 else: 33)
  g.a.snez(A0, A0)
 
-_emit_float_lit(g *RGen, s str, ty uint):
- f = consts.parse_f64(s); g.a.li(A0, load(&f as *uint))
- if g.sm.tys[ty].a == 32 { fmv_d_x(&g.a, FT0, A0); fcvt_s_d(&g.a, FT0, FT0); fmv_x_w(&g.a, A0, FT0) }
-
 _load_lval(g *RGen, eid, ty, dst uint):
  ei = g.sm.einfo[eid]
  if ei.rk == RK_LOCAL && is_scalar(g.sm, ty) { ld_loc(g, ei.r1, ty); return }
@@ -91,7 +87,8 @@ _emit_val(g *RGen, eid, dst uint):
  if ei.rk == RK_FNVAL { emit_fn_addr(&g.a, A0, ei.r1); return }
  if ei.rk in RK_CLOSURE,RK_ENUM_VAL {emit_closure.emit(g,&ei,dst);return}
  if k == EK_INT { g.a.li(A0, ex.ival); norm_reg(g, A0, ei.ty); return }
- if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
+ if k in EK_FLOAT,EK_UNARY:
+  if bits=bk_util.float_literal(g.sm.ctx,&ex,ei.ty) {g.a.li(A0,bits);return}
  if k == EK_BOOL { g.a.li(A0, if ex.flag: 1 else: 0); return }
  if k == EK_CHAR { g.a.li(A0, ex.ival & 0xff); return }
  if k==EK_STR||ei.rk==RK_CONST_STR {rv_slice.emit_literal(g,eid,dst);return}

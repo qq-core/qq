@@ -17,9 +17,7 @@ _pow2_neg_exp(sm *Sema, eid uint) uint:
  if ei.ty != T_F64: return 0
  bits=0
  if ei.rk==RK_CONST && ei.r2!=0: bits=ei.r1
- elif ex.kind==EK_FLOAT:
-  f=consts.parse_f64(ex.s)
-  bits=trust { load(&f as *uint) }
+ elif ex.kind==EK_FLOAT: bits=consts.float_literal_bits(ex.s,false)
  else: return 0
  if (bits >> 63) != 0 || (bits & 0xfffffffffffff) != 0: return 0
  exp = (bits >> 52) & 0x7ff
