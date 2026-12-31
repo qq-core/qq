@@ -173,6 +173,19 @@ mut _ticket_drops uint[2]
 enum _Ticket: First,Second
 _Ticket.close() uses state: _ticket_drops[if *self==.First: 0 else: 1]++
 
+_nested<T>(item T) T uses panic:
+ outer ? ?T=none
+ empty ?T=none
+ assert(opt.replace(&outer,empty)==none)
+ full ?T=item
+ gap=opt.replace(&outer,full) else trap()
+ assert(gap==none)
+ next ?T=none
+ prior=opt.replace(&outer,next) else trap()
+ last=opt.take(&outer) else trap()
+ assert(last==none&&outer==none)
+ prior else trap()
+
 _enums() uses alloc state panic:
  a=_Light.Red;b=_Light.Yellow
  mem.swap(&a,&b)
@@ -195,7 +208,11 @@ _enums() uses alloc state panic:
  tickets.swap(0,0)
  tickets.swap(0,1)
  assert(*(&tickets[0])==.Second&&*(&tickets[1])==.First)
+ ticket=_nested(_Ticket.First)
+ assert(*(&ticket)==_Ticket.First)
  assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
+ _=ticket
+ assert(_ticket_drops[0]==1&&_ticket_drops[1]==0)
 
 mut _protected_drops sync.Atomic=sync.atomic(0)
 struct _ProtectedZero: _align uint[0]
@@ -273,12 +290,8 @@ check() uses alloc state panic sync:
  _zero()
  assert(_dropped==3)
  _enums()
- assert(_ticket_drops[0]==3&&_ticket_drops[1]==2)
- inner ?byte=none
- outer ? ?byte=none
- assert(opt.replace(&outer,inner)==none)
- moved=opt.take(&outer) else trap()
- assert(outer==none&&moved==none)
+ assert(_ticket_drops[0]==4&&_ticket_drops[1]==2)
+ assert(_nested<byte>(0)==0&&_nested<byte>(7)==7)
  _tagged_exchange()
  for count in _closed: assert(count==2)
  for i..3: for j..3:
