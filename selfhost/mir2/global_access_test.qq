@@ -48,3 +48,41 @@ test "global loads and stores replay against sparse declarations in both body ro
  assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=start at=store})
  m.code[store].y=sum
  assert(verify.check_startup(&m,&table)==none)
+
+test "a checked table read uses its index and replays the declaration separately":
+ use table=signatures.new(1)
+ table.define(0,[],VOID)
+ table.tables.grow_fill(98,signatures.Table{})
+ table.tables[97]=signatures.Table{element=BOOL count=3}
+ use m=Mir{}
+ start=m.start([])
+ index=m.add(Inst{op=LIT ty=U64 x=1<<32})
+ other=m.add(Inst{op=LIT ty=BOOL})
+ at=m.add(Inst{op=TABLE_LOAD ty=BOOL x=97 y=index loc=SourceLoc{line=2 col=4}})
+ m.finish(start,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none&&verify.check_startup(&m,&table)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[index].last==at&&life[other].last==other)
+ bad=Failure{issue=.instruction block=start =at}
+ assert(verify.check(&m)==bad)
+ m.code[at].x=96
+ assert(verify.check_startup(&m,&table)==bad)
+ m.code[at].x=~0
+ assert(verify.check_body(&m,&table,0)==bad)
+ m.code[at].x=97
+ m.code[at].y=other
+ assert(verify.check_startup(&m,&table)==bad)
+ m.code[at].y=at
+ assert(verify.check_body(&m,&table,0)==bad)
+ m.code[at].y=index
+ m.code[at].ty=U64
+ assert(verify.check_body(&m,&table,0)==bad)
+ table.tables[97].element=PTR
+ m.code[at].ty=PTR
+ assert(verify.check_startup(&m,&table)==bad)
+ table.tables[97].element=BOOL
+ m.code[at].ty=BOOL
+ m.code[at].loc=SourceLoc{}
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.location block=start =at})

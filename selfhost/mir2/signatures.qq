@@ -14,12 +14,15 @@ pkg can_write(mode byte) bool: mode in MUTABLE,VIEW_MUTABLE
 
 struct Signature: present,fallible bool,result,reference_type uint,params Span,view_from,element_from ?uint
 
+struct Table: element byte,count uint
+
 struct Signatures:
  entries Vec<Signature>
  extern_entries Vec<Signature>
  param_types Vec<uint>
  param_modes Vec<byte>
  global_types Vec<byte>
+ tables Vec<Table>
 
 new(count uint,extern_count uint=0,global_count uint=0) Signatures uses alloc:
  Signatures{entries=vec.filled(count,Signature{}) extern_entries=vec.filled(extern_count,Signature{})
@@ -31,6 +34,11 @@ Signatures.close() uses alloc:
  param_types.close()
  param_modes.close()
  global_types.close()
+ tables.close()
+
+Signatures.table(id uint) ?Table:
+ if id>=tables.len||!numeric_or_bool_type(tables[id].element): return none
+ tables[id]
 
 Signatures.define_global(id uint,ty byte) bool:
  if id>=global_types.len||global_types[id]!=VOID||!numeric_or_bool_type(ty): return false

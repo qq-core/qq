@@ -27,6 +27,9 @@ const STORE byte=13
 /// Access scalar program storage by checked declaration ID, without taking its address.
 const GLOBAL_LOAD byte=45
 const GLOBAL_STORE byte=46
+/// Read scalar element y of constant array x. Check the U64 index against
+/// the declared length before narrowing it or computing a byte offset.
+const TABLE_LOAD byte=56
 /// Integer division and remainder trap at a zero divisor. Float division follows IEEE-754.
 const DIV byte=14
 const REM byte=15

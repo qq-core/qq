@@ -3,6 +3,8 @@ import chk
 import lex
 import prs
 import mir2/ir
+import mir2/signatures
+import mir2/types
 import mir2/verify
 
 // The unused call still runs at startup. A plain unused value has no storage.
@@ -73,3 +75,33 @@ _check(sm *tys.Sema) uses alloc mem:
  sm.globals[3].ty=tys.T_BOOL
  assert(verify.check_startup(&body,&table)==none)
  assert(!mirv2_c11.emit_startup(&g,&body,&table,files)&&g.out.len==n&&g.eb.len==e)
+
+test "a constant array read keeps the checked index call and only registers live tables":
+ src=r"const UNUSED bool[1]=[true]
+const KEYS byte[3]=[10,42,30]
+pick() u32: 1
+main() int: KEYS[pick()] as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="tables.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ use absent=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&absent))
+ assert(mirv2_bridge_global.tables(&sm,live.ca_live[..],&table))
+ assert(table.table(0)==none)
+ assert(table.table(1)==signatures.Table{element=types.U8 count=3})
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table)
+ assert(body.calls.len==1)
+ reads=0 as uint
+ for ins in body.code:
+  if ins.op!=ir.TABLE_LOAD: continue
+  reads++
+  index=body.code[ins.y]
+  assert(ins.x==1&&ins.ty==types.U8&&ins.loc.line==4)
+  assert(index.op==ir.INT_CAST&&index.ty==types.U64&&body.code[index.x].op==ir.CALL)
+ assert(reads==1)
+ sm.const_arrs[1].len=2
+ use stale=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&stale))

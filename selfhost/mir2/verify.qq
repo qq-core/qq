@@ -51,6 +51,10 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
   VIEW_WORD:
    d=prior_view(m,b,v.x,id) else: return false
    d.read_only&&d.element==U8&&v.ty==U64&&v.y!=0&&v.y<=VIEW_WORD_MAX
+  TABLE_LOAD:
+   declarations=table else: return false
+   row=declarations.table(v.x) else: return false
+   v.ty==row.element&&prior_type(m,b,v.y,id)==U64
   GLOBAL_LOAD,GLOBAL_STORE:
    declarations=table else: return false
    ty=declarations.global_type(v.x)
@@ -72,7 +76,7 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
 
 _needs_location(v Inst) bool:
  if v.op==DIV: return !floating(v.ty)
- v.op in REM,CALL,VIEW_CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE,VIEW_WORD,OWNER_DROP
+ v.op in REM,CALL,VIEW_CALL,CALL_INDIRECT,PLACE_INDEX,TABLE_LOAD,VIEW_RANGE,VIEW_WORD,OWNER_DROP
 
 // Entry starts with no initialized slots. Stores extend the facts and every
 // edge justifies the target's witnesses. Replay needs no fixed point.

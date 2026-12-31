@@ -3,10 +3,44 @@ import ast: NO,AO_SET,AO_MIN,AO_MAX,AO_SHL,AO_SHR,BO_LT,BO_GT,ao_to_bo
 import tys: Sema
 import mir2/ir
 import mir2/types: VOID,BOOL
-import mir2/signatures: Signatures
+import mir2/signatures: Signatures,Table
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,lower,scalar,binary
 import mirv2_bridge_calls: coerce
+
+pkg source_table(sm const *Sema,id uint) ?Table:
+ if id>=sm.const_arrs.len: return none
+ ca=sm.const_arrs[id]
+ element=scalar(ca.elem_ty)
+ if element==VOID||ca.ty>=sm.tys.len: return none
+ t=sm.tys[ca.ty]
+ if t.kind!=tys.K_ARRAY||t.a!=ca.elem_ty||t.b!=ca.len: return none
+ size=sm.ty_size(ca.elem_ty)
+ if ca.len>~0/size||ca.len*size!=ca.byte_n: return none
+ if ca.byte_s>sm.const_bytes.len||ca.byte_n>sm.const_bytes.len-ca.byte_s: return none
+ Table{=element count=ca.len}
+
+pkg tables(sm const *Sema,live const []bool,table *Signatures) bool uses alloc:
+ if live.len!=sm.const_arrs.len||table.tables.len!=0: return false
+ table.tables.grow_fill(live.len,Table{})
+ for id,needed in live:
+  if !needed: continue
+  row=source_table(sm,id) else:
+   table.tables.truncate(0)
+   return false
+  table.tables[id]=row
+ true
+
+pkg table_load(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ base=sm.einfo[ex.a]
+ if ex.flag||ex.b==NO||base.fallible||base.rk!=tys.RK_CONST_ARR: return none
+ if drop_plan.has_temp(sm,ex.a)||drop_plan.expr_acts(sm,ex.a).1!=0: return none
+ row=b.declarations.table(base.r1) else: return none
+ if row.element!=ty||source_table(sm,base.r1)!=row||sm.const_arrs[base.r1].ty!=base.ty: return none
+ index=mirv2_bridge_array.bound(b,ex.b,loc) else: return none
+ b.m.add(ir.Inst{op=ir.TABLE_LOAD =ty x=base.r1 y=index =loc})
 
 pkg load(b *Builder,id uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
  if ty==VOID||b.declarations.global_type(id)!=ty: return none
