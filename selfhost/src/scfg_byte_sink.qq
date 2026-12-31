@@ -1,20 +1,19 @@
 /// Distinguish a local byte output from storage that may carry a descriptor.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
-import scfg_call_util;import safety_util;import scfg_alias_proof
+import safety_util;import scfg_alias_proof
 
 // Keep every loan unless a plain local array is the sole backing of this slice.
-pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,edge ScfgStoreEdge,dst,temp uint) bool:
+pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,edge ScfgStoreEdge,dst,temp,r,src uint) bool:
  if st.saturated||cfg.fn_id>=sm.fns.len||dst>=sm.einfo.len||sm.ctx.exprs[dst].kind!=EK_SLICE: return false
  fid=edge.fid
- if fid>=sm.fns.len||resolved_callee_fid(sm,op.origin_expr)!=fid: return false
+ if fid>=sm.fns.len: return false
  writer=sm.fns[fid]
- if edge.dst_slot==0||edge.dst_slot>writer.par_n||edge.src_slot>writer.par_n: return false
+ if edge.dst_slot>writer.par_n||edge.src_slot>writer.par_n: return false
  recv=NO
  if writer.recv!=NO:
   if edge.src_slot!=0||edge.dst_slot!=1: return false
-  recv=place_key(cfg,op.place)
+  recv=src
   if key_root_kind(recv)!=SC_ROOT_LOCAL||recv!=key_root_only(recv): return false
-  r=scfg_call_util.call_receiver_expr(sm,op)
   if !_local(sm,r)||sm.einfo[r].ty>=sm.tys.len||sm.tys[sm.einfo[r].ty].kind!=K_STRUCT: return false
   for i in 1..writer.par_n:
    param=sm.fparams[writer.par_s+i]
@@ -44,10 +43,9 @@ pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,edge ScfgSto
 
 // A local receiver with a single byte array can pass the slice to a writer.
 // Check the complete caller for any use that exposes the array as storage.
-pkg local_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,key uint) bool:
+pkg local_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,fid,r,key uint) bool:
  if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||key!=key_root_only(key): return false
- if cfg.fn_id>=sm.fns.len||fid>=sm.fns.len||resolved_callee_fid(sm,op.origin_expr)!=fid: return false
- r=scfg_call_util.call_receiver_expr(sm,op)
+ if cfg.fn_id>=sm.fns.len||fid>=sm.fns.len: return false
  if !_local(sm,r): return false
  rt=sm.einfo[r].ty
  if rt>=sm.tys.len||sm.tys[rt].kind!=K_STRUCT||is_owns_ty(sm,rt): return false

@@ -88,7 +88,7 @@ _slot_lookup(sm *Sema,cfg const *Scfg,op ScfgOp,wanted uint,out_expr *uint) uint
  cfg.values[arg_s+ai]
 
 _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge ScfgStoreEdge,
- op ScfgOp,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ op ScfgOp,efid uint,emit bool,out *Vec<ScfgDiag>) uses alloc:
  dst_e=NO;dst_pid=_slot_lookup(sm,cfg,op,edge.dst_slot,&dst_e)
  if edge.dst_slot==edge.src_slot {store_sibling(sm,cfg,st,edge,op,dst_pid,dst_e);return}
  src_e=NO;src_pid=_slot_lookup(sm,cfg,op,edge.src_slot,&src_e)
@@ -96,10 +96,10 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
   if emit&&st.trust_depth==0&&edge.dst_slot==0: scfg_capture.hidden_store(sm,cfg,st,edge,op,src_pid,src_e,out)
   return
  dk=place_key(cfg,dst_pid);sk=place_key(cfg,src_pid)
- if edge.dst_slot!=0&&!edge.arena_src&&!edge.borrow_src:
-  if scfg_byte_sink.isolated(sm,cfg,st,op,edge,dst_e,dk): return
- if edge.dst_slot==0&&edge.src_slot==1&&!edge.arena_src&&!edge.borrow_src:
-  if scfg_byte_sink.local_receiver(sm,cfg,st,op,edge.fid,dk): return
+ if edge.fid==efid&&!edge.arena_src&&!edge.borrow_src:
+  if edge.dst_slot!=0:
+   if scfg_byte_sink.isolated(sm,cfg,st,edge,dst_e,dk,src_e,sk): return
+  elif edge.src_slot==1&&scfg_byte_sink.local_receiver(sm,cfg,st,efid,dst_e,dk): return
  loc_st=edge.dst_slot==0&&local_vector_storage(sm,cfg,st,op,dst_e)
  use old=vec.with_cap<ScfgDep>(st.deps.len)
  for i..st.deps.len: old.push(st.deps[i])
@@ -455,15 +455,14 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  elif has_call:
   cei_id=call_callee_expr(sm,eid)
   cei_st=if cei_id<sm.einfo.len: sm.einfo[cei_id] else: ExprInfo{}
-  dispatch_fid=if efid!=NO: efid else: boxed_iface_target(sm,eid)
   if dispatch_fid<sum.store_n.len&&sum.store_n[dispatch_fid]>0:
    ss=sum.store_s[dispatch_fid];sn=sum.store_n[dispatch_fid]
-   for si in ss..ss+sn: _apply_store_edge(sm,cfg,st,sum,sum.stores[si],op,emit,out)
+   for si in ss..ss+sn: _apply_store_edge(sm,cfg,st,sum,sum.stores[si],op,efid,emit,out)
   elif cei_st.rk==RK_IFACE_CALL&&cei_st.r1<sm.ifaces.len:
    idx=sm.ifaces[cei_st.r1].im_s+cei_st.r2
    for si..sum.iface_stores.len:
-    if sum.iface_stores[si].fid==idx: _apply_store_edge(sm,cfg,st,sum,sum.iface_stores[si],op,emit,out)
+    if sum.iface_stores[si].fid==idx: _apply_store_edge(sm,cfg,st,sum,sum.iface_stores[si],op,efid,emit,out)
   elif cei_st.ty!=NO&&cei_st.ty<sm.tys.len&&(sm.tys[cei_st.ty].kind in K_FNPTR,K_CLOSURE):
    for si..sum.fnptr_stores.len:
-    if sum.fnptr_stores[si].fid==cei_st.ty: _apply_store_edge(sm,cfg,st,sum,sum.fnptr_stores[si],op,emit,out)
+    if sum.fnptr_stores[si].fid==cei_st.ty: _apply_store_edge(sm,cfg,st,sum,sum.fnptr_stores[si],op,efid,emit,out)
  scfg_capture.invoke(sm,cfg,st,sum,returned,op,cs,emit,out)
