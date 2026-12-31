@@ -370,8 +370,8 @@ _emit_runtime(g *CGen, library bool):
  if has(g,BI_PATH_STAT): cgen_file_stat.emit_path(g)
  if has(g, BI_FILE_EXISTS): w(g, "static bool qq_file_exists(qqt_str s){char *r=qq_cstr(s);bool ok=access(r,F_OK)==0;free(r);return ok;}\n")
  if has(g, BI_REMOVE_FILE): w(g, "static int64_t qq_remove_file(qqt_str s){char *r=qq_cstr(s);int64_t rc=(int64_t)unlink(r);free(r);return rc;}\n")
+ if has(g,BI_MKDIR)||has(g,BI_REALPATH): cgen_win_path.emit(g)
  if has(g,BI_MKDIR):
-  cgen_win_path.emit(g)
   cgen_mkdir.emit(g)
   w(g,"static int64_t qq_mkdir(qqt_str s){return QQ_MKDIR_PATH(s.ptr,s.len,qq_cstr(s));}\n")
  if has(g, BI_CHMOD_EXEC): cgen_proc.emit_chmod_exec(g)
@@ -395,7 +395,9 @@ _emit_runtime(g *CGen, library bool):
   w(g,"static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);")
   w(g,"int rc=QQ_RENAME_PATH(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
  if has(g, BI_REMOVE_DIR): w(g, "static int64_t qq_rmdir(qqt_str s){char *r=qq_cstr(s);int rc=rmdir(r);free(r);return(int64_t)rc;}\n")
- if has(g, BI_REALPATH): w(g, "static const char *qq_realpath(qqt_str s,uint64_t *ol){char *r=qq_cstr(s);char *v=realpath(r,NULL);free(r);*ol=v?(uint64_t)strlen(v):0;return v;}\n")
+ if has(g,BI_REALPATH):
+  cgen_realpath.emit(g)
+  w(g,"static const char *qq_realpath(qqt_str s,uint64_t *ol){return QQ_REALPATH(s.ptr,s.len,qq_cstr(s),ol);}\n")
  if has(g, BI_GETPID): w(g, "static uint64_t qq_getpid(void){return(uint64_t)(int64_t)getpid();}\n")
  if !g.bare: cgen_rt.emit_args(g)
  if has(g,BI_RUN_PROC)||g.need_capture: cgen_launch.emit(g)

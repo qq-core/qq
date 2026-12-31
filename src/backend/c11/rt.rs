@@ -146,7 +146,7 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(Stat), super::file_pos::STAT),
         (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t ok = access(r, F_OK) == 0 ? 1 : 0; free(r); return ok; }\n"),
         (u.has(RemoveFile), "static uint64_t qq_remove_file(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t rc = (uint64_t)(int64_t)unlink(r); free(r); return rc; }\n"),
-        (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
+        (u.any(&[Mkdir, RealPath]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
         (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_mkdir.qq"))),
         (u.has(Mkdir), "static int64_t qq_mkdir(uint64_t p,uint64_t n){
  return QQ_MKDIR_PATH((const uint8_t*)(uintptr_t)p,n,qq_cstr(p,n));
@@ -195,7 +195,10 @@ bad:
         (u.has(Rename), "static uint64_t qq_rename(uint64_t op, uint64_t on, uint64_t np, uint64_t nn) { \
          char *a = qq_cstr(op, on), *b = qq_cstr(np, nn); int rc = QQ_RENAME_PATH(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
         (u.has(RemoveDir), "static uint64_t qq_rmdir(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); int rc = rmdir(r); free(r); return (uint64_t)(int64_t)rc; }\n"),
-        (u.has(RealPath), "static uint64_t qq_realpath(uint64_t p, uint64_t n, uint64_t ol) { char *r = qq_cstr(p, n); char *v = realpath(r, NULL); free(r); uint64_t len = v ? (uint64_t)strlen(v) : 0; if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return v ? (uint64_t)(uintptr_t)v : 0; }\n"),
+        (u.has(RealPath), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_realpath.qq"))),
+        (u.has(RealPath), "static uint64_t qq_realpath(uint64_t p, uint64_t n, uint64_t ol) { \
+         uint64_t len; char *v = QQ_REALPATH((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n), &len); \
+         if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return (uint64_t)(uintptr_t)v; }\n"),
         (u.has(GetPid), "static uint64_t qq_getpid(void) { return (uint64_t)(int64_t)getpid(); }\n"),
         (u.need_args(), "static int qq_argc; static char **qq_argv;\n"),
         (u.has(ArgPtr), "static inline uint64_t qq_arg_ptr(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)(uintptr_t)qq_argv[i] : 0; }\n"),
