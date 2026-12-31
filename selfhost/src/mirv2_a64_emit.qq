@@ -11,6 +11,7 @@ pkg struct Encoder:
 pkg Encoder.reg(i uint) uint: i
 pkg Encoder.move(dst,src uint) uses alloc: a.mov_reg(dst,src)
 pkg Encoder.literal(dst,bits uint) uses alloc: a.mov_imm64(dst,bits)
+pkg Encoder.mul_high(d,x,y uint) uses alloc: a.umulh(d,x,y)
 pkg Encoder.extract(d,x,n,width uint) uses alloc: a.emit(a64_scalar.low_extract_word(d,x,n,width))
 pkg Encoder.shift(d,x,op,n uint,signed bool,combine uint) bool uses alloc:
  enc=a64_scalar.shifted_enc(combine)

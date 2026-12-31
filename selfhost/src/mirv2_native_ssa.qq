@@ -191,6 +191,9 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
    ir.ADD,ir.SUB,ir.MUL,ir.UMULH,ir.SHL,ir.SHR,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
     v.x=values[v.x]
     v.y=values[v.y]
+    if v.op==ir.UMULH:
+     x=dest.code[v.x];y=dest.code[v.y]
+     if x.op==ir.LIT&&x.x<=1||y.op==ir.LIT&&y.x<=1: v=ir.Inst{op=ir.LIT ty=types.U64 loc=v.loc}
    _: return false
   id=dest.add(v)
   values[i]=id

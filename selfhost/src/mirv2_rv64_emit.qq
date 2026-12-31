@@ -10,6 +10,7 @@ pkg Encoder.reg(i uint) uint:
 
 pkg Encoder.move(dst,src uint) uses alloc: a.mv(dst,src)
 pkg Encoder.literal(dst,bits uint) uses alloc: a.li(dst,bits)
+pkg Encoder.mul_high(d,x,y uint) uses alloc: a.mulhu(d,x,y)
 pkg Encoder.extract(d,x,n,width uint) uses alloc:
  if n+width==64: a.srli(d,x,n)
  elif n==0&&width<=11: a.andi(d,x,((1<<width)-1) as int)

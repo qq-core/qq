@@ -242,3 +242,33 @@ test "Sparse inputs keep their argument registers through later reuses":
   assert(false)
   return
  assert(rv.len==3&&rv[0]==0x40c585b3&&rv[1]==0x00c5c533)
+
+test "MirV2 high products handle zero and one without a masked shift":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for k in [0 as uint,1,3,8]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64])
+  c=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=k})
+  x=if k==0: c else: 0
+  value=m.add(ir.Inst{op=ir.UMULH ty=types.U64 =x y=c-x})
+  m.finish(entry,ir.Term{kind=ir.RET =value})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+  if k<=1:
+   result=body.code[body.blocks[0].term.value]
+   assert(result.op==ir.LIT&&result.x==0)
+   continue
+  use r=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  use rv=mirv2_native_word.leaf(&body,&r,14) else:
+   assert(false)
+   return
+  use arm=_a64(&body) else:
+   assert(false)
+   return
+  if k==3:
+   assert(rv.len==3&&(rv[1]&0xfe00707f)==0x02003033)
+   assert(arm.len==3&&(arm[1]&0xffe0fc00)==0x9bc07c00)
+  else:
+   assert(rv.len==2&&rv[0]==0x03d55513)
+   assert(arm.len==2&&arm[0]==0xd37dfc00)

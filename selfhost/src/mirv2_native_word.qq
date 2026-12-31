@@ -72,11 +72,15 @@ pkg struct Shift: value,op,count uint
 
 pkg fixed_shift(m const *ir.Mir,v ir.Inst) ?Shift:
  if mirv2_native_ssa.word_cast(m,v): return Shift{v.x,BO_SHL,0}
- if !(v.op in ir.SHL,ir.SHR,ir.MUL): return none
- mul=v.op==ir.MUL;x=v.x;y=v.y
+ if !(v.op in ir.SHL,ir.SHR,ir.MUL,ir.UMULH): return none
+ mul=v.op in ir.MUL,ir.UMULH;x=v.x;y=v.y
  if mul&&m.code[x].op==ir.LIT {x=v.y;y=v.x}
  if m.code[y].op!=ir.LIT||(mul&&m.code[x].op==ir.LIT): return none
  n=mirv2_word_ops.shift_count(m.code[y].x,mul) else: return none
+ // The high half of x * 2^n is x >> (64 - n). A count of 64 would leave x unchanged.
+ if v.op==ir.UMULH:
+  if n==0: return none
+  return Shift{x,BO_SHR,64-n}
  Shift{x,if v.op==ir.SHR: BO_SHR else: BO_SHL,n}
 
 // Promotion verifies the operands. Count uses only when an encoder needs
@@ -86,7 +90,7 @@ pkg supported(m const *ir.Mir,refs ?[]uint=none) bool:
  for v in m.code:
   if !(v.ty in types.I64,types.U64,types.BOOL): return false
   if v.op in ir.LIT,ir.PARAM: continue
-  if scalar_op(v.op)==NO&&fixed_shift(m,v)==none: return false
+  if v.op!=ir.UMULH&&scalar_op(v.op)==NO&&fixed_shift(m,v)==none: return false
   if n=refs:
    if f=fixed_shift(m,v): n[f.value]+=1
    else {n[v.x]+=1;n[v.y]+=1}
@@ -248,7 +252,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
        break
     // A multiply saves the index since the literal itself can equal NO.
     // A folded shift already ignores its multiplier, so keep any other use.
-    if next.op!=ir.LIT&&(next.y==id||(next.op==ir.MUL&&next.x==id))&&fixed_shift(m,next)==none:
+    if !(next.op in ir.LIT,ir.UMULH)&&(next.y==id||(next.op==ir.MUL&&next.x==id))&&fixed_shift(m,next)==none:
      imm=if next.op==ir.MUL: id else: enc.immediate(next.op,v.x)
    if imm==NO: enc.literal(dst,v.x)
    continue
@@ -264,6 +268,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
   if imm==NO&&!pending:
    rhs=_reg(v.y,id) else: return false
    y=rhs
+  if v.op==ir.UMULH {enc.mul_high(dst,x,y);continue}
   if v.op==ir.MUL:
    k=if scaled: m.code[imm].x else: 0
    pending=enc.product(dst,x,y,k,_combine(id,b.end))
