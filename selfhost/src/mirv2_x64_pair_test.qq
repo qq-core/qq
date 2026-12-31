@@ -89,7 +89,7 @@ main() uses io:
   assert(out.ok&&n>=1&&out.data.len<size)
   assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
 
-_step(src str,expected bool) uses alloc mem:
+_step(src str,expected bool,by_word bool=false) uses alloc mem:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="step.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -102,12 +102,12 @@ _step(src str,expected bool) uses alloc mem:
  use ends=vec.filled<uint>(sm.fns.len,64)
  use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
  call=Fix{kind=FX_FN a=callee off=10}
- text="\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ text="\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
  use out=mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call]) else:
   assert(!expected)
   return
- assert(expected&&out.fixes.len==0)
- assert(str.starts_with(out.code.as_str(),"\x40\x0f\xb6\xc6"))
+ assert(expected&&out.fixes.len==0&&out.code.len!=0)
+ if !by_word: assert(str.starts_with(out.code.as_str(),"\x40\x0f\xb6\xc6"))
  call.off++
  assert(mirv2_x64_pair.select(&sm,&c.table,fid,9,text,[call])==none)
 
@@ -120,3 +120,16 @@ test "MirV2 widens a byte for the projected low product and rejects an unrelated
 main() uses io: print_u(fold(arg(1).len,255))
 ")
   _step(src.as_str(),pair=="umulh(a,b),a*b")
+
+test "MirV2 projects the captured word before an argument changes on a branch":
+ for high in ["a+b","a/b"]:
+  use src=f"pair(a,b uint) (uint,uint): ({high},a*b)\n"
+  src.push(r"fold(x,k uint) uint:
+ _,lo=pair(x,k)
+ if k>3:
+  x+=1
+  return lo^x
+ lo+k
+main() uses io: print_u(fold(arg(1).len,arg(2).len))
+")
+  _step(src.as_str(),high=="a+b",by_word=true)

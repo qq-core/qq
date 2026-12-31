@@ -1,4 +1,4 @@
-/// A byte update or fold can use one scalar result of a pair helper.
+/// A word expression or byte fold can use scalar results of a pair helper.
 /// Replay the exact helper and the caller before dropping its call.
 import ast: NO
 import tys: Sema,T_U64,T_U8
@@ -97,10 +97,11 @@ _emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
 pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
  if fid>=sm.fns.len||fid>=native.entries.len||fixes.len==0||fixes.len>2: return none
  view=NO
- if fixes.len!=1||!_single(sm,fid):
+ single=fixes.len==1&&_single(sm,fid)
+ if !single:
   if !native.entries[fid].present||!(native.entries[fid].result in I64,U64): return none
   view=mirv2_x64_scan.argument(native,fid) else: return none
-  if view==NO: return none
+  if view==NO&&fixes.len!=1: return none
  callee=_callee(start,text,fixes) else: return none
  if callee>=sm.fns.len||fid==callee||sm.fns[callee].decl==0: return none
  if tuple_chk.tuple_sid(sm,sm.fns[callee].ret)==NO: return none
@@ -117,10 +118,12 @@ pkg select(sm *Sema,native const *Signatures,fid,start uint,text str,fixes const
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw,&layouts): return none
  if raw.calls.len!=1||raw.calls[0].callee!=callee: return none
  use projected=mir2_tuple.project(&raw,fid,&helper,callee,&table,&layouts) else: return none
- if view==NO: return _step(&projected,&table,fid,text)
+ if single: return _step(&projected,&table,fid,text)
  use body=ir.Mir{}
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&projected,&table,fid,&body,previous=&previous,word_casts=true,view=view): return none
+ // Projection removed the only call. A word replacement must have no fixups.
+ if view==NO: return mirv2_x64.words(&body,&previous,fid,text,[])
  if chosen=_emit(&body,&table,fid,text): return chosen
  if previous.blocks.len==0: return none
  _emit(&previous,&table,fid,text)

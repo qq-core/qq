@@ -76,10 +76,13 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
   if chosen=mirv2_x64_scan.emit(&body,&c.table,fid,view,text): return chosen
   if previous.blocks.len==0: return none
   return mirv2_x64_scan.emit(&previous,&c.table,fid,view,text)
- if chosen=_emit(&body,fid,text,fixes): return chosen
+ words(&body,&previous,fid,text,fixes)
+
+pkg words(body,previous const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
+ if chosen=_emit(body,fid,text,fixes): return chosen
  // Hoisting can increase register pressure. Retry only a verified input displaced by optimization.
  if previous.blocks.len==0: return none
- _emit(&previous,fid,text,fixes)
+ _emit(previous,fid,text,fixes)
 
 _emit(body const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
  use out=mirv2_x64_emit.emit(body,fid) else: return none
