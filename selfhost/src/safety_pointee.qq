@@ -243,6 +243,7 @@ alias_elem(sm *Sema,ty uint) bool:
  if !sm.is_ptr(ty): return false
  inner=ty
  while sm.is_ptr(inner): inner=sm.tys[inner].a
+ if sm.tys[inner].kind==K_ARRAY: return inner>=sm.ty_flags.len||(sm.ty_flags[inner]&safety_flags.ESCAPE)!=0
  sm.tys[inner].kind in K_STRUCT,K_STR,K_BYTES,K_SLICE,K_IFACE,K_OPT
 
 // Keep the first back edge exact. A slice that keeps shifting within
@@ -260,9 +261,8 @@ widen_slots(sc *SCtx,head,edge *State):
    if !shifted: break
   if shifted: edge.pointers[i].field=PTR_ADDRESS+ANY
 _shift(sm *Sema,idx,elem uint,p *Vec<PtrPath>):
- x=sm.ctx.exprs[idx]
- delta=if x.kind==EK_INT&&x.ival<=ANY: x.ival*sm.ty_size(elem) else: ANY
- for i..p.len {n=p[i].off+delta;p[i].off=if n<ANY: n else: ANY}
+ delta=safety_ptr_view.slot_delta(sm,idx,elem)
+ for i..p.len: p[i].off=slot_offset(p[i].off,delta)
 table_places(sc *SCtx,st *State,base uint) Vec<PtrPath> uses alloc:
  sm=sc.sm;b=sm.einfo[base]
  if b.ty==NO: return vec.new<PtrPath>()
@@ -282,14 +282,14 @@ table_places(sc *SCtx,st *State,base uint) Vec<PtrPath> uses alloc:
  places
 slot_places(sc *SCtx,st *State,id uint) Vec<PtrPath> uses alloc:
  sm=sc.sm;e=sm.ctx.exprs[id]
- places=table_places(sc,st,e.a)
- _shift(sm,e.b,sm.einfo[id].ty,&places)
+ if sm.einfo[e.a].ty!=NO&&sm.tys[sm.einfo[e.a].ty].kind==K_ARRAY: return pointer_places(sc,st,id)
+ places=table_places(sc,st,e.a);_shift(sm,e.b,sm.einfo[id].ty,&places)
  places
 slot_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) uses alloc:
  places=slot_places(sc,st,id)
  for p in places:
   for e in st.pointers:
-   if e.src==p.base&&e.field<PTR_ADDRESS&&(p.off==e.field||p.off==ANY||e.field==ANY):
+   if e.src==p.base&&safety_ptr_view.matches_slot(e.field,p.off):
     key=if off>=PTR_ADDRESS: PTR_ADDRESS+e.via.off else: off
     out.push(PtrPath{e.own key e.via})
 is_writable_field(sm *Sema,ty uint) bool uses alloc:

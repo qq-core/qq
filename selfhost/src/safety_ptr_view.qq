@@ -220,6 +220,43 @@ pkg store_target(sm *Sema,id uint,track bool=false) bool:
   return (sm.tys[ei.ty].kind in K_STRUCT,K_ARRAY)||(track&&sm.is_ptr(ei.ty))||safety_pointee.alias_elem(sm,ei.ty)
  (ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD)&&(sm.tys[ei.ty].kind in K_PTR,K_IFACE,K_STRUCT,K_ARRAY)
 
+pkg shorthand_slot(sc *SCtx,id uint) (uint,uint):
+ sm=sc.sm;ei=sm.einfo[id]
+ if ei.rk==RK_SELF_FIELD: return (sc.self_vid,sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off)
+ if ei.rk==RK_WITH_FIELD:
+  start=if ei.r1<sc.with_has.len&&sc.with_has[ei.r1]!=0: sc.with_roots[ei.r1].off else: 0
+  return (with_root_vid(sc,ei.r1),slot_offset(start,sm.sfields[sm.structs[ei.r4].f_s+ei.r2].off))
+ (NO,0)
+
+// Save the typed subscript at the binding. Expanding it later needs no name lookup.
+pkg bind_slot(sc *SCtx,id uint,root *WithRoot):
+ sm=sc.sm;ex=sm.ctx.exprs[id]
+ if ex.kind==EK_ADDROF: id=ex.a
+ elif sm.is_ptr(sm.einfo[id].ty): return
+ path=pointer_path(sm,id);_,start=shorthand_slot(sc,path.base)
+ ei=sm.einfo[path.base]
+ if ei.rk==RK_WITH_FIELD&&ei.r1<sc.with_has.len&&sc.with_has[ei.r1]!=0: root.ix=sc.with_roots[ei.r1].ix
+ // A pointer-valued shorthand starts another allocation. Only inline offsets compose.
+ if root.ix!=0&&ei.ty!=NO&&sm.is_ptr(ei.ty) {root.off=safety_pointee.ANY;root.ix=0}
+ elif path.off==safety_pointee.ANY {root.off=start;root.ix=id+1}
+ else: root.off=slot_offset(start,path.off)
+
+// Each saved subscript projects an earlier binding. All levels share one expansion budget.
+pkg expand_with(sc *SCtx,slot,budget uint,out *Vec<PtrPath>) uses alloc:
+ remaining=sc.with_roots.len
+ while slot<sc.with_has.len&&sc.with_has[slot]!=0:
+  index=sc.with_roots[slot].ix
+  if index==0: return
+  if remaining==0:
+   for i..out.len: (*out)[i].off=safety_pointee.ANY
+   return
+  remaining--
+  base=pointer_path(sc.sm,index-1).base
+  spread(sc.sm,index-1,base,budget,out)
+  ei=sc.sm.einfo[base]
+  if ei.rk!=RK_WITH_FIELD: return
+  slot=ei.r1
+
 // Retain fixed siblings around a dynamic subscript. Never expand beyond the tracked slot count.
 pkg spread(sm *Sema,id,base,budget uint,places *Vec<PtrPath>) uses alloc:
  initial=places.len;delta=0

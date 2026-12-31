@@ -1,0 +1,151 @@
+/// A copied pointer can outlive its record slot. Narrow the ordinary dependencies
+/// only if the source literal and the stored addresses agree.
+import ast.*;import safety_state.*;import tys.*
+
+struct Prefix: start,count,fuel uint
+struct Path: slots uint[16],n uint
+
+// Field numbers and fixed array indices, in reverse order.
+_select(sm *Sema,id uint,p *Path) uint:
+ while sm.einfo[id].rk!=RK_LOCAL:
+  if p.n>=p.slots.len: return NO
+  e=sm.ctx.exprs[id]
+  if e.kind==EK_FIELD&&sm.einfo[id].rk==RK_FIELD: p.slots[p.n]=sm.einfo[id].r2
+  elif e.kind==EK_INDEX:
+   ty=sm.einfo[e.a].ty
+   if ty==NO||sm.tys[ty].kind!=K_ARRAY: return NO
+   if i=safety_ptr_view.fixed_index(sm,e.b):
+    if i>=sm.tys[ty].b: return NO
+    p.slots[p.n]=i
+   else: return NO
+  else: return NO
+  id=e.a;p.n++
+ if p.n==0: NO else: id
+
+// Check named fields against their declared positions, including reordered literals.
+_slot(sm *Sema,id,j uint) uint:
+ start=sm.einfo[id].ord_s
+ if start==0: j else: sm.tids[start+j]
+
+// No defaults, calls, conversions or computed addresses.
+_plain(sm *Sema,id uint,b *Prefix) bool:
+ if b.fuel==0||id==NO: return false
+ b.fuel--
+ e=sm.ctx.exprs[id];ty=sm.einfo[id].ty
+ if ty==NO: return false
+ if e.kind==EK_ADDROF: return sm.einfo[e.a].rk==RK_LOCAL
+ if e.kind==EK_IDENT:
+  rk=sm.einfo[id].rk;k=sm.tys[ty].kind
+  if k in K_INT,K_BOOL,K_FLOAT: return rk in RK_LOCAL,RK_CONST
+  return rk==RK_LOCAL&&(k in K_STRUCT,K_ARRAY,K_PTR)
+ if e.kind==EK_STRUCT:
+  if sm.tys[ty].kind!=K_STRUCT: return false
+  si=sm.structs[sm.tys[ty].a]
+  if e.c!=si.f_n: return false
+  for j..e.c:
+   k=_slot(sm,id,j);val=sm.ctx.lfields[e.b+j].val
+   if k>=si.f_n||sm.einfo[val].ty!=sm.sfields[si.f_s+k].ty||!_plain(sm,val,b): return false
+  return true
+ if e.kind==EK_ARRAY:
+  t=sm.tys[ty]
+  if t.kind!=K_ARRAY||t.b!=e.b: return false
+  for j..e.b:
+   item=sm.ctx.ids[e.a+j]
+   if sm.einfo[item].ty!=t.a||!_plain(sm,item,b): return false
+  return true
+ e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR
+
+// Stay in one straight-line suffix. An intervening store, call or branch ends the proof.
+_recent(sc *SCtx,v uint,b *Prefix) uint:
+ sm=sc.sm
+ while b.count>0:
+  b.count--
+  sid=sm.ctx.ids[b.start+b.count];x=sm.ctx.stmts[sid];info=sm.sinfo[sid]
+  dst=NO;rhs=NO
+  if x.kind==SK_ASSIGN&&x.b==AO_SET&&info.is_new&&sm.einfo[x.a].rk==RK_LOCAL:
+   dst=sm.einfo[x.a].r1;rhs=x.c
+  elif x.kind==SK_DECL {dst=info.var_id;rhs=x.b}
+  else: return NO
+  if rhs==NO||dst>=sc.var_ty.len||sm.einfo[rhs].ty==NO||sc.var_ty[dst]!=sm.einfo[rhs].ty+1: return NO
+  if _plain(sm,rhs,b):
+   if dst==v: return rhs
+  else:
+   path Path
+   if b.fuel==0||dst==v||!sm.is_ptr(sm.einfo[rhs].ty)||_select(sm,rhs,&path)==NO: return NO
+ NO
+
+_source(sm *Sema,id uint,p *Path) uint:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL: return _select(sm,id,p)
+ ci=sm.einfo[e.a]
+ if ci.rk!=RK_FN||e.ival!=1: return NO
+ f=sm.fns[ci.r1];arg=sm.ctx.cargs[e.d].val;a=sm.ctx.exprs[arg]
+ if (a.kind!=EK_ADDROF||f.recv!=NO||f.par_n!=1||f.fallible||f.err_n!=0||
+  f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff)&(~EFF_PANIC))!=0||
+  sm.fparams[f.par_s].has_def||sm.fparams[f.par_s].ty!=sm.einfo[arg].ty||f.ret!=sm.einfo[id].ty): return NO
+ ret=safety_util.getter_result(sm,ci.r1)
+ if ret==NO||sm.einfo[ret].ty!=f.ret: return NO
+ root=_select(sm,ret,p)
+ if root!=NO&&sm.einfo[root].r1==0: a.a else: NO
+
+_ready(sc *SCtx,st *State,v uint) bool:
+ if v>=sc.var_ty.len||v>=st.flags.len||(v<sc.is_param.len&&sc.is_param[v]!=0): return false
+ if (st.flags[v]&(~(FL_EDGED|FL_ALIAS)))!=0||(v<st.inv_own.len&&st.inv_own[v].own!=NO): return false
+ for e in st.arena: if e.src==v: return false
+ for e in st.glob_alias: if e.src==v: return false
+ !state_is_path_closed(sc,st,v,"")&&!state_is_path_deferred(sc,st,v,"")
+
+_owner(sc *SCtx,st *State,id,s,n uint) uint:
+ sm=sc.sm;p Path;b=Prefix{s n 64}
+ local=_source(sm,id,&p)
+ while local!=NO&&sm.einfo[local].rk==RK_LOCAL:
+  v=sm.einfo[local].r1
+  if !_ready(sc,st,v): return NO
+  init=_recent(sc,v,&b)
+  if init==NO: return NO
+  while p.n>0:
+   e=sm.ctx.exprs[init]
+   if e.kind in EK_ADDROF,EK_IDENT: break
+   p.n--;slot=p.slots[p.n]
+   if e.kind==EK_STRUCT:
+    child=NO
+    for j..e.c: if _slot(sm,init,j)==slot {child=sm.ctx.lfields[e.b+j].val;break}
+    if child==NO: return NO
+    init=child
+   elif e.kind==EK_ARRAY&&slot<e.b: init=sm.ctx.ids[e.a+slot]
+   else: return NO
+  e=sm.ctx.exprs[init]
+  if e.kind==EK_IDENT: local=init
+  elif e.kind==EK_ADDROF:
+   local=e.a
+   if p.n==0:
+    // The address names a live local regardless of how its value was constructed.
+    base=sm.einfo[local].r1
+    if !_ready(sc,st,base)||base>=st.live.len||st.live[base]!=drop_live.LV_LIVE: return NO
+    for edge in st.borrows: if edge.src==base: return NO
+    return base
+  else: return NO
+ NO
+
+pkg exact(sc *SCtx,st *State,id,s,n uint) uint uses alloc:
+ if n==0||st.pointers.len==0||st.pointers.len>64||!safety_borrow.checked_caller(sc)||sc.defer_base!=0: return NO
+ if !safety_pointer.isolated_ptr_field(sc,id): return NO
+ sm=sc.sm;inner=sm.tys[sm.einfo[id].ty].a
+ if !safety_field.isolated_storage(sm,inner): return NO
+ v=_owner(sc,st,id,s,n)
+ if v==NO||sc.var_ty[v]!=inner+1: return NO
+ use values=safety_pointer.pointer_values(sc,st,id)
+ if values.len!=1||values[0].base!=v||values[0].via.partial||values[0].via.pid!=0||values[0].via.off!=0: return NO
+ v
+
+// Resolve the projection before the mutable argument invalidates borrowed records.
+pkg narrow(v uint,own *OwnPair) uses alloc:
+ if own.a.len!=0||own.b.len<2: return
+ if v!=NO&&safety_util.has_u(&own.b,v) {own.b.truncate(1);own.b[0]=v}
+
+// Replacing a pointer in a fresh literal leaves the old pointee alone.
+pkg slot(sc *SCtx,st *State,target,value,s,n uint) bool uses alloc:
+ if st.param_roots!=0||st.intra_e.len!=0: return false
+ sm=sc.sm;e=sm.ctx.exprs[value]
+ if e.kind!=EK_ADDROF||sm.einfo[e.a].rk!=RK_LOCAL||sm.einfo[value].ty!=sm.einfo[target].ty: return false
+ (sm.ctx.exprs[target].kind in EK_FIELD,EK_INDEX)&&exact(sc,st,target,s,n)!=NO

@@ -14,16 +14,18 @@ pkg safety_operand(sc *SCtx, id uint, st *State, later bool, transient bool=fals
  if !st.diverged && sk != EK_NONE && sm.einfo[src].rk != RK_OPT_NONE && !(sk == EK_FSTR && sm.einfo[src].r3 != 0):
   sc.cleanups.push(Cleanup{kind=CK_PENDING cid=id bind_vid=NO sid=NO in_trust=sc.in_trust})
  r
+_finish(sc *SCtx,id uint,st *State,dest byte,caught,result bool) bool uses alloc mem io:
+ if !caught&&sc.fc.global_close&&drop_live.dest_discards(dest): err_global.invalidate(sc,st,id)
+ if sc.fc.indirect_close&&!st.diverged&&sc.dl.pend_seen.has(id): safety_pointee.check_temp(sc,st,id)
+ result
+
 safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, transient bool=false,
- storage_proj bool=false,caught bool=false) bool uses alloc mem io:
- r=_safety_expr(sc,id,st,dest,projected,transient,storage_proj)
- if !caught&&id!=NO&&sc.fc.global_close&&drop_live.dest_discards(dest): err_global.invalidate(sc,st,id)
- if sc.fc.indirect_close && id!=NO && !st.diverged && sc.dl.pend_seen.has(id): safety_pointee.check_temp(sc,st,id)
- r
-_safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_proj bool) bool uses alloc mem io:
+ storage_proj bool=false,caught bool=false,path_base bool=false) bool uses alloc mem io:
  if id==NO: return false
- k=sc.sm.ctx.exprs[id].kind;ei=&sc.sm.einfo[id];rk=ei.rk;array_slot=ei.array_slot;meta=ei.r1
- if k<=EK_NONE||(k==EK_FIELD&&(rk in RK_CONST,RK_CONST_STR)): return false
+ k=sc.sm.ctx.exprs[id].kind;ei=&sc.sm.einfo[id]
+ rk=ei.rk;array_slot=ei.array_slot;meta=ei.r1
+ if k<=EK_NONE||(k==EK_FIELD&&(rk in RK_CONST,RK_CONST_STR)):
+  return _finish(sc,id,st,dest,caught,false)
  if array_slot==bk_util.ARRAY_LOCAL: safety_projection.place(sc,id)
  if k==EK_LAMBDA&&rk==RK_CLOSURE&&(sc.dl.track_first||st.pointers.len!=0):
   drop_capture.record(sc,st,id)
@@ -32,10 +34,18 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
  discard=(drop_live.dest_discards(dest)&&sc.sum.is_owning_expr(sc.sm,id)&&
   (drop_live.produces_owner(sc.sm,id)||(dest==drop_live.DEST_DISC&&safety_util.is_local_expr(sc.sm,id))))
  if discard {safety_pointee.check_temp(sc,st,id);drop_live.note_temp(sc,id,sc.in_trust,true)}
- if !sc.skip_send&&sc.sm.einfo[id].rk==RK_FNVAL:
-  n=&sc.sm.ctx.exprs[id];lambda.check_par_call_send(sc,sc.sm.einfo[id].r1,NO,n.file,n.line,n.col)
- if k in EK_IF,EK_MATCH,EK_TRUST: return view_coerce.safety_block_expr(sc,id,st,dest)
+ if !sc.skip_send&&rk==RK_FNVAL:
+  n=&sc.sm.ctx.exprs[id];lambda.check_par_call_send(sc,meta,NO,n.file,n.line,n.col)
+ if k in EK_IF,EK_MATCH,EK_TRUST:
+  result=view_coerce.safety_block_expr(sc,id,st,dest)
+  return _finish(sc,id,st,dest,caught,result)
  ret_pos=dest==drop_live.DEST_RET;consume=drop_live.dest_takes(dest);if ret_pos: safety_index.check_stored_ret(sc,id)
+ prev=sc.indexed_read
+ part=path_base||prev.base==id+1
+ // A slice projects storage but reads the whole value.
+ if k==EK_IDENT: projected=part
+ projection=k in EK_FIELD,EK_INDEX
+ if projection: sc.indexed_read=safety_path.ReadPath{sc.sm.ctx.exprs[id].a+1 part}
  sm=sc.sm;ctx=sm.ctx;ex=&ctx.exprs[id]
  ea=ex.a;eb=ex.b;ec=ex.c
  fi=ex.file;ln=ex.line;col=ex.col
@@ -132,17 +142,13 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
   if temporary != NO: drop_live.invalidate_temp(sc,st,temporary)
   if st.cpaths.len > 0:
    ip = safety_borrow.extract_var_path(sc, id)
-   if ip.ok && ip.path.len > 0 && state_is_path_closed(sc, st, ip.vid, ip.path):
-    name=lname(sc,ip.vid)
-    msg=f"use of closed element '{name}{ip.path}'"
-    text=sc.sm.ctx.sp.take(&msg)
-    emit_e123(sc,id,fi,ln,col,text)
+   if !part: safety_path.check_index_path(sc,id,st,ip)
   if consume&&sc.sum.is_move_ty(sc.sm,id_ty)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
   esc=((be&&(arr_ref||storage_proj||(itf&1)!=0&&(!consume||safety_projection.array_contents_escape(sc,st,ea))))||
    (arr_ref&&safety_path.with_copy_root(sc,id))||safety_projection.array_call_storage(sc.sm,id))
  elif k == EK_CAST:
   t = sm.einfo[id].ty; fr = sm.einfo[eb].ty; nx = if t == fr || (t != NO && sm.tys[t].kind == K_OPT && sm.tys[t].a == fr): dest elif view_coerce.owner_view(sm, eb, t): drop_live.DEST_READ else: drop_live.dest_value(dest)
-  esc = safety_expr(sc, eb, st, nx, false, transient)
+  esc=safety_expr(sc,eb,st,nx,false,transient,path_base=part&&t!=NO&&t==fr)
   if !esc && (((ctx.exprs[eb].kind == EK_ARRAY || safety_projection.temp_array_slice(sm, eb) || (sm.einfo[eb].ty != NO && sm.tys[sm.einfo[eb].ty].kind == K_ARRAY && safety_path.with_copy_root(sc, eb))) && sm.is_slice_like(sm.unwrap_opts(t))) || view_coerce.owner_view_escapes(sc, eb, t, st)): esc = true
  elif k == EK_UNARY: _=safety_expr(sc, eb, st, drop_live.DEST_READ)
  elif k == EK_TRY:
@@ -151,13 +157,16 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
   if drop_live.try_can_exit(sm, id, ea): drop_live.on_try_exit(sc, st)
  elif k == EK_DEREF:
   if !projected && dest!=drop_live.DEST_PLACE: drop_projection.plan_deref(sc,id)
-  esc = safety_expr(sc, ea, st, drop_live.DEST_READ) && (storage_proj || dest==drop_live.DEST_PLACE || safety_projection.deref_escapes(sc, id, st))
+  be=safety_expr(sc,ea,st,drop_live.DEST_READ,path_base=true)
+  if !part&&st.cpaths.len>0: safety_path.check_closed_path(sc,id,st)
+  esc=be&&(storage_proj||dest==drop_live.DEST_PLACE||safety_projection.deref_escapes(sc,id,st))
   if consume && sc.sum.is_move_expr(sm, id) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st)
  elif k == EK_STRUCT:
   ty = sm.einfo[id].ty
   if !sc.skip_send: safety_borrow.check_chan_send(sc, ty, fi, ln, col)
   sid = if sm.tys[ty].kind == K_STRUCT: sm.tys[ty].a else: NO
-  if sid != NO && owned.invoke(sm, sid) != NO && !owned_safety.check_fields(sc, id, st): return false
+  if sid!=NO&&owned.invoke(sm,sid)!=NO&&!owned_safety.check_fields(sc,id,st):
+   return _finish(sc,id,st,dest,caught,false)
   if ec >= 2: safety_alias.check_sibling_list_aliasing(sc, id, true, st)
   cm = sc.cleanups.len; pm = sc.dl.pend_vid.len; bad_pk = false; use pk_own = vec.new<uint>()
   for i..ec:
@@ -221,12 +230,16 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
   if sm.einfo[id].r3 != 0: drop_live.on_try_exit(sc, &bst)
   safety_defer.state_put(sc, bst)
   if ret_pos && ie: safety_projection.check_return(sc,st,id,true)
-  return ie || ae
+  return _finish(sc,id,st,dest,caught,ie||ae)
  elif k == EK_LAMBDA && sm.einfo[id].rk == RK_CLOSURE:
   esc = lambda.safety_lambda(sc, id, fi, ln, col, st)
  if discard: drop_live.invalidate_temp(sc,st,id)
  if ret_pos: safety_projection.check_return(sc,st,id,esc)
- esc
+ if !part&&st.cpaths.len>0:
+  if k==EK_ADDROF: safety_path.check_closed_path(sc,ea,st)
+  elif k==EK_FIELD&&projected: safety_path.check_closed_field(sc,id,st)
+ if projection: sc.indexed_read=prev
+ _finish(sc,id,st,dest,caught,esc)
 OPTIONAL_PLACE="cannot unwrap owning optional place without moving it (bind with 'if x = o' or 'x = o?')"
 check_opt_try_place(sc *SCtx, id uint, walk bool) bool uses alloc mem io:
  cur = id

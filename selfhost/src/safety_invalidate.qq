@@ -63,7 +63,8 @@ invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via
   sc.tmp_u.truncate(m)
  _invalidate_field(sc,st,v,NO,key,fi,ln,col,if field_owner==NO||field_owner==v: field else: 0,index=index)
 
-invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,view_slot bool=false) uses alloc mem io:
+invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,
+ view_slot bool=false,slot bool=false) uses alloc mem io:
  sm=sc.sm;store=key==(target|(1<<30))
  if store&&sm.einfo[target].rk==RK_LOCAL: safety_split.forget_views(sc,st,sm.einfo[target].r1)
  if store&&st.dpaths.len>0: safety_defer.check_defer_write(sc,st,target,fi,ln,col)
@@ -109,6 +110,7 @@ invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,view_
     r1=ei.r1;ty=ei.ty;keep=if derefed: safety_field.storage_info(st,r1) else: Storage{}
     expand=(derefed||via_idx||
      sm.is_ptr(ty)||(r1<st.flags.len&&(st.flags[r1]&FL_EDGED)!=0&&safety_arena.has_ext_mut_ptr0(sm,ty)))
+    if slot&&!derefed: expand=false
     keep_guard=if sc.dl.guard_ptrs.len>0: safety_pointee.write_guard(sc,st,target,r1,key,derefed) else: NO
     if (derefed&&expand&&st.borrows.len>0&&(safety_split.row_storage(sc,ty)||
      safety_pointer.shared_view_slice(sc,ty)))||(ty!=NO&&sm.tys[ty].kind==K_CLOSURE): view_slot=true

@@ -378,49 +378,35 @@ capture_root(sm *Sema,id uint) ?str:
  root=capture_id(sm,id)
  if root==NO: none else: sm.ctx.exprs[root].s
 
-// Append only fields below the most recent pointer, e.g. &q.data when q already denotes top.a.
-project_path(sc *SCtx,id,base,pid uint) uint uses alloc:
- cur=id;n=0
- while cur!=base:
-  ex=sc.sm.ctx.exprs[cur]
-  if ex.kind!=EK_FIELD: break
-  n+=ex.s.len+1;cur=ex.a
- head=if pid==0: "" else: sc.cp_strs[pid-1][1..]
- path=safety_path.build(sc,id,n,head)
- if path.len==0: return 0
- for i..sc.cp_strs.len:
-  if sc.cp_strs[i]==path: return i+1
- sc.cp_strs.push(path)
- sc.cp_strs.len
-
-extract_var_path(sc *SCtx,id uint) VarPath uses alloc:
+extract_var_path(sc *SCtx,id uint,read bool=false) VarPath uses alloc:
  sm=sc.sm;ctx=sm.ctx;cur=id
  start=id;n=0;dynamic=false
  while cur!=NO&&cur < ctx.exprs.len:
-  ei=sm.einfo[cur]
+  ei=&sm.einfo[cur]
   if ei.rk in RK_SELF,RK_SELF_FIELD:
    fnm=if ei.rk==RK_SELF: "" else: sm.sfields[sm.structs[ei.r1].f_s+ei.r2].name
    return VarPath{ok=sc.self_vid!=NO dynamic=dynamic vid=sc.self_vid path=safety_path.build(sc,start,n,fnm)}
   if ei.rk==RK_WITH_FIELD:
-   fnm=sm.sfields[sm.structs[ei.r4].f_s+ei.r2].name
+   fi=sm.structs[ei.r4].f_s+ei.r2
    if safety_path.use_field(sc,ei.r1):
-    return VarPath{ok=true dynamic=dynamic vid=ei.r1 path=safety_path.build(sc,start,n,fnm)}
+    return VarPath{ok=true dynamic=dynamic vid=ei.r1 path=safety_path.build(sc,start,n,field=fi)}
    if ei.r1>=sc.with_has.len||sc.with_has[ei.r1]==0: break
    root=sc.with_roots[ei.r1].place
    if !root.ok: break
-   if root.dynamic: return VarPath{ok=true dynamic=true vid=root.vid path=safety_path.build(sc,start,0,"",ei.r1)}
-   return VarPath{ok=true dynamic=dynamic vid=root.vid path=safety_path.build(sc,start,n,fnm,ei.r1)}
-  ex=ctx.exprs[cur];k=ex.kind
+   if root.dynamic&&!read {n=0;fi=NO}
+   return VarPath{ok=true dynamic=dynamic||root.dynamic vid=root.vid path=safety_path.build(sc,start,n,"",ei.r1,fi)}
+  ex=&ctx.exprs[cur];k=ex.kind
   if k==EK_IDENT:
    if !safety_util.is_local_expr(sm,cur): break
    return VarPath{ok=true dynamic=dynamic vid=ei.r1 path=safety_path.build(sc,start,n,"")}
   if k==EK_FIELD {n+=ex.s.len+1;cur=ex.a}
-  elif k==EK_DEREF&&n>0: cur=ex.a
+  elif (k==EK_DEREF&&(n>0||read))||(k==EK_ADDROF&&read): cur=ex.a
+  elif k==EK_CAST&&read&&safety_path.same_type(sm,cur): cur=ex.b
   elif k==EK_INDEX:
-   ix=ctx.exprs[ex.b]
-   if ix.kind==EK_INT {n+=2+str.digits10(ix.ival)}
-   else {start=ex.a;n=0;dynamic=true}
    cur=ex.a
+   if v=safety_ptr_view.fixed_index(sm,ex.b): n+=2+str.digits10(v)
+   elif read {n+=2;dynamic=true}
+   else {start=cur;n=0;dynamic=true}
   else: break
  VarPath{ok=false vid=NO path=""}
 

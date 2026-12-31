@@ -145,29 +145,28 @@ verify_cleanup_inputs(fc *chk.FnCtx,flows ?*ownership.Flows,
 safety_place(sc *SCtx,id uint,st *State) bool uses alloc mem io:
  sm=sc.sm;ex=&sm.ctx.exprs[id];k=ex.kind
  if k==EK_IDENT:
-  _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ)
-  ei=&sm.einfo[id]
+  _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ,path_base=true)
+  ei=sc.sm.einfo[id]
   if ei.rk==tys.RK_LOCAL {safety_split.address(sc,st,ei.r1,ei.ty);return true}
   if ei.rk==tys.RK_WITH_FIELD&&ei.r3==0: safety_projection.keep(sc,ei.r1)
   if ei.rk==tys.RK_WITH_FIELD: return ei.r1 < sc.with_has.len&&sc.with_has[ei.r1]!=0&&sc.with_roots[ei.r1].is_local_esc
   return false
  ea=ex.a
- if k==EK_DEREF: return safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ)
+ if k==EK_DEREF: return safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ,path_base=true)
  if k==EK_FIELD:
   bt=sm.einfo[ea].ty
-  if sm.is_ptr(bt): return safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ)
   if sm.tys[bt].kind==tys.K_STRUCT: return safety_place(sc,ea,st)
-  return safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ)
+  return safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ,path_base=true)
  if k==EK_INDEX:
   eb=ex.b;bt=sm.einfo[ea].ty;be=false
-  if sm.is_ptr(bt)||sm.is_slice_like(bt): be=safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ)
+  if sm.is_ptr(bt)||sm.is_slice_like(bt): be=safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ,path_base=true)
   elif sm.vec_buf_elem(bt)!=NO:
-   e=safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ)
-   r=local_root_vid(sm,ea)
-   be=e||(!sm.is_ptr(bt)&&r!=NO&&(r>=sc.is_param.len||sc.is_param[r]!=2))
+   e=safety_expr.safety_expr(sc,ea,st,drop_live.DEST_READ,path_base=true)
+   r=local_root_vid(sc.sm,ea)
+   be=e||(r!=NO&&(r>=sc.is_param.len||sc.is_param[r]!=2))
   else: be=safety_place(sc,ea,st)
   _=check_index_arg(sc,ea,eb,st);return be
- _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ)
+ _=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ,path_base=true)
  true
 
 check_index_arg(sc *SCtx,base,idx uint,st *State) bool uses alloc mem io:
@@ -298,7 +297,7 @@ safety_block(sc *SCtx,s,n uint,st *State,dest byte,base_cm uint=NO) bool uses al
     if dest==drop_live.DEST_RET&&sc.fid!=NO: sc.sm.fns[sc.fid].ret else: arm_vt):
     tail_sk=drop_live.ret_direct_vid(sc,sa,cm);sc.skip_ret_vid=tail_sk
    elif !drop_live.dest_takes(dest)&&drop_live.ret_direct_vid(sc,sa,cm)!=NO: drop_live.note_no_skip(sc,sa)
-  last=_safety_stmt(sc,sid,st,if it: dest else: drop_live.DEST_STMT)
+  last=_safety_stmt(sc,sid,st,if it: dest else: drop_live.DEST_STMT,s,i)
   sc.skip_ret_vid=osk
  sc.arm_view_ty=arm_vt
  if !st.diverged&&sc.cleanups.len > cm:
@@ -317,10 +316,10 @@ safety_block(sc *SCtx,s,n uint,st *State,dest byte,base_cm uint=NO) bool uses al
 
 note_local(sc *SCtx,v uint): safety_loop.mark_born(sc,v)
 
-_safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
+_safety_stmt(sc *SCtx,sid uint,st *State,dest byte,s,n uint) bool uses alloc mem io:
  sm=sc.sm;ctx=sm.ctx;s0=&ctx.stmts[sid];k=s0.kind
  if k==SK_EXPR: return view_coerce.safety_tail_expr(sc,s0.a,st,dest)
- if k==SK_ASSIGN {safety_assign.check(sc,sid,st);return false}
+ if k==SK_ASSIGN {safety_assign.check(sc,sid,st,s,n);return false}
  if k==SK_IF {sa=s0.a;return safety_branch.safety_if(sc,sa,st,dest)}
  if k==SK_RETURN:
   safety_defer.function_exit(sc,s0.a,st)
@@ -331,13 +330,14 @@ _safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
  if k==SK_DECL:
   discard=s0.s=="_"
   vt=si.var_ty;vid=si.var_id;note_local(sc,vid);sc.splits.register(vid,sc.splits.depth);esc=false;pa=false
-  rhs_e=false;view=false
+  rhs_e=false;view=false;proof=NO
   if sb!=NO:
    sbt=sm.einfo[sb].ty;rhs_e=sbt < sm.ty_flags.len&&(sm.ty_flags[sbt] & 1)!=0
    view=view_coerce.borrow_view(sm,sb,vt)
    if rhs_e: pa=is_param_alias_expr(sc,st,sb)
    if st.borrows.len > 0: safety_field.move_views(sc,st,sb,vid,vt)
    safety_index.check_stored_value(sc,sb,vt,discard);vd=view_coerce.view_dest(sc,sb,vt)
+   if rhs_e&&!discard&&!pa&&!view&&sbt==vt: proof=safety_ptr_literal.exact(sc,st,sb,s,n)
    esc=safety_expr.safety_expr(sc,sb,st,vd)
    drop_field.bind_addr(sc,st,vid,sb)
    esc=safety_projection.stored_escape(sc,sb,vt,esc,st)
@@ -346,7 +346,9 @@ _safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
   if vid < st.flags.len: st.flags[vid]=st.flags[vid] & (~FL_RD)
   if !view&&!rhs_e&&vid < st.flags.len&&(st.flags[vid] & FL_EDGED)==0&&st.cpaths.len==0&&st.inv_own.len==0:
    nf=st.flags[vid] & (~FL_FLOW);if esc {nf=nf|FL_ALIAS};st.flags[vid]=nf
-  else {state_bind_expr(sc,st,vid,esc,pa,sb,view);if sb!=NO {bind_globals(sc,vid,sb,st)}}
+  else:
+   state_bind_expr(sc,st,vid,esc,pa,sb,view,proof)
+   if sb!=NO: bind_globals(sc,vid,sb,st)
   safety_index.note_const_view(sc,vid,vt)
   if !discard: drop_live.reg_elig(sc,st,vid,vt,fi,ln,col,false,sb==NO)
  elif k==SK_USE:
@@ -378,12 +380,13 @@ _safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
    while sc.with_has.len <=wl:
     sc.with_has.push(0)
     sc.with_roots.push(WithRoot{is_param_esc=false is_local_esc=false vid=NO})
-   place=safety_path.with_place(sc,sa)
+   place=safety_borrow.extract_var_path(sc,sa,read=true)
    first=sc.with_aliases.len
    if place.ok&&!place.dynamic: safety_path.with_aliases(sc,st,sa,place.vid)
    sc.with_has[wl]=1|(if ic: 2 else: 0)|(if ee: 4 else: 0)
    root=WithRoot{
     is_param_esc=ip is_local_esc=il vid=vid place=place first=first count=sc.with_aliases.len-first owner=NO}
+   safety_ptr_view.bind_slot(sc,sa,&root)
    drop_field.bind_with(sc,sa,&root)
    sc.with_roots[wl]=root
  elif k==SK_FAIL {safety_defer.function_exit(sc,sa,st,drop_live.DEST_MOVE);st.diverged=true}

@@ -61,7 +61,7 @@ _project_at(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uint,
    if root.rk==RK_SELF_FIELD&&(field==path.base||!sm.is_ptr(root.ty)):
     fi=sm.structs[root.r1].f_s+root.r2
     pid=_project(sc,fi,pos,pid).pid
-   via=Projection{pos safety_borrow.project_path(sc,field,path.base,pid) p.via.partial}
+   via=Projection{pos safety_path.project_path(sc,field,path.base,pid) p.via.partial}
    _put(out,p.base,off,via,first)
   elif ptr:
    pos=slot_offset(p.off-PTR_ADDRESS,path.off);found=false
@@ -302,7 +302,7 @@ pkg call_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) bool uses allo
  use refs=vec.new<PtrPath>()
  scoped=sc.dl.track_first
  if ci.rk==RK_FN||scoped:
-  if off>=PTR_ADDRESS||(scoped&&sm.is_ptr(ty)):
+  if off>=PTR_ADDRESS||(sm.tys[ty].kind in K_PTR,K_STRUCT,K_ARRAY,K_IFACE):
    v,other,_=_exits(sm,ci.r1,scoped,false)
    if v!=NO:
     use seen=vec.new<ArgRange>();first=out.len
@@ -310,8 +310,8 @@ pkg call_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) bool uses allo
      if other==NO||_result(sc,st,id,other,off,out,&refs,&seen): return true
     out.truncate(first)
     refs.clear()
-  elif scoped&&sm.tys[ty].kind==K_STRUCT:
-   val,other,init=_exits(sm,ci.r1,true,true)
+  if scoped&&sc.sm.tys[ty].kind==K_STRUCT:
+   val,other,init=_exits(sc.sm,ci.r1,true,true)
    start=out.len
    if val!=NO&&_record(sc,st,id,val,init,ty,off,out):
     if other==NO||_record(sc,st,id,other,NO,ty,off,out): return true

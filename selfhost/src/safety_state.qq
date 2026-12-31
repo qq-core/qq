@@ -1,5 +1,5 @@
 /// Safety analysis state, path-overlap tracking, and target invalidation helpers.
-import ast.*;import safety_util.*;import tys.*
+import ast.*;import safety_util.*;import tys.*;import safety_ptr_literal
 pub import safety_invalidate: invalidate_owner,invalidate_arena_owner,invalidate_target,invalidate_target_arena
 
 FL_CLOSED=1 as byte
@@ -37,7 +37,7 @@ struct OwnerWalk: seen uint,pairs map.Map<uint,OwnPair>
 struct OwnedItem: lid,fi,ln,col uint
 struct Cleanup: kind,cid,bind_vid,fi,ln,col,sid,p_s,p_n,v_s,v_n uint,in_trust bool
 struct RetSnap: has bool,fi,ln,col,eid,field uint,own OwnPair,vids Vec<uint>
-struct WithRoot: is_param_esc,is_local_esc,named bool,vid uint,place safety_borrow.VarPath,first,count,owner uint
+struct WithRoot: is_param_esc,is_local_esc,named bool,vid uint,place safety_borrow.VarPath,first,count,owner,off,ix uint
 struct WithAlias: owner,pid uint
 struct PlaceKey: grp,rk,pid uint
 struct PlaceBorrow: grp,rk,pid uint,is_mut,transfer,call_global bool
@@ -60,6 +60,7 @@ struct LoopEdges: cleanup_depth,split_depth uint,brk,cont State,has_brk,has_cont
 struct CleanupMark: flags,paths uint
 struct LocalName: name str,binding SourceLoc
 struct SCtx:
+ indexed_read safety_path.ReadPath
  sm *Sema
  fc *chk.FnCtx
  sum *safety_sum.SafetySum
@@ -211,7 +212,7 @@ state_bind_ref(st *State,vid uint,is_esc,is_pa bool,o *OwnPair) uses alloc:
 state_bind(st *State,vid uint,is_esc,is_pa bool,own OwnPair) uses alloc:
  state_bind_ref(st,vid,is_esc,is_pa,&own)
 
-state_bind_expr(sc *SCtx,st *State,vid uint,is_esc,is_pa bool,val uint,view bool=false) uses alloc:
+state_bind_expr(sc *SCtx,st *State,vid uint,is_esc,is_pa bool,val uint,view bool=false,proof uint=NO) uses alloc:
  if vid>=st.flags.len: return
  sm=sc.sm;vty=if val!=NO&&val < sm.einfo.len: sm.einfo[val].ty else: NO
  no_own=val==NO||!(vty < sm.ty_flags.len&&(sm.ty_flags[vty] & 1)!=0)
@@ -252,10 +253,10 @@ state_bind_expr(sc *SCtx,st *State,vid uint,is_esc,is_pa bool,val uint,view bool
    st.flags[vid]=_binding_flags(fl,is_esc,is_pa)
    return
   e=own_new();state_bind_ref(st,vid,is_esc,is_pa,&e);return
- // Owner collection may recurse, but never starts a second binding.
  use o=own_new()
  safety_borrow.collect_owners(sc,val,st,&o)
  if view: safety_borrow.collect_place_owners(sc,val,st,&o.b)
+ elif proof!=NO: safety_ptr_literal.narrow(proof,&o)
  state_bind_ref(st,vid,is_esc,is_pa,&o)
  if o.b.len>0&&vty!=NO&&(
   (sm.tys[vty].kind in K_PTR,K_SLICE,K_IFACE,K_CLOSURE)||safety_pointee.is_wrapper_target(sm,vty)):

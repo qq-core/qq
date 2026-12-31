@@ -1,6 +1,9 @@
 /// A with binding records the root and projection once, before later shadowing.
 import ast.*; import safety_state.*
 
+// The one-based receiver ID separates a path continuation from its index argument.
+pkg struct ReadPath: base uint,intermediate bool
+
 // Save pointees with their existing one-based projection IDs, before any shadowing.
 with_aliases(sc *SCtx, st *State, id, vid uint) uses alloc:
  if !sc.sm.is_ptr(sc.sm.einfo[id].ty): return
@@ -33,17 +36,20 @@ close_with_aliases(sc *SCtx, st *State, target, slot, cid, fi, ln, col uint, kin
   path = pool.join2(sc.sp,prefix,p.path[offset..])
   safety.close_vid(sc, cid, v, path, fi, ln, col, st, kind, cid|(1<<30), p.vid)
 
-with_place(sc *SCtx, id uint) safety_borrow.VarPath uses alloc:
- ctx = sc.sm.ctx
- if ctx.exprs[id].kind == EK_ADDROF:
-  id = ctx.exprs[id].a
-  if ctx.exprs[id].kind == EK_DEREF: id = ctx.exprs[id].a
- safety_borrow.extract_var_path(sc, id)
+pkg same_type(sm *tys.Sema,id uint) bool:
+ ty=sm.einfo[id].ty
+ ty!=NO&&ty==sm.einfo[sm.ctx.exprs[id].b].ty
 
 // The AST already stores the path in reverse order. Fill the final string
 // backwards instead of imposing a fixed depth or allocating segment arrays.
-build(sc *SCtx, start, path_len uint, head str, slot uint = NO) str uses alloc:
- offset = if slot == NO: 0 else: sc.with_roots[slot].place.path.len
+build(sc *SCtx,start,path_len uint,head str="",slot uint=NO,field uint=NO,pid uint=0) str uses alloc:
+ if field!=NO: head=sc.sm.sfields[field].name
+ offset=0
+ if slot!=NO: offset=sc.with_roots[slot].place.path.len
+ elif pid!=0: offset=sc.cp_strs[pid-1].len
+ // A dynamic with binding closes its array prefix, while reads retain the suffix.
+ if slot!=NO&&offset>0&&head.len==0&&sc.with_roots[slot].place.dynamic:
+  if cut=str.find(sc.with_roots[slot].place.path,"[]"): offset=cut
  if path_len == 0 && offset == 0:
   if head.len == 0: return ""
   return trust { pool.join2(sc.sp, ".", head) }
@@ -51,7 +57,7 @@ build(sc *SCtx, start, path_len uint, head str, slot uint = NO) str uses alloc:
  size = path_len + base
  p = trust { sc.sp.alloc_bytes(size)[..size] }
  if offset > 0:
-  prefix = sc.with_roots[slot].place.path
+  prefix=if slot!=NO: sc.with_roots[slot].place.path else: sc.cp_strs[pid-1]
   for i..offset: p[i] = prefix[i]
  if head.len > 0:
   p[offset] = '.'
@@ -59,22 +65,48 @@ build(sc *SCtx, start, path_len uint, head str, slot uint = NO) str uses alloc:
  cur = start; pos = size
  while pos > base:
   ex = sc.sm.ctx.exprs[cur]
-  if ex.kind==EK_DEREF { cur=ex.a; continue }
+  if ex.kind in EK_DEREF,EK_ADDROF {cur=ex.a;continue}
+  if ex.kind==EK_CAST {cur=ex.b;continue}
   if ex.kind == EK_FIELD:
    pos -= ex.s.len + 1; p[pos] = '.'
    for i..ex.s.len: p[pos + 1 + i] = ex.s[i]
   else:
-   ix = sc.sm.ctx.exprs[ex.b].ival; n = str.digits10(ix)
-   pos -= n + 2; p[pos] = '['; p[pos + n + 1] = ']'
-   _=str.fmt_u64(ix, p[pos + 1..pos + 1 + n])
+   ix=safety_ptr_view.fixed_index(sc.sm,ex.b)
+   n=if v=ix: str.digits10(v) else: 0
+   pos-=n+2;p[pos]='[';p[pos+n+1]=']'
+   if v=ix: _=str.fmt_u64(v,p[pos+1..pos+1+n])
   cur = ex.a
  p as str
+
+// Append only fields below the most recent pointer, e.g. &q.data when q already denotes top.a.
+pkg project_path(sc *SCtx,id,base,pid uint,local bool=false) uint uses alloc:
+ ei=sc.sm.einfo[base];path=""
+ if local&&(ei.rk in tys.RK_SELF_FIELD,tys.RK_WITH_FIELD)&&(base==id||!sc.sm.is_ptr(ei.ty)):
+  place=safety_borrow.extract_var_path(sc,id)
+  path=place.path
+  if pid!=0: path=trust {pool.join2(sc.sp,sc.cp_strs[pid-1],path)}
+ else:
+  cur=id;n=0
+  while cur!=base:
+   ex=sc.sm.ctx.exprs[cur]
+   if ex.kind==EK_FIELD: n+=ex.s.len+1
+   elif ex.kind==EK_INDEX:
+    if v=safety_ptr_view.fixed_index(sc.sm,ex.b): n+=2+str.digits10(v)
+    else {id=ex.a;n=0}
+   elif ex.kind!=EK_DEREF: break
+   cur=ex.a
+  path=build(sc,id,n,pid=pid)
+ if path.len==0: return 0
+ for i..sc.cp_strs.len:
+  if sc.cp_strs[i]==path: return i+1
+ sc.cp_strs.push(path)
+ sc.cp_strs.len
 
 // Parameters occupy the first local slots, before any with statements.
 use_field(sc const *SCtx, slot uint) bool:
  sc.fid != NO && slot < sc.sm.fns[sc.fid].par_n
 
-read_bound_field(sc *SCtx, id, slot uint, st *State, projected, read bool) uses alloc mem io:
+read_bound_field(sc *SCtx,id,slot uint,st *State,path_base,read bool) uses alloc mem io:
  v = sc.self_vid
  if use_field(sc, slot): v = slot
  elif slot != NO:
@@ -88,7 +120,7 @@ read_bound_field(sc *SCtx, id, slot uint, st *State, projected, read bool) uses 
   e = sc.sm.ctx.exprs[id]; name = lname(sc, v)
   msg = if (flags & FL_CLOSED) != 0: f"use of closed/freed variable '{name}'" else: f"use of moved owning value '{name}'"
   emit_e123(sc, id, e.file, e.line, e.col, sc.sm.ctx.sp.take(&msg))
- elif !projected && st.cpaths.len > 0: check_closed_field(sc, id, st)
+ elif !path_base&&st.cpaths.len > 0: check_closed_path(sc,id,st)
  if read && st.intra_i.len > 0: safety_intra.check_read(sc, id, st)
 
 with_copy_root(sc *SCtx, id uint) bool:
@@ -104,9 +136,73 @@ with_copy_root(sc *SCtx, id uint) bool:
   else: return false
  false
 
-check_closed_field(sc *SCtx, id uint, st *State) uses alloc mem io:
- p = safety_borrow.extract_var_path(sc, id)
- if p.ok && p.path.len > 0 && p.vid < st.flags.len && (st.flags[p.vid] & FL_CLOSED) == 0 && state_is_path_closed(sc, st, p.vid, p.path):
-  e = sc.sm.ctx.exprs[id]
-  msg = f"use of closed field '{lname(sc, p.vid)}{p.path}'"
-  emit_e123(sc, id, e.file, e.line, e.col, sc.sm.ctx.sp.take(&msg))
+// Only reads can contain []. It matches one index and keeps later fields distinct.
+_read_overlaps(path,closed str) bool:
+ while n=str.find(path,"[]"):
+  if closed.len<=n: return paths_overlap(closed,path[..n])
+  if closed[n]!='['||closed[..n]!=path[..n]: return false
+  if end=str.index_of_byte(closed[n..],']'): closed=closed[n+end+1..]
+  else: return false
+  path=path[n+2..]
+ paths_overlap(path,closed)
+
+_read_closed(sc *SCtx,st *State,p safety_borrow.VarPath) bool:
+ if !p.dynamic: return state_is_path_closed(sc,st,p.vid,p.path)
+ for i..st.cpaths.len:
+  cp=st.cpaths[i]
+  if cp.vid==p.vid&&_read_overlaps(p.path,sc.cp_strs[cp.pid]): return true
+ false
+
+// A scalar read can select a sibling of a closed field, even through a local.
+_getter(sc *SCtx,fid,ty uint) str uses alloc:
+ sm=sc.sm;f=&sm.fns[fid]
+ if f.par_n!=0||f.fallible||f.err_n!=0: return ""
+ ret=safety_util.getter_result(sm,fid)
+ if ret==NO||!safety_cursor.number(sm,ret): return ""
+ cur=ret;n=0
+ while !safety_cursor.self_field(sm,cur):
+  e=sm.ctx.exprs[cur]
+  if e.kind==EK_FIELD&&sm.einfo[cur].rk==tys.RK_FIELD: n+=e.s.len+1
+  elif e.kind==EK_INDEX:
+   at=sm.einfo[e.a].ty
+   if at==NO||sm.tys[at].kind!=tys.K_ARRAY: return ""
+   if v=safety_ptr_view.fixed_index(sm,e.b): n+=str.digits10(v)+2
+   else: return ""
+  else: return ""
+  cur=e.a
+ ei=sm.einfo[cur]
+ if ei.r1!=sm.fns[fid].recv: return ""
+ // A pointer on either side could point back into its sibling.
+ if safety_util.is_escape_ty0(sm,if sm.is_ptr(ty): sm.tys[ty].a else: ty): return ""
+ build(sc,ret,n,field=sm.structs[ei.r1].f_s+ei.r2)
+
+check_closed_field(sc *SCtx,id uint,st *State) uses alloc mem io:
+ if sc.indexed_read.intermediate: return
+ ei=sc.sm.einfo[id]
+ if ei.rk in tys.RK_METHOD,tys.RK_IFACE_CALL:
+  check_closed_path(sc,sc.sm.ctx.exprs[id].a,st,if ei.rk==tys.RK_METHOD: ei.r1 else: NO)
+ else: check_closed_path(sc,id,st)
+
+check_closed_path(sc *SCtx,id uint,st *State,fid uint=NO) uses alloc mem io:
+ p=safety_borrow.extract_var_path(sc,id,read=true)
+ _check_path(sc,id,st,p,fid)
+
+// A fixed place already describes a read. Recover the suffix of a dynamic or cast base.
+pkg check_index_path(sc *SCtx,id uint,st *State,p safety_borrow.VarPath) uses alloc mem io:
+ if p.dynamic||!p.ok: check_closed_path(sc,id,st)
+ else: _check_path(sc,id,st,p,NO)
+
+_check_path(sc *SCtx,id uint,st *State,p safety_borrow.VarPath,fid uint) uses alloc mem io:
+ if !p.ok||p.vid>=st.flags.len||(st.flags[p.vid]&FL_CLOSED)!=0||!_read_closed(sc,st,p): return
+ sm=sc.sm;ty=sm.einfo[id].ty
+ if fid!=NO&&ty!=NO&&sm.fns[fid].recv==sm.struct_of(ty)&&sm.fns[fid].recv<sm.structs.len:
+  suffix=_getter(sc,fid,ty)
+  if suffix.len>0:
+   read=p
+   read.path=if p.path.len==0: suffix else: pool.join2(sc.sp,p.path,suffix)
+   if !_read_closed(sc,st,read): return
+ e=sc.sm.ctx.exprs[id]
+ kind=if e.kind==EK_INDEX: "element" else: "field"
+ msg=f"use of closed {kind} '{lname(sc,p.vid)}{p.path}'"
+ text=sc.sm.ctx.sp.take(&msg)
+ emit_e123(sc,id,e.file,e.line,e.col,text)

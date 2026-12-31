@@ -139,10 +139,24 @@ propagate(fl *safety_sum.FlowCtx,fid uint,args const []FlowArg,writable,gdst,hi_
   fl.glob|=hi_all;fl.mut_p|=hi_all;fl.backing_m|=hi_all
   if !fl.in_arena_trust: fl.ar_m|=hi_all
 
+// Reverse-ordered copies can need one pass per link to propagate parameter
+// masks. Allow extra passes only when copies cannot grow the points-to table.
+_copy_range(sm *Sema,sid uint) bool:
+ ctx=sm.ctx;st=&ctx.stmts[sid]
+ if st.filter!=NO||st.f!=0: return false
+ for i..st.d:
+  s=&ctx.stmts[ctx.ids[st.c+i]]
+  if s.kind!=SK_ASSIGN||s.b!=AO_SET: return false
+  if ctx.exprs[s.a].kind!=EK_IDENT||ctx.exprs[s.c].kind!=EK_IDENT: return false
+  a=sm.einfo[s.a];b=sm.einfo[s.c]
+  if a.rk!=RK_LOCAL||b.rk!=RK_LOCAL||a.ty==NO||a.ty!=b.ty||!sm.is_ptr(a.ty): return false
+ true
+
 loop_flow(fl *safety_sum.FlowCtx,sid,imb,ima uint) uses alloc:
  sm=fl.sm;ctx=sm.ctx;st=&ctx.stmts[sid];sk=st.kind
  any_max=fl.max_chg_read;fl.loop_depth++;before=fl.close
- for _it..8:
+ for it..64:
+  if it==8&&(sk!=SK_FOR_RANGE||fl.pts_s.len!=0||!_copy_range(fl.sm,sid)): break
   fl.stamp++;my_s=fl.stamp;fl.max_chg_read=0
   if sk==SK_WHILE:
    lid=if st.flag: sm.sinfo[sid].var_id else: NO

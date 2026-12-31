@@ -61,9 +61,10 @@ _places(sc *SCtx,st *State,id uint,path PtrPath) Vec<PtrPath> uses alloc:
   if v!=NO: vid_places(st,v,path.off,&out)
   return out
  if root.rk in RK_SELF_FIELD,RK_WITH_FIELD:
-  sv,soff=_shorthand_slot(sc,path.base)
+  sv,soff=safety_ptr_view.shorthand_slot(sc,path.base)
   if sv!=NO:
    vid_places(st,sv,slot_offset(soff,path.off),&out)
+   if root.rk==RK_WITH_FIELD: safety_ptr_view.expand_with(sc,root.r1,st.pointers.len,&out)
    return out
  if root.rk!=RK_LOCAL||root.ty==NO:
   v=local_root_vid(sm,id)
@@ -210,8 +211,8 @@ _inputs(sc *SCtx,st *State,id,call,off uint,out *Vec<PtrPath>) bool uses alloc:
   use places=pointer_places(sc,st,a)
   for i..places.len:
    p=places[i];via=p.via
-   if root!=a:
-    via=Projection{p.off safety_borrow.project_path(sc,a,root,via.pid) via.partial}
+   if root!=a||(sc.sm.einfo[root].rk in RK_SELF_FIELD,RK_WITH_FIELD):
+    via=Projection{p.off safety_path.project_path(sc,a,root,via.pid,local=true) via.partial}
    pos=if address: PTR_ADDRESS+p.off else: off
    out.push(PtrPath{p.base pos via})
  elif is_p&&k==EK_INDEX: safety_pointee.slot_inputs(sc,st,id,off,out)
@@ -252,12 +253,6 @@ with_root_vid(sc *SCtx,wlid uint) uint:
   if w.owner!=NO: return w.owner
   if w.place.ok: return w.place.vid
  wlid
-
-_shorthand_slot(sc *SCtx,id uint) (uint,uint):
- sm=sc.sm;ei=sm.einfo[id]
- if ei.rk==RK_SELF_FIELD: return (sc.self_vid,sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off)
- if ei.rk==RK_WITH_FIELD: return (with_root_vid(sc,ei.r1),sm.sfields[sm.structs[ei.r4].f_s+ei.r2].off)
- (NO,0)
 
 pkg vid_places(st const *State,v,off uint,out *Vec<PtrPath>) uses alloc:
  start=out.len
