@@ -1,0 +1,77 @@
+import ast: NO
+import x64_asm: Fix,FX_FN
+
+_check(src str,want bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="word.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ fid=NO
+ for i,f in sm.fns:
+  if f.name=="edges": fid=i
+ assert(fid!=NO)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use ends=vec.filled<uint>(sm.fns.len,320)
+ use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ use bytes=str.buf_with_cap(320)
+ for i..320: bytes.push("P")
+ text=bytes.as_str()
+ use out=mirv2_x64.select(&sm,&c,fid,text,[]) else:
+  assert(!want)
+  return
+ assert(want&&out.fixes.len==0&&out.code.len<text.len)
+ assert(mirv2_x64.select(&sm,&c,fid,text,[],positions=true)==none)
+ assert(mirv2_x64.select(&sm,&c,fid,text,[Fix{kind=FX_FN off=1 a=fid}])==none)
+
+_edges(width,shift,cut,back uint,want bool) uses alloc mem io:
+ use src=f"word(k str) uint: (k[0] as uint)|((k[1] as uint)<<{shift})\n"
+ src.push(f"edges(k str) (uint,uint):\n n=k.len\n if n>={cut}:\n")
+ src.push(f"  x=word(k[..{width}]);t=k[n-{back}..]\n")
+ src.push(r"  return (x,if t.len==2: word(t) else: 0)
+ if n==0: return (0,0)
+ ((k[0] as uint)|((k[n>>1] as uint)<<8)|((k[n-1] as uint)<<16),0)
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a)
+ print_u(b)
+")
+ _check(src.as_str(),want)
+
+test "MirV2 proves both byte ranges through the pair return and the conditional suffix":
+ _edges(2,8,2,2,true)
+ _edges(2,8,1,2,false)
+ _edges(1,8,2,2,false)
+ _edges(2,8,2,3,false)
+ _edges(2,7,2,2,false)
+
+test "MirV2 declines a short unused read and a length split within a word range":
+ _check(r"word(s str) uint:
+ (s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16)|((s[3] as uint)<<24)
+edges(k str) (uint,uint):
+ if k.len>=2:
+  _=word(k)
+  return (1,2)
+ (0,0)
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a+b)
+",false)
+ _check(r"edges(k str) (uint,uint):
+ if k.len==5: return (1,2)
+ (0,0)
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a+b)
+",false)
+
+test "MirV2 packs repeated bytes into both returned words":
+ _check(r"edges(k str) (uint,uint):
+ n=k.len
+ if n==0: return (0,0)
+ a=k[0] as uint
+ b=k[n - 1] as uint
+ c=k[n>>1] as uint
+ (a|(c<<32)|(b<<56),b|(a<<24)|(c<<48))
+main() uses io:
+ a,b=edges(arg(1))
+ print_u(a+b)
+",true)

@@ -3,7 +3,7 @@
 import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND,XK_LEA_RIP,XK_JCC
 import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP
 
-pkg direct(text str,start uint,fixes const []Fix,extra uint) ?uint:
+pkg direct(text str,start uint,fixes const []Fix,extra uint,inlined bool=false) ?uint:
  calls=0
  site=0
  off=0
@@ -26,5 +26,5 @@ pkg direct(text str,start uint,fixes const []Fix,extra uint) ?uint:
    if d.kind!=XK_LEA_RIP||d.len!=7||text[begin]&0xfb!=0x48: return none
   elif f.kind!=FX_TRAP||d.kind!=XK_JCC||d.len!=6: return none
   site++
- if site!=fixes.len||calls==0||calls>32: return none
+ if site!=fixes.len||calls==0&&!inlined||calls>32: return none
  calls

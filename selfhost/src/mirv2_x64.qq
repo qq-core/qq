@@ -28,7 +28,7 @@ pkg vector_mask(text str) bool:
  false
 
 pkg struct Candidates:
- table Signatures
+ table,pairs Signatures
  pos Vec<uint>
 
 // Declarations cover live bodies. Keep the original starts until every
@@ -37,7 +37,8 @@ pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Candidates uses alloc m
  use live=vec.zeros<bool>(ends.len)
  for fid in 0..ends.len:
   live[fid]=pos[fid]!=ends[fid]&&stops[fid]-starts[fid]<=64
- Candidates{pos=vec.from(pos) table=mirv2_native_ssa.declare(sm,live[..],bytes=true)}
+ pairs=mirv2_x64_view_pair.declare(sm,live[..])
+ Candidates{=pairs pos=vec.from(pos) table=mirv2_native_ssa.declare(sm,live[..],bytes=true)}
 
 _direct(text str,start uint,fixes const []Fix) bool:
  for f in fixes:
@@ -48,7 +49,10 @@ _direct(text str,start uint,fixes const []Fix) bool:
 
 pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
  positions bool=false) ?Body uses alloc mem:
- if fixes.len>64||fid>=c.table.entries.len||!c.table.entries[fid].present: return none
+ if fixes.len>64||fid>=c.table.entries.len: return none
+ if !c.table.entries[fid].present:
+  if positions||fid>=c.pos.len: return none
+  return mirv2_x64_view_pair.select(sm,&c.pairs,fid,c.pos[fid],text,fixes)
  view=0
  if positions:
   if fixes.len>1: return none

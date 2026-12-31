@@ -68,8 +68,8 @@ Reader.read(view uint,fixes const []Fix) ?Read:
   store=take(ir.STORE) else: return none
   if store.x!=1||store.y!=0: return none
  n=m.views.len
- if fixes.len==0||fixes.len>n||dynamic&&fixes.len<2: return none
- first=fixes[0].a
+ if fixes.len>n||dynamic&&fixes.len<2: return none
+ first=if fixes.len==0: 0 else: fixes[0].a
  mixed=false
  for f in fixes:
   if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
@@ -124,12 +124,23 @@ Read.emit(a *Asm,view uint) uses alloc:
    if width==2: a.shr_i(RAX,16)
  a.ret_()
 
-pkg select(m const *ir.Mir,t const *Signatures,fid,view uint,text str,fixes const []Fix) ?Body uses alloc:
+_read(m const *ir.Mir,t const *Signatures,fid,view uint,fixes const []Fix) ?Read uses alloc:
  if m.blocks.len!=1||m.result!=U64||m.fallible||!(m.views.len in 2,4,8): return none
  if m.calls.len!=0||verify.check_body(m,t,fid)!=none: return none
  if t.entries[fid].params.count!=m.blocks[0].params+1: return none
  r=Reader{=m}
- read=r.read(view,fixes) else: return none
+ r.read(view,fixes)
+
+// A caller can omit the helper's bounds checks only after proving that its
+// argument covers every lane. The helper must start at the first byte.
+pkg prefix(m const *ir.Mir,t const *Signatures,fid uint) ?uint uses alloc:
+ row=_read(m,t,fid,0,[]) else: return none
+ if row.big||row.dynamic: return none
+ row.width
+
+pkg select(m const *ir.Mir,t const *Signatures,fid,view uint,text str,fixes const []Fix) ?Body uses alloc:
+ if fixes.len==0: return none
+ read=_read(m,t,fid,view,fixes) else: return none
  use a=Asm{}
  read.emit(&a,view)
  if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none

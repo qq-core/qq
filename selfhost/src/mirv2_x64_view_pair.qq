@@ -1,0 +1,288 @@
+/// Evaluate a pair of words over disjoint ranges of the input length.
+/// Every reachable access must fit the range, including unused results.
+import ast: NO
+import tys: Sema,T_STR,T_U64
+import mir2/ir
+import mir2/types: U8,U64
+import mir2/storage: Storage
+import mir2/signatures: Signatures,VIEW_SHARED
+import mir2/verify
+import mir/mir_ir: BOUNDS
+import mir/mir_flow
+import mir_bridge: Body
+import x64_asm.*
+
+const NUMBER=1
+const LENGTH=2
+const HALF=3
+const INPUT=4
+const HEAD=5
+const TAIL=6
+const LOCAL=7
+const LANE=8
+const FRONT=9
+const BACK=10
+const BYTES=11
+
+// LENGTH carries a nonnegative distance from the end. Each byte of a
+// BYTES value identifies one source index, with zero for an unused lane.
+struct Value: kind,n uint
+struct Pair: x,y Value
+struct Path:
+ m const *ir.Mir
+ lo,hi uint
+ widths const []uint
+ values,locals []Value
+
+Path.compare(op byte,x,y Value) ?Value:
+ if y.kind!=NUMBER: return none
+ a,b=(lo,hi)
+ if x.kind==NUMBER: a,b=(x.n,x.n)
+ elif x.kind!=LENGTH||x.n!=0: return none
+ k=y.n
+ yes=false
+ if op in ir.EQ,ir.NE:
+  if a!=b&&k>=a&&k<=b: return none
+  yes=(a==k)==(op==ir.EQ)
+ elif op in ir.GE,ir.LT:
+  if a<k&&b>=k: return none
+  yes=(a>=k)==(op==ir.GE)
+ else:
+  if a<=k&&b>k: return none
+  yes=(a>k)==(op==ir.GT)
+ Value{kind=NUMBER n=if yes: 1 else: 0}
+
+Path.range_of(v ir.View) ?Value:
+ if !v.formal||!v.read_only||v.root!=0||v.element!=U8||values[v.base].kind!=INPUT: return none
+ x,y=(values[v.lo],values[v.hi])
+ if x.kind==NUMBER&&x.n==0&&y.kind==NUMBER&&y.n<=lo: return Value{kind=HEAD n=y.n}
+ if x.kind==LENGTH&&x.n<=lo&&y.kind==LENGTH&&y.n==0: return Value{kind=TAIL n=x.n}
+ none
+
+Path.index(p ir.Place) ?Value:
+ if lo==0||!p.formal||!p.read_only||p.root!=0||p.ty!=U8||values[p.base].kind!=INPUT: return none
+ x=values[p.item]
+ if x.kind==NUMBER&&x.n==0: return Value{kind=LANE n=1}
+ if x.kind==HALF: return Value{kind=LANE n=2}
+ if x.kind==LENGTH&&x.n==1: return Value{kind=LANE n=3}
+ none
+
+Path.call(id uint) ?Value:
+ c=m.calls[id]
+ if c.args.count!=1: return none
+ x=values[m.args[c.args.first]]
+ n=widths[id]
+ if x.kind==INPUT&&lo>=n||x.kind==HEAD&&x.n>=n: return Value{kind=FRONT =n}
+ if x.kind==TAIL&&x.n==n: return Value{kind=BACK =n}
+ none
+
+Path.step(v ir.Inst) ?Value:
+ match v.op:
+  ir.LIT:
+   if v.ty!=U64: return none
+   return Value{kind=NUMBER n=v.x}
+  ir.PLACE_ROOT:
+   p=m.places[v.x]
+   if p.formal: return none
+   return Value{kind=LOCAL n=2*p.root}
+  ir.PLACE_FIELD:
+   p=m.places[v.x]
+   if p.formal||p.ty!=U64||p.item>1||m.code[p.base].op!=ir.PLACE_ROOT: return none
+   base=values[p.base]
+   if base.kind!=LOCAL: return none
+   return Value{kind=LOCAL n=base.n+p.item}
+  ir.PLACE_INDEX: return index(m.places[v.x])
+  ir.VIEW_ARG:
+   d=m.views[v.x]
+   if !d.formal||!d.read_only||d.root!=0||d.element!=U8: return none
+   return Value{kind=INPUT}
+  ir.VIEW_RANGE: return range_of(m.views[v.x])
+  ir.CALL: return call(v.x)
+  _: {}
+ if v.x>=values.len: return none
+ x=values[v.x]
+ match v.op:
+  ir.VIEW_LEN:
+   if x.kind==INPUT: return Value{kind=LENGTH}
+   if x.kind in HEAD,TAIL: return Value{kind=NUMBER n=x.n}
+  ir.LOAD:
+   if x.kind==LANE&&v.ty==U8: return Value{kind=BYTES n=x.n}
+   if x.kind==LOCAL&&v.ty==U64: return locals[x.n]
+  ir.STORE:
+   if x.kind!=LOCAL: return none
+   locals[x.n]=values[v.y]
+   return Value{}
+  ir.ZERO:
+   if x.kind!=LOCAL||m.code[v.x].op!=ir.PLACE_ROOT: return none
+   locals[x.n]=Value{kind=NUMBER}
+   locals[x.n+1]=Value{kind=NUMBER}
+   return Value{}
+  ir.INT_CAST:
+   if m.code[v.x].ty==U8&&v.ty==U64&&x.kind==BYTES: return x
+  ir.SUB:
+   if v.ty!=U64||x.kind!=LENGTH||x.n!=0: return none
+   y=values[v.y]
+   if y.kind==NUMBER&&y.n<=lo: return Value{kind=LENGTH n=y.n}
+   if y.kind==LENGTH: return Value{kind=NUMBER n=y.n}
+  ir.SHR:
+   y=values[v.y]
+   if v.ty==U64&&x.kind==LENGTH&&x.n==0&&y.kind==NUMBER&&y.n==1: return Value{kind=HALF}
+  ir.SHL:
+   y=values[v.y]
+   if v.ty==U64&&x.kind==BYTES&&y.kind==NUMBER&&y.n<64&&y.n%8==0: return Value{kind=BYTES n=x.n<<y.n}
+  ir.BIT_OR:
+   y=values[v.y]
+   if v.ty!=U64||x.kind!=BYTES||y.kind!=BYTES: return none
+   for i..8:
+    if (x.n>>(8*i)) as byte!=0&&(y.n>>(8*i)) as byte!=0: return none
+   return Value{kind=BYTES n=x.n|y.n}
+  ir.GE|ir.GT|ir.LE|ir.LT|ir.EQ|ir.NE:
+   if m.code[v.x].ty==U64: return compare(v.op,x,values[v.y])
+  _: {}
+ none
+
+Path.run() ?Pair:
+ id=0
+ while id<m.blocks.len:
+  b=m.blocks[id]
+  t=b.term
+  for j in b.first+b.params..b.end:
+   if j+1==b.end&&t.kind==ir.RET&&t.value==j&&m.code[j].op==ir.CAPTURE:
+    root=m.code[j].x
+    v=values[root]
+    if v.kind!=LOCAL||m.code[root].op!=ir.PLACE_ROOT: return none
+    return Pair{x=locals[v.n] y=locals[v.n+1]}
+   value=step(m.code[j]) else: return none
+   values[j]=value
+  edge=t.yes
+  if t.kind==ir.BRANCH:
+   cond=values[t.value]
+   if cond.kind!=NUMBER: return none
+   if cond.n==0: edge=t.no
+  elif t.kind!=ir.JUMP: return none
+  if edge.target<=id: return none
+  id=edge.target
+  first=m.blocks[id].first
+  for j..edge.count: values[first+j]=values[m.args[edge.first+j]]
+ none
+
+Value.same(other Value) bool: kind==other.kind&&n==other.n
+
+Value.emit(a *Asm,dst uint) bool uses alloc:
+ if kind==NUMBER: a.mov_ri64(dst,n)
+ elif kind==FRONT: a.load(dst,RDX,0,n)
+ elif kind==BACK: a.load_idx(dst,RDX,RCX,0,-(n as int),n)
+ elif kind==BYTES:
+  first=true
+  for i..8:
+   lane=(n>>(i*8)) as byte
+   if lane==0: continue
+   reg=if first: dst else: R9
+   if lane==1: a.load(reg,RDX,0,1)
+   elif lane==2:
+    a.mov_rr(R10,RCX)
+    a.shr_i(R10,1)
+    a.load_idx(reg,RDX,R10,0,0,1)
+   else: a.load_idx(reg,RDX,RCX,0,-1,1)
+   if i!=0: a.shl_i(reg,i*8)
+   if !first: a.or_(dst,reg)
+   first=false
+  if first: a.mov_ri64(dst,0)
+ else: return false
+ true
+
+// Widths partition the unsigned length domain. A comparison must be
+// constant on the whole interval before either arm can be discarded.
+_emit(m const *ir.Mir,widths const []uint,fid uint,text str) ?Body uses alloc:
+ lows=[0,1,2,4,8]
+ pairs Pair[5]
+ for i..5:
+  lo=lows[i]
+  hi=if i==4: ~0 else: lows[i+1]-1
+  use vals=vec.filled(m.code.len,Value{})
+  use slots=vec.filled(m.slots.len*2,Value{})
+  path=Path{=m =lo =hi =widths values=vals[..] locals=slots[..]}
+  pairs[i]=path.run() else: return none
+ use a=Asm{}
+ a.load(RCX,RSI,8,8)
+ a.load(RDX,RSI,0,8)
+ for j..5:
+  i=4-j
+  p=pairs[i]
+  if i>0&&p.x.same(pairs[i-1].x)&&p.y.same(pairs[i-1].y): continue
+  if i>0:
+   a.cmp_i(RCX,lows[i] as int)
+   a.jcc_rel8(CC_B,0)
+  skip=a.pos()
+  // Read both words before storing through the hidden destination.
+  if !p.x.emit(&a,RAX)||!p.y.emit(&a,R8): return none
+  a.store(RDI,0,RAX,8)
+  a.store(RDI,8,R8,8)
+  a.mov_rr(RAX,RDI)
+  a.ret_()
+  if i>0:
+   if a.pos()-skip>127: return none
+   a.code[skip-1]=(a.pos()-skip) as byte
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take()}
+
+_input(sm *Sema,id uint) bool:
+ f=sm.fns[id]
+ (f.par_n==1&&sm.fparams[f.par_s].ty==T_STR&&f.decl!=0&&f.body_n>0&&
+  !f.fallible&&f.nlocals<=128&&mirv2_bridge_calls.eligible(sm,id,false))
+
+_pair(sm *Sema,id uint) bool:
+ if sm.fns[id].ret>=sm.tys.len: return false
+ sid=tuple_chk.tuple_sid(sm,sm.fns[id].ret)
+ if sid==NO||!_input(sm,id): return false
+ info=sm.structs[sid]
+ if info.is_packed||info.is_opaque||info.size!=16||info.f_n!=2: return false
+ for i..2:
+  field=sm.sfields[info.f_s+i]
+  if field.ty!=T_U64||field.off!=i*8: return false
+ true
+
+// Share the declarations across all live pairs of the same tuple type.
+// A helper can be fully inlined and have no entry in the direct layout.
+pkg declare(sm *Sema,live const []bool) Signatures uses alloc mem:
+ ty=NO
+ for i..live.len:
+  if live[i]&&_pair(sm,i):
+   ty=sm.fns[i].ret
+   break
+ if ty==NO: return Signatures{}
+ use layouts=Storage{}
+ result=mirv2_bridge_record.element_type(sm,&layouts,ty) else: return Signatures{}
+ table=signatures.new(sm.fns.len)
+ for i..sm.fns.len:
+  ret=sm.fns[i].ret
+  if ret!=T_U64&&(ret!=ty||i>=live.len||!live[i]): continue
+  if !_input(sm,i): continue
+  _=table.define_borrows(i,[U8 as uint],[VIEW_SHARED],if ret==ty: result else: U64)
+ table
+
+pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ if fid>=t.entries.len||!t.entries[fid].present||t.entries[fid].result==U64: return none
+ for f in fixes:
+  if f.kind!=FX_FN&&(f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS)): return none
+ sites=mirv2_x64_sites.direct(text,start,fixes,FX_TRAP,inlined=true) else: return none
+ use layouts=Storage{}
+ result=mirv2_bridge_record.element_type(sm,&layouts,sm.fns[fid].ret) else: return none
+ if result!=t.entries[fid].result: return none
+ use m=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,t,&m,&layouts): return none
+ if m.calls.len>8||m.code.len>512||m.blocks.len>48||m.slots.len>128: return none
+ if verify.check_body(&m,t,fid,&layouts)!=none: return none
+ if sites!=0:
+  if sites!=m.calls.len: return none
+  i=0
+  for f in fixes:
+   if f.kind==FX_FN:
+    if m.calls[i].callee!=f.a: return none
+    i++
+ use widths=vec.zeros<uint>(m.calls.len)
+ for i,c in m.calls:
+  use helper=ir.Mir{}
+  if !mirv2_bridge.lower_body(sm,c.callee,t,&helper,&layouts): return none
+  widths[i]=mirv2_x64_pack.prefix(&helper,t,c.callee) else: return none
+ _emit(&m,widths[..],fid,text)
