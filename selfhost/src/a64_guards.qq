@@ -2,7 +2,7 @@
 
 import a64_gen.*;import ast.*;import tys.*;import a64_scalar
 
-_pre_uoff(sm *Sema, ty, off uint) bool { sz = sm.ty_size(ty); (sz == 1 || sz == 2 || sz == 4 || sz == 8) && off <= sz * 4095 && (off & (sz - 1)) == 0 }
+_pre_uoff(sm *Sema,ty,off uint) bool: mirv2_a64_emit.fits_field(sm.ty_size(ty),off)
 
 _pre_unwrap(sm *Sema, eid uint) uint:
  cur = eid
@@ -81,8 +81,7 @@ _pre_ret_ok(g *AGen, f FnInfo, ret_eid uint) bool:
  ex.kind == EK_IDENT && ei.rk == RK_LOCAL && ei.r1 < f.par_n && ei.ty == f.ret
 
 _pre_ld_uoff(g *AGen, rd, rn, off, ty uint) uses alloc:
- sz = g.sm.ty_size(ty); g.a.ldr_uoff(rd, rn, sz, off)
- if g.sm.is_signed(ty) { if sz == 1: g.a.sxtb(rd, rd) elif sz == 2: g.a.sxth(rd, rd) elif sz == 4: g.a.sxtw(rd, rd) }
+ mirv2_a64_emit.load_field(&g.a,rd,rn,g.sm.ty_size(ty),off,g.sm.is_signed(ty))
 
 _pre_eval(g *AGen, f FnInfo, id uint, blid *uint[2], nb, rd uint) uint uses alloc:
  sm = g.sm; eid = _pre_unwrap(sm, id); ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; k = ex.kind

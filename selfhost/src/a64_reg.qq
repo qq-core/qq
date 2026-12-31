@@ -50,19 +50,13 @@ pinned_read(g *AGen, eid uint) uint:
    if sm.einfo[av].ty==sm.fparams[f.par_s].ty&&a64_inl.is_bitcast_fn(sm,ci.r1): return pinned_read(g,av)
  0
 
-_fld_ok(sz,off uint) bool:
- sz in 1,2,4,8&&off<=sz*4095&&(off&(sz-1))==0
+_fld_ok(sz,off uint) bool: mirv2_a64_emit.fits_field(sz,off)
 
 _ld_base_fld(g *AGen,base_r,off,et,rd,sz uint) uses alloc:
  signed=g.sm.is_signed(et)
  // Keep extension separate until release copy propagation has seen the base.
  if !g.release&&signed: g.a.ldr_signed(rd,base_r,sz,off)
- else:
-  g.a.ldr_uoff(rd,base_r,sz,off)
-  if signed:
-   if sz==1: g.a.sxtb(rd,rd)
-   elif sz==2: g.a.sxth(rd,rd)
-   elif sz==4: g.a.sxtw(rd,rd)
+ else: mirv2_a64_emit.load_field(&g.a,rd,base_r,sz,off,signed)
 
 /// Returns `true` if `eid` matches `pt` without coercion and `try_emit_simple` can emit it using only `rd` and `X16`.
 can_simple(sm *Sema, eid, pt uint) bool:

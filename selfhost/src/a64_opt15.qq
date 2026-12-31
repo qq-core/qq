@@ -211,7 +211,7 @@ _parse_cs_cond(g *AGen, cid uint, c0 _CsCond, idx uint) _CsCond:
   if le.kind != EK_FIELD || lei.rk != RK_FIELD || lei.r3 == 0 || lt != cty || drop_plan.pending_cf(sm, le.a) != NO: return _CsCond{}
   bp = pinned_read(g, le.a); if bp == 0: return _CsCond{}
   sz = sm.ty_size(lt); off = sm.sfields[sm.structs[lei.r1].f_s + lei.r2].off
-  if !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || off > sz * 4095 || (off & (sz - 1)) != 0: return _CsCond{}
+  if !mirv2_a64_emit.fits_field(sz,off): return _CsCond{}
   if idx > 0 && (!c0.is_fld || c0.base_r != bp || c0.off != off || c0.fty != lt): return _CsCond{}
   res.is_fld = true; res.base_r = bp; res.off = off; res.fty = lt
  imm = small_imm(sm, ce.c)
@@ -317,8 +317,7 @@ pkg try_emit_if_csel15(g *AGen, if_id uint) bool uses alloc mem:
   if !conds[i + 1].ok || !arms[i + 1].ok || (!short && conds[i+1].neg): return false
  if d.eb_n == 1 { eb_arm = _parse_cs_arm(g, sm.ctx.ids[d.eb_s], xr, tt, short); if !eb_arm.ok: return false }
  if conds[0].is_fld:
-  sz = sm.ty_size(conds[0].fty); g.a.ldr_uoff(15, conds[0].base_r, sz, conds[0].off)
-  if sm.is_signed(conds[0].fty) { if sz == 1: g.a.sxtb(15, 15) elif sz == 2: g.a.sxth(15, 15) elif sz == 4: g.a.sxtw(15, 15) }
+  mirv2_a64_emit.load_field(&g.a,15,conds[0].base_r,sm.ty_size(conds[0].fty),conds[0].off,sm.is_signed(conds[0].fty))
  // Select the delta before the accumulation so the dependency chain has one add per iteration.
  ao = arms[0].ao
  delta = short && (ao in AO_ADD, AO_SUB) && (na == 1 || arms[1].ao == ao) && (d.eb_n == 0 || eb_arm.ao == ao)

@@ -4,6 +4,15 @@ import mirv2_native_word: Jump,scalar_op
 import a64_asm.*
 import mir2/ir
 
+pkg fits_field(sz,off uint) bool: sz in 1,2,4,8&&off<=sz*4095&&(off&(sz-1))==0
+
+pkg load_field(a *Asm,rd,br,sz,off uint,signed bool) uses alloc:
+ a.ldr_uoff(rd,br,sz,off)
+ if signed:
+  if sz==1: a.sxtb(rd,rd)
+  elif sz==2: a.sxth(rd,rd)
+  elif sz==4: a.sxtw(rd,rd)
+
 pkg struct Encoder:
  a Asm
  enc,src,kind,rhs uint

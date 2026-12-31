@@ -160,7 +160,7 @@ pkg touch_field(g *AGen, lid, fidx, foff, fty, pt, w uint, in_defer bool) uses a
  sz = ty_size_c(g, fty); fk = g.sm.tys[fty].kind
  scalar = is_sc(g, fty)
  pair = !scalar && sz == 16 && (fk in tys.K_STR,tys.K_BYTES,tys.K_SLICE) && foff <= 504 && (foff & 7) == 0
- if n >= 12 || (!pair && (!scalar || !(sz in 1,2,4,8) || foff > sz * 4095 || (foff & (sz - 1)) != 0)):
+ if n>=12||(!pair&&(!scalar||!mirv2_a64_emit.fits_field(sz,foff))):
   g.sc_spb[lid] |= 8
   return
  fl = g.loc_ty.len; sp = if g.sroa[idx].first_field == fidx + 1: g.sroa[idx].first_start else: g.sroa[idx].pt; sw = g.sroa[idx].w
@@ -186,8 +186,7 @@ pkg emit_fields(g *AGen, lid uint, base uint=0, mask uint=NO) uses alloc mem:
    else { fp_addr(g, 14, lo); g.a.stp_off(1, 15, 14, 0) }
    continue
   fr = g.loc_reg[fl]; rd = if fr != 0: fr else: 1
-  g.a.ldr_uoff(rd, base, sz, foff)
-  if g.sm.is_signed(fty) { if sz == 1: g.a.sxtb(rd, rd) elif sz == 2: g.a.sxth(rd, rd) elif sz == 4: g.a.sxtw(rd, rd) }
+  mirv2_a64_emit.load_field(&g.a,rd,base,sz,foff,g.sm.is_signed(fty))
   if fr == 0: st_fp_scalar(g, 1, g.loc_off[fl], fty)
 
 pkg emit_init(g *AGen, lid, rhs uint) uses alloc mem:

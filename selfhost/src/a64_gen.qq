@@ -170,8 +170,7 @@ st64_fp(g *AGen, rt, off uint) uses alloc:
 ld_scalar(g *AGen, rt, addr, ty uint) uses alloc:
  sz = ty_size_c(g, ty)
  if sz == 0 { g.a.movz(rt, 0, 0); return }
- g.a.ldr_uoff(rt, addr, sz, 0)
- if g.sm.is_signed(ty) { if sz == 1: g.a.sxtb(rt, rt) elif sz == 2: g.a.sxth(rt, rt) elif sz == 4: g.a.sxtw(rt, rt) }
+ mirv2_a64_emit.load_field(&g.a,rt,addr,sz,0,g.sm.is_signed(ty))
 
 st_scalar(g *AGen, rt, addr, ty uint) uses alloc:
  sz = ty_size_c(g, ty); if sz != 0: g.a.str_uoff(rt, addr, sz, 0)
@@ -180,9 +179,8 @@ ld_fp_scalar(g *AGen, rt, off, ty uint) uses alloc:
  sz = ty_size_c(g, ty)
  if sz == 0 { g.a.movz(rt, 0, 0); return }
  g.used_fp = true; if g.frameless || g.compact_sp { g.bail_fp = true }
- if off <= sz * 4095 && (off & (sz - 1)) == 0: g.a.ldr_uoff(rt, FP, sz, off)
- else { fp_addr(g, 16, off); g.a.ldr_uoff(rt, 16, sz, 0) }
- if g.sm.is_signed(ty) { if sz == 1: g.a.sxtb(rt, rt) elif sz == 2: g.a.sxth(rt, rt) elif sz == 4: g.a.sxtw(rt, rt) }
+ if off <=sz * 4095&&(off & (sz - 1))==0: mirv2_a64_emit.load_field(&g.a,rt,FP,sz,off,g.sm.is_signed(ty))
+ else {fp_addr(g,X16,off);mirv2_a64_emit.load_field(&g.a,rt,X16,sz,0,g.sm.is_signed(ty))}
 
 st_fp_scalar(g *AGen, rt, off, ty uint) uses alloc:
  sz = ty_size_c(g, ty); if sz == 0: return

@@ -142,10 +142,9 @@ fold_field(sm *tys.Sema, eid uint) FldChain:
  FldChain{kind=4 base=cur off=off}
 
 _ld_uoff_sc(g *AGen,rd,br,off,ty uint) uses alloc:
- g.a.ldr_uoff(rd,br,g.sm.ty_size(ty),off)
- if g.sm.is_signed(ty): mov_norm(g,rd,rd,ty)
+ mirv2_a64_emit.load_field(&g.a,rd,br,g.sm.ty_size(ty),off,g.sm.is_signed(ty))
 
-_uoff_ok(sz,off uint) bool: (sz in 1,2,4,8)&&off<=sz*4095&&(off&(sz-1))==0
+_uoff_ok(sz,off uint) bool: mirv2_a64_emit.fits_field(sz,off)
 
 pkg field_base(g *AGen,br,off,sz uint) (uint,uint) uses alloc:
  // A spilled base can occupy the only scratch register. Field offsets are bounded by the 1 GiB type limit.

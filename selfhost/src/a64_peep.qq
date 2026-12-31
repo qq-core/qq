@@ -365,7 +365,7 @@ _tiny_op(sm *tys.Sema,eid,rty uint) uint:
  if ei.rk==tys.RK_LOCAL&&ei.r1 < 4: return 1+ei.r1
  if ei.rk==tys.RK_SELF_FIELD:
   sz=sm.ty_size(rty);off=sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off
-  if (sz==1||sz==2||sz==4||sz==8)&&off <=sz * 4095&&(off & (sz - 1))==0: return 16+off
+  if mirv2_a64_emit.fits_field(sz,off): return 16+off
  0
 try_emit_tiny_leaf(g *AGen,fid uint) bool uses alloc mem:
  sm=g.sm;f=sm.fns[fid]
@@ -378,8 +378,8 @@ try_emit_tiny_leaf(g *AGen,fid uint) bool uses alloc mem:
  eid=st.a;if sm.einfo[eid].ty!=f.ret: return false
  o=_tiny_op(sm,eid,f.ret)
  if o!=0:
-  if o>=16 {sz=sm.ty_size(f.ret);g.a.ldr_uoff(0,0,sz,o - 16);if sm.is_signed(f.ret) {if sz==1: g.a.sxtb(0,
-   0) elif sz==2: g.a.sxth(0,0) elif sz==4: g.a.sxtw(0,0)}} else {g.a.mov_reg(0,o)}
+  if o>=16: mirv2_a64_emit.load_field(&g.a,0,0,sm.ty_size(f.ret),o-16,sm.is_signed(f.ret))
+  else: g.a.mov_reg(0,o)
   g.a.ret();return true
  ex=sm.ctx.exprs[eid];rt=sm.tys[f.ret]
  if ex.kind==EK_BINARY&&rt.kind==tys.K_INT&&rt.a==64:

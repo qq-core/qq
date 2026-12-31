@@ -310,7 +310,7 @@ can_ret_struct(sm *Sema, fid, eid uint) bool uses mem:
   fi = sm.tids[ei.ord_s + i]; if fi == NO: continue
   sf = sm.sfields[si.f_s + fi]; ve = sm.ctx.lfields[ex.b + i].val; sz = sm.ty_size(sf.ty)
   if sf.ty == T_STR { if sf.off > 504 || (sf.off & 7) != 0 || !a64_opt4.is_simple_str(sm, ve) || drop_plan.has_temp(sm, ve) || drop_plan.expr_acts(sm, ve).1 != 0 { return false }; continue }
-  if !is_scalar(sm, sf.ty) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || sf.off > sz * 4095 || (sf.off & (sz - 1)) != 0: return false
+  if !is_scalar(sm,sf.ty)||!mirv2_a64_emit.fits_field(sz,sf.off): return false
   if sm.is_float(sf.ty) { if drop_plan.expr_acts(sm, ve).1 != 0 || drop_plan.has_temp(sm, ve): return false; if !a64_for.fp_const_bits(sm, ve, sf.ty).ok { vex = sm.ctx.exprs[ve]; vei = sm.einfo[ve]; if vei.ty != sf.ty || vex.kind != EK_IDENT || !(vei.rk == RK_LOCAL || vei.rk == RK_SELF_FIELD): return false } }
   elif !can_simple(sm, ve, sf.ty): return false
   if alias_ret && _reads_ptr(sm, ve): return false
@@ -333,7 +333,7 @@ try_ret_opt_struct(g *AGen, eid uint) bool uses alloc mem:
   sf = sm.sfields[si.f_s + fi]; ve = sm.ctx.lfields[ex.b + i].val
   if drop_plan.has_temp(sm, ve) || drop_plan.expr_acts(sm, ve).1 != 0: return false
   if sf.ty == T_STR { if sf.off > 504 || (sf.off & 7) != 0 || !a64_opt4.is_simple_str(sm, ve): return false; if sm.ctx.exprs[ve].kind == EK_IDENT && (g.loc_nopin[sm.einfo[ve].r1] & 2) != 0: return false }
-  else { sz = sm.ty_size(sf.ty); if !is_scalar(sm, sf.ty) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || sf.off > sz * 4095 || (sf.off & (sz - 1)) != 0 || sm.is_float(sf.ty) || !can_simple(sm, ve, sf.ty) || _reads_ptr(sm, ve): return false }
+  else {sz=sm.ty_size(sf.ty);if !is_scalar(sm,sf.ty)||!mirv2_a64_emit.fits_field(sz,sf.off)||sm.is_float(sf.ty)||!can_simple(sm,ve,sf.ty)||_reads_ptr(sm,ve): return false}
  sr = if g.sret_reg != 0: g.sret_reg else { ld64_fp(g, 0, g.sret_off); 0 }
  _emit_struct_fields(g, sr, eid, sid); g.a.movz(17, 1, 0); g.a.str_uoff(17, sr, 1, si.size)
  if sr != 0: g.a.mov_reg(0, sr)
@@ -347,7 +347,7 @@ try_assign_struct(g *AGen, dst_e, val_e, tt uint) bool uses alloc mem:
  for i..ex.c:
   fi = sm.tids[ei.ord_s + i]; if fi == NO: continue
   sf = sm.sfields[si.f_s + fi]; ve = sm.ctx.lfields[ex.b + i].val; sz = sm.ty_size(sf.ty)
-  if !is_scalar(sm, sf.ty) || !(sz == 1 || sz == 2 || sz == 4 || sz == 8) || sf.off > sz * 4095 || (sf.off & (sz - 1)) != 0 || drop_plan.has_temp(sm, ve) || drop_plan.expr_acts(sm, ve).1 != 0: return false
+  if !is_scalar(sm,sf.ty)||!mirv2_a64_emit.fits_field(sz,sf.off)||drop_plan.has_temp(sm,ve)||drop_plan.expr_acts(sm,ve).1!=0: return false
   vex = sm.ctx.exprs[ve]; vei = sm.einfo[ve]
   if sm.is_float(sf.ty):
    if a64_for.fp_const_bits(sm, ve, sf.ty).ok: continue
