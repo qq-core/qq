@@ -17,10 +17,17 @@ _narrow(edits ?*mod_cache_scalar_edit.Edits) bool:
  if e=edits: return e.scalar()
  false
 
+_mask(sm const *Sema,id uint,edit const *mod_cache_scalar_edit.Edits) bool:
+ if edit.sites.len!=1||edit.sites[0].kind!=EK_INT: return false
+ x=&sm.ctx.exprs[id]
+ if x.kind!=EK_BINARY||!(x.a in BO_OR,BO_XOR,BO_AND)||sm.ctx.exprs[x.c].kind!=EK_INT: return false
+ sm.ctx.exprs[x.b].kind==EK_IDENT&&sm.einfo[x.b].rk==RK_LOCAL&&sm.einfo[x.b].ty==T_U64
+
 // A scalar edit needs a one-to-one match with parser sites and a body
-// limited to scalar operations and unchanged calls. Resized text needs
+// limited to scalar operations and checked calls. Resized text needs
 // the same plain string literal in the old and new parser tables.
-_expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=false) bool:
+_expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=false,
+ mask ?*mod_cache_scalar_edit.Edits=none) bool:
  if a==NO||b==NO: return a==b
  ctx const *Ctx=sm.ctx
  x=&ctx.exprs[a]
@@ -43,9 +50,9 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
   edit=edits else return false
   if !_scalar(ty): return false
   if x.kind==EK_CALL:
-   // Match the whole call without consuming edits inside its arguments.
+   // Only a direct bit count may consume a change inside its argument.
    edit.calls=true
-   return _expr(sm,a,b,none,true)
+   return _expr(sm,a,b,none,true,edit)
   if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
   if rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
   if x.ival!=y.ival&&(x.kind!=EK_INT||!edit.consume(*x,*y)): return false
@@ -81,6 +88,7 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
     if !_direct(sm,sm.einfo[u].ty)||!_expr(sm,u,ctx.ids[y.b+i],edits,exact): return false
    true
   EK_CALL:
+   args=edits
    if exact&&sm.einfo[x.a].rk!=RK_FN:
     // Bit counts can change when a local changes. Recheck their consumers
     // and compare both the checked callee and the whole argument below.
@@ -89,11 +97,14 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
     if ctx.exprs[x.a].kind!=EK_IDENT||ty!=T_U64||x.ival!=1: return false
     arg=&ctx.cargs[x.d]
     if arg.has_name||arg.is_def||sm.einfo[arg.val].ty!=T_U64: return false
+    if change=mask:
+     if _mask(sm,arg.val,change): args=change
    if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,edits,exact): return false
    for i..x.ival:
     u=&ctx.cargs[x.d+i]
     v=&ctx.cargs[y.d+i]
-    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def||!_expr(sm,u.val,v.val,edits,exact): return false
+    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def: return false
+    if !_expr(sm,u.val,v.val,args,exact&&args==none): return false
    true
   _: false
 

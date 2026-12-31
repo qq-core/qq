@@ -124,16 +124,16 @@ def spelling(trial, old, new):
     require(trial.records() == seed, "reverting the spelling lost the original checked generation")
 
 
-def bit_count(trial):
+def bit_count(trial, body, before, after):
     change(trial.main, ENTRY)
-    source = "offset() uint:\n n=1\n 64-clz(n)\n"
+    source = "offset() uint:\n " + body + "\n"
     change(trial.core, source)
     build(trial, 7)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
-    change(trial.core, source.replace("n=1", "n=0"))
+    change(trial.core, source.replace(before, after))
     build(trial, 1, BOUNDS)
-    require(trial.records() == seed, "an unchanged bit count replaced the checked graph")
+    require(trial.records() == seed, f"changing {before} to {after} replaced the checked graph")
     change(trial.core, source)
     build(trial, 7)
     require(trial.records() == seed, "reverting a bit count replaced the checked graph")
@@ -247,7 +247,8 @@ def main():
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
         ("adjacent call", adjacent_call, ()),
-        ("bit count", bit_count, ()),
+        ("bit count", bit_count, ("n=1\n 64-clz(n)", "n=1", "n=0")),
+        ("bit mask", bit_count, ("n=0\n 64-clz(n|1)", "n|1", "n|0")),
         ("bit argument", fallback, ("offset() uint: popcnt(1)\n", "(1)", "(3)", 1, 2)),
         ("comment offsets", comment_offsets, ()),
         ("division", divisor, (" x=21/(3-n)",)),
