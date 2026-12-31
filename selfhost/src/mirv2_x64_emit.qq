@@ -320,6 +320,37 @@ Code._scaled(id,end uint) ?Scaled:
  base=_read(other,next) else: return none
  Scaled{sum=next =base =index shift=ctz64(factor)}
 
+Code._factor(i,j uint) bool:
+ if i==j: return true
+ x=m.code[i]
+ y=m.code[j]
+ x.op==ir.LIT&&y.op==ir.LIT&&x.ty==y.ty&&x.x==y.x
+
+// A final commutative operation can read both halves directly from
+// RAX and RDX. Between the products only repeated literals may vanish.
+Code._halves(id uint,b ir.Block) bool uses alloc:
+ if b.term.kind!=ir.RET||b.term.value!=b.end-1||b.end-id<3: return false
+ join=m.code[b.end-1]
+ other=b.end-2
+ if !(join.x==id&&join.y==other||join.y==id&&join.x==other): return false
+ if join.op==ir.SUB: return false
+ op=_alu(join.op) else: return false
+ v=m.code[id]
+ w=m.code[other]
+ if w.op==v.op||!(w.op in ir.MUL,ir.UMULH): return false
+ if !(_factor(v.x,w.x)&&_factor(v.y,w.y)||_factor(v.x,w.y)&&_factor(v.y,w.x)): return false
+ for i in id+1..other:
+  if m.code[i].op!=ir.LIT: return false
+ x=_read(v.x,id) else: return false
+ y=R11
+ if fold[v.y].imm: a.mov_ri64(y,m.code[v.y].x)
+ else:
+  reg=_read(v.y,id) else: return false
+  y=reg
+ if !_high(&a,RDX,x,y,0): return false
+ a.alu_rr(op,RAX,RDX)
+ true
+
 Code._block(i,next uint,b ir.Block) bool uses alloc:
  t=b.term
  direct=false
@@ -345,6 +376,9 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
   if v.op==ir.LIT:
    a.mov_ri64(dst,v.x)
    continue
+  if (v.op in ir.MUL,ir.UMULH)&&_halves(id,b):
+   direct=true
+   break
   if v.op in ir.MUL,ir.SHL:
    if address=_scaled(id,b.end):
     scaled=address

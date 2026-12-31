@@ -322,3 +322,22 @@ main() uses io:
  f fn(uint,uint,uint) uint=mix
  print_u(f(arg(1).len-1,arg(2).len+9,arg(3).len))
 ",1)
+
+test "MirV2 combines both halves of a word product with swapped literal factors":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ for k in [17 as uint,0xd6e8_feb8_6659_fd93]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64])
+  a=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=k})
+  low=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=0 y=a})
+  b=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=k})
+  high=m.add(ir.Inst{op=ir.UMULH ty=types.U64 x=b y=0})
+  mix=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=high y=low})
+  m.finish(entry,ir.Term{kind=ir.RET value=mix})
+  assert(verify.check_body(&m,&table,0)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else:
+   assert(false)
+   return
+  code=out.code.as_str()
+  assert(code.len<=20&&str.ends_with(code,"\x48\x31\xd0\xc3"))
