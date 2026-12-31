@@ -20,38 +20,31 @@ main() int:
  f(x)
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="callbacks.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="callbacks.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  use layouts=Storage{}
- mirv2_bridge_function.prepare(&sm,&table,&layouts)
- for fid,needed in live.fn_live:
+ mirv2_bridge_function.prepare(&sm,&funcs.table,&layouts)
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="probe": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
   assert(body.calls.len==3&&body.blocks.len==4)
   // A later write retires even the earlier call through the same binding.
   use changed=ir.Mir{}
-  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&changed,&layouts))
+  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,&changed,&layouts))
   assert(changed.calls.len==0)
-  other=table.entries[fid].reference_type
+  other=funcs.table.entries[fid].reference_type
   assert(other!=0)
   refs=0
   calls=0
   for i in 0..body.code.len:
    inst=body.code[i]
    if inst.op==ir.FN_REF:
-    assert(inst.x==table.entries[inst.y].reference_type)
+    assert(inst.x==funcs.table.entries[inst.y].reference_type)
     saved=inst.y
     if sm.fns[saved].name=="inc": assert(inst.x!=other)
     body.code[i].y=fid
-    assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+    assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
     body.code[i].y=saved
     refs++
    if inst.op!=ir.CALL_INDIRECT: continue
@@ -65,10 +58,10 @@ main() int:
     assert(body.code[first].op==ir.LOAD&&first>=body.blocks[3].first)
     assert(body.blocks[3].params==1&&body.args[c.args.first+1]==body.blocks[3].first)
     body.args[c.args.first]=c.callee
-    assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+    assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
     body.args[c.args.first]=first
    calls++
   assert(refs==3&&calls==3)
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  assert(verify.check_body(&body,&funcs.table,fid,&layouts)==none)
   return
  assert(false)
