@@ -383,21 +383,6 @@ pkg slice_field_base(sm const *Sema,id,kind uint) uint:
  base=sm.ctx.exprs[id].a
  if base<sm.einfo.len&&sm.einfo[base].rk==RK_LOCAL: base else: NO
 
-pkg callee_name(sm *Sema,eid uint) str:
- if eid>=sm.ctx.exprs.len: return ""
- e=sm.ctx.exprs[eid]; if e.kind==EK_FIELD || e.kind==EK_IDENT: e.s else: ""
-
-// Only literal boolean and wildcard patterns determine a boolean match edge here.
-pkg match_arm_truth(sm const *Sema,ar MatchArm,value ?bool) ?bool:
- if b=value:
-  known=true
-  for i..ar.p_n:
-   p=sm.ctx.pats[ar.p_s+i]
-   if p.kind==PK_WILD||(p.is_bool&&(p.ival!=0)==b): return true
-   if !p.is_bool: known=false
-  if known: return false
- none
-
 pkg view_target(sm *Sema,src,target uint) bool:
  if src>=sm.einfo.len || target>=sm.tys.len: return false
  if view_coerce.borrow_view(sm, src, target): return true
