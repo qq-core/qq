@@ -76,6 +76,14 @@ def explicit_siblings(root, sdk, run, cases, stage0):
             alone = [json.loads(run(file).stdout)['cases'][0] for file in order]
             combined = run(*order)
             require(combined.returncode == 0 and json.loads(combined.stdout)['cases'] == alone, combined)
+        # Inlining an imported helper must preserve the test's step count in either order.
+        put(root / 'helper.qq', 'get() uint: path()\npath() uint: mid()\nmid() uint: leaf()\nleaf() uint: 1\n')
+        put(root / 'caller.qq', 'import helper\ntest "chain": assert(helper.get()==1)\n')
+        alone = run('caller.qq')
+        require(cases(alone, passed=1) == [('caller.qq', 'chain', True)], alone)
+        for order in (('helper.qq', 'caller.qq'), ('caller.qq', 'helper.qq')):
+            batch = run(*order)
+            require(batch.returncode == 0 and batch.stdout == alone.stdout, batch)
         result = run(*paths, '-k', 'same', output='--jsonl')
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         require(result.returncode == 0 and rows[-1] == {'summary': True, 'total': 2, 'passed': 2, 'failed': 0}, result)

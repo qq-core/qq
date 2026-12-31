@@ -53,16 +53,6 @@ pub struct Callbacks {
     pub casts: HashMap<Option<FnId>, HashSet<usize>>,
 }
 
-impl Callbacks {
-    // A raw pointer cast is a no-op in MIR. Its ABI must follow the body
-    // when the last call to the function that made the cast disappears.
-    pub(super) fn inline(&mut self, caller: FnId, callee: FnId) {
-        if let Some(slots) = self.casts.get(&Some(callee)).cloned() {
-            self.casts.entry(Some(caller)).or_default().extend(slots);
-        }
-    }
-}
-
 struct CallbackRoot {
     ty: TyId,
     cast: bool,

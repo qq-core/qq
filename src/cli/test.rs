@@ -355,14 +355,13 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             paths.push(&group[module]);
             true
         });
-        drop(checked);
         // Link and driver failures belong to this selection. Do not retry them as separate builds.
         if group.len() > 1 { pending = &[]; }
         let Some(&file) = paths.first() else { continue };
         let entries: Vec<_> = mir.tests.iter().map(|(_, fid)| *fid).collect();
         // Include startup and function values, just as the test driver does.
         let live = mir::reachable_fns(&mir, &entries);
-        mir::optimize_live(&mut mir, Some(&live));
+        mir::optimize_live(&mut mir, &live, checked);
         if !unchecked { crate::verify::eliminate_live(&mut mir, Some(&live)); }
         let native = native_mask(&mir, &live, target);
         let mut c_bin = None;

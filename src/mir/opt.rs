@@ -1,5 +1,10 @@
+mod inline;
+
 use super::opt_loop::{LoopScratch, cfg_simplify, count_uses, hoist_loop_consts, prune_blocks, tail_rec_elim};
-use crate::mir::{BasicBlock, BlockId, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, Term, count_defs, for_each_def, for_each_def_mut, for_each_term_use_mut, for_each_use_mut};
+use crate::mir::{
+    Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, Term, count_defs,
+    for_each_def, for_each_def_mut, for_each_term_use_mut, for_each_use_mut,
+};
 
 /// Evaluates a binary MIR operation on raw 64-bit register patterns.
 /// Returns `None` only on integer division or remainder by zero.
@@ -53,14 +58,20 @@ pub fn eval_un(op: MUnOp, a: u64) -> u64 {
 }
 
 pub fn optimize(prog: &mut MirProgram) {
-    optimize_live(prog, None);
+    optimize_fns(prog, None, &[]);
 }
 
-pub(crate) fn optimize_live(prog: &mut MirProgram, live: Option<&[bool]>) {
+pub(crate) fn optimize_live(prog: &mut MirProgram, live: &[bool], checked: crate::check::Checked) {
+    let sites = inline::sites(prog, &checked);
+    drop(checked);
+    optimize_fns(prog, Some(live), &sites);
+}
+
+fn optimize_fns(prog: &mut MirProgram, live: Option<&[bool]>, sites: &[inline::Site]) {
     // Each debug frame must retain its original caller, including recursive calls.
     let preserve_frames = prog.symbols.is_some();
     if !preserve_frames && prog.fns.len() > 1 {
-        inline_all(prog, live);
+        inline::run(prog, live, sites);
     }
     let (mut env, mut ls) = (BlockEnv::default(), LoopScratch::default());
     let (mut uses, mut defs, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
@@ -104,96 +115,6 @@ fn is_inline_candidate(f: &MirFn) -> bool {
 fn borrow_pair(fns: &mut [MirFn], ci: usize, fi: usize) -> (&mut MirFn, &MirFn) {
     if ci < fi { let (l, r) = fns.split_at_mut(fi); (&mut l[ci], &r[0]) }
     else { let (l, r) = fns.split_at_mut(ci); (&mut r[0], &l[fi]) }
-}
-
-fn append_callee_blocks(caller: &mut MirFn, callee: &MirFn, base_loc: u32, base_bb: u32, cont_bb: BlockId, dst: Option<Local>) {
-    for cb in &callee.blocks {
-        let mut insts = Vec::with_capacity(cb.insts.len() + 1);
-        clone_shifted(&cb.insts, base_loc, &mut insts);
-        let term = match cb.term {
-            Term::Jump(t) => Term::Jump(BlockId(base_bb + t.0)),
-            Term::Branch { cond, then_bb, else_bb } => Term::Branch {
-                cond: Local(cond.0 + base_loc),
-                then_bb: BlockId(base_bb + then_bb.0),
-                else_bb: BlockId(base_bb + else_bb.0),
-            },
-            Term::Return { val, .. } => {
-                if let (Some(d), Some(rv)) = (dst, val) { insts.push(Inst::Copy(d, Local(rv.0 + base_loc))); }
-                Term::Jump(cont_bb)
-            }
-            Term::Unreachable => Term::Unreachable,
-        };
-        caller.blocks.push(BasicBlock { id: BlockId(base_bb + cb.id.0), insts, term });
-    }
-}
-
-fn inline_all(prog: &mut MirProgram, live: Option<&[bool]>) {
-    let nfns = prog.fns.len();
-    let mut blocked: Vec<bool> = prog.fns.iter().map(|f| !is_inline_candidate(f)).collect();
-    for fid in prog.main_fn.into_iter().chain(prog.init_fn).chain(prog.tests.iter().map(|t| t.1)) {
-        if let Some(s) = blocked.get_mut(fid.0 as usize) { *s = true; }
-    }
-    let mut active = live.map_or_else(|| vec![true; nfns], <[bool]>::to_vec);
-    let mut next_active = vec![false; nfns];
-    let mut work = Vec::new();
-    for round in 0..2 {
-        next_active.fill(false);
-        let mut any = false;
-        for ci in 0..nfns {
-            if !active[ci] || prog.fns[ci].blocks.len() > 512 { continue; }
-            work.clear();
-            work.extend(0..prog.fns[ci].blocks.len());
-            let (mut inlines, mut fn_changed) = (0usize, false);
-            while let Some(bi) = work.pop() {
-                if inlines >= 32 || prog.fns[ci].blocks.len() > 512 { break; }
-                let insts = &prog.fns[ci].blocks[bi].insts;
-                if insts.len() > 2048 || !insts.iter().any(|i| matches!(i, Inst::Call { err: None, func, args, .. }
-                    if (func.0 as usize) != ci && blocked.get(func.0 as usize) == Some(&false)
-                        && args.len() == prog.fns[func.0 as usize].params.len()))
-                { continue; }
-                let orig = std::mem::take(&mut prog.fns[ci].blocks[bi].insts);
-                let (mut out, mut it, mut split) = (Vec::with_capacity(orig.len() + 32), orig.into_iter(), false);
-                while let Some(inst) = it.next() {
-                    let Inst::Call { dst, err: None, func, args } = inst else { out.push(inst); continue; };
-                    let fi = func.0 as usize;
-                    if inlines >= 32 || prog.fns[ci].blocks.len() > 512 || fi == ci
-                        || blocked.get(fi) != Some(&false) || args.len() != prog.fns[fi].params.len()
-                    { out.push(Inst::Call { dst, err: None, func, args }); continue; }
-                    let (caller, callee) = borrow_pair(&mut prog.fns, ci, fi);
-                    prog.callbacks.inline(caller.id, callee.id);
-                    let base_loc = caller.locals;
-                    caller.locals += callee.locals;
-                    out.extend(callee.params.iter().zip(&args).map(|(&p, &a)| Inst::Copy(Local(p.0 + base_loc), a)));
-                    inlines += 1; fn_changed = true;
-                    if callee.blocks.len() == 1 && let Term::Return { val, .. } = callee.blocks[0].term {
-                        clone_shifted(&callee.blocks[0].insts, base_loc, &mut out);
-                        if let (Some(d), Some(rv)) = (dst, val) { out.push(Inst::Copy(d, Local(rv.0 + base_loc))); }
-                        continue;
-                    }
-                    let base_bb = caller.blocks.len() as u32;
-                    let cont_bb = BlockId(base_bb + callee.blocks.len() as u32);
-                    let orig_term = std::mem::replace(&mut caller.blocks[bi].term, Term::Jump(BlockId(base_bb)));
-                    caller.blocks[bi].insts = std::mem::take(&mut out);
-                    append_callee_blocks(caller, callee, base_loc, base_bb, cont_bb, dst);
-                    caller.blocks.push(BasicBlock { id: cont_bb, insts: it.collect(), term: orig_term });
-                    work.push(cont_bb.0 as usize);
-                    split = true;
-                    break;
-                }
-                if !split { prog.fns[ci].blocks[bi].insts = out; }
-            }
-            if fn_changed {
-                (any, next_active[ci]) = (true, true);
-                if !blocked[ci] && !is_inline_candidate(&prog.fns[ci]) { blocked[ci] = true; }
-            }
-        }
-        if !any || round == 1 { break; }
-        std::mem::swap(&mut active, &mut next_active);
-    }
-}
-
-fn clone_shifted(insts: &[Inst], base: u32, out: &mut Vec<Inst>) {
-    out.extend(insts.iter().map(|i| { let mut c = i.clone(); visit_inst_locals(&mut c, |l| l.0 += base); c }));
 }
 
 enum Reduced {
