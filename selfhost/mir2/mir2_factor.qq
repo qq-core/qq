@@ -2,7 +2,7 @@
 /// Fixed-width integer addition, subtraction and multiplication all wrap
 /// at the same width. Division, casts and shifts are never reassociated.
 import ir.*
-import mir2_flow: Flow,binary,word,supported
+import mir2_flow: Flow,word,supported
 import mir2_gvn
 import std/vec
 import std/mem
@@ -29,7 +29,7 @@ _candidate(m const *Mir,b Block) bool:
 pkg count(m const *Mir,b Block,readers []uint) bool:
  for i in b.first+b.params..b.end:
   v=m.code[i]
-  if binary(v.op):
+  if infix(v.op):
    readers[v.x]++
    readers[v.y]++
    continue

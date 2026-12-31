@@ -16,7 +16,11 @@ _slot(m const *Mir,b Block,value,limit uint) ?uint:
  if src.op!=PLACE_ROOT: return none
  m.places[src.x].root
 
-_read(op byte) bool: op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,LIT,ADD,SUB
+// Reads and arithmetic can trap but cannot change the guarded slots.
+// Each operation stays at its original site before the call.
+_read(op byte) bool:
+ if op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,GLOBAL_LOAD,LIT: return true
+ infix(op)||op in INT_CAST,FLOAT_CAST,FNEG,UMULH,POPCNT,CLZ,CTZ,BSWAP
 
 // A direct writable base must already exist on entry to a guarded block.
 _writable(b *Builder) bool:

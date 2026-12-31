@@ -65,7 +65,7 @@ second(i,j uint) int!missing:
 id(x int) int: x
 
 nested(x []int,i,j uint) int:
- if i<j: return id(send(&x[i+1],&x[1+j]))
+ if i<j: return id(x[i]*(i as int)/x[j]+send(&x[i+1],&x[1+j]))
  0
 
 plain(x []int,i,j uint) int:

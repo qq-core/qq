@@ -210,6 +210,8 @@ Mir.view(op byte,v View,loc SourceLoc=SourceLoc{}) uint uses alloc:
  views.push(v)
  add(Inst{=op x=id =loc})
 
+infix(op byte) bool: op in ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR
+
 pkg earlier(b Block,id,limit uint) bool: id>=b.first&&id < limit
 
 pkg prior_place(m const *Mir,b Block,id,limit uint) ?Place:
