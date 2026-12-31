@@ -241,10 +241,12 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
 pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
     let (mut json, mut no_deps, mut no_std) = (false, false, false);
     let mut opts = crate::check::SigsOpts::default();
+    let mut timings = None;
     let mut files = Vec::new();
     for a in args {
         match a.as_str() {
             "--json" => json = true,
+            "--timings" => timings = Some(Timings::default()),
             "--no-deps" => no_deps = true,
             "--no-std" => no_std = true,
             "--pub" => opts.only_pub = true,
@@ -261,8 +263,9 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
             return query_usage(args, stdout, &msg, false);
         }
     };
-    match load_and_check_timed(&files, CheckOpts::default(), None, &[], json, false) {
+    match load_and_check_timed(&files, CheckOpts::default(), timings.as_mut(), &[], json, false) {
         Ok((sm, checked, _)) => {
+            let emit = timings.as_ref().map(|_| std::time::Instant::now());
             if no_deps || no_std {
                 let wants = no_deps.then(|| files.iter().map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect::<HashSet<_>>());
                 opts.only_modules = Some(checked.program.modules.iter().enumerate().filter_map(|(i, m)| {
@@ -276,6 +279,10 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
                 }).collect());
             }
             stdout.print(format_args!("{}", if json { checked.format_sigs_json_source(&opts, Some(&sm)) } else { checked.format_sigs_opts(&opts, Some(&sm)) }));
+            if let Some((mut t, start)) = timings.zip(emit) {
+                t.emit = start.elapsed();
+                t.print("sigs");
+            }
             0
         }
         Err((mut sm, diags)) => {

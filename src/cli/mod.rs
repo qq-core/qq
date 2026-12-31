@@ -118,7 +118,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq explain E### [--json] (via bin/qq)\n  \
            qq check [--no-cache] [--no-installed-sdk] [--json|--jsonl|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
            [--warn-leaks] [--freestanding] [--library] [--stack-limit <bytes>] [--timings] [files...]\n  \
-           qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [files...]\n  \
+           qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [--timings] [files...]\n  \
            qq sym <Name> [--dense] [--json] [files...]\n  \
            qq refs <Name> [--json] [files...]\n  \
            qq impact <Name> [--tests] [--count] [--json] [files...]\n  \

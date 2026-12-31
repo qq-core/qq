@@ -58,6 +58,14 @@ def check_help(qq, work, *, seed=False):
             if report["ok"] is not False or error["code"] != "E001" or bad not in error["msg"]:
                 raise AssertionError((cmd, flags, report))
 
+    # Timing output must leave signatures on stdout byte-for-byte unchanged.
+    source = work / "timed.qq"
+    source.write_text("pub twice(n uint) uint: n+n\n", encoding="utf-8")
+    expected = run("sigs", "--json", str(source)).stdout
+    timed = subprocess.run([str(qq), "sigs", "--json", "--timings", str(source)], env=env, capture_output=True, timeout=15)
+    if timed.returncode or timed.stdout != expected or not all(k in timed.stderr for k in (b"check=", b"emit=", b"total=")):
+        raise AssertionError(timed)
+
     if seed:
         run("sigs", "--jsonl", status=2)
         stream = run("check", bad, "--jsonl", status=2, json_error=True)
