@@ -34,9 +34,26 @@ test "twice four":
 
 ### Functions and records
 
-- **Flat methods:** `Type.method(...)` at column 0 — never nested inside `struct` or `enum` (methods work on both structs and enums). Inside a method, struct fields are directly in scope (`self` is `*Type`). The receiver binding is read-only (`self=q` raises E114). A mutable receiver permits `self.n++` and `*self=Row{}`. A local named `self` shadows the name while bare fields still refer to the receiver.
+A struct literal can fill fields by position or by name. Suppose you have two hours and five minutes. Save this as `time.qq`.
+
+```qq
+struct Time: hr,min uint
+Time.total() uint: hr*60+min
+
+main() uses io:
+ hr uint=2
+ min uint=5
+ print_u(Time{min hr}.total())
+ print_u(Time{=min hr}.total())
+```
+
+Run `qq run -t interp time.qq`. The first call prints `302`. The first field, `hr`, gets the first value, `5`. You’ve asked for five hours and two minutes. Both fields take a `uint`, so the compiler accepts the swap.
+
+The second call prints `125`. The leading `=` tells qq to use the names. `Time{=min hr}` means `Time{min=min hr=hr}`. Change the second literal to `Time{=min hr=hr+1}` and run it again. Now the program prints `302` and `185`.
+
+- **Methods.** Define `Type.method(...)` at the left margin for a struct or enum. In `Time.total`, `hr` means `self.hr`. The receiver `self` has type `*Time`. With a mutable receiver, `self.hr++` changes one field and `*self=Time{1 2}` replaces the whole value. Assigning to `self` gives `E114`. A local named `self` hides the pointer. Bare field names still refer to the receiver.
 - **Named arguments and defaults.** Arguments bind by name and evaluate once from left to right. In `f(b=g() a=h())`, `g` runs first. An unknown or repeated argument raises `E121`. Direct function and method calls, including generic calls, fill omitted trailing parameters at the call site without changing the `fn` or `Fn` ABI. Defaults resolve in the declaring module, before parameter names enter scope. Constant layout expressions such as `n uint=A.len` or `n uint=sizeof(A)` can use a named constant array. A nonconstant default or a required parameter after a default raises `E108`. Defaults in `extern` and `iface` declarations raise `E014`.
-- **Struct literals** keep positional order in `Pt{y x}`. A leading `=` selects whole-literal field shorthand, so `Pt{=y x}` means `Pt{y=y x=x}` and `Pt{=y x=x+1}` mixes bare names with explicit fields. `=field` is also accepted anywhere inside a struct literal (`Resp{status=s =raw headers=h}`, `Pt{=a =b =c}`) and keeps shorthand mode active for subsequent bare identifiers (`S{a=1 =b c}` binds `c=c`). An empty shorthand or unnamed expression in shorthand mode raises `E018`. Reusing a field, including a collision with a positional field, raises `E108`.
+- **Field shorthand.** You can start shorthand partway through a literal. In `S{a=1 =b c}`, `=b` sets `b=b` and the following `c` means `c=c`. You can repeat the equals sign as in `Time{=min =hr}`. Once shorthand starts, each entry needs a field name. A bare `=` or an unnamed expression gives `E018`. Setting a field twice gives `E108`, even if you set it by position first.
 - **Private struct fields.** Only the declaring module can read, write, take the address of or explicitly initialise a field whose name starts with `_`. The rule covers positional and shorthand initialisers, `with`, `f.get` and `f.ptr`. Access from another file raises `E113`, even in the same package. Field metadata remains visible. A literal can omit private fields under the usual initialisation rules.
 
 ### Constants and integer inference
