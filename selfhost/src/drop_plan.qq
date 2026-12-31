@@ -416,37 +416,8 @@ pkg return_source(sc *safety_state.SCtx, st *safety_state.State, id uint) uint u
 
 // --- Structural safety predicates ---
 
-drops_path(sm *Sema, ty_in uint, path_in str) bool uses alloc mem:
- ty = ty_in; path = path_in
- if explicit_close(sm, ty): return true
- while true:
-  if ty == NO || ty == T_ERR || ty >= sm.tys.len: return true
-  t = sm.tys[ty]; k = t.kind
-  if k == K_PTR || k == K_SLICE || k == K_STR || k == K_BYTES: return false
-  if path.len == 0: return true
-  if k == K_STRUCT:
-   if path[0] != '.': return true
-   rest = path[1..]; end = 0
-   while end < rest.len && rest[end] != '.' && rest[end] != '[': end++
-   fi = sm.field_idx(t.a, rest[..end])
-   if fi == NO: return true
-   ty = sm.sfields[sm.structs[t.a].f_s + fi].ty; path = rest[end..]
-  elif k == K_ARRAY:
-   if bi = str.index_of_byte(path, ']') { ty = t.a; path = path[bi + 1..] }
-   else: return true
-  else: return true
-  if explicit_close(sm, ty): return true
- false
-
 partial_drop(sc *safety_state.SCtx, st *safety_state.State, vid uint, root str, ty uint) bool uses alloc mem:
- if st.cpaths.len == 0: return false
- sm = sc.sm
- for i..st.cpaths.len:
-  cp = st.cpaths[i]
-  if cp.vid != vid: continue
-  p = sc.cp_strs[cp.pid]
-  if safety_state.paths_overlap(root, p) && (p.len <= root.len || drops_path(sm, ty, p[root.len..])): return true
- false
+ drop_paths.partial_drop(sc,st,vid,root,ty)
 
 // The safety pass can precede helper generation. Follow structural drops
 // to the hooks they call, which can read their whole receiver.

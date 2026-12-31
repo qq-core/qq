@@ -1,0 +1,40 @@
+/// Check whether cleanup reaches an already closed field or array element.
+import ast: NO
+import tys.*
+import drop_plan: explicit_close
+
+_drops_path(sm *Sema,ty_in uint,path_in str) bool uses alloc mem:
+ ty=ty_in
+ path=path_in
+ while true:
+  if explicit_close(sm,ty): return true
+  if ty==NO||ty==T_ERR||ty>=sm.tys.len: return true
+  t=sm.tys[ty]
+  k=t.kind
+  if k in K_PTR,K_SLICE,K_STR,K_BYTES: return false
+  if path.len==0: return true
+  if k==K_STRUCT:
+   if path[0]!='.': return true
+   rest=path[1..]
+   end=0
+   while end<rest.len&&rest[end]!='.'&&rest[end]!='[': end++
+   fi=sm.field_idx(t.a,rest[..end])
+   if fi==NO: return true
+   ty=sm.sfields[sm.structs[t.a].f_s+fi].ty
+   path=rest[end..]
+  elif k==K_ARRAY:
+   bi=str.index_of_byte(path,']') else return true
+   ty=t.a
+   path=path[bi+1..]
+  else: return true
+ false
+
+pkg partial_drop(sc *safety_state.SCtx,st *safety_state.State,vid uint,root str,ty uint) bool uses alloc mem:
+ if st.cpaths.len==0: return false
+ for i..st.cpaths.len:
+  cp=st.cpaths[i]
+  if cp.vid!=vid: continue
+  path=sc.cp_strs[cp.pid]
+  if !safety_state.paths_overlap(root,path): continue
+  if path.len<=root.len||_drops_path(sc.sm,ty,path[root.len..]): return true
+ false
