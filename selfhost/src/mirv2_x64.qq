@@ -65,6 +65,8 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
  if view==0&&fixes.len==0&&(raw.result in BOOL,U8):
   return mirv2_x64_text.emit(&raw,&c.table,fid,text)
  if view==NO&&raw.calls.len!=fixes.len: return none
+ if !positions&&view!=NO&&raw.blocks.len==1:
+  if b=mirv2_x64_pack.select(&raw,&c.table,fid,view,text,fixes): return b
  use body=ir.Mir{}
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,

@@ -1,0 +1,136 @@
+/// Replace a verified, straight-line assembly of consecutive bytes with
+/// one unaligned read. Keep the first failing source location on short input.
+import mir2/ir
+import mir2/types: U8,U64
+import mir2/signatures: Signatures
+import mir2/verify
+import mir_bridge: Body
+import x64_asm.*
+import mir/mir_ir: BOUNDS
+import mir/mir_flow
+
+struct Reader: m const *ir.Mir,at uint
+
+Reader.take(op byte) ?ir.Inst:
+ if at>=m.code.len||m.code[at].op!=op: return none
+ at++
+ m.code[at-1]
+
+Reader.root() bool:
+ v=take(ir.PLACE_ROOT) else: return false
+ p=m.places[v.x]
+ !p.formal&&p.root==0&&p.ty==U64
+
+Reader.literal(value uint) bool:
+ v=take(ir.LIT) else: return false
+ v.ty==U64&&v.x==value
+
+Reader.binary(op byte,x,y uint) bool:
+ v=take(op) else: return false
+ v.ty==U64&&v.x==x&&v.y==y
+
+// The only slot holds the unchanged offset parameter. Consume the
+// complete instruction stream so no unrelated checked access is lost.
+Reader.index(i uint,dynamic bool) bool:
+ if !dynamic: return literal(i)
+ if !root(): return false
+ v=take(ir.LOAD) else: return false
+ if v.ty!=U64||v.x!=at-2: return false
+ if i==0: return true
+ base=at-1
+ literal(i)&&binary(ir.ADD,base,base+1)
+
+Reader.lane(view,i uint,dynamic bool) ?ir.SourceLoc:
+ base=at
+ arg=take(ir.VIEW_ARG) else: return none
+ d=m.views[arg.x]
+ if !d.formal||!d.read_only||d.root!=view||d.element!=U8||!index(i,dynamic): return none
+ item=at-1
+ v=take(ir.PLACE_INDEX) else: return none
+ p=m.places[v.x]
+ if p.base!=base||p.item!=item||p.ty!=U8||!p.formal||!p.read_only: return none
+ load=take(ir.LOAD) else: return none
+ if load.ty!=U8||load.x!=at-2: return none
+ cast=take(ir.INT_CAST) else: return none
+ if cast.ty!=U64||cast.x!=at-2: return none
+ v.loc
+
+struct Read: width uint,big,dynamic bool,keys uint[8]
+
+Reader.read(view uint,fixes const []Fix) ?Read:
+ b=m.blocks[0]
+ dynamic=b.params==1
+ if b.params>1||m.slots.len!=b.params||b.term.kind!=ir.RET: return none
+ if dynamic:
+  if m.code[0].ty!=U64: return none
+  at=1
+  if !root(): return none
+  store=take(ir.STORE) else: return none
+  if store.x!=1||store.y!=0: return none
+ n=m.views.len
+ if fixes.len==0||fixes.len>n||dynamic&&fixes.len<2: return none
+ first=fixes[0].a
+ mixed=false
+ for f in fixes:
+  if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+  if f.a!=first: mixed=true
+ if mixed&&fixes.len!=n: return none
+ out=Read{width=n =dynamic}
+ prior=0
+ for i in 0..n:
+  loc=lane(view,i,dynamic) else: return none
+  out.keys[i]=first
+  // A combined check keeps the original label. Separate checks must
+  // match the first failing lane in source order.
+  if mixed||i==0&&first>=256:
+   bare=false
+   key=trap_table.key(first&255,loc.file,loc.line,&bare)
+   if bare||fixes[i].a!=key: return none
+   out.keys[i]=key
+  v=at-1
+  if i==0: out.big=at<m.code.len&&m.code[at].op==ir.LIT
+  shift=8*(if out.big: n-i-1 else: i)
+  if shift!=0&&(!literal(shift)||!binary(ir.SHL,v,v+1)): return none
+  if i!=0&&!binary(ir.BIT_OR,prior,at-1): return none
+  prior=at-1
+ if at!=m.code.len||b.term.value!=prior: return none
+ out
+
+_guard(a *Asm,cc,key uint) uses alloc:
+ branch=a.jcc_rel32(cc)
+ a.add_fix(FX_TRAP,branch,key)
+
+Read.emit(a *Asm,view uint) uses alloc:
+ src=if view==0: RDI else: RSI
+ offset=if view==0: RSI else: RDI
+ a.load(RCX,src,8,8)
+ if dynamic:
+  // Check the base before using the remaining length. Adding width
+  // to an unchecked offset could wrap into a valid index.
+  a.sub(RCX,offset)
+  _guard(a,CC_BE,keys[0])
+ for i in 0..width:
+  if i+1<width&&keys[i]==keys[i+1]: continue
+  if dynamic&&i==0: continue
+  a.cmp_i(RCX,(i+1) as int)
+  _guard(a,CC_B,keys[i])
+ a.load(RAX,src,0,8)
+ if dynamic: a.load_idx(RAX,RAX,offset,0,0,width)
+ else: a.load(RAX,RAX,0,width)
+ if big:
+  if width==8: a.bswap64(RAX)
+  else:
+   a.bswap32(RAX)
+   if width==2: a.shr_i(RAX,16)
+ a.ret_()
+
+pkg select(m const *ir.Mir,t const *Signatures,fid,view uint,text str,fixes const []Fix) ?Body uses alloc:
+ if m.blocks.len!=1||m.result!=U64||m.fallible||!(m.views.len in 2,4,8): return none
+ if m.calls.len!=0||verify.check_body(m,t,fid)!=none: return none
+ if t.entries[fid].params.count!=m.blocks[0].params+1: return none
+ r=Reader{=m}
+ read=r.read(view,fixes) else: return none
+ use a=Asm{}
+ read.emit(&a,view)
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
