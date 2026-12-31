@@ -1,0 +1,153 @@
+/// Retain the original byte equality routine or checked predicate call.
+/// The caller passes two immutable descriptors in RDI and RSI.
+import ast: NO
+import tys: Sema
+import mir/mir_flow
+import mir/mir_ir: BOUNDS
+import mir2/ir
+import mir2/types: BOOL,U8
+import mir2/signatures: Signatures,VIEW_SHARED
+import mir2/storage: Storage
+import mir2/verify
+import mir_bridge: Body
+import mirv2_x64_prefix_flow: Test,LENGTH,ORDER,HEAD,CALL,EQUAL
+import x64_asm.*
+
+_signature(t const *Signatures,id uint) bool:
+ if id>=t.entries.len: return false
+ f=t.entries[id]
+ if !f.present||f.result!=BOOL||f.params.count!=2||f.fallible: return false
+ for j in f.params.first..f.params.first+2:
+  if t.param_modes[j]!=VIEW_SHARED||t.param_types[j]!=U8: return false
+ true
+
+_lengths(a *Asm) uses alloc:
+ a.load(RAX,RDI,8,8)
+ a.load(RCX,RSI,8,8)
+
+_equal(a *Asm,g Test) uses alloc:
+ // Keep the source operand order when forwarding the two data pointers.
+ a.load(RDX,if g.left==0: RSI else: RDI,0,8)
+ a.load(RDI,if g.left==0: RDI else: RSI,0,8)
+ if g.suffix:
+  // Only the longer view moves. Its length is dead after subtraction.
+  delta=if g.root==0: RAX else: RCX
+  a.sub(delta,if g.root==0: RCX else: RAX)
+  a.add(if g.root==g.left: RDI else: RDX,delta)
+ // Whole equality needs distinct lengths. A range takes the opposite length.
+ x=if g.root==NO: g.left else: 1-g.root
+ y=if g.root==NO: 1-g.left else: x
+ a.mov_rr(RSI,if x==0: RAX else: RCX)
+ if y==0: a.mov_rr(RCX,RAX)
+ a.u8(0xe9)
+ off=a.rel32_slot()
+ a.add_fix(FX_RT,off,RT_STR_EQ)
+
+_compare(a *Asm,g Test,callee uint) uses alloc:
+ if g.kind==CALL:
+  // Keep the descriptors across the aligned call and reload both
+  // lengths without disturbing the condition on its boolean result.
+  a.push(RDI)
+  a.push(RSI)
+  a.push(RAX)
+  off=a.call_rel32()
+  a.add_fix(FX_FN,off,callee)
+  a.pop(RCX)
+  a.pop(RSI)
+  a.pop(RDI)
+  a.test_(RAX,RAX)
+  _lengths(a)
+  return
+ x=if g.root==0: RAX else: RCX
+ y=if g.root==0: RCX else: RAX
+ if g.kind==ORDER: a.cmp(x,y)
+ elif g.kind==LENGTH: a.cmp_i(x,g.bits as int)
+ else:
+  a.load(RDX,if g.root==0: RDI else: RSI,0,8)
+  if g.kind==HEAD: a.load(RDX,RDX,0,1)
+  else: a.load_idx(RDX,RDX,y,0,0,1)
+  a.cmp_i(RDX,g.bits as int)
+
+struct Jumps: sites,targets uint[64],n uint
+
+Jumps.add(a *Asm,cc,target uint) uses alloc:
+ if cc==NO: a.jmp_rel8(0)
+ else: a.jcc_rel8(cc,0)
+ sites[n]=a.pos()
+ targets[n]=target
+ n+=1
+
+_emit(tests const []Test,fid,callee uint,text str) ?Body uses alloc:
+ use a=Asm{}
+ _lengths(&a)
+ n=tests.len
+ labels uint[34]
+ jumps=Jumps{}
+ returns=0
+ for i,g in tests:
+  if g.kind==0: continue
+  labels[i]=a.pos()
+  if g.kind==EQUAL:
+   _equal(&a,g)
+   continue
+  _compare(&a,g,callee)
+  if g.yes>=n: returns|=1<<(g.yes-n)
+  if g.no>=n: returns|=1<<(g.no-n)
+  next=i+1
+  while next<n&&tests[next].kind==0: next++
+  if g.yes==next: jumps.add(&a,g.cc^1,g.no)
+  else:
+   jumps.add(&a,g.cc,g.yes)
+   if g.no!=next: jumps.add(&a,NO,g.no)
+ for value..2:
+  if returns&(1<<value)==0: continue
+  labels[n+value]=a.pos()
+  a.mov_ri64(RAX,value)
+  a.ret_()
+ if a.overflow||a.pos()>=text.len: return none
+ for i..jumps.n:
+  off=jumps.sites[i]
+  distance=labels[jumps.targets[i]]-off
+  if distance>127: return none
+  a.code[off-1]=distance as byte
+ if !mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
+
+_plan(sm *Sema,t const *Signatures,fid,callee uint,tests *Vec<Test>) bool uses alloc mem:
+ if !_signature(t,fid): return false
+ use layouts=Storage{}
+ use m=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,t,&m,&layouts): return false
+ if m.blocks.len>32||m.code.len>256||m.calls.len!=((callee!=NO) as uint): return false
+ if verify.check_body(&m,t,fid,&layouts)!=none: return false
+ for _..m.blocks.len: tests.push(Test{})
+ mirv2_x64_prefix_flow.plan(&m,callee,tests[..])
+
+pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ if fixes.len<1||fixes.len>2||!_signature(t,fid): return none
+ call=fixes[fixes.len-1]
+ callee=NO
+ if call.kind==FX_RT&&call.a==RT_STR_EQ:
+  // Validate the same direct call encoding and relocation boundary.
+  call.kind=FX_FN
+ elif call.kind==FX_FN&&call.a!=NO&&call.a!=fid: callee=call.a
+ else: return none
+ if fixes.len==2:
+  trap=fixes[0]
+  if callee!=NO||trap.kind!=FX_TRAP||(trap.a&255)!=mir_flow.trap_code(BOUNDS): return none
+  if mirv2_x64_sites.direct(text,start,[trap,call],FX_TRAP)!=1: return none
+  if text[trap.off-start-1]!=0x80+CC_A: return none
+ elif mirv2_x64_sites.direct(text,start,[call],FX_TRAP)!=1: return none
+ use tests=vec.new<Test>()
+ if !_plan(sm,t,fid,callee,&tests): return none
+ if fixes.len==2:
+  // Only the proven suffix range accounts for this bounds branch.
+  suffix=false
+  for g in tests:
+   if g.suffix: suffix=true
+  if !suffix: return none
+ if callee!=NO:
+  // Prove the forwarded predicate only reads its shared inputs.
+  use helper=vec.new<Test>()
+  if !_plan(sm,t,callee,NO,&helper): return none
+ _emit(tests[..],fid,callee,text)

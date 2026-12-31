@@ -1,0 +1,158 @@
+/// Identify a complete, replayed byte equality loop. Its only exits must
+/// forward the three comparison results to the same boolean return.
+import ast: NO
+import mir2/ir
+import mir2/types: BOOL,U64
+
+struct Cursor: m const *ir.Mir,id,end uint
+struct Input: root,view,lo,hi uint,suffix bool
+pkg struct Window: root,left uint,suffix bool
+
+Cursor.take(op byte) ?uint:
+ if id>=end||m.code[id].op!=op: return none
+ id+=1
+ id-1
+
+Cursor.lit(value uint) ?uint:
+ i=take(ir.LIT) else: return none
+ if m.code[i].ty!=U64||m.code[i].x!=value: return none
+ i
+
+Cursor.whole() ?uint:
+ i=take(ir.VIEW_ARG) else: return none
+ v=m.views[m.code[i].x]
+ if !v.formal||!v.read_only||v.root>1: return none
+ i
+
+Cursor.range(base,lo,hi uint) ?uint:
+ i=take(ir.VIEW_RANGE) else: return none
+ v=m.views[m.code[i].x]
+ if v.base!=base||v.lo!=lo||v.hi!=hi: return none
+ i
+
+Cursor.length(root uint) ?uint:
+ base=whole() else: return none
+ if m.views[m.code[base].x].root!=root: return none
+ i=take(ir.VIEW_LEN) else: return none
+ if m.code[i].x!=base: return none
+ i
+
+// Recognize only [0..other.len] and [base.len-other.len..base.len].
+// The caller must prove other.len<=base.len before either range.
+Cursor.input() ?Input:
+ base=whole() else: return none
+ root=m.views[m.code[base].x].root
+ if id<end&&m.code[id].op==ir.LIT:
+  lo=lit(0) else: return none
+  hi=length(1-root) else: return none
+  view=range(base,lo,hi) else: return none
+  return Input{=root =view =lo =hi}
+ if id<end&&m.code[id].op==ir.VIEW_ARG&&m.views[m.code[id].x].root==root:
+  n=length(root) else: return none
+  k=length(1-root) else: return none
+  lo=take(ir.SUB) else: return none
+  if m.code[lo].x!=n||m.code[lo].y!=k: return none
+  hi=take(ir.VIEW_LEN) else: return none
+  if m.code[hi].x!=base: return none
+  view=range(base,lo,hi) else: return none
+  return Input{=root =view =lo =hi suffix=true}
+ Input{=root view=base lo=NO}
+
+Cursor.save(value uint) ?uint:
+ place=take(ir.PLACE_ROOT) else: return none
+ i=take(ir.STORE) else: return none
+ if m.code[i].x!=place||m.code[i].y!=value: return none
+ m.places[m.code[place].x].root
+
+Cursor.reload(slot uint) ?uint:
+ place=take(ir.PLACE_ROOT) else: return none
+ i=take(ir.LOAD) else: return none
+ if m.code[i].x!=place||m.places[m.code[place].x].root!=slot: return none
+ i
+
+Cursor.item(src Input,j uint) ?uint:
+ lo=NO
+ hi=NO
+ if src.lo!=NO:
+  lo=reload(src.lo) else: return none
+  hi=reload(src.hi) else: return none
+ base=whole() else: return none
+ if m.views[m.code[base].x].root!=src.root: return none
+ if src.lo!=NO:
+  base=range(base,lo,hi) else: return none
+ place=take(ir.PLACE_INDEX) else: return none
+ p=m.places[m.code[place].x]
+ if p.base!=base||p.item!=j: return none
+ i=take(ir.LOAD) else: return none
+ if m.code[i].x!=place: return none
+ i
+
+_edge(m const *ir.Mir,e ir.Edge,target,x uint,y uint=NO) bool:
+ if e.target!=target||e.count!=1+((y!=NO) as uint): return false
+ m.args[e.first]==x&&(y==NO||m.args[e.first+1]==y)
+
+_test(m const *ir.Mir,b ir.Block,id,x,y uint) bool:
+ t=b.term
+ if t.kind!=ir.BRANCH||t.value!=id: return false
+ v=m.code[id]
+ v.op==ir.EQ&&v.x==x&&v.y==y
+
+// Accept transparent joins, including a short-circuit expression that
+// forwards the comparison as its final operand.
+_returns(m const *ir.Mir,join uint) bool:
+ i=join
+ while i<m.blocks.len:
+  b=m.blocks[i]
+  if b.params!=1||b.end!=b.first+1||m.code[b.first].ty!=BOOL: return false
+  t=b.term
+  if t.kind==ir.RET: return t.value==b.first
+  if t.kind!=ir.JUMP||t.yes.target<=i||!_edge(m,t.yes,t.yes.target,b.first): return false
+  i=t.yes.target
+ false
+
+// Return the truncated root, or NO for equality between whole inputs.
+pkg match_loop(m const *ir.Mir,entry uint) ?Window:
+ if entry+3>=m.blocks.len: return none
+ b=m.blocks[entry]
+ c=Cursor{=m id=b.first end=b.end}
+ x=c.input() else: return none
+ y=c.input() else: return none
+ if x.root==y.root||x.lo!=NO&&y.lo!=NO: return none
+ n=c.take(ir.VIEW_LEN) else: return none
+ k=c.take(ir.VIEW_LEN) else: return none
+ if m.code[n].x!=x.view||m.code[k].x!=y.view: return none
+ same=c.take(ir.EQ) else: return none
+ zero=c.lit(0) else: return none
+ if !_test(m,b,same,n,k)||!_edge(m,b.term.yes,entry+1,zero,n): return none
+ if !_edge(m,b.term.no,entry+3,same)||!_returns(m,entry+3): return none
+ window=Window{root=NO left=x.root}
+ if x.lo!=NO||y.lo!=NO:
+  part=if x.lo!=NO: x else: y
+  window.root=part.root
+  window.suffix=part.suffix
+  part.lo=c.save(part.lo) else: return none
+  part.hi=c.save(part.hi) else: return none
+  if part.lo==part.hi: return none
+  if x.lo!=NO: x=part
+  else: y=part
+ if c.id!=c.end: return none
+
+ // The header compares the induction variable to the original length.
+ h=m.blocks[entry+1]
+ i=h.first
+ if h.params!=2||h.end!=i+3||!_test(m,h,i+2,i,i+1): return none
+ if !_edge(m,h.term.yes,entry+3,i+2)||!_edge(m,h.term.no,entry+2,i,i+1): return none
+ step=m.blocks[entry+2]
+ if step.params!=2: return none
+ j=step.first
+ c.id=j+2
+ c.end=step.end
+ left=c.item(x,j) else: return none
+ right=c.item(y,j) else: return none
+ equal=c.take(ir.EQ) else: return none
+ one=c.lit(1) else: return none
+ next=c.take(ir.ADD) else: return none
+ if c.id!=c.end||m.code[next].x!=j||m.code[next].y!=one: return none
+ if !_test(m,step,equal,left,right)||!_edge(m,step.term.no,entry+3,equal): return none
+ if !_edge(m,step.term.yes,entry+1,next,j+1): return none
+ window

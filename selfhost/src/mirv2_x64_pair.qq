@@ -100,7 +100,8 @@ pkg select(sm *Sema,native *Signatures,fid,start uint,text str,fixes const []Fix
  single=fixes.len==1&&_single(sm,fid)
  if !single:
   if !native.entries[fid].present||!mirv2_native_ssa.word_type(native.entries[fid].result): return none
-  view=mirv2_x64_scan.argument(native,fid) else: return none
+  view=mirv2_x64_scan.argument(native,fid) else:
+   return mirv2_x64_prefix.select(sm,native,fid,start,text,fixes)
   if view!=NO&&fixes.len>2: return none
  callee=_callee(fixes) else: return none
  if callee>=sm.fns.len||fid==callee||sm.fns[callee].decl==0: return none

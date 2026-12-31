@@ -1,0 +1,191 @@
+/// Recover the original forward decisions on two shared byte views.
+/// A join retains just the length facts true on every incoming edge.
+import ast: NO
+import mir2/ir
+import mir2/types: BOOL,U64,U8
+import x64_asm: CC_E,CC_NE,CC_B,CC_BE,CC_A,CC_AE
+
+const LENGTH=1
+const ORDER=2
+const HEAD=3
+const INDEX=4
+const CALL=5
+const EQUAL=6
+
+pkg struct Test: kind,root,bits,cc,yes,no,left uint,suffix bool
+struct Facts: order,positive uint
+const LESS=1
+const SAME=2
+const MORE=4
+
+// Return labels follow the block labels, false first. A condition can
+// reach another branch or a return through a chain of boolean joins.
+_target(m const *ir.Mir,from uint,edge ir.Edge,value uint,truth bool) ?uint:
+ src=from
+ e=edge
+ id=value
+ result=truth
+ while e.target>src:
+  if e.count>1: return none
+  if e.count==1:
+   arg=m.args[e.first]
+   if arg!=id:
+    v=m.code[arg]
+    if v.op!=ir.LIT||v.ty!=BOOL: return none
+    result=v.x!=0
+  src=e.target
+  b=m.blocks[src]
+  t=b.term
+  id=NO
+  if e.count==1:
+   if b.end!=b.first+1||m.code[b.first].ty!=BOOL: return none
+   id=b.first
+  elif b.first!=b.end:
+   if b.first+1!=b.end||m.code[b.first].op!=ir.LIT: return src
+   if m.code[b.first].ty!=BOOL: return none
+   result=m.code[b.first].x!=0
+   id=b.first
+  if t.kind==ir.JUMP:
+   e=t.yes
+   continue
+  if id==NO||t.value!=id: return none
+  if t.kind==ir.RET: return m.blocks.len+(result as uint)
+  if t.kind!=ir.BRANCH: return none
+  e=if result: t.yes else: t.no
+ none
+
+_root(m const *ir.Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op!=ir.VIEW_ARG: return none
+ view=m.views[v.x]
+ if !view.formal||!view.read_only||view.root>1: return none
+ view.root
+
+_length(m const *ir.Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op!=ir.VIEW_LEN: return none
+ _root(m,v.x)
+
+// No other checked operation may disappear, even if its result is dead.
+_guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
+ if id+1!=b.end: return none
+ v=m.code[id]
+ if v.ty!=BOOL: return none
+ pos=NO
+ call=NO
+ for i in b.first..b.end:
+  op=m.code[i].op
+  if op==ir.CALL:
+   if call!=NO||pos!=NO: return none
+   call=i
+  elif op==ir.PLACE_INDEX:
+   if pos!=NO||call!=NO: return none
+   pos=i
+  elif i!=id&&!(op in ir.VIEW_ARG,ir.VIEW_LEN,ir.LIT,ir.INT_CAST,ir.LOAD): return none
+ if call!=NO:
+  c=m.calls[m.code[call].x]
+  if callee==NO||c.callee!=callee||c.args.count!=2||m.code[call].ty!=BOOL: return none
+  for i..2:
+   if _root(m,m.args[c.args.first+i])!=i: return none
+  if id==call: return Test{kind=CALL cc=CC_NE}
+  if !(v.op in ir.EQ,ir.NE)||v.x!=call||m.code[v.y].op!=ir.LIT||m.code[v.y].x!=0: return none
+  return Test{kind=CALL cc=if v.op==ir.EQ: CC_E else: CC_NE}
+ cc=mirv2_x64_emit.condition(v.op,false) else: return none
+ rhs=m.code[v.y]
+ if pos==NO:
+  root=_length(m,v.x) else: return none
+  if rhs.op==ir.LIT&&rhs.x<=0x7fffffff: return Test{kind=LENGTH =root bits=rhs.x =cc}
+  if _length(m,v.y)!=(1-root): return none
+  return Test{kind=ORDER =root =cc}
+
+ if rhs.op!=ir.LIT||rhs.x>255: return none
+ load=m.code[v.x]
+ if load.op==ir.INT_CAST:
+  if load.ty!=U64: return none
+  load=m.code[load.x]
+ if load.op!=ir.LOAD||load.ty!=U8||load.x!=pos: return none
+ p=m.places[m.code[pos].x]
+ root=_root(m,p.base) else: return none
+ index=m.code[p.item]
+ if index.op==ir.LIT&&index.x==0:
+  if f.positive&(1<<root)==0: return none
+  return Test{kind=HEAD =root bits=rhs.x =cc}
+ // Equal lengths permit the range, but the following byte needs strict order.
+ if _length(m,p.item)!=(1-root)||f.order!=(if root==0: MORE else: LESS): return none
+ Test{kind=INDEX =root bits=rhs.x =cc}
+
+_test(m const *ir.Mir,i uint,f Facts,callee uint) ?Test:
+ b=m.blocks[i]
+ t=b.term
+ if b.params!=0: return none
+ if t.kind==ir.BRANCH&&t.yes.count==2:
+  if callee!=NO: return none
+  w=mirv2_x64_prefix_equal.match_loop(m,i) else: return none
+  if w.root!=NO&&f.order&(if w.root==0: LESS else: MORE)!=0: return none
+  return Test{kind=EQUAL root=w.root left=w.left suffix=w.suffix}
+ if t.kind==ir.SWITCH:
+  if t.cases.count!=1: return none
+  for j in b.first..b.end:
+   if !(m.code[j].op in ir.LIT,ir.VIEW_LEN,ir.VIEW_ARG): return none
+  choice=m.switch_cases[t.cases.first]
+  if choice.bits>0x7fffffff: return none
+  root=_length(m,t.value) else: return none
+  yes=_target(m,i,choice.edge,NO,true) else: return none
+  no=_target(m,i,t.yes,NO,false) else: return none
+  return Test{kind=LENGTH =root bits=choice.bits cc=CC_E =yes =no}
+ if !(t.kind in ir.BRANCH,ir.RET,ir.JUMP): return none
+ id=t.value
+ if t.kind==ir.JUMP:
+  if t.yes.count!=1: return none
+  id=m.args[t.yes.first]
+ g=_guard(m,b,id,f,callee) else: return none
+ if t.kind==ir.RET:
+  g.yes=m.blocks.len+1
+  g.no=m.blocks.len
+ else:
+  g.yes=_target(m,i,t.yes,id,true) else: return none
+  g.no=_target(m,i,if t.kind==ir.JUMP: t.yes else: t.no,id,false) else: return none
+ g
+
+_orders(cc,root uint) uint:
+ less=if root==0: LESS else: MORE
+ match cc:
+  CC_E: SAME
+  CC_NE: LESS|MORE
+  CC_B: less
+  CC_BE: less|SAME
+  CC_A: less^(LESS|MORE)
+  _: less^(LESS|SAME|MORE)
+
+_merge(dest *Facts,f Facts):
+ if dest.order==0: dest.positive=f.positive
+ else: dest.positive&=f.positive
+ dest.order|=f.order
+
+pkg plan(m const *ir.Mir,callee uint,out []Test) bool:
+ n=m.blocks.len
+ if n==0||n>32||out.len!=n||m.result!=BOOL||m.fallible: return false
+ incoming Facts[34]
+ incoming[0].order=LESS|SAME|MORE
+ found=false
+ for i..n:
+  y=incoming[i]
+  if y.order==0: continue
+  g=_test(m,i,y,callee) else: return false
+  out[i]=g
+  if g.kind in CALL,EQUAL:
+   if found: return false
+   found=true
+   if g.kind==EQUAL: continue
+  z=y
+  if g.kind==ORDER:
+   mask=_orders(g.cc,g.root)
+   y.order&=mask
+   z.order&=~mask
+   if y.order==0||z.order==0: return false
+  if g.kind==LENGTH:
+   if g.cc==CC_E&&g.bits!=0: y.positive|=1<<g.root
+   if g.cc==CC_NE&&g.bits!=0: z.positive|=1<<g.root
+  _merge(&incoming[g.yes],y)
+  _merge(&incoming[g.no],z)
+ found

@@ -1,0 +1,91 @@
+import ast
+import x64_asm: Fix,FX_FN,FX_RT,FX_TRAP,RT_STR_EQ
+
+_probe(src str,helper,expected bool,checked bool=false) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="shared.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ id=ast.NO
+ callee=ast.NO
+ for i,f in sm.fns:
+  if f.name=="match_key": id=i
+  if f.name=="prefix": callee=i
+ assert(id!=ast.NO&&(!helper||callee!=ast.NO))
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use end=vec.filled<uint>(sm.fns.len,128)
+ use c=mirv2_x64.declare(&sm,pos[..],end[..],pos[..],pos[..])
+ start=31
+ fix=Fix{off=start+1 kind=if helper: FX_FN else: FX_RT a=if helper: callee else: RT_STR_EQ}
+ use buf=str.buf_with_cap(128)
+ use sites=vec.new<Fix>()
+ if checked:
+  buf.push("\x0f\x87\0\0\0\0")
+  sites.push(Fix{off=start+2 kind=FX_TRAP a=5})
+  fix.off+=6
+ sites.push(fix)
+ buf.push("\xe8\0\0\0\0")
+ while buf.len<128: buf.push("P")
+ text=buf.as_str()
+ use b=mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..]) else:
+  assert(!expected)
+  return
+ assert(expected&&b.code.len<text.len&&b.fixes.len==1)
+ f=b.fixes[0]
+ assert(f.a==fix.a&&f.kind==fix.kind&&b.code.as_str()[f.off-1]==(if helper: 0xe8 else: 0xe9))
+ assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text[..b.code.len],sites[..])==none)
+ fix.a=id
+ if !helper: fix.a=RT_STR_EQ+1
+ if checked:
+  sites[0].a=16
+  assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
+  sites[0].a=5
+  sites[0].off++
+  assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
+  sites[0].off-=1
+ sites[sites.len-1]=fix
+ assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
+
+test "MirV2 checks both bounds before forwarding shared byte equality":
+ _probe(r"match_key(x,key str) bool:
+ if key.len==1: return true
+ if x.len<key.len: return false
+ if x.len>key.len&&x[key.len]!=9: return false
+ x[..key.len]==key
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)
+ _probe(r"match_key(key,x str) bool: key.len<=x.len&&key==x[..key.len]
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)
+ _probe(r"match_key(x,key str) bool: x[..key.len]==key
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+
+test "MirV2 needs strict ordering on every edge reaching an indexed suffix":
+ _probe(r#"prefix(x,key str) bool: key.len<=x.len&&x[..key.len]==key
+match_key(x,key str) bool:
+ if key=="a": return true
+ if x.len<key.len: return false
+ if !prefix(x,key): return false
+ x.len==key.len||x[key.len]==9
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+"#,true,true)
+ _probe(r"prefix(x,key str) bool: x==key
+match_key(x,key str) bool:
+ if prefix(x,key): return true
+ x.len==key.len||x[key.len]==9
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",true,false)
+
+test "MirV2 needs the ordered length difference for a checked suffix":
+ _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[x.len-k.len..]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true,true)
+ _probe(r"match_key(k,x str) bool: x.len>k.len&&x[x.len-k.len..]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true,true)
+ _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[k.len-x.len..]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false,true)
+ _probe(r"match_key(x,k str) bool: k.len>=x.len&&x[x.len-k.len..]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false,true)
