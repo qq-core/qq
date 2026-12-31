@@ -43,6 +43,11 @@ def ownership(answers, run, src, exe):
     check(dup + "for s in v.as_const_slice(): v.push(s)\n", "E132")
     check(dup + example("E132", "v.extend_from_within(0, v.len)") + "\n")
 
+    counts = ("import std/map\nstruct Counter: n uint\nCounter.close(): n=0\n"
+              "main() uses alloc:\n use counts=map.new<uint,Counter>()\n item=")
+    check(counts + "counts.entry(7)\n item.n++\n", "E133")
+    check(counts + example("E133", "counts.get_or_put(7, Counter{3})") + "\n item.n++\n")
+
     add = "add(dst *uint,src const *uint): *dst+=*src\napply(x uint):\n "
     check(add + "add(&x,&x)\n", "E132")
     check(add + example("E132", "copy=x") + "\n " + example("E132", "add(&x, &copy)") + "\n")
@@ -71,7 +76,7 @@ def check(qq, qqc, wd):
     # Discovery must stay off even when the current directory looks like a project.
     (wd / "qq.toml").write_text('entry="absent.qq"\n')
     for exe in filter(None, (qq, qqc)):
-        for code in ("E119", "E123", "E130", "E132"):
+        for code in ("E119", "E123", "E130", "E132", "E133"):
             ans = answers[code]
             assert run("explain", "--json", code, exe=exe) == ans
             assert run("explain", code, exe=exe) == f"{code} {ans['msg']}. {ans['action']}\n"
