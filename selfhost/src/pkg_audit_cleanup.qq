@@ -48,6 +48,8 @@ _children(r *Recorder,hi,via uint,todo *Vec<_Visit>) uses alloc:
 
 pkg mark(w *Walk,fid,file,line uint,id uint=NO,via uint=0) uses alloc mem:
  if fid>=w.fn_live.len: return
+ // A replacement or discarded temporary can close through a saved pointer.
+ pkg_audit_optional.forget(w)
  r=w.sites else {w.mark_fn(fid,id);return}
  if r.overlap&&via==0: via=pkg_audit_origins.expr(r,id)
  if !drop_plan.is_helper(r.fc.sm,fid) {_close(w,fid,file,line,id,via);return}
@@ -199,13 +201,13 @@ pkg stmt(w *Walk,sid,place uint=0) uses alloc mem:
   s,n=drop_plan.stmt_acts(after.fc.sm,sid)
   _flags(after,s,n)
 
-pkg temporary(w *Walk,id,d uint,failure uint) uses alloc mem io:
+pkg temporary(w *Walk,id,d uint,failure uint,present bool) uses alloc mem io:
  r=w.sites else return
  if r.drops.len!=0:
   s,n=drop_plan.expr_acts(r.fc.sm,id)
   _flags(r,s,n)
  e=w.sm.ctx.exprs[id]
- if e.kind==EK_TRY&&drop_live.try_can_exit(r.fc.sm,id,e.a):
+ if e.kind==EK_TRY&&!present&&drop_live.try_can_exit(r.fc.sm,id,e.a):
   failed=w.sm.einfo[e.a].fallible
   if !failed||failure!=0: propagate(w,d,failure,failed)
  current=w.sites else return

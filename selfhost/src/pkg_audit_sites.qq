@@ -14,6 +14,7 @@ pkg struct Recorder:
  routes const *pkg_audit_rows.Routes
  visited,results,captures *map.U64Map
  tags,locals,frames,options,startup *Vec<uint>
+ bindings *Vec<pkg_audit_optional.Binding>
  drops *Vec<pkg_audit_cleanup.LocalDrop>
  defers *Vec<pkg_audit_cleanup.Deferred>
  projections *Vec<pkg_audit_lvalue.Step>
@@ -251,6 +252,7 @@ pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,routes const *pkg_audit_rows
  use results=map.u64_new()
  use captures=map.u64_new()
  use options=vec.new<uint>()
+ use bindings=Vec<pkg_audit_optional.Binding>{}
  use drops=vec.new<pkg_audit_cleanup.LocalDrop>()
  use defers=vec.new<pkg_audit_cleanup.Deferred>()
  use projections=vec.new<pkg_audit_lvalue.Step>()
@@ -258,6 +260,6 @@ pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,routes const *pkg_audit_rows
  use failure_edges=vec.new<pkg_audit_failures.Edge>()
  r=Recorder{fc=&fc =out first=&routes.first labels=&labels =routes visited=&visited tags=&tags
   locals=&locals startup=&startup frames=&frames results=&results options=&options captures=&captures
-  drops=&drops defers=&defers projections=&projections calls=&calls
+  bindings=&bindings drops=&drops defers=&defers projections=&projections calls=&calls
   failure_edges=&failure_edges overlap=routes.overlap}
  use ax=safety_axioms.collect(&sp,sm,files,sites=&r)

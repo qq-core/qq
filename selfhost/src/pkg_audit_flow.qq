@@ -3,14 +3,15 @@
 import ast.*
 import tys.*
 
-// Only paths that reach the next expression can supply its boolean operand.
-pkg struct Paths: exits,only_failure bool,truth ?bool,route,failure uint
+// Only paths that reach the next expression can supply its value.
+pkg struct Paths: exits,only_failure bool,truth ?bool,route,failure uint,presence pkg_audit_optional.Presence
 
 pkg merge(w *Walk,a,b Paths) Paths uses alloc:
  if a.exits: return b
  if b.exits: return a
  out=a
  if a.truth!=b.truth: out.truth=none
+ out.presence=a.presence.common(b.presence)
  if a.route!=b.route: if r=w.sites: out.route=pkg_audit_origins.either(r,a.route,b.route)
  out
 
@@ -61,6 +62,18 @@ _condition(w *Walk,lid,id uint) uses alloc mem:
 Walk._payload(lid,id uint) uses alloc:
  if r=sites: pkg_audit_origins.payload(r,lid,id)
 
+// A binding tests the outer tag even when the payload is false or none.
+Walk.optional_condition(id,d uint,other *pkg_audit_origins.Join) pkg_audit_guard.Arms uses alloc mem io:
+ if sites!=none&&id<sm.einfo.len:
+  ty=sm.einfo[id].ty
+  if (ty<sm.tys.len&&sm.is_opt(ty))||(id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_NONE):
+   paths=walk_expr(id,d)
+   if paths.exits: return pkg_audit_guard.Arms{}
+   if paths.presence.layers!=0: return pkg_audit_guard.Arms{taken=true}
+   if r=sites: other.include(r)
+   return pkg_audit_guard.Arms{taken=!paths.presence.absent other=true}
+ pkg_audit_guard.condition(self,id,d,true,other)
+
 // An unknown guard keeps both successors. A known true arm ends the chain.
 _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
  ctx const *Ctx=w.sm.ctx
@@ -78,7 +91,7 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
    s=el.b_s
    n=el.b_n
   use other=pkg_audit_origins.Join{}
-  arms=pkg_audit_guard.condition(w,cond,d+1,true,&other)
+  arms=w.optional_condition(cond,d+1,&other)
   exits=true
   if arms.taken:
    if w.sites!=none:
@@ -128,7 +141,7 @@ _next_condition(w *Walk,sid,d uint,first bool,exits *pkg_audit_origins.Join) boo
  st=w.sm.ctx.stmts[sid]
  if !st.flag: w.invariants(st.e,st.f,d)
  // The body sees only true paths. A skipped operand can preserve a different receiver on exit.
- if !pkg_audit_guard.condition(w,st.a,d+1,true,exits).taken: return false
+ if !w.optional_condition(st.a,d+1,exits).taken: return false
  if st.flag:
   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
   if lid!=NO:
@@ -186,7 +199,9 @@ _walk_ss(w *Walk,s,n,d uint,top bool=false,binding uint=NO) Paths uses alloc mem
  start=pkg_audit_cleanup.scope(r)
  if top: pkg_audit_cleanup.params(w)
  if binding!=NO: pkg_audit_cleanup.local(w,binding,later=true)
+ pkg_audit_optional.forget(w)
  paths=_block(w,s,n,d)
+ pkg_audit_optional.forget(w)
  if !paths.exits: paths.exits=pkg_audit_cleanup.exit(w,d,start)
  if current=w.sites:
   current.drops.truncate(start.locals)
@@ -204,11 +219,15 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
   if sid>=ctx.stmts.len: continue
   st=&ctx.stmts[sid];k=st.kind
   paths=Paths{}
+  if k in SK_UNPACK,SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER,SK_INCDEC: pkg_audit_optional.forget(w)
   if k==SK_EXPR: paths=_walk_e(w,st.a,d+1)
   elif k in SK_INCDEC,SK_WITH,SK_USE:
    paths.exits=_walk_e(w,st.a,d+1).exits
    if !paths.exits&&k==SK_USE&&sid<w.sm.sinfo.len: pkg_audit_managed.schedule(w,sid)
-  elif k==SK_DECL: paths.exits=_walk_e(w,st.b,d+1).exits
+  elif k==SK_DECL:
+   init=_walk_e(w,st.b,d+1)
+   paths.exits=init.exits
+   if !paths.exits: pkg_audit_optional.bind(w,sid,init.presence)
   elif k==SK_UNPACK: paths.exits=_walk_e(w,st.c,d+1).exits
   elif k==SK_ASSIGN: paths.exits=pkg_audit_optional.assignment(w,sid,d+1)
   elif k in SK_RETURN,SK_FAIL:
@@ -278,7 +297,7 @@ _result(r *pkg_audit_sites.Recorder,g uint) uses alloc:
  value=if r.returned==0: g else: pkg_audit_origins.either(r,r.returned,g)
  r.returned=value
 
-_record(w *Walk,id,d uint,callee bool,via,failure uint) uses alloc mem io:
+_record(w *Walk,id,d uint,callee bool,via,failure uint,present bool) uses alloc mem io:
  sm=w.sm
  if id>=sm.einfo.len: return
  ei=sm.einfo[id]
@@ -288,7 +307,7 @@ _record(w *Walk,id,d uint,callee bool,via,failure uint) uses alloc mem io:
    value=pkg_audit_calls.literal(r,ei.r1,r.group,captured,if ei.rk==RK_CLOSURE: 1 else: 0)
    r.results.set(id,value)
   if sm.ctx.exprs[id].kind!=EK_TRUST: r.expr(id,via)
-  pkg_audit_cleanup.temporary(w,id,d,failure)
+  pkg_audit_cleanup.temporary(w,id,d,failure,present)
  if !callee: _target(w,id)
  if ei.rk in RK_FNVAL,RK_CLOSURE: w.mark_fn(ei.r1,id)
  elif ei.rk==RK_GLOBAL: w.mark_glob(ei.r1,id)
@@ -300,6 +319,7 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
  sm=w.sm
  if id>=sm.ctx.exprs.len: return Paths{}
  if d>=audit.WALK_DEPTH:
+  pkg_audit_optional.forget(w)
   _pending(w,id,NO)
   if r=w.sites: if id<sm.einfo.len&&sm.einfo[id].fallible:
    unknown=pkg_audit_failures.unknown(r)
@@ -309,19 +329,32 @@ _walk_e(w *Walk,id,d uint,callee bool=false) Paths uses alloc mem io:
   ei=sm.einfo[id]
   // Layout queries resolve to constants and do not evaluate their operands.
   if ei.rk==RK_CONST:
-   if ei.ty==T_BOOL: return Paths{truth=ei.r1!=0}
-   return Paths{}
+   value=Paths{}
+   value.presence.ty=ei.ty
+   if ei.ty==T_BOOL: value.truth=ei.r1!=0
+   return value
  ex=&sm.ctx.exprs[id]
  if ex.kind==EK_TRUST:
   if r=w.sites: r.expr(id)
  paths=_operands(w,id,d)
+ if ex.kind in EK_CALL,EK_ADDROF,EK_LAMBDA: pkg_audit_optional.forget(w)
  if paths.exits: return paths
  if id>=w.sm.einfo.len||w.sm.einfo[id].ty!=T_BOOL: paths.truth=none
+ present=false
+ if w.sites!=none&&id<w.sm.einfo.len:
+  info=w.sm.einfo[id]
+  if info.rk==RK_LOCAL&&info.ty<w.sm.tys.len&&w.sm.is_opt(info.ty): paths.presence=pkg_audit_optional.local(w,info.r1)
+  if ex.kind==EK_TRY&&info.rk==RK_OPT_TRY:
+   present=paths.presence.layers!=0
+   if !present&&paths.presence.absent: paths.only_failure=true
+   paths.presence=paths.presence.payload(w.sm)
+  paths.presence=paths.presence.convert(w.sm,info.ty)
+  if ex.kind==EK_NONE: paths.presence.absent=true
  if ex.kind in EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH:
   if r=w.sites: if r.overlap: r.results.set(id,paths.route)
  via=if ex.kind==EK_CALL: paths.route else: 0
- _record(w,id,d,callee,via,paths.failure)
- if ex.kind==EK_TRY: return Paths{exits=paths.only_failure truth=paths.truth}
+ _record(w,id,d,callee,via,paths.failure,present)
+ if ex.kind==EK_TRY: return Paths{exits=paths.only_failure truth=paths.truth presence=paths.presence}
  if ex.kind==EK_CALL:
   ce=w.sm.einfo[ex.a]
   handled=false
@@ -351,7 +384,8 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
  if k in EK_UNARY,EK_CAST:
   inner=_walk_e(w,ex.b,d+1)
   if inner.exits: return inner
-  if k==EK_UNARY&&ex.a==UO_NOT: if b=inner.truth: return Paths{truth=!b}
+  if k==EK_CAST: return Paths{presence=inner.presence}
+  if ex.a==UO_NOT: if b=inner.truth: return Paths{truth=!b}
  elif k==EK_BINARY:
   left=_walk_e(w,ex.b,d+1)
   if left.exits: return left
@@ -367,8 +401,9 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
   if ex.a>=BO_EQ&&ex.a<=BO_GE:
    if w.sites!=none: return Paths{truth=pkg_audit_guard.comparison(w,ex.b,ex.a,ex.c,left.truth,rhs.truth)}
  elif k in EK_INDEX,EK_COALESCE:
-  if _walk_e(w,ex.a,d+1).exits: return Paths{exits=true}
-  if k==EK_COALESCE&&w.sites!=none: return pkg_audit_optional.fallback(w,ex.a,ex.b,d+1)
+  left=_walk_e(w,ex.a,d+1)
+  if left.exits: return Paths{exits=true}
+  if k==EK_COALESCE&&w.sites!=none: return pkg_audit_optional.fallback(w,ex.a,ex.b,d+1,left.presence)
   if _walk_e(w,ex.b,d+1).exits&&k==EK_INDEX: return Paths{exits=true}
  elif k==EK_TRY: return _walk_e(w,ex.a,d+1)
  elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_GENERIC_REF:

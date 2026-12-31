@@ -139,8 +139,17 @@ def check_receiver(p, body, routes):
     check_rows(p, expected, body)
 
 
-def short_circuit(p):
+def receiver_cases(p, header, cases, suffix=""):
     program = packages(p, False)
+    for i, (body, routes) in enumerate(cases):
+        program.write_text(header + body + suffix + "\n")
+        if i == 0:
+            p.run("sync")
+        p.run("check")
+        check_receiver(p, body, routes)
+
+
+def short_circuit(p):
     header = _RECEIVER_IMPORTS + """type Input=empty|stop
 fall(p *uint) uint!Input:
  if *p==0: fail empty
@@ -152,7 +161,7 @@ read(p *uint) uint uses mem:
  """
     # A returning operand can change the receiver, but only a path that
     # reaches the final call may contribute an origin there.
-    for i, (body, routes) in enumerate([
+    receiver_cases(p, header, [
         ("_=*p in (9,(if true { r=b.make(); 2 } else: 0))", "ab"),
         ("_=*p in (9,(trust { r=b.make(); return 0; 2 }))", "a"),
         ("_=8>*p>(if true { r=b.make(); 2 } else: 0)", "ab"),
@@ -167,16 +176,10 @@ read(p *uint) uint uses mem:
         ("_=fall(p) catch {empty: {r=b.make(); return 0; 2}; stop: 3}", "a"),
         ("_=9 in (9,(if true { r=b.make(); 2 } else: 0))", "a"),
         ("_=true&&(if true { r=b.make(); true } else: false)", "b"),
-    ]):
-        program.write_text(header + body + "\n r.read(p)\n")
-        if i == 0:
-            p.run("sync")
-        p.run("check")
-        check_receiver(p, body, routes)
+    ], suffix="\n r.read(p)")
 
 
 def guarded_routes(p):
-    program = packages(p, False)
     header = _RECEIVER_IMPORTS + """enum State: Go(uint), Done
 read(p *uint) uint uses mem:
  _=a.safe(p)+b.safe(p)+c.safe(p)
@@ -184,7 +187,7 @@ read(p *uint) uint uses mem:
  """
     land = "(*p!=9)&&(if true { r=b.make(); true } else: false)"
     lor = "(*p!=9)||(if true { r=b.make(); false } else: true)"
-    for i, (body, routes) in enumerate([
+    receiver_cases(p, header, [
         # Release can skip a check. Debug also checks the last boundary and the binding on continue.
         ("for i..0 inv (if true { r=b.make(); true } else: true): return 0\n r.read(p)", "ab"),
         ("for i..*p inv (if true { r=b.make(); true } else: true): return 0\n r.read(p)", "ab"),
@@ -205,40 +208,17 @@ read(p *uint) uint uses mem:
         (f"{land} else return r.read(p)\n 0", "a"),
         ("if *p in (9,(if true { r=b.make(); 2 } else: 0)): return 0\n r.read(p)", "b"),
         ("if 8>*p>(if true { r=b.make(); 2 } else: 0): return r.read(p)\n 0", "b"),
-    ]):
-        program.write_text(header + body + "\n")
-        if i == 0:
-            p.run("sync")
-        p.run("check")
-        check_receiver(p, body, routes)
+    ])
 
 
 def optional_values(p):
-    program = packages(p, False)
-    header = _RECEIVER_IMPORTS + """read(p *uint) uint uses mem:
+    header = _RECEIVER_IMPORTS + """struct Clear: target *?uint
+Clear.close(): *target=none
+read(p *uint) ?uint uses mem:
  _=a.safe(p)+b.safe(p)+c.safe(p)
  """
-    for i, (body, routes) in enumerate([
-        ("((b.make() as ?b.R) ?? a.make()).read(p)", "b"),
-        ("((b.maybe(p) as ?b.R) ?? a.make()).read(p)", "ab"),
-        ("((trust { v=b.maybe(p); v }) ?? b.make()).read(p)", "b"),
-        ("((if *p!=0: b.maybe(p) else: none) ?? a.make()).read(p)", "ab"),
-        ("(none ?? b.make()).read(p)", "b"),
-        ("_=none ?? (trust { return 0; 1 })\n b.make().read(p)", ""),
-        ("(b.maybe(p) ?? (trust { return 0; a.make() })).read(p)", "b"),
-        # A fallback can reassign the local that supplied the left operand.
-        ("r=b.maybe(p)\n (r ?? (trust { r=c.maybe(p); a.make() })).read(p)", "ab"),
-        ("r=b.maybe(p)\n r??=a.make()\n if s=r: return s.read(p)\n 0", "ab"),
-        ("r ?b.R=none\n r??=a.make()\n if s=r: return s.read(p)\n 0", "a"),
-        ("r=b.maybe(p)\n r??=trust { return 0; a.make() }\n if s=r: return s.read(p)\n 0", "b"),
-        ("r=b.make()\n x=present(p)\n x??=if true {r=a.make(); 3} else: 2\n r.read(p)", "ab"),
-        ("r=b.make()\n x=present(p)\n x??=trust {r=a.make(); return 0; 3}\n r.read(p)", "b"),
-    ]):
-        program.write_text(header + body + "\n")
-        if i == 0:
-            p.run("sync")
-        p.run("check")
-        check_receiver(p, body, routes)
+    from pkg_audit_optionals import OPTIONAL_ROUTES
+    receiver_cases(p, header, OPTIONAL_ROUTES)
 
 
 def diamond(p):

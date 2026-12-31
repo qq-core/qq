@@ -7,17 +7,35 @@ _value(w *Walk,id,d uint) Paths uses alloc mem io:
  if r=w.sites: if r.overlap&&!paths.exits: paths.route=pkg_audit_origins.expr(r,id)
  paths
 
+// Each wrap adds a present layer. The next layer is absent for a known
+// none and unknown for a parameter or a call result.
+pkg struct Presence: ty,layers uint,absent bool
+
+pkg Presence.convert(sm const *tys.Sema,to uint) Presence:
+ if ty==to: return *self
+ if ty==tys.T_ERR: return Presence{ty=to}
+ inner=to
+ added=0
+ while inner<sm.tys.len&&sm.is_opt(inner):
+  inner=sm.tys[inner].a
+  added+=1
+  if inner==ty: return Presence{to layers+added absent}
+ Presence{ty=to}
+
+pkg Presence.common(other Presence) Presence:
+ if ty!=other.ty: return Presence{}
+ if layers!=other.layers: return Presence{=ty layers=if layers<other.layers: layers else: other.layers}
+ Presence{ty layers absent&&other.absent}
+
 // The left operand has already executed. Save its origin before the fallback
-// can modify the same local.
-pkg fallback(w *Walk,a,b,d uint) Paths uses alloc mem io:
- ex=&w.sm.ctx.exprs[a]
- if ex.kind==EK_NONE: return _value(w,b,d)
+// can modify the same local. Coalescing removes just the outer layer.
+pkg fallback(w *Walk,a,b,d uint,value Presence) Paths uses alloc mem io:
+ if value.layers==0&&value.absent: return _value(w,b,d)
  r=w.sites else return _value(w,b,d)
  left=if r.overlap: pkg_audit_origins.expr(r,a) else: 0
- // Wrapping the payload always produces a present optional. An identity cast can preserve none.
- if ex.kind==EK_CAST:
-  ty=w.sm.einfo[a].ty
-  if ty<w.sm.tys.len&&w.sm.tys[ty].kind==tys.K_OPT&&w.sm.tys[ty].a==w.sm.einfo[ex.b].ty: return Paths{route=left}
+ if value.layers>0:
+  inner=value.payload(w.sm)
+  return Paths{route=left presence=inner}
  use join=pkg_audit_origins.Join{}
  join.include(r)
  right=_value(w,b,d)
@@ -26,22 +44,70 @@ pkg fallback(w *Walk,a,b,d uint) Paths uses alloc mem io:
  if right.exits: return Paths{route=left}
  Paths{route=pkg_audit_origins.either(after,left,right.route)}
 
+// An optional try unwraps one layer. An absent value exits the function
+// after evaluating its operand and running its cleanup.
+pkg Presence.payload(sm const *tys.Sema) Presence:
+ if layers==0: return Presence{}
+ Presence{sm.tys[ty].a layers-1 absent}
+
+// Remember direct writes until a call, an indirect write or a nested
+// block can change a binding through an alias.
+pkg struct Binding: lid uint,value Presence
+
+pkg forget(w *Walk):
+ if r=w.sites: r.bindings.clear()
+
+pkg local(w *Walk,lid uint) Presence:
+ if r=w.sites:
+  for i..r.bindings.len: if r.bindings[i].lid==lid: return r.bindings[i].value
+ Presence{}
+
+pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
+ r=w.sites else return
+ values=r.bindings
+ if sid>=w.sm.sinfo.len: return
+ si=w.sm.sinfo[sid]
+ st=w.sm.ctx.stmts[sid]
+ lid=si.var_id
+ ty=si.var_ty
+ if st.kind==SK_ASSIGN&&!si.is_new:
+  if st.a>=w.sm.einfo.len {values.clear();return}
+  info=w.sm.einfo[st.a]
+  if info.rk!=tys.RK_LOCAL {values.clear();return}
+  lid=info.r1
+  ty=info.ty
+ if lid==NO||ty>=w.sm.tys.len||!w.sm.is_opt(ty): return
+ // If the fallback runs, its value is the new payload. A skipped write
+ // guarantees only the outer layer.
+ tag=Presence{=ty layers=1}
+ if st.kind!=SK_ASSIGN||st.b!=AO_QQ: tag=value.convert(w.sm,ty)
+ elif !maybe_skipped:
+  inner=value.convert(w.sm,w.sm.tys[ty].a)
+  tag=Presence{ty inner.layers+1 inner.absent}
+ for i..values.len:
+  if values[i].lid==lid {values[i].value=tag;return}
+ if tag.absent||tag.layers!=0: values.push(Binding{lid tag})
+
 // Evaluate the address first. A completing fallback is the only path
 // that writes the target or updates its cleanup flags.
 pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
  st=w.sm.ctx.stmts[sid]
- if w.walk_expr(st.a,d).exits: return true
- optional=st.b==AO_QQ
+ target=w.walk_expr(st.a,d)
+ if target.exits: return true
+ if st.b==AO_QQ&&target.presence.layers!=0: return false
+ skip=st.b==AO_QQ&&!target.presence.absent
  place=0
  use join=pkg_audit_origins.Join{}
  if r=w.sites:
   if r.overlap:
    ei=w.sm.einfo[st.a]
    if ei.rk!=tys.RK_LOCAL: place=pkg_audit_lvalue.address(r,st.a)
-  if optional: join.include(r)
+  if skip: join.include(r)
  rhs=w.walk_expr(st.c,d)
  if !rhs.exits:
   pkg_audit_cleanup.stmt(w,sid,place)
   if r=w.sites: r.stmt(sid,place)
- if optional: if r=w.sites: join.resume(r,rhs.exits)
- !optional&&rhs.exits
+ if skip: if r=w.sites: join.resume(r,rhs.exits)
+ if !skip&&rhs.exits: return true
+ bind(w,sid,rhs.presence,skip)
+ false
