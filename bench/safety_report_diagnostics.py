@@ -280,6 +280,44 @@ bad(s Sink) uses state:
         raise AssertionError(err)
     if not (err["mutation"] == {"file": "main.qq", "line": 5, "col": 2}):
         raise AssertionError(err)
+    # Reading a scalar before the mutation saves the value. A string still borrows.
+    source = """struct Row: tag uint, label str
+struct Job: row Row, count uint
+peek(j const *Job) const *Row: &j.row
+touch(k *uint, x uint): *k=x
+run(job Job) uint:
+ ctx=peek(&job)
+ touch(&job.count,ctx.tag)
+ touch(&job.count,ctx.tag)
+ ctx.label.len
+"""
+    main.write_text(source)
+    hint = "save 'ctx.tag' before the change"
+    for exe in filter(None, (qq, seed)):
+        tag, label = run("check", "--json", exe=exe, code=1)["errors"]
+        if not (tag["code"] == label["code"] == "E130" and hint in tag["msg"] and "old value" not in label["msg"]):
+            raise AssertionError((tag, label))
+        _, text = run("check", exe=exe, code=1)
+        if text.count(hint.encode()) != 1:
+            raise AssertionError(text)
+    repaired = source.replace("ctx.tag", "tag").replace("ctx.label.len", "size")
+    main.write_text(repaired.replace("ctx=peek(&job)", "ctx=peek(&job)\n tag=ctx.tag\n size=ctx.label.len"))
+    for exe in filter(None, (qq, seed)):
+        run("check", "--json", exe=exe)
+    # A container holding a stale view needs a new view, even for a length read.
+    main.write_text("""import std/str
+import std/vec
+run() uint uses alloc:
+ line=str.buf_new()
+ toks=vec.new<str>()
+ toks.push(line.as_str())
+ line.clear()
+ toks.len
+""")
+    for exe in filter(None, (qq, seed)):
+        stale, = run("check", "--json", exe=exe, code=1)["errors"]
+        if stale["code"] != "E130" or "save 'toks.len'" in stale["msg"]:
+            raise AssertionError(stale)
     d = report("f(flag bool):\n x=1\n y=2\n p=if flag: &x else: &y\n if flag:\n  x=3\n else:\n  y=4\n x=5\n _=*p\n", 1)
     if not (d["errors"][0]["msg"] == "use of 'p' invalidated by mutation of 'x'"):
         raise AssertionError(d)

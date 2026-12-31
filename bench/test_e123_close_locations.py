@@ -31,6 +31,13 @@ probe(p *Pair) uint:
  p.a.close()
  p.a.get()
 """, ((7, 2, "E123", "use of closed field 'p.a'", None),)),
+    ("closed-index-base", """import std/vec
+probe(flag bool) uint uses alloc:
+ items=vec.new<uint>()
+ items.push(1)
+ if flag: items.close()
+ items[0]
+""", ((6, 2, "E123", "use of closed/freed variable 'items'", None),)),
     ("closed-index-receiver", HANDLE + """Handle.get() uint: n
 struct Group: a [2]Handle
 probe(p *Group) uint:

@@ -142,10 +142,10 @@ impl Checker<'_> {
                 if !projected && dest != Dest::Place { self.plan_deref(arena, id, sc, sum); }
                 let temporary = self.plan_projection(arena, sc, sum, id, *base, dest);
                 let carries_ref = name == "ptr" || self.is_escape_expr_ty(id);
-                let arr_ret = ret_pos && self.returns_array(id, sc);
-                let arr_ref = self.is_ty(id, |t| matches!(t, Ty::Array { .. })) && !arr_ret;
+                let arr_ref = self.is_ty(id, |t| matches!(t, Ty::Array { .. })) && !(ret_pos && self.returns_array(id, sc));
                 let base_storage = storage_proj || name == "ptr" || arr_ref
                     || matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }));
+                let before = self.diags.items.len();
                 let be = if !carries_ref && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
                     && let Some(indices) = self.scalar_indices(arena, *base)
                     && let Some((v, _)) = self.extract_var_path(arena, *base, sc)
@@ -160,6 +160,11 @@ impl Checker<'_> {
                     alias
                 } else { self.safety_expr_proj(arena, *base, sum, sc, st, self.receiver_dest(*base, sum), if base_storage { 2 } else { 1 }) };
                 if let Some(root) = temporary { self.invalidate_temp(arena, root, sum, sc, st); }
+                if self.diags.items.get(before).is_some_and(|d| d.code == "E130" && d.mutation.is_some()) && self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. }))
+                    && !projected && dest != Dest::Place && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+                    && let (Expr::Ident(v), _) = arena.get_expr(*base) && self.is_ty(id, |t| matches!(t, Ty::Bool | Ty::Int { .. } | Ty::Float { .. })) {
+                    self.diags.items[before].msg.push_str(&format!(" (if you need the old value, save '{v}.{name}' before the change)"));
+                }
                 if !projected { self.check_closed_field(arena, id, sc, st); }
                 let is_skip_scalar = matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) && !carries_ref && { let bt = self.expr_ty[base.0 as usize]; bt != NO_TY && self.vec_buf_elem(bt).is_some() };
                 if !st.intra.is_empty() && dest != Dest::Place && !is_skip_scalar && !(projected && { let it = self.expr_ty[id.0 as usize]; it != NO_TY && self.vec_buf_elem(it).is_some() }) { self.intra_check_read(arena, id, sc, st); }
@@ -195,9 +200,7 @@ impl Checker<'_> {
                 let be = self.safety_expr_proj(arena, *base, sum, sc, st, self.receiver_dest(*base, sum), base_proj);
                 self.check_index_arg(arena, *base, *idx, sum, sc, st);
                 if let Some(root) = temporary { self.invalidate_temp(arena, root, sum, sc, st); }
-                if let Some((v, p)) = self.extract_var_path(arena, id, sc) && !p.is_empty() && st.is_path_closed(v, &p) {
-                    self.emit_e123(sc, id, span, format!("use of closed element '{}{p}'", sc.name_of(v)));
-                }
+                self.check_closed_field(arena, id, sc, st);
                 if consume && sum.is_move_expr(&self.types, &self.expr_ty, id) && !self.ret_owner_view(id, ret_pos, sc) { self.consume_place(arena, id, sum, sc, st); }
                 be && (arr_ref || storage_proj || self.is_escape_expr_ty(id) && (!consume || self.array_contents_escape(*base, sc, st)))
                     || (arr_ref && self.with_copy_root(arena, id, sc))

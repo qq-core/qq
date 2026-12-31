@@ -1,6 +1,16 @@
 import ast.*;import safety_state.*;import tys.*
 pub import safety_rebind: immediate,pointer,setter,PointerSlot,forget_slot,bind_slot,Rebind,rebind,apply_rebind
 
+pkg stale_read(sc *SCtx,inv Invalidation,name str,field uint) str uses alloc mem:
+ msg=safety_names.stale_use_msg(sc,inv.reported,name)
+ if field==NO||inv.mutation.line==0: return msg
+ base=sc.sm.einfo[sc.sm.ctx.exprs[field].a].ty
+ if base>=sc.sm.tys.len||!sc.sm.is_ptr(base): return msg
+ ty=sc.sm.einfo[field].ty
+ if ty>=sc.sm.tys.len||!(sc.sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT): return msg
+ text=f"{msg} (if you need the old value, save '{name}.{sc.sm.ctx.exprs[field].s}' before the change)"
+ sc.sm.ctx.sp.take(&text)
+
 named_array(sm *Sema,id uint) bool:
  e=&sm.einfo[id]
  e.rk==RK_LOCAL&&e.ty!=NO&&sm.tys[e.ty].kind==K_ARRAY
