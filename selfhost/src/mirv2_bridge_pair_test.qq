@@ -1,0 +1,88 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir.*
+import mir2/types
+import mir2/storage: Storage
+import mir2/verify
+import mir2/mir2_tuple
+
+test "MirV2 projects the selected pair field and retains a discarded division":
+ for op in [MUL,UMULH,DIV]:
+  expr=if op==MUL: "umulh(a,b),a*b" elif op==UMULH: "a*b,umulh(a,b)" else: "a/b,a*b"
+  use input=str.buf_new()
+  input.push(f"pair(a,b uint) (uint,uint): ({expr})")
+  input.push(r#"
+probe(h uint,data str) uint:
+ for i in 0..data.len:
+  h=h^(data[i] as uint)
+  _,k=pair(h,37)
+  h=k
+ h
+main() int: probe(11,"abc") as int
+"#)
+  _check(input.as_str(),op)
+
+test "MirV2 stages named arguments before mixed rebindings and widens the signed field":
+ src=r"pair(a,b int) (i8,int): (a as i8,b)
+probe(k bool) int:
+ x int=42
+ n byte=250
+ x,z=pair(b=n,a=if k: x+213 else: 3)
+ x*100+z
+main() int: probe(true)
+"
+ _check(src)
+
+_check(src str,product ?byte=none) uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pair.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ helper,fid=(ast.NO,ast.NO)
+ for id,f in sm.fns:
+  if f.name=="pair": helper=id
+  if f.name=="probe": fid=id
+ assert(helper!=ast.NO&&fid!=ast.NO&&!table.entries[helper].present)
+ use layouts=Storage{}
+ assert(mirv2_bridge_pair.declare(&sm,helper,&table,&layouts))
+ use pair=Mir{}
+ use caller=Mir{}
+ assert(mirv2_bridge.lower_body(&sm,helper,&table,&pair,&layouts))
+ assert(mirv2_bridge.lower_body(&sm,fid,&table,&caller,&layouts))
+ assert(verify.check_body(&pair,&table,helper,&layouts)==none)
+ assert(verify.check_body(&caller,&table,fid,&layouts)==none)
+ assert(caller.calls.len==1&&caller.calls[0].callee==helper)
+ op=product else:
+  _mixed(&caller)
+  return
+ use projected=mir2_tuple.project(&caller,fid,&pair,helper,&table,&layouts) else:
+  assert(op==DIV)
+  return
+ assert(op!=DIV&&projected.calls.len==0&&verify.check_body(&projected,&table,fid)==none)
+ products=0
+ for v in projected.code:
+  if v.op in MUL,UMULH:
+   assert(v.op==op)
+   products++
+ assert(products==1)
+
+_mixed(body const *Mir):
+ assert(body.blocks[0].term.kind==BRANCH)
+ args=body.calls[0].args.first
+ assert(body.code[body.args[args]].op==PARAM)
+ assert(body.code[body.args[args+1]].op==LOAD)
+ conversions=0
+ for j,v in body.code:
+  if v.op!=INT_CAST: continue
+  early=j<body.blocks[0].end
+  assert(v.ty==types.I64&&early==(conversions==0))
+  assert(body.code[v.x].ty==(if early: types.U8 else: types.I8))
+  conversions++
+ assert(conversions==2)

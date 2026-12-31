@@ -59,6 +59,9 @@ pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
 pkg coerce(b *Builder,eid,to uint,loc ir.SourceLoc) ?uint uses alloc mem:
  from=b.sm.einfo[eid].ty
  value=mirv2_bridge_expr.lower(b,eid,allow_void=to==T_VOID) else: return none
+ widen(b,value,from,to,loc)
+
+pkg widen(b *Builder,value,from,to uint,loc ir.SourceLoc) ?uint uses alloc:
  if from==to: return value
  target=scalar(to)
  if !types.number(target)||!b.sm.can_widen(from,to): return none
@@ -75,7 +78,9 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  fid,count,first,order_first,order_count=(callee.r1,ex.ival,ex.d,ei.ord_s,ei.ord_n)
  sig=entry(b.declarations,fid) else return none
  if sig.fallible!=fallible||count!=sig.params.count||order_count!=count||order.len!=0: return none
- if scalar(ei.ty)!=sig.result||(sig.result==types.VOID&&ei.ty!=T_VOID): return none
+ if scalar(ei.ty)!=sig.result:
+  if fallible||!mirv2_bridge_pair.matches(b.sm,ei.ty,sig.result,b.layouts): return none
+ elif sig.result==types.VOID&&ei.ty!=T_VOID: return none
  if witness.len!=0: return none
  use roots=Vec<Root>{}
  order.reserve(count)

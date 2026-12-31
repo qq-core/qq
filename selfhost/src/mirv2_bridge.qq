@@ -6,7 +6,7 @@ import mir2/verify_order: Orders
 import mirv2_bridge_order: Guard
 import mir2/types
 import mir2/signatures
-import mir2/storage: Storage
+import mir2/storage: Storage,AGGREGATE_BASE
 import mirv2_bridge_expr: scalar,scalar_tag,location
 import mirv2_bridge_loop: Scope,Transfer
 
@@ -50,6 +50,10 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  body.fallible=f.fallible
  use guards=Vec<Guard>{}
  use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
+ if sig.result!=body.result:
+  if f.fallible||!mirv2_bridge_pair.matches(sm,f.ret,sig.result,layouts): return false
+  b.storage_types.push(NominalStorage{source=f.ret layout=sig.result})
+  body.result=sig.result
  if orders!=none: b.guards=&guards
  if !b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col)): return false
  if rows=orders: mirv2_bridge_order.emit(body,declarations,guards[..],rows)
@@ -130,6 +134,11 @@ Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem
  true
 
 Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ if m.result>=AGGREGATE_BASE:
+  place=mirv2_bridge_record.source(self,eid,result_type) else: return false
+  captured=m.capture(place)
+  ret(captured,loc)
+  return true
  value=NO
  if eid!=NO:
   value=mirv2_bridge_calls.coerce(self,eid,result_type,loc) else: return false
@@ -160,6 +169,7 @@ Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool u
    if si.flag||si.extra==NO||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
    mirv2_bridge_static_close.bind(self,si,st.a,si.extra,loc)
   SK_DECL: local(si,st.b,loc,base)
+  SK_UNPACK: mirv2_bridge_pair.unpack(self,sid,loc)
   SK_INCDEC:
    ty=scalar(sm.einfo[st.a].ty)
    if !types.integer(ty): return false
