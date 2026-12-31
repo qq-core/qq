@@ -9,14 +9,14 @@ test "A word range keeps the tested input across a short circuit":
  src=r"inside(unused,op uint) bool: 0x36>op&&0x28<=op
 fits(x int) bool: x>=-2048&&x<2048
 const MIN int=(-9223372036854775807-1)
-edge(pad,x int) bool: x<MIN||x> -1
+edge(pad,x int) bool: x<=MIN||x> -1
 outside(x int) bool: 2048<=x||x< -2048
 separate(x,y int) bool: x< -2048||y>=2048
 apart(x,y uint) bool: x>=0x28&&y<=0x35
 main() int:
  if inside(0,39)||!inside(0,40)||inside(0,54): return 1
  if fits(-2049)||!fits(-2048)||!fits(2047)||fits(2048): return 3
- if edge(1,MIN)||edge(0,-1)||!edge(-1,0): return 6
+ if !edge(1,MIN)||edge(1,MIN+1)||edge(0,-1)||!edge(-1,0): return 6
  if !outside(-2049)||outside(-2048)||outside(2047)||!outside(2048): return 4
  if !separate(0,2048)||separate(2048,0): return 5
  if !apart(54,40)||apart(40,54): return 2
@@ -53,7 +53,7 @@ main() int:
    cast=m.code[cmp.x]
    add=m.code[cast.x]
    assert(cmp.op==(if outside||edge: ir.GT else: ir.LE)&&cast.op==ir.INT_CAST&&add.op==ir.ADD)
-   if edge: assert(add.x==1&&m.code[add.y].x==0x8000000000000000&&m.code[cmp.y].x==0x7fffffffffffffff)
+   if edge: assert(add.x==1&&m.code[add.y].x==0x7fffffffffffffff&&m.code[cmp.y].x==0x7ffffffffffffffe)
    else: assert(add.x==0&&m.code[add.y].x==2048&&m.code[cmp.y].x==4095)
   else: assert(m.blocks.len==3)
   seen++
