@@ -1,7 +1,7 @@
 /// Field-mask, receiver-storage, param-0, and bounded store-path helpers for Safety CFG summaries.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*
 import scfg_sum_storage; import owned; import safety_util; import std/vec; import scfg_slots.*; import scfg_string_fields
-import scfg_store_order;import safety_flags;import scfg_sum_stability
+import scfg_store_order;import safety_flags;import scfg_sum_stability;import scfg_sum_field_writes
 
 pkg struct SumMask:
  b, a, sf, sa, p0f uint
@@ -277,9 +277,8 @@ pkg scalar_metadata_receiver(w *SumWalk, eid uint) bool:
  if eid>=sm.ctx.exprs.len || eid>=sm.einfo.len: return false
  ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; sid=NO
  if ex.kind==EK_FIELD && ex.a<sm.einfo.len:
-  ty=sm.einfo[ex.a].ty
-  if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
-  if ty<sm.tys.len && sm.tys[ty].kind==K_STRUCT: sid=sm.tys[ty].a
+  if scfg_sum_field_writes.indexed_storage(sm,eid): return true
+  if sm.einfo[ex.a].ty<sm.tys.len: sid=sm.struct_of(sm.einfo[ex.a].ty)
  elif ei.rk==RK_SELF_FIELD: sid=ei.r1
  if sid==NO || sid>=sm.structs.len: return false
  if sid<w.non_own_recv.len && w.non_own_recv[sid]!=0: return w.non_own_recv[sid]==SC_RECV_DECLARED

@@ -15,19 +15,31 @@ ROW = "struct Row: left,right uint[2]\n"
 
 
 def cases():
-    def issue(body, field="left", decl=ROW, call="update(i,r)"):
+    def issue(body, field="left", decl=ROW, call="update(i,r)", member=""):
         return f"""{decl}update(i uint,r *Row):
  {body}
 read(r *Row,i uint) uint:
  keep=r.{field}[:]
  {call}
- keep[0]
+ keep[0]{member}
 """
 
     yield "sibling", issue("r.right[i]=7"), False
     yield "observed", issue("r.left[i]=7"), True
     yield "other_element", issue("r.left[1]=7"), True
     yield "increment", issue("r.right[i]++"), False
+    cell = "struct Cell: x uint\nstruct Item: cell Cell\nstruct Row: left,right Item[2]\n"
+    for field, rejects in (("left", True), ("right", False)):
+        target = f"r.{field}"
+        write = f"{target}[i].cell.x=7"
+        yield "member_" + field, issue(write, decl=cell, member=".cell.x"), rejects
+        inc = f"{target}[:][i].cell.x++"
+        yield "slice_" + field, issue(inc, decl=cell, member=".cell.x"), rejects
+        helper = cell + f"put(r *Row,i uint): {write}\n"
+        relay = issue("put(i=i,r=r)", decl=helper, member=".cell.x")
+        yield "forward_" + field, relay, rejects
+    borrowed = cell.replace("Item[2]", "[]Item")
+    yield "slice_storage", issue("r.left[i].cell.x++", decl=borrowed, member=".cell.x"), True
     branch = "if i==0: r.right[0]=2\n else: "
     yield "both_siblings", issue(branch + "r.right[1]=3"), False
     yield "other_path", issue(branch + "r.left[0]=3"), True

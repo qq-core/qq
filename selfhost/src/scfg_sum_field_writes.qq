@@ -67,6 +67,11 @@ pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
 _plain_store(sm *Sema,ty uint) bool:
  ty!=T_ERR&&ty<sm.tys.len&&!is_move_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_view_ty(sm,ty)
 
+// A slice observes the inline fields of each element, including nested records.
+pkg indexed_storage(sm *Sema,id uint) bool:
+ item=sm.ctx.exprs[view_coerce.field_root(sm,id)]
+ item.kind==EK_INDEX&&!item.flag&&item.a<sm.einfo.len&&array_elem(sm,sm.einfo[item.a].ty)!=NO
+
 // A direct write covers the array containing its first index. An address
 // passed to a callee must still describe an exact field before composition.
 _store_base(sm *Sema,id uint) uint:
@@ -75,9 +80,9 @@ _store_base(sm *Sema,id uint) uint:
  while cur<sm.einfo.len&&sm.ctx.exprs[cur].kind==EK_INDEX:
   ex=sm.ctx.exprs[cur]
   if ex.flag||ex.a>=sm.einfo.len: return NO
-  ty=sm.einfo[ex.a].ty
+  id=view_coerce.slice_source(sm,ex.a)
+  ty=sm.einfo[id].ty
   if !_plain_store(sm,ty)||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[cur].ty: return NO
-  id=ex.a
   cur=view_coerce.field_root(sm,id)
  id
 
