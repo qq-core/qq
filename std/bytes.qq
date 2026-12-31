@@ -4,18 +4,12 @@
 
 import std/str;import std/mem;import std/_core_unsafe
 import std/_bytes_crc as ieee
+pub import std/_bit_repr: r_u32_le,r_u64_le
 
 _swap32(v uint) uint: bswap32(v as word) as uint
 
 /// Reads 2 little-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u16_le(p const *byte,o uint) uint uses mem: (p[o] as uint)|((p[o+1] as uint)<<8)
-/// Reads 4 little-endian bytes at `p+o`. The caller must ensure they are readable.
-r_u32_le(p const *byte,o uint) uint uses mem:
- (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)
-/// Reads 8 little-endian bytes at `p+o`. The caller must ensure they are readable.
-r_u64_le(p const *byte,o uint) uint uses mem:
- ((p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)|
-  ((p[o+4] as uint)<<32)|((p[o+5] as uint)<<40)|((p[o+6] as uint)<<48)|((p[o+7] as uint)<<56))
 /// Reads 2 big-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u16_be(p const *byte,o uint) uint uses mem: ((p[o] as uint)<<8)|(p[o+1] as uint)
 /// Reads 4 big-endian bytes at `p+o`. The caller must ensure they are readable.
