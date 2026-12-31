@@ -164,6 +164,8 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
                     Some(c) => crate::check::scfg::cutover::run(c, &r.sm, &mut r.diags),
                     None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
                 };
+                // A successful frontend can leave the first SDK error to cutover.
+                if report.frontend_ok { loader::sdk_hint(&r.sm, &mut r.diags); }
                 r.ok &= !r.diags.has_errors();
                 r.cutover = Some(report);
             }

@@ -110,6 +110,7 @@ pub(crate) struct PackageAlias {
 pub struct SourceMap {
     pub files: Vec<SourceFile>,
     pub(crate) sdk_dir: Option<PathBuf>,
+    pub(crate) sdk_fallback: Box<[(FileId, Option<&'static str>)]>,
     pub(crate) package_aliases: Vec<PackageAlias>,
 }
 

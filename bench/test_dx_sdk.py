@@ -239,6 +239,26 @@ def check(qq, qqc, work):
                 locations(same(query, "c"), [name])
 
 
+def check_cutover_hint(qq, qqc, work):
+    sdk = work / "sdk"
+    sdk.mkdir(parents=True)
+    (work / "qq.toml").write_bytes(b'entry="main.qq"\nstd="sdk"\n')
+    (work / "main.qq").write_bytes(b"import std/compat\nmain() uint: compat.value()\n")
+    (sdk / "compat.qq").write_bytes(
+        b"value() uint: 7\niface Sink: put(p *uint) uses state\n"
+        b"f(s Sink) uses state:\n n=1\n s.put(&n)\n"
+    )
+    for binary in filter(None, (qq, qqc)):
+        for settings in ({}, {"QQ_STD": str(sdk)}):
+            run = subprocess.run([binary, "check", "--no-cache", "--json", "--safety-cfg-cutover", "main.qq"],
+                                 cwd=work, env=settings, capture_output=True, text=True, timeout=15)
+            data = json.loads(run.stdout)
+            require(run.returncode == 1 and not run.stderr and data["safety_cfg_cutover"]["frontend_ok"], run)
+            error, = data["errors"]
+            require((error["code"], error["file"], error["line"]) == ("E122", "std/compat.qq", 5), error)
+            require(error["msg"].count("SDK fallback in use") == int(not settings), (binary, settings, error))
+
+
 def check_modules(qq, qqc, work):
     # Both a path dependency inside the SDK and a local std/ directory belong to the project.
     sdk = work / "sdk"
@@ -356,6 +376,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         tools = args.qq.resolve(), args.qqc and args.qqc.resolve()
         check(*tools, Path(tmp).resolve())
+        check_cutover_hint(*tools, Path(tmp).resolve() / "cutover")
         check_modules(*tools, Path(tmp).resolve() / "modules")
         check_serve_reparse(tools[0], Path(tmp).resolve() / "reshape")
         check_serve_call_views(tools[0], Path(tmp).resolve() / "temporary-call-views")

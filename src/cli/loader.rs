@@ -121,7 +121,6 @@ pub(super) struct Inputs {
     pub prog: Program,
     pub diags: DiagBag,
     pub owners: super::pkg_policy::Owners,
-    fallback: Vec<(crate::span::FileId, Option<&'static str>)>,
 }
 
 pub(super) fn load_inputs(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>,
@@ -346,11 +345,12 @@ fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Op
         t.parse = d_parse;
         t.scan = d_scan;
     }
-    Ok(Inputs { sm, prog, diags, owners, fallback })
+    sm.sdk_fallback = fallback.into_boxed_slice();
+    Ok(Inputs { sm, prog, diags, owners })
 }
 
 pub(super) fn check_inputs(input: Inputs, opts: CheckOpts, timings: Option<&mut Timings>, shadow: bool) -> Result<(SourceMap, Checked, DiagBag), (SourceMap, DiagBag)> {
-    let Inputs { sm, prog, mut diags, fallback, owners } = input;
+    let Inputs { sm, prog, mut diags, owners } = input;
     let t_ck = Instant::now();
     let checked = (!diags.has_errors()).then(|| {
         let c = check::check_with_opts(prog, &sm, &mut diags, opts);
@@ -358,19 +358,23 @@ pub(super) fn check_inputs(input: Inputs, opts: CheckOpts, timings: Option<&mut 
         super::test_hooks::check(&c, &sm, &mut diags);
         c
     });
-    // A missing prelude can precede thousands of errors in the SDK itself.
-    if checked.is_some() && !fallback.is_empty()
-        && let Some(d) = diags.items.iter_mut().find(|d| d.level == crate::span::Level::Error
-            && fallback.iter().any(|&(file, missing)| d.span.file == file
-                || (d.code == "E102" && missing == Some(d.msg.as_str()))))
-    {
-        d.msg.push_str(" (SDK fallback in use. Set QQ_STD to the std directory of a trusted matching qq SDK.)");
-    }
+    if checked.is_some() { sdk_hint(&sm, &mut diags); }
     if let Some(t) = timings { t.check = t_ck.elapsed(); }
     match checked {
         // Shadow and cutover reports retain typed inputs alongside diagnostics.
         Some(c) if shadow || opts.safety_cfg_cutover || !diags.has_errors() => Ok((sm, c, diags)),
         _ => Err((sm, diags)),
+    }
+}
+
+pub(super) fn sdk_hint(sm: &SourceMap, diags: &mut DiagBag) {
+    // A missing prelude can precede thousands of errors in the SDK itself.
+    if !sm.sdk_fallback.is_empty()
+        && let Some(d) = diags.items.iter_mut().find(|d| d.level == crate::span::Level::Error
+            && sm.sdk_fallback.iter().any(|&(file, missing)| d.span.file == file
+                || (d.code == "E102" && missing == Some(d.msg.as_str()))))
+    {
+        d.msg.push_str(" (SDK fallback in use. Set QQ_STD to the std directory of a trusted matching qq SDK.)");
     }
 }
 
