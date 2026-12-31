@@ -1,0 +1,98 @@
+import ir.*
+import types: U64,I64,BOOL
+import signatures
+import mir2_opt_test: run,check
+
+struct Case:
+ start,limit,stride,factor uint
+ op byte
+ down,wrapping,after,fixed,external,checked,effect,extra bool
+
+// The latch receives i twice. It must return the new i and the
+// updated x to the corresponding columns in the opposite order.
+_loop(ty byte,s Case) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ seed=if s.fixed: m.add(Inst{op=LIT =ty x=~2}) else: 0
+ start=if s.external: 1 else: m.add(Inst{op=LIT =ty x=s.start})
+ init=m.edge(1,[seed,start])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([ty,ty])
+ limit=m.add(Inst{op=LIT =ty x=s.limit})
+ cmp=if s.wrapping: NE elif s.down: GT else: LT
+ test_id=m.add(Inst{op=cmp ty=BOOL x=h+1 y=limit})
+ yes=m.edge(2,[h+1,h,h+1])
+ no=m.edge(3,[h,h+1])
+ m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
+ i=m.code.len
+ body=m.start([ty,ty,ty])
+ stride=m.add(Inst{op=LIT =ty x=s.stride})
+ next=m.add(Inst{op=if s.down: SUB else: ADD, =ty x=i+2 y=stride})
+ term=if s.after: next else: i
+ k=m.add(Inst{op=LIT =ty x=s.factor})
+ x=i+1
+ value=x
+ if s.op in BIT_XOR,BIT_OR:
+  shifted=m.add(Inst{op=SHL =ty =x y=k})
+  value=m.add(Inst{op=s.op =ty x=term y=shifted})
+ else:
+  product=m.add(Inst{op=MUL =ty x=k y=x})
+  c=m.add(Inst{op=LIT =ty x=9})
+  scaled=m.add(Inst{op=MUL =ty x=term y=c})
+  v=m.add(Inst{op=s.op =ty x=product y=scaled})
+  if s.extra: v=m.add(Inst{op=SUB =ty x=v y=x})
+  value=m.add(Inst{op=SUB =ty x=c y=v})
+ if s.checked: _=m.add(Inst{op=DIV =ty x=value y=i loc=SourceLoc{line=8 col=3}})
+ if s.effect: _=m.call(1,ty,[value],SourceLoc{line=9 col=2})
+ back=m.edge(1,[value,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ p=m.code.len
+ done=m.start([ty,ty])
+ result=m.add(Inst{op=BIT_XOR =ty x=p y=p+1})
+ m.finish(done,Term{kind=RET value=result})
+ m
+
+_cycle(m const *Mir) bool:
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   if m.successor(b.term,arm).target<=i: return true
+ false
+
+_compare(ty byte,s Case,fold bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty],ty)
+ table.define(1,[ty],ty)
+ use before=_loop(ty,s)
+ use after=_loop(ty,s)
+ check(&after,&table)
+ assert(_cycle(&after)!=fold)
+ for x in [0,1,123,1<<63,~0]:
+  args=[x,s.start]
+  prior=run(&before,args)
+  assert(run(&after,args)==prior)
+  if s.checked: assert(prior.trap==TRAP_DIV_ZERO&&prior.line==8)
+
+test "compose the changing offset from the first executed counter":
+ for ty in [U64,I64]:
+  for k in [0,1,2,3,~0,1<<63]:
+   _compare(ty,Case{op=SUB start=3 limit=42 stride=3 factor=k},true)
+   _compare(ty,Case{op=ADD start=59 limit=4 stride=5 factor=k down=true after=true},true)
+   _compare(ty,Case{op=ADD limit=7 stride=1 factor=k extra=true fixed=true},true)
+ _compare(I64,Case{op=SUB start=~5 limit=5 stride=1 factor=5},true)
+ _compare(U64,Case{op=ADD start=2 limit=~4 stride=1 factor=3 down=true wrapping=true},true)
+
+test "a merge must stay disjoint through the last included counter":
+ for op in [BIT_OR,BIT_XOR]:
+  _compare(U64,Case{=op start=11 limit=16 stride=1 factor=68},true)
+  _compare(U64,Case{=op start=11 limit=17 stride=1 factor=4},false)
+  _compare(U64,Case{=op start=2 limit=~4 stride=1 factor=2 down=true wrapping=true},false)
+
+test "keep short runs, changing bounds and observable iterations":
+ for opt in [Case{external=true},Case{checked=true},Case{effect=true},Case{}]:
+  s=opt
+  s.op=SUB
+  s.factor=7
+  s.stride=1
+  s.limit=if opt==Case{}: 3 else: 11
+  _compare(U64,s,false)

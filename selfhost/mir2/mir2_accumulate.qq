@@ -133,15 +133,19 @@ pkg vanishes(m const *Mir,g const *Flow,header,latch,column,trips uint) bool:
   seen=true
  seen
 
-// Compose two copies for each higher bit of the trip count. This
-// does not divide by factor - 1, which can be even or zero.
-Linear.repeat(count uint) Linear:
+// For a block x -> factor*x + offset, the next block has the
+// same factor and adds offset + change. Consuming a block advances
+// the offset. Doubling the block doubles the distance between starts
+// and scales that change by factor + 1. No division is needed.
+pkg Linear.repeat(count uint,change uint=0) Linear:
  result=Linear{factor=1}
  while count!=0:
   if (count&1)!=0:
    result.offset=result.offset*factor+offset
    result.factor*=factor
-  offset+=factor*offset
+   offset+=change
+  offset+=factor*offset+change
+  change*=2*(factor+1)
   factor*=factor
   count>>=1
  result

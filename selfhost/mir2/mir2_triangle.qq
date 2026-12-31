@@ -5,7 +5,7 @@ import ir.*
 import mir2_accumulate: incoming,Step,Linear
 
 pkg struct Span: initial,trips,bottom,stride uint,up bool
-struct Sum: target,counter,largest,y,a,b,c,d,seen uint
+struct Sum: target,counter,largest,x,y,a,b,c,d,seen uint
 
 // Treat a bitwise merge as addition only when every counter value
 // fits entirely below the other operand's trailing zeros.
@@ -24,7 +24,9 @@ Sum.add(m const *Mir,head,body const *Block,id,weight uint) bool:
   LIT: d+=weight*v.x
   PARAM:
    src=incoming(m,body,head,id)
-   if src==target: a+=weight
+   if src==target:
+    x=id
+    a+=weight
    elif src==counter: c+=weight
    else:
     if y!=~0&&y!=id: return false
@@ -68,8 +70,18 @@ pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  first=if up: bottom else: bottom+stride
  last=first+stride*(trips-1)
  largest=if last<first: ~0 else: last
- s=Sum{target=id counter=initial =largest y=~0}
- if !s.add(m,head,body,root,1)||s.b==0||s.a&1!=0: return none
+ s=Sum{target=id counter=initial =largest x=~0 y=~0}
+ if !s.add(m,head,body,root,1): return none
+ // With just the counter and x, every offset is known. The first
+ // value seen on a countdown is the upper end of the interval.
+ if s.b==0:
+  if s.x==~0||s.c==0: return none
+  start=if up: first else: last
+  step=if up: stride else: 0-stride
+  update=Linear{factor=s.a offset=s.c*start+s.d}
+  form=update.repeat(trips,change=s.c*step)
+  return Step{op=MUL base=s.x scale=~0 complete=true linear=form loc=m.code[root].loc}
+ if s.a&1!=0: return none
  dy=s.delta(m,head,body) else: return none
  // Start at the final update and work backwards. Each earlier
  // contribution is scaled by another a. At most 64 can survive.
