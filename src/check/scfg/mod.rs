@@ -25,6 +25,8 @@ use crate::types::{Ty, TyId};
 use ir::*;
 use global::lower_global;
 
+fn send_ty(c: &Checked, ty: TyId) -> bool { super::safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()) }
+
 // Propagate ownership, Send and view facts once per program.
 const OWN: u8 = 8;
 // This bit stays on the declaring type even when ownership propagates to a container.

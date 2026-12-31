@@ -453,6 +453,9 @@ _rebind(w *SumWalk,addr uint,dst,src SumMask) uses alloc:
 
 pkg store_edges(w *SumWalk,dst,src SumMask,lhs,suffix,rhs,rhs_sfx uint,rhs_borrow bool,
  call uint,parent ScfgStoreEdge) uses alloc:
+ if w.const_validation:
+  elem=cell_write_elem(w.sm,w.fid,swap_only=true)
+  if elem!=NO&&safety_util.is_send_ty0(w.sm,elem): return
  if suffix==0&&lhs<w.sm.ctx.exprs.len:
   if call!=NO: _rebind(w,lhs,dst,src)
   elif w.sm.ctx.exprs[lhs].kind==EK_DEREF: _rebind(w,w.sm.ctx.exprs[lhs].a,dst,src)

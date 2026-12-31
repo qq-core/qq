@@ -161,6 +161,9 @@ impl Walk<'_> {
 
     pub(super) fn store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32,
                               rhs: Option<(ExprId, u32, bool)>, call: Option<(ExprId, StoreEdge)>) {
+        // Swapping Send values exports no borrow of either cell to the other.
+        if self.facts.const_validation && let Some((true, elem)) = cell_write(self.c, self.sig)
+            && super::super::send_ty(self.c, elem) { return; }
         if suffix == 0 && let Some(lhs) = lhs {
             if call.is_some() { self.rebind(lhs, dst, src); }
             else if let Expr::Deref(addr) = *self.c.program.arena.get_expr(lhs).0 { self.rebind(addr, dst, src); }

@@ -1,5 +1,6 @@
 //! Send and Sync requirements at thread transfer and channel boundaries.
 use super::*;
+use super::super::send_ty;
 use crate::ast::Decl;
 use crate::types::{CallableErrors, Effects, FnId, TyId};
 use super::super::super::{lambda, safety::thread, safety_util};
@@ -26,7 +27,6 @@ fn close_uses_state(c: &Checked, ty: TyId) -> bool {
         f.name == "close" && f.params.is_empty() && f.recv.as_deref() == Some(name) && f.effects.iter().any(|e| e == "state")
     })
 }
-fn send_ty(c: &Checked, ty: TyId) -> bool { safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()) }
 pub(super) fn check_ty(c: &Checked, facts: Option<&Facts>, ty: TyId, mode: u8, seen: &mut Vec<(TyId, u8)>) -> Option<u8> {
     if ty == c.types.error || ty.0 == SC_NO || (mode == 0 && facts.is_some_and(|f| !f.send(ty))) || seen.contains(&(ty, mode)) { return None; }
     seen.push((ty, mode));

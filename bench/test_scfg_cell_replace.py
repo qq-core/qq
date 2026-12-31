@@ -37,6 +37,30 @@ main() int uses alloc:
 
 
 def cases():
+    yield "swap_owned", """import std/cell
+import std/str
+struct Box: data cell.Cell<str.Buf>
+Box.exchange(q const *cell.Cell<str.Buf>): data.swap(q)
+check(b const *Box,p,q const *cell.Cell<str.Buf>):
+ p.swap(q)
+ q.swap(q)
+ b.exchange(p)
+""", []
+    aliases = """import std/cell
+import std/str
+check() uses alloc:
+ c=cell.new(str.buf_from("a"))
+ p const *cell.Cell<str.Buf>=&c
+ q const *cell.Cell<str.Buf>=&c
+ use old=p.replace(str.buf_from("b"))
+ use next=q.replace(str.buf_from("c"))
+"""
+    yield "owned_aliases", aliases + " p.set(str.buf_from(\"d\"))\n", []
+    yield "owned_moved", aliases + " use last=cell.into_inner(c)\n p.set(str.buf_new())\n", [("E130", 10, 2)]
+    yield "swap_pointer", """import std/cell
+check(p,q const *cell.Cell<*uint>): p.swap(q)
+""", [("E114", 2, 37)]
+
     yield "independent_owner", SOURCE, ()
     stale = SOURCE.replace("  write(&old,c)", "  view=old[..]\n  write(&old,c)")
     stale = stale.replace("old[1]=='b')", "old[1]=='b')\n  _=view[0]")

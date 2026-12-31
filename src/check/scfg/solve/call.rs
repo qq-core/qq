@@ -173,7 +173,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         check_read(cfg, st, op.place, op.span, emit_it, out);
     }
     let cell = callee.and_then(|fid| super::super::summary_ast::cell_write(c, &c.fns[fid as usize]));
-    let shared = cell.is_some_and(|(_, elem)| !facts.escape(elem));
+    let shared = cell.is_some_and(|(_, elem)| !facts.escape(elem) || super::super::send_ty(c, elem));
     let swap = cell.is_some_and(|(swap, _)| swap);
     let mut cs = body_summary(c, sum, op.origin_expr, cfg.function(c), st.trust != 0);
     capture::specialize(c, cfg, st, sum, op, &mut cs);

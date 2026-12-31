@@ -237,10 +237,9 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    // Preserve separate reservations on the same line.
    out.push(ScfgDiag{kind=SC_DIAG_RESERVED_CALL fn_id=cfg.fn_id place=m.place
     primary=m.span origin=op.span invalidation=m.span})
- name=if efid<sm.fns.len: sm.fns[efid].name else: ""
- elem=if name in "set","replace","swap": safety_flags.cell_method_elem(sm,efid,"Cell",name) else: NO
- shared=elem!=NO&&!_is_view_ty(sm,elem)
- swap=elem!=NO&&name=="swap"
+ elem=cell_write_elem(sm,efid)
+ shared=elem!=NO&&(!_is_view_ty(sm,elem)||safety_util.is_send_ty0(sm,elem))
+ swap=elem!=NO&&sm.fns[efid].name=="swap"
  cs=scfg_slot_load.call_summary_in(sm,sum,eid,if cfg.is_global: NO else: cfg.fn_id,st.trust_depth!=0)
  scfg_capture.specialize(sm,cfg,st,sum,op,&cs)
  if emit&&st.trust_depth==0&&!(shared&&swap)&&scfg_capture.receiver_alias(sm,cfg,st,sum,op,cs):
