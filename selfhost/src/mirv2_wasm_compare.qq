@@ -51,3 +51,18 @@ pkg narrow_result(ip []WInsn,i,op,next uint) bool:
  ip[i].op=code
  ip[i+1].op=if next==I32_WRAP: DEL else: I32_EQZ as byte
  true
+
+// Every comparison produces a bit, including an unordered float comparison.
+// Only integer comparisons can invert the predicate on a single zero test.
+pkg simplify(ip []WInsn,i,op,next uint) uint:
+ last=if i+2<ip.len: ip[i+2].op as uint else: NO
+ if (next==I32_EQZ&&last==I32_EQZ)||(next==I32_CONST&&(ip[i+1].a as i32)==1&&last==I32_AND):
+  ip[i+1].op=DEL;ip[i+2].op=DEL;return 3
+ if op==I32_EQZ&&next==I32_EQZ&&(last in IF,BR_IF):
+  ip[i].op=DEL;ip[i+1].op=DEL;return 2
+ if next!=I32_EQZ&&!(next==I64_ZEXT32&&last==I64_EQZ): return 0
+ code=inv_icmp(op)
+ if code==0: return 0
+ ip[i].op=code as byte;ip[i+1].op=DEL
+ if next==I64_ZEXT32 {ip[i+2].op=DEL;return 3}
+ 2

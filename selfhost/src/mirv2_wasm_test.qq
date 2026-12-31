@@ -116,3 +116,12 @@ test "MirV2 WebAssembly revisits a zero test after removing a widening conversio
   assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
   assert(wasm_peep.pass_peep(&ins,&tmp))
   assert(ins.len==3&&ins[0].op==0x20&&ins[1].op==0x45&&ins[2].op==0x0b)
+
+test "MirV2 WebAssembly keeps an ordered float comparison through a double zero test":
+ use ins=vec.new<wasm_peep.WInsn>()
+ use bt=vec.new<uint>()
+ use tmp=vec.new<wasm_peep.WInsn>()
+ raw="\x20\x00\x20\x01\x63\x45\x45\x0b"
+ assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+ assert(wasm_peep.pass_peep(&ins,&tmp))
+ assert(ins.len==4&&ins[2].op==0x63&&ins[3].op==0x0b)

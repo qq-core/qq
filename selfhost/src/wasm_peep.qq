@@ -7,11 +7,8 @@ DEL byte=0xfe
 struct WInsn: op byte,a,b uint
 
 pkg uleb_len(v uint) uint: 1+(63 - clz(v|1))/7
-sleb_len(v int) uint:
- x=v;ln=0
- while true:
-  bt=(x as uint) & 0x7f;x>>=7;ln++
-  if (x==0&&(bt & 0x40)==0)||(x==-1&&(bt & 0x40)!=0): return ln
+// Strip the sign extension, then count one sign bit with the magnitude.
+sleb_len(v int) uint: uleb_len(((v^(v>>63)) as uint)<<1)
 
 is_pure_push(op uint) bool: op==LGET||op==GGET||op==I32_CONST||op==I64_CONST||op==0x43||op==0x44
 is_ctrl(op uint) bool:
@@ -64,29 +61,18 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
     if step!=0 {ch=true;i+=step;continue}
    if (op==I64_ZEXT32||op==I64_SEXT32||op==I32_WRAP)&&op2==DROP {ip[i].op=DEL;ch=true;i+=2;continue}
    if op==I64_ZEXT32&&op2==I64_CONST&&mirv2_wasm_compare.narrow(ip,i) {ch=true;i+=3;continue}
-   if ((op==I64_REINT_F64&&op2==F64_REINT_I64)||(op==F64_REINT_I64&&op2==I64_REINT_F64)||
-    (op==I32_REINT_F32&&op2==F32_REINT_I32)||(op==F32_REINT_I32&&op2==I32_REINT_F32)):
+   // Integer and float encodings are two apart for each width.
+   if I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2:
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
-   if op==I64_LD&&op2==F64_REINT_I64 {ip[i].op=0x2b as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==I32_LD&&op2==F32_REINT_I32 {ip[i].op=0x2a as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==I64_REINT_F64&&op2==I64_ST {ip[i].op=DEL;ip[i+1].op=0x39 as byte;ch=true;i+=2;continue}
-   if op==I32_REINT_F32&&op2==I32_ST {ip[i].op=DEL;ip[i+1].op=0x38 as byte;ch=true;i+=2;continue}
+   if (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
+   if (op2 in I32_ST,I64_ST)&&op==I32_REINT_F32+(op2-I32_ST) {ip[i].op=DEL;ip[i+1].op=(op2+2) as byte;ch=true;i+=2;continue}
    if (op==I64_LD8_U||op==I64_LD16_U||op==I64_LD32_U)&&op2==I32_WRAP&&i+2 < n&&ip[i+2].op==(I64_ZEXT32 as byte):
     ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
    if (op2 in I32_WRAP,I64_EQZ)&&mirv2_wasm_compare.narrow_result(ip,i,op,op2):
     ch=true;i++;continue
-   if is_bool_op(op)&&op2==I32_CONST&&(ip[i+1].a as i32)==1&&i+2 < n&&ip[i+2].op==(I32_AND as byte):
-    ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   if (op==I64_EQZ||op==I32_EQZ)&&op2==I32_EQZ&&i+2 < n&&ip[i+2].op==(I32_EQZ as byte):
-    ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
-   if op==I32_EQZ&&op2==I32_EQZ&&i+2<n&&(ip[i+2].op as uint in IF,BR_IF):
-    ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
-   if op2==I32_EQZ||(op2==I64_ZEXT32&&i+2<n&&ip[i+2].op==I64_EQZ as byte):
-    ic=mirv2_wasm_compare.inv_icmp(op)
-    if ic!=0:
-     ip[i].op=ic as byte;ip[i+1].op=DEL;ch=true
-     if op2==I64_ZEXT32 {ip[i+2].op=DEL;i++}
-     i+=2;continue
+   if is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32):
+    step=mirv2_wasm_compare.simplify(ip,i,op,op2)
+    if step!=0 {ch=true;i+=step;continue}
    if op==I32_EQZ&&op2==IF&&_swap_if_else(ip,i+1,tmp) {ip[i].op=DEL;ch=true;i++;continue}
    if op==LGET&&op2==LSET&&ip[i].a==ip[i+1].a {ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue}
    if op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
@@ -120,9 +106,9 @@ pass_zero_init(ins *Vec<WInsn>,np,nloc uint,dirty,stk *Vec<byte>) bool uses allo
 /// Whole-function immutable copy propagation for single-def top-level locals.
 pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool uses alloc mem:
  wcnt.reset_zeros(nloc);defi.clear();defi.grow_fill(nloc,ast.NO);frd.clear();frd.grow_fill(nloc,ast.NO)
- ip=ins.ptr;n=ins.len;cd=0
+ ip=ins[..];n=ip.len;cd=0
  for i..n:
-  op=trust {ip[i].op as uint};a=trust {ip[i].a}
+  op=ip[i].op as uint;a=ip[i].a
   if op==BLOCK||op==LOOP||op==IF {cd++}
   elif op==END {if cd > 0: cd--}
   elif op==LGET&&a < nloc {if frd[a]==ast.NO: frd[a]=i}
@@ -131,17 +117,14 @@ pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool us
  for y in np..nloc:
   if wcnt[y]!=1||defi[y]==ast.NO: continue
   di=defi[y];if di==0||(frd[y]!=ast.NO&&frd[y] < di): continue
-  prev=trust {ip[di - 1]};pop=prev.op as uint
-  if pop==LGET&&prev.a < nloc&&prev.a!=y:
+  prev=ip[di-1];pop=prev.op as uint
+  if pop==LGET:
    x=prev.a
-   if wcnt[x]==0||(wcnt[x]==1&&defi[x]!=ast.NO&&defi[x] < di):
-    trust {ip[di - 1].op=DEL;ip[di].op=DEL}
-    for i in (di+1)..n {if trust {ip[i].op}==(LGET as byte)&&trust {ip[i].a}==y {trust {ip[i].a=x}}}
-    wcnt[y]=0;ch=true
-  elif (pop==I32_CONST&&sleb_len((prev.a as i32) as int)==1)||(pop==I64_CONST&&sleb_len(prev.a as int)==1):
-   trust {ip[di - 1].op=DEL;ip[di].op=DEL}
-   for i in (di+1)..n {if trust {ip[i].op}==(LGET as byte)&&trust {ip[i].a}==y {trust {ip[i]=prev}}}
-   wcnt[y]=0;ch=true
+   if x>=nloc||x==y||(wcnt[x]!=0&&!(wcnt[x]==1&&defi[x]!=ast.NO&&defi[x]<di)): continue
+  elif !(pop in I32_CONST,I64_CONST)||sleb_len(if pop==I32_CONST: (prev.a as i32) as int else: prev.a as int)!=1: continue
+  ip[di-1].op=DEL;ip[di].op=DEL
+  for i in (di+1)..n: if ip[i].op==LGET as byte&&ip[i].a==y: ip[i]=prev
+  wcnt[y]=0;ch=true
  if ch: compact_insns(ins)
  ch
 
