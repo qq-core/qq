@@ -296,6 +296,18 @@ To check a test driver before running it, name a direct target for your operatin
 - `--affected`, `impact`, `ownership` and `cost --fn` try canonical names first. A qualified name can also use an explicit import alias if every use of the alias across the loaded modules resolves to one module.
 - `--affected NAME` accepts one root or the manifest entry. It selects tests in that root and its imports with a static dependency on the function or method, following the same transitive paths as `impact --tests` including generated cleanup. Results identify the file declaring each test. A call through a known local function pointer or a known field of a local record keeps the dependency on its initializer. Unknown calls conservatively retain possible callers among root tests. An affected startup initializer keeps all root tests. `-k` further filters by name. Missing or ambiguous symbols fail with an `<affected>` case. Qualify the name with its module or receiver.
 
+**Reading a coverage report.** `qq test --coverage --json` adds a `coverage` object. The outer `total` counts tests. Inside `coverage`, `total` counts sites and `hit` counts how many the tests reached. `percent` rounds down to a whole number. It’s `null` when there are no sites.
+
+Run `qq test -t interp --coverage --min-coverage 50 --json greeting.qq` on [the first program](SPEC.md#a-program-and-a-test). One test passes and reaches two of the four sites. The report is complete at 50% coverage.
+
+| Try this | `coverage.complete` | `coverage.minimum_met` | Exit code |
+| --- | --- | --- | --- |
+| Keep the minimum at 50 | `true` | `true` | `0` |
+| Raise it to 51 | `true` | `false` | `1` |
+| Add `-k absent` to select no tests | `false` | `null` | `1` |
+
+Check the exit code even when `failed` is zero. Without `--min-coverage`, the report omits `minimum` and `minimum_met`.
+
 ### `qq update --json` (`Evolving`)
 
 On success, `qq update --json` exits 0 and prints `{"ok":true,"changed":bool,"version":str}` with the installed version. Add `--check` to query the latest release without installing it. The reply then includes `"available":str` and `"changed":false`. Use `--version X.Y.Z` to install a specific release. You cannot combine `--check` and `--version`.
