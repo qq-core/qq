@@ -2,6 +2,7 @@
 
 import json
 import os
+import tomllib
 
 from pkg_mvs_fixture import V, manifest, package, run
 from seed_fixture import seed_copy
@@ -77,6 +78,79 @@ def check_live_routes(p, command):
     expect_paths(["bridge", "unit"], ["unit"])
     if p.cache.exists():
         raise AssertionError(("why recreated the offline cache", p.cache))
+
+
+def check_live_new_edge(p, command):
+    package(p.registry, "unit")
+    package(p.registry, "backup", unit=V)
+    p.select("ws/app")
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    (ws / "qq.toml").write_text(
+        f'[workspace]\nmembers = ["app", "other"]\n[dev-deps]\nunit = "^1.0.0"\nbackup = "{V}"\n')
+    other = ws / "other"
+    other.mkdir()
+    (other / "qq.toml").write_text('name = "other"\n')
+    bridge = p.base / "bridge"
+    bridge.mkdir()
+    (bridge / "qq.toml").write_text(
+        manifest("bridge", V, {}, '[deps]\nlocal = { path = "../local" }\n'))
+    (bridge / "lib.qq").write_text("value() int: 1\n")
+    local = p.base / "local"
+    local.mkdir()
+    doc = local / "qq.toml"
+    original = manifest("local", V, {})
+    dev = '[dev-deps]\nunit = "^1.0.0"\n'
+    doc.write_text(original + dev)
+    (local / "lib.qq").write_text("value() int: 1\n")
+    app = p.doc.read_text() + '[dev-deps]\nbridge = { path = "../../bridge" }\n'
+    p.doc.write_text(app)
+    p.sync(bridge=V, local=V, backup=V, unit=V)
+
+    def pins():
+        return {pin["name"]: pin for pin in tomllib.loads(p.lock.read_text())["pkg"]}
+
+    before = pins()
+    forward = seed_copy(p.base / "edge-pair", p.qqc, forward_to=p.qq)
+    tools = p.qq, forward
+
+    def expect_path(cwd, *chain):
+        for tool in tools:
+            row = command(p, "why", "unit", cwd=cwd, tool=tool)
+            if row != {"ok": True, "path": list(chain)}:
+                raise AssertionError((cwd, chain, row))
+
+    for tool in tools:
+        command(p, "why", "unit", fail="unreachable:unit", tool=tool)
+    expect_path(ws, "unit")
+
+    # The changed checkout can reach an existing pin directly or through another pin.
+    for edge, version in (("unit", "^1.0.0"), ("backup", V)):
+        changed = original + f'[deps]\n{edge} = "{version}"\n' + dev
+        doc.write_text(changed)
+        for tool in tools:
+            command(p, "sync", "--locked", fail="drift:local", tool=tool)
+            command(p, "why", "unit", fail="drift:local", tool=tool)
+            command(p, "why", "unit", cwd=other, fail="unreachable:unit", tool=tool)
+            if edge == "unit":
+                command(p, "why", "backup", fail="unreachable:backup", tool=tool)
+        expect_path(ws, "unit")
+    p.doc.write_text(app + f'backup = "{V}"\n')
+    expect_path(p.app, "backup", "unit")
+    p.doc.write_text(app)
+    if doc.read_text() != changed:
+        raise AssertionError("package queries changed the live manifest")
+
+    # A missing checkout can only contribute the recorded edges.
+    saved = local.rename(p.base / "offline-local")
+    for tool in tools:
+        command(p, "why", "unit", fail="unreachable:unit", tool=tool)
+    saved.rename(local)
+    p.sync(bridge=V, local=V, backup=V, unit=V)
+    after = pins()
+    if any(after[name] != before[name] for name in ("unit", "backup")) or after["local"]["deps"] != ["backup"]:
+        raise AssertionError((before, after))
+    expect_path(p.app, "bridge", "local", "backup", "unit")
 
 
 def check_offline_path_alias(p, command):

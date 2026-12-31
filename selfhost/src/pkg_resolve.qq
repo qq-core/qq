@@ -110,10 +110,12 @@ pkg live_ancestor(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps cons
  if !_matches_direct(sp,root,project,&pins[i],deps,err): return ""
  selected_dir(sp,root,pins,i,true,err,routes)
 
+pkg struct DependencyProbe: indices const *map.StrMap;observed *Vec<uint>
+
 // Source loading and link collection read the same verified directory.
 pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,err *str,
  routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,
- snapshots ?const *pkg_vendor.Manifests=none) str uses io alloc mem:
+ snapshots ?const *pkg_vendor.Manifests=none,probe ?*DependencyProbe=none) str uses io alloc mem:
  p=&pins[li];base=""
  if str.starts_with(p.source,"path:"): base=pkg_paths.join(sp,root,p.source[5..])
  if live:
@@ -123,19 +125,28 @@ pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,
  if !live:
   if cache=snapshots: dir,captured=cache.find(sp,root,p.name,p.sha)
   if captured==none: dir=pkg_vendor.verified(sp,root,p.name,p.sha,err)
- if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured): return ""
+ if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured,probe): return ""
  dir
 
 _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent const *LockedPkg,
- live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str) bool uses io alloc mem:
+ live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str,
+ probe ?*DependencyProbe) bool uses io alloc mem:
  scratch=pool_new();issue="";text=""
  children=vec.new<Dep>()
  ok=if raw=captured: parse_deps_str(&scratch,raw,&children,&issue,none)
  else: read_deps(&scratch,dir,&children,&issue,raw=&text)
  if !ok { *err=sp.dup(issue);return false}
  if dst=manifest: *dst=captured??sp.dup(text)
+ valid=_manifest_edges(sp,&scratch,root,base,pins,parent,&children,live,routes,err)
+ if !valid: if query=probe:
+  for dep in children:
+   if n=query.indices.get(dep.name): query.observed.push(n)
+ valid
+
+_manifest_edges(sp,scratch *Pool,root,base str,pins const *Vec<LockedPkg>,parent const *LockedPkg,
+ children *Vec<Dep>,live bool,routes ?*Vec<load.PkgInfo>,err *str) bool uses io alloc mem:
  i=0
- for d in children:
+ for d in *children:
   while i<parent.deps.len&&str_lt(parent.deps[i],d.name): i++
   if i==parent.deps.len||parent.deps[i]!=d.name:
    *err=join2(sp,"lock_deps_mismatch:",parent.name);return false
@@ -144,21 +155,21 @@ _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent con
   source=pins[n].source
   if d.kind==SPEC_PATH:
    if base.len==0 { *err="remote_path";return false}
-   if pkg_paths.pin_matches(&scratch,root,base,d.val,source,live): continue
-  elif pkg_source.matches(&scratch,root,d,source,""): continue
+   if pkg_paths.pin_matches(scratch,root,base,d.val,source,live): continue
+  elif pkg_source.matches(scratch,root,d,source,""): continue
   *err=join2(sp,if d.kind==SPEC_VER: "lock_mvs_conflict:" else: "drift:",d.name)
   return false
  if children.len==parent.deps.len:
   // Prefer the verified edge if another parent is offline.
   if live: if paths=routes:
-   for d in children:
+   for d in *children:
     if d.kind!=SPEC_PATH: continue
     n=find_pkg(pins,d.name);paths[n].via=n
   return true
  if str.starts_with(parent.source,"registry:"):
-  if !parent.index_known: return _legacy_edges(sp,&parent.deps,pins,&children,err)
+  if !parent.index_known: return _legacy_edges(sp,&parent.deps,pins,children,err)
   names=map.str_new()
-  for d in children: names.set(d.name,1)
+  for d in *children: names.set(d.name,1)
   for edge in parent.index_deps:
    if at=str.index_of_byte(edge,'@'): names.set(edge[..at],1)
   if names.len==parent.deps.len: return true

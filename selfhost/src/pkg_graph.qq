@@ -11,15 +11,21 @@ import pool.*
 import std/map
 
 struct WhyNode: idx,parent uint;live bool
+struct WhyEdge: idx,parent uint
 
 struct WhyWalk:
  indices map.StrMap
  nodes Vec<WhyNode>
  seen Vec<byte>
  stale Vec<uint>
+ observed Vec<WhyEdge>
 
 WhyWalk.close() uses alloc:
- indices.close();nodes.close();seen.close();stale.close()
+ indices.close()
+ nodes.close()
+ seen.close()
+ stale.close()
+ observed.close()
 
 // A stale live route and a usable recorded route can reach the same pin.
 WhyWalk.enqueue(idx,parent uint,live bool=false) uses alloc:
@@ -70,38 +76,37 @@ _seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,walk *WhyWalk,err 
   if idx=walk.indices.get(dep.name): walk.enqueue(idx,ast.NO,dep.kind==SPEC_PATH)
  true
 
-// A new live dependency may be missing from both the lock's edge list and its rows.
-// Reuse the manifest checked by selected_dir. A dependency's test inputs stay local to its tests.
-_declares(sp *Pool,text,name str) bool uses alloc mem:
- if text.len==0||name.len==0: return false
- use deps=vec.new<Dep>()
- issue=""
- parse_deps_str(sp,text,&deps,&issue,none)&&find_pkg(&deps,name)!=ast.NO
-
 pkg enum Route: live,recorded,stale
 
 // Only a missing checkout can supply the rest of a route from the lock alone.
-pkg route(sp *Pool,root str,pins const *Vec<LockedPkg>,i uint,manifest ?*str=none) Route uses io alloc mem:
+pkg route(sp *Pool,root str,pins const *Vec<LockedPkg>,i uint,
+ probe ?*pkg_resolve.DependencyProbe=none) Route uses io alloc mem:
  issue=""
- dir=pkg_resolve.selected_dir(sp,root,pins,i,true,&issue,manifest=manifest)
+ dir=pkg_resolve.selected_dir(sp,root,pins,i,true,&issue,probe=probe)
  if dir.len>0: return .live
  if str.starts_with(issue,"missing:"): return .recorded
  .stale
 
-_find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing str="") uint uses io alloc mem:
- cursor=0
+_find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,start uint=0) uint uses io alloc mem:
+ cursor=start
  while cursor < walk.nodes.len:
   idx=walk.nodes[cursor].idx
   if idx==target: return cursor
   live=walk.nodes[cursor].live
   if live:
    use scratch=pool_new()
-   text=""
-   capture ?*str=if missing.len>0: &text else: none
-   status=route(&scratch,root,pins,idx,capture)
+   use children=vec.new<uint>()
+   query=pkg_resolve.DependencyProbe{indices=&walk.indices observed=&children}
+   status=route(&scratch,root,pins,idx,&query)
    if status==.stale:
-    if _declares(&scratch,text,missing): walk.enqueue(target,cursor)
-    else: walk.stale.push(idx)
+    walk.stale.push(idx)
+    if target==pins.len:
+     for child in children:
+      if child==target: walk.enqueue(target,cursor)
+    else:
+     // A diagnostic from an observed edge starts at this stale checkout.
+     walk.nodes[cursor].parent=ast.NO
+     for child in children: walk.observed.push(WhyEdge{idx=child parent=cursor})
     cursor++
     continue
    live=status==.live
@@ -115,7 +120,7 @@ _find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing str=
 /// At the workspace root every member contributes direct dependencies.
 pkg why_path(sp *Pool,root,project,name str,pkgs const *Vec<LockedPkg>,out *Vec<str>,err *str) bool uses io alloc mem:
  use walk=WhyWalk{indices=map.str_with_cap(pkgs.len+1) nodes=vec.new<WhyNode>()
-  seen=vec.zeros<byte>(pkgs.len+1) stale=vec.new<uint>()}
+  seen=vec.zeros<byte>(pkgs.len+1) stale=vec.new<uint>() observed=vec.new<WhyEdge>()}
  for i..pkgs.len: walk.indices.set(pkgs[i].name,i)
  target=walk.indices.get(name) ??pkgs.len
  // Only the queried name can enter the walk without a pin.
@@ -127,7 +132,7 @@ pkg why_path(sp *Pool,root,project,name str,pkgs const *Vec<LockedPkg>,out *Vec<
   for member in members:
    dir=pkg_cache.join_raw(sp,root,member)
    if !_seed(sp,root,dir,name,pkgs,&walk,err): return false
- cursor=_find(root,pkgs,&walk,target,if target==pkgs.len: name else: "")
+ cursor=_find(root,pkgs,&walk,target)
  if target==pkgs.len:
   reason=if cursor==ast.NO: "not_found:" else: "not_locked:"
   *err=join2(sp,reason,name)
@@ -139,9 +144,16 @@ pkg why_path(sp *Pool,root,project,name str,pkgs const *Vec<LockedPkg>,out *Vec<
   out.reverse()
   return true
  // Recorded routes already walked could not reach the target.
- walk.nodes.clear()
+ first=walk.nodes.len
  for i..walk.stale.len: walk.enqueue(walk.stale[i],ast.NO)
- cursor=_find(root,pkgs,&walk,target)
+ cursor=_find(root,pkgs,&walk,target,first)
+ // A new edge from a stale checkout can lead to an already pinned chain.
+ if cursor==ast.NO:
+  first=walk.nodes.len
+  for i..walk.observed.len:
+   edge=walk.observed[i]
+   walk.enqueue(edge.idx,edge.parent)
+  cursor=_find(root,pkgs,&walk,target,first)
  if cursor!=ast.NO:
   while walk.nodes[cursor].parent!=ast.NO: cursor=walk.nodes[cursor].parent
   *err=join2(sp,"drift:",pkgs[walk.nodes[cursor].idx].name)

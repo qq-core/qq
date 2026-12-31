@@ -9,7 +9,7 @@ import tempfile
 
 from pkg_mvs_fixture import ROOT, V, Project, manifest, package, run
 from pkg_vendor_cases import cache_output, cache_pinned, command, config, workspace_output
-from pkg_why_live_fixture import check_live_routes, check_offline_path_alias
+from pkg_why_live_fixture import check_live_new_edge, check_live_routes, check_offline_path_alias
 from seed_fixture import seed_copy
 
 
@@ -419,13 +419,14 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
+    live = (check_live_routes, check_live_new_edge, check_offline_path_alias)
     cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
-             why_stale_local_route, check_live_routes, check_offline_path_alias, vendor, recovered_pin,
+             why_stale_local_route, *live, vendor, recovered_pin,
              shared_pin, aliases, workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             project = Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve())
-            args_for_case = (command,) if case in (check_live_routes, check_offline_path_alias) else ()
+            args_for_case = (command,) if case in live else ()
             case(project, *args_for_case)
         print(case.__name__.removeprefix("check_"), "PASS")
 
