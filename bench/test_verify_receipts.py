@@ -137,6 +137,28 @@ class ReceiptSchema(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     replay_counts(probe, "riscv32-raw", self.artifact, self.verified, raw_data=suffix)
 
+    def test_mir_test_drivers(self):
+        from mir_driver import check_tests, run_tests
+
+        source = self.artifact.with_suffix(".qq")
+        source.write_text('test r#"a "quote""#: assert(true)\ntest "next": assert(true)\n')
+        case = dict(file=str(source), name='a "quote"', ok=True)
+        row = dict(target=self.target, release=True, backend_verified=True, verified_drivers=1,
+                   total=2, passed=2, failed=0, cases=[case, dict(case, name="next")])
+
+        def check(**changes):
+            return check_tests(json.dumps(row | changes), [str(source)], self.target, verify_output=True)
+
+        sibling = source.with_name("sibling.qq")
+        sibling.write_text(source.read_text())
+        other = dict(row, cases=[dict(c, file=str(sibling)) for c in row["cases"]])
+        with patch("mir_driver.run", side_effect=map(json.dumps, (row, other))):
+            self.assertEqual(run_tests("qq", self.target, [str(source), str(sibling)], verify_output=True), 4)
+        for change in (dict(cases=[case], passed=1, total=1),
+                       dict(backend_verified=False), dict(verified_drivers=True), dict(target="wasm32")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+
     def test_direct_driver_receipt(self):
         def check(row, target=self.target, release=True):
             return verified_artifact(json.dumps(row), self.artifact, target, release)

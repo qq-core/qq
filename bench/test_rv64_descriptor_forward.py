@@ -2,7 +2,6 @@
 """Check RV64 by-value descriptor forwarding and caller frame use."""
 
 import argparse
-from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -11,7 +10,7 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, unique_fields
-from mir_test_labels import names
+from mir_driver import run_tests
 from validate_bins import _objdump_cmd
 from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
@@ -136,27 +135,6 @@ def check_runtime(runner, binary, release):
             raise ValueError(f"{binary.name} with {args!r}: expected {expected!r}, got {actual!r}")
 
 
-def check_order(compiler, profile, settings):
-    flags = ("--release",) if profile == "release" else ()
-    order = subprocess.run(
-        [compiler, "test", "--json", "--no-cache", "-t", TARGET, "--verify-output", *flags, *ORDER_FILES],
-        cwd=ROOT, env=settings, capture_output=True, text=True, timeout=60,
-    )
-    if order.returncode or order.stderr:
-        raise ValueError(f"{profile} MIR2 order tests failed\n{order.stdout}{order.stderr}")
-    report = json.loads(order.stdout, object_pairs_hook=unique_fields)
-    cases = report["cases"]
-    expected = Counter((path, name) for path in ORDER_FILES for name in names((ROOT / path).read_bytes()))
-    seen = Counter((case["file"], case["name"]) for case in cases)
-    if (report["target"] != TARGET or report["release"] is not (profile == "release")
-            or report["backend_verified"] is not True or report["verified_drivers"] < 1
-            or seen != expected or {path for path, _ in seen} != set(ORDER_FILES)
-            or report["failed"] != 0 or report.get("skipped")
-            or report["total"] != len(cases) or report["passed"] != len(cases)
-            or any(case["ok"] is not True or case.get("skipped") for case in cases)):
-        raise ValueError(f"{profile} MIR2 order tests failed\n{order.stdout}")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -181,7 +159,8 @@ def main() -> int:
             binary = root / profile
             build_verified(compiler, probe, source, binary, flags, settings)
             check_runtime(runner, binary, profile == "release")
-            check_order(compiler, profile, settings)
+            run_tests(compiler, TARGET, ORDER_FILES, "--no-cache", verify_output=True,
+                      release=profile == "release", timeout=60, env=settings)
         asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", binary], text=True, timeout=15)
         check_forwarding(asm)
     print("PASS RV64 descriptor forwarding, evaluation order, MIR2 frame initialization, retained checks and verifier replays")

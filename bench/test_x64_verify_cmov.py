@@ -2,7 +2,6 @@
 """Verify release x64 conditional moves for disjoint counters and gzip bounds."""
 import argparse
 import gzip
-import json
 import os
 import random
 import string
@@ -11,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from direct_host import direct_runner, verified_artifact
+from mir_driver import check_tests
 from verify_output import PROBE_QQ, elf64_test_image, pe64_text_image, run_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,11 +194,9 @@ def main():
         check_debug_frames(probe, work)
 
     checked(qq, "test", "-t", "native", "selfhost/src/verify_mc_x64_cmov_test.qq")
-    decoder = json.loads(checked(qq, "test", "-t", "x86_64-linux", "--release", "--verify-output",
-                                 "--no-cache", "--json", "selfhost/src/verify_x64_decode_test.qq"))
-    if not (decoder["total"] > 0 and decoder["passed"] == decoder["total"] and decoder["failed"] == 0
-            and decoder["verified_drivers"] == 1 and decoder["backend_verified"] is True):
-        raise RuntimeError(f"incomplete x64 decoder verification: {decoder}")
+    decoder = "selfhost/src/verify_x64_decode_test.qq"
+    report = checked(qq, "test", "-t", "x86_64-linux", "--release", "--verify-output", "--no-cache", "--json", decoder)
+    check_tests(report, [decoder], "x86_64-linux", verify_output=True)
     print("PASS x64 decoder, debug frame bounds, conditional moves and verified gzip output")
 
 

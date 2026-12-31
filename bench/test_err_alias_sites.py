@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the error-alias source span fixtures with both compilers."""
 
-from test_queued_qq_fixtures import run_fixture
+from test_stdlib_inline import run_fixture
 
 if __name__ == "__main__":
     cases = {"selfhost/tests/err_alias_sites.qq": (

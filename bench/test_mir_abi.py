@@ -7,7 +7,7 @@ import tempfile
 
 from direct_host import direct_runner
 from mir_driver import ROOT, build_host_driver, run
-from test_shared_mir import SOURCE, harness, vectors
+from test_shared_mir import SOURCE, harness
 
 # The cross-target harness needs only a Linux exit call. No target libc or
 # sysroot is needed. The ABI passes the return status to exit in x0 or a0.
@@ -106,10 +106,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_mir_abi_") as td:
         tmp = Path(td)
         src, c = tmp / "scalar.qq", tmp / "test.c"
-        body, count = harness()
+        body, count, functions = harness()
         src.write_text(SOURCE)
         decls = ["#include <stdint.h>", "typedef struct {const unsigned char *data; uint64_t len;} View;"]
-        functions = sorted({fid for fid, _, _ in vectors()})
         for fid in functions:
             decls.append(f"extern int f{fid}(uint64_t*,const uint64_t*,const View*,uint64_t);")
         c.write_text("\n".join(decls) + body)

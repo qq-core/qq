@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 from callable_execution import borrowed, diagnostics, pointers, run, typed
-from test_queued_qq_fixtures import check as check_fixture
+from test_stdlib_inline import check as check_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 INVALID = "fallible callback requires a resolved, nonempty set of error tags"

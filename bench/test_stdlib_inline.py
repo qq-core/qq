@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
 if __package__:
-    from .direct_host import direct_runner, unique_fields
+    from .direct_host import direct_runner
+    from .verify_receipts import check_test_report
 else:
-    from direct_host import direct_runner, unique_fields
+    from direct_host import direct_runner
+    from verify_receipts import check_test_report
 
 ROOT = Path(__file__).resolve().parents[1]
 SORT_CASES = {
@@ -159,34 +160,7 @@ def _check(compiler, target, strict, sources, expected, timeout, verify, release
         raise ValueError(f"{compiler.name} {target} timed out") from error
     if result.returncode or result.stderr:
         raise ValueError(f"{compiler.name} {target} failed\n{result.stdout}{result.stderr}")
-    try:
-        report = json.loads(result.stdout, object_pairs_hook=unique_fields)
-        cases = report.get("cases", []) if not expected else report["cases"]
-        if not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases):
-            raise ValueError("cases must be a list of objects")
-        actual = Counter((case.get("file"), case.get("name")) for case in cases)
-        total = report["total"]
-        passed = report["passed"]
-        failed = report["failed"]
-        skipped = report.get("skipped", 0)
-    except (KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"{compiler.name} {target} emitted malformed test JSON: {error}\n{result.stdout}") from error
-    if any(type(value) is not int for value in (total, passed, failed, skipped)):
-        raise ValueError(f"{compiler.name} {target} emitted non-integer test counts: {report}")
-    if verify:
-        drivers = len({path for path, _ in expected})
-        count = report.get("verified_drivers")
-        if (report.get("target") != target or report.get("release") is not release
-                or (report.get("backend_verified") is not True if drivers else "backend_verified" in report)
-                or type(count) is not int or count != drivers):
-            profile = "release" if release else "dev"
-            raise ValueError(f"{compiler.name} {target} expected {drivers} verified {profile} drivers: {report}")
-    expected_total = sum(expected.values())
-    if (actual != expected or total != expected_total or passed != expected_total
-            or failed != 0 or skipped != 0
-            or any(case.get("ok") is not True or case.get("skipped", False) is not False for case in cases)):
-        raise ValueError(f"{compiler.name} {target} incomplete fixture report: {report}")
-    return expected_total
+    return check_test_report(result.stdout, expected, target, verify=verify, release=release, label=compiler.name)
 
 
 def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86_64-linux",),
@@ -201,11 +175,30 @@ def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86
         print(f"PASS Selfhost {target} {count} verified {label}", flush=True)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def compiler_args(description: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target" / "release" / "qqc")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def run_fixture(fixture: str, cases: dict[str, tuple[str, ...]],
+                runs: tuple[tuple[str, str, str, bool], ...]) -> int:
+    args = compiler_args("Check exact active stdlib and HTTP QQ fixture cases on both compilers.")
+    try:
+        expected = Counter((source, name) for source, names in cases.items() for name in names)
+        for label, compiler_kind, target, strict in runs:
+            compiler = args.qqc if compiler_kind == "qqc" else args.qq
+            count = check(compiler, target, strict, tuple(cases), expected)
+            print(f"PASS {fixture} {label} {count} cases", flush=True)
+    except (KeyError, OSError, ValueError) as error:
+        print(f"FAIL {fixture} {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main() -> int:
+    args = compiler_args(__doc__)
     runs = ((args.qqc, "native", False, "Stage 0 native C11"),
             (args.qq, "native", False, "Selfhost native C11"),
             (args.qq, "interp", True, "Selfhost strict interpreter"),

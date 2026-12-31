@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check HTTP-over-TLS EOF and pipelining with independent compilers."""
-from test_queued_qq_fixtures import run_fixture
+from test_stdlib_inline import run_fixture
 
 CASES = {
     "tests/qq/http_tls_eof.qq": (

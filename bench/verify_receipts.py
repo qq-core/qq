@@ -1,4 +1,5 @@
 """Compare compiler receipts with the verifier's own pass over the emitted bytes."""
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,36 @@ def unique_fields(pairs):
     if len(fields) != len(pairs):
         raise ValueError("duplicate JSON field")
     return fields
+
+
+def check_test_report(raw, expected, target, *, verify, release, label):
+    """Match every selected case and, when requested, one verified driver per nonempty file."""
+    try:
+        report = json.loads(raw, object_pairs_hook=unique_fields)
+        if not isinstance(report, dict):
+            raise ValueError("expected an object")
+        cases = report.get("cases", []) if not expected else report["cases"]
+        if not isinstance(cases, list) or any(not isinstance(case, dict) for case in cases):
+            raise ValueError("cases must be a list of objects")
+        actual = Counter((case["file"], case["name"]) for case in cases)
+        counts = report["total"], report["passed"], report["failed"], report.get("skipped", 0)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"{label} {target} emitted malformed test JSON: {error}\n{raw}") from error
+    if any(type(n) is not int for n in counts):
+        raise ValueError(f"{label} {target} emitted non-integer test counts: {report}")
+    if verify:
+        drivers = len({path for path, _ in expected})
+        count = report.get("verified_drivers")
+        if (report.get("target") != target or report.get("release") is not release
+                or (report.get("backend_verified") is not True if drivers else "backend_verified" in report)
+                or type(count) is not int or count != drivers):
+            profile = "release" if release else "dev"
+            raise ValueError(f"{label} {target} expected {drivers} verified {profile} drivers: {report}")
+    total = sum(expected.values())
+    if (actual != expected or counts != (total, total, 0, 0)
+            or any(case.get("ok") is not True or case.get("skipped", False) is not False for case in cases)):
+        raise ValueError(f"{label} {target} incomplete test report: {report}")
+    return total
 
 
 PROBE_QQ = """\

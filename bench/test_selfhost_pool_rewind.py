@@ -2,9 +2,9 @@
 """Check compiler Pool checkpoints on both compiler generations."""
 
 if __package__:
-    from .test_queued_qq_fixtures import run_fixture
+    from .test_stdlib_inline import run_fixture
 else:
-    from test_queued_qq_fixtures import run_fixture
+    from test_stdlib_inline import run_fixture
 
 
 def main() -> int:

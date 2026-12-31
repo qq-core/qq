@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 """Exercise closed SSA, verification and allocated C11 against an independent scalar oracle."""
 import argparse
-from collections import Counter
-import json
 import math
 from pathlib import Path
 import random
 import tempfile
 
-import mir_byte_view_cases
-import mir_inline_cases
-import mir_test_labels
-from mir_driver import build_host_driver, run
+import mir_scalar_cases as scalar
+from mir_driver import PILOT, build_host_driver, run, run_tests
 from seed_fixture import ROOT, seed_copy
 
-PILOT = "selfhost/mir"
-TESTS = [f"{PILOT}/mir_test.qq"]
 MASK = (1 << 64) - 1
 DATA = bytes((0, 255, 17, 128, 64, 3, 33))
 SOURCE = """prefix(s str,n uint) uint:
@@ -182,25 +176,12 @@ exit_nested(s str,i,d uint,skip bool) uint:
 
 exit_caller(s str,i,d uint,skip bool) uint:
  (s[0] as uint)+exit_nested(s,i,if i==2: 60/d else: d,skip)
-""" + mir_inline_cases.SOURCE + mir_byte_view_cases.SOURCE
-
-
-def case_names(path):
-    return list(mir_test_labels.names((ROOT / path).read_bytes()))
+""" + scalar.SOURCE
 
 
 def tests(compiler, target, files, *, verify_output=False):
-    verification = ("--verify-output",) if verify_output else ()
-    out = run(compiler, "test", "--json", "--release", "--warn-leaks", *verification, "-t", target, *files)
-    report = json.loads(out)
-    expected = Counter((path, name) for path in files for name in case_names(path))
-    cases = report["cases"]
-    seen = Counter((case["file"], case["name"]) for case in cases)
-    if (seen != expected or set(files) != {path for path, _ in seen}
-            or report["total"] != report["passed"] or report["passed"] != seen.total()
-            or report["failed"] or any(c["ok"] is not True or c.get("skipped") for c in cases)):
-        raise ValueError(out)
-    print(f"{target} passed {seen.total()} MIR tests", flush=True)
+    count = run_tests(compiler, target, files, "--warn-leaks", verify_output=verify_output)
+    print(f"{target} passed {count} tests", flush=True)
 
 
 def call_exit(fid, args):
@@ -225,12 +206,7 @@ def call_exit(fid, args):
     return 0, lead + DATA[i] + (40 // d if d else 0)
 
 
-def extra_expected():
-    yield from mir_inline_cases.expected(DATA, MASK, 39)
-    yield from mir_byte_view_cases.expected(DATA, MASK, 43)
-
-
-def vectors(with_extra=True):
+def vectors():
     rng = random.Random(719)
     for k in range(64):
         x, y, z = (rng.getrandbits(64) for _ in range(3))
@@ -370,13 +346,10 @@ def vectors(with_extra=True):
             for skip in (0, 1):
                 inputs = (*args, skip)
                 yield fid, inputs, call_exit(fid, inputs)[1]
-    if with_extra:
-        for fid, args, status, result in extra_expected():
-            yield fid, args, None if status else result
 
 
 def expected():
-    for fid, args, result in vectors(with_extra=False):
+    for fid, args, result in vectors():
         status = 0
         if result is None and (fid == 10 or (fid == 8 and args[0] >= 2)):
             status = 3
@@ -398,12 +371,15 @@ def expected():
             # f3 indexes first. The other mixed cases divide before indexing.
             status = 1 if fid in (8, 14) or (fid == 3 and args[1] >= len(DATA)) or args[2] else 2
         yield fid, args, status, (result or 0) & MASK
-    yield from extra_expected()
+    yield from scalar.inline_cases(DATA, MASK, 39)
+    yield from scalar.view_cases(DATA, MASK, 43)
 
 
 def harness():
+    functions = set()
     rows = []
     for fid, args, status, result in expected():
+        functions.add(fid)
         fields = ",".join(f"UINT64_C({arg})" for arg in args)
         rows.append(f"{{f{fid},{{{fields}}},{status},UINT64_C({result})}}")
     body = """
@@ -431,19 +407,22 @@ int main(void) {
  return 0;
 }
 """
-    return body, len(rows)
+    return body, len(rows), sorted(functions)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
-    parser.add_argument("--tests-only", nargs="+", metavar="FILE",
-                        help="run repo-relative test files without the C11 oracle")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tests-only", nargs="+", metavar="FILE", help="run test files without the C11 oracle")
+    mode.add_argument("--direct-tests", nargs="+", metavar="FILE", help="run only verified x86-64 test drivers")
     parser.add_argument("--verify-output", action="store_true",
                         help="verify the x86-64 test drivers before running them")
     args = parser.parse_args()
-    files = args.tests_only or TESTS
+    if args.direct_tests:
+        return tests(args.qq.resolve(), "x86_64-linux", args.direct_tests, verify_output=True)
+    files = args.tests_only or [f"{PILOT}/mir_test.qq"]
     with tempfile.TemporaryDirectory(prefix="qq_mir_") as td:
         tmp = Path(td)
         tests(seed_copy(tmp, args.qqc.resolve()), "interp", files)
@@ -456,21 +435,21 @@ def main():
             "unsupported(x int) int: x\n",
             "signed_chain(x uint) bool: -7<(x as int)<7\n",
             "identity<T>(x T) T: x\n",
-            mir_inline_cases.budget_source(30),
-            mir_inline_cases.budget_selection(31),
+            scalar.budget_source(30),
+            scalar.budget_selection(31),
             "const OMITTED=3\n",
             "exit_arm(n uint) uint:\n v=match n:\n  0: return 9\n  _: 1\n v+7\n",
-        ) + mir_byte_view_cases.UNSUPPORTED
+        ) + scalar.UNSUPPORTED
         for extra in unsupported:
             src.write_text(SOURCE + extra)
             if run(driver, src, 2, status=1):
                 raise ValueError(f"partial emission after {extra!r}")
-        for near in (mir_inline_cases.budget_source(29), mir_inline_cases.budget_selection(30)):
+        for near in (scalar.budget_source(29), scalar.budget_selection(30)):
             src.write_text(near)
             if run(driver, src, 2).count("int f") != 2:
                 raise ValueError("inline statement budget rejected the limit")
         src.write_text(SOURCE)
-        body, count = harness()
+        body, count, _ = harness()
         for regs in (0, 1, 2, 8):
             output = run(driver, src, regs)
             checks = output.count("return 1;"), output.count("return 2;")
