@@ -1,4 +1,5 @@
 import std/http
+import std/io
 import std/net
 import std/par
 import std/serde
@@ -190,13 +191,12 @@ serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
   pool.run(&w,&body)
  inbox.set(Inbox{stop=true})
 
-Team.start(group *par.Scope,w *Worker,count uint) bool uses alloc io net sync:
+Team.start(group *par.Scope,w *Worker,count uint)!thread uses alloc io net sync:
  for _..count:
   ready=par.oneshot<Peer>()
-  group.go(serve,(Worker{w.counters.clone()},ready.clone())) !thread: return false
-  peer=ready.recv() else return false
+  group.go(serve,(Worker{w.counters.clone()},ready.clone()))?
+  peer=ready.recv() else fail thread
   peers.push(peer)
- true
 
 Team.stop() uses alloc io sync:
  for i..peers.len:
@@ -218,15 +218,15 @@ Team.accept(server *http.Server,pool *Pool) uses alloc io net sync:
     continue
   pool.add(c)
 
-Team.listen(server *http.Server,w *Worker,port uint) bool uses alloc io net sync:
+Team.listen(server *http.Server,w *Worker,port uint)!net|write uses alloc io net sync:
  pool=Pool{poll=net.poller()}
  body=str.buf_with_cap(96)
  pool.poll.add(server.fd(),net.POLL_IN)
- _=pool.poll.wait(0) !net: return false
- puts(f"PORT {port}")
+ _=pool.poll.wait(0)?
+ io.write_stdout(f"PORT {port}\n")?
  while true:
-  incoming=pool.wait() !net: return false
-  if pool.poll.interrupted(): return true
+  incoming=pool.wait()?
+  if pool.poll.interrupted(): return
   if incoming: accept(server,&pool)
   pool.run(w,&body)
 
@@ -240,11 +240,9 @@ Team.listen(server *http.Server,w *Worker,port uint) bool uses alloc io net sync
  counts=vec.with_cap<sync.Atomic>(128)
  for _..128: counts.push(sync.atomic(0))
  worker=Worker{par.shared(counts)}
- group=par.scope()
+ use group=par.scope()
  team=Team{}
- started=team.start(&group,&worker,workers - 1)
- ok=started&&team.listen(&server,&worker,port)
- team.stop()
- group.wait()
- started else thread
- ok else net
+ // Wake started workers before the scope joins them, including on startup errors.
+ defer: team.stop()
+ team.start(&group,&worker,workers - 1)?
+ team.listen(&server,&worker,port)?

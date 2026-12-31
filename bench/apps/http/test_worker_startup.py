@@ -60,6 +60,14 @@ class WorkerStartupTest(unittest.TestCase):
                 calls = self.failed_start([workers], ("?epoll_wait,epoll_pwait", "EIO"))
                 self.assertRegex(calls, r"epoll_p?wait\(.*\) += -1 EIO .*\(INJECTED\)")
 
+    def test_port_write_failure_stops_the_server_and_joins_workers(self):
+        with open("/dev/full", "wb") as output:
+            for workers in ("1", "4"):
+                with self.subTest(workers=workers):
+                    failed = subprocess.run([self.exe, workers], stdout=output, stderr=subprocess.PIPE, timeout=5)
+                    self.assertEqual(failed.returncode, 1, failed.stderr)
+                    self.assertIn(b"write", failed.stderr)
+
     def test_queued_clients_share_both_workers(self):
         with subprocess.Popen([self.exe, "2"], stdout=subprocess.PIPE) as server, ExitStack() as stack:
             stack.callback(server.kill)
