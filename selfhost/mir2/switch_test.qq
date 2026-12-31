@@ -52,6 +52,20 @@ test "integer switch keeps distinct parallel arguments on edges with the same ta
  m.blocks[0].term.yes=m.switch_cases[2].edge
  _reject_switch(&m,Issue.unreachable,3,0)
 
+test "switch witnesses with the same start or length can require different slots":
+ use m=_dispatch()
+ _=m.slot(U64)
+ m.set_init(2,[0,1])
+ first=m.blocks[2].init.first
+ m.blocks[1].init=Span{=first count=1}
+ _reject_switch(&m,Issue.edge_init,0,2)
+ m.blocks[2].init=Span{first=first+1 count=1}
+ _reject_switch(&m,Issue.edge_init,0,2)
+ m.blocks[2].init=m.blocks[1].init
+ assert(verify.check(&m)==none)
+ m.args[m.switch_cases[1].edge.first]=0
+ _reject_switch(&m,Issue.edge,0,1)
+
 test "switch keys are unique unsigned bit patterns at the declared integer width":
  use m=_dispatch()
  m.switch_cases[2].bits=0x100

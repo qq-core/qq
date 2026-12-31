@@ -87,7 +87,7 @@ _switch_cases(m const *Mir,b Block,id uint) ?Failure:
 
 _edge_fields(m const *Mir,b Block,e Edge,binding byte) bool:
  if e.target==0||e.target>=m.blocks.len||!span_within(e.first,e.count,m.args.len): return false
- dst=m.blocks[e.target]
+ dst=&m.blocks[e.target]
  start=0
  if binding!=VOID:
   if dst.params==0||m.code[dst.first].op!=PARAM||m.code[dst.first].ty!=binding: return false
@@ -95,12 +95,12 @@ _edge_fields(m const *Mir,b Block,e Edge,binding byte) bool:
  if e.count!=dst.params-start: return false
  for k in 0..e.count:
   id=m.args[e.first+k]
-  param=m.code[dst.first+start+k]
+  param=&m.code[dst.first+start+k]
   if param.op==VIEW_PARAM:
    src=prior_view(m,b,id,b.end) else: return false
    // A forward edge can name a block whose parameter checks have yet to run.
    if param.x>=m.views.len: return false
-   d=m.views[param.x]
+   d=&m.views[param.x]
    if !src.formal||!src.read_only||src.root!=d.root||src.element!=d.element: return false
   else:
    ty=prior_type(m,b,id,b.end)
@@ -138,6 +138,7 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   result_slot=slot
  elif result>=AGGREGATE_BASE: return Failure{issue=Issue.terminator block=id}
  if (t.kind in RET,RET_ERROR,RET_VIEW,RET_ELEMENT)&&live!=0: return Failure{issue=Issue.ownership block=id at=b.end}
+ previous=Span{}
  for arm in 0..successor_count(t):
   e=m.successor(t,arm)
   binding=if arm==0: bound elif t.kind==INVOKE: ERROR_TAG else: VOID
@@ -147,6 +148,11 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   if distance<64: *ahead|=(1 as uint)<<distance
   remaining=live
   w=m.blocks[e.target].init
+  // Every switch arm has the same outgoing state. Reuse a checked
+  // slot list only after validating this edge's arguments.
+  if t.kind==SWITCH&&w.count!=0:
+   if w.count==previous.count&&w.first==previous.first: continue
+   previous=w
   for j in 0..w.count:
    slot=m.init_slots[w.first+j]
    if slot==result_slot&&arm==0: continue
