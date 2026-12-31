@@ -13,6 +13,8 @@ import sys
 import tempfile
 import time
 
+from linux_clock import _static_elf
+
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """\
@@ -77,11 +79,12 @@ upload_case(mode str) int uses alloc io mem net:
  req.set_body("upload")
  expires=mode=="upload-early-expiry"
  start=clock_ns()
- reply=client.send_timeout(&cfg,&req,0,7) !net {
+ live=mode=="upload-live"
+ reply=client.send_timeout(&cfg,&req,0,if live:2000 else:7) !net {
   if expires&&clock_ns()-start==7_000_000&&client.dead&&!client.c.open: return 0
   return 63
  }
- if expires||clock_ns()-start!=2_000_000||client.dead||reply.status!=200: return 64
+ if expires||(!live&&clock_ns()-start!=2_000_000)||client.dead||reply.status!=200: return 64
  0
 
 idle_case(mode str) int uses alloc io mem net sync:
@@ -108,13 +111,36 @@ idle_case(mode str) int uses alloc io mem net sync:
  if expires||shutdown||req.path()!="/ready"||!conn.is_open(): return 74
  0
 
+// A static interpreter has no dynamic loader. Check the real clock and socket state.
+read_expired(rx *net.TcpStream,limit uint) bool uses io net:
+ buf byte[1]=['z']
+ _=rx.read_once_deadline(buf[..],limit) !timeout {
+  return net.deadline_remaining(limit)==0&&buf[0]=='z'&&rx.open&&!rx.nonblock
+ } !net {return false}
+ false
+
+live_case(rx *net.TcpStream,tx *net.TcpStream) int uses io net:
+ if !read_expired(rx,net.deadline_after(7)?): return 81
+ dl=net.deadline_after(15_000)?
+ if tx.write_str_deadline("x",dl)?!=1||tx.nonblock||!rx.poll_read(2000): return 82
+ if !read_expired(rx,clock_ns()): return 83
+ buf byte[1]
+ n=rx.read_once_deadline(buf[..],dl) !_ {return 84}
+ if n!=1||buf[0]!='x'||rx.nonblock||net.deadline_remaining(dl)<=0: return 85
+ _=tx.write_str_deadline("y",clock_ns()) !net {
+  if tx.open||tx.nonblock||tx.fd>=0||rx.read_into(buf[..])?!=0: return 86
+  return 0
+ }
+ 87
+
 main() int uses alloc io mem net sync:
  mode=arg(1)
  if mode in "idle-ready","idle-expiry","idle-early","idle-early-expiry","idle-late","idle-signal": return idle_case(mode)?
- if mode in "upload-early","upload-early-expiry": return upload_case(mode)?
+ if mode in "upload-live","upload-early","upload-early-expiry": return upload_case(mode)?
  use ln=net.listen("127.0.0.1",0)?
  tx=net.connect("127.0.0.1",ln.port()?)?
  rx=ln.accept()?
+ if mode=="live": return live_case(&rx,&tx)?
  if mode in "read-ready","read-expiry","read-early","read-early-expiry","read-late":
   return read_case(&rx,&tx,mode)?
  write_case(&tx,&rx,mode)?
@@ -205,6 +231,13 @@ def check(command, preload, first_window):
             raise AssertionError((mode, result))
 
 
+def check_live(command):
+    for mode in ("live", "idle-ready", "upload-live"):
+        result = run_case(command, mode, {"QQ_STD": str(ROOT / "std")})
+        if (result.returncode, result.stdout, result.stderr) != (0, b"", b""):
+            raise AssertionError((mode, result))
+
+
 def check_signal(command):
     # The child has installed its handler before announcing that it is ready.
     with subprocess.Popen(
@@ -240,7 +273,12 @@ def main():
             cwd=ROOT, check=True, timeout=20,
         )
         for compiler in (args.qq.resolve(), args.qqc.resolve()):
-            check([compiler, "run", "--release", "-t", "interp", source, "--"], preload, 10000)
+            command = [compiler, "run", "--release", "-t", "interp", source, "--"]
+            if _static_elf(compiler):
+                check_live(command)
+                print(f"PASS {compiler.name} static interpreter with live TCP and HTTP deadlines")
+            else:
+                check(command, preload, 10000)
             executable = scratch / f"tcp-{compiler.name}"
             subprocess.run(
                 [compiler, "build", "--release", "-t", "native", "-o", executable, source],
