@@ -59,19 +59,27 @@ def conditional(trial):
         require(watched(trial, record, True) == before, "reverting the branch lost the original bounds check")
 
 
-def scalar_call(trial):
+def scalar_call(trial, divide=False):
     # The return stays constant while a changed local reaches another module.
     change(trial.main, "import core\ncheck() uint: core.offset()\n")
-    change(trial.root / "side.qq", "fetch(i uint) uint:\n a uint[2]=[7,13]\n a[i]\n")
+    body = " 21/(3-i)" if divide else " a uint[2]=[7,13]\n a[i]"
+    change(trial.root / "side.qq", "fetch(i uint) uint:\n" + body + "\n")
     source = "import side\noffset() uint:\n n=1\n x=side.fetch(n)\n x&0\n"
     change(trial.core, source)
     record, before = baseline(trial)
     require(before[2][0] == 0, before[2])
+    seed = trial.records(pin=True)
     change(trial.core, source.replace("n=1", "n=3"))
     after = compare(trial, record, before)
-    require(after[2][0] == 1 and b"side.qq:3" in after[2][2], after[2])
+    trap = b"(div0) at side.qq:2" if divide else b"(bounds) at side.qq:3"
+    require(after[2][0] == 1 and trap in after[2][2], after[2])
+    require(trial.records() == seed, "changing a local passed to a helper replaced the checked graph")
     change(trial.core, source)
-    require(watched(trial, record, True) == before, "reverting the local lost the original bounds check")
+    require(watched(trial, record, True) == before, "reverting the local changed the result")
+
+
+def scalar_divisor(trial):
+    scalar_call(trial, divide=True)
 
 
 def proof_sites(trial):
@@ -471,7 +479,8 @@ def main():
         print("SKIP native x86-64 Linux required")
         return
     for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, array_proofs, pools,
-                 decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call, conditional):
+                 decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call, scalar_divisor,
+                 conditional):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
             case(trial)

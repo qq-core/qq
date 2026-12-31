@@ -67,7 +67,7 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    if t.kind!=TE_NAMED||scalar_by_name(t.s)!=ty||!serde.eq(t,&ctx.tys[y.a]): return false
    _expr(sm,x.b,y.b,edits)
   EK_BINARY:
-   if x.a in BO_DIV,BO_REM: return false
+   if (x.a in BO_DIV,BO_REM)&&!_narrow(edits): return false
    if x.a!=y.a:
     edit=edits else return false
     if !edit.consume(*x,*y): return false
@@ -81,7 +81,14 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
     if !_direct(sm,sm.einfo[u].ty)||!_expr(sm,u,ctx.ids[y.b+i],edits,exact): return false
    true
   EK_CALL:
-   if exact&&sm.einfo[x.a].rk!=RK_FN: return false
+   if exact&&sm.einfo[x.a].rk!=RK_FN:
+    // Bit counts can change when a local changes. Recheck their consumers
+    // and compare both the checked callee and the whole argument below.
+    callee=&sm.einfo[x.a]
+    if callee.rk!=RK_BUILTIN||!(callee.r1 in BI_CLZ,BI_CTZ,BI_POPCNT): return false
+    if ctx.exprs[x.a].kind!=EK_IDENT||ty!=T_U64||x.ival!=1: return false
+    arg=&ctx.cargs[x.d]
+    if arg.has_name||arg.is_def||sm.einfo[arg.val].ty!=T_U64: return false
    if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,edits,exact): return false
    for i..x.ival:
     u=&ctx.cargs[x.d+i]
@@ -114,7 +121,8 @@ _stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
   SK_ASSIGN:
    if x.b!=y.b||sm.ctx.exprs[x.a].kind!=EK_IDENT: return false
    if sm.ctx.exprs[x.a].s!=sm.ctx.exprs[y.a].s: return false
-   if x.b!=AO_SET&&(!_narrow(edits)||!(x.b in AO_ADD,AO_SUB,AO_MUL,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR)): return false
+   if x.b!=AO_SET:
+    if !_narrow(edits)||!(x.b in AO_ADD,AO_SUB,AO_MUL,AO_DIV,AO_REM,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR): return false
    _expr(sm,x.a,y.a,edits)&&_expr(sm,x.c,y.c,edits)
   SK_BREAK|SK_CONT: !_narrow(edits)
   SK_IF: (!_narrow(edits)||x.d==0)&&_if(sm,x.a,y.a,edits)
@@ -131,7 +139,7 @@ _block(sm const *Sema,a,n,b,m uint,edits ?*mod_cache_scalar_edit.Edits) bool:
 
 _scalar_signature(sm const *Sema,f const *FnInfo) bool:
  if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||!_scalar(f.ret): return false
- if (f.decl_eff|f.inf_eff|f.type_eff)!=0: return false
+ if (f.decl_eff|f.type_eff|(f.inf_eff&~EFF_DIV))!=0: return false
  for i in f.par_s..f.par_s+f.par_n:
   if !_scalar(sm.fparams[i].ty): return false
  true

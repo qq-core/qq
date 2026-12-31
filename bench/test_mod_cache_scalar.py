@@ -124,6 +124,21 @@ def spelling(trial, old, new):
     require(trial.records() == seed, "reverting the spelling lost the original checked generation")
 
 
+def bit_count(trial):
+    change(trial.main, ENTRY)
+    source = "offset() uint:\n n=1\n 64-clz(n)\n"
+    change(trial.core, source)
+    build(trial, 7)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    change(trial.core, source.replace("n=1", "n=0"))
+    build(trial, 1, BOUNDS)
+    require(trial.records() == seed, "an unchanged bit count replaced the checked graph")
+    change(trial.core, source)
+    build(trial, 7)
+    require(trial.records() == seed, "reverting a bit count replaced the checked graph")
+
+
 def adjacent_call(trial):
     change(trial.main, ENTRY)
     source = "offset() uint: adjust(1)+1\nadjust(n uint) uint: n+1\n"
@@ -157,6 +172,21 @@ def comment_offsets(trial):
     change(trial.core, source.replace("Original", "Offset in bytes").replace("n +  2", "n  - 2"))
     build(trial, 1, BOUNDS)
     require(trial.records() != seed, "a moved operator reused the original source layout")
+
+
+def divisor(trial, body):
+    # The return is constant even when a local divisor reaches zero.
+    source = "offset() uint:\n n=1\n" + body + "\n x&0\n"
+    change(trial.main, "import core\nmain() uint: core.offset()\n")
+    change(trial.core, source)
+    build(trial, 0)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    change(trial.core, source.replace("n=1", "n=3"))
+    build(trial, 1, b"(div0) at core.qq:" + str(source.count("\n") - 1).encode())
+    require(trial.records() == seed, "a divisor edit replaced the checked graph")
+    change(trial.core, source)
+    build(trial, 0)
 
 
 def mixed(trial):
@@ -217,7 +247,11 @@ def main():
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),
         ("adjacent call", adjacent_call, ()),
+        ("bit count", bit_count, ()),
+        ("bit argument", fallback, ("offset() uint: popcnt(1)\n", "(1)", "(3)", 1, 2)),
         ("comment offsets", comment_offsets, ()),
+        ("division", divisor, (" x=21/(3-n)",)),
+        ("remainder assignment", divisor, (" x=21\n x%=3-n",)),
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),

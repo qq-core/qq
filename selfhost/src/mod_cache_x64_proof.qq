@@ -159,6 +159,9 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
 
 pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits,returned *bool) bool uses alloc mem io:
  if live.fn_undo.len!=1: return false
+ // A changed divisor can add or remove a check even if the returned
+ // value is unchanged. Recompute the decisions before reading native rows.
+ if edits.scalar()&&live.fn_undo[0].old.inf_eff!=0: return false
  // A single checked name or literal must stand alone.
  if edits.text.noted:
   if !edits.text.seen||edits.matched!=0||edits.sites.len!=0: return false
