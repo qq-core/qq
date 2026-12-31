@@ -18,23 +18,37 @@ def check(exe, root, sdk):
         return subprocess.run([exe, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
                               capture_output=True, text=True, timeout=8)
 
+    marker = "Use `qq find "
+
     for flags in ((), ("--compact",)):
-        missing = run("doc", *flags, "std/file_ops.read_blob")
-        marker = "Use `qq find "
-        line = next((s for s in missing.stderr.splitlines() if s.startswith(marker)), "")
-        if missing.returncode != 2 or missing.stdout or not line:
+        for query, name, docs in (("read_blob", "read_all", "Reads an entire blob"),
+                                  ("lock_range", "Reader.try_lock_range", "Locks part of the file"),
+                                  ("multicast_join", "Socket.join_multicast", "Joins a multicast group")):
+            missing = run("doc", *flags, f"std/file_ops.{query}")
+            line = next((s for s in missing.stderr.splitlines() if s.startswith(marker)), "")
+            if missing.returncode != 2 or missing.stdout or not line:
+                raise AssertionError(missing)
+            command = shlex.split(line.split("`")[1])
+            if command != ["qq", "find", "std/file_ops " + query.replace("_", " ")]:
+                raise AssertionError(command)
+            found = run(*command[1:], "--json")
+            if found.returncode or found.stderr:
+                raise AssertionError(found)
+            rows = json.loads(found.stdout)
+            if [(row["mod"], row["name"]) for row in rows] != [("file_ops", name)]:
+                raise AssertionError(rows)
+            card = run("doc", *flags, f"std/{rows[0]['mod']}.{rows[0]['name']}")
+            if card.returncode or card.stderr or docs not in card.stdout:
+                raise AssertionError(card)
+
+        missing = run("doc", *flags, "std/file_ops.read_wombat")
+        if missing.returncode != 2 or missing.stdout or marker in missing.stderr:
             raise AssertionError(missing)
-        command = shlex.split(line.split("`")[1])
-        if command != ["qq", "find", "std/file_ops.read blob"]:
-            raise AssertionError(command)
-        found = run(*command[1:], "--json")
-        if found.returncode or found.stderr:
-            raise AssertionError(found)
-        rows = json.loads(found.stdout)
-        if [(row["mod"], row["name"]) for row in rows] != [("file_ops", "read_all")]:
-            raise AssertionError(rows)
-        card = run("doc", *flags, f"std/{rows[0]['mod']}.{rows[0]['name']}")
-        if card.returncode or card.stderr or "Reads an entire blob" not in card.stdout:
+        browse = shlex.split(missing.stderr.split("`")[1])
+        if browse != ["qq", "doc", "--compact", "std/file_ops"]:
+            raise AssertionError(browse)
+        card = run(*browse[1:])
+        if card.returncode or card.stderr or "read_all" not in card.stdout:
             raise AssertionError(card)
 
         typo = run("doc", *flags, "std/file_ops.read_al")
@@ -66,11 +80,15 @@ def main():
         sdk = root / "std"
         sdk.mkdir()
         source = "/// Reads an entire blob.\nread_all() uint: 0\n"
+        source += ("struct Reader: page uint\n/// Locks part of the file.\n"
+                   "Reader.try_lock_range() uint: page\n")
         for name in ("other", "_private_ops"):
             (sdk / f"{name}.qq").write_text(source, encoding="utf-8")
-        model = ("struct Reader: page uint\nReader.scan_page() uint: page\n"
+        model = ("Reader.scan_page() uint: page\n"
                  "_read_blob() uint: 1\npkg read_doc_blob() uint: 2\n")
-        (sdk / "file_ops.qq").write_text(source + model, encoding="utf-8")
+        (sdk / "wire.qq").write_text("struct Socket: group uint\n/// Joins a multicast group.\n"
+                                     "Socket.join_multicast() uint: group\n", encoding="utf-8")
+        (sdk / "file_ops.qq").write_text("pub import std/wire: Socket\n" + source + model, encoding="utf-8")
         qq = args.qq.resolve()
         for exe in (qq, seed_copy(root, args.qqc.resolve(), forward_to=qq)):
             check(exe, root, sdk)

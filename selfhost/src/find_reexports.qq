@@ -95,7 +95,7 @@ struct _Owner:
  id uint
  lines map.StrMap
 
-_emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root uint,result *find.Results,
+pkg emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root uint,result *find.Results,
  terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache) uses alloc mem io:
  m=ctx.mods[root]
  use listed=map.u64_new();use groups=vec.new<_Owner>()
@@ -161,5 +161,5 @@ pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Result
  imports.reg_imports(&sm)
  use bad=_conflicts(&ctx,&sm.exports)
  use li=LineIdx{};use comments=doc_comments.Cache{}
- for root in 0..roots: _emit(idx,&ctx,&sm.exports,&bad,root,result,terms,sp,&li,&comments)
+ for root in 0..roots: emit(idx,&ctx,&sm.exports,&bad,root,result,terms,sp,&li,&comments)
  ("","")

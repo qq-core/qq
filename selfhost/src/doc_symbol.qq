@@ -126,17 +126,19 @@ _DocHint._offer(q Selector,owner,name str) uses alloc:
  if score>=distance: return
  recv=owner;symbol=name;distance=score;tie=false
 
-_search_for_missing(modpath,name str) uses io alloc:
+_search_for_missing(sm const *tys.Sema,mi uint,modpath,name str) uses io alloc mem:
  if !str.starts_with(modpath,"std/"): return
  if !cli_sdk_hint.is_module_name(modpath[4..])||!tok.source_identifier(name): return
  if pool.is_priv(name)||str.ends_with(name,"_")||str.contains(name,"__"): return
  if !str.contains(name,"_"): return
  use query=Buf{}
- query.push_byte('"');query.push(modpath);query.push_byte('.')
+ // A dotted query would require the first component to start the public name.
  for b in name: query.push_byte(if b=='_': ' ' else: b)
- query.push_byte('"')
+ if !find.matches(sm,mi,query.as_str()):
+  io.eprintln(f"Use `qq doc --compact {modpath}` to browse the module.")
+  return
  use hint=Buf{}
- cli_sdk_hint.append_search_hint(&hint,query.as_str())
+ cli_sdk_hint.append_search_hint(&hint,f"\"{modpath} {query.as_str()}\"")
  io.eprintln(hint.as_str())
 
 // Pair a type spelling with its public factory only when both come from the same module.
@@ -181,7 +183,7 @@ _typed_method(ctx const *Ctx,entries const []doc_exports.Entry,q Selector) ?str:
   return name
  none
 
-_report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
+_report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc mem:
  io.eprintln(f"qq doc: public symbol not found: {arg}")
  if mi>=sm.ctx.mods.len: return
  ctx=sm.ctx
@@ -215,7 +217,7 @@ _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
      return
    io.eprintln(f"Did you mean {selector}?")
    return
- if q.recv.len==0: _search_for_missing(modpath,q.symbol)
+ if q.recv.len==0: _search_for_missing(sm,mi,modpath,q.symbol)
 
 _DocHint._offer_owner(owner,name str):
  if symbol.len>0&&recv!=owner: tie=true
@@ -224,7 +226,7 @@ _DocHint._offer_owner(owner,name str):
 _symbol_owner(sm const *tys.Sema,mi uint,recv,symbol str) uint:
  sm.exports.owner(mi,if recv.len>0: recv else: symbol)
 
-_select(sm *tys.Sema,q Selector,arg str,mi uint) ?Selected uses io alloc:
+_select(sm *tys.Sema,q Selector,arg str,mi uint) ?Selected uses io alloc mem:
  // Keep locally declared methods ahead of methods on a re-exported type.
  origin=_symbol_owner(sm,mi,q.recv,q.symbol)
  for owner in [mi,origin]:

@@ -280,6 +280,24 @@ _push_words(s str,out *Vec<Term>) uses alloc:
   while pos<s.len&&!str.is_space(s[pos]): pos++
   out.push(search_term(s[start..pos]))
 
+// Test a search hint against the module already loaded for documentation.
+pkg matches(sm const *tys.Sema,mi uint,query str) bool uses io alloc mem:
+ use terms=vec.new<Term>()
+ _push_words(query,&terms)
+ use idx=new_index()
+ use sp=pool_new()
+ ctx=sm.ctx
+ m=ctx.mods[mi]
+ use comments=doc_comments.Cache{}
+ use li=build_lines(ctx.files[m.file].src)
+ use result=Results{limit=1}
+ find_rows.collect(&idx,ctx,mi,&li,comments.at(m.file),&result,&terms,&sp)
+ if result.total==0&&find_reexports.present(ctx,m):
+  // The documentation pass already rejected ambiguous exports.
+  use bad=reexport.empty_index()
+  find_reexports.emit(&idx,ctx,&sm.exports,&bad,mi,&result,&terms,&sp,&li,&comments)
+ result.total>0
+
 _render_batch(idx *Index,queries,paths const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc io:
  if as_json: sb.push_byte('[')
  use qt=vec.new<Term>()
