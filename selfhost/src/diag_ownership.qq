@@ -86,7 +86,9 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
    if t.moved.line==0:
     // Both checkers must identify the same invalidation and borrow.
     agrees=d.mutation==src.mutation&&d.binding.line!=0&&d.binding==src.binding
-    if agrees&&t.cleanup.line!=0&&d.trace.cleanup.line==0: ctx.diags[i].trace.cleanup=t.cleanup
+    if agrees:
+     if t.borrow.line!=0&&d.origin.line==0&&d.trace.owner.line==0: ctx.diags[i].trace.owner=t.owner
+     if t.cleanup.line!=0&&d.trace.cleanup.line==0: ctx.diags[i].trace.cleanup=t.cleanup
     continue
    if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
   t.take=0

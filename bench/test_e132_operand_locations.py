@@ -194,6 +194,8 @@ def check(driver, directory, case):
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
                               "reason": NOTE, "chain": []}
+    from diag_ownership_help import ALIAS, ALIAS_FALLBACK
+    expected["help"] = ALIAS if case.origin else ALIAS_FALLBACK
     timeline = row.pop("timeline")
     def event(kind, point):
         return {"kind": kind, "file": filename, "line": point[0], "col": point[1]}
@@ -215,6 +217,8 @@ def check(driver, directory, case):
     text = plain.stdout + plain.stderr
     if not (plain.returncode == 1 and f"{filename}:{case.primary[0]}:{case.primary[1]}:" in text):
         raise AssertionError(text)
+    if text.splitlines().count("help: " + expected["help"]) != 1:
+        raise AssertionError((case.name, text))
     if case.origin:
         if not (f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {NOTE}" in text):
             raise AssertionError(text)

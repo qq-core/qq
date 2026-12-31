@@ -280,6 +280,8 @@ def causal_sites(binary, wd):
     legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     view = next(r for r in legacy if r["code"] == "E130" and r["line"] == 32)
     require(view["timeline"][-3:] == events((BORROW, 30, 10), (END, 31, 11), (CONFLICT, 32, 14)))
+    import diag_ownership_help
+    diag_ownership_help.verify(binary, wd, NAME, CUTOVER, rows, legacy)
     (wd / NAME).write_text(ORDINARY)
     existing = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     require([r["timeline"] for r in existing] == [

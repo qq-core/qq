@@ -12,7 +12,7 @@ _ownership(d const *Diag) bool: d.code in "E123","E130","E132"
 
 // Keep one event per cause. A move may itself end the borrow. Reserve the
 // conflict and cleanup slots before adding an earlier declaration.
-_events(d const *Diag) _Event[4]:
+_events(d const *Diag) _Chain:
  t=d.trace
  at=if t.conflict.line!=0: t.conflict else: SourceLoc{d.file d.line d.col}
  // Reuse existing secondary sites for diagnostics without a solved CFG.
@@ -26,6 +26,9 @@ _events(d const *Diag) _Event[4]:
  elif d.code=="E123"&&d.origin.line!=0&&d.origin_reason=="cleanup scheduled here":
   t.cleanup=d.origin
   t.moved=at
+ help=_advice(d,&t,at)
+ // The end of an owner supplies close advice. Only a view has a borrow end.
+ if d.code=="E123": t.ended=SourceLoc{}
  out _Event[4]
  n=0
  if t.borrow.line!=0: n++
@@ -49,13 +52,39 @@ _events(d const *Diag) _Event[4]:
  out[i]=_Event{"conflict_op" "conflict" at}
  i++
  if t.cleanup.line!=0&&i<out.len: out[i]=_Event{"deferred_cleanup" "deferred cleanup" t.cleanup}
- out
+ _Chain{out help}
+
+struct _Chain: steps _Event[4],help str
+
+// Keep advice tied to the same evidence as the rendered events.
+_advice(d const *Diag,t const *Trace,at SourceLoc) str:
+ if d.code=="E123":
+  if t.take!=0&&d.suggest_end!=0: return ""
+  if t.ended.line!=0: return "close this value once on each path, after its last use"
+  if t.cleanup.line!=0&&t.moved.line!=0:
+   // The later cleanup can repeat an error already reported at the move.
+   return if t.moved==at: "borrow the value here, or transfer cleanup to the new owner" else: ""
+  if t.cleanup.line!=0: return "let the scheduled cleanup run. Use a smaller scope to close sooner or a new binding for a replacement"
+  if t.moved.line!=0:
+   if t.moved==at: return "borrow with '&' where a reference is accepted, or supply a fresh owner for each move"
+   return "use the value before moving it, or borrow it instead"
+ elif d.code=="E130":
+  if t.moved.line!=0: return "read the view before the move, or borrow again if you can access the new owner"
+  if t.borrow.line!=0&&d.origin_reason=="iteration starts here":
+   return "finish iterating before changing the collection, or save the changes to apply after the loop"
+  if t.ended.line!=0: return "save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"
+ elif d.code=="E132":
+  if t.borrow.line==0: return "use separate storage, or finish the mutation before borrowing the value"
+  if t.moved.line!=0: return "pass an argument that leaves the closure in place until the call returns"
+  return "use separate storage for the two operands, or copy the data you need before the mutable borrow"
+ ""
 
 pkg json(ctx const *Ctx,d const *Diag,sb *Buf,literal ?const *map.StrMap) uses alloc:
  if !_ownership(d): return
  sb.push(",\"timeline\":[")
  comma=false
- for e in _events(d):
+ events=_events(d)
+ for e in events.steps:
   at=e.at
   if at.line==0||at.file>=ctx.files.len: continue
   if comma: sb.push_byte(',')
@@ -70,19 +99,22 @@ pkg json(ctx const *Ctx,d const *Diag,sb *Buf,literal ?const *map.StrMap) uses a
   sb.push_u64(at.col)
   sb.push_byte('}')
  sb.push_byte(']')
+ if events.help.len!=0:
+  sb.push(",\"help\":")
+  sigs.push_jstr(sb,events.help)
 
 pkg source_sites(d const *Diag) SourceLoc[4]:
  sites SourceLoc[4]
  if _ownership(d):
-  for i,e in _events(d): sites[i]=e.at
+  for i,e in _events(d).steps: sites[i]=e.at
  sites
 
-_human(ctx const *Ctx,i uint,sb *Buf,events const *_Event[4],sites const *SourceLoc[4],root str) uses alloc:
+_human(ctx const *Ctx,i uint,sb *Buf,events const *_Chain,sites const *SourceLoc[4],root str) uses alloc:
  d=ctx.diags[i]
  // Keep the secondary notes intact. Show the chain once in execution order.
  started=false
  moved=SourceLoc{}
- for j,e in *events:
+ for j,e in events.steps:
   at=e.at
   if at.line==0||at.file>=ctx.files.len: continue
   if e.kind=="conflict_op"&&(at==moved||(!started&&at==SourceLoc{d.file d.line d.col}&&d.trace.cleanup.line==0)): continue
@@ -100,7 +132,11 @@ _human(ctx const *Ctx,i uint,sb *Buf,events const *_Event[4],sites const *Source
   sb.push_byte(':')
   sb.push_u64(site.col)
  if started: sb.push_byte('\n')
- if d.trace.take!=0&&d.suggest_end!=0:
+ if events.help.len!=0:
+  sb.push("help: ")
+  sb.push(events.help)
+  sb.push_byte('\n')
+ elif d.trace.take!=0&&d.suggest_end!=0:
   sb.push("help: use `")
   pool.push_term_esc(sb,ctx.diags[i].fix_arg)
   sb.push("` to leave an empty owner for cleanup\n")
@@ -109,7 +145,7 @@ pkg human(ctx *Ctx,i uint,sb *Buf) uses alloc:
  if !_ownership(&ctx.diags[i]): return
  events=_events(&ctx.diags[i])
  sites SourceLoc[4]
- for j,e in events:
+ for j,e in events.steps:
   at=e.at
   if at.line==0||at.file>=ctx.files.len: continue
   site=diag_columns.display_location(ctx,at)

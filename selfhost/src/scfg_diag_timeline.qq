@@ -462,6 +462,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
   if t.borrow.line!=0:
    if site=mutation: if site!=t.borrow: t.conflict=site
   elif binding==none: _alias(sm,cfg,d.primary,&t)
+ if (kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE)&&d.origin.line==0: t.ended=_location(d.invalidation)
  owner_use=kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED
  if owner_use||(view&&kind!=SC_DIAG_CLEANUP_MUT)||(kind in SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL):
   t.cleanup=_scheduled(cfg,d.primary)

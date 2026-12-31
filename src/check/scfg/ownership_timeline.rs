@@ -71,9 +71,10 @@ fn attach(diags: &mut [Diag], rows: &[Diag]) {
             let Some(moved) = t.moved else {
                 // Both checkers must identify the same invalidation and borrow.
                 if same(a, b) && d.binding.zip(src.binding).is_some_and(|(a, b)| same(a, b))
-                    && let (Some(trace), Some(cleanup)) = (&mut d.timeline, t.cleanup)
+                    && let Some(trace) = &mut d.timeline
                 {
-                    trace.cleanup.get_or_insert(cleanup);
+                    if t.borrow.is_some() && d.origin.is_none() { trace.owner = trace.owner.or(t.owner); }
+                    trace.cleanup = trace.cleanup.or(t.cleanup);
                 }
                 continue;
             };

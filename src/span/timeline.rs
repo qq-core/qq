@@ -50,30 +50,9 @@ impl Timeline {
         // One move can also end the borrow. Prefer the transferring expression
         // over a second copy of its location, then keep cleanup execution order.
         let conflict = self.conflict.unwrap_or(d.span);
-        let (mut borrow, mut end, mut moved, mut cleanup) = (self.borrow, self.end, self.moved, self.cleanup);
-        let mut owner = self.owner;
-        let distinct = |s: &Span| !same_site(*s, conflict);
-        match d.code {
-            "E130" => {
-                borrow = borrow.or(d.binding.filter(distinct));
-                end = end.or(d.mutation.filter(distinct));
-                if let Some(o) = d.origin.as_ref().filter(|o| distinct(&o.span)) {
-                    match o.reason.as_str() {
-                        "owner declared here" => owner = owner.or(Some(o.span)),
-                        "iteration starts here" => borrow = borrow.or(Some(o.span)),
-                        _ => {}
-                    }
-                }
-            }
-            "E132" => {
-                borrow = borrow.or(d.origin.as_ref().map(|o| o.span).filter(distinct));
-            }
-            "E123" if d.origin.as_ref().is_some_and(|o| o.reason == "cleanup scheduled here") => {
-                cleanup = d.origin.as_ref().map(|o| o.span);
-                moved = Some(conflict);
-            }
-            _ => {}
-        }
+        let (owner, borrow, moved, cleanup) = (self.owner, self.borrow, self.moved, self.cleanup);
+        // The end of an owner supplies close advice. Only a view has a borrow end.
+        let end = self.end.filter(|_| d.code == "E130");
         let causes = usize::from(borrow.is_some()) + usize::from(moved.or(end).is_some()) + usize::from(cleanup.is_some());
         let label = if moved.is_some_and(|s| same_site(s, conflict)) { "conflicting move" } else { "owner moved" };
         let borrow_label = match (d.code, moved.is_some()) {
@@ -91,10 +70,62 @@ impl Timeline {
         ].into_iter().filter_map(|(kind, label, at)| Some((kind, label, at?)))
     }
 
+    fn resolved(&self, d: &Diag) -> (Self, Option<&'static str>) {
+        let mut result = self.clone();
+        let conflict = result.conflict.unwrap_or(d.span);
+        let distinct = |s: &Span| !same_site(*s, conflict);
+        match d.code {
+            "E130" => {
+                result.borrow = result.borrow.or(d.binding.filter(distinct));
+                result.end = result.end.or(d.mutation.filter(distinct));
+                if let Some(o) = d.origin.as_ref().filter(|o| distinct(&o.span)) {
+                    match o.reason.as_str() {
+                        "owner declared here" => result.owner = result.owner.or(Some(o.span)),
+                        "iteration starts here" => result.borrow = result.borrow.or(Some(o.span)),
+                        _ => {}
+                    }
+                }
+            }
+            "E132" => {
+                result.borrow = result.borrow.or(d.origin.as_ref().map(|o| o.span).filter(distinct));
+            }
+            "E123" if d.origin.as_ref().is_some_and(|o| o.reason == "cleanup scheduled here") => {
+                result.cleanup = d.origin.as_ref().map(|o| o.span);
+                result.moved = Some(conflict);
+            }
+            _ => {}
+        }
+        let Self { borrow, end, moved, cleanup, .. } = result;
+        // Keep advice tied to the same evidence as the rendered events.
+        // A checked replacement already has a more specific suggestion.
+        let help = match d.code {
+            "E123" if self.edit.is_some() && d.hint.is_some() => None,
+            "E123" if end.is_some() => Some("close this value once on each path, after its last use"),
+            "E123" if cleanup.is_some() && moved.is_some() => {
+                // The later cleanup can repeat an error already reported at the move.
+                moved.filter(|&at| same_site(at, conflict)).map(|_| "borrow the value here, or transfer cleanup to the new owner")
+            }
+            "E123" if cleanup.is_some() => Some("let the scheduled cleanup run. Use a smaller scope to close sooner or a new binding for a replacement"),
+            "E123" if moved.is_some_and(|s| same_site(s, conflict)) => Some("borrow with '&' where a reference is accepted, or supply a fresh owner for each move"),
+            "E123" if moved.is_some() => Some("use the value before moving it, or borrow it instead"),
+            "E130" if moved.is_some() => Some("read the view before the move, or borrow again if you can access the new owner"),
+            "E130" if borrow.is_some() && d.origin.as_ref().is_some_and(|o| o.reason == "iteration starts here") => {
+                Some("finish iterating before changing the collection, or save the changes to apply after the loop")
+            }
+            "E130" if end.is_some() => Some("save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"),
+            "E132" if borrow.is_some() && moved.is_some() => Some("pass an argument that leaves the closure in place until the call returns"),
+            "E132" if borrow.is_some() => Some("use separate storage for the two operands, or copy the data you need before the mutable borrow"),
+            "E132" => Some("use separate storage, or finish the mutation before borrowing the value"),
+            _ => None,
+        };
+        (result, help)
+    }
+
     pub(super) fn human(&self, sm: &SourceMap, d: &Diag, out: &mut String) {
         let mut started = false;
         let mut moved = None;
-        for (kind, label, site) in self.events(d) {
+        let (resolved, help) = self.resolved(d);
+        for (kind, label, site) in resolved.events(d) {
             let Some(file) = sm.files.get(site.file.0 as usize) else { continue };
             if kind == "conflict_op" && (moved.is_some_and(|s| same_site(s, site))
                 || (!started && same_site(site, d.span) && self.cleanup.is_none()))
@@ -110,17 +141,20 @@ impl Timeline {
             let _ = write!(out, "{line}:{col}");
         }
         if started { out.push('\n'); }
+        if let Some(help) = help { let _ = writeln!(out, "help: {help}"); }
     }
 
     pub(super) fn json(&self, sm: &SourceMap, d: &Diag, out: &mut String) {
         out.push_str(",\"timeline\":[");
         let mut sep = "";
-        for (kind, _, site) in self.events(d) {
+        let (resolved, help) = self.resolved(d);
+        for (kind, _, site) in resolved.events(d) {
             let Some(file) = sm.files.get(site.file.0 as usize) else { continue };
             let (line, col) = file.line_byte_col(site.start);
             let _ = write!(out, "{sep}{{\"kind\":\"{kind}\",\"file\":\"{}\",\"line\":{line},\"col\":{col}}}", json_esc(&file.name));
             sep = ",";
         }
         out.push(']');
+        if let Some(help) = help { let _ = write!(out, ",\"help\":\"{}\"", json_esc(help)); }
     }
 }

@@ -226,6 +226,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED | DIAG_VIEW_MOVED | DIAG_RESERVED_CALL) {
         events.moved = transfer(c, cfg, owner, d.invalidation).or(row.mutation);
     }
+    if matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && d.origin.line == 0 { events.end = point(d.invalidation); }
     let distinct = |s: &Span| s.file != row.span.file || s.start != row.span.start;
     if matches!(d.kind, DIAG_FIELD_MOVE | DIAG_PLACE_MOVE | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_MOVE) {
         events.moved = Some(row.span);
