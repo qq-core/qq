@@ -21,9 +21,37 @@ _other(v Inst,lit uint) uint:
  if v.y==lit: return v.x
  ~0
 
+// For ordered comparisons, require at least one full 16-byte block.
+// The requested range still needs the original view bounds check.
+_full_block(m const *Mir,header uint) bool:
+ t=m.blocks[0].term
+ e=t.yes
+ if t.kind!=JUMP||e.target!=header: return false
+ i=e.first+e.count-2
+ lo=m.code[m.args[i]]
+ hi=m.code[m.args[i+1]]
+ lo.op==LIT&&hi.op==LIT&&hi.x>=16&&lo.x<=hi.x-16
+
+// Earlier tests on this path excluded 0 through key-1 for this hit.
+// A comparison must separate key from every greater unsigned count.
+// Return the branch value for key, including when the literal is first.
+_at_key(m const *Mir,k,key uint,wide bool) ?bool:
+ lit=m.code[k]
+ cmp=m.code[k+1]
+ if lit.op!=LIT: return none
+ if cmp.op in EQ,NE:
+  if lit.x!=key: return none
+  return cmp.op==EQ
+ if !wide||!(cmp.op in LT,LE,GT,GE): return none
+ reverse=cmp.x==k
+ // count < key+1 and count >= key+1 split at the next literal.
+ next=(cmp.op in LT,GE)!=reverse
+ if lit.x!=key+(next as uint): return none
+ (cmp.op in LT,LE)!=reverse
+
 // Follow the actual block arguments. A branch may discard the old
 // destination and its join may put the index back in that position.
-_arm(m const *Mir,p const *Positions,order uint,from []uint) ?(uint,bool):
+_arm(m const *Mir,p const *Positions,order uint,wide bool,from []uint) ?(uint,bool):
  at=p.filter.hit
  first=m.blocks[at]
  width=first.params
@@ -36,13 +64,11 @@ _arm(m const *Mir,p const *Positions,order uint,from []uint) ?(uint,bool):
   e=b.term.yes
   if b.term.kind==BRANCH:
    if taken||b.end!=k+2||b.term.value!=k+1: return none
-   lit=m.code[k]
-   cmp=m.code[k+1]
-   if lit.op!=LIT||lit.x!=key||!(cmp.op in EQ,NE): return none
-   arg=_other(cmp,k)
+   sense=_at_key(m,k,key,wide) else: return none
+   arg=_other(m.code[k+1],k)
    if arg<b.first||arg>=k||from[arg]!=p.count: return none
    taken=order==key
-   if taken==(cmp.op==NE): e=b.term.no
+   if taken!=sense: e=b.term.no
    key+=1
   elif b.end!=k:
    if b.end!=k+2||e.target!=p.filter.latch: return none
@@ -79,9 +105,10 @@ plan(m const *Mir,table const *Signatures,fid,header uint) ?Positions uses alloc
  x=_other(m.code[k+1],k)
  if x<b.first||x>=k-2||m.code[x].ty!=U64: return none
  p=Positions{filter=f count=x-b.first}
+ wide=_full_block(m,header)
  use from=vec.zeros<uint>(m.code.len)
  for j in 0..p.slots.len:
-  slot,taken=_arm(m,&p,j,from[..]) else: return none
+  slot,taken=_arm(m,&p,j,wide,from[..]) else: return none
   for i in 0..j:
    if p.slots[i]==slot: return none
   p.slots[j]=slot

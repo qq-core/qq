@@ -5,33 +5,34 @@ import verify
 import mir2_positions
 import mir2_bounds_test: observe
 
-// Header columns are last, count, first, index and limit. Each arm
-// drops the value it overwrites. The joins restore the header order.
-_cases(change uint) Mir uses alloc:
+// Header columns are last, count, first, middle, index and limit.
+// The left arm drops the old first. The right arm reorders the columns.
+_cases(change uint,op byte=0,reverse bool=false,bound uint=0) Mir uses alloc:
  m=Mir{result=U64}
- row=[U64,U64,U64,U64,U64]
+ row=[U64,U64,U64,U64,U64,U64]
  entry=m.start([U64])
  view=View{root=0 element=U8 formal=true read_only=true}
  src=m.view(VIEW_ARG,view)
  n=m.add(Inst{op=VIEW_LEN ty=U64 x=src})
  zero=m.add(Inst{op=LIT ty=U64})
- begin=m.edge(1,[n,0,n,zero,n])
+ limit=if op==0: n else: m.add(Inst{op=LIT ty=U64 x=16})
+ begin=m.edge(1,[n,0,n,n,zero,limit])
  m.finish(entry,Term{kind=JUMP yes=begin})
  h=m.code.len
  header=m.start(row[..])
- lt=m.add(Inst{op=LT ty=BOOL x=h+3 y=h+4})
- enter=m.edge(2,[h,h+1,h+2,h+3,h+4])
- exit=m.edge(9,[h,h+1,h+2])
+ lt=m.add(Inst{op=LT ty=BOOL x=h+4 y=h+5})
+ enter=m.edge(2,[h,h+1,h+2,h+3,h+4,h+5])
+ exit=m.edge(9,[h,h+1,h+2,h+3])
  m.finish(header,Term{kind=BRANCH value=lt yes=enter no=exit})
  g=m.code.len
  gate=m.start(row[..])
  base=m.view(VIEW_ARG,view)
- place=m.place(PLACE_INDEX,Place{=base ty=U8 item=g+3 formal=true read_only=true},SourceLoc{line=2 col=5})
+ place=m.place(PLACE_INDEX,Place{=base ty=U8 item=g+4 formal=true read_only=true},SourceLoc{line=2 col=5})
  load=m.add(Inst{op=LOAD ty=U8 x=place})
  key=m.add(Inst{op=LIT ty=U8 x=9})
  eq=m.add(Inst{op=EQ ty=BOOL x=key y=load})
- found=m.edge(3,[g,g+1,g+2,g+3,g+4])
- miss=m.edge(7,[g,g+1,g+2,g+3,g+4])
+ found=m.edge(3,[g,g+1,g+2,g+3,g+4,g+5])
+ miss=m.edge(7,[g,g+1,g+2,g+3,g+4,g+5])
  m.finish(gate,Term{kind=BRANCH value=eq yes=found no=miss})
  b=m.code.len
  choose=m.start(row[..])
@@ -42,18 +43,23 @@ _cases(change uint) Mir uses alloc:
   cmp.x=lit
  if change==15: cmp.y=b
  cond=m.add(cmp)
- first=m.edge(4,[b+1,b,b+3,b+4])
- rest=m.edge(5,[b+2,b+1,b+3,b+4])
+ first=m.edge(4,[b+1,b,b+3,b+4,b+5])
+ rest=m.edge(5,[b+1,b+2,b+3,b,b+4,b+5])
  m.finish(choose,Term{kind=BRANCH value=cond yes=first no=rest})
  f=m.code.len
- left=m.start(row[..4])
- take=m.edge(6,[f+1,f,if change==4: f+3 else: f+2,f+2,f+3])
+ left=m.start(row[..5])
+ take=m.edge(6,[f+1,f,if change==4: f+4 else: f+3,f+2,f+3,f+4])
  m.finish(left,Term{kind=JUMP yes=take})
  r=m.code.len
- right=m.start(row[..4])
+ right=m.start(row[..])
  if change==5: _=m.add(Inst{op=DIV ty=U64 x=r y=r+1 loc=SourceLoc{line=5 col=3}})
- more=m.edge(6,[r+2,if change==6: r else: r+1,if change==7: r+2 else: r,r+2,r+3])
- m.finish(right,Term{kind=JUMP yes=more})
+ more=m.edge(6,[r+4,if change==6: r+1 else: r,if change==7: r+4 else: r+1,r+2,r+4,r+5])
+ if op==0: m.finish(right,Term{kind=JUMP yes=more})
+ else:
+  k=m.add(Inst{op=LIT ty=U64 x=bound})
+  test_=m.add(Inst{=op ty=BOOL x=if reverse: k else: r y=if reverse: r else: k})
+  middle=m.edge(6,[r+3,r,r+1,r+4,r+4,r+5])
+  m.finish(right,Term{kind=BRANCH value=test_ yes=middle no=more})
  c=m.code.len
  join=m.start(row[..])
  step=m.add(Inst{op=LIT ty=U64 x=if change==8: 2 else: 1})
@@ -63,20 +69,20 @@ _cases(change uint) Mir uses alloc:
   add.x=step
  if change==16: add.y=c
  inc=m.add(add)
- pass=m.edge(8,[c,if change==11: c+1 else: inc,c+2,c+3,c+4])
+ pass=m.edge(8,[c,if change==11: c+1 else: inc,c+2,c+3,c+4,c+5])
  m.finish(join,Term{kind=JUMP yes=pass})
  s=m.code.len
  skip=m.start(row[..])
- keep=m.edge(8,[s,s+1,s+2,s+3,s+4])
+ keep=m.edge(8,[s,s+1,s+2,s+3,s+4,s+5])
  m.finish(skip,Term{kind=JUMP yes=keep})
  i=m.code.len
  latch=m.start(row[..])
  one=m.add(Inst{op=LIT ty=U64 x=1})
- next=m.add(Inst{op=ADD ty=U64 x=i+3 y=one})
- back=m.edge(1,[i,i+1,i+2,next,i+4])
+ next=m.add(Inst{op=ADD ty=U64 x=i+4 y=one})
+ back=m.edge(1,[i,i+1,i+2,i+3,next,i+5])
  m.finish(latch,Term{kind=JUMP yes=back})
  z=m.code.len
- stop=m.start(row[..3])
+ stop=m.start(row[..4])
  m.finish(stop,Term{kind=RET value=z})
  m
 
@@ -95,18 +101,73 @@ test "filter positions follow dropped and reordered columns across both arms":
    continue
   first=if change in 2,14: 0 else: 2
   assert(p.count==1&&p.last==1&&p.slots[0]==first&&p.slots[1]==2-first)
-  for mask in 0..16:
-   data byte[4]
+  _check(&m,&p)
+
+test "a second position test must separate one from every larger count":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ use m=_cases(0,LT,false,2)
+ // A fixed upper bound alone does not guarantee a full block.
+ e=m.blocks[0].term.yes
+ i=e.first+e.count-2
+ lo=m.args[i]
+ hi=m.args[i+1]
+ for start in [0,m.args[e.first]]:
+  m.args[i]=start
+  assert(verify.check_body(&m,&table,0)==none)
+  assert(mir2_positions.plan(&m,&table,0,1)==none)
+ m.args[i]=lo
+ m.args[i+1]=m.args[e.first]
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_positions.plan(&m,&table,0,1)==none)
+ m.args[i+1]=hi
+ // Each row gives the start, stop and expected selection.
+ for span in [[0,15,0],[1,16,0],[3,18,0],[3,19,1],[0,32,1],[~0,16,0],[~15,~0,0],[~16,~0,1]]:
+  m.code[lo].x=span[0]
+  m.code[hi].x=span[1]
+  assert(verify.check_body(&m,&table,0)==none)
+  assert((mir2_positions.plan(&m,&table,0,1)!=none)==(span[2]==1))
+ // The count moves to column zero. Column one now holds a position.
+ right=m.blocks[5]
+ m.code[right.end-1].x=right.first+1
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_positions.plan(&m,&table,0,1)==none)
+ m.code[right.end-1].x=right.first
+ // A prior match gives no lower bound for a second test.
+ m.code[m.blocks[3].end-1].op=NE
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_positions.plan(&m,&table,0,1)==none)
+ for reverse in [false,true]:
+  _ordered(&table,LT,reverse,if reverse: 1 else: 2)
+  _ordered(&table,LE,reverse,if reverse: 2 else: 1)
+  _ordered(&table,GT,reverse,if reverse: 2 else: 1)
+  _ordered(&table,GE,reverse,if reverse: 1 else: 2)
+
+_ordered(table const *signatures.Signatures,op byte,reverse bool,bound uint) uses alloc panic:
+ for n in [0,1,2,3,~0]:
+  use m=_cases(0,op,reverse,n)
+  assert(verify.check_body(&m,table,0)==none)
+  plan=mir2_positions.plan(&m,table,0,1)
+  if n!=bound:
+   assert(plan==none)
+   continue
+  p=plan else: trap()
+  assert(p.count==1&&p.last==2&&p.slots[0]==2)
+  _check(&m,&p,64)
+
+_check(m *Mir,p const *mir2_positions.Positions,extent uint=4) uses alloc panic:
+ for mask in 0..16:
+  data byte[64]
+  for j in 0..4:
+   if mask&(1<<j)!=0: data[j]=9
+  for count in [0,1,2,~0]:
+   vals=[extent,count,extent,extent]
    for j in 0..4:
-    if mask&(1<<j)!=0: data[j]=9
-   for count in [0,1,2,~0]:
-    vals=[4 as uint,count,4]
-    for j in 0..4:
-     if data[j]!=p.filter.needle: continue
-     index=if vals[p.count]<p.last: vals[p.count] else: p.last
-     vals[p.slots[index]]=j
-     vals[p.count]+=1
-    for j in 0..3:
-     m.blocks[9].term.value=m.blocks[9].first+j
-     got=observe(&m,count,data[..],4)
-     assert(got.trap==0&&got.value==vals[j])
+    if data[j]!=p.filter.needle: continue
+    index=if vals[p.count]<p.last: vals[p.count] else: p.last
+    vals[p.slots[index]]=j
+    vals[p.count]+=1
+   for j in 0..4:
+    m.blocks[9].term.value=m.blocks[9].first+j
+    got=observe(m,count,data[..extent],extent)
+    assert(got.trap==0&&got.value==vals[j])
