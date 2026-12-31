@@ -8,7 +8,7 @@ import mir2/verify
 import mir2/storage: Storage
 import std/vec
 import mir2/signatures
-import mir2/signatures: BY_VALUE,SHARED,VIEW_SHARED
+import mir2/signatures: BY_VALUE,SHARED,MUTABLE,VIEW_SHARED
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
@@ -66,19 +66,29 @@ _debug_frame(g const *CGen,fid uint) bool:
 _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
  if fid>=table.entries.len: return false
  // A method binds its receiver as self, never as a numbered scalar.
- if _function(sm,fid)&&sm.fns[fid].recv<sm.structs.len: return false
+ declared=_function(sm,fid)
+ if declared&&sm.fns[fid].recv<sm.structs.len: return false
  sig=table.entries[fid]
  if sig.result!=types.VOID&&scalar(sig.result).len==0: return false
+ source=declared&&(sm.ctx as uint)!=0
+ if source:
+  f=sm.fns[fid]
+  if f.fallible!=sig.fallible||!_return_type_matches(sig.result,f.ret)||f.par_n!=sig.params.count: return false
  for i in sig.params.first..sig.params.first+sig.params.count:
   if scalar(table.param_types[i]).len==0: return false
   mode=table.param_modes[i]
-  if mode in BY_VALUE,SHARED: continue
-  if mode!=VIEW_SHARED||!_function(sm,fid): return false
+  if !source&&mode in BY_VALUE,SHARED: continue
+  if !declared: return false
   f=sm.fns[fid]
   if f.par_n!=sig.params.count||f.par_s>sm.fparams.len||f.par_n>sm.fparams.len-f.par_s: return false
   ty=sm.fparams[f.par_s+(i-sig.params.first)].ty
-  if ty>=sm.tys.len||(ty!=tys.T_STR&&!sm.is_const_slice(ty)): return false
-  if mirv2_bridge_expr.scalar(sm.elem_ty(ty))!=table.param_types[i]: return false
+  if ty>=sm.tys.len: return false
+  if mode==VIEW_SHARED:
+   if ty!=tys.T_STR&&!sm.is_const_slice(ty): return false
+  elif mode!=BY_VALUE:
+   if !(mode in SHARED,MUTABLE)||!sm.is_ptr(ty)||sm.is_const_ptr(ty)!=(mode==SHARED): return false
+  value=if mode==BY_VALUE: ty else: sm.elem_ty(ty)
+  if mirv2_bridge_expr.scalar(value)!=table.param_types[i]: return false
  true
 
 _invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint) bool:
