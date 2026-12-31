@@ -64,13 +64,13 @@ invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via
  _invalidate_field(sc,st,v,NO,key,fi,ln,col,if field_owner==NO||field_owner==v: field else: 0,index=index)
 
 invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,
- view_slot bool=false,slot bool=false) uses alloc mem io:
+ view_slot bool=false,slot bool=false,replacing bool=false) uses alloc mem io:
  sm=sc.sm;store=key==(target|(1<<30))
  if store&&sm.einfo[target].rk==RK_LOCAL: safety_split.forget_views(sc,st,sm.einfo[target].r1)
  if store&&st.dpaths.len>0: safety_defer.check_defer_write(sc,st,target,fi,ln,col)
  if !store&&(sm.einfo[target].rk==RK_FIELD||safety_pointer.pointer_alias(sc,st,target)):
   safety_pointee.affect_pointers(sc,st,target,key,fi,ln,col,"")
- if st.arena.len>0&&safety_field.mutates_storage(sm,target): invalidate_target_arena(sc,st,target,fi,ln,col)
+ if st.arena.len>0&&safety_field.mutates_storage(sm,target): invalidate_target_arena(sc,st,target,fi,ln,col,replacing)
  if (st.intra_e.len>0&&
   !safety_sum.in_ar_place(sm,&sc.sum.is_ar,target)&&!safety_sum.ty_has_ar_expr(sm,&sc.sum.has_ar,target)):
   safety_intra.invalidate_target(sc,target,false,st,fi,ln,col)
@@ -138,7 +138,7 @@ invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,
    safety_pointee.invalidate_computed(sc,st,cur,target,key,via,store,fi,ln,col)
    return
 
-invalidate_target_arena(sc *SCtx,st *State,target,fi,ln,col uint) uses alloc:
+invalidate_target_arena(sc *SCtx,st *State,target,fi,ln,col uint,replacing bool=false) uses alloc:
  if lambda.invalidate_closure_arena(sc,target,fi,ln,col,st): return
  if st.intra_e.len > 0: safety_intra.invalidate_target(sc,target,true,st,fi,ln,col)
  if st.arena.len==0: return
@@ -147,5 +147,5 @@ invalidate_target_arena(sc *SCtx,st *State,target,fi,ln,col uint) uses alloc:
  roots=&ow.a;roots.clear()
  safety_borrow.collect_place_owners(sc,target,st,roots)
  for i..ow.b.len: push_u_uniq(roots,ow.b[i])
- skip=safety_split.stored_root(sc,target)
+ skip=safety_split.stored_root(sc,target,replacing)
  for i..roots.len: invalidate_arena_owner(st,roots[i],fi,ln,col,skip)

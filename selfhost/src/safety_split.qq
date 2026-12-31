@@ -288,8 +288,14 @@ pkg stored_record(sc *SCtx,ty uint) bool uses alloc:
  _view_storage(sc,ty,&budget,true)
 
 // A write to a local collection cannot reset the string storage it borrows.
-pkg stored_root(sc *SCtx,id uint) uint uses alloc:
+pkg stored_root(sc *SCtx,id uint,replacing bool) uint uses alloc:
  sm=sc.sm
+ // Replacing an inline vector only drops that field. Views of its old storage still expire.
+ if replacing&&sm.einfo[id].rk==RK_FIELD:
+  base=sm.einfo[sm.ctx.exprs[id].a]
+  ty=sm.einfo[id].ty
+  if (base.rk==RK_LOCAL&&base.ty!=NO&&sm.tys[base.ty].kind==K_STRUCT&&
+   ty!=NO&&sm.vec_buf_elem(ty)!=NO&&stored_record(sc,ty)): return base.r1
  while sm.einfo[id].rk==RK_FIELD: id=sm.ctx.exprs[id].a
  ei=sm.einfo[id]
  if ei.rk==RK_LOCAL&&stored_record(sc,ei.ty): ei.r1 else: NO

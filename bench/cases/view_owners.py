@@ -246,6 +246,22 @@ Select.pick(p const *Leaf) const *Leaf: p
 iface Pick: pick(p const *Leaf) const *Leaf
 read(""" + ",".join(f"r{i}" for i in range(32)) + " Pick,p const *Leaf) uint: "
          + "".join(f"r{i}.pick(" for i in range(32)) + "p" + " as const *Leaf)" * 32 + ".n\n"),
+    *[
+        Case("owner_vector_replacement_" + name, "temporal", "check", expected,
+             """import std/vec
+struct Table: a vec.Vec<str>, b vec.Vec<""" + item + """>, """ + extra + """
+make(t const *Table) Table uses alloc:
+ result=Table{}
+ result.a.extend_slice(t.a.as_const_slice())
+ if t.a.len>0: result.a.push(t.a[0])
+ """ + body + "\n", selfhost_strict=True)
+        for name, item, extra, body, expected in (
+            ("array", "str", "x [2]uint", "result.b=vec.new<str>()\n result", "pass"),
+            ("bytes", "byte", "x [2]uint", "view=result.b.as_const_slice()\n _=view.len\n result.b=vec.new<byte>()\n Table{}", "pass"),
+            ("wide", "str", ",".join(f"v{i}" for i in range(28)) + " uint", "result.b=vec.new<str>()\n result", "pass"),
+            ("stale", "str", "x [2]uint", "view=result.b.as_const_slice()\n result.b=vec.new<str>()\n _=view.len\n Table{}", "err:E130"),
+        )
+    ],
     # A local result keeps its receiver alive through the last read.
     Case("owner_pointer_receiver_nested", "temporal", "check", "err:E130",
          """struct Leaf: n uint, link *Leaf

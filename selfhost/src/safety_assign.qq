@@ -72,13 +72,15 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
      if !shorthand: _=safety_expr.safety_expr(sc,sc.sm.ctx.exprs[sa].a,st,drop_live.DEST_READ)
      skip_t=true
   if !reserved&&!skip_t: _=safety_expr.safety_expr(sc,sa,st,drop_live.DEST_PLACE)
- if owning&&!restored: drop_field.note_replace(sc,st,sid,sa,skip_t,&own)
+ replacing=owning&&!restored
+ if replacing: drop_field.note_replace(sc,st,sid,sa,skip_t,&own)
  slot=is_set&&vk==EK_ADDROF&&safety_ptr_literal.slot(sc,st,sa,sc_,s,n)
- invalidate_target(sc,st,sa,sa|(1 <<30),fi,ln,col,slot=slot)
+ invalidate_target(sc,st,sa,sa|(1 <<30),fi,ln,col,slot=slot,replacing=replacing)
  drop_live.note_arm(sc,true,sid,sa,st)
  if !sc.in_trust&&(st.arena.len > 0||st.intra_e.len > 0):
-  arena_target=(owning&&!restored)||safety_sum.in_ar_place(sc.sm,&sc.sum.is_ar,sa)
-  if arena_target||safety_sum.ty_has_ar_expr(sc.sm,&sc.sum.has_ar,sa): invalidate_target_arena(sc,st,sa,fi,ln,col)
+  arena_target=replacing||safety_sum.in_ar_place(sc.sm,&sc.sum.is_ar,sa)
+  if arena_target||safety_sum.ty_has_ar_expr(sc.sm,&sc.sum.has_ar,sa):
+   invalidate_target_arena(sc,st,sa,fi,ln,col,replacing=replacing)
  if is_store:
   if is_set&&(st.cpaths.len > 0||tek==EK_INDEX):
    // A variable index cannot reset its containing array.
