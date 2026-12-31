@@ -69,8 +69,11 @@ _enum_arm(w *Walk,which _Selection,scrut,value,d uint,alt variants.Alternative) 
   via=if slot!=NO: origins.part(current,alt.fields,slot) else: NO
   if via==0: via=pkg_audit_calls.unknown(current.fc.sm,pb.ty)
   current.set_local(pb.var_id,via)
-  pkg_audit_cleanup.local(w,pb.var_id,later=true,source=via)
+  pkg_audit_cleanup.local(w,pb.var_id,later=true)
  _drops(w,which,scrut,value,alt)
+ _bound_arm(w,ar,d,start)
+
+_bound_arm(w *Walk,ar MatchArm,d uint,start pkg_audit_cleanup.Scope) Paths uses alloc mem io:
  branch=w.walk_scope(ar.b_s,ar.b_n,d+1)
  if !branch.exits: branch.exits=pkg_audit_cleanup.exit(w,d,start)
  if current=w.sites:
@@ -127,6 +130,7 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
  value=w.walk_expr(scrut,d+1)
  if value.exits: return value
  selected=NO
+ yes=NO;no=NO;lid=NO
  use join=origins.Join{}
  if r=w.sites:
   ty=w.sm.einfo[scrut].ty
@@ -136,17 +140,30 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
    if r.overlap||input!=0: return _enum(w,eid,scrut,a_s,a_n,d,input)
   known ?uint=if b=value.truth: (if b: 1 else: 0) else: pkg_audit_guard.scalar(w,scrut,narrow=true)
   selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,known)
+  // Each Boolean value selects its first matching arm. Index a_n is
+  // the path that reaches the next statement without executing an arm.
+  if selected==NO: lid=pkg_audit_optional.boolean_local(w,scrut)
+  if lid!=NO:
+   yes=_selected_arm(r.fc.sm,scrut,a_s,a_n,1)
+   no=_selected_arm(r.fc.sm,scrut,a_s,a_n,0)
+   if yes==no: selected=yes
+   if yes==no||yes==NO||no==NO: lid=NO
   if selected==NO: join.start(r)
  paths=Paths{exits=true}
  for i..a_n:
   if selected!=NO&&i!=selected: continue
+  if lid!=NO:
+   if i!=yes&&i!=no: continue
+   pkg_audit_optional.select_arm(w,lid,i==yes)
   ar=w.sm.ctx.arms[a_s+i]
-  if w.sites!=none:
+  start=pkg_audit_cleanup.Scope{}
+  if current=w.sites:
+   start=pkg_audit_cleanup.scope(current)
    pkg_audit_cleanup.unpacked(w,drop_plan.MATCH_UNP_TAG|(a_s+i),scrut)
-   for j..ar.p_n:
-    pi=w.sm.pinfo[ar.p_s+j]
-    for k..pi.b_n: pkg_audit_cleanup.local(w,w.sm.pbinds[pi.b_s+k].var_id,scrut)
-  branch=w.walk_scope(ar.b_s,ar.b_n,d+1)
+   if ar.p_n!=0:
+    pi=w.sm.pinfo[ar.p_s]
+    for k..pi.b_n: pkg_audit_cleanup.local(w,w.sm.pbinds[pi.b_s+k].var_id,later=true)
+  branch=_bound_arm(w,ar,d,start)
   if selected!=NO: return branch
   if r=w.sites: join.arm(r,branch.exits)
   paths=pkg_audit_flow.merge(w,paths,branch)
@@ -154,6 +171,9 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
   if r=w.sites:
    ty=w.sm.einfo[scrut].ty
    full=ty!=NO&&ty!=T_ERR&&return_flow.exhaustive(r.fc.sm,ty,a_s,a_n)
-   join.finish(r,!full)
+   if lid!=NO:
+    full=yes<a_n&&no<a_n
+    if !full: pkg_audit_optional.select_arm(w,lid,yes==a_n)
+   if current=w.sites: join.finish(current,!full)
    if full: return paths
  Paths{}

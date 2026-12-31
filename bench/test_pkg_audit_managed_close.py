@@ -163,6 +163,40 @@ Reader.close() uses mem: _=item.read(ptr)
 )
 
 
+def _guard_after_close(qq, folder, native):
+    project = AuditProject(folder, qq, qq)
+    src = """struct Set: dst *bool
+Set.close(): *dst=true
+"""
+    expected = []
+    for name, guard in (("automatic", "if true:\n  g=Set{&x}"),
+                        ("managed", "if true:\n  use g=Set{&x}"),
+                        ("payload", "if g=Set{&x} as ?Set:")):
+        src += f"""{name}() uint:
+ x=false
+ {guard}
+  _=g.dst
+  if x: return 2
+ if x: return trust {{ 1 }}
+ 0
+"""
+        expected.append({"file": "src/lib.qq", "line": len(src.splitlines()) - 1, "function": "calc." + name})
+    project.package("calc", src)
+    project.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    (project.src / "main.qq").write_text("import calc\nmain() uint: calc.automatic()+calc.managed()+calc.payload()\n")
+    project.run("sync")
+    before = project.snapshot()
+    audit = project.run("pkg-audit")
+    project.unchanged(before)
+    _run(project, [qq, "run", "-t", "interp"], 3)
+    if native:
+        executable = folder / "verified"
+        _run(project, [qq, "build", "--release", "--verify-output", "-t", "x86_64-linux", "-o", executable], 0)
+        _run(project, [executable], 3)
+    wanted = [{"package": "calc", "capability": "trust", "required_by": expected}]
+    return {"case": "close changes a branch guard", "expected": wanted, "actual": audit, "exact": wanted == audit}
+
+
 def _grant_free(qq, folder, native):
     project = AuditProject(folder, qq, qq)
     main = packages(project, False)
@@ -208,6 +242,7 @@ def main():
         folder = Path(directory).resolve()
         rows = [_verify(qq, folder / str(i), *case, args.native) for i, case in enumerate(_CASES)]
         rows.append(_grant_free(qq, folder / "no-grants", args.native))
+        rows.append(_guard_after_close(qq, folder / "guard", args.native))
     for row in rows:
         print(json.dumps(row, sort_keys=True), flush=True)
     if any(not row["exact"] for row in rows):

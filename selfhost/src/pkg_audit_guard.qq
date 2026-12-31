@@ -6,6 +6,17 @@ import pkg_audit_origins: Join
 
 pkg struct Arms: taken,other bool,payload pkg_audit_optional.Presence
 
+// An if expression used as a condition can change locals before it
+// supplies a Boolean. Join each branch only into the successors it reaches.
+pkg struct Choice: want bool,other *Join,saved bool
+
+pkg Choice.select(w *Walk,value Paths) Paths uses alloc:
+ if value.exits: return value
+ arms=_at(w,true,value.truth,want,other)
+ if arms.other: saved=true
+ if arms.taken: return value
+ Paths{exits=true}
+
 struct _Comparison: early,current bool,truth ?bool
 
 pkg scalar(w *Walk,id uint,narrow bool=false,depth uint=8) ?uint:
@@ -91,6 +102,8 @@ pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false,stable
  // The walk keeps a Boolean result only when all paths that finish agree.
  if sm.einfo[left].ty==T_BOOL&&sm.einfo[right].ty==T_BOOL:
   if x=lhs: if y=rhs: return int_eval.word(op,x as uint,y as uint,false)!=0
+  if stable&&(op in BO_EQ,BO_NE):
+   if different=pkg_audit_optional.related(w,left,right): return different==(op==BO_NE)
   if (op in BO_LT,BO_GE)&&(lhs==true||rhs==false): return op==BO_GE
   if (op in BO_GT,BO_LE)&&(lhs==false||rhs==true): return op==BO_LE
  if known=scfg_ir.guard_comparison(sm,left,op,right,narrow=narrow): return known
@@ -127,13 +140,52 @@ _scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
  ctx const *Ctx=w.sm.ctx
  member=ex.kind==EK_IN
  left=if member: ex.a else: ctx.ids[ex.a]
- result=_Comparison{}
  lhs=w.walk_expr(left,d+1)
- if lhs.exits: return result
+ if lhs.exits: return _Comparison{}
+ // A membership test saves the subject once. A later item can change
+ // its source local. Separate the two incoming values only for items
+ // that need it, and bound the work for nested membership tests.
+ if member&&w.sites!=none&&!w.split_member&&lhs.truth==none&&left<w.sm.einfo.len:
+  lid=pkg_audit_optional.boolean_local(w,left)
+  if lid!=NO:
+   for i..ex.c:
+    if !bk_util.is_trap_free(w.sm,w.sm.ctx.ids[ex.b+i]):
+     w.split_member=true
+     result=_split_items(w,ex,d,early,left,lid)
+     w.split_member=false
+     return result
+ _items(w,ex,d,early,left,lhs)
+
+_split_items(w *Walk,ex const *Expr,d uint,early *Join,left,lid uint) _Comparison uses alloc mem io:
+ use join=Join{}
+ if r=w.sites: join.start(r)
+ pkg_audit_optional.select_arm(w,lid,false)
+ a=_items(w,ex,d,early,left,Paths{truth=false})
+ // The last comparison can end each arm on a different successor.
+ // Save every match before joining the two sets of misses.
+ lo=_at(w,a.current,a.truth,false,early)
+ if r=w.sites: join.arm(r,!lo.taken)
+ pkg_audit_optional.select_arm(w,lid,true)
+ b=_items(w,ex,d,early,left,Paths{truth=true})
+ hi=_at(w,b.current,b.truth,false,early)
+ if r=w.sites: join.resume(r,!hi.taken)
+ _Comparison{a.early||b.early||lo.other||hi.other lo.taken||hi.taken false}
+
+_items(w *Walk,ex const *Expr,d uint,early *Join,left uint,lhs Paths) _Comparison uses alloc mem io:
+ member=ex.kind==EK_IN
+ result=_Comparison{}
  stable=true
  count=if member: ex.c else: ex.d
  for i..count:
   right=w.sm.ctx.ids[if member: ex.b+i else: ex.a+i+1]
+  // Only the arms that miss the saved subject reach the next item.
+  if member&&right<w.sm.einfo.len&&w.sm.einfo[right].ty==T_BOOL&&w.sm.ctx.exprs[right].kind==EK_IF:
+   if saved=lhs.truth:
+    arms=condition(w,right,d+1,!saved,early)
+    result.early=result.early||arms.other
+    if !arms.taken: return result
+    stable=false
+    continue
   rhs=w.walk_expr(right,d+1)
   if rhs.exits: return result
   if r=w.sites:
@@ -213,12 +265,22 @@ _logic(w *Walk,ex const *Expr,d uint,want bool,other *Join) Arms uses alloc mem 
 // Keep the requested successor in locals and save the opposite one.
 // The conservative safety walk visits every operand without these snapshots.
 pkg condition(w *Walk,id,d uint,want bool,other *Join) Arms uses alloc mem io:
- if r=w.sites:
+ if w.sites!=none:
   sm=w.sm
-  if (r.locals.len!=0||r.bindings.len!=0)&&id<sm.einfo.len&&id<sm.ctx.exprs.len&&d<audit.WALK_DEPTH:
+  if id<sm.einfo.len&&id<sm.ctx.exprs.len&&d<audit.WALK_DEPTH:
    info=sm.einfo[id]
    if info.rk!=RK_CONST&&info.ty==T_BOOL:
     ex=&sm.ctx.exprs[id]
+    if ex.kind==EK_IF:
+     choice=Choice{=want =other}
+     value=pkg_audit_flow.walk_if(w,ex.a,d+1,&choice)
+     return Arms{taken=!value.exits other=choice.saved}
+    lid=pkg_audit_optional.boolean_local(w,id)
+    if lid!=NO:
+     value=w.walk_expr(id,d)
+     if value.exits||value.truth!=none: return _at(w,!value.exits,value.truth,want,other)
+     pkg_audit_optional.choose(w,lid,want,other)
+     return Arms{true true}
     if ex.kind==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): return _logic(w,ex,d,want,other)
     if ex.kind==EK_UNARY&&ex.a==UO_NOT: return condition(w,ex.b,d+1,!want,other)
     if ex.kind in EK_IN,EK_CHAINED: return _compare_guard(w,ex,d,want,other)

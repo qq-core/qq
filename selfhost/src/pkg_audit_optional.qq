@@ -51,7 +51,10 @@ pkg Presence.payload(sm const *tys.Sema) Presence:
  Presence{sm.tys[ty].a layers-1 absent truth}
 
 // Calls, indirect writes and cleanup can change a binding through an alias.
-pkg struct Binding: lid uint,value Presence
+// arm is the value on the first of two paths when the other has its
+// complement. Pointer targets are Boolean local IDs plus one. If other
+// is present, target and other belong to the first and second paths.
+pkg struct Binding: lid uint,value Presence,arm ?bool,target,other uint
 
 pkg forget(w *Walk):
  if r=w.sites: r.bindings.clear()
@@ -65,24 +68,57 @@ _find(values const []Binding,lid uint) uint:
   else: hi=mid
  lo
 
-_local(w *Walk,lid uint) Presence:
- r=w.sites else return Presence{}
+_binding(w *Walk,lid uint) Binding:
+ r=w.sites else return Binding{}
  i=_find(r.bindings[..],lid)
- if i<r.bindings.len&&r.bindings[i].lid==lid: return r.bindings[i].value
- Presence{}
+ if i<r.bindings.len&&r.bindings[i].lid==lid: return r.bindings[i]
+ Binding{}
+
+_local(w *Walk,lid uint) Presence: _binding(w,lid).value
 
 Presence._known() bool: layers!=0||absent||truth!=none
 
-pkg remember(w *Walk,lid uint,value Presence) uses alloc:
+pkg remember(w *Walk,lid uint,value Presence,target uint=0,arm ?bool=none,other uint=0) uses alloc:
  r=w.sites else return
  if lid==NO: return
  values=r.bindings
  i=_find(values[..],lid)
- if i<values.len&&values[i].lid==lid {values[i].value=value;return}
- if !value._known(): return
- values.push(Binding{lid value})
+ row=Binding{=lid =value =arm =target =other}
+ if i<values.len&&values[i].lid==lid {values[i]=row;return}
+ if !value._known()&&target==0&&arm==none: return
+ values.push(row)
  j=values.len-1
  while j>i {values.swap(j,j-1);j--}
+
+// Enter one successor of a test of a direct Boolean local. Writes and
+// calls invalidate this fact in exactly the same way as an assignment.
+pkg assume(w *Walk,lid uint,truth bool) uses alloc:
+ remember(w,lid,Presence{ty=tys.T_BOOL truth=truth})
+
+// Select one arm of a join. Writes use assume instead, because a new
+// value says nothing about the other locals.
+pkg select_arm(w *Walk,lid uint,truth bool) uses alloc:
+ r=w.sites else return
+ if x=_binding(w,lid).arm:
+  for i..r.bindings.len:
+   if y=r.bindings[i].arm:
+    r.bindings[i].value.truth=(x==y)==truth
+    r.bindings[i].arm=none
+   if r.bindings[i].other!=0:
+    if x!=truth: r.bindings[i].target=r.bindings[i].other
+    r.bindings[i].other=0
+ else: assume(w,lid,truth)
+
+// Choosing one successor consumes the relations from a previous join.
+// Both successors must start from the same relations.
+pkg choose(w *Walk,lid uint,want bool,other *pkg_audit_origins.Join) uses alloc:
+ use saved=vec.new<Binding>()
+ if _binding(w,lid).arm!=none: if r=w.sites: saved.extend_slice(r.bindings[..])
+ select_arm(w,lid,!want)
+ if r=w.sites:
+  other.include(r)
+  if saved.len!=0: restore(r.bindings,saved[..])
+ select_arm(w,lid,want)
 
 pkg restore(values *Vec<Binding>,saved const []Binding) uses alloc:
  values.clear()
@@ -95,16 +131,73 @@ pkg intersect(values *Vec<Binding>,other const []Binding):
   while j<other.len&&other[j].lid<lid: j++
   if j==other.len: break
   if other[j].lid!=lid: continue
-  value=values[i].value.common(other[j].value)
-  if value._known() {values[out]=Binding{lid value};out++}
+  a=values[i];b=other[j]
+  value=a.value.common(b.value)
+  // Rebuild every correlation at the same join. A previous pair of
+  // paths may be independent of this one.
+  arm ?bool=none
+  if value.ty==tys.T_BOOL: if x=a.value.truth: if y=b.value.truth: if x!=y: arm=x
+  target=0;second=0
+  if a.other==0&&b.other==0&&a.target!=0&&b.target!=0:
+   target=a.target
+   if a.target!=b.target: second=b.target
+  if value._known()||arm!=none||target!=0 {values[out]=Binding{lid value arm target second};out++}
  values.truncate(out)
+
+// Only a direct local or an exact local pointer has a stable identity here.
+pkg boolean_local(w *Walk,id uint) uint:
+ sm=w.sm
+ if id>=sm.einfo.len||sm.einfo[id].ty!=tys.T_BOOL: return NO
+ info=sm.einfo[id]
+ if sm.ctx.exprs[id].kind==EK_IDENT&&info.rk==tys.RK_LOCAL: return info.r1
+ dest=_pointee(w,id)
+ if dest==0: return NO
+ dest-1
+
+// Only strip Boolean negations. Other expressions can change a local.
+_strip(sm const *tys.Sema,id uint) (uint,bool):
+ invert=false
+ while id<sm.einfo.len&&sm.einfo[id].ty==tys.T_BOOL:
+  e=&sm.ctx.exprs[id]
+  if e.kind!=EK_UNARY||e.a!=UO_NOT: break
+  id=e.b
+  invert=!invert
+ (id,invert)
+
+_term(w *Walk,id uint) (uint,bool):
+ term,invert=_strip(w.sm,id)
+ (boolean_local(w,term),invert)
+
+_link(w *Walk,id uint) ?bool:
+ lid,invert=_term(w,id)
+ if lid!=NO: if bit=_binding(w,lid).arm: return bit!=invert
+ none
+
+pkg related(w *Walk,left,right uint) ?bool:
+ a,inv_a=_term(w,left)
+ if a==NO: return none
+ b,inv_b=_term(w,right)
+ if b==NO: return none
+ if a==b: return inv_a!=inv_b
+ if x=_binding(w,a).arm: if y=_binding(w,b).arm: return (x!=y)!=(inv_a!=inv_b)
+ none
+
+pkg bitwise(w *Walk,ex const *Expr,left,right ?bool) ?bool:
+ if left==none||right==none:
+  if different=related(w,ex.b,ex.c):
+   if ex.a==BO_XOR: return different
+   if different: return ex.a==BO_OR
+ eager_truth(ex.a,left,right)
 
 // A Boolean payload becomes a condition only after the outer tags are removed.
 pkg resolve(w *Walk,id uint,paths *Paths) bool:
  if id>=w.sm.einfo.len {paths.truth=none;return false}
  info=w.sm.einfo[id]
  kind=w.sm.ctx.exprs[id].kind
- if info.rk==tys.RK_LOCAL&&(info.ty==tys.T_BOOL||(info.ty<w.sm.tys.len&&w.sm.is_opt(info.ty))):
+ if info.ty==tys.T_BOOL:
+  lid=boolean_local(w,id)
+  if lid!=NO: paths.presence=_local(w,lid)
+ elif info.rk==tys.RK_LOCAL&&info.ty<w.sm.tys.len&&w.sm.is_opt(info.ty):
   paths.presence=_local(w,info.r1)
  present=false
  if kind==EK_TRY&&info.rk==tys.RK_OPT_TRY:
@@ -118,6 +211,107 @@ pkg resolve(w *Walk,id uint,paths *Paths) bool:
  else: paths.truth=paths.presence.truth
  present
 
+pkg addressed(sm const *tys.Sema,id uint) uint:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_ADDROF: return 0
+ local=sm.ctx.exprs[id].a
+ if local>=sm.einfo.len||sm.ctx.exprs[local].kind!=EK_IDENT: return 0
+ info=sm.einfo[local]
+ if info.rk==tys.RK_LOCAL&&info.ty==tys.T_BOOL&&info.r1!=NO: return info.r1+1
+ 0
+
+_address_value(w *Walk,id uint) uint:
+ sm=w.sm
+ if id>=sm.einfo.len: return 0
+ if sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==tys.RK_LOCAL:
+  row=_binding(w,sm.einfo[id].r1)
+  return if row.other==0: row.target else: 0
+ addressed(sm,id)
+
+_pointee(w *Walk,target uint) uint:
+ place=w.sm.ctx.exprs[target]
+ if place.kind!=EK_DEREF: return 0
+ _address_value(w,place.a)
+
+// Keep each argument at its evaluation point. The next argument can
+// reassign a pointer or change the Boolean before the callee runs.
+pkg struct Write: target,other uint,input,link ?bool
+
+// A plain dereference can read a different Boolean on each path.
+Write._read(w *Walk,id uint) bool:
+ sm=w.sm
+ term,invert=_strip(sm,id)
+ e=&sm.ctx.exprs[term]
+ if e.kind!=EK_DEREF||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
+ src=sm.einfo[e.a]
+ if src.rk!=tys.RK_LOCAL: return false
+ row=_binding(w,src.r1)
+ if row.other==0: return false
+ first=_binding(w,row.target-1);second=_binding(w,row.other-1)
+ if a=_arm(first.value.truth,first.arm,true):
+  if b=_arm(second.value.truth,second.arm,false):
+   if a==b: input=a!=invert
+   else: link=a!=invert
+ true
+
+pkg Write.capture(w *Walk,id uint,truth ?bool,last bool):
+ sm=w.sm;info=sm.einfo[id];kind=sm.ctx.exprs[id].kind
+ // An argument that can start a new join ends any correlation saved
+ // for an earlier argument. Its exact address or value still stands.
+ if info.ty!=tys.T_BOOL:
+  if kind==EK_IDENT&&info.rk==tys.RK_LOCAL:
+   row=_binding(w,info.r1)
+   target=row.target;other=row.other
+  else:
+   target=addressed(sm,id)
+   if target==0: link=none
+  return
+ input=truth
+ if input==none:
+  link=_link(w,id)
+  if link==none&&_read(w,id): return
+ if last&&other!=0&&kind!=EK_BOOL:
+  lid,_=_term(w,id)
+  if lid==NO {target=0;other=0}
+
+// The pointer may refer to any Boolean local. Keep a value only when
+// the write and the path where that local is untouched agree.
+_may_write(w *Walk,value ?bool):
+ r=w.sites else return
+ rows=r.bindings
+ if value==none {rows.clear();return}
+ end=0
+ for i..rows.len:
+  if rows[i].value.ty==tys.T_BOOL&&rows[i].value.truth==value:
+   rows[end]=rows[i]
+   end++
+ rows.truncate(end)
+
+_arm(value,link ?bool,first bool) ?bool:
+ if b=link: return b==first
+ value
+
+// A conditional pointer only changes its selected path. Keep the other
+// path's old value before recombining the two.
+Write._transfer(w *Walk,store pkg_audit_bool.Store,dest uint,selected ?bool=none) uses alloc:
+ row=_binding(w,dest-1)
+ a=_arm(row.value.truth,row.arm,true)
+ b=_arm(row.value.truth,row.arm,false)
+ if selected!=false: a=store.result(a,_arm(input,link,true))
+ if selected!=true: b=store.result(b,_arm(input,link,false))
+ value=if a==b: a else: none
+ arm=if a!=b&&b!=none: a else: none
+ remember(w,dest-1,Presence{ty=tys.T_BOOL truth=value},arm=arm)
+
+pkg Write.apply(w *Walk,id uint) uses alloc:
+ r=w.sites else return
+ store=pkg_audit_bool.summarize(r.fc.sm,id) else {forget(w);return}
+ if store.unchanged(): return
+ if other!=0:
+  _transfer(w,store,target,true)
+  _transfer(w,store,other,false)
+ elif target==0: _may_write(w,store.result(none,input))
+ else: _transfer(w,store,target)
+
 pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  r=w.sites else return
  values=r.bindings
@@ -128,11 +322,28 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  ty=si.var_ty
  if st.kind==SK_ASSIGN&&!si.is_new:
   if st.a>=w.sm.einfo.len {values.clear();return}
+  target=w.sm.ctx.exprs[st.a]
+  if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_": return
   info=w.sm.einfo[st.a]
-  if info.rk!=tys.RK_LOCAL {values.clear();return}
+  if info.rk!=tys.RK_LOCAL:
+   // A literal cannot change the target between address evaluation and the store.
+   literal=st.b==AO_SET&&st.c<w.sm.einfo.len&&w.sm.ctx.exprs[st.c].kind==EK_BOOL
+   dest=if literal: _pointee(w,st.a) else: 0
+   if dest!=0: assume(w,dest-1,w.sm.ctx.exprs[st.c].flag)
+   elif literal&&target.kind==EK_DEREF&&info.ty==tys.T_BOOL: _may_write(w,w.sm.ctx.exprs[st.c].flag)
+   else: values.clear()
+   return
   lid=info.r1
   ty=info.ty
- if lid==NO||ty>=w.sm.tys.len||(ty!=tys.T_BOOL&&!w.sm.is_opt(ty)): return
+ if lid==NO||ty>=w.sm.tys.len: return
+ rhs=if st.kind==SK_DECL: st.b elif st.kind==SK_ASSIGN&&st.b==AO_SET: st.c else: NO
+ if w.sm.tys[ty].kind==tys.K_PTR:
+  if rhs<w.sm.einfo.len&&w.sm.ctx.exprs[rhs].kind==EK_IDENT&&w.sm.einfo[rhs].rk==tys.RK_LOCAL:
+   row=_binding(w,w.sm.einfo[rhs].r1)
+   remember(w,lid,Presence{},row.target,other=row.other)
+  else: remember(w,lid,Presence{},addressed(w.sm,rhs))
+  return
+ if ty!=tys.T_BOOL&&!w.sm.is_opt(ty): return
  // If the fallback runs, its value is the new payload. A skipped write
  // guarantees only the outer layer.
  tag=Presence{=ty layers=1}
@@ -140,7 +351,9 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  elif !maybe_skipped:
   inner=value.convert(w.sm,w.sm.tys[ty].a)
   tag=Presence{ty inner.layers+1 inner.absent inner.truth}
- remember(w,lid,tag)
+ // Copying a Boolean can preserve which side of the last branch ran.
+ arm=if ty==tys.T_BOOL&&tag.truth==none&&rhs!=NO: _link(w,rhs) else: none
+ remember(w,lid,tag,arm=arm)
 
 // Tuple targets take effect together after the right side has run. A
 // surviving tuple literal can supply constants, never a later local read.

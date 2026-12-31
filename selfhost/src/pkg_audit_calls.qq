@@ -93,6 +93,30 @@ pkg unknown(sm *Sema,ty uint) uint: if _route_type(sm,ty): NO else: 0
 
 pkg struct Arguments: slots,selected,receiver,target uint
 
+pkg walk_arguments(w *Walk,id,d uint) pkg_audit_flow.Paths uses alloc mem io:
+ ex=&w.sm.ctx.exprs[id]
+ count=ex.ival;first=ex.d;callee=ex.a
+ args=Arguments{}
+ store=pkg_audit_optional.Write{}
+ if r=w.sites: if r.overlap: args.start(r,id)
+ for i..count:
+  ca=w.sm.ctx.cargs[first+i]
+  if ca.is_def:
+   if r=w.sites:
+    r.default_arg(callee,ca.val,args.selected)
+    if current=w.sites: if current.overlap: args.save(current,id,i)
+    continue
+  value=w.walk_expr(ca.val,d+1)
+  if value.exits: return pkg_audit_flow.Paths{exits=true}
+  if r=w.sites:
+   if count<=2: store.capture(w,ca.val,value.truth,i==1)
+   if r.overlap: args.save(r,id,i)
+ // Single mounts still need the callee's success and error paths.
+ out=pkg_audit_frames.Outcome{}
+ if r=w.sites: if r.overlap||w.sm.einfo[id].fallible: out=args.finish(w,id)
+ store.apply(w,id)
+ pkg_audit_flow.Paths{route=args.selected failure=out.failure only_failure=out.only_failure}
+
 _receiver(r *Recorder,id,value uint) uint uses alloc:
  sm=r.fc.sm;ex=sm.ctx.exprs[id]
  if ex.kind!=EK_FIELD: return freeze(r,value)
@@ -204,7 +228,11 @@ _invoke(w *Walk,t _Target,args,receiver uint) pkg_audit_frames.Outcome uses allo
  use drops=vec.new<pkg_audit_cleanup.LocalDrop>()
  use defers=vec.new<pkg_audit_cleanup.Deferred>()
  use pending=vec.new<audit.Pending>()
+ // Entering a function resets the local IDs. Preserve the caller's
+ // bindings until the call has applied its writes.
+ use bindings=Vec<pkg_audit_optional.Binding>{}
  child=*r
+ child.bindings=&bindings
  child.fc=&fc
  child.results=&results
  child.drops=&drops

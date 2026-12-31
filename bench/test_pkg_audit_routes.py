@@ -214,6 +214,12 @@ read(p *uint) uint uses mem:
 def optional_values(p):
     header = _RECEIVER_IMPORTS + """struct Clear: target *?uint
 Clear.close(): *target=none
+write_flag(out *bool,value bool=true): *out=value
+mark(out *bool): *out=true
+flip_flag(out *bool,value bool) { *out=value; *out=!*out }
+set_if(out *bool,value bool) { if value: *out=true }
+finish(out *bool,value bool) { defer { *out=!*out }; if value: return; *out=true }
+keep_last(out *bool,value bool) { defer { flip_flag(out,value) }; *out=value }
 read(p *uint) ?uint uses mem:
  _=a.safe(p)+b.safe(p)+c.safe(p)
  """

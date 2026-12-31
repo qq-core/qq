@@ -1,0 +1,126 @@
+/// Summarize the value left in a Boolean pointer after a small direct call.
+/// The ordinary audit walk still records all reachable operations.
+import ast.*
+import tys.*
+
+// One bit for each (old value, argument) in the order 00, 01, 10, 11.
+const _ALL uint=15
+const _OLD uint=12
+const _ARG uint=10
+
+pkg struct Store: bits uint
+
+pkg Store.result(old,arg ?bool) ?bool:
+ possible=_ALL
+ if v=old: possible&=if v: _OLD else: _ALL^_OLD
+ if v=arg: possible&=if v: _ARG else: _ALL^_ARG
+ if (bits&possible)==0: return false
+ if (bits&possible)==possible: return true
+ none
+
+pkg Store.unchanged() bool: bits==_OLD
+
+struct _Frame: ptr,arg uint
+struct _Eval: sm *Sema,left uint
+
+_Eval._param(id,slot uint) bool:
+ info=sm.einfo[id]
+ sm.ctx.exprs[id].kind==EK_IDENT&&info.rk==RK_LOCAL&&info.r1==slot
+
+_Eval._read(f _Frame,id,old uint) ?uint:
+ flip=0
+ while sm.einfo[id].ty==T_BOOL:
+  e=&sm.ctx.exprs[id]
+  if e.kind==EK_BOOL: return if e.flag: _ALL^flip else: flip
+  if e.kind==EK_DEREF&&_param(e.a,f.ptr): return old^flip
+  if _param(id,1-f.ptr): return f.arg^flip
+  if e.kind!=EK_UNARY||e.a!=UO_NOT: break
+  flip^=_ALL
+  id=e.b
+ none
+
+// A forwarded argument must be the same pointer or a pure Boolean read.
+// Unknown signatures, cleanup and recursive work beyond the limit lose
+// the value without changing which calls the audit visits.
+_Eval._invoke(id,old uint,parent ?_Frame=none) ?uint:
+ ctx const *Ctx=sm.ctx
+ call=&ctx.exprs[id]
+ if call.kind!=EK_CALL||call.ival<1||call.ival>2: return none
+ cal=sm.einfo[call.a]
+ if cal.rk!=RK_FN||drop_plan.fn_has_drops(sm,cal.r1): return none
+ f=&sm.fns[cal.r1]
+ if f.decl==0||f.recv!=NO||f.fallible||f.cap_n!=0||f.par_n!=call.ival||f.body_n==0: return none
+ if f.req_n!=0||f.ens_n!=0: return none
+ ptr=if sm.fparams[f.par_s].ty==T_BOOL: 1 else: 0
+ if ptr>=f.par_n: return none
+ ty=sm.fparams[f.par_s+ptr].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].a!=T_BOOL: return none
+ if f.par_n==2&&sm.fparams[f.par_s+1-ptr].ty!=T_BOOL: return none
+ count=ctx.explicit_args(call)
+ arg=_ARG
+ if count!=f.par_n:
+  if f.par_n!=2||count!=1: return none
+  e=&ctx.exprs[ctx.cargs[call.d+1].val]
+  if e.kind!=EK_BOOL: return none
+  arg=if e.flag: _ALL else: 0
+ if frame=parent:
+  seen=false
+  for i..count:
+   value=ctx.cargs[call.d+i].val
+   if _param(value,frame.ptr): seen=true
+   else:
+    bits=_read(frame,value,old) else return none
+    arg=bits
+  if !seen: return none
+ out=_block(_Frame{ptr arg},f.body_s,f.body_n,old) else return none
+ out.bits
+
+// A return freezes its rows for later statements in this call. A defer
+// already in scope still sees the value on each of those rows.
+struct _Result: bits,done uint
+
+_Result._apply(next _Result):
+ bits=(bits&done)|(next.bits&(_ALL^done))
+ done|=next.done
+
+_Eval._block(f _Frame,start,count,old uint) ?_Result:
+ ctx const *Ctx=sm.ctx
+ out=_Result{bits=old}
+ for i..count:
+  if out.done==_ALL: break
+  if left==0: return none
+  left--
+  st=&ctx.stmts[ctx.ids[start+i]]
+  next=_Result{}
+  if st.kind==SK_ASSIGN&&st.b==AO_SET:
+   place=&ctx.exprs[st.a]
+   if place.kind==EK_IDENT&&place.s=="_"&&(_param(st.c,0)||_param(st.c,1)): continue
+   if place.kind!=EK_DEREF||!_param(place.a,f.ptr): return none
+   value=_read(f,st.c,out.bits) else return none
+   next.bits=value
+  elif st.kind==SK_IF:
+   b=&ctx.ifs[st.a]
+   if b.has_bind||b.el_n!=0: return none
+   cond=_read(f,b.cond,out.bits) else return none
+   yes=_block(f,b.th_s,b.th_n,out.bits) else return none
+   no=_block(f,b.eb_s,b.eb_n,out.bits) else return none
+   next.bits=(cond&yes.bits)|((_ALL^cond)&no.bits)
+   next.done=(cond&yes.done)|((_ALL^cond)&no.done)
+  elif st.kind==SK_EXPR:
+   value=_invoke(st.a,out.bits,f) else return none
+   next.bits=value
+  elif st.kind==SK_RETURN&&st.a==NO: return _Result{out.bits _ALL}
+  elif st.kind==SK_DEFER:
+   last=_block(f,start+i+1,count-i-1,out.bits) else return none
+   cleanup=_block(f,st.a,st.b,last.bits) else return none
+   if cleanup.done!=0: return none
+   out._apply(_Result{cleanup.bits last.done})
+   return out
+  else: return none
+  out._apply(next)
+ out
+
+pkg summarize(sm *Sema,id uint) ?Store:
+ e=_Eval{sm 64}
+ bits=e._invoke(id,_OLD) else return none
+ Store{bits}

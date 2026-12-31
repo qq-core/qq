@@ -76,16 +76,17 @@ pkg params(w *Walk) uses alloc mem:
 
 // The assignment drops the previous value. Only the value still in the
 // slot when the scope exits can reach the binding's automatic cleanup.
-pkg local(w *Walk,lid uint,id uint=NO,later bool=false,source uint=0) uses alloc mem:
+pkg local(w *Walk,lid uint,id uint=NO,later bool=false) uses alloc mem:
  r=w.sites else return
  sm=r.fc.sm;fid=r.fc.fn_id
  ld=drop_plan.loc_drop(sm,fid,lid)
  if ld.kind==drop_plan.DROP_NONE: return
- if later&&r.has_local(lid)&&(ld.has_rep||ld.no_init||ld.kind==drop_plan.DROP_FLAG):
+ // Even a close without a drop flag can mutate a later guard.
+ if later:
   r.drops.push(LocalDrop{=lid use_sid=NO})
-  r.set_local(ld.flag_lid,if ld.no_init: 0 else: 1)
+  if ld.flag_lid!=NO: r.set_local(ld.flag_lid,if ld.no_init: 0 else: 1)
   return
- via=if id==NO&&r.has_local(lid): r.local(lid) else: source
+ via=if id==NO: r.local(lid) else: 0
  if ld.is_param&&sm.fns[fid].decl!=0:
   fd=sm.ctx.fndecls[(sm.fns[fid].decl as uint)-1]
   if lid<fd.par_n:
@@ -122,7 +123,7 @@ pkg exit(w *Walk,d uint,start Scope=Scope{},ret uint=NO) bool uses alloc mem io:
   body=current.defers[n]
   _locals(w,body.locals,end,skip)
   end=body.locals
-  if w.walk_block(body.s,body.n,d+1).exits: return true
+  if w.walk_scope(body.s,body.n,d+1).exits: return true
  _locals(w,start.locals,end,skip)
  false
 
@@ -132,7 +133,7 @@ pkg propagate(w *Walk,d uint,failure uint=0,failed bool=true) uses alloc mem io:
  r=w.sites else return
  if r.completed==none&&r.drops.len==0&&r.defers.len==0: return
  use saved=pkg_audit_origins.Join{}
- if r.defers.len!=0||failure!=0||(r.overlap&&r.drops.len!=0): saved.include(r)
+ if r.defers.len!=0||failure!=0||((r.overlap||r.bindings.len!=0)&&r.drops.len!=0): saved.include(r)
  if failure==0:
   exits=exit(w,d)
   if current=w.sites:
@@ -143,6 +144,9 @@ pkg propagate(w *Walk,d uint,failure uint=0,failed bool=true) uses alloc mem io:
   before=w.sites else return
   edge=pkg_audit_failures.at(before,failure,i)
   pkg_audit_frames.restore(before,edge.state)
+  // Error snapshots carry local origins only. No value from the
+  // success path or a previous cleanup can select this edge's branch.
+  pkg_audit_optional.forget(w)
   exits=exit(w,d)
   if current=w.sites:
    if !exits: pkg_audit_frames.complete(current,failed,edge.tag,edge.payload)
@@ -186,17 +190,13 @@ pkg stmt(w *Walk,sid,place uint=0) uses alloc mem:
  if st.kind==SK_UNPACK:
   unpacked(w,sid,st.c)
   if si.var_id!=NO:
-   record=w.sites else return
-   values=if record.overlap: pkg_audit_origins.expr(record,st.c) else: 0
    for j..si.extra:
     current=w.sites else return
-    if current.fc.sm.unpack_new(si,j):
-     via=pkg_audit_origins.part(current,values,j)
-     local(w,w.sm.tids[si.var_id+j],st.c,true,via)
+    if current.fc.sm.unpack_new(si,j): local(w,w.sm.tids[si.var_id+j],later=true)
     else: _replace(w,sid,j)
  elif st.kind==SK_ASSIGN&&!si.is_new: _replace(w,sid,0,place)
  elif st.kind in SK_DECL,SK_ASSIGN:
-  local(w,si.var_id,if st.kind==SK_DECL: st.b else: st.c,true)
+  local(w,si.var_id,later=true)
  if after=w.sites: if after.drops.len!=0:
   s,n=drop_plan.stmt_acts(after.fc.sm,sid)
   _flags(after,s,n)

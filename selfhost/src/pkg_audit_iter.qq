@@ -50,6 +50,9 @@ pkg walk(w *Walk,sid,d uint) bool uses alloc mem io:
   check.control=LoopExits{frame=w.control.frame target=w.control.target index=&iter scope=w.control.scope}
   check.invariants(st.e,st.f,d)
  if (count ??1)==0: return false
+ // The loop compares receiver origins at its header. A skipped filter
+ // must not constrain the next item, even on the first trip after bounds.
+ if filter!=NO: pkg_audit_optional.forget(w)
  use frame=pkg_audit_loops.Frame{}
  if r=w.sites: frame.iteration(r,count,!numeric&&(r.overlap||st.flag),w.control.frame)
  while true:
@@ -74,6 +77,7 @@ pkg walk(w *Walk,sid,d uint) bool uses alloc mem io:
   r=w.sites else return false
   if arms.other:
    skip.finish(r)
+   r.bindings.clear()
    frame.transfer(r,false)
   // Receiver origins alone cannot prove a cycle after a guard observes the counter.
   if iter.observed: frame.ordered=true

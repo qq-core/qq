@@ -8,18 +8,18 @@ pkg schedule(w *Walk,sid uint) uses alloc mem:
  fid=si.extra
  if fid>=w.sm.fns.len: return
  r=w.sites else {pkg_audit_cleanup.mark(w,fid,st.file,st.line,st.a);return}
- sm=r.fc.sm
  // A checked close can write through a typed pointer or read a field set later.
- if r.overlap&&r.has_local(si.var_id)&&!drop_plan.is_helper(sm,fid):
-  r.drops.push(pkg_audit_cleanup.LocalDrop{lid=si.var_id use_sid=sid})
-  return
- pkg_audit_cleanup.mark(w,fid,st.file,st.line,st.a)
+ r.drops.push(pkg_audit_cleanup.LocalDrop{lid=si.var_id use_sid=sid})
 
 pkg run(w *Walk,sid uint) uses alloc mem io:
  r=w.sites else return
  sm=r.fc.sm
  st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
  fid=si.extra;f=sm.fns[fid]
+ if !r.overlap||!r.has_local(si.var_id)||drop_plan.is_helper(sm,fid):
+  pkg_audit_cleanup.mark(w,fid,st.file,st.line,st.a)
+  return
+ r.bindings.clear()
  value=r.local(si.var_id)
  recv=if si.flag: value else: pkg_audit_lvalue.local_ref(r,si.var_id,si.var_ty)
  group=r.group_for(f.module,st.a,value)
