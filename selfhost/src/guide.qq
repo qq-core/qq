@@ -144,10 +144,16 @@ run(n uint) int uses io alloc mem:
   _Group{
    "vec"
    r"new with_cap zeros filled Vec.len Vec.push Vec.pop Vec.get Vec.ref Vec.at Vec.at_mut
-   Vec.as_slice Vec.as_const_slice Vec.extend_slice Vec.sort_by Vec.sort_by_key Vec.take"
+   Vec.set Vec.replace Vec.as_slice Vec.as_const_slice Vec.extend_slice Vec.sort Vec.sort_by Vec.sort_by_key Vec.take"
    r"get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds.
    at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy.
+   set(i, x) drops the previous element. replace(i, x) returns it. Both require i < v.len.
    Read v.len for the element count."
+  }
+  _Group{
+   "sort"
+   "slice_u64 slice_i64 sort_str cmp_str sort_by sort_by_ref is_sorted bsearch bsearch_by lower_bound upper_bound"
+   "For owning elements, use sort_by_ref. Return a negative value for a before b, zero for a tie and a positive value for a after b."
   }
   _Group{"iter" "refs Refs.next"}
   _Group{"map" "new Map.get Map.set Map.get_or_put"}

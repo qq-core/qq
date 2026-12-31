@@ -15,6 +15,15 @@ SIGNATURES = {
         "Vec<T>.get(i uint) T",
         "Vec<T>.ref(i uint) const *T",
         "Vec<T>.at(i uint) ?const *T",
+        "Vec<T>.set(i uint, val T)",
+        "Vec<T>.replace(i uint, val T) T",
+        "Vec<T>.sort()",
+    ),
+    "sort": (
+        "slice_u64(s []uint)",
+        "sort_by<T>(s []T, cmp fn(T, T) int)",
+        "sort_by_ref<T>(s []T, cmp Fn(const *T, const *T) int)",
+        "bsearch<T>(s const []T, key T) ?uint",
     ),
     "http": (
         "req_reader(c http.Conn, max_body uint, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, "
@@ -151,7 +160,10 @@ NOTES = {
             "For nested vectors, use for j..v[i].items.len and edit v[i].items[j]."),
     "vec": ("get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds. "
             "at(i) returns an optional borrow. For non-owning elements, v?[i] returns an optional copy. "
+            "set(i, x) drops the previous element. replace(i, x) returns it. Both require i < v.len. "
             "Read v.len for the element count."),
+    "sort": ("For owning elements, use sort_by_ref. Return a negative value for a before b, "
+             "zero for a tie and a positive value for a after b."),
     "xml": ("Tokens and attributes borrow the input. Use normalize_text for text and unescape_attr for attributes. "
             "Both decode predefined entities and character references. "
             "The scanner validates DOCTYPE without expanding its entities."),
