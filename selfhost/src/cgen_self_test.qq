@@ -18,6 +18,15 @@ Cell.read_cycle(n uint) uint:
 Cell.read_tail(n uint) uint: self.read_cycle(n)
 Cell.other(c *Cell) uint: c.set_value() + self.value
 
+get(n uint,c const *Cell) uint: n+c.value
+put(n uint,c *Cell):
+ c.value=n
+Cell.read_via(n uint) uint: get(c=self,n=n)
+Cell.write_via(n uint): put(c=self,n=n)
+struct Link: target *Cell
+Link.read_target() uint:
+ with target
+ value
 struct Holder: cell Cell
 plus(n uint,p const *uint) uint: n+*p
 write(p *uint,n uint):
@@ -31,6 +40,9 @@ main():
  b = Cell{2}
  h=Holder{Cell{3}}
  h.change(h.apply(7))
+ a.write_via(a.read_via(2))
+ link=Link{&a}
+ _=link.read_target()
  _ = a.top() + a.read_cycle(3) + a.other(&b)
 "
 
@@ -51,10 +63,10 @@ test "receiver writes propagate without changing independent readers":
  writes = 0
  for fi,f in sm.fns:
   if !(live.fn_live[fi] && f.recv != ast.NO): continue
-  if f.name in "read_cycle","read_tail","other","plus_by","apply":
+  if f.name in "read_cycle","read_tail","other","plus_by","apply","read_via","read_target":
    assert(flags[fi] != 0)
    reads++
-  elif f.name in "forward","top","left","right","set_value","write_to","change":
+  elif f.name in "forward","top","left","right","set_value","write_to","change","write_via":
    assert(flags[fi] == 0)
    writes++
- assert(reads==5&&writes==7)
+ assert(reads==7&&writes==8)

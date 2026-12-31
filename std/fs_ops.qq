@@ -19,7 +19,7 @@ pkg trim_slash(p str) str {e=p.len;while e>1&&p[e-1]=='/': e--;p[..e]}
 pkg mode_with_exec(mode uint) uint: (mode&0o7777)|((mode&0o444)>>2)
 
 // Validate the handle and offset through the first call even for an empty slice.
-pkg pread_exact(f *fs.File,buf bytes,offset uint)!read|eof uses io:
+pkg pread_exact(f const *fs.File,buf bytes,offset uint)!read|eof uses io:
  done=0
  while true:
   n=f.pread(buf[done..],offset+done)?

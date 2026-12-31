@@ -133,13 +133,15 @@ _ex(scan *_Scan, eid uint, allow_s bool) bool:
   for i..ex.ival:
    av=sm.ctx.cargs[ex.d+i].val
    arg=sm.ctx.exprs[av]
-   // A direct call may take the address of a field through a read-only parameter.
-   if arg.kind==EK_ADDROF&&ci.rk in RK_FN,RK_METHOD&&_self_root(sm,arg.a):
+   // Forward the receiver or an address within it through a matching read-only parameter.
+   bare=sm.einfo[av].rk==RK_SELF
+   if ci.rk in RK_FN,RK_METHOD&&(bare||arg.kind==EK_ADDROF&&_self_root(sm,arg.a)):
     f=sm.fns[ci.r1]
     pi=sm.arg_slot(ei.ord_s,ei.ord_n,i)
     if pi>=f.par_n: return false
     ty=sm.fparams[f.par_s+pi].ty
-    if !sm.is_const_ptr(ty)||sm.tys[ty].a!=sm.einfo[arg.a].ty: return false
+    if !sm.is_const_ptr(ty)||sm.tys[ty].a!=sm.tys[sm.einfo[av].ty].a: return false
+    if bare: continue
     av=arg.a
    if !_ex(scan,av,false): return false
  true
@@ -175,6 +177,8 @@ _st(scan *_Scan, sid uint) bool:
  if k == SK_DECL: return _ex(scan, st.b, false)
  if k == SK_UNPACK: return _ex(scan, st.c, false)
  if k == SK_ASSIGN: return (si.is_new || (!_self_root(sm, st.a) && _ex(scan, st.a, false))) && _ex(scan, st.c, false)
+ // A pointer field is copied into the with binding. The receiver still owns the field.
+ if k==SK_WITH&&si.flag: return _ex(scan,st.a,false)
  if k in SK_INCDEC, SK_WITH, SK_USE: return !_self_root(sm, st.a) && _ex(scan, st.a, false)
  if k == SK_GUARD: return _ex(scan, st.a, false) && (st.b != GK_RETURN || _ex(scan, st.c, false))
  if k == SK_IF: return _if(scan, st.a)
