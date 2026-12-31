@@ -3,6 +3,8 @@ import types: U8,U64,VOID,PTR
 import storage: Storage
 import signatures: new,VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
 import verify
+import verify_order: Orders
+import verify_graph: Failure
 import liveness
 
 _at() SourceLoc: SourceLoc{file=1 line=9 col=5}
@@ -108,3 +110,26 @@ test "a local array can back an immediate read but cannot supply a returned view
  assert(verify.check_body(&m,&s,0,&storage)!=none)
  m.views[m.code[result].x].formal=true
  assert(verify.check_body(&m,&s,0,&storage)!=none)
+
+test "a view call on a backward path checks reachability before replaying orders":
+ use s=new(2)
+ for id in 0..2: assert(s.define_borrows(id,[U8],[VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{}
+ start=m.start([])
+ m.finish(start,Term{kind=JUMP yes=Edge{target=2}})
+ done=m.start([])
+ v=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ d=View{element=U8 base=v formal=true read_only=true}
+ result=m.view_call(1,[v],d,_at(),[0])
+ m.finish(done,Term{kind=RET_VIEW value=result})
+ back=m.start([])
+ m.finish(back,Term{kind=JUMP yes=Edge{target=done}})
+ use orders=Orders{}
+ for b in m.blocks: orders.add_block([],successor_count(b.term))
+ assert(verify.check_body(&m,&s,0,orders=&orders)==none)
+ orders.blocks[back].edges.count=0
+ assert(verify.check_body(&m,&s,0,orders=&orders)==Failure{issue=.order block=back})
+ m.blocks[back].term.yes.target=back
+ assert(verify.check_body(&m,&s,0,orders=&orders)==Failure{issue=.unreachable block=done})
+ m.blocks[back].term.yes.target=0
+ assert(verify.check_body(&m,&s,0,orders=&orders)==Failure{issue=.edge block=back})

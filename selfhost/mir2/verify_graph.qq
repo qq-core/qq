@@ -121,7 +121,7 @@ _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Stor
  VOID
 
 pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byte,
- table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint,live uint,element_from ?uint) ?Failure:
+ table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint,live uint,element_from ?uint,ahead *uint) ?Failure:
  t=b.term
  if !location_valid(t.loc)||((t.kind in TRAP,INVOKE)&&t.loc.line==0):
   return Failure{issue=Issue.location block=id at=b.end}
@@ -142,6 +142,9 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   e=m.successor(t,arm)
   binding=if arm==0: bound elif t.kind==INVOKE: ERROR_TAG else: VOID
   if !_edge_fields(m,b,e,binding): return Failure{issue=Issue.edge block=id at=arm}
+  // Unsigned subtraction leaves backward edges outside the next word.
+  distance=e.target-(id+1)
+  if distance<64: *ahead|=(1 as uint)<<distance
   remaining=live
   w=m.blocks[e.target].init
   for j in 0..w.count:
@@ -159,7 +162,6 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
 
 // Checked edges cannot target entry. Reuse the slot stamps as a stack seeded with block zero.
 pkg reachable(m const *Mir,todo *Vec<uint>) ?Failure uses alloc:
- if m.blocks.len==1: return none
  use seen=vec.zeros<bool>(m.blocks.len)
  todo.reset_zeros(1)
  while id=todo.pop():

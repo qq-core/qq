@@ -48,17 +48,19 @@ Signatures.define(id uint,params const []uint,result uint,fallible bool=false,re
  row=_record(params,[],result,fallible,reference_type)
  entries[id]=row
 
-_view_source(types const []uint,modes const []byte,i uint) bool:
- i < types.len&&modes[i]==VIEW_SHARED&&numeric_or_bool_type(types[i])
+// A returned view must have a scalar element. A returned place can also name a record.
+_sources(types const []uint,modes const []byte,result uint,fallible bool,view_from,element_from ?uint) bool:
+ if view_from==none&&element_from==none: return true
+ if fallible||result!=VOID: return false
+ if i=view_from: return element_from==none&&i < types.len&&modes[i]==VIEW_SHARED&&numeric_or_bool_type(types[i])
+ i=element_from else: return false
+ i < modes.len&&modes[i]==VIEW_SHARED
 
 /// A shared result names the ABI ordinal of its source view and has no ordinary value.
 Signatures.define_borrows(id uint,params const []uint,modes const []byte,
  result uint,fallible bool=false,view_from ?uint=none,element_from ?uint=none) bool uses alloc:
  if modes.len!=params.len: return false
- if i=view_from:
-  if result!=VOID||fallible||!_view_source(params,modes,i): return false
- if i=element_from:
-  if result!=VOID||fallible||view_from!=none||i>=modes.len||modes[i]!=VIEW_SHARED: return false
+ if !_sources(params,modes,result,fallible,view_from,element_from): return false
  for mode in modes:
   if mode>VIEW_MUTABLE: return false
  row=_record(params,modes,result,fallible,view_from=view_from,element_from=element_from)
@@ -95,13 +97,13 @@ Signatures._record(params const []uint,modes const []byte,result uint,fallible b
  else: param_modes.extend_slice(modes)
  Signature{present=true =fallible =result =reference_type =view_from =element_from params=Span{=first count=params.len}}
 
-pkg Signatures.lookup(id uint) ?Signature:
+pkg Signatures.lookup(id uint) ?const *Signature:
  if id>=entries.len: return none
- _checked(entries[id])
+ _checked(&entries[id])
 
-pkg Signatures.lookup_call(callee uint) ?Signature:
+pkg Signatures.lookup_call(callee uint) ?const *Signature:
  if id=extern_id(callee):
-  s=_checked(extern_entries[id]) else: return none
+  s=_checked(&extern_entries[id]) else: return none
   if s.fallible||(s.result!=VOID&&!numeric_or_bool_type(s.result)): return none
   first=s.params.first
   for i in first..first+s.params.count:
@@ -112,14 +114,11 @@ pkg Signatures.lookup_call(callee uint) ?Signature:
  if s.element_from!=none: return none
  s
 
-Signatures._checked(s Signature) ?Signature:
+Signatures._checked(s const *Signature) ?const *Signature:
  if !s.present: return none
- if param_modes.len!=param_types.len||!span_within(s.params.first,s.params.count,param_types.len): return none
- if i=s.element_from:
-  if s.fallible||s.result!=VOID||s.reference_type!=0||s.view_from!=none: return none
-  if i>=s.params.count||param_modes[s.params.first+i]!=VIEW_SHARED: return none
- if i=s.view_from:
-  if s.fallible||s.result!=VOID||s.reference_type!=0: return none
-  a=s.params.first;b=a+s.params.count
-  if !_view_source(param_types[a..b],param_modes[a..b],i): return none
+ a=s.params.first
+ if param_modes.len!=param_types.len||!span_within(a,s.params.count,param_types.len): return none
+ if s.view_from!=none||s.element_from!=none:
+  b=a+s.params.count
+  if s.reference_type!=0||!_sources(param_types[a..b],param_modes[a..b],s.result,s.fallible,s.view_from,s.element_from): return none
  s
