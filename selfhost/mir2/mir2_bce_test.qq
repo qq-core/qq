@@ -54,33 +54,57 @@ test "a guard that rejoins its other arm establishes no unsigned or zero fact":
  assert(m.blocks[1].term.kind==BRANCH)
  assert(run(&m,[3,2]).line==7&&run(&m,[2,3]).value==2)
 
-_masked(mask uint,op byte) Mir uses alloc:
- m=Mir{result=I64}
- entry=m.start([I64])
- bits=m.add(Inst{op=LIT ty=I64 x=mask})
- value=m.add(Inst{op=BIT_AND ty=I64 x=bits y=0})
- upper=m.add(Inst{op=LIT ty=I64 x=16})
- cond=m.add(Inst{=op ty=BOOL x=value y=upper})
+struct Mask: op,cmp byte,bits,bound uint,keep,pair bool
+
+_masked(ty byte,w Mask,left bool) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty])
+ k=m.add(Inst{op=LIT =ty x=w.bits})
+ value=m.add(Inst{op=w.op =ty x=if left: k else: 0 y=if left: 0 else: k loc=SourceLoc{line=3 col=2}})
+ bound=m.add(Inst{op=LIT =ty x=w.bound})
+ if w.pair: bound=m.add(Inst{op=BIT_OR =ty x=0 y=bound})
+ cond=m.add(Inst{op=w.cmp ty=BOOL x=value y=bound})
  yes=m.edge(1,[value])
  no=m.edge(2,[])
  m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
- ok=m.start([I64])
+ ok=m.start([ty])
  m.finish(ok,Term{kind=RET value=m.blocks[ok].first})
  bad=m.start([])
  m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
  m
 
-test "signed masks must clear the sign bit to imply a nonnegative range":
- use table=signatures.new(1)
- table.define(0,[I64],I64)
- for mask in [15,16,~0]:
-  for op in [LT,GE]:
-   use m=_masked(mask,op)
-   use original=_masked(mask,op)
-   check(&m,&table)
-   assert((m.blocks.len==1)==(mask==15))
-   for bits in [0,15,16,17,1<<63,~0]:
-    assert(run(&m,[bits])==run(&original,[bits]))
+test "mask bounds account for the sign bit and keep reachable endpoint traps":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  top=(~(0 as uint))>>(64-width(ty))
+  sign=if signed(ty): (1 as uint)<<(width(ty)-1) else: 0
+  for w in [
+   Mask{op=BIT_AND bits=15 cmp=GE bound=16},
+   Mask{op=BIT_AND bits=16 cmp=LT bound=16 keep=true},
+   Mask{op=BIT_AND bits=top cmp=GE bound=16 keep=true},
+   Mask{op=BIT_AND bits=sign|15 cmp=LE bound=15},
+   Mask{op=BIT_AND bits=sign|15 cmp=LT bound=15 keep=true},
+   Mask{op=BIT_AND bits=sign|15 cmp=GE keep=sign!=0},
+   Mask{op=BIT_OR bits=15 cmp=LT bound=sign|15},
+   Mask{op=BIT_OR bits=15 cmp=LE bound=sign|15 keep=true},
+   Mask{op=BIT_OR bits=sign|15 cmp=GE bound=sign|15},
+   Mask{op=BIT_OR bits=sign|15 cmp=LT bound=1},
+   Mask{op=BIT_AND bits=top-1 cmp=EQ bound=3},
+   Mask{op=BIT_AND bits=top-1 cmp=NE bound=top-1 keep=true},
+   Mask{op=BIT_AND bits=top-1 cmp=EQ bound=1 pair=true},
+   Mask{op=BIT_AND bits=top-1 cmp=NE bound=2 pair=true keep=true},
+   Mask{op=REM bits=5 cmp=EQ bound=2 pair=true keep=true},
+   Mask{op=BIT_OR bits=1 cmp=NE},
+   Mask{op=BIT_OR bits=1 cmp=EQ bound=1 keep=true},
+   Mask{op=BIT_OR bits=15 cmp=GE keep=sign!=0}]:
+   for left in [false,true]:
+    use m=_masked(ty,w,left)
+    use original=_masked(ty,w,left)
+    check(&m,&table)
+    assert((m.blocks[0].term.kind==BRANCH)==w.keep)
+    for bits in [0,1,2,3,14,15,16,17,sign,sign|15,top>>1,top-1,top]:
+     assert(run(&m,[bits])==run(&original,[bits]))
 
 struct Window: first,second byte,lo,hi uint,reverse,negate,uncertain bool
 
@@ -129,3 +153,66 @@ test "ordered guards refine signed and unsigned limits on the taken edge only":
    for raw in [0,1,2,3,4,5,6,7,8,mask>>1,mask-1,mask]:
     x=raw^bottom
     assert(run(&m,[x])==run(&original,[x]))
+
+// Both guards reject an impossible value. The first fails the interval
+// test. The second lies inside the interval but has the wrong low bits.
+_sum(gap,variable bool) Mir uses alloc:
+ m=Mir{result=I64}
+ entry=m.start([I64,I64,I64])
+ // An independent interval proof must survive either choice.
+ low=m.add(Inst{op=LIT ty=I64 x=1})
+ bit=m.add(Inst{op=BIT_AND ty=I64 x=1 y=low})
+ within=m.add(Inst{op=LE ty=BOOL x=bit y=low})
+ start=m.edge(3,[0,1,2])
+ early=m.edge(5,[])
+ m.finish(entry,Term{kind=BRANCH value=within yes=start no=early})
+ a=m.code.len
+ guard=m.start([I64,I64,I64])
+ mask=m.add(Inst{op=LIT ty=I64 x=if gap: 252 else: 3})
+ bits=m.add(Inst{op=BIT_AND ty=I64 x=a y=mask})
+ bad=m.add(Inst{op=LIT ty=I64 x=if gap: 3 else: 4})
+ reject=m.add(Inst{op=EQ ty=BOOL x=bits y=bad})
+ stop=m.edge(5,[])
+ body=m.edge(2,[a,a+1,a+2])
+ m.finish(guard,Term{kind=BRANCH value=reject yes=stop no=body})
+ b=m.code.len
+ step=m.start([I64,I64,I64])
+ one=m.add(Inst{op=LIT ty=I64 x=1})
+ sum=m.add(Inst{op=ADD ty=I64 x=b y=if variable: b+1 else: one})
+ next=m.add(Inst{op=SUB ty=I64 x=b+2 y=one})
+ back=m.edge(3,[sum,b+1,next])
+ m.finish(step,Term{kind=JUMP yes=back})
+ h=m.code.len
+ header=m.start([I64,I64,I64])
+ zero=m.add(Inst{op=LIT ty=I64})
+ more=m.add(Inst{op=GT ty=BOOL x=h+2 y=zero})
+ yes=m.edge(1,[h,h+1,h+2])
+ no=m.edge(4,[h,h+1])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ q=m.code.len
+ end=m.start([I64,I64])
+ value=m.add(Inst{op=BIT_XOR ty=I64 x=q y=q+1})
+ m.finish(end,Term{kind=RET =value})
+ trap_id=m.start([])
+ m.finish(trap_id,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
+ m
+
+test "folding a mask preserves existing reductions without adding a variable product":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ for gap in [false,true]:
+  for variable in [false,true]:
+   use m=_sum(gap,variable)
+   use original=_sum(gap,variable)
+   check(&m,&table)
+   product=false
+   masked=false
+   for inst in m.code:
+    if inst.op==BIT_AND: masked=true
+    if inst.op==MUL: product=true
+   assert(masked==(gap&&variable))
+   assert(product==(!gap&&variable))
+   if masked: assert(m.blocks[0].term.kind==JUMP)
+   for n in [0,1,2,3,63,1<<63,~0]:
+    for y in [0,17,1<<63,~0]:
+     assert(run(&m,[~1,y,n])==run(&original,[~1,y,n]))

@@ -21,28 +21,36 @@ _known(have,want uint) ?bool:
  if (have&want)==have: return true
  none
 
-struct Range: lo,hi uint
+struct Range: lo,hi,fixed uint
 
-_range(m const *Mir,name const []uint,id uint) Range:
+_range(m const *Mir,name const []uint,id uint,exact bool=false) Range:
  v=m.code[id]
- // Bias signed bits into unsigned comparison order. A nonnegative
- // mask clears the sign bit, even if the other operand is negative.
+ // Flip the sign bit to compare the endpoints in unsigned order.
  sign=if signed(v.ty): (1 as uint)<<(width(v.ty)-1) else: 0
- if v.op==LIT: return Range{lo=v.x^sign hi=v.x^sign}
+ if v.op==LIT: return Range{lo=v.x^sign hi=v.x^sign fixed=~0}
  high=(~(0 as uint))>>(64-width(v.ty))
  if v.op==INT_CAST:
   src=m.code[v.x].ty
   if !signed(src)&&width(src)+(sign!=0) as uint<=width(v.ty):
    high=(~(0 as uint))>>(64-width(src))
- if v.op==BIT_AND||(sign==0&&(v.op in SHR,REM)):
+ if v.op==BIT_AND||(exact&&v.op==BIT_OR):
+  // In biased order the sign bit has the opposite constraint.
+  // AND can clear it and OR can set it even when the other bits vary.
+  mask=if v.op==BIT_AND: high else: 0
+  for input in [v.x,v.y]:
+   k=m.code[name[input]]
+   if k.op!=LIT: continue
+   if v.op==BIT_AND: mask&=k.x
+   else: mask|=k.x
+  if v.op==BIT_AND:
+   if !exact&&mask&sign!=0: return Range{hi=high}
+   return Range{lo=sign&~mask hi=sign|mask fixed=~mask}
+  return Range{lo=mask&~sign hi=high^(mask&sign) fixed=mask}
+ if sign==0&&(v.op in SHR,REM):
   rhs=m.code[name[v.y]]
   if rhs.op==LIT:
-   if v.op==BIT_AND: high min=rhs.x
-   elif v.op==SHR: high>>=rhs.x&63
+   if v.op==SHR: high>>=rhs.x&63
    elif rhs.x!=0: high min=rhs.x-1
-  if v.op==BIT_AND:
-   lhs=m.code[name[v.x]]
-   if lhs.op==LIT: high min=lhs.x
  if sign!=0:
   if high>=sign: return Range{hi=sign+(sign-1)}
   return Range{lo=sign hi=sign+high}
@@ -164,9 +172,24 @@ _arm(g const *Flow,dom const []uint,parent,child uint) ?bool:
  if found: return yes
  none
 
+// Record only decisions that depend on a tighter mask bound or
+// conflicting fixed bits. Other interval and path proofs stand alone.
+pkg struct Choices: terms Vec<Term>,masks Vec<uint>
+
+pkg Choices.restore(m const *Mir):
+ while masks.pop() as id: terms[id]=m.blocks[id].term
+
+Test.bits(m const *Mir,name const []uint) ?bool:
+ if !(m.code[x].op in BIT_AND,BIT_OR)&&!(m.code[y].op in BIT_AND,BIT_OR): return none
+ a=_range(m,name,x,exact=true)
+ b=_range(m,name,y,exact=true)
+ // Both lower endpoints agree with their fixed bits before refinement.
+ if (want in 2,5)&&((a.lo^b.lo)&a.fixed&b.fixed)!=0: return want==5
+ known()
+
 // A dominating branch alone says nothing about its outcome. The block
 // entered along the selected arm must also dominate the later test.
-_decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool:
+Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool uses alloc:
  value=name[m.blocks[block].term.value]
  v=m.code[value]
  if v.op==LIT: return v.x!=0
@@ -191,15 +214,19 @@ _decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool:
     if prior==value: return yes
     if result=cmp.guard(m,name,m.code[prior],yes): return result
   child=parent
+ if cmp.want!=0:
+  if take=cmp.bits(m,name):
+   masks.push(block)
+   return take
  none
 
-pkg branches(m const *Mir,g const *Flow,name const []uint) Vec<Term> uses alloc:
- terms=vec.with_cap<Term>(m.blocks.len)
+pkg branches(m const *Mir,g const *Flow,name const []uint) Choices uses alloc:
+ out=Choices{terms=vec.with_cap<Term>(m.blocks.len)}
  use dom=g.dominators()
  for id,b in m.blocks:
   t=b.term
   if t.kind==BRANCH:
-   if yes=_decide(m,g,name,dom[..],id):
+   if yes=out.decide(m,g,name,dom[..],id):
     t=Term{kind=JUMP yes=if yes: t.yes else: t.no loc=t.loc}
-  terms.push(t)
- terms
+  out.terms.push(t)
+ out

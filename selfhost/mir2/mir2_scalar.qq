@@ -1,5 +1,5 @@
 /// Scalar passes between promotion and register allocation.
-import ir: Mir
+import ir: Mir,MUL,LIT
 import signatures: Signatures
 import verify
 import storage: Storage
@@ -12,26 +12,49 @@ import mir2_bce
 import mir2_rewrite
 import std/mem
 
-_simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
+_products(m const *Mir) uint:
+ count=0
+ for v in m.code:
+  if v.op==MUL&&m.code[v.x].op!=LIT&&m.code[v.y].op!=LIT: count++
+ count
+
+// Pruning a side exit can expose a counted loop. A new variable
+// multiply delays a dependent sum on short trips. If that happens,
+// restore only the mask decisions and retry with the same value numbers.
+_prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
+ layouts ?const *Storage,out,reduced *Mir) bool uses alloc:
  use numbers=mir2_gvn.number(m,g)
- use terms=mir2_bce.branches(m,g,numbers.name[..])
- mir2_rewrite.prune(m,g,&numbers,terms[..],out)
+ use choices=mir2_bce.branches(m,g,numbers.name[..])
+ while true:
+  use first=Mir{}
+  if !mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first): return true
+  use trial=Mir{}
+  if first.blocks.len<m.blocks.len&&mir2_reduce.candidate(&first):
+   if verify.check_body(&first,table,fid,layouts)!=none: return false
+   use smaller=mir2_flow.analyze(&first)
+   _=mir2_reduce.shorten(&first,&smaller,&trial,retry=true)
+  if trial.blocks.len==0:
+   mem.swap(out,&first)
+   return true
+  if verify.check_body(&trial,table,fid,layouts)!=none: return false
+  if choices.masks.len!=0&&_products(&trial)>_products(&first):
+   choices.restore(m)
+   continue
+  mem.swap(reduced,&trial)
+  return true
 
 _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out *Mir) bool uses alloc:
  use reduced=Mir{}
- if !mir2_reduce.shorten(m,g,&reduced):
-  // Pruning a proven side exit can expose an additive recurrence.
-  // Reanalyze at most once and only if a smaller loop remains.
-  if !_simplify(m,g,out)||out.blocks.len>=m.blocks.len||!mir2_reduce.candidate(out): return true
-  if verify.check_body(out,table,fid,layouts)!=none: return false
-  use smaller=mir2_flow.analyze(out)
-  if !mir2_reduce.shorten(out,&smaller,&reduced,retry=true): return true
- if verify.check_body(&reduced,table,fid,layouts)!=none: return false
+ if mir2_reduce.shorten(m,g,&reduced):
+  if verify.check_body(&reduced,table,fid,layouts)!=none: return false
+ else:
+  if !_prune(m,g,table,fid,layouts,out,&reduced): return false
+  if reduced.blocks.len==0: return true
  use updated=mir2_flow.analyze(&reduced)
- use clean=Mir{}
- if _simplify(&reduced,&updated,&clean): mem.swap(out,&clean)
- else: mem.swap(out,&reduced)
+ use numbers=mir2_gvn.number(&reduced,&updated)
+ use choices=mir2_bce.branches(&reduced,&updated,numbers.name[..])
+ if !mir2_rewrite.prune(&reduced,&updated,&numbers,choices.terms[..],out): mem.swap(out,&reduced)
  true
 
 _loops(m const *Mir,table const *Signatures,fid uint,
