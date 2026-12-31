@@ -204,12 +204,13 @@ File.pwrite(data str,offset uint) uint!write uses io:
  n as uint
 /// Writes all of `data` at `offset` without moving the cursor. A failed write may leave a partial result.
 File.pwrite_all(data str,offset uint)!write uses io: fs_ops.pwrite_all(self,data,offset)?
-/// Reads the size, modification time and mode of this open file.
-File.stat() Stat!io uses io:
- open&&fd>=0 else io
+_fd_stat(fd int,live bool) Stat!io uses io:
+ live&&fd>=0 else io
  words uint[3]
  file_stat(fd as uint,&words)==0 else io
  Stat{words[0] words[1] as int words[2]}
+/// Reads the size, modification time and mode of this open file.
+File.stat() Stat!io uses io: _fd_stat(fd,open)?
 /// Returns the current hard link count of this open regular file, even zero after unlink.
 /// Supported on Linux and macOS. The count is a snapshot and does not prevent subsequent changes.
 File.link_count() uint!io|unsupported uses io:
@@ -419,6 +420,7 @@ struct AtomicFile: _fd,_parent int,_split uint,_names str.Buf,_replace_link bool
 atomic_file(path str,mode uint=0o600,replace_link bool=false) AtomicFile!open|io uses io alloc:
  fd,parent,split,names=fs_ops.atomic_file_impl(path,mode,replace_link)?
  AtomicFile{_fd=fd _parent=parent _split=split _names=names _replace_link=replace_link}
+pkg AtomicFile.stat() Stat!io uses io: _fd_stat(_fd,_split!=0)?
 AtomicFile._finish(commit,durable bool)!write|io uses io:
  _split>0 else io
  split=_split; _split=0
