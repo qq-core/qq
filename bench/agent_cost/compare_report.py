@@ -173,6 +173,26 @@ def render_markdown(report):
         lines.append(f"| `{r['task']}` | " + " | ".join(cells) + " |")
     lines.append("")
 
+    for row in report["tasks"]:
+        if row["task"] != "05_crc32":
+            continue
+        langs = row["langs"]
+        note = [
+            "Each `05_crc32` program processes 1,024 blocks of 4,096 bytes. qq calls `std/bytes.crc32`.",
+            "The library marks its helper `@intrinsic(crc32_ieee)`, so the compiler can use CPU-specific instructions.",
+            "We didn’t record which path ran.",
+        ]
+        if "go" in langs:
+            note.append("Go uses `crc32.Update` from `hash/crc32`.")
+        if "python" in langs:
+            note.append("Python uses `zlib.crc32`.")
+        linked = [label for key, label in (("c", "C"), ("rust", "Rust"))
+                  if "-lz" in langs.get(key, {}).get("link_flags", [])]
+        if linked:
+            verb = "call" if len(linked) == 2 else "calls"
+            note.append(f"{' and '.join(linked)} {verb} system zlib (`-lz`).")
+        lines.extend([" ".join(note), ""])
+
     lines.append("## 5. Executable File Sizes as Built (Bytes)")
     lines.append("")
     lines.append(
@@ -238,19 +258,6 @@ def render_markdown(report):
         "The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, "
         "and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture."
     )
-    for task in report["tasks"]:
-        if task["task"] != "05_crc32":
-            continue
-        lines.append("")
-        note = "The `05_crc32` task uses bundled `std/bytes.crc32`."
-        note += " Go and Python use their standard-library CRC-32 helpers."
-        linked = [label for key, label in (("c", "C"), ("rust", "Rust"))
-                  if "-lz" in task["langs"].get(key, {}).get("link_flags", [])]
-        if linked:
-            verb = "call" if len(linked) == 2 else "calls"
-            note += f" {' and '.join(linked)} {verb} system zlib (`-lz`) on the same 1,024 blocks of 4,096 bytes."
-            note += " Executable sizes exclude shared libraries."
-        lines.append(note)
     lines.append("")
     lines.append(
         "For `06_cli_filter`, qq, Rust, Go and Python use their string search routines. "

@@ -3,6 +3,8 @@
 Measured on `Linux x86_64`, `Intel(R) Core(TM) i9-14900K`, CPU `14` with `qq 0.8.23`, `Ubuntu clang version 18.1.3 (1ubuntu1)`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `go version go1.22.2 linux/amd64`, `Python 3.12.3`. Benchmark checkout HEAD is `8f4d670e3956c3609a78d18bb9f68e619709936c`. The qq binary SHA-256 is `1625537782106b05eb30181f6c896957c793358574b60064670feefee1b342a5`. Tokenizer `js-tiktoken (o200k_base, cl100k_base)`. We timed 3 builds per compiled program. We timed 5 runs per program after 1 warm-up run.
 SHA-256 of the task paths and source text is `3ae9591471629b1f900e1a873e0cb3dfdeedf269f8ecdc684fa1753b7228b75c`.
 
+The [task files at `6d385bbce`](https://github.com/qq-core/qq/tree/6d385bbce18aa8242691feac4eb2ed0e918aa655/bench/agent_cost/tasks) match this digest. The C and Rust programs for `05_crc32` differ from the checkout above.
+
 Tables 1 and 2 count full `.qq` files and code excluding top-level `test` blocks. The benchmark uses `qq build --release` with the default target and optimisation settings. Each build writes a fresh binary. Compiler caches remain enabled where configured. Stdout must match byte for byte across runs and languages. The table trims surrounding whitespace for display.
 All qq executables used `native`. Untimed build receipts match their artifact digests.
 
@@ -69,6 +71,8 @@ We count qq production code as written and after `qq fmt --pretty`. We count the
 | `06_cli_filter` | 2.43 | 1.81 | 4.39 | 2.59 | 25.43 |
 | `07_ringbuf` | 1.45 | 1.14 | 1.39 | 3.35 | 236.61 |
 
+Each `05_crc32` program processes 1,024 blocks of 4,096 bytes. qq calls `std/bytes.crc32`. The library marks its helper `@intrinsic(crc32_ieee)`, so the compiler can use CPU-specific instructions. We didn’t record which path ran. Go uses `crc32.Update` from `hash/crc32`. Python uses `zlib.crc32`. C and Rust call system zlib (`-lz`).
+
 ## 5. Executable File Sizes as Built (Bytes)
 
 These sizes include any symbols and debug sections left by the build. Shared libraries and external runtime files are outside these totals.
@@ -127,8 +131,6 @@ This table counts source text only. The five benchmark rows use the checked-in t
 Across tasks, `qq build --release` median compile time was `107.2 ms` and median executable size as built was `20,640 B`.
 
 The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture.
-
-The `05_crc32` task uses bundled `std/bytes.crc32`. Go and Python use their standard-library CRC-32 helpers. C and Rust call system zlib (`-lz`) on the same 1,024 blocks of 4,096 bytes. Executable sizes exclude shared libraries.
 
 For `06_cli_filter`, qq, Rust, Go and Python use their string search routines. C uses `memchr` and `memcmp` to find and check candidates.
 

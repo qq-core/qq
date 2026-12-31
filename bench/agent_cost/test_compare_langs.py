@@ -282,14 +282,18 @@ class ReportTests(unittest.TestCase):
         text = render_markdown(data)
         self.assertIn("`04_kv_json` task uses `std/json`", text)
         self.assertIn("task-specific scanners in Rust and C", text)
-        self.assertIn("`05_crc32` task uses bundled `std/bytes.crc32`", text)
+        runtime = text.split("## 4. Runtime Latency")[1].split("## 5. Executable")[0]
+        self.assertIn("`std/bytes.crc32`", runtime)
+        self.assertIn("`@intrinsic(crc32_ieee)`", runtime)
+        self.assertIn("didn’t record which path ran", runtime)
         self.assertIn("`06_cli_filter`", text)
         self.assertIn("`memchr` and `memcmp`", text)
         self.assertIn("Build receipts are missing", text)
         self.assertNotIn("Clang `-O3`", text)
         self.assertNotIn("PCLMULQDQ", text)
         self.assertNotIn("system zlib", text)
-        self.assertIn("Go and Python use their standard-library CRC-32 helpers", text)
+        self.assertNotIn("crc32.Update", runtime)
+        self.assertNotIn("zlib.crc32", runtime)
 
     def test_crc_links_follow_the_measured_languages(self):
         data = report(tools=[("c", "clang"), ("rust", "rustc")])
@@ -300,6 +304,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Rust calls system zlib", render_markdown(data))
         task["langs"]["c"]["link_flags"] = ["-lz"]
         self.assertIn("C and Rust call system zlib (`-lz`)", render_markdown(data))
+        for lang, tool, helper, absent in [("go", "go", "crc32.Update", "zlib.crc32"),
+                                           ("python", "python3", "zlib.crc32", "crc32.Update")]:
+            data = report(tools=[(lang, tool)])
+            self.assertNotIn("crc32_ieee", render_markdown(data))
+            data["tasks"][0]["task"] = "05_crc32"
+            text = render_markdown(data)
+            self.assertIn(helper, text)
+            self.assertNotIn(absent, text)
 
     def test_render_reports_recorded_routes(self):
         data = report()
