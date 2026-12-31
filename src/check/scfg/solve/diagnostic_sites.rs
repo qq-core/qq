@@ -115,20 +115,8 @@ fn remove_expired_reads(out: &mut Vec<Diag>, owner: u64, closed: ScfgSpan) {
     out.retain(|d| !(expiry_read(d) && d.owner == owner && d.invalidation == closed));
 }
 
-fn same_send_call(d: &Diag, call: ScfgSpan) -> bool {
-    let operand = d.primary;
-    if d.kind != DIAG_NON_SEND || operand.file != call.file || operand.line != call.line { return false; }
-    if operand.col == call.col { return true; }
-    // The operand check can carry only a point, as it does for a record literal.
-    d.place != 0 && call.start < operand.start && operand.start < call.end
-}
-
 pub(super) fn emit(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, false); }
 fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
-    if d.kind == DIAG_NON_SEND && d.place == 0 && d.primary.has_end {
-        if !out.iter().any(|x| same_send_call(x, d.primary)) { out.push(d); }
-        return;
-    }
     if d.kind == DIAG_TEMP_VIEW {
         let mut at = out.len();
         for (i, row) in out.iter().enumerate() {
@@ -149,7 +137,7 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
         out.insert(at, d);
         return;
     }
-    // Separate cells and ownership errors can share a source line.
+    let exact = exact || d.kind == DIAG_NON_SEND && (d.primary.has_end || root_kind(d.place) == SC_ROOT_TEMP);
     let take = exact || matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE | DIAG_PLACE_MOVE | DIAG_FIELD_MOVE | DIAG_GLOBAL_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD
         | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_CELL_VIEW
         | call::close_effects::DIAG_MANAGED_CLOSE | DIAG_MANAGED_MOVE);

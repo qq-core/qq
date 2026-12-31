@@ -1,13 +1,17 @@
 /// Attribute a Send or Sync failure to a field at a written SDK call.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_solve.*
+import ast.*;import tys.*;import scfg_ir.*
 import safety_thread;import safety_util;import scfg_split;import eff_blame_label;import std/vec
 
-pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
+struct SendSite: eid,elem uint,module,name str
+
+// Resolve one checked call and, for a result check, the element of its future.
+_send_site(sm *Sema,cfg const *Scfg,d ScfgDiag) SendSite:
+ missing=SendSite{eid=NO elem=NO}
  span=d.primary
- if !span.has_end||span.end<=span.start||span.file>=sm.ctx.files.len: return ""
+ if !span.has_end||span.end<=span.start||span.file>=sm.ctx.files.len: return missing
  if span.file<sm.ctx.mods.len && sm.ctx.mods[span.file].file==span.file:
   mod=sm.ctx.mods[span.file]
-  if mod.is_std || mod.sdk_fallback: return ""
+  if mod.is_std||mod.sdk_fallback: return missing
  // Calls check their type arguments at place zero. A result check carries the destination and type.
  eid=NO
  result_ty=NO
@@ -15,25 +19,42 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   if op.kind!=SC_CHECK_SEND||op.span!=span: continue
   if d.place==0:
    if op.subkind!=1: continue
-   if op.aux!=op.origin_expr: return ""
+   if op.aux!=op.origin_expr: return missing
   else:
    if op.subkind!=2||place_key(cfg,op.src)!=d.place: continue
    result_ty=op.aux
-  if eid!=NO||op.origin_expr==NO: return ""
+  if eid!=NO||op.origin_expr==NO: return missing
   eid=op.origin_expr
- if eid>=sm.ctx.exprs.len: return ""
+ if eid>=sm.ctx.exprs.len: return missing
  ex=sm.ctx.exprs[eid]
- if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return ""
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return missing
  callee=sm.einfo[ex.a]
- if !(callee.rk in RK_FN,RK_METHOD)||callee.r1>=sm.fns.len: return ""
+ if !(callee.rk in RK_FN,RK_METHOD)||callee.r1>=sm.fns.len: return missing
  f=sm.fns[callee.r1]
  module=safety_util.std_short_name(sm.ctx,f.module)
  name=eff_blame_label.strip_mono(f.name)
- if d.place!=0:
-  if callee.rk!=RK_FN||module!="par"||name!="spawn"||f.ret!=result_ty||f.sub_n!=1: return ""
-  elem=safety_util.send_container_elem(sm,f.ret)
-  if elem==NO||sm.structs[sm.tys[f.ret].a].orig_name!="Future": return ""
-  return _future_result(sm,elem)
+ if d.place==0: return SendSite{eid,NO,module,name}
+ if callee.rk!=RK_FN||module!="par"||name!="spawn"||f.ret!=result_ty||f.sub_n!=1: return missing
+ elem=safety_util.send_container_elem(sm,f.ret)
+ if elem==NO||sm.structs[sm.tys[f.ret].a].orig_name!="Future": return missing
+ SendSite{=eid elem}
+
+pkg has_result_field(sm *Sema,cfg const *Scfg,d ScfgDiag) bool uses alloc:
+ site=_send_site(sm,cfg,d)
+ if site.elem==NO: return false
+ use fields=vec.new<uint>()
+ safety_thread.send_field_leaf(sm,site.elem,&fields)!=NO
+
+pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
+ site=_send_site(sm,cfg,d)
+ if site.eid==NO: return ""
+ if site.elem!=NO: return _future_result(sm,site.elem)
+ span=d.primary
+ ex=sm.ctx.exprs[site.eid]
+ callee=sm.einfo[ex.a]
+ f=sm.fns[callee.r1]
+ module=site.module
+ name=site.name
  if callee.rk==RK_METHOD&&module=="sync":
   if !(name in "send","try_send")||ex.ival!=1||f.recv>=sm.structs.len||f.sub_n!=1: return ""
   recv=sm.structs[f.recv];arg=sm.ctx.cargs[ex.d].val

@@ -12,6 +12,7 @@ import scfg_alias_proof;import scfg_alias_write.*;import std/vec
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
  take=exact||kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE,SC_DIAG_PLACE_MOVE,SC_DIAG_FIELD_MOVE,SC_DIAG_GLOBAL_MOVE
+ if kind==SC_DIAG_NON_SEND&&(primary.has_end||key_root_kind(place)==SC_ROOT_TEMP): take=true
  if kind in SC_DIAG_CONST_PAYLOAD,SC_DIAG_ENUM_PAYLOAD,SC_DIAG_CAPTURE_CLOSE,SC_DIAG_OWNED_CLOSE: take=true
  if kind in SC_DIAG_CAPTURE_ELEMENT,SC_DIAG_CAPTURE_MOVE,SC_DIAG_CELL_VIEW: take=true
  at=out.len
@@ -34,11 +35,7 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
   elif d.primary.file==primary.file&&d.primary.line==primary.line:
    // Different owners can share an implicit cleanup site at function exit.
    if kind==SC_DIAG_DBL_CLOSE&&origin.line!=0&&origin==primary&&d.place!=place: continue
-   if d.primary.col==primary.col: return
-   if kind==SC_DIAG_NON_SEND&&place==0&&primary.has_end:
-    // The operand check can carry only a point, as it does for a record literal.
-    if d.place!=0&&primary.start<d.primary.start&&d.primary.start<primary.end: return
-   elif !take: return
+   if !take||d.primary.col==primary.col: return
  row=ScfgDiag{=kind fn_id place owner=place primary origin invalidation=inval}
  if at==out.len:
   out.push(row)

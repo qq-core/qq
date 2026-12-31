@@ -221,6 +221,120 @@ submit(input Packet) uses alloc state sync:
 submit(p *threads.Scope,j Job) uses alloc sync:
  p.go(work,j) !thread: return
 """, [(6, 2, "'par.Scope.go' requires a Send argument, got 'Job'. Field 'request.topic' has type 'str'.")]
+    yield "spawn_results_same_line", """import std/par
+struct Input: title str
+struct Output: id uint, label str
+one() Input: Input{"a"}
+two() Output: Output{0,"b"}
+submit() uses alloc sync { _=par.spawn(one) !thread:return; _=par.spawn(two) !thread:return }
+""", [
+        (6, 30, "'Future<Input>' requires a Send result type. Field 'title' has type 'str'."),
+        (6, 63, "'Future<Output>' requires a Send result type. Field 'label' has type 'str'.")]
+    # Selecting the worker can check a separate transfer, even for matching result types.
+    yield "nested_spawn_results", """import std/par
+struct Job: title str
+make() Job: Job{"hello"}
+choose<T,U>(x T,y U) U: y
+submit() uses alloc sync:
+ _=par.spawn(choose(
+  par.spawn(make) !thread:return,make)) !thread:return
+""", [
+        (7, 3, "'Future<Job>' requires a Send result type. Field 'title' has type 'str'."),
+        (6, 4, "'Future<Job>' requires a Send result type. Field 'title' has type 'str'."),
+        (4, 1, GENERIC)]
+    # A wrapper can return the rejected channel on the same line or the next.
+    for layout, gap, site in (("inline", "", (6, 32)), ("wrapped", "\n  ", (7, 3))):
+        yield f"nested_channel_{layout}", f"""import std/sync
+struct A: title str
+struct B: label str
+identity<T>(x T) T: x
+submit() uses alloc sync panic:
+ _=sync.chan<A>(1); _=identity({gap}sync.chan<B>(1))
+""", [
+            (6, 4, "'Chan<A>' requires a Send element type. Field 'title' has type 'str'."),
+            (*site, "'Chan<B>' requires a Send element type. Field 'label' has type 'str'."),
+            (4, 1, GENERIC)]
+    # A handled or propagated result still belongs to the call that produced it.
+    for layout, prefix, gap, handler, site in (
+            ("caught", "", "", " !thread:return", (6, 13)),
+            ("propagated", "!", "\n  ", "?", (7, 3))):
+        yield f"forwarded_future_{layout}", f"""import std/par
+struct Job: title str
+make() Job: Job{{"hello"}}
+identity<T>(x T) T: x
+{prefix}submit() uses alloc sync:
+ _=identity({gap}par.spawn(make){handler})
+""", [(*site, "'Future<Job>' requires a Send result type. Field 'title' has type 'str'."), (4, 1, GENERIC)]
+    # A nested result can repeat its operand's type or convert to a different channel.
+    for wrapper, result, extra in (("identity", "A", []), ("convert", "B", [(6, 4, GENERIC)])):
+        yield f"wrapped_channel_{wrapper}", f"""import std/sync
+struct A: title str
+struct B: label str
+{wrapper}(c sync.Chan<A>) sync.Chan<{result}> uses alloc sync panic: trap()
+submit() uses alloc sync panic:
+ _={wrapper}(
+  sync.chan<A>(1))
+""", [(4, 1, GENERIC), (7, 3, "'Chan<A>' requires a Send element type. Field 'title' has type 'str'."), *extra]
+    # Keep an actionable field even when the function declaration has a general result diagnostic.
+    for layout, gap, site in (("inline", " ", (4, 48)), ("wrapped", "\n ", (5, 2))):
+        yield f"returned_spawn_{layout}", f"""import std/par
+struct Job: title str
+make() Job: Job{{"x"}}
+wrap() par.Future<Job>!thread uses alloc sync:{gap}par.spawn(make)?
+""", [(4, 1, GENERIC), (*site, "'Future<Job>' requires a Send result type. Field 'title' has type 'str'.")]
+    # A primitive has no field path. A local namesake never selects the SDK result formatter.
+    yield "returned_primitive", """import std/par
+make() str: "x"
+wrap() par.Future<str>!thread uses alloc sync: par.spawn(make)?
+""", [(3, 1, GENERIC)]
+    yield "returned_namesake", """import std/par
+struct Job: title str
+make() Job: Job{"x"}
+spawn(f fn() Job) par.Future<Job>!thread uses alloc sync panic: trap()
+wrap() par.Future<Job>!thread uses alloc sync panic: spawn(make)?
+""", [(4, 1, GENERIC), (5, 1, GENERIC)]
+    # The declaration covers the returned call. The earlier one still has its own site.
+    for suffix, result in (("direct", ""), ("propagated", "?")):
+        error = "!thread" if result else ""
+        yield f"returned_channel_{suffix}", f"""import std/sync
+struct A: title str
+open() sync.Chan<A>{error} uses alloc sync panic: trap()
+wrap() sync.Chan<A>{error} uses alloc sync panic {{ _=open(){result}; open(){result} }}
+""", [(3, 1, GENERIC), (4, 1, GENERIC), (4, 54 if result else 47, GENERIC)]
+    # A local map is an ordinary wrapper. Returning to A after conversion to B is a new result.
+    yield "converted_back", """import std/sync
+struct A: title str
+struct B: label str
+map<T>(x T) T: x
+convert(c sync.Chan<A>) sync.Chan<B> uses alloc sync panic: trap()
+back(c sync.Chan<B>) sync.Chan<A> uses alloc sync panic: trap()
+submit() uses alloc sync panic:
+ _=map(back(convert(sync.chan<A>(1))))
+""", [(5, 1, GENERIC), (6, 1, GENERIC),
+        (8, 21, "'Chan<A>' requires a Send element type. Field 'title' has type 'str'."),
+        (8, 13, GENERIC), (8, 8, GENERIC), (4, 1, GENERIC)]
+    # A conversion has its own result even when both arguments are record literals.
+    yield "record_arguments", """import std/sync
+struct A: title str
+struct B: label str
+struct Box: q *sync.Chan<A>
+convert(x Box,y Box) sync.Chan<B> uses alloc sync panic: trap()
+submit(q *sync.Chan<A>) uses alloc sync panic:
+ _=convert(Box{q},Box{q})
+""", [(5, 1, GENERIC), (6, 1, GENERIC), (7, 12, GENERIC), (7, 19, GENERIC), (7, 4, GENERIC)]
+    # A record in a worker selector is separate from the argument that crosses the boundary.
+    for layout, gap, site in (("inline", "", (9, 23)), ("wrapped", "\n  ", (10, 10))):
+        yield f"worker_selector_{layout}", f"""import std/par
+import std/sync
+struct A: title str
+struct Box: q *sync.Chan<A>
+struct B: label str
+choose<T,U>(x T,y U) U: y
+work(b B): _=b
+submit(q *sync.Chan<A>,b B) uses alloc sync:
+ _=par.go_void({gap}choose(Box{{q}},work),b) !thread:return
+""", [(8, 1, GENERIC), (*site, GENERIC),
+            (9, 4, "'par.go_void' requires a Send type argument, got 'B'. Field 'label' has type 'str'."), (6, 1, GENERIC)]
     # A failed Future result can share the call site with a rejected capture.
     yield "cutover_spawn_both", """import std/par
 import std/os

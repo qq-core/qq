@@ -101,14 +101,9 @@ fn par_fn(c: &Checked, facts: &Facts, fid: FnId, call: Option<ExprId>) -> bool {
 }
 pub(super) fn diagnose(c: &Checked, facts: &Facts, op: ScfgOp) -> Option<u8> {
     if op.subkind == 2 { return check_ty(c, Some(facts), TyId(op.aux), 0, &mut Vec::new()); }
-    if op.aux == SC_NO { return None; }
     let eid = ExprId(op.aux);
-    if op.subkind != 1 { return c.expr_ty.get(&eid).is_some_and(|ty| !send_ty(c, *ty)).then_some(DIAG_NON_SEND); }
-    match c.program.arena.get_expr(eid).0 {
-        Expr::Call { .. } => match super::super::summary::resolved_call(c, eid.0) {
-            Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) => par_fn(c, facts, *fid, Some(eid)),
-            _ => false,
-        },
+    match super::super::summary::resolved_call(c, eid.0) {
+        Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) => par_fn(c, facts, *fid, Some(eid)),
         _ => match c.expr_res.get(&eid) { Some(ExprRes::FnVal(fid)) => par_fn(c, facts, *fid, None), _ => false },
     }.then_some(DIAG_NON_SEND)
 }

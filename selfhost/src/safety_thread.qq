@@ -218,11 +218,14 @@ _send_field_path(sm *Sema, ty uint, seen, fields *Vec<uint>) uint uses alloc:
   return leaf
  if safety_util.is_send_ty(sm,ty,seen): NO else: ty
 
-pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT || !_source_record(sm,ty): return ""
+pkg send_field_leaf(sm *Sema,ty uint,fields *Vec<uint>) uint uses alloc:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||!_source_record(sm,ty): return NO
  use seen=vec.new<uint>()
+ _send_field_path(sm,ty,&seen,fields)
+
+pkg send_field_message(sm *Sema,ty uint,prefix,suffix str) str uses alloc mem:
  use fields=vec.new<uint>()
- leaf=_send_field_path(sm,ty,&seen,&fields)
+ leaf=send_field_leaf(sm,ty,&fields)
  if leaf==NO: return ""
  use b=str.buf_from(prefix)
  b.push(owned.diagnostic_type(sm,ty))

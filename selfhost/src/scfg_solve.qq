@@ -5,7 +5,7 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_u
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
 import scfg_alias_proof
 import scfg_ops.*;import scfg_proj.*;import scfg_call.*
-import scfg_return_globals;import safety_util;import scfg_temp_receiver;import std/vec
+import scfg_return_globals;import scfg_temp_receiver;import std/vec
 import owned;import owned_safety;import erased;import scfg_assign;import scfg_call_util;import scfg_call_loans
 
 // Keep the pointer slot and the scalar pointee live for const optional bindings.
@@ -333,18 +333,10 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     st.invalidate_deps_on(tk,op.span)
   SC_CHECK_SEND:
    if emit&&st.trust_depth==0:
-    if op.subkind==1:
-     if check_par_call_e134(sm,op.aux):
-      emit_diag(out,SC_DIAG_NON_SEND as byte,cfg.fn_id,0,op.span,op.span,op.span)
-    elif op.subkind==2:
-     use seen=vec.new<uint>()
-     diag=check_send_ty(sm,op.aux,0,&seen)
-     if diag!=0:
-      emit_diag(out,diag as byte,cfg.fn_id,place_key(cfg,op.src),op.span,op.span,op.span)
-    elif op.aux!=NO&&op.aux<sm.einfo.len:
-     ty=sm.einfo[op.aux].ty
-     if ty!=NO&&!safety_util.is_send_ty0(sm,ty):
-      emit_diag(out,SC_DIAG_NON_SEND as byte,cfg.fn_id,place_key(cfg,op.src),op.span,op.span,op.span)
+    diag=send_diagnostic(sm,cfg,out,op)
+    if diag!=0:
+     key=if op.subkind==1: 0 else: place_key(cfg,op.src)
+     emit_diag(out,diag as byte,cfg.fn_id,key,op.span,op.span,op.span)
   SC_CHECK_CLOSURE_RETURN:
    if emit: scfg_capture.check_return(cfg,st,op,out)
   SC_EXIT:

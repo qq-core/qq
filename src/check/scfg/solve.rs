@@ -420,6 +420,23 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
         }
         SC_UNINIT => uninit::transfer(c, cfg, st, op, emit_it, out),
         SC_CHECK_SEND => if emit_it && st.trust == 0 && let Some(kind) = send::diagnose(c, facts, op) {
+            let (arena, at, result) = (&c.program.arena, op.span, op.subkind == 2);
+            if kind == DIAG_NON_SEND && at.has_end && result && cfg.function(c).is_some_and(|f| f.ret.0 == op.aux)
+                && out.iter().any(|d| d.kind == kind && d.place == u64::MAX
+                    && d.primary.file == at.file && d.primary.line == at.line)
+                && let Some(r) = cfg.ops.last() && (r.kind, r.subkind, r.flags) == (SC_EXIT, SC_RETURN, 0)
+                && (r.src == op.src || cfg.ops.iter().any(|o| o.kind == SC_COPY && o.src == op.src && o.dst == r.src
+                    && matches!(arena.exprs.get(o.origin_expr as usize), Some((Expr::Try(_), _)))))
+                && owner_message(c, cfg, &diag(kind, cfg, place_key(cfg, op.src), at, at, at)).is_none() { return; }
+            if kind == DIAG_NON_SEND && at.has_end && super::args::actual_args(c, op.origin_expr).any(|mut a| {
+                while let Expr::Try(x) | Expr::Catch { inner: x, .. } = *arena.get_expr(a.expr).0 { a.expr = x; }
+                let (ty, (e, s)) = (c.ty_of(a.expr), arena.get_expr(a.expr));
+                result && ty.0 == op.aux && matches!(e, Expr::Call { .. } | Expr::StructLit { .. })
+                    || (!result || super::send_container_args(&c.types, &c.program.modules,
+                        crate::types::TyId(op.aux)).is_some_and(|(_, ts)| ts == [ty]))
+                    && out.iter().any(|d| d.kind == kind && !d.primary.has_end
+                        && d.primary.file == s.file.0 && d.primary.start == s.start)
+            }) { return; }
             emit(out, diag(kind, cfg, if op.subkind == 1 { 0 } else { place_key(cfg, op.src) }, op.span, op.span, op.span));
         },
         SC_EXIT if op.subkind == SC_RETURN => {

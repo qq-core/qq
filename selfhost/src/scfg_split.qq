@@ -1,8 +1,56 @@
 /// Split-slice range tracking and E134 Send/Sync checks for the Safety CFG solver.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import safety_flags;import safety_util;import lambda;import owned
-import borrowed_call;import err_payload
+import borrowed_call;import err_payload;import scfg_send_diagnostic
 import std/vec;import eff_blame_label;import scfg_rel;import scfg_sum_util.*;import scfg_replacement;import scfg_typed_path
+
+pkg send_diagnostic(sm *Sema,cfg const *Scfg,rows const *Vec<ScfgDiag>,op ScfgOp) uint uses alloc mem:
+ if op.subkind==1:
+  if !_check_par_call_e134(sm,op.aux): return 0
+ else:
+  use seen=vec.new<uint>()
+  diag=check_send_ty(sm,op.aux,0,&seen)
+  if diag!=SC_DIAG_NON_SEND: return diag
+ if _reported_send(sm,cfg,rows,op): return 0
+ SC_DIAG_NON_SEND
+
+// A declaration on the same line can cover the final result, including a propagated call.
+_reported_send(sm *Sema,cfg const *Scfg,rows const *Vec<ScfgDiag>,check ScfgOp) bool uses alloc:
+ span=check.span
+ if !span.has_end||check.origin_expr>=sm.ctx.exprs.len: return false
+ call=sm.ctx.exprs[check.origin_expr]
+ if call.kind!=EK_CALL: return false
+ if check.subkind==2&&!cfg.is_global&&cfg.fn_id<sm.fns.len&&sm.fns[cfg.fn_id].ret==check.aux:
+  for d in *rows:
+   if d.kind!=SC_DIAG_NON_SEND||d.place!=NO||d.primary.file!=span.file||d.primary.line!=span.line: continue
+   last=cfg.ops[cfg.ops.len-1]
+   if last.kind!=SC_EXIT||last.subkind!=SC_RETURN||last.flags!=0: break
+   if last.src!=check.src:
+    // A propagated call copies its successful result into the returned slot.
+    copied=false
+    for op in cfg.ops:
+     if op.kind!=SC_COPY||op.src!=check.src||op.dst!=last.src: continue
+     if op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_TRY:
+      copied=true
+      break
+    if !copied: break
+   // Keep the call when it can name a field that the declaration cannot.
+   site=ScfgDiag{kind=SC_DIAG_NON_SEND fn_id=cfg.fn_id place=place_key(cfg,check.src) primary=span}
+   if !scfg_send_diagnostic.has_result_field(sm,cfg,site): return true
+   break
+ // Each direct call or literal checks its result. A different type starts a new check.
+ for i..call.ival:
+  id=sm.ctx.cargs[call.d+i].val
+  // Try and catch forward the successful operand. Their other branches have separate checks.
+  while sm.ctx.exprs[id].kind in EK_TRY,EK_CATCH: id=sm.ctx.exprs[id].a
+  arg=sm.ctx.exprs[id]
+  ty=sm.einfo[id].ty
+  if check.subkind==2&&ty==check.aux&&(arg.kind in EK_CALL,EK_STRUCT): return true
+  if check.subkind!=1&&safety_util.send_container_elem(sm,check.aux)!=ty: continue
+  for d in *rows:
+   site=d.primary
+   if d.kind==SC_DIAG_NON_SEND&&!site.has_end&&site.file==arg.file&&arg.line==site.line&&arg.col==site.col: return true
+ false
 
 /// Check E134 Send/Sync requirements for a type in `mode` (0=ordinary, 1=local Chan, 2=Send, 3=Sync).
 check_send_ty(sm *Sema,ty,mode uint,seen *Vec<uint>) uint uses alloc mem:
@@ -107,7 +155,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
  false
 
 /// Check E134 on a `par.*` or `sync.*` call expression or `RK_FNVAL` reference.
-check_par_call_e134(sm *Sema,eid uint) bool uses alloc mem:
+_check_par_call_e134(sm *Sema,eid uint) bool uses alloc mem:
  if eid==NO||eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_CALL&&ex.a<sm.einfo.len:
