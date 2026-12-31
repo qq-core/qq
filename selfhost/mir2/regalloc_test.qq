@@ -105,9 +105,7 @@ test "register and stack homes replay mixed-class uses across caller clobbers":
   m.finish(entry,Term{kind=RET value=out})
   assert(verify.check_body(&m,&table,0)==none)
   for file in files:
-   use plan=scalar_homes(&m,file) else:
-    assert(false)
-    return
+   use plan=scalar_homes(&m,file) else: trap()
    spills+=plan.saves.len
    _execute(&plan,file,tape[..],out)
  assert(spills>1024)
@@ -130,9 +128,7 @@ test "invoke saves edge inputs before reusing the frame word of a dying call arg
  m.finish(err,Term{kind=RET_ERROR value=m.blocks[err].first})
  assert(verify.check_body(&m,&table,0)==none)
  file=RegisterFile{gp=Bank{regs=0x20}}
- use plan=scalar_homes(&m,file) else:
-  assert(false)
-  return
+ use plan=scalar_homes(&m,file) else: trap()
  site=m.blocks[entry].end
  assert(plan.words==2&&plan.saved_gp==0&&plan.saves.len==1)
  save=plan.saves[0]
@@ -161,9 +157,10 @@ test "invoke saves edge inputs before reusing the frame word of a dying call arg
  plan.saves[0]=save
  plan.words=2
  assert(plan.valid(&m,file))
- plan.assignments[0].split=site-1
- plan.saves[0].at=site-1
- assert(!plan.valid(&m,file))
+ for at in [0,site-1]:
+  plan.assignments[0].split=at
+  plan.saves[0].at=at
+  assert(!plan.valid(&m,file))
  plan.assignments[0].split=site
  plan.saves[0]=save
  plan.blocks[entry].count=~0
@@ -171,9 +168,7 @@ test "invoke saves edge inputs before reusing the frame word of a dying call arg
 
 test "a function address and a float prefer preserved registers in independent banks":
  use layouts=Storage{}
- ft=layouts.function_type([F64],F64) else:
-  assert(false)
-  return
+ ft=layouts.function_type([F64],F64) else: trap()
  use table=new(3)
  table.define(0,[F64],F64)
  table.define(1,[F64],F64,reference_type=ft)
@@ -188,9 +183,7 @@ test "a function address and a float prefer preserved registers in independent b
  assert(verify.check_body(&m,&table,0,&layouts)==none)
  file=RegisterFile{gp=Bank{regs=0x8000_0000_0000_0001 preserved=0x8000_0000_0000_0000}
   fp=Bank{regs=0x8020 preserved=0x8000}}
- use plan=scalar_homes(&m,file,&layouts) else:
-  assert(false)
-  return
+ use plan=scalar_homes(&m,file,&layouts) else: trap()
  assert(plan.words==0&&plan.saves.len==0)
  assert(plan.saved_gp==0x8000_0000_0000_0000&&plan.saved_fp==0x8000)
  fn_home=plan.home_at(ref,call)

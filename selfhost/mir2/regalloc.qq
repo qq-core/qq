@@ -1,7 +1,7 @@
 /// Register homes for scalar values in closed SSA blocks.
-import ir: Mir,Span,Block,prior_abi_type
-import types: VOID,floating
-import storage: Storage,FUNCTION
+import ir: Mir,Span
+import types: floating
+import storage: Storage
 import liveness: Lifetime,measure
 import mir2_coalesce
 import std/vec
@@ -20,8 +20,8 @@ struct Home:
 
 struct Assignment:
  initial Home
- split ?uint
- slot uint
+ // A split always follows its definition. Zero keeps the initial home.
+ split,slot uint
 
 /// Copy the initial register of a value into its spill word before this site.
 pkg struct Save:
@@ -37,18 +37,17 @@ struct Plan:
 /// Read a home after the saves at this site. A definition starts after its input reads.
 Plan.home_at(value,site uint) Home:
  a=assignments[value]
- if at=a.split:
-  if site>=at: return Home{kind=.stack index=a.slot}
+ if a.split!=0&&site>=a.split: return Home{kind=.stack index=a.slot}
  a.initial
 
-struct Events: save,expire uint
 struct Scan:
  file RegisterFile
  free_gp,free_fp,words uint
- // Each definition links into later sites. Once consumed, a row can hold
- // links for the value defined there without clearing the old heads.
- events Vec<Events>
- spare Vec<uint>
+ // Between clobbers every caller save is due at the same next call.
+ // Link those definitions through their slots until the saves run.
+ pending uint
+ // Once a site expires, its row can link the value defined there.
+ expire,spare Vec<uint>
 
 Scan.take_slot() uint uses alloc:
  if reused=spare.pop(): return reused
@@ -64,22 +63,20 @@ Scan.release(home Home) uses alloc:
   .absent: {}
 
 Scan.before(p *Plan,at uint) uses alloc:
- site=events[at]
- link=site.save
- while link!=0:
-  id=link-1
-  link=events[id].save
+ while pending!=0:
+  id=pending-1
+  if p.assignments[id].split!=at: break
+  pending=p.assignments[id].slot
   home=p.assignments[id].initial
   slot=take_slot()
-  p.assignments[id].split=at
   p.assignments[id].slot=slot
   p.saves.push(Save{value=id =at =slot from=home})
   release(home)
  // Slots ending here remain occupied while the saves and operand reads run.
- link=site.expire
+ link=expire[at]
  while link!=0:
   id=link-1
-  link=events[id].expire
+  link=expire[id]
   release(p.home_at(id,at))
 
 Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
@@ -90,7 +87,8 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
  else:
   preserved=free&bank.preserved
   caller=free&~bank.preserved
-  preferred=if life.first_call!=none: preserved else: caller
+  at=life.first_call
+  preferred=if at!=0: preserved else: caller
   reg=ctz(if preferred!=0: preferred else: free)
   bit=(1 as uint)<<reg
   p.assignments[id].initial=Home{kind=(if fp: .fp else: .gp) index=reg}
@@ -99,16 +97,12 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
   if (bank.preserved&bit)!=0:
    if fp: p.saved_fp|=bit
    else: p.saved_gp|=bit
-  elif at=life.first_call:
-   events[id].save=events[at].save
-   events[at].save=id+1
- events[id].expire=events[life.last].expire
- events[life.last].expire=id+1
-
-_function_value(m const *Mir,b Block,id uint,layouts ?const *Storage) bool:
- table=layouts else: return false
- shape=table.lookup(prior_abi_type(m,b,id,id+1)) else: return false
- shape.kind==FUNCTION
+  elif at!=0:
+   p.assignments[id].split=at
+   p.assignments[id].slot=pending
+   pending=id+1
+ expire[id]=expire[life.last]
+ expire[life.last]=id+1
 
 /// Use the same checked MIR and storage as the liveness analysis. General and
 /// floating registers are separate. Each spill word has room for a full scalar.
@@ -117,9 +111,9 @@ _function_value(m const *Mir,b Block,id uint,layouts ?const *Storage) bool:
 /// A spilled value stays in its frame word for the rest of its lifetime.
 scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan uses alloc:
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return none
- use life=measure(m,layouts) else: return none
+ use life=measure(m,layouts,scalar_ends=true) else: return none
  p=Plan{assignments=vec.filled(m.code.len,Assignment{}) blocks=vec.with_cap<Span>(m.blocks.len)}
- use scan=Scan{=file events=vec.filled(m.code.len+1,Events{})}
+ use scan=Scan{=file expire=vec.zeros<uint>(m.code.len+1)}
  for b in m.blocks:
   first=p.saves.len
   scan.free_gp=file.gp.regs
@@ -127,14 +121,13 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
   scan.words=0
   scan.spare.clear()
   for id in b.first..b.end:
-   v=m.code[id]
-   if life[id].last!=id&&(v.ty!=VOID||_function_value(m,b,id,layouts)): scan.define(&p,id,life[id],floating(v.ty))
+   if life[id].last!=id: scan.define(&p,id,life[id],floating(m.code[id].ty))
    scan.before(&p,id+1)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
  mir2_coalesce.align(m,&p,life[..])
  // All spill words have expired. Reuse the free list for occupancy checks.
- if !p._replay(m,file,layouts,life[..],&scan.spare): return none
+ if !p._replay(m,file,life[..],&scan.spare): return none
  p
 
 // The last read at a site precedes any definition there. A call save
@@ -150,12 +143,12 @@ Occupancy._register(a Assignment,bank Bank,id uint,life Lifetime) bool:
  if (bank.regs&bit)==0: return false
  if (bank.preserved&bit)!=0:
   saved|=bit
-  if a.split!=none: return false
+  if a.split!=0: return false
  elif a.split!=life.first_call: return false
- last[reg]=a.split??life.last
+ last[reg]=if a.split!=0: a.split else: life.last
  true
 
-Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const []Lifetime,stack *Vec<uint>) bool uses alloc:
+Plan._replay(m const *Mir,file RegisterFile,life const []Lifetime,stack *Vec<uint>) bool uses alloc:
  if assignments.len!=m.code.len||blocks.len!=m.blocks.len||words>m.code.len: return false
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return false
  stack.reset_zeros(words)
@@ -178,35 +171,25 @@ Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const [
     high max=s.slot+1
     cursor++
    if id==b.end: break
-   v=m.code[id]
    a=assignments[id]
    h=a.initial
-   needs_home=life[id].last!=id
-   if needs_home&&v.ty==VOID:
-    // A missing layout must not turn a function address into an absent home.
-    ty=prior_abi_type(m,b,id,id+1)
-    needs_home=false
-    if ty!=VOID:
-     table=layouts else: return false
-     shape=table.lookup(ty) else: return false
-     needs_home=shape.kind==FUNCTION
-   if !needs_home:
-    if h.kind!=.absent||a.split!=none: return false
+   if life[id].last==id:
+    if h.kind!=.absent||a.split!=0: return false
     continue
    if h.kind==.stack:
-    if a.split!=none||h.index>=words||stack[h.index]>id: return false
+    if a.split!=0||h.index>=words||stack[h.index]>id: return false
     stack[h.index]=life[id].last
     high max=h.index+1
-   elif floating(v.ty):
+   elif floating(m.code[id].ty):
     if h.kind!=.fp||!fp._register(a,file.fp,id,life[id]): return false
    elif h.kind!=.gp||!gp._register(a,file.gp,id,life[id]): return false
-   if a.split!=none: splits++
+   if a.split!=0: splits++
   if cursor!=stop: return false
  // A second copy of one save would collide with its own live word.
  cursor==saves.len&&splits==cursor&&high==words&&gp.saved==saved_gp&&fp.saved==saved_fp
 
 /// Replay an allocation against the same verified body and storage.
 Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
- use life=measure(m,layouts) else: return false
+ use life=measure(m,layouts,scalar_ends=true) else: return false
  use stack=vec.new<uint>()
- _replay(m,file,layouts,life[..],&stack)
+ _replay(m,file,life[..],&stack)

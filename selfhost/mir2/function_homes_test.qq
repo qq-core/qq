@@ -20,38 +20,27 @@ _assert_crossing(plan const *Plan,value,clobber,last uint):
 
 test "a direct function result keeps its address across the next call":
  use layouts=Storage{}
- ft=layouts.function_type([],U64) else:
-  assert(false)
-  return
- use table=new(3)
+ ft=layouts.function_type([],U64) else: trap()
+ use table=new(2)
  table.define(0,[],U64)
  table.define(1,[],ft)
- table.define(2,[],VOID)
  use m=Mir{result=U64}
  b=m.start([])
  f=m.call(1,ft,[],_site())
- pulse=m.call(2,VOID,[],_site())
+ pulse=m.call(1,ft,[],_site())
  out=m.call_indirect(f,U64,[],_site())
  m.finish(b,Term{kind=RET value=out})
  assert(verify.check_body(&m,&table,0,&layouts)==none)
- use lives=liveness.measure(&m,&layouts) else:
-  assert(false)
-  return
+ use lives=liveness.measure(&m,&layouts) else: trap()
  assert(lives[f].first_call==pulse&&lives[f].last==out)
- use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}},&layouts) else:
-  assert(false)
-  return
+ use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}},&layouts) else: trap()
  assert(plan.home_at(pulse,pulse).kind==.absent)
  _assert_crossing(&plan,f,pulse,out)
 
 test "an initialized function slot yields a live saved capture after a CFG edge":
  use layouts=Storage{}
- ft=layouts.function_type([],U64) else:
-  assert(false)
-  return
- record=layouts.record([U64]) else:
-  assert(false)
-  return
+ ft=layouts.function_type([],U64) else: trap()
+ record=layouts.record([U64]) else: trap()
  use table=new(3)
  table.define(0,[ft],U64)
  table.define(1,[],VOID)
@@ -76,14 +65,16 @@ test "an initialized function slot yields a live saved capture after a CFG edge"
  out=m.call_indirect(f,U64,[],_site())
  m.finish(join,Term{kind=RET value=out})
  assert(verify.check_body(&m,&table,0,&layouts)==none)
- use lives=liveness.measure(&m,&layouts) else:
-  assert(false)
-  return
+ use lives=liveness.measure(&m,&layouts) else: trap()
  assert(lives[f].first_call==pulse&&lives[f].last==out)
  assert(lives[r].first_call==pulse&&lives[r].last==other)
- use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}},&layouts) else:
-  assert(false)
-  return
+ use scalar=liveness.measure(&m,&layouts,scalar_ends=true) else: trap()
+ assert(scalar[f]==lives[f]&&scalar[r].last==r&&scalar[r].first_call==pulse)
+ file=RegisterFile{gp=Bank{regs=1}}
+ use plan=scalar_homes(&m,file,&layouts) else: trap()
+ use partial=Storage{}
+ assert(partial.function_type([],U64)==ft)
+ assert(!plan.valid(&m,file,&partial)&&scalar_homes(&m,file,&partial)==none)
  assert(plan.home_at(f_place,f).kind==.absent)
  assert(plan.home_at(r,other).kind==.absent)
  _assert_crossing(&plan,f,pulse,out)

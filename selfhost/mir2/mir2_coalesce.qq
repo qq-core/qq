@@ -176,7 +176,7 @@ _updates(m const *Mir,p *Plan,life const []Lifetime,final bool) bool:
    // A new match before the retry can change which neighbouring blocks
    // move together. Keep shifts for the final register layout.
    if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR)&&!(final&&(v.op in SHL,SHR)): continue
-   if life[id].first_call!=none: continue
+   if life[id].first_call!=0: continue
    dst=p.assignments[first+k].initial
    src=p.assignments[id].initial
    if !(dst.kind in .gp,.fp)||src.kind!=dst.kind||src==dst: continue
@@ -226,7 +226,7 @@ pkg align(m const *Mir,p *Plan,life const []Lifetime) uses alloc:
  g.nodes[0].group=~0
  for source,b in m.blocks:
   for v in life[b.first..b.end]:
-   if v.first_call!=none:
+   if v.first_call!=0:
     g.nodes[source].group=~0
     break
   for arm in 0..successor_count(b.term):

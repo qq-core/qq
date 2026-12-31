@@ -1,14 +1,14 @@
 /// Block-local SSA lifetimes for register allocation.
 import ir.*
 import types: VOID
-import storage: Storage
+import storage: Storage,FUNCTION
 import std/vec
 
 pkg struct Lifetime:
  // An unused definition ends at its own ID. A terminator read uses the block end.
  last uint
- // The first call clobber between definition and a later read.
- first_call ?uint
+ // A clobber follows its definition, so zero means no crossing.
+ first_call uint
 
 _read_args(m const *Mir,span Span,life []Lifetime,site uint,after_call bool=false):
  for id in m.args[span.first..span.first+span.count]:
@@ -72,7 +72,9 @@ _clobber(op byte) bool: op in CALL,VIEW_CALL,CALL_INDIRECT,OWNER_DROP
 /// Place and view inputs are read at definition. A backend that defers address
 /// formation or adds calls must track the resulting machine operand lifetimes.
 /// Non-SSA inputs, including borrowed formals and ABI result pointers, are separate.
-pkg measure(m const *Mir,layouts ?const *Storage=none) ?Vec<Lifetime> uses alloc:
+/// With scalar_ends, only values needing a register or spill word extend past
+/// their definitions. Preserve all call crossings for edge coalescing.
+pkg measure(m const *Mir,layouts ?const *Storage=none,scalar_ends bool=false) ?Vec<Lifetime> uses alloc:
  life=vec.filled(m.code.len,Lifetime{})
  for b in m.blocks:
   for id in b.first..b.end:
@@ -86,4 +88,11 @@ pkg measure(m const *Mir,layouts ?const *Storage=none) ?Vec<Lifetime> uses alloc
    // Arguments die before the instruction clobber and its result starts after it.
    if life[id].last>next_call: life[id].first_call=next_call
    if _clobber(m.code[id].op): next_call=id
+   if scalar_ends&&life[id].last!=id&&m.code[id].ty==VOID:
+    ty=prior_abi_type(m,b,id,id+1)
+    if ty!=VOID:
+     table=layouts else: return none
+     shape=table.lookup(ty) else: return none
+     if shape.kind==FUNCTION: continue
+    life[id].last=id
  life
