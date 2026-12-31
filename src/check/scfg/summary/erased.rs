@@ -26,12 +26,10 @@ pub(in crate::check::scfg) fn selected_erased_findings<'a>(
                 let fid = target?.0;
                 let method = sum.fns[fid as usize];
                 if (method.glob_p | method.ret_b | method.ret_a) & 1 == 0 {
-                    let stores = &sum.stores[..sum.indexed_stores];
-                    let start = stores.partition_point(|e| e.fid < fid);
-                    let end = stores.partition_point(|e| e.fid <= fid);
+                    let stores = &sum.stores[sum.store_range(fid)];
                     // Callback arguments can expose the environment without a store.
                     let forwarded = sum.invoke_args[fid as usize].iter().any(|e| e.exposes_receiver(c, fid));
-                    if !forwarded && !stores[start..end].iter().any(|e| e.src_slot == 0 && e.dst_slot != 0) {
+                    if !forwarded && !stores.iter().any(|e| e.src_slot == 0 && e.dst_slot != 0) {
                         return None;
                     }
                 }

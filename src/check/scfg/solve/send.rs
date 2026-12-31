@@ -118,10 +118,7 @@ fn thunk_escapes_param(c: &Checked, sum: &Summary, fid: u32, is_fn: bool) -> boo
     let mask = if is_fn { !1 } else if par_n < 63 { ((1u64 << (par_n + 1)) - 1) & !3 } else { !3 };
     if sum.fns.get(fid as usize).is_some_and(|f| f.glob_p & mask != 0) { return true; }
     if is_fn { return false; }
-    let stores = &sum.stores[..sum.indexed_stores];
-    let start = stores.partition_point(|e| e.fid < fid);
-    let end = stores.partition_point(|e| e.fid <= fid);
-    stores[start..end].iter().any(|e| {
+    sum.stores[sum.store_range(fid)].iter().any(|e| {
         (e.dst_slot == 1 || e.dst_slot as usize > par_n) && e.src_slot >= 2 && e.src_slot as usize <= par_n
     })
 }

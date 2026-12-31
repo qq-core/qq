@@ -54,12 +54,6 @@ impl Walk<'_> {
         self.add_edges(dst, src);
     }
 
-    // New edges append after the indexed prefix. Read each by value to avoid copying the entire row.
-    fn thunk_edges(&self, fid: u32) -> std::ops::Range<usize> {
-        let edges = &self.sum.stores[..self.sum.indexed_stores];
-        edges.partition_point(|e| e.fid < fid)..edges.partition_point(|e| e.fid <= fid)
-    }
-
     // A capture is a hidden argument of the thunk. Translate it back to the
     // caller's slots only if the callback runs, including forwarded invocations.
     pub(super) fn nested(&mut self, lambdas: Sources) -> Mask {
@@ -77,7 +71,7 @@ impl Walk<'_> {
             self.cur.glob_mut |= summary.glob_mut;
             // A callback may write one capture through another, even with no explicit arguments.
             if captures.len() > 1 {
-                for i in self.thunk_edges(thunk.0) {
+                for i in self.sum.store_range(thunk.0) {
                     let e = self.sum.stores[i];
                     if (e.dst_slot as usize) < base || (e.src_slot as usize) < base { continue; }
                     let Some(d) = captures.get(e.dst_slot as usize - base) else { continue };
@@ -132,7 +126,7 @@ impl Walk<'_> {
             let Some(ExprRes::Closure { thunk, captures }) = self.c.expr_res.get(&ExprId(raw)) else { continue };
             let par_n = self.c.fns[thunk.0 as usize].params.len();
             let base = par_n + 1;
-            for i in self.thunk_edges(thunk.0) {
+            for i in self.sum.store_range(thunk.0) {
                 let e = self.sum.stores[i];
                 let (dst, src) = (e.dst_slot as usize, e.src_slot as usize);
                 let (arg, cap) = if dst >= base { (src, dst) } else { (dst, src) };

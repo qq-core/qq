@@ -52,6 +52,14 @@ pub(in crate::check::scfg) fn closes_value(c: &Checked, eid: u32) -> bool {
     }
 }
 
+impl Summary {
+    // Nested calls can append edges while walking this range. Only the indexed prefix is sorted.
+    pub(in crate::check::scfg) fn store_range(&self, fid: u32) -> std::ops::Range<usize> {
+        let edges = &self.stores[..self.indexed_stores];
+        edges.partition_point(|e| e.fid < fid)..edges.partition_point(|e| e.fid <= fid)
+    }
+}
+
 pub(crate) fn call_store_edges<'a>(c: &Checked, sum: &'a Summary, eid: u32) -> &'a [StoreEdge] {
     let Some((fid, iid, mid)) = call_target(c, eid) else {
         if eid == SC_NO {
@@ -64,12 +72,7 @@ pub(crate) fn call_store_edges<'a>(c: &Checked, sum: &'a Summary, eid: u32) -> &
         return &[];
     };
     let direct = if fid == u32::MAX { boxed_iface_target(c, eid).map(|f| f.0) } else { Some(fid) };
-    if let Some(fid) = direct {
-        let stores = &sum.stores[..sum.indexed_stores];
-        let start = stores.partition_point(|e| e.fid < fid);
-        let end = stores.partition_point(|e| e.fid <= fid);
-        return &stores[start..end];
-    }
+    if let Some(fid) = direct { return &sum.stores[sum.store_range(fid)]; }
     iid.zip(mid).and_then(|(i, m)| sum.iface_stores.get(i)?.get(m)).map_or(&[], Vec::as_slice)
 }
 
