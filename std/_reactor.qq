@@ -338,52 +338,52 @@ Queue._unpack_poll(users uint):
 
 Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
  users=_fds.len
- extra=(if _signal_fd>=0: 1 else: 0)+(if _wake_fd>=0: 1 else: 0)
+ sig=_signal_fd>=0;wake=_wake_fd>=0;extra=(sig as uint)+(wake as uint)
  packed=_index.len!=users&&(users+extra>_INTERP_POLL_CAP||_index.len<=users/8)
  r int
  while true:
-  end=if packed: _index.len else: users
-  rows=end+extra
-  if packed: _pack_poll(rows)
+  end=users;rows=users+extra
+  if packed {end=_index.len;rows=end+extra;_pack_poll(rows)}
   else:
-   if _signal_fd>=0: _poll_add(_signal_fd,_IN)
-   if _wake_fd>=0: _poll_add(_wake_fd,_IN)
+   if sig: _poll_add(_signal_fd,_IN)
+   if wake: _poll_add(_wake_fd,_IN)
   clock_failed=false
   while true:
-   if packed:
-    r=trust {poll_fds(_ready.ptr as *int,_ready.ptr+rows*uint.size,_results.ptr,rows,ms)}
-   else:
-    r=trust {poll_fds(_fds.ptr,_masks.ptr,_results.ptr,rows,ms)}
+   r=trust:
+    fds *int;masks *uint
+    if packed {fds=_ready.ptr as *int;masks=_ready.ptr+rows*uint.size} else {fds=_fds.ptr;masks=_masks.ptr}
+    poll_fds(fds,masks,_results.ptr,rows,ms)
    if r!=0||ms==0||batch: break
    // A raw poll can cap the wait. Keep the original budget until a slot is ready.
    if ms>0:
     ms=_remaining_ms(start_ns,timeout) !net {r=-1;clock_failed=true;break}
     if ms==0: break
   if r>0:
-   if _signal_fd>=0&&_results[end]!=0 {_interrupted=true;_results[end]=0;r--}
-   if _wake_fd>=0&&_results[rows-1]!=0 {_woken=true;_results[rows-1]=0;r--}
+   if sig:
+    p=&_results[end]
+    if *p!=0 {*p=0;_interrupted=true;r--}
+   if wake:
+    p=&_results[rows-1]
+    if *p!=0 {*p=0;_woken=true;r--}
+  elif r==0&&extra==0&&_ready.len==users: return 0
   if packed:
    if r>0: _unpack_poll(users)
    elif r<0:
     for i..rows: _results[i]=0
-   _ready.truncate(users);_results.truncate(users)
+   if _ready.len>users {_ready.truncate(users);_results.truncate(users)}
   elif extra!=0:
    _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
   if r>=0: break
   !clock_failed&&!packed&&_index.len<users else net
-  // Linux counts every slot against the descriptor limit. If the full list
-  // fails, try the smaller set once within the same deadline.
+  // Linux counts all slots against the descriptor limit. Retry once with groups under the same deadline.
   for i..users: _results[i]=0
   if ms>0: ms=_remaining_ms(start_ns,timeout)?
   packed=true
  if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0&&!packed:
-  limit=r as uint
-  n=0
+  limit=r as uint;n=0
   for i..users:
-   if _results[i]!=0:
-    _ready[n]=i;n++
-    if n==limit: break
+   if _results[i]!=0 {_ready[n]=i;n++;if n==limit: break}
   _count=n
  _count
 
