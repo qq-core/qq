@@ -373,9 +373,9 @@ def report(args, *, require_isolation=False):
                          f"{total} input blocks in {affected}/{len(data)} runs{marker}")
     ordered_rounds(saved_cases, host)
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
-    if require_isolation and failed:
-        raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
     issues = []
+    if require_isolation and failed:
+        issues.append(f"Sibling CPU counter checks failed for {', '.join(failed)}")
     if warm_reads:
         issues.append(f"Warm searches recorded input blocks for {', '.join(warm_reads)}")
     if missing_memory:

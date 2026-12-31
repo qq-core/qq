@@ -139,8 +139,9 @@ class RuntimeTest(unittest.TestCase):
                     if prior is not None:
                         summary_path.write_bytes(prior)
                     with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
-                        with self.assertRaisesRegex(ValueError, "checks failed for byte-literal-warm"):
+                        with self.assertRaisesRegex(ValueError, "checks failed for byte-literal-warm") as failure:
                             report(args, require_isolation=True)
+                    self.assertIn("input blocks for byte-literal-warm", str(failure.exception))
                     self.assertEqual(summary_path.read_bytes() if summary_path.exists() else None, prior)
                     self.assertEqual(stdout.getvalue(), "")
 
