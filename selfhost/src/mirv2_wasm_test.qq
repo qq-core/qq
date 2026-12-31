@@ -1,0 +1,57 @@
+import ast
+import lex
+import prs
+import chk
+import tys: Sema
+
+_size(sm *Sema) uint uses alloc mem:
+ use out=wasm_gen.emit_wasm_ex(sm,sm.main_fn,true,false,false,false,[])
+ assert(out.ok)
+ out.data.len
+
+test "MirV2 WebAssembly combines independent word leaves before checking module size":
+ src=r"pick(x,y int) int:
+ if x<=y: return y-x
+ x-y
+both(x,y int,p bool) int:
+ z=x+y
+ if p: return z-3
+ z+7
+choose(p bool,a,b,c uint) uint:
+ x=a
+ y=b
+ if p:
+  x=c
+  y=a
+ else:
+  x=b
+  y=c
+ (x-y)^0x20
+probe(i,n,x,y uint) uint:
+ while i==n:
+  x+=y
+  y+=x
+  i+=n
+ x-y
+main() int:
+ if choose(true,7,617,17)!=42||choose(false,6,88,17)!=103: return 3
+ if both(17,18,false)!=42||both(15,30,true)!=42: return 2
+ pick(6,48)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pick.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ limit=_size(&sm)
+ _check(&sm,[],3,limit)
+ // A typed branch can invalidate the loop cost proof. Keep the prior pair.
+ _check(&sm,["probe"],2)
+
+_check(sm *Sema,names const []str,expected uint,limit uint=ast.NO) uses alloc mem:
+ count=7
+ use out=wasm_gen.emit_wasm_ex(sm,sm.main_fn,true,false,false,false,names,mir=&count)
+ assert(out.ok&&count==7+expected&&out.data.len<=limit)
+ assert(receipt.verify_bytes("wasm32",out.data.as_str()).ok)

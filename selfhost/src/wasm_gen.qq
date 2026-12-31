@@ -345,9 +345,12 @@ emit_wasm_ex(sm *Sema,entry uint,release,is_test,unchecked,is_web bool,names con
  if g.has_umulh: wasm_isa.emit_umulh(&sec)
  if is_wasi: wasm_wasi.bodies(&g,&sec)
  use body=str.buf_new();use choices=mir_wasm.Choice{}
+ use words=mir_wasm.Choice{}
+ use table=mirv2_wasm.prepare(&g,mir!=none)
  for i..g.reach.len:
   fid=g.reach[i];start=sec.len;_emit_fn(&g,fid,&sec,&body)
-  if mir!=none: choices.offer(&g,fid,&sec,start,body.len)
+  if mir!=none:
+   mirv2_wasm.offer(&words,&choices,&g,&table,fid,&sec,start,body.len)
  if g.has_init: _emit_init(&g,&sec,&body)
  if is_test: wasm_entry.emit_test_run(&g,&tests,&sec)
  else:
@@ -356,7 +359,8 @@ emit_wasm_ex(sm *Sema,entry uint,release,is_test,unchecked,is_web bool,names con
    if is_wasi: wasm_wasi.entry(&g,mw_fn,&sec)
    else: wasm_entry.emit_start_wrap(&g,entry,mw_fn,&sec)
  wasm_abi.emit_bodies(&g,&exports,&sec)
- choices.finish(&out,&sec,mir);sec.clear()
+ mirv2_wasm.finish(&words,&choices,&out,&sec,mir)
+ sec.clear()
  if g.ro.len > 1:
   uleb(&sec,1);sec.push_byte(0);i32c_u(&sec,RODATA_BASE);sec.push_byte(END)
   uleb(&sec,g.ro.len);sec.push(g.ro.as_str());section(&out,SEC_DATA,&sec)

@@ -1,0 +1,124 @@
+/// Stack expressions for acyclic, nontrapping word leaves. Keep the ordinary
+/// code section until the complete module passes the existing size check.
+import ast: NO,is_cmp
+import mir2/ir
+import mir2/signatures: Signatures
+import mir2/types
+import mir/mir_wasm: Choice
+import wasm_enc as w
+import wasm_gen: WGen
+import std/str: Buf
+
+pkg prepare(g *WGen,enabled bool) Signatures uses alloc mem:
+ if !enabled||!g.release||g.unchecked||g.trace||g.simd: return Signatures{}
+ use live=vec.zeros<bool>(g.sm.fns.len)
+ for fid in g.reach: live[fid]=!g.sm.fns[fid].is_mono
+ mirv2_native_ssa.declare(g.sm,live[..],max_args=8)
+
+struct Slot: source,prev uint
+
+struct Stack:
+ m const *ir.Mir
+ slots Vec<Slot>
+ top uint
+ out Buf
+ limit uint
+
+Stack.close() uses alloc {slots.close();out.close()}
+
+// Values are local to one block. Forward its inputs back to the values
+// supplied by this path, without allocating a local for each join.
+Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
+ if depth>64||out.len>=limit: return false
+ src=slots[id].source
+ v=m.code[src]
+ if v.op==ir.PARAM: w.lget(&out,src)
+ elif v.op==ir.LIT: w.i64c(&out,v.x)
+ else:
+  // Expand a computation at most once on each execution path.
+  if slots[src].prev!=NO: return false
+  slots[src].prev=top
+  top=src
+  kind=mirv2_native_word.scalar_op(v.op)
+  if kind==NO||!_value(v.x,depth+1)||!_value(v.y,depth+1): return false
+  w.op(&out,wasm_scalar.i64_opcode(kind,m.code[v.x].ty==types.I64))
+  if is_cmp(kind):
+   if !predicate: w.op(&out,w.I64_ZEXT32)
+   return true
+ if predicate: w.op(&out,w.I32_WRAP)
+ true
+
+Stack._edge(from uint,e ir.Edge,depth uint) bool uses alloc:
+ if e.target<=from: return false
+ base=m.blocks[e.target].first
+ for i in 0..e.count: slots[base+i].source=slots[m.args[e.first+i]].source
+ _block(e.target,depth+1)
+
+Stack._block(i,depth uint) bool uses alloc:
+ if depth>32||out.len>=limit: return false
+ t=m.blocks[i].term
+ if t.kind==ir.RET: return _value(t.value,0)
+ if t.kind==ir.JUMP: return _edge(i,t.yes,depth)
+ if t.kind!=ir.BRANCH||!_value(t.value,0,true): return false
+ w.op(&out,w.IF);w.op(&out,w.I64)
+ mark=top
+ if !_edge(i,t.yes,depth): return false
+ // Sibling arms share the prefix, but never run in sequence.
+ while top!=mark:
+  id=top
+  top=slots[id].prev
+  slots[id].prev=NO
+ w.op(&out,w.ELSE)
+ if !_edge(i,t.no,depth): return false
+ w.op(&out,w.END)
+ true
+
+pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Buf,start,size uint) uses alloc mem:
+ old=prior.copied;at=prior.code.len
+ prior.offer(g,fid,sec,start,size)
+ if prior.loops.len!=0||prior.edit.span.width!=0: return
+ if prior.copied!=old:
+  // Reuse the body already emitted for this function.
+  if c.count!=0:
+   c.code.push(sec.as_str()[c.copied..start])
+   c.code.push(prior.code.as_str()[at+(start-old)..])
+   c.copied=sec.len
+   c.count++
+  return
+ if fid>=table.entries.len||!table.entries[fid].present||g.err.len!=0: return
+ if start<c.copied||start>=sec.len||size>=sec.len-start: return
+ pos=start
+ if wasm_peep.r_uleb(sec.ptr,&pos,sec.len)!=size||pos!=sec.len-size: return
+ use body=ir.Mir{}
+ if !mirv2_native_word.lower(g.sm,table,fid,&body)||!mirv2_native_word.supported(&body): return
+ out=str.buf_new()
+ w.uleb(&out,0)
+ use stack=Stack{m=&body limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
+ for i in 0..body.code.len: stack.slots.push(Slot{i,NO})
+ if !stack._block(0,0): return
+ w.op(&stack.out,w.END)
+ if stack.out.len>size||stack.out.as_str()==sec.as_str()[pos..]: return
+ if c.count==0:
+  c.code.push(prior.code.as_str())
+  c.copied=prior.copied
+  c.count=prior.count
+ c.code.push(sec.as_str()[c.copied..start])
+ w.put_body(&c.code,&stack.out)
+ c.copied=sec.len
+ c.count++
+
+// Outlining and folding can change earlier sections. Compare optimized
+// modules and retain any existing loop or final packing decision.
+pkg finish(c,prior *Choice,out,sec *Buf,mir ?*uint) uses alloc mem:
+ if prior.count==0 {c.finish(out,sec,mir);return}
+ if c.count==0||prior.loops.len!=0||prior.edit.span.width!=0 {prior.finish(out,sec,mir);return}
+ use alt=str.buf_with_cap(out.len+c.code.len)
+ alt.push(out.as_str())
+ selected=0
+ prior.finish(out,sec,&selected)
+ c.code.push(sec.as_str()[c.copied..])
+ wasm_opt.opt_code_section(&alt,&c.code)
+ if alt.len<out.len:
+  out.close();*out=alt.take()
+  selected=c.count
+ if n=mir: (*n)+=selected

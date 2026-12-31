@@ -6,10 +6,8 @@ import mir2/signatures: Signatures
 import a64_gen: AGen
 
 _select(sm *Sema,table const *Signatures,fid uint) ?Vec<word> uses alloc mem:
- use raw=ir.Mir{}
- if !mirv2_bridge.lower_body(sm,fid,table,&raw): return none
  use body=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,table,fid,&body,max_args=8): return none
+ if !mirv2_native_word.lower(sm,table,fid,&body): return none
  mirv2_a64_emit.leaf(&body)
 
 // Leave ordinary spans intact and append independent candidates beyond

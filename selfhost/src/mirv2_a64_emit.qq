@@ -16,24 +16,6 @@ _condition(op byte,signed bool) ?uint:
   ir.GE: if signed: CC_GE else: CC_HS
   _: none
 
-// Promotion verifies SSA references. Restrict the leaf to word operations
-// before interpreting operands as value IDs, including branch and edge uses.
-_uses(m const *ir.Mir) ?Vec<uint> uses alloc:
- if !(m.result in types.I64,types.U64,types.BOOL): return none
- use n=vec.zeros<uint>(m.code.len)
- for v in m.code:
-  if !(v.ty in types.I64,types.U64,types.BOOL): return none
-  if v.op in ir.LIT,ir.PARAM: continue
-  if !(v.op in ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE): return none
-  n[v.x]+=1
-  n[v.y]+=1
- for b in m.blocks:
-  if b.term.kind==ir.JUMP: continue
-  if !(b.term.kind in ir.RET,ir.BRANCH): return none
-  n[b.term.value]+=1
- for id in m.args: n[id]+=1
- n.take()
-
 _immediate(op byte,bits uint) uint:
  match op:
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR: encode_logical_imm(bits)
@@ -169,8 +151,8 @@ Code._block(i uint,b ir.Block) bool uses alloc:
   _: false
 
 pkg leaf(m const *ir.Mir) ?Vec<word> uses alloc:
- if m.blocks.len==0||m.blocks[0].params>8: return none
- use refs=_uses(m) else: return none
+ use refs=vec.zeros<uint>(m.code.len)
+ if !mirv2_native_word.supported(m,refs[..]): return none
  file=regalloc.RegisterFile{gp=regalloc.Bank{regs=0xffff}}
  use plan=regalloc.scalar_homes(m,file) else: return none
  if plan.words!=0||plan.saves.len!=0: return none

@@ -1,0 +1,45 @@
+/// Only pure word operations can be skipped, reordered or fused by a leaf emitter.
+import ast.*
+import mir2/ir
+import mir2/types
+import mir2/signatures: Signatures
+import tys: Sema
+
+pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir) bool uses alloc mem:
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,table,&raw): return false
+ mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8)
+
+// Promotion verifies the operands. Count uses only when an encoder needs
+// to distinguish a single immediate or branch from a reusable value.
+pkg supported(m const *ir.Mir,refs ?[]uint=none) bool:
+ if m.blocks.len==0||m.blocks[0].params>8||!(m.result in types.I64,types.U64,types.BOOL): return false
+ for v in m.code:
+  if !(v.ty in types.I64,types.U64,types.BOOL): return false
+  if v.op in ir.LIT,ir.PARAM: continue
+  if scalar_op(v.op)==NO: return false
+  if n=refs {n[v.x]+=1;n[v.y]+=1}
+ for b in m.blocks:
+  if b.term.kind==ir.JUMP: continue
+  if !(b.term.kind in ir.RET,ir.BRANCH): return false
+  if n=refs: n[b.term.value]+=1
+ if n=refs:
+  for id in m.args: n[id]+=1
+ true
+
+/// Map the promoted subset to the scalar encoders used by the ordinary backends.
+pkg scalar_op(op byte) uint:
+ match op:
+  ir.ADD: BO_ADD
+  ir.SUB: BO_SUB
+  ir.MUL: BO_MUL
+  ir.BIT_AND: BO_AND
+  ir.BIT_OR: BO_OR
+  ir.BIT_XOR: BO_XOR
+  ir.EQ: BO_EQ
+  ir.NE: BO_NE
+  ir.LT: BO_LT
+  ir.LE: BO_LE
+  ir.GT: BO_GT
+  ir.GE: BO_GE
+  _: NO
