@@ -34,23 +34,29 @@ pkg declare(sm *Sema,live []bool,max_args uint=6,bytes bool=false) Signatures us
 // Solve live-in sets before adding parameters to avoid such cycles.
 struct Live: input,written uint[2]
 
-Live.reads(slot uint) bool: (input[slot>>6]&((1 as uint)<<(slot&63)))!=0
-
-Live.observe(slot uint,store bool):
- k=slot>>6
- bit=(1 as uint)<<(slot&63)
- if store: written[k]|=bit
- elif (written[k]&bit)==0: input[k]|=bit
+// Each live leaf has a witnessed root. Splitting preserves witness order.
+Live.next() ?uint:
+ k=if input[0]==0: 1 else: 0
+ bits=input[k];if bits==0: return none
+ input[k]=bits&(bits-1)
+ k*64+ctz(bits)
 
 Live.mark(span ir.Span,store bool):
- for k in span.first..span.first+span.count: observe(k,store)
+ for slot in span.first..span.first+span.count:
+  k=slot>>6
+  bit=(1 as uint)<<(slot&63)
+  if store: written[k]|=bit
+  elif (written[k]&bit)==0: input[k]|=bit
 
 _live(m const *ir.Mir,parts const *Parts) ?Vec<Live> uses alloc:
+ // Entry has no initialized inputs and cannot be an edge target.
+ if m.blocks.len==1&&m.blocks[0].term.kind==ir.RET: return vec.new<Live>()
  use sets=vec.filled(m.blocks.len,Live{})
  for i,b in m.blocks:
   if !(b.term.kind in ir.RET,ir.JUMP,ir.BRANCH): return none
+  if i==0: continue
   for j in b.first+b.params..b.end:
-   v=m.code[j]
+   v=&m.code[j]
    if v.op==ir.LOAD&&m.places[m.code[v.x].x].formal: continue
    if v.op==ir.COPY: sets[i].mark(parts.place(m,v.y),false)
    if v.op in ir.LOAD,ir.STORE,ir.COPY,ir.ZERO:
@@ -59,16 +65,15 @@ _live(m const *ir.Mir,parts const *Parts) ?Vec<Live> uses alloc:
  while changed:
   changed=false
   i=m.blocks.len
-  while i>0:
+  while i>1:
    i-=1
-   t=m.blocks[i].term
-   for arm in 0..ir.successor_count(t):
-    target=m.successor(t,arm).target
-    for k in 0..2:
-     add=sets[target].input[k]&~(sets[i].written[k]|sets[i].input[k])
-     if add!=0:
-      sets[i].input[k]|=add
-      changed=true
+   t=&m.blocks[i].term
+   if t.kind==ir.RET: continue
+   for k in 0..2:
+    need=sets[t.yes.target].input[k]
+    if t.kind==ir.BRANCH: need|=sets[t.no.target].input[k]
+    add=need&~(sets[i].written[k]|sets[i].input[k])
+    if add!=0 {sets[i].input[k]|=add;changed=true}
  sets.take()
 
 // Reinterpreting a full word changes the signedness of later operations.
@@ -92,14 +97,11 @@ Rename.close() uses alloc:
 Rename._edge(e ir.Edge) ?ir.Edge uses alloc:
  args.clear()
  for i in e.first..e.first+e.count: args.push(values[source.args[i]])
- init=source.blocks[e.target].init
- for i in init.first..init.first+init.count:
-  fields=parts.root(source.init_slots[i])
-  for slot in fields.first..fields.first+fields.count:
-   if !live[e.target].reads(slot): continue
-   value=slots[slot]
-   if value==NO: return none
-   args.push(value)
+ row=live[e.target]
+ while slot=row.next():
+  value=slots[slot]
+  if value==NO: return none
+  args.push(value)
  out=dest
  out.edge(e.target,args[..])
 
@@ -110,10 +112,9 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
   values[i]=dest.code.len+inputs.len
   inputs.push(source.code[i].ty)
  for i in 0..slots.len: slots[i]=NO
- for i in b.init.first..b.init.first+b.init.count:
-  fields=parts.root(source.init_slots[i])
-  for slot in fields.first..fields.first+fields.count:
-   if !live[dest.blocks.len].reads(slot): continue
+ if b.init.count!=0:
+  row=live[dest.blocks.len]
+  while slot=row.next():
    slots[slot]=dest.code.len+inputs.len
    inputs.push(parts.ty(source,slot))
  bid=dest.start(inputs[..])

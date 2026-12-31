@@ -174,11 +174,9 @@ pkg Parts.count(m const *ir.Mir) uint:
 pkg Parts.ty(m const *ir.Mir,index uint) byte:
  if roots.len==0: m.slots[index] as byte else: words[index]
 
-pkg Parts.root(slot uint) ir.Span:
- if roots.len==0: ir.Span{first=slot count=1} else: roots[slot].cells
-
 pkg Parts.place(m const *ir.Mir,id uint) ir.Span:
- if roots.len==0: root(m.places[m.code[id].x].root) else: items[id].cells
+ if roots.len!=0: return items[id].cells
+ ir.Span{first=m.places[m.code[id].x].root count=1}
 
 pkg Parts.constant(m const *ir.Mir,id uint) ?uint:
  if items.len==0||!(m.code[id].ty in types.U64,types.I64): return none
