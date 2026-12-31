@@ -444,7 +444,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
     free_str(old); ctx.files[mid]=file
    else: ctx.files.push(file)
    lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
-   mid=plan.parse_module(ctx,mnm_c,mid,&toks,&psc)
+   module=prs.ModuleInput{=ctx file=mid};module.toks=&toks;module.sc=&psc
+   mid=module.parse(mnm_c);toks.clear();plan.record_boundary(ctx)
    ctx.mods[mid].is_std=trusted; ctx.mods[mid].sdk_fallback=fallback
   m = ctx.mods[mid]
   if !rq.explicit(ctx,&lsp,cfg,sdir,sdir_c,&sc,cur,cdir,m,&q,&bindings) { ok=false; break }

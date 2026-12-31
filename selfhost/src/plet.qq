@@ -15,11 +15,9 @@ _binding_op(p *Parser,off uint) uint:
   off+=2
  NO
 
-// Return a completed statement, or NO to resume after any misplaced prefix.
-pkg parse(p *Parser) uint uses alloc mem io:
- if p.type_tail!=0||p.pos>=p.toks.len: return NO
- t0=p.cur();k0=t0.kind;is_let=k0==TK_IDENT&&t0.text=="let"
- if !is_let&&k0!=TK_MUT&&k0!=TK_CONST: return NO
+// The caller matched let, mut or const. NO resumes after any misplaced prefix.
+pkg parse_prefix(p *Parser) uint uses alloc mem io:
+ t0=&p.toks[p.pos];k0=t0.kind;is_let=k0==TK_IDENT
  t0_line=t0.line;t0_col=t0.col
  t0_start=t0.start;t0_len=t0.len
  if k0==TK_CONST:

@@ -59,19 +59,21 @@ struct StatementLine: start, scanned, depth uint
 struct Span: s, n uint
 
 parse_module(ctx *Ctx, name str, file uint, toks Vec<Tok>) uint uses alloc mem io:
- sc = scratch_new()
- parse_module_with(ctx, name, file, &toks, &sc)
+ sc=scratch_new()
+ ModuleInput{=ctx sc=&sc =file toks=&toks}.parse(name)
 
-// SAFETY: Scratch and toks outlive Parser; all str fields stored inside Scratch point into ctx.files/ctx.sp.
-_parse_mod_raw(ctx *Ctx, name str, file uint, toks_addr, toks_len, sc_addr uint) uint uses alloc mem io:
- p = trust { Parser{=ctx sc=sc_addr as *Scratch =file toks=(toks_addr as *Tok)[0..toks_len]} }
+struct ModuleInput:
+ ctx *Ctx
+ sc *Scratch
+ toks *Vec<Tok>
+ file uint
+
+ModuleInput.parse(name str) uint uses alloc mem io:
+ sc.prelude=0
+ p=Parser{=ctx =file}
+ p.sc=sc
+ p.toks=toks[..]
  pdecl.parse_mod(&p,name)
-
-parse_module_with(ctx *Ctx, name str, file uint, toks *Vec<Tok>, sc *Scratch) uint uses alloc mem io:
- sc.prelude = 0
- ta = 0; sa = 0
- trust { ta = toks.ptr as uint; sa = sc as uint }
- _parse_mod_raw(ctx, name, file, ta, toks.len, sa)
 
 Parser.enter_sub(ia bool,records bool=false) SubFlags:
  f=SubFlags{=in_arg =stop_as =in_inline_if =no_icatch =val_end =spaced_record}

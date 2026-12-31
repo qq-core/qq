@@ -311,7 +311,7 @@ pkg format_file(src str, mode uint) Buf uses alloc mem io:
  ctx.files.push(ast.File{path="" =src})
  toks=lex.lex_vec(&ctx,0,src)
  sc=prs.Scratch{formatting=true}
- if ctx.errs==0: _=prs.parse_module_with(&ctx,"",0,&toks,&sc)
+ if ctx.errs==0: _=prs.ModuleInput{ctx=&ctx sc=&sc toks=&toks}.parse("")
  if ctx.errs>0 || sc.block_colons.len==0: return format_src(src,mode)
  clean=str.buf_from(src)
  // A space keeps FLAG:{...} from turning into a typed literal.

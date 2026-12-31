@@ -20,9 +20,8 @@ recover(n uint) uint:
 _parse(ctx *Ctx,source str) uses io alloc mem:
  file=ctx.files.len
  ctx.files.push(File{src=source})
- use toks=lex.lex_vec(ctx,file,source)
- use scratch=prs.scratch_new()
- assert(prs.parse_module_with(ctx,"offsets",file,&toks,&scratch)==file&&ctx.errs==0)
+ toks=lex.lex_vec(ctx,file,source)
+ assert(prs.parse_module(ctx,"offsets",file,toks)==file&&ctx.errs==0)
 
 _same_tables(a,b const *Ctx):
  for f in query_cache.Counts.fields:

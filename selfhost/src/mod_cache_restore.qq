@@ -79,7 +79,7 @@ Parsed.read(text str) uint uses alloc mem io:
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
  lex.Lexer{ctx=&ctx out=&tokens indents=&ind}.scan()
- prs.parse_module_with(&ctx,"",0,&tokens,&scratch)
+ prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse("")
 
 // Emission requires identical parser indices and source sites. Track
 // changed integers for the narrower typed scalar check.
@@ -143,11 +143,10 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
 
 _parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses alloc mem io:
  // The caller retains the loaded module record, including its name.
- use toks=vec.new<tok.Tok>()
+ toks=vec.new<tok.Tok>()
  use ind=vec.new<uint>()
- use scratch=prs.scratch_new()
  lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
- ix=prs.parse_module_with(ctx,"",mid,&toks,&scratch)
+ ix=prs.parse_module(ctx,"",mid,toks)
  if ctx.errs!=0||ix>=ctx.mods.len: return false
  old=ctx.mods[ix]
  if old.imp_s!=first||old.imp_n!=count: return false

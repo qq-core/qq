@@ -44,7 +44,7 @@ _same_edges(ctx const *ast.Ctx,plan const *query_cache.Plan,i uint,src str) bool
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
  lex.Lexer{ctx=&fresh out=&toks indents=&ind}.scan()
- mid=prs.parse_module_with(&fresh,ctx.mods[i].name,0,&toks,&scratch)
+ mid=prs.ModuleInput{ctx=&fresh sc=&scratch toks=&toks}.parse(ctx.mods[i].name)
  if fresh.errs!=0||fresh.warnings.len!=0||mid!=0: return false
  m=fresh.mods[0]
  if !_imports(ctx,i,&fresh,m): return false
@@ -89,7 +89,12 @@ _parse(ctx *ast.Ctx,plan *query_cache.Plan) bool uses alloc mem io:
  ctx.quiet=true
  for i..n:
   lex.Lexer{=ctx file=i out=&toks indents=&ind}.scan()
-  mid=plan.parse_module(ctx,"",i,&toks,&scratch)
+  module=prs.ModuleInput{=ctx file=i}
+  module.toks=&toks
+  module.sc=&scratch
+  mid=module.parse("")
+  toks.clear()
+  plan.record_boundary(ctx)
   if ctx.errs!=0||ctx.warnings.len!=0||mid!=n: return false
   m=ctx.mods.pop() else return false
   if m.has_pkg!=ctx.mods[i].has_pkg||m.imp_s!=ctx.mods[i].imp_s||m.imp_n!=ctx.mods[i].imp_n: return false

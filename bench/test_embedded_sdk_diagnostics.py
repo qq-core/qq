@@ -16,9 +16,8 @@ main() int uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.quiet=true
  ctx.files.push(ast.File{path="main.qq" src=source})
- use toks=lex.lex_vec(&ctx,0,source)
- use parser=prs.scratch_new()
- _=prs.parse_module_with(&ctx,"main",0,&toks,&parser)
+ toks=lex.lex_vec(&ctx,0,source)
+ _=prs.parse_module(&ctx,"main",0,toks)
  use typed=chk.check(&ctx)
  if ctx.diags.len!=1: return 1
  d=ctx.diags[0]

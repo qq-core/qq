@@ -36,10 +36,8 @@ struct Plan:
 new(keep bool) Plan: Plan{=keep keys=pool_new()}
 Plan.close() uses alloc {edges.close();boundaries.close();names.close();keys.close()}
 
-pkg Plan.parse_module(ctx *Ctx,name str,file uint,toks *Vec<tok.Tok>,scratch *prs.Scratch) uint uses alloc mem io:
- mid=prs.parse_module_with(ctx,name,file,toks,scratch)
+pkg Plan.record_boundary(ctx const *Ctx) uses alloc:
  if snapshot&&ctx.errs==0: boundaries.push(counts(ctx))
- mid
 
 Plan.matches(ctx const *Ctx,i uint,path,name,src str,trusted,sdk_fallback bool) bool:
  f=ctx.files[i]; m=ctx.mods[i]
@@ -152,7 +150,7 @@ Plan._replace(ctx *Ctx,src str) ?byte uses alloc mem io:
  root.quiet=true
  root.files.push(File{=src})
  lex.Lexer{ctx=&root out=&toks indents=&ind}.scan()
- _=prs.parse_module_with(&root,"",0,&toks,&psc)
+ _=prs.ModuleInput{ctx=&root sc=&psc toks=&toks}.parse("")
  if root.errs!=0||root.mods[0].has_pkg!=ctx.mods[0].has_pkg: return none
  e=edges[0]
  old=e.end.errors
@@ -172,7 +170,7 @@ Plan._replace(ctx *Ctx,src str) ?byte uses alloc mem io:
  for f in Counts.fields: if f.ptr(&root).len!=f.get(e.end.counts): same=false
  if same:
   for f in Counts.fields: _overwrite(f.ptr(ctx),f.ptr(&root))
- elif !_reshape(ctx,&root,toks,ind,&psc): return none
+ elif !_reshape(ctx,&root,toks,ind,psc): return none
  // Release the previous edit only after overwriting its last parsed views.
  rewind_checked(&ctx.edited, PoolMark{})
  _append_raw(&ctx.edited.chunks,&root.sp.chunks)
@@ -181,7 +179,8 @@ Plan._replace(ctx *Ctx,src str) ?byte uses alloc mem io:
 
 // A changed table boundary renumbers later nodes. Parse the verified source
 // bytes in the same order, retaining only file identities and import edges.
-Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bool uses alloc mem io:
+Plan._reshape(ctx,root *Ctx,input Vec<tok.Tok>,ind Vec<uint>,psc prs.Scratch) bool uses alloc mem io:
+ toks=input
  tail=Tail{copy=pool_new()}
  tail.save(self,ctx,0,keep_labels=true)
  if tail.end==0: return false
@@ -200,7 +199,11 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
    ctx.mods.push(Mod{=name imp_n=ctx.imports.len decl_n=ctx.decls.len has_pkg=root.mods[0].has_pkg})
   else:
    lex.Lexer{=ctx file=i out=&toks indents=&ind}.scan()
-   _=prs.parse_module_with(ctx,name,i,&toks,psc)
+   module=prs.ModuleInput{=ctx file=i}
+   module.toks=&toks
+   module.sc=&psc
+   _=module.parse(name)
+   toks.clear()
    if ctx.errs>0 { rewind(ctx,0); return false }
   ctx.mods[i].origin=p.origin
   ctx.mods[i].is_std=p.trusted

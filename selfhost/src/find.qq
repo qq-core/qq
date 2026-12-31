@@ -225,7 +225,8 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
  use toks=vec.new<tok.Tok>();use ind=vec.new<uint>();psc=prs.scratch_new()
  if finding&&!keep&&!load_only: offer_builtin(terms,&result.hits,&result.total,sp)
  if as_json&&!finding: sb.push_byte('[')
- for fp in *paths:
+ for i..paths.len:
+  fp=paths[i]
   if !fs.is_file(fp): continue
   stem=str.path_stem(fp);nm=fp[fp.len-stem.len-3..]
   src=pkg_cache.read_src(fp) !_ {
@@ -239,7 +240,7 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
   lex.Lexer{ctx=&ctx file=fi out=&toks indents=&ind}.scan()
   use comments=doc_comments.Index{}
   if finding: comments.seed(src,&li,toks[..])
-  mid=prs.parse_module_with(&ctx,stem,fi,&toks,&psc)
+  mid=prs.ModuleInput{ctx=&ctx sc=&psc file=fi toks=&toks}.parse(stem)
   toks.clear()
   if ctx.errs!=0: psc=prs.scratch_new()
   if finding:

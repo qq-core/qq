@@ -101,7 +101,10 @@ parse_stmt(p *Parser) uint uses alloc mem io:
  else:
   k = phead.stmt_kind(p, 0)
   t0 = &p.toks.ptr[p.pos]; ln = t0.line; col = t0.col
-  if k == TK_USE && phead.unbound_use(p,ln):
+  if (k==TK_IDENT&&t0.text=="let")||k==TK_MUT||k==TK_CONST:
+   r=plet.parse_prefix(p)
+   if r==NO: r=_parse_expr_stmt(p,p.cur_line(),p.cur_col())
+  elif k==TK_USE&&phead.unbound_use(p,ln):
    p.pos++; err_code(p.ctx,"E010",p.file,ln,col,"resource binding needs a name. Write 'use name = expression'")
    val = _assigned_value(p)
    r = _mk_s(p, SK_EXPR, ln, col, val, 0, 0)
@@ -224,12 +227,9 @@ _assigned_value(p *Parser) uint uses alloc mem io:
  plet.assigned_wrapped_value(p)
 
 _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
- if !scoped:
-  before = p.pos
-  sid=plet.parse(p)
-  if sid != NO: return sid
-  if p.pos != before { ln = p.cur_line(); col = p.cur_col() }
-  if p.at(TK_LPAREN) { up = _try_unpack(p, ln, col, parens=true); if up != NO: return up }
+ if !scoped&&p.at(TK_LPAREN):
+  up=_try_unpack(p,ln,col,parens=true)
+  if up!=NO: return up
  if p.type_tail==0&&p.pos+1 < p.toks.len&&p.toks.ptr[p.pos].kind==TK_IDENT:
   t1 = &p.toks.ptr[p.pos + 1]
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }

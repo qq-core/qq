@@ -161,7 +161,7 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
  psc = prs.scratch_new()
  tmp.files.push(File{path="" src=new_src})
  lex.Lexer{ctx=&tmp out=&toks indents=&ind}.scan()
- _ = prs.parse_module_with(&tmp, "", 0, &toks, &psc)
+ _=prs.ModuleInput{ctx=&tmp sc=&psc toks=&toks}.parse("")
  if tmp.errs!=0||tmp.mods.len!=1: return _ApplyResult.declined
  // Callable error sets and payload schemas have cross-module indices.
  // The body copier does not relocate them or rebuild the global registry.
