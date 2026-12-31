@@ -183,16 +183,14 @@ fn reader_stmts(c: &Checked, fid: FnId) -> Option<&[StmtId]> {
     if f.recv.is_some() || f.recv_enum.is_some() || f.has_trust || f.has_arena_trust
         || f.fallible || !f.errs.is_empty() || !scalar(c, f.ret) { return None; }
     let (key, _, reqs, ensures, body) = c.fn_bodies.get(fid.0 as usize)?;
-    if *key != fid || !reqs.is_empty() || !ensures.is_empty() { return None; }
-    Some(body)
+    (*key == fid && reqs.is_empty() && ensures.is_empty() && !body.is_empty()).then_some(body)
 }
 
-fn reader_body(c: &Checked, fid: FnId) -> Option<ExprId> {
-    let [stmt] = reader_stmts(c, fid)? else { return None };
-    match *c.program.arena.get_stmt(*stmt).0 {
-        crate::ast::Stmt::Expr(e) | crate::ast::Stmt::Return(Some(e)) => Some(e),
-        _ => None,
-    }
+fn reader_body(c: &Checked, body: &[StmtId]) -> Option<ExprId> {
+    use crate::ast::Stmt;
+    let [stmt] = body else { return None };
+    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = *c.program.arena.get_stmt(*stmt).0 else { return None };
+    Some(e)
 }
 
 pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
@@ -200,7 +198,7 @@ pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(ExprId(eid)).0 else { return false };
     if !matches!(c.expr_res.get(callee), Some(ExprRes::Fn(id)) if *id == fid)
         || args.len() != f.params.len() || args.len() >= 63 { return false; }
-    let Some(call) = reader_body(c, fid) else { return false };
+    let Some(call) = reader_stmts(c, fid).and_then(|b| reader_body(c, b)) else { return false };
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(call).0 else { return false };
     let Some(ExprRes::Local(name)) = c.expr_res.get(callee) else { return false };
     let Some(slot) = f.param_index(name) else { return false };
@@ -221,7 +219,7 @@ pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
     if !matches!(c.program.arena.get_expr(a.expr).0, Expr::Lambda { .. }) { return false; }
     let Some(ExprRes::Closure { thunk, captures }) = c.expr_res.get(&a.expr) else { return false };
     captures.is_empty() && params.iter().all(|&t| t == c.types.str_ || scalar(c, t))
-        && reader_body(c, *thunk).is_some_and(|body| text_operand(c, body, 24, None))
+        && reader_stmts(c, *thunk).and_then(|b| reader_body(c, b)).is_some_and(|e| text_operand(c, e, 24, None))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -265,7 +263,7 @@ fn reader_call(c: &Checked, callee: ExprId) -> Option<&crate::check::FnSig> {
 }
 
 pub(super) fn projection_reader(c: &Checked, fid: FnId) -> bool {
-    let Some(e) = reader_body(c, fid) else { return false };
+    let Some(e) = reader_stmts(c, fid).and_then(|b| reader_body(c, b)) else { return false };
     if c.fns[fid.0 as usize].effective_effects().0 != 0 { return false; }
     let read = |id| text_operand(c, id, 24, Some((fid, Reader::Literal)));
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return read(e) };

@@ -80,9 +80,9 @@ pub(in super::super) fn compare(c: &Checked, facts: &Facts, fid: FnId, captures:
         if !readonly_text_record(c, inner) || facts.moves(inner) || facts.owns(inner) { return false; }
     }
     let Some(body) = reader_stmts(c, fid) else { return false };
-    if captures && !body.is_empty() && reads(c, (fid, Reader::Literal), body, 24) { return true; }
+    if captures && reads(c, (fid, Reader::Literal), body, 24) { return true; }
 
-    let Some(e) = reader_body(c, fid) else { return false };
+    let Some(e) = reader_body(c, body) else { return false };
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return false };
     let Some(ExprRes::Fn(target)) = c.expr_res.get(callee) else { return false };
     let f = &c.fns[target.0 as usize];
@@ -110,5 +110,5 @@ pub(in super::super) fn compare(c: &Checked, facts: &Facts, fid: FnId, captures:
     }
     let Some(body) = reader_stmts(c, *target) else { return false };
     let kind = if captures { Reader::Table } else { Reader::Helper };
-    !body.is_empty() && reads(c, (*target, kind), body, 24)
+    reads(c, (*target, kind), body, 24)
 }
