@@ -15,7 +15,37 @@ else:
     from test_scfg_cutover_gate import ROOT, check
 
 
+def stored_paths():
+    # A pointer field adds a load. The inner fields can require a wide index
+    # or reach the last step of the shared field encoding.
+    for label, width, depth in (("wide", 64, 0), ("deep", 0, 6)):
+        pad = ",".join(f"x{i}" for i in range(width)) + " uint, " if width else ""
+        layers = "".join(f"struct L{i + 1}: next L{i}\n" for i in range(depth))
+        first = "&p" + ".next" * depth if depth else "p"
+        init = "L0{&row}"
+        for i in range(depth):
+            init = f"L{i + 1}{{{init}}}"
+        for owner in ("front", "back"):
+            source = f"""import std/str
+struct Row: {pad}front,back str.Buf, view str
+Row.close() uses alloc {{ front.close(); back.close() }}
+struct L0: row *Row
+{layers}link(p *L0): p.row.view=p.row.front.as_str()
+relay(p *L{depth}): link({first})
+read() uint uses alloc:
+ use row=Row{{front=str.buf_from("a") back=str.buf_from("b")}}
+ holder={init}
+ relay(&holder)
+ text=row.view
+ row.{owner}.clear()
+ text.len
+"""
+            expected = (("E130", len(source.splitlines()), 2),) if owner == "front" else ()
+            yield f"stored_{label}_{owner}", source, expected
+
+
 def cases():
+    yield from stored_paths()
     # A capture names an enclosing slot. A parameter binding belongs to this call.
     for label, kind, init, local, source in (
         ("text", "str", '""', 'b=str.buf_from("short")', "b.as_str()"),

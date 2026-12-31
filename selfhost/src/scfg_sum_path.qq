@@ -238,35 +238,17 @@ pkg anchor_receiver(w *SumWalk, eid uint, val SumMask, is_ptr bool) SumMask:
  if st!=0: out.sa|=out.sf
  out
 
-pkg store_path(w *SumWalk, eid, slot uint) uint:
- sm=w.sm; fields uint[6]; len=0; deref=false; cur=eid
- for _..16:
-  if cur==NO || cur>=sm.ctx.exprs.len: return NO
-  ex=sm.ctx.exprs[cur]; ei=sm.einfo[cur]; k=ex.kind
-  if k==EK_FIELD:
-   if ei.r2>=31 || len>=6: return NO
-   fields[len]=ei.r2; len++; cur=ex.a; continue
-  if k==EK_ADDROF { cur=ex.a; continue }
-  if k==EK_DEREF && !deref && ex.a<sm.ctx.exprs.len && sm.ctx.exprs[ex.a].kind==EK_IDENT:
-   deref=true; cur=ex.a; continue
-  if k==EK_CAST && sm.einfo[cur].ty==sm.einfo[ex.b].ty { cur=ex.b; continue }
-  if k==EK_IDENT:
-   ok_r=false
-   if ei.rk==RK_SELF_FIELD && slot==0 && has_receiver(w):
-    if ei.r2>=31 || len>=6: return NO
-    fields[len]=ei.r2; len++; ok_r=true
-   elif ei.rk==RK_CAPTURE && w.sm.fns[w.fid].par_n+ei.r1+1==slot: ok_r=true
-   elif ei.rk==RK_SELF && slot==0 && has_receiver(w): ok_r=true
-   elif ei.rk==RK_LOCAL && slot>0 && slot-1<w.sm.fns[w.fid].par_n && ei.r1==slot-1: ok_r=true
-   if !ok_r: return NO
-   tag=0; i=len
-   while i>0:
-    i--; nxt=(tag * 31) + fields[i] + 1
-    if nxt>MAX_STORE_PATH: return NO
-    tag=nxt
-   return tag
-  return NO
- NO
+import scfg_typed_path
+
+pkg store_path(w *SumWalk,eid,slot uint) uint:
+ p=scfg_typed_path.typed_expr_place(w.sm,w.fid,eid)
+ path=p.path
+ if p.slot!=slot||path.unknown: return NO
+ // A store follows at most one pointer before each field. A bare
+ // pointer argument can also name the whole storage behind that pointer.
+ if (path.loads & (path.loads>>1))!=0: return NO
+ if path.key!=0&&(path.loads>>(path.len-1))!=0: return NO
+ key_field_tag(path.key)
 
 // A declared cleanup affects scalar metadata before instantiation. Both cases keep implicit view assignment unchanged.
 SC_RECV_PLAIN=1
@@ -392,7 +374,7 @@ _source_path(w *SumWalk, eid, slot, suffix uint) uint:
 
 _sibling_source(w *SumWalk, slot, dst_path, lhs uint, inherited bool, rhs, rhs_sfx uint, rhs_borrow bool, out_path *uint, out_borrow *bool) bool:
  sm=w.sm
- if dst_path==NO || dst_path<=31 || rhs==NO: return false
+ if dst_path==NO||dst_path==0||parent_tag(dst_path)==0||rhs==NO: return false
  if !inherited:
   if lhs==NO || lhs>=sm.ctx.exprs.len || sm.ctx.exprs[lhs].kind!=EK_FIELD: return false
   lb=sm.ctx.exprs[lhs].a

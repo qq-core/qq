@@ -5,8 +5,6 @@ import std/vec;import std/str;import scfg_slots.*;import scfg_scalar_projection.
 import scfg_sum_open;import scfg_sum_field_writes: FieldWriteTable
 import scfg_sum_field_writes;import scfg_sum_path: SumWalk,SumMask
 
-MAX_STORE_PATH = 0x0fffffff
-
 /// Per-function monotone summary (slot 0 = receiver `self`, slot i+1 = param `i`).
 struct ScfgFnSum:
  ret_b uint
@@ -91,36 +89,27 @@ pkg scfg_top_sum() ScfgFnSum:
  ScfgFnSum{ret_b=~0 ret_a=~0 mut_p=~0 scalar_mut=~0 invoke_p=~0 close_borrow=~0 close_p=~0 reset_p=~0 glob_p=~0 glob_mut=~0 mut_self_fmask=~0 mut_p0_fmask=~0 ret_p0_fmask=~0 scalar_self_fmask=~0 ret_self_fmask=~0 ret_self_anchor=~0 ret_all=true glob_all=true}
 
 pkg struct PathBuf:
- fields uint[6]
+ fields uint[MAX_FIELD_DEPTH]
  len uint
  ok bool
 
 pkg decode_path(path uint) PathBuf:
  out=PathBuf{}
  if path>MAX_STORE_PATH: return out
- tag=path; n=0
- while tag!=0:
-  if n>=6: return out
-  out.fields[n]=(tag - 1) % 31
-  tag=(tag - 1) / 31
-  n++
- i=0; j=n
- while i+1<j { j--; t=out.fields[i]; out.fields[i]=out.fields[j]; out.fields[j]=t; i++ }
- out.len=n; out.ok=true; out
+ tag=path
+ start=field_suffix(&tag,out.fields[..])
+ if tag!=0: return out
+ out.len=out.fields.len-start
+ for i..out.len: out.fields[i]=out.fields[start+i]
+ out.ok=true
+ out
 
+// Store summaries use the same field encoding as typed places.
 pkg compose_path(prefix, suffix uint) uint:
- s=decode_path(suffix)
- if !s.ok: return NO
- p=decode_path(prefix)
- if !p.ok: return NO
- tag=prefix
- for i..s.len:
-  f=s.fields[i]
-  if f>=31: return NO
-  nxt=(tag * 31) + f + 1
-  if nxt>MAX_STORE_PATH: return NO
-  tag=nxt
- tag
+ if prefix>MAX_STORE_PATH||suffix>MAX_STORE_PATH: return NO
+ if prefix==0||suffix==0: return prefix|suffix
+ key=project_write(prefix<<24,suffix<<24)
+ if saturated_path(key): NO else: key_field_tag(key)
 
 pkg project_write(base,path uint) uint:
  tag=key_field_tag(path)

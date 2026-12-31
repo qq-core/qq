@@ -185,8 +185,9 @@ const _SUFFIX_FIELD=1 <<29
 // Four wide fields exhaust the payload. Tag five can encode an exact path
 // with more small indices using a leading sentinel and Elias gamma codes.
 const _DEEP_PATH=5 * _SUFFIX_FIELD
-// The storage reader can recover up to eight field steps.
-const _DEEP_FIELD_LIMIT=8
+MAX_STORE_PATH=_DEEP_PATH|_FIELD_DIGITS
+// Store paths and dependency places share a field encoding.
+MAX_FIELD_DEPTH=8
 const _SATURATED_PATH=0xffffffff <<24
 
 pkg saturated_path(key uint) bool: (key & _SATURATED_PATH)==_SATURATED_PATH
@@ -197,7 +198,7 @@ _deep_parent(bits uint) uint: bits>>(2*ctz(bits)+1)
 
 pkg parent_tag(tag uint) uint:
  // A saturated path has no exact parent.
- if tag>(_DEEP_PATH|_FIELD_DIGITS): return 0
+ if tag>MAX_STORE_PATH: return 0
  if tag<_SUFFIX_FIELD: return (tag - 1)/31
  if _deep_path(tag):
   bits=_deep_parent(tag & _FIELD_DIGITS)
@@ -279,7 +280,7 @@ _extend_field(tag,fidx uint) ?uint:
   if _deep_path(tag):
    prefix=tag & _FIELD_DIGITS
    remaining=prefix
-   for _..(_DEEP_FIELD_LIMIT - 1):
+   for _..(MAX_FIELD_DEPTH - 1):
     if remaining==1: break
     remaining=_deep_parent(remaining)
    return if remaining==1&&prefix<=(_FIELD_DIGITS>>used): _DEEP_PATH|(prefix<<used)|bits else: none
