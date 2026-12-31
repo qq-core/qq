@@ -255,7 +255,7 @@ cleanup_update(fc *chk.FnCtx, out *SafetySum, recheck *Vec<byte>) int uses alloc
     out.close_only[fi]=1
     if rg != out.stores_global[fi]: any_rg_st = true
     out.closes_ptr[fi] = rp; out.stores_global[fi] = rg; out.closes_arg[fi] = 1; out.mut_param[fi] = 1; out.arena_mut[fi] = ram; out.backing_mut[fi] = rbm
-    (*fl.any_m)[fi] = 1
+    _publish_mask(&fl,fi,1)
     if chg_seen[fi] == 0 { chg_seen[fi] = 1; chg_fns.push(fi) }
     _wake_callers(fc, fi, &todo, &wl, recheck, &any_cap)
    continue
@@ -273,7 +273,7 @@ cleanup_update(fc *chk.FnCtx, out *SafetySum, recheck *Vec<byte>) int uses alloc
    if sm.fns[fi].cap_n > 0: any_cap = true
    out.close_only[fi]=res.only
    out.ret_b[fi] = rm; out.ret_a[fi] = ra; out.stores_global[fi] = rg; out.closes_arg[fi] = rc; out.closes_ptr[fi] = rcp; out.mut_param[fi] = rmp; out.arena_mut[fi] = ram; out.backing_mut[fi] = rbm
-   (*fl.any_m)[fi] = rm | ra | rg | rc | rmp | ram | rbm
+   _publish_mask(&fl,fi,rm|ra|rg|rc|rmp|ram|rbm)
    if chg_seen[fi] == 0 { chg_seen[fi] = 1; chg_fns.push(fi) }
    _wake_callers(fc, fi, &todo, &wl, recheck, &any_cap)
  drop_val(&fl)
@@ -337,6 +337,8 @@ cleanup_update(fc *chk.FnCtx, out *SafetySum, recheck *Vec<byte>) int uses alloc
 _std_owned_result(sm *Sema,fi uint) bool uses alloc:
  safety_flags.std_owned_transfer(sm,fi,true)
 
+_publish_mask(fl *FlowCtx,fi,mask uint): (*fl.any_m)[fi]=mask
+
 _flow_fp(fc *chk.FnCtx, out *SafetySum, from uint, ord *Vec<uint>, todo *Vec<byte>, esc_ret *Vec<byte>, fpc *safety_arena.FnPtrCache) bool uses alloc mem:
  sm=fc.sm; cg_head=&fc.cg_head; cg_edges=&fc.cg_edges
  nf = sm.fns.len
@@ -364,7 +366,8 @@ _flow_fp(fc *chk.FnCtx, out *SafetySum, from uint, ord *Vec<uint>, todo *Vec<byt
      out.close_only[fi]=1
      if rg != out.stores_global[fi] && fi < fpc.in_fp.len && fpc.in_fp[fi] != 0: fp_sg_chg = true
      out.closes_ptr[fi] = rp; out.stores_global[fi] = rg; out.closes_arg[fi] = 1; out.mut_param[fi] = 1; out.arena_mut[fi] = ram; out.backing_mut[fi] = rbm
-     (*fl.any_m)[fi] = 1; ch = true
+     _publish_mask(&fl,fi,1)
+     ch=true
      call_graph.mark_callers(fi, cg_head, cg_edges, todo)
     continue
    res = eval_fn(fc.indirect_close, &fl, fi, (*esc_ret)[fi] != 0, &need_za, &need_zd)
@@ -381,7 +384,7 @@ _flow_fp(fc *chk.FnCtx, out *SafetySum, from uint, ord *Vec<uint>, todo *Vec<byt
     if (rg != out.stores_global[fi] || st_chg || sta_chg) && fi < fpc.in_fp.len && (fpc.in_fp[fi] != 0): fp_sg_chg = true
     out.close_only[fi]=res.only
     out.ret_b[fi] = rm; out.ret_a[fi] = ra; out.stores_global[fi] = rg; out.closes_arg[fi] = rc; out.closes_ptr[fi] = rcp; out.mut_param[fi] = rmp; out.arena_mut[fi] = ram; out.backing_mut[fi]=rbm
-    (*fl.any_m)[fi] = rm | ra | rg | rc | rmp | ram | rbm
+    _publish_mask(&fl,fi,rm|ra|rg|rc|rmp|ram|rbm)
     ch = true
     call_graph.mark_callers(fi, cg_head, cg_edges, todo)
   if fp_sg_chg && safety_arena.update_fnptr_glob(sm, fpc, out, false) { ch = true; for fi..nf { if uses_fp[fi] != 0 { todo[fi] = 1 } } }
