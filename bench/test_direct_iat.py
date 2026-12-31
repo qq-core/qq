@@ -146,8 +146,14 @@ def verify_iat(qq, directory, settings, data):
     count, = struct.unpack_from("<H", data, pe + 6)
     opt_size, = struct.unpack_from("<H", data, pe + 20)
     table = pe + 24 + opt_size
-    sections = {data[h:h + 8].rstrip(b"\0"): struct.unpack_from("<II4xI", data, h + 8)
-                for h in range(table, table + 40 * count, 40)}
+    headers = {data[h:h + 8].rstrip(b"\0"): h for h in range(table, table + 40 * count, 40)}
+    sections = {name: struct.unpack_from("<II4xI", data, h + 8) for name, h in headers.items()}
+    idata = headers[b".idata"]
+    flags, = struct.unpack_from("<I", data, idata + 36)
+    require(flags == 0x40000040, f"expected read-only import pages, got {flags:#x}")
+    changed = bytearray(data)
+    struct.pack_into("<I", changed, idata + 36, flags | 0x80000000)
+    check_probe(changed, "writable_iat", "invalid pe section permissions")
     _, base, offset = sections[b".idata"]
     iat, size = struct.unpack_from("<II", data, pe + 24 + 208)
     first = offset + iat - base

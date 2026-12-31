@@ -1,28 +1,29 @@
 /// Standalone Windows x86-64 PE32+ console executable linker with on-demand DLL imports.
-/// Emits fixed-base image (`0x140000000`, `RELOCS_STRIPPED`, `NX_COMPAT = 0x0100`) with
-/// overflow-checked 32-bit RVA/offset arithmetic.
+/// Code uses relative references. The loader binds imports before restoring read-only access.
 
 import a64_asm: put16,put32,put64
 FILE_ALIGN=0x200
 SECT_ALIGN=0x1000
 IMAGE_BASE=0x140000000
-DLL_NX_COMPAT=0x0100
+_DLL_FLAGS=0x0160 // HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT
 
 _U32_MAX=0xffffffff
 _DOS_SZ=0x40
 _OPT_SZ=0xf0
 _MACHINE_AMD64=0x8664
-_CHAR_EXE=0x0023 // RELOCS_STRIPPED | EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+_CHAR_EXE=0x0022 // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
 _MAGIC_PE32P=0x020b
 _SUBSYS_CUI=3
 _SCN_TEXT=0x60000020
 _SCN_RDATA=0x40000040
 _SCN_DATA=0xc0000040
-_SCN_IDATA=0xc0000040
+_SCN_RELOC=0x42000040 // Initialized, read-only, discardable
+_RELOC_SZ=12
 _SCN_BSS=0xc0000080
 
 struct PeLayout:
  text_rva,ro_rva,data_rva,idata_rva,iat_rva,text_off,ro_off,data_off,idata_off uint
+ bss_rva,reloc_off uint
 
 _u32(v uint) uint !overflow:
  v <=_U32_MAX else overflow
@@ -37,15 +38,23 @@ pkg align32(v,a uint) uint !overflow:
  rem=v%a
  if rem==0: _u32(v)? else: add32(v,a - rem)?
 
-_hdr_sz(has_data,has_idata bool) uint:
- // 64 (DOS) + 4 (PE) + 20 (COFF) + 240 (Opt64) + nsects * 40
- ns=3+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
- if ns <=4: 0x200 else: 0x400
+_sections(has_data,has_idata bool) uint:
+ 4+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
+
+struct Tail: bss_vsz,reloc_rva,image_size,file_size uint
+
+_tail(bss_rva,bss_len,reloc_off uint) Tail !overflow:
+ vsz=align32(if bss_len<16: 16 else: bss_len,16)?
+ rva=align32(add32(bss_rva,vsz)?,SECT_ALIGN)?
+ end=align32(add32(rva,_RELOC_SZ)?,SECT_ALIGN)?
+ // PE32+ limits the mapped image to 2 GiB, including the final alignment.
+ end<=0x80000000 else overflow
+ Tail{bss_vsz=vsz reloc_rva=rva image_size=end file_size=add32(reloc_off,FILE_ALIGN)?}
 
 compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !overflow:
  has_data=data_len > 0
  has_idata=im.tot > 0
- hsz=_hdr_sz(has_data,has_idata)
+ hsz=align32(_DOS_SZ+24+_OPT_SZ+40*_sections(has_data,has_idata),FILE_ALIGN)?
  text_rva=SECT_ALIGN
  text_vsz=_u32(if text_len==0: 1 else: text_len)?
  text_rsz=align32(text_vsz,FILE_ALIGN)?
@@ -75,16 +84,14 @@ compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !
   ir=align32(idata_vsz,FILE_ALIGN)?
   prev_rva=add32(idata_rva,idata_vsz)?
   prev_off=add32(idata_off,ir)?
- _=_u32(prev_off)?
-
  bss_rva=align32(prev_rva,SECT_ALIGN)?
- bss_vsz=align32(_u32(if bss_len < 16: 16 else: bss_len)?,16)?
- _=align32(add32(bss_rva,bss_vsz)?,SECT_ALIGN)?
+ _=_tail(bss_rva,bss_len,prev_off)?
  if !has_data: data_rva=bss_rva
  PeLayout{
   text_rva=text_rva ro_rva=ro_rva data_rva=data_rva
   idata_rva=idata_rva iat_rva=iat_rva
   text_off=text_off ro_off=ro_off data_off=data_off idata_off=idata_off
+  bss_rva=bss_rva reloc_off=prev_off
  }
 
 _pad_off(b *Buf,off uint):
@@ -100,8 +107,7 @@ _put_sect(b *Buf,nm str,vsz,rva,rsz,roff,ch uint):
 emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan) Buf !overflow uses alloc mem:
  has_data=data.len > 0
  has_idata=im.tot > 0
- nsect=3+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
- hsz=_hdr_sz(has_data,has_idata)
+ nsect=_sections(has_data,has_idata)
  text_vsz=_u32(if text.len==0: 1 else: text.len)?
  text_rsz=align32(text_vsz,FILE_ALIGN)?
  ro_vsz=_u32(if ro.len==0: 1 else: ro.len)?
@@ -109,19 +115,12 @@ emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan
  data_rsz=if has_data: align32(_u32(data.len)?,FILE_ALIGN)? else: 0
  idata_vsz=im.tot
  idata_rsz=if has_idata: align32(idata_vsz,FILE_ALIGN)? else: 0
- bss_prev=0
- if has_idata: bss_prev=add32(l.idata_rva,idata_vsz)?
- elif has_data: bss_prev=add32(l.data_rva,_u32(data.len)?)?
- else: bss_prev=add32(l.ro_rva,ro_vsz)?
- bss_rva=align32(bss_prev,SECT_ALIGN)?
- bss_vsz=align32(_u32(if bss_len < 16: 16 else: bss_len)?,16)?
- img_sz=align32(add32(bss_rva,bss_vsz)?,SECT_ALIGN)?
- total=add32(l.idata_off,idata_rsz)?
+ tail=_tail(l.bss_rva,bss_len,l.reloc_off)?
  entry_rva=add32(l.text_rva,entry_off)?
- init_sz=add32(add32(ro_rsz,data_rsz)?,idata_rsz)?
+ init_sz=add32(add32(ro_rsz,data_rsz)?,add32(idata_rsz,FILE_ALIGN)?)?
  idata=im.emit(l.idata_rva)
 
- b=str.buf_with_cap(total)
+ b=str.buf_with_cap(tail.file_size)
  // 64-byte DOS header
  b.push("MZ")
  for _i..58: b.push_byte(0)
@@ -133,29 +132,35 @@ emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan
  put16(&b,_OPT_SZ);put16(&b,_CHAR_EXE)
  // Optional64 header (240 bytes)
  put16(&b,_MAGIC_PE32P);b.push_byte(1);b.push_byte(0)
- put32(&b,text_rsz);put32(&b,init_sz);put32(&b,bss_vsz)
+ put32(&b,text_rsz);put32(&b,init_sz);put32(&b,tail.bss_vsz)
  put32(&b,entry_rva);put32(&b,l.text_rva)
  put64(&b,IMAGE_BASE);put32(&b,SECT_ALIGN);put32(&b,FILE_ALIGN)
  put16(&b,6);put16(&b,0);put16(&b,0);put16(&b,0);put16(&b,6);put16(&b,0)
- put32(&b,0);put32(&b,img_sz);put32(&b,hsz);put32(&b,0)
- put16(&b,_SUBSYS_CUI);put16(&b,DLL_NX_COMPAT)
+ put32(&b,0);put32(&b,tail.image_size);put32(&b,l.text_off);put32(&b,0)
+ put16(&b,_SUBSYS_CUI);put16(&b,_DLL_FLAGS)
  put64(&b,0x100000);put64(&b,0x4000);put64(&b,0x100000);put64(&b,0x1000)
  put32(&b,0);put32(&b,16)
  for idx..16:
   if has_idata&&idx==1 {put32(&b,l.idata_rva);put32(&b,im.dir_sz)}
+  elif idx==5 {put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ)}
   elif has_idata&&idx==12 {put32(&b,l.iat_rva);put32(&b,im.iat_sz)}
   else {put32(&b,0);put32(&b,0)}
  // Section headers
  _put_sect(&b,".text",text_vsz,l.text_rva,text_rsz,l.text_off,_SCN_TEXT)
  _put_sect(&b,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off,_SCN_RDATA)
  if has_data: _put_sect(&b,".data",data.len,l.data_rva,data_rsz,l.data_off,_SCN_DATA)
- if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off,_SCN_IDATA)
- _put_sect(&b,".bss",bss_vsz,bss_rva,0,0,_SCN_BSS)
+ if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off,_SCN_RDATA)
+ _put_sect(&b,".bss",tail.bss_vsz,l.bss_rva,0,0,_SCN_BSS)
+ _put_sect(&b,".reloc",_RELOC_SZ,tail.reloc_rva,FILE_ALIGN,l.reloc_off,_SCN_RELOC)
  // Payloads
  _pad_off(&b,l.text_off);if text.len > 0: b.push(text)
  _pad_off(&b,l.ro_off);if ro.len > 0: b.push(ro)
  if has_data {_pad_off(&b,l.data_off);b.push(data)}
  if has_idata {_pad_off(&b,l.idata_off);b.push(idata.as_str())}
- _pad_off(&b,total)
+ // The image has no absolute pointers. Two IMAGE_REL_BASED_ABSOLUTE padding
+ // entries describe a relocatable image without requesting any pointer writes.
+ _pad_off(&b,l.reloc_off)
+ put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ);put32(&b,0)
+ _pad_off(&b,tail.file_size)
  idata.close()
  b

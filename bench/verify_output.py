@@ -706,21 +706,25 @@ def pe64_text_image(code: bytes) -> bytes:
     sh_off = opt_off + 240
     text_off = 0x200
     raw_size = (len(code) + 0x1ff) & ~0x1ff
-    image_size = (0x1000 + len(code) + 0xfff) & ~0xfff
-    image = bytearray(text_off + raw_size)
+    reloc_rva = (0x1000 + len(code) + 0xfff) & ~0xfff
+    reloc_off = text_off + raw_size
+    image = bytearray(reloc_off + 0x200)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3C, pe_off)
     image[pe_off:pe_off + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", image, pe_off + 4, 0x8664, 1, 0, 0, 0, 240, 0x0023)
+    struct.pack_into("<HHIIIHH", image, pe_off + 4, 0x8664, 2, 0, 0, 0, 240, 0x0022)
     struct.pack_into("<H", image, opt_off, 0x20B)
-    struct.pack_into("<I", image, opt_off + 4, raw_size)
+    struct.pack_into("<II", image, opt_off + 4, raw_size, 0x200)
     struct.pack_into("<IIQII", image, opt_off + 16, 0x1000, 0x1000, 0x140000000, 0x1000, 0x200)
-    struct.pack_into("<II", image, opt_off + 56, image_size, text_off)
-    struct.pack_into("<HH", image, opt_off + 68, 3, 0x0100)
+    struct.pack_into("<II", image, opt_off + 56, reloc_rva + 0x1000, text_off)
+    struct.pack_into("<HH", image, opt_off + 68, 3, 0x0160)
     struct.pack_into("<I", image, opt_off + 108, 16)
+    struct.pack_into("<II", image, opt_off + 152, reloc_rva, 12)
     image[sh_off:sh_off + 8] = b".text\0\0\0"
     struct.pack_into("<IIII", image, sh_off + 8, len(code), 0x1000, raw_size, text_off)
     struct.pack_into("<I", image, sh_off + 36, 0x60000020)
+    struct.pack_into("<8sIIII12xI", image, sh_off + 40, b".reloc", 12, reloc_rva, 0x200, reloc_off, 0x42000040)
+    struct.pack_into("<III", image, reloc_off, reloc_rva, 12, 0)
     image[text_off:text_off + len(code)] = code
     return bytes(image)
 

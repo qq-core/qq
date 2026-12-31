@@ -20,6 +20,27 @@ test "PE layout accepts initialized and zero-filled sections":
  use b=_image()
  assert(verify_mc_x64.verify_pe(b.as_str()).ok)
 
+_fits(bss uint) bool uses alloc:
+ use im=pe_iat.Plan{}
+ _=pe.compute_layout(1,1,1,bss,&im) !overflow: return false
+ true
+
+test "PE image limit includes the aligned base relocation section":
+ assert(_fits(0x7fffb000))
+ assert(!_fits(0x7fffb001))
+ use b=_image()
+ opt=_opt(&b)
+ bss=opt+240+3*40
+ reloc=bss+40
+ raw=read_u32_le(b[..],reloc+20)
+ write_u32_le(b[..],opt+12,0x7fffc000)
+ write_u32_le(b[..],bss+8,0x7fffc000)
+ write_u32_le(b[..],opt+56,0x80001000)
+ write_u32_le(b[..],opt+152,0x80000000)
+ write_u32_le(b[..],reloc+12,0x80000000)
+ write_u32_le(b[..],raw,0x80000000)
+ assert(!verify_mc_x64.verify_pe(b.as_str()).ok)
+
 test "PE alignments and declared image extents agree with the section table":
  use b=_image()
  opt=_opt(&b)
@@ -57,21 +78,37 @@ test "PE section permissions match code and data roles":
  assert(_reject(&b,text+40+36,0xc0000040))
  assert(_reject(&b,text+120+36,0x40000080))
 
-test "PE directories describe only the import tables":
+test "PE directories describe only imports and base relocations":
  use b=_image()
  opt=_opt(&b)
  for i..16:
-  if i==1||i==12: continue
+  if i==1||i==5||i==12: continue
   assert(_reject(&b,opt+112+i*8,pe.SECT_ALIGN))
   assert(_reject(&b,opt+116+i*8,1))
  assert(_reject(&b,opt+108,1))
 
-test "PE direct output is a fixed-base console executable":
+test "PE console images require relocation and high entropy ASLR":
  use b=_image()
  opt=_opt(&b)
  assert(_reject(&b,opt-4,read_u32_le(b[..],opt-4)^0x20000000))
  assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^0x00400000))
+ assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^0x00200000))
+ assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^0x01000000))
  assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^1))
+ assert(_reject(&b,opt-4,read_u32_le(b[..],opt-4)^0x00010000))
+
+test "PE base relocations cannot change code or import slots":
+ use b=_image()
+ opt=_opt(&b)
+ reloc=opt+240+4*40
+ raw=read_u32_le(b[..],reloc+20)
+ assert(_reject(&b,opt+152,pe.SECT_ALIGN))
+ assert(_reject(&b,opt+156,8))
+ assert(_reject(&b,reloc+36,0xc2000040))
+ assert(_reject(&b,raw,pe.SECT_ALIGN))
+ assert(_reject(&b,raw+4,16))
+ assert(_reject(&b,raw+8,0xa000))
+ assert(_reject(&b,raw+8,0xa0000000))
 
 test "PE raw section rounding adds only zero bytes":
  use b=_image()
@@ -83,6 +120,8 @@ test "PE raw section rounding adds only zero bytes":
 
 test "PE signature follows the complete DOS header":
  use b=_image()
- for i in 64..pe.FILE_ALIGN: b[i-16]=b[i]
- write_u32_le(b[..],60,48)
- assert(!verify_mc_x64.verify_pe(b.as_str()).ok)
+ end=_opt(&b)+240+5*40
+ for i in 64..end: b[i-12]=b[i]
+ write_u32_le(b[..],60,52)
+ r=verify_mc_x64.verify_pe(b.as_str())
+ assert(!r.ok&&r.err=="PE header overlaps DOS header")
