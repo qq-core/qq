@@ -119,6 +119,7 @@ _thunk_name(g *CGen, i, j uint) { w(g, "qqit_"); wu(g, i); wb(g, '_'); wu(g, j) 
 
 // A direct call converts void* to the concrete receiver. The indirect call must match exactly.
 emit_itable(g *CGen, i uint, ii IfaceImpl) uses alloc mem:
+ start=g.out.len
  for j..ii.fids_n:
   im = g.sm.imethods[g.sm.ifaces[ii.iid].im_s + j]
   w(g,"static ");cgen_cty.write(g,im.ret);wb(g,' ');_thunk_name(g,i,j)
@@ -127,12 +128,16 @@ emit_itable(g *CGen, i uint, ii IfaceImpl) uses alloc mem:
   w(g, "qqf_"); wu(g, g.sm.tids[ii.fids_s + j]); w(g, "(d")
   for p..im.par_n { wb(g, ','); w_lv(g, p) }
   w(g, ");}\n")
- w(g, "static const qqi_slot qqiv_"); wu(g, i); w(g, "[] = { ")
+ slots=g.out.len;w(g,"static ")
+ decl=g.out.len;w(g,"const qqi_slot qqiv_")
+ wu(g,i);w(g,"[]")
+ init=g.out.len;w(g," = { ")
  if ii.fids_n == 0: w(g, "NULL")
  for j..ii.fids_n:
   if j > 0: w(g, ", ")
   w(g, "(qqi_slot)"); _thunk_name(g, i, j)
  w(g, " };\n")
+ if g.layout.enabled: g.layout.tables.push(mod_cache_c_layout.Table{=start =slots =decl =init end=g.out.len})
 
 _emit_iface_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  im = g.sm.imethods[g.sm.ifaces[ci.r1].im_s + ci.r2]

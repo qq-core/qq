@@ -1,0 +1,37 @@
+/// Byte ranges for the C11 splitter. Body offsets stay relative when the runtime is prepended.
+pkg const MIN_DEFS=16
+
+pkg struct Array: start,decl,name,init,end uint
+pkg struct Global: start,decl,end uint
+pkg struct Table: start,slots,decl,init,end uint
+pkg struct Definition: fid,proto,start,skip uint,addressed bool
+
+pkg struct Code: source str,layout Plan
+
+pkg struct Plan:
+ enabled bool
+ args Global[2]
+ prefix,declarations,startup,defined uint
+ arrays Vec<Array>
+ globals Vec<Global>
+ tables Vec<Table>
+ defs Vec<Definition>
+
+pkg Plan.close() uses alloc:
+ arrays.close()
+ globals.close()
+ tables.close()
+ defs.close()
+
+// Declarations and definitions visit the same live functions in order, even with sparse IDs.
+pkg Plan.define(fid,start,skip uint):
+ if defined>=defs.len||defs[defined].fid!=fid||defs[defined].skip!=skip:
+  defined=ast.NO
+  return
+ defs[defined].start=start
+ defined++
+
+pkg Definition.external(src str) str: src[skip..]
+
+// Keep placement independent of the emitter's inline hint.
+pkg Definition.weight(src str) uint: if addressed: src.len else: external(src).len+"static ".len

@@ -92,8 +92,16 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
  if !library&&!g.bare&&cgen_stdio.needed(g): cgen_stdio.emit(g)
 
+_arg(g *CGen,id uint,text str) uses alloc mem:
+ start=g.out.len
+ w(g,"static ")
+ decl=g.out.len
+ w(g,text)
+ g.layout.args[id]=mod_cache_c_layout.Global{=start =decl end=g.out.len}
+
 pkg emit_args(g *CGen) uses alloc mem:
- w(g,"static int qq_argc; static char **qq_argv;\n")
+ _arg(g,0,"int qq_argc; ")
+ _arg(g,1,"char **qq_argv;\n")
  if has(g,BI_ARG):
   w(g,"static qqt_str qq_arg(uint64_t i){if(i>=(uint64_t)qq_argc)return(qqt_str){0,0};")
   w(g,"return(qqt_str){(uint8_t*)qq_argv[i],(uint64_t)strlen(qq_argv[i])};}\n")
@@ -217,16 +225,23 @@ emit_const_arrs(g *CGen, r *reach.Reach) uses alloc mem:
  for i..sm.const_arrs.len:
   if !r.ca_live[i]: continue
   ca = sm.const_arrs[i]
-  w(g, "static const union { uint8_t b["); wu(g, if ca.byte_n == 0: 1 else: ca.byte_n)
+  start=g.out.len
+  w(g,"static const ")
+  decl=g.out.len
+  w(g,"union { uint8_t b[")
+  wu(g,if ca.byte_n==0: 1 else: ca.byte_n)
   w(g,"]; ")
   cgen_cty.write(g,ca.ty)
-  w(g," a; } qqc_")
-  wu(g,i)
+  w(g," a; } ")
+  name=g.out.len
+  w(g,"qqc_");wu(g,i)
+  init=g.out.len
   w(g," = { .b = {")
   if ca.byte_n == 0: wb(g, '0')
   else:
    for j..ca.byte_n { if j > 0: wb(g, ','); wu(g, sm.const_bytes[ca.byte_s + j] as uint) }
   w(g, "} };\n")
+  if g.layout.enabled: g.layout.arrays.push(mod_cache_c_layout.Array{=start =decl =name =init end=g.out.len})
 
 idx_needs_chk(g *CGen, eid uint, ex ast.Expr) bool:
  !g.unchecked && !is_elid(g, eid) && bk_util.seq_check(g.sm, ex.kind, ex.a, ex.b)

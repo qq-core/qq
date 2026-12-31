@@ -170,10 +170,10 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  use plan = c_hdr.build_plan(sm)
  if plan.fids.len == 0 { io.eprintln("qq build: no C-ABI exportable public functions found in root module"); return 1 }
  use lib=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug,win&&fl.target=="staticlib")
- if lib.body.len==0 {io.eprintln("qq build: failed to generate C-ABI library source");return 1}
- if source_only:
-  if !write_file_out(out,lib.body,false): return 1
- elif !c_link.compile_c(sp,lib.body,out,fl.opt,fl.target,_mac_host(),win,fl.link_dirs[..],fl.link_libs[..],
+ use code=mod_cache_c_layout.Code{source=lib.body}
+ if code.source.len==0 {io.eprintln("qq build: failed to generate C-ABI library source");return 1}
+ if source_only {if !write_file_out(out,code.source,false) {return 1}}
+ elif !c_link.compile_c(sp,&code,out,fl.opt,fl.target,_mac_host(),win,fl.link_dirs[..],fl.link_libs[..],
   fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release,archive=&lib.win): return 1
  if def_p.len > 0:
   lib_nm = c_hdr.replace_ext(sp, c_hdr.path_base(out,win), ".dll")
@@ -202,7 +202,6 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  if _is_rv32_raw(tgt):
   use r = rv32_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
- objects=mod_cache_c_build.policy(tgt,release,is_test,runner!=none,reuse,sm)
  if _is_wasm(tgt) || _is_web(tgt) || _is_wasi(tgt):
   use r = wasm_gen.emit_wasm_ex(sm, entry, release, is_test, unchecked, _is_web(tgt), exports, _is_wasi(tgt), trace, simd)
   if verify_out&&r.ok:
@@ -214,9 +213,10 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
    if (*path).len == 0: return 1
   return 0
  if tgt in "c11","native":
-  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols(),coverage=coverage)
-  if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
-  return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
+  use code=cgen.program(sm,entry,release,is_test,unchecked,tgt=="native",opts,trace,coverage)
+  if tgt=="c11": return if write_file_out(out,code.source,false): 0 else: 1
+  objects=mod_cache_c_build.policy(tgt,release,is_test,runner!=none,reuse,sm)
+  return c_link.native(sp,&code,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
    trace||coverage!=none,opts.symbols(),release,objects)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2

@@ -10,6 +10,7 @@ struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_l
 struct CGen:
  sm *Sema
  coverage ?const *cli_cov.Plan
+ layout mod_cache_c_layout.Plan
  out, eb Buf
  tmp, cur_fn uint
  jumps cloop.Targets; frame cframe.Storage
@@ -95,9 +96,20 @@ _runtime_needs(g *CGen, is_test bool):
  g.need_stdio=!g.bare&&(nt||hf||g.trace||has(g,BI_PUTS)||has(g,BI_EPUTS))
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
- trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
- emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace=trace,debug=debug,
-  strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage)
+ trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,
+ mir ?*uint=none,coverage ?const *cli_cov.Plan=none,strict_mir ?*uint=none,
+ layout ?*mod_cache_c_layout.Plan=none) str uses alloc mem:
+ abi=cgen_extern.records(sm)
+ emit_with_abi(sm,abi,entry,release,is_test,unchecked,trace=trace,debug=debug,
+  strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage,strict_mir=strict_mir,layout=layout)
+
+pkg program(sm *Sema,entry uint,release,is_test,unchecked,native bool,opts trap_table.Options,
+ trace bool=false,coverage ?const *cli_cov.Plan=none,strict_mir ?*uint=none) mod_cache_c_layout.Code uses alloc mem:
+ split=native&&sm.fns.len>=mod_cache_c_layout.MIN_DEFS&&!trace&&!opts.symbols()&&coverage==none
+ plan=mod_cache_c_layout.Plan{}
+ src=emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols(),
+  coverage=coverage,strict_mir=strict_mir,layout=if split: &plan else: none)
+ mod_cache_c_layout.Code{source=src layout=plan}
 
 pkg struct RuntimeSpan:
  start,end uint
@@ -107,7 +119,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  strict_mir ?*uint=none,runtime ?*RuntimeSpan=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
  exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none,
- bare bool=false,wide_mmio ?*SourceLoc=none) str uses alloc mem:
+ bare bool=false,wide_mmio ?*SourceLoc=none,layout ?*mod_cache_c_layout.Plan=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
  if cap < 8192: cap = 8192
@@ -119,10 +131,16 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  const_self = cgen_self.compute(sm, &r)
  need_capture,need_run_stderr=cgen_proc.runtime_needs(sm,&r)
  if need_run_stderr: usage.builtins[BI_RUN_PROC]=true
+ elid=vec.new<bool>()
+ con=verify_contract.con_elid_new()
+ full=usage.index||usage.slice||usage.contract
+ if !unchecked&&(full||usage.divide):
+  verify.compute_elidable_ex(sm.ctx,sm,&r.fn_live,!full,false,&elid,&con)
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
   =release =unchecked =trace =debug =coverage =bare =need_capture =need_run_stderr
-  clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
+  clean=vec.new<Cleanup>() =ctys =callbacks =elid =con
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
+ g.layout.enabled=layout!=none
  g.traps.on=release&&!debug&&!trace&&!strip_traps&&!bare
  // Profiling uses source directives without the debug trap stack.
  if debug||profile: g.debug_paths=cgen_rt.debug_paths(sm.ctx)
@@ -130,27 +148,33 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
   // Debug frames precede the operations that can trap.
   g.need_div = g.usage.divide; g.need_idx = !unchecked && g.usage.index; g.need_slice = !unchecked && g.usage.slice
   _runtime_needs(&g, is_test)
- if !g.unchecked && (g.usage.index || g.usage.slice || g.usage.contract): verify.compute_elidable_ex(sm.ctx, sm, &r.fn_live, false, false, &g.elid, &g.con)
- elif !g.unchecked && g.usage.divide: verify.compute_elidable_ex(sm.ctx, sm, &r.fn_live, true, false, &g.elid, &g.con)
  // Lowering fills the type-name cache and records the checks left after proof and folding.
  cgen_extern.signatures(&g)
- _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
+ _emit_globals(&g,&r)
+ cgen_signature.declarations(&g,&r)
  cgen_extern.thunks(&g, &r)
  _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,mir,strict_mir): return ""
  if strict_mir==none: cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if !debug: _runtime_needs(&g,is_test)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body=g._take_body(wide_mmio)
- cgen_rt.emit_preamble(&g, is_test, library != none)
- if declarations = library: w(&g, declarations)
- cgen_types.emit(&g, &r.fn_live, library != none)
- _emit_runtime(&g,library!=none,runtime)
- n = g.out.len; size = body.len
- if span=runtime: span.end=n
+ _emit_prefix(&g,&r,is_test,library,runtime,layout)
+ n=g.out.len
+ size=body.len
  body.reserve(n); body.len += n
  bytes.copy_within(body[..], n, 0, size)
  _ = bytes.copy_slice(body[..n], g.out[..])
  sm.ctx.sp.adopt_buf(&body)
+
+_emit_prefix(g *CGen,r *reach.Reach,is_test bool,library ?str,runtime ?*RuntimeSpan,layout ?*mod_cache_c_layout.Plan):
+ cgen_rt.emit_preamble(g,is_test,library!=none)
+ if declarations=library: w(g,declarations)
+ cgen_types.emit(g,&r.fn_live,library!=none)
+ _emit_runtime(g,library!=none,runtime)
+ if span=runtime: span.end=g.out.len
+ if dst=layout:
+  g.layout.prefix=g.out.len
+  mem.swap(dst,&g.layout)
 
 CGen._take_body(loc ?*SourceLoc) Buf:
  if dst=loc: *dst=wide_mmio
@@ -422,70 +446,39 @@ _emit_globals(g *CGen, r *reach.Reach):
  cgen_rt.emit_const_arrs(g, r)
  for i..g.sm.globals.len:
   if r.glob_live[i]:
+   start=g.out.len
    w(g,"static ")
+   decl=g.out.len
    cgen_cty.write(g,g.sm.globals[i].ty)
    w(g," qqg_")
    wu(g,i)
    w(g,";\n")
-
-// Preserve the inlining opportunity of small source wrappers after callee expansion.
-_inline_wrapper(g *CGen, f FnInfo) bool:
- if !g.release || g.trace || g.debug || f.recv!=NO || f.body_n==0 || f.body_n>3: return false
- if f.par_n==0 || f.par_n>4 || f.nlocals>f.par_n+2 || f.ret==T_VOID || g.sm.ty_size(f.ret)>16: return false
- if f.fallible || f.req_n!=0 || f.ens_n!=0 || f.module>=g.sm.ctx.mods.len || g.sm.ctx.mods[f.module].is_std: return false
- for i..f.body_n:
-  k=g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s+i]].kind
-  if !(k in SK_EXPR,SK_DECL,SK_RETURN,SK_ASSIGN,SK_INCDEC): return false
- true
-
-_emit_fn_sig(g *CGen, fid uint):
- f = g.sm.fns[fid]
- w(g, if g.usage.addressed[fid]: c_link.SINGLE_FN elif _inline_wrapper(g,f): "static inline " else: "static "); w_retty(g, f.fallible, f.ret); w(g, " qqf_"); wu(g, fid); wb(g, '(')
- any = false
- if f.recv != NO { rt_ = g.sm.recv_ty(f.recv); rts = cty(g, rt_); if fid < g.const_self.len && g.const_self[fid] != 0: w(g, "const "); w(g, rts); w(g, " *qqv_self"); any = true }
- for i..f.par_n:
-  if any: w(g,", ")
-  cgen_cty.write(g,g.sm.fparams[f.par_s+i].ty)
-  wb(g,' ')
-  w_lv(g,i)
-  any=true
- if !any: w(g, "void")
- wb(g, ')')
-
-pkg emit_fn_header(g *CGen,fid uint) {_emit_fn_sig(g,fid);w(g," {\n");cgen_cty.bool_entry(g,fid)}
-_emit_fn_decls(g *CGen, r *reach.Reach):
- use name=str.buf_new()
- for i..g.sm.fns.len:
-  if !r.fn_live[i]: continue
-  // Clang repeatedly optimizes the expanded body at each sole call site.
-  // Keep large inner functions separate and leave the outer call free to specialize.
-  if g.usage.costs.len != 0 && !g.usage.addressed[i]:
-   c = g.usage.costs[i]
-   if c.stmts >= 96 && c.caller != 0 && !g.usage.addressed[c.caller - 1] && g.usage.costs[c.caller - 1].caller != 0:
-    w(g, "#ifdef __clang__\n__attribute__((noinline))\n#endif\n")
-  _emit_fn_sig(g,i)
-  if g.has_lines(): cgen_rt.profile_symbol(g,i,&name)
-  w(g,";\n")
+   if g.layout.enabled: g.layout.globals.push(mod_cache_c_layout.Global{=start =decl end=g.out.len})
 
 _emit_iimpls(g *CGen, r *reach.Reach):
- sm = g.sm
- for i..sm.iimpls.len:
-  ii = sm.iimpls[i]
+ for i..g.sm.iimpls.len:
+  ii=g.sm.iimpls[i]
   all = true
-  for j..ii.fids_n { if !r.fn_live[sm.tids[ii.fids_s + j]] { all = false; break } }
+  for j..ii.fids_n:
+   if !r.fn_live[g.sm.tids[ii.fids_s+j]]:
+    all=false
+    break
   if all: cbi.emit_itable(g, i, ii)
 
 emit_line_dir(g *CGen,file,line uint) uses alloc mem: cgen_line_rows.write_directive(g,file,line)
 
 _emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,mir,strict_mir ?*uint) bool:
  if selected=strict_mir: return mirv2_c11_program.emit(g,r,selected)
- _emit_fn_defs(sm,g,r,mir);true
+ _emit_fn_defs(sm,g,r,mir)
+ g.layout.startup=g.out.len
+ true
+
 _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
  for i..sm.fns.len:
   if !r.fn_live[i]: continue
   f=sm.fns[i];start=g.out.len
   if g.has_lines(): emit_line_dir(g,f.file,f.line)
-  emit_fn_header(g,i)
+  cgen_signature.header(g,i)
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    if g.has_lines(): emit_line_dir(g,f.file,f.line)
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue

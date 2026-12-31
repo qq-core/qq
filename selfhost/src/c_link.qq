@@ -106,9 +106,6 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
   if images.compiler.len==0: images.compiler=sp.dup(cache.tool.compiler)
  .Ready
 
-// A function value must compare equal across independently compiled objects.
-pkg const SINGLE_FN = "static /* address taken */ "
-
 struct _CompileJob:
  compiler const []str
  n_units uint
@@ -148,12 +145,12 @@ _compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Ses
 
 /// Split large C11 sources into deterministic translation units and compile them in parallel.
 /// Return 1 on success, -1 on failure or 0 for single-unit compilation.
-compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
+compile_split(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
  compiler,link_dirs,link_libs,bundle_objects const []str,reuse bool,
  plan_driver uint,images mod_cache_c_tool.ImageKey,owners ?const *tys.Sema=none) int uses io alloc mem sync:
  use c_paths=vec.new<str>()
  use o_paths=vec.new<str>()
- prepared=mod_cache_c_partition.prepare(sp,c_src,stage_dir,oflag,&c_paths,&o_paths,owners)
+ prepared=mod_cache_c_partition.prepare(sp,code,stage_dir,oflag,&c_paths,&o_paths,owners)
  if prepared<=0: return prepared
  n_units=c_paths.len
 
@@ -184,7 +181,7 @@ compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pth
  for op in o_paths: lav.push(op)
  for object in bundle_objects: lav.push(object)
  lav.push("-o"); lav.push(link_out)
- _push_link_args(sp,&lav,link_dirs,link_libs,c_src,is_win)
+ _push_link_args(sp,&lav,link_dirs,link_libs,code.source,is_win)
  if !is_mac && !is_win: lav.push("-lm")
  if os.exec(lav.as_slice()) == 0: 1 else: -1
 
@@ -202,11 +199,13 @@ pkg move_link(src,dst str) bool uses io alloc:
  true
 
 /// Compiles and links C11 source into a native executable or C-ABI library.
-compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs const []str,
+compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is_win bool,
+ link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
  release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none,
  archive ?const *c_hdr_win_static.Archive=none) bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
+ c_src=code.source
  policy=reuse_policy??mod_cache_c_build.Reuse{}
  is_sh = tgt in "dylib","so"
  is_st = tgt == "staticlib"
@@ -265,7 +264,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  plan_driver=if plain&&release&&policy.owners!=none: driver_len else: 0
  rc int = 0
  split_res=if tgt=="native"&&!trace&&!debug:
-  compile_split(sp,c_src,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
+  compile_split(sp,code,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
    link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,plan_driver,images,
    if is_mac||is_win: none else: policy.owners)
  else: 0
@@ -329,7 +328,8 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  ok
 
 // Cache eligible objects and link using the current toolchain inputs.
-pkg native(sp *Pool,src,out,opt str,mac,win bool,dirs,libs const []str,groups const []SourceGroup,stage_root str,
+pkg native(sp *Pool,code const *mod_cache_c_layout.Code,out,opt str,mac,win bool,
+ dirs,libs const []str,groups const []SourceGroup,stage_root str,
  trace,symbols,release bool,objects mod_cache_c_build.Reuse) int uses io alloc mem sync state:
- if compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
+ if compile_c(sp,code,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
   trace,symbols,release,objects): 0 else: 1

@@ -16,7 +16,7 @@ def expect(condition, message):
         raise AssertionError(message)
 
 
-def fixture(source, groups=40):
+def fixture(source, groups=40, *, tables=False):
     step = source / "step.qq"
     step.write_text("base(x uint) uint: x+1\npub bump(x uint) uint: base(x)+3\n")
     leaves = 800 // groups
@@ -32,10 +32,31 @@ def fixture(source, groups=40):
         code.append(" v")
         (source / f"{name}.qq").write_text("\n".join(code) + "\n")
     entry = source / "main.qq"
-    code = ["import step", *(f"import {m}" for m in modules),
-            "main() uint uses io:", " v=args_len()"]
+    code = ["import step", *(f"import {m}" for m in modules)]
+    if tables:
+        # A string in a small helper resembles a thunk name but has no dependency on the table.
+        code.append("""const K word[4] = [1,2,3,4]
+_label() str: "qqit_ok"
+_inc(x uint) uint: x+1
+mut _fn fn(uint) uint = _inc
+iface Acc:
+ add(v uint) uint
+struct Sum:
+ total uint
+Sum.add(v uint) uint:
+ total+=v
+ total
+apply(a Acc,x uint) uint uses state:
+ a.add(_fn(x))+(K[x&3] as uint)
+main() uint uses io state:""")
+    else:
+        code.append("main() uint uses io:")
+    code.append(" v=args_len()")
     code.extend(f" v={m}.run(v)" for m in modules)
-    code.append(" step.bump(v)&255")
+    if tables:
+        code.extend((" s=Sum{total=_label().len}", " apply(&s,step.bump(v)&255)&255"))
+    else:
+        code.append(" step.bump(v)&255")
     entry.write_text("\n".join(code) + "\n")
     return entry, step
 
@@ -97,21 +118,23 @@ def check(qq, clang, std, root):
     source = root / "project"
     source.mkdir()
     (root / "tmp").mkdir()
-    entry, step = fixture(source)
+    entry, step = fixture(source, tables=True)
     wrapper(root / "clang", clang)
-    before = run_build(qq, std, root, entry, "before", 181)
+    before = run_build(qq, std, root, entry, "before", 191)
+    shared = (before / "qq_common.h").read_bytes()
+    expect(b"static inline qqt_str qqf_" in shared, "an interface prefix in a string prevented helper inlining")
     saved = step.stat()
     step.write_text(step.read_text().replace("x+1", "x+2"))
     os.utime(step, ns=(saved.st_atime_ns, saved.st_mtime_ns))
     updated = step.stat()
     expect((updated.st_size, updated.st_mtime_ns) == (saved.st_size, saved.st_mtime_ns),
            "fixture edit changed the file size or modification time")
-    after = run_build(qq, std, root, entry, "after", 182)
-    check_link(clang, root, before, after, 182)
+    after = run_build(qq, std, root, entry, "after", 193)
+    check_link(clang, root, before, after, 193)
 
     widen(source)
-    wider = run_build(qq, std, root, entry, "wider", 7)
-    check_link(clang, root, after, wider, 7)
+    wider = run_build(qq, std, root, entry, "wider", 19)
+    check_link(clang, root, after, wider, 19)
 
     # Fewer source modules than translation units still permit stable placement.
     entry, _ = fixture(source, groups=8)

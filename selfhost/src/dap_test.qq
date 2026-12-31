@@ -76,9 +76,9 @@ pkg build(out,path,selector,target str) int:
  stage=""
  defer: pkg_link.cleanup_stage(stage)
  if !plan.collect(&sp,path,&dirs,&libs,&groups,&stage): return 1
- src=cgen.emit_c_ex(&sm,ast.NO,false,true,false,debug=true)
+ use code=cgen.program(&sm,ast.NO,false,true,false,true,trap_table.Options{trace=true})
  mac,win=(source_path.on_macos(),source_path.on_windows())
- if !c_link.compile_c(&sp,src,out,"0","native",mac,win,dirs[..],libs[..],groups[..],stage,false,true):
+ if !c_link.compile_c(&sp,&code,out,"0","native",mac,win,dirs[..],libs[..],groups[..],stage,false,true):
   return 1
  // The parent captures this ID. C11 can map two source names to the same
  // symbol prefix when a test shares a line with a global initializer.

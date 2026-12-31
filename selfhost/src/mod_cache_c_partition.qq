@@ -1,36 +1,15 @@
 /// Prepare the C11 translation units and common header for a native build.
 import pool.*
+import mod_cache_c_layout: Definition
 
 _MIN_SPLIT=524288
 _NUM_UNITS=16
 _CHUNK_BYTES=16384
 _INLINE_MAX=320
 
-struct Definition: fid,start uint
-
-_line_end(s str,pos uint) uint:
- i=pos;n=s.len
- while i < n&&s[i]!='\n': i++
- if i < n: i+1 else: n
-
-_fn_line_id(line str,is_def bool) uint:
- if !str.starts_with(line,"static "): return ast.NO
- if is_def:
-  if !str.ends_with(line," {\n"): return ast.NO
- elif !str.ends_with(line,");\n"): return ast.NO
- if i=str.find(line," qqf_"):
-  j=i+5;d=0;v=0
-  while j < line.len&&'0' <=line[j] <='9' {v=v * 10+((line[j] - '0') as uint);j++;d++}
-  if d > 0&&j < line.len&&line[j]=='(': return v
- ast.NO
-
 _body(src str,defs const []Definition,i,end uint) str:
  next=if i+1 < defs.len: defs[i+1].start else: end
  src[defs[i].start..next]
-
-_fn_external(src str) str:
- n=if str.starts_with(src,"static inline "): 14 else: 7
- src[n..]
 
 _write_unit(path str,data str) bool uses io alloc:
  fs.write_atomic(path,data) !_: return false
@@ -113,7 +92,7 @@ _place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []by
  cw=0
  for fi..defs.len:
   if is_inl[fi]!=0: continue
-  fsz=_fn_external(_body(c_src,defs,fi,defs_end)).len+7
+  fsz=defs[fi].weight(_body(c_src,defs,fi,defs_end))
   if fi>cs&&cw+fsz>_CHUNK_BYTES:
    ch_s.push(cs)
    ch_w.push(cw)
@@ -137,44 +116,81 @@ _place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []by
   for k in ch_s[i]..ch_s[i+1]: (*units)[k]=slots[i]
  n_units
 
+_share(src str,v mod_cache_c_layout.Global,hdr,first *Buf) uses alloc:
+ variable=src[v.decl..v.end]
+ hdr.push("extern ")
+ hdr.push(variable)
+ first.push(variable)
+
+// Initializers and address-bearing tables belong to one unit. All units share their declarations.
+_header(src str,layout const *mod_cache_c_layout.Plan,hdr,first *Buf,
+ inlined,ids const []byte,plan *mod_cache_c_inline.Plan) uses alloc:
+ pos=0
+ for a in layout.arrays:
+  hdr.push(src[pos..a.start])
+  // A named type keeps the declaration and definition of each union compatible.
+  name=src[a.name..a.init]
+  hdr.push("typedef ")
+  hdr.push(src[a.decl..a.name])
+  hdr.push(name)
+  hdr.push("_t;\nextern const ")
+  hdr.push(name)
+  hdr.push("_t ")
+  hdr.push(name)
+  hdr.push(";\n")
+  first.push("const ")
+  first.push(name)
+  first.push("_t ")
+  first.push(name)
+  first.push(src[a.init..a.end])
+  pos=a.end
+ for v in layout.globals:
+  hdr.push(src[pos..v.start])
+  _share(src,v,hdr,first)
+  pos=v.end
+ defs=layout.defs[..]
+ hdr.push(src[pos..defs[0].proto])
+ all=~(0 as uint)
+ plan.root(hdr.as_str(),all,ids)
+ for i,d in defs:
+  end=if i+1<defs.len: defs[i+1].proto else: layout.declarations
+  proto=src[d.proto..end]
+  hdr.push(if inlined[i]!=0: "static inline " else: "extern ")
+  hdr.push(d.external(proto))
+  plan.root(proto,all,ids,skip=d.fid)
+ pos=layout.declarations
+ for t in layout.tables:
+  shared=src[pos..t.start]
+  hdr.push(shared)
+  plan.root(shared,all,ids)
+  hdr.push("extern ")
+  hdr.push(src[t.decl..t.init])
+  hdr.push(";\n")
+  first.push(src[t.start..t.slots])
+  first.push(src[t.decl..t.end])
+  pos=t.end
+ rest=src[pos..defs[0].start]
+ hdr.push(rest)
+ plan.root(rest,all,ids)
+
 // Return the number of externally emitted definitions, zero for a single unit or minus one on a write error.
-pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
- owner_source ?const *tys.Sema) int uses io alloc mem:
- if c_src.len < _MIN_SPLIT: return 0
- argc_pat="\nstatic int qq_argc; static char **qq_argv;\n"
- argc_pos=str.find(c_src,argc_pat) else return 0
- init_pat="\nstatic void qq_init(void) {\n"
- init_pos=str.rfind(c_src,init_pat) else return 0
- if init_pos <=argc_pos+argc_pat.len: return 0
-
- use defs=vec.with_cap<Definition>(512)
- pos=argc_pos+argc_pat.len
- defs_end=init_pos+1
- prefix="\nstatic "
- max_id=0
- while pos < defs_end:
-  // Include the preceding newline and bound each search to a small window.
-  stop=defs_end - pos;stop min=4096;stop+=pos
-  if next=str.find(c_src[pos - 1..stop],prefix): pos+=next
-  else:
-   if stop==defs_end: break
-   // Resume at the first newline that could start a prefix crossing stop.
-   pos=_line_end(c_src,stop - (prefix.len - 1))
-   continue
-  le=_line_end(c_src,pos)
-  fid=_fn_line_id(c_src[pos..le],true)
-  if fid!=ast.NO:
-   defs.push(Definition{fid start=pos})
-   if fid > max_id: max_id=fid
-  pos=le
- if defs.len < 16: return 0
+pkg prepare(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,oflag str,
+ c_paths,o_paths *Vec<str>,owner_source ?const *tys.Sema) int uses io alloc mem:
+ source=code.source
+ layout=&code.layout
+ defs=layout.defs[..]
+ if source.len<_MIN_SPLIT||defs.len<mod_cache_c_layout.MIN_DEFS||layout.defined!=defs.len: return 0
+ if layout.args[1].end==0||layout.prefix<layout.args[1].end||layout.prefix>=source.len: return 0
+ c_src=source[layout.prefix..]
  defs_start=defs[0].start
-
+ defs_end=layout.startup
+ if defs_end<=defs[defs.len-1].start||defs_end>c_src.len: return 0
+ max_id=defs[defs.len-1].fid
  use hdr=str.buf_with_cap(131072)
  use u0_pre=str.buf_with_cap(4096)
- hdr.push(c_src[..argc_pos+1])
- hdr.push("extern int qq_argc; extern char **qq_argv;\n")
- u0_pre.push("int qq_argc; char **qq_argv;\n")
+ hdr.push(source[..layout.args[0].start])
+ for v in layout.args: _share(source,v,&hdr,&u0_pre)
+ hdr.push(source[layout.args[1].end..layout.prefix])
 
  // Keep small helpers eligible for inlining across translation units.
  // Place each definition only where it is needed when the source permits it.
@@ -184,64 +200,32 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
  local_inline=true
  if oflag!="-O0":
   for fi..defs.len:
-   body=_body(c_src,defs[..],fi,defs_end)
-   small=_fn_external(body).len+7 <=_INLINE_MAX
-   if small&&!str.starts_with(body,c_link.SINGLE_FN)&&!str.contains(body,"qqit_"):
+   body=_body(c_src,defs,fi,defs_end)
+   small=defs[fi].weight(body) <=_INLINE_MAX
+   if small&&!defs[fi].addressed:
     is_inl[fi]=1;inl_id[defs[fi].fid]=1;inl_n++
     local_inline=local_inline&&mod_cache_c_inline.movable(body)
 
- can_move=mod_cache_c_inline.supported(c_src)
+ can_move=mod_cache_c_inline.supported(source)
  local_inline=local_inline&&inl_n>0&&can_move
  use plan=if local_inline: mod_cache_c_inline.init(inl_id.len) else: mod_cache_c_inline.Plan{}
- if local_inline: plan.root(hdr.as_str(),~(0 as uint),inl_id[..])
- pos=argc_pos+argc_pat.len
- while pos < defs_start:
-  le=_line_end(c_src,pos)
-  line=c_src[pos..le]
-  if str.starts_with(line,"static ")&&str.contains(line," qqg_")&&str.ends_with(line,";\n"):
-   hdr.push("extern ");hdr.push(line[7..])
-   u0_pre.push(line[7..])
-  elif str.starts_with(line,"static const union {")&&str.contains(line,"} qqc_"):
-   if eq=str.find(line," = {"):
-    // Name the union tag so `extern` in qq_common.h and the definition in u0.c have identical C11 types.
-    qpos=str.find(line,"} qqc_") ??0
-    tag=line[qpos+2..eq]
-    hdr.push("typedef ");hdr.push(line[13..qpos+1]);hdr.push(" ");hdr.push(tag)
-    hdr.push("_t;\nextern const ");hdr.push(tag);hdr.push("_t ");hdr.push(tag);hdr.push(";\n")
-    u0_pre.push("const ");u0_pre.push(tag);u0_pre.push("_t ");u0_pre.push(tag);u0_pre.push(line[eq..])
-   else: hdr.push(line)
-  elif str.starts_with(line,"static const qqi_slot qqiv_"):
-   if eq=str.find(line,"[] = "):
-    hdr.push("extern ");hdr.push(line[7..eq+2]);hdr.push(";\n")
-    u0_pre.push(line[7..])
-   else: hdr.push(line)
-  elif str.starts_with(line,"static ")&&str.contains(line," qqit_"):
-   u0_pre.push(line)
-  else:
-   pfid=_fn_line_id(line,false)
-   if pfid!=ast.NO:
-    if pfid < inl_id.len&&inl_id[pfid]!=0 {hdr.push("static inline ");hdr.push(_fn_external(line))}
-    else {hdr.push("extern ");hdr.push(_fn_external(line))}
-   else:
-    hdr.push(line)
-   if local_inline: plan.root(line,~(0 as uint),inl_id[..],skip=pfid)
-  pos=le
+ _header(c_src,layout,&hdr,&u0_pre,is_inl[..],inl_id[..],&plan)
 
  if !local_inline&&inl_n > 0:
   for fi..defs.len:
    if is_inl[fi]!=0:
-    hdr.push("static inline ");hdr.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
+    hdr.push("static inline ");hdr.push(defs[fi].external(_body(c_src,defs,fi,defs_end)))
 
  use units=vec.zeros<uint>(defs.len)
  owners=if can_move: owner_source else: none
- n_units=_place(c_src,defs[..],defs_end,u0_pre.len+(c_src.len-defs_end),is_inl[..],&units,owners)
+ n_units=_place(c_src,defs,defs_end,u0_pre.len+(c_src.len-defs_end),is_inl[..],&units,owners)
  if n_units==0: return 0
 
  if local_inline:
   plan.root(u0_pre.as_str(),1,inl_id[..])
   plan.root(c_src[defs_end..],1,inl_id[..])
   for fi..defs.len:
-   body=_body(c_src,defs[..],fi,defs_end)
+   body=_body(c_src,defs,fi,defs_end)
    if is_inl[fi]!=0: plan.body(defs[fi].fid,body,inl_id[..])
    else: plan.root(body,1<<units[fi],inl_id[..])
   plan.finish()
@@ -262,12 +246,12 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
    for fi..defs.len:
     if is_inl[fi]!=0&&plan.used(defs[fi].fid,ui):
      ubuf.push("static inline ")
-     ubuf.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
+     ubuf.push(defs[fi].external(_body(c_src,defs,fi,defs_end)))
   if ui==0: ubuf.push(u0_pre.as_str())
   for k..defs.len:
    if is_inl[k]!=0||units[k]!=ui: continue
    // Remove internal linkage and inline hints for functions shared across split units.
-   ubuf.push(_fn_external(_body(c_src,defs[..],k,defs_end)))
+   ubuf.push(defs[k].external(_body(c_src,defs,k,defs_end)))
   if ui==0: ubuf.push(c_src[defs_end..])
   cp=join_su(sp,join2(sp,stage_dir,"/u"),ui,".c")
   op=join_su(sp,join2(sp,stage_dir,"/u"),ui,".o")

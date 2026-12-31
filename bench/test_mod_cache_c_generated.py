@@ -18,8 +18,15 @@ def exercise(qq, base):
     project = root / "src"
     project.mkdir(parents=True)
     entry, step = fixture(project)
-    step.write_text("struct Shape: val uint,extra byte\nbase(x uint) uint:\n s=Shape{val=x}\n s.val+1\n"
-                    "pub bump(x uint) uint: base(x)+3\n")
+    # The helper can inline locally. Its callback needs one address across the split.
+    step.write_text("""struct Shape: val uint,extra byte
+base(x uint) uint:
+ s=Shape{val=x}
+ s.val+1
+offset(x uint) uint: x+3
+apply(f fn(uint) uint,x uint) uint: f(x)
+pub bump(x uint) uint: apply(offset,base(x))
+""")
     cache = base / "cache"
     output = base / "app"
     settings = dict(QQ_STD=str(ROOT / "std"), PATH="/usr/bin:/bin", LC_ALL="C", QQ_CLANG_JOBS="2",
@@ -45,7 +52,7 @@ def exercise(qq, base):
     require(not records(), "disabled cache published generated objects")
     require(build(181, QQ_CLANG_JOBS="1") == original, "single-worker fill changed the linked image")
     n = len(records())
-    require(n > 1, "split build did not cache generated objects")
+    require(n > 1, "a function value prevented caching split objects")
     for p in records():
         require(p.read_bytes().startswith(b"\x7fELF") and p.stat().st_mode & 0o777 == 0o600, p)
         os.utime(p, ns=(0, 0))

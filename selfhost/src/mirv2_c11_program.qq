@@ -10,7 +10,7 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  count=0
  for fid,live in r.fn_live:
   if !live: continue
-  emit_fn_header(g,fid)
+  cgen_signature.header(g,fid)
   if !g.sm.freestanding: cgen_win_child.emit_guard(g,fid)
   use body=ir.Mir{}
   use layouts=Storage{}
@@ -19,6 +19,7 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
   if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,&layouts,fallible_type=wrap): return false
   w(g,"}\n")
   count++
+ g.layout.startup=g.out.len
  if !_startup(g,r,&table): return false
  *selected=count
  true
