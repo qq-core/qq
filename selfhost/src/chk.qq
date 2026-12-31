@@ -462,12 +462,12 @@ _check_ret(fc *FnCtx, sid, eid uint):
 check_if(fc *FnCtx, id uint, tail_exp uint, is_expr bool) uint uses alloc mem io:
  d = fc.sm.ctx.ifs[id]; ct = check_cond(fc, d.cond, d.bind, tail_exp)
  sv = is_expr || (tail_exp != NO && tail_exp != T_VOID); rc = sv || fc.in_inf_ret_tail
- infer=rc&&d.eb_n!=0&&optional_branch.can_infer(fc,tail_exp)
- best=if tail_exp==NO&&infer: numeric.best_if(fc,d) else: 0
+ infer=d.eb_n!=0&&optional_branch.can_infer(fc,tail_exp,rc)
+ best=if tail_exp==NO&&rc&&infer: numeric.best_if(fc,d) else: 0
  if best > 0: return numeric.check_if_ranked(fc, id, ct, best, rc, sv)
  fc.push_scope()
  if d.has_bind { bt = fc.sm.unwrap_opt(ct); vid = fc.define(d.bind, bt); fc.sm.if_var[id] = vid; fc.sm.if_ty[id] = bt }
- th=check_block(fc,d.th_s,d.th_n,optional_branch.tail_hint(fc.sm,d.th_s,d.th_n,tail_exp,infer))
+ th=optional_branch.check_arm(fc,d.th_s,d.th_n,tail_exp,infer)
  res=optional_branch.start(fc.sm,th,d.th_s,d.th_n,infer);fc.pop_scope()
  leading_exits=res.arm.div
  for i..d.el_n:

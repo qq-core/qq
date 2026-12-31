@@ -1,4 +1,4 @@
-/// Infer a branch result when a bare none has no optional context.
+/// Type a bare none in a branch and locate it when a caller requires a value.
 import ast.*;import tys.*
 
 DISABLED=0
@@ -14,10 +14,22 @@ _bare_none(ctx *Ctx,bs,bn uint) uint:
  st=ctx.stmts[ctx.ids[bs+bn - 1]]
  if st.kind==SK_EXPR&&ctx.exprs[st.a].kind==EK_NONE: st.a else: NO
 
-pkg can_infer(fc *chk.FnCtx,hint uint) bool:
- hint==NO||(fc.tail_mode&cexpr.MODE_PEER)!=0
+// A trust block passes its result hint to the last statement.
+_fixed_none(ctx *Ctx,bs,bn uint) bool:
+ if bn==0: return false
+ st=ctx.stmts[ctx.ids[bs+bn-1]]
+ if st.kind==SK_TRUST: return _fixed_none(ctx,st.a,st.b)
+ if st.kind!=SK_EXPR: return false
+ ex=ctx.exprs[st.a]
+ if ex.kind==EK_TRUST: return _fixed_none(ctx,ex.a,ex.b)
+ ex.kind==EK_NONE
 
-_live_tail(sm *Sema,bs,bn uint) bool: bn <=1||!safety_util.block_exits(sm,bs,bn)
+pkg can_infer(fc *chk.FnCtx,hint uint,required bool) bool:
+ // A discarded expression still joins its nested arm values.
+ peer=(fc.tail_mode&cexpr.MODE_PEER)!=0
+ (required&&(hint==NO||peer))||(fc.discard_tail&&peer)
+
+_live_tail(sm *Sema,bs,bn uint) bool: bn<=1||!safety_util.block_exits(sm,bs,bn-1)
 
 _live_void(arm safety_chk.ArmRes) bool: arm.ty==T_VOID&&!arm.div
 
@@ -36,17 +48,24 @@ pkg Join.inferred_hint(fc *chk.FnCtx,required bool) uint:
  // During reporting, an error hint suppresses follow-on diagnostics.
  if required&&arm.ty!=T_VOID&&(arm.ty!=T_ERR||(fc.report&&!fc.in_fp)): arm.ty else: NO
 
-pkg tail_hint(sm *Sema,bs,bn,hint uint,infer bool) uint:
- // A nonoptional hint does not type none, but an interface hint would try to box it.
- strip=infer&&hint!=NO&&sm.is_iface(hint)&&_bare_none(sm.ctx,bs,bn)!=NO
- if strip: NO else: hint
+pkg check_arm(fc *chk.FnCtx,bs,bn,hint uint,infer bool) uint uses alloc mem io:
+ sm=fc.sm
+ if hint!=NO:
+  // A fixed payload hint can still feed '?' or an optional fallback.
+  if !infer&&!(hint in T_ERR,T_VOID)&&!sm.is_opt(hint)&&_fixed_none(sm.ctx,bs,bn):
+   ty=chk.check_block(fc,bs,bn,sm.mk_opt(hint))
+   return if safety_util.block_exits(sm,bs,bn): T_VOID else: ty
+  if infer&&sm.is_iface(hint)&&_bare_none(sm.ctx,bs,bn)!=NO: return chk.check_block(fc,bs,bn,NO)
+ chk.check_block(fc,bs,bn,hint)
 
 pkg Join.check_block(fc *chk.FnCtx,bs,bn,hint uint) uint uses alloc mem io:
- chk.check_block(fc,bs,bn,tail_hint(fc.sm,bs,bn,hint,mode!=DISABLED))
+ check_arm(fc,bs,bn,hint,mode!=DISABLED)
 
-pkg is_optional_peer(fc *chk.FnCtx,id,ty,hint uint) bool:
- if (fc.tail_mode&cexpr.MODE_PEER)==0||!(fc.sm.ctx.exprs[id].kind in EK_IF,EK_MATCH): return false
- fc.sm.is_opt(ty)&&fc.sm.can_widen(hint,ty)
+pkg is_optional_peer(fc *chk.FnCtx,id,ty,hint uint) bool uses alloc:
+ sm=fc.sm
+ if !sm.is_opt(ty)||!sm.can_widen(hint,ty): return false
+ if (fc.tail_mode&cexpr.MODE_PEER)!=0&&sm.ctx.exprs[id].kind in EK_IF,EK_MATCH: return true
+ sm.unwrap_opt(ty)==hint&&_none_expr(sm,id)!=NO
 
 _compatible(sm *Sema,a,b uint) bool: sm.can_widen(a,b)||sm.can_widen(b,a)
 
@@ -125,3 +144,48 @@ pkg finish_match(sm *Sema,j Join,a_s,a_n uint) uint uses alloc:
   arm=sm.ctx.arms[a_s+i]
   _retag(sm,arm.b_s,arm.b_n,ty)
  ty
+
+_none_tail(sm *Sema,bs,bn uint,arm bool=false) uint uses alloc:
+ if bn==0||!_live_tail(sm,bs,bn): return NO
+ st=sm.ctx.stmts[sm.ctx.ids[bs+bn-1]]
+ if st.kind==SK_EXPR:
+  return _none_expr(sm,st.a,arm)
+ if st.kind==SK_IF: return _none_if(sm,st.a)
+ if st.kind==SK_MATCH: return _none_match(sm,st.b,st.c)
+ if st.kind==SK_TRUST: return _none_tail(sm,st.a,st.b,arm)
+ NO
+
+_none_expr(sm *Sema,id uint,arm bool=false) uint uses alloc:
+ ex=sm.ctx.exprs[id]
+ if arm&&ex.kind==EK_NONE: return id
+ if ex.kind==EK_IF: return _none_if(sm,ex.a)
+ if ex.kind==EK_MATCH: return _none_match(sm,ex.b,ex.c)
+ if ex.kind==EK_TRUST: return _none_tail(sm,ex.a,ex.b,arm)
+ NO
+
+_none_if(sm *Sema,id uint) uint uses alloc:
+ d=sm.ctx.ifs[id]
+ found=_none_tail(sm,d.th_s,d.th_n,true)
+ if found!=NO: return found
+ for i..d.el_n:
+  el=sm.ctx.elifs[d.el_s+i]
+  found=_none_tail(sm,el.b_s,el.b_n,true)
+  if found!=NO: return found
+ _none_tail(sm,d.eb_s,d.eb_n,true)
+
+_none_match(sm *Sema,start,count uint) uint uses alloc:
+ for i..count:
+  arm=sm.ctx.arms[start+i]
+  found=_none_tail(sm,arm.b_s,arm.b_n,true)
+  if found!=NO: return found
+ NO
+
+// Only a conversion to a required value rules out a bare none.
+pkg report_none_arm(sm *Sema,fr,to uint,id uint=NO,bs uint=0,bn uint=0) bool uses alloc mem io:
+ if fr==NO||!sm.is_opt(fr)||sm.unwrap_opt(fr)!=to||sm.is_opt(to): return false
+ found=if id!=NO: _none_expr(sm,id) else: _none_tail(sm,bs,bn)
+ if found==NO: return false
+ ex=sm.ctx.exprs[found]
+ msg=f"type mismatch: expected '{owned.diagnostic_type(sm,to)}', got 'none'"
+ diag_buffer.emit(sm.ctx,"E116",ex.file,ex.line,ex.col,&msg)
+ true

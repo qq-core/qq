@@ -126,6 +126,7 @@ impl Checker<'_> {
             return;
         }
         if self.types.can_widen(from, to) || self.fits_result(arena, eid, from, to_in) || self.is_owner_view(from, to) { return; }
+        if self.report_none_arm(arena, &[], Some(eid), from, to) { return; }
         if let Ty::Iface(iid) = *self.types.get(to_in) {
             if let Ty::Ptr { is_const, inner } = *self.types.get(from) && let Ty::Struct(sid) = *self.types.get(inner) {
                 if is_const {

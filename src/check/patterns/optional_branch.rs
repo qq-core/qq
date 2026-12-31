@@ -24,23 +24,57 @@ fn bare_none(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
     matches!(arena.get_expr(*id).0, Expr::None).then_some(*id)
 }
 
-pub(super) fn can_infer(ctx: &FnCtx, exp: Option<TyId>) -> bool {
-    exp.is_none() || ctx.tail_mode & super::super::expr::MODE_PEER != 0
+// A trust block passes its result hint to the last statement.
+fn fixed_none(arena: &Arena, body: &[StmtId]) -> bool {
+    let Some(&last) = body.last() else { return false };
+    match arena.get_stmt(last).0 {
+        Stmt::Trust { body, .. } => fixed_none(arena, body),
+        Stmt::Expr(id) => match arena.get_expr(*id).0 {
+            Expr::None => true,
+            Expr::Trust { body, .. } => fixed_none(arena, body),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
-pub(super) fn tail_hint(
-    check: &Checker<'_>, arena: &Arena, body: &[StmtId], hint: Option<TyId>, infer: bool,
-) -> Option<TyId> {
-    // A nonoptional hint does not type none, but an interface hint would try to box it.
-    hint.filter(|&ty| !infer || !check.types.is_iface(ty) || bare_none(arena, body).is_none())
+pub(super) fn can_infer(ctx: &FnCtx, exp: Option<TyId>, required: bool) -> bool {
+    // A discarded expression still joins its nested arm values.
+    let peer = ctx.tail_mode & super::super::expr::MODE_PEER != 0;
+    required && (exp.is_none() || peer) || ctx.discard_tail && peer
+}
+
+pub(super) fn check_arm(
+    check: &mut Checker<'_>, arena: &Arena, ctx: &mut FnCtx, body: &[StmtId], hint: Option<TyId>, infer: bool,
+) -> TyId {
+    if let Some(ty) = hint {
+        // A fixed payload hint can still feed '?' or an optional fallback.
+        if !infer && ![check.types.void, check.types.error].contains(&ty) && !check.types.is_opt(ty)
+            && fixed_none(arena, body)
+        {
+            let opt = check.types.opt(ty);
+            let result = check.check_block(arena, ctx, body, Some(opt));
+            return if check.stmts_diverge(arena, body) { check.types.void } else { result };
+        }
+        if infer && check.types.is_iface(ty) && bare_none(arena, body).is_some() {
+            return check.check_block(arena, ctx, body, None);
+        }
+    }
+    check.check_block(arena, ctx, body, hint)
 }
 
 impl Checker<'_> {
     pub(in crate::check) fn inferred_optional_tail(
         &self, arena: &Arena, id: ExprId, mode: u8, hint: TyId, ty: TyId,
     ) -> bool {
-        mode & super::super::expr::MODE_PEER != 0 && self.types.is_opt(ty) && self.types.can_widen(hint, ty)
+        if !self.types.is_opt(ty) || !self.types.can_widen(hint, ty) { return false; }
+        if mode & super::super::expr::MODE_PEER != 0
             && matches!(arena.get_expr(id).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. })
+        {
+            return true;
+        }
+        // Let the outer branch join before trying to box the interface payload.
+        self.types.unwrap_opt(ty) == Some(hint) && self.none_expr(arena, id, false).is_some()
     }
 }
 
@@ -59,8 +93,10 @@ impl Join {
         if self.none == NoneArms::Lift { Some(self.ty) } else { seed }
     }
 
-    pub(super) fn hint(&self, check: &Checker<'_>, arena: &Arena, body: &[StmtId], hint: Option<TyId>) -> Option<TyId> {
-        tail_hint(check, arena, body, hint, self.none != NoneArms::Disabled)
+    pub(super) fn check_block(
+        &self, check: &mut Checker<'_>, arena: &Arena, ctx: &mut FnCtx, body: &[StmtId], hint: Option<TyId>,
+    ) -> TyId {
+        check_arm(check, arena, ctx, body, hint, self.none != NoneArms::Disabled)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -140,5 +176,49 @@ fn compatible(check: &Checker<'_>, a: TyId, b: TyId) -> bool {
 }
 
 fn live_tail(check: &Checker<'_>, arena: &Arena, body: &[StmtId]) -> bool {
-    body.len() <= 1 || !check.stmts_diverge(arena, body)
+    body.len() <= 1 || !check.stmts_diverge(arena, &body[..body.len() - 1])
+}
+
+impl Checker<'_> {
+    // Only a conversion to a required value rules out a bare none.
+    pub(in crate::check) fn report_none_arm(
+        &mut self, arena: &Arena, body: &[StmtId], expr: Option<ExprId>, from: TyId, to: TyId,
+    ) -> bool {
+        if self.types.unwrap_opt(from) != Some(to) || self.types.is_opt(to) { return false; }
+        let found = match expr {
+            Some(id) => self.none_expr(arena, id, false),
+            None => self.none_tail(arena, body, false),
+        };
+        let Some(id) = found else { return false };
+        let want = self.diagnostic_type(to);
+        self.diags.error("E116", arena.get_expr(id).1, format!("type mismatch: expected '{want}', got 'none'"));
+        true
+    }
+
+    fn none_tail(&self, arena: &Arena, body: &[StmtId], arm: bool) -> Option<ExprId> {
+        if !live_tail(self, arena, body) { return None; }
+        match arena.get_stmt(*body.last()?).0 {
+            Stmt::Expr(id) => self.none_expr(arena, *id, arm),
+            Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
+                let parts = super::IfParts { cond_bind, cond: *cond, then_body, elifs, else_body };
+                super::if_bodies(&parts).find_map(|arm| self.none_tail(arena, arm, true))
+            }
+            Stmt::Match { arms, .. } => arms.iter().find_map(|arm| self.none_tail(arena, &arm.body, true)),
+            Stmt::Trust { body, .. } => self.none_tail(arena, body, arm),
+            _ => None,
+        }
+    }
+
+    fn none_expr(&self, arena: &Arena, id: ExprId, arm: bool) -> Option<ExprId> {
+        match &arena.exprs.get(id.0 as usize)?.0 {
+            Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {
+                let parts = super::IfParts { cond_bind, cond: *cond, then_body, elifs, else_body };
+                super::if_bodies(&parts).find_map(|arm| self.none_tail(arena, arm, true))
+            }
+            Expr::MatchExpr { arms, .. } => arms.iter().find_map(|arm| self.none_tail(arena, &arm.body, true)),
+            Expr::Trust { body, .. } => self.none_tail(arena, body, arm),
+            Expr::None if arm => Some(id),
+            _ => None,
+        }
+    }
 }

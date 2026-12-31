@@ -306,6 +306,7 @@ impl Checker<'_> {
     pub(super) fn check_tail_compat_at(&mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId],
         (from, to): (TyId, TyId), span: Span, site: CompatSite<'_>) {
         if !ctx.report || from == self.types.error || to == self.types.error { return; }
+        if from != to && self.report_none_arm(arena, body, None, from, to) { return; }
         let (to_in, fl) = (self.types.unwrap_opts(to), self.block_arr_flags(arena, body));
         if self.types.is_slice_like(to_in) && fl & 2 != 0 {
             self.diags.error("E116", span, "cannot slice unaligned packed struct field");

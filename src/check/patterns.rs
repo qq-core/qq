@@ -134,7 +134,7 @@ impl Checker<'_> {
                 if ctx.report && let Some(sid) = stmt_id { self.stmt_var_ty.insert(sid, bt); }
             }
             let texp = seed.and_then(|s| self.arm_exp_block(arena, ctx, p.then_body, p.cond_bind.is_some(), s, true));
-            let th = self.check_block(arena, ctx, p.then_body, res.hint(self, arena, p.then_body, texp));
+            let th = res.check_block(self, arena, ctx, p.then_body, texp);
             ctx.pop_scope();
             res = res.include(self, arena, ctx, th, p.then_body, (req_c, strict_void), bspan);
             for (i, ((eb, ec, ebody), ect)) in p.elifs.iter().zip(ects).enumerate() {
@@ -142,14 +142,14 @@ impl Checker<'_> {
                 ctx.push_scope();
                 if let Some(bn) = eb { ctx.define(bn, self.types.unwrap_opt(ect).unwrap_or(ect)); }
                 let exp = res.seed(seed).and_then(|s| self.arm_exp_block(arena, ctx, ebody, eb.is_some(), s, true));
-                let et = self.check_block(arena, ctx, ebody, res.hint(self, arena, ebody, exp));
+                let et = res.check_block(self, arena, ctx, ebody, exp);
                 ctx.pop_scope();
                 res = res.include(self, arena, ctx, et, ebody, (req_c, strict_void), arena.get_expr(*ec).1);
             }
             if best <= p.elifs.len() {
                 ctx.push_scope();
                 let exp = res.seed(seed).and_then(|s| self.arm_exp_block(arena, ctx, p.else_body, false, s, true));
-                let et = self.check_block(arena, ctx, p.else_body, res.hint(self, arena, p.else_body, exp));
+                let et = res.check_block(self, arena, ctx, p.else_body, exp);
                 ctx.pop_scope();
                 res = res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1);
             }
@@ -161,9 +161,8 @@ impl Checker<'_> {
             ctx.define(bn, bt);
             if ctx.report && let Some(sid) = stmt_id { self.stmt_var_ty.insert(sid, bt); }
         }
-        let infer = req_c && !p.else_body.is_empty() && optional_branch::can_infer(ctx, tail_exp);
-        let hint = optional_branch::tail_hint(self, arena, p.then_body, tail_exp, infer);
-        let th = self.check_block(arena, ctx, p.then_body, hint);
+        let infer = !p.else_body.is_empty() && optional_branch::can_infer(ctx, tail_exp, req_c);
+        let th = optional_branch::check_arm(self, arena, ctx, p.then_body, tail_exp, infer);
         let mut res = optional_branch::Join::new(self, arena, th, p.then_body, infer);
         ctx.pop_scope();
         let mut leading_exits = res.div;
@@ -180,7 +179,7 @@ impl Checker<'_> {
             let exp = if tail_exp.is_none() && !p.else_body.is_empty() {
                 exp.and_then(|s| self.arm_exp_block(arena, ctx, ebody, eb.is_some(), s, false))
             } else { exp };
-            let et = self.check_block(arena, ctx, ebody, res.hint(self, arena, ebody, exp));
+            let et = res.check_block(self, arena, ctx, ebody, exp);
             ctx.pop_scope();
             res = res.include(self, arena, ctx, et, ebody, (req_c, strict_void), arena.get_expr(*ec).1);
             leading_exits &= res.div;
@@ -199,7 +198,7 @@ impl Checker<'_> {
             let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res.ty).and_then(
                 |s| self.arm_exp_block(arena, ctx, p.else_body, false, s, false),
             ));
-            let et = self.check_block(arena, ctx, p.else_body, res.hint(self, arena, p.else_body, exp));
+            let et = res.check_block(self, arena, ctx, p.else_body, exp);
             ctx.pop_scope();
             res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1)
                 .finish(self, arena, if_bodies(p))
@@ -235,7 +234,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let infer = req_c && optional_branch::can_infer(ctx, tail_exp);
+        let infer = optional_branch::can_infer(ctx, tail_exp, req_c);
         let mut res = optional_branch::Join::new(self, arena, self.types.void, &[], infer);
         res.div = true;
         if best > 0 {
@@ -262,7 +261,7 @@ impl Checker<'_> {
                 |s| if self.types.is_int(s) { self.arm_exp_block(arena, ctx, &arm.body, pat_binds(&arm.pat), s, false) }
                     else { Some(s) },
             )).or(hint) };
-            let at = self.check_block(arena, ctx, &arm.body, res.hint(self, arena, &arm.body, exp));
+            let at = res.check_block(self, arena, ctx, &arm.body, exp);
             ctx.pop_scope();
             res = res.include(self, arena, ctx, at, &arm.body, (req_c, strict_void), arm.span);
             leading_exits &= res.div;

@@ -95,9 +95,9 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
  // Terminal output waits for match arm hints that need the checked types.
  buffer=fc.report&&!ctx.quiet&&(!sv||match_body_diag.has_candidate(ctx,a_s,a_n))
  if buffer: ctx.quiet=true
- infer=rc&&optional_branch.can_infer(fc,tail_exp)
+ infer=optional_branch.can_infer(fc,tail_exp,rc)
  res=optional_branch.start(fc.sm,T_VOID,0,0,infer)
- best=if tail_exp==NO&&infer&&a_n > 1: numeric.best_match_arm(fc,a_s,a_n) else: 0
+ best=if tail_exp==NO&&rc&&infer&&a_n > 1: numeric.best_match_arm(fc,a_s,a_n) else: 0
  if best > 0:
   ba = fc.sm.ctx.arms[a_s + best]; fc.push_scope()
   check_arm(fc, st, ba, fc.sm.ctx.exprs[scrut].file)

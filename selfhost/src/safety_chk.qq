@@ -60,6 +60,7 @@ check_tail_compat(fc *chk.FnCtx,bs,bn,fr,to,fi,ln,col uint,fn_result bool=false)
    _=ccall.check_resolved_expr(fc,ls.a,fr,to,ls.file,ls.line,ls.col,fn_result=fn_result)
    return
  if !sm.can_widen(fr, to) && !view_coerce.is_owner_view(sm, fr, to):
+  if optional_branch.report_none_arm(sm,fr,to,bs=bs,bn=bn): return
   msg=suggest.type_mismatch(sm,NO,fr,to)
   result_diag.compat_mismatch(sm,fc.fn_id,NO,SourceLoc{fi ln col},&msg,fn_result)
 

@@ -313,6 +313,7 @@ check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uin
   return to
  if fr == to || fr == tin || sm.can_widen(fr, to) || view_coerce.is_owner_view(sm, fr, to): return fr
  if eid != NO && numeric.fits_result(sm, eid, fr, tin): return tin
+ if fc.report&&eid!=NO&&optional_branch.report_none_arm(sm,fr,to,eid): return fr
  if !sm.is_iface(tin):
   if fc.report:
    if owned.is_closure(sm,to) && owned.is_closure(sm,fr) && erased.signature(sm,to)==NO && erased.signature(sm,fr)==NO:
