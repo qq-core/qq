@@ -251,7 +251,7 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  if callback==0: arg=0
  slots=slot_iter(source.b,source.a,source.high)
  while src=slots.next(&w.origins):
-  slot=src.slot;f=&sm.fns[w.fid]
+  sm=w.sm;slot=src.slot;f=&sm.fns[w.fid]
   if slot>f.par_n||(src.flags & SLOT_ARENA)!=0: continue
   // Only a pointer anchored to the receiver itself can alias its whole storage.
   if slot==0&&!is_receiver_ident(w,eid):
