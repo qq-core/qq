@@ -224,7 +224,7 @@ emit_stmt(g *XGen,sid uint) uses alloc mem:
  elif k==SK_CONT {lc=g.loops[g.loops.len - 1];emit_cleanups(g,lc.cont_base);g.cnts.push(g.a.jmp_rel32())}
  elif k==SK_IF: emit_if_val(g,st.a,0,tys.T_VOID)
  elif k==SK_WHILE: _emit_while(g,sid,st,si)
- elif k==SK_FOR_RANGE: _emit_for_range(g,sid,st,si)
+ elif k==SK_FOR_RANGE: _emit_for_range(g,sid,si)
  elif k==SK_FOR_ITER: _emit_for_iter(g,st,si)
  elif k==SK_TRUST: emit_block(g,st.a,st.b)
  elif k==SK_MATCH: x64_ctrl.emit_match_val(g,st.a,st.b,st.c,0,tys.T_VOID)
@@ -320,7 +320,11 @@ _emit_for_body(g *XGen,st Stmt,filter uint):
  patch_cont(g);_emit_invs(g,st,true)
  if filter!=NO: x64_opt.patch_brs(g,skip)
 
-_emit_for_range(g *XGen,sid uint,st Stmt,si tys.StmtInfo):
+_emit_for_range(g *XGen,sid uint,si tys.StmtInfo):
+ // The loop index is resolved. Its source name need not borrow the syntax tree during emission.
+ src=g.sm.ctx.stmts[sid]
+ st=Stmt{kind=src.kind flag=src.flag implicit=src.implicit filter=src.filter
+  a=src.a b=src.b c=src.c d=src.d e=src.e f=src.f file=src.file line=src.line col=src.col}
  lid=si.var_id;ir=if lid < g.loc_reg.len: g.loc_reg[lid] else: 0
  sc=x64_opt.const_u64(g.sm,st.a)
  if ir!=0&&sc.ok: g.a.mov_ri64(ir,sc.v) else {x64_expr.emit_coerce(g,st.a,tys.T_U64,0);st_loc(g,RAX,lid,tys.T_U64)}
