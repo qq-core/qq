@@ -203,10 +203,10 @@ _byte_operand(sm *Sema,e Expr) bool:
   id=sm.ctx.cargs[e.d+i].val
   if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: continue
   ty=sm.einfo[id].ty
-  if sm.tys[ty].kind==K_PTR {ty=sm.tys[ty].a;if ty==T_U8: return true}
+  if sm.tys[ty].kind==K_PTR {ty=sm.tys[ty].a;if scfg_table.byte_backing(ty): return true}
   t=sm.tys[ty]
-  if t.kind==K_BYTES||(t.kind in K_SLICE,K_ARRAY)&&t.a==T_U8: return true
-  if t.kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_U8: return true
+  if t.kind==K_BYTES||(t.kind in K_SLICE,K_ARRAY)&&scfg_table.byte_backing(t.a): return true
+  if t.kind==K_STRUCT&&scfg_table.byte_backing(sm.vec_buf_elem(ty)): return true
  false
 
 // A scalar view cannot supply a whole writable record.

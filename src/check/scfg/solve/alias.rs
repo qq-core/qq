@@ -74,14 +74,14 @@ fn implicit_receiver(c: &Checked, callee: ExprId) -> bool {
 // A retained string can alias an operand that exposes its bytes.
 fn byte_operand(c: &Checked, ty: crate::types::TyId) -> bool {
     let ty = match *c.types.get(ty) {
-        Ty::Ptr { inner, .. } if inner == c.types.u8_ => return true,
+        Ty::Ptr { inner, .. } if write::byte_backing(c, inner) => return true,
         Ty::Ptr { inner, .. } => inner,
         _ => ty,
     };
     match *c.types.get(ty) {
         Ty::Bytes => true,
-        Ty::Slice { inner, .. } | Ty::Array { inner, .. } => inner == c.types.u8_,
-        Ty::Struct(_) => c.vec_buf_elem(ty).is_some_and(|(_, _, t)| t == c.types.u8_),
+        Ty::Slice { inner, .. } | Ty::Array { inner, .. } => write::byte_backing(c, inner),
+        Ty::Struct(_) => c.vec_buf_elem(ty).is_some_and(|(_, _, t)| write::byte_backing(c, t)),
         _ => false,
     }
 }

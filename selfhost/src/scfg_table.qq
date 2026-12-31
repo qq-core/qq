@@ -37,6 +37,9 @@ pkg reads(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,keys *Vec<uint>)
 
 STRINGS=1;BYTE_DATA=2;EXTERNAL=4;OWNED=8
 
+// bytes.u32_le_view borrows word storage without copying.
+pkg byte_backing(ty uint) bool: ty in T_U8,T_U32
+
 // A string may borrow another field's byte storage. Other descriptors
 // may refer to arbitrary storage, including a sibling field.
 struct StorageScan:
@@ -49,14 +52,14 @@ _storage_type(sm *Sema,ty uint) uint:
 
 // Within one query, each reachable type contributes its storage flags once.
 _storage(sm *Sema,ty uint,scan *StorageScan) uint:
- if ty==T_U8: return BYTE_DATA
+ if byte_backing(ty): return BYTE_DATA
  if is_scalar_ty(sm,ty): return 0
  if ty>=sm.tys.len: return EXTERNAL
  t=sm.tys[ty]
  // A thin function pointer carries code without captured data.
  if t.kind==K_FNPTR: return 0
  elem=if t.kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
- if elem!=NO&&is_scalar_ty(sm,elem): return if elem==T_U8: OWNED|BYTE_DATA else: OWNED
+ if elem!=NO&&is_scalar_ty(sm,elem): return if byte_backing(elem): OWNED|BYTE_DATA else: OWNED
  for i..scan.len:
   if scan.types[i]==ty: return 0
  if scan.len==scan.types.len: return EXTERNAL
@@ -74,7 +77,8 @@ _storage(sm *Sema,ty uint,scan *StorageScan) uint:
    if si.name=="U64Map": return OWNED
    if si.is_mono&&si.orig_name=="Map"&&si.orig_n==2:
     k=sm.tids[si.orig_s];v=sm.tids[si.orig_s+1]
-    if is_scalar_ty(sm,k)&&is_scalar_ty(sm,v): return OWNED|(if k==T_U8||v==T_U8: BYTE_DATA else: 0)
+    if is_scalar_ty(sm,k)&&is_scalar_ty(sm,v):
+     return if byte_backing(k)||byte_backing(v): OWNED|BYTE_DATA else: OWNED
   for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,scan)
   return bits
  if t.kind==K_ENUM&&t.a<sm.enums.len:

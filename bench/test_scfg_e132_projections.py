@@ -229,6 +229,11 @@ f(dst bytes) byte:
  stamp(dst,r)
 """, True
 
+    if __package__:
+        from .test_scfg_e132_words import word_siblings
+    else:
+        from test_scfg_e132_words import word_siblings
+    yield from word_siblings()
     receiver = prelude + """struct Host: id uint
 stamp(dst bytes,v View,h *Host) uint:
  dst[0]=65

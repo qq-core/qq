@@ -9,6 +9,10 @@ pub(super) const BYTE: u8 = 2;
 pub(super) const EXTERNAL: u8 = 4;
 const OWNED: u8 = 8;
 
+pub(super) fn byte_backing(c: &Checked, ty: crate::types::TyId) -> bool {
+    ty == c.types.u8_ || ty == c.types.u32_
+}
+
 // Disjoint owners can share immutable string bytes. A write to an actual
 // byte buffer can still invalidate one of those strings. Other descriptors
 // may refer to arbitrary storage, including a sibling field.
@@ -28,11 +32,11 @@ impl StorageScan {
 
     // Within one query, each reachable type contributes its storage flags once.
     pub(super) fn bits(&mut self, c: &Checked, ty: crate::types::TyId) -> u8 {
-        if ty == c.types.u8_ { return BYTE; }
+        if byte_backing(c, ty) { return BYTE; }
         if is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::FnPtr { .. }) { return 0; }
         let vector = c.vec_buf_elem(ty).filter(|v| !v.1);
         if let Some((_, _, elem)) = vector && is_scalar_ty(c, elem) {
-            return OWNED | if elem == c.types.u8_ { BYTE } else { 0 };
+            return OWNED | if byte_backing(c, elem) { BYTE } else { 0 };
         }
         // Check membership before the limit so a duplicate at capacity adds no work.
         if self.types[..self.len].contains(&ty) { return 0; }
@@ -57,7 +61,7 @@ impl StorageScan {
                     if let Some((_, name, args)) = &info.generic_origin && name == "Map"
                         && let [k, v] = args.as_slice() && is_scalar_ty(c, *k) && is_scalar_ty(c, *v)
                     {
-                        return OWNED | if *k == c.types.u8_ || *v == c.types.u8_ { BYTE } else { 0 };
+                        return OWNED | if byte_backing(c, *k) || byte_backing(c, *v) { BYTE } else { 0 };
                     }
                 }
                 info.fields.iter().fold(0, |bits, f| bits | self.bits(c, f.ty))
