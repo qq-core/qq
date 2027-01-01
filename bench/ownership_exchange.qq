@@ -46,7 +46,22 @@ _discard() uses alloc state panic:
  v.close()
  assert(_trace==13564)
 
+struct _Row: name str,text str.Buf,mark _Item
+
+// Each name borrows separate storage. Only the displaced row closes during set.
+_set_view() uses alloc state panic:
+ first=str.buf_from("old")
+ next=str.buf_from("new")
+ v=vec.with_cap<_Row>(1)
+ v.push(_Row{first.as_str(),str.buf_from("one"),_Item{1}})
+ v.set(0,_Row{next.as_str(),str.buf_from("two"),_Item{2}})
+ assert(_trace==1&&v.len==1&&v[0].name=="new"&&v[0].text.as_str()=="two")
+ v.close()
+ assert(_trace==12)
+ _trace=0
+
 _owners() uses alloc state panic:
+ _set_view()
  _discard()
  assert(_trace==135642)
  a=_owner(0,"zero")
@@ -315,11 +330,53 @@ _wrapped() uses alloc state panic:
  old.close()
  for i..7: assert(_closed[i]==(if i==0||i==6: 0 else: 1))
 
+// A second call sees the replacement left in the capture by the first call.
+_captured() uses alloc state panic:
+ current=_owner(0,"first")
+ exchange=move|i byte| {mem.replace(&current,_owner(i,"next"))}
+ first=exchange(1)
+ _check(&first,0,"first")
+ pending ?_Owner=exchange(2)
+ take=move|| {opt.take(&pending)}
+ second=take() else trap()
+ _check(&second,1,"next")
+ assert(take()==none)
+ for n in _closed: assert(n==0)
+
+// An empty element is distinct from exhaustion. Unread owners after a second gap still close.
+_drain_optional() uses alloc state panic:
+ v=vec.with_cap<?_Owner>(7)
+ v.push(_owner(0,"held"))
+ v.push(_owner(1,"next"))
+ v.push(none)
+ for i in 3..7: v.push(_owner(i as byte,"tail"))
+ held=v.replace(0,none) else trap()
+ it=v.into_iter()
+ gap=it.next() else trap()
+ assert(gap==none)
+ row=it.next() else trap()
+ prior=opt.replace(&row,_owner(2,"new")) else trap()
+ last=opt.take(&row) else trap()
+ assert(row==none)
+ for n in _closed: assert(n==0)
+ it.close()
+ for i..7: assert(_closed[i]==(if i<3: 0 else: 1))
+ _check(&held,0,"held")
+ _check(&prior,1,"next")
+ _check(&last,2,"new")
+
+_closed_once(n uint) uses state:
+ for i..n {assert(_closed[i]==1);_closed[i]=0}
+
 check() uses alloc state panic sync:
+ _captured()
+ _closed_once(3)
+ _drain_optional()
+ _closed_once(7)
  _permuted()
- for i..7 {assert(_closed[i]==1);_closed[i]=0}
+ _closed_once(7)
  _wrapped()
- for i..7 {assert(_closed[i]==1);_closed[i]=0}
+ _closed_once(7)
  assert(_ProtectedZero.size==0&&_ProtectedZero.align==uint.align)
  _zero_deque()
  _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
