@@ -77,7 +77,7 @@ struct LinesIter: _l const *Lines, _i uint
 /// Returns the number of lines.
 Lines.len() uint: _spans.len
 /// Borrows line `i` (`0 <= i < len()`).
-Lines.get(i uint) str { sp=_spans.get(i); if sp.len==0: "" else: _raw.as_str()[sp.off..sp.off+sp.len] }
+Lines.get(i uint) str {assert(i<_spans.len);sp=&_spans[i];if sp.len==0: "" else: _raw.as_str()[sp.off..sp.off+sp.len]}
 /// Returns a zero-alloc borrowing iterator over lines.
 Lines.iter() LinesIter: LinesIter{_l=self _i=0}
 /// Advances to the next line, or returns `none`.
