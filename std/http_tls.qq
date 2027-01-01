@@ -58,7 +58,7 @@ Client._connect(host,connect_ip str,port,deadline uint) uint!TlsDialErr uses io 
  while i<_pool.len:
   if now-_pool[i].used>=_IDLE_NS { _remove(i); continue }
   if _pool[i].port==port&&_pool[i].ip.as_str()==connect_ip&&str.eq_ignore_ascii(_pool[i].host.as_str(),host):
-   if _pool[i].stream.idle(): return i
+   if _pool[i].stream.idle(deadline): return i
    _remove(i); continue
   if _pool[i].used<_pool[oldest].used: oldest=i
   i++

@@ -239,6 +239,33 @@ RecordInput._decode(rx *tls13.TrafficState,wire str,peer_eof *bool,
   return (0,request==1)
  (0,false)
 
+// The HTTPS pool discards the connection on any short read or write.
+// Consume only complete records already available. accept keeps the normal skip limit.
+pkg RecordInput.drain_idle(conn *net.TcpStream,rx,tx *tls13.TrafficState,
+ out *str.Buf,dl uint) bool uses io net alloc:
+ blocking=!conn.nonblock
+ if blocking: conn.set_nonblock(true) !net: return false
+ rec byte[WIRE_CAP]
+ ended=false
+ while clock_ns()<dl:
+  got=conn.try_read_into(rec[..5]) !_ {return false}
+  if got!=5: return false
+  n=wire_size(rec[..5] as str) !badrec: return false
+  got=conn.try_read_into(rec[5..n]) !_ {return false}
+  if got!=n-5: return false
+  reply=accept(rx,rec[..n] as str,&ended,out) !_ {return false}
+  if ended||out.len!=0: return false
+  if reply:
+   wn=seal_update(tx,rec[..]) !_ {return false}
+   sent=conn.try_write_some(rec[..wn] as str) !_ {return false}
+   if sent!=wn: return false
+  events=conn.poll_events(net.POLL_IN,0) !net: return false
+  if events==0:
+   if blocking: conn.set_nonblock(false) !net: return false
+   return _post.used==0
+  if events!=net.POLL_IN: return false
+ false
+
 // One absolute deadline covers header, body, skipped records and any control reply.
 pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof *bool,out *str.Buf,
  dl uint,keep_idle bool) uint!net|timeout|eof|badrec|badtag|badlen|seqovf|badtls uses io alloc net:

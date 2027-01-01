@@ -59,8 +59,14 @@ TlsStream.fd() int: if closed||!conn.open: -1 else: conn.fd
 TlsStream.read_ready(timeout_ms int=0) bool!net uses net:
  !closed else net
  peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,timeout_ms)?!=0
-// Pending bytes, hangups and poll failures retire an idle HTTP connection.
-pkg TlsStream.idle() bool uses net: !(read_ready() !net: return false)
+// Only complete TLS control records may precede another request.
+pkg TlsStream.idle(dl uint) bool uses io net alloc:
+ if closed||peer_eof||roff<rbuf.len: return false
+ events=conn.poll_events(net.POLL_IN,0) !net: return false
+ if events==0: return true
+ if events!=net.POLL_IN: return false
+ _tls_stream.clear_plaintext(&rbuf,&roff)
+ _reader.drain_idle(&conn,&rx,&tx,&rbuf,dl)
 /// Encrypts `data` into `<= 16384`-byte `TLSCiphertext` records and writes all before `deadline_ns`.
 TlsStream.write_all_deadline(data str,deadline_ns uint)!net|badlen|seqovf|closed uses io alloc net:
  if closed: fail closed
@@ -344,6 +350,7 @@ _dial_group_deadline(host str,port uint,server_pk,sni str,group half,
 _webpki_bundle(bundle_path str) (str.Buf,bool)!badcert uses io alloc:
  if bundle_path.len>0:
   bundle=_tls_trust.read_bundle(bundle_path) !open {fail badcert} !read {fail badcert} !limit {fail badcert}
+  if bundle.len==0: fail badcert
   return (bundle,false)
  if _tls_trust.macos_keychain_available(): return (str.buf_new(),true)
  bundle=_tls_trust.system_bundle() else fail badcert
@@ -469,6 +476,12 @@ test "tls_net loopback TCP PQ X25519MLKEM768 >20KiB chunks, NST skip, and close_
  got=str.buf_with_cap(24576)
  n1=srv.read_record(&got)?;n2=srv.read_record(&got)?
  assert(n1==16384&&n2==8192&&got.as_str()==big.as_str())
+ // A ready KeyUpdate must leave an idle connection usable under the new keys.
+ update byte[64]
+ size=srv.seal_update(update[..])?
+ _=srv.conn.write_str(update[..size] as str)?
+ assert(cli.read_ready(2000)?&&cli.idle(net.deadline_after(2000)?))
+ assert(!cli.read_ready()?&&!cli.conn.nonblock)
  // Post-handshake NewSessionTicket skipped transparently + buffered partial `read()` + `read_record()`.
  nst byte[12]=[HS_NEW_SESSION_TICKET,0,0,8,0,0,0,1,0,0,0,2];nwire byte[64]
  nwn=tls13.encrypt_record(&srv.tx,tls13.CT_HANDSHAKE,nst[..],nwire[..])?

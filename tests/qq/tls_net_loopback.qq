@@ -1,9 +1,10 @@
 import std/ed25519
+import std/fs
 import std/net
 import std/str
 import std/tls13
 import std/tls_net: ClientHandshake,TlsStream,accept_timeout,client_start,client_start_timeout,server_start,server_start_timeout
-import std/tls_net: dial_group_timeout,dial_pq_timeout,dial_x25519_timeout
+import std/tls_net: client_webpki,dial_webpki_timeout,dial_group_timeout,dial_pq_timeout,dial_x25519_timeout
 import std/tls_net: client_finish,client_finish_timeout,server_finish,server_finish_timeout,ALERT_CLOSE_NOTIFY
 
 test "tls_net loopback TCP X25519 authentication, badcert rejection, and EOF":
@@ -88,3 +89,19 @@ test "TLS pinned clients reject invalid pin lengths before peer I/O":
   _=dial_pq_timeout("127.0.0.1",port,pk,"localhost",50) !badlen: pq=true
   _=dial_x25519_timeout("127.0.0.1",port,pk,"localhost",50) !badlen: x25519=true
   assert(group&&pq&&x25519&&!ln.poll_read(0))
+
+test "empty trust file stops before TCP dial or TLS write":
+ file,path=fs.temp_file_new("qq_tls_ca_")?
+ file.close();defer _=fs.remove(path)
+ host="127.0.0.1"
+ use ln=net.listen(host,0)?
+ port=ln.port()?
+ rejected=false
+ _=dial_webpki_timeout(host,port,path.as_str(),3000) !badcert: rejected=true
+ assert(rejected&&!ln.poll_read(0))
+ conn=net.connect(host,port)?
+ use peer=ln.accept()?
+ rejected=false
+ _=client_webpki(conn,host,path.as_str(),3000) !badcert: rejected=true
+ first byte[1]
+ assert(rejected&&peer.read_into_deadline(first[..],net.deadline_after(3000)?)?==0)
