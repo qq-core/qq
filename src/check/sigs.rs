@@ -1,4 +1,3 @@
-mod const_value;
 mod field_type;
 mod json;
 mod locations;
@@ -36,7 +35,7 @@ impl Checked {
             }
             for (imp, items) in declared_reexports(m) {
                 out.push_str("pub import ");
-                out.push_str(&super::defaults::fmt_literal(imp.path.as_bytes(), '"'));
+                out.push_str(&super::defaults::fmt_literal(imp.path.as_bytes(), '"', false));
                 out.push_str(": ");
                 for (i, (name, _)) in items.iter().enumerate() {
                     if i != 0 { out.push_str(", "); }
@@ -91,6 +90,16 @@ impl Checked {
 
     fn error_label(&self, set: &ErrSet) -> String {
         error_label(&self.types, set)
+    }
+
+    fn fmt_const_val(&self, ty: TyId, val: u64) -> String {
+        if ty == self.types.str_ {
+            let bytes = self.const_strs.get(val as usize).map_or(&[][..], Vec::as_slice);
+            super::defaults::fmt_literal(bytes, '"', true)
+        } else if self.types.is_float(ty) { f64::from_bits(val).to_string() }
+        else if ty == self.types.bool_ { (val != 0).to_string() }
+        else if self.types.is_signed(ty) { (val as i64).to_string() }
+        else { val.to_string() }
     }
 
     fn fmt_decl_sig(&self, mi: usize, d: &Decl, opts: &SigsOpts, sm: Option<&SourceMap>) -> Option<String> {

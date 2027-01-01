@@ -361,23 +361,35 @@ pub(super) fn fmt_default_expr(arena: &Arena, id: ExprId, sm: Option<&SourceMap>
 }
 
 // Match signature display in qq. Preserve valid UTF-8, escape other bytes individually.
-pub(super) fn fmt_literal(bytes: &[u8], quote: char) -> String {
-    let mut s = String::with_capacity(bytes.len() + 2);
+pub(super) fn fmt_literal(bytes: &[u8], quote: char, short_nul: bool) -> String {
+    const HEX: &[u8] = b"0123456789abcdef";
+    debug_assert!(matches!(quote, '"' | '\''));
+    if bytes.is_empty() { return if quote == '"' { "\"\"" } else { "''" }.into(); }
+    let text = std::str::from_utf8(bytes).ok();
+    if let Some(text) = text && !bytes.iter().any(|&b| b < 32 || b == 127 || b == b'\\' || b == quote as u8) {
+        let mut s = String::with_capacity(bytes.len() + 2);
+        s.push(quote);
+        s.push_str(text);
+        s.push(quote);
+        return s;
+    }
+    let quote = quote as u8;
+    let mut s = Vec::with_capacity(bytes.len() * 2 + 2);
     s.push(quote);
-    let text = std::str::from_utf8(bytes);
-    let emit = |c: char| match c {
-        '\n' => s.push_str("\\n"), '\r' => s.push_str("\\r"), '\t' => s.push_str("\\t"),
-        c if c == quote || c == '\\' => { s.push('\\'); s.push(c); }
-        ' '..='~' => s.push(c),
-        c if !c.is_ascii() && text.is_ok() => s.push(c),
-        _ => s.push_str(&format!("\\x{:02x}", c as u32)),
-    };
-    match text {
-        Ok(v) => v.chars().for_each(emit),
-        Err(_) => bytes.iter().copied().map(char::from).for_each(emit),
+    for &b in bytes {
+        match b {
+            b'\0' if short_nul => s.extend_from_slice(b"\\0"),
+            b'\n' => s.extend_from_slice(b"\\n"),
+            b'\r' => s.extend_from_slice(b"\\r"),
+            b'\t' => s.extend_from_slice(b"\\t"),
+            c if c == quote || c == b'\\' => s.extend_from_slice(&[b'\\', c]),
+            b' '..=b'~' => s.push(b),
+            128.. if text.is_some() => s.push(b),
+            _ => s.extend_from_slice(&[b'\\', b'x', HEX[(b >> 4) as usize], HEX[(b & 15) as usize]]),
+        }
     }
     s.push(quote);
-    s
+    String::from_utf8(s).unwrap()
 }
 
 pub(super) fn fmt_const_expr_ast(arena: &Arena, id: ExprId) -> String {
@@ -389,8 +401,8 @@ pub(super) fn fmt_const_expr_ast(arena: &Arena, id: ExprId) -> String {
         Expr::Int(v) => v.to_string(),
         Expr::Float(f) => format!("{f:?}"),
         Expr::Bool(b) => if *b { "true" } else { "false" }.into(),
-        Expr::Char(c) => fmt_literal(&[*c], '\''),
-        Expr::Str(bs) => fmt_literal(bs, '"'),
+        Expr::Char(c) => fmt_literal(&[*c], '\'', false),
+        Expr::Str(bs) => fmt_literal(bs, '"', false),
         Expr::None => "none".into(),
         Expr::Ident(n) => n.clone(),
         Expr::DotIdent(n) => format!(".{n}"),
