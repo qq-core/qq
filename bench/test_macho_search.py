@@ -182,3 +182,25 @@ def check_search(qq, work, tools, inspect, verify):
     # The first matching architecture must supply a complete, mapped export trie.
     first.write_bytes(first.read_bytes()[:-1])
     build("truncated", options, error="invalid macOS dylib")
+
+    # A terminal can have children. Place its child label across a page,
+    # then introduce a longer sibling that takes precedence at the root.
+    source.write_text("extern book() i32\nextern booklet() i32\nmain() int uses mem: (book()+booklet()) as int\n")
+    slots = {"_book": 2, "_booklet": 2}
+    paths = [SYSTEM, "@executable_path/liborchard.3.dylib"]
+    dylib(first, "book", orchard, split=True)
+    image = bytearray(first.read_bytes())
+    trie = memoryview(image)[0x4000:]
+    code = bytes(trie[-5:-1])
+    trie[32:37] = code + b"\0"
+    # Node at 4090 has an ordinary terminal and one edge back to byte 32.
+    trie[4090:] = code + b"\1let\0\x20"
+    parent = b"_book\0\xfa\x1f"
+    trie[:2 + len(parent)] = b"\0\1" + parent
+    first.write_bytes(image)
+    build("parent-and-child", options[:-3])
+    trie[48:53] = bytes([code[0], 4]) + code[2:] + b"\0"
+    root = b"\0\2_booklet\0\x30" + parent
+    trie[:len(root)] = root
+    first.write_bytes(image)
+    build("earlier-sibling", options[:-3], error="weak definition 'booklet'")

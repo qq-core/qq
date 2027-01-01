@@ -74,7 +74,7 @@ Search._scan(sp *pool.Pool,f const *fs.File,path str,pinned bool,
  images.push(id)
  if reader.reexports: umbrella=true
  for i..names.len:
-  kind=reader.kind(f,names[i])?
+  kind=reader.kind(f,names,i)?
   match kind:
    .missing: {}
    .weak: choices[i].weak=true

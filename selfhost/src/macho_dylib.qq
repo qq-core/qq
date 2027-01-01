@@ -15,6 +15,10 @@ pkg struct Reader:
  required Vec<str>
  code Vec<Span>
  cache Vec<byte>
+ // Consecutive imports often share a branch. Keep a bounded path of
+ // offsets in this trie, independent of the pages currently resident.
+ path Span[8]
+ previous,depth uint
 
 Reader.close() uses alloc {code.close();cache.close();required.close()}
 
@@ -170,9 +174,10 @@ pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib 
  if trie.len!=0: linkedit.contains(trie.off,trie.len) else bad_dylib
  id
 
-struct Cursor: pos,end uint
+// pos and end are trie offsets. stop limits reads to the mapped page.
+struct Cursor: pos,end,stop,slot_off uint
 
-// Every lookup starts at the root. Keep its page and rotate the other
+// Keep the root page resident and rotate the remaining cache
 // slots across the branches shared by consecutive names.
 Reader._page(f const *fs.File,page uint) uint!bad_dylib uses io alloc:
  for i..pages.len:
@@ -188,20 +193,24 @@ Reader._page(f const *fs.File,page uint) uint!bad_dylib uses io alloc:
  pages[i]=page
  i
 
-Reader._byte(f const *fs.File,c *Cursor) byte!bad_dylib uses io alloc:
+// Decode contiguous bytes up to the next page boundary or terminal limit.
+// The current page remains in place until the next seek.
+Reader._seek(f const *fs.File,c *Cursor) !bad_dylib uses io alloc:
  c.pos<c.end else bad_dylib
  page=(c.pos>>12)+1
  if pages[slot]!=page:
   hit=_page(f,page)?
   slot=hit
- b=cache[slot*4096+(c.pos&4095)]
- c.pos++
- b
+ c.slot_off=slot*4096
+ c.stop=page<<12
+ c.stop min=c.end
 
 Reader._uleb(f const *fs.File,c *Cursor) uint!bad_dylib uses io alloc:
  value=0
  for i..10:
-  b=_byte(f,c)? as uint
+  if c.pos==c.stop: _seek(f,c)?
+  b=cache[c.slot_off+(c.pos&4095)] as uint
+  c.pos++
   if i==9: b<=1 else bad_dylib
   value|=(b&127)<<(7*i)
   if b<128: return value
@@ -220,32 +229,62 @@ Reader._terminal(f const *fs.File,c *Cursor) Kind!bad_dylib uses io alloc:
   for s in code[..] {if s.contains(base+addr,4): return .code}
  .data
 
+Reader._shared(name,prior str) Span:
+ while depth>0:
+  step=path[depth-1]
+  if str.starts_with(name,prior[..step.len]): return step
+  depth--
+ Span{}
+
+// Look up one element of the same name list throughout this scan.
 // Each followed edge consumes at least one symbol byte. Traversal needs
 // bounded storage regardless of the size of the dylib or its export trie.
-pkg Reader.kind(f const *fs.File,name str) Kind!bad_dylib uses io alloc:
+pkg Reader.kind(f const *fs.File,names const []str,index uint) Kind!bad_dylib uses io alloc:
  if trie.len==0: return .missing
- c=Cursor{0,trie.len}
- matched=0
+ name=names[index]
+ step=_shared(name,names[previous])
+ previous=index
+ c=Cursor{pos=step.off end=trie.len stop=step.off}
+ matched=step.len
+ keep=true
  while true:
   n=_uleb(f,&c)?
   _fits(trie.len,c.pos,n) else bad_dylib
   if matched==name.len:
    if n==0: return .missing
    c.end=c.pos+n
+   c.stop min=c.end
    return _terminal(f,&c)?
   c.pos+=n
-  count=_byte(f,&c)? as uint
+  if c.pos>=c.stop: _seek(f,&c)?
+  count=cache[c.slot_off+(c.pos&4095)] as uint
+  c.pos++
   found=false
+  longest=0
   for _i..count:
    i=matched;ok=true
    while true:
-    b=_byte(f,&c)?
+    if c.pos==c.stop: _seek(f,&c)?
+    b=cache[c.slot_off+(c.pos&4095)]
+    c.pos++
     if b==0: break
     if i>=name.len||b!=name[i]: ok=false
     i++
    dest=_uleb(f,&c)?
    i>matched&&dest<trie.len else bad_dylib
-   if ok:
-    matched=i;c.pos=dest;found=true
-    break
+   if !ok:
+    longest max=i
+    continue
+   // Skip an earlier sibling on the next lookup only when all its
+   // bytes would be compared against the same prefix.
+   if longest>i: keep=false
+   if keep&&depth<path.len:
+    path[depth]=Span{dest,i}
+    depth++
+   matched=i
+   // Seeking within this page preserves the cursor limit.
+   if (dest>>12)+1!=pages[slot]: c.stop=dest
+   c.pos=dest
+   found=true
+   break
   if !found: return .missing
