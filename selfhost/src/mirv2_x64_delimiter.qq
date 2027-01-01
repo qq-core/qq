@@ -4,6 +4,7 @@ import tys.*
 import x64_gen.*
 import x64_asm.*
 import mir/mir_flow
+import mir/mir_lower
 import mir2/ir
 import mir2/types
 import mir2/signatures
@@ -105,6 +106,16 @@ _search(a *Asm,base,len,i,key uint) uses alloc:
  a.code[hit-1]=(a.pos()-hit) as byte
  a.code[body-1]=(a.pos()-body) as byte
 
+// A scalar signature alone does not imply the whole body lowers.
+// Replay at most once before deferring plain searches to layout.
+_defer(g *XGen) bool uses alloc:
+ if mirv2_x64_index.selected(g,g.fn_end.len): return false
+ sm=g.sm
+ if !mir_flow.eligible(sm,g.cur_fn,mir_x64_emit.MAX_LOCALS,option=true): return false
+ if mir_lower.lower_entry(sm,g.cur_fn,option=sm.is_opt(sm.fns[g.cur_fn].ret))==none: return false
+ mirv2_x64_index.note(g,selected=false)
+ true
+
 pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  sm=g.sm
  sid=sm.ctx.ids[s]
@@ -114,14 +125,13 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  if p.view>1||p.limit!=NO||!_home(g,p.index): return 0
  dst=_saved(g,s,n,p)
  advance=dst!=NO||n>=2&&_advance(sm,sm.ctx.ids[s+1],p)
- // An embedded loop claims the enclosing machine function. Leave a
- // plain search eligible for a shorter frameless replacement.
- if !advance&&mir_flow.eligible(sm,g.cur_fn,mir_x64_emit.MAX_LOCALS,option=true): return 0
  split=x64_sroa.is_sp_param(g,p.view)
  if split:
   if !_home(g,g.sp_ptr[p.view])||!_home(g,g.sp_len[p.view]): return 0
  elif g.loc_off[p.view]<16||g.loc_nopin[p.view]==1: return 0
+ if !advance&&mirv2_x64_index.deferred(g): return 0
  if !_proven(g,sid,p): return 0
+ if !advance&&_defer(g): return 0
  x64_cfi.statement(g,g.sm.ctx.stmts[sid])
  i=g.loc_reg[p.index]
  if i==0:

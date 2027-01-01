@@ -9,12 +9,18 @@ import mir2/types
 import mir2/signatures: BY_VALUE,VIEW_SHARED
 import mir2/mir2_index_leaf
 
+// Functions emit in order. The current slot is absent until the first
+// decision. A later selection may supersede an earlier deferral.
+pkg deferred(g const *XGen) bool:
+ fid=g.fn_end.len
+ fid<g.mir_callers.len&&!g.mir_callers[fid]
+
 // Record the enclosing machine function once. A later pass can remove
 // the check in a dead arm after its argument has affected the frame size.
-pkg note(g *XGen) uses alloc:
+pkg note(g *XGen,selected bool=true) uses alloc:
  fid=g.fn_end.len
  if fid>=g.mir_callers.len: g.mir_callers.grow_zeros(fid+1)
- g.mir_callers[fid]=true
+ if selected: g.mir_callers[fid]=true
 
 pkg selected(g const *XGen,fid uint) bool: fid<g.mir_callers.len&&g.mir_callers[fid]
 
@@ -200,12 +206,17 @@ _references(refs []uint,fixes const []Fix):
   if fx.kind in FX_RT,FX_TRAP,FX_RO,FX_GLOB: continue
   if fx.a<refs.len: refs[fx.a]++
 
+_any(callers const []bool) bool:
+ for active in callers:
+  if active: return true
+ false
+
 // A cached caller can replace its last call to a shared accessor. Recompute
 // the remaining uses after replay while keeping all cached bodies intact.
 pkg unused(g *XGen,entry uint,ends,starts,stops const []uint,
  bodies const []mir_bridge.Body) Vec<bool> uses alloc:
  n=ends.len
- if g.mir_callers.len==0||entry>=n: return vec.new<bool>()
+ if entry>=n||!_any(g.mir_callers[..]): return vec.new<bool>()
  use refs=vec.zeros<uint>(n)
  refs[entry]=1
  _references(refs[..],g.a.fixes[..])

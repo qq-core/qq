@@ -84,3 +84,14 @@ main() uses io:
  print_u(f(arg(1),arg(2).len))
 ","OP",op)
   _=_verify(src.as_str(),op=="<",saved=false)
+
+test "a plain search can precede a slice comparison outside scalar MIR":
+ for view in ["data","other"]:
+  use src=str.replace_all(r"search(data,other str,pos uint) bool:
+ while pos<data.len&&VIEW[pos]!=10: pos++
+ pos<data.len&&data[pos..]==other
+main() uses io:
+ f fn(str,str,uint) bool=search
+ print_u(f(arg(1),arg(2),arg(3).len) as uint)
+","VIEW",view)
+  assert((_verify(src.as_str(),false)!=0)==(view=="data"))
