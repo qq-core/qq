@@ -168,7 +168,9 @@ impl Checker<'_> {
                 if !projected { self.check_closed_field(arena, id, sc, st); }
                 let is_skip_scalar = matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) && !carries_ref && { let bt = self.expr_ty[base.0 as usize]; bt != NO_TY && self.vec_buf_elem(bt).is_some() };
                 let it = self.expr_ty[id.0 as usize];
-                let through = projected && it != NO_TY && (arr_ref || self.vec_buf_elem(it).is_some());
+                let through = projected && it != NO_TY && (arr_ref || self.vec_buf_elem(it).is_some()
+                    || !storage_proj && !st.intra.is_empty() && matches!(self.types.get(it), Ty::Struct(_))
+                        && matches!(arena.get_expr(self.field_root(arena, id)).0, Expr::Index { .. }));
                 if !st.intra.is_empty() && dest != Dest::Place && !is_skip_scalar && !through {
                     self.intra_check_read(arena, id, sc, st);
                 }

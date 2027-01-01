@@ -439,7 +439,9 @@ impl Checker<'_> {
                 ib.find_inv_overlap(part.pos(0, false), part.sz - part.spread, part.elem)
             }) {
                 let nm = sc.name_of(b).to_string();
-                let id = if pl.elem == 0 { id } else { self.field_root(arena, id) };
+                // An inline array uses record offsets, but its fields still share one indexed read.
+                let root = self.field_root(arena, id);
+                let id = if pl.elem != 0 || matches!(arena.get_expr(root).0, Expr::Index { .. }) { root } else { id };
                 self.emit_e130(sc, id.0, span, Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'"))), mutation, None);
                 return;
             }

@@ -29,9 +29,11 @@ def cases():
         ("nested", "items=[Pair{row=Row{mark=&x}}]\n items[0].row=r", "items[0].row"),
     ):
         prefix = ROW + ("struct Pair: tag uint,row Row\n" if label == "nested" else "")
+        init = prefix + START + f" r.mark=&r.a\n {setup}\n"
         for field in ("a", "b"):
-            code = prefix + START + f" r.mark=&r.a\n {setup}\n {place}.{field}=3\n _={place}.mark\n"
-            yield f"{label}-{field}", code, field == "a"
+            yield f"{label}-{field}", init + f" {place}.{field}=3\n _={place}.mark\n", field == "a"
+        if label == "nested":
+            yield "restore", init + f" {place}.a=3\n {place}.mark=&x\n _={place}.mark\n", False
 
     code = (
         ROW

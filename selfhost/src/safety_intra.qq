@@ -400,7 +400,7 @@ pkg emit_field_e130(sc *SCtx,id,b,fi,ln,col uint,loc SourceLoc,same_call bool=fa
  msg=pool.join3(&sc.sm.ctx.sp,pool.join3(&sc.sm.ctx.sp,"use of field in '",nm,"' invalidated by mutation of '"),nm,end)
  emit_e130(sc, id, fi, ln, col, msg, loc, NO)
 
-check_read(sc *SCtx, id uint, st const *State) uses alloc mem io:
+check_read(sc *SCtx,id uint,st const *State,projected bool=false) uses alloc mem io:
  if st.intra_i.len == 0: return
  pl = field_place(sc, id); if !pl.ok: return
  use bs = vec.new<uint>(); bases(pl.vid, st, &bs)
@@ -410,7 +410,12 @@ check_read(sc *SCtx, id uint, st const *State) uses alloc mem io:
    hit,loc=find_inv_overlap(st,b,at(part,0),part.sz-part.spread,part.elem)
    if hit:
     ex=sc.sm.ctx.exprs[id]
-    key=if pl.elem==0: id else: view_coerce.field_root(sc.sm,id)
+    root=view_coerce.field_root(sc.sm,id)
+    indexed=sc.sm.ctx.exprs[root].kind==EK_INDEX
+    // Selecting a subfield of an indexed record reads only that field.
+    ty=sc.sm.einfo[id].ty
+    if projected&&indexed&&ty!=NO&&sc.sm.tys[ty].kind==K_STRUCT: return
+    key=if pl.elem!=0||indexed: root else: id
     emit_field_e130(sc,key,b,ex.file,ex.line,ex.col,loc)
     return
 
