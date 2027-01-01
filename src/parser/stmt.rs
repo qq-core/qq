@@ -266,7 +266,7 @@ impl Parser<'_> {
         self.stmt(Stmt::If { cond_bind: p.cond_bind, cond: p.cond, then_body: p.then_body, elifs: p.elifs, else_body: p.else_body }, start)
     }
 
-    fn parse_loop_body(&mut self, separator: Option<ForSeparator>) -> (Vec<ExprId>, Vec<StmtId>) {
+    fn parse_loop_body(&mut self, header: usize, separator: Option<ForSeparator>) -> (Vec<ExprId>, Vec<StmtId>) {
         let mut invs = Vec::new();
         while self.at_clause_kw("inv", false) {
             self.bump();
@@ -275,7 +275,7 @@ impl Parser<'_> {
         if let Some(separator) = separator { self.report_for_separator(separator); }
         if self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::LBrace { self.bump(); }
         let mut started = false;
-        let body = self.parse_body(BLOCK_OPTS, |p| {
+        let body = self.parse_body(FrameOpts { branch_header: Some(header), ..BLOCK_OPTS }, |p| {
             if !started && p.at_clause_kw("inv", true) {
                 p.bump();
                 invs.push(p.parse_expr());
@@ -288,26 +288,29 @@ impl Parser<'_> {
     }
 
     fn parse_while(&mut self, start: Span) -> StmtId {
+        let header = self.pos;
         self.bump();
         let (bind, cond) = self.with_spaced_record(false, Self::parse_cond_maybe_bind);
-        let (invs, body) = self.parse_loop_body(None);
+        let (invs, body) = self.parse_loop_body(header, None);
         self.stmt(Stmt::While { bind, cond, invs, body }, start)
     }
 
-    fn parse_for_body(&mut self, separator: Option<ForSeparator>) -> (Option<ExprId>, Vec<ExprId>, Vec<StmtId>) {
+    fn parse_for_body(
+        &mut self, header: usize, separator: Option<ForSeparator>) -> (Option<ExprId>, Vec<ExprId>, Vec<StmtId>) {
         let filter = self.eat(&TokKind::If).then(|| self.parse_before_block());
-        let (invs, body) = self.parse_loop_body(separator);
+        let (invs, body) = self.parse_loop_body(header, separator);
         (filter, invs, body)
     }
 
     fn parse_for(&mut self, start: Span) -> StmtId {
+        let header = self.pos;
         self.bump();
         let (first, fsp) = self.expect_ident("loop variable");
         let inc0 = self.eat(&TokKind::DotDotEq);
         if inc0 || self.eat(&TokKind::DotDot) {
             let zero = self.arena.expr(Expr::Int(0), fsp);
             let end = self.parse_before_block();
-            let (filter, invs, body) = self.parse_for_body(None);
+            let (filter, invs, body) = self.parse_for_body(header, None);
             return self.stmt(Stmt::ForRange { var: first, start: zero, end, inclusive: inc0, filter, invs, body }, start);
         }
         let (idx_var, var) = if self.eat(&TokKind::Comma) {
@@ -321,11 +324,11 @@ impl Parser<'_> {
             let inc = self.eat(&TokKind::DotDotEq);
             if inc || self.eat(&TokKind::DotDot) {
                 let end = self.parse_before_block();
-                let (filter, invs, body) = self.parse_for_body(separator);
+                let (filter, invs, body) = self.parse_for_body(header, separator);
                 return self.stmt(Stmt::ForRange { var, start: iter, end, inclusive: inc, filter, invs, body }, start);
             }
         }
-        let (filter, invs, body) = self.parse_for_body(separator);
+        let (filter, invs, body) = self.parse_for_body(header, separator);
         self.stmt(Stmt::ForIter { idx_var, var, iter, filter, invs, body }, start)
     }
 

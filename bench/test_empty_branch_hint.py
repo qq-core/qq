@@ -107,6 +107,31 @@ def check_braced_callback(compiler: Path, source: Path):
             raise AssertionError((compiler, branch, row))
 
 
+def check_braced_loop(compiler: Path, source: Path):
+    head = "call(f Fn(int) int) int: f(1)\nuse_value(n int): _=n\nstep(n int) int: n\n"
+    for opening, closing, loop, code in (
+        ("probe() int: call(|n| {", "})", "for i in 0..3", "E010"),
+        ("probe(n int) int {", "}", "while n > 1", "E016"),
+    ):
+        prefix = head + opening + "\n " + loop + ":"
+        tail = "\n n\n" + closing + "\n"
+        raw = (prefix + "\n  use_value(step(n))" + tail).replace("\n", "\r\n").encode()
+        source.write_bytes(raw)
+        rc, row = run(compiler, source, "--fix", "--dry-run")
+        at = raw.index(b":\r\n  ") + 1
+        fix = {"line": 5, "p": [at, at + 4], "old": "\r\n  ", "new": " "}
+        if rc != 1 or [(e["code"], e.get("fix")) for e in row["errors"]] != [(code, fix)]:
+            raise AssertionError((compiler, loop, row))
+        rc, row = run(compiler, source, "--fix", "--atomic")
+        if rc or row.get("fixed") != 1 or source.read_bytes() != raw.replace(b":\r\n  ", b": "):
+            raise AssertionError((compiler, loop, row))
+        for body in (" // keep\n  step(n)", "\n  step(n)\n  step(n)", "\n  step(n", "\n  step(n) + 2"):
+            source.write_text(prefix + body + tail, encoding="utf-8")
+            rc, row = run(compiler, source, "--fix", "--dry-run")
+            if rc != 1 or row.get("edits") or any("fix" in e for e in row["errors"]):
+                raise AssertionError((compiler, body, row))
+
+
 def check_braced_handler(compiler: Path, source: Path):
     for opening, closing, code in (("", "", "E016"), ("(", ")", "E010")):
         body = HANDLER.replace("@OPEN@", opening).replace("@CLOSE@", closing)
@@ -295,6 +320,7 @@ def main():
             if rc != 1 or diagnostic_signature(row) != [("E016", 3, 2, "expected indented block")]:
                 raise AssertionError((compiler, row))
             check_braced_callback(compiler, source)
+            check_braced_loop(compiler, source)
             check_braced_handler(compiler, source)
             check_braced_interpolation(compiler, source)
             check_enclosing_brace(compiler, source)

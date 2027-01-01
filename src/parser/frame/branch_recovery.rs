@@ -149,10 +149,54 @@ impl Parser<'_> {
         Some(())
     }
 
+    // Only flatten a single standalone call. A following operator or
+    // delimiter can bind to that call across the suppressed newline.
+    fn loop_call(&self, source: &SourceFile, header: usize, colon: Span) -> bool {
+        use TokKind::*;
+        let head = &self.tokens[header];
+        let row = source.line_number(colon.start);
+        if !starts_line(source, head) || source.line_number(head.span.start) != row { return false; }
+        let Some(first) = self.tokens.get(self.pos) else { return false };
+        let anchor = indent(source, head);
+        if !matches!(first.kind, Ident(_)) || indent(source, first) <= anchor { return false; }
+        let mut depth = 0;
+        let mut prev = first;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
+            if source.line_number(token.span.start) != row + 1 { return false; }
+            let Some(space) = source.src.get(prev.span.end as usize..token.span.start as usize) else { return false };
+            if !space.trim_matches([' ', '\t']).is_empty() { return false; }
+            match (&prev.kind, &token.kind) {
+                (Ident(_), Dot) | (Dot, Ident(_)) => {}
+                (Ident(_), LParen) if space.is_empty() => depth += 1,
+                (LParen | Comma, Ident(_) | Int(_) | True | False | None) => {}
+                (Ident(_) | Int(_) | True | False | None | RParen, Comma) if depth > 0 => {}
+                (LParen | Ident(_) | Int(_) | True | False | None | RParen, RParen) if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let Some(next) = self.tokens[i + 1..].iter().find(|t| t.kind != Newline) else { return false };
+                        return gap(source, token.span, next).is_some() && match next.kind {
+                            RBrace => indent(source, next) <= anchor,
+                            Ident(_) | Return | If | For | While | Fail => indent(source, next) == anchor,
+                            _ => false,
+                        };
+                    }
+                }
+                _ => return false,
+            }
+            prev = token;
+        }
+        false
+    }
+
     // Only the full file has reliable offsets for a whitespace edit.
     fn inline_branch(&self, header: usize, colon: Span, start: usize, hard: bool) -> Option<Fix> {
         let source = self.source?;
         if self.tokens.last()?.span.start as usize != source.src.len() { return None; }
+        if matches!(self.tokens[header].kind, TokKind::For | TokKind::While) {
+            let old = gap(source, colon, self.tokens.get(start)?)?;
+            return self.loop_call(source, header, colon)
+                .then(|| Fix { line: 0, at: colon.end as usize, old: old.into(), new: " ".into() });
+        }
         let body = &self.tokens[start..self.pos];
         let first = body.first()?;
         let old = gap(source, colon, first)?;
@@ -183,6 +227,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn recover_rejected_branch(&mut self, opts: FrameOpts, colon: Span, hard: bool) {
+        if let Some(header) = opts.branch_header
+            && matches!(self.tokens[header].kind, TokKind::For | TokKind::While)
+        {
+            let fix = if self.brace_depth == 0 { None } else { self.inline_branch(header, colon, self.pos, hard) };
+            if hard && fix.is_none() {
+                self.emit_missing_indent(false, false);
+            } else {
+                self.emit_braced_indent(if hard { "E016" } else { "E010" }, colon, false, fix);
+            }
+            return;
+        }
         let missing = hard && (self.brace_depth == 0 || !opts.if_branch);
         if missing {
             self.emit_missing_indent(opts.if_branch, opts.val_block);

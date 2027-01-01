@@ -108,11 +108,49 @@ _literal_pair(p const *Parser,src str,header,start uint) bool:
   if first.line!=p.toks[at].line&&(_indent(src,first)<=anchor||_gap(src,p.toks[at],first)==NO): return false
  true
 
+// Only flatten a single standalone call with a clear statement boundary.
+_loop_call(p const *Parser,src str,head,colon Tok) bool:
+ if !_starts_line(src,head)||head.line!=colon.line: return false
+ first=p.toks[p.pos]
+ anchor=_indent(src,head)
+ if first.kind!=TK_IDENT||_indent(src,first)<=anchor: return false
+ depth=0
+ prev=first
+ for i in p.pos+1..p.toks.len:
+  t=p.toks[i]
+  k=t.kind
+  at=prev.start+prev.len
+  if t.line!=colon.line+1||t.start<at||t.start>src.len: return false
+  for c in src[at..t.start]:
+   if c!=' '&&c!='\t': return false
+  can_end=prev.kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE,TK_RPAREN
+  if k==TK_RPAREN&&depth>0&&(prev.kind==TK_LPAREN||can_end):
+   depth--
+   if depth==0:
+    j=i+1
+    while j<p.toks.len&&p.toks[j].kind==TK_NL: j++
+    if j>=p.toks.len: return false
+    next=p.toks[j]
+    if _gap(src,t,next)==NO: return false
+    if next.kind==TK_RBRACE: return _indent(src,next)<=anchor
+    return _indent(src,next)==anchor&&(next.kind in TK_IDENT,TK_RETURN,TK_IF,TK_FOR,TK_WHILE,TK_FAIL)
+  elif k==TK_LPAREN&&prev.kind==TK_IDENT&&at==t.start: depth++
+  elif !(prev.kind==TK_IDENT&&k==TK_DOT||prev.kind==TK_DOT&&k==TK_IDENT||
+   (prev.kind in TK_LPAREN,TK_COMMA)&&(k in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE)||
+   can_end&&k==TK_COMMA&&depth>0): return false
+  prev=t
+ false
+
 _inline_branch(p const *Parser,header,at,start uint,hard bool) uint:
- if start>=p.pos: return NO
+ if start>=p.toks.len: return NO
  src=p.ctx.files[p.file].src
  if p.toks[p.toks.len - 1].start!=src.len: return NO
  colon=p.toks[at]
+ if p.toks[header].kind in TK_FOR,TK_WHILE:
+  until=_gap(src,colon,p.toks[start])
+  if until==NO||!_loop_call(p,src,p.toks[header],colon): return NO
+  return until
+ if start>=p.pos: return NO
  if p.toks[start].kind!=TK_RETURN:
   if hard||!_literal_pair(p,src,header,start): return NO
   return p.toks[start].start
@@ -134,6 +172,11 @@ _inline_branch(p const *Parser,header,at,start uint,hard bool) uint:
  _gap(src,colon,p.toks[start])
 
 pkg recover(p *Parser,header,colon uint,branch,value,hard bool) uses alloc mem io:
+ if header!=NO&&(p.toks[header].kind in TK_FOR,TK_WHILE):
+  until=if p.brace_depth>0: _inline_branch(p,header,colon,p.pos,hard) else: NO
+  if hard&&until==NO: diag_hints.emit_missing_indent(p,false,false)
+  else: diag_hints.emit_braced_indent(p,if hard: "E016" else: "E010",colon,false,until)
+  return
  missing=hard&&(p.brace_depth==0||!branch)
  if missing: diag_hints.emit_missing_indent(p,branch,value)
  if p.brace_depth==0: return
