@@ -88,3 +88,26 @@ test "a negative TCP descriptor reports a read error even after a rejected write
  closed=false
  _=r.read_ready() !net {closed=true;false}
  assert(closed)
+
+test "queued replies share the socket with read ahead and keep their order across a rejected flush":
+ ln=net.listen("127.0.0.1",0)?
+ client=net.connect("127.0.0.1",ln.port()?)?
+ r=bufio_tcp.reader(ln.accept()?,4)
+ _=client.write_str("q")?
+ assert(r.peek_byte()?=='q')
+ r.queue_str("a")?
+ r.queue_str("b",2)?
+ rejected=0
+ r.queue_str("c",2) !toolong: rejected++ !_: trap()
+ r.shutdown_write() !net: rejected++
+ r.flush(0) !net: rejected++
+ assert(rejected==3&&r.pending()==2&&r.buffered()==1&&!client.poll_read(0))
+ assert(r.write_str("c",1500)?==1&&r.pending()==0)
+ r.queue_str("\x00\n")?
+ r.flush(1500)?
+ r.shutdown_write()?
+ r.queue_str("late") !net: rejected++ !_: trap()
+ assert(rejected==4&&r.pending()==0&&r.read_byte()?=='q')
+ reply byte[5]
+ client.read_exact_timeout(reply[..],1500)?
+ assert(reply[..] as str=="abc\x00\n"&&client.poll_read(1500)&&client.read_into(reply[..])?==0)

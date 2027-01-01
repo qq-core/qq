@@ -1,4 +1,4 @@
-/// Read buffered requests and reply on one TCP stream.
+/// Read requests and buffer replies on one TCP stream.
 /// Reads have no timeout. A nonblocking read that would block fails with `read`.
 /// Line and exact reads can consume a prefix before reporting an error.
 
@@ -7,7 +7,11 @@ import std/net
 import std/str
 
 /// Owns one stream and preserves unread bytes across replies.
-struct Reader: _stream net.TcpStream,_b bufio.Reader
+struct Reader:
+ _stream net.TcpStream
+ _b bufio.Reader
+ _out str.Buf
+ _shut bool
 
 _fd(stream const *net.TcpStream) int: if stream.open&&stream.fd>=0: stream.fd else: -1
 
@@ -28,18 +32,47 @@ Reader.read_ready(timeout_ms int=0) bool!net uses net:
  _stream.open else net
  eof()||_stream.poll_events(net.POLL_IN,timeout_ms)?!=0
 
-/// Write the entire reply within one timeout. A timeout or I/O error closes the stream.
-/// An invalid timeout fails before sending and keeps the stream open. Buffered input stays readable.
+/// Count the reply bytes waiting for a flush.
+Reader.pending() uint: _out.len
+
+/// Buffer a reply without sending. If the total would exceed max_bytes, leave the queue unchanged.
+/// Flush before waiting for a peer that needs the reply.
+Reader.queue_str(s str,max_bytes uint=1048576)!net|toolong uses alloc:
+ fd()>=0&&!_shut else net
+ _out.len<=max_bytes&&s.len<=max_bytes-_out.len else toolong
+ _out.push(s)
+
+/// Send all queued replies within one timeout. An invalid timeout leaves them queued.
+/// A send failure closes the stream and discards the queue. The peer may have received a prefix.
+Reader.flush(timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net uses io net:
+ _=write_str("",timeout_ms)?
+
+/// Send queued replies followed by s under one deadline. Return the length of s.
+/// An invalid timeout leaves the queue intact. A send failure closes the stream and clears the queue.
+/// Buffered input stays readable.
 Reader.write_str(s str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
+ dl=net.deadline_after(timeout_ms)?
  _b.set_read_fd(-1)
  defer: _b.set_read_fd(fd())
- _stream.write_str_timeout(s,timeout_ms)?
+ _send(&_stream,&_out,s,dl)?
 
-/// Finish sending and keep reading until the peer closes its side.
-Reader.shutdown_write()!net uses net: _stream.shutdown_write()?
+_send(stream *net.TcpStream,queued *str.Buf,s str,dl uint) uint!net uses io net:
+ blocking=!stream.nonblock
+ if queued.len>0:
+  defer: queued.clear()
+  _=stream.write_part_deadline(queued.as_str(),dl,blocking,s.len==0)?
+  if s.len==0: return 0
+ stream.write_part_deadline(s,dl,blocking,true)?
 
-/// Close the stream and release the buffer.
+/// Finish sending and keep reading. Flush queued replies first or this fails with net.
+Reader.shutdown_write()!net uses net:
+ _out.len==0 else net
+ _stream.shutdown_write()?
+ _shut=true
+
+/// Discard any unsent replies, close the stream and release both buffers.
 Reader.close() uses io alloc:
+ _out.close()
  _b.close()
  _stream.close()
 
