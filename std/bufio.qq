@@ -5,29 +5,39 @@ import std/bytes
 import std/fs
 import std/io
 import std/str
-import std/vec
+
+// EOF survives later writes. A closed descriptor (-1) still reports a read error.
+const _READ_EOF=-2
 
 /// Buffered byte/line reader over an owned `fs.File`, stdin, or borrowed `str`/`const []byte`.
 struct Reader:
  _file fs.File
  _src str
- _buf vec.Vec<byte>
- _pos, _end uint
- _from_file, _stdin, _eof bool
+ _buf str.Buf
+ // Streams keep _pos <= _end == _buf.len. Borrowed input keeps _pos <= _end == _src.len.
+ _pos,_end uint
+ _borrowed_fd int
 
 /// Creates a buffered reader taking ownership of `f` with buffer size `cap` (default 8192).
 reader_file(f fs.File, cap uint = 8192) Reader uses alloc:
  c = if cap == 0: 8192 else: cap
- Reader{_file=f _buf=vec.zeros<byte>(c) _from_file=true}
+ Reader{_file=f _buf=str.buf_with_cap(c) _borrowed_fd=-1}
 
 /// Creates a buffered reader over stdin (fd 0) with buffer size `cap` (default 8192). Does not close fd 0.
-reader_stdin(cap uint = 8192) Reader uses alloc:
- c = if cap == 0: 8192 else: cap
- Reader{_file=fs.closed_file() _src="" _buf=vec.zeros<byte>(c) _stdin=true}
+reader_stdin(cap uint=8192) Reader uses alloc: reader_fd(0,cap)
+
+// The owner keeps the descriptor alive for each call and invalidates it before a write that can close it.
+pkg reader_fd(fd int,cap uint) Reader uses alloc:
+ r=reader_file(fs.closed_file(),cap)
+ r.set_read_fd(fd)
+ r
+
+pkg Reader.set_read_fd(fd int):
+ if _borrowed_fd!=_READ_EOF: _borrowed_fd=fd
 
 /// Creates a zero-allocation buffered reader borrowing `s`.
 reader_str(s str) Reader:
- Reader{_file=fs.closed_file() _src=s _buf=vec.new<byte>() _end=s.len _eof=(s.len == 0)}
+ Reader{_file=fs.closed_file() _src=s _end=s.len}
 
 /// Creates a zero-allocation buffered reader borrowing `b`.
 reader_bytes(b const []byte) Reader: reader_str(b)
@@ -36,53 +46,66 @@ reader_bytes(b const []byte) Reader: reader_str(b)
 Reader.buffered() uint: _end - _pos
 
 /// Returns true iff all input has been consumed and EOF was reached.
-Reader.eof() bool: (_eof || !_has_stream()) && _pos == _end
+Reader.eof() bool: !_can_refill()&&_pos==_end
 
 /// Closes the underlying file (if owned) and releases the read buffer. Leaves stdin open.
 Reader.close() uses io alloc:
- _file.close(); _buf.close(); _src = ""; _pos = 0; _end = 0; _from_file = false; _stdin = false; _eof = true
+ _file.close()
+ _buf.close()
+ _src=""
+ _pos=0
+ _end=0
+ _borrowed_fd=-1
 
-Reader._has_stream() bool: _from_file || _stdin
-Reader._buffer() str: if _has_stream(): _buf[.._end] as str else: _src
+Reader._can_refill() bool: _buf.cap>0&&_borrowed_fd!=_READ_EOF
+Reader._buffer() str: if _buf.len==_end: _buf[..] as str else: _src
 
 Reader._stream_fd() uint!read:
- if _stdin: return 0
- _file.open && _file.fd >= 0 else read
+ if _borrowed_fd>=0: return _borrowed_fd as uint
+ _file.open&&_file.fd>=0 else read
  _file.fd as uint
 
-Reader._read_stream(dst bytes) uint!read uses io:
- if _stdin: io.read_stdin_bytes(dst)? else: _file.read(dst)?
-
 Reader._refill() uint!read uses io:
- if !_has_stream() || _eof: return 0
- _pos = 0; _end = 0
- fd = _stream_fd()?
- _end = io.read_bytes_fd(fd, _buf[..])?
- _eof = _end == 0
+ if !_can_refill(): return 0
+ fd=_stream_fd()?
+ _pos=0
+ _end=0
+ _buf.clear()
+ cap=_buf.cap
+ _end=io.fill_spare_fd(fd,&_buf,cap)?
+ if _end==0: _borrowed_fd=_READ_EOF
  _end
 
 /// Reads and consumes a single byte, or returns `none` on EOF.
 Reader.read_byte() ?byte!read uses io:
- if _pos == _end && _refill()? == 0: return none
- b = if _has_stream(): _buf[_pos] else: _src[_pos]
+ i=_pos
+ b=if i<_src.len {_src[i]} elif i<_buf.len {_buf[i]} else {
+  if _refill()?==0: return none
+  _buf[0]
+ }
  _pos++
  b
 
 /// Returns the next unread byte without consuming it, or `none` on EOF.
 Reader.peek_byte() ?byte!read uses io:
  if _pos == _end && _refill()? == 0: return none
- if _has_stream(): _buf[_pos] else: _src[_pos]
+ if _buf.cap>0: _buf[_pos] else: _src[_pos]
 
 /// Reads up to `dst.len` bytes into `dst`, returning bytes read (`0` on EOF).
 Reader.read(dst bytes) uint!read uses io:
  if dst.len == 0: return 0
- if _pos == _end:
-  if _has_stream() && !_eof && dst.len >= _buf.len:
-   n = _read_stream(dst)?
-   if n == 0: _eof = true
-   return n
-  if _refill()? == 0: return 0
- src = _buffer()
+ src=""
+ if _pos<_src.len:
+  src=_src
+ else:
+  if _pos==_end:
+   if _can_refill()&&dst.len>=_buf.cap:
+    fd=_stream_fd()?
+    n=io.read_bytes_fd(fd,dst)?
+    if n==0: _borrowed_fd=_READ_EOF
+    return n
+   if _refill()? ==0: return 0
+  src=_buf[..] as str
  take = if dst.len == 1 { dst[0] = src[_pos]; 1 } else: bytes.copy_slice(dst, src[_pos..])
  _pos += take
  take
@@ -104,10 +127,13 @@ Reader._append_rest(out *str.Buf, start, left uint) uint!toolong uses alloc:
 Reader.read_until_into(delim byte, out *str.Buf, max_bytes uint = 1048576) bool!read|toolong uses io alloc:
  start = out.len
  while _pos < _end || _refill_for(out, start)?:
-  n = max_bytes; n min= buffered()
-  chunk = _buffer()[_pos.._pos + n]
-  if off = str.index_of_byte(chunk, delim):
-   out.push(chunk[..off + 1]); _pos += off + 1
+  begin=_pos
+  chunk=_buffer()[begin..]
+  n=max_bytes
+  n min=chunk.len
+  if off=str.index_of_byte(chunk[..n],delim):
+   out.push(chunk[..off+1])
+   _pos=begin+off+1
    return true
   max_bytes = _append_rest(out, start, max_bytes)?
  out.len > start
@@ -121,10 +147,9 @@ Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong 
 Reader._read_line_into(out *str.Buf,start,max_bytes uint) bool!read|toolong uses io alloc:
  while _pos < _end || _refill_for(out, start)?:
   // Include LF just beyond the payload when that byte is buffered.
-  avail = buffered(); n = max_bytes; n min= avail
-  n += (n < avail) as uint
-  chunk = _buffer()[_pos.._pos + n]
-  if off = str.index_of_byte(chunk, '\n'):
+  chunk=_buffer()[_pos..]
+  n=if max_bytes<chunk.len: max_bytes+1 else: chunk.len
+  if off=str.index_of_byte(chunk[..n],'\n'):
    if off > 0:
     end = if chunk[off - 1] == '\r': off - 1 else: off
     out.push(chunk[..end])
@@ -141,7 +166,8 @@ Reader._read_line_into(out *str.Buf,start,max_bytes uint) bool!read|toolong uses
 Reader.read_line_view(scratch *str.Buf,max_bytes uint=1048576) ?str!read|toolong uses io alloc:
  if _pos==_end&&_refill()? ==0: return none
  // Read at most one byte beyond the payload limit to find the terminator.
- avail=buffered();n=if max_bytes < avail: max_bytes+1 else: avail
+ avail=buffered()
+ n=if max_bytes<avail: max_bytes+1 else: avail
  begin=_pos
  chunk=_buffer()[begin..begin+n]
  if off=str.index_of_byte(chunk,'\n'):
@@ -168,14 +194,17 @@ Reader.read_exact_into(n uint, out *str.Buf)!read|eof uses io alloc:
  while rem > 0:
   if _pos == _end:
    // Read whole refills into available capacity. Keep read-ahead for the tail.
-   if rem >= _buf.len && _buf.len > 0 && !_eof && _has_stream():
+   if rem>=_buf.cap&&_can_refill():
     count = rem; count min= out.cap - out.len
-    if count >= _buf.len:
+    if count>=_buf.cap:
      fd = _stream_fd() !read { out.truncate(start); fail read }
-     count -= count % _buf.len
+     count-=count%_buf.cap
      end = out.len + count
      got = io.fill_fd(fd, out, end) !read { out.truncate(start); fail read }
-     if got < end { _eof = true; out.truncate(start); fail eof }
+     if got<end:
+      _borrowed_fd=_READ_EOF
+      out.truncate(start)
+      fail eof
      rem -= count
      continue
    if !_refill_for(out, start)? { out.truncate(start); fail eof }

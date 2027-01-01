@@ -67,28 +67,42 @@ read_stdin_into(out *str.Buf,max_bytes uint=64 * 1024 * 1024) uint!read uses io 
  out.clear()
  fill_fd(0,out,max_bytes)?
 
+// Read once into unused capacity without allocating.
+pkg fill_spare_fd(fd uint,out *str.Buf,remain uint) uint!read uses io:
+ if out.len>=out.cap||remain==0: return 0
+ want=remain
+ want min=out.cap - out.len
+ // Only publish the bytes read into the unused capacity.
+ r=trust {read_fd(fd,out.ptr+out.len,want)}
+ if r==0: return 0
+ r>0&&(r as uint)<=want else read
+ trust: out.len+=r as uint
+ r as uint
+
 // Read at most `remain` bytes and append the result. Probe when full before growing.
 pkg fill_step_fd(fd uint,out *str.Buf,remain uint) uint!read uses io alloc:
- if out.len < out.cap:
-  want=remain;want min=out.cap - out.len
-  // Only publish the bytes read into the unused capacity.
-  trust:
-   r=read_fd(fd,out.ptr+out.len,want)
-   if r==0: return 0
-   r>0&&(r as uint)<=want else read
-   out.len+=r as uint
-   return r as uint
+ if out.len<out.cap: return fill_spare_fd(fd,out,remain)?
  tmp byte[4096]
- want=remain;want min=tmp.len
- n=read_bytes_fd(fd,tmp[..want])?
- if n > 0: out.push(tmp[..n] as str)
+ _probe_full_fd(fd,out,remain,tmp[..])?
+
+_probe_full_fd(fd uint,out *str.Buf,remain uint,tmp bytes) uint!read uses io alloc:
+ remain min=tmp.len
+ chunk=tmp[..remain]
+ n=read_bytes_fd(fd,chunk)?
+ if n>0: out.push(chunk[..n] as str)
  n
 
-// Read directly into spare capacity and restore the original length on read errors.
+// Reuse one probe buffer on all growth steps. A failed read rolls back the output length.
 pkg fill_fd(fd uint,out *str.Buf,max_bytes uint) uint!read uses io alloc:
  start=out.len
- while out.len < max_bytes:
-  n=fill_step_fd(fd,out,max_bytes - out.len) !read {out.truncate(start);fail read}
+ while out.len<max_bytes&&out.len<out.cap:
+  n=fill_spare_fd(fd,out,max_bytes-out.len) !read {out.truncate(start);fail read}
+  if n==0: return out.len
+ if out.len>=max_bytes: return out.len
+ tmp byte[4096]
+ while out.len<max_bytes:
+  n=if out.len<out.cap: fill_spare_fd(fd,out,max_bytes-out.len) !read {out.truncate(start);fail read}
+  else: _probe_full_fd(fd,out,max_bytes-out.len,tmp[..]) !read {out.truncate(start);fail read}
   if n==0: break
  out.len
 

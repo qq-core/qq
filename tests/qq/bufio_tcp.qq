@@ -1,0 +1,90 @@
+import std/bufio_tcp
+import std/net
+import std/str
+
+test "a TCP reader keeps the next request while replying and closes its stream":
+ ln=net.listen("127.0.0.1",0)?
+ client=net.connect("127.0.0.1",ln.port()?)?
+ r=bufio_tcp.reader(ln.accept()?,4)
+ _=client.write_str("ab\r\nnext\nbody")?
+ scratch=str.buf_new()
+ assert(r.read_line_view(&scratch,4)?=="ab")
+ assert(r.peek_byte()?=='n')
+ pending=r.buffered()
+ assert(pending>0&&r.read_ready()?)
+ assert(r.write_str("ok\n")?==3)
+ assert(r.buffered()==pending)
+ reply byte[3]
+ client.read_exact(reply[..])?
+ assert(reply[..] as str=="ok\n")
+ assert(r.read_line_view(&scratch)?=="next")
+ client.shutdown_write()?
+ out=str.buf_with_cap(16)
+ r.read_exact_into(4,&out)?
+ assert(out.as_str()=="body"&&r.read_byte()?==none&&r.eof())
+ assert(r.read_ready()?&&r.write_str("!",1500)?==1&&r.eof())
+ r.shutdown_write()?
+ client.read_exact(reply[..1])?
+ assert(reply[0]=='!'&&client.poll_read(1500)&&client.read_into(reply[..])?==0)
+ r.close()
+
+test "a nonblocking read error does not consume a later TCP request":
+ ln=net.listen("127.0.0.1",0)?
+ client=net.connect("127.0.0.1",ln.port()?)?
+ peer=ln.accept()?
+ peer.set_nonblock(true)?
+ r=bufio_tcp.reader(peer,2)
+ p=net.poller()
+ buf byte[4]
+ missing=false
+ _=r.read(buf[..]) !read {missing=true;0}
+ assert(missing&&!r.eof()&&!r.read_ready()?)
+ rejected=false
+ _=r.write_str("invalid",0) !net {rejected=true;0}
+ assert(rejected&&r.fd()>=0)
+ p.add(r.fd(),net.POLL_IN)
+ _=client.write_str("p")?
+ assert(p.wait(1500)?==1)
+ assert(r.peek_byte()?=='p'&&p.wait(0)?==0&&r.read_ready()?)
+ assert(client.write_str("q")?==1&&p.wait(1500)?==1)
+ p.close()
+ out=str.buf_with_cap(8)
+ out.push("base")
+ missing=false
+ r.read_exact_into(3,&out) !read {missing=true} !eof: trap()
+ assert(missing&&out.as_str()=="base"&&r.buffered()==0&&!r.eof()&&!r.read_ready()?)
+ missing=false
+ _=r.peek_byte() !read {missing=true;none}
+ assert(missing&&r.buffered()==0&&!r.eof()&&!r.read_ready()?)
+ assert(r.write_str("x")?==1)
+ reply byte[1]
+ client.read_exact(reply[..])?
+ assert(reply[0]=='x')
+ r.shutdown_write()?
+ assert(client.poll_read(1500)&&client.read_into(reply[..])?==0)
+ _=client.write_str("y")?
+ assert(r.read_ready(1500)?&&r.peek_byte()?=='y')
+ rejected=false
+ _=r.write_str("z",1500) !net {rejected=true;0}
+ assert(rejected&&r.fd()==-1&&r.read_ready()?&&r.read_byte()?=='y')
+ missing=false
+ _=r.read_byte() !read {missing=true;none}
+ assert(missing&&!r.eof())
+ closed=false
+ _=r.read_ready() !net {closed=true;false}
+ assert(closed)
+
+test "a negative TCP descriptor reports a read error even after a rejected write":
+ r=bufio_tcp.reader(net.TcpStream{fd=-2 open=true})
+ missing=false
+ _=r.read_byte() !read {missing=true;none}
+ assert(missing&&!r.eof()&&r.fd()==-1)
+ rejected=false
+ _=r.write_str("invalid",0) !net {rejected=true;0}
+ assert(rejected&&r.fd()==-1)
+ missing=false
+ _=r.peek_byte() !read {missing=true;none}
+ assert(missing&&!r.eof())
+ closed=false
+ _=r.read_ready() !net {closed=true;false}
+ assert(closed)

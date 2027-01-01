@@ -1,0 +1,84 @@
+/// Read buffered requests and reply on one TCP stream.
+/// Reads have no timeout. A nonblocking read that would block fails with `read`.
+/// Line and exact reads can consume a prefix before reporting an error.
+
+import std/bufio
+import std/net
+import std/str
+
+/// Owns one stream and preserves unread bytes across replies.
+struct Reader: _stream net.TcpStream,_b bufio.Reader
+
+_fd(stream const *net.TcpStream) int: if stream.open&&stream.fd>=0: stream.fd else: -1
+
+/// Move `stream` into a reader. A zero capacity selects the default 8192 bytes.
+reader(stream net.TcpStream,cap uint=8192) Reader uses alloc:
+ fd=_fd(&stream)
+ Reader{_stream=stream _b=bufio.reader_fd(fd,cap)}
+
+/// Borrow the socket descriptor for polling, or return -1 if closed.
+/// Unregister it before closing the reader or writing a reply that could close the stream.
+Reader.fd() int: _fd(&_stream)
+
+/// Report buffered input, EOF, socket data, hangup or a socket error. A line may still need more input.
+/// A negative timeout sets no deadline. A shutdown signal can wake the poll and return false.
+/// A closed stream fails with `net` once the buffer drains.
+Reader.read_ready(timeout_ms int=0) bool!net uses net:
+ if buffered()>0: return true
+ _stream.open else net
+ eof()||_stream.poll_events(net.POLL_IN,timeout_ms)?!=0
+
+/// Write the entire reply within one timeout. A timeout or I/O error closes the stream.
+/// An invalid timeout fails before sending and keeps the stream open. Buffered input stays readable.
+Reader.write_str(s str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
+ _b.set_read_fd(-1)
+ defer: _b.set_read_fd(fd())
+ _stream.write_str_timeout(s,timeout_ms)?
+
+/// Finish sending and keep reading until the peer closes its side.
+Reader.shutdown_write()!net uses net: _stream.shutdown_write()?
+
+/// Close the stream and release the buffer.
+Reader.close() uses io alloc:
+ _b.close()
+ _stream.close()
+
+/// Count the unread bytes already in memory.
+Reader.buffered() uint: _b.buffered()
+
+/// Return true once EOF is known and all buffered input has been consumed.
+Reader.eof() bool: _b.eof()
+
+/// Consume the next byte, or return `none` at EOF.
+Reader.read_byte() ?byte!read uses io: _b.read_byte()?
+
+/// Return the next byte without consuming it, or return `none` at EOF.
+Reader.peek_byte() ?byte!read uses io: _b.peek_byte()?
+
+/// Read up to `dst.len` bytes. Return zero at EOF or for an empty destination.
+Reader.read(dst bytes) uint!read uses io: _b.read(dst)?
+
+/// Append through the delimiter or EOF. On error, restore the original contents of `out`.
+Reader.read_until_into(delim byte,out *str.Buf,max_bytes uint=1048576) bool!read|toolong uses io alloc:
+ _b.read_until_into(delim,out,max_bytes)?
+
+/// Append a line without its LF or CRLF, returning false at clean EOF.
+Reader.read_line_into(out *str.Buf,max_bytes uint=1048576) bool!read|toolong uses io alloc:
+ _b.read_line_into(out,max_bytes)?
+
+/// Borrow the next line without its LF or CRLF. Keep the reader and scratch unchanged while using it.
+Reader.read_line_view(scratch *str.Buf,max_bytes uint=1048576) ?str!read|toolong uses io alloc:
+ _b.read_line_view(scratch,max_bytes)?
+
+/// Read an owned line without its LF or CRLF, or return `none` at EOF.
+Reader.read_line(max_bytes uint=1048576) ?str.Buf!read|toolong uses io alloc: _b.read_line(max_bytes)?
+
+/// Append exactly `n` bytes. Restore `out` on error.
+Reader.read_exact_into(n uint,out *str.Buf)!read|eof uses io alloc: _b.read_exact_into(n,out)?
+
+/// Append at most `max_bytes` through EOF. Restore `out` on error.
+Reader.read_all_into(out *str.Buf,max_bytes uint=67108864)!read|toolong uses io alloc:
+ _b.read_all_into(out,max_bytes)?
+
+/// Skip through the delimiter or EOF and return the number of bytes consumed.
+Reader.skip_until(delim byte) uint!read uses io: _b.skip_until(delim)?
