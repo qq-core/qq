@@ -21,21 +21,21 @@ def _batches(files, limit):
 
 
 def suites(c):
+    # Larger compiler suites need room for a separate verified build per file.
     groups = (
-        (PILOT, "mir_*_test.qq", "test_shared_", {"mir_entry", "mir_abi", "mir_coalesce"}),
-        ("selfhost/mir2", "*_test.qq", "test_shared_mir2_", {"verify"}),
-        ("selfhost/src", "mirv2_*_test.qq", "test_shared_", {"mirv2_bridge", "mirv2_c11", "mirv2_c11_invoke"}),
-        ("selfhost/src", "a64_*_test.qq", "test_shared_", {"a64_asm_range", "a64_fixup", "a64_load"}),
-        ("selfhost/src", "verify_mc_thumb*_test.qq", "test_", {"verify_mc_thumb", "verify_mc_thumb_stack"}),
+        (PILOT, "mir_*_test.qq", "test_shared_", 10, {"mir_entry", "mir_abi", "mir_coalesce"}),
+        ("selfhost/mir2", "*_test.qq", "test_shared_mir2_", 10, {"verify"}),
+        ("selfhost/src", "mirv2_*_test.qq", "test_shared_", 6, {"mirv2_bridge", "mirv2_c11", "mirv2_c11_invoke"}),
+        ("selfhost/src", "a64_*_test.qq", "test_shared_", 6, {"a64_asm_range", "a64_fixup", "a64_load"}),
+        ("selfhost/src", "verify_mc_thumb*_test.qq", "test_", 6, {"verify_mc_thumb", "verify_mc_thumb_stack"}),
     )
     # The direct burndown and x64 cmov suites already run these release drivers.
     covered = {"selfhost/src/verify_mc_x64_cmov_test.qq", "selfhost/src/verify_x64_decode_test.qq"}
     jobs = [("test_shared_mir", c.both)]
-    for folder, pattern, prefix, required in groups:
+    for folder, pattern, prefix, limit, required in groups:
         options = () if folder == PILOT else ("--verify-output",)
-        # Full compiler roots can each consume the interpreter deadline.
         files = list(_test_files(folder, required, pattern))
-        for batch in _batches(files, 10 if folder == "selfhost/mir2" else 1):
+        for batch in _batches(files, limit):
             names, paths = zip(*batch)
             covered.update(paths)
             label = "mir_typed_abi" if folder == PILOT and "mir_abi" in names else names[0]
