@@ -51,10 +51,11 @@ def render_markdown(report):
         f"We timed {m['exec_runs']} {'run' if m['exec_runs'] == 1 else 'runs'} per program "
         f"after {m['warmup']} warm-up {'run' if m['warmup'] == 1 else 'runs'}."
     )
-    if report["tasks"] and all("run_order" in row for row in report["tasks"]):
+    if report["tasks"] and all("compile_order" in row and "run_order" in row for row in report["tasks"]):
         lines.append(
-            "For each task we finished all builds before running each program once per round. "
-            "The JSON lists the order of every round, including warmups, and each measured time in nanoseconds."
+            "For each task we built each compiled program once per round, then ran each program once per round. "
+            "We checked stdout against the expected result for the task. "
+            "The JSON lists build and execution order, including warmups, and measured times in nanoseconds."
         )
     if m.get("programs_sha256"):
         lines.append(f"SHA-256 of the task paths and source text is `{m['programs_sha256']}`.")

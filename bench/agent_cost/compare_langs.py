@@ -25,8 +25,15 @@ else:
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
-TASK_ARGS = {
-    "06_cli_filter": ["WARN", "25000"],
+# Fixed arguments and exact stdout. Agreement alone cannot check a single installed language.
+CASES = {
+    "01_tot": ([], b"7275997960\n"),
+    "02_fib_dp": ([], b"211325108\n"),
+    "03_csv_sum": ([], b"144000240000\n"),
+    "04_kv_json": ([], b"57600240000\n"),
+    "05_crc32": ([], b"1331417882\n"),
+    "06_cli_filter": (["WARN", "25000"], b"7502375000\n"),
+    "07_ringbuf": ([], b"1376490270136280511\n"),
 }
 
 # Shared linker flags for the C and Rust reference programs.
@@ -115,15 +122,26 @@ def timed_runs(commands, order, warmup):
     return samples, outputs
 
 
-def timed_compile(build_fn, runs=3):
-    times_ms = []
-    size_bytes = 0
-    for _ in range(runs):
-        t0 = time.perf_counter_ns()
-        out_path = build_fn()
-        times_ms.append((time.perf_counter_ns() - t0) / 1e6)
-        size_bytes = out_path.stat().st_size
-    return statistics.median(times_ms), size_bytes, out_path
+def timed_builds(builds, order, env):
+    samples = {key: [] for key in builds}
+    for keys in order:
+        for key in keys:
+            cmd, output = builds[key]
+            output.unlink(missing_ok=True)
+            options = {"cwd": ROOT, "env": env} if key == "qq" else {}
+            start = time.perf_counter_ns()
+            try:
+                subprocess.run(cmd, capture_output=True, check=True, timeout=60, **options)
+            except subprocess.CalledProcessError as error:
+                if "-lz" in cmd:
+                    detail = error.stderr.decode(errors="replace").strip()
+                    msg = f"{cmd[0]} failed on 05_crc32. Check the zlib development files."
+                    raise RuntimeError(f"{msg}\n{detail}") from error
+                raise
+            samples[key].append(time.perf_counter_ns() - start)
+            if not output.is_file():
+                raise ValueError(f"{cmd[0]} did not produce {output.name}")
+    return samples
 
 
 def tool_version(cmd, lines=1):
@@ -236,31 +254,25 @@ def check_qq_task(qq_bin, src_path, env):
     return safe
 
 
-def build_reference(command, output):
-    output.unlink(missing_ok=True)
-    try:
-        subprocess.run([*command, "-o", str(output)], capture_output=True, check=True, timeout=60)
-    except subprocess.CalledProcessError as error:
-        if "-lz" in command:
-            detail = error.stderr.decode(errors="replace").strip()
-            msg = f"{command[0]} failed on 05_crc32. Check the zlib development files."
-            raise RuntimeError(f"{msg}\n{detail}") from error
-        raise
-    return output
+def default_rounds(count):
+    # Use complete cycles of round_orders with at least nine measured rounds.
+    return 12 if count in (3, 4) else 10
 
 
 def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     tasks = sorted(p.name for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "prog.qq").is_file())
+    if set(tasks) != CASES.keys():
+        raise ValueError(f"task directories and expected results differ for {sorted(set(tasks) ^ CASES.keys())}")
     refs = [("c", "c", "clang", "-O3"), ("rust", "rs", "rustc", "-O")]
     refs = [ref for ref in refs if shutil.which(ref[2])]
     has_go = bool(shutil.which("go"))
     has_py = bool(shutil.which("python3"))
-
+    compiled = 1 + len(refs) + has_go
+    if compile_runs is None:
+        compile_runs = default_rounds(compiled)
     if exec_runs is None:
-        # Use complete cycles of round_orders with at least nine measured rounds.
-        count = 1 + len(refs) + has_go + has_py
-        exec_runs = 12 if count in (3, 4) else 10
+        exec_runs = default_rounds(compiled + has_py)
 
     # Collect all sources for single-pass tokenization
     tok_inputs = {}
@@ -303,7 +315,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
         tmp_dir = Path(tmp)
         for t in tasks:
             tdir = TASKS_DIR / t
-            args = TASK_ARGS.get(t, [])
+            args, expected_out = CASES[t]
             safe = check_qq_task(qq_bin, tdir / "prog.qq", env)
             row = {
                 "task": t,
@@ -323,41 +335,28 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                 "qq_pretty": counts(f"{t}:qq_pretty"),
                 "langs": {},
             }
-            commands = {}
-
-            def compile_program(key, ext, build):
-                ms, size, exe = timed_compile(build, runs=compile_runs)
-                commands[key] = [str(exe), *args]
-                row["langs"][key] = dict(counts(f"{t}:{ext}"), compile_ms=round(ms, 2), bin_bytes=size)
-
             out_qq = tmp_dir / f"{t}_qq"
             qq_cmd = [str(qq_bin), "build", "--release", str(tdir / "prog.qq"), "-o", str(out_qq)]
-
-            def build_qq():
-                if out_qq.exists():
-                    out_qq.unlink()
-                subprocess.run(qq_cmd, cwd=ROOT, env=env, capture_output=True, check=True, timeout=60)
-                return out_qq
-
-            compile_program("qq", "qq", build_qq)
+            builds = {"qq": (qq_cmd, out_qq)}
+            row["langs"]["qq"] = counts(f"{t}:qq")
             flags = REFERENCE_LIBS.get(t, [])
             for key, ext, compiler, opt in refs:
                 output = tmp_dir / f"{t}_{ext}"
-                cmd = [compiler, opt, str(tdir / f"prog.{ext}"), *flags]
-                compile_program(key, ext, lambda: build_reference(cmd, output))
-                row["langs"][key]["link_flags"] = flags
-
+                cmd = [compiler, opt, str(tdir / f"prog.{ext}"), *flags, "-o", str(output)]
+                builds[key] = (cmd, output)
+                row["langs"][key] = dict(counts(f"{t}:{ext}"), link_flags=flags)
             if has_go:
-                out_go = tmp_dir / f"{t}_go"
-                def build_go():
-                    if out_go.exists():
-                        out_go.unlink()
-                    subprocess.run(["go", "build", "-o", str(out_go), str(tdir / "prog.go")],
-                                   capture_output=True, check=True, timeout=60)
-                    return out_go
+                output = tmp_dir / f"{t}_go"
+                builds["go"] = (["go", "build", "-o", str(output), str(tdir / "prog.go")], output)
+                row["langs"]["go"] = counts(f"{t}:go")
 
-                compile_program("go", "go", build_go)
-
+            row["compile_order"] = list(round_orders(builds, compile_runs, 0))
+            timings = timed_builds(builds, row["compile_order"], env)
+            commands = {}
+            for key, (_, exe) in builds.items():
+                commands[key] = [str(exe), *args]
+                row["langs"][key].update(compile_ns=timings[key], bin_bytes=exe.stat().st_size,
+                                         compile_ms=round(statistics.median(timings[key]) / 1e6, 2))
             if has_py:
                 commands["python"] = ["python3", str(tdir / "prog.py"), *args]
                 row["langs"]["python"] = dict(counts(f"{t}:py"), compile_ms=None, bin_bytes=None)
@@ -365,7 +364,6 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
             order = list(round_orders(commands, exec_runs, warmup))
             row["run_order"] = order
             samples, outputs = timed_runs(commands, order, warmup)
-            expected_out = outputs["qq"]
             for key, lang in row["langs"].items():
                 if outputs[key] != expected_out:
                     raise ValueError(f"{t} {key} printed {outputs[key]!r}, expected {expected_out!r}")
@@ -411,17 +409,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  epilog="The C and Rust CRC-32 programs require the zlib development files (-lz).")
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    ap.add_argument("--compile-runs", type=int, default=3)
+    ap.add_argument("--compile-runs", type=int,
+                    help="build rounds per task (default 12 for three or four compilers, 10 otherwise)")
     ap.add_argument("--runs", type=int,
-                    help="measured rounds per task (default 12 for three or four programs, 10 otherwise)")
-    ap.add_argument("--warmup", type=int, default=1)
+                    help="execution rounds per task (default 12 for three or four programs, 10 otherwise)")
+    ap.add_argument("--warmup", type=int, default=1, help="untimed execution rounds per task (default 1)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--markdown", action="store_true")
     ap.add_argument("--write-md", type=Path)
     ap.add_argument("--stripped-sizes", action="store_true",
                     help="verify and measure scratch copies made with llvm-strip --strip-all")
     args = ap.parse_args()
-    if args.compile_runs < 1 or (args.runs is not None and args.runs < 1) or args.warmup < 0:
+    if any(n is not None and n < 1 for n in (args.compile_runs, args.runs)) or args.warmup < 0:
         ap.error("compile and execution runs must be positive and warmup must be nonnegative")
 
     strip_tool = shutil.which("llvm-strip") if args.stripped_sizes else None

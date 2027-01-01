@@ -85,7 +85,7 @@ class ReportTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
                 compare.timed_runs({"qq": ["fixture"]}, [("qq",), ("qq",)], warmup)
 
-    def run_with_tools(self, tools, python_stdout=b"42\n", *, runs=1, warmup=0, events=None):
+    def run_with_tools(self, tools, *, runs=1, warmup=0, compile_runs=1, events=None, wrong=()):
         builds = {}
 
         def invoke(cmd, **kwargs):
@@ -93,6 +93,7 @@ class ReportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
             if "-o" in cmd:
                 dest = Path(cmd[cmd.index("-o") + 1])
+                self.assertFalse(dest.exists())
                 if events is not None:
                     events.append(("build", dest.name))
                 builds[dest.name] = cmd
@@ -100,10 +101,14 @@ class ReportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, b"")
             if kwargs.get("text"):
                 return subprocess.CompletedProcess(cmd, 0, "fixture")
+            name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else Path(cmd[0]).name
             if events is not None:
-                name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else Path(cmd[0]).name
                 events.append(("run", name))
-            stdout = python_stdout if cmd[0] == "python3" else b"42\n"
+            task, ext = name.rsplit("_", 1)
+            args, stdout = compare.CASES[task]
+            self.assertEqual(cmd[2 if ext == "py" else 1:], args)
+            if ext in wrong:
+                stdout = stdout.replace(b"\n", b"\r\n")
             return subprocess.CompletedProcess(cmd, 0, stdout)
 
         safety = report()["tasks"][0]["qq_safety"]
@@ -113,37 +118,39 @@ class ReportTests(unittest.TestCase):
                 patch.object(compare, "file_sha256", return_value="fixture"), \
                 patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
                 patch("subprocess.run", side_effect=invoke):
-            return compare.run_suite("qq", compile_runs=1, exec_runs=runs, warmup=warmup), builds
+            return compare.run_suite("qq", compile_runs=compile_runs, exec_runs=runs, warmup=warmup), builds
 
     def test_rounds_match_process_order_after_all_builds(self):
         exts = {"qq": "qq", "c": "c", "rust": "rs", "go": "go", "python": "py"}
         tools = ["clang", "rustc", "go", "python3"]
-        for count in (3, 4, 5):
+        for count in (2, 3, 4, 5):
             events = []
-            data, _ = self.run_with_tools(tools[:count - 1], runs=None, warmup=2, events=events)
-            runs = data["meta"]["exec_runs"]
-            self.assertGreaterEqual(runs, 9)
+            data, _ = self.run_with_tools(tools[:count - 1], compile_runs=None, runs=None, warmup=2, events=events)
             expected = []
             for row in data["tasks"]:
                 task = row["task"]
-                keys = list(row["langs"])
-                self.assertEqual(len(keys), count)
-                expected.extend(("build", f"{task}_{exts[k]}") for k in keys if k != "python")
-                order = row["run_order"]
-                self.assertEqual(len(order), runs + 2)
-                for group in order:
-                    self.assertCountEqual(group, keys)
-                    expected.extend(("run", f"{task}_{exts[k]}") for k in group)
-                for column in zip(*order[2:]):
-                    self.assertCountEqual(column, keys * (runs // count))
-                for lang in row["langs"].values():
-                    self.assertEqual(len(lang["run_ns"]), runs)
+                self.assertEqual(len(row["langs"]), count)
+                for phase, label, skip in (("compile", "build", 0), ("run", "run", 2)):
+                    keys = [k for k in row["langs"] if phase == "run" or k != "python"]
+                    order = row[f"{phase}_order"]
+                    runs = data["meta"]["compile_runs" if phase == "compile" else "exec_runs"]
+                    self.assertGreaterEqual(runs, 9)
+                    self.assertEqual(len(order), runs + skip)
+                    for group in order:
+                        self.assertCountEqual(group, keys)
+                        expected.extend((label, f"{task}_{exts[k]}") for k in group)
+                    for column in zip(*order[skip:]):
+                        self.assertCountEqual(column, keys * (runs // len(keys)))
+                    for k in keys:
+                        self.assertEqual(len(row["langs"][k][f"{phase}_ns"]), runs)
             self.assertEqual(events, expected)
             self.assertIn("once per round", render_markdown(data))
 
-    def test_cross_language_stdout_before_display(self):
-        with self.assertRaisesRegex(ValueError, r"01_tot python printed .* expected"):
-            self.run_with_tools(["python3"], b"42\r\n")
+    def test_exact_answer_even_when_all_outputs_agree(self):
+        for tools, wrong, first in (([], ["qq"], "qq"), (["python3"], ["py"], "python"),
+                                    (["clang", "python3"], ["qq", "c", "py"], "qq")):
+            with self.subTest(tools=tools), self.assertRaisesRegex(ValueError, f"01_tot {first} printed .* expected"):
+                self.run_with_tools(tools, wrong=wrong)
 
     def test_reference_commands_match_recorded_flags(self):
         data, builds = self.run_with_tools(["clang", "rustc"])
@@ -192,15 +199,15 @@ class ReportTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(receipt))
                 self.assertEqual(len(cmd), 6)
                 events.append("build")
-            else:
-                events.append("run")
-            return subprocess.CompletedProcess(cmd, 0, b"ok\n")
+                return subprocess.CompletedProcess(cmd, 0, b"")
+            events.append("run")
+            task = Path(cmd[0]).name.removesuffix("_qq")
+            return subprocess.CompletedProcess(cmd, 0, compare.CASES[task][1])
 
         def strip(tool, path, args, stdout):
             self.assertEqual(tool, "llvm-strip")
             self.assertEqual(path.read_bytes(), b"executable")
-            self.assertEqual(args, compare.TASK_ARGS.get(path.name.removesuffix("_qq"), []))
-            self.assertEqual(stdout, b"ok\n")
+            self.assertEqual((args, stdout), compare.CASES[path.name.removesuffix("_qq")])
             events.append("strip")
             return 3
 
@@ -233,7 +240,7 @@ class ReportTests(unittest.TestCase):
                     self.assertEqual(task["langs"]["qq"]["bin_bytes"], len(b"executable"))
                     self.assertEqual(task["langs"]["qq"].get("stripped_bin_bytes"), 3 if tool else None)
                     self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
-                    self.assertEqual(task["stdout"], "ok")
+                    self.assertEqual(task["stdout"] + "\n", compare.CASES[task["task"]][1].decode())
 
     def test_stripped_copy_keeps_exact_stdout_and_original(self):
         with tempfile.TemporaryDirectory() as directory:
