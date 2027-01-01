@@ -136,17 +136,17 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
         let (Expr::AddrOf(_), span) = arena.get_expr(id) else { return None };
         let dst = *cfg.values.get(op.aux as usize + i)?;
         let o = cfg.ops.iter().find(|o| o.kind == SC_BORROW && o.origin_expr == id.0 && o.dst == dst)?;
-        // Packed keys lose index and dereference identity. Only compare complete field paths.
+        // Compare full field paths even when the packed key cannot represent their suffix.
         let p = cfg.places.get(o.place as usize)?;
         let start = p.projection_start as usize;
         let fields = cfg.projections.get(start..start + p.projection_len as usize)?;
-        let key = place_key(cfg, o.place);
-        (!saturated_path(key) && fields.iter().all(|f| f.kind == SC_PROJ_FIELD)).then_some((key, span))
+        fields.iter().all(|f| f.kind == SC_PROJ_FIELD).then_some((o.place, p, fields, span))
     };
-    let (key, first) = address(i, a.expr)?;
-    if !matches!(root_kind(key), SC_ROOT_LOCAL | SC_ROOT_PARAM) { return None; }
-    let (other, second) = address(j, b.expr)?;
-    (overlap(key, other) && first.file == second.file && first.start < second.start).then_some((root_only(key), first, second))
+    let (pid, p, left, first) = address(i, a.expr)?;
+    if !matches!(p.root_kind, SC_ROOT_LOCAL | SC_ROOT_PARAM) { return None; }
+    let (_, q, right, second) = address(j, b.expr)?;
+    if p.root_kind != q.root_kind || p.root != q.root || left.iter().zip(right).any(|(x, y)| x.value != y.value) { return None; }
+    (first.file == second.file && first.start < second.start).then(|| (root_key(cfg, pid), first, second))
 }
 
 // Walk backwards to encounter the innermost defer first. All operations at

@@ -131,13 +131,11 @@ _address(sm *Sema,cfg const *Scfg,op ScfgOp,i uint) uint:
  for o in cfg.ops:
   if o.kind!=SC_BORROW||o.origin_expr!=a.val||o.dst!=dst: continue
   if o.place>=cfg.places.len: break
-  // Packed keys lose index and dereference identity. Only compare complete field paths.
+  // Compare full field paths even when the packed key cannot represent their suffix.
   p=cfg.places[o.place]
   for j..p.projection_n:
    if cfg.projections[p.projection_s+j].kind!=SC_PROJ_FIELD: return NO
-  key=place_key(cfg,o.place)
-  if saturated_path(key): break
-  return key
+  return o.place
  NO
 
 _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc mem:
@@ -161,12 +159,21 @@ _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc m
    ty=sm.fparams[f.par_s+pi].ty
    if sm.is_ptr(ty)&&!sm.is_const_ptr(ty): mut_ptr=true
   if !mut_ptr: return
-  key=_address(sm,cfg,op,first)
-  if !(key_root_kind(key) in SC_ROOT_LOCAL,SC_ROOT_PARAM)||!keys_overlap(key,_address(sm,cfg,op,second)): return
+  left=_address(sm,cfg,op,first)
+  if left==NO: return
+  p=cfg.places[left]
+  if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_PARAM): return
+  right=_address(sm,cfg,op,second)
+  if right==NO: return
+  q=cfg.places[right]
+  if p.root_kind!=q.root_kind||p.root!=q.root: return
+  for i..p.projection_n:
+   if i==q.projection_n: break
+   if cfg.projections[p.projection_s+i].value!=cfg.projections[q.projection_s+i].value: return
   a=sm.ctx.exprs[sm.ctx.cargs[ex.d+first].val]
   b=sm.ctx.exprs[sm.ctx.cargs[ex.d+second].val]
   if a.file!=b.file||a.line>b.line||(a.line==b.line&&a.col>=b.col): return
-  t.owner=_declaration(sm,cfg,key_root_only(key),at)
+  t.owner=_declaration(sm,cfg,root_key(cfg,left),at)
   t.borrow=SourceLoc{a.file a.line a.col}
   t.conflict=SourceLoc{b.file b.line b.col}
   return

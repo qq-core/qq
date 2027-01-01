@@ -477,6 +477,31 @@ def held_argument(binary, wd):
     require(rows[3]["timeline"] == events((BORROW, 22, 2), (END, 26, 3), (CONFLICT, 27, 4)), rows[3])
 
 
+def deep_field_arguments(binary, wd):
+    # The field suffix lies beyond the packed path. Check both prefix orders.
+    levels = "".join(f"struct P{i+1}: inner P{i}\n" for i in range(20))
+    path = "p" + ".inner" * 20
+    source = "struct P0: a,b uint, slots uint[2]\n" + levels + f"""write(a,b *uint): *a=*b
+parent(r *P0,b *uint): r.a=*b
+f(p *P20,i,j uint):
+ write(&{path}.a,&{path}.a)
+ parent(&{path},&{path}.a)
+ parent(b=&{path}.a,r=&{path})
+ write(&{path}.a,&{path}.b)
+ write(&{path}.slots[i],&{path}.slots[j])
+"""
+    (wd / NAME).write_text(source)
+    rows = errors(binary, wd)
+    require([(r["code"], r["line"], r["col"]) for r in rows] == [("E132", n, 2) for n in (25, 26, 27, 29)], rows)
+    lines = source.splitlines()
+    for row in rows[:3]:
+        n = row["line"]
+        call = lines[n - 1]
+        require(row["timeline"] == events((OWNER, 24, 3), (BORROW, n, call.index("&") + 1),
+                                           (CONFLICT, n, call.rindex("&") + 1)), row)
+    require(rows[-1]["timeline"] == events((CONFLICT, 29, 2)), rows[-1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -492,6 +517,7 @@ def main():
             deferred_bodies(binary, Path(folder))
             repairs(binary, Path(folder))
             held_argument(binary, Path(folder))
+            deep_field_arguments(binary, Path(folder))
     print("PASS ownership timelines and checked cleanup suggestions in both compilers")
 
 
