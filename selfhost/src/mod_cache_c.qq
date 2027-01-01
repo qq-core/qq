@@ -163,6 +163,7 @@ _flag(s str) bool:
  (s in "-std=c11","-O0","-O1","-O2","-O3","-Os","-Oz","-fno-strict-aliasing","-ffp-contract=off",
   "-fno-omit-frame-pointer","-momit-leaf-frame-pointer","-pthread","-Wno-unused-label","-Wno-unused-variable",
   "-Wno-unused-function","-Wno-parentheses-equality","-Wno-address-of-packed-member",
+  "-march=x86-64","-march=x86-64-v2","-march=x86-64-v3","-march=x86-64-v4",
   "-DQQ_STATIC","-fPIC","-fvisibility=hidden")
 
 // Normalize the private staging paths only after checking the exact driver shape.
@@ -295,3 +296,19 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool
 _restore(obj,data str) bool uses io alloc mem:
  fs.write_atomic_ex(obj,data,0o600,true) !_: return false
  true
+
+test "C object keys distinguish explicit CPU levels and skip host selection and remarks":
+ use sp=pool_new()
+ use seen=vec.new<str>()
+ for flag in ["-O3","-march=x86-64","-march=x86-64-v2","-march=x86-64-v3","-march=x86-64-v4",
+  "-march=native","-mcpu=native","-march=x86-64-v5","-Rpass=loop-vectorize"]:
+  h=crypto.sha256_init()
+  dirs=object_args(&h,"/stage/c",["/usr/bin/env","TMPDIR=/stage","TMP=/stage","TEMP=/stage","clang",
+   "-ffile-prefix-map=/stage/c=.",flag,"-c","/stage/c/a.c","-o","/stage/a.o"])
+  if paths=dirs:
+   use owned=paths
+   key=mod_cache_io.digest(&sp,&h)
+   for old in seen: assert(old!=key)
+   seen.push(key)
+  else: assert(seen.len==5)
+ assert(seen.len==5)
