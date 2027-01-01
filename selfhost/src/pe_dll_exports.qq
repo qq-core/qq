@@ -1,6 +1,7 @@
 /// Inspect named exports in a Win64 DLL using positional reads.
 import std/bytes: read_u16_le,read_u32_le
 import std/fs
+import std/mem
 
 pkg enum Kind: missing,executable,data,forwarded
 
@@ -10,15 +11,20 @@ struct FileRange: off,len uint
 // A collision replaces one entry. Check the file offset and available bytes on every hit.
 struct Probe: off,len uint,buf byte[48]
 
+// A window starts at a nonzero file offset in the export section.
+struct Window: off uint,buf byte[1024]
+
 pkg struct Reader:
  probes Probe[31]
  sections Vec<Section>
  cache Vec<byte>
- start uint
+ windows Vec<Window>
+ start,dir_off uint
+ repeat bool
  image,headers,dir,dir_size,nfunc,nname uint
  functions_off,names_off,ordinals_off uint
 
-Reader.close() uses alloc {sections.close();cache.close()}
+Reader.close() uses alloc {sections.close();cache.close();windows.close()}
 
 _fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
 
@@ -37,6 +43,8 @@ Reader._section(rva uint) ?uint:
  none
 
 Reader._fill(f const *fs.File,off,size uint,table bool=false) !bad_pe uses io alloc:
+ // Reserve exact space so vector growth cannot consume the window budget.
+ if size>cache.cap: _=mem.replace(&cache,vec.with_cap<byte>(size))
  cache.reset_zeros(size)
  // Split at 8 KiB so each read spans at least 4 KiB and can trigger read-ahead.
  cut=if table&&size>=8192: size/2 else: 0
@@ -44,11 +52,35 @@ Reader._fill(f const *fs.File,off,size uint,table bool=false) !bad_pe uses io al
  f.pread_exact(cache[cut..],off+cut) !_: fail bad_pe
  start=off
 
+Reader._window(f const *fs.File,pos,size uint) str!bad_pe uses io:
+ width=windows[0].buf.len
+ skip=pos%width
+ page=pos-skip
+ i=(pos/width)%windows.len
+ base=dir_off+page
+ if windows[i].off!=base:
+  n=dir_size-page
+  n min=width
+  got=f.pread(windows[i].buf[..n],base) !read: 0
+  if got==n: windows[i].off=base
+  else:
+   // Stop reading ahead. Only the requested bytes have to be present.
+   dir_off=0
+   n>size||got!=0 else bad_pe
+   if got<skip+size:
+    got max=skip
+    f.pread_exact(windows[i].buf[got..skip+size],base+got) !_: fail bad_pe
+ windows[i].buf[skip..skip+size] as str
+
 Reader._view(f const *fs.File,off uint,dst bytes) str!bad_pe uses io:
  if off>=start&&_fits(cache.len,off-start,dst.len): return cache[off-start..off-start+dst.len] as str
- // Binary searches revisit short strings and table entries near the middle.
- i=off%probes.len
- if dst.len<=probes[i].buf.len:
+ if dir_off!=0&&off>=dir_off:
+  pos=off-dir_off
+  width=windows[0].buf.len
+  if dst.len<=width-pos%width&&_fits(dir_size,pos,dst.len): return _window(f,pos,dst.len)?
+ // Only repeated binary searches revisit the middle probes.
+ if repeat&&dst.len<=probes[0].buf.len:
+  i=off%probes.len
   if probes[i].off!=off||probes[i].len<dst.len:
    probes[i].len=0
    f.pread_exact(probes[i].buf[..dst.len],off) !_: fail bad_pe
@@ -105,11 +137,19 @@ pkg Reader.load(f const *fs.File,lookups uint) !bad_pe|other_machine uses io all
  budget=(if lookups<64: lookups else: 64)*4096
  if machine==0x8664&&dir!=0&&dir_size<=budget:
   if range=_file(dir,dir_size): _fill(f,range.off,dir_size)?
+ repeat=lookups>1
  _exports(f)?
  // Search may continue past a structurally valid DLL for another machine.
  if machine!=0x8664: fail other_machine
- // A large directory can still have a small table shared by every binary search.
- if lookups>1&&dir_size>budget&&nname!=0&&nname*4<=budget: _fill(f,names_off,nname*4,true)?
+ // Prefer the shared name pointer table. Spend the remaining budget
+ // on nearby fields only when the directory maps to one file range.
+ if lookups<=1||dir_size<=budget||nname==0: return
+ if nname*4<=budget: _fill(f,names_off,nname*4,true)?
+ if cache.cap+Window.size<=budget:
+  if range=_file(dir,dir_size):
+   count=(budget-cache.cap)/Window.size
+   _=mem.replace(&windows,vec.filled(count,Window{}))
+   dir_off=range.off
 
 Reader._exports(f const *fs.File) !bad_pe uses io:
  if dir==0: return
@@ -134,10 +174,15 @@ Reader._cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io:
  i=0
  limit=if name.len<range.len: name.len+1 else: range.len
  while i<limit:
-  left=limit-i;n=if left<buf.len: left else: buf.len
+  n=limit-i
   off=range.off+i
-  if off>=start&&off-start<cache.len: n min=cache.len-(off-start)
-  part=_view(f,off,buf[..n])?
+  part=if off>=start&&off-start<cache.len:
+   at=off-start
+   n min=cache.len-at
+   cache[at..at+n] as str
+  else:
+   n min=buf.len
+   _view(f,off,buf[..n])?
   k=if n<name.len-i: n else: name.len-i
   order=str.cmp(part[..k],name[i..i+k])
   if order!=0: return order

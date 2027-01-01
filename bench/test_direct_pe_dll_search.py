@@ -228,13 +228,25 @@ def check_export_ranges(compile_case, work):
     calls = ["basket", middle, middle + "s"]
     exports = {f"z{i}": None for i in range(1023)}
     exports.update(dict.fromkeys(reversed(calls), BASKETS))
-    exports.update({f"a{i}": None for i in range(1023)})
-    dll(work / "large.dll", exports, 0x180000000)
+    exports.update({f"a{i:04d}": None for i in range(1023)})
+    library = work / "large.dll"
+    dll(library, exports, 0x180000000)
     declarations = "".join(f"extern {s}(a,b i32) i32\n" for s in calls)
     checks = "||".join(f"{s}(7,4)!=31" for s in calls)
     source.write_text(declarations + f"main() int uses mem: ({checks}) as int\n", encoding="ascii")
-    compile_case("large-prefix", [f"-L{work}", "-llarge"], expected={**RUNTIME, "large.dll": calls},
-                 release=True, execute=True, work=work, input_file=source)
+
+    def check_prefix(label):
+        compile_case(label, [f"-L{work}", "-llarge"], expected={**RUNTIME, "large.dll": calls},
+                     release=True, execute=True, work=work, input_file=source)
+
+    check_prefix("large-prefix")
+    # The prefix fits in the last directory window. The next lookup needs
+    # the rest of the same name, still mapped in the section.
+    image = bytearray(library.read_bytes())
+    start = image.index(middle.encode("ascii")) - 0x400
+    pack_into("<I", image, 0x98 + 116, start + len(calls[0]) + 1)
+    library.write_bytes(image)
+    check_prefix("large-prefix-tail")
 
     name = "step_" + "a" * 128
     source.write_text(f"extern {name}(a,b i32) i32\nmain() int uses mem: ({name}(7,4)!=31) as int\n", encoding="ascii")
