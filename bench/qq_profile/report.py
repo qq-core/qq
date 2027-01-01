@@ -122,6 +122,10 @@ UNMAPPED = "[unmapped]"
 AMBIGUOUS = "[ambiguous]"
 
 
+def symbol_only(profile):
+    return profile["method"] == "macos.sample" and profile["build"]["target"] == "aarch64"
+
+
 def rank(profile, top, focus="", folded=None, *, comparison=False, callers_in=""):
     direct = profile["method"] in ("linux.perf", "linux.sigprof")
     if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
@@ -130,7 +134,7 @@ def rank(profile, top, focus="", folded=None, *, comparison=False, callers_in=""
             or profile["threads"] > profile["samples"]):
         raise ValueError("invalid sample count, thread count or interval")
     frames = profile["frames"]
-    if profile["method"] == "macos.sample" and profile["build"]["target"] == "aarch64" and (
+    if symbol_only(profile) and (
             profile.get("pc_lines") or
             any(field in frame for frame in frames.values() for field in ("file", "line", "column")) or
             any(field in alias for aliases in profile.get("shared_symbols", {}).values()
@@ -203,10 +207,9 @@ def rank(profile, top, focus="", folded=None, *, comparison=False, callers_in=""
     result["sample_resolution_pct"] = 100 / total
     hottest = sorted(paths, key=lambda p: (-paths[p], p))[:top]
     warnings = list(profile.get("warnings", []))
-    if not sources:
-        warnings.append("No sampled stack contains a mapped QQ declaration.")
-    elif sources * 2 < total:
-        warnings.append("Fewer than half the samples include mapped QQ source.")
+    if not symbol_only(profile) and sources * 2 < total:
+        warnings.append("Fewer than half the samples include mapped QQ source." if sources else
+                        "No sampled stack contains a mapped QQ declaration.")
     result.update(_sites(profile, keys, top))
     result.update(matched_samples=matched, shared_samples=folded_samples,
                   self=ranked(own, keys), inclusive=ranked(inclusive, keys),

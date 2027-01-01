@@ -156,7 +156,8 @@ def main():
         else:
             if args.report:
                 data = _load(args.report)
-                data["warnings"].append("Locations refer to source at build time. Current files may differ.")
+                if not report.symbol_only(data):
+                    data["warnings"].append("Locations refer to source at build time. Current files may differ.")
             else:
                 with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
                     data = profile(args, Path(root))

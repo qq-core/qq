@@ -126,10 +126,13 @@ def check(compiler, root):
     mac["frames"] = {"walk": dict(image="qq-profiled", name="walk", symbol="walk",
                                  image_start=64, image_end=80)}
     mac["stacks"], mac["leaf_sites"] = [[["walk"], 10]], [[0, 71, 10]]
+    mac["warnings"] = ["Capture warning"]
     replay = result("--report", write("mac-direct.json", mac))
     require(replay["source_samples"] == 0 and replay["self"][0]["name"] == "walk", replay)
+    require(replay["warnings"] == mac["warnings"], replay["warnings"])
     require(replay["sites"][0]["image_offset"] == 71, replay)
-    require(diff(mac, mac)["stdout_equal"])
+    comparison = diff(mac, mac)
+    require(comparison["stdout_equal"] and not any("mapped QQ" in w for w in comparison["warnings"]), comparison)
     shared = copy.deepcopy(mac)
     shared["frames"] = {"shared": dict(image="qq-profiled", name="shared", symbol="shared", alias_count=2)}
     shared["stacks"], shared["leaf_sites"] = [[["shared"], 10]], []

@@ -138,6 +138,8 @@ class Sampling(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folded = Path(tmp.name) / "trace.folded"
+        self.cli = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
+                    "--qq", "missing", "--json"]
 
     def test_recursive_weights_and_repeated_threads(self):
         r = report.rank(self.data, 20)
@@ -345,7 +347,11 @@ Total number in stack
                                  backend_verified=True), frames=frames, shared_symbols={},
                       stacks=[[["walk"], 13]], leaf_sites=[[0, None, 13]])
         build.validate(direct)
-        self.assertEqual(report.rank(direct, 2)["source_samples"], 0)
+        path = self.folded.with_name("direct.json")
+        path.write_text(json.dumps(direct))
+        summary = json.loads(subprocess.check_output([*self.cli, "--report", path]))
+        self.assertEqual(summary["source_samples"], 0)
+        self.assertEqual(summary["warnings"], direct["warnings"])
         for bad in (dict(direct, machine="x86_64"),
                     dict(direct, map_builds=self.data["map_builds"]),
                     dict(direct, build=dict(direct["build"], backend_verified=False)),
@@ -364,11 +370,9 @@ Total number in stack
         missing = self.folded.with_name("missing.json")
         verified.write_text(json.dumps(self.data))
         missing.write_text(json.dumps(dict(self.data, sample_uuid_verified=False)))
-        command = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
-                   "--qq", "missing", "--json"]
 
         def replay(*flags):
-            return json.loads(subprocess.check_output([*command, *flags]))
+            return json.loads(subprocess.check_output([*self.cli, *flags]))
 
         strict = "--require-sample-uuid"
         self.assertIs(replay("--report", missing)["sample_uuid_verified"], False)
@@ -379,7 +383,7 @@ Total number in stack
                             ("before", ["--compare", missing, verified]),
                             ("after", ["--compare", verified, missing])):
             with self.subTest(side=side):
-                result = subprocess.run([*command, strict, *flags], capture_output=True)
+                result = subprocess.run([*self.cli, strict, *flags], capture_output=True)
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertEqual(json.loads(result.stderr), {"error": "missing_sample_uuid", "input": side})
                 self.assertFalse(self.folded.exists())
@@ -392,15 +396,15 @@ Total number in stack
     def test_replay_cli(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sample.json"
-            command = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
-                       "--qq", "missing", "--json"]
-            replay = [*command, "--report", path]
+            replay = [*self.cli, "--report", path]
             path.write_text(json.dumps(self.data))
-            self.assertEqual(json.loads(subprocess.check_output(replay))["samples"], 13)
+            summary = json.loads(subprocess.check_output(replay))
+            self.assertEqual(summary["samples"], 13)
+            self.assertIn("Locations refer to source", " ".join(summary["warnings"]))
             scoped = json.loads(subprocess.check_output([*replay, "--focus", "B!slow", "--callers-in", "dir/"]))
             self.assertEqual([(f["id"], f["focus_samples"]) for f in scoped["callers"]], [("qqf_1", 3)])
             for flags in (["--report", path], ["--compare", path, path, "--focus", "slow"]):
-                invalid = subprocess.run([*command, *flags, "--callers-in", "dir/"], capture_output=True)
+                invalid = subprocess.run([*self.cli, *flags, "--callers-in", "dir/"], capture_output=True)
                 self.assertEqual((invalid.returncode, invalid.stdout), (2, b""))
                 self.assertIn(b"--callers-in requires", invalid.stderr)
             self.data["build"]["source_sha256"] = "0" * 64

@@ -325,7 +325,7 @@ _paths(sp *pool.Pool,p *Profile,keys const *map.StrMap,raw_data str)!format uses
  stacks.ok()&&total==p.samples else format
 
 pkg Profile.coverage_warning() str:
- if mapped>=samples-mapped: return ""
+ if direct||mapped>=samples-mapped: return ""
  if mapped==0: return "No sampled stack contains a mapped QQ declaration."
  "Fewer than half the samples include mapped QQ source."
 

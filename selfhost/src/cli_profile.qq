@@ -103,7 +103,7 @@ _report(sp *pool.Pool,c _Config,raw str,b,folded *Buf) str uses alloc mem io:
   use q=prof_data.parse(sp,after.as_str()) !_: return "invalid second qq.profile.v1 capture"
   use other=prof_events.read(sp,&q) !_: return "invalid second allocation records"
   return prof_compare.render(&p,&q,rows[..],other[..],c.top,c.focus,c.as_json,b)
- if c.report!="":
+ if c.report!=""&&!p.direct:
   head=if json.arr_len(p.warnings)==0: "[" else: pool.join2(sp,p.warnings[..p.warnings.len-1],",")
   p.warnings=pool.join2(sp,head,"\"Locations refer to source at build time. Current files may differ.\"]")
  if p.records!="":
