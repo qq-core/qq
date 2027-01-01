@@ -27,9 +27,17 @@ pkg has_export(names,n str) bool:
   start=lo+(hi-lo)/2
   while start>lo&&names[start-1]>32: start--
   end=start
-  while end<hi&&names[end]>32: end++
-  order=str.cmp(names[start..end],n)
-  if order==0: return true
-  if order<0: lo=end+1
-  else: hi=start
+  while end<hi&&names[end]>32:
+   i=end-start
+   if i==n.len||names[end]!=n[i]: break
+   end++
+  if end==hi||names[end]<=32:
+   if end-start==n.len: return true
+  elif end-start==n.len||names[end]>n[end-start]:
+   hi=start;continue
+  else:
+   // The midpoint is in this name or on its trailing separator.
+   end max=lo+(hi-lo)/2
+   while end<hi&&names[end]>32: end++
+  lo=end+1
  false
