@@ -234,17 +234,14 @@ Asm.fmov_to(dbl bool, fd, rn uint) uses alloc:
  emit((if dbl: 0x9e670000 else: 0x1e270000) | (rn << 5) | fd)
 Asm.fmov_from(dbl bool, rd, fnr uint) uses alloc:
  emit((if dbl: 0x9e660000 else: 0x1e260000) | (fnr << 5) | rd)
-Asm.fp2(base uint, dbl bool, d, n, m uint) uses alloc:
- emit(base | (if dbl: 0x00400000 else: 0) | (m << 16) | (n << 5) | d)
+Asm.fp2(base uint,dbl bool,d,n,m uint) uses alloc: rrr(base|(if dbl: 0x00400000 else: 0),d,n,m)
 Asm.fcsel(dbl bool, d, n, m, cc uint) uses alloc: fp2(0x1e200c00 | ((cc & 15) << 12), dbl, d, n, m)
 Asm.fadd(dbl bool, d, n, m uint) uses alloc: fp2(FP_ADD, dbl, d, n, m)
 Asm.fsub(dbl bool, d, n, m uint) uses alloc: fp2(FP_SUB, dbl, d, n, m)
 Asm.fmul(dbl bool, d, n, m uint) uses alloc: fp2(FP_MUL, dbl, d, n, m)
 Asm.fdiv(dbl bool, d, n, m uint) uses alloc: fp2(FP_DIV, dbl, d, n, m)
-Asm.ldr_fp_reg(dbl bool, dt, rn, rm uint) uses alloc:
- emit(((if dbl: 3 else: 2) << 30) | 0x3c607800 | (rm << 16) | (rn << 5) | dt)
-Asm.str_fp_reg(dbl bool, dt, rn, rm uint) uses alloc:
- emit(((if dbl: 3 else: 2) << 30) | 0x3c207800 | (rm << 16) | (rn << 5) | dt)
+Asm.ldr_fp_reg(dbl bool,dt,rn,rm uint) uses alloc: rrr(if dbl: 0xfc607800 else: 0xbc607800,dt,rn,rm)
+Asm.str_fp_reg(dbl bool,dt,rn,rm uint) uses alloc: rrr(if dbl: 0xfc207800 else: 0xbc207800,dt,rn,rm)
 Asm.dup_2d(vd, rn uint) uses alloc: emit(0x4e080c00 | (rn << 5) | vd)
 Asm.ldur_q(v, rn uint, off int) uses alloc: emit(0x3cc00000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | v)
 Asm.stur_q(v, rn uint, off int) uses alloc: emit(0x3c800000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | v)
