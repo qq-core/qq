@@ -124,7 +124,8 @@ def timed_runs(commands, order, warmup):
 
 def timed_builds(builds, order, env):
     samples = {key: [] for key in builds}
-    for keys in order:
+    earlier = []
+    for number, keys in enumerate(order, 1):
         for key in keys:
             cmd, output = builds[key]
             output.unlink(missing_ok=True)
@@ -141,7 +142,10 @@ def timed_builds(builds, order, env):
             samples[key].append(time.perf_counter_ns() - start)
             if not output.is_file():
                 raise ValueError(f"{cmd[0]} did not produce {output.name}")
-    return samples
+            if number < len(order):
+                saved = output.rename(output.with_suffix(f".{number}"))
+                earlier.append((key, number, saved))
+    return samples, earlier
 
 
 def tool_version(cmd, lines=1):
@@ -176,13 +180,22 @@ def qq_build_receipt(cmd, out, env):
     return receipt
 
 
+def run_output(exe, args):
+    return subprocess.run([str(exe), *args], capture_output=True, check=True, timeout=60).stdout
+
+
+def check_answer(label, actual, expected):
+    if actual != expected:
+        raise ValueError(f"{label} printed {actual!r}, expected {expected!r}")
+
+
 def stripped_size(strip_tool, exe, args, stdout):
     stripped = exe.with_name(f"stripped-{exe.name}")
     subprocess.run([strip_tool, "--strip-all", "-o", str(stripped), str(exe)],
                    check=True, timeout=60)
-    result = subprocess.run([str(stripped), *args], capture_output=True, check=True, timeout=60)
-    if result.stdout != stdout:
-        raise ValueError(f"stripping {exe.name} changed stdout from {stdout!r} to {result.stdout!r}")
+    actual = run_output(stripped, args)
+    if actual != stdout:
+        raise ValueError(f"stripping {exe.name} changed stdout from {stdout!r} to {actual!r}")
     return stripped.stat().st_size
 
 
@@ -351,7 +364,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                 row["langs"]["go"] = counts(f"{t}:go")
 
             row["compile_order"] = list(round_orders(builds, compile_runs, 0))
-            timings = timed_builds(builds, row["compile_order"], env)
+            timings, earlier = timed_builds(builds, row["compile_order"], env)
             commands = {}
             for key, (_, exe) in builds.items():
                 commands[key] = [str(exe), *args]
@@ -365,12 +378,16 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
             row["run_order"] = order
             samples, outputs = timed_runs(commands, order, warmup)
             for key, lang in row["langs"].items():
-                if outputs[key] != expected_out:
-                    raise ValueError(f"{t} {key} printed {outputs[key]!r}, expected {expected_out!r}")
+                check_answer(f"{t} {key}", outputs[key], expected_out)
                 lang["run_ns"] = samples[key]
                 lang["run_ms"] = round(statistics.median(samples[key]) / 1e6, 2)
                 if strip_tool and lang["bin_bytes"] is not None:
                     strip_checks.append((lang, Path(commands[key][0]), args, expected_out))
+
+            # Check every earlier build without adding warmups or changing the compiler arguments.
+            for key, number, exe in earlier:
+                check_answer(f"{t} {key} build {number}", run_output(exe, args), expected_out)
+                exe.unlink()
 
             row["stdout"] = expected_out.decode("utf-8").strip()
             results.append(row)

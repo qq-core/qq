@@ -85,7 +85,7 @@ class ReportTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
                 compare.timed_runs({"qq": ["fixture"]}, [("qq",), ("qq",)], warmup)
 
-    def run_with_tools(self, tools, *, runs=1, warmup=0, compile_runs=1, events=None, wrong=()):
+    def run_with_tools(self, tools, *, runs=1, warmup=0, compile_runs=1, events=None, wrong=(), bad_first=None):
         builds = {}
 
         def invoke(cmd, **kwargs):
@@ -96,18 +96,20 @@ class ReportTests(unittest.TestCase):
                 self.assertFalse(dest.exists())
                 if events is not None:
                     events.append(("build", dest.name))
+                bad = dest.name == bad_first and dest.name not in builds
+                dest.write_bytes(b"wrong" if bad else b"executable")
                 builds[dest.name] = cmd
-                dest.write_bytes(b"executable")
                 return subprocess.CompletedProcess(cmd, 0, b"")
             if kwargs.get("text"):
                 return subprocess.CompletedProcess(cmd, 0, "fixture")
-            name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else Path(cmd[0]).name
+            path = Path(cmd[0])
+            name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else path.stem
             if events is not None:
-                events.append(("run", name))
+                events.append(("verify" if path.suffix else "run", name))
             task, ext = name.rsplit("_", 1)
             args, stdout = compare.CASES[task]
             self.assertEqual(cmd[2 if ext == "py" else 1:], args)
-            if ext in wrong:
+            if ext in wrong or (ext != "py" and path.read_bytes() == b"wrong"):
                 stdout = stdout.replace(b"\n", b"\r\n")
             return subprocess.CompletedProcess(cmd, 0, stdout)
 
@@ -143,8 +145,15 @@ class ReportTests(unittest.TestCase):
                         self.assertCountEqual(column, keys * (runs // len(keys)))
                     for k in keys:
                         self.assertEqual(len(row["langs"][k][f"{phase}_ns"]), runs)
+                for group in row["compile_order"][:-1]:
+                    expected.extend(("verify", f"{task}_{exts[k]}") for k in group)
             self.assertEqual(events, expected)
             self.assertIn("once per round", render_markdown(data))
+
+    def test_earlier_build_must_give_the_exact_answer(self):
+        for key, ext in (("qq", "qq"), ("c", "c"), ("rust", "rs"), ("go", "go")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f"06_cli_filter {key} build 1 printed"):
+                self.run_with_tools(["clang", "rustc", "go"], compile_runs=3, bad_first=f"06_cli_filter_{ext}")
 
     def test_exact_answer_even_when_all_outputs_agree(self):
         for tools, wrong, first in (([], ["qq"], "qq"), (["python3"], ["py"], "python"),
