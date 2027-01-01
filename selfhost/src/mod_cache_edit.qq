@@ -35,7 +35,9 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
  if t.kind==tok.TK_STR:
   first=i
   while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind==tok.TK_STR: i-=2
-  if i>0&&(pair.before[i-1].kind==tok.TK_IN||first==i&&pair.before[i-1].kind in tok.TK_COLON,tok.TK_RETURN): kind=t.kind
+  if i==0: return
+  prev=pair.before[i-1].kind
+  if prev==tok.TK_IN||first==i&&prev in tok.TK_COLON,tok.TK_RETURN,tok.TK_EQEQ,tok.TK_BANGEQ: kind=t.kind
   return
  if t.kind!=tok.TK_INT||t.ival==next.ival: return
  // A width change must leave every later executable column unchanged.

@@ -207,6 +207,9 @@ _plain_leaf(ctx const *Ctx,fd FnDecl,f const *FnInfo,kind byte) bool:
  if f.ret==T_BOOL:
   if !(s.kind in SK_EXPR,SK_RETURN): return false
   e=ctx.exprs[s.a]
+  if e.kind==EK_BINARY&&e.a in BO_EQ,BO_NE:
+   a,b=(ctx.exprs[e.b].kind,ctx.exprs[e.c].kind)
+   return a==EK_IDENT&&b==EK_STR||a==EK_STR&&b==EK_IDENT
   if e.kind!=EK_IN||ctx.exprs[e.a].kind!=EK_IDENT: return false
   for i..e.c:
    if ctx.exprs[ctx.ids[e.b+i]].kind!=EK_STR: return false

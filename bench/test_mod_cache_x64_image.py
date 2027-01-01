@@ -531,20 +531,22 @@ def foreign_membership(trial, *flags):
                           ' i=read(v) catch bad(n): n\n a uint[2]=[97,71]\n'
                           ' if core.accepts("green"): return a[i]\n a[0]')
     entry += 'accept(f fn(uint) uint!bad(uint)): _=f\nread(n uint) uint!bad(uint): fail bad(n)\n'
-    table = 'accepts(s str) bool: s in "red","green","blue"\n'
     change(trial.main, entry)
-    change(trial.core, table)
-    same(trial, 71, *flags)
-    seed = trial.records(pin=True)
-    for word in ('black', 'ink'):
-        change(trial.core, table.replace('green', word))
-        result = same(trial, 97, *flags)
-        require(trial.records() == seed and images(trial, 'x64edit'), 'a checked membership list lost its graph')
-        image, = images(trial, 'x64edit')
-        before = stamp(image)
-        require(trial.build(True, *flags) == result and stamp(image) == before, 'membership image replay missed')
+    membership = 's in "red","green","blue"'
+    for expr, initial, edited in ((membership, 71, 97), ('s=="green"', 71, 97), ('"green"!=s', 97, 71)):
+        table = f'accepts(s str) bool: {expr}\n'
+        change(trial.core, table)
+        same(trial, initial, *flags)
+        seed = trial.records(pin=True)
+        for word in ('black', 'ink'):
+            change(trial.core, table.replace('green', word))
+            result = same(trial, edited, *flags)
+            require(trial.records() == seed and images(trial, 'x64edit'), 'a checked string comparison lost its graph')
+            image, = images(trial, 'x64edit')
+            before = stamp(image)
+            require(trial.build(True, *flags) == result and stamp(image) == before, 'comparison image replay missed')
 
-    called = table.replace('"blue"', 'last()') + 'last() str: "blue"\n'
+    called = 'accepts(s str) bool: s in "red","green",last()\nlast() str: "blue"\n'
     change(trial.core, called)
     same(trial, 71, *flags)
     seed = trial.records(pin=True)
