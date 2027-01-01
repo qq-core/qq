@@ -342,7 +342,7 @@ pkg ip_same_scalar(a,b IpRet,unused bool) bool:
 // A call that reads a string summary clears UNUSED_VALUE before transferring
 // its length. Require an existing summary so every such call was recorded.
 _plain_result(ty uint,r IpRet) bool:
- if ty==T_U64: return _plain_scalar(r)
+ if ty in T_U64,T_I64: return _plain_scalar(r)
  ty==T_STR&&r.is_sl&&r.has_ret&&r.rel_n==0&&!v_empty_p(r.rlen)&&!v_top_p(r.rlen)
 
 pkg ip_finish_ret(v *Ver,fid uint):

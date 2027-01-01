@@ -459,6 +459,15 @@ _read(sm *tys.Sema,data str) bool uses alloc:
   for i,v in fresh.con.req: assert(v==g.con.req[i]&&fresh.con.ens[i]==g.con.ens[i])
  ok
 
+test "signed return changes require fresh checks when a caller reads the result":
+ head="pick(n uint) int: -"
+ tail="\nmain() uint:\n _=\"x\"[0]\n (pick(0)+2) as uint\n"
+ _change(head,"1","2",tail,true,observed=verify_ip.UNUSED_VALUE)
+ index="\nmain() uint: \"x\"[(pick(0)+1) as uint] as uint\n"
+ _change(head,"1","2",index,false,observed=1)
+ store="\nmain() uint:\n a int[1]=[0]\n i=0\n a[i]=pick(0)\n a[0] as uint\n"
+ _change(head,"1","2",store,false,true,1)
+
 test "only an unused return length can change without a fresh check":
  a="name() str: \""
  tail="\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
