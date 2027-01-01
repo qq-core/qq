@@ -11,6 +11,14 @@ pkg issue(s str) (uint,str):
   i+=2
  (0,"")
 
+// Keep the newline after a zero-argument closure head.
+pkg after_logical_op(ts const []Tok) bool:
+ n=ts.len
+ if n<3||ts[n-1].kind!=TK_NL||!(ts[n-2].kind in TK_ANDAND,TK_OROR): return false
+ k=ts[n-3].kind
+ if k in TK_IDENT,TK_INT,TK_FLOAT,TK_CHAR,TK_STR,TK_FSTR: return true
+ k in TK_TRUE,TK_FALSE,TK_NONE,TK_RPAREN,TK_RBRACK,TK_RBRACE,TK_QUESTION,TK_GT,TK_SHR
+
 pkg scalar_end(s str,at uint) uint:
  i=at+1
  while i<s.len&&(s[i]&192)==128: i++

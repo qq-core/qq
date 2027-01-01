@@ -13,6 +13,26 @@ ROOT = Path(__file__).resolve().parents[1]
 LITERAL = br'f"{\"x//}\"}"'
 SOURCE = (b"/// Preserve docs.\nmain() uses alloc:\n  _ = " + LITERAL +
           b" // tail\n  _ = 0 // next\n")
+LOGICAL_LINES = b"""either(a,b bool) bool {
+ a ||
+ b
+}
+main() uint:
+ ready=true ||
+  false &&
+  false
+ n=0
+ while n<2 &&
+  ready:
+  n+=1
+ if n==0 ||
+   n>2:
+  return 1
+ elif n==2 &&
+  either(false,ready):
+  return 7
+ 0
+"""
 CALLBACKS = b"""call(f Fn(uint) uint,max uint=8,min uint=0) uint: f(max+min)
 pick(req,max uint) uint { req max=max; req }
 enum Limit: a,min,max
@@ -281,7 +301,7 @@ def verify(qq, qqc, cwd):
     # in calls, record literals and fresh bindings on the next physical line.
     # Preserve the separator before a new .{...} argument and the tight prefix inside it.
     for data, expected in ((CALLBACKS, 110), (EXPLICIT_RECORD_PREFIX, 61),
-                           (GROUPED_GENERIC, 4), (CAST_EQUALITY, 42)):
+                           (GROUPED_GENERIC, 4), (CAST_EQUALITY, 42), (LOGICAL_LINES, 7)):
         for flags in (None, (), ("--canon",), ("--pretty",), ("--dense",)):
             source.write_bytes(data)
             if flags is not None:

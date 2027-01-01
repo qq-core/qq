@@ -96,6 +96,10 @@ Lexer._skip_comment(hash, whole_line bool) uses alloc mem io:
  if off = str.index_of_byte(src[i..], '\n') { i += off; if whole_line { i++; line++; lstart = i } } else: i = src.len
 
 Lexer._line_start_loop() uses alloc mem io:
+ if lex_source.after_logical_op(out[..]):
+  while i<src.len:
+   if !handle_line_start(true): return
+  return
  s = src; sp = s.ptr; n = s.len; ccp = _CC.ptr
  while i < n:
   if bdepth > 0:
@@ -247,13 +251,14 @@ Lexer._run_fast(sp const *byte, n, lim uint) uint uses mem:
    tp_u += Tok.size; fl = tk; continue
   elif ch == '\n':
    if pdepth == 0:
+    logical=(fl&255) in TK_ANDAND,TK_OROR
     if (fl & 0xff) > TK_DEDENT:
      trust { rt = tp_u as *_RawTok; rt.hdr = TK_NL; rt.start = st; rt.len = 1; rt.ival = 0; rt.line = ln; rt.col = st - ls1; rt.tptr = 0; rt.tlen = 0 }
      tp_u += Tok.size; fl = TK_NL
     else: fl &= 0xff
     ln++; ls1 = ci - 1
     // Finish the line transition even if this LF used the final byte of the scan budget.
-    if bdepth == 0:
+    if bdepth==0&&!logical:
      lst = ci
      while ci < n && sp[ci] == ' ': ci++
      if ci >= n: break
@@ -339,7 +344,7 @@ Lexer._run() uses alloc mem io:
   push_raw(TK_DEDENT, n, n, 0, "", false)
  push_raw(TK_EOF, n, n, 0, "", false)
 
-Lexer.handle_line_start() bool uses alloc mem io:
+Lexer.handle_line_start(logical bool=false) bool uses alloc mem io:
  s = src; n = s.len; lst = i; j = lst
  col = 0; saw_sp = false; saw_tb = false
  while j < n:
@@ -359,7 +364,16 @@ Lexer.handle_line_start() bool uses alloc mem io:
  if ch == '#' || (ch == '/' && j + 1 < n && s[j + 1] == '/'):
   doc = ch == '/' && j + 2 < n && s[j + 2] == '/' && (j + 3 >= n || s[j + 3] != '/')
   if !doc { _skip_comment(ch == '#', true); return true }
- if saw_sp && saw_tb: err_at(lst, "E001", "mixed tabs and spaces in indentation")
+ if bdepth==0&&saw_sp&&saw_tb: err_at(lst,"E001","mixed tabs and spaces in indentation")
+ // Remove the provisional newline without opening an indentation level for the operand.
+ if logical&&(bdepth>0||col>top_ind):
+  at_start=false
+  if !doc&&!(ch in '{',':')&&!str.starts_with(s[j..],"->"):
+   out.truncate(out.len-1)
+   last_k=out[out.len-1].kind
+   saw_ws=true
+   return false
+  if bdepth>0: return false
  if col > top_ind { indents.push(col); top_ind = col; push_raw(TK_INDENT, lst, j, 0, "", false) }
  elif col < top_ind:
   while col < top_ind { indents.truncate(indents.len - 1); top_ind = indents[indents.len - 1]; push_raw(TK_DEDENT, lst, j, 0, "", false) }

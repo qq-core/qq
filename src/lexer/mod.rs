@@ -109,11 +109,20 @@ impl Lexer<'_> {
         }
     }
 
+    // Keep the newline after a zero-argument closure head.
+    fn after_logical_op(&self) -> bool {
+        use TokKind::*;
+        let [.., lhs, op, nl] = self.out.as_slice() else { return false };
+        if nl.kind != Newline || !matches!(op.kind, AndAnd | OrOr) { return false; }
+        matches!(lhs.kind, Ident(_) | Int(_) | Float(_) | Char(_) | Str(_) | FStr(_) | True | False | None
+            | RParen | RBrack | RBrace | Question | Gt | Shr)
+    }
+
     fn run(&mut self) {
         let n = self.bytes.len();
         while self.i < n {
             if self.at_line_start && self.paren_depth == 0 {
-                if self.brace_depth > 0 {
+                if self.brace_depth > 0 && !self.after_logical_op() {
                     while self.i < n && matches!(self.bytes[self.i], b' ' | b'\t') {
                         self.i += 1;
                     }
@@ -195,10 +204,22 @@ impl Lexer<'_> {
             self.i += usize::from(self.i < n);
             return true;
         }
-        if saw_space && saw_tab {
+        if self.brace_depth == 0 && saw_space && saw_tab {
             self.err("E001", line_start, "mixed tabs and spaces in indentation");
         }
         let cur = *self.indents.last().unwrap_or(&0);
+        // Remove the provisional newline without opening an indentation level for the operand.
+        if (self.brace_depth > 0 || col > cur) && self.after_logical_op() {
+            self.at_line_start = false;
+            let rhs = &self.src[self.i..];
+            if !is_doc && !rhs.starts_with(['{', ':']) && !rhs.starts_with("->") {
+                self.out.pop();
+                self.saw_ws = true;
+                self.saw_nl = true;
+                return false;
+            }
+            if self.brace_depth > 0 { return false; }
+        }
         if col > cur {
             self.indents.push(col);
             self.push(TokKind::Indent, line_start, self.i);
