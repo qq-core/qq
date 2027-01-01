@@ -101,6 +101,9 @@ main() uses alloc sync:
     "explicit_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n"
                          " b=par.shared(Box{inner=s})\n b.close()\n",
                          [(8, 2, INNER_ERROR)]),
+    "locked_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n"
+                       " b=par.shared_lock(Box{inner=s})\n b.close()\n", [(8, 2, INNER_ERROR)]),
+    "oneshot_cleanup": (BOX + "read() uses alloc sync:\n use b=par.oneshot<Box>()\n", [(7, 8, INNER_ERROR)]),
     "independent_cleanup": (BOX + BOX.replace("Box", "Other")
                             + "source(s par.Shared<cell.Cell<uint>>) uses alloc sync:\n" + SHARE_BOX
                             + "cleanup(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n"
