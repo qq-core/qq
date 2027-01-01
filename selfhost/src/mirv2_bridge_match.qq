@@ -88,6 +88,11 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc) ?uint uses alloc 
  sid=b.sm.ctx.ids[first+count-1]
  if drop_plan.stmt_acts(b.sm,sid).1!=0: return none
  st=b.sm.ctx.stmts[sid]
+ if st.kind==ast.SK_MATCH:
+  wanted=mirv2_bridge_expr.scalar(ty)
+  if wanted!=types.VOID:
+   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
+   return _lower(b,st.a,st.b,st.c,false,wanted,at,ty)
  if st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
   return mirv2_bridge_logic.select(b,st.a,mirv2_bridge_expr.scalar(ty),at)

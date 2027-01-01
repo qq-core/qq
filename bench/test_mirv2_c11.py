@@ -29,6 +29,20 @@ main() int:
  expect(result==39)
  result
 """, 39, 4),
+    "nested_match": ("""read(k int) int!empty:
+ if k==0: return 5
+ fail empty
+
+pick(k int) int:
+ n int=read(k) catch {
+  empty {
+   match k { 1 => 8, 2 => return 31 }
+  }
+ }
+ n+10
+
+main() int: pick(0)+pick(1)+pick(2)+pick(3)
+""", 74, 3),
     "compound_update": ("""struct Cell: value int
 
 change(which int,delta i8) int:

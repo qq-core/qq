@@ -186,6 +186,32 @@ test "MirV2 passes nested match results through typed edges with scoped slots":
  assert(nested_join.init.count==6&&join.init.count==4)
  assert(body.init_slots.len==6&&join.init.first==nested_join.init.first)
 
+test "MirV2 forwards a partial match at the end of an arm through both joins":
+ src=r"main() int:
+ k int=1
+ n int=match k {
+  0 => 23,
+  _ => {
+   match k { 1 => 7, 2 => return 91 }
+  }
+ }
+ n+40
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ outer=body.blocks[0].term
+ assert(outer.kind==ir.SWITCH)
+ inner=body.blocks[outer.yes.target].term
+ assert(inner.kind==ir.SWITCH)
+ miss=body.blocks[inner.yes.target].term.yes
+ zero=body.code[body.args[miss.first]]
+ assert(miss.count==1&&zero.op==ir.LIT&&zero.ty==types.I64&&zero.x==0)
+ join=body.blocks[miss.target]
+ edge=join.term.yes
+ assert(join.params==1&&edge.count==1&&body.args[edge.first]==join.first)
+ assert(body.blocks[edge.target].params==1)
+ assert(body.blocks[body.successor(inner,1).target].term.kind==ir.RET)
+
 test "MirV2 preserves a boolean match result across short circuit branches":
  src=r"main() int:
  n int=3
