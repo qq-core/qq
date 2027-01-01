@@ -4,21 +4,16 @@ import cgen.*
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifdef QQ_WINSOCK
 // A failed nonblocking connect can arrive in the exception set.
-static int qq_ws_connect(SOCKET s, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
- if(!ms) return connect(s,sa,len);
- if(!end){
-  uint64_t now;
-  if(qq_read_clock_ns(&now)<0) return -1;
-  end=now+(uint64_t)ms*1000000;
- }
+static int qq_ws_connect(SOCKET s, const struct sockaddr *sa, socklen_t len, struct qq_timeout *timer) {
+ if(!timer) return connect(s,sa,len);
  u_long on=1;
  if(ioctlsocket(s,FIONBIO,&on)) return -1;
  if(!connect(s,sa,len)) return 0;
  if(WSAGetLastError()!=WSAEWOULDBLOCK) return -1;
  for(;;){
-  uint64_t now;
-  if(qq_read_clock_ns(&now)<0 || now>=end) return -1;
-  uint64_t us=(end-now+999)/1000;
+  int64_t left=qq_timeout_ns(timer);
+  if(left<=0) return -1;
+  int64_t us=(left+999)/1000;
   struct timeval timeout={(long)(us/1000000),(long)(us%1000000)};
   fd_set out,err;
   FD_ZERO(&out);
@@ -33,31 +28,26 @@ static int qq_ws_connect(SOCKET s, const struct sockaddr *sa, socklen_t len, int
  }
 }
 
-static int64_t qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, int ms, uint64_t end) {
+static int64_t qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, struct qq_timeout *timer) {
  (void)first;
  SOCKET s=qq_ws_new(sa->sa_family,SOCK_STREAM,IPPROTO_TCP);
  if(s==INVALID_SOCKET) return -1;
- if(!qq_ws_connect(s,sa,len,ms,end) && qq_ws_stream(s)) return qq_ws_owned(s);
+ if(!qq_ws_connect(s,sa,len,timer) && qq_ws_stream(s)) return qq_ws_owned(s);
  closesocket(s);
  return -1;
 }
 #else
-static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
+static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, struct qq_timeout *timer) {
  int flags=0;
- if(ms){
-  if(!end){
-   uint64_t now;
-   if(qq_read_clock_ns(&now)<0) return -1;
-   end=now+(uint64_t)ms*1000000;
-  }
+ if(timer){
   flags=fcntl(fd,F_GETFL,0);
   if(flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) return -1;
  }
  if(connect(fd,sa,len)<0){
-  if(errno!=EINTR && (!ms || errno!=EINPROGRESS)) return -1;
+  if(errno!=EINTR && (!timer || errno!=EINPROGRESS)) return -1;
   // EINTR leaves the connection in progress on the original socket.
   struct pollfd p={fd,POLLOUT,0};
-  int rc=qq_wait_ms(&p,1,ms?ms:-1,end);
+  int rc=qq_wait_ms(&p,1,-1,timer);
   if(!rc){errno=ETIMEDOUT;return -1;}
   if(rc<0 || !(p.revents&(POLLOUT|POLLERR|POLLHUP))) return -1;
   int e=0; socklen_t n=sizeof(e);
@@ -65,10 +55,10 @@ static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, int m
   if(e){errno=e;return -1;}
   if(!(p.revents&POLLOUT)) return -1;
  }
- return ms?fcntl(fd,F_SETFL,flags):0;
+ return timer?fcntl(fd,F_SETFL,flags):0;
 }
 
-static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, int ms, uint64_t end) {
+static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, struct qq_timeout *timer) {
  int fd=qq_sock_cloexec(sa->sa_family);
  if(fd<0) return -1;
  int rc;
@@ -80,7 +70,7 @@ static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, i
 #else
  (void)first;
 #endif
- rc=qq_connect_ms(fd,sa,len,ms,end);
+ rc=qq_connect_ms(fd,sa,len,timer);
  if(rc<0){close(fd);return -1;}
  qq_nosigpipe(fd);
  return fd;
@@ -90,6 +80,11 @@ static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, i
 
 /* Consume the C string once the destination addresses are ready. */
 static int64_t qq_tcp_resolve(char *host, uint16_t port, int first, int ms) {
+#if defined(__APPLE__) && defined(CONNECT_RESUME_ON_READ_WRITE)
+ /* Deferred connectx retries only immediate failures. A later refusal surfaces on I/O. */
+ if(first) ms=0;
+#endif
+ struct qq_timeout timeout, *timer=ms?&timeout:NULL;
  struct sockaddr_in v4={0};
  if(inet_pton(AF_INET,host,&v4.sin_addr)==1){
   free(host);
@@ -98,7 +93,8 @@ static int64_t qq_tcp_resolve(char *host, uint16_t port, int first, int ms) {
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
   v4.sin_len=sizeof(v4);
 #endif
-  return qq_tcp_attempt((const struct sockaddr*)&v4,sizeof(v4),first,ms,0);
+  if(timer && qq_timeout_start(timer,ms)<0) return -1;
+  return qq_tcp_attempt((const struct sockaddr*)&v4,sizeof(v4),first,timer);
  }
  char service[6];
  char *digits=service+sizeof(service);
@@ -109,28 +105,16 @@ static int64_t qq_tcp_resolve(char *host, uint16_t port, int first, int ms) {
  int rc=getaddrinfo(host,digits,&hints,&res);
  free(host);
  if(rc!=0 || !res){if(res)freeaddrinfo(res);return -1;}
-#if defined(__APPLE__) && defined(CONNECT_RESUME_ON_READ_WRITE)
- /* Deferred connectx retries only immediate failures. A later refusal surfaces on I/O. */
- if(first) ms=0;
-#endif
- uint64_t end=0;
  int64_t fd=-1;
- if(ms){
-  uint64_t now;
-  if(qq_read_clock_ns(&now)<0) goto done;
-  end=now+(uint64_t)ms*1000000;
- }
+ if(timer && qq_timeout_start(timer,ms)<0) goto done;
  /* Preserve the IPv4 preference of existing clients, including deferred connects. */
  for(int pass=0;pass<2;pass++){
   int family=pass ? AF_INET6 : AF_INET;
   size_t len=pass ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
   for(const struct addrinfo *ai=res;ai;ai=ai->ai_next){
    if(ai->ai_family!=family || !ai->ai_addr || ai->ai_addrlen<len || ai->ai_addr->sa_family!=family) continue;
-   if(end){
-    uint64_t now;
-    if(qq_read_clock_ns(&now)<0 || now>=end) goto done;
-   }
-   fd=qq_tcp_attempt(ai->ai_addr,ai->ai_addrlen,first,ms,end);
+   if(timer && qq_timeout_ns(timer)<=0) goto done;
+   fd=qq_tcp_attempt(ai->ai_addr,ai->ai_addrlen,first,timer);
    if(fd>=0) goto done;
   }
  }

@@ -61,18 +61,20 @@ static inline int qq_ws_wait(WSAPOLLFD *fds, ULONG n, int ms) {
         if (ms) Sleep(ms < 0 ? INFINITE : (DWORD)ms);
         return 0;
     }
-    ULONGLONG end = 0;
+    ULONGLONG last = ms > 0 ? GetTickCount64() : 0;
     for (;;) {
-        if (ms > 0) {
-            ULONGLONG now = GetTickCount64();
-            if (!end) end = now + (unsigned)ms;
-            else if (now >= end) return 0;
-            else ms = (int)(end - now);
-        }
         int rc = WSAPoll(fds, n, ms);
         if (rc != SOCKET_ERROR) return rc;
         if (WSAGetLastError() != WSAEINTR) return -1;
         if (!ms) return 0;
+        if (ms > 0) {
+            ULONGLONG now = GetTickCount64();
+            if (now < last) return -1;
+            ULONGLONG elapsed = now - last;
+            if (elapsed >= (unsigned)ms) return 0;
+            ms -= (int)elapsed;
+            last = now;
+        }
     }
 }
 #endif

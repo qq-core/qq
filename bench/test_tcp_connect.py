@@ -50,8 +50,9 @@ C_CHECK = r'''
 #include <assert.h>
 
 #ifdef QQ_WRAP_SOCKET_CALLS
-enum { LIVE, DEADLINE, READY, EMPTY, CLOCK_SAMPLE, CLOCK_FAIL, BLOCKING };
+enum { LIVE, DEADLINE, READY, EMPTY, CLOCK_SAMPLE, CLOCK_FAIL, BLOCKING, RETRY };
 static struct timespec clock_sample;
+static long retry_ns=20500000;
 static int fake, connections, closed, polls, freed, socket_errors;
 static short readiness;
 static int connect_fd, connect_error;
@@ -96,7 +97,7 @@ int __wrap_clock_gettime(clockid_t id,struct timespec *out){
  if(!fake || id!=CLOCK_MONOTONIC)return __real_clock_gettime(id,out);
  assert(fake!=BLOCKING);
  if(fake==CLOCK_FAIL){errno=EIO;return -1;}
- if(fake==CLOCK_SAMPLE){*out=clock_sample;return 0;}
+ if(fake==CLOCK_SAMPLE||fake==RETRY||fake==READY){*out=clock_sample;return 0;}
  *out=(struct timespec){(time_t)(now_ms/1000),(long)(now_ms%1000)*1000000};
  return 0;
 }
@@ -122,6 +123,18 @@ int __wrap_close(int fd){
 }
 int __wrap_poll(struct pollfd *p,nfds_t n,int ms){
  if(!fake)return __real_poll(p,n,ms);
+ if(fake==RETRY){
+  assert(!n&&!p);
+  if(!polls++){
+   assert(ms==50);
+   if(retry_ns) clock_sample.tv_nsec+=retry_ns;
+   else fake=CLOCK_FAIL;
+   errno=EINTR;
+   return -1;
+  }
+  assert(ms==30&&polls==2);
+  return 0;
+ }
  assert(n==1&&p->fd==connect_fd&&p->events==POLLOUT);
  if(fake==READY){
   assert(ms==50&&polls++==0);
@@ -175,6 +188,20 @@ static void clock_bounds(void){
   clock_case((time_t)18446744073LL,709551615L,0,UINT64_MAX);
   clock_case((time_t)18446744073LL,709551616L,-1,23);
   clock_case((time_t)18446744074LL,0,-1,23);
+  // Both samples fit even when adding 50 ms would wrap to zero or one.
+  for(uint64_t i=0;i<2;i++){
+   uint64_t start=UINT64_MAX-50000000+1+i;
+   clock_sample=(struct timespec){(time_t)(start/1000000000),(long)(start%1000000000)};
+   fake=RETRY;
+   polls=0;
+   assert(qq_wait_ms(NULL,0,50,0)==0&&polls==2);
+  }
+ }
+ for(retry_ns=-1;retry_ns<=0;retry_ns++){
+  clock_sample=(struct timespec){1,123};
+  fake=RETRY;
+  polls=0;
+  assert(qq_wait_ms(NULL,0,50,0)==-1&&polls==1);
  }
  fake=CLOCK_FAIL;
  uint64_t ns=23;
@@ -198,6 +225,7 @@ int main(int argc,char **argv){
   const struct {short revents; int errors;} cases[]={
    {POLLOUT,1},{POLLERR,1},{POLLHUP,1},{POLLNVAL,0},{POLLIN,0}
   };
+  if(sizeof(time_t)>=8) clock_sample=(struct timespec){(time_t)18446744073LL,709551615L};
   fake=READY;
   for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
    readiness=cases[i].revents;
