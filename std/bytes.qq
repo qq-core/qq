@@ -112,6 +112,8 @@ write_u32_be(s bytes,o,v uint): write_u32_le(s,o,_swap32(v))
 /// Writes `v` in big-endian order at `o` only if all 8 bytes fit.
 write_u64_be(s bytes,o,v uint): write_u64_le(s,o,bswap64(v))
 
+/// Appends the low byte of `v`.
+push_u8(out *str.Buf,v uint) uses alloc: out.push_byte(v as byte)
 /// Appends the low 16 bits of `v` in big-endian order.
 push_u16_be(out *str.Buf,v uint) uses alloc:
  t byte[2]=[(v>>8) as byte,v as byte]
@@ -480,7 +482,7 @@ test "24-bit fields reject short and wrapped offsets":
   _core_unsafe.append_fixed_le(&b,1<<48)
   s=b.as_str();assert(s.len==15&&s[0]==17&&read_u32_le(s,1)==513&&read_u16_le(s,5)==259&&read_u64_le(s,7)==1<<48)
  out=str.buf_with_cap(1)
- out.push_byte(0xa5)
+ push_u8(&out,0xdead_12a5)
  push_u16_be(&out,0xdead_1234);push_u24_be(&out,0xdead_56789a);push_u32_be(&out,0xdead_bcdef012)
  push_u64_be(&out,0x0123_4567_89ab_cdef)
  push_u16_le(&out,0xdead_1234);push_u32_le(&out,0xdead_56789abc);push_u64_le(&out,0x0123_4567_89ab_cdef)
