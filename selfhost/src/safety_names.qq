@@ -1,6 +1,15 @@
 /// Resolve local names and declaration sites only when reporting diagnostics.
 import ast.*; import safety_state.*; import tys.*
 
+pkg report_unavailable_read(sc *SCtx,id,fi,ln,col uint,flags byte,v uint=NO) uses alloc mem io:
+ name=if v==NO: sc.sm.ctx.exprs[id].s else: lname(sc,v)
+ closed=(flags&FL_CLOSED)!=0
+ prefix=if closed: "use of closed/freed variable '" else: "use of moved owning value '"
+ msg=pool.join3(&sc.sm.ctx.sp,prefix,name,"'")
+ i=sc.sm.ctx.diags.len
+ emit_e123(sc,id,fi,ln,col,msg)
+ if closed&&i<sc.sm.ctx.diags.len: sc.sm.ctx.diags[i].trace.closed_read=true
+
 pkg report_element_close(sc *SCtx,id,fi,ln,col uint,msg str,target uint=NO,container bool=false) uses alloc mem io:
  i=sc.sm.ctx.diags.len
  emit_e123(sc,id,fi,ln,col,msg)

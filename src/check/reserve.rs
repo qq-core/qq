@@ -6,6 +6,15 @@ use super::safety_state::{SCtx, State, VarId};
 use super::safety_sum::SafetySummaries;
 use super::*;
 
+#[derive(Clone, Copy)]
+enum AddressSite { Base(Span), Callback(ExprId) }
+
+pub(super) struct ReservedAddress {
+    pub owner: VarId,
+    slot: Option<usize>,
+    site: AddressSite,
+}
+
 struct ReserveHead {
     root: VarId,
     func: FnId,
@@ -298,16 +307,46 @@ impl Checker<'_> {
             && self.disjoint_field_update(arena, sum, inner.func, avoid)
     }
 
-    pub(super) fn reserve_address(&self, arena: &Arena, id: ExprId, base: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &State) {
+    pub(super) fn reserve_address(&self, (arena, sum, st): (&Arena, &SafetySummaries, &State),
+                                  sc: &mut SCtx, id: ExprId, base: ExprId, call: Option<ExprId>) {
         let mut roots = FxSet::default();
         sc.reserving = true;
         self.collect_place_owners(arena, id, sum, sc, st, &mut roots);
         sc.reserving = false;
+        let site = match call {
+            Some(call) => AddressSite::Callback(call),
+            None => AddressSite::Base(arena.get_expr(base).1),
+        };
         if roots.len() == 1 && let Some((v, f)) = self.index_slot(arena, base, sc, st, false) && roots.contains(&v) {
-            sc.index_roots.push((v, Some(f)));
+            sc.index_roots.push(ReservedAddress { owner: v, slot: Some(f), site });
         } else {
-            sc.index_roots.extend(roots.into_iter().map(|v| (v, None)));
+            sc.index_roots.extend(roots.into_iter().map(|owner| ReservedAddress { owner, slot: None, site }));
         }
+    }
+
+    pub(super) fn address_conflict(
+        &mut self, sc: &mut SCtx, owner: VarId, slot: Option<usize>, key: u32, span: Span,
+    ) -> bool {
+        let Some(at) = sc.index_roots.iter()
+            .find(|r| r.owner == owner && r.slot.zip(slot).is_none_or(|(a, b)| a == b)) else {
+            return false;
+        };
+        // An argument of an owned call can invalidate an outer index.
+        let (key, context, origin) = match at.site {
+            AddressSite::Base(site) => (key, "indexing or assignment", Some(site)),
+            AddressSite::Callback(id) => (id.0, "a closure call", None),
+        };
+        let msg = format!("cannot mutate '{}' while its address is needed for {context}", sc.name_of(owner));
+        let next = self.diags.items.len();
+        self.emit_e132(sc, key, span, msg);
+        if let Some(site) = origin && (site.file, site.start) != (span.file, span.start)
+            && let Some(diag) = self.diags.items.get_mut(next)
+        {
+            diag.origin = Some(crate::span::EffectOrigin {
+                span: site, reason: "address needed here".into(), chain: Vec::new(),
+            });
+        }
+        true
     }
 
     // A computed address needs its roots through the store. A buffer view needs them until last use.

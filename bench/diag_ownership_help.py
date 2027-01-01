@@ -248,6 +248,36 @@ main() uses alloc:
         run(binary, wd, name, *flags, status=0)
 
 
+def closed_read(binary, wd, name):
+    # Cleanup through a slot closes the replacement. The first binding
+    # does not show where this value came from.
+    source = """struct Leaf: n uint
+Leaf.close(): _=n
+iface Closer: close()
+read() uint uses alloc:
+ a=Leaf{1}
+ a=Leaf{2}
+ c Closer=&a
+ p=[c]
+ p[0].close()
+ a.n
+main() uses alloc: assert(read()==2)
+"""
+    (wd / name).write_text(source)
+    row, = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+    advice = "finish using this value before cleanup on every path, or use a fresh binding for its replacement"
+    if row["code"] != "E123" or row.get("help") != advice or row["timeline"] != [
+        dict(kind="conflict_op", file=name, line=10, col=2)
+    ]:
+        raise AssertionError((binary, row))
+    plain = run(binary, wd, name).stderr
+    if f"help: {advice}".encode() not in plain:
+        raise AssertionError((binary, plain))
+    fixed = source.replace(" p[0].close()\n a.n", " saved=a.n\n p[0].close()\n saved")
+    (wd / name).write_text(fixed)
+    run(binary, wd, name, status=0)
+
+
 def verify(binary, wd, name, cutover, rows, legacy):
     path = wd / name
     for flags, report in (((), legacy), ((cutover,), rows)):
@@ -260,6 +290,7 @@ def verify(binary, wd, name, cutover, rows, legacy):
             raise AssertionError((binary, flags, hints))
     partial(binary, wd, name, cutover)
     paired_cleanup(binary, wd, name, cutover)
+    closed_read(binary, wd, name)
     path.write_text(ALIASES)
     for flags in ((), (cutover,)):
         report = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]

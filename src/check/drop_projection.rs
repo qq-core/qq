@@ -225,7 +225,9 @@ impl Checker<'_> {
 
     pub(super) fn check_index_arg(&mut self, arena: &Arena, base: ExprId, idx: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) -> bool {
         let mark = sc.index_roots.len();
-        if self.needs_index_reservation(arena, idx, sum) { self.reserve_address(arena, base, base, sum, sc, st); }
+        if self.needs_index_reservation(arena, idx, sum) {
+            self.reserve_address((arena, sum, st), sc, base, base, None);
+        }
         let guard = self.pending_projection(arena, base, sum, sc);
         let escapes = self.safety_expr(arena, idx, sum, sc, st, Dest::Read);
         if let Some((_, depth)) = guard { sc.cleanups.last_mut().unwrap().truncate(depth); }

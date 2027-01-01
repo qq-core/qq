@@ -189,7 +189,7 @@ pub(super) struct SCtx {
     pub loops: Vec<LoopEdges>,
     pub iter_owners: Vec<(IndexRoot, Option<TyId>, Span)>,
     pub match_owners: Vec<(VarId, bool)>, // borrowed payload, const source
-    pub index_roots: Vec<IndexRoot>,
+    pub index_roots: Vec<super::reserve::ReservedAddress>,
     pub reserving: bool,
     pub cleanups: Vec<Vec<super::safety_defer::Cleanup>>,
     pub auto: super::implicit::Locals,
@@ -267,12 +267,7 @@ impl Checker<'_> {
             return;
         }
         if !sc.iter_owners.is_empty() { self.check_iter_write(sc, (owner, index), via, key, span); }
-        let conflict = |(v, slot): IndexRoot| v == owner && slot.zip(index.slot).is_none_or(|(a, b)| a == b);
-        if sc.index_roots.iter().copied().any(conflict) {
-            let context = if sc.auto.callback.is_some() { "a closure call" } else { "indexing or assignment" };
-            let msg = format!("cannot mutate '{}' while its address is needed for {context}", sc.name_of(owner));
-            return self.emit_e132(sc, sc.auto.callback.map_or(key, |c| c.0), span, msg);
-        }
+        if !sc.index_roots.is_empty() && self.address_conflict(sc, owner, index.slot, key, span) { return; }
         sc.forget_records(owner, field);
         if !matches!(writer, Some(Writer::Local(v, _)) if v == owner) && self.string_param(sc, owner) {
             st.alias.insert(owner);

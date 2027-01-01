@@ -136,7 +136,6 @@ pub(crate) struct Plans {
 #[derive(Default)]
 pub(super) struct Locals {
     pub caller: Option<FnId>,
-    pub callback: Option<ExprId>,
     contract: Option<(ExprId, Span, bool)>,
     pub allowed_addr: Option<ExprId>,
     pub bindings: Vec<Cleanup>,

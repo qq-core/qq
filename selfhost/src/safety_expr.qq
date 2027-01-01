@@ -54,10 +54,7 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
    v = if rk == RK_SELF: sc.self_vid else: ei.r1; fl byte = 0
    if v < st.flags.len:
     fl = st.flags[v]
-    if (fl & (FL_CLOSED | FL_MOVED)) != 0:
-     nm=ex.s
-     if (fl & FL_CLOSED) != 0: emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "use of closed/freed variable '", nm, "'") })
-     else: emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "use of moved owning value '", nm, "'") })
+    if (fl&(FL_CLOSED|FL_MOVED))!=0: safety_names.report_unavailable_read(sc,id,fi,ln,col,fl)
     elif v < st.inv_own.len && st.inv_own[v].own != NO:
      nm=ex.s;inv=st.inv_own[v]
      msg=safety_projection.stale_read(sc,inv,nm,field)
@@ -76,8 +73,7 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
    v = safety_arena.cap_vid(sc, ei.r1)
    if v < st.flags.len:
     fl = st.flags[v]; nm = ex.s
-    if (fl & FL_CLOSED) != 0: emit_e123(sc, id, ex.file, ex.line, ex.col, trust { pool.join3(&ctx.sp, "use of closed/freed variable '", nm, "'") })
-    elif (fl & FL_MOVED) != 0: emit_e123(sc, id, ex.file, ex.line, ex.col, trust { pool.join3(&ctx.sp, "use of moved owning value '", nm, "'") })
+    if (fl&(FL_CLOSED|FL_MOVED))!=0: safety_names.report_unavailable_read(sc,id,fi,ln,col,fl)
     elif v < st.inv_own.len && st.inv_own[v].own != NO:
      inv=st.inv_own[v];msg=safety_projection.stale_read(sc,inv,nm,field)
      emit_e130(sc, id, ex.file, ex.line, ex.col, msg, inv.mutation, v)
@@ -100,11 +96,7 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
      if v < st.flags.len:
       done=true
       fl = st.flags[v]
-      if (fl&(FL_CLOSED|FL_MOVED))!=0:
-       name=lname(sc,v)
-       msg=if (fl&FL_CLOSED)!=0: f"use of closed/freed variable '{name}'" else: f"use of moved owning value '{name}'"
-       text=sc.sm.ctx.sp.take(&msg)
-       emit_e123(sc,ea,fi,ln,col,text)
+      if (fl&(FL_CLOSED|FL_MOVED))!=0: safety_names.report_unavailable_read(sc,ea,fi,ln,col,fl,v)
       _scalar_indices(sc,ea,st)
       be = (fl & FL_ALIAS) != 0
   // Check only the final field of a chain. A closed sibling need not block its parent.

@@ -84,6 +84,7 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
   // A move can be reported at its statement or at the moved operand.
   if d.code=="E130":
    if d.mutation.line==0||src.mutation.line==0: continue
+   t.later_iteration=d.trace.later_iteration
    if t.moved.line!=0:
     if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
    else:

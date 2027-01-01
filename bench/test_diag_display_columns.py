@@ -238,6 +238,34 @@ def check_fix_previews(qq: Path, qqc: Path, wd: Path) -> None:
         assert not fix_lines(run(binary, wd, name)), binary
 
 
+def check_compact_ownership(qq: Path, qqc: Path, wd: Path) -> None:
+    def require(value, detail):
+        if not value:
+            raise AssertionError(detail)
+
+    name = "views.qq"
+    body = E130.replace("f()", "view_use()") + E132 + E132.splitlines(True)[1].replace("f()", "again()")
+    (wd / name).write_text(body, encoding="utf-8")
+    for binary in (qqc, qq):
+        for flags in ((), ("--safety-cfg-cutover",)):
+            rows = baseline_json(run(binary, wd, name, *flags, "--json"))["errors"]
+            require(sorted(r["code"] for r in rows) == ["E130", "E132", "E132"], rows)
+            compact = run(binary, wd, name, *flags, "--compact")
+            require(not compact.stderr, compact)
+            header, *lines = compact.stdout.decode().splitlines()
+            require(header == name and len(lines) == len(rows), lines)
+            shown = set()
+            for line, row in zip(lines, rows):
+                prefix = f" {row['line']}:{row['col']} {row['code']} {row['msg']}"
+                tip = row["help"]
+                require(line.startswith(prefix), line)
+                require(line.count("(help: ") == int(tip not in shown), line)
+                if tip not in shown:
+                    require(f"(help: {tip})" in line, line)
+                shown.add(tip)
+            require(len(shown) == 2, shown)
+
+
 def check_warning(qq: Path, qqc: Path, wd: Path, baseline: Path | None) -> None:
     name = "owner_warning.qq"
     (wd / name).write_text(WARN_SOURCE)
@@ -288,6 +316,7 @@ def main() -> None:
         check_wide_sites(qq, qqc, wd)
         check_deferred_output(qq, qqc, wd)
         check_fix_previews(qq, qqc, wd)
+        check_compact_ownership(qq, qqc, wd)
         check_warning(qq, qqc, wd, baseline)
         check_unavailable(qq, wd, baseline)
     print(f"PASS {len(CASES)} paired column fixtures, 3 wide pairs, 5 previews, warnings and 2 unavailable sources")

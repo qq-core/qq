@@ -16,6 +16,17 @@ pub(crate) struct Timeline {
     pub conditional_close: bool,
     pub partial_close: bool,
     pub iteration: bool,
+    pub later_iteration: bool,
+    pub closed_read: bool,
+}
+
+impl super::DiagBag {
+    // Only a new diagnostic after the back edge needs an iteration hint.
+    pub(crate) fn mark_later_iteration(&mut self, first: usize) {
+        for d in &mut self.items[first..] {
+            if d.code == "E130" && let Some(t) = &mut d.timeline { t.later_iteration = true; }
+        }
+    }
 }
 
 // CFG sites can be zero-width even when the source operand covers an identifier.
@@ -54,6 +65,10 @@ pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'sta
 }
 
 impl Timeline {
+    pub(crate) fn compact_help(&self, d: &Diag) -> Option<&'static str> {
+        self.resolved(d).1
+    }
+
     fn events(&self, d: &Diag) -> impl Iterator<Item = (&'static str, &'static str, Span)> {
         // One move can also end the borrow. Prefer the transferring expression
         // over a second copy of its location, then keep cleanup execution order.
@@ -65,6 +80,7 @@ impl Timeline {
         let label = if moved.is_some_and(|s| same_site(s, conflict)) { "conflicting move" } else { "owner moved" };
         let borrow_label = match (d.code, moved.is_some()) {
             ("E132", true) => "closure address needed",
+            ("E132", false) if d.origin.as_ref().is_some_and(|o| o.reason == "address needed here") => "address needed",
             ("E132", false) => "conflicting operand",
             _ => "borrow starts",
         };
@@ -128,14 +144,27 @@ impl Timeline {
             "E123" if cleanup.is_some() => Some("let the scheduled cleanup run. Use a smaller scope to close sooner or a new binding for a replacement"),
             "E123" if moved.is_some_and(|s| same_site(s, conflict)) => Some("borrow with '&' where a reference is accepted, or supply a fresh owner for each move"),
             "E123" if moved.is_some() => Some("use the value before moving it, or borrow it instead"),
+            "E123" if self.closed_read => {
+                Some("finish using this value before cleanup on every path, or use a fresh binding for its replacement")
+            }
             "E130" if moved.is_some() => Some("read the view before the move, or borrow again if you can access the new owner"),
             "E130" if borrow.is_some() && (self.iteration
                 || d.origin.as_ref().is_some_and(|o| o.reason == "iteration starts here")) => {
                 Some("finish iterating before changing the collection, or save the changes to apply after the loop")
             }
+            "E130" if self.later_iteration && end.is_some() && cleanup.is_none() => {
+                Some(if borrow.is_some() {
+                    "the checker assumes a later iteration may read this view. Borrow at each use or store owned data"
+                } else {
+                    "a later iteration may read this view. Write in a separate loop first if safe, or store owned data"
+                })
+            }
             "E130" if end.is_some() => Some("save the data before the change or rebuild the view from a live owner. Copying the view keeps the same borrow"),
             "E130" if borrow.is_some() && d.mutation.is_none() => Some("keep the owner live until the last use of the view, or copy the data while the view is valid"),
             "E132" if borrow.is_some() && moved.is_some() => Some("pass an argument that leaves the closure in place until the call returns"),
+            "E132" if borrow.is_some() && d.origin.as_ref().is_some_and(|o| o.reason == "address needed here") => {
+                Some("if order permits, mutate first. Save the result, then index or assign through the owner")
+            }
             "E132" if borrow.is_some() => Some("use separate storage for the two operands, or copy the data you need before the mutable borrow"),
             "E132" => Some("use separate storage, or finish the mutation before borrowing the value"),
             _ => None,

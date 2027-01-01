@@ -2,6 +2,15 @@
 use super::*;
 
 impl Checker<'_> {
+    pub(in crate::check) fn report_closed_read(&mut self, sc: &mut SCtx, id: ExprId, span: Span, name: &str) {
+        let msg = format!("use of closed/freed variable '{name}'");
+        if let Some(i) = self.emit_traced(sc, id, span, msg)
+            && let Some(t) = self.diags.items[i].timeline.as_mut()
+        {
+            t.closed_read = true;
+        }
+    }
+
     pub(in crate::check) fn report_element_close(
         &mut self, sc: &mut SCtx, id: ExprId, span: Span, msg: String, indexed: Option<(&Arena, ExprId, bool)>,
     ) {

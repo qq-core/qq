@@ -257,8 +257,8 @@ pkg address(sc *SCtx,st *State,id,base uint,call uint=NO) uses alloc:
  sc.reserving=false
  if ob.len==1:
   root,field=safety_index.index_slot(sc,st,base)
-  if root==ob[0] { sc.idx_own.push(IndexRoot{root field call}); return }
- for v in ob: sc.idx_own.push(IndexRoot{v 0 call})
+  if root==ob[0] {sc.idx_own.push(IndexRoot{root field call base});return}
+ for v in ob: sc.idx_own.push(IndexRoot{v 0 call base})
 
 pkg conflict(sc *SCtx,v,field,key,fi,ln,col uint) bool uses alloc mem io:
  for i in sc.idx_base..sc.idx_own.len:
@@ -267,7 +267,13 @@ pkg conflict(sc *SCtx,v,field,key,fi,ln,col uint) bool uses alloc mem io:
   name=lname(sc,v)
   reason=if e.call==NO: "indexing or assignment" else: "a closure call"
   msg=f"cannot mutate '{name}' while its address is needed for {reason}"
-  emit_e132(sc,if e.call==NO: key else: e.call,fi,ln,col,sc.sm.ctx.sp.take(&msg))
+  base=sc.sm.ctx.exprs[e.base]
+  site=SourceLoc{base.file base.line base.col}
+  text=sc.sm.ctx.sp.take(&msg)
+  if e.call!=NO: emit_e132(sc,e.call,fi,ln,col,text)
+  elif site==SourceLoc{fi ln col}: emit_e132(sc,key,fi,ln,col,text)
+  elif safety_util.set_has_add(&sc.seen_e132,key):
+   err_fix_at(sc.sm.ctx,"E132",fi,ln,col,text,FX_NONE,0,"",origin=site,origin_reason="address needed here")
   return true
  false
 

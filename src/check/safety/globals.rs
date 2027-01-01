@@ -192,11 +192,12 @@ impl Checker<'_> {
         if mask == 0 { return; }
         let mut owners = Vec::new();
         if mask & GLOB_ANY_BIT != 0 {
+            let mut keep = |o| if is_global_owner(o) && !owners.contains(&o) { owners.push(o); };
             for bs in st.borrows.values().chain(st.arena_borrows.values()) {
-                for &o in bs { if is_global_owner(o) && !owners.contains(&o) { owners.push(o); } }
+                for &o in bs { keep(o); }
             }
-            for &(o, _) in &sc.index_roots { if is_global_owner(o) && !owners.contains(&o) { owners.push(o); } }
-            for &((o, _), _, _) in &sc.iter_owners { if is_global_owner(o) && !owners.contains(&o) { owners.push(o); } }
+            for root in &sc.index_roots { keep(root.owner); }
+            for &((o, _), _, _) in &sc.iter_owners { keep(o); }
             if !owners.contains(&GLOBAL_ANY) { owners.push(GLOBAL_ANY); }
         } else {
             let mut m = mask;

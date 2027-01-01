@@ -38,7 +38,7 @@ impl Checker<'_> {
         let esc = match e {
             Expr::Ident(n) => {
                 if self.is_local_expr(id) && let Some(v) = sc.lookup(n) {
-                    if st.closed.contains(&v) { self.emit_e123(sc, id, span, format!("use of closed/freed variable '{n}'")); }
+                    if st.closed.contains(&v) { self.report_closed_read(sc, id, span, n); }
                     else if st.moved.contains(&v) { self.emit_e123(sc, id, span, format!("use of moved owning value '{n}'")); }
                     else if let Some(&Invalidation { reported, mutation, .. }) = st.invalidated.get(&v) {
                         let msg = self.stale_use_msg(sc, reported, n);
@@ -48,7 +48,7 @@ impl Checker<'_> {
                     st.alias.contains(&v) || self.is_ty(id, |t| matches!(t, Ty::Array { .. })) && !(ret_pos && self.returns_array(id, sc))
                 } else if let Some(ExprRes::Capture(ci, _)) = self.expr_res.get(&id) {
                     if let Some(&v) = sc.cap_vids.get(*ci) {
-                        if st.closed.contains(&v) { self.emit_e123(sc, id, span, format!("use of closed/freed variable '{n}'")); }
+                        if st.closed.contains(&v) { self.report_closed_read(sc, id, span, n); }
                         else if st.moved.contains(&v) { self.emit_e123(sc, id, span, format!("use of moved owning value '{n}'")); }
                         else if let Some(&Invalidation { reported, mutation, .. }) = st.invalidated.get(&v) {
                             let msg = self.stale_use_msg(sc, reported, n);
@@ -151,7 +151,7 @@ impl Checker<'_> {
                     && let Some((v, _)) = self.extract_var_path(arena, *base, sc)
                     && !sc.match_owners.contains(&(v, true)) && !self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. })) {
                     let nm = sc.name_of(v).to_string();
-                    if st.closed.contains(&v) { self.emit_e123(sc, *base, span, format!("use of closed/freed variable '{nm}'")); }
+                    if st.closed.contains(&v) { self.report_closed_read(sc, *base, span, &nm); }
                     else if st.moved.contains(&v) { self.emit_e123(sc, *base, span, format!("use of moved owning value '{nm}'")); }
                     let alias = st.alias.contains(&v);
                     for (base, idx) in indices.into_iter().rev() {
@@ -329,7 +329,7 @@ impl Checker<'_> {
         let mut arg_owns = Vec::with_capacity(if track { args.len() + usize::from(extra_recv.is_some()) } else { 0 });
         let (mut arg_escs, mut any_esc, mut view_close) = (Vec::with_capacity(args.len()), false, 0);
         let guard = pending_recv.and_then(|owner| self.pending_receiver(sc, owner, sum));
-        let mark = (sc.index_roots.len(), sc.auto.callback);
+        let mark = sc.index_roots.len();
         self.reserve_callback(arena, id, dispatch, args, sum, sc, st);
         if pending_recv.is_some() { self.check_receiver_args(arena, sc, sum, id, args); }
         for (i, a) in args.iter().enumerate() {
@@ -349,7 +349,7 @@ impl Checker<'_> {
             any_esc |= ae;
             arg_escs.push(ae);
         }
-        sc.index_roots.truncate(mark.0); sc.auto.callback = mark.1;
+        sc.index_roots.truncate(mark);
         if let Some(recv) = extra_recv && !args.is_empty() {
             arg_owns.push(self.recv_arg_owners(arena, recv, res.as_ref(), sum, sc, st));
         }

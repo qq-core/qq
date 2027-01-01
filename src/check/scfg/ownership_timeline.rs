@@ -60,6 +60,7 @@ fn attach(diags: &mut [Diag], rows: &[Diag]) {
         // A move can be reported at its statement or at the moved operand.
         if d.code == "E130" {
             let (Some(a), Some(b)) = (d.mutation, src.mutation) else { continue };
+            t.later_iteration = d.timeline.as_ref().is_some_and(|own| own.later_iteration);
             if !same(a, b) && !t.moved.is_some_and(|moved| same(a, moved)) { continue; }
             if t.moved.is_none() {
                 if !t.matches_borrow(d, src) { continue; }

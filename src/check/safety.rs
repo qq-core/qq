@@ -333,7 +333,7 @@ impl Checker<'_> {
         if reserved { self.safety_expr(arena, target, sum, sc, st, Dest::Place); }
         if indirect.is_some() && self.needs_index_reservation(arena, value, sum) {
             let base = match *te { Expr::Index { base, .. } => base, _ => target };
-            self.reserve_address(arena, target, base, sum, sc, st);
+            self.reserve_address((arena, sum, st), sc, target, base, None);
         }
         let is_store = matches!(op, AssignOp::Set | AssignOp::QQ);
         let pa = if is_store { self.is_param_alias_expr(arena, value, sum, sc, st) } else { false };

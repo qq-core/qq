@@ -18,8 +18,7 @@ impl Checker<'_> {
         if let Some(ExprRes::MethodCall { recv, func }) = dispatch && self.is_owned_invoke(*func)
             && args.iter().any(|a| self.needs_index_reservation(arena, a.value, sum))
         {
-            self.reserve_address(arena, *recv, *recv, sum, sc, st);
-            sc.auto.callback = Some(id);
+            self.reserve_address((arena, sum, st), sc, *recv, *recv, Some(id));
         }
     }
 

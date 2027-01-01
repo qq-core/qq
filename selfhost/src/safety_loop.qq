@@ -197,6 +197,7 @@ analyze(sc *SCtx, cond, v0, v1 uint, v0e_in, v0pa_in bool, v0o_in *OwnPair, cc b
  // budget with the state. Recheck without slice proofs before giving up.
  limit=64+st.split_facts.len+st.pointers.len
  for iter in 0..=limit:
+  first=sc.sm.ctx.diags.len
   if iter==limit { st.split_facts.clear(); st.split_pairs.clear() }
   sc.warn_leaks = sw && iter == 0; ls = safety_defer.state_take_clone(sc, st)
   take = false
@@ -233,6 +234,10 @@ analyze(sc *SCtx, cond, v0, v1 uint, v0e_in, v0pa_in bool, v0o_in *OwnPair, cc b
   if !ls.diverged && iter!=0: safety_pointee.widen_slots(sc,st,&ls)
   chg = !ls.diverged && (_join(st,&ls,&sc.born,myl) || (iter==0 && proof!=sc.dl.proof_uses))
   safety_defer.state_put(sc, ls)
+  // Only a new diagnostic after the back edge needs an iteration hint.
+  if iter!=0:
+   for i in first..sc.sm.ctx.diags.len:
+    if sc.sm.ctx.diags[i].code=="E130": sc.sm.ctx.diags[i].trace.later_iteration=true
   if !chg: break
   if iter==limit: emit_e132(sc,w_sid|(1<<31),w_fi,w_ln,w_col,"cannot establish stable borrows across loop iterations")
  sc.cloop = ploop; sc.warn_leaks = sw

@@ -54,6 +54,7 @@ class Case:
     owner: str = ""
     primary: tuple[int, int] = (0, 0)
     origin: tuple[int, int] | None = None
+    address: bool = False
 
 
 def nested_moves():
@@ -86,7 +87,19 @@ main():
     yield Case("nested_record_view", named + " pair(x,wrapped(View{x}))\n")
 
 
+GROW = """import std/vec
+grow(v *Vec<uint>) uint uses alloc { v.push(9); 0 }
+main() uses alloc:
+ use v=vec.new<uint>()
+ v.push(1)
+"""
+
 CASES = (
+    Case("store_address", GROW + " v[0]=grow(&v)\n", "v", (6, 7), (6, 2), address=True),
+    Case("index_address", GROW + " _=v[grow(&v)]\n", "v", (6, 6), (6, 4), address=True),
+    Case("callback_in_store", GROW + " f OwnedFn(uint) uint=move |x| { x }\n v[0]=f(grow(&v))\n",
+         "v", (7, 9), (7, 2), address=True),
+    Case("updated_address", GROW + " i=grow(&v)\n v[0]=i\n _=v[i]\n"),
     *nested_moves(),
     Case("positional", SWAP + " swap(\n  &x,\n  &x)\n", "x", (9, 3), (8, 3)),
     Case("reordered_named", SWAP + " swap(\n  b=&x,\n  a=&x)\n", "x", (9, 5), (8, 5)),
@@ -296,11 +309,18 @@ def check(driver, directory, case):
     row, = errors
     expected = {"code": "E132", "file": filename, "line": case.primary[0], "col": case.primary[1],
                 "msg": f"cannot borrow '{case.owner}' as mutable while also borrowed in the same call"}
+    note = "address needed here" if case.address else NOTE
+    if case.address:
+        expected["msg"] = f"cannot mutate '{case.owner}' while its address is needed for indexing or assignment"
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
-                              "reason": NOTE, "chain": []}
+                              "reason": note, "chain": []}
     from diag_ownership_help import ALIAS, ALIAS_FALLBACK
     expected["help"] = ALIAS if case.origin else ALIAS_FALLBACK
+    if case.address:
+        expected["help"] = (
+            "if order permits, mutate first. Save the result, then index or assign through the owner"
+        )
     timeline = row.pop("timeline")
     def event(kind, point):
         return {"kind": kind, "file": filename, "line": point[0], "col": point[1]}
@@ -338,7 +358,7 @@ def check(driver, directory, case):
     if text.splitlines().count("help: " + expected["help"]) != 1:
         raise AssertionError((case.name, text))
     if case.origin:
-        if not (f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {NOTE}" in text):
+        if not (f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {note}" in text):
             raise AssertionError(text)
     else:
         if not (NOTE not in text):

@@ -294,6 +294,9 @@ append_check_text(ctx *Ctx,compact bool,out,err *Buf) uses alloc mem:
    while j < ctx.diags.len&&ctx.diags[j].file==fi: j++
    grouped=j - i > 1
    if grouped {push_term_esc(out,fp);out.push_byte('\n')}
+   // Bound the extra text per file even on repeated diagnostics.
+   shown str[24]
+   count=0
    for k in i..j:
     d = ctx.diags[k]
     cd = if d.code.len > 0: d.code else: "E100"
@@ -301,6 +304,12 @@ append_check_text(ctx *Ctx,compact bool,out,err *Buf) uses alloc mem:
     else {push_term_esc(out,fp);out.push_byte(':')}
     out.push_u64(d.line);out.push_byte(':');out.push_u64(d.col)
     out.push_byte(' ');out.push(cd);out.push_byte(' ');push_term_esc(out,d.msg)
+    if count<shown.len:
+     tip=diag_timeline.compact_help(&d,shown[..count])
+     if tip.len!=0:
+      shown[count]=tip
+      count++
+      out.push(" (help: ");out.push(tip);out.push_byte(')')
     origin=if d.mutation.line==0: d.origin else: SourceLoc{}
     for slot,m in [d.mutation,d.binding,origin]:
      if m.line==0||m.file>=ctx.files.len: continue

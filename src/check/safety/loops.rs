@@ -265,6 +265,7 @@ impl Checker<'_> {
         // budget with the state. Recheck without slice proofs before giving up.
         let limit = 64 + cur.split_facts.len() + cur.pointers.len();
         for iter in 0..=limit {
+            let first = self.diags.items.len();
             if iter == limit { cur.split_facts = Default::default(); }
             let mut ls = cur.clone();
             sc.scopes.push(FxMap::default());
@@ -330,6 +331,7 @@ impl Checker<'_> {
             }
             sc.scopes.pop();
             sc.match_owners.truncate(mark);
+            if iter != 0 { self.diags.mark_later_iteration(first); }
             if !edges.has_cont { break; }
             if iter != 0 { self.widen_slots(sc, &cur, &mut edges.cont); }
             let before = cur.clone();

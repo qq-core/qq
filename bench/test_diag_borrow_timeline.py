@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from cases import build_cases
+from diag_loop_borrows import later_iteration
 from diag_replacements import replacement_calls
 from test_diag_display_columns import text_headers
 from test_diag_timeline import BORROW, CLEANUP, CONFLICT, CUTOVER, END, MOVE, NAME, OWNER, ROOT, events, require, run
@@ -490,6 +491,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-borrow-timeline-") as folder:
         for binary in (args.qqc.resolve(), args.qq.resolve()):
             check(binary, Path(folder))
+            later_iteration(binary, Path(folder))
             deferred_invalidation(binary, Path(folder), sources)
             mixed_post_safety(binary, Path(folder))
             callback_declaration(binary, Path(folder))

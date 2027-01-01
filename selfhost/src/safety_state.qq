@@ -24,7 +24,7 @@ struct SplitPair: a,b uint
 
 SLICE_PARAM=1 <<61;ROW_TABLE=1 <<60 // Tag incoming data separately from its descriptor.
 struct Storage: vid,mask uint,isolated,addresses bool
-struct IndexRoot: root,field,call uint
+struct IndexRoot: root,field,call,base uint
 struct Payload: vid uint,readonly bool
 struct BEdge: src,own,field uint,inherited bool
 // Joins keep the flow owner even when reporting an earlier source arm.

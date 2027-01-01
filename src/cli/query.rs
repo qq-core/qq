@@ -370,11 +370,21 @@ fn render_compact(sm: &SourceMap, diags: &DiagBag) -> String {
         let name = terminal_esc(&sf.name);
         let grouped = group.len() > 1;
         if grouped { let _ = writeln!(out, "{name}"); }
+        // Bound the extra text per file even on repeated diagnostics.
+        let mut shown = [""; 24];
+        let mut count = 0;
         for d in group {
             if grouped { out.push(' '); }
             else { let _ = write!(out, "{name}:"); }
             let (l, c) = sf.line_byte_col(d.span.start);
             let _ = write!(out, "{l}:{c} {} {}", d.code, terminal_esc(&d.msg));
+            if count < shown.len() && let Some(tip) = d.timeline.as_ref().and_then(|t| t.compact_help(d))
+                && !shown[..count].contains(&tip)
+            {
+                shown[count] = tip;
+                count += 1;
+                let _ = write!(out, " (help: {tip})");
+            }
             let origin = d.origin.as_ref().map(|o| o.span).filter(|_| d.mutation.is_none());
             let mut location = |kind: &str, site: crate::span::Span| {
                 let Some(file) = sm.files.get(site.file.0 as usize) else { return false };
