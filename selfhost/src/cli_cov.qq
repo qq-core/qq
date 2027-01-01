@@ -214,18 +214,21 @@ Plan.fallback(ctx const *Ctx,cond,value uint) uses mem:
  edge.decision_line=edge.line;edge.decision_col=edge.col
  edge.line=rhs.line;edge.col=rhs.col
 
-Plan.if_sites(ctx const *Ctx,id uint) uses alloc:
+Plan.if_sites(ctx const *Ctx,id uint) uses alloc mem:
  d=ctx.ifs[id]
  // An optional exit keeps the source token. An iterator borrowing a fallback
  // instead jumps to that operand with an implicit break.
  if d.bind=="$v":
+  value=NO
   if d.eb_n==1:
-   fallback=ctx.stmts[ctx.ids[d.eb_s]]
-   if fallback.implicit&&fallback.kind==SK_BREAK:
-    decision(d.cond,fallback.line,fallback.col,"some","none",skip_if=true)
+   exit=ctx.stmts[ctx.ids[d.eb_s]]
+   if exit.implicit&&exit.kind==SK_BREAK:
+    decision(d.cond,exit.line,exit.col,"some","none",skip_if=true)
     return
+   if exit.kind==SK_RETURN: value=exit.a
   marker=ctx.stmts[ctx.ids[d.th_s]]
   decision(d.cond,marker.line,marker.col,"some","none")
+  fallback(ctx,d.cond,value)
   return
  condition(ctx,d.cond)
  for i..d.el_n: condition(ctx,ctx.elifs[d.el_s+i].cond)

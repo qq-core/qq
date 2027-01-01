@@ -217,6 +217,28 @@ test "accept": assert(count(2)==2)
             raise AssertionError(lines)
         require(lines, 'LF:7', f'LH:{2 + hit * 4}')
 
+    # Reading y covers its line even when y itself skips the inner fallback.
+    optional = """\
+read(x,y ?int) int:
+ z=x ?? return (
+  y ?? 7)
+ z
+test "present": assert(read(1,2)==1)
+test "absent": assert(read(none,2)==2)
+"""
+    for case, hit, missed in (
+        ('present', 0, [(3, 3, 'none'), (3, 8, 'none'), (3, 8, 'some')]),
+        ('absent', 1, [(2, 6, 'some'), (3, 8, 'none')]),
+    ):
+        result = check(optional, '-k', case, '--lcov', info)
+        rows = [(s['line'], s['column'], s['outcome']) for s in result['uncovered'] if s['kind'] == 'branch']
+        if rows != missed:
+            raise AssertionError(rows)
+        lines = records()
+        require(lines, 'DA:2,1', f'DA:3,{hit}', 'BRF:4')
+        if len([s for s in lines if s.startswith('BRDA:2,')]) != 2:
+            raise AssertionError(lines)
+
 
 def case_report(result, *, code, total, failed, cases=None):
     if not (result.returncode == code):
