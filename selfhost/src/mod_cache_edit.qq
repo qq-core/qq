@@ -25,3 +25,39 @@ pkg blocked_range(sp *pool.Pool,all const []byte,lo,hi uint) str uses alloc:
  for i in lo..hi:
   if all[i]!=0: return sp.dup(all[lo..hi] as str)
  ""
+
+// The saved error registry can be kept when only an unrelated scalar or
+// string result changes. Check the original body before restoring any rows.
+pkg struct Literal: required bool,blocked str,kind byte
+
+pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
+ t,next=(pair.before[i],pair.after[i])
+ if t.kind==tok.TK_STR:
+  first=i
+  while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind==tok.TK_STR: i-=2
+  if i>0&&(pair.before[i-1].kind==tok.TK_IN||first==i&&pair.before[i-1].kind in tok.TK_COLON,tok.TK_RETURN): kind=t.kind
+  return
+ if t.kind!=tok.TK_INT||t.len!=next.len||t.ival==next.ival: return
+ use sc=prs.scratch_new()
+ mid=prs.ModuleInput{ctx=&pair.ctx sc=&sc toks=&pair.before}.parse("")
+ if pair.ctx.errs!=0||mid!=0||!serve_inc.can_copy_errors(query_cache.error_syntax(&pair.ctx)): return
+ for d in pair.ctx.decls:
+  if d.end_at<=t.start: continue
+  if d.kind!=ast.DK_FN: return
+  if blocked.len!=0&&(d.a>=blocked.len||(blocked[d.a]&~FIXED)!=0): return
+  if serve_inc.integer_body(&pair.ctx,pair.ctx.fndecls[d.a],&t): kind=t.kind
+  return
+
+pkg Literal.accept(edits const *mod_cache_scalar_edit.Edits) bool:
+ if !required: return true
+ if kind==tok.TK_STR: return edits.text_row!=0&&edits.text.kind==ast.EK_STR
+ kind==tok.TK_INT&&edits.fixed_int&&edits.sites.len==1&&edits.sites[0].kind==ast.EK_INT
+
+pkg Literal.checked(live *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ if !required: return true
+ if kind==tok.TK_STR: return mod_cache_x64_proof.comparison(live)
+ returned=false
+ if edits.calls||edits.div_checks||!mod_cache_x64_proof.candidate(live,edits,&returned): return false
+ // Recompute verifier decisions whenever this function was visited.
+ live.sm.reach_state.parts.leaf=mod_cache_x64_plan.Leaf{}
+ true

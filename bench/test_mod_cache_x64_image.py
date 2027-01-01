@@ -630,6 +630,33 @@ handled(n uint) uint uses state: forward(n) catch lost(t): t.id
     require(not record.exists(), 'an edit published visits under the original graph')
 
 
+def foreign_integer(trial, *flags):
+    entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255', ' pick(v|2)')
+    entry += '''struct Issue: id uint
+via<T>(v T) T: v
+select(n uint) uint!bad(Issue):
+ k=core.pick(n)
+ k<2 else fail bad(Issue{k})
+ 70+k
+forward(n uint) uint!bad(Issue): select(via(n))?
+pick(n uint) uint: forward(n) catch bad(t): 90+t.id
+'''
+    table = 'pick(i uint) uint: i&1\n'
+    change(trial.main, entry)
+    change(trial.core, table)
+    original = same(trial, 71, *flags)
+    seed = trial.records(pin=True)
+    for mask, expected in (('3', 93), ('0', 70), ('1', 71)):
+        change(trial.core, table.replace('&1', '&' + mask))
+        result = same(trial, expected, *flags)
+        require(seed and trial.records() == seed, 'a checked integer edit lost its graph')
+        require(trial.build(True, *flags) == result, 'repeated integer edit changed')
+    require(original == result, 'integer reversion changed the original image')
+    change(trial.core, table.replace('&1', '&3 // changed'))
+    same(trial, 93, *flags)
+    require(trial.records() != seed, 'an additional source change reused the original graph')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -654,6 +681,8 @@ def main():
             foreign_membership(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_payloads_') as directory:
             foreign_payloads(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_foreign_integer_') as directory:
+            foreign_integer(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:
             unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_method_') as directory:

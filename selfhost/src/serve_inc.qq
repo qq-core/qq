@@ -158,10 +158,36 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
 pkg can_copy_errors(errors query_cache.ErrorSyntax) bool:
  !errors.payload&&!errors.typed&&!errors.callable
 
-// The disk reader can recheck one closed table outside modules with typed
+_integer(ctx const *Ctx,id uint,t ?const *tok.Tok,seen *bool,depth uint) bool:
+ if depth==0: return false
+ e=&ctx.exprs[id]
+ match e.kind:
+  EK_IDENT: true
+  EK_INT:
+   if x=t:
+    if e.line==x.line&&e.col==x.col&&e.ival==x.ival: *seen=true
+   true
+  EK_UNARY: _integer(ctx,e.b,t,seen,depth-1)
+  EK_BINARY:
+   if e.a in BO_DIV,BO_REM: return false
+   _integer(ctx,e.b,t,seen,depth-1)&&_integer(ctx,e.c,t,seen,depth-1)
+  _: false
+
+pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none) bool:
+ if fd.body_n!=1||fd.recv.len!=0||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
+ s=ctx.stmts[ctx.ids[fd.body_s]]
+ if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return false
+ seen=t==none
+ _integer(ctx,s.a,t,&seen,64)&&seen
+
+// The disk reader can recheck one closed body outside modules with typed
 // errors. The parser and typed walk must agree on every site.
-_plain_table(ctx const *Ctx,fd FnDecl,f const *FnInfo) bool:
+_plain_leaf(ctx const *Ctx,fd FnDecl,f const *FnInfo,kind byte) bool:
  if f.fallible||f.err_n!=0||fd.body_n!=1: return false
+ if kind==tok.TK_INT:
+  if f.sub_n!=0||(f.decl_eff|f.type_eff|f.inf_eff)!=0: return false
+  return integer_body(ctx,fd)
+ if kind!=tok.TK_STR: return false
  s=ctx.stmts[ctx.ids[fd.body_s]]
  if s.a==NO: return false
  if f.ret==T_BOOL:
@@ -180,7 +206,7 @@ _plain_table(ctx const *Ctx,fd FnDecl,f const *FnInfo) bool:
  true
 
 Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
- peer_names ?const *Vec<str> =none,table_only bool=false) _ApplyResult uses alloc mem io:
+ peer_names ?const *Vec<str> =none,literal byte=0) _ApplyResult uses alloc mem io:
  defer: _reset_tmp(&tmp)
  _reset_tmp(&tmp); tmp.quiet = true
  use toks = vec.new<tok.Tok>(); use ind = vec.new<uint>()
@@ -190,7 +216,7 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
  _=prs.ModuleInput{ctx=&tmp sc=&psc toks=&toks}.parse("")
  if tmp.errs!=0||tmp.mods.len!=1: return _ApplyResult.declined
  if !can_copy_errors(query_cache.error_syntax(&tmp)): return _ApplyResult.declined
- if !table_only&&!can_copy_errors(query_cache.error_syntax(sm.ctx)): return _ApplyResult.declined
+ if literal==0&&!can_copy_errors(query_cache.error_syntax(sm.ctx)): return _ApplyResult.declined
  if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return _ApplyResult.declined
  m = sm.ctx.mods[fi]; tm = tmp.mods[0]
  if m.decl_n!=tm.decl_n: return _ApplyResult.declined
@@ -222,10 +248,10 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
     if reflect_scan.stmts_need_reflect(&sm,fi,0,0,da.a,da.b): return _ApplyResult.declined
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=false})
    tord++
- if table_only:
+ if literal!=0:
   if changed.len!=1||!changed[0].is_fn: return _ApplyResult.declined
   fd=tmp.fndecls[tmp.decls[tm.decl_s+changed[0].di].a]
-  if !_plain_table(&tmp,fd,&sm.fns[changed[0].fid]): return _ApplyResult.declined
+  if !_plain_leaf(&tmp,fd,&sm.fns[changed[0].fid],literal): return _ApplyResult.declined
  _sort_changed(&changed)
  // Install the source and decoded strings. The caller rolls back a declined edit.
  _move_chunks(&sm, &tmp)
@@ -269,11 +295,11 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
 
 // The loader has already resolved the graph and read the new source.
 // The caller retains the source on both success and fallback.
-pkg Live.apply_loaded(base *chk.Baseline,fi uint,src str,table_only bool=false) bool uses alloc mem io:
+pkg Live.apply_loaded(base *chk.Baseline,fi uint,src str,literal byte=0) bool uses alloc mem io:
  if !ready||fi>=sm.ctx.files.len||sm.ctx.mods[fi].is_std: return false
  borrowed=true
- if _apply_src(base,fi,src,table_only=table_only)==_ApplyResult.applied:
-  if !table_only: return true
+ if _apply_src(base,fi,src,literal=literal)==_ApplyResult.applied:
+  if literal==0: return true
   if (sm.err_schema.len==smark.err_schema&&sm.ctx.err_tys.len==counts.err_tys&&
    sm.ctx.callable_errors.len==counts.callable_errors&&sm.ctx.callable_sites.len==counts.callable_sites): return true
  revert()
