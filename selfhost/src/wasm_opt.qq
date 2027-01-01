@@ -97,8 +97,7 @@ _opt_one_body(p const *byte,s,e,np uint,ptypes const *Vec<byte>,pt_s uint,out *B
  if _pass_fp_fold(ins) {_=pass_peep(ins,tmp)}
  if mirv2_wasm_address.hoist(ins,np,lvt,rcnt,ldef,keys,cnts,hloc,lmap,tmp) {_=pass_peep(ins,tmp)}
  _= _pass_hoist_c(ins, np, lvt, keys, cnts, hloc, rcnt, ldef, tmp)
- compact_locals_4(ins, np, lvt, rcnt, lmap, keys, out)
- encode_insns(out, ins, bt)
+ mirv2_wasm_local.encode(out,ins,bt,np,lvt,rcnt,lmap,keys)
 
 struct _BodyOpt:
  ins,tmp Vec<WInsn>

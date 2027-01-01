@@ -223,8 +223,7 @@ narrow_i64_params(m *ModIR) bool uses alloc mem:
     if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
     if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
     if mirv2_wasm_address.hoist(&ins,np,&lvt,&wcnt,&defi,&keys,&cnts,&hloc,&ord,&tmp): _=pass_peep(&ins,&tmp)
-    compact_locals_4(&ins, np, &lvt, &wcnt, &defi, &ord, &nbuf)
-    encode_insns(&nbuf, &ins, &bt)
+    mirv2_wasm_local.encode(&nbuf,&ins,&bt,np,&lvt,&wcnt,&defi,&ord)
    m.bs[f]=s0;m.be[f]=nbuf.len
   m.bbuf.clear();m.bbuf.push(nbuf.as_str());m.changed=true
  any_all
@@ -335,8 +334,7 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
    if pass_peep(&ins,&tmp): _=pass_peep(&ins,&tmp)
    if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
    if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
-   compact_locals_4(&ins, np, &lvt, &wcnt, &defi, &ord, &nbuf)
-   encode_insns(&nbuf, &ins, &bt)
+   mirv2_wasm_local.encode(&nbuf,&ins,&bt,np,&lvt,&wcnt,&defi,&ord)
   m.bs[f]=s0;m.be[f]=nbuf.len
  m.bbuf.clear(); m.bbuf.push(nbuf.as_str())
  m.changed=true;true

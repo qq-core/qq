@@ -124,35 +124,6 @@ pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem
   else: ip[i-1].op=mirv2_wasm_compare.wrapped(po,ip[i-1].a)
  compact_insns(ins);true
 
-/// Pack live locals by type, minimizing the encoded size of local indices.
-compact_locals_4(ins *Vec<WInsn>,np uint,lvt *Vec<byte>,rcnt,lmap,ord *Vec<uint>,out *Buf) uses alloc:
- nloc=lvt.len;if np==nloc {uleb(out,0);return}
- rcnt.reset_zeros(nloc);lmap.reset_zeros(nloc);ord.clear()
- for i..ins.len {if LGET <=(ins[i].op as uint) <=LTEE {x=ins[i].a;if x < nloc {rcnt[x]++;lmap[x]=i}}}
- vts byte[4]=[I32 as byte,I64 as byte,F32 as byte,F64 as byte]
- start uint[5];groups=0;order uint[4]=[0,1,2,3]
- for t,vt in vts:
-  for i in np..nloc {if lvt[i]==vt&&rcnt[i]!=0: ord.push(i)}
-  start[t+1]=ord.len;if start[t] < ord.len: groups++
- if np+ord.len>=128&&ord.len > 1:
-  for i..ord.len: ord[i]=((ins.len - rcnt[ord[i]]) <<32)|lmap[ord[i]] // Tie by last use for function folding.
-  for t..4: sort.slice_u64(ord[start[t]..start[t+1]])
-  for i..ord.len: ord[i]=ins[ord[i] & 0xffff_ffff].a
- if groups > 1&&np+ord.len > 128&&uleb_len(np)!=uleb_len(np+ord.len - 1):
-  best=ins.len * 6 // A Wasm u32 index occupies at most five bytes.
-  for a..4:
-   for b..4:
-    for c..4:
-     if a==b||c==a||c==b||start[a]==start[a+1]||start[b]==start[b+1]: continue
-     seq uint[4]=[a,b,c,6-a-b-c];score=0;j=np
-     for t in seq: for i in start[t]..start[t+1] {score+=rcnt[ord[i]] * uleb_len(j);j++}
-     if score < best {best=score;order=seq}
- cur=np;uleb(out,groups)
- for t in order:
-  if start[t]!=start[t+1] {uleb(out,start[t+1] - start[t]);out.push_byte(vts[t])}
-  for i in start[t]..start[t+1] {lmap[ord[i]]=cur;cur++}
- for i..ins.len {if LGET <=(ins[i].op as uint) <=LTEE&&np <=ins[i].a < nloc: ins[i].a=lmap[ins[i].a]}
-
 r_uleb(p const *byte,pos *uint,end uint) uint uses mem:
  v=0;sh=0
  trust {while *pos < end {bt=p[*pos] as uint;*pos+=1;v|=(bt & 0x7f) <<sh;if (bt & 0x80)==0 {return v};sh+=7}}
@@ -221,21 +192,22 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>,initial bool=fa
   if initial&&(op<=RET||depth!=0): depth=mirv2_wasm_local.dead_depth(ins,op,depth)
  pos==e
 
-encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
- ip=ins.ptr;btp=bt.ptr;n=ins.len
- i=0
+encode_insns(out *Buf,ins *Vec<WInsn>,bt const *Vec<uint>,lmap const []uint=[]) uses alloc:
+ ip=ins[..];n=ip.len;i=0
  while i<n:
-  w=trust {ip[i]};op=w.op as uint;i++
+  w=ip[i];op=w.op as uint;i++
   if op==(DEL as uint): continue
-  if op==I32_EQZ&&i+1<n&&ins[i].op==I32_EQZ as byte&&(ins[i+1].op in IF,BR_IF,SELECT) {i++;continue}
-  if mirv2_wasm_local.single_index(op) {out.push_byte(w.op);uleb(out,w.a)}
+  if op==I32_EQZ&&i+1<n&&ip[i].op==I32_EQZ as byte&&(ip[i+1].op in IF,BR_IF,SELECT) {i++;continue}
+  if mirv2_wasm_local.single_index(op):
+   out.push_byte(w.op)
+   uleb(out,if LGET<=op<=LTEE&&w.a<lmap.len: lmap[w.a] else: w.a)
   elif mirv2_wasm_local.no_immediate(op): out.push_byte(w.op)
-  elif op in I32_CONST,I64_CONST: i=mirv2_wasm_compare.emit_integer(out,ins[..],i)
+  elif op in I32_CONST,I64_CONST: i=mirv2_wasm_compare.emit_integer(out,ip,i)
   elif op in 0x43,0x44: mirv2_wasm_compare.emit_float(out,w)
   elif op==0xfd: simd(out,w.a,w.b)
   elif op==0xfc {if w.a==10: mem_copy(out) elif w.a==11: mem_fill(out) else: trunc_sat(out,w.a)}
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}
-  elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,trust {btp[w.a+k]})}
+  elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,bt[w.a+k])}
   elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
   elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
 

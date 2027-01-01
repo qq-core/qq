@@ -1,7 +1,7 @@
 /// Clean up the decoded instruction stream and index local definitions.
 import ast: NO
 import wasm_enc.*
-import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns,pass_peep
+import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns,pass_peep,uleb_len,encode_insns
 
 pkg bulk_end(sub,pos uint) uint: if sub==10: pos+2 elif sub==11: pos+1 elif sub<=7: pos else: 0
 pkg single_index(op uint) bool: LGET<=op<=GSET||BR<=op<=BR_IF||op==CALL
@@ -186,3 +186,32 @@ pkg prune(ins *Vec<WInsn>,nloc uint,reads,last *Vec<uint>,copy bool=false) bool 
   changed=true
  if changed: compact_insns(ins)
  copied||changed
+
+// Group live locals by type. Emit through their map without changing the decoded body.
+pkg encode(out *Buf,ins *Vec<WInsn>,bt const *Vec<uint>,np uint,lvt const *Vec<byte>,rcnt,lmap,ord *Vec<uint>) uses alloc:
+ nloc=lvt.len
+ if np==nloc {uleb(out,0);encode_insns(out,ins,bt);return}
+ rcnt.reset_zeros(nloc);lmap.reset_zeros(nloc);ord.clear()
+ for i,w in ins[..]: if LGET<=w.op<=LTEE&&w.a<nloc {rcnt[w.a]++;lmap[w.a]=i}
+ vts byte[4]=[I32 as byte,I64 as byte,F32 as byte,F64 as byte]
+ start uint[5];groups=0;order uint[4]=[0,1,2,3]
+ for t,vt in vts:
+  for i in np..nloc {if lvt[i]==vt&&rcnt[i]!=0: ord.push(i)}
+  start[t+1]=ord.len;if start[t] < ord.len: groups++
+ if np+ord.len>=128&&ord.len > 1:
+  for i..ord.len: ord[i]=((ins.len - rcnt[ord[i]]) <<32)|lmap[ord[i]] // Tie by last use for function folding.
+  for t..4: sort.slice_u64(ord[start[t]..start[t+1]])
+  for i..ord.len: ord[i]=ins[ord[i] & 0xffff_ffff].a
+ if groups > 1&&np+ord.len > 128&&uleb_len(np)!=uleb_len(np+ord.len - 1):
+  best=ins.len * 6 // A Wasm u32 index occupies at most five bytes.
+  for a..4: for b..4: for c..4:
+   if a==b||c==a||c==b||start[a]==start[a+1]||start[b]==start[b+1]: continue
+   seq uint[4]=[a,b,c,6-a-b-c];score=0;j=np
+   for t in seq: for i in start[t]..start[t+1] {score+=rcnt[ord[i]] * uleb_len(j);j++}
+   if score < best {best=score;order=seq}
+ cur=np;uleb(out,groups)
+ for t in order:
+  if start[t]!=start[t+1] {uleb(out,start[t+1] - start[t]);out.push_byte(vts[t])}
+  for i in start[t]..start[t+1] {lmap[ord[i]]=cur;cur++}
+ for i..np: lmap[i]=i
+ encode_insns(out,ins,bt,lmap[..])
