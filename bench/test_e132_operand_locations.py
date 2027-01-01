@@ -208,6 +208,7 @@ CASES = (
 
 # Keep the call as the cutover primary while pointing to the two written operands.
 CUTOVER_CALLS = {
+    "explicit_receiver": 4, "formatted_push": 7,
     "later_named_pair": 8, "nonadjacent_named_pair": 8, "literal_slot_before_pair": 8,
     "omitted_default_with_unique_pair": 8,
     "ambiguous_pair": 7, "two_repeated_addresses": 9, "explicit_computed_operand": 6,
@@ -245,6 +246,7 @@ f(r Row):
 
 
 def check_receiver_owner(driver, directory):
+    from diag_ownership_help import ALIAS, ALIAS_FALLBACK
     from test_diag_display_columns import run
     record = "struct Row: n uint\n"
     global_write = "mut G uint=0\n" + record
@@ -253,20 +255,21 @@ def check_receiver_owner(driver, directory):
     indexed = "\nf():\n rows=[Box{Row{4}}]\n"
     variable = with_default.replace("f():", "f(k uint):")
     pair = record + "Row.put(a,b *uint): *a=*b\nf():\n r=Row{4}\n x=4\n"
-    for source, line, owner in (
-        (with_default + " r.put(&r.n,3)\n", 5, 4),
-        (with_default + " r.put(&r.n)\n", 5, 4),
-        (with_default + " r.put(k=3,a=&r.n)\n", 5, 4),
+    for source, line, owner, *operand in (
+        (with_default + " r.put(&r.n,3)\n", 5, 4, "&r.n"),
+        (with_default + " r.put(&r.n)\n", 5, 4, "&r.n"),
+        (with_default + " r.put(k=3,a=&r.n)\n", 5, 4, "&r.n"),
         (variable + " r.put(&r.n,k)\n", 5, 4),
         (variable + " r.put(k=k,a=&r.n)\n", 5, 4),
         (with_default.replace("k uint=3", "k uint=1+2") + " r.put(&r.n)\n", 5, 4),
         (rows + "(a *uint): *a=n" + indexed + " x=0\n rows[step(&x)].row.put(&x)\n", 8, None),
-        (rows + "(v uint): n=v" + indexed + " rows[0].row.put(step(&rows[0].row.n))\n", 7, 6),
+        (rows + "(v uint): n=v" + indexed + " rows[0].row.put(step(&rows[0].row.n))\n", 7, 6, "step("),
         (record + "struct Holder: row Row,cells [1]uint\nstep(p *uint) uint { *p=1; 0 }\n"
          "Row.put(a,b uint): n=a+b\nf():\n h=Holder{Row{4},[0]}\n h.row.put(h.cells[0],step(&h.cells[0]))\n", 7, None),
         (pair + " r.put(&r.n,&x)\n", 6, 4),
         (pair + " r.put(&x,&r.n)\n", 6, 4),
         (pair + " r.put(&x,&x)\n", 6, None),
+        (record + "Row.put(a,b *uint): *a=*b\nRow.invoke():\n x=4\n put(&x,&x)\n", 5, None),
         (record + "mut G Row=Row{1}\nRow.put(a,b *uint): *a=*b\nf() uses state:\n x=4\n G.put(&x,&x)\n", 6, None),
         (global_write + "Row.write(a const *uint) uses state: G=*a\nf() uses state:\n r=Row{4}\n r.write(&G)\n",
          6, None),
@@ -275,7 +278,7 @@ def check_receiver_owner(driver, directory):
         ("struct Ptr: p *uint\nPtr.put(a,b *uint): *a=*b\nf():\n x=4\n y=4\n p=Ptr{&y}\n p.put(&x,&x)\n", 7, None),
         (record + "Row.put(a,b,c,d *uint) { *a=*b; *c=*d }\nf():\n r=Row{4}\n x=4\n y=5\n r.put(&x,&x,&y,&y)\n",
          7, None),
-        (RECEIVER + " b.push(b.as_str())\n", 4, 3),
+        (RECEIVER + " b.push(b.as_str())\n", 4, 3, "b.as_str()"),
     ):
         name = "receiver.qq"
         (directory / name).write_text(source, encoding="utf-8")
@@ -283,9 +286,16 @@ def check_receiver_owner(driver, directory):
         report = json.loads(check.stdout)
         row, = report["errors"]
         expected = [{"kind": "conflict_op", "file": name, "line": line, "col": 2}]
+        if operand:
+            col = source.splitlines()[line - 1].index(operand[0]) + 1
+            expected[0]["col"] = col
+            expected.insert(0, dict(kind="borrow_origin", file=name, line=line, col=2))
         if owner:
             expected.insert(0, {"kind": "owner_created", "file": name, "line": owner, "col": 2})
-        if row["code"] != "E132" or row["timeline"] != expected or report["safety_cfg_cutover"]["legacy_safety_runs"]:
+        evidence = report["safety_cfg_cutover"]
+        if (not evidence["complete"] or evidence["legacy_safety_runs"] or row["timeline"] != expected
+                or (row["code"], row["line"], row["col"]) != ("E132", line, 2)
+                or row.get("help") != (ALIAS if operand else ALIAS_FALLBACK)):
             raise AssertionError((source, row, expected))
 
 

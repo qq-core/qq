@@ -150,14 +150,38 @@ _operand_pair(sm const *Sema,ex const *Expr) (uint,uint) uses alloc mem:
   else: return safety_alias_loc.direct_pair(sm,ex.d,sm.ctx.explicit_args(ex))
  (first,second)
 
-_alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc mem:
+// A method that touches global state can conflict with an implicit operand.
+// Otherwise a reported receiver and one written non-literal identify both sites.
+_receiver_pair(sm *Sema,ex const *Expr,t *diag_timeline.Trace):
+ callee=sm.einfo[ex.a]
+ if callee.rk!=RK_METHOD||callee.r2!=0||safety_util.fn_eff(sm.fns[callee.r1]) & EFF_STATE!=0: return
+ field=sm.ctx.exprs[ex.a]
+ if field.kind!=EK_FIELD: return
+ arg=NO
+ for i..ex.ival:
+  a=sm.ctx.cargs[ex.d+i]
+  if sm.ctx.exprs[a.val].kind<=EK_NONE: continue
+  if a.is_def||arg!=NO: return
+  arg=a.val
+ if arg==NO: return
+ a=sm.ctx.exprs[field.a]
+ b=sm.ctx.exprs[arg]
+ t.borrow=SourceLoc{a.file a.line a.col}
+ t.conflict=SourceLoc{b.file b.line b.col}
+
+_alias(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace) uses alloc mem:
+ at=d.primary
  for op in cfg.ops:
-  if op.kind!=SC_CALL||op.span!=at||op.place!=NO||op.origin_expr>=sm.ctx.exprs.len: continue
+  if op.kind!=SC_CALL||op.span!=at||op.origin_expr>=sm.ctx.exprs.len: continue
   ex=sm.ctx.exprs[op.origin_expr]
-  if ex.kind!=EK_CALL||ex.ival<2||op.target!=ex.ival: continue
+  if ex.kind!=EK_CALL||op.target!=ex.ival: continue
+  if op.place!=NO:
+   if op.origin_expr>=sm.einfo.len||sm.einfo[op.origin_expr].rk==RK_PUSH_FSTR: return
+   if place_key(cfg,op.place)==d.place: _receiver_pair(sm,&ex,t)
+   return
   // A global write in the callee can conflict with two unrelated const reads.
   callee=sm.einfo[ex.a]
-  if callee.rk!=RK_FN: return
+  if callee.rk!=RK_FN||ex.ival<2: return
   f=sm.fns[callee.r1]
   if f.par_n!=ex.ival: return
   first,second=_operand_pair(sm,&ex)
@@ -348,7 +372,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
   // A later argument invalidated an earlier operand during evaluation.
   if t.borrow.line!=0:
    if site=mutation: if site!=t.borrow: t.conflict=site
-  elif binding==none: _alias(sm,cfg,d.primary,&t)
+  elif binding==none: _alias(sm,cfg,d,&t)
  if (kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE)&&d.origin.line==0: t.ended=_location(d.invalidation)
  owner_use=kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED
  if owner_use||(view&&kind!=SC_DIAG_CLEANUP_MUT)||(kind in SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL):

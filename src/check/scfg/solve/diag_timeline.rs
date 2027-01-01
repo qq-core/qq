@@ -118,12 +118,18 @@ fn element_borrow(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<S
 }
 
 // Recover exact operands without changing the existing call-level primary span.
-fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
-    let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span == at && o.place == SC_NO && o.target >= 2)?;
+fn alias(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<(u64, Span, Span)> {
+    let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span == d.primary)?;
     let arena = &c.program.arena;
     let (Expr::Call { args, .. }, _) = arena.exprs.get(op.origin_expr as usize)? else { return None };
     let actual = super::super::args::actual_args(c, op.origin_expr);
     let mut operands = actual.clone().enumerate().filter(|(_, a)| !crate::check::safety_alias::literal(arena, a.expr));
+    if op.place != SC_NO {
+        let ExprRes::MethodCall { recv, func } = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
+        if c.fns.get(func.0 as usize)?.effective_effects().0 & crate::types::Effects::STATE.0 != 0 { return None; }
+        let (arg, None) = (arena.get_expr(args.get(operands.next()?.0)?.value).1, operands.next()) else { return None };
+        return (place_key(cfg, op.place) == d.place).then(|| (root_only(d.place), arena.get_expr(*recv).1, arg));
+    }
     let (i, j) = match (operands.next()?, operands.next()?, operands.next()) {
         ((i, _), (j, _), None) => (i, j),
         _ => crate::check::collect::Checker::direct_pair(arena, args, |id| c.expr_res.get(&id), |id, _| is_scalar_ty(c, c.ty_of(id)))?,
@@ -132,8 +138,7 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
     let (a, b) = (written.nth(i)?, written.nth(j - i - 1)?);
     // Two const reads can conflict with a separate global write in the callee.
     let ExprRes::Fn(fid) = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
-    let f = c.fns.get(fid.0 as usize)?;
-    if f.params.len() != op.target as usize { return None; }
+    let f = c.fns.get(fid.0 as usize).filter(|f| f.params.len() == op.target as usize)?;
     if ![f.params.get(a.param?)?, f.params.get(b.param?)?].iter().any(|p| matches!(c.types.get(p.1), Ty::Ptr { is_const: false, .. })) {
         return None;
     }
@@ -287,7 +292,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         if let Some(first) = events.borrow {
             // A later argument invalidated an earlier operand during evaluation.
             events.conflict = row.mutation.filter(|s| s.file != first.file || s.start != first.start);
-        } else if row.binding.is_none() && let Some((key, first, second)) = alias(c, cfg, d.primary) {
+        } else if row.binding.is_none() && let Some((key, first, second)) = alias(c, cfg, d) {
             events.owner = declaration(c, cfg, key, d.primary);
             events.borrow = Some(first);
             events.conflict = Some(second);
