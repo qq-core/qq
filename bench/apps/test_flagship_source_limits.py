@@ -25,6 +25,30 @@ def check_rg(args, **_):
 
 
 class SourceLimitsTest(TestCase):
+    def test_inline_tests_count_separately_from_production_and_shared_fixtures(self):
+        code = "main() int: 0\n"
+        helper = "value() int: 1\n"
+        test = 'test "value":\n assert(value()==1)\n'
+        with TemporaryDirectory() as folder:
+            here = Path(folder)
+            (here / "main.qq").write_text(code)
+            (here / "helper.qq").write_text(helper + test)
+            (here / "ref.c").write_text("reference")
+            (here / "checks.py").write_text("fixture")
+            files = {"qq": ["main.qq", "helper.qq"], "c": ["ref.c"]}
+
+            def count(texts):
+                return {path: {"o200k": len(text)} for path, text in texts.items()}
+
+            pretty = [SimpleNamespace(returncode=0, stdout=s) for s in (code, "formatted\n" + test)]
+            with (patch("agent_cost.compare_langs.subprocess.run", side_effect=pretty),
+                  patch.object(flagship, "tokenize_batch", side_effect=count)):
+                sizes = flagship.source_sizes("qq", here, files, ["checks.py"])
+            self.assertEqual(sizes["qq"], dict(loc=4, files=files["qq"], prod_o200k=len(code + helper),
+                                               test_o200k=len(test), qq_pretty_prod_o200k=len(code + "formatted\n")))
+            self.assertEqual(sizes["c"]["test_o200k"], 0)
+            self.assertEqual(sizes["shared_fixture_o200k"], len("fixture"))
+
     def test_accepts_limits_and_rejects_wide_secondary_module(self):
         with TemporaryDirectory() as tmp:
             rg = Path(tmp) / "rg"

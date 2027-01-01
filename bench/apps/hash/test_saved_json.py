@@ -117,6 +117,35 @@ class SavedJsonTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "result identity mismatch"):
                     hash_report.read_reports(self.work)
 
+    def test_report_checks_saved_inputs_after_formatting(self):
+        import test_report
+
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        run.measure(case.args)
+        prepare = hash_report.print_preparation
+        for path in (case.meta, case.result, case.receipt, case.result.with_name("extra.json")):
+            with self.subTest(path=path.name):
+                original = path.read_bytes() if path.exists() else None
+
+                def replace_input(info):
+                    prepare(info)
+                    path.write_bytes(b"{}")
+
+                try:
+                    with (patch.object(hash_report, "print_preparation", replace_input),
+                          redirect_stdout(StringIO()) as log):
+                        with self.assertRaises(ValueError):
+                            run.report(case.args)
+                    self.assertEqual(log.getvalue(), "")
+                finally:
+                    if original is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(original)
+        run.report(case.args)
+
     def test_prepared_host_is_unambiguous(self):
         prepared = self.work / "prepared.json"
         data = dict(host_cpus=[0], host={"runtime_settings_sha256": "0" * 64},

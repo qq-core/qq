@@ -189,31 +189,52 @@ def write_report(work, report):
     return result_name
 
 
-def read_reports(work):
+def saved_results(dir_fd):
+    names = set(os.listdir(dir_fd))
+    receipt_names = {name for name in names if name.endswith(".receipt.json")}
+    result_names = sorted(name for name in names - receipt_names if name.endswith(".json"))
+    if not result_names:
+        raise ValueError("no measurement results")
+    expected = {f"{name[:-5]}.receipt.json" for name in result_names}
+    if receipt_names != expected:
+        raise ValueError("result and receipt files do not match")
+    # Older writers could stop after moving both files out of view.
+    for name in names:
+        backup = re.fullmatch(r"\.(.+\.json)\.[0-9a-f]{24}\.bak", name)
+        if backup and backup[1] not in names:
+            raise ValueError(f"missing result file with a saved backup: {backup[1]}")
+    return result_names
+
+
+def verify_report_inputs(work, inputs):
     dir_fd = open_results_dir(work)
     try:
-        names = set(os.listdir(dir_fd))
-        result_names = sorted(name for name in names if name.endswith(".json") and
-                              not name.endswith(".receipt.json"))
-        receipt_names = {name for name in names if name.endswith(".receipt.json")}
-        if not result_names:
-            raise ValueError("no measurement results")
-        expected = {f"{name[:-5]}.receipt.json" for name in result_names}
-        if receipt_names != expected:
-            raise ValueError("result and receipt files do not match")
-        # Older writers could stop after moving both files out of view.
-        for name in names:
-            backup = re.fullmatch(r"\.(.+\.json)\.[0-9a-f]{24}\.bak", name)
-            if backup and backup[1] not in names:
-                raise ValueError(f"missing result file with a saved backup: {backup[1]}")
+        for name, expected in inputs.items():
+            if hashlib.sha256(read_result_file(dir_fd, name)).hexdigest() != expected:
+                raise ValueError(f"saved report input changed: {name}")
+        if saved_results(dir_fd) != sorted(name for name in inputs if not name.endswith(".receipt.json")):
+            raise ValueError("saved result set changed")
+    finally:
+        os.close(dir_fd)
+
+
+def read_reports(work, *, inputs=None):
+    dir_fd = open_results_dir(work)
+    try:
+        result_names = saved_results(dir_fd)
         records = []
         for name in result_names:
             raw = read_result_file(dir_fd, name)
-            receipt_raw = read_result_file(dir_fd, f"{name[:-5]}.receipt.json")
+            receipt_name = f"{name[:-5]}.receipt.json"
+            receipt_raw = read_result_file(dir_fd, receipt_name)
+            result_sha = hashlib.sha256(raw).hexdigest()
+            if inputs is not None:
+                inputs[name] = result_sha
+                inputs[receipt_name] = hashlib.sha256(receipt_raw).hexdigest()
             receipt = parse_record(receipt_raw)
             if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int or
                     receipt["version"] != 1 or not isinstance(receipt.get("identity"), dict) or
-                    receipt.get("result_sha256") != hashlib.sha256(raw).hexdigest()):
+                    receipt.get("result_sha256") != result_sha):
                 raise ValueError(f"result receipt mismatch in {name}")
             data = parse_record(raw)
             if not isinstance(data, dict):

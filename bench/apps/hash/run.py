@@ -7,6 +7,8 @@ import os
 import re
 import subprocess
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import hash_report
@@ -127,8 +129,7 @@ def prepare(args):
     else:
         host = host_info(programs, go=go)
     info = {**counts, "base": source_revision(), "group": args.group,
-            "sources": sources, "binaries": metadata, "fixtures": {},
-            "test_o200k": 0, "host": host,
+            "sources": sources, "binaries": metadata, "fixtures": {}, "host": host,
             "host_cpus": online_cpus(), "build_cpus": sorted(os.sched_getaffinity(0)),
             "qq_compiler": {"name": args.qq.name,
                             "sha256": compiler,
@@ -400,7 +401,8 @@ def report(args):
     checked = set()
     results = []
     diagnostic = getattr(args, "diagnostic", None)
-    records = hash_report.read_reports(hash_isolation.report_directory(work, diagnostic))
+    inputs = {}
+    records = hash_report.read_reports(hash_isolation.report_directory(work, diagnostic), inputs=inputs)
     for name, data in records:
         variant = data.get("variant")
         if variant not in VARIANTS:
@@ -425,6 +427,16 @@ def report(args):
         if args.require_isolation or (diagnostic is None and "first_high_rss" in verdict):
             hash_isolation.require_qualified(verdict, name)
         results.append((name, data, verdict))
+    # Rechecking every input tree can take longer than publishing a new result pair.
+    with redirect_stdout(StringIO()) as text:
+        print_results(prepared, results)
+    hash_report.verify_report_inputs(hash_isolation.report_directory(work, diagnostic), inputs)
+    if digest(work / "prepared.json") != state["prepared_sha256"]:
+        raise ValueError("prepared.json changed during replay")
+    print(text.getvalue(), end="")
+
+
+def print_results(prepared, results):
     for path, data, verdict in results:
         host, mounts = data["host"], data["storage"]
         print(f"{Path(path).stem} ref={data['reference_sha256']} rounds={data['rounds']} cpus={data['cpus']} "

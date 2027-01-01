@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE.parent))
 
-from agent_cost.compare_langs import tokenize_batch
+from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
 from measure import run
 from apps.release import (GO_BUILD_OVERRIDES, MAX_SOURCE_LINES, check_release_modules, check_release_receipt,
@@ -135,13 +135,22 @@ def median_iqr_ms(samples):
     return median / 1_000_000, (q3 - q1) / 1_000_000
 
 
-def source_sizes(qq, here, files, shared_tests):
+def token_inputs(qq, here, files):
+    """Count lines before separating top-level qq tests from each registered module."""
     sources = {p: (here / p).read_text(encoding="utf8") for names in files.values() for p in names}
-    if any(len(source.splitlines()) > MAX_SOURCE_LINES for source in sources.values()):
+    lines = {p: len(text.splitlines()) for p, text in sources.items()}
+    if any(count > MAX_SOURCE_LINES for count in lines.values()):
         raise ValueError("An application source exceeds 500 lines")
-    pretty = {p: f"pretty/{p}" for p in files["qq"]}
-    sources.update((output, run([qq, "fmt", "--pretty", here / p], cwd=ROOT).stdout)
-                   for p, output in pretty.items())
+    for p in files["qq"]:
+        parts = qq_sources(qq, here / p, sources[p], None)
+        sources[p] = parts["qq_code"]
+        sources[f"tests/{p}"] = parts["qq_tests"]
+        sources[f"pretty/{p}"] = parts["qq_pretty"]
+    return sources, lines
+
+
+def source_sizes(qq, here, files, shared_tests):
+    sources, lines = token_inputs(qq, here, files)
     for p in shared_tests:
         sources[p] = (here / p).read_text(encoding="utf8")
     tokens = tokenize_batch(sources)
@@ -149,10 +158,10 @@ def source_sizes(qq, here, files, shared_tests):
         raise RuntimeError("Install js-tiktoken and set QQ_TIKTOKEN_PATH to its directory")
     result = {}
     for lang, names in files.items():
-        result[lang] = dict(loc=sum(len(sources[p].splitlines()) for p in names),
-                            prod_o200k=sum(tokens[p]["o200k"] for p in names),
+        result[lang] = dict(loc=sum(lines[p] for p in names), prod_o200k=sum(tokens[p]["o200k"] for p in names),
                             test_o200k=0, files=names)
-    result["qq"]["qq_pretty_prod_o200k"] = sum(tokens[p]["o200k"] for p in pretty.values())
+    result["qq"]["test_o200k"] = sum(tokens[f"tests/{p}"]["o200k"] for p in files["qq"])
+    result["qq"]["qq_pretty_prod_o200k"] = sum(tokens[f"pretty/{p}"]["o200k"] for p in files["qq"])
     result["shared_fixture_o200k"] = sum(tokens[p]["o200k"] for p in shared_tests)
     return result
 

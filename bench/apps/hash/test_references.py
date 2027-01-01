@@ -391,9 +391,17 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
     def test_js_tokenizer_counts_only_the_selected_sources_and_pretty_qq(self):
         manifest = {"name": "js-tiktoken", "version": "1.2.3"}
         (self.root / "package.json").write_text(json.dumps(manifest))
-        for filename in ("hash.qq", "helper.qq", "hash.c"):
-            (self.root / filename).write_text(filename)
-        counts = {"hash.qq": 10, "helper.qq": 7, "hash.c": 20, "pretty/hash.qq": 12, "pretty/helper.qq": 8}
+        test = 'test "inline":\n assert(true)\n'
+        (self.root / "hash.qq").write_text(test + "main() int: 0\n")
+        (self.root / "helper.qq").write_text("helper() int: 1\n")
+        (self.root / "hash.c").write_text("hash.c")
+        counts = {"main() int: 0\n": 10, "helper() int: 1\n": 7, "hash.c": 20, "pretty/hash.qq": 12,
+                  "pretty/helper.qq": 8, test: 6, "": 0}
+
+        def pretty(cmd, **_):
+            name = Path(cmd[-1]).name
+            prefix = test.replace(" assert", "    assert") if name == "hash.qq" else ""
+            return SimpleNamespace(returncode=0, stdout=prefix + "pretty/" + name)
 
         def tokenize(texts):
             self.assertCountEqual(texts.values(), counts)
@@ -402,10 +410,10 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         with (patch.dict(os.environ, QQ_TIKTOKEN_PATH=str(self.root)),
               patch.dict(APPS, hash=("hash.qq", "helper.qq")), patch("hash_build.HERE", self.root),
               patch("agent_cost.compare_langs.tokenize_batch", tokenize),
-              patch("hash_build.execute", side_effect=lambda cmd: "pretty/" + cmd[-1].name)):
+              patch("agent_cost.compare_langs.subprocess.run", side_effect=pretty)):
             result = run.source_tokens("qq", refs.GROUPS["openssl"])
-        self.assertEqual(result, dict(prod_o200k={"qq": 17, "c": 20}, qq_pretty_prod_o200k=20,
-                                      tokenizer_version="js-tiktoken 1.2.3"))
+        self.assertEqual(result, dict(prod_o200k={"qq": 17, "c": 20}, test_o200k={"qq": 6, "c": 0},
+                                      qq_pretty_prod_o200k=20, tokenizer_version="js-tiktoken 1.2.3"))
 
     def test_invalid_runtime_fails_before_build_or_fixture_generation(self):
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl",
