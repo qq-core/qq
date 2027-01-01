@@ -13,22 +13,25 @@ _call(a *Asm,id uint) uses alloc:
  at=a.call_rel32()
  a.add_fix(FX_ELF_EXT,at,id)
 
-// Keep a stack installed by a constructor or a pthread wrapper if it can hold the signal frame.
+// Check the kernel frame and handler room before keeping or installing a stack.
 _hosted_stack(a *Asm,aux uint) uses alloc:
  a.sub_i(RSP,32);a.store(RSP,24,RDI,8)
  a.xor32(RDI,RDI);a.mov_rr(RSI,RSP);sys(a,_SYS_SIGALTSTACK)
  a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
- a.load(RAX,RSP,8,4);a.test32_i(RAX,linux_abi.SS_DISABLE);enabled=a.jcc_rel32(CC_E)
- a.load(RDI,RSP,24,8);x64_linux_signal.set_stack(a);set=a.jmp_rel32()
- a.patch_here(enabled)
  a.mov_ri64(RDI,linux_abi.AT_MINSIGSTKSZ);_call(a,aux)
- a.test_(RAX,RAX);got_min=a.jcc_rel32(CC_NE);a.mov_ri64(RAX,linux_abi.SIG_FRAME_FALLBACK)
- a.patch_here(got_min)
- a.load(RDX,RSP,16,8);a.sub_i(RDX,linux_abi.SIG_HANDLER_ROOM as int);small=a.jcc_rel32(CC_B)
+ a.mov_ri64(RDX,linux_abi.SIG_FRAME_FALLBACK)
+ a.test_(RAX,RAX);a.cmovcc(CC_E,RAX,RDX)
+ a.load(RDX,RSP,16,8);a.mov_ri64(R8,linux_abi.SIG_STACK_SIZE)
+ a.load(RCX,RSP,8,4);a.and_i(RCX,linux_abi.SS_DISABLE as int)
+ a.cmovcc(CC_NE,RDX,R8)
+ a.sub_i(RDX,linux_abi.SIG_HANDLER_ROOM as int);small=a.jcc_rel32(CC_B)
  a.cmp(RDX,RAX);fits=a.jcc_rel32(CC_AE)
  a.patch_here(small);a.mov_ri64(RAX,0-linux_abi.ENOMEM);too_small=a.jmp_rel32()
  a.patch_here(fits);a.xor32(RAX,RAX)
- a.patch_here(too_small);a.patch_here(set);a.patch_here(failed);a.add_i(RSP,32)
+ a.test_(RCX,RCX);kept=a.jcc_rel32(CC_E)
+ a.load(RDI,RSP,24,8);x64_linux_signal.set_stack(a)
+ a.patch_here(kept);a.patch_here(too_small);a.patch_here(failed)
+ a.add_i(RSP,32)
 
 pkg main_entry(a *Asm,main_pos,state,aux uint) uint uses alloc:
  pos=a.pos()

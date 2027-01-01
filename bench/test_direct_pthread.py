@@ -171,6 +171,7 @@ unsigned long getauxval(unsigned long key) {
 }
 
 static void install(size_t width) {
+    if (!width) return;
     stack_t s = {.ss_sp = storage, .ss_size = width};
     if (sigaltstack(&s, NULL)) abort();
     installed_size = width;
@@ -200,7 +201,12 @@ static void check_stack(void) {
         if (lookups != 1 || pthread_sigmask(SIG_BLOCK, NULL, &mask)) abort();
         if (!sigismember(&mask, SIGINT) || !sigismember(&mask, SIGTERM) || !sigismember(&mask, SIGHUP)) abort();
     }
-    if (sigaltstack(NULL, &s) || s.ss_sp != storage || s.ss_size != installed_size || s.ss_flags) abort();
+    if (sigaltstack(NULL, &s)) abort();
+    if (installed_size) {
+        if (s.ss_sp != storage || s.ss_size != installed_size || s.ss_flags) abort();
+    } else if (minimum > sizeof storage - 32) {
+        if (s.ss_flags != SS_DISABLE) abort();
+    } else if (!s.ss_sp || s.ss_size != sizeof storage || s.ss_flags) abort();
     if (write(2, "kept\n", 5) != 5) abort();
 }
 
@@ -238,6 +244,11 @@ int pthread_join(pthread_t tid, void **result) {
 # A missing minimum requires a full stack. A reported frame needs 32 extra bytes.
 PRIOR_CASES = (
     ((), b"joined\n"),
+    # A zero width leaves the thread without a prior stack.
+    ((131041, 0), b"0\n"),
+    ((131040, 0), b"1\n"),
+    ((0, 0), b"1\n"),
+    ((2**64 - 1, 0), b"0\n"),
     ((0, 131071), b"0\n"),
     ((0, 131072), b"1\n"),
     ((6144, 6175), b"0\n"),
