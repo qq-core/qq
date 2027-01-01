@@ -27,7 +27,7 @@ SIGNATURES = {
     ),
     "http": (
         "req_reader(c http.Conn, max_body uint, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, "
-        "raw_query bool = false, max_head uint = _http_head.MAX_BYTES) ReqReader!limit|net uses alloc io net",
+        "raw_query bool = false, max_head uint = 65536) ReqReader!limit|net uses alloc io net",
         "ReqReader.try_read(head_on_limit ?*bool = none) http.Req!badhttp|eof|limit|net|timeout|wouldblock "
         "uses alloc io net",
         "ReqReader.events() uint",
@@ -79,7 +79,7 @@ SIGNATURES = {
         "Args.rest vec.Vec<str>",
     ),
     "yaml": (
-        "parse(src str, max_depth uint = 64, max_map_entries uint = _MAX_NODES) Doc!bad_yaml uses alloc",
+        "parse(src str, max_depth uint = 64, max_map_entries uint = 16384) Doc!bad_yaml uses alloc",
         "Doc.get_path(path str) ?uint",
         "Entries.next() ?(str, uint)",
     ),

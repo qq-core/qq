@@ -136,8 +136,8 @@ _contracts(sm *Sema,mi,rs,rn,es,en uint,fd uint=NO) uses alloc mem:
  for j..rn: _expr(sm,mi,sm.ctx.ids[rs+j],fd)
  for j..en: _expr(sm,mi,sm.ctx.ids[es+j],fd)
 
-// Only the doc command owns this tree. Resolve names in the declaring module
-// before rendering aliases, reexports or selected members.
+// Resolve names in the declaring module before rendering aliases, reexports
+// or selected members. Call only on a tree owned by the renderer.
 pkg prepare(sm *Sema) uses alloc mem:
  with sm.ctx
  for mi..mods.len:

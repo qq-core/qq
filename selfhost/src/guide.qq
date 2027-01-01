@@ -322,6 +322,7 @@ run(n uint) int uses io alloc mem:
  if !load.load_files(&ctx,&files): return failure
  sm=chk.check(&ctx)
  if ctx.errs>0: return failure
+ doc_values.prepare(&sm)
  out=str.buf_new()
  // The complete catalog is also used to generate the signature table.
  for i..picks.len:
