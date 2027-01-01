@@ -119,11 +119,12 @@ pkg emit_return(g *RGen,eid uint) uses alloc mem:
  else { if eid != NO { rv64_expr.emit_val(g, eid, 0) }; _emit_default_ret(g) }
 
 // Function and inline bodies emit direct statements. Nested blocks pass their own reachability.
-emit_stmt(g *RGen,sid uint,direct bool=true) uses alloc mem:
- if !g.a.bt.locations() {rv64_store.emit(g,sid,direct);return}
+emit_stmt(g *RGen,sid uint,direct bool=true,start uint=0,n uint=0) uses alloc mem:
+ step=rv64_values.Step{id=sid direct=direct start=start n=n}
+ if !g.a.bt.locations() {rv64_store.emit(g,step);return}
  saved = g.a.bt.here; st = g.sm.ctx.stmts[sid]
  rv64_cfi.statement(g,st)
- rv64_store.emit(g,sid,direct)
+ rv64_store.emit(g,step)
  g.a.bt.here = saved
 
 pkg emit_assign(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
@@ -231,6 +232,7 @@ pkg emit_for_iter(g *RGen,st Stmt,si StmtInfo) uses alloc mem:
   rv64_expr.emit_val(g,st.a,islot)
  fixed = ity.kind == K_ARRAY
  if fixed && ity.b == 0: return
+ if fixed: rv64_store.bind_element(g,st.a,si.var_id)
  pinned = if st.flag && si.var2_id < g.loc_reg.len: g.loc_reg[si.var2_id] else: 0
  ioff = if pinned != 0: 0 elif st.flag: g.loc_off[si.var2_id] else: alloc_w(g)
  ir = if pinned != 0: pinned else: A0

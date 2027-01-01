@@ -1,0 +1,244 @@
+/// Track address-sized words through copies of records and fixed arrays on RV64.
+import ast.*;import tys.*;import rv_common.*
+
+// Possible byte offsets first..=last in steps of stride. A single offset has stride zero.
+struct Slot: lid,first,last,stride uint
+
+// Callees temporarily reuse the low local IDs during a loop transfer.
+pkg enum Event: statement,enter,leave,element
+pkg struct Step: id,lid,start,n uint,event Event,direct bool
+
+pkg struct Locals:
+ flags Vec<byte>
+ returned Vec<uint>
+ transfers Vec<Step>
+ changed bool
+ slots,pending Vec<Slot>
+
+pkg Locals.clear():
+ flags.clear();returned.clear();slots.clear()
+ pending.clear();transfers.clear();changed=false
+
+// Nested array projections keep the alignment shared by both strides.
+_stride(a,b uint) uint:
+ while b!=0 {r=a%b;a=b;b=r}
+ a
+
+_place(g *RGen,id uint) Slot:
+ sm=g.sm
+ at=Slot{lid=NO}
+ while id!=NO:
+  next=bk_util.storage_step(sm,id)
+  if next==NO: break
+  ei=sm.einfo[id]
+  if next==id:
+   if ei.rk==RK_LOCAL: at.lid=ei.r1
+   elif ei.rk==RK_WITH_FIELD&&ei.r3==0:
+    at.lid=ei.r1
+    at.first+=sm.sfields[sm.structs[ei.r4].f_s+ei.r2].off
+   break
+  ex=&sm.ctx.exprs[id]
+  if ex.kind==EK_FIELD:
+   at.first+=sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off
+  elif ex.kind==EK_INDEX:
+   idx=bk_util.const_u64(sm,ex.b)
+   n=sm.tys[sm.einfo[next].ty].b
+   step=sm.ty_size(ei.ty)
+   if idx.ok&&idx.v<n: at.first+=idx.v*step
+   elif n>1:
+    at.last+=(n-1)*step
+    at.stride=_stride(at.stride,step)
+  id=next
+ at.last+=at.first
+ at
+
+// Intersect the source words with a projection and rebase them to the copied value.
+_relative(slot,base Slot,size uint) ?Slot:
+ if slot.lid!=base.lid||slot.last<base.first||slot.first>base.last+size-8: return none
+ step=_stride(slot.stride,base.stride)
+ lo=0
+ if slot.first>=base.last: lo=slot.first - base.last
+ elif step!=0: lo=(step-(base.last - slot.first)%step)%step
+ hi=slot.last - base.first
+ if hi>size-8: hi=size-8
+ if lo>hi: return none
+ if lo!=hi: hi-=(hi-lo)%step
+ Slot{NO,lo,hi,if lo==hi: 0 else: step}
+
+pkg marked(g *RGen,id uint) bool:
+ if g.stores.values.slots.len==0||g.sm.ty_size(g.sm.einfo[id].ty)<8: return false
+ base=_place(g,id)
+ if base.lid==NO: return false
+ for slot in g.stores.values.slots:
+  if found=_relative(slot,base,8): return true
+ false
+
+struct Choice: results *Vec<uint>
+
+pkg Choice.source(sm *Sema,id uint) ?uint uses alloc:
+ results.push(id)
+ none
+
+// Snapshot the source before clearing a destination that may overlap it.
+_collect(g *RGen,id,off uint) uses alloc:
+ sm=g.sm;ty=sm.einfo[id].ty;size=sm.ty_size(ty)
+ if size<8: return
+ if is_scalar(sm,ty):
+  if rv64_store.carries(g,id): g.stores.values.pending.push(Slot{NO,off,off,0})
+  return
+ ex=&sm.ctx.exprs[id]
+ if ex.kind==EK_STRUCT:
+  first=sm.structs[sm.tys[ty].a].f_s
+  order=sm.einfo[id].ord_s;start=ex.b;n=ex.c
+  for i..n:
+   fi=g.sm.tids[order+i]
+   if fi==NO: continue
+   child=g.sm.ctx.lfields[start+i].val
+   pos=off+g.sm.sfields[first+fi].off
+   _collect(g,child,pos)
+ elif ex.kind==EK_ARRAY:
+  stride=sm.ty_size(sm.tys[ty].a)
+  if stride<8: return
+  start=ex.a;n=ex.b
+  for i..n:
+   child=g.sm.ctx.ids[start+i]
+   _collect(g,child,off+i*stride)
+ elif ex.kind in EK_IF,EK_MATCH,EK_TRUST:
+  // Visit the arm tails before collecting their fields, which can recurse into another choice.
+  use results=Vec<uint>{}
+  _=callback_input.find_source(sm,id,Choice{&results})
+  for child in results: _collect(g,child,off)
+ elif g.stores.values.slots.len!=0:
+  base=_place(g,id)
+  if base.lid==NO: return
+  for i..g.stores.values.slots.len:
+   slot=g.stores.values.slots[i]
+   if word=_relative(slot,base,size):
+    word.first+=off;word.last+=off
+    g.stores.values.pending.push(word)
+
+// Only a definite overwrite removes earlier marks. A write inside an array can split a range.
+_clear(slots *Vec<Slot>,base Slot,size uint) uses alloc:
+ end=base.first+size-8
+ i=slots.len
+ while i!=0:
+  i--;s=slots[i]
+  if s.lid!=base.lid||s.last<base.first||s.first>end: continue
+  slots[i]=slots[slots.len-1];slots.len--
+  if s.first<base.first:
+   last=s.first+(base.first-s.first-1)/s.stride*s.stride
+   slots.push(Slot{s.lid,s.first,last,if s.first==last: 0 else: s.stride})
+  if s.last>end:
+   first=s.last-(s.last-end-1)/s.stride*s.stride
+   slots.push(Slot{s.lid,first,s.last,if first==s.last: 0 else: s.stride})
+
+_add(v *Locals,s Slot) uses alloc:
+ for old in v.slots {if old==s: return}
+ v.slots.push(s);v.changed=true
+
+// Each iteration binds one element from the fixed snapshot taken on entry.
+pkg iteration(g *RGen,lid,id uint) bool uses alloc:
+ a=g.sm.tys[g.sm.einfo[id].ty];ty=a.a;size=g.sm.ty_size(ty)
+ if size<8||lid==NO: return false
+ g.stores.values.pending.clear()
+ _collect(g,id,0)
+ if is_scalar(g.sm,ty): return g.stores.values.pending.len!=0
+ base=Slot{NO,0,(a.b-1)*size,if a.b==1: 0 else: size}
+ for i..g.stores.values.pending.len:
+  s=g.stores.values.pending[i]
+  if word=_relative(s,base,size):
+   word.lid=lid
+   _add(&g.stores.values,word)
+ false
+
+// Indexed writes can use a computed base even for a local array.
+// Without a checked stride the verifier cannot distinguish that base from an indirect one.
+_computed(g *RGen,id uint) bool:
+ sm=g.sm
+ while id!=NO:
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_INDEX:
+   if !bk_util.const_u64(sm,ex.b).ok:
+    if is_elid(g,id)||g.unchecked: return true
+   elif sm.einfo[ex.a].rk!=RK_LOCAL: return true
+  next=bk_util.storage_step(sm,id)
+  if next==id: break
+  id=next
+ false
+
+pkg assign(g *RGen,lid,dst,id uint,direct bool) bool uses alloc:
+ sm=g.sm;ty=sm.einfo[id].ty
+ if sm.ty_size(ty)<8: return false
+ if dst==NO&&lid==NO&&is_scalar(sm,ty): return rv64_store.carries(g,id)
+ base=if dst==NO: Slot{lid=lid} else: _place(g,dst)
+ if dst!=NO&&base.lid==NO: return false
+ g.stores.values.pending.clear()
+ _collect(g,id,0)
+ if base.lid==NO: return g.stores.values.pending.len!=0
+ if direct&&base.stride==0: _clear(&g.stores.values.slots,base,sm.ty_size(ty))
+ for i..g.stores.values.pending.len:
+  word=g.stores.values.pending[i]
+  s=Slot{base.lid,base.first+word.first,base.last+word.last,_stride(base.stride,word.stride)}
+  _add(&g.stores.values,s)
+ g.stores.values.pending.len!=0&&dst!=NO&&_computed(g,dst)
+
+// A word can be forgotten after a branch only when every arm replaces it.
+_overwrite(g *RGen,start,n uint) ?Slot:
+ // A deferred assignment would run after the apparent final write.
+ if n!=1: return none
+ sm=g.sm;sid=sm.ctx.ids[start];st=sm.ctx.stmts[sid]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||sm.sinfo[sid].is_new: return none
+ ty=sm.einfo[st.a].ty
+ if !is_scalar(sm,ty)||sm.ty_size(ty)!=8: return none
+ base=_place(g,st.a)
+ if base.lid==NO||base.stride!=0||rv64_store.carries(g,st.c): return none
+ base
+
+pkg join(g *RGen,id uint) uses alloc:
+ if g.stores.values.slots.len==0: return
+ b=g.sm.ctx.ifs[id]
+ if left=_overwrite(g,b.th_s,b.th_n):
+  if right=_overwrite(g,b.eb_s,b.eb_n):
+   if left!=right: return
+   for i..b.el_n:
+    arm=g.sm.ctx.elifs[b.el_s+i]
+    if mid=_overwrite(g,arm.b_s,arm.b_n):
+     if mid!=left: return
+    else: return
+   _clear(&g.stores.values.slots,left,8)
+
+_literal(sm *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_STRUCT:
+  for i..ex.c: if !_literal(sm,sm.ctx.lfields[ex.b+i].val): return false
+ elif ex.kind==EK_ARRAY:
+  for i..ex.b: if !_literal(sm,sm.ctx.ids[ex.a+i]): return false
+ else: return ex.kind in EK_INT,EK_BOOL,EK_CHAR
+ true
+
+// Follow a word back through straight-line copies to a definite overwrite.
+// The loop can still carry that word to other blocks and to the exit.
+pkg replaced(g *RGen,step Step) bool:
+ if step.n==0||g.stores.loop==NO||g.stores.loop_fn!=g.cur_fn||g.stores.values.slots.len==0: return false
+ sm=g.sm;st=sm.ctx.stmts[step.id]
+ if st.b!=AO_SET||!is_scalar(sm,sm.einfo[st.c].ty): return false
+ src=_place(g,st.c)
+ if src.lid==NO||src.stride!=0||!rv64_mem.is_call_free(sm,st.a)||!rv64_mem.is_call_free(sm,st.c): return false
+ n=step.n
+ while n!=0:
+  n--;sid=sm.ctx.ids[step.start+n];prev=sm.ctx.stmts[sid]
+  if prev.kind!=SK_ASSIGN||prev.b!=AO_SET||!rv64_mem.is_call_free(sm,prev.a): return false
+  plain=_literal(sm,prev.c)
+  if !plain&&!rv64_mem.is_call_free(sm,prev.c): return false
+  si=sm.sinfo[sid]
+  dst=if si.is_new: Slot{lid=si.var_id} else: _place(g,prev.a)
+  if dst.lid==NO: return false
+  if dst.lid!=src.lid: continue
+  size=sm.ty_size(sm.einfo[prev.c].ty)
+  if dst.first>=src.first+8||dst.last+size<=src.first: continue
+  if dst.stride!=0||dst.first>src.first||dst.first+size<src.first+8: return false
+  if plain: return true
+  if size!=8: return false
+  src=_place(g,prev.c)
+  if src.lid==NO||src.stride!=0: return false
+ false

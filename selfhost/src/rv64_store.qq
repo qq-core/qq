@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import rv_common.*;import rv64_asm.*
 
 pkg struct Facts:
- values Vec<byte>
+ values rv64_values.Locals
  loop,loop_fn,repeat_at,call_at,stable,after,bound,at,reg uint
  receiver byte
  published,fresh,split bool
@@ -14,7 +14,8 @@ pkg Facts.reset():
  repeat_at=NO;call_at=NO
 
 // A loop in a one-shot bound ends before the outer backedge starts.
-pkg emit(g *RGen,sid uint,direct bool) uses alloc mem:
+pkg emit(g *RGen,step rv64_values.Step) uses alloc mem:
+ sid=step.id
  if g.is_leaf||g.is_raw {rv_stmt.emit(g,sid);return}
  k=g.sm.ctx.stmts[sid].kind
  // The verifier remembers one incoming spill. An exact local survives unrelated statements.
@@ -28,14 +29,47 @@ pkg emit(g *RGen,sid uint,direct bool) uses alloc mem:
   watch=!g.stores.published||!_crossed_call(g)||g.stores.bound!=NO
   prev=g.stores.loop;fid=g.stores.loop_fn
   g.stores.loop=sid;g.stores.loop_fn=g.cur_fn;g.stores.stable=NO
+  g.stores.values.transfers.clear();g.stores.values.changed=false
   rv_stmt.emit(g,sid)
+  _close_loop(g,sid)
   g.stores.loop=prev;g.stores.loop_fn=fid;g.stores.stable=NO
   if watch&&g.stores.published&&g.stores.call_at==NO&&_calls(g,start):
    g.stores.call_at=sid
    if g.stores.repeat_at==NO: g.stores.repeat_at=sid
   return
  rv_stmt.emit(g,sid)
- // An argument or branch can publish an address before the result is bound.
+ if step.direct&&k==SK_IF&&!g.stores.published: rv64_values.join(g,g.sm.ctx.stmts[sid].a)
+ if !(k in SK_ASSIGN,SK_DECL,SK_USE,SK_WITH): return
+ if !g.stores.published&&g.a.loop_depth!=0:
+  g.stores.values.transfers.push(step)
+ _observe(g,step)
+
+// The snapshot initializer may itself contain an inline call.
+pkg bind_element(g *RGen,id,lid uint) uses alloc:
+ if g.is_leaf||g.is_raw||g.stores.published: return
+ if g.a.loop_depth!=0: g.stores.values.transfers.push(rv64_values.Step{id=id lid=lid event=.element})
+ if rv64_values.iteration(g,lid,id): _remember(g,lid,_LOCAL_ADDR|_DERIVED)
+
+// A read can precede the write that supplies it on a later iteration.
+// Revisit only emitted assignments, without generating code or killing earlier marks.
+_close_loop(g *RGen,sid uint) uses alloc:
+ while !g.stores.published&&g.stores.values.changed:
+  g.stores.values.changed=false
+  saved InlineMarks
+  for i..g.stores.values.transfers.len:
+   step=g.stores.values.transfers[i]
+   if step.event==.element: bind_element(g,step.id,step.lid)
+   elif step.event==.enter:
+    ex=g.sm.ctx.exprs[step.id]
+    saved=_bind(g,step.id,g.sm.fns[g.sm.einfo[ex.a].r1].nlocals)
+   elif step.event==.leave: _unbind(g,&saved)
+   elif !g.stores.published: _observe(g,step)
+  if g.stores.published: g.stores.repeat_at=sid
+
+// An argument or branch can publish an address before the result is bound.
+_observe(g *RGen,step rv64_values.Step) uses alloc:
+ sid=step.id;direct=step.direct
+ k=g.sm.ctx.stmts[sid].kind
  sm=g.sm
  st=&sm.ctx.stmts[sid];si=&sm.sinfo[sid]
  lid=si.var_id
@@ -50,12 +84,17 @@ pkg emit(g *RGen,sid uint,direct bool) uses alloc mem:
    g.stores.at=g.a.words.len;g.stores.fresh=true;g.stores.split=false
    g.stores.reg=if flags==_LOCAL_ADDR: NO else: 0
    if flags==0&&g.sm.ctx.exprs[id].kind==EK_IDENT: g.stores.reg=rv_reg.pinned_read(g,id)
- elif k==SK_ASSIGN&&st.b==AO_SET:
-  ei=&sm.einfo[st.a]
-  if ei.rk==RK_LOCAL {_update(g,ei.r1,st.c,direct);return}
-  if g.stores.published||sm.ty_size(ei.ty)!=8: return
-  rhs=st.c
-  if _place(sm,st.a)!=NO&&(_source(g,rhs)&_LOCAL_ADDR)!=0:
+ elif k==SK_ASSIGN&&st.b in AO_SET,AO_ADD,AO_SUB:
+  dst=st.a;rhs=st.c;replace=direct&&st.b==AO_SET
+  ty=sm.einfo[dst].ty
+  if sm.einfo[dst].rk==RK_LOCAL&&is_scalar(sm,ty):
+   _update(g,sm.einfo[dst].r1,rhs,replace)
+   return
+  if sm.ty_size(ty)<8: return
+  local=_place(sm,dst)==NO
+  if !local&&g.stores.published: return
+  sent=rv64_values.assign(g,NO,if local: dst else: NO,rhs,replace)
+  if sent&&!g.stores.published&&(local||!rv64_values.replaced(g,step)):
    g.stores.published=true;g.stores.after=g.a.words.len
    if g.a.loop_depth!=0: g.stores.repeat_at=g.stores.loop
 
@@ -94,7 +133,7 @@ _tail(g *RGen,s,n uint) byte:
  if n==0: return 0
  ctx=g.sm.ctx
  st=&ctx.stmts[ctx.ids[s+n-1]]
- if st.kind==SK_EXPR: return _source(g,st.a)
+ if st.kind in SK_EXPR,SK_RETURN&&st.a!=NO: return _source(g,st.a)
  if st.kind==SK_TRUST: return _tail(g,st.a,st.b)
  if st.kind==SK_IF: return _branches(g,st.a)
  if st.kind==SK_MATCH: return _arms(g,st.b,st.c)
@@ -117,7 +156,7 @@ _arms(g *RGen,s,n uint) byte:
 
 _local(g *RGen,lid uint,ptr bool) byte:
  flags byte=0
- if lid<g.stores.values.len: flags=g.stores.values[lid]
+ if lid<g.stores.values.flags.len: flags=g.stores.values.flags[lid]
  // Stack arguments arrive by load, even if the allocator pins the local.
  if ptr&&lid>=6&&g.cur_fn!=NO&&flags==0:
   f=&g.sm.fns[g.cur_fn]
@@ -160,9 +199,25 @@ _source(g *RGen,id uint) byte:
  elif ex.kind==EK_IF: return _branches(g,ex.a)
  elif ex.kind==EK_MATCH: return _arms(g,ex.b,ex.c)
  elif ex.kind==EK_TRUST: return _tail(g,ex.a,ex.b)
- // Loading a pointer does not give it the identity of its incoming base.
- if sm.is_ptr(sm.einfo[id].ty): return if g.stores.published: _CHECK_BASE else: _DERIVED
- 0
+ // A pointer loaded from a field cannot inherit its base's identity.
+ ty=sm.einfo[id].ty;flags byte=0
+ if sm.is_ptr(ty): flags=if g.stores.published: _CHECK_BASE else: _DERIVED
+ if ex.kind==EK_BINARY&&ex.a in BO_ADD,BO_SUB&&sm.ty_size(ty)==8:
+  if carries(g,ex.b)||(ex.a==BO_ADD&&carries(g,ex.c)): flags|=_LOCAL_ADDR|_DERIVED
+ elif ex.kind==EK_CALL:
+  for call in g.stores.values.returned {if call==id: return flags|_LOCAL_ADDR|_DERIVED}
+ elif ex.kind in EK_FIELD,EK_INDEX,EK_IDENT:
+  if rv64_values.marked(g,id): flags|=_LOCAL_ADDR|_DERIVED
+ flags
+
+pkg carries(g *RGen,id uint) bool: (_source(g,id)&_LOCAL_ADDR)!=0
+
+// Capture the scalar return while the callee's locals still name the evaluated arguments.
+_inline_result(g *RGen,id uint) uses alloc:
+ ex=g.sm.ctx.exprs[id];f=g.sm.fns[g.sm.einfo[ex.a].r1]
+ if f.ret==T_VOID||(_tail(g,f.body_s,f.body_n)&_LOCAL_ADDR)==0: return
+ for prev in g.stores.values.returned {if prev==id: return}
+ g.stores.values.returned.push(id)
 
 // A join can lose the address of a local even if every branch selects a local.
 _choice(flags byte) byte:
@@ -170,6 +225,9 @@ _choice(flags byte) byte:
 
 _mark(g *RGen,lid,id uint) uses alloc:
  if lid==NO: return
+ if !is_scalar(g.sm,g.sm.einfo[id].ty):
+  _=rv64_values.assign(g,lid,NO,id,false)
+  return
  flags=_source(g,id)
  _remember(g,lid,flags)
 
@@ -177,27 +235,33 @@ _mark(g *RGen,lid,id uint) uses alloc:
 _update(g *RGen,lid,id uint,direct bool) uses alloc:
  flags=_source(g,id)
  if direct&&(flags==_LOCAL_ADDR||g.sm.ctx.exprs[id].kind==EK_INT):
-  if lid<g.stores.values.len {g.stores.values[lid]=flags;return}
+  if lid<g.stores.values.flags.len {g.stores.values.flags[lid]=flags;return}
  else:
-  if lid<g.stores.values.len: flags|=g.stores.values[lid]
+  if lid<g.stores.values.flags.len: flags|=g.stores.values.flags[lid]
   flags=_choice(flags)
  _remember(g,lid,flags)
 
 _remember(g *RGen,lid uint,flags byte) uses alloc:
  if flags==0: return
- while g.stores.values.len<=lid: g.stores.values.push(0)
- g.stores.values[lid]|=flags
+ while g.stores.values.flags.len<=lid: g.stores.values.flags.push(0)
+ if (flags&_LOCAL_ADDR)!=0&&(g.stores.values.flags[lid]&_LOCAL_ADDR)==0: g.stores.values.changed=true
+ g.stores.values.flags[lid]|=flags
 
 // Inlined locals reuse the caller's low IDs. Publication belongs to the physical frame.
-pkg struct InlineMarks: len,keep uint,saved byte[8],receiver byte
+pkg struct InlineMarks: id,len,keep uint,saved byte[8],receiver byte,changed bool
 
-pkg save_locals(g *RGen,sv *rv64_tco.RvInlSave,ex const *Expr,nloc uint) InlineMarks uses alloc:
+pkg save_locals(g *RGen,sv *rv64_tco.RvInlSave,id,nloc uint) InlineMarks uses alloc:
  for i..sv.keep:
   sv.ty[i]=g.loc_ty[i];sv.off[i]=g.loc_off[i]
   sv.reg[i]=g.loc_reg[i];sv.np[i]=g.loc_nopin[i]
- m=InlineMarks{len=g.stores.values.len receiver=g.stores.receiver}
+ if !g.is_raw&&!g.is_leaf&&g.a.loop_depth!=0&&!g.stores.published:
+  g.stores.values.transfers.push(rv64_values.Step{id=id event=.enter})
+ _bind(g,id,nloc)
+
+_bind(g *RGen,id,nloc uint) InlineMarks uses alloc:
+ m=InlineMarks{id=id len=g.stores.values.flags.len receiver=g.stores.receiver changed=g.stores.values.changed}
  if g.is_leaf||g.is_raw: return m
- args byte[4]
+ ex=g.sm.ctx.exprs[id];args byte[4]
  for i..ex.ival: args[i]=_source(g,g.sm.ctx.cargs[ex.d+i].val)
  ci=&g.sm.einfo[ex.a]
  if ci.rk==RK_METHOD&&ci.r2==0:
@@ -206,16 +270,24 @@ pkg save_locals(g *RGen,sv *rv64_tco.RvInlSave,ex const *Expr,nloc uint) InlineM
   g.stores.receiver=flags
  g.stores.bound=NO
  m.keep=if m.len<nloc: m.len else: nloc
- for i..m.keep {m.saved[i]=g.stores.values[i];g.stores.values[i]=0}
+ for i..m.keep {m.saved[i]=g.stores.values.flags[i];g.stores.values.flags[i]=0}
  for i..ex.ival: _remember(g,i,args[i])
  m
 
-pkg restore_locals(g *RGen,sv const *rv64_tco.RvInlSave,m const *InlineMarks):
+pkg restore_locals(g *RGen,sv const *rv64_tco.RvInlSave,m const *InlineMarks) uses alloc:
+ if !g.is_raw&&!g.is_leaf&&g.a.loop_depth!=0&&!g.stores.published:
+  g.stores.values.transfers.push(rv64_values.Step{event=.leave})
+ _unbind(g,m)
  for i..sv.keep:
   g.loc_ty[i]=sv.ty[i];g.loc_off[i]=sv.off[i]
   g.loc_reg[i]=sv.reg[i];g.loc_nopin[i]=sv.np[i]
- for i..m.keep: g.stores.values[i]=m.saved[i]
- g.stores.values.len=m.len;g.stores.receiver=m.receiver;g.stores.bound=NO
+
+_unbind(g *RGen,m const *InlineMarks) uses alloc:
+ if g.is_leaf||g.is_raw: return
+ _inline_result(g,m.id)
+ for i..m.keep: g.stores.values.flags[i]=m.saved[i]
+ g.stores.values.changed=m.changed
+ g.stores.values.flags.len=m.len;g.stores.receiver=m.receiver;g.stores.bound=NO
 
 // A nonzero field displacement can stop identifying an incoming pointer after a call.
 // Only inspect code emitted since the last check. On a backedge the call may be later in the loop.

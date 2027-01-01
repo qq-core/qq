@@ -154,7 +154,7 @@ pkg sequence(g *RGen,s,n uint,direct bool=false) uses alloc mem:
  for i..n:
   sid=g.sm.ctx.ids[s+i]
   if g.a.rv64:
-   rv64_stmt.emit_stmt(g,sid,direct)
+   rv64_stmt.emit_stmt(g,sid,direct,s,i)
    if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
   else: emit(g,sid)
 
@@ -181,7 +181,7 @@ emit_block_val(g *RGen,s,n,slot,ty uint,bbase uint=NO) uses alloc mem:
    m=g.tcur;tail(g,sid,slot,ty)
    if k==SK_EXPR: reset_tmp(g,m)
   else:
-   if wide: rv64_stmt.emit_stmt(g,sid,false) else: emit(g,sid)
+   if wide: rv64_stmt.emit_stmt(g,sid,false,s,n-1) else: emit(g,sid)
    zero=ty!=T_VOID&&!(k in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
  if zero&&slot==VAL_A0 {g.a.li(A0,0);if pair: g.a.li(A1,0)}
  save=slot==VAL_A0&&g.clean.len>base;tmp=0
