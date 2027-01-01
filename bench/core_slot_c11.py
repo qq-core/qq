@@ -94,14 +94,13 @@ def check(folder, qq, flags, name, source, *, zero_window=False):
     sat = append or exchange or name in (
         "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
     )
-    # Slicing keeps the volatile pointer checks small.
-    solver = ("--slice-formula",) if gate or zero_window else () if sat else ("--z3",)
+    solver = () if gate or zero_window or sat else ("--z3",)
     if append or name == "vector_exchange":
         # Stage 0 keeps writer and vector slots in frames larger than CBMC's 64-byte default.
         solver = ("--max-field-sensitivity-array-size", "256")
     data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
-                          "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
+                          "--div-by-zero-check", "--signed-overflow-check", *solver, "--slice-formula", "--json-ui"))
     results = [p for row in data for p in row.get("result", [])]
     if ([row["cProverStatus"] for row in data if "cProverStatus" in row] != ["success"]
             or not any(p["description"] == "unexpected trap" for p in results)
