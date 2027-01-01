@@ -278,7 +278,9 @@ _run_item(sc *SCtx, it Cleanup, st *State) uses alloc mem io:
  ot = sc.in_trust; ol = sc.warn_leaks; od = st.diverged
  sc.in_trust = it.in_trust; sc.warn_leaks = false; st.diverged = false; outer = sc.defer_base; sc.defer_base = sc.cleanups.len
  s0 = sc.sm.ctx.stmts[it.sid]
+ first=sc.sm.ctx.diags.len
  _=safety.safety_block(sc, s0.a, s0.b, st, drop_live.DEST_STMT)
+ if first!=sc.sm.ctx.diags.len: safety_cleanup_diag.mark_deferred_aliases(sc.sm.ctx,first,SourceLoc{it.fi it.ln it.col})
  sc.defer_base = outer; sc.in_trust = ot; sc.warn_leaks = ol; st.diverged = od
 
 // An operand can break or continue a loop inside an index. Keep that index until cleanup.

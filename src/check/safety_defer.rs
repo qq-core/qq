@@ -186,8 +186,10 @@ impl Checker<'_> {
                 let trust = std::mem::replace(&mut sc.in_trust, *in_trust);
                 let diverged = std::mem::take(&mut st.diverged);
                 let outer = std::mem::replace(&mut sc.defer_base, sc.cleanups.len());
-                if let Stmt::Defer(body) = arena.get_stmt(*sid).0 {
+                if let (Stmt::Defer(body), site) = arena.get_stmt(*sid) {
+                    let first = self.diags.items.len();
                     self.safety_block(arena, body, sum, sc, st, Dest::Statement);
+                    self.diags.mark_deferred_aliases(first, site);
                 }
                 sc.defer_base = outer;
                 (sc.in_trust, st.diverged) = (trust, diverged);

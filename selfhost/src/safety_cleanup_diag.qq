@@ -3,6 +3,12 @@ import ast.*;import safety_state.*
 
 pkg struct DeferRoot: vid uint,whole,must,release bool
 
+// An inner defer has already marked the conflicts in its own body.
+pkg mark_deferred_aliases(ctx *Ctx,first uint,site SourceLoc):
+ for i in first..ctx.diags.len:
+  d=&ctx.diags[i]
+  if d.code=="E132"&&d.trace.cleanup.line==0: d.trace.cleanup=site
+
 // A pointer can pin a borrowed record without closing every field.
 _target(sc const *SCtx,c const *Cleanup,vid uint,path str,closing bool) (bool,bool):
  hit=false

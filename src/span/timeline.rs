@@ -21,6 +21,13 @@ pub(crate) struct Timeline {
 }
 
 impl super::DiagBag {
+    // An inner defer has already marked the conflicts in its own body.
+    pub(crate) fn mark_deferred_aliases(&mut self, first: usize, site: Span) {
+        for d in &mut self.items[first..] {
+            if d.code == "E132" && let Some(t) = &mut d.timeline { t.cleanup.get_or_insert(site); }
+        }
+    }
+
     // Only a new diagnostic after the back edge needs an iteration hint.
     pub(crate) fn mark_later_iteration(&mut self, first: usize) {
         for d in &mut self.items[first..] {

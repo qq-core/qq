@@ -46,6 +46,7 @@ exits(flag bool):
 named():
  y=3
  swap(b=&y,a=&y)
+ defer { defer swap(&y,&y) }
 """
 
 TRANSFER_CASES = """struct Own: n uint
@@ -306,13 +307,12 @@ def verify(binary, wd, name, cutover, rows, legacy):
             18: [("owner_created", 17, 2), ("borrow_origin", 18, 7), ("conflict_op", 18, 10)],
             21: [("borrow_origin", 21, 13), ("conflict_op", 21, 16), ("deferred_cleanup", 21, 2)],
             26: [("owner_created", 25, 2), ("borrow_origin", 26, 9), ("conflict_op", 26, 14)],
+            27: [("owner_created", 25, 2), ("borrow_origin", 27, 21), ("conflict_op", 27, 24), ("deferred_cleanup", 27, 10)],
         }
         if not flags:
-            # Ordinary diagnostics identify the two written operands. The
-            # graph also reports reaching definitions and deferred calls.
-            expected = {line: [e for e in chain if e[0] in ("borrow_origin", "conflict_op")]
-                        for line, chain in expected.items()}
-        if len(report) != 10 or sites != expected or any(r.get("help") != ALIAS for r in report):
+            # Both checkers know the enclosing defer. Only the graph tracks reaching definitions.
+            expected = {line: [e for e in chain if e[0] != "owner_created"] for line, chain in expected.items()}
+        if len(report) != len(expected) or sites != expected or any(r.get("help") != ALIAS for r in report):
             raise AssertionError((binary, flags, report))
     path.write_text(TRANSFER_CASES)
     report = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
