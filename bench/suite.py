@@ -10,9 +10,13 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from .suite_kernels import C_HEADERS, HEAP_KERNELS
+    from .verify_receipts import unique_fields
     from .measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
                           host, peak_rss, require_tools, run)
 else:
+    from suite_kernels import C_HEADERS, HEAP_KERNELS
+    from verify_receipts import unique_fields
     from measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
                          host, peak_rss, require_tools, run)
 
@@ -24,11 +28,7 @@ HELLO = {
     "rs": 'fn main() {\n    println!("hello");\n}\n',
 }
 
-# Compile the same integer mix in C and Rust.
-BENCH_SMALL_C = """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
+MIX_C = C_HEADERS + """\
 static uint64_t mix_work(uint64_t iters) {
     uint64_t acc = 0xcbf29ce484222325ULL;
     for (uint64_t i = 0; i < iters; i++) {
@@ -38,10 +38,9 @@ static uint64_t mix_work(uint64_t iters) {
     }
     return acc;
 }
-int main(void) { printf("%" PRIu64 "\\n", mix_work(2000000)); return 0; }
 """
 
-BENCH_SMALL_RS = """\
+MIX_RS = """\
 fn mix_work(iters: u64) -> u64 {
     let mut acc: u64 = 0xcbf29ce484222325;
     for i in 0..iters {
@@ -51,10 +50,18 @@ fn mix_work(iters: u64) -> u64 {
     }
     acc
 }
+"""
+
+BENCH_SMALL_C = MIX_C + """\
+int main(void) { printf("%" PRIu64 "\\n", mix_work(2000000)); return 0; }
+"""
+
+BENCH_SMALL_RS = MIX_RS + """\
 fn main() {
     println!("{}", mix_work(2_000_000));
 }
 """
+
 
 PROGS = {
     "mix_work": {
@@ -71,35 +78,14 @@ main() uses io:
  n=100_000_000+(args_len()>>20)
  print_u(mix_work(n))
 """,
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-static uint64_t mix_work(uint64_t iters) {
-    uint64_t acc = 0xcbf29ce484222325ULL;
-    for (uint64_t i = 0; i < iters; i++) {
-        acc ^= i * 0x9e3779b97f4a7c15ULL;
-        acc *= 0x100000001b3ULL;
-        acc ^= acc >> 33;
-    }
-    return acc;
-}
+        "c": MIX_C + """\
 int main(int argc, char **argv) {
     uint64_t n = 100000000ULL + (argc >> 20);
     printf("%" PRIu64 "\\n", mix_work(n));
     return 0;
 }
 """,
-        "rs": """\
-fn mix_work(iters: u64) -> u64 {
-    let mut acc: u64 = 0xcbf29ce484222325;
-    for i in 0..iters {
-        acc ^= i.wrapping_mul(0x9e3779b97f4a7c15);
-        acc = acc.wrapping_mul(0x100000001b3);
-        acc ^= acc >> 33;
-    }
-    acc
-}
+        "rs": MIX_RS + """\
 fn main() {
     let n = 100_000_000 + (std::env::args().len() as u64 >> 20);
     println!("{}", mix_work(n));
@@ -116,10 +102,7 @@ main() uses io:
  n=38+(args_len()>>20)
  print_u(fib(n))
 """,
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
+        "c": C_HEADERS + """\
 static uint64_t fib(uint64_t n) {
     if (n < 2) return n;
     return fib(n - 1) + fib(n - 2);
@@ -141,415 +124,12 @@ fn main() {
 }
 """,
     },
-    "sieve": {
-        "qq": """\
-main() uses io alloc mem:
- n=10_000_000+(args_len()>>20)
- comp=alloc(n+1)
- memzero(comp,n+1)
- i=2
- while i*i<=n:
-  if comp[i]==0:
-   j=i*i
-   while j<=n:
-    comp[j]=1
-    j+=i
-  i++
- cnt=0
- for k in 2..n+1:
-  if comp[k]==0: cnt++
- free(comp)
- print_u(cnt)
-""",
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-int main(int argc, char **argv) {
-    size_t n = 10000000 + (argc >> 20);
-    uint8_t *comp = (uint8_t *)calloc(n + 1, 1);
-    for (size_t i = 2; i * i <= n; i++) {
-        if (!comp[i]) {
-            for (size_t j = i * i; j <= n; j += i) comp[j] = 1;
-        }
-    }
-    uint64_t cnt = 0;
-    for (size_t k = 2; k <= n; k++) cnt += (comp[k] == 0);
-    free(comp);
-    printf("%" PRIu64 "\\n", cnt);
-    return 0;
-}
-""",
-        "rs": """\
-fn main() {
-    let n = 10_000_000 + (std::env::args().len() >> 20);
-    let mut comp = vec![0u8; n + 1];
-    let mut i = 2usize;
-    while i * i <= n {
-        if comp[i] == 0 {
-            let mut j = i * i;
-            while j <= n {
-                comp[j] = 1;
-                j += i;
-            }
-        }
-        i += 1;
-    }
-    let cnt = comp[2..=n].iter().filter(|&&b| b == 0).count() as u64;
-    println!("{}", cnt);
-}
-""",
-    },
-    "quicksort": {
-        "qq": """\
-_ins_u64(a []uint,lo,hi uint):
- for i in lo+1..hi:
-  key=a[i]; j=i
-  while j>lo && a[j-1]>key { a[j]=a[j-1]; j-- }
-  a[j]=key
-
-_qs_u64(a []uint,lo,hi uint):
- l=lo; h=hi
- while h-l>16:
-  mid=l+((h-l)>>1)
-  if a[mid]<a[l] { t=a[l]; a[l]=a[mid]; a[mid]=t }
-  if a[h-1]<a[l] { t=a[l]; a[l]=a[h-1]; a[h-1]=t }
-  if a[h-1]<a[mid] { t=a[mid]; a[mid]=a[h-1]; a[h-1]=t }
-  pivot=a[mid]; i=l; j=h-1
-  while true:
-   while a[i]<pivot: i++
-   while a[j]>pivot: j--
-   if i>=j: break
-   t=a[i]; a[i]=a[j]; a[j]=t
-   i++; j--
-  p=j+1
-  if p-l<h-p { _qs_u64(a,l,p); l=p }
-  else { _qs_u64(a,p,h); h=p }
- _ins_u64(a,l,h)
-
-main() uses io alloc panic:
- n=2_000_000+(args_len()>>20)
- use a=vec.with_cap<uint>(n)
- x=0x123456789abcdef
- for _..n:
-  x=x*6364136223846793005+1442695040888963407
-  a.push(x)
- _qs_u64(a.as_slice(),0,n)
- sum=a[0]
- for i in 1..n:
-  if a[i]<=a[i-1]: trap()
-  sum+=a[i]*(i+1)
- print_u(sum)
-""",
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-static void ins_u64(uint64_t *a, size_t lo, size_t hi) {
-    for (size_t i = lo + 1; i < hi; i++) {
-        uint64_t key = a[i];
-        size_t j = i;
-        while (j > lo && a[j - 1] > key) { a[j] = a[j - 1]; j--; }
-        a[j] = key;
-    }
-}
-static void qs_u64(uint64_t *a, size_t lo, size_t hi) {
-    size_t l = lo, h = hi;
-    while (h - l > 16) {
-        size_t mid = l + ((h - l) >> 1);
-        uint64_t t;
-        if (a[mid] < a[l]) { t = a[l]; a[l] = a[mid]; a[mid] = t; }
-        if (a[h - 1] < a[l]) { t = a[l]; a[l] = a[h - 1]; a[h - 1] = t; }
-        if (a[h - 1] < a[mid]) { t = a[mid]; a[mid] = a[h - 1]; a[h - 1] = t; }
-        uint64_t pivot = a[mid];
-        size_t i = l, j = h - 1;
-        for (;;) {
-            while (a[i] < pivot) i++;
-            while (a[j] > pivot) j--;
-            if (i >= j) break;
-            t = a[i]; a[i] = a[j]; a[j] = t;
-            i++; j--;
-        }
-        size_t p = j + 1;
-        if (p - l < h - p) { qs_u64(a, l, p); l = p; }
-        else { qs_u64(a, p, h); h = p; }
-    }
-    ins_u64(a, l, h);
-}
-int main(int argc, char **argv) {
-    size_t n = 2000000 + (argc >> 20);
-    uint64_t *a = (uint64_t *)malloc(n * sizeof(uint64_t));
-    uint64_t x = 0x123456789abcdefULL;
-    for (size_t i = 0; i < n; i++) {
-        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
-        a[i] = x;
-    }
-    qs_u64(a, 0, n);
-    uint64_t sum = a[0];
-    for (size_t i = 1; i < n; i++) {
-        if (a[i] <= a[i - 1]) abort();
-        sum += a[i] * (i + 1);
-    }
-    printf("%" PRIu64 "\\n", sum);
-    free(a);
-    return 0;
-}
-""",
-        "rs": """\
-fn main() {
-    let n = 2_000_000 + (std::env::args().len() >> 20);
-    let mut a = Vec::with_capacity(n);
-    let mut x: u64 = 0x123456789abcdef;
-    for _ in 0..n {
-        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        a.push(x);
-    }
-    a.sort_unstable();
-    let mut sum = a[0];
-    for i in 1..n {
-        assert!(a[i] > a[i - 1]);
-        sum = sum.wrapping_add(a[i].wrapping_mul(i as u64 + 1));
-    }
-    println!("{sum}");
-}
-""",
-    },
-    "matmul": {
-        "qq": """\
-main() uses io alloc mem:
- n=256+(args_len()>>20)
- nn=n*n; sz=nn*8
- a=alloc(sz) as *f64
- b=alloc(sz) as *f64
- c=alloc(sz) as *f64
- memzero(c,sz)
- for i..n:
-  for j..n:
-   a[i*n+j]=(((i*17+j*31)&255) as f64)*0.00390625
-   b[i*n+j]=(((i*13+j*7+5)&255) as f64)*0.00390625
- for i..n:
-  row=i*n
-  for k..n:
-   aik=a[row+k]
-   brow=k*n
-   for j..n:
-    c[row+j]+=aik*b[brow+j]
- sum=0.0
- for i..nn: sum+=c[i]*((i%251+1) as f64)
- print_u((sum*65536.0) as uint)
- free(a); free(b); free(c)
-""",
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-int main(int argc, char **argv) {
-    size_t n = 256 + (argc >> 20), nn = n * n;
-    double *a = (double *)malloc(nn * sizeof(double));
-    double *b = (double *)malloc(nn * sizeof(double));
-    double *c = (double *)calloc(nn, sizeof(double));
-    for (size_t i = 0; i < n; i++) {
-        for (size_t j = 0; j < n; j++) {
-            a[i * n + j] = (double)((i * 17 + j * 31) & 255) * 0.00390625;
-            b[i * n + j] = (double)((i * 13 + j * 7 + 5) & 255) * 0.00390625;
-        }
-    }
-    for (size_t i = 0; i < n; i++) {
-        size_t row = i * n;
-        for (size_t k = 0; k < n; k++) {
-            double aik = a[row + k];
-            size_t brow = k * n;
-            for (size_t j = 0; j < n; j++) c[row + j] += aik * b[brow + j];
-        }
-    }
-    double sum = 0.0;
-    for (size_t i = 0; i < nn; i++) sum += c[i] * (i % 251 + 1);
-    printf("%" PRIu64 "\\n", (uint64_t)(sum * 65536.0));
-    free(a); free(b); free(c);
-    return 0;
-}
-""",
-        "rs": """\
-fn main() {
-    let n = 256 + (std::env::args().len() >> 20);
-    let nn = n * n;
-    let mut a = vec![0.0f64; nn];
-    let mut b = vec![0.0f64; nn];
-    let mut c = vec![0.0f64; nn];
-    for i in 0..n {
-        for j in 0..n {
-            a[i * n + j] = ((i * 17 + j * 31) & 255) as f64 * 0.00390625;
-            b[i * n + j] = ((i * 13 + j * 7 + 5) & 255) as f64 * 0.00390625;
-        }
-    }
-    for i in 0..n {
-        let row = i * n;
-        for k in 0..n {
-            let aik = a[row + k];
-            let brow = k * n;
-            for j in 0..n {
-                c[row + j] += aik * b[brow + j];
-            }
-        }
-    }
-    let sum: f64 = c.iter().enumerate().map(|(i, x)| x * (i % 251 + 1) as f64).sum();
-    println!("{}", (sum * 65536.0) as u64);
-}
-""",
-    },
-    "hashmap": {
-        "qq": """\
-main() uses io alloc mem:
- n=500_000+(args_len()>>20)
- use m=map.u64_new()
- for i..n: m.set(i*0x9e3779b97f4a7c15+1,i^0x5a5a5a5a)
- sum=0
- for i..n: sum+=m.get((i+125_000)*0x9e3779b97f4a7c15+1) ?? 0
- print_u(sum)
-""",
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-static inline uint64_t mix64(uint64_t x) {
-    uint64_t v = x ^ 0x9e3779b97f4a7c15ULL;
-    v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    v = (v ^ (v >> 27)) * 0x94d049bb133111ebULL;
-    return v ^ (v >> 31);
-}
-typedef struct { uint8_t *used; uint64_t *keys, *vals; size_t len, cap; } U64Map;
-static void map_grow(U64Map *m, size_t nc) {
-    uint8_t *nu = (uint8_t *)calloc(nc, 1);
-    uint64_t *nk = (uint64_t *)malloc(nc * 8);
-    uint64_t *nv = (uint64_t *)malloc(nc * 8);
-    size_t mask = nc - 1;
-    for (size_t i = 0; i < m->cap; i++) {
-        if (!m->used[i]) continue;
-        size_t idx = (size_t)mix64(m->keys[i]) & mask;
-        while (nu[idx]) idx = (idx + 1) & mask;
-        nu[idx] = 1; nk[idx] = m->keys[i]; nv[idx] = m->vals[i];
-    }
-    free(m->used); free(m->keys); free(m->vals);
-    m->used = nu; m->keys = nk; m->vals = nv; m->cap = nc;
-}
-static inline void map_set(U64Map *m, uint64_t k, uint64_t v) {
-    if ((m->len + 1) * 10 >= m->cap * 7) map_grow(m, m->cap < 16 ? 16 : m->cap * 2);
-    size_t mask = m->cap - 1, idx = (size_t)mix64(k) & mask;
-    while (m->used[idx]) {
-        if (m->keys[idx] == k) { m->vals[idx] = v; return; }
-        idx = (idx + 1) & mask;
-    }
-    m->used[idx] = 1; m->keys[idx] = k; m->vals[idx] = v; m->len++;
-}
-static inline uint64_t map_get(const U64Map *m, uint64_t k) {
-    if (!m->cap) return 0;
-    size_t mask = m->cap - 1, idx = (size_t)mix64(k) & mask;
-    while (m->used[idx]) {
-        if (m->keys[idx] == k) return m->vals[idx];
-        idx = (idx + 1) & mask;
-    }
-    return 0;
-}
-int main(int argc, char **argv) {
-    size_t n = 500000 + (argc >> 20);
-    U64Map m = {0};
-    for (size_t i = 0; i < n; i++) map_set(&m, (uint64_t)i * 0x9e3779b97f4a7c15ULL + 1, i ^ 0x5a5a5a5aULL);
-    uint64_t sum = 0;
-    for (size_t i = 0; i < n; i++) sum += map_get(&m, (uint64_t)(i + 125000) * 0x9e3779b97f4a7c15ULL + 1);
-    free(m.used); free(m.keys); free(m.vals);
-    printf("%" PRIu64 "\\n", sum);
-    return 0;
-}
-""",
-        "rs": """\
-use std::collections::HashMap;
-fn main() {
-    let n = 500_000 + (std::env::args().len() as u64 >> 20);
-    let mut m: HashMap<u64, u64> = HashMap::new();
-    for i in 0..n {
-        let k = i.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(1);
-        m.insert(k, i ^ 0x5a5a5a5a);
-    }
-    let mut sum = 0u64;
-    for i in 0..n {
-        let k = (i + 125_000).wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(1);
-        sum = sum.wrapping_add(*m.get(&k).unwrap_or(&0));
-    }
-    println!("{}", sum);
-}
-""",
-    },
-    "byte_scan": {
-        "qq": """\
-main() uses io alloc mem:
- n=16_777_216+(args_len()>>20)
- buf=alloc(n)
- x=0x9e3779b97f4a7c15
- for i..n:
-  x=x*6364136223846793005+1442695040888963407
-  buf[i]=((x>>56)&127) as byte
- d=0; sp=0; lo=0
- for i..n:
-  c=buf[i]
-  if '0'<=c<='9': d++
-  elif c==' ': sp++
-  elif 'a'<=c<='z': lo++
- free(buf)
- print_u(d|(sp<<22)|(lo<<40))
-""",
-        "c": """\
-#include <inttypes.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-int main(int argc, char **argv) {
-    size_t n = 16777216 + (argc >> 20);
-    uint8_t *buf = (uint8_t *)malloc(n);
-    uint64_t x = 0x9e3779b97f4a7c15ULL;
-    for (size_t i = 0; i < n; i++) {
-        x = x * 6364136223846793005ULL + 1442695040888963407ULL;
-        buf[i] = (uint8_t)((x >> 56) & 127);
-    }
-    uint64_t d = 0, sp = 0, lo = 0;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t c = buf[i];
-        if (c >= '0' && c <= '9') d++;
-        else if (c == ' ') sp++;
-        else if (c >= 'a' && c <= 'z') lo++;
-    }
-    free(buf);
-    printf("%" PRIu64 "\\n", d | (sp << 22) | (lo << 40));
-    return 0;
-}
-""",
-        "rs": """\
-fn main() {
-    let n = 16_777_216 + (std::env::args().len() >> 20);
-    let mut buf = vec![0u8; n];
-    let mut x: u64 = 0x9e3779b97f4a7c15;
-    for b in &mut buf {
-        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        *b = ((x >> 56) & 127) as u8;
-    }
-    let (mut d, mut sp, mut lo) = (0u64, 0u64, 0u64);
-    for &c in &buf {
-        if c >= b'0' && c <= b'9' { d += 1; }
-        else if c == b' ' { sp += 1; }
-        else if c >= b'a' && c <= b'z' { lo += 1; }
-    }
-    println!("{}", d | (sp << 22) | (lo << 40));
-}
-""",
-    },
+    **HEAP_KERNELS,
 }
 
 
 def gen_synthetic(tmp, n_fns, tag):
-    qq, c, rs = [], ["#include <inttypes.h>\n#include <stdint.h>\n#include <stdio.h>\n"], []
+    qq, c, rs = [], [C_HEADERS], []
     for k in range(n_fns):
         qq.append(f"fn_{k}(x):\n a=x+{k}\n b=a*3+1\n c=b^(a>>2)\n if c>100: c-=50\n for i..4: c+=i+{k}\n c\n")
         c.append(
@@ -614,6 +194,16 @@ def count_tokens():
     )
     cmd = ["node", "-e", js, os.path.abspath(module)]
     return json.loads(subprocess.run(cmd, input=json.dumps(PROGS), check=True, capture_output=True, text=True).stdout)
+
+
+def check_kernel(compiler, source):
+    raw = run([compiler, "safety", "--json", source]).stdout
+    report = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(report, dict) or report.get("ok") is not True:
+        raise ValueError(f"Failed safety check for {source}")
+    for key in ("root_unsafe_blocks", "root_uses_mem", "root_extern"):
+        if type(report.get(key)) is not int or report[key] != 0:
+            raise ValueError(f"{source} must have zero {key}")
 
 
 def main():
@@ -699,6 +289,7 @@ def main():
             sources = write_sources(tmp, name, srcs)
             pq, pc, pr = (sources[ext][0] for ext in ("qq", "c", "rs"))
             b_qq, b_c, b_r = (os.path.join(tmp, f"{name}_{s}") for s in ("qq", "c", "r"))
+            check_kernel(compiler, pq)
             run(build(pq, b_qq))
             run(["clang", "-O3", pc, "-o", b_c])
             run([*RUST_OPT, pr, "-o", b_r])
@@ -722,6 +313,9 @@ def main():
                 wasm_rows.append((name, wm, wmn, wo))
         print(
             "\n_Notes: Timings include startup, input generation, computation, checksums and exit. "
+            "The qq roots have no unsafe blocks, mem effects or externs. "
+            "All three sieves keep one byte per integer and skip already marked even multiples after 2. "
+            "Both `sieve` and `byte_scan` count in blocks of up to 128 bytes in all three languages. "
             "`quicksort` compares Hoare quicksort in qq and C against Rust's `sort_unstable`. "
             "`hashmap` compares `U64Map`, a linear-probing C table and Rust's `HashMap`. "
             "Hashmap compares different table implementations as well as compiler output._\n"
