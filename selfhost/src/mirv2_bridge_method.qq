@@ -1,0 +1,86 @@
+/// Declare selected record methods with the receiver in ABI slot zero.
+import ast.*
+import tys.*
+import mir2/signatures
+import mir2/storage: Storage,RECORD
+import mirv2_bridge: Builder
+
+pkg source(sm *Sema,fid uint) ?uint uses alloc mem:
+ if fid>=sm.fns.len: return none
+ f=&sm.fns[fid]
+ recv=f.recv
+ if recv>=sm.structs.len||f.decl==0||f.body_n==0: return none
+ if !mirv2_bridge_calls.eligible(sm,fid,false,method=true): return none
+ info=&sm.structs[recv]
+ if info.is_opaque||info.is_packed||info.f_n==0: return none
+ ty=sm.recv_ty(recv)
+ if scfg_ir.is_move_ty(sm,ty)||drop_plan.explicit_close(sm,ty): return none
+ ty
+
+_tag(sm *Sema,fid uint,layouts *Storage) ?uint uses alloc mem:
+ ty=source(sm,fid) else: return none
+ tag=layouts.source_layout(ty) else: return none
+ layout=layouts.lookup(tag) else: return none
+ if layout.kind!=RECORD||layout.fields.count!=sm.structs[sm.fns[fid].recv].f_n: return none
+ tag
+
+pkg declare(sm *Sema,live const []bool,layouts *Storage,readonly const []byte=[]) signatures.Signatures uses alloc mem:
+ table=mirv2_bridge_calls.declare(sm,live,records=layouts)
+ register(sm,live,readonly,&table,layouts)
+ table
+
+// Keep the program's free functions and globals in the same signature table.
+pkg register(sm *Sema,live const []bool,readonly const []byte,table *signatures.Signatures,
+ layouts *Storage,pairs bool=false) uses alloc mem:
+ for fid,needed in live:
+  if !needed||sm.fns[fid].recv==NO: continue
+  tag=_tag(sm,fid,layouts) else: continue
+  mode=mirv2_bridge_static_close.mode(readonly,fid)
+  ret=mirv2_bridge_expr.scalar(sm.fns[fid].ret)
+  mirv2_bridge_calls.define(sm,fid,ret,layouts,table,pairs,tag,mode)
+
+pkg receiver(b *Builder) bool uses alloc mem:
+ layouts=b.layouts else: return false
+ key=b.formals.first
+ if !(b.declarations.param_modes[key] in signatures.SHARED,signatures.MUTABLE): return false
+ tag=b.declarations.param_types[key]
+ if cleanup=layouts.cleanup(tag):
+  return cleanup==b.fid&&mirv2_bridge_static_close.receiver(b.sm,b.fid)!=none
+ _tag(b.sm,b.fid,layouts)==tag
+
+// Source local IDs count explicit parameters only.
+pkg ordinal(b *Builder,eid uint) ?uint:
+ ei=b.sm.einfo[eid]
+ if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL: return none
+ f=b.sm.fns[b.fid]
+ if ei.r1>=f.par_n: return none
+ if f.recv==NO: ei.r1 else: ei.r1+1
+
+// A method borrows its receiver before evaluating the first written argument.
+pkg argument(b *Builder,target,key uint) ?mirv2_bridge_borrow.Root uses alloc mem:
+ layouts=b.layouts else: return none
+ sm=b.sm
+ callee=sm.einfo[target]
+ tag=_tag(sm,callee.r1,layouts) else: return none
+ mode=b.declarations.param_modes[key]
+ if !(mode in signatures.SHARED,signatures.MUTABLE)||b.declarations.param_types[key]!=tag: return none
+ write=mode==signatures.MUTABLE
+ ex=sm.ctx.exprs[target]
+ if callee.r2==0:
+  if ex.kind!=EK_FIELD: return none
+  id=ex.a
+  value=sm.einfo[id]
+  if sm.is_ptr(value.ty): return mirv2_bridge_borrow.argument(b,id,tag,0,write)
+  if layouts.source_layout(value.ty)!=tag: return none
+  return mirv2_bridge_borrow.projected(b,id,tag,0,write)
+ if callee.r2!=1||ex.kind!=EK_IDENT||sm.fns[b.fid].recv!=sm.fns[callee.r1].recv: return none
+ reborrow(b,tag,0,write)
+
+// The caller's receiver stays in slot zero even when passed by name.
+pkg reborrow(b *Builder,tag,ordinal uint,write bool) ?mirv2_bridge_borrow.Root:
+ if b.formals.count==0||b.sm.fns[b.fid].recv==NO: return none
+ layouts=b.layouts else: return none
+ if layouts.cleanup(tag)!=none: return none
+ first=b.formals.first
+ if b.declarations.param_types[first]!=tag||(write&&b.declarations.param_modes[first]!=signatures.MUTABLE): return none
+ mirv2_bridge_borrow.Root{=ordinal formal=true}

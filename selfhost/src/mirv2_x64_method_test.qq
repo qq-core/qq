@@ -1,0 +1,66 @@
+import ast
+import mir2/signatures
+
+const SRC=r#"struct Row: mark byte,x,y uint
+struct Field: gap byte,n,tail uint
+packed struct Wire: tag byte,x uint
+struct Owned: value uint
+Owned.close(): value=0
+Owned.read() uint: value
+Wire.get() uint: x
+Row.total() uint: x+y
+Row.mix(delta uint,p const *Field,hi uint,q const *Field,lo uint) uint:
+ x=p.tail+delta
+ y=q.tail-hi
+ self.y+=lo
+ x+y
+Row.wide(a,b,c,d,e,f uint) uint: x+a+b+c+d+e+f
+read(p const *Field) uint: p.tail
+main() uses io:
+ p=Field{tail=arg(1).len}
+ q=Field{tail=arg(2).len}
+ r=Row{}
+ print_u(r.mix(2,&p,5,&q,9))
+ print_u(r.total())
+ print_u(read(&q))
+"#
+
+test "record methods count the receiver once in the six argument registers":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="methods.qq" src=SRC})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,128)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ assert(r.table.entries.len==n)
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ selected=0
+ declined=0
+ for id..n:
+  f=sm.fns[id]
+  sig=r.table.entries[id]
+  if f.recv==ast.NO:
+   if f.name=="read": assert(sig.present)
+   continue
+  if !(f.name in "mix","total"):
+   assert(!sig.present)
+   declined++
+   continue
+  assert(sig.present&&sig.params.count==f.par_n+1)
+  use out=r.select(&sm,id,text) else:
+   assert(false)
+   return
+  selected++
+  assert(out.fixes.len==0)
+  first=sig.params.first
+  if sm.fns[id].name=="total": continue
+  assert(sig.params.count==6)
+  assert(r.table.param_modes[first+2]==signatures.SHARED)
+  assert(r.table.param_modes[first+5]==signatures.BY_VALUE)
+  r.table.param_modes[first]=signatures.SHARED
+  assert(r.select(&sm,id,text)==none)
+  r.table.param_modes[first]=signatures.MUTABLE
+  r.table.param_types[first]=r.table.param_types[first+2]
+  assert(r.select(&sm,id,text)==none)
+ assert(selected==2&&declined==4)

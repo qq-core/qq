@@ -1,6 +1,6 @@
 /// Carry unsigned comparisons to each guarded block and cite disjoint indices or ranges.
 import ast
-import tys: RK_LOCAL
+import tys: RK_LOCAL,RK_METHOD
 import mirv2_bridge: Builder
 import mir2/ir.*
 import mir2/signatures: Signatures,MUTABLE,VIEW_MUTABLE
@@ -27,7 +27,7 @@ _read(op byte) bool:
 // declared inside the arm. Only the lowered places justify a witness.
 _saved_view(b *Builder,id uint) bool:
  ei=&b.sm.einfo[id]
- ei.rk==RK_LOCAL&&ei.r1>=b.formals.count&&b.sm.is_slice_like(ei.ty)
+ ei.rk==RK_LOCAL&&ei.r1>=b.sm.fns[b.fid].par_n&&b.sm.is_slice_like(ei.ty)
 
 // Defer scanning the first projection for nested calls. A repeated root
 // already requires edge arguments for whichever call is lowered first.
@@ -36,8 +36,12 @@ _candidate(b *Builder,id uint) bool:
  ctx=b.sm.ctx
  e=&ctx.exprs[id]
  if e.kind!=ast.EK_CALL: return reach.has_call(ctx,id)
+ // The receiver precedes the written arguments and may itself contain a call.
+ target=&ctx.exprs[e.a]
+ if target.kind==ast.EK_FIELD&&b.sm.einfo[e.a].rk==RK_METHOD:
+  if (e.ival!=0&&ctx.exprs[target.a].kind==ast.EK_INDEX)||reach.has_call(ctx,target.a): return true
  if e.ival<2: return e.ival==1&&reach.has_call(ctx,ctx.cargs[e.d].val)
- locals=b.slots.len>b.formals.count
+ locals=b.slots.len>b.sm.fns[b.fid].par_n
  first=ast.NO
  root=ast.NO
  for i..e.ival:

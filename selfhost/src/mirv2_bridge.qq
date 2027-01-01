@@ -67,23 +67,26 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
  formals=inputs
  use params=vec.with_cap<byte>(inputs.count)
  f=sm.fns[fid]
- if f.recv==NO&&inputs.count!=f.par_n: return false
- for i in inputs.first..inputs.first+inputs.count:
+ offset=if f.recv==NO: 0 else: 1
+ if inputs.count!=f.par_n+offset: return false
+ if offset!=0:
+  if !mirv2_bridge_method.receiver(self): return false
+  if declarations.param_modes[inputs.first]==signatures.MUTABLE: may_split=true
+ for lid in 0..f.par_n:
+  i=inputs.first+offset+lid
   mode=declarations.param_modes[i]
-  if f.recv==NO:
-   source=sm.fparams[f.par_s+(i-inputs.first)].ty
-   ty,expected=mirv2_bridge_calls.parameter(sm,source,layouts)
-   if ty==types.VOID||ty!=declarations.param_types[i]||mode!=expected: return false
-  if mode==signatures.VIEW_MUTABLE||(mode==signatures.MUTABLE&&declarations.param_types[i]>=AGGREGATE_BASE): may_split=true
+  ty,expected=mirv2_bridge_calls.parameter(sm,sm.fparams[f.par_s+lid].ty,layouts)
+  if ty==types.VOID||ty!=declarations.param_types[i]||mode!=expected: return false
+  if mode==signatures.VIEW_MUTABLE||(mode==signatures.MUTABLE&&ty>=AGGREGATE_BASE): may_split=true
   if mode!=signatures.BY_VALUE: continue
   param=scalar_tag(declarations.param_types[i])
   if param==types.VOID: return false
   params.push(param)
  begin(params[..])
  value=0 as uint
- for i in 0..inputs.count:
-  if declarations.param_modes[inputs.first+i]!=signatures.BY_VALUE: continue
-  if !bind(i,params[value],value,ir.SourceLoc{}): return false
+ for lid in 0..f.par_n:
+  if declarations.param_modes[inputs.first+offset+lid]!=signatures.BY_VALUE: continue
+  if !bind(lid,params[value],value,ir.SourceLoc{}): return false
   value++
  tail=result_type!=T_VOID
  if tail!=(m.result!=types.VOID): return false

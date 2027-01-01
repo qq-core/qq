@@ -3,20 +3,26 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
+import mir2/signatures
 import mir2/storage: AGGREGATE_BASE,Storage
 import mirv2_bridge: Builder,NominalStorage
 import mirv2_bridge_expr: scalar,location
 
 // Register shared layouts before declaring the ABI. Each nested type keeps
 // its identity when a local is passed directly or through a field projection.
-pkg prepare(sm *Sema,live const []bool,layouts *Storage,pairs bool=false) bool uses alloc mem:
+pkg prepare(sm *Sema,live const []bool,layouts *Storage,pairs bool=false,methods bool=false) bool uses alloc mem:
  if sm.tys.len==0: return false
  use tags=vec.zeros<uint>(sm.tys.len)
  use known=vec.new<NominalStorage>()
  for fid,needed in live:
   if !needed: continue
+  if sm.fns[fid].recv!=NO:
+   if !methods: continue
+   receiver=mirv2_bridge_method.source(sm,fid) else: continue
+   // Looking up the receiver can intern a new type.
+   tags.grow_zeros(sm.tys.len)
+   _=_value(sm,layouts,&known,receiver,tags[..])
   f=&sm.fns[fid]
-  if f.recv!=NO: continue
   first,count,ret=(f.par_s,f.par_n,f.ret)
   if ret<tags.len&&tags[ret]==0:
    ret_kind=sm.tys[ret].kind
@@ -109,10 +115,9 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  explicit=ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3==1&&b.sm.einfo[ex.a].rk==RK_SELF
  if explicit||(ei.rk==RK_SELF_FIELD&&ex.kind==EK_IDENT):
   if explicit&&!_plain(b,ex.a): return none
-  if b.formals.count!=1||b.sm.fns[b.fid].recv!=ei.r1: return none
-  layouts=b.layouts else: return none
+  if b.formals.count==0||b.sm.fns[b.fid].recv!=ei.r1: return none
+  if !read&&b.declarations.param_modes[b.formals.first]!=signatures.MUTABLE: return none
   tag=b.declarations.param_types[b.formals.first]
-  if layouts.cleanup(tag)!=b.fid: return none
   base=b.m.arg_place(0,tag)
   return _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
  if read&&ex.kind in EK_STRUCT,EK_ARRAY:

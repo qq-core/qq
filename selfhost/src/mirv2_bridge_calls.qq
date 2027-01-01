@@ -10,12 +10,11 @@ import mirv2_bridge_expr: scalar
 import mirv2_bridge_borrow: Root
 
 pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
- f=sm.fns[fid]
+ f=&sm.fns[fid]
  if (f.recv!=NO)!=method||f.req_n!=0||f.ens_n!=0||f.is_test: return false
- if f.fallible&&!mirv2_bridge_error.tag_only(sm,f): return false
+ if f.fallible&&!mirv2_bridge_error.tag_only(sm,*f): return false
  if f.cap_n!=0||f.has_trust||f.has_arena_trust||f.intrinsic!=.ordinary: return false
- if drop_plan.fn_has_drops(sm,fid)&&(!owners||!mirv2_bridge_static_close.eligible(sm,fid)): return false
- !test_hooks.is_thread(&f)
+ !drop_plan.fn_has_drops(sm,fid)||owners&&mirv2_bridge_static_close.eligible(sm,fid)
 
 pkg parameter(sm *Sema,source uint,layouts ?*Storage) (uint,byte):
  if sm.is_ptr(source):
@@ -32,59 +31,50 @@ pkg declare(sm *Sema,live const []bool,globals const []bool=[],
  start=0
  while start<live.len&&!live[start]: start++
  if start==live.len: return table
- use wide=vec.new<uint>()
- use extra=vec.new<byte>()
  for relative,needed in live[start..]:
   if !needed: continue
   fid=start+relative
   if !eligible(sm,fid,owners): continue
   f=&sm.fns[fid]
-  first,n,result,fallible,body_n=(f.par_s,f.par_n,f.ret,f.fallible,f.body_n)
-  ret=scalar(result) as uint
-  if ret==types.VOID&&result!=T_VOID:
-   table_layout=records else: continue
-   if tag=mirv2_bridge_option.result(sm,result,table_layout): ret=tag
-   elif pairs&&!fallible&&body_n!=0&&!drop_plan.fn_has_drops(sm,fid):
-    ret=table_layout.source_layout(result) else: continue
-    if !mirv2_bridge_pair.matches_layout(sm,result,ret,table_layout): continue
-   else: continue
-  if n==0:
-   table.define(fid,[],ret,fallible=fallible)
+  ret=scalar(f.ret)
+  if f.par_n==0&&(ret!=types.VOID||f.ret==T_VOID):
+   table.define(fid,[],ret,fallible=f.fallible)
    continue
-  tags uint[8]
-  flags byte[8]
-  scalar_args=true
-  i=0
-  count=if n<tags.len: n else: tags.len
-  while true:
-   params=if count<=tags.len: tags[..count] else: wide[..count]
-   modes=if count<=flags.len: flags[..count] else: extra[..count]
-   while i<count:
-    source=sm.fparams[first+i].ty
-    if source<=T_F64:
-     tag=scalar(source)
-     if tag==types.VOID: break
-     params[i]=tag
-     modes[i]=signatures.BY_VALUE
-    else:
-     ty,mode=parameter(sm,source,records)
-     if ty==types.VOID: break
-     params[i]=ty
-     modes[i]=mode
-     if mode!=signatures.BY_VALUE: scalar_args=false
-    i++
-   if i!=count: break
-   if i==n:
-    if scalar_args: table.define(fid,params,ret,fallible=fallible)
-    else: _=table.define_borrows(fid,params,modes,ret,fallible=fallible)
-    break
-   wide.grow_zeros(n)
-   extra.grow_zeros(n)
-   for k..tags.len:
-    wide[k]=tags[k]
-    extra[k]=flags[k]
-   count=n
+  define(sm,fid,ret,records,&table,pairs)
  table
+
+// A receiver occupies slot zero. Publish only a complete parameter list.
+pkg define(sm *Sema,fid,ret uint,records ?*Storage,table *signatures.Signatures,
+ pairs bool,receiver uint=types.VOID,access byte=signatures.BY_VALUE) uses alloc:
+ f=&sm.fns[fid]
+ first,arity,fallible=(f.par_s,f.par_n,f.fallible)
+ result,body_n=(f.ret,f.body_n)
+ if ret==types.VOID&&result!=T_VOID:
+  layouts=records else: return
+  if result>=sm.tys.len: return
+  if sm.is_opt(result):
+   if receiver!=types.VOID: return
+   ret=mirv2_bridge_option.result(sm,result,layouts) else: return
+  elif pairs&&!fallible&&body_n!=0&&!drop_plan.fn_has_drops(sm,fid):
+   ret=layouts.source_layout(result) else: return
+   if !mirv2_bridge_pair.matches_layout(sm,result,ret,layouts): return
+  else: return
+ start=table.param_types.len
+ if receiver!=types.VOID:
+  if !(access in signatures.SHARED,signatures.MUTABLE): return
+  table.param_types.push(receiver)
+  table.param_modes.push(access)
+ for i..arity:
+  source=sm.fparams[first+i].ty
+  tag,mode=if source<=T_F64: (scalar(source) as uint,signatures.BY_VALUE) else: parameter(sm,source,records)
+  if tag==types.VOID:
+   table.param_types.truncate(start)
+   table.param_modes.truncate(start)
+   return
+  table.param_types.push(tag)
+  table.param_modes.push(mode)
+ span=ir.Span{first=start count=table.param_types.len-start}
+ table.entries[fid]=signatures.Signature{present=true =fallible result=ret params=span}
 
 pkg view_mode(sm *Sema,source uint) byte:
  if sm.is_mut_slice(source): signatures.VIEW_MUTABLE else: signatures.VIEW_SHARED
@@ -113,28 +103,41 @@ pkg result_matches(sm *Sema,source,result uint,fallible bool,layouts ?*Storage) 
  if tag=mirv2_bridge_option.result(sm,source,layouts): return tag==result
  !fallible&&mirv2_bridge_pair.matches(sm,source,result,layouts)
 
+// Keep the address check before later arguments split the expression.
+_borrow(b *Builder,order *Vec<uint>,roots *Vec<Root>,root Root) uses alloc:
+ order[root.ordinal]=if id=root.projection: mirv2_bridge_record.retain(b,id) else: root.id
+ roots.push(root)
+
 pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible bool,
  witness *Vec<uint>) ?uint uses alloc mem:
  ex=&b.sm.ctx.exprs[call_id]
  ei=&b.sm.einfo[call_id]
  if ex.kind!=EK_CALL||ei.rk!=RK_NONE||ei.fallible!=fallible: return none
  callee=&b.sm.einfo[ex.a]
- if callee.rk!=RK_FN: return none
+ if !(callee.rk in RK_FN,RK_METHOD): return none
+ offset=if callee.rk==RK_METHOD: 1 else: 0
+ target=ex.a
  fid,count,first,order_first,order_count=(callee.r1,ex.ival,ex.d,ei.ord_s,ei.ord_n)
  sig=entry(b.declarations,fid) else return none
- if sig.fallible!=fallible||count!=sig.params.count||order_count!=count||order.len!=0: return none
+ if sig.fallible!=fallible||count+offset!=sig.params.count||order_count!=count||order.len!=0: return none
+ if fid>=b.sm.fns.len||b.sm.fns[fid].par_n!=count||(b.sm.fns[fid].recv!=NO)!=(offset!=0): return none
  if scalar(ei.ty)!=sig.result:
   if !result_matches(b.sm,ei.ty,sig.result,fallible,b.layouts): return none
  elif sig.result==types.VOID&&ei.ty!=T_VOID: return none
  inputs=sig.params.first
  if witness.len!=0: return none
  use roots=Vec<Root>{}
- order.reserve(count)
- for i in 0..count: order.push(NO)
+ order.reserve(count+offset)
+ for i in 0..count+offset: order.push(NO)
  top=b.held.len
+ if offset!=0:
+  root=mirv2_bridge_method.argument(b,target,inputs) else: return none
+  _borrow(b,order,&roots,root)
  for ai in 0..count:
-  pi=b.sm.arg_slot(order_first,order_count,ai)
-  if pi>=count||order[pi]!=NO: return none
+  source=b.sm.arg_slot(order_first,order_count,ai)
+  if source>=count: return none
+  pi=source+offset
+  if order[pi]!=NO: return none
   eid=b.sm.ctx.cargs[first+ai].val
   if b.sm.ctx.exprs[eid].kind==EK_STR||b.sm.einfo[eid].rk==RK_CONST_STR:
    slot=inputs+pi
@@ -150,16 +153,14 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   mode=b.declarations.param_modes[param]
   match mode:
    signatures.BY_VALUE:
-    to=b.sm.fparams[b.sm.fns[fid].par_s+pi].ty
+    to=b.sm.fparams[b.sm.fns[fid].par_s+source].ty
     arg=coerce(b,eid,to,loc) else: return none
     if arg==NO||b.m.code[arg].ty!=ty: return none
     order[pi]=b.held.len
     mirv2_bridge_logic.hold(b,arg)
    signatures.SHARED,signatures.MUTABLE:
     root=mirv2_bridge_borrow.argument(b,eid,ty,pi,mode==signatures.MUTABLE) else return none
-    // Check the address here and keep its indices across any later split.
-    order[pi]=if id=root.projection: mirv2_bridge_record.retain(b,id) else: root.id
-    roots.push(root)
+    _borrow(b,order,&roots,root)
    signatures.VIEW_SHARED,signatures.VIEW_MUTABLE:
     write=mode==signatures.VIEW_MUTABLE
     view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true,write=write) else: return none
@@ -200,7 +201,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
 pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
  target=b.sm.ctx.exprs[call_id].a
  kind=b.sm.einfo[target].rk
- if kind!=RK_FN:
+ if !(kind in RK_FN,RK_METHOD):
   if kind==RK_LOCAL: return mirv2_bridge_function.call(b,call_id,loc)
   ex=b.sm.ctx.exprs[call_id]
   if kind!=RK_BUILTIN||b.sm.einfo[target].r1!=BI_UMULH||ex.ival!=2||b.sm.einfo[call_id].ty!=T_U64: return none

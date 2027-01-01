@@ -24,8 +24,9 @@ _candidate(sm *Sema,id uint) bool:
  f=sm.fns[id]
  if f.decl==0||f.body_n==0||f.fallible||f.nlocals>128: return false
  if f.ret!=tys.T_VOID&&!mirv2_native_ssa.word_type(mirv2_bridge_expr.scalar(f.ret)): return false
- if f.recv!=NO||f.par_n>_ARGS: return false
- record=false
+ method=f.recv!=NO
+ if f.par_n+method as uint>_ARGS: return false
+ record=method
  for i in f.par_s..f.par_s+f.par_n:
   ptr=sm.fparams[i].ty
   if types.integer(mirv2_bridge_expr.scalar(ptr)): continue
@@ -33,7 +34,7 @@ _candidate(sm *Sema,id uint) bool:
   ty=sm.elem_ty(ptr)
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
   record=true
- record&&mirv2_bridge_calls.eligible(sm,id,false)
+ record&&mirv2_bridge_calls.eligible(sm,id,false,method=method)
 
 pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Records uses alloc mem:
  use scope=reach.Reach{fn_live=vec.zeros<bool>(ends.len)}
@@ -43,10 +44,10 @@ pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Records uses alloc mem:
   scope.fn_live[i]=true
   any=true
  layouts=Storage{}
- if !any||!mirv2_bridge_record.prepare(sm,scope.fn_live[..],&layouts):
+ if !any||!mirv2_bridge_record.prepare(sm,scope.fn_live[..],&layouts,methods=true):
   layouts.close()
   return Records{}
- table=mirv2_bridge_calls.declare(sm,scope.fn_live[..],records=&layouts)
+ table=mirv2_bridge_method.declare(sm,scope.fn_live[..],&layouts)
  Records{=layouts =table}
 
 // Registration gives a nominal key. Check the source declaration before
@@ -434,14 +435,20 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm,branch *Branch) bool uses 
 Records._inputs(sm *Sema,fid uint,m const *ir.Mir) bool uses alloc mem:
  f=sm.fns[fid]
  params=table.entries[fid].params
- if f.recv!=NO||params.count>_ARGS||params.count!=f.par_n: return false
+ offset=(f.recv!=NO) as uint
+ if params.count>_ARGS||params.count!=f.par_n+offset: return false
+ if offset!=0:
+  if !(table.param_modes[params.first] in SHARED,MUTABLE): return false
+  ty=mirv2_bridge_method.source(sm,fid) else: return false
+  if !_record(sm,ty,table.param_types[params.first]): return false
+  roots[0]=ty
  n=m.blocks[0].params
  if m.slots.len!=n||m.blocks[0].end<n*3: return false
  j=0
- for i..params.count:
+ for i in offset..params.count:
   slot=params.first+i
   tag=table.param_types[slot]
-  ty=sm.fparams[f.par_s+i].ty
+  ty=sm.fparams[f.par_s+i-offset].ty
   if table.param_modes[slot]==BY_VALUE:
    scalar=mirv2_bridge_expr.scalar(ty)
    if !types.integer(scalar)||scalar!=tag||j>=n: return false

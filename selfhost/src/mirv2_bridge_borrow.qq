@@ -14,17 +14,26 @@ pkg struct Root:
 
 _formal(b *Builder,eid,ty uint,write bool=false) ?uint:
  ei=b.sm.einfo[eid]
- if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=b.formals.count: return none
- param=b.formals.first+ei.r1
+ arg=mirv2_bridge_method.ordinal(b,eid) else: return none
+ param=b.formals.first+arg
  mode=b.declarations.param_modes[param]
  if !(mode in SHARED,MUTABLE)||b.declarations.param_types[param]!=ty: return none
  if !b.sm.is_ptr(ei.ty)||pointee(b.sm,b.layouts,ei.ty)!=ty: return none
  if b.sm.is_const_ptr(ei.ty)!=(mode==SHARED)||(write&&mode!=MUTABLE): return none
- ei.r1
+ arg
 
 pkg place(b *Builder,eid,ty uint,write bool=true) ?uint uses alloc:
  ordinal=_formal(b,eid,ty,write) else return none
  b.m.arg_place(ordinal,ty)
+
+pkg projected(b *Builder,eid,ty,ordinal uint,write bool) ?Root uses alloc mem:
+ id=mirv2_bridge_record.place(b,eid,read=!write) else: return none
+ p=b.m.places[b.m.code[id].x]
+ if p.ty!=ty||(write&&p.read_only): return none
+ if p.formal:
+  layouts=b.layouts else: return none
+  if layouts.cleanup(b.declarations.param_types[b.formals.first+p.root])!=none: return none
+ Root{id=p.root =ordinal formal=p.formal projection=id}
 
 pkg argument(b *Builder,eid,ty,ordinal uint,write bool) ?Root uses alloc mem:
  sm=b.sm
@@ -33,13 +42,10 @@ pkg argument(b *Builder,eid,ty,ordinal uint,write bool) ?Root uses alloc mem:
  if write&&sm.is_const_ptr(ei.ty): return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  ex=sm.ctx.exprs[eid]
+ if ex.kind==EK_IDENT&&ei.rk==RK_SELF: return mirv2_bridge_method.reborrow(b,ty,ordinal,write)
  if ex.kind==EK_ADDROF:
-  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX:
-   id=mirv2_bridge_record.place(b,ex.a,read=!write) else: return none
-   p=b.m.places[b.m.code[id].x]
-   if p.ty!=ty||(write&&p.read_only): return none
-   if p.formal&&b.m.code[id].op!=ir.PLACE_INDEX&&b.sm.fns[b.fid].recv!=NO: return none
-   return Root{id=p.root =ordinal formal=p.formal projection=id}
+  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX||sm.einfo[ex.a].rk==RK_SELF_FIELD:
+   return projected(b,ex.a,ty,ordinal,write)
   place=sm.einfo[ex.a]
   if sm.ctx.exprs[ex.a].kind!=EK_IDENT||place.rk!=RK_LOCAL||place.r1>=b.slots.len: return none
   slot=b.slots[place.r1]

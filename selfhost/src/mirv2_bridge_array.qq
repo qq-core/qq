@@ -49,13 +49,13 @@ pkg bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
 
 pkg formal(b *Builder,eid uint) ?uint uses alloc:
  ei=b.sm.einfo[eid]
- if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=b.formals.count: return none
- param=b.formals.first+ei.r1
+ arg=mirv2_bridge_method.ordinal(b,eid) else: return none
+ param=b.formals.first+arg
  mode=b.declarations.param_modes[param]
  if !b.sm.is_slice_like(ei.ty)||mode!=mirv2_bridge_calls.view_mode(b.sm,ei.ty): return none
  element=b.declarations.param_types[param]
  if scalar(b.sm.elem_ty(ei.ty))!=element: return none
- b.m.view(ir.VIEW_ARG,ir.View{root=ei.r1 =element formal=true read_only=mode==VIEW_SHARED})
+ b.m.view(ir.VIEW_ARG,ir.View{root=arg =element formal=true read_only=mode==VIEW_SHARED})
 
 pkg view_length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})

@@ -1,0 +1,419 @@
+import mir2/verify_order: Orders
+import ast
+import mir2/ir
+import mir2/signatures: Signatures,SHARED,MUTABLE,VIEW_SHARED,BY_VALUE
+import mir2/storage: Storage
+import mir2/verify
+
+_target(sm *tys.Sema,live const *reach.Reach,name str,owner str="") uint uses alloc mem:
+ mi=sm.fns[sm.main_fn].module
+ found ?uint=none
+ if owner.len==0: found=imports.lookup_fn(sm,mi,"",name)
+ else:
+  ty=sm.lookup_user_ty(mi,owner)
+  assert(ty<sm.tys.len&&sm.tys[ty].kind==tys.K_STRUCT)
+  found=mono.cached_method(sm,sm.tys[ty].a,name,[])
+ id=found else: assert(false)
+ assert(id<live.fn_live.len&&live.fn_live[id])
+ id
+
+_declare(sm *tys.Sema,layouts *Storage,read str="",owner str="") mirv2_bridge_fixture.Functions uses alloc mem:
+ live=reach.compute(sm,sm.main_fn,false)
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],layouts,methods=true))
+ use readonly=vec.zeros<byte>(sm.fns.len)
+ if read.len!=0: readonly[_target(sm,&live,read,owner)]=1
+ table=mirv2_bridge_method.declare(sm,live.fn_live[..],layouts,readonly[..])
+ mirv2_bridge_fixture.Functions{=live =table}
+
+test "a rejected record argument leaves the next receiver in slot zero":
+ src=r"struct Item: a,b uint
+Item.skip(n,j,k,l,m,p,q uint,x Item) uint: a+n+x.b
+Item.read() uint: b
+Item.wide(n,j,k,l,m,p,q uint,x const *Item) uint: a+n+x.b
+invoke_wide() uint:
+ x=Item{}
+ y=Item{}
+ x.wide(x=&y,q=7,p=6,m=5,l=4,k=3,j=2,n=1)
+main() int:
+ x=Item{}
+ y=Item{}
+ (x.skip(3,0,0,0,0,0,0,y)+x.read()+invoke_wide()) as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="params.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts)
+ bad=_target(&sm,&funcs.live,"skip","Item")
+ good=_target(&sm,&funcs.live,"read","Item")
+ wide=_target(&sm,&funcs.live,"wide","Item")
+ caller=_target(&sm,&funcs.live,"invoke_wide")
+ assert(bad<good)
+ assert(!funcs.table.has_entry(bad)&&funcs.table.has_entry(good))
+ span=funcs.table.entries[good].params
+ assert(span.count==1&&span.first==0&&funcs.table.has_entry(wide))
+ args=funcs.table.entries[wide].params
+ assert(args.first==1&&args.count==9&&funcs.table.param_modes.len==10)
+ assert(funcs.table.param_modes[1]==MUTABLE&&funcs.table.param_modes[9]==SHARED)
+ for i in 2..9: assert(funcs.table.param_modes[i]==BY_VALUE)
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,good,&funcs.table,&layouts)
+ assert(body.blocks[0].params==0)
+ layouts.begin_body()
+ use next=mirv2_bridge_fixture.lower(&sm,wide,&funcs.table,&layouts)
+ assert(next.blocks[0].params==7)
+ found=false
+ for inst in next.code:
+  if inst.op==ir.PLACE_ARG&&next.places[inst.x].root==8: found=true
+ assert(found)
+ layouts.begin_body()
+ use call=mirv2_bridge_fixture.lower(&sm,caller,&funcs.table,&layouts)
+ assert(call.calls.len==1)
+ c=call.calls[0]
+ assert(c.callee==wide&&c.args.count==9&&c.borrows.count==2)
+ assert(call.args[c.borrows.first]==0&&call.args[c.borrows.first+1]==8)
+ first=c.args.first
+ recv=call.code[call.args[first]]
+ last=call.code[call.args[first+8]]
+ assert(recv.op==ir.PLACE_ROOT&&last.op==ir.PLACE_ROOT)
+ assert(call.places[recv.x].root!=call.places[last.x].root)
+ for i in 1..8:
+  arg=call.code[call.args[first+i]]
+  assert(arg.op==ir.LIT&&arg.x==i)
+
+test "record methods map the receiver before explicit parameters":
+ src=r"struct Tally: total,other uint
+struct Event: code,gap uint
+Tally.update(e const *Event,n uint,items const []uint):
+ total+=n
+ if e.code==17: self.other+=items[0]
+Tally.value() uint: self.other+total
+main() int:
+ t=Tally{}
+ e=Event{code=17}
+ a=[9 as uint,2]
+ t.update(items=a[..],n=3,e=&e)
+ t.value() as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="method.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts,"value","Tally")
+ id=_target(&sm,&funcs.live,"update","Tally")
+ getter=_target(&sm,&funcs.live,"value","Tally")
+ layouts.begin_body()
+ _getter(&sm,getter,&funcs.table,&layouts)
+ layouts.begin_body()
+ _caller(&sm,id,getter,&funcs.table,&layouts)
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,id,&funcs.table,&layouts)
+ span=funcs.table.entries[id].params
+ assert(span.count==4&&body.blocks[0].params==1)
+ first=span.first
+ assert(funcs.table.param_modes[first]==MUTABLE&&funcs.table.param_modes[first+1]==SHARED)
+ assert(funcs.table.param_modes[first+2]==BY_VALUE&&funcs.table.param_modes[first+3]==VIEW_SHARED)
+ receiver=funcs.table.param_types[first]
+ event=funcs.table.param_types[first+1]
+ assert(receiver!=event)
+ assert(body.views.len>0)
+ for v in body.views: assert(v.formal&&v.root==3&&v.read_only)
+ read=false
+ for inst in body.code:
+  if inst.op==ir.PLACE_ARG:
+   p=body.places[inst.x]
+   assert(p.root<=1&&p.ty==if p.root==0: receiver else: event)
+   if p.root==1: read=true
+ assert(read)
+ funcs.table.param_modes[first]=SHARED
+ assert(verify.check_body(&body,&funcs.table,id,&layouts)!=none)
+ use wrong=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,id,&funcs.table,&wrong,&layouts))
+ funcs.table.param_modes[first]=MUTABLE
+ funcs.table.param_modes[first+1]=MUTABLE
+ use changed=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,id,&funcs.table,&changed,&layouts))
+ funcs.table.param_modes[first+1]=SHARED
+ funcs.table.param_types[first]=event
+ use other=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,id,&funcs.table,&other,&layouts))
+
+_getter(sm *tys.Sema,fid uint,table *Signatures,layouts *Storage) uses alloc mem:
+ span=table.entries[fid].params
+ assert(span.count==1&&table.param_modes[span.first]==SHARED)
+ use body=mirv2_bridge_fixture.lower(sm,fid,table,layouts)
+ assert(body.blocks[0].params==0)
+
+_caller(sm *tys.Sema,id,getter uint,table *Signatures,layouts *Storage) uses alloc mem:
+ use body=mirv2_bridge_fixture.lower(sm,sm.main_fn,table,layouts)
+ assert(body.calls.len==2)
+ c=body.calls[0]
+ assert(c.callee==id&&c.args.count==4&&c.borrows.count==3)
+ for i,v in [0,1,3]: assert(body.args[c.borrows.first+i]==v)
+ recv=body.args[c.args.first]
+ assert(body.code[recv].op==ir.PLACE_ROOT)
+ get=body.calls[1]
+ assert(get.callee==getter&&get.args.count==1&&get.borrows.count==1)
+ r=body.code[body.args[get.args.first]]
+ assert(body.places[r.x].root==body.places[body.code[recv].x].root)
+ body.args[c.borrows.first]=1
+ assert(verify.check_body(&body,table,sm.main_fn,layouts)!=none)
+ body.args[c.borrows.first]=0
+ body.args[c.args.first]=body.args[c.args.first+1]
+ assert(verify.check_body(&body,table,sm.main_fn,layouts)!=none)
+
+test "record receivers keep the checked index through an intervening invoke":
+ src=r"struct Node: value int
+struct Group: items Node[3]
+idx(n uint) uint: n-1
+choose(ok bool) int!missing:
+ if !ok: fail missing
+ 8
+Node.read() int: value
+Node.bump(n int) int!missing:
+ if n==0: fail missing
+ value+=n
+ self.read()
+Node.add(n int) int!missing: bump(n)?
+Group.step(n uint,ok bool) int!missing:
+ items[idx(n)].add(choose(ok)?)?
+main() int!missing:
+ group=Group{}
+ group.step(2,true)?
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="split.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts,"read","Node")
+ visits=0
+ for fid,needed in funcs.live.fn_live:
+  if !needed: continue
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
+  name=sm.fns[fid].name
+  if name=="bump"||name=="add":
+   assert(body.calls.len==1)
+   call=body.calls[0]
+   assert(call.borrows.count==1&&body.args[call.borrows.first]==0)
+   arg=body.code[body.args[call.args.first]]
+   assert(arg.op==ir.PLACE_ARG&&body.places[arg.x].root==0)
+   visits++
+  if name!="step": continue
+  visits++
+  assert(body.calls.len==3&&body.blocks[0].term.kind==ir.INVOKE)
+  for i,fn_name in ["idx","choose","add"]: assert(sm.fns[body.calls[i].callee].name==fn_name)
+  c=body.calls[2]
+  assert(c.args.count==2&&c.borrows.count==1&&body.args[c.borrows.first]==0)
+  arg=body.code[body.args[c.args.first]]
+  assert(arg.op==ir.PLACE_INDEX)
+  p=body.places[arg.x]
+  assert(p.formal&&p.root==0&&body.code[p.item].op==ir.LOAD)
+  body.places[arg.x].formal=false
+  assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
+ assert(visits==3)
+
+test "a receiver with a cleanup cannot use the plain method ABI":
+ src=r"struct Counter: value uint
+Counter.close(): value=0
+Counter.read() uint: value
+main() int:
+ use c=Counter{4}
+ c.read() as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="owned.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ visits=0
+ for fid..sm.fns.len:
+  if sm.fns[fid].recv==ast.NO: continue
+  assert(mirv2_bridge_method.source(&sm,fid)==none)
+  visits++
+ assert(visits==2)
+
+test "receiver and written arguments can reborrow distinct fields of one formal":
+ src=r"struct Cell: value int
+struct Row: left,right Cell,count int
+Cell.update(dst *int,amount int):
+ value+=amount
+ *dst+=value
+Row.step(other *Row):
+ left.update(&self.right.value,count)
+ self.left.update(&count,other.count)
+ other.left.update(&other.right.value,count)
+main() int:
+ a=Row{count=1}
+ b=Row{count=7}
+ a.step(&b)
+ a.left.value+b.right.value
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="projection.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts)
+ step=_target(&sm,&funcs.live,"step","Row")
+ update=_target(&sm,&funcs.live,"update","Cell")
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,step,&funcs.table,&layouts)
+ assert(body.calls.len==3)
+ for i,c in body.calls:
+  assert(c.callee==update&&c.borrows.count==2)
+  for j..2:
+   inst=body.code[body.args[c.args.first+j]]
+   assert(inst.op==ir.PLACE_FIELD&&body.args[c.borrows.first+j]==j)
+   p=body.places[inst.x]
+   assert(p.formal&&p.root==(i==2) as uint)
+ c=body.calls[0]
+ outer=body.places[body.code[body.args[c.args.first+1]].x].base
+ body.places[body.code[outer].x].item=0
+ assert(verify.check_body(&body,&funcs.table,step,&layouts)!=none)
+
+test "the cleanup receiver keeps its field until the last drop":
+ src=r"struct Counter: value uint
+reset(p *uint): *p=0
+Counter.close(): reset(&self.value)
+main() int:
+ use c=Counter{4}
+ c.value as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="cleanup.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],owners=true)
+ use layouts=Storage{}
+ mirv2_bridge_static_close.declare(&sm,live.fn_live[..],[],&table,&layouts)
+ close=_target(&sm,&live,"close","Counter")
+ reset_id=_target(&sm,&live,"reset")
+ assert(table.entries[close].present&&table.entries[reset_id].present)
+ use body=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(&sm,close,&table,&body,&layouts))
+ assert(body.code.len>0&&body.code[body.code.len-1].op==ir.PLACE_FIELD&&body.calls.len==0)
+
+_check_split(src,name str,owner str="") uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="guard.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts)
+ target=_target(&sm,&funcs.live,name,owner)
+ layouts.begin_body()
+ use body=ir.Mir{}
+ use orders=Orders{}
+ assert(mirv2_bridge.lower_body(&sm,target,&funcs.table,&body,&layouts,&orders))
+ assert(verify.check_body(&body,&funcs.table,target,&layouts)!=none)
+ assert(orders.facts.len==1)
+ assert(verify.check_body(&body,&funcs.table,target,&layouts,mirv2_bridge_order.witness(&orders))==none)
+
+test "the first saved slice in a method is a local":
+ _check_split(r"struct Row: n int
+pair(x,y []int) int:
+ if x.len==0||y.len==0: return 0
+ x[0]+=y[0]
+ y[0]=2
+ x[0]
+Row.saved(x []int,i,j uint) int:
+ if i<=j:
+  u=x[i..i]
+  return pair(y=x[j..],x=u)
+ 0
+main() int:
+ a int[5]
+ row=Row{}
+ row.saved(a[..],2,3)
+","saved","Row")
+
+test "an indexed receiver is the first borrow in the guarded call":
+ _check_split(r"struct Cell: value int
+Cell.update(other *Cell) int:
+ value+=other.value
+ other.value=0
+ value
+step(i,j uint) int:
+ a Cell[4]
+ if i!=j:
+  return a[i].update(&a[j])
+ 0
+main() int: step(1,2)
+","step")
+
+test "passing self keeps the caller root separate from the callee slot":
+ src=r"struct Cell: value uint
+add(step uint,p *Cell) uint:
+ p.value+=step
+ p.value
+Cell.bump(n uint) uint: add(p=self,step=n)
+Cell.take(n uint,src const *Cell) uint:
+ value+=src.value
+ value+n
+Cell.send(dst *Cell,n uint) uint: dst.take(src=self,n=n)
+main() int:
+ c=Cell{}
+ d=Cell{}
+ a=c.bump(2)
+ (a+c.send(&d,3)) as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="forward.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
+ use layouts=Storage{}
+ use funcs=_declare(&sm,&layouts,"send","Cell")
+ for name in ["bump","send"]:
+  id=_target(&sm,&funcs.live,name,"Cell")
+  writes=name=="bump"
+  slot=if writes: 1 else: 2
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,id,&funcs.table,&layouts)
+  assert(body.calls.len==1)
+  call=body.calls[0]
+  assert(call.args.count==slot+1&&call.borrows.count==slot&&body.args[call.borrows.first]==slot)
+  arg=body.code[body.args[call.args.first+slot]]
+  assert(arg.op==ir.PLACE_ARG&&body.places[arg.x].formal&&body.places[arg.x].root==0)
+  if writes:
+   funcs.table.param_modes[funcs.table.entries[id].params.first]=SHARED
+   assert(verify.check_body(&body,&funcs.table,id,&layouts)!=none)
+   layouts.begin_body()
+   use bad=ir.Mir{}
+   assert(!mirv2_bridge.lower_body(&sm,id,&funcs.table,&bad,&layouts))
+  else:
+   assert(body.args[call.borrows.first+1]==0)
+   other=body.code[body.args[call.args.first]]
+   assert(other.op==ir.PLACE_ARG&&body.places[other.x].formal&&body.places[other.x].root==1)
+
+test "a method pair needs both its registered layout and a caller that accepts pairs":
+ src=r"struct Point: x,y int
+Point.split(scale,delta int) (i8,int):
+ x+=delta
+ (x as i8,scale*y)
+Point.maybe() ?int: x
+Point.triple() (int,int,int): (x,y,x+y)
+main() int:
+ p=Point{x=3 y=7}
+ a,b=p.split(delta=2,scale=4)
+ i,j,k=p.triple()
+ n=p.maybe() else: return 1
+ a+b+i+j+k+n
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="method_pair.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ fid=_target(&sm,&live,"split","Point")
+ other=_target(&sm,&live,"maybe","Point")
+ wide=_target(&sm,&live,"triple","Point")
+ for prepared in [false,true]:
+  use layouts=Storage{}
+  assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,pairs=prepared,methods=true))
+  use disabled=mirv2_bridge_method.declare(&sm,live.fn_live[..],&layouts)
+  assert(!disabled.has_entry(fid))
+  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts,pairs=true)
+  mirv2_bridge_method.register(&sm,live.fn_live[..],[],&table,&layouts,pairs=true)
+  assert(table.has_entry(fid)==prepared&&!table.has_entry(other)&&!table.has_entry(wide))
+  if !prepared: continue
+  sig=table.entries[fid]
+  assert(sig.params.count==3&&table.param_modes[sig.params.first]==MUTABLE)
+  assert(layouts.source_layout(sm.fns[fid].ret)==sig.result)
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+  assert(body.result==sig.result&&body.blocks[0].params==2)
