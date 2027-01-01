@@ -75,13 +75,26 @@ Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?S
    if pair.src==from: return none
  finish()
 
-// Strict order proves distinct targets without a workspace. Other orders use the scheduler.
-_ordered_identities(pairs const []Move,temp uint) bool:
- next=0
+// With distinct destinations, any number of identities and one
+// actual copy can run without scheduler rows. An identity result
+// means nothing moves. Fall back for unordered stack destinations.
+_single_copy(pairs const []Move,temp uint) ?Move:
+ seen uint[2]
+ next=STACK_BASE
+ copy=Move{}
  for p in pairs:
-  if p.src!=p.dst||p.dst<next||p.dst>=temp: return false
-  next=p.dst+1
- true
+  if p.src!=p.dst:
+   if p.src>=temp||copy.src!=copy.dst: return none
+   copy=p
+  if p.dst<STACK_BASE:
+   bank=p.dst/BANK_SIZE
+   bit=(1 as uint)<<(p.dst%BANK_SIZE)
+   if seen[bank]&bit!=0: return none
+   seen[bank]|=bit
+  else:
+   if p.dst<next||p.dst>=temp: return none
+   next=p.dst+1
+ copy
 
 /// Append the pending call or edge copies. Later schedules reuse the cleared rows.
 Transfers.finish() ?Span uses alloc:
@@ -91,12 +104,11 @@ Transfers.finish() ?Span uses alloc:
  if words>0x7fff_ffff_ffff_ffff/(2*uint.size)-STACK_BASE: return none
  temp=STACK_BASE+words
  if work.len==0:
-  if pairs.len==1:
-   p=pairs[0]
-   if p.src>=temp||p.dst>=temp: return none
+  if p=_single_copy(pairs[..],temp):
    if p.src!=p.dst: moves.push(p)
    return Span{=first count=moves.len-first}
-  if _ordered_identities(pairs[..],temp): return Span{=first}
+  // A lone pair can fail only for an out-of-range home.
+  if pairs.len==1: return none
   work.grow_zeros(2*temp)
  scratch=schedule(&moves,work[..],temp,pairs[..]) else: return none
  if scratch: needs_temp=true

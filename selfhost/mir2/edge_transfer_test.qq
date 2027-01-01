@@ -284,7 +284,14 @@ test "a single edge copy checks both homes without allocating scheduler rows":
  assert(copies.moves.len==2&&copies.moves[0]==prefix)
  assert(copies.needs_temp&&copies.work.cap==0)
 
-test "ordered identity copies need no workspace and still check each destination":
+test "one copy among identities checks both banks without scheduler rows":
+ use shuffled=Transfers{words=1}
+ for id in [STACK_BASE,STACK_BASE-1,edge_transfer.BANK_SIZE-1,0]:
+  shuffled.pairs.push(Move{src=id dst=id})
+ clean=shuffled.finish() else: trap()
+ assert(clean.count==0&&shuffled.work.cap==0&&!shuffled.needs_temp)
+ shuffled.pairs.push(Move{src=STACK_BASE-1 dst=STACK_BASE-1})
+ assert(shuffled.finish()==none&&shuffled.moves.len==0)
  use copies=Transfers{}
  copies.pairs.push(Move{})
  copies.pairs.push(Move{src=3 dst=3})
@@ -293,7 +300,9 @@ test "ordered identity copies need no workspace and still check each destination
  copies.pairs[1].src=0
  fanout=copies.finish() else: trap()
  assert(fanout.count==1&&copies.moves[fanout.first]==copies.pairs[1])
+ assert(copies.work.cap==0&&!copies.needs_temp)
  copies.pairs.truncate(1)
+ copies.work.grow_zeros(2*STACK_BASE)
  copies.work[0]=1
  assert(copies.finish()==none&&copies.moves.len==1&&copies.work[0]==0)
  for id in [0 as uint,~0]:
