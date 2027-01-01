@@ -51,7 +51,10 @@ main() int!bad: score("hi",34)? as int
 // The zero byte makes both two-byte alternatives equal. The eight-byte
 // alternatives share their low seven bytes and differ only in their high bit.
 test "MirV2 reads a string once per length and preserves a pending operand":
- src=r#"score(k int,s str) int: k+((s in ("A\0BCDEF\xff","A\0","","A\x00","A\0BCDEF\x7f")) as int)
+ src=r#"const SHORT="A\x00"
+const ALIAS=SHORT
+const HIGH="A\0BCDEF\xff"
+score(k int,s str) int: k+((s in (HIGH,"A\0","",ALIAS,"A\0BCDEF\x7f")) as int)
 main() int: score(41,"A\0")
 "#
  use body=_score(src)
