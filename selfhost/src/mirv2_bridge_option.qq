@@ -1,5 +1,5 @@
 /// Evaluate a local option once. Only its present edge carries a payload.
-import ast: EK_NONE
+import ast: EK_NONE,NO
 import tys: RK_OPT_NONE
 import mir2/ir
 import mir2/types
@@ -43,8 +43,8 @@ pkg condition(b *Builder,eid uint,binds bool,loc ir.SourceLoc) ?Split uses alloc
  if b.guards!=none: s.guard=mirv2_bridge_order.guard(b,value)
  s
 
-pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc,body ir.Span) ?uint uses alloc:
- if s.ty==types.VOID: return mirv2_bridge_order.arm(b,s.guard,body)
+pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc,body ir.Span=ir.Span{},expr uint=NO) ?uint uses alloc:
+ if s.ty==types.VOID: return mirv2_bridge_order.arm(b,s.guard,body,expr=expr)
  present=b.begin([s.ty])
  if !b.bind(lid,s.ty,b.m.blocks[present].first,loc): return none
  present

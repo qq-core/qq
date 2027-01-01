@@ -1,5 +1,6 @@
 import mir2/ir
 import mir2/types
+import mir2/storage
 
 test "MirV2 keeps division in the selected arm across a pending call argument":
  src=r"mix(a,b int) int: a+b
@@ -46,12 +47,33 @@ main() uint: pick(9,2,0)
    divisions++
  assert(divisions==1&&body.calls.len==2)
 
-_pick(src str) ir.Mir uses alloc mem:
+test "MirV2 binds each optional expression payload on its own edge":
+ src=r"pick() int:
+ a ?i16=none
+ b ?byte=2
+ 40+(if x=a: x as int elif y=b: y as int else: 9)
+main() int: pick()
+"
+ use layouts=storage.Storage{}
+ use body=_pick(src,&layouts)
+ first=body.blocks[0].term
+ assert(first.kind==ir.OPT_BRANCH)
+ second=body.blocks[first.no.target].term
+ assert(second.kind==ir.OPT_BRANCH&&second.value!=first.value)
+ left=body.blocks[first.yes.target]
+ right=body.blocks[second.yes.target]
+ miss=body.blocks[second.no.target]
+ assert(left.params==1&&body.code[left.first].ty==types.I16)
+ assert(right.params==1&&body.code[right.first].ty==types.U8&&miss.params==0)
+ assert(left.term.kind==ir.JUMP&&right.term.kind==ir.JUMP&&miss.term.kind==ir.JUMP)
+ assert(left.term.yes.target==right.term.yes.target&&left.term.yes.target==miss.term.yes.target)
+
+_pick(src str,layouts ?*storage.Storage=none) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
  for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="pick": continue
-  return mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+  return mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,layouts)
  trap()

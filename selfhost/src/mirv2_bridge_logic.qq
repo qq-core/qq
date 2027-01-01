@@ -89,23 +89,22 @@ _single(ctx const *Ctx,first,n uint) ?uint:
  if stmt.kind==SK_EXPR: stmt.a else: none
 
 _ends(ctx const *Ctx,d IfData) ?Arms:
- if d.has_bind: return none
  yes=_single(ctx,d.th_s,d.th_n) else: return none
  no=_single(ctx,d.eb_s,d.eb_n) else: return none
  Arms{cond=d.cond =yes =no}
 
 pkg arms(ctx const *Ctx,id uint) ?Arms:
  d=ctx.ifs[id]
- if d.el_n==0: _ends(ctx,d) else: none
+ if !d.has_bind&&d.el_n==0: _ends(ctx,d) else: none
 
 struct Exit: block,value uint
 
 // Leave the builder on the false edge. Only that path evaluates the next condition.
-_split(b *Builder,cond_id,eid,last uint,ty byte,loc ir.SourceLoc) ?Exit uses alloc mem:
- split=mirv2_bridge_option.condition(b,cond_id,false,loc) else: return none
- spill(b,loc)
+_split(b *Builder,cond_id,eid,last,lid uint,ty byte,loc ir.SourceLoc) ?Exit uses alloc mem:
+ split=mirv2_bridge_option.condition(b,cond_id,lid!=NO,loc) else: return none
+ if lid==NO: spill(b,loc)
  before=b.initialized.len
- yes=mirv2_bridge_order.arm(b,split.guard,expr=eid)
+ yes=mirv2_bridge_option.bind(b,split,lid,loc,expr=eid) else: return none
  value=mirv2_bridge_expr.lower(b,eid) else: return none
  if b.m.code[value].ty!=ty: return none
  end=b.block
@@ -131,22 +130,24 @@ _guarded(b *Builder,cond,first,count uint,ty byte,loc ir.SourceLoc) ?uint uses a
 pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint=NO) ?uint uses alloc mem:
  ctx=b.sm.ctx
  d=ctx.ifs[id]
- pair=_ends(ctx,d) else:
-  if eid==NO: return none
+ if d.has_bind&&eid!=NO:
   cond=patterns.guarded_input(b.sm,eid)
-  if cond==NO||drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0: return none
-  return _guarded(b,cond,d.eb_s,d.eb_n,ty,loc)
+  if cond!=NO:
+   if drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0: return none
+   return _guarded(b,cond,d.eb_s,d.eb_n,ty,loc)
+ pair=_ends(ctx,d) else: return none
  if drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0||drop_plan.stmt_acts(b.sm,ctx.ids[d.eb_s]).1!=0: return none
- first=_split(b,pair.cond,pair.yes,if d.el_n==0: pair.no else: NO,ty,loc) else: return none
+ lid=if d.has_bind: b.sm.if_var[id] else: NO
+ first=_split(b,pair.cond,pair.yes,if d.el_n==0: pair.no else: NO,lid,ty,loc) else: return none
  before=b.initialized.len
  use more=Vec<Exit>{}
  for i in d.el_s..d.el_s+d.el_n:
   current=b.sm.ctx
   el=current.elifs[i]
-  if el.has_bind: return none
   expr=_single(current,el.b_s,el.b_n) else: return none
   if drop_plan.stmt_acts(b.sm,current.ids[el.b_s]).1!=0: return none
-  arm=_split(b,el.cond,expr,if i+1==d.el_s+d.el_n: pair.no else: NO,ty,loc) else: return none
+  binding=if el.has_bind: b.sm.elif_var[i] else: NO
+  arm=_split(b,el.cond,expr,if i+1==d.el_s+d.el_n: pair.no else: NO,binding,ty,loc) else: return none
   more.push(arm)
  right=mirv2_bridge_expr.lower(b,pair.no) else: return none
  if b.m.code[right].ty!=ty: return none
