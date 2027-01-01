@@ -17,7 +17,9 @@ struct Input: file fs.File,check_mark,finished bool
 Input._after_mark(block bytes,n uint) uint!read uses io:
  while n<3:
   more=file.read_into(block[n..])?
-  if more==0 {finished=true;return n}
+  if more==0:
+   finished=true
+   return n
   n+=more
  if block[1]!=0xbb||block[2]!=0xbf: return n
  if n==3: return file.read_into(block)?
@@ -37,7 +39,9 @@ Input.text(block bytes) ?uint!read uses io:
 // Only an unfinished match can cross a read boundary. Once a line matches,
 // skip to its newline before looking for the next one.
 fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
- filled=0;hits=0;skip=false
+ filled=0
+ hits=0
+ skip=false
  while true:
   n=file.text(block[filled..])? else return none
   if n!=0:
@@ -47,15 +51,20 @@ fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
   data=block[..filled] as str
   pos=0
   if skip:
-   if lf=str.index_of_byte(data,'\n') {pos=lf+1;skip=false}
+   if lf=str.index_of_byte(data,'\n'):
+    pos=lf+1
+    skip=false
    else: pos=filled
   // Skip starts whose last byte cannot match, retaining an unfinished suffix.
   if key.len>1&&filled-pos>=key.len:
    last=key.len-1
    pos+=str.index_of_byte(data[pos+last..],key[last])??(filled-pos-last)
   while str.find(data[pos..],key) as off:
-   pos+=off+key.len;hits++
-   lf=str.index_of_byte(data[pos..],'\n') else {skip=true;break}
+   pos+=off+key.len
+   hits++
+   lf=str.index_of_byte(data[pos..],'\n') else:
+    skip=true
+    break
    pos+=lf+1
   if n==0: break
   keep=if skip: 0 elif filled-pos<key.len: filled-pos else: key.len-1
@@ -70,14 +79,17 @@ fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
    got=file.text(next[..])? else return none
    if got==0: break
    block.grow_zeros(2*keep)
-   block[filled]=next[0];filled++
+   block[filled]=next[0]
+   filled++
  hits
 
 // Batch complete lines for the pattern's prefilter. Stream the last partial line
 // across full reads so the next block is available without moving a suffix.
 regex_hits(file *Input,block bytes,wide *lines.Matcher,
  pattern const *lines.Pattern) ?uint!read uses io alloc:
- start=0;filled=0;hits=0
+ start=0
+ filled=0
+ hits=0
  while true:
   if filled<block.len:
    n=file.text(block[filled..])? else return none
@@ -90,7 +102,10 @@ regex_hits(file *Input,block bytes,wide *lines.Matcher,
   if last=str.last_index_of_byte(data,'\n'):
    hits+=pattern.count(wide,data[..last+1])
    start+=last+1
-  if start==filled {start=0;filled=0;continue}
+  if start==filled:
+   start=0
+   filled=0
+   continue
   record=lines.record(pattern,wide)
   record.feed(block[start..filled] as str)
   while true:
@@ -123,7 +138,9 @@ Worker.flush() bool uses io sync:
  if output.len==0: return true
  guard=writable.lock()
  if !guard.get(): return false
- if !io.write_all_fd(1,output) {guard.set(false);return false}
+ if !io.write_all_fd(1,output):
+  guard.set(false)
+  return false
  guard.close()
  output.clear()
  true

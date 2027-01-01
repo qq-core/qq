@@ -52,7 +52,8 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
  link=opt.as_ref(&head)
  last=leaf[leaf.len-1]
  present=0 as u32
- best=0 as byte;show=!hidden
+ best=0 as byte
+ show=!hidden
  while handle=link:
   group=handle.as_ref()
   // Git rules stop at the nearest repository. Plain ignore rules keep walking.
@@ -72,7 +73,8 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
      if present==0: for b in leaf: present|=_bit(b)
      if !r.need._allows(present): continue
    if r.pattern._matches(target):
-    best=r.priority;show=r.allow
+    best=r.priority
+    show=r.allow
     if best==_RG_IGNORE: return show
     break
   link=opt.as_ref(&group.parent)
@@ -246,7 +248,9 @@ _Pattern._required(path_rule bool,ending byte) _Required:
       bits[i].common=next.common&branch.common
       bits[i].first=next.first&&branch.first
       if next.choice!=0&&branch.choice!=0: bits[i].choice=next.choice|branch.choice
-     _: if !path_rule {bits[i]=next;bits[i].first=false}
+     _: if !path_rule:
+      bits[i]=next
+      bits[i].first=false
    need=bits[0]
    if need.choice==0xffffffff: need.choice=0
    if path_rule||need.first: need.common=0
@@ -260,13 +264,15 @@ _Pattern._required(path_rule bool,ending byte) _Required:
 // once visited and delay a consuming advance by one step.
 _Choices._run(s str,states []bool) bool:
  states[0]=true
- first=0;last=0
+ first=0
+ last=0
  for pos..s.len+1:
   end=pos==s.len
   c=if end: 0 as byte else: s[pos]
   advance=false
   low=first
-  first=states.len;high=0
+  first=states.len
+  high=0
   for step in low..steps.len:
    if step>last: break
    i=step+1
@@ -390,7 +396,9 @@ _compile_ignore(s str,path_rule *bool) ?_Pattern uses alloc:
    g=groups.pop() else return none
    if g.arm+1==out.len:
     out.truncate(g.arm)
-    if arms.len==g.base {i++;continue}
+    if arms.len==g.base:
+     i++
+     continue
     out.truncate(g.arm-1)
     g.arm=arms.pop() else return none
    while arms.len>g.base:

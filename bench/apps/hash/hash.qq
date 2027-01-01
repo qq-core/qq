@@ -73,7 +73,9 @@ scan(input const *Input,window const *par.SharedLock<Window>,first,end uint,chun
    return false
   batch[count]=Pending{i entry}
   count++
-  if count==batch.len {publish(window,batch[..]);count=0}
+  if count==batch.len:
+   publish(window,batch[..])
+   count=0
  if count>0: publish(window,batch[..count])
  true
 
@@ -175,7 +177,10 @@ manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread use
    end=first+width
    end min=n
    input.next.store(0)
-   window.mutate(|w|{w.end=end;w.pending=workers-1})
+   window.mutate(|w|{
+    w.end=end
+    w.pending=workers-1
+   })
    scan(input,&window,first,end,chunk[..]) else io
    window.wait_while(|w|w.pending!=0)
    guard=window.lock()
@@ -198,5 +203,7 @@ main() int uses alloc io sync:
  mode=arg(4)
  durable=mode=="--durable"
  if !durable&&mode!="--no-fsync": return 2
- manifest(arg(1),arg(2),workers,durable) !_ {io.eprintln("could not publish manifest");return 1}
+ manifest(arg(1),arg(2),workers,durable) !_:
+  io.eprintln("could not publish manifest")
+  return 1
  0
