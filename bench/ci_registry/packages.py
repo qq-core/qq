@@ -37,8 +37,10 @@ def suites(c):
         ("test_pkg_audit_route_effects", c.sh),
         ("test_pkg_audit_routes", c.both),
         ("test_pkg_bundle_aliases", c.both),
+        ("test_pkg_cache_aliases", c.both),
         ("test_pkg_container_grants", c.both),
         ("test_pkg_effects", c.sh),
+        ("test_pkg_info_modules", c.sh),
         ("test_pkg_link", c.both),
         ("test_pkg_live_path", c.both),
         ("test_pkg_manifest", c.sh),
@@ -54,5 +56,6 @@ def suites(c):
         ("test_pkg_workspace_targets", c.sh),
         ("test_sqlite_binding", [*c.sh, "--seed", c.qqc]),
         ("test_stage0_link_args", c.both),
+        ("test_dead_packages", c.both),
         ("test_pkg_audit_address_carriers", c.sh),
     ]

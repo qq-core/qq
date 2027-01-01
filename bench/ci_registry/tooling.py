@@ -6,6 +6,8 @@ def suites(c):
         ("lsp_refs_workspace", c.sh),
         ("lsp_session", c.sh),
         ("query_session", (*c.sh, "-j", "2")),
+        ("test_doc_packages", c.sh),
+        ("test_doc_receiver", (*c.sh, "--std", "std")),
         ("test_api_check", c.both),
         ("test_cli_bench", c.sh),
         ("test_cli_help", c.both),
