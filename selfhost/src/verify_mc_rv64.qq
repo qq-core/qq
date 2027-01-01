@@ -3,6 +3,7 @@
 import verify_mc_a64: McVerifyRes
 import verify_rv_target as rvt
 import verify_mc_rv64_state.*
+import verify_mc_rv64_amo.*
 import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_iter as iter
 import verify_mc_rv64_call

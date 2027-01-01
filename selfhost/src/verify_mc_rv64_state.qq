@@ -339,24 +339,6 @@ pkg rv_mem_store_bound(st *RvState,slo,shi,width int,kind byte,lo,hi int,shift b
   return
  rv_ovf_add(st,slo,shi,kind,lo,hi,shift)
 
-/// An atomic write may change any intersecting spill. LR is read-only.
-pkg rv_amo_step(st *RvState,w uint):
- rv_forget_recent_store(st)
- if (w>>27)==2: return
- width=(if ((w>>12)&7)==2: 4 else: 8) as int
- r=(w>>15)&31
- k,lo,hi=rv_reg_info(st,r)
- rv_nonlocal_store(st,r,k,(w>>20)&31)
- if k==0||k==2:
-  if st.sv!=0&&(k==2||st.addr_uncertain): st.sv|=0x80000000
-  return
- if rv_overlaps_saved(st,lo,hi,width): st.sv|=0x80000000
- for i..st.mem_n:
-  old=st.mem_addr[i]
-  if lo<old+8&&old<hi+width: st.mem_kind[i]=2
- if st.ovf_kind!=0&&lo<st.ovf_ahi+8&&st.ovf_alo<hi+width:
-  st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
-
 pkg rv_mem_load(st *RvState,addr,width int) (byte,int,int):
  rv_mem_load_bound(st,addr,addr,width,true)
 
