@@ -11,6 +11,7 @@ import tempfile
 import zlib
 from contextlib import contextmanager, nullcontext
 
+from apps.driver_inputs import SHARED
 from apps.flagship import digest, order, pause_reason, rss_page_size, valid_mount_records, valid_rss, vmhwm
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
@@ -26,6 +27,22 @@ MIN_COMPARISON_ROUNDS = 9
 WILLIAMS = "williams"
 ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
+
+
+def driver_inputs(runner, native, python_cli, inspect_runtime):
+    bench = runner.parents[2]
+    files = {name: bench / path for name, path in SHARED.items()}
+    files.update({"app": runner.with_name("main.qq"), "app-cli": runner.with_name("cli.qq"),
+                  "app-stream": runner.with_name("stream.qq"), "runner": runner,
+                  "commands": runner.with_name("commands.py"), "measurements": runner.with_name("measurements.py"),
+                  **isolation.SOURCE_FILES})
+    if native:
+        files["included-adapter-source"] = runner.with_name("zlib_ng.c")
+    if python_cli:
+        files["zlib-ng-cli"] = python_cli
+    # The runtime key also promises a live library record in Linux reports.
+    files["runtime" if inspect_runtime else "runtime-source"] = bench / "apps/runtime.py"
+    return files
 
 
 def check_storage(mounts, *, same_input, generated_input, generated_archive):

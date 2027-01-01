@@ -17,6 +17,7 @@ from hash_report import digest, parse_record
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 from agent_cost import compare_langs
+from apps.driver_inputs import SHARED
 from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
 from apps.hash.fixtures import tree_entries
 from apps.release import check_release_receipt
@@ -73,8 +74,7 @@ def source_snapshot():
              "hash_build.py", "hash_references.py", "hash_isolation.py", "hash_schedule.py", "timer.c", "README.md")
     paths = [HERE / name for name in names]
     paths.extend(sorted(path for _, path, _ in tree_entries(REPO / "std") if path.match("*.qq")))
-    inputs = ("apps/flagship.py", "apps/release.py", "apps/runtime.py", "direct_host.py", "verify_receipts.py",
-              "measure.py", "agent_cost/compare_langs.py", "apps/sibling_counters.h", "apps/rg/isolation.py",
+    inputs = (*SHARED.values(), "apps/runtime.py", "apps/sibling_counters.h", "apps/rg/isolation.py",
               "apps/rg/fixtures.py", "apps/interleave.py")
     paths.extend(REPO / "bench" / name for name in inputs)
     return {str(path.relative_to(REPO)): digest(path) for path in paths}

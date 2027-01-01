@@ -27,8 +27,8 @@ from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, g
                                 native_args, probe_gzip, python_codec)
 from apps.gzip.measurements import (CHUNK, MIB, MIN_COMPARISON_ROUNDS, MIN_CORPUS_MIB, OUTPUT_MODE, PROFILES,
                                     ROUND_TRANSITIONS, MeasurementPaused, check_corpus, check_storage,
-                                    balance_block, checkpoint, compare, comparison_ready, print_summary,
-                                    schedule_kind, summary_rows, verify, write_report)
+                                    balance_block, checkpoint, compare, comparison_ready, driver_inputs,
+                                    print_summary, schedule_kind, summary_rows, verify, write_report)
 from apps.release import check_release_receipt
 from apps.rg.isolation import COUNTER_NOTE
 from apps.runtime import capture_runtime
@@ -313,19 +313,8 @@ def main() -> int:
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
-        harness = {"app": APP, "app-cli": APP.with_name("cli.qq"), "app-stream": APP.with_name("stream.qq"),
-                   "runner": RUNNER, "flagship": ROOT / "bench/apps/flagship.py",
-                   "release-check": ROOT / "bench/apps/release.py",
-                   "receipt-validator": ROOT / "bench/verify_receipts.py", "direct-host": ROOT / "bench/direct_host.py",
-                   "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),
-                   "measure": ROOT / "bench/measure.py", **isolation.SOURCE_FILES}
-        if native:
-            harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
-        if python_cli:
-            harness["zlib-ng-cli"] = python_cli
         inspect_runtime = args.json is not None and sys.platform == "linux"
-        if inspect_runtime:
-            harness["runtime"] = ROOT / "bench/apps/runtime.py"
+        harness = driver_inputs(RUNNER, native, python_cli, inspect_runtime)
         pinned = {name: digest(path) for name, path in harness.items()}
         gzip_sha = digest(gzip)
         revision = source_revision() if args.json else None

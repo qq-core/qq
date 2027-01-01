@@ -11,6 +11,7 @@ ROOT = HERE.parents[2]
 BENCH = str(ROOT / "bench")
 if BENCH not in sys.path:
     sys.path.append(BENCH)
+from apps.driver_inputs import APP_TOOLS
 from apps.flagship import (APPS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
                            source_sizes, source_snapshot)
 from measure import require_tools, run
@@ -23,7 +24,7 @@ SOURCES = {
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "blood/package.blood", "blood/package.lock"]
 TESTS = ["fixtures.py", "checks.py"]
 DRIVER = ["build.py", "run.py", "sample.c", "../sibling_counters.h", "../flagship.py", "../runtime.py",
-          "../../measure.py", "../../agent_cost/compare_langs.py", "isolation.py", "search_rounds.py", *TESTS]
+          *APP_TOOLS, "isolation.py", "search_rounds.py", *TESTS]
 
 
 def source_files(vs_rg):

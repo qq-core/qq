@@ -8,6 +8,7 @@ from urllib.request import urlopen
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
+from apps.driver_inputs import APP_TOOLS
 from apps.flagship import (QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
                            source_sizes, source_snapshot)
 from measure import require_tools, run
@@ -22,9 +23,8 @@ SOURCES = {
     "blood": ["blood/input.blood", "blood/main.blood", "blood/output.blood", "blood/policy.blood"],
 }
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "go/go.mod", "go/go.sum", "blood/package.blood"]
-DRIVER = ["../flagship.py", "../interleave.py", "../runtime.py", "../../measure.py",
-          "../../agent_cost/compare_langs.py", "../sibling_counters.h", "../rg/isolation.py", "run.py",
-          "build.py", "fixtures.py", "sample.c"]
+DRIVER = ["../flagship.py", "../interleave.py", "../runtime.py", *APP_TOOLS, "../sibling_counters.h",
+          "../rg/isolation.py", "run.py", "build.py", "fixtures.py", "sample.c"]
 PROGRAMS = (*QQ_PROGRAMS, "c", "rust", "go", "zig", "blood")
 C_DEPS = {
     "yyjson": ("ibireme/yyjson/0.12.0/src",
