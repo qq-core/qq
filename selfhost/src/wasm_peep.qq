@@ -186,14 +186,15 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>,initial bool=fa
  depth=0
  while pos < e:
   op=trust {p[pos] as uint};pos++
-  if (op in UNREACHABLE,0x01,ELSE,END,RET,DROP,SELECT)||0x45<=op<=0xc4: ins.push(WInsn{op=op as byte})
+  if mirv2_wasm_local.single_index(op) {ins.push(WInsn{op=op as byte a=r_uleb(p,&pos,e)})}
+  elif mirv2_wasm_local.no_immediate(op): ins.push(WInsn{op=op as byte})
+  elif op in I32_CONST,I64_CONST {ins.push(WInsn{op=op as byte a=r_sleb(p,&pos,e) as uint})}
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW:
    if pos>=e: return false
    a=trust {p[pos] as uint};pos++
    // The local passes model only single-byte value types and empty blocks.
    if (op in BLOCK,LOOP,IF)&&!(64<=a<128): return false
    ins.push(WInsn{op=op as byte a=a b=0})
-  elif op==BR||op==BR_IF||op==CALL||(op>=LGET&&op <=GSET) {ins.push(WInsn{op=op as byte a=r_uleb(p,&pos,e) b=0})}
   elif op==BR_TABLE:
    cnt=r_uleb(p,&pos,e);bs=bt.len
    for _i..(cnt+1): bt.push(r_uleb(p,&pos,e))
@@ -204,7 +205,6 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>,initial bool=fa
    b=trust {p[pos] as uint};pos++
    ins.push(WInsn{op=op as byte a=a b=b})
   elif op>=0x28&&op <=0x3e {al=r_uleb(p,&pos,e);off=r_uleb(p,&pos,e);ins.push(WInsn{op=op as byte a=al b=off})}
-  elif op==I32_CONST||op==I64_CONST {ins.push(WInsn{op=op as byte a=r_sleb(p,&pos,e) as uint b=0})}
   elif op in 0x43,0x44:
    width=if op==0x43: 4 else: 8
    if pos+width>e: return false
@@ -214,11 +214,9 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>,initial bool=fa
    ins.push(WInsn{op=op as byte a=v})
   elif op==0xfd {w=read_simd(p,&pos,e);if w.op==DEL: return false;ins.push(w)}
   elif op==0xfc:
-   sub=r_uleb(p,&pos,e)
-   if sub==0x0a {if pos+2 > e: return false;pos+=2}
-   elif sub==0x0b {if pos+1 > e: return false;pos+=1}
-   elif sub > 0x07: return false
-   ins.push(WInsn{op=0xfc a=sub b=0})
+   sub=r_uleb(p,&pos,e);pos=mirv2_wasm_local.bulk_end(sub,pos)
+   if pos==0||pos>e: return false
+   ins.push(WInsn{op=0xfc a=sub})
   else: return false
   if initial&&(op<=RET||depth!=0): depth=mirv2_wasm_local.dead_depth(ins,op,depth)
  pos==e
@@ -230,19 +228,16 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
   w=trust {ip[i]};op=w.op as uint;i++
   if op==(DEL as uint): continue
   if op==I32_EQZ&&i+1<n&&ins[i].op==I32_EQZ as byte&&(ins[i+1].op in IF,BR_IF,SELECT) {i++;continue}
-  if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4):
-   out.push_byte(w.op)
-  elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}
-  elif op==BR||op==BR_IF||op==CALL||(op>=LGET&&op <=GSET) {out.push_byte(w.op);uleb(out,w.a)}
-  elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,trust {btp[w.a+k]})}
-  elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
-  elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
+  if mirv2_wasm_local.single_index(op) {out.push_byte(w.op);uleb(out,w.a)}
+  elif mirv2_wasm_local.no_immediate(op): out.push_byte(w.op)
   elif op in I32_CONST,I64_CONST: i=mirv2_wasm_compare.emit_integer(out,ins[..],i)
   elif op in 0x43,0x44: mirv2_wasm_compare.emit_float(out,w)
   elif op==0xfd: simd(out,w.a,w.b)
-  elif op==0xfc:
-   out.push_byte(0xfc);uleb(out,w.a)
-   if w.a==0x0a {out.push_byte(0);out.push_byte(0)} elif w.a==0x0b {out.push_byte(0)}
+  elif op==0xfc {if w.a==10: mem_copy(out) elif w.a==11: mem_fill(out) else: trunc_sat(out,w.a)}
+  elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}
+  elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,trust {btp[w.a+k]})}
+  elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
+  elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
 
 pkg body_start(p const *byte,s,e uint) uint uses mem:
  pos=s;ng=r_uleb(p,&pos,e)
@@ -256,23 +251,22 @@ pkg next_site(p const *byte,pos *uint,e uint,indices ?*Vec<uint>=none,out ?*Buf=
  if !cold: i=body_start(p,i,e)
  while i<e:
   at=i;op=trust {p[i] as uint};i++
-  if 0x45<=op<=0xc4||(op in UNREACHABLE,0x01,ELSE,RET,DROP,SELECT): continue
-  if LGET<=op<=GSET||(op in I32_CONST,I64_CONST,BR,BR_IF,MEM_SIZE,MEM_GROW):
-   if cold&&depth==0&&(op==I32_CONST||op==I64_CONST):
+  if LGET<=op<=GSET||MEM_SIZE<=op<=I64_CONST||BR<=op<=BR_IF:
+   if cold&&depth==0&&I32_CONST<=op<=I64_CONST:
     v=r_sleb(p,&i,e)
     if i-at>=4 {*pos=i;return (op,if op==I32_CONST: ((v as i32) as int) as uint else: v as uint,at)}
    else: trust {while i<e {b=p[i];i++;if b<128: break}}
-  elif op==END {if depth>0: depth--}
-  elif op in BLOCK,LOOP,IF:
-   if i<e&&trust {(p[i]&0xc0)==0x40}: i++
-   else {ty=r_sleb(p,&i,e);if ty>=0: pin max=(ty as uint)+1}
-   if op==LOOP||depth>0: depth++
   elif op==CALL:
    a=r_uleb(p,&i,e)
    if ids=indices:
     if dst=out:
      if a<ids.len&&ids[a]!=a {buf_copy(dst,p,run_s,at+1);uleb(dst,ids[a]);run_s=i}
     else: ids.push(a)
+  elif mirv2_wasm_local.no_immediate(op) {if op==END&&depth>0: depth--}
+  elif op in BLOCK,LOOP,IF:
+   if i<e&&trust {(p[i]&0xc0)==0x40}: i++
+   else {ty=r_sleb(p,&i,e);if ty>=0: pin max=(ty as uint)+1}
+   if op==LOOP||depth>0: depth++
   elif op==CALL_IND {pin max=r_uleb(p,&i,e)+1;_=r_uleb(p,&i,e)}
   elif op==BR_TABLE:
    n=r_uleb(p,&i,e)
@@ -283,8 +277,8 @@ pkg next_site(p const *byte,pos *uint,e uint,indices ?*Vec<uint>=none,out ?*Buf=
   elif op==0x44: i+=8
   elif op==0xfd {if read_simd(p,&i,e).op==DEL: return (ast.NO,0,run_s)}
   elif op==0xfc:
-   sub=r_uleb(p,&i,e)
-   if sub==0x0a: i+=2 elif sub==0x0b: i+=1 elif sub>7: return (ast.NO,0,run_s)
+   sub=r_uleb(p,&i,e);i=mirv2_wasm_local.bulk_end(sub,i)
+   if i==0: return (ast.NO,0,run_s)
   else: return (ast.NO,0,run_s)
  (END,pin,run_s)
 

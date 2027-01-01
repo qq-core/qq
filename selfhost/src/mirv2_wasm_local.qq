@@ -3,6 +3,10 @@ import ast: NO
 import wasm_enc.*
 import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns,pass_peep
 
+pkg bulk_end(sub,pos uint) uint: if sub==10: pos+2 elif sub==11: pos+1 elif sub<=7: pos else: 0
+pkg single_index(op uint) bool: LGET<=op<=GSET||BR<=op<=BR_IF||op==CALL
+pkg no_immediate(op uint) bool: 0x45<=op<=0xc4||(op in UNREACHABLE,0x01,ELSE,END,RET,DROP,SELECT)
+
 // An adjacent i32 constant is the only guard the first scan can turn into a branch.
 pkg dead_depth(ins *Vec<WInsn>,op,depth uint) uint:
  if depth==0:
