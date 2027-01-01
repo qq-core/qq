@@ -1,5 +1,6 @@
 """Check reported call, mutation and borrow locations."""
 
+from diag_ownership_help import COPY
 from query_session import same, session
 
 ARENA_VIEW = """struct Pool: buf *byte, used uint
@@ -428,5 +429,7 @@ run() uint uses alloc:
         compact, stderr = run("check", "--compact", exe=exe, code=1)
         if not (not stderr and compact.count(b"(mutation at ") == 1):
             raise AssertionError(compact)
-        if not (b"8:4 E130 use of 'text' invalidated by mutation of 'y' (mutation at 7:2) (binding at 4:2)" in compact):
-            raise AssertionError()
+        expected = (f"8:4 E130 use of 'text' invalidated by mutation of 'y' (help: {COPY}) "
+                    "(mutation at 7:2) (binding at 4:2)").encode()
+        if expected not in compact:
+            raise AssertionError(compact)
