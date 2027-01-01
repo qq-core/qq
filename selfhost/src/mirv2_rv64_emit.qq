@@ -45,8 +45,10 @@ pkg Encoder.binary(op byte,d,x,rhs,imm uint,signed,fuse,pending bool,flags *Jump
  elif fuse&&is_cmp(kind):
   cc,swap=rv_int.cmp_br_f3(kind,signed,true)
   *flags=if swap: Jump{=cc x=y y=x} else: Jump{=cc =x =y}
- elif (kind in BO_EQ,BO_NE)&&y==ZERO:
-  if kind==BO_EQ: a.seqz(d,x) else: a.snez(d,x)
+ elif y==ZERO&&(kind in BO_EQ,BO_NE,BO_LE):
+  if kind==BO_NE: a.snez(d,x)
+  elif kind==BO_LE&&signed: a.slti(d,x,1)
+  else: a.seqz(d,x)
  elif imm!=NO&&imm!=0: rv_int.emit_imm(&a,imm,d,x)
  else: return rv_int.emit_reg_rr(&a,kind,d,x,y,signed)
  true

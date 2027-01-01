@@ -58,6 +58,12 @@ test "MirV2 RV64 comparison thresholds fit after taking the successor":
   word0=rv_common.enc_i(0x13,10,if signed: 2 else: 3,11,2047)
   assert(e.a.words.len==1&&e.a.words[0] as uint==word0)
   e.a.words.clear()
+  zero=e.immediate(ir.LE,0)
+  assert(e.binary(ir.LE,10,11,ast.NO,zero,signed,true,false,&flags))
+  assert(e.a.words.len==0&&flags.x==rv_common.ZERO&&flags.y==11)
+  assert(e.binary(ir.LE,10,11,ast.NO,zero,signed,false,false,&flags))
+  assert(e.a.words.len==1&&e.a.words[0] as uint==rv_common.enc_i(0x13,10,if signed: 2 else: 3,11,1))
+  e.a.words.clear()
 
 test "MirV2 RV64 branches on zero for unsigned bounds of one in either order and under negation":
  for ty in [types.U64,types.I64]:
