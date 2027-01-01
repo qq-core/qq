@@ -367,6 +367,7 @@ _audit_mod(ctx const *Ctx,mid,mask uint,
  for di..md.decl_n:
   w._select(md.decl_s+di)
   dl = ctx.decls[md.decl_s + di]
+  if dl.zero_line!=0: w.mask|=EFF_TRUST
   if dl.kind==DK_TEST: _aw_ss(&w,dl.a,dl.b,0)
   elif dl.kind == DK_FN:
    fd = ctx.fndecls[dl.a]

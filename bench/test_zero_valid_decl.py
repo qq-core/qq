@@ -84,7 +84,8 @@ def package_trust(root, qq, qqc, placement):
     (p.src / "main.qq").write_text("import marker\nmain() uint: marker.value()\n")
     manifest = 'name="client"\n[deps]\nmarker="1.0.0"\n[allow-unsafe]\n'
     p.doc.write_text(manifest + 'marker=["trust"]\n')
-    p.run("sync", "--allow-effects=pure")
+    p.run("sync", "--allow-effects=pure", fail=("effect_denied:trust",))
+    p.run("sync", "--allow-effects=trust")
     p.both()
 
     p.doc.write_text(manifest + 'marker=["mem"]\n')
@@ -125,7 +126,8 @@ def mounted_trust(root, qq, qqc):
     manifest = ('name="client"\n[deps]\nouter={path="../outer"}\ninner={path="../outer/inner"}\n'
                 '[allow-unsafe]\n')
     p.doc.write_text(manifest + 'inner=["trust"]\nouter=["trust"]\n')
-    p.run("sync", "--allow-effects=pure")
+    p.run("sync", "--allow-effects=pure", fail=("effect_denied:trust",))
+    p.run("sync", "--allow-effects=trust")
     p.both()
     expected = [
         {"package": name, "capability": "trust", "required_by": [

@@ -12,6 +12,22 @@ from pkg_workspace_cases import expect
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def zero_valid(qq: Path, root: Path) -> None:
+    for name, decl in (("point", "pub struct Point: x uint"), ("ready", "pub enum Ready: no yes")):
+        for prefix, effect, other in (("", "pure", "trust"), ("@zero_valid\n", "trust", "pure")):
+            base = root / name / effect
+            run, lock = pkg_sdk_contracts._fixture(qq, base, ROOT / "std", prefix + decl, effect)
+            original = lock.read_text()
+            line = f'effects = "{effect}"'
+            expect(original.splitlines().count(line), 1)
+            stale = original.replace(line, f'effects = "{other}"')
+            lock.write_text(stale)
+            expect(run("info", "fixture", code=1), {"ok": False, "err": f"lock_effects_mismatch:fixture={effect}"})
+            expect(lock.read_text(), stale)
+            expect(run("tidy", "--allow-effects", effect), {"ok": True, "n": 1})
+            expect(lock.read_text(), original)
+
+
 def check(qq: Path, root: Path) -> None:
     app, pkg, cache = root / "app", root / "fixture", root / "cache"
     app.mkdir()
@@ -82,5 +98,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-pkg-effects-") as tmp:
         qq = parser.parse_args().qq.resolve()
         check(qq, Path(tmp))
+        zero_valid(qq, Path(tmp) / "zero")
         pkg_sdk_contracts.check(qq, Path(tmp) / "contracts", ROOT / "std")
     print("PASS cached effects, aliases, signatures and cold list in text and JSON")

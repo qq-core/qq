@@ -191,7 +191,7 @@ _CASES = (
     ("slice_drop", _FACTORY + "_items(): [_make()]\n_f() uint: _items()[..].len", "io"),
     ("slice_view", _CLIENT + "_f(items const []http_tls.Client) uint: items[..].len", "pure"),
     ("zero", _CLIENT + "_f():\n c http_tls.Client\n _=c.idle()", "io"),
-    ("zero_valid", _CLIENT + "@zero_valid\nstruct Holder: item http_tls.Client\n_f():\n x Holder\n _=&x", "io"),
+    ("zero_valid", _CLIENT + "@zero_valid\nstruct Holder: item http_tls.Client\n_f():\n x Holder\n _=&x", "io trust"),
     ("zero_move", _CLIENT + "_f():\n c http_tls.Client\n c", "pure"),
     ("lambda_owner", _CLIENT + "_f():\n f=|c http_tls.Client| c.idle()\n _=f", "io"),
     ("lambda_return", _CLIENT + "_f():\n f=|c http_tls.Client| c\n _=f", "pure"),
@@ -278,9 +278,7 @@ def _fixture(qq: Path, root: Path, sdk: Path, source: str, effects: str, peers=N
     app = root / "app"
     manifest = app / "qq.toml"
     original = 'name="app"\n'
-    grants = ["mem"] if "mem" in effects.split() else []
-    if "@zero_valid" in source or "trust" in effects.split():
-        grants.append("trust")
+    grants = [effect for effect in effects.split() if effect in ("mem", "trust")]
     if grants:
         original += f'[allow-unsafe]\nfixture={json.dumps(grants)}\n'
     settings = _project(root, original, source, peers)
