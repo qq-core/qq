@@ -72,6 +72,20 @@ def check(qq, root):
                 raise AssertionError((imports, tail, actual, wanted, items))
 
 
+def check_language_items(qq, root):
+    uri = (root / 'keywords.qq').as_uri()
+    cases = (('tr', 'trust'), ('ca', 'catch'), ('mm', 'mmio'), ('Own', 'OwnedFn'))
+    source = 'main():\n' + ''.join(f' {prefix}\n' for prefix, _ in cases)
+    with server(qq, root) as client:
+        diags = client.edit('Open', source, 1, uri)
+        if [d['code'] for d in diags] != ['E108'] * len(cases):
+            raise AssertionError(diags)
+        for line, (prefix, name) in enumerate(cases, 1):
+            labels = client.labels(line, 1 + units(prefix), uri)
+            if name not in labels:
+                raise AssertionError((prefix, name, labels))
+
+
 def check_completion_kinds(qq, root):
     uri = 'untitled:completion-kinds.qq'
     source = ('const ProbeLimit=7\nstruct ProbeRecord: size uint\n'
@@ -160,10 +174,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qq-lsp-partial-') as directory:
         root = Path(directory).resolve()
         binary = args.qq.resolve()
+        check_language_items(binary, root)
         check(binary, root)
         check_completion_kinds(binary, root)
         check_dot(binary, root)
     print('Completion retains parsed import precedence through unfinished calls')
+    print('LSP language completion checks passed')
     print('Completion kinds match client capabilities')
     print('Completion after a dot preserves open buffers and diagnostics')
 
