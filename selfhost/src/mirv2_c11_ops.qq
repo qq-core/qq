@@ -34,9 +34,11 @@ _raw(g *CGen,id uint) uses alloc mem:
 
 _start(g *CGen,ty byte,id uint) uses alloc mem:
  if types.signed(ty):
-  w(g,"uint")
-  wu(g,types.width(ty))
-  w(g,"_t ")
+  match ty:
+   types.I8: w(g,"uint8_t ")
+   types.I16: w(g,"uint16_t ")
+   types.I32: w(g,"uint32_t ")
+   _: w(g,"uint64_t ")
   _raw(g,id)
  else: decl(g,ty,id)
  wb(g,'=')
@@ -45,16 +47,14 @@ _finish(g *CGen,ty byte,id uint) uses alloc mem:
  w(g,";\n")
  if !types.signed(ty): return
  // Reconstruct the signed value using only in-range conversions.
- bits=types.width(ty)
- sign=1<<(bits-1)
  decl(g,ty,id)
  wb(g,'=')
  _raw(g,id)
- wb(g,'>')
- wu(g,sign-1)
- w(g,"ULL?-1-(int64_t)(")
- wu(g,sign|(sign-1))
- w(g,"ULL-")
+ match ty:
+  types.I8: w(g,">127ULL?-1-(int64_t)(255ULL-")
+  types.I16: w(g,">32767ULL?-1-(int64_t)(65535ULL-")
+  types.I32: w(g,">2147483647ULL?-1-(int64_t)(4294967295ULL-")
+  _: w(g,">9223372036854775807ULL?-1-(int64_t)(18446744073709551615ULL-")
  _raw(g,id)
  w(g,"):(int64_t)")
  _raw(g,id)
