@@ -1,6 +1,7 @@
 /// Direct field paths and indexed table reads at operand evaluation.
 import scfg_read;import safety_arena;import safety_util;import scfg_table_value
 import scfg_table_path;import scfg_reach
+import scfg_map_keys
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import std/vec
 
 // The scalar slot lives in a local copy even when a sibling borrows a table.
@@ -81,9 +82,9 @@ _storage(sm *Sema,ty uint,scan *StorageScan) uint:
  if t.kind in K_ARRAY,K_OPT: return _storage(sm,t.a,scan)
  bits=0
  if t.kind==K_STRUCT&&t.a<sm.structs.len:
+  if scfg_map_keys.string_table(sm,t.a): return OWNED|STRINGS
   si=sm.structs[t.a]
   if safety_util.is_map_mod(sm.ctx,si.module):
-   if si.name=="StrMap": return OWNED|STRINGS
    if si.name=="U64Map": return OWNED
    if si.is_mono&&si.orig_name=="Map"&&si.orig_n==2:
     k=sm.tids[si.orig_s];v=sm.tids[si.orig_s+1]

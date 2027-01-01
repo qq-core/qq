@@ -8,8 +8,7 @@ import safety_util
 import fstr
 
 _local(sm *Sema,id,ty uint) bool:
- if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
- sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].ty==ty
+ safety_util.is_local_expr(sm,id)&&sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].ty==ty
 
 _scalar(sm *Sema,id,ptr uint) bool:
  if id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
@@ -18,13 +17,13 @@ _scalar(sm *Sema,id,ptr uint) bool:
  if e.kind==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
  e.kind==EK_FIELD&&e.s=="len"&&_local(sm,e.a,ptr)
 
+pkg string_table(sm *Sema,sid uint) bool: sm.structs[sid].name=="StrMap"&&safety_util.is_map_mod(sm.ctx,sm.structs[sid].module)
+
 pkg local_table(sm *Sema,cfg const *Scfg,id,key uint) uint:
- if id>=sm.einfo.len: return NO
+ if !safety_util.is_local_expr(sm,id): return NO
  info=sm.einfo[id];ty=info.ty
- if info.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
- if local_root_key(sm,cfg.fn_id,info.r1)!=key: return NO
- si=sm.structs[sm.tys[ty].a]
- if si.name=="StrMap"&&safety_util.is_map_mod(sm.ctx,si.module): ty else: NO
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||local_root_key(sm,cfg.fn_id,info.r1)!=key: return NO
+ if string_table(sm,sm.tys[ty].a): ty else: NO
 
 _constructs(sm *Sema,ty,fid uint) bool:
  if fid>=sm.fns.len: return false
@@ -111,8 +110,7 @@ _private_table(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep,
  // Each copy of the identifier must lead to a projection or a checked address.
  fresh=false;pending=NO;found=false
  block=NO
- for i..cfg.ops.len:
-  op=cfg.ops[i]
+ for i,op in cfg.ops:
   if root_key(cfg,op.dst)==key:
    if fresh||op.kind!=SC_MOVE||op.subkind!=0||place_key(cfg,op.dst)!=key: return false
    ce=call_callee_expr(sm,op.origin_expr)
