@@ -2,6 +2,7 @@
 import ast: NO
 import mir2/ir
 import mir2/types
+import mirv2_x64_record_inputs
 import x64_asm.*
 
 pkg condition(m const *ir.Mir,b ir.Block,prior uint) uint:
@@ -42,8 +43,9 @@ pkg field_test(m const *ir.Mir,b ir.Block) uint:
  if rhs.op==ir.LIT&&types.integer(load.ty)&&types.width(load.ty)<64:
   if x==v.x||types.integer_key(load.ty,rhs.x)!=none: return x
  if x!=v.x: return b.end
- // A return arm may still use the compared value in RAX.
- if b.first==0&&b.term.kind==ir.BRANCH&&load.ty==m.result&&b.term.yes.count==0&&b.term.no.count==0: return b.end
+ // Only a single branch can reuse the compared value on a return arm.
+ if m.blocks.len<=4&&b.first==0&&b.term.kind==ir.BRANCH&&load.ty==m.result:
+  if b.term.yes.count==0&&b.term.no.count==0: return b.end
  if load.ty==types.BOOL&&rhs.op==ir.LIT&&rhs.x<=1: return x
  if types.integer(load.ty): return x
  b.end
@@ -84,6 +86,16 @@ pkg members(m const *ir.Mir,b ir.Block,folded uint) ?(uint,uint):
  load=m.code[source]
  if load.op!=ir.LOAD||!types.integer(load.ty)||m.code[load.x].op!=ir.PLACE_FIELD: return none
  (key,bits)
+
+// A match on the first value skips the second comparison with ZF set.
+pkg pair(a *Asm,key,width,lo,hi uint) bool uses alloc:
+ mirv2_x64_record_inputs.literal_cmp(a,key,width,lo)
+ a.jcc_rel8(CC_E,0)
+ skip=a.pos()
+ mirv2_x64_record_inputs.literal_cmp(a,key,width,hi)
+ if a.overflow: return false
+ a.code[skip-1]=(a.pos()-skip) as byte
+ true
 
 // Leave the result in carry. Register BT wraps its index modulo 64.
 // Clear the set for out-of-range keys when the mask fits an immediate.
@@ -226,13 +238,18 @@ _same(m const *ir.Mir,x,y uint) bool:
 
 // Each early return leaves one empty jump to the next test. Only a
 // comparison of the same operands in the same order can use its flags.
-// Keep ordinary guards on their own taken path.
-pkg ordering(m const *ir.Mir) uint:
- if m.result!=types.BOOL||m.blocks.len%3!=1: return 0
+// A zero mask keeps each return on its own taken path.
+pkg guards(m const *ir.Mir) ?uint:
+ if m.blocks.len%3!=1: return none
  last=m.blocks[m.blocks.len-1]
- if last.params!=0||last.term.kind!=ir.RET: return 0
- cc=condition(m,last,NO)
- if cc==NO||!(m.code[last.term.value].op in ir.LT,ir.LE,ir.GT,ir.GE): return 0
+ if last.params!=0||last.term.kind!=ir.RET: return none
+ // Word and void returns need one branch per guard. Ordered Boolean
+ // returns may share the flags produced by an earlier comparison.
+ cc=NO
+ if m.result==types.BOOL:
+  cc=condition(m,last,NO)
+  if cc==NO||!(m.code[last.term.value].op in ir.LT,ir.LE,ir.GT,ir.GE): return none
+ elif m.blocks.len==4: return none
  mask=0
  for i..m.blocks.len/3:
   at=i*3
@@ -242,15 +259,16 @@ pkg ordering(m const *ir.Mir) uint:
   t=b.term
   // Entry parameters and their checked bindings precede the first test.
   if at==0: b.first+=b.params*3
-  elif b.params!=0: return 0
-  if t.kind!=ir.BRANCH||t.yes.target!=at+1||t.no.target!=at+2: return 0
-  if yes.params!=0||yes.term.kind!=ir.RET||skip.first!=skip.end: return 0
-  if skip.term.kind!=ir.JUMP||skip.term.yes.target!=at+3: return 0
-  if m.code[t.value].op!=ir.NE||condition(m,yes,NO)!=cc: continue
+  elif b.params!=0: return none
+  if t.kind!=ir.BRANCH||t.yes.target!=at+1||t.no.target!=at+2: return none
+  if yes.params!=0||yes.term.kind!=ir.RET||skip.first!=skip.end: return none
+  if skip.term.kind!=ir.JUMP||skip.term.yes.target!=at+3: return none
+  if cc==NO||m.code[t.value].op!=ir.NE||condition(m,yes,NO)!=cc: continue
   if !_pair(m,b)||!_pair(m,yes): continue
   a=m.code[t.value]
   r=m.code[yes.term.value]
   if _same(m,a.x,r.x)&&_same(m,a.y,r.y): mask|=1<<i
+ if cc!=NO&&mask==0: return none
  mask
 
 // All marked branches target the same instruction. The long ones come

@@ -1,9 +1,31 @@
 /// Read incoming integers at the width required by each operation.
 import ast: NO
 import mir2/ir
+import mir2/regalloc
 import mir2/types
 import x64_asm.*
 import x64_rmw
+
+// Keep the incoming registers available for any later field access.
+// Slots 5, 3 and 4 hold arguments four through six when present.
+pkg bank(n uint) uint:
+ match n:
+  4: 0b011111
+  5: 0b010111
+  6: 0b000111
+  _: 0b111111
+
+pkg home(plan const *regalloc.Plan,id,site uint) ?uint:
+ h=plan.home_at(id,site)
+ if h.kind!=.gp: return none
+ match h.index:
+  0: RAX
+  1: R10
+  2: R11
+  3: R8
+  4: R9
+  5: RCX
+  _: none
 
 pkg struct Fold: root,field,site uint,op byte
 
@@ -21,6 +43,15 @@ _extend(a *Asm,ty byte,dst,src uint) bool uses alloc:
   types.I64,types.U64: return dst==src
   _: return false
  true
+
+pkg word_op(op byte) ?byte:
+ match op:
+  ir.ADD: x64_rmw.RMW_ADD_R
+  ir.SUB: x64_rmw.RMW_SUB_R
+  ir.BIT_AND: x64_rmw.RMW_AND_R
+  ir.BIT_OR: x64_rmw.RMW_OR_R
+  ir.BIT_XOR: x64_rmw.RMW_XOR_R
+  _: none
 
 // Only names and the two operands may precede the operation. No store
 // can move ahead of its load, even through another formal.
@@ -44,13 +75,7 @@ pkg first(m const *ir.Mir) ?Fold uses alloc:
    continue
   if field==NO||cast==NO: return none
   if !(v.x==cast&&v.y==field||v.x==field&&v.y==cast&&v.op!=ir.SUB): return none
-  op=match v.op:
-   ir.ADD: x64_rmw.RMW_ADD_R
-   ir.SUB: x64_rmw.RMW_SUB_R
-   ir.BIT_AND: x64_rmw.RMW_AND_R
-   ir.BIT_OR: x64_rmw.RMW_OR_R
-   ir.BIT_XOR: x64_rmw.RMW_XOR_R
-   _: return none
+  op=word_op(v.op) else: return none
   root=m.places[m.code[m.code[input].x].x].root
   // A later use of either value or another load of this binding needs
   // the ordinary extension in the incoming register.
@@ -80,6 +105,9 @@ pkg extend(a *Asm,m const *ir.Mir,inputs const []uint,wide uint) bool uses alloc
 
 pkg Fold.emit(a *Asm,ty byte,src,dst,base,disp uint) bool uses alloc:
  if !_extend(a,ty,dst,src): return false
+ read_op(a,op,dst,base,disp)
+
+pkg read_op(a *Asm,op byte,dst,base,disp uint) bool uses alloc:
  // The read direction puts the result in the register.
  x=XInsn{kind=XI_RMW r1=(base|128) as byte r2=(dst<<4) as byte sz=(op<<2)|3 aux=disp as int}
  x64_rmw.rmw_emit(&a.code,&x)

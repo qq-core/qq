@@ -125,18 +125,9 @@ main() uses io:
  print_u(g(&p))
  print_u(h(&p))
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==2)
-  code=out.data.as_str()
-  // The two tests skip the fallback load or the early return respectively.
-  assert(str.contains(code,"\x48\x8b\x47\x18\x48\x85\xc0\x75\x04\x48\x8b\x47\x10\xc3"))
-  assert(str.contains(code,"\x48\x8b\x47\x18\x48\x85\xc0\x74\x01\xc3\x48\x8b\x47\x10\xc3"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ // The two tests skip the fallback load or the early return respectively.
+ _check_code(src,["\x48\x8b\x47\x18\x48\x85\xc0\x75\x04\x48\x8b\x47\x10\xc3",
+  "\x48\x8b\x47\x18\x48\x85\xc0\x74\x01\xc3\x48\x8b\x47\x10\xc3"],functions=2)
 
 test "MirV2 returns the first Boolean on a short record path":
  src=r#"struct Row: prefix uint[2],x,y,z uint
@@ -149,18 +140,9 @@ main() uses io:
  print_u(f(&p) as uint)
  print_u(g(&p) as uint)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="paths.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==2)
-  code=out.data.as_str()
-  // The same unsigned test must skip the second read in opposite directions on the two paths.
-  assert(str.contains(code,"\x72\x10\x48\x8b\x47\x10"))
-  assert(str.contains(code,"\x73\x10\x48\x8b\x47\x10"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ // The same unsigned test must skip the second read in opposite directions on the two paths.
+ _check_code(src,["\x72\x10\x48\x8b\x47\x10",
+  "\x73\x10\x48\x8b\x47\x10"],functions=2)
 
 test "MirV2 compares a byte field before and after zero extension":
  src=r#"struct Row: prefix uint[2],gap byte[111],kind,slot byte
@@ -173,17 +155,8 @@ main() uses io:
  print_u(f(&p) as uint)
  print_u(g(&p) as uint)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="byte.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==2)
-  code=out.data.as_str()
-  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xf7\xd8"))
-  assert(str.contains(code,"\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xff\xc0"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ _check_code(src,["\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xf7\xd8",
+  "\x80\x7f\x7f\x80\x73\x07\x80\xbf\x80\x00\x00\x00\xff\x19\xc0\xff\xc0"],functions=2)
 
 test "MirV2 counts scalar inputs past borrowed records":
  src=r#"struct Row: prefix uint[2],x,y uint
@@ -242,7 +215,7 @@ main() uses io:
  print_u(f(-32768,&r,0xffffffff))
  print_u(r.y)
 "#
- _check_code(src,"\x89\xd2\x48\x0f\xbf\xc7\x48\x03\x46\x10")
+ _check_code(src,["\x89\xd2\x48\x0f\xbf\xc7\x48\x03\x46\x10"])
 
 test "MirV2 widens a signed input used again after two narrow comparisons":
  src=r#"struct Row: hi,lo i8,w int
@@ -252,7 +225,7 @@ main() uses io:
  f fn(const *Row,i8) bool=inside
  print_u(f(&row,(arg(1).len-2) as i8) as uint)
 "#
- _check_code(src,"\x40\x3a\x37\x7d\x0a\x40\x38\x77\x01\x7d\x04\x48\x3b\x77\x08",once="\x48\x0f\xbe\xf6")
+ _check_code(src,["\x40\x3a\x37\x7d\x0a\x40\x38\x77\x01\x7d\x04\x48\x3b\x77\x08"],once="\x48\x0f\xbe\xf6")
 
 test "MirV2 reuses the stored word only for the next read of the same record field":
  src=r#"struct Row: prefix uint[2],x,y uint
@@ -357,7 +330,7 @@ main() uses io:
  wide="\x48\x81\x7f\x20\x80\x00\x00\x00\x75\x0e"
  narrow="\x66\x83\x7f\x2a\x80\x75\x07\x81\x7f\x2c\x80\x00\x00\x00"
  use expected=f"{first}{wide}{narrow}"
- _check_code(src,expected.as_str())
+ _check_code(src,[expected.as_str()])
 
 test "MirV2 compares scalar parameters and full word constants against record fields":
  src=r#"struct Row: prefix uint[2],x,y,z uint,k i8
@@ -367,20 +340,9 @@ main() uses io:
  f fn(const *Row,i8,uint,uint) bool=same
  print_u(f(&p,arg(6).len as i8,arg(4).len,(arg(7).len-1)&0xffffffff) as uint)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="same.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==1)
-  code=out.data.as_str()
-  assert(str.contains(code,"\x40\x84\xf6\x74")&&str.contains(code,"\x40\x80\xfe\x02\x74"))
-  assert(str.contains(code,"\x48\x39\x57\x10\x75")&&str.contains(code,"\x40\x38\x77\x28\x7d\x05\x48\x39\xc1"))
-  assert(str.contains(code,"\x74\x03\x31\xc0\xc3\x48\x39\x57\x20\x0f\x94"))
-  assert(str.count(code,"\xb8\xff\xff\xff\xff")==1)
-  assert(!str.contains(code,"\x48\x83\x7f\x18\xff")&&!str.contains(code,"\x48\x0f\xbe\xf6\x40\x84\xf6"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ _check_code(src,["\x40\x84\xf6\x74","\x40\x80\xfe\x02\x74","\x48\x39\x57\x10\x75",
+  "\x40\x38\x77\x28\x7d\x05\x48\x39\xc1","\x74\x03\x31\xc0\xc3\x48\x39\x57\x20\x0f\x94"],
+  once="\xb8\xff\xff\xff\xff",absent=["\x48\x83\x7f\x18\xff","\x48\x0f\xbe\xf6\x40\x84\xf6"])
 
 test "MirV2 retains a wide literal across direct record tests on one path":
  src=r#"struct Row: prefix uint[2],x,y,z uint
@@ -390,7 +352,7 @@ main() uses io:
  f fn(const *Row) bool=same
  print_u(f(&p) as uint)
 "#
- _check_code(src,"\x48\x39\x47\x20\x0f\x94",once="\xb8\xff\xff\xff\xff")
+ _check_code(src,["\x48\x39\x47\x20\x0f\x94"],once="\xb8\xff\xff\xff\xff")
 
 test "MirV2 short edges share the unsigned condition with a final Boolean field":
  src=r#"struct Row: prefix uint[2],x,y uint,a,b,c bool
@@ -454,7 +416,7 @@ main() uses io:
  print_u(f(&a,&b) as uint)
 "#
  expect="\x3a\x46\x10\x75\x15\x48\x8b\x07\x48\x3b\x06\x75\x08\x48\x8b\x47\x08\x48\x3b\x46\x08\x19\xc0\xf7\xd8"
- _check_code(src,expect)
+ _check_code(src,[expect])
 
 test "MirV2 keeps the early ordering result across a long field update":
  use src=str.buf_new()
@@ -478,17 +440,54 @@ main() uses io:
 ")
  // The guard skips a short return. The unequal edge crosses all eight stores.
  expect="\x75\x06\xb8\x01\x00\x00\x00\xc3\x48\x8b\x87\x80\x00\x00\x00\x48\x3b\x86\x80\x00\x00\x00\x0f\x85"
- _check_code(src.as_str(),expect)
+ _check_code(src.as_str(),[expect])
 
-_check_code(src,expected str,once str="") uses alloc mem io:
+_check_code(src str,expected const []str,once str="",functions uint=1,absent const []str=[]) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="order.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  for release in [false,true]:
   count=0
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==1)
+  assert(out.ok&&count==functions)
   code=out.data.as_str()
   if once.len!=0: assert(str.count(code,once)==1)
-  assert(str.contains(code,expected))
+  for part in expected: assert(str.contains(code,part))
+  for part in absent: assert(!str.contains(code,part))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 returns words from successive record guards":
+ src=r#"struct Row: x,y,z uint
+pick(p const *Row,k uint) uint:
+ if p.x==k: return p.z
+ if p.y==k: return p.x+k
+ p.y+p.z
+main() uses io:
+ r=Row{x=arg(1).len y=arg(2).len z=arg(3).len}
+ f fn(const *Row,uint) uint=pick
+ print_u(f(&r,arg(4).len))"#
+ _check_code(src,["\x48\x39\x37\x75","\x48\x39\x77\x08\x75"])
+
+test "MirV2 tests two sparse alternatives with a single byte load":
+ src=r#"struct Row: gap byte[16],x byte,y uint
+pick(p const *Row,k uint) bool:
+ if p.x in 63,0: return false
+ p.y!=k
+main() uses io:
+ p=Row{x=arg(1).len as byte y=arg(2).len}
+ f fn(const *Row,uint) bool=pick
+ print_u(f(&p,arg(3).len) as uint)"#
+ // The zero case skips CMP and reaches the same exit with ZF set.
+ _check_code(src,["\x84\xc0\x74\x03\x80\xf8\x3f\x75\x03\x31\xc0\xc3"],once="\x0f\xb6\x47\x10")
+
+test "MirV2 shares one field read across consecutive sparse record guards":
+ src=r#"struct Row: gap byte[16],x byte,y uint
+pick(p const *Row) uint:
+ if p.x in 63,0: return 2
+ if p.x in 3,7: return 9
+ p.y
+main() uses io:
+ p=Row{x=arg(1).len as byte y=arg(2).len}
+ f fn(const *Row) uint=pick
+ print_u(f(&p))"#
+ _check_code(src,["\x84\xc0\x74\x03\x80\xf8\x3f","\x80\xf8\x03\x74\x03\x80\xf8\x07"],once="\x0f\xb6\x47\x10")

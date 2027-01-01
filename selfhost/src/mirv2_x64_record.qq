@@ -81,27 +81,6 @@ Records.address(sm *Sema,fid uint,m const *ir.Mir,v ir.Inst,prior const []Addres
  elif mirv2_bridge_expr.scalar(field.ty)!=p.ty: return none
  Address{ty=field.ty base=a.base disp=a.disp+field.off}
 
-// Keep the incoming registers available for any later field access.
-// Slots 5, 3 and 4 hold arguments four through six when present.
-_bank(n uint) uint:
- match n:
-  4: 0b011111
-  5: 0b010111
-  6: 0b000111
-  _: 0b111111
-
-_reg(plan const *regalloc.Plan,id,site uint) ?uint:
- h=plan.home_at(id,site)
- if h.kind!=.gp: return none
- match h.index:
-  0: RAX
-  1: R10
-  2: R11
-  3: R8
-  4: R9
-  5: RCX
-  _: none
-
 _width(ty byte) uint: if ty==types.BOOL: 1 else: types.width(ty)/8
 
 // Each scalar argument stays in its incoming register. Its extension
@@ -131,14 +110,14 @@ Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,branch *Branch,id
  if root!=NO:
   if width>_width(m.code[root].ty): branch.wide|=1<<root
   return inputs[root]
- reg=_reg(plan,id,site) else: return none
+ reg=mirv2_x64_record_inputs.home(plan,id,site) else: return none
  if v.op==ir.LIT:
   n=64-types.width(v.ty)
   bits=if types.signed(v.ty): (((v.x<<n) as int)>>n) as uint else: v.x
   a.mov_ri64(reg,bits)
  reg
 
-struct Branch: cc,finish,reg,bits,wide uint,tested ?Address
+struct Branch: cc,finish,reg,bits,wide uint,tested,loaded ?Address
 
 _same(a,b Address) bool: a.base==b.base&&a.disp==b.disp&&a.ty==b.ty
 
@@ -158,9 +137,9 @@ Records._reload(sm *Sema,fid uint,m const *ir.Mir,places []Address,b ir.Block,te
 // field or incoming argument leaves a register free for a shorter move.
 Branch._literal(a *Asm,plan const *regalloc.Plan,v ir.Inst,id,value,held uint) ?uint uses alloc:
  if held!=NO&&bits==value: return held
- y=_reg(plan,v.y,id) else: return none
+ y=mirv2_x64_record_inputs.home(plan,v.y,id) else: return none
  if y>=8&&value<=0xffffffff:
-  if x=_reg(plan,v.x,id):
+  if x=mirv2_x64_record_inputs.home(plan,v.x,id):
    if x<8: y=x
  a.mov_ri64(y,value)
  bits=value
@@ -178,7 +157,8 @@ _cmp_field(a *Asm,addr Address,reg,width uint,field_first bool) uses alloc:
  x64_fp.xmem(a,reg,addr.base,addr.disp as int)
 
 Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
- places []Address,b ir.Block,branch *Branch) bool uses alloc:
+ places []Address,b ir.Block,branch *Branch,prior ?Address=none) bool uses alloc:
+ branch.loaded=none
  fold=mirv2_x64_record_inputs.empty()
  if b.first==0:
   if f=mirv2_x64_record_inputs.first(m): fold=f
@@ -232,10 +212,18 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if cc!=NO&&id+1==b.end:
    if a.pos()!=start: held=NO
    if members!=0:
-    // The key and first literal are both live at the first equality.
-    x=_reg(plan,field_test-1,field_test+1) else: return false
-    y=_reg(plan,field_test,field_test+1) else: return false
-    if !mirv2_x64_record_flow.test_set(a,x,y,members): return false
+    x=mirv2_x64_record_inputs.home(plan,field_test-1,field_test+1) else: return false
+    lo=ctz(members)
+    hi=63-clz(members)
+    if b.term.kind==ir.BRANCH&&popcnt(members)==2&&hi>lo+1:
+     key=m.code[field_test-1]
+     if !mirv2_x64_record_flow.pair(a,x,_width(key.ty),lo,hi): return false
+     if x==RAX&&key.op==ir.LOAD: branch.loaded=places[key.x]
+     cc=CC_E
+    else:
+     // The key and first literal are both live at the first equality.
+     y=mirv2_x64_record_inputs.home(plan,field_test,field_test+1) else: return false
+     if !mirv2_x64_record_flow.test_set(a,x,y,members): return false
    elif field_test==id:
     addr=places[v.x]
     mirv2_x64_record_inputs.literal_cmp(a,addr.base,1,0,addr.disp)
@@ -286,7 +274,7 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     a.ret_()
     return !a.overflow
    continue
-  dst=_reg(plan,id,id) else: return false
+  dst=mirv2_x64_record_inputs.home(plan,id,id) else: return false
   if id==fold.site:
    addr=places[m.code[fold.field].x]
    if !fold.emit(a,m.code[fold.root].ty,inputs[fold.root],dst,addr.base,addr.disp): return false
@@ -294,13 +282,29 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if v.op==ir.LOAD:
    if !types.integer_or_bool(v.ty): return false
    addr=places[v.x]
+   // A pair of comparisons leaves the original field in RAX.
+   // Any emitted instruction may replace it or change the field.
+   if cached=prior:
+    if dst==RAX&&a.pos()==start&&_same(addr,cached): continue
+   forwarded=previous!=NO&&_same(addr,places[previous])
+   // A final word operation consumes its right field once. No
+   // instruction separates the read from the operation or the return.
+   if !forwarded&&id+2==b.end&&b.term.kind==ir.RET&&b.term.value==id+1&&v.ty in types.U64,types.I64:
+    next=m.code[id+1]
+    if next.y==id&&next.x!=id:
+     if op=mirv2_x64_record_inputs.word_op(next.op):
+      x=_read(a,m,plan,branch,next.x,id+1) else: return false
+      a.mov_rr(RAX,x)
+      if !mirv2_x64_record_inputs.read_op(a,op,RAX,addr.base,addr.disp): return false
+      a.ret_()
+      return !a.overflow
    // The final comparison consumes this field immediately. No edge keeps it.
    if cc!=NO&&id+2==b.end:
     next=m.code[id+1]
     if next.y==id&&next.x!=id&&m.code[next.x].ty==v.ty:
      rhs_field=addr
      continue
-   if previous!=NO&&_same(addr,places[previous]):
+   if forwarded:
     if b.term.kind==ir.RET&&id==b.term.value&&id+1==b.end:
      a.mov_rr(RAX,saved)
      a.ret_()
@@ -353,14 +357,16 @@ Records._chain(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if !_block(sm,fid,m,a,plan,places,tail,branch): return false
  chain.resolve(a,branch.finish)
 
-Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
+Records._guards(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,branch *Branch,mask uint) bool uses alloc:
  marks uint[22]
  n=m.blocks.len/3
  if n>marks.len: return false
  // Keep the path from the leading guards to the first ordering test straight.
- guards=ctz(mask)
+ guards=if mask==0: 0 else: ctz(mask)
  for i..n:
+  // The taken block returns. Only its sibling inherits the tested key.
+  prior=branch.loaded
   if i<guards||mask&(1<<i)!=0:
    a.jcc_rel8(if i<guards: branch.cc else: CC_NE,0)
    marks[i]=a.pos()
@@ -371,7 +377,8 @@ Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
    if !_block(sm,fid,m,a,plan,places,m.blocks[3*i+1],branch): return false
    if !mirv2_x64_record_flow.finish(a,[skip],a.pos()): return false
   branch.reg=NO
-  if !_block(sm,fid,m,a,plan,places,m.blocks[3*i+3],branch): return false
+  if !_block(sm,fid,m,a,plan,places,m.blocks[3*i+3],branch,prior): return false
+ if mask==0: return !a.overflow
  if !mirv2_x64_record_flow.finish(a,marks[guards..n],branch.finish): return false
  // Place each outer return after every branch inside its span is final.
  while guards!=0:
@@ -383,7 +390,7 @@ Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
  !a.overflow
 
 Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm,branch *Branch) bool uses alloc:
- mask=_bank(table.entries[fid].params.count)
+ mask=mirv2_x64_record_inputs.bank(table.entries[fid].params.count)
  file=regalloc.RegisterFile{gp=regalloc.Bank{regs=mask}}
  use plan=regalloc.scalar_homes(m,file,&layouts) else: return false
  if plan.saves.len!=0: return false
@@ -399,8 +406,7 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm,branch *Branch) bool uses 
  t=m.blocks[0].term
  if t.yes.count!=0||t.no.count!=0:
   return _chain(sm,fid,m,a,&plan,places[..],branch)
- mask_order=mirv2_x64_record_flow.ordering(m)
- if mask_order!=0: return _order(sm,fid,m,a,&plan,places[..],branch,mask_order)
+ if order=mirv2_x64_record_flow.guards(m): return _guards(sm,fid,m,a,&plan,places[..],branch,order)
  if m.blocks.len>4: return false
  branch.reg=NO
  yes=mirv2_x64_record_flow.arm(m,t.yes.target) else: return false
