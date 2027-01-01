@@ -423,8 +423,9 @@ pub struct MirProgram {
     pub extern_records: Vec<ExternRecord>,
     pub extern_ptrs: HashMap<TyId, ExternPtr>,
     pub callbacks: Callbacks,
-    /// Read-only constant bytes (strings). Always non-empty (at least 1 byte).
+    /// Read-only constant bytes (arrays and strings). Always non-empty (at least 1 byte).
     pub rodata: Vec<u8>,
+    constants: Vec<globals::Constant>,
     /// Total byte size of writable zero-initialized module globals (16-byte aligned).
     pub globals_size: u32,
     /// Optional synthesized global initializer called once before `main` or each `test`.

@@ -9,6 +9,8 @@ use crate::span::{SourceMap, Span};
 use crate::types::{Effects, ErrSet, FnId, MAX_TYPE_BYTES, StructId, Ty, TyId, TypeArena, align_up};
 use std::collections::{HashMap, HashSet};
 
+pub(super) use super::globals::RodataPool;
+
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Val {
     Void,
@@ -70,35 +72,6 @@ pub(super) enum TailDest {
     None,
     Return(TyId),
     Store(VarLoc),
-}
-
-#[derive(Default)]
-pub(super) struct RodataPool {
-    pub(super) bytes: Vec<u8>,
-    map: HashMap<Vec<u8>, u32>,
-}
-
-impl RodataPool {
-    pub(super) fn intern(&mut self, data: &[u8]) -> u32 {
-        if let Some(&off) = self.map.get(data) {
-            return off;
-        }
-        let off = self.bytes.len() as u32;
-        self.bytes.extend_from_slice(data);
-        self.bytes.push(0);
-        self.map.insert(data.to_vec(), off);
-        off
-    }
-
-    pub(super) fn intern_aligned(&mut self, data: &[u8], align: u32) -> u32 {
-        let a = (align.max(1) as usize).min(16);
-        while !self.bytes.len().is_multiple_of(a) {
-            self.bytes.push(0);
-        }
-        let off = self.bytes.len() as u32;
-        self.bytes.extend_from_slice(data);
-        off
-    }
 }
 
 pub(super) struct Lowerer<'a> {
@@ -297,6 +270,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
     addr_taken_fns.sort_by_key(|f| f.0);
     addr_taken_fns.dedup();
 
+    if rodata.bytes.len() > u32::MAX as usize { return Err("read-only data exceeds 4 GiB".into()); }
     if rodata.bytes.is_empty() {
         rodata.bytes.push(0);
     }
@@ -308,6 +282,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
         extern_ptrs,
         callbacks,
         rodata: rodata.bytes,
+        constants: rodata.objects,
         globals_size,
         init_fn,
         addr_taken_fns,

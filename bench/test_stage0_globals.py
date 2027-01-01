@@ -37,17 +37,32 @@ main() uint uses state:
 """
 
 
+LITERALS = r"""const A uint[2]=[11,17]
+mut label str="a\0b"
+mut index uint=1
+main() uint uses state:
+ assert(label.len==3&&label[1]==0&&label[2]=='b')
+ A[index]
+"""
+SHARED = r"""test "extra constants":
+ assert("a\0b".len==3)
+"""
+ONLY_TEST = SHARED.replace(" assert", ' assert("unused sample".len==13)\n assert')
+
+
 def check(tool, work):
     source, output = work / "main.qq", work / "out.c"
 
     def invoke(*args, status=0):
         p = subprocess.run([tool, *args, source], cwd=work, capture_output=True, timeout=30,
                            env=dict(os.environ, QQ_STD=str(ROOT / "std"), TMPDIR=str(work)))
-        assert p.returncode == status and not p.stderr, (args, p)
+        if p.returncode != status or p.stderr:
+            raise AssertionError(f"expected exit {status} and empty stderr, got {p!r}")
         return p.stdout
 
     for plain, extra, result in [
         (DYNAMIC, DYNAMIC + TEST, 12),
+        (LITERALS + SHARED, LITERALS + ONLY_TEST, 17),
         (DISPATCH, DISPATCH.replace("mut base", "mut unused byte[89]\nmut base"), 43),
     ]:
         texts = []
@@ -55,11 +70,14 @@ def check(tool, work):
             source.write_text(code, encoding="utf-8")
             invoke("build", "--release", "-t", "c11", "-o", output)
             texts.append(output.read_bytes())
-        assert texts[0] == texts[1], "unused storage changed production C"
+        if texts[0] != texts[1]:
+            raise AssertionError("unused storage changed production C")
         for target in ("interp", "native"):
             invoke("run", "-t", target, status=result)
-        if plain == DYNAMIC:
-            assert b"1 passed" in invoke("test", "-t", "interp")
+        if extra.endswith((TEST, ONLY_TEST)):
+            summary = invoke("test", "-t", "interp")
+            if b"1 passed" not in summary:
+                raise AssertionError(f"expected one passing interpreter test, got {summary!r}")
 
 
 if __name__ == "__main__":
