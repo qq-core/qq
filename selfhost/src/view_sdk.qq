@@ -91,7 +91,7 @@ _lookup(mod,owner,name str) (uint,uint):
     if owner=="Conn"&&name=="buffered_bytes": return (NO,1)
     if owner=="Conn"&&has_name(name,"get read_resp request"): return (1,50)
     if owner=="Conn"&&has_name(name,"read_raw write_raw write_request"): return (1,0)
-    if owner=="Conn"&&name in "read_req","read_req_wakeable": return (1,48)
+    if owner=="Conn"&&has_name(name,"read_req read_req_context read_req_wakeable"): return (1,48)
     if owner=="Conn"&&has_name(name,"set_nonblock write_chunk write_chunk_end write_head write_resp"): return (0,0)
     if owner=="Conn"&&name=="write_resp_ex": return (0,0)
     if owner=="Req"&&has_name(name,"body method path"): return (NO,1)

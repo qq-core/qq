@@ -1,0 +1,70 @@
+import std/http
+import std/context
+import std/time
+import std/par
+import std/str
+
+_stop(ctx context.Context) uses alloc io sync:
+ sleep_ns(20_000_000)
+ ctx.cancel()
+
+test "parent cancellation and both time limits leave an idle HTTP connection reusable":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ root=context.with_cancel(none)
+ child=context.with_timeout(&root,time.Dur{ns=5_000_000_000})
+ th=par.go_void(_stop,root.clone())?
+ stopped=false;head=true;line=str.buf_from("previous")
+ _=srv.read_req_context(&child,head_on_limit=&head,line_on_limit=&line) !canceled {stopped=true;http.Req{}}
+ th.join()
+ assert(stopped&&!head&&line.len==0&&srv.is_open())
+ brief=context.with_timeout(none,time.Dur{ns=15_000_000})
+ expired=false
+ _=srv.read_req_context(&brief,0,2000) !deadline {expired=true;http.Req{}}
+ assert(expired&&srv.is_open())
+ live=context.background()
+ idle=false
+ _=srv.read_req_context(&live,0,10) !timeout {idle=true;http.Req{}}
+ assert(idle&&srv.is_open())
+ _=cli.write_raw("GET /alive HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+ req=srv.read_req_context(&live)?
+ assert(req.path()=="/alive"&&srv.is_open())
+
+test "a stopped context leaves ready and pipelined requests untouched":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ live=context.background()
+ canceled=context.with_cancel(none);canceled.cancel()
+ late=context.with_deadline(none,time.Instant{ns=clock_ns()})
+ _=cli.write_raw("GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+ assert(srv.poll_read(2000))
+ stopped=false
+ _=srv.read_req_context(&canceled) !canceled {stopped=true;http.Req{}}
+ assert(stopped&&srv.is_open())
+ first=srv.read_req_context(&live)?
+ assert(first.path()=="/first")
+ pending="POST /second HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc"
+ srv.rbuf.push(pending)
+ expired=false
+ _=srv.read_req_context(&late) !deadline {expired=true;http.Req{}}
+ assert(expired&&srv.is_open()&&srv.buffered_bytes()==pending)
+ second=srv.read_req_context(&live,3)?
+ assert(second.path()=="/second"&&second.body()=="abc"&&srv.buffered()==0)
+ cli.close();ended=false
+ _=srv.read_req_context(&live) !eof {ended=true;http.Req{}}
+ assert(ended&&!srv.is_open())
+
+test "context reads preserve request limits and clear outputs on preflight failure":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ ctx=context.background()
+ line=str.buf_from("old");head=true;bad=false
+ _=srv.read_req_context(&ctx,max_head=0,head_on_limit=&head,line_on_limit=&line) !limit {bad=true;http.Req{}}
+ assert(bad&&!head&&line.len==0&&srv.is_open())
+ _=cli.write_raw("HEAD /large?x=% HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx")?
+ limited=false
+ _=srv.read_req_context(&ctx,raw_query=true,head_on_limit=&head,line_on_limit=&line) !limit {limited=true;http.Req{}}
+ assert(limited&&head&&line.as_str()=="HEAD /large?x=%"&&!srv.is_open())

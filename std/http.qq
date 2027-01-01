@@ -4,6 +4,7 @@
 /// A successful CONNECT ignores those fields and switches to a tunnel after the response head.
 /// Convenience I/O has a 30-second budget. Timeout variants bound each complete operation.
 import std/http_frame;import std/http_host;import std/http_wire;import std/url;import std/_url_host
+import std/context
 import std/_http_conn as conn
 /// For event loops, wrap a connection with `req_reader(c,max_body)` and call `try_read()` on readiness.
 /// For pipelined requests, use `resp_batch(c,max_body)` and call `queue_resp` after each read.
@@ -175,6 +176,20 @@ Conn.read_req_wakeable(p *net.Poller,max_body uint,idle_timeout_ms int=net.DEFAU
  conn.check_read(self,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
  p.len()==0 else net
  ready=if rbuf.len==0: conn.wait_wakeable(p,fd(),idle_timeout_ms)? else: 0
+ read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
+
+/// Wait for the next request with a shared cancellation context. The default body limit is zero.
+/// A cancelable context limits each idle poll to 10 ms.
+/// Before framing, `canceled`, `deadline` and idle `timeout` leave the connection and any buffered bytes intact.
+/// Once framing starts, `read_timeout_ms` alone bounds the read as in `read_req_wakeable`.
+Conn.read_req_context(ctx const *context.Context,max_body uint=0,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,raw_query bool=false,max_head uint=_http_head.MAX_BYTES,
+ head_on_limit ?*bool=none,
+ line_on_limit ?*str.Buf=none) Req!net|badhttp|limit|eof|timeout|canceled|deadline uses alloc io net sync:
+ conn.check_read(self,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
+ ready=0
+ if rbuf.len==0: ready=conn.wait_context(fd(),ctx,idle_timeout_ms)?
+ else: ctx.err()?
  read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
 
 pkg Conn.wait_request(idle_timeout_ms int) uint!net|timeout uses io net:

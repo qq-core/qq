@@ -2,6 +2,9 @@ import std/http
 import std/_http_head
 import std/http_frame
 import std/net
+import std/context
+import std/_net_context as scoped
+import std/_net_wake as wake
 import std/str
 import std/mem
 import std/http_wire
@@ -32,6 +35,19 @@ pkg wait_wakeable(p *net.Poller,fd int,idle_timeout_ms int) uint!net|timeout|can
   if ms==0: break
   ready=p.revents(0)
   if ready!=0: return ready
+ fail timeout
+
+// Keep one idle budget across short cancellation checks and empty polls.
+pkg wait_context(fd int,ctx const *context.Context,idle_timeout_ms int) uint!net|timeout|canceled|deadline uses io net sync:
+ dl=net.deadline_after(idle_timeout_ms)?
+ while true:
+  ms=scoped.limit(ctx,net.deadline_remaining(dl))?
+  ms>0 else timeout
+  ready=net.poll_one(fd,net.POLL_IN,ms)?
+  ctx.err()?
+  clock_ns()<dl else timeout
+  if ready!=0: return ready
+  wake.check_shutdown()?
  fail timeout
 
 pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,extra_hdrs,body str,keep bool,
