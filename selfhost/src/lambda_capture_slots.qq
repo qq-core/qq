@@ -1,6 +1,22 @@
 /// Resolve an optional slot without conflating its current value with the address of the slot.
 import ast.*;import tys.*;import lambda_capture_flow.*;import safety_state.*
 
+pkg fill(old,val Choice) Choice:
+ if !old.empty: return old
+ old.empty=false
+ join_choice(old,val)
+
+// The first row holds possible entries. The second joins all returns. Fork a
+// row at a branch so a copy observes the slot at that statement, including none.
+pkg merge(rows *Vec<Choice>,to,from,n uint) bool:
+ changed=false
+ for i..n:
+  a=rows[to+i];b=rows[from+i]
+  if (b.paths&~a.paths)!=0||b.empty&&!a.empty||b.unknown&&!a.unknown:
+   rows[to+i]=join_choice(a,b)
+   changed=true
+ changed
+
 pkg alias(sm *Sema,id uint,slots const *Vec<Slot>,first uint=0) uint:
  ei=sm.einfo[id]
  if ei.rk==RK_LOCAL:

@@ -7,6 +7,9 @@ _REPEAT = """invoke(n uint,f Fn()):
  if n>1: f()
 """
 
+_PAIR = """struct Slot: p *Leaf
+struct Pair: left,right Slot
+"""
 _OWNERS = " a Leaf\n b Leaf\n"
 _PRESENT_SLOT = _OWNERS + " p ?*Leaf=&a\n"
 _EMPTY_SLOT = _OWNERS + " p ?*Leaf=none\n"
@@ -40,6 +43,21 @@ def _marked_trace(first, trace="474"):
 _REDIRECT = """fill(on bool) uses state:
  a=Leaf{5}; b Leaf
  p ?*Leaf=&a; first=true
+"""
+
+def _after_fill(last, owners):
+    return _PAIR + """fill(n uint) uses state:
+""" + owners + """ pair=Pair{Slot{&a},Slot{&b}}
+ s ?*Slot=none
+ invoke(2,|| {
+  if q=s {q.p.n=7}
+  s=&pair.left
+  for i..n {
+   if i==2 {return}
+   if i==0 {s=none} else {s ??= &pair.right}
+  }
+  s=&pair.""" + last + """
+ })
 """
 
 def _ambiguous(name, code):
@@ -151,17 +169,13 @@ main() uses state:
  full(2)
  assert(count==2&&trace==55)
 """),
-    _run("optional_projected_address", _REPEAT + """struct Slot: p *Leaf
-struct Pair: left,right Slot
-""" + _MARKED + """ pair=Pair{left=Slot{p=&a},right=Slot{p=&b}}
+    _run("optional_projected_address", _REPEAT + _PAIR + _MARKED + """ pair=Pair{left=Slot{p=&a},right=Slot{p=&b}}
  r=&pair.right
  s ?*Slot=none
  invoke(n,|| {s=r})
  if q=s {q.p.n=7}
 """ + _marked_trace(0)),
-    _run("optional_projected_reentry", _REPEAT + """struct Slot: p *Leaf
-struct Pair: left,right Slot
-""" + _MARKED + """ pair=Pair{left=Slot{p=&a},right=Slot{p=&b}}
+    _run("optional_projected_reentry", _REPEAT + _PAIR + _MARKED + """ pair=Pair{left=Slot{p=&a},right=Slot{p=&b}}
  s ?*Slot=none
  defer: invoke(n,|| {if q=s {q.p.n=7}; s=&pair.right})
 """ + _marked_trace(1)),
@@ -174,9 +188,7 @@ struct Holder: v *Slot
  s ?*Slot=none
  invoke(n,|| {if q=s {q.p.n=7}; s=h.v; s=t.v; return})
 """ + _marked_trace(1)),
-    _run("optional_exit_before_copy", _REPEAT + """struct Slot: p *Leaf
-struct Pair: left,right Slot
-struct Holder: other *Leaf,v *Slot
+    _run("optional_exit_before_copy", _REPEAT + _PAIR + """struct Holder: other *Leaf,v *Slot
 fill(skip bool,n uint) uses state:
  other Leaf
 """ + _ORDERED + """ pair=Pair{Slot{&a},Slot{&b}}
@@ -191,20 +203,10 @@ main() uses state:
  fill(false,2)
  assert(count==4&&trace==4474)
 """),
-    _ambiguous("optional_return_after_fill", """struct Slot: p *Leaf
-struct Pair: left,right Slot
-fill(n uint) uses state:
-""" + _OWNERS + """ pair=Pair{Slot{&a},Slot{&b}}
- s ?*Slot=none
- invoke(2,|| {
-  if q=s {q.p.n=7}
-  s=&pair.left
-  for i..n {
-   if i==2 {return}
-   if i==0 {s=none} else {s ??= &pair.right}
-  }
-  s=&pair.left
- })
+    _ambiguous("optional_return_after_fill", _after_fill("left", _OWNERS)),
+    _run("optional_range_reentry", _REPEAT + _after_fill("right", _ORDERED) + """main() uses state:
+ fill(0); fill(3)
+ assert(count==4&&trace==7474)
 """),
     _ambiguous("optional_field_choice", """struct Slot: p *Leaf
 struct Holder: v *Slot

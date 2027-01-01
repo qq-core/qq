@@ -132,29 +132,13 @@ _value(sc *safety_state.SCtx,st const *safety_state.State,thunk,id,depth uint,
   mask=join_choice(mask,val)
  mask
 
-_fill(old,val Choice) Choice:
- if !old.empty: return old
- old.empty=false
- join_choice(old,val)
-
-// The first row holds possible entries. The second joins all returns. Fork a
-// row at a branch so a copy observes the slot at that statement, including none.
-_merge(rows *Vec<Choice>,to,from,n uint) bool:
- changed=false
- for i..n:
-  a=rows[to+i];b=rows[from+i]
-  if (b.paths&~a.paths)!=0||b.empty&&!a.empty||b.unknown&&!a.unknown:
-   rows[to+i]=join_choice(a,b)
-   changed=true
- changed
-
 // Slots for fields precede local aliases, with the newest assignment last.
 pkg struct Slot: vid,ci,field uint
 pkg struct Copy: dst,src uint
 
 _flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,row uint,
  rows *Vec<Choice>,paths *Vec<safety_pointer.PtrPath>,slots *Vec<Slot>,copies *Vec<Copy>,
- read *lambda_capture_slots.Read,bound uint=NO,source Choice=Choice{},tail bool=false) (bool,bool) uses alloc:
+ read *lambda_capture_slots.Read,index *scfg_sum_path.Indices,bound uint=NO,source Choice=Choice{},tail bool=false) (bool,bool) uses alloc:
  if depth>=8: return (false,false)
  can_split=depth==0
  mark=slots.len;defer: slots.len=mark
@@ -189,7 +173,7 @@ _flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,
    else: return (false,false)
    continue
   if s.kind==SK_RETURN&&s.a==NO:
-   _=_merge(rows,cn,row,cn)
+   _=lambda_capture_slots.merge(rows,cn,row,cn)
    return (true,true)
   if s.kind==SK_IF:
    b=sm.ctx.ifs[s.a]
@@ -210,32 +194,34 @@ _flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,
     can_split=false
     fork=rows.len
     rows.extend_from_within(row,row+cn)
-    ok,stop=_flow(sc,st,thunk,start+i+1,n-i-1,depth+1,cn,fork,rows,paths,slots,copies,read,tail=true)
+    ok,stop=_flow(sc,st,thunk,start+i+1,n-i-1,depth+1,cn,fork,rows,paths,slots,copies,read,index,tail=true)
     slots.len--
     if !ok: return (false,false)
-    if !stop: _=_merge(rows,cn,fork,cn)
+    if !stop: _=lambda_capture_slots.merge(rows,cn,fork,cn)
     rows.len=fork
     continue
    tested=b.has_bind&&_valid(origin)
    yes_stop=tested&&!_has(origin)
    no_stop=tested&&!origin.empty&&!origin.unknown
+   if index.depth!=0&&!b.has_bind: if taken=scfg_sum_counted.truth(sc.sm,index,b.cond):
+    yes_stop=!taken;no_stop=taken
    if yes_stop&&b.eb_n==0: continue
    fork=rows.len
    rows.extend_from_within(row,row+cn)
    if !yes_stop:
     origin.empty=false
     if guard!=NO: rows[fork+guard]=origin
-    ok,stop=_flow(sc,st,thunk,b.th_s,b.th_n,depth+1,cn,fork,rows,paths,slots,copies,read,local,origin)
+    ok,stop=_flow(sc,st,thunk,b.th_s,b.th_n,depth+1,cn,fork,rows,paths,slots,copies,read,index,local,origin)
     if !ok: return (false,false)
     yes_stop=stop
    if !no_stop:
     if guard!=NO: rows[row+guard]=Choice{empty=true}
-    ok,stop=_flow(sc,st,thunk,b.eb_s,b.eb_n,depth+1,cn,row,rows,paths,slots,copies,read,bound,source)
+    ok,stop=_flow(sc,st,thunk,b.eb_s,b.eb_n,depth+1,cn,row,rows,paths,slots,copies,read,index,bound,source)
     if !ok: return (false,false)
     no_stop=stop
    if yes_stop&&no_stop: return (true,true)
    if no_stop: for j..cn: rows[row+j]=rows[fork+j]
-   elif !yes_stop: _=_merge(rows,row,fork,cn)
+   elif !yes_stop: _=lambda_capture_slots.merge(rows,row,fork,cn)
    rows.len=fork
    continue
   if s.kind in SK_WHILE,SK_FOR_RANGE:
@@ -245,15 +231,31 @@ _flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,
     if !safety_expr.is_pure_ret_expr(sc,s.b,0)||!safety_expr.is_pure_ret_expr(sc,s.filter,0): return (false,false)
     body=s.c;count=s.d
    elif s.flag: return (false,false)
-   for pass..cn+2:
+   // A range may be empty. Only paths that completed its first iteration
+   // can reach a later one, even when the upper bound is unknown.
+   head=row
+   for pass..cn+3:
     fork=rows.len
-    rows.extend_from_within(row,row+cn)
-    ok,stop=_flow(sc,st,thunk,body,count,depth+1,cn,fork,rows,paths,slots,copies,read,bound,source)
+    rows.extend_from_within(head,head+cn)
+    peel=false
+    if pass==0&&s.kind==SK_FOR_RANGE&&index.depth==0&&sc.sm.sinfo[sid].var_id!=NO:
+     if lo=scfg_lower_loop.range_bound(sc.sm,s.a):
+      peel=scfg_sum_counted.enter(index,sc.sm.sinfo[sid].var_id,1)
+      if peel:
+       scfg_sum_counted.set_value(index,lo)
+       if s.filter!=NO&&!(scfg_sum_counted.truth(sc.sm,index,s.filter)??false):
+        scfg_sum_counted.leave(index,1);peel=false
+    ok,stop=_flow(sc,st,thunk,body,count,depth+1,cn,fork,rows,paths,slots,copies,read,index,bound,source)
+    if peel: scfg_sum_counted.leave(index,1)
     if !ok: return (false,false)
-    stable=stop||!_merge(rows,row,fork,cn)
+    if peel&&!stop {head=fork;continue}
+    stable=stop||!lambda_capture_slots.merge(rows,head,fork,cn)
     rows.len=fork
     if stable: break
-    if pass==cn+1: return (false,false)
+    if pass==cn+2: return (false,false)
+   if head!=row:
+    _=lambda_capture_slots.merge(rows,row,head,cn)
+    rows.len=head
    continue
   if s.kind==SK_EXPR:
    if !lambda_capture_slots.call(sc,st,thunk,s.a,row,cn,rows,paths,slots,read): return (false,false)
@@ -272,7 +274,7 @@ _flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,
     val=_value(sc,st,thunk,s.c,0,paths,rows,row,slots)
    if !_valid(val): return (false,false)
    pos=row+ci
-   if s.b==AO_QQ: val=_fill(rows[pos],val)
+   if s.b==AO_QQ: val=lambda_capture_slots.fill(rows[pos],val)
    elif s.b!=AO_SET: return (false,false)
    rows[pos]=val
    if depth==0&&s.b==AO_SET&&dst.rk==tys.RK_CAPTURE&&sc.sm.ctx.exprs[s.c].kind==EK_IDENT:
@@ -325,20 +327,21 @@ pkg compute(sc *safety_state.SCtx,st const *safety_state.State,thunk uint,ex *Ex
    ex.rows[si]=initial
  ex.initial=ex.paths.len
  use copies=vec.new<Copy>()
+ index scfg_sum_path.Indices
  // Each new entry can advance an address by one capture. Unknown loops fall back.
  for pass..cn+2:
   row=cn*2
   ex.rows.extend_from_within(0,cn)
-  ok,stop=_flow(sc,st,thunk,first,count,0,cn,row,&ex.rows,&ex.paths,slots,&copies,&ex.read)
+  ok,stop=_flow(sc,st,thunk,first,count,0,cn,row,&ex.rows,&ex.paths,slots,&copies,&ex.read,&index)
   if !ok: return
   if !stop&&pass==0&&copies.len>0&&drop_optional.repeat(sc,first,cn,&copies,&ex.rows):
    // The copy summary has not inspected later visits at the binding site.
    ex.read.at=0
    ex.known=true
    return
-  if !stop: _=_merge(&ex.rows,cn,row,cn)
+  if !stop: _=lambda_capture_slots.merge(&ex.rows,cn,row,cn)
   ex.rows.len=row
-  if _merge(&ex.rows,0,cn,cn):
+  if lambda_capture_slots.merge(&ex.rows,0,cn,cn):
    // Only a return can reach a later visit. Mixing in the first entry
    // would make a freshly filled slot appear empty again.
    if pass==0&&slots.len==0:
