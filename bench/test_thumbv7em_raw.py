@@ -12,10 +12,9 @@ import subprocess
 import sys
 import tempfile
 
-from test_thumbv7em import APP, MPS2, ROOT, application, boot
+from test_thumbv7em import APP, MPS2, ROOT, application, boot, boot_command, check_shift_results
 import test_volatile_mmio as mmio
 from thumb_fault_trace import handler_pc, wait_for_fault, wait_for_stack
-from thumb_shift_cases import check_shift_results
 
 
 MACHINE = ["qemu-system-arm", "-M", "mps2-an386", "-cpu", "cortex-m4"]
@@ -228,8 +227,7 @@ main() word uses mem mmio:
 
 
 def boot_poison(work, image):
-    command = [*MACHINE, "-display", "none", "-monitor", "none", "-serial", "stdio",
-               "-no-reboot", "-kernel", image.name]
+    command = boot_command(MACHINE, image.name)
     result = subprocess.run(command, cwd=work, input=b"", capture_output=True, timeout=10)
     require(result.returncode == 0 and result.stdout == b".", result)
 
@@ -342,8 +340,7 @@ def bounded_allocator(work, verified, release, name, fixture, cases):
     raw, receipt_data = image.read_bytes(), receipt.read_bytes()
     r = report(work, raw, release, limit=4096)
     trace = work / "allocator.trace"
-    args = [*MACHINE, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-            "-kernel", image.name, "-singlestep", "-d", "cpu", "-dfilter", f"0+{len(raw)}", "-D", trace]
+    args = [*boot_command(MACHINE, image.name), "-singlestep", "-d", "cpu", "-dfilter", f"0+{len(raw)}", "-D", trace]
     for value, expected in cases:
         data = f"loader,addr=0x20001000,data={value},data-len=4"
         result = subprocess.run([*args, "-device", data], cwd=work, input=b"", capture_output=True, timeout=10)

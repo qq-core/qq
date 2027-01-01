@@ -134,8 +134,27 @@ def thumb_image(elf: bytes) -> tuple[int, bytes]:
     return offset, image
 
 
+def boot_command(machine: list[str], kernel: str) -> list[str]:
+    return [*machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-kernel", kernel]
+
+
+def check_shift_results(work, machine, release):
+    cmd = [*boot_command(machine, "image.bin"), "-device", "loader,file=shift-input.bin,addr=0x20001000,force-raw=on"]
+    mask = (1 << 64) - 1
+    for value in (0x8123456789abcdef, 0x7123456789abcdef):
+        signed = value if value < (1 << 63) else value - (1 << 64)
+        for count in (0, 1, 31, 32, 33, 63, 64, 97, (1 << 32) + 32):
+            (work / "shift-input.bin").write_bytes(struct.pack("<QQ", value, count))
+            n = count & 63
+            expected = struct.pack("<QQq", (value << n) & mask, value >> n, signed >> n)
+            p = subprocess.run(cmd, cwd=work, input=b"", capture_output=True, check=True, timeout=10)
+            if p.stdout != expected:
+                raise AssertionError((value, count, p.stdout.hex(), expected.hex()))
+    print(f"PASS Cortex-M4 {'release' if release else 'debug'} variable 64-bit shifts and masked counts")
+
+
 def boot(cwd: Path, machine: list[str], kernel: str):
-    command = [*machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot", "-kernel", kernel]
+    command = boot_command(machine, kernel)
     for request, expected in ((b"X", b"babe\n"), (b"\xa5", b"3b7f\n")):
         with subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, bufsize=0) as proc:

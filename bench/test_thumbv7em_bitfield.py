@@ -8,7 +8,7 @@ import struct
 import subprocess
 import tempfile
 
-from test_thumbv7em import MPS2
+from test_thumbv7em import MPS2, boot_command
 from test_thumbv7em_raw import MACHINE, report, require, run
 
 SOURCE = """import board
@@ -29,8 +29,7 @@ main() word uses mem mmio:
 
 
 def boot(work, image, x, y):
-    args = [*MACHINE, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-            "-kernel", image.name, "-device", f"loader,addr=0x20001000,data={x:#x},data-len=4",
+    args = [*boot_command(MACHINE, image.name), "-device", f"loader,addr=0x20001000,data={x:#x},data-len=4",
             "-device", f"loader,addr=0x20001004,data={y:#x},data-len=4"]
     result = subprocess.run(args, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
     expected = struct.pack("<III", x & 4095, (x & 0xfffff00f) | ((y << 4) & 0xff0), x >> 12)

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_thumbv7em import MPS2
+from test_thumbv7em import MPS2, boot_command
 from test_thumbv7em_raw import MACHINE, report, require, run
 
 
@@ -54,8 +54,7 @@ def check(work, qq, profile, source):
     require(image.read_bytes() == raw, "ordinary and verified images differ")
     peak = report(work, raw, profile == "release", limit=limit)["machine_stack_peak_bytes"]
     require(peak > 0, "expected a machine stack bound")
-    command = [*MACHINE, "-display", "none", "-monitor", "none", "-serial", "stdio",
-               "-no-reboot", "-kernel", image.name]
+    command = boot_command(MACHINE, image.name)
     for n in (0, 1, 7, 8, 9, 13, 17, 63):
         loader = f"loader,addr=0x20001000,data={n},data-len=4"
         result = subprocess.run([*command, "-device", loader], cwd=work, stdin=subprocess.DEVNULL,
