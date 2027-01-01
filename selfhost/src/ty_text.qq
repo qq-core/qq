@@ -59,6 +59,10 @@ _inst_name(sm *Sema,sb *str.Buf,start,n uint,labels ?*map.StrMap,closure ?*bool,
  sb.push_byte('>')
  sm.ctx.sp.take(sb)
 
+pkg scalar_name(id uint) ?str:
+ if id<T_BOOL||id>T_BYTES: return none
+ _scalar_text(id)
+
 _scalar_text(id uint) str:
  match id {
   T_ERR: "<err>", T_VOID: "void", T_BOOL: "bool", T_STR: "str", T_BYTES: "bytes",

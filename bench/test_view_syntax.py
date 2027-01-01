@@ -238,7 +238,7 @@ read(c Call):
                 raise AssertionError((style, expr, output))
 
     # A wildcard can supply a collection even when a module has the same alias.
-    (root / "values.qq").write_text('const sort="word"\n', encoding="utf-8")
+    (root / "values.qq").write_text('const sort="café"\n', encoding="utf-8")
     (root / "wild.qq").write_text("""import tools as sort
 import values.*
 struct Box: n uint
@@ -246,7 +246,7 @@ Box.sort() uint: n
 Box.size() uint: sort.len
 """, encoding="utf-8")
     run("check", "--no-cache", "wild.qq")
-    for style, length in (("python", "len(sort)"), ("js", "sort.length"), ("go", "uint(len(sort))")):
+    for style, length in (("python", "qq.byte_len(sort)"), ("js", "qq.byteLength(sort)"), ("go", "uint(len(sort))")):
         output = run("view", "--style", style, "wild.qq")
         if f"return {length}" not in projected(output):
             raise AssertionError(output)

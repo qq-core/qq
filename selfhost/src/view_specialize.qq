@@ -4,10 +4,10 @@ import view_expr.*
 
 pkg struct Args: names,values,count uint
 
-pkg call(use v *View,e Expr) ?Args:
+pkg call(use v *View,e Expr,di uint=NO) ?Args:
  with tree
  if e.c==0||exprs[e.a].kind!=EK_IDENT: return none
- di=view_names.declaration(v,e)
+ if di==NO: di=view_names.declaration(v,e)
  if di==NO: return none
  f=&fndecls[di]
  if f.recv.len>0||f.tp_n!=e.c: return none

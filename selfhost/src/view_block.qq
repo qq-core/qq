@@ -128,7 +128,7 @@ _binding(v *View,name str,id,elem uint) Binding:
  guard=if v.guard_facts: view_guard.local_guard(v,id) else: view_guard.Guard{}
  b=Binding{
   =name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=elem has_vec_elem=elem!=NO
-  guard_ty=guard.ty guard_kind=guard.kind
+  guard_ty=guard.ty guard_kind=guard.kind guard_sdk=guard.sdk
  }
  view_member.bind_entries(&b,view_loop.entry_pairs(v,id))
  if ty==NO||kind==view_loop.ITERATOR: view_item.capture(v,&b,id)
@@ -380,7 +380,7 @@ _let_else(use v *View,st Stmt,written bool):
  else {mark=sites.len;v.put(name);sites.truncate(mark)}
  v.put(v.style(" is None"," === null)"," == nil"));v.begin()
  _block(v,b.eb_s,b.eb_n);v.end_block()
- if !discard: names.push(_binding(v,name,st.b,NO))
+ if !discard: names.push(view_guard.bind_option(_binding(v,name,st.b,NO),view_guard.sdk_option(v,b.cond),false))
 
 _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cleanup_mode uint=0,tuple ?_Tuple=none):
  with tree

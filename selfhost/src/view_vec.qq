@@ -2,13 +2,13 @@
 import ast.*
 import view_expr.*
 
-// A workspace may supply its own std/vec. A bare prelude type rejects
-// every selected or wildcard import that could supply Vec.
-pkg bare_namespace(ctx const *Ctx,prelude_only bool) bool:
- for d in ctx.decls: if d.name=="Vec"&&d.kind!=DK_TEST: return false
- for m in ctx.imports if prelude_only||m.path!="std/vec":
+// A local type or an import can hide a prelude type. For reads the
+// caller may also accept a selected name from a known module.
+pkg bare_namespace(ctx const *Ctx,name str,allow str="") bool:
+ for d in ctx.decls: if d.name==name&&d.kind!=DK_TEST: return false
+ for m in ctx.imports if allow.len==0||m.path!=allow:
   if m.kind==IK_ALL: return false
-  for i..m.item_n: if ctx.imp_items[m.item_s+i].name=="Vec": return false
+  for i..m.item_n: if ctx.imp_items[m.item_s+i].name==name: return false
  true
 
 // An unqualified Vec can come from the prelude. A local or imported type wins.
@@ -20,7 +20,7 @@ pkg namespace(ctx const *Ctx,name str,write bool=false) bool:
   for item in ctx.imp_items: if item.name==name: return false
   for d in ctx.decls: if d.name==name&&d.kind in DK_CONST,DK_GLOBAL,DK_STRUCT,DK_ENUM: return false
   return true
- bare_namespace(ctx,false)
+ bare_namespace(ctx,"Vec","std/vec")
 
 pkg factory(use v *View,e Expr,write bool=false) uint:
  with tree
@@ -30,6 +30,13 @@ pkg factory(use v *View,e Expr,write bool=false) uint:
  module=exprs[callee.a]
  if module.kind!=EK_IDENT||v.known(module.s)||v.field(module.s)||!namespace(tree,module.s,write): return NO
  ids[e.b]
+
+pkg prelude_vec_type_element(use v *View,id uint) uint:
+ with tree
+ if id>=tys.len: return NO
+ t=tys[id]
+ if t.kind!=TE_GENERIC||t.s.len!=0||t.s2!="Vec"||t.b!=1||view_names.type_parameter(v,t.s2): return NO
+ if bare_namespace(tree,"Vec"): ids[t.a] else: NO
 
 // Restrict the extra Go read to a stable local name or its direct field.
 // An index or a call on the left could evaluate the receiver twice.
@@ -68,7 +75,7 @@ _receiver_element(use v *View,name str) uint:
    f=&fields[d.c+j]
    if f.name==name {id=f.ty;break}
   break
- view_names.prelude_vec_type_element(v,id)
+ prelude_vec_type_element(v,id)
 
 _element(use v *View,id uint) uint:
  with tree

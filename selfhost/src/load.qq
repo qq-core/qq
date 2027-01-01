@@ -90,17 +90,14 @@ _parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem
  err=""
  paths=pkg_manifest.project_paths(sp,text,&err)
  if err.len>0: return Manifest{err=join2(sp,"qqc: qq.toml: ",err)}
- entry=if paths.entry.len>0: paths.entry else: "src/main.qq"
- sdir=if paths.src.len>0: paths.src else: "src"
- raw_std=paths.sdk
- ep = _check_mf_rel(sp, root, rc, "entry", entry, &err, dc)
- if ep.len == 0: return Manifest{=err}
- sd = _check_mf_rel(sp, root, rc, "src", sdir, &err, dc)
- if sd.len == 0: return Manifest{=err}
- stdd = ""
- if raw_std.len > 0:
-  stdd = _check_mf_rel(sp, root, rc, "std", raw_std, &err, dc)
-  if stdd.len == 0: return Manifest{=err}
+ ep=_check_mf_rel(sp,root,rc,"entry",if paths.entry.len>0: paths.entry else: "src/main.qq",&err,dc)
+ if ep.len==0: return Manifest{=err}
+ sd=_check_mf_rel(sp,root,rc,"src",if paths.src.len>0: paths.src else: "src",&err,dc)
+ if sd.len==0: return Manifest{=err}
+ stdd=""
+ if paths.sdk.len>0:
+  stdd=_check_mf_rel(sp,root,rc,"std",paths.sdk,&err,dc)
+  if stdd.len==0: return Manifest{=err}
  Manifest{=root found=true entry=ep src_dir=sd std_dir=stdd =text}
 
 find_trusted_std_dir(sp *Pool,dc ?*DirCache=none,no_installed_sdk bool=false) str uses alloc mem io:
@@ -301,12 +298,14 @@ load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=fa
 load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none,
  paths ?*load_overlay.Snapshot=none,saved bool=false) bool uses alloc mem io:
  _load(ctx,files,edits,plan,[],none,fresh,snapshot=paths,probe=saved)
-// Read a root and its sole explicit dependency for signature lookup.
-pkg direct_import(ctx *Ctx,path,src str) bool uses io alloc mem:
+// Read direct dependencies only. A qualified type keeps ordinary peer lookup and package precedence.
+pkg direct_import(ctx *Ctx,path,src str,peer bool=false,slot uint=NO,count uint=1) bool uses io alloc mem:
+ if count==0||count!=1&&(peer||slot!=NO): return false
  plan=query_cache.new(false);budget=load_overlay.editor_budget()
  files=vec.filled<str>(1,path)
  overlay=[load_overlay.Source{path src}]
- _load(ctx,&files,[],&plan,overlay[..],none,none,&budget,direct=true)&&ctx.mods.len==2
+ _load(ctx,&files,[],&plan,overlay[..],none,none,&budget,
+  direct=load_dirs.Direct{=count =slot =peer})&&ctx.mods.len==count+1
 editor(ctx *Ctx,files const *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,
  plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
  local=query_cache.new(false)
@@ -323,7 +322,7 @@ _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
 _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,
  peers ?*Vec<str>,fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,
  test_source ?str=none,snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,
- audit ?*pkg_audit_rows.Routes=none,direct bool=false) bool uses alloc mem io:
+ audit ?*pkg_audit_rows.Routes=none,direct load_dirs.Direct=load_dirs.Direct{}) bool uses alloc mem io:
  count=0
  saved=probe&&budget==none
  if !probe { plan.changed=false; ctx.sdk_module_hint.clear() }
@@ -440,11 +439,15 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    module=prs.ModuleInput{=ctx file=mid};module.toks=&toks;module.sc=&psc
    mid=module.parse(mnm_c);toks.clear();plan.record_boundary(ctx)
    ctx.mods[mid].is_std=trusted; ctx.mods[mid].sdk_fallback=fallback
-  if direct&&mid==1: return ctx.errs==0
+  if direct.count!=0&&mid!=0:
+   if mid<direct.count: continue
+   // Finish binding the selected import before checking package visibility.
+   if direct.slot!=NO&&ctx.mods[0].is_std&&ctx.mods[1].is_std: break
+   return ctx.errs==0
   m = ctx.mods[mid]
-  if direct&&m.imp_n!=1: return false
+  if direct.count!=0&&!direct.select(&m): return false
   if !rq.explicit(ctx,&lsp,cfg,sdir,sdir_c,&sc,cur,cdir,m,&q,&bindings) { ok=false; break }
-  if direct: continue
+  if direct.count!=0&&!direct.peer: continue
   pm=if replay: plan.edges[mid].prelude elif ctx.errs==0: cached else: NO
   scan=pm==NO
   if scan: pm=if sdir.len>0 || plan.keep: imports.collect_prelude_refs(ctx,m,psc.prelude) else: 0

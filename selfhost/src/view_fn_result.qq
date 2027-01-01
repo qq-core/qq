@@ -49,15 +49,16 @@ pkg method_type(ctx const *Ctx,di uint) uint:
  view_member.record_field(ctx,f.recv,e.s)
 
 // Resolve the receiver once for both methods and callable fields.
-pkg call_type(use v *View,e Expr) uint:
+pkg call_type(use v *View,e Expr,alias bool=false) uint:
  with tree
  callee=exprs[e.a]
  sig=NO
  if callee.kind==EK_FIELD:
-  base=view_names.expr_type(v,callee.a)
+  base=view_names.expr_type(v,callee.a,alias)
   di=view_names.declaration(v,e,base)
   if di!=NO: return method_type(tree,di)
-  if callee.s=="take"&&base<tys.len:
+  // A project can replace the SDK method while keeping the receiver layout.
+  if v.facts.offline&&callee.s=="take"&&base<tys.len:
    ty=base
    if tys[ty].kind==TE_PTR: ty=tys[ty].a
    if ty<tys.len:
@@ -75,9 +76,9 @@ pkg call_type(use v *View,e Expr) uint:
   di=view_names.declaration(v,e)
   if di!=NO:
    ret=method_type(tree,di)
-   if args=view_specialize.call(v,e): return view_specialize.resolve(tree,args,ret)
+   if args=view_specialize.call(v,e,di): return view_specialize.resolve(tree,args,ret)
    return ret
-  sig=view_names.expr_type(v,e.a)
+  sig=view_names.expr_type(v,e.a,alias)
  if sig<tys.len&&tys[sig].kind in TE_CLOSURE,TE_FNPTR: tys[sig].c else: NO
 
 pkg declared(ctx const *Ctx,ret uint) uint:

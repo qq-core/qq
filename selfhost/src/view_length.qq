@@ -11,17 +11,21 @@ pkg collect(use v *View) uses alloc:
   if d.kind!=DK_STRUCT: continue
   for j..d.d:
    f=fields[d.c+j]
-   if f.name=="len" {lengths.push(Member{i f.ty});break}
+   if f.name!="len": continue
+   lengths.push(Member{i f.ty})
+   // Only the checker knows whether the defining file belongs to the selected SDK.
+   if !facts.offline&&!need_lengths&&j==1&&d.name in "Vec","Buf"&&fields[d.c].name=="ptr":
+    for idx..exprs.len:
+     e=exprs[idx]
+     if e.kind==EK_FIELD&&e.s=="len":
+      need_lengths=true
+      break
+   break
 
-_field(use v *View,owner str,t TyExpr) uint:
+_field(use v const *View,owner str,t TyExpr) uint:
  with tree
- for slot in lengths:
-  d=decls[slot.owner]
-  if d.name!=owner: continue
-  ty=tys[slot.ty]
-  if t.kind==TE_GENERIC&&ty.kind==TE_NAMED:
-   for i..d.b: if strs[d.a+i]==ty.s: return if i<t.b: ids[t.a+i] else: NO
-  return slot.ty
+ for slot in lengths if decls[slot.owner].name==owner:
+  return view_member.field_argument(tree,slot.owner,t,slot.ty)
  NO-1
 
 // During Go return inference the statements have not yet populated the local bindings.
@@ -56,14 +60,53 @@ _tail(use v *View,name str,start,count uint) ?uint:
   if ty=_tail(v,name,arm.b_s,arm.b_n): return ty
  _prior(v,name,start,count-1)
 
-pkg base_type(use v *View,id uint) uint:
- with tree
- base=exprs[id];ty=view_names.expr_type(v,id)
- if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
-  for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
- ty
+// Numeric selectors use word-sized end offsets. Named selectors keep their token.
+pkg site(ctx const *Ctx,e Expr) ?uint:
+ (1<<32)|suggest.name_start(ctx,e)?
 
-pkg resolve(v *View,e Expr,start uint=NO,count uint=0) uint: resolve_base(v,e.a,start,count)
+// Specializations may agree on field access while returning different scalars.
+pkg scalar_site(key uint) uint: key|(1<<33)
+
+pkg const FIELD=1
+_COUNT=2
+_BYTES=3
+
+pkg sequence(text,go bool) uint: if text&&!go: _BYTES else: _COUNT
+
+pkg record_kind(sm *tys.Sema,ty uint,go bool) uint:
+ if sm.vec_buf_elem(ty)==NO: return FIELD
+ if !go&&view_coerce.is_str_buf_ty(sm,ty): return _BYTES
+ _COUNT
+
+pkg checked_kind(sm *tys.Sema,id uint,go bool) ?uint:
+ rk=sm.einfo[id].rk
+ if rk==tys.RK_NONE: return none
+ e=sm.ctx.exprs[id]
+ if rk==tys.RK_ARRAY_LEN: return _COUNT
+ if rk!=tys.RK_FIELD&&rk!=tys.RK_SLICE_LEN: return FIELD
+ if e.a>=sm.einfo.len: return none
+ ty=sm.einfo[e.a].ty
+ if ty>=sm.tys.len: return none
+ if sm.is_ptr(ty): ty=sm.tys[ty].a
+ if rk==tys.RK_FIELD: return record_kind(sm,ty,go)
+ if !go&&(ty==tys.T_STR||view_coerce.is_str_buf_ty(sm,ty)):
+  source=sm.ctx.exprs[e.a]
+  return if source.kind==EK_STR: _literal(source.s) else: _BYTES
+ _COUNT
+
+_member(use v const *View,e Expr) uint:
+ if facts.selectors.len>0:
+  if key=site(tree,e): return facts.selectors.get(key) ??0
+ 0
+
+pkg resolve(v *View,e Expr,start uint=NO,count uint=0) uint:
+ kind=_member(v,e)
+ if kind==NO: return NO
+ if kind in _COUNT,_BYTES: return NO-1
+ ty=resolve_base(v,e.a,start,count)
+ // A checked field may have no type node in the local file.
+ if ty==NO-1&&kind==FIELD: return NO
+ ty
 
 // Assignments preserve a local's type. Connect the original binding sites
 // while aliases are in scope, before another assignment or closure hides them.
@@ -135,19 +178,26 @@ pkg resolve_base(use v *View,id uint,start uint=NO,count uint=0) uint:
   elif facts.callable.len>0&&(facts.callable.get(id) ??NO)==0: return NO
  if lengths.len==0: return NO-1
  if ty==NO:
-  if base.kind==EK_FIELD&&base.s=="len": ty=resolve_base(v,base.a,start,count)
-  else: ty=base_type(v,id)
+  if base.kind==EK_FIELD&&base.s=="len": ty=resolve(v,base,start,count)
+  else: ty=view_names.expr_type(v,id)
  if ty>=tys.len: return NO-1
  t=tys[ty]
  if t.kind==TE_PTR: t=tys[t.a]
  if t.kind==TE_NAMED:
-  if !view_names.type_parameter(v,t.s): return _field(v,t.s,t)
+  if !view_type_scope.parameter_at(v,t.s): return _field(v,t.s,t)
  elif t.kind==TE_GENERIC&&t.s.len==0: return _field(v,t.s2,t)
  NO-1
 
 pkg result(use v *View,e Expr,start uint=0,count uint=0) bool uses alloc:
  ty=resolve(v,e,start,count)
- if ty==NO: return false
+ if ty==NO:
+  if _member(v,e)!=FIELD: return false
+  key=site(tree,e) else return false
+  scalar=facts.selectors.get(scalar_site(key)) else return false
+  name=ty_text.scalar_name(scalar) else return false
+  if view_names.type_parameter(v,name)||!v.available(name,true): return false
+  v.put(name)
+  return true
  if ty==NO-1: v.put("uint")
  else {mark=sites.len;v.ty(ty);sites.truncate(mark)}
  true
@@ -162,6 +212,7 @@ pkg go_return(use v *View,id uint) bool uses alloc:
   t=tys[return_ty]
   if t.kind!=TE_NAMED||t.s!="uint"||view_names.type_parameter(v,t.s): return false
  if resolve(v,e)!=NO-1: return false
+ if (facts.offline&&imports.len>0||facts.options.len>0)&&_syntax(v,e.a)==FIELD: return false
  if !v.available("uint",true): v.put("qq.")
  v.put("uint(")
  if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
@@ -179,39 +230,196 @@ pkg string_type(use v *View,ty uint) bool:
  for item in imp_items: if item.name=="str": return false
  true
 
-// qq string lengths count bytes even when a slice ends inside a UTF-8 sequence.
-_byte_count(use v *View,id uint) bool:
+// Only the native reader can verify an SDK hint against project imports.
+pkg const OPTION_SEQUENCE=3
+pkg const OPTION_FIELD=4
+pkg const FIELD_RESULT=NO-2
+pkg const BUFFER=4
+pkg const VECTOR=8
+_CALL=16
+
+_sdk(mod,owner str,offline bool=false,sliced bool=false) uint:
+ // A buffer slice is a byte sequence. A string slice still holds text.
+ if mod=="str"&&owner=="Buf": return BUFFER|(if sliced: _COUNT else: _BYTES)
+ if mod=="vec"&&owner=="Vec": return VECTOR|_COUNT
+ if offline&&view_sdk.length_field(mod,owner): return FIELD
+ 0
+
+_factory(key uint,offline bool=false,sliced bool=false) uint:
+ if key==0: return 0
+ if key==FIELD_RESULT: return FIELD
+ if key==view_sdk.TEXT: return _CALL|_BYTES
+ if key==view_sdk.SEQUENCE: return _CALL|_COUNT
+ mod,owner=view_sdk.receiver(key)
+ kind=_sdk(mod,owner,offline,sliced)
+ if kind in 0,FIELD: kind else: _CALL|(kind&3)
+
+// A visible specialization can use a record whose len is an ordinary field.
+// Without checked types, keep the generic body when such a call is present.
+_field_call(use v *View,name str) bool:
+ with tree
+ f=fndecls[current_fn]
+ for i..exprs.len:
+  call=exprs[i]
+  if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT||exprs[call.a].s!=f.name: continue
+  for j..call.c:
+   if j<f.tp_n&&strs[f.tp_s+j]==name&&_has_field(v,ids[call.b+j]): return true
+  for j..call.ival:
+   arg=cargs[call.d+j]
+   value=exprs[arg.val]
+   if !(value.kind in EK_STRUCT,EK_CAST)||!_has_field(v,value.a): continue
+   for k..f.par_n:
+    p=params[f.par_s+k]
+    if ((if arg.has_name: arg.name==p.name else: k==j)&&
+     p.ty<tys.len&&tys[p.ty].kind==TE_NAMED&&tys[p.ty].s==name): return true
+ false
+
+_has_field(use v const *View,ty uint) bool:
+ with tree
+ if ty>=tys.len: return false
+ t=tys[ty]
+ if t.kind==TE_NAMED: return _field(v,t.s,t)!=NO-1
+ t.kind==TE_GENERIC&&t.s.len==0&&_field(v,t.s2,t)!=NO-1
+
+_type(use v *View,ty uint,sliced bool=false) uint:
+ with tree
+ if ty>=tys.len: return 0
+ t=tys[ty]
+ if t.kind==TE_PTR:
+  ty=t.a
+  t=tys[ty]
+ if t.kind in TE_ARRAY,TE_SLICE: return _COUNT
+ if facts.offline&&lengths.len>0&&t.kind==TE_NAMED&&view_names.type_parameter(v,t.s)&&_field_call(v,t.s): return NO
+ if string_type(v,ty): return _BYTES
+ if t.kind==TE_NAMED&&t.s=="bytes"&&!view_type_scope.parameter_at(v,t.s): return _COUNT
+ // The native lookup accepts only the canonical SDK module after excluding named and wildcard imports.
+ if t.kind==TE_NAMED&&t.s=="Buf"&&!view_type_scope.parameter_at(v,t.s)&&view_vec.bare_namespace(tree,t.s):
+  return _sdk("str","Buf",sliced=sliced)
+ if view_vec.prelude_vec_type_element(v,ty)!=NO: return VECTOR|_COUNT
+ mod,owner=view_try.sdk_type(v,ty)
+ _sdk(mod,owner,facts.offline,sliced)
+
+// Keep only root expression indices across the two parse arenas.
+pkg struct Target:
+ callee,source uint,method,text_result bool
+ slot,ty,site,position,factory,indexed,via uint,propagated,peer,payload,sliced bool
+
+_direct(use v *View,access Expr,kind uint) ?Target uses alloc:
+ with tree
+ provenance=view_length_origin.source(v,access.a) else return none
+ if provenance.position!=0: return none
+ e=exprs[provenance.id]
+ if e.kind!=EK_CALL: return none
+ callee=exprs[e.a]
+ mod,owner=view_try.sdk_target(v,callee)
+ if !(mod in "vec","str"): return none
+ source=if mod=="vec": VECTOR else: BUFFER
+ method=owner.len>0
+ if _factory(view_sdk.factory(mod,callee.s,owner))!=kind: return none
+ if method:
+  if callee.kind!=EK_FIELD||_sdk(mod,owner)==0: return none
+  ty=view_names.expr_type(v,callee.a)
+  if _type(v,ty)&(VECTOR|BUFFER)!=source:
+   // A local initialized by an imported vector factory has no written type.
+   // Verify the factory and its method against the same selected module.
+   if source!=VECTOR: return none
+   first=view_length_origin.source(v,callee.a,true)?
+   if first.position!=0: return none
+   init=exprs[first.id]
+   if view_vec.factory(v,init,true)==NO||view_try.call_module(v,exprs[init.a],earlier=true)!="vec": return none
+   _record(v,Target{init.a VECTOR false false})
+ return Target{e.a source method (kind&3)==_BYTES}
+
+// Every reference to the same declaration uses the same result shape.
+_record(use v *View,target Target) uses alloc:
+ sdk_lengths|=target.source
+ if target.source==FIELD:
+  sdk_calls.push(target)
+  return
+ for prev in sdk_calls:
+  if prev.source!=target.source||prev.method!=target.method: continue
+  if tree.exprs[prev.callee].s==tree.exprs[target.callee].s: return
+ sdk_calls.push(target)
+
+_literal(text str) uint:
+ for b in text: if b>=128: return _BYTES
+ _COUNT
+
+// A choice between text literals has no type node in the syntax tree.
+_text_arm(ctx const *Ctx,start,count,depth uint) bool:
+ if count!=1: return false
+ st=ctx.stmts[ctx.ids[start]]
+ if st.kind==SK_IF: return _text_value(ctx,Expr{kind=EK_IF a=st.a},depth)
+ if st.kind==SK_MATCH: return _text_value(ctx,Expr{kind=EK_MATCH b=st.b c=st.c},depth)
+ st.kind==SK_EXPR&&_text_value(ctx,ctx.exprs[st.a],depth)
+
+_text_value(ctx const *Ctx,e Expr,depth uint) bool:
+ with ctx
+ if e.kind==EK_STR: return true
+ if depth==0: return false
+ if e.kind==EK_MATCH&&e.c!=0:
+  for i..e.c:
+   arm=arms[e.b+i]
+   if !_text_arm(ctx,arm.b_s,arm.b_n,depth-1): return false
+  return true
+ if e.kind!=EK_IF: return false
+ b=ifs[e.a]
+ b.el_n==0&&_text_arm(ctx,b.th_s,b.th_n,depth-1)&&_text_arm(ctx,b.eb_s,b.eb_n,depth-1)
+
+_syntax(use v *View,id uint) uint uses alloc:
  with tree
  start=id
+ alias=false
+ sliced=false
  for _..16:
   e=exprs[id]
-  if e.kind==EK_STR:
-   if id!=start: return true
-   for b in e.s: if b>=128: return true
-   return false
-  if e.kind==EK_SLICE {id=e.a;continue}
+  if e.kind==EK_ARRAY: return _COUNT
+  if e.kind==EK_INDEX&&view_length_origin.text_index(v,e,alias): return _BYTES
+  if e.kind==EK_ADDROF:
+   id=e.a
+   continue
+  if e.kind==EK_FSTR||e.kind in EK_IF,EK_MATCH&&_text_value(tree,e,3): return _BYTES
+  if e.kind==EK_STR: return if id==start: _literal(e.s) else: _BYTES
+  if e.kind==EK_SLICE:
+   if lang==GO: return _COUNT
+   sliced=true
+   id=e.a
+   continue
   if e.kind==EK_IDENT:
-   if b=v.binding(e.s):
-    if b.ty!=NO: return string_type(v,b.ty)
-    if !b.has_initial||b.initial>=id: return false
-    id=b.initial;continue
+   if b=view_names.alias_input(v,e,alias):
+    if b.ty<tys.len: return _type(v,b.ty,sliced)
+    // A vector factory in a later assignment can belong to another scope.
+    if b.has_vec_elem&&b.origin!=0&&b.initial==b.origin-1: return _CALL|_COUNT
+    // A string literal in an array has no type node. SDK results need a lookup.
+    if b.iteration==view_loop.GO_TEXT&&!b.has_initial&&b.sdk==0: return _BYTES
+    kind=_factory(b.sdk,facts.offline,sliced)
+    if kind!=0: return kind
+    id=view_names.initializer(&b,id) else return 0
+    alias=true
+    continue
+   if !view_scope.implicit(v)&&!v.field(e.s)&&view_go.string_constant(tree,e.s): return _BYTES
   if e.kind==EK_CALL:
    callee=exprs[e.a]
-   if callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&!view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg"): return true
-  if e.kind==EK_DEREF||e.kind==EK_IF&&ifs[e.a].bind=="$v":
-   ty=base_type(v,if e.kind==EK_DEREF: e.a else: ifs[e.a].cond)
-   return ty<tys.len&&tys[ty].kind==(if e.kind==EK_DEREF: TE_PTR else: TE_OPT)&&string_type(v,tys[ty].a)
-  if !string_type(v,base_type(v,id)): return false
-  // A generic receiver can shadow a record that declares the same field or method.
-  field=if e.kind==EK_CALL: exprs[e.a] else: e
-  for _..16:
-   if !(field.kind in EK_FIELD,EK_INDEX): return true
-   owner=view_names.expr_type(v,field.a)
-   if owner<tys.len&&tys[owner].kind==TE_PTR: owner=tys[owner].a
-   if owner<tys.len&&tys[owner].kind==TE_NAMED&&view_type_scope.parameter_at(v,tys[owner].s): return false
-   field=exprs[field.a]
-  return false
- false
+   if (callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&
+    !view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg")): return _BYTES
+  if e.kind==EK_IF&&!sliced:
+   if arms=view_length_origin.choice(v,ifs[e.a],alias):
+    if !facts.offline:
+     _record(v,arms.method)
+     _record(v,arms.create)
+    return sequence(arms.method.text_result,lang==GO)
+  if e.kind==EK_IF&&ifs[e.a].bind=="$v":
+   ty=view_names.expr_type(v,ifs[e.a].cond)
+   if ty<tys.len&&tys[ty].kind==TE_OPT: return _type(v,tys[ty].a,sliced)
+  ty=view_names.expr_type(v,if e.kind==EK_CATCH: e.a else: id,alias)
+  if ty<tys.len||e.kind==EK_FIELD:
+   if !view_length_origin.unambiguous(v,e): return 0
+   if ty==NO: ty=view_length_origin.indexed_field(v,e,alias)
+   return _type(v,ty,sliced)
+  if e.kind in EK_CALL,EK_TRY,EK_CATCH&&imports.len>0&&!view_scope.implicit(v):
+   return _factory(view_try.receiver_result(v,id),facts.offline,sliced)
+  return 0
+ 0
 
 // Keep byte offsets visible instead of slicing a Python string by code point.
 _byte_value(use v *View,id uint) uses alloc:
@@ -222,8 +430,68 @@ _byte_value(use v *View,id uint) uses alloc:
  if e.c!=NO {v.comma();v.expr(e.c)}
  v.put(")")
 
-pkg render(use v *View,e Expr) uses alloc:
- if lang!=GO&&_byte_count(v,e.a):
+// Keep the declared type of an indexed value or alias while its names are
+// in scope. The checker can leave a generic body without any specializations.
+pkg struct Written: site,ty,input,position,factory,indexed,via uint,propagated,width,numeric,direct,payload bool
+
+// Resolve only missing facts, with the names visible at the original call.
+pkg remember(use v *View,e Expr) uses alloc:
+ with tree
+ if current_fn>=fndecls.len: return
+ f=fndecls[current_fn]
+ if f.tp_n==0&&f.rtp_n==0: return
+ width=e.kind==EK_TRY
+ numeric=!width&&e.end!=0
+ id=if width||numeric: NO else: view_names.expr_type(v,e.a)
+ if id>=tys.len:
+  t=view_length_origin.projection(v,e) else return
+  declared_lengths.push(Written{t.site t.ty t.callee t.position t.factory t.indexed t.via t.propagated
+   width numeric exprs[e.a].kind==EK_CALL t.payload})
+  return
+ if tys[id].kind==TE_PTR: id=tys[id].a
+ t=tys[id]
+ if !(t.kind in TE_GENERIC,TE_NAMED,TE_QUAL): return
+ name=if t.kind!=TE_GENERIC||t.s.len>0: t.s else: t.s2
+ if t.kind==TE_NAMED&&pool.is_scalar_name(name)||view_type_scope.parameter_at(v,name): return
+ if key=site(tree,e): declared_lengths.push(Written{key id NO})
+
+_imported_field(use v *View,e Expr) bool uses alloc:
+ t=view_length_origin.projection(v,e,true) else return false
+ if t.slot==NO&&!t.peer||t.ty<tree.tys.len&&tree.tys[t.ty].kind==TE_GENERIC: return false
+ _record(v,t)
+ true
+
+pkg render(use v *View,e Expr) bool uses alloc:
+ kind=_member(v,e)
+ if kind==NO:
+  raw=true
+  return true
+ if kind==FIELD: return false
+ if kind==0:
+  if resolve_base(v,e.a)!=NO-1: return false
+  if !facts.offline: remember(v,e)
+  infer=if facts.offline: tree.imports.len>0||lengths.len>0 else: !need_lengths
+  if lang!=GO||infer:
+   kind=_syntax(v,e.a)
+   if kind==FIELD: return false
+   if kind==NO:
+    raw=true
+    return true
+   if !facts.offline:
+    if kind==0:
+     if need_lengths||need_guards||need_facts||!_imported_field(v,e): need_lengths=true
+    elif kind&_CALL!=0:
+     if !need_lengths&&!need_facts&&!need_guards:
+      if target=_direct(v,e,kind): _record(v,target)
+      elif !_imported_field(v,e): need_lengths=true
+     else: need_lengths=true
+    else: sdk_lengths|=kind&(BUFFER|VECTOR)
+   kind&=3
+ _length(v,e,kind)
+ true
+
+_length(use v *View,e Expr,kind uint) uses alloc:
+ if lang!=GO&&kind==_BYTES:
   name=if lang==PY: "byte_len" else: "byteLength"
   if !v.available(name): v.put("qq.")
   view_sites.word(v,e.s,name);v.put("(");_byte_value(v,e.a);v.put(")");return

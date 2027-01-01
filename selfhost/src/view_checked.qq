@@ -63,36 +63,185 @@ _selector(sm const *Sema,id uint,go bool) ?uint:
 
 // Keep the type of the tested expression before the binding unwraps it.
 // All copies of a generic arm share the source byte of its binding.
-_guard(sm const *Sema,id uint,bind str,go bool,data *Facts) uses alloc mem:
+struct Guard: at,ty uint
+_guard(sm const *Sema,id uint,bind str,pending *Vec<Guard>) uses alloc:
  if bind=="$v"||id>=sm.einfo.len||sm.ctx.exprs[id].file!=0: return
  at=view_guard.binding_byte(sm.ctx,bind)
  ty=sm.einfo[id].ty
  if at==NO||ty>=sm.tys.len||ty in T_VOID,T_ERR: return
- _record(&data.guards,at,view_guard.checked_kind(sm,ty,go))
+ pending.push(Guard{at ty})
 
 // Lowering rewrites loops. Remember the parsed sites, then keep only scalar
 // results keyed by source position. Neither arena owns the other's nodes.
 pkg struct Source{}
-pkg Source.collect(root const *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
+pkg Source.initial() Facts: view_expr.empty_facts()
+pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
  // Inferred callback arguments and guards can need checking even in a single file.
  if root.mods.len==0: return false
- if (lang==GO||guards)&&view_import_result.single(root,lang,data,guards): return true
+ if retry.sdk!=0&&!retry.lengths&&!retry.other&&!retry.guards:
+  if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO): return data.selectors.len>0
+ if (!retry.lengths&&retry.sdk==0&&(lang==GO||retry.guards)&&
+  view_import_result.single(root,lang,data,retry.guards)): return true
  data.calls.clear()
  data.guards.clear()
  data.selectors.clear()
  data.loops.clear()
- path=root.files[0].path;src=root.files[0].src
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
- if !_open(&ctx,path,src): return false
- return _check(&ctx,lang,data,guards)
+ if !_open(&ctx,root.files[0].path,root.files[0].src): return false
+ return _check(&ctx,root,lang,data,retry)
 
 _open(ctx *Ctx,path,src str) bool uses io alloc mem:
  files=vec.filled<str>(1,path)
  overlay=[load_overlay.Source{path src}]
  load.editor(ctx,&files,overlay[..])&&ctx.errs==0&&ctx.mods.len>0
 
-_check(ctx *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
+_named(sm *Sema,mi uint,t TyExpr) uint uses io mem alloc:
+ if t.kind==TE_QUAL:
+  target=sm.lookup_member_mod(mi,t.s,t.s2)
+  if target<sm.ctx.mods.len: return sm.lookup_user_ty(target,t.s2)
+ elif t.kind==TE_NAMED:
+  scalar=tys.scalar_by_name(t.s)
+  if scalar!=NO: return scalar
+  return imports.resolve_unqual_ty(sm,mi,t.s,0,0,0,false)
+ NO
+
+// Fixed fields of an open record have the same meaning in every specialization.
+_generic_field(sm *Sema,t TyExpr,w view_length.Written,member str,data *Facts,go bool) uint uses io alloc mem:
+ mi=doc_record.generic_module(sm,0,t)
+ if mi>=sm.ctx.mods.len||imports.hidden(sm.ctx,0,mi,t.s2): return NO
+ key=pool.key_mi(&sm.ctx.sp,mi,t.s2)
+ id=sm.gstruct_map.get(key) else return NO
+ d=sm.ctx.decls[sm.gstructs[id].decl_idx]
+ if d.b!=t.b: return NO
+ m=sm.ctx.mods[mi]
+ if m.is_std&&m.name in "vec","std_vec","std/vec"&&d.name=="Vec"&&view_length_sdk.container(sm.ctx,d,true): return NO
+ for i..d.d:
+  f=sm.ctx.fields[d.c+i]
+  if f.name!=member||f.ty>=sm.ctx.tys.len: continue
+  te=sm.ctx.tys[f.ty]
+  fixed=te.kind!=TE_NAMED||!view_expr.has_name(sm.ctx.strs[d.a..d.a+d.b],te.s)
+  if w.input!=NO:
+   if !fixed: return NO
+   if te.kind in TE_SLICE,TE_ARRAY: data.selectors.set(w.site,view_length.sequence(false,go))
+   if !(te.kind in TE_QUAL,TE_NAMED): return NO
+   return mono.resolve_ty(sm,mi,f.ty,0,0,d.file,f.line,f.col,false)
+  data.selectors.set(w.site,view_length.FIELD)
+  if go&&fixed&&te.kind==TE_NAMED:
+   scalar=tys.scalar_by_name(te.s)
+   if scalar!=NO: data.selectors.set(view_length.scalar_site(w.site),scalar)
+  break
+ NO
+
+// A concrete field can have a generic receiver whose method has no callers.
+// Resolve its return type with the receiver arguments already in the record.
+_method_type(sm *Sema,owner,id,position uint,propagated bool=false,width ?*uint=none) ?uint uses alloc mem io:
+ e=sm.ctx.exprs[id]
+ rec=sm.structs[owner]
+ if !rec.is_mono: return view_import_result.result_type(sm,rec.module,rec.name,e,position,propagated,width)
+ if e.c!=0||position!=0: return none
+ ctx=sm.ctx
+ index=mono.method_template(sm,owner,ctx.exprs[e.a].s)
+ if index==NO: return none
+ gt=sm.gmethods[index]
+ f=ctx.fndecls[ctx.decls[gt.decl_idx].a]
+ if f.tp_n!=0||f.fallible!=propagated||f.ret>=ctx.tys.len||!doc.pub_fn(ctx,ctx.mods[gt.module],f): return none
+ argc=ctx.explicit_args(&e)
+ if argc>f.par_n: return none
+ for i in argc..f.par_n: if ctx.params[f.par_s+i].def_e==NO: return none
+ if out=width: *out=view_fn_result.declared(ctx,f.ret)
+ start=rec.sub_s
+ if f.rtp_n!=0:
+  if f.rtp_n!=rec.orig_n: return none
+  start=sm.substs.len
+  mono.bind_receiver(sm,rec.orig_s,rec.orig_n,f.rtp_s,f.rtp_n)
+ mono.resolve_ty(sm,gt.module,f.ret,start,rec.orig_n,f.file,f.line,f.col,false)
+
+_declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts,go bool) uses alloc mem io:
+ for w in items:
+  if w.width:
+   if data.calls.has(w.site): continue
+  elif data.selectors.has(w.site): continue
+  ty=NO
+  width=NO
+  if w.factory!=0:
+   id=w.factory-1
+   base=root.exprs[id]
+   // The renderer has already checked that each handler exits.
+   if base.kind==EK_CATCH: id=base.a
+   ty=view_import_result.imported(sm,id,false,propagated=base.kind==EK_CATCH) else continue
+  elif w.ty==NO:
+   if w.width:
+    if n=view_import_result.declared_width(sm,w.input): data.calls.set(w.site,n)
+    continue
+   ty=view_import_result.imported(sm,w.input,false,w.position,w.propagated,&width) else continue
+  else:
+   t=root.tys[w.ty]
+   if t.kind==TE_GENERIC:
+    name=if w.input==NO: "len" else: root.exprs[w.input].s
+    ty=_generic_field(sm,t,w,name,data,go)
+   else:
+    ty=_named(sm,0,t)
+  if w.input!=NO&&(w.factory!=0||w.ty!=NO&&root.tys[w.ty].kind!=TE_GENERIC):
+   if ty==NO||ty==T_ERR: continue
+   owner=sm.struct_of(ty)
+   if owner==NO: continue
+   via=if w.via!=0: w.via else: w.indexed
+   if via!=0:
+    step=sm.ctx.exprs[via-1]
+    if step.kind==EK_CALL:
+     ty=_method_type(sm,owner,via-1,0) else continue
+    else:
+     member=sm.field_idx(owner,step.s)
+     if member==NO: continue
+     ty=sm.sfields[sm.structs[owner].f_s+member].ty
+     if ty>=sm.tys.len: continue
+     if w.indexed!=0:
+      t=sm.tys[ty]
+      ty=if t.kind in tys.K_ARRAY,tys.K_SLICE: t.a else: sm.vec_buf_elem(ty)
+      if ty==NO: continue
+    owner=sm.struct_of(ty)
+    if owner==NO: continue
+   input=sm.ctx.exprs[w.input]
+   if input.kind==EK_CALL:
+    ty=_method_type(sm,owner,w.input,w.position,w.propagated,&width) else continue
+   else:
+    member=sm.field_idx(owner,input.s)
+    if member==NO: continue
+    ty=sm.sfields[sm.structs[owner].f_s+member].ty
+  if ty==T_ERR||ty==NO: continue
+  if w.width:
+   if !sm.is_opt(ty):
+    if width==NO: width=if ty==T_VOID: 0 else: _width(sm,sm.ctx.exprs[w.input],ty)
+    data.calls.set(w.site,width)
+   continue
+  if w.payload:
+   if !sm.is_opt(ty): continue
+   ty=sm.tys[ty].a
+  indirect=sm.is_ptr(ty)
+  if indirect: ty=sm.tys[ty].a
+  if w.numeric:
+   tuple=tuple_chk.tuple_sid(sm,ty)
+   if tuple!=NO:
+    // A direct tuple return needs packing in Go. A saved tuple is already one value.
+    n=sm.structs[tuple].f_n
+    split=go&&w.direct&&!indirect&&n>1&&width>1
+    data.selectors.set(w.site,view_member.selector(n,indirect,split,false))
+   continue
+  if ty in tys.T_STR,tys.T_BYTES||sm.tys[ty].kind in tys.K_SLICE,tys.K_ARRAY:
+   data.selectors.set(w.site,view_length.sequence(ty==tys.T_STR,go))
+   continue
+  sid=sm.struct_of(ty)
+  if sid==NO: continue
+  field=sm.field_idx(sid,"len")
+  if field==NO: continue
+  kind=view_length.record_kind(sm,ty,go)
+  data.selectors.set(w.site,kind)
+  if go:
+   scalar=sm.sfields[sm.structs[sid].f_s+field].ty
+   if scalar<=tys.T_BYTES: data.selectors.set(view_length.scalar_site(w.site),scalar)
+
+_check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
  loops=vec.new<Loop>()
  positions=map.u64_new_fast()
  for s in ctx.stmts:
@@ -102,19 +251,34 @@ _check(ctx *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
    loops.push(Loop{view_loop.loop_site(s) e.kind e.end})
  sm=chk.check(ctx)
  if ctx.errs>0: return false
- if guards:
-  for b in ctx.ifs: if b.has_bind: _guard(&sm,b.cond,b.bind,lang==GO,data)
-  for a in ctx.elifs: if a.has_bind: _guard(&sm,a.cond,a.bind,lang==GO,data)
+ if retry.guards:
+  pending=vec.new<Guard>()
+  for b in ctx.ifs: if b.has_bind: _guard(&sm,b.cond,b.bind,&pending)
+  for a in ctx.elifs: if a.has_bind: _guard(&sm,a.cond,a.bind,&pending)
   for s in ctx.stmts:
    input=view_guard.statement_input(ctx,s,lang==GO)
-   if input!=NO: _guard(&sm,input,s.s,lang==GO,data)
+   if input!=NO: _guard(&sm,input,s.s,&pending)
+  // Planning cleanup may extend the checker arenas. Keep only indices across that step.
+  for g in pending: _record(&data.guards,g.at,view_guard.checked_kind(&sm,g.ty,lang==GO))
  // The checker appends a copy of each specialized body after the parsed nodes.
  for i..sm.ctx.exprs.len:
   e=sm.ctx.exprs[i]
   if e.file!=0||i>=sm.einfo.len: continue
+  if e.kind==EK_CALL&&sm.einfo[i].rk==tys.RK_NONE&&sm.einfo[i].ty in T_VOID,T_ERR:
+   at=e.end
+   payload=view_import_result.optional(&sm,i,lang==GO)
+   if payload!=0: data.options.set(at,payload)
+   continue
   if lang==GO&&e.kind==EK_TRY&&e.end!=0&&sm.ctx.exprs[e.a].kind==EK_CALL:
    if n=_count(&sm,i,&data.plain): _record(&data.calls,e.end,n)
-  if e.kind==EK_FIELD&&e.end!=0:
+  if e.kind==EK_FIELD&&e.s=="len":
+   if site=view_length.site(ctx,e):
+    if kind=view_length.checked_kind(&sm,i,lang==GO):
+     _record(&data.selectors,site,kind)
+     if lang==GO&&sm.einfo[i].rk==RK_FIELD:
+      ty=sm.einfo[i].ty
+      _record(&data.selectors,view_length.scalar_site(site),if ty<=tys.T_BYTES: ty else: NO)
+  elif e.kind==EK_FIELD&&e.end!=0:
    if n=_selector(&sm,i,lang==GO): _record(&data.selectors,e.end,n)
   if loops.len==0: continue
   at=positions.get(_position(e)) else continue
@@ -123,4 +287,5 @@ _check(ctx *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
   ty=sm.einfo[i].ty
   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
    _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))
- data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0
+ _declared(&sm,root,retry.declared_lengths[..],data,lang==GO)
+ data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0||data.options.len>0

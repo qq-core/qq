@@ -30,12 +30,7 @@ pkg checked_kind(sm *tys.Sema,t uint,go bool) uint:
  name=if si.is_mono: si.orig_name else: si.name
  _map_kind(mod,name) ??ITERATOR
 
-_map_kind(mod,name str) ?uint:
- if (mod=="map"&&name in "Map","StrMap","U64Map")||(mod=="owned_map"&&name=="OwnedStrMap"): return _MAP
- if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter":
-  return _MAP_ITER
- if mod=="owned_map"&&name=="IntoIter"||mod=="map_iter"&&name=="MapIntoIter": return _MAP_DRAIN
- none
+_map_kind(mod,name str) ?uint: view_sdk.map_role(mod,name,_MAP,_MAP_ITER,_MAP_DRAIN)
 
 _typed(use v *View,ty uint) uint:
  with tree
@@ -113,6 +108,7 @@ pkg iteration(use v *View,id uint,go_text bool=false) uint:
  if go_text&&e.kind==EK_SLICE: return if iteration(v,e.a,true)==GO_TEXT: GO_TEXT else: _INDEXED
  if e.kind==EK_IDENT:
   if b=v.binding(e.s):
+   if b.iteration==GO_TEXT&&!go_text: return _INDEXED
    if b.iteration!=_INDEXED: return b.iteration
    return _type_kind(v,b.ty,go_text)
   if go_text&&!view_scope.implicit(v)&&!v.field(e.s)&&view_go.string_constant(tree,e.s): return GO_TEXT
@@ -333,9 +329,10 @@ _go_byte_source(use v *View,id uint) uses alloc:
  else {raw=true;return}
  _bound_row(v,id);v.expr(id);v.put(")")
 
-_bind_items(use v *View,s Stmt,range,go_index,structural,map_loop bool,
+_bind_items(use v *View,s Stmt,range,go_index,structural,map_loop,text_items bool,
  source,source_ty,kind,elem uint) uses alloc:
  item=Binding{name=s.s ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: elem else: NO}
+ if text_items: item.iteration=GO_TEXT
  index_ty=if go_index||lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO
  if map_loop:
   pair=view_member.entries(v,source)
@@ -371,6 +368,7 @@ render(use v *View,s Stmt) uses alloc:
    v.end_block()
   replacement=saved;return
  range=s.kind==SK_FOR_RANGE
+ text_items=lang!=GO&&!range&&view_array.text_items(tree,exprs[s.a])
  guard=if range: s.filter else: s.b
  lower_exit=NO;bound=NO
  if range {lower_exit=_find_exit(v,s.a);bound=_find_exit(v,s.b)}
@@ -399,13 +397,15 @@ render(use v *View,s Stmt) uses alloc:
  kind=if range: _INDEXED else: facts.loops.get(loop_site(s)) ??(if elem!=NO: _INDEXED else: iteration(v,s.a,lang==GO))
  if !range&&!need_facts&&elem==NO&&!(tree.exprs[s.a].kind in EK_ARRAY,EK_STR):
   // An inferred SDK string may instead come from a project module.
-  if kind!=GO_TEXT||source_ty==NO&&tree.imports.len>0: need_facts=true
+  if kind==GO_TEXT: need_facts=source_ty==NO&&tree.imports.len>0
+  elif lang==GO||kind!=_INDEXED||!view_length.string_type(v,source_ty)||view_scope.implicit(v): need_facts=true
  // A draining iterator closes any unvisited entries on drop.
  if kind in NO,_MAP_DRAIN {raw=true;replacement=saved;return}
  structural=!(kind in _INDEXED,GO_TEXT)
  map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.
  source=if kind==_MAP&&exprs[s.a].kind==EK_ADDROF: exprs[s.a].a else: s.a
+ array_type=""
  go_bytes=kind==GO_TEXT
  go_index=go_bytes&&s.flag&&s.s2!="_"
  if go_index&&(s.s=="uint"||s.s2=="uint"||!_go_builtin(v,"uint")) {raw=true;replacement=saved;return}
@@ -459,7 +459,8 @@ render(use v *View,s Stmt) uses alloc:
   elif exprs[source].kind==EK_STRUCT {v.put("(");v.expr(source);v.put(")")}
   elif exprs[source].kind==EK_ARRAY:
    array=exprs[source]
-   view_lit.array(v,array,inferred_element=view_array.iteration_element(v,array))
+   array_type=view_array.iteration_element(v,array)
+   view_lit.array(v,array,inferred_element=array_type)
   else: v.expr(source)
  else:
   if lang==JS: v.put(if s.flag: "const [" else: "const ")
@@ -477,7 +478,7 @@ render(use v *View,s Stmt) uses alloc:
   v.line(seen);view_scope.synthetic(v,s.s2);v.put(" := uint(")
   view_scope.synthetic(v,s.s2);v.put(")")
  mark=names.len
- _bind_items(v,s,range,go_index,structural,map_loop,source,source_ty,kind,elem)
+ _bind_items(v,s,range,go_index,structural,map_loop,array_type=="string"||text_items,source,source_ty,kind,elem)
  if guard_exit!=NO:
   v.before(exprs[guard].line)
   v.line(seen)

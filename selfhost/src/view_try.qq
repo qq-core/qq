@@ -9,29 +9,40 @@ import view_unpack
 import view_place
 
 // A selected import can be hidden by a type parameter or another declaration.
-_origin(use v *View,ns,name str) str:
+_origin(use v *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool=false) str:
  with tree
- if imports.len==0||ns=="self": return ""
+ sdk=slot==none
+ if sdk&&imports.len==0||ns=="self": return ""
  symbol=if ns.len>0: ns else: name
  path=""
- for m in imports:
-  if m.kind==IK_ALL&&ns.len==0: return ""
+ index=NO
+ for k,m in imports:
+  // A wildcard can bring a value into scope under the module name.
+  if m.kind==IK_ALL&&(!as_type||ns.len==0): return ""
   if import_alias(m)==symbol:
-   if ns.len==0||path.len!=0: return ""
+   if ns.len==0||path.len!=0&&path!=m.path: return ""
    path=m.path
+   index=k
   for i..m.item_n if imp_items[m.item_s+i].name==symbol:
    if ns.len>0||m.kind!=IK_LIST||path.len!=0: return ""
    path=m.path
- if !str.starts_with(path,"std/"): return ""
- if view_names.type_parameter(v,symbol)||view_names.hides_module(v,symbol,true,ns.len==0): return ""
- path[4..]
+   index=k
+ // Qualified project references may name an implicit peer.
+ if !sdk&&path.len==0&&ns.len>0: path=ns
+ if path.len==0||sdk&&!str.starts_with(path,"std/"): return ""
+ if view_names.hides_module(v,symbol,true,ns.len==0,as_type,earlier): return ""
+ if as_type:
+  if view_type_scope.parameter_at(v,symbol): return ""
+ elif view_names.type_parameter(v,symbol): return ""
+ if out=slot: *out=index
+ if sdk: path[4..] else: path
 
-pkg call_module(use v *View,callee Expr) str:
+pkg call_module(use v *View,callee Expr,slot ?*uint=none,earlier bool=false) str:
  with tree
- if callee.kind==EK_IDENT: return _origin(v,"",callee.s)
+ if callee.kind==EK_IDENT: return _origin(v,"",callee.s,slot=slot,earlier=earlier)
  if callee.kind==EK_FIELD:
   base=exprs[callee.a]
-  if base.kind==EK_IDENT: return _origin(v,base.s,callee.s)
+  if base.kind==EK_IDENT: return _origin(v,base.s,callee.s,slot=slot,earlier=earlier)
  ""
 
 // Resolve each factory while its arguments and receiver still refer to the original names.
@@ -43,13 +54,12 @@ pkg receiver_result(use v *View,id uint) uint:
   if b=v.binding(e.s): return b.sdk
  if e.kind!=EK_CALL: return 0
  callee=exprs[e.a]
+ mod,owner=sdk_target(v,callee)
+ if mod.len==0: 0 else: view_sdk.factory(mod,callee.s,owner)
+
+pkg sdk_target(v *View,callee Expr) (str,str):
  mod=call_module(v,callee)
- owner=""
- if mod.len==0:
-  if callee.kind!=EK_FIELD: return 0
-  mod,owner=sdk_receiver(v,callee)
-  if mod.len==0||owner.len==0: return 0
- view_sdk.factory(mod,callee.s,owner)
+ if mod.len>0: (mod,"") else: sdk_receiver(v,callee)
 
 pkg sdk_receiver(use v *View,callee Expr) (str,str):
  with tree
@@ -60,25 +70,36 @@ pkg sdk_receiver(use v *View,callee Expr) (str,str):
  elif base.kind==EK_IDENT:
   if b=v.binding(base.s):
    ty=b.ty
+   if b.has_vec_elem: return ("vec","Vec")
    if ty>=tys.len: return view_sdk.receiver(b.sdk)
   else: ty=view_names.expr_type(v,callee.a)
  elif base.kind in EK_CALL,EK_TRY,EK_CATCH:
-  return view_sdk.receiver(receiver_result(v,callee.a))
+  key=receiver_result(v,callee.a)
+  if key!=0||base.kind!=EK_CALL: return view_sdk.receiver(key)
+  // A local call can return an imported record without an intermediate binding.
+  di=view_names.declaration(v,base)
+  if di==NO: return ("","")
+  f=fndecls[di]
+  if f.tp_n!=0||f.rtp_n!=0||f.fallible: return ("","")
+  ty=f.ret
+ sdk_type(v,ty)
+
+// An explicit receiver type still refers to the import after a value shadows its name.
+pkg sdk_type(use v *View,ty uint,slot ?*uint=none) (str,str):
+ with tree
  if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
  if ty>=tys.len: return ("","")
  t=tys[ty]
+ if slot==none&&t.kind==TE_GENERIC&&view_vec.prelude_vec_type_element(v,ty)!=NO: return ("vec","Vec")
  if t.kind in TE_QUAL,TE_GENERIC:
-  if t.s.len==0&&view_type_scope.parameter_at(v,t.s2): return ("","")
-  return (_origin(v,t.s,t.s2),t.s2)
- if t.kind!=TE_NAMED||view_type_scope.parameter_at(v,t.s): return ("","")
- (_origin(v,"",t.s),t.s)
+  return (_origin(v,t.s,t.s2,true,slot),t.s2)
+ if t.kind!=TE_NAMED||pool.is_scalar_name(t.s): return ("","")
+ (_origin(v,"",t.s,true,slot),t.s)
 
 _standard(use v *View,callee Expr) uint:
  if !(callee.kind in EK_FIELD,EK_IDENT): return NO
- mod=call_module(v,callee)
- if mod.len>0: return view_sdk.width(mod,"",callee.s)
- path,owner=sdk_receiver(v,callee)
- if path.len==0||owner.len==0: NO else: view_sdk.width(path,owner,callee.s)
+ mod,owner=sdk_target(v,callee)
+ if mod.len==0: NO else: view_sdk.width(mod,owner,callee.s)
 
 // A question mark can also follow an infallible call. An optional can exit with none.
 const PLAIN=NO-1
@@ -118,9 +139,11 @@ pkg result(use v *View,e Expr) (uint,uint):
  if n=facts.calls.get(e.end):
   if n!=NO&&n!=PLAIN: n=callback_width(v,e.a,n)
   return (n,NO)
+ if facts.offline: return (_standard(v,exprs[call.a]),NO)
+ if e.end!=0: view_length.remember(v,e)
  // A project module can replace even an explicit SDK import.
  need_facts=true
- (_standard(v,exprs[call.a]),NO)
+ (NO,NO)
 
 pkg count(use v *View,e Expr) uint:
  n,_=result(v,e)

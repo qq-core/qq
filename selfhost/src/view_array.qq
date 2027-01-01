@@ -48,6 +48,12 @@ _scalar(use v *View,id,budget uint) uint:
  if left==_UINT&&right in _UINT,_LITERAL||right==_UINT&&left==_LITERAL: return _UINT
  0
 
+// An inferred array of text literals has a string element even without a type node.
+pkg text_items(ctx const *Ctx,e Expr) bool:
+ if e.kind!=EK_ARRAY||e.b==0: return false
+ for j..e.b: if ctx.exprs[ctx.ids[e.a+j]].kind!=EK_STR: return false
+ true
+
 pkg iteration_element(use v *View,e Expr) str:
  if e.b==0||tree.exprs[tree.ids[e.a]].kind==EK_INT||view_scope.implicit(v): return ""
  found=0

@@ -332,14 +332,18 @@ _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
   v.put("[T any](value T) *T { return &value }")
   v.line(idx.nlines,true)
 
-struct Request: other,guards bool
+pkg struct Request:
+ other,guards,lengths bool,sdk uint
+ calls Vec<view_length.Target>,declared_lengths Vec<view_length.Written>
 struct _Syntax{}
-_Syntax.collect(root const *Ctx,lang uint,data *Facts,guards bool) bool: false
+_Syntax.initial() Facts: empty_facts(true)
+_Syntax.collect(root const *Ctx,lang uint,data *Facts,retry Request) bool uses alloc: false
 
 pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf uses io mem alloc:
- project_with(_Syntax{},lang,name,src,plain,lines_only)
+ project_with(_Syntax{},lang,name,name,src,plain,lines_only)
 
-pkg project_with<T>(source T,lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf uses io mem alloc:
+pkg project_with<T>(source T,lang uint,path,name,src str,plain bool=true,
+ lines_only bool=false) ?Buf uses io mem alloc:
  if !str.is_utf8(src) {eputs(f"{name}: expected UTF-8");return none}
  ctx=ctx_new()
  ctx.files.push(File{path=name src=src})
@@ -349,21 +353,24 @@ pkg project_with<T>(source T,lang uint,name,src str,plain bool=true,lines_only b
  if ctx.errs>0: return none
  scratch=prs.Scratch{reading=true track_interpolations=!plain&&!lines_only}
  if lang==GO&&scratch.track_interpolations: scratch.literal_src=src
- _=prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse(str.path_stem(name))
+ _=prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse(str.path_stem(path))
  if ctx.errs>0: return none
+ // Keep the display name for parse errors. All import lookups need the source path.
+ ctx.files[0].path=path
  view_layout.order_links(scratch.interpolation_links[..])
  return _project(source,&ctx,lang,src,&tokens,plain,lines_only,scratch.interpolation_links[..])
 
 _project<T>(source T,ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,
  plain,lines_only bool,inner const []tok.LinkSpan) Buf:
  // Ask for checked types only when syntax leaves a projection unresolved.
- retry=Request{}
  storage=pool.pool_new()
- data=empty_facts()
- output=_print(ctx,lang,src,tokens,plain,lines_only,inner,empty_facts(),&retry,&storage,&data)
- checked=(retry.other||retry.guards)&&source.collect(ctx,lang,&data,retry.guards)
+ retry=Request{}
+ data=source.initial()
+ output=_print(ctx,lang,src,tokens,plain,lines_only,inner,source.initial(),&retry,&storage,&data)
+ checked=(retry.other||retry.guards||retry.lengths||retry.sdk!=0)&&source.collect(ctx,lang,&data,retry)
  if checked||data.callable.len>0:
-  return _print(ctx,lang,src,tokens,plain,lines_only,inner,data,&retry,&storage)
+  done=Request{}
+  return _print(ctx,lang,src,tokens,plain,lines_only,inner,data,&done,&storage)
  return output
 
 // Only gaps outside lexer tokens can contain comments, including after raw strings.
@@ -433,13 +440,15 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
  v.place_rhs=rhs_name
  variant_name=view_names.local(&v,tokens,"variant")
  v.variant_ns=variant_name
- for d in ctx.decls: if d.kind==DK_GLOBAL: v.globals.push(d.name)
+ for i,d in ctx.decls:
+  if d.kind==DK_GLOBAL: v.globals.push(d.name)
+  if d.kind in DK_GLOBAL,DK_CONST&&d.ty!=NO: v.typed_globals.push(i)
  if lang==JS:
   view_js_cleanup.collect(&v)
   if ctx.carms.len>0:
    error_name=view_names.local(&v,tokens,"err")
    v.js_err=error_name
- v.guard_facts=view_guard.needs_local_facts(ctx)
+ v.guard_facts=view_guard.needs_local_facts(ctx,v.facts.offline||v.facts.options.len>0)
  if lang==GO:
   view_format.prepare(&v,tokens);view_str.prepare(&v,tokens)
   v.go_prefix=view_names.go_prefix(src,tokens)
@@ -459,7 +468,13 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
  _render(&v,tokens,inner)
- *retry=Request{v.need_facts v.need_guards}
+ retry.other=v.need_facts
+ retry.guards=v.need_guards
+ retry.lengths=v.need_lengths
+ retry.sdk=v.sdk_lengths
+ for item in v.declared_lengths: retry.declared_lengths.push(item)
+ if !retry.other&&!retry.guards&&!retry.lengths:
+  for target in v.sdk_calls: retry.calls.push(target)
  if dest=known:
   if v.need_guards: for at,kind in v.facts.guards: dest.guards.set(at,kind)
   if v.check_calls: view_length.finish(&v,dest)

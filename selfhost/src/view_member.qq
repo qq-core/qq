@@ -74,6 +74,26 @@ _parameter(use v const *View,t uint) bool:
 pkg record_field(ctx const *Ctx,owner,name str) uint:
  if f=view_names.declared_field(ctx,view_names.record_decl(ctx,owner),name): f.ty else: NO
 
+// A field declared as a parameter takes its type from the record instance.
+pkg field_argument(ctx const *Ctx,decl uint,t TyExpr,ty uint) uint:
+ with ctx
+ if t.kind!=TE_GENERIC||ty>=tys.len||tys[ty].kind!=TE_NAMED: return ty
+ d=decls[decl]
+ for i..d.b: if strs[d.a+i]==tys[ty].s: return if i<t.b: ids[t.a+i] else: NO
+ ty
+
+// Only substitute a parameter written inside the field's own optional type.
+pkg payload(use v *View,e Expr,ty uint) uint:
+ with tree
+ inner=tys[ty].a
+ if e.kind!=EK_FIELD||tys[inner].kind!=TE_NAMED: return inner
+ owner=_unptr(tree,view_names.expr_type(v,e.a))
+ if owner>=tys.len||tys[owner].kind!=TE_GENERIC: return inner
+ d=view_names.local_record(tree,owner)
+ f=view_names.declared_field(tree,d,e.s) else return inner
+ if f.ty!=ty: return inner
+ field_argument(tree,d,tys[owner],inner)
+
 pkg field_type(use v const *View,ty uint,name str) uint:
  ctx=tree
  t=_unptr(ctx,ty)
@@ -82,7 +102,8 @@ pkg field_type(use v const *View,ty uint,name str) uint:
   tuple=ctx.tys[t]
   if i=_index(name): if i<tuple.b: return ctx.ids[tuple.a+i]
   return NO
- if f=view_names.local_field(ctx,ty,name): return f.ty
+ decl=view_names.local_record(ctx,ty)
+ if f=view_names.declared_field(ctx,decl,name): return field_argument(ctx,decl,ctx.tys[t],f.ty)
  NO
 
 _arity(use v *View,id,ty uint) uint:
@@ -147,7 +168,9 @@ pkg render(use v *View,e Expr) bool uses alloc:
    indirect=shape&1!=0
    split=shape&2!=0
    if tried&&shape&4!=0: base=exprs[base].a
-  else: need_facts=true
+  else:
+   need_facts=true
+   if !facts.offline: view_length.remember(v,e)
  tuple_value=arity>0&&i<arity
  keep=!(known_record||tuple_value)
  source=if numeric: lex_source.selector_number_start(src,e.end) ??NO else: suggest.name_start(tree,e) ??NO

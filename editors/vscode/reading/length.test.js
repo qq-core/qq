@@ -77,6 +77,53 @@ cast(s str,uint uint) uint: s.len
   assert.equal(write?.value, 'len')
   assert.equal(text.slice(write.at - 2, write.at + 3), 'a.len')
 
+  const shadowed = project(`struct Count: len uint
+measure(x str, opt ?Count) uint:
+ a=x
+ if x=opt: return a.len+x.len
+ 0
+`)
+  assert.match(shadowed.text, [
+    /return byte_len\(a\) \+ qq_option\d+\.len/,
+    /return byteLength\(a\) \+ x\.len/,
+    /return len\(a\) \+ x\.len/
+  ][style - 1])
+
+  const optionalText = project(`import std/os
+count(change bool) uint uses io:
+ value=os.arg_at(0)
+ if change: value=os.arg_at(1)
+ if s=value: return s.len
+ 0
+width() uint uses io:
+ let label=os.arg_at(1) else: return 0
+ label.len
+`)
+  assert.match(optionalText.text, [
+    /return byte_len\(qq_option\d+\)/, /return byteLength\(s\)/, /return uint\(len\(s\)\)/
+  ][style - 1])
+  assert.ok(optionalText.text.includes(['byte_len(label)', 'byteLength(label)', 'uint(len(label))'][style - 1]),
+    optionalText.text)
+
+  const fieldReads = project(`import std/alloc as storage
+import std/map: StrMap
+size(data []byte) uint uses mem:
+ a=storage.fixed<byte>(data)
+ a.len=0
+ a.len
+entries(m *StrMap) uint: m.len
+`)
+  assert.match(fieldReads.text, /a\.len = 0\s+return a\.len\b/)
+  assert.match(fieldReads.text, /return m\.len\b/)
+
+  const bufferSlice = project(`import std/str as s
+count(a const *s.Buf) uint: a[1..].len
+word(a const *s.Buf) uint: a.as_str()[1..].len
+`)
+  assert.ok(bufferSlice.text.includes(['len(a[1:])', 'view(a, 1).length', 'uint(len(a[1:]))'][style - 1]),
+    bufferSlice.text)
+  if (style !== 3) assert.match(bufferSlice.text, /(?:byte_len|byteLength)\(view\(a\.as_str\(\), 1\)\)/)
+
   const strings = String.raw`import std/str
 literal() uint: "é🐈".len
 ascii() uint: "plain".len
@@ -105,18 +152,96 @@ native(b const *str.Buf,arr byte[3],data bytes) uint: b.len+arr.len+data.len
     assert.ok(bytes.text.includes('return ' + (style === 3 ? 'uint(' + count + ')' : count)), bytes.text)
   }
   assert.ok(bytes.text.includes(style === 2 ? '"plain".length' : 'len("plain")'), bytes.text)
-  assert.ok(bytes.text.includes(style === 2 ? 'b.length + arr.length + data.length' : 'len(b) + len(arr) + len(data)'), bytes.text)
+  const lengths = style === 2 ? 'arr.length + data.length' : 'len(arr) + len(data)'
+  assert.ok(bytes.text.includes(helper + '(b) + ' + lengths), bytes.text)
   if (style !== 3) {
     assert.ok(bytes.text.includes(helper + '(view("🐈", 0, 2))'), bytes.text)
     assert.ok(bytes.text.includes(helper + '(view(view(s, 1), 0, 2))'), bytes.text)
     assert.ok(bytes.text.includes('qq.' + helper + '(s)'), bytes.text)
     assert.doesNotMatch(bytes.text, /\.encode\(|TextEncoder|Buffer\.byteLength/)
   }
-  for (const hit of strings.matchAll(/\.len\b/g)) {
-    const site = bytes.sites.find(s => s.start === hit.index + 1)
-    assert.equal(site?.sourceValue ?? site?.value, 'len', hit.index)
-    assert.equal(bytes.lines[bytes.text.slice(0, site.at).split('\n').length - 1], strings.slice(0, hit.index).split('\n').length)
+  const checkLengths = (src, result) => {
+    for (const hit of src.matchAll(/\.len\b/g)) {
+      const site = result.sites.find(s => s.start === hit.index + 1)
+      assert.equal(site?.sourceValue ?? site?.value, 'len', hit.index)
+      assert.equal(result.lines[result.text.slice(0, site.at).split('\n').length - 1],
+        src.slice(0, hit.index).split('\n').length)
+    }
   }
+  checkLengths(strings, bytes)
+
+  const globals = `struct Meter: len int
+struct Config: reading Meter,text str
+Config.value() Meter: reading
+Config.word() str: text
+mut current Config
+field() int uses state: current.reading.len
+call() int uses state: current.value().len
+size() uint uses state: current.word().len
+text() uint uses state: current.text.len
+struct Local: reading []byte,text Meter
+other(current Local) uint: current.reading.len
+own(current Local) int: current.text.len
+struct View: current Local
+View.local() uint: current.reading.len
+View.own() int: current.text.len
+`
+  const fields = project(globals)
+  checkLengths(globals, fields)
+  for (const receiver of ['current.reading', 'current.value()', 'current.text',
+    (style === 2 ? 'this' : 'self') + '.current.text']) {
+    assert.ok(fields.text.includes('return ' + receiver + '.len'), fields.text)
+  }
+  for (const value of ['current.word()', 'current.text']) {
+    assert.ok(fields.text.includes(helper + '(' + value + ')'), fields.text)
+  }
+  for (const value of ['current.reading', (style === 2 ? 'this' : 'self') + '.current.reading']) {
+    assert.ok(fields.text.includes(style === 2 ? value + '.length' : 'len(' + value + ')'), fields.text)
+  }
+  // A generic selector can mean a record field in one call and a count in another.
+  for (const call of ['size(Span{len=9})', 'size<Span>(row)']) {
+    const source = `struct Span: len uint
+size<T>(x T) uint: x.len
+both(row Span, data []byte) uint: ${call}+size(data)
+`
+    const view = read(source, style)
+    const fast = preview(source, style)
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.equal(view.text, fast.text)
+    assert.deepEqual(view.lines, fast.lines)
+    assert.match(view.text, /qq \| size<T>/)
+    assert.match(view.text, /return size/)
+  }
+
+  const prelude = project('size<T>(dst *Buf, x T) uint: dst.len\n')
+  assert.ok(prelude.text.includes(helper + '(dst)'), prelude.text)
+  const local = project('struct Buf: len int\nsize<T>(dst *Buf, x T) int: dst.len\n')
+  assert.ok(local.text.includes('return dst.len'), local.text)
+
+  const indexed = project('count<T>(rows *[]str) uint uses mem: rows[0].len\n')
+  const sliceLength = style === 2 ? 'rows[0].length' : 'len(rows[0])'
+  assert.ok(indexed.text.includes(sliceLength), indexed.text)
+
+  const choice = project(`width(c byte, attr bool) uint:
+ rep=match c:
+  'A': "λ"
+  _: if attr: "🚲" else: ""
+ rep.len
+`)
+  assert.ok(choice.text.includes(helper + '(rep)'), choice.text)
+
+  const events = project(`import std/window
+bytes(w const *window.Window) uint:
+ e=w.events()
+ s=e.text_str()
+ n=0
+ for b in s: n+=b as uint
+ n+s.len+w.events().text_str().len
+`)
+  assert.ok(events.text.includes(helper + '(s)'), events.text)
+  assert.ok(events.text.includes(helper + '(w.events().text_str())'), events.text)
+  if (style === 3) assert.match(events.text, /range \[\]byte\(s\)/)
+
   const typed = project(`size(s str) uint: s.len
 struct Name: label str
 Name.size() uint: self.label.len

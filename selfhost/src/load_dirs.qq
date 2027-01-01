@@ -92,3 +92,13 @@ pkg search(sp *Pool,dc *load.DirCache,files const *Vec<str>,win bool,dirs,roots 
   _root(sp,dc,dirs,roots,mf.root)
  push(dirs,sdk)
  (mf,sdk,trusted,base,trusted_base)
+
+pkg struct Direct: count,slot uint,peer bool
+
+// Narrow the local module copy so the parsed imports stay intact.
+pkg Direct.select(m *ast.Mod) bool:
+ if slot!=ast.NO:
+  if slot>=m.imp_n: return false
+  m.imp_s+=slot
+  m.imp_n=1
+ m.imp_n==(if peer: 0 else: count)

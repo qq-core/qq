@@ -32,7 +32,9 @@ pkg target_known(use v *View,name str) bool:
 
 // A mixed destructuring assignment needs a separate declaration for new names.
 pkg bind_targets(use v *View,start,count uint,separate bool=true,source uint=NO) bool uses alloc:
- text=if lang==GO&&source!=NO: view_item.text_fields(v,source) else: 0
+ tuple_call=0
+ local=NO
+ text=if source!=NO: view_item.text_fields(v,source,&tuple_call,&local) else: 0
  fresh=false
  for j..count:
   with tree
@@ -41,9 +43,14 @@ pkg bind_targets(use v *View,start,count uint,separate bool=true,source uint=NO)
   if target_known(v,name):
    if lang==PY&&has_name(py_captures.as_slice(),name): py_nonlocals.push(name)
    continue
+  string=j<64&&text&(1<<j)!=0
+  kind=if lang==GO&&string: view_loop.GO_TEXT else: 0
+  // Keep the declared container for the selected slot, independently of string hints.
+  ty=if local!=NO&&j<tys[local].b: ids[tys[local].a+j] else: NO
+  if !string&&ty<tys.len&&!(tys[ty].kind in TE_SLICE,TE_ARRAY,TE_QUAL,TE_GENERIC): ty=NO
   if lang==JS&&separate {v.put(if fresh: ", " else: "let ");v.put(name)}
-  kind=if j<64&&text&(1<<j)!=0: view_loop.GO_TEXT else: 0
-  names.push(Binding{name=name ty=NO iteration=kind})
+  names.push(Binding{name=name =ty iteration=kind =tuple_call
+   tuple_slot=j+1 sdk=if string: view_sdk.TEXT else: 0})
   fresh=true
  if lang==JS&&separate&&fresh: v.line(seen)
  fresh

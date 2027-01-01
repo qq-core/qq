@@ -105,6 +105,25 @@ def _check_diff_preferences(run, repo):
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, timeout=30)
 
     git("init", "-q")
+    # A display label like HEAD:sub/main.qq must never select a different sibling module.
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "items.qq").write_text('get() str: "abc"\n', encoding="utf-8")
+    if os.name != "nt":
+        shadow = repo / "HEAD:sub"
+        shadow.mkdir()
+        (shadow / "items.qq").write_text("struct Count: len uint\nget() Count: Count{len=1}\n", encoding="utf-8")
+    size = "import items\nsize<T>(x T) uint: items.get().len"
+    path = sub / "main.qq"
+    path.write_text(size + "\n", encoding="utf-8")
+    git("add", "sub")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "input", "--no-gpg-sign")
+    path.write_text(size + "+1\n", encoding="utf-8")
+    delta = run("view", "--style", "python", "--diff", "sub/main.qq", cwd=repo)
+    if not any(line.startswith("-") and line.strip("- ") == "return byte_len(items.get())"
+               for line in delta.splitlines()):
+        raise AssertionError(delta)
+
     src = "".join(f"item{i}() uint: {i}\n\n" for i in range(1, 15))
     (repo / "before.qq").write_text(src, encoding="utf-8")
     edited = src.replace(": 3\n", ": 30\n").replace(": 8\n", ": 80\n")

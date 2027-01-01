@@ -1,6 +1,24 @@
 const assert = require('node:assert/strict')
 
 function checkGuardPayload(read, style) {
+  // The alias was created outside the arm, before x changed type.
+  if (style !== 3) {
+    for (const [outer, inner, python, js] of [
+      ['str', '[]byte', /byte_len\(copy\) \+ len\(qq_option\d+\)/, 'byteLength(copy) + x.length'],
+      ['[]byte', 's.Buf', /len\(copy\) \+ byte_len\(qq_option\d+\)/, 'copy.length + byteLength(x)']
+    ]) {
+      const source = `import std/str as s
+probe(x ${outer}, item ?${inner}) uint uses alloc:
+ copy=x
+ if x=item: return copy.len+x.len
+ copy.len
+`
+      const result = read(source, style)
+      assert.ok(!result.paused && !result.mixed, result.text)
+      if (style === 1) assert.match(result.text, python)
+      else assert.ok(result.text.includes(js), result.text)
+    }
+  }
   const fixture = `pick(calls *uint,value ?uint) ?uint:
  *calls+=1
  value
@@ -83,6 +101,55 @@ step(input uint) uint:
       assert.ok(raw.mixed && !raw.paused, raw.text)
       assert.match(raw.text, /qq \| +let /)
     }
+  }
+}
+
+function checkSdkOptions(read) {
+  // Both calls return a buffer from a different module.
+  const buffer = read(`import std/fs as disk
+import std/io: read_stdin
+each(path str) uint!open|read uses io alloc:
+ use a=disk.read_all(path)?
+ use b=read_stdin()?
+ n=0
+ for x in a.as_str(): n+=x as uint
+ for y in b.as_str(): n+=y as uint
+ n
+`, 3)
+  assert.ok(!buffer.mixed && !buffer.paused, buffer.text)
+  for (const name of ['a', 'b']) assert.ok(buffer.text.includes('range []byte(' + name + '.as_str())'), buffer.text)
+
+  for (const [imports, params, setup, call] of [
+    ['std/str as words', 's str', '', 'words.find(s,s)'],
+    ['std/str: find', 's str', '', 'find(s,s)'],
+    ['std/json', 's str', ' p=json.parser(s)\n', 'p.peek()'],
+    ['std/json as data', 'p data.Parser', ' q=p\n data=0\n', 'q.peek()'],
+    ['std/json as data\nstruct Row: parser data.Parser', 'p Row', ' q=p.parser\n data=0\n', 'q.peek()'],
+    ['std/json as data\nget(p data.Parser) data.Parser: p', 'p data.Parser', '', 'get(p).peek()'],
+    ['std/map: StrMap', 'm *StrMap,s str', '', 'm.get(s)']
+  ]) {
+    const source = `import ${imports}\nprobe(${params}) uint:\n` +
+      `${setup} let value=${call} else: return 0\n value as uint\n`
+    const {text, mixed, paused, sites} = read(source, 3)
+    assert.ok(!mixed && !paused, text)
+    assert.equal(text.split(call.replaceAll(',', ', ')).length, 2, text)
+    assert.match(text, /if (qq_value\d+) == nil \{\s+return 0\s+\}\s+value := \*\1/)
+    const binding = sites.filter(s => s.start === source.indexOf('value='))
+    assert.equal(binding.length, 1, text)
+    assert.equal(binding[0].sourceValue, 'value')
+  }
+  for (const [imports, params, call, setup = ''] of [
+    ['std/str as words', 'words T,s str', 'words.find(s,s)'],
+    ['std/json: Parser\nstruct Row<Parser>: parser Parser\nstruct Local: x uint\nLocal.peek() ?(uint,uint): (x,x)',
+      'p Row<Local>', 'q.peek()', ' q=p.parser\n'],
+    ['local/str', 's str', 'str.find(s,s)'],
+    ['std/str', 's str', 'str.find(s)'],
+    ['std/str', 's str', 'str.split_once(s,s)']
+  ]) {
+    const source = `import ${imports}\nprobe(${params}) uint:\n${setup} let n=${call} else: return 0\n 1\n`
+    const result = read(source, 3)
+    assert.ok(result.mixed && !result.paused, result.text)
+    assert.match(result.text, /qq \| +let n=/)
   }
 }
 
@@ -329,6 +396,7 @@ build(input ?uint) uint:
 module.exports = function checkOptionals(read, style) {
   checkVectorPopFallback(read, style)
   require('./optional-tuple.test')(read, style)
+  if (style === 3) checkSdkOptions(read)
   checkGuardPayload(read, style)
   checkWhilePayload(read, style)
   checkNamedValueScope(read, style)

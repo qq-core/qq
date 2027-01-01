@@ -53,7 +53,7 @@ _closed_type(sm const *tys.Sema,ti uint,sc const *Scope) bool:
 _resolved(sm *tys.Sema,sc const *Scope,ti,line,col uint) uint uses io alloc mem:
  mono.resolve_ty(sm,sc.mi,ti,sc.subs,sc.decl.b,sc.decl.file,line,col,false)
 
-_generic_module(sm *tys.Sema,mi uint,t TyExpr) uint uses io alloc mem:
+pkg generic_module(sm *tys.Sema,mi uint,t TyExpr) uint uses io alloc mem:
  if t.s.len>0: return sm.lookup_mod(mi,t.s)
  if imports.has_sym(sm,mi,t.s2,imports.PK_GTYPE): return mi
  found=imports.resolve_imported(sm,mi,t.s2,imports.PK_GTYPE,0,0,0,false)
@@ -68,7 +68,7 @@ _fields(sm *tys.Sema,sc const *Scope,start,count,depth uint) bool uses io alloc 
 
 // Resolve the fixed arguments of an open type while retaining the source scope for the rest.
 _open_generic(sm *tys.Sema,sc const *Scope,t TyExpr,line,col,depth uint) bool uses io alloc mem:
- target=_generic_module(sm,sc.mi,t)
+ target=generic_module(sm,sc.mi,t)
  ctx=sm.ctx
  if target>=ctx.mods.len||imports.hidden(ctx,sc.mi,target,t.s2): return false
  key=key_mi(&ctx.sp,target,t.s2)

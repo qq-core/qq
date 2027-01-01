@@ -396,7 +396,7 @@ _direct_try(use v *View,id uint) bool:
  go_fallible&&!optional_result&&exprs[id].kind==EK_TRY&&exprs[exprs[id].a].kind==EK_CALL
 
 // A direct tail call already supplies the error. Keep optional propagation explicit.
-forward(use v *View,id uint) bool:
+forward(use v *View,id uint) bool uses alloc:
  _direct_try(v,id)&&view_try.count(v,tree.exprs[id])!=view_try.PLAIN
 
 success(use v *View,id uint) uses alloc:

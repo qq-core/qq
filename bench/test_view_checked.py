@@ -3,10 +3,13 @@
 """Check how qq view projects calls, guards and loops across module boundaries."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+
+from view_imports import guard_results, sdk_lengths
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -145,150 +148,10 @@ EXPECTED = {
 }
 
 
-def guard_results(run, root, failures):
-    # The binding holds a bool in both arms. Only the optional admits false.
-    (root / "std/flags.qq").write_text("""enabled(x bool) bool: x
-value(n uint) uint: n
-maybe(x bool) ?bool: x
-""", encoding="utf-8")
-    direct = """import std/flags
-read(flag bool,n uint) uint:
- if yes=flags.enabled(flag): return 1
- elif count=flags.value(n): return count
- while present=flags.maybe(flag): return 2
- 3
-"""
-    alias = direct.replace("flags.enabled(flag)", "saved").replace(
-        " if yes=", " saved=flags.enabled(flag)\n if yes=")
-    # The initializer still names the imported call after a payload is unwrapped.
-    payload = alias.replace(") uint:", ") ?uint:").replace(
-        "saved=flags.enabled(flag)", "opt=flags.maybe(flag)\n saved=opt?")
-    # Unwrapping a typed parameter also changes the type of the tested value.
-    typed = alias.replace("flag bool,n", "flag bool,opt ?bool,n").replace(") uint:", ") ?uint:").replace(
-        "saved=flags.enabled(flag)", "saved=opt?")
-    for file, source in (("guards.qq", direct), ("alias.qq", alias), ("payload.qq", payload), ("typed.qq", typed)):
-        (root / file).write_text(source, encoding="utf-8")
-        run("check", "--no-cache", file)
-        for style, tests in (
-            ("python", (r"if \(\w+ := (?:flags.enabled\(flag\)|saved)\):", r"\) != 0:", r"\) is not None:")),
-            ("js", (r"if \(\w+\)", r" !== 0\)", r" !== null\)")),
-            ("go", (r"if (\w+) := (?:flags.enabled\(flag\)|saved); \1 \{", r" != 0 \{", r"present := \*")),
-        ):
-            out = run("view", "--style", style, file)
-            if any(not re.search(test, out) for test in tests):
-                failures.append(f"{file} ({style})\n{out}")
-    # Both declarations return ?uint. The first call can also propagate an
-    # inferred error, leaving its optional tag in place after the question mark.
-    (root / "inferred.qq").write_text("""import std/flags
-maybe(x ?uint) ?uint:
- if n=x: return n
- fail gone
-keep(x ?uint) ?uint: x
-read(x ?uint,flag bool) ?uint!gone:
- if ready=flags.enabled(flag): return 1
- saved=maybe(x)?
- if value=saved: return value
- plain=keep(x)?
- if count=plain: return count
- none
-""", encoding="utf-8")
-    run("check", "--no-cache", "inferred.qq")
-    for style, tag, number in (
-        ("python", ":= saved) is not None", ":= plain) != 0"),
-        ("js", " !== null)", " !== 0)"),
-        ("go", " != nil {", " != 0 {"),
-    ):
-        out = run("view", "--style", style, "inferred.qq")
-        saved, _, plain = out.partition("plain ")
-        if tag not in saved.partition("saved ")[2] or number not in plain:
-            failures.append(f"inferred result ({style})\n{out}")
-    # An iter method can return an indexed sequence through a nested receiver.
-    (root / "projected.qq").write_text("""import std/flags
-struct Inner: vals const []uint
-Inner.iter() const []uint: vals
-struct Outer: inner Inner
-read(flag bool,o Outer) uint:
- if yes=flags.enabled(flag): return 1
- xs=o.inner.iter()
- for i,v in xs: return i+v
- 0
-""", encoding="utf-8")
-    run("check", "--no-cache", "projected.qq")
-    for style, fragment in (("python", "enumerate(xs)"), ("js", "xs.entries()")):
-        out = run("view", "--style", style, "projected.qq")
-        if fragment not in out:
-            failures.append(f"projected sequence ({style})\n{out}")
-    # The imported guard and the unpacked pair both need a checked result.
-    (root / "unpacked.qq").write_text("""import std/flags
-read(flag bool,values ((uint,uint),uint)) uint:
- if ready=flags.enabled(flag): return 1
- pair,n=values
- pair.0+n
-""", encoding="utf-8")
-    run("check", "--no-cache", "unpacked.qq")
-    for style in EXPECTED:
-        out = run("view", "--style", style, "unpacked.qq")
-        if ("pair.First" if style == "go" else "pair[0]") not in out:
-            failures.append(f"unpacked selector ({style})\n{out}")
-    # These calls require different tests for the same source condition.
-    (root / "kinds.qq").write_text("""pick<T>(x T) uint:
- if chosen=x: return 1
- 0
-both(x ?bool) uint: pick(false)+pick(x)
-struct T: flag bool
-struct A: flag bool
-struct B: flag ?bool
-implicit<T>(use item T) uint:
- if yes=flag: return 1
- 0
-pairs(a A,b B) uint: implicit(a)+implicit(b)
-unused<T>(x T) uint:
- if value=x: return 1
- 0
-repeat<T>(x T) uint:
- while item=x:
-  item=1
-  return 2
- 0
-known(x uint) uint:
- while item=x:
-  item=1
-  return item
- 0
-""", encoding="utf-8")
-    run("check", "--no-cache", "kinds.qq")
-    for style in EXPECTED:
-        out = run("view", "--style", style, "kinds.qq")
-        for guard in ("if chosen=x:", "if yes=flag:", "if value=x:", "while item=x:"):
-            if f"qq |  {guard}" not in out:
-                failures.append(f"unresolved guard ({style})\n{out}")
-                break
-        if style == "go" and not re.search(r"item := (qq_guard\d+)\s+_ = item\s+item = 1\s+return item", out):
-            failures.append(f"loop reassignment\n{out}")
-
-    # The implicit variant belongs to the imported enum even inside its namesake's arm.
-    (root / "shade.qq").write_text("pub enum Shade: light,dark\n", encoding="utf-8")
-    source = """import shade.*
-pick(x uint) Shade:
- if Shade=x: return .light
- .dark
-"""
-    for wildcard in (True, False):
-        code = source if wildcard else source.replace(".*", ": Shade")
-        (root / "pick.qq").write_text(code, encoding="utf-8")
-        run("check", "--no-cache", "pick.qq")
-        for style in EXPECTED:
-            out = run("view", "--style", style, "pick.qq")
-            if style == "go" or wildcard and style == "js":
-                if "qq |  if Shade=x:" not in out or "return Shade.light" in out:
-                    failures.append(f"hidden variant ({style})\n{out}")
-            elif "return Shade.light" not in out or re.search(r"let Shade =", out):
-                failures.append(f"visible variant ({style})\n{out}")
-
-
 def check(qq, root):
-    def run(*args):
-        result = subprocess.run([qq, *args], cwd=root, capture_output=True, text=True, timeout=30)
+    def run(*args, sdk=None, cwd=root):
+        options = {} if sdk is None else {"env": dict(os.environ, QQ_STD=str(sdk))}
+        result = subprocess.run([qq, *args], cwd=cwd, capture_output=True, text=True, timeout=30, **options)
         if result.returncode or result.stderr:
             raise AssertionError(result)
         return result.stdout
@@ -300,9 +163,40 @@ def check(qq, root):
         raise AssertionError("missing preview for an unresolved import")
     (root / "model.qq").write_text(MODEL, encoding="utf-8")
 
+    # A local SDK can change a generic function's result count. An unused
+    # caller has no specialization, but the written result is still known.
+    selected = root / "sdk-as-imported"
+    selected.mkdir()
+    (selected / "fs.qq").write_text(
+        "remove<T>(x T) (uint,uint)!gone:\n if false: fail gone\n (1,2)\n", encoding="utf-8")
+    (root / "width.qq").write_text(
+        "import std/fs\nread<T>(x T) uint!gone:\n _=fs.remove(x)?\n 1\n"
+        "concrete(x uint) uint!gone:\n _=fs.remove(x)?\n 1\n", encoding="utf-8")
+    run("check", "--no-cache", "width.qq", sdk=selected)
+    width = run("view", "--style", "go", "width.qq", sdk=selected)
+    if width.count("if _, _, err := fs.remove(x)") != 2:
+        raise AssertionError(width)
+
+    # Both sides of a diff must use the imported method's declared result count.
+    before = "import model\nread(data model.Data) uint!empty:\n a,b=data.read()?\n a+b\n"
+    (root / "before.qq").write_text(before, encoding="utf-8")
+    (root / "after.qq").write_text(before.replace("a,b", "x,y").replace("a+b", "x+y"), encoding="utf-8")
+    delta = run("view", "--style", "go", "--diff", "before.qq", "after.qq")
+    for mark, file in (("-", "before.qq"), ("+", "after.qq")):
+        go = run("view", "--style", "go", file)
+        call = next(line for line in go.splitlines() if "data.read()" in line)
+        if mark + call not in delta.splitlines():
+            raise AssertionError((delta, call))
+
     (root / "look.qq").write_text("""struct Reader: flag ?bool
 Reader.peek() ?bool: flag
 find(r Reader) ?bool: r.peek()
+struct Span: len uint
+struct Text: len str
+struct Wrapped: span Span
+struct Leaf: n uint
+Leaf.close() {}
+struct Owned: leaf Leaf
 """, encoding="utf-8")
     source = """import look
 mut count=0
@@ -315,13 +209,54 @@ get(r look.Reader) bool uses state:
  let b=look.find(r) else: return true
  let c=r.flag else: return true
  a&&b&&c
+size(arg ?look.Wrapped) uint:
+ let row=arg else: return 7
+ row.span.len
+take(arg ?look.Owned) uint:
+ let held=arg else: return 9
+ held.leaf.n
 """
     (root / "bound.qq").write_text(source, encoding="utf-8")
     run("check", "bound.qq")
     output = run("view", "--style", "go", "bound.qq")
+    # A checked record field can be named len. A nested close keeps its qq scope.
+    if any(part not in output for part in ("row := *qq_value", "return row.span.len", "qq |  let held=arg")):
+        raise AssertionError(output)
     for name, call in (("a", "r.peek()"), ("b", "look.find(r)"), ("c", "r.flag")):
         pattern = rf"(qq_value\d+) := {re.escape(call)}\s+if \1 == nil \{{\s+return true\s+\}}\s+{name} := \*\1"
         if output.count(call) != 1 or not re.search(pattern, output):
+            raise AssertionError(output)
+
+    # The same token names a field, a sequence length and a byte count.
+    (root / "lengths.qq").write_text("""import look: Span, Text
+struct Wrap<T>: value T
+field(x Wrap<Span>) uint: x.value.len
+count(x []byte) uint: x.len
+bytes(x Text) uint: x.len.len
+size<T>(x T) uint: x.len
+both(x Span,b []byte) uint: size(x)+size(b)
+struct Token: len bool
+identity<Token>(v Token) Token: v
+inline(s str): identity<str>(s).len
+probe(x str, item ?[]byte) uint:
+ copy=x
+ if x=item: return copy.len+x.len
+ copy.len
+guard(x ?Span) uint:
+ if row=x: return row.len
+ 0
+""", encoding="utf-8")
+    run("check", "lengths.qq")
+    for style, counted, text in (("go", "uint(len(x))", "uint(len(x.len))"),
+                                 ("python", "len(x)", "byte_len(x.len)"),
+                                 ("js", "x.length", "byteLength(x.len)")):
+        output = run("view", "--style", style, "lengths.qq")
+        expected = {"go": ("func inline(s str) uint", "uint(len(identity[str](s)))", "return row.len"),
+                    "python": ("byte_len(identity[str](s))", "byte_len(copy) + len(qq_option"),
+                    "js": ("byteLength(identity<string>(s))", "byteLength(copy) + x.length")}
+        if "qq | size<T>" not in output or any(part not in output for part in expected[style]):
+            raise AssertionError(output)
+        if any(f"return {expr}" not in output for expr in ("x.value.len", counted, text)):
             raise AssertionError(output)
 
     (root / "implicit.qq").write_text(CALLER, encoding="utf-8")
@@ -376,10 +311,26 @@ get(r look.Reader) bool uses state:
         if signature not in output:
             failures.append(f"generic.qq needs {signature}\n{output}")
             break
+    # A guard can defer rendering a later field until the second pass.
+    (root / "later.qq").write_text("struct Text: name str\nstruct Item: len int\n", encoding="utf-8")
+    (root / "guarded.qq").write_text("""import std/str
+size(s str,t later.Text) uint:
+ if off=str.index_of_byte(s,0): return off
+ t.name.len
+field(s str,i later.Item) int:
+ if off=str.index_of_byte(s,0): return off as int
+ i.len
+""", encoding="utf-8")
+    run("check", "guarded.qq")
+    for style, unit in (("python", "byte_len"), ("js", "byteLength"), ("go", "len")):
+        output = run("view", "--style", style, "guarded.qq")
+        if "return i.len" not in output or f"{unit}(t.name)" not in output:
+            failures.append(f"Lengths after a guard in {style}\n{output}")
     # Project sources take priority over equally named SDK declarations.
     (root / "map.qq").write_text("new() [2]uint: [3,4]\n", encoding="utf-8")
     (root / "std").mkdir()
-    guard_results(run, root, failures)
+    guard_results(run, root, failures, EXPECTED)
+    sdk_lengths(run, root, failures, EXPECTED)
     (root / "std/path.qq").write_text("base(s str) [2]uint: [s.len,1]\n", encoding="utf-8")
     # An unrelated loop can request checked types for the whole file.
     for init, source in [("", "path.base(s)"), (" xs=path.base(s)\n", "xs"),
@@ -467,11 +418,16 @@ read(input (uint,uint)) uint: apply(input,|v| v.0)
 take(input ?(uint,uint)) uint:
  if pair=input: return pair.1
  0
+parts<T>(x []T) ([]T,bool): (x,true)
+pick(ok bool,x []bool) bool:
+ items,_=parts<bool>(x)
+ out=if ok: ok else: items[0]
+ out
 """, encoding="utf-8")
     run("check", "--no-cache", "bindings.qq")
     for style in EXPECTED:
         output = run("view", "--style", style, "bindings.qq")
-        fields = ("v.First", "pair.Second") if style == "go" else ("v[0]", "[1]")
+        fields = ("v.First", "pair.Second", "var out bool") if style == "go" else ("v[0]", "[1]")
         if any(part not in output for part in fields):
             failures.append(f"local selectors ({style})\n{output}")
     if failures:

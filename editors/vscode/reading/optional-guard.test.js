@@ -256,6 +256,21 @@ fetch(calls *uint,n ?uint,skip bool) uint!bad:
     assert.equal(text.split('read(calls, n, skip)').length, 2, text)
     assert.match(text, /(qq_value\d+), (\w+) := read\(calls, n, skip\)\s+if \2 != nil \{\s+return 0, \2\s+\}\s+if \1 == nil \{\s+return 17, nil\s+\}\s+count := \*\1/)
   })
+  const records = `struct Span: len uint
+struct Wrap: part Span
+size(input ?Wrap) uint:
+ let row=input else: return 19
+ row.part.len
+`
+  bothEndings(read, records, (source, view) => {
+    assert.ok(!view.mixed, view.text)
+    checkGuardLink(source, view, 'row=input', /^qq_value\d+$/)
+    assert.match(view.text, /row := \*qq_value\d+[\s\S]*return row\.part\.len/)
+  })
+  bothEndings(read, records + 'Span.close() {}\n', (source, view) => {
+    assert.ok(view.mixed && view.text.includes('let row=input else:'), view.text)
+    checkGuardLink(source, view, 'row=input')
+  })
   // The projected error needs a result type and an unambiguous zero value.
   bothEndings(read, `checked(ok bool) ?uint!bad:
  if !ok: fail bad

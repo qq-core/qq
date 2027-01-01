@@ -1,0 +1,315 @@
+/// Resolve length selectors from the selected modules before checking their dependencies.
+import ast.*
+import view_expr: Facts
+
+// A selected SDK can change a return type without changing the receiver.
+_sdk_signature(ctx const *Ctx,m Mod,target view_length.Target,name,record str) bool:
+ owner=if target.method: record else: ""
+ found=false
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_FN: continue
+  f=ctx.fndecls[d.a]
+  if f.recv!=owner||f.name!=name: continue
+  if found||f.ret>=ctx.tys.len||!doc.pub_fn(ctx,m,f): return false
+  t=ctx.tys[f.ret]
+  if t.kind in TE_SLICE,TE_ARRAY:
+   if target.text_result: return false
+  elif record=="Buf":
+   if f.tp_n!=0||f.rtp_n!=0||!target.text_result||t.kind!=TE_NAMED||!(t.s in "Buf","str"): return false
+  elif t.kind!=TE_GENERIC||t.s.len>0||t.s2!="Vec"||t.b!=1||target.text_result: return false
+  found=true
+ found
+
+// Read both layouts in one pass when a file uses buffers and vectors.
+// Each result must still come from the canonical SDK module.
+_sdk_layout(root const *Ctx,calls const []view_length.Target,sdk uint,data *Facts,go bool) bool uses io alloc mem:
+ text=sdk&view_length.BUFFER!=0
+ vector=sdk&view_length.VECTOR!=0
+ if !text&&!vector: return true
+ ctx=ctx_new()
+ defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ both=text&&vector
+ src=if both: "import std/str\nimport std/vec\n" elif text: "import std/str\n" else: "import std/vec\n"
+ count=if both: 2 else: 1
+ if !load.direct_import(&ctx,root.files[0].path,src,count=count): return false
+ if text&&!_layout(&ctx,root,calls,view_length.BUFFER,data,go): return false
+ !vector||_layout(&ctx,root,calls,view_length.VECTOR,data,go,count)
+
+_layout(ctx,root const *Ctx,calls const []view_length.Target,source uint,data *Facts,go bool,
+ mi uint=1) bool uses alloc mem:
+ vector=source==view_length.VECTOR
+ m=ctx.mods[mi]
+ // Only the two canonical SDK paths keep their prelude keys after a module name collision.
+ if !m.is_std||ctx.files[m.file].sdk_name!=(if vector: "std/vec.qq" else: "std/str.qq"): return false
+ name=if vector: "Vec" else: "Buf"
+ for target in calls if target.source==source:
+  if target.factory!=0:
+   // The factory returned a qualified SDK record. Resolve its method here,
+   // in the same module that provides the checked container layout.
+   call=root.exprs[target.callee]
+   result=_call_shape(ctx,root,name,call,target.position,true,target.propagated,target.payload,mi) else return false
+   if result.sdk!=0&&result.sdk!=source: return false
+   if !_save_shape(data,target,result,go): return false
+  elif !_sdk_signature(ctx,m,target,root.exprs[target.callee].s,name): return false
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_STRUCT||d.name!=name: continue
+  if !container(ctx,d,vector): return false
+  if !vector: return true
+  // Indexing uses the pointee, which can differ from the written type argument.
+  item=ctx.tys[ctx.fields[d.c].ty].a
+  if item>=ctx.tys.len: return false
+  t=ctx.tys[item]
+  return t.kind==TE_NAMED&&t.s==ctx.strs[d.a]
+ false
+
+pkg container(ctx const *Ctx,d Decl,vector bool) bool:
+ if d.d<2||d.b!=(if vector: 1 else: 0): return false
+ ptr=ctx.fields[d.c]
+ size=ctx.fields[d.c+1]
+ if ptr.name!="ptr"||size.name!="len"||ptr.ty>=ctx.tys.len||size.ty>=ctx.tys.len: return false
+ p=ctx.tys[ptr.ty]
+ n=ctx.tys[size.ty]
+ p.kind==TE_PTR&&n.kind==TE_NAMED&&n.s=="uint"
+
+_import_path(ctx const *Ctx,m Mod,name str,ordinary bool=false) ?str:
+ path=""
+ for k in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[k]
+  if import_alias(imp)!=name: continue
+  if path.len!=0||imp.kind==IK_LIST||ordinary&&imp.kind!=IK_NONE: return none
+  path=imp.path
+ if path.len==0: return none
+ path
+
+// A direct declaration can settle a primitive field even in a project override.
+// Following an import from that declaration requires the selected SDK.
+struct Shape: sdk uint,text,field bool,scalar uint
+_shape(ctx const *Ctx,ty uint,sdk bool,mi uint=1) ?Shape:
+ if ty>=ctx.tys.len: return none
+ t=ctx.tys[ty]
+ if t.kind in TE_SLICE,TE_ARRAY: return Shape{}
+ if t.kind==TE_NAMED&&t.s=="str": return Shape{text=true}
+ if t.s.len==0:
+  if (sdk&&t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1&&
+   view_vec.bare_namespace(ctx,"Vec")): return Shape{sdk=view_length.VECTOR}
+  return none
+ m=ctx.mods[mi]
+ if t.kind==TE_NAMED:
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=ctx.decls[i]
+   if d.kind!=DK_STRUCT||d.name!=t.s||d.b!=0: continue
+   if !doc.pub_decl(d)||m.is_std&&d.name in "Buf","Vec": return none
+   for j..d.d:
+    f=ctx.fields[d.c+j]
+    if f.name!="len"||!f.is_public()||f.ty>=ctx.tys.len: continue
+    te=ctx.tys[f.ty]
+    if te.kind!=TE_NAMED: return none
+    scalar=tys.scalar_by_name(te.s)
+    if scalar!=NO: return Shape{field=true =scalar}
+  return none
+ if !sdk: return none
+ // A selective import also binds its module name. Leave repeated names to the checker.
+ path=_import_path(ctx,m,t.s)?
+ if t.kind==TE_QUAL&&t.s2=="Buf"&&path=="std/str": return Shape{view_length.BUFFER true}
+ if t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1&&path=="std/vec": return Shape{sdk=view_length.VECTOR}
+ none
+
+// Only public fields can be resolved independently of package identity.
+_declared_field(ctx const *Ctx,owner,member str) ?uint:
+ m=ctx.mods[1]
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_STRUCT||d.name!=owner: continue
+  if d.b!=0||!doc.pub_decl(d): return none
+  for j..d.d:
+   f=ctx.fields[d.c+j]
+   if f.name==member&&f.is_public(): return f.ty
+ none
+
+_sdk_field(ctx const *Ctx,owner,member str,sdk bool) ?Shape:
+ if owner.len>0: return _shape(ctx,_declared_field(ctx,owner,member)?,sdk)
+ m=ctx.mods[1]
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_CONST||d.name!=member||imports.hidden(ctx,0,1,d.name): continue
+  if d.val<ctx.exprs.len&&ctx.exprs[d.val].kind==EK_STR: return Shape{text=true}
+  return _shape(ctx,d.ty,sdk)
+ none
+
+// A destructured name refers to a particular slot of the imported signature.
+_call_shape(ctx,root const *Ctx,owner str,call Expr,position uint,sdk,propagated,payload bool,mi uint=1) ?Shape:
+ di=view_import_result.signature(ctx,root,owner,call,propagated,position!=0,mi) else return none
+ ty=ctx.fndecls[di].ret
+ if ty>=ctx.tys.len: return none
+ if payload:
+  if ctx.tys[ty].kind!=TE_OPT: return none
+  ty=ctx.tys[ty].a
+ elif position!=0:
+  t=ctx.tys[ty]
+  if t.kind==TE_OPT: t=ctx.tys[t.a]
+  if t.kind!=TE_TUPLE||position>t.b: return none
+  ty=ctx.ids[t.a+position-1]
+ _shape(ctx,ty,sdk,mi)
+
+_save_shape(data *Facts,target view_length.Target,shape Shape,go bool) bool uses alloc mem:
+ site=target.site
+ if target.sliced:
+  if shape.field: return false
+  if shape.sdk==view_length.BUFFER: shape.text=false
+ if shape.field:
+  data.selectors.set(site,view_length.FIELD)
+  if go: data.selectors.set(view_length.scalar_site(site),shape.scalar)
+ else: data.selectors.set(site,view_length.sequence(shape.text,go))
+ true
+
+_result_shape(ctx,root const *Ctx,owner str,target view_length.Target,sdk bool) ?Shape:
+ input=root.exprs[target.callee]
+ if input.kind==EK_CALL:
+  return _call_shape(ctx,root,owner,input,target.position,sdk,target.propagated,target.payload)
+ _sdk_field(ctx,owner,input.s,sdk)
+
+// Check the intermediate result in its declaring module. Only cross to a
+// qualified record when both imports identify the same SDK source.
+_method_result(ctx,root const *Ctx,owner str,calls []view_length.Target,data *Facts,go bool) ?uint uses io alloc mem:
+ target=calls[0]
+ di=view_import_result.signature(ctx,root,owner,root.exprs[target.via-1],false)?
+ ret=ctx.fndecls[di].ret
+ if ret>=ctx.tys.len: return none
+ if ctx.tys[ret].kind==TE_PTR: ret=ctx.tys[ret].a
+ if ret>=ctx.tys.len: return none
+ ty=ctx.tys[ret]
+ if ty.kind!=TE_QUAL: return none
+ path=_import_path(ctx,ctx.mods[1],ty.s,true)?
+ if !str.starts_with(path,"std/"): return none
+ slot=NO
+ for k,imp in root.imports:
+  if imp.path!=path: continue
+  if slot!=NO||imp.kind!=IK_NONE: return none
+  slot=k
+ if slot==NO||_import_path(root,root.mods[0],import_alias(root.imports[slot]),true)?!=path: return none
+ peer=ctx_new()
+ defer cli_aux.close_ctx_srcs(&peer)
+ peer.quiet=true
+ if !load.direct_import(&peer,root.files[0].path,root.files[0].src,slot=slot): return none
+ m=peer.mods[1]
+ if !m.is_std||peer.files[m.file].sdk_name!=f"{path}.qq": return none
+ sdk=0
+ // All uses of the same expression share a receiver declaration.
+ for j..calls.len:
+  item=calls[j]
+  if item.via!=target.via||item.factory!=target.factory: continue
+  shape=_result_shape(&peer,root,ty.s2,item,true)?
+  if !_save_shape(data,item,shape,go): return none
+  sdk|=shape.sdk
+  calls[j].source=0
+ sdk
+
+_module_path(root const *Ctx,target view_length.Target) str:
+ if !target.peer: return root.imports[target.slot].path
+ if target.ty!=NO: return root.tys[target.ty].s
+ e=root.exprs[if target.factory!=0: target.factory-1 else: target.callee]
+ if e.kind in EK_TRY,EK_CATCH: e=root.exprs[e.a]
+ if e.kind==EK_CALL: e=root.exprs[e.a]
+ if e.kind==EK_FIELD: root.exprs[e.a].s else: ""
+
+// A peer and an explicit import can use the same spelling for different files.
+// Resolve each group once, keeping only scalar facts after its context closes.
+_sdk_fields(root const *Ctx,calls []view_length.Target,data *Facts,go bool,sdk uint,
+ mod str,slot uint) ?uint uses io mem alloc:
+ ctx=ctx_new()
+ defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ peer=slot==NO
+ if peer:
+  source=f"struct Check: value {mod}.T\n"
+  if !load.direct_import(&ctx,root.files[0].path,source.as_str(),true): return none
+ elif !load.direct_import(&ctx,root.files[0].path,root.files[0].src,slot=slot): return none
+ win=ctx.source_windows
+ sdk_path=if peer: f"std/{mod}.qq" else: f"{mod}.qq"
+ canonical=ctx.mods[1].is_std&&ctx.files[ctx.mods[1].file].sdk_name==sdk_path
+ sibling=source_path.parent(ctx.files[0].path,win)==source_path.parent(ctx.files[1].path,win)
+ same_sdk=canonical||sibling
+ for i..calls.len:
+  target=calls[i]
+  if target.source!=view_length.FIELD||target.peer!=peer||_module_path(root,target)!=mod: continue
+  calls[i].source=0
+  owner=""
+  optional=false
+  if target.factory!=0:
+   base=root.exprs[target.factory-1]
+   caught=base.kind==EK_CATCH
+   propagated=base.kind==EK_TRY||caught
+   if propagated: base=root.exprs[base.a]
+   di=view_import_result.signature(&ctx,root,"",base,false,unpack=propagated) else return none
+   f=ctx.fndecls[di]
+   ret=f.ret
+   // Check the declared type of each positional integer.
+   field=target.via!=0&&root.exprs[target.via-1].kind==EK_FIELD
+   if target.via!=0&&!field:
+    for j..root.explicit_args(&base):
+     ty=ctx.params[f.par_s+j].ty
+     if ty>=ctx.tys.len||ctx.tys[ty].kind!=TE_NAMED||ctx.tys[ty].s!="uint": return none
+   // A single question mark consumes either the error or one optional layer.
+   optional=propagated&&!f.fallible
+   if optional:
+    if caught: return none
+    if target.indexed!=0||root.exprs[target.callee].kind!=EK_FIELD: return none
+    if ret>=ctx.tys.len||ctx.tys[ret].kind!=TE_OPT: return none
+    ret=ctx.tys[ret].a
+   if ret>=ctx.tys.len: return none
+   if field:
+    if optional||ctx.tys[ret].kind!=TE_NAMED: return none
+    ret=_declared_field(&ctx,ctx.tys[ret].s,root.exprs[target.via-1].s) else return none
+    if ret>=ctx.tys.len||!(ctx.tys[ret].kind in TE_QUAL,TE_GENERIC): return none
+   if ctx.tys[ret].kind in TE_QUAL,TE_GENERIC:
+    if optional||target.indexed!=0||target.via!=0&&!field||root.exprs[target.callee].kind!=EK_CALL: return none
+    shape=_shape(&ctx,ret,same_sdk) else return none
+    if shape.sdk==0: return none
+    calls[i].source=shape.sdk
+    sdk|=shape.sdk
+    continue
+   if ctx.tys[ret].kind!=TE_NAMED: return none
+   owner=ctx.tys[ret].s
+  elif target.ty!=NO:
+   t=root.tys[target.ty]
+   owner=if t.kind==TE_QUAL: t.s2 else: t.s
+  if target.indexed!=0:
+   field=_declared_field(&ctx,owner,root.exprs[target.indexed-1].s) else return none
+   if field>=ctx.tys.len: return none
+   container=ctx.tys[field]
+   item=container.a
+   if container.kind==TE_GENERIC:
+    layout=_shape(&ctx,field,same_sdk) else return none
+    if layout.sdk!=view_length.VECTOR: return none
+    sdk|=layout.sdk
+    item=ctx.ids[item]
+   elif !(container.kind in TE_ARRAY,TE_SLICE): return none
+   if item>=ctx.tys.len||ctx.tys[item].kind!=TE_NAMED: return none
+   owner=ctx.tys[item].s
+  if target.via!=0:
+   if !canonical: return none
+   more=_method_result(&ctx,root,owner,calls[i..],data,go)?
+   sdk|=more
+   continue
+  shape=_result_shape(&ctx,root,owner,target,same_sdk)?
+  sdk|=shape.sdk
+  if !_save_shape(data,target,shape,go): return none
+ // The same import can supply both a tuple result and the container layout.
+ used=if mod=="std/str": view_length.BUFFER elif mod=="std/vec": view_length.VECTOR else: 0
+ if sdk&used!=0:
+  if !_layout(&ctx,root,calls,used,data,go): return none
+  sdk&=~used
+ sdk
+
+pkg resolve(root const *Ctx,calls []view_length.Target,sdk uint,data *Facts,go bool) bool uses io mem alloc:
+ if sdk&view_length.FIELD!=0:
+  for i..calls.len:
+   target=calls[i]
+   if target.source!=view_length.FIELD: continue
+   path=_module_path(root,target)
+   if path.len==0: return false
+   sdk=_sdk_fields(root,calls,data,go,sdk,path,target.slot) else return false
+ _sdk_layout(root,calls,sdk,data,go)

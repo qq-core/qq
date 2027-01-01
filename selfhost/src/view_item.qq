@@ -61,9 +61,11 @@ _infer(use v *View,id,ty uint) (uint,byte):
 // Resolve the argument before a later declaration can hide its name.
 pkg capture(v *View,cursor *Binding,id uint):
  e=v.tree.exprs[id]
+ source_ty=NO
  if e.kind==EK_IDENT:
   if src=v.binding(e.s):
    cursor.sdk=src.sdk
+   source_ty=src.ty
    cursor.cursor_elem=src.cursor_elem
    cursor.cursor_kind=src.cursor_kind
    if src.borrowed_item||src.tuple_pair||src.implicit_tuple:
@@ -72,7 +74,12 @@ pkg capture(v *View,cursor *Binding,id uint):
     cursor.implicit_tuple=src.implicit_tuple
     if src.tuple_pair: view_member.bind_entries(cursor,view_member.bound(src),true)
    if src.cursor_elem!=0: return
- elif cursor.ty==NO&&v.tree.imports.len>0: cursor.sdk=view_try.receiver_result(v,id)
+ elif cursor.ty==NO&&v.tree.imports.len>0:
+  if e.kind==EK_FIELD&&v.facts.offline&&v.lang==GO: source_ty=view_names.expr_type(v,id)
+  else: cursor.sdk=view_try.receiver_result(v,id)
+ if cursor.ty==NO&&source_ty<v.tree.tys.len&&v.tree.imports.len>0:
+  mod,_=view_try.sdk_type(v,source_ty)
+  if mod.len>0: cursor.ty=source_ty
  if cursor.iteration!=view_loop.ITERATOR: return
  ty,kind=_infer(v,id,view_names.expr_type(v,id))
  if ty==NO: return
@@ -97,31 +104,40 @@ pkg bind(use v *View,item *Binding,source,source_ty uint):
  item.implicit_tuple=true
  item.borrowed_item=kind==view_sdk.REF
 
-// Go ranges over code points in a string. Mark only the tuple positions that need bytes.
-pkg text_fields(use v *View,id uint) uint:
+// String iteration and length both use byte offsets.
+pkg text_fields(use v *View,id uint,source,local *uint) uint:
  with tree
  e=exprs[id]
  if e.kind==EK_TRUST&&e.b>0:
   st=stmts[ids[e.a+e.b-1]]
   if st.kind!=SK_EXPR: return 0
-  e=exprs[st.a]
+  id=st.a
+  e=exprs[id]
  if e.kind==EK_STRUCT&&e.a==NO&&e.flag:
   bits=0
   for i..e.c:
    if i<64&&view_loop.iteration(v,lfields[e.b+i].val,true)==view_loop.GO_TEXT: bits|=1<<i
   return bits
- if view_block.optional_exit(tree,e): e=exprs[ifs[e.a].cond]
- if e.kind==EK_TRY: e=exprs[e.a]
+ if view_block.optional_exit(tree,e):
+  id=ifs[e.a].cond
+  e=exprs[id]
+ if e.kind==EK_TRY:
+  id=e.a
+  e=exprs[id]
  if e.kind!=EK_CALL||view_scope.implicit(v): return 0
  ty=view_fn_result.call_type(v,e)
  if ty!=NO:
   if ty<tys.len&&tys[ty].kind==TE_OPT: ty=tys[ty].a
   if ty>=tys.len||tys[ty].kind!=TE_TUPLE: return 0
+  // A tuple from a generic declaration can still contain the callee's type parameters.
+  di=view_names.declaration(v,e)
+  if di!=NO&&fndecls[di].tp_n==0&&fndecls[di].rtp_n==0: *local=ty
   bits=0
   for i..tys[ty].b:
    if i<64&&view_length.string_type(v,ids[tys[ty].a+i]): bits|=1<<i
   return bits
  callee=exprs[e.a]
+ if !facts.offline&&e.c==0: *source=id+1
  mod=module(v,callee)
  if mod.len!=0: return view_sdk.text_fields(mod,"",callee.s)
  path,owner=view_try.sdk_receiver(v,callee)

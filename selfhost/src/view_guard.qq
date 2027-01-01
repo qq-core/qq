@@ -9,7 +9,7 @@ const _NONZERO=3
 const _NONNIL=4
 const _UNRESOLVED=5
 
-struct Guard: ty,display,at,size uint,kind byte,checked bool
+struct Guard: ty,display,at,size uint,kind,sdk byte
 
 // Only an explicit scalar or pointer result can skip full type checking.
 pkg declared_kind(ctx const *Ctx,ty uint,go bool) ?uint:
@@ -25,7 +25,7 @@ pkg declared_kind(ctx const *Ctx,ty uint,go bool) ?uint:
   if k>=T_U8&&k<=T_I64: return _NONZERO
  none
 
-pkg checked_kind(sm const *tys.Sema,ty uint,go bool) uint:
+pkg checked_kind(sm *tys.Sema,ty uint,go bool) uint uses io alloc mem:
  t=sm.tys[ty]
  if t.kind==tys.K_BOOL: return _BOOL
  if t.kind in tys.K_INT,tys.K_ENUM: return _NONZERO
@@ -33,6 +33,9 @@ pkg checked_kind(sm const *tys.Sema,ty uint,go bool) uint:
  if sm.is_opt(ty):
   if !go: return _OPTION
   if sm.tys[t.a].kind in tys.K_BOOL,tys.K_INT,tys.K_FLOAT,tys.K_PTR,tys.K_FNPTR,tys.K_STR,tys.K_SLICE: return _OPTION
+  // A type can lack a cached cleanup plan even after checking its caller.
+  if sm.tys[t.a].kind==tys.K_STRUCT&&tuple_chk.tuple_sid(sm,t.a)==NO&&erased.signature(sm,t.a)==NO:
+   if !drop_plan.type_has_close(sm,t.a): return _OPTION
  NO
 
 // Only actual guard sites can request another pass. Local initializers
@@ -40,6 +43,8 @@ pkg checked_kind(sm const *tys.Sema,ty uint,go bool) uint:
 _named(use v *View,id,at uint) Guard:
  guard=_input(v,id)
  if at==NO: return guard
+ // A known optional tag does not prove that its payload can be copied.
+ if lang==GO&&guard.kind==_OPTION&&guard.sdk==0&&!plain_payload(v,guard.ty): guard=Guard{}
  if guard.kind!=0:
   // Preserve the syntax pass's answer for the single-import resolver.
   if tree.imports.len==1: facts.guards.set(at,guard.kind)
@@ -48,7 +53,7 @@ _named(use v *View,id,at uint) Guard:
   if kind==NO:
    raw=true
    return guard
-  return Guard{ty=NO kind=kind as byte checked=true}
+  return Guard{ty=NO kind=kind as byte}
  need_guards=true
  guard
 
@@ -143,11 +148,11 @@ pkg body(use v *View,start,count uint,tail bool,dest uint,guard Guard) uses allo
    return
   name=saved_name(v,guard.at,guard.size)
   if guard.display>0: guard_aliases=true
-  entry=Binding{=name ty=if guard.kind==0: NO else: guard.ty display=guard.display}
+  entry=Binding{=name ty=if guard.kind==0: NO else: guard.ty display=guard.display guard_start=(guard.at+1) as word}
   if guard.kind in _BOOL,_NONZERO:
    entry.guard_kind=guard.kind
    entry.guard_ty=guard.ty
-  names.push(entry)
+  names.push(bind_option(entry,guard.sdk,lang==GO))
  view_block.emit_body(v,start,count,tail,dest=dest)
  names.truncate(mark)
  guard_aliases=outer
@@ -205,28 +210,55 @@ _type(use v *View,ty uint) Guard:
  if k<T_BOOL||k>T_I64||view_type_scope.parameter_at(v,t.s): return Guard{}
  Guard{=ty kind=if k==T_BOOL: _BOOL else: _NONZERO}
 
+// A checked preview resolves the project's imports. Only offline previews need this table.
+pkg sdk_option(use v *View,id uint) byte:
+ with tree
+ if !facts.offline&&facts.options.len==0||imports.len==0||view_scope.implicit(v): return 0
+ e=exprs[id]
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s): return b.guard_sdk
+ if e.kind!=EK_CALL||e.c!=0: return 0
+ argc=tree.explicit_args(&e)
+ callee=exprs[e.a]
+ if !facts.offline:
+  payload=facts.options.get(e.end) else return 0
+  return if view_try.call_module(v,callee).len>0: payload as byte else: 0
+ mod,owner=view_try.sdk_target(v,callee)
+ if mod.len==0: return 0
+ view_sdk_option.payload(mod,owner,callee.s,argc)
+
+pkg bind_option(entry Binding,sdk byte,go bool) Binding:
+ if sdk==view_sdk_option.TEXT:
+  entry.sdk=view_sdk.TEXT
+  if go: entry.iteration=view_loop.GO_TEXT
+ elif sdk==view_length.OPTION_SEQUENCE: entry.sdk=view_sdk.SEQUENCE
+ elif sdk==view_length.OPTION_FIELD: entry.sdk=view_length.FIELD_RESULT
+ entry
+
 _call(use v *View,e Expr) Guard:
  with tree
  di=view_names.declaration(v,e)
- if di==NO: return Guard{}
+ if di==NO:
+  sig=view_names.expr_type(v,e.a)
+  if sig<tys.len&&tys[sig].kind in TE_CLOSURE,TE_FNPTR&&tys[sig].error_contract==0:
+   return _type(v,tys[sig].c)
+  return Guard{}
  f=fndecls[di]
  if f.fallible: return Guard{}
- if f.tp_n==0&&f.rtp_n==0: return _type(v,f.ret)
- if args=view_specialize.call(v,e):
+ if args=view_specialize.call(v,e,di):
   guard=_type(v,view_specialize.resolve(tree,args,f.ret))
   if guard.kind==_OPTION: guard.ty=view_specialize.resolve(tree,args,guard.ty)
-  if guard.kind!=0: return guard
- // The outer optional is guaranteed even when its payload type cannot be recovered.
- if f.ret<tys.len&&tys[f.ret].kind==TE_OPT: return Guard{ty=NO kind=_OPTION}
- Guard{}
+  return guard
+ // A generic declaration can still return a fixed type.
+ _type(v,f.ret)
 
-_bound(use v *View,ty,known uint,kind byte) Guard:
+_bound(v *View,ty,known uint,kind,sdk byte) Guard:
  if kind==_UNRESOLVED: return Guard{}
- if kind!=0: return Guard{ty=known =kind}
+ if kind!=0: return Guard{ty=known =kind =sdk}
  _type(v,ty)
 
 _ident(use v *View,id uint,e Expr) Guard:
- if b=v.binding(e.s): return _bound(v,b.ty,b.guard_ty,b.guard_kind)
+ if b=v.binding(e.s): return _bound(v,b.ty,b.guard_ty,b.guard_kind,b.guard_sdk)
  ty=view_names.expr_type(v,id)
  _type(v,ty)
 
@@ -237,6 +269,12 @@ _input(use v *View,id uint) Guard:
   // An identifier loses its optional tag. A call can infer errors from its
   // body and still return an optional, so let the checker decide that case.
   source=exprs[e.a]
+  if source.kind==EK_CALL&&!view_scope.implicit(v):
+   di=view_names.declaration(v,source)
+   if di!=NO:
+    f=fndecls[di]
+    if f.fallible&&f.tp_n==0&&f.rtp_n==0&&f.ret<tys.len&&tys[f.ret].kind==TE_OPT:
+     if lang!=GO||tys[tys[f.ret].a].kind in TE_NAMED,TE_PTR,TE_FNPTR,TE_SLICE: return _type(v,f.ret)
   if source.kind==EK_IDENT:
    parent=_ident(v,e.a,source)
    if parent.kind==_OPTION: return _type(v,parent.ty)
@@ -245,6 +283,8 @@ _input(use v *View,id uint) Guard:
  if e.kind==EK_CALL:
   known=_call(v,e)
   if known.kind!=0: return known
+  sdk=sdk_option(v,id)
+  if sdk!=0: return Guard{ty=NO kind=_OPTION =sdk}
   // Vector pop is a prelude operation and does not have a declaration in this file.
   ty=view_optional.loop_payload(v,id)
   if ty!=NO: return Guard{=ty kind=_OPTION}
@@ -255,17 +295,21 @@ _input(use v *View,id uint) Guard:
  if e.kind in EK_INT,EK_CHAR: return Guard{ty=NO kind=_NONZERO}
  if e.kind in EK_CAST,EK_DEREF,EK_FIELD,EK_INDEX:
   ty=view_names.expr_type(v,id)
-  return _type(v,ty)
+  guard=_type(v,ty)
+  if guard.kind==_OPTION: guard.ty=view_member.payload(v,e,ty)
+  return guard
  Guard{}
 
 _named_local(ctx const *Ctx,name str,id uint) bool:
  name.len>0&&name!="$v"&&id<ctx.exprs.len&&ctx.exprs[id].kind==EK_IDENT
 
 // Only named identifier conditions need facts from earlier initializers.
-pkg needs_local_facts(ctx const *Ctx) bool:
+pkg needs_local_facts(ctx const *Ctx,offline bool) bool:
  for branch in ctx.ifs: if branch.has_bind&&_named_local(ctx,branch.bind,branch.cond): return true
  for arm in ctx.elifs: if arm.has_bind&&_named_local(ctx,arm.bind,arm.cond): return true
- for s in ctx.stmts: if s.kind==SK_WHILE&&s.flag&&_named_local(ctx,s.s,s.a): return true
+ for s in ctx.stmts:
+  if s.kind==SK_WHILE&&s.flag&&_named_local(ctx,s.s,s.a): return true
+  if offline&&s.kind==SK_DECL&&s.a==NO&&_named_local(ctx,s.s,statement_input(ctx,s,true)): return true
  false
 
 // Remember the initializer's guard type before another declaration can hide it.
@@ -294,6 +338,10 @@ pkg default_type(use v *View,id uint) bool uses alloc:
  true
 
 // Only unwrap a payload whose scope cannot require an implicit drop.
+pkg plain_payload(use v const *View,ty uint) bool:
+ budget=32
+ _plain_payload(tree,&idx,ty,&budget)
+
 _plain_payload(ctx const *Ctx,rows const *sigs.LineIdx,id uint,budget *uint) bool:
  with ctx
  if id>=tys.len||*budget==0: return false
@@ -333,8 +381,6 @@ pkg binding_safe(use v const *View,name str) bool:
 
 _go_safe(use v *View,name str,guard Guard) bool:
  if !binding_safe(v,name): return false
- budget=32
- if guard.kind==_OPTION&&!guard.checked&&!_plain_payload(tree,&idx,guard.ty,&budget): return false
  if guard.kind in _OPTION,_NONNIL&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")): return false
  true
 
@@ -358,14 +404,15 @@ _head(use v *View,prefix str,id,start,size,slot uint,guard Guard,loop bool=false
  elif guard.kind!=_BOOL: v.put(if loop: " == nil" else: " != nil")
  v.begin()
 
-_bind(use v *View,name str,slot uint,guard Guard) uses alloc:
+_bind(use v *View,name str,slot,at uint,guard Guard) uses alloc:
  v.line(seen);_=view_names.go_escape(v,name);v.put(name)
  v.put(if guard.kind==_OPTION: " := *" else: " := ");view_names.put_temp(v,slot)
  v.line(seen)
  v.put("_ = ")
  _=view_names.go_escape(v,name)
  v.put(name)
- names.push(Binding{=name ty=guard.ty initial=NO})
+ entry=Binding{=name ty=guard.ty initial=NO guard_start=(at+1) as word}
+ names.push(bind_option(entry,guard.sdk,lang==GO))
 
 // A let binding names the tested value on the declaration.
 pkg statement_input(ctx const *Ctx,s Stmt,go bool) uint:
@@ -406,7 +453,7 @@ pkg go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uin
  mark=names.len
  if name!="_"&&count>0:
   if tree.stmts[tree.ids[start]].line>seen: v.pending_comment()
-  _bind(v,name,slot,guard)
+  _bind(v,name,slot,at,guard)
  view_block.emit_body(v,start,count,tail,dest=dest)
  names.truncate(mark);v.end_block()
 
@@ -434,9 +481,14 @@ _same_guard_type(use v *View,a,b uint) bool:
 pkg reassign_local(use v *View,slot,id uint):
  item=names[slot]
  if item.written_type||item.origin==0&&item.ty<tree.tys.len: return
- current=_bound(v,item.ty,item.guard_ty,item.guard_kind);next=_input(v,id)
+ current=_bound(v,item.ty,item.guard_ty,item.guard_kind,item.guard_sdk)
+ next=_input(v,id)
  // A literal can have a known test without a type node.
  if current.kind in _BOOL,_NONZERO&&current.kind==next.kind: return
+ // Matching optional results have a known payload but no local type node.
+ if current.sdk!=0&&next.sdk==current.sdk: return
  if current.kind==0||next.kind!=current.kind||!_same_guard_type(v,current.ty,next.ty):
   next=Guard{ty=NO kind=_UNRESOLVED}
- names[slot].guard_ty=next.ty;names[slot].guard_kind=next.kind
+ names[slot].guard_ty=next.ty
+ names[slot].guard_kind=next.kind
+ names[slot].guard_sdk=next.sdk

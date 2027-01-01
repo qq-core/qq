@@ -31,16 +31,27 @@ Imports.owner(root,ctx const *Ctx,id uint) ?str:
  if ty<tys.len&&tys[ty].kind==TE_QUAL&&tys[ty].s==import_alias(imp): return tys[ty].s2
  none
 
-_signature(ctx const *Ctx,owner,name str,argc uint,fallible bool) ?uint:
+pkg signature(ctx,root const *Ctx,owner str,call Expr,fallible bool,unpack bool=false,mi uint=1,
+ width bool=false) ?uint:
+ name=root.exprs[call.a].s
+ argc=root.explicit_args(&call)
  found=NO
- m=ctx.mods[1]
+ m=ctx.mods[mi]
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
   if d.kind!=DK_FN: continue
   f=ctx.fndecls[d.a]
   if f.name!=name||f.recv!=owner: continue
-  if found!=NO||!doc.pub_fn(ctx,m,f)||f.fallible!=fallible||f.tp_n!=0||f.rtp_n!=0: return none
-  if f.par_n!=argc: return none
+  if owner.len==0:
+   if imports.hidden(ctx,0,mi,name): return none
+  elif !doc.pub_fn(ctx,m,f): return none
+  if found!=NO||!unpack&&f.fallible!=fallible||!width&&f.tp_n!=0: return none
+  // A generic receiver can change the element type without changing a slice or array result.
+  if f.rtp_n!=0&&(f.ret>=ctx.tys.len||!(ctx.tys[f.ret].kind in TE_SLICE,TE_ARRAY)): return none
+  if argc>f.par_n: return none
+  if argc<f.par_n:
+   for j..argc: if root.cargs[call.d+j].has_name: return none
+   for j in argc..f.par_n: if ctx.params[f.par_s+j].def_e==NO: return none
   if fallible:
    if f.ret==NO&&!view_fn_result.known_void(ctx,f): return none
    if f.ret!=NO&&ctx.tys[f.ret].kind==TE_OPT: return none
@@ -55,7 +66,7 @@ Imports.result(root const *Ctx,ctx *Ctx,id uint,fallible bool) ?uint uses io all
  if root.exprs[call.a].kind==EK_IDENT&&sites[id]!=peer_refs.FREE: return none
  if ctx.mods.len==0&&!load.direct_import(ctx,root.files[0].path,root.files[0].src): return none
  receiver=owner(root,ctx,id) else return none
- di=_signature(ctx,receiver,root.exprs[call.a].s,root.explicit_args(&call),fallible) else return none
+ di=signature(ctx,root,receiver,call,fallible) else return none
  ctx.fndecls[di].ret
 
 struct Pending: at,id uint
@@ -117,6 +128,11 @@ pkg single(root const *Ctx,lang uint,facts *Facts,guards bool) bool uses io allo
   if !(root.tys[ty].kind in TE_SLICE,TE_ARRAY): return false
   facts.loops.set(view_loop.loop_site(s),0)
  for e in root.exprs:
+  // An unresolved guard can stop printing before later selections are visited.
+  if guards&&e.kind==EK_FIELD&&e.s=="len":
+   ty=imports.written(root,e.a) else return false
+   if !(root.tys[ty].kind in TE_SLICE,TE_ARRAY): return false
+   continue
   if e.kind!=EK_FIELD||e.end==0: continue
   ty=imports.written(root,e.a) else return false
   if root.tys[ty].kind!=TE_TUPLE: return false
@@ -142,3 +158,86 @@ pkg single(root const *Ctx,lang uint,facts *Facts,guards bool) bool uses io allo
   kind=view_guard.declared_kind(&ctx,ret,go) else return false
   facts.guards.set(item.at,kind)
  facts.calls.len>0||pending.len>0
+
+// An uninstantiated body has no expression types. A direct import can still
+// declare its result. The renderer checks for lexical shadowing.
+_module(sm const *tys.Sema,callee Expr,sdk bool) ?uint uses alloc mem:
+ with sm.ctx
+ if callee.kind!=EK_IDENT&&(callee.kind!=EK_FIELD||exprs[callee.a].kind!=EK_IDENT): return none
+ root=mods[0]
+ for i in root.imp_s..root.imp_s+root.imp_n:
+  imp=imports[i]
+  if imp.target>=mods.len||sdk&&!mods[imp.target].is_std: continue
+  if callee.kind==EK_IDENT:
+   if imp.kind==IK_LIST:
+    for j..imp.item_n:
+     if imp_items[imp.item_s+j].name==callee.s: return imp.target
+  elif imp.kind!=IK_LIST&&import_alias(imp)==exprs[callee.a].s: return imp.target
+ if !sdk&&callee.kind==EK_FIELD:
+  peer=sm.lookup_member_mod(0,exprs[callee.a].s,callee.s)
+  if peer<mods.len&&peer!=0: return peer
+ none
+
+// A generic function can declare the number of results without a specialization.
+pkg declared_width(sm const *tys.Sema,id uint) ?uint uses alloc mem:
+ ctx=sm.ctx
+ call=ctx.exprs[id]
+ if call.kind!=EK_CALL: return none
+ mi=_module(sm,ctx.exprs[call.a],false) else return none
+ index=signature(ctx,ctx,"",call,true,mi=mi,width=true) else return none
+ f=ctx.fndecls[index]
+ if f.ret==NO: 0 else: view_fn_result.declared(ctx,f.ret)
+
+pkg imported(sm *tys.Sema,id uint,sdk bool,position uint=0,propagated bool=false,
+ width ?*uint=none) ?uint uses alloc mem:
+ call=sm.ctx.exprs[id]
+ if call.kind==EK_TRY:
+  propagated=true
+  call=sm.ctx.exprs[call.a]
+ if !sdk&&call.kind in EK_FIELD,EK_IDENT:
+  mi=_module(sm,call,false) else return none
+  if imports.hidden(sm.ctx,0,mi,call.s): return none
+  key=pool.key_mi(&sm.ctx.sp,mi,call.s)
+  cid=sm.const_map.get(key) else return none
+  c=sm.consts[cid]
+  if c.ready&&!c.is_priv: return c.ty
+  return none
+ if call.kind!=EK_CALL||call.c!=0||call.end==0: return none
+ callee=sm.ctx.exprs[call.a]
+ mi=_module(sm,callee,sdk) else return none
+ result_type(sm,mi,"",call,position,propagated,width)
+
+pkg result_type(sm const *tys.Sema,mi uint,owner str,call Expr,position uint,propagated bool=false,
+ width ?*uint=none) ?uint uses alloc mem:
+ fid=imports.lookup_fn(sm,mi,owner,sm.ctx.exprs[call.a].s) else return none
+ f=sm.fns[fid]
+ if f.is_priv||f.fallible!=propagated&&position==0||f.is_mono||f.decl==0: return none
+ argc=sm.ctx.explicit_args(&call)
+ if argc>f.par_n: return none
+ if argc<f.par_n:
+  required=0
+  for i..f.par_n: if !sm.fparams[f.par_s+i].has_def: required++
+  if argc<required: return none
+ if f.ret>=sm.tys.len: return none
+ decl=sm.ctx.fndecls[f.decl-1]
+ if !doc.pub_fn(sm.ctx,sm.ctx.mods[mi],decl): return none
+ if position==0:
+  if out=width: if decl.ret<sm.ctx.tys.len: *out=view_fn_result.declared(sm.ctx,decl.ret)
+  return f.ret
+ ty=if sm.is_opt(f.ret): sm.tys[f.ret].a else: f.ret
+ sid=tuple_chk.tuple_sid(sm,ty)
+ if sid==NO||position>sm.structs[sid].f_n: return none
+ sm.sfields[sm.structs[sid].f_s+position-1].ty
+
+pkg optional(sm *tys.Sema,id uint,go bool) byte uses alloc mem io:
+ ret=imported(sm,id,true) else return 0
+ if !sm.is_opt(ret): return 0
+ ty=sm.tys[ret].a
+ if ty==tys.T_STR: return view_sdk_option.TEXT
+ if sm.tys[ty].kind==tys.K_SLICE: return view_length.OPTION_SEQUENCE
+ if sm.tys[ty].kind!=tys.K_STRUCT||sm.vec_buf_elem(ty)!=NO: return 0
+ if go&&view_guard.checked_kind(sm,ret,true)==NO: return 0
+ record=sm.structs[sm.tys[ty].a]
+ for j..record.f_n:
+  if sm.sfields[record.f_s+j].name=="len": return view_length.OPTION_FIELD
+ 0

@@ -155,7 +155,7 @@ _vec_pop(use v *View,id uint,local_only bool=false) uint:
   ty=tys[ty].a
   if ty>=tys.len: return NO
  if local_only:
-  elem=view_names.prelude_vec_type_element(v,ty)
+  elem=view_vec.prelude_vec_type_element(v,ty)
   return if _scalar(v,elem): elem else: NO
  t=tys[ty]
  if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
@@ -169,7 +169,7 @@ pkg loop_payload(use v *View,id uint) uint:
  if ty==NO||view_names.type_parameter(v,tree.tys[ty].s): return NO
  ty
 
-_let_payload(use v *View,id uint,name str) ?uint:
+_let_payload(use v *View,id uint,name str,sdk byte) ?uint:
  with tree
  e=exprs[id]
  ty=NO
@@ -183,23 +183,33 @@ _let_payload(use v *View,id uint,name str) ?uint:
   di=view_names.declaration(v,e)
   if di==NO:
    if propagate: return none
-   return view_guard.checked_option(v,name)
+   if sdk!=0: return NO
+   return if facts.offline: none else: view_guard.checked_option(v,name)
   f=fndecls[di]
   // A question mark on an infallible call removes the optional itself.
   if f.tp_n!=0||f.rtp_n!=0||f.fallible!=propagate: return none
   ty=f.ret
  elif e.kind==EK_FIELD:
   ty=view_names.expr_type(v,id)
-  if ty==NO: ty=view_member.field_type(v,view_length.base_type(v,e.a),e.s)
   if ty==NO: return view_guard.checked_option(v,name)
- elif !_guard_input(v,id): return none
+ elif e.kind==EK_IDENT&&sdk!=0: return NO
+ elif !_guard_input(v,id):
+  if e.kind==EK_IDENT&&!facts.offline: return view_guard.checked_option(v,name)
+  return none
  elif e.kind==EK_IDENT: ty=view_names.expr_type(v,id)
  if ty==NO: ty=_payload(v,id)
  else:
-  if ty>=tys.len||tys[ty].kind!=TE_OPT||view_guard.declared_kind(tree,ty,true)==none: return none
-  ty=tys[ty].a
-  if tys[ty].kind!=TE_NAMED: return ty
-  if !_scalar(v,ty): return none
+  if ty>=tys.len||tys[ty].kind!=TE_OPT: return none
+  payload=view_member.payload(v,e,ty)
+  if payload>=tys.len: return none
+  t=tys[payload]
+  if view_guard.declared_kind(tree,ty,true)!=none:
+   if t.kind!=TE_NAMED: return payload
+   if !_scalar(v,payload): return none
+  else:
+   if !(t.kind in TE_QUAL,TE_NAMED): return none
+   if !view_guard.plain_payload(v,payload): return view_guard.checked_option(v,name)
+  ty=payload
  if ty==NO||view_type_scope.parameter_at(v,tys[ty].s)||view_names.type_parameter(v,tys[ty].s): return none
  ty
 
@@ -208,7 +218,8 @@ pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
  if !view_block.exits(tree,b.eb_s,b.eb_n)||!view_guard.binding_safe(v,st.s):
   raw=true
   return
- ty=_let_payload(v,b.cond,st.s) else {
+ sdk=view_guard.sdk_option(v,b.cond)
+ ty=_let_payload(v,b.cond,st.s,sdk) else {
   raw=true
   return
  }
@@ -219,7 +230,8 @@ pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
  v.put(" := *");v.put(tmp);v.line(seen)
  // A qq binding may be unused even though Go requires a local use.
  v.put("_ = ");v.put(st.s,true);sites.truncate(mark)
- names.push(Binding{name=st.s ty=ty})
+ entry=Binding{name=st.s ty=ty}
+ names.push(view_guard.bind_option(entry,sdk,true))
 
 // Checked indexing adds one layer outside the element type. A call or
 // binding instead names the optional itself. An exiting handler has

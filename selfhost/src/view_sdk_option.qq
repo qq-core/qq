@@ -1,0 +1,74 @@
+/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-options.
+pkg const SCALAR=1
+pkg const TEXT=2
+
+pkg payload(mod,owner,name str,argc uint) byte:
+ if mod=="bytes"&&owner==""&&argc==2&&name in "find_byte","index_of","read_u16_be_checked": return SCALAR
+ if mod=="bytes"&&owner==""&&argc==2&&name in "read_u16_le_checked","read_u24_be_checked": return SCALAR
+ if mod=="bytes"&&owner==""&&argc==2&&name in "read_u32_be_checked","read_u32_le_checked": return SCALAR
+ if mod=="bytes"&&owner==""&&argc==2&&name in "read_u64_be_checked","read_u64_le_checked": return SCALAR
+ if mod=="cli"&&owner=="Args"&&argc==1&&name in "get_i64","get_u64": return SCALAR
+ if mod=="cli"&&owner=="Args"&&argc==1&&name=="get": return TEXT
+ if mod=="cli"&&owner=="Args"&&argc==2&&name=="get_at": return TEXT
+ if mod=="cli"&&owner=="Values"&&argc==0&&name=="next": return TEXT
+ if mod=="csv"&&owner=="Row"&&argc==1&&name=="at": return TEXT
+ if mod=="csv"&&owner=="Table"&&argc==2&&name=="at": return TEXT
+ if mod=="errors"&&owner=="Chain"&&argc==1&&name=="at": return TEXT
+ if mod=="fs"&&owner=="LinesIter"&&argc==0&&name=="next": return TEXT
+ if mod=="h2"&&owner=="H2Resp"&&argc==1&&name=="header": return TEXT
+ if mod=="hpack"&&owner==""&&argc==3&&name=="dec_int": return SCALAR
+ if mod=="html"&&owner=="Tag"&&argc==1&&name=="attr": return TEXT
+ if mod=="http"&&owner=="Req"&&argc==0&&name=="authority": return TEXT
+ if mod=="http"&&owner=="Req"&&argc==1&&name in "header","raw_header": return TEXT
+ if mod=="http"&&owner=="ReqReader"&&argc==0&&name=="deadline": return SCALAR
+ if mod=="http"&&owner=="Resp"&&argc==1&&name=="header": return TEXT
+ if mod=="http_wire"&&owner==""&&argc==1&&name=="decimal": return SCALAR
+ if mod=="http_wire"&&owner==""&&argc==3&&name in "chunk_size","token","value_end": return SCALAR
+ if mod=="http_wire"&&owner==""&&argc==4&&name=="crlf": return SCALAR
+ if mod=="json"&&owner==""&&argc==1&&name=="arr_len": return SCALAR
+ if mod=="json"&&owner==""&&argc==2&&name in "arr_get","obj_get": return TEXT
+ if mod=="json"&&owner=="ArrIter"&&argc==0&&name=="next": return TEXT
+ if mod=="json"&&owner=="Parser"&&argc==0&&name in "parse_bool","parse_f64","parse_i64","parse_u64": return SCALAR
+ if mod=="json"&&owner=="Parser"&&argc==0&&name=="peek": return SCALAR
+ if mod=="json"&&owner=="Parser"&&argc==0&&name=="parse_raw_str": return TEXT
+ if mod=="json_ext"&&owner==""&&argc==1&&name=="parse_f64_str": return SCALAR
+ if mod=="json_ext"&&owner==""&&argc==3&&name=="read_f64": return SCALAR
+ if mod=="json_pull"&&owner=="Pull"&&argc==0&&name in "parse_bool","parse_f64","parse_i64","parse_u64": return SCALAR
+ if mod=="json_pull"&&owner=="Pull"&&argc==0&&name in "next_key","parse_raw_str","raw_val": return TEXT
+ if mod=="json_view"&&owner==""&&argc==1&&name in "optional","raw": return TEXT
+ if mod=="kv"&&owner=="Db"&&argc==1&&name=="get": return TEXT
+ if mod=="log"&&owner==""&&argc==1&&name=="parse_level": return SCALAR
+ if mod=="map"&&owner=="StrMap"&&argc==1&&name=="get": return SCALAR
+ if mod=="map"&&owner=="U64Map"&&argc==1&&name=="get": return SCALAR
+ if mod=="math"&&owner==""&&argc==1&&name=="checked_neg_i64": return SCALAR
+ if mod=="math"&&owner==""&&argc==2&&name in "checked_add_i64","checked_add_u64","checked_div_i64": return SCALAR
+ if mod=="math"&&owner==""&&argc==2&&name in "checked_mod_i64","checked_mul_i64","checked_mul_u64": return SCALAR
+ if mod=="math"&&owner==""&&argc==2&&name in "checked_sub_i64","checked_sub_u64": return SCALAR
+ if mod=="mem"&&owner=="Arena"&&argc==1&&name=="dup": return TEXT
+ if mod=="net"&&owner=="Poller"&&argc==1&&name=="ready_at": return SCALAR
+ if mod=="os"&&owner==""&&argc==0&&name=="home_dir": return TEXT
+ if mod=="os"&&owner==""&&argc==1&&name in "arg_at","env": return TEXT
+ if mod=="owned_set"&&owner=="Iter"&&argc==0&&name=="next": return TEXT
+ if mod=="regex"&&owner=="Captures"&&argc==2&&name=="get": return TEXT
+ if mod=="regex"&&owner=="Scanner"&&argc==1&&name=="try_match": return SCALAR
+ if mod=="sort"&&owner==""&&argc==3&&name in "binary_search_u64","bsearch_i64","bsearch_u64": return SCALAR
+ if mod=="stats"&&owner=="Stats"&&argc==0&&name in "max","mean","min","sample_variance","stddev": return SCALAR
+ if mod=="stats"&&owner=="Stats"&&argc==0&&name=="variance": return SCALAR
+ if mod=="str"&&owner==""&&argc==2&&name in "find","index_of_byte","last_index_of_byte","read_digits8": return SCALAR
+ if mod=="str"&&owner==""&&argc==2&&name=="rfind": return SCALAR
+ if mod=="str"&&owner==""&&argc==2&&name in "strip_prefix_opt","strip_suffix_opt": return TEXT
+ if mod=="str"&&owner=="AsciiWords"&&argc==0&&name=="next": return TEXT
+ if mod=="str"&&owner=="Lines"&&argc==0&&name=="next": return TEXT
+ if mod=="str"&&owner=="Split"&&argc==0&&name=="next": return TEXT
+ if mod=="str"&&owner=="Split"&&argc==1&&name=="nth": return TEXT
+ if mod=="str"&&owner=="SplitByte"&&argc==0&&name=="next": return TEXT
+ if mod=="toml"&&owner=="Doc"&&argc==1&&name in "as_bool","as_int": return SCALAR
+ if mod=="toml"&&owner=="Doc"&&argc==2&&name=="find": return SCALAR
+ if mod=="toml"&&owner=="Doc"&&argc==2&&name=="get": return TEXT
+ if mod=="url"&&owner==""&&argc==2&&name=="query_get": return TEXT
+ if mod=="uuid"&&owner=="Uuid"&&argc==0&&name=="timestamp_ms": return SCALAR
+ if mod=="ws_session"&&owner=="Event"&&argc==0&&name=="close_code": return SCALAR
+ if mod=="yaml"&&owner=="Doc"&&argc==1&&name in "as_bool","as_f64","as_int","get_path": return SCALAR
+ if mod=="yaml"&&owner=="Doc"&&argc==1&&name=="as_str": return TEXT
+ if mod=="yaml"&&owner=="Doc"&&argc==2&&name in "at","get": return SCALAR
+ 0

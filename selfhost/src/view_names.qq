@@ -279,8 +279,10 @@ parameter(use v *View,call Expr,index uint) uint:
   for j..index: if cargs[call.d+j].has_name: return NO
  params[f.par_s+index].ty
 
-pkg hides_module(use v *View,symbol str,explicit_only,called bool) bool:
- if v.known(symbol)||v.field(symbol,called): return true
+pkg hides_module(use v *View,symbol str,explicit_only,called bool,as_type bool=false,earlier bool=false) bool:
+ if !as_type:
+  if v.field(symbol,called): return true
+  if v.known(symbol)&&(!earlier||receiver.len>0||alias_input(v,Expr{s=symbol},true)!=none): return true
  if explicit_only:
   for d in tree.decls if d.name==symbol:
    if d.kind in DK_GLOBAL,DK_CONST,DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN: return true
@@ -358,13 +360,6 @@ pkg go_callback_result(use v *View,lambda Expr,call Expr) ?uint:
  names.truncate(mark)
  result
 
-pkg prelude_vec_type_element(use v *View,id uint) uint:
- with tree
- if id>=tys.len: return NO
- t=tys[id]
- if t.kind!=TE_GENERIC||t.s.len!=0||t.s2!="Vec"||t.b!=1||type_parameter(v,t.s2): return NO
- if view_vec.bare_namespace(tree,true): ids[t.a] else: NO
-
 pkg go_vector(ctx const *Ctx,id uint) bool:
  id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC&&go_vec_type_element(ctx,id)!=NO
 
@@ -407,42 +402,66 @@ pkg dot(ctx const *Ctx,e Expr) bool:
 pkg contextual(ctx const *Ctx,e Expr) bool:
  e.kind in EK_ARRAY,EK_IF||dot(ctx,e)
 
-pkg expr_type(use v *View,id uint) uint:
+// Alias inputs must see the names in scope at the initializer, before any shadow.
+pkg alias_input(use v const *View,e Expr,alias bool) ?Binding:
+ if !alias: return v.binding(e.s)
+ pos=suggest.name_start(tree,e) else return none
+ for i..names.len:
+  b=names[names.len-1-i]
+  if b.name!=e.s: continue
+  // Guard names live in the text pool. Their original byte stays with the binding.
+  if b.guard_start!=0:
+   if (b.guard_start as uint)-1<=pos: return b
+   continue
+  at=suggest.name_start(tree,Expr{s=b.name}) else return none
+  if at<=pos: return b
+ none
+
+// Infer the fixed type at the declaration. An assignment can refer to
+// a branch-local name whose binding is gone by the next use of the value.
+pkg initializer(b const *Binding,id uint) ?uint:
+ if !b.has_initial||b.written_type||b.origin==0||b.origin>id: return none
+ b.origin-1
+
+pkg expr_type(use v *View,id uint,alias bool=false) uint:
  with tree
  if d=destination: if d.id==id&&names[d.slot].ty!=NO: return names[d.slot].ty
  if id==NO||id>=exprs.len: return NO
  e=exprs[id]
  if e.kind in EK_CAST,EK_STRUCT: return e.a
  if e.kind==EK_IDENT:
-  if b=v.binding(e.s):
-   if b.ty>0&&b.ty<tys.len: return b.ty
-   // A later assignment can point back to this name. Infer only from earlier expressions.
-   if b.has_initial&&b.initial<id:
-    ty=expr_type(v,b.initial)
-    if ty>0&&ty<tys.len: return ty
+  if b=alias_input(v,e,alias):
+   if b.ty<tys.len: return b.ty
+   if initial=initializer(&b,id):
+    ty=expr_type(v,initial,true)
+    if ty<tys.len: return ty
    return b.ty
   if v.field(e.s): return view_member.record_field(tree,receiver,e.s)
+  if !view_scope.implicit(v): for i in typed_globals: if decls[i].name==e.s: return decls[i].ty
  if e.kind==EK_FIELD:
   base=exprs[e.a]
   if base.kind==EK_IDENT&&explicit_self(v,base.s): return view_member.record_field(tree,fndecls[current_fn].recv,e.s)
   if part=view_member.entry_field(v,e): return part
-  return view_member.field_type(v,expr_type(v,e.a),e.s)
+  return view_member.field_type(v,expr_type(v,e.a,alias),e.s)
  if e.kind in EK_TRY,EK_DEREF:
   if e.kind==EK_DEREF&&exprs[e.a].kind==EK_IDENT:
-   if b=v.binding(exprs[e.a].s): if b.borrowed_item: return b.ty
-  ty=expr_type(v,e.a)
+   if b=alias_input(v,exprs[e.a],alias): if b.borrowed_item: return b.ty
+  ty=expr_type(v,e.a,alias)
   t=if e.kind==EK_TRY: TE_OPT else: TE_PTR
   if ty<tys.len&&tys[ty].kind==t: return tys[ty].a
   return if e.kind==EK_TRY: ty else: NO
  if e.kind==EK_INDEX:
-  ty=expr_type(v,e.a)
+  ty=expr_type(v,e.a,alias)
   if ty<tys.len:
    t=tys[ty]
-   if t.kind==TE_PTR {ty=t.a;if ty>=tys.len: return NO;t=tys[ty]}
+   if t.kind==TE_PTR:
+    // Indexing a pointer yields the pointee. A vector has its own element type.
+    elem=go_vec_type_element(tree,ty)
+    return if elem!=NO: elem else: t.a
    if t.kind in TE_SLICE,TE_ARRAY: return t.a
    if t.kind==TE_GENERIC: return go_vec_type_element(tree,ty)
   return view_item.slice_element(v,e.a)
- if e.kind==EK_CALL: return view_fn_result.call_type(v,e)
+ if e.kind==EK_CALL: return view_fn_result.call_type(v,e,alias)
  NO
 
 pkg local_type(use v *View,st Stmt) uint:

@@ -7,8 +7,9 @@ const GO=3
 struct Entries: key,value uint,implicit bool
 struct Binding:
  name str,ty,iteration,initial,origin,vec_elem,guard_ty,display uint
- cursor_elem,sdk uint,cursor_kind byte,borrowed_item bool
- entry_key,entry_value uint,entry_pairs,implicit_tuple,has_initial,has_vec_elem,tuple_pair,written_type bool,guard_kind byte
+ cursor_elem,sdk,tuple_call,tuple_slot uint,cursor_kind byte,borrowed_item bool
+ entry_key,entry_value uint,entry_pairs,implicit_tuple,has_initial,has_vec_elem,tuple_pair,written_type bool
+ guard_kind,guard_sdk byte,guard_start word
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint,direct bool
@@ -18,16 +19,17 @@ struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Ar
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
-pkg struct Facts: loops,calls,plain,selectors,guards,callable,parents map.U64Map
-pkg empty_facts() Facts:
- Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
-  map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()}
+pkg struct Facts: loops,calls,plain,selectors,guards,callable,parents,options map.U64Map,offline bool
+pkg empty_facts(offline bool=false) Facts:
+ Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
+  map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() offline}
 
 struct View:
  tree const *Ctx
  text_pool *pool.Pool
  facts Facts
- need_facts,need_guards,check_calls bool
+ need_facts,need_guards,check_calls,need_lengths bool,sdk_lengths uint
+ sdk_calls Vec<view_length.Target>,declared_lengths Vec<view_length.Written>
  callback_types view_specialize.Args
  plain_output,inline_qq,reordered,inline_branch bool,record_ends Vec<uint>
  sites Vec<Site>
@@ -46,7 +48,7 @@ struct View:
  raw,go_fallible,optional_result,go_errors,go_errors_imported,in_test bool
  comments Vec<uint>
  else_at Vec<uint>
- writes,js_closers Vec<uint>,lengths Vec<view_length.Member>
+ writes,js_closers,typed_globals Vec<uint>,lengths Vec<view_length.Member>
  current_fn,tests,block_start,js_start,return_ty,go_expected,py_suffix,go_prefix uint
  names Vec<Binding>
  globals,py_writes,py_nonlocals,py_captures,source_names Vec<str>
@@ -438,7 +440,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0,c
  elif k==EK_FIELD:
   if exprs[e.a].kind==EK_IDENT: qualify(exprs[e.a].s,true)
   if e.s.len>1&&e.s[0]=='_'&&str.is_digit(e.s[1])&&view_member.render(self,e): return
-  elif e.s=="len"&&!called&&!view_length.function(tree,expected)&&bound_type(e)==NO-1: view_length.render(self,e)
+  elif e.s=="len"&&!called&&!view_length.function(tree,expected)&&view_length.render(self,e): return
   elif lang==GO: view_go.selector(self,e)
   else {expr(e.a,11);put(".");put(e.s,true)}
  elif k==EK_INDEX: view_array.index(self,id,e)

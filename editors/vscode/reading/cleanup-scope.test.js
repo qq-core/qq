@@ -351,10 +351,10 @@ get(flag,second bool,s str) uint uses alloc:
     assert.equal(view.lines[row], source.slice(0, start).split('\n').length)
   }
   if (style === 1) {
-    assert.match(view.text, /with closing\(str\.buf_from\(s\)\) as b:\n {12}x, y = \(len\(b\), 2\)/)
+    assert.match(view.text, /with closing\(str\.buf_from\(s\)\) as b:\n {12}x, y = \(byte_len\(b\), 2\)/)
     assert.match(view.text, /nonlocal n\s+n \+= 1\n {12}x, y = \(n, 2\)/)
   } else if (style === 2) {
-    assert.match(view.text, /using b = str\.buf_from\(s\)\s+;\[x, y\] = \[b\.length, 2\]/)
+    assert.match(view.text, /using b = str\.buf_from\(s\)\s+;\[x, y\] = \[byteLength\(b\), 2\]/)
   } else {
     assert.match(view.text, /onBlockExit\(func\(\) \{ b\.close\(\) \}\)\s+x, y = len\(b\), 2/)
   }
