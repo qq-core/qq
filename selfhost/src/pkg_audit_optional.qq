@@ -53,25 +53,26 @@ pkg Presence.payload(sm const *tys.Sema) Presence:
 // Calls, indirect writes and cleanup can change a binding through an alias.
 // A Boolean may be known on just one side. A false value on the left
 // rules that side out when the test succeeds, but proves nothing on failure.
-struct _Sides: left,right ?bool
+struct _Sides: left,right,has_left,has_right bool
 
-_Sides._any() bool: left!=none||right!=none
-
-_Sides._link() ?bool:
- if right!=none: return left
- none
+_sides(a,b ?bool) _Sides: _Sides{a ??false b ??false a!=none b!=none}
+_Sides._any() bool: has_left||has_right
+_Sides._link() ?bool: if has_left&&has_right: left else: none
 
 // Pointer targets are Boolean local IDs plus one. When other is present,
 // target and other belong to the same two sides as the Boolean values.
-pkg struct Binding: lid uint,value Presence,sides _Sides,target,other uint,choices pkg_audit_argument_paths.Choices
+pkg struct Binding:
+ lid uint,value Presence,sides _Sides,width u8
+ target,other uint,choices pkg_audit_argument_paths.Choices
 
 pkg Binding.divided() bool: sides._any()||other!=0
 pkg Binding.linked() bool: sides._link()!=none
 _Sides._at(value ?bool,first bool) ?bool:
  if value!=none: return value
- if first: left else: right
+ if first: return if has_left: left else: none
+ if has_right: right else: none
 
-Binding._at(first bool) ?bool: sides._at(value.truth,first)
+pkg Binding.side(first bool) ?bool: sides._at(value.truth,first)
 
 pkg forget(w *Walk):
  if r=w.sites: r.bindings.clear()
@@ -132,7 +133,7 @@ pkg split(w *Walk,first bool):
  r=w.sites else return
  for i..r.bindings.len:
   if r.bindings[i].sides._any():
-   r.bindings[i].value.truth=r.bindings[i]._at(first)
+   r.bindings[i].value.truth=r.bindings[i].side(first)
    r.bindings[i].sides=_Sides{}
   if r.bindings[i].other!=0:
    if !first: r.bindings[i].target=r.bindings[i].other
@@ -144,14 +145,15 @@ pkg split(w *Walk,first bool):
 Read._select(w *Walk,truth bool) uses alloc:
  bit=truth!=invert
  choices.select(w,bit)
- if sides.left==!bit: split(w,false)
- elif sides.right==!bit: split(w,true)
+ skip_left=sides.has_left&&sides.left!=bit
+ if skip_left: split(w,false)
+ elif sides.has_right&&sides.right!=bit: split(w,true)
  elif other!=0:
   // Each destination has the tested value on its own side only.
   fact=Write{target=lid+1 =other input=bit refining=true}
   fact.update(w,pkg_audit_bool.assign())
   return
- assume(w,if other!=0&&sides.left==!bit: other-1 else: lid,bit)
+ assume(w,if other!=0&&skip_left: other-1 else: lid,bit)
 
 pkg Read.choose(w *Walk,want bool,skipped *pkg_audit_origins.Join) uses alloc:
  use saved=vec.new<Binding>()
@@ -176,11 +178,11 @@ pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,revers
    r.choices=pkg_audit_argument_paths.Choices{1 2}.joined(&lhs,&rhs)
   else: r.choices=arms.joined(self,b)
   if reverse!=none:
-   left=_at(true);right=_at(false)
-   if left!=b._at(reverse!=true): left=none
-   if right!=b._at(reverse==true): right=none
-   if left!=right: r.sides=_Sides{left right}
-  elif value.truth!=b.value.truth: r.sides=_Sides{value.truth b.value.truth}
+   left=side(true);right=side(false)
+   if left!=b.side(reverse!=true): left=none
+   if right!=b.side(reverse==true): right=none
+   if left!=right: r.sides=_sides(left,right)
+  elif value.truth!=b.value.truth: r.sides=_sides(value.truth,b.value.truth)
  elif reverse!=none&&target!=0:
   if target!=(if flip: b.other else: b.target)||other!=(if flip: b.target else: b.other): return none
   r.target=target;r.other=other
@@ -213,14 +215,11 @@ pkg strip(sm const *tys.Sema,id uint) (uint,bool):
 
 // A stable Boolean read can name one local or a pointer whose two
 // targets came from the same join. lid names the first local and other is one-based.
-pkg struct Read: lid,other uint,invert bool,choices pkg_audit_argument_paths.Choices,truth ?bool,sides _Sides
+pkg struct Read: lid,other uint,invert bool,sides _Sides,choices pkg_audit_argument_paths.Choices,truth ?bool
 
 Read._copy() _Sides:
  if !invert: return sides
- out=_Sides{}
- if a=sides.left: out.left=!a
- if b=sides.right: out.right=!b
- out
+ _Sides{!sides.left !sides.right sides.has_left sides.has_right}
 
 pkg constant(sm const *tys.Sema,term uint,invert bool) ?bool:
  if term>=sm.einfo.len||sm.einfo[term].ty!=tys.T_BOOL: return none
@@ -251,8 +250,8 @@ _read(w *Walk,term uint,invert bool) ?Read:
  result=Read{lid=row.target-1 other=row.other =invert}
  first=_binding(w,row.target-1);second=_binding(w,row.other-1)
  result.choices=row.choices.joined(&first,&second)
- a=first._at(true);b=second._at(false)
- if a!=b: result.sides=_Sides{a b}
+ a=first.side(true);b=second.side(false)
+ if a!=b: result.sides=_sides(a,b)
  elif v=a: result.truth=v!=invert
  result
 
@@ -357,12 +356,12 @@ _may_write(w *Walk,value ?bool):
 // path's old value before recombining the two.
 Write._transfer(w *Walk,store pkg_audit_bool.Store,dest uint,selected ?bool=none) uses alloc:
  row=_binding(w,dest-1)
- a=row._at(true)
- b=row._at(false)
+ a=row.side(true)
+ b=row.side(false)
  if selected!=false: a=store.result(a,sides._at(input,true))
  if selected!=true: b=store.result(b,sides._at(input,false))
  value=if a==b: a else: none
- pair=if a==b: _Sides{} else: _Sides{a b}
+ pair=if a==b: _Sides{} else: _sides(a,b)
  if !refining: row.choices=pkg_audit_argument_paths.Choices{}
  remember(w,dest-1,Presence{ty=tys.T_BOOL truth=value},sides=pair,choices=row.choices)
 

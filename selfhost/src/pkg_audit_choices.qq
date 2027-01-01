@@ -1,0 +1,53 @@
+/// Keep each leaf of the most recent store together across branch joins.
+/// Each arm has at most 64 bits. A bit can allow either or both outcomes.
+pkg struct Arm: mask,width,shift uint,merge,keep bool
+pkg struct Layout: left,right Arm,width uint
+
+// Merge adjacent bits without discarding either outcome.
+pkg fold(bits uint) uint:
+ bits=(bits|(bits>>1))&0x5555555555555555
+ bits=(bits|(bits>>1))&0x3333333333333333
+ bits=(bits|(bits>>2))&0x0f0f0f0f0f0f0f0f
+ bits=(bits|(bits>>4))&0x00ff00ff00ff00ff
+ bits=(bits|(bits>>8))&0x0000ffff0000ffff
+ (bits|(bits>>16))&0xffffffff
+
+_reduce(bits,from,to uint) uint:
+ while from>to:
+  bits=fold(bits)
+  from/=2
+ bits
+
+pkg layout(a,b Arm) Layout:
+ left=_reduce(a.mask,a.width,1)
+ right=_reduce(b.mask,b.width,1)
+ l=popcnt(left)
+ r=popcnt(right)
+ w=if a.width<b.width: a.width else: b.width
+ while w>1&&(l+r)*w>64: w/=2
+ if l+r>64:
+  a.merge=l>32
+  b.merge=r>32
+ b.shift=if l+r>64||l*w<=32&&r*w<=32: 32 else: l*w
+ // Keep gaps if the arm fits. A later fold can then preserve
+ // a previous branch boundary between two unequal groups.
+ a.keep=(64-clz(left))*w<=b.shift
+ b.keep=(64-clz(right))*w<=64-b.shift
+ Layout{a b w}
+
+// Otherwise compact whole groups in order, using the same mask for every binding.
+pkg Arm.pack(bits,w uint) uint:
+ if merge: return fold(bits&mask)<<shift
+ values=_reduce(bits&mask,width,w)
+ if keep: return values<<shift
+ active=_reduce(mask,width,w)
+ chunk=~0>>(64-w)
+ pos=0
+ result=0
+ while active!=0:
+  if (active&chunk)!=0:
+   result|=(values&chunk)<<pos
+   pos+=w
+  active>>=w
+  values>>=w
+ result<<shift

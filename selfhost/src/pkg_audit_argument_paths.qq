@@ -4,6 +4,7 @@ import ast.*
 import tys.*
 import pkg_audit_flow: Walk
 import pkg_audit_optional as opt
+import pkg_audit_choices as groups
 
 pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses alloc:
  r=w.sites else return none
@@ -21,7 +22,7 @@ pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses al
 
 // Each bit names one execution of the same store. An unknown value
 // belongs to both sets.
-pkg struct Choices: yes,no u16
+pkg struct Choices: yes,no uint
 
 // The same pointer targets can appear in opposite orders. Align every
 // row with one surviving pair, unless a new pair needs the two sides.
@@ -40,19 +41,26 @@ _orientation(a,b const []opt.Binding) ?bool:
   elif reverse==none&&row.target==b[j].other&&row.other==b[j].target: reverse=true
  reverse
 
-pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Choices{}):
+pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Choices{}) uses alloc:
  reverse=_orientation(values[..],other)
  replay=arms.yes!=0
- if !replay: arms=_active(values[..],other,reverse!=none)
+ plan=groups.Layout{}
+ if !replay:
+  arms=_active(values[..],other,reverse!=none)
+  if arms.yes!=0: plan=groups.layout(_arm(values[..],arms.yes),_arm(other,arms.no))
+ // A condition can read a local on just one arm. Preserve its
+ // choices there and allow either value on the other arm.
+ if arms.yes!=0: _complete(values,other,arms.yes)
  out=0;j=0
  unknown=opt.Binding{value=opt.Presence{ty=T_BOOL}}
  for i..values.len:
   lid=values[i].lid
   while j<other.len&&other[j].lid<lid: j++
   found=j<other.len&&other[j].lid==lid
-  if !found&&(!replay||values[i].value.ty!=T_BOOL): continue
+  if !found&&(arms.yes==0||values[i].value.ty!=T_BOOL): continue
   right=if found: &other[j] else: &unknown
-  if row=values[i].joined(right,arms,reverse):
+  if row=_join_row(&values[i],right,arms,reverse,plan):
+   row.width=plan.width as u8
    values[out]=row
    out++
  values.truncate(out)
@@ -65,36 +73,59 @@ pkg insert(values *Vec<opt.Binding>,i uint,row opt.Binding) uses alloc:
  j=values.len-1
  while j>i {values.swap(j,j-1);j--}
 
-_mask(rows const []opt.Binding) u16:
+_mask(rows const []opt.Binding) uint:
  for i..rows.len:
   mask=rows[i].choices.yes|rows[i].choices.no
   if mask!=0: return mask
  0
 
 // A store on each arm can reuse the same bits for different executions.
-// Two stores can each contribute up to eight paths.
-// When the pointer pair already describes an earlier decision, give
-// each untracked arm a bit for the new decision.
-_active(a []opt.Binding,b const []opt.Binding,paired bool) Choices:
+// A retained pointer pair needs both arms even if a branch has no
+// tracked choices. Overlapping masks must be separated at the join.
+_active(a,b const []opt.Binding,paired bool) Choices:
  left=_mask(a)
  if left==0&&!paired: return Choices{}
  right=_mask(b)
  if right==0&&!paired: return Choices{}
  if left==0: left=1
  if right==0: right=1
- shift=0
- while (left&right)!=0:
-  // The earlier paths no longer fit. Keep only the truth on each new arm.
-  if left>=32768: return Choices{}
-  left<<=1
-  shift++
- if shift!=0:
-  for i..a.len:
-   a[i].choices.yes<<=shift
-   a[i].choices.no<<=shift
  Choices{left right}
 
-_values(row const *opt.Binding,mask u16) Choices:
+_arm(rows const []opt.Binding,mask uint) groups.Arm:
+ for row in rows:
+  if row.width!=0: return groups.Arm{=mask width=row.width as uint}
+ groups.Arm{=mask width=1}
+
+_folded(row opt.Binding,arm groups.Arm,w uint) opt.Binding:
+ v=_values(&row,arm.mask)
+ row.choices=Choices{arm.pack(v.yes,w) arm.pack(v.no,w)}
+ row
+
+_join_row(a,b const *opt.Binding,arms Choices,reverse ?bool,plan groups.Layout) ?opt.Binding:
+ if plan.width==0: return a.joined(b,arms,reverse)
+ left=_folded(*a,plan.left,plan.width)
+ right=_folded(*b,plan.right,plan.width)
+ l=left.choices
+ r=right.choices
+ left.joined(&right,Choices{l.yes|l.no r.yes|r.no},reverse)
+
+// Distribute surviving choices across a leaf before later folds.
+_spread(v Choices,mask uint) Choices:
+ n=popcnt(mask)
+ if n>32: return v
+ result=Choices{}
+ i=0
+ while mask!=0:
+  rest=mask&(mask-1)
+  bit=mask^rest
+  slot=1<<(i*64/n)
+  if (v.yes&bit)!=0: result.yes|=slot
+  if (v.no&bit)!=0: result.no|=slot
+  mask=rest
+  i++
+ result
+
+_values(row const *opt.Binding,mask uint) Choices:
  if v=row.value.truth: return if v: Choices{mask 0} else: Choices{0 mask}
  yes=row.choices.yes
  no=row.choices.no
@@ -108,17 +139,48 @@ pkg Choices.joined(a,b const *opt.Binding,flip bool=false) Choices:
  right=_values(b,no).inverted(flip)
  Choices{left.yes|right.yes left.no|right.no}
 
-_record(rows *Vec<opt.Binding>,bit u16):
+// Select every known Boolean and pointer on this side before the split
+// discards the pair. A missing choice cannot rule out either side.
+_split_choices(w *Walk,first bool):
+ r=w.sites else return
+ keep=~0
+ for row in r.bindings:
+  if !row.divided(): continue
+  bit=first
+  if row.other==0:
+   known=row.side(first) else continue
+   bit=known
+  v=row.choices.inverted(!bit)
+  keep&=v.yes|~v.no
+ if keep!=~0: _restrict(r.bindings[..],keep)
+
+// Each leaf gets a power of two slots. When the next leaf needs
+// space, fold the oldest distinction from every previous leaf.
+_pack(rows []opt.Binding):
+ for i..rows.len:
+  v=&rows[i].choices
+  v.yes=groups.fold(v.yes)
+  v.no=groups.fold(v.no)
+
+_record(rows *Vec<opt.Binding>,width,start uint) uint:
+ mask=_mask(rows[..])
+ if mask==0: mask=1
  for i..rows.len:
   row=&rows[i]
-  row.choices=Choices{}
-  if row.value.ty!=T_BOOL: continue
-  if row.value.truth!=false: row.choices.yes=bit
-  if row.value.truth!=true: row.choices.no=bit
+  if row.value.ty==T_BOOL: row.choices=_spread(_values(row,mask),mask)
+  else: row.choices=Choices{}
+ mask=_spread(Choices{mask 0},mask).yes
+ size=64
+ while size>width:
+  _pack(rows[..])
+  mask=groups.fold(mask)
+  size/=2
+ for i..rows.len:
+  rows[i].choices.yes<<=start
+  rows[i].choices.no<<=start
+ mask<<start
 
-// A condition may read a parameter on just one path. A missing local
-// contributes both outcomes on every path where its value was unknown.
-_complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask u16) uses alloc:
+_complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask uint) uses alloc:
  i=0
  for j..other.len:
   b=&other[j]
@@ -128,9 +190,8 @@ _complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask u16) uses alloc:
   value=opt.Presence{ty=T_BOOL}
   insert(rows,i,opt.Binding{lid=b.lid =value choices=Choices{mask mask}})
 
-_merge(a,b *Vec<opt.Binding>,prior,added u16) uses alloc:
+_merge(a,b *Vec<opt.Binding>,prior,added uint) uses alloc:
  if prior==0 {a.extend_slice(b[..]);return}
- _complete(a,b[..],prior)
  intersect(a,b[..],Choices{prior added})
 
 pkg Choices.select(w *Walk,truth bool):
@@ -139,7 +200,7 @@ pkg Choices.select(w *Walk,truth bool):
  r=w.sites else return
  _restrict(r.bindings[..],keep)
 
-_restrict(rows []opt.Binding,keep u16):
+_restrict(rows []opt.Binding,keep uint):
  for i..rows.len:
   row=&rows[i]
   row.choices.yes&=keep
@@ -181,7 +242,7 @@ _Path._returned(w *Walk,id uint) ?bool uses alloc:
  old=opt.known(w,write.target-1)
  if old==none&&(output.result(old,write.input)==none||store.result(old,write.input)==none):
   choice=_choose() else return none
-  opt.assume(w,write.target-1,choice)
+  opt.select_arm(w,write.target-1,choice)
   old=choice
  bit=output.result(old,write.input) else return none
  write.update(w,store)
@@ -204,7 +265,7 @@ _Path._read(w *Walk,id uint) ?bool uses alloc:
  if lid==NO: return none
  if known=opt.known(w,lid): return known!=invert
  bit=_choose() else return none
- opt.assume(w,lid,bit)
+ opt.select_arm(w,lid,bit)
  bit!=invert
 
 // A final pure input may be unknown without losing facts about untouched locals.
@@ -340,9 +401,10 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  use result=vec.new<opt.Binding>()
  use other=vec.new<opt.Binding>()
  pivot=_partition(w)
- yes u16=0
- no u16=0
+ yes=0
+ no=0
  row=0
+ width=64
  start=0
  target=0
  while start<_RANGE:
@@ -357,6 +419,7 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
   for j..work.len:
    if work[j].divided():
     first=path._choose() else return
+    _split_choices(&branch,first)
     opt.split(&branch,first)
     break
   if !path._store(&branch,id,rhs,store): return
@@ -369,8 +432,13 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
    // Named arguments can evaluate the value before the destination.
    if row==0: target=path.destination
    first=path.destination==target
-  bit u16=1<<row
-  _record(&work,bit)
+  if row*width==64:
+   width/=2
+   _pack(result[..])
+   _pack(other[..])
+   yes=groups.fold(yes)
+   no=groups.fold(no)
+  bit=_record(&work,width,row*width)
   if first:
    _merge(&result,&work,yes,bit)
    yes|=bit
@@ -383,6 +451,7 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  r=w.sites else return
  if yes==0: opt.restore(r.bindings,other[..])
  else: opt.restore(r.bindings,result[..])
+ for i..r.bindings.len: r.bindings[i].width=width as u8
 
 // Keep the outcomes of pure reads together across a conditional operand.
 // The normal walk still visits each operand and records its effects.
@@ -396,7 +465,7 @@ _atom(w *Walk,id uint) ?Choices:
   if truth==none:
    if read.choices.yes==0&&read.choices.no==0: return none
    return read.choices.inverted(read.invert)
- if truth==true: Choices{65535 0} else: Choices{0 65535}
+ if truth==true: Choices{~0 0} else: Choices{0 ~0}
 
 _read_choices(w *Walk,id uint) ?Choices:
  sm=w.sm

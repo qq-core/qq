@@ -1,6 +1,55 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
+_FLAGS = (
+    "x=(*p&1)!=0\n t=(*p&2)!=0\n u=(*p&4)!=0\n k=(*p&8)!=0\n l=(*p&16)!=0\n w=false\n v=false\n d=false\n"
+)
+_SECOND = " write_flag(&v,(if k: true else: false))\n "
+_EIGHT = _FLAGS + " write_flag(&w,(if x: (if t: u else: !u) else: (if t: !u else: u)))\n"
+_FULL = _EIGHT + _SECOND
+_FILTERED = (
+    _EIGHT + " if k {v=true} else {v=false}\n if v: return b.make().read(p)\n"
+    " if l {d=true} else {d=false}\n "
+)
+_BRANCH = _FLAGS + " y=false\n z=true\n r=&y\n write_flag(&w,(if x {r=&z; (if t: u else: !u)} else {r=&y; "
+_UNEVEN = _BRANCH + "false}))\n" + _SECOND
+_SPLIT = _BRANCH + "(if t: u else: !u)}))\n" + _SECOND
+_REDIRECT = (
+    "x=*p!=0\n t=*p==1\n u=*p==2\n c=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+    " *q=(if x {q=&y; write_flag(&w,(if t: true else: false)); w} else {q=&z; write_flag(&w,u); w})\n"
+)
+
+_NESTED = (
+    _FLAGS + " m=(*p&32)!=0\n write_flag(&w,(if x: (if t: u else: !u) else: u))\n"
+    " if l {if m {d=true} else {d=false}} else {d=false}\n "
+)
+_LAYERS = (
+    _FLAGS + " m=(*p&32)!=0\n e=false\n write_flag(&w,(if x: false else: (if t: u else: !u)))\n"
+    " if k {v=true} else {v=false}\n if l {d=true} else {d=false}\n if m {e=true} else {e=false}\n "
+)
 OPTIONAL_ROUTES = [
+    (_LAYERS + "if x&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_LAYERS + "if !x&&w&&t&&u: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_NESTED + "if x&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_NESTED + "if l&&d!=m: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_NESTED + "if !l&&d!=m: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_NESTED.replace("if l {if m {d=true} else {d=false}} else {d=false}",
+                     "if !l {d=false} else {if m {d=true} else {d=false}}")
+     + "if l&&d!=m: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_FILTERED + "if x&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_FILTERED + "if x&&w&&!t&&!u: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_SPLIT + "if *r&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_SPLIT + "if !*r&&w&&!t&&!u: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_UNEVEN + "if l {d=true} else {d=false}\n if !x&&v!=k: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_FULL + "if l {d=true} else {d=false}\n if v!=k||d!=l: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_FULL + "if l {d=true} else {d=false}\n if v!=d: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_FULL + "write_flag(&d,(if l: true else: false))\n if d!=l: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_REDIRECT + " write_flag(&t,(if c: false else: true))\n"
+     " if w&&!y&&!z: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_REDIRECT + " write_flag(&z,(if c: true else: false))\n"
+     " if w&&!y&&!z: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=(*p&1)!=0\n t=(*p&2)!=0\n v=false\n w=false\n write_flag(&v,(if x: true else: false))\n"
+     " write_flag(&w,(if t: true else: false))\n write_flag(&v,(if x: true else: false))\n"
+     " if w!=t: return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=(*p&1)!=0\n k=(*p&2)!=0\n y=false\n z=true\n r=&y\n if x: r=&z\n saved=false\n"
      " t0=(*p&4)!=0\n if t0: saved=true\n t1=(*p&8)!=0\n if t1: saved=true\n"
      " t2=(*p&16)!=0\n if t2: saved=true\n t3=(*p&32)!=0\n if t3: saved=true\n"
