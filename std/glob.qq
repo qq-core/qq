@@ -129,6 +129,8 @@ _match_path_core(pat, p str) bool:
   pseg,pnext=_pat_next(pat,pi)
   if pseg=="**":
    if pnext>pn: return true
+   // A final **/ needs a real separator, even when ** consumes no segments.
+   if pnext==pn: return sn>0&&p[sn-1]=='/'
    pi=pnext;ds_pi=pi;ds_si=si;has_ds=true
    continue
   sseg,snext=_seg_next(p,si)

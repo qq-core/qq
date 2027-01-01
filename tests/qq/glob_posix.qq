@@ -80,3 +80,12 @@ test "glob recognizes class and brace syntax at scan boundaries":
   assert(glob.match_path(pattern.as_str(),text.as_str()))
   pattern.push("\\")
   assert(!glob.validate(pattern.as_str())&&!glob.match_path(pattern.as_str(),text.as_str()))
+
+test "a trailing separator after ** must occur in the path":
+ for pat in ["**/","**/**/","**\\/","{**/,other}"]:
+  assert(!glob.match_path(pat,"")&&!glob.match_path(pat,"a"))
+  assert(glob.match_path(pat,"/")&&glob.match_path(pat,"a/b/"))
+ assert(glob.match_path("**","")&&glob.match_path("{**/,}",""))
+ assert(!glob.match_path("**//","a/")&&glob.match_path("**//","a//"))
+ got=glob.filter("**/",["","a/","a","/","a//"])
+ assert(got.len==3&&got[0]=="a/"&&got[1]=="/"&&got[2]=="a//")
