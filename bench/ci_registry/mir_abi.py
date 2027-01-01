@@ -8,6 +8,7 @@ def suites(c):
         ("test_mir_abi", execute),
         ("test_mir_wasm", c.sh),
         ("test_mir_bridge", execute),
+        ("test_mir_native_arg_homes", c.sh),
         ("test_mir_x64_stack_forward", execute),
         ("test_mir_x64_sequence", execute),
         ("test_mir_x64_spills", c.sh),
