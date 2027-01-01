@@ -174,10 +174,10 @@ _stat_type(b *Buf):
  i32c(b,32)
  mem_op(b,I32_LD8_U,0,0)
 
-_stat_check(b *Buf):
+_stat_check(b *Buf,status int=-1):
  op(b,IF)
  op(b,VOID)
- i32c(b,-1)
+ i32c(b,status)
  op(b,RET)
  op(b,END)
 
@@ -222,6 +222,39 @@ _stat(g *WGen,b *Buf,path bool):
  for i in 1..modes.len:
   i64c(b,modes[i]);lget(b,out+1);i32c_u(b,i);op(b,I32_NE);op(b,SELECT)
  mem_op(b,I64_ST,3,16);i32c(b,0)
+
+// The two 64-byte Preview 1 filestats fit in the synchronous scratch area.
+_same_regular_file(g *WGen,b *Buf):
+ b.push_byte(0)
+ lget(b,1);i64c(b,255);op(b,I64_AND)
+ i64c(b,17);op(b,I64_NE)
+ _stat_check(b,-2)
+ lget(b,0);i64c(b,0x7fff_ffff);op(b,I64_GT_U)
+ lget(b,1);i64c(b,0x7f_ffff_ffff);op(b,I64_GT_U)
+ op(b,I32_OR)
+ _stat_check(b,-2)
+ for i..2:
+  lget(b,i)
+  if i==1 {i64c(b,8);op(b,I64_SHR_U)}
+  op(b,I32_WRAP);i32c_u(b,i*64);call(b,g.wasi.ids[wasm_wasi.W_STAT])
+  _stat_check(b,-2)
+ // Some hosts expose inherited streams as unknown even after a successful call.
+ for at in [16,80]:
+  i32c_u(b,at);mem_op(b,I32_LD8_U,0,0)
+  i32c(b,1);op(b,I32_SUB)
+  i32c(b,6);op(b,I32_GT_U)
+  _stat_check(b,-2)
+ for at in [16,80]:
+  i32c_u(b,at);mem_op(b,I32_LD8_U,0,0)
+  i32c(b,4);op(b,I32_NE)
+  _stat_check(b,0)
+ for at in [8,72]:
+  i32c_u(b,at);mem_op(b,I64_LD,3,0);op(b,I64_EQZ)
+  _stat_check(b,-2)
+ for field in [0,8]:
+  for at in [field,field+64] {i32c_u(b,at);mem_op(b,I64_LD,3,0)}
+  op(b,I64_EQ)
+ op(b,I32_AND)
 
 _size(g *WGen,b *Buf):
  b.push_byte(1);b.push_byte(1);b.push_byte(I64)
@@ -287,6 +320,7 @@ pkg emit(g *WGen,sec *Buf,rt uint):
  elif rt in RT_FILE_EXISTS,RT_PATH_KIND: _path_query(g,&b,rt==RT_FILE_EXISTS)
  elif rt==RT_FILE_STAT||rt==RT_PATH_STAT: _stat(g,&b,rt==RT_PATH_STAT)
  elif rt==RT_FILE_SIZE: _size(g,&b)
+ elif rt==RT_SAME_FILE: _same_regular_file(g,&b)
  else:
   b.push_byte(0);i32c(&b,0);i32c(&b,-1);lget(&b,0)
   call(&b,g.wasi.ids[wasm_wasi.W_CLOSE]);op(&b,I32_EQZ);op(&b,SELECT)

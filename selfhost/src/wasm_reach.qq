@@ -26,13 +26,16 @@ pkg scan(g *WGen):
   if g.idx_sites.len!=before: g.share_idx=true
   _walk_s(g,f.body_s,f.body_n)
 
-_mark_bi(g *WGen,bid,callee uint):
+_mark_bi(g *WGen,bid,callee,args uint):
  if g.is_wasi&&!wasm_wasi.supported_builtin(bid):
   fail_err(g,bk_util.unsupported_builtin(g.sm.ctx,"wasm32-wasi",callee,bid))
   return
  if bid==BI_MEMZERO||bid==BI_MEMCPY {g.need_u32=true;return}
  if bid>=BI_SIZEOF&&bid <=BI_MEMCPY: return
- if bid in BI_ALIGN_UP,BI_CPU_COUNT,BI_FS_AT,BI_DROP_VAL,BI_COMPTIME_ERR,BI_RESET_CHILD_SIGNAL: return
+ if bid==BI_FS_AT:
+  if wasm_wasi.may_compare_files(g,args): g.rt_used|=1 <<RT_SAME_FILE
+  return
+ if bid in BI_ALIGN_UP,BI_CPU_COUNT,BI_DROP_VAL,BI_COMPTIME_ERR,BI_RESET_CHILD_SIGNAL: return
  if bid>=BI_PUTS&&bid <=BI_PRINT_F {g.rt_used|=(1 <<(bid - 8));return}
  if bid>=BI_WRITE_FD&&bid <=BI_ARGS_LEN {g.rt_used|=(1 <<(bid - 10));return}
  if bid>=BI_FILE_SYNC&&bid <=BI_PATH_STAT {g.rt_used|=1 <<(RT_FILE_SYNC+bid - BI_FILE_SYNC);return}
@@ -170,7 +173,7 @@ _walk_e(g *WGen,id uint):
  elif k==EK_CALL:
   if ei.rk==RK_PUSH_FSTR {mark_fn(g,ei.r2);mark_fn(g,ei.r3)}
   _walk_e(g,ex.a);ci=g.sm.einfo[ex.a]
-  if ci.rk==RK_BUILTIN {_mark_bi(g,ci.r1,ex.a);if ci.r1==BI_DROP_VAL&&ci.r2!=NO: mark_fn(g,ci.r2)}
+  if ci.rk==RK_BUILTIN {_mark_bi(g,ci.r1,ex.a,ex.d);if ci.r1==BI_DROP_VAL&&ci.r2!=NO: mark_fn(g,ci.r2)}
   elif ci.rk==RK_IFACE_CALL {g.has_ind=true;wasm_iface.add_sig(g,ci.r1,ci.r2)}
   elif ci.rk!=RK_FN&&ci.rk!=RK_METHOD&&ci.rk!=RK_EXTERN&&ci.rk!=RK_ENUM_VAL:
    g.has_ind=true;wasm_iface.add_ind_sig(g,ind_sig_key(g,ci.ty))

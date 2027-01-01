@@ -28,6 +28,23 @@ _path_mutation_import(rt uint) uint:
   RT_MKDIR: W_PATH_MKDIR
   _: W_COUNT
 
+// Only operation 17 compares two open descriptors without a directory handle.
+pkg may_compare_files(g const *WGen,args uint) bool:
+ if !g.is_wasi: return false
+ id=g.sm.ctx.cargs[args+1].val
+ code=bk_util.const_u64(g.sm,id)
+ if code.ok&&(code.v&255)!=17: return false
+ // A packed descriptor cannot clear bits set by the operation.
+ e=g.sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_OR:
+  for side in [e.b,e.c]:
+   part=bk_util.const_u64(g.sm,side)
+   if part.ok&&((part.v&255)|17)!=17: return false
+ for i in 2..4:
+  name=g.sm.ctx.exprs[g.sm.ctx.cargs[args+i].val]
+  if name.kind==EK_STR&&name.s.len!=0: return false
+ true
+
 pkg supported_builtin(bid uint) bool:
  if bid in BI_TH_SPAWN,BI_TH_JOIN,BI_SLEEP_NS,BI_ASM_U32,BI_CV_WAIT,BI_CV_WAIT_TIMEOUT: return false
  !(bid>=BI_TCP_LISTEN&&bid<=BI_POLL)
@@ -52,7 +69,7 @@ pkg prepare(g *WGen):
    _need(g,W_READDIR)
    _need(g,W_CLOSE)
    g.need_realloc=true
-  elif rt in RT_FILE_SIZE,RT_FILE_STAT: _need(g,W_STAT)
+  elif rt in RT_FILE_SIZE,RT_FILE_STAT,RT_SAME_FILE: _need(g,W_STAT)
   elif rt in RT_PATH_STAT,RT_FILE_EXISTS,RT_PATH_KIND: _need(g,W_PATH_STAT)
   elif rt==RT_FILE_SYNC {_need(g,W_SYNC);_need(g,W_DATASYNC)}
   elif rt==RT_TRUNCATE_FD: _need(g,W_SET_SIZE)

@@ -85,6 +85,8 @@ pkg same_regular_file(a,b int) bool!io|unsupported uses io:
 pkg same_entry(fd int,path str) bool!io|unsupported uses io:
  // Check fd before opening the parent, which could reuse a closed descriptor.
  _=same_regular_file(fd,fd)?
+ // A host can expose descriptor identities without directory handles.
+ supported() else unsupported
  dir,leaf=parent(path)?
  defer close(dir)
  same=same_file(fd,leaf,dir)

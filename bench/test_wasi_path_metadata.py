@@ -29,6 +29,28 @@ main() int uses io:
  0
 '''
 
+IDENTITY = r'''
+import std/fs
+
+_no_entry(fd int) bool uses io:
+ _=fs.same_file_entry(fd,"hard-link") !unsupported: return true !io: return false
+ false
+
+main() int uses io:
+ a=open_fd("file-雪",0,0)
+ b=open_fd("hard-link",0,0)
+ c=open_fd("copy",0,0)
+ if a<0||b<0||c<0: return 21
+ same=fs.same_regular_file(a,b) !_ { return 22 }
+ diff=fs.same_regular_file(a,c) !_ { return 23 }
+ if !same||diff||!_no_entry(a): return 24
+ op=17|((b as uint)<<8)
+ if sys_fs_at(a,op|(1<<40),"","")!=-2||sys_fs_at(a,op,"","x")!=-2: return 25
+ if close_fd(a)!=0||close_fd(b)!=0||close_fd(c)!=0: return 26
+ 0
+'''
+
+
 def check(qq, root, release, wasmtime, node):
     paths = root / "paths"
     (paths / "dir").mkdir(parents=True)
@@ -45,6 +67,12 @@ def check(qq, root, release, wasmtime, node):
         require(imports(image.read_bytes()) == expected, image.name)
         images.append((image, None))
     image, _ = build(qq, root, "path_queries", PATHS, release)
+    require(imports(image.read_bytes()) - {"fd_write"} == expected, image.name)
+    images.append((image, paths))
+    os.link(paths / "file-雪", paths / "hard-link")
+    (paths / "copy").write_bytes(b"payload")
+    image, _ = build(qq, root, "identity", IDENTITY, release)
+    expected = {"proc_exit", "path_open", "fd_filestat_get", "fd_close"}
     require(imports(image.read_bytes()) - {"fd_write"} == expected, image.name)
     images.append((image, paths))
     runners = []
