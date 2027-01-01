@@ -158,8 +158,12 @@ pkg arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
    a.alu_rr(code,dst,rhs)
  true
 
-_compare(a *Asm,x,y uint,imm int) uses alloc:
- if y==NO: a.cmp_i(x,imm)
+_compare(a *Asm,x,y uint,imm int,mask bool=false) uses alloc:
+ if mask:
+  if y!=NO: a.test_(x,y)
+  elif imm>=0: a.test32_i(x,imm as uint)
+  else: a.test_i(x,imm)
+ elif y==NO: a.cmp_i(x,imm)
  else: a.cmp(x,y)
 
 struct Jump: end,target uint
@@ -203,12 +207,18 @@ Code._entry() bool uses alloc:
   a.mov_rr(_gp(h.index),_gp(i))
  true
 
-Code._moves(span ir.Span) bool uses alloc:
+// Keep a pending comparison beside its jump unless a copy writes an
+// operand first. Register moves preserve flags through the remaining copies.
+Code._moves(span ir.Span,x uint=NO,y uint=NO,imm int=0,mask bool=false) bool uses alloc:
  for i in span.first..span.first+span.count:
   step=copies.moves[i]
   src=_copy_reg(step.src) else: return false
   dst=_copy_reg(step.dst) else: return false
+  if x!=NO&&(dst==x||dst==y):
+   _compare(&a,x,y,imm,mask)
+   x=NO
   a.mov_rr(dst,src)
+ if x!=NO: _compare(&a,x,y,imm,mask)
  true
 
 Code._call(id uint,call ir.Call) bool uses alloc:
@@ -235,25 +245,23 @@ Code._patch(end,target uint) bool:
  a.code[end-1]=delta as byte
  true
 
-Code._branch(i,cc,next uint,t ir.Term) bool uses alloc:
+Code._branch(i,cc,next uint,x uint=NO,y uint=NO,imm int=0,mask bool=false) bool uses alloc:
  yes=copies.edge(m,plan,i,0) else: return false
  no=copies.edge(m,plan,i,1) else: return false
- // Prefer a taken edge without moves and a fallthrough to the next block.
- flip=if yes.count==0: no.count==0&&t.yes.target==next elif no.count==0: true else: t.no.target==next
- taken=if flip: no else: yes
- dest=if flip: t.no.target else: t.yes.target
- other=if flip: yes else: no
- rest=if flip: t.yes.target else: t.no.target
- a.jcc_rel8(if flip: cc^1 else: cc,0)
+ path=mirv2_x64_order.branch(&m.blocks[i].term,next,yes,no,copies.moves[..])
+ if path.prefix.count!=0:
+  if !_moves(path.prefix,x,y,imm,mask): return false
+ elif x!=NO: _compare(&a,x,y,imm,mask)
+ a.jcc_rel8(if path.flip: cc^1 else: cc,0)
  end=a.pos()
- if !_moves(other): return false
- if taken.count==0:
-  jumps.push(Jump{=end target=dest})
-  _jump(rest,next)
+ if path.other.count!=0&&!_moves(path.other): return false
+ if path.direct:
+  jumps.push(Jump{=end target=path.dest})
+  _jump(path.rest,next)
  else:
-  _jump(rest,NO)
-  if !_patch(end,a.pos())||!_moves(taken): return false
-  _jump(dest,next)
+  _jump(path.rest,NO)
+  if !_patch(end,a.pos())||!_moves(path.taken): return false
+  _jump(path.dest,next)
  true
 
 Code._forwarded(edge ir.Edge,value uint) bool:
@@ -371,7 +379,6 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
  direct=false
  free=false
  count=NO
- cc=NO
  scaled=Scaled{sum=NO}
  resume=0
  for id in b.first+b.params..b.end:
@@ -399,7 +406,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
   if v.op in ir.MUL,ir.UMULH:
    if product=_halves(id,b):
     join=product.join
-    if cond=_zero_branch(join,b): return _branch(i,cond,next,t)
+    if cond=_zero_branch(join,b): return _branch(i,cond,next)
     resume=join+1
     direct=t.kind==ir.RET&&t.value==join&&resume==b.end
     if !direct:
@@ -428,10 +435,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    continue
   if v.op==ir.BIT_AND:
    if cond=_zero_branch(id,b):
-    if y!=NO: a.test_(x,y)
-    elif imm>=0: a.test32_i(x,imm as uint)
-    else: a.test_i(x,imm)
-    return _branch(i,cond,next,t)
+    return _branch(i,cond,next,x,y,imm,true)
   if v.op in ir.SHL,ir.SHR:
    if y!=NO:
     if count==NO: free=_free_rcx(b)
@@ -440,8 +444,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    _shift(&a,v,dst,x,y,imm,free||last&&t.kind==ir.RET)
   elif cond=condition(v.op,m.code[v.x].ty==types.I64):
    if last&&t.kind==ir.BRANCH&&!_forwarded(t.yes,id)&&!_forwarded(t.no,id):
-    _compare(&a,x,y,imm)
-    cc=cond
+    return _branch(i,cond,next,x,y,imm)
    elif dst==RAX: x64_scalar.cmp_bool_rax(&a,cond,x,y,imm)
    else:
     _compare(&a,x,y,imm)
@@ -460,11 +463,8 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    if !_moves(span): return false
    _jump(t.yes.target,next)
   ir.BRANCH:
-   if cc==NO:
-    test_reg=_read(t.value,b.end) else: return false
-    a.test_(test_reg,test_reg)
-    cc=CC_NE
-   return _branch(i,cc,next,t)
+   reg=_read(t.value,b.end) else: return false
+   return _branch(i,CC_NE,next,reg,reg,0,true)
   _: return false
  true
 

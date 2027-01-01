@@ -1,5 +1,7 @@
 import ast
 import mir2/ir
+import mir2/types: U64,BOOL
+import mir2/verify
 import mir2/storage: Storage
 
 // Both arms arrive in the original argument registers. A separate
@@ -26,6 +28,49 @@ main() uses io:
  f fn(int,int,int,int,int) bool=choose
  print_u(f(arg(1).len as int,arg(2).len as int,arg(3).len as int,arg(4).len as int,arg(5).len as int) as uint)
 ")
+
+// Both edges need the masked word in the same new home. The move
+// can run once before the conditional jump without changing its flags.
+test "both branch arms use the same copy of a live input":
+ _linked("adjust",71,r"adjust(x,y uint) uint:
+ z=x&7
+ bias=if (z&4)==0: 1 else: 0
+ if (y&3)==1&&z!=4: bias+(z^y)+1
+ elif y<128: bias+2
+ else: bias+5
+
+main() uses io:
+ f fn(uint,uint) uint=adjust
+ print_u(f(arg(1).len,arg(2).len))
+")
+
+// The middle test sends the same word to both parameters on either
+// edge. It must read RSI before the shared copy overwrites it. The
+// last jump reaches across the XOR chain at the rel8 limit.
+test "a shared move preserves the condition and both short jump ranges":
+ use m=ir.Mir{result=U64}
+ entry=m.start([U64,BOOL,BOOL])
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[0])
+ m.finish(entry,ir.Term{kind=ir.BRANCH value=2 =yes =no})
+ test_block=m.start([U64,BOOL])
+ yes=m.edge(4,[3,3])
+ no=m.edge(3,[3,3])
+ m.finish(test_block,ir.Term{kind=ir.BRANCH value=4 =yes =no})
+ chain=m.start([U64])
+ value=5
+ for i..29:
+  lit=m.add(ir.Inst{op=ir.LIT ty=U64 x=1})
+  value=m.add(ir.Inst{op=ir.BIT_XOR ty=U64 x=value y=lit})
+ m.finish(chain,ir.Term{kind=ir.RET =value})
+ for op in [ir.BIT_XOR,ir.ADD]:
+  first=m.code.len
+  block=m.start([U64,U64])
+  result=m.add(ir.Inst{=op ty=U64 x=first y=first+1})
+  m.finish(block,ir.Term{kind=ir.RET value=result})
+ assert(verify.check(&m)==none)
+ use out=mirv2_x64_emit.emit(&m,0) else: trap()
+ assert(str.contains(out.code.as_str(),"\x48\x85\xf6\x48\x89\xfe"))
 
 _linked(name str,limit uint,src str) uses alloc mem io:
  use ctx=ast.ctx_new()

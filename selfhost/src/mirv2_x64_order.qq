@@ -3,6 +3,28 @@
 import ast: NO
 import mir2/ir
 import mir2/regalloc: Plan
+import mir2/copy_schedule: Move
+
+pkg struct Branch: prefix,taken,other ir.Span,dest,rest uint,flip,direct bool
+
+// Both schedules have already been checked. Sharing their exact prefix
+// keeps every read in order, even if the jump splits a copy cycle.
+pkg branch(t const *ir.Term,next uint,yes,no ir.Span,moves const []Move) Branch:
+ n=0
+ while n<yes.count&&n<no.count&&moves[yes.first+n]==moves[no.first+n]: n+=1
+ prefix=ir.Span{first=yes.first count=n}
+ yes.first+=n
+ yes.count-=n
+ no.first+=n
+ no.count-=n
+ // Prefer a taken edge without moves and a fallthrough to the next block.
+ flip=if yes.count==0: no.count==0&&t.yes.target==next elif no.count==0: true else: t.no.target==next
+ // With two nonlocal successors keep the original jump order. Moving
+ // the yes jump ahead of the no tail could put its target out of range.
+ ordered=n!=0&&t.yes.target!=next&&t.no.target!=next
+ if ordered: flip=no.count==0
+ if flip: return Branch{=prefix taken=no other=yes dest=t.no.target rest=t.yes.target flip=true direct=no.count==0}
+ Branch{=prefix taken=yes other=no dest=t.yes.target rest=t.no.target direct=yes.count==0&&!ordered}
 
 // With moves on the edge into the body the branch cannot jump
 // directly there. Keep the test first to avoid a second jump.
