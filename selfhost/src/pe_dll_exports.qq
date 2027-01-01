@@ -11,8 +11,11 @@ struct FileRange: off,len uint
 // A collision replaces one entry. Check the file offset and available bytes on every hit.
 struct Probe: off,len uint,buf byte[48]
 
-// A window starts at a nonzero file offset in the export section.
-struct Window: off uint,buf byte[1024]
+_WINDOW=1024
+// Page numbers start at one. The PE directory size and the cache
+// budget both fit in 32 bits. A tag can move without its buffer.
+struct Tag: page,slot u32
+struct Window: tag Tag,buf byte[_WINDOW]
 
 pkg struct Reader:
  probes Probe[31]
@@ -54,31 +57,49 @@ Reader._fill(f const *fs.File,off,size uint,table bool=false) !bad_pe uses io al
  start=off
 
 Reader._window(f const *fs.File,pos,size uint) str!bad_pe uses io:
- width=windows[0].buf.len
- skip=pos%width
- page=pos-skip
- i=(pos/width)%windows.len
- base=dir_off+page
- if windows[i].off!=base:
+ block=pos/_WINDOW
+ skip=pos%_WINDOW
+ id=(block+1) as u32
+ i=block%windows.len
+ tag=windows[i].tag
+ if tag.page==0: tag.slot=i as u32
+ elif tag.page!=id&&windows.len>=4:
+  // Keep the latest page at its own index. Save the previous tag in
+  // a nearby empty slot or trade places with the requested page.
+  j=i
+  for _..7:
+   j+=1
+   if j==windows.len: j=0
+   if j==i: break
+   other=windows[j].tag
+   if other.page!=0&&other.page!=id: continue
+   windows[j].tag=tag
+   tag=other
+   if tag.page==0: tag.slot=j as u32
+   else: windows[i].tag=tag
+   break
+ slot=tag.slot as uint
+ if tag.page!=id:
+  page=pos-skip
+  base=dir_off+page
   n=dir_size-page
-  n min=width
-  got=f.pread(windows[i].buf[..n],base) !read: 0
-  if got==n: windows[i].off=base
+  n min=_WINDOW
+  got=f.pread(windows[slot].buf[..n],base) !read: 0
+  if got==n: windows[i].tag=Tag{page=id slot=tag.slot}
   else:
    // Stop reading ahead. Only the requested bytes have to be present.
    dir_off=0
    n>size||got!=0 else bad_pe
    if got<skip+size:
     got max=skip
-    f.pread_exact(windows[i].buf[got..skip+size],base+got) !_: fail bad_pe
- windows[i].buf[skip..skip+size] as str
+    f.pread_exact(windows[slot].buf[got..skip+size],base+got) !_: fail bad_pe
+ windows[slot].buf[skip..skip+size] as str
 
 Reader._view(f const *fs.File,off uint,dst bytes) str!bad_pe uses io:
  if off>=start&&_fits(cache.len,off-start,dst.len): return cache[off-start..off-start+dst.len] as str
  if dir_off!=0&&off>=dir_off:
   pos=off-dir_off
-  width=windows[0].buf.len
-  if dst.len<=width-pos%width&&_fits(dir_size,pos,dst.len): return _window(f,pos,dst.len)?
+  if dst.len<=_WINDOW-pos%_WINDOW&&_fits(dir_size,pos,dst.len): return _window(f,pos,dst.len)?
  // Only repeated binary searches revisit the middle probes.
  if repeat&&dst.len<=probes[0].buf.len:
   i=off%probes.len
