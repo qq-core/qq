@@ -12,13 +12,20 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip import isolation, measurements, run
+from apps.gzip.commands import inline_stage
 from apps.gzip.report import replay
 from apps.gzip.test_report import NATIVE_AND_FLATE2, recorded
 
 NS = 1_000_000_000
 
 
+def record_runtime(data):
+    data["sha256"]["runtime"] = "d" * 64
+    data["runtime"] = dict(libraries={name: [] for name in data["programs"]}, settings_sha256="b" * 64)
+
+
 def attach(report, activity=None, siblings=True):
+    record_runtime(report)
     activity = {} if activity is None else activity
     topology = dict(cpus=[12], siblings=["12,28" if siblings else "12"], clock_ticks=100)
     report["host"] = dict(affinity=[12], sibling_topology=topology)
@@ -54,6 +61,12 @@ def fixture():
     return report
 
 
+def record_input_blocks(data):
+    for row in data["rounds"]:
+        for sample in row:
+            sample["ru_inblock"] = 0
+
+
 class GzipIsolation(unittest.TestCase):
     def test_missing_memory_withholds_the_whole_isolated_comparison(self):
         report = fixture()
@@ -72,15 +85,29 @@ class GzipIsolation(unittest.TestCase):
         report["summary"] = None
         self.assertEqual(replay(report), result)
 
+    def test_runtime_is_required_by_its_source_digest_or_the_linux_schema(self):
+        data = fixture()
+        attach(data)
+        del data["runtime"]
+        with self.subTest(schema=2), self.assertRaisesRegex(ValueError, "runtime"):
+            replay(data, require_isolation=True)
+        # Older reports can predate runtime capture entirely.
+        del data["sha256"]["runtime"]
+        replay(data, require_isolation=True)
+        data["schema"] = 3
+        record_input_blocks(data)
+        with self.subTest(schema=3), self.assertRaisesRegex(ValueError, "runtime"):
+            replay(data, require_isolation=True)
+
     def test_input_blocks_apply_to_the_whole_series_and_only_to_timed_jobs(self):
         for strict in (False, True):
             data = fixture()
             if strict:
                 attach(data)
+            else:
+                record_runtime(data)
             wanted = replay(data)["summary"]
-            for row in data["rounds"]:
-                for sample in row:
-                    sample["ru_inblock"] = 0
+            record_input_blocks(data)
             with self.assertRaisesRegex(ValueError, "legacy"):
                 replay(data)
             data["schema"] = 3
@@ -123,6 +150,27 @@ class GzipIsolation(unittest.TestCase):
         attach(report)
         report["host"]["pagesize"] = 16384
         self.assertEqual(replay(report, require_isolation=True)["summary"], report["summary"])
+
+    def test_isolated_comparisons_require_atomic_output(self):
+        for operation in ("compress", "decompress"):
+            with self.subTest(operation=operation):
+                data = recorded(operation, schema=2, arms=("python-zlib",))
+                self.assertEqual(replay(data)["summary"], data["summary"])
+                for sample in data["warmup"]:
+                    sample["vmhwm_kib"] = 1024
+                attach(data)
+                with self.assertRaisesRegex(ValueError, "publication settings"):
+                    replay(data, require_isolation=True)
+                current = recorded(operation, schema=2, arms=("python-zlib",))
+                current["schema"] = 3
+                record_runtime(current)
+                record_input_blocks(current)
+                with self.assertRaisesRegex(ValueError, "publication settings"):
+                    replay(current)
+                data["atomic_inline"] = data["atomic_gnu"] = True
+                job = data["programs"]["python-zlib"]
+                job["argv"][-1] = str(inline_stage(Path(job["output"])))
+                self.assertEqual(replay(data, require_isolation=True)["summary"], data["summary"])
 
     def test_exact_limits_and_actual_per_program_admission(self):
         report = fixture()

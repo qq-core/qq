@@ -112,8 +112,11 @@ def check_commands(report):
     if "atomic_inline" in report:
         require(atomic_inline is True and report["schema"] >= 2 and not (native or external_python),
                 "invalid inline publication settings")
+    # Direct output predates both sibling CPU checks and schema 3 input readings.
+    legacy = report["schema"] < 3 and isolation.VERDICT not in report
     require("gzip" in programs and report["runner_fsync"] is False
-            and report["atomic_gnu"] is (atomic_inline or native or external_python),
+            and report["atomic_gnu"] is (atomic_inline or native or external_python)
+            and (report["atomic_gnu"] or legacy),
             "gzip publication settings mismatch")
     # Inline codecs share one interpreter. Each other program needs its own executable path.
     interpreters = {(programs[name]["argv"][0], hashes[name]) for name in python_codecs}
@@ -203,11 +206,11 @@ def replay(report, *, require_isolation=False):
     check_release(report)
     check_commands(report)
     check_executables(programs, hashes)
-    if "runtime" in report:
+    if schema >= 3 or "runtime" in hashes or "runtime" in report:
         modules = {name for name in hashes if name.startswith("module-")}
         require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),
                 "invalid runtime source or codec digest")
-        validate_runtime(report["runtime"], programs.keys() | modules)
+        validate_runtime(report.get("runtime"), programs.keys() | modules)
     posix_modes = "output_umask" in report
     require(not posix_modes or report["output_umask"] == f"{OUTPUT_UMASK:04o}", "invalid output umask")
     count = len(programs)
