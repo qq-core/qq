@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Compare enum payload moves, arm cleanup and projected reads in both SCFG solvers."""
 import argparse
+import json
 import os
 from pathlib import Path
 import tempfile
 
 from safety_cfg_parity import ROOT, compare, run
+from test_diag_display_columns import run as check
 
 ENUM = """struct Leaf: n uint
 Leaf.close(): _=n
@@ -137,6 +139,26 @@ f(e E) byte uses alloc:
 """, [] if name == "literal" else [("E130", 6, 5, 5)]
 
 
+def borrowed_payload_advice(folder, binaries):
+    path = Path(folder) / "borrowed.qq"
+    take = "take(e *E) Leaf: match e { One(x): x, _: Leaf{0} }"
+    read = "read(p const *?Leaf) uint:\n x=*p else return 0\n x.n"
+    for source, advice, repair in (
+        (take, "pass the enum by value", take.replace("e *E", "e E")),
+        (read, "read it inside 'if' or 'match'", "read(p const *?Leaf) uint:\n if x=*p: return x.n\n 0"),
+    ):
+        path.write_text(ENUM + source + "\n")
+        for binary in binaries:
+            for mode in ((), ("--safety-cfg-cutover",)):
+                errors = json.loads(check(binary, folder, path.name, *mode, "--json").stdout)["errors"]
+                if len(errors) != 1 or errors[0]["code"] != "E123" or advice not in errors[0]["msg"]:
+                    raise AssertionError((binary, mode, errors))
+        path.write_text(ENUM + repair + "\n")
+        for binary in binaries:
+            for mode in ((), ("--safety-cfg-cutover",)):
+                check(binary, folder, path.name, *mode, status=0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, required=True)
@@ -148,6 +170,7 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     failures = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_match_", dir=ROOT / "target") as folder:
+        borrowed_payload_advice(folder, binaries)
         for name, code, expected in cases():
             total += 1
             path = Path(folder) / f"{name}.qq"

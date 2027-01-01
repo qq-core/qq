@@ -54,8 +54,8 @@ diag_msg(kind byte) str:
   SC_DIAG_FIELD_MOVE: drop_field.FIELD_MOVE_MSG
   SC_DIAG_ITER_MOVE: "cannot move owning element out of iterator in 'for' (use '.iter_ref()' to borrow, '.into_iter()' to consume, or index with '&')"
   SC_DIAG_BIND_INTERIOR: "cannot borrow interior-mutable payload by value through pointer"
-  SC_DIAG_CONST_PAYLOAD: "cannot move or mutate a borrowed owning payload"
-  SC_DIAG_ENUM_PAYLOAD: "cannot move or mutate an owning payload through an enum pointer"
+  SC_DIAG_CONST_PAYLOAD: "cannot move or mutate a borrowed owning payload (read it inside 'if' or 'match')"
+  SC_DIAG_ENUM_PAYLOAD: "cannot move or mutate an owning payload through an enum pointer (pass the enum by value)"
   SC_DIAG_TEMP_RECEIVER: "bind the temporary receiver before calling a mutating method"
   SC_DIAG_OPTIONAL_PLACE: safety_expr.OPTIONAL_PLACE
   SC_DIAG_TEMP_OWNER_ADDRESS: "cannot take address of a temporary owner (bind it first)"

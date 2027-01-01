@@ -7,6 +7,11 @@ mod globals;
 pub(super) mod shared_view;
 pub(super) use close_origin::ClosedPath;
 
+pub(super) const BORROWED_PAYLOAD: &str =
+    "cannot move or mutate a borrowed owning payload (read it inside 'if' or 'match')";
+pub(super) const ENUM_PAYLOAD: &str =
+    "cannot move or mutate an owning payload through an enum pointer (pass the enum by value)";
+
 // A bare place statement reads its source. An explicit _= consumes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dest { Read, Place, Move, Return, Statement, Discard }
@@ -257,7 +262,7 @@ impl Checker<'_> {
         let via = arg.map(|a| a.0);
         if let Some(&(_, readonly)) = sc.match_owners.iter().find(|(v, _)| *v == owner) {
             if readonly && self.seen_e114.contains(&(key & !(1 << 30))) { return; }
-            let msg = if readonly { "cannot move or mutate a borrowed owning payload" } else { "cannot move or mutate an owning payload through an enum pointer" };
+            let msg = if readonly { BORROWED_PAYLOAD } else { ENUM_PAYLOAD };
             self.emit_e123(sc, ExprId(key), span, msg.into());
             return;
         }

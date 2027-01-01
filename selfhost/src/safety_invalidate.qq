@@ -14,9 +14,8 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
   p=sc.match_own[i]
   if p.vid!=own: continue
   if p.readonly&&sc.sm.seen_e114.has(key & ~(1<<30)): return
-  msg=if p.readonly: "cannot move or mutate a borrowed owning payload"
-  else: "cannot move or mutate an owning payload through an enum pointer"
-  emit_e123(sc,key,fi,ln,col,msg);return
+  kind=if p.readonly: scfg_ir.SC_DIAG_CONST_PAYLOAD else: scfg_ir.SC_DIAG_ENUM_PAYLOAD
+  emit_e123(sc,key,fi,ln,col,scfg_state.diag_msg(kind as byte));return
  if sc.iter_own.len>0: safety_index.check_iter_write(sc,own,index ??safety_index.WriteIndex{},via,key,fi,ln,col)
  if sc.idx_own.len>sc.idx_base&&reserve.conflict(sc,own,if w=index: w.field else: 0,key,fi,ln,col): return
  sp=(own & SLICE_PARAM)!=0
