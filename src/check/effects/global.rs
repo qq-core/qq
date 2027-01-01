@@ -69,7 +69,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(in crate::check) fn emit_global_init_effects(&mut self, gi: usize, effects: Effects, called_extern: bool) {
+    fn emit_global_init_effects(&mut self, gi: usize, effects: Effects, called_extern: bool) {
         let sp = self.globals[gi].span;
         let bad = Effects(effects.0 & Effects::ENFORCED.0);
         if !bad.is_empty() {
@@ -85,8 +85,16 @@ impl Checker<'_> {
         }
     }
 
-    pub(in crate::check) fn global_projections(&mut self, arena: &Arena, ctx: &mut FnCtx, init: ExprId) {
+    pub(in crate::check) fn global_init_effects(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId) {
+        ctx.effect_global = Some(gi);
         Reads { arena, ck: self, ctx, locals: Vec::new() }.expr(init);
+        ctx.effect_global = None;
+        self.emit_global_init_effects(gi, ctx.used_effects, ctx.called_extern);
+    }
+
+    pub(in crate::check) fn global_init_effect_message(name: &str, effects: &str) -> String {
+        format!("global '{name}' initializer performs disallowed effect(s): {effects}. \
+                 Initialize the value in a function with the required effects, then pass it where needed")
     }
 
     // Initializers have no caller to own a drop edge. Charge the close to

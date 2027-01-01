@@ -487,15 +487,4 @@ impl Checker<'_> {
         } else { self.check_compat_expr(arena, ctx, init, vt, gty, sp); }
         false
     }
-
-    fn global_init_effects(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId) {
-        ctx.effect_global = Some(gi);
-        self.global_projections(arena, ctx, init);
-        ctx.effect_global = None;
-        self.emit_global_init_effects(gi, ctx.used_effects, ctx.called_extern);
-    }
-
-    pub(super) fn global_init_effect_message(name: &str, effects: &str) -> String {
-        format!("global '{name}' initializer performs disallowed effect(s): {effects}. Initialize the value in a function with the required effects, then pass it where needed")
-    }
 }
