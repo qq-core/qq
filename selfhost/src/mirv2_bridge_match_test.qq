@@ -140,6 +140,42 @@ main() int!late:
  sum=body.code[join.term.value]
  assert(sum.op==ir.ADD&&sum.y==join.first&&body.code[sum.x].op==ir.LOAD)
 
+test "discarded catch arms join after consuming a scalar or directly for void":
+ src=r"step(p *int,skip bool) int!empty:
+ *p+=1
+ if skip: fail empty
+ *p+=2
+ 100
+finish(p *int) void!empty:
+ if *p==0: fail empty
+ *p+=1
+main() int:
+ n int=34
+ step(&n,true) catch:
+  empty:
+   delta int=4
+   n+=delta
+ finish(&n) catch {_: {}}
+ n
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ first=body.blocks[0].term
+ assert(first.kind==ir.INVOKE)
+ dispatch=body.blocks[first.no.target].term
+ assert(dispatch.kind==ir.SWITCH&&dispatch.cases.count==1)
+ arm=body.blocks[body.switch_cases[dispatch.cases.first].edge.target]
+ success=body.blocks[first.yes.target]
+ assert(success.params==1&&success.term.kind==ir.JUMP&&success.term.yes.count==0)
+ resume=success.term.yes.target
+ join=body.blocks[resume]
+ assert(arm.term.kind==ir.JUMP&&arm.term.yes.target==resume&&arm.term.yes.count==0)
+ assert(join.params==0&&join.init.count==1&&join.term.kind==ir.INVOKE)
+ empty=body.blocks[join.term.no.target].term
+ next=body.blocks[join.term.yes.target]
+ assert(next.params==0&&next.term.kind==ir.RET)
+ assert(empty.kind==ir.JUMP&&empty.yes.target==join.term.yes.target&&empty.yes.count==0)
+
 test "MirV2 enters a wildcard conditional only on the error path":
  src=r"read() int!empty: fail empty
 main() int:

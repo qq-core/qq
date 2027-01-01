@@ -172,6 +172,9 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
    if bid==BI_ALIGN_UP&&ex.ival==2&&ei.ty==T_U64: return _align_up(b,ex.d,loc)
   return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
+ if ex.kind==EK_CATCH&&ei.rk==RK_NONE:
+  if !allow_void&&ei.r4!=0: return none
+  return mirv2_bridge_error.recover(b,eid,loc)
  if ty==types.VOID: return none
  if ei.rk==RK_GLOBAL: return mirv2_bridge_global.load(b,ei.r1,ty,loc)
  if ei.rk==RK_CONST:
@@ -195,7 +198,6 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   return mirv2_bridge_array.slice_length(b,ex.a,loc)
  if ei.rk!=RK_NONE: return none
  match ex.kind:
-  EK_CATCH: mirv2_bridge_error.recover(b,eid,loc)
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_CHAR: if ty==types.U8: _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
