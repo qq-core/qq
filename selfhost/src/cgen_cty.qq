@@ -33,7 +33,7 @@ _write(g *CGen,id uint,expr bool) uses alloc mem:
 
 // SysV AMD64 defines only the low byte of a Boolean argument.
 // An empty asm with a byte output keeps Clang from testing the upper bits.
-const _BOOL_START="#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)\n__asm__(\"\" : \"+r\"("
+const _BOOL_START="#if defined(__clang__) && defined(__ELF__) && defined(__x86_64__)\n__asm__(\"\" : \"+r\"("
 const _BOOL_END="));\n#endif\n"
 
 // Typed hosted slices designate the pointer in an anonymous union. Designate the length too.

@@ -280,7 +280,7 @@ fn thunk_body(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig) {
     // Clang otherwise assumes the caller zero-extended the argument to int.
     for (i, ty) in sig.params.iter().enumerate() {
         if matches!(ty, Bool) {
-            s.push_str("#if defined(__clang__) && defined(__linux__) && defined(__x86_64__)\n");
+            s.push_str("#if defined(__clang__) && defined(__ELF__) && defined(__x86_64__)\n");
             let _ = writeln!(s, "__asm__(\"\" : \"+r\"(a{i}));\n#endif");
         }
     }

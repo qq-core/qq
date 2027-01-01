@@ -225,7 +225,7 @@ unsigned char *lookup(void) { return (unsigned char *)score; }
 
 
 def check_abi_roundtrip(exe: Path, stage: str, directory: Path, fixture: tuple[str, str],
-                        *, host_only: bool = False) -> list[str]:
+                        *, sysv_x64: bool = False) -> list[str]:
     source = directory / f"abi_roundtrip-{stage}.qq"
     source.write_text(fixture[0], encoding="utf-8")
     output = directory / f"abi_roundtrip-{stage}.c"
@@ -235,26 +235,23 @@ def check_abi_roundtrip(exe: Path, stage: str, directory: Path, fixture: tuple[s
     support = directory / f"abi_support-{stage}.c"
     support.write_text(fixture[1], encoding="utf-8")
 
-    host_tools = [tool for tool in ("gcc", "clang") if shutil.which(tool)]
-    targets = []
-    for compiler in host_tools:
-        binary = directory / f"abi_roundtrip-{stage}-{compiler}"
-        subprocess.run([compiler, "-std=c11", "-O2", "-fno-lto", str(output), str(support), "-o", binary], check=True, timeout=60)
-        result = subprocess.run([binary], capture_output=True, timeout=30)
-        if result.returncode != 0:
-            raise SystemExit(f"{exe.name} C ABI round-trip failed on {compiler}: rc={result.returncode}")
-        targets.append(compiler)
-
+    tools = [(cc, cc, [], []) for cc in ("gcc", "clang") if shutil.which(cc)]
+    if sysv_x64 and sys.platform == "linux" and shutil.which("clang"):
+        # Keep the host ELF calling convention and exercise the guard without a Linux macro.
+        tools.append(("clang-elf", "clang", ["-U__linux__"], []))
     cross = shutil.which("aarch64-linux-gnu-gcc")
-    runner = shutil.which("qemu-aarch64")
-    if cross and runner and not host_only:
-        binary = directory / f"abi_roundtrip-{stage}-aarch64"
-        subprocess.run([cross, "-std=c11", "-O2", "-fno-lto", "-static", str(output), str(support), "-o", binary], check=True, timeout=60)
-        result = subprocess.run([runner, str(binary)], capture_output=True, timeout=30)
+    qemu = shutil.which("qemu-aarch64")
+    if cross and qemu and not sysv_x64:
+        tools.append(("aarch64-linux", cross, ["-static"], [qemu]))
+
+    for name, cc, flags, runner in tools:
+        binary = directory / f"abi_roundtrip-{stage}-{name}"
+        args = [cc, "-std=c11", "-O2", "-fno-lto", *flags, output, support, "-o", binary]
+        subprocess.run(args, check=True, timeout=60)
+        result = subprocess.run([*runner, binary], capture_output=True, timeout=30)
         if result.returncode != 0:
-            raise SystemExit(f"{exe.name} C ABI round-trip failed on AArch64: rc={result.returncode}")
-        targets.append("aarch64-linux")
-    return targets
+            raise SystemExit(f"{exe.name} C ABI round-trip failed on {name}: rc={result.returncode}")
+    return [name for name, *_ in tools]
 
 
 def build_exports(exe: Path, target: str, source: Path, output: Path) -> None:
@@ -467,11 +464,12 @@ def main() -> None:
                     (e["code"], e["line"], e["col"], e["msg"]) for e in errors
                 ))
             fixtures = {"records": (ABI_ROUNDTRIP, ABI_C), "erased": ERASED, "restored": RESTORED, "word": WORD}
-            if sys.platform == "linux" and platform.machine() == "x86_64":
+            elf = sys.platform.startswith(("linux", "freebsd", "netbsd", "openbsd", "dragonfly"))
+            if elf and platform.machine().lower() in ("x86_64", "amd64"):
                 fixtures["register"] = bool_cases(x64=True)["bool_erased"]
             for name, fixture in fixtures.items():
                 route = f"{stage}-{name}"
-                targets = check_abi_roundtrip(exe, route, directory, fixture, host_only=name == "register")
+                targets = check_abi_roundtrip(exe, route, directory, fixture, sysv_x64=name == "register")
                 abi_targets.extend(f"{route}/{target}" for target in targets)
         if len(compilers) == 2:
             for name, results in paired_bad.items():
