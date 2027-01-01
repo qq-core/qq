@@ -151,6 +151,24 @@ class Measurements(unittest.TestCase):
             finally:
                 os.umask(mask)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux scheduling policy")
+    def test_scheduling_is_checked_around_memory_and_timed_jobs(self):
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            output = Path(directory) / "plain"
+            output.write_bytes(b"plain")
+            output.chmod(0o600)
+            jobs = {"qq": (["qq"], output, False)}
+            # A transient change can leave the initial and final settings identical.
+            for edge in range(4):
+                policies = [os.SCHED_OTHER] * 5
+                policies[edge + 1] = os.SCHED_BATCH
+                with (self.subTest(edge=edge), patch.object(os, "sched_getscheduler", side_effect=policies),
+                      patch.object(measurements, "run_job", return_value=(5, dict(wall_ns=10), 1024)) as job):
+                    with self.assertRaisesRegex(ValueError, "Driver scheduling"):
+                        compare(jobs, 1, {}, sha256(b"plain").hexdigest(), 5, True)
+                    self.assertEqual([call.kwargs["observe"] for call in job.call_args_list],
+                                     [True, False][:(edge + 1) // 2])
+
     @unittest.skipUnless(os.name == "posix", "requires POSIX file modes")
     def test_quiet_window_keeps_only_samples_verified_before_yielding(self):
         plain = b"a verified sample\n"

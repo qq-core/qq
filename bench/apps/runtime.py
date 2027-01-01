@@ -28,6 +28,19 @@ def driver_scheduler():
                 nice=os.getpriority(os.PRIO_PROCESS, 0))
 
 
+def check_driver_scheduler(expected):
+    if driver_scheduler() != expected:
+        raise ValueError("Driver scheduling changed during measurement")
+
+
+def validate_driver_scheduler(scheduler):
+    if (not isinstance(scheduler, dict)
+            or any(type(scheduler.get(k)) is not int for k in ("policy", "priority", "nice"))
+            or scheduler["policy"] < 0 or not 0 <= scheduler["priority"] <= 99
+            or not -20 <= scheduler["nice"] <= 19):
+        raise ValueError("Invalid recorded driver scheduling settings")
+
+
 def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None, include_scheduler=True):
     """Record Linux dependencies resolved by ldd and selected runtime settings."""
     launch = os.environ if env is None else env
@@ -56,10 +69,5 @@ def validate_runtime(runtime, programs):
         raise ValueError("Invalid recorded runtime libraries or loader settings")
     # Older reports can still be read, but cannot be continued with a new runtime record.
     if "driver_scheduler" in runtime:
-        scheduler = runtime["driver_scheduler"]
-        if (not isinstance(scheduler, dict)
-                or any(type(scheduler.get(k)) is not int for k in ("policy", "priority", "nice"))
-                or scheduler["policy"] < 0 or not 0 <= scheduler["priority"] <= 99
-                or not -20 <= scheduler["nice"] <= 19):
-            raise ValueError("Invalid recorded driver scheduling settings")
+        validate_driver_scheduler(runtime["driver_scheduler"])
     return libraries

@@ -22,6 +22,7 @@ from hash_schedule import MODES, check_rounds, schedule, schedule_name, schedule
 
 from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, mount_identity, source_revision,
                            rss_page_size, valid_mount_records, valid_rss, vmhwm)
+from apps.runtime import check_driver_scheduler, driver_scheduler, validate_driver_scheduler
 
 BIN_NAMES = GROUPS["full"]
 BLOCK = len(BIN_NAMES) * len(MODES)
@@ -251,7 +252,11 @@ def measure(args):
               "reference_sha256": fixture["manifest_sha256"],
               "input_bytes": fixture["input_bytes"], "samples": [], "vmhwm_kib": {}}
 
+    # Preparation and measurement may have different priorities. Every timed child inherits this one.
+    report["driver_scheduler"] = driver_scheduler()
+
     def check_placement():
+        check_driver_scheduler(report["driver_scheduler"])
         if sorted(os.sched_getaffinity(0)) != effective_cpus:
             raise ValueError("CPU affinity changed during measurement")
         if hash_isolation.read_topology(effective_cpus) != topology:
@@ -325,6 +330,7 @@ def validate_sample_coverage(data, *, require_isolation=False):
     if data.get("manifest_umask") != f"{MANIFEST_UMASK:04o}":
         raise ValueError("manifest umask does not match the timed launch")
     check_rounds(rounds, size)
+    validate_driver_scheduler(data.get("driver_scheduler"))
     if type(workers) is not int or not 1 <= workers <= 64 or not isinstance(samples, list):
         raise ValueError("invalid worker count or sample list")
     if data.get("thread_environment") != thread_environment(data["group"], workers):

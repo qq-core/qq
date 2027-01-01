@@ -34,6 +34,7 @@ class RuntimeTest(unittest.TestCase):
             measure = Namespace(directory=work, cpu=12, rounds=run.BLOCK, json=None)
             results = work / "results.json"
             variables = dict(GOMAXPROCS="1", GOGC="100", LOCPATH="/original/locales")
+            scheduler = dict(policy=0, priority=0, nice=15)
 
             def build(work, qq, cdeps):
                 (work / "bin").mkdir()
@@ -60,6 +61,7 @@ class RuntimeTest(unittest.TestCase):
                                  host=DEFAULT, sample=DEFAULT, memory_sample=DEFAULT) as stubs,
                   patch("run.os.sched_getaffinity", return_value={12}),
                   patch("apps.runtime.os", SimpleNamespace(environ=variables)),
+                  patch("apps.runtime.driver_scheduler", side_effect=scheduler.copy),
                   patch("apps.runtime.linked_libraries", return_value=[]) as libraries,
                   redirect_stdout(StringIO())):
                 stubs["build"].side_effect = build
@@ -68,6 +70,7 @@ class RuntimeTest(unittest.TestCase):
                 stubs["sample"].side_effect = sample
                 stubs["memory_sample"].return_value = 1024
                 run.prepare(prepare, Path("qq"))
+                scheduler["nice"] = 4
 
                 variables["GOGC"] = "off"
                 with self.assertRaisesRegex(ValueError, "Runtime libraries or launch settings changed"):
@@ -88,10 +91,30 @@ class RuntimeTest(unittest.TestCase):
                 variables["LOCPATH"] = "/original/locales"
                 stubs["memory_sample"].side_effect = None
 
+                # A change restored by the next call would pass a start/end check.
+                for phase, position in (("warmup", 1), ("timed", len(run.PROGRAMS) + 1), ("memory", 1)):
+                    measure.json = work / f"{phase}.json"
+                    field = "memory_sample" if phase == "memory" else "sample"
+                    scheduler["nice"] = 4
+
+                    def shift(*args):
+                        scheduler["nice"] = 7 if target.call_count == position else 4
+                        return 1024 if phase == "memory" else sample(*args)
+
+                    with self.subTest(phase=phase), patch.object(run, field, side_effect=shift) as target:
+                        with self.assertRaisesRegex(ValueError, "Driver scheduling changed"):
+                            run.measure(measure)
+                        self.assertEqual(target.call_count, position)
+                        self.assertFalse(measure.json.exists())
+
+                measure.json = None
+                scheduler["nice"] = 4
                 run.measure(measure)
                 prepared = json.loads((work / "prepared.json").read_bytes())
                 measured = json.loads(results.read_bytes())
                 self.assertEqual(prepared["runtime"], measured["runtime"])
+                self.assertNotIn("driver_scheduler", prepared["runtime"])
+                self.assertEqual(measured.get("driver_scheduler"), dict(policy=0, priority=0, nice=4))
                 self.assertEqual(measured["cpu_isolation"]["status"], "qualified")
                 self.assertTrue(all(s["input_blocks"] == 8 for s in measured["warmup"]))
                 self.check_schedule(measured)

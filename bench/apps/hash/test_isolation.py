@@ -175,6 +175,41 @@ class ReplayTest(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "CPU metadata")):
             run.measure(fixture.args)
 
+    def test_scheduling_changes_stop_before_another_program_runs(self):
+        fixture = self.fixture
+        fixture.args.require_isolation = True
+        self.measure()
+        saved = fixture.result.read_bytes(), fixture.receipt.read_bytes()
+        for warmup in (True, False):
+            with self.subTest(warmup=warmup), patch.object(os, "getpriority", return_value=0) as nice:
+                launch = run.vmhwm if warmup else fixture.sample
+
+                def change(*args, **kwargs):
+                    result = launch(*args, **kwargs)
+                    nice.return_value = 10
+                    return result
+
+                target = (run, "vmhwm") if warmup else (fixture, "sample")
+                with patch.object(*target, side_effect=change) as calls:
+                    with self.assertRaisesRegex(ValueError, "Driver scheduling"):
+                        self.measure()
+                    self.assertEqual(calls.call_count, 1)
+                self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
+
+    def test_replay_checks_saved_scheduling_independently_of_the_current_driver(self):
+        fixture = self.fixture
+        fixture.args.require_isolation = True
+        with patch.object(os, "getpriority", return_value=7):
+            self.measure()
+        data = json.loads(fixture.result.read_bytes())
+        self.assertEqual(data["driver_scheduler"]["nice"], 7)
+        with patch.object(os, "getpriority", side_effect=AssertionError("offline replay")):
+            run.report(fixture.args)
+            data["driver_scheduler"]["nice"] = 20
+            run.hash_report.write_report(fixture.args.work, data)
+            with self.assertRaisesRegex(ValueError, "scheduling"):
+                run.report(fixture.args)
+
     def test_measure_and_strict_replay_use_the_same_raw_evidence(self):
         fixture = self.fixture
         fixture.args.require_isolation = True

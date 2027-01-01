@@ -12,10 +12,10 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
+from apps import runtime
 from apps.flagship import parse_build_json, valid_rss, verify_prepared_qq, vmhwm
 from apps.interleave import even_blocks
 from apps.rg import isolation
-from apps.runtime import capture_runtime
 
 MIN_BYTES = 500 * 1024**2
 MAX_RSS_KIB = 64 * 1024
@@ -61,7 +61,7 @@ def inputs(work):
 def runtime_identity(work):
     programs = {"sample": work / "sample", **{name: work / "bin" / name for name in PROGRAMS}}
     # Preparation and measurement can run with different scheduling priorities.
-    return capture_runtime(programs, extra_variables=RUNTIME_VARIABLES, include_scheduler=False)
+    return runtime.capture_runtime(programs, extra_variables=RUNTIME_VARIABLES, include_scheduler=False)
 
 
 def prepare(args, qq):
@@ -125,8 +125,8 @@ def memory_sample(work, cpu, name, expected):
 
 
 def verify(work, info):
-    runtime = info.get("runtime")
-    if runtime is None:
+    recorded = info.get("runtime")
+    if recorded is None:
         raise ValueError("Missing runtime receipt. Run prepare again.")
     if set(info["programs"]) != set(PROGRAMS):
         raise ValueError("Incomplete program set")
@@ -140,7 +140,7 @@ def verify(work, info):
     for name in PROGRAMS:
         if digest(work / "bin" / name) != info["programs"][name]["sha256"]:
             raise ValueError(f"Executable changed since prepare: {name}")
-    if runtime_identity(work) != runtime:
+    if runtime_identity(work) != recorded:
         raise ValueError("Runtime libraries or launch settings changed since prepare")
 
 
@@ -190,15 +190,23 @@ def measure(args):
     expected = (work / "expected.out").read_bytes()
     info["host"] = host(args.cpu)
     siblings = isolation.siblings(topology(info["host"]))
+    info["driver_scheduler"] = runtime.driver_scheduler()
+
+    def launch(operation, name, *extra):
+        runtime.check_driver_scheduler(info["driver_scheduler"])
+        result = operation(work, args.cpu, name, expected, *extra)
+        runtime.check_driver_scheduler(info["driver_scheduler"])
+        return result
+
     info["labels"] = LABELS
     info["started_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     warmup, rows = even_blocks(PROGRAMS, args.rounds // len(PROGRAMS))
-    info["warmup"] = [sample(work, args.cpu, name, expected) for name in warmup]
+    info["warmup"] = [launch(sample, name) for name in warmup]
     rounds = []
     for i, row in enumerate(rows):
-        rounds.append([sample(work, args.cpu, name, expected, siblings) for name in row])
+        rounds.append([launch(sample, name, siblings) for name in row])
         print(f"Completed round {i + 1}/{args.rounds}", flush=True)
-    memory = {name: memory_sample(work, args.cpu, name, expected) for name in PROGRAMS}
+    memory = {name: launch(memory_sample, name) for name in PROGRAMS}
     verify(work, info)
     if host(args.cpu) != info["host"]:
         raise ValueError("Measurement host changed during the run")

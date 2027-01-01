@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic_ns
 
-from apps import sibling_snapshot
+from apps import runtime, sibling_snapshot
 from apps.rg import isolation as checks
 
 if sys.platform == "linux":
@@ -64,14 +64,21 @@ def read_topology(cpus):
     return topology, siblings
 
 
-def check_placement(host):
-    cpus = affinity()
-    if cpus != host["affinity"]:
-        raise RuntimeError("gzip driver CPU affinity changed")
-    if governors(cpus) != host["governors"]:
-        raise RuntimeError("CPU governors changed")
-    if TOPOLOGY in host and read_topology(cpus)[0] != host[TOPOLOGY]:
-        raise RuntimeError("CPU sibling topology changed")
+def placement_check(host):
+    scheduler = runtime.driver_scheduler() if sys.platform == "linux" else None
+
+    def check():
+        cpus = affinity()
+        if cpus != host["affinity"]:
+            raise RuntimeError("gzip driver CPU affinity changed")
+        if governors(cpus) != host["governors"]:
+            raise RuntimeError("CPU governors changed")
+        if TOPOLOGY in host and read_topology(cpus)[0] != host[TOPOLOGY]:
+            raise RuntimeError("CPU sibling topology changed")
+        if scheduler is not None:
+            runtime.check_driver_scheduler(scheduler)
+
+    return check
 
 
 def observed_snapshot(cpus):

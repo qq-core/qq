@@ -190,16 +190,17 @@ def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomi
 def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes, pause_file,
              siblings, host):
     warmup, rounds, sizes = [], [], {}
+    check_placement = isolation.placement_check(host)
     for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
         # A separate observed warmup leaves the process timer free of RSS sampling.
         for name in names:
             checkpoint(pause_file)
             output = jobs[name][1]
-            isolation.check_placement(host)
+            check_placement()
             size, timing, peak = run_job(name, jobs[name], child_env, observe=number == 0,
                                          atomic_stdout=atomic_stdout, siblings=siblings)
-            isolation.check_placement(host)
+            check_placement()
             if decode:
                 if size != expected_size or (sha := digest(output)) != expected_sha:
                     raise RuntimeError(f"{name} decoded different bytes")
