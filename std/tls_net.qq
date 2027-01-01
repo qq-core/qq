@@ -180,16 +180,15 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  // Finish owns the socket. Keep one mode across all records and restore it on handoff.
  restore_blocking=!conn.nonblock
  if restore_blocking: conn.set_nonblock(true)?
- sh_buf=str.buf_new();sid_copy byte[32]
+ rec=str.buf_new();sid_copy byte[32]
  for i..sid_len: sid_copy[i]=hs.sid[i]
- cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,
+ cipher,group,retried=_tls_client.read_server_hello(&conn,&rec,&hs.tr,dl,hs.group,
   sid_copy[..sid_len] as str,&hs.dk,whole_webpki)?
- sh_hs=sh_buf.as_str();ss byte[64];defer crypto.ct_zero_slice(ss[..])
+ sh_hs=rec.as_str();ss byte[64];defer crypto.ct_zero_slice(ss[..])
  ss_len=_tls_client.server_secret(sh_hs,group,&hs.dk,&ss)?;crypto.ct_zero_slice(hs.dk[..])
  hs.tr.update(sh_hs);suite=_tls_suite.new(cipher)?;defer suite.clear()
  suite.derive_handshake(ss[..ss_len] as str,&hs.tr,whole_webpki)?;crypto.ct_zero_slice(ss[..])
  hs_r,hs_w=suite.handshake_traffic_states()?;defer {hs_r.clear();hs_w.clear()}
- rec=str.buf_new()
  use hs_buf=_tls_flight_buf.with_cap(0)
  pt byte[_REC_PT_CAP]
  // Reserve a full record before every read, including alerts and compatibility CCS.
