@@ -25,6 +25,47 @@ def csv(rows, sizes, *, first_delay=None):
 
 
 class LoadContractTest(unittest.TestCase):
+    def test_audit_replays_the_bytes_checked_against_the_completion_record(self):
+        out = Path(self.enterContext(TemporaryDirectory()))
+        log = out / "samples.ndjson"
+        run.save(out / "build.json", {"arms": {}})
+        run.save(out / "settings.json", {"build": run.digest(out / "build.json")})
+        run.save(out / "controls.json", {})
+        run.save(log, {"requests": 100_000})
+        run.save(out / "complete.json", run.seal(out, 1))
+        read = Path.read_bytes
+
+        def replace_after_read(path):
+            data = read(path)
+            if path == log:
+                run.save(log, {"requests": 200_000})
+            return data
+
+        with patch.object(Path, "read_bytes", replace_after_read):
+            *_, rows = audit_spread.read_capture(out, out)
+        self.assertEqual(rows, [{"requests": 100_000}])
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            audit_spread.read_capture(out, out)
+        log.write_bytes(log.read_bytes().rstrip())
+        run.save(out / "complete.json", run.seal(out, 1))
+        with self.assertRaisesRegex(ValueError, "incomplete sample log"):
+            audit_spread.read_capture(out, out)
+
+    def test_audit_distinguishes_booleans_counts_and_latency_measurements(self):
+        tasks = workload("hot", 0)
+        expected = run.response_sizes(tasks, [1], 1)
+        data = csv([(0, 0.001, 0.001)], [expected.total])
+        path = Path(self.enterContext(TemporaryDirectory())) / "batch.csv.gz"
+        path.write_bytes(gzip.compress(data, mtime=0))
+        row = dict(run.metrics(data, 1, 1, expected), hits=[1], raw_sha256=run.digest(path))
+        audit_spread.replay_csv(path, row, tasks)
+        # A one-microsecond reply gives 1.0 for both p99.9 and average requests in flight.
+        changes = dict(latency_us={**row["latency_us"], "p99.9": True}, avg_inflight=True, connections=True,
+                       response_bytes=float(expected.total), after_first_wave=False, after_last_dial=False)
+        for key, value in changes.items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                audit_spread.replay_csv(path, dict(row, **{key: value}), tasks)
+
     def test_request_times_share_one_nanosecond_clock(self):
         tasks = workload("hot", 0)
         expected = run.response_sizes(tasks, [1], 1)
@@ -291,7 +332,10 @@ class LoadContractTest(unittest.TestCase):
             out = Path(temp)
             path = out / "controls.json"
             args = out, ["qq", "hyper"], [1]
-            for verify in (run.verify_controls, audit_spread.verify_controls):
+            def audit(folder, names, workers):
+                audit_spread.verify_controls(audit_spread.read(folder / "controls.json"), names, workers)
+
+            for verify in (run.verify_controls, audit):
                 for value in (None, "A" * 64, "a" * 63, "a" * 64 + "\n"):
                     path.write_text(json.dumps(dict.fromkeys(("qq-1", "hyper-1"), value)))
                     with self.subTest(verify=verify.__module__, value=value):

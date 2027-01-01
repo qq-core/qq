@@ -16,7 +16,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from apps.flagship import parse_build_json, rss_page_size, valid_rss
+from apps.flagship import digest, identity_json, parse_build_json, rss_page_size, valid_rss
 from apps.http.audit_schedule import CONNECTIONS, schedule
 from apps.http.build_inputs import HARNESS, server_files
 from apps.http.qq_release import verify_build_receipt
@@ -34,26 +34,40 @@ VARIED_BODIES = (
 )
 
 
-def fail(note):
-    raise ValueError(note)
-
-
 def require(test, note):
     if not test:
-        fail(note)
+        raise ValueError(note)
 
 
-def digest(path):
-    return sha256(path.read_bytes()).hexdigest()
+def require_same(saved, expected, note):
+    require(identity_json(saved) == identity_json(expected), note)
 
 
 def read(path):
     return parse_build_json(path.read_bytes())
 
 
+def sealed(path, expected):
+    data = path.read_bytes()
+    require(sha256(data).hexdigest() == expected, (path, "digest mismatch"))
+    return data
+
+
+def read_capture(build, out):
+    complete = read(out / "complete.json")
+    settings = parse_build_json(sealed(out / "settings.json", complete["settings"]))
+    manifest = parse_build_json(sealed(build / "build.json", settings["build"]))
+    controls = parse_build_json(sealed(out / "controls.json", complete["controls"]))
+    data = sealed(out / "samples.ndjson", complete["samples"])
+    require(data.endswith(b"\n"), "incomplete sample log")
+    records = [parse_build_json(line) for line in data.splitlines()]
+    require_same(complete["count"], len(records), "sample count")
+    return settings, manifest, controls, records
+
+
 def verify_topology(hardware, server_cpus, load_cpus):
-    require(hardware["server_cpus"] == server_cpus, "server CPUs")
-    require(hardware["load_cpus"] == load_cpus, "load CPUs")
+    require_same(hardware["server_cpus"], server_cpus, "server CPUs")
+    require_same(hardware["load_cpus"], load_cpus, "load CPUs")
     topology(hardware)
 
 
@@ -243,9 +257,7 @@ def verify_window(path, row, times, replies, bounds):
         tail = latencies[starts * PERCENTILES["p99.9"] // 10_000] / 1000
     expected = dict(starts=starts, completions=completions,
                     rps=completions * 1_000_000_000 / (stop - first), p999_us=tail)
-    saved = row["established_window"]
-    require(type(saved) is dict and saved == expected and all(type(saved[k]) is type(v) for k, v in expected.items()),
-            (path, "established window metrics changed"))
+    require_same(row["established_window"], expected, (path, "established window metrics changed"))
 
 
 def replay_csv(path, row, tasks, *, window_ms=None):
@@ -256,9 +268,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     expected = sum(size * n for size, n in aligned.items())
     sizes = Counter()
     updates, times = [], []
-    compressed = path.read_bytes()
-    require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
-    raw = gzip.decompress(compressed)
+    raw = gzip.decompress(sealed(path, row["raw_sha256"]))
     require(sha256(raw).hexdigest() == row["csv_sha256"], (path, "CSV hash"))
     lines = csv.reader(raw.decode("ascii").splitlines())
     require(next(lines, None) == HEADER, (path, "CSV shape"))
@@ -292,10 +302,11 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         if dial_ns:
             dials.append(dial)
             last_dial_ns = max(last_dial_ns, start_ns + dial_ns)
-    require(len(requests) == row["requests"], (path, "CSV shape"))
-    require(total == expected == row["response_bytes"], (path, "body bytes"))
+    require_same(row["requests"], len(requests), (path, "CSV shape"))
+    require(total == expected, (path, "body bytes"))
+    require_same(row["response_bytes"], total, (path, "body bytes"))
     verify_sizes(path, sizes, aligned, opposite, pairs)
-    require(len(dials) == row["connections"], (path, "dials"))
+    require_same(row["connections"], len(dials), (path, "dials"))
     replies = verify_connections(path, times, row["connections"])
     verify_order(path, pairs, updates)
     span = end - start
@@ -308,22 +319,22 @@ def replay_csv(path, row, tasks, *, window_ms=None):
                 < usage["wall_ns"] * len(row["load_cpus"]) + 2000,
                 (path, "invalid load client usage"))
         require(replies[-1] <= usage["wall_ns"], (path, "last reply exceeds client time"))
-    require(row["span_s"] == span and row["rps"] == row["requests"] / span,
-            (path, "span"))
-    require(row["max_dial_ms"] == max(dials) * 1000, (path, "dial"))
+    require_same((row["span_s"], row["rps"]), (span, len(requests) / span), (path, "span"))
+    require_same(row["max_dial_ms"], max(dials) * 1000, (path, "dial"))
     last_reply_ns = max(end for _, end, connected in times if connected)
     first_start_ns = min(t for t, _, _ in times)
-    require(row["first_wave_ms"] == (last_reply_ns - first_start_ns) / 1_000_000, (path, "wave"))
+    require_same(row["first_wave_ms"], (last_reply_ns - first_start_ns) / 1_000_000, (path, "wave"))
     after = sum(t >= last_reply_ns for t, _, _ in times)
-    require(row["after_first_wave"] == after, (path, "wave count"))
-    require(row["startup_fraction"] == 1 - after / len(times), (path, "startup fraction"))
-    require(row["after_last_dial"] == sum(t >= last_dial_ns for t, _, _ in times), (path, "dial count"))
+    require_same(row["after_first_wave"], after, (path, "wave count"))
+    require_same(row["startup_fraction"], 1 - after / len(times), (path, "startup fraction"))
+    require_same(row["after_last_dial"], sum(t >= last_dial_ns for t, _, _ in times), (path, "dial count"))
     active = math.fsum(durations) / span
-    require(row["avg_inflight"] == active and 0 < active <= row["connections"] + 0.001, (path, "in flight"))
+    require(0 < active <= row["connections"] + 0.001, (path, "in flight"))
+    require_same(row["avg_inflight"], active, (path, "in flight"))
     durations.sort()
     expected_quantiles = {key: durations[rank * row["requests"] // 10000] * 1e6
                           for key, rank in PERCENTILES.items()}
-    require(row["latency_us"] == expected_quantiles, (path, "quantiles"))
+    require_same(row["latency_us"], expected_quantiles, (path, "quantiles"))
     if bounds is not None:
         verify_window(path, row, times, replies, bounds)
     requests.sort()
@@ -374,8 +385,7 @@ def verify_reference_receipts(build, arms):
                     (name, "reference inputs and executable"))
 
 
-def verify_controls(out, names, workers):
-    controls = read(out / "controls.json")
+def verify_controls(controls, names, workers):
     require(type(controls) is dict and set(controls) == {f"{name}-{n}" for name in names for n in workers}, "controls")
     require(all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in controls.values()),
             "invalid control digest")
@@ -404,13 +414,11 @@ def main():
             and all(1 <= n <= max_workers for n in workers), "invalid grid")
     cpus = args.server_cpus + args.load_cpus
     require(len(cpus) == len(set(cpus)), "CPU overlap")
-    settings = read(out / "settings.json")
+    settings, manifest, controls, records = read_capture(build, out)
     window = settings.get("window_ms")
     if "window_ms" in settings:
         window_bounds(window)
         require(settings["oha"]["version"] == "oha 1.17.0", "unverified established window client")
-    manifest = read(build / "build.json")
-    complete = read(out / "complete.json")
     names = list(manifest["arms"])
     require("qq" in names and set(names) <= set(ARMS), "servers")
     if args.rounds is None:
@@ -422,13 +430,8 @@ def main():
     require(settings["profile"] == args.profile, "settings")
     require(settings["smoke"] is False and type(settings["requests"]) is int and settings["requests"] >= 100_000,
             "full batches")
-    require(settings["connections"] == connections and settings["workers"] == workers
-            and all(type(n) is int for n in (*settings["connections"], *settings["workers"])), "grid")
-    require(settings["build"] == digest(build / "build.json"), "manifest hash")
-    require(complete["settings"] == digest(out / "settings.json"), "settings seal")
-    require(complete["controls"] == digest(out / "controls.json"), "control seal")
-    require(complete["samples"] == digest(out / "samples.ndjson"), "sample seal")
-    require(manifest["build_cpus"] == args.build_cpus, "build CPUs")
+    require_same((settings["connections"], settings["workers"]), (connections, workers), "grid")
+    require_same(manifest["build_cpus"], args.build_cpus, "build CPUs")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher hash")
     verify_qq_receipt(build, manifest)
     verify_reference_receipts(build, manifest["arms"])
@@ -442,28 +445,24 @@ def main():
         count = manifest["tools"]["qq"]["safety"][field]
         require(type(count) is int and count == 0, field)
     verify_sources(manifest)
-    verify_controls(out, names, workers)
+    verify_controls(controls, names, workers)
     rounds = [workload(i, args.profile) for i in range(settings["rounds"])]
     require(len(settings["inputs"]) == len(rounds), "input count")
     for index, tasks in enumerate(rounds):
-        path = out / f"bodies-{index:02d}.jsonl"
-        payload = path.read_bytes()
-        require(sha256(payload).hexdigest() == settings["inputs"][index], (path, "input"))
+        payload = sealed(out / f"bodies-{index:02d}.jsonl", settings["inputs"][index])
         verify_payload(payload, tasks, args.profile)
-    records = [parse_build_json(line) for line in (out / "samples.ndjson").read_text().splitlines()]
     jobs = list(schedule(names, settings["rounds"], workers, connections))
     per_round = len(connections) * len(workers) * len(names)
-    require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
-    require([row["id"] for row in records] == jobs, "schedule")
+    require(len(records) == len(jobs) == per_round * settings["rounds"], "sample count")
+    require_same([row["id"] for row in records], jobs, "schedule")
     seen = set()
     for index, row in enumerate(records):
         iteration, c, n, name = jobs[index]
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary"))
         require(row["input_sha256"] == settings["inputs"][iteration], (index, "input digest"))
-        require(row["server_cpus"] == args.server_cpus[:n] and row["load_cpus"] == args.load_cpus,
-                (index, "CPU sets"))
-        require(row["connections"] == c and row["requests"] == settings["requests"],
-                (index, "load"))
+        placement = args.server_cpus[:n], args.load_cpus
+        require_same((row["server_cpus"], row["load_cpus"]), placement, (index, "CPU sets"))
+        require_same((row["connections"], row["requests"]), (c, settings["requests"]), (index, "load"))
         if "client_usage" in settings:
             require(settings["client_usage"] is True and "client_usage" in row,
                     (index, "missing client usage"))
