@@ -228,9 +228,10 @@ _parse(der str,anchor bool) ?Certificate:
  if serial.tag!=2||serial.head==serial.end||serial.end-serial.head>21||(der[serial.head]&128)!=0: return none
  if serial.end-serial.head==21&&der[serial.head]!=0: return none
  if !anchor&&serial.end-serial.head==1&&der[serial.head]==0: return none
- p=serial.end;alg_start=p;alg=_tls_der.read_tlv(der,p,t.end)?
- if !_algorithm(der,alg)||der[alg_start..alg.end]!=c.signature_alg: return none
- p=alg.end;issuer_start=p;issuer=_tls_der.read_tlv(der,p,t.end)?
+ // The outer AlgorithmIdentifier was validated above. Its full encoding must match here.
+ p=serial.end
+ if !str.starts_with(der[p..t.end],c.signature_alg): return none
+ p+=c.signature_alg.len;issuer_start=p;issuer=_tls_der.read_tlv(der,p,t.end)?
  if !_tls_name.valid_name_parsed(der,issuer,false): return none
  c.issuer=der[issuer_start..issuer.end];p=issuer.end
  validity=_tls_der.read_tlv(der,p,t.end)?
@@ -240,8 +241,8 @@ _parse(der str,anchor bool) ?Certificate:
  c.not_before=_parse_time(der,nb,anchor)?;c.not_after=_parse_time(der,na,anchor)?
  if c.not_before>c.not_after: return none
  p=validity.end;subject_start=p;subject=_tls_der.read_tlv(der,p,t.end)?
- if !_tls_name.valid_name_parsed(der,subject,true): return none
  c.subject=der[subject_start..subject.end];p=subject.end
+ if c.subject!=c.issuer&&!_tls_name.valid_name_parsed(der,subject,true): return none
  spki_start=p;spki=_tls_der.read_tlv(der,p,t.end)?
  if spki.tag!=0x30: return none
  a=_tls_der.read_tlv(der,spki.head,spki.end)?;bits=_tls_der.read_tlv(der,a.end,spki.end)?
