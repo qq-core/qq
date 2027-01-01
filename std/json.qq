@@ -1,10 +1,11 @@
 /// Strict RFC 8259 streaming/cursor JSON parser, validator, zero-copy object/array
 /// helpers (`obj_get`, `obj_get_str`, `obj_iter`, `obj_each`, `arr_iter`, `arr_get`, `arr_len`),
 /// encoder helpers, and `pretty`.
-import std/_bit_repr: bitcast,r_u64_le
+import std/_bit_repr: bitcast
 import std/str_int as dec;import std/str_scan as scan
 import std/_unicode_codec as unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
-import std/_json_scan: MAX_DEPTH,is_ws,skip_at,skip_frac_exp,skip_str_tail,scan_inner,escape,esc_len,unescape_inner
+import std/_json_scan: MAX_DEPTH,WS_BITS,is_ws,skip_at,skip_frac_exp,skip_str_tail,scan_inner
+import std/_json_scan: escape,esc_len,unescape_inner
 const _U64_MAX_DIV10=1844674407370955161
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 
@@ -34,22 +35,42 @@ Parser.skip_val() bool {pos=skip_at(src,pos,if depth<MAX_DEPTH: MAX_DEPTH-depth 
 Parser.parse_raw_str() ?str: raw_str_at(src,&pos)
 pkg raw_str_at(src str,pos *uint) ?str:
  p=*pos;n=src.len
- trust:
-  ptr=src.ptr as const *byte
-  while p<n&&is_ws(ptr[p]): p++
-  if p>=n||ptr[p]!='"': return none
-  p++;start=p
-  while n-p>=8:
-   w=r_u64_le(ptr,p);m=jx.ascii_marks(w)
+ while true:
+  if p>=n: return none
+  c=src[p];p++
+  if c=='"': break
+  if c>' '||((WS_BITS>>c)&1)==0: return none
+ start=p
+ if n>=8:
+  end=n-8
+  while p<=end:
+   // The range guard lets the compiler combine the eight checked reads into one load.
+   w=((src[p] as uint)|((src[p+1] as uint)<<8)|((src[p+2] as uint)<<16)|((src[p+3] as uint)<<24)|
+    ((src[p+4] as uint)<<32)|((src[p+5] as uint)<<40)|((src[p+6] as uint)<<48)|((src[p+7] as uint)<<56))
+   m=jx.ascii_marks(w)
    if m!=0:
     p+=ctz(m)>>3
-    if ptr[p]=='"' { *pos=p+1;return src[start..p]}
-    if ptr[p]<0x80: return none
+    c=src[p]
+    if c=='"' { *pos=p+1;return src[start..p]}
+    if c<0x80: return none
     break
    p+=8
-  p=scan_inner(src,p,true)
-  if p>=n||ptr[p]!='"'||!str.is_utf8(src[start..p]): return none
-  *pos=p+1;src[start..p]
+ while p<n:
+  c=src[p]
+  if c=='"' { *pos=p+1;return src[start..p]}
+  if c<0x20||c=='\\': return none
+  if c>=0x80:
+   end=_raw_utf8_end(src,p)
+   if end==0: return none
+   *pos=end+1;return src[start..end]
+  p++
+ none
+// The prefix is ASCII. Validate only the suffix from the first high byte.
+// Return the closing quote offset, or zero on failure.
+_raw_utf8_end(src str,p uint) uint:
+ end=scan_inner(src,p+1,true)
+ if end>=src.len||src[end]!='"'||!str.is_utf8(src[p..end]): return 0
+ end
 /// Strictly parses a JSON string and appends its unescaped UTF-8 bytes to `out` (restores both on failure).
 Parser.parse_str(out *str.Buf) bool uses alloc: str_at(src,&pos,out)
 pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
