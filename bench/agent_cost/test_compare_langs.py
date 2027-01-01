@@ -27,7 +27,7 @@ def report(tokens=True, tools=()):
     for key, tool in tools:
         meta[tool] = tool
         langs[key] = dict(build, compile_ms=3, run_ms=1, bin_bytes=128)
-    safety = dict(ok=True, root_unsafe_blocks=0, root_uses_mem=0, unsafe_blocks=0, uses_mem=0,
+    safety = dict(ok=True, root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, unsafe_blocks=0, uses_mem=0,
                   ownership_errors=0, possible_leaks=0, proved=1)
     task = dict(task="fixture", stdout="ok", qq_safety=safety, langs=langs,
                 qq_code=dict(source, o200k=8 if tokens else None))
@@ -175,16 +175,27 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("-lz", builds[f"{task}_qq"])
 
     def test_required_counts(self):
-        for diff, error in (('{"total":0,"passed":0,"failed":0}', "qq d"),
-                            ('{"total":1,"passed":1,"failed":0}', "safety")):
-            runs = [subprocess.CompletedProcess([], 0, out) for out in (diff, '{"ok":true}')]
-            with patch("subprocess.run", side_effect=runs), self.assertRaisesRegex(ValueError, error):
-                check_qq_task("qq", "fixture.qq", {})
-        invalid = dict(ok=True, root_unsafe_blocks=False, root_uses_mem=0, ownership_errors=0, possible_leaks=0)
-        runs = [subprocess.CompletedProcess([], 0, '{"total":1,"passed":1,"failed":0}'),
-                subprocess.CompletedProcess([], 0, json.dumps(invalid))]
-        with patch("subprocess.run", side_effect=runs), self.assertRaisesRegex(ValueError, "safety"):
-            check_qq_task("qq", "fixture.qq", {})
+        passed = '{"total":1,"passed":1,"failed":0}'
+        safe = dict(report()["tasks"][0]["qq_safety"], unsafe_blocks=3, uses_mem=2)
+
+        def check(diff=passed, safety=None):
+            raw = json.dumps(safe) if safety is None else safety
+            runs = [subprocess.CompletedProcess([], 0, out) for out in (diff, raw)]
+            with patch("subprocess.run", side_effect=runs):
+                return check_qq_task("qq", "fixture.qq", {})
+
+        self.assertEqual(check(), safe)
+        for diff in ('{"total":0,"passed":0,"failed":0}', '{"skipped":false,' + passed[1:],
+                     '{"failed":1,' + passed[1:]):
+            with self.subTest(diff=diff), self.assertRaises(ValueError):
+                check(diff)
+        for changes in (dict(root_extern=1), dict(root_unsafe_blocks=False), dict(ownership_errors=1),
+                        dict(possible_leaks=1), dict(unsafe_blocks=-1), dict(proved=True)):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "safety"):
+                check(safety=json.dumps(dict(safe, **changes)))
+        for raw in ('{"ok":true}', '{"root_extern":1,' + json.dumps(safe)[1:]):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                check(safety=raw)
 
     def test_default_release_build(self):
         builds = []

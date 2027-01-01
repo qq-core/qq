@@ -16,11 +16,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ == "bench.agent_cost":
     from ..measure import round_orders
+    from ..verify_receipts import unique_fields
     from .compare_report import render_markdown
 else:
     if not __package__:
         sys.path.insert(0, str(ROOT / "bench"))
     from measure import round_orders
+    from verify_receipts import unique_fields
     from agent_cost.compare_report import render_markdown
 
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
@@ -170,8 +172,8 @@ def qq_build_receipt(cmd, out, env):
     result = subprocess.run([*cmd, "--receipt", "-"], cwd=ROOT, env=env,
                             capture_output=True, text=True, check=True, timeout=60)
     try:
-        receipt = json.loads(result.stdout)
-    except json.JSONDecodeError as err:
+        receipt = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    except ValueError as err:
         raise ValueError(f"invalid qq build receipt for {out.name}") from err
     if (not isinstance(receipt, dict) or receipt.get("release") is not True
             or not isinstance(receipt.get("target"), str) or not receipt["target"]
@@ -250,21 +252,22 @@ def check_qq_task(qq_bin, src_path, env):
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise RuntimeError(f"qq {command} failed on {src_path}:\n{result.stdout}\n{result.stderr}")
-        data = json.loads(result.stdout)
+        data = json.loads(result.stdout, object_pairs_hook=unique_fields)
         if not isinstance(data, dict):
             raise ValueError(f"invalid qq {command} report for {src_path}: {data!r}")
         return data
 
     diff = report("d")
-    if (any(type(diff.get(k)) is not int for k in ("total", "passed", "failed"))
-            or diff["total"] <= 0 or diff["passed"] != diff["total"]
-            or diff["failed"] != 0 or diff.get("skipped", 0) != 0):
+    counts = diff.get("total"), diff.get("passed"), diff.get("failed"), diff.get("skipped", 0)
+    if any(type(n) is not int for n in counts) or counts[0] <= 0 or counts != (counts[0], counts[0], 0, 0):
         raise ValueError(f"qq d did not pass all tests on {src_path}: {diff!r}")
     safe = report("safety")
-    required_zero = ("root_unsafe_blocks", "root_uses_mem", "ownership_errors", "possible_leaks")
-    if safe.get("ok") is not True or any(type(safe.get(k)) is not int or safe[k] for k in required_zero):
+    required_zero = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks")
+    counters = (*required_zero, "unsafe_blocks", "uses_mem", "proved")
+    if (safe.get("ok") is not True or any(type(safe.get(k)) is not int or safe[k] < 0 for k in counters)
+            or any(safe[k] for k in required_zero)):
         raise ValueError(f"{src_path} failed the benchmark safety checks with {safe!r}")
-    return safe
+    return {k: safe[k] for k in ("ok", *counters)}
 
 
 def default_rounds(count):
@@ -333,16 +336,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
             row = {
                 "task": t,
                 "args": args,
-                "qq_safety": {
-                    "ok": safe["ok"],
-                    "root_unsafe_blocks": safe["root_unsafe_blocks"],
-                    "root_uses_mem": safe["root_uses_mem"],
-                    "unsafe_blocks": safe["unsafe_blocks"],
-                    "uses_mem": safe["uses_mem"],
-                    "ownership_errors": safe["ownership_errors"],
-                    "possible_leaks": safe["possible_leaks"],
-                    "proved": safe["proved"],
-                },
+                "qq_safety": safe,
                 "qq_code": counts(f"{t}:qq_code"),
                 "qq_tests": counts(f"{t}:qq_tests"),
                 "qq_pretty": counts(f"{t}:qq_pretty"),
