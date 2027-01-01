@@ -193,6 +193,12 @@ exchange(a,b Stage) Stage:
                ' v.swap(i,j)\n v.reverse()\n b.swap(i,j)\n b.reverse()\n'
                ' f.swap(i,j)\n f.reverse()\n p.swap(i,j)\n p.reverse()\n e.swap(i,j)\n e.reverse()\n')
     require(not d["reachable_trust_sites"], d["reachable_trust_sites"])
+    # Reserving zero-sized slots only needs the aligned address chosen by storage.
+    d = report("import std/vec\nstruct Mark: pad uint[0]\n"
+               "make(n uint) vec.Vec<Mark> uses alloc: vec.with_cap<Mark>(n)\n")
+    require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
+    sites = [(r["fn"], r["trust_blocks"]) for r in d["reachable_trust_sites"]]
+    require(sites == [("_core_unsafe.storage", 1)], sites)
     # Capacity checks share one package-private OOM trap across stdlib modules.
     d = report("""import std/vec
 import std/str

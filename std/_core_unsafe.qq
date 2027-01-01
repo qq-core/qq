@@ -140,12 +140,9 @@ pkg opt_payload<T,P,R>(slot P) R:
 // count, initializes slots and retires all live values before release.
 // Zero-sized slots have no backing allocation, even when they have destructors.
 pkg storage<T>(n uint) *T uses alloc:
- if T.size==0:
-  // The alignment gives every zero-sized slot a stable non-null address, even after a move.
-  if n==0: return empty<T>()
-  return trust {T.align as *T}
- assert(n<=~0/T.size)
- trust {if n==0: 0 as *T else: alloc(n*T.size) as *T}
+ if T.size!=0: assert(n<=~0/T.size)
+ // A positive count of zero-sized slots needs a stable aligned address after moves.
+ trust {if n==0: 0 as *T elif T.size==0: T.align as *T else: alloc(n*T.size) as *T}
 
 // For stored T, p is the allocation base and i names a live T in that allocation.
 // For zero-sized T, p is aligned scratch at index zero. The caller supplies one logical owner.
