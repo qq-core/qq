@@ -30,29 +30,34 @@ _arm(cpu,sub uint) bool: cpu==_CPU&&(sub&0xffffff)<=1
 
 // A universal binary's directory is big endian. Slice offsets and load
 // command offsets have different origins.
-_select(f const *fs.File) Span!other_machine|bad_dylib uses io:
+Reader._select(f const *fs.File) !other_machine|bad_dylib uses io alloc:
  m=f.stat() !_: fail bad_dylib
  (m.mode&0o170000)==0o100000&&m.size>=32 else bad_dylib
- buf byte[32]
- f.pread_exact(buf[..8],0) !_: fail bad_dylib
- magic=read_u32_be(buf[..],0)
- if magic==0xcffaedfe: return Span{0,m.size}
+ slice=Span{0,m.size}
+ command_end=m.size
+ hdr=_command(f,0,8)?
+ magic=read_u32_be(hdr,0)
+ if magic==0xcffaedfe: return
  magic in 0xcafebabe,0xcafebabf else bad_dylib
- n=read_u32_be(buf[..],4)
+ n=read_u32_be(hdr,4)
  width=if magic==0xcafebabe: 20 else: 32
  end=8+n*width
  n!=0&&end<=m.size else bad_dylib
+ command_end=end
  for i..n:
-  f.pread_exact(buf[..width],8+i*width) !_: fail bad_dylib
-  if !_arm(read_u32_be(buf[..],0),read_u32_be(buf[..],4)): continue
-  off=if width==20: read_u32_be(buf[..],8) else: read_u64_be(buf[..],8)
-  len=if width==20: read_u32_be(buf[..],12) else: read_u64_be(buf[..],16)
-  align=read_u32_be(buf[..],if width==20: 16 else: 24)
+  buf=_command(f,8+i*width,width)?
+  if !_arm(read_u32_be(buf,0),read_u32_be(buf,4)): continue
+  off=if width==20: read_u32_be(buf,8) else: read_u64_be(buf,8)
+  len=if width==20: read_u32_be(buf,12) else: read_u64_be(buf,16)
+  align=read_u32_be(buf,if width==20: 16 else: 24)
   off>=end&&len>=32&&_fits(m.size,off,len)&&align<64&&((off>>align)<<align)==off else bad_dylib
-  return Span{=off =len}
+  // The next offsets are relative to the selected slice.
+  cache.truncate(0)
+  slice=Span{=off =len}
+  return
  fail other_machine
 
-// Load commands precede export lookups, so both can share one buffer.
+// The architecture directory, load commands and export trie share one buffer.
 // A short read only needs to cover the requested field.
 Reader._command(f const *fs.File,pos,size uint) str!bad_dylib uses io alloc:
  size<=4096&&_fits(command_end,pos,size) else bad_dylib
@@ -122,14 +127,14 @@ Reader._path(sp *pool.Pool,f const *fs.File,pos,size,kind uint) Install!bad_dyli
  id
 
 pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib uses io alloc:
- slice=_select(f)?
- hdr byte[32]
- f.pread_exact(hdr[..],slice.off) !_: fail bad_dylib
- read_u32_le(hdr[..],0)==0xfeedfacf&&read_u32_le(hdr[..],12)==6 else bad_dylib
- if !_arm(read_u32_le(hdr[..],4),read_u32_le(hdr[..],8)):
+ _select(f)?
+ command_end=slice.len
+ hdr=_command(f,0,32)?
+ read_u32_le(hdr,0)==0xfeedfacf&&read_u32_le(hdr,12)==6 else bad_dylib
+ if !_arm(read_u32_le(hdr,4),read_u32_le(hdr,8)):
   slice.off==0 else bad_dylib
   fail other_machine
- n=read_u32_le(hdr[..],16);end=32+read_u32_le(hdr[..],20)
+ n=read_u32_le(hdr,16);end=32+read_u32_le(hdr,20)
  32+8*n<=end&&end<=slice.len else bad_dylib
  command_end=end
  id=Install{};pos=32;exports=false
