@@ -1,0 +1,19 @@
+import std/http_tls
+import std/os
+import std/str
+
+main() int uses io alloc net:
+ use c=http_tls.client(os.argv(1))
+ url=os.argv(2)
+ // Both replies have empty bodies. The 304 includes the representation length.
+ use head=c.request("HEAD",url,max_body=0,timeout_ms=5000)?
+ if head.status!=200||head.body().len!=0||!head.should_keep_alive()||c.idle()!=1: return 2
+ let tag=head.header("etag") else: return 3
+ use condition=f"If-None-Match: {tag}\r\n"
+ use cached=c.request("GET",url,condition.as_str(),max_body=0,timeout_ms=5000)?
+ if cached.status!=304||cached.body().len!=0||!cached.should_keep_alive()||c.idle()!=1: return 4
+ let size=cached.header("content-length") else: return 5
+ if str.parse_u64(size)?!=tag.len: return 6
+ use full=c.request("GET",url,max_body=tag.len,timeout_ms=5000)?
+ if full.status!=200||full.body()!=tag||full.should_keep_alive()||c.idle()!=0: return 7
+ 0
