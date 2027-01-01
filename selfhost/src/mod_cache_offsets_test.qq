@@ -377,6 +377,14 @@ test "fresh checks agree after a return range widens or narrows":
  _proof(narrow,wide,false,recheck=true)
  _proof(wide,narrow,false,recheck=true)
 
+test "lookup results must preserve known bits as well as extrema":
+ use pool=pool_new()
+ a="pick(k uint) uint:\n match k:\n  0: 0\n  1: "
+ b="\n  _: 3\nmain() uint: \"abcd\"[pick(1)] as uint\n"
+ _proof(join3(&pool,a,"1",b),join3(&pool,a,"2",b),true)
+ c="\n  _: 4\nmain() uint: \"ab\"[pick(1)&2] as uint\n"
+ _proof(join3(&pool,a,"1",c),join3(&pool,a,"2",c),false)
+
 test "visited scalar leaves preserve known bits and parameter relations":
  use pool=pool_new()
  a="width(n uint) uint: if n==32: "

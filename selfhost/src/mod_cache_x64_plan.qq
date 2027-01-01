@@ -39,20 +39,22 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  arm=if e=edits: e.arm_result else: false
  equal=spelling||(!arm&&mod_cache_x64_proof.equivalent(live))
  if live.fn_undo.len==0&&!equal: return
- target=if arm: live.fn_undo[0].fid+1 else: 0
+ target=0
  leaf=Leaf{}
  fixed_int=false
  if edit=edits:
   returned=false
-  if !arm&&mod_cache_x64_proof.candidate(live,edit,&returned):
+  if arm||mod_cache_x64_proof.candidate(live,edit,&returned):
    row=live.fn_undo[0]
+   f=&sm.fns[row.fid]
    target=row.fid+1
-   // A changed scalar can reach an unchanged call. An empty leaf allows
-   // reuse only when the verifier never visited this function.
-   if !edit.calls&&(edit.scalar()||returned):
-    fixed_int=edit.fixed_int
-    leaf=Leaf{row.old.body_s,sm.fns[row.fid].body_s,row.old.body_n}
- if !arm&&!equal&&target==0&&mod_cache_x64_proof.comparison(live):
+   // The typed walk limits integer matches to literal results. Replay
+   // their return facts just like other call-free scalar bodies.
+   scalar=if arm: f.ret==tys.T_U64 else: edit.scalar()||returned
+   if scalar&&!edit.calls:
+    fixed_int=!arm&&edit.fixed_int
+    leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}
+ if !equal&&target==0&&mod_cache_x64_proof.comparison(live):
   target=live.fn_undo[0].fid+1
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
