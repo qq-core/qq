@@ -130,7 +130,9 @@ _two_loops(shift bool=false,kind Update=Update.product,variable bool=false,scale
  m=Mir{result=U64}
  b=m.start([I64])
  start=_word(&m,I64,if kind in Update.product,Update.even: ~7 elif kind in Update.high,Update.zero: ~6 else: ~4)
- entry=m.edge(1,[0,start,0])
+ // Use a distinct scale so substituting the seed changes the result.
+ factor=if kind==.scaled: m.add(Inst{op=SUB ty=I64 x=start y=0}) else: 0
+ entry=m.edge(1,[0,start,factor])
  m.finish(b,Term{kind=JUMP yes=entry})
  h=m.code.len
  head=m.start([I64,I64,I64])
@@ -213,7 +215,7 @@ test "a shifted guard preserves the longer reduction in both layouts":
    check(&m,&table)
    assert(run(&m,args)==expected)
    for v in m.code: assert(v.op!=LIT||v.x!=37)
-   if !(kind in Update.paired,Update.scaled): assert(!_cycle(&m))
+   if kind!=Update.paired: assert(!_cycle(&m))
 
 // The first loop adds -15 times the scale. The second adds 185
 // after a change of signedness. Keep two small offsets when their

@@ -227,7 +227,6 @@ _lift(m const *Mir,g const *Flow,i uint,loop Loop,suffix uint) ?Loop:
 // Only a single changing result may use a newly proven signed interval.
 Loop.affordable(m const *Mir,g const *Flow) bool:
  e=head.term.no
- // Passing through a fixed column cannot introduce a product.
  id=~0 as uint
  for arg in m.args[e.first..e.first+e.count]:
   if !parameter(m,head,arg): return false
@@ -236,7 +235,9 @@ Loop.affordable(m const *Mir,g const *Flow) bool:
   id=arg
  if id==~0: return false
  step=update(m,g,id) else: return false
- step.op==MUL||bitwise(step.op)||step.scale==~0||m.code[step.scale].op==LIT
+ // The scaled counter already needs a product. A fixed number
+ // of steps replaces it with a multiplication by a constant.
+ step.series||bitwise(step.op)||step.scale==~0||m.code[step.scale].op==LIT
 
 _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
  head=m.blocks[i]

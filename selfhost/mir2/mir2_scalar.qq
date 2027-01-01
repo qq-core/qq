@@ -16,7 +16,9 @@ import mir2_rewrite
 import std/mem
 import std/vec
 
-struct Products: variable,scaled uint
+// A product of two variables may become a constant scale. Keep the
+// variable count separate so the opposite trade remains too costly.
+struct Products: variable,total uint
 
 _products(m const *Mir) Products:
  cost=Products{}
@@ -25,7 +27,8 @@ _products(m const *Mir) Products:
   k=m.code[v.y]
   if k.op!=LIT: k=m.code[v.x]
   if k.op!=LIT: cost.variable++
-  elif popcnt(k.x)>1: cost.scaled++
+  elif popcnt(k.x)<=1: continue
+  cost.total++
  cost
 
 // Extracting a high field can expose a recurrence without deleting
@@ -61,7 +64,7 @@ _reduce(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,
   if verify.check_body(&trial,table,fid,layouts)!=none: return Trial.invalid
   if priced:
    after=_products(&trial)
-   if after.variable>before.variable||phase==.shifted&&after.scaled>before.scaled:
+   if after.variable>before.variable||phase==.shifted&&after.total>before.total:
     if partial||phase==.pending: return Trial.expensive
     partial=true
     continue
