@@ -526,6 +526,33 @@ def mir_images(trial):
     require(trial.build(True, "--mir") == mir and trial.records() == graph, "MIR revert changed the graph")
 
 
+def foreign_membership(trial, *flags):
+    entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255',
+                          ' i=read(v) catch bad(n): n\n a uint[2]=[97,71]\n'
+                          ' if core.accepts("green"): return a[i]\n a[0]')
+    entry += 'accept(f fn(uint) uint!bad(uint)): _=f\nread(n uint) uint!bad(uint): fail bad(n)\n'
+    table = 'accepts(s str) bool: s in "red","green","blue"\n'
+    change(trial.main, entry)
+    change(trial.core, table)
+    same(trial, 71, *flags)
+    seed = trial.records(pin=True)
+    for word in ('black', 'ink'):
+        change(trial.core, table.replace('green', word))
+        result = same(trial, 97, *flags)
+        require(trial.records() == seed and images(trial, 'x64edit'), 'a checked membership list lost its graph')
+        image, = images(trial, 'x64edit')
+        before = stamp(image)
+        require(trial.build(True, *flags) == result and stamp(image) == before, 'membership image replay missed')
+
+    called = table.replace('"blue"', 'last()') + 'last() str: "blue"\n'
+    change(trial.core, called)
+    same(trial, 71, *flags)
+    seed = trial.records(pin=True)
+    change(trial.core, called.replace('green', 'black'))
+    same(trial, 97, *flags)
+    require(trial.records() != seed, 'a call in the membership list passed the literal check')
+
+
 def foreign_errors(trial, *flags):
     entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255',
                           ' key=read(v) catch bad(n): n\n word=core.describe(key)\n (word[0] as uint)+word.len')
@@ -582,6 +609,8 @@ def main():
     for flags in ((), ('--mir',)):
         with tempfile.TemporaryDirectory(prefix='qq_foreign_errors_') as directory:
             foreign_errors(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_foreign_membership_') as directory:
+            foreign_membership(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:
             unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_method_') as directory:

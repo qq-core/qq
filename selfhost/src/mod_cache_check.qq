@@ -129,11 +129,12 @@ TokenPair._line(sp *Pool,x,y str,raw,i uint,result *bool) str uses alloc mem io:
   r,s=(t.start+t.len,u.start+u.len)
   if r>x.len||s>y.len: return ""
   if x[t.start..r]!=y[u.start..s]: end=j
- p,q=(before[end].start+before[end].len,after[end].start+after[end].len)
- l,r=(before[raw].start,after[raw].start)
+ p,q,l,r=(before[end].start+before[end].len,after[end].start+after[end].len,before[raw].start,after[raw].start)
  if a.len==0||b.len==0||p>x.len||q>y.len||l>=p||r>=q: return ""
  if l==r&&x[..l]==y[..r]&&x[p..]==y[q..]:
-  *result=i>0&&raw==i&&end==i&&a.kind==b.kind&&a.kind==tok.TK_STR&&before[i-1].kind in tok.TK_COLON,tok.TK_RETURN
+  if i>0&&raw==i&&end==i&&a.kind==b.kind&&a.kind==tok.TK_STR:
+   while i>=2&&before[i-1].kind==tok.TK_COMMA&&before[i-2].kind==tok.TK_STR: i-=2
+   *result=i>0&&(before[i-1].kind==tok.TK_IN||raw==i&&before[i-1].kind in tok.TK_COLON,tok.TK_RETURN)
   return ""
  code=join3(sp,x[..l],y[r..q],x[p..])
  if _same_tokens(code,y,_Match.Image): code else: ""
@@ -402,7 +403,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
      return true
     if original&&mode==_Match.Image: return false
     if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
- // Rechecking needs exact spellings. Only one native table result can use the typed match proof.
+ // Rechecking with an unchanged error contract requires an isolated native table edit.
  table_only=origin.edited&&!serve_inc.can_copy_errors(header.errors)
  if mode==_Match.Value||table_only&&(!native||mixed||!result_edit): return false
  if mode==_Match.Image||layout.len!=0:
@@ -451,8 +452,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   if !mod_cache_verify_body.same(&live,if native: &edits else: none):
    if native||!mod_cache_restore.scalar_parse(text,parser.source,&edits): return false
    if !mod_cache_verify_body.same(&live,&edits): return false
- // Only the typed match proof verifies every byte outside this terminal literal.
- if (retry||table_only)&&!edits.arm_result: return false
+ if !edits.arm_result&&(retry||table_only&&!mod_cache_x64_proof.comparison(&live)): return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 

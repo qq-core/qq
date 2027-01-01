@@ -159,11 +159,19 @@ pkg can_copy_errors(errors query_cache.ErrorSyntax) bool:
  !errors.payload&&!errors.typed&&!errors.callable
 
 // The disk reader can recheck one closed table outside modules with typed
-// errors. Its parser and the typed match walk must agree on every site.
+// errors. The parser and typed walk must agree on every site.
 _plain_table(ctx const *Ctx,fd FnDecl,f const *FnInfo) bool:
- if f.ret!=T_STR||f.fallible||f.err_n!=0||fd.body_n!=1: return false
+ if f.fallible||f.err_n!=0||fd.body_n!=1: return false
  s=ctx.stmts[ctx.ids[fd.body_s]]
- if s.kind!=SK_MATCH||s.d!=0||s.a==NO||ctx.exprs[s.a].kind!=EK_IDENT: return false
+ if s.a==NO: return false
+ if f.ret==T_BOOL:
+  if !(s.kind in SK_EXPR,SK_RETURN): return false
+  e=ctx.exprs[s.a]
+  if e.kind!=EK_IN||ctx.exprs[e.a].kind!=EK_IDENT: return false
+  for i..e.c:
+   if ctx.exprs[ctx.ids[e.b+i]].kind!=EK_STR: return false
+  return true
+ if f.ret!=T_STR||s.kind!=SK_MATCH||s.d!=0||ctx.exprs[s.a].kind!=EK_IDENT: return false
  for i..s.c:
   arm=ctx.arms[s.b+i]
   if arm.b_n!=1: return false
