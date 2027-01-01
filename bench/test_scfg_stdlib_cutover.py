@@ -240,7 +240,7 @@ def check_compiler_imports(binaries, sdk):
             "reactor", "relax", "ret_copy", "rt", "sha2", "signal", "udp",
         ),
         "wasm": (
-            "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
+            "abi", "bind", "cond", "enc", "entry", "f32", "fold", "iface", "isa", "loop", "modopt", "node",
             "opt", "outline", "peep", "scalar", "trace", "wasi", "wasi_io", "web",
             "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_worker",
             "webaudio", "webgl",

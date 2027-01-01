@@ -3,7 +3,6 @@
 import mirv2_interval: Counter
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 import wasm_reg: ld_scalar_at,st_scalar_at
-import wasm_interval
 
 add_table_fn(g *WGen,fid uint) uses alloc:
  if fid!=NO&&fid < g.table_idx.len&&g.table_idx[fid]==NO:
@@ -190,21 +189,25 @@ emit_slice(g *WGen,eid uint,ex Expr,ty,dst uint) uses alloc mem:
  mem_op(&g.b,I64_ST,0,d+8)
  fp_addr(g,d)
 
-_st_cstr(g *WGen,off uint,s str):
- rp=if s.len==0: 0 else: RODATA_BASE+intern_ro(g,s)
+_st_cstr(g *WGen,off,idx uint):
+ s=if idx==NO: "unknown" else: g.sm.strs[idx]
+ n=s.len;rp=0
+ if n!=0:
+  r=g.ro_map.get(s) else {fail_err(g,"wasm: missing catch string");return}
+  rp=RODATA_BASE+r
  lget(&g.b,g.fp_loc);i64c(&g.b,rp);mem_op(&g.b,I64_ST,0,off)
- lget(&g.b,g.fp_loc);i64c(&g.b,s.len);mem_op(&g.b,I64_ST,0,off+8)
+ lget(&g.b,g.fp_loc);i64c(&g.b,n);mem_op(&g.b,I64_ST,0,off+8)
 
 _emit_catch_bind(g *WGen,ai,eloc uint):
  if g.sm.ctx.carms[ai].bind.len==0||ai>=g.sm.carm_var.len||g.sm.carm_var[ai]==NO: return
  off=g.loc_off[g.sm.carm_var[ai]];cs=g.sm.carm_es[ai];cn=g.sm.carm_en[ai]
  if off==NO: return
- if cn==1 {_st_cstr(g,off,g.sm.strs[cs]);return}
- _st_cstr(g,off,"unknown")
+ if cn==1 {_st_cstr(g,off,cs);return}
+ _st_cstr(g,off,NO)
  for j..cn:
-  s=g.sm.strs[cs+j]
-  lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,pool.fnv1a_32(s));wasm_enc.op(&g.b,I32_EQ)
-  begin_if(g,VOID);_st_cstr(g,off,s);end_blk(g)
+  hash=pool.fnv1a_32(g.sm.strs[cs+j])
+  lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,hash);wasm_enc.op(&g.b,I32_EQ)
+  begin_if(g,VOID);_st_cstr(g,off,cs+j);end_blk(g)
 
 emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
  ii=g.sm.einfo[ex.a]
@@ -232,7 +235,8 @@ emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
    has_w=true;_emit_catch_bind(g,ai,eloc);_clear_err(g,eloc)
    wasm_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty);break
   for j..ca.tag_n:
-   lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,g.sm.ctx.catch_hash(ca,j));wasm_enc.op(&g.b,I32_EQ)
+   hash=g.sm.ctx.catch_hash(g.sm.ctx.carms[ai],j)
+   lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);i32c_u(&g.b,hash);wasm_enc.op(&g.b,I32_EQ)
    if j > 0: wasm_enc.op(&g.b,I32_OR)
   begin_if(g,VOID);_emit_catch_bind(g,ai,eloc);_clear_err(g,eloc)
   wasm_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty);br(&g.b,1);end_blk(g)
@@ -269,10 +273,53 @@ arg_dst(g *WGen,ex Expr,ai,pt uint) uint uses alloc:
  if aei.rk in RK_ENUM_VAL,RK_CLOSURE,RK_OPT_NONE: return NO
  alloc_tmp_ty(g,pt)
 
+_promoted(g *WGen,eid,exclude uint) uint:
+ if eid==NO||g.sm.ctx.exprs[eid].kind!=EK_IDENT: return NO
+ ei=g.sm.einfo[eid]
+ if ei.rk!=RK_LOCAL||ei.r1==exclude||!wasm_reg.is_prom(g,ei.r1): return NO
+ ei.r1
+
+_safe_atom(g *WGen,eid uint) bool:
+ if wasm_cond.is_pure_cheap(g,eid): return true
+ ex=g.sm.ctx.exprs[eid]
+ if ex.kind!=EK_INDEX||ex.flag: return false
+ bt=g.sm.einfo[ex.a].ty
+ if g.sm.tys[bt].kind!=K_PTR||g.sm.vec_buf_elem(bt)!=NO: return false
+ wasm_cond.is_pure_cheap(g,ex.a)&&wasm_cond.is_pure_cheap(g,ex.b)
+
+// A lone comparison uses its condition directly. Multiple arms need disjoint constant intervals.
+_recognize_counter(g *WGen,cond,s uint,single bool) ?Counter:
+ sm=g.sm
+ st=sm.ctx.stmts[sm.ctx.ids[s]]
+ if st.kind!=SK_INCDEC: return none
+ dst=_promoted(g,st.a,NO)
+ if dst==NO: return none
+ ty=sm.tys[sm.einfo[st.a].ty]
+ if ty.kind!=K_INT||ty.a!=64: return none
+ inc=st.flag;dst_wl=g.loc_wloc[dst]
+ ex=sm.ctx.exprs[cond];k=ex.kind
+ if single&&k==EK_BINARY:
+  if !is_cmp(ex.a)||!_safe_atom(g,ex.b)||!_safe_atom(g,ex.c): return none
+  lt=sm.einfo[ex.b].ty;rt=sm.einfo[ex.c].ty
+  if sm.is_str_like(lt)||sm.is_str_like(rt)||sm.is_float(sm.unify(lt,rt)): return none
+  return Counter{ =inc dst=dst_wl}
+ if k==EK_BINARY&&ex.a==BO_EQ:
+  subject,cv=mirv2_interval.equality(sm,cond)
+  x=_promoted(g,subject,dst)
+  if x==NO: return none
+  t=sm.tys[sm.unify(sm.einfo[ex.b].ty,sm.einfo[ex.c].ty)]
+  if t.kind!=K_INT: return none
+  v=wasm_reg.norm_const(cv,t)
+  return Counter{sg=t.flag =inc lid=x dst=dst_wl lo=v hi=v}
+ if r=mirv2_interval.common(sm,ex):
+  x=_promoted(g,r.mid,dst)
+  if x!=NO&&r.mode==1: return Counter{sg=r.signed =inc lid=x dst=dst_wl lo=r.lo hi=r.lo+r.span}
+ none
+
 try_emit_if_branchless(g *WGen,id uint) bool uses alloc mem:
  d=g.sm.ctx.ifs[id]
  if d.has_bind||d.th_n!=1||d.eb_n!=0||d.el_n > 7: return false
- first=wasm_interval.recognize(g,d.cond,d.th_s,d.el_n==0) else: return false
+ first=_recognize_counter(g,d.cond,d.th_s,d.el_n==0) else: return false
  if d.el_n==0:
   ce=g.sm.ctx.exprs[d.cond]
   w_lget(g,first.dst);wasm_cond.emit_cond_i32(g,d.cond,false)
@@ -284,7 +331,7 @@ try_emit_if_branchless(g *WGen,id uint) bool uses alloc mem:
  for i..d.el_n:
   el=g.sm.ctx.elifs[d.el_s+i]
   if el.has_bind||el.b_n!=1: return false
-  a=wasm_interval.recognize(g,el.cond,el.b_s,false) else: return false
+  a=_recognize_counter(g,el.cond,el.b_s,false) else: return false
   if !a.disjoint(arms[..i+1]): return false
   arms[1+i]=a
  xw=g.loc_wloc[first.lid]
@@ -318,7 +365,6 @@ _bind_from(g *WGen,fo uint,pb PatBind):
   st_scalar_at(g,pb.ty,g.loc_off[pb.var_id])
  else: emit_copy_fp(g,g.loc_off[pb.var_id],fo,g.sm.ty_size(pb.ty))
 
-
 /// Emits a `br_table` for dense scalar or tagged enum matches with at least four patterns and span at most 64.
 try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc mem:
  sm=g.sm;t=sm.tys[sty];is_tag=t.kind==K_ENUM&&sm.enums[t.a].is_tagged
@@ -331,7 +377,7 @@ try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc me
  begin_blk(g,VOID)
  for _i..n_arms: begin_blk(g,VOID)
  if is_tag:
-  lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(sm.enums[sm.tys[sty].a].tag_size()),0,sslot)
+  lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(g.sm.enums[g.sm.tys[sty].a].tag_size()),0,sslot)
   if mn!=0 {i32c_u(&g.b,mn);wasm_enc.op(&g.b,I32_SUB)}
  else:
   if (sslot & wasm_reg.WLOC_TAG)!=0: w_lget(g,sslot & wasm_reg.WLOC_MASK)
@@ -339,7 +385,7 @@ try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc me
   table_i64_index(&g.b,g.t0,mn,keys.span())
  br_table(&g.b,&keys,def_d)
  for i..n_arms:
-  end_blk(g);ar=sm.ctx.arms[a_s+i]
+  end_blk(g);ar=g.sm.ctx.arms[a_s+i]
   if is_tag: emit_arm_binds(g,sslot,sty,ar)
   wasm_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty)
   if i+1 < n_arms: br(&g.b,n_arms - 1 - i)
@@ -353,7 +399,7 @@ emit_arm_binds(g *WGen,sslot,sty uint,ar MatchArm) uses alloc mem:
  if ar.p_n==1||patterns.same_bind_offsets(g.sm,ar.p_s,ar.p_n,en.v_s,v0.f_s,[]):
   for bi..pi0.b_n {pb=g.sm.pbinds[pi0.b_s+bi];if pb.var_id!=NO: _bind_from(g,sslot+g.sm.vfields[v0.f_s+bi].off,pb)}
   return
- lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(en.tag_size()),0,sslot);lset(&g.b,g.ti0)
+ lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(g.sm.enums[g.sm.tys[sty].a].tag_size()),0,sslot);lset(&g.b,g.ti0)
  for j..ar.p_n:
   pij=g.sm.pinfo[ar.p_s+j]
   if pij.is_const||pij.vid==NO: continue
