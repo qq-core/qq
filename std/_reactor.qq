@@ -138,26 +138,20 @@ Queue._detach(i uint,may_rearm bool):
 
 Queue._append(fd int,events uint) uses alloc:
  _fds.push(fd);_masks.push(events)
- _results.push(0);_ready.push(0)
- _links.push(order.Link{group=_STAGED})
+ _results.push(0)
+ // Reuse the ready and link entries kept by clear.
+ if _fds.len>_links.len:
+  _ready.push(0);_links.push(order.Link{group=_STAGED})
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
  g=_STAGED
- // Earlier indices have a large unsigned distance from the end.
- if i-_fds.len<4:
-  while _fds.len<i: _append(-1,0)
-  if fd<0 {_append(-1,0);return} else: _append(fd,events)
- else:
-  if i>_fds.len:
-   n=i+1;if n==0: vec.oom()
-   _fds.grow_fill(n,-1);_masks.grow_zeros(n);_results.grow_zeros(n)
-   _ready.grow_zeros(n);_links.grow_fill(n,order.Link{group=_STAGED})
+ if i<_fds.len:
   if fd<0 {_unlink(i,false);return}
   g=_links[i].group
   if _fds[i]==fd&&g!=_STAGED:
    _results[i]=0
    // Moving a duplicate to the front need not update the kernel watch.
-   if _links[i].prev!=0&&!_fallback:
+   if !_fallback&&_links[i].prev!=0:
     order.promote(_links[..],i,_groups[g].first)
     _groups[g].first=i+1
    old=_masks[i];if old==events: return
@@ -172,12 +166,23 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
     return
   if _fds[i]>=0: _detach(i,false)
   _fds[i]=fd;_masks[i]=events
+ elif i-_fds.len<4:
+  while _fds.len<i: _append(-1,0)
+  if fd<0 {_append(-1,0);return}
+  _append(fd,events)
+ else:
+  n=i+1;if n==0: vec.oom()
+  _fds.grow_fill(n,-1);_masks.grow_zeros(n);_results.grow_zeros(n)
+  _ready.grow_zeros(n);_links.grow_fill(n,order.Link{group=_STAGED})
+  if fd<0: return
+  _fds[i]=fd;_masks[i]=events
  idle=(events&3)==0
  if idle||fd>0x7fff_ffff: _fallback=true
- // Try the most recent pending registration for a new slot. A removed
- // slot can reuse its old group while that group is still pending.
+ // A disabled slot may have an old link, even from before clear.
+ // Reuse its group only if it is pending for this descriptor.
  if g==_STAGED: g=_pending-1
  if g>=_groups.len||!_groups[g].dirty||_groups[g].fd!=fd:
+  if _index.len==0 {_insert(i,fd,events);return}
   if _index.get(fd as uint) as existing: g=existing
   else {_insert(i,fd,events);return}
  // Insert between the idle prefix and the first active slot.
@@ -186,12 +191,12 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
   if (_groups[g].reads|_groups[g].writes)==0 {prev=next;next=0}
   else: prev=_links[next-1].prev
   if prev!=0: _links[prev-1].next=i+1
- _links[i]=order.Link{=prev =next group=g}
- if next!=0: _links[next-1].prev=i+1
  group=&_groups[g]
  if !idle||next==0: group.first=i+1
  group.reads+=events&_IN;group.writes+=(events&_OUT)>>1
  if !group.dirty&&(!_fallback||_handle>0): _change(g)
+ _links[i]=order.Link{=prev =next group=g}
+ if next!=0: _links[next-1].prev=i+1
 
 // Preserve update order when several slots move to the same descriptor.
 Queue._stage(i uint):
@@ -201,8 +206,9 @@ Queue._stage(i uint):
  _tail=i+1
 
 pkg Queue.clear():
- _fds.clear();_masks.clear();_results.clear();_ready.clear()
- _links.clear();_groups.clear();_index.clear()
+ // Ready indices are valid only below _count. A new watch replaces its link.
+ _fds.clear();_masks.clear();_results.clear()
+ _groups.clear();_index.clear()
  _staged=0;_tail=0
  _pending=0;_free=0;_count=0;_serial=0;_signal_fd=-1;_interrupted=false;_woken=false;_reset=true;_fallback=false
 
@@ -327,8 +333,8 @@ Queue._pack_poll(n uint) uses alloc:
  holes=_index.len!=_groups.len
  if holes&&_index.len!=0:
   k=0
-  if _groups.len>_links.len:
-   for i.._links.len:
+  if _groups.len>_fds.len:
+   for i.._fds.len:
     if _fds[i]<0||_links[i].prev!=0: continue
     _groups[k].tag=_links[i].group;k++
   else:
@@ -400,12 +406,13 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
    if wake:
     p=&_results[rows-1]
     if *p!=0 {*p=0;_woken=true;r--}
-  elif r==0&&extra==0&&_ready.len==users: return 0
+  elif r==0&&extra==0&&_ready.len==_links.len: return 0
   if packed:
    if r>0: _unpack_poll(users)
    elif r<0:
     for i..rows: _results[i]=0
-   if _ready.len>users {_ready.truncate(users);_results.truncate(users)}
+   if _ready.len>_links.len: _ready.truncate(_links.len)
+   if rows>users: _results.truncate(users)
   elif extra!=0:
    _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
   if r>=0: break
@@ -547,3 +554,24 @@ test "replayed read events can also deliver writes to another slot":
  q.set(1,7,_OUT);q.set(2,7,_IN)
  assert(q._pending==g+1&&q._groups[g].first==3)
  assert(q._groups[g].reads==1&&q._groups[g].writes==2)
+
+test "a smaller poller reuses storage without restoring its old registrations":
+ r,w=pair()
+ defer:
+  if r>=0:
+   _=close_fd(r as uint)
+   if r!=w: _=close_fd(w as uint)
+ use q=queue()
+ q.set(0,7,_OUT);q.set(3,7,_IN)
+ q.clear()
+ q.set(0,-1,_OUT)
+ // Two internal rows fit in ready but temporarily extend the single result.
+ if r!=-3:
+  assert(r>=0)
+  q._signal_fd=r;q.arm_wake(r,r==w)
+  assert(q._poll(0,0,0,false)?==0)
+  assert(q._results.len==1)
+ // Slot zero still has an old link to the group now used by descriptor eight.
+ q.set(1,8,_IN);q.set(0,7,_OUT)
+ assert(q.len()==2&&q._links.len==4&&q._ready.len==4)
+ assert(q.count()==0&&q.revents(0)==0&&q._links[0].group!=q._links[1].group)
