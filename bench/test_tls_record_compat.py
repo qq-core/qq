@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import threading
 
-from test_tls_webpki import certificates, server_context
+from test_tls_webpki import build_fixture as build, certificates, server_context
 
 ROOT = Path(__file__).resolve().parents[1]
 CCS = b"\x14\x03\x03\x00\x01\x01"
@@ -302,16 +302,6 @@ def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=Fa
     if not expected:
         assert_client_flight(proxy, retry=bool(group))
     print(f"{label}: {'accepted' if not expected else 'rejected'}", flush=True)
-
-
-def build(name, source, qq, target, std, cwd):
-    path = cwd / f"{name}.qq"
-    path.write_text(source)
-    binary = cwd / name
-    env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(std.resolve())}
-    subprocess.run([str(qq.resolve()), "build", "--release", "-t", target, "-o", str(binary), str(path)],
-                   cwd=cwd, env=env, check=True, timeout=90)
-    return binary
 
 
 def run_client(binary, cwd, port, ca=""):

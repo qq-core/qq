@@ -72,7 +72,9 @@ def matches_target(data, target):
 def canonical_target(target):
     # Runner shorthands need the same spelling for the build, receipt and artifact check.
     names = {"x64-linux": "x86_64-linux", "a64-linux": "aarch64-linux",
-             "rv64-linux": "riscv64-linux", "a64": "aarch64"}
+             "rv64-linux": "riscv64-linux", "a64": "aarch64",
+             "aarch64-darwin": "aarch64", "arm64": "aarch64", "macho": "aarch64", "fast": "aarch64",
+             "x64-windows": "x86_64-windows", "pe": "x86_64-windows"}
     return names.get(target, target)
 
 

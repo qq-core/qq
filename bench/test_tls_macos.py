@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tempfile
 
+from direct_host import build_verified
+
 ROOT = Path(__file__).resolve().parents[1]
 DOUBLE = ROOT / "bench" / "tls_macos_double.c"
 MACOS = "defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)"
@@ -77,11 +79,12 @@ main() int uses io mem:
 
 def build(qq, work, name, target, source):
     output = work / name
-    cmd = [qq, "build", "--release", "-t", target, "-o", output]
-    if target == "aarch64":
-        cmd.append("--verify-output")
     settings = dict(os.environ, QQ_STD=str(work / "std"), QQ_NO_CACHE="1")
-    subprocess.run([*cmd, source], cwd=work, env=settings, timeout=90, check=True)
+    if target == "c11":
+        subprocess.run([qq, "build", "--release", "-t", target, "-o", output, source],
+                       cwd=work, env=settings, timeout=90, check=True)
+    else:
+        build_verified(qq, target, source, output, "--release", cwd=work, env=settings, timeout=90)
     return output
 
 
@@ -148,7 +151,7 @@ def main():
         src.write_text(ENTRY, encoding="utf-8")
         (sdk / "_policy_fixture.qq").write_text(FIXTURE, encoding="utf-8")
         # Exercise the actual target selection and loader relocations before simulating the host.
-        for target in ("aarch64", "x86_64-linux", "riscv64-linux", "x86_64-windows"):
+        for target in ("aarch64", "aarch64-linux", "x86_64-linux", "riscv64-linux", "x86_64-windows"):
             image = build(args.qq.resolve(), work, target, target, src).read_bytes()
             bindings(image, target == "aarch64")
             if b"/usr/bin/security" in image:

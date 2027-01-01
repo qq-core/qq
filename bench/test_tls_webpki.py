@@ -404,6 +404,22 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
     print(suite if mode == "dial" else f"{mode} {suite}", leaf, ca, host, expected, "ok")
 
 
+def build_fixture(name, source, qq, target, std, cwd):
+    path = cwd / f"{name}.qq"
+    path.write_text(source)
+    binary = cwd / name
+    env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(std.resolve()), "QQ_NO_CACHE": "1"}
+    if target == "native":
+        subprocess.run([qq.resolve(), "build", "--release", "-t", target, "-o", binary, path],
+                       cwd=cwd, env=env, check=True, timeout=90)
+    else:
+        # The isolated server runs with Python -I and never imports build helpers.
+        from direct_host import build_verified, canonical_target
+        build_verified(qq.resolve(), canonical_target(target), path, binary, "--release",
+                       cwd=cwd, env=env, timeout=90)
+    return binary
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -412,15 +428,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="tls-http-") as folder:
         tmp = Path(folder)
-        paths = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std")}
 
         def build(name, source):
-            path = tmp / (name + ".qq")
-            path.write_text(source)
-            output = tmp / name
-            subprocess.run([args.qq.resolve(), "build", "--release", "-t", args.target, "-o", output, path],
-                           cwd=ROOT, check=True, env=paths, timeout=90)
-            return output
+            return build_fixture(name, source, args.qq, args.target, ROOT / "std", tmp)
 
         if args.cryptography:
             check_vectors(tmp, build)
