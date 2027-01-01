@@ -51,9 +51,20 @@ test "TLS 1.3 RSA-PSS CertificateVerify matches OpenSSL":
  sig=encoding.hex_decode("754f5c75b0975406fcbac93cfe0a9c08ee1618e58992ffb708b83612ed84c51a4171363f1efe4976933cd3d6c365b488865902934056b3e444b7b721a1152e20d0658f5e794b33bbe2baa1e682ed14e34959fbaa11b1a5020ed20568cb8b088939f96c5ef39d9ed3261d3a533adb895482a2330564441a4bd6b2557de73645cf9b8095a3d665d2f98006892380cbbbd1941585254ce0b3fe11f2b090343dba0782e0af85b19165ae33808349628d841c74933adb2c02cec1a8e685b27160fe59cc8178f318c9df78bbe108f47750cbc5b49e7f0fe2558aa69906aad2759a9e88e9f946e48f9cad0c84ccc20685e82305ea82febff287360f5f2eee215dd39481")?
  msg=str.buf_new();msg.push("\x0f\x00\x01\x04\x08\x04\x01\x00");msg.push(sig.as_str())
  hash byte[32];for i..32: hash[i]=i as byte
- assert(verify_certificate_verify_spki(spki.as_str(),msg.as_str(),hash[..] as str))
+ transcript=hash[..] as str
+ assert(verify_certificate_verify_spki(spki.as_str(),msg.as_str(),transcript))
  msg[msg.len-1]^=1
- assert(!verify_certificate_verify_spki(spki.as_str(),msg.as_str(),hash[..] as str))
+ assert(!verify_certificate_verify_spki(spki.as_str(),msg.as_str(),transcript))
+ msg[msg.len-1]^=1
+ // RFC 8446 §4.2.3 pairs each PSS scheme with a public key algorithm.
+ // Switch rsaEncryption to id-RSASSA-PSS. Omit the two NULL bytes from both DER lengths.
+ pss=str.buf_from(spki.as_str()[..17])
+ pss[16]=0x0a;pss[5]-=2;pss[3]-=2
+ pss.push(spki.as_str()[19..])
+ assert(!verify_certificate_verify_spki(pss.as_str(),msg.as_str(),transcript))
+ msg[5]=0x09 // rsa_pss_pss_sha256
+ assert(!verify_certificate_verify_spki(spki.as_str(),msg.as_str(),transcript))
+ assert(verify_certificate_verify_spki(pss.as_str(),msg.as_str(),transcript))
 
 test "RSA-PSS CertificateVerify hashes a SHA-384 suite transcript":
  spki=str.buf_new()
