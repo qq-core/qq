@@ -19,7 +19,7 @@ pub(super) fn cleared_vector(c: &Checked, cfg: &Scfg, st: &State, key: u64, id: 
     }
 }
 
-pub(super) fn mutate_fields(c: &Checked, st: &mut State, fid: u32, key: u64, except: u64, span: ScfgSpan,
+pub(super) fn mutate_fields(c: &Checked, st: &mut State, fid: u32, key: u64, [except, owner]: [u64; 2], span: ScfgSpan,
                             summary: &super::super::super::summary::FnSummary) {
     let receiver = c.fns[fid as usize].recv.map(|s| &c.types.structs[s.0 as usize]);
     let arena = summary.reset_p & 1 != 0;
@@ -28,7 +28,7 @@ pub(super) fn mutate_fields(c: &Checked, st: &mut State, fid: u32, key: u64, exc
         let i = fields.trailing_zeros() as usize;
         fields &= fields - 1;
         let field = compose_field(key, i as u64);
-        st.inval_except(field, except, span, arena);
+        st.inval_receiver(field, except, [u64::MAX, owner], span, arena, &[]);
         // A Vec or Buf pointer stays valid when its backing storage changes.
         // Follow only this field's addresses, then invalidate loans of ptr.
         let Some(slot) = receiver.and_then(|r| r.fields.get(i)) else { continue };

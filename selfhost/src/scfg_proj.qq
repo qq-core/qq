@@ -446,7 +446,14 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
     if !has_t: prop_slot_to_dst(cfg, st, tgt, op.src, op.span, 0, false, true)
    else:
     for ci..copied.len { d=copied[ci]; _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
-  _assign_invalidate(sm, cfg, st, old, tgt, prefix, op.span, is_sc)
+  if is_sc&&offset+1==ps_n&&cfg.projections[ps_s+offset].kind==SC_PROJ_FIELD:
+   owner=scfg_assign.projected_owner(sm,cfg,st,cfg.projections[ps_s+offset].origin_expr,prefix)
+   if owner!=NO:
+    use saved=vec.new<uint>()
+    saved.push(owner)
+    st.invalidate_deps_on_except(tgt,prefix,op.span,false,NO,&saved)
+    continue
+  _assign_invalidate(sm,cfg,st,old,tgt,prefix,op.span,is_sc)
 
 // A pointer offset needs its base throughout evaluation, including in trust.
 // Only the binary operation has a distinct RHS place. A rejected result

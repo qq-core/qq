@@ -46,13 +46,18 @@ impl State {
         self.inval_preserving(target, except, operand, span, arena, &[]);
     }
     pub(super) fn inval_preserving(&mut self, target: u64, except: u64, operand: u64, span: ScfgSpan, arena: bool, saved: &[u64]) {
+        self.inval_receiver(target, except, [operand, u64::MAX], span, arena, saved);
+    }
+    pub(super) fn inval_receiver(&mut self, target: u64, except: u64, [operand, owner]: [u64; 2],
+        span: ScfgSpan, arena: bool, saved: &[u64]) {
         if target == u64::MAX { return; }
         let mut hit = false;
         for d in &mut self.deps {
             if d.place == except || d.place == root_only(except) || saved.contains(&d.place) || (!arena && d.kind == 3) { continue; }
             // The evaluated address is the active handle for this write. Other aliases still expire.
             if d.place == operand && d.address && d.target == target { continue; }
-            if invalidated(*d, target) { d.invalidate(self.current_op); hit = true; }
+            let loan = Dep { address: d.address || d.place == owner, ..*d };
+            if invalidated(loan, target) { d.invalidate(self.current_op); hit = true; }
         }
         if hit { let _ = add_event(&mut self.inval, root_only(target), span); }
     }

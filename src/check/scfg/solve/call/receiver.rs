@@ -138,6 +138,75 @@ fn vector_field(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64) -
     true
 }
 
+// A transfer writes only the selected slot. Its contents can borrow separate storage.
+pub(super) fn mutate_transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, recv: ExprId) -> bool {
+    if st.saturated || !has_ptr_base(c, recv.0) { return false; }
+    let pointer = matches!(c.types.get(c.ty_of(recv)), Ty::Ptr { .. });
+    let Some((keys, first, true)) =
+        assign::selection(c, cfg, &st.deps, op.place, false, pointer) else { return false };
+    if first == 0 || first + 1 != keys.len() || root_kind(keys[first]) != SC_ROOT_LOCAL { return false; }
+    st.inval_except(keys[first], keys[first - 1], op.span, false);
+    true
+}
+
+// A transfer reads the payload of the selected slot. The pointer used
+// to reach that slot does not become part of the transferred value.
+pub(super) fn slot_payload_backing(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp,
+    kind: u8, pointer: bool, owns: bool) -> bool {
+    if st.saturated { return false; }
+    let Some((keys, first, definite)) =
+        assign::selection(c, cfg, &st.deps, op.place, false, pointer) else { return false };
+    if first >= keys.len() { return false; }
+    let dst = place_key(cfg, op.dst);
+    let incoming = |key| matches!(root_kind(key), SC_ROOT_PARAM | SC_ROOT_GLOBAL);
+    for &key in &keys[first..] {
+        // An incoming owner tracks writes to its old slot. A view borrows the current handle.
+        let loan = if incoming(key) { Some(false) } else if owns { None } else {
+            st.deps.iter().filter(|d| d.place == key && d.epoch && incoming(d.target)).map(|d| d.conditional).min()
+        };
+        if let Some(conditional) = loan {
+            let _ = add_dep(st, Dep { place: dst, target: key, origin: op.span, kind,
+                conditional: !definite || conditional, epoch: owns, ..Dep::default() });
+        }
+        copy_backing_at(st, dst, key, kind, !definite);
+        if key == root_only(key) { continue; }
+        // The slot can itself be a field. Its payload can carry nested views.
+        for mut d in st.copied_deps(dst, key, false) {
+            if d.place == dst { continue; }
+            d.conditional |= !definite;
+            let _ = add_dep(st, Dep { place: dst, kind: if kind == 3 { 3 } else { d.kind }, ..d });
+        }
+    }
+    true
+}
+
+// Owning the result leaves any borrowed receiver storage live.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn owning_receiver(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp,
+    cs: super::super::super::summary::FnSummary, recv: Option<ExprId>, dst: u64, kind: u8, interface: bool) {
+    let owner = place_key(cfg, op.place);
+    let indirect = interface || recv.is_some_and(|id| has_ptr_base(c, id.0));
+    let keys = if interface {
+        let mut targets = vec![owner];
+        reach::follow(&st.deps, &mut targets, owner, reach::Edges::Backing);
+        targets
+    } else { receiver_keys(c, cfg, st, op) };
+    for root in keys {
+        // A copied handle tracks writes. Its backing supplies the lifetime.
+        let epoch = indirect && root == owner;
+        let mut fields = cs.ret_self_anchor | cs.ret_self_fmask;
+        if fields == 0 { fields = 1 << 63; }
+        while fields != 0 {
+            // An unknown field needs a saturated projection to observe scalar writes.
+            let index = if fields >> 63 != 0 { u64::MAX } else { u64::from(fields.trailing_zeros()) };
+            let target = compose_field(root, index);
+            let _ = add_dep(st, Dep { place: dst, target, origin: op.span, kind, epoch, ..Dep::default() });
+            if index == u64::MAX { break; }
+            fields &= fields - 1;
+        }
+    }
+}
+
 fn selected_fields(mut bits: u64, count: usize) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         let i = bits.trailing_zeros() as usize;

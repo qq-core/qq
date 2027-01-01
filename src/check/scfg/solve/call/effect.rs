@@ -105,7 +105,7 @@ fn scalar_ptr(c: &Checked, eid: u32) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid: u32, span: ScfgSpan,
           mutates: bool, closes: bool, arena: bool, direct_write: bool,
-          record: Option<StructId>, saved: &[u64], emit_it: bool, out: &mut Vec<Diag>) {
+          record: Option<StructId>, saved: &[u64], owner: u64, vec: VecOp, emit_it: bool, out: &mut Vec<Diag>) {
     if pid == SC_NO || pid as usize >= cfg.places.len() || (!closes && scalar_ptr(c, eid)) { return; }
     let pk = place_key(cfg, pid); let rk = root_key(cfg, pid);
     let ek = if eid == SC_NO { u64::MAX } else { expr_key(c, cfg, ExprId(eid), 0) };
@@ -135,7 +135,19 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
         && receiver::slot_base(&st.deps, pk).is_none()
         && assign::selection(c, cfg, &st.deps, pid, false, false)
             .is_some_and(|(keys, first, _)| first == 1 && keys[0] == rk);
-    let mut frontier = if pk == rk || inline_field { vec![pk] } else { vec![pk, rk] };
+    // A saved pointer already projects this field onto the backing. Visiting
+    // its root again would turn the field write into a whole-record write.
+    let projected = owner != u64::MAX && ek == pk && root_kind(pk) == SC_ROOT_LOCAL
+        && field_tag(pk) != 0 && pk & (1 << 52) == 0 && receiver::slot_base(&st.deps, pk).is_none();
+    let mut frontier = if pk == rk || inline_field || projected { vec![pk] } else { vec![pk, rk] };
+    // Growing a row changes its storage but keeps the enclosing handle active.
+    let indexed = if !closes && !arena && matches!(vec, VecOp::Push | VecOp::Extend)
+        && let Some((Expr::Index { base, .. }, _)) = c.program.arena.exprs.get(eid as usize)
+        && c.vec_buf_elem(c.ty_of(*base))
+            .is_some_and(|(_, ptr, item)| !ptr && matches!(c.types.get(item), Ty::Struct(_)))
+        && let key = loans::field_handle(c, Some(*base), ek) && key != u64::MAX {
+        assign::field_pointer::projected_owner(c, cfg, st, *base, Some(key))
+    } else { None };
     let initial = frontier.len();
     let mut index = 0;
     let record_ty = if mutates && !closes && !st.saturated { addressed_record_type(c, cfg, eid, ek) } else { None };
@@ -161,7 +173,8 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
             if closes { close_effects::close_slot(cfg, st, tgt, span, emit_it, out); }
             else if mutates {
                 let operand = if direct_write { pk } else { u64::MAX };
-                st.inval_preserving(tgt, except, operand, span, arena, if tgt == ek { saved } else { &[] });
+                st.inval_receiver(tgt, except, [operand, owner], span, arena,
+                    if tgt == ek { saved } else { indexed.as_slice() });
             }
         }
     }

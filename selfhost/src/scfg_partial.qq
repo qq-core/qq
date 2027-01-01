@@ -33,6 +33,12 @@ pkg binding(cfg const *Scfg,key uint,fallback ScfgSpan) ScfgSpan:
   if (o.kind in SC_UNINIT,SC_MOVE)&&place_key(cfg,o.dst)==key: return o.span
  fallback
 
+pkg local_owner_type(cfg const *Scfg,key uint) uint:
+ if key==key_root_only(key):
+  for o in cfg.ops:
+   if o.kind==SC_DROP&&o.subkind==0&&place_key(cfg,o.place)==key: return o.target
+ NO
+
 _partial_ty(sm *Sema,cfg const *Scfg,op ScfgOp,key uint,source bool) uint:
  if op.kind==SC_MOVE&&op.subkind==1&&op.aux!=NO:
   if op.origin_expr>=sm.einfo.len: return NO
@@ -43,9 +49,8 @@ _partial_ty(sm *Sema,cfg const *Scfg,op ScfgOp,key uint,source bool) uint:
   return sm.sfields[s.f_s+op.aux].ty
  if !source: return op.target
  // A capture's expression type describes the closure, not its individual owners.
- if key==key_root_only(key):
-  for o in cfg.ops:
-   if o.kind==SC_DROP&&o.subkind==0&&place_key(cfg,o.place)==key: return o.target
+ ty=local_owner_type(cfg,key)
+ if ty!=NO: return ty
  if op.origin_expr<sm.einfo.len: return sm.einfo[op.origin_expr].ty
  NO
 

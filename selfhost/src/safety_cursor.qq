@@ -162,6 +162,22 @@ pure_cursor_method(sm *Sema,ty,fid uint) bool:
  if smod=="bytes"&&(fnm in "take","take_str")&&si.name=="Reader": return true
  smod=="str"&&fnm=="next"&&(si.name in "Lines","SplitByte","Split")
 
+// A table copy owns its slots. Borrowed keys and values still refer to their original backing.
+pkg cursor_clone(sm *Sema,fid uint,send bool) bool uses alloc:
+ f const *FnInfo=&sm.fns[fid]
+ if f.name!="clone"||f.par_n!=0||f.fallible||f.err_n!=0||f.ret>=sm.tys.len||f.recv>=sm.structs.len: return false
+ if sm.tys[f.ret].kind!=K_STRUCT||sm.tys[f.ret].a!=f.recv: return false
+ if sm.structs[f.recv].module!=f.module||!pure_cursor_method(sm,f.ret,fid): return false
+ s const *SInfo=&sm.structs[sm.fns[fid].recv]
+ if !s.is_mono: return !send
+ if s.orig_mod!=s.module||s.orig_n==0: return false
+ start=s.orig_s
+ count=s.orig_n
+ for i..count:
+  ty=sm.tids[start+i]
+  if ty==NO||ty==T_ERR||send&&!safety_util.is_send_ty0(sm,ty): return false
+ true
+
 // Stdlib view iterators and detaching collection ops yield source views without pinning the receiver slot.
 pure_cursor_recv(sc *SCtx,recv,fid uint) bool:
  sm=sc.sm;rvid=local_root_vid(sm,recv)

@@ -246,7 +246,7 @@ pub(super) fn consumed(c: &Checked, facts: &Facts, st: &State, eid: u32, arg: su
 }
 
 // Only the pointer used to reach an inline receiver is active during this call.
-fn field_handle(c: &Checked, recv: Option<ExprId>, key: u64) -> u64 {
+pub(super) fn field_handle(c: &Checked, recv: Option<ExprId>, key: u64) -> u64 {
     if root_kind(key) != SC_ROOT_LOCAL || field_tag(key) == 0 || key & (1 << 52) != 0 { return u64::MAX; }
     let Some(id) = recv else { return u64::MAX };
     let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0 else { return u64::MAX };
@@ -257,9 +257,9 @@ fn field_handle(c: &Checked, recv: Option<ExprId>, key: u64) -> u64 {
 }
 
 pub(super) fn scalar_receiver(c: &Checked, st: &mut State, span: ScfgSpan, recv: Option<ExprId>,
-                              keys: &[u64], fields: u64) {
+                              keys: &[u64], fields: u64, owner: u64) {
     if fields & (1 << 63) != 0 {
-        for &key in keys { scalar_write(st, key, span, u64::MAX); }
+        for &key in keys { scalar_write(st, key, span, [u64::MAX, owner]); }
         return;
     }
     let handle = field_handle(c, recv, keys[0]);
@@ -268,18 +268,18 @@ pub(super) fn scalar_receiver(c: &Checked, st: &mut State, span: ScfgSpan, recv:
         while bits != 0 {
             let field = bits.trailing_zeros();
             bits &= bits - 1;
-            scalar_write(st, compose_field(key, u64::from(field)), span, handle);
+            scalar_write(st, compose_field(key, u64::from(field)), span, [handle, owner]);
         }
     }
 }
 
-pub(in super::super) fn scalar_write(st: &mut State, target: u64, span: ScfgSpan, handle: u64) {
+pub(in super::super) fn scalar_write(st: &mut State, target: u64, span: ScfgSpan, handles: [u64; 2]) {
     let mut hit = false;
     for d in &mut st.deps {
         if !d.epoch && (d.kind == 3 || field_tag(d.target) == 0) { continue; }
         // A strict descendant write preserves this address. Other aliases still observe the write.
         let mut loan = *d;
-        if d.place == handle && d.kind == 0 && !d.epoch { loan.address = true; }
+        if handles.contains(&d.place) && d.kind == 0 && !d.epoch { loan.address = true; }
         if invalidated(loan, target) { d.invalidate(st.current_op); hit = true; }
     }
     if hit { let _ = add_event(&mut st.inval, root_only(target), span); }

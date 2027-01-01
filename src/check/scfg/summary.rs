@@ -17,7 +17,7 @@ pub(super) use slots::*;
 use open_world::*;
 #[path = "scalar_projection.rs"] mod scalar_projection;
 mod slot_load; pub(crate) use slot_load::call_summary;
-pub(super) use slot_load::body_summary;
+pub(super) use slot_load::{body_summary, slot_payload};
 #[path = "summary_invocation.rs"] mod invocation;
 pub(super) use invocation::{InvokeArg, call_invoke_args, shared_lock_callback_returns_arg, shared_lock_scoped_call};
 #[cfg(test)]

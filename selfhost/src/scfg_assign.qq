@@ -1,5 +1,5 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
-import scfg_row;import scfg_ptr_index;import scfg_sum_stability: local_ident
+import scfg_partial;import scfg_row;import scfg_ptr_index;import scfg_sum_stability: local_ident
 import scfg_sum_util;import scfg_alias;import scfg_ops;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
 pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
@@ -437,3 +437,57 @@ pkg refine_empty_vector(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp):
   if n!=i: st.deps[n]=d
   n++
  st.deps.truncate(n)
+
+// A pointer can mutate through its owner only while both hold the same live backing.
+pkg active_owner(st const *ScfgState,key uint) uint:
+ if st.saturated||key==NO||key!=key_root_only(key): return NO
+ owner=NO
+ for d in st.deps:
+  if d.place!=key||d.kind!=3: continue
+  if owner!=NO||d.gen!=0||d.flags!=0||d.storage_place!=0: return NO
+  owner=d.target
+ if key_root_kind(owner)!=SC_ROOT_LOCAL||key_root_only(owner)!=owner: return NO
+ shared=false
+ for d in st.deps:
+  if d.place!=owner&&(d.place!=key||d.kind==3): continue
+  if d.kind!=0||d.gen!=0||d.flags!=0||d.storage_place!=0||(d.target & (1<<52))!=0: return NO
+  other=if d.place==key: owner else: key
+  found=false
+  for pair in st.deps:
+   if pair.place==other&&pair.kind==0&&pair.target==d.target:
+    found=true
+    break
+  if !found: return NO
+  shared=true
+ if shared: owner else: NO
+
+// Resolve the pointer used directly as a receiver or as the base of a field.
+pkg projected_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,recv uint,prefix uint=NO) uint uses alloc:
+ if st.saturated||st.deps.len==0||recv>=sm.einfo.len: return NO
+ kind=sm.ctx.exprs[recv].kind
+ base=recv
+ if kind==EK_FIELD:
+  if prefix==NO&&(sm.einfo[recv].ty>=sm.tys.len||sm.tys[sm.einfo[recv].ty].kind!=K_STRUCT): return NO
+  base=sm.ctx.exprs[recv].a
+ elif kind!=EK_CALL||prefix!=NO: return NO
+ if base>=sm.einfo.len: return NO
+ ptr=sm.einfo[base].ty
+ if ptr>=sm.tys.len||!sm.is_ptr(ptr)||sm.is_const_ptr(ptr): return NO
+ key=NO
+ source=NO
+ if sm.ctx.exprs[base].kind==EK_IDENT:
+  key=scfg_alias.expr_place_key(sm,cfg.fn_id,base)
+ elif sm.ctx.exprs[base].kind==EK_CALL&&st.current_op!=0&&st.current_op<=cfg.ops.len:
+  i=st.current_op-1
+  while i>0:
+   i--
+   call=cfg.ops[i]
+   if call.origin_expr!=base||call.kind!=SC_CALL: continue
+   key=place_key(cfg,call.dst)
+   source=place_key(cfg,call.place)
+   if source==NO: return NO
+   break
+ if prefix!=NO&&key!=prefix: return NO
+ owner=active_owner(st,key)
+ if source!=NO&&source!=owner: return NO
+ if owner!=NO&&scfg_ptr_index.owner_pointer(sm,scfg_partial.local_owner_type(cfg,owner),ptr): owner else: NO

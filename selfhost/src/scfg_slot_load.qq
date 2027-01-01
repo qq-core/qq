@@ -23,9 +23,7 @@ owned(sm *Sema,fid,load,arg,ty uint) bool uses alloc:
  f const *FnInfo=&sm.fns[fid]
  name=f.name;recv=f.recv
  if name in "take","replace"&&recv<sm.structs.len&&_field(sm,arg,recv,0):
-  s=&sm.structs[recv]
-  if s.module!=f.module||s.orig_mod!=f.module||safety_flags.box_payload(sm,recv)!=ty: return false
-  return _extracted(sm,fid,load,arg,ty,true)&&safety_util.is_send_ty0(sm,ty)
+  return _extracted(sm,fid,load,arg,ty)&&safety_util.is_send_ty0(sm,ty)
  if name in "take","_take_live_owned":
   if f.par_n!=0||!safety_flags.is_uninit_method(sm,fid,name)||sm.tids[sm.structs[recv].orig_s]!=ty: return false
   return _address(sm,arg,recv)&&safety_util.is_send_ty0(sm,ty)
@@ -50,20 +48,29 @@ pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=fal
 // A moved Send payload or an additional SDK reference owns its result.
 // Keep the receiver effects and every other source in the summary.
 pkg owned_slot_result(sm *Sema,fid uint,result ScfgFnSum) ScfgFnSum uses alloc:
- if ((result.ret_b|result.ret_a)&1)==0: return result
+ // A table copy carries its payload even when the body builds it in fresh storage.
+ if ((result.ret_b|result.ret_a)&1)==0:
+  if !safety_cursor.cursor_clone(sm,fid,false): return result
+  result.ret_b|=1
+ if slot_transfer(sm,fid,true):
+  result.ret_b&=~1
+  result.ret_a&=~1
+  result.ret_self_fmask=0
+  result.ret_self_anchor=0
+ result
+
+// A transferred payload no longer needs its old slot. It can still carry loans.
+pkg slot_transfer(sm *Sema,fid uint,send bool=false) bool uses alloc:
+ if fid>=sm.fns.len: return false
  f const *FnInfo=&sm.fns[fid]
  ty=f.ret
- if ty==NO||ty==T_ERR||f.fallible||f.err_n!=0: return result
- independent=if f.name in "_take_slot","swap_remove": _taken_vec_slot(sm,fid)&&safety_util.is_send_ty0(sm,ty)
- elif f.name=="replace":
-  f.par_n==1&&sm.fparams[f.par_s].ty==ty&&safety_flags.cell_method_elem(sm,fid,"Cell","replace")==ty&&safety_util.is_send_ty0(sm,ty)
+ if ty==NO||ty==T_ERR||f.fallible||f.err_n!=0: return false
+ if f.name in "_take_slot","swap_remove": _taken_vec_slot(sm,fid)&&(!send||safety_util.is_send_ty0(sm,ty))
+ elif f.recv>=sm.structs.len||!sm.structs[f.recv].is_mono&&f.name!="clone": false
+ elif f.name=="replace"&&!(f.par_n==1&&sm.fparams[f.par_s].ty==ty): false
  else:
-  moved=if f.name in "take","into_iter","next": safety_util.std_short_name(sm.ctx,f.module)=="vec"
-  else: f.name in "pop","clone","take_live"
-  moved&&safety_flags.std_owned_transfer(sm,fid,true)
- if independent:
-  result.ret_b&=~1;result.ret_a&=~1;result.ret_self_fmask=0;result.ret_self_anchor=0
- result
+  moved=f.name in "into_iter","next","pop","clone","take_live","take","replace"
+  f.name=="clone"&&safety_cursor.cursor_clone(sm,fid,send)||moved&&safety_flags.std_owned_transfer(sm,fid,send)
 
 _local(sm const *Sema,e uint) uint:
  if e<sm.einfo.len&&sm.einfo[e].rk==RK_LOCAL&&sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
@@ -78,9 +85,14 @@ _address(sm const *Sema,e,sid uint) bool:
 
 // A returned slot value survives replacement of its old container.
 // Its callers still inherit any loans carried by the payload.
-_extracted(sm *Sema,fid,load,slot,ty uint,boxed bool=false) bool uses alloc:
+_extracted(sm *Sema,fid,load,slot,ty uint) bool uses alloc:
  f=sm.fns[fid]
- if f.recv==NO||f.body_n==0: return false
+ if f.recv>=sm.structs.len||f.body_n==0: return false
+ boxed=_field(sm,slot,f.recv,0)
+ if boxed:
+  s=&sm.structs[f.recv]
+  if (!(f.name in "take","replace")||s.module!=f.module||s.orig_mod!=f.module||
+   safety_flags.box_payload(sm,f.recv)!=ty): return false
  replace=f.name=="replace"
  if (!boxed&&!replace&&f.name!="swap_remove")||!_mutable_slot(sm,sm.einfo[slot].ty,ty): return false
  block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]

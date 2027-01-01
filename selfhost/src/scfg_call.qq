@@ -57,7 +57,7 @@ _preserve_pointer_return(sm *Sema,eid uint) bool:
 _copy_backing(cfg const *Scfg,st *ScfgState,dst,src_pid uint,kind byte) uses alloc:
  scfg_call_loans.copy_backing_at(st,dst,place_key(cfg,src_pid),kind)
 
-_mutate_fields(sm *Sema,st *ScfgState,fid,key,exc uint,sp ScfgSpan,cs const *ScfgFnSum) uses alloc:
+_mutate_fields(sm *Sema,st *ScfgState,fid,key,exc,owner uint,sp ScfgSpan,cs const *ScfgFnSum) uses alloc:
  sid=sm.fns[fid].recv
  arena=(cs.reset_p&1)!=0
  fields=cs.mut_self_fmask
@@ -65,7 +65,7 @@ _mutate_fields(sm *Sema,st *ScfgState,fid,key,exc uint,sp ScfgSpan,cs const *Scf
   i=ctz(fields)
   fields&=fields-1
   field=compose_field_key(key,i)
-  st.invalidate_deps_on_except(field,exc,sp,arena)
+  st.invalidate_deps_on_except(field,exc,sp,arena,owner=owner)
   // A Vec or Buf pointer stays valid when its backing storage changes.
   // Follow only this field's addresses, then invalidate loans of ptr.
   if sid>=sm.structs.len||i>=sm.structs[sid].f_n: continue
@@ -302,13 +302,18 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   mutate_incoming_fields(sm,cfg,st,op,inc_ar)
  // Receiver writes expire previous loans before installing a fresh return value.
  use rkeys=vec.new<uint>();has_rkeys=false
+ write_owner=NO
  if op.place!=NO&&((cs.mut_p|cs.scalar_mut) & 1)!=0&&efid!=NO:
   scfg_capture.apply_owned(sm,cfg,st,sum,op,efid,out)
+  if ((cs.close_p|cs.reset_p)&1)==0: write_owner=projected_owner(sm,cfg,st,recv_e)
  if (cs.scalar_mut & 1)!=0&&op.place!=NO:
   receiver_keys(sm,cfg,st,op,&rkeys);has_rkeys=true
   active=if efid!=NO&&((cs.close_p|cs.reset_p) & 1)==0: recv_e else: NO
-  scfg_call_loans.scalar_receiver(sm,st,op.span,active,&rkeys,cs.scalar_self_fmask)
- if mut_recv:
+  scfg_call_loans.scalar_receiver(sm,st,op.span,active,&rkeys,cs.scalar_self_fmask,write_owner)
+ moved=((cs.ret_b|cs.ret_a)&1)!=0&&scfg_slot_load.slot_transfer(sm,efid)
+ selected=(mut_recv&&moved&&elem==NO&&!inc_ar&&(cs.close_p&1)==0&&
+  scfg_call_effect.mutate_transfer(sm,cfg,st,op,recv_e))
+ if mut_recv&&!selected:
   is_ar=!inc_ar&&(cs.close_p & 1)==0&&(cs.is_arena||
    (recv_e!=NO&&recv_e<sm.einfo.len&&is_arena_ty(sm,sm.einfo[recv_e].ty)))
   if !is_ar:
@@ -316,12 +321,12 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     ek=if recv_e!=NO: expr_place_key(sm,cfg.fn_id,recv_e) else: NO
     exc=if ek!=NO: ek else: place_key(cfg,op.place)
     if !has_rkeys {receiver_keys(sm,cfg,st,op,&rkeys);has_rkeys=true}
-    for ri..rkeys.len: _mutate_fields(sm,st,efid,rkeys[ri],exc,op.span,&cs)
+    for ri..rkeys.len: _mutate_fields(sm,st,efid,rkeys[ri],exc,write_owner,op.span,&cs)
    elif (cs.close_p&1)==0&&scfg_reach.retained_table(sm,cfg,st,op,recv_e,place_key(cfg,op.place),true):
     k=place_key(cfg,op.place);st.invalidate_deps_on_except(k,k,op.span,inc_ar)
    else:
     scfg_call_effect.apply_slot_effect(sm,cfg,st,op.place,recv_e,op.span,
-     (cs.mut_p & 1)!=0,(cs.close_p & 1)!=0,inc_ar,false,emit,out)
+     (cs.mut_p & 1)!=0,(cs.close_p & 1)!=0,inc_ar,false,emit,out,owner=write_owner,vo=vo)
  if vo==SC_VEC_CLEAR&&table!=NO&&_cleared_vector(sm,cfg,st,table,recv_e):
   st.clear_deps_of(table)
   handle=place_key(cfg,op.place)
@@ -348,13 +353,22 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if op.place!=NO&&!(recv_e!=NO&&_is_namespace_expr(sm,recv_e))&&((cs.ret_b & 1)!=0||(cs.ret_a & 1)!=0):
     allow_t=recv_e!=NO&&_is_owning_expr(sm,recv_e)
     d_k=if ((cs.ret_a & 1)!=0||cs.is_arena)&&(cs.ret_b & 1)==0: 3 as byte else: 0 as byte
+    // A plain record can forward an external pointer without lending its own slot.
+    ty=if recv_e<sm.einfo.len: sm.einfo[recv_e].ty else: NO
+    via_iface=ty<sm.tys.len&&sm.is_iface(ty)
+    owned=allow_t||ty<sm.tys.len&&sm.is_ptr(ty)&&scfg_call_effect.owns_type(sm,sm.tys[ty].a)
+    pointer=ty<sm.tys.len&&sm.is_ptr(ty)
+    if owns_ret&&!moved&&(cs.ret_self_anchor!=0||vw_ret&&(owned||via_iface||d_k==3)):
+     owning_receiver(sm,cfg,st,op,cs,recv_e,dk,d_k,via_iface)
     ext_vw=eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&(sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE)
     if table==NO&&!owns_ret&&(vo in SC_VEC_ITEM,SC_VEC_SLICE)&&recv_e<sm.einfo.len:
      scfg_call_loans.joined_table(sm,cfg,st,op,dk,vo,sm.einfo[recv_e].ty)
-    if table!=NO&&vo==SC_VEC_SLICE: borrow_table(st,dk,table,op.span)
+    if moved&&scfg_call_loans.slot_payload_backing(sm,cfg,st,op,d_k,pointer,owns_ret): _=0
+    elif table!=NO&&vo==SC_VEC_SLICE: borrow_table(st,dk,table,op.span)
     elif table!=NO&&!owns_ret&&vo==SC_VEC_ITEM: copy_elements(st,dk,table,false)
     elif !owns_ret&&d_k==0&&scfg_element_address.returned(sm,cfg,st,op,efid,recv_e,dk): element=true
-    elif !owns_ret&&d_k!=3&&receiver_returned(sm,cfg,st,sum,cs,op): _=0
+    elif (!owns_ret
+     ||!moved&&!owned&&pointer&&cs.ret_self_anchor==0)&&d_k!=3&&receiver_returned(sm,cfg,st,sum,cs,op): _=0
     elif owned_val_ret||(owns_ret&&allow_t)||(ext_vw&&recv_e!=NO&&_non_owning_record(sm,recv_e)):
      _copy_backing(cfg,st,dk,op.place,d_k)
     else:

@@ -5,6 +5,19 @@ import safety_flags;import safety_util;import std/vec
 import scfg_assign;import scfg_ops;import scfg_stable_records;import scfg_store_order
 import scfg_call_loans;import scfg_sum_field_writes: call_field_writes
 
+// A transfer writes only the selected slot. Its contents can borrow separate storage.
+pkg mutate_transfer(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,recv uint) bool uses alloc:
+ if st.saturated||op.place>=cfg.places.len||recv>=sm.einfo.len: return false
+ ty=sm.einfo[recv].ty
+ pointer=ty<sm.tys.len&&sm.is_ptr(ty)
+ if !scfg_reach.has_ptr_base(sm,recv): return false
+ use keys=vec.new<uint>()
+ definite=false
+ first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,false,pointer)
+ if !definite||first==0||first>=keys.len||first+1!=keys.len||key_root_kind(keys[first])!=SC_ROOT_LOCAL: return false
+ st.invalidate_deps_on_except(keys[first],keys[first-1],op.span)
+ true
+
 // A reflected field pointer lowers to a direct typed address expression.
 _addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
  tag=key_field_tag(key)
@@ -99,7 +112,7 @@ pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[t
 
 pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
  do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO,
- saved ?*Vec<uint>=none) uses alloc:
+ saved ?*Vec<uint> =none,owner uint=NO,vo uint=0) uses alloc:
  if pid==NO||pid>=cfg.places.len: return
  if !do_close&&arg_eid!=NO&&arg_eid<sm.einfo.len:
   ty=sm.einfo[arg_eid].ty
@@ -124,7 +137,23 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  if !is_ptr&&!owner_slice&&!do_close: return
  vector=!do_close&&arg_eid<sm.einfo.len&&direct_vector_field(sm,pk,sm.einfo[arg_eid].ty)
  inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)
+ // A saved pointer already projects this field onto the backing. Visiting
+ // its root again would turn the field write into a whole-record write.
+ if owner!=NO&&epk==pk&&key_root_kind(pk)==SC_ROOT_LOCAL&&key_field_tag(pk)!=0&&(pk & (1<<52))==0:
+  if slot_base(&st.deps,pk)==NO: inline_field=true
  use frontier=vec.new<uint>();frontier.push(pk);if rk!=pk&&!inline_field: frontier.push(rk)
+ // Growing a row changes its storage but keeps the enclosing handle active.
+ use active=vec.new<uint>()
+ if !do_close&&!inc_ar&&(vo in SC_VEC_PUSH,SC_VEC_EXTEND)&&arg_eid<sm.ctx.exprs.len:
+  e=sm.ctx.exprs[arg_eid]
+  if e.kind==EK_INDEX&&e.a<sm.einfo.len:
+   ty=sm.einfo[e.a].ty
+   item=sm.vec_buf_elem(ty)
+   if !sm.is_ptr(ty)&&item<sm.tys.len&&sm.tys[item].kind==K_STRUCT:
+    key=scfg_call_loans.field_handle(sm,e.a,epk)
+    if key!=NO:
+     indexed=scfg_assign.projected_owner(sm,cfg,st,e.a,key)
+     if indexed!=NO: active.push(indexed)
  initial=frontier.len;fi=0
  record_ty=if do_mut&&!do_close&&!st.saturated: _addressed_record_type(sm,cfg,arg_eid,epk) else: NO
  while fi<frontier.len:
@@ -145,7 +174,8 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    frontier.push(tgt)
    if do_close {scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out)}
    elif do_mut:
-    st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,if tgt==epk: saved else: none)
+    st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,
+     if tgt==epk: saved elif active.len!=0: &active else: none,owner)
 
 // A trailing argument cannot supply another pointer to the record or its storage.
 _flat_argument(sm *Sema,sum const *ScfgSum,ty uint) bool:

@@ -27,11 +27,10 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, emit
         return;
     }
     let key = raw;
-    let value = payload(c, cfg, op.place);
     if op.subkind == SC_UNINIT_WRITE {
         if op.target > 0 && let Some(&arg) = cfg.values.get(op.aux as usize) {
             check_read(cfg, st, arg, op.span, emit_it, out);
-            if let Some(value) = value {
+            if let Some(value) = payload(c, cfg, op.place) {
                 let incoming = st.copied_deps(value, place_key(cfg, arg), false);
                 st.clear_deps(key);
                 for d in incoming { let _ = add_dep(st, d); }
@@ -44,12 +43,27 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, emit
             emit(out, diag(DIAG_UNINIT_TAKE, cfg, key, op.span, ScfgSpan::default(), op.span));
         }
         swap_retain(&mut st.uninit_init, |k| *k != key);
-        if let Some(value) = value {
-            let dst = place_key(cfg, op.dst);
-            if dst != u64::MAX && expr_ty(c, op.origin_expr).is_some_and(|t| t != c.types.void) {
-                st.copy_deps(dst, value);
+        let dst = place_key(cfg, op.dst);
+        let output = dst != u64::MAX && expr_ty(c, op.origin_expr).is_some_and(|t| t != c.types.void);
+        if let Some((keys, first, definite)) = assign::selection(c, cfg, &st.deps, op.place, false, false) {
+            if output { st.clear_deps(dst); }
+            for &slot in &keys[first..] {
+                if root_kind(slot) != SC_ROOT_LOCAL { continue; }
+                if output {
+                    // Constructors summarize the payload on the slot. Direct writes
+                    // retain the projections below the slot's only field.
+                    let value = compose_field(slot, 0);
+                    for i in 0..st.deps.len() {
+                        let d = st.deps[i];
+                        let mut dep = if d.place == slot { copied_dep(d, dst, dst, slot) }
+                            else if let Some(p) = copy_dep_place(d.place, dst, value) { copied_dep(d, p, dst, value) }
+                            else { continue; };
+                        dep.conditional |= !definite;
+                        let _ = add_dep(st, dep);
+                    }
+                }
+                if definite { st.clear_deps(slot); }
             }
-            st.clear_deps(value);
         }
         st.inval(key, op.span, false);
     }

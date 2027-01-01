@@ -95,8 +95,7 @@ impl Checker<'_> {
         let Ty::Struct(sid) = *self.types.get(rt) else { return false };
         let si = &self.types.structs[sid.0 as usize];
         let (sm, fnm) = (super::super::safety_util::std_short_name(self.mod_meta(), si.module), self.fns[func.0 as usize].name.as_str());
-        (sm == Some("map") && ((matches!(fnm, "clone" | "entries" | "into_entries" | "into_iter") && (si.name == "StrMap" || si.generic_origin.as_ref().is_some_and(|o| o.1 == "Map"))) || (fnm == "get" && si.generic_origin.as_ref().is_some_and(|o| o.1 == "Map"))))
-            || (sm == Some("owned_map") && matches!(fnm, "clone" | "into_entries" | "into_iter") && si.generic_origin.as_ref().is_some_and(|o| o.1 == "OwnedStrMap"))
+        super::super::sdk_transfer::table_cursor(si, sm, fnm)
             || (sm == Some("owned_map") && fnm == "next" && si.generic_origin.as_ref().is_some_and(|o| o.1 == "IntoIter"))
             || (sm == Some("vec") && ((matches!(fnm, "into_iter" | "take" | "get" | "last" | "pop" | "swap_remove") && si.generic_origin.as_ref().is_some_and(|o| o.1 == "Vec")) || (fnm == "next" && si.generic_origin.as_ref().is_some_and(|o| o.1 == "VecIntoIter"))))
             || (sm == Some("collections") && si.generic_origin.as_ref().is_some_and(|o| (o.1 == "Deque" && matches!(fnm, "get" | "front" | "back" | "pop_front" | "pop_back")) || (o.1 == "Heap" && matches!(fnm, "peek" | "pop"))))

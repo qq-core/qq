@@ -1,7 +1,7 @@
 //! Ownership transfer through the SDK's raw slot loads.
 use super::{FnSummary, Summary, call_summary_in};
 use crate::ast::{AssignOp, BinOp, CallArg, Expr, ExprId, Stmt};
-use crate::check::sdk_transfer::{std_clone_payload, std_vec_payload};
+use crate::check::sdk_transfer::{cursor_clone_payloads, std_collection_payloads};
 use crate::check::safety_util::{is_send_ty, std_short_name};
 use crate::check::{Checked, ExprRes, FnSig};
 use crate::types::{StructId, Ty, TyId};
@@ -25,28 +25,52 @@ fn uninit_payload(c: &Checked, sig: &FnSig, ty: TyId) -> Option<StructId> {
         && record.generic_origin.as_ref().is_some_and(|(_, _, args)| args.as_slice() == [ty])).then_some(sid)
 }
 
-// A moved Send payload or an additional SDK reference owns its result.
-// Keep the receiver effects and every other source in the summary.
-pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
-    if (result.ret_b | result.ret_a) & 1 == 0 || sig.ret == c.types.error
-        || sig.ret == crate::check::fx::NO_TY || sig.fallible || !sig.errs.is_empty() {
-        return result;
+fn box_payload(c: &Checked, sig: &FnSig, ty: TyId) -> bool {
+    let Some(sid) = sig.recv else { return false };
+    let record = &c.types.structs[sid.0 as usize];
+    if record.module != sig.module || std_short_name(&c.program.modules, sig.module) != Some("box")
+        || !record.generic_origin.as_ref().is_some_and(|(m, n, args)|
+            *m == sig.module && n == "Box" && args.as_slice() == [ty]) {
+        return false;
     }
-    let payload = match sig.name.as_str() {
-        "take_live" if uninit_payload(c, sig, sig.ret).is_some() => Some(sig.ret),
-        "pop" | "swap_remove" | "_take_slot" | "take" | "into_iter" | "next" => std_vec_payload(&c.types, &c.program.modules, sig),
-        "clone" => std_clone_payload(&c.types, &c.program.modules, sig),
+    record.fields.first().is_some_and(|field|
+        matches!(c.types.get(field.ty), Ty::Ptr { inner, is_const: false } if *inner == ty))
+}
+
+// A transferred payload no longer needs its old slot. It can still carry loans.
+pub(in crate::check::scfg) fn slot_payload<'a>(c: &'a Checked, sig: &'a FnSig) -> Option<&'a [TyId]> {
+    if sig.ret == c.types.error || sig.ret == crate::check::fx::NO_TY || sig.fallible || !sig.errs.is_empty() {
+        return None;
+    }
+    let value = Some(std::slice::from_ref(&sig.ret));
+    match sig.name.as_str() {
+        "take_live" | "take" if uninit_payload(c, sig, sig.ret).is_some() => value,
+        "take" if sig.params.is_empty() && box_payload(c, sig, sig.ret) => value,
         "replace" if matches!(sig.params.as_slice(), [(_, t, _)] if *t == sig.ret)
-            && super::super::summary_ast::cell_write(c, sig) == Some((false, sig.ret)) => Some(sig.ret),
+            && box_payload(c, sig, sig.ret) => value,
+        "clone" => cursor_clone_payloads(&c.types, &c.program.modules, sig)
+            .or_else(|| std_collection_payloads(&c.types, &c.program.modules, sig)),
+        "pop" | "swap_remove" | "_take_slot" | "take" | "into_iter" | "next" =>
+            std_collection_payloads(&c.types, &c.program.modules, sig),
+        "replace" if matches!(sig.params.as_slice(), [(_, t, _)] if *t == sig.ret)
+            && super::super::summary_ast::cell_write(c, sig) == Some((false, sig.ret)) => value,
         _ => None,
-    };
-    if payload.is_some_and(|ty| ty != c.types.error && ty != crate::check::fx::NO_TY
-        && is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new())) {
+    }
+}
+
+// A table copy carries its payload even when the body builds it in fresh storage.
+// Send rules out payload loans. Preserve all unrelated receiver effects.
+pub(super) fn owned_slot_result(c: &Checked, sig: &FnSig, mut result: FnSummary) -> FnSummary {
+    let source = (result.ret_b | result.ret_a) & 1 != 0;
+    let payload = if source { slot_payload(c, sig) }
+        else { cursor_clone_payloads(&c.types, &c.program.modules, sig) };
+    let Some(args) = payload else { return result };
+    if args.iter().all(|&ty| is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new())) {
         result.ret_b &= !1;
         result.ret_a &= !1;
         result.ret_self_fmask = 0;
         result.ret_self_anchor = 0;
-    }
+    } else if !source { result.ret_b |= 1; }
     result
 }
 
@@ -81,7 +105,7 @@ pub(in crate::check::scfg) fn body_summary(
 ) -> FnSummary {
     let mut result = call_summary_in(c, sum, eid, caller);
     if trusted && result.ret_b == 2 && let Some(sig) = caller
-        && matches!(sig.name.as_str(), "swap_remove" | "replace")
+        && matches!(sig.name.as_str(), "take" | "swap_remove" | "replace")
         && matches!(super::resolved_call(c, eid), Some(ExprRes::Builtin(b)) if b.is_load())
         && extracted(c, sig, ExprId(eid)) {
         result.ret_b = 0;
@@ -104,6 +128,9 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
     let Expr::Call { args, .. } = expr(load) else { return false };
     let [arg] = args.as_slice() else { return false };
     let slot = arg.value;
+    if matches!(c.expr_res.get(&slot), Some(ExprRes::SelfField(s, 0)) if *s == sid) {
+        return box_move(c, sig, sid, load, ty);
+    }
     if !matches!(c.types.get(c.ty_of(slot)), Ty::Ptr { inner, is_const: false } if *inner == ty) { return false; }
     let Some((fid, _, _, _, body)) = c.fn_bodies.get(sig.id.0 as usize) else { return false };
     let Some(&last) = body.last() else { return false };
@@ -122,7 +149,8 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
             && matches!(args.as_slice(), [dst, _] if addr(dst.value)) && addr(slot)
             && is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new());
     }
-    if block.len() != 4 || local(slot).is_none() || std_vec_payload(&c.types, &c.program.modules, sig) != Some(ty) {
+    if block.len() != 4 || local(slot).is_none()
+        || std_collection_payloads(&c.types, &c.program.modules, sig) != Some(std::slice::from_ref(&ty)) {
         return false;
     }
     let [.., dec, _] = body.as_slice() else { return false };
@@ -138,12 +166,7 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
 
 // Share the returned ownership fact between the solver and caller summaries.
 fn box_move(c: &Checked, sig: &FnSig, sid: StructId, load: ExprId, ty: TyId) -> bool {
-    let record = &c.types.structs[sid.0 as usize];
-    if record.module != sig.module || std_short_name(&c.program.modules, sig.module) != Some("box")
-        || !record.generic_origin.as_ref().is_some_and(|(m, n, args)| *m == sig.module && n == "Box" && args.as_slice() == [ty]) {
-        return false;
-    }
-    if !matches!(c.types.get(record.fields[0].ty), Ty::Ptr { inner, is_const: false } if *inner == ty) { return false; }
+    if !box_payload(c, sig, ty) { return false; }
     let a = &c.program.arena;
     let expr = |id| a.get_expr(id).0;
     let stmt = |id| a.get_stmt(id).0;

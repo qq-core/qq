@@ -1,6 +1,6 @@
 /// Track partial cleanup of embedded owning values in indexed storage.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_alias.*
-import std/vec;import scfg_ops
+import std/vec;import scfg_ops;import scfg_assign
 
 /// Encoded step in `ScfgState.pc_steps`:
 /// bit 63 set = Field(val & 0x7fffffff), 0 = unknown Index, n+1 = constant Index(n).
@@ -265,9 +265,32 @@ pkg uninit_store_payload(sm *Sema, cfg const *Scfg, st *ScfgState, slot, arg uin
  for d in incoming: _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
 
 pkg uninit_take_payload(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) uses alloc:
- value=_uninit_payload(sm,cfg,op.place)
- if value==NO: return
+ if op.place>=cfg.places.len: return
+ use keys=vec.new<uint>()
+ definite=false
+ first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite)
+ if first>=keys.len: return
  dst=place_key(cfg,op.dst)
- if dst!=NO && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].ty!=T_VOID:
-  st.copy_deps(dst,value)
- st.clear_deps_of(value)
+ output=dst!=NO&&op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].ty!=T_VOID
+ if output: st.clear_deps_of(dst)
+ for i in first..keys.len:
+  slot=keys[i]
+  if key_root_kind(slot)!=SC_ROOT_LOCAL: continue
+  if output:
+   // Constructors summarize the payload on the slot. Direct writes
+   // retain the projections below the slot's only field.
+   use incoming=vec.new<ScfgDep>()
+   st.collect_copied(dst,compose_field_key(slot,0),false,&incoming)
+   for d in st.deps:
+    if d.place==slot:
+     item=d
+     item.place=dst
+     if (item.flags & SC_FLAG_CARRIED)!=0:
+      target=copy_dep_place(item.target,dst,slot)
+      if target!=NO&&(target & (1<<52))==0: item.target=target
+      else: item.flags&=~SC_FLAG_CARRIED
+     incoming.push(item)
+   for d in incoming:
+    flags=if definite: d.flags else: d.flags|2
+    _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,flags,d.storage_place,d.storage_tail)
+  if definite: st.clear_deps_of(slot)

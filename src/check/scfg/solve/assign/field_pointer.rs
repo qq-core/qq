@@ -53,21 +53,63 @@ pub(in crate::check::scfg::solve) fn vector_header_copies(
 
 enum Load { Exact, Indexed, Sibling, Projected }
 
-// A pointer to the written record may name inline storage in the copied record.
-fn contains(c: &Checked, ty: crate::types::TyId, record: crate::types::TyId, fuel: &mut u16) -> bool {
+// A copied record can contain inline storage. When checking auxiliary
+// handles, also follow pointers and visit each recursive payload once.
+pub(super) fn contains(c: &Checked, ty: crate::types::TyId, record: crate::types::TyId,
+                       fuel: &mut u16, mut seen: Option<&mut Vec<crate::types::TyId>>) -> bool {
     if ty == record || *fuel == 0 { return true; }
-    match *c.types.get(ty) {
+    let kind = c.types.get(ty);
+    if let Some(path) = &mut seen && matches!(kind, Ty::Struct(_) | Ty::Enum(_)) {
+        if path.contains(&ty) { return false; }
+        path.push(ty);
+    }
+    match *kind {
+        Ty::Iface(_) | Ty::Error | Ty::Closure { .. } if seen.is_some() => true,
+        Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } if seen.is_some() => {
+            *fuel -= 1;
+            contains(c, inner, record, fuel, seen)
+        }
         Ty::Array { inner, .. } | Ty::Opt(inner) => {
             *fuel -= 1;
-            contains(c, inner, record, fuel)
+            contains(c, inner, record, fuel, seen)
         }
         Ty::Struct(sid) => {
             *fuel -= 1;
-            c.types.structs[sid.0 as usize].fields.iter().any(|f| contains(c, f.ty, record, fuel))
+            c.types.structs[sid.0 as usize].fields.iter().any(|f| contains(c, f.ty, record, fuel, seen.as_deref_mut()))
         }
-        Ty::Enum(_) => true,
+        Ty::Enum(e) => {
+            *fuel -= 1;
+            seen.is_none() || c.types.enums[e.0 as usize].variants.iter().flat_map(|v| &v.fields)
+                .any(|(_, ty, _)| contains(c, *ty, record, fuel, seen.as_deref_mut()))
+        }
         _ => false,
     }
+}
+
+// Resolve the pointer used directly as a receiver or as the base of a field.
+pub(in crate::check::scfg::solve) fn projected_owner(c: &Checked, cfg: &Scfg, st: &State, id: ExprId,
+                                                     prefix: Option<u64>) -> Option<u64> {
+    if st.saturated || st.deps.is_empty() { return None; }
+    let base = match &c.program.arena.exprs.get(id.0 as usize)?.0 {
+        Expr::Field { base, .. } if prefix.is_some() || matches!(c.types.get(c.ty_of(id)), Ty::Struct(_)) => *base,
+        Expr::Call { .. } if prefix.is_none() => id,
+        _ => return None,
+    };
+    let ptr = c.ty_of(base);
+    if !matches!(c.types.get(ptr), Ty::Ptr { is_const: false, .. }) { return None; }
+    let (key, source) = match c.program.arena.get_expr(base).0 {
+        Expr::Ident(_) => (alias::expr_key(c, cfg, base, 0), None),
+        Expr::Call { .. } => {
+            let before = cfg.ops.get(..st.current_op.checked_sub(1)? as usize)?;
+            let call = before.iter().rev().find(|op| op.origin_expr == base.0 && op.kind == SC_CALL)?;
+            (place_key(cfg, call.dst), Some(place_key(cfg, call.place)))
+        }
+        _ => return None,
+    };
+    if prefix.is_some_and(|p| p != key) { return None; }
+    let owner = active_owner(st, key)?;
+    if source.is_some_and(|p| p != owner) { return None; }
+    owner_pointer(c, cfg, owner, ptr).then_some(owner)
 }
 
 // Borrowing a field through a pointer does not expose the pointer slot.
@@ -199,7 +241,7 @@ fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId
                 (c.types.get(read), c.types.get(ty)) else { continue };
             if d.address || !matches!(c.types.get(*inner), Ty::Struct(_))
                 || direct_field_base(c, cfg, load.origin_expr, d.target).is_none()
-                || contains(c, *inner, *written, &mut 512) { continue; }
+                || contains(c, *inner, *written, &mut 512, None) { continue; }
         } else if read != ty
             || !indexed && (d.address || direct_field_base(c, cfg, load.origin_expr, target).is_none()) {
             continue;

@@ -215,6 +215,8 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     let inc_ar = cs.reset_p & 1 != 0;
     let mut_recv = op.place != SC_NO && (cs.mut_p | cs.close_p) & 1 != 0
         && !(cs.close_p & 1 != 0 && callee.is_some() && captured_close::check(c, cfg, st, op.place, recv, op.span, emit_it, out));
+    let moved = (cs.ret_b | cs.ret_a) & 1 != 0 && callee.and_then(|fid| c.fns.get(fid as usize))
+        .and_then(|f| super::super::summary::slot_payload(c, f)).is_some();
     let mut receiver_key_cache = None;
     if inc_ar && op.place != SC_NO {
         let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
@@ -231,15 +233,23 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         receiver::mutate_incoming_fields(c, cfg, st, op, inc_ar);
     }
     // Receiver writes expire earlier loans. The view returned by this call observes the new state.
+    let mut owner = u64::MAX;
     if op.place != SC_NO && (cs.mut_p | cs.scalar_mut) & 1 != 0 && let Some(fid) = callee {
         capture::owned(c, cfg, st, sum, op, fid, out);
+        if (cs.close_p | cs.reset_p) & 1 == 0 {
+            owner = recv
+                .and_then(|id| assign::field_pointer::projected_owner(c, cfg, st, id, None))
+                .unwrap_or(u64::MAX);
+        }
     }
     if cs.scalar_mut & 1 != 0 && op.place != SC_NO {
         let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
         let active = if callee.is_some() && (cs.close_p | cs.reset_p) & 1 == 0 { recv } else { None };
-        loans::scalar_receiver(c, st, op.span, active, keys, cs.scalar_self_fmask);
+        loans::scalar_receiver(c, st, op.span, active, keys, cs.scalar_self_fmask, owner);
     }
-    if mut_recv {
+    let selected = mut_recv && moved && cell.is_none() && !inc_ar && cs.close_p & 1 == 0
+        && recv.is_some_and(|id| receiver::mutate_transfer(c, cfg, st, op, id));
+    if mut_recv && !selected {
         let is_arena = !inc_ar && cs.close_p & 1 == 0 && (cs.is_arena || recv.is_some_and(|id| arena_ty(c, c.ty_of(id))));
         if !is_arena {
             if let Some(fid) = callee && cs.close_p & 1 == 0
@@ -248,14 +258,14 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 let except = if key == u64::MAX { place_key(cfg, op.place) } else { key };
                 let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
                 for &key in keys.iter() {
-                    receiver_write::mutate_fields(c, st, fid, key, except, op.span, &cs);
+                    receiver_write::mutate_fields(c, st, fid, key, [except, owner], op.span, &cs);
                 }
             } else if cs.close_p & 1 == 0 && recv.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, place_key(cfg, op.place), true)) {
                 let k = place_key(cfg, op.place);
                 st.inval_except(k, k, op.span, inc_ar);
             } else {
                 effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0,
-                    cs.close_p & 1 != 0, inc_ar, false, None, &[], emit_it, out);
+                    cs.close_p & 1 != 0, inc_ar, false, None, &[], owner, vec, emit_it, out);
             }
         }
     }
@@ -311,7 +321,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         effect::incoming_copies(c, cfg, st, facts, sum, fid, arg.expr)
                     } else { Vec::new() };
                     effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p,
-                        false, before_result, record, &saved, emit_it, out);
+                        false, before_result, record, &saved, u64::MAX, VecOp::Other, emit_it, out);
                 }
             }
             if slot.mut_p || slot.scalar_mut || slot.close_p { st.kill_splits(place_key(cfg, arg_place(i))); }
@@ -330,11 +340,26 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             if op.place != SC_NO && !recv.is_some_and(|id| namespace_expr(c, id)) && (cs.ret_b & 1 != 0 || cs.ret_a & 1 != 0) {
                 let allow_temp = recv.is_some_and(|id| facts.owns(c.ty_of(id)));
                 let kind = if (cs.ret_a & 1 != 0 || cs.is_arena) && cs.ret_b & 1 == 0 { 3 } else { 0 };
+                // A plain record can forward an external pointer without lending its own slot.
+                let ty = recv.map(|id| c.ty_of(id));
+                let interface = ty.is_some_and(|t| matches!(c.types.get(t), Ty::Iface(_)));
+                let owned = allow_temp
+                    || ty.is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { inner, .. } if facts.owns(*inner)));
+                let pointer = ty.is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }));
+                if owns_return && !moved
+                    && (cs.ret_self_anchor != 0 || view_return && (owned || interface || kind == 3))
+                {
+                    receiver::owning_receiver(c, cfg, st, op, cs, recv, dk, kind, interface);
+                }
                 let external_view = expr_ty(c, op.origin_expr).is_some_and(|ty| matches!(c.types.get(ty), Ty::Str | Ty::Bytes | Ty::Slice { .. }));
                 if table.is_none() && !owns_return && matches!(vec, VecOp::Item | VecOp::Slice) {
                     receiver::joined_table(c, cfg, st, op, dk, vec, recv);
                 }
-                if let Some(key) = table && vec == VecOp::Slice {
+                let transferred = moved && receiver::slot_payload_backing(c, cfg, st, op, kind, pointer, owns_return);
+                let forwarded = owns_return && !moved && !owned && pointer && cs.ret_self_anchor == 0
+                    && kind != 3 && receiver::returned(c, cfg, st, facts, sum, cs, op);
+                if transferred || forwarded { }
+                else if let Some(key) = table && vec == VecOp::Slice {
                     projection::borrow_table(st, dk, key, op.span);
                 } else if let Some(key) = table && !owns_return && vec == VecOp::Item {
                     projection::copy_elements(st, dk, key, false);

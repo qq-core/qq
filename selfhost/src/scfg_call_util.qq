@@ -84,6 +84,28 @@ pkg inline_vector_field(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,key,ty 
  use keys=vec.new<uint>();definite=false
  scfg_assign.selection(sm,cfg,&st.deps,pid,&keys,&definite)==1&&keys[0]==key_root_only(key)
 
+// Owning the result leaves any borrowed receiver storage live.
+pkg owning_receiver(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs ScfgFnSum,
+ recv_e,dk uint,d_k byte,via_iface bool) uses alloc:
+ owner=place_key(cfg,op.place)
+ indirect=via_iface||scfg_reach.has_ptr_base(sm,recv_e)
+ use keys=vec.new<uint>()
+ if via_iface:
+  keys.push(owner)
+  scfg_reach.follow(&st.deps,&keys,owner,scfg_reach.BACKING)
+ else: receiver_keys(sm,cfg,st,op,&keys)
+ for root in keys:
+  // A copied handle tracks writes. Its backing supplies the lifetime.
+  flags=if indirect&&root==owner: 4 as byte else: 0 as byte
+  fields=cs.ret_self_anchor|cs.ret_self_fmask
+  if fields==0: fields=1<<63
+  while fields!=0:
+   // Saturate unknown fields so the loan observes scalar writes.
+   index=if fields>>63!=0: NO else: ctz(fields)
+   _=st.add_dep(dk,compose_field_key(root,index),0,op.span,d_k,flags)
+   if index==NO: break
+   fields&=fields-1
+
 pkg vector_receiver(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, recv,vo uint) uint uses alloc:
  if recv>=sm.einfo.len: return NO
  ty=sm.einfo[recv].ty; if ty>=sm.tys.len: return NO

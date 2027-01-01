@@ -270,15 +270,17 @@ fn binding(cfg: &Scfg, key: u64, fallback: ScfgSpan) -> ScfgSpan {
         .map_or(fallback, |o| o.span)
 }
 
+pub(super) fn local_owner_type(cfg: &Scfg, key: u64) -> Option<TyId> {
+    if key != root_only(key) { return None; }
+    cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 0 && place_key(cfg, o.place) == key)
+        .map(|o| TyId(o.target))
+}
+
 fn partial_ty(c: &Checked, cfg: &Scfg, op: ScfgOp, key: u64, source: bool) -> Option<TyId> {
     if op.kind == SC_MOVE && op.subkind == 1 && op.aux != SC_NO { return unpack_ty(c, op); }
     if !source { return (op.target != 0 && op.target != SC_NO).then_some(TyId(op.target)); }
     // A capture's expression type describes the closure, not its individual owners.
-    if key == root_only(key) && let Some(drop) = cfg.ops.iter().find(|o|
-        o.kind == SC_DROP && o.subkind == 0 && place_key(cfg, o.place) == key) {
-        return Some(TyId(drop.target));
-    }
-    expr_ty(c, op.origin_expr)
+    local_owner_type(cfg, key).or_else(|| expr_ty(c, op.origin_expr))
 }
 
 fn move_site(cfg: &Scfg, op: ScfgOp, key: u64) -> ScfgSpan {

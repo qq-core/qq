@@ -3,7 +3,7 @@ use super::collect::Checker;
 use super::fx::*;
 use super::safety_sum::*;
 use super::safety_util::*;
-use super::sdk_transfer::{std_clone_payload, std_vec_payload};
+use super::sdk_transfer::std_collection_payloads;
 use super::*;
 use std::cell::RefCell;
 
@@ -136,9 +136,8 @@ impl Checker<'_> {
             let want = if s.name.starts_with("sync_") { "SyncCell" } else { "Cell" };
             return super::safety::thread::cell_generic_elem(&self.types, m, sid, want) == Some(s.ret) && send_ok(s.ret);
         }
-        if s.name == "clone" { return std_clone_payload(&self.types, m, s).is_some_and(send_ok); }
         let Some(sid) = s.recv else { return false };
-        if !matches!(s.name.as_str(), "pop" | "swap_remove" | "take" | "take_live"
+        if !matches!(s.name.as_str(), "clone" | "pop" | "swap_remove" | "take" | "take_live"
             | "get" | "replace" | "into_iter" | "next") {
             return false;
         }
@@ -148,30 +147,10 @@ impl Checker<'_> {
         }
         let Some((module, name, args)) = &self.types.structs[sid.0 as usize].generic_origin else { return false };
         if *module != s.module { return false; }
+        if let Some(payloads) = std_collection_payloads(&self.types, m, s) {
+            return payloads.iter().copied().all(send_ok);
+        }
         let sm = std_short_name(m, *module);
-        if sm == Some("vec") { return std_vec_payload(&self.types, m, s).is_some_and(send_ok); }
-        if sm == Some("map") && name == "Map" && s.name == "into_iter" && s.params.is_empty() {
-            if let [k, v] = args.as_slice() && let Ty::Struct(rsid) = *self.types.get(s.ret)
-                && let Some((rm, rn, rargs)) = &self.types.structs[rsid.0 as usize].generic_origin
-                && rn == "MapIntoIter" && std_short_name(m, *rm) == Some("map_iter") && rargs.as_slice() == [*k, *v]
-            {
-                return send_ok(*k) && send_ok(*v);
-            }
-            return false;
-        }
-        if sm == Some("map_iter") && name == "MapIntoIter" && s.name == "next" && s.params.is_empty() {
-            if let [k, v] = args.as_slice() && let Ty::Opt(inner) = *self.types.get(s.ret)
-                && let Ty::Struct(tsid) = *self.types.get(inner)
-            {
-                let ts = &self.types.structs[tsid.0 as usize];
-                if ts.name.starts_with("__tup$") && ts.fields.len() == 2
-                    && ts.fields[0].ty == *k && ts.fields[1].ty == *v
-                {
-                    return send_ok(*k) && send_ok(*v);
-                }
-            }
-            return false;
-        }
         let [elem] = args.as_slice() else { return false };
         if *elem == NO_TY || *elem == self.types.error { return false; }
         let ok = match s.name.as_str() {

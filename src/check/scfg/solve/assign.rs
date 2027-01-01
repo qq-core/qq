@@ -13,6 +13,49 @@ fn value_ty(c: &Checked, cfg: &Scfg, op: ScfgOp) -> Option<crate::types::TyId> {
     })
 }
 
+// A pointer can mutate through its owner only while both hold the same live backing.
+pub(super) fn active_owner(st: &State, key: u64) -> Option<u64> {
+    if st.saturated || key == u64::MAX || key != root_only(key) { return None; }
+    let mut anchors = st.deps.iter().filter(|d| d.place == key && d.kind == 3);
+    let anchor = anchors.next()?;
+    let owner = anchor.target;
+    let live = |d: &Dep| d.generation == 0 && !d.conditional && !d.epoch && !d.address
+        && !d.carried && d.storage.is_none();
+    if anchors.next().is_some() || !live(anchor) || root_kind(owner) != SC_ROOT_LOCAL || root_only(owner) != owner {
+        return None;
+    }
+    let mut shared = false;
+    for d in st.deps.iter().filter(|d| d.place == owner || d.place == key && d.kind != 3) {
+        if d.kind != 0 || !live(d) || d.target & (1 << 52) != 0 { return None; }
+        let other = if d.place == key { owner } else { key };
+        if !st.deps.iter().any(|p| p.place == other && p.kind == 0 && p.target == d.target) { return None; }
+        shared = true;
+    }
+    shared.then_some(owner)
+}
+
+// A cached view of the payload must still observe writes. Only a single
+// matching pointer and handles to disjoint records can act as addresses.
+pub(super) fn owner_pointer(c: &Checked, cfg: &Scfg, owner: u64, ptr: crate::types::TyId) -> bool {
+    let Some(ty) = drop_mut::local_owner_type(cfg, owner) else { return false };
+    let Ty::Struct(sid) = *c.types.get(ty) else { return false };
+    let Ty::Ptr { inner, is_const: false } = *c.types.get(ptr) else { return false };
+    let mut found = false;
+    let mut fuel = 512;
+    for f in &c.types.structs[sid.0 as usize].fields {
+        if is_scalar_ty(c, f.ty) { continue; }
+        if f.ty == ptr {
+            if found { return false; }
+            found = true;
+            continue;
+        }
+        let Ty::Ptr { inner: other, .. } = *c.types.get(f.ty) else { return false };
+        if !matches!(c.types.get(other), Ty::Struct(_)) || is_view_ty(c, other)
+            || field_pointer::contains(c, inner, other, &mut fuel, Some(&mut Vec::new())) { return false; }
+    }
+    found
+}
+
 pub(super) fn scalar(c: &Checked, cfg: &Scfg, op: ScfgOp) -> bool {
     value_ty(c, cfg, op).is_some_and(|ty| is_scalar_ty(c, ty))
 }
@@ -396,7 +439,12 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, old:
                 if !st.deps.iter().any(|d| d.place == target) { prop_slot(cfg, st, target, op.src, op.span, 0, false, true); }
             } else { for d in copied { let _ = add_dep(st, d); } }
         }
-        invalidate(c, cfg, st, old, target, prefix, op.span, scalar);
+        if scalar && offset + 1 == ps.len() && ps[offset].kind == SC_PROJ_FIELD
+            && let Some(owner) = field_pointer::projected_owner(c, cfg, st,
+                ExprId(ps[offset].origin_expr), Some(prefix))
+        {
+            st.inval_preserving(target, prefix, u64::MAX, op.span, false, &[owner]);
+        } else { invalidate(c, cfg, st, old, target, prefix, op.span, scalar); }
     }
 }
 

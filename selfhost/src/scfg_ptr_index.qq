@@ -1,5 +1,6 @@
 /// Resolve the storage reached by a pointer projection before a store.
-import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import scfg_sum_util;import std/vec
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*
+import scfg_sum_util;import std/vec;import safety_util
 
 pkg struct ScfgPointerPrefix:
  key uint
@@ -122,15 +123,26 @@ pkg parameter_offset(sm *Sema,eid uint) bool:
   sm.einfo[ex.b].ty==sm.einfo[eid].ty&&sm.is_int(sm.einfo[ex.c].ty))
 
 // A pointer to the written record may name inline storage in the copied record.
-pkg contains_record(sm *Sema,ty,record uint,fuel *uint) bool:
+pkg contains_record(sm *Sema,ty,record uint,fuel *uint,seen ?*Vec<uint> =none) bool uses alloc:
  if ty==record||*fuel==0||ty>=sm.tys.len: return true
  t=sm.tys[ty]
- if t.kind==K_ENUM: return true
- if !(t.kind in K_ARRAY,K_OPT,K_STRUCT): return false
+ if path=seen:
+  if t.kind in K_IFACE,K_ERR,K_CLOSURE: return true
+  if t.kind in K_STRUCT,K_ENUM:
+   if safety_util.has_u(path,ty): return false
+   path.push(ty)
+ elif t.kind==K_ENUM: return true
+ if !(t.kind in K_ARRAY,K_OPT,K_STRUCT,K_ENUM)&&!(seen!=none&&(t.kind in K_PTR,K_SLICE)): return false
  *fuel-=1
- if t.kind!=K_STRUCT: return contains_record(sm,t.a,record,fuel)
- s=sm.structs[t.a]
- for i..s.f_n: if contains_record(sm,sm.sfields[s.f_s+i].ty,record,fuel): return true
+ if t.kind==K_ENUM:
+  ei=sm.enums[t.a]
+  for i..ei.v_n:
+   vi=sm.evars[ei.v_s+i]
+   for j..vi.f_n: if contains_record(sm,sm.vfields[vi.f_s+j].ty,record,fuel,seen): return true
+ elif t.kind==K_STRUCT:
+  s=sm.structs[t.a]
+  for i..s.f_n: if contains_record(sm,sm.sfields[s.f_s+i].ty,record,fuel,seen): return true
+ else: return contains_record(sm,t.a,record,fuel,seen)
  false
 
 // Borrowing a field through a pointer does not expose the pointer slot.
@@ -182,3 +194,25 @@ pkg sibling_record(sm *Sema,cfg const *Scfg,op ScfgOp,d ScfgDep) uint:
   if slot_borrow(cfg,o,owner): return NO
   if !found&&_row_pointer(cfg,o,d,field): found=true
  if found: ty else: NO
+
+// A cached view of the payload must still observe writes. Only a single
+// matching pointer and handles to disjoint records can act as addresses.
+pkg owner_pointer(sm *Sema,ty,ptr uint) bool uses alloc:
+ if ptr>=sm.tys.len||!sm.is_ptr(ptr)||sm.is_const_ptr(ptr): return false
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ s=sm.structs[sm.tys[ty].a]
+ found=false
+ fuel=512
+ for i..s.f_n:
+  ft=sm.sfields[s.f_s+i].ty
+  if scfg_sum_util.is_scalar_ty(sm,ft): continue
+  if ft==ptr:
+   if found: return false
+   found=true
+   continue
+  if ft>=sm.tys.len||!sm.is_ptr(ft): return false
+  other=sm.tys[ft].a
+  if other>=sm.tys.len||sm.tys[other].kind!=K_STRUCT||scfg_sum_util.is_view_ty(sm,other): return false
+  use seen=vec.new<uint>()
+  if contains_record(sm,sm.tys[ptr].a,other,&fuel,&seen): return false
+ found

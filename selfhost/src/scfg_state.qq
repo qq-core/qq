@@ -216,9 +216,10 @@ ScfgState.clear_deps_of(place uint):
   else: i++
 
 /// Direct address deps (`flags & 1 != 0`) survive strictly nested field mutations (`target` deeper than `d.target`).
-pkg dep_invalidated(d ScfgDep, target uint) bool:
+pkg dep_invalidated(d ScfgDep,target uint,owner uint=NO) bool:
  if !keys_overlap(d.target, target): return false
- if (d.flags & 1)!=0 && ((d.target | target) & (1 << 52))==0 && key_field_tag(target)>key_field_tag(d.target):
+ if (((d.flags & 1)!=0||d.place==owner)&&((d.target|target) & (1 <<52))==0&&
+  key_field_tag(target)>key_field_tag(d.target)):
   return false
  true
 
@@ -247,7 +248,8 @@ ScfgState.end_lifetime(target uint, sp ScfgSpan) uses alloc:
  if had: record_inval(key_root_only(target), sp)
 
 /// Keep the mutating handle and its evaluated address live through the write.
-ScfgState.invalidate_deps_on_except(target,except_place uint,sp ScfgSpan,include_arena bool=false,operand uint=NO,saved_places ?*Vec<uint>=none) uses alloc:
+ScfgState.invalidate_deps_on_except(target,except_place uint,sp ScfgSpan,include_arena bool=false,
+ operand uint=NO,saved_places ?*Vec<uint> =none,owner uint=NO) uses alloc:
  if target==NO: return
  er=key_root_only(except_place); had=false
  for i..deps.len:
@@ -255,7 +257,7 @@ ScfgState.invalidate_deps_on_except(target,except_place uint,sp ScfgSpan,include
   if d.place==except_place || d.place==er || (!include_arena && d.kind==3): continue
   if copies=saved_places: if safety_util.has_u(copies,d.place): continue
   if d.place==operand && (d.flags&1)!=0 && d.target==target: continue
-  if dep_invalidated(d, target):
+  if dep_invalidated(d,target,owner):
    if deps[i].gen==0: deps[i].gen=current_op+1
    had=true
  if had: record_inval(key_root_only(target), sp)

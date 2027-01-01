@@ -242,7 +242,7 @@ impl Call<'_> {
         let mut keys = selected.unwrap_or_else(|| vec![key]);
         if through { reach::extend(&self.st.deps, &mut keys, 0, reach::Edges::Pointee); }
         for target in keys {
-            if write.flags & SCALAR != 0 { call::loans::scalar_write(self.st, target, span, u64::MAX); }
+            if write.flags & SCALAR != 0 { call::loans::scalar_write(self.st, target, span, [u64::MAX; 2]); }
             if write.flags & (MUTATE | CLOSE | RESET) == 0 { continue; }
             if self.emit {
                 for i in 0..self.op.target {
