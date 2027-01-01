@@ -310,12 +310,16 @@ struct Diag:
  msg str
  trace diag_timeline.Trace
  close_help diag_timeline.CloseHelp
+ try_repair,validated bool
  fix_kind, fix_at uint // original source byte offset
  fix_arg str
  suggest_end uint // replacement end offset for FX_REPLACE, or suggestion end when fix_kind == FX_NONE
  mutation,binding,origin SourceLoc // line zero when the site is unknown
  origin_reason str
  origin_cs,origin_cn uint
+
+// Keep unchecked candidates out of suggestions and editor actions.
+pkg Diag.suggestion() bool: fix_kind==FX_NONE&&suggest_end>0&&(!try_repair||validated)
 
 struct SavedExpr: id uint, kind byte, flag bool, a, b, c, d, ival uint
 struct SavedStmt: id uint, kind byte, flag bool, filter word, a, b, c, d, e, f uint

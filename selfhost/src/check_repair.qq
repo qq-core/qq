@@ -1,0 +1,52 @@
+/// Try a bounded group of non-overlapping suggestions against the same input files.
+import ast.*
+
+pkg const LIMIT=4
+
+_check(files const *Vec<str>,edits const []load.Edit,o const *cli_check.Opts) bool uses alloc mem io:
+ ctx=ctx_new()
+ defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ use plan=query_cache.new(false)
+ plan.no_installed_sdk=o.no_installed_sdk
+ if !load.load_plan(&ctx,files,edits,&plan): return false
+ use sm=chk.check_ex(&ctx,o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.cfg_cutover,o.library_mode)
+ if o.cfg_cutover:
+  use rep=scfg_cutover.run(&sm)
+  if !rep.frontend_ok||!rep.complete: return false
+ ctx.errs==0&&ctx.warnings.len==0
+
+_trial(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
+ o const *cli_check.Opts,prior const []load.Edit,n uint) bool uses alloc mem io:
+ use edits=vec.new<load.Edit>()
+ use touched=vec.new<Buf>()
+ use preview=Buf{}
+ autofix.merge_pending(&edits,prior)
+ staged=autofix.apply_fixes(ctx,files,mf,false,false,true,&touched,&edits,&preview)
+ staged.edits==n&&_check(files,edits[..],o)
+
+pkg validate(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
+ o const *cli_check.Opts,prior const []load.Edit,left *uint) uint uses alloc mem io:
+ if *left==0||ctx.errs==0||o.cfg_shadow||o.dead: return 0
+ rows uint[LIMIT]
+ n=0
+ for i,d in ctx.diags:
+  if d.fix_kind!=FX_NONE: return 0
+  if !d.try_repair&&(d.code!="E123"||d.trace.take==0): continue
+  if d.file>=ctx.files.len||d.suggest_end==0||d.suggest_end<d.fix_at: return 0
+  if n==*left: return 0
+  for j..n:
+   other=&ctx.diags[rows[j]]
+   if other.file!=d.file: continue
+   if other.fix_at==d.fix_at||other.fix_at<d.suggest_end&&d.fix_at<other.suggest_end: return 0
+  rows[n]=i
+  n++
+ if n==0: return 0
+ *left-=n
+ for i..n: ctx.diags[rows[i]].fix_kind=FX_REPLACE
+ ok=_trial(ctx,files,mf,o,prior,n)
+ for i..n:
+  d=&ctx.diags[rows[i]]
+  d.validated=ok
+  if !ok||!o.fix: d.fix_kind=FX_NONE
+ if ok&&o.fix: n else: 0

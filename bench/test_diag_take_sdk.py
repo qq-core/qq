@@ -213,6 +213,76 @@ def check_ordinary(binary, source, sdk, changed):
         raise AssertionError
 
 
+def check_validated(binary, source, sdk, changed):
+    original = """import std/str
+finish(b str.Buf) uses alloc:
+ assert(b.as_str()=="héllo")
+ b.close()
+main() uses alloc:
+ greeting=str.buf_from("héllo")
+ defer greeting.close()
+ finish(greeting)
+""".replace("\n", "\r\n").encode()
+    start = original.rindex(b"greeting")
+    edit = {"p": [start, start + len("greeting")], "s": "greeting.take()"}
+    expected = original.replace(b"finish(greeting)", b"finish(greeting.take())")
+    broken = original + b"bad() uses alloc:\r\n x=str.buf_new()\r\n x.close()\r\n x.close()\r\n"
+    for flags in ((), ("--no-cache", CUTOVER)):
+        def check(*args, status=1, loaded=sdk):
+            result = invoke(binary, source, loaded, "check", "--json", *flags, *args, status=status)
+            if result.stderr:
+                raise AssertionError(result.stderr)
+            return json.loads(result.stdout)
+
+        source.write_bytes(original)
+        rows = check()["errors"]
+        if [row.get("suggest") for row in rows if row.get("validated")] != [edit]:
+            raise AssertionError(rows)
+        preview = check("--fix", "--dry-run")
+        if preview.get("edits") != [dict(edit, file=source.name, validated=True)] or source.read_bytes() != original:
+            raise AssertionError(preview)
+        rejected = check("--fix", "--atomic", loaded=changed)
+        if any(row.get("validated") for row in rejected["errors"]) or source.read_bytes() != original:
+            raise AssertionError(rejected)
+        result = check("--fix", "--atomic", status=0)
+        if result.get("fixed") != 1 or result.get("validated") is not True or source.read_bytes() != expected:
+            raise AssertionError(result)
+        invoke(binary, source, sdk, "run", "-t", "interp")
+        source.write_bytes(broken)
+        blocked = check("--fix", "--dry-run")
+        rows = blocked["errors"]
+        if "edits" in blocked or not any(row.get("suggest") == edit for row in rows):
+            raise AssertionError(blocked)
+        if any(row.get("validated") for row in rows) or source.read_bytes() != broken:
+            raise AssertionError(blocked)
+
+        for stop, count in ((b"reserved()", 4), (b"zeroed()", 5)):
+            group = SOURCE.split(stop)[0]
+            source.write_bytes(group)
+            data = check("--fix", "--dry-run")
+            edits = data.get("edits", [])
+            if len(edits) != (4 if count == 4 else 0) or source.read_bytes() != group:
+                raise AssertionError(data)
+            if any(edit.get("validated") is not True for edit in edits):
+                raise AssertionError(edits)
+            if sum(row.get("validated", False) for row in data["errors"]) != len(edits):
+                raise AssertionError(data)
+
+    # A valid first group must stay on disk unchanged when the second fails.
+    alpha, beta = (source.parent / name / "app.qq" for name in ("alpha", "beta"))
+    for path in (alpha, beta):
+        path.parent.mkdir()
+        (path.parent / "qq.toml").write_text(f'name = "{path.parent.name}"\nentry = "app.qq"\n', encoding="utf-8")
+    alpha.write_bytes(original)
+    beta.write_bytes(broken)
+    failed = invoke(binary, beta, sdk, "check", "--json", "--fix", "--atomic", alpha, status=1)
+    data = json.loads(failed.stdout)
+    if data.get("fixed") or "validated" in data or alpha.read_bytes() != original or beta.read_bytes() != broken:
+        raise AssertionError(data)
+    if {(beta.parent / row["file"]).resolve() for row in data["errors"]} != {alpha, beta}:
+        raise AssertionError(data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
@@ -234,6 +304,7 @@ def main():
         path = unrelated / "_core_unsafe.qq"
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
+        check_validated(args.qq.resolve(), root / "owner.qq", sdk, changed)
         for binary in (args.qqc, args.qq):
             check_repairs(binary.resolve(), root / "owner.qq", sdk, changed, unrelated)
             check_ordinary(binary.resolve(), root / "owner.qq", sdk, changed)

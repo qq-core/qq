@@ -30,7 +30,7 @@ begin_diag(sb *Buf,cnt *uint,ln,ch,ech uint,code str,msg str) uses alloc:
 
 diag_range(text str,li const *sigs.LineIdx,d const *Diag,cols *lsp.Columns) (uint,uint,uint):
  // Member diagnostics can start at the receiver. Highlight the suggested name itself.
- if d.fix_kind==FX_NONE&&d.suggest_end>0:
+ if d.suggestion():
   row=sort.upper_bound(li.offs[..],d.fix_at)-1
   off=li.offs[row]
   start=cols.at(text[off..],row,d.fix_at-off)
@@ -202,7 +202,7 @@ render(sb *Buf,docs const *lsp.Docs,params str) uses io alloc mem:
   d=&ctx.diags[i]
   if d.file!=0: continue
   marks.clear()
-  is_suggest=d.fix_kind==FX_NONE&&d.suggest_end>0
+  is_suggest=d.suggestion()
   if !is_suggest:
    if d.line==0||d.line>li.nlines||d.col==0: continue
    if !autofix.collect_fix(ctx,0,li,i,&marks): continue

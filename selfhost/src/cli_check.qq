@@ -11,6 +11,7 @@ struct Run:
  edits Vec<load.Edit>
  preview Buf
  fixed,changed,load_ns,check_ns uint
+ repair_budget,validated uint
  aborted bool
 
 Run.close() uses alloc:
@@ -71,6 +72,12 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
    failed=ctx.errs > 0
   drop_val(&sm)
  elif o.cfg_cutover: scfg_cutover.emit_frontend_failed(o.as_json,&cutover)
+ if miss&&failed&&((o.as_json&&!o.fix)||(can_fix&&(o.dry_run||o.atomic))):
+  before=os.now_ns()
+  left=state.repair_budget
+  state.validated+=check_repair.validate(&ctx,files,mf,o,state.edits[..],&left)
+  state.repair_budget=left
+  state.check_ns+=os.now_ns()-before
  if can_fix&&failed&&ctx.diags.len > 0:
   fr=autofix.apply_fixes(&ctx,files,mf,o.dry_run,o.as_json,o.atomic,&state.touched,pending,&state.preview)
   state.fixed+=fr.edits
@@ -99,6 +106,7 @@ pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,ex
   use report=cli_check_report.Report{}
   use pending=vec.new<load.Edit>()
   last_fixed=state.fixed
+  state.repair_budget=check_repair.LIMIT
   for i..count:
    roots=if grouped: &groups[i] else: files
    names=if i==0: exports else: exports[..0]
@@ -126,6 +134,7 @@ pkg run(sp *Pool,files const *Vec<str>,given const *Vec<str>,mf load.Manifest,ex
   if o.atomic&&report.failed:
    state.fixed=0
    state.changed=0
+  report.validated=o.atomic&&state.fixed==state.validated
   rc=report.write(o.as_json,false,o.dry_run,count,state.fixed,state.changed,state.preview.as_str())
   if o.timings: print_timings(state.load_ns,state.check_ns,"",0,os.now_ns() - started)
   return rc

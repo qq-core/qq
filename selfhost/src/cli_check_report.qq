@@ -3,7 +3,7 @@ import ast.*
 
 pkg struct Report:
  errors,warnings,out,err,dead,shadow,cutover Buf
- failed,warned,shadow_failed bool
+ failed,warned,shadow_failed,validated bool
  shadow_checked uint
 
 Report.close() uses alloc:
@@ -73,6 +73,7 @@ Report.append_json(sb *Buf,lint bool,groups,fixed uint,preview str="") bool uses
  if fixed > 0:
   sb.push(",\"fixed\":")
   sb.push_u64(fixed)
+  if validated&&!unsuccessful: sb.push(",\"validated\":true")
  _field(sb,"edits",preview,"[","]")
  if dead.len > 0:
   sb.push(",\"dead\":")
