@@ -1,0 +1,53 @@
+/// A byte search with a separate limit may find a match before an out-of-range read.
+import ir
+import types
+import signatures: Signatures,VIEW_SHARED,BY_VALUE
+import verify
+import mir2_byte_scan
+
+_pair(m const *ir.Mir,e ir.Edge,i,end uint) bool:
+ e.count==2&&m.args[e.first]==i&&m.args[e.first+1]==end
+
+_join(m const *ir.Mir,e ir.Edge,flag,i uint) bool:
+ e.count==3&&m.args[e.first]==flag&&m.args[e.first+1]==i&&m.args[e.first+2]==i+1
+
+// The short-circuit join carries the condition, cursor and unchanged limit.
+// Only the true edge increments the cursor. A false guard must skip the load.
+check(m const *ir.Mir,table const *Signatures,root,needle uint,site ir.SourceLoc) bool uses alloc:
+ if m.blocks.len!=6||m.code.len!=20||m.result!=types.U64||m.fallible: return false
+ if m.slots.len!=0||m.calls.len!=0||verify.check_body(m,table,0)!=none: return false
+ sig=table.entries[0].params
+ if sig.count!=3||root>=sig.count: return false
+ for arg in 0..sig.count:
+  i=sig.first+arg
+  if arg==root:
+   if table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=types.U8: return false
+  elif table.param_modes[i]!=BY_VALUE||table.param_types[i]!=types.U64: return false
+ entry=m.blocks[0]
+ if entry.params!=2||entry.end!=2||entry.term.kind!=ir.JUMP||!_pair(m,entry.term.yes,0,1): return false
+ h=entry.term.yes.target
+ head=m.blocks[h]
+ i=head.first
+ t=head.term
+ if head.params!=2||head.end!=i+3||t.kind!=ir.BRANCH||t.value!=i+2: return false
+ lt=m.code[t.value]
+ if lt.op!=ir.LT||lt.x!=i||lt.y!=i+1||!_pair(m,t.yes,i,i+1)||!_join(m,t.no,t.value,i): return false
+ read=m.blocks[t.yes.target]
+ if read.params!=2||read.term.kind!=ir.JUMP||read.term.yes.target!=t.no.target: return false
+ view,key=mir2_byte_scan.compare(m,read,read.first,ir.NE) else: return false
+ if view!=root||key!=needle||!_join(m,read.term.yes,read.end-1,read.first): return false
+ for k in read.first+2..read.end:
+  if m.code[k].op==ir.PLACE_INDEX&&m.code[k].loc!=site: return false
+ join=m.blocks[t.no.target]
+ j=join.first
+ b=join.term
+ if join.params!=3||join.end!=j+3||b.kind!=ir.BRANCH||b.value!=j: return false
+ if !_pair(m,b.yes,j+1,j+2)||b.no.count!=1||m.args[b.no.first]!=j+1: return false
+ step=m.blocks[b.yes.target]
+ k=step.first
+ if step.params!=2||step.end!=k+4||step.term.kind!=ir.JUMP||step.term.yes.target!=h: return false
+ one=m.code[k+2]
+ add=m.code[k+3]
+ if one.op!=ir.LIT||one.x!=1||add.op!=ir.ADD||add.x!=k||add.y!=k+2||!_pair(m,step.term.yes,k+3,k+1): return false
+ done=m.blocks[b.no.target]
+ done.params==1&&done.end==done.first+1&&done.term.kind==ir.RET&&done.term.value==done.first

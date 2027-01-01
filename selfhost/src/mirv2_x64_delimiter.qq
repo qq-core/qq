@@ -9,38 +9,46 @@ import mir2/ir
 import mir2/types
 import mir2/signatures
 import mir2/mir2_byte_scan
+import mir2/mir2_bound_scan
 import mirv2_bridge: Builder
 import bk_util: is_local
 
 _home(g *XGen,id uint) bool:
  if id>=g.loc_reg.len||g.loc_nopin[id]!=0||g.loc_xreg[id]!=0: return false
- if g.loc_reg[id]!=0: return !(g.loc_reg[id] in RAX,RCX,RDX)
+ if g.loc_reg[id]!=0: return !(g.loc_reg[id] in RAX,RCX,RDX,R10,R11)
  g.loc_off[id]>=8&&g.loc_off[id]<=0x7fff_0000
 
 // Lower the source loop with the cursor as its only mutable word.
-// The returned index must be the first hit, the length or the original
-// out-of-range start. A bound from a different source cannot prove this.
-_proven(g *XGen,sid uint,p bk_scan.Prefix) bool uses alloc mem:
+// Pass an independent upper bound as a second, invariant word.
+_proven(g *XGen,sid uint,p bk_scan.Prefix,load uint=NO) bool uses alloc mem:
  f=g.sm.fns[g.cur_fn]
  if f.recv!=NO||p.view>=f.par_n||p.index>=f.nlocals: return false
  ty=g.sm.fparams[f.par_s+p.view].ty
  if ty!=T_STR&&(!g.sm.is_const_slice(ty)||g.sm.elem_ty(ty)!=T_U8): return false
  use table=signatures.new(1)
- params=[types.U64 as uint,types.U64 as uint]
- modes=[signatures.BY_VALUE,signatures.BY_VALUE]
+ n=if p.limit==NO: 2 else: 3
+ if p.view>=n: return false
+ params=[types.U64 as uint,types.U64 as uint,types.U64 as uint]
+ modes=[signatures.BY_VALUE,signatures.BY_VALUE,signatures.BY_VALUE]
  params[p.view]=types.U8
  modes[p.view]=signatures.VIEW_SHARED
- if !table.define_borrows(0,params[..],modes[..],types.U64): return false
+ if !table.define_borrows(0,params[..n],modes[..n],types.U64): return false
  use raw=ir.Mir{result=types.U64}
  use b=Builder{sm=g.sm fid=g.cur_fn declarations=&table m=&raw
   slots=vec.filled<uint>(f.nlocals,NO) formals=table.entries[0].params}
- b.begin([types.U64])
+ words=[types.U64,types.U64]
+ b.begin(words[..n-1])
  loc=ir.SourceLoc{}
- if !b.bind(p.index,types.U64,0,loc)||!b.statement(sid,false): return false
+ if !b.bind(p.index,types.U64,0,loc): return false
+ if p.limit!=NO&&!b.bind(p.limit,types.U64,1,loc): return false
+ if !b.statement(sid,false): return false
  value=b.load_slot(b.slots[p.index],loc)
  b.ret(value,loc)
  use m=ir.Mir{}
  if !mirv2_native_ssa.promote(&raw,&table,0,&m,word_casts=true,view=p.view): return false
+ if p.limit!=NO:
+  e=g.sm.ctx.exprs[load]
+  return mir2_bound_scan.check(&m,&table,p.view,p.ch,mirv2_bridge_expr.location(e.file,e.line,e.col))
  plan=mir2_byte_scan.plan(&m,&table,0) else: return false
  plan.view==p.view&&plan.start==1-p.view&&plan.needle==p.ch
 
@@ -87,25 +95,6 @@ _saved(g *XGen,s,n uint,p bk_scan.Prefix) uint:
  if drop_plan.stmt_acts(sm,save).1!=0||!_advance(sm,sm.ctx.ids[s+2],p): return NO
  dst
 
-// Check the start before the first load. The back edge reaches
-// the next byte only after checking the advanced cursor.
-_search(a *Asm,base,len,i,key uint) uses alloc:
- a.cmp(i,len)
- a.jcc_rel8(CC_AE,0)
- body=a.pos()
- rex=(base>>3)|((i>>3)<<1)
- if rex!=0: a.u8(0x40|rex)
- a.u8(0x80)
- a.sib_rm(7,base,i,0,0)
- a.u8(key)
- a.jcc_rel8(CC_E,0)
- hit=a.pos()
- a.add_i(i,1)
- a.cmp(i,len)
- a.jcc_pos(CC_B,body)
- a.code[hit-1]=(a.pos()-hit) as byte
- a.code[body-1]=(a.pos()-body) as byte
-
 // A scalar signature alone does not imply the whole body lowers.
 // Replay at most once before deferring plain searches to layout.
 _defer(g *XGen) bool uses alloc:
@@ -122,13 +111,25 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  st=sm.ctx.stmts[sid]
  if st.f!=0: return 0
  p=bk_scan.prefix(sm,st) else: return 0
- if p.view>1||p.limit!=NO||!_home(g,p.index): return 0
- dst=_saved(g,s,n,p)
- advance=dst!=NO||n>=2&&_advance(sm,sm.ctx.ids[s+1],p)
+ if p.view>2||!_home(g,p.index): return 0
  split=x64_sroa.is_sp_param(g,p.view)
  if split:
   if !_home(g,g.sp_ptr[p.view])||!_home(g,g.sp_len[p.view]): return 0
  elif g.loc_off[p.view]<16||g.loc_nopin[p.view]==1: return 0
+ if p.limit!=NO:
+  if !_home(g,p.limit): return 0
+  cmp=sm.ctx.exprs[sm.ctx.exprs[st.a].c]
+  load=if sm.ctx.exprs[cmp.b].kind==EK_INDEX: cmp.b else: cmp.c
+  // An elided load keeps only the split pointer live. The length
+  // register may already hold a different value at this loop.
+  if split&&is_elid(g,load): return 0
+  if !_proven(g,sid,p,load): return 0
+  x64_cfi.statement(g,g.sm.ctx.stmts[sid])
+  mirv2_x64_bound.emit(g,p,load,split)
+  mirv2_x64_index.note(g)
+  return 1
+ dst=_saved(g,s,n,p)
+ advance=dst!=NO||n>=2&&_advance(sm,sm.ctx.ids[s+1],p)
  if !advance&&mirv2_x64_index.deferred(g): return 0
  if !_proven(g,sid,p): return 0
  if !advance&&_defer(g): return 0
@@ -149,7 +150,7 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  else:
   ld64_fp(g,RCX,g.loc_off[p.view]-8)
   ld64_fp(g,RDX,g.loc_off[p.view])
- _search(&g.a,base,len,i,p.ch)
+ mirv2_x64_bound.scalar(&g.a,base,len,i,p.ch)
  if advance:
   // A hit leaves the cursor below the bound. Save the old index
   // with a move so the carry from the comparison still counts it.

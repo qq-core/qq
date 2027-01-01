@@ -1,0 +1,72 @@
+/// Search a checked byte range without discarding early hits.
+import ast: NO
+import tys: T_U64
+import x64_gen.*
+import x64_asm.*
+import mir2/ir
+
+// The caller checks the initial position. The back edge checks each
+// new position. Leave the short hit branch for the caller to finish.
+_loop(a *Asm,base,len,i,key uint) uint uses alloc:
+ body=a.pos()
+ rex=(base>>3)|((i>>3)<<1)
+ if rex!=0: a.u8(0x40|rex)
+ a.u8(0x80)
+ a.sib_rm(7,base,i,0,0)
+ a.u8(key)
+ a.jcc_rel8(CC_E,0)
+ hit=a.pos()
+ a.add_i(i,1)
+ a.cmp(i,len)
+ a.jcc_pos(CC_B,body)
+ hit
+
+pkg scalar(a *Asm,base,len,i,key uint) uses alloc:
+ a.cmp(i,len)
+ a.jcc_rel8(CC_AE,0)
+ body=a.pos()
+ hit=_loop(a,base,len,i,key)
+ a.code[hit-1]=(a.pos()-hit) as byte
+ a.code[body-1]=(a.pos()-body) as byte
+
+// Search up to the smaller end. After exhaustion a further requested
+// byte would be the first failing read, even when the range was empty.
+pkg emit(g *XGen,p bk_scan.Prefix,load uint,split bool) uses alloc:
+ ld_loc(g,RAX,p.index,T_U64)
+ ld_loc(g,R11,p.limit,T_U64)
+ if split:
+  ld_loc(g,RCX,g.sp_len[p.view],T_U64)
+  ld_loc(g,R10,g.sp_ptr[p.view],T_U64)
+ else:
+  ld64_fp(g,RCX,g.loc_off[p.view]-8)
+  ld64_fp(g,R10,g.loc_off[p.view])
+ g.a.cmp(R11,RCX)
+ g.a.cmovcc(CC_B,RCX,R11)
+ g.a.mov_rr(R11,RCX)
+ g.a.sub(R11,RAX)
+ empty=g.a.jcc_rel32(CC_BE)
+ g.a.cmp_i(R11,16)
+ short=g.a.jcc_rel32(CC_B)
+ g.a.add(R10,RAX)
+ miss,tail=x64_vec.emit_find_byte_sse2(g,p.ch,NO)
+ ld_loc(g,RCX,p.index,T_U64)
+ g.a.add(RAX,RCX)
+ hit=g.a.jmp_rel32()
+ g.a.patch_here(miss)
+ g.a.patch_here(tail)
+ ld_loc(g,RAX,p.index,T_U64)
+ g.a.add(RAX,R11)
+ exhausted=g.a.jmp_rel32()
+ g.a.patch_here(short)
+ found=_loop(&g.a,R10,RCX,RAX,p.ch)
+ g.a.patch_here(empty)
+ g.a.patch_here(exhausted)
+ // Elision covers executed reads. The vector interval still has
+ // to stay inside the view, including bytes after a possible hit.
+ if !is_elid(g,load):
+  ld_loc(g,RCX,p.limit,T_U64)
+  g.a.cmp(RAX,RCX)
+  trap_if(g,CC_B,ir.TRAP_BOUNDS,eid=load)
+ g.a.patch_here(hit)
+ g.a.code[found-1]=(g.a.pos()-found) as byte
+ st_loc(g,RAX,p.index,T_U64)
