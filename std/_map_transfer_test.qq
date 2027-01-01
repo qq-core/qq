@@ -31,6 +31,29 @@ test "map table transfer leaves the source reusable and closes each entry once":
  entries.close()
  assert(_closed[40]==1)
 
+test "a drained string key and its owner survive closing the remaining entries":
+ use source=str.buf_from("a\x00bcdefghijklmnopqrstuvwxyz")
+ for collect in [false,true]:
+  for i..12: _closed[i]=0
+  m=map.new_fast<str,_Entry>()
+  for i..12: m.set(source.as_str()[i..i+8],_entry(i))
+  assert(m.remove(source.as_str()[3..11]))
+  if true:
+   pair=if collect:
+    rows=m.into_entries()
+    held=rows.pop() else trap()
+    rows.close()
+    held
+   else:
+    it=m.into_iter()
+    held=it.next() else trap()
+    it.close()
+    held
+   id=pair.1.id
+   assert(id!=3&&pair.0==source.as_str()[id..id+8]&&pair.1.text.as_str()=="entry")
+   for i..12: assert(_closed[i]==(if i==id: 0 else: 1))
+  for i..12: assert(_closed[i]==1)
+
 // Reserving space never calls the stateful close method, even on a table full of deletions.
 reserve_entries(m *map.Map<uint,_Entry>,extra uint) uses alloc: m.reserve(extra)
 
