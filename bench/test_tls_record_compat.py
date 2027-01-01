@@ -20,6 +20,7 @@ HANDSHAKE = 22
 CIPHERTEXT = 23
 BAD_HANDSHAKE_RECORD = 41
 BAD_APPLICATION_RECORD = 42
+BAD_RETRY = 43
 
 CLIENT = r'''
 import std/ed25519
@@ -33,7 +34,7 @@ main() int uses io alloc net:
   seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
   tls_net.dial_x25519_timeout("127.0.0.1",port,pk[..] as str,"localhost",5000) !badrec: return 41
  else:
-  tls_net.dial_webpki_timeout("localhost",port,ca,5000,"127.0.0.1") !badrec: return 41
+  tls_net.dial_webpki_timeout("localhost",port,ca,5000,"127.0.0.1") !badrec {return 41} !badtls {return 43}
  stream.write_all_timeout("hi",5000)?
  buf byte[2]; n=stream.read_timeout(buf[..],5000) !badrec: return 42
  if n!=2||buf[..] as str!="ok": return 1
@@ -310,6 +311,58 @@ def run_client(binary, cwd, port, ca=""):
     return subprocess.run([str(binary), str(port), str(ca)], cwd=cwd, capture_output=True, text=True, timeout=12)
 
 
+def run_cookie_retry(client, cwd):
+    def vector(data, width=2):
+        return len(data).to_bytes(width, "big") + data
+
+    # More than 32 incoming fragments and more than one outgoing record.
+    cookie = b"\x00\x2c" + vector(vector(bytes(range(251)) * 66))
+    extensions = b"\x00\x2b\x00\x02\x03\x04" + cookie
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(8)
+        port = str(listener.getsockname()[1])
+        child = subprocess.Popen([client, port, cwd / "rsa.pem"], cwd=cwd)
+        try:
+            raw, _ = listener.accept()
+            with raw:
+                raw.settimeout(8)
+                first = receive_record(raw)
+                sid = first and hello_session_id(first, 1)
+                if not sid:
+                    raise AssertionError("expected a ClientHello with a session ID")
+                body = b"\x03\x03" + HRR_RANDOM + vector(sid, 1) + b"\x13\x01\x00" + vector(extensions)
+                retry = b"\x02" + vector(body, 3)
+                wire = b"".join(fragment(b"\x16\x03\x03", retry[i:i + 512]) for i in range(0, len(retry), 512))
+                raw.sendall(wire)
+                if receive_record(raw) != CCS:
+                    raise AssertionError("expected CCS before the cookie echo")
+                hello = first[5:]
+                second = bytearray()
+                while len(second) < len(hello) + len(cookie):
+                    record = receive_record(raw)
+                    if not record or record[:3] != b"\x16\x03\x03" or not 0 < len(record) - 5 <= 16384:
+                        raise AssertionError("expected a bounded ClientHello fragment")
+                    second.extend(record[5:])
+                # Only the cookie and the enclosing lengths should change.
+                pos = 39 + len(sid)
+                pos += 2 + int.from_bytes(hello[pos:pos + 2], "big")
+                pos += 1 + hello[pos]
+                offered = second[pos + 2:]
+                if (second != b"\x01" + vector(hello[4:pos] + vector(offered), 3)
+                        or offered.replace(cookie, b"", 1) != hello[pos + 2:]):
+                    raise AssertionError("cookie retry changed the rest of the ClientHello")
+                raw.sendall(wire)
+                if child.wait(timeout=8) != BAD_RETRY:
+                    raise AssertionError("expected the client to refuse a second retry")
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    print("fragmented cookie echoed and repeated retry rejected", flush=True)
+
+
 def run_qq_server(server, client, cwd, early=False):
     with subprocess.Popen([str(server)], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
         ports = queue.Queue()
@@ -386,6 +439,7 @@ def main():
         run_openssl(handoff, cwd, "buffered handoff through TLS half-close", handoff=True)
         run_qq_server(server, client, cwd)
         run_qq_server(server, client, cwd, early=True)
+        run_cookie_retry(client, cwd)
         if args.baseline_std:
             old = build("old", CLIENT, args.qq, args.target, args.baseline_std, cwd)
             run_openssl(old, cwd, "baseline with pre-ServerHello CCS", BAD_HANDSHAKE_RECORD, before=CCS)
