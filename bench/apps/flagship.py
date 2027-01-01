@@ -11,6 +11,7 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from decimal import Decimal
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -387,18 +388,24 @@ def rss_page_size(host):
     return host.get("pagesize", 4096) if isinstance(host, dict) else None
 
 
-def _observe(pid, done):
+def _process_status(pid):
+    # Open before communicate can reap the child and free its PID for reuse.
+    try:
+        return open(f"/proc/{pid}/status", "rb")
+    except (FileNotFoundError, ProcessLookupError):
+        return nullcontext()
+
+
+def _observe(status, done):
     peak = 0
     try:
-        # Keep the descriptor bound to one process even if the PID is reused.
-        with open(f"/proc/{pid}/status", "rb") as status:
-            while True:
-                match = re.search(rb"^VmHWM:\s+(\d+) kB$", status.read(), re.MULTILINE)
-                if match:
-                    peak = max(peak, int(match[1]))
-                if done.wait(0.001):
-                    break
-                status.seek(0)
+        while status is not None:
+            match = re.search(rb"^VmHWM:\s+(\d+) kB$", status.read(), re.MULTILINE)
+            if match:
+                peak = max(peak, int(match[1]))
+            if done.wait(0.001):
+                break
+            status.seek(0)
     except (FileNotFoundError, ProcessLookupError):
         pass
     return peak or None
@@ -407,17 +414,18 @@ def _observe(pid, done):
 def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240, umask=-1):
     """Sample a fresh Linux process outside timing. Return None if it exits before observation."""
     done = threading.Event()
-    with ThreadPoolExecutor(1) as pool, subprocess.Popen(
-            argv, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.PIPE, umask=umask) as child:
-        peak = pool.submit(_observe, child.pid, done)
+    with subprocess.Popen(argv, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.PIPE, umask=umask) as child:
         try:
-            out, err = child.communicate(timeout=timeout)
+            with _process_status(child.pid) as status, ThreadPoolExecutor(1) as pool:
+                peak = pool.submit(_observe, status, done)
+                try:
+                    out, err = child.communicate(timeout=timeout)
+                finally:
+                    done.set()
         except BaseException:
             child.kill()
             child.communicate()
             raise
-        finally:
-            done.set()
     return subprocess.CompletedProcess(argv, child.returncode, out, err), peak.result()
 
 
