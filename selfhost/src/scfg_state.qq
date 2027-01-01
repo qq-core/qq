@@ -273,7 +273,7 @@ ScfgState.reparent_field_deps(old_root, new_root uint) uses alloc:
   if partial_closed[i].owner==oro: partial_closed[i].owner=nro
 
 _dep_class(k byte) byte: if k>=3: k else: 0
-_dep_same_id(a, b ScfgDep) bool:
+_dep_same_id(a,b const *ScfgDep) bool:
  a.place==b.place && a.target==b.target && a.storage_place==b.storage_place && a.storage_tail==b.storage_tail && (a.flags & 4)==(b.flags & 4) && _dep_class(a.kind)==_dep_class(b.kind)
 
 ScfgState._merge_dep(i, gen uint, flags byte) bool:
@@ -294,7 +294,7 @@ ScfgState.add_dep(place,target,gen uint,origin ScfgSpan,kind byte,
  if place==NO || target==NO || place==target: return false
  d=ScfgDep{=place target gen origin kind flags storage_place=st_pl storage_tail=st_tail}
  for i..deps.len:
-  if deps[i].place==place&&deps[i].target==target&&_dep_same_id(deps[i],d): return _merge_dep(i,gen,flags)
+  if deps[i].place==place&&deps[i].target==target&&_dep_same_id(&deps[i],&d): return _merge_dep(i,gen,flags)
  if conditional_on_insert: d.flags|=2
  _push_dep(d)
 
@@ -302,7 +302,7 @@ ScfgState.add_dep(place,target,gen uint,origin ScfgSpan,kind byte,
 ScfgState._slot(slots const *Vec<uint>, d ScfgDep) uint:
  h=d.place ^ (d.target<<5) ^ (d.target>>23) ^ (d.place>>24) ^ (d.storage_place<<2)
  i=h & (slots.len-1)
- while slots[i]!=0 && !_dep_same_id(deps[(slots[i]>>1)-1],d): i=(i+1)&(slots.len-1)
+ while slots[i]!=0&&!_dep_same_id(&deps[(slots[i]>>1)-1],&d): i=(i+1)&(slots.len-1)
  i
 
 pkg ScfgState.join_targets(other const *ScfgState) bool uses alloc:
@@ -310,7 +310,7 @@ pkg ScfgState.join_targets(other const *ScfgState) bool uses alloc:
  if n+other.deps.len<64:
   for i..n:
    found=false
-   for j..other.deps.len { if _dep_same_id(deps[i],other.deps[j]) { found=true; break } }
+   for j..other.deps.len {if _dep_same_id(&deps[i],&other.deps[j]) {found=true;break}}
    if !found && (deps[i].flags&2)==0 { deps[i].flags|=2; chg=true }
   for d in other.deps:
    if add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail,true): chg=true
