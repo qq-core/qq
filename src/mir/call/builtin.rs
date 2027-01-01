@@ -36,7 +36,7 @@ impl Lowerer<'_> {
                 let Some(a) = args.first() else { return Some(Val::Scalar(self.const_u64(0))) };
                 let ptr = self.lower_scalar_ok(a.value)?;
                 let et = types.elem_ty(self.c.ty_of(a.value)).unwrap_or(ret_ty);
-                if types.is_scalar(et) { Val::Scalar(self.load_scalar_volatile(ptr, et, b.is_mmio())) } else {
+                if types.is_scalar(et) { Val::Scalar(self.load_scalar_access(ptr, et, true, b.is_mmio())) } else {
                     let slot = self.alloc_slot_ty(et);
                     let dst = self.stack_addr(slot);
                     self.store_val(dst, Val::Addr(ptr), et);
@@ -51,7 +51,7 @@ impl Lowerer<'_> {
                 if et == types.void { return Some(Val::Void); }
                 let val = self.coerce_ok(vv, self.c.ty_of(src.value), et)?;
                 if types.is_scalar(et) {
-                    self.store_scalar_volatile(ptr, val.as_scalar(), et, b.is_mmio());
+                    self.store_scalar_access(ptr, val.as_scalar(), et, true, b.is_mmio());
                 } else {
                     self.store_val(ptr, val, et);
                 }

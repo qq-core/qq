@@ -1,5 +1,3 @@
-mod scalar;
-
 use crate::ast::{Expr, ExprId, Stmt, StmtId};
 use crate::check::{Builtin, ExprRes};
 use crate::mir::lower::{Cleanup, Lowerer, Val, VarLoc};
@@ -238,12 +236,31 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn load_scalar(&mut self, addr: Local, ty: TyId, volatile: bool) -> Local {
+        self.load_scalar_access(addr, ty, volatile, false)
+    }
+
+    pub(super) fn load_scalar_access(&mut self, addr: Local, ty: TyId, volatile: bool, mmio: bool) -> Local {
         let bytes = self.scalar_bytes(ty);
-        self.load_scalar_access(addr, ty, bytes, volatile, false)
+        if bytes == 0 { return self.const_u64(0); }
+        let d = self.new_local();
+        self.emit(Inst::Load { dst: d, addr, bytes, volatile, mmio });
+        match (self.c.types.is_signed(ty), bytes) {
+            (true, 1) => self.un(MUnOp::Sext8, d),
+            (true, 2) => self.un(MUnOp::Sext16, d),
+            (true, 4) => self.un(MUnOp::Sext32, d),
+            _ => d,
+        }
     }
 
     pub(super) fn store_scalar(&mut self, addr: Local, val: Local, ty: TyId) {
         self.store_scalar_access(addr, val, ty, false, false);
+    }
+
+    pub(super) fn store_scalar_access(&mut self, addr: Local, val: Local, ty: TyId, volatile: bool, mmio: bool) {
+        let bytes = self.scalar_bytes(ty);
+        if bytes != 0 {
+            self.emit(Inst::Store { addr, val, bytes, volatile, mmio });
+        }
     }
 
     pub(super) fn store_val(&mut self, addr: Local, val: Val, ty: TyId) {
