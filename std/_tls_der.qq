@@ -1,6 +1,7 @@
 /// Small strict DER cursor used by the X.509 parser.
 
 import std/str
+import std/time
 
 /// One DER value. `head` is the first content byte and `end` is one past the value.
 struct Tlv: tag byte,head uint,end uint
@@ -74,6 +75,34 @@ valid_bits(s str,t Tlv) bool:
  if t.end-t.head==1: return unused==0
  unused==0||(s[t.end-1]&((1<<unused)-1))==0
 
+_digits(s str,start,n uint) ?uint:
+ v=0
+ for i..n:
+  c=s[start+i];if c<'0'||c>'9': return none
+  v=v*10+((c-'0') as uint)
+ v
+
+// Read whole seconds. Only the generic DER walk allows fractional GeneralizedTime.
+pkg time_fields(s str,t Tlv,allow_fraction bool) ?time.DateTime:
+ if t.head==t.end||s[t.end-1]!='Z': return none
+ v=s[t.head..t.end-1]
+ year uint
+ off uint
+ if t.tag==23:
+  if v.len!=12: return none
+  yy=_digits(v,0,2)?
+  year=if yy>=50: 1900+yy else: 2000+yy
+  off=2
+ elif t.tag==24:
+  if v.len!=14:
+   if !allow_fraction||v.len<16||v[14]!='.'||v[v.len-1]=='0': return none
+   for i in 15..v.len: if v[i]<'0'||v[i]>'9': return none
+  year=_digits(v,0,4)?
+  off=4
+ else: return none
+ time.DateTime{year=year as int month=_digits(v,off,2)? day=_digits(v,off+2,2)?
+  hour=_digits(v,off+4,2)? min=_digits(v,off+6,2)? sec=_digits(v,off+8,2)?}
+
 // Continue a DER walk with the depth and node count of the enclosing value.
 pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
  if depth>24||*nodes>=4096: return false
@@ -81,8 +110,8 @@ pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
  if (t.tag>>6)==0:
   kind=t.tag&31;constructed=(t.tag&32)!=0
   if kind==0||kind==15: return false
-  if (kind==16||kind==17)&&!constructed: return false
-  if kind in 1,2,3,4,5,6,12,18,19,20,22,23,24,26,27,28,30&&constructed: return false
+  // EXTERNAL, EMBEDDED PDV, SEQUENCE, SET and CHARACTER STRING are constructed.
+  if constructed!=(kind in 8,11,16,17,29): return false
  if (t.tag&0x20)!=0:
   p=t.head;prev=""
   while p<t.end:
@@ -111,6 +140,9 @@ pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
    if !(c in ' ','\'','(',')','+',',','-','.','/',':','=','?'): return false
  if t.tag==0x16:
   for i in t.head..t.end: if s[i]>127: return false
+ if t.tag==23||t.tag==24:
+  dt=time_fields(s,t,true) else return false
+  return dt.is_valid()
  if t.tag==0x1e:
   if (t.end-t.head)%2!=0: return false
   i=t.head
@@ -150,3 +182,11 @@ test "DER headers cannot read past the prefix or extend past their parent":
  assert(read_head(wire[..6],root.head,root.end)==none)
  assert(read_head(wire,root.head,child.end-1)==none)
  assert(read_tlv(wire,0,root.end)==none)
+
+test "DER checks universal forms and calendar values inside open types":
+ for value in ["*\x03\x02\x01\x01","\x08\x00","\x17\x0d230229120000Z","\x18\x1220300630162805.30Z"]:
+  t=read_tlv(value,0,value.len)?
+  assert(!valid_tree(value,t))
+ for value in ["\x0a\x01\x01","(\x04\xa0\x02\x05\x00","\x17\x0d240229120000Z"]:
+  t=read_tlv(value,0,value.len)?
+  assert(valid_tree(value,t))

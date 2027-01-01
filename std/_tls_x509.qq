@@ -1,7 +1,6 @@
 /// Bounds-checked X.509 v3 DER parsing and RFC 9525 SAN hostname matching.
 
 import std/str
-import std/time
 import std/_tls_der
 import std/_tls_name
 import std/testing
@@ -38,29 +37,9 @@ struct Certificate:
  has_san,san_critical bool
  san str
 
-_digits(s str,start,n uint) ?uint:
- if start>s.len||n>s.len-start: return none
- v=0
- for i..n:
-  c=s[start+i];if c<'0'||c>'9': return none
-  v=v*10+((c-'0') as uint)
- v
-
 _parse_time(s str,t _tls_der.Tlv,anchor bool=false) ?int:
- if t.tag!=23&&t.tag!=24: return none
- v=s[t.head..t.end]
- year uint;off uint
- if t.tag==23:
-  if v.len!=13||v[12]!='Z': return none
-  yy=_digits(v,0,2)?;year=if yy>=50: 1900+yy else: 2000+yy;off=2
- else:
-  if v.len!=15||v[14]!='Z': return none
-  year=_digits(v,0,4)?;off=4
-  if year<2050&&(!anchor||year<1950): return none
- month=_digits(v,off,2)?;day=_digits(v,off+2,2)?
- hour=_digits(v,off+4,2)?;minute=_digits(v,off+6,2)?;second=_digits(v,off+8,2)?
- dt=time.DateTime{year=year as int month=month day=day hour=hour min=minute sec=second off_sec=0}
- if !dt.is_valid(): return none
+ dt=_tls_der.time_fields(s,t,false)?
+ if t.tag==24&&dt.year<2050&&(!anchor||dt.year<1950): return none
  dt.to_unix_sec() !badtime: return none
 
 _algorithm(s str,t _tls_der.Tlv) bool:
@@ -409,6 +388,9 @@ test "X.509 canonical time tags enforce the 2050 boundary":
  testing.ok(_parse_time("\x18\x0f20491231235959Z",gen_2049)==none,"2049 GeneralizedTime rejected")
  assert(_parse_time("\x18\x0f20491231235959Z",gen_2049,true)==_parse_time("\x17\x0d491231235959Z",utc))
  testing.ok(_parse_time("\x18\x0f20500101000000Z",gen_2050)!=none,"2050 GeneralizedTime accepted")
+ fraction="\x18\x1120500630162805.3Z"
+ ft=_tls_der.read_tlv(fraction,0,fraction.len)?
+ assert(_tls_der.valid_tree(fraction,ft)&&_parse_time(fraction,ft,true)==none)
 
 test "numeric dotted DNS names remain eligible for DNS SAN matching":
  cert=Certificate{has_san=true san="\x30\x11\x82\x0f123.456.789.012"}
