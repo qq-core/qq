@@ -50,6 +50,8 @@ const PLACE_FIELD byte=24
 const PLACE_INDEX byte=25
 /// Initialize the whole byte array at x from byte_spans[y].
 const INIT_BYTES byte=47
+/// Initialize the whole local array at x from constant table y.
+const INIT_TABLE byte=57
 /// An immutable byte span at x for a shared call argument. It has no local root.
 const ARG_BYTES byte=54
 const ZERO byte=26

@@ -199,6 +199,16 @@ pkg table(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
  _index(g,m,v.loc,v.y,length,checked)
  w(g,"];\n")
 
+// The source and local array wrappers can have different nominal C types.
+pkg init_table(g *CGen,m const *ir.Mir,v ir.Inst) uses alloc mem:
+ w(g,"memcpy(")
+ write(g,m,v.x)
+ w(g,".d,qqc_")
+ wu(g,v.y)
+ w(g,".a.d,sizeof(")
+ write(g,m,v.x)
+ w(g,".d));\n")
+
 // A projection evaluates its bounds check even when the place has no later use.
 pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage,
  inputs const []byte) uses alloc mem:

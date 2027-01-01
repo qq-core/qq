@@ -101,7 +101,7 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
     return Failure{issue=Issue.location block=id at=k}
    param=k-b.first < b.params
    if !param&&verify_place.handles(v.op):
-    if issue=verify_place.replay(m,b,v,k,params,modes,layouts,initialized,stamp):
+    if issue=verify_place.replay(m,b,v,k,params,modes,table,layouts,initialized,stamp):
      return Failure{=issue block=id at=k}
    elif (if param: id!=0&&v.op==VIEW_PARAM else: verify_view.handles(v.op)):
     if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized,stamp):

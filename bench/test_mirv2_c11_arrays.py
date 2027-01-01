@@ -31,6 +31,18 @@ pick(index,value i8,weight f32) int:
 
 main() int: pick(1,-4,0.5)
 """, 13, 2, None, None
+    yield "array_table_copies", """const KEYS i16[3]=[10,-2,44]
+struct Box: data i16[3]
+main() int:
+ a=KEYS
+ b=Box{data=KEYS}
+ b.data[0]=6
+ a[0]=3
+ if KEYS[0]!=10||b.data[0]!=6||a[0]!=3: return 1
+ a=KEYS
+ if a[0]!=10: return 2
+ (a[1]+b.data[2]) as int
+""", 42, 1, None, None
     yield "array_lengths", """struct Box: items u16[4]
 
 sum(first u16) int:

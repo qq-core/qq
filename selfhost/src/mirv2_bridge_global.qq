@@ -56,6 +56,17 @@ _store(b *Builder,id,value uint,loc ir.SourceLoc) bool uses alloc:
  _=b.m.add(ir.Inst{op=ir.GLOBAL_STORE x=id y=value =loc})
  true
 
+// Materialize a by-value use once. An index reads the table directly.
+pkg table_value(b *Builder,id,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ row=b.declarations.table(id) else: return none
+ if source_table(b.sm,id)!=row||b.sm.const_arrs[id].ty!=ty: return none
+ tag=mirv2_bridge_record.storage_type(b,ty) else: return none
+ slot=b.m.slot(tag)
+ root=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.INIT_TABLE x=root y=id =loc})
+ b.initialize(slot)
+ root
+
 pkg assign(b *Builder,dst,op,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  info=b.sm.einfo[dst]
  ty=scalar(info.ty)

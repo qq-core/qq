@@ -3,9 +3,9 @@ import ir.*
 import types.*
 import storage: Storage,ARRAY,AGGREGATE_BASE,known_type,is_owner
 import verify_graph: Issue
-import signatures: BY_VALUE,view_mode,can_write
+import signatures: Signatures,BY_VALUE,view_mode,can_write
 
-pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LOAD,STORE,ZERO,INIT_BYTES,COPY,ARG_COPY,CAPTURE
+pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LOAD,STORE,ZERO,INIT_BYTES,INIT_TABLE,COPY,ARG_COPY,CAPTURE
 
 _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,layouts ?const *Storage) bool:
  if v.ty!=VOID||v.y!=0||v.x>=m.places.len: return false
@@ -32,7 +32,7 @@ _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const 
 _initialized(p const *Place,initialized const []uint,stamp uint) bool: p.formal||initialized[p.root]==stamp
 
 pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
- layouts ?const *Storage,initialized []uint,stamp uint) ?Issue:
+ declarations ?const *Signatures,layouts ?const *Storage,initialized []uint,stamp uint) ?Issue:
  if v.op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG:
   if _definition(m,b,v,id,params,modes,layouts): return none
   return Issue.instruction
@@ -58,12 +58,18 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
    if !whole||dst.ty < AGGREGATE_BASE||v.y!=0: return Issue.instruction
    table=layouts else: return Issue.instruction
    if !table.zeroable(dst.ty): return Issue.instruction
-  INIT_BYTES:
+  INIT_BYTES,INIT_TABLE:
    if !whole: return Issue.instruction
    table=layouts else: return Issue.instruction
    array=table.lookup(dst.ty) else: return Issue.instruction
-   span=m.byte_span(v.y) else: return Issue.instruction
-   if array.kind!=ARRAY||array.element!=U8||array.length!=span.count: return Issue.instruction
+   if array.kind!=ARRAY: return Issue.instruction
+   if v.op==INIT_BYTES:
+    span=m.byte_span(v.y) else: return Issue.instruction
+    if array.element!=U8||array.length!=span.count: return Issue.instruction
+   else:
+    entries=declarations else: return Issue.instruction
+    row=entries.table(v.y) else: return Issue.instruction
+    if array.element!=row.element||array.length!=row.count: return Issue.instruction
   ARG_COPY:
    if !whole||dst.ty < AGGREGATE_BASE||v.y>=params.len||params[v.y]!=dst.ty: return Issue.instruction
    if v.y < modes.len&&modes[v.y]!=BY_VALUE: return Issue.instruction

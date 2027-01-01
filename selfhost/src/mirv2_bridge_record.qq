@@ -208,6 +208,9 @@ pkg source(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
   if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
   if ex.kind==EK_CALL&&b.sm.einfo[ex.a].rk==RK_FN: return mirv2_bridge_calls.lower(b,eid,loc)
  if ei.ty!=source_ty: return none
+ if ei.rk==RK_CONST_ARR:
+  if !_plain(b,eid): return none
+  return mirv2_bridge_global.table_value(b,ei.r1,source_ty,location(ex.file,ex.line,ex.col))
  if ex.kind==EK_CALL&&b.sm.einfo[ex.a].rk==RK_FN&&_plain(b,eid):
   // A forwarded pair bypasses the slot used for destructuring.
   table=b.layouts else: return none
@@ -273,7 +276,8 @@ pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc me
  if ty<AGGREGATE_BASE: return none
  if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
  src=source(b,eid,source_ty) else: return none
- if b.sm.ctx.exprs[eid].kind==EK_TRY&&b.m.code[src].op==ir.PLACE_ROOT: return b.m.places[b.m.code[src].x].root
+ if b.m.code[src].op==ir.PLACE_ROOT&&(b.sm.ctx.exprs[eid].kind==EK_TRY||b.sm.einfo[eid].rk==RK_CONST_ARR):
+  return b.m.places[b.m.code[src].x].root
  copy_slot(b,src,ty,loc)
 
 pkg copy_slot(b *Builder,src,ty uint,loc ir.SourceLoc) uint uses alloc:

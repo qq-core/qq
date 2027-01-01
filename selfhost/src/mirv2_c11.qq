@@ -156,8 +156,9 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
   ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
-  ir.TABLE_LOAD:
-   (sm as uint)!=0&&mirv2_bridge_global.source_table(sm,v.x)==table.table(v.x)
+  ir.TABLE_LOAD,ir.INIT_TABLE:
+   id=if v.op==ir.TABLE_LOAD: v.x else: v.y
+   (sm as uint)!=0&&mirv2_bridge_global.source_table(sm,id)==table.table(id)
   ir.GLOBAL_LOAD,ir.GLOBAL_STORE:
    (sm as uint)!=0&&v.x<sm.globals.len&&mirv2_bridge_expr.scalar(sm.globals[v.x].ty)==table.global_type(v.x)
   ir.PLACE_ARG: mirv2_c11_place.mark(required,layouts,m.places[v.x].ty)
@@ -265,6 +266,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
    mirv2_c11_place.write(g,m,v.x)
    w(g,";\n")
   ir.TABLE_LOAD: mirv2_c11_place.table(g,m,v,id)
+  ir.INIT_TABLE: mirv2_c11_place.init_table(g,m,v)
   ir.GLOBAL_LOAD:
    decl(g,v.ty,id)
    w(g,"=qqg_")
