@@ -1,6 +1,6 @@
 /// Reduce a fixed word recurrence x' = a*x + b*y + c*i + d where
-/// y and the counter i advance by constants. An even a can discard
-/// the initial x completely, leaving one product of the incoming y.
+/// y and the counter i advance by constants. The result is a weighted
+/// sum of the two incoming words and a constant.
 import ir.*
 import types: I64,U64
 import mir2_accumulate: incoming,Step,Linear
@@ -69,6 +69,10 @@ Sum.delta(m const *Mir,head,body const *Block) ?uint:
  step=m.code[v.y].x
  if v.op==ADD: step else: 0-step
 
+// Two large coefficients can take more instructions to materialize
+// than the entire loop. A power of two needs only an immediate shift.
+_cheap(n uint) bool: n+0x8000_0000<=0xffff_ffff||popcnt(n)==1
+
 pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  root=incoming(m,head,body,id)
  if root==~0||!(m.code[root].ty in I64,U64): return none
@@ -79,29 +83,30 @@ pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  largest=if last<first: ~0 else: last
  s=Sum{target=id counter=initial =largest x=~0 y=~0}
  if !s.add(m,head,body,root,1): return none
- // With just the counter and x, every offset is known. The first
- // value seen on a countdown is the upper end of the interval.
+ // The first counter seen on a countdown is the upper endpoint.
+ start=if up: first else: last
+ step=if up: stride else: 0-stride
+ update=Linear{factor=s.a offset=s.c*start+s.d}
+ loc=m.code[root].loc
  if s.b==0:
   if s.x==~0||s.c==0: return none
-  start=if up: first else: last
-  step=if up: stride else: 0-stride
-  update=Linear{factor=s.a offset=s.c*start+s.d}
   form=update.repeat(trips,change=s.c*step)
-  return Step{op=MUL base=s.x scale=~0 complete=true linear=form loc=m.code[root].loc}
- if s.a&1!=0||m.code[s.y].ty!=m.code[root].ty: return none
+  return Step{op=MUL base=s.x scale=~0 complete=true linear=form =loc}
+ if m.code[s.y].ty!=m.code[root].ty: return none
  dy=s.delta(m,head,body) else: return none
- // Start at the final update and work backwards. Each earlier
- // contribution is scaled by another a. At most 64 can survive.
- i=if up: last else: first
- term=s.b*dy*(trips-1)+s.c*i+s.d
- diff=s.b*dy+s.c*(if up: stride else: 0-stride)
- form=Linear{}
- power=1
- while power!=0:
-  if trips==0: return none
-  trips--
-  form.factor+=power*s.b
-  form.offset+=power*term
-  term-=diff
-  power*=s.a
- Step{op=MUL base=s.y scale=~0 complete=true linear=form loc=m.code[root].loc}
+ // The coefficient of y is b times the sum of successive powers
+ // of a. The contribution of each later step of y belongs in the
+ // constant term, alongside the counter. Both sums wrap as words.
+ powers=Linear{factor=s.a offset=1}.repeat(trips)
+ weight=s.b*powers.offset
+ change=s.b*dy+s.c*step
+ offset=if change==0: update.offset*powers.offset else: update.repeat(trips,change=change).offset
+ if powers.factor==0:
+  form=Linear{factor=weight =offset}
+  return Step{op=MUL base=s.y scale=~0 complete=true linear=form =loc}
+ // Two surviving inputs can cost two products per exit value.
+ if trips<4||head.term.no.count!=1||s.x==~0: return none
+ if !_cheap(powers.factor)||!_cheap(weight): return none
+ if !_cheap(offset)&&!(powers.factor==1&&(weight==0||weight==1||weight==~0)): return none
+ form=Linear{factor=powers.factor =offset}
+ Step{op=MUL base=s.x scale=if weight==0: ~0 else: s.y, =weight complete=true linear=form =loc}

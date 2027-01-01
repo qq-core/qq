@@ -105,16 +105,15 @@ test "count the low zeros of the actual fixed multiplier in either order":
    _compare(ty,Shape{=reverse limit=9 amount=7},false)
    _compare(ty,Shape{=reverse limit=4 amount=64},false)
 
-test "keep an odd, changing or differently sourced factor and retain bias":
+test "a changing factor and a narrow product keep the loop":
  _compare(U64,Shape{limit=8 amount=16 change=true},false)
  _compare(U64,Shape{limit=8 amount=16 other=true},false)
  _compare(U64,Shape{limit=8 amount=16 computed=true},false)
  _compare(U64,Shape{limit=8 amount=16 alternate=true},false)
  _compare(I64,Shape{limit=8 amount=16 bias=true},false)
- // The I64 counter still qualifies when the result is narrow or
- // when a word addition does not match the counter's type.
+ // The step count is independent of the word's signedness.
  _compare(I32,Shape{limit=8 amount=16},false)
- _compare(U64,Shape{limit=4 amount=16 add=true},false)
+ _compare(U64,Shape{limit=4 amount=16 add=true},true)
 
 test "keep all effects and require the exact interval":
  _compare(U64,Shape{limit=8 amount=16 trap=true},false)
@@ -150,7 +149,7 @@ test "a fixed left operand alternates between the input and its difference":
     s.known=true
     _compare(ty,s,n>=4)
 
-test "a changing left operand or observable step keeps the original order":
+test "a computed left operand stays fixed on a single entry":
  for ty in [I64,U64]:
   for shape in [Shape{change=true},Shape{alternate=true},Shape{computed=true},Shape{trap=true},Shape{call=true},Shape{early=true}]:
    s=shape
@@ -158,4 +157,4 @@ test "a changing left operand or observable step keeps the original order":
    s.amount=17
    s.reverse=true
    s.limit=5
-   _compare(ty,s,false)
+   _compare(ty,s,s.computed)

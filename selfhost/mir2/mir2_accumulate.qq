@@ -5,7 +5,7 @@ import mir2_flow: Flow
 import mir2_equiv
 
 pkg struct Linear: factor,offset uint
-pkg struct Step: op byte,base,scale uint,series,after,complete,pair,displaced bool,loc SourceLoc,linear Linear
+pkg struct Step: op byte,base,scale,weight uint,series,after,complete,pair,displaced bool,loc SourceLoc,linear Linear
 
 _pure(m const *Mir,b Block) bool:
  // Keep this proof local even when the scalar pipeline gains new opcodes.
@@ -308,7 +308,12 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint,
  if step.op==MUL:
   form=step.linear
   if !step.complete: form=form.repeat(trips)
-  return form.emit(out,ids[step.base],ty,step.loc,seed,shifted)
+  x=form.emit(out,ids[step.base],ty,step.loc,seed,shifted)
+  if step.weight==0: return x
+  // The entry literal, if any, belongs only to the first column.
+  other=Linear{factor=step.weight}
+  y=other.emit(out,ids[step.scale],ty,step.loc,none,shifted)
+  return out.add(Inst{op=ADD =ty =x =y loc=step.loc})
  // An XOR of consecutive counters leaves only the two endpoints.
  if step.op==BIT_XOR&&step.pair:
   x=out.add(Inst{op=BIT_XOR =ty x=ids[step.base] y=hi loc=step.loc})

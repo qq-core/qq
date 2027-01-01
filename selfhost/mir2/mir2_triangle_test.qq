@@ -6,7 +6,7 @@ import mir2_opt_test: check,run
 struct Shape:
  start,limit,amount,stride uint
  op byte
- down,after,packed,reverse,literal,known,swap,checked,visible,variable,wrapping,guard,forward,duplicate bool
+ down,after,packed,reverse,literal,known,swap,checked,visible,variable,wrapping,guard,forward,duplicate,single,unit bool
 
 // The header passes (i,x,y) as (y,i,x). Read both updated columns,
 // a second copy of x and the final counter on exit.
@@ -25,7 +25,7 @@ _loop(ty byte,s Shape) Mir uses alloc:
  yes=if s.duplicate: m.edge(2,[h+2,h,h+1,h+2]) else: m.edge(2,[h+2,h,h+1])
  end=if s.guard: 4 else: 3
  // Observing the second update separately can hide a bad first one.
- no=m.edge(end,[h+1,if s.swap: h else: h+2,h+1,h])
+ no=if s.single: m.edge(end,[h+1]) else: m.edge(end,[h+1,if s.swap: h else: h+2,h+1,h])
  m.finish(head,Term{kind=BRANCH value=more =yes =no})
  if s.guard:
   g=m.code.len
@@ -53,7 +53,7 @@ _loop(ty byte,s Shape) Mir uses alloc:
   x=m.add(Inst{op=BIT_AND =ty x=word y=high})
  i=if s.after: next else: p+1
  x=m.add(Inst{op=s.op =ty x=if s.reverse: i else: x y=if s.reverse: x else: i})
- factor=m.add(Inst{op=LIT =ty x=17})
+ factor=m.add(Inst{op=LIT =ty x=if s.unit: 1 else: 17})
  x=m.add(Inst{op=MUL =ty x=factor y=x})
  x=m.add(Inst{op=ADD =ty =x y=if s.after: y else: p})
  if s.checked: _=m.add(Inst{op=REM =ty =x y=p+1 loc=SourceLoc{line=19 col=2}})
@@ -61,6 +61,10 @@ _loop(ty byte,s Shape) Mir uses alloc:
  back=m.edge(1,[next,x,y])
  m.finish(body,Term{kind=JUMP yes=back})
  q=m.code.len
+ if s.single:
+  result=m.start([ty])
+  m.finish(result,Term{kind=RET value=q})
+  return m
  done=m.start([ty,ty,ty,ty])
  a=m.add(Inst{op=ADD =ty x=q y=q+1})
  b=m.add(Inst{op=BIT_XOR =ty x=a y=q+2})
@@ -198,3 +202,26 @@ test "a full word interval only needs the last two terms of a shift by 63":
   x=((y+40*(n-2))<<63)+y+40*(n-1)
   expected=((x+y+23*n)^x)+x+n
   assert(run(&m,[73,y,0]).value==expected)
+
+test "a single exit can use both initial words and the first counter":
+ for ty in [U64,I64]:
+  _exercise(ty,Shape{single=true op=ADD limit=6},true)
+  _exercise(ty,Shape{single=true op=ADD limit=13},false)
+  _exercise(ty,Shape{single=true op=ADD start=5 limit=0 down=true literal=true reverse=true duplicate=true},true)
+  _exercise(ty,Shape{single=true op=SUB amount=1 limit=10 stride=2 after=true duplicate=true},true)
+  // On even trips with scale -1 the second coefficient is zero,
+  // but the step in the second column still changes the result.
+  _exercise(ty,Shape{single=true unit=true op=SUB reverse=true limit=6},true)
+  _exercise(ty,Shape{single=true op=ADD limit=6 swap=true},false)
+  _exercise(ty,Shape{single=true op=ADD limit=6 checked=true},false)
+  _exercise(ty,Shape{single=true op=ADD limit=6 visible=true},false)
+
+test "the full interval weights the second word by minus one":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ use m=_loop(U64,Shape{single=true unit=true forward=true op=ADD limit=~0})
+ check(&m,&table)
+ assert(!_cycle(&m))
+ for x in [0 as uint,7,1<<63,~0]:
+  for y in [0 as uint,1,17,~0]:
+   assert(run(&m,[x,y,0]).value==x-y+(1<<63)+1)
