@@ -202,3 +202,46 @@ push_location(out *Buf,uri,text str,li const *sigs.LineIdx,start,end uint) uses 
  out.push("\"range\":")
  push_range(out,text,li,start,end)
  out.push_byte('}')
+
+// Retain one more checked document for navigation between small files.
+pkg small(use docs const *lsp.Docs) bool:
+ ctx const *Ctx=sm.ctx
+ if current==NO||!analyzed||ctx.errs>0||ctx.files.len==0||ctx.files.len>64||plan.locked: return false
+ if ctx.exprs.len+ctx.stmts.len+sm.fns.len>16*1024: return false
+ bytes=0
+ for f in ctx.files:
+  bytes+=f.src.len
+  if bytes>64*1024: return false
+ true
+
+pkg unchanged(use docs *lsp.Docs) bool uses io alloc mem:
+ if entries[current].path.len==0: return true
+ !sm.ctx.editor_single_file&&same_open(sm.ctx,&entries,current,&plan,&snapshot)
+
+pkg struct Slots: a,b lsp.Docs
+
+pkg Slots.activate(first bool,uri str) ?bool uses io alloc mem:
+ active=&a
+ if !first: active=&b
+ i=active.idx.get(uri)?
+ if i==active.current||active.entries[i].text.len>64*1024||!small(active):
+  active.load(i)
+  return first
+ _exchange(first)
+ if first: b.load(i,resume=true)
+ else: a.load(i,resume=true)
+ !first
+
+// The second slot gets its session options when it first receives the documents.
+Slots._exchange(first bool):
+ if first:
+  b.related_info=a.related_info
+  b.completion_kinds=a.completion_kinds
+  b.folders_explicit=a.folders_explicit
+ else: a.folders_explicit=b.folders_explicit
+ _exchange_workspace()
+ a.exchange_entries(&b)
+
+Slots._exchange_workspace():
+ mem.swap(&a.idx,&b.idx)
+ mem.swap(&a.roots,&b.roots)

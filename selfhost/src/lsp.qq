@@ -20,6 +20,8 @@ struct Docs:
  completion_kinds lsp_complete.Kinds
  reply Buf
 
+pkg Docs.exchange_entries(other *Docs): mem.swap(&entries,&other.entries)
+
 // A virtual root stores its text in ctx.sp. The loader owns every other file.
 Docs._reset() uses alloc mem:
  if current==NO: return
@@ -31,6 +33,12 @@ Docs._reset() uses alloc mem:
  ctx.error_alias_sites.clear()
  ctx.clear_rewrites()
  plan.rewind(ctx,0)
+ plan.locked=false
+ // A single large buffer can otherwise leave both checkers with large indexes.
+ if (li.offs.cap+snapshot.idents.cap)*uint.size+snapshot.literals.cap*tok.LiteralSpan.size>1024*1024:
+  _=li.offs.take()
+  _=snapshot.idents.take()
+  _=snapshot.literals.take()
  current=NO
  reply.clear()
 
@@ -152,8 +160,8 @@ tok_width(line str,i uint) uint:
  while end<line.len&&str.is_alnum(line[end]): end++
  end-i
 
-Docs._load(i uint) uses io alloc mem:
- if current==i: return
+pkg Docs.load(i uint,resume bool=false) uses io alloc mem:
+ if current==i&&(!resume||lsp_workspace.unchanged(self)): return
  _reset()
  current=i
  lsp_workspace.load_open(sm.ctx,&entries,&li,i,win,&plan,&snapshot)
@@ -176,7 +184,7 @@ Docs._load(i uint) uses io alloc mem:
    break
 
 Docs.checked(i uint) bool uses io alloc mem:
- _load(i)
+ load(i)
  analyzed&&sm.ctx.errs==0
 
 Docs._ensure_diag() uses io alloc mem:
@@ -189,7 +197,8 @@ Docs._ensure_diag() uses io alloc mem:
  lsp_actions.diagnostics(&entries,current,related_info,win,ctx,&li,code,msg,&reply)
 
 Docs.publish(i uint) uses io alloc mem:
- _load(i);_ensure_diag()
+ load(i)
+ _ensure_diag()
  lsp_wire.publish(entries[i].uri,entries[i].version,reply.as_str())
 
 Docs._watch(params str) uses io alloc mem:
@@ -203,7 +212,8 @@ Docs._watch(params str) uses io alloc mem:
 
 Docs._select_uri(uri str) bool uses alloc mem io:
  i=idx.get(uri) else return false
- _load(i);true
+ load(i)
+ true
 
 Docs._select(params str) bool uses alloc mem io:
  ub=str.buf_new()
@@ -307,10 +317,22 @@ _retry_completion(docs const *Docs,at uint) ?Buf uses alloc mem io:
   return none
  _member_items(&ctx,at,docs.completion_kinds)
 
-Docs.navigate(id_raw,params,method str) uses io alloc mem:
- complete=method=="textDocument/completion"
- miss=if complete: "[]" else: "null"
- if !_select(params)||sm.ctx.mods.len==0 {lsp_wire.send_res(id_raw,miss);return}
+_empty(method str) str:
+ if method in "textDocument/completion","textDocument/documentSymbol","textDocument/inlayHint": "[]" else: "null"
+
+Docs.navigate(id_raw,params,method,uri str,opts lsp_symbols.Options) uses io alloc mem:
+ miss=_empty(method)
+ if sm.ctx.mods.len==0||method=="textDocument/inlayHint"&&(!analyzed||sm.ctx.errs!=0):
+  lsp_wire.send_res(id_raw,miss)
+  return
+ if method=="textDocument/documentSymbol":
+  out=lsp_symbols.outline(&sm,0,uri,opts,&li,&analysis)
+  lsp_wire.send_res(id_raw,out.as_str())
+  return
+ if method=="textDocument/inlayHint":
+  out=lsp_inlay.hints(&sm,0,params,&li,&analysis.inlay)
+  lsp_wire.send_res(id_raw,out.as_str())
+  return
  po=json.obj_get(params,"position") ??""
  ln=get_u64(po,"line")
  if ln>=li.offs.len {lsp_wire.send_res(id_raw,miss);return}
@@ -319,7 +341,7 @@ Docs.navigate(id_raw,params,method str) uses io alloc mem:
  col=cursor(line,get_u64(po,"character"))
  if col==NO {lsp_wire.send_res(id_raw,miss);return}
  at=li.offs[ln]+col
- if complete:
+ if method=="textDocument/completion":
   out=lsp_complete.comp(&sm,0,at,&li,&analysis.comments,completion_kinds)
   if out.len==2: if items=_retry_completion(self,at): out=items
   lsp_wire.send_res(id_raw,out.as_str())
@@ -353,16 +375,6 @@ Docs.rename(id_raw,params str,prepare,enabled bool) uses io alloc mem:
   return
  lsp_rename.reply(self,id_raw,params,prepare)
 
-Docs.symbols(id_raw,params str,opts lsp_symbols.Options) uses io alloc mem:
- use uri=str.buf_new()
- if !_get_uri(params,&uri)||!_select_uri(uri.as_str())||sm.ctx.mods.len==0:
-  lsp_wire.send_res(id_raw,"[]");return
- out=lsp_symbols.outline(&sm,0,uri.as_str(),opts,&li,&analysis)
- lsp_wire.send_res(id_raw,out.as_str())
-Docs.inlay(params str) Buf uses io alloc mem:
- if !_select(params)||!checked(current): return str.buf_from("[]")
- lsp_inlay.hints(&sm,0,params,&li,&analysis.inlay)
-
 Docs.workspace_symbols(query str,extended bool,problem *str) Buf uses io alloc mem:
  if roots.len==0:
   if folders_explicit: return str.buf_from("[]")
@@ -373,28 +385,35 @@ Docs.workspace_symbols(query str,extended bool,problem *str) Buf uses io alloc m
    if path.len>0&&fs.path_kind(source_path.parent(path,win))!=fs.PK_MISSING: break
    i++
   if i==entries.len: return str.buf_from("[]")
-  _load(i)
+  load(i)
   if sm.ctx.files.len==0:
    *problem="cannot discover the project source directory"
    return Buf{}
  lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,extended,problem)
 
-enum _Phase: starting,running,stopping
-
 run_lsp() int uses io alloc mem:
+ left=ctx_new()
+ right=ctx_new()
+ win=source_path.on_windows()
+ slots=lsp_workspace.Slots{
+  a=Docs{idx=map.str_new() current=NO win=win sm=tys.sema_new(&left) plan=query_cache.new(true)}
+  b=Docs{current=NO win=win sm=tys.sema_new(&right) plan=query_cache.new(true)}}
+ _session(&slots)
+
+enum _Phase: starting,running,stopping
+_session(slots *lsp_workspace.Slots) int uses io alloc mem:
  rd=lsp_wire.Reader{buf=str.buf_new()}
- ctx=ctx_new()
- docs=Docs{idx=map.str_new() current=NO win=source_path.on_windows() sm=tys.sema_new(&ctx) plan=query_cache.new(true)}
+ first=true
  symbols=lsp_symbols.Options{}
  msg=str.buf_new();meth=str.buf_new();ub=str.buf_new();tb=str.buf_new()
  phase _Phase=.starting
- fixes=false;renames=false
- watch=false
+ fixes,renames,watch=(false,false,false)
  while rd.read_msg(&msg):
   ms=msg.as_str()
-  if !json.validate(ms)||!_get_str(ms,"method",&meth): continue
+  if !_get_str(ms,"method",&meth): continue
+  pair=json.obj_get_pair(ms,"id","params") else continue
   m=meth.as_str()
-  id=json.obj_get(ms,"id")
+  id ?str=if pair.0.len>0: pair.0 else: none
   if m=="exit"&&id==none: return if phase==.stopping: 0 else: 1
   if phase==.stopping:
    if id_raw=id: lsp_wire.send_err(id_raw,-32600,"server has shut down")
@@ -402,7 +421,21 @@ run_lsp() int uses io alloc mem:
   if phase==.starting&&m!="initialize":
    if id_raw=id: lsp_wire.send_err(id_raw,-32002,"server is not initialized")
    continue
-  params=json.obj_get(ms,"params") ??""
+  if id==none&&m=="$/cancelRequest": continue
+  params=pair.1
+  nav=(m in "textDocument/hover","textDocument/definition","textDocument/signatureHelp","textDocument/completion",
+   "textDocument/documentSymbol","textDocument/inlayHint","textDocument/references","textDocument/documentHighlight")
+  if nav&&id!=none:
+   switch ?bool=none
+   if _get_uri(params,&ub): switch=slots.activate(first,ub.as_str())
+   selected=switch else:
+    if raw=id: lsp_wire.send_res(raw,_empty(m))
+    continue
+   first=selected
+  elif first: slots.b._reset()
+  else: slots.a._reset()
+  docs=&slots.a
+  if !first: docs=&slots.b
   if id_raw=id:
    if m=="initialize":
     if phase!=.starting {lsp_wire.send_err(id_raw,-32600,"server is already initialized");continue}
@@ -418,7 +451,8 @@ run_lsp() int uses io alloc mem:
     symbols=lsp_symbols.options(params)
     docs.completion_kinds=lsp_complete.supported_kinds(params)
     tb.push(",\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}")
-    docs.folders_explicit=lsp_rename_graph.roots(params,&docs.roots,docs.win)
+    explicit=lsp_rename_graph.roots(params,&docs.roots,docs.win)
+    docs.folders_explicit=explicit
     docs.related_info=lsp_actions.supports_related(params)
     fixes=lsp_actions.supported(params)
     renames=lsp_rename.supported(params)
@@ -435,13 +469,7 @@ run_lsp() int uses io alloc mem:
     docs.rename(id_raw,params,m=="textDocument/prepareRename",renames)
    elif m=="textDocument/codeAction": docs.actions(id_raw,params,fixes)
    elif m=="textDocument/formatting": docs.format(id_raw,params)
-   elif (m in "textDocument/hover","textDocument/definition","textDocument/completion",
-    "textDocument/signatureHelp","textDocument/references","textDocument/documentHighlight"):
-    docs.navigate(id_raw,params,m)
-   elif m=="textDocument/documentSymbol": docs.symbols(id_raw,params,symbols)
-   elif m=="textDocument/inlayHint":
-    out=docs.inlay(params)
-    lsp_wire.send_res(id_raw,out.as_str())
+   elif nav: docs.navigate(id_raw,params,m,ub.as_str(),symbols)
    elif m=="workspace/symbol":
     _=_get_str(params,"query",&tb)
     problem=""

@@ -19,13 +19,15 @@ def _expect(actual, expected):
 
 
 @contextmanager
-def _server(qq, root, watch=None):
+def _server(qq, root, watch=None, folders=()):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(root / "cache"))
     with stdio_process([qq, "lsp"], cwd=root, env=settings) as proc:
         c = Client(proc)
         options = {"rootUri": root.as_uri(), "capabilities": {"textDocument": {
             "synchronization": {"didSave": True},
         }}}
+        if folders:
+            options["workspaceFolders"] = [{"name": d.name, "uri": d.as_uri()} for d in folders]
         if watch is not None:
             options["capabilities"]["workspace"] = {"didChangeWatchedFiles": {"dynamicRegistration": watch}}
         sync = c.call("initialize", options)["capabilities"]["textDocumentSync"]
@@ -278,6 +280,23 @@ def _changed_binding(qq):
             require([d["code"] for d in diagnostics] == ["E116"], diagnostics)
             _expect(c.definition(3, col, uri), {"uri": right.as_uri(), "range": span(0, 0, 5)})
 
+        # Watch both the last hover binding and any new one seen after a reload.
+        other, col = "untitled:buffer.qq", len("run() str: chosen.")
+        for watched in (right, left):
+            alias.unlink()
+            alias.symlink_to(right.parent, target_is_directory=True)
+            with _server(qq, root, True) as (c, _):
+                _expect(c.edit("Open", "local() uint: 1\n", 1, other), [])
+                _expect(c.edit("Open", "import alias/item as chosen\nrun() str: chosen.value()\n", 1, uri), [])
+                require(c.hover(0, 1, other) and c.hover(1, col, uri), uri)
+                alias.unlink()
+                alias.symlink_to(left.parent, target_is_directory=True)
+                c.definition(1, col, uri)
+                if watched == left and "uint" not in (c.hover(1, col, uri) or ""):
+                    continue
+                report, = _watch(c, root / "unopened.qq", (watched, 2))
+                _expect([d["code"] for d in report["diagnostics"]], ["E116"])
+
 
 def _expect_republished_type_error(c, uri, active):
     # Drain notifications without requesting analysis of the document under test.
@@ -405,14 +424,68 @@ def _changed_package_origin(qq):
             _expect(c.definition(1, column, uri), target)
 
 
+def _inactive_import(qq):
+    with TemporaryDirectory(prefix="qq-lsp-switch-") as temp:
+        root = Path(temp).resolve() / "source"
+        root.mkdir()
+        alias = root.with_name("alias")
+        folders = (root, alias) if _directory_alias(alias, root) else ()
+        dep = root / "dep.qq"
+        first, second = (root / "main.qq").as_uri(), "untitled:buffer.qq"
+        stub = "/// Old value.\nvalue() uint: 1\n// line\n"
+        moved = "// line\n/// New value.\nvalue() uint: 2\n"
+        src = "import dep\nread() uint: dep.value()\n"
+        col = len("read() uint: dep.")
+        local = "/// Local value.\nlocal() uint: 3\n"
+        dep.write_text(stub, encoding="utf-8")
+        with _server(qq, root, folders=folders) as (c, _):
+            _expect(c.edit("Open", local, 1, second), [])
+            _expect(c.edit("Open", src, 1, first), [])
+            require("Local value." in (other := c.hover(1, 1, second) or ""), other)
+            require("Old value." in (old := c.hover(1, col, first) or ""), old)
+            # A mixed request sequence uses one snapshot until the next switch.
+            stamp = dep.stat()
+            dep.write_text(moved, encoding="utf-8")
+            os.utime(dep, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            c.call("textDocument/documentSymbol", {"textDocument": {"uri": first}})
+            c.at("completion", 1, col, first)
+            _expect(c.definition(1, col, first), {"uri": dep.as_uri(), "range": span(1, 0, 5)})
+            _expect(c.hover(1, 1, second), other)
+            require("New value." in (new := c.hover(1, col, first) or ""), new)
+            _expect(c.definition(1, col, first), {"uri": dep.as_uri(), "range": span(2, 0, 5)})
+            _expect(c.hover(1, 1, second), other)
+            _expect(c.hover(1, col, first), new)
+            # An unrelated notification preserves the active spelling of a workspace root.
+            c.send("$/cancelRequest", {"id": 909})
+            hit, = c.call("workspace/symbol", {"query": "value"})
+            _expect(hit["location"]["uri"], dep.as_uri())
+            _expect(c.edit("Change", local.replace("Local", "Changed"), 2, second), [])
+            require("Changed value." in (changed := c.hover(1, 1, second) or ""), changed)
+            _expect(c.hover(1, col, first), new)
+            _expect(c.edit("Close", uri=first), [])
+            _expect(c.hover(1, 1, second), changed)
+            dep.write_text(stub, encoding="utf-8")
+            # Closing an overlay moves its cached importer onto the same document index.
+            peer = dep.as_uri()
+            _expect(c.edit("Open", moved, 1, peer), [])
+            _expect(c.edit("Open", src, 2, first), [])
+            require("New value." in (note := c.hover(2, 1, peer) or ""), note)
+            _expect(c.hover(1, col, first), new)
+            _expect(c.edit("Close", uri=peer), [])
+            _expect(c.receive(first, 2)["params"]["diagnostics"], [])
+            _expect(c.definition(1, col, first), {"uri": peer, "range": span(1, 0, 5)})
+            _expect(c.hover(1, col, first), old)
+            _expect(c.hover(1, 1, second), changed)
+
+
 def check_save(qq):
+    _inactive_import(qq)
     _closed_import(qq)
     _watched_changes(qq)
     _local_shadow(qq)
-    _project(qq, change_manifest=True)
-    _project(qq, change_manifest=False)
-    _project(qq, change_manifest=True, watched=True)
-    _project(qq, change_manifest=False, watched=True)
+    for watch in (False, True):
+        for manifest in (True, False):
+            _project(qq, change_manifest=manifest, watched=watch)
     _changed_binding(qq)
     _changed_package_origin(qq)
     _newly_missing_peer(qq)
