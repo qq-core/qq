@@ -25,6 +25,7 @@ def suites(c):
         ("test_stdlib_inline", c.both),
         ("test_verify_stdlib", c.sh),
         ("test_verify_stdlib_inventory", []),
+        ("test_intrinsic_dispatch", c.both),
         ("test_sys_stdlib", c.sh),
         ("test_torture_stdlib", []),
         ("test_tcp_deadline_window", c.both),
