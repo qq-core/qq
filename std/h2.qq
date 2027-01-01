@@ -1,6 +1,5 @@
 /// RFC 9113 HTTP/2 framing, ordered `SETTINGS`/`WINDOW_UPDATE`/`PRIORITY`,
 /// ordered pseudo-headers and custom headers, Akamai H2 fingerprint, and `h2c` client.
-/// Zero `trust`, zero `uses mem`.
 import std/bytes: push_u16_be,push_u32_be,read_u32_be,write_u32_be
 import std/_h2_frame;import std/_h2_recv;import std/h2_hdr
 import std/hpack;import std/net;import std/str;import std/vec

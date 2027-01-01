@@ -1,5 +1,4 @@
 /// Internal TLS 1.3 handshake reassembly, EncryptedExtensions, and ClientHello/ServerHello helpers.
-/// Zero `trust`, zero `uses mem`.
 
 import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be
 import std/_tls_handshake_records as records

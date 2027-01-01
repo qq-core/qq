@@ -1,6 +1,5 @@
-/// Pure-qq zero-copy streaming XML 1.0 scanner, attribute iterator, and strict
-/// XML entity decode/escape. Zero `trust`, zero `uses mem`.
-/// Performs zero DTD entity expansion (100% immune to Billion Laughs / XXE).
+/// A streaming XML 1.0 scanner with an attribute iterator and helpers for escaping and decoding entities.
+/// The scanner skips the document type declaration without expanding entities defined there.
 
 import std/map
 import std/str

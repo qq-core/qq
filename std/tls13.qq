@@ -1,6 +1,6 @@
 /// RFC 8446 TLS 1.3 SHA-256 key schedule and AES-128-GCM/ChaCha20-Poly1305 record layer.
 /// The TLS client also uses this module with `TLS_AES_256_GCM_SHA384` for shared record I/O.
-/// Pure safe `.qq`: zero `trust`, zero `uses mem`, verified bit-exact against RFC 8448 §3.
+/// The compiler makes no timing guarantees.
 
 import std/bytes: push_u16_be, push_u24_be, read_u16_be, read_u24_be
 import std/_tls_flight_buf
@@ -421,7 +421,7 @@ ServerHand.accept(client_hello str,seed str="",pk str="") str.Buf!badtls|badrec|
  if sid.len>0: out.push(COMPAT_CCS)
  out.push(sf_rec[..sn] as str)
  out
-/// Decrypts and constant-time verifies the client's `Finished` record(s), completing the handshake.
+/// Decrypts and checks the client's `Finished` message to complete the handshake.
 ServerHand.finish(client_fin str)!badtls|badrec|badtag|badfin|badlen|seqovf|badstate uses alloc:
  if state!=1: fail badstate
  state=STATE_FAILED

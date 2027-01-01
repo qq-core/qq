@@ -1,7 +1,6 @@
 /// RFC 8439 ChaCha20-Poly1305 and `draft-irtf-cfrg-xchacha` XChaCha20-Poly1305 AEAD.
-/// Pure safe `.qq`: zero heap allocations, zero `trust`, zero `uses mem`,
-/// 8-way interleaved 512B NEON-friendly ChaCha20, L1-fused 4-way parallel radix-2^44 `umulh` Poly1305,
-/// and constant-time tag verification via `crypto.ct_eq`.
+/// Use `verify_tag_str` to check a tag without decrypting the message.
+/// The compiler makes no timing guarantees.
 
 import std/crypto
 import std/str_hex: eq_hex,read_hex_vector
@@ -333,7 +332,7 @@ seal_str(key,nonce,aad,pt str,ct,tag []byte)!badlen: seal_parts(key,nonce,aad,pt
 /// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD encryption (L1-fused 512B ChaCha20 + Poly1305).
 seal(key,nonce,aad,pt,ct,tag []byte)!badlen: seal_parts(key as str,nonce as str,aad as str,pt as str,"",ct,tag)?
 
-/// Constant-time RFC 8439 §2.8 Poly1305 tag verification (read-only `str` inputs, zero decryption).
+/// Checks the RFC 8439 §2.8 Poly1305 tag without decrypting the message.
 verify_tag_str(key,nonce,aad,ct,tag str)!badlen|badtag:
  if key.len!=KEY_BYTES||nonce.len!=NONCE_BYTES||tag.len!=TAG_BYTES||ct.len>MAX_MSG_BYTES: fail badlen
  calc byte[16]; _aead_tag(key,nonce,aad,ct,calc[..])
@@ -347,7 +346,7 @@ open_str(key,nonce,aad,ct,tag str,pt []byte)!badlen|badtag:
  if !ok { crypto.ct_zero_slice(pt); fail badtag }
  chacha20_xor_str(key,nonce,1,ct,pt)?
 
-/// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD decryption with constant-time tag check (`crypto.ct_eq`).
+/// Checks the tag before decrypting with ChaCha20-Poly1305 (RFC 8439 §2.8). Clears `pt` on `badtag`.
 open(key,nonce,aad,ct,tag,pt []byte)!badlen|badtag: open_str(key as str,nonce as str,aad as str,ct as str,tag as str,pt)?
 
 /// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD in-place encryption.

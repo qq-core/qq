@@ -1,6 +1,5 @@
 /// Exact 128-bit base-10 fixed-point `Decimal` arithmetic (up to 38 fractional digits)
 /// with 5 rounding modes, overflow-checked operations, and scientific notation parsing.
-/// 100% pure safe `qq` (zero `trust`, zero `uses mem`).
 
 import std/_decimal_wide as wide
 import std/str

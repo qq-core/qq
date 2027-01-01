@@ -1,6 +1,5 @@
-/// Pure-qq RFC 1035 / EDNS0 DNS wire packet encoder and hardened decoder.
-/// Zero `trust`, zero `uses mem`. Protects against compression pointer cycles,
-/// compression bombs, forged RR counts, truncated packets, and malformed names.
+/// Encodes and decodes DNS packets (RFC 1035 and EDNS0).
+/// The decoder rejects truncated records, invalid names and compression pointer cycles.
 
 import std/bytes: write_u16_be,write_u32_be,read_u16_be,read_u32_be,writer
 import std/dns_name

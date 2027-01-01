@@ -1,5 +1,4 @@
 /// Internal HTTP/2 header validation helpers for `std/h2`.
-/// Zero `trust`, zero `uses mem`.
 
 import std/hpack
 import std/http_host

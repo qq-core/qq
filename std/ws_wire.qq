@@ -1,5 +1,4 @@
 /// Internal RFC 3174 SHA-1, Host/Key validation, and UTF-8 fragment helpers for `std/ws`.
-/// Zero `trust`, zero `uses mem`.
 
 import std/bytes; import std/crypto; import std/encoding
 import std/http_host; import std/http_wire; import std/str; import std/url

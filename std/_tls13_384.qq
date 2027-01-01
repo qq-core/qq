@@ -1,6 +1,5 @@
 /// TLS 1.3 SHA-384 HKDF schedule used by `TLS_AES_256_GCM_SHA384`.
 /// Uses the same RFC 8446 transcript labels as the SHA-256 schedule.
-/// Pure safe `.qq`: zero `trust`, zero `uses mem`, zero heap allocations.
 
 import std/crypto; import std/sha512; import std/tls13
 

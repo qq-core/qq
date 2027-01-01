@@ -1,5 +1,5 @@
-/// High-performance buffered I/O (`Reader` and `Writer`) over `fs.File`, stdin/stdout, or in-memory slices.
-/// 100% pure safe `qq` (zero `trust`, zero `uses mem`). Supports zero-allocation line reuse.
+/// Buffered I/O over files, standard streams and in-memory slices.
+/// Use `Reader.read_line_into` to append each line to a buffer you can reuse.
 
 import std/bytes
 import std/fs

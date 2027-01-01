@@ -1,7 +1,5 @@
-/// Torn-tail-tolerant persistent embedded key-value store backed by a CRC-32
-/// framed write-ahead log (WAL). Recovers from process crashes and partial
-/// writes without issuing `fsync` for power-loss durability. 100% pure safe
-/// `qq` (zero `trust`, zero `uses mem`).
+/// An embedded key-value store with a CRC-32 checksum for each write-ahead log record.
+/// The store recovers from a partial final write. It does not call `fsync`, so a power failure can erase recent writes.
 ///
 /// On-disk wire format (little-endian):
 /// - 8-byte file header: `"QQKV0001"`

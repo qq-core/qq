@@ -1,7 +1,6 @@
 /// NIST FIPS 203 ML-KEM-768 post-quantum Key Encapsulation Mechanism
 /// (`k = 3`, `n = 256`, `q = 3329`, `eta1 = eta2 = 2`, `du = 10`, `dv = 4`).
-/// Pure safe `.qq`: zero heap allocations, zero `trust`, zero `uses mem`,
-/// exact Plantard 2-mul fused radix-4/8 NTT, constant-time `Compress_d`, and implicit rejection.
+/// Decapsulation uses implicit rejection. The compiler makes no timing guarantees.
 
 import std/crypto; import std/rand; import std/sha3
 import std/str_hex: eq_hex
@@ -379,7 +378,7 @@ mlkem768_encaps_derand(ek []byte,m []byte,ct []byte,ss []byte)!badlen|badkey:
  crypto.ct_zero_slice(mh[..]); crypto.ct_zero_val(&kr)
 
 /// FIPS 203 Algorithm 18 (`ML-KEM.Decaps_internal`): ML-KEM-768 decapsulation.
-/// Validates FIPS 203 §7.3 `H(ek) == dk[2336..2368]` and uses constant-time implicit rejection.
+/// Checks `H(ek) == dk[2336..2368]` as specified in FIPS 203 §7.3 and uses implicit rejection.
 mlkem768_decaps(dk []byte,ct []byte,ss []byte)!badlen|badkey:
  if dk.len!=DK_BYTES||ct.len!=CT_BYTES||ss.len!=SS_BYTES: fail badlen
  ek=dk[1152..2336]; h_dk=dk[2336..2368]

@@ -1,5 +1,5 @@
 /// RFC 4180 streaming CSV parser and writer with reusable `Row` and indexed `Table`.
-/// Zero `trust`, zero `uses mem`. Unquoted and unescaped quoted fields borrow `src` without copying.
+/// Fields borrow `src` unless they contain doubled quotes.
 /// Doubled `""` quotes unescape into a reusable `str.Buf`.
 /// Rows and tables own their offsets and decoded bytes. Keep `src` alive while reading either.
 

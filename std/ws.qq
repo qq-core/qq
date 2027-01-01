@@ -113,7 +113,7 @@ server_handshake_resp(client_key str,out *str.Buf) uses alloc:
  ws_wire.append_accept(key,out)
  out.push("\r\n\r\n")
 
-/// Compares `Sec-WebSocket-Accept` in constant time after trimming surrounding spaces and tabs.
+/// Checks `Sec-WebSocket-Accept` after trimming surrounding spaces and tabs.
 verify_accept(client_key,server_accept str) bool uses alloc: ws_wire.verify_accept(client_key,server_accept)
 
 /// Checks the parsed status and combined required fields in an RFC 6455 server response.

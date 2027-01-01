@@ -1,5 +1,4 @@
 /// Internal DNS wire name encoding/decoding and RFC 1035 label escaping for `std/dns`.
-/// Zero `trust`, zero `uses mem`.
 
 import std/bytes: read_u16_be
 import std/str

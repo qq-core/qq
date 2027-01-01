@@ -1,5 +1,4 @@
 /// NIST FIPS 180-4 SHA-512 / SHA-384 and RFC 2104 HMAC-SHA-512 / HMAC-SHA-384.
-/// Pure safe `.qq`: zero heap allocations, zero `trust`, zero `uses mem`.
 
 import std/crypto
 import std/str_hex: eq_hex

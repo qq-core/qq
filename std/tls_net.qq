@@ -4,7 +4,6 @@
 /// / `Finished` authentication, chunked `TLSCiphertext` streaming, and `close_notify` EOF.
 /// Convenience handshakes (10 s) and record I/O (30 s) enforce finite absolute deadlines.
 /// `*_timeout` / `*_deadline` variants expose caller-selected budgets capping peer idle stalls.
-/// Pure safe `.qq`: zero `trust`, zero `uses mem`, automatic resource cleanup.
 
 import std/crypto;import std/ed25519;import std/net;import std/rand
 import std/str;import std/time;import std/_tls_stream;import std/_tls_trust

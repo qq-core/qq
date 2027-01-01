@@ -1,5 +1,5 @@
 /// RFC 8032 §5.1 Ed25519 signatures over the Curve25519 twisted Edwards curve.
-/// Radix-2^51 field arithmetic and constant-time signed five-tooth combs.
+/// The compiler makes no timing guarantees.
 /// Verification uses Strauss-Shamir with a width-8 base-point window.
 
 import std/crypto
@@ -166,7 +166,7 @@ _scalarmult_base(sc const *uint[4],out *_Pt):
    else: comb_select(&np,&COMB0,idx,neg)
    _pt_add_niels(out,&np,group<3)
 
-/// Constant-time Curve25519 Montgomery basepoint `X25519(sk, 9)` via Edwards comb (`u = (Z+Y)/(Z-Y)`).
+/// Computes the 32-byte public key `X25519(sk, 9)` using an Edwards comb.
 montgomery_base(sk str,out []byte)!badlen:
  if sk.len!=SEED_BYTES||out.len!=PK_BYTES: fail badlen
  e byte[32];defer crypto.ct_zero_slice(e[..]);for i..32 {e[i]=sk[i]}

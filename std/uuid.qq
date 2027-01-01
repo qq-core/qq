@@ -1,6 +1,5 @@
 /// RFC 9562 UUID value type (16-byte POD) supporting v4, v5 (SHA-1), v7 (time-ordered),
 /// strict multi-format parsing, and canonical/compact formatting.
-/// 100% pure safe `qq` (zero `trust`, zero `uses mem`).
 
 import std/bytes
 import std/rand

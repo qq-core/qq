@@ -42,7 +42,7 @@ pkg from_strict(s const []byte,f *uint[5]) bool:
  fe_from_bytes(s as str,f)
  !((*f)[4]==_M51&&(*f)[3]==_M51&&(*f)[2]==_M51&&(*f)[1]==_M51&&(*f)[0]>=_P0_MAX)
 
-/// Constant-time canonical reduction mod p = 2^255 - 19.
+/// Reduces the field element to its canonical representative modulo 2^255 - 19.
 fe_canon(f *uint[5]):
  h0=(*f)[0]
  h1=(*f)[1]
@@ -90,7 +90,7 @@ fe_canon(f *uint[5]):
  (*f)[3]=h3
  (*f)[4]=h4
 
-/// Constant-time canonical LE 32-byte encoding of a GF(2^255 - 19) element.
+/// Writes the canonical 32-byte little-endian encoding of the field element.
 fe_to_bytes(f const *uint[5],out []byte):
  h=*f
  fe_canon(&h)

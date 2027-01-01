@@ -1,6 +1,5 @@
 /// RFC 7541 HPACK header compression: 61-entry static table, dynamic table,
 /// overflow-safe integer codec, canonical Huffman codec, and header codec.
-/// Zero `trust`, zero `uses mem`.
 
 import std/_hpack_huffman as huffman
 import std/bytes: write_u32_be

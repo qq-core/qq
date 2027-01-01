@@ -1,5 +1,4 @@
 /// Internal HTTP/1.1 framing, keep-alive connection helpers, and TLS HTTP helpers for `std/http`.
-/// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 
 import std/mem;import std/tls13
 import std/bytes;import std/http;import std/http_host;import std/http_wire

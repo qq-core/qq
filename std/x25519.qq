@@ -1,8 +1,5 @@
-/// RFC 7748 X25519 elliptic-curve Diffie-Hellman over GF(2^255 - 19)
-/// and TLS 1.3 `X25519MLKEM768` (IANA `0x11ec`, `draft-ietf-tls-ecdhe-mlkem`)
-/// hybrid post-quantum Key Encapsulation Mechanism.
-/// Pure safe `.qq`: zero heap allocations, zero `trust`, zero `uses mem`,
-/// 5x51-bit `umulh` field arithmetic and 100% branchless constant-time ladder.
+/// X25519 key exchange (RFC 7748) and the TLS 1.3 hybrid group `X25519MLKEM768` (IANA `0x11ec`).
+/// The compiler makes no timing guarantees.
 
 import std/crypto
 import std/ed25519 as ed
@@ -86,10 +83,10 @@ x25519_str(sk,pk str,out []byte)!badlen|loworder:
  for i..32: acc|=out[i]
  if acc==0: fail loworder
 
-/// RFC 7748 §6.1 `X25519(sk, pk)` with constant-time all-zero low-order output rejection.
+/// Computes `X25519(sk, pk)` (RFC 7748 §6.1). Fails with `loworder` if the result is all zeros.
 x25519(sk,pk,out []byte)!badlen|loworder: x25519_str(sk as str,pk as str,out)?
 
-/// Computes the 32-byte X25519 public key `X25519(sk, 9)` via constant-time Edwards comb (`u = (Z+Y)/(Z-Y)`).
+/// Computes the 32-byte X25519 public key `X25519(sk, 9)` from a string of private key bytes.
 x25519_base_str(sk str,pk []byte)!badlen: ed.montgomery_base(sk,pk)?
 
 /// Computes the 32-byte X25519 public key `X25519(sk, 9)` from private scalar `sk`.

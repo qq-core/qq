@@ -3,7 +3,6 @@
 /// declarations, and quoted/unquoted attributes to enforce fail-closed XSS protection.
 /// Foreign subtrees track namespaces and integration points to depth 32. Ambiguous
 /// encodings, mismatched tags, and unsupported HTML insertion modes fail closed.
-/// Zero `trust`, zero `uses mem`, zero heap allocations in tokenizer state.
 
 import std/str
 import std/html_scan as hs

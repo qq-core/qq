@@ -1,6 +1,6 @@
 /// PikeVM execution engine and bytecode helpers backing `std/regex`.
 /// Runs in `O(|pat| * |s| * nslots)` time with leftmost-first priority and an
-/// explicit epsilon-DFS stack (zero recursion, zero backtracking, zero ReDoS, 0 trust/mem).
+/// explicit stack for epsilon transitions.
 
 import std/_ascii_class as ascii
 import std/str

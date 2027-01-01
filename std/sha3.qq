@@ -1,5 +1,4 @@
 /// NIST FIPS 202 (SHA3-256, SHA3-512, SHAKE128, SHAKE256) and Ethereum Keccak-256.
-/// Pure safe `.qq`: zero heap allocations, zero `trust`, zero `uses mem`.
 
 import std/crypto
 

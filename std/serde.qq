@@ -7,7 +7,6 @@
 /// JSON uses case-sensitive variant names for plain enums without a destructor. Unknown names fail `badtype`.
 /// Enums with payloads or destructors and all binary enums are unsupported.
 /// Encoding and equality borrow optional payloads. A decoded payload replaces the old one only after it parses.
-/// Zero `trust`, zero `uses mem`.
 
 import std/_serde_bin as binary
 import std/bytes
