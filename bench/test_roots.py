@@ -274,6 +274,14 @@ test "selected": assert(true)
         check(qq, cwd, cmd, ['-k', 'selected', 'dispatch.qq'], dispatch)
         check(qq, cwd, cmd, ['-k', 'same', 'root.qq', 'dep.qq'], selected[:2] + imported[:1])
 
+    # An invalid link declaration fails the whole driver. Only the second file has a selected test.
+    other = cwd/'other'
+    (other/'qq.toml').write_text('name="other"\n[link]\nlibs=[""]\n')
+    (other/'chosen.qq').write_text('test "chosen": assert(true)\n')
+    for exe in (qq, qqc):
+        check(exe, other, 'test', ['-t', 'native', '-k', 'chosen', 'root.qq', 'chosen.qq'],
+              [('chosen.qq', '<link>', False)])
+
     (cwd/'qq.toml').write_text('name = "testroots"\nversion = "0.1.0"\nentry = "root.qq"\n')
     for exe, rust, flags in ((qqc, True, []), (qq, False, ['-t', 'interp'])):
         entry = str((cwd/'root.qq').resolve()) if rust else 'root.qq'

@@ -417,6 +417,8 @@ _cmd_test(st,n uint,cmd str) int:
   use cases=vec.new<uint>()
   run_main=cli_test_cases.select(&sm,&fl,pending,group.len,&cases)
   if cases.len==0: continue
+  // Shared drivers only select tests from these roots. A filter can skip the first root.
+  if shared: fpath=group[sm.fns[cases[0]].module]
   use interp_bitmap = cell.new(vec.new<byte>())
   report.selected+=cases.len
   use sp=pool_new()
