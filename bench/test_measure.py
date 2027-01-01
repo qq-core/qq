@@ -6,9 +6,46 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 from measure import bench_kernel, peak_rss
 from suite import bench_builds
+from suite_v3 import go_builds
+
+
+def check_go_builds(root):
+    (root / "hello.go").write_text("hello")
+    (root / "s5.go").write_text("1930759")
+    events = root / "go-runs"
+
+    def compile_go(cmd, cwd):
+        if events.exists():
+            raise AssertionError("ran a product before all Go builds finished")
+        exe = cmd[cmd.index("-o") + 1]
+        built.append(exe)
+        result = (cwd / cmd[-1]).read_text().splitlines()[-1]
+        if len(built) == bad_build:
+            result = "wrong"
+        exe.write_text('#!/bin/sh\necho "$0" >> "${0%/*}/go-runs"\n' + f"echo {result}\n")
+        exe.chmod(0o755)
+        return 1024
+
+    # Two size builds, two warmups, four samples and the RSS build.
+    with patch("suite_v3.run", compile_go), patch("suite_v3.peak_rss", compile_go):
+        built, bad_build = [], None
+        go_builds(root, runs=2)
+        ran = list(map(Path, events.read_text().splitlines()))
+        if len(set(built)) != 9 or sorted(ran) != sorted(built):
+            raise RuntimeError("expected one check for every Go build")
+
+        # The first large sample is wrong, even though the next one succeeds.
+        events.unlink()
+        built, bad_build = [], 7
+        try:
+            go_builds(root, runs=2)
+        except RuntimeError:
+            return
+    raise RuntimeError("accepted an incorrect intermediate Go build")
 
 
 def check_repeated_builds(root):
@@ -62,6 +99,7 @@ def main() -> None:
             code.write("from pathlib import Path\n"
                        "with Path(__file__).with_name('events').open('a') as out: out.write('R')\n")
         check_repeated_builds(root)
+        check_go_builds(root)
     time_bin = shutil.which("time")
     if sys.platform == "linux" and time_bin:
         version = subprocess.run(

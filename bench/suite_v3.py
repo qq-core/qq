@@ -2,17 +2,18 @@
 """Compare qq, Clang, Rust and Go on concurrent and single-threaded workloads."""
 import argparse
 import os
+from pathlib import Path
 import shutil
 import statistics
 import tempfile
 import time
 
 if __package__:
-    from .suite import check_kernel
+    from .suite import check_kernel, check_product
     from .suite_v3_kernels import EXTRA, PARALLEL
     from .measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
 else:
-    from suite import check_kernel
+    from suite import check_kernel, check_product
     from suite_v3_kernels import EXTRA, PARALLEL
     from measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
 
@@ -23,6 +24,42 @@ def worker_count():
     # Use one width for every runtime, even when the CPU mask covers only part of the host.
     available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     return min(4096, available or 1)
+
+
+def go_builds(gmod, runs=5):
+    hello, stripped = gmod / "hello_go", gmod / "hello_go_s"
+    run(["go", "build", "-o", hello, "hello.go"], cwd=gmod)
+    run(["go", "build", "-ldflags=-s -w", "-o", stripped, "hello.go"], cwd=gmod)
+    products = [(hello, "hello"), (stripped, "hello")]
+
+    # Keep a warm Go cache but use a distinct source and output for each run.
+    def sample(src, expected):
+        source = (gmod / src).read_text()
+        times = []
+        for i in range(runs + 1):
+            cur = gmod / f"run_{i}_{src}"
+            cur.write_text(f"// iter {i}\n" + source)
+            out = gmod / f"out_{i}_{src}"
+            start = time.perf_counter()
+            run(["go", "build", "-o", out, cur], cwd=gmod)
+            elapsed = (time.perf_counter() - start) * 1e3
+            if i:
+                times.append(elapsed)
+            products.append((out, expected))
+        return statistics.median(times), min(times)
+
+    checksum = "1930759"
+    small = sample("hello.go", "hello")
+    large = sample("s5.go", checksum)
+    rss_exe = gmod / "rss_go"
+    rss = peak_rss(["go", "build", "-o", rss_exe, "s5.go"], cwd=gmod)
+    if rss is not None or rss_exe.exists():
+        products.append((rss_exe, checksum))
+
+    # Check every product, including warmups, after the last compile measurement.
+    for exe, expected in products:
+        check_product(f"go build {exe.name}", exe, expected)
+    return small, large, rss, hello.stat().st_size, stripped.stat().st_size
 
 
 def main():
@@ -41,11 +78,11 @@ def main():
     print(f"- `{version}` with `qq build --release` | `{gover}`\n")
     with tempfile.TemporaryDirectory(prefix="qq_v3b_") as tmp:
         # Go compile time & hello size & 5k LOC compile time
-        gmod = os.path.join(tmp, "gomod")
-        os.makedirs(gmod)
-        open(f"{gmod}/go.mod", "w").write("module bench\ngo 1.22\n")
+        gmod = Path(tmp) / "gomod"
+        gmod.mkdir()
+        (gmod / "go.mod").write_text("module bench\ngo 1.22\n")
         if not only:
-            open(f"{gmod}/hello.go", "w").write('package main\nimport "fmt"\nfunc main(){fmt.Println("hello")}\n')
+            (gmod / "hello.go").write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("hello")}\n')
             g5 = ['package main\nimport "fmt"\n']
             for k in range(625):
                 g5.append(
@@ -53,30 +90,9 @@ def main():
                     f" if c>100 {{ c-=50 }}\n for i:=uint64(0);i<4;i++ {{ c+=i+{k} }}\n return c\n}}\n"
                 )
             g5.append("func main(){\n var s uint64\n" + "".join(f" s+=fn_{k}({k})\n" for k in range(625)) + " fmt.Println(s)\n}\n")
-            open(f"{gmod}/s5.go", "w").write("".join(g5))
+            (gmod / "s5.go").write_text("".join(g5))
 
-            run(["go", "build", "-o", f"{gmod}/hello_go", "hello.go"], cwd=gmod)
-            h_sz = os.path.getsize(f"{gmod}/hello_go")
-            run(["go", "build", "-ldflags=-s -w", "-o", f"{gmod}/hello_go_s", "hello.go"], cwd=gmod)
-            hs_sz = os.path.getsize(f"{gmod}/hello_go_s")
-
-            # Keep a warm Go cache but use a distinct source and output for each run.
-            def bench_go(src, runs=5):
-                base_txt = open(f"{gmod}/{src}").read()
-                ts = []
-                for i in range(runs + 1):
-                    cur = f"{gmod}/run_{i}_{src}"
-                    open(cur, "w").write(f"// iter {i}\n" + base_txt)
-                    out = f"{gmod}/out_{i}_{src}"
-                    t0 = time.perf_counter()
-                    run(["go", "build", "-o", out, cur], cwd=gmod)
-                    dt = (time.perf_counter() - t0) * 1e3
-                    if i > 0: ts.append(dt)
-                return statistics.median(ts), min(ts)
-
-            gm12, gmn12 = bench_go("hello.go")
-            gm5, gmn5 = bench_go("s5.go")
-            grss = peak_rss(["go", "build", "-o", f"{gmod}/rss_go", "s5.go"], cwd=gmod)
+            (gm12, gmn12), (gm5, gmn5), grss, h_sz, hs_sz = go_builds(gmod)
             print("## 1. Go Compile & Footprint\n")
             print(f"- `go build` hello: **{gm12:.2f} ms** (min {gmn12:.2f} ms) | 5k LOC (625 fns): **{gm5:.2f} ms** (min {gmn5:.2f} ms)")
             print(f"- `go build` 5k LOC peak RSS: **{fmt_rss(grss)}**")
