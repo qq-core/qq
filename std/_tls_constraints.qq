@@ -1,6 +1,8 @@
-/// RFC 5280 DNS and IP address constraints for WebPKI certificate paths.
+/// RFC 5280 DNS, IP address and URI constraints for WebPKI certificate paths.
 import std/_tls_der as der
 import std/str
+import std/_ip
+import std/_url_host: URL_CLASS,SUB_DELIM
 
 pkg valid_dns(s str,wild bool) bool:
  if s.len>0&&s[s.len-1]=='.': s=s[..s.len-1]
@@ -22,7 +24,12 @@ pkg valid_dns(s str,wild bool) bool:
  true
 
 const _DNS byte=0x82
+const _URI byte=0x86
 const _IP byte=0x87
+
+_ip_literal(host str) bool:
+ ip byte[16]
+ _ip.parse(host,&ip)!=0
 
 // GeneralSubtree contains exactly one base. The default minimum is omitted
 // in DER and the Internet profile does not use maximum.
@@ -62,9 +69,10 @@ pkg valid(s str) bool:
    if count>=128: return false
    base=_base(s,p,group.end) else return false
    name=s[base.head..base.end]
-   if base.tag==_DNS:
+   if base.tag==_DNS||base.tag==_URI:
     if name.len>0&&name[0]=='.': name=name[1..]
     if !valid_dns(name,false)||name[name.len-1]=='.': return false
+    if base.tag==_URI&&_ip_literal(name): return false
    elif base.tag==_IP:
     if !_network(name): return false
    else: return false
@@ -94,8 +102,40 @@ _in_domain(name,base str,exclude bool) bool:
   return str.eq_ignore_ascii(name[2..],base[dot+1..])
  false
 
+// RFC 5280 §4.2.1.10 requires a DNS host whenever URI constraints apply.
+// RFC 3986 §3.2 ends the authority before the path, query or fragment.
+_uri_host(s str) ?str:
+ if s.len==0||!str.is_alpha(s[0])||s[0]=='_': return none
+ i=1
+ while i<s.len&&s[i]!=':':
+  c=s[i]
+  if c=='_'||!str.is_alnum(c)&&!(c in '+','-','.'): return none
+  i++
+ if s.len-i<3||s[i..i+3]!="://": return none
+ i+=3
+ start=i;user=false
+ while i<s.len&&!(s[i] in '/','?','#'):
+  c=s[i]
+  if c=='@':
+   if user: return none
+   user=true;start=i+1
+  elif c=='%':
+   if s.len-i<3||!str.is_hex(s[i+1])||!str.is_hex(s[i+2]): return none
+   i+=2
+  elif c!=':'&&URL_CLASS[c as uint]>SUB_DELIM: return none
+  i++
+ end=i
+ if port=str.index_of_byte(s[start..i],':'):
+  end=start+port
+  for j in end+1..i: if !str.is_digit(s[j]): return none
+ host=s[start..end]
+ if !valid_dns(host,false): return none
+ host=str.strip_suffix(host,".")
+ if _ip_literal(host): return none
+ host
+
 _permits(s str,start uint,kind byte,name str) bool:
- p=start
+ p=start;host=""
  while p<s.len:
   group=der.read_tlv(s,p,s.len) else return false
   exclude=group.tag==0xa1
@@ -108,8 +148,13 @@ _permits(s str,start uint,kind byte,name str) bool:
    if base.tag!=kind: continue
    applies=true
    value=s[base.head..p]
-   if kind==_DNS: hit=_in_domain(name,value,exclude)
-   else: hit=_in_network(name,value)
+   if kind==_IP: hit=_in_network(name,value)
+   elif kind==_DNS: hit=_in_domain(name,value,exclude)
+   else:
+    // A bare URI constraint names one host. A leading dot covers descendants.
+    if host.len==0:
+     host=_uri_host(name) else return false
+    hit=if value[0]=='.': _in_domain(host,value,false) else: str.eq_ignore_ascii(host,value)
    if hit: break
   if applies&&hit==exclude: return false
   p=group.end
@@ -124,7 +169,7 @@ pkg allows(s,san str) bool:
  p=names.head
  while p<names.end:
   n=der.read_tlv(san,p,names.end) else return false
-  if n.tag==_DNS||n.tag==_IP:
+  if n.tag in _DNS,_IP,_URI:
    if !_permits(s,seq.head,n.tag,san[n.head..n.end]): return false
   p=n.end
  true
@@ -142,6 +187,22 @@ test "permitted subtrees cover complete labels and exclusions include wildcard e
 
 test "name constraints require a supported base and canonical subtree bounds":
  assert(!valid("\x30\x02\xa0\x00"))
- assert(!valid("\x30\x08\xa0\x06\x30\x04\x86\x02ab"))
+ assert(!valid("\x30\x08\xa0\x06\x30\x04\x86\x02a:"))
  assert(!valid("\x30\x0b\xa0\x09\x30\x07\x82\x02ab\x80\x01\x00"))
  assert(!valid("\x30\x0e\xa1\x0c\x30\x0a\x87\x08\xc0\x00\x02\x00\xff\xff\xfe\x80"))
+
+test "URI constraints check each authority independently of DNS names":
+ exact="\x30\x0d\xa0\x0b\x30\x09\x86\x07ca.test"
+ assert(valid(exact))
+ assert(allows(exact,"\x30\x1b\x82\x08dns.test\x86\x0fhttps://CA.test"))
+ assert(!allows(exact,"\x30\x10\x86\x0ex://a.ca.test/"))
+ sub="\x30\x20\xa0\x0d\x30\x0b\x86\x09.svc.test\xa1\x0f\x30\x0d\x86\x0bno.svc.test"
+ assert(valid(sub))
+ assert(allows(sub,"\x30\x1c\x86\x1aspiffe://w.svc.test/p?q=@x"))
+ assert(!allows(sub,"\x30\x0e\x86\x0cx://svc.test"))
+ assert(!allows(sub,"\x30\x21\x86\x0ex://a.svc.test\x86\x0fx://no.svc.test"))
+ denied="\x30\x0d\xa1\x0b\x30\x09\x86\x07ca.test"
+ assert(valid(denied))
+ assert(!allows(denied,"\x30\x0f\x86\x0dx://127.0.0.1"))
+ assert(!allows(denied,"\x30\x0d\x86\x0burn:ca:test"))
+ assert(!allows(denied,"\x30\x15\x86\x13x://id:p@ca.test:80"))
