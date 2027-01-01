@@ -163,9 +163,15 @@ wrap(seed uint): move |delta x.Widget| { x.Widget{id=seed+delta.id} }
 
 
 def snapshot_input(run, work):
+    for args in (("--baseline", "--help"), ("--baseline", "--", "--help"), ("--", "--help")):
+        result = run("api-check", *args, status=2)
+        require(not result.stdout and b"usage: qq api-check" in result.stderr, result)
     sdk = run("api-check", "--snapshot", "std/str").stdout
     require(("std/str.qq", "module", "") in records(sdk), sdk[:100])
     require(run("api-check", "--snapshot", "std/str.qq").stdout == sdk, "SDK shorthand")
+    (work / "-h").write_bytes(sdk)
+    match = run("api-check", "--baseline", "-h", "--", "std/str")
+    require(match.stdout == b"Public API snapshot matches.\n", match)
     baseline = work / "invalid.json"
     _, row, *_ = json.loads(sdk)
     for invalid in ('["unknown"]', json.dumps(["qq-api-1", row, row]), '["qq-api-1",["bad"]]', '["qq-api-1",]'):
@@ -204,6 +210,7 @@ def main():
         snapshot_input(run, work)
         topic = run("help", "api-check").stdout
         require(b"qq api-check --snapshot" in topic and run("api-check", "--help").stdout == topic, "help topic")
+        require(run("api-check", "--baseline", "-h", "--help").stdout == topic, "help after baseline")
     print("Public API snapshots, checked borrow changes and imported type identities passed")
 
 

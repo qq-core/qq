@@ -44,6 +44,11 @@ pkg requested(cmd str,start,end uint) bool uses io:
   elif cmd=="build"&&(arg in "--header","--receipt"): i++
   elif tests&&(arg in "-k","--filter"): i++
   elif cmd=="dap"&&(arg in "--adapter","--formatters"): i++
+  elif cmd=="api-check"&&arg=="--baseline":
+   i++
+   if i>=end: return false
+   baseline=os.argv(i)
+   if baseline.len==0||str.starts_with(baseline,"--"): return false
   i++
  false
 
