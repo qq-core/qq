@@ -15,11 +15,10 @@ import zlib
 from functools import partial
 from pathlib import Path
 
-from direct_host import direct_runner, matches_target, unique_fields
+from direct_host import direct_runner, matches_target, source_facts
 from direct_linux import TARGETS, started, wait_ready
 from test_sys_stdlib import run
-from test_verify_programs import source_facts
-from verify_receipts import check_receipt_schema
+from verify_receipts import check_receipt_schema, unique_fields
 
 ROOT = Path(__file__).resolve().parent.parent
 WAL_HEADER = b"QQKV0001"

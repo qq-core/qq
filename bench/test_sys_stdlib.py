@@ -11,12 +11,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from direct_host import direct_runner, matches_target, unique_fields
+from direct_host import SOURCE_FACTS, direct_runner, matches_target
 from direct_linux import TARGETS
 from fs_line_caps import check_read_lines
-from test_verify_programs import SOURCE_FACTS
 from test_win_read_eof import test_file_read_eof
-from verify_output import check_receipt_schema
+from verify_receipts import check_receipt_schema, unique_fields
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_QQ = ROOT / "bin" / "qq"
