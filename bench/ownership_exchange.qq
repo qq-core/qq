@@ -239,8 +239,11 @@ _protected_record() _ProtectedRecord: _ProtectedRecord{val=_protected_zero()}
 _protected_retirement<T>(make fn() T) uses alloc sync panic:
  assert(T.size==0&&T.has_close)
  _protected_drops.store(0)
- v=vec.with_cap<T>(3)
+ v=vec.with_cap<T>(1)
  for i..3: v.push(make())
+ last=v.pop() else trap()
+ assert(v.len==2&&_protected_drops.load()==0)
+ v.push(last)
  addr=v.ref(0) as uint
  assert(addr!=0&&(addr&(T.align-1))==0)
  seen=0
