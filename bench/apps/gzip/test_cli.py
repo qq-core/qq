@@ -369,7 +369,15 @@ def main() -> int:
         joined = root / "joined.gz"
         first = (root / "output-6.gz").read_bytes()
         last = gzip.compress(original, mtime=0)
-        joined.write_bytes(first + gzip.compress(b"", mtime=0) + last)
+        empty = gzip.compress(b"", mtime=0)
+        # Split the middle member's header CRC across a 32 KiB read boundary.
+        # The fixed header, XLEN and one subfield header occupy 16 bytes.
+        size = 65535 - len(first) % 32768 - 16
+        extra = b"qq" + size.to_bytes(2, "little") + bytes(size)
+        header = empty[:3] + bytes([6]) + empty[4:10]  # FHCRC and FEXTRA
+        header += len(extra).to_bytes(2, "little") + extra
+        check = (zlib.crc32(header) & 65535).to_bytes(2, "little")
+        joined.write_bytes(first + header + check + empty[10:] + last)
         total = 2 * len(original)
 
         def test_members(status, *args, data=None):
@@ -400,6 +408,10 @@ def main() -> int:
         extract(0)
         extract(0, str(total))
         extract(1, str(total - 1))
+        wrong_header = bytearray(joined.read_bytes())
+        wrong_header[len(first) + len(header)] ^= 1
+        test_members(1, data=wrong_header)
+        extract(1, data=wrong_header)
         extract(2, "18446744073709551616")
         pipe_members = gzip.compress(pipe_bytes, compresslevel=0, mtime=0) + last
         pipe_total = len(pipe_bytes) + len(original)
