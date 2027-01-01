@@ -345,6 +345,18 @@ _sys_unix_ms() int uses state sync io:
  _unlock()
  sys_unix_ms()
 
+_sys_clock_ms(boot bool) int uses state sync io:
+ _lock()
+ if i=_current(true):
+  defer: _unlock()
+  bad=0x8000_0000_0000_0000 as int
+  if boot:
+   elapsed=_frames[i].clk.since_boot() !badtime: return bad
+   return elapsed.as_ms() as int
+  return _frames[i].clk.unix_ms_i64() !badtime: bad
+ _unlock()
+ sys_clock_ms(boot)
+
 _sleep_ns(ns uint) uses state sync:
  _lock()
  if i=_current(true):

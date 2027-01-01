@@ -36,6 +36,7 @@ fn builtin_target(b: Builtin, callee: &Expr, arity: usize) -> Option<&'static st
         Builtin::Rt(rt) => match rt {
             Rt::ClockNs => "_clock_ns",
             Rt::UnixMs => "_sys_unix_ms",
+            Rt::ClockMs => "_sys_clock_ms",
             Rt::SleepNs => "_sleep_ns",
             Rt::OpenFd => "fd_open",
             Rt::CloseFd => "fd_close",

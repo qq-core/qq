@@ -103,6 +103,7 @@ install(sm *Sema,threaded bool) uses alloc mem:
  use targets=vec.filled<uint>(BI_COUNT,NO)
  targets[BI_CLOCK_NS]=_fn(sm,h,"_clock_ns")
  targets[BI_UNIX_MS]=_fn(sm,h,"_sys_unix_ms")
+ targets[BI_CLOCK_MS]=_fn(sm,h,"_sys_clock_ms")
  targets[BI_SLEEP_NS]=_fn(sm,h,"_sleep_ns")
  targets[BI_OPEN_FD]=_fn(sm,h,"fd_open")
  targets[BI_CLOSE_FD]=_fn(sm,h,"fd_close")

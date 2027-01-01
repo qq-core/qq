@@ -82,13 +82,13 @@ test "nested fs and clock guards restore outer frames":
   use _inner_clock=mock.clock_guard(890)
   assert(!fs.exists("outer"))
   save("inner","two")?
-  assert(time.unix_ms()?==890)
+  assert(time.unix_ms()?==890&&time.unix_ms_i64()?==890)
  }
  outer=load("outer")?
  assert(outer.as_str()=="one")
  outer.close()
  assert(!fs.exists("inner"))
- assert(time.unix_ms()?==1234)
+ assert(time.unix_ms()?==1234&&time.unix_ms_i64()?==1234)
 
 _inner_file() fs.File!open uses state sync alloc io:
  use _fs=mock.fs_guard()
@@ -115,15 +115,18 @@ test "return and propagated errors pop both guards and expire inner descriptors"
  assert(b.as_str()=="outer")
 
 test "virtual sleeps carry fractional milliseconds across the Unix epoch":
- use _clock=mock.clock_guard(-1,42)
+ use _clock=mock.clock_guard(-2,42)
  start=time.now()
  assert(start.ns==42 && os.now_ns()==42)
- time.sleep_us(900)
+ assert(time.unix_ms_i64()? ==-2)
+ time.sleep_us(1900)
  bad=false
  _=time.unix_ms() !badtime { bad=true }
- assert(bad && start.elapsed().as_ns()==900_000)
+ assert(bad&&time.unix_ms_i64()? ==-1&&start.elapsed().as_ns()==1_900_000)
+ assert(time.since_boot()?.as_ms()==1)
  time.sleep_us(101)
- assert(time.unix_ms()?==0 && os.now_ns()==1_001_042)
+ assert(time.unix_ms()?==0&&time.unix_ms_i64()?==0&&os.now_ns()==2_001_042)
+ assert(time.since_boot()?.as_ms()==2)
 
 test "atomic replacement and directory operations stay inside the guard":
  use _fs=mock.fs_guard(123)
