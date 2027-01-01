@@ -280,6 +280,7 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
 /// Reads the next field as strict unsigned decimal, or returns `badint` for an empty, invalid or overflowing value.
 /// The field is consumed before a numeric error is reported. Plain fields remain borrowed and do not grow `scratch`.
 Reader.next_u64(scratch *str.Buf) ?uint!badquote|badint uses alloc:
+ scratch.clear()
  s=src;p=pos;d=delim
  if p<s.len&&!_bad_delim(d):
   first8 ?uint=none
@@ -287,13 +288,15 @@ Reader.next_u64(scratch *str.Buf) ?uint!badquote|badint uses alloc:
    x=str_scan.u64_at(s,p);digits=x^str_int.EIGHT_ZEROS;bad=str_int.nondigits(digits)
    if bad==0: first8=str_int.swar8(digits)
    else:
-    n=ctz(bad)>>3
-    if n!=0&&(x>>(n*8)) as byte==d:
-     value=str_int.swar8(str_int.head_digits(x,n))
-     scratch.clear();pos=p+n+1;trailing=true
+    // Round down to the first nondigit byte so shifting it out also pads the digits.
+    shift=ctz(bad)&56
+    c=(x>>shift) as byte
+    if shift!=0&&(c==d||c=='\n'):
+     value=str_int.swar8(digits<<(64-shift))
+     pos=p+(shift>>3)+1
+     trailing=c==d
      return value
-  cursor uint=p;more=false
-  if hit=cs.u64_field(s,&cursor,d,&more,first8) {scratch.clear();pos=cursor;trailing=more;return hit}
+  if hit=cs.u64_field(s,&pos,d,&trailing,first8): return hit
  let field=next_field(scratch)? else: return none
  str.parse_u64_strict(field.val)?
 /// Reports whether the previous field read left another field in the same row.
