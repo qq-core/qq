@@ -363,9 +363,7 @@ pkg optional_exit(sc *safety_state.SCtx,st const *safety_state.State,thunk,ci ui
  (Choice{empty=true},false)
 
 pkg owner_vid(sc *safety_state.SCtx,thunk,si uint) uint:
- cp=sc.sm.caps[sc.sm.fns[thunk].cap_s+si]
- if cp.is_self: return sc.self_vid
- if cp.outer_cap==NO: cp.outer_lid else: safety_arena.cap_vid(sc,cp.outer_cap)
+ safety_arena.capture_vid(sc,sc.sm.caps[sc.sm.fns[thunk].cap_s+si])
 
 // Only an unresolved value needs the full set of captured sources.
 pkg add_roots(sc *safety_state.SCtx,st const *safety_state.State,thunk,ci uint,out *Vec<safety_pointer.PtrPath>) uses alloc:
@@ -443,7 +441,7 @@ pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uin
  for ci..cn:
   cp=sm.caps[cs+ci];cty=cp.ty
   is_p=cty!=NO&&sm.is_ptr(cty);can_r=cty!=NO&&safety_index.can_receive_escape(sm,cty)
-  v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+  v=safety_arena.capture_vid(sc,cp)
   ed=cp.is_self||cp.outer_cap!=NO||(can_r&&v!=NO&&_is_esc_vid(sc,st,v))
   ls=!cp.is_self&&(((cf.addr_caps & safety_store.cap_bit(ci))!=0&&!is_p)||
    (v!=NO&&v < st.flags.len&&(st.flags[v] & safety_state.FL_ALIAS)!=0))

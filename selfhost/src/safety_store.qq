@@ -108,6 +108,19 @@ pkg invoke_args(fl *safety_sum.FlowCtx,callbacks,sources uint) uses alloc:
   if i>=fl.callback_args.len: fl.callback_args.grow_zeros(i+1)
   fl.callback_args[i]|=sources
 
+// lambda_flow already merged writes from a known nested body. The environment
+// still carries read-only captures for returns and argument stores.
+pkg closure_call_effects(fl *safety_sum.FlowCtx,callee,captures,args,incoming uint) uses alloc:
+ if captures!=0: invoke_args(fl,captures,args)
+ if incoming!=0:
+  expand(fl,captures,incoming)
+  if fl.in_lambda: propagate_call_store_flow(fl,callee,incoming,0)
+  if is_global_flow(fl,callee): fl.glob|=incoming
+ known=captures!=0&&fl.in_lambda&&safety_glob.closure_target(fl.sm,callee)!=NO
+ writes=if known: args else: args|captures
+ fl.mut_p|=writes
+ if !fl.in_arena_trust: fl.ar_m|=writes
+
 propagate(fl *safety_sum.FlowCtx,fid uint,args const []FlowArg,writable,gdst,hi_all,recv_dst,record uint) uses alloc:
  if fid<fl.sum.callback_args.spans.len:
   calls=fl.sum.callback_args.spans[fid]

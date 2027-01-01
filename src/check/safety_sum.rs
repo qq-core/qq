@@ -409,9 +409,13 @@ impl Checker<'_> {
                     fl.rb.invoke(cm_u, all);
                     self.flow_closure_env_store(arena, *callee, cm_u, env_in, &mut g, fl);
                     if gm.is_some() {
-                        fl.mut_p |= all | cm_u;
+                        // lambda_flow already merged a known nested body's writes.
+                        // Its environment also carries captures used only for reads.
+                        let known = cm_u != 0 && fl.in_lambda && self.closure_target(*callee).is_some();
+                        let writes = if known { all } else { all | cm_u };
+                        fl.mut_p |= writes;
                         if !fl.in_arena_trust {
-                            fl.ar_m |= all | cm_u;
+                            fl.ar_m |= writes;
                         }
                         fl.glob |= g;
                         expand_store(&mut fl.store, all, all);

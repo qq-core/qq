@@ -117,10 +117,7 @@ record_capture_edges(sm *Sema,sc *SCtx,st *State,thunk,cs,cn uint) uses alloc:
  if sc.nloc < outer_cn: return
  use vids=vec.with_cap<uint>(cn)
  for ci..cn:
-  cp=sm.caps[cs+ci]
-  v=cp.outer_lid
-  if cp.is_self: v=sc.self_vid
-  elif cp.outer_cap < outer_cn: v=sc.nloc - outer_cn+cp.outer_cap
+  v=safety_arena.capture_vid(sc,sm.caps[cs+ci])
   vids.push(v)
   for cp in st.cpaths:
    if cp.vid==v: sc.captured_paths.push(ClosedPath{thunk ci cp.pid})

@@ -238,10 +238,7 @@ impl Checker<'_> {
             Expr::Trust { body, .. } => self.collect_tail_owners(arena, body, self.expr_ty[id.0 as usize], sum, sc, st, out),
             Expr::Lambda { .. } => if let Some(ExprRes::Closure { captures, .. }) = self.expr_res.get(&id) {
                 for (cn, oci, is_s) in captures {
-                    let slot = if let Some(ci) = oci { sc.cap_vids.get(*ci).copied() }
-                        else if *is_s { sc.self_vid }
-                        else { sc.lookup(cn) };
-                    let Some(v) = slot else { continue };
+                    let Some(v) = sc.capture_vid(cn, *oci, *is_s) else { continue };
                     out.0.insert(v);
                     if *is_s { continue; }
                     if let Some(bs) = st.borrows.get(&v) { out.0.extend(bs.iter().copied()); }

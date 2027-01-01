@@ -2,6 +2,14 @@
 use super::*;
 use super::super::safety_cache::FlowCache;
 
+impl SCtx {
+    // A nested receiver still denotes self, but its storage belongs to the enclosing closure.
+    pub(in super::super) fn capture_vid(&self, name: &str, outer: Option<usize>, is_self: bool) -> Option<VarId> {
+        if let Some(i) = outer { return self.cap_vids.get(i).copied(); }
+        if is_self { self.self_vid } else { self.lookup(name) }
+    }
+}
+
 impl super::globals::GlobalSummaries {
     // Select the thunk's global writes without changing hidden environment slots.
     pub(in super::super) fn fnptr_mut_mask(&self, ck: &Checker<'_>, callee: ExprId, ty: TyId) -> u64 {
@@ -103,10 +111,9 @@ impl Checker<'_> {
         let Some(ExprRes::Closure { thunk, captures }) = self.expr_res.get(&id).cloned() else { return false };
         // Capture the current view provenance in capture-index space. The
         // thunk is checked separately and has no access to the outer State.
-        let mut cap_vids = Vec::with_capacity(captures.len());
-        for (cn, oci, is_s) in &captures {
-            cap_vids.push(if *is_s { sc.self_vid } else if let Some(oc) = *oci { sc.cap_vids.get(oc).copied() } else { sc.lookup(cn) });
-        }
+        let cap_vids: Vec<_> = captures.iter().map(|(name, outer, recv)| {
+            sc.capture_vid(name, *outer, *recv)
+        }).collect();
         let mut pointer_sources = FxSet::default();
         for &(src, _, _, _) in &st.pointers { pointer_sources.insert(src); }
         for &src in st.borrows.keys() {
@@ -117,7 +124,7 @@ impl Checker<'_> {
         remember_capture_edges(&mut self.closure_capture_borrows, thunk, &cap_vids, &st.borrows, &st.pointers, &st.borrows, &pointer_sources);
         remember_capture_intra(&mut self.closure_capture_intra, thunk, &cap_vids, &st.intra, &st.pointers, &st.borrows, &pointer_sources);
         for (ci, (cn, outer, is_s)) in captures.iter().enumerate() {
-            if !is_s && outer.is_none() && let Some(v) = sc.lookup(cn) {
+            if !is_s && outer.is_none() && let Some(v) = cap_vids[ci] {
                 // Captures share the local's address, including callbacks created before a split.
                 let ty = self.fn_captures.get(&thunk).and_then(|c| c.get(ci)).map_or(NO_TY, |x| x.1);
                 self.take_local_address(sc, st, v, ty);
@@ -131,21 +138,18 @@ impl Checker<'_> {
         }
         if let Some(cf) = sum.closure_cap_flows.get(&thunk) && let Some(fcaps) = self.fn_captures.get(&thunk) {
             let cn = captures.len();
-            let mut vids: Vec<Option<VarId>> = Vec::with_capacity(cn);
             let mut esc_dst: Vec<bool> = Vec::with_capacity(cn);
             let mut loc_src: Vec<bool> = Vec::with_capacity(cn);
-            for (ci, (name, oci, is_s)) in captures.iter().enumerate() {
+            for (ci, (_, oci, is_s)) in captures.iter().enumerate() {
                 let cty = fcaps.get(ci).map_or(NO_TY, |x| x.1);
                 let is_ptr = cty != NO_TY && matches!(self.types.get(cty), Ty::Ptr { .. });
                 let can_recv = cty != NO_TY && self.can_receive_escape(cty);
-                let vid = if *is_s { sc.self_vid }
-                    else if let Some(oc) = *oci { sc.cap_vids.get(oc).copied() }
-                    else { sc.lookup(name) };
+                let vid = cap_vids[ci];
                 let is_ed = *is_s || oci.is_some() || (can_recv && vid.is_some_and(|v| {
                     sc.is_esc_param(v) || st.param_alias.contains(&v) || st.glob_alias.contains_key(&v)
                 }));
                 let is_ls = !*is_s && ((cf.addr_caps & cap_bit(ci) != 0 && !is_ptr) || vid.is_some_and(|v| st.alias.contains(&v)));
-                vids.push(vid); esc_dst.push(is_ed); loc_src.push(is_ls);
+                esc_dst.push(is_ed); loc_src.push(is_ls);
             }
             let any_local = |mask: u64| (0..cn).any(|si| mask & cap_bit(si) != 0 && loc_src[si]);
             if any_local(cf.glob_src) {
@@ -159,7 +163,7 @@ impl Checker<'_> {
                 for si in 0..cn {
                     let b = cap_bit(si);
                     if mb & b != 0 {
-                        if let Some(sv) = vids[si] {
+                        if let Some(sv) = cap_vids[si] {
                             if cf.addr_caps & b != 0 { ob.insert(sv); }
                             if let Some(bs) = st.borrows.get(&sv) { ob.extend(bs.iter().copied()); }
                             if let Some(ab) = st.arena_borrows.get(&sv) { oa.extend(ab.iter().copied()); }
@@ -167,7 +171,7 @@ impl Checker<'_> {
                         ls |= loc_src[si];
                     }
                     if ma & b != 0 {
-                        if let Some(sv) = vids[si] {
+                        if let Some(sv) = cap_vids[si] {
                             oa.insert(sv);
                             if let Some(bs) = st.borrows.get(&sv) { oa.extend(bs.iter().copied()); }
                             if let Some(ab) = st.arena_borrows.get(&sv) { oa.extend(ab.iter().copied()); }
@@ -184,7 +188,7 @@ impl Checker<'_> {
                     if ls && esc_dst[di] {
                         self.emit_e122(sc, span, "cannot store reference to local stack variable into dereferenced parameter inside closure (dangling pointer)".into());
                     }
-                    if let Some(dv) = vids[di] {
+                    if let Some(dv) = cap_vids[di] {
                         let mut tgts = vec![dv];
                         if let Some(bs) = st.borrows.get(&dv) {
                             tgts.extend(bs.iter().copied().filter(|&v| v & SLICE_PARAM == 0 && !super::globals::is_global_owner(v) && !st.inherited.contains(&(dv, v))));
@@ -207,7 +211,7 @@ impl Checker<'_> {
                     if captures[di].1.is_some() && (0..cn).any(|si| (wb | wa) & cap_bit(si) != 0 && loc_src[si] && captures[si].1.is_none()) {
                         self.emit_e122(sc, span, "cannot store reference to local stack variable into captured outer variable (dangling pointer)".into());
                     }
-                    if let Some(dv) = vids[di] {
+                    if let Some(dv) = cap_vids[di] {
                         own.0.remove(&dv); own.1.remove(&dv);
                         st.add_owners(dv, &own);
                         if ls { st.alias.insert(dv); }
@@ -258,7 +262,7 @@ impl Checker<'_> {
             let b = cap_bit(ci);
             let (ind, reb, ar) = (mc & b != 0, rc & b != 0, ac & b != 0);
             if !ind && !reb && !ar { continue; }
-            let Some(v) = (if *is_s { sc.self_vid } else if let Some(oc) = *oci { sc.cap_vids.get(oc).copied() } else { sc.lookup(cn) }) else { continue };
+            let Some(v) = sc.capture_vid(cn, *oci, *is_s) else { continue };
             let cty = fcaps.and_then(|c| c.get(ci)).map_or(NO_TY, |x| x.1);
             seen.clear();
             let ext = cty != NO_TY && super::super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), cty, &mut seen);
@@ -284,7 +288,7 @@ impl Checker<'_> {
             let b = cap_bit(ci);
             let (ind, reb) = (mc & b != 0, rc & b != 0);
             if !ind && !reb { continue; }
-            let Some(v) = (if *is_s { sc.self_vid } else if let Some(oc) = *oci { sc.cap_vids.get(oc).copied() } else { sc.lookup(cn) }) else { continue };
+            let Some(v) = sc.capture_vid(cn, *oci, *is_s) else { continue };
             if v == root { return true; }
             if ind {
                 let cty = fcaps.and_then(|c| c.get(ci)).map_or(NO_TY, |x| x.1);

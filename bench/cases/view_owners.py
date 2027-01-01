@@ -21,7 +21,35 @@ check_copy():
  call(|| {
 """
 
+
+def _nested_receiver(depth, action):
+    for level in range(depth, 2, -1):
+        action = f"nested{level} Fn() void uses alloc=|| {{ {action} }}; nested{level}()"
+    return f"""
+import std/vec
+struct Grid: rows vec.Vec<uint>
+Grid.extend() uses alloc: self.rows.push(13)
+Grid.walk() uses alloc:
+ outer Fn() void uses alloc=|| {{
+  view=self.rows.as_slice()
+  inner Fn() void uses alloc=|| {{ {action} }}
+  inner()
+  _=view.len
+ }}
+ outer()
+main() uses alloc:
+ use grid=Grid{{rows=vec.new<uint>()}}
+ grid.walk()
+"""
+
+
 CASES = [
+    *(Case(f"nested_receiver_{name}{suffix}", "temporal", "check", expected, _nested_receiver(depth, action))
+      for depth, suffix in ((2, ""), (3, "_depth3"), (4, "_depth4"))
+      for name, action, expected in (
+        ("read", "_=self.rows.len", "pass"),
+        ("write", "self.extend()", "err:E130"),
+    )),
     Case("captured_optional_input", "temporal", "check", "pass",
          "struct Datum: item int\napplyOne(op Fn()): op()\ncheckOne(first *Datum):\n slot ?*Datum=none\n applyOne(||{\n  slot??=first\n  saved=slot\n  first.item=3\n  if row=saved: row.item=4\n })\n"),
     Case("captured_optional_save", "temporal", "check", "pass",

@@ -168,6 +168,11 @@ pkg cap_slot(nloc,cn,ci uint) uint:
 cap_vid(sc *SCtx,ci uint) uint:
  if sc.fid==NO: NO else: cap_slot(sc.nloc,sc.sm.fns[sc.fid].cap_n,ci)
 
+// A nested receiver is stored in the enclosing closure's capture slot.
+pkg capture_vid(sc *SCtx,cp CapItem) uint:
+ if cp.outer_cap!=NO: return cap_vid(sc,cp.outer_cap)
+ if cp.is_self: sc.self_vid else: cp.outer_lid
+
 is_cap_vid(sc *SCtx, vid uint) bool:
  if sc.fid == NO: return false
  cn = sc.sm.fns[sc.fid].cap_n

@@ -320,7 +320,7 @@ _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
   cs=sm.einfo[id].r3;cn=sm.einfo[id].r4
   for ci..cn:
    cp=sm.caps[cs+ci]
-   v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+   v=safety_arena.capture_vid(sc,cp)
    if v==NO: continue
    safety_util.push_u_uniq(&out.b,v)
    if cp.is_self: continue
