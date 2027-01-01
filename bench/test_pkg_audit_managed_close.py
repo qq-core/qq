@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pkg_audit_fixture import AuditProject
+from test_pkg_audit import _report
 from test_pkg_audit_global_storage import _run, _verify
 from test_pkg_audit_routes import ROOT, packages
 
@@ -231,6 +232,26 @@ main() uint:
             "exact": True}
 
 
+def _helper_use(qq, folder):
+    project = AuditProject(folder, qq, qq)
+    entry = packages(project, True)
+    entry.write_text("""import "./leaf/helper.qq" as local
+import leaf/helper as dep
+struct Wrap: item local.Guard
+read(p *uint) uint:
+ use w=Wrap{local.Guard{7}}
+ if *p>0: w.item=dep.Guard{8}
+ w.item.x
+""", encoding="utf-8")
+    project.run("sync")
+    project.run("check")
+    project.doc.write_text(project.doc.read_text().split("[allow-unsafe]", 1)[0], encoding="utf-8")
+    # Replacing the field closes the old guard. Scope exit can close either guard.
+    sites = [{"package": package, "capability": "trust",
+              "required_by": [{"function": "helper.Guard.close", "file": path, "line": 7}]}
+             for package, path in (("bridge", "leaf/helper.qq"), ("leaf", "helper.qq"))]
+    _report(project, sites, "missing grant")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -242,6 +263,7 @@ def main():
         folder = Path(directory).resolve()
         rows = [_verify(qq, folder / str(i), *case, args.native) for i, case in enumerate(_CASES)]
         rows.append(_grant_free(qq, folder / "no-grants", args.native))
+        _helper_use(qq, folder / "helper-use")
         rows.append(_guard_after_close(qq, folder / "guard", args.native))
     for row in rows:
         print(json.dumps(row, sort_keys=True), flush=True)

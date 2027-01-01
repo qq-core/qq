@@ -108,11 +108,15 @@ _close_use(w *Walk,sid uint) uses alloc mem io:
  sm=r.fc.sm
  st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
  fid=si.extra;f=sm.fns[fid]
- if !r.overlap||!r.has_local(si.var_id)||drop_plan.is_helper(sm,fid):
+ if !r.overlap||!r.has_local(si.var_id):
   mark(w,fid,st.file,st.line,st.a)
   return
- r.bindings.clear()
  value=r.local(si.var_id)
+ // Structural cleanup follows fields as they stand at scope exit.
+ if drop_plan.is_helper(sm,fid):
+  mark(w,fid,st.file,st.line,st.a,value)
+  return
+ r.bindings.clear()
  recv=if si.flag: value else: pkg_audit_lvalue.local_ref(r,si.var_id,si.var_ty)
  group=r.group_for(f.module,st.a,value)
  r.cleanup(fid,st.file,st.line,st.a,value)
