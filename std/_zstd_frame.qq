@@ -103,7 +103,8 @@ State._block(h uint)!badzstd|bomb:
   if _size>_left: fail bomb
   if _known&&_size>_frame_size-_produced: fail badzstd
  if _size==0&&_kind==0 {_advance()?;return}
- if (_kind==2&&_size==0)||(_kind==1&&_window==0): fail badzstd
+ if _kind==2&&_size==0: fail badzstd
+ // An RLE block carries one byte even when the repetition count is zero.
  _next(_Phase.payload,if _kind==1: 1 else: _size)
 
 State._emit(s str,out *str.Buf)!badzstd|bomb uses alloc:

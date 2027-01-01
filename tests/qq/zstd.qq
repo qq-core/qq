@@ -6,6 +6,8 @@ import std/zstd
 // zstd 1.5.5 with the content checksum enabled.
 const _EMPTY="\x28\xb5\x2f\xfd\x24\x00\x01\x00\x00\x99\xe9\xd8\x51"
 const _QQ="\x28\xb5\x2f\xfd\x24\x02\x11\x00\x00qq\x95\x10\xa6\xe4"
+// A zero-length run still consumes its payload byte.
+const _EMPTY_RUN="\x28\xb5\x2f\xfd\x20\x00\x03\x00\x00Q"
 // Unknown content size, a 1152-byte window, a run of three bytes and a final raw block.
 const _RUN="\x28\xb5\x2f\xfd\x00\x01\x1a\x00\x00Q\x11\x00\x00qq"
 const _SKIP="\x5f\x2a\x4d\x18\x04\x00\x00\x00\x28\xb5\x2f\xfd"
@@ -15,7 +17,11 @@ _error(s str,n uint,w uint=8388608) uint uses alloc:
  0
 
 test "Zstandard skips metadata at any split and charges all frames to one limit":
- data=str.buf_from(_EMPTY);data.push(_QQ);data.push(_SKIP);data.push(_RUN)
+ data=str.buf_from(_EMPTY)
+ data.push(_EMPTY_RUN)
+ data.push(_QQ)
+ data.push(_SKIP)
+ data.push(_RUN)
  for i..(data.len+1):
   use d=zstd.decoder(7,1152)
   dst=str.buf_from("prefix")
@@ -25,6 +31,7 @@ test "Zstandard skips metadata at any split and charges all frames to one limit"
   assert(dst=="prefixqqQQQqq")
  assert(_error(data,6)==2&&_error(data,7,1151)==2)
  assert(_error(_EMPTY,0,0)==0&&_error(_SKIP,0,0)==0)
+ assert(_error(_EMPTY_RUN,0,0)==0&&_error(_EMPTY_RUN[..9],0,0)==1)
  for i.._SKIP.len: assert(_error(_SKIP[..i],0)==1)
  for i.._QQ.len: assert(_error(_QQ[..i],2)==1)
 
@@ -46,6 +53,7 @@ test "Zstandard rejects a bad checksum without publishing any bytes from that ca
  assert(failed&&dst.len==0)
 
 test "Zstandard checks header flags, block size, declared size and dictionary before output":
+ assert(_error("\x28\xb5\x2f\xfd\x20\x00\x0b\x00\x00Q",1,0)==1)
  assert(_error("\x28\xb5\x2f\xfd\x28\x00\x01\x00\x00",0)==1)
  assert(_error("\x28\xb5\x2f\xfd\x20\x01\x07\x00\x00",1)==1)
  assert(_error("\x28\xb5\x2f\xfd\x20\x03\x11\x00\x00qq",3)==1)
