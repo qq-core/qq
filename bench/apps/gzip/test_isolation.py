@@ -237,8 +237,9 @@ class GzipIsolation(unittest.TestCase):
                 if len(activity) == 12:
                     self.assertEqual(failure["programs_over_limit"], {"qq": [28]})
                     self.assertFalse(failure["samples_over_limit"])
-                with self.assertRaisesRegex(ValueError, "sibling CPU counter checks"):
+                with self.assertRaisesRegex(ValueError, "sibling CPU counter checks") as strict:
                     replay(report, require_isolation=True)
+                self.assertEqual(diagnostic["diagnostic"], str(strict.exception))
                 report["summary"] = measurements.summary_rows(report, report["programs"], report["input"]["bytes"])
                 with self.assertRaisesRegex(ValueError, "summary differs"):
                     replay(report)
@@ -419,7 +420,7 @@ class GzipIsolation(unittest.TestCase):
             self.assertIn(message, errors.getvalue())
             diagnostic = replay(donor)
             self.assertIsNone(diagnostic["summary"])
-            self.assertIn("Missing isolated VmHWM for qq", diagnostic["diagnostic"])
+            self.assertEqual(diagnostic["diagnostic"], message)
             self.assertIn(f"artifacts={scratch}", errors.getvalue())
             saved = json.loads(report.read_bytes())
             self.assertIsNone(saved["summary"])
