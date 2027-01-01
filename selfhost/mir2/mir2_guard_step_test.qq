@@ -1,6 +1,8 @@
 import ir.*
 import types.*
 import signatures
+import mir2_flow
+import mir2_reduce: Phase
 import mir2_opt_test: check,run
 
 // The header permutes a running sum, a limit, a step and a counter.
@@ -145,6 +147,11 @@ test "interleaved guarded loops retain both increments":
  table.define(0,[U64],U64)
  use m=_interleaved()
  use original=_interleaved()
+ use g=mir2_flow.analyze(&original)
+ use plans=mir2_reduce.find(&original,&g,Phase.initial)
+ // The shared exits add joins, but each latch accounts for just one plan.
+ assert(plans.loops.len==2)
+ assert(plans.loops.cap<=g.links.len+1-original.blocks.len)
  check(&m,&table)
  for x in 0..10:
   before=run(&original,[x])

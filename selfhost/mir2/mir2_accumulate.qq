@@ -160,7 +160,45 @@ pkg pure_path(m const *Mir,g const *Flow,head Block,latch uint) bool:
   node=e.target
  true
 
-pkg Linear.extend(op byte,k uint,left bool):
+// A new reduction can displace another at pruning or code selection.
+// One edge beyond the spanning tree leaves no other loop to lose.
+pkg isolated(m const *Mir,g const *Flow) bool: g.links.len==m.blocks.len
+
+pkg coefficient(m const *Mir,g const *Flow,header,latch,id uint) ?uint:
+ if m.code[id].op==LIT: return m.code[id].x
+ if !isolated(m,g): return none
+ // Body and header parameters can have different column numbers.
+ // Only a header parameter needs a proof that its value never changes.
+ if m.code[id].op==PARAM:
+  head=&m.blocks[header]
+  body=&m.blocks[latch]
+  id=incoming(m,body,head,id)
+  if id==~0||m.code[id].op==PARAM&&fixed(m,head,body,id)==~0: return none
+ mir2_equiv.bound(m,g,header,latch,id,true)
+
+// Work back to one body parameter, keeping factor * value + offset.
+// A fixed left shift scales the word by a power of two. Only the
+// low six bits of the count matter, even for a narrower count type.
+// Subtracting the carried word from a constant scales it by -1.
+pkg linear_step(m const *Mir,g const *Flow,header,latch,id uint) ?Step:
+ root=m.code[id]
+ if !(root.ty in I64,U64): return none
+ form=Linear{factor=1}
+ scaled=false
+ for _ in 0..12:
+  v=m.code[id]
+  if v.op==PARAM&&scaled: return Step{op=MUL base=id scale=~0 loc=root.loc linear=form}
+  if !(v.op in ADD,SUB,MUL,SHL): return none
+  value=coefficient(m,g,header,latch,v.y)
+  left=v.op!=SHL&&value==none
+  if left: value=coefficient(m,g,header,latch,v.x)
+  k=value else: return none
+  id=if left: v.y else: v.x
+  form.extend(v.op,k,left)
+  if v.op in MUL,SHL||v.op==SUB&&left: scaled=true
+ none
+
+Linear.extend(op byte,k uint,left bool):
  if op==SHL: factor<<=k&63
  elif op==MUL: factor*=k
  elif op==SUB&&!left: offset-=factor*k
