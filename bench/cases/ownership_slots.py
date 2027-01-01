@@ -108,6 +108,30 @@ main() uses alloc state:
  attempt(false) !bad: record(0)
  assert(trace==95473210 && count==8)
 """),
+    _case("deque_optional", "import std/collections\n" + _TRACE + """main() uses alloc state panic:
+ q=collections.deque_with_cap<?Leaf>(8)
+ q.push_back(Leaf{1}); q.push_back(none); q.push_back(Leaf{2})
+ q.push_back(none); q.push_back(none); q.push_back(Leaf{4})
+ q.push_front(none); q.push_front(none)
+ assert(q.len()==8 && q.cap()==8)
+ // Growth moves the wrapped prefix. The new front reuses the old slot of owner 4.
+ q.push_front(none)
+ assert(q.cap()>8 && q.len()==9 && count==0)
+ tail=q.pop_back() else trap()
+ held=tail else trap()
+ assert(held.n==4 && (q.pop_back() else trap())==none)
+ assert(q.set(3,none) && trace==1 && count==1)
+ assert(q.set(6,Leaf{3}) && count==1)
+ last=q.pop_back() else trap()
+ added=last else trap()
+ assert(added.n==3)
+ added.close()
+ assert(trace==13 && count==2)
+ q.close()
+ assert(trace==132 && count==3 && held.n==4)
+ held.close()
+ assert(trace==1324 && count==4)
+"""),
     _case("channel", "import std/sync\n" + _TRACE + """_cycle(drain bool):
  q=sync.chan<Leaf>(3)
  for id in 1..=3: assert(q.try_send(Leaf{id}))
