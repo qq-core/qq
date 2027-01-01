@@ -1,6 +1,7 @@
 /// Check the storage accessed through a call's hidden and visible inputs.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import scfg_slots.*
 import scfg_string_fields;import scfg_call_loans;import scfg_alias;import scfg_reach;import safety_util;import std/vec
+import scfg_typed_path;import scfg_ptr_index
 import scfg_alias_read_fields;import scfg_element_address;import scfg_capture
 
 struct Site: key uint,visible bool
@@ -65,9 +66,10 @@ _pointer(sm *Sema,eid uint) bool:
 // Walk from the selected storage to its input, then apply the projections
 // inside out. A descriptor assignment stops before the final load.
 _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
- group *Vec<Site>,id,scope uint,load bool,base uint=0,access bool=true,outer uint=0) bool uses alloc:
+ group *Vec<Site>,id,scope uint,load bool,base uint=0,access bool=true,outer uint=0,caller uint=NO) bool uses alloc:
  group.clear()
  use steps=vec.new<uint>()
+ elements=false
  if load: steps.push(NO)
  // Resume each chosen arm when its enclosing expression reaches the match.
  use selected=vec.new<uint>()
@@ -78,7 +80,11 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
   if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
   ex=sm.ctx.exprs[id];ei=sm.einfo[id]
   if ex.kind==EK_IDENT:
-   if ei.rk==RK_LOCAL:
+   if caller!=NO:
+    key=scfg_alias.expr_place_key(sm,caller,id)
+    if key==NO: return false
+    group.push(Site{key})
+   elif ei.rk==RK_LOCAL:
     local=flow.lookup(scope,ei.r1) else return false
     group.push(local)
    elif ei.rk in RK_CAPTURE,RK_SELF,RK_SELF_FIELD:
@@ -92,19 +98,43 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
    steps.push(ei.r2)
    if _pointer(sm,ex.a)&&sm.einfo[ex.a].rk!=RK_SELF: steps.push(NO)
    id=ex.a
+  elif !access&&elements&&ex.kind==EK_SLICE: id=ex.a
   elif ex.kind==EK_INDEX&&!ex.flag&&ex.a<sm.einfo.len:
    ty=sm.einfo[ex.a].ty
    if ty>=sm.tys.len: return false
    if access&&sm.tys[ty].kind==K_SLICE: steps.push(NO)
-   elif !access&&sm.tys[ty].kind==K_ARRAY:
-    // A place ends at the containing array. A pointer inside an
-    // element can instead lead outside that storage.
+   elif !access&&(sm.tys[ty].kind in K_ARRAY,K_SLICE):
+    // Keep the container key. Calls also follow its backing storage.
+    // A pointer in an element can instead lead outside that storage.
     for step in steps: if step==NO: return false
     steps.clear()
+    if sm.tys[ty].kind==K_SLICE: elements=true
    else: return false
    id=ex.a
   elif ex.kind==EK_DEREF {steps.push(NO);id=ex.a}
   elif ex.kind==EK_ADDROF&&steps.len!=0&&steps[steps.len-1]==NO {_=steps.pop();id=ex.a}
+  elif !access&&ex.kind==EK_CALL&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_SLICE,K_PTR):
+   // A getter returns an input or a projection of it. Append the
+   // callee's loads and fields before walking the actual argument.
+   if ex.a>=sm.einfo.len||sm.einfo[ex.a].rk!=RK_FN: return false
+   fid=sm.einfo[ex.a].r1
+   if fid>=sm.fns.len||sm.fns[fid].recv!=NO: return false
+   ret=safety_util.getter_result(sm,fid)
+   if ret>=sm.einfo.len||sm.einfo[ret].ty!=ei.ty: return false
+   src=scfg_typed_path.typed_expr_place(sm,fid,ret)
+   if src.path.unknown||src.address||src.slot==0||src.slot>sm.fns[fid].par_n: return false
+   j=scfg_call_loans.argument_index(sm,id,ex.ival,src.slot) else return false
+   arg=sm.ctx.cargs[ex.d+j].val
+   if arg>=sm.einfo.len||sm.einfo[arg].ty!=sm.fparams[sm.fns[fid].par_s+src.slot-1].ty: return false
+   tag=key_field_tag(src.path.key)
+   n=src.path.len
+   while n!=0:
+    n--
+    if (src.path.loads & (1<<n))!=0: steps.push(NO)
+    else:
+     steps.push(last_field(tag))
+     tag=parent_tag(tag)
+   id=arg
   elif ex.kind==EK_MATCH&&selected.len!=0:
    id=selected.pop() else return false
   elif ex.kind==EK_CAST&&ex.b<sm.einfo.len:
@@ -134,13 +164,125 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
      param=key_root_kind(t.key)==SC_ROOT_PARAM&&key_root_only(t.key)==t.key
      incoming=param&&steps.len+1==depth&&_pointer(sm,id)
      scfg_reach.follow(deps,&out,t.key,if incoming: scfg_reach.POINTEE else: scfg_reach.POINTER)
+     // A copied pointer can carry the selected field on its binding.
+     // A sibling must not introduce an unresolved load on this path.
+     if caller!=NO&&elements&&steps.len!=0&&key_root_kind(t.key)==SC_ROOT_LOCAL:
+      field=t.key
+      n=steps.len
+      while n!=0&&steps[n-1]!=NO:
+       n--
+       field=compose_field_key(field,steps[n])
+      if field!=t.key&&(has_dep_at(deps,field,true)||scfg_ptr_index.binding_fields(deps,field)):
+       if !safety_util.has_u(&out,t.key): out.push(t.key)
      if out.len==0:
       if !incoming: return false
       out.push(t.key)
      for k in out: _add(&next,Site{key=k})
    group.clear()
    for t in next: group.push(t)
+ if elements:
+  // Indices share the outer container key. A slice can also retain
+  // backing storage through a copy or through another element.
+  use owners=vec.new<uint>()
+  for t in *group: owners.push(t.key)
+  start=owners.len
+  head=0
+  while head<owners.len:
+   _=scfg_reach.projected(deps,&owners,owners[head],true)
+   head++
+  for i in start..owners.len: _add(group,Site{key=owners[i]})
  true
+
+// A store into an element adds backing without replacing the table.
+// A whole assignment can supply the descriptor on every incoming path.
+pkg keep_table(sm *Sema,cfg const *Scfg,st const *ScfgState,key,ty uint) bool:
+ if key_root_kind(key)!=SC_ROOT_PARAM||ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE: return false
+ if !is_view_ty(sm,sm.tys[ty].a): return false
+ if scfg_element_address.owner_type(sm,cfg,key)==ty:
+  for d in st.deps: if d.place==key&&scfg_reach.covers(d): return false
+ true
+
+// A store through a local slice or a getter can update a borrowed field.
+pkg indexed_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,expr uint) uses alloc:
+ root=root_key(cfg,op.dst)
+ if key_root_kind(root)==SC_ROOT_PARAM:
+  // Replacing a row descriptor leaves its old backing alone. A store
+  // through that descriptor can change another input's elements.
+  p=cfg.places[op.dst]
+  row=false
+  through=false
+  for i in p.projection_s..p.projection_s+p.projection_n:
+   pr=cfg.projections[i]
+   if !row {row=pr.kind==SC_PROJ_INDEX;continue}
+   if ((pr.kind in SC_PROJ_INDEX,SC_PROJ_DEREF)||
+    pr.kind==SC_PROJ_FIELD&&pr.origin_expr<sm.ctx.exprs.len&&_pointer(sm,sm.ctx.exprs[pr.origin_expr].a)):
+    through=true
+    break
+  if !through: return
+ use keys=vec.new<uint>()
+ indexed_owner(sm,cfg,st,expr,&keys)
+ for key in keys:
+  if key_root_kind(key)==SC_ROOT_PARAM&&key_field_tag(key)!=0:
+   st.invalidate_deps_on_except(key,root,op.span)
+
+// A getter through a copied input can leave an enclosing loan on
+// a temporary. Only a unique field and a plain copy can refine it.
+_projected_owner(st const *ScfgState,keys const *Vec<uint>,field uint) bool:
+ if st.saturated||keys.len!=2||key_root_kind(keys[0])!=SC_ROOT_TEMP||key_field_tag(keys[0])!=0: return false
+ if key_root_kind(field)!=SC_ROOT_PARAM||field==keys[1]: return false
+ if key_root_only(field)!=keys[1]||saturated_path(field): return false
+ found=false
+ for d in st.deps:
+  if d.place!=keys[0]: continue
+  if d.gen!=0||d.target!=keys[1]||d.kind!=1||d.flags!=0||d.storage_place!=0: return false
+  found=true
+ found
+
+// A method on an indexed getter can reach an input field even when
+// the temporary for the call result has only a whole-record dependency.
+pkg indexed_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,keys *Vec<uint>) uses alloc:
+ use group=vec.new<Site>()
+ use flow=Flow{}
+ if !_resolve(sm,&st.deps,&flow,keys,&group,expr,0,false,access=false,caller=cfg.fn_id): return
+ if group.len==1&&_projected_owner(st,keys,group[0].key): keys.truncate(1)
+ for t in group:
+  if !safety_util.has_u(keys,t.key): keys.push(t.key)
+
+// A shared view in the same row can borrow from another parameter field.
+// Keep the container as the sole owner only for mutable slice rows.
+_slice_row(sm *Sema,ty uint) bool:
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ if t.kind==K_SLICE: return !t.flag
+ if t.kind!=K_STRUCT||t.a>=sm.structs.len: return false
+ rec=sm.structs[t.a]
+ found=false
+ for i..rec.f_n:
+  f=sm.sfields[rec.f_s+i].ty
+  if !is_view_ty(sm,f): continue
+  if f>=sm.tys.len||sm.tys[f].kind!=K_SLICE||sm.tys[f].flag: return false
+  found=true
+ found
+
+// A row assignment can make a different input appear among the loans.
+// Only the actual container can replace its enclosing record here.
+pkg indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,
+ base,bty,oty uint,d ScfgDep) bool uses alloc:
+ if st.saturated||d.gen!=0||d.kind>1||d.flags>3||d.storage_place!=0||d.storage_tail!=0: return false
+ key=d.target
+ if (key & (1<<52))!=0||bty>=sm.tys.len||!(sm.tys[bty].kind in K_SLICE,K_ARRAY): return false
+ if !_slice_row(sm,oty)||scfg_element_address.owner_type(sm,cfg,key)!=bty: return false
+ place=scfg_alias.expr_place_key(sm,cfg.fn_id,base)
+ if place!=NO:
+  if place==key: return true
+  if key_root_kind(place)!=SC_ROOT_LOCAL: return false
+  if key_field_tag(place)==0:
+   for loan in st.deps:
+    if loan.place==place&&loan.target==key&&loan.gen==0&&dep_physical(loan)&&loan.kind<=2: return true
+   return false
+ use owners=vec.new<uint>()
+ indexed_owner(sm,cfg,st,base,&owners)
+ owners.len==1&&owners[0]==key
 
 pkg targets(sm *Sema,st const *ScfgState,key *uint,keys *Vec<uint>,write ScfgCaptureWrite) bool uses alloc:
  use roots=vec.new<uint>();roots.push(*key)

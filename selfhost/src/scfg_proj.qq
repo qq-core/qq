@@ -1,5 +1,5 @@
 /// Borrow and projected-assignment transfers for the Safety CFG solver.
-import scfg_inputs
+import scfg_inputs;import scfg_capture_access
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*
 import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
@@ -332,15 +332,16 @@ pkg assign_indexed(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old cons
  if t.kind==K_PTR: return p.projection_n==1 && t.a==T_U8
  elem=if t.kind in K_ARRAY,K_SLICE: t.a else: sm.vec_buf_elem(ty)
  if !is_view_ty(sm, elem): return false
+ if t.kind==K_SLICE&&old.len!=0: scfg_capture_access.indexed_store(sm,cfg,st,op,oe)
  key=place_key(cfg, op.dst); use tables=vec.new<uint>(); table_targets(old, key, t.kind==K_SLICE, &tables)
  use deps=vec.new<ScfgDep>(); collect_source_deps(old, place_key(cfg, op.src), &deps)
- if t.kind in K_ARRAY,K_SLICE:
-  scfg_table_slots.indexed(sm,cfg,st,op,old,&deps,key,ty)
+ if t.kind in K_ARRAY,K_SLICE: scfg_table_slots.indexed(sm,cfg,st,op,old,&deps,key,ty)
  for i..deps.len:
   d=deps[i]; kind=if d.kind==SC_DEP_TABLE: SC_DEP_EMBEDDED_TABLE as byte else: d.kind
-  for j..tables.len:
-   if key_root_kind(tables[j])!=SC_ROOT_TEMP:
-    _=st.add_dep(tables[j], d.target, d.gen, d.origin, kind, d.flags & (~1), d.storage_place, d.storage_tail)
+  for table in tables:
+   if key_root_kind(table)!=SC_ROOT_TEMP:
+    _=st.add_dep(table,d.target,d.gen,d.origin,kind,d.flags & (~1),d.storage_place,d.storage_tail,
+     conditional_on_insert=t.kind==K_SLICE&&key_root_kind(table)==SC_ROOT_PARAM)
  true
 
 // A compound write changes the scalar reached through the pointer.

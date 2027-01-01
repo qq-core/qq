@@ -177,7 +177,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  recv=SumMask{}; recv_glob=0; recv_base=NO
  field=ce.kind==EK_FIELD&&!fn_field(sm,ex.a)
  if field&&ce.a<sm.einfo.len:
-  // An element of a fixed array shares the storage of its owner.
+  // A method on an element can change its array or the storage behind a slice.
   current=w.sm
   info=current.einfo[ce.a]
   node=current.ctx.exprs[ce.a]
@@ -186,7 +186,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   projected=node.kind in EK_DEREF,EK_ADDROF,EK_CALL,EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE
   if node.kind==EK_INDEX&&ty<current.tys.len:
    owner=if !node.flag&&node.a<current.einfo.len: current.einfo[node.a].ty else: NO
-   projected=current.is_ptr(ty)||owner<current.tys.len&&current.tys[owner].kind==K_ARRAY
+   projected=current.is_ptr(ty)||owner<current.tys.len&&(current.tys[owner].kind in K_ARRAY,K_SLICE)
   named=!(rk in RK_NONE,RK_FN,RK_METHOD,RK_BUILTIN,RK_EXTERN,RK_ENUM_VAL,RK_CONST,RK_CONST_STR,RK_CONST_ARR)
   if named||projected&&ty<current.tys.len:
    recv=_expr_masks(w, ce.a); recv_glob=global_root_bit(sm, ce.a); recv_base=ce.a

@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_indexed_writes import indexed_writes
     from .test_scfg_cutover_gate import check
 else:
+    from scfg_indexed_writes import indexed_writes
     from test_scfg_cutover_gate import check
 
 
@@ -466,15 +468,7 @@ sample(i uint) uint uses alloc:
  v.len
 """, "E130" if rejects else None
 
-    for field in ("left", "right"):
-        yield "array_capture_" + field, f"""import std/str
-struct Batch: left,right str.Buf[2]
-sample(p *Batch) uint uses alloc:
- v=p.{field}[0].as_str()
- reset=||: p.left[0].clear()
- reset()
- v.len
-""", "E130" if field == "left" else None
+    yield from indexed_writes()
 
 
 def main():

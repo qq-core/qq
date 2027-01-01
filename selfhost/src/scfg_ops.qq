@@ -1,5 +1,6 @@
 /// Read checks, slot propagation, return/escape checks, and temp-copy provenance for Safety CFG.
 import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_alias.*
+import scfg_capture_access
 import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import scfg_ptr_copy
 import scfg_temporary_view_diag;import scfg_typed_path;import scfg_ptr_index
 import safety_flags; import safety_util; import std/vec
@@ -382,6 +383,8 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
   if pk0!=NO&&pk0!=sk&&(take||has_any_place_dep(st,pk0)||
    oei.ty<sm.tys.len&&sm.is_ptr(oei.ty)&&scfg_ptr_index.binding_fields(&st.deps,pk0)):
    st.copy_deps(dk,pk0)
+   if !take&&scfg_capture_access.keep_table(sm,cfg,st,pk0,oei.ty):
+    _=st.add_dep(dk,pk0,0,op.span,0)
    if !take || has_any_place_dep(st,dk): return
   fidx=oei.r2
   base_is_ptr=oex.a<sm.einfo.len && sm.einfo[oex.a].ty<sm.tys.len && sm.tys[sm.einfo[oex.a].ty].kind==K_PTR
@@ -468,6 +471,7 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
    for j..st.deps.len:
     d=st.deps[j]
     if d.place==dk && key_field_tag(d.target)!=0 && key_root_kind(d.target)==SC_ROOT_PARAM:
+     if scfg_capture_access.indexed_field(sm,cfg,st,oex.a,bty,oty,d): continue
      wt.push(ScfgDep{place=dk target=key_root_only(d.target) gen=d.gen origin=d.origin kind=d.kind flags=d.flags storage_place=d.storage_place storage_tail=d.storage_tail})
    for j..wt.len { d=wt[j]; _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
   return

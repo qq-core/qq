@@ -3,6 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_s
 import scfg_reach; import scfg_alias.*; import scfg_ops.*; import scfg_assign
 import drop_plan; import safety_flags; import safety_util; import std/vec
 import scfg_string_fields;import scfg_storage
+import scfg_capture_access
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
 
@@ -132,6 +133,8 @@ pkg receiver_keys(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Ve
    sid=sm.tys[ty].a; fid=resolved_callee_fid(sm,op.origin_expr)
    vector=fid<sm.fns.len && sm.fns[fid].recv==sid && sm.fns[fid].module==sm.structs[sid].module
  slot_keys(sm,cfg,st,op.place,expr,out,vector,true)
+ if expr<sm.ctx.exprs.len&&sm.ctx.exprs[expr].kind==EK_INDEX:
+  scfg_capture_access.indexed_owner(sm,cfg,st,expr,out)
 
 pkg slot_keys(sm *Sema, cfg const *Scfg, st const *ScfgState, pid, expr uint, out *Vec<uint>, vector bool=false, method bool=false) uses alloc:
  out.clear()
