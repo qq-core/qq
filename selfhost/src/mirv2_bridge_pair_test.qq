@@ -1,7 +1,4 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir.*
 import mir2/types
 import mir2/storage: Storage
@@ -37,35 +34,30 @@ main() int: probe(true)
 
 _check(src str,product ?byte=none) uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="pair.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pair.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  helper,fid=(ast.NO,ast.NO)
  for id,f in sm.fns:
   if f.name=="pair": helper=id
   if f.name=="probe": fid=id
- assert(helper!=ast.NO&&fid!=ast.NO&&!table.entries[helper].present)
+ assert(helper!=ast.NO&&fid!=ast.NO&&!funcs.table.entries[helper].present)
  use layouts=Storage{}
- assert(mirv2_bridge_pair.declare(&sm,helper,&table,&layouts))
+ assert(mirv2_bridge_pair.declare(&sm,helper,&funcs.table,&layouts))
  use pair=Mir{}
  use caller=Mir{}
- assert(mirv2_bridge.lower_body(&sm,helper,&table,&pair,&layouts))
- assert(mirv2_bridge.lower_body(&sm,fid,&table,&caller,&layouts))
- assert(verify.check_body(&pair,&table,helper,&layouts)==none)
- assert(verify.check_body(&caller,&table,fid,&layouts)==none)
+ assert(mirv2_bridge.lower_body(&sm,helper,&funcs.table,&pair,&layouts))
+ assert(mirv2_bridge.lower_body(&sm,fid,&funcs.table,&caller,&layouts))
+ assert(verify.check_body(&pair,&funcs.table,helper,&layouts)==none)
+ assert(verify.check_body(&caller,&funcs.table,fid,&layouts)==none)
  assert(caller.calls.len==1&&caller.calls[0].callee==helper)
  op=product else:
   _mixed(&caller)
   return
- use projected=mir2_tuple.project(&caller,fid,&pair,helper,&table,&layouts) else:
+ use projected=mir2_tuple.project(&caller,fid,&pair,helper,&funcs.table,&layouts) else:
   assert(op==DIV)
   return
- assert(op!=DIV&&projected.calls.len==0&&verify.check_body(&projected,&table,fid)==none)
+ assert(op!=DIV&&projected.calls.len==0&&verify.check_body(&projected,&funcs.table,fid)==none)
  products=0
  for v in projected.code:
   if v.op in MUL,UMULH:

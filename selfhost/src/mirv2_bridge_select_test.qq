@@ -1,5 +1,4 @@
 import mir2/ir
-import mir2/verify
 import mir2/types
 
 test "MirV2 keeps division in the selected arm across a pending call argument":
@@ -7,8 +6,7 @@ test "MirV2 keeps division in the selected arm across a pending call argument":
 pick(x,y int) int: mix(x+1,if y==0: 41 elif y<0: 0 else: x/y)
 main() int: pick(0,0)
 "
- use body=ir.Mir{}
- _pick(src,&body)
+ use body=_pick(src)
  t=body.blocks[0].term
  assert(t.kind==ir.BRANCH)
  first=body.blocks[t.yes.target].term
@@ -31,8 +29,7 @@ mix(x uint,ok bool) uint: if ok: x else: 0
 pick(lo uint,x byte,d uint) uint: mix(lo+1,lo<=step(x)<12/d)
 main() uint: pick(9,2,0)
 "
- use body=ir.Mir{}
- _pick(src,&body)
+ use body=_pick(src)
  first=body.blocks[0].term
  assert(first.kind==ir.BRANCH&&first.yes.count==1&&first.no.count==1)
  middle=body.args[first.yes.first]
@@ -49,19 +46,12 @@ main() uint: pick(9,2,0)
    divisions++
  assert(divisions==1&&body.calls.len==2)
 
-_pick(src str,body *ir.Mir) uses alloc mem io:
+_pick(src str) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="pick.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- for fid,needed in live.fn_live:
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="pick": continue
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,body))
-  assert(verify.check_body(body,&table,fid)==none)
-  return
- assert(false)
+  return mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+ trap()

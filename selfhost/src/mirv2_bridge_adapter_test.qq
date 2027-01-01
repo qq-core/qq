@@ -1,9 +1,5 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
-import mir2/verify
 
 test "MirV2 replays generated closure calls at the function declaration":
  src=r"apply(f Fn(int) int) int: f(6)
@@ -12,21 +8,14 @@ main() int: apply(inc)
 "
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="other.qq"})
- ctx.files.push(ast.File{path="adapter.qq" =src})
- tokens=lex.lex_vec(&ctx,1,src)
- _=prs.parse_module(&ctx,"app",1,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="adapter.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  assert(sm.erased.fn_thunks.len==1)
  adapter=sm.erased.fn_thunks[0]
  fid=adapter.thunk
  target=adapter.target
- use body=ir.Mir{}
- assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
- assert(verify.check_body(&body,&table,fid)==none)
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
  assert(body.calls.len==1&&body.calls[0].callee==target)
  for v in body.code:
   if v.op==ir.CALL:

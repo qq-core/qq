@@ -1,7 +1,4 @@
 import ast
-import lex
-import prs
-import chk
 import mir2/storage
 import mir2/types
 
@@ -29,13 +26,9 @@ main() uses io:
 
 _check(src str,line uint) uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- mid=prs.parse_module(&ctx,"vec",0,tokens)
+ mid=mirv2_bridge_fixture.parse_module(&ctx,"vec",ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
  ctx.mods[mid].is_std=true
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ use sm=mirv2_bridge_fixture.check(&ctx)
  for fid in 0..sm.fns.len:
   f=sm.fns[fid]
   if f.name!="ref"||f.recv==ast.NO: continue
@@ -46,7 +39,7 @@ _check(src str,line uint) uses alloc mem io:
     if prefix: assert(layouts.array(types.U64,2)!=none)
     assert(_distinct(&sm,&layouts,elem))
   id=mirv2_bridge_borrow.index_id(&sm,fid,elem)
-  if ix=id: assert(line!=0&&ctx.exprs[ix].kind==ast.EK_INDEX&&ctx.exprs[ix].line==line)
+  if ix=id: assert(line!=0&&sm.ctx.exprs[ix].kind==ast.EK_INDEX&&sm.ctx.exprs[ix].line==line)
   else: assert(line==0)
   return
  assert(false)

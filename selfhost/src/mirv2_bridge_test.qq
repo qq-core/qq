@@ -1,25 +1,14 @@
 import ast
-import lex
-import prs
-import chk
 import mir2/ir
 import mir2/types
 import mir2/verify
 
-_word_main(src str) ir.Mir uses alloc mem:
+_main(file ast.File) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="high.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- body=ir.Mir{}
- assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
- assert(verify.check_body(&body,&table,sm.main_fn)==none)
- body
+ mirv2_bridge_fixture.parse(&ctx,file)
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table)
 
 test "MirV2 widens both upper product operands and preserves the first across an invoke":
  src=r"word(n uint) uint!missing:
@@ -31,7 +20,7 @@ main() int!missing:
  b=umulh(a,word(0xffffffffffffffff)?)
  umulh(0xffffffffffffffff,b as u32) as int
 "
- use body=_word_main(src)
+ use body=_main(ast.File{path="high.qq" =src})
  invoke=body.blocks[0].term
  assert(invoke.kind==ir.INVOKE)
  seen=0
@@ -57,24 +46,17 @@ sum(n int) int:
 main() int: sum(4)
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="scalar.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="scalar.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  count=0
  backedge=false
  byte_arg=false
  shifted=false
  calls=0
- for i,needed in live.fn_live:
+ for i,needed in funcs.live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,i,&table,&body))
-  assert(verify.check_body(&body,&table,i)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,i,&funcs.table)
   for bid,block in body.blocks:
    if block.term.kind==ir.JUMP&&block.term.yes.target < bid: backedge=true
   for v in body.code:
@@ -90,26 +72,16 @@ main() int: sum(4)
  assert(shifted)
  assert(count==3&&calls==2&&backedge&&byte_arg)
  // A different signature must not discard the implicit result of sum.
- table.entries[sm.main_fn].result=types.VOID
+ funcs.table.entries[sm.main_fn].result=types.VOID
  use altered=ir.Mir{}
- if mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&altered):
-  assert(verify.check_body(&altered,&table,sm.main_fn)!=none)
+ if mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,&altered):
+  assert(verify.check_body(&altered,&funcs.table,sm.main_fn)!=none)
 
 test "MirV2 closes a terminal literal assertion trap":
  src="main() int: assert(false)\n"
- use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="assert.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- use body=ir.Mir{}
- assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
+ use body=_main(ast.File{path="assert.qq" =src})
  assert(body.blocks.len==1&&body.blocks[0].term.kind==ir.TRAP)
  assert(body.blocks[0].term.value==ir.TRAP_ASSERT)
- assert(verify.check_body(&body,&table,sm.main_fn)==none)
 
 test "MirV2 short circuits a membership list across a fallible item":
  src=r"const PICK byte=2
@@ -121,20 +93,13 @@ main() int!missing:
  0
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="member.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="member.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=false
- for fid,needed in live.fn_live:
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="accept": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
   assert(body.calls.len==2&&sm.fns[body.calls[0].callee].name=="key")
   first=body.blocks[0].term
   assert(first.kind==ir.BRANCH&&body.code[first.value].op==ir.BIT_OR)
@@ -155,7 +120,7 @@ main() int!missing:
  a=get(43)?
  (popcnt(bswap64(clz(a)))+ctz(bswap32(a))) as int
 "
- use body=_word_main(src)
+ use body=_main(ast.File{path="high.qq" =src})
  assert(body.calls.len==1&&body.blocks[0].term.kind==ir.INVOKE)
  ops=[ir.CLZ,ir.BSWAP,ir.POPCNT,ir.BSWAP,ir.CTZ]
  seen=0 as uint
