@@ -1,4 +1,4 @@
-/// Lower checked integer and Boolean matches with a wildcard or an implicit miss.
+/// Lower checked integer, Boolean and string matches with a wildcard or an implicit miss.
 import ast: NO,PK_INT,PK_CHAR,PK_RANGE,PK_VAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
@@ -9,7 +9,7 @@ struct Pattern: bits,arm,span,mode uint
 struct Test: block,subject,condition uint
 struct Target: entry,end,result uint
 
-_patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?Dispatch uses alloc:
+_patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>,labels *Vec<mirv2_bridge_text.Label>) ?Dispatch uses alloc:
  if count==0: return none
  plan=Dispatch{partial=true}
  sm=b.sm
@@ -23,6 +23,10 @@ _patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?Dispatch 
    if arm.p_n==0: return none
    for pid in arm.p_s..arm.p_s+arm.p_n:
     p=sm.ctx.pats[pid]
+    if ty==types.VOID:
+     key=mirv2_bridge_text.label(b,pid,i) else: return none
+     labels.push(key)
+     continue
     if ty==types.BOOL:
      if !p.is_bool||p.ival>1||patterns.len==2: return none
      if patterns.len!=0&&patterns[0].bits==p.ival: return none
@@ -48,7 +52,7 @@ _patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?Dispatch 
    plan.partial=false
    if count==1: patterns.len=0
   return plan
- if plan.ranged: return plan
+ if ty==types.VOID||plan.ranged: return plan
  for i in 0..patterns.len:
   bits=types.integer_key(ty,patterns[i].bits) else: return none
   patterns[i].bits=bits
@@ -115,12 +119,21 @@ _miss(b *Builder,tail bool,wanted byte,loc ir.SourceLoc) ?Target uses alloc:
  Target{=entry end=b.block =result}
 
 _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,expected uint=NO) ?uint uses alloc mem:
- ty=mirv2_bridge_expr.scalar(b.sm.einfo[scrut].ty)
- if !types.integer_or_bool(ty): return none
- use patterns=vec.with_cap<Pattern>(count)
- plan=_patterns(b,ty,first,count,&patterns) else: return none
- value=mirv2_bridge_expr.lower(b,scrut) else: return none
- if b.m.code[value].ty!=ty: return none
+ source=b.sm.einfo[scrut].ty
+ ty=mirv2_bridge_expr.scalar(source)
+ if source>=b.sm.tys.len: return none
+ text=b.sm.is_str_like(source)||(b.sm.tys[source].kind==tys.K_ARRAY&&b.sm.tys[source].a==tys.T_U8)
+ if !text&&!types.integer_or_bool(ty): return none
+ use patterns=vec.with_cap<Pattern>(if text: 0 else: count)
+ use labels=Vec<mirv2_bridge_text.Label>{}
+ plan=_patterns(b,ty,first,count,&patterns,&labels) else: return none
+ use splits=Vec<mirv2_bridge_text.Split>{}
+ value=NO
+ if text:
+  if !mirv2_bridge_text.dispatch(b,scrut,&labels,&splits,loc): return none
+ else:
+  value=mirv2_bridge_expr.lower(b,scrut) else: return none
+  if b.m.code[value].ty!=ty: return none
  valued=wanted!=types.VOID
  // Every arm starts with a home for operands evaluated before the switch.
  if valued: mirv2_bridge_logic.spill(b,loc)
@@ -131,7 +144,7 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
  use targets=vec.with_cap<Target>(count+(plan.partial as uint))
  for i in 0..count:
   arm MatchArm=b.sm.ctx.arms[first+i]
-  entry=if patterns.len==0: dispatch else: b.begin()
+  entry=if patterns.len==0&&labels.len==0: dispatch else: b.begin()
   result=NO
   if valued:
    result=arm_value(b,arm.b_s,arm.b_n,expected,loc) else: return none
@@ -145,7 +158,13 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
   targets.push(miss)
  fallback=targets[targets.len-1].entry
  // A lone wildcard still evaluates the subject and opens a scope, but needs no switch.
- if plan.ranged:
+ if labels.len!=0:
+  for key in labels:
+   b.m.switch_cases[key.edge].edge.target=targets[key.arm].entry
+  edge=b.m.edge(fallback,[])
+  for split in splits:
+   b.m.finish(split.block,ir.Term{kind=ir.SWITCH value=split.value cases=split.cases yes=edge =loc})
+ elif plan.ranged:
   for i,t in tests:
    hit=targets[patterns[i].arm].entry
    if i+1==tests.len: b.branch(t.block,t.condition,hit,fallback,loc)

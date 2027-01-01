@@ -179,3 +179,40 @@ main() int:
   assert(body.code[d.hi].op==ir.LIT&&body.code[d.hi].x==3)
   found=true
  assert(found)
+
+test "MirV2 shares checked word prefixes and releases match bounds before entering arms":
+ src=r#"const KEY="01234567\xff"
+end(n uint) uint!bad:
+ if n==0: fail bad
+ n
+score(k int,s str,n uint) int!bad:
+ k+(match s[1..][..end(n)?] {
+  "" => 1,
+  "01234567\0",KEY => 2,
+  "01234567a" => 3,
+  _ => 4
+ })
+main() int!bad: score(40,"!01234567\xff",9)?
+"#
+ use body=_score(src)
+ entry=body.blocks[0].term
+ assert(body.calls.len==1&&entry.kind==ir.INVOKE)
+ lengths=body.blocks[entry.yes.target].term
+ assert(lengths.kind==ir.SWITCH&&lengths.cases.count==2)
+ base=body.switch_cases[lengths.cases.first]
+ assert(base.bits==0)
+ wide=body.switch_cases[lengths.cases.first+1]
+ assert(wide.bits==9)
+ prefix=body.blocks[wide.edge.target]
+ assert(prefix.term.kind==ir.SWITCH&&prefix.term.cases.count==1)
+ first=body.code[prefix.term.value]
+ assert(first.op==ir.VIEW_WORD&&first.y==8)
+ suffix=body.blocks[body.switch_cases[prefix.term.cases.first].edge.target]
+ last=body.code[suffix.term.value]
+ assert(last.op==ir.VIEW_WORD&&last.y==9&&suffix.term.cases.count==3)
+ point=suffix.term.cases.first
+ zero=body.switch_cases[point]
+ high=body.switch_cases[point+2]
+ assert(zero.bits==0&&high.bits==255&&zero.edge.target==high.edge.target)
+ assert(lengths.yes.target==prefix.term.yes.target&&lengths.yes.target==suffix.term.yes.target)
+ assert(prefix.init.count==suffix.init.count&&prefix.init.count==body.blocks[base.edge.target].init.count+2)

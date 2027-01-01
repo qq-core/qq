@@ -136,6 +136,10 @@ _comparisons(b *Builder,subject,items,count,ops uint,loc ir.SourceLoc) ?uint use
 pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  live,first=(b.initialized.len,b.m.slots.len)
  result=_lower(b,eid,allow_void) else: return none
+ release_temporaries(b,live,first)
+ result
+
+pkg release_temporaries(b *Builder,live,first uint) uses alloc:
  // Temporary receivers end with the scalar expression. Only spills of
  // pending outer operands can remain live after a control-flow split.
  if b.initialized.len>live:
@@ -143,7 +147,6 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
   for i in 0..b.held.len:
    saved=b.held[i]
    if saved.slot!=NO&&saved.slot>=first: b.initialize(saved.slot)
- result
 
 _shared_bytes(sm *Sema,id uint) bool:
  ty=sm.einfo[id].ty

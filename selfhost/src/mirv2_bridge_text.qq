@@ -143,6 +143,12 @@ _read_view(b *Builder,view,n uint,loc ir.SourceLoc) uint uses alloc:
  data.read_only=true
  b.m.view(ir.VIEW_RANGE,data,loc)
 
+_group_view(b *Builder,saved Pending,n uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if n==0: return NO
+ if b.m.code[saved.view.id].op==ir.VIEW_ARG: return _read_view(b,saved.view.id,n,loc)
+ replay=resume(b,saved) else: return none
+ replay.id
+
 _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint uses alloc mem:
  count=keys.len
  view=formal(b,subject)??NO
@@ -156,7 +162,8 @@ _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint
  if keys[count-1].size==0: return _cmp(b,size,0,neg,loc)
  // Evaluate the subject once and reuse its checked bounds in each length arm.
  direct=b.m.code[view].op==ir.VIEW_ARG
- if !direct: saved=hold(b,saved.view)
+ if direct: saved.view.id=view
+ else: saved=hold(b,saved.view)
  // A group reads each word once. Every distinct key needs up to
  // three instructions per word for the literal, comparison and join.
  groups=1 as uint
@@ -183,11 +190,7 @@ _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint
   end=i+1
   while end<count&&keys[end].size==keys[i].size: end++
   group=b.begin()
-  current=if keys[i].size==0: NO elif direct:
-   _read_view(b,view,keys[i].size,loc)
-  else:
-   replay=resume(b,saved) else: return none
-   replay.id
+  current=_group_view(b,saved,keys[i].size,loc) else: return none
   results[b.m.switch_cases.len-first]=_group(b,current,keys[i..end],neg,loc)
   edge=b.m.edge(group,[])
   b.m.switch_cases.push(ir.SwitchCase{bits=keys[i].size =edge})
@@ -201,3 +204,65 @@ _match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint
  span=ir.Span{=first count=groups}
  b.m.finish(from,ir.Term{kind=ir.SWITCH value=size yes=fallback cases=span =loc})
  b.m.blocks[join].first
+
+pkg struct Label: key Key,arm,edge uint
+pkg struct Split: block,value uint,cases ir.Span
+
+pkg label(b *Builder,pid,arm uint) ?Label:
+ s=""
+ if !bk_util.pat_str(b.sm,pid,&s)||s.len>ir.VIEW_WORD_MAX: return none
+ k=Key{size=s.len}
+ for j in 0..(s.len+7)/8:
+  left=s.len-j*8
+  k.words[j]=if left>=8: bytes.read_u64_le(s,j*8) else: packed(s,j*8,left)
+ Label{key=k =arm}
+
+_order(a,c const *Label) int: _compare(&a.key,&c.key)
+
+Key.part(depth uint) uint: if depth==0: size else: words[depth-1]
+
+struct Prefix: first,limit,depth,edge uint
+
+// Each level selects the next word of keys with a common prefix.
+// The root selects the length, so a short subject never reads a longer key.
+pkg dispatch(b *Builder,subject uint,keys *Vec<Label>,splits *Vec<Split>,loc ir.SourceLoc) bool uses alloc mem:
+ live,first=(b.initialized.len,b.m.slots.len)
+ view=slice_view(b,subject,loc,whole=true) else: return false
+ defer mirv2_bridge_expr.release_temporaries(b,live,first)
+ if keys.len==0: return true
+ keys.sort_by(_order)
+ for i in 1..keys.len:
+  if _order(&keys[i-1],&keys[i])==0: return false
+ value=view_length(b,view.id,loc)
+ saved=hold(b,view)
+ defer mirv2_bridge_logic.release(b,saved.top)
+ mirv2_bridge_logic.spill(b,loc)
+ use queue=vec.with_cap<Prefix>(1+keys.len)
+ queue.push(Prefix{limit=keys.len})
+ cursor=0
+ while cursor<queue.len:
+  node=queue[cursor]
+  cursor++
+  d=node.depth
+  if d!=0:
+   target=b.begin()
+   b.m.switch_cases[node.edge].edge.target=target
+   n=keys[node.first].key.size
+   id=_group_view(b,saved,n,loc) else: return false
+   end=if d*8<n: d*8 else: n
+   value=b.m.add(ir.Inst{op=ir.VIEW_WORD ty=types.U64 x=id y=end =loc})
+  // Fill leaf targets once the driver has built the common arm entries.
+  start=b.m.switch_cases.len
+  i=node.first
+  while i<node.limit:
+   bits=keys[i].key.part(d)
+   next=i+1
+   while next<node.limit&&keys[next].key.part(d)==bits: next++
+   edge=b.m.switch_cases.len
+   b.m.switch_cases.push(ir.SwitchCase{=bits})
+   if d*8>=keys[i].key.size: keys[i].edge=edge
+   else: queue.push(Prefix{first=i limit=next depth=d+1 =edge})
+   i=next
+  cases=ir.Span{first=start count=b.m.switch_cases.len-start}
+  splits.push(Split{block=b.block =value =cases})
+ true

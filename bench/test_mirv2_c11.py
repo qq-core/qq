@@ -156,6 +156,17 @@ choose(branch bool,n i8) int:
 
 main() int: choose(true,9)+choose(false,-5)
 """, 23, 2),
+    "text_match": (r"""const HIGH="12345678\xff"
+score(s str) int:
+ match s:
+  "": 3
+  "a","b": 7
+  "12345678\0": 9
+  HIGH: 11
+  _: 13
+
+main() int: score("")+score("b")+score("12345678\0")+score(HIGH)+score("12345678")
+""", 43, 2),
     "record_order": ("""struct Pair: left,right int
 
 stop(n int) int uses panic:
