@@ -89,7 +89,7 @@ LockGuard<T>.get() T {assert((mu as uint)!=0);*ptr}
 /// Replace the protected value and drop the old value while the lock is held.
 LockGuard<T>.set(v T) {assert((mu as uint)!=0);_replace(ptr,v)}
 /// Release the lock and invalidate pointers borrowed through this guard.
-LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.release();trust {mu=0 as *sync.Mutex;ptr=0 as *T}}
+LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.release();raw.clear(&mu);raw.clear(&ptr)}
 /// Data-carrying mutex.
 struct Locked<T>: mu sync.Mutex,val T
 /// Move v into a new mutex-protected slot.

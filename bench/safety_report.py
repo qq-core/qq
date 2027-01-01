@@ -117,7 +117,8 @@ put(d *collections.Deque<Token>,i uint) bool uses state: d.set(i,Token{})
                " value=v.get()\n g=v.lock()\n value+*g.as_mut()+*s.as_ref()\n")
     locks = {"sync.Mutex.acquire", "sync.Mutex.release"}
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
-    assert sites == locks | {"par.LockGuard.close"}, sites
+    if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != locks | {"_core_unsafe.empty"}:
+        raise AssertionError(sites)
     # Swapping an integer, boolean, plain enum or function pointer needs only the mutex operations.
     d = report("""import std/par
 enum Phase: Idle,Ready
