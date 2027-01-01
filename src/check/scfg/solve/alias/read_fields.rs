@@ -354,6 +354,14 @@ pub(in super::super) fn capture_fields(
                 SC_MOVE => op.target == 0,
                 _ => true,
             };
+            // A whole assignment still invalidates the selected field. Scalar siblings stay disjoint.
+            if op.kind == SC_ASSIGN && op.subkind == op_code(crate::ast::AssignOp::Set)
+                && op.flags == 0 && op.place == op.dst
+                && cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len == 0)
+                && blocked.get(&root_key(cfg, op.dst)).is_some_and(|b| b.captured)
+                && let Some((sid, _)) = expr_ty(c, op.origin_expr).and_then(|ty| c.types.struct_id_of(ty))
+                && let Some(record) = c.types.structs.get(sid.0 as usize)
+                && !record.opaque && record.fields.iter().all(|f| is_scalar_ty(c, f.ty)) { continue; }
             // A direct field initializer before the first capture cannot change a live handle.
             let initial = op.kind == SC_ASSIGN && binding && op.block == cfg.entry
                 && cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len == 1

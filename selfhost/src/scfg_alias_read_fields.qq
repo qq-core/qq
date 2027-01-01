@@ -386,6 +386,17 @@ _capture_write(cfg const *Scfg,blocked *Vec<_Effects>,params,pid uint,binding bo
  bit=first_field_bit(place_key(cfg,pid))
  (*blocked)[lid].fields|=if bit==0: ~0 else: bit
 
+// A whole assignment still invalidates the selected field. Scalar siblings stay disjoint.
+_scalar_record(sm *Sema,eid uint) bool:
+ if eid>=sm.einfo.len: return false
+ ty=sm.einfo[eid].ty
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||sm.tys[ty].a>=sm.structs.len: return false
+ si=sm.structs[sm.tys[ty].a]
+ for i..si.f_n:
+  if !is_scalar_ty(sm,sm.sfields[si.f_s+i].ty): return false
+ !si.is_opaque
+
 _capture_effects(sm *Sema,cfg const *Scfg,sum const *ScfgSum,blocked *Vec<_Effects>):
  params=param_count(sm,cfg.fn_id)
  for i..cfg.ops.len:
@@ -395,6 +406,10 @@ _capture_effects(sm *Sema,cfg const *Scfg,sum const *ScfgSum,blocked *Vec<_Effec
     SC_ASSIGN: o.subkind==0||o.subkind==AO_SET
     SC_MOVE: o.target==0
     _: true
+   if o.kind==SC_ASSIGN&&o.subkind==AO_SET&&o.flags==0&&o.place==o.dst:
+    lid=_capture_local(cfg,o.dst,params)
+    if lid<blocked.len&&(*blocked)[lid].captured&&cfg.places[o.dst].projection_n==0:
+     if _scalar_record(sm,o.origin_expr): continue
    // A direct field initializer before the first capture cannot change a live handle.
    initial=false
    if o.kind==SC_ASSIGN&&binding&&o.block==cfg.entry&&o.dst<cfg.places.len:
