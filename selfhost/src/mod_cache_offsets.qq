@@ -54,7 +54,8 @@ Splice._rows<T>(before const *Vec<T>,after *Vec<T>,out *Vec<Move>,
 
 // A comment can move offsets on later lines without moving any executable
 // site. Match both ends of each token and keep the usual typed edit check.
-_tokens(old,fresh const *Ctx,row uint,left,right const []tok.Tok,bounds ?*map.U64Map=none) bool uses alloc:
+_tokens(old,fresh const *Ctx,row uint,left,right const []tok.Tok,bounds ?*map.U64Map=none,
+ isolated ?*bool=none) bool uses alloc:
  if left.len!=right.len: return false
  a=old.exprs[row]
  b=fresh.exprs[row]
@@ -75,6 +76,8 @@ _tokens(old,fresh const *Ctx,row uint,left,right const []tok.Tok,bounds ?*map.U6
   if x[t.start..p]!=y[u.start..q]:
    if changed: return false
    if !_span(t)._matches(a,x)||!_span(u)._matches(b,y): return false
+   // Only the integer may differ if other functions in this file are reused.
+   if same=isolated: *same=p==q&&x[..t.start]==y[..u.start]&&x[p..]==y[q..]
    changed=true
   elif t.kind!=u.kind: return false
   if p!=q&&t.len!=0:
@@ -126,7 +129,8 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
   // Exact offsets already suffice for the graph. A second spelling
   // change can require fresh verification even with a single changed value.
   row=edits.rows[0]
-  if old.exprs[row].kind==EK_INT: edits.fixed_int=_tokens(old,fresh,row,left,right)
+  if old.exprs[row].kind==EK_INT:
+   edits.fixed_int=_tokens(old,fresh,row,left,right,isolated=&edits.isolated)
   return true
  if edits.text_row!=0:
   i=edits.text_row-1

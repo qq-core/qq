@@ -14,7 +14,7 @@ pkg struct Plan:
  reads Vec<mod_cache_scalar_edit.Read>
  dirty,key,saved str
  calls impact.Calls
- requested,equal,ready,mir,mir_image,fixed_int bool
+ requested,equal,ready,mir,mir_image,fixed_int,isolated bool
  leaf Leaf
  proof,candidate uint
  raw Buf
@@ -45,6 +45,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  target=0
  leaf=Leaf{}
  fixed_int=false
+ isolated=false
  if edit=edits:
   returned=false
   if arm||mod_cache_x64_proof.candidate(live,edit,&returned):
@@ -56,6 +57,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
    scalar=if arm: f.ret in tys.T_U64,tys.T_STR else: edit.scalar()||returned
    if scalar&&!edit.calls:
     fixed_int=!arm&&edit.fixed_int
+    isolated=fixed_int&&edit.isolated&&!edit.div_checks
     leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}
  if !equal&&target==0&&mod_cache_x64_proof.comparison(live):
   target=live.fn_undo[0].fid+1
@@ -65,6 +67,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
   if arm: parts.reads.extend_slice(edit.reads[..])
  parts.candidate=target
  parts.fixed_int=fixed_int
+ parts.isolated=isolated
  parts.leaf=leaf
  parts.equal=equal
  // Regenerate the edited module when a wider or narrower token moved columns.

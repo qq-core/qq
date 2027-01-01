@@ -136,7 +136,8 @@ pkg read(sm *Sema,raw str,owners const []byte=[]) uint!short uses alloc:
  if owners.len!=0:
   for fid,b in sm.reach_state.parts.dirty:
    if b!=0: dirty[fid]=1
- file=sm.reach_state.parts.file
+ // The edited function and all static callers are already in the traversal.
+ file=if sm.reach_state.parts.isolated: ast.NO else: sm.reach_state.parts.file
  for fid,f in sm.fns:
   if fid>=sm.reach_state.origin.functions||(file!=ast.NO&&(f.file==file||f.module==file)): dirty[fid]=1
  sm.reach_state.parts.dirty=sm.ctx.sp.dup(dirty[..n] as str)

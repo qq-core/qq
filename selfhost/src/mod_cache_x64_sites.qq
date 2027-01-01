@@ -77,7 +77,8 @@ test "a changed bounds check invalidates the reader and every caller":
 read(i uint) uint: DATA[i]+DATA[i]
 forward(i uint) uint: read(i)
 other() uint: 1
-main() uint: forward(1)+other()
+pick() uint: 1 // old
+main() uint: forward(1)+pick()+other()
 "
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="sites.qq" =src})
@@ -86,21 +87,35 @@ main() uint: forward(1)+other()
  use sm=chk.check(&ctx)
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
  drop_emit.materialize_views(&sm)
+ use digit=str.replace_all(src,"1 // old","2 // old")
+ use comment=str.replace_all(src,"1 // old","2 // new")
+ use edit=mod_cache_scalar_edit.Edits{}
+ use mixed=mod_cache_scalar_edit.Edits{}
+ assert(mod_cache_restore.scalar_parse(src,digit.as_str(),&edit))
+ assert(mod_cache_restore.scalar_parse(src,comment.as_str(),&mixed))
+ assert(edit.fixed_int&&mixed.fixed_int)
+ assert(edit.isolated&&!mixed.isolated)
+ sm.reach_state.parts.isolated=edit.isolated
  _check_callers(&sm)
 
 _check_callers(sm *Sema) uses alloc mem:
  n=sm.fns.len
  sm.reach_state.origin.functions=n
  sm.reach_state.origin.edited=true
- sm.reach_state.parts.file=ast.NO
+ sm.reach_state.parts.file=sm.fns[sm.main_fn].file
  sm.reach_state.parts.expr_limit=sm.ctx.exprs.len
- use empty=vec.zeros<byte>(n)
- sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
+ use seed=vec.zeros<byte>(n)
+ for id,f in sm.fns:
+  if f.name=="pick": seed[id]=1
+ sm.reach_state.parts.dirty=sm.ctx.sp.dup(seed[..] as str)
  use before=_decisions(sm)
  assert(before.len==8+n+8)
  use w=bytes.writer_with_cap(128)
  for i..4: w.u64_le(0)
  assert(mod_cache_x64_deps.write(sm,&w))
+ assert((mod_cache_x64_deps.read(sm,w.as_str()) !_: 0)==w.buf.len)
+ _dirty(sm,false)
+ first=sm.reach_state.parts.dirty
  w.u32_le(before.len)
  sm.reach_state.parts.proof=w.buf.len
  w.str(before.as_str())
@@ -117,15 +132,17 @@ _check_callers(sm *Sema) uses alloc mem:
  changed[pos]=verify_ip.UNUSED_VALUE
  assert(refresh(sm,changed.as_str()))
  _dirty(sm)
- sm.reach_state.parts.dirty=sm.ctx.sp.dup(empty[..] as str)
+ sm.reach_state.parts.dirty=first
  sm.reach_state.parts.mir=false
  assert(refresh(sm,before.as_str()[..before.len-8]))
  _dirty(sm)
 
-_dirty(sm const *Sema):
+_dirty(sm const *Sema,checks bool=true):
  for id,f in sm.fns:
-  if f.name in "read","forward","main","other":
-   assert((sm.reach_state.parts.dirty[id]!=0)==(f.name!="other"))
+  dirty=sm.reach_state.parts.dirty[id]!=0
+  if f.name in "pick","main": assert(dirty)
+  elif f.name in "read","forward": assert(dirty==checks)
+  elif f.name=="other": assert(!dirty)
 
 _decisions(sm *Sema) Buf uses alloc mem:
  use live=reach.compute(sm,sm.main_fn,false)
