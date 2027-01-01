@@ -83,7 +83,7 @@ _deep_context(parent *Context,n uint) Context uses alloc sync:
 
 _parent_parts(s const *_ContextState) (par.SharedLock<_WaitHub>,?par.Shared<_CancelLink>) uses sync:
  chain ?par.Shared<_CancelLink>=none
- if link=opt.as_ref(&s.chain): chain=link.clone()
+ if link=s.chain: chain=link.clone()
  (s.hub.clone(),chain)
 
 /// Return the effective monotonic deadline, or none if no deadline applies.
@@ -118,22 +118,23 @@ _WaitHub._attach(id,parent uint):
  if head!=0: branches.ref_mut(head - 1).prev=id
 
 // Each live waiter or watch pins its chain and its branch.
-_WaitHub._branch(chain0 const *?par.Shared<_CancelLink>) uint uses alloc sync:
- chain=opt.as_ref(chain0)
- first,child=(0,0)
- while link=chain:
+_WaitHub._branch(chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
+ if link=*chain:
   token=link.as_ref()
-  id=token.branch.load()
-  if id!=0:
-   _attach(child,id)
-   return if first==0: id else: first
-  b=_allocate_branch()
-  token.branch.store(b)
-  _attach(child,b)
-  if first==0: first=b
-  child=b
-  chain=opt.as_ref(&token.parent)
- first
+  first,child=(0,0)
+  while true:
+   id=token.branch.load()
+   if id!=0:
+    _attach(child,id)
+    return if first==0: id else: first
+   b=_allocate_branch()
+   token.branch.store(b)
+   _attach(child,b)
+   if first==0: first=b
+   child=b
+   if up=token.parent: token=up.as_ref()
+   else: return first
+ 0
 
 _WaitHub._free_branch(id uint) uint uses alloc sync:
  b=branches.ref(id - 1)
@@ -145,17 +146,16 @@ _WaitHub._free_branch(id uint) uint uses alloc sync:
  free_branch=id
  parent
 
-_WaitHub._prune(id uint,chain0 const *?par.Shared<_CancelLink>) uses alloc sync:
- b=id
- chain=opt.as_ref(chain0)
- while b!=0:
-  entry=branches.ref(b - 1)
-  if entry.first_watch!=0||entry.first_child!=0||(entry.state & ~_NOTIFIED)!=0: return
-  let link=chain else: break
+_WaitHub._prune(b uint,chain const *?par.Shared<_CancelLink>) uses alloc sync:
+ if link=*chain:
   token=link.as_ref()
-  token.branch.store(0)
-  b=_free_branch(b)
-  chain=opt.as_ref(&token.parent)
+  while b!=0:
+   entry=branches.ref(b - 1)
+   if entry.first_watch!=0||entry.first_child!=0||(entry.state & ~_NOTIFIED)!=0: return
+   token.branch.store(0)
+   b=_free_branch(b)
+   if up=token.parent: token=up.as_ref()
+   else: return
 
 _WaitHub._insert(ready par.Shared<sync.Chan<byte>>,chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
  parent=_branch(chain)
@@ -276,21 +276,20 @@ _wake_cancel(s const *_ContextState,node const *_CancelLink) uses sync:
 Context.cancel() uses sync:
  s=_state.as_ref()
  if !s.owns_cancel: return
- if link=opt.as_ref(&s.chain):
+ if link=s.chain:
   node=link.as_ref()
   flag=&node.flag
   if flag.load()==0&&flag.cas(0,1)==0: _wake_cancel(s,node)
 
 /// Return true if this context or an ancestor has been canceled.
 Context.is_canceled() bool uses sync:
- s=_state.as_ref()
- // The context owns the first link. Each link owns the next.
- chain=opt.as_ref(&s.chain)
- while true:
-  let link=chain else: return false
-  node=link.as_ref()
-  if node.flag.load()!=0: return true
-  chain=opt.as_ref(&node.parent)
+ if first=_state.as_ref().chain:
+  node=first.as_ref()
+  while node.flag.load()==0:
+   if up=node.parent: node=up.as_ref()
+   else: return false
+  return true
+ false
 
 /// Return true only if a deadline is set and has been reached.
 Context.is_expired() bool uses io:
