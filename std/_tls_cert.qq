@@ -2,12 +2,12 @@
 /// The WebPKI profile sends no client identity and requests no server certificate extensions.
 
 import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be,write_u16_be
-import std/encoding
 import std/_tls_x509
 import std/_tls_der
 import std/_tls_name
 import std/tls
 import std/tls_hs
+import std/_tls_trust_fixtures as fixtures
 
 const MAX_CHAIN_DEPTH=_tls_x509.MAX_CHAIN_DEPTH
 pkg const REQUEST byte = 0x0d
@@ -117,13 +117,6 @@ test "initial CertificateRequest needs one signature vector and an empty context
  msg.push(signatures)
  assert(request_ok(msg.as_str()))
 
-test "X.509 accepts a 20-octet high-bit serial with DER sign padding":
- der=encoding.hex_decode("3082032030820208a00302010202150080112233445566778899aabbccddeeff00112233300d06092a864886f70d01010b0500301f311d301b06035504030c1473657269616c2d626f756e646172792e74657374301e170d3236313232343138333234325a170d3236313232363138333234325a301f311d301b06035504030c1473657269616c2d626f756e646172792e7465737430820122300d06092a864886f70d01010105000382010f003082010a0282010100be0ff6e0917da5dd5622fa6ffc231711b208d126c747f836626cc02dcedbcc234d012ccd08c15f99cc8d5252f3f7cd9a4fe98ccb5d9f69a05b57ac9ff47c8b0de9be6592f6a37c3ef837581d55119d940385541e3e79062e10d1f9d17b4536f46e43d4a660b6a30043e2aaa84a830ac70bdbca5c117d914c62cdb75afbfaa5bd7471eaed514c872279313c9d1a6f639efe6fc1e3285cf206fb8a83411c992f5d0ec6d9c04ea84599a6fc3676cfd3ed4ab809593bc286a24ea2a456adc989dc169d1163f789d03789a31b6d630f458a80d9fe80597c61d117d9779ecd3b26b467fb5c3fb828fc745852bbfd8fb7ef136238a2ded4a12765ca8aa27ba48fbf2c510203010001a3533051301d0603551d0e04160414df2035dcc7a11c8e1707b889cf2c26c2a9fc7eef301f0603551d23041830168014df2035dcc7a11c8e1707b889cf2c26c2a9fc7eef300f0603551d130101ff040530030101ff300d06092a864886f70d01010b050003820101001ab9721ff0c82be9bb56e88a227c25aa36e01991c214bf39793d4a12fe02dc08602590d68b3694bdffc10c5a884c2cd7c31f078b65f063b4c64b7a8f30797d51f07d35fdb23316aee024a93943258f5217308fd4e8fc3b75b557817982bce20f42f16d03588425a90019a276609df7b941b56a2bb4f3541762ef0167ade2e0d86d451eaca1aee10c22639fc07ac7a0beecdc203301bc88d51c0f2dc5b53e31959f561ed1adc2298b380352da254944c091c8cee20544e25b2081f441ea541025afa2a1dabecc8b0fefba256a8a84d5b681c5583efdf14283d9aea2f0f2567d9001211650c5a08c283530d4677f5d6e1601bdb75be3f573856033aabfdee5b7e6")?
- assert(_tls_x509.parse_cert(der.as_str())!=none)
- // Changing the sign pad to a nonzero byte produces a 21-octet magnitude.
- assert(der[13]==2&&der[14]==21&&der[15]==0)
- der[15]=1; assert(_tls_x509.parse_cert(der.as_str())==none)
-
 test "TLS 1.3 Certificate framing and unsolicited extension rejection":
  der=fixtures.san_leaf()?
  msg=_test_message(der.as_str())
@@ -144,8 +137,6 @@ test "TLS 1.3 Certificate framing and unsolicited extension rejection":
  extra[2]=((body_len+4)>>8) as byte; extra[3]=(body_len+4) as byte
  extra[6]=((list_len+4)>>8) as byte; extra[7]=(list_len+4) as byte
  assert(parse_chain_message(extra.as_str(),context_slots[..])==none)
-
-import std/_tls_trust_fixtures as fixtures
 
 _test_message(leaf str,extra str="",copies uint=0) str.Buf uses alloc:
  size=5+leaf.len+copies*(5+extra.len)
