@@ -1,14 +1,17 @@
 /// Display thread capabilities for public types.
 import ast.*;import pool.*;import tok.*;import tys.*
+import scfg_split: ThreadCaps
 
-_labels(sm *Sema,ty uint) str uses alloc mem:
- send,shared=scfg_split.thread_capabilities(sm,ty)
- if shared: "Send, Sync" elif send: "Send" else: ""
+_labels(caps ThreadCaps) str:
+ match caps:
+  ThreadCaps.send_sync: "Send, Sync"
+  ThreadCaps.send: "Send"
+  ThreadCaps.unknown,ThreadCaps.neither: ""
 
 pkg labels(sm *Sema,mi uint,dl Decl) str uses alloc mem:
  if !(dl.kind in DK_STRUCT,DK_ENUM)||dl.b!=0||dl.is_opaque: return ""
  ty=sm.lookup_user_ty(mi,dl.name)
- _labels(sm,ty)
+ _labels(scfg_split.thread_capabilities(sm,ty))
 
 pkg append(sm *Sema,mi uint,dl Decl,out *Buf) uses alloc mem:
  badge=labels(sm,mi,dl)
@@ -130,6 +133,15 @@ pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf,rid uint=NO) u
  if ty==NO:
   out.push("Could not resolve the type arguments for thread safety. Verify the type with qq check.\n")
   return
- badge=_labels(sm,ty)
- if badge.len>0: out.push(f"Thread safety: {badge} for {raw}\n")
- else: out.push(f"Verify thread safety for {raw} with qq check.\n")
+ caps=scfg_split.thread_capabilities(sm,ty)
+ if caps==ThreadCaps.unknown:
+  out.push(f"Verify thread safety for {raw} with qq check.\n")
+ elif caps==ThreadCaps.neither:
+  out.push(f"{raw} is neither Send nor Sync")
+  elem=safety_util.send_container_elem(sm,ty)
+  if elem!=NO:
+   payload=scfg_split.thread_capabilities(sm,elem)
+   if payload==ThreadCaps.neither: out.push(" because its element lacks Send")
+   elif payload==ThreadCaps.send: out.push(" because its element lacks Sync")
+  out.push(".\n")
+ else: out.push(f"Thread safety: {_labels(caps)} for {raw}\n")

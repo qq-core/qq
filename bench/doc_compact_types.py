@@ -81,6 +81,24 @@ def check_generic_thread_safety(compiler, sdk, local):
         if labels != [[], ['Thread safety: Send for Locked<uint>'], []]:
             raise AssertionError(result)
 
+        # Rejection is conclusive for these two different element requirements.
+        # Whether a function value uses shared state depends on the caller.
+        cases = {
+            'Shared<sync.Pool>': 'Shared<sync.Pool> is neither Send nor Sync because its element lacks Send.',
+            'Shared<sync.Mutex>': 'Shared<sync.Mutex> is neither Send nor Sync because its element lacks Sync.',
+            'SharedLock<sync.Mutex>': 'Thread safety: Send, Sync for SharedLock<sync.Mutex>',
+            'Shared<Fn() int>': 'Shared<Fn() int> is neither Send nor Sync because its element lacks Send.',
+            'Shared<fn() int>': 'Verify thread safety for Shared<fn() int> with qq check.',
+        }
+        result = run(compiler, sdk, 'doc', *flags, *(f'std/par.{name}' for name in cases))
+        if result.returncode or result.stderr:
+            raise AssertionError(result)
+        for line, card in zip(cases.values(), result.stdout.strip().split('\n\n'), strict=True):
+            notes = [row for row in card.splitlines() if row.startswith(('Thread safety:', 'Verify thread safety'))
+                     or ' is neither Send nor Sync' in row]
+            if notes != [line]:
+                raise AssertionError((line, card))
+
     quoted = "std/north/it's.Packet"
     nested = local / 'north'
     nested.mkdir(exist_ok=True)

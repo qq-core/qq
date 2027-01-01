@@ -166,19 +166,23 @@ _check_par_call_e134(sm *Sema,eid uint) bool uses alloc mem:
   return check_par_fn_e134(sm,sm.einfo[eid].r1,NO)
  false
 
+pkg enum ThreadCaps: unknown,neither,send,send_sync
+
 /// Query the type properties that can be established without a client program.
-pkg thread_capabilities(sm *Sema,ty uint) (bool,bool) uses alloc mem:
- if ty==NO||ty==T_ERR||!safety_util.is_send_ty0(sm,ty): return (false,false)
+pkg thread_capabilities(sm *Sema,ty uint) ThreadCaps uses alloc mem:
+ if ty==NO||ty==T_ERR: return ThreadCaps.unknown
+ if !safety_util.is_send_ty0(sm,ty): return ThreadCaps.neither
  use seen=vec.new<uint>()
- if check_send_ty(sm,ty,2,&seen)!=0: return (false,false)
+ diag=check_send_ty(sm,ty,2,&seen)
  for key in seen:
   id=key>>2
   t=sm.tys[id]
   // A client can add stateful function values or mutable globals.
-  if t.kind==K_FNPTR||(t.kind==K_STRUCT&&sm.structs[t.a].is_opaque): return (false,false)
-  if sm.globals.len==0&&safety_flags.close_uses_state(sm,id,check_decl=true): return (false,false)
+  if t.kind==K_FNPTR||(t.kind==K_STRUCT&&sm.structs[t.a].is_opaque): return ThreadCaps.unknown
+  if (diag!=0||sm.globals.len==0)&&safety_flags.close_uses_state(sm,id,check_decl=true): return ThreadCaps.unknown
+ if diag!=0: return ThreadCaps.neither
  seen.clear()
- (true,check_send_ty(sm,ty,3,&seen)==0)
+ if check_send_ty(sm,ty,3,&seen)==0: ThreadCaps.send_sync else: ThreadCaps.send
 
 // Extract an explicit slice over a supported local with simple bounds.
 _extract_split(sm *Sema,fn_id,eid uint,dynamic,guarded bool) ?ScfgSplit:
