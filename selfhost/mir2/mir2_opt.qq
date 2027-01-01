@@ -6,17 +6,26 @@ import storage: Storage
 import mir2_checks
 import mir2_flow
 import mir2_scalar
+import mir2_sink
 import std/mem
 
 /// Pass an empty previous body to retain the verified original on change.
 optimize(m *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none,previous ?*Mir=none) bool uses alloc:
  if verify.check_body(m,table,fid,layouts)!=none: return false
  use out=Mir{}
- if mir2_flow.supported(m):
+ scalar=mir2_flow.supported(m)
+ if scalar:
   if !mir2_scalar.rewrite(m,table,fid,layouts,&out): return false
   if out.blocks.len==0: return true
  elif !mir2_checks.simplify(m,layouts,&out): return true
  if verify.check_body(&out,table,fid,layouts)!=none: return false
+ // The selector retries the original if a reduction spills. Delay
+ // expressions only when neither verified body fits its registers.
+ if scalar:
+  use delayed=Mir{}
+  if mir2_sink.retry(m,&out,&delayed):
+   if verify.check_body(&delayed,table,fid,layouts)!=none: return false
+   if mir2_sink.fits(&delayed): mem.swap(&out,&delayed)
  mem.swap(m,&out)
  if old=previous: mem.swap(old,&out)
  true

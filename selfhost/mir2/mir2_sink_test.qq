@@ -1,0 +1,277 @@
+import ir.*
+import mir2_opt_test: check,run
+import signatures
+import verify
+import mir2_sink
+import regalloc: Bank,RegisterFile,scalar_homes
+import types: U64,BOOL,I64,I8
+
+// The two transfers permute six saved expressions. Some still need
+// the original x after the loop has updated its accumulator.
+_loop(divide,rotate,shared_count bool,ty byte,series bool=false,wide bool=false,op byte=ADD) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ a=m.add(Inst{op=if divide: DIV else: ADD ty=ty x=0 y=1 loc=SourceLoc{line=4 col=1}})
+ b=m.add(Inst{op=BIT_XOR =ty x=a y=1})
+ c=m.add(Inst{op=MUL =ty x=a y=0})
+ d=m.add(Inst{op=SUB =ty x=c y=b})
+ e=m.add(Inst{op=SHL =ty x=b y=0})
+ f=m.add(Inst{op=BIT_OR =ty x=1 y=c})
+ // The count can supply the accumulator as well as the update.
+ seed=if shared_count: 2 else: 0
+ width=if wide: 10 else: 9
+ outputs=if series: width-1 else: 7
+ g=if wide: m.add(Inst{op=BIT_XOR =ty x=e y=1}) else: 0
+ inputs=[seed,1,2,a,b,c,d,e,f,g]
+ tags=[ty,ty,ty,ty,ty,ty,ty,ty,ty,ty]
+ start=m.edge(1,inputs[..width])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ head=m.start(tags[..width])
+ zero=m.add(Inst{op=LIT =ty})
+ test_id=m.add(Inst{op=GT ty=BOOL x=h+2 y=zero})
+ body_args=[h+2,h,h+1,h+7,h+6,h+5,h+4,h+3,h+8,h+9]
+ exit_args=[h,h+7,h+3,h+5,h+4,h+6,h+8,h+1,h+9]
+ yes=m.edge(2,body_args[..width])
+ no=m.edge(3,exit_args[..outputs])
+ m.finish(head,Term{kind=BRANCH value=test_id =yes =no})
+ n=m.code.len
+ body=m.start(tags[..width])
+ x=m.add(Inst{=op =ty x=n+1 y=if series: n else: n+2})
+ one=m.add(Inst{op=LIT =ty x=1})
+ step=m.add(Inst{op=SUB =ty x=n y=one})
+ first=if rotate: n+6 else: n+7
+ second=if rotate: n+7 else: n+6
+ again=[x,n+2,step,first,second,n+5,n+4,n+3,n+8,n+9]
+ back=m.edge(1,again[..width])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ exit=m.start(tags[..outputs])
+ result=q
+ for i in 1..outputs:
+  result=m.add(Inst{op=if i&1==0: ADD else: BIT_XOR ty=ty x=result y=q+i})
+ result=m.add(Inst{op=SUB =ty x=result y=q+1})
+ if !series:
+  k=m.add(Inst{op=LIT =ty x=17})
+  result=m.add(Inst{op=MUL =ty x=result y=k})
+ m.finish(exit,Term{kind=RET value=result})
+ m
+
+_words(m const *Mir) uint uses alloc panic:
+ file=RegisterFile{gp=Bank{regs=0xff}}
+ use p=scalar_homes(m,file) else: trap()
+ assert(p.valid(m,file))
+ p.words
+
+_compare(divide,rotate bool,shared_count bool=false) uses alloc panic:
+ ty=if divide: U64 else: I64
+ use table=signatures.new(1)
+ table.define(0,[ty,ty,ty],ty)
+ use m=_loop(divide,rotate,shared_count,ty)
+ use before=_loop(divide,rotate,shared_count,ty)
+ check(&m,&table)
+ for n in [0,1,2,11]:
+  for z in [0,1,17,~0]:
+   for x in [7,1<<63,~0]:
+    args=[x,z,n]
+    assert(run(&before,args)==run(&m,args))
+ if !divide:
+  for n in [1<<63,(1<<63)+1,~0]:
+   args=[~0,7,n]
+   assert(run(&before,args)==run(&m,args))
+ if divide:
+  assert(m.code[m.blocks[0].params].op==DIV)
+  assert(run(&m,[7,0,0]).line==4)
+ if rotate:
+  assert(m.blocks.len==3)
+  // The update selects odd and even outputs separately.
+  assert(m.blocks[1].term.kind==BRANCH)
+ else:
+  assert(m.blocks.len==1)
+  assert(_words(&before)>0&&_words(&m)==0)
+
+test "delay shared exit expressions without changing the original accumulator":
+ _compare(false,false)
+ _compare(false,false,shared_count=true)
+
+test "leave the entry division in place and distinguish a rotating pair from a copy":
+ _compare(true,true)
+ _compare(true,false)
+
+// A triangular sum needs more temporaries than the original loop.
+// Only the signed count needs a clamp.
+test "charge the signed clamp against the original spill count":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for wide in [false,true]:
+   use before=_loop(false,false,false,ty,series=true,wide=wide)
+   use m=_loop(false,false,false,ty,series=true,wide=wide)
+   check(&m,&table)
+   assert(_words(&before)==(if wide: 3 else: 2))
+   assert((m.blocks.len==1)==(wide||ty==U64))
+   if m.blocks.len!=1: assert(m.blocks.len==3&&_words(&m)>2)
+   else: assert(_words(&m)==0)
+   for n in [0,1,7,31]:
+    args=[0x181,3,n]
+    assert(run(&before,args)==run(&m,args))
+
+// Reuse a count as both accumulator and update input and repeat the
+// count on shared argument spans.
+_guard(op byte,reverse bool,ty byte=I64,factor uint=0,twice bool=false,counter byte=0) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ a=m.add(Inst{op=ADD =ty x=0 y=1})
+ b=m.add(Inst{op=MUL =ty x=a y=1})
+ c=m.add(Inst{op=BIT_XOR =ty x=0 y=b})
+ d=m.add(Inst{op=BIT_AND =ty x=0 y=1})
+ e=m.add(Inst{op=SUB =ty x=0 y=1})
+ f=m.add(Inst{op=BIT_OR =ty x=a y=e})
+ guard=if counter==0: ty else: counter
+ n=if guard==ty: 2 else: m.add(Inst{op=INT_CAST ty=guard x=2})
+ zero=m.add(Inst{op=LIT ty=guard})
+ cond=m.add(Inst{op=LT ty=BOOL x=zero y=n})
+ yes=m.edge(1,[2,1,2,a,b,c,d,e,f])
+ no=Edge{target=2 first=yes.first count=yes.count}
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ h=m.code.len
+ step=m.start([ty,ty,ty,ty,ty,ty,ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ left=if op==ADD: h elif reverse: one else: h+2
+ right=if reverse||op==ADD: h+2 else: one
+ delta=m.add(Inst{=op =ty x=left y=right loc=SourceLoc{line=5 col=7}})
+ update=m.add(Inst{op=ADD =ty x=h y=delta})
+ edge=m.edge(2,[update,h+1,h+2,h+3,h+4,h+5,h+6,h+7,h+8])
+ m.finish(step,Term{kind=JUMP yes=edge})
+ q=m.code.len
+ exit=m.start([ty,ty,ty,ty,ty,ty,ty,ty,ty])
+ r=q
+ for j in [6,2,4,8,1,7,5,3]:
+  r=m.add(Inst{op=BIT_XOR =ty x=r y=q+j})
+ if factor!=0:
+  narrow=m.add(Inst{op=INT_CAST ty=I8 x=r})
+  wide=m.add(Inst{op=INT_CAST =ty x=narrow})
+  k=m.add(Inst{op=LIT =ty x=factor})
+  product=m.add(Inst{op=MUL =ty x=wide y=k})
+  r=m.add(Inst{op=if twice: MUL else: BIT_XOR ty=ty x=product y=k})
+ m.finish(exit,Term{kind=RET value=r})
+ m
+
+test "clamp all shared count inputs to the delta and preserve the original base":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ for op in [SHL,SHR,DIV,REM,ADD]:
+  for reverse in [false,true]:
+   if op==ADD&&reverse: continue
+   use before=_guard(op,reverse)
+   assert(verify.check_body(&before,&table,0)==none)
+   assert(mir2_sink.candidate(&before)&&_words(&before)>0)
+   use after=Mir{}
+   move=mir2_sink.delay(&before,&after)
+   assert(move==(!reverse&&(op in SHL,SHR,ADD)))
+   assert(run(&before,[7,3,0]).trap==0)
+   if !move:
+    assert(after.code.len==0)
+    continue
+   assert(verify.check_body(&after,&table,0)==none)
+   assert(after.blocks.len==1&&_words(&after)==0)
+   for z in [0,1,3,7,~0,1<<63,(1<<63)+1,(1<<63)-1]:
+    args=[7,3,z]
+    assert(run(&before,args)==run(&after,args))
+
+// The product follows a narrowing cast. A literal also consumed by
+// the final xor must keep its original value.
+test "fold dependent products after the cast and retain shared literals":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for k in [3,11,13,17,19,21,25,31,33,37,41,73,127,129,257,1<<63,(1<<63)+1,~0]:
+   use before=_guard(ADD,false,ty,k)
+   assert(verify.check_body(&before,&table,0)==none)
+   use after=Mir{}
+   assert(mir2_sink.delay(&before,&after))
+   assert(verify.check_body(&after,&table,0)==none)
+   product=after.code[after.code[after.blocks[0].term.value].x]
+   expected=if k in 31,127: SUB elif k==3||k==(1<<63)||k==~0: MUL else: ADD
+   assert(product.op==expected)
+   for n in [0,1,7,31,1<<63,~0]:
+    args=[0x181,3,n]
+    assert(run(&before,args)==run(&after,args))
+
+ // Both products consume the same literal. No other user needs it.
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ use before=_guard(ADD,false,factor=11,twice=true)
+ assert(verify.check_body(&before,&table,0)==none)
+ use after=Mir{}
+ assert(mir2_sink.delay(&before,&after))
+ assert(verify.check_body(&after,&table,0)==none)
+ for v in after.code: assert(v.op!=LIT||v.x!=11)
+ args=[0x181,3,0]
+ assert(run(&before,args)==run(&after,args))
+
+// The signed guard costs three operations on the zero-trip path.
+// Only the live product of the updated word earns the exception.
+test "require a shorter return path when few original words spill":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ for mode in 0..4:
+  use m=_guard(ADD,false,factor=if mode==0: 3 else: 11)
+  last=m.code.len-1
+  narrow=last-4
+  assert(m.code[narrow].op==INT_CAST)
+  if mode==1:
+   // Compute the product from an independent parameter.
+   m.code[last].y=m.code[narrow].x
+   m.code[narrow].x=m.blocks[2].first+1
+  if mode==2: m.blocks[2].term.value=m.code[narrow].x
+  assert(verify.check_body(&m,&table,0)==none)
+  use out=Mir{}
+  changed=mir2_sink.delay(&m,&out,tight=true)
+  assert(changed==(mode==3))
+  if !changed:
+   assert(out.code.len==0)
+   continue
+  assert(verify.check_body(&out,&table,0)==none)
+  args=[0x181,3,~0]
+  assert(run(&m,args)==run(&out,args))
+
+test "mask the bit update with the original signed or unsigned guard":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for op in [BIT_OR,BIT_AND]:
+   for shared in [false,true]:
+    use before=_loop(false,false,shared,ty,op=op)
+    use m=_loop(false,false,shared,ty,op=op)
+    check(&m,&table)
+    for n in [0,1,2,5]:
+     args=[0x11112222,0xff00ff00,n]
+     assert(run(&before,args)==run(&m,args))
+    if ty==I64:
+     for n in [1<<63,(1<<63)+1,~0]:
+      args=[~0,1<<63,n]
+      assert(run(&before,args)==run(&m,args))
+    assert(m.blocks.len==1&&_words(&before)>0&&_words(&m)==0)
+
+// A saved unsigned word can be the signed count or vice versa.
+// Both operands still see the original bits when the guard succeeds.
+test "use the comparison type for the mask and keep conditional traps":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  guard=if ty==I64: U64 else: I64
+  for op in [BIT_AND,BIT_OR]:
+   for delta in [SUB,DIV,REM]:
+    use m=_guard(delta,true,ty,counter=guard)
+    m.code[m.blocks[1].end-1].op=op
+    assert(verify.check_body(&m,&table,0)==none)
+    use after=Mir{}
+    assert(mir2_sink.delay(&m,&after)==(delta==SUB))
+    if delta!=SUB:
+     assert(after.code.len==0&&run(&m,[13,5,0]).trap==0)
+     continue
+    assert(verify.check_body(&after,&table,0)==none)
+    for n in [0,1,2,7,(1<<63)-1,1<<63,(1<<63)+1,~0]:
+     args=[13,5,n]
+     assert(run(&m,args)==run(&after,args))

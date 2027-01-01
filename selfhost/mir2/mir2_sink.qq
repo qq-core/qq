@@ -1,0 +1,336 @@
+/// Fold a conditional word update into its exit. Schedule saved
+/// expressions near their consumers to bound the number of live words.
+import ir.*
+import types: I64,U64
+import mir2_factor
+import mir2_accumulate
+import mir2_rewrite: Writer,writer
+import liveness: measure
+import std/vec
+
+// The direct x64 leaf selector reserves eight general registers.
+const WORDS=8
+
+struct Plan:
+ keep Vec<bool>
+ source,next Vec<uint>
+ path Vec<byte>
+
+_shared(m const *Mir,readers const []uint,id uint) bool:
+ readers[id]>1&&!(m.code[id].op in PARAM,LIT)
+
+// Keep both paths of a forwarded expression until its exit users
+// are known. The update must have no other use of that parameter.
+Plan.columns(m const *Mir,readers []uint) uint:
+ t=m.blocks[0].term
+ b=m.blocks[1]
+ jump=b.term.yes
+ x=m.blocks[2]
+ count=0
+ first=x.first+x.params
+ for j in 0..x.params:
+  root=m.args[t.no.first+j]
+  copy=m.args[jump.first+j]
+  id=x.first+j
+  if copy==b.end-1:
+   path[id]=1
+   continue
+  // Compute an independent first operand alongside the update.
+  v=m.code[root]
+  early=first<x.end&&infix(m.code[first].op)&&(m.code[first].x==id||m.code[first].y==id)
+  if early: early=infix(v.op)&&!_shared(m,readers,v.x)&&!_shared(m,readers,v.y)
+  if early||readers[copy]!=1||readers[id]==0||v.op in PARAM,DIV,REM:
+   continue
+  source[id]=root
+  keep[id]=false
+  count++
+ // Decide which expressions to keep before removing any readers.
+ for id in x.first..first:
+  if !keep[id]: readers[source[id]]-=2
+ count
+
+_need(site []uint,id,at uint):
+ site[id] min=at
+
+Plan.request(site []uint,id,at uint):
+ if !keep[id]: _need(site,source[id],at)
+
+// A remaining reader outside the delayed graph keeps the definition
+// at entry. The merged exit can still read the original definition.
+Plan.schedule(m const *Mir,readers []uint) bool uses alloc:
+ a=m.blocks[0]
+ x=m.blocks[2]
+ use site=vec.filled<uint>(a.end,~0)
+ for i in x.first+x.params..x.end:
+  v=m.code[i]
+  if v.op==LIT: continue
+  // Track the path from the updated word to the return. A product
+  // on an independent branch cannot shorten this path.
+  path[i]=path[v.x]
+  if v.op!=INT_CAST: path[i] max=path[v.y]
+  // A local product has two local inputs. Omit its literal if
+  // every use is covered, keeping any shared constant intact.
+  if product_for(m,x,v)!=none:
+   path[i]=2
+   readers[v.y]--
+   if readers[v.y]==0: keep[v.y]=false
+   continue
+  request(site[..],v.x,i)
+  if v.op!=INT_CAST: request(site[..],v.y,i)
+ request(site[..],x.term.value,x.end)
+ id=a.end
+ while id!=0:
+  id--
+  at=site[id]
+  if at==~0: continue
+  v=m.code[id]
+  // An immediate can be used in both blocks without a transfer.
+  if v.op!=LIT&&(readers[id]!=0||v.op in PARAM,DIV,REM):
+   continue
+  keep[id]=readers[id]!=0
+  next[id]=next[at]
+  next[at]=id
+  if v.op==LIT: continue
+  readers[v.x]--
+  _need(site[..],v.x,at)
+  if v.op!=INT_CAST:
+   readers[v.y]--
+   _need(site[..],v.y,at)
+ path[x.term.value]==2
+
+Plan.resolve(id uint) uint: if keep[id]: id else: source[id]
+
+struct Product: shift,scale uint,subtract bool
+
+// A dependent word product can use either two scaled sums or a
+// shift and an add or subtract. Stop at the operand, including a cast.
+Plan.product_for(m const *Mir,b Block,v Inst) ?Product:
+ if v.op!=MUL||!(v.ty in I64,U64)||v.x<b.first+b.params||path[v.x]==0: return none
+ k=m.code[v.y]
+ if k.op!=LIT||k.x<=9||(k.x&1)==0: return none
+ if popcnt(k.x+1)==1: return Product{shift=ctz(k.x+1) scale=1 subtract=true}
+ step=k.x-1
+ amount=ctz(step)
+ shift=amount
+ shift min=3
+ scale=step>>shift
+ if scale in 2,3,5,9: return Product{=shift =scale}
+ if popcnt(step)==1: return Product{shift=amount scale=1}
+ none
+
+Product.emit(out *Mir,v Inst,base uint) uint uses alloc:
+ low=base
+ if scale!=1:
+  factor=out.add(Inst{op=LIT ty=v.ty x=scale})
+  low=out.add(Inst{op=MUL ty=v.ty x=base y=factor loc=v.loc})
+ distance=out.add(Inst{op=LIT ty=v.ty x=shift})
+ high=out.add(Inst{op=SHL ty=v.ty x=low y=distance loc=v.loc})
+ out.add(Inst{op=if subtract: SUB else: ADD ty=v.ty x=high y=base loc=v.loc})
+
+Plan.emit_exit(m const *Mir,w *Writer,out *Mir,b Block) uses alloc:
+ for i in b.first+b.params..=b.end:
+  id=next[i]
+  while id!=~0:
+   value=w.emit(m,out,m.code[id])
+   w.ids[id]=value
+   id=next[id]
+  if i==b.end: break
+  if !keep[i]: continue
+  v=m.code[i]
+  if p=product_for(m,b,v):
+   product=p.emit(out,v,w.ids[v.x])
+   w.ids[i]=product
+   continue
+  if v.op!=LIT:
+   v.x=resolve(v.x)
+   if v.op!=INT_CAST: v.y=resolve(v.y)
+  value=w.emit(m,out,v)
+  w.ids[i]=value
+
+// Only the final word update can distinguish the two paths. Each
+// other column must forward the same input, in either parameter order.
+_update(m const *Mir) bool:
+ t=m.blocks[0].term
+ b=m.blocks[1]
+ end=b.first+b.params
+ if end>=b.end: return false
+ last=b.end-1
+ v=m.code[last]
+ if !(v.op in ADD,SUB,BIT_AND,BIT_OR)||!(v.ty in I64,U64)||v.x>=end: return false
+ for i in end..last:
+  if m.code[i].op in DIV,REM: return false
+ e=b.term.yes
+ changed=false
+ for j in 0..e.count:
+  arg=m.args[e.first+j]
+  if arg==last:
+   arg=v.x
+   changed=true
+  if arg>=end||m.args[t.yes.first+(arg-b.first)]!=m.args[t.no.first+j]: return false
+ changed
+
+// Recover the tested word in either operand order. A zero literal
+// stays zero across an integer cast.
+_positive(m const *Mir) ?uint:
+ v=m.code[m.blocks[0].term.value]
+ if !(v.op in GT,LT): return none
+ n=if v.op==GT: v.x else: v.y
+ zero=m.code[if v.op==GT: v.y else: v.x]
+ if zero.op==INT_CAST: zero=m.code[zero.x]
+ if zero.op!=LIT||zero.x!=0||!(m.code[n].ty in I64,U64): return none
+ n
+
+// A zero trip count must leave the accumulator unchanged. Track
+// only values guaranteed to be zero then, even for a shared operand.
+_neutral(m const *Mir,n uint) bool uses alloc:
+ e=m.blocks[0].term.yes
+ b=m.blocks[1]
+ use zero=vec.filled(b.end-b.first,false)
+ for j in 0..e.count: zero[j]=m.args[e.first+j]==n
+ last=b.end-1
+ for i in b.first+b.params..last:
+  v=m.code[i]
+  at=i-b.first
+  if v.op==LIT:
+   zero[at]=v.x==0
+   continue
+  a=zero[v.x-b.first]
+  zero[at]=match v.op:
+   INT_CAST,SHL,SHR: a
+   MUL,BIT_AND: a||zero[v.y-b.first]
+   ADD,SUB,BIT_OR,BIT_XOR: a&&zero[v.y-b.first]
+   _: false
+ zero[m.code[last].y-b.first]
+
+// Supply a nonnegative count only to the expression for the delta.
+// Every other use, including the base, still sees the original word.
+_count(out *Mir,n uint) uint uses alloc:
+ if out.code[n].ty==U64: return n
+ shift=out.add(Inst{op=LIT ty=I64 x=63})
+ sign=out.add(Inst{op=SHR ty=I64 x=n y=shift})
+ negative=out.add(Inst{op=BIT_AND ty=I64 x=n y=sign})
+ out.add(Inst{op=BIT_XOR ty=I64 x=n y=negative})
+
+// For signed n, n | (n-1) has its sign bit set exactly when n<=0,
+// including the minimum word. For unsigned n, n | -n sets that bit
+// on every nonzero input. Sign extend before converting to the operand.
+_mask(out *Mir,v Inst,n,value uint) uint uses alloc:
+ ty=out.code[n].ty
+ signed=ty==I64
+ k=out.add(Inst{op=LIT =ty x=if signed: 1 else: 0})
+ y=if signed: n else: k
+ z=if signed: k else: n
+ prev=out.add(Inst{op=SUB =ty x=y y=z})
+ word=out.add(Inst{op=BIT_OR =ty x=n y=prev})
+ if !signed: word=out.add(Inst{op=INT_CAST ty=I64 x=word})
+ shift=out.add(Inst{op=LIT ty=I64 x=63})
+ mask=out.add(Inst{op=SHR ty=I64 x=word y=shift})
+ if v.ty!=I64: mask=out.add(Inst{op=INT_CAST ty=v.ty x=mask})
+ if signed!=(v.op==BIT_AND):
+  ones=out.add(Inst{op=LIT ty=v.ty x=~0})
+  mask=out.add(Inst{op=BIT_XOR ty=v.ty x=mask y=ones})
+ op=if v.op==BIT_AND: BIT_OR else: BIT_AND
+ out.add(Inst{=op ty=v.ty x=value y=mask})
+
+Plan.rebuild(m const *Mir,out *Mir,n uint,bits bool) uses alloc:
+ out.code.reserve(m.code.len+4)
+ use w=writer(m,out)
+ a=m.blocks[0]
+ b=m.blocks[1]
+ x=m.blocks[2]
+ block=out.start([])
+ for i in a.first..a.end:
+  if keep[i]:
+   value=w.emit(m,out,m.code[i])
+   w.ids[i]=value
+ out.blocks[block].params=a.params
+ t=a.term
+ count=w.ids[n]
+ if !bits: count=_count(out,count)
+ for j in 0..b.params:
+  input=m.args[t.yes.first+j]
+  w.ids[b.first+j]=if input==n: count else: w.ids[input]
+ last=b.end-1
+ for i in b.first+b.params..last:
+  value=w.emit(m,out,m.code[i])
+  w.ids[i]=value
+ v=m.code[last]
+ base=m.args[t.yes.first+(v.x-b.first)]
+ arg_id=w.ids[v.y]
+ if bits: arg_id=_mask(out,v,w.ids[n],arg_id)
+ changed=out.add(Inst{op=v.op ty=v.ty x=w.ids[base] y=arg_id loc=v.loc})
+ for j in 0..x.params:
+  arg=m.args[b.term.yes.first+j]
+  w.ids[x.first+j]=if arg==last: changed else: w.ids[m.args[t.no.first+j]]
+ emit_exit(m,&w,out,x)
+ ret=x.term
+ ret.value=w.ids[resolve(ret.value)]
+ out.finish(block,ret)
+
+// Last reads release their homes before the destination needs one.
+// A dead definition needs no home. Edge reads end at the block boundary.
+_peak(m const *Mir) uint uses alloc:
+ use life=measure(m) else: return ~0
+ peak=0
+ use ends=vec.zeros<uint>(m.code.len+1)
+ live=0
+ for id,v in life:
+  live-=ends[id]
+  if v.last==id: continue
+  live++
+  peak max=live
+  if peak>=WORDS+3: break
+  ends[v.last]++
+ peak
+
+pkg fits(m const *Mir) bool uses alloc: _peak(m)<=WORDS
+
+pkg candidate(m const *Mir) bool:
+ if m.blocks.len!=3||m.calls.len!=0: return false
+ a=m.blocks[0]
+ b=m.blocks[1]
+ // Look for saved words crowding the update at entry. Measure
+ // both bodies before changing the instruction order.
+ if a.end<=WORDS||b.params+1<WORDS: return false
+ if a.term.kind!=BRANCH||a.term.yes.target!=1||a.term.no.target!=2: return false
+ b.term.kind==JUMP&&b.term.yes.target==2&&m.blocks[2].term.kind==RET
+
+// Prefer the original cost when the reduction introduces temporary
+// words for the closed form that the loop never needed.
+pkg retry(original,m const *Mir,out *Mir) bool uses alloc:
+ if !candidate(m)||original.calls.len!=0||!mir2_accumulate.candidate(original): return false
+ peak=_peak(original)
+ if peak==~0||peak<=WORDS: return false
+ delay(m,out,peak<WORDS+3)
+
+/// The input must be a verified scalar candidate. Measure the result
+/// after verification and keep it only if the spills disappear.
+pkg delay(m const *Mir,out *Mir,tight bool=false) bool uses alloc:
+ n=_positive(m) else: return false
+ if !_update(m)||fits(m): return false
+ use p=Plan{}
+ use readers=vec.zeros<uint>(m.code.len)
+ for b in m.blocks:
+  if !mir2_factor.count(m,b,readers[..]): return false
+ bits=m.code[m.blocks[1].end-1].op in BIT_OR,BIT_AND
+ if !bits&&!_neutral(m,n): return false
+ p.keep=vec.filled(m.code.len,true)
+ flag=m.blocks[0].term.value
+ if readers[flag]==1:
+  p.keep[flag]=false
+  v=m.code[flag]
+  zero=if v.x==n: v.y else: v.x
+  if readers[zero]==1:
+   p.keep[zero]=false
+   c=m.code[zero]
+   if c.op==INT_CAST&&readers[c.x]==1: p.keep[c.x]=false
+ p.path=vec.zeros<byte>(m.code.len)
+ p.source=vec.filled<uint>(m.code.len,~0)
+ if p.columns(m,readers[..])==0: return false
+ p.next=vec.filled<uint>(m.code.len+1,~0)
+ shorter=p.schedule(m,readers[..])
+ // The signed clamp adds three operations even at zero trips.
+ // With little spill pressure require a shorter exit dependency.
+ if tight&&m.code[n].ty==I64&&!shorter: return false
+ p.rebuild(m,out,n,bits)
+ true
