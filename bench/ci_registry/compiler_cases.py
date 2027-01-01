@@ -10,6 +10,7 @@ def suites(c):
         ("test_err_payload", [c.qqc, c.qq]),
         ("test_err_runtime", [c.qqc, c.qq]),
         ("test_incr_cache", c.both),
+        ("test_indirect_named_arguments", c.both),
         ("test_nonopt_coalesce_assign", c.pair),
         ("test_split_fnptr", c.both),
         ("test_branch_peer_inference", c.both),

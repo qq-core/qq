@@ -13,6 +13,8 @@ def suites(c):
         ("test_fs_exec_modes", [*c.sh, "--targets", "native,x86_64-linux,interp,wasm32,aarch64-linux,riscv64-linux"]),
         ("test_fs_traversal", c.both),
         ("test_gzip_streaming_stage0", c.both),
+        ("test_http_connection_qq_fixtures", c.both),
+        ("test_json_objiter_qq_fixtures", c.both),
         ("test_kv_recovery", c.sh),
         ("test_poll_fds", c.both),
         ("test_process_capture", c.sh),

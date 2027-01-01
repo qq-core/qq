@@ -1,5 +1,7 @@
 from cases import build_cases
 
+from . import Variant
+
 REQUIRED_CASES = {
     "s11_vec_ref_oob", "s11_vec_ref_mut_oob", "vec_ref_const", "vec_ref_growth",
     "vec_ref_mut_pop", "vec_ref_owner", "vec_ref_mut_const_receiver",
@@ -16,6 +18,8 @@ def suites(c):
     missing = REQUIRED_CASES - {case.name for case in build_cases()}
     if missing:
         raise ValueError(f"missing strict safety matrix fixtures {sorted(missing)}")
+    both = ("--both", "--strict", "--qq", c.qqc, "--selfhost", c.qq)
+    origins = (*both, "-k", "retaining_call_origin_", "-j", "1")
     return [
         ("fuzz_soundness", [*c.both, "--quick", "--jobs", "2", "--no-minimize", "--json-out", str(c.report)]),
         ("safety_report", [*c.both, "--seed-checks-only"]),
@@ -27,6 +31,7 @@ def suites(c):
         ("test_global_init_safety", c.pair),
         ("test_lvalue_const_assign", c.pair),
         ("test_method_ptr_getter", c.pair),
+        ("test_pointer_slice_bounds", c.sh),
         ("test_ptr_field_borrow", c.pair),
         ("test_ptr_minmax_assign", c.pair),
         ("test_return_cleanup", c.both),
@@ -34,9 +39,9 @@ def suites(c):
         ("test_self_rebind_safety", c.pair),
         ("test_warn_leaks", c.both),
         ("safety_matrix", [
-            "--both", "--strict", "--qq", c.qqc, "--selfhost", c.qq,
-            "-k", "vec_ref", "-k", "explicit_record_prefix", "-k", "closure_initializer_",
+            *both, "-k", "vec_ref", "-k", "explicit_record_prefix", "-k", "closure_initializer_",
             "-k", "compare_member_reflected_", "-j", "1",
         ]),
+        ("safety_matrix_retaining_origin", Variant("safety_matrix", origins, lambda: None)),
         ("test_shared_field_calls", c.sh),
     ]

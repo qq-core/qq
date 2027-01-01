@@ -10,6 +10,7 @@ def suites(c):
     allow_no_wine = (*c.both, "--allow-no-wine")
     allow_missing = (*c.pair, "--allow-missing")
     hosted = (*c.sh, "--run-hosted-linux", "--group")
+    match_opts = (*c.sh, "--target", "x86_64-linux", "--require-runner")
     return [
         ("diff_fuzz", [*with_stage0, "--batches", "4", "--jobs", "1", "--all-qemu"]),
         ("test_a64_aggregate_locals", with_stage0),
@@ -83,6 +84,7 @@ def suites(c):
         ("test_x64_fresh_catch", c.sh),
         ("test_x64_literal_iter", with_stage0),
         ("test_x64_local_suffix", with_stage0),
+        ("test_x64_match_cleanup", Variant("test_native_match_cleanup", match_opts, lambda: None)),
         ("test_x64_memzero", c.sh),
         ("test_x64_mixed_params", c.sh),
         ("test_x64_mul_add", c.sh),
@@ -117,6 +119,7 @@ def suites(c):
         ("test_ffi_header_composition", [*c.sh, "--require-compilers"]),
         ("test_ffi_header_module_names", c.sh),
         ("test_ffi_record_pointers", [*c.sh, "--seed", c.qqc]),
+        ("test_ffi_win_names", c.sh),
         ("test_host_abi", c.sh),
         ("test_interp_heap_pressure", c.both),
         ("test_neg_zero_truthiness", [*c.both, "--require-rv32",
