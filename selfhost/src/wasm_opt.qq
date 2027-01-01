@@ -76,8 +76,8 @@ _pass_hoist_c(ins *Vec<WInsn>, np uint, lvt *Vec<byte>, keys, cnts, hloc, rcnt, 
    if v < -1048576 || v > (1048575) { hl = ast.NO; for j..keys.len { if kp[j] == ast.NO && keys[j] == a { hl = hloc[j]; break } }; if hl != ast.NO { tmp.push(WInsn{op=LGET as byte a=hl b=0}); i++; continue } }
   tmp.push(trust { ip[i] }); i++
  ins.clear(); ins.extend_slice(tmp[..]); true
-
-_opt_one_body(p const *byte,s,e,np uint,ptypes const *Vec<byte>,pt_s uint,out *Buf,ins,tmp *Vec<WInsn>,bt,rcnt,ldef,keys,cnts,hloc,lmap *Vec<uint>,lvt,flg *Vec<byte>) uses alloc mem:
+_opt_one_body(p const *byte,s,e,np uint,ptypes const *Vec<byte>,pt_s uint,out *Buf,
+ ins,tmp *Vec<WInsn>,bt,rcnt,ldef,keys,cnts,hloc,lmap *Vec<uint>,lvt,flg *Vec<byte>) uses alloc mem:
  pos = s; ng = r_uleb(p, &pos, e)
  lvt.clear(); for k..np { lvt.push(if pt_s + k < ptypes.len: ptypes[pt_s + k] else: I64 as byte) }
  can_compact = true
