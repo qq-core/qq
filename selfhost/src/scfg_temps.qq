@@ -106,16 +106,21 @@ pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,blo
    n++
   st.deps.truncate(n)
   if n==before: break
- keep.clear()
- for i..st.deps.len:
-  d=st.deps[i]
-  if _dead_temp(blocks,live,base,block,d.target,named): keep.push(key_root_only(d.target))
-  if d.storage_place!=0:
-   sk=_storage_root(cfg,d)
-   if _dead_temp(blocks,live,base,block,sk,named): keep.push(sk)
+ // The last pass removed no dependencies. Its roots still cover every
+ // temporary that a surviving target or storage location can reference.
+ if st.closed.len==0&&st.inval_spans.len==0&&st.moved.len==0&&st.copied_fields.len==0: return
  for i..st.addressed.len:
   ak=st.addressed[i]
   if _dead_temp(blocks,live,base,block,ak,named): keep.push(ak)
  _prune_temp_events(&st.closed,&keep,blocks,live,base,block,named)
  _prune_temp_events(&st.inval_spans,&keep,blocks,live,base,block,named)
  _prune_temp_events(&st.moved,&keep,blocks,live,base,block,named)
+ // Copied fields follow their value. A dead temporary cannot supply
+ // another field at a later join.
+ n=0
+ for i..st.copied_fields.len:
+  key=st.copied_fields[i]
+  if _dead_temp(blocks,live,base,block,key,named)&&!safety_util.has_u(&keep,key_root_only(key)): continue
+  if i!=n: st.copied_fields[n]=key
+  n++
+ st.copied_fields.truncate(n)
