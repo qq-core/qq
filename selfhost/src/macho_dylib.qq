@@ -265,24 +265,32 @@ pkg Reader.kind(f const *fs.File,names const []str,index uint) Kind!bad_dylib us
   count=cache[c.slot_off+(c.pos&4095)] as uint
   c.pos++
   found=false
-  longest=0
+  needed=0
   for _i..count:
    i=matched;ok=true
-   while true:
-    if c.pos==c.stop: _seek(f,&c)?
-    b=cache[c.slot_off+(c.pos&4095)]
-    c.pos++
-    if b==0: break
-    if i>=name.len||b!=name[i]: ok=false
-    i++
+   start=c.slot_off+(c.pos&4095)
+   if c.pos+1<c.stop&&cache[start+1]==0:
+    ch=cache[start]
+    ch!=0 else bad_dylib
+    ok=ch==name[i]
+    i++;c.pos+=2
+   else:
+    while true:
+     if c.pos==c.stop: _seek(f,&c)?
+     b=cache[c.slot_off+(c.pos&4095)]
+     c.pos++
+     if b==0: break
+     if ok:
+      if i>=name.len||b!=name[i]: ok=false
+      i++
    dest=_uleb(f,&c)?
    i>matched&&dest<trie.len else bad_dylib
    if !ok:
-    longest max=i
+    needed max=i
     continue
-   // Skip an earlier sibling on the next lookup only when all its
-   // bytes would be compared against the same prefix.
-   if longest>i: keep=false
+   // Reuse a branch only if its prefix includes the first differing
+   // byte of every earlier sibling.
+   if needed>i: keep=false
    if keep&&depth<path.len:
     path[depth]=Span{dest,i}
     depth++
