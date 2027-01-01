@@ -206,7 +206,7 @@ pub(super) fn emit_rt_helpers(
         (u.has(Getenv), "static uint64_t qq_getenv(uint64_t p, uint64_t n, uint64_t ol) { char *r = qq_cstr(p, n); const char *v = getenv(r); free(r); uint64_t len = v ? (uint64_t)strlen(v) : 0; if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return v ? (uint64_t)(uintptr_t)v : 0; }\n"),
         (u.any(&[ClockNs, TcpConnect, PollFds]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_clock_ns.qq"))),
         (u.has(ClockNs), "static inline uint64_t qq_clock_ns(void) { uint64_t ns; return qq_read_clock_ns(&ns) == 0 ? ns : 0; }\n"),
-        (u.any(&[ClockMs, UnixMs]), include_str!("clock.c")),
+        (u.any(&[ClockMs, UnixMs]), super::embedded_runtime(include_str!("../../../selfhost/src/clock_rt.qq"))),
         (u.has(UnixMs), "static int64_t qq_unix_ms(void){int64_t t=qq_clock_ms(0);return t<0?-1:t;}\n"),
         (u.has(Exit), exit_code),
         (u.any(&[PrintStr, EprintStr]), "static inline void qq_fputs(uint64_t p, uint64_t n, FILE *f) { if (n) fwrite((const void*)(uintptr_t)p, 1, (size_t)n, f); fputc('\\n', f); fflush(f); }\n"),
