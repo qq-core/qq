@@ -177,7 +177,7 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  x,y=(m.code[a].x,m.code[z].x)
  left=m.views[x]
  right=m.views[y]
- if left.hi==right.lo||right.hi==left.lo: return none
+ if _adjacent(&left,&right): return none
  i=_slot(m,b.first,left.hi,a) else: return none
  j=_slot(m,b.first,right.lo,z) else: return none
  // Equal endpoints justify either range order, never distinct indices.
@@ -189,6 +189,8 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  m.views[x].hi=b.first+first
  m.views[y].lo=b.first+1-first
  Order{left=first right=1-first relation=Relation.le}
+
+_adjacent(x,y const *View) bool: x.hi==y.lo||y.hi==x.lo
 
 _root(m const *Mir,b Block,id uint) ?(uint,bool):
  if id<b.first||id>=b.end: return none
@@ -229,6 +231,14 @@ _pair(m const *Mir,b Block,c const *Call,table const *Signatures) ?(uint,uint):
    end++
   // Larger groups require strictly ordered fields with no repeated path.
   if !writes||end-first<2||end-first>bases.len: continue
+  // A shared endpoint already separates this pair. Keep the guard for another root.
+  if end-first==2:
+   a=&m.code[m.args[c.args.first+inputs[first]]]
+   z=&m.code[m.args[c.args.first+inputs[first+1]]]
+   if a.op==VIEW_RANGE&&z.op==VIEW_RANGE:
+    x=&m.views[a.x]
+    y=&m.views[z.x]
+    if x.base==y.base&&_adjacent(x,y): continue
   n=0
   for input in inputs[first..end]:
    base=_base(m,b,m.args[c.args.first+input]) else: continue
