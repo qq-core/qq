@@ -231,9 +231,11 @@ _reset(sc *SCtx,id uint) (uint,bool):
  if method.fallible||method.has_trust||method.has_arena_trust||method.ret!=T_VOID||method.req_n!=0||method.ens_n!=0: return (NO,false)
  if method.body_n==0: return (NO,false)
  sid=sm.ctx.ids[method.body_s];op=sm.ctx.stmts[sid]
- if method.body_n==2&&op.kind==SK_DECL&&op.b!=NO&&safety_cursor.self_field(sm,op.b):
+ if method.body_n==2&&(op.kind==SK_DECL||sm.sinfo[sid].is_new):
   arg=_reset_arg(sc,sm.ctx.ids[method.body_s+1])
-  if arg!=NO&&sm.einfo[arg].rk==RK_LOCAL&&sm.einfo[arg].r1==sm.sinfo[sid].var_id: return (op.b,true)
+  if arg!=NO:
+   init=safety_util.local_init(sc.sm,sid,arg)
+   if init!=NO&&safety_cursor.self_field(sc.sm,init): return (init,true)
  if method.body_n!=1: return (NO,false)
  if op.kind==SK_ASSIGN&&safety_cursor.self_field(sm,op.a):
   if (sm.einfo[op.a].ty==T_BOOL||safety_cursor.number(sm,op.a))&&safety_expr.is_pure_ret_expr(sc,op.c,0): return (NO,true)

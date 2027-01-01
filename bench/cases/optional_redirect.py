@@ -467,7 +467,7 @@ fill(n uint,on bool) uses state:
 """ + _LIVE_SLOTS + " src=&p\n" + _SELECT + """  reset(src)
  })
 """, _ALTERNATE),
-    _visits("saved_slot_member", _MEMBER + """reset(src *?*Leaf): *src=none
+    *[_visits("saved_slot_member" + suffix, holder + """reset(src *?*Leaf): *src=none
 fill(on bool,n uint) uses state:
  mark=Leaf{4}
  b Item
@@ -475,7 +475,9 @@ fill(on bool,n uint) uses state:
  invoke(n,|| {
   if on {reset(h.v)} else {h.clear()}
  })
-""", [("false,0", "4"), ("true,1", "14"), ("false,2", "14")]),
+""", [("false,0", "4"), ("true,1", "14"), ("false,2", "14")])
+      for suffix, holder in (("", _MEMBER),
+                             ("_alias", _MEMBER.replace("*self.v=none", "\n  dst=v\n  reset(dst)")))],
     *[_ambiguous("saved_slot_partial_" + key, _MEMBER + """maybe(src *?*Leaf,on bool): if on: *src=none
 fill(on bool,n uint) uses state:
  b Item
