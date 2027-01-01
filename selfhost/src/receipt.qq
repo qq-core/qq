@@ -27,6 +27,9 @@ pkg check_build_target(fl const *main.Flags,clib bool) bool uses io:
  if fl.receipt.len>0&&!main.supports_build(fl.target):
   io.eprint("qq: unsupported target ");io.eprintln(fl.target)
   return false
+ if fl.unchecked&&fl.receipt.len>0:
+  io.eprintln("qq build: --receipt cannot describe an --unchecked build")
+  return false
  if fl.target=="thumbv7em-raw"&&!fl.freestanding:
   io.eprintln("qq build: -t thumbv7em-raw requires --freestanding")
   return false

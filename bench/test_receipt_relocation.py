@@ -69,12 +69,32 @@ def check(qq, root, target):
     print(f'PASS {target} eight identical receipts and a new source digest after a comment edit')
 
 
+def check_mode(qq, root):
+    source = root / 'lookup.qq'
+    source.write_text('import std/os\nmain() uint uses io:\n a byte[4]\n a[os.argv(0).len] as uint\n', encoding='utf-8')
+    out, receipt = root / 'app', root / 'proof.json'
+    command = [qq, 'build', '-t', 'x86_64-linux', '--release', '--verify-output', '-o', out, source]
+    # Reject both orders before replacing either output, even with machine checks enabled.
+    for path in (out, receipt):
+        path.write_bytes(b'original')
+    for flags in (['--unchecked', '--receipt', '-'], [f'--receipt={receipt}', '--unchecked']):
+        result = subprocess.run([*command, *flags], cwd=root, env=compiler_env(), capture_output=True, timeout=60)
+        if result.returncode != 2 or result.stdout or not all(x in result.stderr for x in (b'--unchecked', b'--receipt')):
+            raise ValueError(f'unexpected unchecked receipt result {result}')
+        if any(path.read_bytes() != b'original' for path in (out, receipt)):
+            raise ValueError('rejected receipt changed an existing output')
+    subprocess.run([*command, '--unchecked'], cwd=root, env=compiler_env(), check=True, timeout=60)
+    if out.read_bytes() == b'original' or receipt.read_bytes() != b'original':
+        raise ValueError('machine verification without a receipt changed the wrong output')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin' / 'qq')
     parser.add_argument('--target', action='append')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-receipt-relocation-') as folder:
+        check_mode(args.qq.resolve(), Path(folder))
         for target in args.target or ['x86_64-linux', 'wasm32-wasi']:
             check(args.qq.resolve(), Path(folder) / target, target)
 
