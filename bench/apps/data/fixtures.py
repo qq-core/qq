@@ -269,6 +269,9 @@ def controls(root):
     # Reject duplicate names after unescaping. Leave literal backslashes intact.
     folder = root / "escapes"
     small(folder, POLICY, [], [
+        line.replace('"bytes"', r'"s\u0074atus"'), line.replace('"note"', r'"n\\u006fte"'),
+        line.replace('"bytes":12', '"bytes":-0'), line.replace('"bytes":12', '"bytes":1e0'),
+        compact(dict(first, region="us", note="bad\ntext")),
         line[:-1] + ',"bytes":3}', line[:-1] + r',"n\u006fte":"duplicate"}',
         line.replace("note", r"n\u006fte"), line.replace("a,", r"\ud83d"),
         line.replace("a,", r"\udc00"), line.replace("a,", r"\ud83dX\ude00"),
