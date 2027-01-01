@@ -70,3 +70,24 @@ test "full": assert(scan(0,3)==125)
             expected.extend(f'BRDA:3,0,{i},-' for i in range(2) if not ready)
             if not set(expected).issubset(rows) or report['total'] != 19:
                 raise AssertionError((target, case, report, rows))
+
+    # A filter can return after reading its input but before the comparison.
+    source.write_text("""\
+pick(top uint,x ?uint) ?uint:
+ for i..top if (
+  x
+  ?? return none
+ )==i:
+  return i
+ top
+test "empty": assert(pick(0,none)==0)
+test "early": assert(pick(1,none)==none)
+test "done": assert(pick(2,1)==1)
+""", encoding='utf-8')
+    for target in ('native', 'interp'):
+        for case, entered, outcome in (('empty', 0, '-'), ('early', 1, '-'), ('done', 1, '1')):
+            report, rows = records(case, target)
+            expected = [f'DA:3,{entered}', f'DA:4,{entered}', f'DA:6,{int(case == "done")}']
+            expected.extend(f'BRDA:3,1,{i},{outcome}' for i in range(2))
+            if not set(expected).issubset(rows) or report['total'] != 11:
+                raise AssertionError((target, case, report, rows))
