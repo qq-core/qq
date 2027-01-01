@@ -56,7 +56,10 @@ pkg assign(b *Builder,dst,op,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  info=b.sm.einfo[dst]
  ty=scalar(info.ty)
  if ty==VOID||b.declarations.global_type(info.r1)!=ty: return false
- rhs=if op in AO_SHL,AO_SHR: lower(b,eid) else: coerce(b,eid,info.ty,loc) else: return false
+ // Increment and decrement have no explicit right-hand side.
+ rhs=if eid==NO: b.m.add(ir.Inst{op=ir.LIT =ty x=1 =loc})
+ elif op in AO_SHL,AO_SHR: lower(b,eid)
+ else: coerce(b,eid,info.ty,loc) else: return false
  if op==AO_SET: return _store(b,info.r1,rhs,loc)
  // The right-hand side may change this global before its current value is read.
  old=load(b,info.r1,ty,loc) else: return false

@@ -195,8 +195,11 @@ Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool u
   SK_DECL: local(si,st.b,loc,base)
   SK_UNPACK: mirv2_bridge_pair.unpack(self,sid,loc)
   SK_INCDEC:
-   ty=scalar(sm.einfo[st.a].ty)
+   info=&sm.einfo[st.a]
+   ty=scalar(info.ty)
    if !types.integer(ty): return false
+   if info.rk==RK_GLOBAL:
+    return mirv2_bridge_global.assign(self,st.a,if st.flag: AO_ADD else: AO_SUB,NO,loc)
    dst=assignment_place(st.a) else: return false
    old=m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})
    one=m.add(ir.Inst{op=ir.LIT =ty x=1 =loc})

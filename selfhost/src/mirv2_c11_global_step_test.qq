@@ -1,0 +1,32 @@
+import ast
+import mir2/ir
+import mir2/types
+
+test "MirV2 C11 steps integer globals at their declared widths":
+ src=r"mut up byte=255
+mut down i16=43
+main() int uses state:
+ up++
+ down--
+ (up as int)+(down as int)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="steps.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],live.glob_live[..])
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table)
+ stores=0 as uint
+ for inst in body.code:
+  if inst.op!=ir.GLOBAL_STORE: continue
+  assert(inst.x==stores)
+  value=body.code[inst.y]
+  before,one=(body.code[value.x],body.code[value.y])
+  if stores==0: assert(value.op==ir.ADD&&value.ty==types.U8)
+  else: assert(value.op==ir.SUB&&value.ty==types.I16)
+  assert(before.op==ir.GLOBAL_LOAD&&before.x==inst.x&&before.ty==value.ty)
+  assert(one.op==ir.LIT&&one.x==1&&one.ty==value.ty)
+  stores++
+ assert(stores==2)
+ selected=0 as uint
+ assert(cgen.emit_c_ex(&sm,sm.main_fn,false,false,false,strict_mir=&selected).len!=0&&selected==1)
