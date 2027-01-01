@@ -274,6 +274,12 @@ def _channel_events(cap, steps):
 
 def channel_program():
     source, rows = [_CHANNEL], []
+
+    def add(cap, steps):
+        call = f'cycle({cap},"{steps}")'
+        source.append(f" {call}; print_u(trace); print_u(count); trace=0; count=0\n")
+        rows.append((call, _channel_events(cap, steps)))
+
     for cap in (1, 2, 3):
         fill = "s" * cap
         leave_one = "r" * (cap - 1)
@@ -283,9 +289,11 @@ def channel_program():
             wrapped + "!" + leave_one + "s",
             wrapped + "!" + "r" * cap + "sr",
         ):
-            call = f'cycle({cap},"{steps}")'
-            source.append(f" {call}; print_u(trace); print_u(count); trace=0; count=0\n")
-            rows.append((call, _channel_events(cap, steps)))
+            add(cap, steps)
+
+    # Exercise both mask bits. Leave the fourth slot live, then refill two slots after wrapping.
+    add(4, "ssss!rrr")
+    add(4, "ssssrsrsrrr")
     return "".join(source), rows
 
 
