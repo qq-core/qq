@@ -58,16 +58,18 @@ Session.same_roots(files *Vec<str>,sp *pool.Pool) bool uses alloc mem io:
  true
 
 Session.refresh(
- files *Vec<str>,sp *pool.Pool,roots bool,
- fresh const *load.Manifest,need_full bool=false
+ files *Vec<str>,sp *pool.Pool,op str,fresh const *load.Manifest
 ) bool uses alloc mem io sync:
+ roots=op=="s"
+ need_full=live.active&&(op=="safety"||(op=="ownership"&&live.sm.ctx.errs>0))
  // A failed dependency can still leave every requested root complete.
  if roots&&(valid||files.len<=plan.edges.len)&&same_roots(files,sp): return true
  changed=WATCH_RELOAD
  if !roots&&!need_full&&valid&&plan.edges.len>0&&plan.edges.len==live.sm.ctx.files.len:
   changed=watch.diff(live.sm.ctx,files,sp,&vpool,fresh,plan.scoped)
   if changed==WATCH_SAME: return true
-  if changed!=WATCH_RELOAD&&typed&&live.ready:
+  // Safety counts operations across the whole arena. An incremental edit keeps both bodies.
+  if changed!=WATCH_RELOAD&&typed&&live.ready&&op!="safety":
    e=plan.edges[changed]
    use pnames=vec.with_cap<str>(e.n)
    for i..e.n: pnames.push(sp.dup(plan.names[e.first+i]))
@@ -297,8 +299,7 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
   if groups.len > 0:
    _check_groups(sp,&groups,&given,out)
    return true
- need_full=(op=="safety"||(op=="ownership"&&live.sm.ctx.errs>0))&&live.active
- refreshed=refresh(files,sp,op=="s",&fresh,need_full)
+ refreshed=refresh(files,sp,op,&fresh)
  ctx=live.sm.ctx
  if !refreshed&&op!="complete":
   if ctx.errs>0:

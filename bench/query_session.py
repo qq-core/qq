@@ -175,6 +175,12 @@ def check(qq, cwd):
         assert same(query, "ownership wide")["takes_ownership"] == ["last"]
         main.write_text(f"wide({args},s63 str) str: s63\n")
         assert "at most 63" in same(query, "ownership wide")["err"]
+    # Ask for safety first after removing a call, a cast and a subscript from the same body.
+    with session(qq, cwd, main.name) as query:
+        header = "mut g uint=1\nm(x *uint) uint uses mem: 2\nf(p *byte) uint uses mem state: "
+        for expr in ("m(p as *uint)+(p[0] as uint)+g", "g"):
+            main.write_text(header + "trust { " + expr + " }\n")
+            same(query, "safety", "safety")
     # Switch between materialized defaults and the source call, including an invalid revision.
     defaults = "plus(x uint=3) uint: x+1\n"
     with session(qq, cwd, main.name) as query:
