@@ -37,4 +37,5 @@ def suites(c):
         ("test_pkg_workspace_targets", c.sh),
         ("test_sqlite_binding", [*c.sh, "--seed", c.qqc]),
         ("test_stage0_link_args", c.both),
+        ("test_pkg_audit_address_carriers", c.sh),
     ]
