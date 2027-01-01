@@ -139,8 +139,8 @@ def exercise(qq, base, ar):
             require(not records(alternate), (mode, name))
 
     # A diagnostic remains visible on each invocation. Failure preserves the last artifact.
-    left.write_text("long left(void) { char x = 300; return x; }\n")
-    warning = b"[-Wconstant-conversion]"
+    left.write_text("long left(void) { const long x = 44; long *p = &x; return *p; }\n")
+    warning = b"[-Wincompatible-pointer-types-discards-qualifiers]"
     warned = changed("so", 94, 0, diagnostic=warning)
     require(changed("so", 94, 0, diagnostic=warning) == warned, "warning replay changed the library")
     left.write_text("#error bundle_changed\n")

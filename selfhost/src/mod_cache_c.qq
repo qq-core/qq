@@ -162,8 +162,7 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
 _flag(s str) bool:
  (s in "-std=c11","-O0","-O1","-O2","-O3","-Os","-Oz","-fno-strict-aliasing","-ffp-contract=off",
   "-fno-omit-frame-pointer","-momit-leaf-frame-pointer","-pthread","-Wno-unused-label","-Wno-unused-variable",
-  "-Wno-unused-function","-Wno-incompatible-pointer-types","-Wno-incompatible-pointer-types-discards-qualifiers",
-  "-Wno-pointer-sign","-Wno-parentheses-equality","-Wno-address-of-packed-member",
+  "-Wno-unused-function","-Wno-parentheses-equality","-Wno-address-of-packed-member",
   "-DQQ_STATIC","-fPIC","-fvisibility=hidden")
 
 // Normalize the private staging paths only after checking the exact driver shape.

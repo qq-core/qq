@@ -1462,8 +1462,8 @@ def main() -> int:
             win_c_flags = [
                 "-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off",
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-function",
-                "-Wno-incompatible-pointer-types", "-Wno-incompatible-pointer-types-discards-qualifiers",
-                "-Wno-pointer-sign", "-Wno-address-of-packed-member", "-Wno-parentheses-equality",
+                "-Werror=incompatible-pointer-types", "-Werror=incompatible-pointer-types-discards-qualifiers",
+                "-Werror=pointer-sign", "-Wno-address-of-packed-member", "-Wno-parentheses-equality",
             ]
             inc_arg = [] if platform.system() == "Windows" else [f"-I{dll_inc}"]
             msvc_obj = os.path.join(dll_dir, "calc_msvc.obj")

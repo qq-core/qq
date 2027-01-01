@@ -86,9 +86,6 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
    if !is_win && (is_st || is_sh || is_dll): av.push("-fPIC")
    if is_st || is_sh: av.push("-fvisibility=hidden")
    if need_pth: av.push("-pthread")
-   av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
-   av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")
-   av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
    for dir in group.include_dirs: { av.push("-I"); av.push(dir) }
    av.push("-c"); av.push(source); av.push("-o"); av.push(object)
    out.push(object)
@@ -143,6 +140,13 @@ _compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Ses
  for h in tids: _=thread_join(h)
  job.failed==0
 
+_generated_warnings(av *Vec<str>) uses alloc:
+ av.push("-Wno-unused-label")
+ av.push("-Wno-unused-variable")
+ av.push("-Wno-unused-function")
+ av.push("-Wno-parentheses-equality")
+ av.push("-Wno-address-of-packed-member")
+
 /// Split large C11 sources into deterministic translation units and compile them in parallel.
 /// Return 1 on success, -1 on failure or 0 for single-unit compilation.
 compile_split(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
@@ -155,14 +159,12 @@ compile_split(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,link_out,of
  n_units=c_paths.len
 
  nw=mod_cache_c_jobs.limit(n_units)
- use av=vec.with_cap<str>(compiler.len+15)
+ use av=vec.with_cap<str>(compiler.len+11)
  av.extend_slice(compiler)
  if !is_win&&need_pthread: av.push("-pthread")
  av.push(join3(sp,"-ffile-prefix-map=",stage_dir,"=."))
- av.extend_slice(["-Wno-unused-label","-Wno-unused-variable","-Wno-unused-function",
-  "-Wno-incompatible-pointer-types","-Wno-incompatible-pointer-types-discards-qualifiers",
-  "-Wno-pointer-sign","-Wno-parentheses-equality","-Wno-address-of-packed-member",
-  "-c",c_paths[0],"-o",o_paths[0]])
+ _generated_warnings(&av)
+ av.extend_slice(["-c",c_paths[0],"-o",o_paths[0]])
  job=_CompileJob{compiler=av[..] =n_units
   c_paths=c_paths[..] o_paths=o_paths[..] mu=mutex_new()}
  defer mutex_free(job.mu)
@@ -296,10 +298,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
     // Pass the basename intact as part of one linker argument.
     av.push("-Xlinker"); av.push(join2(sp, "--soname=", base))
   if need_pth: av.push("-pthread")
-  av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
-  av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")
-  av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
-  av.push("-Wno-address-of-packed-member")
+  _generated_warnings(&av)
   if !is_st && save_temps: av.push("-save-temps=obj")
   av.push(tmp_c)
   planned=if plain: c_link_plan.compile(sp,compiler[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none
