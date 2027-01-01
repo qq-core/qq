@@ -122,6 +122,14 @@ test "slot loads require instruction order and all predecessors must replay init
  m.code[last]=Inst{op=LIT ty=U64}
  _reject(&m,Issue.edge_init,4,0)
 
+test "shared initialization lists keep each branch argument check":
+ use m=slot_loop_graph()
+ m.blocks[4].init=m.blocks[3].init
+ assert(verify.check(&m)==none)
+ choose=m.blocks[2]
+ m.args[choose.term.no.first]=choose.term.value
+ _reject(&m,Issue.edge,2,1)
+
 test "a back edge cannot establish initialization before the first iteration":
  use m=slot_loop_graph()
  m.code[8]=Inst{op=LIT ty=U64}
@@ -148,6 +156,25 @@ test "a detached cycle cannot certify itself":
  m.finish(tail,Term{kind=JUMP yes=back})
  _reject(&m,Issue.unreachable,tail,0)
 
+test "slot stamps and reachability handle a forward jump over an earlier block":
+ for n in [16,17]:
+  use m=Mir{}
+  first=m.start([U64])
+  for i..n: _=m.slot(U64)
+  _store(&m,0,0)
+  _store(&m,n-1,0)
+  m.finish(first,Term{kind=JUMP yes=Edge{target=2}})
+  last=m.start([])
+  m.set_init(last,[n-1])
+  _=_load(&m,n-1)
+  m.finish(last,Term{kind=RET})
+  middle=m.start([])
+  m.set_init(middle,[n-1])
+  m.finish(middle,Term{kind=JUMP yes=Edge{target=last}})
+  assert(verify.check(&m)==none)
+  m.init_slots[m.blocks[middle].init.first]=1
+  _reject(&m,Issue.edge_init,0,0)
+
 test "void stores cannot be used as values and slot types do not coerce":
  use m=slot_loop_graph()
  load=m.blocks[1].first+1
@@ -173,6 +200,23 @@ test "slot entry witnesses are sorted and partial source locations are rejected"
  m.blocks[0].init=Span{}
  m.code[4].loc=SourceLoc{line=1}
  _reject(&m,Issue.location,0,4)
+
+test "shared initialization lists check each extension at the first block that uses it":
+ use m=slot_loop_graph()
+ span=m.blocks[1].init
+ m.blocks[1].init.count=2
+ m.blocks[2].init=Span{first=span.first count=1}
+ m.blocks[3].init=span
+ m.init_slots[span.first+2]=1
+ _reject(&m,Issue.init_witness,3,2)
+ m.init_slots[span.first+2]=2
+ m.blocks[4].init=Span{first=span.first+2 count=2}
+ _reject(&m,Issue.init_witness,4,1)
+ m.init_slots[span.first+3]=m.slots.len
+ m.blocks[4].init=Span{first=span.first+3 count=1}
+ _reject(&m,Issue.init_witness,4,0)
+ m.blocks[4].init=Span{first=span.first count=~0}
+ _reject(&m,Issue.init_witness,4,0)
 
 test "checked division retains locations and independently checks the declaration":
  use m=Mir{result=I64}

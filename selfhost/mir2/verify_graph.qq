@@ -27,6 +27,7 @@ pkg shape(m const *Mir,layouts ?const *Storage,table ?const *Signatures=none) ?F
   if !is_owner(ty,layouts): return Failure{issue=Issue.slot_type block=~0 at=i}
   if !verify_owner.declared(ty,layouts,table): return Failure{issue=Issue.ownership block=~0 at=i}
  next=0
+ first=0;checked=0;prev=0
  for i,b in m.blocks:
   if b.first!=next||b.end < b.first||b.end > m.code.len||b.params > b.end-b.first:
    return Failure{issue=Issue.block_layout block=i}
@@ -34,12 +35,20 @@ pkg shape(m const *Mir,layouts ?const *Storage,table ?const *Signatures=none) ?F
   w=b.init
   if !span_within(w.first,w.count,m.init_slots.len)||(i==0&&w.count!=0):
    return Failure{issue=Issue.init_witness block=i}
-  prev=0
-  for j in 0..w.count:
-   slot=m.init_slots[w.first+j]
-   if slot>=m.slots.len||(j!=0&&slot <=prev):
-    return Failure{issue=Issue.init_witness block=i at=j}
+  // Blocks can share the start of an immutable list. Keep the longest
+  // verified prefix and its last slot even across a shorter view.
+  if w.count==0: continue
+  if first!=w.first||checked==0:
+   first=w.first
+   prev=m.init_slots[first]
+   if prev>=m.slots.len: return Failure{issue=Issue.init_witness block=i}
+   checked=1
+  while checked<w.count:
+   slot=m.init_slots[first+checked]
+   if slot>=m.slots.len||slot<=prev:
+    return Failure{issue=Issue.init_witness block=i at=checked}
    prev=slot
+   checked++
  if next!=m.code.len: return Failure{issue=Issue.block_layout block=~0}
  none
 
@@ -148,9 +157,9 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   if distance<64: *ahead|=(1 as uint)<<distance
   remaining=live
   w=m.blocks[e.target].init
-  // Every switch arm has the same outgoing state. Reuse a checked
-  // slot list only after validating this edge's arguments.
-  if t.kind==SWITCH&&w.count!=0:
+  // Without a result slot all arms carry the same initialization state.
+  // Only reuse the slot check after checking this edge's own arguments.
+  if result_slot==~0&&w.count!=0:
    if w.count==previous.count&&w.first==previous.first: continue
    previous=w
   for j in 0..w.count:

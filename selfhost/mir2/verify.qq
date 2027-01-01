@@ -82,7 +82,9 @@ _needs_location(v Inst) bool:
 // edge justifies the target's witnesses. Replay needs no fixed point.
 _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
  table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none,view_from ?uint=none,element_from ?uint=none) ?Failure uses alloc:
- use initialized=vec.zeros<uint>(m.slots.len)
+ local uint[16]
+ use scratch=vec.zeros<uint>(if m.slots.len>local.len: m.slots.len else: 0)
+ initialized=if scratch.len==0: local[..m.slots.len] else: scratch[..]
  // Bit zero marks this block. A gap requires a full walk, even if later edges fill it.
  ahead=1 as uint
  gap=false
@@ -99,22 +101,22 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
     return Failure{issue=Issue.location block=id at=k}
    param=k-b.first < b.params
    if !param&&verify_place.handles(v.op):
-    if issue=verify_place.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
+    if issue=verify_place.replay(m,b,v,k,params,modes,layouts,initialized,stamp):
      return Failure{=issue block=id at=k}
    elif (if param: id!=0&&v.op==VIEW_PARAM else: verify_view.handles(v.op)):
-    if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
+    if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized,stamp):
      return Failure{=issue block=id at=k}
    elif !param&&(v.op in OWNER_INIT,OWNER_MOVE,OWNER_DROP):
-    after=verify_owner.replay(m,b,v,k,layouts,initialized[..],stamp,live) else:
+    after=verify_owner.replay(m,b,v,k,layouts,initialized,stamp,live) else:
      return Failure{issue=Issue.ownership block=id at=k}
     live=after
-   elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
+   elif !_instruction(m,b,v,k,table,layouts,id,initialized,modes,orders):
     return Failure{issue=Issue.instruction block=id at=k}
   if ahead&1==0: gap=true
   ahead>>=1
-  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from,live,element_from,&ahead): return error
+  if error=term(m,b,id,initialized,modes,table,layouts,orders,view_from,live,element_from,&ahead): return error
  if gap:
-  if failure=reachable(m,&initialized): return failure
+  if failure=reachable(m,&scratch): return failure
  // Call checks only match operands. Replay the cited relations on every edge.
  if proof=orders:
   if failure=proof.replay(m):
