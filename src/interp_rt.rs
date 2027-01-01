@@ -15,10 +15,8 @@ mod clock;
 mod dial;
 mod heap;
 mod reactor;
-mod stdin;
 mod udp;
 pub(crate) use clock::{Monotonic, clock_ms};
-pub(crate) use stdin::read_stdin;
 
 pub(crate) enum GuestSock {
     #[cfg(unix)]

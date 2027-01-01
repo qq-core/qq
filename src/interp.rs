@@ -317,6 +317,25 @@ impl<'a> Vm<'a> {
         }
     }
 
+    fn read_file(&mut self, fd: i64, r: Range<usize>) -> u64 {
+        let buf = &mut self.mem[r];
+        let file = if fd == 0 {
+            if buf.is_empty() { return 0; }
+            // An unbuffered duplicate leaves unread bytes available to a child that inherits stdin.
+            if self.stdin.is_none() { self.stdin = open_stdin(); }
+            self.stdin.as_mut()
+        } else {
+            self.files.get_mut(&fd)
+        };
+        let Some(file) = file else { return u64::MAX; };
+        match retry_on_interrupt(|| file.read(buf)) {
+            Ok(n) => n as u64,
+            #[cfg(windows)]
+            Err(e) if fd == 0 && e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+            Err(_) => u64::MAX,
+        }
+    }
+
     fn path_op(&mut self, ptr: u64, len: u64, f: fn(&Path) -> bool) -> Option<u64> {
         let p = self.read_path(ptr, len)?;
         Some(ok_i64(f(p.as_ref())))
@@ -346,11 +365,8 @@ impl<'a> Vm<'a> {
                 let (fd, r) = (arg(0) as i64, self.slice_range(arg(1), arg(2))?);
                 if fd < 3 && !(fd == 0 && self.stream) { return Some(u64::MAX); }
                 self.check_write(r.start, r.len())?;
-                if fd == 0 { return Some(crate::interp_rt::read_stdin(&mut self.stdin, &mut self.mem[r])); }
                 if fd >= SOCK_FD_BASE { return Some(self.rt_sock_read(fd, r)); }
-                let buf = &mut self.mem[r];
-                Some(self.files.get_mut(&fd).and_then(|f| retry_on_interrupt(|| f.read(buf)).ok())
-                    .map_or(u64::MAX, |k| k as u64))
+                Some(self.read_file(fd, r))
             }
             OpenFd => { self.require_os()?; self.rt_open_fd(arg(0), arg(1), arg(2), arg(3)) }
             CloseFd => {
@@ -448,3 +464,21 @@ pub(crate) fn addr_to_off(addr: u64, len: usize) -> Option<usize> {
     let end = rel.checked_add(len)?;
     (rel >= RODATA_OFF as usize && end <= MEM_SIZE).then_some(rel)
 }
+
+#[cfg(unix)]
+fn open_stdin() -> Option<File> {
+    use std::os::fd::AsFd;
+    std::io::stdin().as_fd().try_clone_to_owned().ok().map(File::from)
+}
+
+#[cfg(windows)]
+fn open_stdin() -> Option<File> {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    let stdin = std::io::stdin();
+    let handle = stdin.as_handle();
+    if handle.as_raw_handle().is_null() { return None; }
+    handle.try_clone_to_owned().ok().map(File::from)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_stdin() -> Option<File> { None }
