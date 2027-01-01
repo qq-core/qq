@@ -211,8 +211,9 @@ def replay(report, *, require_isolation=False):
         require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),
                 "invalid runtime source or codec digest")
         validate_runtime(report.get("runtime"), programs.keys() | modules)
-    posix_modes = "output_umask" in report
-    require(not posix_modes or report["output_umask"] == f"{OUTPUT_UMASK:04o}", "invalid output umask")
+    # Schema 3 is recorded only on Linux, where every output has a checked mode.
+    posix_modes = schema >= 3 or "output_umask" in report
+    require(not posix_modes or report.get("output_umask") == f"{OUTPUT_UMASK:04o}", "invalid output umask")
     count = len(programs)
     rounds = report["rounds"]
     kind = WILLIAMS if schema == 1 else schedule_kind(count)

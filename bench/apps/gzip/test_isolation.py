@@ -64,12 +64,29 @@ def fixture():
 def record_current_inputs(data):
     data["sha256"]["commands"] = "e" * 64
     data["programs"]["qq"]["argv"][0] = data["qq"]["argv"][6]
+    data["output_umask"] = "0077"
+    for row in [data["warmup"], *data["rounds"]]:
+        for sample in row:
+            sample["output_mode"] = "0600"
     for row in data["rounds"]:
         for sample in row:
             sample["ru_inblock"] = 0
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_linux_report_requires_publication_modes_even_if_the_entire_record_is_absent(self):
+        data = fixture()
+        attach(data)
+        data["schema"] = 3
+        record_current_inputs(data)
+        replay(data, require_isolation=True)
+        del data["output_umask"]
+        for row in [data["warmup"], *data["rounds"]]:
+            for sample in row:
+                del sample["output_mode"]
+        with self.assertRaisesRegex(ValueError, "output umask"):
+            replay(data, require_isolation=True)
+
     def test_missing_command_digest_cannot_turn_a_current_run_into_an_archived_copy(self):
         data = fixture()
         attach(data)
