@@ -202,6 +202,35 @@ CUTOVER_CALLS = {
 }
 
 
+def field_literal_calls(driver, directory):
+    from test_diag_display_columns import run
+    name = "fields.qq"
+    source = """struct Row: x uint
+set(a,b *uint,n uint=3): *a=*b+n
+add(a,b *uint,n uint=1+2): *a=*b+n
+f(r Row):
+ set(&r.x,&r.x)
+ set(b=&r.x,n=3,a=&r.x)
+ add(&r.x,&r.x)
+ set(&r.x,&r.x,r.x)
+"""
+    (directory / name).write_text(source, encoding="utf-8")
+    result = run(driver, directory, name, "--safety-cfg-cutover", "--json")
+    report = json.loads(result.stdout)
+    rows = report["errors"]
+    if [(r["code"], r["line"], r["col"]) for r in rows] != [("E132", i, 2) for i in range(5, 9)]:
+        raise AssertionError(report)
+    for row in rows:
+        i = row["line"]
+        expected = [("conflict_op", i, 2)]
+        if i < 7:
+            call = source.splitlines()[i - 1]
+            expected = [("owner_created", 4, 3), ("borrow_origin", i, call.index("&") + 1),
+                        ("conflict_op", i, call.rindex("&") + 1)]
+        if row["timeline"] != [dict(kind=k, file=name, line=l, col=c) for k, l, c in expected]:
+            raise AssertionError(row)
+
+
 def check_receiver_owner(driver, directory):
     from test_diag_display_columns import run
     record = "struct Row: n uint\n"
@@ -295,13 +324,8 @@ def check(driver, directory, case):
         if sites[0]["kind"] == "owner_created":
             sites = sites[1:]
         evidence = data["safety_cfg_cutover"]
-        # Calls with extra slots require two resolved scalar locals in graph mode.
-        graph_help = expected["help"]
-        if case.name == "implicit_scalar_field":
-            tail = [event("conflict_op", (call, 2))]
-            graph_help = ALIAS_FALLBACK
         if (cut.returncode != 1 or evidence["legacy_safety_runs"] or not evidence["complete"]
-                or sites != tail or actual.get("help") != graph_help
+                or sites != tail or actual.get("help") != expected["help"]
                 or (actual["code"], actual["line"], actual["col"]) != ("E132", call, 2)):
             raise AssertionError((case.name, tail, actual))
     row.pop("level", None)
@@ -329,6 +353,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-e132-", dir=Path.cwd()) as temp:
         folder = Path(temp)
         for driver in (args.qqc.resolve(), args.qq.resolve()):
+            field_literal_calls(driver, folder)
             check_receiver_owner(driver, folder)
             for case in CASES:
                 check(driver, folder, case)

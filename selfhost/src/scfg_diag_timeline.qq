@@ -138,6 +138,18 @@ _address(sm *Sema,cfg const *Scfg,op ScfgOp,i uint) uint:
   return o.place
  NO
 
+// Literal arguments and defaults cannot supply another borrow. A third
+// operand needs the stricter check for one repeated scalar address.
+_operand_pair(sm const *Sema,ex const *Expr) (uint,uint) uses alloc mem:
+ if ex.ival==2: return (0,1)
+ first=NO;second=NO
+ for i..ex.ival:
+  if sm.ctx.exprs[sm.ctx.cargs[ex.d+i].val].kind<=EK_NONE: continue
+  if first==NO: first=i
+  elif second==NO: second=i
+  else: return safety_alias_loc.direct_pair(sm,ex.d,sm.ctx.explicit_args(ex))
+ (first,second)
+
 _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc mem:
  for op in cfg.ops:
   if op.kind!=SC_CALL||op.span!=at||op.place!=NO||op.origin_expr>=sm.ctx.exprs.len: continue
@@ -148,10 +160,8 @@ _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc m
   if callee.rk!=RK_FN: return
   f=sm.fns[callee.r1]
   if f.par_n!=ex.ival: return
-  first=0;second=1
-  if ex.ival>2:
-   first,second=safety_alias_loc.direct_pair(sm,ex.d,sm.ctx.explicit_args(&ex))
-   if first==NO: return
+  first,second=_operand_pair(sm,&ex)
+  if second==NO: return
   mut_ptr=false
   for i in [first,second]:
    pi=param_index(sm,callee.r1,sm.ctx.cargs[ex.d+i],i)

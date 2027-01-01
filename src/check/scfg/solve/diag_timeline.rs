@@ -122,13 +122,18 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
     let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span == at && o.place == SC_NO && o.target >= 2)?;
     let arena = &c.program.arena;
     let (Expr::Call { args, .. }, _) = arena.exprs.get(op.origin_expr as usize)? else { return None };
-    let (i, j) = if op.target == 2 { (0, 1) }
-        else { crate::check::collect::Checker::direct_pair(arena, args, |id| c.expr_res.get(&id), |id, _| is_scalar_ty(c, c.ty_of(id)))? };
-    let mut written = super::super::args::actual_args(c, op.origin_expr).take(args.len());
+    let actual = super::super::args::actual_args(c, op.origin_expr);
+    let mut operands = actual.clone().enumerate().filter(|(_, a)| !crate::check::safety_alias::literal(arena, a.expr));
+    let (i, j) = match (operands.next()?, operands.next()?, operands.next()) {
+        ((i, _), (j, _), None) => (i, j),
+        _ => crate::check::collect::Checker::direct_pair(arena, args, |id| c.expr_res.get(&id), |id, _| is_scalar_ty(c, c.ty_of(id)))?,
+    };
+    let mut written = actual.take(args.len());
     let (a, b) = (written.nth(i)?, written.nth(j - i - 1)?);
     // Two const reads can conflict with a separate global write in the callee.
     let ExprRes::Fn(fid) = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
     let f = c.fns.get(fid.0 as usize)?;
+    if f.params.len() != op.target as usize { return None; }
     if ![f.params.get(a.param?)?, f.params.get(b.param?)?].iter().any(|p| matches!(c.types.get(p.1), Ty::Ptr { is_const: false, .. })) {
         return None;
     }
