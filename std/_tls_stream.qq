@@ -4,6 +4,7 @@
 import std/_core_unsafe: append_zeroes
 import std/bytes: read_u16_be,read_u24_be,copy_slice
 import std/crypto
+import std/_tls_handshake_records as records
 import std/_tls_record
 import std/net;import std/str;import std/tls13;import std/tls_hs;import std/_tls_suite
 
@@ -54,19 +55,22 @@ pkg read_plain_hs_after_client_hello(conn *net.TcpStream,htype byte,
 
 _read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,
  dl uint,allow_ccs bool)!net|eof|badrec|badtls uses io alloc net:
- out.clear();rec=str.buf_new();skips=0;recs=0
+ out.clear();rec=str.buf_new();skips=0;small=0
  while true:
   rec.clear()
-  ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl,recs!=0||skips!=0)?
+  ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl,out.len!=0||skips!=0)?
   if ct!=tls13.CT_HANDSHAKE:
    skips=_skip_plain_hs_record(ct,rec.as_str(),out.len,allow_ccs,skips)?
    continue
-  recs+=1;if recs>32||rl>65540-out.len: fail badrec
+  if rl>records.MAX_MESSAGE-out.len: fail badrec
+  if rl<records.MIN_FRAGMENT:
+   if small==records.MAX_SMALL: fail badrec
+   small++
   out.push(rec.as_str()[5..])
   if out.len>=4:
    if (*out)[0]!=htype: fail badtls
    need=4+read_u24_be(out.as_str(),1)
-   if need>65540: fail badrec
+   if need>records.MAX_MESSAGE: fail badrec
    if out.len>need: fail badtls
    if out.len==need: return
 
