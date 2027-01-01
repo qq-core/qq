@@ -193,37 +193,62 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  m.views[y].lo=b.first+1-first
  Order{left=first right=1-first relation=Relation.le}
 
-// Borrow order groups each root. A sibling can separate two uses of the
-// same array, so match complete field paths within the verifier's bound.
-_pair(m const *Mir,b Block,c const *Call) ?(uint,uint):
+_root(m const *Mir,b Block,id uint) ?(uint,bool):
+ if id<b.first||id>=b.end: return none
+ v=&m.code[id]
+ if v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL,VIEW_PARAM:
+  d=&m.views[v.x]
+  return (d.root,d.formal)
+ if !(v.op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,PLACE_INDEX): return none
+ p=&m.places[v.x]
+ (p.root,p.formal)
+
+_writes(mode byte) bool: mode in MUTABLE,VIEW_MUTABLE
+
+// The verifier separates all borrows of a root if any of them writes.
+// Count whole operands too, even when only the projections need a fact.
+_pair(m const *Mir,b Block,c const *Call,table const *Signatures) ?(uint,uint):
  w=c.borrows
  if w.count<2: return none
  inputs=m.args[w.first..][..w.count]
- if w.count==2: return (inputs[0],inputs[1])
+ modes=table.param_modes[table.entries[c.callee].params.first..]
+ if w.count==2:
+  if !_writes(modes[inputs[0]])&&!_writes(modes[inputs[1]]): return none
+  return (inputs[0],inputs[1])
  pair ?(uint,uint)=none
- previous=Base{}
  bases uint[8]
- n=0
- for i,input in inputs:
-  base=_base(m,b,m.args[c.args.first+input]) else: return none
-  if previous.root!=base.root||previous.formal!=base.formal: n=0
-  if n==bases.len: return none
-  for j..n:
-   if !mirv2_bridge_boundary.same_window(m,bases[j],base.id,inline_only=true): continue
-   if pair!=none: return none
-   pair=(inputs[i-n+j],input)
-  bases[n]=base.id
-  n++
-  previous=base
+ ordinals uint[8]
+ end=0
+ while end<inputs.len:
+  first=end
+  root,formal=_root(m,b,m.args[c.args.first+inputs[first]]) else: return none
+  writes=_writes(modes[inputs[first]])
+  end++
+  while end<inputs.len:
+   input=inputs[end]
+   slot,is_formal=_root(m,b,m.args[c.args.first+input]) else: return none
+   if slot!=root||is_formal!=formal: break
+   writes=writes||_writes(modes[input])
+   end++
+  // Larger groups require strictly ordered fields with no repeated path.
+  if !writes||end-first<2||end-first>bases.len: continue
+  n=0
+  for input in inputs[first..end]:
+   base=_base(m,b,m.args[c.args.first+input]) else: continue
+   for j..n:
+    if !mirv2_bridge_boundary.same_window(m,bases[j],base.id,inline_only=true): continue
+    if pair!=none: return none
+    pair=(ordinals[j],input)
+   bases[n]=base.id
+   ordinals[n]=input
+   n++
  pair
 
 _cite(m *Mir,table const *Signatures,g Guard) ?Order:
  b=m.blocks[g.block]
  id=_first(m,b,g) else: return none
  c=&m.calls[id]
- x,y=_pair(m,b,c) else: return none
- p=table.entries[c.callee].params.first
- if !(table.param_modes[p+x] in MUTABLE,VIEW_MUTABLE)&&!(table.param_modes[p+y] in MUTABLE,VIEW_MUTABLE): return none
+ x,y=_pair(m,b,c,table) else: return none
  a,z=(m.args[c.args.first+x],m.args[c.args.first+y])
  left=_base(m,b,a) else: return none
  right=_base(m,b,z) else: return none

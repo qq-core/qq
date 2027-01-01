@@ -262,7 +262,7 @@ main() int!missing:
 
 test "MirV2 carries a comparison only within the same inline array field":
  src=r"struct Row: a,b int[6]
-struct Frame: left,right Row
+struct Frame: left,right Row,n int
 send(x *int,y const *int) int:
  *x=*y+3
  *x
@@ -313,6 +313,20 @@ mixview(a []int,b const *int,n int,c const []int) int:
 across(i,j uint,x *Frame) int:
  if i>j: return 0
  return mixview(x.left.a[..i],&x.left.b[i],3,x.left.a[j..])
+put(a const *int,b *int,c const *int) int:
+ *b=*a+*c
+ *b
+sum(a,b,c const *int) int: *a+*b+*c
+write(i,j uint,x *Frame) int:
+ if i<j: return put(c=&x.left.a[j],b=&x.n,a=&x.left.a[i])
+ 0
+elsewhere(i,j uint,x *Frame) int:
+ y=Frame{}
+ if i<j: return put(c=&x.left.a[j],b=&y.n,a=&x.left.a[i])
+ 0
+shared(i,j uint,x *Frame) int:
+ if i<j: return sum(c=&x.left.a[j],b=&x.n,a=&x.left.a[i])
+ 0
 mixed(i,j uint,x *Frame) int:
  y=Frame{}
  if i<j: return send(&x.left.a[i],&y.left.a[j])
@@ -322,6 +336,7 @@ main() int:
  y=Frame{}
  _=saved(x.left.a[..],2,3)
  _=scalar(1,2,&x)
+ _=write(1,2,&x)+elsewhere(1,2,&x)+shared(1,2,&x)
  _=group(1,2,&x)+mixed(1,2,&x)+among(1,2,&x)+across(1,2,&x)
  guarded(&x,1,2)+local(1,3)+sibling(&x,1,3)+leaf(&x,2,4)+other(&x,&y,1,2)
 "
@@ -335,7 +350,7 @@ main() int:
  checked=0
  for fid,needed in live.fn_live:
   if !needed: continue
-  if sm.fns[fid].name in "main","send","pair","trio","add","mixview": continue
+  if sm.fns[fid].name in "main","send","pair","trio","add","mixview","put","sum": continue
   layouts.begin_body()
   use body=ir.Mir{}
   use orders=Orders{}
@@ -359,10 +374,16 @@ main() int:
   left=if ranges: body.views[x].base else: body.places[x].base
   right=if ranges: body.views[y].base else: body.places[y].base
   assert(body.code[left].op==ir.PLACE_FIELD&&body.code[right].op==ir.PLACE_FIELD)
-  if name in "group","mixed":
+  if name in "group","mixed","elsewhere":
    other=body.args[call.args.first+1]
    q=body.places[body.code[other].x]
    assert(body.places[x].formal&&!q.formal&&body.places[x].root==q.root)
+  if name in "write","shared","elsewhere":
+   mid=body.args[call.args.first+1]
+   assert(b<mid&&mid<a&&body.code[mid].op==ir.PLACE_FIELD)
+   if name!="write":
+    assert(left!=right&&call.borrow_fact==none&&orders.facts.len==0)
+    continue
   if name in "other","leaf","sibling","mixed":
    assert(left!=right&&call.borrow_fact==none&&orders.facts.len==0)
    assert(body.blocks[0].term.yes.count==0&&body.blocks[0].term.no.count==0)
@@ -376,4 +397,4 @@ main() int:
   body.code[term.value].op=if ranges: ir.EQ else: ir.LE
   error=verify.check_body(&body,&table,fid,&layouts,&orders) else: assert(false)
   assert(error.issue==Issue.order)
- assert(checked==11)
+ assert(checked==14)
