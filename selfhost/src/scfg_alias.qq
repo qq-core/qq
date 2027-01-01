@@ -128,16 +128,18 @@ _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut b
     _push_expr_borrows(sm,fn_id,st,grp,ce.a,is_mut,vals,depth+1)
   return
  pk=expr_place_key(sm,fn_id,eid)
- at=if eid<sm.einfo.len: sm.einfo[eid].ty else: NO
- is_ref=at!=NO&&at<sm.tys.len&&(sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY)
- if pk!=NO:
-  vals.push(_Place{pk,grp,eid,is_mut,k==EK_ADDROF,false})
-  if is_ref:
-   for d in st.deps:
-    if d.place!=pk||!dep_physical(d): continue
-    vals.push(_Place{d.target,grp,eid,is_mut,scfg_table.direct_slot_dep(sm,eid,d),false})
-    use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.EXACT)
-    for key in more: vals.push(_Place{key,grp,eid,is_mut,false,false})
+ if pk==NO||eid>=sm.einfo.len: return
+ ei=&sm.einfo[eid]
+ kind=if ei.ty<sm.tys.len: sm.tys[ei.ty].kind else: NO
+ // An interface keeps its mutable receiver even when the conversion is implicit.
+ write=is_mut||kind==K_IFACE||ei.iface_impl!=NO
+ vals.push(_Place{pk,grp,eid,write,k==EK_ADDROF,false})
+ if !(kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY,K_IFACE): return
+ for d in st.deps:
+  if d.place!=pk||!dep_physical(d): continue
+  vals.push(_Place{d.target,grp,eid,write,scfg_table.direct_slot_dep(sm,eid,d),false})
+  use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.EXACT)
+  for key in more: vals.push(_Place{key,grp,eid,write,false,false})
 
 _field_address(sm *Sema,id uint) bool:
  ex=sm.ctx.exprs[id]

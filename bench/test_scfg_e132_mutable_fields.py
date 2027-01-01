@@ -45,6 +45,22 @@ probe(s *State) uses alloc:
 """, True
     yield from increment_fields()
     yield from field_addresses()
+    yield from interface_literals()
+
+
+def interface_literals():
+    decl = """iface Step: bump()
+struct Cell: n uint
+Cell.bump(): n++
+struct Item: step Step,read const *Cell
+"""
+    for name, value, conflict in (("copy", "a", True), ("other", "b", False)):
+        alias = f"f(a,b Step):\n p={value}\n _=[a,p]\n"
+        yield "interface_array_" + name, decl + alias, (4,) if conflict else False
+        item = f"f(a,b Cell):\n _=Item{{read=&a,step=&{value} as Step}}\n"
+        yield "interface_item_" + name, decl + item, (4,) if conflict else False
+        nested = f"f(a,b,c Cell):\n _=[Item{{&a,&c}},Item{{&{value},&c}}]\n"
+        yield "interface_nested_" + name, decl + nested, (4,) if conflict else False
 
 
 def increment_fields():
