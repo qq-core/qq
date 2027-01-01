@@ -91,6 +91,27 @@ def c11(root, qq):
     print("PASS C11 checked replay, scalar and invalid edits, and imported interface changes")
 
 
+def mir(root, qq, target):
+    root.mkdir()
+    trial = Build(root, qq, "main.qq", ("-t", "c11") if target == "c11" else ())
+    flags = ("--mir",) if target == "c11" else ("--mir", "-t", "native")
+    provider = root / "core.qq"
+    (root / trial.entry).write_text("import core\nmain() int: core.add(3)\n")
+    provider.write_text("add(n int) int: n+4\n")
+    _, first = trial.compare(flags=flags)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3 and sum(p.suffix == ".graph" for p in seed) == 1,
+            f"{target} MIR build did not save its checked graph and both modules")
+    same_stamp_edit(provider, b"n+4", b"n+9")
+    _, second = trial.compare(flags=flags)
+    require(first != second and seed == trial.records(), f"{target} MIR edit did not reuse the checked graph")
+    if target == "native":
+        require(trial.run([trial.out]).returncode == 12, "native MIR build missed the new return value")
+    same_stamp_edit(provider, b"n+9", b"n+4")
+    require(trial.compare(flags=flags)[1] == first and trial.records() == seed, f"{target} MIR revert changed records")
+    print(f"PASS {target} MIR checked replay, edit and revert")
+
+
 def native(root, qq):
     (root / "src").mkdir(parents=True)
     trial = Build(root, qq, "src/main.qq")
@@ -131,8 +152,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_c11_checked_") as directory:
         root, qq = Path(directory).resolve(), args.qq.resolve()
         c11(root / "c11", qq)
+        mir(root / "mir_c11", qq, "c11")
         if shutil.which("clang", path="/usr/bin:/bin"):
             native(root / "native", qq)
+            mir(root / "mir_native", qq, "native")
         else:
             print("SKIP native build needs system Clang")
 

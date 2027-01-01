@@ -28,7 +28,8 @@ main() uint:
 
 
 class Build:
-    def __init__(self, root, qq):
+    def __init__(self, root, qq, flags):
+        self.flags = flags
         self.root, self.qq = root, qq
         self.main, self.core = root / "main.qq", root / "core.qq"
         self.cache, self.out, self.proof = root / "cache", root / "app", root / "receipt.json"
@@ -47,7 +48,7 @@ class Build:
         self.out.unlink(missing_ok=True)
         self.proof.unlink(missing_ok=True)
         flags = ["--verify-output", "--receipt", self.proof] if verify else []
-        result = subprocess.run([self.qq, "build", "--release", "-t", target, *flags,
+        result = subprocess.run([self.qq, "build", "--release", "-t", target, *self.flags, *flags,
                                  "-o", self.out, self.main.name], cwd=self.root, env=settings,
                                 capture_output=True, timeout=30)
         require(result.returncode == 0 and not result.stdout and not result.stderr, result)
@@ -113,12 +114,13 @@ def main():
     if platform.system() != "Linux":
         print("SKIP checked ELF builds require Linux cache support")
         return
-    with tempfile.TemporaryDirectory(prefix="qq_build_elf_") as directory:
-        trial = Build(Path(directory).resolve(), args.qq.resolve())
-        for target in ("aarch64-linux", "riscv64-linux"):
-            trial.exercise(target)
-            execution = " and execution" if direct_runner(target, ROOT) is not None else " (no execution runner)"
-            print(f"PASS {target} cache, machine verification{execution}", flush=True)
+    for flags in ((), ("--mir",)):
+        with tempfile.TemporaryDirectory(prefix="qq_build_elf_") as directory:
+            trial = Build(Path(directory).resolve(), args.qq.resolve(), flags)
+            for target in ("aarch64-linux", "riscv64-linux"):
+                trial.exercise(target)
+                execution = " and execution" if direct_runner(target, ROOT) is not None else " (no execution runner)"
+                print(f"PASS {target} {flags} cache, machine verification{execution}", flush=True)
 
 
 if __name__ == "__main__":
