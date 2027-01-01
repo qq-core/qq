@@ -455,22 +455,26 @@ pkg invoke(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,returned *R
   if i>=ex.ival||op.aux+i>=cfg.values.len: break
   pi=safety_util.arg_to_param(sm,op.origin_expr,i)
   if slot_facts(sum,cs,pi+1).invoke_p: has_callback=true
- factory=if direct||sum.return_closures.len==0||!_closure_result(sm,op): NO else: resolved_callee_fid(sm,op.origin_expr)
- has_factory=factory<sum.return_closures.len&&sum.return_closures[factory].len!=0
+ returns=!direct&&sum.return_closures.len!=0&&_closure_result(sm,op)
+ fid=if returns||has_callback: resolved_callee_fid(sm,op.origin_expr) else: NO
+ has_factory=returns&&fid<sum.return_closures.len&&sum.return_closures[fid].len!=0
  if !direct&&!has_factory&&!has_callback: return
  call=_Call{sm cfg st sum op emit=emit&&st.trust_depth==0 out=out}
  empty=vec.new<_InvokeArgVal>()
  if direct: call.apply(returned,place_key(cfg,op.src),false,&empty)
  elif has_factory:
   use keys=vec.new<uint>()
-  call.install_return(returned,factory,&keys)
+  call.install_return(returned,fid,&keys)
+ if !has_callback: return
+ target=invoke_target(sm,op.origin_expr,fid)
+ n=invoke_count(sum,target)
  for i..op.target:
   if i>=ex.ival||op.aux+i>=cfg.values.len: break
   pi=safety_util.arg_to_param(sm,op.origin_expr,i)
   if !slot_facts(sum,cs,pi+1).invoke_p: continue
-  callback_slot=pi+1;found=false;n=call_invoke_n(sm,sum,op.origin_expr)
+  callback_slot=pi+1;found=false
   for ri..n:
-   edge=call_invoke_arg(sm,sum,op.origin_expr,ri)
+   edge=sum.invoke_args[target][ri]
    if edge.callback_slot!=callback_slot: continue
    found=true;source=call.argument_place(edge.source_slot)
    if source==NO: continue

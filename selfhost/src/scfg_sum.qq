@@ -129,7 +129,6 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  indirect=cei0.ty<sm.tys.len && (sm.tys[cei0.ty].kind in K_FNPTR,K_CLOSURE)
  invoked=if indirect: _expr_masks(w,ce_id) else: SumMask{}
  if indirect: mark_effect(w, invoked, SLOT_INVOKE)
- inherited_n=call_invoke_n(sm,w.sum,eid)
  if cei0.rk==RK_BUILTIN&&(cei0.r1 in BI_STORE,BI_VOLATILE_STORE,BI_MEMCPY)&&ex.ival>=2:
   a0=sm.ctx.cargs[ex.d].val; a1=sm.ctx.cargs[ex.d+1].val
   dm=_expr_masks(w, a0); sm0=_expr_masks(w, a1)
@@ -145,12 +144,14 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   if (du&2)!=0: w.cur.mut_p0_fmask|=1<<63
   return SumMask{}
  w.has_calls=true
- cs=scfg_slot_load.call_summary_in(sm, w.sum, eid, w.fid)
+ efid=resolved_callee_fid(sm,eid)
+ target=invoke_target(sm,eid,efid)
+ inherited_n=invoke_count(w.sum,target)
+ cs=scfg_slot_load.call_summary_in(sm,w.sum,eid,w.fid,resolved=efid)
  if cs.has_defer: w.cur.has_defer=true
  callee_m=if cei0.ty!=NO && cei0.ty<sm.tys.len && sm.tys[cei0.ty].kind==K_CLOSURE: _expr_masks(w, ex.a) else: SumMask{}
  // Closure parameters contribute writes at their binding sites. Literal thunks are handled below.
  if !indirect || sm.tys[cei0.ty].kind!=K_CLOSURE || ((invoked.b | invoked.a)==0 && invoked.lambdas.end==0): w.cur.glob_mut|=cs.glob_mut
- efid=resolved_callee_fid(sm, eid)
  recv=SumMask{}; recv_glob=0; recv_base=NO
  field=ce.kind==EK_FIELD&&!fn_field(sm,ex.a)
  if field&&ce.a<sm.einfo.len:
@@ -162,7 +163,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  impl_recv=ce.kind==EK_IDENT && efid!=NO && efid<sm.fns.len && sm.fns[efid].recv!=NO
  if impl_recv: recv=sum_self()
  recv_param=field&&is_direct_param(w,ce.a)||impl_recv
- closing=closes_value(sm,eid)
+ closing=closes_value(sm,eid,efid)
  if closing||indirect||cs.has_cleanup_or_dispatch||(cei0.rk in RK_IFACE_CALL,RK_EXTERN):
   w.cur.has_cleanup_or_dispatch=true
  // A dereference has no name resolution of its own. Keep the pointer parameter.
@@ -235,7 +236,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  for i..ex.ival:
   av=sm.ctx.cargs[ex.d+i].val
   pi=safety_util.arg_to_param(sm, eid, i); slot=pi+1
-  exp_ty=call_param_ty(sm, eid, pi)
+  exp_ty=call_param_ty(sm,eid,pi,efid)
   m=_payload_masks(w,av,exp_ty);m.interior=false;au=m.b|m.a
   effect=slot_facts(w.sum,cs,slot)
   g=global_root_bit(sm, av)
@@ -276,7 +277,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  w.closed=union_closes(w,w.closed,pending)
  if invoked.lambdas.end>0: scfg_nested.invoke_stores(w, invoked.lambdas, &act_sl, &act_m)
  for ri..inherited_n:
-  edge=call_invoke_arg(sm,w.sum,eid,ri)
+  edge=w.sum.invoke_args[target][ri]
   cb=SumMask{}; cbe=NO; src=SumMask{}; srce=NO
   if edge.callback_slot==0 { cb=recv; cbe=recv_base }
   if edge.source_slot==0 { src=recv; srce=recv_base }

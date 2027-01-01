@@ -30,8 +30,9 @@ owned(sm *Sema,fid,load,arg,ty uint) bool uses alloc:
  if name!="_exchange"&&!str.starts_with(name,"_exchange$"): return false
  _owned_exchange_load(sm,fid,arg,ty)&&safety_util.is_send_ty0(sm,ty)
 
-pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=false) ScfgFnSum uses alloc:
- result=call_summary(sm,sum,eid)
+pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=false,
+ resolved ?uint=none) ScfgFnSum uses alloc:
+ result=call_summary(sm,sum,eid,resolved)
  if result.ret_b!=2||caller>=sm.fns.len||eid>=sm.einfo.len: return result
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CALL||ex.ival!=1: return result

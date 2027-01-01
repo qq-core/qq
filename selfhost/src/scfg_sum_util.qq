@@ -258,7 +258,7 @@ pkg resolved_callee_fid(sm *Sema, call_eid uint) uint:
  NO
 
 /// True iff `call_eid` is a real value-closing call (`drop_val` with cleanup, 0-arg `close` method/iface).
-pkg closes_value(sm *Sema, call_eid uint) bool:
+pkg closes_value(sm *Sema,call_eid uint,resolved ?uint=none) bool:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[call_eid]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return false
@@ -269,7 +269,7 @@ pkg closes_value(sm *Sema, call_eid uint) bool:
  if cei.rk==RK_IFACE_CALL && cei.r1<sm.ifaces.len:
   im=sm.imethods[sm.ifaces[cei.r1].im_s+cei.r2]
   return im.name=="close" && im.par_n==0
- efid=resolved_callee_fid(sm, call_eid)
+ efid=resolved ??resolved_callee_fid(sm,call_eid)
  efid!=NO && efid<sm.fns.len && is_close_fn(sm.fns[efid])
 
 pkg shared_lock_scoped_call(sm *Sema, call_eid uint) bool:
@@ -301,11 +301,11 @@ pkg shared_lock_callback_arg_state(sm *Sema, sum const *ScfgSum, call_eid uint) 
  0
 
 /// Resolve formal slot `pi` after argument reordering, including payloads and store values.
-pkg call_param_ty(sm *Sema, call_eid, pi uint) uint:
+pkg call_param_ty(sm *Sema,call_eid,pi uint,resolved ?uint=none) uint:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len || pi==NO: return NO
  ex=sm.ctx.exprs[call_eid]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return NO
- efid=resolved_callee_fid(sm, call_eid)
+ efid=resolved ??resolved_callee_fid(sm,call_eid)
  if efid!=NO && efid<sm.fns.len:
   return if pi<sm.fns[efid].par_n: sm.fparams[sm.fns[efid].par_s+pi].ty else: NO
  cei=sm.einfo[ex.a]
@@ -325,27 +325,21 @@ pkg call_param_ty(sm *Sema, call_eid, pi uint) uint:
   if (t.kind in K_FNPTR,K_CLOSURE) && pi<t.b: return sm.tids[t.a+pi]
  NO
 
-_invoke_target(sm *Sema, call_eid uint) uint:
- fid=resolved_callee_fid(sm,call_eid)
- if fid!=NO || call_eid>=sm.einfo.len: return fid
+// Callback forwarding can use a boxed method in place of the
+// original call target. Parameter types still come from the interface.
+pkg invoke_target(sm *Sema,call_eid,fid uint) uint:
+ if fid!=NO||call_eid>=sm.einfo.len: return fid
  boxed_iface_target(sm,call_eid)
 
-pkg call_invoke_n(sm *Sema, sum const *ScfgSum, call_eid uint) uint:
- fid=_invoke_target(sm,call_eid)
- if fid<sum.invoke_args.len: return sum.invoke_args[fid].len
- 0
+pkg invoke_count(sum const *ScfgSum,fid uint) uint:
+ if fid<sum.invoke_args.len: sum.invoke_args[fid].len else: 0
 
-pkg call_invoke_arg(sm *Sema, sum const *ScfgSum, call_eid, i uint) ScfgInvokeArg:
- fid=_invoke_target(sm,call_eid)
- if fid<sum.invoke_args.len && i<sum.invoke_args[fid].len: return sum.invoke_args[fid][i]
- ScfgInvokeArg{}
-
-call_summary(sm *Sema, sum const *ScfgSum, call_eid uint) ScfgFnSum:
+call_summary(sm *Sema,sum const *ScfgSum,call_eid uint,resolved ?uint=none) ScfgFnSum:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len: return ScfgFnSum{}
  ex=sm.ctx.exprs[call_eid]
  ce_id=call_callee_expr(sm,call_eid)
  if ex.kind!=EK_CALL || ce_id==NO || ce_id>=sm.einfo.len: return ScfgFnSum{}
- efid=resolved_callee_fid(sm, call_eid)
+ efid=resolved ??resolved_callee_fid(sm,call_eid)
  if efid!=NO&&efid<sum.fns.len: return scfg_indirect.direct_summary(sm,call_eid,efid,sum.fns[efid])
  cei=sm.einfo[ce_id]
  if cei.rk==RK_IFACE_CALL:
