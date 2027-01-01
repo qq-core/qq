@@ -1,6 +1,50 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
 OPTIONAL_ROUTES = [
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; w=t; w} else {q=&z; w=!t; w})\n r=&y\n if x: r=&z\n"
+     " copy=r\n value=!*copy\n if value==w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=false\n z=*p==3\n w=false\n"
+     " *(&w)=(if x {write_flag(&y,mark_and_test(&z)); y} else: mark_and_test(&z))\n"
+     " if w==z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; w=t; w} else {q=&z; w=!t; w})\n r=&y\n if x: r=&z\n"
+     " if *r!=w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=false\n z=false\n w=false\n"
+     " *(&w)=(if x {write_flag(&y,mark_and_test(&z)); y} else: mark_and_test(&z))\n"
+     " if w||!z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n *(&y)=(if x {t=false; true} else: false)\n"
+     " z=false\n write_flag(&z,(if x: false else: true))\n"
+     " if y&&z&&!t: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n t=*p==3\n w=t\n if t: w=false\n _=w\n v=true\n"
+     " *(&v)=(if x: (if y: (if z: !z else: z) else: false) else: false)\n"
+     " if v: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; w=t; w} else {q=&z; w=!t; w})\n"
+     " if (if x: z else: y)^w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; w=t; w} else {q=&z; w=!t; w})\n"
+     " if (if x {w=!w; z} else: y)^w: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n t=*p==3\n y=false\n write_flag(&y,(if x {t=false; false} else: true))\n"
+     " if y&&x: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; write_flag(&w,(if t: true else: false)); w} else {q=&z; w})\n"
+     " t=false\n if w&&!t: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n r=&w\n"
+     " *q=(if x {q=&y; ptr *bool=r; *ptr=x; w} else {q=&z; tmp bool=!x; write_flag(r,tmp); w})\n"
+     " if *q||!w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; write_flag(&w,(if t: true else: false)); w} else {q=&z; w})\n"
+     " if *q||w&&!t: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; write_flag(&w,x); true} else {q=&z; write_flag(&w,!x); true})\n"
+     " if *q||!w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
+     " *q=(if x {q=&y; ptr=&w; *ptr=x; w} else {q=&z; ptr=&w; *ptr=!x; w})\n"
+     " if *q||!w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n v=*p==5\n y=false\n z=false\n q=&y\n if x: q=&z\n"
+     " *q=(if t {q=&y; (if u: v else: false)} else {q=&z; (if u: x else: v)})\n"
+     " if y&&x: return a.make().read(p)\n b.make().read(p)", "b"),
     ("y=*p!=0\n *(&y)=(if y: !y else: y)\n if y: return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=*p!=0\n y=false\n z=false\n q=&y\n if x: q=&z\n *q=!false\n"
      " if *q: return a.make().read(p)\n b.make().read(p)", "a"),

@@ -44,7 +44,7 @@ _Eval._read(f _Frame,id,old uint) ?uint:
 // A forwarded argument must be the same pointer or a pure Boolean read.
 // Unknown signatures, cleanup and recursive work beyond the limit lose
 // the value without changing which calls the audit visits.
-_Eval._invoke(id,old uint,parent ?_Frame=none) ?uint:
+_Eval._invoke(id,old uint,parent ?_Frame=none,output ?*Store=none) ?uint:
  ctx const *Ctx=sm.ctx
  call=&ctx.exprs[id]
  if call.kind!=EK_CALL||call.ival<1||call.ival>2: return none
@@ -74,18 +74,24 @@ _Eval._invoke(id,old uint,parent ?_Frame=none) ?uint:
     bits=_read(frame,value,old) else return none
     arg=bits
   if !seen: return none
- out=_block(_Frame{ptr arg},f.body_s,f.body_n,old) else return none
+ want=output!=none
+ if want&&sm.einfo[id].ty!=T_BOOL: return none
+ out=_block(_Frame{ptr arg},f.body_s,f.body_n,old,want) else return none
+ if result=output:
+  if out.done!=_ALL: return none
+  *result=Store{out.returned}
  out.bits
 
 // A return freezes its rows for later statements in this call. A defer
 // already in scope still sees the value on each of those rows.
-struct _Result: bits,done uint
+struct _Result: bits,done,returned uint
 
 _Result._apply(next _Result):
  bits=(bits&done)|(next.bits&(_ALL^done))
+ returned|=next.returned&(_ALL^done)
  done|=next.done
 
-_Eval._block(f _Frame,start,count,old uint) ?_Result:
+_Eval._block(f _Frame,start,count,old uint,tail bool=false) ?_Result:
  ctx const *Ctx=sm.ctx
  out=_Result{bits=old}
  for i..count:
@@ -108,21 +114,28 @@ _Eval._block(f _Frame,start,count,old uint) ?_Result:
    no=_block(f,b.eb_s,b.eb_n,out.bits) else return none
    next.bits=(cond&yes.bits)|((_ALL^cond)&no.bits)
    next.done=(cond&yes.done)|((_ALL^cond)&no.done)
+   next.returned=(cond&yes.returned)|((_ALL^cond)&no.returned)
+  elif st.kind==SK_RETURN||(tail&&i+1==count&&st.kind==SK_EXPR):
+   // Capture the return before any deferred write changes the pointer.
+   if st.a!=NO:
+    value=_read(f,st.a,out.bits) else return none
+    out.returned|=value&(_ALL^out.done)
+   out.done=_ALL
+   return out
   elif st.kind==SK_EXPR:
    value=_invoke(st.a,out.bits,f) else return none
    next.bits=value
-  elif st.kind==SK_RETURN&&st.a==NO: return _Result{out.bits _ALL}
   elif st.kind==SK_DEFER:
-   last=_block(f,start+i+1,count-i-1,out.bits) else return none
+   last=_block(f,start+i+1,count-i-1,out.bits,tail) else return none
    cleanup=_block(f,st.a,st.b,last.bits) else return none
    if cleanup.done!=0: return none
-   out._apply(_Result{cleanup.bits last.done})
+   out._apply(_Result{cleanup.bits last.done last.returned})
    return out
   else: return none
   out._apply(next)
  out
 
-pkg summarize(sm *Sema,id uint) ?Store:
+pkg summarize(sm *Sema,id uint,output ?*Store=none) ?Store:
  e=_Eval{sm 64}
- bits=e._invoke(id,_OLD) else return none
+ bits=e._invoke(id,_OLD,output=output) else return none
  Store{bits}

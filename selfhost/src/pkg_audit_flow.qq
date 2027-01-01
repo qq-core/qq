@@ -387,6 +387,9 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
   if k==EK_CAST: return Paths{presence=inner.presence}
   if ex.a==UO_NOT: if b=inner.truth: return Paths{truth=!b}
  elif k==EK_BINARY:
+  match_bits ?bool=none
+  if w.sites!=none&&(ex.a in BO_XOR,BO_EQ,BO_NE)&&sm.einfo[ex.b].ty==T_BOOL:
+   match_bits=pkg_audit_argument_paths.compare(w,ex)
   left=_walk_e(w,ex.b,d+1)
   if left.exits: return left
   if ex.a in BO_LAND,BO_LOR:
@@ -398,6 +401,7 @@ _operands(w *Walk,id,d uint) Paths uses alloc mem io:
    return Paths{truth=scfg_lower_util.logical_truth(left.truth,right.truth,on)}
   rhs=_walk_e(w,ex.c,d+1)
   if rhs.exits: return Paths{exits=true}
+  if match_bits!=none: return Paths{truth=match_bits}
   if w.sites!=none&&(ex.a in BO_AND,BO_OR,BO_XOR)&&id<w.sm.einfo.len&&w.sm.einfo[id].ty==T_BOOL:
    return Paths{truth=pkg_audit_optional.bitwise(w,ex,left.truth,rhs.truth)}
   if ex.a>=BO_EQ&&ex.a<=BO_GE:

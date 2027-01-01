@@ -67,10 +67,10 @@ _Sides._select(w *Walk,truth bool):
 
 // Pointer targets are Boolean local IDs plus one. When other is present,
 // target and other belong to the same two sides as the Boolean values.
-pkg struct Binding: lid uint,value Presence,sides _Sides,target,other uint
+pkg struct Binding: lid uint,value Presence,sides _Sides,target,other uint,choices pkg_audit_argument_paths.Choices
 
 pkg Binding.divided() bool: sides._any()||other!=0
-
+pkg Binding.linked() bool: sides._link()!=none
 _Sides._at(value ?bool,first bool) ?bool:
  if value!=none: return value
  if first: left else: right
@@ -99,17 +99,16 @@ _local(w *Walk,lid uint) Presence: _binding(w,lid).value
 
 Presence._known() bool: layers!=0||absent||truth!=none
 
-pkg remember(w *Walk,lid uint,value Presence,target uint=0,sides _Sides=_Sides{},other uint=0) uses alloc:
+pkg remember(w *Walk,lid uint,value Presence,target uint=0,sides _Sides=_Sides{},other uint=0,
+ choices pkg_audit_argument_paths.Choices=pkg_audit_argument_paths.Choices{}) uses alloc:
  r=w.sites else return
  if lid==NO: return
  values=r.bindings
  i=_find(values[..],lid)
- row=Binding{=lid =value =sides =target =other}
+ row=Binding{=lid =value =sides =target =other =choices}
  if i<values.len&&values[i].lid==lid {values[i]=row;return}
- if !value._known()&&target==0&&!sides._any(): return
- values.push(row)
- j=values.len-1
- while j>i {values.swap(j,j-1);j--}
+ if !value._known()&&target==0&&!sides._any()&&(choices.yes|choices.no)==0: return
+ pkg_audit_argument_paths.insert(values,i,row)
 
 // Enter one successor of a test of a direct Boolean local. Writes and
 // calls invalidate this fact in exactly the same way as an assignment.
@@ -119,8 +118,8 @@ pkg assume(w *Walk,lid uint,truth bool) uses alloc:
 // Select one arm of a join. Writes use assume instead, because a new
 // value says nothing about the other locals.
 pkg select_arm(w *Walk,lid uint,truth bool) uses alloc:
- _binding(w,lid).sides._select(w,truth)
- assume(w,lid,truth)
+ row=_binding(w,lid)
+ Read{=lid sides=row.sides choices=row.choices}._select(w,truth)
 
 pkg known(w *Walk,lid uint) ?bool: _local(w,lid).truth
 
@@ -147,11 +146,12 @@ pkg split(w *Walk,first bool):
 // Both successors must start from the same relations.
 Read._select(w *Walk,truth bool) uses alloc:
  sides._select(w,truth!=invert)
+ choices.select(w,truth!=invert)
  if !indirect: assume(w,lid,truth!=invert)
 
 pkg Read.choose(w *Walk,want bool,other *pkg_audit_origins.Join) uses alloc:
  use saved=vec.new<Binding>()
- if sides._any(): if r=w.sites: saved.extend_slice(r.bindings[..])
+ if sides._any()||(choices.yes|choices.no)!=0: if r=w.sites: saved.extend_slice(r.bindings[..])
  _select(w,!want)
  if r=w.sites:
   other.include(r)
@@ -163,6 +163,7 @@ pkg restore(values *Vec<Binding>,saved const []Binding) uses alloc:
  values.extend_slice(saved)
 
 pkg intersect(values *Vec<Binding>,other const []Binding):
+ arms=pkg_audit_argument_paths.active(values[..],other)
  out=0;j=0
  for i..values.len:
   lid=values[i].lid
@@ -171,8 +172,7 @@ pkg intersect(values *Vec<Binding>,other const []Binding):
   if other[j].lid!=lid: continue
   a=values[i];b=other[j]
   value=a.value.common(b.value)
-  // Rebuild every correlation at the same join. A previous pair of
-  // paths may be independent of this one.
+  // A previous pair of paths may be independent of this one.
   sides=_Sides{}
   if value.ty==tys.T_BOOL&&a.value.truth!=b.value.truth: sides=_Sides{a.value.truth b.value.truth}
   target=0;second=0
@@ -180,7 +180,9 @@ pkg intersect(values *Vec<Binding>,other const []Binding):
    target=a.target
    if a.target!=b.target: second=b.target
   if value._known()||target!=0||value.ty==tys.T_BOOL:
-   values[out]=Binding{lid value sides target second}
+   values[out]=Binding{=lid =value =sides =target other=second}
+   if second!=0: values[out].choices=arms
+   elif value.ty==tys.T_BOOL: values[out].choices=arms.joined(a,b)
    out++
  values.truncate(out)
 
@@ -206,7 +208,7 @@ pkg strip(sm const *tys.Sema,id uint) (uint,bool):
 
 // A stable Boolean read can name one local or a pointer whose two
 // targets came from the same join. Sides refer to the value before negation.
-pkg struct Read: lid uint,indirect,invert bool,truth ?bool,sides _Sides
+pkg struct Read: lid uint,indirect,invert bool,choices pkg_audit_argument_paths.Choices,truth ?bool,sides _Sides
 
 Read._link() ?bool:
  if v=sides._link(): return v!=invert
@@ -236,9 +238,8 @@ _read(w *Walk,term uint,invert bool) ?Read:
  lid=boolean_local(w,term)
  if lid!=NO:
   row=_binding(w,lid)
-  result=Read{=lid =invert}
+  result=Read{=lid =invert sides=row.sides choices=row.choices}
   if v=row.value.truth: result.truth=v!=invert
-  result.sides=row.sides
   return result
  e=&sm.ctx.exprs[term]
  if e.kind!=EK_DEREF||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
@@ -248,6 +249,7 @@ _read(w *Walk,term uint,invert bool) ?Read:
  if row.other==0: return none
  result=Read{lid=src.r1 indirect=true =invert}
  first=_binding(w,row.target-1);second=_binding(w,row.other-1)
+ result.choices=row.choices.joined(first,second)
  a=first._at(true);b=second._at(false)
  if a!=b: result.sides=_Sides{a b}
  elif v=a: result.truth=v!=invert
@@ -401,7 +403,7 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  if w.sm.tys[ty].kind==tys.K_PTR:
   if rhs<w.sm.einfo.len&&w.sm.ctx.exprs[rhs].kind==EK_IDENT&&w.sm.einfo[rhs].rk==tys.RK_LOCAL:
    row=_binding(w,w.sm.einfo[rhs].r1)
-   remember(w,lid,Presence{},row.target,other=row.other)
+   remember(w,lid,Presence{},row.target,other=row.other,choices=row.choices)
   else: remember(w,lid,Presence{},addressed(w.sm,rhs))
   return
  if ty!=tys.T_BOOL&&!w.sm.is_opt(ty): return
@@ -413,9 +415,11 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
   inner=value.convert(w.sm,w.sm.tys[ty].a)
   tag=Presence{ty inner.layers+1 inner.absent inner.truth}
  // Copying a Boolean can preserve which side of the last branch ran.
- sides=_Sides{}
- if ty==tys.T_BOOL&&tag.truth==none&&rhs!=NO: if result=read(w,rhs): sides=result._copy()
- remember(w,lid,tag,sides=sides)
+ if ty==tys.T_BOOL&&tag.truth==none&&rhs!=NO:
+  if result=read(w,rhs):
+   remember(w,lid,tag,sides=result._copy(),choices=result.choices.inverted(result.invert))
+   return
+ remember(w,lid,tag)
 
 // Tuple targets take effect together after the right side has run. A
 // surviving tuple literal can supply constants, never a later local read.

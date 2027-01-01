@@ -216,6 +216,7 @@ def optional_values(p):
 Clear.close(): *target=none
 write_flag(out *bool,value bool=true): *out=value
 mark(out *bool): *out=true
+mark_and_test(out *bool) bool { defer { *out=!*out }; if !*out: return false; *out }
 flip_flag(out *bool,value bool) { *out=value; *out=!*out }
 set_if(out *bool,value bool) { if value: *out=true }
 finish(out *bool,value bool) { defer { *out=!*out }; if value: return; *out=true }

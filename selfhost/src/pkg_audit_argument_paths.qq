@@ -19,15 +19,126 @@ pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses al
    return store
  none
 
-// Give each unknown read a bit. A second read of the same local sees the
-// chosen value until an assignment changes it. Stop at eight paths.
-struct _Path: row,limit,left,destination uint,side ?bool
+// Each bit names one execution of the same store. An unknown value
+// belongs to both sets.
+pkg struct Choices: yes,no byte
+
+pkg Choices.inverted(flip bool) Choices:
+ if flip: Choices{no yes} else: *self
+
+pkg insert(values *Vec<opt.Binding>,i uint,row opt.Binding) uses alloc:
+ values.push(row)
+ j=values.len-1
+ while j>i {values.swap(j,j-1);j--}
+
+_mask(rows const []opt.Binding) byte:
+ for row in rows:
+  if row.value.ty!=T_BOOL: continue
+  mask=row.choices.yes|row.choices.no
+  if mask!=0: return mask
+ 0
+
+// At a later join the two arms can still select separate executions.
+// If an execution could come from either side, discard the old relation.
+pkg active(a,b const []opt.Binding) Choices:
+ left=_mask(a)
+ if left==0: return Choices{}
+ right=_mask(b)
+ if right==0||(left&right)!=0: return Choices{}
+ Choices{left right}
+
+_values(row opt.Binding,mask byte) Choices:
+ if v=row.value.truth: return if v: Choices{mask 0} else: Choices{0 mask}
+ yes=row.choices.yes
+ no=row.choices.no
+ if (yes|no)==0: return Choices{mask mask}
+ Choices{yes&mask no&mask}
+
+pkg Choices.joined(a,b opt.Binding) Choices:
+ if yes==0: return Choices{}
+ left=_values(a,yes)
+ right=_values(b,no)
+ Choices{left.yes|right.yes left.no|right.no}
+
+_record(rows *Vec<opt.Binding>,bit byte):
+ for i..rows.len:
+  row=&rows[i]
+  row.choices=Choices{}
+  if row.value.ty!=T_BOOL: continue
+  if row.value.truth!=false: row.choices.yes=bit
+  if row.value.truth!=true: row.choices.no=bit
+
+// A condition may read a parameter on just one path. A missing local
+// contributes both outcomes on every path where its value was unknown.
+_complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask byte) uses alloc:
+ i=0
+ for b in other:
+  if b.value.ty!=T_BOOL: continue
+  while i<rows.len&&rows[i].lid<b.lid: i++
+  if i<rows.len&&rows[i].lid==b.lid: continue
+  value=opt.Presence{ty=T_BOOL}
+  insert(rows,i,opt.Binding{lid=b.lid =value choices=Choices{mask mask}})
+
+_merge(a,b *Vec<opt.Binding>,prior,added byte) uses alloc:
+ if prior==0 {a.extend_slice(b[..]);return}
+ _complete(a,b[..],prior)
+ _complete(b,a[..],added)
+ opt.intersect(a,b[..])
+
+pkg Choices.select(w *Walk,truth bool):
+ keep=if truth: yes else: no
+ if keep==0: return
+ r=w.sites else return
+ _restrict(r.bindings[..],keep)
+
+_restrict(rows []opt.Binding,keep byte):
+ for i..rows.len:
+  row=&rows[i]
+  if row.value.ty!=T_BOOL: continue
+  row.choices.yes&=keep
+  row.choices.no&=keep
+  if row.value.truth!=none: continue
+  if (row.choices.yes==0)!=(row.choices.no==0): row.value.truth=row.choices.yes!=0
+
+// Eight leaves allow up to seven decisions on one path. Each decision
+// halves its range. A short path skips every unused suffix in one step.
+const _RANGE uint=128
+struct _Path: cursor,span,left,destination uint,side ?bool
 
 _Path._choose() ?bool:
- if limit==8: return none
- value=(row&limit)!=0
- limit*=2
- value
+ if span==1: return none
+ span/=2
+ (cursor&span)!=0
+
+// Read the returned value and update the pointed-to local from the same
+// pre-call values. Only pure arguments can be captured without another walk.
+_Path._returned(w *Walk,id uint) ?bool uses alloc:
+ r=w.sites else return none
+ output=pkg_audit_bool.Store{}
+ store=pkg_audit_bool.summarize(r.fc.sm,id,&output) else return none
+ call=&w.sm.ctx.exprs[id]
+ start=call.d
+ count=w.sm.ctx.explicit_args(call)
+ write=opt.Write{}
+ for i..count:
+  value=w.sm.ctx.cargs[start+i].val
+  if w.sm.einfo[value].ty==T_BOOL:
+   term,invert=opt.strip(w.sm,value)
+   if v=opt.constant(w.sm,term,invert): write.input=v
+   else:
+    if opt.boolean_local(w,term)==NO: return none
+    input=_read(w,value) else return none
+    write.input=input
+  else: write.capture(w,value,none,false)
+ if write.target==0||write.other!=0: return none
+ old=opt.known(w,write.target-1)
+ if old==none&&(output.result(old,write.input)==none||store.result(old,write.input)==none):
+  choice=_choose() else return none
+  opt.assume(w,write.target-1,choice)
+  old=choice
+ bit=output.result(old,write.input) else return none
+ write.update(w,store)
+ bit
 
 _Path._read(w *Walk,id uint) ?bool uses alloc:
  sm=w.sm
@@ -35,6 +146,9 @@ _Path._read(w *Walk,id uint) ?bool uses alloc:
  left--
  term,invert=opt.strip(sm,id)
  if value=opt.constant(sm,term,invert): return value
+ if sm.ctx.exprs[term].kind==EK_CALL:
+  result=_returned(w,term) else return none
+  return result!=invert
  lid=opt.boolean_local(w,term)
  if lid==NO: return none
  if known=opt.known(w,lid): return known!=invert
@@ -42,8 +156,60 @@ _Path._read(w *Walk,id uint) ?bool uses alloc:
  opt.assume(w,lid,bit)
  bit!=invert
 
-// Accept only direct local assignments followed by an expression.
-// A call, cleanup, new binding or indirect write needs the ordinary join.
+// A final pure input may be unknown without losing facts about untouched locals.
+// A condition still needs a decision to select the next block.
+_Path._input(w *Walk,id uint,write *opt.Write,reserve bool=false) bool uses alloc:
+ if left==0: return false
+ if span<=_RANGE/8||reserve:
+  if value=opt.read(w,id):
+   left--
+   write.input=value.truth
+   return true
+ value=_read(w,id) else return false
+ write.input=value
+ true
+
+// Replay only local bindings and writes with a known destination.
+// Each nested block uses the same path and operation budgets.
+_Path._step(w *Walk,sid uint) bool uses alloc:
+ sm=w.sm
+ st=sm.ctx.stmts[sid]
+ if st.kind==SK_EXPR:
+  if sm.ctx.exprs[st.a].kind!=EK_CALL: return false
+  r=w.sites else return false
+  store=pkg_audit_bool.summarize(r.fc.sm,st.a) else return false
+  return _call(w,st.a,store,true)
+ si=sm.sinfo[sid]
+ ty=si.var_ty
+ lid=si.var_id
+ rhs=st.b
+ if st.kind==SK_ASSIGN&&st.b==AO_SET:
+  rhs=st.c
+  place=sm.ctx.exprs[st.a]
+  if !si.is_new:
+   info=sm.einfo[st.a]
+   if place.kind==EK_DEREF&&info.ty==T_BOOL:
+    write=opt.Write{}
+    write.capture(w,place.a,none,false)
+    if write.target==0||write.other!=0||!_input(w,rhs,&write): return false
+    write.update(w,pkg_audit_bool.assign())
+    return true
+   if info.rk!=RK_LOCAL: return false
+   lid=info.r1
+   ty=info.ty
+  if place.kind!=EK_IDENT: return false
+ elif st.kind!=SK_DECL: return false
+ if rhs>=sm.einfo.len||lid==NO: return false
+ if ty==T_BOOL:
+  value=_read(w,rhs) else return false
+  opt.assume(w,lid,value)
+ elif ty<sm.tys.len&&sm.is_ptr(ty):
+  local=sm.ctx.exprs[rhs].kind==EK_IDENT&&sm.einfo[rhs].rk==RK_LOCAL
+  if !local&&opt.addressed(sm,rhs)==0: return false
+  opt.bind(w,sid,opt.Presence{})
+ else: return false
+ true
+
 _Path._arm(w *Walk,id uint) ?uint uses alloc:
  if w.sm.ctx.exprs[id].kind!=EK_IF: return id
  choice=w.sm.ctx.exprs[id].a
@@ -56,17 +222,7 @@ _Path._arm(w *Walk,id uint) ?uint uses alloc:
   count=if take: f.th_n else: f.eb_n
   if count==0||count>left: return none
   left-=count
-  for i..count-1:
-   sid=w.sm.ctx.ids[start+i]
-   st=&w.sm.ctx.stmts[sid]
-   if st.kind!=SK_ASSIGN||st.b!=AO_SET||w.sm.sinfo[sid].is_new: return none
-   if w.sm.ctx.exprs[st.a].kind!=EK_IDENT||w.sm.einfo[st.a].rk!=RK_LOCAL: return none
-   info=w.sm.einfo[st.a]
-   if info.ty==T_BOOL:
-    value=_read(w,st.c) else return none
-    opt.assume(w,info.r1,value)
-   elif w.sm.is_ptr(info.ty)&&opt.addressed(w.sm,st.c)!=0: opt.bind(w,sid,opt.Presence{})
-   else: return none
+  for i..count-1: if !_step(w,w.sm.ctx.ids[start+i]): return none
   end=&w.sm.ctx.stmts[w.sm.ctx.ids[start+count-1]]
   // A final if in a block is a statement. Parentheses make it an expression.
   if end.kind==SK_IF: choice=end.a
@@ -84,10 +240,12 @@ _Path._store(w *Walk,id,rhs uint,store pkg_audit_bool.Store) bool uses alloc:
   write.capture(w,id,none,false)
   if write.target==0||write.other!=0: return false
   expr=_arm(w,rhs) else return false
-  value=_read(w,expr) else return false
-  write.input=value
+  if !_input(w,expr,&write): return false
   write.update(w,store)
   return true
+ _call(w,id,store,false)
+
+_Path._call(w *Walk,id uint,store pkg_audit_bool.Store,inner bool) bool uses alloc:
  call=&w.sm.ctx.exprs[id]
  start=call.d
  count=w.sm.ctx.explicit_args(call)
@@ -95,19 +253,13 @@ _Path._store(w *Walk,id,rhs uint,store pkg_audit_bool.Store) bool uses alloc:
  for i..count:
   arg=_arm(w,w.sm.ctx.cargs[start+i].val) else return false
   if w.sm.einfo[arg].ty==T_BOOL:
-   // Reserve the last choice for a later conditional destination.
-   // A pure input read may stay unknown without changing the other local.
-   if limit==8||limit==4&&i+1<count&&w.sm.ctx.exprs[w.sm.ctx.cargs[start+i+1].val].kind==EK_IF:
-    if result=opt.read(w,arg): write.input=result.truth
-    elif value=_read(w,arg): write.input=value
-    else: return false
-   elif value=_read(w,arg): write.input=value
-   else: return false
+   reserve=span==_RANGE/4&&i+1<count&&w.sm.ctx.exprs[w.sm.ctx.cargs[start+i+1].val].kind==EK_IF
+   if !_input(w,arg,&write,reserve): return false
   else:
    write.capture(w,arg,none,i==1)
    if write.target==0||write.other!=0: return false
    source=&w.sm.ctx.exprs[w.sm.ctx.cargs[start+i].val]
-   if source.kind==EK_IF:
+   if !inner&&source.kind==EK_IF:
     destination=write.target
     selector=w.sm.ctx.ifs[source.a].cond
  if write.target==0: return false
@@ -122,10 +274,14 @@ _Path._store(w *Walk,id,rhs uint,store pkg_audit_bool.Store) bool uses alloc:
 _partition(w *Walk) opt.Binding:
  pivot=opt.Binding{lid=NO}
  r=w.sites else return pivot
+ paired=false
  for b in r.bindings:
+  if b.other!=0: return b
   if !b.divided(): continue
-  if b.other!=0||pivot.lid!=NO: return b
-  pivot=b
+  // A value known on only one arm cannot identify both paths.
+  if b.linked(): pivot=b
+  if paired&&pivot.lid!=NO: return pivot
+  paired=true
  opt.Binding{lid=NO}
 
 pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding,rhs uint=NO) uses alloc:
@@ -133,25 +289,27 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  use result=vec.new<opt.Binding>()
  use other=vec.new<opt.Binding>()
  pivot=_partition(w)
- seen=0
+ yes byte=0
+ no byte=0
  row=0
- count=1
+ start=0
  target=0
- while row<count:
+ while start<_RANGE:
+  if row==8: return
   opt.restore(&work,before)
   r=w.sites else return
   copy=*r
   copy.bindings=&work
   branch=*w
   branch.sites=&copy
-  path=_Path{row 1 24 0 none}
+  path=_Path{start _RANGE 24 0 none}
   for j..work.len:
    if work[j].divided():
     first=path._choose() else return
     opt.split(&branch,first)
     break
   if !path._store(&branch,id,rhs,store): return
-  first=(row&1)==0
+  first=start<_RANGE/2
   if pivot.lid!=NO:
    side=pivot.partition(&branch) else return
    first=side
@@ -160,14 +318,53 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
    // Named arguments can evaluate the value before the destination.
    if row==0: target=path.destination
    first=path.destination==target
-  bit=if first: 1 else: 2
-  group=if first: &result else: &other
-  if (seen&bit)==0: group.extend_slice(work[..])
-  else: opt.intersect(group,work[..])
-  seen|=bit
-  if path.limit>count: count=path.limit
+  bit byte=1<<row
+  _record(&work,bit)
+  if first:
+   _merge(&result,&work,yes,bit)
+   yes|=bit
+  else:
+   _merge(&other,&work,no,bit)
+   no|=bit
+  start+=path.span
   row++
- if seen==3: opt.intersect(&result,other[..])
+ if yes!=0&&no!=0: _merge(&result,&other,yes,no)
  r=w.sites else return
- if seen==2: opt.restore(r.bindings,other[..])
+ if yes==0: opt.restore(r.bindings,other[..])
  else: opt.restore(r.bindings,result[..])
+
+// Keep the outcomes of pure reads together across a conditional operand.
+// The normal walk still visits each operand and records its effects.
+_atom(w *Walk,id uint) ?Choices:
+ sm=w.sm
+ term,invert=opt.strip(sm,id)
+ truth=opt.constant(sm,term,invert)
+ if truth==none:
+  read=opt.read(w,id) else return none
+  truth=read.truth
+  if truth==none:
+   if read.choices.yes==0&&read.choices.no==0: return none
+   return read.choices.inverted(read.invert)
+ if truth==true: Choices{255 0} else: Choices{0 255}
+
+_read_choices(w *Walk,id uint) ?Choices:
+ sm=w.sm
+ ex=&sm.ctx.exprs[id]
+ if ex.kind!=EK_IF: return _atom(w,id)
+ f=&sm.ctx.ifs[ex.a]
+ if f.has_bind||f.el_n!=0||f.th_n!=1||f.eb_n!=1: return none
+ a=sm.ctx.stmts[sm.ctx.ids[f.th_s]]
+ b=sm.ctx.stmts[sm.ctx.ids[f.eb_s]]
+ if a.kind!=SK_EXPR||b.kind!=SK_EXPR: return none
+ take=_atom(w,f.cond) else return none
+ left=_atom(w,a.a) else return none
+ right=_atom(w,b.a) else return none
+ Choices{yes=(take.yes&left.yes)|(take.no&right.yes) no=(take.yes&left.no)|(take.no&right.no)}
+
+pkg compare(w *Walk,ex const *Expr) ?bool:
+ a=_read_choices(w,ex.b) else return none
+ b=_read_choices(w,ex.c) else return none
+ same=(a.yes&b.yes)|(a.no&b.no)
+ different=(a.no&b.yes)|(a.yes&b.no)
+ if (same==0)==(different==0): return none
+ (same!=0)==(ex.a==BO_EQ)
