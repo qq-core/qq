@@ -452,6 +452,13 @@ main() int uses io mem net:
         raise AssertionError((target, status, plan))
 
 
+def _getrlimit(uc: Uc, resource: int, addr: int) -> int:
+    if resource != 9:  # RLIMIT_AS
+        raise RuntimeError(f"unexpected getrlimit resource {resource}")
+    uc.mem_write(addr, b"\xff" * 16)  # Unlimited soft and hard limits on Linux LP64.
+    return 0
+
+
 def _protect_guard(uc: Uc, allocs: dict[int, int], base: int, size: int, prot: int) -> int:
     # The thread runtime protects the bottom of a fresh stack mapping.
     if prot != 0 or not size or size % 4096 or size >= allocs.get(base, 0):
@@ -622,6 +629,8 @@ def run_elf_arm64(
         elif nr in (93, 94):  # exit / exit_group
             state["exit"] = x0 & 0xFF
             uc.emu_stop()
+        elif nr == 163:  # getrlimit
+            uc.reg_write(a64c.UC_ARM64_REG_X0, _getrlimit(uc, x0, x1))
         elif nr == 222:  # mmap(addr, len, prot, flags, fd, off)
             uc.reg_write(a64c.UC_ARM64_REG_X0, alloc_region(x1))
         elif nr == 226:  # mprotect(addr, len, PROT_NONE)
@@ -1489,6 +1498,8 @@ def run_elf_rv64(
                 uc.emu_stop()
         elif nr == 101:  # nanosleep
             uc.reg_write(rvc.UC_RISCV_REG_A0, 0)
+        elif nr == 163:  # getrlimit
+            uc.reg_write(rvc.UC_RISCV_REG_A0, _getrlimit(uc, a0, a1))
         elif nr == 222:  # mmap
             uc.reg_write(rvc.UC_RISCV_REG_A0, alloc_region(a1))
         elif nr == 226:  # mprotect(addr, len, PROT_NONE)
