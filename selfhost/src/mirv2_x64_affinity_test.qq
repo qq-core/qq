@@ -94,7 +94,42 @@ test "widening across a short branch moves its label and the following call":
  assert(a.pos()==208&&a.fixes[0].off==14&&a.fixes[0].a==7)
  assert(a.code.as_str()[..14]=="\x0f\x84\x82\x00\x00\x00\x75\x05\xe9\xc2\x00\x00\x00\xe8")
 
-_linked(name str,limit uint,src str) uses alloc mem io:
+// Six inputs and up to seven intermediate values must survive to
+// the reduction. Return every saved word, without call padding.
+test "a leaf borrows only the preserved registers it can restore":
+ for extra in [1,2,5,6]:
+  use m=ir.Mir{result=U64}
+  entry=m.start([U64,U64,U64,U64,U64,U64])
+  for i..extra+2:
+   _=m.add(ir.Inst{op=ir.BIT_XOR ty=U64 x=i%6 y=(i+1)%6})
+  count=m.code.len
+  value=0
+  for i in 1..count:
+   value=m.add(ir.Inst{op=ir.ADD ty=U64 x=value y=i})
+  m.finish(entry,ir.Term{kind=ir.RET =value})
+  assert(verify.check(&m)==none)
+  if extra>5:
+   assert(mirv2_x64_emit.emit(&m,0)==none)
+   continue
+  use out=mirv2_x64_emit.emit(&m,0) else: trap()
+  code=out.code.as_str()
+  pushes="\x53\x41\x54\x41\x55\x41\x56\x41\x57"
+  pops="\x41\x5f\x41\x5e\x41\x5d\x41\x5c\x5b\xc3"
+  assert(str.starts_with(code,pushes[..2*extra-1])&&str.ends_with(code,pops[10-2*extra..]))
+
+// Hoisting the masks needs a saved register. The shorter verified
+// input still fits entirely in the caller-saved bank.
+test "a leaf keeps the shorter schedule across a register save":
+ _linked("pack",68,r"pack(tag,mode,src,dst uint,offset int) uint:
+ u=offset as uint
+ ((((u>>5)&127)<<25)|((dst&31)<<20)|((src&31)<<15)|
+  ((mode&7)<<12)|((u&31)<<7)|(tag&127))
+main() uses io:
+ f fn(uint,uint,uint,uint,int) uint=pack
+ print_u(f(5,3,2,1,arg(1).len as int))
+",true)
+
+_linked(name str,limit uint,src str,prior bool=false) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="join.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -106,8 +141,10 @@ _linked(name str,limit uint,src str) uses alloc mem io:
  use layouts=Storage{}
  use raw=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  use body=ir.Mir{}
- assert(mirv2_native_ssa.promote(&raw,&funcs.table,fid,&body,layouts=&layouts))
- use out=mirv2_x64_emit.emit(&body,fid) else: trap()
+ use previous=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&raw,&funcs.table,fid,&body,layouts=&layouts,previous=&previous,word_casts=true))
+ if prior: assert(previous.blocks.len!=0)
+ use out=mirv2_x64_emit.emit(if prior: &previous else: &body,fid) else: trap()
  assert(out.fixes.len==0&&out.code.len<=limit)
  count=0
  use image=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
