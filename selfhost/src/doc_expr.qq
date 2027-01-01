@@ -2,7 +2,7 @@
 import ast.*
 
 _LOCAL_FRAMES=16
-struct Frame: id,step uint
+struct Frame: id,step uint,branch bool
 
 _op(sb *Buf,op uint):
  sb.push_byte(' ')
@@ -57,15 +57,16 @@ _binary_next(ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
  if nested: sb.push_byte(')')
  none
 
-_if_next(ctx const *Ctx,b IfData,step uint,nested bool,sb *Buf) ?uint:
- // Only expression arms fit a signature. Check before writing any of the conditional.
+_if_next(ctx const *Ctx,b IfData,step uint,nested bool,sb *Buf,branch *bool) ?uint:
+ // Check all arms before writing. A bare nested if is a statement even in a value position.
  if step==0:
-  if b.bind=="$v"||b.eb_n!=1||ctx.stmts[ctx.ids[b.eb_s]].kind!=SK_EXPR {sb.push("...");return none}
-  for i..b.el_n+1:
-   arm=view_guard.default_arm(ctx,b,i)
-   if arm.b_n!=1||ctx.stmts[ctx.ids[arm.b_s]].kind!=SK_EXPR {sb.push("...");return none}
+  if b.bind=="$v" {sb.push("...");return none}
+  for i..b.el_n+2:
+   arm=if i<=b.el_n: view_guard.default_arm(ctx,b,i) else: Elif{b_s=b.eb_s b_n=b.eb_n}
+   if arm.b_n!=1||!(ctx.stmts[ctx.ids[arm.b_s]].kind in SK_EXPR,SK_IF) {sb.push("...");return none}
   if nested: sb.push_byte('(')
  i=step/2
+ s=b.eb_s
  if i<=b.el_n:
   arm=view_guard.default_arm(ctx,b,i)
   if step%2==0:
@@ -73,12 +74,17 @@ _if_next(ctx const *Ctx,b IfData,step uint,nested bool,sb *Buf) ?uint:
    if arm.has_bind {sb.push(arm.bind);sb.push(" = ")}
    return arm.cond
   sb.push(" { ")
-  return ctx.stmts[ctx.ids[arm.b_s]].a
- if step%2==0 {sb.push(" } else { ");return ctx.stmts[ctx.ids[b.eb_s]].a}
- sb.push(if nested: " })" else: " }")
- none
+  s=arm.b_s
+ elif step%2==0: sb.push(" } else { ")
+ else {sb.push(if nested: " })" else: " }");return none}
+ st=ctx.stmts[ctx.ids[s]]
+ *branch=st.kind==SK_IF
+ st.a
 
-_next(ctx const *Ctx,ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
+_next(ctx const *Ctx,frame Frame,nested bool,sb *Buf,branch *bool) ?uint:
+ step=frame.step
+ if frame.branch: return _if_next(ctx,ctx.ifs[frame.id],step,nested,sb,branch)
+ ex=&ctx.exprs[frame.id]
  k=ex.kind
  if k==EK_INT: sb.push_u64(ex.ival)
  elif k==EK_FLOAT: sb.push(ex.s)
@@ -139,7 +145,7 @@ _next(ctx const *Ctx,ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
    return ctx.ids[ex.b+i]
   sb.push_byte(')')
   if nested: sb.push_byte(')')
- elif k==EK_IF: return _if_next(ctx,ctx.ifs[ex.a],step,nested,sb)
+ elif k==EK_IF: return _if_next(ctx,ctx.ifs[ex.a],step,nested,sb,branch)
  elif k==EK_CAST:
   if step==0 {sb.push_byte('(');return ex.b}
   sb.push(" as ")
@@ -154,19 +160,17 @@ pkg write(ctx const *Ctx,id,d uint,sb *Buf) uses alloc:
  local Frame[_LOCAL_FRAMES]
  extra=Vec<Frame>{}
  depth=0
- step=0
+ frame=Frame{=id}
  while true:
-  if id==NO||id>=ctx.exprs.len||depth>=ctx.exprs.len: sb.push("...")
-  elif child=_next(ctx,&ctx.exprs[id],step,d > 0||depth > 0,sb):
-   frame=Frame{=id step=step+1}
-   if depth < _LOCAL_FRAMES: local[depth]=frame
+  branch=false
+  if frame.id==NO||frame.id>=(if frame.branch: ctx.ifs.len else: ctx.exprs.len)||depth>=ctx.exprs.len: sb.push("...")
+  elif child=_next(ctx,frame,d>0||depth>0,sb,&branch):
+   frame.step++
+   if depth<_LOCAL_FRAMES: local[depth]=frame
    else: extra.push(frame)
    depth++
-   id=child
-   step=0
+   frame=Frame{id=child =branch}
    continue
   if depth==0: break
   depth--
-  frame=if depth < _LOCAL_FRAMES: local[depth] else: extra.pop() ??Frame{id=NO}
-  id=frame.id
-  step=frame.step
+  frame=if depth<_LOCAL_FRAMES: local[depth] else: extra.pop() ??Frame{id=NO}

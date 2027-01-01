@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check record defaults and contract clauses in text and JSON signatures."""
+"""Check defaults, contract clauses and public imports in text and JSON signatures."""
 import argparse
 import json
 import os
@@ -34,6 +34,7 @@ limit(s str) bool req ( s != "))" ) && s.len > 0 ens ret: true
 generic<T>(x T,n uint) T req ((n < 9)): x
 choices(v uint) bool req ( if v > 3 { true } else { false } ) && v < 10: true
 bound(a,b ?uint) bool req if u=a { u>0 } elif v=b { v>1 } else { false }: true
+branch(n uint) bool req if n>1 { if n>3 { true } else { n<3 } } else { false }: true
 struct Limit: value uint
 Limit.clip(n uint) uint req n>value: n
 body(n uint) uint {
@@ -45,6 +46,7 @@ plain() uint: 7
 '''
 
 SOURCE_CLAUSES = {
+    'branch': {'req': ['if n>1 { if n>3 { true } else { n<3 } } else { false }']},
     'probe': {'req': ['( n < 9 ) && n > 0'], 'ens': ['ret < 9']},
     'head': {'req': ['( a < 9 ) && b < 8'], 'ens': ['ret < 9']},
     'range': {'req': ['0 <= a < b <= s.len', 's[a] in (1,2)'], 'ens': ['ret < 9']},
@@ -58,6 +60,7 @@ SOURCE_CLAUSES = {
 }
 
 RENDERED_CLAUSES = {
+    'branch': {'req': ['if (n > 1) { (if (n > 3) { true } else { (n < 3) }) } else { false }']},
     'probe': {'req': ['(n < 9) && (n > 0)'], 'ens': ['ret < 9']},
     'choices': {'req': ['(if (v > 3) { true } else { false }) && (v < 10)']},
     'head': {'req': ['(a < 9) && (b < 8)'], 'ens': ['ret < 9']},
@@ -147,6 +150,61 @@ Tag<T>.cap(n uint) uint req ( n < 9 ) ens ((ret < 9)): n
     verify_clauses(qqc, root / "main.qq", expected, module="tags", titles={"Tag.cap": "Tag<T>.cap"})
 
 
+def verify_reexports(exe, root):
+    sources = {
+        "leaf.qq": "struct Row: n uint\nvalue() uint: 3\n",
+        "helper.qq": "hidden() uint: 0\n",
+        "bridge.qq": "pub import leaf: Row, value\n",
+        "nested space/part.qq": "count() uint: 2\n",
+        "if.qq": "ready() bool: true\n",
+        "facade.qq": (
+            "import helper: hidden\n"
+            "pub import bridge: value, Row\n"
+            'pub import "./nested space/part.qq": count\n'
+            'pub import "if": ready\n'
+        ),
+    }
+    for name, source in sources.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    expected = [
+        {"path": "bridge", "items": ["value", "Row"]},
+        {"path": "./nested space/part.qq", "items": ["count"]},
+        {"path": "if", "items": ["ready"]},
+    ]
+    rows = [
+        'pub import "bridge": value, Row',
+        'pub import "./nested space/part.qq": count',
+        'pub import "if": ready',
+    ]
+    text = "facade.qq\n" + "\n".join(rows) + "\n"
+    with_lines = [f"{row}:{line}" for line, row in enumerate(rows, 2)]
+    for flags in ((), ("--layout",), ("--pub", "--no-std")):
+        args = ("sigs", "--no-deps", *flags)
+        actual = run(exe, root, *args, "facade.qq")
+        if actual != text:
+            raise AssertionError((exe, flags, actual))
+        module, = json.loads(run(exe, root, *args, "--json", "facade.qq"))["modules"]
+        if module != {"name": "facade", "reexports": expected}:
+            raise AssertionError((exe, flags, module))
+        annotated = run(exe, root, *args, "--lines", "facade.qq").splitlines()
+        if annotated[1:] != with_lines:
+            raise AssertionError((exe, flags, annotated))
+
+    all_modules = json.loads(run(exe, root, "sigs", "--json", "facade.qq"))["modules"]
+    by_name = {module["name"]: module for module in all_modules}
+    if by_name["facade"]["reexports"] != expected:
+        raise AssertionError((exe, by_name["facade"]))
+    if by_name["bridge"]["reexports"] != [{"path": "leaf", "items": ["Row", "value"]}]:
+        raise AssertionError((exe, by_name["bridge"]))
+    if any("reexports" in by_name[name] for name in ("leaf", "helper", "part", "if")):
+        raise AssertionError((exe, all_modules))
+
+    (root / "roundtrip.qq").write_text(text.split("\n", 1)[1], encoding="utf-8")
+    run(exe, root, "check", "roundtrip.qq")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
@@ -161,9 +219,10 @@ def main():
         (root / "clauses.qq").write_text(CONTRACTS, encoding="utf-8")
         for compiler, clauses in ((qqc, SOURCE_CLAUSES), (qq, RENDERED_CLAUSES)):
             verify_defaults(compiler, root)
+            verify_reexports(compiler, root)
             verify_clauses(compiler, root / "clauses.qq", clauses, "--no-deps")
         verify_specializations(qqc, root)
-    print("Record defaults round-trip and signature clauses match in text and JSON")
+    print("Signature defaults, clauses and public imports match in text and JSON")
 
 
 if __name__ == "__main__":

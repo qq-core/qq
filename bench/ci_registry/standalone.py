@@ -178,7 +178,6 @@ def suites(c):
         ("test_signed_range_bounds", c.both),
         ("test_sigs_error_aliases", [*c.sh, "--std", "std"]),
         ("test_sigs_record_defaults", c.both),
-        ("test_sigs_reexports", c.both),
         ("test_stack_limit", c.pair),
         ("test_stage0_exhaustive_match_trap", ["--qqc", c.qqc]),
         ("test_stage0_interp_paths", ("--qqc", c.qqc)),
