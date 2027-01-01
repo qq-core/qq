@@ -43,7 +43,10 @@ use crate::types::Ty;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Event { key: u64, span: ScfgSpan, reported: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Dep { place: u64, target: u64, generation: u8, reset_op: u32, origin: ScfgSpan, kind: u8, address: bool, conditional: bool, epoch: bool, carried: bool, storage: Option<storage::StorageRef> }
+struct Dep {
+    place: u64, target: u64, generation: u8, reset_op: u32, origin: ScfgSpan, kind: u8,
+    address: bool, conditional: bool, epoch: bool, carried: bool, payload: bool, storage: Option<storage::StorageRef>,
+}
 // A slice of descriptors borrows the table and the backing of its elements separately.
 const TABLE: u8 = 4;
 const MAX_DEPENDENCIES: usize = 4_096;
@@ -146,16 +149,6 @@ impl State {
             && (root_only(place) == place || (place | d.place) & (1 << 52) == 0
                 && field_tag(d.place) > field_tag(place) && overlap(d.place, place))));
     }
-    fn reparent(&mut self, old_root: u64, new_root: u64) {
-        if old_root == u64::MAX || new_root == u64::MAX || old_root == new_root { return; }
-        let old = root_only(old_root); let new = root_only(new_root);
-        for d in &mut self.deps {
-            if root_only(d.target) == old && (field_tag(d.target) != 0 || d.storage.is_some()) {
-                d.target = new | (d.target & 0x00ff_ffff_0000_0000) | (d.target & 0x0000_0000_ff00_0000);
-            }
-        }
-        for closed in &mut self.partial_closed { if closed.owner == old { closed.owner = new; } }
-    }
 }
 
 fn source_deps(deps: &[Dep], key: u64) -> impl Iterator<Item = &Dep> {
@@ -190,7 +183,13 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
         if return_drop(cfg, st, *d) { continue; }
         let tk = d.target; let tr = root_only(tk);
         let invalidation = |xs: &[Event]| event(xs, tk).or_else(|| (tr != tk).then(|| event(xs, tr)).flatten()).map(|i| xs[i].span);
-        if d.lifetime() && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s)).or_else(|| invalidation(&st.moved).map(|s| (false, s))) {
+        // The address records its first invalidation even if the owner closed later.
+        if d.lifetime()
+            && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s))
+                .or_else(|| invalidation(&st.moved).map(|s| (false, s)))
+            && !(closed && root_kind(tk) == SC_ROOT_LOCAL && d.address && d.reset_op != 0
+                && invalidation_span(cfg, st, *d, inv) != inv)
+        {
             if adjacent_anchor(cfg, st, key, *d) { continue; }
             let kind = if !closed { DIAG_VIEW_MOVED } else if root_kind(tk) == SC_ROOT_TEMP { DIAG_ESCAPE } else { DIAG_VIEW_CLOSED };
             if kind == DIAG_ESCAPE {
@@ -385,7 +384,9 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if op.origin_expr != SC_NO && matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::None)
                 && cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len == 0) { st.vacate(dk); }
             if srk != u64::MAX && srk != drk && root_kind(srk) != SC_ROOT_TEMP {
-                if dk != u64::MAX && dk == drk && root_kind(drk) == SC_ROOT_LOCAL && sk == srk { st.reparent(srk, drk); }
+                if dk == drk && root_kind(drk) == SC_ROOT_LOCAL && sk == srk {
+                    st.reparent(c, cfg, op, srk, drk);
+                }
                 if st.trust != 0 && sk == srk && dk != drk && root_kind(drk) == SC_ROOT_TEMP {
                     projection::carry_backing(c, cfg, st, op, sk, dk);
                 }

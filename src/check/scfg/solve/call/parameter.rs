@@ -2,7 +2,7 @@
 use super::*;
 
 mod returns;
-pub(super) use returns::returned_record;
+pub(super) use returns::{inert, returned_field_path, returned_record};
 
 // Check the entire body so deferred writes and nested calls retain broad effects.
 fn pushed_vector(c: &Checked, eid: u32, param: usize, nested: bool) -> Option<ExprId> {

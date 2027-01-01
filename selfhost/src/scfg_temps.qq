@@ -84,6 +84,9 @@ _prune_temp_events(ev *Vec<ScfgEvent>,keep *Vec<uint>,blocks const *Vec<uint>,li
   n++
  ev.truncate(n)
 
+_storage_root(cfg const *Scfg,d ScfgDep) uint:
+ if d.storage_place==NO: key_root_only(d.target) else: root_key(cfg,d.storage_place-1)
+
 // Keep references to storage and all dependencies that another block can use.
 pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,block uint,live const *scfg_liveness.Live) uses alloc:
  use keep=vec.new<uint>()
@@ -93,7 +96,7 @@ pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,blo
   for i..st.deps.len:
    d=st.deps[i]
    if _dead_temp(blocks,live,base,block,d.target,named)||(named&&live.dead(block,d.target)): keep.push(key_root_only(d.target))
-   if d.storage_place!=0: keep.push(root_key(cfg,d.storage_place-1))
+   if d.storage_place!=0: keep.push(_storage_root(cfg,d))
   n=0
   for i..st.deps.len:
    d=st.deps[i]
@@ -108,7 +111,7 @@ pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,blo
   d=st.deps[i]
   if _dead_temp(blocks,live,base,block,d.target,named): keep.push(key_root_only(d.target))
   if d.storage_place!=0:
-   sk=root_key(cfg,d.storage_place-1)
+   sk=_storage_root(cfg,d)
    if _dead_temp(blocks,live,base,block,sk,named): keep.push(sk)
  for i..st.addressed.len:
   ak=st.addressed[i]

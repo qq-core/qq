@@ -28,7 +28,12 @@ def cases():
         source = OWNER + "".join(f" {s}\n" for s in body.splitlines()) + " *v\n"
         return name, source, call
 
-    yield owner("mutation_then_close", "c=|| { o.mutate() }\nc()\nd=|| { o.close() }\nd()", "c()")
+    sequence = "c=|| { o.mutate() }\nc()\nd=|| { o.close() }\nd()"
+    yield owner("mutation_then_close", sequence, "c()")
+    # Clearing an unrelated loan changes the order of the remaining dependencies.
+    name, src, call = owner("clear_before_mutation", 'spare=""\n' + sequence, "c()")
+    src = src.replace(" v=o.view()", ' use b=str.buf_from("x")\n spare=b.as_str()\n v=o.view()')
+    yield name, "import std/str\n" + src, call
     yield owner("close_only", "d=|| { o.close() }\nd()", "d()")
     yield owner("captured_close_without_call", "d=|| { o.close() }\n_=d")
     yield owner("copy", "c=|| { o.mutate() }\nt=c\nt()", "t()")

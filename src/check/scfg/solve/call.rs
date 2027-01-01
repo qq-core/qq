@@ -134,10 +134,6 @@ fn materialized_receiver(c: &Checked, mut id: ExprId) -> bool {
     }
 }
 
-fn preserve_pointer_return(c: &Checked, eid: u32) -> bool {
-    expr_ty(c, eid).is_some_and(|ty| matches!(c.types.get(ty), Ty::Ptr { inner, .. } if c.vec_buf_elem(*inner).is_some()))
-}
-
 mod deps;
 use deps::{copy_backing, copy_backing_at, invalidate_loans, swap_deps};
 
@@ -334,8 +330,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         let record = (view_return || owns_return) && parameter::returned_record(c, cfg, st, facts, op, &cs, dk)
             || before_result && view_return && !owns_return && effect::returned_pointer(c, cfg, st, sum, op, &cs, dk);
         let field_address = view_return && !owns_return && !record
-            && field_address::returned(c, cfg, st, op, &cs, callee, recv);
+            && field_address::returned(c, cfg, st, op, sum, &cs, callee);
         let mut element = false;
+        let mut payload = None;
         if (view_return || owns_return) && !record && !field_address {
             if op.place != SC_NO && !recv.is_some_and(|id| namespace_expr(c, id)) && (cs.ret_b & 1 != 0 || cs.ret_a & 1 != 0) {
                 let allow_temp = recv.is_some_and(|id| facts.owns(c.ty_of(id)));
@@ -369,15 +366,22 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 else if owned_value_return || (owns_return && allow_temp)
                     || (external_view && recv.is_some_and(|id| non_owning_record(c, facts, id))) { copy_backing(cfg, st, dk, op.place, kind); }
                 else {
-                    prop_slot(cfg, st, dk, op.place, op.span, kind, allow_temp, preserve_pointer_return(c, op.origin_expr));
+                    prop_slot(cfg, st, dk, op.place, op.span, kind, allow_temp, false);
                     // The receiver can own a guard or allocation while also carrying unrelated loans.
                     let owner = place_key(cfg, op.place);
                     if allow_temp && !owns_return && kind == 0 && !st.deps.iter().any(|d| d.place == dk && d.target == owner && d.lifetime()) {
                         let _ = add_dep(st, Dep { place: dk, target: owner, origin: op.span, kind: 3, ..Dep::default() });
                     }
                 }
-                // A return can borrow inline receiver storage even when it also owns a value.
                 let owner = place_key(cfg, op.place);
+                if external_view && !owns_return && cs.ret_b == 1 && let Some(id) = recv {
+                    if field_tag(owner) != 0 && !pointer && c.vec_buf_elem(c.ty_of(id)).is_some_and(|(_, _, elem)|
+                        expr_ty(c, op.origin_expr).and_then(|v| c.types.elem_ty(v)) == Some(elem)) {
+                        payload = Some(owner);
+                    }
+                    field_address::indexed_view(c, cfg, st, id, dk);
+                }
+                // A return can borrow inline receiver storage even when it also owns a value.
                 if callee.is_some() && cs.ret_b & 1 != 0 && cs.ret_self_anchor != 0 && root_kind(owner) == SC_ROOT_TEMP
                     && recv.is_some_and(|id| materialized_receiver(c, id)) {
                     let _ = add_dep(st, Dep { place: dk, target: owner, origin: op.span, address: true, ..Dep::default() });
@@ -417,8 +421,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         parameter::returned(cfg, st, dk, arg_place(i), cs.ret_p0_fmask, kind, op.span);
                     } else if owned_value_return || (owns_return && facts.owns(c.ty_of(arg.expr))) { copy_backing(cfg, st, dk, arg_place(i), kind); }
                     else if !super::copy::copied_slot(c, cfg, st, op.origin_expr, arg_place(i), arg.expr) {
-                        prop_slot(cfg, st, dk, arg_place(i), op.span, kind, facts.owns(c.ty_of(arg.expr)),
-                            preserve_pointer_return(c, op.origin_expr));
+                        prop_slot(cfg, st, dk, arg_place(i), op.span, kind, facts.owns(c.ty_of(arg.expr)), false);
                         if kind == 0 && let Some(key) = assign::view_slot(c, st, place_key(cfg, arg_place(i)), arg.expr) {
                             projection::copy_elements(st, dk, key, false);
                         }
@@ -426,10 +429,14 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 }
             }
         }
-        // A fallback element loan must observe changes within the receiver.
-        if !record && !field_address && !element && !(preserve_pointer_return(c, op.origin_expr)
-            && element_address::accessor(c, callee, recv).is_none()) {
-            for d in &mut st.deps { if d.place == dk { d.address = false; } }
+        // An input identifies a possible owner. Only a resolved result identifies its exact address.
+        if !record && !field_address && !element {
+            for d in &mut st.deps {
+                if d.place == dk {
+                    d.address = false;
+                    d.payload |= payload == Some(d.target);
+                }
+            }
         }
     }
     if emit_it && mut_recv && recv.is_some_and(|id| facts.owns(c.ty_of(id))) {

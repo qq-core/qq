@@ -50,10 +50,6 @@ _materialized_receiver(sm *Sema,eid uint) bool:
   eid=ex.a
  false
 
-_preserve_pointer_return(sm *Sema,eid uint) bool:
- if eid>=sm.einfo.len||sm.einfo[eid].ty>=sm.tys.len||sm.tys[sm.einfo[eid].ty].kind!=K_PTR: return false
- sm.vec_buf_elem(sm.tys[sm.einfo[eid].ty].a)!=NO
-
 _copy_backing(cfg const *Scfg,st *ScfgState,dst,src_pid uint,kind byte) uses alloc:
  scfg_call_loans.copy_backing_at(st,dst,place_key(cfg,src_pid),kind)
 
@@ -348,8 +344,9 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   st.clear_moved_closed(dk);st.clear_deps_of(dk)
   record=((vw_ret||owns_ret)&&scfg_call_loans.returned_record(sm,cfg,st,op,&cs,dk)||
    before_result&&vw_ret&&!owns_ret&&scfg_call_effect.returned_pointer(sm,cfg,st,sum,op,&cs,dk))
-  field_addr=vw_ret&&!owns_ret&&!record&&scfg_call_field_address.returned(sm,cfg,st,op,&cs,efid,recv_e)
+  field_addr=vw_ret&&!owns_ret&&!record&&scfg_call_field_address.returned(sm,cfg,st,op,sum,&cs,efid,recv_e)
   element=false
+  payload=NO
   if (vw_ret||owns_ret)&&!record&&!field_addr:
    if op.place!=NO&&!(recv_e!=NO&&_is_namespace_expr(sm,recv_e))&&((cs.ret_b & 1)!=0||(cs.ret_a & 1)!=0):
     allow_t=recv_e!=NO&&_is_owning_expr(sm,recv_e)
@@ -373,14 +370,19 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     elif owned_val_ret||(owns_ret&&allow_t)||(ext_vw&&recv_e!=NO&&_non_owning_record(sm,recv_e)):
      _copy_backing(cfg,st,dk,op.place,d_k)
     else:
-     prop_slot_to_dst(cfg,st,dk,op.place,op.span,d_k,allow_t,_preserve_pointer_return(sm,eid))
+     prop_slot_to_dst(cfg,st,dk,op.place,op.span,d_k,allow_t)
      // The receiver can own a guard or allocation while also carrying unrelated loans.
      if allow_t&&!owns_ret&&d_k==0:
       owner=place_key(cfg,op.place);anchored=false
       for d in st.deps {if d.place==dk&&d.target==owner&&dep_lifetime(d) {anchored=true;break}}
       if !anchored: _=st.add_dep(dk,owner,0,op.span,3 as byte)
-    // A return can borrow inline receiver storage even when it also owns a value.
     owner=place_key(cfg,op.place)
+    if ext_vw&&!owns_ret&&cs.ret_b==1&&recv_e!=NO:
+     if key_field_tag(owner)!=0&&ty<sm.tys.len&&!pointer:
+      elem=sm.vec_buf_elem(ty)
+      if elem!=NO&&sm.elem_ty(sm.einfo[eid].ty)==elem: payload=owner
+     scfg_call_field_address.indexed_view(sm,cfg,st,recv_e,dk)
+    // A return can borrow inline receiver storage even when it also owns a value.
     if (efid!=NO&&(cs.ret_b & 1)!=0&&cs.ret_self_anchor!=0&&key_root_kind(owner)==SC_ROOT_TEMP&&
      _materialized_receiver(sm,recv_e)): _=st.add_dep(dk,owner,0,op.span,0,1)
    if has_call:
@@ -411,14 +413,16 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
      elif owned_val_ret||(owns_ret&&a_own):
       _copy_backing(cfg,st,dk,cfg.values[arg_s+i],d_k)
      elif !copied_slot(sm,cfg,st,eid,cfg.values[arg_s+i],ae):
-      prop_slot_to_dst(cfg,st,dk,cfg.values[arg_s+i],op.span,d_k,a_own,
-       _preserve_pointer_return(sm,eid))
+      prop_slot_to_dst(cfg,st,dk,cfg.values[arg_s+i],op.span,d_k,a_own)
       if d_k==0:
        key=view_slot(sm,st,place_key(cfg,cfg.values[arg_s+i]),ae)
        if key!=NO: copy_elements(st,dk,key,false)
-  // A fallback element loan must observe changes within the receiver.
-  if !record&&!field_addr&&!element&&!(_preserve_pointer_return(sm,eid)&&scfg_element_address.accessor(sm,efid,recv_e)==NO):
-   for di..st.deps.len {if st.deps[di].place==dk: st.deps[di].flags&=~1}
+  // An input identifies a possible owner. Only a resolved result identifies its exact address.
+  if !record&&!field_addr&&!element:
+   for di..st.deps.len:
+    if st.deps[di].place==dk:
+     st.deps[di].flags&=~1
+     if st.deps[di].target==payload: st.deps[di].flags|=SC_FLAG_PAYLOAD
  // 3. Self-borrow, global escape and remaining argument effects
  if has_call:
   ex=sm.ctx.exprs[eid]

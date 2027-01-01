@@ -93,10 +93,10 @@ pub(super) fn indexed_source(c: &Checked, cfg: &Scfg, at: usize, inner: ExprId) 
     Some((value.dst, suffix))
 }
 
-fn anchor_place(st: &mut State, op: ScfgOp, dst: u64, key: u64, address: bool) {
+fn anchor_place(st: &mut State, op: ScfgOp, dst: u64, key: u64, address: bool, payload: bool) {
     let backing: Vec<_> = st.source_deps(key).filter(|d| d.kind == 3).copied().collect();
     st.clear_deps(dst);
-    let d = Dep { place: dst, target: key, origin: op.span, kind: op.flags, address, ..Dep::default() };
+    let d = Dep { place: dst, target: key, origin: op.span, kind: op.flags, address, payload, ..Dep::default() };
     let _ = add_dep(st, d);
     for dep in backing { let _ = add_dep(st, Dep { place: dst, ..dep }); }
 }
@@ -108,7 +108,7 @@ fn indexed_address(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, inner: E
     if !deps.iter().any(|d| d.physical()) { return false; }
     // Keep the local vector loan as well. Either path can grow the same backing.
     if let Expr::Index { base, .. } = c.program.arena.get_expr(inner).0 && vector_field(c, *base) {
-        anchor_place(st, op, dst, place_key(cfg, op.place), false);
+        anchor_place(st, op, dst, place_key(cfg, op.place), false, false);
     } else {
         st.clear_deps(dst);
     }
@@ -271,7 +271,7 @@ pub(super) fn borrow(
                 copy_dep_place(tk, d.target, trk)
             } else { None }.unwrap_or(root_only(d.target) | (1 << 52));
             let _ = add_dep(st, Dep { place: dk, target, origin: op.span, kind: op.flags,
-                address: direct_address && d.address, ..d });
+                address: direct_address && d.address, payload: false, ..d });
         }
         if !found { let _ = add_dep(st, Dep { place: dk, target: tk, origin: op.span, kind: op.flags, address: direct_address, ..Dep::default() }); }
     } else if op.subkind == 3 || matches!(expression, Some(Expr::Lambda { .. })) {
@@ -286,7 +286,9 @@ pub(super) fn borrow(
         st.clear_deps(dk);
         borrow_table(st, dk, tk, op.span);
     } else {
-        anchor_place(st, op, dk, tk, direct_address);
+        let payload = field_tag(tk) != 0 && matches!(expression, Some(Expr::Slice { base, .. })
+            if c.vec_buf_elem(c.ty_of(*base)).is_some_and(|(_, ptr, _)| !ptr));
+        anchor_place(st, op, dk, tk, direct_address, payload);
     }
     if !direct_address && !with_pointer {
         let identity = call::element_address::identity_reborrow(c, cfg, op, trk);

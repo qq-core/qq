@@ -28,7 +28,7 @@ _empty(sm *Sema,eid uint) bool:
  if !(s.kind in SK_EXPR,SK_RETURN)||s.a>=sm.einfo.len: return false
  sm.einfo[s.a].ty==f.ret&&sm.ctx.exprs[s.a].kind==EK_STRUCT&&sm.ctx.exprs[s.a].c==0
 
-_inert(sm *Sema,id uint) bool:
+pkg inert(sm *Sema,id uint) bool:
  while id<sm.einfo.len:
   e=sm.ctx.exprs[id]
   if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
@@ -46,7 +46,7 @@ pkg ptr_fits(sm *Sema,src,dst uint) bool:
 _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out *RecordMap) bool uses alloc:
  if id>=sm.einfo.len||ty>=sm.tys.len||path.unknown: return false
  e=sm.ctx.exprs[id]
- if !is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&_inert(sm,id): return true
+ if !is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&inert(sm,id): return true
  if !ptr_fits(sm,sm.einfo[id].ty,ty): return false
  if e.kind==EK_STRUCT:
   if sm.tys[ty].kind!=K_STRUCT: return false
@@ -100,7 +100,7 @@ _forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,o
  if f.par_n!=count||f.erased_helper||drop_plan.fn_has_drops(sm,inner): return false
  for i..count:
   p=sm.fparams[f.par_s+i];arg=sm.call_arg(id,i)
-  if p.has_def||arg>=sm.einfo.len||!ptr_fits(sm,sm.einfo[arg].ty,p.ty)||!_inert(sm,arg): return false
+  if p.has_def||arg>=sm.einfo.len||!ptr_fits(sm,sm.einfo[arg].ty,p.ty)||!inert(sm,arg): return false
   if !sm.is_ptr(p.ty)&&!sm.is_slice_like(p.ty)&&!is_scalar_ty(sm,p.ty): return false
  // Charge the whole expansion, including sibling calls, to one budget.
  use result=RecordMap{calls=out.calls+1}

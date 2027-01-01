@@ -288,7 +288,7 @@ fn release_temps(cfg: &Scfg, st: &mut State, blocks: &[u32], base: usize, block:
         let mut keep = Vec::new();
         for d in &st.deps {
             if dead(d.target) { keep.push(root_only(d.target)); }
-            if let Some(storage) = d.storage { keep.push(root_key(cfg, storage.place)); }
+            if let Some(storage) = d.storage { keep.push(storage.root(cfg, d.target)); }
         }
         st.deps.retain(|d| !dead(d.place) || keep.contains(&root_only(d.place)) || st.addressed.contains(&root_only(d.place)));
         if st.deps.len() == before { break; }
@@ -296,7 +296,7 @@ fn release_temps(cfg: &Scfg, st: &mut State, blocks: &[u32], base: usize, block:
     let keep_temp = |k| {
         !temp_dead(k) || st.addressed.contains(&root_only(k))
             || st.deps.iter().any(|d| root_only(d.target) == root_only(k)
-                || d.storage.is_some_and(|s| root_key(cfg, s.place) == root_only(k)))
+                || d.storage.is_some_and(|s| s.root(cfg, d.target) == root_only(k)))
     };
     st.closed.retain(|e| keep_temp(e.key));
     st.inval.retain(|e| keep_temp(e.key));

@@ -32,6 +32,50 @@ fn inline_field_type(c: &Checked, ty: TyId, tag: u64) -> Option<TyId> {
     c.types.structs[sid.0 as usize].fields.get(last_field(tag) as usize).map(|field| field.ty)
 }
 
+// Only a loan on the allocation follows a moved owner. An inline array
+// or the address of the descriptor itself still points into the source.
+fn moved_backing(c: &Checked, cfg: &Scfg, st: &State, owner: Option<TyId>, d: Dep) -> bool {
+    if d.carried { return true; }
+    let key = d.storage.map_or(d.target, |s| s.prefix(cfg, d.target));
+    if key & (1 << 52) != 0 || saturated_path(key) { return false; }
+    let mut tag = field_tag(key);
+    if d.address {
+        // An element address denotes the storage region only with a matching length epoch.
+        if !element_address::load_source(st, d) { return false; }
+        tag = parent_tag(tag);
+    } else if !d.payload && d.kind < TABLE && d.storage.is_none() { return false; }
+    owner.and_then(|ty| inline_field_type(c, ty, tag))
+        .and_then(|ty| c.vec_buf_elem(ty)).is_some_and(|(_, ptr, _)| !ptr)
+}
+
+impl State {
+    pub(in super::super) fn reparent(&mut self, c: &Checked, cfg: &Scfg, op: ScfgOp, old: u64, new: u64) {
+        if cfg.places[op.src as usize].projection_len != 0 || cfg.places[op.dst as usize].projection_len != 0 {
+            return;
+        }
+        let owner = expr_ty(c, op.origin_expr);
+        let mut epochs = self.deps.len();
+        for i in 0..self.deps.len() {
+            let d = self.deps[i];
+            if root_only(d.target) != old { continue; }
+            if d.target == old && d.storage.is_none() {
+                // Reusing the source binding cannot refresh its lifetime anchors.
+                if d.kind == 3 && d.address { self.deps[i].invalidate(self.current_op); }
+                continue;
+            }
+            if d.epoch { epochs = epochs.min(i); continue; }
+            if moved_backing(c, cfg, self, owner, d) {
+                self.deps[i].target = new | (d.target ^ old);
+            }
+        }
+        // Region addresses consult their original length epoch in either dependency order.
+        for d in &mut self.deps[epochs..] {
+            if d.epoch && root_only(d.target) == old && d.target != old { d.target = new | (d.target ^ old); }
+        }
+        for closed in &mut self.partial_closed { if closed.owner == old { closed.owner = new; } }
+    }
+}
+
 // An incoming pointer field can stand for its pointee, but a vector's
 // storage projection and an implicit receiver access cannot prove a field load.
 fn incoming_field(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, root: u64) -> bool {

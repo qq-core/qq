@@ -4,6 +4,7 @@ import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_d
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
 import scfg_alias_proof
+import scfg_call_effect
 import scfg_ops.*;import scfg_proj.*;import scfg_call.*
 import scfg_return_globals;import scfg_temp_receiver;import std/vec
 import owned;import owned_safety;import erased;import scfg_assign;import scfg_call_util;import scfg_call_loans
@@ -258,7 +259,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_NONE:
     if op.dst<cfg.places.len&&cfg.places[op.dst].projection_n==0: st.vacate(dk)
    if srk!=NO&&srk!=drk&&key_root_kind(srk)!=SC_ROOT_TEMP:
-    if dk!=NO&&dk==drk&&key_root_kind(drk)==SC_ROOT_LOCAL&&sk==srk: st.reparent_field_deps(srk,drk)
+    if dk==drk&&key_root_kind(drk)==SC_ROOT_LOCAL&&sk==srk:
+     scfg_call_effect.reparent_field_deps(sm,cfg,st,op,srk,drk)
     if st.trust_depth!=0&&sk==srk&&dk!=drk&&key_root_kind(drk)==SC_ROOT_TEMP: carry_backing(sm,cfg,st,op,sk,dk)
     if sk==srk: st.vacate(sk)
     // Unpack consumes the named tuple once, after transferring or dropping its fields.

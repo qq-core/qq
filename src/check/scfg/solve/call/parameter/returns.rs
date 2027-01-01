@@ -29,7 +29,7 @@ fn direct(c: &Checked, id: ExprId) -> Option<FnId> {
     Some(*fid)
 }
 
-fn inert(c: &Checked, mut id: ExprId) -> bool {
+pub(in crate::check::scfg::solve::call) fn inert(c: &Checked, mut id: ExprId) -> bool {
     loop {
         match *c.program.arena.get_expr(id).0 {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => return true,
@@ -42,14 +42,15 @@ fn inert(c: &Checked, mut id: ExprId) -> bool {
 
 // A field path is precise only when every pointer load cancels an address.
 // Keep the pending load count separate from the field key until then.
-fn place(c: &Checked, id: ExprId, depth: u8) -> Option<(&str, u64, i8)> {
+fn place(c: &Checked, id: ExprId, depth: u8, initial: i8) -> Option<(&str, u64, i8)> {
     if depth > 16 { return None; }
-    let base = |e| place(c, e, depth + 1);
+    let base = |e| place(c, e, depth + 1, initial);
     match *c.program.arena.get_expr(id).0 {
-        Expr::Ident(_) => {
-            let ExprRes::Local(name) = c.expr_res.get(&id)? else { return None };
-            Some((name, 0, 0))
-        }
+        Expr::Ident(_) => match c.expr_res.get(&id)? {
+            ExprRes::Local(name) => Some((name, 0, initial)),
+            ExprRes::SelfField(_, i) if initial == -1 => Some(("self", compose_field(0, *i as u64), 0)),
+            _ => None,
+        },
         Expr::Cast { inner, .. } if c.ty_of(inner) == c.ty_of(id) => base(inner),
         Expr::AddrOf(e) => {
             let (name, key, loads) = base(e)?;
@@ -68,6 +69,13 @@ fn place(c: &Checked, id: ExprId, depth: u8) -> Option<(&str, u64, i8)> {
         }
         _ => None,
     }
+}
+
+// The caller supplies the pointee. Cancel just its leading load, so a
+// pointer field inside the record cannot be mistaken for inline storage.
+pub(in crate::check::scfg::solve::call) fn returned_field_path(c: &Checked, field: ExprId) -> Option<(&str, u64)> {
+    let (name, key, 0) = place(c, field, 0, -1)? else { return None };
+    (key != 0).then_some((name, key))
 }
 
 impl<'a> Origins<'a> {
@@ -124,7 +132,7 @@ impl<'a> Origins<'a> {
             Expr::Call { args, .. } => return self.forward(id, ty, path, args.len()),
             _ => {}
         }
-        let (name, prefix, 0) = place(c, id, 0)? else { return None };
+        let (name, prefix, 0) = place(c, id, 0, 0)? else { return None };
         if prefix != 0 && !self.cutover { return None; }
         let sig = &c.fns[self.fid.0 as usize];
         if let Some(pi) = sig.param_index(name) {

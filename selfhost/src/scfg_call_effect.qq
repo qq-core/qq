@@ -48,6 +48,46 @@ _inline_field_type(sm *Sema,ty,tag uint,unwrap bool=false) uint:
  si=sm.structs[sm.tys[base].a];i=last_field(tag)
  if i<si.f_n: sm.sfields[si.f_s+i].ty else: NO
 
+import scfg_element_address
+
+// Only a loan on the allocation follows a moved owner. An inline array
+// or the address of the descriptor itself still points into the source.
+_moved_backing(sm *Sema,cfg const *Scfg,st const *ScfgState,owner uint,d ScfgDep) bool:
+ if (d.flags&SC_FLAG_CARRIED)!=0: return true
+ key=d.target
+ if d.storage_place!=0&&d.storage_place!=NO: key=place_key(cfg,d.storage_place-1)
+ if (key&(1<<52))!=0||saturated_path(key): return false
+ tag=key_field_tag(key)
+ if (d.flags&1)!=0:
+  // An element address denotes the storage region only with a matching length epoch.
+  if !scfg_element_address.load_source(st,d): return false
+  tag=parent_tag(tag)
+ elif (d.flags&SC_FLAG_PAYLOAD)==0&&d.kind<SC_DEP_TABLE&&d.storage_place==0: return false
+ ty=_inline_field_type(sm,owner,tag)
+ ty<sm.tys.len&&!sm.is_ptr(ty)&&sm.vec_buf_elem(ty)!=NO
+
+pkg reparent_field_deps(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,old,next uint):
+ if cfg.places[op.src].projection_n!=0||cfg.places[op.dst].projection_n!=0: return
+ owner=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
+ epochs=st.deps.len
+ for i..st.deps.len:
+  d=st.deps[i]
+  if key_root_only(d.target)!=old: continue
+  if d.target==old&&d.storage_place==0:
+   // Reusing the source binding cannot refresh its lifetime anchors.
+   if d.kind==3&&(d.flags&1)!=0&&d.gen==0: st.deps[i].gen=st.current_op+1
+   continue
+  if (d.flags&4)!=0:
+   if epochs>i: epochs=i
+   continue
+  if _moved_backing(sm,cfg,st,owner,d): st.deps[i].target=next|(d.target^old)
+ // Region addresses consult their original length epoch in either dependency order.
+ for i in epochs..st.deps.len:
+  d=st.deps[i]
+  if (d.flags&4)!=0&&key_root_only(d.target)==old&&d.target!=old: st.deps[i].target=next|(d.target^old)
+ for i..st.partial_closed.len:
+  if st.partial_closed[i].owner==old: st.partial_closed[i].owner=next
+
 // An incoming pointer field can stand for its pointee. Vector storage and
 // implicit receiver projections cannot prove an ordinary field load.
 _incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,root uint) bool:

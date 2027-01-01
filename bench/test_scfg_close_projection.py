@@ -9,6 +9,7 @@ import tempfile
 
 from cases import build_cases
 from scfg_replacement_cases import restore_cases
+from scfg_returned_field_cases import returned_field_cases
 from safety_cfg_parity import CASES as SHADOW_CASES
 from scfg_cutover_report import GateError, check_report, fixture_errors
 from scfg_test_args import parse_compilers
@@ -63,6 +64,7 @@ check(n uint)!missing:
  for i..n:
   _=read(i)?==none
 """, ()
+    yield from returned_field_cases()
     # Closing a descriptor does not close the data borrowed by its elements.
     yield "live_copy", SHADOW_CASES["borrowed_copy_live"][0], ()
     yield "closed_table", SHADOW_CASES["borrowed_table_closed"][0], (("E130", 9),)

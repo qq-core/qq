@@ -11,6 +11,8 @@ pkg struct StorageHit:
  st_place uint // pid + 1
  st_tail uint
 
+_base(place,target uint) uint: if place==NO: target else: key_root_only(target)
+
 // An incoming path is stable while the parameter binding cannot change.
 pkg stable_parameter(cfg const *Scfg,root uint) bool:
  if key_root_kind(root)!=SC_ROOT_PARAM: return false
@@ -67,9 +69,10 @@ _append_fields(sm *Sema,cfg const *Scfg,tail,start,end uint) uint:
  for i in start..end:
   p=&cfg.projections[i]
   if p.kind==SC_PROJ_DEREF: continue
-  if p.kind!=SC_PROJ_FIELD||p.value>=31||pointer_expr(sm,p.origin_expr): return NO
-  tail=tail*31+p.value+1
-  if tail>0x0fffffff: return NO
+  if p.kind!=SC_PROJ_FIELD||pointer_expr(sm,p.origin_expr): return NO
+  key=compose_field_key(tail<<24,p.value)
+  if saturated_path(key): return NO
+  tail=key_field_tag(key)
  tail
 
 _root_expr(cfg const *Scfg, root uint) uint:
@@ -82,7 +85,31 @@ _root_expr(cfg const *Scfg, root uint) uint:
    return o.origin_expr
  NO
 
-pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, out *Vec<StorageHit>) uses alloc:
+// An unchanged parameter can carry a slice in a field. Keep its field
+// prefix for both an address of the element and a direct close.
+_slice_step(sm *Sema,cfg const *Scfg,pid uint) uint:
+ if pid>=cfg.places.len: return 0
+ p=cfg.places[pid]
+ if p.projection_n==0: return 0
+ last=p.projection_s+p.projection_n-1
+ pr=cfg.projections[last]
+ if pr.kind!=SC_PROJ_INDEX||pr.origin_expr>=sm.ctx.exprs.len||pr.value>=sm.ctx.exprs.len: return 0
+ idx=sm.ctx.exprs[pr.value]
+ ex=sm.ctx.exprs[pr.origin_expr]
+ if idx.kind!=EK_INT||ex.kind!=EK_INDEX||ex.a>=sm.einfo.len: return 0
+ ty=sm.einfo[ex.a].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE: return 0
+ for j in p.projection_s..last:
+  if cfg.projections[j].kind!=SC_PROJ_FIELD: return 0
+ if stable_parameter(cfg,root_key(cfg,pid)): idx.ival+1 else: 0
+
+pkg storage_references(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint,out *Vec<StorageHit>) uses alloc:
+ _owned_references(sm,cfg,st,pid,out)
+ if out.len!=0: return
+ step=_slice_step(sm,cfg,pid)
+ if step!=0: out.push(StorageHit{owner=place_key(cfg,pid) st_place=NO st_tail=if step<=0xffffffff: step else: 0})
+
+_owned_references(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint,out *Vec<StorageHit>) uses alloc:
  out.clear()
  root=root_key(cfg,pid)
  if root==NO: return
@@ -139,10 +166,13 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
    for di in first_dep..deps.len:
     d=&deps[di]
     if d.place!=prefix||d.storage_place==0||d.gen!=0||!dep_physical(*d): continue
-    nt=_append_fields(sm,cfg,d.storage_tail,ps_s+i,ps_s+ps_n)
+    element=d.storage_place==NO
+    nt=_append_fields(sm,cfg,if element: d.storage_tail>>32 else: d.storage_tail,ps_s+i,ps_s+ps_n)
     if nt==NO: continue
+    if element: nt=(nt<<32)|(d.storage_tail&0xffffffff)
     if first {out.clear();first=false}
-    owner=key_root_only(d.target);dup=false
+    owner=_base(d.storage_place,d.target)
+    dup=false
     for j..out.len:
      if out[j].owner==owner&&out[j].st_place==d.storage_place&&out[j].st_tail==nt {dup=true;break}
     if !dup: out.push(StorageHit{=owner st_place=d.storage_place st_tail=nt})
@@ -152,17 +182,25 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
     checked=false;prefix=compose_field_key(prefix,p.value)
    elif p.kind!=SC_PROJ_DEREF: break
 
-_storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) uses alloc:
+_storage_path(sm *Sema,cfg const *Scfg,owner,st_pl,st_tail uint,out *Vec<uint>) uses alloc:
  out.clear()
- if st_pl==0 || st_pl-1>=cfg.places.len: return
- p=cfg.places[st_pl-1]
- for i in p.projection_s..p.projection_s+p.projection_n:
-  pr=cfg.projections[i]
-  if pr.kind==SC_PROJ_FIELD: out.push(_STEP_FIELD | pr.value)
-  elif pr.kind==SC_PROJ_INDEX:
-   iv=pr.value
-   if iv<sm.ctx.exprs.len && sm.ctx.exprs[iv].kind==EK_INT: out.push(sm.ctx.exprs[iv].ival + 1)
-   else: out.push(0)
+ if st_pl==NO:
+  keys uint[MAX_FIELD_DEPTH]
+  tag=key_field_tag(owner)
+  first=field_suffix(&tag,keys[..])
+  for i in first..keys.len: out.push(_STEP_FIELD|keys[i])
+  out.push(st_tail&0xffffffff)
+  st_tail>>=32
+ else:
+  if st_pl==0||st_pl-1>=cfg.places.len: return
+  p=cfg.places[st_pl-1]
+  for i in p.projection_s..p.projection_s+p.projection_n:
+   pr=cfg.projections[i]
+   if pr.kind==SC_PROJ_FIELD: out.push(_STEP_FIELD|pr.value)
+   elif pr.kind==SC_PROJ_INDEX:
+    iv=pr.value
+    if iv<sm.ctx.exprs.len&&sm.ctx.exprs[iv].kind==EK_INT: out.push(sm.ctx.exprs[iv].ival+1)
+    else: out.push(0)
  sfx uint[MAX_FIELD_DEPTH]
  start=field_suffix(&st_tail,sfx[..])
  for i in start..sfx.len: out.push(_STEP_FIELD|sfx[i])
@@ -197,20 +235,25 @@ pkg storage_bind(st *ScfgState, dst uint, refs const *Vec<StorageHit>) uses allo
  for h in *refs:
   i=0
   while i<st.deps.len:
-   if st.deps[i].place==dst&&key_root_only(st.deps[i].target)==h.owner&&st.deps[i].storage_place==0:
+   if st.deps[i].place==dst&&_base(h.st_place,st.deps[i].target)==h.owner&&st.deps[i].storage_place==0:
     last=st.deps.len-1; st.deps[i]=st.deps[last]; st.deps.truncate(last)
    else: i++
   matched=false
   for d in old:
-   if key_root_only(d.target)!=h.owner: continue
+   if _base(h.st_place,d.target)!=h.owner: continue
    matched=true
    _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,h.st_place,h.st_tail)
   if !matched: _=st.add_dep(dst,h.owner,0,ScfgSpan{},1,0,h.st_place,h.st_tail)
 
 pkg storage_close(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool, out *Vec<ScfgDiag>) bool uses alloc:
  use refs=vec.new<StorageHit>()
- storage_references(sm, cfg, st, op.place, &refs)
- if refs.len==0: return false
+ _owned_references(sm,cfg,st,op.place,&refs)
+ if refs.len==0:
+  step=_slice_step(sm,cfg,op.place)
+  if step!=0: close_index(sm,cfg,st,place_key(cfg,op.place),step,op.span,emit,out)
+  return false
+ // All alternatives at a join describe one operation.
+ prior=st.partial_closed.len
  use path=vec.new<uint>()
  for ri..refs.len:
   h=refs[ri]
@@ -221,25 +264,71 @@ pkg storage_close(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool
     if emit&&st.trust_depth==0:
      emit_diag(out,SC_DIAG_CAPTURE_ELEMENT as byte,cfg.fn_id,h.owner,op.span,ScfgSpan{},ScfgSpan{})
     continue
-  _storage_path(sm, cfg, h.st_place, h.st_tail, &path)
-  if emit && st.trust_depth==0:
-   for e in st.partial_closed:
-    if e.owner!=h.owner: continue
-    closed=st.pc_steps[e.path_s..e.path_s+e.path_n]
-    if _path_prefix(closed,path)||_path_prefix(path,closed):
-     emit_diag(out, SC_DIAG_DBL_CLOSE as byte, cfg.fn_id, h.owner, op.span, ScfgSpan{}, e.span); break
-  dup=false
-  for ei..st.partial_closed.len:
-   e=st.partial_closed[ei]
-   if e.owner==h.owner && e.path_n==path.len:
-    same=true
-    for k..path.len { if st.pc_steps[e.path_s+k]!=path[k] { same=false; break } }
-    if same { dup=true; break }
-  if !dup:
-   ps=st.pc_steps.len
-   for k..path.len: st.pc_steps.push(path[k])
-   st.partial_closed.push(ScfgPartialClose{owner=h.owner path_s=ps path_n=path.len span=op.span})
+  _storage_path(sm,cfg,h.owner,h.st_place,h.st_tail,&path)
+  mark_path(sm,cfg,st,key_root_only(h.owner),path[..],op.span,emit,out,prior)
+ // A joined pointer can also select an ordinary field.
+ key=place_key(cfg,op.place)
+ for d in st.deps:
+  if d.place==key&&d.storage_place==0&&dep_closes_target(d)&&(d.flags & 2)!=0: return false
  true
+
+const _INDEX_DEPTH=MAX_FIELD_DEPTH+1
+pkg close_index(sm *Sema,cfg const *Scfg,st *ScfgState,key,step uint,
+ span ScfgSpan,emit bool,out *Vec<ScfgDiag>,prior uint=NO) uses alloc:
+ fields uint[_INDEX_DEPTH]
+ tag=key_field_tag(key)
+ start=field_suffix(&tag,fields[..MAX_FIELD_DEPTH])
+ for i in start..MAX_FIELD_DEPTH: fields[i]|=_STEP_FIELD
+ fields[MAX_FIELD_DEPTH]=step
+ mark_path(sm,cfg,st,key_root_only(key),fields[start..],span,emit,out,prior)
+
+mark_path(sm *Sema,cfg const *Scfg,st *ScfgState,owner uint,path const []uint,
+ span ScfgSpan,emit bool,out *Vec<ScfgDiag>,prior uint) uses alloc:
+ // Unknown returns borrow the enclosing storage. A fixed index separates siblings.
+ hit=false
+ use prefix=vec.new<uint>()
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.gen!=0||!dep_closes_target(d)||key_root_only(d.target)!=owner: continue
+  if d.storage_place!=0:
+   _storage_path(sm,cfg,d.target,d.storage_place,d.storage_tail,&prefix)
+  else:
+   fields uint[MAX_FIELD_DEPTH]
+   tag=key_field_tag(d.target)
+   start=field_suffix(&tag,fields[..])
+   prefix.clear()
+   for j in start..fields.len: prefix.push(_STEP_FIELD|fields[j])
+   // An enclosing address survives a change strictly inside its referent.
+   if (d.flags & 1)!=0&&prefix.len<path.len: continue
+  if _path_prefix(prefix[..],path)||_path_prefix(path,prefix[..]):
+   st.deps[i].gen=st.current_op+1
+   hit=true
+ if hit: st.record_inval(owner,span)
+ if emit&&st.trust_depth==0:
+  for ei..st.partial_closed.len:
+   if ei>=prior: break
+   e=st.partial_closed[ei]
+   if e.owner!=owner: continue
+   closed=st.pc_steps[e.path_s..e.path_s+e.path_n]
+   if _path_prefix(closed,path)||_path_prefix(path,closed):
+    emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,owner,span,ScfgSpan{},e.span)
+    break
+ dup=false
+ for ei..st.partial_closed.len:
+  e=st.partial_closed[ei]
+  if e.owner==owner&&e.path_n==path.len:
+   same=true
+   for k..path.len:
+    if st.pc_steps[e.path_s+k]!=path[k]:
+     same=false
+     break
+   if same:
+    dup=true
+    break
+ if !dup:
+  ps=st.pc_steps.len
+  for k..path.len: st.pc_steps.push(path[k])
+  st.partial_closed.push(ScfgPartialClose{=owner path_s=ps path_n=path.len span})
 
 // The sole field of a directly selected Uninit holds the stored value.
 _uninit_payload(sm *Sema, cfg const *Scfg, pid uint) uint:

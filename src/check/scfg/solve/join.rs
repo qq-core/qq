@@ -10,6 +10,7 @@ pub(super) fn merge_dep(old: &mut Dep, dep: Dep) -> bool {
     let mut changed = false;
     if dep.generation > old.generation { old.generation = dep.generation; old.reset_op = dep.reset_op; changed = true; }
     if old.carried && !dep.carried { old.carried = false; changed = true; }
+    if old.payload && !dep.payload { old.payload = false; changed = true; }
     if old.address && !dep.address { old.address = false; changed = true; }
     if !old.conditional && dep.conditional { old.conditional = true; changed = true; }
     changed
@@ -133,7 +134,8 @@ mod tests {
                     st.deps.push(Dep { place, target, generation: (bits >> 6 & 1) as u8, reset_op: (bits >> 16) as u32,
                         kind: (bits >> 7 & 3) as u8, address: bits & (1 << 9) != 0,
                         conditional: bits & (1 << 10) != 0, epoch: bits & (1 << 11) != 0, carried: bits & (1 << 14) != 0,
-                        storage: (bits & (1 << 12) != 0).then_some(storage::StorageRef { place: (bits >> 13 & 1) as u32, tail: 0 }),
+                        storage: (bits & (1 << 12) != 0).then_some(storage::StorageRef::place((bits >> 13 & 1) as u32)),
+                        payload: bits & (1 << 15) != 0,
                         origin: ScfgSpan { start: i, ..ScfgSpan::default() } });
                 }
             }

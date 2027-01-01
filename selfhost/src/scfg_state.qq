@@ -65,7 +65,8 @@ SC_DEP_TABLE=4;SC_DEP_EMBEDDED_TABLE=5;SC_FLAG_CARRIED=8;SC_FLAG_RESULT=16
 
 /// Generation 0 is live, 1 is stale, and values >=2 record the first invalidating operation plus two.
 /// `flags`: bit 0 = address (pointer identity), bit 1 = conditional, bit 2 = epoch-only, bit 3 = carried backing, bit 4 = post-call loan.
-/// `storage_place`: 0 if none, otherwise `pid + 1` for partial-cleanup storage reference.
+/// `storage_place` is 0 for none, pid + 1 for a projection or NO for an element.
+/// For NO, `storage_tail` packs the field suffix above a 32-bit index + 1 (0 for any index).
 struct ScfgDep:
  place, target, gen uint
  origin ScfgSpan
@@ -75,6 +76,8 @@ struct ScfgDep:
 
 // A recursive return can borrow any descendant of its first growing path.
 SC_FLAG_PREFIX=32
+// A view of the payload keeps this fact only if every incoming path agrees.
+SC_FLAG_PAYLOAD=64
 pkg dep_physical(d ScfgDep) bool: (d.flags & 4)==0 && d.kind!=3
 pkg dep_closes_target(d ScfgDep) bool: dep_physical(d) && d.kind<SC_DEP_TABLE
 // String descriptors retain input bytes without making them writable through the descriptor.
@@ -110,10 +113,7 @@ pkg dep_lifetime(d ScfgDep) bool: (d.flags & 4)==0
 struct ScfgEvent: place uint, span ScfgSpan, reported bool
 
 /// Partial cleanup record for an indexed owning storage path stored in `ScfgState.pc_steps`.
-struct ScfgPartialClose:
- owner uint
- path_s, path_n uint
- span ScfgSpan
+struct ScfgPartialClose: owner,path_s,path_n uint,span ScfgSpan
 
 struct ScfgState:
  reached, saturated bool
@@ -264,16 +264,6 @@ ScfgState.invalidate_deps_on_except(target,except_place uint,sp ScfgSpan,include
    had=true
  if had: record_inval(key_root_only(target), sp)
 
-/// Transfer heap-allocation field borrows and partial cleanup records from `old_root` to `new_root` on struct move.
-ScfgState.reparent_field_deps(old_root, new_root uint) uses alloc:
- if old_root==NO || new_root==NO || old_root==new_root: return
- oro=key_root_only(old_root); nro=key_root_only(new_root)
- for i..deps.len:
-  if key_root_only(deps[i].target)==oro && (key_field_tag(deps[i].target)!=0 || deps[i].storage_place!=0):
-   deps[i].target=nro | (deps[i].target & 0x00ffffff00000000) | (deps[i].target & 0x00000000ff000000)
- for i..partial_closed.len:
-  if partial_closed[i].owner==oro: partial_closed[i].owner=nro
-
 _dep_class(k byte) byte: if k>=3: k else: 0
 _dep_same_id(a,b const *ScfgDep) bool:
  a.place==b.place && a.target==b.target && a.storage_place==b.storage_place && a.storage_tail==b.storage_tail && (a.flags & 4)==(b.flags & 4) && _dep_class(a.kind)==_dep_class(b.kind)
@@ -281,7 +271,7 @@ _dep_same_id(a,b const *ScfgDep) bool:
 ScfgState._merge_dep(i, gen uint, flags byte) bool:
  chg=false; d=deps[i]
  if gen!=0 && d.gen==0 { deps[i].gen=gen; chg=true }
- lost=(d.flags & (1|SC_FLAG_CARRIED|SC_FLAG_RESULT)) & (~flags)
+ lost=(d.flags & (1|SC_FLAG_CARRIED|SC_FLAG_RESULT|SC_FLAG_PAYLOAD)) & (~flags)
  if lost!=0 { deps[i].flags&=~lost; chg=true }
  gained=flags & (2|SC_FLAG_PREFIX) & ~d.flags
  if gained!=0 {deps[i].flags|=gained;chg=true}

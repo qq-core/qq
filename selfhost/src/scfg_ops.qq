@@ -87,6 +87,10 @@ pkg check_loans(cfg const *Scfg,st const *ScfgState,k uint,sp ScfgSpan,out *Vec<
    tmi=NO
    if tci==NO:
     tmi=st.find_moved(tk); if tmi==NO && trk!=tk: tmi=st.find_moved(trk)
+   // The address records its first invalidation even if the owner closed later.
+   if tci!=NO&&key_root_kind(tk)==SC_ROOT_LOCAL&&(d.flags & 1)!=0&&d.gen>=2:
+    inv=st.closed[tci].span
+    if _invalidation_span(cfg,st,d,inv)!=inv: tci=NO
    if tci!=NO || tmi!=NO:
     // The previous copy in this block already checked this exact place, including a projected field.
     if key_root_kind(k)==SC_ROOT_TEMP && key_root_kind(tk)!=SC_ROOT_TEMP && d==ScfgDep{place=k target=tk origin=d.origin} && st.current_op>=2 && st.current_op<=cfg.ops.len:

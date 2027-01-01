@@ -183,6 +183,8 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
   e=sm.ctx.exprs[arg]
   brw_fld=storage_pointer(sm,e.s,e.a,RK_FIELD,sm.einfo[arg].r2)
  addr_fl=if dir_addr: 1 as byte else: 0 as byte
+ if ek==EK_SLICE&&op.subkind!=3&&bk==K_STRUCT&&key_field_tag(tk)!=0&&sm.vec_buf_elem(sm.einfo[arg].ty)!=NO:
+  addr_fl|=SC_FLAG_PAYLOAD
  did_idx=addr&&_indexed_address(sm,cfg,st,op,arg,dk)
  if !did_idx:
   if addr&&(!dir_addr||ptr_proj)&&scfg_assign.borrow_field(sm,cfg,st,op,dk): dir_addr=true
