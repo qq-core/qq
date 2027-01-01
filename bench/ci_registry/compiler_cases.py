@@ -43,6 +43,7 @@ def suites(c):
         ("test_zero_valid_decl", c.both),
         ("test_core_unsafe", [*c.both, "--sanitize"]),
         ("check_sync_gate", c.both),
+        ("test_sync_guard_contract", c.both),
     ]
     if shutil.which("cbmc") and shutil.which("z3"):
         rows.append(("check_core_slots", c.both))

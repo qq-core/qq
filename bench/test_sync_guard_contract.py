@@ -43,12 +43,18 @@ PRIVATE = """import std/sync
 acquire(m *sync.Mutex) uses sync: m.acquire()
 release(m *sync.Mutex) uses sync: m.release()
 park(c *sync.Cond,m *sync.Mutex) uses sync: c.park_locked(m)
+timed(c *sync.Cond,m *sync.Mutex) bool uses sync: c.park_timeout_locked(m,1)
+ensure(c *sync.Cond) uses alloc sync: c.ensure()
+wake(c *sync.Cond) uses sync: c.wake_all_if_live()
 locked(g *sync.MutexGuard) const *sync.Mutex uses sync: g._locked()
 """
 PRIVATE_ERRORS = (
     "'acquire' is private to package of 'sync'",
     "'release' is private to package of 'sync'",
     "'park_locked' is private to package of 'sync'",
+    "'park_timeout_locked' is private to package of 'sync'",
+    "'ensure' is private to package of 'sync'",
+    "'wake_all_if_live' is private to package of 'sync'",
     "'_locked' is private to module 'sync'",
 )
 SEND = """import std/par
