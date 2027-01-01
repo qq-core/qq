@@ -171,7 +171,13 @@ class ScheduleTest(unittest.TestCase):
                         run.verify_rows(out, cfg, manifest, schedule, full=full)
             # Distinct response delays can yield identical aggregate latency and throughput.
             copy = second_batch(raw.replace(b"0.2", b"0.21", 1))
-            self.assertEqual(run.verify_rows(out, cfg, manifest, [job, other], full=True), [row, copy])
+            # A temporary log can supply a different memory reading while every CSV still agrees.
+            sealed = run.digest(log)
+            self.assertEqual(run.verify_rows(out, cfg, manifest, [job, other], full=True, sample_hash=sealed),
+                             [row, copy])
+            log.write_text(json.dumps(dict(row, vmhwm_kib=4096)) + "\n" + json.dumps(copy) + "\n")
+            with self.assertRaisesRegex(ValueError, "sample log changed"):
+                run.verify_rows(out, cfg, manifest, [job, other], full=True, sample_hash=sealed)
             row["rps"] *= 2
             log.write_text(json.dumps(row) + "\n")
             with self.assertRaisesRegex(ValueError, "rps"):
@@ -227,7 +233,9 @@ class ScheduleTest(unittest.TestCase):
         self.check_failed_comparison(0, [9])
 
     def check_failed_comparison(self, busy, missing):
-        def replay(out, cfg, manifest, jobs, *, full, pause):
+        def replay(out, cfg, manifest, jobs, *, full, pause, sample_hash=None):
+            if full:
+                self.assertEqual(sample_hash, run.digest(out / "samples.ndjson"))
             rows = []
             for i, job in enumerate(jobs):
                 ns = i * 2_000_000_000

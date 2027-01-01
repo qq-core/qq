@@ -143,8 +143,9 @@ class SiblingActivityTest(unittest.TestCase):
                                       settings_sha256="d" * 64)
                 row = sample(busy=6 if cpu == "exceeded" else 0)
                 row.update(vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end)
+                cfg["oha"] = dict(version=load.WINDOW_CLIENT, sha256="e" * 64)
                 if rounds == 12:
-                    cfg.update(oha=dict(version=load.WINDOW_CLIENT), window_ms=[250, 750])
+                    cfg["window_ms"] = [250, 750]
                 if cpu == "missing":
                     del cfg["load_workers"]
                     del cfg[activity.CLOCK_TICKS]
@@ -174,6 +175,9 @@ class SiblingActivityTest(unittest.TestCase):
                     argv.append("--require-isolation")
                     if status == "qualified":
                         report.main()
+                        if consistent:
+                            self.check_client_identity(out, cfg, rounds * servers, argv)
+                            self.check_replaced_inputs(out, cfg, rounds * servers, argv)
                         # A complete log from an older launcher lacks the runtime identities.
                         del cfg["runtime"]
                         run.save(out / "settings.json", cfg)
@@ -191,6 +195,54 @@ class SiblingActivityTest(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "balanced full|no HTTP sibling"):
                             report.main()
+
+    def check_client_identity(self, out, cfg, count, argv):
+        # The completion record and the dynamic libraries can still agree after losing the client identity.
+        ordinary = dict(cfg)
+        ordinary.pop("window_ms")
+        client = ordinary.pop("oha")
+        for record in (None, {"version": client["version"]}, dict(client, sha256="g" * 64),
+                       dict(client, version=" "), dict(client, version=1)):
+            settings = dict(ordinary, oha=record) if record is not None else ordinary
+            run.save(out / "settings.json", settings)
+            run.save(out / "complete.json", run.seal(out, count))
+            for command in (argv, argv[:-1]):
+                with (self.subTest(record=record, strict=command == argv), patch("sys.argv", command),
+                      patch("sys.stdout", new_callable=StringIO) as text):
+                    with self.assertRaisesRegex(ValueError, "load generator"):
+                        report.main()
+                    self.assertEqual(text.getvalue(), "")
+
+    def check_replaced_inputs(self, out, cfg, count, argv):
+        def replace_settings(folder):
+            saved = run.read_settings(folder)
+            changed = dict(saved)
+            del changed["oha"]
+            run.save(out / "settings.json", changed)
+            run.save(out / "complete.json", run.seal(out, count))
+            return saved
+
+        def restore_settings(folder):
+            run.save(out / "settings.json", dict(cfg, oha=dict(cfg["oha"], sha256="f" * 64)))
+            saved = run.read_settings(folder)
+            run.save(out / "settings.json", cfg)
+            return saved
+
+        def replace_completion(*args, **kwargs):
+            run.save(out / "complete.json", dict(run.seal(out, count), count=float(count)))
+            return "stale comparison"
+
+        cases = (("read_settings", replace_settings), ("read_settings", restore_settings),
+                 ("markdown", replace_completion))
+        for hook, effect in cases:
+            run.save(out / "settings.json", cfg)
+            run.save(out / "complete.json", run.seal(out, count))
+            command = argv if hook == "read_settings" else [arg for arg in argv if arg != "--json"]
+            with (self.subTest(effect=effect.__name__), patch("sys.argv", command), patch.object(report, hook, effect),
+                  patch("sys.stdout", new_callable=StringIO) as text):
+                with self.assertRaisesRegex(ValueError, "completion record|settings.json"):
+                    report.main()
+                self.assertEqual(text.getvalue(), "")
 
     def test_post_load_counter_failure_preserves_returned_csv(self):
         from contextlib import nullcontext

@@ -6,13 +6,14 @@ import json
 from collections import Counter, defaultdict
 from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
 from statistics import median, quantiles
 
 from build import digest
-from check import bodies, require, workload
+from check import bodies, is_sha256, require, workload
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
-from apps.flagship import identity_json
+from apps.flagship import identity_json, parse_build_json
 from apps.http import sibling_activity
 from apps.http.run import (block_size, check_isolation, load_worker_count, read, read_settings, schedule, seal,
                            verify, verify_controls, verify_rows)
@@ -384,6 +385,13 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     return "\n".join(lines) + "\n"
 
 
+def check_record(path, expected, used):
+    # A copy can restore the expected file after the reporter read a different record.
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == expected and identity_json(parse_build_json(raw)) == identity_json(used),
+            f"{path.name} changed during replay")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -398,7 +406,14 @@ def main():
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
+    # Keep the completion record that preceded the settings read through final formatting.
+    final = read(out / "complete.json")
     cfg = read_settings(out)
+    if sibling_activity.CLOCK_TICKS in cfg:
+        # Runtime records identify linked libraries separately from the load generator executable.
+        client = cfg.get("oha")
+        require(isinstance(client, dict) and isinstance(client.get("version"), str) and client["version"].strip()
+                and is_sha256(client.get("sha256")), "HTTP replay requires a load generator version and SHA-256")
     require(cfg["build"] == digest(build / "build.json"), "build manifest changed")
     manifest = read(build / "build.json")
     require("qq" in manifest["arms"], "an HTTP comparison requires a qq server")
@@ -420,13 +435,11 @@ def main():
         require(not args.require_isolation, "HTTP comparison requires recorded runtime libraries and launch settings")
         full = False
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
-    final = read(out / "complete.json")
     require(identity_json(final) == identity_json(seal(out, len(jobs))), "completion record mismatch")
     controls = verify_controls(out, names, cfg["workers"])
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file,
-                       after_first_replies=args.after_first_replies)
+                       after_first_replies=args.after_first_replies, sample_hash=final["samples"])
     cpu, note, memory_complete = check_isolation(parser, cfg, rows, required=args.require_isolation)
-    require(final == seal(out, len(jobs)), "sample log changed during replay")
     qualified = full and cpu != "missing" and memory_complete
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies, paired=qualified))
     if args.json:
@@ -442,10 +455,16 @@ def main():
         if "window_ms" in cfg:
             comparison["window_ms"] = cfg["window_ms"]
         data = [dict(row, server_cpus=hw["server_cpus"][:row["workers"]], comparison=comparison) for row in results]
-        print(json.dumps(data, sort_keys=True))
+        text = json.dumps(data, sort_keys=True) + "\n"
     else:
-        print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
-                       after_first_replies=args.after_first_replies), end="")
+        text = markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
+                        after_first_replies=args.after_first_replies)
+    check_record(build / "build.json", cfg["build"], manifest)
+    check_record(out / "settings.json", final["settings"], cfg)
+    check_record(out / "controls.json", final["controls"], controls)
+    require(final["samples"] == digest(out / "samples.ndjson"), "sample log changed during replay")
+    require(identity_json(final) == identity_json(read(out / "complete.json")), "completion record changed")
+    print(text, end="")
 
 
 if __name__ == "__main__":

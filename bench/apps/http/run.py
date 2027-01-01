@@ -204,11 +204,11 @@ def retain_unrecorded(raw):
             path.rename(folder / path.name)
 
 
-def recorded(out):
+def recorded(out, sample_hash=None):
     log = out / "samples.ndjson"
-    if not log.is_file():
-        return []
-    lines = log.read_bytes()
+    lines = log.read_bytes() if log.is_file() else b""
+    if sample_hash is not None:
+        require(sha256(lines).hexdigest() == sample_hash, "sample log changed during replay")
     require(not lines or lines.endswith(b"\n"), "incomplete sample log")
     return [parse_build_json(line) for line in lines.splitlines()]
 
@@ -236,8 +236,8 @@ def verify_rss(row, hw, index):
         require(field in row and valid_rss(row[field], page_size, limit=1 << 63), (index, field))
 
 
-def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_replies=False):
-    records = recorded(out)
+def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_replies=False, sample_hash=None):
+    records = recorded(out, sample_hash)
     ids = [row["id"] for row in records]
     require(identity_json(ids) == identity_json(jobs[:len(records)]), "sample sequence changed")
     if full:
@@ -466,7 +466,7 @@ def main():
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)
     print("Replaying every CSV before finalization", flush=True)
     final = seal(out, len(jobs))
-    rows = verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file)
+    rows = verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file, sample_hash=final["samples"])
     verify(build, manifest, live=True)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
     require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
