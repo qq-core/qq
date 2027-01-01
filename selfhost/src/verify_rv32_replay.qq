@@ -66,10 +66,8 @@ pkg rv_apply_inputs(f const *RvInputs,st *verify_rv32_values.RvState):
   if f.known>>r&1!=0: verify_rv32_values.set_value(st,r,false,f.lo[i],f.hi[i])
 
 pkg struct RvRun:
- recursive,induction bool
- forwarded bool
- local,fast,used,widen,chain,exhausted bool
- needs_inputs bool
+ recursive,induction,forwarded bool
+ local,fast,used,widen,chain,exhausted,needs_inputs bool
  inputs ?*RvInputs
  confirmed ?*Vec<uint>
 
@@ -242,7 +240,9 @@ _replay(st *RvState,p const *byte,pc,n uint,sp int,fuel *uint,depth uint,
    addr=st.value[a]+rv_sext(((w>>25)<<5)|((w>>7)&31),12)
    if !known:
     run.local=false
-    if (st.dynamic&(1<<a))!=0: return -3
+    if (st.dynamic&(1<<a))!=0:
+     if run.chain: run.needs_inputs=st.indexed&(1<<a)!=0
+     return -3
     if (st.indexed&(1<<a))!=0: return -1
    if known:
     end=addr+st.span[a]+width

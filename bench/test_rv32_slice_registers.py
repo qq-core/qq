@@ -72,6 +72,16 @@ _pair(i,j uint) word:
 
 _forward(j uint) word: _pair(1,j)
 
+_copy_sum(dst *word,src const *word) word:
+ *dst=*src+3
+ *dst
+
+_named(i,j uint) word:
+ a word[3]=[37,8,16]
+ b word[3]
+ if i>=j: return 2
+ _copy_sum(src=&a[i],dst=&b[j])
+
 _lookup(n int) ?int:
  if n<0: return none
  if n==0: return 40
@@ -91,6 +101,7 @@ CASES = (
     ("packed optional assignment", "_get_packed()", 42),
     ("two caller ranges", "_pair(1,2)+_pair(3,0)", 84),
     ("forwarded caller range", "_pair(0,1)+_forward(3)", 84),
+    ("named indexed arguments", "_named(0,2)+_named(2,0)", 42),
     ("recursive optional value", "((_lookup(6)??0)+(_lookup(-1)??(a[1] as int))) as word", 42),
 )
 
