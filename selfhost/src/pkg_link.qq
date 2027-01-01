@@ -200,17 +200,22 @@ _flag_error(sp *Pool,err *str,name,mode str) bool uses alloc:
  *err=sp.take(&text)
  false
 
-// Share each query while resolving its paths at the declaring package.
-_cached_flags(sp *Pool,name,mode str,seen *map.StrMap,outputs *Vec<str>,err *str) str uses io alloc mem:
- if idx=seen.get(name): return outputs[idx]
+// Cache by package and query mode. Read the result after growing the vector
+// so each caller can resolve relative paths at the declaring package.
+_flag_index(sp *Pool,name,mode str,seen *map.StrMap,outputs *Vec<str>,err *str) ?uint uses io alloc mem:
+ if idx=seen.get(name): return idx
  flags=_pkg_flags(sp,name,mode,err)
- if (*err).len>0: return ""
- seen.set(name,outputs.len);outputs.push(flags)
- flags
+ if (*err).len>0: return none
+ idx=outputs.len
+ seen.set(sp.dup(name),idx)
+ outputs.push(flags)
+ idx
 
 _resolve_specs(sp *Pool,specs const *Vec<LinkSpec>,dirs,libs *Vec<str>,
  groups *Vec<SourceGroup>,err *str,resolve_flags,resolve_headers bool) bool uses io alloc mem:
- seen=map.str_new();headers=map.str_new();outputs=vec.new<str>()
+ use seen=map.str_new()
+ use headers=map.str_new()
+ use outputs=vec.new<str>()
  for i..specs.len:
   spec=&specs[i]
   if spec.bundle_root.len>0&&spec.c_sources.len>0:
@@ -219,9 +224,8 @@ _resolve_specs(sp *Pool,specs const *Vec<LinkSpec>,dirs,libs *Vec<str>,
    for path in spec.include_dirs: group.include_dirs.push(sp.dup(path))
    if resolve_headers:
     for name in spec.pkg_config_headers:
-     flags=_cached_flags(sp,name,"--cflags-only-I",&headers,&outputs,err)
-     if (*err).len>0: return false
-     if !_scan_headers(sp,flags,spec.bundle_root,&group.include_dirs,err):
+     idx=_flag_index(sp,name,"--cflags-only-I",&headers,&outputs,err) else return false
+     if !_scan_headers(sp,outputs[idx],spec.bundle_root,&group.include_dirs,err):
       return _flag_error(sp,err,name,"--cflags-only-I")
    groups.push(group)
   if !resolve_flags: continue
@@ -231,9 +235,8 @@ _resolve_specs(sp *Pool,specs const *Vec<LinkSpec>,dirs,libs *Vec<str>,
    _push_unique(sp,dirs,if spec.name==".": p else: source_path.logical(sp,p,source_path.volume(dir)>0))
   for lib in spec.libs: libs.push(sp.dup(lib))
   for name in spec.pkg_config:
-   flags=_cached_flags(sp,name,"--libs",&seen,&outputs,err)
-   if (*err).len>0: return false
-   if !_scan_flags(sp,flags,dirs,libs,err,dir): return _flag_error(sp,err,name,"--libs")
+   idx=_flag_index(sp,name,"--libs",&seen,&outputs,err) else return false
+   if !_scan_flags(sp,outputs[idx],dirs,libs,err,dir): return _flag_error(sp,err,name,"--libs")
  true
 
 struct VerifiedLock:
