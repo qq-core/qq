@@ -25,27 +25,65 @@ pkg parameter(sm *Sema,source uint,layouts ?*Storage) (uint,byte):
  (scalar(source) as uint,signatures.BY_VALUE)
 
 pkg declare(sm *Sema,live const []bool,globals const []bool=[],
- owners bool=false,records ?*Storage=none) signatures.Signatures uses alloc:
+ owners bool=false,records ?*Storage=none,pairs bool=false) signatures.Signatures uses alloc:
  table=signatures.new(sm.fns.len,global_count=globals.len)
  for id,needed in globals:
   if needed&&id<sm.globals.len: _=table.define_global(id,scalar(sm.globals[id].ty))
- use params=vec.new<uint>()
- use modes=vec.new<byte>()
- for fid,needed in live:
+ start=0
+ while start<live.len&&!live[start]: start++
+ if start==live.len: return table
+ use wide=vec.new<uint>()
+ use extra=vec.new<byte>()
+ for relative,needed in live[start..]:
   if !needed: continue
+  fid=start+relative
   if !eligible(sm,fid,owners): continue
-  f=sm.fns[fid]
-  ret=scalar(f.ret) as uint
-  if ret==types.VOID&&f.ret!=T_VOID:
-   ret=mirv2_bridge_option.result(sm,f.ret,records) else: continue
-  params.clear()
-  modes.clear()
-  for i in 0..f.par_n:
-   ty,mode=parameter(sm,sm.fparams[f.par_s+i].ty,records)
-   if ty==types.VOID: break
-   params.push(ty)
-   modes.push(mode)
-  if params.len==f.par_n: _=table.define_borrows(fid,params[..],modes[..],ret,fallible=f.fallible)
+  f=&sm.fns[fid]
+  first,n,result,fallible,body_n=(f.par_s,f.par_n,f.ret,f.fallible,f.body_n)
+  ret=scalar(result) as uint
+  if ret==types.VOID&&result!=T_VOID:
+   table_layout=records else: continue
+   if tag=mirv2_bridge_option.result(sm,result,table_layout): ret=tag
+   elif pairs&&!fallible&&body_n!=0&&!drop_plan.fn_has_drops(sm,fid):
+    ret=table_layout.source_layout(result) else: continue
+    if !mirv2_bridge_pair.matches_layout(sm,result,ret,table_layout): continue
+   else: continue
+  if n==0:
+   table.define(fid,[],ret,fallible=fallible)
+   continue
+  tags uint[8]
+  flags byte[8]
+  scalar_args=true
+  i=0
+  count=if n<tags.len: n else: tags.len
+  while true:
+   params=if count<=tags.len: tags[..count] else: wide[..count]
+   modes=if count<=flags.len: flags[..count] else: extra[..count]
+   while i<count:
+    source=sm.fparams[first+i].ty
+    if source<=T_F64:
+     tag=scalar(source)
+     if tag==types.VOID: break
+     params[i]=tag
+     modes[i]=signatures.BY_VALUE
+    else:
+     ty,mode=parameter(sm,source,records)
+     if ty==types.VOID: break
+     params[i]=ty
+     modes[i]=mode
+     if mode!=signatures.BY_VALUE: scalar_args=false
+    i++
+   if i!=count: break
+   if i==n:
+    if scalar_args: table.define(fid,params,ret,fallible=fallible)
+    else: _=table.define_borrows(fid,params,modes,ret,fallible=fallible)
+    break
+   wide.grow_zeros(n)
+   extra.grow_zeros(n)
+   for k..tags.len:
+    wide[k]=tags[k]
+    extra[k]=flags[k]
+   count=n
  table
 
 pkg view_mode(sm *Sema,source uint) byte:

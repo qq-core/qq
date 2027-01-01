@@ -9,12 +9,12 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  if g.trace||g.debug||g.unchecked||g.need_capture||g.need_run_stderr: return false
  use shared=Storage{}
  if !mirv2_bridge_record.prepare(g.sm,r.fn_live[..],&shared,pairs=true): return false
- use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..],r.glob_live[..],owners=true,records=&shared)
+ use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..],r.glob_live[..],owners=true,records=&shared,pairs=true)
  if !mirv2_bridge_global.tables(g.sm,r.ca_live[..],&table): return false
  mirv2_bridge_static_close.declare(g.sm,r.fn_live[..],g.const_self[..],&table,&shared)
- // Declare all pair results before lowering any caller, including recursive calls.
+ // Decline the whole program before emitting any headers.
  for fid,live in r.fn_live:
-  if live&&!table.entries[fid].present&&!mirv2_bridge_pair.declare(g.sm,fid,&table,&shared): return false
+  if live&&!table.entries[fid].present: return false
  count=0
  for fid,live in r.fn_live:
   if !live: continue

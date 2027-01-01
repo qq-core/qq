@@ -58,3 +58,67 @@ _check(sm *tys.Sema) uses alloc mem:
  assert(g.out.len==0&&g.eb.len==0)
  sm.sfields[field].ty=saved
  assert(mirv2_c11.emit(&g,&m,&f.table,relay,1,&layouts))
+
+test "MirV2 C11 checks shared and mutable inputs on both sides of a pair return":
+ src=r"step(x *int,k const *int,n int) (int,int):
+ *x+=n
+ (*x,*k)
+relay(p *int,q const *int) (int,int): step(p,q,3)
+main() int:
+ a int=17
+ b int=2
+ x,y=relay(&a,&b)
+ a+x+y
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="borrow.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _borrowed(&sm)
+
+_borrowed(sm *tys.Sema) uses alloc mem:
+ count=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_c_ex(sm,entry,false,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==3)
+ use live=reach.compute(sm,entry,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,pairs=true))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts,pairs=true)
+ step=ast.NO
+ relay=ast.NO
+ for id,item in sm.fns:
+  if item.name=="step": step=id
+  if item.name=="relay": relay=id
+ assert(step!=ast.NO&&relay!=ast.NO)
+ use m=mirv2_bridge_fixture.lower(sm,relay,&table,&layouts)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ cgen.w(&g,"keep")
+ for id in [step,relay]:
+  first=sm.fns[id].par_s
+  for i in 0..2:
+   saved=sm.fparams[first+i].ty
+   sm.fparams[first+i].ty=sm.fparams[first+1-i].ty
+   assert(!mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+   assert(g.out.as_str()=="keep"&&g.eb.len==0)
+   sm.fparams[first+i].ty=saved
+ assert(mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+
+test "MirV2 C11 forwards a row and a slice before unpacking both results":
+ src=r"struct Row: x,y int
+step(p *Row,xs []int,n int) (int,int):
+ old=xs[0]
+ p.x+=n
+ xs[0]=p.x
+ (old,p.x)
+relay(p *Row,xs []int) (int,int): step(p,xs,3)
+main() int:
+ row=Row{x=17 y=1}
+ xs=[8 as int,2 as int]
+ a,b=relay(&row,xs[1..])
+ if row.x!=b||row.y!=1||xs[0]!=8: return 1
+ a+b+xs[1]
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="inputs.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _borrowed(&sm)

@@ -85,7 +85,6 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?con
  for i in sig.params.first..sig.params.first+sig.params.count:
   tag=table.param_types[i]
   mode=table.param_modes[i]
-  if pair&&mode!=BY_VALUE: return false
   record=!types.numeric_or_bool_type(tag)
   if record&&(!source||!(mode in SHARED,MUTABLE)): return false
   if !source&&mode in BY_VALUE,SHARED: continue
