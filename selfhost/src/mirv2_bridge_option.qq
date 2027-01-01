@@ -8,8 +8,7 @@ import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
 // An optional uses the same registered layout in caller and callee.
-pkg result(sm *tys.Sema,source uint,layouts ?*storage.Storage) ?uint:
- table=layouts else: return none
+pkg result(sm const *tys.Sema,source uint,table const *storage.Storage) ?uint:
  if source>=sm.tys.len||!sm.is_opt(source): return none
  inner=scalar(sm.unwrap_opt(source))
  if inner==types.VOID: return none

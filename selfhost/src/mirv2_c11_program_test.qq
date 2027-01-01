@@ -2,6 +2,7 @@ import ast
 import lex
 import prs
 import chk
+import mir2/storage: Storage
 
 // Calls within the SDK can reach these private definitions without a process wrapper.
 test "MirV2 C11 preserves hosted child dispatch only for the trusted SDK":
@@ -58,3 +59,44 @@ main() int: first(0,2)
  entry=sm.main_fn
  text=cgen.emit_c_ex(&sm,entry,false,false,false,strict_mir=&selected)
  assert(text.len!=0&&selected==3)
+
+test "MirV2 C11 forwards an optional slice element with its declared payload type":
+ src=r"pick(xs const []i16,ok bool) ?i16:
+ if ok: return xs[0]
+ none
+relay(xs const []i16,ok bool) ?i16: pick(xs,ok)
+main() int:
+ row i16[1]=[40]
+ a=relay(row[0..],true)??1
+ b=relay(row[0..],false)??2
+ (a as int)+(b as int)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="option.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _optional(&sm)
+
+_optional(sm *tys.Sema) uses alloc mem:
+ selected=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_c_ex(sm,entry,false,false,false,strict_mir=&selected)
+ assert(text.len!=0&&selected==3)
+ // The return has no optional slot to check its payload against.
+ use live=reach.compute(sm,entry,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts)
+ relay=ast.NO
+ for id,f in sm.fns: if f.name=="relay": relay=id
+ assert(relay!=ast.NO)
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(sm,relay,&table,&layouts)
+ assert(body.calls.len==1)
+ for slot in body.slots: assert(slot!=body.result)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ ty=sm.fns[relay].ret
+ sm.tys[ty].a=tys.T_U16
+ assert(!mirv2_c11.emit(&g,&body,&table,relay,1,&layouts))
+ assert(g.out.len==0&&g.eb.len==0)
+ sm.tys[ty].a=tys.T_I16
+ assert(mirv2_c11.emit(&g,&body,&table,relay,1,&layouts))

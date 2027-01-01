@@ -70,16 +70,17 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?con
  declared=_function(sm,fid)
  sig=&table.entries[fid]
  source=declared&&(sm.ctx as uint)!=0
- pair=sig.result!=types.VOID&&!types.numeric_or_bool_type(sig.result)
- if pair&&(!source||sig.fallible): return false
+ aggregate=sig.result!=types.VOID&&!types.numeric_or_bool_type(sig.result)
+ if aggregate&&(!source||sig.fallible): return false
  start=ast.NO
  if declared:
   f=&sm.fns[fid]
   if f.recv!=ast.NO&&(source||f.recv<sm.structs.len): return false
   if source&&(f.fallible!=sig.fallible||f.par_n!=sig.params.count): return false
-  if pair:
+  if aggregate:
    storage=layouts else: return false
-   if storage.layout_source(sig.result)!=f.ret||!mirv2_bridge_pair.matches_layout(sm,f.ret,sig.result,storage): return false
+   if storage.layout_source(sig.result)!=f.ret: return false
+   if !mirv2_bridge_calls.aggregate_result(sm,f.ret,sig.result,false,storage): return false
   elif source&&!_return_type_matches(sig.result,f.ret): return false
   if f.par_n==sig.params.count&&f.par_s<=sm.fparams.len&&f.par_n<=sm.fparams.len-f.par_s: start=f.par_s
  for i in sig.params.first..sig.params.first+sig.params.count:

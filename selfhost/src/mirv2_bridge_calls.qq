@@ -100,8 +100,12 @@ pkg widen(b *Builder,value,from,to uint,loc ir.SourceLoc) ?uint uses alloc:
  mirv2_bridge_expr.cast(b,value,target,loc)
 
 pkg result_matches(sm *Sema,source,result uint,fallible bool,layouts ?*Storage) bool:
- if tag=mirv2_bridge_option.result(sm,source,layouts): return tag==result
- !fallible&&mirv2_bridge_pair.matches(sm,source,result,layouts)
+ table=layouts else: return false
+ aggregate_result(sm,source,result,fallible,table)
+
+pkg aggregate_result(sm const *Sema,source,result uint,fallible bool,table const *Storage) bool:
+ if tag=mirv2_bridge_option.result(sm,source,table): return tag==result
+ !fallible&&mirv2_bridge_pair.matches_layout(sm,source,result,table)
 
 // Keep the address check before later arguments split the expression.
 _borrow(b *Builder,order *Vec<uint>,roots *Vec<Root>,root Root) uses alloc:

@@ -35,10 +35,6 @@ pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses allo
  table.define(fid,params[..],result)
  true
 
-pkg matches(sm *Sema,source,result uint,layouts ?*Storage) bool:
- table=layouts else: return false
- matches_layout(sm,source,result,table)
-
 pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
  layout=table.lookup(result) else: return false
  if layout.kind!=RECORD||layout.fields.count!=2: return false
