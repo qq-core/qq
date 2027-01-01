@@ -472,17 +472,21 @@ def main() -> int:
                         std_sha256=hashes, stage0=args.stage0,
                         host=platform.platform(), machine=platform.machine(), results=results)
         args.json_out.write_text(json.dumps(metadata, indent=2) + "\n")
-    controls = [r for r in results if not r["case"].startswith("live") and r["case"] != "no_tempdir"]
-    live = [r for r in results if r["case"].startswith("live")]
-    temp = [r for r in results if r["case"] == "no_tempdir"]
     if args.expect == "baseline":
-        assert all(r["passed"] for r in controls), "baseline control failure"
-        assert all(r["timed_out"] for r in live), "baseline did not reproduce delayed cap enforcement"
-        assert all(r["stdout"] == "io\n" and r["code"] == 0 and not r["timed_out"]
-                   and r["stderr"] == "" and r["child_markers"] == 0 for r in temp), "baseline tempfile setup mismatch"
+        controls = [r for r in results if not r["case"].startswith("live") and r["case"] != "no_tempdir"]
+        live = [r for r in results if r["case"].startswith("live")]
+        temp = [r for r in results if r["case"] == "no_tempdir"]
+        if not all(r["passed"] for r in controls):
+            raise AssertionError("baseline control failure")
+        if not all(r["timed_out"] for r in live):
+            raise AssertionError("baseline did not reproduce delayed cap enforcement")
+        if not all(r["stdout"] == "io\n" and r["code"] == 0 and not r["timed_out"]
+                   and r["stderr"] == "" and r["child_markers"] == 0 for r in temp):
+            raise AssertionError("baseline tempfile setup mismatch")
         print(f"PASS baseline controls {len(controls)}, live-cap failures {len(live)}, tempfile failures {len(temp)}")
     else:
-        assert all(r["passed"] for r in results), "capture verification failure"
+        if not all(r["passed"] for r in results):
+            raise AssertionError("capture verification failure")
         print(f"PASS bounded capture {len(results)} cases")
     return 0
 
