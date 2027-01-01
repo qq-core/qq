@@ -209,6 +209,17 @@ sibling() uses alloc:
  pair(v[..], f(9))
 update(row *Row,n *uint): row.a=*n
 parent(p Pair): update(&p.left,&p.left.a)
+both(r,s Row,early bool):
+ defer { swap(&r.a,&r.a); swap(&s.b,&s.b) }
+ if early: return
+mixed(r Row):
+ a byte[4]
+ _=[a[..2],a[2..]]; swap(&r.a,&r.a)
+struct Window: x,y bytes
+combine(win Window,x,y *uint): *x=*y
+joined(m uint):
+ a byte[4]
+ combine(Window{a[..2],a[2..]},&m,&m)
 """
 OWNER = "owner_created"
 BORROW = "borrow_origin"
@@ -361,14 +372,21 @@ def field_aliases(binary, wd):
     (wd / NAME).write_text(FIELD_ALIASES)
     rows = errors(binary, wd)
     # A pair of field paths is exact even with named operands. A runtime index may differ.
-    actual = {r["line"]: r["timeline"] for r in rows if r["code"] == "E132"}
+    actual = {(r["line"], r["col"]): r["timeline"] for r in rows if r["code"] == "E132"}
     require(actual == {
-        5: events((OWNER, 5, 6), (BORROW, 5, 19), (CONFLICT, 5, 24)),
-        7: events((OWNER, 7, 8), (BORROW, 7, 22), (CONFLICT, 7, 32)),
-        8: events((OWNER, 8, 10), (BORROW, 8, 26), (CONFLICT, 8, 39)),
-        9: events((CONFLICT, 9, 31)),
-        15: events((OWNER, 12, 2), (BORROW, 15, 7), (CONFLICT, 15, 14)),
-        17: events((OWNER, 17, 8), (BORROW, 17, 24), (CONFLICT, 17, 32)),
+        (5, 14): events((OWNER, 5, 6), (BORROW, 5, 19), (CONFLICT, 5, 24)),
+        (7, 17): events((OWNER, 7, 8), (BORROW, 7, 22), (CONFLICT, 7, 32)),
+        (8, 19): events((OWNER, 8, 10), (BORROW, 8, 26), (CONFLICT, 8, 39)),
+        (9, 31): events((CONFLICT, 9, 31)),
+        (15, 2): events((OWNER, 12, 2), (BORROW, 15, 7), (CONFLICT, 15, 14)),
+        (17, 17): events((OWNER, 17, 8), (BORROW, 17, 24), (CONFLICT, 17, 32)),
+        # Each call occurs on both exits but has just one source location.
+        (19, 10): events((OWNER, 18, 6), (BORROW, 19, 15), (CONFLICT, 19, 20), (CLEANUP, 19, 2)),
+        (19, 27): events((OWNER, 18, 8), (BORROW, 19, 32), (CONFLICT, 19, 37), (CLEANUP, 19, 2)),
+        (23, 4): events((CONFLICT, 23, 4)),
+        (23, 21): events((OWNER, 21, 7), (BORROW, 23, 26), (CONFLICT, 23, 31)),
+        (28, 10): events((CONFLICT, 28, 10)),
+        (28, 2): events((CONFLICT, 28, 2)),
     } and len(rows) == len(actual), rows)
     plain = run(binary, wd, NAME, CUTOVER).stderr
     require(b"owner.qq:15:7: note: conflicting operand here" in plain, plain)

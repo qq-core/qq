@@ -100,7 +100,9 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if emit&&op.src==NO&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_STRUCT:
     _check_capture(sm,cfg,op,out)
    if emit&&st.trust_depth==0&&op.origin_expr<sm.ctx.exprs.len:
-    if sm.ctx.exprs[op.origin_expr].kind in EK_STRUCT,EK_ARRAY&&check_lit_alias_e132(sm,cfg,st,sum,op.origin_expr):
+    // Only the construction owns the literal check. Its store reads the resulting temporary.
+    if (op.src==NO&&(sm.ctx.exprs[op.origin_expr].kind in EK_STRUCT,EK_ARRAY)&&
+     check_lit_alias_e132(sm,cfg,st,sum,op.origin_expr)):
      emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,0,op.span,op.span,op.span)
     elif op.dst!=NO&&check_lhs_rhs_alias_e132(sm,cfg,st,sum,op.dst,op.origin_expr):
      emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,place_key(cfg,op.dst),op.span,op.span,op.span)

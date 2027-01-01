@@ -33,7 +33,8 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
   elif d.primary.file==primary.file&&d.primary.line==primary.line:
    // Different owners can share an implicit cleanup site at function exit.
    if kind==SC_DIAG_DBL_CLOSE&&origin.line!=0&&origin==primary&&d.place!=place: continue
-   if !take||d.primary.col==primary.col: return
+   if d.primary.col==primary.col: return
+   if !(take||kind==SC_DIAG_ALIAS_MUT&&scfg_alias_proof.distinct_calls(d.primary,primary,d.place,place)): return
  row=ScfgDiag{=kind fn_id place owner=place primary origin invalidation=inval}
  if at==out.len:
   out.push(row)

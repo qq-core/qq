@@ -72,6 +72,12 @@ pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
  for d in st.deps: if key_root_only(d.place)==target: return false
  true
 
+// An operand and its enclosing call can report the same mutation.
+// A literal has no receiver or indexed place and checks its own fields.
+pkg distinct_calls(a,b ScfgSpan,x,y uint) bool:
+ if a.start<b.start: return !a.has_end||a.end<=b.start||(!b.has_end&&y==0)
+ !b.has_end||b.end<=a.start||(!a.has_end&&x==0)
+
 // An output may contain a descriptor. Only lengths and addresses are
 // inspected by a byte copy, even if its destination has a stored loan.
 // Arithmetic beside a copied record cannot inspect a view descriptor.

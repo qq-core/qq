@@ -143,10 +143,15 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
         | call::close_effects::DIAG_MANAGED_CLOSE | DIAG_MANAGED_MOVE);
     // Different owners can share an implicit cleanup site at function exit.
     let cleanup = d.kind == DIAG_DBL_CLOSE && d.origin.line != 0 && d.origin == d.primary;
-    if out.iter().any(|x| x.kind == d.kind && x.primary.file == d.primary.file
-        && x.primary.line == d.primary.line && (!take || x.primary.col == d.primary.col)
+    if out.iter().any(|x| x.kind == d.kind && x.primary.file == d.primary.file && x.primary.line == d.primary.line
+        && (x.primary.col == d.primary.col || !(take || d.kind == DIAG_ALIAS_MUT && distinct_calls(x, &d)))
         && (!cleanup || x.place == d.place)) { return; }
     out.push(d);
+}
+// A literal checks its own fields even inside a call that reports an operand.
+fn distinct_calls(a: &Diag, b: &Diag) -> bool {
+    let (call, arg) = if a.primary.start < b.primary.start { (a.primary, b) } else { (b.primary, a) };
+    !call.has_end || call.end <= arg.primary.start || !arg.primary.has_end && arg.place == 0
 }
 // Keep the outer call only when the same loan originates inside both calls.
 fn nested_view(outer: ScfgSpan, inner: ScfgSpan, origin: ScfgSpan) -> bool {
