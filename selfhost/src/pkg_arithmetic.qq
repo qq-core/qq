@@ -2,7 +2,7 @@
 import ast.*
 
 struct _Path: slot,pos uint
-pkg struct Operand: owner,slot,site,pos uint,method,packed,indirect bool,index word
+pkg struct Operand: owner,slot,site,pos uint,method,packed,indirect,visited bool,index word
 pkg struct Step: id,next,index,pattern uint,kind byte
 pkg struct Input: src peer_refs.Source,ty,slot,pos uint
 pkg struct Call: owner,params,count,first,n,outer,member uint,inferred,fixed bool,body word
@@ -171,7 +171,7 @@ pkg operand(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Sou
  if !syms.layouts.enabled: return
  p=if inner==0: _path(syms,ctx,sites,id) else: _Path{inner}
  if p.slot!=0:
-  syms.layouts.operands.push(Operand{syms.lexical.owner p.slot id p.pos method false inner!=0 index as word})
+  syms.layouts.operands.push(Operand{syms.lexical.owner p.slot id p.pos method indirect=inner!=0 index=index as word})
 
 // A copied field can still need its declaring module at the operation.
 pkg pending(ctx const *Ctx,src peer_refs.Source,field bool=false,ident bool=false) bool:
@@ -442,6 +442,7 @@ _Flow._step(syms *pkg_pointer.Symbols,ctx const *Ctx,sites []peer_refs.Source,
   arg=_evaluate(syms,ctx,sites,r,peer_refs.Source{NO NO},e.slot,e.pos)
   // The base has a syntax ID. The index or slice has its own module-relative effect site.
   if e.index!=0:
+   if e.indirect: syms.layouts.operands[edge.operand].visited=true
    _,raw,_=syms.element(ctx,sites,arg,e.indirect)
    if raw: raw_sites.push(e.index-1)
    elif pending(ctx,arg,true)&&sites[e.site].arith==0: sites[e.site].arith=peer_refs.UNCERTAIN
@@ -455,10 +456,11 @@ _Flow._step(syms *pkg_pointer.Symbols,ctx const *Ctx,sites []peer_refs.Source,
   elif pending(ctx,arg,true):
    sites[e.site].arith=peer_refs.UNCERTAIN
 
-// At either specialization limit the remaining operands and packed
-// places are unresolved. Keep the memory effect for those operations.
-_unresolved(syms const *pkg_pointer.Symbols,sources []peer_refs.Source,raw_sites *Vec<uint>) uses alloc:
+// An uncalled *T index has no specialization to prove a bounded container.
+// At either specialization limit keep the memory effect for all operands.
+_unresolved(syms const *pkg_pointer.Symbols,sources []peer_refs.Source,raw_sites *Vec<uint>,limited bool) uses alloc:
  for need in syms.layouts.operands:
+  if !limited&&(!need.indirect||need.visited): continue
   if need.packed:
    if need.site!=NO: raw_sites.push(need.site)
   elif need.index!=0: raw_sites.push(need.index-1)
@@ -466,7 +468,8 @@ _unresolved(syms const *pkg_pointer.Symbols,sources []peer_refs.Source,raw_sites
 
 pkg resolve(syms *pkg_pointer.Symbols,ctx const *Ctx,sources []peer_refs.Source) Vec<uint> uses alloc mem:
  raw_sites=vec.new<uint>()
- if syms.layouts.calls.len==0||syms.layouts.operands.len==0: return raw_sites
+ if syms.layouts.operands.len==0: return raw_sites
+ if syms.layouts.calls.len==0 {_unresolved(syms,sources,&raw_sites,false);return raw_sites}
  use f=_Flow{vec.zeros<uint>(ctx.fndecls.len+1)}
  use single=vec.new<uint>()
  if syms.layouts.multiple&&syms.layouts.deferred.len>1:
@@ -493,5 +496,5 @@ pkg resolve(syms *pkg_pointer.Symbols,ctx const *Ctx,sources []peer_refs.Source)
   first=end
   if syms.layouts.limited||first==syms.layouts.calls.len: break
  syms.layouts.scope=0
- if syms.layouts.limited||first<syms.layouts.calls.len: _unresolved(syms,sources,&raw_sites)
+ _unresolved(syms,sources,&raw_sites,syms.layouts.limited||first<syms.layouts.calls.len)
  raw_sites

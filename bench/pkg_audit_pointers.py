@@ -321,6 +321,9 @@ size(r Row) uint:
     # A borrowed array and an SDK container have different indexing rules.
     for access in ("[0]", "[..1]"):
         read = f"_peek<T>(p *T): _=p{access}\n"
+        denied(None, new, read, "mem")
+        denied(None, new, read + read.replace("_peek", "_other") + "_r(x *Vec<byte>): _other(x)\n", "mem")
+        pure(None, new, read.replace("*T", "[]T"))
         denied(None, new, read + "_relay<U>(v U): _peek(&[v])\n_r(x byte): _relay(x)\n", "mem")
         pure(None, new, read + "_relay<U>(v *U): _peek(&*v)\n_r(x *Vec<byte>): _relay(x)\n")
 
