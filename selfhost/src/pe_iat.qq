@@ -99,6 +99,11 @@ Providers.resolve(n str) uint:
  if named!=ast.NO&&named==legacy&&pe_crt_exports.legacy_data(n): return _NOT_CALLABLE
  named
 
+Plan._add_import(d uint,n str) Slot:
+ slot=Slot{d,dlls[d].names.len}
+ dlls[d].names.push(n)
+ slot
+
 Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
  slots *Vec<Slot>,link ?const *pkg_link.Direct) uses io alloc mem:
  use seen=map.str_new()
@@ -115,7 +120,7 @@ Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
   for i..dlls[d].names.len:
    if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
  if inputs=link:
-  if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(ext,sp,p,slots,inputs.dirs[..])
+  if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(ext,sp,p,slots[..],inputs.dirs[..])
   if err.len>0: return
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
@@ -130,8 +135,7 @@ Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
     err=pool.join3(sp,"WinSQLite3 does not export '",n,"', select an upstream SQLite DLL with -l")
    else: err=pool.join3(sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
    return
-  slots[i]=Slot{d,dlls[d].names.len}
-  dlls[d].names.push(n)
+  slots[i]=_add_import(d,n)
  // Check the exports on the selected upstream DLL after catalog ownership
  // is final. A companion cannot supply operations on another DLL's handles.
  if p.sqlite<dlls.len&&!p.win_sqlite:
@@ -140,17 +144,26 @@ Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
    if names.len!=0&&inputs.dirs.len!=0:
     err=pe_direct.check_catalog(sp,inputs,dlls[p.sqlite].stem,names)
 
-// File search applies only to emitted calls that need an application DLL.
-Plan._bind_searched(ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
- slots *Vec<Slot>,dirs const []link_search.Directory) uses io alloc mem:
- use calls=vec.new<pe_direct.Binding>()
+// Bind catalog imports in call order and keep only the names that need a file search.
+Plan._select_imports(ext const []tys.ExtInfo,p Providers,slots []Slot) Vec<pe_direct.Binding> uses alloc:
+ calls=vec.new<pe_direct.Binding>()
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
   n=ext[slots[i].index].link
-  if p.resolve(n)!=p.custom: continue
+  d=p.resolve(n)
+  if d!=p.custom:
+   // Defer catalog errors until the search succeeds.
+   if d<dlls.len: slots[i]=_add_import(d,n)
+   continue
   // Keep an ambiguous SQLite selection on the catalog path.
   if p.sqlite==p.custom&&!sqlite_imports.is_data(n)&&sqlite_imports.owns(n,true): continue
   calls.push(pe_direct.Binding{name=n slot=i dll=ast.NO})
+ calls
+
+// File search applies only to emitted calls that need an application DLL.
+Plan._bind_searched(ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
+ slots []Slot,dirs const []link_search.Directory) uses io alloc mem:
+ use calls=_select_imports(ext,p,slots)
  if calls.len==0: return
  mark=sp.mark()
  use search=pe_direct.Search{}
@@ -169,8 +182,7 @@ Plan._bind_searched(ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
  for call in calls:
   err=call.issue(sp)
   if err.len>0: return
-  slots[call.slot]=Slot{call.dll,dlls[call.dll].names.len}
-  dlls[call.dll].names.push(call.name)
+  slots[call.slot]=_add_import(call.dll,call.name)
 
 Plan._layout() !overflow:
  for d..dlls.len:
