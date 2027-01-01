@@ -167,55 +167,48 @@ pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *
  if eid==NO||eid>=sm.ctx.exprs.len||depth>=16: return
  ex=sm.ctx.exprs[eid];k=ex.kind
  if k<=EK_NONE||k==EK_DOTIDENT||k==EK_IDENT: return
- if k in EK_FIELD,EK_DEREF,EK_ADDROF,EK_TRY,EK_GENERIC_REF {collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out);return}
- if k in EK_CAST,EK_UNARY {collect_nested_muts(sm,cfg,st,sum,ex.b,depth+1,out);return}
+ depth++
  if out.indexed&&(k in EK_INDEX,EK_SLICE):
   out.reads.clear();_write_arg(sm,cfg,st,ex.a,true,0,&out.reads)
   slot=scfg_table.indexed_slot(sm,eid)
   out.evals.read(&out.reads,if slot.valid: expr_place_key(sm,cfg.fn_id,slot.base) else: NO,slot.index)
- if k in EK_BINARY,EK_INDEX,EK_COALESCE:
-  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.b else: ex.a,depth+1,out)
-  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.c else: ex.b,depth+1,out)
-  return
- if k==EK_SLICE:
-  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
-  if ex.b!=NO: collect_nested_muts(sm,cfg,st,sum,ex.b,depth+1,out)
-  if ex.c!=NO: collect_nested_muts(sm,cfg,st,sum,ex.c,depth+1,out)
-  return
- if k==EK_STRUCT:
-  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.lfields[ex.b+i].val,depth+1,out)
-  return
- if k==EK_IN:
-  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
-  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.b+i],depth+1,out)
-  return
- if k in EK_ARRAY,EK_FSTR,EK_CHAINED:
-  n=if k==EK_FSTR: ex.c else: ex.b
-  for i..n: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[ex.a+i],depth+1,out)
-  return
- if k==EK_IF {_if_muts(sm,cfg,st,sum,ex.a,depth+1,out);return}
- if k==EK_TRUST {_collect_stmt_muts(sm,cfg,st,sum,ex.a,ex.b,depth+1,out);return}
- if k==EK_MATCH:
-  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
-  for i..ex.c {ar=sm.ctx.arms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
-  return
- if k==EK_CATCH:
-  collect_nested_muts(sm,cfg,st,sum,ex.a,depth+1,out)
-  for i..ex.c {ar=sm.ctx.carms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
-  return
- if k==EK_CALL:
+ if k in EK_FIELD,EK_DEREF,EK_ADDROF,EK_TRY,EK_GENERIC_REF: collect_nested_muts(sm,cfg,st,sum,ex.a,depth,out)
+ elif k in EK_CAST,EK_UNARY: collect_nested_muts(sm,cfg,st,sum,ex.b,depth,out)
+ elif k in EK_BINARY,EK_INDEX,EK_COALESCE:
+  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.b else: ex.a,depth,out)
+  collect_nested_muts(sm,cfg,st,sum,if k==EK_BINARY: ex.c else: ex.b,depth,out)
+ elif k==EK_SLICE:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth,out)
+  if ex.b!=NO: collect_nested_muts(sm,cfg,st,sum,ex.b,depth,out)
+  if ex.c!=NO: collect_nested_muts(sm,cfg,st,sum,ex.c,depth,out)
+ elif k==EK_STRUCT:
+  for i..ex.c: collect_nested_muts(sm,cfg,st,sum,sm.ctx.lfields[ex.b+i].val,depth,out)
+ elif k in EK_ARRAY,EK_FSTR,EK_CHAINED,EK_IN:
+  if k==EK_IN: collect_nested_muts(sm,cfg,st,sum,ex.a,depth,out)
+  s=if k==EK_IN: ex.b else: ex.a
+  n=if k in EK_IN,EK_FSTR: ex.c else: ex.b
+  for i..n: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[s+i],depth,out)
+ elif k==EK_IF: _if_muts(sm,cfg,st,sum,ex.a,depth,out)
+ elif k==EK_TRUST: _collect_stmt_muts(sm,cfg,st,sum,ex.a,ex.b,depth,out)
+ elif k in EK_MATCH,EK_CATCH:
+  collect_nested_muts(sm,cfg,st,sum,ex.a,depth,out)
+  if k==EK_CATCH:
+   for i..ex.c {ar=sm.ctx.carms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth,out)}
+  else:
+   for i..ex.c {ar=sm.ctx.arms[ex.b+i];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth,out)}
+ elif k==EK_CALL:
   ce_id=call_callee_expr(sm,eid);ce=sm.ctx.exprs[ce_id];cs=call_summary(sm,sum,eid);cei=sm.einfo[ex.a]
   full=cs.mut_p|cs.close_p|cs.reset_p;mm=full|cs.scalar_mut
   fields=if (full&1)!=0||cs.has_defer: 0 else: _receiver_fields(sm,cei,cs.scalar_self_fmask)
   if scfg_alias_proof.implicit_receiver(sm,cei)&&!cs.is_arena&&(mm & 1)!=0:
    _record_write(&out.writes,(SC_ROOT_PARAM as uint)<<56,fields)
   if ce.kind==EK_FIELD&&ce.a<sm.einfo.len:
-   collect_nested_muts(sm,cfg,st,sum,ce.a,depth+1,out)
+   collect_nested_muts(sm,cfg,st,sum,ce.a,depth,out)
    if !cs.is_arena&&((cs.ret_a & 1)==0||(cs.ret_b & 1)!=0)&&(mm & 1)!=0:
     _write_arg(sm,cfg,st,ce.a,(full & 1)!=0,fields,&out.writes)
   for i..ex.ival:
    av=sm.ctx.cargs[ex.d+i].val
-   collect_nested_muts(sm,cfg,st,sum,av,depth+1,out)
+   collect_nested_muts(sm,cfg,st,sum,av,depth,out)
    pi=safety_util.arg_to_param(sm,eid,i);effect=slot_facts(sum,cs,pi+1)
    av_ty=if av<sm.einfo.len: sm.einfo[av].ty else: NO
    if is_scalar_ty(sm,av_ty)&&sm.ctx.exprs[av].kind==EK_INDEX: continue
