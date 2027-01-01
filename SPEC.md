@@ -613,6 +613,25 @@ Try adding `page++` just above `print_u(page)`, with the same indentation. Run `
 - `qq view --flow frames.decode examples/frames.qq` prints the reachable blocks and source lines the safety checker uses, in Mermaid. Some branches cover paths the program might never take. For a generic, copy a checked name from `qq cost`. `qq map --mermaid --no-std examples/frames.qq` draws static dependencies, including globals and functions passed as values. Use `--module frames` to expand just that module and show its direct dependencies. Neither graph records a run.
 - `qq impact` lists functions and tests that depend on a checked function or method in the loaded modules. Qualify ambiguous names with a module or receiver. Each JSON row gives `file`, `line`, `col`, `kind`, `name` and the shortest static dependency `depth`. The graph includes referenced global initializers, function values, interface conversions and compiler-generated helpers. Dynamic targets may be missed and taking a function value may include callers that never invoke it. `--tests` keeps tests only, including imported tests. `--count` prints the filtered count.
 
+### Compare public APIs
+
+Which string must the caller keep alive? Save this function in `provider.qq`.
+
+```qq
+pick(primary, alternate str) str: primary
+```
+
+The result borrows from `primary`. In Bash, save a snapshot of the public API and compare the file with it.
+
+```sh
+qq api-check --snapshot provider.qq > api.json
+qq api-check --baseline api.json provider.qq
+```
+
+The snapshot matches. Change the word after `:` to `alternate` and run only the second command again. It prints `changed "provider.qq" ownership "pick"` and exits with status 1. The signature stayed the same, but callers now need to keep `alternate` alive while they use the result.
+
+`qq api-check` compares public declarations. For non-generic functions and methods it also checks which inputs a result can borrow from. Keep tests for generic code and for changes in behavior.
+
 ### Checks, editors and debugging
 
 - The presets `c`, `t`, `d`, `s`, `m`, `x` and `v` expand to `check --compact`, `test --fail-only`, `test --diff --fail-only`, `sigs --no-deps --lines`, `map --summary`, `context --dense` and `verify --brief`. Signature JSON keeps enum `variants` names and adds payload metadata. Use `x NAME -b N` or `--bytes N` to cap text output at N UTF-8 bytes (minimum 4). JSON and compact diagnostics use one-based lines and UTF-8 byte columns, including `mutation` and `binding` sites. Edit ranges use zero-based byte offsets with an exclusive end. LSP positions use zero-based lines and UTF-16 code units.
