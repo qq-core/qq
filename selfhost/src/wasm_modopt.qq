@@ -138,7 +138,7 @@ _track_calls(ins const *Vec<WInsn>,m *ModIR,elig const *Vec<uint>,delta *Vec<int
     d_off=cf*32+p
     narrow=mirv2_wasm_compare.wrapped(po,ins[prod].a)
     if narrow==DEL: delta[d_off]+=1
-    elif po==I64_CONST||narrow!=0: continue
+    elif narrow!=0: continue
     elif rnd<3&&(po==LGET||((po in I64_ADD,I64_SUB)&&prod>0&&ins[prod-1].op==I64_CONST)): continue
     else: delta[d_off]-=1
   vstk.len -= pop

@@ -51,7 +51,7 @@ pkg apply(ip []WInsn,i,literal,op uint) uint:
   ip[i+1].op=if test_op==BO_EQ: DEL else: I32_EQZ as byte
   return 2
  if is64&&op==I32_WRAP:
-  ip[i].op=I32_CONST as byte;ip[i].a=((c as i32) as int) as uint;ip[i+1].op=DEL
+  ip[i]=mirv2_wasm_compare.wrapped_constant(c);ip[i+1].op=DEL
   return mirv2_wasm_compare.fold_constants(ip,i,2)
  if !is64&&(op in I64_ZEXT32,I64_SEXT32):
   ip[i].op=I64_CONST as byte;ip[i].a=if op==I64_ZEXT32: c else: ((c as i32) as int) as uint

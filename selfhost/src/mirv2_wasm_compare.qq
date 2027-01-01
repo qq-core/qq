@@ -51,6 +51,8 @@ emit_one(out *Buf,wide bool,ip []WInsn,i uint) bool uses alloc:
  if test_op==BO_NE: out.push_byte(I32_EQZ as byte)
  true
 
+pkg wrapped_constant(bits uint) WInsn: WInsn{op=I32_CONST as byte a=((bits as i32) as int) as uint}
+
 // Resolve constant choices after arithmetic so a short shift stays short.
 pkg emit_integer(out *Buf,ip []WInsn,i uint) uint uses alloc:
  w=ip[i-1]
@@ -58,8 +60,7 @@ pkg emit_integer(out *Buf,ip []WInsn,i uint) uint uses alloc:
   if (ip[i+1].a as i32)==0: w=ip[i]
   i+=3
  if w.op==I64_CONST&&i<ip.len&&ip[i].op==I32_WRAP:
-  w.op=I32_CONST as byte
-  w.a&=0xffffffff
+  w=wrapped_constant(w.a)
   i++
  wide=w.op==I64_CONST
  if w.a==1&&i<ip.len&&emit_one(out,wide,ip,i): return i+1
@@ -80,8 +81,9 @@ pkg emit_float(out *Buf,w WInsn) uses alloc:
   if wide: f64(out,w.a)
   else: f32(out,w.a)
 
-// Drop a widening conversion or keep the load width and signedness.
+// Truncate a literal, drop an extension or preserve the load width and signedness.
 pkg wrapped(op,align uint) byte:
+ if op==I64_CONST: return I32_CONST as byte
  if op in I64_SEXT32,I64_ZEXT32: return DEL
  if I64_LD8_S<=op<=I64_LD16_U: return (op-(I64_LD8_U-I32_LD8_U)) as byte
  if (op in I64_LD32_S,I64_LD32_U)&&align<=2: I32_LD as byte else: 0

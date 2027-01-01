@@ -89,7 +89,7 @@ pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem
    if i>0:
     po=ip[i-1].op as uint
     pa=ip[i-1].a
-    if po==I64_CONST&&op==LSET: m|=if pa>>32==0: 7 else: 5
+    if po==I64_CONST&&op==LSET: m|=if pa>>32==0: 3 else: 1
     if po in I64_REINT_F64,I64_LD: m|=1
     if po==I64_LD32_U||(po==I64_ZEXT32&&i>1&&ip[i-2].op==(I32_REINT_F32 as byte)): m|=2
     if mirv2_wasm_compare.wrapped(po,pa)!=0: m|=4
@@ -114,7 +114,7 @@ pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem
   elif k==F32:
    if po==I64_ZEXT32 {ip[i-2].op=DEL;ip[i-1].op=DEL}
    else: ip[i-1].op=if po==I64_CONST: 0x43 else: 0x2a
-  elif po==I64_CONST {ip[i-1].op=I32_CONST as byte;ip[i-1].a=((ip[i-1].a as i32) as int) as uint}
+  elif po==I64_CONST: ip[i-1]=mirv2_wasm_compare.wrapped_constant(ip[i-1].a)
   else: ip[i-1].op=mirv2_wasm_compare.wrapped(po,ip[i-1].a)
  compact_insns(ins);true
 

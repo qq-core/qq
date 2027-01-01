@@ -77,3 +77,19 @@ test "Local groups compete for the last short Wasm index":
   assert(ins.len==8)
   for i,id in [0,edge,edge+1,np,edge,edge+1,np,np]:
    assert(ins[i].op==LGET&&ins[i].a==id)
+
+test "WebAssembly wraps a literal tee only when both the stack and local uses agree":
+ use ins=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ use flags=vec.new<byte>()
+ // The low word is -1. Either wide use still needs the original 33 bits.
+ for i,tail in ["\xa7\x20\x01\xa7\x6a\x0b","\xa7\xad\x20\x01\x7c\x0b","\x20\x01\xa7\xad\x7c\x0b"]:
+  use body=str.buf_new()
+  body.push("\x42\xff\xff\xff\xff\x1f\x22\x01")
+  body.push(tail)
+  use locals=vec.from<byte>([0x7f,0x7e])
+  assert(decode_body(body.ptr,0,body.len,&ins,&bt))
+  assert(wasm_peep.pass_spec_locals(&ins,1,&locals,&flags)==(i==0))
+  if i==0:
+   assert(locals[1]==I32&&ins.len==5&&ins[0].op==I32_CONST&&ins[0].a==~0)
+  else: assert(locals[1]==I64&&ins[0].a==0x1ffffffff)
