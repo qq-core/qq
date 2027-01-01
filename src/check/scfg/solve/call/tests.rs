@@ -321,13 +321,23 @@ fn copied_read_cycles() {
     // Two identifiers for one temporary must not justify dropping either read.
     cfg.ops = vec![copy(0, 3, 6), copy(3, 0, 3)];
     let mut rows = vec![a.clone(), alias.clone()];
-    loans::group_reports(&cfg, &mut rows);
+    loans::group_reports(&cfg, &mut rows, |_| None);
     assert_eq!(rows, [a.clone(), alias]);
+
+    // Only a temporary returned unchanged can lead to the earlier copy.
+    cfg.places.push(ScfgPlace { root: 4, root_kind: SC_ROOT_LOCAL, ..ScfgPlace::default() });
+    let call = ScfgOp { kind: SC_CALL, dst: 0, target: 1, ..ScfgOp::default() };
+    for (arg, dst) in [(None, 0), (Some(4), 4), (Some(2), 2)] {
+        cfg.ops = vec![copy(dst, 1, 4), call];
+        let mut rows = vec![a.clone(), b.clone()];
+        loans::group_reports(&cfg, &mut rows, |_| arg);
+        if dst == 2 { assert_eq!(rows.as_slice(), std::slice::from_ref(&b)); } else { assert_eq!(rows, [a.clone(), b.clone()]); }
+    }
 
     // A join can precede its inputs. A copy chain must end at a surviving site.
     cfg.ops = vec![copy(0, 1, 4), copy(1, 2, 5), copy(2, 0, 3)];
     for mut rows in [vec![a.clone(), b.clone(), c.clone()], vec![c.clone(), b, a]] {
-        loans::group_reports(&cfg, &mut rows);
+        loans::group_reports(&cfg, &mut rows, |_| None);
         assert_eq!(rows.as_slice(), std::slice::from_ref(&c));
     }
 }

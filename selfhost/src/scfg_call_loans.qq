@@ -84,13 +84,21 @@ pkg escape(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, src,key ui
 
 // A copied operand starts later than its enclosing read. Following these spans
 // always reaches a retained report, even when the temporary copies form a cycle.
-_copied_read(cfg const *Scfg,rows const *Vec<ScfgDiag>,d ScfgDiag) bool:
- if d.iteration_read||key_root_kind(d.place)!=SC_ROOT_TEMP: return false
- for op in cfg.ops:
-  if op.kind!=SC_COPY||op.subkind!=0||(op.place!=NO&&op.place!=op.src): continue
-  if op.span.file!=d.primary.file||op.span.start<=d.primary.start||place_key(cfg,op.dst)!=d.place: continue
+_copied_read(sm *Sema,cfg const *Scfg,rows const *Vec<ScfgDiag>,d ScfgDiag) bool:
+ key=d.place
+ if d.iteration_read||key_root_kind(key)!=SC_ROOT_TEMP: return false
+ // Trace a returned argument only when the callee returns it unchanged.
+ for i..cfg.ops.len:
+  op=cfg.ops[cfg.ops.len-1-i]
+  if op.subkind!=0||!(op.kind in SC_COPY,SC_CALL)||place_key(cfg,op.dst)!=key: continue
+  if op.kind==SC_CALL:
+   if op.target!=1||scfg_assign.identity_fn(sm,op.origin_expr)==NO: return false
+   key=place_key(cfg,cfg.values[op.aux])
+   if key_root_kind(key)!=SC_ROOT_TEMP: return false
+   continue
+  if (op.place!=NO&&op.place!=op.src)||op.span.file!=d.primary.file||op.span.start<=d.primary.start: continue
   src=place_key(cfg,op.src)
-  if src==d.place: continue
+  if src==key||src==d.place: continue
   read=d
   read.place=src
   read.primary=op.span
@@ -98,13 +106,13 @@ _copied_read(cfg const *Scfg,rows const *Vec<ScfgDiag>,d ScfgDiag) bool:
  false
 
 // Swapping keeps later source reports available when a join is visited before its arms.
-pkg group_reports(cfg const *Scfg,rows *Vec<ScfgDiag>,cutover bool):
+pkg group_reports(sm *Sema,cfg const *Scfg,rows *Vec<ScfgDiag>):
  if rows.len<2: return
  n=0
  for i..rows.len:
   d=rows[i]
-  if d.kind==SC_DIAG_VIEW_MUT&&_copied_read(cfg,rows,d): continue
-  if d.kind==SC_DIAG_ESCAPE&&cutover:
+  if d.kind==SC_DIAG_VIEW_MUT&&_copied_read(sm,cfg,rows,d): continue
+  if d.kind==SC_DIAG_ESCAPE&&sm.drops.cutover:
    seen=false
    for j..n {if scfg_format.formatted(rows[j].kind)&&rows[j].primary==d.origin {seen=true;break}}
    if seen: continue

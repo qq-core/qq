@@ -390,7 +390,8 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
         res.saturated |= st.saturated;
     }
     call::cell_reads(c, cfg, &mut res.diags);
-    if res.diags.len() > 1 { call::loans::group_reports(cfg, &mut res.diags); }
+    if res.diags.len() > 1 { call::loans::group_reports(cfg, &mut res.diags, |o|
+        (o.target == 1 && super::super::summary::identity_arg(c, o.origin_expr)).then(|| cfg.values[o.aux as usize])); }
     if res.saturated { res.diags.clear(); res.widened = true; res.converged = false; }
     res
 }

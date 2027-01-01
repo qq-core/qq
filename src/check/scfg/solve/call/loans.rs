@@ -210,15 +210,19 @@ pub(in super::super) fn escape(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
     }
 }
 
-pub(in super::super) fn group_reports(cfg: &Scfg, rows: &mut Vec<Diag>) {
+pub(in super::super) fn group_reports(cfg: &Scfg, rows: &mut Vec<Diag>, arg: impl Fn(&ScfgOp) -> Option<u32>) {
     let formatted = |d: &Diag| matches!(d.kind, DIAG_FORMAT | DIAG_FORMAT_RESULT);
     let mut n = 0;
     for i in 0..rows.len() {
         let d = &rows[i];
         if d.kind == DIAG_ESCAPE && rows[..n].iter().any(|r| formatted(r) && r.primary == d.origin) { continue; }
-        if d.kind == DIAG_VIEW_MUT && !d.iteration_read && root_kind(d.place) == SC_ROOT_TEMP && cfg.ops.iter().any(|o|
-            o.kind == SC_COPY && o.subkind == 0 && [o.src, SC_NO].contains(&o.place) && o.span.file == d.primary.file
-            && o.span.start > d.primary.start && place_key(cfg, o.dst) == d.place && place_key(cfg, o.src) != d.place
+        if d.kind == DIAG_VIEW_MUT && !d.iteration_read && cfg.ops.iter().rev().scan(d.place, |key, o| {
+            if root_kind(*key) != SC_ROOT_TEMP { return None; }
+            if o.kind == SC_CALL && o.subkind == 0 && place_key(cfg, o.dst) == *key { *key = place_key(cfg, arg(o)?); }
+            Some((*key, o))
+        }).any(|(key, o)| o.kind == SC_COPY && o.subkind == 0 && [o.src, SC_NO].contains(&o.place)
+            && o.span.file == d.primary.file && o.span.start > d.primary.start && place_key(cfg, o.dst) == key
+            && ![key, d.place].contains(&place_key(cfg, o.src))
             && rows.contains(&Diag { place: place_key(cfg, o.src), primary: o.span, ..*d })) { continue; }
         if n != i { rows.swap(i, n); }
         n += 1;

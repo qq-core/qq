@@ -156,6 +156,30 @@ f() uses alloc:
 """
     yield "argument_write", "E130", mixed, [(12, 3)]
     yield "argument_borrow", "E132", mixed, [(9, 4)]
+    # The known alias returns its argument. A slice or a variable callback may not.
+    yield "identity_operand", "E130", """import std/str
+get(s str) str: s
+give(s str) str: return s
+tail(s str) str: s[1..]
+f(c bool) uses alloc:
+ b=str.buf_from("xy")
+ saved=b.as_str()
+ b.push("!")
+ alias=get
+ _=get(
+  give(
+   alias(saved)
+  )
+ )
+ _=get(
+  tail(saved)
+ )
+ pick=if c: get else: tail
+ _=get(
+  pick(saved)
+ )
+ _=saved.len
+""", [(12, 10), (15, 4), (16, 8), (19, 4), (20, 8), (22, 4)]
     yield "thread_calls", "E134", """import std/os
 import std/par
 
