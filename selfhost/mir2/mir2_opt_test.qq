@@ -139,7 +139,8 @@ test "a caller may retain the verified input for a second layout choice":
  b=m.start([U64,U64])
  first=m.add(Inst{op=MUL ty=U64 y=1})
  second=m.add(Inst{op=MUL ty=U64 x=1})
- value=m.add(Inst{op=SUB ty=U64 x=first y=second})
+ // Keep one product live so the invalid operand below is still exercised.
+ value=m.add(Inst{op=ADD ty=U64 x=first y=second})
  m.finish(b,Term{kind=RET =value})
  use old=Mir{}
  assert(mir2_opt.optimize(&m,&table,0,previous=&old))
@@ -337,3 +338,35 @@ test "a variable or a nonzero offset keeps the subtraction":
  want=run(&m,[7])
  check(&m,&table)
  assert(run(&m,[7])==want)
+
+// The first call and the checked operation are independent roots.
+// Two calls with the same signature still have separate results.
+test "a local identity can discard a field but keep a checked input":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for op in [SUB,BIT_XOR]:
+  for checked in [DIV,REM]:
+   for same in [false,true]:
+    for outer in [LIT,BIT_OR,BIT_AND]:
+     use m=Mir{result=U64}
+     b=m.start([U64,U64])
+     first=m.call(1,U64,[0],SourceLoc{line=3 col=1})
+     q=m.add(Inst{op=checked ty=U64 x=first y=1 loc=SourceLoc{line=4 col=2}})
+     second=m.call(1,U64,[0],SourceLoc{line=5 col=1})
+     base=if same: q else: second
+     combined=m.add(Inst{op=BIT_OR ty=U64 x=base})
+     field=m.add(Inst{op=BIT_AND ty=U64 x=base y=combined})
+     value=m.add(Inst{=op ty=U64 x=if same: q else: first y=field loc=SourceLoc{line=6 col=3}})
+     if outer!=LIT:
+      value=m.add(Inst{op=outer ty=U64 x=if op==SUB: value else: 0 y=if op==SUB: 0 else: value})
+     m.finish(b,Term{kind=RET =value})
+     good=run(&m,[37,5])
+     bad=run(&m,[37,0])
+     check(&m,&table)
+     assert(bad.line==4&&good.calls!=bad.calls)
+     assert(run(&m,[37,5])==good&&run(&m,[37,0])==bad)
+     r=m.code[m.blocks[0].term.value]
+     if !same: assert(r.op==(if outer==LIT: op else: outer))
+     elif outer==BIT_OR: assert(m.blocks[0].term.value==0)
+     else: assert(r.op==LIT&&r.x==0&&r.loc.line==6)

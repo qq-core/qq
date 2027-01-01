@@ -211,6 +211,11 @@ _unmask(m const *Mir,n const *Numbers,id uint) uint:
 _bits(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
  v=m.code[id]
  if absorb:
+  // A local mask can expose a zero even when the global names differ.
+  a=n.local[v.x]
+  b=n.local[v.y]
+  if _zero(m.code[a],n.local[..]): return if v.op==BIT_AND: a else: b
+  if _zero(m.code[b],n.local[..]): return if v.op==BIT_AND: b else: a
   x=n.name[v.x]
   y=n.name[v.y]
   if subset(m,n.name[..],x,y): return n.local[if v.op==BIT_AND: v.x else: v.y]

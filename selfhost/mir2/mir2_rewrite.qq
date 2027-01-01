@@ -237,6 +237,11 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     for arg in m.args[s.first..s.first+s.count]: need(n,arg)
    INT_CAST: need(n,v.x)
    _:
+    // Local replacements can expose equality even when the original
+    // expressions have different global numbers.
+    if (v.op in SUB,BIT_XOR)&&n.local[v.x]==n.local[v.y]:
+     zero(m,id)
+     continue
     if pairs.len!=0&&pairs[id].op!=0:
      need(n,pairs[id].x)
      need(n,pairs[id].y)
