@@ -172,19 +172,24 @@ def certificates(*, large=False):
         openssl("verify", "-purpose", "sslserver", "-CAfile", "rsa.pem", "-verify_ip", IP, name + ".pem")
     # Include two P-384 issuer signatures and a P-256 leaf signature.
     keypair("upper", "secp384r1")
-    sign("upper", "p384", ca, "sha384")
+    names = "permitted;IP:127.0.0.0/255.0.0.0,permitted;DNS:.example.test,excluded;DNS:blocked.example.test"
+    sign("upper", "p384", ca + "\nnameConstraints=critical," + names, "sha384")
     keypair("lower", "prime256v1")
     issuing = ca.replace("CA:TRUE", "CA:TRUE,pathlen:0")
     sign("lower", "upper", issuing, "sha384")
     keypair("chain", "prime256v1")
-    sign("chain", "lower", ee + "subjectAltName=IP:" + IP, "sha256")
+    sign("chain", "lower", ee + "subjectAltName=DNS:node.example.test,IP:" + IP, "sha256")
+    # Same issuing key and subject. Only the intermediate's alternative name is excluded.
+    Path("blocked.csr").symlink_to("lower.csr")
+    sign("blocked", "upper", issuing + "\nsubjectAltName=DNS:blocked.example.test", "sha384")
     # A second certificate for upper has insufficient path length to issue lower.
     Path("short.csr").symlink_to("upper.csr")
     sign("short", "p384", issuing, "sha384")
     leaf = Path("chain.pem").read_bytes()
     for name, order in [("chain", ("lower", "upper")), ("scrambled", ("upper", "p256", "lower")),
-                        ("limited", ("short", "p256", "lower"))]:
+                        ("denied", ("blocked", "upper")), ("limited", ("short", "p256", "lower"))]:
         extra = b"".join(Path(part + ".pem").read_bytes() for part in order)
+        expected = {"limited": b"error 25", "denied": b"error 48"}.get(name)
         Path("issuers.pem").write_bytes(extra)
         Path(name + ".pem").write_bytes(leaf + extra)
         if name != "chain":
@@ -193,11 +198,11 @@ def certificates(*, large=False):
             openssl("verify", "-purpose", "sslserver", "-CAfile", "p384.pem", "-untrusted", "issuers.pem",
                     "-verify_ip", IP, name + ".pem")
         except subprocess.CalledProcessError as err:
-            if name != "limited" or b"error 25" not in err.stderr:
+            if expected is None or expected not in err.stderr:
                 raise
         else:
-            if name == "limited":
-                raise AssertionError("OpenSSL should reject an excessive intermediate path length")
+            if expected:
+                raise AssertionError(f"OpenSSL should reject the {name} path")
     Path("indexed").mkdir()
     Path("indexed/root.pem").write_bytes(b"# Local CA\n" + Path("rsa.pem").read_bytes() + b"# End of CA file\n")
     openssl("rehash", "indexed")
@@ -450,6 +455,7 @@ def main():
             (AES128, "rsa-leaf", "rsa.pem", "other.example.test", "reject"),
             (CHACHA, "ec-leaf", "p256.pem", "localhost", "accept"),
             (AES256, "chain", "p384.pem", IP, "accept"),
+            (AES128, "denied", "p384.pem", IP, "reject"),
             (AES128, "rsa-leaf", "p256.pem", IP, "reject"),
             (AES256, "ec-leaf", "p256.pem", IP, "reject"),
         ]:

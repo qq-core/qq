@@ -9,6 +9,7 @@ import std/str
 import std/testing
 import std/_tls_rsa_alg as algs
 import std/_tls_name
+import std/_tls_constraints as nc
 import std/_tls_ecdsa
 import std/_tls_p384
 import std/_tls_rsa
@@ -51,25 +52,75 @@ _issued_by(child,issuer _tls_x509.Certificate,below uint) bool uses alloc:
  if issuer.path_len>=0&&(issuer.path_len as uint)<below: return false
  _tls_name.equal_parsed(child.issuer,issuer.subject)&&_verify_signature(child,issuer)
 
-// RFC 8446 section 4.4.2 permits extra or reordered certificates after the leaf.
-// Among valid paths to a certificate, the fewest non-self-issued CAs below it
-// gives every later issuer the most path length remaining. Visit each entry once.
-_reachable(chain []_tls_x509.Certificate,now int,below []uint) uses alloc:
- // A completed entry includes its own cost when tested against a local root.
- done bool[_tls_x509.MAX_CHAIN_DEPTH]
- below[0]=0
+// RFC 8446 §4.4.2 permits extra or reordered entries after the leaf.
+// Cache verified links independently of the path that uses them.
+const _DEPTH=_tls_x509.MAX_CHAIN_DEPTH
+struct _Paths:
+ below,tried,links,denied uint[_DEPTH]
+ reachable,ordinary,restricted,work uint
+
+_Paths.link(chain []_tls_x509.Certificate,child,issuer uint) bool uses alloc:
+ bit=1<<child
+ if (tried[issuer]&bit)==0:
+  tried[issuer]|=bit
+  if _issued_by(chain[child],chain[issuer],below[child]): links[issuer]|=bit
+ (links[issuer]&bit)!=0
+
+// A self-issued intermediate is exempt under RFC 5280 §6.1.4.
+// The target certificate is always checked.
+_blocked(chain const []_tls_x509.Certificate,issuer _tls_x509.Certificate,ordinary uint) uint:
+ if issuer.constraints.len==0: return 0
+ result=0
+ names=ordinary|1
+ while names!=0:
+  i=ctz(names)
+  if !nc.allows(issuer.constraints,chain[i].san): result|=1<<i
+  names&=names-1
+ result
+
+// The fewest non-self-issued CAs below each entry gives a lower bound
+// independent of name constraints. Visit each reachable entry once.
+_Paths.find(chain []_tls_x509.Certificate,now int) uses alloc:
  for i in 1..chain.len: below[i]=chain.len
  for _..chain.len:
   best=chain.len;child=0
   for i..chain.len:
-   if !done[i]&&below[i]<best {best=below[i];child=i}
+   if (reachable&(1<<i))==0&&below[i]<best {best=below[i];child=i}
   if best==chain.len: break
-  done[child]=true
-  count=best+_step(chain[child])
-  below[child]=count
+  reachable|=1<<child
+  step=_step(chain[child])
+  ordinary|=step<<child
+  below[child]=best+step
   for i in 1..chain.len:
-   if done[i]||count>=below[i]: continue
-   if _ca_ok(chain[i],now)&&_issued_by(chain[child],chain[i],count): below[i]=count
+   if (reachable&(1<<i))!=0||below[child]>=below[i]: continue
+   if _ca_ok(chain[i],now)&&link(chain,child,i): below[i]=below[child]
+ for i in 1..chain.len:
+  if below[i]<chain.len&&chain[i].constraints.len!=0:
+   denied[i]=_blocked(chain,chain[i],ordinary)
+   restricted|=denied[i]
+
+_room(c _tls_x509.Certificate,limit uint) uint:
+ if c.path_len>=0: limit min=c.path_len as uint
+ limit
+
+// A restriction can disqualify the shortest path but leave another valid.
+// Walk from the anchor toward the leaf, intersecting permitted entries.
+// Remove each visited CA and bound the total search across all roots.
+_Paths.prove(chain []_tls_x509.Certificate,child,allowed,room uint) bool uses alloc:
+ if child==0: return true
+ if work>=4096: return false
+ work++
+ allowed&=~(denied[child]|(1<<child))
+ if (allowed&1)==0: return false
+ room=_room(chain[child],room-((ordinary>>child)&1))
+ // Try known links first. Each newly needed signature is checked at most once.
+ for choices in [allowed&links[child],allowed&~tried[child]]:
+  options=choices
+  while options!=0:
+   i=ctz(options)
+   options&=options-1
+   if below[i]<=room&&link(chain,i,child)&&prove(chain,i,allowed,room): return true
+ false
 
 _leaf_ok(leaf _tls_x509.Certificate,host str,now int) bool:
  leaf.valid_at(now)&&leaf.matches(host)&&leaf.server_auth&&!leaf.is_ca&&(!leaf.has_key_usage||leaf.digital_signature)
@@ -77,33 +128,36 @@ _leaf_ok(leaf _tls_x509.Certificate,host str,now int) bool:
 /// Validates a leaf-first chain against a PEM bundle, host SAN, time, CA constraints, and signatures.
 /// Unknown certificate signature algorithms fail closed.
 verify_server_chain(chain []_tls_x509.Certificate,host str,now int,bundle str) bool uses alloc:
- if chain.len==0||chain.len>_tls_x509.MAX_CHAIN_DEPTH||bundle.len==0||bundle.len>_tls_pem.MAX_BUNDLE_BYTES: return false
+ if chain.len==0||chain.len>_DEPTH||bundle.len==0||bundle.len>_tls_pem.MAX_BUNDLE_BYTES: return false
  if !_leaf_ok(chain[0],host,now): return false
- below uint[_tls_x509.MAX_CHAIN_DEPTH]
- _reachable(chain,now,below[..])
+ paths _Paths
+ paths.find(chain,now)
  certs=_tls_pem.certs(bundle)
  if der=certs.next():
-  if _trusted_anchor(der.as_str(),chain,below[..],now): return true
+  if paths.trusted(der.as_str(),chain,now): return true
  else: return false
  prefix=str.buf_new()
  while certs.next_body() as body:
   prefix.clear()
-  if _tls_pem.decode_prefix(body,&prefix)&&_tls_anchor.unrelated(prefix.as_str(),chain,below[..]): continue
+  if _tls_pem.decode_prefix(body,&prefix)&&_tls_anchor.unrelated(prefix.as_str(),chain,paths.below[..]): continue
   der=_tls_pem.decode(body) else continue
-  if _trusted_anchor(der.as_str(),chain,below[..],now): return true
+  if paths.trusted(der.as_str(),chain,now): return true
  false
 
-_trusted_anchor(der str,chain []_tls_x509.Certificate,below []uint,now int) bool uses alloc:
- exact=false
- // A transmitted anchor is already linked to the leaf. Avoid checking its child twice.
+_Paths.trusted(der str,chain []_tls_x509.Certificate,now int) bool uses alloc:
+ exact=0
  for i in 1..chain.len:
-  if below[i]<chain.len&&chain[i].der==der {exact=true;break}
- if !exact&&!_tls_anchor.matches_issuer(der,chain,below): return false
+  if below[i]<chain.len&&chain[i].der==der {exact=i;break}
+ if exact==0&&!_tls_anchor.matches_issuer(der,chain,below[..]): return false
  anchor=_tls_x509.parse_anchor(der) else return false
  if !_ca_ok(anchor,now): return false
- if exact: return true
+ if exact!=0: return restricted==0||prove(chain,exact,reachable,chain.len)
+ excluded=_blocked(chain,anchor,ordinary)
+ if (excluded&1)!=0: return false
+ allowed=reachable&~excluded
  for i..chain.len:
-  if below[i]<chain.len&&_issued_by(chain[i],anchor,below[i]): return true
+  if (allowed&(1<<i))!=0&&_issued_by(chain[i],anchor,below[i]):
+   if (restricted|excluded)==0||prove(chain,i,allowed,_room(anchor,chain.len)): return true
  false
 
 /// Reads a PEM CA bundle or an OpenSSL hash directory with a 32 MiB aggregate cap.

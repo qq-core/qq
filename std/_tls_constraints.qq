@@ -1,0 +1,147 @@
+/// RFC 5280 DNS and IP address constraints for WebPKI certificate paths.
+import std/_tls_der as der
+import std/str
+
+pkg valid_dns(s str,wild bool) bool:
+ if s.len>0&&s[s.len-1]=='.': s=s[..s.len-1]
+ if s.len==0: return false
+ start=0
+ if wild&&s.len>2&&s[0]=='*'&&s[1]=='.': start=2
+ if start==0&&s[0]=='*'||start==2&&str.index_of_byte(s[2..],'.')==none: return false
+ if s.len<=start||s.len>253: return false
+ label=start;i=start
+ while i<=s.len:
+  if i==s.len||s[i]=='.':
+   n=i-label
+   if n==0||n>63||s[label]=='-'||s[i-1]=='-': return false
+   label=i+1
+  else:
+   c=s[i]
+   if !('a'<=c&&c<='z')&&!('A'<=c&&c<='Z')&&!('0'<=c&&c<='9')&&c!='-': return false
+  i++
+ true
+
+const _DNS byte=0x82
+const _IP byte=0x87
+
+// GeneralSubtree contains exactly one base. The default minimum is omitted
+// in DER and the Internet profile does not use maximum.
+_base(s str,p,end uint) ?der.Tlv:
+ tree=der.read_tlv(s,p,end)?
+ if tree.tag!=0x30: return none
+ base=der.read_tlv(s,tree.head,tree.end)?
+ if base.end!=tree.end: return none
+ base
+
+_network(s str) bool:
+ if s.len!=8&&s.len!=32: return false
+ size=s.len/2
+ partial=false
+ for i..size:
+  mask=s[size+i]
+  if partial&&mask!=0: return false
+  if mask!=255:
+   rest=(255-mask) as uint
+   if (rest&(rest+1))!=0: return false
+   partial=true
+ true
+
+// RFC 5280 §4.2.1.10. Keep the two optional lists in order and bound
+// comparisons against the certificate's at most 128 subject alternative names.
+pkg valid(s str) bool:
+ seq=der.read_tlv(s,0,s.len) else return false
+ if seq.tag!=0x30||seq.end!=s.len: return false
+ p=seq.head
+ count=0
+ for tag in [0xa0,0xa1]:
+  if p==s.len||s[p]!=tag: continue
+  group=der.read_tlv(s,p,s.len) else return false
+  if group.head==group.end: return false
+  p=group.head
+  while p<group.end:
+   if count>=128: return false
+   base=_base(s,p,group.end) else return false
+   name=s[base.head..base.end]
+   if base.tag==_DNS:
+    if name.len>0&&name[0]=='.': name=name[1..]
+    if !valid_dns(name,false)||name[name.len-1]=='.': return false
+   elif base.tag==_IP:
+    if !_network(name): return false
+   else: return false
+   p=base.end
+   count++
+ p==s.len&&count!=0
+
+_in_network(ip,net str) bool:
+ if net.len!=2*ip.len: return false
+ for i..ip.len:
+  if ((ip[i]^net[i])&net[i+ip.len])!=0: return false
+ true
+
+_in_domain(name,base str,exclude bool) bool:
+ if name[name.len-1]=='.': name=name[..name.len-1]
+ strict=base[0]=='.'
+ if strict: base=base[1..]
+ if name.len>base.len:
+  off=name.len-base.len
+  if name[off-1]=='.'&&str.eq_ignore_ascii(name[off..],base): return true
+ if strict: return false
+ if str.eq_ignore_ascii(name,base): return true
+ // A permitted subtree must cover the entire wildcard. An exclusion
+ // also applies when exactly one expansion equals the excluded base.
+ if exclude&&str.starts_with(name,"*."):
+  dot=str.index_of_byte(base,'.') else return false
+  return str.eq_ignore_ascii(name[2..],base[dot+1..])
+ false
+
+_permits(s str,start uint,kind byte,name str) bool:
+ p=start
+ while p<s.len:
+  group=der.read_tlv(s,p,s.len) else return false
+  exclude=group.tag==0xa1
+  applies=false
+  hit=false
+  p=group.head
+  while p<group.end:
+   base=_base(s,p,group.end) else return false
+   p=base.end
+   if base.tag!=kind: continue
+   applies=true
+   value=s[base.head..p]
+   if kind==_DNS: hit=_in_domain(name,value,exclude)
+   else: hit=_in_network(name,value)
+   if hit: break
+  if applies&&hit==exclude: return false
+  p=group.end
+ true
+
+// Both inputs have been validated. Check all names of each constrained type,
+// even if a different SAN matched the connection's reference identity.
+pkg allows(s,san str) bool:
+ if s.len==0||san.len==0: return true
+ seq=der.read_tlv(s,0,s.len) else return false
+ names=der.read_tlv(san,0,san.len) else return false
+ p=names.head
+ while p<names.end:
+  n=der.read_tlv(san,p,names.end) else return false
+  if n.tag==_DNS||n.tag==_IP:
+   if !_permits(s,seq.head,n.tag,san[n.head..n.end]): return false
+  p=n.end
+ true
+
+test "permitted subtrees cover complete labels and exclusions include wildcard expansions":
+ // Permit DNS below example.test. Exclude node.example.test and 192.0.2.128/25.
+ limits="\x30\x36\xa0\x11\x30\x0f\x82\x0d.example.test\xa1\x21\x30\x13\x82\x11node.example.test\x30\x0a\x87\x08\xc0\x00\x02\x80\xff\xff\xff\x80"
+ assert(valid(limits))
+ assert(allows(limits,"\x30\x12\x82\x10Api.Example.Test"))
+ assert(!allows(limits,"\x30\x0e\x82\x0cexample.test"))
+ assert(!allows(limits,"\x30\x10\x82\x0e*.example.test"))
+ assert(allows(limits,"\x30\x14\x82\x12*.api.example.test"))
+ assert(!allows(limits,"\x30\x18\x82\x10api.example.test\x87\x04\xc0\x00\x02\x80"))
+ assert(allows(limits,"\x30\x06\x87\x04\xc0\x00\x02\x7f"))
+
+test "name constraints require a supported base and canonical subtree bounds":
+ assert(!valid("\x30\x02\xa0\x00"))
+ assert(!valid("\x30\x08\xa0\x06\x30\x04\x86\x02ab"))
+ assert(!valid("\x30\x0b\xa0\x09\x30\x07\x82\x02ab\x80\x01\x00"))
+ assert(!valid("\x30\x0e\xa1\x0c\x30\x0a\x87\x08\xc0\x00\x02\x00\xff\xff\xfe\x80"))

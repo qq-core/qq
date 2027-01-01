@@ -3,6 +3,7 @@
 import std/str
 import std/_tls_der
 import std/_tls_name
+import std/_tls_constraints as nc
 import std/testing
 
 const _MAX_CERT_BYTES=1_048_576
@@ -35,7 +36,7 @@ struct Certificate:
  has_key_usage,digital_signature,key_cert_sign bool
  has_eku,server_auth bool
  has_san,san_critical bool
- san str
+ san,constraints str
 
 _parse_time(s str,t _tls_der.Tlv,anchor bool=false) ?int:
  dt=_tls_der.time_fields(s,t,false)?
@@ -52,25 +53,6 @@ _algorithm(s str,t _tls_der.Tlv) bool:
   p=q.end
  p==t.end
 
-_valid_dns(s str,wild bool) bool:
- if s.len>0&&s[s.len-1]=='.': s=s[..s.len-1]
- if s.len==0: return false
- start=0
- if wild&&s.len>2&&s[0]=='*'&&s[1]=='.': start=2
- if start==0&&s[0]=='*'||start==2&&str.index_of_byte(s[2..],'.')==none: return false
- if s.len<=start||s.len>253: return false
- label=start;i=start
- while i<=s.len:
-  if i==s.len||s[i]=='.':
-   n=i-label
-   if n==0||n>63||s[label]=='-'||s[i-1]=='-': return false
-   label=i+1
-  else:
-   c=s[i]
-   if !('a'<=c&&c<='z')&&!('A'<=c&&c<='Z')&&!('0'<=c&&c<='9')&&c!='-': return false
-  i++
- true
-
 _implicit_bits(s str,t _tls_der.Tlv) bool:
  if t.head==t.end: return false
  unused=s[t.head]
@@ -79,7 +61,7 @@ _implicit_bits(s str,t _tls_der.Tlv) bool:
  unused==0||(s[t.end-1]&((1<<unused)-1))==0
 
 _general_name(s str,n _tls_der.Tlv) bool:
- if n.tag==0x82: return _valid_dns(s[n.head..n.end],true)
+ if n.tag==0x82: return nc.valid_dns(s[n.head..n.end],true)
  if n.tag==0x87: return n.end-n.head==4||n.end-n.head==16
  if n.tag==0x81||n.tag==0x86:
   if n.head==n.end: return false
@@ -196,7 +178,10 @@ _extensions(s str,t _tls_der.Tlv,c *Certificate) bool:
    san=_need_tlv(inner,0,inner.len) !bad_der: return false
    if san.end!=inner.len||!_san(inner,san): return false
    c.has_san=true;c.san_critical=critical;c.san=inner
-  elif raw==_OID_NAME_CONSTRAINTS||raw==_OID_TLS_FEATURE: return false
+  elif raw==_OID_NAME_CONSTRAINTS:
+   if !critical||!nc.valid(inner): return false
+   c.constraints=inner
+  elif raw==_OID_TLS_FEATURE: return false
   elif critical: return false
   p=e.end
  count>0
@@ -257,7 +242,7 @@ _parse(der str,anchor bool) ?Certificate:
    if !_extensions(der,x,&c): return none
   elif !_implicit_bits(der,x): return none
   p=x.end
- if p!=t.end||anchor&&!c.is_ca: return none
+ if p!=t.end||(anchor||c.constraints.len>0)&&!c.is_ca: return none
  if subject.end==subject.head&&!c.san_critical: return none
  if c.key_cert_sign&&!c.is_ca: return none
  if c.is_ca&&(!c.basic_critical||(c.has_key_usage&&!c.key_cert_sign)): return none
@@ -288,7 +273,7 @@ _dns_match(pattern,host str) bool:
 Certificate.matches_dns(host str) bool:
  if !has_san||host.len==0: return false
  h=if host[host.len-1]=='.': host[..host.len-1] else: host
- if !_valid_dns(h,false): return false
+ if !nc.valid_dns(h,false): return false
  seq=_need_tlv(san,0,san.len) !bad_der: return false
  p=seq.head
  while p<seq.end:
@@ -357,7 +342,12 @@ test "X.509 v3 parsing, SAN matching, and chain bounds":
  if cert=parse_cert(raw):
   testing.ok(cert.tbs[0]==0x30&&cert.signature_alg[0]==0x30&&cert.signature.len==256&&cert.spki[0]==0x30,"certificate slices retain DER TLVs")
   testing.ok(cert.has_basic_constraints&&!cert.is_ca&&cert.has_key_usage&&cert.digital_signature&&cert.has_eku&&cert.server_auth,"leaf constraints, key usage, and EKU parse")
-  testing.ok(cert.matches("www.example.test")&&cert.matches("API.EXAMPLE.TEST.")&&cert.matches("127.0.0.1")&&!cert.matches("127.0.0.1.")&&cert.matches("2001:db8::1")&&cert.matches("2001:0db8:0:0:0:0:0:1")&&is_ip_host("127.0.0.1")&&!is_ip_host("127.0.0.1.")&&is_ip_host("2001:db8::1")&&!is_ip_host("example.test")&&cert.matches("api.example.test")&&!cert.matches("a.b.example.test")&&!cert.matches("example.invalid")&&!_valid_dns("*.com",true)&&!_valid_dns("*.com.",true),"DNS, IP, and wildcard SAN matching")
+  testing.ok(cert.matches("www.example.test")&&cert.matches("API.EXAMPLE.TEST.")&&cert.matches("127.0.0.1")&&
+   !cert.matches("127.0.0.1.")&&cert.matches("2001:db8::1")&&cert.matches("2001:0db8:0:0:0:0:0:1")&&
+   is_ip_host("127.0.0.1")&&!is_ip_host("127.0.0.1.")&&is_ip_host("2001:db8::1")&&
+   !is_ip_host("example.test")&&cert.matches("api.example.test")&&!cert.matches("a.b.example.test")&&
+   !cert.matches("example.invalid")&&!nc.valid_dns("*.com",true)&&!nc.valid_dns("*.com.",true),
+   "DNS, IP, and wildcard SAN matching")
   testing.ok(!cert.matches("evilexample.test")&&!cert.matches(".example.test")&&!cert.matches("127.0.0.2")&&!cert.matches("010.0.0.1")&&!cert.matches("2001:db8::2"),"DNS suffix boundary and invalid IP literals")
   testing.ok(cert.valid_at(cert.not_before)&&cert.valid_at(cert.not_after)&&!cert.valid_at(cert.not_before-1),"inclusive certificate validity bounds")
   bad=str.buf_new();bad.push(raw);bad.push("x")
