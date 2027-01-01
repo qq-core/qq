@@ -34,10 +34,6 @@ pkg wait_wakeable(p *net.Poller,fd int,idle_timeout_ms int) uint!net|timeout|can
   if ready!=0: return ready
  fail timeout
 
-pkg wait_request(stream *net.TcpStream,idle_timeout_ms int) uint!net|timeout uses io net:
- idle_dl=net.deadline_after(idle_timeout_ms)?
- stream.wait_io_deadline(net.POLL_IN,idle_dl,0)?
-
 pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,extra_hdrs,body str,keep bool,
  timeout_ms int) (uint,uint)!net|badhttp uses alloc io net:
  if !*keep_alive||!is_open(stream): fail net
@@ -48,6 +44,91 @@ pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,e
  dl=net.deadline_after(timeout_ms)?
  n=stream.write_str_deadline(req,dl) !net {*keep_alive=false;fail net}
  (n,dl)
+
+enum _Turn: read,reply,head,connect,done
+
+/// Batches small HTTP/1.1 replies while pipelined requests remain in the read buffer.
+/// Read one request, then call `queue_resp` or `write_head` before the next read.
+/// Call `flush_resp` before pausing or leaving the loop. Dropping the batch discards unsent replies.
+struct RespBatch:
+ _conn http.Conn
+ _out str.Buf
+ _turn _Turn
+ _max_body,_max_head uint
+ _timeout_ms int
+ _raw_query bool
+
+/// Takes ownership of a fresh server connection. Limits and query handling match `Conn.read_req`.
+/// Calls wait under a deadline even though the underlying socket stays nonblocking.
+/// The timeout bounds each read after idle or each write, including any queued replies.
+/// Send final responses only. Upgrades are unavailable.
+resp_batch(c http.Conn,max_body uint,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ raw_query bool=false,max_head uint=_http_head.MAX_BYTES) RespBatch!net|limit uses alloc io net:
+ check_read(&c,timeout_ms,max_head,none)?
+ if !c.stream.nonblock: c.set_nonblock(true)?
+ RespBatch{_conn=c _max_body=max_body _max_head=max_head _timeout_ms=timeout_ms _raw_query=raw_query}
+
+/// True while the connection can carry another request after its current reply.
+RespBatch.is_open() bool: _turn!=.done&&_conn.is_open()
+
+/// Read a request, flushing earlier replies before waiting for more bytes or sending 100 Continue.
+/// An idle timeout allows another read. A body limit allows one closing reply, as in `Conn.read_req`.
+RespBatch.read_req(idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,head_on_limit ?*bool=none,
+ line_on_limit ?*str.Buf=none) http.Req!net|badhttp|limit|eof|timeout uses alloc io net:
+ _clear_limit(head_on_limit,line_on_limit)
+ _turn==.read&&_conn.is_open() else net
+ ready=if _conn.buffered()==0: _conn.wait_request(idle_timeout_ms)? else: 0
+ _turn=.done
+ head=false
+ req=_conn.read_ready(_max_body,_timeout_ms,_raw_query,ready,_max_head,&head,line_on_limit,&_out) !limit {
+  if h=head_on_limit: *h=head
+  _turn=if head: .head else: .reply
+  fail limit
+ } ?
+ method=req.method()
+ _turn=if method=="HEAD": .head elif method=="CONNECT": .connect else: .reply
+ req
+
+/// Send any queued responses in order. A failed write ends the batch and cannot be retried.
+RespBatch.flush_resp()!net uses io net:
+ if _out.len==0: return
+ _conn.send_batch(&_out,"","",_timeout_ms) !net {_turn=.done;fail net}
+
+// Validate before consuming the reply. Once any write starts, a failure ends the batch.
+RespBatch._send(prefix,body str,keep bool)!net uses io net:
+ _turn=.done
+ _conn.send_batch(&_out,prefix,body,_timeout_ms)?
+ if keep: _turn=.read
+
+/// Queue a final response. You may reuse the body on return. Use `write_head` for HEAD.
+/// Sends at the end of buffered input, on close, or before the queue would exceed 16 KiB.
+/// Large responses bypass the queue. A successful CONNECT requires a separate tunnel handler.
+/// Invalid arguments leave the reply pending. A write failure ends the batch.
+RespBatch.queue_resp(status uint,ct,body str,keep bool=true)!net uses alloc io net:
+ status>=200&&(_turn==.reply||(_turn==.connect&&status>=300)) else net
+ keep=keep&&_conn.is_open()
+ buf byte[2048]
+ n=write.put_typed(buf[..],status,ct,body,keep)?
+ if n==0:
+  prefix=_response_prefix(status,ct,body,keep,false,none)?
+  _send(prefix.as_str(),body,keep)?
+  return
+ more=keep&&_conn.buffered()!=0
+ full=_out.len+n>16384
+ if !more&&(_out.len==0||full):
+  _send(buf[..n] as str,"",keep)?
+  return
+ if full: flush_resp()?
+ _out.push(buf[..n] as str)
+ _turn=if keep: .read else: .done
+ if !more: flush_resp()?
+
+/// Flush earlier replies and answer a HEAD request without sending a body.
+RespBatch.write_head(status uint,extra_hdrs str,keep bool=true,content_length ?uint=none)!net uses alloc io net:
+ _turn==.head&&status>=200 else net
+ keep=keep&&_conn.is_open()
+ prefix=_response_prefix(status,extra_hdrs,"",keep,true,content_length)?
+ _send(prefix.as_str(),"",keep)?
 
 enum _Reply: ready,closing,draining,failed
 
@@ -125,11 +206,14 @@ ReqReader._respond(status uint,fields,body str,keep,head bool,length ?uint,
   if n!=0:
    _send(buf[..n] as str,"",keep,dl)?
    return
+ prefix=_response_prefix(status,fields,body,keep,head,length)?
+ _send(prefix.as_str(),if body.len>http_frame.INLINE: body else: "",keep,dl)?
+
+_response_prefix(status uint,fields,body str,keep,head bool,length ?uint) str.Buf!net uses alloc:
  hdr=str.buf_new()
  if !head: hdr=http_wire.ct_hdr(fields) !badhttp: fail net
  extra=if head: fields else: hdr.as_str()
- prefix=http_frame.resp_prefix(status,extra,body,http.status_text(status),keep,head,length) !badhttp: fail net
- _send(prefix.as_str(),if body.len>http_frame.INLINE: body else: "",keep,dl)?
+ http_frame.resp_prefix(status,extra,body,http.status_text(status),keep,head,length) !badhttp: fail net
 
 // A poller may still be watching the descriptor. Leave it open on error until the owner unregisters it.
 ReqReader._step(data str,dl uint,keep bool,ready uint=0) uint!net|timeout uses io:

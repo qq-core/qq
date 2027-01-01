@@ -169,3 +169,90 @@ test "A late writable event cannot extend a blocked response deadline":
  _=cli.write_raw("x",2000)?
  assert(denied&&poll.wait(2000)?==1&&poll.revents(0)&net.POLL_IN!=0)
  assert(poll.set(0,-1,0))
+
+test "A batch owns each reply and closes after the matching request":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ srv=sv.accept_conn()?
+ srv.rbuf.push("GET /first HTTP/1.1\r\nHost: a\r\n\r\nGET /middle HTTP/1.1\r\nHost: a\r\n\r\n")
+ srv.rbuf.push("HEAD /second HTTP/1.1\r\nHost: a\r\n\r\n")
+ srv.rbuf.push("GET /third HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nGET /last HTTP/1.1\r\nHost: a\r\n\r\n")
+ b=http.resp_batch(srv,0,2000)?
+ first=b.read_req(2000)?
+ assert(first.path()=="/first")
+ blocked=0
+ _=b.read_req(2000) !net {blocked++;http.Req{}}
+ body=str.buf_from("first")
+ b.queue_resp(200,"text/plain",body.as_str())?
+ body.clear();body.push("next")
+ middle=b.read_req(2000)?
+ assert(middle.path()=="/middle")
+ b.queue_resp(204,"",body.as_str()) !net: blocked++
+ b.queue_resp(201,"",body.as_str())?
+ body.clear();body.push("third")
+ assert(!cli.poll_read(0))
+ b.flush_resp()?
+ b.flush_resp()?
+ x=cli.read_resp(5,false,2000)?
+ m=cli.read_resp(4,false,2000)?
+ assert(x.body()=="first"&&x.should_keep_alive()&&m.status==201&&m.body()=="next")
+ assert(cli.buffered()==0&&!cli.poll_read(0))
+ second=b.read_req(2000)?
+ assert(second.method()=="HEAD")
+ b.queue_resp(200,"",body.as_str()) !net: blocked++
+ b.write_head(204,"",content_length=1) !net: blocked++
+ b.write_head(200,"",content_length=12345)?
+ third=b.read_req(2000)?
+ assert(third.path()=="/third"&&!third.should_keep_alive())
+ b.queue_resp(204,"",body.as_str()) !net: blocked++
+ b.queue_resp(200,"",body.as_str())?
+ _=b.read_req(2000) !net {blocked++;http.Req{}}
+ b.queue_resp(200,"","again") !net: blocked++
+ assert(blocked==7&&!b.is_open())
+ y=cli.read_resp(0,true,2000)?
+ z=cli.read_resp(5,false,2000)?
+ assert(y.header("Content-Length")=="12345")
+ assert(z.body()=="third"&&!z.should_keep_alive()&&cli.buffered()==0)
+
+test "A partial request flushes the preceding final reply before 100 Continue":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ srv=sv.accept_conn()?
+ srv.rbuf.push("GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+ srv.rbuf.push("POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n")
+ _=cli.write_raw("z",2000)?
+ b=http.resp_batch(srv,1,2000)?
+ _=b.read_req(2000)?
+ b.queue_resp(200,"","x")?
+ post=b.read_req(2000)?
+ assert(post.body()=="z")
+ gold="HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\nxHTTP/1.1 100 Continue\r\n\r\n"
+ buf byte[128]
+ off=0
+ while off<gold.len:
+  n=cli.read_raw(buf[off..gold.len],2000)?
+  assert(n>0)
+  off+=n
+ assert(buf[..off] as str==gold)
+ b.queue_resp(204,"","",false)?
+ response=cli.read_resp(0,false,2000)?
+ assert(response.status==204&&!response.should_keep_alive())
+
+test "A rejected pipelined body preserves earlier replies and permits one closing HEAD reply":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ srv=sv.accept_conn()?
+ srv.rbuf.push("GET / HTTP/1.1\r\nHost: a\r\n\r\nHEAD /limit HTTP/1.1\r\nHost: a\r\nContent-Length: 8\r\n\r\n")
+ b=http.resp_batch(srv,7,2000)?
+ _=b.read_req(2000)?
+ b.queue_resp(200,"","earlier")?
+ head=false;line=str.buf_new();limited=false
+ _=b.read_req(2000,&head,&line) !limit {limited=true;http.Req{}}
+ assert(head&&limited&&line.as_str()=="HEAD /limit")
+ first=cli.read_resp(7,false,2000)?
+ assert(first.body()=="earlier")
+ b.write_head(413,"",content_length=12)?
+ again=false
+ b.write_head(413,"") !net: again=true
+ last=cli.read_resp(0,true,2000)?
+ assert(again&&last.status==413&&!last.should_keep_alive())

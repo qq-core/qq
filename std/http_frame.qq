@@ -160,7 +160,8 @@ _rstate_step(st *RState,raw *str.Buf,prev,max_body,kind uint,
   st.got_hdr=true
   st.boff=h.boff
   st.forbid_content=h.status==205
-  if h.tunnel||kind==HEAD||(!is_req&&no_body_st(h.status)):
+  empty=if is_req: !h.is_ch&&h.cl==0 else: h.tunnel||kind==HEAD||no_body_st(h.status)
+  if empty:
    st.need=st.boff
    st.msg_end=st.boff
    if st.keep_alive||h.tunnel||h.status==101: return OK
@@ -270,16 +271,23 @@ pkg RequestFrame.next(stream *net.TcpStream,carry *str.Buf) (str.Buf,vec.Vec<htt
    dl=0
    return (raw.take(),hs.take(),h)
 
+// A partial write cannot be replayed after a transport error.
+pkg flush(c *net.TcpStream,out *str.Buf,dl uint)!net uses io net:
+ defer out.clear()
+ _=c.write_str_deadline(out.as_str(),dl)?
+
 /// Reads one message. Persistent connections keep any extra bytes in `rbuf`.
 pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
  raw_query bool=false,max_head uint=_http_head.MAX_BYTES,
- head_on_limit ?*bool=none,line_on_limit ?*str.Buf=none) (str.Buf,vec.Vec<http.Header>,
- Head,bool)!net|badhttp|limit|eof uses alloc io net:
+ head_on_limit ?*bool=none,line_on_limit ?*str.Buf=none,queued ?*str.Buf=none) (str.Buf,
+ vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
  raw=if b=rbuf: b.take() else: str.buf_new()
  hs=vec.new<http.Header>();h=Head{}
  st=_rstate_new(max_body,kind==HEAD||kind==REQUEST,kind==REQUEST||rbuf!=none,raw_query,max_head)
  check_expect=kind==REQUEST
  rc=if raw.len==0: MORE else: _rstate_step(&st,&raw,0,max_body,kind,&hs,&h)
+ if out=queued:
+  if out.len!=0&&rc!=OK: flush(c,out,dl)?
  if rc==MORE:
   tmp byte[2048]
   while rc==MORE:

@@ -6,7 +6,8 @@
 import std/http_frame;import std/http_host;import std/http_wire;import std/url;import std/_url_host
 import std/_http_conn as conn
 /// For event loops, wrap a connection with `req_reader(c,max_body)` and call `try_read()` on readiness.
-pub import std/_http_conn: ReqReader,req_reader
+/// For pipelined requests, use `resp_batch(c,max_body)` and call `queue_resp` after each read.
+pub import std/_http_conn: ReqReader,req_reader,RespBatch,resp_batch
 import std/_http_head;import std/_http_message as msg;import std/_http_write as write
 import std/net;import std/str;import std/vec;import std/tls_net
 
@@ -89,9 +90,10 @@ _response(raw str.Buf,hs vec.Vec<Header>,h http_frame.Head,is_head bool) Resp us
   =raw,headers=hs, =is_head,is_tunnel=h.tunnel}
 
 _request(raw str.Buf,hs vec.Vec<Header>,h http_frame.Head) Req uses alloc:
- buckets uint[64];seed=msg.index(&raw,&hs,buckets[..])
- Req{method_len=h.sp1,path_off=h.sp1+1,path_len=h.sp2-h.sp1-1,body_off=h.boff,body_len=raw.len-h.boff,
-  hdr_buckets=buckets,hdr_seed=seed, =raw,headers=hs}
+ req=Req{method_len=h.sp1,path_off=h.sp1+1,path_len=h.sp2-h.sp1-1,body_off=h.boff,body_len=raw.len-h.boff,
+  =raw,headers=hs}
+ if req.headers.len>req.hdr_buckets.len: req.hdr_seed=msg.index(&req.raw,&req.headers,req.hdr_buckets[..])
+ req
 
 /// Parses an HTTP/1.1 response. Takes ownership of `raw` and closes it on error.
 /// Set `is_head` for HEAD or `is_connect` for CONNECT. Retrieve coalesced tunnel bytes with `upgrade_bytes`.
@@ -173,15 +175,25 @@ Conn.read_req_wakeable(p *net.Poller,max_body uint,idle_timeout_ms int=net.DEFAU
  conn.check_read(self,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
  p.len()==0 else net
  ready=if rbuf.len==0: conn.wait_wakeable(p,fd(),idle_timeout_ms)? else: 0
- _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
+ read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
 
-Conn._read_ready(max_body uint,read_timeout_ms int,raw_query bool,ready,max_head uint,
- head_on_limit ?*bool,line_on_limit ?*str.Buf) Req!net|badhttp|limit|eof uses alloc io net:
+pkg Conn.wait_request(idle_timeout_ms int) uint!net|timeout uses io net:
+ idle_dl=net.deadline_after(idle_timeout_ms)?
+ stream.wait_io_deadline(net.POLL_IN,idle_dl,0)?
+
+pkg Conn.send_batch(out *str.Buf,prefix,body str,timeout_ms int)!net uses io net:
+ dl=net.deadline_after(timeout_ms)?
+ if out.len!=0: http_frame.flush(&stream,out,dl)?
+ if prefix.len!=0: _=stream.write_str_deadline(prefix,dl)?
+ if body.len>http_frame.INLINE: _=stream.write_str_deadline(body,dl)?
+
+pkg Conn.read_ready(max_body uint,read_timeout_ms int,raw_query bool,ready,max_head uint,
+ head_on_limit ?*bool,line_on_limit ?*str.Buf,queued ?*str.Buf=none) Req!net|badhttp|limit|eof uses alloc io net:
  dl=net.deadline_after(read_timeout_ms)?
  // Once framing starts, only a complete message can permit reuse.
  keep_alive=false
  raw,hs,h,_=http_frame.read_tcp(&stream,&rbuf,max_body,http_frame.REQUEST,dl,ready,
-  raw_query,max_head,head_on_limit,line_on_limit)?
+  raw_query,max_head,head_on_limit,line_on_limit,queued)?
  keep_alive=http_host.options_allow_reuse(raw.as_str(),&hs,!h.http10)
  _request(raw,hs,h)
 
@@ -202,8 +214,8 @@ read_req_keepalive(c *Conn,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIME
  line_on_limit ?*str.Buf=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
  conn.check_read(c,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
  ready&=net.POLL_IN|net.POLL_HUP|net.POLL_ERR
- if c.rbuf.len==0&&ready==0: ready=conn.wait_request(&c.stream,idle_timeout_ms)?
- c._read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
+ if c.rbuf.len==0&&ready==0: ready=c.wait_request(idle_timeout_ms)?
+ c.read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
 pkg Conn.shutdown_write_step()!net uses net: stream.shutdown_write()?
 pkg Conn.discard_step(buf bytes) uint!net|wouldblock uses io {rbuf.clear();stream.try_read_into(buf)?}
 
