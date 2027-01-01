@@ -3,6 +3,7 @@
 import std/_sort_core as sort
 import std/iter
 import std/map
+import std/mem
 import std/vec
 
 _pow2_cap(cap uint) uint uses alloc:
@@ -32,7 +33,8 @@ Deque<T>.cap() uint: if _buf.len > 0: _buf.len else: _buf.cap
 Deque<T>.clear():
  if T.has_close:
   while _len>0:
-   i=_head;_head=(i+1)&(_buf.cap-1);_len--
+   i=_head;_len--
+   if T.size!=0: _head=(i+1)&(_buf.cap-1)
    _buf.ring_slot(i).drop_live()
  _head=0;_len=0
 /// Drop remaining elements, free the ring storage and reset the deque to empty.
@@ -54,12 +56,15 @@ Deque<T>._grow_owned() uses alloc:
  _buf.grow_ring(if c==0: 8 else: c*2,_head)
 
 Deque<T>._push_owned(v T,front bool) uses alloc:
- if _len==_buf.cap: _grow_owned()
- mask=_buf.cap-1
- i=(_head+_len)&mask
- if front {i=(_head+mask)&mask;_head=i}
- _buf.ring_slot(i).write(v)
- _len++
+ n=_len;if n==_buf.cap: _grow_owned()
+ // Zero-sized owners share one address. The count keeps each value live until it is popped or dropped.
+ if T.size==0: _=mem.init(v)
+ else:
+  mask=_buf.cap-1
+  i=(_head+n)&mask
+  if front {i=(_head+mask)&mask;_head=i}
+  _buf.ring_slot(i).write(v)
+ _len=n+1
 
 /// Appends `v` to the back of the deque in amortized O(1).
 Deque<T>.push_back(v T) uses alloc:
@@ -84,7 +89,7 @@ Deque<T>.push_front(v T) uses alloc:
 Deque<T>.pop_back() ?T:
  if _len==0: return none
  _len--
- if T.has_close: return _buf.ring_slot((_head+_len)&(_buf.cap-1)).take_live()
+ if T.has_close: return _buf.ring_slot(if T.size==0: 0 else: (_head+_len)&(_buf.cap-1)).take_live()
  _buf[(_head+_len) & (_buf.len - 1)]
 
 /// Removes and returns the front element, or `none` if empty.
@@ -92,7 +97,7 @@ Deque<T>.pop_front() ?T:
  if _len==0: return none
  i=_head
  if T.has_close:
-  _head=(i+1)&(_buf.cap-1);_len--
+  _len--;if T.size!=0: _head=(i+1)&(_buf.cap-1)
   return _buf.ring_slot(i).take_live()
  _head=(i+1) & (_buf.len - 1)
  _len--

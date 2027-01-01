@@ -105,14 +105,23 @@ def check(qq, seed, cwd, *, seed_checks_only=False):
         raise AssertionError(s_fns)
     assert not ({"sync.chan", "sync.pool_new", "sync.par_for"} & s_fns), s_fns
     # Replacing a zero-sized owner only checks the index and drops the incoming value.
-    d = report("""import std/collections
+    token = """import std/collections
 mut drops uint
 struct Token:
 Token.close() uses state: drops++
-put(d *collections.Deque<Token>,i uint) bool uses state: d.set(i,Token{})
-""")
+"""
+    d = report(token + "put(d *collections.Deque<Token>,i uint) bool uses state: d.set(i,Token{})\n")
     if d["root_uses_mem"] or d["reachable_trust_count"]:
         raise AssertionError(d)
+    # Growing the deque can reserve storage. Neither end needs a ring slot for a zero-sized owner.
+    d = report(token + """push(d *collections.Deque<Token>,front bool) uses alloc state:
+ if front: d.push_front(Token{})
+ else: d.push_back(Token{})
+""")
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    growth = {"_core_unsafe.empty", "_core_unsafe.storage", "vec.Vec._grow"}
+    if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites - growth:
+        raise AssertionError(sites)
     # Reading a shared value does not touch the condition variable.
     d = report("import std/par\nview(s const *par.Shared<uint>,v *par.SharedLock<uint>) uint uses sync:\n"
                " value=v.get()\n g=v.lock()\n value+*g.as_mut()+*s.as_ref()\n")

@@ -149,9 +149,9 @@ _rollback() uses alloc panic:
 // A detached buffer remains live when the cell is borrowed again and then moved.
 _cell_owners() uses alloc panic:
  c=cell.new(str.buf_from("one"))
- a const *cell.Cell<str.Buf>=&c
+ a const *cell.Cell<str.Buf> =&c
  first=a.replace(str.buf_from("two"))
- b const *cell.Cell<str.Buf>=&c
+ b const *cell.Cell<str.Buf> =&c
  second=b.replace(str.buf_from("three"))
  saved=mem.replace(&c,cell.new(str.buf_from("four")))
  third=cell.into_inner(saved)
@@ -227,7 +227,8 @@ _enums() uses alloc state panic:
 mut _protected_drops sync.Atomic=sync.atomic(0)
 struct _ProtectedZero: _align uint[0]
 _ProtectedZero.close() uses sync:
- assert(((self as uint)&(_ProtectedZero.align-1))==0)
+ addr=self as uint
+ assert(addr!=0&&(addr&(_ProtectedZero.align-1))==0)
  _=_protected_drops.inc()
 // A zero-length array contains no views into the iterator.
 struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>,views str[0]
@@ -268,6 +269,27 @@ _protected_retirement<T>(make fn() T) uses alloc sync panic:
  _=removed
  assert(_protected_drops.load()==7)
 
+_zero_deque() uses alloc sync panic:
+ _protected_drops.store(0)
+ q=collections.deque_with_cap<_ProtectedZero>(8)
+ for i..5: q.push_front(_ProtectedZero{})
+ for i..4: q.push_back(_ProtectedZero{})
+ cap=q.cap()
+ assert(q.len()==9&&cap>=9&&_protected_drops.load()==0)
+ first=q.pop_front() else trap()
+ last=q.pop_back() else trap()
+ assert(q.len()==7&&_protected_drops.load()==0)
+ assert(q.set(2,_ProtectedZero{})&&_protected_drops.load()==1)
+ assert(!q.set(q.len(),_ProtectedZero{})&&_protected_drops.load()==2)
+ q.clear()
+ assert(q.is_empty()&&q.cap()==cap&&_protected_drops.load()==9)
+ q.push_back(_ProtectedZero{})
+ q.close()
+ assert(_protected_drops.load()==10)
+ _=first
+ _=last
+ assert(_protected_drops.load()==12)
+
 // Grow with the head at the last slot. The wrapped prefix contains both empty and owning optionals.
 _wrapped() uses alloc state panic:
  q=collections.deque_with_cap<?_Owner>(8)
@@ -295,7 +317,8 @@ check() uses alloc state panic sync:
  for i..7 {assert(_closed[i]==1);_closed[i]=0}
  _wrapped()
  for i..7 {assert(_closed[i]==1);_closed[i]=0}
- assert(_ProtectedZero.align==uint.align)
+ assert(_ProtectedZero.size==0&&_ProtectedZero.align==uint.align)
+ _zero_deque()
  _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
  _protected_retirement<_ProtectedRecord>(_protected_record)
  _owners()
