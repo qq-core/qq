@@ -13,7 +13,7 @@ from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
 
-SOURCE = """import std/crypto;import std/str;import std/vec
+SOURCE = """import std/crypto;import std/str;import std/vec;import std/mem
 import _core_unsafe as slot
 import ownership_exchange
 const WIDTH=7
@@ -86,6 +86,9 @@ main() uses io alloc mem panic state sync:
   elif arg(1)=="zero-left": slot.swap_at(z,3,0)
   elif arg(1)=="zero-right": slot.swap_at(z,0,3)
   elif arg(1)=="zero-equal": slot.swap_at(z,3,3)
+  elif arg(1)=="copy-src": mem.copy_within(z,0,2,2)
+  elif arg(1)=="copy-wrap": mem.copy_within(z,~0,0,2)
+  elif arg(1)=="copy-empty": mem.copy_within(z,4,4,0)
   elif arg(1)=="replace": ownership_exchange.out_of_bounds()
   elif arg(1)=="capacity": _check_capacity(true)
   elif arg(1)=="enum-left"||arg(1)=="enum-right"||arg(1)=="enum-equal":
@@ -93,6 +96,7 @@ main() uses io alloc mem panic state sync:
    v.push(.Seed)
    v.swap(if arg(1)=="enum-right": 0 else: 1,if arg(1)=="enum-left": 0 else: 1)
   return
+ mem.copy_within(z,3,3,0)
  ownership_exchange.check()
  _check_cstr()
  _check_wipe()
@@ -169,6 +173,8 @@ main() uses panic:
  core.rotate_right(z)
  core.rotate_left(z)
  core.reverse(z)
+ empty Done[3]
+ mem.copy_within(empty,1,0,2)
  done ?Done=none
  assert(opt.replace(&done,Done{})==none&&opt.take(&done)!=none&&done==none)
 """
@@ -343,7 +349,8 @@ SANITIZER_FLAGS = ("-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-str
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 INVALID = ("left", "right", "equal", "empty", "replace", "owner-equal",
-           "zero-left", "zero-right", "zero-equal", "enum-left", "enum-right", "enum-equal")
+           "zero-left", "zero-right", "zero-equal", "copy-src", "copy-wrap", "copy-empty",
+           "enum-left", "enum-right", "enum-equal")
 TRAP = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (0x[0-9a-f]{1,2}|[1-9][0-9]?)\b")
 
 

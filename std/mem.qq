@@ -83,10 +83,10 @@ copy_within<T>(a []T,dst,src,n uint):
   _check_fields<T>()
   // Typed assignment also asks the checker to reject move-only records such as cells.
   if n==1&&dst!=src {a[dst]=a[src];return}
-  if T.size==0: return
  elif !(T.is_int||T.is_float||T.kind=="bool"):
   comptime_error("mem.copy_within requires numbers, booleans or plain records")
- if n>0&&dst!=src: trust {memcpy(a.ptr+dst*T.size,a.ptr+src*T.size,n*T.size)}
+ if T.size==0: return
+ elif n>0&&dst!=src: trust {memcpy(a.ptr+dst*T.size,a.ptr+src*T.size,n*T.size)}
 
 /// Lexicographical compare of `n` bytes (-1, 0, 1).
 cmp(a const *byte,b const *byte,n) int uses mem:
