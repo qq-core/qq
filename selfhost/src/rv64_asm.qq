@@ -184,20 +184,6 @@ loop_rotate1(ws *word, tgt *uint, fp const *byte, n uint) bool uses mem:
   tgt[back] = nl_h; chg = true
  chg
 
-_is_epi5(ws const *word, is_tgt, fp const *byte, n, e0 uint, rv64 bool) (bool, uint, uint, uint, uint):
- ws_sz = if rv64: 8 else: 4; wf3 = if rv64: 3 else: 2
- w0 = ws[e0] as uint
- if fp[e0] != 0 || (w0 & 0x7f) != 0x03 || ((w0 >> 12) & 7) != wf3 || ((w0 >> 7) & 31) != RA || ((w0 >> 15) & 31) != FP || imm_i(w0) != 0 - (ws_sz as int): return (false, 0, 0, 0, 0)
- e1 = next_live(ws, n, e0); if e1 >= n || is_tgt[e1] != 0 || fp[e1] != 0: return (false, 0, 0, 0, 0)
- w1 = ws[e1] as uint; if !is_mv(w1) || ((w1 >> 7) & 31) != T6 || ((w1 >> 15) & 31) != FP: return (false, 0, 0, 0, 0)
- e2 = next_live(ws, n, e1); if e2 >= n || is_tgt[e2] != 0 || fp[e2] != 0: return (false, 0, 0, 0, 0)
- w2 = ws[e2] as uint; b2 = (w2 >> 15) & 31
- if (w2 & 0x7f) != 0x03 || ((w2 >> 12) & 7) != wf3 || ((w2 >> 7) & 31) != FP || (b2 != T6 && b2 != FP) || imm_i(w2) != 0 - ((ws_sz * 2) as int): return (false, 0, 0, 0, 0)
- e3 = next_live(ws, n, e2); if e3 >= n || is_tgt[e3] != 0 || fp[e3] != 0: return (false, 0, 0, 0, 0)
- w3 = ws[e3] as uint; if !is_mv(w3) || ((w3 >> 7) & 31) != SP || ((w3 >> 15) & 31) != T6: return (false, 0, 0, 0, 0)
- e4 = next_live(ws, n, e3); if e4 >= n || is_tgt[e4] != 0 || fp[e4] != 0 || ws[e4] != RET_W: return (false, 0, 0, 0, 0)
- (true, e1, e2, e3, e4)
-
 /// Exact CFG-reachability deadness check for `reg` starting at `from`.
 reg_dead_cfg(ws const *word, tgt const *uint, fp const *byte, vis *byte, n, from, reg uint) bool uses mem:
  memzero(vis, n + 1); bit = (1 as uint) << reg; wl uint[64]; wl[0] = from; wlen = 1
@@ -262,18 +248,17 @@ lp_rew_range(ws *word, fp const *byte, s, e, old_r, new_r uint) uses mem:
 
 /// Strips canonical prologue + epilogue from leaf functions with zero remaining SP/FP/RA uses.
 strip_dead_frame(ws *word, is_tgt, fp const *byte, n uint, rv64 bool) bool uses mem:
- wsz = if rv64: 8 else: 4; wf3 = if rv64: 3 else: 2
  p0 = 0; while p0 < n && ws[p0] == PDEAD { p0++ }
  if p0 >= n || fp[p0] != 0: return false
  w0 = ws[p0] as uint
- if (w0 & 0x7f) != 0x13 || ((w0 >> 12) & 7) != 0 || ((w0 >> 7) & 31) != SP || ((w0 >> 15) & 31) != SP: return false
- tot = 0 - imm_i(w0); if tot < (wsz as int) * 2 || tot > 2032: return false
+ if (w0&0xfffff)!=((SP<<15)|(SP<<7)|0x13): return false
+ wf3=2+(rv64 as uint);wsz=(1<<wf3) as int
+ tot=4096-((w0>>20) as int);if tot<wsz*2||tot>2032: return false
  p1 = next_live(ws, n, p0); p2 = if p1 < n: next_live(ws, n, p1) else: n; p3 = if p2 < n: next_live(ws, n, p2) else: n
  if p3 >= n || is_tgt[p1] != 0 || is_tgt[p2] != 0 || is_tgt[p3] != 0 || fp[p1] != 0 || fp[p2] != 0 || fp[p3] != 0: return false
- w1 = ws[p1] as uint; w2 = ws[p2] as uint; w3 = ws[p3] as uint
- if (w1 & 0x7f) != 0x23 || ((w1 >> 12) & 7) != wf3 || ((w1 >> 15) & 31) != SP || ((w1 >> 20) & 31) != RA || imm_s(w1) != tot - (wsz as int): return false
- if (w2 & 0x7f) != 0x23 || ((w2 >> 12) & 7) != wf3 || ((w2 >> 15) & 31) != SP || ((w2 >> 20) & 31) != FP || imm_s(w2) != tot - (wsz as int) * 2: return false
- if (w3 & 0x7f) != 0x13 || ((w3 >> 12) & 7) != 0 || ((w3 >> 7) & 31) != FP || ((w3 >> 15) & 31) != SP || imm_i(w3) != tot: return false
+ if ws[p1] as uint!=enc_s(0x23,wf3,SP,RA,tot-wsz): return false
+ if ws[p2] as uint!=enc_s(0x23,wf3,SP,FP,tot-wsz*2): return false
+ if ws[p3] as uint!=(((tot as uint)<<20)|(SP<<15)|(FP<<7)|0x13): return false
  // Verify all remaining instructions never touch SP/FP/RA except inside canonical 5-insn epilogues, and make zero calls
  sp_fp_ra uint = (1 << SP) | (1 << FP) | (1 << RA)
  k = p3 + 1; nepi = 0; epis uint[16]
@@ -281,16 +266,29 @@ strip_dead_frame(ws *word, is_tgt, fp const *byte, n uint, rv64 bool) bool uses 
   if ws[k] == PDEAD { k++; continue }
   if fp[k] != 0 { if fp[k] < 32: return false; k++; continue }
   w = ws[k] as uint; op = w & 0x7f
-  if w == (RET_W as uint) { k++; continue }
-  if op == 0x67 || op == 0x73 || (op == 0x6f && ((w >> 7) & 31) != 0): return false
-  rm, wm = gpr_rw(w)
-  if ((rm | wm) & sp_fp_ra) != 0:
-   ok, _, _, _, e4 = _is_epi5(ws, is_tgt, fp, n, k, rv64)
-   if !ok || nepi >= 16: return false
-   epis[nepi] = k; nepi++; k = e4 + 1; continue
+  if op==0x03&&w==enc_i(0x03,RA,wf3,FP,0-wsz):
+   if nepi>=16: return false
+   epis[nepi]=k;nepi++
+   k=next_live(ws,n,k)
+   if k>=n||is_tgt[k]!=0||fp[k]!=0||ws[k] as uint!=((FP<<15)|(T6<<7)|0x13): return false
+   k=next_live(ws,n,k)
+   if k>=n||is_tgt[k]!=0||fp[k]!=0: return false
+   load=ws[k] as uint
+   restore_fp=enc_i(0x03,FP,wf3,0,0-wsz*2)
+   if load!=(restore_fp|(T6<<15))&&load!=(restore_fp|(FP<<15)): return false
+   k=next_live(ws,n,k)
+   if k>=n||is_tgt[k]!=0||fp[k]!=0||ws[k] as uint!=((T6<<15)|(SP<<7)|0x13): return false
+   k=next_live(ws,n,k)
+   if k>=n||is_tgt[k]!=0||fp[k]!=0||ws[k]!=RET_W: return false
+  elif w!=RET_W as uint:
+   if op==0x67||op==0x73||(op==0x6f&&((w>>7)&31)!=0): return false
+   rm,wm=gpr_rw(w)
+   if ((rm|wm)&sp_fp_ra)!=0: return false
   k++
  ws[p0] = PDEAD; ws[p1] = PDEAD; ws[p2] = PDEAD; ws[p3] = PDEAD
  for ei..nepi:
-  e0 = epis[ei]; _, e1, e2, e3, _ = _is_epi5(ws, is_tgt, fp, n, e0, rv64)
-  ws[e0] = PDEAD; ws[e1] = PDEAD; ws[e2] = PDEAD; ws[e3] = PDEAD
+  // Only dead words can separate the four restores from their return.
+  for i in epis[ei]..n:
+   if ws[i]==RET_W: break
+   ws[i]=PDEAD
  true
