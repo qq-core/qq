@@ -1,7 +1,7 @@
 import std/net
 
 _expect_timeout(reader *net.TcpStream,buf bytes,deadline_ns uint)!net uses io net:
- _=reader.read_once_deadline(buf,deadline_ns) !timeout {return} !net {fail net}
+ _=reader.read_into_deadline(buf,deadline_ns) !timeout {return} !net {fail net}
  assert(false)
 
 test "read deadline preserves socket mode and queued bytes across expiry":
@@ -25,10 +25,10 @@ test "read deadline preserves socket mode and queued bytes across expiry":
   _expect_timeout(&reader,buf[..],clock_ns())?
   assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
   assert(buf[..] as str=="xy")
-  assert(reader.read_once_deadline(buf[..],net.deadline_after(1000)?)? ==1)
+  assert(reader.read_into_deadline(buf[..],net.deadline_after(1000)?)? ==1)
   assert(buf[..] as str=="qy"&&reader.nonblock==nonblock)
   writer.close()
-  assert(reader.read_once_deadline(buf[..],net.deadline_after(1000)?)? ==0)
+  assert(reader.read_into_deadline(buf[..],net.deadline_after(1000)?)? ==0)
   assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
 
 test "legacy deadline closes after an exact read consumes part of its buffer":

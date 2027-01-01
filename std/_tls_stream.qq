@@ -279,7 +279,7 @@ pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof
  if restore_blocking: conn.set_nonblock(true)?
  while !*peer_eof&&out.len==start:
   // Only an idle wait between records can time out without losing wire bytes.
-  got=conn.read_once_deadline(rec[..5],dl) !timeout {
+  got=conn.read_into_deadline(rec[..5],dl) !timeout {
    if keep_idle {
     if restore_blocking {conn.set_nonblock(false)?}
     ok=true

@@ -115,13 +115,9 @@ _deadline_remaining_at(deadline_ns,now uint) int:
  diff=deadline_ns-now;ms=(diff-1)/1_000_000+1
  (if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
 
-/// Reads once before an absolute deadline. Deadline or I/O failure closes the stream.
-TcpStream.read_into_deadline(buf bytes,deadline_ns uint) uint!net uses io net:
- read_after_poll(buf,deadline_ns,0)?
-
 /// Reads up to `buf.len` bytes before one monotonic deadline. Zero means EOF or an empty buffer.
 /// On `timeout` the buffer, socket, and blocking mode are unchanged. I/O failure closes the stream.
-TcpStream.read_once_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses io net:
+TcpStream.read_into_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses io net:
  restore=!nonblock
  _read_before(buf,deadline_ns,0,false) !timeout {
   if restore&&nonblock: _restore_blocking()?
@@ -179,13 +175,14 @@ TcpStream.read_exact_deadline(buf bytes,deadline_ns uint)!net|eof uses io net:
 TcpStream.read_exact_timeout(buf bytes,timeout_ms int)!net|eof uses io net:
  dl=deadline_after(timeout_ms)?;read_exact_deadline(buf,dl)?
 
-/// Sends `n` bytes before one absolute deadline. Deadline or I/O failure closes the stream.
-TcpStream.write_all_deadline(buf const *byte,n uint,deadline_ns uint)!net uses io mem net:
- _=write_str_deadline(if n==0: "" else: buf[..n] as str,deadline_ns)?
+/// Send all bytes before one absolute deadline. A timeout leaves the socket and mode unchanged.
+/// A partial write followed by expiry closes the stream and returns net. Retrying could repeat bytes.
+TcpStream.write_all_deadline(buf const *byte,n uint,deadline_ns uint)!net|timeout uses io mem net:
+ _=_write_before(if n==0: "" else: buf[..n] as str,deadline_ns,!nonblock,true)?
 
-/// Sends `n` bytes within `timeout_ms` using one operation-wide deadline.
+/// Sends `n` bytes within `timeout_ms` using one operation-wide deadline. Expiry closes the stream.
 TcpStream.write_all_timeout(buf const *byte,n uint,timeout_ms int)!net uses io mem net:
- dl=deadline_after(timeout_ms)?;write_all_deadline(buf,n,dl)?
+ write_all_deadline(buf,n,deadline_after(timeout_ms)?) !timeout {_reset();fail net} !net {fail net}
 
 /// Sends `s` before one absolute deadline. Deadline or I/O failure closes the stream.
 TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
@@ -193,19 +190,23 @@ TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
 
 // Pass the original blocking mode for each part. Finish with last=true or close the stream.
 pkg TcpStream.write_part_deadline(s str,deadline_ns uint,blocking,last bool) uint!net uses io net:
+ _write_before(s,deadline_ns,blocking,last) !timeout {_reset();fail net} !net {fail net}
+
+TcpStream._write_before(s str,deadline_ns uint,blocking,last bool) uint!net|timeout uses io net:
  open&&fd>=0 else net
  if !nonblock:
   if s.len==0: return 0
   set_nonblock(true) !net {_reset();fail net}
- wait=blocking
+ ready=if blocking: 0 else: POLL_OUT
  rest=s
  while rest.len>0:
-  rv=0
-  if wait:
-   rv=wait_io_deadline(POLL_OUT,deadline_ns,0) !_ {_reset();fail net}
-   if (rv&POLL_ERR)!=0 {_reset();fail net}
-  elif clock_ns()>=deadline_ns {_reset();fail net}
-  wait=true
+  rv=wait_io_deadline(POLL_OUT,deadline_ns,ready) !timeout {
+   if rest.len!=s.len {_reset();fail net}
+   if blocking&&last: _restore_blocking()?
+   fail timeout
+  } !net {_reset();fail net}
+  if (rv&POLL_ERR)!=0 {_reset();fail net}
+  ready=0
   w=tcp.write_once(fd,open,rest) !wouldblock {
    // Peer EOF can keep poll ready even when the send buffer is full.
    if (rv&POLL_HUP)!=0 {

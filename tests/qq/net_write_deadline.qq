@@ -1,0 +1,34 @@
+import std/net
+
+_write(writer *net.TcpStream,s str,deadline uint)!net|timeout uses io mem net:
+ // The string remains live through the write.
+ writer.write_all_deadline(s.ptr,s.len,deadline)?
+
+test "a write that expires before sending any bytes can be retried":
+ for nb in [false,true]:
+  use listener=net.listen("127.0.0.1",0)?
+  use tx=net.connect("127.0.0.1",listener.port()?)?
+  use rx=listener.accept()?
+  tx.set_nonblock(nb)?
+  fd=tx.fd
+  late=false
+  _write(&tx,"first",clock_ns()) !timeout {late=true} !net {trap()}
+  assert(late&&tx.open&&tx.fd==fd&&tx.nonblock==nb)
+  _write(&tx,"again",net.deadline_after(1000)?)?
+  buf byte[5]
+  rx.read_exact_timeout(buf[..],1000)?
+  assert(buf[..] as str=="again"&&tx.nonblock==nb)
+
+test "invalid timeouts preserve the stream until a protocol write expires":
+ use listener=net.listen("127.0.0.1",0)?
+ use tx=net.connect("127.0.0.1",listener.port()?)?
+ use rx=listener.accept()?
+ fd=tx.fd
+ invalid int[3]=[0,-1,net.MAX_IO_TIMEOUT_MS+1]
+ for ms in invalid:
+  rejected=false
+  _=tx.write_str_timeout("message",ms) !net {rejected=true;0}
+  assert(rejected&&tx.open&&tx.fd==fd&&!tx.nonblock)
+ failed=false
+ _=tx.write_str_deadline("message",clock_ns()) !net {failed=true;0}
+ assert(failed&&!tx.open&&tx.fd < 0)

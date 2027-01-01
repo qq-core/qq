@@ -32,7 +32,7 @@ read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
  if !expires: _=tx.write_some("x")?
  dl=net.deadline_after(if early:7 else:15_000)?
  buf byte[1]=['z']
- n=rx.read_once_deadline(buf[..],dl) !timeout {
+ n=rx.read_into_deadline(buf[..],dl) !timeout {
   if (!late&&!expires)||buf[0]!='z'||!rx.open||rx.nonblock: return 41
   if net.deadline_remaining(dl)!=0: return 42
   if late&&(rx.read_into(buf[..])?!=1||buf[0]!='x'): return 46
@@ -114,7 +114,7 @@ idle_case(mode str) int uses alloc io mem net sync:
 // A static interpreter has no dynamic loader. Check the real clock and socket state.
 read_expired(rx *net.TcpStream,limit uint) bool uses io net:
  buf byte[1]=['z']
- _=rx.read_once_deadline(buf[..],limit) !timeout {
+ _=rx.read_into_deadline(buf[..],limit) !timeout {
   return net.deadline_remaining(limit)==0&&buf[0]=='z'&&rx.open&&!rx.nonblock
  } !net {return false}
  false
@@ -125,7 +125,7 @@ live_case(rx *net.TcpStream,tx *net.TcpStream) int uses io net:
  if tx.write_str_deadline("x",dl)?!=1||tx.nonblock||!rx.poll_read(2000): return 82
  if !read_expired(rx,clock_ns()): return 83
  buf byte[1]
- n=rx.read_once_deadline(buf[..],dl) !_ {return 84}
+ n=rx.read_into_deadline(buf[..],dl) !_ {return 84}
  if n!=1||buf[0]!='x'||rx.nonblock||net.deadline_remaining(dl)<=0: return 85
  _=tx.write_str_deadline("y",clock_ns()) !net {
   if tx.open||tx.nonblock||tx.fd>=0||rx.read_into(buf[..])?!=0: return 86

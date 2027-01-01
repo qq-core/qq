@@ -136,7 +136,7 @@ Conn.read_raw(buf bytes,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses 
    http_frame.shift_buf(&rbuf,n,rbuf.len - n)
   return n
  if !conn.is_open(&stream): fail net
- stream.read_into_deadline(buf,net.deadline_after(timeout_ms)?)?
+ stream.read_after_poll(buf,net.deadline_after(timeout_ms)?,0)?
 /// Writes raw protocol bytes directly to the underlying TCP stream (e.g. after `101 Switching Protocols`).
 Conn.write_raw(data str,timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS) uint!net uses io net:
  if !conn.is_open(&stream): fail net

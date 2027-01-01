@@ -110,7 +110,7 @@ Reader.read_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) ws.Eve
  while true:
   clock_ns()<deadline_ns else timeout
   if buffered()==0:
-   n=conn.read_once_deadline(_data[..],deadline_ns)?
+   n=conn.read_into_deadline(_data[..],deadline_ns)?
    n>0 else eof
    _pos=0;_end=n
   if event=_feed(session)?:
