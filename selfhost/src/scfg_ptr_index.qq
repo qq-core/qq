@@ -5,11 +5,15 @@ import scfg_sum_util;import std/vec;import safety_util
 pkg struct ScfgPointerPrefix:
  key uint
  exact bool
- direct bool
+ direct,conditional bool
 
 _push_pointer_prefix(out *Vec<ScfgPointerPrefix>,item ScfgPointerPrefix) uses alloc:
  for i..out.len:
-  if out[i].key==item.key {out[i].exact=out[i].exact&&item.exact;out[i].direct=out[i].direct||item.direct;return}
+  if out[i].key==item.key:
+   out[i].exact=out[i].exact&&item.exact
+   out[i].direct=out[i].direct||item.direct
+   out[i].conditional=out[i].conditional||item.conditional
+   return
  out.push(item)
 
 _slice_ty(sm *Sema,eid uint) bool:
@@ -31,27 +35,46 @@ _uncertain_address(sm *Sema,eid,depth uint) bool:
  if ex.kind==EK_CAST: return _uncertain_address(sm,ex.b,depth+1)
  false
 
-_deref_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,base,depth uint) Vec<ScfgPointerPrefix> uses alloc:
+// A store through a local pointer can put record fields on its binding.
+// Projections on a parameter can instead describe external storage.
+pkg binding_fields(deps const *Vec<ScfgDep>,key uint) bool:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||(key & (1<<52))!=0: return false
+ root=key_root_only(key)
+ for i..deps.len:
+  place=deps[i].place
+  if place==key||key_root_only(place)!=root||(place & (1<<52))!=0: continue
+  if dep_physical(deps[i])&&copy_dep_place(place,key,key)!=NO: return true
+ false
+
+_deref_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,base,depth uint,
+ selecting bool=false) Vec<ScfgPointerPrefix> uses alloc:
  out=vec.new<ScfgPointerPrefix>()
  if depth>=16: return out
  addressed=_address_target(sm,base,0)
- if addressed!=NO: return _resolve_prefixes(sm,cfg,old,addressed,depth+1)
- use bases=_resolve_prefixes(sm,cfg,old,base,depth+1)
+ if addressed!=NO: return resolve_prefixes(sm,cfg,old,addressed,depth+1)
+ use bases=resolve_prefixes(sm,cfg,old,base,depth+1)
  for bi..bases.len:
   src=bases[bi]
+  // A conditional pointer replacement can carry fields on the resolved slot.
+  if selecting&&binding_fields(old,src.key):
+   _push_pointer_prefix(&out,ScfgPointerPrefix{key=src.key exact=src.exact conditional=true})
   for di..old.len:
+   if old[di].place!=src.key: continue
    d=old[di]
-   if d.place!=src.key||!dep_physical(d): continue
-   exact=src.exact&&(d.flags & 1)!=0&&(d.flags & 2)==0&&d.gen==0
-   _push_pointer_prefix(&out,ScfgPointerPrefix{key=d.target exact=exact direct=false})
+   if !dep_physical(d): continue
+   // A conditional address still names an exact field on the path that takes it.
+   exact=src.exact&&(d.flags & 1)!=0&&d.gen==0
+   conditional=src.conditional||(d.flags & 2)!=0
+   _push_pointer_prefix(&out,ScfgPointerPrefix{key=d.target =exact =conditional})
  out
 
-_resolve_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,eid,depth uint) Vec<ScfgPointerPrefix> uses alloc:
+pkg resolve_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,
+ eid,depth uint) Vec<ScfgPointerPrefix> uses alloc:
  out=vec.new<ScfgPointerPrefix>()
  if depth>=16||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return out
  ex=sm.ctx.exprs[eid]
- if ex.kind==EK_ADDROF||ex.kind==EK_TRY: return _resolve_prefixes(sm,cfg,old,ex.a,depth+1)
- if ex.kind==EK_CAST: return _resolve_prefixes(sm,cfg,old,ex.b,depth+1)
+ if ex.kind==EK_ADDROF||ex.kind==EK_TRY: return resolve_prefixes(sm,cfg,old,ex.a,depth+1)
+ if ex.kind==EK_CAST: return resolve_prefixes(sm,cfg,old,ex.b,depth+1)
  if ex.kind==EK_DEREF: return _deref_prefixes(sm,cfg,old,ex.a,depth+1)
  if ex.kind==EK_INDEX&&pointer_expr(sm,ex.a):
   out=_deref_prefixes(sm,cfg,old,ex.a,depth+1)
@@ -61,9 +84,16 @@ _resolve_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,eid,depth uin
   return out
  if ex.kind==EK_FIELD:
   if ex.a>=sm.einfo.len||sm.einfo[eid].rk!=RK_FIELD: return out
-  if pointer_expr(sm,ex.a): out=_deref_prefixes(sm,cfg,old,ex.a,depth+1)
-  else: out=_resolve_prefixes(sm,cfg,old,ex.a,depth+1)
+  if pointer_expr(sm,ex.a): out=_deref_prefixes(sm,cfg,old,ex.a,depth+1,true)
+  else: out=resolve_prefixes(sm,cfg,old,ex.a,depth+1)
   for i..out.len: out[i].key=compose_field_key(out[i].key,sm.einfo[eid].r2)
+  // A weak pointer store keeps the previous owner and installs the
+  // incoming record's fields on the binding. Follow both alternatives.
+  if out.len!=0&&pointer_expr(sm,eid):
+   key=expr_place_key(sm,cfg.fn_id,eid)
+   if key==NO||key_root_only(key)==key: return out
+   for i..out.len: if out[i].key==key: return out
+   if has_dep_at(old,key,true): out.push(ScfgPointerPrefix{=key exact=true conditional=true})
   return out
  key=expr_place_key(sm,cfg.fn_id,eid)
  if key!=NO: out.push(ScfgPointerPrefix{key=key exact=true direct=false})
@@ -78,7 +108,7 @@ pkg pointer_prefixes(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,
   out.push(ScfgPointerPrefix{key=dst_root exact=true direct=false});return out
  if !(ex.kind in EK_INDEX,EK_DEREF,EK_FIELD)||!pointer_expr(sm,ex.a): return out
  base=ex.a
- out=_resolve_prefixes(sm,cfg,old,base,0)
+ out=resolve_prefixes(sm,cfg,old,base,0)
  addressed=_address_target(sm,base,0)
  if addressed!=NO:
   if out.len==0: return out

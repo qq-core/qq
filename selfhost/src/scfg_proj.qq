@@ -4,6 +4,7 @@ import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops
 import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
 import scfg_ptr_index; import scfg_ptr_index.*
 import scfg_optional_address;import scfg_element_address
+import scfg_table_slots
 
 _expr_type_kind(sm *Sema,id uint) uint:
  ty=if id!=NO&&id<sm.einfo.len: sm.einfo[id].ty else: NO
@@ -324,6 +325,8 @@ pkg assign_indexed(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old cons
  if !is_view_ty(sm, elem): return false
  key=place_key(cfg, op.dst); use tables=vec.new<uint>(); table_targets(old, key, t.kind==K_SLICE, &tables)
  use deps=vec.new<ScfgDep>(); collect_source_deps(old, place_key(cfg, op.src), &deps)
+ if t.kind in K_ARRAY,K_SLICE:
+  scfg_table_slots.indexed(sm,cfg,st,op,old,&deps,key,ty)
  for i..deps.len:
   d=deps[i]; kind=if d.kind==SC_DEP_TABLE: SC_DEP_EMBEDDED_TABLE as byte else: d.kind
   for j..tables.len:
@@ -377,30 +380,36 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
  for prefix in prefixes:
   if prefix.direct:
    tgt=if prefix.exact: prefix.key else: prefix.key|1<<52
-   d=ScfgDep{place=prefix.key target=tgt gen=0 origin=op.span kind=0 flags=if prefix.exact: 1 else: 3}
+   flags=if prefix.exact&&!prefix.conditional: 1 else: 3
+   d=ScfgDep{place=prefix.key target=tgt origin=op.span flags=flags as byte}
    aliases.push(WriteAlias{d prefix.key true})
    continue
   start=aliases.len
   for i..old.len:
+   if old[i].place!=prefix.key: continue
    d=old[i]
-   if d.place!=prefix.key||!dep_physical(d): continue
+   if !dep_physical(d): continue
    if has_with && d.target==with_key && (with_is_val || d.kind==2): d.flags|=1
-   if !prefix.exact { d.target|=1 << 52; d.flags|=2 }
+   if !prefix.exact: d.target|=1<<52
+   if !prefix.exact||prefix.conditional: d.flags|=2
    aliases.push(WriteAlias{d prefix.key false})
   pro=key_root_only(prefix.key)
   if aliases.len!=start||prefix.key==pro: continue
   for i..old.len:
+   if old[i].place!=pro: continue
    d=old[i]
    b_addr=has_with && d.target==with_key && (with_is_val || d.kind==2)
-   if d.place!=pro || !((d.flags & 1)!=0 || b_addr) || !dep_physical(d): continue
+   if ((d.flags & 1)==0&&!b_addr)||!dep_physical(d): continue
    tgt0=copy_dep_place(prefix.key,d.target,pro)
    if tgt0==NO: continue
    for j..old.len:
+    if old[j].place!=tgt0: continue
     ch=old[j]
-    if ch.place!=tgt0||!dep_physical(ch): continue
+    if !dep_physical(ch): continue
     ch.flags|=(d.flags & 2)
     if ch.gen==0: ch.gen=d.gen
-    if !prefix.exact {ch.target|=1 <<52;ch.flags|=2}
+    if !prefix.exact: ch.target|=1<<52
+    if !prefix.exact||prefix.conditional: ch.flags|=2
     aliases.push(WriteAlias{ch prefix.key false})
  if is_sc&&aliases.len==1&&!aliases[0].direct:
   use saved=scfg_assign.scalar_siblings(sm,cfg,st,op,aliases[0].dep)

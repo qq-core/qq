@@ -1,0 +1,253 @@
+/// Local addresses stored in records and indexed rows.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_element_address
+import scfg_assign
+import scfg_ptr_index
+import scfg_typed_path: ScfgTypedPath
+import scfg_sum_util: decode_path,project_write,ScfgSum,ScfgStoreEdge
+import scfg_typed_returns: ptr_fits
+import scfg_call_loans: argument_index
+import scfg_reach
+import scfg_call_store: StoreContent,prepare_fields,current_address
+import safety_util
+import std/vec
+
+// A slice can start at any row. Descendant loans may be the only
+// evidence for a row when no loan covers the whole record.
+pkg slice_rows(old const *Vec<ScfgDep>,dst uint,rows *Vec<uint>) uses alloc:
+ for d in *old:
+  if d.place==dst&&d.kind>=SC_DEP_TABLE&&d.gen==0: _rows(old,d.target,rows)
+
+_rows(old const *Vec<ScfgDep>,table uint,rows *Vec<uint>) uses alloc:
+ for q in *old:
+  if !dep_physical(q): continue
+  row=_row(table,q.place)
+  if row!=NO&&!safety_util.has_u(rows,row): rows.push(row)
+
+_row(table,place uint) uint:
+ if key_root_only(table)!=key_root_only(place)||saturated_path(place): return NO
+ prefix=key_field_tag(table)
+ tag=key_field_tag(place)
+ while tag>prefix:
+  parent=parent_tag(tag)
+  if parent==prefix: return compose_field_key(table,last_field(tag))
+  tag=parent
+ NO
+
+// On a normal return, an in-bounds index into a one-element array
+// must have selected its only row, even through a subslice.
+pkg singleton(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,dst,ty,row uint) bool:
+ table=dst
+ arr=ty
+ if sm.tys[ty].kind==K_SLICE:
+  table=NO
+  for d in *old:
+   if d.place!=dst||d.kind<SC_DEP_TABLE: continue
+   if table!=NO||d.kind!=SC_DEP_TABLE||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+   table=d.target
+  arr=scfg_element_address.owner_type(sm,cfg,table)
+ if arr>=sm.tys.len||sm.tys[arr].kind!=K_ARRAY||sm.tys[arr].b!=1||sm.tys[arr].a!=sm.tys[ty].a: return false
+ if key_root_kind(table)!=SC_ROOT_LOCAL||table!=key_root_only(table): return false
+ if row!=compose_field_key(table,0): return false
+ // An indexed write can leave the old field address in place and
+ // attach its replacement to the whole array. A whole-value loan
+ // can stand for a field only when it duplicates that field.
+ for d in *old:
+  if !dep_physical(d)||!(d.place in table,row,dst): continue
+  if table!=dst&&d.place==dst&&d.kind==SC_DEP_TABLE: continue
+  if d.kind!=1||d.gen!=0||d.storage_place!=0: return false
+  copy=d
+  // Borrowing a slice and storing an element strip the address bit.
+  // Restore it for comparison with the original field loan only.
+  if d.place!=row: copy.flags|=1
+  if copy.flags!=1: return false
+  duplicate=false
+  for p in *old:
+   if p.place==row||(p.place & (1<<52))!=0||_row(table,p.place)!=row: continue
+   copy.place=p.place
+   if p==copy {duplicate=true;break}
+  if !duplicate: return false
+ true
+
+// Only an address without a projected subtree can be replaced on its own.
+_leaf(deps const *Vec<ScfgDep>,key uint) bool:
+ if scfg_assign.local_address(deps,key)==NO: return false
+ for d in *deps:
+  if d.place!=key&&copy_dep_place(d.place,key,key)!=NO: return false
+ true
+
+// The root keeps the lifetime of every element. Calls through a row
+// also need the local addresses stored in individual record fields.
+pkg indexed(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,old,deps const *Vec<ScfgDep>,
+ key,table_ty uint) uses alloc:
+ elem=sm.tys[table_ty].a
+ if elem>=sm.tys.len||sm.tys[elem].kind!=K_STRUCT||st.saturated||st.trust_depth!=0: return
+ p=cfg.places[op.dst]
+ if p.projection_n==0||cfg.projections[p.projection_s].kind!=SC_PROJ_INDEX: return
+ path=0
+ ty=elem
+ for i in 1..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  if pr.kind!=SC_PROJ_FIELD||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return
+  si=sm.structs[sm.tys[ty].a]
+  if pr.value>=si.f_n: return
+  ty=sm.sfields[si.f_s+pr.value].ty
+  path=compose_field_key(path,pr.value)
+ if saturated_path(path)||ty>=sm.tys.len||!(sm.tys[ty].kind in K_STRUCT,K_PTR): return
+ src=place_key(cfg,op.src)
+ use rows=vec.new<uint>()
+ if sm.tys[table_ty].kind==K_SLICE: slice_rows(old,key,&rows)
+ else: _rows(old,key,&rows)
+ exact=rows.len==1&&singleton(sm,cfg,old,key,table_ty,rows[0])
+ for row in rows:
+  if key_root_kind(row)!=SC_ROOT_LOCAL||(row & (1<<52))!=0: continue
+  slot=append_suffix(row,key_field_tag(path),0)
+  if saturated_path(slot): continue
+  // A weak write may leave the old address in place. This also holds
+  // when the new value has no local address we can follow.
+  weaken(st,slot)
+  if src==NO||saturated_path(src): continue
+  for d in *deps:
+   if d.kind!=1||d.gen!=0||(d.flags & 1)==0||d.storage_place!=0: continue
+   if key_root_kind(d.target)!=SC_ROOT_LOCAL||(d.target & (1<<52))!=0: continue
+   dst=copy_dep_place(d.place,slot,src)
+   if dst==NO||saturated_path(dst)||(dst & (1<<52))!=0: continue
+   replace=exact&&dst!=row&&d.flags==1&&_leaf(deps,d.place)&&_leaf(old,dst)
+   if replace: st.clear_deps_of(dst)
+   _=st.add_dep(dst,d.target,0,d.origin,d.kind,d.flags,conditional_on_insert=!replace)
+
+// An exact incoming address preserves coverage of the written field.
+// Its descendants still need independent coverage after the update.
+pkg weaken(st *ScfgState,slot uint,supplied bool=false):
+ for i..st.deps.len:
+  q=st.deps[i]
+  if ((q.flags & 1)==0&&!scfg_reach.covers(q))||copy_dep_place(q.place,slot,slot)==NO: continue
+  st.deps[i].flags|=2
+  st.deps[i].covered=supplied&&q.place==slot&&scfg_reach.covers(q)
+
+_supplies(c const *StoreContent,slot uint) bool:
+ if c.deps.len!=1: return false
+ d=&c.deps[0]
+ if d.place!=c.key||d.kind!=1||d.gen!=0||d.flags!=1||d.storage_place!=0: return false
+ d.target!=slot&&key_root_kind(d.target)==SC_ROOT_LOCAL&&(d.target & (1<<52))==0&&!saturated_path(d.target)
+
+// A conditional write keeps all prior owners.
+pkg install(st *ScfgState,c *StoreContent,slot uint,required bool) bool uses alloc:
+ whole=!saturated_path(slot)&&st.trust_depth==0
+ replace=required&&whole&&!st.saturated
+ if !replace&&whole&&!st.saturated:
+  if safety_util.has_u(&c.installed,slot): return true
+  c.installed.push(slot)
+ prepare_fields(st,c,slot,replace)
+ if replace: st.clear_deps_of(slot)
+ else: weaken(st,slot,whole&&!st.saturated&&_supplies(c,slot))
+ for d in c.deps:
+  key=copy_dep_place(d.place,slot,c.key)
+  if key==NO: key=slot
+  _=st.add_dep(key,d.target,d.gen,d.origin,d.kind,d.flags,
+   d.storage_place,d.storage_tail,conditional_on_insert=!replace)
+ // A known local slot now contains both alternatives on a bypass.
+ // A second untyped propagation would erase incoming address identity.
+ whole&&!st.saturated
+
+// Resolve a single address without allocating a work list. At a join,
+// collect the reachable local addresses at each remaining load.
+pkg follow(st *ScfgState,c *StoreContent,deps const *Vec<ScfgDep>,start,key uint,
+ path ScfgTypedPath,required bool) bool uses alloc:
+ fields=decode_path(key_field_tag(path.key))
+ if !fields.ok: return false
+ use keys=vec.new<uint>()
+ first=0
+ j=0
+ complete=true
+ for i..path.len:
+  if (path.loads & (1<<i))!=0:
+   // A pointer binding may itself hold the fields selected by the next step.
+   select=i+1<path.len&&(path.loads & (2<<i))==0
+   if keys.len==0:
+    carried=select&&scfg_ptr_index.binding_fields(deps,key)
+    if carried:
+     if !has_dep_at(deps,key,true): continue
+    else:
+     slot=scfg_assign.local_address(deps,key)
+     if slot!=NO:
+      key=slot
+      continue
+    keys.push(key)
+   end=keys.len
+   for k in first..end:
+    src=keys[k]
+    known=false
+    if select&&scfg_ptr_index.binding_fields(deps,src):
+     if !safety_util.has_u(&keys,src,end): keys.push(src)
+     known=!has_dep_at(deps,src,true)
+    for d in *deps:
+     if d.place!=src||!dep_physical(d): continue
+     if d.kind>2||d.gen!=0||d.storage_place!=0||key_root_kind(d.target)!=SC_ROOT_LOCAL||(d.target & (1<<52))!=0:
+      complete=false
+      continue
+     // A merge can retain a possible address as a plain loan.
+     if (d.flags & 1)==0||d.kind!=1: complete=false
+     elif (d.flags & 2)==0||d.covered: known=true
+     if !safety_util.has_u(&keys,d.target,end): keys.push(d.target)
+    if !known: complete=false
+   if keys.len==end: return false
+   first=end
+  else:
+   if j>=fields.len: return false
+   if keys.len==0:
+    key=compose_field_key(key,fields.fields[j])
+    if saturated_path(key): return false
+   else:
+    for k in first..keys.len: keys[k]=compose_field_key(keys[k],fields.fields[j])
+   j++
+ if keys.len==0:
+  if key==start: return false
+  return install(st,c,key,required)
+ // Repeating a complete weak update as an untyped store would discard
+ // the addresses needed by a later write through one of these slots.
+ for k in first..keys.len:
+  if keys[k]==start||saturated_path(keys[k])||!install(st,c,keys[k],false): complete=false
+ complete
+
+// A two-source transfer must account for every store. Check both
+// parameter mappings before treating either store as a replacement.
+_pair(sum const *ScfgSum,edge ScfgStoreEdge,other uint) bool:
+ fid=edge.fid
+ if fid>=sum.store_n.len||sum.store_n[fid]!=2: return false
+ for i..2:
+  e=sum.stores[sum.store_s[fid]+i]
+  if e.src_slot==edge.src_slot: continue
+  if e.dst_slot!=edge.dst_slot||e.dst_path!=edge.dst_path||e.src_slot!=other: return false
+  return (e.src_path in 0,NO)&&!e.borrow_src&&!e.arena_src
+ false
+
+// Each source of a joined value has a separate store edge. Resolve
+// both inputs together so neither edge can erase the other input.
+pkg joined(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>,op ScfgOp,
+ sum const *ScfgSum,edge ScfgStoreEdge,arg,dst,other,target,formal uint,
+ path ScfgTypedPath,c *StoreContent,required bool) bool uses alloc:
+ if st.saturated||st.trust_depth!=0||path.loads!=1||path.len<2: return false
+ if !_pair(sum,edge,other)||!ptr_fits(sm,target,formal): return false
+ owner=scfg_assign.local_address(old,dst)
+ if owner==NO: owner=current_address(sm,cfg,st,old,arg,dst)
+ if owner==NO||saturated_path(owner): return false
+ slot=project_write(owner,path.key)
+ if saturated_path(slot)||!_supplies(c,slot): return false
+ ai=argument_index(sm,op.origin_expr,op.target,other) else return false
+ if op.aux+ai>=cfg.values.len: return false
+ expr=sm.ctx.cargs[sm.ctx.exprs[op.origin_expr].d+ai].val
+ if expr>=sm.einfo.len||!ptr_fits(sm,sm.einfo[expr].ty,formal): return false
+ key=place_key(cfg,cfg.values[op.aux+ai])
+ use second=StoreContent{=key deps=vec.new<ScfgDep>()}
+ collect_source_deps(old,key,&second.deps)
+ if !_supplies(&second,slot): return false
+ if !install(st,c,slot,required): return false
+ d=second.deps[0]
+ if d.target!=c.deps[0].target:
+  if required: weaken(st,slot,true)
+  _=st.add_dep(slot,d.target,0,d.origin,d.kind,d.flags|2)
+ !st.saturated

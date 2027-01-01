@@ -297,14 +297,18 @@ pkg selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,keys *V
    for j in first..end:
     key=keys[j];count=0;conditional=false
     for k..deps.len:
+     if deps[k].place!=key: continue
      d=deps[k]
-     if d.place!=key||!dep_physical(d): continue
+     if !dep_physical(d): continue
      // Closing a returned pointer needs its possible owners. Only a store needs proof of an exact address.
      if d.storage_place!=0||d.kind>2||(d.target & (1<<52))!=0: return NO
      if !closing&&(d.gen!=0||((d.flags & 1)==0&&(!bound||d.kind==1))): return NO
      count++
      if (d.flags & 2)!=0: conditional=true
      if !safety_util.has_u(keys,d.target,end): keys.push(d.target)
+    if ptr&&!scalar&&!closing&&scfg_ptr_index.binding_fields(deps,key):
+     if !safety_util.has_u(keys,key,end): keys.push(key)
+     count++
     if count==0||(conditional&&count==1):
      if !(key_root_kind(key) in SC_ROOT_PARAM,SC_ROOT_GLOBAL): return NO
      if !safety_util.has_u(keys,key,end): keys.push(key)

@@ -7,10 +7,12 @@ import tempfile
 
 if __package__:
     from .cases.escapes import CASES as ESCAPES
+    from .cases.scfg_table_slots import table_slots
     from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
     from cases.escapes import CASES as ESCAPES
+    from cases.scfg_table_slots import table_slots
     from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
@@ -48,7 +50,105 @@ read() uint uses alloc:
             yield f"stored_{label}_{owner}", source, expected
 
 
-def cases():
+def through_addresses():
+    # A write through a copy of a pointer can reach the caller. A write
+    # to the copy itself cannot change the caller's binding.
+    both = ("previous", "current")
+    for label, body, owners in (
+        ("conditional", "if active: **slot=item", both),
+        ("joined", "if active: set(*slot,item)\n else: set(*slot,item)", ("current",)),
+        ("forwarded", "link=Link{slot}\n ref=&link\n if active: return\n set(*ref.slot,item)", both),
+        ("local", "copy=**slot\n ref=&copy\n *ref=item", ("previous",)),
+        ("rebound", "copy=**slot\n ref=&copy\n link=&ref\n if active: *link=*slot\n *ref=item", both),
+        ("through", "copy=*slot\n ref=&copy\n **ref=item", ("current",)),
+        ("choice", "**slot=item", both),
+        ("rows", "*rows[if active: 0 else: 1].slot=item", both),
+        ("declared", "selected=rows[if active: 0 else: 1]\n *selected.slot=item", both),
+    ):
+        parameter = "slot ***Pair"
+        setup = "slot=&p"
+        argument = "&slot"
+        if label == "choice":
+            setup = "q=left\n slot=if active: &p else: &q"
+        if label in ("rows", "declared"):
+            parameter = "rows []Row"
+            setup = "q=left\n rows=[Row{&p},Row{&q}]"
+            argument = "rows[..]"
+        for owner in ("previous", "current", "adjacent"):
+            source = f"""mut previous=[4,5]
+mut current=[6,7]
+mut adjacent=[8,9]
+struct Pair: first,second *uint
+struct Link: slot ***Pair
+struct Row: slot **Pair
+set(slot **Pair, item *Pair): *slot=item
+store(active bool, {parameter}, item *Pair):
+ {body}
+read(active bool, left,right *Pair) uint uses state:
+ left.first=&previous[0]
+ right.first=&current[0]
+ right.second=&adjacent[0]
+ p=left
+ {setup}
+ store(active,{argument},right)
+ saved={owner}[..]
+ *p.first=3
+ saved[0]
+"""
+            expected = (("E130", len(source.splitlines()), 2),) if owner in owners else ()
+            yield f"pointer_slot_{label}_{owner}", source, expected
+    for label, body in (("copy", "copy=*slot\n ref=&copy\n *ref=item"), ("caller", "*slot=item")):
+        source = f"""struct Pair: first,second *uint
+store(slot **Pair, item *Pair):
+ {body}
+read(slot **Pair):
+ a=4
+ b=5
+ item=Pair{{&a,&b}}
+ store(slot,&item)
+"""
+        expected = (("E122", len(source.splitlines()), 2),) if label == "caller" else ()
+        yield "pointer_slot_lifetime_" + label, source, expected
+
+    # Both a direct write and a call follow the two addresses at the join.
+    for label, write, slot in (
+        ("call", "store(link,item)", "right"),
+        ("alias", "ref=&link\n store(*ref,item)", "right"),
+        ("first", "*link.dest=item", "left"),
+        ("second", "*link.dest=item", "right"),
+    ):
+        for owner in ("previous", "current", "adjacent"):
+            source = f"""mut previous=[4,5]
+mut current=[6,7]
+mut adjacent=[8,9]
+struct Pair: first,second *uint
+struct Link: dest **Pair
+pick(active bool, dest **Link, item *Link):
+ if active: *dest=item
+store(link *Link, item *Pair): *link.dest=item
+read(active bool, a,b,item *Pair) uint uses state:
+ {"a" if slot == "left" else "b"}.first=&previous[0]
+ item.first=&current[0]
+ item.second=&adjacent[0]
+ left=a
+ right=b
+ p=Link{{&left}}
+ q=Link{{&right}}
+ link=&p
+ pick(active,&link,&q)
+ {write}
+ saved={owner}[..]
+ *{slot}.first=3
+ saved[0]
+"""
+            expected = () if owner == "adjacent" else (("E130", len(source.splitlines()), 2),)
+            yield f"pointer_slot_chain_{label}_{owner}", source, expected
+
+
+def cases(*, selfhost_only=False):
+    if selfhost_only:
+        yield from through_addresses()
+        yield from table_slots()
     yield from stored_paths()
     # A capture names an enclosing slot. A parameter binding belongs to this call.
     for label, kind, init, local, source in (
@@ -380,7 +480,7 @@ def main():
     passed = total = 0
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_forwarded_store_", dir=ROOT / "target") as folder:
-        for name, source, expected in cases():
+        for name, source, expected in cases(selfhost_only=len(compilers) == 1):
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source, encoding="utf-8")

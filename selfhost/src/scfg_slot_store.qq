@@ -1,0 +1,488 @@
+/// Resolve stores of record pointers after the ordinary summaries converge.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_sum_copies: direct_callee,fresh_temp
+import scfg_typed_path.*
+import safety_util
+import std/vec
+
+pkg struct Transfer:
+ fid,dst,src,other uint
+ path,alternate ScfgTypedPath
+ required,indexed,local,repeated bool
+
+struct _Forward:
+ fid,callee,next,start,count uint
+ required,repeated bool
+
+// Give each forwarding call a span of origins in parameter order.
+// The source and destination can occur anywhere in the signature.
+pkg struct Routes:
+ edges Vec<_Forward>
+ args Vec<_Origin>
+
+pkg Routes.close() uses alloc:
+ edges.close()
+ args.close()
+
+struct _Stack: rows ScfgProjection[32]
+struct _Origin:
+ slot,ty,other uint
+ path,alternate ScfgTypedPath
+ indexed,local,address bool
+
+// Lowering records implicit field loads separately from explicit dereferences.
+_parameter(sm const *Sema,fid,slot uint,s const *_Stack,n uint) ?_Origin:
+ f=&sm.fns[fid]
+ if slot==0||slot>f.par_n: return none
+ ty=sm.fparams[f.par_s+slot-1].ty
+ path=ScfgTypedPath{}
+ indexed=false
+ for i..n:
+  if ty>=sm.tys.len: return none
+  pr=s.rows[n-i-1]
+  if pr.kind==SC_PROJ_INDEX:
+   if i!=0||sm.tys[ty].kind!=K_SLICE: return none
+   ty=sm.tys[ty].a
+   indexed=true
+   continue
+  if sm.tys[ty].kind==K_PTR:
+   ty=sm.tys[ty].a
+   path=typed_path_append(path,ScfgTypedPath{loads=1 len=1})
+   if pr.kind==SC_PROJ_DEREF: continue
+  if pr.kind!=SC_PROJ_FIELD||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return none
+  si=sm.structs[sm.tys[ty].a]
+  if pr.value>=si.f_n: return none
+  ty=sm.sfields[si.f_s+pr.value].ty
+  path=typed_path_field(path,pr.value)
+ if path.unknown||ty>=sm.tys.len: return none
+ _Origin{=slot =ty =path =indexed}
+
+// A join may choose two addresses in one argument or two incoming
+// pointers. Require every definition to agree on the type and form.
+_joined(sm const *Sema,cfg const *Scfg,key uint) ?_Origin:
+ out=_Origin{}
+ for i..cfg.ops.len:
+  op=cfg.ops[i]
+  if op.dst>=cfg.places.len||root_key(cfg,op.dst)!=key: continue
+  if (op.kind!=SC_COPY||op.flags!=0||op.subkind!=0||op.place!=NO||
+   cfg.places[op.dst].projection_n!=0): return none
+  a=_origin(sm,cfg,op.src,i,join=false) else return none
+  if a.indexed||a.local||a.address!=(a.path.len!=0): return none
+  if !a.address&&sm.tys[a.ty].kind!=K_PTR: return none
+  if out.slot==0:
+   out=a
+   continue
+  if out.ty!=a.ty||out.address!=a.address: return none
+  if !out.address:
+   if out.slot==a.slot: continue
+   if out.other!=0&&out.other!=a.slot: return none
+   out.other=a.slot
+  else:
+   if out.slot!=a.slot: return none
+   if a.path==out.path: continue
+   if out.alternate.len!=0&&out.alternate!=a.path: return none
+   out.alternate=a.path
+ if out.alternate.len==0&&out.other==0: return none
+ out
+
+// A copy is evaluated at its definition. A borrow reads the original
+// location later, so that location must stay stable until the load.
+_origin(sm const *Sema,cfg const *Scfg,pid,at uint,writing bool=false,join bool=true,fields uint=0) ?_Origin:
+ block=cfg.ops[at].block
+ end=at
+ path=_Stack{}
+ n=0
+ if fields!=0:
+  suffix=decode_path(fields)
+  if !suffix.ok||suffix.len>path.rows.len: return none
+  n=suffix.len
+  for i..n: path.rows[i]=ScfgProjection{kind=SC_PROJ_FIELD value=suffix.fields[n-i-1]}
+ for _..32:
+  if pid>=cfg.places.len: return none
+  p=cfg.places[pid]
+  if p.projection_n>path.rows.len-n: return none
+  for j..p.projection_n:
+   path.rows[n]=cfg.projections[p.projection_s+p.projection_n-1-j]
+   n++
+  if p.root_kind==SC_ROOT_PARAM: return _parameter(sm,cfg.fn_id,p.root,&path,n)
+  if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return none
+  // A write to a local copy ends there. Only a load through the copy
+  // reaches the caller's storage.
+  if writing&&(n==0||path.rows[0].kind!=SC_PROJ_DEREF): return none
+  key=root_key(cfg,pid)
+  pid=NO
+  while at>0:
+   at--
+   op=cfg.ops[at]
+   if op.block!=block:
+    if op.block!=cfg.entry: continue
+    // A local or temporary defined in the entry block can survive
+    // a branch evaluating a later operand. Reject competing definitions.
+    for later in cfg.ops:
+     if later.block==cfg.entry||root_key(cfg,later.dst)!=key: continue
+     ref=cfg.places[later.dst]
+     if ref.projection_n==0||cfg.projections[ref.projection_s].kind!=SC_PROJ_DEREF:
+      if !join||p.root_kind!=SC_ROOT_TEMP: return none
+      pair=_joined(sm,cfg,key) else return none
+      if n==0: return pair
+      if !pair.address||n!=1||path.rows[0].kind!=SC_PROJ_DEREF: return none
+      pair.address=false
+      return pair
+    block=op.block
+   if op.kind==SC_UNINIT&&root_key(cfg,op.place)==key: return none
+   if op.dst==NO||root_key(cfg,op.dst)!=key: continue
+   q=cfg.places[op.dst]
+   if q.projection_n!=0:
+    if op.kind!=SC_COPY||q.root_kind!=SC_ROOT_TEMP||q.projection_n>n: return none
+    same=true
+    for j..q.projection_n:
+     pr=cfg.projections[q.projection_s+j]
+     if pr.kind!=SC_PROJ_FIELD||path.rows[n-1-j].kind!=SC_PROJ_FIELD: return none
+     if pr.value!=path.rows[n-1-j].value: same=false
+    if !same: continue
+    n-=q.projection_n
+   if op.kind==SC_BORROW:
+    if op.subkind!=0||op.flags!=1||op.place>=cfg.places.len: return none
+    pid=op.place
+    addr=root_key(cfg,pid)
+    for j in at+1..end:
+     if root_key(cfg,cfg.ops[j].dst)==addr: return none
+    if n!=0:
+     if path.rows[n-1].kind==SC_PROJ_DEREF:
+      n--
+      if writing&&n==0&&cfg.places[pid].root_kind==SC_ROOT_LOCAL&&cfg.places[pid].projection_n==0:
+       return _Origin{local=true}
+     elif path.rows[n-1].kind!=SC_PROJ_FIELD: return none
+    else:
+     // A borrow of the final load passes its pointer to the callee.
+     v=cfg.places[pid]
+     if v.root_kind==SC_ROOT_LOCAL&&v.projection_n==0: return _Origin{local=true}
+     if v.root_kind!=SC_ROOT_PARAM||v.projection_n==0||v.projection_n>path.rows.len: return none
+     count=v.projection_n
+     load=cfg.projections[v.projection_s+count-1].kind==SC_PROJ_DEREF
+     if load: count--
+     for j..count: path.rows[j]=cfg.projections[v.projection_s+count-1-j]
+     arg=_parameter(sm,cfg.fn_id,v.root,&path,count) else return none
+     arg.address=!load
+     return arg
+   elif op.kind==SC_COPY:
+    if op.flags!=0||op.subkind!=0: return none
+    // The declaration can have the same origin as its initializer.
+    // Only the projection copy carries the index operand in place.
+    if op.place!=NO&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_INDEX:
+     if n>=path.rows.len: return none
+     path.rows[n]=ScfgProjection{kind=SC_PROJ_INDEX origin_expr=op.origin_expr}
+     n++
+     pid=op.src
+    else: pid=if op.place!=NO: op.place else: op.src
+   elif op.kind==SC_ASSIGN:
+    if op.flags!=0: return none
+    if op.subkind==0&&op.src==NO&&op.place==NO&&q.root_kind==SC_ROOT_TEMP&&n!=0: continue
+    if op.subkind!=AO_SET||op.place!=op.dst: return none
+    pid=op.src
+   else: return none
+   break
+  if pid==NO: return none
+ none
+
+// A store replaces a binding if every normal return crosses one of the
+// equivalent writes. Keep the previous value in loops and on bypass paths.
+_required(cfg const *Scfg,blocks uint,repeated *bool) ?bool:
+ if cfg.entry>=cfg.blocks.len: return none
+ required=true
+ targets=blocks
+ avoid=true
+ while avoid||targets!=0:
+  start=if avoid: cfg.entry else: ctz(targets)
+  if !avoid: targets&=targets-1
+  pending=1<<start
+  seen=0
+  while pending!=0:
+   b=ctz(pending)
+   pending&=pending-1
+   if avoid&&(blocks & (1<<b))!=0: continue
+   seen|=1<<b
+   i=cfg.blocks[b].terminator_op
+   if i>=cfg.ops.len: return none
+   op=cfg.ops[i]
+   if op.kind!=SC_EXIT: return none
+   if op.subkind==SC_RETURN:
+    if avoid: required=false
+    continue
+   if op.subkind!=SC_BRANCH||op.target>=cfg.blocks.len||op.target2>=cfg.blocks.len: return none
+   next=(1<<op.target)|(1<<op.target2)
+   if !avoid&&(next & blocks)!=0:
+    *repeated=true
+    if (next & (1<<start))!=0: return false
+   pending|=next & ~seen
+  avoid=false
+ required
+
+_assignment(sm const *Sema,cfg const *Scfg,i uint) ?Transfer:
+ op=cfg.ops[i]
+ dst=_origin(sm,cfg,op.dst,i,writing=true) else return none
+ if dst.local: return Transfer{fid=cfg.fn_id local=true}
+ // A record copy can forward a single pointer through inline fields.
+ // Trace the same typed selection through both sides of the assignment.
+ suffix=ScfgTypedPath{}
+ while dst.ty<sm.tys.len&&sm.tys[dst.ty].kind==K_STRUCT:
+  rec=&sm.structs[sm.tys[dst.ty].a]
+  field=NO
+  for j..rec.f_n:
+   ty=sm.sfields[rec.f_s+j].ty
+   if ty>=sm.tys.len: return none
+   if sm.tys[ty].kind in K_INT,K_FLOAT,K_BOOL: continue
+   if field!=NO: return none
+   field=j
+  if field==NO: return none
+  dst.ty=sm.sfields[rec.f_s+field].ty
+  suffix=typed_path_field(suffix,field)
+  if suffix.unknown: return none
+ path=dst.path;alternate=dst.alternate
+ if suffix.len!=0:
+  path=typed_path_append(path,suffix)
+  if alternate.len!=0: alternate=typed_path_append(alternate,suffix)
+  if path.unknown||alternate.unknown: return none
+ src=_origin(sm,cfg,op.src,i,fields=key_field_tag(suffix.key)) else return none
+ if src.local||src.address||src.indexed||src.path.len!=0||path.loads==0: return none
+ if src.slot==dst.slot||src.other==dst.slot: return none
+ if dst.ty!=src.ty||sm.tys[src.ty].kind!=K_PTR: return none
+ value=sm.tys[src.ty].a
+ if value>=sm.tys.len||sm.tys[value].kind!=K_STRUCT: return none
+ Transfer{fid=cfg.fn_id dst=dst.slot src=src.slot other=src.other
+  =path =alternate indexed=dst.indexed}
+
+_forward(sm *Sema,cfg const *Scfg,i uint,args *Vec<_Origin>) ?_Forward uses alloc:
+ op=cfg.ops[i]
+ callee=direct_callee(sm,op.origin_expr)
+ if callee>=sm.fns.len||callee==cfg.fn_id||sm.fns[callee].recv!=NO: return none
+ if op.aux+op.target>cfg.values.len||op.target!=sm.fns[callee].par_n: return none
+ edge=_Forward{fid=cfg.fn_id =callee start=args.len count=op.target}
+ args.grow_fill(edge.start+edge.count,_Origin{})
+ for k..op.target:
+  arg=safety_util.arg_to_param(sm,op.origin_expr,k)
+  if arg>=op.target||args[edge.start+arg].slot!=0: return none
+  src=_origin(sm,cfg,cfg.values[op.aux+k],i) else continue
+  if src.other!=0: continue
+  ty=sm.fparams[sm.fns[callee].par_s+arg].ty
+  if src.address:
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: continue
+   ty=sm.tys[ty].a
+  if src.local||src.ty==ty: args[edge.start+arg]=src
+ edge
+
+pkg collect(sm *Sema,cfg const *Scfg,rows *Vec<Transfer>,routes *Routes,count uint) uses alloc:
+ first=routes.args.len
+ prior=routes.edges.len
+ _collect(sm,cfg,rows,routes,count)
+ if prior==routes.edges.len: routes.args.truncate(first)
+
+_collect(sm *Sema,cfg const *Scfg,rows *Vec<Transfer>,routes *Routes,count uint) uses alloc:
+ fid=cfg.fn_id
+ if sm.fns[fid].recv!=NO||sm.fns[fid].ret!=T_VOID: return
+ blocks=0
+ repeated=false
+ call=false
+ row=Transfer{}
+ route=_Forward{}
+ for i..cfg.ops.len:
+  o=cfg.ops[i]
+  if o.kind==SC_CHECK_SEND||fresh_temp(cfg,&o): continue
+  if o.kind==SC_EXIT:
+   if !(o.subkind in SC_BRANCH,SC_RETURN): return
+   continue
+  if o.kind==SC_CALL:
+   if count!=1: return
+   edge=_forward(sm,cfg,i,&routes.args) else return
+   if blocks!=0:
+    if !call||edge.callee!=route.callee||edge.count!=route.count: return
+    for j..edge.count:
+     if routes.args[edge.start+j]!=routes.args[route.start+j]: return
+    routes.args.truncate(edge.start)
+   else:
+    route=edge
+    call=true
+  else:
+   if !(o.kind in SC_COPY,SC_ASSIGN,SC_BORROW): return
+   if o.dst==NO: continue
+   if o.dst>=cfg.places.len: return
+   p=cfg.places[o.dst]
+   if p.projection_n==0:
+    if !(p.root_kind in SC_ROOT_TEMP,SC_ROOT_LOCAL): return
+    continue
+   if o.kind==SC_COPY&&p.root_kind==SC_ROOT_TEMP&&o.place==NO: continue
+   if call||o.kind!=SC_ASSIGN||o.flags!=0||o.subkind!=AO_SET||o.dst!=o.place: return
+   r=_assignment(sm,cfg,i) else return
+   // A write through another alias may have rebound this local.
+   if blocks!=0&&(r.local||r!=row): return
+   row=r
+  if o.block>=cfg.blocks.len: return
+  if (blocks & (1<<o.block))!=0: repeated=true
+  blocks|=1<<o.block
+ if blocks==0: return
+ // Ordinary transfers have one edge. Only a proved source join
+ // can account for the two edges of a single assignment.
+ if (count==2)!=(row.other!=0): return
+ required=_required(cfg,blocks,&repeated) else return
+ if call:
+  route.required=required
+  route.repeated=repeated
+  routes.edges.push(route)
+ else:
+  row.required=required
+  row.repeated=repeated
+  rows.push(row)
+
+// Each forwarding function has only one callee. Recursive groups without
+// a concrete assignment cannot establish a transfer on their own.
+pkg resolve(rows *Vec<Transfer>,routes *Routes,n uint) uses alloc:
+ edges=&routes.edges
+ if rows.len==0||edges.len==0: return
+ use waiting=vec.filled<uint>(n,NO)
+ for j..edges.len:
+  callee=edges[j].callee
+  edges[j].next=waiting[callee]
+  waiting[callee]=j
+ i=0
+ while i<rows.len:
+  r=(*rows)[i]
+  i++
+  j=waiting[r.fid]
+  while j!=NO:
+   e=&edges[j]
+   j=e.next
+   if r.local:
+    rows.push(Transfer{fid=e.fid local=true})
+    continue
+   if r.other!=0||r.dst==0||r.src==0||r.dst>e.count||r.src>e.count: continue
+   dst=routes.args[e.start+r.dst-1]
+   if dst.local&&r.path.len==1&&r.path.loads==1&&!r.indexed:
+    rows.push(Transfer{fid=e.fid local=true})
+    continue
+   src=routes.args[e.start+r.src-1]
+   if dst.slot==0||src.slot==0||dst.slot==src.slot||src.path.len!=0||src.indexed||src.address: continue
+   if r.indexed&&(dst.indexed||dst.path.len!=0): continue
+   base=ScfgTypedPlace{path=dst.path address=dst.address}
+   path=typed_place_select(base,r.path).path
+   if path.unknown||path.loads==0: continue
+   alt=ScfgTypedPath{}
+   if r.alternate.len!=0:
+    if dst.alternate.len!=0: continue
+    alt=typed_place_select(base,r.alternate).path
+   elif dst.alternate.len!=0:
+    base.path=dst.alternate
+    alt=typed_place_select(base,r.path).path
+   if alt.unknown||alt.len!=0&&alt.loads==0: continue
+   rows.push(Transfer{e.fid dst.slot src.slot 0 path alt r.required&&e.required
+    r.indexed||dst.indexed false r.repeated||e.repeated})
+
+import scfg_table_slots
+import scfg_ptr_index
+import scfg_call_store: StoreContent,current_address
+import scfg_sum_util.*
+import scfg_state.*
+
+// A repeated store can change its own route through a recursive record.
+// The argument value is fixed, but a later load can read a previous write.
+_stable(sm const *Sema,ty,target uint,path ScfgTypedPath,indexed bool) bool:
+ if indexed: ty=sm.tys[ty].a
+ fields=decode_path(key_field_tag(path.key))
+ if !fields.ok: return false
+ j=0
+ for i..path.len:
+  if ty>=sm.tys.len: return false
+  t=&sm.tys[ty]
+  if (path.loads & (1<<i))!=0:
+   if t.kind!=K_PTR||((indexed||i!=0)&&t.a==target): return false
+   ty=t.a
+  else:
+   if j>=fields.len||t.kind!=K_STRUCT: return false
+   si=&sm.structs[t.a]
+   if fields.fields[j]>=si.f_n: return false
+   ty=sm.sfields[si.f_s+fields.fields[j]].ty
+   j++
+ true
+
+// Weak updates only append or merge loans. Follow newly reachable links
+// until every destination has the incoming record, even across a cycle.
+_repeat(st *ScfgState,c *StoreContent,old const *Vec<ScfgDep>,dst uint,r Transfer) bool uses alloc:
+ use roots=vec.new<uint>()
+ if r.indexed: scfg_table_slots.slice_rows(old,dst,&roots)
+ else: roots.push(dst)
+ use prior=vec.with_cap<ScfgDep>(old.len)
+ complete=!r.indexed
+ while !st.saturated:
+  prior.clear()
+  prior.extend_slice(st.deps[..])
+  for key in roots:
+   if !scfg_table_slots.follow(st,c,&prior,dst,key,r.path,false): complete=false
+   if r.alternate.len!=0&&!scfg_table_slots.follow(st,c,&prior,dst,key,r.alternate,false): complete=false
+  if st.deps.len==prior.len: return complete
+ false
+
+pkg forwarded_record(sm *Sema,st *ScfgState,old const *Vec<ScfgDep>,dst,arg,src uint,c *StoreContent,
+ sum const *ScfgSum,edge ScfgStoreEdge,op ScfgOp,cfg const *Scfg,local_only *bool) bool uses alloc:
+ if c.deps.len==0||arg>=sm.einfo.len||src>=sm.einfo.len: return false
+ target=sm.einfo[src].ty
+ if target>=sm.tys.len||sm.tys[target].kind!=K_PTR: return false
+ value=sm.tys[target].a
+ if value>=sm.tys.len||sm.tys[value].kind!=K_STRUCT: return false
+ ty=sm.einfo[arg].ty
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_PTR,K_SLICE,K_STRUCT): return false
+ fid=edge.fid
+ if fid<sum.fns.len&&fid<sm.fns.len&&!sum.fns[fid].has_defer&&direct_callee(sm,op.origin_expr)==fid:
+  for r in sum.field_writes.copies.replacements:
+   if r.fid!=fid: continue
+   if r.local:
+    *local_only=true
+    return true
+   if r.dst!=edge.dst_slot||(r.src!=edge.src_slot&&(r.other==0||r.other!=edge.src_slot)): continue
+   f=&sm.fns[fid]
+   if ty!=sm.fparams[f.par_s+r.dst-1].ty: return false
+   formal=sm.fparams[f.par_s+r.src-1].ty
+   if r.other!=0:
+    if r.alternate.len!=0||r.indexed||r.repeated: return false
+    other=if r.src==edge.src_slot: r.other else: r.src
+    return scfg_table_slots.joined(sm,cfg,st,old,op,sum,edge,arg,dst,other,target,formal,r.path,c,r.required)
+   if target!=formal: return false
+   if r.repeated&&(!_stable(sm,ty,value,r.path,r.indexed)||
+    r.alternate.len!=0&&!_stable(sm,ty,value,r.alternate,false)):
+    return _repeat(st,c,old,dst,r)
+   if r.alternate.len!=0:
+    if r.indexed: return false
+    first=scfg_table_slots.follow(st,c,old,dst,dst,r.path,false)
+    second=scfg_table_slots.follow(st,c,old,dst,dst,r.alternate,false)
+    return first&&second
+   if r.indexed:
+    use rows=vec.new<uint>()
+    scfg_table_slots.slice_rows(old,dst,&rows)
+    if r.required&&rows.len==1&&scfg_table_slots.singleton(sm,cfg,old,dst,ty,rows[0]):
+     return scfg_table_slots.follow(st,c,old,dst,rows[0],r.path,true)
+    for row in rows: _=scfg_table_slots.follow(st,c,old,dst,row,r.path,false)
+    return false
+   // A record can travel with the pointer binding. Follow the same
+   // projected slots as an ordinary assignment, including aliases.
+   if r.path.len>1&&(r.path.loads & 3)==1:
+    rest=typed_place_select(ScfgTypedPlace{address=true},r.path).path
+    owner=current_address(sm,cfg,st,old,arg,dst)
+    if owner!=NO: return scfg_table_slots.follow(st,c,old,dst,owner,rest,r.required)
+    if sm.ctx.exprs[arg].kind==EK_ADDROF: return scfg_table_slots.follow(st,c,old,dst,dst,r.path,r.required)
+    use bases=scfg_ptr_index.resolve_prefixes(sm,cfg,old,arg,0)
+    for base in bases:
+     if !scfg_ptr_index.binding_fields(old,base.key): continue
+     unique=bases.len==1&&base.exact&&!base.conditional&&!has_dep_at(old,base.key,true)
+     if scfg_table_slots.follow(st,c,old,dst,base.key,rest,r.required&&unique)&&unique: return true
+   return scfg_table_slots.follow(st,c,old,dst,dst,r.path,r.required)
+ if !(edge.dst_path in 0,NO): return false
+ // An imprecise summary may still carry a record through a pointer chain.
+ path=ScfgTypedPath{}
+ while ty<sm.tys.len&&sm.tys[ty].kind==K_PTR:
+  path=typed_path_append(path,ScfgTypedPath{loads=1 len=1})
+  if path.unknown: return false
+  ty=sm.tys[ty].a
+  if ty==target:
+   _=scfg_table_slots.follow(st,c,old,dst,dst,path,false)
+   return false
+ false

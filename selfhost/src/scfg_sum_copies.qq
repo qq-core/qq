@@ -4,6 +4,7 @@ import tys.*
 import scfg_ir.*
 import scfg_lower
 import scfg_copy_forwards
+import scfg_slot_store
 import std/vec
 
 // Each mask names the incoming fields a result can hold. The destination's
@@ -22,15 +23,18 @@ pkg struct FieldCopies:
 pkg struct CopyTable:
  index,inputs Vec<uint>
  rows Vec<FieldCopies>
+ replacements Vec<scfg_slot_store.Transfer>
 
 pkg CopyTable.close() uses alloc:
  index.close()
  inputs.close()
  rows.close()
+ replacements.close()
 pkg CopyTable.clear():
  index.clear()
  inputs.clear()
  rows.clear()
+ replacements.clear()
 
 pkg CopyTable.candidate(fid,n uint) uses alloc:
  if index.len==0: index.grow_fill(n,0)
@@ -245,6 +249,13 @@ _Plan._compound(sm *Sema,cfg const *Scfg,op const *ScfgOp,steps *Vec<_Step>) boo
   steps.push(_Step{op.block dst _local(root_key(cfg,op.src)|path)})
  true
 
+// A branch can start a new temporary before filling its fields.
+// This marker does not write through a parameter.
+pkg fresh_temp(cfg const *Scfg,op const *ScfgOp) bool:
+ if op.kind!=SC_UNINIT||op.subkind!=0||op.dst!=NO||op.flags!=1||op.place>=cfg.places.len: return false
+ p=&cfg.places[op.place]
+ p.root_kind==SC_ROOT_TEMP&&p.projection_n==0
+
 _Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
  // Reject mixed destinations before allocating steps or mapping earlier reads.
  if inputs: _result(sm)
@@ -253,9 +264,7 @@ _Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
  for i..cfg.ops.len:
   op=&cfg.ops[i]
   if op.kind in SC_CHECK_SEND,SC_EXIT: continue
-  if inputs&&op.kind==SC_UNINIT&&op.subkind==0&&op.dst==NO&&op.flags==1&&op.place<cfg.places.len:
-   p=&cfg.places[op.place]
-   if p.root_kind==SC_ROOT_TEMP&&p.projection_n==0: continue
+  if inputs&&fresh_temp(cfg,op): continue
   if op.kind==SC_CALL:
    call=true
    return false
@@ -403,6 +412,7 @@ pkg direct_callee(sm const *Sema,id uint) uint:
 pkg CopyTable.copy_paths(sm *Sema,stores const *Vec<uint>) uses alloc mem io:
  n=sm.fns.len
  use edges=vec.new<scfg_copy_forwards.Forward>()
+ use routes=scfg_slot_store.Routes{}
  for fid..n:
   f=&sm.fns[fid]
   single=index.len!=0&&index[fid]==NO
@@ -416,6 +426,8 @@ pkg CopyTable.copy_paths(sm *Sema,stores const *Vec<uint>) uses alloc mem io:
   // Transfer plans need block and place identities only.
   use cfg=scfg_lower.lower_fn(sm,fid,offsets=false)
   if cfg.failed||cfg.blocks.len>64||cfg.ops.len>256: continue
+  if analyze&&fid<stores.len&&(stores[fid] in 1,2):
+   scfg_slot_store.collect(sm,&cfg,&replacements,&routes,stores[fid])
   use steps=vec.new<_Step>()
   if single:
    plan=_Plan{}
@@ -437,3 +449,4 @@ pkg CopyTable.copy_paths(sm *Sema,stores const *Vec<uint>) uses alloc mem io:
   rows.push(plan.copies)
   inputs[fid]=rows.len
  if inputs.len!=0: scfg_copy_forwards.resolve(self,&edges)
+ scfg_slot_store.resolve(&replacements,&routes,n)

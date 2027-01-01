@@ -1,7 +1,7 @@
 /// Read checks, slot propagation, return/escape checks, and temp-copy provenance for Safety CFG.
 import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_alias.*
 import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import scfg_ptr_copy
-import scfg_temporary_view_diag;import scfg_typed_path
+import scfg_temporary_view_diag;import scfg_typed_path;import scfg_ptr_index
 import safety_flags; import safety_util; import std/vec
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
@@ -362,9 +362,11 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
    elif (method && owner && key_root_kind(sk)==SC_ROOT_TEMP) || (key_root_kind(sk)!=SC_ROOT_TEMP && !has_any_place_dep(st,dk)):
     _=st.add_dep(dk,sk,0,op.span,0)
    return
-  // A rejected take can carry projected or whole-record loans.
+  // A rejected take can carry projected or whole-record loans. A pointer
+  // binding can carry just the fields of the record it received.
   take=op.flags==SC_TAKE_FIELD
-  if pk0!=NO && pk0!=sk && (take || has_any_place_dep(st,pk0)):
+  if pk0!=NO&&pk0!=sk&&(take||has_any_place_dep(st,pk0)||
+   oei.ty<sm.tys.len&&sm.is_ptr(oei.ty)&&scfg_ptr_index.binding_fields(&st.deps,pk0)):
    st.copy_deps(dk,pk0)
    if !take || has_any_place_dep(st,dk): return
   fidx=oei.r2

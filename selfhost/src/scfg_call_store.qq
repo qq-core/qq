@@ -66,14 +66,25 @@ pkg struct StoreContent:
  key uint
  deps Vec<ScfgDep>
  selected bool
+ installed Vec<uint> // Record slots already updated through a typed path.
 
-pkg StoreContent.close() uses alloc {deps.close()}
+pkg StoreContent.close() uses alloc:
+ deps.close()
+ installed.close()
+
+// An incomplete walk can still install some slots. Repeating those
+// writes as plain loans would erase the incoming address information.
+_typed_slot(c const *StoreContent,dst uint) bool:
+ for key in c.installed: if key==dst: return true
+ false
 
 pkg content_propagate(c const *StoreContent,st *ScfgState,dst uint,sp ScfgSpan,fields bool=false) uses alloc:
+ if !fields&&c.installed.len!=0&&_typed_slot(c,dst): return
  if c.deps.len==0&&!c.selected&&key_root_kind(c.key)!=SC_ROOT_TEMP: _=st.add_dep(dst,c.key,0,sp,0)
  for d in c.deps:
   place=if fields: copy_dep_place(d.place,dst,c.key) else: dst
   if place==NO: place=dst
+  if fields&&place!=dst&&c.installed.len!=0&&_typed_slot(c,place): continue
   _=st.add_dep(place,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
 
 pkg store_source(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,src_pid,expr,path uint,sp ScfgSpan) StoreContent uses alloc:
@@ -288,6 +299,47 @@ pkg install_field_copies(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgS
   addr=exact&&_direct_source(sm,cfg,sum,st.current_op-1,place_key(cfg,pid),true)==root
   _copy_fields(sm,cfg,st,sum,op,root,addr||direct,row)
 
+// An exact field hides enclosing loans. Keep their metadata on any
+// path that may still supply the old value.
+inherit_field(st *ScfgState,key uint,d ScfgDep) bool uses alloc:
+ if key_field_tag(d.place)>=key_field_tag(key)||!keys_overlap(d.place,key): return false
+ st.add_dep(key,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail,true)
+
+// Remember a field for later joins even if this call always writes it.
+// A different predecessor can carry a loan on the whole record.
+_prepare_field(st *ScfgState,key uint,replace bool) uses alloc:
+ if key_field_tag(key)==0||saturated_path(key): return
+ _=st.mark_copy(key)
+ if replace: return
+ for d in st.deps:
+  if d.place==key&&scfg_reach.covers(d): return
+ n=st.deps.len
+ for i..n: _=inherit_field(st,key,st.deps[i])
+
+// A field from the old value can hide the incoming record's loan.
+// On a required write, keep its key for joins with a bypassing path.
+_prepare_existing(st *ScfgState,c const *StoreContent,slot,key uint,replace bool) uses alloc:
+ if key_field_tag(key)<=key_field_tag(slot)||saturated_path(key)||!keys_overlap(key,slot): return
+ _=st.mark_copy(key)
+ if replace: return
+ source=copy_dep_place(key,c.key,slot)
+ if source==NO||has_dep_at(&c.deps,source): return
+ for row in c.deps:
+  d=row
+  d.place=copy_dep_place(d.place,slot,c.key)
+  if d.place==NO: d.place=slot
+  _=inherit_field(st,key,d)
+
+pkg prepare_fields(st *ScfgState,c const *StoreContent,slot uint,replace bool) uses alloc:
+ if key_root_kind(slot)!=SC_ROOT_LOCAL: return
+ n=st.deps.len
+ _prepare_field(st,slot,replace)
+ for i..n: _prepare_existing(st,c,slot,st.deps[i].place,replace)
+ for d in c.deps:
+  if d.place==c.key: continue
+  key=copy_dep_place(d.place,slot,c.key)
+  if key!=NO: _prepare_field(st,key,replace)
+
 // An exact field can hide an inherited loan on the other path. Process
 // each copied destination once, reading only the original dependency prefix.
 pkg join_field_copies(st *ScfgState,other const *ScfgState) bool uses alloc:
@@ -306,8 +358,7 @@ pkg join_field_copies(st *ScfgState,other const *ScfgState) bool uses alloc:
   count=if left: other.deps.len else: n
   for j..count:
    d=if left: other.deps[j] else: st.deps[j]
-   if key_field_tag(d.place)>=key_field_tag(key)||!keys_overlap(d.place,key): continue
-   if st.add_dep(key,d.target,d.gen,d.origin,d.kind,d.flags|2,d.storage_place,d.storage_tail): changed=true
+   if inherit_field(st,key,d): changed=true
    if st.saturated: return true
  st.join_from(other)||changed
 
@@ -364,16 +415,36 @@ pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op S
   if !cont.selected: return
   for di..dests.len: content_propagate(&cont,st,dests[di],op.span)
 
+import scfg_typed_path: typed_expr_place
+
+// A call can invalidate its own evaluated address before applying its
+// stores. Only accept the same direct local address at this operation.
+pkg current_address(sm *Sema,cfg const *Scfg,st const *ScfgState,old const *Vec<ScfgDep>,expr,key uint) uint:
+ if st.saturated||st.trust_depth!=0||st.current_op==0||key_root_kind(key)!=SC_ROOT_TEMP: return NO
+ p=typed_expr_place(sm,cfg.fn_id,expr)
+ if !p.address||p.local==NO||p.slot!=NO||p.path.unknown||p.path.len!=0: return NO
+ owner=local_root_key(sm,cfg.fn_id,p.local)
+ found=false
+ for d in *old:
+  if d.place!=key||!dep_physical(d): continue
+  if found||d.gen!=st.current_op+1||d.target!=owner||d.kind!=1||d.flags!=1||d.storage_place!=0: return NO
+  found=true
+ if found: owner else: NO
+
 pkg store_install(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>,edge ScfgStoreEdge,op ScfgOp,dst_pid,expr uint,src const *StoreContent) bool uses alloc:
  if scfg_reach.copied_text_store(sm,cfg,st,edge,op,expr,dst_pid):
   content_propagate(src,st,place_key(cfg,dst_pid),op.span)
   return true
  use tgts=vec.new<uint>();ty=NO;def0=false
  if !_store_targets(sm,cfg,old,dst_pid,expr,edge.dst_path,&tgts,&ty,&def0): return false
+ if !def0&&edge.dst_path==0&&tgts.len==1&&ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&src.deps.len!=0:
+  def0=tgts[0]!=NO&&current_address(sm,cfg,st,old,expr,place_key(cfg,dst_pid))==tgts[0]
  repl=def0&&scfg_call_loans.unconditional_setter(sm,edge,op)
  elements=scfg_call_loans.stored_vector(sm,edge,op,ty)
  for ti..tgts.len:
   tgt=tgts[ti]
+  if src.installed.len!=0&&_typed_slot(src,tgt): continue
+  prepare_fields(st,src,tgt,repl)
   if repl: st.clear_deps_of(tgt)
   if elements: scfg_call_loans.addressed_tables(st,src.key,tgt,op.span)
   content_propagate(src,st,tgt,op.span,fields=true)

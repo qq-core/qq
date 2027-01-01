@@ -111,8 +111,12 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
   n=0
   for i..cont.deps.len {d=cont.deps[i];if d.kind!=SC_DEP_TABLE {cont.deps[n]=d;n++}}
   cont.deps.truncate(n);cont.selected=true
- inst=!loc_st&&(store_install(sm,cfg,st,&old,edge,op,dst_pid,dst_e,&cont)||
+ local_only=false
+ inst=!loc_st&&(((edge.src_path in 0,NO)&&!edge.arena_src&&!edge.borrow_src&&
+  scfg_slot_store.forwarded_record(sm,st,&old,dk,dst_e,src_e,&cont,sum,edge,op,cfg,&local_only))||
+  store_install(sm,cfg,st,&old,edge,op,dst_pid,dst_e,&cont)||
   scfg_call_store.store_input(sm,cfg,st,sum,edge,op,dst_pid,dst_e,&cont))
+ if local_only: return
  if !inst: content_propagate(&cont,st,dk,op.span)
  mut_ref=edge.dst_slot==0||dst_e==NO||(dst_e<sm.einfo.len&&sm.einfo[dst_e].ty<sm.tys.len&&(
   (sm.tys[sm.einfo[dst_e].ty].kind in K_PTR,K_SLICE)||
@@ -148,6 +152,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
  use keys=scfg_reach.store_targets(sm,cfg,&old,dk,dst_e)
  for i..keys.len: content_propagate(&cont,st,keys[i],op.span)
 
+import scfg_slot_store
 import scfg_call_lock
 import scfg_temporary_view_diag: check_forwarded_view
 
