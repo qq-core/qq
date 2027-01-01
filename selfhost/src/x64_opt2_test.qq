@@ -1,0 +1,52 @@
+import x64_icf
+import x64_asm.*
+import x64_opt2: raw_rw
+
+_FLAGS=(1 as uint)<<16
+
+_masks(code str,reads uint,writes uint=_FLAGS) uses mem:
+ rd,wr,mem=raw_rw(code.ptr,0,code.len)
+ assert(mem&&rd==reads&&wr==writes)
+
+test "x64 byte compares read only the address registers and define flags":
+ // R13 with a zero displacement and RBX, then R9 with scaled R12.
+ _masks("\x41\x80\x7c\x1d\x00\x0a",(1<<R13)|(1<<RBX))
+ _masks("\x43\x80\xbc\xa1\x3f\x00\x00\x00\x80",(1<<R9)|(1<<R12))
+ // An absent index, RIP-relative addressing, and an index without a base.
+ _masks("\x80\x3c\x24\xff",1<<RSP)
+ _masks("\x80\x3d\x04\x00\x00\x00\x01",0)
+ _masks("\x42\x80\x3c\x25\x00\x00\x00\x00\x08",1<<R12)
+ // CQO supplies RDX to the address and the compare supplies carry to ADC.
+ _masks("\x48\x99\x80\x3a\x00\x48\x83\xd1\x01",(1<<RAX)|(1<<RCX),(1<<RDX)|(1<<RCX)|_FLAGS)
+
+test "x64 byte compares require a complete memory operand and immediate":
+ for code in ["\x41\x80\x7c\x1d\x00\x0a","\x43\x80\xbc\xa1\x3f\x00\x00\x00\x80"]:
+  for n in 1..code.len: _masks(code[..n],0x1ffff,0)
+ // Register comparisons and other group operations use the fallback.
+ _masks("\x80\xf8\x0a",0x1ffff,0)
+ _masks("\x80\x04\x08\x0a",0x1ffff,0)
+
+test "x64 keeps both address inputs across a byte compare and drops an unrelated clear":
+ use a=asm_new()
+ a.begin_fl()
+ a.mov_rr(R11,RDI)
+ a.mov_rr(R9,RSI)
+ a.mov_ri64(R10,0)
+ a.u8(0x43)
+ a.u8(0x80)
+ a.sib_rm(7,R11,R9,0,0)
+ a.u8(10)
+ miss=a.jcc_rel32(CC_NE)
+ a.mov_ri64(RAX,1)
+ a.ret_()
+ a.patch_here(miss)
+ a.mov_ri64(RAX,2)
+ a.ret_()
+ x64_icf.opt_fn(&a,0)
+ assert(a.code.as_str()[..11]=="\x49\x89\xfb\x49\x89\xf1\x43\x80\x3c\x0b\x0a")
+
+test "x64 vector moves read their address without changing integer flags":
+ _masks("\xf3\x43\x0f\x6f\x44\x23\x10",(1<<R11)|(1<<R12),0)
+ _masks("\x0f\x11\x3c\x24",1<<RSP,0)
+ _masks("\x66\x0f\x10\x05\x01\x00\x00\x00",0,0)
+ _masks("\xf3\x43\x0f\x7f\x44\x23",0x1ffff,0)
