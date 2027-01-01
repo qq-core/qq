@@ -3,6 +3,8 @@
 
 import std/io
 import std/json
+import std/json_ext as text
+import std/_unicode_codec as codec
 import std/str
 import std/sync
 
@@ -35,19 +37,19 @@ parse_level(s str) ?uint:
 
 struct Event: buf str.Buf
 
-_key(b *str.Buf,k str) uses alloc { b.push_byte(','); json.push_str(b,k); b.push_byte(':') }
+_key(b *str.Buf,k str) uses alloc {b.push_byte(',');text.push_str(b,k);b.push_byte(':')}
 
 /// Begin a structured log event with Unix epoch milliseconds, level, and message.
 event(lvl,msg str) Event uses alloc io:
  // Keep room for JSON syntax and the line ending when adding both lengths.
  cap=if (msg.len|lvl.len)>>61==0: 64+lvl.len+msg.len else: 128
  b=str.buf_with_cap(cap)
- b.push("{\"ts\":"); b.push_i64(sys_unix_ms()); b.push(",\"lvl\":"); json.push_str(&b,lvl)
- b.push(",\"msg\":"); json.push_str(&b,msg)
+ b.push("{\"ts\":");b.push_i64(sys_unix_ms());b.push(",\"lvl\":");text.push_str(&b,lvl)
+ b.push(",\"msg\":");text.push_str(&b,msg)
  Event{buf=b}
 
 /// Append a string field, escaping the key and value as JSON.
-Event.ks(k,v str) uses alloc { if buf.len==0: return; _key(&buf,k); json.push_str(&buf,v) }
+Event.ks(k,v str) uses alloc {if buf.len==0: return;text.push_kv_str(&buf,false,k,v)}
 /// Append an unsigned integer field as a JSON number.
 Event.ku(k str,v uint) uses alloc { if buf.len==0: return; _key(&buf,k); buf.push_u64(v) }
 /// Append a boolean field as JSON true or false.
@@ -76,10 +78,29 @@ FdSink.write(data str.Buf) bool uses alloc io:
 /// Return a sink targeting stderr.
 stderr_sink() FdSink: FdSink{fd=2}
 
+// Only malformed lines need another buffer. A failed decode leaves i on the bad byte.
+_repair_utf8(s str) str.Buf uses alloc:
+ out=str.buf_with_cap(s.len)
+ start=0
+ i=0
+ while i<s.len:
+  _=codec.next(s,&i) !badutf8:
+   out.push(s[start..i])
+   out.push("�")
+   i++
+   start=i
+ out.push(s[start..])
+ out
+
 /// Pass one owned JSON line to `sink`, leaving the event empty even on failure.
+/// Replace each malformed UTF-8 byte with U+FFFD before writing.
 Event.emit_to(sink Sink) bool uses alloc io sync:
  if buf.len==0 { buf.close(); return false }
  buf.push("}\n")
+ // The JSON writer escapes syntax bytes. Quotes separate every field, so check UTF-8 once.
+ if !str.is_utf8(buf.as_str()):
+  use line=buf.take()
+  return sink.write(_repair_utf8(line.as_str()))
  sink.write(buf.take())
 
 /// Write one JSON line to fd and release the buffer even if the write fails.
@@ -155,3 +176,13 @@ test "plain log records have room for the line ending":
   e=event(lvl,msg.as_str())
   assert(e.buf.len+2<=e.buf.cap)
   e.close()
+
+test "log replaces malformed bytes and keeps the rest of the JSON line":
+ use out=str.buf_new()
+ sink=_BufSink{out=&out}
+ e=event("i\xff","雪\x80\"\n☀")
+ e.ks("k\xc0","ok\\\xf0\x9f")
+ e.ku("\xed\xa0\x80",7)
+ assert(e.emit_to(&sink))
+ line=out.as_str()
+ assert(json.validate(line)&&str.ends_with(line,",\"lvl\":\"i�\",\"msg\":\"雪�\\\"\\n☀\",\"k�\":\"ok\\\\��\",\"���\":7}\n"))
