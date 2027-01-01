@@ -47,6 +47,14 @@ main() uses io:
 
 
 PACKED = """
+import std/mem
+
+packed struct Slot: tag byte,x uint,mark byte,y uint
+
+exchange(x,y *uint) uint:
+ mem.swap(x,y)
+ mem.replace(x,345)
+
 struct Batch: xs f64[4]
 packed struct Packet: tag byte,batch Batch,tail byte
 
@@ -123,6 +131,9 @@ verify(v *Vec<uint>) uses mem:
  assert(sum==14&&total(v)==sum)
 
 main() uses mem alloc:
+ slot=Slot{31,123,42,234}
+ assert(exchange(&slot.x,&slot.y)==234)
+ assert(slot.x==345&&slot.y==123&&slot.tag==31&&slot.mark==42)
  values=[Values{1,[4,8,1]},Values{2,[4,8,1]}]
  for i..2: verify(&values[i].items)
  packets Packet[2]
