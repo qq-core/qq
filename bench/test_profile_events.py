@@ -93,6 +93,7 @@ class Events(unittest.TestCase):
             self.assertEqual(result["totals"], dict(calls=5, alloc_calls=2, realloc_calls=1, requested_bytes=16))
             self.assertEqual(result["inclusive_requested_bytes"][0]["inclusive_requested_bytes"], 16)
             self.assertEqual("self_ns" in result, timed)
+            self.assertEqual(any("time off CPU" in w for w in result["warnings"]), timed)
             for path, value in [(("build", "flags"), ["-O0"]), (("map_builds", 1, "source_sha256"), "d"*64),
                                 (("run", "user_ns"), False), (("allocations", "realloc_calls"), True),
                                 (("allocations", "calls"), 8), (("records", "qqf_1", "line"), -1),
@@ -219,12 +220,14 @@ class Compiled(unittest.TestCase):
                                         cwd=cwd, check=True, capture_output=True)
                 replayed = json.loads(replay.stdout)
                 self.assertEqual((replayed["method"], replayed["instrument"]), ("c11.events", "count"))
+                self.assertEqual(sum("time off CPU" in w for w in replayed["warnings"]), 1)
             self.assertIn(b"self ms    incl ms",
                           subprocess.check_output([*driver_command, "--report", captures[0]]))
             timed = subprocess.run([*driver_command, "--compare", *captures, "--focus", "count", "--json"],
                                    check=True, capture_output=True)
             self.assertIn(b"delta self ns", subprocess.check_output([*driver_command, "--compare", *captures]))
             result = json.loads(timed.stdout)
+            self.assertEqual([w.split()[0] for w in result["warnings"] if "time off CPU" in w], ["before", "after"])
             self.assertEqual((result["method"], result["unit"], result["stdout_sha256"]),
                              ("c11.events", events.UNIT, hashlib.sha256(b"18\n").hexdigest()))
             self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"])

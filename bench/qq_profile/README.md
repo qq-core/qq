@@ -104,6 +104,7 @@ qq profile --report "$out/other.json" --top 4
 - Linux x86-64 and ARM64 use `perf_event_open` and the direct `--profile` build. This needs pidfd support, `addr2line` and permission to sample user CPU time.
 - macOS uses `sample` and Xcode command line tools. The default `-t native --release -O3` route maps two C11 builds to source declarations. On Apple Silicon, Python `--direct` uses a verified `-t aarch64 --profile -O3` build and Mach-O function symbols. Thread samples include waits.
 - `--allocations` uses Clang to build a separate C11 executable with counters. Compare it with another capture made by the same recorder.
+- The Python driver's `--events` also times calls in a separate C11 build. It adds up elapsed time across calls and threads, including waits and time off CPU. `self_ns` excludes time in instrumented callees. `inclusive_ns` includes it. Overlapping calls can make totals exceed the program's elapsed time.
 
 The Python driver also supports `--live` for a separate C11 build. It follows requests to malloc, calloc and realloc through free and resize.
 

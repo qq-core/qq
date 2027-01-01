@@ -202,6 +202,9 @@ def validate(data):
         raise ValueError("instrumentation scope disagrees with records")
     if not legacy and (data["allocations"] != counts or any(type(n) is not int for n in data["allocations"].values())):
         raise ValueError("diagnostic totals disagree with records")
+    timing_note = "Self and inclusive times include waits and time off CPU."
+    if timed and timing_note not in data["warnings"]:
+        data["warnings"].append(timing_note)
 
 
 def capture(args, dest):
