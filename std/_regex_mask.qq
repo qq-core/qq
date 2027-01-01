@@ -1,4 +1,5 @@
 /// Byte masks for the 64-instruction NFA in std/regex.
+import std/_ascii_class as ascii
 import std/regex_ext as re
 import std/regex_glob as rg
 import std/str_hex
@@ -23,9 +24,6 @@ pkg escaped_byte(pat str,pos *uint) ?byte:
   return (hi<<4)|(lo&15)
  if c=='n': '\n' elif c=='r': '\r' elif c=='t': '\t' else: c
 
-_has_range(pat str,pos uint) bool:
- pos<pat.len&&pat.len-pos>1&&pat[pos]=='-'&&pat[pos+1]!=']'
-
 pkg parse_class(pat str,pos *uint,classes *vec.Vec<uint>,ci bool) ?uint:
  if *pos>=pat.len: return none
  id=re.cls_new(classes)
@@ -40,21 +38,23 @@ pkg parse_class(pat str,pos *uint,classes *vec.Vec<uint>,ci bool) ?uint:
    return id
   first=false;lo byte=0
   if c=='[':
-   end=re.cls_named_end(pat,*pos)
+   end=ascii.named_end(pat,*pos)
    if end!=0:
-    if !re.cls_add_named(classes,id,pat[*pos+2..end-2],ci): return none
+    if ascii.has_range(pat,end)||!re.cls_add_named(classes,id,pat[*pos+2..end-2],ci): return none
     *pos=end;continue
   if c=='\\':
    *pos+=1
    if *pos>=pat.len: return none
    if re.cls_add_shorthand(classes,id,pat[*pos]):
     *pos+=1
-    if _has_range(pat,*pos): return none
+    if ascii.has_range(pat,*pos): return none
     continue
    lo=escaped_byte(pat,pos)?
   else {lo=c;*pos+=1}
-  if _has_range(pat,*pos):
-   hi=pat[*pos+1];*pos+=2
+  if ascii.has_range(pat,*pos):
+   hi=pat[*pos+1]
+   if hi=='['&&ascii.named_end(pat,*pos+1)!=0: return none
+   *pos+=2
    if hi=='\\':
     if *pos>=pat.len||pat[*pos] in 'd','w','s','D','W','S': return none
     hi=escaped_byte(pat,pos)?

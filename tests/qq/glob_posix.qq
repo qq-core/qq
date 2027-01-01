@@ -15,7 +15,7 @@ test "glob recognizes named classes without changing literal brackets":
  assert(glob.is_match("[!a:]","7")&&!glob.is_match("[!a:]",":"))
  assert(glob.is_match("[abcd:]",":")&&!glob.is_match("[abcd:]","7"))
  assert(glob.is_match("[[:]]",":]"))
- assert(glob.is_match("[a-[:digit:]]","d]")&&!glob.is_match("[a-[:digit:]]","7"))
+ assert(glob.is_match("[A-\\[:digit:]]","X]")&&!glob.is_match("[A-\\[:digit:]]","7"))
  assert(glob.is_match("[\\[:digit:]]","[]")&&!glob.is_match("[\\[:digit:]]","7"))
  assert(glob.is_match("[[:digit]]","t]"))
  escaped_end="[X-\\][:digit:]]"
@@ -27,6 +27,15 @@ test "glob recognizes named classes without changing literal brackets":
  assert(!glob.is_match("*x[[:digits:]]*","xx7"))
  assert(!glob.validate("[[:digit:]")&&!glob.validate("[[:digits:]]")&&!glob.validate("[[::]]"))
  assert(!glob.validate("[[:digit\\:]]"))
+
+test "a glob range needs a single byte at each end":
+ for pat in ["[0-[:digit:]]","[a-[:digit:]]","[0-[:foo:]]","[[:digit:]-z]","[![:digit:]-[:alpha:]]"]:
+  assert(!glob.validate(pat)&&!glob.is_match(pat,"7]")&&!glob.is_match(pat,"d]")&&!glob.match_path(pat,"7"))
+ partial="[A-[:foo[:digit:]]"
+ assert(glob.validate(partial)&&glob.is_match(partial,"X")&&glob.is_match(partial,"7"))
+ assert(!glob.match_path("{x,[0-[:digit:]]}","x"))
+ assert(glob.is_match("[-[:digit:]][[:digit:]-]","-9"))
+ assert(glob.is_match("[[:digit:]\\-z]","-")&&glob.is_match("[A-[:digit]","X"))
 
 test "glob keeps a named class whole through brace and path matching":
  assert(glob.match_path("src/{[[:digit:]],x}/f","src/7/f"))

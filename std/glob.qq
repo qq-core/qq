@@ -270,6 +270,7 @@ _match_class_named(pat str, pi uint, ch byte) (bool, uint):
    while end < n && pat[end] != ']': end++
    if end == n: return (false, 0)
    if end > start && pat[end - 1] == ':':
+    if ascii.has_range(pat,end+1): return (false,0)
     low, high = ascii.posix_masks(pat[start..end - 1])
     if (low | high) == 0: return (false, 0)
     if ch < 128 && !hit:
@@ -281,9 +282,11 @@ _match_class_named(pat str, pi uint, ch byte) (bool, uint):
    checked_until = end
   i++
   if lo == '\\' { if i >= n: return (false, 0); lo = pat[i]; i++ }
-  if i + 1 < n && pat[i] == '-' && pat[i + 1] != ']':
+  if ascii.has_range(pat,i):
    i++
-   hi = pat[i]; i++
+   hi=pat[i]
+   if hi=='['&&ascii.named_end(pat,i)!=0: return (false,0)
+   i++
    if hi == '\\' { if i >= n: return (false, 0); hi = pat[i]; i++ }
    if lo <= ch && ch <= hi: hit = true
   elif ch == lo: hit = true

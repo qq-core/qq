@@ -45,10 +45,16 @@ test "ASCII named regex classes compose with literals, flags and ranges":
  assert(regex.is_match("^[^[:^digit:]]$","8")?&&!regex.is_match("^[^[:^digit:]]$","a")?)
  assert(regex.is_match("(?i)^[[:upper:]]$","a")?&&regex.is_match("(?i)^[[:lower:]]$","A")?)
  assert(regex.is_match("(?i)^[[:^lower:]z]$","Z")?&&!regex.is_match("(?i)^[[:^lower:]z]$","A")?)
- assert(regex.is_match("^[][:digit:]]+$","]9")?&&regex.is_match("^[[:digit:]-z]+$","9-z")?)
- assert(regex.is_match("^[A-[:digit:]]$","X]")?&&!regex.is_match("^[A-[:digit:]]$","9]")?)
+ assert(regex.is_match("^[][:digit:]]+$","]9")?&&regex.is_match("^[[:digit:]\\-z]+$","9-z")?)
+ assert(regex.is_match("^[A-\\[:digit:]]$","X]")?&&!regex.is_match("^[A-\\[:digit:]]$","9]")?)
  assert(regex.is_match("^[\\[:digit:]]$","d]")?&&regex.is_match("^[[:digit]$","[")?)
  assert(regex.is_match("^[:digit:]$",":")?&&!regex.is_match("^[:digit:]$","2")?)
  assert(regex.is_match("^[[:[:digit:]]+$","[:9")?&&!regex.is_match("^[[:[:digit:]]+$","d")?)
  assert(_bad_class("[[:bogus:]]")&&_bad_class("[[:DIGIT:]]")&&_bad_class("[[::]]"))
- assert(_bad_class("[[:digit:]")&&_bad_class("[a-[:digit:]]"))
+ assert(_bad_class("[[:digit:]"))
+
+test "a regex range needs a single byte at each end":
+ for pat in ["[0-[:digit:]]","[A-[:digit:]]","[a-[:digit:]]","[A-[:bogus:]]","[[:digit:]-z]","[[:^alpha:]-[:digit:]]"]:
+  assert(_bad_class(pat))
+ assert(regex.is_match("^[-[:digit:]][[:digit:]-]$","-9")?)
+ assert(regex.is_match("^[A-[:digit]$","X")?)
