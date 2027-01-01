@@ -1,0 +1,10 @@
+import std/str
+
+test "FNV-1a continues at every byte boundary with the default or a zero seed":
+ s="q\x00\xfféz"
+ whole fn(str) uint=str.hash
+ more fn(str,uint) uint=str.hash_update
+ assert(whole(s)==0x403192174beb38d5&&more(s,0)==0xf05052245c1fc70c)
+ for i..s.len+1:
+  assert(more(s[i..],whole(s[..i]))==whole(s))
+  assert(more(s[i..],more(s[..i],0))==more(s,0))

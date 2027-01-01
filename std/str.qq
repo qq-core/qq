@@ -132,8 +132,11 @@ is_utf8(s str) bool:
    elif n-i<4||!_is_cont(p[i+3])||(b==0xf0&&c<0x90)||(b==0xf4&&c>=0x90): return false
    else: i+=4
  true
-/// 64-bit FNV-1a hash.
-hash(s str) {h=0xcbf29ce484222325;for b in s {h^=b;h*=0x100000001b3};h}
+const _FNV_PRIME=0x100000001b3
+/// Returns the 64-bit FNV-1a hash of the bytes in `s`.
+hash(s str) uint {h=0xcbf29ce484222325;for b in s {h^=b;h*=_FNV_PRIME};h}
+/// Continues an FNV-1a hash. `hash_update(b,hash(a))` hashes `a` followed by `b`.
+hash_update(s str,init uint) uint {for b in s {init^=b;init*=_FNV_PRIME};init}
 /// Parses exactly eight decimal digits at offset i, without separators.
 read_digits8(s str,i uint) ?uint:
  if s.len>=8&&i<s.len-7:
