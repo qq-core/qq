@@ -1,9 +1,9 @@
-/// Regression tests for std/par readers and writers.
 import std/par
 import std/str
 import std/sync
+import std/time
 
-struct Reader: lk par.RwLock<str.Buf>, held par.OneShot<uint>, done par.OneShot<uint>
+struct Reader: lk par.RwLock<str.Buf>,held par.OneShot<uint>,done par.OneShot<uint>
 _reader(job Reader) uses alloc sync:
  g=job.lk.read()
  assert(g.as_ref().as_str()=="unchanged")
@@ -46,3 +46,38 @@ test "par.RwLock overlaps readers, excludes writers, and guards own the lock":
  w=_detached()
  w.as_mut().push(" twice")
  assert(w.as_mut().as_str()=="owned twice")
+
+struct _Turn: rw *sync.RwLock,first sync.Atomic
+
+_queued_writer(arg uint) uses mem sync:
+ t=arg as *_Turn
+ _w=t.rw.wguard()
+ _=t.first.cas(0,1)
+
+_queued_reader(arg uint) uses mem sync:
+ t=arg as *_Turn
+ _r=t.rw.rguard()
+ _=t.first.cas(0,2)
+
+// Observing the counters under the lock avoids guessing when either worker has parked.
+_queued(t *_Turn,readers uint) bool uses io mem sync:
+ start=time.now()
+ while t.first.load()==0&&start.elapsed().ns<1_000_000_000:
+  if true:
+   _m=t.rw.mu.guard()
+   if t.rw.writers_wait==1&&t.rw.readers_wait==readers: return t.rw.readers==1&&!t.rw.writing
+  time.sleep_ms(1)
+ false
+
+test "a queued writer takes the lock before a later read guard":
+ rw=sync.rwlock()
+ held=rw.rguard()
+ turn=_Turn{rw=&rw first=sync.atomic(0)}
+ arg=(&turn) as uint
+ w=sync.spawn(_queued_writer,arg)?
+ waiting=_queued(&turn,0)
+ r=sync.spawn(_queued_reader,arg) !_ {held.close();_=w.join();fail thread}
+ blocked=_queued(&turn,1)
+ held.close()
+ _=w.join();_=r.join()
+ assert(waiting&&blocked&&turn.first.load()==1)
