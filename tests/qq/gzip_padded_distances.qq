@@ -1,4 +1,4 @@
-/// RFC 1951 dynamic headers with trailing unused distance code lengths.
+/// RFC 1951 dynamic headers at the boundary between the two code tables.
 
 import std/bufio
 import std/deflate
@@ -61,3 +61,15 @@ test "gzip verifies concatenated members with padded distance lengths":
  use reader=bufio.reader_str(pair)
  n,size=gzip.verify(&reader,2*_OUT)?
  assert(n==2&&size==2*_OUT)
+
+test "dynamic header repeats a code length across the distance boundary":
+ // Code 16 ends at bit 88. Its repeat count covers symbol 257 and four distance codes.
+ raw byte[13]=[13,131,5,1,0,0,0,64,248,127,90,162,126]
+ want byte[7]=[0,1,1,1,0,1,1]
+ use dec=deflate.inflater(want.len,true)
+ use out=str.buf_new()
+ _split(&dec,raw[..] as str,&out)?
+ dec.finish(&out)?
+ assert(out.as_str()==want[..] as str)
+ use one=gzip.inflate_str(raw[..] as str,want.len)?
+ assert(one.as_str()==out.as_str())
