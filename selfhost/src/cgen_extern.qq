@@ -20,9 +20,8 @@ _name(s str) bool:
  true
 
 _RecordUses.mark(sm const *Sema,id uint) uses alloc:
- base=_field_base(sm,id)
- leaf=base
- while sm.tys[leaf].kind==K_PTR: leaf=sm.tys[leaf].a
+ base=_peel(sm,id,K_ARRAY)
+ leaf=_peel(sm,base,K_PTR)
  if leaf!=base&&sm.is_slice_like(leaf):
   ptr_views.grow_zeros(base+1)
   (*ptr_views)[base]=leaf
@@ -123,9 +122,7 @@ _record(g *CGen,ty uint) bool:
 _abi_pointer(g *CGen,id uint) bool:
  if id<g.abi.ptr_views.len&&g.abi.ptr_views[id]!=0: return cgen_callback_views.slice_elem(g.sm,g.abi.ptr_views[id])!=NO
  if g.abi.records.len==0||id>=g.sm.tys.len||g.sm.tys[id].kind!=K_PTR: return false
- inner=g.sm.tys[id].a
- while g.sm.tys[inner].kind==K_PTR: inner=g.sm.tys[inner].a
- t=g.sm.tys[inner]
+ t=g.sm.tys[_peel(g.sm,g.sm.tys[id].a,K_PTR)]
  t.kind==K_STRUCT&&g.abi.records[t.a].len!=0
 
 _pointer_ty(out *Buf,sm const *Sema,abi const *Abi,id uint):
@@ -215,10 +212,9 @@ _defines_value_tag(g const *CGen,sid uint) bool:
  name=g.abi.records[sid]
  _value_alias(name)&&name!=g.sm.structs[sid].name
 
-_field_base(sm const *Sema,id uint) uint:
- base=id
- while sm.tys[base].kind==K_ARRAY: base=sm.tys[base].a
- base
+_peel(sm const *Sema,id,kind uint) uint:
+ while sm.tys[id].kind==kind: id=sm.tys[id].a
+ id
 
 _begin_tag(out *Buf,sm const *Sema,sid uint):
  s=sm.structs[sid]
@@ -267,7 +263,7 @@ _define_tag(g *CGen,sid uint) uses alloc mem:
  _begin_tag(&g.out,g.sm,sid)
  start=g.sm.structs[sid].f_s
  for i..g.sm.structs[sid].f_n:
-  id=_field_base(g.sm,g.sm.sfields[start+i].ty)
+  id=_peel(g.sm,g.sm.sfields[start+i].ty,K_ARRAY)
   _direct_ty(g,id)
   _field_name(g,start+i)
  _finish_tag(g,sid)
@@ -385,7 +381,7 @@ _declare_views(g *CGen) uses alloc mem:
   if !_defines_value_tag(g,sid): continue
   start=g.sm.structs[sid].f_s
   for i..g.sm.structs[sid].f_n:
-   id=_field_base(g.sm,g.sm.sfields[start+i].ty)
+   id=_peel(g.sm,g.sm.sfields[start+i].ty,K_ARRAY)
    _declare_view(g,&seen,id)
 
 _define_direct_slice(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
