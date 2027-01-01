@@ -24,37 +24,42 @@ pkg Tags.add(tag,value uint) bool:
   _: true
 
 const _ROW=24
+const _MAX_SHIFT=12
 
 // Cached bytes can serve neighbouring tables. Each lookup still ends inside its own span.
-struct Page: off,n,slot uint
+struct Page: off,end,slot uint
 struct Window: data *Vec<byte>,pages []Page,shift uint
 
-Page.covers(at,size uint) bool: at>=off&&at-off<=n&&size<=n-(at-off)
+// The caller has already checked the end against its file span.
+Page.covers(at,size uint) bool: at>=off&&at+size<=end
+
+// Overlap the next page so a symbol can start on the last byte of this one.
+Page.fill(f const *fs.File,s Span,at,shift uint,buf bytes) !bad_elf uses io:
+ base=(at>>shift)<<shift
+ if base<s.off: base=s.off
+ left=s.size-(base-s.off)
+ take=if left<buf.len: left else: buf.len
+ f.pread_exact(buf[..take],base) !_: fail bad_elf
+ off=base
+ end=base+take
 
 // The view covers at least size bytes and ends within the table. A later lookup may reuse its page.
 Window.tail(f const *fs.File,s Span,pos,size uint) str!bad_elf uses io alloc:
- width=1<<shift
  pos<=s.size&&size<=s.size-pos&&size<=_ROW else bad_elf
  at=s.off+pos
  k=(at>>shift)&(pages.len-1)
  page=pages[k]
  if !page.covers(at,size):
-  base=(at>>shift)<<shift
-  if base<s.off: base=s.off
-  // Keep a complete symbol even if it starts on the last byte of a page.
-  room=width+_ROW-1
-  if page.n==0:
+  room=(1<<shift)+_ROW-1
+  if page.end==0:
    page.slot=data.len
    data.grow_zeros(data.len+room)
-  page.off=base
-  left=s.size-(base-s.off)
-  page.n=if left<room: left else: room
-  f.pread_exact(data[..][page.slot..page.slot+page.n],base) !_: fail bad_elf
+  page.fill(f,s,at,shift,data[..][page.slot..page.slot+room])?
   pages[k]=page
- start=at-page.off
- n=page.n-start
- if n>s.size-pos: n=s.size-pos
- data[..][page.slot+start..page.slot+start+n] as str
+ start=page.slot+(at-page.off)
+ end=page.end
+ if end>s.off+s.size: end=s.off+s.size
+ data[..][start..start+(end-at)] as str
 
 Window.word_at(f const *fs.File,s Span,at uint) uint!bad_elf uses io alloc:
  read_u32_le(tail(f,s,at,4)?,0)
@@ -70,24 +75,30 @@ Window.matches(f const *fs.File,s Span,at uint,name str) bool!bad_elf uses io al
   if part!=name[done..done+part.len]: return false
   done+=part.len
 
-struct Definition: pos,hash uint,name str
+struct Definition: pos,hash word,name str
 
 // Keep only the offsets until a declaration matches a default version.
-Window.definitions(f const *fs.File,defs Span,count uint,indices *map.U64Map,
+Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
  entries *Vec<Definition>) !bad_elf uses io alloc:
- use buf=vec.with_cap<byte>(4096+_ROW-1)
- header Page[1]
- w=Window{data=&buf pages=header[..] shift=12}
+ use buf=vec.zeros<byte>((1<<_MAX_SHIFT)+_ROW-1)
+ header Page
  use tails=map.u64_new()
  at=0
  for i..count:
-  head=w.tail(f,defs,at,20)?
+  // The mapped span covers the first header. Each next offset leaves room for another.
+  address=defs.off+at
+  if !header.covers(address,20): header.fill(f,defs,address,_MAX_SHIFT,buf[..])?
+  start=address-header.off
+  head=buf[..][start..start+20]
   id=read_u16_le(head,4)
   names=read_u16_le(head,6)
   hash=read_u32_le(head,8)
   aux=read_u32_le(head,12)
   next=read_u32_le(head,16)
-  read_u16_le(head,0)==1&&id>0&&id<VERSION_LIMIT&&!indices.has(id) else bad_elf
+  read_u16_le(head,0)==1&&id>0&&id<VERSION_LIMIT else bad_elf
+  // Version IDs use 15 bits and need not be consecutive.
+  indices.grow_zeros(id+1)
+  indices[id]==0 else bad_elf
   rem=defs.size-at
   if i+1<count: next>=20&&next<=rem-20 else bad_elf
   else: next==0 else bad_elf
@@ -97,11 +108,18 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *map.U64Map,
    aux<=rem&&rem-aux>=8 else bad_elf
    pos=at+aux
    // A packed list can be many pages away. Keep the header window warm.
-   entry=if aux<next||header[0].covers(defs.off+pos,8): w.tail(f,defs,pos,8)? else: tail(f,defs,pos,8)?
+   entry_at=defs.off+pos
+   entry str
+   available=header.covers(entry_at,8)
+   if available||aux<next:
+    if !available: header.fill(f,defs,entry_at,_MAX_SHIFT,buf[..])?
+    begin=entry_at-header.off
+    entry=buf[..][begin..begin+8] as str
+   else: entry=tail(f,defs,pos,8)?
    step=read_u32_le(entry,4)
    if j==0:
-    indices.set(id,entries.len)
-    entries.push(Definition{pos=read_u32_le(entry,0) =hash})
+    indices[id]=(entries.len+1) as half
+    entries.push(Definition{pos=read_u32_le(entry,0) as word hash=hash as word})
    if j+1==names:
     step==0 else bad_elf
     break
@@ -117,7 +135,7 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *map.U64Map,
 
 Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_elf uses io alloc:
  if def.name.len!=0: return
- pos=def.pos
+ pos=def.pos as uint
  pos!=0 else bad_elf
  use text=str.buf_new()
  while true:
@@ -127,7 +145,7 @@ Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_e
    if text.len>0:
     text.push(name)
     name=text.as_str()
-   name.len!=0&&elf64.sysv_hash(name)==def.hash else bad_elf
+   name.len!=0&&elf64.sysv_hash(name)==def.hash as uint else bad_elf
    def.name=sp.dup(name)
    return
   text.push(part)
@@ -172,8 +190,9 @@ Index._index(f const *fs.File,tags Tags) !bad_elf uses io alloc:
 
 _gnu_hash(name str) uint:
  h=5381
- for c in name: h=(h*33+(c as uint))&0xffffffff
- h
+ // Wrapping arithmetic preserves the low 32 bits at every step.
+ for c in name: h=h*33+(c as uint)
+ h&0xffffffff
 
 // Assembly labels may omit .type. Include zero-filled storage, and
 // allow code if any covering load segment is executable.
@@ -225,6 +244,20 @@ Index.find(f const *fs.File,name str,found *Vec<elf_bind.Match>) !bad_elf uses i
    i++
   else: i=link
 
+_contains(s Span,va uint) bool: va>=s.va&&va-s.va<s.size
+
+// A cache fill starts in a segment containing the table's first byte.
+// Counting shared pages twice keeps this an upper bound.
+Tags._storage(loads const []Load,strings Span,shift,limit uint) uint:
+ pages=0
+ for load in loads:
+  span=load.file
+  if !(_contains(span,sym)||_contains(span,strings.va)||_contains(span,versions)||
+   _contains(span,defs)||_contains(span,gnu)||_contains(span,sysv)): continue
+  pages+=1+((span.off+span.size-1)>>shift)-(span.off>>shift)
+  if pages>=limit: return limit
+ pages
+
 pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Query,pairs *Buf) !bad_elf uses io alloc:
  // Count 32 bytes per lookup plus longer names. Stop when both caps are reached.
  demand=0
@@ -232,32 +265,33 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
   demand+=1+e.link.len/32
   if demand>=256: break
  shift=8
- while shift<12&&(1<<(shift-5))<demand: shift++
+ while shift<_MAX_SHIFT&&(1<<(shift-5))<demand: shift++
  n=8
  while n<128&&n*2<demand: n*=2
- use data=vec.with_cap<byte>(n*((1<<shift)+_ROW-1))
+ use data=vec.with_cap<byte>(_storage(loads,strings,shift,n)*((1<<shift)+_ROW-1))
  use pages=vec.filled(n,Page{})
  index=Index{=loads =strings cache=Window{data=&data pages=pages[..] =shift}}
  index._index(f,*self)?
  use sp=pool.pool_new()
- use indices=map.u64_new()
- use entries=vec.new<Definition>()
+ table Span
  if defs!=0||count!=0:
   defs!=0&&count!=0&&count<VERSION_LIMIT&&index.versym.size!=0 else bad_elf
   table=mapped(loads,defs,20) else: fail bad_elf
-  index.cache.definitions(f,table,count,&indices,&entries)?
+  // Each header takes at least 20 bytes, including the last one.
+  count*20<=table.size else bad_elf
+ use indices=vec.new<half>()
+ use entries=vec.with_cap<Definition>(count)
+ if count!=0: index.cache.definitions(f,table,count,&indices,&entries)?
  use found=vec.new<elf_bind.Match>()
- i=0
- while i<query.ext.len:
+ // Adjacent declarations share one lookup in each library, even on a miss.
+ for i..query.ext.len:
   name=query.ext[i].link
-  i++
+  if i>0&&query.ext[i-1].link==name: continue
   index.find(f,name,&found)?
-  if found.len==0: continue
-  // Adjacent declarations share this library's binding.
-  while i<query.ext.len&&query.ext[i].link==name: i++
   for m in found:
    if m.id<FIRST_VERSION: query.append(pairs,name,"",m)
    else:
-    slot=indices.get(m.id) else: fail bad_elf
+    m.id<indices.len&&indices[m.id]!=0 else bad_elf
+    slot=(indices[m.id] as uint)-1
     index.cache.label(f,strings,&entries[slot],&sp)?
     query.append(pairs,name,entries[slot].name,m)
