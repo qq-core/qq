@@ -371,3 +371,27 @@ test "an empty optional value keeps its map entry live":
  assert(_closed[0]==0&&_closed[1]==0&&_closed[2]==1)
  old.close();moved.close()
  assert(_closed[0]==1&&_closed[1]==1)
+
+mut _retired uint
+struct _Ticket: pad uint[0]
+_Ticket.close() uses state: _retired++
+
+test "zero-sized map values close once on overwrite, unused default and partial drain":
+ assert(_Ticket.size==0)
+ for keyed in [false,true]:
+  _retired=0
+  m=if keyed: map.new_keyed<uint,_Ticket>(11,22) else: map.new_fast<uint,_Ticket>()
+  _=m.get_or_put(1,_Ticket{})
+  assert(_retired==0)
+  m.set(1,_Ticket{})
+  assert(_retired==1)
+  _=m.get_or_put(1,_Ticket{})
+  assert(_retired==2&&m.len==1)
+  m.set(2,_Ticket{})
+  if true:
+   it=m.into_iter()
+   pair=it.next() else trap()
+   assert((pair.0==1||pair.0==2)&&_retired==2)
+   it.close()
+   assert(_retired==3)
+  assert(_retired==4)
