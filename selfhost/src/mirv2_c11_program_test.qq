@@ -35,3 +35,26 @@ _check_child(sm *tys.Sema,trusted,hosted bool) uses alloc mem:
  assert(str.contains(text,"#define QQ_WIN_CHILD 1")==guard)
  assert(str.contains(text,"#ifdef QQ_WIN_CHILD\nreturn qq_win_child_terminate(qqv_0,qqv_1)")==guard)
  assert(str.contains(text,"#ifdef QQ_WIN_CHILD\nqq_win_child_close(qqv_0)")==guard)
+
+test "MirV2 C11 replays ordered borrows when named arguments reverse parameter order":
+ src=r"send(a *int,b const *int) int:
+ *a=*b+3
+ *a
+first(i,j uint) int:
+ x int[3]=[4,8,16]
+ if i<j:
+  return send(b=&x[i],a=&x[j])
+ 0
+main() int: first(0,2)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="ordered.qq" =src})
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ use report=scfg_cutover.run(&sm)
+ assert(ctx.errs==0&&report.complete)
+ drop_emit.materialize_views(&sm)
+ selected=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_c_ex(&sm,entry,false,false,false,strict_mir=&selected)
+ assert(text.len!=0&&selected==3)

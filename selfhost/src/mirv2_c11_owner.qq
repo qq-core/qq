@@ -3,7 +3,7 @@ import cgen.*
 import mir2/ir
 import mir2/types: VOID
 import mir2/storage: Storage
-import mir2/signatures: Signatures,SHARED
+import mir2/signatures: Signatures
 import mirv2_bridge_static_close: receiver,mode
 import mirv2_c11_ops: name
 
@@ -24,13 +24,6 @@ pkg compatible(g *CGen,layouts const *Storage,table const *Signatures,fid uint) 
   ty=g.sm.sfields[src.f_s+j].ty
   if layouts.field(tag,j)!=(mirv2_bridge_expr.scalar(ty) as uint): return false
  true
-
-pkg readonly(g const *CGen,fid uint) bool: mode(g.const_self[..],fid)==SHARED
-
-pkg field(g *CGen,fid,j uint) uses alloc mem:
- src=g.sm.structs[g.sm.fns[fid].recv]
- w(g,"qqm_")
- bf_w_sfield(&g.out,g.sm,src.f_s+j)
 
 pkg emit(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc mem:
  if v.op==ir.OWNER_DROP:
@@ -53,7 +46,7 @@ pkg emit(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc me
   for i..row.count:
    if i!=0: wb(g,',')
    wb(g,'.')
-   field(g,fid,i)
+   mirv2_c11_place.nominal_field(g,g.sm.fns[fid].recv,i)
    wb(g,'=')
    name(g,m.args[row.first+i])
   wb(g,'}')

@@ -1,0 +1,119 @@
+import ast
+import lex
+import prs
+import chk
+import mir2/ir
+import mir2/signatures
+import mir2/types
+import mir2/verify
+import std/vec
+import mir2/storage: Storage
+
+test "MirV2 C11 preserves nominal identity through nested field borrows":
+ src=r"enum State: pending,done
+struct Pair: left,right uint
+struct Same: left,right uint
+struct Row: p Pair,other Same,items uint[4]
+read(p const *Pair) uint!missing:
+ if p.left==0: fail missing
+ p.left+p.right
+other(p const *Same) uint: p.left+p.right
+mutate(l,r *uint) { *l+=2; *r+=3 }
+forward(n uint,row *Row) uint!missing:
+ mutate(&row.p.left,&row.p.right)
+ row.items[n]+=read(&row.p)?
+ row.items[n]+other(&row.other)
+first(v const []uint) uint: v[0]
+tail(row const *Row) uint:
+ v=row.items[1..]
+ x=first(v)
+ for i in v: x+=i
+ x
+main() int!missing:
+ row=Row{p=Pair{left=2 right=3} items=[0,1,2,3]}
+ row.other.right=4
+ value=forward(1,&row)?
+ if value!=15: return 1
+ tail(&row) as int+15
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="records.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ drop_emit.materialize_views(sm)
+ abi=cgen_extern.records(sm)
+ count=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==7)
+ use live=reach.compute(sm,entry,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts)
+ read=ast.NO
+ other=ast.NO
+ caller=ast.NO
+ for i,f in sm.fns:
+  if f.name=="read": read=i
+  if f.name=="other": other=i
+  if f.name=="forward": caller=i
+ assert(read!=ast.NO&&other!=ast.NO&&caller!=ast.NO)
+ for fid in [read,caller]:
+  layouts.begin_body()
+  use m=ir.Mir{}
+  assert(mirv2_bridge.lower_body(sm,fid,&table,&m,&layouts))
+  use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+  cgen.w(&g,"keep")
+  files=sm.ctx.files.len
+  wrap=if m.fallible: sm.fns[fid].ret else: none
+  // Swapping two same-shaped source types must reject both the body and its call.
+  first=sm.fns[read].par_s
+  saved=sm.fparams[first].ty
+  sm.fparams[first].ty=sm.fparams[sm.fns[other].par_s].ty
+  assert(!mirv2_c11.emit(&g,&m,&table,fid,files,&layouts,fallible_type=wrap))
+  assert(g.out.as_str()=="keep"&&g.eb.len==0)
+  sm.fparams[first].ty=saved
+  field=sm.structs[sm.tys[sm.elem_ty(saved)].a].f_s
+  old=sm.sfields[field].ty
+  sm.sfields[field].ty=tys.T_I64
+  assert(!mirv2_c11.emit(&g,&m,&table,fid,files,&layouts,fallible_type=wrap))
+  assert(g.out.as_str()=="keep"&&g.eb.len==0)
+  sm.sfields[field].ty=old
+  // An enum method would require an extra receiver in the C header.
+  assert(sm.enums.len!=0&&sm.fns[read].recv==ast.NO)
+  sm.fns[read].recv=tys.RECV_ENUM
+  assert(!mirv2_c11.emit(&g,&m,&table,fid,files,&layouts,fallible_type=wrap))
+  assert(g.out.as_str()=="keep"&&g.eb.len==0)
+  sm.fns[read].recv=ast.NO
+  assert(mirv2_c11.emit(&g,&m,&table,fid,files,&layouts,fallible_type=wrap))
+
+test "MirV2 C11 declines a registered local without a source type name pool":
+ use sm=tys.Sema{}
+ sm.tys.grow_fill(tys.T_BYTES+1,tys.Ty{})
+ ty=sm.tys.len
+ sm.tys.push(tys.Ty{kind=tys.K_ARRAY a=tys.T_U64 b=2})
+ use layouts=Storage{}
+ array=layouts.array(types.U64,2) else:
+  assert(false)
+  return
+ use tags=vec.zeros<uint>(sm.tys.len)
+ tags[ty]=array
+ assert(layouts.register(tags[..]))
+ use table=signatures.new(1)
+ table.define(0,[],types.U64)
+ use m=ir.Mir{result=types.U64}
+ _=m.slot(array)
+ b=m.start([])
+ value=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=42})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ g.out.push("header")
+ g.eb.push("buffer")
+ assert(!mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
+ assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")

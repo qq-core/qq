@@ -2,26 +2,52 @@
 import cgen.*
 import mir2/ir
 import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER
-import mir2/signatures: Signatures
+import mir2/signatures: Signatures,SHARED,VIEW_SHARED
 import mirv2_c11_ops: scalar,name
 import std/vec
+import mir2/types: VOID
+import tys: Sema,K_ARRAY,K_OPT,K_STRUCT
+
+_key(layouts const *Storage,ty uint) ?uint:
+ tag=mirv2_bridge_expr.scalar(ty)
+ if tag!=VOID: tag as uint else: layouts.source_layout(ty)
+
+// Match the declaration once, before a field ordinal can select a C name.
+pkg compatible(sm const *Sema,layouts const *Storage,ty,tag uint) bool:
+ if (sm as uint)==0||(sm.ctx as uint)==0||ty>=sm.tys.len: return false
+ info=layouts.lookup(tag) else: return false
+ t=sm.tys[ty]
+ if t.kind==K_ARRAY:
+  return info.kind==ARRAY&&t.b==info.length&&_key(layouts,t.a)==info.element
+ if t.kind==K_OPT: return info.kind==OPTIONAL&&_key(layouts,t.a)==info.element
+ if info.kind!=RECORD||t.kind!=K_STRUCT||t.a>=sm.structs.len: return false
+ src=sm.structs[t.a]
+ if src.is_opaque||src.is_packed||src.f_n!=info.fields.count: return false
+ if src.f_s>sm.sfields.len||src.f_n>sm.sfields.len-src.f_s: return false
+ for i..src.f_n:
+  field=_key(layouts,sm.sfields[src.f_s+i].ty) else: return false
+  if layouts.field(tag,i)!=field: return false
+ true
+
+pkg nominal_field(g *CGen,sid,j uint) uses alloc mem:
+ src=g.sm.structs[sid]
+ w(g,"qqm_")
+ bf_w_sfield(&g.out,g.sm,src.f_s+j)
 
 // Nominal storage types only reference earlier entries. Walk the used closure
 // backwards to validate it, then forwards to declare dependencies first.
 pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
  g *CGen,table const *Signatures) bool uses alloc mem:
  for ty in m.slots:
-  if !_mark(required,layouts,ty): return false
- // A constructor can branch directly without ever occupying a slot.
- if layouts.lookup(AGGREGATE_BASE)!=none:
-  for v in m.code:
-   if (v.op in ir.OPT_NONE,ir.OPT_SOME)&&!_mark(required,layouts,v.x): return false
+  if !mark(required,layouts,ty): return false
  limit=required.len
  for step in 0..limit:
   i=limit-step-1
   if !required[i]: continue
   ty=AGGREGATE_BASE+i
   info=layouts.lookup(ty) else: return false
+  if source=layouts.layout_source(ty):
+   if !compatible(g.sm,layouts,source,ty): return false
   match info.kind:
    OWNER:
     if !mirv2_c11_owner.compatible(g,layouts,table,info.element): return false
@@ -36,11 +62,12 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
    _: return false
  true
 
-_mark(required *Vec<bool>,layouts const *Storage,ty uint) bool uses alloc:
+pkg mark(required *Vec<bool>,layouts ?const *Storage,ty uint) bool uses alloc:
  if ty<AGGREGATE_BASE: return scalar(ty).len!=0
  i=ty-AGGREGATE_BASE
  if i>=required.len:
-  if layouts.lookup(ty)==none: return false
+  table=layouts else: return false
+  if table.lookup(ty)==none: return false
   required.grow_zeros(i+1)
  required[i]=true
  true
@@ -51,8 +78,9 @@ _member(required *Vec<bool>,parent,member uint) bool:
  required[member-AGGREGATE_BASE]=true
  true
 
-_type(g *CGen,ty uint) uses alloc mem:
+_type(g *CGen,layouts const *Storage,ty uint) uses alloc mem:
  if ty < AGGREGATE_BASE: w(g,scalar(ty))
+ elif source=layouts.layout_source(ty): cgen_cty.write(g,source)
  else:
   w(g,"qqmt_")
   wu(g,ty)
@@ -74,36 +102,37 @@ pkg declare(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool
   if !required[i]: continue
   ty=AGGREGATE_BASE+i
   info=layouts.lookup(ty) else: continue
+  if layouts.layout_source(ty)!=none: continue
   if info.kind==OWNER:
-   w(g,"typedef ")
    source=g.sm.recv_ty(g.sm.fns[info.element].recv)
+   w(g,"typedef ")
    cgen_cty.write(g,source)
    wb(g,' ')
-   _type(g,ty)
+   _type(g,layouts,ty)
    w(g,";\n")
    continue
   w(g,"typedef struct{")
   if info.kind==OPTIONAL:
    w(g,"bool ok;")
-   _type(g,info.element)
+   _type(g,layouts,info.element)
    w(g," v;")
   elif info.kind==ARRAY:
-   _type(g,info.element)
+   _type(g,layouts,info.element)
    w(g," d[")
    wu(g,info.length)
    w(g,"];")
   else:
    for j in 0..info.fields.count:
     field=layouts.field(ty,j) else: continue
-    _type(g,field)
+    _type(g,layouts,field)
     wb(g,' ')
     _field(g,j)
     wb(g,';')
   w(g,"} ")
-  _type(g,ty)
+  _type(g,layouts,ty)
   w(g,";\n")
  for id,ty in m.slots:
-  _type(g,ty)
+  _type(g,layouts,ty)
   wb(g,' ')
   _slot(g,id)
   w(g,";\n")
@@ -124,13 +153,45 @@ pkg address(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
   wb(g,'&')
   write(g,m,id)
 
+// A dynamic view leaves length at zero, so no literal bypasses its check.
+_check_index(g *CGen,m const *ir.Mir,loc ir.SourceLoc,id,length uint) bool uses alloc mem:
+ if length!=0&&m.code[id].op==ir.LIT&&m.code[id].x<length: return false
+ g.need_idx=true
+ cgen_trap.site(g,loc.file,loc.line)
+ true
+
+_index(g *CGen,m const *ir.Mir,loc ir.SourceLoc,id,length uint,checked bool,base uint=ast.NO) uses alloc mem:
+ if !checked:
+  name(g,id)
+  return
+ w(g,"qq_idx(")
+ cgen_trap.bounds(g,loc.file,loc.line)
+ name(g,id)
+ wb(g,',')
+ if length==0&&base!=ast.NO: _extent(g,m,base)
+ else:
+  wu(g,length)
+  w(g,"ULL")
+ wb(g,')')
+
+pkg table(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+ length=g.sm.const_arrs[v.x].len
+ checked=_check_index(g,m,v.loc,v.y,length)
+ mirv2_c11_ops.decl(g,v.ty,id)
+ w(g,"=qqc_")
+ wu(g,v.x)
+ w(g,".a.d[")
+ _index(g,m,v.loc,v.y,length,checked)
+ w(g,"];\n")
+
 // A projection evaluates its bounds check even when the place has no later use.
-pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
+pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage,
+ inputs const []byte) uses alloc mem:
  p=m.places[v.x]
  source=p.base
  offset ?uint=none
  length=0
- known=false
+ checked=false
  if v.op==ir.PLACE_INDEX:
   base=m.code[p.base]
   if base.op==ir.VIEW_RANGE:
@@ -139,17 +200,15 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   elif base.op!=ir.VIEW_ARG:
    info=layouts.lookup(m.places[base.x].ty) else: return
    length=info.length
-   index=m.code[p.item]
-   known=index.op==ir.LIT&&index.x<length
-  if !known:
-   g.need_idx=true
-   cgen_trap.site(g,v.loc.file,v.loc.line)
+  checked=_check_index(g,m,v.loc,p.item,length)
  owner ?uint=none
+ nominal ?uint=none
  if v.op==ir.PLACE_FIELD:
-  owner=layouts.cleanup(m.places[m.code[source].x].ty)
-  if cleanup=owner:
-   if p.formal&&mirv2_c11_owner.readonly(g,cleanup): w(g,"const ")
- _type(g,p.ty)
+  tag=m.places[m.code[source].x].ty
+  owner=layouts.cleanup(tag)
+  nominal=layouts.layout_source(tag)
+ if p.formal&&(inputs[p.root] in SHARED,VIEW_SHARED): w(g,"const ")
+ _type(g,layouts,p.ty)
  w(g," *")
  _pointer(g,id)
  w(g,"=&")
@@ -158,7 +217,8 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   else:
    write(g,m,source)
    wb(g,'.')
-  if cleanup=owner: mirv2_c11_owner.field(g,cleanup,p.item)
+  if cleanup=owner: nominal_field(g,g.sm.fns[cleanup].recv,p.item)
+  elif ty=nominal: nominal_field(g,g.sm.tys[ty].a,p.item)
   else: _field(g,p.item)
  else:
   _data(g,m,source)
@@ -166,24 +226,14 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   if view=offset:
    _offset(g,m,view)
    wb(g,'+')
-  if !known:
-   w(g,"qq_idx(")
-   cgen_trap.bounds(g,v.loc.file,v.loc.line)
-  name(g,p.item)
-  if !known:
-   wb(g,',')
-   if _base_view(m,p.base): _extent(g,m,p.base)
-   else:
-    wu(g,length)
-    w(g,"ULL")
-   wb(g,')')
+  _index(g,m,v.loc,p.item,length,checked,p.base)
   wb(g,']')
  w(g,";\n(void)")
  _pointer(g,id)
  w(g,";\n")
 
-pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
- _type(g,if v.op==ir.CAPTURE: m.places[m.code[v.x].x].ty else: v.x)
+pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
+ _type(g,layouts,if v.op==ir.CAPTURE: m.places[m.code[v.x].x].ty else: v.x)
  wb(g,' ')
  name(g,id)
  match v.op:
@@ -197,13 +247,13 @@ pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
    write(g,m,v.x)
  w(g,";\n")
 
-pkg assign(g *CGen,m const *ir.Mir,v ir.Inst) uses alloc mem:
+pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc mem:
  write(g,m,v.x)
  wb(g,'=')
  match v.op:
   ir.ZERO:
    wb(g,'(')
-   _type(g,m.places[m.code[v.x].x].ty)
+   _type(g,layouts,m.places[m.code[v.x].x].ty)
    w(g,"){0}")
   ir.COPY:
    if m.code[v.y].op in ir.CAPTURE,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
@@ -254,13 +304,19 @@ pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
  w(g,"){")
  // An empty input may have a null data pointer. Preserve it for a zero offset.
  base=_root_data(m,id)
- if d.formal:
+ borrowed=m.code[base].op==ir.VIEW_ARG
+ if borrowed:
   _offset(g,m,id)
   wb(g,'?')
+ elif d.formal:
+  // The C slice ABI uses T * for both modes, even for a const field.
+  wb(g,'(')
+  w(g,scalar(d.element))
+  w(g," *)")
  _data(g,m,base)
  wb(g,'+')
  _offset(g,m,id)
- if d.formal:
+ if borrowed:
   wb(g,':')
   _data(g,m,base)
  wb(g,',')
