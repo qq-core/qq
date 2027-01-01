@@ -221,6 +221,51 @@ class RSSRunTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
             rss_report.replay(self.build, out)
 
+    def test_capture_checks_the_saved_interval_before_recording_its_digest(self):
+        args, validate, _ = self.mock_capture()
+        save = run.save
+
+        def change_interval(path, data):
+            save(path, dict(data, interval_ms=1) if path.name == "rss-settings.json" else data)
+
+        with patch.object(run, "save", side_effect=change_interval), redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(ValueError, "RSS record changed"):
+                capture(args)
+        validate.assert_not_called()
+
+    def test_capture_rechecks_earlier_batches_before_writing_a_summary(self):
+        args, _, sample = self.mock_capture()
+        finish = sample.side_effect
+
+        def change_first(*args, **kwargs):
+            row = finish(*args, **kwargs)
+            if row["index"] == 1:
+                run.raw_file(args[-1].parent, 0).write_bytes(b"replaced")
+            return row
+
+        sample.side_effect = change_first
+        with redirect_stdout(StringIO()) as output, self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+            capture(args)
+        self.assertEqual(output.getvalue(), "")
+        self.assertFalse((args.out / "rss-summary.json").exists())
+
+    def test_replay_rechecks_inputs_after_the_last_csv(self):
+        def change_input(*args):
+            summary = summarize(*args)
+            path.write_bytes(original + b" ")
+            return summary
+
+        for path in (self.out / "rss-summary.json", self.build / "build.json", self.out / SAMPLER_SOURCE,
+                     run.inputs(self.out, 0), run.raw_file(self.out, 0)):
+            with self.subTest(path=path), patch.object(rss_report, "summarize", side_effect=change_input):
+                original = path.read_bytes()
+                try:
+                    with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+                        rss_report.replay(self.build, self.out)
+                finally:
+                    path.write_bytes(original)
+        self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
+
     def test_schema_two_checks_saved_inputs_before_adding_peak_counts(self):
         run.save(self.out / "rss-settings.json", dict(self.cfg, rss_schema=2))
         files = ("rss-settings.json", "rss-controls.json", "rss-observations.ndjson")
@@ -289,7 +334,8 @@ class RSSRunTest(unittest.TestCase):
 
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
         self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
-        self.verify.assert_called_once_with(self.build, run.read(self.build / "build.json"))
+        verify = call(self.build, run.read(self.build / "build.json"))
+        self.assertEqual(self.verify.call_args_list, [verify, verify])
         shortened = dict(self.rows[0], batch_end_ns=12_500_000_000,
                          points=[[1, 2, 1024], [5_000_003, 5_000_100, 4096], [12_500_000_000, 12_500_000_022, 2048]])
         shortened.update(summarize_trace(shortened, self.cfg))

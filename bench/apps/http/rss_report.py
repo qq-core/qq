@@ -84,13 +84,14 @@ def replay(build, out, *, sampler=None, pause=None):
         require(sha256(data).hexdigest() == expected and bodies(tasks[i], cfg["profile"]) == data, "RSS input changed")
     jobs = list(run.schedule(names, [cfg["connections"]], [len(cfg["hardware"]["server_cpus"])], cfg["rounds"]))
     log = read_input("rss-observations.ndjson")
-    saved = run.read(out / "rss-summary.json")
+    raw_summary = (out / "rss-summary.json").read_bytes()
+    saved = run.parse_build_json(raw_summary)
     if has_digests:
         require(isinstance(saved, dict) and saved.get("input_sha256") == recorded, "RSS inputs changed")
     lines = log.splitlines()
     require(log.endswith(b"\n") and len(lines) == len(jobs), "incomplete RSS observation log")
-    require(set(out.glob("*.csv.gz")) == {run.raw_file(out, i) for i in range(len(jobs))}, "RSS raw CSV set changed")
     results = {name: [] for name in names}
+    batches = []
     previous_read_end = 0
     seen = {}
     for i, ((r, _, _, name), line) in enumerate(zip(jobs, lines, strict=True)):
@@ -99,11 +100,11 @@ def replay(build, out, *, sampler=None, pause=None):
         require(type(row["index"]) is int and row["index"] == i and type(row["round"]) is int
                 and row["round"] == r and row["program"] == name, "RSS observation sequence changed")
         results[name].append(replay_row(out, i, row, cfg, tasks[r], seen))
+        batches.append(row["raw_sha256"])
         require(row["points"][0][0] >= previous_read_end, "RSS jobs overlap")
         previous_read_end = row["points"][-1][1]
     run.checkpoint(pause)
     summary = summarize(cfg, results)
-    check_inputs(out, recorded)
     if has_digests:
         summary["input_sha256"] = recorded
     require(identity_json(summary) == identity_json(saved), "RSS run summary changed")
@@ -113,6 +114,9 @@ def replay(build, out, *, sampler=None, pause=None):
     if cfg.get("rss_schema") != RSS_SCHEMA:
         for name, rows in results.items():
             summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
+    run.verify(build, manifest)
+    checked = {**recorded, "rss-summary.json": sha256(raw_summary).hexdigest()}
+    check_inputs(build, out, cfg, checked, batches, sampler)
     return summary
 
 
