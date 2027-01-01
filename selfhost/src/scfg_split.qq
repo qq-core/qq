@@ -252,6 +252,15 @@ pkg resolve_expr_split(sm *Sema,fn_id uint,st const *ScfgState,eid uint,dynamic 
   return none
  sp
 
+// A guard on a different root permits only a pair of explicit views
+// on this key. A saved span can describe the backing of another place.
+pkg disjoint_views(sm *Sema,fn_id uint,st const *ScfgState,e1,e2 uint,dynamic bool,root uint=NO) bool:
+ s1=resolve_expr_split(sm,fn_id,st,e1,dynamic) else return false
+ if root!=NO&&(s1.root!=root||s1.place!=NO): return false
+ s2=resolve_expr_split(sm,fn_id,st,e2,dynamic) else return false
+ if root!=NO&&s2.place!=NO: return false
+ split_disjoint(s1,s2)
+
 pkg split_contract(sm *Sema,sum const *ScfgSum,cei ExprInfo,cs ScfgFnSum) bool:
  if !(cei.rk in RK_FN,RK_METHOD): return false
  fid=cei.r1
@@ -291,8 +300,12 @@ _region(sm *Sema,fid,id uint,receiver bool=false) ?scfg_rel.Region:
 
 import scfg_read
 
-// Only one pair may share a root. The conflict check can skip that root
-// only if no other argument reaches it through a saved descriptor.
+_plain_slices(x,y scfg_rel.Region) bool:
+ if x.point||y.point: return false
+ return split_disjoint(ScfgSplit{root=x.root lo=x.lo hi=x.hi},ScfgSplit{root=y.root lo=y.lo hi=y.hi})
+
+// Only one pair may use a guard. Ordinary alias checks still have to
+// separate every pair on another root, including adjacent slices.
 pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,
  arg_start,arg_count,cell uint) uint uses alloc:
  method=cell!=NO
@@ -311,7 +324,9 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,
  // The split contract bounds the parameter count. Each region reads only
  // its base and simple bounds, so evaluating another argument cannot move it.
  use seen=vec.new<scfg_rel.Region>()
- pair=NO;budget=128
+ left=NO;right=NO;receiver=false
+ needs=false;pairs=0
+ budget=128
  for i..count:
   recv=method&&i==arg_count
   id=if recv: cell else: sm.ctx.cargs[arg_start+i].val
@@ -321,12 +336,24 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,
   r=_region(sm,cfg.fn_id,id,recv) else return NO
   root=key_root_only(r.root)
   for d in st.deps: if key_root_only(d.place)==root: return NO
-  for prior in seen:
+  matched=false
+  for j,prior in seen:
    if prior.root!=r.root: continue
-   if pair!=NO: return NO
-   pair=_guarded_root(sm,cfg,st,prior,r,recv)
-   if pair==NO: return NO
+   // The exemption covers the whole key, so a third region rules it out.
+   if matched: return NO
+   matched=true
+   pairs++
+   if _plain_slices(prior,r):
+    if pairs>1: continue
+   else:
+    if needs: return NO
+    needs=true
+   left=j
+   right=seen.len
+   receiver=recv
   seen.push(r)
+ if pairs==0||pairs>1&&!needs: return NO
+ pair=_guarded_root(sm,cfg,st,seen[left],seen[right],receiver)
  if pair==NO: return NO
  // The arguments themselves take element addresses. Only a borrow of
  // a whole descriptor can redirect one of these regions to another.

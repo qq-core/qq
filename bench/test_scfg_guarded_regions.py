@@ -78,6 +78,46 @@ run(x []int,i,j uint):
     for guard, ok in (("i<=j", True), ("i!=j", False)):
         yield "slices_" + str(ok), slices + f" if {guard}: mix(x[..i],x[j..],&y[0])\n", [] if ok else [("E132", 5, 11)]
 
+    pairs = """both(a []int,b const []int,c []int,d const []int):
+ if a.len>0&&b.len>0: a[0]=b[0]
+ if c.len>0&&d.len>0: c[0]=d[0]
+step(x,y []int,i,j,k uint):
+"""
+    for name, args, ok in (
+        ("first", "x[..k],x[k..],y[..i],y[j..]", True),
+        ("last", "x[..i],x[j..],y[k..],y[..k]", True),
+        ("named", "d=x[k..],b=y[j..],c=x[..k],a=y[..i]", True),
+        ("two_guards", "x[..i],x[j..],y[..i],y[j..]", False),
+        ("reversed", "x[..k],x[k..],y[..j],y[i..]", False),
+        ("third", "x[..i],x[i..],x[j..],y[..k]", False),
+        ("third_last", "x[..i],x[j..],x[i..],y[..k]", False),
+    ):
+        src = pairs + f" if i<=j:\n  both({args})\n"
+        yield "boundary_" + name, src, [] if ok else [("E132", 6, 3)]
+    stale = pairs + " if i<=j:\n  j=0\n  both(x[..k],x[k..],y[..i],y[j..])\n"
+    yield "boundary_changed", stale, [("E132", 7, 3)]
+
+    points = """copy(out *int,other const *int,left []int,right const []int):
+ *out=*other
+ if left.len>0&&right.len>0: left[0]=right[0]
+step(rows,x []int,i,j,k uint):
+ if i<j:
+  copy(right=x[k..],other=&rows[j],out=&rows[i],left=x[..k])
+"""
+    yield "boundary_points", points, []
+    yield "boundary_equal", points.replace("i<j", "i<=j"), [("E132", 6, 3)]
+
+    cells = """struct Cell: value int
+Cell.copy(other const *Cell,left []int,right const []int):
+ value=other.value
+ if left.len>0&&right.len>0: left[0]=right[0]
+step(rows []Cell,x []int,i,j,k uint):
+ if j>i:
+  rows[i].copy(left=x[k..],other=&rows[j],right=x[..k])
+"""
+    yield "boundary_receiver", cells, []
+    yield "boundary_overlap", cells.replace("x[k..]", "x[..k]"), [("E132", 7, 3)]
+
     fields = """struct Row: a int[6],short int[3]
 struct Frame: left,right Row
 """

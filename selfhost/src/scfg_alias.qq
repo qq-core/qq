@@ -90,9 +90,7 @@ _disjoint_slices(sm *Sema,fn_id uint,st const *ScfgState,e1,e2 uint,dynamic bool
  if dynamic&&locals&&st.split_pairs.len!=0&&sm.ctx.exprs[e1].kind==EK_IDENT&&sm.ctx.exprs[e2].kind==EK_IDENT:
   k1=expr_place_key(sm,fn_id,e1);k2=expr_place_key(sm,fn_id,e2)
   if k1!=NO&&k2!=NO&&k1!=k2&&st.has_split_pair(k1,k2): return true
- s1=resolve_expr_split(sm,fn_id,st,e1,dynamic) else return false
- s2=resolve_expr_split(sm,fn_id,st,e2,dynamic) else return false
- split_disjoint(s1,s2)
+ disjoint_views(sm,fn_id,st,e1,e2,dynamic)
 
 // Indexed scalars need their source only while the operand is evaluated.
 pkg struct OperandEffects: writes,reads Vec<uint>,evals scfg_alias_proof.Evaluations,indexed bool
@@ -153,6 +151,8 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
   for j in (i+1)..vals.len:
    b=vals[j]
    if a.group==b.group||(!a.write&&!b.write): continue
+   if guarded!=NO&&a.key!=guarded&&a.key!=NO&&a.key==b.key&&!(proof??false):
+    if disjoint_views(sm,fn_id,st,a.expr,b.expr,true,a.key): continue
    hit=keys_overlap(a.key,b.key)
    if a.direct&&b.direct&&key_root_only(a.key)==key_root_only(b.key):
     wide=((a.key|b.key) & (1<<52))!=0
