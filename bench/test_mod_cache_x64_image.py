@@ -646,7 +646,7 @@ pick(n uint) uint: forward(n) catch bad(t): 90+t.id
     change(trial.core, table)
     original = same(trial, 71, *flags)
     seed = trial.records(pin=True)
-    for mask, expected in (('3', 93), ('0', 70), ('1', 71)):
+    for mask, expected in (('3', 93), ('16', 70), ('11', 93), ('0', 70), ('1', 71)):
         change(trial.core, table.replace('&1', '&' + mask))
         result = same(trial, expected, *flags)
         require(seed and trial.records() == seed, 'a checked integer edit lost its graph')
