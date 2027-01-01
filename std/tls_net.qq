@@ -231,7 +231,7 @@ client_finish_timeout(conn net.TcpStream,hs *ClientHandshake,server_pk str,
  auth=_pinned_auth(server_pk)?
  _client_finish_deadline(conn,hs,auth,net.deadline_after(timeout_ms)?) !rand {fail badtls}
 
-/// Completes a split handshake with a caller PEM bundle. Use `client_webpki` for P-256 retry.
+/// Completes a split handshake with a caller PEM bundle. Use `client_webpki` for retry support.
 client_finish_webpki(conn net.TcpStream,hs *ClientHandshake,host str,now int,
  bundle str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
  auth=_tls_client.ServerFlight<_tls_client.PemRoots>{webpki=true roots=_tls_client.pem_roots(host,bundle,now)}
@@ -366,7 +366,7 @@ _webpki_handshake(conn net.TcpStream,host,bundle str,system_store,http11 bool,
 
 /// Takes ownership of a connected TCP stream and authenticates `host` with TLS 1.3.
 /// Supply a PEM file or OpenSSL hash directory, or leave `bundle_path` empty for system trust.
-/// The handshake and any P-256 retry share one deadline. Local trust lookups can take longer.
+/// The handshake and any retry share one deadline. Local trust lookups can take longer.
 /// On success the stream keeps its original blocking mode. On failure the socket closes.
 client_webpki(conn net.TcpStream,host str,bundle_path str="",
  timeout_ms int=DEFAULT_HANDSHAKE_TIMEOUT_MS) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:

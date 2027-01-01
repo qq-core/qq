@@ -22,23 +22,24 @@ pkg check_session(hello,sid str) uint!badtls:
  start+5
 
 // The summary checked framing and duplicate IDs. A retry must request
-// a new group, a cookie or both.
-pkg extensions(hello,sid str,want_group half) (bool,str)!badtls:
+// a new group, a cookie or both. Zero preserves the initial X25519 share.
+pkg extensions(hello,sid str) (half,str)!badtls:
  i=check_session(hello,sid)?
- requested=false;cookie=""
+ requested half=0;cookie=""
  while i<hello.len:
   if hello.len-i<4: fail badtls
   id=read_u16_be(hello,i) as half;n=read_u16_be(hello,i+2);i+=4
   if n>hello.len-i: fail badtls
   if id==tls.EXT_KEY_SHARE:
-   if n!=2||read_u16_be(hello,i)!=want_group as uint: fail badtls
-   requested=true
+   if n!=2: fail badtls
+   requested=read_u16_be(hello,i) as half
+   if !(requested in tls.GRP_P256,tls13.GROUP_X25519_MLKEM768): fail badtls
   elif id==_COOKIE:
    if n<3||read_u16_be(hello,i)!=n-2: fail badtls
    cookie=hello[i..i+n]
   elif id!=tls.EXT_SUP_VERS: fail badtls
   i+=n
- if !requested&&cookie.len==0: fail badtls
+ if requested==0&&cookie.len==0: fail badtls
  (requested,cookie)
 
 // Preserve the original ClientHello bytes other than the requested changes.
@@ -99,7 +100,7 @@ pkg record_transcript(tr *tls13.Transcript,cipher half,retry,client_hello str)!b
  tr.update(digest[..n] as str);tr.update(retry);tr.update(client_hello)
 
 _bad_extensions(hello,sid str) bool:
- _=extensions(hello,sid,23) !badtls: return true
+ _=extensions(hello,sid) !badtls: return true
  false
 
 test "TLS retry accepts an advertised unused share, a cookie, or both":
@@ -110,33 +111,39 @@ test "TLS retry accepts an advertised unused share, a cookie, or both":
  group="\x00\x33\x00\x02\x00\x17"
  cookie="\x00\x2c\x00\x05\x00\x03abc"
  all=str.buf_from(prefix);all.push(vers);all.push(group);all.push(cookie)
- requested,returned=extensions(all.as_str(),"a",23)?
- assert(requested&&returned=="\x00\x03abc")
+ requested,returned=extensions(all.as_str(),"a")?
+ assert(requested==tls.GRP_P256&&returned=="\x00\x03abc")
  all.truncate(prefix.len+vers.len+group.len)
- requested,no_cookie=extensions(all.as_str(),"a",23)?
- assert(requested&&no_cookie.len==0)
+ requested,no_cookie=extensions(all.as_str(),"a")?
+ assert(requested==tls.GRP_P256&&no_cookie.len==0)
  all.truncate(prefix.len+vers.len);all.push(cookie)
- cookie_only,returned_cookie=extensions(all.as_str(),"a",23)?
- assert(!cookie_only&&returned_cookie=="\x00\x03abc")
+ cookie_only,returned_cookie=extensions(all.as_str(),"a")?
+ assert(cookie_only==0&&returned_cookie=="\x00\x03abc")
+ all.push("\x00\x33\x00\x02\x11\xec")
+ hybrid,combined=extensions(all.as_str(),"a")?
+ assert(hybrid==tls13.GROUP_X25519_MLKEM768&&combined=="\x00\x03abc")
  assert(_bad_extensions(all.as_str(),"b"))
  assert(_bad_extensions(all.as_str(),""))
  all.truncate(prefix.len+vers.len)
  assert(_bad_extensions(all.as_str(),"a"))
- for e in ["\x00\x33\x00\x02\x00\x1d","\x00\x2c\x00\x05\x00\x02abc","\x00\x10\x00\x00"]:
+ for e in ["\x00\x33\x00\x02\x00\x1d","\x00\x33\x00\x02\x00\x18","\x00\x33\x00\x01\x17",
+  "\x00\x2c\x00\x05\x00\x02abc","\x00\x10\x00\x00"]:
   all.truncate(prefix.len+vers.len);all.push(e)
   assert(_bad_extensions(all.as_str(),"a"))
 
 test "TLS retry preserves the original extension bytes and replaces only the requested share":
- use cfg=tls.default_config("retry.example")
- cfg.set_padding(0)
+ use cfg=tls.client_config("retry.example",tls13.GROUP_X25519,true)
+ ciphers half[1]=[tls13.CS_AES_128_GCM_SHA256];cfg.set_ciphers(ciphers[..])
  order half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_KEY_SHARE,0xff01,tls.EXT_SUP_VERS]
  cfg.set_ext_order(order[..]);cfg.add_raw_ext(0xff01,"\x09\x08")
- groups half[2]=[29,23];cfg.set_groups(groups[..]);cfg.set_key_shares(groups[..1])
  random byte[32];sid byte[32];xshare byte[32];pshare byte[65]
  random[7]=255;sid[3]=200;xshare[9]=91;pshare[64]=73
  use wire=tls.encode_client_hello(&cfg,random[..],sid[..],xshare[..])?
  first=wire.as_str()[5..]
- cfg.set_key_shares(groups[1..])
+ use offer=tls.parse_client_hello(first)?
+ assert(offer.groups.len==3&&offer.has_group(tls.GRP_P256)&&offer.has_group(tls13.GROUP_X25519_MLKEM768))
+ assert(offer.key_share_groups.len==1&&offer.select_key_share(0)==tls13.GROUP_X25519)
+ p256 half[1]=[tls.GRP_P256];cfg.set_key_shares(p256[..])
  use expected=tls.encode_client_hello(&cfg,random[..],sid[..],pshare[..])?
  use replacement=second_hello(first,"",23,pshare[..])?
  assert(replacement.as_str()==expected.as_str()[5..])

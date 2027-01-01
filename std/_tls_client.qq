@@ -7,6 +7,7 @@ import std/_tls_cv as cv
 import std/_tls_trust;import std/_tls_x509
 import std/crypto;import std/net;import std/_tls_cert;import std/_tls_suite
 import std/_tls_p256_kx as p256;import std/_tls_retry;import std/_tls_stream
+import std/x25519
 
 // Keep OS trust discovery out of clients that only use a supplied key or PEM bundle.
 pkg struct PemRoots: host,bundle str,now int
@@ -78,12 +79,17 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
   return (sh.cipher,group,false)
  if !allow_retry||group!=tls13.GROUP_X25519: fail badtls
  retry=hello.as_str()
- requested,cookie=_tls_retry.extensions(retry,sid,_SECP256R1)?
- share byte[p256.POINT_BYTES];selected=group;n=0
- if requested:
-  selected=_SECP256R1;n=p256.POINT_BYTES
+ requested,cookie=_tls_retry.extensions(retry,sid)?
+ share byte[x25519.HYBRID_EK_BYTES];selected=group;n=0
+ if requested!=0:
+  selected=requested
   crypto.ct_zero_slice((*dk)[..])
-  p256.keygen((*dk)[..p256.SCALAR_BYTES],share[..])?
+  if selected==_SECP256R1:
+   n=p256.POINT_BYTES
+   p256.keygen((*dk)[..p256.SCALAR_BYTES],share[..n])?
+  else:
+   n=share.len
+   x25519.hybrid_keygen(share[..],(*dk)[..])?
  second=_tls_retry.second_hello(tr.buf.as_str(),cookie,selected,share[..n])?
  _tls_retry.record_transcript(tr,sh.cipher,retry,second.as_str())?
  _=conn.write_str_deadline(_tls_stream.COMPAT_CCS,dl)?
