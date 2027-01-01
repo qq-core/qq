@@ -1,6 +1,7 @@
-/// Compact agent-first test assertions (printing `FAIL <msg>: got <g> want <w>`
-/// to stderr before trapping) and a deterministic byte-buffer fuzz driver.
+/// Test assertions and deterministic byte generation with replayable counterexamples.
 
+import std/bytes
+import std/mem
 import std/io
 import std/str
 import std/rand
@@ -68,6 +69,105 @@ fuzz_bytes(seed,iters,max_len uint,f fn([]byte)) uses alloc:
   sl=b[..n]
   if n>0: r.fill(sl)
   f(sl)
+
+/// Generated or replayed bytes and the offset of the next draw.
+struct Tape: data str,pos uint
+
+/// Read a little-endian integer. A short input returns `none` without consuming bytes.
+Tape.draw<T>() ?T:
+ if !T.is_int: comptime_error("Tape.draw requires an integer type")
+ if pos>data.len||data.len-pos<T.size: return none
+ v uint=0
+ if T.size==1: v=data[pos] as uint
+ elif T.size==2: v=bytes.read_u16_le(data,pos)
+ elif T.size==4: v=bytes.read_u32_le(data,pos)
+ else: v=bytes.read_u64_le(data,pos)
+ pos+=T.size
+ v as T
+
+/// The first failing trial, its assertion ID and an owned input that reproduces it.
+struct Counterexample: trial,assertion uint,input str.Buf
+
+/// Run deterministic trials numbered from zero with up to `max_len` bytes each.
+/// Return zero from `check` on success and a distinct nonzero ID for each failed assertion.
+/// The same input must always return the same ID. Traps stop the test immediately.
+/// On failure, remove chunks and reduce bytes while the same assertion fails.
+forall(seed,iters,max_len uint,check fn(Tape) uint) ?Counterexample uses alloc:
+ if iters==0: return none
+ r=rand.rng(seed)
+ buf=str.repeat("\x00",max_len)
+ for i..iters:
+  n=r.below(max_len+1)
+  r.fill(buf[..n])
+  id=check(Tape{data=buf[..n] as str})
+  if id==0: continue
+  buf.truncate(n)
+  _shrink(&buf,id,check)
+  // Keep only the reduced input, releasing the full trial buffer.
+  return Counterexample{trial=i assertion=id input=str.buf_from(buf.as_str())}
+ none
+
+_shrink(buf *str.Buf,id uint,check fn(Tape) uint) uses alloc:
+ if buf.len==0: return
+ if check(Tape{data=""})==id {buf.clear();return}
+ if buf.len==1 {_=_reduce_bytes(buf[..],id,check);return}
+ tmp=str.buf_new()
+ _remove_chunks(buf,&tmp,id,check)
+ while _reduce_bytes(buf[..],id,check):
+  n=buf.len
+  _remove_chunks(buf,&tmp,id,check)
+  if buf.len==n: break
+
+// Recheck earlier positions after a deletion at unit size. The empty input already failed to match.
+_remove_chunks(buf,tmp *str.Buf,id uint,check fn(Tape) uint) uses alloc:
+ size=(buf.len+1)/2
+ while true:
+  off=0
+  while off<buf.len:
+   end=off+size
+   end min=buf.len
+   if off==0:
+    if end==buf.len: break
+    if check(Tape{data=buf[end..] as str})!=id {off=end;continue}
+    mem.copy_within(buf[..],0,end,buf.len-end)
+    buf.truncate(buf.len-end)
+   elif end==buf.len:
+    if check(Tape{data=buf[..off] as str})!=id: break
+    buf.truncate(off)
+   else:
+    tmp.clear();tmp.reserve(buf.len-size)
+    tmp.push(buf[..off])
+    tmp.push(buf[end..])
+    if check(Tape{data=tmp.as_str()})!=id {off=end;continue}
+    mem.swap(buf,tmp)
+   if size==1: off=0
+  if size==1: break
+  size=(size+1)/2
+
+// Try the high bytes first for little-endian draws. Keep a known failing upper bound.
+_reduce_bytes(b []byte,id uint,check fn(Tape) uint) bool uses alloc:
+ changed=false
+ for j..b.len:
+  i=b.len-1-j
+  hi=b[i] as uint
+  if hi==0: continue
+  b[i]=0
+  if check(Tape{data=b as str})==id {changed=true;continue}
+  lo=1
+  while lo<hi:
+   mid=(lo+hi)/2
+   b[i]=mid as byte
+   if check(Tape{data=b as str})==id {hi=mid;changed=true}
+   else: lo=mid+1
+  b[i]=hi as byte
+ changed
+
+_restart(t Tape) uint:
+ if t.data in "\x2e\xc1\x3c\xbf","\x2e\xc1\xbf","\xc1\xbf": 1 else: 0
+
+test "a later deletion can make an earlier byte removable":
+ let c=forall(8,1,4,_restart) else {assert(false);return}
+ assert(c.input.as_str()=="\xc1\xbf")
 
 mut _facc uint = 0
 _fuzz_check(s []byte) { assert(s.len<=32); for b in s: _facc=_facc*131+(b as uint) }

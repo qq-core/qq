@@ -1,0 +1,25 @@
+import std/testing
+
+_limit(t testing.Tape) uint:
+ let n=t.draw<u16>() else: return 2
+ if n<1000: return 2
+ if n>=1300: return 1
+ 0
+
+test "integer draws leave a short tail available for replay":
+ t=testing.Tape{data="\xff\x34\x12\x80"}
+ assert((t.draw<i8>()??0)==-1&&(t.draw<u16>()??0)==0x1234)
+ assert(t.draw<word>()==none&&t.pos==3&&(t.draw<byte>()??0)==128&&t.pos==4)
+
+test "shrinking keeps the failing assertion even when a smaller input fails another":
+ let c=testing.forall(1,100,32,_limit) else {assert(false);return}
+ assert(c.trial==0&&c.assertion==1&&c.input.as_str()=="\x14\x05")
+ t=testing.Tape{data=c.input.as_str()}
+ assert(_limit(t)==c.assertion)
+
+_empty(t testing.Tape) uint: if t.data.len==0: 7 else: 0
+
+test "an empty counterexample differs from a passing run":
+ assert(testing.forall(1,11,32,_empty)==none)
+ let c=testing.forall(1,12,32,_empty) else {assert(false);return}
+ assert(c.trial==11&&c.assertion==7&&c.input.len==0)
