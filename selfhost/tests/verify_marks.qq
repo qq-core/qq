@@ -398,14 +398,15 @@ _check_stable_slice_marks(src str,proved const []uint,bad uint=0) uses alloc mem
  use live=vec.new<bool>()
  use marks=_elid_live(&sm,&live,false,false)
  seen=0;checks=0
- for i..marks.len:
+ assert(marks.len==0||marks.len==sm.ctx.exprs.len)
+ for i..sm.ctx.exprs.len:
   ex=sm.ctx.exprs[i]
-  if ex.kind==ast.EK_INDEX:
+  if ex.kind in ast.EK_INDEX,ast.EK_SLICE:
    want=false
    for line in proved: if ex.line==line: want=true
-   assert(marks[i]==want)
+   assert((marks.len>0&&marks[i])==want)
    if want: seen++
-   if !ex.flag: checks++
+   if ex.kind==ast.EK_SLICE||!ex.flag: checks++
  assert(seen==proved.len)
  r=verify.run_verify(&sm,verify.VerOpts{})
  assert(r.proved==seen&&r.unknown+r.disproved==checks-seen&&r.disproved==((bad!=0) as uint))
@@ -423,3 +424,38 @@ check_narrow_slice_reads() uses alloc mem io:
  src_buf.push("record_index(a []Cell,i uint) uint:\n x=a[i]\n x.n+a[i].n\n")
  src_buf.push("bad(a []uint) uint:\n i=a.len\n x=a[i]\n x\n")
  _check_stable_slice_marks(src_buf.as_str(),[4,7,10,13],bad=16)
+
+test "callers keep only the common nonwrapping index offset": check_call_offsets()
+
+_check_call_orders(reader,a,b str) uses alloc mem io:
+ for pair in [[a,b],[b,a]]:
+  src=f"{reader}{pair[0]}{pair[1]}"
+  _check_stable_slice_marks(src.as_str(),[2])
+
+check_call_offsets() uses alloc mem io:
+ reader="_read(s str,p uint) uint:\n x=s[p+3] as uint\n x+(s[p+4] as uint)\n"
+ wide="wide(s str,p uint) uint:\n if p>s.len||s.len-p<8: return 0\n _read(s,p)\n"
+ narrow="narrow(s str,p uint) uint:\n if p>s.len||s.len-p<4: return 0\n _read(s,p)\n"
+ fixed="fixed(s str) uint:\n if s.len<4: return 0\n _read(s,0)\n"
+ earlier="earlier(s str,p,q uint) uint:\n if q>s.len||s.len-q<3||p>=q: return 0\n _read(s,p)\n"
+ unrelated="guard(s,t str,q uint) uint:\n if q>t.len||t.len-q<4||s.len<4: return 0\n _read(s,0)\n"
+ for other in [narrow,fixed,earlier,unrelated]: _check_call_orders(reader,wide,other)
+ src=f"{reader}{wide}{narrow}any(s str,p uint) uint: _read(s,p)\n"
+ _check_stable_slice_marks(src.as_str(),[])
+ bump="bump(i *uint) uint uses mem { *i+=4; *i }\n"
+ call="next(s str,p uint) uint uses mem:\n if p>s.len||s.len-p<4: return 0\n _read(s,bump(&p))\n"
+ moved=f"{bump}{reader}{call}{wide}"
+ _check_stable_slice_marks(moved.as_str(),[])
+ // Incidental gaps between constants must not crowd out the guarded index.
+ pick="_pick(a,b,c,p uint,s str) uint:\n s[p+3] as uint\n"
+ x="x(s str,p uint) uint:\n if p>s.len||s.len-p<4: return 0\n _pick(p,p,p,p,s)\n"
+ y="y(s str,p uint) uint:\n if s.len<10||p>s.len||s.len-p<4: return 0\n _pick(0,2,4,p,s)\n"
+ _check_call_orders(pick,x,y)
+ // A strictly earlier index extends a 64-byte offset by one.
+ _check_stable_slice_marks(r"earlier(s str,p,q uint) uint:
+ if q>s.len||s.len-q<65||p>=q: return 0
+ s[p..p+66].len
+same(s str,p,q uint) uint:
+ if q>s.len||s.len-q<65||p>q: return 0
+ s[p..p+66].len
+",[3])

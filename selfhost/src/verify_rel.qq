@@ -145,27 +145,26 @@ env_check_off(e *Env, a, k, b uint) bool:
    if o.k + 1 >= k && env_check_rel(e, a, R_LTU, o.a) == CM_TRUE: return true
  false
 
-env_check_off_nw(e *Env, a, k, b uint) bool:
- for i..e.offs.len:
-  o = e.offs[i]
-  if !o.no_wrap || !(o.b == b || env_check_rel(e, o.b, R_LEU, b) == CM_TRUE): continue
-  act = _off_active(e, o)
-  if o.a == a { if act && o.k >= k: return true }
-  elif act && o.k >= k && env_check_rel(e, a, R_LEU, o.a) == CM_TRUE: return true
-  elif o.k + 1 >= k && env_check_rel(e, a, R_LTU, o.a) == CM_TRUE: return true
- false
+// The gap and the slot relation each prove a nonwrapping a + k < b.
+env_offset_limit(e *Env,a,b,hi,lo uint,cap uint=64) uint:
+ k=if hi<lo: lo-hi-1 else: 0
+ if k>=cap: return cap
+ if e.offs.len>0: k max=env_find_off_nw(e,a,b,cap)
+ k
 
-env_find_off_nw(e *Env, a, b uint) uint:
- best = 0
+env_find_off_nw(e *Env,a,b uint,cap uint=64) uint:
+ if a==NO||b==NO: return 0
+ best=0
  for i..e.offs.len:
-  o = e.offs[i]
-  if !o.no_wrap || !(o.b == b || env_check_rel(e, o.b, R_LEU, b) == CM_TRUE): continue
-  act = _off_active(e, o); k = 0
-  if o.a == a { if act: k = o.k }
-  elif act && env_check_rel(e, a, R_LEU, o.a) == CM_TRUE: k = o.k
-  elif env_check_rel(e, a, R_LTU, o.a) == CM_TRUE: k = o.k + 1
-  if k > best: best = k
- umin(best, 64)
+  o=e.offs[i]
+  if !o.no_wrap||o.k<best||!(o.b==b||env_check_rel(e,o.b,R_LEU,b)==CM_TRUE): continue
+  act=_off_active(e,o);k=0
+  if o.a==a {if act: k=o.k}
+  elif env_check_rel(e,a,R_LTU,o.a)==CM_TRUE: k=o.k+1
+  elif act&&env_check_rel(e,a,R_LEU,o.a)==CM_TRUE: k=o.k
+  if k>=cap: return cap
+  best max=k
+ best
 
 env_add_sum(e *Env, a, b, c uint) uses alloc:
  if e.dead || a >= e.vals.len || b >= e.vals.len || c >= e.vals.len: return

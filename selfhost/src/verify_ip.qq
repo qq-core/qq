@@ -84,9 +84,6 @@ _weaken_rel(e *Env,r Rel,va Val,sa uint,vb Val,sb uint) Rel:
  if r.op==R_EQ&&_pair_site_check(e,vb,sb,R_LES,va,sa)==CM_TRUE: return Rel{a=r.b op=R_LES b=r.a}
  Rel{}
 
-_offset_holds(e *Env,sa,sb,k,hi,lo uint) bool:
- (sa!=NO&&sb!=NO&&env_check_off_nw(e,sa,k,sb))||(hi<=U64_MAX-k&&hi+k<lo)
-
 _record_call(v *Ver,e *Env,callee uint,arg_v []Val,arg_sl []uint,len_v []Val,
  len_sl []uint,np uint,all_pure bool) uses alloc:
  if callee>=v.ip.flags.len: return
@@ -110,7 +107,7 @@ _record_call(v *Ver,e *Env,callee uint,arg_v []Val,arg_sl []uint,len_v []Val,
    o=v.ip.eoffs[ent.off_s+j]
    va,sa=_pslot_info(o.a,arg_v,arg_sl,len_v,len_sl,all_pure)
    vb,sb=_pslot_info(o.b,arg_v,arg_sl,len_v,len_sl,all_pure)
-   if !_offset_holds(e,sa,sb,o.k,va.hi,vb.lo) {v.ip.scc_dirty=true;return}
+   if env_offset_limit(e,sa,sb,va.hi,vb.lo,o.k)<o.k {v.ip.scc_dirty=true;return}
   return
  if ent.seen==0:
   for i..m {v.ip.pvals[ent.par_off+i]=arg_v[i];v.ip.plens[ent.par_off+i]=len_v[i]}
@@ -137,14 +134,21 @@ _record_call(v *Ver,e *Env,callee uint,arg_v []Val,arg_sl []uint,len_v []Val,
     if _pair_site_check(e,va,sa,lt,vb,sb)==CM_TRUE: v.ip.erels.push(Rel{a=pa op=lt b=pb})
     elif _pair_site_check(e,va,sa,le,vb,sb)==CM_TRUE: v.ip.erels.push(Rel{a=pa op=le b=pb})
   ent.rel_n=v.ip.erels.len - ent.rel_s;ent.off_s=v.ip.eoffs.len
-  if all_pure&&e.offs.len > 0:
+  // Seed from intervals only if no explicit offset reached the callee.
+  for explicit in [true,false]:
+   if pn<2||!all_pure||v.ip.eoffs.len>ent.off_s: break
+   if explicit&&e.offs.len==0: continue
+   if !explicit&&v.ip.call_cnt[callee]<2: break
    for ia..pn:
-    if psg[ia]||v.ip.eoffs.len - ent.off_s>=MAX_IP_OFFS: continue
-    _,sa=_pslot_info(ps[ia],arg_v,arg_sl,len_v,len_sl,true);if sa==NO: continue
+    if v.ip.eoffs.len-ent.off_s>=MAX_IP_OFFS: break
+    if psg[ia]: continue
+    va,sa=_pslot_info(ps[ia],arg_v,arg_sl,len_v,len_sl,true)
+    if (explicit&&sa==NO)||(!explicit&&va.hi==U64_MAX): continue
     for ib..pn:
      if ia==ib||psg[ib]||v.ip.eoffs.len - ent.off_s>=MAX_IP_OFFS: continue
-     _,sb=_pslot_info(ps[ib],arg_v,arg_sl,len_v,len_sl,true);if sb==NO: continue
-     ok=env_find_off_nw(e,sa,sb);if ok > 0: v.ip.eoffs.push(OffRel{a=ps[ia] k=ok b=ps[ib] no_wrap=true})
+     vb,sb=_pslot_info(ps[ib],arg_v,arg_sl,len_v,len_sl,true)
+     k=if explicit: env_find_off_nw(e,sa,sb) else: env_offset_limit(e,sa,sb,va.hi,vb.lo)
+     if k>0: v.ip.eoffs.push(OffRel{a=ps[ia] b=ps[ib] =k no_wrap=true})
   ent.off_n=v.ip.eoffs.len - ent.off_s
  else:
   for i..m:
@@ -161,7 +165,8 @@ _record_call(v *Ver,e *Env,callee uint,arg_v []Val,arg_sl []uint,len_v []Val,
    o=v.ip.eoffs[ent.off_s+j]
    va,sa=_pslot_info(o.a,arg_v,arg_sl,len_v,len_sl,all_pure)
    vb,sb=_pslot_info(o.b,arg_v,arg_sl,len_v,len_sl,all_pure)
-   if _offset_holds(e,sa,sb,o.k,va.hi,vb.lo) {v.ip.eoffs[ent.off_s+ow]=o;ow++}
+   o.k=env_offset_limit(e,sa,sb,va.hi,vb.lo,o.k)
+   if o.k>0 {v.ip.eoffs[ent.off_s+ow]=o;ow++}
   ent.off_n=ow
  ent.seen++;v.ip.ents[ei]=ent
  if _ent_is_top(v.sm,&v.ip,callee,ent): v.ip.flags[callee]|=IP_TOP
@@ -401,7 +406,7 @@ pkg ip_check_slice(v *Ver,e *Env,eid,ea,eb,ec uint,le,be,ce Ev) uses alloc:
      k=if x1.slot==be.slot&&x2.v.lo==x2.v.hi: x2.v.lo elif x2.slot==be.slot&&x1.v.lo==x1.v.hi: x1.v.lo else: NO
      if k!=NO&&(be.v.hi <=U64_MAX - k||
       (le.slot!=NO&&(k==0||(k==1&&env_check_rel(e,be.slot,R_LTU,le.slot)==CM_TRUE)||
-       (k>=2&&env_check_off_nw(e,be.slot,k - 1,le.slot))))): ok=true
+       (k>=2&&env_find_off_nw(e,be.slot,le.slot,k-1)==k-1)))): ok=true
      elif ((x1.slot==be.slot&&x2.slot!=NO&&env_check_sum_nw(e,x1.slot,x2.slot))||
       (x2.slot==be.slot&&x1.slot!=NO&&env_check_sum_nw(e,x2.slot,x1.slot))): ok=true
  st=if ok: ST_PROVED else: ST_UNKNOWN

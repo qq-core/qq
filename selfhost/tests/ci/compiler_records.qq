@@ -17,5 +17,6 @@ test "a conditional division leaves the earlier comparison exit live": verify_ma
 test "checked slice declarations refine only stable integer indices":
  verify_marks.check_stable_slice_reads()
 test "checked slice reads handle narrow and signed indices": verify_marks.check_narrow_slice_reads()
+test "callers keep only the common nonwrapping index offset": verify_marks.check_call_offsets()
 test "Duplicate x86-64 bounds comparisons require unchanged operands and dead flags":
  x64_duplicate_bounds.check_duplicate_bounds()
