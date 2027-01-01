@@ -57,7 +57,9 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
    scalar=if arm: f.ret in tys.T_U64,tys.T_STR else: edit.scalar()||returned
    if scalar&&!edit.calls:
     fixed_int=!arm&&edit.fixed_int
-    isolated=fixed_int&&edit.isolated&&!edit.div_checks
+    // Other scalar tokens already matched every byte outside the site.
+    if !arm&&!edit.div_checks&&edit.sites.len==1:
+     isolated=if fixed_int: edit.isolated else: live.saved_src.len==sm.ctx.files[live.file].src.len
     leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}
  if !equal&&target==0&&mod_cache_x64_proof.comparison(live):
   target=live.fn_undo[0].fid+1
