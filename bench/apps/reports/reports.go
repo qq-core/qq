@@ -59,7 +59,9 @@ func main() {
 		slices.Sort(r.times)
 		n := len(r.times)
 		percentile := func(p int) uint64 { return r.times[(n*p-1)/100] }
-		fmt.Printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
-			route, n, r.errors, r.total, percentile(50), percentile(95), percentile(99))
+		if _, err := fmt.Printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
+			route, n, r.errors, r.total, percentile(50), percentile(95), percentile(99)); err != nil {
+			panic(err)
+		}
 	}
 }

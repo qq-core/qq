@@ -5,7 +5,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -20,21 +22,46 @@ ROOT = HERE.parents[1]
 QQ = shutil.which(os.environ.get("QQ_BIN", str(ROOT / "bin/qq")))
 
 
-@unittest.skipUnless(QQ and sys.platform == "linux", "needs qq and /dev/full")
-class TextOutputTest(unittest.TestCase):
-    def test_reports_and_stacks_fail_when_stdout_is_full(self):
+@unittest.skipUnless(sys.platform == "linux" and Path("/dev/full").exists(), "needs /dev/full")
+class OutputFailureTest(unittest.TestCase):
+    report = b"/a\t200\t1\t8\n", b"/a\t1\t0\t1\t8\t8\t8\n"
+    stack = b"run;query 1\n", b"run\t1\t0\nrun;query\t1\t1\n"
+
+    def check_full(self, build, source_file, case, env=None):
+        data, expected = case
         with TemporaryDirectory() as directory, open("/dev/full", "wb") as full:
             source = Path(directory) / "input"
-            for name, data in (("reports", b"/a\t200\t1\t8\n"), ("stacks", b"run;query 1\n")):
-                with self.subTest(name=name):
-                    binary = Path(directory) / name
-                    source.write_bytes(data)
-                    subprocess.run([QQ, "build", "--release", HERE / name / f"{name}.qq", "-o", binary],
-                                   cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
-                                   check=True, timeout=60)
-                    result = subprocess.run([binary, source], stdout=full, stderr=subprocess.PIPE, timeout=5)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(b"write", result.stderr)
+            binary = Path(directory) / "program"
+            source.write_bytes(data)
+            subprocess.run([*build, "-o", binary, source_file], cwd=ROOT, env=env, check=True, timeout=60)
+            self.assertEqual(subprocess.check_output([binary, source], timeout=5), expected)
+            result = subprocess.run([binary, source], stdout=full, stderr=subprocess.PIPE, timeout=5)
+            self.assertGreater(result.returncode, 0, result.stderr)
+            return result
+
+    @unittest.skipUnless(QQ, "needs qq")
+    def test_reports_and_stacks_fail_when_stdout_is_full(self):
+        for name, case in (("reports", self.report), ("stacks", self.stack)):
+            with self.subTest(name=name):
+                result = self.check_full([QQ, "build", "--release"], HERE / name / f"{name}.qq", case,
+                                         dict(os.environ, QQ_STD=str(ROOT / "std")))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(b"write", result.stderr)
+
+    @unittest.skipUnless(shutil.which("rustc"), "needs rustc")
+    def test_rust_terrain_checks_the_final_flush(self):
+        # A small binary result without a newline stays in the stdout buffer.
+        case = struct.pack("<IIBB", 2, 1, 1, 8), struct.pack("<II", 0, 8)
+        self.check_full(["rustc", "--edition=2024", "-C", "opt-level=3"], HERE / "terrain/terrain.rs", case)
+
+    @unittest.skipUnless(shutil.which("go"), "needs Go")
+    def test_go_reports_checks_the_write(self):
+        env = dict(os.environ, **runner.GO_BUILD_OVERRIDES)
+        version = subprocess.check_output(["go", "version"], text=True, env=env, timeout=10)
+        release = re.search(r"\bgo(\d+)\.(\d+)", version)
+        if release and tuple(map(int, release.groups())) < (1, 23):
+            self.skipTest("maps.Keys needs Go 1.23")
+        self.check_full(["go", "build", "-trimpath"], HERE / "reports/reports.go", self.report, env)
 
 
 class LinksOutputTest(unittest.TestCase):

@@ -54,5 +54,7 @@ fn main() -> io::Result<()> {
         cost.copy_within(row..row + width, y * width);
     }
     let output = cost[..width * height].as_flattened();
-    io::stdout().lock().write_all(output)
+    let mut out = io::stdout().lock();
+    out.write_all(output)?;
+    out.flush()
 }
