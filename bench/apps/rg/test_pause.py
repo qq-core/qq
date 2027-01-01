@@ -24,7 +24,7 @@ class QuietWindowTest(unittest.TestCase):
         self.args = SimpleNamespace(work=work, cpus="12", blocks=1, batch=1, tier="repo", query="literal",
                                     cache="warm", pause_file=self.marker)
         self.programs = run.checks.REPO
-        self.pages = dict(byte=100, repo=100, page_size=4096)
+        self.pages = dict(full=100, byte=100, repo=100, page_size=4096)
         prepared = work / "prepared.json"
         prepared.write_text(json.dumps(dict(vs_rg=True, programs=dict.fromkeys(self.programs),
                                             corpus=dict(tiers={"byte": {"files": 1}}, cache_pages=self.pages))))

@@ -11,8 +11,6 @@ from urllib.request import urlopen
 ARCHIVE = "linux-6.12.tar.xz"
 URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/" + ARCHIVE
 SHA256 = "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb"
-# Digest of the Linux tree, queries and Python reference results, independent of the host page size.
-PROJECTION_SHA256 = "3374ee5d1f9f382e500978fbff53f090576dbcf983ba4e72495b47a727ec42e8"
 EXTENSIONS = {".c", ".h", ".rs", ".S", ".dts", ".dtsi", ".cc", ".cpp", ".py", ".go", ".rst"}
 QUERIES = {
     "literal": ("fixed", "spin_lock"),
@@ -25,6 +23,13 @@ REFERENCE_CASES = (*QUERIES, "coverage")
 RULES = {
     ".gitignore": b"# Source filter\n/tools/\n*.dts\n!/arch/arm64/**/*.dts\n",
     "drivers/net/.gitignore": b"/wireless/\n",
+}
+
+# Number of regular files and digest of the tree, queries and answers, independent of the host page size.
+PROJECTIONS = {
+    "fixture": (70_553, "3374ee5d1f9f382e500978fbff53f090576dbcf983ba4e72495b47a727ec42e8"),
+    "linux": (70_909, "16126580de668a4d5b2aedf507289aa0113f79909842c7df29ec075f25c64f2c"),
+    "linux-all": (86_618, "f21744e6a20f382a4a879639c78806d773d685d099cf3e733557a656bb1aaf28"),
 }
 
 
@@ -44,7 +49,7 @@ def included(path):
                 (path.endswith(".dts") and not path.startswith("arch/arm64/")))
 
 
-def extract(work, archive):
+def extract(work, archive, ignore_files="fixture"):
     from apps.flagship import digest
 
     if not archive:
@@ -55,21 +60,29 @@ def extract(work, archive):
         raise ValueError(f"Expected the official {ARCHIVE}")
     tree = work / "linux"
     tree.mkdir()
+    all_files = ignore_files == "linux-all"
     with tarfile.open(archive, "r|xz") as tar:
         for entry in tar:
             name = Path(entry.name)
-            if not entry.isfile() or name.suffix not in EXTENSIONS:
+            if not entry.isfile() or name.parts[0] != "linux-6.12":
                 continue
-            if name.parts[0] != "linux-6.12" or any(s.startswith(".") for s in name.parts):
-                continue
+            if not all_files:
+                rule = ignore_files == "linux" and name.name == ".gitignore"
+                if not rule and (name.suffix not in EXTENSIONS or name.name.startswith(".")):
+                    continue
+                if any(s.startswith(".") for s in name.parts[:-1]):
+                    continue
             data = tar.extractfile(entry).read()
-            if b"\0" in data or data.startswith(b"\xef\xbb\xbf") or "\n" in entry.name:
+            if not all_files and (b"\0" in data or data.startswith(b"\xef\xbb\xbf") or "\n" in entry.name):
                 continue
             out = tree.joinpath(*name.parts[1:])
             out.parent.mkdir(parents=True, exist_ok=True)
             with out.open("xb") as f:
                 f.write(data)
-    add_rules(tree)
+    if ignore_files != "fixture":
+        (tree / ".git").mkdir()
+    else:
+        add_rules(tree)
 
 
 def add_rules(tree):
@@ -78,7 +91,7 @@ def add_rules(tree):
         (tree / name).write_bytes(data)
 
 
-def files(tree, tree_hash):
+def files(tree, tree_hash, *, all_files):
     # Never traverse links when rescanning the prepared tree.
     if tree.is_symlink() or not (tree / ".git").is_dir():
         raise ValueError("Expected a private source tree with a Git directory")
@@ -94,35 +107,53 @@ def files(tree, tree_hash):
             path = Path(folder) / name
             rel = path.relative_to(tree).as_posix()
             info = path.lstat()
-            if not S_ISREG(info.st_mode) or (name.startswith(".") and rel not in RULES):
+            if not S_ISREG(info.st_mode) or (not all_files and name.startswith(".") and name != ".gitignore"):
                 raise ValueError(f"Unexpected file {rel}")
             if info.st_nlink != 1:
                 raise ValueError(f"Unexpected hardlink {rel} in the private corpus")
             data = path.read_bytes()
             tree_hash.update(b"F" + os.fsencode(rel) + b"\0" + hashlib.sha256(data).digest())
-            yield rel, data
+            yield rel, data, name == ".gitignore"
 
 
 def raise_io(error):
     raise error
 
 
-def scan_projection(tree, page_size, visit=None):
+def scan_projection(tree, page_size, visit=None, *, ignore_files="fixture"):
     """Hash the tree and count file pages for each cache budget."""
     h = hashlib.sha256()
-    pages = dict(page_size=page_size, byte=0, repo=0)
-    for rel, data in files(tree, h):
-        rule = rel in RULES
-        if rule and data != RULES[rel]:
-            raise ValueError(f"Unexpected contents in {rel}")
-        repo = rule or included(rel)
+    pages = dict(page_size=page_size, full=0, byte=0, repo=0)
+    all_files = ignore_files == "linux-all"
+    for rel, data, rule in files(tree, h, all_files=all_files):
         count = (len(data) + page_size - 1) // page_size
-        # Both budgets include the ignore files. Byte covers the full tree.
-        pages["byte"] += count
+        pages["full"] += count
+        # A search may stop at the first NUL. Omit the whole file from both tier budgets.
+        if all_files and b"\0" in data:
+            count = 0
+        parts = rel.split("/")
+        byte = not any(part.startswith(".") for part in parts)
+        if byte:
+            pages["byte"] += count
+        if ignore_files != "fixture":
+            # In this archive the root tags rule excludes one directory. Hidden files have exceptions.
+            repo = "tags" not in parts
+        elif rule:
+            if data != RULES.get(rel):
+                raise ValueError(f"Unexpected contents in {rel}")
+            # Fixture rules are read as metadata only.
+            pages["repo"] += count
+            continue
+        else:
+            repo = included(rel)
         if repo:
             pages["repo"] += count
-        if visit is not None and not rule:
-            visit(rel, data, repo)
+        if visit is not None:
+            modes = ["byte"] if byte else []
+            if repo:
+                modes.append("repo")
+            if modes:
+                visit(rel, data, modes)
     return h.hexdigest(), pages
 
 
@@ -160,35 +191,63 @@ def parse_counts(output, *, prefix):
     return counts
 
 
+def ignore_files(corpus):
+    label = corpus.get("ignore_files", "fixture")
+    if not isinstance(label, str) or label not in PROJECTIONS:
+        raise ValueError("Unknown Linux projection")
+    return label
+
+
 def check_projection(corpus):
     from apps.flagship import identity_json
 
     # Rehashing the files alone would accept a smaller tree with matching replacement results.
     pinned = {key: corpus.get(key) for key in ("url", "archive_sha256", "tree_sha256", "queries", "tiers")}
     actual = hashlib.sha256(identity_json(pinned).encode()).hexdigest()
-    if actual != PROJECTION_SHA256:
+    _, expected = PROJECTIONS[ignore_files(corpus)]
+    if actual != expected:
         raise ValueError(f"Unexpected Linux projection or reference results: {actual}")
 
 
-def reference(work):
+def counts_for(data, mode):
+    if b"\0" in data:
+        return {}
+    if mode == "repo":
+        data = data.removeprefix(b"\xef\xbb\xbf")
+    results = {k: line_count(data, *q) for k, q in QUERIES.items()}
+    results["coverage"] = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+    return results
+
+
+def reference(work, ignore_files="fixture"):
     stats = {mode: dict(files=0, bytes=0, results={}) for mode in ("byte", "repo")}
     counts = {mode: {k: {} for k in REFERENCE_CASES} for mode in stats}
+    paths = {mode: [] for mode in stats}
+    if ignore_files == "linux-all":
+        for info in stats.values():
+            info["binary_files"] = 0
 
-    def count_lines(rel, data, repo):
+    def count_lines(rel, data, modes):
         key = os.fsencode(rel)
-        results = {k: line_count(data, *q) for k, q in QUERIES.items()}
-        results["coverage"] = data.count(b"\n") + (bool(data) and not data.endswith(b"\n"))
-        for mode in ("byte", "repo") if repo else ("byte",):
+        results = counts_for(data, modes[0])
+        for mode in modes:
+            if mode != modes[0] and data.startswith(b"\xef\xbb\xbf"):
+                results = counts_for(data, mode)
             stats[mode]["files"] += 1
             stats[mode]["bytes"] += len(data)
+            if ignore_files == "linux-all":
+                paths[mode].append(key)
+                stats[mode]["binary_files"] += int(not results)
             for k, n in results.items():
                 if n:
                     counts[mode][k][key] = n
 
-    tree_sha256, pages = scan_projection(work / "linux", os.sysconf("SC_PAGE_SIZE"), count_lines)
-    if (stats["byte"]["files"], stats["byte"]["bytes"]) != (70551, 1404213583):
-        raise ValueError("Unexpected Linux projection")
+    tree_sha256, pages = scan_projection(work / "linux", os.sysconf("SC_PAGE_SIZE"), count_lines,
+                                         ignore_files=ignore_files)
     for mode, info in stats.items():
+        if paths[mode]:
+            raw = b"".join(p + b"\0" for p in sorted(paths[mode]))
+            info["paths_sha256"] = hashlib.sha256(raw).hexdigest()
         if info["bytes"] < 2**30:
             raise ValueError("Each tier must scan at least 1 GiB")
         for k, hits in counts[mode].items():
@@ -199,7 +258,7 @@ def reference(work):
             info["results"][k] = dict(files=len(hits), lines=sum(hits.values()),
                                       sha256=hashlib.sha256(expected).hexdigest())
     corpus = dict(url=URL, archive_sha256=SHA256, tree_sha256=tree_sha256, tiers=stats,
-                  queries=QUERIES, cache_pages=pages)
+                  queries=QUERIES, ignore_files=ignore_files, cache_pages=pages)
     check_projection(corpus)
     return corpus
 

@@ -21,7 +21,7 @@ class RuntimeTest(unittest.TestCase):
         maximum = (1 << 63) - 1
         sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=maximum - 3, involuntary_switches=maximum,
                       input_blocks=maximum, pages=MAX_COUNTER, resident=MAX_COUNTER)
-        cache_pages = {"byte": MAX_COUNTER, "page_size": 4096}
+        cache_pages = {"full": MAX_COUNTER, "byte": MAX_COUNTER, "page_size": 4096}
         validate_sample(sample, "byte", "warm", cache_pages)
         for field, value in (("ns", MAX_COUNTER + 1), ("peak_kib", False), ("input_blocks", None),
                              ("peak_kib", maximum), ("peak_kib", maximum + 1),
@@ -58,7 +58,7 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(libs["rg"], [])
                 self.assertEqual(libs["sample"], [])
                 case = work / "byte-literal-warm.jsonl"
-                pages = {"byte": 100, "page_size": 4096}
+                pages = {"full": 100, "byte": 100, "page_size": 4096}
                 samples = [dict(name=name, ns=1, peak_kib=None, involuntary_switches=0,
                                 input_blocks=0, pages=100, resident=100) for name in programs]
                 cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}, "host": {"cpus": [12, 13], "pagesize": 4096}}
@@ -94,7 +94,7 @@ class RuntimeTest(unittest.TestCase):
             work = Path(temp).resolve()
             (work / "runs").mkdir()
             programs = ("qq", "rg")
-            pages = {"byte": 100, "repo": 100, "page_size": 4096}
+            pages = {"full": 100, "byte": 100, "repo": 100, "page_size": 4096}
             info = dict(vs_rg=True, programs=dict.fromkeys(programs), corpus={"cache_pages": pages})
             prepared = json.dumps(info).encode()
             (work / "prepared.json").write_bytes(prepared)

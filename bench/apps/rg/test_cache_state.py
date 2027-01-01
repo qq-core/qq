@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import run
 
-CACHE_PAGES = dict(page_size=4096, byte=1000, repo=850)
+CACHE_PAGES = dict(page_size=4096, full=1000, byte=999, repo=850)
 
 
 def sample(name, pages, resident):
@@ -25,6 +25,10 @@ class CacheState(unittest.TestCase):
                 run.validate_sample(above_limit, "byte", cache, CACHE_PAGES)
                 with self.assertRaisesRegex(ValueError, "9 pages outside target in the full tree, limit 8"):
                     run.validate_sample(above_limit, "repo", cache, CACHE_PAGES)
+                # One hidden rule file moves the byte budget below ten pages.
+                over_byte = sample("qq", 1000, 10 if cache == "cold" else 990)
+                with self.assertRaisesRegex(ValueError, "10 pages outside target in the full tree, limit 9"):
+                    run.validate_sample(over_byte, "byte", cache, CACHE_PAGES)
 
     def test_replay_rejects_wrong_full_tree_page_count(self):
         cohort = {"host": {"pagesize": 4096}, "rounds": {"repo": run.BLOCK}}
@@ -51,15 +55,54 @@ class CacheState(unittest.TestCase):
             (tree / "excluded.dts").write_bytes(b"c" * 9)
             visited = {}
             tree_hash, pages = run.fixtures.scan_projection(
-                tree, 4, lambda rel, data, repo: visited.update({rel: (len(data), repo)})
+                tree, 4, lambda rel, data, modes: visited.update({rel: (len(data), modes)})
             )
             self.assertEqual((tree_hash, pages), run.fixtures.scan_projection(tree, 4))
             rule_pages = sum(1 + (len(rule) - 1) // 4 for rule in run.fixtures.RULES.values())
-            self.assertEqual(pages, dict(page_size=4, byte=rule_pages + 6, repo=rule_pages + 3))
-            self.assertEqual(visited,
-                             {"empty.c": (0, True), "exact.c": (4, True), "partial.c": (5, True),
-                              "excluded.dts": (9, False)})
+            self.assertEqual(pages, dict(page_size=4, full=rule_pages + 6, byte=6, repo=rule_pages + 3))
+            both = ["byte", "repo"]
+            self.assertEqual(visited, {"empty.c": (0, both), "exact.c": (4, both), "partial.c": (5, both),
+                                       "excluded.dts": (9, ["byte"])})
 
+    def test_linux_rules_are_searchable_only_in_the_repository_outside_tags(self):
+        with TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / ".git").mkdir()
+            (tree / "tools/tags").mkdir(parents=True)
+            (tree / ".gitignore").write_bytes(b".*\n!.gitignore\ntags\n")
+            (tree / "tools/.gitignore").write_bytes(b"*.o\n")
+            (tree / "tools/main.c").write_bytes(b"spin_lock\n")
+            (tree / "tools/tags/.gitignore").write_bytes(b"test\n")
+            (tree / "tools/tags/test.c").write_bytes(b"spin_lock\n")
+            visited = {}
+            _, pages = run.fixtures.scan_projection(
+                tree, 4096, lambda rel, data, modes: visited.update({rel: modes}), ignore_files="linux"
+            )
+            self.assertEqual(visited, {".gitignore": ["repo"], "tools/.gitignore": ["repo"],
+                                       "tools/main.c": ["byte", "repo"], "tools/tags/test.c": ["byte"]})
+            self.assertEqual(pages, dict(page_size=4096, full=5, byte=2, repo=3))
+            with self.assertRaisesRegex(ValueError, "Unexpected contents"):
+                run.fixtures.scan_projection(tree, 4096)
+
+    def test_all_regular_files_separate_selection_from_text_pages(self):
+        with TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / ".git").mkdir()
+            (tree / "tags").mkdir()
+            (tree / ".config").write_bytes(b"abc\n")
+            (tree / "tags/Makefile").write_bytes(b"spin_lock\n")
+            (tree / "data").write_bytes(b"\0" + b"spin_lock\n" * 4)
+            (tree / "mark").write_bytes(b"\xef\xbb\xbf")
+            visited = {}
+            _, pages = run.fixtures.scan_projection(
+                tree, 4, lambda rel, data, modes: visited.update({rel: modes}), ignore_files="linux-all"
+            )
+            self.assertEqual(visited, {".config": ["repo"], "tags/Makefile": ["byte"],
+                                       "data": ["byte", "repo"], "mark": ["byte", "repo"]})
+            self.assertEqual(pages, dict(page_size=4, full=16, byte=4, repo=2))
+            self.assertEqual(run.fixtures.counts_for(b"\0spin_lock\n", "byte"), {})
+            self.assertEqual(run.fixtures.counts_for(b"\xef\xbb\xbf", "repo")["coverage"], 0)
+            self.assertEqual(run.fixtures.counts_for(b"\xef\xbb\xbf", "byte")["coverage"], 1)
 
     def test_replay_rejects_a_smaller_tree_with_matching_digests(self):
         with TemporaryDirectory() as tmp:

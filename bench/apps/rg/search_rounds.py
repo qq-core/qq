@@ -36,8 +36,8 @@ def validate_sample(data, mode, cache, cache_pages):
             or data["ns"] == 0 or pages == 0 or resident > pages
             or not valid_rss(peak, cache_pages.get("page_size"), limit=1 << 63)):
         raise ValueError("Invalid timing, memory or page counts")
-    if pages != cache_pages["byte"]:
-        raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
+    if pages != cache_pages["full"]:
+        raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['full']}")
     # The launcher reports aggregate observations. In the worst case all
     # resident cold pages or missing warm pages belong to the selected tier.
     outside_target = resident if cache == "cold" else pages - resident

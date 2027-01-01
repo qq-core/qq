@@ -43,12 +43,12 @@ def prepare(args):
     info = build(work, args.qq.resolve(), args.pcre2_header, args.vs_rg)
     info["checks"] = checks.check(work / "controls", executables(work, info["programs"]))
     print("Projecting Linux 6.12 and computing the independent Python results", flush=True)
-    fixtures.extract(work, args.archive)
-    info["corpus"] = fixtures.reference(work)
+    fixtures.extract(work, args.archive, args.ignore_files)
+    info["corpus"] = fixtures.reference(work, args.ignore_files)
     info["coverage"] = checks.check_coverage(work, executables(work, info["programs"]), tiers(info))
     write_rows(work / "prepared.json", [info], indent=2)
     for mode, stats in info["corpus"]["tiers"].items():
-        print(f"{mode} searches {stats['files']:,} files and {stats['bytes']:,} bytes")
+        print(f"{mode} selects {stats['files']:,} files containing {stats['bytes']:,} bytes")
 
 
 def read_prepared(path):
@@ -63,7 +63,7 @@ def verify(work, info, *, check_link_inputs=True):
     fixtures.check_projection(info["corpus"])
     cache_pages = info["corpus"].get("cache_pages")
     if (not isinstance(cache_pages, dict)
-            or any(type(cache_pages.get(k)) is not int or cache_pages[k] <= 0 for k in ("page_size", *TIERS))):
+            or any(type(cache_pages.get(k)) is not int or cache_pages[k] <= 0 for k in ("page_size", "full", *TIERS))):
         raise ValueError("Missing or invalid cache page counts. Run prepare again.")
     verify_prepared_qq(work, info, HERE / SOURCES["qq"][0])
     if snapshot(info["vs_rg"]) != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
@@ -72,7 +72,8 @@ def verify(work, info, *, check_link_inputs=True):
             and digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]):
         raise ValueError("PCRE2 library changed")
     verify_executables(work, info["programs"])
-    tree_sha256, observed_pages = fixtures.scan_projection(work / "linux", cache_pages["page_size"])
+    tree_sha256, observed_pages = fixtures.scan_projection(
+        work / "linux", cache_pages["page_size"], ignore_files=fixtures.ignore_files(info["corpus"]))
     if tree_sha256 != info["corpus"]["tree_sha256"]:
         raise ValueError("The prepared corpus changed")
     if observed_pages != cache_pages:
@@ -155,7 +156,7 @@ def record(work, info, cohort, mode, query, cache, saved, batch, *, check_batch)
     check_batch()
     programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
-    files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
+    files, _ = fixtures.PROJECTIONS[fixtures.ignore_files(info["corpus"])]
     cache_pages = info["corpus"]["cache_pages"]
     dest = work / "runs" / f"{mode}-{query}-{cache}.jsonl"
     done = saved.get(dest, [])
@@ -391,7 +392,10 @@ def report(args, *, require_isolation=False):
     labels = ["-".join(case) for case in selected]
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
+    ignore_files = fixtures.ignore_files(info["corpus"])
+    print(f"Linux 6.12, projection {ignore_files}")
     out = dict(cohort=cohort, cases=labels, comparisons=comparisons, results=results, cache_pages=cache_pages,
+               ignore_files=ignore_files,
                cpu_isolation=cpu_isolation, sibling_counter_note=isolation.COUNTER_NOTE,
                full_tree_coverage={mode: coverage[mode] for mode in selected_tiers},
                residency="Fractions cover the full tree. Each tier sets its own cache limit.",
@@ -433,6 +437,9 @@ def main():
             mode.add_argument("--vs-rg", action="store_true", help=argparse.SUPPRESS)
             p.set_defaults(vs_rg=True)
             p.add_argument("--archive", type=Path)
+            p.add_argument("--projection", "--ignore-files", dest="ignore_files", choices=fixtures.PROJECTIONS,
+                           default="fixture", help="Use fixture rules or Linux rules on selected sources (linux) "
+                                                   "or every regular file (linux-all)")
             p.add_argument("--pcre2-header", type=Path, default=Path("/usr/include/pcre2.h"),
                            help="PCRE2 include path for --local-references")
         if action in ("measure", "report"):

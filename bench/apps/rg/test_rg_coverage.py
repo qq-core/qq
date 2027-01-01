@@ -12,6 +12,8 @@ from unittest.mock import patch
 from run import BLOCK, TIERS, checks, ensure_coverage, main, measure, order, read_coverage, read_prepared
 from run import report, write_rows
 
+PAGES = dict(page_size=4096, full=100, byte=100, repo=100)
+
 
 class CoverageTest(TestCase):
     def setUp(self):
@@ -66,9 +68,8 @@ class CoverageTest(TestCase):
         return rows
 
     def test_resume_rejects_oversized_unselected_case(self):
-        pages = dict(page_size=4096, byte=100, repo=100)
         prepared = self.work / "prepared.json"
-        prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
+        prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
         _, prepared_sha256 = read_prepared(prepared)
         host = dict(self.cohort["host"], pagesize=4096)
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
@@ -86,8 +87,7 @@ class CoverageTest(TestCase):
     def test_saved_cohort_rejects_duplicate_fields(self):
         from run import read_rounds
 
-        pages = dict(page_size=4096, byte=100, repo=100)
-        (self.work / "prepared.json").write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
+        (self.work / "prepared.json").write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
         _, prepared_sha256 = read_prepared(self.work / "prepared.json")
         host = dict(self.cohort["host"], pagesize=4096)
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
@@ -103,7 +103,7 @@ class CoverageTest(TestCase):
 
         args = Namespace(work=self.work, tier="repo", query="literal", cache="warm")
         with self.subTest(reader="rounds"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
-            read_rounds(case, cohort, checks.REPO, pages)
+            read_rounds(case, cohort, checks.REPO, PAGES)
         with self.subTest(reader="coverage"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
             read_coverage(self.work, self.info, cohort)
         with (self.subTest(reader="report"), patch("run.verify"), patch("run.check_runtime"),
@@ -112,9 +112,8 @@ class CoverageTest(TestCase):
             report(args)
 
     def measured_cohort(self):
-        pages = dict(page_size=4096, byte=100, repo=100)
         prepared = self.work / "prepared.json"
-        prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
+        prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
         _, prepared_sha256 = read_prepared(prepared)
         host = dict(self.cohort["host"], pagesize=4096)
         runtime = dict(settings_sha256="a" * 64, libraries={name: [] for name in ("sample", *checks.REPO)})
@@ -210,7 +209,7 @@ class CoverageTest(TestCase):
     def test_report_labels_local_and_ripgrep_tiers_separately(self):
         prepared = self.work / "prepared.json"
         prepared.write_text(json.dumps(dict(self.info, vs_rg=False, programs=dict.fromkeys(checks.BYTE),
-                                           corpus={"cache_pages": dict(page_size=4096, byte=100, repo=100)})))
+                                           corpus={"cache_pages": PAGES})))
         _, prepared_sha256 = read_prepared(prepared)
         host = dict(self.cohort["host"], pagesize=4096, clock_ticks=100, siblings=["12", "13"])
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
