@@ -1,5 +1,6 @@
 /// Instruction decoding and scalar transfer shared by frame verification and replay.
 import verify_rv32_values: RvState,reg_write,set_value
+import verify_rv_target: valid_ordering
 
 pkg rv_valid_encoding(w uint) bool:
  op=w & 0x7f
@@ -15,7 +16,7 @@ pkg rv_valid_encoding(w uint) bool:
  if op==0x63: return f3 in 0,1,4,5,6,7
  if op==0x37||op==0x17||op==0x6f: return true
  if op==0x67: return f3==0
- if op==0x0f: return f3==0&&(w & 0x000fffff)==0x0000000f&&(((w>>28)==0)||w==0x8330000f)
+ if op==0x0f: return valid_ordering(w)
  if op==0x73: return w in 0x00000073,0x00100073,0x10500073
  false
 

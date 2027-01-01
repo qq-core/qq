@@ -8,6 +8,7 @@ import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_iter as iter
 import verify_mc_rv64_call
 import verify_mc_rv64_index as bounds
+import verify_rv_target: valid_ordering
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 _rv_fp_cs(r uint) bool: r in 8,9||(r>=18&&r <=27)
@@ -56,8 +57,8 @@ _valid(w uint) bool:
   if f7 in 0x70,0x71: return f3 <=1&&rs2==0&&!_rv_fp_cs(rs1)
   if f7 in 0x78,0x79: return f3==0&&rs2==0&&!_rv_fp_cs(rd)
   return false
- if op==0x0f: return f3==0&&(w & 0x000fffff)==0x0000000f
- if op==0x73: return w==0x00000073||w==0x00100073||w==0x10500073
+ if op==0x0f: return valid_ordering(w)
+ if op==0x73: return w==0x00000073||w==0x00100073
  false
 
 _bimm(w uint) int:

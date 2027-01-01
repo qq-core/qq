@@ -35,3 +35,7 @@ pkg address(p const *byte,off,pc,va uint) (bool,int):
  r=(add>>15)&31
  if !_upper(up,r)||(add&0x707f)!=0x13||((add>>7)&31)!=r: return (false,0)
  (true,((va+pc*4) as int)+_high(up)+_low(add))
+
+// Mode zero permits any ordering sets. Total store order requires one specific pair.
+pkg valid_ordering(w uint) bool:
+ ((w&0x000fffff)==0x0000000f&&((w>>28)==0||w==0x8330000f))

@@ -1,6 +1,7 @@
 /// Bounds SP below the RV32 raw entry stack, including startup and global initialization.
 /// It excludes the caller's own stack, exception handlers and interrupt frames.
 import raw_stack_graph: Bound,Graph,error_at
+import verify_rv_target: valid_ordering
 
 // The reset entry accepts a caller's SP or sets one on cold boot. Both paths start the frame at word 2.
 _RESET_BRANCH=0x00011463
@@ -58,7 +59,7 @@ _target(pc,n uint,off int) ?uint:
  if pos<8||(pos&3)!=0||(pos as uint)>=n*4: none else: (pos as uint)/4
 
 pkg neutral(w uint) bool:
- w==0x00000013||((w&0x000fffff)==0x0000000f&&((w>>28)==0||w==0x8330000f))
+ w==0x00000013||valid_ordering(w)
 
 _literal(v int) Value: Value{kind=_LIT offset=_signed(v as uint,32)}
 

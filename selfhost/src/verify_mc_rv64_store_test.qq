@@ -32,6 +32,15 @@ test "a guarded RV64 store covers its full width through the lowest saved word":
  assert(_check(31,_SD|0x80)==_ERR) // Nonzero displacement
  assert(_check(31,_SD|0x8000)==_ERR) // A different base
 
+test "Linux excludes the idle operation used at raw startup":
+ assert(_check(31,store=0x10500073)!="")
+
+test "Ordering modes accept the base profile and the exact total store order pair":
+ assert(_check(31,store=0x0330000f)=="")
+ assert(_check(31,store=0x8330000f)=="")
+ assert(_check(31,store=0x1330000f)!="")
+ assert(_check(31,store=0x8340000f)!="")
+
 test "a pointer loaded after publication needs the full range check even before a call":
  load=0x0005_b503 // ld a0,0(a1) instead of calling the leaf
  assert(_check(31,source=load)=="")
