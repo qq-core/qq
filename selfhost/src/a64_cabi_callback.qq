@@ -97,5 +97,6 @@ pkg entry(g *AGen,fid uint,normalize,trace bool) uint:
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
   if !ffi_ty.callback_slot(g.sm,ty): return body
-  bridge|=_arg_bridge(g.sm,ty,i,g.is_linux)
+  // Copy narrow arguments before normalizing them on the stack.
+  bridge|=_arg_bridge(g.sm,ty,i,g.is_linux&&!normalize)
  if bridge: _bridge_entry(g,fid,trace) elif normalize: _int_entry(g,fid) else: body
