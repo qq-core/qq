@@ -389,13 +389,40 @@ pkg checked_assign(g *RGen,sid uint,st Stmt,si StmtInfo) bool uses alloc mem:
  else: guarded(g,dst,src,width)
  true
 
+_saved_bytes(g *RGen) uint: (2+g.n_saved)*8
+
+// A call after publishing a local address leaves only the unmodified result pointer
+// known to be incoming. Check this after evaluating the value and running cleanups.
+pkg result_saved(g *RGen) uint:
+ if !g.stores.published||g.is_leaf||g.is_raw||g.frameless||!_crossed_call(g): return 0
+ g.stores.bound=NO
+ _saved_bytes(g)
+
+// The leading word uses the incoming pointer. The rest are already loaded in T2 through T4.
+pkg result_tail(g *RGen,size uint) uses alloc:
+ saved=result_saved(g)
+ result_at(&g.a,A0,T2,8,8,saved)
+ if size>=24: result_at(&g.a,A0,T3,16,8,saved)
+ if size>=32: result_at(&g.a,A0,T4,24,8,saved)
+
+// Copies based on A0 use T0 for the address and T1 through T5 for data.
+// A saved base leaves A0 free for the address, including when T0 holds the optional tag.
+pkg result_at(a *Asm,base,src uint,off int,width,saved uint) uses alloc:
+ if saved==0 {a.store_sz(src,base,off,width);return}
+ addr=if base==A0: T0 else: A0
+ a.addi(addr,base,off)
+ _guarded(a,addr,src,width,saved)
+
 pkg guarded(g *RGen,dst,src,width uint) uses alloc:
+ g.stores.bound=NO
+ _guarded(&g.a,dst,src,width,_saved_bytes(g))
+
+_guarded(a *Asm,dst,src,width,saved uint) uses alloc:
  // A write intersects [fp - saved, fp) exactly when its unsigned
  // distance from fp is at least -(saved + width - 1).
- g.stores.bound=NO
- limit=(2+g.n_saved)*8+width-1
- g.a.sub(T6,dst,FP)
- g.a.sltiu(T6,T6,0-(limit as int))
- g.a.bcc(BR_NE,T6,ZERO,2)
- g.a.ebreak()
- g.a.store_sz(src,dst,0,width)
+ limit=saved+width-1
+ a.sub(T6,dst,FP)
+ a.sltiu(T6,T6,0-(limit as int))
+ a.bcc(BR_NE,T6,ZERO,2)
+ a.ebreak()
+ a.store_sz(src,dst,0,width)

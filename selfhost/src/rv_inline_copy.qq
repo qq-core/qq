@@ -2,8 +2,9 @@
 import ast.*;import bk_util;import rv_common.*;import tys.*
 
 // The frame is word aligned. Both offsets must admit the selected width.
-// A zero source register requests a clear instead of a copy.
-pkg emit(a *Asm,dst,src,n,offsets uint,doff int=0,soff int=0) uses alloc:
+// A zero source register requests a clear. Only a projected RV64 result
+// needs the byte count of the saved registers for its store check.
+pkg emit(a *Asm,dst,src,n,offsets uint,doff int=0,soff int=0,result_saved uint=0) uses alloc:
  width=if a.rv64: 8 else: 4
  while (offsets & (width-1))!=0: width>>=1
  value=if src==ZERO: ZERO else: T5
@@ -11,7 +12,9 @@ pkg emit(a *Asm,dst,src,n,offsets uint,doff int=0,soff int=0) uses alloc:
  while off<n:
   while width>n-off: width>>=1
   if src!=ZERO: a.load_sz(value,src,soff+off as int,width,width==4)
-  a.store_sz(value,dst,doff+off as int,width)
+  pos=doff+off as int
+  if result_saved!=0&&pos!=0: rv64_store.result_at(a,dst,value,pos,width,result_saved)
+  else: a.store_sz(value,dst,pos,width)
   off+=width
 
 // Every following chunk advances toward FP and stays in the signed immediate range.

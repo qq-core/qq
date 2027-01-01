@@ -23,3 +23,40 @@ test "struct receiver survives assignment of its own aggregate return":
  t=Triple{x=1 y=2 z=3}
  t=t.rotate()
  assert(t.x==2&&t.y==3&&t.z==1)
+
+struct History: marker,calls uint
+
+History.advance() int:
+ assert(marker!=0)
+ marker=0
+ calls++
+ calls as int
+
+Triple.shift(h *History) Triple:
+ pending=x
+ h.marker=(&pending) as uint
+ n=h.advance()
+ out=Triple{x+n,y+n,z+n}
+ return out
+
+Triple.bytes(h *History) byte[3]:
+ pending=y
+ h.marker=(&pending) as uint
+ defer {_=h.advance()}
+ return [x as byte,y as byte,z as byte]
+
+Triple.pick(h *History,present bool) ?int:
+ pending=z
+ h.marker=(&pending) as uint
+ if present: return h.advance()
+ _=h.advance()
+ return none
+
+test "a receiver returns every word and tail byte across calls and deferred cleanup":
+ h=History{}
+ t=Triple{2,5,8}
+ t=t.shift(&h)
+ assert(t==Triple{3,6,9}&&h.marker==0&&h.calls==1)
+ assert(t.bytes(&h)==[3,6,9]&&h.marker==0&&h.calls==2)
+ assert(t.pick(&h,true)==3&&h.marker==0)
+ assert(t.pick(&h,false)==none&&h.marker==0&&h.calls==4)

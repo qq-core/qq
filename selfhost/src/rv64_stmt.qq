@@ -44,10 +44,25 @@ _emit_ret_epilog(g *RGen):
  if g.tco_acc_reg != 0 { f = g.sm.fns[g.cur_fn]; g.a.add(A0, A0, g.tco_acc_reg); norm_reg(g, A0, f.ret) }
  emit_epilog(g)
 
+// Return a frame value or clear the result when an optional is absent.
+_finish_result(g *RGen,size uint,slot uint=NO) uses alloc:
+ small=!g.is_raw&&size<=inline_bytes(g)
+ dst=g.sret_reg
+ if !small||dst==0 {dst=if small: A0 else: T0;ld_sret(g,dst)}
+ src=ZERO;off=0 as int
+ if slot!=NO:
+  if small&&slot<=2048 {g.used_fp=true;src=FP;off=0-(slot as int)}
+  else {src=T1;fp_addr(g,src,slot)}
+ if small:
+  saved=rv64_store.result_saved(g)
+  rv_inline_copy.emit(&g.a,dst,src,size,0,soff=off,result_saved=saved)
+ else: emit_copy(g,dst,src,size)
+ if dst!=A0: ld_sret(g,A0)
+
 _finish_ret_slot(g *RGen, rs uint, skip_lid uint = NO):
  f=g.sm.fns[g.cur_fn];rv_stmt.ensures(g);emit_cleanups(g,0,skip_lid)
  if is_scalar(g.sm, f.ret): ld_fp_sc(g, A0, rs, f.ret)
- else { ld_sret(g, T0); fp_addr(g, T1, rs); emit_copy(g, T0, T1, g.sm.ty_size(f.ret)); ld_sret(g, A0) }
+ else: _finish_result(g,g.sm.ty_size(f.ret),rs)
  if f.fallible: g.a.li(A1, 0)
  _emit_ret_epilog(g)
 
@@ -57,7 +72,9 @@ _emit_default_ret(g *RGen):
   rs = g.loc_off[f.ret_lid]; emit_zero_fp(g, rs, g.sm.ty_size(f.ret))
   _finish_ret_slot(g, rs); return
  rv_stmt.ensures(g);emit_cleanups(g,0)
- if f.ret != T_VOID { if is_scalar(g.sm, f.ret): g.a.li(A0, 0) else { ld_sret(g, T0); emit_zero(g, T0, g.sm.ty_size(f.ret)); ld_sret(g, A0) } }
+ if f.ret!=T_VOID:
+  if is_scalar(g.sm,f.ret): g.a.li(A0,0)
+  else: _finish_result(g,g.sm.ty_size(f.ret))
  if f.fallible: g.a.li(A1, 0)
  _emit_ret_epilog(g)
 
@@ -78,7 +95,9 @@ _try_opt_ret(g *RGen, eid uint) bool:
  if sm.einfo[eid].ty != t.a: return false
  rv64_expr.emit_val(g, eid, 0)
  // Evaluate first in case the payload reads the result slot. The high word sets the tag and clears padding.
- g.a.li(T0, 1); st_fat_pair(&g.a, g.sret_reg, A0, T0)
+ g.a.li(T0,1);g.a.sd(A0,g.sret_reg,0)
+ saved=rv64_store.result_saved(g)
+ rv64_store.result_at(&g.a,g.sret_reg,T0,8,8,saved)
  ld_sret(g, A0); _emit_ret_epilog(g); true
 
 _try_sret(g *RGen, eid uint) bool:
