@@ -1,5 +1,6 @@
 /// Keep generated C statements on their qq source row.
 import std/bytes;import std/str;import cgen.*
+import ast: SourceLoc
 
 struct Row: start,size uint
 struct Insert: at uint,row Row
@@ -75,11 +76,16 @@ pkg preserve(out *str.Buf,start uint) uses alloc mem:
  _apply((*out)[start..],size,inserts[..])
 
 _write_directive(out *str.Buf,paths const *Vec<str>,file,line uint) uses alloc mem:
- if line==0||file>=paths.len: return
- if out.len > 0&&(*out)[out.len - 1]!='\n': bf_b(out,'\n')
- bf_w(out,"#line ");bf_u(out,line);bf_b(out,' ');bf_cstr(out,(*paths)[file],true);bf_b(out,'\n')
+ if out.len>0&&(*out)[out.len-1]!='\n': bf_b(out,'\n')
+ bf_w(out,"#line ");bf_u(out,line);bf_b(out,' ')
+ bf_cstr(out,(*paths)[file],true);bf_b(out,'\n')
 
 pkg write_directive(g *CGen,file,line uint) uses alloc mem:
+ if line==0||file>=g.debug_paths.len: return
+ g.line_site=SourceLoc{=file =line}
  paths const *Vec<str> =&g.debug_paths
  out=&g.out
  _write_directive(out,paths,file,line)
+
+pkg restore(g *CGen,site SourceLoc) uses alloc mem:
+ if site.file!=g.line_site.file||site.line!=g.line_site.line: write_directive(g,site.file,site.line)

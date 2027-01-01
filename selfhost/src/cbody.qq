@@ -28,7 +28,7 @@ emit_fn_body(g *CGen, fid uint) uses alloc mem:
    cgen_cty.write(g,f.ret);wb(g,' ');w_rvar(g,rk,rid);w(g,"={0};\n")
    if lst.kind == SK_IF: emit_if_val(g, lst.a, rk, rid, f.ret)
    elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rk, rid, f.ret)
-   else: emit_match_val(g, lst.a, lst.b, lst.c, rk, rid, f.ret)
+   else: emit_match_val(g,lst.a,lst.b,lst.c,rk,rid,f.ret,lst.line)
    _emit_ens_ret(g, rk, rid); return
   emit_stmt(g, lsid); emit_cleanups(g, 0); _emit_default_ret(g); return
  for i..f.body_n: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
@@ -123,7 +123,7 @@ emit_block_val(g *CGen, s uint, n uint, rk, rid uint, rty uint, bbase uint = ast
     sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.eb.len; emit_coerce(g, lst.a, rty)
     if g.eb.len > m { w_rvar(g, rk, rid); wb(g, '='); eb_flush(g, m); w(g, ";\n") }
    elif lst.kind == SK_IF: emit_if_val(g, lst.a, rk, rid, rty)
-   elif lst.kind == SK_MATCH: emit_match_val(g, lst.a, lst.b, lst.c, rk, rid, rty)
+   elif lst.kind==SK_MATCH: emit_match_val(g,lst.a,lst.b,lst.c,rk,rid,rty,lst.line)
    elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rk, rid, rty)
    else: emit_stmt(g, lsid)
   else: emit_stmt(g, lsid)
@@ -147,7 +147,7 @@ emit_branch(g *CGen, eid, rk, rid, ty uint) uses alloc mem:
  if rk == 1: cframe.init(g, rid, ty, e.kind != EK_IF || !_if_writes(g, e.a, ty))
  elif rk!=0 {cgen_cty.write(g,ty);wb(g,' ');w_rvar(g,rk,rid);w(g,"={0};\n")}
  if e.kind == EK_IF: emit_if_val(g, e.a, rk, rid, ty)
- elif e.kind == EK_MATCH: emit_match_val(g, e.a, e.b, e.c, rk, rid, ty)
+ elif e.kind==EK_MATCH: emit_match_val(g,e.a,e.b,e.c,rk,rid,ty,e.line)
  else: emit_block_val(g, e.a, e.b, rk, rid, ty)
 
 _emit_local(g *CGen, eid, lid, ty uint, implicit bool=true):
@@ -197,7 +197,7 @@ emit_stmt(g *CGen, sid uint) uses alloc mem:
  if k==SK_FOR_RANGE {cloop.emit_range(g,sid,st,si);return}
  if k==SK_FOR_ITER {cloop.emit_iter(g,sid,st,si);return}
  if k == SK_TRUST { emit_block(g, st.a, st.b); return }
- if k == SK_MATCH { emit_match_val(g, st.a, st.b, st.c, 0, 0, tys.T_VOID); return }
+ if k==SK_MATCH {emit_match_val(g,st.a,st.b,st.c,0,0,tys.T_VOID,st.line);return}
  if k == SK_DEFER { emit_stmt_acts(g, sid); g.clean.push(Cleanup{is_use=false is_ptr=false s=st.a n=st.b lid=0 cfid=NO flag_lid=0}); return }
  if k in SK_WITH, SK_USE:
   if si.var_id!=NO:
@@ -338,7 +338,10 @@ emit_if_val(g *CGen, id uint, rk, rid uint, rty uint) uses alloc mem:
  for _i..d.el_n: wb(g, '}')
  w(g, "}\n")
 
-emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc mem:
+emit_match_val(g *CGen,scrut,a_s,a_n,rk,rid,rty,line uint) uses alloc mem:
+ outer=g.line_site
+ file=if g.has_lines(): g.sm.ctx.exprs[scrut].file else: NO
+ if file!=NO: cgen_line_rows.restore(g,SourceLoc{=file =line})
  m=g.eb.len;sty=c_packed.scrutinee(g,scrut)
  wb(g,'{');st=cframe.value_lhs(g,scrut,if sty==tys.T_VOID: tys.T_U64 else: sty)
  if sty == tys.T_VOID: wb(g, '0')
@@ -346,11 +349,21 @@ emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc
  w(g, ";\n")
  for i..a_n:
   arm_idx = a_s + i; ar = g.sm.ctx.arms[arm_idx]; b0 = g.clean.len
+  if file!=NO: emit_line_dir(g,file,ar.line)
   if i > 0: w(g, "else ")
   w(g, "if(")
+  row=ar.line
   if ar.p_n == 0: wb(g, '0')
-  else: for j..ar.p_n { if j > 0: w(g, "||"); _emit_pat_cond(g, st, sty, ar.p_s + j) }
+  else:
+   for j..ar.p_n:
+    if j > 0:
+     w(g,"||")
+     if file!=NO:
+      alt=_pat_line(g,ar,j)
+      if alt!=row {emit_line_dir(g,file,alt);row=alt}
+    _emit_pat_cond(g,st,sty,ar.p_s+j)
   w(g, "){\n")
+  if file!=NO&&row!=ar.line: emit_line_dir(g,file,ar.line)
   if plan=g.coverage: cov_emit.probe(g,plan.arms[..],arm_idx)
   fl = drop_plan.branch_act(g.sm, drop_plan.BR_MATCH, arm_idx); if fl != NO: w_flag_set(g, fl, 0)
   if ar.p_n == 1:
@@ -363,15 +376,22 @@ emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc
       if g.sm.ty_size(pb.ty) == 0 { cframe.empty(g,pb.ty); w(g,";\n") } else { w_tm(g, st); w(g, ".v"); wu(g, pi.vid); w(g, ".f"); wu(g, bi); w(g, ";\n") }
       push_imp(g, pb.var_id, true)
   elif ar.p_n > 1:
-   _emit_or_binds(g, st, ar)
+   _emit_or_binds(g,st,ar,file)
    pi0 = g.sm.pinfo[ar.p_s]
    if !pi0.is_const { for bi..pi0.b_n { vid = g.sm.pbinds[pi0.b_s + bi].var_id; if vid != NO: push_imp(g, vid, true) } }
   ms, mn = drop_plan.match_drops_of(g.sm, arm_idx)
+  if mn!=0&&file!=NO: cgen_line_rows.restore(g,SourceLoc{=file line=ar.line})
   for k..mn: cval_slots.discard_field(g,st,sty,g.sm.drops.unp_drops[ms+k],ar.p_n>1)
   emit_block_val(g, ar.b_s, ar.b_n, rk, rid, rty, b0); wb(g, '}')
  w(g, "\n}\n")
+ if file!=NO: cgen_line_rows.restore(g,outer)
 
-_emit_or_binds(g *CGen, st uint, ar MatchArm):
+// The first alternative's location is stored on the arm.
+_pat_line(g *CGen,ar MatchArm,j uint) uint:
+ line=g.sm.ctx.pats[ar.p_s+j].line as uint
+ if line!=0: line else: ar.line
+
+_emit_or_binds(g *CGen,st uint,ar MatchArm,file uint):
  pi0 = g.sm.pinfo[ar.p_s]
  if pi0.b_n == 0 || pi0.is_const: return
  any_nz = false
@@ -385,6 +405,7 @@ _emit_or_binds(g *CGen, st uint, ar MatchArm):
  for j..ar.p_n:
   pij = g.sm.pinfo[ar.p_s + j]
   if pij.is_const || pij.vid == NO: continue
+  if file!=NO: emit_line_dir(g,file,_pat_line(g,ar,j))
   if !first: w(g, "else ")
   first = false
   w(g, "if("); w_tm(g, st); w(g, ".tag=="); wu(g, pij.vid); w(g, "U){\n")

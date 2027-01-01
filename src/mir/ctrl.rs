@@ -103,18 +103,21 @@ impl Lowerer<'_> {
             let (arm_bb, fall_bb) = (self.new_block(), self.new_block());
             had_wild |= matches!(arm.pat, Pattern::Wild);
             self.push_scope();
-            self.emit_pat_branch(scrut, &arm.pat, arm_bb, fall_bb, key);
-            self.switch_to(arm_bb);
-            let cd = self.cleanups.len();
-            self.bind_tagged_fields(scrut, &arm.pat, key, 0);
-            self.close_match_scrutinee(key, sval, st);
-            self.activate_payload(key, &arm.pat);
-            self.lower_tail(&arm.body, dest);
-            self.finish_scope(cd);
-            if !self.terminated {
-                self.jump(join_bb);
-                any_joined = true;
-            }
+            self.at(arm.span, |ctx| {
+                ctx.emit_pat_branch(scrut, &arm.pat, arm_bb, fall_bb, key);
+                ctx.switch_to(arm_bb);
+                ctx.debug_row(arm.span);
+                let cd = ctx.cleanups.len();
+                ctx.bind_tagged_fields(scrut, &arm.pat, key, 0);
+                ctx.close_match_scrutinee(key, sval, st);
+                ctx.activate_payload(key, &arm.pat);
+                ctx.lower_tail(&arm.body, dest);
+                ctx.finish_scope(cd);
+                if !ctx.terminated {
+                    ctx.jump(join_bb);
+                    any_joined = true;
+                }
+            });
             next_bb = fall_bb;
             if had_wild {
                 break;
@@ -126,6 +129,7 @@ impl Lowerer<'_> {
             self.terminate(Term::Unreachable);
         } else {
             if let TailDest::Store(rv) = dest {
+                self.debug_row(self.span);
                 self.zero_var(rv);
             }
             self.jump(join_bb);
@@ -133,6 +137,8 @@ impl Lowerer<'_> {
         }
         if any_joined {
             self.switch_to(join_bb);
+            // A shared result or cleanup continues at the match site.
+            self.debug_row(self.span);
         } else {
             self.terminated = true;
         }
@@ -165,6 +171,8 @@ impl Lowerer<'_> {
     }
 
     fn emit_pat_branch(&mut self, scrut: Scrut, pat: &Pattern, hit_bb: BlockId, miss_bb: BlockId, key: crate::check::implicit::Arm) {
+        // Alternative patterns can begin in a separate block with no source statement.
+        self.debug_row(self.span);
         let scalar = match scrut {
             Scrut::Scalar(v, eid, signed) => Some((v, eid, signed)),
             Scrut::Tagged { tag, eid, .. } => Some((tag, Some(eid), false)),
@@ -222,12 +230,15 @@ impl Lowerer<'_> {
                     // Load from the matched variant before all alternatives join the same body.
                     let extract = matches!(p, Pattern::Variant { binds, .. } if binds.iter().any(|b| b != "_"));
                     let target = if extract { self.new_block() } else { hit_bb };
-                    self.emit_pat_branch(scrut, p, target, next, key);
-                    if extract {
-                        self.switch_to(target);
-                        self.bind_tagged_fields(scrut, p, key, i);
-                        self.jump(hit_bb);
-                    }
+                    self.at(ps.span(i), |ctx| {
+                        ctx.emit_pat_branch(scrut, p, target, next, key);
+                        if extract {
+                            ctx.switch_to(target);
+                            ctx.debug_row(ctx.span);
+                            ctx.bind_tagged_fields(scrut, p, key, i);
+                            ctx.jump(hit_bb);
+                        }
+                    });
                     if i + 1 < ps.len() { self.switch_to(next); }
                 }
             }

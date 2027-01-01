@@ -86,7 +86,9 @@ emit_lval(g *CGen,eid uint,keep bool=false,pin bool=false,slot bool=false) uses 
    ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return
   _emit_projection(g,ex.a,ei.r1,ei.r2,ei.r3!=0,keep,pin,slot);return
  if ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty { emit_lval(g, ex.b, keep, pin); return }
- if ex.kind==EK_INDEX&&!ex.flag {c_packed.index(g,eid,ex,keep,pin);return}
+ if ex.kind==EK_INDEX&&!ex.flag:
+  outer=g.line_site;c_packed.index(g,eid,ex,keep,pin)
+  cgen_line_rows.restore(g,outer);return
  emit_expr(g, eid)
 
 emit_coerce(g *CGen, eid uint, to uint) uses alloc mem:
@@ -159,6 +161,15 @@ pkg emit_discard(g *CGen, eid uint) uses alloc mem:
  if g.eb.len > m { w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
 
 emit_expr(g *CGen,eid uint,wrap bool=true) uses alloc mem:
+ if !g.has_lines():
+  _emit_with_drops(g,eid,wrap)
+  return
+ // Support statements can emit their own rows before the parent consumes the value.
+ outer=g.line_site
+ _emit_with_drops(g,eid,wrap)
+ cgen_line_rows.restore(g,outer)
+
+_emit_with_drops(g *CGen,eid uint,wrap bool):
  m=g.eb.len;_emit_expr(g,eid,wrap)
  if g.sm.drops.pend_map.len > 0: drop_temp.c_push_pending(g, eid, m)
 

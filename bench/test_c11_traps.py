@@ -371,6 +371,110 @@ main() uses io:
             raise AssertionError(result)
 
 
+def source_bodies(c, name):
+    row = None
+    for text in c.read_text(encoding="utf-8").splitlines():
+        marker = re.fullmatch(r'#line (\d+) "([^"\n]+)"', text)
+        if marker:
+            row = int(marker[1]) if marker[2].endswith(name) else None
+        elif row is not None:
+            yield row, text
+            row += 1
+
+
+def match_rows(qq, root):
+    source = """select(n uint) uint:
+ match n:
+  2
+  | 7 => 29
+  11 | 23 => 59
+
+main() uses io state:
+ print_u(select(args_len() - 1))
+"""
+    c = build(qq, root, "match-rows", source, "-g", "-O0", target="c11")
+    tests, exits, defaults = {}, set(), set()
+    for row, text in source_bodies(c, "match-rows.qq"):
+        for value in re.findall(r"==(2|7|11|23)ULL\b", text):
+            tests.setdefault(int(value), set()).add(row)
+        if row <= 6 and re.search(r"\breturn [a-zA-Z_]\w*;", text):
+            exits.add(row)
+        if re.search(r"\br\d+=0ULL;|\bqqt_\d+ QQ_TEMP=\{0\}", text):
+            defaults.add(row)
+    if (tests, exits, defaults) != ({2: {3}, 7: {4}, 11: {5}, 23: {5}}, {2}, {2}):
+        raise AssertionError(("pattern condition and join rows", tests, exits, defaults))
+    exe = root / "match-rows.exe"
+    cc = shutil.which("clang") or "cc"
+    result = run(cc, "-std=c11", "-O0", c, "-o", exe)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    for n, expected in ((2, "29\n"), (7, "29\n"), (11, "59\n"), (23, "59\n"), (3, "0\n")):
+        result = run(exe, *(["x"] * n))
+        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
+            raise AssertionError(result)
+
+
+def match_continuation_rows(qq, root, selfhost=False):
+    source = """write(p *uint, x uint):
+ *p = (
+  77 / x +
+  (match x {
+   2
+   | 7 => x + 3,
+   _ => x + 7
+  }) +
+  35 / (x - 1)) * 11
+
+main() uses io:
+ y = 0 as uint
+ write(&y, args_len() - 1)
+ print_u(y)
+"""
+    name = "match-continuation"
+    c = build(qq, root, name, source, "-g", "-O0", target="c11")
+    store = r"\(\*qqt_\d+\)=" if selfhost else r"\*\(qq_u64\*\)\(r\d+\)="
+    rows = list(source_bodies(c, f"{name}.qq"))
+    stores = {row for row, text in rows if row < 11 and re.search(store, text)}
+    if stores != {2}:
+        raise AssertionError(("enclosing store row", stores))
+    if selfhost:
+        checks = {row for row, text in rows if re.search(r"qq_udiv\(\d+,", text)}
+        if checks != {3, 9}:
+            raise AssertionError(("division rows", checks))
+    exe = root / f"{name}.exe"
+    cc = shutil.which("clang") or "cc"
+    result = run(cc, "-std=c11", "-O0", c, "-o", exe)
+    if result.returncode != 0:
+        raise AssertionError(result.stderr)
+    for n, expected in ((2, "858\n"), (3, "572\n"), (7, "286\n")):
+        result = run(exe, *(["x"] * n))
+        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
+            raise AssertionError(result)
+    for n, row in ((0, 3), (1, 9)):
+        result = run(exe, *(["x"] * n))
+        if result.returncode != 1 or result.stdout or f"{name}.qq:{row}" not in result.stderr:
+            raise AssertionError(result)
+
+
+def indexed_store_rows(qq, root):
+    source = """write(xs []uint, i uint):
+ (
+  xs[i]
+ ) = 17
+
+main() uses io:
+ a = [0 as uint, 0, 0]
+ write(a[..], args_len() - 1)
+ print_u(a[0] + a[1] + a[2])
+"""
+    c = build(qq, root, "indexed-store", source, "-g", "-O0", target="c11")
+    rows = list(source_bodies(c, "indexed-store.qq"))
+    checks = {row for row, text in rows if "=qq_idx(" in text}
+    stores = {row for row, text in rows if re.search(r"\(\*qqt_\d+\)=17ULL;", text)}
+    if (checks, stores) != ({3}, {2}):
+        raise AssertionError(("index check and store rows", checks, stores))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "target/release/qqc")
@@ -381,8 +485,13 @@ def main():
         nested_rows(args.qq.resolve(), Path(td))
         join_rows(args.qq.resolve(), Path(td))
         inline_rows(args.qq.resolve(), Path(td))
+        match_rows(args.qq.resolve(), Path(td))
+        match_continuation_rows(args.qq.resolve(), Path(td))
         suite(args.qq.resolve(), Path(td))
         if args.selfhost:
+            match_rows(args.selfhost.resolve(), Path(td))
+            match_continuation_rows(args.selfhost.resolve(), Path(td), selfhost=True)
+            indexed_store_rows(args.selfhost.resolve(), Path(td))
             suite(args.selfhost.resolve(), Path(td))
 
 
