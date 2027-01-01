@@ -14,11 +14,13 @@ _policy(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts) _Policy 
     has_required=true
     break
   if !has_required: return _Policy.check_call
+ // These rules apply even before a generic receiver has a concrete instance.
+ if fd.name=="close"&&fd.par_n==0: return _Policy.needs_mem
+ if fd.rtp_n==1&&validate_const.sync_method(sm.ctx,mi,fd.recv,fd.name,false): return _Policy.accepts_const
  fid=sigs.lookup_fn_id(sm,mi,fd)
  if fid>=facts.fns.len: return _Policy.check_call
- is_close=fd.name=="close" && fd.par_n==0
- writes=is_close || validate_const.writes_receiver(sm,facts,fid)
- if validate_const.receiver_needs_mem(sm,fid,writes,is_close): _Policy.needs_mem else: _Policy.accepts_const
+ writes=validate_const.writes_receiver(sm,facts,fid)
+ if validate_const.receiver_needs_mem(sm,fid,writes,false): _Policy.needs_mem else: _Policy.accepts_const
 
 pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf) uses alloc mem:
  policy=_policy(sm,mi,id,facts)
@@ -26,6 +28,8 @@ pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf
  if policy==_Policy.needs_mem:
   out.push(f"A const *{recv} receiver requires the mem effect.\n")
   out.push("A mutable receiver adds no mem requirement on its own. The declared effects still apply.\n")
+ elif policy==_Policy.check_call:
+  out.push(f"Check the call with qq check before using a const *{recv} receiver.\n")
  elif policy==_Policy.accepts_const:
   out.push(f"Accepts a const *{recv} receiver.\n")
 

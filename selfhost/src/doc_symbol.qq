@@ -258,7 +258,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  use files=vec.new<str>()
  use queries=vec.with_cap<Selector>(args.len)
  use roots=map.str_with_cap(args.len)
- wants_receivers=false
+ use receivers=map.str_with_cap(args.len)
  for i,a in args:
   modpath=a;recv="";symbol=""
   if exact[i]:
@@ -272,7 +272,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
     continue
    if pair=str.split_once(symbol,"."):
     if pair.0.len>0 {recv=pair.0;symbol=pair.1}
-   if recv.len>0: wants_receivers=true
+   receivers.set(if recv.len>0: recv else: symbol,1)
   root=files.len
   if seen=roots.get(modpath): root=seen
   else {roots.set(modpath,root);files.push(modpath)}
@@ -297,8 +297,15 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  scope=if scoped: doc_send_sync.type_scope(&ctx,sp) else: NO
  sm=tys.sema_new(&ctx)
  base=chk.Baseline{sum=safety_flow.empty_sum()}
- if wants_receivers: chk.check_into(&sm,false,false,false,0,base=&base)
- else: chk.check_into(&sm,false,false,false,0)
+ // An exact type card also lists its methods. Collect facts for that
+ // receiver even when the request does not name an individual method.
+ wants_receivers=false
+ for i..ctx.fndecls.len:
+  fd=ctx.fndecls[i]
+  if fd.recv.len>0&&fd.rtp_n==0&&fd.tp_n==0&&receivers.has(fd.recv):
+   wants_receivers=true
+   break
+ chk.check_into(&sm,false,false,false,0,base=if wants_receivers: &base else: none)
  if ctx.errs>0: return 1
  doc_values.prepare(&sm)
  win=source_path.windows(&files)
@@ -342,7 +349,8 @@ _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
  doc.fmt_signature(sm.ctx,sm.ctx.fndecls[id],sb,true,inferred,"")
  sigs.push_trust_tag(tag,sb)
 
-_push_methods(sm *tys.Sema,mi uint,recv str,out *Buf) uses alloc mem:
+_push_methods(sm *tys.Sema,mi uint,recv str,out *Buf,facts const *validate_facts.ValidationFacts) uses alloc mem:
+ explained=false
  ctx=sm.ctx;m=ctx.mods[mi];opened=false;use msig=Buf{}
  for di in m.decl_s..m.decl_s+m.decl_n:
   dl=ctx.decls[di]
@@ -351,6 +359,7 @@ _push_methods(sm *tys.Sema,mi uint,recv str,out *Buf) uses alloc mem:
   if fd.recv!=recv||!doc.pub_fn(ctx,m,fd): continue
   msig.clear()
   _signature(sm,mi,dl.a,&msig)
+  if doc_receiver.push_compact(sm,mi,dl.a,&facts.constants,&msig,explained): explained=true
   if !opened {out.push("Methods:\n");opened=true}
   out.push("  ");out.push(msig.as_str());out.push_byte('\n')
 
@@ -456,7 +465,7 @@ _render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFact
  _push_docs(sm.ctx,dl.file,dl.line,dl.col,&out,comments)
  if dl.kind in DK_STRUCT,DK_ENUM:
   recv=sp.dup(sm.ctx.decls[di].name)
-  _push_methods(sm,mi,recv,&out)
+  _push_methods(sm,mi,recv,&out,facts)
  io.println(out.as_str())
 
 /// Share one checked snapshot for exact symbols and any requested pages.

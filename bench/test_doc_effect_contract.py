@@ -107,7 +107,8 @@ def check(qq, qqc, sdk, root):
         assert signatures(out) == expected, (exe, out)
         assert 'Error triggers: bad\n' in out and 'Accepts a const *Box receiver.\n' in out, out
         owner = run(exe, 'doc', 'std/result.Box', std=custom)
-        assert f'  {expected[6]}\n' in owner, owner
+        if f'  {expected[6]} [accepts const receiver]\n' not in owner:
+            raise AssertionError(owner)
 
     def nested(value):
         expression = f'0 + {value}'

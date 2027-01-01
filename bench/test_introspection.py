@@ -114,9 +114,10 @@ _Hidden.read() uint: n
 const _offset = 3; const OFFSET = _offset + 2
 test "test_only": assert(OFFSET==5)
 """)
+    receiver = "\nCheck the call with qq check before using a const *Pair receiver."
     public = {
-        "Pair.get": "Pair<T>.get() T",
-        "Pair.read": "Pair<T>.read() T",
+        "Pair.get": "Pair<T>.get() T" + receiver,
+        "Pair.read": "Pair<T>.read() T" + receiver,
         "read": "read() uint",
         "State": "enum State: Ready Busy\nThread safety: Send, Sync",
         "Readable": "iface Readable: get() uint",
@@ -137,12 +138,9 @@ test "test_only": assert(OFFSET==5)
         "Replace the type parameters in `qq doc 'std/doc_case.Pair<T>'` to check Send and Sync.\n"
         "Some fields are private to this module.\n"
         "Documentation: A public pair.\n"
-        "Methods:\n  Pair<T>.get() T\n  Pair<T>.read() T\n\n"
+        f"Methods:\n  Pair<T>.get() T{CONST_HELP}\n  Pair<T>.read() T{RECEIVER_NOTES[2]}\n\n"
     )):
         raise AssertionError(documented)
-    method = run(qq, sdk, "doc", "std/doc_case.Pair.get")
-    if not (method.stdout == "Signature: Pair<T>.get() T\n\n"):
-        raise AssertionError(method)
     (sdk / "doc_case.extless").write_text("extless_marker() uint: 1\n")
     (sdk / "doc_case.dotted.qq").write_text("dotted_marker() uint: 2\n")
     files = run(qq, sdk, "doc", "std/doc_case.extless", "std/doc_case.dotted.qq")
@@ -278,9 +276,9 @@ def check(qq: Path, std: Path) -> None:
         raise AssertionError()
     if not ("Methods:\n" in dt_doc.stdout):
         raise AssertionError()
-    if not ("  DateTime.to_unix_ns_i64() int!badtime\n" in dt_doc.stdout):
+    if not (f"  DateTime.to_unix_ns_i64() int!badtime{RECEIVER_NOTES[0]}\n" in dt_doc.stdout):
         raise AssertionError()
-    if not ("  DateTime.fmt_rfc3339(b *str.Buf) uses alloc\n" in dt_doc.stdout):
+    if not (f"  DateTime.fmt_rfc3339(b *str.Buf) uses alloc{RECEIVER_NOTES[0]}\n" in dt_doc.stdout):
         raise AssertionError()
 
     modules = ("std/fs", "std/http", "std/cookies", "std/time", "std/vec")

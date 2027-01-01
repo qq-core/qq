@@ -44,6 +44,24 @@ def check(qq, sdk, root):
     witness("import std/regex", "close(r const *regex.Regex) uses alloc: r.close()", rejected=True)
     witness("import std/regex", "close(r const *regex.Regex) uses alloc mem: r.close()")
 
+    handle = "std/par.SharedLock"
+    const = "Accepts a const *SharedLock receiver."
+    for name in ("mutate", "with_mut"):
+        detail = run("doc", f"{handle}.{name}")
+        if const not in detail.splitlines():
+            raise AssertionError(detail)
+    methods = run("doc", handle)
+    for name in ("set", "mutate", "with_mut", "with", "wait_while", "close"):
+        match = [line for line in methods.splitlines() if line.startswith(f"  SharedLock<T>.{name}(")
+                 or line.startswith(f"  SharedLock<T>.{name}<")]
+        note = " [const receiver requires mem]" if name == "close" else " [accepts const receiver]"
+        if len(match) != 1 or not match[0].endswith(note):
+            raise AssertionError((name, methods))
+    witness("import std/par", "update(h const *par.SharedLock<uint>) uint uses sync:\n"
+            " h.mutate(|v| {*v+=1})\n"
+            " h.with_mut(|v| *v)")
+    witness("import std/par", "close(h const *par.SharedLock<uint>) uses alloc sync: h.close()", rejected=True)
+
     custom = root / "sdk"
     custom.mkdir()
     (custom / "counter.qq").write_text(
@@ -63,6 +81,10 @@ def check(qq, sdk, root):
     card("std/counter.Open.read", "Open<T>.read() T", std=custom)
     card("std/counter.DefaultClose.close", "DefaultClose.close(marker uint = 0)", std=custom)
     card("std/counter.fn_read", "fn_read() uint", std=custom)
+    group = run("doc", "std/counter.Counter", std=custom)
+    if ("  Counter.read() uint [accepts const receiver]" not in group.splitlines()
+            or "  Counter.reset() [const receiver requires mem]" not in group.splitlines()):
+        raise AssertionError(group)
     witness("import std/counter", "read(c const *counter.Counter) uint: c.read()", std=custom)
     witness("import std/counter", "close(c const *counter.DefaultClose): c.close(9)", std=custom)
     witness("import std/counter", "reset(c const *counter.Counter): c.reset()", std=custom, rejected=True)

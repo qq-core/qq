@@ -73,12 +73,12 @@ def check_lookup_hint(compiler, sdk):
 
 def check_receiver_notes(compiler, sdk):
     modules = ("std/sync", "std/regex", "std/par", "std/vec")
-    readonly, mutating, generic = RECEIVER_NOTES
+    readonly, mutating, _ = RECEIVER_NOTES
     expected = (
         "  Semaphore.acquire() uses sync" + mutating,
         "  Regex.close() uses alloc" + mutating,
         "  Regex.find_from(s str, pos) ?Match uses alloc" + readonly,
-        "  SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f" + generic,
+        "  SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f" + readonly,
     )
     full = run(compiler, sdk, "doc", "--compact", "--all", *modules)
     for args in (("--all", *modules), (*modules, "--all", "--compact")):

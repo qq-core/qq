@@ -172,8 +172,10 @@ def check(qq, qqc, root):
         direct = checked(exe, "doc", "std/facade.read")
         if not (read == direct):
             raise AssertionError()
-        if not (checked(exe, "doc", "std/facade.Ticket.facade_only") == "Signature: Ticket<T>.facade_only()\n\n"):
-            raise AssertionError()
+        method = checked(exe, "doc", "std/facade.Ticket.facade_only")
+        note = "Check the call with qq check before using a const *Ticket receiver."
+        if method != f"Signature: Ticket<T>.facade_only()\n{note}\n\n":
+            raise AssertionError(method)
 
         tokens = ("Fault", "Ticket", "Ticket<uint>.get", "Ticket.value", "State.Busy", "Sink.write", "count")
         batch = tuple("std/facade." + token for token in tokens)
@@ -201,7 +203,7 @@ def check(qq, qqc, root):
 
         if not (override.count("Ticket<T>.get()") == 1 and "Ticket<T>.get() bool" in override):
             raise AssertionError(override)
-        if not (checked(exe, "doc", "std/override.Ticket.get") == "Signature: Ticket<T>.get() bool\n\n"):
+        if checked(exe, "doc", "std/override.Ticket.get") != f"Signature: Ticket<T>.get() bool\n{note}\n\n":
             raise AssertionError()
         if wide_card.splitlines() != [
             "std/wide", "  ping() uint",
