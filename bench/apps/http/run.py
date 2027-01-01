@@ -104,6 +104,10 @@ def check_batch_runtime(programs, runtime, hashes):
     require(all(digest(binary) == hashes[key] for key, binary in programs.items()), "benchmark executable changed")
 
 
+def check_file_limit(connections):
+    require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= connections + 128, "raise the open file limit")
+
+
 def check_grid(connections, workers, server_cpus):
     for name, values, allowed in (("connections", connections, CONNECTIONS),
                                   ("workers", workers, range(1, len(server_cpus) + 1))):
@@ -344,7 +348,7 @@ def main():
     connections = sorted(args.connections) if args.connections is not None else grid["connections"]
     workers = sorted(args.workers) if args.workers is not None else grid["workers"]
     check_grid(connections, workers, args.server_cpus)
-    require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= max(connections) + 128, "raise the open file limit")
+    check_file_limit(max(connections))
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
     # Reference-only builds can supply executables, but the report needs a qq row.

@@ -120,6 +120,14 @@ def replay(data, tasks, hits, width, count):
     return total, len(overlapping)
 
 
+def check_batch_size(width, count, pairs):
+    import run
+
+    require(1 <= width <= max(run.CONNECTIONS) and max(width, pairs) <= count <= 1_000_000,
+            "batch size out of range")
+    run.check_file_limit(width)
+
+
 def check_build(build, qq, cpus, width, count):
     import load
     import run
@@ -129,7 +137,7 @@ def check_build(build, qq, cpus, width, count):
     require("qq" in manifest["arms"], "expected a prepared qq server")
     run.verify(build, manifest, live=True)
     tasks = check.workload("varied", 0)
-    require(1 <= width <= 256 and max(width, len(tasks)) <= count <= 1_000_000, "batch size out of range")
+    check_batch_size(width, count, len(tasks))
     require(1 <= len(cpus) <= 256 and len(set(cpus)) == len(cpus) and set(cpus) <= os.sched_getaffinity(0),
             "invalid server CPUs")
     payload = check.bodies(tasks, "varied")

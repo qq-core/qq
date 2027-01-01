@@ -135,7 +135,7 @@ History.report()!badhttp|limit|write uses alloc io:
  port=str.parse_u64_strict(arg(1))?
  width=str.parse_u64_strict(arg(2))?
  count=str.parse_u64_strict(arg(3))?
- 1<=port<=65535&&1<=width<=256&&width<=count<=1_000_000 else badargs
+ 1<=port<=65535&&1<=width<=4096&&width<=count<=1_000_000 else badargs
  signal.install() else io
  wires=requests(port)?
  run=Run{clients=vec.with_cap<Client>(width) poll=net.poller()}

@@ -1,5 +1,7 @@
 """Concurrent counter histories for the deterministic HTTP client."""
+import sys
 import unittest
+from unittest.mock import patch
 
 import check
 import sequence
@@ -12,6 +14,24 @@ def record(ticket, entry, begin, end, body, extra=b""):
 
 
 class Sequence(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "needs the Linux HTTP runner")
+    def test_connection_grid_and_descriptor_limit(self):
+        import run
+
+        pairs = len(check.workload("varied", 0))
+        for width in (*run.CONNECTIONS, 1, 256):
+            count = max(width, pairs)
+            with self.subTest(width=width), patch.object(run.resource, "getrlimit") as limit:
+                limit.return_value = width + 128, 65536
+                sequence.check_batch_size(width, count, pairs)
+                limit.return_value = width + 127, 65536
+                with self.assertRaisesRegex(ValueError, "open file limit"):
+                    sequence.check_batch_size(width, count, pairs)
+        largest = max(run.CONNECTIONS)
+        for width, count in ((largest + 1, largest + 1), (largest, largest - 1), (1, pairs - 1), (1, 1_000_001)):
+            with self.subTest(width=width, count=count), self.assertRaisesRegex(ValueError, "batch size"):
+                sequence.check_batch_size(width, count, pairs)
+
     def test_response_framing(self):
         task = (10, 11, 100)
         body = check.totals(10, 11, check.ACCOUNT_SEED + 100, check.REGION_SEED + 100)

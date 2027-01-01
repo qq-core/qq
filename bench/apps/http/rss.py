@@ -7,7 +7,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import resource
 import shutil
 from statistics import median
 import sys
@@ -161,7 +160,7 @@ def capture(args):
     workers = len(args.server_cpus)
     load_workers = args.load_workers if args.load_workers is not None else len(args.load_cpus)
     require(load_workers > 0, "load worker count must be positive")
-    require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= args.connections + 128, "raise the open file limit")
+    run.check_file_limit(args.connections)
     manifest_path = build / "build.json"
     raw_manifest = manifest_path.read_bytes()
     manifest = run.parse_build_json(raw_manifest)
