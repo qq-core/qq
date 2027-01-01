@@ -18,7 +18,7 @@ _vec_get_hint(sm *Sema,e Expr,ty uint) str:
   ". Vec.get traps out of bounds. Use '(v?)?[i]' for an optional copy"
  else: ". Vec.get traps out of bounds. Use 'v?[i]' for an optional copy"
 
-BRACED_FALLBACK=256
+BRACED_FALLBACK=cexpr.MODE_BIND<<1
 
 pkg brace_error(sm *Sema,e Expr,st,mode uint) bool uses alloc mem io:
  if e.a!=NO||(mode&BRACED_FALLBACK)==0||(st!=NO&&sm.tys[st].kind==K_ARRAY): return false

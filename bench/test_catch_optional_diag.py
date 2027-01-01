@@ -119,6 +119,7 @@ def check(tool, work):
             f'{source.name}:{line}:{col} E116 {msg} (origin at {origin_line}:{origin_col})'
         ), compact
 
+    diagnose('miss() f32!bad: fail bad\nf(x ? ?f32) ?f32: x??(miss() catch {bad:none})\n', 'f32', 2, 41, 2, 23)
     diagnose(ITEM + 'main() uint:\n item = get() !_: none\n item.n\n', 'Item', 4, 19, 4, 9)
     for fallback, message in (
         ('Item{9}', CONDITION),
