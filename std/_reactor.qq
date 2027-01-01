@@ -22,7 +22,7 @@ pkg struct Queue:
  // A positive handle is fd+1. A failed queue or internal watch uses poll until clear.
  _handle,_signal_fd,_wake_fd int
  _reset,_fallback,_signal,_wake_registered,_wake_once,_interrupted,_woken bool
- _blocked uint
+ _blocked order.Mixed
 
 pkg queue() Queue: Queue{_index=map.u64_new_fast() _signal_fd=-1 _wake_fd=-1}
 
@@ -171,7 +171,7 @@ Queue._forget():
  _free=0
  _count=0
  _serial=0
- _blocked=0
+ _blocked=order.Mixed{}
  _interrupted=false
  _woken=false
  _fallback=false
@@ -194,7 +194,7 @@ pkg Queue.close() uses io alloc:
 Queue._repair() uses io:
  _release()
  _serial=0
- _blocked=0
+ _blocked=order.Mixed{}
  for g.._groups.len:
   _groups[g].armed=false
   _groups[g].tag=0
@@ -236,12 +236,11 @@ Queue._flush(need_poll bool) uses net io:
  repair=false
  while _pending!=0:
   g=_pending-1
+  if _groups[g].blocked: _blocked.remove(g)
   item=&_groups[g]
   _pending=item.next
   item.dirty=false
-  if item.blocked:
-   item.blocked=false
-   _blocked--
+  item.blocked=false
   if item.first==0:
    // A failed kqueue change may still have installed one filter.
    // A closed descriptor may now be the signal pipe we just registered.
@@ -258,13 +257,13 @@ Queue._flush(need_poll bool) uses net io:
   elif q>=0&&!repair:
    _serial++
    item.watch(q,(_serial<<32)|(g+1),_links[item.first-1].prev!=0)
-   if _groups[g].blocked: _blocked++
+   if _groups[g].blocked: _blocked.add(g)
  if repair&&q>=0: _repair()
  // Retry on change if the new queue accepted no watches.
- elif _blocked!=0&&_blocked==_serial&&q>=0&&!_signal&&!_wake_registered:
+ elif _blocked.count!=0&&_blocked.count==_serial&&q>=0&&!_signal&&!_wake_registered:
   _release()
   _handle=_RETRY
- _fallback=repair||_handle<0||_blocked!=0
+ _fallback=repair||_handle<0||_blocked.count!=0
 
 // Before the first wait or after repair, every live group is pending.
 Queue._open(need_poll bool) uses net:
@@ -352,6 +351,7 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
  _count
 
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
+ previous=_count
  if _count!=0:
   if _count==1: _results[_ready[0]]=0
   elif _count>_results.len/4: _results.reset_zeros(_results.len)
@@ -379,7 +379,14 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
   if _index.len==0: return 0
  else: _sync(true)
  start=if timeout>0&&(!_fallback||!batch||_index.len!=_fds.len): ops.now_ns()? else: 0
- if _fallback: return _poll(timeout,timeout,start,batch)?
+ if _fallback:
+  if previous<=1&&timeout==0&&!batch&&_handle>0&&_blocked.count==1&&_index.len>=_BATCH:
+   last=if previous==0: 0 else: _ready[0]+1
+   first,bits=_blocked.sample(_handle-1,_groups[..],_links[..],_index.len,last,_signal_fd>=0,_wake_fd>=0)
+   if first!=0:
+    if bits!=0: _=_deliver(first,bits)
+    return _count
+  return _poll(timeout,timeout,start,batch)?
  if _events.len==0: _events.grow_zeros(_BATCH*2)
  ms=timeout
  while true:

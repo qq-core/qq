@@ -8,10 +8,17 @@ const _PAIR=4
 pkg const SIGNAL=5
 const _CLOCK=6
 pkg const SHUTDOWN_WRITE=7
+const _POLL_LIMIT=8
 
 // These operations never touch the output buffer.
-pkg control(op uint,q int,flags uint,fd int) int uses net req op<=DEL||op in SIGNAL,SHUTDOWN_WRITE:
+pkg control(op uint,q int,flags uint,fd int) int uses net req op<=DEL||op in SIGNAL,SHUTDOWN_WRITE,_POLL_LIMIT:
  trust {sys_reactor(op,q,0 as *uint,flags,fd)}
+
+// Only a queue that signals native readiness through poll can report a limit.
+// An unsupported query or a failed read keeps the full poll.
+pkg fits(q int,rows uint) bool uses net:
+ limit=control(_POLL_LIMIT,q,0,0)
+ limit>0&&rows<=limit as uint
 
 // The three single-element arrays stay live for the entire poll.
 pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:

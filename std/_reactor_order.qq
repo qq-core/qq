@@ -38,6 +38,39 @@ pkg Group.watch(q int,serial uint,idle bool) uses net:
  rejected=if armed: 0 else: mask as byte
  blocked=!armed
 
+// The XOR is the remaining group index when exactly one group needs poll.
+pkg struct Mixed: count,index uint
+
+pkg Mixed.add(g uint):
+ count++
+ index^=g
+
+pkg Mixed.remove(g uint):
+ count--
+ index^=g
+
+// A shorter poll must preserve the descriptor limit for the packed fallback.
+pkg Mixed.sample(q int,groups const []Group,links const []Link,groups_n,last uint,signal,wake bool) (uint,uint) uses net:
+ group=groups[index]
+ // A watch kept across a mask change can report readiness for its previous interests.
+ if group.armed: return (0,0)
+ p=group.first
+ duplicates=(links[p-1].prev|links[p-1].next)!=0
+ // Only repeat a ready sample if it was the sole slot for this descriptor.
+ if last!=0&&(last!=p||duplicates): return (0,0)
+ // Poll adds its own signal descriptor after the queue's explicit signal slot.
+ rows=groups_n+2*(signal as uint)+(wake as uint)
+ if !ops.fits(q,rows): return (0,0)
+ fds int[2]=[group.fd,q]
+ masks uint[2]=[group.events(),IN]
+ rev uint[2]=[0,0]
+ r=trust {poll_fds(fds.ptr,masks.ptr,rev.ptr,2,0)}
+ // Inspect every registration when the native set is readable or a ready descriptor has duplicates.
+ if r<0||rev[1]!=0||(rev[0]!=0&&duplicates): return (0,0)
+ // Recheck the packed count after the sample in case the limit changed during poll.
+ if !ops.fits(q,rows): return (0,0)
+ (p,rev[0])
+
 pkg Group.subtract(events uint):
  if (events&IN)!=0: reads--
  if (events&OUT)!=0: writes--

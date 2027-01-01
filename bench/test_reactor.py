@@ -247,8 +247,11 @@ def fallback_wait(compiler, directory):
         ([binary], 15000, -1),
     ):
         clock = poll_clock(command[0], preload)
-        for mode, windows in (("ready", (first, 5000)), ("wake", (indefinite, indefinite)),
-                              ("expired" if clock else "short", (first, 5000))):
+        cases = [("ready", (first, 5000)), ("wake", (indefinite, indefinite)),
+                 ("expired" if clock else "short", (first, 5000))]
+        if clock and command == [binary]:
+            cases.append(("mixed", (0,)))
+        for mode, windows in cases:
             settings = dict(os.environ, **sdk, **clock)
             if clock:
                 settings["QQ_REACTOR_FALLBACK_CASE"] = mode
