@@ -136,9 +136,7 @@ def save_record(path, value):
 
 def check_inputs(build, out, cfg, recorded, batches, sampler):
     # A run can take minutes. Recheck the bytes from earlier batches before publishing.
-    expected = {run.raw_file(out, i): value for i, value in enumerate(batches)}
-    require(set(out.glob("*.csv.gz")) == expected.keys(), "RSS raw CSV set changed")
-    expected.update((run.inputs(out, i), value) for i, value in enumerate(cfg["inputs"]))
+    expected = load.batch_files(out, cfg, batches)
     expected[build / "build.json"] = cfg["build_sha256"]
     expected[sampler] = cfg["sampler_sha256"]
     expected.update((out / name, value) for name, value in recorded.items())

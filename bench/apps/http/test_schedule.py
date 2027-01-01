@@ -232,7 +232,12 @@ class ScheduleTest(unittest.TestCase):
         self.check_failed_comparison(2, [])
         self.check_failed_comparison(0, [9])
 
-    def check_failed_comparison(self, busy, missing):
+    def test_comparison_does_not_seal_changed_batch_files(self):
+        for path in (run.raw_file, run.inputs):
+            with self.subTest(file=path.__name__):
+                self.check_failed_comparison(0, [], replace=path)
+
+    def check_failed_comparison(self, busy, missing, *, replace=None):
         def replay(out, cfg, manifest, jobs, *, full, pause, sample_hash=None):
             if full:
                 self.assertEqual(sample_hash, run.digest(out / "samples.ndjson"))
@@ -241,12 +246,18 @@ class ScheduleTest(unittest.TestCase):
                 ns = i * 2_000_000_000
                 times = [ns + t for t in (1, 2, 3, 1_200_000_003, 1_200_000_004, 1_200_000_005)]
                 counters = {"2": [i * busy, ns, (i + 1) * busy, ns + busy * 10_000_000]}
-                rows.append(dict(id=job, relative_trace_sha256=str(i), server_cpus=[0], load_cpus=[1], span_s=1,
+                raw = run.raw_file(out, i)
+                if not full:
+                    raw.write_bytes(str(i).encode())
+                rows.append(dict(id=job, raw_sha256=run.digest(raw), relative_trace_sha256=str(i),
+                                 server_cpus=[0], load_cpus=[1], span_s=1,
                                  client_usage=dict(wall_ns=1_100_000_000), vmhwm_kib=None if i in missing else 512,
                                  sibling_counters=dict(window_ns=times, counters=counters)))
             if not full:
                 (out / "samples.ndjson").write_text("".join(json.dumps(row) + "\n" for row in rows))
                 run.save(out / "controls.json", {name + "-1": "a" * 64 for name in manifest["arms"]})
+            elif replace:
+                replace(out, 0).write_bytes(replace(out, 1).read_bytes())
             return rows
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,6 +276,11 @@ class ScheduleTest(unittest.TestCase):
                   patch.object(run, "verify_rows", side_effect=replay),
                   patch.object(run, "validate", return_value="a" * 64),
                   patch.object(sys, "stderr", new_callable=StringIO) as error):
+                if replace:
+                    with self.assertRaisesRegex(ValueError, "batch files changed"):
+                        run.main()
+                    self.assertFalse((out / "complete.json").exists())
+                    return
                 if busy:
                     with self.assertRaises(SystemExit) as stopped:
                         run.main()

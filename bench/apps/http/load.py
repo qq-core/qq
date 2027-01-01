@@ -17,6 +17,7 @@ except ImportError:
 import selectors
 from struct import pack
 import subprocess
+from tempfile import mkdtemp
 import time
 
 if __package__:
@@ -336,6 +337,32 @@ def verify_client_usage(row):
     cpu_ns = (data["user_us"] + data["system_us"]) * 1000
     require(0 < cpu_ns < data["wall_ns"] * len(row["load_cpus"]) + 2000, "invalid load client usage")
     return data
+
+
+def inputs(out, r):
+    return out / f"bodies-{r:02d}.jsonl"
+
+
+def raw_file(out, index):
+    return out / f"{index:04d}.csv.gz"
+
+
+def retain_unrecorded(raw):
+    captures = [path for path in (raw, raw.with_suffix(".pending")) if path.exists()]
+    if captures:
+        history = raw.parent / "unrecorded"
+        history.mkdir(exist_ok=True)
+        folder = Path(mkdtemp(prefix=raw.name.removesuffix(".csv.gz") + ".", dir=history))
+        for path in captures:
+            path.rename(folder / path.name)
+
+
+def batch_files(out, cfg, hashes):
+    expected = {raw_file(out, i): value for i, value in enumerate(hashes)}
+    require(set(out.glob("*.csv.gz")) == expected.keys(), "raw CSV set changed")
+    require(len(cfg["inputs"]) == cfg["rounds"], "wrong number of round inputs")
+    expected.update((inputs(out, i), value) for i, value in enumerate(cfg["inputs"]))
+    return expected
 
 
 def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw,

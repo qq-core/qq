@@ -14,7 +14,6 @@ import platform
 import random
 import resource
 import shutil
-from tempfile import mkdtemp
 
 from build import LABEL, digest, fingerprints, tool, verify_reference_receipts
 from apps.flagship import (check_compiler, checkpoint, identity_json, parse_build_json, rss_page_size,
@@ -25,7 +24,8 @@ from apps.http.qq_release import verify_build_receipt
 from apps.interleave import round_cycle
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, is_sha256, require, response_sizes, workload
-from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
+from load import (RSS, WINDOW_CLIENT, batch_files, inputs, metrics, raw_file, retain_unrecorded, sample,
+                  validate, verify_client_usage, window_bounds)
 
 
 CONNECTIONS = (64, 512, 4096)
@@ -186,22 +186,21 @@ def seal(out, count):
                 settings=digest(out / "settings.json"))
 
 
-def inputs(out, r):
-    return out / f"bodies-{r:02d}.jsonl"
+def check_record(path, expected, used):
+    # A copy can restore the expected file after the reporter read a different record.
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == expected and identity_json(parse_build_json(raw)) == identity_json(used),
+            f"{path.name} changed during replay")
 
 
-def raw_file(out, index):
-    return out / f"{index:04d}.csv.gz"
-
-
-def retain_unrecorded(raw):
-    captures = [path for path in (raw, raw.with_suffix(".pending")) if path.exists()]
-    if captures:
-        history = raw.parent / "unrecorded"
-        history.mkdir(exist_ok=True)
-        folder = Path(mkdtemp(prefix=raw.name.removesuffix(".csv.gz") + ".", dir=history))
-        for path in captures:
-            path.rename(folder / path.name)
+def check_run_files(build, out, manifest, cfg, controls, rows, final):
+    # A long replay can outlive the first files it checked. Use the digests from the verified rows.
+    expected = batch_files(out, cfg, (row["raw_sha256"] for row in rows))
+    require(all(digest(path) == value for path, value in expected.items()), "HTTP batch files changed")
+    check_record(build / "build.json", cfg["build"], manifest)
+    check_record(out / "settings.json", final["settings"], cfg)
+    check_record(out / "controls.json", final["controls"], controls)
+    require(final["samples"] == digest(out / "samples.ndjson"), "sample log changed during replay")
 
 
 def recorded(out, sample_hash=None):
@@ -469,10 +468,7 @@ def main():
     rows = verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file, sample_hash=final["samples"])
     verify(build, manifest, live=True)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
-    require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
-    require(identity_json(read_settings(out)) == identity_json(settings)
-            and read(out / "controls.json") == controls, "run inputs changed")
-    require(seal(out, len(jobs)) == final, "sample log changed during replay")
+    check_run_files(build, out, manifest, settings, controls, rows, final)
     # Keep a completed capture available for replay even when it fails isolation.
     save(out / "complete.json", final)
     if args.comparison:

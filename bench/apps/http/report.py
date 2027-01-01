@@ -6,17 +6,16 @@ import json
 from collections import Counter, defaultdict
 from decimal import Decimal
 from fractions import Fraction
-from hashlib import sha256
 from pathlib import Path
 from statistics import median, quantiles
 
 from build import digest
 from check import bodies, is_sha256, require, workload
 from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
-from apps.flagship import identity_json, parse_build_json
+from apps.flagship import identity_json
 from apps.http import sibling_activity
-from apps.http.run import (block_size, check_isolation, load_worker_count, read, read_settings, schedule, seal,
-                           verify, verify_controls, verify_rows)
+from apps.http.run import (block_size, check_isolation, check_run_files, load_worker_count, read, read_settings,
+                           schedule, seal, verify, verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
 PEAK_RSS = ("vmhwm_kib", "peak_kib")
@@ -385,13 +384,6 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     return "\n".join(lines) + "\n"
 
 
-def check_record(path, expected, used):
-    # A copy can restore the expected file after the reporter read a different record.
-    raw = path.read_bytes()
-    require(sha256(raw).hexdigest() == expected and identity_json(parse_build_json(raw)) == identity_json(used),
-            f"{path.name} changed during replay")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -459,10 +451,8 @@ def main():
     else:
         text = markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
                         after_first_replies=args.after_first_replies)
-    check_record(build / "build.json", cfg["build"], manifest)
-    check_record(out / "settings.json", final["settings"], cfg)
-    check_record(out / "controls.json", final["controls"], controls)
-    require(final["samples"] == digest(out / "samples.ndjson"), "sample log changed during replay")
+    verify(build, manifest)
+    check_run_files(build, out, manifest, cfg, controls, rows, final)
     require(identity_json(final) == identity_json(read(out / "complete.json")), "completion record changed")
     print(text, end="")
 

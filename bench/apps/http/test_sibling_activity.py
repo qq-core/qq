@@ -141,25 +141,34 @@ class SiblingActivityTest(unittest.TestCase):
                            profile="hot", requests=requests, rounds=rounds, control_requests=rounds, smoke=rounds == 1)
                 cfg["runtime"] = dict(libraries={name: [] for name in [*names, "measure", "oha"]},
                                       settings_sha256="d" * 64)
-                row = sample(busy=6 if cpu == "exceeded" else 0)
-                row.update(vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end)
+                cfg["inputs"] = []
+                for i in range(rounds):
+                    path = run.inputs(out, i)
+                    path.write_bytes(str(i).encode())
+                    cfg["inputs"].append(run.digest(path))
                 cfg["oha"] = dict(version=load.WINDOW_CLIENT, sha256="e" * 64)
                 if rounds == 12:
                     cfg["window_ms"] = [250, 750]
                 if cpu == "missing":
                     del cfg["load_workers"]
                     del cfg[activity.CLOCK_TICKS]
-                    del row[activity.EVIDENCE]
                 if cpu == "no_unused_siblings":
                     cfg["hardware"] = dict(HW, siblings=["12", "14", "13,29", "13,29"])
-                    del row[activity.EVIDENCE]
                 run.save(out / "settings.json", cfg)
                 (out / "samples.ndjson").touch()
                 run.save(out / "complete.json", run.seal(out, rounds * servers))
                 argv = ["report.py", tmp, tmp, "--json"]
+                rows = []
+                for i in range(rounds * servers):
+                    path = run.raw_file(out, i)
+                    path.write_bytes(str(i).encode())
+                    row = sample(i, busy=6 if cpu == "exceeded" else 0)
+                    if cpu in ("no_unused_siblings", "missing"):
+                        del row[activity.EVIDENCE]
+                    rows.append(dict(row, raw_sha256=run.digest(path), vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end))
                 metrics = [dict(name=name, workers=1) for name in names]
                 with (patch("sys.argv", argv), patch("sys.stdout", new_callable=StringIO) as stdout,
-                      patch.object(report, "verify"), patch.object(report, "verify_rows", return_value=[row]),
+                      patch.object(report, "verify"), patch.object(report, "verify_rows", return_value=rows),
                       patch.object(report, "summarize", return_value=metrics)):
                     report.main()
                     block = 4 if servers == 4 else 1
@@ -243,6 +252,27 @@ class SiblingActivityTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "completion record|settings.json"):
                     report.main()
                 self.assertEqual(text.getvalue(), "")
+
+        run.save(out / "complete.json", run.seal(out, count))
+        command = [arg for arg in argv if arg != "--json"]
+
+        def replace_batch(*args, **kwargs):
+            path.write_bytes(b"other run")
+            return "stale comparison"
+
+        for path in (run.raw_file(out, 0), run.inputs(out, 0), run.raw_file(out, count)):
+            prior = path.read_bytes() if path.exists() else None
+            with (self.subTest(file=path.name), patch("sys.argv", command),
+                  patch.object(report, "markdown", replace_batch), patch("sys.stdout", new_callable=StringIO) as text):
+                try:
+                    with self.assertRaisesRegex(ValueError, "batch files changed|CSV set"):
+                        report.main()
+                    self.assertEqual(text.getvalue(), "")
+                finally:
+                    if prior is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(prior)
 
     def test_post_load_counter_failure_preserves_returned_csv(self):
         from contextlib import nullcontext
