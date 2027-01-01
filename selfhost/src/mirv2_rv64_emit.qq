@@ -20,6 +20,22 @@ pkg Encoder.shift(d,x,op,n uint,signed bool,_combine uint) bool uses alloc:
  false
 pkg Encoder.nonzero(r uint) Jump: Jump{cc=BR_NE x=r y=ZERO}
 
+// Keep both comparison inputs live until the branch reads them.
+pkg Encoder.choose(j Jump,yes,no uint) uses alloc:
+ if no==A0:
+  a.bcc(j.cc^1,j.x,j.y,2)
+  a.mv(A0,yes)
+ elif yes==A0||j.x!=A0&&j.y!=A0:
+  a.mv(A0,yes)
+  a.bcc(j.cc,j.x,j.y,2)
+  a.mv(A0,no)
+ else:
+  // Match the direct fallthrough order on a size tie.
+  a.bcc(j.cc^1,j.x,j.y,3)
+  a.mv(A0,yes)
+  a.ret()
+  a.mv(A0,no)
+
 pkg Encoder.patch(j Jump,to uint):
  w=if j.cc==NO: NOP as uint else: enc_b(j.cc,j.x,j.y,0)
  next=mirv2_rv_target.encode(w,j.at,to)

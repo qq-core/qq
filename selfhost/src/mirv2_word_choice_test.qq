@@ -1,0 +1,37 @@
+import mir2/ir
+import mir2/types
+import rv_common: A0,A1,A6,A7,BR_LT,RET_W,enc_b,enc_i
+
+test "MirV2 preserves the comparison inputs and argument order at a shared return":
+ for double in [false,true]:
+  ty=types.I64
+  use m=ir.Mir{result=ty}
+  b=m.start([ty,ty,ty,ty,ty,ty,ty,ty])
+  lt=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=1})
+  zero=m.add(ir.Inst{op=ir.LIT ty=types.BOOL})
+  neg=m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=lt y=zero})
+  yes=m.edge(1,[6 as uint])
+  no=m.edge(1,[7 as uint])
+  m.finish(b,ir.Term{kind=ir.BRANCH value=neg =yes =no})
+  arg=m.code.len
+  end=m.start([ty])
+  value=if double: m.add(ir.Inst{op=ir.ADD =ty x=arg y=arg}) else: arg
+  m.finish(end,ir.Term{kind=ir.RET =value})
+  use arm=mirv2_a64_emit.Encoder{}
+  use rv=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  use a=mirv2_native_word.leaf(&m,&arm,16) else:
+   assert(false)
+   return
+  use r=mirv2_native_word.leaf(&m,&rv,14) else:
+   assert(false)
+   return
+  if double:
+   // The return still needs its add on both paths.
+   assert((a[a.len-2]&0xffe0fc1f)==0x8b000000)
+   assert((r[r.len-2]&0xfe007fff)==0x533)
+  else:
+   // CMP X0,X1 and CSEL X0,X6,X7,GE. RV64 must read A0 before either move.
+   assert(a.len==3&&a[0]==0xeb01001f&&a[1]==0x9a87a0c0&&a[2]==0xd65f03c0)
+   assert(r.len==5&&r[0] as uint==enc_b(BR_LT,A0,A1,12))
+   assert(r[1] as uint==enc_i(0x13,A0,0,A6,0)&&r[2]==RET_W)
+   assert(r[3] as uint==enc_i(0x13,A0,0,A7,0)&&r[4]==RET_W)

@@ -166,15 +166,15 @@ Code<T>._edge(s ir.Span,target,next uint) bool uses alloc:
  if target!=next: jumps.push(Jump{at=enc.a.reserve() =target cc=NO})
  true
 
-Code<T>._branch(i uint,t ir.Term,cond Jump) bool uses alloc:
+Code<T>._branch(i,on_yes,on_no uint,cond Jump) bool uses alloc:
  yes=moves.edge(m,plan,i,0) else: return false
  no=moves.edge(m,plan,i,1) else: return false
  // Put the edge with copies on the fallthrough path where possible.
- flip=if yes.count==0&&no.count==0: t.yes.target==i+1 elif no.count==0: true else: yes.count!=0&&t.no.target==i+1
+ flip=if yes.count==0&&no.count==0: on_yes==i+1 elif no.count==0: true else: yes.count!=0&&on_no==i+1
  taken=if flip: no else: yes
  other=if flip: yes else: no
- dest=if flip: t.no.target else: t.yes.target
- rest=if flip: t.yes.target else: t.no.target
+ dest=if flip: on_no else: on_yes
+ rest=if flip: on_yes else: on_no
  j=cond
  j.at=enc.a.reserve()
  j.target=dest
@@ -205,8 +205,9 @@ Code<T>._combine(id,end uint) uint:
  v=m.code[id+1]
  if v.y==id||(v.x==id&&v.op!=ir.SUB): scalar_op(v.op) else: NO
 
-Code<T>._block(i uint,b ir.Block) bool uses alloc:
- t=b.term
+Code<T>._block(i uint,choice bool=false) bool uses alloc:
+ b=&m.blocks[i];t=b.term
+ end=b.end
  flags=Jump{cc=NO}
  returned=false
  pending=false
@@ -214,7 +215,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
  pos=b.first+b.params
  // Peel adjacent comparisons with false only if no edge needs their values.
  invert=false
- while t.kind==ir.BRANCH&&t.value+1==b.end&&b.end>=pos+3&&refs[t.value]==1:
+ while t.kind==ir.BRANCH&&t.value+1==end&&end>=pos+3&&refs[t.value]==1:
   eq=m.code[t.value]
   if eq.op!=ir.EQ||eq.x+2!=t.value||eq.y+1!=t.value: break
   zero=m.code[eq.y]
@@ -222,10 +223,10 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
   if refs[eq.x]!=1||refs[eq.y]!=1||!is_cmp(scalar_op(m.code[eq.x].op)): break
   invert=!invert
   t.value=eq.x
-  b.end-=2
- while pos<b.end:
+  end-=2
+ while pos<end:
   start=pos
-  width=if m.code[start].op==ir.SHR: _field(start,b.end) else: 0
+  width=if m.code[start].op==ir.SHR: _field(start,end) else: 0
   id=if width==0: start else: start+2
   pos=id+1
   v=m.code[id]
@@ -234,7 +235,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
    pending=false
    continue
   dst=_reg(id,id) else: return false
-  last=id+1==b.end&&t.value==id
+  last=id+1==end&&t.value==id
   if last&&t.kind==ir.RET:
    dst=enc.reg(0)
    returned=true
@@ -248,10 +249,10 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
   if v.op==ir.LIT:
    imm=NO
    if refs[id]==0: continue
-   if refs[id]==1&&id+1<b.end:
+   if refs[id]==1&&id+1<end:
     next=m.code[id+1]
     // A sole unsigned comparison with one can also test the register for zero.
-    if v.x<=1&&id+2==b.end&&t.kind==ir.BRANCH&&t.value==id+1&&refs[id+1]==1:
+    if v.x<=1&&id+2==end&&t.kind==ir.BRANCH&&t.value==id+1&&refs[id+1]==1:
      cmp=scalar_op(next.op)
      if is_cmp(cmp)&&(next.x==id||next.y==id):
       if next.x==id: cmp=swap_cmp(cmp)
@@ -270,7 +271,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
   if f=fixed_shift(m,v):
    src=_reg(f.value,id) else: return false
    imm=NO
-   pending=enc.shift(dst,src,f.op,f.count,v.ty==types.I64,_combine(id,b.end))
+   pending=enc.shift(dst,src,f.op,f.count,v.ty==types.I64,_combine(id,end))
    continue
   scaled=v.op==ir.MUL&&imm!=NO
   lhs=if (pending||scaled)&&v.x==id-1: v.y else: v.x
@@ -282,7 +283,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
   if v.op==ir.UMULH {enc.mul_high(dst,x,y);continue}
   if v.op==ir.MUL:
    k=if scaled: m.code[imm].x else: 0
-   pending=enc.product(dst,x,y,k,_combine(id,b.end))
+   pending=enc.product(dst,x,y,k,_combine(id,end))
    imm=NO
    continue
   fuse=last&&t.kind==ir.BRANCH&&refs[id]==1
@@ -292,7 +293,7 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
  match t.kind:
   ir.RET:
    if !returned:
-    result=_reg(t.value,b.end) else: return false
+    result=_reg(t.value,end) else: return false
     enc.move(enc.reg(0),result)
    enc.a.ret()
    true
@@ -301,17 +302,29 @@ Code<T>._block(i uint,b ir.Block) bool uses alloc:
    _edge(span,t.yes.target,i+1)
   ir.BRANCH:
    if flags.cc==NO:
-    flag=_reg(t.value,b.end) else: return false
+    flag=_reg(t.value,end) else: return false
     flags=enc.nonzero(flag)
    if invert: flags.cc^=1
-   _branch(i,t,flags)
+   if choice:
+    yes=_reg(m.args[t.yes.first],end) else: return false
+    no=_reg(m.args[t.no.first],end) else: return false
+    if yes==no: enc.move(enc.reg(0),yes)
+    else: enc.choose(flags,yes,no)
+    enc.a.ret()
+    return true
+   _branch(i,t.yes.target,t.no.target,flags)
   _: false
 
-// A single block has no incoming edge copies. Keep sparse inputs in their
-// argument registers by permuting their homes and every later reuse together.
-_arguments<T>(m const *ir.Mir,plan *regalloc.Plan,enc *T,regs uint) bool uses alloc:
- n=m.blocks[0].params
- remap=m.blocks.len==1&&n<=regs
+// Both edges can return from the predecessor if each successor merely
+// forwards its argument. Never evaluate a successor instruction early.
+_returns_input(m const *ir.Mir,e const *ir.Edge) bool:
+ b=&m.blocks[e.target]
+ e.count==1&&b.params==1&&b.end==b.first+1&&b.term.kind==ir.RET&&b.term.value==b.first
+
+// Without incoming copies, keep sparse arguments in place by permuting
+// their homes and every later reuse together.
+_arguments<T>(n uint,plan *regalloc.Plan,enc *T,regs uint,straight bool) bool uses alloc:
+ remap=straight&&n<=regs
  names=[0 as uint,1,2,3,4,5,6,7]
  changed=false
  for i..n:
@@ -341,12 +354,18 @@ pkg leaf<T>(m const *ir.Mir,enc *T,regs uint,previous ?const *ir.Mir=none) ?Vec<
   old=previous else: return none
   if old.blocks.len==0: return none
   return leaf(old,enc,regs)
- if !_arguments(m,&plan,enc,regs): return none
+ entry=&m.blocks[0];t=&entry.term
+ choice=t.kind==ir.BRANCH&&_returns_input(m,&t.yes)&&_returns_input(m,&t.no)
+ straight=t.kind==ir.RET||choice
+ if !_arguments(entry.params,&plan,enc,regs,straight): return none
  use c=Code<T>{=m =enc =regs plan=&plan refs=refs[..] moves=edge_transfer.prepare(&plan)}
+ if straight:
+  if !c._block(0,choice)||enc.a.overflow: return none
+  return enc.a.words.take()
  use labels=vec.zeros<uint>(m.blocks.len)
- for i,b in m.blocks:
+ for i..m.blocks.len:
   labels[i]=enc.a.pos()
-  if !c._block(i,b): return none
+  if !c._block(i): return none
  for i in 0..c.jumps.len:
   j=c.jumps[i]
   enc.patch(j,labels[j.target])

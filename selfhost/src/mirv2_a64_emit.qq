@@ -31,6 +31,10 @@ pkg Encoder.shift(d,x,op,n uint,signed bool,combine uint) bool uses alloc:
  true
 pkg Encoder.nonzero(r uint) Jump: Jump{cc=CC_NE x=r}
 
+pkg Encoder.choose(j Jump,yes,no uint) uses alloc:
+ if j.x!=NO: a.cmp_imm(j.x,0)
+ a.csel(X0,yes,no,j.cc)
+
 pkg Encoder.immediate(op byte,bits uint) uint:
  kind=scalar_op(op)
  if is_cmp(kind): encode_add_sub_imm(bits) else: a64_scalar.imm_code(kind,bits)
