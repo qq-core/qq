@@ -160,10 +160,10 @@ pub(super) fn emit_rt_helpers(
          super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
         (u.any(&[FileExists, RemoveFile, RemoveDir]),
          super::embedded_runtime(include_str!("../../../selfhost/src/cgen_path_ops.qq"))),
-        (u.any(&[FileSize, Stat]), super::file_pos::stat_helpers()),
+        (u.any(&[FileSize, Stat]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_file_stat.qq"))),
         (u.has(TruncateFd), "static uint64_t qq_truncate_fd(uint64_t fd, uint64_t n) { if (fd > INT32_MAX || n > INT64_MAX) return UINT64_MAX;\n#ifdef _WIN32\n return _chsize_s((int)fd, (int64_t)n) ? UINT64_MAX : 0;\n#else\n if ((uint64_t)(off_t)n != n) return UINT64_MAX; int r; do { r = ftruncate((int)fd, (off_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)r;\n#endif\n}\n"),
         (u.has(FileSync), "static uint64_t qq_file_sync(uint64_t fd, uint64_t data_only) { if (fd > INT32_MAX) return UINT64_MAX; int r; do {\n#if defined(_WIN32)\n r = _commit((int)fd);\n#elif defined(__linux__) || defined(__FreeBSD__)\n r = data_only ? fdatasync((int)fd) : fsync((int)fd);\n#else\n (void)data_only; r = fsync((int)fd);\n#endif\n } while (r < 0 && errno == EINTR); return (uint64_t)(int64_t)r; }\n"),
-        (u.has(SeekFd), super::file_pos::seek_helper()),
+        (u.has(SeekFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_file_seek.qq"))),
         (u.has(Stat), super::file_pos::STAT),
         (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { \
          return QQ_EXISTS((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
@@ -219,7 +219,8 @@ pub(super) fn emit_rt_helpers(
     if u.has(CloseFd) {
         s.push_str("#ifndef QQ_WINSOCK\nstatic inline uint64_t qq_close_fd(uint64_t fd) { return fd > INT32_MAX ? UINT64_MAX : (uint64_t)(int64_t)close((int)fd); }\n#endif\n");
     }
-    emit_sync_net_helpers(s, u, library); if u.has(Reactor) { super::reactor::emit(s); } emit_isa_helpers(s, u);
+    emit_sync_net_helpers(s, u, library);
+    emit_isa_helpers(s, u);
 }
 fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
     use RuntimeFn::*;
@@ -278,7 +279,13 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
              static inline int qq_mu_release(qq_mu *p){qq_mu_st(p,0);return pthread_mutex_unlock(&p->m)==0;}\n",
         ); if u.has(CondWait) { s.push_str("static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n"); }
     }
-    super::thread::emit(s, u);
+    let spawn = u.has(ThreadSpawn);
+    let join = u.has(ThreadJoin);
+    if spawn || join {
+        if spawn { s.push_str("#define QQ_THREAD_SPAWN 1\n"); }
+        if join { s.push_str("#define QQ_THREAD_JOIN 1\n"); }
+        s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_thread.qq")));
+    }
     emit_table(s, &[
         (u.has(SleepNs), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_sleep.qq"))),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
@@ -308,6 +315,9 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         if library { s.push_str("#define QQ_POLL_LIBRARY 1\n"); }
         if signal_waits { s.push_str("#define QQ_POLL_SIGNAL 1\n"); }
         s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_poll.qq")));
+    }
+    if u.has(Reactor) {
+        s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_reactor.qq")));
     }
 }
 fn emit_crc32_helper(s: &mut String, u: &Used) {

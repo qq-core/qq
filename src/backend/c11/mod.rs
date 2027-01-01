@@ -1,4 +1,3 @@
-mod thread;
 mod analyze;
 mod crc32;
 mod emit;
@@ -12,7 +11,6 @@ mod ptr_params;
 mod rt;
 mod rt_proc;
 mod signal;
-mod reactor;
 
 use layout::{Layout, Unit};
 pub use link::compile_c_to_bin;

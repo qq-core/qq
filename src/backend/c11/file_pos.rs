@@ -1,13 +1,5 @@
 use super::embedded_runtime;
 
-pub(super) fn stat_helpers() -> &'static str {
-    embedded_runtime(include_str!("../../../selfhost/src/cgen_file_stat.qq"))
-}
-
-pub(super) fn seek_helper() -> &'static str {
-    embedded_runtime(include_str!("../../../selfhost/src/cgen_file_seek.qq"))
-}
-
 pub(super) const STAT: &str = r#"static uint64_t qq_stat(uint64_t kind, uint64_t a0, uint64_t a1, uint64_t out) {
  if (!out) return UINT64_MAX;
  void *dst = (void*)(uintptr_t)out;
