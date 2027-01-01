@@ -239,7 +239,7 @@ _cmd_list(sp *Pool,root str,as_json bool) int uses io alloc mem:
     if prev==ast.NO: continue
     graph.roots[i]=graph.roots[prev]
   issue=""
-  cached_rows[i]=pkg_lock_audit.checked(&scratch,&graph,data,i,&issue).len>0
+  cached_rows[i]=checked_effects(&scratch,&graph,data,i,&issue).len>0
   if issue.len>0: return _print_err(issue,as_json)
   scratch.rewind(mark)
   if !named: seen.set(p.sha,if graph.roots[i].len>0: i else: ast.NO)
@@ -313,7 +313,7 @@ _cmd_info(sp *Pool,root str,pos *Vec<str>,module str,as_json bool) int uses io a
  selection=pkg_info.Selection{=module}
  data=pkg_forward.Sources{pins=&pkgs cache_root=root}
  use graph=pkg_forward.index(pkgs.len)
- if pkg_lock_audit.checked(sp,&graph,data,pi,&err,&selection).len==0: return _print_err(err,as_json)
+ if checked_effects(sp,&graph,data,pi,&err,&selection).len==0: return _print_err(err,as_json)
  if module.len>0&&!selection.found: return _print_err(join2(sp,"module_not_found:",module),as_json)
  sb=str.buf_new()
  if as_json:

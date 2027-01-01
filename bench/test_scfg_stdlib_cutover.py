@@ -203,7 +203,7 @@ def check_compiler_imports(binaries, sdk):
         "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "wire"),
         "interp": ("float", "mt_ctx", "mt_wait", "races", "shadow", "word"),
         "pkg": (
-            "audit_rows", "cache_paths", "fetch", "lock", "lock_audit", "mvs", "mvs_peers", "paths", "publish", "semver",
+            "audit_rows", "cache_paths", "fetch", "lock", "mvs", "mvs_peers", "paths", "publish", "semver",
             "source", "spec", "unpack", "vendor",
         ),
         "prof": ("a64", "capture", "collect", "elf", "events", "native", "x64"),

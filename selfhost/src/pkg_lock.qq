@@ -194,6 +194,33 @@ pkg check_cycles(pkgs const *Vec<LockedPkg>,pm const *map.StrMap,err *str) bool 
     col[child]=1;nodes.push(child);edges.push(0)
  true
 
+pkg checked_effects(sp *Pool,graph *pkg_forward.Index,data pkg_forward.Sources,pi uint,err *str,
+ sigs ?*pkg_info.Selection=none) str uses io alloc mem:
+ graph.current=pi
+ graph.missing=false
+ if !graph.cached(data,pi) { *err=sp.dup(graph.failure);return ""}
+ dir=sp.dup(graph.roots[pi])
+ actual=pkg_audit.audit_effects(sp,dir,err,graph,data,sigs)
+ if graph.failure.len>0 { *err=sp.dup(graph.failure);return ""}
+ if graph.missing||actual.len==0: return ""
+ p=&data.pins[pi]
+ if p.effects.len>0&&p.effects!=actual:
+  *err=join3(sp,"lock_effects_mismatch:",p.name,join2(sp,"=",actual))
+  return ""
+ actual
+
+pkg record_effects(sp *Pool,rows *Vec<LockedPkg>,active const *map.StrMap,
+ memo const *Vec<pkg_resolve.Prepared>,err *str) bool uses io alloc mem:
+ use graph=pkg_forward.index(rows.len)
+ for i..rows.len:
+  idx=active.get(rows[i].name) else { *err="resolve_no_progress";return false}
+  graph.roots[i]=sp.dup(memo[idx].checked_dir)
+ for i..rows.len:
+  actual=checked_effects(sp,&graph,pkg_forward.Sources{pins=rows},i,err)
+  if actual.len==0: return false
+  rows[i].effects=sp.dup(actual)
+ true
+
 read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw ?*str=none) bool uses io alloc mem:
  p=pkg_cache.join_raw(sp,root,"qq.lock")
  if fs.path_kind(p)==fs.PK_MISSING { *has_lock=false;return true}
@@ -327,7 +354,7 @@ find_pkg<T>(rows const *Vec<T>,name str) uint:
   if order<0: lo=mid+1 elif order>0: hi=mid else: return mid
  ast.NO
 
-push_pkg_json(sb *Buf,p const *LockedPkg,full bool=false,sigs ?const *Vec<str>=none,cached bool=true) uses alloc:
+push_pkg_json(sb *Buf,p const *LockedPkg,full bool=false,sigs ?const *Vec<str> =none,cached bool=true) uses alloc:
  sb.push("{\"name\":");json.push_str(sb,p.name)
  sb.push(",\"ver\":");json.push_str(sb,p.ver)
  sb.push(",\"sha\":");json.push_str(sb,p.sha[..12])

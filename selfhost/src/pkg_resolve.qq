@@ -90,7 +90,7 @@ _check_ancestors(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps const
  true
 
 pkg live_ancestor(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps const *Vec<Dep>,i uint,
- err *str,routes ?*Vec<load.PkgInfo>=none) str uses io alloc mem:
+ err *str,routes ?*Vec<load.PkgInfo> =none) str uses io alloc mem:
  if !_matches_direct(sp,root,project,&pins[i],deps,err): return ""
  selected_dir(sp,root,pins,i,true,err,routes,allow_vendor=true)
 
@@ -98,7 +98,7 @@ pkg struct DependencyProbe: indices const *map.StrMap;observed *Vec<uint>
 
 // Source loading and link collection read the same verified directory.
 pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,err *str,
- routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,
+ routes ?*Vec<load.PkgInfo> =none,manifest ?*str=none,
  snapshots ?const *pkg_vendor.Manifests=none,probe ?*DependencyProbe=none,
  live_checkout ?*bool=none,allow_vendor bool=false,missing ?*str=none) str uses io alloc mem:
  p=&pins[li]
@@ -430,7 +430,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    ro.pkgs.clear();ro.cached=0;ro.fetched=0
    continue
   sort_locked(&ro.pkgs)
-  if !pkg_lock_audit.record(sp,&ro.pkgs,&active,&memo,&ro.err): return ro
+  if !record_effects(sp,&ro.pkgs,&active,&memo,&ro.err): return ro
   ro.ok=pkg_policy.check_locked_pkgs(sp,policy,&ro.pkgs,&active,&memo,&ro.err)
   return ro
  ro.err="resolve_limit_mvs_rounds"
