@@ -280,6 +280,59 @@ def check_sequence_cards(compiler, sdk):
         raise AssertionError(pairs)
 
 
+def check_budget(compiler, sdk, local):
+    def doc(*args, error='', root=local):
+        result = run(compiler, root, 'doc', *args)
+        if error:
+            if result.returncode != 2 or result.stdout or error not in result.stderr:
+                raise AssertionError(result)
+        elif result.returncode or result.stderr:
+            raise AssertionError(result)
+        return result.stdout
+
+    module = 'std/budget_api'
+    empty = 'std/budget_empty'
+    source = ''.join(f'fetch{i}(label str="λ") str: label\n' for i in range(12))
+    (local / 'budget_api.qq').write_text(source + 'a() {}\n', encoding='utf-8')
+    (local / 'budget_empty.qq').write_text('_internal() {}\n', encoding='utf-8')
+    heading = module + '\n'
+    rows = [f'  fetch{i}(label str = "λ") str\n' for i in range(12)] + ['  a()\n']
+    whole = heading + ''.join(rows)
+    size = str(len(whole.encode()))
+    if doc('-b', size, module) != whole or doc('--all', module, '--bytes', size) != whole:
+        raise AssertionError(whole)
+    # Crossing 9 changes the size of the continuation itself.
+    for k in (0, 8, 9):
+        page = heading + rows[k] + f'--after {k + 1}\n'
+        limit = len(page.encode())
+        args = '--after', str(k), module, '--compact', '-b'
+        if doc(*args, str(limit)) != page:
+            raise AssertionError(page)
+        doc(*args, str(limit - 1), error=f'Try -b {limit}.')
+    # A short last row takes fewer bytes than a continuation.
+    tail = heading + ''.join(rows[-2:])
+    limit = len(tail.encode())
+    if doc(module, '--after', '11', '-b', str(limit)) != tail:
+        raise AssertionError(tail)
+    doc(module, '-b', str(limit - 1), '--after', '11', error=f'Try -b {limit}.')
+    last = doc('--all', empty)
+    if doc('-b', str(len(last.encode())), module, empty, '--after', '13') != last:
+        raise AssertionError(last)
+    first = whole + '--after 13\n'
+    if doc('-b', str(len(first.encode())), module, empty) != first:
+        raise AssertionError(first)
+    large = str(2**64 - 1)
+    if doc('-b', large, 'std/vec', root=sdk) != doc('--all', 'std/vec', root=sdk):
+        raise AssertionError('Lost a receiver annotation')
+    for args, message in (
+        (('-b',), 'missing value'), (('--bytes', '0'), 'positive byte count'),
+        (('-b', str(2**64)), 'unsigned integer'), (('--after', '1'), 'requires -b'),
+        (('-b', '300', '--bytes', '4'), 'duplicate'), (('-b', '20', '--after', '-1'), 'unsigned integer'),
+        (('-b', '200', '--after', '14'), 'exceeds'), (('-b', '300', 'std/fs.open'), 'module names'),
+    ):
+        doc(module, *args, error=message)
+
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -294,6 +347,7 @@ def check(qq, qqc, sdk, root):
     missing = 'std/regex.Regex.command_does_not_exist'
     for compiler in (qq, seed):
         check_option_delimiter(compiler, sdk, root / (compiler.name + '-option-delimiter'))
+        check_budget(compiler, sdk, local)
         check_lookup_hint(compiler, sdk)
         check_sequence_cards(compiler, sdk)
         check_generic_thread_safety(compiler, sdk, local)

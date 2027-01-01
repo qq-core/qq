@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*
 import source_path.*;import tys.*;import doc_receiver;import validate_facts
 
-const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
+const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc -b N [--after K] <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 const SIGNATURE_BYTES=800
 const PREVIEW_BYTES=220
 const FUNCTION_PREVIEW_BYTES=150
@@ -107,7 +107,7 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
  if abbreviated: _lookup_hint(sm.ctx,body,lookup,example,_Example{})
 
 _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,lookup _Lookup,
- facts ?const *validate_facts.ValidationFacts) bool uses io alloc mem:
+ facts ?const *validate_facts.ValidationFacts,page ?*doc_budget.Page,prefix uint) bool uses io alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
  explained=false
@@ -126,6 +126,10 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,l
      if doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line,explained): explained=true
    end=body.len+line.len+3
    if !show_all&&end>SIGNATURE_BYTES: return false
+   if p=page:
+    if !p.keep(prefix+end):
+     if p.stop: return true
+     continue
    if heading: types.push(_TypeRow{i,body.len,end})
    _push_line(body,line.as_str())
  _expand_types(sm,entries,types[..],body,&line,lookup)
@@ -352,8 +356,9 @@ _lookup_hint(ctx const *Ctx,body *Buf,lookup _Lookup,plain,method _Example) uses
  body.push_byte('\n')
 
 pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
- facts ?const *validate_facts.ValidationFacts=none,expanded ?*bool=none) uses io alloc mem:
+ facts ?const *validate_facts.ValidationFacts=none,expanded ?*bool=none,page ?*doc_budget.Page=none) uses io alloc mem:
  m=sm.ctx.mods[mi]
+ start=out.len
  if out.len>0: out.push_byte('\n')
  label=out.len
  if m.is_std:
@@ -369,11 +374,13 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
   out.push("No public symbols.")
   if m.is_std: out.push(" Search the SDK with qq find <symbol>.")
   out.push_byte('\n')
+  if p=page: if !p.keep(out.len): out.truncate(start)
   return
  use body=Buf{}
  lookup=_Lookup{if m.is_std: out.as_str()[label..label_end] else: "",expanded}
- if _signatures(sm,entries[..],show_all,&body,lookup,facts):
-  out.push(body.as_str())
+ if _signatures(sm,entries[..],show_all,&body,lookup,facts,page,out.len):
+  if body.len==0&&page!=none: out.truncate(start)
+  else: out.push(body.as_str())
   return
  body.clear()
  use shown=vec.filled<bool>(entries.len,false)
@@ -390,13 +397,14 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
  if named: out.push("More names.\n")
  out.push(body.as_str()[preview..])
 
-pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
+pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses io alloc mem:
  if files.len==0:
   io.eprintln(USAGE)
   return 2
  if show_all:
   for file in *files:
    if doc_symbol.is_query_arg(fsp,file):
+    if page!=none {io.eprintln("qq doc: -b needs module names or paths");return 2}
     io.eprintln("qq doc: --all expands module cards. Use qq doc std/<mod>.<symbol> for exact documentation.")
     return 2
  elif status=doc_symbol.run_args(files[..],compact=true): return status
@@ -416,10 +424,12 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
  }
  if ctx.errs>0: return 1
  doc_values.prepare(&sm)
- out=Buf{};expanded=false
+ use out=Buf{};expanded=false
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
   if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path):
-   card(&sm,mi,show_all,&out,if show_all: &facts else: none,&expanded)
+   card(&sm,mi,show_all,&out,if show_all: &facts else: none,&expanded,page)
+   if p=page: if p.stop: break
+ if p=page: return p.emit(&out)
  io.print(out.as_str())
  0

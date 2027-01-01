@@ -436,6 +436,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
  as_html=false
  compact=false
  show_all=false
+ page=doc_budget.Page{}
  positional=false
  bad_page="";bad_card=""
  use fsp=pool_new();use files=vec.new<str>()
@@ -446,6 +447,10 @@ cmd_doc(st,n uint) int uses io alloc mem:
   elif a=="--": positional=true
   elif a=="--compact"&&!compact: compact=true
   elif a=="--all": show_all=true
+  elif a in "-b","--bytes","--after":
+   if i+1==n: return err_arg("doc",a)
+   i++
+   if !page.option(a,os.argv(i)): return 2
   else:
    // The first unsupported option depends on which view was requested.
    if bad_card.len==0: bad_card=a
@@ -459,9 +464,10 @@ cmd_doc(st,n uint) int uses io alloc mem:
    elif bad_page.len==0: bad_page=a
   i++
  cli_sdk_hint.doc_aliases(&fsp,&files)
- if compact||show_all:
+ if page.after!=none&&page.limit==0 {io.eprintln("qq doc: --after requires -b N");return 2}
+ if compact||show_all||page.limit!=0:
   if bad_card.len>0: return err_flag("doc",bad_card)
-  return doc_compact.run(&fsp,&files,show_all)
+  return doc_compact.run(&fsp,&files,show_all||page.limit!=0,if page.limit!=0: &page else: none)
  if bad_page=="-o": return err_arg("doc",bad_page)
  if bad_page.len>0: return err_flag("doc",bad_page)
  if out_p==none&&root_only==none&&!as_html&&!no_std:

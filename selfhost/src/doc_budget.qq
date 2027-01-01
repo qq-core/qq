@@ -1,0 +1,47 @@
+/// Bound a listing at complete records. The cursor counts records across modules.
+const _NEXT="--after "
+
+pkg struct Page:
+ limit uint
+ after ?uint
+ seen,cut,key,minimum uint
+ stop bool
+
+pkg Page.option(flag,raw str) bool uses io:
+ n=str.parse_u64_strict(raw) !_ {io.eprintln(f"qq doc: {flag} needs an unsigned integer");return false}
+ if flag=="--after":
+  if after!=none {io.eprintln("qq doc: duplicate --after");return false}
+  after=n
+ else:
+  if n==0 {io.eprintln("qq doc: -b needs a positive byte count");return false}
+  if limit!=0 {io.eprintln("qq doc: duplicate byte budget");return false}
+  limit=n
+ true
+
+// Keep the largest prefix that leaves room for a cursor. The last page
+// needs no cursor, so allow the final records to use that space too.
+pkg Page.keep(end uint) bool:
+ seen++
+ if seen<=(after ??0): return false
+ cost=end+_NEXT.len+str.digits10(seen)+1
+ if minimum==0: minimum=cost
+ if cost<=limit {cut=end;key=seen}
+ stop=end>limit&&(cut!=0||end>=minimum)
+ !stop
+
+pkg Page.emit(out *Buf) int uses io alloc:
+ if seen<(after ??0):
+  io.eprintln(f"qq doc: --after exceeds the {seen} available records")
+  return 2
+ if stop||out.len>limit:
+  if cut==0:
+   // A short final record can cost less than a continuation.
+   n=if stop: minimum else: out.len
+   io.eprintln(f"qq doc: the next record needs at least {n} bytes. Try -b {n}.")
+   return 2
+  out.truncate(cut)
+  out.push(_NEXT)
+  out.push_u64(key)
+  out.push_byte('\n')
+ io.print(out.as_str())
+ 0
