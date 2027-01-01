@@ -1,8 +1,10 @@
+import std/channel
+import std/opt
 import std/par
 import std/str
 import std/sync
 
-struct Ctx: jobs par.Shared<sync.Chan<str.Buf>>, total par.SharedLock<uint>
+struct Ctx: jobs par.Shared<sync.Chan<str.Buf>>,total par.SharedLock<uint>
 
 _produce(jobs par.Shared<sync.Chan<str.Buf>>) uses alloc sync:
  q=jobs.as_ref()
@@ -12,7 +14,7 @@ _produce(jobs par.Shared<sync.Chan<str.Buf>>) uses alloc sync:
 
 _drain(c const *Ctx) uses alloc sync:
  q=c.jobs.as_ref()
- assert(q.is_closed() && !q.try_send(str.buf_from("late")))
+ assert(q.is_closed()&&!q.try_send(str.buf_from("late")))
  first=q.try_recv() else trap()
  assert(first.as_str()=="one")
  second=q.recv() else trap()
@@ -26,4 +28,88 @@ test "shared channel drains transferred owners after shutdown through a const co
  worker=par.go_void(_produce,c.jobs.clone()) !thread: trap()
  _=worker.join()
  _drain(&c)
- assert(c.total.get()==7 && c.jobs.strong_count()==1)
+ assert(c.total.get()==7&&c.jobs.strong_count()==1)
+
+mut _replies sync.Atomic=sync.atomic(0)
+struct _Reply: id uint,sender ?channel.Sender<_Reply>
+
+_Reply.close() uses alloc sync panic:
+ bit=uint(1)<<id
+ if tx=opt.take(&sender):
+  // A reply sent during receiver cleanup must be rejected and dropped before try_send returns.
+  assert(tx.is_closed())
+  assert(!tx.try_send(_Reply{id,none}))
+  assert((_replies.load()&bit)!=0)
+ else:
+  prev=_replies.add(bit)
+  assert((prev&bit)==0)
+
+test "receiver closes before unread owners reply and the retained value replies later":
+ _replies.store(0)
+ tx,rx=channel.bounded<_Reply>(4)
+ for i..4:
+  item=_Reply{i,tx.clone()}
+  assert(tx.try_send(item))
+ held=rx.try_recv() else trap()
+ last=_Reply{4,tx.clone()}
+ assert(held.id==0&&tx.try_send(last))
+ tx.close()
+ rx.close()
+ // Only the four unread values have replied. The caller still owns the first.
+ assert(_replies.load()==0b11110)
+ held.close()
+ assert(_replies.load()==0b11111)
+
+mut _drops sync.Atomic=sync.atomic(0)
+struct _Item: first byte,tag uint,last byte
+_Item.close() uses sync: _=_drops.add(tag)
+struct _Empty: pad uint[0]
+_Empty.close() uses sync: _=_drops.inc()
+
+test "only the last shared handle transfers its value":
+ _drops.store(0)
+ if true:
+  a=par.shared(_Empty{})
+  b=a.clone()
+  if _v=a.take_last(): assert(false)
+  _x=b.take_last() else trap()
+  b.close()
+  assert(_drops.load()==0)
+ assert(_drops.load()==1)
+ if true:
+  a=par.shared_lock(_Item{2,8,3})
+  b=a.clone()
+  if _v=b.take_last(): assert(false)
+  x=a.take_last() else trap()
+  if _w=a.take_last(): assert(false)
+  assert(x.first==2&&x.tag==8&&x.last==3&&_drops.load()==1)
+ assert(_drops.load()==9)
+ value ?uint=none
+ h=par.shared(value)
+ payload=h.take_last() else trap()
+ if _n=payload: assert(false)
+
+test "OneShot delivers an empty optional once and closes rejected and unread owners":
+ assert(_Empty.size==0)
+ for wait in [false,true]:
+  _drops.store(0)
+  tx=par.oneshot<?_Empty>()
+  rx=tx.clone()
+  assert(tx.send(none))
+  rx.cancel()
+  assert(!tx.send(_Empty{}))
+  assert(_drops.load()==1)
+  tx.close()
+  payload=if wait: rx.recv() else: rx.try_recv()
+  value=payload else trap()
+  if _unexpected=value: trap()
+  if _again=rx.try_recv(): trap()
+  rx.close()
+  assert(_drops.load()==1)
+ pending=par.oneshot<_Empty>()
+ last=pending.clone()
+ assert(pending.send(_Empty{}))
+ pending.close()
+ assert(_drops.load()==1)
+ last.close()
+ assert(_drops.load()==2)

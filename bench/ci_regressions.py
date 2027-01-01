@@ -23,7 +23,7 @@ from torture_output import run_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNERSHIP = ("tests/qq/owned_fn.qq", "tests/qq/packed_index.qq",
-             "tests/qq/container_swap_before_drop.qq", "tests/qq/threading.qq")
+             "tests/qq/container_swap_before_drop.qq", "tests/qq/shared_chan.qq", "tests/qq/threading.qq")
 CLANG_SENSITIVE = frozenset(("test_clang_plan", "test_pkg_config_fallback", "test_pkg_link",
                              "test_sqlite_binding", "test_stage0_link_args"))
 
