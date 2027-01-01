@@ -185,11 +185,51 @@ vector_payload(sm *Sema,source,dst uint,returned bool) bool:
   else: return false
  true
 
-// The address identifies a table whose elements can retain separate backing.
-pkg returned_vector(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,ae,arg,dst uint) uses alloc:
+_seed_backing(keys *Vec<uint>,owner,mask uint) uses alloc:
+ if mask==0&&!safety_util.has_u(keys,owner): keys.push(owner)
+ while mask!=0:
+  child=compose_field_key(owner,ctz(mask))
+  if !safety_util.has_u(keys,child): keys.push(child)
+  mask&=mask-1
+
+// The address identifies a table or a record whose fields can retain separate backing.
+pkg returned_backing(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,ae,arg,dst,fields uint) uses alloc:
  if ae>=sm.einfo.len||op.origin_expr>=sm.einfo.len: return
- if vector_payload(sm,sm.einfo[ae].ty,sm.einfo[op.origin_expr].ty,true):
-  addressed_tables(st,place_key(cfg,arg),dst,op.span)
+ ty=sm.einfo[ae].ty
+ key=place_key(cfg,arg)
+ if vector_payload(sm,ty,sm.einfo[op.origin_expr].ty,true):
+  addressed_tables(st,key,dst,op.span)
+  return
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||key==NO||st.deps.len==0: return
+ s=sm.structs[sm.tys[ty].a]
+ precise=fields!=0&&fields>>63==0
+ mask=if precise&&(fields & (1<<31))==0: fields>>32 else: 0
+ use keys=vec.new<uint>()
+ use rows=vec.new<ScfgDep>()
+ for i..s.f_n:
+  if precise&&(i>=31||(fields & (1<<i))==0): continue
+  source=compose_field_key(key,i)
+  p=sm.unwrap_opts(sm.sfields[s.f_s+i].ty)
+  if p>=sm.tys.len: continue
+  if sm.tys[p].kind==K_STRUCT&&is_view_ty(sm,p): _seed_backing(&keys,source,mask)
+  if !sm.is_ptr(p): continue
+  inner=sm.tys[p].a
+  if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT||!is_view_ty(sm,inner): continue
+  collect_source_deps(&st.deps,source,&rows,true)
+  for d in rows:
+   if (d.flags & 1)!=0: _seed_backing(&keys,d.target,mask)
+ // Visit each reachable storage key once, including cycles.
+ head=0
+ while head<keys.len:
+  slot=keys[head]
+  head+=1
+  rows.clear()
+  for d in st.deps:
+   if d.place==slot||key_field_tag(d.place)>key_field_tag(slot)&&keys_overlap(d.place,slot): rows.push(d)
+  if rows.len==0: collect_source_deps(&st.deps,slot,&rows)
+  for d in rows:
+   if dep_physical(d)&&(d.flags & 1)!=0&&!safety_util.has_u(&keys,d.target): keys.push(d.target)
+   _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
 
 // Indexed expressions have no field path. Keep the backing at the resolved output slot.
 pkg stored_vector(sm *Sema,edge ScfgStoreEdge,op ScfgOp,dst uint) bool:

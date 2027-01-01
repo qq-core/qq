@@ -390,14 +390,17 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 }
             }
             for (i, arg) in args.clone().enumerate().take(op.target as usize) {
-                // An address argument identifies the table. Its elements can retain separate backing.
-                if view_return && !owns_return && sum.slot_facts(cs, arg.param.unwrap_or(i) + 1).ret_b
-                    && let Some(ret) = expr_ty(c, op.origin_expr)
-                    && reach::vector_payload(c, c.ty_of(arg.expr), ret, true) {
-                    receiver::addressed_tables(st, place_key(cfg, arg_place(i)), dk, None);
-                }
                 let pi = arg.param.unwrap_or(i);
                 let slot = sum.slot_facts(cs, pi + 1);
+                if view_return && !owns_return && slot.ret_b && let Some(ret) = expr_ty(c, op.origin_expr) {
+                    let key = place_key(cfg, arg_place(i));
+                    if reach::vector_payload(c, c.ty_of(arg.expr), ret, true) {
+                        receiver::addressed_tables(st, key, dk, None);
+                    } else {
+                        let fields = if pi == 0 && callee.is_some() { cs.ret_p0_fmask } else { 0 };
+                        reach::record_backing(c, st, c.ty_of(arg.expr), key, dk, fields);
+                    }
+                }
                 if (slot.ret_b || slot.ret_a)
                     && (facts.owns(c.ty_of(arg.expr)) || view_arg(arg) || c.ty_of(arg.expr) == c.types.u64_) {
                     // An integer address may carry a real loan but never owns storage itself.

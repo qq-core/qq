@@ -86,6 +86,60 @@ unrelated() byte:
  v=r.view()
  r.label()
  *v
+struct Pair: left,right *str.Buf
+struct Links: name str, direct *Pair, maybe ?*Pair
+first(o Links) str: o.direct.left.as_str()
+second(o Links) str: if p=o.maybe: p.right.as_str() else: o.name
+name(o Links) str: o.name
+copied() uint uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ c=str.buf_from("c")
+ d=str.buf_from("d")
+ x=Pair{&a,&c}
+ y=Pair{&d,&b}
+ o=Links{"label",&x,&y}
+ u=first(o)
+ v=second(o)
+ t=name(o)
+ c.reserve(1024)
+ d.reserve(1024)
+ n=u.len+v.len
+ a.reserve(1024)
+ m=u.len
+ k=v.len
+ b.reserve(1024)
+ n+m+k+t.len+v.len
+struct Node: item *str.Buf
+struct Link: node *Node
+struct Tree: left,right *Link
+struct Inline: left,right Link
+struct Named: name str, direct *Node
+walk(t Tree) str: t.left.node.item.as_str()
+inline_view(t Inline) str: t.right.node.item.as_str()
+pick(i uint,n *Node) str: n.item.as_str()
+mixed(o Named,f bool) str: if f: o.name else: pick(0,o.direct)
+deep(f bool) uint uses alloc:
+ a=str.buf_from("a")
+ b=str.buf_from("b")
+ c=str.buf_from("c")
+ x=Node{&a}
+ y=Node{&b}
+ z=Node{&c}
+ l=Link{&x}
+ r=Link{&y}
+ spare=Link{&z}
+ u=walk(Tree{&l,&spare})
+ v=inline_view(Inline{spare,r})
+ w=mixed(Named{"name",&z},f)
+ c.reserve(1024)
+ n=u.len+v.len
+ j=w.len
+ a.reserve(1024)
+ k=u.len
+ m=v.len
+ b.reserve(1024)
+ n+j+k+m+v.len
 '''
 
 
@@ -113,11 +167,13 @@ def main() -> int:
         source = Path(directory) / "receiver_transitive.qq"
         source.write_text(SOURCE)
         expected = (("E122", 50), ("E130", 8), ("E130", 15), ("E130", 23), ("E130", 31), ("E130", 44), ("E130", 65))
+        expected += (("E130", 92), ("E130", 95))
+        expected += (("E130", 120), ("E130", 122), ("E130", 125))
         for binary in binaries:
             rows = run(binary, source)
             if rows != expected:
                 raise GateError(f"{binary} produced {rows}, expected {expected}")
-    print(f"Transitive receiver aliases 9/9 {mode} cases passed")
+    print(f"Transitive receiver aliases 15/15 {mode} cases passed")
     return 0
 
 

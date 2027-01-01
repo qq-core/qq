@@ -12,7 +12,10 @@ pkg struct SumMask:
 pkg sum_join(w *SumWalk, x, y SumMask) SumMask uses alloc:
  // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
  inside=(x.interior||y.interior)&&(x.interior||(x.b&1)==0)&&(y.interior||(y.b&1)==0)
- SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f interior=inside payload=x.payload|y.payload
+ // An unprojected first parameter still contributes its entire value at a join.
+ fields=x.p0f|y.p0f
+ if (x.b & 2)!=0&&x.p0f==0||(y.b & 2)!=0&&y.p0f==0: fields=1<<63
+ SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=fields interior=inside payload=x.payload|y.payload
   high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas)
   globals=join_sources(&w.origins,x.globals,y.globals) arena_fields=x.arena_fields|y.arena_fields}
 

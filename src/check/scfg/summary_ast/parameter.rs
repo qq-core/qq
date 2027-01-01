@@ -119,6 +119,22 @@ impl Walk<'_> {
         None
     }
 
+    // For a copied record the low and high masks select the first two fields.
+    // Bit 31 leaves the entire first field in play until a child is selected.
+    pub(super) fn record_pointer_fields(&self, base: ExprId, field: usize, source: u64) -> Option<u64> {
+        let c = self.c;
+        let Ty::Struct(sid) = *c.types.get(self.sig.params.first()?.1) else { return None };
+        let fields = &c.types.structs[sid.0 as usize].fields;
+        if fields.len() > 31 || field >= 31 { return None; }
+        if self.param0_ident(base) {
+            let ty = c.types.unwrap_opts(fields.get(field)?.ty);
+            let pending = matches!(c.types.get(ty), Ty::Ptr { .. } | Ty::Struct(_));
+            return Some((u64::from(pending) << 31) | (1 << field));
+        }
+        if source >> 31 == 1 { return Some((source & !(1 << 31)) | (1 << (32 + field))); }
+        (source >> 32 != 0).then_some(source)
+    }
+
     pub(super) fn param0_address(&self, id: ExprId) -> u64 {
         let Expr::Field { base, .. } = self.c.program.arena.get_expr(id).0 else { return 1 << 63 };
         if !self.param0_ident(*base) || !matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }) { return 1 << 63; }

@@ -39,7 +39,10 @@ const SELF: Mask = Mask(1, 0, 1 << 63, 1 << 63, 0, NONE, NONE, NONE, false, 0, 0
 fn join(a: Mask, b: Mask, origins: &mut Origins) -> Mask {
     // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
     let interior = (a.8 || b.8) && (a.8 || a.0 & 1 == 0) && (b.8 || b.0 & 1 == 0);
-    Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, a.4 | b.4,
+    // An unprojected first parameter still contributes its entire value at a join.
+    let unknown = a.0 & 2 != 0 && a.4 == 0 || b.0 & 2 != 0 && b.4 == 0;
+    let fields = if unknown { 1 << 63 } else { a.4 | b.4 };
+    Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, fields,
         origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7), interior, a.9 | b.9, a.10 | b.10)
 }
 
@@ -174,6 +177,7 @@ impl Walk<'_> {
             Expr::Lambda { .. } if matches!(c.expr_res.get(&id), Some(ExprRes::Closure { .. })) => self.closure_mask(id),
             Expr::Field { base, .. } => {
                 let value = self.expr(base);
+                let source = value.4;
                 let mut value = match self.c.expr_res.get(&id) {
                     Some(ExprRes::Global(g)) => self.global_mask(g.0, c.ty_of(id)),
                     Some(ExprRes::FieldAccess(_, i) | ExprRes::SelfField(_, i)) => self.field_mask(value, *i),
@@ -188,6 +192,8 @@ impl Walk<'_> {
                         .is_some_and(|(_, pointer, element)| !pointer && !self.facts.escape(element)) {
                         value.4 = fields;
                     }
+                } else if value.0 & 2 != 0 && let Some(ExprRes::FieldAccess(_, i)) = c.expr_res.get(&id) {
+                    value.4 = self.record_pointer_fields(base, *i, source).unwrap_or(1 << 63);
                 }
                 value
             }

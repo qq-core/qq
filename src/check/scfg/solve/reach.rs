@@ -78,6 +78,51 @@ pub(super) fn string_element(c: &Checked, elem: crate::types::TyId, scalar_field
     has_string || fields.is_empty()
 }
 
+// A copied record can contain inline records or pointers to records. Follow the
+// selected prefix, then visit each reachable storage key once, including cycles.
+pub(super) fn record_backing(c: &Checked, st: &mut State, ty: crate::types::TyId, key: u64, dst: u64, fields: u64) {
+    let Ty::Struct(sid) = *c.types.get(ty) else { return };
+    if key == u64::MAX || st.deps.is_empty() { return; }
+    let precise = fields != 0 && fields >> 63 == 0;
+    let mut keys = Vec::new();
+    let mut seed = |owner| {
+        let mut mask = if precise && fields & (1 << 31) == 0 { fields >> 32 } else { 0 };
+        if mask == 0 && !keys.contains(&owner) { keys.push(owner); }
+        while mask != 0 {
+            let child = compose_field(owner, mask.trailing_zeros() as u64);
+            if !keys.contains(&child) { keys.push(child); }
+            mask &= mask - 1;
+        }
+    };
+    for (index, field) in c.types.structs[sid.0 as usize].fields.iter().enumerate() {
+        if precise && (index >= 31 || fields & (1 << index) == 0) { continue; }
+        let source = compose_field(key, index as u64);
+        let ty = c.types.unwrap_opts(field.ty);
+        match *c.types.get(ty) {
+            Ty::Struct(_) if is_view_ty(c, ty) => seed(source),
+            Ty::Ptr { inner, .. } if matches!(c.types.get(inner), Ty::Struct(_)) && is_view_ty(c, inner) => {
+                for d in st.source_deps(source).filter(|d| d.physical() && d.address) { seed(d.target); }
+            }
+            _ => {}
+        }
+    }
+    let mut head = 0;
+    let mut rows = Vec::new();
+    while head < keys.len() {
+        let slot = keys[head];
+        head += 1;
+        let start = rows.len();
+        for d in &st.deps {
+            if d.place == slot || field_tag(d.place) > field_tag(slot) && overlap(d.place, slot) { rows.push(*d); }
+        }
+        if rows.len() == start { rows.extend(st.source_deps(slot).copied()); }
+        for d in &rows[start..] {
+            if d.physical() && d.address && !keys.contains(&d.target) { keys.push(d.target); }
+        }
+    }
+    for d in rows { let _ = add_dep(st, Dep { place: dst, address: false, ..d }); }
+}
+
 // Follow the unique view in an aggregate. A second view could occupy an unrelated field.
 pub(super) fn vector_payload(c: &Checked, source: crate::types::TyId, mut dst: crate::types::TyId,
         returned: bool) -> bool {
