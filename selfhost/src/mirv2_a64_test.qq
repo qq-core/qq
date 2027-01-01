@@ -2,6 +2,7 @@ import ast
 import lex
 import prs
 import chk
+import mir2/ir
 
 test "MirV2 AArch64 compacts sparse arguments and carries a swap around a loop":
  src=r"rotate(a,b,c,d,e,f,g,h int) int:
@@ -38,3 +39,23 @@ main() uses io:
   assert(out.ok&&count==2)
   assert(out.buf.len<=direct.buf.len)
   assert(receipt.verify_bytes("aarch64-linux",out.buf.as_str()).ok)
+
+test "MirV2 AArch64 preserves flags for signed and unsigned immediate comparisons":
+ use e=mirv2_a64_emit.Encoder{}
+ flags=mirv2_native_word.Jump{}
+ neg=e.immediate(ir.LT,0-4096)
+ assert(neg!=ast.NO&&e.immediate(ir.LT,0-4097)==ast.NO)
+ assert(e.binary(ir.LT,10,11,ast.NO,neg,false,true,false,&flags))
+ assert(flags.cc==a64_asm.CC_LO&&flags.x==ast.NO&&e.a.words.len==1)
+ assert(e.a.words[0] as uint==0xb140057f)
+ e.a.words.clear()
+ zero=e.immediate(ir.LT,0)
+ assert(e.binary(ir.LT,10,11,ast.NO,zero,true,true,false,&flags))
+ assert(flags.cc==a64_asm.CC_LT&&flags.x==ast.NO&&e.a.words.len==1)
+ assert(e.a.words[0] as uint==0xf100017f)
+ e.a.words.clear()
+ assert(e.binary(ir.LT,10,11,ast.NO,zero,false,false,false,&flags))
+ assert(e.a.words.len==2)
+ e.a.words.clear()
+ assert(e.binary(ir.LT,10,11,ast.NO,zero,true,false,false,&flags))
+ assert(e.a.words.len==1&&e.a.words[0] as uint==a64_scalar.low_extract_word(10,11,63,1))
