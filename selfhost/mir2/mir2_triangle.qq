@@ -73,6 +73,13 @@ Sum.delta(m const *Mir,head,body const *Block) ?uint:
 // than the entire loop. A power of two needs only an immediate shift.
 _cheap(n uint) bool: n+0x8000_0000<=0xffff_ffff||popcnt(n)==1
 
+// A negative immediate may encode the same low bits as a large
+// positive value. Preserve positive powers of two for shifts.
+_residue(n,mask uint) uint:
+ n&=mask
+ if n>0x8000_0000&&mask-n<0x8000_0000: return n|~mask
+ n
+
 pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  root=incoming(m,head,body,id)
  if root==~0||!(m.code[root].ty in I64,U64): return none
@@ -82,31 +89,49 @@ pkg Span.solve(m const *Mir,head,body const *Block,id uint) ?Step:
  last=first+stride*(trips-1)
  largest=if last<first: ~0 else: last
  s=Sum{target=id counter=initial =largest x=~0 y=~0}
- if !s.add(m,head,body,root,1): return none
+ // Addition, subtraction and multiplication preserve equality in the
+ // low bits. Project once after the last update. A hole in the mask
+ // could instead suppress a carry into a retained bit.
+ value=root
+ mask=~0 as uint
+ trim=0 as byte
+ if m.code[root].op==BIT_AND:
+  v=m.code[root]
+  lit=if m.code[v.x].op==LIT: v.x else: v.y
+  if m.code[lit].op!=LIT: return none
+  mask=m.code[lit].x
+  if mask==0||mask&(mask+1)!=0: return none
+  trim=(64-popcnt(mask)) as byte
+  value=if lit==v.x: v.y else: v.x
+ if !s.add(m,head,body,value,1): return none
  // The first counter seen on a countdown is the upper endpoint.
  start=if up: first else: last
  step=if up: stride else: 0-stride
  update=Linear{factor=s.a offset=s.c*start+s.d}
  loc=m.code[root].loc
  if s.b==0:
-  if s.x==~0||s.c==0: return none
+  if s.x==~0||s.c==0&&trim==0: return none
   form=update.repeat(trips,change=s.c*step)
-  return Step{op=MUL base=s.x scale=~0 complete=true linear=form =loc}
+  form.factor=_residue(form.factor,mask)
+  form.offset=_residue(form.offset,mask)
+  return Step{op=MUL base=s.x scale=~0 complete=true linear=form =trim =loc}
  if m.code[s.y].ty!=m.code[root].ty: return none
  dy=s.delta(m,head,body) else: return none
  // The coefficient of y is b times the sum of successive powers
  // of a. The contribution of each later step of y belongs in the
  // constant term, alongside the counter. Both sums wrap as words.
  powers=Linear{factor=s.a offset=1}.repeat(trips)
- weight=s.b*powers.offset
+ powers.factor=_residue(powers.factor,mask)
+ weight=_residue(s.b*powers.offset,mask)
  change=s.b*dy+s.c*step
  offset=if change==0: update.offset*powers.offset else: update.repeat(trips,change=change).offset
+ offset=_residue(offset,mask)
  if powers.factor==0:
   form=Linear{factor=weight =offset}
-  return Step{op=MUL base=s.y scale=~0 complete=true linear=form =loc}
+  return Step{op=MUL base=s.y scale=~0 complete=true linear=form =trim =loc}
  // Two surviving inputs can cost two products per exit value.
  if trips<4||head.term.no.count!=1||s.x==~0: return none
  if !_cheap(powers.factor)||!_cheap(weight): return none
  if !_cheap(offset)&&!(powers.factor==1&&(weight==0||weight==1||weight==~0)): return none
  form=Linear{factor=powers.factor =offset}
- Step{op=MUL base=s.x scale=if weight==0: ~0 else: s.y, =weight complete=true linear=form =loc}
+ Step{op=MUL base=s.x scale=if weight==0: ~0 else: s.y, =weight complete=true linear=form =trim =loc}
