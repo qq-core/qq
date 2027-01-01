@@ -20,47 +20,140 @@ pkg struct Certs: _data str,_pos,_seen uint
 pkg certs(data str) Certs: Certs{_data=data}
 
 // The mask is zero when every byte exceeds space. Only str.is_space may discard a byte.
-_plain_word(w uint) bool: (w-0x2121_2121_2121_2121)&~w&0x8080_8080_8080_8080==0
+_space_mask(w uint) uint: (w-0x2121_2121_2121_2121)&~w&0x8080_8080_8080_8080
 
-// Unwrapped input can go directly to the Base64 decoder.
-_plain(s str) bool:
- i=0
- while s.len-i>=8:
-  if !_plain_word(str_scan.u64_at(s,i)): return false
-  i+=8
+// A clean prefix needs no further whitespace checks.
+_plain(s str) uint:
+ for k..s.len/8:
+  i=k<<3
+  mask=_space_mask(str_scan.u64_at(s,i))
+  if mask!=0: return i+(ctz(mask)>>3)
+ i=s.len&~7
  while i<s.len:
-  if str.is_space(s[i]): return false
+  if str.is_space(s[i]): break
   i++
- true
+ i
 
-// The output never overtakes the input, so a complete word always fits.
+// A repeated block needs no further checks once all eight bytes are known whitespace.
+_skip_space(s str,start uint) uint:
+ i=start;mark=i
+ while i<s.len&&str.is_space(s[i]):
+  i++
+  if i-mark==8:
+   while s.len-i>=8&&s[i..i+8]==s[mark..mark+8]: i+=8
+   mark=i
+ i
+
+_append(text bytes,n uint,part str) uint:
+ tail=text[n..n+part.len]
+ for i..part.len: tail[i]=part[i]
+ n+part.len
+
+// The output never overtakes the input.
 _compact(body str,text bytes) uint:
  assert(text.len>=body.len)
  i=0;n=0
  while i<body.len:
-  while i<body.len&&str.is_space(body[i]): i++
-  while body.len-i>=8:
-   w=str_scan.u64_at(body,i)
-   if !_plain_word(w): break
-   bytes.write_u64_le(text,n,w)
-   i+=8;n+=8
-  if i==body.len: break
-  if !str.is_space(body[i]) {text[n]=body[i];n++}
-  i++
+  if str.is_space(body[i]):
+   i++
+   while i<body.len&&str.is_space(body[i]): i++
+  run=_plain(body[i..])
+  if run<8&&body.len-i>=8:
+   for j..8:
+    b=body[i+j];text[n]=b
+    if !str.is_space(b): n++
+   i+=8
+   continue
+  n=_append(text,n,body[i..i+run])
+  i+=run
  n
 
 // Allows eight standard lines of Base64, including CRLF.
 const _PREFIX_BYTES=528
 
-_decode(body str,dst *str.Buf,prefix bool) bool uses alloc:
- s=str.trim(body)
- small byte[_PREFIX_BYTES]
- use large=str.buf_new()
- if !_plain(s):
-  text=small[..]
-  if s.len>text.len {large.push(s);text=large[..]}
-  n=_compact(s,text)
-  s=text[..n] as str
+// Decode complete groups in a fixed window. The trimmed input ends in a nonspace byte.
+const _WINDOW=4096
+
+// Count bytes for the output allocation. A borrow can mark an adjacent '!'.
+// Only invalid Base64 can be undercounted, and the decoder still checks it.
+_encoded_size(s str) uint:
+ n=s.len;i=0
+ ones=str.splat_byte(1)
+ while s.len-i>=32:
+  a=_space_mask(bytes.read_u64_le(s,i))>>7
+  a+=_space_mask(bytes.read_u64_le(s,i+8))>>7
+  a+=_space_mask(bytes.read_u64_le(s,i+16))>>7
+  a+=_space_mask(bytes.read_u64_le(s,i+24))>>7
+  // The high byte sums the four word masks without carrying between lanes.
+  n-=(a*ones)>>56
+  i+=32
+ while s.len-i>=8:
+  n-=((_space_mask(bytes.read_u64_le(s,i))>>7)*ones)>>56
+  i+=8
+ while i<s.len:
+  if str.is_space(s[i]): n--
+  i++
+ n
+
+// Pack whole lines while they have the same width. The Base64 decoder
+// rejects interior whitespace. Resume at the first uncommitted window.
+_lines(s str,width,next uint,text bytes,dst *str.Buf) uint uses alloc:
+ if width<8||width>text.len/2||((text.len/width)*width)&3!=0: return 0
+ if !str.is_space(s[width]): return 0
+ pos=0;i=next;n=_append(text,0,s[..width])
+ while i<s.len:
+  end=i+width;end min=s.len
+  n=_append(text,n,s[i..end])
+  i=end
+  if i<s.len:
+   if !str.is_space(s[i]): break
+   i++
+   if i<s.len&&str.is_space(s[i]): i=_skip_space(s,i)
+   if s.len<=text.len||text.len-n>=width: continue
+   if text[n-1]=='=': break
+  // Irregular lines can contain more whitespace than expected.
+  if s.len>text.len&&(n>>2)*3>dst.cap-dst.len: break
+  encoding.b64_decode_into(text[..n] as str,dst) !bad_base64: break
+  pos=i;n=0
+ pos
+
+_wrapped(s str,plain uint,dst *str.Buf) bool uses alloc:
+ text byte[_WINDOW]
+ next=_skip_space(s,plain)
+ n=0
+ if s.len>_WINDOW:
+  size=plain+_encoded_size(s[next..])
+  dst.reserve((size>>2)*3)
+ i=_lines(s,plain,next,text[..],dst)
+ if i==0:
+  // A long first line may span several windows.
+  count=plain;count min=text.len
+  n=_append(text[..],0,s[..count])
+  i=if n==plain: next else: n
+ while i<s.len:
+  end=i+_WINDOW-n;end min=s.len
+  n+=_compact(s[i..end],text[n..])
+  i=_skip_space(s,end)
+  if i<s.len:
+   if n<_WINDOW: continue
+   if text[n-1]=='=': return false
+  encoding.b64_decode_into(text[..n] as str,dst) !bad_base64: return false
+  n=0
+ true
+
+_decode(body str,first uint,dst *str.Buf,prefix bool) bool uses alloc:
+ s=body
+ small byte[640]
+ if first<s.len:
+  if s.len>small.len:
+   mark=dst.len
+   if _wrapped(s,first,dst): return true
+   dst.truncate(mark)
+   return false
+  if !prefix&&_lines(s,first,_skip_space(s,first),small[..],dst)==s.len: return true
+  n=_append(small[..],0,s[..first])
+  n+=_compact(s[n..],small[n..])
+  s=small[..n] as str
  n=s.len
  if prefix: n-=n&3
  if n==0: return false
@@ -69,14 +162,22 @@ _decode(body str,dst *str.Buf,prefix bool) bool uses alloc:
 
 pkg decode(body str) ?str.Buf uses alloc:
  if body.len==0||body.len>_MAX_PEM_BYTES: return none
+ s=body
+ if str.is_space(body[0])||str.is_space(body[body.len-1]): s=str.trim(body)
+ first=_plain(s)
+ if first==s.len:
+  if first==0: return none
+  result=encoding.b64_decode(s) !bad_base64: return none
+  return result
  out=str.buf_new()
- if !_decode(body,&out,false): return none
+ if !_decode(s,first,&out,false): return none
  out
 
 pkg decode_prefix(body str,dst *str.Buf) bool uses alloc:
  if body.len<=_PREFIX_BYTES||body.len>_MAX_PEM_BYTES: return false
  // Bound the raw prefix before trimming. The last group may straddle the cut.
- _decode(body[.._PREFIX_BYTES],dst,true)
+ s=str.trim(body[.._PREFIX_BYTES])
+ _decode(s,_plain(s),dst,true)
 
 // Return the exact marker offset when the line contains no other text.
 _marker_start(data str,end uint,marker str) ?uint:
@@ -198,3 +299,50 @@ test "PEM read-ahead counts leading whitespace before rounding an unwrapped line
  prefix=str.buf_from("x")
  assert(decode_prefix(body.as_str(),&prefix))
  assert(prefix.len==1+131*3&&str.starts_with(prefix.as_str(),"x\x01\x02\x03"))
+
+test "PEM padding is terminal across wrapped Base64 windows":
+ body=str.buf_new()
+ for _.._WINDOW/4-1: body.push("AAAA\n")
+ mark=body.len
+ body.push("YQ= \r\n=")
+ der=decode(body.as_str())?
+ assert(der.len==_WINDOW/4*3-2&&der.as_str()[der.len-1]=='a')
+ body.push("\tAAAA")
+ assert(decode(body.as_str())==none)
+ body.truncate(mark)
+ body.push("YW\r\nJjZA==")
+ der2=decode(body.as_str())?
+ assert(der2.len==_WINDOW/4*3+1&&der2.as_str()[der2.len-4..]=="abcd")
+
+test "PEM windows preserve uneven lines and undo partial output":
+ line="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/ABCDEFGHIJKL"
+ body=str.buf_new()
+ for _..53 {body.push(line);body.push("\r\n")}
+ body.push("YQ==")
+ der=decode(body.as_str())?
+ assert(der.len==3022&&der.as_str()[3021]=='a')
+ // Keep the byte count while moving one break to a neighboring line.
+ uneven=str.buf_new()
+ for i..53:
+  uneven.push(line)
+  if i==31: uneven.push("\r\n")
+  if i!=32: uneven.push("\r\n")
+ uneven.push("YQ==")
+ same=decode(uneven.as_str())?
+ assert(same.as_str()==der.as_str())
+ // The first window is complete when the final quartet fails.
+ saved=str.buf_from("prior")
+ body.truncate(body.len-4)
+ body.push("YR==")
+ assert(!_decode(body.as_str(),_plain(body.as_str()),&saved,false)&&saved.as_str()=="prior")
+ body.truncate(body.len-6)
+ body.push("!\nYQ==")
+ assert(decode(body.as_str())==none)
+ body.truncate(body.len-10)
+ body.push("YQ==\r\nAQID")
+ assert(decode(body.as_str())==none)
+ body.clear()
+ for _.._WINDOW: body.push_byte('A')
+ body.push("A\nQID")
+ split=decode(body.as_str())?
+ assert(split.len==_WINDOW/4*3+3&&split.as_str()[split.len-3..]=="\x01\x02\x03")
