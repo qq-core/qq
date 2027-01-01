@@ -123,9 +123,22 @@ _call(sm *Sema,fid,l,r uint,site SourceLoc) Expr uses alloc:
  sm.ctx.cargs.push(CallArg{val=r})
  Expr{kind=EK_CALL a=cal d=d ival=2 file=site.file line=site.line col=site.col}
 
+_byte_view(sm *Sema,base,view uint,site SourceLoc) uint uses alloc:
+ e=Expr{kind=EK_SLICE a=base b=NO c=NO file=site.file line=site.line col=site.col}
+ sm.add_typed_expr(e,ExprInfo{ty=view iface_impl=NO})
+
 _neq_expr(sm *Sema,helpers *map.U64Map,a,b,ty uint,origin SourceLoc) uint uses alloc mem:
  if !(sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT): return typed.binary(sm,BO_NE,a,b,T_BOOL)
  site=_field_site(sm,a,origin)
+ // Both operands belong to the enclosing helper. Compare their views
+ // in place instead of copying the arrays into another pair of arguments.
+ t=sm.tys[ty]
+ if t.kind==K_ARRAY&&t.a==T_U8&&t.b>=16:
+  view=sm.mk_slice(T_U8,true)
+  left=_byte_view(sm,a,view,site)
+  right=_byte_view(sm,b,view,site)
+  cmp=Expr{kind=EK_BINARY a=BO_NE b=left c=right file=site.file line=site.line col=site.col}
+  return sm.add_typed_expr(cmp,ExprInfo{ty=T_BOOL iface_impl=NO})
  fid=_ensure_helper(sm,helpers,ty,site)
  call=_call(sm,fid,a,b,site)
  cid=sm.add_typed_expr(call,ExprInfo{ty=T_BOOL r2=NO ord_n=2 iface_impl=NO})

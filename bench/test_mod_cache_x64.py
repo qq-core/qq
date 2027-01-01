@@ -243,7 +243,7 @@ check() uint uses io:
 def array_proofs(trial):
     # Two generated equality loops move when the rechecked leaf is appended.
     change(trial.main, """import core
-struct Pair: a byte[4],b uint[2]
+struct Pair: a byte[17],b uint[2], tail byte[4]
 check() uint uses io:
  x=Pair{}
  y=Pair{}
