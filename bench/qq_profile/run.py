@@ -158,9 +158,6 @@ def main():
             result = compare.compare(before, after, args.top, args.focus)
             check_uuid(before, "before")
             check_uuid(after, "after")
-            if result["method"] == "macos.sample":
-                result["sample_uuid_verified"] = dict(before=before["sample_uuid_verified"],
-                                                      after=after["sample_uuid_verified"])
         else:
             if args.report:
                 data = _load(args.report)

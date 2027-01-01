@@ -172,6 +172,9 @@ def compare(before, after, top, focus=""):
             result["heap"] = {k: _delta(before["heap"][k], after["heap"][k]) for k in events.HEAP}
         result["hotspots"] = _requests(before, after, left, right, top)
         return result
+    if before["method"] == "macos.sample":
+        result["sample_uuid_verified"] = dict(before=before["sample_uuid_verified"],
+                                              after=after["sample_uuid_verified"])
     if focus:
         result["possible_shared_samples"] = _delta(*possible)
     na, nb = before["samples"], after["samples"]

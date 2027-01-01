@@ -131,7 +131,11 @@ def check(compiler, root):
     require(replay["source_samples"] == 0 and replay["self"][0]["name"] == "walk", replay)
     require(replay["warnings"] == mac["warnings"], replay["warnings"])
     require(replay["sites"][0]["image_offset"] == 71, replay)
-    comparison = diff(mac, mac)
+    unverified = dict(mac, sample_uuid_verified=False)
+    comparison = diff(mac, unverified)
+    verified = comparison["sample_uuid_verified"]
+    require(verified["before"] is True and verified["after"] is False, verified)
+    require(comparison == compare.compare(mac, unverified, 5), comparison)
     require(comparison["stdout_equal"] and not any("mapped QQ" in w for w in comparison["warnings"]), comparison)
     shared = copy.deepcopy(mac)
     shared["frames"] = {"shared": dict(image="qq-profiled", name="shared", symbol="shared", alias_count=2)}

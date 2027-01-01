@@ -285,6 +285,11 @@ _equal(a,b,key str) bool uses alloc:
  use y=json.obj_get_str(b,key)??Buf{}
  x.as_str()==y.as_str()
 
+_uuid_verified(p const *Profile) bool:
+ for pair in p.header:
+  if pair.0=="sample_uuid_verified": return pair.1=="true"
+ false
+
 pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_json bool,out *Buf) str uses alloc mem:
  if (p.method!=q.method||p.unit!=q.unit||p.machine!=q.machine||p.scoped!=q.scoped||p.instrument!=q.instrument||
   p.interval_ms!=q.interval_ms||p.requested_seconds!=q.requested_seconds||!_equal(p.build,q.build,"target")):
@@ -300,6 +305,8 @@ pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_
   out.push("{\"schema\":\"qq.profile.compare.v1\",\"variance\":null,\"stdout_equal\":true")
   json.push_kv_str(out,false,"method",p.method)
   json.push_kv_str(out,false,"unit",p.unit)
+  if p.method=="macos.sample":
+   out.push(f",\"sample_uuid_verified\":{{\"before\":{_uuid_verified(p)},\"after\":{_uuid_verified(q)}}}")
   out.push(f",\"before\":{p.build},\"after\":{q.build},\"stdout_sha256\":")
   out.push(json.obj_get(p.run,"stdout_sha256")??"null")
   if p.samples==0: out.push(",\"samples\":null")
