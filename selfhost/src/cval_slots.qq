@@ -2,6 +2,89 @@
 
 import ast.*;import cgen.*;import tys.*;import cval.*
 
+// Follow projections and wrappers that forward storage. A returned aggregate has no C address.
+_stored(g *CGen,lhs,id,ty uint,optional bool) bool:
+ if bk_util.is_scalar(g.sm,ty): return false
+ // A whole object can only overlap exactly. An optional payload is a projection even on a local.
+ if g.sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL: return false
+ if !optional&&(g.sm.einfo[lhs].rk in RK_LOCAL,RK_GLOBAL): return false
+ while true:
+  fr=g.sm.einfo[id].ty
+  if !cval_cast.forwards(g.sm,fr,ty): return false
+  ex=&g.sm.ctx.exprs[id]
+  if ex.kind==EK_CAST:
+   id=ex.b
+   ty=fr
+   continue
+  if ex.kind in EK_TRY,EK_CATCH:
+   inner=ex.a
+   if drop_live.try_can_exit(g.sm,id,inner): return false
+   id=inner
+   ty=fr
+   continue
+  if !is_addr(g,id): return false
+  root=bk_util.rval_root(g.sm,id)
+  if root==NO: return true
+  if root==id: return false
+  id=root
+  ty=g.sm.einfo[id].ty
+ false
+
+// AAPCS32 has four core argument registers. Keep a copy that fits in them
+// intact. For wider word copies expose scalar loads from the private snapshot
+// so Clang can keep the indexed destination live across the transfer.
+_thumb_words(g *CGen,m,n uint) uses alloc mem:
+ if n<=16||n%4!=0: return
+ words=next_tmp(g)
+ w(g,"uint32_t ")
+ w_tm(g,words)
+ wb(g,'[')
+ wu(g,n/4)
+ w(g,"];\n#pragma clang loop unroll(full)\nfor(unsigned qq_i=0;qq_i<")
+ wu(g,n/4)
+ w(g,";qq_i++)__builtin_memcpy_inline(&")
+ w_tm(g,words)
+ w(g,"[qq_i],(const uint8_t*)&")
+ eb_flush(g,m)
+ w(g,"+4*qq_i,4);\n")
+ ew_tm(g,words)
+
+// C aggregate assignment permits exact overlap. Snapshot the source for a partial overlap.
+pkg assign_value(g *CGen,lhs,rhs,ty,ml uint,slot,optional bool) uses alloc mem:
+ mr=g.eb.len
+ if slot: emit_slot_value(g,rhs,ty)
+ else: emit_coerce(g,rhs,ty)
+ stored=_stored(g,lhs,rhs,ty,optional)
+ size=if optional||stored: g.sm.ty_size(ty) else: 0
+ if optional&&size==0:
+  if g.eb.len>mr:
+   w(g,"(void)(")
+   eb_flush(g,mr)
+   w(g,");")
+  return
+ small=stored&&size<=64
+ if small:
+  wb(g,'{')
+  cframe.save_arg(g,mr,ty)
+  if g.bare: _thumb_words(g,mr,size)
+ move=stored&&!small
+ inline_copy=small&&g.bare
+ if move: w(g,"memmove(&(")
+ elif inline_copy: w(g,"__builtin_memcpy_inline(&(")
+ if optional: wb(g,'(')
+ eb_span_w(g,ml,mr-ml)
+ if optional: w(g,if slot: ")._slot0" else: ").v")
+ if move||inline_copy:
+  w(g,"),&(")
+  eb_flush(g,mr)
+  w(g,"),sizeof(")
+  cgen_cty.write(g,ty)
+  w(g,"))")
+ else:
+  wb(g,'=')
+  eb_flush(g,mr)
+ w(g,if small: ";}\n" else: ";\n")
+
 pkg emit_optional(g *CGen,eid,to,inner uint) uses alloc mem:
  if g.sm.ty_size(inner)==0:
   m=g.eb.len;emit_coerce(g,eid,inner)
@@ -73,11 +156,12 @@ pkg emit_struct(g *CGen,tm,fi,field,value uint) uses alloc mem:
   eb_flush(g,m)
   w(g,";\n")
 
-pkg pin_lvalue(g *CGen,eid,tt,rhs uint,slot bool):
+pkg pin_lvalue(g *CGen,eid,tt,rhs uint,slot bool,optional bool=false):
  ex=g.sm.ctx.exprs[eid];ei=g.sm.einfo[eid]
  local=ex.kind==EK_IDENT&&ei.rk==tys.RK_LOCAL
  unaligned=!local&&c_packed.place(g,eid)
- pin=unaligned&&(!is_pure_expr(g,eid)||rhs!=NO&&!is_pure_expr(g,rhs))
+ // Filling a payload can change an index before we publish the tag.
+ pin=unaligned&&(optional||!is_pure_expr(g,eid)||rhs!=NO&&!is_pure_expr(g,rhs))
  m=g.eb.len;emit_lval(g,eid,pin=pin,slot=slot)
  if local||unaligned||!is_addr(g,eid)||eb_is_deref_tmp(g,m): return
  lp=next_tmp(g)

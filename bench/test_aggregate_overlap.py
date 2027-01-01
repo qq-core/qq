@@ -84,11 +84,115 @@ check{n}(s, d uint) uses mem:
     return "\n".join(helpers + body)
 
 
+ASSIGN = PRELUDE + """
+struct Row: buf byte[WIDTH]
+
+assign(d *byte, s const *byte, kind uint) uses mem state:
+ if kind == 0: *(dst(d) as *Row) = *(src(s) as const *Row)
+ elif kind == 1: *(d as *byte[WIDTH]) = *(s as const *byte[WIDTH])
+ elif kind == 2: (d as *Row)[0] = (s as const *Row)[0]
+ elif kind == 3: (d as *Row).buf = (s as const *Row).buf
+ else: (d as *Row).buf = ((*(s as const *Row))?).buf
+
+check(s, d, kind uint) uses mem state:
+ buf byte[SPACE]
+ for i..buf.len: buf[i] = pattern(i)
+ order = 0
+ trust: assign(buf.ptr + d, buf.ptr + s, kind)
+ if kind == 0: assert(order == 12)
+ for i..buf.len:
+  pos = if i >= d && i < d+sizeof(Row): s + (i - d) else: i
+  assert(buf[i] == pattern(pos))
+
+struct Area: pad byte[8], value ?Row, tail byte[8]
+
+fill(d *byte, s const *byte) uses mem state:
+ for _..2: *(dst(d) as *?Row) ??= *(src(s) as const *Row)
+
+optional(s uint) uses mem state:
+ a Area
+ order = 0
+ trust:
+  p = (&a) as *byte
+  for i..a.pad.len + sizeof(Row): p[i] = pattern(i)
+  before = *((p + s) as const *Row)
+  fill(p + a.pad.len, p + s)
+  assert(order == 121)
+  if row = a.value:
+   for i..row.buf.len: assert(row.buf[i] == before.buf[i])
+  else: assert(false)
+ for i..a.pad.len: assert(a.pad[i] == pattern(i) && a.tail[i] == 0)
+
+packed struct Cell: value ?Row
+
+install(p *Cell, index const *byte, row Row) uses mem:
+ p[index[0]].value ??= row
+
+packed_index() uses mem:
+ cells Cell[2]
+ row Row
+ row.buf[0] = 1
+ trust: install(&cells[0], (&cells[0]) as const *byte, row)
+ if x = cells[0].value: assert(x.buf[0] == 1)
+ else: assert(false)
+ if y = cells[1].value: assert(false)
+
+struct Pair: row Row, tail byte
+
+projected() uses mem:
+ a Pair
+ for i..a.row.buf.len: a.row.buf[i] = pattern(i)
+ trust:
+  p = (&a) as *byte
+  *((p + 1) as *Row) = (a?).row
+  for i..sizeof(Row): assert(((&a) as *byte)[i + 1] == pattern(i))
+
+shift_view(d *str, s const *bytes) uses mem:
+ *d = (*s) as str
+
+view() uses mem:
+ storage uint[3]
+ text str = "hello"
+ for i..2:
+  s = i * 8
+  d = 8 - s
+  trust:
+   *((storage.ptr + s) as *bytes) = text as bytes
+   shift_view((storage.ptr + d) as *str, (storage.ptr + s) as const *bytes)
+   result = *((storage.ptr + d) as const *str)
+   assert(result.len == text.len && result.ptr == text.ptr)
+
+main() uses mem state:
+ for kind..5:
+  check(0, 1, kind)
+  check(1, 0, kind)
+  check(2, 2, kind)
+  check(0, 8, kind)
+  check(8, 0, kind)
+ for s..10: optional(s)
+ packed_index()
+ projected()
+ view()
+"""
+
+
+def check_c11(qq, tmp):
+    src, code, exe = (tmp / name for name in ("assign.qq", "assign.c", "assign"))
+    for width in (33, 257):
+        program = ASSIGN.replace("WIDTH", str(width)).replace("SPACE", str(width + 9))
+        src.write_text(program, encoding="utf-8")
+        subprocess.run([qq, "build", "--release", "-t", "c11", "-o", code, src], check=True, timeout=60)
+        subprocess.run(["cc", "-std=c11", "-O2", code, "-o", exe, "-lm"], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=20)
+    print("C11 passed overlapping aggregates, views, optional payloads and operand order")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_aggregate_overlap_") as temp:
+        check_c11(args.qq.resolve(), Path(temp))
         source = Path(temp) / "overlap.qq"
         source.write_text(program(), encoding="utf-8")
         targets = {target: direct_runner(target, ROOT) for target in ("x86_64-linux", "aarch64-linux")}

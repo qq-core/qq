@@ -287,27 +287,23 @@ _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
     if g.sm.ctx.exprs[re.b].kind == EK_IDENT && g.sm.einfo[re.b].rk == tys.RK_LOCAL && g.sm.einfo[re.b].r1 == ei.r1 && _try_reassoc_add(g, ei.r1, tt, re.c): return
     if g.sm.ctx.exprs[re.c].kind == EK_IDENT && g.sm.einfo[re.c].rk == tys.RK_LOCAL && g.sm.einfo[re.c].r1 == ei.r1 && _try_reassoc_add(g, ei.r1, tt, re.b): return
  slot=cval.is_slot_pointer(g,tt)&&(ei.rk in tys.RK_FIELD,tys.RK_SELF_FIELD,tys.RK_WITH_FIELD)
- ml=g.eb.len;cval_slots.pin_lvalue(g,st.a,tt,st.c,slot);nl=g.eb.len - ml
- if st.b == AO_SET:
-  mr=g.eb.len
-  if slot: cval.emit_slot_value(g,st.c,tt)
-  else: emit_coerce(g,st.c,tt)
-  eb_span_w(g,ml,nl)
-  wb(g,'=')
-  eb_span_w(g,mr,g.eb.len - mr)
-  w(g,";\n")
+ optional=st.b==AO_QQ
+ ml=g.eb.len
+ cval_slots.pin_lvalue(g,st.a,tt,st.c,slot,optional)
+ nl=g.eb.len - ml
+ if st.b==AO_SET||optional:
+  if optional:
+   w(g,"if(!")
+   cov_emit.present(g,st.a,ml,nl)
+   w(g,"){\n")
+   tt=g.sm.unwrap_opt(tt)
+   slot=cval.is_slot_pointer(g,tt)
+  cval_slots.assign_value(g,st.a,st.c,tt,ml,slot,optional)
+  if optional:
+   wb(g,'(')
+   eb_span_w(g,ml,nl)
+   w(g,").ok=1;\n}\n")
   g.eb.len=ml;emit_stmt_acts(g,sid);return
- if st.b == AO_QQ:
-  w(g,"if(!");cov_emit.present(g,st.a,ml,nl);w(g,"){\n")
-  ut = g.sm.unwrap_opt(tt); mr = g.eb.len; emit_coerce(g, st.c, ut); nr = g.eb.len - mr
-  if g.sm.ty_size(ut) == 0:
-   if nr > 0 { w(g, "(void)("); eb_span_w(g, mr, nr); w(g, ");") }
-   wb(g, '(')
-  elif cval.is_slot_pointer(g,ut):
-   wb(g,'(');eb_span_w(g,ml,nl);w(g,")._slot0=(uint64_t)(uintptr_t)(")
-   eb_span_w(g,mr,nr);w(g,");(")
-  else { wb(g, '('); eb_span_w(g, ml, nl); w(g, ").v="); eb_span_w(g, mr, nr); w(g, ";(") }
-  eb_span_w(g, ml, nl); w(g, ").ok=1;\n}\n"); g.eb.len = ml; emit_stmt_acts(g, sid); return
  if st.b == AO_MAX || st.b == AO_MIN:
   mr = g.eb.len; emit_coerce(g, st.c, tt); nr = g.eb.len - mr; rt = next_tmp(g)
   wb(g, '{'); w(g, cty(g, tt)); wb(g, ' '); w_tm(g, rt); wb(g, '='); eb_span_w(g, mr, nr); w(g, ";if("); w_tm(g, rt)

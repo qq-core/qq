@@ -101,7 +101,6 @@ emit_coerce(g *CGen, eid uint, to uint) uses alloc mem:
  if g.sm.vec_buf_elem(fr) != NO && (b.kind == K_SLICE || b.kind == K_STR || b.kind == K_BYTES) { cframe.owner_view(g, eid, fr, to); return }
  if a.kind == K_ARRAY && (b.kind == K_SLICE || b.kind == K_STR || b.kind == K_BYTES):
   cval_slots.emit_array_slice(g,eid,to,a.a,a.b);return
- if g.sm.same_view(fr,to) || (a.kind == K_CLOSURE && b.kind == K_CLOSURE) { emit_expr(g, eid); return }
  cval_cast.emit_cast_expr(g,eid,fr,to)
 
 _unsigned_cty(bits uint) str: if bits <= 32: "uint32_t" else: "uint64_t"

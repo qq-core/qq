@@ -2,15 +2,15 @@
 
 import ast.*;import cgen.*;import tys.*;import cval.*
 
+pkg forwards(sm *Sema,fr,to uint) bool:
+ fr==to||sm.same_view(fr,to)||sm.tys[fr].kind==K_CLOSURE&&sm.tys[to].kind==K_CLOSURE
+
 pkg emit_cast_expr(g *CGen,eid,fr,to uint) uses alloc mem:
- if fr==to||to==T_ERR||to==T_VOID||g.sm.same_view(fr,to):
+ if to==T_ERR||to==T_VOID||forwards(g.sm,fr,to):
   emit_expr(g,eid)
   return
  a=g.sm.tys[fr]
  b=g.sm.tys[to]
- if a.kind==K_CLOSURE&&b.kind==K_CLOSURE:
-  emit_expr(g,eid)
-  return
  if a.kind==K_OPT&&b.kind==K_BOOL:
   ewb(g,'(')
   emit_expr(g,eid)
