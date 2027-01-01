@@ -77,6 +77,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     let (mut fix, mut show_t, mut warn_leaks, mut freestanding, mut safety_shadow, mut safety_cutover, mut library_mode) = (false, false, false, false, false, false, false);
     let (mut stack_limit, mut files, mut i) = (None, Vec::new(), 0);
     let mut export_names = Vec::new();
+    let mut dead_deps = false;
     let mut batch = fix::Batch::default();
     let mut no_cache = false;
     let mut sdk = SdkLookup::Auto;
@@ -89,6 +90,10 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             "--dry-run" => batch.dry_run = true,
             "--atomic" => batch.atomic = true,
             "--dead" => dead = true,
+            "--dead-deps" => {
+                dead = true;
+                dead_deps = true;
+            }
             "--export" => {
                 let Some(name) = args.get(i + 1).filter(|s| super::named_arg(s)) else {
                     return usage("qq check: missing value for --export");
@@ -225,7 +230,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
                 r.shadow = Some(report);
             }
             if r.ok && dead && !aborted && let Some(c) = &g.checked {
-                r.dead = c.format_dead(if g.primary { &exports } else { &[] });
+                r.dead = c.format_dead(&r.sm, if g.primary { &exports } else { &[] }, dead_deps);
             }
         }
         let mut ok = loaded.iter().all(|g| g.report.ok);

@@ -318,22 +318,24 @@ pkg calls_before(sm *Sema, fid, limit uint) bool uses alloc:
  walk_fn(&w, fid)
  w.limit != 0
 
-pkg is_dead_user(sm *Sema, r *Reach, fid uint) bool:
+pkg is_dead_user(sm *Sema,r *Reach,fid uint,deps bool=true) bool:
  ctx = sm.ctx
  if fid < r.fn_live.len && r.fn_live[fid]: return false
  f = sm.fns[fid]
  if f.is_test || f.is_mono || f.module >= ctx.mods.len || _is_std(ctx, f.module): return false
+ if !deps&&pkg_route.locked_module(ctx,f.module): return false
  f.recv == NO || !sm.recv_is_mono(f.recv)
 
 /// Formats unreachable user-module functions into `sb` as one compact line (or empty if none).
-format_dead_to(sm *Sema, r *Reach, sb *Buf) uses alloc mem:
+format_dead_to(sm *Sema,r *Reach,sb *Buf,deps bool=true) uses alloc mem:
  ctx = sm.ctx
  cnt = 0
- for fid..sm.fns.len { if is_dead_user(sm, r, fid): cnt++ }
+ for fid..sm.fns.len:
+  if is_dead_user(sm,r,fid,deps): cnt++
  if cnt == 0: return
  sb.push(f"dead({cnt}):")
  for fid..sm.fns.len:
-  if !is_dead_user(sm, r, fid): continue
+  if !is_dead_user(sm,r,fid,deps): continue
   f = sm.fns[fid]
   if f.recv != NO: sb.push(f" {ctx.mods[f.module].name}.{sm.recv_name(f.recv)}.{f.name}")
   else: sb.push(f" {ctx.mods[f.module].name}.{f.name}")

@@ -126,7 +126,8 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE (via bin/qq)\n  \
            qq update [--check | --version X.Y.Z] [--json] (via bin/qq)\n  \
            qq explain E### [--json] (via bin/qq)\n  \
-           qq check [--no-cache] [--no-installed-sdk] [--json|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
+           qq check [--no-cache] [--no-installed-sdk] [--json|--compact] [--fix [--dry-run|--atomic]] \
+           [--dead|--dead-deps [--export Name]...] \
            [--warn-leaks] [--freestanding] [--library] [--stack-limit <bytes>] [--timings] [files...]\n  \
            qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [--timings] [files...]\n  \
            qq sym <Name> [--dense] [--json] [files...]\n  \

@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import pool.*
 
 pkg struct Opts:
- compact,as_json,fix,dry_run,atomic,dead,timings bool
+ compact,as_json,fix,dry_run,atomic,dead,dead_deps,timings bool
  cfg_shadow,cfg_cutover,no_cache,no_installed_sdk,warn_leaks,freestanding,has_sl,library_mode bool
  stack_limit uint
 
@@ -19,14 +19,14 @@ Run.close() uses alloc:
  edits.close()
  preview.close()
 
-_format_dead(sm *tys.Sema,names const []str,out *Buf) uses alloc mem io:
+_format_dead(sm *tys.Sema,names const []str,out *Buf,deps bool) uses alloc mem io:
  use ids=vec.with_cap<uint>(names.len)
  use issue=wasm_abi.select_exports(sm,names,&ids)
  if issue.len > 0:
   _=load.load_error(sm.ctx,issue.as_str())
   return
  use live=reach.compute(sm,sm.main_fn,false,&ids,include_tests=true)
- reach.format_dead_to(sm,&live,out)
+ reach.format_dead_to(sm,&live,out,deps)
 
 _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exports const []str,o const *Opts,
  reuse,grouped,can_fix bool,state *Run,cache_image *str,pending *Vec<load.Edit>,
@@ -71,7 +71,7 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
     report.shadow_failed=true
    if o.as_json: scfg_smoke.format_shadow_json(&ctx,&checked,&shadow)
   if !failed&&o.dead&&!state.aborted:
-   _format_dead(&sm,exports,&report.dead)
+   _format_dead(&sm,exports,&report.dead,o.dead_deps)
    failed=ctx.errs > 0
   if failed&&repair: repairs=check_repair.discover(&sm,state.repair_budget)
   drop_val(&sm)

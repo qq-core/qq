@@ -4,10 +4,10 @@ use super::*;
 enum Roots<'a> { Report(&'a [FnId]), Production, Tests(&'a str) }
 
 impl Checked {
-    pub(crate) fn format_dead(&self, exports: &[FnId]) -> String {
+    pub(crate) fn format_dead(&self, sm: &SourceMap, exports: &[FnId], deps: bool) -> String {
         let live = self.reachable_fns(Roots::Report(exports), &mut []);
         let dead: Vec<_> = (0..self.fns.len())
-            .filter(|&fid| !live[fid] && self.is_dead_user_fn(fid))
+            .filter(|&fid| !live[fid] && self.is_dead_user_fn(sm, fid, deps))
             .collect();
         if dead.is_empty() { return String::new(); }
         let mut out = format!("dead({}):", dead.len());
@@ -40,12 +40,12 @@ impl Checked {
             || f.recv_enum.is_some_and(|e| self.types.enums[e.0 as usize].generic_origin.is_some())
     }
 
-    fn is_dead_user_fn(&self, fid: usize) -> bool {
+    fn is_dead_user_fn(&self, sm: &SourceMap, fid: usize, deps: bool) -> bool {
         let f = &self.fns[fid];
         if f.is_test || f.is_mono || f.module >= self.program.modules.len() || self.is_std_mod(f.module) {
             return false;
         }
-        !self.recv_is_mono(f)
+        (deps || !sm.get(self.program.modules[f.module].file).locked_package) && !self.recv_is_mono(f)
     }
 
     // Record the first reachable reference to each requested function, including function values.

@@ -209,6 +209,7 @@ pkg named_arg(i,n uint) ?str uses io:
  if arg.len==0||str.starts_with(arg,"-"): none else: arg
 
 cmd_check(st,n uint,compact bool) int uses io alloc mem sync:
+ dead_deps=false
  no_installed_sdk=false
  as_json=false; fix=false; dry_run=false; atomic=false; dead=false; timings=false; cfg_shadow=false; cfg_cutover=false; no_cache=false; warn_leaks=false; freestanding=false; has_sl=false; library_mode=false; stack_limit=0
  use fsp=pool_new(); use files=vec.new<str>(); use given=vec.new<str>()
@@ -222,6 +223,9 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem sync:
   elif a=="--atomic": atomic=true
   elif a == "--dry-run": dry_run = true
   elif a == "--dead": dead = true
+  elif a=="--dead-deps":
+   dead=true
+   dead_deps=true
   elif a=="--export":
    name=named_arg(i,n) else return check_usage(st,n,"qq check: missing value for --export")
    exports.push(name)
@@ -252,7 +256,7 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem sync:
  if files.len==0||!fix:
   msg=resolve_inputs(&fsp,&files,&mf,no_installed_sdk)
   if msg.len>0: return check_usage(st,n,msg)
- opts=cli_check.Opts{=compact as_json fix dry_run atomic dead timings cfg_shadow cfg_cutover no_cache
+ opts=cli_check.Opts{=compact as_json fix dry_run atomic dead dead_deps timings cfg_shadow cfg_cutover no_cache
   warn_leaks freestanding has_sl library_mode stack_limit no_installed_sdk}
  cli_check.run(&fsp,&files,&given,mf,exports[..],&opts)
 
