@@ -181,12 +181,12 @@ buf_copy(out *Buf,p const *byte,s,e uint) uses alloc mem:
  ln=e - s;if out.len+ln > out.cap: out.reserve(ln)
  trust {memcpy((out.ptr as uint+out.len) as *byte,(p as uint+s) as const *byte,ln);out.len+=ln}
 
-decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>) bool uses alloc mem:
+decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>,initial bool=false) bool uses alloc mem:
  pos=s;ins.clear();bt.clear()
+ depth=0
  while pos < e:
   op=trust {p[pos] as uint};pos++
-  if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4):
-   ins.push(WInsn{op=op as byte a=0 b=0})
+  if (op in UNREACHABLE,0x01,ELSE,END,RET,DROP,SELECT)||0x45<=op<=0xc4: ins.push(WInsn{op=op as byte})
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW:
    if pos>=e: return false
    a=trust {p[pos] as uint};pos++
@@ -205,14 +205,13 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>) bool uses allo
    ins.push(WInsn{op=op as byte a=a b=b})
   elif op>=0x28&&op <=0x3e {al=r_uleb(p,&pos,e);off=r_uleb(p,&pos,e);ins.push(WInsn{op=op as byte a=al b=off})}
   elif op==I32_CONST||op==I64_CONST {ins.push(WInsn{op=op as byte a=r_sleb(p,&pos,e) as uint b=0})}
-  elif op==0x43:
-   if pos+4 > e: return false
-   v=0;trust {for k..4: v|=(p[pos+k] as uint) <<(k * 8)};pos+=4
-   ins.push(WInsn{op=op as byte a=v b=0})
-  elif op==0x44:
-   if pos+8 > e: return false
-   v=0;trust {for k..8: v|=(p[pos+k] as uint) <<(k * 8)};pos+=8
-   ins.push(WInsn{op=op as byte a=v b=0})
+  elif op in 0x43,0x44:
+   width=if op==0x43: 4 else: 8
+   if pos+width>e: return false
+   v=0
+   trust {for k..width: v|=(p[pos+k] as uint)<<(k*8)}
+   pos+=width
+   ins.push(WInsn{op=op as byte a=v})
   elif op==0xfd {w=read_simd(p,&pos,e);if w.op==DEL: return false;ins.push(w)}
   elif op==0xfc:
    sub=r_uleb(p,&pos,e)
@@ -221,6 +220,7 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>) bool uses allo
    elif sub > 0x07: return false
    ins.push(WInsn{op=0xfc a=sub b=0})
   else: return false
+  if initial&&(op<=RET||depth!=0): depth=mirv2_wasm_local.dead_depth(ins,op,depth)
  pos==e
 
 encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:

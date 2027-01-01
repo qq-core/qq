@@ -1,0 +1,30 @@
+import wasm_enc: BR,BR_IF,BR_TABLE,ELSE,END,LSET
+import wasm_peep: WInsn,decode_body,pass_peep
+
+test "WebAssembly keeps the outer else and the table index after a taken branch":
+ use ins=vec.new<WInsn>()
+ use tmp=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ // The first table is inside a nested if after a taken br_if. The second belongs to the live else.
+ use body=str.buf_new()
+ body.push("\x20\x00\x04\x40\x41\x80\x80\x80\x80\x78\x0d\x00")
+ body.push("\x41\x00\x04\x40\x41\x00\x0e\x01\x00\x01\x05\x00\x0b")
+ body.push("\x05\x41\x00\x0e\x00\x00\x0b\x0b")
+ assert(decode_body(body.ptr,0,body.len,&ins,&bt))
+ assert(ins.len==16&&ins[7].op==BR_TABLE&&ins[13].a==2)
+ assert(decode_body(body.ptr,0,body.len,&ins,&bt,initial=true))
+ assert(ins.len==9&&ins[3].op==BR_IF&&ins[4].op==ELSE&&ins[6].op==BR_TABLE&&ins[6].a==2)
+ assert(bt.len==3&&bt[0]==0&&bt[1]==1&&bt[2]==0)
+ assert(pass_peep(&ins,&tmp)&&ins.len==8&&ins[2].op==BR&&ins[7].op==END)
+ // The reader still checks operands in a discarded tail.
+ short="\x0f\x44\x0b"
+ assert(!decode_body(short.ptr,0,short.len,&ins,&bt,initial=true))
+
+test "WebAssembly waits for the next scan when a nop separates the branch guard":
+ use ins=vec.new<WInsn>()
+ use tmp=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ body="\x41\x01\x01\x0d\x00\x41\x09\x21\x00\x0b"
+ assert(decode_body(body.ptr,0,body.len,&ins,&bt,initial=true))
+ assert(pass_peep(&ins,&tmp)&&ins.len==5&&ins[1].op==BR_IF&&ins[3].op==LSET)
+ assert(pass_peep(&ins,&tmp)&&ins.len==4&&ins[0].op==BR&&ins[2].op==LSET)

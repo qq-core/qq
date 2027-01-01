@@ -4,24 +4,6 @@ import wasm_enc.*; import wasm_peep.*; import wasm_modopt.*; import wasm_outline
 
 _skip_str(p const *byte, pos *uint, end uint) { ln = r_uleb(p, pos, end); *pos += ln }
 
-_pass_unreach(ins *Vec<WInsn>) bool:
- ch = false; n = ins.len; i = 0; ip = ins.ptr
- trust:
-  while i < n:
-   op = ip[i].op as uint
-   if op == RET || op == BR || op == BR_TABLE || op == UNREACHABLE:
-    j = i + 1; d = 0
-    while j < n:
-     oj = ip[j].op as uint
-     if d == 0 && (oj == ELSE || oj == END): break
-     if oj == BLOCK || oj == LOOP || oj == IF: d++
-     elif oj == END && d > 0: d--
-     ip[j].op = DEL; ch = true; j++
-    i = j; continue
-   i++
- if ch: compact_insns(ins)
- ch
-
 _pass_fp_fold(ins *Vec<WInsn>) bool:
  n = ins.len; ip = ins.ptr; fp = ast.NO; pro = 0; fsz = 0
  trust:
@@ -104,10 +86,10 @@ _opt_one_body(p const *byte,s,e,np uint,ptypes const *Vec<byte>,pt_s uint,out *B
   vt = trust { p[pos] }; pos++
   if vt != (I32 as byte) && vt != (I64 as byte) && vt != (F32 as byte) && vt != (F64 as byte): can_compact = false
   for _k..c: lvt.push(vt)
- if !can_compact || !decode_body(p, pos, e, ins, bt) { buf_copy(out, p, s, e); return }
- _= _pass_unreach(ins)
- if pass_peep(ins,tmp) {_=_pass_unreach(ins);_=pass_peep(ins,tmp)}
- mirv2_wasm_local.zeros(ins,np,lvt.len,flg)
+ if !can_compact||!decode_body(p,pos,e,ins,bt,initial=true):
+  buf_copy(out,p,s,e)
+  return
+ mirv2_wasm_local.simplify(ins,tmp,np,lvt.len,flg)
  c0=mirv2_wasm_local.propagate(ins,np,lvt.len,rcnt,ldef,lmap)
  c1=mirv2_wasm_local.prune(ins,lvt.len,rcnt,ldef,copy=true)
  if c0||c1 {if pass_peep(ins,tmp) {_=mirv2_wasm_local.prune(ins,lvt.len,rcnt,ldef)}}
