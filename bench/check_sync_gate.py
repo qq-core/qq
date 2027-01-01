@@ -64,6 +64,9 @@ gate_driver() uses mem alloc io sync panic:
  st,admitted=p.enter_state();assert(admitted)
  gate_pool_scan(_gate_pool_close,_gate_pool_wait,_gate_pool_leave,&p as uint,st as uint,
                 st.pmu.h,st.pcv.h,&p._life as uint,&p._wait_exits as uint,&p._close as uint)
+ // The schedule joins every caller before inspecting the retired pool.
+ retired,entered=p.enter_state()
+ assert((p._state as uint)==0&&!entered&&(retired as uint)==0)
 """
 
 # Replace only the runtime operations during the scan. The checks use
