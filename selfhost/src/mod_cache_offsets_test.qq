@@ -45,31 +45,45 @@ _rewind(before,after str,check_text bool=false) uses io alloc mem:
  plan.boundaries.push(hi)
  _parse(&current,_SOURCE)
  _parse(&old,_SOURCE)
- if check_text:
-  _check_text(&current,&old,&plan,lo,hi,before,&text)
-  _same_tables(&current,&old)
-  return
  use edits=mod_cache_scalar_edit.Edits{file=1}
  assert(mod_cache_restore.preflight(&current,1,before,"",&edits))
-
- // A mismatch on the last shifted statement must leave all rows untouched.
  use saved=ctx_new()
  mod_cache_restore.save(&saved,&current)
- moved=NO
- for i in lo.stmts..hi.stmts:
-  if old.stmts[i].col!=current.stmts[i].col: moved=i
- assert(moved!=NO)
- current.stmts[moved].col++
- assert(!edits.rewind(&current,lo,hi,&plan))
- current.stmts[moved].col--
- _same_tables(&current,&saved)
- // A literal pattern's numeric bounds are not source positions.
- p=lo.pats
- assert(serve_inc_ast.has_name_offsets(current.pats[p]))
- current.pats[p].kind=PK_INT
- assert(!edits.rewind(&current,lo,hi,&plan))
- current.pats[p].kind=saved.pats[p].kind
- _same_tables(&current,&saved)
+ if check_text:
+  site=NO
+  for i in lo.exprs..hi.exprs:
+   if current.exprs[i].s!=old.exprs[i].s: site=i
+  assert(site!=NO)
+  if lo.carms<hi.carms:
+   last=hi.carms-1
+   end=current.carms[last].wild_end
+   assert(end!=0&&end!=old.carms[last].wild_end)
+   current.carms[last].wild_end++
+   assert(!edits.rewind(&current,lo,hi,&plan))
+   current.carms[last].wild_end=end
+   _same_tables(&current,&saved)
+  prior=text.dup(current.exprs[site].s)
+  current.exprs[site].s=text.dup(old.exprs[site].s)
+  assert(!edits.rewind(&current,lo,hi,&plan))
+  current.exprs[site].s=prior
+  _same_tables(&current,&saved)
+ else:
+  // A mismatch on the last shifted statement must leave all rows untouched.
+  moved=NO
+  for i in lo.stmts..hi.stmts:
+   if old.stmts[i].col!=current.stmts[i].col: moved=i
+  assert(moved!=NO)
+  current.stmts[moved].col++
+  assert(!edits.rewind(&current,lo,hi,&plan))
+  current.stmts[moved].col--
+  _same_tables(&current,&saved)
+  // A literal pattern's numeric bounds are not source positions.
+  p=lo.pats
+  assert(serve_inc_ast.has_name_offsets(current.pats[p]))
+  current.pats[p].kind=PK_INT
+  assert(!edits.rewind(&current,lo,hi,&plan))
+  current.pats[p].kind=saved.pats[p].kind
+  _same_tables(&current,&saved)
  assert(edits.rewind(&current,lo,hi,&plan))
  _same_tables(&current,&old)
 
@@ -84,31 +98,6 @@ test "restoring scalar widths preserves adjacent modules and every parser table"
  wide=join3(&pool,prefix,"=2",tail)
  _rewind(small,wide)
  _rewind(wide,small)
-
-_check_text(live *Ctx,old const *Ctx,plan const *query_cache.Plan,
- lo,hi query_cache.Counts,before str,text *Pool) uses io alloc mem:
- use edits=mod_cache_scalar_edit.Edits{file=1}
- assert(mod_cache_restore.preflight(live,1,before,"",&edits))
- use saved=ctx_new()
- mod_cache_restore.save(&saved,live)
- site=NO
- for i in lo.exprs..hi.exprs:
-  if live.exprs[i].s!=old.exprs[i].s: site=i
- assert(site!=NO)
- if lo.carms<hi.carms:
-  last=hi.carms-1
-  end=live.carms[last].wild_end
-  assert(end!=0&&end!=old.carms[last].wild_end)
-  live.carms[last].wild_end++
-  assert(!edits.rewind(live,lo,hi,plan))
-  live.carms[last].wild_end=end
-  _same_tables(live,&saved)
- prior=text.dup(live.exprs[site].s)
- live.exprs[site].s=text.dup(old.exprs[site].s)
- assert(!edits.rewind(live,lo,hi,plan))
- live.exprs[site].s=prior
- _same_tables(live,&saved)
- assert(edits.rewind(live,lo,hi,plan))
 
 test "changed text outlives the comparison and remains local to the loaded module":
  _rewind("label() str: \"\\na\"\n","label() str: \"\\nb\"\n",true)
@@ -136,6 +125,10 @@ test "a late catch mismatch leaves the changed return and every earlier position
  _rewind(small,large,true)
  _rewind(large,small,true)
 
+_trial(ctx *Ctx,source str) Trial uses io alloc mem:
+ _parse(ctx,source)
+ Trial{live=serve_inc.new_live(ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+
 struct Trial:
  live serve_inc.Live
  base chk.Baseline
@@ -160,8 +153,7 @@ Trial.run(edited str,next Pat,after word) uses io alloc mem:
 
 test "edits creating a type in an uncalled function skip graph restoration":
  use ctx=ctx_new()
- _parse(&ctx,"plain() uint: 1\nunused() uint:\n a byte[37]\n a.len\n")
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ use trial=_trial(&ctx,"plain() uint: 1\nunused() uint:\n a byte[37]\n a.len\n")
  trial.checkpoint("plain() uint: 2\nunused() uint:\n a byte[37]\n a.len\n",true)
  trial.checkpoint("plain() uint: 1\nunused() uint:\n a byte[37]\n a.len+1\n",false)
 
@@ -187,8 +179,7 @@ _check(prefix str) uses io alloc mem:
  use fresh=ctx_new()
  _parse(&fresh,edited)
  use ctx=ctx_new()
- _parse(&ctx,join3(&pool,"// ab\n",_SOURCE,""))
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ use trial=_trial(&ctx,join3(&pool,"// ab\n",_SOURCE,""))
  trial.run(edited,fresh.pats[0],fresh.carms[0].wild_end)
 
 test "moved pattern and catch tokens keep exact source offsets and revert":
@@ -228,8 +219,7 @@ test "match alternatives keep their own positions through declined and reverted 
  tail="unused() uint:\n a byte[37]\n a.len"
  use ctx=ctx_new()
  original=join3(&pool,head,before,join2(&pool,tail,"\n"))
- _parse(&ctx,original)
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ use trial=_trial(&ctx,original)
  text=join3(&pool,head,after,tail)
  trial.alternatives(original,join2(&pool,text,"\n"),join2(&pool,text,"+1\n"))
 
@@ -244,8 +234,7 @@ _argument(text str,accepted bool,control str="2") uses io alloc mem:
 
 _equivalent(before,after str,accepted bool) uses io alloc mem:
  use ctx=ctx_new()
- _parse(&ctx,before)
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ use trial=_trial(&ctx,before)
  trial.argument(after,accepted)
 
 Trial.argument(edited str,accepted bool) uses io alloc mem:
@@ -274,10 +263,7 @@ test "branch returns preserve only an unchanged decoded length":
  _proof(src,join3(&pool,a,"c",b),false)
 
 test "resized call arguments require an unvisited caller":
- use ctx=ctx_new()
- _parse(&ctx,"sink(s str): _=s\nmain() uint:\n sink(\"long\")\n 0\n")
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
- trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
+ _change("sink(s str): _=s\nmain() uint:\n sink(\"","long","x","\")\n 0\n")
 
 test "string comparisons require an unvisited function":
  _unvisited("s==\"ab\"","s==\"a\"")
@@ -286,104 +272,83 @@ test "string membership requires an unvisited function":
  _unvisited("s in \"ab\",\"end\"","s in \"a\",\"end\"")
 
 _unvisited(before,after str) uses io alloc mem:
- use pool=pool_new()
- a="matches(s str) bool: "
- b="\nmain() uint: if matches(\"a\"): 1 else: 0\n"
- use ctx=ctx_new()
- _parse(&ctx,join3(&pool,a,before,b))
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
- trial.restore(join3(&pool,a,after,b))
+ _change("matches(s str) bool: ",before,after,"\nmain() uint: if matches(\"a\"): 1 else: 0\n")
 
-_proof(before,after str,preserve bool,recheck bool=false,observed ?byte=none) uses io alloc mem:
+_proof(before,after str,preserve ?bool,recheck bool=false,observed ?byte=none) uses io alloc mem:
  use ctx=ctx_new()
- _parse(&ctx,before)
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ use trial=_trial(&ctx,before)
  trial.restore(after,preserve,recheck,observed)
 
-test "scalar edits beside calls reuse decisions only for unvisited functions":
+_change(head,before,after,tail str,preserve ?bool=none,recheck bool=false,observed ?byte=none) uses io alloc mem:
  use pool=pool_new()
+ _proof(join3(&pool,head,before,tail),join3(&pool,head,after,tail),preserve,recheck,observed)
+
+test "scalar edits beside calls reuse decisions only for unvisited functions":
  a="add() uint: 4\noffset() uint: add()+"
  tail="\nsteady(i uint) uint: \"ok\"[i] as uint\nmain() uint: offset()+steady(0)\n"
- _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),true,observed=0)
+ _change(a,"1","2",tail,true,observed=0)
  tail="\nmain() uint:\n _=\"x\"[0]\n offset()\n"
- _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,true,verify_ip.UNUSED_VALUE)
+ _change(a,"1","2",tail,false,true,verify_ip.UNUSED_VALUE)
  tail="\nmain() uint: \"hello!\"[offset()] as uint\n"
- _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,observed=1)
+ _change(a,"1","2",tail,false,observed=1)
 
 test "only optional results can restore visited terminal reads":
- use pool=pool_new()
  a="pick(s str) ?byte:\n if s.len<1: return none\n c=s[0]\n match c:\n  'a': '"
  b="'\n  _: none\nmain() uint:\n n=pick(\"a\") else return 0\n \"ab\"[n as uint] as uint\n"
- _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ _change(a,"\\x01","\\x02",b,true,observed=1)
  a="pick(s str) ?byte:\n c=s[0]\n if s.len<2: return none\n d=s[1]\n match c:\n  'a': '"
- _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ _change(a,"\\x01","\\x02",b,true,observed=1)
  a="pick(s str) ?byte:\n c=s[0]\n match c:\n  'a': '"
  b="'\n  _: none\nmain() uint:\n n=pick(\"a\") else return 0\n n as uint\n"
- _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),true,observed=1)
+ _change(a,"\\x01","\\x02",b,true,observed=1)
  a="pick(s str) byte:\n if s.len<1: return 0\n c=s[0]\n match c:\n  'a': '"
  b="'\n  _: 0\nmain() uint: pick(\"a\") as uint\n"
- _proof(join3(&pool,a,"\\x01",b),join3(&pool,a,"\\x02",b),false,true,1)
+ _change(a,"\\x01","\\x02",b,false,true,1)
+
+_width(before,same,different str) uses io alloc mem:
+ head,tail=("width() uint: ","\nmain() uint: \"a\"[width()] as uint\n")
+ _change(head,before,same,tail,true)
+ _change(head,before,different,tail,false)
 
 test "a literal divisor still requires the same caller checks":
- use pool=pool_new()
- a,b=("width() uint: ","\nmain() uint: \"a\"[width()] as uint\n")
- src=join3(&pool,a,"1/2",b)
- _proof(src,join3(&pool,a,"1/3",b),true)
- _proof(src,join3(&pool,a,"2/2",b),false)
+ _width("1/2","1/3","2/2")
 
 test "operator and literal changes preserve only matching caller checks":
- use pool=pool_new()
- a="width() uint: "
- b="\nmain() uint: \"a\"[width()] as uint\n"
- src=join3(&pool,a,"1^1",b)
- _proof(src,join3(&pool,a,"1&2",b),true)
- _proof(src,join3(&pool,a,"1|2",b),false)
+ _width("1^1","1&2","1|2")
 
 test "a binary and its left literal share a position but require distinct matches":
- use pool=pool_new()
- a="width() uint: "
- b="\nmain() uint: \"a\"[width()] as uint\n"
- src=join3(&pool,a,"(1+1)^2",b)
- _proof(src,join3(&pool,a,"(2+1)&4",b),true)
- _proof(src,join3(&pool,a,"(2+1)|4",b),false)
+ _width("(1+1)^2","(2+1)&4","(2+1)|4")
  use ctx=ctx_new()
- _parse(&ctx,join3(&pool,a,"1+2+1",b))
+ _parse(&ctx,"width() uint: 1+2+1\nmain() uint: \"a\"[width()] as uint\n")
  use edits=mod_cache_scalar_edit.Edits{}
- assert(!mod_cache_restore.preflight(&ctx,0,join3(&pool,a,"3-2-1",b),"",&edits))
+ edited="width() uint: 3-2-1\nmain() uint: \"a\"[width()] as uint\n"
+ assert(!mod_cache_restore.preflight(&ctx,0,edited,"",&edits))
 
 test "an unknown comparison preserves only the immediate call":
- use pool=pool_new()
  a="width(n uint) uint: if n==32: "
  b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
- _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),true)
+ _change(a,"64","63",b,true)
  b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[width(32)&3]: return s[0] as uint\n 0\n"
- _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
- a="width() uint: "
+ _change(a,"64","63",b,false)
  b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width()==a[0]: return s[(width()!=63) as uint] as uint\n 0\n"
- _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
+ _change("width() uint: ","64","63",b,false)
 
 test "the other operand can be an index inside the branch":
- use pool=pool_new()
- a="width() uint: "
  b="\nmain() uint:\n a uint[1]=[1]\n x=a[0]\n s=\"a\"\n if x==width(): return s[x] as uint\n 0\n"
- _proof(join3(&pool,a,"0",b),join3(&pool,a,"1",b),true)
+ _change("width() uint: ","0","1",b,true)
 
 test "fresh checks agree after a return range widens or narrows":
- use pool=pool_new()
  a="width(n uint) uint: if n==32: 64 else: n*"
  b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
- narrow=join3(&pool,a,"4",b)
- wide=join3(&pool,a,"1",b)
- _proof(narrow,wide,false,recheck=true)
- _proof(wide,narrow,false,recheck=true)
+ _change(a,"4","1",b,false,recheck=true)
+ _change(a,"1","4",b,false,recheck=true)
 
 test "lookup results must preserve known bits as well as extrema":
- use pool=pool_new()
  a="pick(k uint) uint:\n match k:\n  0: 0\n  1: "
  b="\n  _: 3\nmain() uint: \"abcd\"[pick(1)] as uint\n"
- _proof(join3(&pool,a,"1",b),join3(&pool,a,"2",b),true)
+ _change(a,"1","2",b,true)
  c="\n  _: 4\nmain() uint: \"ab\"[pick(1)&2] as uint\n"
- _proof(join3(&pool,a,"1",c),join3(&pool,a,"2",c),false)
+ _change(a,"1","2",c,false)
 
 test "visited scalar leaves preserve known bits and parameter relations":
  use pool=pool_new()
@@ -403,9 +368,7 @@ test "visited scalar leaves preserve known bits and parameter relations":
  a=join2(&pool,"/// Width in bits\n",a)
  _proof(src,join3(&pool,a,"60",b),true)
  _proof(src,join3(&pool,a,"63",b),false)
- a="pick(x,y uint) uint: "
- b="\nmain() uint: \"a\"[pick(0,1)] as uint\n"
- _proof(join3(&pool,a,"x",b),join3(&pool,a,"y",b),false)
+ _change("pick(x,y uint) uint: ","x","y","\nmain() uint: \"a\"[pick(0,1)] as uint\n",false)
 
 _decisions(sm *tys.Sema) Buf uses alloc mem:
  use r=reach.compute(sm,sm.main_fn,false)
@@ -475,17 +438,16 @@ _read(sm *tys.Sema,data str) bool uses alloc:
  ok
 
 test "only an unused return length can change without a fresh check":
- use pool=pool_new()
  a="name() str: \""
  tail="\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
- _proof(join3(&pool,a,"ab",tail),join3(&pool,a,"a",tail),true)
+ _change(a,"ab","a",tail,true)
  used="\"\nmain() uint:\n s=name()\n t=s\n t[1] as uint\n"
- _proof(join3(&pool,a,"ab",used),join3(&pool,a,"a",used),false)
+ _change(a,"ab","a",used,false)
  via="\"\nforward() str: name()\nmain() uint:\n s=forward()\n s[1] as uint\n"
- _proof(join3(&pool,a,"ab",via),join3(&pool,a,"a",via),false)
+ _change(a,"ab","a",via,false)
  a="sink(s str): _=s\nname() str:\n sink(\""
  arg="\")\n \"fixed\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
- _proof(join3(&pool,a,"ab",arg),join3(&pool,a,"a",arg),false,recheck=true)
+ _change(a,"ab","a",arg,false,recheck=true)
 
 const _DROPS=r"
 struct Leaf: n uint
