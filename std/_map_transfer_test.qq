@@ -239,6 +239,21 @@ test "Map<K, V>, StrMap, U64Map core operations":
  um=map.u64_with_cap(8);um.set(7,49);assert(um.keyed&&(um.get(7)??0)==49&&um.remove(7)&&!um.has(7))
  umf=map.u64_with_cap_fast(8);umf.set(9,81);assert(!umf.keyed&&umf.seed==WY_SEED&&(umf.get(9)??0)==81)
 
+test "numeric map updates find later matches across a deleted group and a rebuild":
+ // The first nine keys share the last group and tag at capacity 16.
+ keys=[51,145,335,557,992,1094,1316,1410,1632,0,~0,1]
+ use m=map.u64_new_fast()
+ for i..9: m.set(keys[i],i+30)
+ // Update the last slot and the key that wrapped to the first group.
+ m.set(keys[7],70);m.set(keys[8],80)
+ assert(m.len==9&&m.get(keys[7])==70&&m.get(keys[8])==80)
+ for i in 9..keys.len: m.set(keys[i],i+30)
+ assert(m.remove(keys[2])&&m.spare()==0)
+ for i..keys.len if i!=2: m.set(keys[i],i)
+ m.reserve(300)
+ assert(m.len==keys.len-1&&!m.has(keys[2]))
+ for i..keys.len if i!=2: assert(m.get(keys[i])==i)
+
 test "keyed U64Map updates, deletions and growth":
  use m=map.u64_new_keyed(7,11)
  m.reserve(97)

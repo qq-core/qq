@@ -98,8 +98,8 @@ pkg set_number<M>(m *M,key,val uint) uses alloc mem:
  while true:
   w=c[g];em=swar_eq(w,tpat)
   while em!=0:
-   ep=((p as uint)+(g<<7)+((ctz(em)&56)<<1)) as *uint
-   if ep[0]==key {ep[1]=val;return}
+   base=p+(g<<7);ep=base+(ctz(em)&56)*2
+   if *ep==key {ep[1]=val;return}
    em&=em-1
   em=swar_empty(w)
   if em!=0:
