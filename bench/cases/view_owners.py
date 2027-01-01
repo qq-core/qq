@@ -30,6 +30,46 @@ main() uses alloc:
 """, selfhost_strict=True)
         for target, result in (("source", "err:E130"), ("other", "pass"))
     ),
+    Case("capture_pointer_writer", "temporal", "check", "err:E130", """struct Cell: n uint
+struct Record: item *Cell
+invoke(f Fn()): f()
+fill():
+ cell=Cell{3}
+ rec=Record{item=&cell}
+ ptr=rec.item
+ invoke(|| {
+  copy=ptr
+  other=rec.item
+  other.n=5
+  copy.n=7
+ })
+""", must_contain=("use of 'copy' invalidated by mutation of 'ptr'",), selfhost_strict=True),
+    *(
+        Case("capture_binding_" + kind + "_" + target, "temporal", "check", result,
+             setup + f""" run=||:
+  _ = source.cap
+  _ = other.cap
+  copy=text
+  {target}.{change}
+  _=copy.len
+ run()
+""", selfhost_strict=True)
+        for kind, setup, change in (
+            ("buffer", """import std/str
+main() uses alloc:
+ use source=str.buf_new()
+ use other=str.buf_new()
+ text str=source
+""", 'push("x")'),
+            ("arena", """import std/mem
+main() uses alloc:
+ use source=mem.arena_new(64)
+ use other=mem.arena_new(64)
+ text=source.dup("view") ?? ""
+""", "reset()"),
+        )
+        for target, result in (("source", "err:E130"), ("other", "pass"))
+    ),
     *[
         Case("owner_pointer_retained_" + name + suffix, "temporal", "check", expected,
              """import std/vec

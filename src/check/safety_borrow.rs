@@ -39,22 +39,28 @@ impl Checker<'_> {
         own
     }
 
+    // Capture edges are restored under the closure's own variable IDs.
+    fn borrow_binding(&self, id: ExprId, name: &str, sc: &SCtx) -> Option<VarId> {
+        match self.expr_res.get(&id)? {
+            ExprRes::Local(_) => sc.lookup(name),
+            ExprRes::Capture(ci, _) => sc.cap_vids.get(*ci).copied(),
+            _ => None,
+        }
+    }
+
     pub(super) fn collect_place_owners(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut FxSet<VarId>) {
         match arena.get_expr(id).0 {
-            Expr::Ident(n) if self.is_local_expr(id) => {
-                if let Some(v) = sc.lookup(n) {
-                    out.insert(v);
-                    // A pointer copy can still name a parameter's inline storage.
-                    if st.param_alias.contains(&v) { out.extend(st.pointer_targets(v).map(|(root, _)| root)); }
-                    if let Some(bs) = st.borrows.get(&v) { out.extend(bs.iter().copied()); }
-                }
+            Expr::Ident(n) if let Some(v) = self.borrow_binding(id, n, sc) => {
+                out.insert(v);
+                // A pointer copy can still name a parameter's inline storage.
+                if st.param_alias.contains(&v) { out.extend(st.pointer_targets(v).map(|(root, _)| root)); }
+                if let Some(bs) = st.borrows.get(&v) { out.extend(bs.iter().copied()); }
             }
             Expr::Ident(_) if let Some(res @ (ExprRes::SelfField(..) | ExprRes::WithField(..))) = self.expr_res.get(&id) => {
                 self.pointer_roots(arena, id, sum, sc, st, out);
                 let vid = match res { ExprRes::WithField(wn, sid, _) => self.with_root_vid(sc, wn, *sid), _ => sc.self_vid };
                 if let Some(v) = vid { out.insert(v); if let Some(bs) = st.borrows.get(&v) { out.extend(bs.iter().copied()); } }
             }
-            Expr::Ident(_) if let Some(ExprRes::Capture(ci, _)) = self.expr_res.get(&id) => if let Some(&v) = sc.cap_vids.get(*ci) { out.insert(v); },
             Expr::Ident(_) if let Some(ExprRes::Global(gid)) = self.expr_res.get(&id) => { out.insert(super::safety::globals::global_owner(gid.0)); }
             Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Slice { base, .. } => {
                 self.pointer_roots(arena, id, sum, sc, st, out);
@@ -107,7 +113,10 @@ impl Checker<'_> {
     fn collect_place_arena(&self, arena: &Arena, mut id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut FxSet<VarId>) {
         loop {
             match arena.get_expr(id).0 {
-                Expr::Ident(n) if self.is_local_expr(id) => { if let Some(v) = sc.lookup(n) { self.collect_vid_arena(v, sc, st, out, &mut FxSet::default()); } return; }
+                Expr::Ident(n) if let Some(v) = self.borrow_binding(id, n, sc) => {
+                    self.collect_vid_arena(v, sc, st, out, &mut FxSet::default());
+                    return;
+                }
                 Expr::Ident(_) if let Some(res @ (ExprRes::SelfField(..) | ExprRes::WithField(..))) = self.expr_res.get(&id) => {
                     let v = match res { ExprRes::WithField(wn, sid, _) => self.with_root_vid(sc, wn, *sid), _ => sc.self_vid };
                     if let Some(v) = v { self.collect_vid_arena(v, sc, st, out, &mut FxSet::default()); }
@@ -155,7 +164,7 @@ impl Checker<'_> {
         use RuntimeFn as R;
         match arena.get_expr(id).0 {
             Expr::AddrOf(inner) => { self.collect_place_owners(arena, *inner, sum, sc, st, &mut out.0); self.collect_place_arena(arena, *inner, sum, sc, st, &mut out.1); }
-            Expr::Ident(n) if self.is_local_expr(id) => if let Some(v) = sc.lookup(n) {
+            Expr::Ident(n) if let Some(v) = self.borrow_binding(id, n, sc) => {
                 if let Some(bs) = st.borrows.get(&v) { out.0.extend(bs.iter().copied()); }
                 if let Some(bs) = st.arena_borrows.get(&v) { out.1.extend(bs.iter().copied()); }
                 if self.expr_iface_box.contains_key(&id) && self.is_ty(id, |t| matches!(t, Ty::Ptr { .. })) { out.0.insert(v); }

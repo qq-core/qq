@@ -66,23 +66,26 @@ clear_container_borrows(sc *SCtx,st *State,recv,fid uint):
   for i..st.pointers.len {if st.pointers[i].src!=v {st.pointers[w]=st.pointers[i];w++}}
   st.pointers.truncate(w)
 
+_place_vid(sc *SCtx,rk word,r1 uint) uint:
+ if rk==RK_LOCAL: return r1
+ if rk==RK_CAPTURE: return safety_arena.cap_vid(sc,r1)
+ if rk==RK_WITH_FIELD: return safety_pointer.with_root_vid(sc,r1)
+ sc.self_vid
+
 collect_place_owners(sc *SCtx,id uint,st *State,out *Vec<uint>) uses alloc:
  sm=sc.sm;cur=id
  while cur!=NO&&cur < sm.ctx.exprs.len:
-  ei=sm.einfo[cur];rk=ei.rk
-  if rk==RK_LOCAL:
+  ei=&sm.einfo[cur]
+  rk=ei.rk
+  if rk in RK_LOCAL,RK_CAPTURE,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD:
+   v=_place_vid(sc,rk,ei.r1)
    // A pointer copy can still name a parameter's inline storage.
-   if ei.r1<st.flags.len&&(st.flags[ei.r1]&FL_PAL)!=0: safety_pointer.pointer_roots(sc,st,cur,out)
-   safety_util.push_u_uniq(out,ei.r1);_ext_borrows(&st.borrows,ei.r1,out);return
-  if rk==RK_SELF||rk==RK_SELF_FIELD:
-   if rk==RK_SELF_FIELD: safety_pointer.pointer_roots(sc,st,cur,out)
-   if sc.self_vid!=NO {safety_util.push_u_uniq(out,sc.self_vid);_ext_borrows(&st.borrows,sc.self_vid,out)}
+   alias=(rk in RK_LOCAL,RK_CAPTURE)&&v<st.flags.len&&(st.flags[v]&FL_PAL)!=0
+   if alias||(rk in RK_SELF_FIELD,RK_WITH_FIELD): safety_pointer.pointer_roots(sc,st,cur,out)
+   if v==NO: return
+   safety_util.push_u_uniq(out,v)
+   _ext_borrows(&st.borrows,v,out)
    return
-  if rk==RK_WITH_FIELD {
-   safety_pointer.pointer_roots(sc,st,cur,out);v=safety_pointer.with_root_vid(sc,ei.r1)
-   safety_util.push_u_uniq(out,v);_ext_borrows(&st.borrows,v,out);return
-  }
-  if rk==RK_CAPTURE {v=safety_arena.cap_vid(sc,ei.r1);if v!=NO {safety_util.push_u_uniq(out,v)};return}
   if rk==RK_GLOBAL {safety_util.push_u_uniq(out,safety_glob.global_owner(ei.r1));return}
   ex=sm.ctx.exprs[cur];k=ex.kind
   if k==EK_FIELD: safety_pointer.pointer_roots(sc,st,cur,out)
@@ -187,11 +190,11 @@ _collect_vid_arena(sc *SCtx,v uint,st const *State,out,seen *Vec<uint>) uses all
 collect_place_arena(sc *SCtx,id uint,st *State,out *Vec<uint>) uses alloc:
  sm=sc.sm;cur=id;use seen=vec.new<uint>()
  while cur!=NO&&cur < sm.ctx.exprs.len:
-  ei=sm.einfo[cur];ex=sm.ctx.exprs[cur];k=ex.kind
-  if k==EK_IDENT&&safety_util.is_local_expr(sm,cur) {_collect_vid_arena(sc,ei.r1,st,out,&seen);return}
-  if k==EK_IDENT&&(ei.rk in RK_SELF,RK_SELF_FIELD) {_collect_vid_arena(sc,sc.self_vid,st,out,&seen);return}
-  if k==EK_IDENT&&ei.rk==RK_WITH_FIELD {
-   _collect_vid_arena(sc,safety_pointer.with_root_vid(sc,ei.r1),st,out,&seen);return}
+  ex=&sm.ctx.exprs[cur]
+  k=ex.kind
+  if k==EK_IDENT&&(sm.einfo[cur].rk in RK_LOCAL,RK_CAPTURE,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD):
+   _collect_vid_arena(sc,_place_vid(sc,sm.einfo[cur].rk,sm.einfo[cur].r1),st,out,&seen)
+   return
   if k==EK_FIELD||k==EK_INDEX||k==EK_SLICE||k==EK_DEREF||k==EK_ADDROF||k==EK_TRY: cur=ex.a
   elif k==EK_CAST: cur=ex.b
   else:
@@ -236,9 +239,14 @@ _append_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
 
 _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
  sm=sc.sm;ctx=sm.ctx;k=ctx.exprs[id].kind
- if k==EK_IDENT&&safety_util.is_local_expr(sm,id):
-  v=sm.einfo[id].r1;_ext_borrows(&st.borrows,v,&out.b);_ext_borrows(&st.arena,v,&out.a)
-  if sm.einfo[id].iface_impl!=NO&&sm.is_ptr(sm.einfo[id].ty): safety_util.push_u_uniq(&out.b,v)
+ if k==EK_IDENT&&(sm.einfo[id].rk in RK_LOCAL,RK_CAPTURE):
+  ei=&sm.einfo[id]
+  v=_place_vid(sc,ei.rk,ei.r1)
+  if v==NO: return
+  _ext_borrows(&st.borrows,v,&out.b)
+  _ext_borrows(&st.arena,v,&out.a)
+  if ei.rk==RK_CAPTURE&&drop_capture.indirect(sm,ei.ty): safety_util.push_u_uniq(&out.b,drop_capture.borrow(sc,v))
+  elif ei.iface_impl!=NO&&sm.is_ptr(ei.ty): safety_util.push_u_uniq(&out.b,v)
   return
  ex=ctx.exprs[id]
  if k==EK_ADDROF {collect_place_owners(sc,ex.a,st,&out.b);collect_place_arena(sc,ex.a,st,&out.a);return}
@@ -262,10 +270,6 @@ _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
    if !ip {_ext_borrows(&st.borrows,sc.self_vid,&out.b);_ext_borrows(&st.arena,sc.self_vid,&out.a)}
    else: for e in st.borrows {if e.src==sc.self_vid&&!e.inherited: safety_util.push_u_uniq(&out.b,e.own)}
   if owning_field_view(sc,id,sm.einfo[id].r1): collect_place_owners(sc,id,st,&out.a)
-  return
- if k==EK_IDENT&&sm.einfo[id].rk==RK_CAPTURE&&drop_capture.indirect(sm,sm.einfo[id].ty):
-  v=safety_arena.cap_vid(sc,sm.einfo[id].r1)
-  if v!=NO: safety_util.push_u_uniq(&out.b,drop_capture.borrow(sc,v))
   return
  if k==EK_SLICE:
   bt=sm.einfo[ex.a].ty

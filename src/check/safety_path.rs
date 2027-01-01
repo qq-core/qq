@@ -86,8 +86,26 @@ impl Checker<'_> {
             !st.inherited.contains(&(v, g)) && self.is_lock_guard(sc.var_ty(g))
         })) {
             return GuardWriter::Projected(v);
+        } else if guard.is_none() && sc.cap_vids.contains(&owner)
+            && let Some(p) = self.capture_writer(sc, st, v, owner)
+        {
+            return GuardWriter::Direct(p);
         }
         GuardWriter::None
+    }
+
+    // A record and its captured pointer can name the same write. Prefer the
+    // unique pointer when the affected view also borrows it.
+    fn capture_writer(&self, sc: &SCtx, st: &State, writer: VarId, owner: VarId) -> Option<VarId> {
+        let roots = st.borrows.get(&writer)?;
+        let aliases = st.borrows.get(&owner)?;
+        let mut pointers = sc.cap_vids.iter().copied().filter(|&p| {
+            roots.contains(&p) && aliases.contains(&p)
+                && sc.var_ty(p) != NO_TY && matches!(self.types.get(sc.var_ty(p)), Ty::Ptr { .. })
+                && st.borrows.get(&p).is_some_and(|back| back.contains(&owner))
+        });
+        let p = pointers.next()?;
+        pointers.next().is_none().then_some(p)
     }
 
     // Inspect the writer and view together so the reported name is independent

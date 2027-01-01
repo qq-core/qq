@@ -220,7 +220,23 @@ pkg guard_writer(sc *SCtx,st const *State,writer,guard,owner,key uint) GuardWrit
     slot=sm.is_slice_like(inner)&&sm.einfo[target].ty==inner&&(k in EK_INDEX,EK_DEREF)
     if slot||(k==EK_CALL&&_writes_view(sc,target,writer,ty)):
      return GuardWriter{writer kind=.slots}
+  if safety_arena.is_cap_vid(sc,owner): return _capture_writer(sc,st,writer,owner)
  GuardWriter{}
+
+// A record and its captured pointer can name the same write. Prefer the
+// unique pointer when the affected view also borrows it.
+_capture_writer(sc *SCtx,st const *State,writer,owner uint) GuardWriter:
+ sm=sc.sm
+ f=&sm.fns[sc.fid]
+ found=NO
+ for i..f.cap_n:
+  ty=sm.caps[f.cap_s+i].ty
+  if ty==NO||!sm.is_ptr(ty): continue
+  p=safety_arena.cap_vid(sc,i)
+  if !_borrows(st,writer,p)||!_borrows(st,owner,p)||!_borrows(st,p,owner): continue
+  if found!=NO: return GuardWriter{}
+  found=p
+ if found!=NO: GuardWriter{found kind=.direct} else: GuardWriter{}
 
 _relevant(st const *State,guard,view uint) bool:
  if _borrows(st,view,guard): return true
