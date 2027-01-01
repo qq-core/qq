@@ -1,52 +1,84 @@
 /// Resolve the type of a call after visiting its arguments.
 import ast.*
 
-pkg request(syms *pkg_pointer.Symbols,ctx const *Ctx,id uint) uint uses alloc:
+// Zero means unvisited, NO means requested and ABSENT is a completed miss.
+pkg const ABSENT=NO-1
+
+// A constructor can name an enum without a type annotation. Its owner
+// expression follows the type IDs in the same deferred lookup table.
+pkg request(syms *pkg_pointer.Symbols,ctx const *Ctx,id uint) uint uses alloc mem:
  table=syms.typed else return 0
- if table.len==0: table.grow_zeros(ctx.tys.len)
+ if id>=table.len: table.grow_zeros(if id<ctx.tys.len: ctx.tys.len else: ctx.tys.len+ctx.exprs.len)
  code=table[id]
  if code==0:
   table[id]=NO
-  if ctx.tys[id].kind==TE_GENERIC: _arguments(syms,ctx,ctx.tys[id])
- if code==NO: 0 else: code
+  if id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC: _arguments(syms,ctx,ctx.tys[id])
+ if code>=ABSENT: 0 else: code
 
-// The second walk may project through several imported arguments before
-// reaching a scalar. Request their declarations with the outer instance.
-_arguments(syms *pkg_pointer.Symbols,ctx const *Ctx,t TyExpr) uses alloc:
- if (t.kind in TE_FNPTR,TE_CLOSURE)&&t.c!=NO: _argument(syms,ctx,t.c)
- for i..t.b: _argument(syms,ctx,ctx.ids[t.a+i])
+// The imported declaration may use any argument as inline storage. Follow
+// local fields now so the second walk already has their imported types.
+_arguments(syms *pkg_pointer.Symbols,ctx const *Ctx,t TyExpr) uses alloc mem:
+ table=syms.typed else return
+ use todo=vec.new<uint>()
+ for i..t.b: todo.push(ctx.ids[t.a+i])
+ while id=todo.pop():
+  while ctx.tys[id].kind in TE_ARRAY,TE_PTR,TE_OPT,TE_SLICE: id=ctx.tys[id].a
+  if table[id]!=0: continue
+  a=ctx.tys[id]
+  if (a.kind in TE_FNPTR,TE_CLOSURE)&&a.c!=NO: todo.push(a.c)
+  if a.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE: for i..a.b: todo.push(ctx.ids[a.a+i])
+  if !(a.kind in TE_NAMED,TE_GENERIC,TE_QUAL): continue
+  if a.kind==TE_NAMED&&tys.scalar_by_name(a.s)!=NO: continue
+  table[id]=NO
+  if a.kind==TE_QUAL||a.kind==TE_GENERIC&&a.s.len!=0: continue
+  name=if a.kind==TE_NAMED: a.s else: a.s2
+  di=syms.names.get(name) else continue
+  d=ctx.decls[di]
+  if d.kind==DK_STRUCT:
+   _fields(ctx,&todo,d.c,d.d)
+  elif d.kind==DK_ENUM:
+   for j..d.d:
+    v=ctx.variants[d.c+j]
+    _fields(ctx,&todo,v.f_s,v.f_n)
 
-_argument(syms *pkg_pointer.Symbols,ctx const *Ctx,id uint) uses alloc:
- while ctx.tys[id].kind in TE_ARRAY,TE_PTR,TE_OPT,TE_SLICE: id=ctx.tys[id].a
- arg=ctx.tys[id]
- if arg.kind in TE_TUPLE,TE_FNPTR,TE_CLOSURE: _arguments(syms,ctx,arg)
- elif (arg.kind in TE_GENERIC,TE_QUAL)||arg.kind==TE_NAMED&&tys.scalar_by_name(arg.s)==NO:
-  _=request(syms,ctx,id)
+// A group of names in one declaration shares a type expression.
+_fields(ctx const *Ctx,todo *Vec<uint>,start,n uint) uses alloc:
+ for i in start..start+n:
+  ty=ctx.fields[i].ty
+  if i==start||ty!=ctx.fields[i-1].ty: todo.push(ty)
 
 // Resolve once per type in the caller's file, retaining its own arguments.
 pkg resolve(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source) peer_refs.Source uses alloc mem:
  if src.ty==NO: return src
  id=src.ty
  if ctx.tys[id].kind==TE_PTR: id=ctx.tys[id].a
- t=ctx.tys[id]
+ t=&ctx.tys[id]
  if t.kind==TE_NAMED:
-  if syms.scope.imp_n==0||syms.is_type(ctx,t.s)||tys.scalar_by_name(t.s)!=NO||syms.lexical.slot(id)!=0: return src
+  if syms.scope.imp_n==0||syms.is_type(ctx,t.s,t.kind)||tys.scalar_by_name(t.s)!=NO||syms.lexical.slot(id)!=0: return src
  elif t.kind==TE_GENERIC:
-  if t.s.len==0&&syms.is_type(ctx,t.s2): return src
+  if t.s.len==0&&syms.is_type(ctx,t.s2,t.kind): return src
  elif t.kind!=TE_QUAL: return src
  code=request(syms,ctx,id)
  if code==0: return src
- imported(syms,ctx,src,t,code)
-
-// Resolve a type from the caller's file using the import table from the first walk.
-pkg imported(syms *pkg_pointer.Symbols,ctx const *Ctx,
- src peer_refs.Source,t TyExpr,code uint) peer_refs.Source uses alloc:
  link=if t.kind==TE_GENERIC: syms.explicit(ctx,NO,t.a,t.b,src.record) else: 0
  syms.foreign(code,link)
 
+pkg local_field(syms *pkg_pointer.Symbols,ctx const *Ctx,di uint,
+ src,owner peer_refs.Source,name str) peer_refs.Source uses alloc mem:
+ d=&ctx.decls[di]
+ if d.kind==DK_STRUCT:
+  for i in d.c..d.c+d.d:
+   f=&ctx.fields[i]
+   if f.name==name:
+    if d.b!=0:
+     _,link=syms.owner(ctx,src)
+     owner.record=link
+    return syms.project(ctx,owner,f.ty)
+ peer_refs.Source{NO NO}
+
 pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Source uses alloc mem:
  with w
- e=ctx.exprs[id]
+ e=&ctx.exprs[id]
  // A call can instantiate a method even if its result is discarded.
  if call!=NO&&symbols.lexical.active&&symbols.layouts.enabled&&symbols.heads.has(e.s):
   pkg_arithmetic.operand(&symbols,ctx,sources,call,true)
@@ -55,12 +87,17 @@ pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Sourc
   t=ctx.tys[src.ty]
   if symbols.lexical.slot(if t.kind==TE_PTR: t.a else: src.ty)!=0:
    return peer_refs.Source{NO if call==NO: id else: call}
- if src.ty!=NO&&returns.len!=0&&returns[id-first]>tys.T_BYTES&&sites[id-first]!=peer_refs.FREE:
-  t=ctx.tys[src.ty]
-  if t.kind==TE_PTR: t=ctx.tys[t.a]
-  if (t.kind==TE_GENERIC&&(t.s.len!=0||!symbols.is_type(ctx,t.s2))||t.kind==TE_QUAL||
-   t.kind==TE_NAMED&&!symbols.is_type(ctx,t.s)&&!peer_field_types.formal(w,ctx,t.s)):
-   src=imported(&symbols,ctx,src,t,returns[id-first])
+ // A plain local record needs neither an import lookup nor a substitution.
+ if call==NO&&src.ty!=NO&&src.scalar==0&&src.form==0:
+  // Adjacent projections often use the same binding and type expression.
+  if symbols.last_type!=src.ty:
+   t=&ctx.tys[src.ty]
+   if t.kind==TE_NAMED: if di=symbols.names.get(t.s):
+    d=&ctx.decls[di]
+    if d.kind==DK_STRUCT&&d.b==0 {symbols.last_type=src.ty;symbols.last_decl=di}
+  if symbols.last_type==src.ty:
+   return local_field(&symbols,ctx,symbols.last_decl,src,peer_refs.Source{NO NO},e.s)
+ if sites[id-first]!=peer_refs.FREE: src=resolve(&symbols,ctx,src)
  recv=if fn_idx==NO: "" else: ctx.fndecls[fn_idx].recv
  symbols.field(ctx,sources,src,recv,e.s,call)
 

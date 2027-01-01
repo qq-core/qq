@@ -294,7 +294,10 @@ _packed_place(syms *pkg_pointer.Symbols,ctx const *Ctx,
   nm,_=syms.owner(ctx,src,false)
   if src.ty==NO&&fn_idx!=NO&&src.init!=NO&&ctx.exprs[src.init].kind==EK_IDENT&&ctx.exprs[src.init].s=="self":
    nm=ctx.fndecls[fn_idx].recv
-  di=syms.names.get(nm) else return false
+  di=syms.names.get(nm) else:
+   // An imported inline member still belongs to the enclosing record.
+   if (base.form in TE_NAMED,TE_GENERIC)||base.ty!=NO&&(ctx.tys[base.ty].kind in TE_NAMED,TE_GENERIC,TE_QUAL): continue
+   return false
   d=ctx.decls[di]
   if d.kind!=DK_STRUCT: return false
   if d.flag: return true
@@ -303,24 +306,117 @@ _packed_place(syms *pkg_pointer.Symbols,ctx const *Ctx,
 
 _wide_scalar(k uint) bool: !(k in NO,tys.T_ERR,tys.T_VOID,tys.T_BOOL,tys.T_U8,tys.T_I8)
 
-_wide_fields(syms *pkg_pointer.Symbols,ctx const *Ctx,link,s,n,depth uint,budget *uint) bool uses alloc mem:
- owner=peer_refs.Source{NO NO link}
- for i..n:
-  if _wide(syms,ctx,syms.project(ctx,owner,ctx.fields[s+i].ty),depth+1,budget): return true
+// Check inline storage without recursing through unverified declarations.
+// A type that outgrows the work budget has no proof of byte alignment.
+struct _Visit: link,next uint
+struct _Layout:
+ todo Vec<peer_refs.Source>
+ visits Vec<_Visit>
+ seen map.U64Map
+ budget uint
+_Layout.close() uses alloc {todo.close();visits.close();seen.close()}
+
+// Sibling fields can share an entire layout. Only reuse a generic
+// declaration after comparing its arguments, including outer bindings.
+_Layout._repeat(syms const *pkg_pointer.Symbols,key,link uint) bool uses alloc:
+ head=seen.get(key) ??0
+ i=head
+ while i!=0:
+  v=visits[i-1]
+  if v.link==link||pkg_apply.same_result(peer_refs.Source{NO NO link},peer_refs.Source{NO NO v.link},
+   syms): return true
+  i=v.next
+ visits.push(_Visit{link head})
+ seen.set(key,visits.len)
  false
 
-// Only alignment greater than one matters. Bound the walk because package
-// declarations have not yet been checked for recursive inline records.
-_wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source,depth uint,budget *uint) bool uses alloc mem:
- if depth>=mono_limits.MAX_DEPTH||*budget==0: return false
- *budget-=1
- if src.ty==NO: return _wide_scalar(src.scalar)
+_Layout._add(src peer_refs.Source) bool uses alloc:
+ if src.ty==NO&&src.init==NO&&src.scalar<=tys.T_BYTES: return _wide_scalar(src.scalar)
+ if budget==0: return true
+ budget--
+ todo.push(src)
+ false
+
+_Layout._fields(syms const *pkg_pointer.Symbols,ctx const *Ctx,link,s,n uint) bool uses alloc:
+ owner=peer_refs.Source{NO NO link}
+ for i..n:
+  ty=ctx.fields[s+i].ty
+  // Grouped fields share one type expression in the same substitution.
+  if i!=0&&ty==ctx.fields[s+i-1].ty: continue
+  arg=syms.project(ctx,owner,ty)
+  if arg.ty!=NO&&ctx.tys[arg.ty].kind==TE_NAMED&&!syms.lexical.parameter(arg.ty):
+   k=tys.scalar_by_name(ctx.tys[arg.ty].s)
+   if k!=NO:
+    if _wide_scalar(k): return true
+    continue
+  if _add(arg): return true
+ false
+
+_Layout._parts(syms const *pkg_pointer.Symbols,code,link uint) bool uses alloc:
+ for k in syms.shapes[code-tys.T_BYTES-1].parts:
+  if _add(syms.foreign(k,link)): return true
+ false
+
+_Layout._import(syms const *pkg_pointer.Symbols,src peer_refs.Source) bool uses alloc:
+ code=src.scalar
+ if code<=tys.T_BYTES: return _wide_scalar(code)
+ i=code-tys.T_BYTES-1
+ s=&syms.shapes[i]
+ if s.kind==TE_NAMED:
+  if s.aligned||s.plain_enum: return true
+  if s.packed: return false
+ elif !(s.kind in TE_ARRAY,TE_TUPLE): return true
+ if _repeat(syms,code*2+1,src.record): return false
+ shape=&syms.shapes[i]
+ if shape.kind==TE_ARRAY: return _add(syms.foreign(shape.element,src.record))
+ if !shape.tagged: return _parts(syms,code,src.record)
+ it=shape.fields.iter()
+ while it.next() as row:
+  if _parts(syms,row.1,src.record): return true
+ false
+
+// Literal arguments have no type expression. Charge the same work budget as
+// declared fields, including when an inferred result refers to its own source.
+_Layout._literal(syms const *pkg_pointer.Symbols,ctx const *Ctx,
+ sites const []peer_refs.Source,src peer_refs.Source) bool uses alloc:
+ e=ctx.exprs[src.init]
+ if e.kind in EK_ADDROF,EK_SLICE,EK_LAMBDA: return true
+ if e.kind==EK_ARRAY:
+  if e.b==0: return true
+  if src.container!=0: return _add(syms.arguments[src.container-1])
+  item=syms.numbers.array_item(ctx,sites,e)
+  if _add(pkg_arithmetic.source(sites,item)): return true
+  // Different formals can widen to a common element type after substitution.
+  if e.b>1&&pkg_view_cast.scalar(ctx,sites,item)==NO:
+   for i..e.b:
+    id=ctx.ids[e.a+i]
+    if id==item||syms.numbers.atom(ctx,sites,id)!=none||syms.numbers.contextual(ctx,sites,id,NO,true): continue
+    if _add(pkg_arithmetic.source(sites,id)): return true
+  return false
+ if e.kind==EK_STRUCT&&e.flag:
+  for i..e.c:
+   if _add(pkg_arithmetic.tuple_item(syms,ctx,sites,src,e,i)): return true
+  return false
+ k=pkg_view_cast.scalar(ctx,sites,src.init)
+ if k!=NO: return _wide_scalar(k)
+ if e.kind==EK_UNARY: return _add(sites[e.b])
+ if e.kind!=EK_BINARY: return false
+ if syms.numbers.atom(ctx,sites,e.b)!=none: return _add(sites[e.c])
+ if _add(sites[e.b]): return true
+ !(e.a in BO_SHL,BO_SHR)&&syms.numbers.atom(ctx,sites,e.c)==none&&_add(sites[e.c])
+
+_Layout._visit(syms *pkg_pointer.Symbols,ctx const *Ctx,
+ sites const []peer_refs.Source,src peer_refs.Source) bool uses alloc mem:
+ if src.ty==NO&&src.scalar==0&&src.init!=NO: return _literal(syms,ctx,sites,src)
+ if src.ty==NO:
+  src=pkg_shapes.unfold(syms,src)
+  return _import(syms,src)
  t=ctx.tys[src.ty]
  if t.kind in TE_PTR,TE_SLICE,TE_FNPTR,TE_CLOSURE,TE_OPT: return true
- if t.kind==TE_ARRAY: return _wide(syms,ctx,syms.project(ctx,src,t.a),depth+1,budget)
+ if t.kind==TE_ARRAY: return _add(syms.project(ctx,src,t.a))
  if t.kind==TE_TUPLE:
   for i..t.b:
-   if _wide(syms,ctx,syms.project(ctx,src,ctx.ids[t.a+i]),depth+1,budget): return true
+   if _add(syms.project(ctx,src,ctx.ids[t.a+i])): return true
   return false
  if t.kind==TE_NAMED:
   if syms.lexical.parameter(src.ty):
@@ -330,10 +426,15 @@ _wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source,depth uint,b
    return false
   k=tys.scalar_by_name(t.s)
   if k!=NO: return _wide_scalar(k)
+ src=pkg_apply.resolve(syms,ctx,src)
+ if src.ty==NO:
+  src=pkg_shapes.unfold(syms,src)
+  return _import(syms,src)
  nm,link=syms.owner(ctx,src)
- di=syms.names.get(nm) else return false
+ di=syms.names.get(nm) else return sdk_container(ctx,syms.scope,t,true,syms.origins[..])
+ if _repeat(syms,di*2,link): return false
  d=ctx.decls[di]
- if d.kind==DK_STRUCT: return !d.flag&&_wide_fields(syms,ctx,link,d.c,d.d,depth,budget)
+ if d.kind==DK_STRUCT: return !d.flag&&_fields(syms,ctx,link,d.c,d.d)
  if d.kind!=DK_ENUM: return d.kind==DK_IFACE
  if d.d>256: return true
  tagged=false
@@ -341,26 +442,39 @@ _wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source,depth uint,b
   v=ctx.variants[d.c+i]
   if v.f_n==0: continue
   tagged=true
-  if _wide_fields(syms,ctx,link,v.f_s,v.f_n,depth,budget): return true
+  if _fields(syms,ctx,link,v.f_s,v.f_n): return true
  !tagged
 
-pkg wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source) bool uses alloc mem:
- budget=mono.MAX_MONO_TYPE_NODES
- result=_wide(syms,ctx,src,0,&budget)
- // Beyond a scalar or a single field, reuse repeated call bindings.
- if budget+2<mono.MAX_MONO_TYPE_NODES: syms.layouts.direct=false
- result
+pkg wide(syms *pkg_pointer.Symbols,ctx const *Ctx,
+ sites const []peer_refs.Source,src peer_refs.Source) bool uses alloc mem:
+ // Charge expanded type arguments separately from the declarations on disk.
+ use work=_Layout{seen=map.u64_new_fast() budget=mono.MAX_MONO_TYPE_NODES+ctx.decls.len+syms.shapes.len}
+ if work._visit(syms,ctx,sites,src): return true
+ // Reuse call bindings when checking an argument requires another layout.
+ if work.todo.len!=0: syms.layouts.direct=false
+ while item=work.todo.pop():
+  if work._visit(syms,ctx,sites,item): return true
+ false
 
-// Replay the alignment check only for the method that took the address.
-// Two methods with implicit type parameters can share a declaration slot.
 pkg packed_address(syms *pkg_pointer.Symbols,ctx const *Ctx,
- sites const []peer_refs.Source,id,fn_idx,site uint) bool uses alloc mem:
+ sites []peer_refs.Source,id,fn_idx,site uint) bool uses alloc mem:
  if !_packed_place(syms,ctx,sites,id,fn_idx): return false
+ // Repeated access to the same concrete field shares its layout. Never
+ // reuse a result that depends on a type argument in the current scope.
+ src=sites[id]
+ fixed=src.record==0&&!syms.lexical.active&&(src.ty!=NO||src.scalar!=0)
+ if fixed&&syms.layouts.cached&&src.ty==syms.layouts.ty&&src.scalar==syms.layouts.scalar: return syms.layouts.wide
  start=syms.layouts.operands.len
- fixed=wide(syms,ctx,sites[id])
- if fixed: syms.layouts.operands.truncate(start)
- else: for i in start..syms.layouts.operands.len: syms.layouts.operands[i].site=site
- fixed
+ result=wide(syms,ctx,sites,src)
+ if fixed&&start==syms.layouts.operands.len:
+  syms.layouts.ty=src.ty;syms.layouts.scalar=src.scalar
+  syms.layouts.wide=result;syms.layouts.cached=true
+ if result: syms.layouts.operands.truncate(start)
+ elif start!=syms.layouts.operands.len:
+  // A concrete field type still depends on the caller's imported arguments.
+  if sites[id].arith==0: sites[id].arith=peer_refs.UNCERTAIN
+  for i in start..syms.layouts.operands.len: syms.layouts.operands[i].site=site
+ result
 
 pkg struct Layouts:
  operands Vec<pkg_arithmetic.Operand>
@@ -371,6 +485,8 @@ pkg struct Layouts:
  deferred Vec<pkg_arithmetic.Call>
  calls Vec<pkg_arithmetic.Visit>
  seen,forwarded map.U64Map
+ ty,scalar uint
+ cached,wide bool
 
 pkg Layouts.close() uses alloc:
  operands.close();steps.close()

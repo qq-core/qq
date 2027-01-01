@@ -40,7 +40,7 @@ _exact_div_rem(am uint,an,ao bool,bm uint,bn,bo,rem bool) CVal:
  m=if rem: am%bm else: am/bm;ng=m!=0&&(if rem: an else: an!=bn)
  CVal{ok=true ty=T_I64 val=_exact_raw(m,ng) mag=m untyped=true is_neg=ng}
 
-_eval_exact_bin(op uint,lv,rv numeric.Operand) CVal:
+pkg eval_exact_bin(op uint,lv,rv numeric.Operand) CVal:
  if op in BO_ADD,BO_SUB,BO_MUL,BO_DIV,BO_REM:
   res=match op:
    BO_ADD: _exact_add(lv.mag,lv.is_neg,lv.ovf,rv.mag,rv.is_neg,rv.ovf)
@@ -291,7 +291,7 @@ eval_const(sm *Sema,mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal 
   if logical:
    az,bz=(numeric.truthy(lv),numeric.truthy(rv))
    return CVal{ok=true ty=T_BOOL val=(if op==BO_LAND: az&&bz else: az||bz) as uint}
-  if keeps_exact: return _eval_exact_bin(op,lv,rv)
+  if keeps_exact: return eval_exact_bin(op,lv,rv)
   if cmp&&(lu||ru): return CVal{ok=true ty=T_BOOL val=numeric.compare_exact(op,lv,rv,sm.is_signed(lt),sm.is_signed(rt))}
   if (op==BO_DIV||op==BO_REM)&&rv.val==0: return _cbad()
   ty=lt

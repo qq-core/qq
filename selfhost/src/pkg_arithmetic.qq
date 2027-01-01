@@ -8,12 +8,13 @@ pkg struct Input: src peer_refs.Source,ty,slot,pos uint
 pkg struct Call: owner,params,count,first,n,outer,member uint,inferred,fixed bool,body word
 
 pkg arithmetic(syms *pkg_pointer.Symbols,ctx const *Ctx,
- sites const []peer_refs.Source,id uint) peer_refs.Source uses alloc:
+ sites const []peer_refs.Source,id uint,in_const bool) peer_refs.Source uses alloc:
  e=ctx.exprs[id]
  if syms.lexical.active&&e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB):
   operand(syms,ctx,sites,e.b)
   operand(syms,ctx,sites,e.c)
- pkg_view_cast.arithmetic(ctx,sites,id)
+ src=pkg_view_cast.arithmetic(syms,ctx,sites,id)
+ if in_const: syms.numbers.fold(ctx,sites,id,src) else: src
 
 pkg source(sites const []peer_refs.Source,id uint) peer_refs.Source:
  src=sites[id]
@@ -47,12 +48,15 @@ _part(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
   if i<tuple.parts.len: return syms.foreign(tuple.parts[i],src.record)
  if src.init==NO&&id==NO: return none
  val=ctx.exprs[if src.init==NO: id else: src.init]
- if val.kind==EK_STRUCT&&val.flag&&i<val.c:
-  if src.record!=0:
-   r=records[src.record-1]
-   if r.params==NO&&r.count==val.c: return arguments[r.args+i]
-  return source(sites,ctx.lfields[val.b+i].val)
+ if val.kind==EK_STRUCT&&val.flag&&i<val.c: return tuple_item(syms,ctx,sites,src,val,i)
  return none
+
+pkg tuple_item(syms const *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ src peer_refs.Source,val Expr,i uint) peer_refs.Source:
+ if src.record!=0:
+  r=syms.records[src.record-1]
+  if r.params==NO&&r.count==val.c: return syms.arguments[r.args+i]
+ source(sites,ctx.lfields[val.b+i].val)
 
 // A pattern, loop or unpack selects a value without an explicit expression.
 // Remember that operation until its input has a concrete type.
@@ -170,11 +174,11 @@ pkg operand(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Sou
   syms.layouts.operands.push(Operand{syms.lexical.owner p.slot id p.pos method false inner!=0 index as word})
 
 // A copied field can still need its declaring module at the operation.
-pkg pending(ctx const *Ctx,src peer_refs.Source,fields bool=false) bool:
+pkg pending(ctx const *Ctx,src peer_refs.Source,field bool=false,ident bool=false) bool:
  if src.ty!=NO||src.scalar!=0: return false
  if src.init==NO: return true
  kind=ctx.exprs[src.init].kind
- kind==EK_CALL||fields&&kind==EK_FIELD
+ kind==EK_CALL||field&&kind==EK_FIELD||ident&&kind==EK_IDENT
 
 _project(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
  arg peer_refs.Source,step Step,pos *uint) peer_refs.Source uses alloc mem:
@@ -187,9 +191,8 @@ _project(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source
  if step.kind==EK_STRUCT: return unpack(syms,ctx,sites,arg,step.id,step.index)
  if step.kind==EK_MATCH:
   pat=ctx.pats[step.pattern]
-  start,n,link=syms.payload(ctx,syms.scope,sites,step.id,pat.s,arg)
-  if step.index>=n: return peer_refs.Source{NO NO}
-  return syms.project(ctx,peer_refs.Source{NO NO link},ctx.fields[start+step.index].ty)
+  payload=syms.payload(ctx,syms.scope,sites,step.id,pat.s,arg)
+  return payload.item(syms,ctx,step.index)
  e=if step.kind==0: ctx.exprs[step.id] else: Expr{kind=step.kind}
  if e.kind==EK_FIELD:
   arg=pkg_apply.resolve(syms,ctx,arg)
@@ -237,11 +240,24 @@ _literal(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source
   _,link=syms.constructed(ctx,syms.scope,sites,arg.init)
   arg.record=link
   return arg
+ if e.kind==EK_UNARY&&e.a!=UO_NOT: return argument(syms,ctx,sites,e.b)
+ if e.kind==EK_BINARY&&e.a>BO_GE:
+  if syms.numbers.atom(ctx,sites,e.b)!=none:
+   right=argument(syms,ctx,sites,e.c)
+   return pkg_numbers.widen(syms,ctx,sites,right,e.b)
+  left=argument(syms,ctx,sites,e.b)
+  if e.a in BO_SHL,BO_SHR: return left
+  return pkg_numbers.widen(syms,ctx,sites,left,e.c)
  child=NO
  if e.kind in EK_ADDROF,EK_SLICE: child=e.a
- elif e.kind==EK_ARRAY&&e.b!=0: child=ctx.ids[e.a]
+ elif e.kind==EK_ARRAY&&e.b!=0: child=syms.numbers.array_item(ctx,sites,e)
  else: return _actual(syms,ctx,arg)
  value=argument(syms,ctx,sites,child)
+ // Only the caller knows which of two generic arguments is wider.
+ if e.kind==EK_ARRAY&&e.b>1&&pkg_view_cast.scalar(ctx,sites,child)==NO:
+  for i..e.b:
+   id=ctx.ids[e.a+i]
+   if id!=child: value=pkg_numbers.widen(syms,ctx,sites,value,id,true)
  if e.kind==EK_SLICE:
   elem,_,_=syms.element(ctx,sites,value)
   value=elem
@@ -369,12 +385,12 @@ _Flow._edge(owner uint,e _Use) uses alloc:
  uses_of.push(e)
  heads[owner]=uses_of.len
 
-_alignment(syms *pkg_pointer.Symbols,ctx const *Ctx,
+_alignment(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
  packed *Vec<uint>,r pkg_pointer.Record,index uint) uses alloc mem:
  e=syms.layouts.operands[index]
  if e.site==NO: return
  i=peer_field_types.bound(syms.records[..],r,e.slot) else return
- if peer_field_types.wide(syms,ctx,syms.arguments[i]):
+ if peer_field_types.wide(syms,ctx,sites,syms.arguments[i]):
   packed.push(e.site)
   syms.layouts.operands[index].site=NO
 
@@ -412,7 +428,7 @@ _Flow._step(syms *pkg_pointer.Symbols,ctx const *Ctx,sites []peer_refs.Source,
    if c.fixed: uses_of[index].call=NO
    records=syms.records.len;args=syms.arguments.len;calls=syms.layouts.calls.len
    target=_instantiate(syms,ctx,sites,r,c)
-   if syms.layouts.direct: _alignment(syms,ctx,raw_sites,target,uses_of[heads[c.body]-1].operand)
+   if syms.layouts.direct: _alignment(syms,ctx,sites,raw_sites,target,uses_of[heads[c.body]-1].operand)
    else: _enqueue(syms,ctx,target)
    if calls==syms.layouts.calls.len:
     syms.records.truncate(records)
@@ -420,7 +436,7 @@ _Flow._step(syms *pkg_pointer.Symbols,ctx const *Ctx,sites []peer_refs.Source,
    continue
   e=syms.layouts.operands[edge.operand]
   if e.packed:
-   _alignment(syms,ctx,raw_sites,r,edge.operand)
+   _alignment(syms,ctx,sites,raw_sites,r,edge.operand)
    continue
   if !e.method&&e.index==0&&sites[e.site].arith==peer_refs.RAW_PTR: continue
   arg=_evaluate(syms,ctx,sites,r,peer_refs.Source{NO NO},e.slot,e.pos)

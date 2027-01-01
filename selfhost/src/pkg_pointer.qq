@@ -10,20 +10,23 @@ pkg struct Symbols:
  records Vec<Record>
  arguments Vec<peer_refs.Source>
  inferred pkg_view_cast.Results
+ numbers pkg_numbers.Values
  lexical peer_field_types.Lexical
  layouts peer_field_types.Layouts
  shapes const []pkg_shapes.Shape
  typed ?*Vec<uint>
  scope peer_field_types.ModuleRanges
  origins Vec<uint>
+ last_type,last_decl uint
  ready bool
 pkg symbols() Symbols:
- Symbols{names=owned_map.new<uint>() heads=owned_map.new<uint>()
+ Symbols{last_type=NO numbers=pkg_numbers.values() names=owned_map.new<uint>() heads=owned_map.new<uint>()
   layouts=peer_field_types.Layouts{seen=map.u64_new_fast() forwarded=map.u64_new_fast()}
   inferred=pkg_view_cast.Results{slots=map.u64_new()}}
 
 pkg Symbols.close() uses alloc:
- inferred.close();lexical.close();layouts.close()
+ inferred.close();lexical.close()
+ layouts.close();numbers.close()
  names.close();heads.close()
  methods.close();records.close()
  arguments.close();origins.close()
@@ -34,7 +37,7 @@ pkg Symbols.index(ctx const *Ctx,md peer_field_types.ModuleRanges,values bool,ef
  generic=false
  if values: names.reserve(md.decl_n)
  for i in md.decl_s..md.decl_s+md.decl_n:
-  d=ctx.decls[i]
+  d=&ctx.decls[i]
   if effects:
    if d.kind==DK_STRUCT&&d.flag: layouts.enabled=true
    if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0||d.kind==DK_FN&&ctx.fndecls[d.a].tp_n!=0: generic=true
@@ -46,18 +49,20 @@ pkg Symbols.index(ctx const *Ctx,md peer_field_types.ModuleRanges,values bool,ef
     methods.push(_Method{d.a prev})
     continue
   _=names.get_or_put(d.name,i)
- if generic&&!layouts.enabled: layouts.enabled=_arithmetic(ctx)
+ if generic&&!layouts.enabled: layouts.enabled=_needs_calls(ctx)
 
-_arithmetic(ctx const *Ctx) bool:
+_needs_calls(ctx const *Ctx) bool:
  for i..ctx.exprs.len:
   e=&ctx.exprs[i]
-  if (e.kind in EK_INDEX,EK_SLICE)||e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): return true
+  if (e.kind in EK_INDEX,EK_SLICE,EK_ADDROF)||e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): return true
  for i..ctx.stmts.len: if shift(ctx.stmts[i]): return true
  false
 
-pkg Symbols.is_type(ctx const *Ctx,name str) bool uses mem:
+pkg Symbols.is_type(ctx const *Ctx,name str,kind uint=0) bool uses mem:
  di=names.get(name) else return false
- ctx.decls[di].kind!=DK_FN
+ d=ctx.decls[di]
+ if d.kind==DK_FN: return false
+ kind==0||((d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0)==(kind==TE_GENERIC)
 
 pkg Symbols.structure(ctx const *Ctx,md peer_field_types.ModuleRanges,name str) ?uint uses alloc mem:
  index(ctx,md,false)
@@ -148,16 +153,20 @@ pkg Symbols.project(ctx const *Ctx,src peer_refs.Source,ty uint) peer_refs.Sourc
 
 // Imported types keep a table index, never an ID from another parser.
 pkg Symbols.foreign(code uint,link uint=0) peer_refs.Source:
- src=peer_refs.Source{NO NO link code}
  if code>tys.T_BYTES:
-  shape=&shapes[code-tys.T_BYTES-1]
-  if shape.kind==TE_NAMED&&shape.element!=0:
-   if link==0: return peer_refs.Source{NO NO}
-   r=records[link-1]
-   if shape.element>r.count: return peer_refs.Source{NO NO}
-   return arguments[r.args+shape.element-1]
-  if shape.kind==TE_NAMED&&shape.arity==0: src.record=0
-  src.form=shape.kind as byte;src.readonly=shape.readonly
+  ref=&shapes[code-tys.T_BYTES-1]
+  if ref.kind==TE_QUAL: code=ref.element
+ // A scalar has no type arguments from the enclosing declaration.
+ if code<=tys.T_BYTES: return peer_refs.Source{NO NO 0 code}
+ src=peer_refs.Source{NO NO link code}
+ shape=&shapes[code-tys.T_BYTES-1]
+ if shape.kind==TE_NAMED&&shape.element!=0:
+  if link==0: return peer_refs.Source{NO NO}
+  r=records[link-1]
+  if shape.element>r.count: return peer_refs.Source{NO NO}
+  return arguments[r.args+shape.element-1]
+ if shape.kind==TE_NAMED&&shape.arity==0: src.record=0
+ src.form=shape.kind as byte;src.readonly=shape.readonly
  src
 
 pkg Symbols.pointee(ctx const *Ctx,src peer_refs.Source) peer_refs.Source:
@@ -171,27 +180,18 @@ pkg Symbols.owner(ctx const *Ctx,src peer_refs.Source,bind bool=true) (str,uint)
  t=ctx.tys[src.ty]
  if t.kind==TE_NAMED: return (t.s,0)
  if t.kind==TE_GENERIC&&t.s.len==0:
-  if !bind: return (t.s2,0)
-  link=record(ctx,src.ty,src.record,src.member)
-  return (t.s2,link)
+  return (t.s2,if bind: record(ctx,src.ty,src.record,src.member) else: 0)
  ("",0)
 
 pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
  src peer_refs.Source,recv,name str,call uint) peer_refs.Source uses alloc mem:
  if call==NO&&name.len>1&&name[0]=='_': if part=pkg_arithmetic.position(self,ctx,sites,src,name): return part
+ // A returned pointer to a type parameter may point back into this file.
+ if src.form==TE_PTR: src=pkg_apply.resolve(self,ctx,pointee(ctx,src))
  if src.scalar>tys.T_BYTES:
-  if src.form==TE_PTR: src=pointee(ctx,src)
+  src=pkg_shapes.unfold(self,src)
   if src.scalar<=tys.T_BYTES: return peer_refs.Source{NO NO}
   shape=&shapes[src.scalar-tys.T_BYTES-1]
-  if shape.kind==TE_GENERIC&&!shape.bounded:
-   r=Record{NO arguments.len shape.parts.len}
-   dest=shape.element
-   for i..r.count:
-    item=foreign(shapes[src.scalar-tys.T_BYTES-1].parts[i],src.record)
-    arguments.push(item)
-   records.push(r)
-   src.record=records.len
-   shape=&shapes[dest-tys.T_BYTES-1]
   code=shape.member(name,call!=NO)
   if call!=NO: return pkg_apply.imported_call(self,ctx,sites,code,call,src.record)
   field=foreign(code,src.record)
@@ -203,18 +203,8 @@ pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
  if nm.len==0: return peer_refs.Source{NO NO}
  owner=peer_refs.Source{ty=NO init=NO record=link =member}
  if call!=NO: return method(ctx,sites,owner,nm,name,call)
- elif di=names.get(nm):
-  d=ctx.decls[di]
-  if d.kind!=DK_STRUCT: return peer_refs.Source{NO NO}
-  for i..d.d:
-   f=ctx.fields[d.c+i]
-   if f.name==name:
-    // A method name has no field to project. Bind its receiver at the call.
-    if d.b!=0:
-     _,link=self.owner(ctx,src)
-     owner.record=link
-    return project(ctx,owner,f.ty)
- peer_refs.Source{NO NO}
+ di=names.get(nm) else return peer_refs.Source{NO NO}
+ pkg_apply.local_field(self,ctx,di,src,owner,name)
 
 pkg parameter(ctx const *Ctx,start,count uint,field bool,i uint,ca CallArg) uint:
  if ca.has_name:
@@ -331,19 +321,27 @@ pkg Symbols.constructed(ctx const *Ctx,md peer_field_types.ModuleRanges,
  (di,link)
 
 pkg Symbols.payload(ctx const *Ctx,md peer_field_types.ModuleRanges,
- sites const []peer_refs.Source,id uint,name str,src peer_refs.Source) (uint,uint,uint) uses alloc mem:
+ sites const []peer_refs.Source,id uint,name str,src peer_refs.Source) pkg_shapes.Payload uses alloc mem:
+ src=pkg_apply.resolve(self,ctx,src)
  di=NO;link=0
  if src.ty!=NO:
-  if lexical.slot(src.ty)!=0: return (0,0,0)
+  if lexical.slot(src.ty)!=0: return pkg_shapes.Payload{}
   nm,sub=owner(ctx,src)
   di=names.get(nm) ??NO;link=sub
  else:
-  di,link=constructed(ctx,md,sites,if src.init==NO: id else: src.init,src.record)
- if di==NO: return (0,0,0)
+  if src.init!=NO: id=src.init
+  if src.scalar==0:
+   di,link=constructed(ctx,md,sites,id,src.record)
+   if di==NO: src=pkg_shapes.constructor(self,ctx,sites,id)
+  if src.scalar>tys.T_BYTES:
+   src=pointee(ctx,src)
+   src=pkg_shapes.unfold(self,src)
+   return pkg_shapes.payload(self,src,name)
+ if di==NO: return pkg_shapes.Payload{}
  vi=_variant(ctx,ctx.decls[di],name)
- if vi==NO: return (0,0,0)
+ if vi==NO: return pkg_shapes.Payload{}
  v=ctx.variants[vi]
- (v.f_s,v.f_n,link)
+ pkg_shapes.Payload{v.f_s v.f_n link}
 
 pkg Symbols.container(ctx const *Ctx,src peer_refs.Source) (peer_refs.Source,bool):
  if src.container!=0: return (arguments[src.container-1],src.init!=NO&&ctx.exprs[src.init].kind==EK_CALL)

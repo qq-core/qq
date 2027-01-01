@@ -96,8 +96,8 @@ size(r Row) uint:
         pure(None, new, prefix + control + "\n")
 
     # These operations use a type from a different parser arena.
-    def imported(helper, body, want):
-        rc, data = run(new, f"import helper\n{body}\n", "mem", True, "mem", helper)
+    def imported(helper, body, want, facade=""):
+        rc, data = run(new, f"import helper\n{body}\n", "mem", True, "mem", helper, facade)
         require(rc == 0 and data["pkgs"][0]["uses"] == want, (body, helper, rc, data))
 
     def memory(source, want):
@@ -266,6 +266,14 @@ size(r Row) uint:
     relay = "_relay<T,U>(a T,b U):\n _peek(x=a,y=b)\n _peek(y=a,x=b)\n"
     denied(None, new, peek + relay + "_r(a Pair<byte>,b Pair<uint>): _relay(a,b)\n", "mem")
 
+    # Eight levels of pairs expand to 511 nodes before the last field.
+    pairs = "Pair<" * 8 + "byte" + ">" * 8
+    tail = ("struct Pair<T>: a T, b T\npacked struct Cell<T>: tag byte, v T\n"
+            "_peek<T>(x Cell<T>): _=&x.v\n"
+            f"struct Tail: a {pairs}, z uint\n_r(x Cell<Tail>): _peek(x)\n")
+    denied(None, new, tail, "mem")
+    pure(None, new, tail.replace("z uint", "z byte"))
+
     # Parameter names can shadow scalar types. Only the actual field
     # determines alignment, in both directions.
     packed_row = "packed struct Row<X>: k byte, v X\n"
@@ -316,7 +324,18 @@ size(r Row) uint:
         denied(None, new, read + "_relay<U>(v U): _peek(&[v])\n_r(x byte): _relay(x)\n", "mem")
         pure(None, new, read + "_relay<U>(v *U): _peek(&*v)\n_r(x *Vec<byte>): _relay(x)\n")
 
+    # Opened fields and variant payloads retain the caller's type arguments.
+    for ty, want in (("*byte", "mem"), ("uint", "pure")):
+        imported(cell, f"_read(use b *helper.Cell<{ty}>):\n p=item\n p+=1", want)
+        event = cell + "enum Event<T>: take(Cell<T>),skip(T)\n"
+        body = "\n  .take(b):\n   with b\n   _=item+1\n  .skip(x): _=x"
+        imported(event, f"_read(x {ty}):\n match helper.Event.skip(x):" + body, want)
+        event = f"enum Event: take(uint,{ty})\n"
+        imported(event, "_read(e helper.Event):\n match e:\n  .take(i,x): _=x+i", want)
+
     packed = "packed struct Row: tag byte, value uint\n"
+    for field, want in (("value", "mem"), ("tag", "pure")):
+        imported(packed + "get() Row: Row{}\n", f"_read():\n with helper.get()\n _=&{field}", want)
     for helper, body, want in (
         (pointer, "_read(s []byte): _=helper.get(s)[0]", "mem"),
         (pointer, "_read(s []byte): _=helper.get(s)+1", "mem"),
@@ -346,6 +365,98 @@ size(r Row) uint:
             ("packed struct Row<T>: tag byte, value T", f"_probe(x helper.Row<{width}>): _=&x.value"),
         ):
             imported(helper + "\n", body, want)
+
+    # The helper's alias belongs to its own module. Packing follows inline
+    # members and stops when an access crosses a pointer.
+    item = "struct Item<T>: v T\n"
+    bag = "import facade as f\nstruct Bag<T>: i f.Item<T>\n"
+    for ty, want in (("uint", "mem"), ("byte", "pure")):
+        row = f"packed struct Row: k byte, v helper.Bag<{ty}>\n"
+        imported(bag, row + "_r(r Row): _=&r.v", want, item)
+        imported(bag, row + "_r(r Row): _=&r.v.i.v", want, item)
+        helper = item + "packed struct Row<T>: k byte, v T\n"
+        imported(helper, f"_r(x helper.Row<helper.Item<{ty}>>): _=&x.v", want)
+        imported(helper, f"_r(x helper.Row<*helper.Item<{ty}>>): _=&x.v.v", "pure")
+
+        # The imported generic can use a local type with another imported field.
+        helper = f"struct Item: n {ty}\nstruct Box<T>: value T\n"
+        member = "struct Local: wrapped helper.Item\npacked struct Row: k byte, v helper.Box<Local>\n"
+        imported(helper, member + "_r(r Row): _=&r.v", want)
+
+        # An imported method can return a pointer to a caller-owned record.
+        node = "struct Node<T>: r *T, next *Node<T>\n"
+        target = f"packed struct Row: k byte, v {ty}\n"
+        deref = "import facade\n_r(n helper.Node<facade.Row>): _=&n.next.r.v"
+        imported(node, deref, want, target)
+        result = "packed struct Row<T>: k byte, v T\n"
+        implicit = "struct Box<T>: item T\nBox.get() Row<T>: Row<T>{0 item}\n"
+        imported(result + implicit, f"_r(b helper.Box<{ty}>):\n z=b.get()\n _=&z.v", want)
+        wrap = "wrap<T>(x T) Row<T>: Row<T>{0 x}\n"
+        relay = "import facade\n_r(x facade.Item):\n b=helper.wrap(x)\n _=&b.v"
+        imported(result + wrap, relay, want, f"struct Item: x {ty}\n")
+
+        # A non-generic name in scope does not hide a generic declaration.
+        other = "byte" if ty == "uint" else "uint"
+        mixed = f"import facade.*\nstruct Item: n {other}\nstruct Both: value Item<{ty}>\n"
+        imported(mixed, "packed struct Row: k byte, v helper.Both\n_r(r Row): _=&r.v", want, item)
+
+    # Distinct substitutions of one declaration can recur at every level.
+    chain = "struct L0<T>: x T\n" + "".join(
+        f"struct L{i}<T>: t T, a L{i-1}<byte>, b L{i-1}<bool>\n" for i in range(1, 11)
+    )
+    imported(chain, "packed struct Row: k byte, v helper.L10<byte>\n_r(r Row): _=&r.v", "pure")
+
+    # A sibling can be qualified without an import. The SDK prelude can
+    # supply the field type even in a file with an unrelated wildcard.
+    row = "packed struct Row<T>: k byte, v T\n"
+    probe = "_f<T>(r helper.Row<T>): _=&r.v\n_r(r helper.Row<uint>): _f(r)\n"
+    rc, data = run(new, probe, "mem", True, "mem", row)
+    require(rc == 0 and data["pkgs"][0]["uses"] == "mem", (probe, rc, data))
+    sdk = "import facade.*\nstruct Item: tag Tag, data Vec<byte>\n"
+    imported(sdk, "packed struct Row: k byte, v helper.Item\n_r(r Row): _=&r.v", "mem", "struct Tag: n byte\n")
+
+    # A literal's alignment depends on its inferred element or tuple fields.
+    take = row + "_take<T>(x T):\n r=Row<T>{v=x}\n _=&r.v\n"
+    relay = take + "_relay<T,U>(b T,n U): _take([b,n])\n"
+    denied(None, new, relay + "_r(b byte,n uint): _relay(b,n)\n", "mem")
+    # The type of a fitting literal comes from the other element. A larger
+    # literal can change the alignment of the entire array.
+    for n in (255, 256):
+        step = take + f"_pass<T>(a T): _take([a,{n}])\n_r(a byte): _pass(a)\n"
+        if n == 255:
+            pure(None, new, step)
+        else:
+            denied(None, new, step, "mem")
+    # A fitting constant adopts the other element's type. Crossing the
+    # byte boundary changes the alignment of the array in the packed row.
+    for expr, want in (("256-1", "pure"), ("255+1", "mem")):
+        step = take + "_pass<T>(a T): _take([a,helper.LIMIT])\n_r(a byte): _pass(a)\n"
+        imported(f"LIMIT={expr}\n", step, want)
+        imported("import facade as f\nLIMIT=f.X\n", step, want, f"X={expr}\n")
+    # A leading shift sets the element type before the generic argument.
+    shifted = take + "_pass<T>(a T): _take([1<<8,a])\n_r(a byte): _pass(a)\n"
+    denied(None, new, shifted, "mem")
+    pure(None, new, shifted.replace("[1<<8,a]", "[a,1<<8]"))
+    nested = take + "_relay<T,U>(b T,n U): _take((b,[n+1]))\n"
+    denied(None, new, nested + "_r(b byte,n uint): _relay(b,n)\n", "mem")
+    pure(None, new, nested + "_r(b byte): _relay(b,b)\n")
+    pure(None, new, take + "_r(b byte): _take([1,b])\n")
+
+    # All grouped fields share a single array type.
+    fields = ",".join(f"m_{i}" for i in range(64))
+    group = f"struct Item: {fields} " + "[1]" * 8 + "byte\n"
+    pure(None, new, group + "packed struct Row: k byte, v Item\n_r(r Row): _=&r.v\n")
+
+    # This SDK record gets its alignment from a second SDK module.
+    writer = "import std/bytes as f\npacked struct Row: k byte, v f.Writer\n_r(p *Row): _=&p.v\n"
+    denied(None, new, writer, "mem")
+
+    # A deep chain can end in a wide field. Repeated siblings may share it.
+    chain = "".join(f"struct N{i}: x N{i-1}\n" for i in range(1, 66))
+    chain += "".join(f"struct N{i}: a,b N{i-1}\n" for i in range(66, 76))
+    tail = "packed struct Row: k byte, v N75\n_r(r Row): _=&r.v\n"
+    denied(None, new, "struct N0: x uint\n" + chain + tail, "mem")
+    pure(None, new, "struct N0: x byte\n" + chain + tail)
 
     view = "get(x const []byte) const []byte: x\n"
     for dest, want in (("const []byte", "pure"), ("[]byte", "mem")):

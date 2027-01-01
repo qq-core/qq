@@ -1,0 +1,188 @@
+/// Link a selected declaration's imported types after its parser is gone.
+import ast.*
+
+// Each module reuses a lookup key. Only the first mention of a declaration
+// needs a permanent copy, even when its type arguments differ.
+pkg struct Names: codes map.StrMap,key str.Buf
+pkg names() Names: Names{map.str_new() str.buf_new()}
+pkg Names.close() uses alloc {codes.close();key.close()}
+
+pkg Names.lookup(owner,name str,generic bool) ?uint uses alloc:
+ key.clear()
+ if owner.len!=0 {key.push(owner);key.push_byte('.')}
+ key.push(name)
+ if generic: key.push_byte('<')
+ codes.get(key.as_str())
+
+pkg Names.remember(sp *pool.Pool,code uint) uses alloc:
+ saved=sp.dup(key.as_str())
+ codes.set(saved,code)
+
+struct _Target:
+ path,name str
+ source,target,kind,origin uint
+ wildcard,implicit bool
+
+pkg struct Table: items Vec<_Target>,sp pool.Pool
+pkg table() Table uses alloc: Table{sp=pool.pool_new()}
+pkg Table.close() uses alloc {items.close();sp.close()}
+
+pkg forwards(ctx const *Ctx,im Import,name str) bool:
+ if im.reexport&&im.kind==IK_LIST:
+  for j in im.item_s..im.item_s+im.item_n:
+   if ctx.imp_items[j].name==name: return true
+ false
+
+// Match aliases in the declaring file. A loaded module has a stable target,
+// while an on-disk import needs the package and path of the original file.
+pkg Table.add(ctx const *Ctx,md peer_field_types.ModuleRanges,
+ source,origin uint,owner,name str,generic bool,value bool=false) uses alloc:
+ if pool.is_priv(name): return
+ kind=if value: imports.PK_VALUE elif generic: imports.PK_GTYPE else: imports.PK_TYPE
+ first=items.len
+ // Module aliases are registered in source order. The last binding wins.
+ for i..md.imp_n:
+  im=ctx.imports[md.imp_s+md.imp_n-1-i]
+  if source==NO&&im.target>=ctx.mods.len&&!str.starts_with(im.path,"std/"): continue
+  if !pkg_policy.matches_import(ctx,im,owner,name): continue
+  target=if source==NO: im.target else: NO
+  items.push(_Target{sp.dup(im.path) sp.dup(name) source target kind origin owner.len==0&&im.kind==IK_ALL})
+  if owner.len!=0: break
+ if source!=NO&&first==items.len&&owner.len!=0:
+  items.push(_Target{sp.dup(owner) sp.dup(name) source NO kind origin false true})
+
+// A qualified inline field in a packed declaration already names its
+// module. Resolve it once before walking the bodies that take its address.
+pkg packed_fields(graph *pkg_forward.Index,ctx const *Ctx,m Mod,first,n uint,typed *Vec<uint>,data ?pkg_forward.Sources) uses alloc mem io:
+ if m.imp_n==0: return
+ addr=false
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if d.kind!=DK_STRUCT||!d.flag: continue
+  if !addr:
+   for j in first..first+n: if ctx.exprs[j].kind==EK_ADDROF {addr=true;break}
+   if !addr: return
+  for j in d.c..d.c+d.d:
+   id=ctx.fields[j].ty
+   if id==NO||j!=d.c&&ctx.fields[j-1].ty==id||id<typed.len&&typed[id]!=0: continue
+   t=ctx.tys[id]
+   if t.kind!=TE_QUAL&&(t.kind!=TE_GENERIC||t.s.len==0): continue
+   code=graph.type_code(ctx,m,t,data)
+   if code==0: continue
+   if typed.len==0: typed.grow_zeros(ctx.tys.len)
+   typed[id]=code
+
+pkg direct(graph *pkg_forward.Index,ctx const *Ctx,m Mod,owner,name str,
+ data ?pkg_forward.Sources,ty uint,scalar bool) uint uses alloc mem io:
+ if pool.is_priv(name): return 0
+ for pass..2:
+  found=NO
+  for i..m.imp_n:
+   imp=ctx.imports[m.imp_s+m.imp_n-1-i]
+   if owner.len==0&&(imp.kind==IK_ALL)!=(pass==1): continue
+   if !pkg_policy.matches_import(ctx,imp,owner,name): continue
+   result=graph.member(ctx,imp,name,data,ty,caller=m.origin)
+   if owner.len!=0: return if result==NO: 0 else: result
+   // An explicit type import need not supply the value of the same name.
+   if result==NO: continue
+   if found!=NO&&found!=result: return 0
+   found=result
+  if found!=NO: return found
+  if owner.len!=0:
+   result=graph.member(ctx,Import{path=owner target=NO},name,data,ty,true,caller=m.origin)
+   return if result==NO: 0 else: result
+ if ty!=imports.PK_VALUE: return 0
+ // Only a missing callable can fall back to a scalar conversion.
+ if scalar:
+  kind=tys.scalar_by_name(name)
+  if kind!=NO: return kind
+ pkg_view_cast.builtin(name)
+
+_find(graph *pkg_forward.Index,ctx const *Ctx,data ?pkg_forward.Sources,first,n uint) uint uses alloc mem io:
+ use key=str.buf_new()
+ for pass..2:
+  found=NO
+  for i in first..first+n:
+   item=graph.imports.items[i]
+   if item.wildcard!=(pass==1): continue
+   // Reading the next file can grow the import table.
+   key.clear();key.push(item.path);key.push(item.name)
+   npath=item.path.len
+   text=key.as_str()
+   im=Import{path=text[..npath] target=item.target}
+   code=graph.member(ctx,im,text[npath..],data,item.kind,item.implicit,item.source,item.origin)
+   if code==NO: continue
+   if found!=NO&&found!=code: return 0
+   found=code
+  if found!=NO: return found
+ NO
+
+struct _Visit: code uint,finish bool
+_members(todo *Vec<_Visit>,fields const *map.StrMap) uses alloc:
+ it=fields.iter()
+ while it.next() as row:
+  if row.1>tys.T_BYTES: todo.push(_Visit{row.1})
+
+// An import can relocate the table. Hold only indices across lookups.
+// Explicit work also bounds each declaration to a single visit.
+pkg resolve(graph *pkg_forward.Index,ctx const *Ctx,data ?pkg_forward.Sources,root uint) uint uses alloc mem io:
+ if root==NO||root<=tys.T_BYTES||!graph.shape(root-tys.T_BYTES-1).pending: return root
+ use todo=vec.new<_Visit>()
+ todo.push(_Visit{root})
+ while visit=todo.pop():
+  i=visit.code-tys.T_BYTES-1
+  if visit.finish {pkg_numbers.complete(graph,i);continue}
+  s=graph.shape(i)
+  if !s.pending: continue
+  s.pending=false
+  if s.kind==0&&s.arity!=0:
+   // Only the selected value and its operands can pull in another file.
+   target=_find(graph,ctx,data,s.element,s.arity)
+   ref=graph.shape(i)
+   ref.element=0;ref.arity=0
+   if target==NO||target<=tys.T_BYTES: continue
+   ref.parts.push(target)
+   todo.push(_Visit{visit.code true})
+   todo.push(_Visit{target})
+   continue
+  if s.kind==TE_QUAL:
+   target=_find(graph,ctx,data,s.element,s.arity)
+   // A wildcard can leave a prelude container unshadowed.
+   ref=graph.shape(i)
+   if target==NO&&ref.aligned:
+    ref.kind=TE_NAMED
+    ref.arity=0
+   ref.element=if target==NO: 0 else: target
+   if ref.element>tys.T_BYTES: todo.push(_Visit{ref.element})
+   continue
+  if s.kind==0&&s.parts.len!=0: todo.push(_Visit{visit.code true})
+  if s.kind==TE_NAMED:
+   if s.tagged: _members(&todo,&s.fields)
+   _members(&todo,&s.methods)
+  elif s.element>tys.T_BYTES: todo.push(_Visit{s.element})
+  for part in s.parts:
+   if part>tys.T_BYTES: todo.push(_Visit{part})
+ root
+
+pkg opening(w *peer_refs.Walk,ctx const *Ctx,base peer_refs.Source,at uint) (peer_refs.Source,bool) uses alloc mem:
+ src=w.symbols.pointee(ctx,base)
+ frozen=if at!=NO&&w.sources[at].ty==NO&&w.sources[at].scalar==0: pkg_view_cast.readonly(ctx,w.sources,w.sources[at])
+ else: w.values&&(at!=NO&&src.ty==base.ty&&base.form!=TE_PTR||pkg_view_cast.readonly(ctx,w.sources,base))
+ src=pkg_apply.resolve(&w.symbols,ctx,src)
+ src=pkg_shapes.unfold(&w.symbols,src)
+ if src.scalar>tys.T_BYTES: src.packed=w.symbols.shapes[src.scalar-tys.T_BYTES-1].packed
+ (src,frozen)
+
+// An empty field name opens an imported declaration. Resolve only the
+// fields read in the body, respecting the order of local and imported uses.
+pkg open_field(w const *peer_refs.Walk,name str) ?(uint,uint):
+ with w
+ j=fields.len
+ while j>field_start:
+  j--
+  if fields[j]==name: return (j,NO)
+  if fields[j].len!=0: continue
+  src=field_tags[j].src
+  shape=&symbols.shapes[src.scalar-tys.T_BYTES-1]
+  if code=shape.fields.get(name): return (j,code)
+ none

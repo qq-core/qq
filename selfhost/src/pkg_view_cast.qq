@@ -85,9 +85,9 @@ pkg builtin(name str) uint:
  0
 
 pkg scalar(ctx const *Ctx,sites const []peer_refs.Source,id uint) uint:
- _scalar(ctx,sites,sites[id],id)
+ scalar_type(ctx,sites,sites[id],id)
 
-_scalar(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source,id uint=NO) uint:
+pkg scalar_type(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source,id uint=NO) uint:
  if src.scalar!=0: return if src.scalar<=tys.T_BYTES: src.scalar else: NO
  if src.ty!=NO:
   t=ctx.tys[src.ty]
@@ -99,7 +99,7 @@ _scalar(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source,id ui
  if e.kind==EK_CHAR: return tys.T_U8
  if e.kind in EK_BOOL,EK_CHAINED,EK_IN: return tys.T_BOOL
  if (e.kind==EK_BINARY&&e.a<=BO_GE)||(e.kind==EK_UNARY&&e.a==UO_NOT): return tys.T_BOOL
- if e.kind==EK_UNARY&&e.a==UO_NEG&&ctx.exprs[e.b].kind==EK_INT: return tys.T_I64
+ if e.kind==EK_UNARY&&ctx.exprs[e.b].kind==EK_INT: return if e.a==UO_NEG: tys.T_I64 else: tys.T_U64
  if e.kind==EK_FLOAT: return tys.T_F64
  if e.kind in EK_STR,EK_FSTR: return tys.T_STR
  if e.kind==EK_FIELD&&e.s=="len": return tys.T_U64
@@ -114,30 +114,20 @@ _scalar(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source,id ui
   if c.kind==EK_IDENT: return tys.scalar_by_name(c.s)
  NO
 
-// A typed operand fixes the width of an untyped literal. The remaining
-// valid scalar pairs widen toward the larger primitive type.
-_operand(ctx const *Ctx,sites const []peer_refs.Source,a,b uint) uint:
- if ctx.exprs[a].kind in EK_INT,EK_FLOAT: return b
- if ctx.exprs[b].kind in EK_INT,EK_FLOAT: return a
- if scalar(ctx,sites,a)<scalar(ctx,sites,b): b else: a
-
-pkg arithmetic(ctx const *Ctx,sites const []peer_refs.Source,id uint) peer_refs.Source:
+pkg arithmetic(syms const *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,id uint) peer_refs.Source:
  e=ctx.exprs[id]
  keep=peer_refs.Source{NO id}
  if e.kind==EK_BINARY&&e.a<=BO_GE: return keep
  if e.kind==EK_UNARY&&(e.a==UO_NOT||ctx.exprs[e.b].kind==EK_INT): return keep
  item=e.b
- if e.kind==EK_BINARY&&e.a!=BO_SHL&&e.a!=BO_SHR: item=_operand(ctx,sites,e.b,e.c)
+ if e.kind==EK_BINARY: item=syms.numbers.numeric_item(ctx,sites,e.b,e.c,(e.a in BO_SHL,BO_SHR))
  n=scalar(ctx,sites,item)
  if n==NO||n>=tys.T_STR: return keep
  src=sites[item]
+ // A later constant binding needs the whole initializer, including its operator.
+ if src.ty==NO&&(n in tys.T_I64,tys.T_U64): return peer_refs.Source{NO id scalar=n}
  if src.ty==NO&&src.init==NO: src.init=item
  src
-
-_array_item(ctx const *Ctx,sites const []peer_refs.Source,e Expr) uint:
- elem=ctx.ids[e.a]
- for i in 1..e.b: elem=_operand(ctx,sites,elem,ctx.ids[e.a+i])
- elem
 
 _matches(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,
  id,to uint,widen bool=false) bool uses mem:
@@ -147,7 +137,7 @@ _matches(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source
  t=ctx.tys[to]
  e=ctx.exprs[if item.init==NO: id else: item.init]
  if e.kind==EK_ARRAY&&t.kind==TE_ARRAY:
-  return !t.flag&&e.b==t.b&&e.b!=0&&_matches(ctx,syms,sites,_array_item(ctx,sites,e),t.a)
+  return !t.flag&&e.b==t.b&&e.b!=0&&_matches(ctx,syms,sites,syms.numbers.array_item(ctx,sites,e),t.a)
  if e.kind==EK_STRUCT&&e.flag&&t.kind==TE_TUPLE&&e.c==t.b:
   for i..e.c:
    if !_matches(ctx,syms,sites,ctx.lfields[e.b+i].val,ctx.ids[t.a+i]): return false
@@ -179,11 +169,11 @@ _pointer(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source
 // For compatible numeric types, scalar order follows the widening order.
 // Arrays and pointers keep their wider read-only qualification.
 pkg prefer(ctx const *Ctx,sites const []peer_refs.Source,a,b peer_refs.Source) bool:
- x=_scalar(ctx,sites,a)
- y=_scalar(ctx,sites,b)
+ x=scalar_type(ctx,sites,a)
+ y=scalar_type(ctx,sites,b)
  if x==tys.T_VOID: return true
  if y==tys.T_VOID: return false
- if numeric(x)&&numeric(y): return y>x
+ if numeric(x)&&numeric(y): return pkg_numbers.widens(x,y)
  if x==tys.T_BYTES&&y==tys.T_STR: return true
  if x==tys.T_STR&&y==tys.T_BYTES: return false
  if a.ty!=NO&&b.ty!=NO:
@@ -481,7 +471,7 @@ pkg needs_mem(ctx const *Ctx,syms *pkg_pointer.Symbols,
  if src.ty==NO:
   a=ctx.exprs[if src.init==NO: id else: src.init]
   if a.kind==EK_ARRAY&&a.b>0:
-   elem=_array_item(ctx,sites,a)
+   elem=syms.numbers.array_item(ctx,sites,a)
    if text||bytes_dst: return scalar(ctx,sites,elem)!=tys.T_U8||(bytes_dst&&ro)
    return !_matches(ctx,syms,sites,elem,dst.a)||(ro&&!dst.flag)
   sc=scalar(ctx,sites,id)

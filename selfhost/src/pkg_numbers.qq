@@ -1,0 +1,218 @@
+/// Resolve numeric widths in package expressions before specialization.
+import ast.*
+
+// Before type checking, only an exact literal or an untyped constant can
+// adopt a narrower integer type from its neighbor.
+pkg struct Atom: mag uint,neg,floating bool
+
+// Initializers are visited in dependency order. Preserve their exact integer
+// values once so sharing a named constant never expands its expression again.
+pkg struct Values: ints map.Map<uint,Atom>
+pkg values() Values: Values{map.new<uint,Atom>()}
+pkg Values.close() uses alloc: ints.close()
+pkg Values.retain(other const *Values,id uint) uses alloc:
+ if n=other.ints.get(id): ints.set(id,n)
+
+Values._integer(ctx const *Ctx,sites const []peer_refs.Source,id uint) ?numeric.Operand:
+ e=ctx.exprs[id]
+ if e.kind==EK_INT: return numeric.Operand{ty=tys.T_U64 val=e.ival mag=e.ival ok=true untyped=true}
+ if sites.len==0: return none
+ src=sites[id]
+ if src.ty!=NO||src.init==NO: return none
+ if src.frozen&&ctx.exprs[src.init].kind==EK_INT:
+  n=ctx.exprs[src.init].ival
+  return numeric.Operand{ty=tys.T_U64 val=n mag=n ok=true untyped=true}
+ n=ints.get(src.init) else return none
+ n._operand(src.scalar)
+
+Atom._operand(ty uint) numeric.Operand:
+ v=if neg: 0-mag else: mag
+ numeric.Operand{=ty val=v =mag ok=true untyped=true is_neg=neg}
+
+_negate(a numeric.Operand) numeric.Operand:
+ Atom{mag=a.mag neg=a.mag!=0&&!a.is_neg}._operand(if a.is_neg: tys.T_U64 else: tys.T_I64)
+
+pkg Values.fold(ctx const *Ctx,sites const []peer_refs.Source,id uint,src peer_refs.Source) peer_refs.Source uses alloc:
+ e=ctx.exprs[id]
+ a=_integer(ctx,sites,e.b) else return src
+ if e.kind==EK_UNARY&&e.a==UO_NEG: a=_negate(a)
+ elif e.kind==EK_BINARY&&e.a>BO_GE:
+  b=_integer(ctx,sites,e.c) else return src
+  a=numeric.operand(consts.eval_exact_bin(e.a,a,b))
+  if !a.ok||a.ovf: return src
+ else: return src
+ ints.set(id,Atom{mag=a.mag neg=a.is_neg})
+ src.init=id;src.scalar=a.ty
+ src
+
+pkg Values.atom(ctx const *Ctx,sites const []peer_refs.Source,id uint) ?Atom:
+ e=ctx.exprs[id]
+ neg=e.kind==EK_UNARY&&e.a==UO_NEG
+ if neg {id=e.b;e=ctx.exprs[id]}
+ if e.kind in EK_IDENT,EK_FIELD:
+  src=sites[id]
+  if !src.frozen||src.ty!=NO||src.init==NO: return none
+  e=ctx.exprs[src.init]
+  if e.kind!=EK_INT&&e.kind!=EK_FLOAT:
+   n=ints.get(src.init) else return none
+   n.neg=n.neg!=neg
+   return n
+ if e.kind==EK_INT: return Atom{e.ival neg false}
+ if e.kind==EK_FLOAT: return Atom{0 false true}
+ none
+
+pkg Atom.fits(k uint) bool:
+ if floating||k<tys.T_U8||k>tys.T_I64: return true
+ signed=k>=tys.T_I8
+ base=if signed: tys.T_I8 else: tys.T_U8
+ consts.exact_fits(mag,neg,false,8<<(k-base),signed)
+
+// A typed left operand can supply the width for a literal expression
+// on the right. In an array the checker gives arithmetic its own width.
+pkg Values.contextual(ctx const *Ctx,sites const []peer_refs.Source,id,k uint,array bool) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_UNARY&&e.a==UO_BNOT:
+  n=atom(ctx,sites,e.b) else return false
+  return n.fits(k)
+ if e.kind!=EK_BINARY||e.a<=BO_GE: return false
+ if array&&(e.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV): return false
+ left=atom(ctx,sites,e.b) else return false
+ if !left.fits(k): return false
+ if e.a in BO_SHL,BO_SHR: return true
+ right=atom(ctx,sites,e.c) else return false
+ right.fits(k)
+
+// Choose a typed seed before testing the range of every literal.
+pkg Values.array_item(ctx const *Ctx,sites const []peer_refs.Source,e Expr) uint:
+ elem=ctx.ids[e.a]
+ if e.b==1: return elem
+ for i in 1..e.b:
+  id=ctx.ids[e.a+i]
+  if atom(ctx,sites,elem)!=none: elem=id
+  elif atom(ctx,sites,id)==none:
+   k=pkg_view_cast.scalar(ctx,sites,elem)
+   // A leading shift or bitwise expression already has its default width.
+   // A later generic parameter cannot supply that expression with a hint.
+   if (k in tys.T_U64,tys.T_I64)&&contextual(ctx,sites,elem,k,true): return elem
+   if k<pkg_view_cast.scalar(ctx,sites,id)&&!contextual(ctx,sites,id,k,true): elem=id
+ k=pkg_view_cast.scalar(ctx,sites,elem)
+ if k!=NO:
+  for i..e.b:
+   id=ctx.ids[e.a+i]
+   if n=atom(ctx,sites,id): if !n.fits(k): return id
+ elem
+
+// Same-signed integers widen by width. An unsigned value needs a
+// strictly wider signed destination, regardless of primitive ID order.
+pkg widens(x,y uint) bool:
+ if tys.T_U8<=x<=tys.T_U64&&tys.T_I8<=y<=tys.T_I64: return x-tys.T_U8<y-tys.T_I8
+ x<y
+
+pkg Values.numeric_item(ctx const *Ctx,sites const []peer_refs.Source,a,b uint,shift bool) uint:
+ if n=atom(ctx,sites,a): return if n.fits(pkg_view_cast.scalar(ctx,sites,b)): b else: a
+ if shift: return a
+ x=pkg_view_cast.scalar(ctx,sites,a)
+ if n=atom(ctx,sites,b): return if n.fits(x): a else: b
+ if widens(x,pkg_view_cast.scalar(ctx,sites,b))&&!contextual(ctx,sites,b,x,false): b else: a
+
+// Export exact values only for untyped constants. A declared type fixes
+// the width even when its initializer is a small integer.
+pkg Values.constant(ctx const *Ctx,sites const []peer_refs.Source,d Decl,s *pkg_shapes.Shape):
+ if d.kind!=DK_CONST||d.ty!=NO||d.val==NO: return
+ if n=_integer(ctx,sites,d.val):
+  s.element=n.ty
+  s.literal=Atom{mag=n.mag neg=n.is_neg}
+ elif sites.len!=0:
+  k=pkg_view_cast.scalar(ctx,sites,d.val)
+  if k!=NO: s.element=k
+
+// Retain the operands of an unresolved initializer while its parser is alive.
+// Each reference is keyed by expression id within its declaring module.
+pkg struct Links:
+ md peer_field_types.ModuleRanges
+ source,origin uint
+ ids map.U64Map
+ todo Vec<uint>
+
+pkg links(md peer_field_types.ModuleRanges,source,origin uint) Links:
+ Links{md source origin map.u64_new_fast()}
+pkg Links.close() uses alloc {ids.close();todo.close()}
+
+Links._add(shapes *Vec<pkg_shapes.Shape>,id uint) uint uses alloc:
+ if old=ids.get(id): return old
+ shapes.push(pkg_shapes.value_shape())
+ code=tys.T_BYTES+shapes.len
+ ids.set(id,code);todo.push(id)
+ code
+
+pkg Links.save(ctx const *Ctx,sites const []peer_refs.Source,root uint,shapes *Vec<pkg_shapes.Shape>,
+ imports *pkg_shape_import.Table) uint uses alloc:
+ result=_add(shapes,root)
+ while id=todo.pop():
+  index=ids.get(id) else continue
+  i=index-tys.T_BYTES-1
+  e=ctx.exprs[id];src=sites[id]
+  if e.kind==EK_INT:
+   shapes[i].element=tys.T_U64;shapes[i].literal=Atom{mag=e.ival}
+  elif src.ty!=NO:
+   k=pkg_view_cast.scalar(ctx,sites,id)
+   if k!=NO: shapes[i].element=k
+  elif e.kind==EK_IDENT&&src.init!=NO&&src.init!=id:
+   target=_add(shapes,src.init)
+   shapes[i].parts.push(target)
+  elif e.kind==EK_IDENT||e.kind==EK_FIELD&&ctx.exprs[e.a].kind==EK_IDENT:
+   owner=if e.kind==EK_FIELD: ctx.exprs[e.a].s else: ""
+   first=imports.items.len
+   imports.add(ctx,md,source,origin,owner,e.s,false,true)
+   if imports.items.len!=first:
+    shapes[i].element=first;shapes[i].arity=imports.items.len-first
+  elif e.kind==EK_UNARY&&(e.a in UO_NEG,UO_BNOT)||e.kind==EK_BINARY&&e.a>BO_GE:
+   left=_add(shapes,e.b)
+   shapes[i].op=e.a as byte;shapes[i].parts.push(left)
+   if e.kind==EK_BINARY:
+    right=_add(shapes,e.c)
+    shapes[i].parts.push(right)
+ result
+
+_value(graph *pkg_forward.Index,code uint) numeric.Operand:
+ s=graph.shape(code-tys.T_BYTES-1)
+ if s.kind!=0||s.element<tys.T_U8||s.element>tys.T_I64: return numeric.Operand{}
+ if n=s.literal: return n._operand(s.element)
+ numeric.Operand{ok=true ty=s.element}
+
+// Imported constants are linked in postorder by the same walk as imported
+// types. An explicit integer type fixes the result of a mixed expression.
+pkg complete(graph *pkg_forward.Index,i uint):
+ s=graph.shape(i)
+ op=s.op as uint
+ left=s.parts[0]
+ right=if s.parts.len==2: s.parts[1] else: 0
+ a=_value(graph,left)
+ if !a.ok: return
+ if op==UO_NEG&&a.untyped: a=_negate(a)
+ elif op==UO_BNOT: a.untyped=false
+ elif right!=0:
+  b=_value(graph,right)
+  if !b.ok: return
+  if a.untyped&&b.untyped:
+   a=numeric.operand(consts.eval_exact_bin(op,a,b))
+   if !a.ok||a.ovf: return
+  else:
+   if !(op in BO_SHL,BO_SHR)&&(a.untyped||!b.untyped&&widens(a.ty,b.ty)): a=b
+   a.untyped=false
+ out=graph.shape(i)
+ out.element=a.ty
+ if a.untyped: out.literal=Atom{mag=a.mag neg=a.is_neg}
+
+// Bind generic arguments before testing the literal range.
+pkg widen(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ left peer_refs.Source,id uint,array bool=false) peer_refs.Source uses alloc mem:
+ k=pkg_view_cast.scalar_type(ctx,sites,left)
+ if n=syms.numbers.atom(ctx,sites,id):
+  if n.fits(k): return left
+  return pkg_arithmetic.source(sites,id)
+ if syms.numbers.contextual(ctx,sites,id,k,array): return left
+ right=pkg_arithmetic.argument(syms,ctx,sites,id)
+ if pkg_pointer.source_pointer(ctx,left): return left
+ if pkg_pointer.source_pointer(ctx,right)||pkg_view_cast.prefer(ctx,sites,left,right): return right
+ left
