@@ -163,6 +163,7 @@ pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,revers
  flip=reverse==true&&b.other!=0
  v=value.common(b.value)
  r=Binding{=lid value=v}
+ if group!=0&&b.group!=0: r.group=group
  if v.ty==tys.T_BOOL:
   r.choices=arms.joined(self,b)
   if reverse!=none:
@@ -172,14 +173,14 @@ pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,revers
    if left!=right: r.sides=_sides(left,right)
   elif value.truth!=b.value.truth: r.sides=_sides(value.truth,b.value.truth)
  elif reverse!=none&&target!=0:
-  if target!=(if flip: b.other else: b.target)||other!=(if flip: b.target else: b.other): return none
-  r.target=target;r.other=other
-  if other!=0: r.choices=arms.joined(self,b,flip)
+  if target==(if flip: b.other else: b.target)&&other==(if flip: b.target else: b.other):
+   r.target=target;r.other=other
+   if other!=0: r.choices=arms.joined(self,b,flip)
+  elif r.group==0: return none
  elif reverse==none&&other==0&&b.other==0&&target!=0&&b.target!=0:
   r.target=target
   if target!=b.target {r.other=b.target;r.choices=arms}
- elif group!=0&&group==b.group: r.group=group
- elif !v._known(): return none
+ elif r.group==0&&!v._known(): return none
  r
 
 // Only a direct local or an exact local pointer has a stable identity here.
@@ -372,6 +373,9 @@ pkg Write.update(w *Walk,store pkg_audit_bool.Store) uses alloc:
  elif target==0: _may_write(w,store.result(none,input))
  else: _transfer(w,store,target)
 
+_pointer(w *Walk,lid uint,row Binding) uses alloc:
+ remember(w,lid,Presence{},row.target,other=row.other,choices=row.choices,group=row.group)
+
 pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  r=w.sites else return
  values=r.bindings
@@ -395,11 +399,7 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  if w.sm.tys[ty].kind==tys.K_PTR:
   if rhs<w.sm.einfo.len&&w.sm.ctx.exprs[rhs].kind==EK_IDENT&&w.sm.einfo[rhs].rk==tys.RK_LOCAL:
    src=w.sm.einfo[rhs].r1
-   row=_binding(w,src)
-   g=row.group
-   if g==0&&row.target==0&&src!=lid&&w.sm.tys[ty].a==tys.T_BOOL:
-    g=pkg_audit_bool.copy_group(w,src)
-   remember(w,lid,Presence{},row.target,other=row.other,choices=row.choices,group=g)
+   _pointer(w,lid,pkg_audit_bool.copy_group(r,src,src!=lid&&w.sm.tys[ty].a==tys.T_BOOL))
   else: remember(w,lid,Presence{},addressed(w.sm,rhs))
   return
  if ty!=tys.T_BOOL&&!w.sm.is_opt(ty): return
@@ -417,17 +417,21 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
    return
  remember(w,lid,tag)
 
-// Tuple targets take effect together after the right side has run. A
-// surviving tuple literal can supply constants, never a later local read.
+// Tuple destinations take effect together after the right side has run.
 pkg unpack(w *Walk,sid,literal uint) uses alloc:
  if w.sites==none||sid>=w.sm.sinfo.len: return
  si=w.sm.sinfo[sid]
  if si.var_id==NO {forget(w);return}
+ use inputs=vec.new<pkg_audit_bool.Input>()
+ pkg_audit_bool.tuple_sources(w,sid,literal,&inputs)
+ sm=w.sm
  for i..si.extra:
-  sm=w.sm
   lid=sm.tids[si.var_id+i]
   if lid==NO: continue
-  value=Presence{}
+  if inputs.len>0&&inputs[inputs.len-1].index==i:
+   if v=inputs.pop(): _pointer(w,lid,v.row)
+   continue
+  value=Presence{};target=0
   if literal!=0:
    tuple=&sm.ctx.exprs[literal-1]
    if i<tuple.c:
@@ -437,8 +441,10 @@ pkg unpack(w *Walk,sid,literal uint) uses alloc:
     if field.kind==EK_BOOL: value.truth=field.flag
     elif field.kind==EK_NONE: value.absent=true
     elif info.rk==tys.RK_CONST&&info.ty==tys.T_BOOL: value.truth=info.r1!=0
-    value=value.convert(sm,sm.unpack_ty(si,i))
-  remember(w,lid,value)
+    dest=sm.unpack_ty(si,i)
+    if dest<sm.tys.len&&sm.tys[dest].kind==tys.K_PTR: target=addressed(sm,id)
+    value=value.convert(sm,dest)
+  remember(w,lid,value,target)
 
 // Unlike && and ||, these operators evaluate both operands before combining them.
 pkg eager_truth(op uint,left,right ?bool) ?bool:

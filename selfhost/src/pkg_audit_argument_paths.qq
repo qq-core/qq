@@ -43,15 +43,15 @@ _orientation(a,b const []opt.Binding) ?bool:
 
 pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Choices{}) uses alloc:
  reverse=_orientation(values[..],other)
- replay=arms.yes!=0
  plan=groups.Layout{}
- if !replay:
+ if arms.yes==0:
   arms=_active(values[..],other,reverse!=none)
   if arms.yes!=0: plan=groups.layout(_arm(values[..],arms.yes),_arm(other,arms.no))
  // A condition can read a local on just one arm. Preserve its
  // choices there and allow either value on the other arm.
  if arms.yes!=0: _complete(values,other,arms.yes)
- out=0;j=0
+ use pairs=map.u64_new_fast()
+ out=0;j=0;first=0
  unknown=opt.Binding{value=opt.Presence{ty=T_BOOL}}
  for i..values.len:
   lid=values[i].lid
@@ -60,9 +60,9 @@ pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Ch
   if !found&&(arms.yes==0||values[i].value.ty!=T_BOOL): continue
   right=if found: &other[j] else: &unknown
   if row=_join_row(&values[i],right,arms,reverse,plan):
+   if row.group!=0: row.group=pkg_audit_bool.joined_groups(&pairs,&first,row.group,right.group)
    row.width=plan.width as u8
-   values[out]=row
-   out++
+   values[out]=row;out++
  values.truncate(out)
 
 pkg Choices.inverted(flip bool) Choices:
@@ -71,6 +71,7 @@ pkg Choices.inverted(flip bool) Choices:
 // Binding lists are ordered by local ID so a join can scan both lists once.
 pkg find(values const []opt.Binding,lid uint) uint:
  lo=0;hi=values.len
+ if hi!=0&&lid>=values[hi-1].lid: return if lid==values[hi-1].lid: hi-1 else: hi
  while lo<hi:
   mid=lo+(hi-lo)/2
   if values[mid].lid<lid: lo=mid+1
@@ -409,11 +410,10 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  use result=vec.new<opt.Binding>()
  use other=vec.new<opt.Binding>()
  pivot=_partition(w)
- yes=0
- no=0
- row=0
+ yes=0;no=0
+ row=0;start=0
  width=64
- start=0
+ last=0
  target=0
  while start<_RANGE:
   if row==8: return
@@ -453,13 +453,14 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
   else:
    _merge(&other,&work,no,bit)
    no|=bit
+  last=copy.copy_count
   start+=path.span
   row++
  if yes!=0&&no!=0: _merge(&result,&other,yes,no)
  r=w.sites else return
- if yes==0: opt.restore(r.bindings,other[..])
- else: opt.restore(r.bindings,result[..])
- for i..r.bindings.len: r.bindings[i].width=width as u8
+ // Only a single path keeps its labels. Joining paths renumbers them.
+ if row==1: r.copy_count=last
+ r.restore_joined((if yes==0: other[..] else: result[..]),width)
 
 // Keep the outcomes of pure reads together across a conditional operand.
 // The normal walk still visits each operand and records its effects.

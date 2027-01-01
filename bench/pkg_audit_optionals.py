@@ -32,6 +32,24 @@ _COPIED = (
     " copy=q\n "
 )
 OPTIONAL_ROUTES = [
+    # An assignment with one live arm keeps the pointer copied inside it.
+    ("y=false\n z=true\n r=&y\n copy=&y\n w=false\n out=&w\n q=(if *p!=0: &y else: &z)\n"
+     " *out=(if true {copy=q; false} else: true)\n tmp=r\n"
+     " if *copy!=*tmp: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "q,copy=(&z,&y)\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "a"),
+    (_COPIED + "q,copy=(&y,(if t {z=false; &z} else: &z))\n"
+     " if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "q,copy=(&z,&y)\n if t: *q=false\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "w=true\n q,copy=(&w,q)\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "third=copy\n if (*p&8)!=0 {third=q; copy=third} else {third=r; copy=third}\n"
+     " if *third!=*copy: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_COPIED + "third=copy\n if (*p&8)!=0 {third=q; copy=third} else {third=r; copy=third}\n"
+     " if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("y=false\n z=true\n r=&y\n s=&z\n r,s=(s,r)\n"
+     " if *r!=*s: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("y=false\n z=true\n q const *bool=(if *p!=0: &y else: &z)\n r const *bool=&y\n r,q=(q,q)\n"
+     " if *r!=*q: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_COPIED + "w=true\n r,copy=(q,&w)\n if *r!=*q: return a.make().read(p)\n b.make().read(p)", "b"),
     (_COPIED + "if *q!=*copy&&*r: return a.make().read(p)\n b.make().read(p)", "b"),
     (_COPIED + "w=false\n v=false\n *(if x: &w else: &v)=t\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "b"),
     (_COPIED + "w=false\n v=false\n *(if x: &w else: &v)=t\n if w!=v: return a.make().read(p)\n b.make().read(p)", "ab"),

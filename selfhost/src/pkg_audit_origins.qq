@@ -198,7 +198,7 @@ pkg Join.arm(r *Recorder,exits bool) uses alloc:
 
 pkg Join.finish(r *Recorder,fallthrough bool=false) uses alloc:
  if fallthrough: include(r)
- if live: pkg_audit_optional.restore(r.bindings,common[..])
+ if live: r.restore_joined(common[..])
  for i..after.len: r.locals[i]=after[i]
 
 // Merge each saved short-circuit path with the current path if it survives.

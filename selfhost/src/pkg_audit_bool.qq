@@ -29,14 +29,62 @@ pkg pointer_local(sm const *Sema,id uint) ?uint:
  b=sm.einfo[ex.a]
  if b.rk==RK_LOCAL&&b.r1!=NO: b.r1 else: none
 
-// Copying a Boolean pointer proves equality without proving a target.
-pkg copy_group(w *pkg_audit_flow.Walk,lid uint) u16 uses alloc:
- r=w.sites else return 0
- last u16=0
- for b in r.bindings: if b.group>last: last=b.group
- if last==0xffff: return 0
- pkg_audit_optional.remember(w,lid,pkg_audit_optional.Presence{},group=last+1)
- last+1
+// A later join can lose an address while preserving equality. Keep both
+// facts on the original and on its copy.
+pkg copy_group(r *pkg_audit_sites.Recorder,lid uint,track bool) pkg_audit_optional.Binding uses alloc:
+ slot=pkg_audit_argument_paths.find(r.bindings[..],lid)
+ found=slot<r.bindings.len&&r.bindings[slot].lid==lid
+ row=if found: r.bindings[slot] else: pkg_audit_optional.Binding{=lid}
+ if !track||row.group!=0||lid==NO: return row
+ last=r.copy_count
+ if last<0xffff: r.copy_count++
+ else:
+  // Reuse discarded labels only after exhausting the per-function counter.
+  last=0
+  for b in r.bindings: if b.group>last: last=b.group
+  if last==0xffff: return row
+ row.group=(last+1) as u16
+ if found: r.bindings[slot].group=row.group
+ else: pkg_audit_argument_paths.insert(r.bindings,slot,row)
+ row
+
+pkg struct Input: index uint,row pkg_audit_optional.Binding
+
+// Snapshot local pointer reads before writing any tuple destinations. A
+// field can rebind an earlier input, so only read back a simple suffix.
+pkg tuple_sources(w *pkg_audit_flow.Walk,sid,literal uint,out *Vec<Input>) uses alloc:
+ sm=w.sm
+ if literal==0||literal!=sm.ctx.stmts[sid].c+1: return
+ r=w.sites else return
+ si=sm.sinfo[sid];tuple=sm.ctx.exprs[literal-1]
+ i=tuple.c
+ while i>0:
+  i--
+  id=sm.ctx.lfields[tuple.b+i].val
+  e=sm.ctx.exprs[id]
+  if e.kind in EK_INT,EK_FLOAT,EK_STR,EK_BOOL,EK_NONE: continue
+  if e.kind==EK_ADDROF&&sm.ctx.exprs[e.a].kind==EK_IDENT: continue
+  if e.kind!=EK_IDENT: break
+  if i>=si.extra||sm.einfo[id].rk!=RK_LOCAL: continue
+  lid=sm.tids[si.var_id+i]
+  ty=sm.unpack_ty(si,i)
+  if lid==NO||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].a!=T_BOOL: continue
+  src=sm.einfo[id].r1
+  // A self-copy can also be the source of another destination.
+  out.push(Input{i copy_group(r,src,true)})
+
+// Group numbers are local to a branch. Two pointer copies stay equal
+// exactly when they share the group on each incoming path.
+pkg joined_groups(pairs *map.U64Map,first *uint,left,right u16) u16 uses alloc:
+ key=((left as uint)<<16)|(right as uint)
+ // Keep the first pair inline. One set of copies needs no allocation.
+ if *first==0: *first=key
+ if *first==key: return 1
+ if value=pairs.get(key): return value as u16
+ if pairs.len>=0xfffe: return 0
+ label=pairs.len+2
+ pairs.set(key,label)
+ label as u16
 
 struct _Frame: ptr,arg uint
 struct _Eval: sm *Sema,left uint
