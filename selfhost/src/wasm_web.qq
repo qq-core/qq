@@ -341,7 +341,16 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
   sb.push("child.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;")
   sb.push("visibility:hidden;border:0;border-radius:0;padding:0;margin:0';box.appendChild(child);}\n")
   sb.push("   surfaces.set(e,{gpu,cpu,ctx:null});p.appendChild(e);return regEl(e);\n  },\n")
- wasm_web_actions.push_imports(sb,features)
+ // Browser actions retain no guest buffer across asynchronous host calls.
+ if features.pointer_lock:
+  sb.push("  web_pointer_lock(id){const e=getEl(id);if(!e||!e.requestPointerLock)return 0;try{const p=e.requestPointerLock();if(p&&p.catch)p.catch(()=>{});return 1;}catch(_){return 0;}},\n")
+  sb.push("  web_pointer_locked(id){return doc.pointerLockElement===getEl(id)&&doc.pointerLockElement?1:0;},\n")
+  sb.push("  web_pointer_unlock(){if(doc.exitPointerLock)doc.exitPointerLock();},\n")
+  sb.push("  web_on_motion(id,cb){const e=getEl(id),ci=cb>>>0;if(e)e.addEventListener('pointermove',(ev)=>{if(doc.pointerLockElement===e)callCb(ci,f64Bits(+(ev.movementX||0)),f64Bits(+(ev.movementY||0)));});},\n")
+ if features.clipboard:
+  sb.push("  web_copy_text(p,n,cb){const ci=cb>>>0,s=gs(p,n);let op;try{const nav=doc.defaultView?doc.defaultView.navigator:globalThis.navigator;op=nav&&nav.clipboard&&nav.clipboard.writeText?nav.clipboard.writeText(s):Promise.reject(Error('clipboard unavailable'));}catch(_){op=Promise.reject(Error('clipboard unavailable'));}Promise.resolve(op).then(()=>callCb(ci,1n),()=>callCb(ci,0n));},\n")
+ if features.download:
+  sb.push("  web_download(np,nn,mp,mn,p,n){let url=null,a=null;try{const data=sl(p,n).slice(),name=gs(np,nn),mime=gs(mp,mn);url=URL.createObjectURL(new Blob([data],{type:mime}));a=doc.createElement('a');a.href=url;a.download=name;a.style.display='none';doc.body.appendChild(a);a.click();return 1;}catch(_){return 0;}finally{if(a)a.remove();if(url)setTimeout(()=>URL.revokeObjectURL(url),0);}},\n")
  if features.calls.len > 0: sb.push(features.calls.as_str())
  if wasm_web_features.has(features,"web_log"):
   sb.push(if is_node: "  web_log(p,n){outLn(gs(p,n));},\n" else: "  web_log(p,n){outText(gs(p,n));},\n")
