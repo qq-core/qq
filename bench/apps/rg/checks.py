@@ -378,8 +378,18 @@ def check_byte_order_mark(folder, exe, program):
     sample = {
         b"first": mark + b"test\n", b"twice": mark * 2 + b"test", b"only": mark,
         b"later": b"x\n" * 32768 + mark + b"test\n", b"blank": mark + b"\n",
+        # The first 64 KiB ends between the two halves of a surrogate pair.
+        b"little": b"\xff\xfe" + ("x" * 32766 + "\U0001f50e\ntest\n\n").encode("utf-16-le"),
+        # Four UTF-8 bytes straddle the output boundary after 65,534 bytes.
+        b"big": b"\xfe\xff" + ("\ufefftest\n" + "\u6f22" * 21843 + "\U0001f50e").encode("utf-16-be"),
+        b"partial": b"\xff\xfe\x00\xd8t\0\n\0\x00",
+        b"truncated": b"\xfe\xff\xd8\x00\x01", b"nul": b"\xfe\xff" + "test\n\0".encode("utf-16-be"),
     }
-    queries = (("fixed", "\ufeff"), ("regex", "^test$"), ("regex", "^$"))
+    queries = (
+        ("fixed", "\ufeff"), ("regex", "^test$"), ("regex", "^$"),
+        ("fixed", "\U0001f50e"), ("fixed", "\ufffd"), ("regex", "^\ufffd$"),
+    )
+
     modes = ("byte", "repo")
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -388,7 +398,7 @@ def check_byte_order_mark(folder, exe, program):
         for mode in modes:
             for query in queries:
                 expected = fixtures.canonical({
-                    path: fixtures.line_count(data.removeprefix(mark) if mode == "repo" else data, *query)
+                    path: fixtures.line_count(fixtures.repository_text(data) if mode == "repo" else data, *query)
                     for path, data in sample.items()
                 })
                 check_search(root, exe, program, mode, "byte_order_mark", query, expected, 4)

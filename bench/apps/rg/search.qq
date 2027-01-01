@@ -6,40 +6,121 @@ import std/par
 import std/regex_lines as lines
 import std/str
 import std/sync
+import std/unicode
 import std/vec
 import ignore
 
 struct Query: needle str.Buf,pattern lines.Pattern,redirected bool
 
-struct Input: file fs.File,check_mark,finished bool
+// A read can end in half a code unit or between surrogates. Keep up to
+// three input bytes until the next read. The caller can request one output byte.
+struct Utf16:
+ raw vec.Vec<byte>
+ pos,limit uint
+ spill byte[4]
+ head,end uint
+ little,first bool
 
-// Repository searches skip one leading UTF-8 byte order mark. The first
-// read always has a full block available, even when the file returns less.
-Input._after_mark(block bytes,n uint) uint!read uses io:
+Utf16.compact():
+ limit-=pos
+ if limit!=0: bytes.copy_within(raw[..],0,pos,limit)
+ pos=0
+
+Utf16.unit(i uint) half:
+ if little: return bytes.read_u16_le(raw[..],i) as half
+ bytes.read_u16_be(raw[..],i) as half
+
+Utf16.next() ?uint:
+ if limit-pos<2: return none
+ pair half[2]
+ pair[0]=unit(pos)
+ if 0xd800<=pair[0]<=0xdbff:
+  if limit-pos<4: return none
+  pair[1]=unit(pos+2)
+ count=0
+ cp=unicode.next16(pair[..],&count) !badutf16:
+  pos+=2
+  return 0xfffd
+ pos+=2*count
+ cp
+
+Utf16.decode(block bytes,done bool) uint!read:
+ n=0
+ while n<block.len:
+  if head<end:
+   block[n]=spill[head]
+   head++
+   n++
+   continue
+  cp=next() else:
+   if !done||pos==limit: break
+   pos=limit
+   0xfffd
+  if first:
+   first=false
+   if cp==0xfeff: continue
+  if block.len-n>=4:
+   n+=unicode.encode(cp,block[n..]) !badscalar|short: fail read
+  else:
+   head=0
+   end=unicode.encode(cp,spill[..]) !badscalar|short: fail read
+ n
+
+struct Input: file fs.File,ready const *sync.Chan<byte>,check_mark,finished bool,decoder ?Utf16
+
+// A peer can stop the search after we open a file, even in the middle of a line.
+Input.read(block bytes) uint!read uses io sync:
+ if ready.is_closed(): fail read
+ file.read_into(block)?
+
+Input._converted(block bytes,d Utf16) uint!read uses io sync:
+ while true:
+  n=d.decode(block,finished)?
+  if n!=0||finished:
+   _=opt.replace(&decoder,d)
+   return n
+  d.compact()
+  got=read(d.raw[d.limit..])?
+  finished=got==0
+  d.limit+=got
+ 0
+
+// Only repository searches recognize a leading byte order mark.
+// The first read always has a full block available, even after a short read.
+Input._after_mark(block bytes,n uint) uint!read uses io alloc sync:
  while n<3:
-  more=file.read_into(block[n..])?
+  more=read(block[n..])?
   if more==0:
    finished=true
-   return n
+   break
   n+=more
- if block[1]!=0xbb||block[2]!=0xbf: return n
- if n==3: return file.read_into(block)?
+ if n>=2&&(block[0]==0xff&&block[1]==0xfe||block[0]==0xfe&&block[1]==0xff):
+  raw=vec.with_cap<byte>(block.len)
+  raw.extend_slice(block[2..n])
+  raw.grow_zeros(block.len)
+  d=Utf16{=raw limit=n-2 little=block[0]==0xff first=true}
+  return _converted(block,d)?
+ if n<3||block[0]!=0xef||block[1]!=0xbb||block[2]!=0xbf: return n
+ if n==3: return read(block)?
  bytes.copy_within(block,0,3,n-3)
  n-3
 
-// A NUL anywhere in the file cancels earlier matches.
-Input.text(block bytes) ?uint!read uses io:
- if finished: return 0
- n=file.read_into(block)?
- if check_mark:
-  check_mark=false
-  if n!=0&&block[0]==0xef: n=_after_mark(block,n)?
+// A NUL in the decoded text cancels earlier matches.
+Input.text(block bytes) ?uint!read uses io alloc sync:
+ n=0
+ if opt.take(&decoder) as d: n=_converted(block,d)?
+ else:
+  if finished: return 0
+  n=read(block)?
+  if check_mark:
+   check_mark=false
+   if n!=0&&block[0] in 0xef,0xff,0xfe: n=_after_mark(block,n)?
  if n!=0&&str.index_of_byte(block[..n] as str,0)!=none: return none
  n
 
 // Only an unfinished match can cross a read boundary. Once a line matches,
 // skip to its newline before looking for the next one.
-fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
+fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc sync:
  filled=0
  hits=0
  skip=false
@@ -87,7 +168,7 @@ fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
 // Batch complete lines for the pattern's prefilter. Stream the last partial line
 // across full reads so the next block is available without moving a suffix.
 regex_hits(file *Input,block bytes,wide *lines.Matcher,
- pattern const *lines.Pattern) ?uint!read uses io alloc:
+ pattern const *lines.Pattern) ?uint!read uses io alloc sync:
  start=0
  filled=0
  hits=0
@@ -151,17 +232,20 @@ Worker.flush() bool uses io sync:
  output.clear()
  true
 
-Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+Worker._count(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query) uint!io uses io alloc sync:
  file=fs.open(path) !open: fail io
  if q.redirected:
   same=fs.same_regular_file(file.fd,1) !io|unsupported: fail io
-  if same: return
- input=Input{=file check_mark=repo}
+  if same: return 0
+ input=Input{=file ready=ready.as_ref() check_mark=repo}
  key=q.needle.as_str()
  found=if key.len!=0: fixed_hits(&input,block,key) !read: fail io
  else: regex_hits(&input,block[..],wide,&q.pattern) !read: fail io
  input.file.close_checked() !write: fail io
- hits=found else return
+ found??0
+
+Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+ hits=_count(path,block,wide,q)?
  if hits!=0:
   output.push(path)
   output.push_byte(0)
@@ -359,7 +443,15 @@ test "a busy worker can join a listing but must stop at cancellation":
  batch.push(Folder{name=str.buf_from(dir)})
  owner.publish(&batch,none)
  assert(worker.ready.as_ref().try_send(1))
+ input=Input{file=fs.open(path)? ready=owner.ready.as_ref()}
+ chunk byte[1]
+ assert(input.text(chunk[..])?==1)
  worker.ready.as_ref().shutdown()
+ stopped=false
+ _=input.text(chunk[..]) !read:
+  stopped=true
+  none
+ assert(stopped)
  q=Query{needle=str.buf_from("match")}
  wide=lines.matcher(&q.pattern)
  block=vec.zeros<byte>(64)

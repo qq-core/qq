@@ -18,6 +18,8 @@ QUERIES = {
     "rare": ("fixed", "start_kernel(void)"),
     "decl": ("regex", r"^[ \t]*(struct|union|enum)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\{"),
 }
+UTF16_MARKS = (b"\xff\xfe", b"\xfe\xff")
+UTF8_MARK = b"\xef\xbb\xbf"
 COVERAGE_QUERY = ("regex", "$")
 REFERENCE_CASES = (*QUERIES, "coverage")
 RULES = {
@@ -73,7 +75,7 @@ def extract(work, archive, ignore_files="fixture"):
                 if any(s.startswith(".") for s in name.parts[:-1]):
                     continue
             data = tar.extractfile(entry).read()
-            if not all_files and (b"\0" in data or data.startswith(b"\xef\xbb\xbf") or "\n" in entry.name):
+            if not all_files and (b"\0" in data or data.startswith(UTF8_MARK) or "\n" in entry.name):
                 continue
             out = tree.joinpath(*name.parts[1:])
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -120,6 +122,12 @@ def raise_io(error):
     raise error
 
 
+def repository_text(data):
+    if data.startswith(UTF16_MARKS):
+        return data.decode("utf-16", "replace").removeprefix("\ufeff").encode()
+    return data.removeprefix(UTF8_MARK)
+
+
 def scan_projection(tree, page_size, visit=None, *, ignore_files="fixture"):
     """Hash the tree and count file pages for each cache budget."""
     h = hashlib.sha256()
@@ -128,12 +136,11 @@ def scan_projection(tree, page_size, visit=None, *, ignore_files="fixture"):
     for rel, data, rule in files(tree, h, all_files=all_files):
         count = (len(data) + page_size - 1) // page_size
         pages["full"] += count
-        # A search may stop at the first NUL. Omit the whole file from both tier budgets.
-        if all_files and b"\0" in data:
-            count = 0
+        # A NUL can stop a scan early. Count file pages in each mode that reads the full text.
+        binary = all_files and b"\0" in data
         parts = rel.split("/")
         byte = not any(part.startswith(".") for part in parts)
-        if byte:
+        if byte and not binary:
             pages["byte"] += count
         if ignore_files != "fixture":
             # In this archive the root tags rule excludes one directory. Hidden files have exceptions.
@@ -147,7 +154,10 @@ def scan_projection(tree, page_size, visit=None, *, ignore_files="fixture"):
         else:
             repo = included(rel)
         if repo:
-            pages["repo"] += count
+            if all_files and data.startswith(UTF16_MARKS):
+                binary = b"\0" in repository_text(data)
+            if not binary:
+                pages["repo"] += count
         if visit is not None:
             modes = ["byte"] if byte else []
             if repo:
@@ -210,10 +220,10 @@ def check_projection(corpus):
 
 
 def counts_for(data, mode):
+    if mode == "repo":
+        data = repository_text(data)
     if b"\0" in data:
         return {}
-    if mode == "repo":
-        data = data.removeprefix(b"\xef\xbb\xbf")
     results = {k: line_count(data, *q) for k, q in QUERIES.items()}
     results["coverage"] = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
     return results
@@ -231,7 +241,7 @@ def reference(work, ignore_files="fixture"):
         key = os.fsencode(rel)
         results = counts_for(data, modes[0])
         for mode in modes:
-            if mode != modes[0] and data.startswith(b"\xef\xbb\xbf"):
+            if mode != modes[0] and data.startswith((UTF8_MARK, *UTF16_MARKS)):
                 results = counts_for(data, mode)
             stats[mode]["files"] += 1
             stats[mode]["bytes"] += len(data)

@@ -93,13 +93,20 @@ class CacheState(unittest.TestCase):
             (tree / "tags/Makefile").write_bytes(b"spin_lock\n")
             (tree / "data").write_bytes(b"\0" + b"spin_lock\n" * 4)
             (tree / "mark").write_bytes(b"\xef\xbb\xbf")
+            wide = b"\xff\xfe" + "spin_lock\nx".encode("utf-16-le")
+            (tree / "wide").write_bytes(wide)
             visited = {}
             _, pages = run.fixtures.scan_projection(
                 tree, 4, lambda rel, data, modes: visited.update({rel: modes}), ignore_files="linux-all"
             )
             self.assertEqual(visited, {".config": ["repo"], "tags/Makefile": ["byte"],
-                                       "data": ["byte", "repo"], "mark": ["byte", "repo"]})
-            self.assertEqual(pages, dict(page_size=4, full=16, byte=4, repo=2))
+                                       "data": ["byte", "repo"], "mark": ["byte", "repo"],
+                                       "wide": ["byte", "repo"]})
+            self.assertEqual(pages, dict(page_size=4, full=22, byte=4, repo=8))
+            self.assertEqual(run.fixtures.counts_for(wide, "byte"), {})
+            decoded = run.fixtures.counts_for(wide, "repo")
+            self.assertEqual((decoded["literal"], decoded["coverage"]), (1, 2))
+            self.assertEqual(run.fixtures.counts_for(wide + b"\0\0", "repo"), {})
             self.assertEqual(run.fixtures.counts_for(b"\0spin_lock\n", "byte"), {})
             self.assertEqual(run.fixtures.counts_for(b"\xef\xbb\xbf", "repo")["coverage"], 0)
             self.assertEqual(run.fixtures.counts_for(b"\xef\xbb\xbf", "byte")["coverage"], 1)
