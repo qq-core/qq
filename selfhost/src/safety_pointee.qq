@@ -307,11 +307,11 @@ pkg invalidate_computed(sc *SCtx,st *State,id,orig,key,via uint,store bool,fi,ln
  safety_rows.invalidate(sc,st,NO,fi,ln,col)
  slice=if via!=NO&&sc.sm.tys[via].kind==K_SLICE: via else: NO
  root=safety_split.returned_storage(sc,id)
- if root!=NO:
-  invalidate_owner(sc,st,root,guard,key,fi,ln,col,via=slice)
-  return
+ if root!=NO {invalidate_owner(sc,st,root,guard,key,fi,ln,col,via=slice);return}
+ owner,field=safety_shared_view.write_slot(sc,st,orig,key)
  ow=safety_borrow.expr_owners(sc,id,st)
- for i..ow.b.len: invalidate_owner(sc,st,ow.b[i],guard,key,fi,ln,col,slice_id=slice_id,via=slice)
+ for o in ow.b:
+  invalidate_owner(sc,st,o,guard,key,fi,ln,col,slice_id=slice_id,field=if o==owner: field else: 0,via=slice)
 
 // An index through *Vec can write the vector. Keep only previously inherited edges.
 _inherited_place(sm *Sema,st *State,id,root uint) bool:

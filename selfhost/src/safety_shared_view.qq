@@ -7,42 +7,99 @@ const _SHARED=3 <<62
 pkg tagged(field uint) bool: field>=_SHARED
 
 _slot(sc *SCtx,st *State,id uint) (uint,uint):
- sm=sc.sm;ei=sm.einfo[id]
+ sm=sc.sm;ei=&sm.einfo[id]
  if ei.rk!=RK_FIELD: return (NO,0)
- base=sm.einfo[sm.ctx.exprs[id].a]
+ base=&sm.einfo[sm.ctx.exprs[id].a]
  if base.rk!=RK_LOCAL||base.ty==NO||sm.tys[base.ty].kind!=K_STRUCT||base.r1==sc.self_vid: return (NO,0)
  if base.r1>=st.flags.len||(st.flags[base.r1]&(FL_ALIAS|FL_PAL|FL_EDGED|FL_STORED))!=0: return (NO,0)
  (base.r1,_SHARED|(ei.r2+1))
 
 pkg borrow(sc *SCtx,st *State,id,root uint) uint:
- sm=sc.sm;ex=sm.ctx.exprs[id];ty=sm.einfo[id].ty
- if ex.kind!=EK_CALL||ex.ival!=0||!sm.is_ptr(ty)||!sm.tys[ty].flag||!safety_borrow.checked_caller(sc): return 0
- ci=sm.einfo[ex.a]
- if ci.rk!=RK_METHOD||ci.r2!=0||sc.sum.ret_b[ci.r1]!=1: return 0
- getter=sm.fns[ci.r1]
- if getter.name!="as_ref"||getter.par_n!=0||getter.recv==NO||!lambda.is_par_mod(sm.ctx,getter.module): return 0
- owner=sm.structs[getter.recv];recv=sm.ctx.exprs[ex.a].a;rt=sm.einfo[recv].ty
- if !owner.is_mono||owner.orig_mod!=getter.module||owner.orig_name!="Shared"||owner.orig_n!=1: return 0
- if rt==NO||sm.tys[rt].kind!=K_STRUCT||sm.tys[rt].a!=getter.recv: return 0
- v,f=_slot(sc,st,recv)
+ v,f=_getter(sc,st,id)
  if v==root: f else: 0
 
-pkg write_slot(sc *SCtx,st *State,recv,key uint) (uint,uint):
- if st.borrows.len==0||!safety_borrow.checked_caller(sc): return (NO,0)
+_shared(sm *Sema,sid uint) bool:
+ owner=&sm.structs[sid]
+ owner.is_mono&&owner.orig_n==1&&owner.orig_name=="Shared"&&lambda.is_par_mod(sm.ctx,owner.orig_mod)
+
+_getter(sc *SCtx,st *State,id uint) (uint,uint):
+ sm=sc.sm;ex=&sm.ctx.exprs[id];ty=sm.einfo[id].ty
+ if ex.kind!=EK_CALL||ex.ival!=0||!sm.is_ptr(ty)||!sm.tys[ty].flag||!safety_borrow.checked_caller(sc): return (NO,0)
+ ci=&sm.einfo[ex.a]
+ if ci.rk!=RK_METHOD||ci.r2!=0||sc.sum.ret_b[ci.r1]!=1: return (NO,0)
+ getter=&sm.fns[ci.r1]
+ if getter.name!="as_ref"||getter.par_n!=0||getter.recv>=sm.structs.len: return (NO,0)
+ sid=getter.recv;recv=sm.ctx.exprs[ex.a].a
+ if sm.structs[sid].orig_mod!=getter.module||!_shared(sm,sid): return (NO,0)
+ rt=sm.einfo[recv].ty
+ if rt==NO||sm.tys[rt].kind!=K_STRUCT||sm.tys[rt].a!=sid: return (NO,0)
+ _slot(sc,st,recv)
+
+// Only an existing pinned view can survive a write to a sibling.
+_pinned(st *State) bool:
+ for i..st.borrows.len: if tagged(st.borrows[i].field): return true
+ false
+
+pkg write_slot(sc *SCtx,st *State,recv,key uint) (uint,uint) uses alloc:
+ if !_pinned(st)||!safety_borrow.checked_caller(sc): return (NO,0)
  sm=sc.sm;call=key^(1<<30)
+ if call==recv&&sm.einfo[recv].rk==RK_FIELD: return _sibling(sc,st,recv,false)
  if call>=sm.einfo.len||sm.ctx.exprs[call].kind!=EK_CALL: return (NO,0)
- ce=sm.ctx.exprs[call].a;ci=sm.einfo[ce]
+ ce=sm.ctx.exprs[call].a;ci=&sm.einfo[ce]
+ if ci.rk==RK_FN&&sm.einfo[recv].rk==RK_FIELD:
+  ex=&sm.ctx.exprs[call]
+  for i..sm.ctx.explicit_args(ex):
+   arg=&sm.ctx.exprs[sm.ctx.cargs[ex.d+i].val]
+   if arg.kind==EK_ADDROF&&arg.a==recv: return _address(sc,st,recv,ci.r1)
+  return (NO,0)
  if ci.rk!=RK_METHOD||ci.r2!=0||sm.ctx.exprs[ce].a!=recv: return (NO,0)
- fid=ci.r1;sig=sm.fns[fid]
+ fid=ci.r1;sig=&sm.fns[fid]
  if sc.sum.closes_slot(fid,0)||sc.sum.arena_mutates_slot(fid,0)||(sc.sum.backing_mut[fid]&1)!=0: return (NO,0)
  if sc.sum.stores_to_global(fid,0)||((sig.inf_eff|sig.decl_eff)&EFF_MEM)!=0: return (NO,0)
- ei=sm.einfo[recv]
+ ei=&sm.einfo[recv]
  // An inline scalar receiver cannot reach a sibling handle's backing.
  if safety_field.flat_record(sm,ei.ty,false): return _slot(sc,st,recv)
  // The const receiver rule already identifies writes to synchronized storage.
- if ei.rk!=RK_LOCAL||!sm.is_ptr(ei.ty)||!sm.tys[ei.ty].flag||!validate_const.sync_call(sm,fid,false)||(ei.r1<st.inv_own.len&&st.inv_own[ei.r1].own!=NO): return (NO,0)
+ if !validate_const.sync_call(sm,fid,false): return (NO,0)
+ _pin(sc,st,recv)
+
+_pin(sc *SCtx,st *State,id uint) (uint,uint):
+ sm=sc.sm;ei=&sm.einfo[id]
+ if ei.rk!=RK_LOCAL: return _getter(sc,st,id)
+ if !sm.is_ptr(ei.ty)||!sm.tys[ei.ty].flag: return (NO,0)
+ if ei.r1<st.inv_own.len&&st.inv_own[ei.r1].own!=NO: return (NO,0)
  edge=safety_field.sole_borrow(st,ei.r1) else return (NO,0)
  if tagged(edge.field)&&!edge.inherited: (edge.own,edge.field) else: (NO,0)
+
+// Replacing a handle only writes its own slot. Passing its address can
+// reach a cloned handle, even inside a record with no borrowed fields.
+_sibling(sc *SCtx,st *State,id uint,address bool) (uint,uint) uses alloc:
+ owner,field=_slot(sc,st,id)
+ sm=sc.sm;ty=sm.einfo[id].ty
+ if owner==NO||ty==NO||ty==T_ERR: return (NO,0)
+ if !address: return if safety_util.is_send_ty0(sm,ty): (owner,field) else: (NO,0)
+ use seen=vec.new<uint>()
+ if !safety_util.is_send_ty(sm,ty,&seen): return (NO,0)
+ for t in seen:
+  if sm.tys[t].kind==K_STRUCT&&_shared(sm,sm.tys[t].a): return (NO,0)
+ (owner,field)
+
+// Address arguments must also preserve backing and stay within the call.
+_address(sc *SCtx,st *State,id,f uint) (uint,uint) uses alloc:
+ sm=sc.sm;sig=&sm.fns[f];sum=sc.sum
+ if sig.has_trust||sig.has_arena_trust||sig.calls_extern||sig.par_n>=64||((sig.inf_eff|sig.decl_eff)&EFF_MEM)!=0: return (NO,0)
+ if (sum.closes_arg[f]|sum.arena_mut[f]|sum.backing_mut[f])!=0: return (NO,0)
+ if (sum.ret_b[f]|sum.ret_a[f]|sum.stores_global[f])!=0||sum.stores.has(f)||sum.stores_a.has(f): return (NO,0)
+ _sibling(sc,st,id,true)
+
+pkg separate(sc *SCtx,st *State,left,right,f uint) bool uses alloc:
+ ctx=sc.sm.ctx;a=&ctx.exprs[left];b=&ctx.exprs[right]
+ if (a.kind!=EK_ADDROF&&b.kind!=EK_ADDROF)||!safety_borrow.checked_caller(sc): return false
+ pin,place=if a.kind==EK_ADDROF: (right,a.a) else: (left,b.a)
+ root,slot=_pin(sc,st,pin)
+ if root==NO: return false
+ owner,field=_address(sc,st,place,f)
+ root==owner&&slot!=field
 
 _has_edge(v *Vec<BEdge>,e BEdge) bool:
  for item in *v:

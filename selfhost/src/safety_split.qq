@@ -437,17 +437,19 @@ sibling_args(sc *SCtx,st *State,id,i,j uint,chain *uint) bool uses alloc:
  if sm.fns[f].recv!=NO||i>=n||j>=n: return false
  lhs=ctx.cargs[ex.d+i].val;rhs=ctx.cargs[ex.d+j].val
  a=sm.einfo[lhs];b=sm.einfo[rhs]
- if (no_escape&&_pair(sm,ex.d,n,i,j)&&ctx.exprs[lhs].kind==EK_IDENT&&ctx.exprs[rhs].kind==EK_IDENT&&
+ pair=no_escape&&_pair(sm,ex.d,n,i,j)
+ if (pair&&ctx.exprs[lhs].kind==EK_IDENT&&ctx.exprs[rhs].kind==EK_IDENT&&
   a.rk==RK_LOCAL&&b.rk==RK_LOCAL&&disjoint_locals(st,a.r1,b.r1)):
   sc.dl.proof_uses++;return true
- named=sm.einfo[lhs].rk==RK_LOCAL||sm.einfo[rhs].rk==RK_LOCAL
+ named=a.rk==RK_LOCAL||b.rk==RK_LOCAL
  direct=(ctx.exprs[lhs].kind in EK_ADDROF,EK_CALL)||(ctx.exprs[rhs].kind in EK_ADDROF,EK_CALL)
- if no_escape&&(!named||(direct&&_pair(sm,ex.d,n,i,j))):
+ if direct&&pair&&safety_shared_view.separate(sc,st,lhs,rhs,f): return true
+ if no_escape&&(!named||(direct&&pair)):
   if a=_inline_arg(sc,st,lhs):
    if b=_inline_arg(sc,st,rhs): return (a.view||b.view)&&a.root==b.root&&safety_rows.distinct_call_fields(a.slot,b.slot)
  if no_escape&&(ctx.exprs[lhs].kind==EK_SLICE||st.split_facts.len>0):
   if _ordered(sc,st,ex.d,n,sm.fns[f].par_n,i,j,chain): return true
-  if disjoint(sc,st,lhs,rhs,_pair(sm,ex.d,n,i,j)): return true
+  if disjoint(sc,st,lhs,rhs,pair): return true
  if a.rk!=RK_LOCAL||b.rk!=RK_LOCAL||a.ty==NO||b.ty==NO||!sm.is_ptr(a.ty)||!sm.is_ptr(b.ty): return false
  // Distinct inline addresses need not imply distinct stored pointers.
  (safety_field.separate_storage(st,a.r1,b.r1,false)&&!safety_arena.has_ext_mut_ptr0(sm,sm.tys[a.ty].a)&&
