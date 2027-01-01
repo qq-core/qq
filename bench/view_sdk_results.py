@@ -4,6 +4,7 @@
 
 def check_sdk_results(run, root, failures, styles):
     check_generic_cursors(run, root, failures)
+    check_loop_sources(run, root, failures, styles)
     project = root / "text-results"
     project.mkdir()
     sdk = project / "text-sdk"
@@ -82,3 +83,51 @@ refs<V>(src const []V) Refs<V>: Refs<V>{{=src}}
                 expected = f"qq_Row_take[uint]({address}{name}, {value})"
                 if expected not in output:
                     failures.append(f"Expected {expected} for {payload} in Go\n{output}")
+
+
+def check_loop_sources(run, root, failures, styles):
+    # The receiver also has iter(), but an implicit loop prefers next().
+    project = root / "loop-sources"
+    sdk = project / "sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "map.qq").write_text("""struct Map<K,V>: key K,val V
+Map<K,V>.next() ?K: none
+struct Rows: i uint
+Rows.next() ?(uint,uint): none
+Map<K,V>.into_iter() Rows: Rows{0}
+Map<K,V>.iter() Rows: Rows{0}
+""", encoding="utf-8")
+    (sdk / "str.qq").write_text("""split_once(s,t str) (const []byte,str): (s,t)
+letters(s str) str: s
+""", encoding="utf-8")
+    source = """import std/map as m
+import std/str as words
+keys(data m.Map<uint,uint>) uint:
+ for key in data: return key
+ for k,v in data.iter(): return k+v
+ 0
+drain(data m.Map<uint,uint>) uint:
+ for x in data.into_iter(): return 1
+ 0
+bytes(s str) uint:
+ a,b=words.split_once(s,s)
+ c=words.letters(s)
+ for x in a: return x as uint
+ for y in b: return y as uint
+ for z in c: return z as uint
+ 0
+"""
+    path = project / "sample.qq"
+    for prefix, suffix in (("", ""), ("import missing_peer\n", ""), ("", "other() uint: waiting()\n")):
+        path.write_text(prefix + source + suffix, encoding="utf-8")
+        if not prefix and not suffix:
+            run("check", "--no-cache", path.name, sdk=sdk, cwd=project)
+        for style in styles:
+            output = run("view", "--style", style, path.name, sdk=sdk, cwd=project)
+            text = "".join(output.split())
+            if text.count("data.iter()") != 1 or text.count(".next()") != 1:
+                failures.append(f"Expected only the explicit map iterator in {style}\n{output}")
+            if "qq |" not in output or "data.into_iter()" not in text:
+                failures.append(f"Expected draining iteration to stay in qq in {style}\n{output}")
+            if style == "go" and not all(part in text for part in ("rangea{", "range[]byte(b){", "range[]byte(c){")):
+                failures.append(f"Expected byte conversion only for b and c\n{output}")

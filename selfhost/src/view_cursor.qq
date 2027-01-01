@@ -18,13 +18,14 @@ _return(ctx const *Ctx,ty uint,param str) ?str:
 _method(ctx const *Ctx,mi uint,owner,name str) ?(uint,str,bool):
  m=ctx.mods[mi]
  record=NO
+ arity=0
  method=NO
  fallback=NO
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
   if d.kind==DK_STRUCT&&d.name==owner:
-   if record!=NO||d.b!=1||!doc.pub_decl(d): return none
-   record=d.a
+   if record!=NO||!doc.pub_decl(d): return none
+   record=d.a;arity=d.b
   if d.kind!=DK_FN: continue
   f=ctx.fndecls[d.a]
   if f.recv!=owner: continue
@@ -37,9 +38,10 @@ _method(ctx const *Ctx,mi uint,owner,name str) ?(uint,str,bool):
  if method==NO: method=fallback
  if method==NO||record==NO: return none
  f=ctx.fndecls[method]
- if (f.fallible||f.par_n!=0||f.tp_n!=0||f.rtp_n>1||f.ret>=ctx.tys.len||
+ if (f.fallible||f.par_n!=0||f.tp_n!=0||f.rtp_n!=0&&f.rtp_n!=arity||f.ret>=ctx.tys.len||
   !doc.pub_fn(ctx,m,f)): return none
- (f.ret,ctx.strs[if f.rtp_n==1: f.rtp_s else: record],f.name=="next")
+ param=if arity==1: ctx.strs[if f.rtp_n==1: f.rtp_s else: record] else: ""
+ (f.ret,param,f.name=="next")
 
 _kind(ctx const *Ctx,mi uint,owner,via str) ?byte:
  output,param,next=_method(ctx,mi,owner,via)?
@@ -70,36 +72,97 @@ _factory(ctx,root const *Ctx,mi,id uint,mod str) ?byte:
  owner=_return(ctx,f.ret,param)?
  _kind(ctx,mi,owner,"")
 
-pkg declared(ctx,root const *Ctx,w Written,data *Facts,mi uint) bool uses alloc mem:
- if w.ty>=root.tys.len: return false
+// A map can be its own cursor. Only a two-field item returned by
+// an iterator method uses the map header in the reader.
+_cursor(ctx const *Ctx,mi,ty uint) ?(uint,str):
+ if ty>=ctx.tys.len: return none
+ t=ctx.tys[ty]
+ if t.kind==TE_NAMED: return (mi,t.s)
+ if !(t.kind in TE_GENERIC,TE_QUAL): return none
+ if t.s.len==0: return (mi,t.s2)
+ m=ctx.mods[mi]
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if import_alias(imp)==t.s&&imp.target>0&&imp.target<ctx.mods.len: return (imp.target,t.s2)
+ none
+
+_pair(ctx const *Ctx,ty uint) bool:
+ if ty>=ctx.tys.len||ctx.tys[ty].kind!=TE_OPT: return false
+ item=ctx.tys[ty].a
+ item<ctx.tys.len&&ctx.tys[item].kind==TE_TUPLE&&ctx.tys[item].b==2
+
+pkg map_module(mod str) bool: mod in "map","owned_map","map_iter"
+
+pkg role(ctx const *Ctx,mi uint,mod,name,via str,container,cursor,drain uint) ?uint:
+ if !map_module(mod): return none
+ output,_,next=_method(ctx,mi,name,via)?
+ if next:
+  if !_pair(ctx,output): return view_loop.ITERATOR
+  // A direct cursor must never acquire an implicit iter() call.
+  known=view_sdk.map_role(mod,name,container,cursor,drain) ??view_loop.ITERATOR
+  return if known==container: view_loop.ITERATOR else: known
+ if via=="into_iter": return drain
+ target,owner=_cursor(ctx,mi,output)?
+ item,_,_=_method(ctx,target,owner,"next")?
+ if !_pair(ctx,item): return view_loop.ITERATOR
+ if via=="": container else: cursor
+
+// The selected declaration also tells text from a byte slice when a
+// different import or function is incomplete.
+_sequence(ctx,root const *Ctx,w Written,mi uint,go bool) ?uint:
+ call=root.exprs[w.input]
+ propagated=call.kind==EK_TRY
+ if propagated: call=root.exprs[call.a]
+ if call.kind!=EK_CALL: return none
+ ty=view_length_sdk.call_type(ctx,root,"",call,w.position,propagated,false,mi)?
+ if ty>=ctx.tys.len: return none
+ t=ctx.tys[ty]
+ if t.kind in TE_SLICE,TE_ARRAY: return 0
+ if t.kind==TE_NAMED&&t.s=="str": return if go: view_loop.GO_TEXT else: 0
+ if t.kind==TE_NAMED||t.kind==TE_GENERIC&&t.s.len==0:
+  name=if t.kind==TE_NAMED: t.s else: t.s2
+  return view_loop.map_kind(ctx,mi,root.imports[w.slot].path[4..],name)
+ none
+
+pkg declared(ctx,root const *Ctx,w Written,data *Facts,mi uint,go bool) bool uses alloc mem:
  if mi>=ctx.mods.len||!ctx.mods[mi].is_std: return false
  path=root.imports[w.slot].path
  if !str.starts_with(path,"std/")||ctx.files[ctx.mods[mi].file].sdk_name!=f"{path}.qq": return false
  if w.input!=NO:
+  if w.ty>=root.tys.len:
+   kind=_sequence(ctx,root,w,mi,go) else return false
+   data.loops.set(w.site,kind)
+   return true
   kind=_factory(ctx,root,mi,w.input,path[4..]) else return false
   data.items.set(w.site,view_item.payload(w.ty,kind))
  else:
+  if w.ty>=root.tys.len: return false
   t=root.tys[w.ty]
   via=if w.via==0: "" else: root.exprs[w.via-1].s
-  kind=_kind(ctx,mi,t.s2,via) else return false
+  name=if t.kind==TE_NAMED: t.s else: t.s2
+  if role=view_loop.map_kind(ctx,mi,path[4..],name,via):
+   data.loops.set(w.site,role)
+   return true
+  if t.kind!=TE_GENERIC||t.b!=1||data.loops.has(w.site): return false
+  kind=_kind(ctx,mi,name,via) else return false
   data.items.set(w.site,view_item.payload(root.ids[t.a],kind))
  data.loops.set(w.site,view_loop.ITERATOR)
  true
 
 // Resolve each independent import once. No nodes from the temporary context escape.
-pkg partial(root const *Ctx,items const []Written,data *Facts) uses io alloc mem:
+pkg partial(root const *Ctx,items const []Written,data *Facts,go bool) uses io alloc mem:
  for slot,imp in root.imports:
   if !str.starts_with(imp.path,"std/"): continue
   for i,w in items:
-   if !w.loop||w.slot!=slot||w.ty==NO: continue
-   _direct(root,items[i..],slot,data)
+   if !w.loop||w.slot!=slot: continue
+   _direct(root,items[i..],slot,data,go)
    break
 
-_direct(root const *Ctx,items const []Written,slot uint,data *Facts) uses io alloc mem:
+_direct(root const *Ctx,items const []Written,slot uint,data *Facts,go bool) uses io alloc mem:
  ctx=ctx_new()
  defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  if !load.direct_import(&ctx,root.files[0].path,root.files[0].src,slot=slot): return
  // The direct loader stops after parsing the selected module, before binding imports.
  for w in items:
-  if w.loop&&w.slot==slot&&!data.loops.has(w.site): _=declared(&ctx,root,w,data,1)
+  if w.loop&&w.slot==slot&&!data.loops.has(w.site): _=declared(&ctx,root,w,data,1,go)

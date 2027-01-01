@@ -35,7 +35,7 @@ pkg remember_loop(use v *View,s Stmt,ty uint) uses alloc:
   if call.kind==EK_TRY: call=exprs[call.a]
   if call.kind!=EK_CALL: return
   callee=exprs[call.a]
-  if callee.kind==EK_FIELD&&callee.s in "iter","into_iter"&&call.ival==0:
+  if callee.kind==EK_FIELD&&callee.s in "iter","iter_ref","into_iter"&&call.ival==0:
    ty=view_names.expr_type(v,callee.a,true)
    w.via=call.a+1
   else:
@@ -51,9 +51,12 @@ pkg remember_loop(use v *View,s Stmt,ty uint) uses alloc:
  if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
  if ty>=tys.len: return
  t=tys[ty]
- if t.kind!=TE_GENERIC||t.b!=1||view_names.std_module(v,t.s,t.s2,true).len==0: return
  mod,_=view_try.sdk_type(v,ty,&w.slot)
  if w.slot==NO||!str.starts_with(mod,"std/"): return
+ name=if t.kind==TE_NAMED: t.s else: t.s2
+ ns=if t.kind==TE_NAMED: "" else: t.s
+ if !view_cursor.map_module(mod[4..])&&(t.kind!=TE_GENERIC||t.b!=1): return
+ if view_names.std_module(v,ns,name,true).len==0: return
  w.ty=ty
  declared_lengths.push(w)
 

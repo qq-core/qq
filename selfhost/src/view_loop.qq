@@ -26,11 +26,11 @@ pkg checked_kind(sm *tys.Sema,t uint,go bool) uint:
  sid=sm.struct_of(t)
  if sid==NO: return ITERATOR
  si=sm.structs[sid]
- mod=safety_util.std_short_name(sm.ctx,if si.is_mono: si.orig_mod else: si.module)
+ mi=if si.is_mono: si.orig_mod else: si.module
  name=if si.is_mono: si.orig_name else: si.name
- _map_kind(mod,name) ??ITERATOR
+ map_kind(sm.ctx,mi,safety_util.std_short_name(sm.ctx,mi),name) ??ITERATOR
 
-_map_kind(mod,name str) ?uint: view_sdk.map_role(mod,name,_MAP,_MAP_ITER,_MAP_DRAIN)
+pkg map_kind(c const *Ctx,mi uint,mod,n,via str="") ?uint: view_cursor.role(c,mi,mod,n,via,_MAP,_MAP_ITER,_MAP_DRAIN)
 
 _typed(use v *View,ty uint) uint:
  with tree
@@ -50,7 +50,7 @@ _typed(use v *View,ty uint) uint:
 
 _sdk_kind(mod,name str) uint:
  if mod.len==0||name.len==0: return _INDEXED
- if mapped=_map_kind(mod,name): return mapped
+ if mapped=view_sdk.map_role(mod,name,_MAP,_MAP_ITER,_MAP_DRAIN): return mapped
  width,kind=view_sdk.item(mod,name)
  if width==2: _PAIR elif kind!=0: ITERATOR elif width>0: _SCALAR else: _INDEXED
 

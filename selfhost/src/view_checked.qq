@@ -134,7 +134,7 @@ pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Reque
  _partial(root,&retry,data,lang==GO,false)
 
 _partial(root const *Ctx,retry const *view_render.Request,data *Facts,go,text bool) bool uses io alloc mem:
- if retry.declared_lengths.len!=0: view_cursor.partial(root,retry.declared_lengths[..],data)
+ if retry.declared_lengths.len!=0: view_cursor.partial(root,retry.declared_lengths[..],data,go)
  view_length_sdk.partial(root,retry.calls[..],data,go,text)||data.buffers.len>0||data.loops.len>0
 
 _open(ctx *Ctx,path,src str) bool uses io alloc mem:
@@ -206,8 +206,10 @@ _method_type(sm *Sema,owner,id,position uint,propagated bool=false,width ?*uint=
 _declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts,go bool) uses alloc mem io:
  for w in items:
   if w.loop:
-   if data.loops.has(w.site)||
-    w.slot<sm.ctx.imports.len&&view_cursor.declared(sm.ctx,root,w,data,sm.ctx.imports[w.slot].target): continue
+   // Borrowing and draining methods can return the same cursor type.
+   if known=data.loops.get(w.site):
+    if known==NO||w.via==0: continue
+   if w.slot<sm.ctx.imports.len&&view_cursor.declared(sm.ctx,root,w,data,sm.ctx.imports[w.slot].target,go): continue
    if w.input==NO: continue
    ty=view_import_result.imported(sm,w.input,false,w.position) else continue
    if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR: data.loops.set(w.site,view_loop.checked_kind(sm,ty,go))
