@@ -143,9 +143,10 @@ _Ready.close() uses alloc:
 // A slot link is its ready turn, timer heap index or free list link.
 struct _Slot<T>: step Step,link,gen uint,task cell.Cell<?T>
 
+_earlier(a,x,b,y uint) bool: x<y||(x==y&&a<b)
+
 _before<T>(slots *vec.Vec<_Slot<T>>,a,b uint) bool:
- x=(*slots)[a].step.wake_ns;y=(*slots)[b].step.wake_ns
- x<y||(x==y&&a<b)
+ _earlier(a,(*slots)[a].step.wake_ns,b,(*slots)[b].step.wake_ns)
 
 _place<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,i,id uint):
  (*heap)[i]=id;(*slots)[id].link=i
@@ -166,16 +167,25 @@ _remove<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,id uint):
  if at!=0&&_before(slots,last,(*heap)[(at-1)>>2]):
   _rise(heap,slots,at,last)
   return
+ if at*4+1>=heap.len: _place(heap,slots,at,last)
+ else: _lower(heap,slots,at,last)
+
+_lower<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,at,last uint):
+ deadline=(*slots)[last].step.wake_ns
  while true:
   first=at*4+1
   if first>=heap.len: break
-  best=first;j=first+1
+  best=first;id=(*heap)[first]
+  when=(*slots)[id].step.wake_ns
+  j=first+1
   while j<first+4&&j<heap.len:
-   if _before(slots,(*heap)[j],(*heap)[best]): best=j
+   child=(*heap)[j]
+   due=(*slots)[child].step.wake_ns
+   if _earlier(child,due,id,when):
+    best=j;id=child;when=due
    j++
-  child=(*heap)[best]
-  if !_before(slots,child,last): break
-  _place(heap,slots,at,child);at=best
+  if !_earlier(id,when,last,deadline): break
+  _place(heap,slots,at,id);at=best
  _place(heap,slots,at,last)
 
 /// Runtime for owned tasks with a `poll(turn async.Turn<T>) async.Step` method.
@@ -262,6 +272,36 @@ Runtime<T>._poll_one(id,gen uint,owned ?T) uses alloc io net sync:
   if at!=0: _rise(&_timers,&_slots,at,id)
  if state!=PENDING_TIMER: _poller.set(id,ns.fd,ns.events)
 
+// Drop due tails first. A future replacement can only move down because
+// the node is either the root or the child of a due timer.
+Runtime<T>._expire(i,now uint) uses alloc:
+ parent=_timers[i]
+ while true:
+  id=_timers.pop() else {assert(false);return}
+  if id!=parent&&_slots[id].step.wake_ns>now:
+   _lower(&_timers,&_slots,i,id)
+   id=parent
+  if _slots[id].step.state==PENDING_IO_TIMER: _poller.disarm(id)
+  _enqueue(id)
+  if id==parent: return
+
+// The ready queue sets callback order, so the remaining heap can be visited in postorder.
+Runtime<T>._expire_due(now uint) uses alloc:
+ // Remove the root first to avoid a separate deadline scan for a lone expiry.
+ if _timers.len==0||_slots[_timers[0]].step.wake_ns>now: return
+ _expire(0,now)
+ i=0
+ while true:
+  while i<_timers.len&&_slots[_timers[i]].step.wake_ns<=now: i=4*i+1
+  while true:
+   if i==0: return
+   // Children of p occupy 4*p+1 through 4*p+4. The heap can shrink between siblings.
+   if i&3!=0&&i+1<_timers.len:
+    i++
+    break
+   i=(i-1)>>2
+   _expire(i,now)
+
 Runtime<T>._wake()!net uses alloc io net sync:
  timeout int=if _ready.head[_turn]!=0: 0 else:-1
  if _timers.len!=0&&timeout<0:
@@ -277,14 +317,7 @@ Runtime<T>._wake()!net uses alloc io net sync:
   id=_poller.ready(i);_poller.disarm(id)
   if _timers.len!=0&&_slots[id].step.state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
   _enqueue(id)
- if _timers.len!=0:
-  now=clock_ns()
-  while _timers.len!=0:
-   id=_timers[0]
-   if _slots[id].step.wake_ns>now: break
-   if _slots[id].step.state==PENDING_IO_TIMER: _poller.disarm(id)
-   _remove(&_timers,&_slots,id)
-   _enqueue(id)
+ if _timers.len!=0: _expire_due(clock_ns())
 
 /// Poll each runnable task once per turn, including I/O alongside a yielding task.
 /// A shutdown signal returns control with outstanding tasks still owned by the runtime.
@@ -312,6 +345,19 @@ Runtime<T>.run()!net uses alloc io net sync:
 Runtime<T>.close() uses alloc io:
  _active=0;_free=_UMAX;_turn=0
  _ready.close();_timers.close();_slots.close();_poller.close()
+
+test "a due timer at the end of the heap wakes with its siblings":
+ use rt=runtime<uint>()
+ for deadline in [0,1,2,9,3,10]:
+  id=rt._slots.len
+  rt._slots.push(_Slot<uint>{link=id step=Step{state=PENDING_TIMER wake_ns=deadline}})
+  rt._timers.push(id)
+ rt._expire_due(3)
+ for id in [0,1,2,4]: assert(rt._slots[id].step.state==READY)
+ assert(rt._timers.len==2&&rt._timers[0]==3&&rt._timers[1]==5)
+ assert(rt._slots[3].link==0&&rt._slots[5].link==1)
+ rt._expire_due(9)
+ assert(rt._timers.len==1&&rt._timers[0]==5&&rt._slots[5].link==0)
 
 test "closed wakeups and timer saturation":
  wc=Waker{rx=net.TcpStream{fd=-1} tx=net.TcpStream{fd=-1}}
