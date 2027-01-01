@@ -52,7 +52,6 @@ test "projected array members keep initialized storage from every predecessor":
   assert(false)
   return
  m,where=_diamond(record,array)
- defer m.close()
  assert(verify.check(&m,&types)==none)
  saved=m.code[where.missing]
  m.code[where.missing]=Inst{op=LIT ty=U64}
@@ -70,7 +69,6 @@ test "place witnesses retain the root, checked index and declared field type":
   assert(false)
   return
  m,where=_diamond(record,array)
- defer m.close()
  assert(verify.check(&m,&types)==none)
  index=m.code[where.projection].x
  member=m.code[where.field].x

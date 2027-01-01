@@ -34,7 +34,7 @@ main() int: forward(42)??0
  callee=mirv2_bridge_fixture.lower(&sm,next,&table,&layouts)
  ret=callee.blocks[0].term
  assert(ret.kind==ir.RET&&callee.code[ret.value].op==ir.CALL&&callee.code[ret.value].y==table.entries[fid].result)
- callee.close()
+ drop_val(&callee)
  layouts.begin_body()
  use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table,&layouts)
  term=body.blocks[0].term
@@ -120,7 +120,7 @@ main() uint!bad:
  assert(helper.calls.len==1)
  for block in helper.blocks:
   if block.term.kind==ir.INVOKE: assert(block.term.result_slot==none)
- helper.close()
+ drop_val(&helper)
  layouts.begin_body()
  use body=mirv2_bridge_fixture.lower(&sm,probe,&table,&layouts)
  assert(body.calls.len==1&&body.calls[0].callee==step)

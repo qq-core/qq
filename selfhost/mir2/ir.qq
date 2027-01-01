@@ -137,20 +137,6 @@ struct Mir:
  init_slots Vec<uint>
  initializers Vec<Span>
 
-Mir.close() uses alloc:
- code.close()
- blocks.close()
- args.close()
- byte_data.close()
- byte_spans.close()
- switch_cases.close()
- slots.close()
- places.close()
- views.close()
- calls.close()
- init_slots.close()
- initializers.close()
-
 /// Append a block and its ordered scalar parameters.
 /// In block 0 these are the scalar ABI inputs, with aggregate inputs skipped.
 Mir.start(params const []byte) uint uses alloc:
