@@ -45,7 +45,8 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  target=0
  leaf=Leaf{}
  fixed_int=false
- isolated=false
+ // A single equivalent string edit already matched all surrounding bytes.
+ isolated=equal&&!arm&&live.fn_undo.len==1
  if edit=edits:
   returned=false
   if arm||mod_cache_x64_proof.candidate(live,edit,&returned):
@@ -63,6 +64,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
     leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}
  if !equal&&target==0&&mod_cache_x64_proof.comparison(live):
   target=live.fn_undo[0].fid+1
+  isolated=live.saved_src.len==sm.ctx.files[live.file].src.len
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
  if edit=edits:
