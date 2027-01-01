@@ -213,7 +213,7 @@ def check_ordinary(binary, source, sdk, changed):
         raise AssertionError
 
 
-def check_validated(binary, source, sdk, changed):
+def check_validated(binary, source, sdk, changed, stage0):
     original = """import std/str
 finish(b str.Buf) uses alloc:
  assert(b.as_str()=="héllo")
@@ -230,12 +230,15 @@ main() uses alloc:
     for flags in ((), ("--no-cache", CUTOVER)):
         def check(*args, status=1, loaded=sdk):
             result = invoke(binary, source, loaded, "check", "--json", *flags, *args, status=status)
-            if result.stderr:
+            log = b"Safety CFG shadow passed\n" if stage0 and "--safety-cfg-shadow" in args else b""
+            if result.stderr != log:
                 raise AssertionError(result.stderr)
             return json.loads(result.stdout)
 
         source.write_bytes(original)
         data = check()
+        if check("--dry-run") != data:
+            raise AssertionError(data)
         if not flags:
             shadow = check("--safety-cfg-shadow")
             if not shadow.pop("safety_cfg_shadow")["ok"] or shadow != data:
@@ -301,6 +304,14 @@ def check_local_edits(binary, source, sdk, original, expected, edits, code):
         reverse = [dict(edit, file=source.name, validated=True) for edit in reversed(edits)]
         if json.loads(preview.stdout).get("edits") != reverse or source.read_bytes() != original:
             raise AssertionError(preview.stdout)
+        reported = [r for r in json.loads(preview.stdout)["errors"] if r.get("validated")]
+        fixes = []
+        for edit in edits:
+            start, end = edit["p"]
+            fixes.append(dict(line=original[:start].count(b"\n") + 1, p=edit["p"],
+                              old=original[start:end].decode(), new=edit["s"]))
+        if [r.get("fix") for r in reported] != fixes or any("suggest" in r for r in reported):
+            raise AssertionError(reported)
         dry = invoke(binary, source, sdk, "check", *flags, "--fix", "--dry-run", status=1)
         lines = [original[:edit["p"][0]].count(b"\n") + 1 for edit in edits]
         if any(f"{source.name}:{n}: ".encode() not in dry.stdout for n in lines) or source.read_bytes() != original:
@@ -312,14 +323,16 @@ def check_local_edits(binary, source, sdk, original, expected, edits, code):
         invoke(binary, source, sdk, "run", "-t", "interp")
 
 
-def reject_edits(binary, source, sdk, raw, code=None):
+def reject_edits(binary, source, sdk, raw, code=None, count=None):
     source.write_bytes(raw)
-    for flags in ((), ("--fix", "--dry-run"), ("--fix", "--atomic")):
+    for flags in ((), ("--fix",), ("--fix", "--dry-run"), ("--fix", "--atomic")):
         run = invoke(binary, source, sdk, "check", "--json", *flags, status=1)
         data = json.loads(run.stdout)
-        if code and not any(row["code"] == code for row in data["errors"]):
+        matches = sum(row["code"] == code for row in data["errors"])
+        if code and (not matches or (count is not None and count != matches)):
             raise AssertionError((raw, data))
-        if "edits" in data or any("suggest" in row or row.get("validated") for row in data["errors"]):
+        proposed = any({"suggest", "fix", "validated"} & row.keys() for row in data["errors"])
+        if data.get("fixed") or "edits" in data or proposed:
             raise AssertionError((raw, data))
         if source.read_bytes() != raw:
             raise AssertionError(source.read_bytes())
@@ -380,6 +393,9 @@ main() uses alloc:
         expected = expected.replace(old, new)
     check_local_edits(binary, source, sdk, original, expected, edits, "E130")
 
+    # A separate failed check must suppress the length edits as a group.
+    broken = original + b"bad() uses alloc:\r\n b=str.buf_new()\r\n b.close()\r\n b.close()\r\n"
+    reject_edits(binary, source, sdk, broken, "E130", count=2)
     # Each editor action may be applied separately before the next check.
     for first, left in (edits, edits[::-1]):
         a, b = first["p"]
@@ -483,11 +499,13 @@ def main():
         path = unrelated / "_core_unsafe.qq"
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
-        check_validated(args.qq.resolve(), root / "owner.qq", sdk, changed)
         check_borrow(args.qq.resolve(), root / "owner.qq", sdk)
-        check_length(args.qq.resolve(), root / "owner.qq", sdk)
         check_view(args.qq.resolve(), root / "owner.qq", sdk)
         for binary in (args.qqc, args.qq):
+            folder = root / ("stage0" if binary == args.qqc else "selfhost")
+            folder.mkdir()
+            check_validated(binary.resolve(), folder / "owner.qq", sdk, changed, binary == args.qqc)
+            check_length(binary.resolve(), root / "owner.qq", sdk)
             check_repairs(binary.resolve(), root / "owner.qq", sdk, changed, unrelated)
             check_ordinary(binary.resolve(), root / "owner.qq", sdk, changed)
     print("deferred owner transfer suggestions passed with both compilers")

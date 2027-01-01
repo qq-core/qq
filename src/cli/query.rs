@@ -1,5 +1,6 @@
 //! Source queries and transactional edits for the bootstrap CLI.
 mod check_report;
+mod repair;
 
 use super::imports::LabelPolicy;
 use super::project::SdkLookup;
@@ -130,6 +131,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     if batch.atomic && (!fix || batch.dry_run) {
         return usage("qq check: --atomic requires --fix without --dry-run");
     }
+    batch.dry_run &= fix;
     if !dead && !export_names.is_empty() {
         return usage("qq check: --export requires --dead");
     }
@@ -152,47 +154,35 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     let (mut total_fixed, mut passes, mut aborted) = (0usize, 0, false);
     let mut tm = Timings::default();
     let (ok, mut single, mut multiple) = loop {
+        let can_fix = fix && passes < 8 && !aborted;
+        let repair = !dead && ((json && !fix) || (can_fix && (batch.dry_run || batch.atomic)));
+        let mut plan = repair::Plan {
+            opts, sdk, shadow: safety_shadow, manifest: manifest_src.as_deref(), left: repair::LIMIT,
+        };
         let (mut single, mut multiple) = (None, Vec::new());
-        if mixed { tm = Timings::default(); }
         for (index, roots) in groups.iter().enumerate() {
             let mut local = Timings::default();
-            let timings = if mixed { &mut local } else { &mut tm };
             // Capture input errors for mixed human output so they stay in package order.
             let labels = LabelPolicy { capture: machine || mixed, terminal_local: !machine };
-            let input = loader::load_inputs(roots, sdk, show_t.then_some(&mut *timings), &batch.edits, labels);
+            let input = loader::load_inputs(roots, sdk, show_t.then_some(&mut local), &batch.edits, labels);
             let key = input.as_ref().ok().filter(|_| reuse).and_then(|i| cache::check_key(i, roots, opts));
             if key.as_ref().is_some_and(cache::Entry::clean) { continue; }
-            let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(timings), safety_shadow));
-            if mixed && show_t {
+            let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(&mut local), safety_shadow || repair));
+            if show_t {
                 tm.lex += local.lex;
                 tm.parse += local.parse;
                 tm.scan += local.scan;
                 tm.check += local.check;
             }
             let (ok, sm, checked, diags) = match result {
-                Ok((s, c, d)) => (!d.has_errors(), s, keep_checked.then_some(c), d),
+                Ok((s, c, d)) => (!d.has_errors(), s, Some(c), d),
                 Err((s, d)) => (false, s, None, d),
             };
             if ok && diags.items.is_empty() && let Some(key) = key { key.mark_clean(); }
             if ok && diags.items.is_empty() && !keep_checked && !fix { continue; }
-            let loaded = Loaded { primary: index == 0, report: check_report::Group::new(roots, sm, diags, ok), checked };
-            if mixed { multiple.push(loaded); } else { single = Some(loaded); }
-        }
-        let loaded = if mixed { multiple.as_mut_slice() } else { single.as_mut_slice() };
-        if fix && passes < 8 && !aborted {
-            // Every group above used the same staged bytes. Apply the next round only now.
-            let n: usize = loaded.iter_mut().map(|g| {
-                let r = &mut g.report;
-                fix::apply_fixes(&mut r.sm, &r.diags, r.files, manifest_src.as_deref(), &mut batch, machine)
-            }).sum();
-            total_fixed += n;
-            if n > 0 && !batch.dry_run { passes += 1; continue; }
-        }
-        // Export lookup errors do not belong to source checking or cutover coverage.
-        if safety_cutover {
-            for g in &mut *loaded {
-                let r = &mut g.report;
-                let report = match &g.checked {
+            let mut r = check_report::Group::new(roots, sm, diags, ok);
+            if safety_cutover {
+                let report = match &checked {
                     Some(c) => crate::check::scfg::cutover::run(c, &r.sm, &mut r.diags),
                     None => crate::check::scfg::cutover::CutoverReport::frontend_failed(0),
                 };
@@ -201,6 +191,23 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
                 r.ok &= !r.diags.has_errors();
                 r.cutover = Some(report);
             }
+            if repair && !r.ok && plan.left > 0 && let Some(c) = &checked {
+                let start = show_t.then(std::time::Instant::now);
+                plan.validate(&mut r, c, &batch);
+                if let Some(start) = start { tm.check += start.elapsed(); }
+            }
+            let loaded = Loaded { primary: index == 0, report: r, checked: if keep_checked { checked } else { None } };
+            if mixed { multiple.push(loaded); } else { single = Some(loaded); }
+        }
+        let loaded = if mixed { multiple.as_mut_slice() } else { single.as_mut_slice() };
+        if can_fix {
+            // Every group above used the same staged bytes. Apply the next round only now.
+            let n: usize = loaded.iter_mut().map(|g| {
+                let r = &mut g.report;
+                fix::apply_fixes(&mut r.sm, &r.diags, r.files, manifest_src.as_deref(), &mut batch, machine)
+            }).sum();
+            total_fixed += n;
+            if n > 0 && !batch.dry_run { passes += 1; continue; }
         }
         let mut exports = Vec::new();
         if !export_names.is_empty()

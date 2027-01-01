@@ -184,6 +184,7 @@ pub struct Diag {
     pub binding: Option<Span>,
     pub origin: Option<EffectOrigin>,
     pub fix: Option<Fix>,
+    pub(crate) validated: bool,
     pub(crate) close_help: Option<CloseHelp>,
     pub(crate) timeline: Option<Box<Timeline>>,
 }
@@ -211,6 +212,7 @@ impl DiagBag {
             mutation: None,
             binding: None,
             origin: None,
+            validated: false,
             close_help: None,
             timeline: matches!(code, "E123" | "E130" | "E132").then(Box::default),
             fix,
@@ -393,7 +395,8 @@ impl DiagBag {
                 out.push_str("]}");
             }
             if let Some(events) = &d.timeline { events.json(sm, d, out); }
-            if let Some(ref h) = d.hint {
+            if d.validated { out.push_str(",\"validated\":true"); }
+            if let Some(ref h) = d.hint && !(d.validated && d.fix.is_some()) {
                 let edit = d.timeline.as_ref().and_then(|t| t.edit).unwrap_or(d.span);
                 let _ = write!(out, ",\"suggest\":{{\"p\":[{},{}],\"s\":\"{}\"}}", edit.start, edit.end, json_esc(h));
             }

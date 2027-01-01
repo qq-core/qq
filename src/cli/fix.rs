@@ -1,5 +1,5 @@
 //! Plan each pass once. Preview and atomic checks use the same marks as direct fixes.
-use crate::span::{DiagBag, SourceMap, json_esc};
+use crate::span::{DiagBag, SourceMap, json_esc, terminal_esc};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -10,12 +10,14 @@ struct Mark<'a> {
     end: usize,
     code: &'static str,
     text: &'a str,
+    validated: bool,
 }
 
 fn group_end(group: &[Mark<'_>]) -> usize {
     group.iter().map(|m| m.end).max().unwrap()
 }
 
+#[derive(Clone)]
 pub(super) struct Edit {
     pub path: PathBuf,
     before: String,
@@ -28,9 +30,16 @@ pub(super) struct Batch {
     pub atomic: bool,
     pub edits: Vec<Edit>,
     pub preview: String,
+    pub validated: usize,
+    trial: bool,
 }
 
 impl Batch {
+    // Apply to a private copy so a failed group cannot change pending edits.
+    pub(super) fn trial(&self) -> Self {
+        Self { atomic: true, trial: true, edits: self.edits.clone(), ..Self::default() }
+    }
+
     fn stage(&mut self, path: &Path, before: &str, after: String) {
         if let Some(e) = self.edits.iter_mut().find(|e| e.path == path) {
             e.after = after;
@@ -61,7 +70,9 @@ impl Batch {
             if !self.preview.is_empty() { self.preview.push(','); }
             let _ = write!(self.preview, "{{\"file\":\"{file}\",\"p\":[{at},{end}],\"s\":\"");
             for m in group { self.preview.push_str(&json_esc(m.text)); }
-            self.preview.push_str("\"}");
+            self.preview.push('"');
+            if group.iter().all(|m| m.validated) { self.preview.push_str(",\"validated\":true"); }
+            self.preview.push('}');
         }
     }
 }
@@ -106,27 +117,37 @@ pub(super) fn apply_fixes(sm: &mut SourceMap, diags: &DiagBag, files: &[PathBuf]
         let mut seen = BTreeSet::new();
         let mut marks = Vec::new();
         for (d, fx) in fixes {
+            let validated = d.validated;
             if d.code == "E112" {
                 if let Some(pair) = f.try_marks(d.span) && seen.insert((d.span.end as usize, d.code)) {
-                    marks.extend(pair.into_iter().filter(|(_, text)| !text.is_empty()).map(|(at, text)| Mark { at, end: at, code: d.code, text }));
+                    marks.extend(pair.into_iter().filter(|(_, text)| !text.is_empty()).map(|(at, text)| Mark { at, end: at, code: d.code, text, validated: false }));
                 }
-            } else if (fx.old.is_empty() || matches!(d.code, "E010" | "E016")
+            } else if (batch.trial || validated || fx.old.is_empty() || matches!(d.code, "E010" | "E016")
                 || (d.code == "E017" && fx.old == ":" && matches!(fx.new.as_str(), "" | " "))
                 || (d.code == "E011" && fx.old == "else" && fx.new == "_")
                 || (d.code == "E111" && fx.new.is_empty() && fx.old.bytes().all(|b| matches!(b, b' ' | b'\t'))))
                 && fx.matches_source(&f.src) && seen.insert((fx.at, d.code))
             {
-                marks.push(Mark { at: fx.at, end: fx.at + fx.old.len(), code: d.code, text: &fx.new });
+                marks.push(Mark { at: fx.at, end: fx.at + fx.old.len(), code: d.code, text: &fx.new, validated });
             }
         }
         let n = seen.len();
         if n == 0 { continue; }
         // At equal offsets add error tags (E104) before the uses clause (E105).
         marks.sort_unstable_by_key(|m| (m.at, m.code, m.text));
+        batch.validated += marks.iter().filter(|m| m.validated).count();
         if batch.dry_run {
             if json {
                 batch.preview(&f.name, &marks);
                 sm.files[id.0 as usize].sdk_name = None;
+            } else {
+                for m in marks.iter().filter(|m| m.validated) {
+                    let line = f.line_number(m.at as u32);
+                    let prefix = f.src[..m.at].rsplit('\n').next().unwrap_or_default();
+                    let suffix = f.src[m.end..].split(['\r', '\n']).next().unwrap_or_default();
+                    let text = terminal_esc(&format!("{prefix}{}{suffix}", m.text));
+                    let _ = writeln!(batch.preview, "fix {}:{line}: {text}", terminal_esc(&f.name));
+                }
             }
             applied += n;
             continue;

@@ -93,6 +93,7 @@ pub(super) fn write<'a>(stdout: &mut Output, groups: impl Iterator<Item = &'a Gr
             out.push(if style.json { ',' } else { '{' });
             let _ = write!(out, "\"fixed\":{total_fixed}");
             if batch.dry_run { let _ = write!(out, ",\"edits\":[{}]", batch.preview); }
+            if ok && batch.atomic && batch.validated == total_fixed { out.push_str(",\"validated\":true"); }
             extra = true;
         }
         let dead: String = groups.map(|g| g.dead.as_str()).collect();
@@ -110,6 +111,7 @@ pub(super) fn write<'a>(stdout: &mut Output, groups: impl Iterator<Item = &'a Gr
             else { eprint!("{}", g.diags.render_human(&g.sm)); }
         }
         if total_fixed > 0 {
+            if batch.dry_run { stdout.print(format_args!("{}", batch.preview)); }
             let verb = if batch.dry_run { "would apply" } else { "applied" };
             eprintln!("qq check --fix: {verb} {total_fixed} fix(es)");
         }
