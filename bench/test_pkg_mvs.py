@@ -226,6 +226,21 @@ def pins(p):
         p.sync_checked(alpha=V, common="1.5.0")
 
 
+def registry_aliases(p):
+    # A local alias can coincide with a real package that already has a pin.
+    package(p.registry, "units")
+    p.select(common=V)
+    p.sync(common=V)
+    before = p.snapshot()
+    for args in (("add", "units@" + V, "--as", "common"), ("get", "units", "--as", "missing"),
+                 ("add", "common=units@^1.0.0", "--dry-run")):
+        row = p.query(*args, ok=False)
+        if row != {"ok": False, "err": "registry_alias_unsupported:units"} or p.snapshot() != before:
+            raise AssertionError((args, row))
+    p.query("add", "units@" + V, "--as", "units")
+    p.expect_lock(common=V, units=V)
+
+
 def add(p):
     names = ("alpha", "beta", "gamma")
     targets = ("alpha", "gamma")
@@ -470,7 +485,7 @@ def main():
     check_fixture(args.qq, "fixed", 4)
     print("settled_prefix PASS")
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
-              pins, add, versions, locked, metadata, mounted, origins, active_paths,
+              pins, add, registry_aliases, versions, locked, metadata, mounted, origins, active_paths,
               prepared_choices, joined_components, fixed_source_components, terminal_choices,
               deferred_indexes, deferred_pins,
               failed_edge_budget, conflicts, scoped_source_replay)

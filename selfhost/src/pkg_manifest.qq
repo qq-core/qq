@@ -449,11 +449,12 @@ parse_cli_spec(sp *Pool,raw str,root str,alias str,err *str) Dep uses io alloc m
    nm=if m.name.len>0: m.name else: path_base(norm_path(sp,ap))
   if !is_valid_pkg_name(nm) { *err=join2(sp,"bad_pkg:",nm);return bad}
   return Dep{name=sp.dup(nm) kind=SPEC_PATH val=sp.dup(p)}
+ // A registry lock uses the same name for imports and index lookups.
+ name=rest;version="latest"
  if at=str.index_of_byte(rest,'@'):
-  pn=rest[..at];pv=rest[at+1..]
-  if nm.len==0: nm=pn
-  if pv.len==0||!is_valid_pkg_name(nm) { *err="bad_spec";return bad}
-  return Dep{name=sp.dup(nm) kind=SPEC_VER val=sp.dup(pv)}
- if nm.len==0: nm=rest
- if !is_valid_pkg_name(nm) { *err=join2(sp,"bad_pkg:",nm);return bad}
- Dep{name=sp.dup(nm) kind=SPEC_VER val="latest"}
+  name=rest[..at]
+  if at+1==rest.len||!is_valid_pkg_name(name) { *err="bad_spec";return bad}
+  version=sp.dup(rest[at+1..])
+ elif !is_valid_pkg_name(name) { *err=join2(sp,"bad_pkg:",name);return bad}
+ if nm.len>0&&nm!=name { *err=join2(sp,"registry_alias_unsupported:",name);return bad}
+ Dep{name=sp.dup(name) kind=SPEC_VER val=version}
