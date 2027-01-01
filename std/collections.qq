@@ -28,7 +28,7 @@ Deque<T>.len() uint: _len
 /// Return `true` when the deque contains no elements.
 Deque<T>.is_empty() bool: _len==0
 /// Return the ring capacity in elements, including space reserved before the first push.
-Deque<T>.cap() uint: if _buf.len > 0: _buf.len else: _buf.cap
+Deque<T>.cap() uint: _buf.cap
 /// Remove all elements and keep the ring storage for reuse.
 Deque<T>.clear():
  if T.has_close:
@@ -43,12 +43,9 @@ Deque<T>.close() uses alloc:
  _buf.close();_head=0;_len=0
 
 Deque<T>._grow(fill T) uses alloc:
- if _buf.len==0:
-  nc=if _buf.cap>=8&&(_buf.cap & (_buf.cap - 1))==0: _buf.cap else: 8
-  _buf.grow_fill(nc,fill)
- else:
-  // Duplicating a full ring makes its logical range contiguous at the same head.
-  _buf.extend_from_within(0,_buf.len)
+ // Start with eight initialized slots even when more are reserved. Doubling keeps the same head.
+ if _buf.len>0: _buf.extend_from_within(0,_buf.len)
+ else: _buf.grow_fill(8,fill)
 
 Deque<T>._grow_owned() uses alloc:
  c=_buf.cap
@@ -70,20 +67,20 @@ Deque<T>._push_owned(v T,front bool) uses alloc:
 Deque<T>.push_back(v T) uses alloc:
  if T.has_close: _push_owned(v,false)
  else:
-  if _len==_buf.len: _grow(v)
-  mask=_buf.len - 1
-  _buf.set((_head+_len) & mask,v)
-  _len++
+  n=_len;if n==_buf.len: _grow(v)
+  mask=_buf.len-1
+  _buf[(_head+n)&mask]=v
+  _len=n+1
 
 /// Prepends `v` to the front of the deque in amortized O(1).
 Deque<T>.push_front(v T) uses alloc:
  if T.has_close: _push_owned(v,true)
  else:
-  if _len==_buf.len: _grow(v)
-  mask=_buf.len - 1
-  _head=(_head+mask) & mask
-  _buf.set(_head,v)
-  _len++
+  n=_len;if n==_buf.len: _grow(v)
+  mask=_buf.len-1
+  _head=(_head+mask)&mask
+  _buf[_head]=v
+  _len=n+1
 
 /// Removes and returns the back element, or `none` if empty.
 Deque<T>.pop_back() ?T:
@@ -425,13 +422,15 @@ test "Deque ring wraparound, growth, indexing, str and struct types":
  assert(d.set(4,777)&&(d.get(4) ??0)==777&&!d.set(10,1))
  v=d.to_vec()
  assert(v.len==10&&v[0]==96&&v[4]==777&&v[9]==204)
- // Exercise steady-state wraparound without growing, then push past growth.
- d2=deque_with_cap<uint>(8);assert(d2.cap()==8)
+ // Wrap in the first eight slots, fill the reservation, then grow past it.
+ d2=deque_with_cap<uint>(31);assert(d2.cap()==32)
  for i..64:
   d2.push_back(i)
   if i>=5: assert((d2.pop_front() ??999)==i - 5)
- assert(d2.len()==5&&d2.cap()==8)
- for i..30: d2.push_front(1000+i)
+ assert(d2.len()==5&&d2._buf.len==8&&d2.cap()==32)
+ for i..30:
+  d2.push_front(1000+i)
+  if i<27: assert(d2.cap()==32)
  assert(d2.len()==35&&d2.cap()==64&&(d2.front() ??0)==1029&&(d2.back() ??0)==63)
  d2.clear();assert(d2.is_empty()&&d2.cap()==64&&d2.pop_back()==none)
  ds=deque_new<str>();ds.push_back("mid");ds.push_front("first");ds.push_back("last")
