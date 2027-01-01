@@ -1,12 +1,45 @@
 import std/box
 import std/mem
 import std/opt
+import std/str
 import std/vec
 
 // Keep test state out of the modules imported by library clients.
 mut _drops=0
 struct _Owner: tag uint
 _Owner.close() uses state: _drops=_drops*10+tag
+
+struct _SourceRow: key str.Buf,payload vec.Vec<_Owner>,rest _Owner
+struct _Parts: key str.Buf,payload vec.Vec<_Owner>
+
+test "taking two fields leaves the row and iterator tail to drop their remaining owners":
+ _drops=0
+ rows=vec.new<_SourceRow>()
+ for i in 0..3:
+  key=str.buf_new()
+  key.push_byte((i+1) as byte)
+  payload=vec.new<_Owner>()
+  payload.push(_Owner{2*i+2})
+  rows.push(_SourceRow{key=key payload=payload rest=_Owner{2*i+1}})
+ parts=vec.new<_Parts>()
+ for row in rows.into_iter():
+  key_addr=(&row.key[0]) as uint
+  data_addr=row.payload.ref(0) as uint
+  parts.push(_Parts{key=row.key.take() payload=row.payload.take()})
+  assert(row.key.len==0&&row.key.cap==0&&row.payload.len==0&&row.payload.cap==0)
+  assert(row.rest.tag==2*parts.len-1)
+  p=parts.ref(parts.len-1)
+  assert(p.key.len==1&&p.payload.len==1)
+  assert(((&p.key[0]) as uint)==key_addr&&(p.payload.ref(0) as uint)==data_addr)
+  if parts.len==2 {assert(_drops==1);break}
+ // Each visited row closes its sibling. The iterator closes the last row in reverse field order.
+ assert(parts.len==2&&_drops==1356)
+ _drops=0
+ for i in 0..parts.len:
+  p=parts.ref(i)
+  assert(p.key[0] as uint==i+1&&p.payload.ref(0).tag==2*i+2)
+ parts.close()
+ assert(_drops==24||_drops==42)
 
 test "nested box replacements keep the slot and transfer each allocation":
  _drops=0
