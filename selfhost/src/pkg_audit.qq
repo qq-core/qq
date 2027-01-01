@@ -68,10 +68,10 @@ struct AuditW:
  mid,mask,containers,decl uint
  err str
  expanded map.U64Map
- refs Vec<Ref>
+ refs,choices Vec<Ref>
  methods Vec<Method>
 AuditW.close() uses alloc:
- expanded.close();refs.close()
+ expanded.close();refs.close();choices.close()
  methods.close();scope.close()
 
 // Keep an uncertain implicit receiver conservative in a package summary.
@@ -145,18 +145,19 @@ _import_method_eff(w *AuditW,id uint,method Method,keep uint=0,d uint=0) uses al
  if !method.cleanup: w.methods.push(method)
 
 _import_type_eff(w *AuditW,id uint,method Method=Method{}) uses alloc:
- te=w.ctx.tys[id]
- if !(te.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return
- r=Ref{=id ty=true =method}
- if te.kind!=TE_NAMED&&te.s.len>0 {_import_member_eff(w,r);return}
+ if pkg_audit_bounds.named(w.ctx.tys[id]): _type_ref(w,Ref{=id ty=true =method})
+
+_type_ref(w *AuditW,r Ref) uses alloc:
+ if r.owner(w.ctx).len>0 {_import_member_eff(w,r);return}
  name=r.member(w.ctx)
- if !w.scope.imported(w.ctx,w.params,name): return
+ if !w.scope.imported(w.ctx,w.params,name,r.ty&&w.ctx.tys[r.id].kind==TE_GENERIC): return
  if !w.scope.named.has(name)&&(name in "Buf","Vec"):
-  if method.name(w.ctx).len>0&&(w.containers&peer_field_types.container(name))==0:
+  if r.method.name(w.ctx).len>0&&(w.containers&peer_field_types.container(name))==0:
    r.prelude=true
    _import_member_eff(w,r)
   return
- _import_member_eff(w,r)
+ r.decl=w.decl
+ pkg_audit_bounds.queue(w.ctx,w.mid,r,&w.refs,&w.choices)
 
 AuditW._store(r Ref) uses alloc:
  if r.store==0: _cleanup(r.id)
@@ -214,6 +215,12 @@ _aw_ty(w *AuditW,tid,d uint,declared bool=true) uses alloc:
  if callable||(k in TE_GENERIC,TE_TUPLE):
   for i..te.b: _aw_ty(w,w.ctx.ids[te.a+i],d+1,declared)
  elif k in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: _aw_ty(w,te.a,d+1,declared)
+ if k==TE_ARRAY&&te.c>0:
+  use ids=vec.new<pkg_audit_bounds.Operand>()
+  if !pkg_audit_bounds.collect(w.ctx,te.c-1,d+1,&ids) {w.err="audit_depth";return}
+  for op in ids:
+   if op.cast_depth>0: _aw_ty(w,op.id,op.cast_depth,declared=false)
+   else: _type_ref(w,Ref{id=op.id})
  if callable:
   _aw_ty(w,te.c,d+1,declared)
   if te.error_contract!=0:
@@ -401,7 +408,12 @@ _audit_mod(ctx const *Ctx,mid,mask uint,
   if w.err.len>0:
    if w.unknown.n==0: sdk.failure="audit_depth"
    return w.unknown
- pkg_audit_scope.Effects{mask=w._resolve(sdk,graph,data)}
+ while true:
+  pkg_audit_bounds.expand(ctx,mid,graph,data,sdk,&w.choices,&w.refs)
+  result=w._resolve(sdk,graph,data)
+  if w.choices.len==0: return pkg_audit_scope.Effects{mask=result}
+  w.mask=result
+  w.refs.clear()
 
 // Recover the defining SDK module behind package reexports.
 AuditW._resolve(sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_forward.Sources) uint uses io alloc mem:

@@ -15,6 +15,45 @@ def check(old, new, denied, pure, run, require):
         "type ReadError=bad(*http.Conn)",
     ):
         denied(old, new, http + decl + "\n", "io net")
+    # Array bounds can name a host type even when the element is a byte.
+    for decl in (
+        "struct Row: data byte[sizeof(http.Conn)]",
+        "struct Row: data byte[(http.Conn.name as str).len]",
+        # The package walk also visits generic declarations before instantiation.
+        "_width<T>(a byte[(1 as http.Conn) as uint]) uint: a.len",
+        "struct Sink: push Fn([1+alignof(*http.Conn)]byte)",
+        "_read():\n data byte[http.Conn.size]\n _=data.len",
+    ):
+        denied(old, new, http + decl + "\n", "io net")
+    denied(old, new, "import std/http: Conn\nstruct Row: data byte[Conn.align]\n", "io net")
+    # A runtime parameter cannot hide a module in a constant length.
+    denied(old, new, "import std/http as h\n_read(h uint) uint:\n data byte[sizeof(h.Conn)]\n data.len+h\n", "io net")
+    wild = "import std/http.*\n"
+    denied(old, new, wild + "struct Row: data byte[sizeof(Conn)]\n", "io net")
+    # An unapplied generic declaration does not shadow a concrete import.
+    denied(old, new, wild + "struct Conn<T>: v T\nstruct Row: data byte[Conn.name.len]\n", "io net")
+    pure(None, new, wild + "struct Conn<T>: v T\n_read(x *Conn<byte>) uint: 1\n")
+    # A listed value or generic type leaves the concrete wildcard type visible.
+    for helper in ("Conn() uint: 0", "struct Conn<T>: v T", "struct Conn: v byte"):
+        source = wild + "import helper: Conn\nstruct Row: data byte[sizeof(Conn)]\n"
+        rc, report = run(new, source, allow="io,net", helper=helper + "\n", check_first=True)
+        expected = "pure" if helper == "struct Conn: v byte" else "io net"
+        require(rc == 0 and report["pkgs"][0]["uses"] == expected, (helper, rc, report))
+    source = wild + "import helper.*\nstruct Row: p *Conn<byte>\n"
+    rc, report = run(new, source, helper="struct Conn<T>: v T\n", check_first=True)
+    require(rc == 0 and report["pkgs"][0]["uses"] == "pure", (source, rc, report))
+    # Follow the defining SDK type through public imports before matching its kind.
+    source = "import helper: UdpSocket\nimport std/bytes.*\n_drop(s UdpSocket): _=s\n"
+    rc, report = run(new, source, allow="io", helper="pub import std/net: UdpSocket\n", check_first=True)
+    require(rc == 0 and report["pkgs"][0]["uses"] == "io", (source, rc, report))
+    # Here name is a constant. An unrelated function named read_all has no part in the length.
+    source = "import std/fs.*\nimport helper as read_all\nstruct Row: data byte[read_all.name.len]\n"
+    rc, report = run(new, source, helper='name="abc"\n', check_first=True)
+    require(rc == 0 and report["pkgs"][0]["uses"] == "pure", (source, rc, report))
+    pure(None, new, wild + "struct Row<Conn>: data byte[Conn.name.len]\n")
+    pure(None, new, wild + "struct Row<Conn>: data byte[Conn.size][sizeof(Conn)+1]\n")
+    pure(None, new, wild + "struct Conn: n uint\nstruct Row: data byte[alignof(*Conn)]\n")
+    pure(None, new, "import std/bytes\nstruct Row: data byte[sizeof(*bytes.Writer)]\n")
     denied(old, new, "struct Callback: f OwnedFn(uint) uses sync\n", "sync")
     denied(old, new, "struct Callback: f Fn() uses trap alloc io\n", "alloc io panic")
     denied(old, new, http + "struct Reader: read fn(Fn() ?http.Conn uses mem) bool\n", "io mem net")

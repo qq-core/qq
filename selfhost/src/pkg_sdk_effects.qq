@@ -12,6 +12,7 @@ CLEANUP="<cleanup>"
 ELEMENTS="<elements>"
 TRANSFER="<transfer>"
 EMPTY_BUFFER="<empty-buffer>"
+TYPE_KIND="<type-kind>"
 // Conditional operations are evaluated at the reference site. Keep these
 // flags separate from the caller's declared effects.
 HEADER_SEED=1024
@@ -19,7 +20,7 @@ MAP_SEED=2048
 MOVES_INPUT=1
 DISPLACED=2
 struct _Member:
- mask uint
+ mask,kind uint
  owner,path uint
  borrowed bool
  elements,transfer uint
@@ -217,6 +218,7 @@ Index._record(ctx const *Ctx,md Mod,path_id uint) uint uses alloc:
   elif d.kind==DK_EXTERN: value.mask=EFF_MEM|_mask(ctx,d.c,d.d)
   elif d.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
    value.owner=intern(d.name)
+   value.kind=if d.kind!=DK_IFACE&&d.b!=0: imports.PK_GTYPE else: imports.PK_TYPE
    if d.kind==DK_IFACE:
     for j in d.a..d.a+d.b:
      im=ctx.imethods[j]
@@ -471,6 +473,7 @@ Index._effects(path,name uint,method str,argc,depth uint,discard bool=false,
   if v.path==0||v.owner!=0:
    if method.len==0: return v.mask
    if method==TRANSFER: return v.transfer
+   if method==TYPE_KIND: return v.kind
    if method==ELEMENTS:
     if v.count!=0&&!v.resolved: _=_cleanup(id,name,depth)
     return _members[slot].elements

@@ -253,9 +253,7 @@ pkg Scope.params(ctx const *Ctx,index uint) Params:
  if p.recv_n==0&&f.recv.len>0:
   if slot=local.get(f.recv):
    r=ctx.decls[slot]
-   if r.kind in DK_STRUCT,DK_ENUM:
-    p.recv_s=r.a
-    p.recv_n=r.b
+   if r.kind in DK_STRUCT,DK_ENUM: return Params{f.tp_s f.tp_n r.a r.b}
  p
 
 pkg Params.has(ctx const *Ctx,name str) bool:
@@ -263,8 +261,10 @@ pkg Params.has(ctx const *Ctx,name str) bool:
  for i..recv_n: if ctx.strs[recv_s+i]==name: return true
  false
 
-pkg Scope.imported(ctx const *Ctx,p Params,name str) bool:
- tys.scalar_by_name(name)==NO&&!local.has(name)&&!p.has(ctx,name)
+pkg Scope.imported(ctx const *Ctx,p Params,name str,generic bool) bool:
+ if !generic&&(tys.scalar_by_name(name)!=NO||p.has(ctx,name)): return false
+ if slot=local.get(name): return generic!=(params(ctx,slot).tp_n>0)
+ true
 
 // Keep syntax positions across mutations of the audit state.
 pkg struct Effects: mask,slot,start,n uint,callable bool
@@ -297,13 +297,13 @@ pkg Method.name(ctx const *Ctx) str:
 pkg struct Ref: slot,id,call,decl uint,ty,prelude bool,method Method,store,steps uint
 pkg Ref.member(ctx const *Ctx) str:
  if !ty: return ctx.exprs[id].s
- t=ctx.tys[id]
- if t.kind==TE_NAMED: t.s else: t.s2
+ t=&ctx.tys[id]
+ if t.kind in TE_NAMED,TE_ARRAY: t.s else: t.s2
 
 pkg Ref.owner(ctx const *Ctx) str:
  if prelude: return if member(ctx)=="Buf": "std/str" else: "std/vec"
- if ty: return if ctx.tys[id].kind==TE_NAMED: "" else: ctx.tys[id].s
- e=ctx.exprs[id]
+ if ty: return if ctx.tys[id].kind in TE_NAMED,TE_ARRAY: "" else: ctx.tys[id].s
+ e=&ctx.exprs[id]
  if e.kind==EK_FIELD: ctx.exprs[e.a].s else: ""
 
 // Bind a named or positional SDK argument to its source expression.

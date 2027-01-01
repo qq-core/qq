@@ -1,0 +1,75 @@
+/// Array lengths resolve type operands in the declaring module, outside runtime scopes.
+import ast.*
+import pkg_audit_scope: Ref
+
+// A simple T.size or T.align bound stores the type name on the array itself.
+pkg named(t TyExpr) bool:
+ t.kind in TE_NAMED,TE_QUAL,TE_GENERIC||t.kind==TE_ARRAY&&(t.s2 in "size","align")
+
+// A type operand is an expression reference. A cast stores its target type and traversal depth.
+pkg struct Operand: id,cast_depth uint
+
+// Follow the operand forms accepted by consts.eval_const and consts.resolve_type_node.
+pkg collect(ctx const *Ctx,id,d uint,ids *Vec<Operand>,ty bool=false) bool uses alloc:
+ if id>=ctx.exprs.len: return true
+ if d>256: return false
+ e=&ctx.exprs[id]
+ if ty:
+  if e.kind==EK_IDENT||e.kind==EK_FIELD&&ctx.exprs[e.a].kind==EK_IDENT: ids.push(Operand{=id})
+  elif e.kind==EK_DEREF: return collect(ctx,e.a,d+1,ids,true)
+  elif e.kind==EK_STRUCT&&e.flag:
+   for i..e.c:
+    if !collect(ctx,ctx.lfields[e.b+i].val,d+1,ids,true): return false
+ elif e.kind==EK_FIELD:
+  if e.s=="len": return collect(ctx,e.a,d+1,ids)
+  if reflect.is_any_ty_prop(e.s): return collect(ctx,e.a,d+1,ids,true)
+ elif e.kind in EK_CAST,EK_UNARY,EK_BINARY:
+  if !collect(ctx,e.b,d+1,ids): return false
+  if e.kind==EK_CAST: ids.push(Operand{id=e.a cast_depth=d+1})
+  if e.kind==EK_BINARY: return collect(ctx,e.c,d+1,ids)
+ elif e.kind==EK_CALL&&e.c==0:
+  callee=&ctx.exprs[e.a]
+  if callee.kind!=EK_IDENT: return true
+  if e.ival==1&&callee.s in "sizeof","alignof": return collect(ctx,ctx.cargs[e.d].val,d+1,ids,true)
+  if e.ival==2&&callee.s=="umulh":
+   for i..2:
+    if !collect(ctx,ctx.cargs[e.d+i].val,d+1,ids): return false
+ true
+
+// A parsed type with one candidate needs no lookup. An expression like
+// m.name can also be a module constant, even with just one wildcard.
+pkg queue(ctx const *Ctx,mid uint,r Ref,refs,choices *Vec<Ref>) uses alloc:
+ md=ctx.mods[mid]
+ r.slot=NO
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  if !pkg_policy.matches_import(ctx,ctx.imports[i],"",r.member(ctx)): continue
+  if r.slot!=NO {choices.push(r);return}
+  r.slot=i
+ if r.slot==NO: return
+ if r.ty: refs.push(r) else: choices.push(r)
+
+// A listed value cannot hide a wildcard type. A concrete type and an
+// applied one can also come from different modules under the same name.
+pkg expand(ctx const *Ctx,mid uint,graph *pkg_forward.Index,data pkg_forward.Sources,
+ sdk *pkg_sdk_effects.Index,choices,refs *Vec<Ref>) uses alloc io mem:
+ for r in choices: _select(ctx,ctx.mods[mid],graph,data,sdk,r,refs)
+ choices.clear()
+
+_select(ctx const *Ctx,md Mod,graph *pkg_forward.Index,data pkg_forward.Sources,
+ sdk *pkg_sdk_effects.Index,r Ref,refs *Vec<Ref>) uses alloc io mem:
+ name=r.member(ctx)
+ lookup=pkg_sdk_receivers.Lookup{}
+ kind=if r.ty&&ctx.tys[r.id].kind==TE_GENERIC: imports.PK_GTYPE else: imports.PK_TYPE
+ start=refs.len
+ for pass..2:
+  for i in md.imp_s..md.imp_s+md.imp_n:
+   im=ctx.imports[i]
+   if (im.kind==IK_ALL)!=(pass==1)||!pkg_policy.matches_import(ctx,im,"",name): continue
+   peer=NO
+   path=lookup.resolve(ctx,sdk,graph,data,im,name,false,&peer)
+   if path!=0:
+    if sdk.effects(path,name,pkg_sdk_effects.TYPE_KIND,0)!=kind: continue
+   elif peer==NO||graph.member(ctx,im,name,data,kind,caller=md.origin)==NO: continue
+   r.slot=i
+   refs.push(r)
+  if refs.len>start: return
