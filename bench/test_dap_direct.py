@@ -1,4 +1,4 @@
-"""Stop and step in Clang-free program and selected-test launches on Linux."""
+"""Check direct Linux launches and selected tests with and without C link inputs."""
 
 import argparse
 import os
@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from test_dap import ROOT, session
+from test_dap import ROOT, require, session
 
 SOURCE = """probe(n uint) uint:
  doubled=n*2
@@ -24,27 +24,38 @@ test "also selected":
 test "selected":
  assert(probe(7)==19)
 """
+PAYLOAD = """read(n uint) uint!bad(uint):
+ if n==0: fail bad(41)
+ n
+
+test "also selected": assert(false)
+
+test "selected":
+ value=read(0) catch bad(v): v
+ assert(value==41)
+"""
 ARCH = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
 
 
 def debug(opts, src, **selector):
     with session(opts, src.parent) as client:
         thread, top = client.stop_at(src.name, src, 3, direct=True, **selector)
-        assert "probe" in top["name"], top
+        require("probe" in top["name"], top)
         # GDB 14 can report a module path without sending a process event.
         module = top.get("moduleId")
         if not isinstance(module, str) or not Path(module).is_absolute():
             module = client.event("process")["name"]
         binary = Path(module).read_bytes()
-        assert binary[:4] == b"\x7fELF" and int.from_bytes(binary[18:20], "little") == ARCH[platform.machine()]
-        assert b".debug_loc\0" in binary and b".interp\0" not in binary
+        arch = int.from_bytes(binary[18:20], "little")
+        require(binary[:4] == b"\x7fELF" and arch == ARCH[platform.machine()], binary[:20])
+        require(b".debug_loc\0" in binary and b".interp\0" not in binary, module)
         n = 7 if selector else 6
-        assert int(client.watch(top, "doubled + n")) == 3 * n
+        require(int(client.watch(top, "doubled + n")) == 3 * n, top)
         client.request("next", threadId=thread)
         stop = client.event("stopped")
-        assert stop["reason"] == "step", stop
+        require(stop["reason"] == "step", stop)
         after = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        assert after["line"] == 4 and int(client.watch(after, "result")) == 2 * n + 5, after
+        require(after["line"] == 4 and int(client.watch(after, "result")) == 2 * n + 5, after)
         client.finish(thread)
 
 
@@ -109,7 +120,7 @@ test "selected":
     for adapter_dir, selector in ((adapter, {}), (entry.parent, {"test": "selected"})):
         with session(opts, adapter_dir) as client:
             thread, top = client.stop_at(str(entry), src / "two/item.qq", 2, cwd=str(folder), direct=True, **selector)
-            assert int(client.watch(top, "n")) == 2
+            require(int(client.watch(top, "n")) == 2, top)
             client.finish(thread)
 
 
@@ -138,7 +149,7 @@ def dependencies(opts, folder):
     for value, directory in enumerate(sources, 2):
         with session(opts, folder) as client:
             thread, top = client.stop_at(str(entry), directory / "lib.qq", 2, test="paths", direct=True)
-            assert int(client.watch(top, "n")) == value
+            require(int(client.watch(top, "n")) == value, top)
             client.finish(thread)
 
 
@@ -171,11 +182,42 @@ def step_into(opts, folder, source, module):
     with patch.dict(os.environ, QQ_STD=str(sdk)), session(opts, folder) as client:
         thread, _ = client.stop_at(str(source), source, 4, direct=True)
         client.request("stepIn", threadId=thread)
-        assert client.event("stopped")["reason"] == "step"
+        stop = client.event("stopped")
+        require(stop["reason"] == "step", stop)
         frames = client.request("stackTrace", threadId=thread)["stackFrames"]
-        assert Path(frames[0]["source"]["path"]).samefile(sdk / module), frames
-        assert Path(frames[1]["source"]["path"]).samefile(source), frames
+        require(Path(frames[0]["source"]["path"]).samefile(sdk / module), frames)
+        require(Path(frames[1]["source"]["path"]).samefile(source), frames)
         client.finish(thread)
+
+
+def selected(opts, src, direct):
+    line = PAYLOAD.splitlines().index(" assert(value==41)") + 1
+    with session(opts, src.parent) as client:
+        thread, top = client.stop_at(src.name, src, line, direct=direct, test="selected")
+        require(int(client.watch(top, "value")) == 41, top)
+        client.finish(thread)
+
+
+def link_inputs(opts, folder):
+    folder.mkdir()
+    src = folder / "main.qq"
+    # A search directory alone needs no C linker. Adding a source requires one.
+    manifest = folder / "qq.toml"
+    package = 'name = "maths"\nversion = "0.1.0"\nentry = "main.qq"\n[link]\nsearch = ["."]\n'
+    src.write_text(PAYLOAD, encoding="utf-8")
+    selected(opts, src, True)
+    manifest.write_text(package, encoding="utf-8")
+    selected(opts, src, True)
+    manifest.write_text(package + 'c_sources = ["answer.c"]\n', encoding="utf-8")
+    (folder / "answer.c").write_text("int qq_answer(void) { return 41; }\n", encoding="utf-8")
+    src.write_text(PAYLOAD + ' assert(answer()==41)\n\nextern "qq_answer" answer() i32 uses io\n', encoding="utf-8")
+    with session(opts, src.parent) as client:
+        launch = client.send("launch", program=src.name, direct=True, test="selected")
+        done = client.send("configurationDone")
+        error = client.wait("request_seq", launch)
+        require(not error["success"] and "omit direct" in error["message"], error)
+        client.response(done)
+    selected(opts, src, False)
 
 
 def main():
@@ -202,8 +244,9 @@ def main():
             with session(opts, src.parent) as client:
                 seq = client.send("launch", program=src.name, direct="true")
                 reply = client.wait("request_seq", seq)
-                assert not reply["success"] and "direct" in reply["message"], reply
-    print("PASS", opts.adapter, platform.machine(), "direct program, selected tests and stepping")
+                require(not reply["success"] and "direct" in reply["message"], reply)
+        link_inputs(opts, Path(td) / "selected test")
+    print("PASS", opts.adapter, platform.machine(), "direct program, selected tests, C link inputs and stepping")
 
 
 if __name__ == "__main__":
