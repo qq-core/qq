@@ -272,6 +272,11 @@ Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc m
  if k==SK_FAIL||(k==SK_GUARD&&st.b==GK_FAIL):
   failures[sid]=sites.len
   tag(src,lines,st.s,st.line,st.col,"fail")
+  if k==SK_FAIL&&st.b!=0:
+   operand=ctx.exprs[st.c]
+   if operand.file==st.file&&operand.col!=0&&operand.line>sites[failures[sid]].line:
+    statements[st.b-1]=sites.len
+    _=add("statement",operand.line,operand.col)
 
 Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses alloc mem:
  ctx=sm.ctx;ex=ctx.exprs[id];k=ex.kind

@@ -66,6 +66,10 @@ _fail(sm *Sema,f Frame,sid uint) uses alloc mem:
  fail_stmt=&sm.ctx.stmts[exit]
  inner=mk_s(SK_FAIL,fi,ln,col)
  inner.a=NO
+ // Coverage needs the original operand and its store after the failure
+ // has been split. Zero means this exit had no lowered payload.
+ inner.b=store+1
+ inner.c=value
  inner.s=fail_stmt.s
  *fail_stmt=inner
 

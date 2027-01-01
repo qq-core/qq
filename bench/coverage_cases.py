@@ -77,19 +77,25 @@ guard(flag bool) int uses state:
  ) else return (
   tick())
  7
+require(flag bool) int!bad(int) uses state:
+ flag else fail bad(
+  tick())
+ 7
 
 test "skip":
  calls=0
  assert(!both(false)&&either(true)&&member(1)&&!ordered(2))
  assert(fallback(7)==7&&(forward(4) ?? 0)==4&&!inline(false))
  assert(assign(7)&&guard(true)==7)
+ assert(require(true)?==7)
  assert(calls==0)
 test "take":
  calls=0
  assert(both(true)&&either(false)&&member(3)&&ordered(1))
  assert(fallback(none)==3&&forward(none)==none&&inline(true))
  assert(assign(none)&&guard(false)==3)
- assert(calls==8)
+ got=require(false) catch bad(n): n
+ assert(got==3&&calls==9)
 """
 
 ITERATORS = """\
@@ -151,19 +157,22 @@ def check_lcov(check, root):
     missed = {s['line']: s['outcome'] for s in coverage['uncovered'] if s['kind'] == 'branch'}
     if not (
         missed == {7: 'rhs', 10: 'rhs', 13: 'rhs', 16: 'rhs', 19: 'none', 22: 'none', 23: 'rhs',
-                     27: 'none', 33: 'false'}
+                     27: 'none', 33: 'false', 36: 'false'}
     ):
         raise AssertionError(missed)
-    require(lines, 'BRF:18', 'BRH:9', 'LH:23', *(f'DA:{n},0' for n in (7, 10, 13, 16, 19, 27, 33)),
+    failure = [(s['kind'], s['line']) for s in coverage['uncovered'] if s['function'] == 'require']
+    if sorted(failure) != [('branch', 36), ('error', 36), ('statement', 37)]:
+        raise AssertionError(failure)
+    require(lines, 'BRF:20', 'BRH:10', 'LH:26', *(f'DA:{n},0' for n in (7, 10, 13, 16, 19, 27, 33, 37)),
             *(f'DA:{n},1' for n in (1, 22, 23)))
     full = check(MULTILINE, '--min-coverage', '100', '--release', '--lcov', info, selected=2)
     lines = records()
-    if full['uncovered'] or kind_counts(full, 'branch') != (18, 18):
+    if full['uncovered'] or kind_counts(full, 'branch') != (20, 20):
         raise AssertionError(full)
-    require(lines, 'LH:33', 'BRH:18')
+    require(lines, 'LH:37', 'BRH:20')
     check(MULTILINE, '-k', 'take', '--lcov', info)
     lines = records()
-    require(lines, 'DA:31,1', 'DA:33,1')
+    require(lines, 'DA:31,1', 'DA:33,1', 'DA:37,1')
     if not (len([s for s in lines if s.startswith('BRDA:31,')]) == 2):
         raise AssertionError(lines)
 
