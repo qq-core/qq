@@ -13,12 +13,16 @@ import tempfile
 import time
 from pathlib import Path
 
-if __package__:
+ROOT = Path(__file__).resolve().parents[2]
+if __package__ == "bench.agent_cost":
+    from ..measure import round_orders
     from .compare_report import render_markdown
 else:
-    from compare_report import render_markdown
+    if not __package__:
+        sys.path.insert(0, str(ROOT / "bench"))
+    from measure import round_orders
+    from agent_cost.compare_report import render_markdown
 
-ROOT = Path(__file__).resolve().parents[2]
 TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
 TASK_ARGS = {
@@ -93,20 +97,22 @@ def tokenize_batch(items):
     return json.loads(proc.stdout.decode("utf-8"))
 
 
-def timed_run(cmd, cwd=None, env=None, runs=5, warmup=1):
-    times_ms = []
-    out = None
-    for i in range(warmup + runs):
-        t0 = time.perf_counter_ns()
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, check=True, timeout=60)
-        elapsed = time.perf_counter_ns() - t0
-        if i >= warmup:
-            times_ms.append(elapsed / 1e6)
-        if out is None:
-            out = r.stdout
-        elif r.stdout != out:
-            raise ValueError(f"stdout changed across runs of {cmd!r} from {out!r} to {r.stdout!r}")
-    return statistics.median(times_ms), out
+def timed_runs(commands, order, warmup):
+    # Compare raw bytes, including warmups. Text mode would normalise CRLF.
+    samples = {key: [] for key in commands}
+    outputs = {}
+    for i, keys in enumerate(order):
+        for key in keys:
+            cmd = commands[key]
+            start = time.perf_counter_ns()
+            result = subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+            elapsed = time.perf_counter_ns() - start
+            if i >= warmup:
+                samples[key].append(elapsed)
+            prior = outputs.setdefault(key, result.stdout)
+            if result.stdout != prior:
+                raise ValueError(f"stdout changed across runs of {cmd!r} from {prior!r} to {result.stdout!r}")
+    return samples, outputs
 
 
 def timed_compile(build_fn, runs=3):
@@ -163,8 +169,11 @@ def stripped_size(strip_tool, exe, args, stdout):
 
 
 def source_revision():
-    try: return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError): return None
+    try:
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return rev.stdout.strip()
 
 
 def split_qq_tests(src):
@@ -248,6 +257,11 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     has_go = bool(shutil.which("go"))
     has_py = bool(shutil.which("python3"))
 
+    if exec_runs is None:
+        # Use complete cycles of round_orders with at least nine measured rounds.
+        count = 1 + len(refs) + has_go + has_py
+        exec_runs = 12 if count in (3, 4) else 10
+
     # Collect all sources for single-pass tokenization
     tok_inputs = {}
     programs = hashlib.sha256()
@@ -309,23 +323,12 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                 "qq_pretty": counts(f"{t}:qq_pretty"),
                 "langs": {},
             }
-            expected_out = None
+            commands = {}
 
-            def record(key, src_lang, compile_ms, run_ms, bin_bytes, stdout, executable=None):
-                nonlocal expected_out
-                if expected_out is None:
-                    expected_out = stdout
-                elif stdout != expected_out:
-                    raise ValueError(f"{t} {key} printed {stdout!r}, expected {expected_out!r}")
-                lang = {
-                    **counts(f"{t}:{src_lang}"),
-                    "compile_ms": round(compile_ms, 2) if compile_ms is not None else None,
-                    "run_ms": round(run_ms, 2),
-                    "bin_bytes": bin_bytes,
-                }
-                row["langs"][key] = lang
-                if strip_tool and executable is not None:
-                    strip_checks.append((lang, executable, args, stdout))
+            def compile_program(key, ext, build):
+                ms, size, exe = timed_compile(build, runs=compile_runs)
+                commands[key] = [str(exe), *args]
+                row["langs"][key] = dict(counts(f"{t}:{ext}"), compile_ms=round(ms, 2), bin_bytes=size)
 
             out_qq = tmp_dir / f"{t}_qq"
             qq_cmd = [str(qq_bin), "build", "--release", str(tdir / "prog.qq"), "-o", str(out_qq)]
@@ -335,17 +338,13 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                     out_qq.unlink()
                 subprocess.run(qq_cmd, cwd=ROOT, env=env, capture_output=True, check=True, timeout=60)
                 return out_qq
-            cms, bsz, exe = timed_compile(build_qq, runs=compile_runs)
-            rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-            record("qq", "qq", cms, rms, bsz, stdout, exe)
 
+            compile_program("qq", "qq", build_qq)
             flags = REFERENCE_LIBS.get(t, [])
             for key, ext, compiler, opt in refs:
                 output = tmp_dir / f"{t}_{ext}"
                 cmd = [compiler, opt, str(tdir / f"prog.{ext}"), *flags]
-                cms, bsz, exe = timed_compile(lambda: build_reference(cmd, output), runs=compile_runs)
-                rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record(key, ext, cms, rms, bsz, stdout, exe)
+                compile_program(key, ext, lambda: build_reference(cmd, output))
                 row["langs"][key]["link_flags"] = flags
 
             if has_go:
@@ -356,13 +355,24 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                     subprocess.run(["go", "build", "-o", str(out_go), str(tdir / "prog.go")],
                                    capture_output=True, check=True, timeout=60)
                     return out_go
-                cms, bsz, exe = timed_compile(build_go, runs=compile_runs)
-                rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("go", "go", cms, rms, bsz, stdout, exe)
+
+                compile_program("go", "go", build_go)
 
             if has_py:
-                rms, stdout = timed_run(["python3", str(tdir / "prog.py"), *args], runs=exec_runs, warmup=warmup)
-                record("python", "py", None, rms, None, stdout)
+                commands["python"] = ["python3", str(tdir / "prog.py"), *args]
+                row["langs"]["python"] = dict(counts(f"{t}:py"), compile_ms=None, bin_bytes=None)
+
+            order = list(round_orders(commands, exec_runs, warmup))
+            row["run_order"] = order
+            samples, outputs = timed_runs(commands, order, warmup)
+            expected_out = outputs["qq"]
+            for key, lang in row["langs"].items():
+                if outputs[key] != expected_out:
+                    raise ValueError(f"{t} {key} printed {outputs[key]!r}, expected {expected_out!r}")
+                lang["run_ns"] = samples[key]
+                lang["run_ms"] = round(statistics.median(samples[key]) / 1e6, 2)
+                if strip_tool and lang["bin_bytes"] is not None:
+                    strip_checks.append((lang, Path(commands[key][0]), args, expected_out))
 
             row["stdout"] = expected_out.decode("utf-8").strip()
             results.append(row)
@@ -402,7 +412,8 @@ def main():
                                  epilog="The C and Rust CRC-32 programs require the zlib development files (-lz).")
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     ap.add_argument("--compile-runs", type=int, default=3)
-    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--runs", type=int,
+                    help="measured rounds per task (default 12 for three or four programs, 10 otherwise)")
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--markdown", action="store_true")
@@ -410,7 +421,7 @@ def main():
     ap.add_argument("--stripped-sizes", action="store_true",
                     help="verify and measure scratch copies made with llvm-strip --strip-all")
     args = ap.parse_args()
-    if min(args.compile_runs, args.runs) < 1 or args.warmup < 0:
+    if args.compile_runs < 1 or (args.runs is not None and args.runs < 1) or args.warmup < 0:
         ap.error("compile and execution runs must be positive and warmup must be nonnegative")
 
     strip_tool = shutil.which("llvm-strip") if args.stripped_sizes else None

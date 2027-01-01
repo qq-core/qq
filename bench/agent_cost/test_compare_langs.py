@@ -13,7 +13,6 @@ else:
 
 check_qq_task = compare.check_qq_task
 render_markdown = compare.render_markdown
-timed_run = compare.timed_run
 
 
 def report(tokens=True, tools=()):
@@ -84,9 +83,9 @@ class ReportTests(unittest.TestCase):
             runs = [subprocess.CompletedProcess([], 0, out) for out in outputs]
             with self.subTest(outputs=outputs, warmup=warmup), patch("subprocess.run", side_effect=runs), \
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
-                timed_run(["fixture"], runs=2 - warmup, warmup=warmup)
+                compare.timed_runs({"qq": ["fixture"]}, [("qq",), ("qq",)], warmup)
 
-    def run_with_tools(self, tools, python_stdout=b"42\n"):
+    def run_with_tools(self, tools, python_stdout=b"42\n", *, runs=1, warmup=0, events=None):
         builds = {}
 
         def invoke(cmd, **kwargs):
@@ -94,11 +93,16 @@ class ReportTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
             if "-o" in cmd:
                 dest = Path(cmd[cmd.index("-o") + 1])
+                if events is not None:
+                    events.append(("build", dest.name))
                 builds[dest.name] = cmd
                 dest.write_bytes(b"executable")
                 return subprocess.CompletedProcess(cmd, 0, b"")
             if kwargs.get("text"):
                 return subprocess.CompletedProcess(cmd, 0, "fixture")
+            if events is not None:
+                name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else Path(cmd[0]).name
+                events.append(("run", name))
             stdout = python_stdout if cmd[0] == "python3" else b"42\n"
             return subprocess.CompletedProcess(cmd, 0, stdout)
 
@@ -109,7 +113,33 @@ class ReportTests(unittest.TestCase):
                 patch.object(compare, "file_sha256", return_value="fixture"), \
                 patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
                 patch("subprocess.run", side_effect=invoke):
-            return compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0), builds
+            return compare.run_suite("qq", compile_runs=1, exec_runs=runs, warmup=warmup), builds
+
+    def test_rounds_match_process_order_after_all_builds(self):
+        exts = {"qq": "qq", "c": "c", "rust": "rs", "go": "go", "python": "py"}
+        tools = ["clang", "rustc", "go", "python3"]
+        for count in (3, 4, 5):
+            events = []
+            data, _ = self.run_with_tools(tools[:count - 1], runs=None, warmup=2, events=events)
+            runs = data["meta"]["exec_runs"]
+            self.assertGreaterEqual(runs, 9)
+            expected = []
+            for row in data["tasks"]:
+                task = row["task"]
+                keys = list(row["langs"])
+                self.assertEqual(len(keys), count)
+                expected.extend(("build", f"{task}_{exts[k]}") for k in keys if k != "python")
+                order = row["run_order"]
+                self.assertEqual(len(order), runs + 2)
+                for group in order:
+                    self.assertCountEqual(group, keys)
+                    expected.extend(("run", f"{task}_{exts[k]}") for k in group)
+                for column in zip(*order[2:]):
+                    self.assertCountEqual(column, keys * (runs // count))
+                for lang in row["langs"].values():
+                    self.assertEqual(len(lang["run_ns"]), runs)
+            self.assertEqual(events, expected)
+            self.assertIn("once per round", render_markdown(data))
 
     def test_cross_language_stdout_before_display(self):
         with self.assertRaisesRegex(ValueError, r"01_tot python printed .* expected"):
@@ -134,8 +164,9 @@ class ReportTests(unittest.TestCase):
             runs = [subprocess.CompletedProcess([], 0, out) for out in (diff, '{"ok":true}')]
             with patch("subprocess.run", side_effect=runs), self.assertRaisesRegex(ValueError, error):
                 check_qq_task("qq", "fixture.qq", {})
+        invalid = dict(ok=True, root_unsafe_blocks=False, root_uses_mem=0, ownership_errors=0, possible_leaks=0)
         runs = [subprocess.CompletedProcess([], 0, '{"total":1,"passed":1,"failed":0}'),
-                subprocess.CompletedProcess([], 0, '{"ok":true,"root_unsafe_blocks":false,"root_uses_mem":0,"ownership_errors":0,"possible_leaks":0}')]
+                subprocess.CompletedProcess([], 0, json.dumps(invalid))]
         with patch("subprocess.run", side_effect=runs), self.assertRaisesRegex(ValueError, "safety"):
             check_qq_task("qq", "fixture.qq", {})
 
@@ -244,7 +275,8 @@ class ReportTests(unittest.TestCase):
 
                 path.write_bytes(b"timed")
                 with self.subTest(rebuilt=rebuilt, target=target, digest=digest), \
-                        patch("subprocess.run", side_effect=invoke), self.assertRaisesRegex(ValueError, "timed executable"):
+                        patch("subprocess.run", side_effect=invoke), \
+                        self.assertRaisesRegex(ValueError, "timed executable"):
                     compare.qq_build_receipt(["qq", "build", "--release"], path, {})
 
     def test_partial_tools(self):
@@ -261,6 +293,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("unavailable", text)
         self.assertIn("Matched stdout", text)
         self.assertIn("must match byte for byte across runs and languages", text)
+        self.assertNotIn("once per round", text)
         self.assertNotIn("source totaled", text)
         self.assertNotIn("None", text)
 
