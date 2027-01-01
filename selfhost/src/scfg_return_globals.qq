@@ -6,6 +6,50 @@ _append(w *SumWalk, g ScfgReturnGlobal) uses alloc:
  w.origins.push(SlotSource{slot=w.globals.len})
  w.globals.push(g)
 
+// Small batches compare in place. A slot stores a row index plus one.
+_table(n uint) Vec<uint> uses alloc:
+ if n<=16: return vec.new<uint>()
+ cap=64
+ while cap<n*2: cap*=2
+ vec.zeros<uint>(cap)
+
+// A projection still needs the full chain for cycle detection. In the
+// final row, the first chain reaching a given target and type suffices.
+_same(a,b ScfgReturnGlobal,chain bool) bool:
+ a.target==b.target&&a.ty==b.ty&&(!chain||a.callee==b.callee&&a.entry==b.entry)
+
+_seen(row const *Vec<ScfgReturnGlobal>,slots *Vec<uint>,g ScfgReturnGlobal,start,end uint,chain bool) bool:
+ if slots.len==0:
+  for i in start..end:
+   if _same((*row)[i],g,chain): return true
+  return false
+ mask=slots.len-1
+ key=g.target^(g.target>>24)^(g.target>>40)^(g.ty<<3)
+ if chain: key^=(g.callee<<1)^g.entry
+ k=key&mask
+ while (*slots)[k]!=0:
+  if _same((*row)[(*slots)[k]-1],g,chain): return true
+  k=(k+1)&mask
+ (*slots)[k]=end+1
+ false
+
+// _fields emits consecutive slots. Compact only the unpublished suffix,
+// leaving each slot in the surviving prefix at its original index.
+_finish(w *SumWalk,start uint) SlotRange uses alloc:
+ n=w.origins.len-start
+ if n<2: return SlotRange{=start end=w.origins.len}
+ use slots=_table(n)
+ first=w.globals.len-n
+ end=first
+ for i in first..w.globals.len:
+  g=w.globals[i]
+  if _seen(&w.globals,&slots,g,first,end,true): continue
+  if i!=end: w.globals[end]=g
+  end++
+ w.globals.truncate(end)
+ w.origins.truncate(start+(end-first))
+ SlotRange{=start end=w.origins.len}
+
 pkg source(w *SumWalk, gid, ty uint) SumMask uses alloc:
  if !is_view_ty(w.sm,w.sm.fns[w.fid].ret): return SumMask{}
  start=w.origins.len
@@ -17,6 +61,10 @@ _pointee(sm *Sema, ty uint) uint: if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: sm
 // A local record may carry the address without being the addressed record.
 pkg field(w *SumWalk, sources SlotRange, base, idx, ty uint) SlotRange uses alloc:
  start=w.origins.len
+ _fields(w,sources,base,idx,ty)
+ _finish(w,start)
+
+_fields(w *SumWalk,sources SlotRange,base,idx,ty uint) uses alloc:
  for i in sources.start..sources.end:
   g=w.globals[w.origins[i].slot]
   // Extending an imprecise path again can prevent convergence.
@@ -24,7 +72,6 @@ pkg field(w *SumWalk, sources SlotRange, base, idx, ty uint) SlotRange uses allo
    g.target=compose_field_key(g.target,idx)
    g.ty=ty
   _append(w,g)
- SlotRange{=start end=w.origins.len}
 
 pkg returned_fields(w *SumWalk, sources SlotRange, base, mask uint) SlotRange uses alloc:
  if mask==0 || (mask & (1<<63))!=0: return sources
@@ -34,8 +81,8 @@ pkg returned_fields(w *SumWalk, sources SlotRange, base, mask uint) SlotRange us
  while mask!=0:
   idx=ctz(mask); mask&=mask-1
   if idx>=record.f_n: return sources
-  _=field(w,sources,base,idx,sm.sfields[record.f_s+idx].ty)
- SlotRange{=start end=w.origins.len}
+  _fields(w,sources,base,idx,sm.sfields[record.f_s+idx].ty)
+ _finish(w,start)
 
 pkg inherit(w *SumWalk, fid uint, out *SumMask) uses alloc:
  if w.sum.return_globals[fid].len==0 || !is_view_ty(w.sm,w.sm.fns[w.fid].ret): return
@@ -60,13 +107,16 @@ _grows(w const *SumWalk,g ScfgReturnGlobal) bool:
 pkg record(w *SumWalk, sources SlotRange) uses alloc:
  while w.sum.return_globals.len<=w.fid: w.sum.return_globals.push(vec.new<ScfgReturnGlobal>())
  row=&w.sum.return_globals[w.fid]; n=row.len
+ count=sources.end-sources.start
+ use slots=_table(if count>4: n+count else: 0)
+ if slots.len!=0:
+  for i..n: _=_seen(row,&slots,(*row)[i],0,i,false)
  for i in sources.start..sources.end:
-  g=w.globals[w.origins[i].slot]; found=false
+  g=w.globals[w.origins[i].slot]
   // Retain the first growing prefix as a loan on its entire subtree.
   // Later field selections cannot narrow that loan to just one child.
   if n!=0&&g.ty!=NO&&_grows(w,g): g.ty=NO
-  for old in *row {if old.target==g.target&&old.ty==g.ty {found=true;break}}
-  if !found: row.push(g)
+  if !_seen(row,&slots,g,0,row.len,false): row.push(g)
  if n!=row.len: w.changed=true
 
 // Install result loans after the getter's own global writes.

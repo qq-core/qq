@@ -150,3 +150,52 @@ test "conditional field coverage follows the merged generation":
   _coverage_join(60+i,true)
   _coverage_join(30+i,false)
   _coverage_join(61+i,false)
+
+test "repeated optional projections retain the first path from each getter":
+ src=r"struct Node: link ?*Node, n uint
+mut left=Node{none,1}
+mut right=Node{none,2}
+first() *Node uses state: &left
+second() *Node uses state: &right
+pick(f bool) *Node uses state:
+ p=if f: second() else: first()
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p=p.link??p
+ p
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pick.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _projected_returns(&sm)
+
+_projected_returns(sm *Sema) uses alloc mem:
+ sm.drops.cutover=true
+ use sum=scfg_sum.build_summaries(sm)
+ assert(sum.converged)
+ use receivers=vec.zeros<byte>(sm.structs.len)
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.name!="pick": continue
+  row=&sum.return_globals[fid]
+  assert(row.len==4)
+  for i..2:
+   a=(*row)[i];b=(*row)[i+2]
+   assert(sm.fns[a.callee].name==(if i==0: "second" else: "first"))
+   assert(b.target==scfg_ir.compose_field_key(a.target,0))
+   assert(b.callee==a.callee&&b.entry==a.entry)
+  use w=SumWalk{=sm sum=&sum non_own_recv=&receivers =fid loc=vec.filled<SumMask>(f.nlocals,SumMask{})}
+  _=scfg_sum_cleanup.stmts_scan(&w,f.body_s,f.body_n,f.ret)
+  // Each selection adds at most one new record per root.
+  assert(w.globals.len<=20)
+  return
+ assert(false)
