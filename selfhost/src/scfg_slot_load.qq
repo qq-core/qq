@@ -31,7 +31,9 @@ pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=fal
  recv=f.recv
  par_s=f.par_s
  moved=if name in "take","replace"&&recv<sm.structs.len&&_field(sm,arg,recv,0):
-  _extracted(sm,caller,eid,arg,ty)&&(safety_util.is_send_ty0(sm,ty)||trusted)
+  s=&sm.structs[recv]
+  (s.module==f.module&&s.orig_mod==f.module&&safety_flags.box_payload(sm,recv)==ty&&
+   _extracted(sm,caller,eid,arg,ty,true)&&(trusted||safety_util.is_send_ty0(sm,ty)))
  elif name in "take","_take_live_owned":
   (f.par_n==0&&safety_flags.is_uninit_method(sm,caller,name)&&sm.tids[sm.structs[recv].orig_s]==ty&&
    _address(sm,arg,recv)&&safety_util.is_send_ty0(sm,ty))
@@ -39,7 +41,9 @@ pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=fal
   (recv==NO&&f.par_n==2&&local_ident(sm,arg)==0&&sm.fparams[par_s+1].ty==ty&&
    safety_util.std_short_name(sm.ctx,f.module)=="par"&&
    _mutable_slot(sm,sm.fparams[par_s].ty,ty)&&safety_util.is_send_ty0(sm,ty))
- else: trusted&&_extracted(sm,caller,eid,arg,ty)
+ else:
+  trusted&&(name=="replace"&&cell_write_elem(sm,caller)==ty||
+   name=="swap_remove"&&_taken_vec_slot(sm,caller))&&_extracted(sm,caller,eid,arg,ty,false)
  if moved: result.ret_b=0
  result
 
@@ -80,57 +84,50 @@ _address(sm const *Sema,e,sid uint) bool:
 
 // A returned slot value survives replacement of its old container.
 // Its callers still inherit any loans carried by the payload.
-_extracted(sm *Sema,fid,load,slot,ty uint) bool uses alloc:
- f=sm.fns[fid]
- if f.recv>=sm.structs.len||f.body_n==0: return false
- boxed=_field(sm,slot,f.recv,0)
- if boxed:
-  s=&sm.structs[f.recv]
-  if (!(f.name in "take","replace")||s.module!=f.module||s.orig_mod!=f.module||
-   safety_flags.box_payload(sm,f.recv)!=ty): return false
+_extracted(sm *Sema,fid,load,slot,ty uint,boxed bool) bool uses alloc:
+ if sm.fns[fid].body_n==0||!_mutable_slot(sm,sm.einfo[slot].ty,ty): return false
+ f const *FnInfo=&sm.fns[fid]
  replace=f.name=="replace"
- if (!boxed&&!replace&&f.name!="swap_remove")||!_mutable_slot(sm,sm.einfo[slot].ty,ty): return false
- block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+ if replace&&(f.par_n!=1||sm.fparams[f.par_s].ty!=ty): return false
+ block=&sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
  if block.kind!=SK_TRUST||boxed&&block.flag||block.b!=(if replace: 3 else: 4): return false
  pos=if boxed: block.a else: block.a+block.b-3
- bind=sm.ctx.stmts[sm.ctx.ids[pos]];tail=sm.ctx.stmts[sm.ctx.ids[block.a+block.b-1]]
+ bind=&sm.ctx.stmts[sm.ctx.ids[pos]];tail=&sm.ctx.stmts[sm.ctx.ids[block.a+block.b-1]]
  if bind.kind!=SK_ASSIGN||bind.b!=AO_SET||bind.c!=load||tail.kind!=SK_EXPR: return false
  id=local_ident(sm,tail.a)
  if id==NO||local_ident(sm,bind.a)!=id: return false
- write=sm.ctx.stmts[sm.ctx.ids[pos+1]]
- if replace&&(f.par_n!=1||sm.fparams[f.par_s].ty!=ty): return false
+ write=&sm.ctx.stmts[sm.ctx.ids[pos+1]]
  if boxed&&replace:
   if write.kind!=SK_ASSIGN||write.b!=AO_SET: return false
   dst=&sm.ctx.exprs[write.a]
   return dst.kind==EK_DEREF&&_field(sm,dst.a,f.recv,0)&&local_ident(sm,write.c)==0
  if boxed||replace:
   if write.kind!=SK_EXPR||boxed&&f.par_n!=0: return false
-  if replace&&safety_flags.cell_method_elem(sm,fid,"Cell","replace")!=ty: return false
-  call=sm.ctx.exprs[write.a]
+  call=&sm.ctx.exprs[write.a]
   if call.kind!=EK_CALL||call.ival!=(if replace: 2 else: 1)||call.a>=sm.einfo.len: return false
-  ce=sm.einfo[call.a]
-  if ce.rk!=RK_BUILTIN: return false
+  ce=&sm.einfo[call.a]
+  if ce.rk!=RK_BUILTIN||ce.r1!=(if replace: BI_STORE else: BI_FREE): return false
+  target=sm.ctx.cargs[call.d].val
   if replace:
-   if ce.r1!=BI_STORE||!_address(sm,sm.ctx.cargs[call.d].val,f.recv): return false
-   return _address(sm,slot,f.recv)&&safety_util.is_send_ty0(sm,ty)
-  if ce.r1!=BI_FREE||!_field(sm,sm.ctx.cargs[call.d].val,f.recv,0): return false
-  clear=sm.ctx.stmts[sm.ctx.ids[block.a+2]]
+   return _address(sm,target,f.recv)&&_address(sm,slot,f.recv)&&safety_util.is_send_ty0(sm,ty)
+  if !_field(sm,target,f.recv,0): return false
+  clear=&sm.ctx.stmts[sm.ctx.ids[block.a+2]]
   if clear.kind!=SK_ASSIGN||clear.b!=AO_SET||!_field(sm,clear.a,f.recv,0): return false
-  value=sm.ctx.exprs[clear.c]
+  value=&sm.ctx.exprs[clear.c]
   if value.kind!=EK_CAST: return false
-  zero=sm.ctx.exprs[value.b]
+  zero=&sm.ctx.exprs[value.b]
   return zero.kind==EK_INT&&zero.ival==0
  local=local_ident(sm,slot)
- if local==NO||f.body_n<2||!_taken_vec_slot(sm,fid): return false
- dec=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
+ if local==NO||f.body_n<2: return false
+ dec=&sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
  if dec.kind!=SK_INCDEC||dec.flag||!_field(sm,dec.a,f.recv,1): return false
- p=sm.ctx.stmts[sm.ctx.ids[block.a]]
+ p=&sm.ctx.stmts[sm.ctx.ids[block.a]]
  if p.kind!=SK_ASSIGN||p.b!=AO_SET||local_ident(sm,p.a)!=local: return false
- init=sm.ctx.exprs[p.c]
+ init=&sm.ctx.exprs[p.c]
  if init.kind!=EK_BINARY||init.a!=BO_ADD||!_field(sm,init.b,f.recv,0)||write.kind!=SK_IF: return false
- branch=sm.ctx.ifs[write.a]
+ branch=&sm.ctx.ifs[write.a]
  if branch.has_bind||branch.th_n!=1||branch.el_n!=0||branch.eb_n!=0: return false
- store=sm.ctx.stmts[sm.ctx.ids[branch.th_s]]
+ store=&sm.ctx.stmts[sm.ctx.ids[branch.th_s]]
  if store.kind!=SK_ASSIGN||store.b!=AO_SET: return false
- dst=sm.ctx.exprs[store.a]
+ dst=&sm.ctx.exprs[store.a]
  dst.kind==EK_DEREF&&local_ident(sm,dst.a)==local
