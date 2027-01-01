@@ -28,6 +28,7 @@ LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
 # Ignore user site packages and Python startup settings such as allocation tracing.
 PYTHON_FLAGS = ("-I",)
+GO_RUNTIME_UNSET = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
 
 
 def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
@@ -59,14 +60,23 @@ def parse_links(data, lang):
         raise RuntimeError(f"Invalid links JSON from {lang} ({exc})") from exc
 
 
+def runtime_env():
+    # Use Go's default runtime settings and pass the same environment to every program.
+    child = os.environ.copy()
+    for key in GO_RUNTIME_UNSET:
+        child.pop(key, None)
+    return child
+
+
 def measure(commands, path, expected, orders):
+    child = runtime_env()
     samples = {lang: [] for lang in commands}
     outputs = dict.fromkeys(commands, expected)
     for i, order in enumerate(orders):
         for lang in order:
             cmd = [*commands[lang], path]
             start = time.perf_counter_ns()
-            result = subprocess.run(cmd, check=False, capture_output=True, cwd=ROOT, timeout=60)
+            result = subprocess.run(cmd, check=False, capture_output=True, cwd=ROOT, timeout=60, env=child)
             ns = time.perf_counter_ns() - start
             if i == 0 and path.name == "links" and not result.returncode:
                 # Object key order and escape spellings vary. Freeze each verified serialization.
@@ -157,7 +167,7 @@ def peak_kib(command, path, expected):
     result = path.with_name("peak.txt")
     result.unlink(missing_ok=True)
     proc = subprocess.run(["time", "-o", result, "-f", "%M", "--", *command, path], cwd=ROOT,
-                          stdout=subprocess.PIPE, timeout=60, check=True)
+                          stdout=subprocess.PIPE, timeout=60, check=True, env=runtime_env())
     if proc.stdout != expected:
         raise RuntimeError(f"RSS run produced different output for {path.name}")
     peak = int(result.read_text().strip())
@@ -195,7 +205,8 @@ def benchmark(names, runs=12, rss=False):
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
               "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES.copy(),
-              "python_flags": PYTHON_FLAGS, "build_argv": {}, "tasks": {}}
+              "go_runtime_unset": GO_RUNTIME_UNSET, "python_flags": PYTHON_FLAGS,
+              "build_argv": {}, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):
         report["cpu_affinity"] = sorted(os.sched_getaffinity(0))
     if rss:

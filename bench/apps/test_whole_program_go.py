@@ -106,6 +106,7 @@ class ReferenceEnvironmentTest(unittest.TestCase):
         self.assertIs(report["backend_verified"], False)
         self.assertEqual("Clang" in report["versions"], target == "native")
         self.assertEqual(report.get("go_environment"), pins)
+        self.assertEqual(report.get("go_runtime_unset"), ["GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT"])
         self.assertEqual(report.get("python_flags"), ["-I"])
         script = runner.source_paths(["reports"])["reports"]["Python"]
         self.assertEqual(measured["Python"], [sys.executable, *report["python_flags"], script])
@@ -119,6 +120,28 @@ class ReferenceEnvironmentTest(unittest.TestCase):
         self.assertEqual(rust[1:5], ["--edition=2024", "-C", "opt-level=3", f"--remap-path-prefix={runner.ROOT}=."])
         self.assertEqual(rust[5:7], [str(runner.source_paths(["reports"])["reports"]["Rust"]), "-o"])
         self.assertEqual(len(rust), 8)
+
+    def test_runtime_defaults_cover_warmup_samples_and_peak_memory(self):
+        original = dict(PATH="tools", GODEBUG="inittrace=1", GOGC="25", GOMAXPROCS="8", GOMEMLIMIT="32MiB")
+        parent = original.copy()
+        launches = []
+
+        def run(command, **kwargs):
+            launches.append(kwargs.get("env"))
+            if command[0] == "time":
+                command[2].write_text("2048\n")
+            return SimpleNamespace(stdout=b"result", returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, "environ", parent), \
+                patch.object(runner.subprocess, "run", run), \
+                patch.object(runner.time, "perf_counter_ns", return_value=0):
+            path = Path(tmp) / "stacks"
+            commands = {"qq": ["qq"], "Go": ["go"]}
+            runner.measure(commands, path, b"result", [["qq", "Go"], ["Go", "qq"]])
+            for cmd in commands.values():
+                runner.peak_kib(cmd, path, b"result")
+        self.assertEqual(launches, [{"PATH": "tools"}] * 6)
+        self.assertEqual(parent, original)
 
     def test_direct_build_keeps_the_collector_call_and_pins_go_overrides(self):
         src = runner.source_paths(["reports"])["reports"]
