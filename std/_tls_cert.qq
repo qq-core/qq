@@ -9,32 +9,36 @@ import std/_tls_name
 import std/tls
 import std/tls_hs
 
-const MAX_CHAIN_DEPTH = 16
+const MAX_CHAIN_DEPTH=_tls_x509.MAX_CHAIN_DEPTH
 pkg const REQUEST byte = 0x0d
 pkg const EMPTY_CERT = "\x0b\x00\x00\x04\x00\x00\x00\x00"
 const _MAX_CERT_HS_BYTES = 1_048_576
 
 /// Parses a complete TLS 1.3 Certificate handshake into caller-owned certificate slots.
 parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint:
- if msg.len<8||msg.len>_MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
- if msg[4]!=0: return none
- pos=5
- if msg.len-pos<3: return none
- list_len=read_u24_be(msg,pos); pos+=3
- if list_len==0||list_len!=msg.len-pos: return none
- list_end=pos+list_len; count=0
- while pos<list_end:
-  if count>=MAX_CHAIN_DEPTH||count>=out.len||list_end-pos<5: return none
+ if msg.len<=8||msg.len>_MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
+ if msg[4]!=0||read_u24_be(msg,5)!=msg.len-8: return none
+ pos=8
+ entries=0
+ count=0
+ while pos<msg.len:
+  if entries>=MAX_CHAIN_DEPTH||entries>=out.len||msg.len-pos<5: return none
+  entries++
   cert_len=read_u24_be(msg,pos); pos+=3
-  if cert_len==0||cert_len>list_end-pos-2: return none
+  if cert_len==0||cert_len>msg.len-pos-2: return none
   der=msg[pos..pos+cert_len]; pos+=cert_len
-  if cert=_tls_x509.parse_cert(der): out[count]=cert
-  else: return none
   ext_len=read_u16_be(msg,pos); pos+=2
   // RFC 8446 §4.4.2 forbids unsolicited CertificateEntry extensions.
   if ext_len!=0: return none
-  count+=1
- if pos!=list_end||count==0: return none
+  if cert=_tls_x509.parse_cert(der):
+   out[count]=cert
+   count++
+  else:
+   // RFC 8446 §4.4.2 allows extra entries after the leaf. Skip self-issued
+   // CAs that only parse as local roots. Trust still comes from the local store.
+   if entries==1: return none
+   root=_tls_x509.parse_anchor(der)?
+   if root.subject!=root.issuer: return none
  count
 
 _authorities(names str) bool:
@@ -109,13 +113,9 @@ test "X.509 accepts a 20-octet high-bit serial with DER sign padding":
 
 test "TLS 1.3 Certificate framing and unsolicited extension rejection":
  der=encoding.hex_decode("308203843082026ca00302010202143f0de8bfcbbcf4ddea59e2c718035f1b070b32ee300d06092a864886f70d01010b050030173115301306035504030c0c6578616d706c652e74657374301e170d3236313232343136313233305a170d3336313232313136313233305a30173115301306035504030c0c6578616d706c652e7465737430820122300d06092a864886f70d01010105000382010f003082010a02820101009fb7b66b8a2d1ae31eda5c405d91f7fc303d4539754db0d9edeb23427c04603dfa710b3f737263b17895a6407d2ff5ca7f4e955ded08eb36ce84d534b83cd26f58907d0c6cb8e105f2232b14ca17fdb437aa08644ce78c94fe1a82d5d73e25c3b8c2494ecca4abd9b12a33d0c0e295eb096093f059cf637cddeceb96691abcc4897beaf909b2dabc46ff455eb057ec971af0185e40127a8a2e0fb89becba389fbe870fd6074aa198738b575d265a7287ae6d89b4f3d446642e6e995c0c295affe435560f44fa001e3305675a9e36d7059a203ea016307f7ede109859ea1806b2bd2e18a7f71ccac534aa0ee6ef4b251a68e1e2eb6ae0d9d167c746beaa3e9cab0203010001a381c73081c4300c0603551d130101ff04023000300e0603551d0f0101ff0404030205a030130603551d25040c300a06082b0601050507030130700603551d110469306782107777772e6578616d706c652e74657374820e2a2e6578616d706c652e7465737487047f000001871020010db800000000000000000000000181156f70657261746f72406578616d706c652e74657374861468747470733a2f2f6578616d706c652e74657374301d0603551d0e04160414290c36e102a66947e88eb165583676505157b3cf300d06092a864886f70d01010b05000382010100222e690ca60675c14cbe747eb56492f9757593a567b1e6488b1fefb1cae21754a42ae62f4f86ee2d41853e53b5f5579efc5b8100761b5408368b67f2d12e907f4dba8afe64ee3d8487c57927d31bf500cda0a1f316ab80eabea495b7314039adab29788d3ee8746fb5e95768f97219b5fd49eeb1eb8ce99de582fd7a955b2d0432d4dfe1a0df203466a29dd4163ee3c170e0c499f6ad68dfc1db282390c6cda4b55c78685aa676c1034348ecf7e12226007769bc729b8bf620b2754664a142eb96dbded26b3229ea37de920cde8560ae513c71e56fdac60645a722a182fa3457ce1ef90299203b209bbf431a1d1dd49a2821a5983f216c8154f31d9a3eda85ef")?
- body_len=1+3+3+der.len+2
- msg=str.buf_with_cap(4+body_len); msg.push_byte(0x0b)
- msg.push_byte((body_len>>16) as byte); msg.push_byte((body_len>>8) as byte); msg.push_byte(body_len as byte)
- msg.push_byte(0); list_len=3+der.len+2
- msg.push_byte((list_len>>16) as byte); msg.push_byte((list_len>>8) as byte); msg.push_byte(list_len as byte)
- msg.push_byte((der.len>>16) as byte); msg.push_byte((der.len>>8) as byte); msg.push_byte(der.len as byte)
- msg.push(der.as_str()); msg.push_byte(0); msg.push_byte(0)
+ msg=_test_message(der.as_str())
+ list_len=msg.len-8
+ body_len=msg.len-4
  slots _tls_x509.Certificate[16]
  n=parse_chain_message(msg.as_str(),slots[..]) ?? 0; assert(n==1)
  one _tls_x509.Certificate[1]
@@ -131,3 +131,39 @@ test "TLS 1.3 Certificate framing and unsolicited extension rejection":
  extra[2]=((body_len+4)>>8) as byte; extra[3]=(body_len+4) as byte
  extra[6]=((list_len+4)>>8) as byte; extra[7]=(list_len+4) as byte
  assert(parse_chain_message(extra.as_str(),context_slots[..])==none)
+
+import std/_tls_trust_fixtures as fixtures
+
+_test_message(leaf str,extra str="",copies uint=0) str.Buf uses alloc:
+ size=5+leaf.len+copies*(5+extra.len)
+ msg=str.buf_with_cap(8+size)
+ msg.push_byte(11)
+ push_u24_be(&msg,4+size)
+ msg.push_byte(0)
+ push_u24_be(&msg,size)
+ for i..copies+1:
+  der=if i==0: leaf else: extra
+  push_u24_be(&msg,der.len)
+  msg.push(der)
+  push_u16_be(&msg,0)
+ msg
+
+test "an extra zero-serial root stays out of the path and counts toward the wire limit":
+ use leaf=fixtures.pkcs1_absent_leaf()?
+ use ca=fixtures.pkcs1_root()?
+ // Shorten the two-byte serial to a canonical zero and adjust both enclosing lengths.
+ assert(ca[13]==2&&ca[14]==2)
+ use root=str.buf_from(ca.as_str()[..16])
+ root[3]--
+ root[7]--
+ root[14]=1
+ root[15]=0
+ root.push(ca.as_str()[17..])
+ slots _tls_x509.Certificate[MAX_CHAIN_DEPTH]
+ use first=_test_message(root.as_str())
+ assert(parse_chain_message(first.as_str(),slots[..])==none)
+ use msg=_test_message(leaf.as_str(),root.as_str(),MAX_CHAIN_DEPTH-1)
+ assert(parse_chain_message(msg.as_str(),slots[..])==1)
+ assert(slots[0].der==leaf.as_str())
+ use large=_test_message(leaf.as_str(),root.as_str(),MAX_CHAIN_DEPTH)
+ assert(parse_chain_message(large.as_str(),slots[..])==none)
