@@ -192,3 +192,88 @@ test "absorbing a mask does not carry a new coefficient across a call":
  assert(m.blocks[1].params==4)
  for v in m.code: assert(!(v.op in BIT_AND,BIT_OR))
  assert(run(&m,[9,3,5,3])==before)
+
+// Numeric order alone cannot establish inclusion. Both operations must
+// match and every required bit must survive, including the sign bit.
+test "sparse literal masks can cover a field in either operand order":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  sign=(1 as uint)<<(width(ty)-1)
+  for op in [BIT_AND,BIT_OR]:
+   for first in [BIT_AND,BIT_OR]:
+    for order in 0..4:
+     for change in [false,true]:
+      use m=Mir{result=ty}
+      b=m.start([ty])
+      small=m.add(Inst{op=LIT =ty x=sign|5})
+      large=m.add(Inst{op=LIT =ty x=sign|(if change: 9 else: 13)})
+      inner=if op==BIT_AND: small else: large
+      outer=if op==BIT_AND: large else: small
+      part=m.add(Inst{op=first =ty x=if order&1==0: 0 else: inner y=if order&1==0: inner else: 0})
+      value=m.add(Inst{=op =ty x=if order&2==0: part else: outer y=if order&2==0: outer else: part})
+      m.finish(b,Term{kind=RET =value})
+      input=if op==BIT_AND: sign|7 else: 0
+      before=run(&m,[input])
+      use g=mir2_flow.analyze(&m)
+      use plain=mir2_gvn.number(&m,&g,absorb=false)
+      assert(plain.local[value]==value)
+      check(&m,&table)
+      assert(m.code.len==(if change||first!=op: 5 else: 3))
+      assert(run(&m,[input])==before)
+
+// Both edges can supply the same literal as a local instruction.
+// Neither mask may remove a parameter, including through a shift count.
+test "both edges can supply a mask used in a checked shift count":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,BOOL],U64)
+ table.define(1,[U64],U64)
+ for op in [BIT_AND,BIT_OR]:
+  for carried in 0..4:
+   use m=Mir{result=U64}
+   b=m.start([U64,U64,BOOL])
+   inner=Inst{op=LIT ty=U64 x=if op==BIT_AND: 0x7f else: 0x1c0}
+   outer=Inst{op=LIT ty=U64 x=if op==BIT_AND: 0x1ff else: 0x80}
+   a=m.add(inner)
+   c=m.add(outer)
+   yes=m.edge(1,[0,1,a,c])
+   no=m.edge(1,[0,1,if carried&1!=0: a else: 0,if carried&2!=0: c else: 1])
+   m.finish(b,Term{kind=BRANCH value=2 =yes =no})
+   p=m.code.len
+   join=m.start([U64,U64,U64,U64])
+   first=m.call(1,U64,[p],SourceLoc{line=3 col=1})
+   q=m.add(Inst{op=DIV ty=U64 x=first y=p+1 loc=SourceLoc{line=4 col=2}})
+   i=m.add(inner)
+   part=m.add(Inst{=op ty=U64 x=i y=q})
+   last=m.call(1,U64,[p],SourceLoc{line=5 col=1})
+   k=m.add(outer)
+   count=m.add(Inst{=op ty=U64 x=k y=part})
+   value=m.add(Inst{op=SHL ty=U64 x=last y=count})
+   m.finish(join,Term{kind=RET =value})
+   use g=mir2_flow.analyze(&m)
+   use n=mir2_gvn.number(&m,&g)
+   assert(n.local[i]==(if carried&1!=0: p+2 else: i))
+   assert(n.local[k]==(if carried&2!=0: p+3 else: k))
+   assert(n.name[count]==count&&n.local[count]==(if carried==0: part else: count))
+   good=run(&m,[49,3,0])
+   same=run(&m,[49,3,1])
+   more=run(&m,[9,1,0])
+   bad=run(&m,[49,0,0])
+   check(&m,&table)
+   assert(m.calls.len==2&&bad.line==4&&good.calls!=bad.calls)
+   assert(run(&m,[49,3,0])==good&&run(&m,[49,3,1])==same)
+   assert(run(&m,[9,1,0])==more&&run(&m,[49,0,0])==bad)
+
+test "an empty intersection can discard the entire product":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64])
+ product=m.add(Inst{op=MUL ty=U64 y=1})
+ zero=m.add(Inst{op=LIT ty=U64})
+ part=m.add(Inst{op=BIT_AND ty=U64 x=product y=zero})
+ mask=m.add(Inst{op=LIT ty=U64 x=0xd5})
+ value=m.add(Inst{op=BIT_AND ty=U64 x=part y=mask})
+ m.finish(b,Term{kind=RET =value})
+ check(&m,&table)
+ assert(m.code.len==3&&m.code[2].op==LIT&&m.code[2].x==0)

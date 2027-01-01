@@ -147,16 +147,19 @@ _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint
   if k==_key(m.code[entry-1],name): return entry-1
  id
 
+_literal(m const *Mir,name const []uint,v Inst) ?uint:
+ for arg in [v.x,v.y]:
+  mask=m.code[name[arg]]
+  if mask.op==LIT: return mask.x
+ none
+
 // A value number can bound the bits in a field even if the local
 // instruction is a parameter. An arithmetic right shift can fill
 // every high bit with the sign.
 _ones(m const *Mir,name const []uint,id,full uint) ?uint:
  v=m.code[name[id]]
  if v.op==LIT: return v.x
- if v.op==BIT_AND:
-  for arg in [v.x,v.y]:
-   mask=m.code[name[arg]]
-   if mask.op==LIT: return mask.x
+ if v.op==BIT_AND: return _literal(m,name,v)
  if v.op in SHL,SHR:
   count=m.code[name[v.y]]
   if count.op==LIT:
@@ -180,7 +183,7 @@ pkg empty_field(m const *Mir,name const []uint,id uint) bool:
 
 // Keep the mask's value number for range analysis. Only the local
 // replacement changes when the mask preserves all possible one bits.
-_unmask(m const *Mir,n const *Numbers,id uint) uint:
+_unmask(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
  v=m.code[id]
  x=v.x
  y=v.y
@@ -189,13 +192,20 @@ _unmask(m const *Mir,n const *Numbers,id uint) uint:
   y=v.x
  mask=m.code[n.name[y]]
  if mask.op!=LIT: return id
+ // Check both local masks. Even a literal can reuse a block input.
+ // Removing that input can displace a loop's variable shift count.
+ word=n.local[x]
+ if absorb&&m.code[word].op==v.op&&m.code[n.local[y]].op==LIT:
+  if bits=_literal(m,n.local[..],m.code[word]):
+   // Leave a zero intersection for empty_field to discard entirely.
+   if bits!=0&&(if v.op==BIT_AND: bits&mask.x else: bits|mask.x)==bits: return word
+ if v.op==BIT_OR: return id
  full=(~(0 as uint))>>(64-width(v.ty))
  if m.code[n.name[x]].op in SHL,SHR:
   if bits=_ones(m,n.name[..],x,full):
-   if bits&mask.x==bits: return n.local[x]
+   if bits&mask.x==bits: return word
  // Only an adjacent local merge has operands we can reuse without
  // keeping an extra field live across unrelated work or a call.
- word=n.local[x]
  if word+1!=id&&!(word+2==id&&y==word+1): return id
  pair=m.code[word]
  if pair.op in BIT_OR,BIT_XOR,ADD:
@@ -220,8 +230,7 @@ _bits(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
   y=n.name[v.y]
   if subset(m,n.name[..],x,y): return n.local[if v.op==BIT_AND: v.x else: v.y]
   if subset(m,n.name[..],y,x): return n.local[if v.op==BIT_AND: v.y else: v.x]
- if v.op==BIT_AND: return _unmask(m,n,id)
- id
+ _unmask(m,n,id,absorb)
 
 pkg number(m const *Mir,g const *Flow,absorb bool=true) Numbers uses alloc:
  n=m.code.len
