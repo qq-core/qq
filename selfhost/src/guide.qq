@@ -292,7 +292,8 @@ run(n uint) int uses io alloc mem:
    r"serve_listen Server.accept_conn Conn.read_req Conn.write_resp Conn.write_raw
    Req.method Req.path Req.body Req.header Req.should_keep_alive
    req_reader ReqReader.try_read ReqReader.events ReqReader.deadline ReqReader.conn"
-   "Call try_read until wouldblock. Wait for events() or deadline(). A body limit allows a 413 reply."
+   r"On wouldblock wait for events() or deadline().
+   p,w=net.poller_with_waker()? w.wake() cancels idle c.read_req_wakeable(&p,max_body)."
   }
  ]
  if n<3: return _topics(rows[..])

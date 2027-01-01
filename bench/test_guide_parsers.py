@@ -188,7 +188,8 @@ NOTES = {
              "For compression levels or incremental writes, use std/gzip_enc."),
     "gzip_enc": ("Use for compression levels or incremental writes. "
                  "For bounded decompression or verification, use std/gzip."),
-    "http": "Call try_read until wouldblock. Wait for events() or deadline(). A body limit allows a 413 reply.",
+    "http": ("On wouldblock wait for events() or deadline(). "
+             "p,w=net.poller_with_waker()? w.wake() cancels idle c.read_req_wakeable(&p,max_body)."),
     "mem": ("Use mem.swap(&s.cur, &s.next) to exchange two distinct live fields. "
             "Use old = mem.replace(&s.cur, fresh) to store the new value and keep the old one."),
 }

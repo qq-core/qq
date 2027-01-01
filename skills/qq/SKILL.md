@@ -2,27 +2,19 @@
 name: qq
 description: Write, review, debug and test qq programs.
 ---
-File scope `const LIMIT:uint=8`, local `n uint=LIMIT`. Check the SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
+File scope `const LIMIT:uint=8`, local `n uint=LIMIT`. Check `qq --version`. Start at the file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
 
 ## Syntax
 
 - `//` comments. Top-level `import std/fs`. `use f=fs.open(path)?` closes on exit. At column zero `struct Pt: x int` and `Pt.get() int: x`. Effects follow results. Signed exit `rc int=0`.
 - Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Writable `[]T`, `bytes`. Read-only `const []T`. `str` and `const []byte` coerce both ways. Bytes `'a'` and `'\n'`.
-- After `:` write one statement or indent one space. In braces, including closures, use `if ok { ... }`, `for i..n { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}`, `p Pt=.{1,2}`. Indent after `move ||:`. Brace multiline closure arguments.
+- After `:` write one statement or indent one space. Inside braces use `if ok { ... }`, `for i..n { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}`, `p Pt=.{1,2}`. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain `elif`. Re-export `pub import parse: decode`.
 - `rbuf byte[16384]` starts zeroed. List each array element.
 - `opt ?? v` defaults to `v`. After `??` use `return v`, `fail tag`, `break`, `continue` or `{ ... }` ending in an exit.
 - `enum E: a b(uint)`. Fieldless enums allow `==`, `!=`. `a|b` needs identical bindings. `opt==none` avoids moves. `if x=p.item:` borrows from `p const *Row`. Pass `&x` to `encode(v const *T)`.
-- `type E=a|b`, `R!E`, `fail a`, `Fn() uint!E`. Propagate with `f()?` even for matching sets. E112 means unhandled. `!_:` catches all. `f() catch return none` maps errors to `none`. Owner payloads move to handlers. Omit `!` under `catch:`.
-
-```text
-f() uint!bad(uint): fail bad(3)
-one() uint: f() !bad(n): n
-two() uint: f() catch:
- bad(n): n
-```
-
-- Compare `str` with `==`. Match strings or byte ranges. Raw strings span lines. Use `r#"{"x":1}"#` for JSON. `f"{x:08x}"` creates a `Buf` with `uses alloc`.
+- `type E=bad(uint)` names errors for signatures only (`R!E`, `Fn() uint!E`). Use bare tags like `fail bad(3)`. Propagate with `f()?` even for matching sets (E112). `!_:` catches all. `f() !bad(n): n` takes the payload. `f() catch { bad: 0 }` discards it.
+- Compare strings with `==`. Match strings or byte ranges. Raw strings like `r#"{"x":1}"#` can span lines. `f"{x:08x}"` creates a `Buf` with `uses alloc`.
 
 ## Ownership and effects
 
@@ -39,7 +31,8 @@ two() uint: f() catch:
 - `qq doc --compact std/fs`, `qq guide std json`, `qq find "read line"`, `qq explain E123`.
 - `json.push_str(&buf,s)` quotes UTF-8, keeps `<>&/` and non-ASCII, escapes quotes, backslashes and controls (short or lowercase `\u00xx`). With `p=json.parser(s)`, `p.parse_u64()` reads `12` from `12x`. For full input `p.skip_ws()` then require `p.pos==s.len`.
 - For JSON Lines (`str.lines(s)`) use `p=json_pull.pull(line)`, read one value, check `p.finish()`.
-- `p=net.poller()`. On POSIX check `signal.install()` before `n=p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. One `signal.take()` gets the number. `net.Poller` stays interrupted. Windows console events cannot wake it.
+- On POSIX check `signal.install()` before `p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. One `signal.take()` gets the number. Windows console events cannot wake pollers.
+- For HTTP shutdown use `p,w=net.poller_with_waker()?`. Keep `p` empty on this thread. Send `w` to the controller. Set the stop flag before `w.wake()`. Idle `c.read_req_wakeable(&p,n)` fails with `canceled`. Check the flag between requests.
 - `s=owned_set.new()` (`std/owned_set`). `s.add(k)` copies new keys.
 - Vectors `v.sort_by(cmp)`, slices `sort.sort_by_ref(xs,cmp)`. `cmp` takes two `const *T`.
 - `.len` for `Vec`, `str`. `.len()` for `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList`, `csv.Row`. `v.get(i)` copies or traps. Optional copy `v?[i]`, borrow `v.at(i)`. `v.as_const_slice()` borrows.
@@ -106,7 +99,7 @@ test "invalid suffix":
  assert(false)
 ```
 
-Start workers once. Defer shutdown after binding the scope so workers drain the queue before joining.
+Defer shutdown inside the scope. Workers drain before joining.
 
 ```qq
 import std/par
