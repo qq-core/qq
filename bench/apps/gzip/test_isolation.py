@@ -61,13 +61,25 @@ def fixture():
     return report
 
 
-def record_input_blocks(data):
+def record_current_inputs(data):
+    data["sha256"]["commands"] = "e" * 64
+    data["programs"]["qq"]["argv"][0] = data["qq"]["argv"][6]
     for row in data["rounds"]:
         for sample in row:
             sample["ru_inblock"] = 0
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_missing_command_digest_cannot_turn_a_current_run_into_an_archived_copy(self):
+        data = fixture()
+        attach(data)
+        data["schema"] = 3
+        record_current_inputs(data)
+        data["programs"]["qq"]["argv"][0] = "/other/qq-gzip"
+        del data["sha256"]["commands"]
+        with self.assertRaisesRegex(ValueError, "command identity"):
+            replay(data, require_isolation=True)
+
     def test_missing_memory_withholds_the_whole_isolated_comparison(self):
         report = fixture()
         sample = report["warmup"][-1]
@@ -95,7 +107,7 @@ class GzipIsolation(unittest.TestCase):
         del data["sha256"]["runtime"]
         replay(data, require_isolation=True)
         data["schema"] = 3
-        record_input_blocks(data)
+        record_current_inputs(data)
         with self.subTest(schema=3), self.assertRaisesRegex(ValueError, "runtime"):
             replay(data, require_isolation=True)
 
@@ -107,7 +119,7 @@ class GzipIsolation(unittest.TestCase):
             else:
                 record_runtime(data)
             wanted = replay(data)["summary"]
-            record_input_blocks(data)
+            record_current_inputs(data)
             with self.assertRaisesRegex(ValueError, "legacy"):
                 replay(data)
             data["schema"] = 3
@@ -164,7 +176,7 @@ class GzipIsolation(unittest.TestCase):
                 current = recorded(operation, schema=2, arms=("python-zlib",))
                 current["schema"] = 3
                 record_runtime(current)
-                record_input_blocks(current)
+                record_current_inputs(current)
                 with self.assertRaisesRegex(ValueError, "publication settings"):
                     replay(current)
                 data["atomic_inline"] = data["atomic_gnu"] = True
@@ -337,9 +349,7 @@ class GzipIsolation(unittest.TestCase):
         if activity:
             reasons.append("sibling CPU counter checks")
         if isolation.REPORT_SCHEMA == 3:
-            for row in samples["rounds"]:
-                for sample in row:
-                    sample["ru_inblock"] = 0
+            record_current_inputs(donor)
             if activity:
                 samples["rounds"][-1][-1]["ru_inblock"] = 8
                 reasons.append("8 input blocks")

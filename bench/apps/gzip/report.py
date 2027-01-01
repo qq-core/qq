@@ -62,10 +62,6 @@ def check_release(report):
             "invalid qq release source path")
     require(built is not None and argv[4] == str(built.with_suffix(".json")),
             "invalid qq release receipt path")
-    # Older reports may time a byte-identical copy of the recorded release.
-    if "commands" in hashes:
-        require(is_sha256(hashes["commands"]), "invalid recorded gzip command identity")
-        require(report["programs"]["qq"]["argv"][0] == argv[6], "timed qq executable differs from release output")
     # The executable is temporary. Replay the receipt fields that can be checked without the file.
     require(isinstance(receipt, dict) and receipt.keys() == KEYS
             and all(type(receipt[key]) is int and 0 <= receipt[key] < 1 << 64 for key in NUMBERS)
@@ -89,6 +85,10 @@ def check_commands(report):
         require(isinstance(report.get("tools"), dict), "invalid gzip tool versions")
         check_gzip_version(report["tools"].get("gzip"))
     programs, hashes = report["programs"], report["sha256"]
+    # Only reports predating the command digest could time a copy of the release.
+    if report["schema"] >= 3 or "commands" in hashes:
+        require(is_sha256(hashes.get("commands")), "invalid recorded gzip command identity")
+        require(programs["qq"]["argv"][0] == report["qq"]["argv"][6], "timed qq executable differs from release output")
     decode, level = report["operation"] == "decompress", report["level"]
     require((decode and level is None) or (type(level) is int and level in LEVELS), "invalid gzip level")
     original, source = report["input"]["path"], report["timed_input"]["path"]
