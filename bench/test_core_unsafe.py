@@ -52,6 +52,17 @@ _check_cstr() uses alloc mem panic:
  views.retain(|p|(*p).len!=0)
  assert(views.len==2&&views[0]=="abcde"&&views[1]=="ab")
 
+// Zero-sized owners can reach the count limit without exhausting storage.
+_check_capacity(overflow bool) uses alloc state:
+ before=retired
+ v=vec.new<EmptyOwner>()
+ v.push(EmptyOwner{})
+ v.reserve(~0-1)
+ assert(v.len==1&&v.cap==~0&&retired==before)
+ if overflow: v.reserve(~0)
+ v.close()
+ assert(retired==before+1)
+
 main() uses io alloc mem panic state sync:
  z Zero[3]
  if args_len()>1:
@@ -62,6 +73,7 @@ main() uses io alloc mem panic state sync:
   elif arg(1)=="empty": slot.swap_at(x[..0],0,0)
   elif arg(1)=="zero": slot.swap_at(z,0,3)
   elif arg(1)=="replace": ownership_exchange.out_of_bounds()
+  elif arg(1)=="capacity": _check_capacity(true)
   elif arg(1)=="enum-left"||arg(1)=="enum-right"||arg(1)=="enum-equal":
    v=vec.with_cap<Phase>(2)
    v.push(.Seed)
@@ -78,6 +90,7 @@ main() uses io alloc mem panic state sync:
  assert((slot.storage<EmptyOwner>(0) as uint)==0&&(unbacked as uint)==EmptyOwner.align)
  slot.retire(&unbacked,2,7)
  assert(retired==5&&(unbacked as uint)==0)
+ _check_capacity(false)
  v=vec.with_cap<Owner>(WIDTH)
  for i..WIDTH:
   x=Owner{id=i as byte}
@@ -307,7 +320,7 @@ SANITIZER_FLAGS = ("-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-str
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 INVALID = ("left", "right", "equal", "empty", "zero", "replace", "enum-left", "enum-right", "enum-equal")
-BOUNDS = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (?:0x0?5|5)\b")
+TRAP = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (0x[0-9a-f]{1,2}|[1-9][0-9]?)\b")
 
 
 def model():
@@ -405,10 +418,14 @@ def check_entropy_staging(tmp, compiler, node):
 
 
 def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=None):
-    def run(cmd, bounds=False, settings=None):
+    def run(cmd, code=None, settings=None):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
-        if bounds:
-            trap = err == "qq trap 0x00000005\n" if target == "wasm32-wasi" else BOUNDS.match(err)
+        if code is not None:
+            if target == "wasm32-wasi":
+                trap = err == f"qq trap 0x{code:08x}\n"
+            else:
+                match = TRAP.match(err)
+                trap = match and int(match[1], 0) == code
             ok = rc == 1 and not out and trap
             if settings is not None:
                 ok = ok and len(err.splitlines()) == 1
@@ -445,10 +462,11 @@ def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=Non
     if out != expected:
         raise ValueError("\n".join(diff_lines("model", str(program), expected, out)))
     for mode in INVALID:
-        run([*program, mode], bounds=True, settings=settings)
+        run([*program, mode], code=0x05, settings=settings)
+    run([*program, "capacity"], code=0x12, settings=settings)
     count = len(out.splitlines()) - 1
     lane = "C11 ASan+UBSan" if target == "c11" else target
-    print(f"PASS {compiler.name} {lane} {count} permutations and {len(INVALID)} bounds traps")
+    print(f"PASS {compiler.name} {lane} {count} permutations and {len(INVALID)} bounds traps plus capacity overflow")
 
 
 def main():
