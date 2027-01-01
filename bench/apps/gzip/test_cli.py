@@ -285,6 +285,8 @@ def check_wasi(qq, wasmtime, binary, root, env):
 
 
 def main() -> int:
+    from apps.gzip.run import make_ndjson
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     parser.add_argument("--verify-output", action="store_true",
@@ -326,8 +328,9 @@ def main() -> int:
             for program in (binary, stream):
                 check_stdout_aliases([program], root, child_env)
         source = root / "input.bin"
-        original = b"qq-gzip alias protection regression\n" * 5000
-        source.write_bytes(original)
+        # Repeating a single line can produce the same DEFLATE stream at every level.
+        make_ndjson(source, 192 * 1024)
+        original = source.read_bytes()
         aliases = {"same path": source, "hard link": root / "hard-link.bin", "symlink": root / "symbolic-link.bin"}
         for label, alias in aliases.items():
             if label == "hard link":
@@ -343,14 +346,19 @@ def main() -> int:
                 raise AssertionError(f"{label} alias was not rejected safely: {result.stderr}")
             if alias != source:
                 alias.unlink()
+        payloads = {}
         for level in ("1", "6", "9"):
             output = root / f"output-{level}.gz"
             result = run(binary, source, output, child_env, level)
             encoded = output.read_bytes()
             if result.returncode or decode_single_member(encoded) != original:
                 raise AssertionError(f"level {level} output failed: {result.stderr}")
-            if (encoded[10] & 0x06) != 0x04:
-                raise AssertionError(f"level {level} did not start with a dynamic DEFLATE block")
+            if encoded[3] or (encoded[10] & 0x06) != 0x04:
+                raise AssertionError(f"level {level} expected a plain gzip header and a dynamic DEFLATE block")
+            payload = encoded[10:-8]
+            if payload in payloads:
+                raise AssertionError(f"levels {payloads[payload]} and {level} produced identical DEFLATE on NDJSON")
+            payloads[payload] = level
         pipe_bytes = b"\x00\r\n\x1a\xff" + bytes(range(256)) * 384
         pipe_output = root / "pipe.gz"
         piped = subprocess.run([binary, "-", pipe_output], input=pipe_bytes, capture_output=True, env=child_env)
