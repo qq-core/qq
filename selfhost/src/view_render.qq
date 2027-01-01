@@ -285,18 +285,37 @@ _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
  v.before(idx.nlines+1)
  if out.len>0&&out[out.len-1]!='\n': v.line(idx.nlines,true)
 
+struct _Syntax{}
+_Syntax.collect(root const *Ctx,lang uint,data *Facts) bool: false
+
 pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf uses io mem alloc:
+ project_with(_Syntax{},lang,name,src,plain,lines_only)
+
+pkg project_with<T>(source T,lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf uses io mem alloc:
  if !str.is_utf8(src) {eputs(f"{name}: expected UTF-8");return none}
  ctx=ctx_new()
  ctx.files.push(File{path=name src=src})
- tokens=lex.lex_vec(&ctx,0,src)
+ tokens=vec.new<tok.Tok>()
+ indents=vec.new<uint>()
+ lex.Lexer{ctx=&ctx out=&tokens indents=&indents}.scan()
  if ctx.errs>0: return none
  scratch=prs.Scratch{reading=true track_interpolations=!plain&&!lines_only}
  if lang==GO&&scratch.track_interpolations: scratch.literal_src=src
  _=prs.ModuleInput{ctx=&ctx sc=&scratch toks=&tokens}.parse(str.path_stem(name))
  if ctx.errs>0: return none
  view_layout.order_links(scratch.interpolation_links[..])
- return _print(&ctx,lang,src,&tokens,plain,lines_only,scratch.interpolation_links[..])
+ return _project(source,&ctx,lang,src,&tokens,plain,lines_only,scratch.interpolation_links[..])
+
+_project<T>(source T,ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,
+ plain,lines_only bool,inner const []tok.LinkSpan) Buf:
+ // Ask for checked types only when syntax leaves a projection unresolved.
+ retry=false;storage=pool.pool_new()
+ output=_print(ctx,lang,src,tokens,plain,lines_only,inner,empty_facts(),&retry,&storage)
+ if retry:
+  data=empty_facts()
+  if source.collect(ctx,lang,&data):
+   return _print(ctx,lang,src,tokens,plain,lines_only,inner,data,&retry,&storage)
+ return output
 
 // Only gaps outside lexer tokens can contain comments, including after raw strings.
 _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
@@ -350,8 +369,9 @@ _next_writes(ctx const *Ctx) Vec<uint>:
    last.set(name,k)
  writes
 
-_print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool,inner const []tok.LinkSpan) Buf:
- v=View{tree=ctx src=src idx=sigs.build_lines(src) lang=lang go_expected=NO}
+_print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool,inner const []tok.LinkSpan,checked Facts,retry *bool,storage *pool.Pool) Buf:
+ writes=if lang==JS: _next_writes(ctx) else: vec.new<uint>()
+ v=View{tree=ctx text_pool=storage =writes src=src idx=sigs.build_lines(src) lang=lang go_expected=NO facts=checked}
  _index_comments(&v,tokens)
  if ctx.lfields.len>0: v.record_ends=view_record.index(ctx,&v.idx,tokens,lang==GO)
  v.track_sites=!plain&&!lines_only
@@ -364,7 +384,6 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  for d in ctx.decls: if d.kind==DK_GLOBAL: v.globals.push(d.name)
  if lang==JS:
   view_js_cleanup.collect(&v)
-  v.writes=_next_writes(ctx)
   if ctx.carms.len>0:
    error_name=view_names.local(&v,tokens,"err")
    v.js_err=error_name
@@ -383,10 +402,12 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  if lang==PY:
   for i..ctx.exprs.len:
    if ctx.exprs[i].kind==EK_LAMBDA&&view_lit.callback_needs_name(ctx,ctx.exprs[i]):
-    v.py_task=view_names.local(&v,tokens,"task")
+    task_name=view_names.local(&v,tokens,"task")
+    v.py_task=task_name
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
  _render(&v,tokens,inner)
+ *retry=v.need_facts
  data=Buf{};rows=vec.new<uint>()
  view_import.insert(&v,&data,&rows)
  output=if data.len==0: v.out.take() else: data

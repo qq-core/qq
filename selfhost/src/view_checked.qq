@@ -1,0 +1,100 @@
+/// Resolve calls, iterators and selectors for a native file preview.
+import ast.*
+import view_expr: Facts,GO
+import tys: Sema,T_ERR,T_VOID,RK_FIELD,RK_OPT_TRY,RK_FN,RK_METHOD
+
+struct Loop: site uint,kind byte,end word
+
+// Specializations share a source range. A disagreement stays unknown.
+_record(m *map.U64Map,key,value uint) uses alloc mem:
+ if old=m.get(key): if old!=value: value=NO
+ m.set(key,value)
+
+_position(e Expr) uint: (e.line<<32)|e.col
+
+// A generic T projects one value even when the caller supplies a tuple.
+_width(sm const *Sema,call Expr,ty uint) uint:
+ if call.a<sm.einfo.len:
+  target=sm.einfo[call.a]
+  if target.rk in RK_FN,RK_METHOD&&target.r1<sm.fns.len:
+   decl=sm.fns[target.r1].decl
+   if decl!=0:
+    ret=sm.ctx.fndecls[decl-1].ret
+    if ret<sm.ctx.tys.len:
+     written=sm.ctx.tys[ret]
+     return if written.kind==TE_TUPLE: written.b else: 1
+ tuple=tuple_chk.tuple_sid(sm,ty)
+ if tuple==NO: 1 else: sm.structs[tuple].f_n
+
+_count(sm const *Sema,id uint,plain *map.U64Map) ?uint uses alloc mem:
+ if id>=sm.einfo.len: return none
+ e=sm.ctx.exprs[id]
+ if e.a>=sm.einfo.len: return none
+ info=sm.einfo[e.a]
+ if info.ty>=sm.tys.len||info.ty==T_ERR||sm.einfo[id].rk==RK_OPT_TRY: return none
+ if !info.fallible:
+  if info.ty==T_VOID||sm.is_opt(info.ty): return none
+  _record(plain,e.end,_width(sm,sm.ctx.exprs[e.a],info.ty))
+  return view_try.PLAIN
+ if info.ty==T_VOID: return 0
+ _width(sm,sm.ctx.exprs[e.a],info.ty)
+
+// A numeric selector can name a record field such as _0 or a tuple slot.
+_selector(sm const *Sema,id uint) ?uint:
+ if sm.einfo[id].rk!=RK_FIELD: return none
+ base=sm.ctx.exprs[id].a
+ if base>=sm.einfo.len: return none
+ ty=sm.einfo[base].ty
+ if ty>=sm.tys.len: return none
+ pointer=sm.is_ptr(ty)
+ if pointer: ty=sm.tys[ty].a
+ if ty>=sm.tys.len||sm.struct_of(ty)==NO: return none
+ sid=tuple_chk.tuple_sid(sm,ty)
+ width=if sid==NO: 0 else: sm.structs[sid].f_n
+ view_member.selector(width,pointer)
+
+// Lowering rewrites loops. Remember the parsed sites, then keep only scalar
+// results keyed by source position. Neither arena owns the other's nodes.
+pkg struct Source{}
+pkg Source.collect(root const *Ctx,lang uint,data *Facts) bool uses io alloc mem:
+ // Inferred callback arguments and guards can need checking even in a single file.
+ if root.mods.len==0: return false
+ if lang==GO:
+  if view_import_result.single(root,data): return true
+  data.calls.clear()
+ path=root.files[0].path;src=root.files[0].src
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ if !_open(&ctx,path,src): return false
+ return _check(&ctx,lang,data)
+
+_open(ctx *Ctx,path,src str) bool uses io alloc mem:
+ files=vec.filled<str>(1,path)
+ overlay=[load_overlay.Source{path src}]
+ load.editor(ctx,&files,overlay[..])&&ctx.errs==0&&ctx.mods.len>0
+
+_check(ctx *Ctx,lang uint,data *Facts) bool uses io alloc mem:
+ loops=vec.new<Loop>()
+ positions=map.u64_new_fast()
+ for s in ctx.stmts:
+  if s.file==0&&s.kind==SK_FOR_ITER:
+   e=ctx.exprs[s.a]
+   positions.set(_position(e),loops.len)
+   loops.push(Loop{view_loop.loop_site(s) e.kind e.end})
+ sm=chk.check(ctx)
+ if ctx.errs>0: return false
+ // The checker appends a copy of each specialized body after the parsed nodes.
+ for i..sm.ctx.exprs.len:
+  e=sm.ctx.exprs[i]
+  if e.file!=0||i>=sm.einfo.len: continue
+  if lang==GO&&e.kind==EK_TRY&&e.end!=0&&sm.ctx.exprs[e.a].kind==EK_CALL:
+   if n=_count(&sm,i,&data.plain): _record(&data.calls,e.end,n)
+  if e.kind==EK_FIELD&&e.end!=0:
+   if n=_selector(&sm,i): _record(&data.selectors,e.end,n)
+  at=positions.get(_position(e)) else continue
+  loop=loops[at]
+  if e.kind!=loop.kind||e.end!=loop.end: continue
+  ty=sm.einfo[i].ty
+  if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
+   _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))
+ data.calls.len>0||data.loops.len>0||data.selectors.len>0

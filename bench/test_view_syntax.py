@@ -178,9 +178,12 @@ def check(qq, root):
         nested = "m.Second.First" if style == "go" else "m[1][0]"
         loop = ("pair.Second.First", "value.First") if style == "go" else ("pair[1][0]", "value[0]")
         first, second = (".First", ".Second") if style == "go" else ("[0]", "[1]")
-        predicates = ("h" + first, "i" + second, "j" + first, "k" + second, "kept" + second, "p" + first)
-        implicit = ("seen" + first, "taken" + second, ("wide.V2.First" if style == "go" else "wide[1][0]"),
-                    "wide.V3" if style == "go" else "wide[2]")
+        predicates = ("h" + first, "i" + second, "j" + first, "k" + second, "p" + first)
+        # A checked implicit receiver supplies the borrowed parameter as well as its width.
+        if style == "go":
+            implicit = ("seen.First", "taken.Second", "wide.V2.First", "wide.V3", "kept.Second")
+        else:
+            implicit = ("deref(seen)[0]", "deref(taken)[1]", "deref(wide)[1][0]", "deref(wide)[2]", "deref(kept)[1]")
         copied = ("entry" + second + second, "val" + first, "spelled" + second, "named" + second + first)
         local = ("inline" + second, "block" + first, "method" + second, "generic" + first, "capture" + first)
         calls = ("infield" + first, "alias" + first, "param" + first, "wrapped" + second, "elem" + first,
@@ -210,7 +213,7 @@ def check(qq, root):
             output = run("view", "--style", style, source)
             parse(style, output)
             output = projected(output)
-            if ("a.First" if style == "go" else "a[0]") not in output:
+            if ("a.First" if style == "go" else "deref(a)[0]") not in output:
                 raise AssertionError(output)
 
     path.write_text("import std/async.*\nnext_step() Step: ready()\n", encoding="utf-8")

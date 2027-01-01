@@ -140,7 +140,7 @@ _Scope.handler(start,count uint) bool:
 
 // A missing result type can stand for an inferred value. Permit a question mark
 // as in a test, since its failure path cannot add a successful return value.
-pkg known_void(ctx *Ctx,start,count uint) bool:
+pkg known_void(ctx const *Ctx,start,count uint) bool:
  scope=_Scope{ctx in_test=true}
  infer.void_tail(ctx,start,count)&&scope.block(start,count,0)
 
@@ -173,7 +173,7 @@ expression(use v *View,e Expr) uses alloc:
   salt=source_names.len
   while _trust_name_used(src,e.line,salt): salt++
   name=Buf{};name.push("_qq_trust_");name.push_u64(e.line);name.push_byte('_');name.push_u64(salt)
-  helper=tree.sp.take(&name);slot=source_names.len;source_names.push(helper)
+  helper=text_pool.take(&name);slot=source_names.len;source_names.push(helper)
   v.put("def ");v.put(source_names[slot]);v.put("()")
   v.begin()
   first=sites.len

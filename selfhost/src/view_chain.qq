@@ -51,7 +51,7 @@ _name(use v *View,serial uint) str uses alloc:
  name=Buf{};name.push("qq_chain");if serial>0: name.push_u64(serial)
  while true:
   if !has_name(source_names.as_slice(),name.as_str())&&!v.known(name.as_str()):
-   stable=tree.sp.take(&name);v.names.push(Binding{name=stable ty=NO});return stable
+   stable=text_pool.take(&name);v.names.push(Binding{name=stable ty=NO});return stable
   name.push_byte('_')
  ""
 

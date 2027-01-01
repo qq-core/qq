@@ -62,8 +62,8 @@ _receiver(use v *View,callee Expr) uint:
   owner=if t.kind==TE_QUAL: t.s2 else: t.s
   if !(owner in "File","Reader","Writer"): return NO
   if t.kind==TE_QUAL: return _method(_origin(v,t.s,owner),owner,callee.s)
-  // An inferred type can still be a parameter of the function that returned it.
-  if b.has_initial: for f in fndecls: if f.ret==b.ty&&(f.tp_n>0||f.rtp_n>0): return NO
+  // An element type can come from a generic helper's return declaration.
+  if view_type_scope.parameter_at(v,owner): return NO
   return _method(_origin(v,"",owner),owner,callee.s)
  // A later assignment cannot establish the type of an untyped receiver.
  if !b.has_initial||b.origin==0||b.initial!=b.origin-1: return NO
@@ -103,9 +103,18 @@ _declared_count(use v *View,di uint) uint:
   st=stmts[ids[f.body_s]]
   if st.kind in SK_EXPR,SK_RETURN&&st.a!=NO&&(exprs[st.a].kind==EK_IDENT||view_lit.constant(tree,st.a)): return PLAIN
   return NO
- if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n):
+ if f.ret==NO&&!view_fn_result.known_void(tree,f):
   return if view_fn_result.inferred(tree,f)!=NO: 1 else: NO
  view_fn_result.count(v,di)
+
+// A callback written to return T supplies one value even when T is a tuple.
+_callback_width(use v *View,id,n uint) uint:
+ with tree
+ call=exprs[id]
+ if exprs[call.a].kind!=EK_IDENT: return n
+ ty=view_names.go_call_result(v,call) else return n
+ if ty==view_names.GO_VOID_RESULT||sigs.is_void_te(tree,ty): return 0
+ if tys[ty].kind==TE_TUPLE: tys[ty].b else: 1
 
 // Keep the declaration so a typed destination can reuse the same lookup.
 pkg result(use v *View,e Expr) (uint,uint):
@@ -114,8 +123,13 @@ pkg result(use v *View,e Expr) (uint,uint):
   view_scope.implicit(v)): return (NO,NO)
  call=exprs[e.a]
  di=view_names.declaration(v,call)
- if di==NO: return (_standard(v,exprs[call.a]),NO)
- (_declared_count(v,di),di)
+ if di!=NO: return (_declared_count(v,di),di)
+ if n=facts.calls.get(e.end):
+  if n!=NO&&n!=PLAIN: n=_callback_width(v,e.a,n)
+  return (n,NO)
+ // A project module can replace even an explicit SDK import.
+ need_facts=true
+ (_standard(v,exprs[call.a]),NO)
 
 pkg count(use v *View,e Expr) uint:
  n,_=result(v,e)
@@ -197,13 +211,19 @@ pkg converted_tail(use v *View,e Expr,di,to uint) bool uses alloc:
 pkg assign(use v *View,lhs uint,e Expr,fresh bool,to uint,trusted bool=false) bool uses alloc:
  with tree
  if exprs[lhs].kind!=EK_IDENT: return false
+ drop=exprs[lhs].s=="_"
  n,di=result(v,e)
  if n==NO: return false
- drop=exprs[lhs].s=="_"
  if !drop&&n!=1&&n!=PLAIN: return false
  if trusted: v.put("/* trust */ ")
  if n==PLAIN:
-  if drop: view_fn_result.discard(v,e.a)
+  if drop:
+   if width=facts.plain.get(e.end):
+    width=_callback_width(v,e.a,width)
+    if width==NO {raw=true;return true}
+    view_fn_result.go_targets(v,NO,fallback=width)
+    v.expr(e.a)
+   else: view_fn_result.discard(v,e.a)
   else {view_place.bind_to(v,lhs,fresh);v.expr(e.a)}
  elif drop: _drop(v,e.a,n,lhs)
  elif fresh {v.expr(lhs);_bind(v,e.a)}
@@ -238,8 +258,8 @@ pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:
  true
 
 pkg unpack(use v *View,st Stmt,e Expr) bool uses alloc:
- with tree
  if count(v,e)!=st.b: return false
+ with tree
  fresh=false
  for i..st.b:
   name=strs[st.a+i]

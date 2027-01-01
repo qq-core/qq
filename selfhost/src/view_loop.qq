@@ -15,6 +15,25 @@ _MAP_ITER=3
 _MAP_DRAIN=4
 _GO_TEXT=5
 
+pkg loop_site(s Stmt) uint: (s.line<<32)|s.col
+
+pkg checked_kind(sm *tys.Sema,t uint,go bool) uint:
+ if go&&t==tys.T_STR: return _GO_TEXT
+ if sm.vec_buf_elem(t)!=NO||!sm.is_ptr(t)&&sm.elem_ty(t)!=NO: return _INDEXED
+ sid=sm.struct_of(t)
+ if sid==NO: return _ITERATOR
+ si=sm.structs[sid]
+ mod=safety_util.std_short_name(sm.ctx,if si.is_mono: si.orig_mod else: si.module)
+ name=if si.is_mono: si.orig_name else: si.name
+ _map_kind(mod,name) ??_ITERATOR
+
+_map_kind(mod,name str) ?uint:
+ if (mod=="map"&&name in "Map","StrMap","U64Map")||(mod=="owned_map"&&name=="OwnedStrMap"): return _MAP
+ if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter":
+  return _MAP_ITER
+ if mod=="owned_map"&&name=="IntoIter"||mod=="map_iter"&&name=="MapIntoIter": return _MAP_DRAIN
+ none
+
 _typed(use v *View,ty uint) uint:
  with tree
  if ty>=tys.len: return _INDEXED
@@ -24,17 +43,15 @@ _typed(use v *View,ty uint) uint:
  name=if t.kind==TE_NAMED: t.s else: t.s2
  ns=if t.kind==TE_NAMED: "" else: t.s
  if ns.len==0:
+  if t.kind==TE_NAMED&&view_type_scope.parameter_at(v,name): return _INDEXED
   for f in fndecls if f.recv==name&&f.par_n==0&&!f.fallible&&f.ret<tys.len:
    if f.name=="iter"||f.name=="next"&&tys[f.ret].kind==TE_OPT: return _ITERATOR
  mod=view_names.std_module(v,ns,name)
- if (mod=="map"&&name in "Map","StrMap","U64Map")||(mod=="owned_map"&&name=="OwnedStrMap"): return _MAP
+ if mapped=_map_kind(mod,name): return mapped
  if mod=="collections"&&name in "Deque","DequeIter","StrSet","U64Set": return _ITERATOR
  if mod=="fs"&&name in "DirList","DirIter","Lines","LinesIter": return _ITERATOR
  if mod=="iter"&&name in "Items","Refs","Slices"||mod=="vec"&&name=="VecIntoIter": return _ITERATOR
  if mod=="str"&&name in "Lines","Split","SplitByte": return _ITERATOR
- if mod=="owned_map"&&name=="Iter"||mod=="map_iter"&&name in "StrMapIter","U64MapIter","MapIter","MapRefIter":
-  return _MAP_ITER
- if mod=="owned_map"&&name=="IntoIter"||mod=="map_iter"&&name=="MapIntoIter": return _MAP_DRAIN
  _INDEXED
 
 _element_type(ctx const *Ctx,ty uint) uint:
@@ -373,9 +390,12 @@ render(use v *View,s Stmt) uses alloc:
   signal=_signal(v,s)
   v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ")
   v.put(v.style("False","false","false"));v.line(seen)
- kind=if range: _INDEXED else: iteration(v,s.a,lang==GO)
+ kind=if range: _INDEXED else: facts.loops.get(loop_site(s)) ??iteration(v,s.a,lang==GO)
+ if !range&&!need_facts&&kind!=_GO_TEXT:
+  if !(tree.exprs[s.a].kind in EK_ARRAY,EK_STR)&&_element_type(tree,view_names.expr_type(v,s.a))==NO:
+   need_facts=true
  // A draining iterator closes any unvisited entries on drop.
- if kind==_MAP_DRAIN {raw=true;replacement=saved;return}
+ if kind in NO,_MAP_DRAIN {raw=true;replacement=saved;return}
  structural=!(kind in _INDEXED,_GO_TEXT)
  map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.

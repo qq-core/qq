@@ -20,13 +20,14 @@ _head(file str) Buf!exec|limit|io uses io alloc mem:
  obj=f"HEAD:./{pool.path_base(path)}"
  os.exec_output(["git","-C",dir,"cat-file","blob",obj.as_str()])?
 
-_read(lang uint,file str,head bool=false) ?Buf uses io mem alloc:
+_read(lang uint,file str,head bool=false,checked bool=false) ?Buf uses io mem alloc:
  if head:
   data=_head(file) !_ {_=_error("cannot read HEAD for ",file);return none}
   label=f"HEAD:{file}"
   return view_render.project(lang,label,data)
  if !fs.is_file(file) {_=_error("expected a regular file: ",file);return none}
  data=fs.read_buf(file) !_ {_=_error("cannot read ",file);return none}
+ if checked: return view_render.project_with(view_checked.Source{},lang,file,data)
  view_render.project(lang,file,data)
 
 _stage(text str) Buf!io uses io alloc:
@@ -80,7 +81,7 @@ run(st,n uint) int uses io mem alloc:
   if lang!=0||diff: return _usage()
   return view_flow.cmd(flow,file)
  if lang==0: lang=PY
- right=_read(lang,file) else return 1
+ right=_read(lang,file,checked=!diff) else return 1
  if !diff {io.print(right);return 0}
  left=_read(lang,if old.len>0: old else: file,old.len==0) else return 1
  _diff(lang,left,right) !_: return _error("cannot compare views with Git")

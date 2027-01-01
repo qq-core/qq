@@ -70,3 +70,25 @@ pkg installed_sdk(sp *Pool,dc ?*load.DirCache) str uses io alloc mem:
     c=pkg_cache.join_raw(sp,ed,r)
     if fs.path_kind(c)==fs.PK_DIR&&fs.path_kind(pkg_cache.join_raw(sp,c,"math.qq"))==fs.PK_FILE {return canon(sp,c,dc)}
  ""
+
+// Search entry directories before the project and SDK roots.
+_root(sp *Pool,dc *load.DirCache,dirs,roots *Vec<str>,dir str) uses io alloc mem:
+ push(dirs,dir);push(roots,dc.canon(sp,dir))
+
+pkg search(sp *Pool,dc *load.DirCache,files const *Vec<str>,win bool,dirs,roots *Vec<str>,
+ fresh ?const *load.Manifest=none,no_installed_sdk bool=false) (load.Manifest,str,str,str,str) uses io alloc mem:
+ dir=if files.len>0: source_path.directory(sp,files[0],win) else: "."
+ mf=load.discover_manifest(sp,dir,win,fresh=fresh,dc=dc)
+ if mf.err.len>0: return (mf,"","","","")
+ sdk,trusted=load.find_std_dirs(sp,mf,dc,no_installed_sdk)
+ if sdk.len>0:
+  mf.err=source_path.check_sdk_version(sp,sdk)
+  if mf.err.len>0: return (mf,"","","","")
+ base=dc.canon(sp,sdk)
+ trusted_base=if trusted==sdk: base else: dc.canon(sp,trusted)
+ for i..files.len: _root(sp,dc,dirs,roots,if i==0: dir else: source_path.directory(sp,files[i],win))
+ if mf.found:
+  _root(sp,dc,dirs,roots,mf.src_dir)
+  _root(sp,dc,dirs,roots,mf.root)
+ push(dirs,sdk)
+ (mf,sdk,trusted,base,trusted_base)

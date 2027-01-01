@@ -24,4 +24,5 @@ def suites(c):
         ("test_stdin_link", c.sh),
         ("test_suite_all", []),
         ("test_view_syntax", c.sh),
+        ("test_view_checked", c.sh),
     ]

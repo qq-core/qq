@@ -15,7 +15,7 @@ pkg param_type(ctx const *Ctx,fd *FnDecl,ca CallArg,i uint,variant bool) uint:
 
 // A discarded call can introduce a cycle even when the caller cannot
 // return a value. The statement checker separately tracks explicit returns.
-void_tail(ctx *Ctx,s,n uint) bool:
+void_tail(ctx const *Ctx,s,n uint) bool:
  while n>0:
   st=ctx.stmts[ctx.ids[s+n-1]]
   if st.kind==SK_TRUST {s=st.a;n=st.b;continue}

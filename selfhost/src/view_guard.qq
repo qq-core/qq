@@ -190,7 +190,7 @@ pkg binding_byte(ctx const *Ctx,name str) uint:
 
 _saved_name(use v *View,at,size uint) str uses alloc:
  copy=str.buf_from(src[at..at+size])
- tree.sp.take(&copy)
+ text_pool.take(&copy)
 
 _go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uint) uses alloc:
  if size==0:

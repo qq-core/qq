@@ -88,28 +88,39 @@ pkg tuple_destination(use v *View,id uint) bool:
  if _index(e.s)==none: return false
  _arity(v,e.a,view_names.expr_type(v,e.a))>0
 
+_implicit(use v *View,id uint) bool:
+ base=tree.exprs[id]
+ while base.kind==EK_FIELD: base=tree.exprs[base.a]
+ if base.kind==EK_IDENT: if b=v.binding(base.s): return b.implicit_tuple
+ false
+
+// Specializations must agree on both the tuple width and the receiver indirection.
+pkg selector(width uint,pointer bool) uint: (width<<1)|if pointer: 1 else: 0
+
 pkg render(use v *View,e Expr) bool uses alloc:
  with tree
  i=_index(e.s) else return false
  ty=view_names.expr_type(v,e.a)
  arity=_arity(v,e.a,ty)
  numeric=e.end!=0
- if !numeric:
-  if arity==0: return false
-  // A named field such as _0 can belong to a sibling module's callback.
-  base=exprs[e.a]
-  while base.kind==EK_FIELD: base=exprs[base.a]
-  if base.kind==EK_IDENT: if b=v.binding(base.s): if b.implicit_tuple: return false
+ // A named field such as _0 can belong to a sibling module's callback.
+ if !numeric&&(arity==0||_implicit(v,e.a)): return false
  t=_unptr(tree,ty)
  can_resolve=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))
  known_record=can_resolve&&view_names.local_field(tree,ty,e.s)!=none
+ indirect=ty<tys.len&&tys[ty].kind==TE_PTR
+ if numeric&&((arity==0&&!known_record)||_implicit(v,e.a)):
+  if shape=facts.selectors.get(e.end):
+   if shape==NO {raw=true;return true}
+   arity=shape>>1;known_record=arity==0;indirect=shape&1!=0
+  else: need_facts=true
  // Go function returns are separate values. A selector needs a stored tuple.
  tuple_value=arity>0&&i<arity&&(lang!=GO||exprs[e.a].kind in EK_IDENT,EK_FIELD,EK_STRUCT,EK_INDEX,EK_DEREF)
  // Keep an unproved selector in qq even when the rest of the expression projects.
  keep=!(known_record||tuple_value)||exprs[e.a].kind==EK_TRY
  source=if numeric: lex_source.selector_number_start(src,e.end) ??NO else: suggest.name_start(tree,e) ??NO
  size=if numeric&&source!=NO: e.end-source else: e.s.len
- pointer=!keep&&ty<tys.len&&tys[ty].kind==TE_PTR&&lang!=GO
+ pointer=!keep&&indirect&&lang!=GO
  if pointer: v.helper("deref")
  v.expr(e.a,11)
  if raw: return true

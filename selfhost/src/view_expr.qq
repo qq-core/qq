@@ -17,8 +17,14 @@ struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Ar
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 
+pkg struct Facts: loops,calls,plain,selectors map.U64Map
+pkg empty_facts() Facts: Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()}
+
 struct View:
- tree *Ctx
+ tree const *Ctx
+ text_pool *pool.Pool
+ facts Facts
+ need_facts bool
  callback_types view_specialize.Args
  inline_qq,reordered,inline_branch bool,record_ends Vec<uint>
  sites Vec<Site>

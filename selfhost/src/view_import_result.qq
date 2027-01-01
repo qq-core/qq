@@ -1,0 +1,66 @@
+/// Read direct imported signatures once before checking their dependencies.
+import ast.*
+import view_expr: Facts
+
+// A receiver can have a qualified type or come from an earlier checked signature.
+struct Imports: sites const []byte,sources const []peer_refs.Source,results map.U64Map
+Imports.owner(root,ctx const *Ctx,id uint) ?str:
+ with root
+ imp=imports[0]
+ call=exprs[id];callee=exprs[call.a]
+ if callee.kind==EK_IDENT&&imp.kind==IK_LIST&&sites[id]==peer_refs.FREE:
+  for i..imp.item_n: if imp_items[imp.item_s+i].name==callee.s: return ""
+ if callee.kind!=EK_FIELD||exprs[callee.a].kind!=EK_IDENT: return none
+ if sites[id]==peer_refs.FREE:
+  if imp.kind!=IK_LIST&&exprs[callee.a].s==import_alias(imp): return ""
+  return none
+ src=sources[callee.a]
+ ty=src.ty
+ if ty==NO&&sites[id]==peer_refs.BOUND&&src.init!=NO:
+  result=results.get(src.init) else return none
+  return ctx.tys[result].s
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty<tys.len&&tys[ty].kind==TE_QUAL&&tys[ty].s==import_alias(imp): return tys[ty].s2
+ none
+
+_signature(ctx const *Ctx,owner,name str,argc uint) ?uint:
+ found=NO
+ m=ctx.mods[1]
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_FN: continue
+  f=ctx.fndecls[d.a]
+  if f.name!=name||f.recv!=owner: continue
+  if found!=NO||!doc.pub_fn(ctx,m,f)||!f.fallible||f.tp_n!=0||f.rtp_n!=0: return none
+  if f.par_n!=argc: return none
+  if f.ret==NO&&!view_fn_result.known_void(ctx,f): return none
+  if f.ret!=NO&&ctx.tys[f.ret].kind==TE_OPT: return none
+  found=d.a
+ if found==NO: return none
+ found
+
+// A loop, reexport or inferred type can require the normal checked pass.
+pkg single(root const *Ctx,facts *Facts) bool uses io alloc mem:
+ if root.imports.len!=1||root.mods.len!=1: return false
+ imp=root.imports[0]
+ if !str.starts_with(imp.path,"std/")||imp.kind==IK_ALL: return false
+ for s in root.stmts: if s.kind==SK_FOR_ITER: return false
+ for f in root.fndecls: if f.tp_n!=0||f.rtp_n!=0: return false
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ use sources=vec.filled<peer_refs.Source>(root.exprs.len,peer_refs.Source{NO NO})
+ use sites=peer_refs.bindings(root,root.mods[0],0,root.exprs.len,sources[..])
+ imports=Imports{sites[..] sources[..] map.u64_new_fast()}
+ for id,e in root.exprs:
+  if e.kind==EK_FIELD&&e.end!=0: return false
+  if e.kind!=EK_TRY: continue
+  call=root.exprs[e.a]
+  if call.kind!=EK_CALL||e.end==0||call.c!=0: return false
+  if ctx.mods.len==0&&!load.direct_import(&ctx,root.files[0].path,root.files[0].src): return false
+  receiver=imports.owner(root,&ctx,e.a) else return false
+  di=_signature(&ctx,receiver,root.exprs[call.a].s,root.explicit_args(&call)) else return false
+  ret=ctx.fndecls[di].ret
+  facts.calls.set(e.end,view_fn_result.declared(&ctx,ret))
+  if receiver.len==0&&ctx.mods[1].is_std&&ret<ctx.tys.len&&ctx.tys[ret].kind==TE_NAMED:
+   imports.results.set(id,ret)
+ true

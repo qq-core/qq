@@ -13,6 +13,10 @@ _failure(ctx const *Ctx,st Stmt) bool:
  stop=stmts[ids[branch.th_s]]
  stop.kind==SK_FAIL&&view_chain.go_simple(ctx,branch.cond)&&view_chain.go_simple(ctx,stop.a)
 
+// A lone failure guard leaves no success value.
+pkg known_void(ctx const *Ctx,f FnDecl) bool:
+ f.body_n==1&&_failure(ctx,ctx.stmts[ctx.ids[f.body_s]])||view_trust.known_void(ctx,f.body_s,f.body_n)
+
 // The prefix can fail. The remaining path returns the declared scalar parameter.
 pkg inferred(ctx const *Ctx,f FnDecl) uint:
  if !f.fallible||f.ret!=NO||f.recv.len>0||f.tp_n!=0||f.par_n==0||f.body_n==0: return NO
@@ -29,12 +33,15 @@ pkg inferred(ctx const *Ctx,f FnDecl) uint:
   if !_failure(ctx,stmts[ids[f.body_s+i]]): return NO
  ty
 
+pkg declared(ctx const *Ctx,ret uint) uint:
+ if sigs.is_void_te(ctx,ret): return 0
+ t=ctx.tys[ret]
+ if t.kind==TE_TUPLE: t.b else: 1
+
 pkg count(use v *View,decl uint) uint:
  with tree
  f=&fndecls[decl]
- if !sigs.is_void_te(tree,f.ret):
-  t=tys[f.ret]
-  return if t.kind==TE_TUPLE: t.b else: 1
+ if f.ret!=NO: return declared(tree,f.ret)
  if f.ret==NO&&lang==GO&&inferred(tree,*f)!=NO: return 1
  if !f.fallible&&f.ret==NO&&view_names.tail_value(v,f.body_s,f.body_n)!=NO: return 1
  0

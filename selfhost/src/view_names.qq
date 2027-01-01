@@ -68,7 +68,7 @@ py_suffix(src str,tokens const *Vec<tok.Tok>) uint:
 pkg generated(use v *View,prefix str,id uint) str uses alloc:
  buf=Buf{};buf.push(prefix);buf.push_u64(id)
  while has_name(source_names.as_slice(),buf.as_str())||v.known(buf.as_str()): buf.push_byte('_')
- tree.sp.take(&buf)
+ text_pool.take(&buf)
 
 // Keep generated locals distinct from source names.
 local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
@@ -81,7 +81,7 @@ local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
   // The lexer keeps the identifiers of an interpolation inside a single token.
   if !found: for j..tree.exprs.len: if tree.exprs[j].kind==EK_IDENT&&tree.exprs[j].s==key {found=true;break}
   if !found: return key
-  i++;key=pool.join_u(&tree.sp,name,i)
+  i++;key=pool.join_u(text_pool,name,i)
  name
 
 // A type parameter can shadow a record or an explicitly imported type.
@@ -148,7 +148,9 @@ declaration(use v *View,call Expr) uint:
     ty=b.ty
     if ty==NO&&b.has_initial&&b.initial<callee.a: ty=expr_type(v,b.initial)
   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
-  if ty<tys.len&&tys[ty].kind==TE_NAMED: recv=tys[ty].s
+  if ty<tys.len&&tys[ty].kind==TE_NAMED:
+   recv=tys[ty].s
+   if view_type_scope.parameter_at(v,recv): return NO
   elif ty<tys.len&&tys[ty].kind==TE_GENERIC&&tys[ty].s.len==0: recv=tys[ty].s2
   if recv.len==0: return NO
  else: return NO

@@ -28,7 +28,8 @@ fn_type(use v *View,t TyExpr) uses alloc:
  v.put("func(")
  for i..t.b {if i>0: v.put(", ");v.ty(ids[t.a+i])}
  v.put(")")
- if !sigs.is_void_te(tree,t.c) {v.put(" ");result_type(v,t.c)}
+ fallible=t.error_contract!=0
+ if fallible||!sigs.is_void_te(tree,t.c) {v.put(" ");result_type(v,t.c,fallible)}
  if t.kind==TE_CLOSURE&&t.s.len>0 {v.put(" /* uses ");v.put(t.s);v.put(" */")}
 
 unit_enum(ctx const *Ctx,d Decl) bool:
@@ -393,7 +394,7 @@ success(use v *View,id uint) uses alloc:
   e=tree.exprs[id]
   n,di=view_try.result(v,e)
   if n!=view_try.PLAIN:
-   if n==1&&view_try.converted_tail(v,e,di,return_ty): return
+   if n==1&&view_try.converted_tail(v,tree.exprs[id],di,return_ty): return
    v.put("return ");v.expr(e.a);return
   id=e.a
   if sigs.is_void_te(tree,return_ty) {v.expr(id);v.line(seen);id=NO}

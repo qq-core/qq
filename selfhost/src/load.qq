@@ -301,7 +301,14 @@ load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=fa
 load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none,
  paths ?*load_overlay.Snapshot=none,saved bool=false) bool uses alloc mem io:
  _load(ctx,files,edits,plan,[],none,fresh,snapshot=paths,probe=saved)
-editor(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
+// Read a root and its sole explicit dependency for signature lookup.
+pkg direct_import(ctx *Ctx,path,src str) bool uses io alloc mem:
+ plan=query_cache.new(false);budget=load_overlay.editor_budget()
+ files=vec.filled<str>(1,path)
+ overlay=[load_overlay.Source{path src}]
+ _load(ctx,&files,[],&plan,overlay[..],none,none,&budget,direct=true)&&ctx.mods.len==2
+editor(ctx *Ctx,files const *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,
+ plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
  local=query_cache.new(false)
  budget=load_overlay.editor_budget()
  _load(ctx,files,[],plan ??&local,docs,peers,none,&budget,snapshot=snapshot)
@@ -316,30 +323,16 @@ _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
 _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,
  peers ?*Vec<str>,fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,
  test_source ?str=none,snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,
- audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
+ audit ?*pkg_audit_rows.Routes=none,direct bool=false) bool uses alloc mem io:
  count=0
  saved=probe&&budget==none
  if !probe { plan.changed=false; ctx.sdk_module_hint.clear() }
  lsp=pool_new();dc=_dc_new();win=source_path.windows(files)
  if !probe: ctx.source_windows=win
  elif ctx.source_windows!=win: return false
- fdir = if files.len > 0: source_path.directory(&lsp,files[0],win) else: "."
- mf = discover_manifest(&lsp,fdir,win,fresh=fresh,dc=&dc)
+ dirs=vec.new<str>();user_roots=vec.new<str>()
+ mf,sdir,tstd,sdir_c,tstd_c=load_dirs.search(&lsp,&dc,files,win,&dirs,&user_roots,fresh,plan.no_installed_sdk)
  if mf.err.len>0: return _load_failure(ctx,mf.err,probe)
- sdir,tstd=find_std_dirs(&lsp,mf,&dc,plan.no_installed_sdk)
- if sdir.len>0:
-  sdk_err=source_path.check_sdk_version(&lsp,sdir)
-  if sdk_err.len>0: return _load_failure(ctx,sdk_err,probe)
- sdir_c = dc.canon(&lsp,sdir)
- tstd_c = if tstd == sdir: sdir_c else: dc.canon(&lsp,tstd)
- dirs = vec.new<str>(); user_roots = vec.new<str>()
- for f in *files:
-  ed=source_path.directory(&lsp,f,win)
-  load_dirs.push(&dirs,ed);ec=dc.canon(&lsp,ed);if ec.len > 0: load_dirs.push(&user_roots,ec)
- if mf.found:
-  load_dirs.push(&dirs,mf.src_dir);mc1=dc.canon(&lsp,mf.src_dir);if mc1.len > 0: load_dirs.push(&user_roots,mc1)
-  load_dirs.push(&dirs,mf.root);mc2=dc.canon(&lsp,mf.root);if mc2.len > 0: load_dirs.push(&user_roots,mc2)
- if sdir.len > 0: load_dirs.push(&dirs,sdir)
  if saved&&!mod_cache_load.labels(ctx,snapshot,user_roots[..]): return false
  siblings=vec.new<str>()
  lock_root, lock_err=pkg_workspace.lock_root(&lsp,if mf.found: mf.root else: "",&siblings)
@@ -447,8 +440,11 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    module=prs.ModuleInput{=ctx file=mid};module.toks=&toks;module.sc=&psc
    mid=module.parse(mnm_c);toks.clear();plan.record_boundary(ctx)
    ctx.mods[mid].is_std=trusted; ctx.mods[mid].sdk_fallback=fallback
+  if direct&&mid==1: return ctx.errs==0
   m = ctx.mods[mid]
+  if direct&&m.imp_n!=1: return false
   if !rq.explicit(ctx,&lsp,cfg,sdir,sdir_c,&sc,cur,cdir,m,&q,&bindings) { ok=false; break }
+  if direct: continue
   pm=if replay: plan.edges[mid].prelude elif ctx.errs==0: cached else: NO
   scan=pm==NO
   if scan: pm=if sdir.len>0 || plan.keep: imports.collect_prelude_refs(ctx,m,psc.prelude) else: 0
