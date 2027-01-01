@@ -28,6 +28,22 @@ test "twice four":
 - **Line breaks.** A local binding or assignment ending in `=` or `:=` takes one expression on the next line. That can be an `if`/`elif`/`else` chain. Indent the expression outside braces. Inside braces the indentation can stay the same.
 - **Doc comments.** A `/// ...` comment describes the next declaration in `qq doc` and in hover text from `qq lsp`.
 
+#### Split a condition
+
+Children under 12 and students pay half the usual fare. You can split the condition after `||`.
+
+```qq
+fare(age uint,student bool) uint:
+ if age<12||
+  student:
+  return 5
+ 10
+```
+
+Indent `student` farther than the `if` line. The colon ends the condition, so the body can line up with `student`. You can leave a blank line or a `//` comment between the two operands. Inside braces you can keep the same indent.
+
+The same rule applies after a binary `&&`. To start the next line with the operator instead, put parentheses around the condition.
+
 ### Modules and visibility
 
 - **1 file = 1 module, zero-import default:** Peer and `std/` modules auto-resolve `mod.sym` deterministically using scope-aware free-reference analysis (respecting local shadows so unused sibling modules are never loaded). Optional `import path/to/mod [as alias]`, wildcard `import mod.*`, and selective `import mod: A, B` (ambiguity on referenced collisions triggers `E118`). Explicit imports bind the resolved file. Aliases can distinguish files with the same stem, and a missing explicit import raises `E108` even when another file shares its stem. Lazy prelude exposes `Vec` and `Buf` without importing `std/vec` or `std/str` (zero overhead when unused or shadowed).
