@@ -1,5 +1,7 @@
 """Files used to build and measure each HTTP server, shared with the independent replay."""
 
+from apps.flagship import APPS
+
 HARNESS = (
     "../flagship.py", "../interleave.py", "../release.py", "../runtime.py",
     "../../direct_host.py", "../../measure.py", "../../verify_receipts.py", "../../wasm_sections.py",
@@ -12,7 +14,7 @@ HARNESS = (
 def inputs(name):
     """Return production sources and dependency files separately for source counts."""
     if name == "qq":
-        return ["http.qq"], []
+        return list(APPS["http"]), []
     if name in ("nethttp", "fasthttp"):
         handler = "http" if name == "nethttp" else "fast"
         return ["go/usage.go", f"go/{handler}.go"], ["go/go.mod", "go/go.sum"]

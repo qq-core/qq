@@ -24,6 +24,10 @@ def check_driver(app):
         if app == "rg":
             sources &= run.snapshot(True).keys()
         recorded = {(folder / path).resolve() for path in sources}
+    from apps.flagship import APPS
+    expected = {folder / name for name in APPS[app]}
+    if expected - recorded:
+        raise ValueError(f"{app} omitted checked modules {expected - recorded}")
     loaded = {Path(module.__file__).resolve() for name, module in list(sys.modules.items())
               if name != "__main__" and getattr(module, "__file__", None)}
     missing = sorted(path.relative_to(here.parent) for path in loaded - recorded

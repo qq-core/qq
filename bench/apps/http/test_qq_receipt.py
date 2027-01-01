@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from audit_spread import verify_qq_receipt
 from build import HARNESS, digest, fingerprints
+from apps.flagship import APPS
 from apps.http.run import verify
 from verify_receipts import COUNTERS
 
@@ -43,6 +44,11 @@ class QqReceiptTest(unittest.TestCase):
     def test_exact_release_with_a_different_compiler_basename(self):
         verify(self.build, self.manifest)
         verify_qq_receipt(self.build, self.manifest)
+
+    def test_new_helper_invalidates_single_file_release(self):
+        with patch.dict(APPS, http=("http.qq", "helper.qq")):
+            with self.assertRaisesRegex(ValueError, "qq build did not match"):
+                verify(self.build, self.manifest)
 
     def test_live_run_checks_the_whole_standard_library(self):
         with patch("apps.flagship.ROOT", self.build):

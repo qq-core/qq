@@ -66,7 +66,7 @@ def check_batch_hardware(hw, *, pinned=False):
 
 def verify_qq_release(build, row, compiler, *, live=False):
     receipt = verify_build_receipt(build, row, compiler, live=live)
-    require(set(row["files"]) == {"http.qq"}, "qq build did not match its receipt")
+    require(set(row["files"]) == set(server_files("qq")), "qq build did not match its receipt")
     counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
                             "possible_leaks", "disproved"), 0)
     for key in ("reachable_trust_count", "reachable_extern_count"):

@@ -9,13 +9,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.driver_inputs import APP_TOOLS
-from apps.flagship import (QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
-                           source_sizes, source_snapshot)
+from apps.flagship import (APPS, QQ_PROGRAMS, build_qq, cargo_release, compile_one, digest, go_release_env,
+                           source_revision, source_sizes, source_snapshot)
 from measure import require_tools, run
 
-QQ = "data.qq"
 SOURCES = {
-    "qq": [QQ],
+    "qq": list(APPS["data"]),
     "c": ["data.c"],
     "rust": ["rust/data.rs"],
     "go": ["go/data.go"],
@@ -62,7 +61,7 @@ def dependencies(work, local, go_env):
 
 
 def qq_build(work, qq):
-    return build_qq(work, qq, HERE / QQ)
+    return build_qq(work, qq, HERE / SOURCES["qq"][0])
 
 
 def build(work, qq, local):

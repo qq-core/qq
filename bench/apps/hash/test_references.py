@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import hash_references as refs
 import run
+from apps.flagship import APPS
 from hash_build import GO_DRIVER, GoDriver, portable_command, reference_command, reference_environment
 
 
@@ -390,14 +391,20 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
     def test_js_tokenizer_counts_only_the_selected_sources_and_pretty_qq(self):
         manifest = {"name": "js-tiktoken", "version": "1.2.3"}
         (self.root / "package.json").write_text(json.dumps(manifest))
-        tokens = {key: {"o200k": n} for key, n in (("qq", 10), ("c", 20), ("pretty", 12))}
+        for filename in ("hash.qq", "helper.qq", "hash.c"):
+            (self.root / filename).write_text(filename)
+        counts = {"hash.qq": 10, "helper.qq": 7, "hash.c": 20, "pretty/hash.qq": 12, "pretty/helper.qq": 8}
+
+        def tokenize(texts):
+            self.assertCountEqual(texts.values(), counts)
+            return {key: {"o200k": counts[text]} for key, text in texts.items()}
+
         with (patch.dict(os.environ, QQ_TIKTOKEN_PATH=str(self.root)),
-              patch("agent_cost.compare_langs.tokenize_batch", return_value=tokens) as tokenize,
-              patch("hash_build.execute", return_value="formatted")):
+              patch.dict(APPS, hash=("hash.qq", "helper.qq")), patch("hash_build.HERE", self.root),
+              patch("agent_cost.compare_langs.tokenize_batch", tokenize),
+              patch("hash_build.execute", side_effect=lambda cmd: "pretty/" + cmd[-1].name)):
             result = run.source_tokens("qq", refs.GROUPS["openssl"])
-        tokenize.assert_called_once_with({"qq": (run.HERE / "hash.qq").read_text(),
-                                          "c": (run.HERE / "hash.c").read_text(), "pretty": "formatted"})
-        self.assertEqual(result, dict(prod_o200k={"qq": 10, "c": 20}, qq_pretty_prod_o200k=12,
+        self.assertEqual(result, dict(prod_o200k={"qq": 17, "c": 20}, qq_pretty_prod_o200k=20,
                                       tokenizer_version="js-tiktoken 1.2.3"))
 
     def test_invalid_runtime_fails_before_build_or_fixture_generation(self):

@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 from agent_cost import compare_langs
 from apps.driver_inputs import SHARED
-from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
+from apps.flagship import APPS, cargo_release, cargo_release_env, go_release_env, linked_libraries
 from apps.hash.fixtures import tree_entries
 from apps.release import check_release_receipt
 from apps.runtime import settings_fingerprint
@@ -69,7 +69,7 @@ def verify_qq_build(work, info):
 
 
 def source_snapshot():
-    names = ("hash.qq", "hash.c", "hash.go", "rust/hash.rs", "rust/Cargo.toml", "rust/Cargo.lock",
+    names = (*APPS["hash"], "hash.c", "hash.go", "rust/hash.rs", "rust/Cargo.toml", "rust/Cargo.lock",
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
              "hash_build.py", "hash_references.py", "hash_isolation.py", "hash_schedule.py", "timer.c", "README.md")
     paths = [HERE / name for name in names]
@@ -110,13 +110,15 @@ def o200k_counts(sources):
 
 
 def source_tokens(qq, programs):
-    files = {"qq": "hash.qq", "c": "hash.c", "go": "hash.go", "rust": "rust/hash.rs",
-             "zig-fast": "hash.zig", "zig-safe": "hash.zig", "blood": "hash.blood"}
-    sources = {name: (HERE / files[name]).read_text(encoding="utf8") for name in programs}
-    sources["pretty"] = execute([qq, "fmt", "--pretty", HERE / "hash.qq"])
+    files = {"qq": APPS["hash"], "c": ("hash.c",), "go": ("hash.go",), "rust": ("rust/hash.rs",),
+             "zig-fast": ("hash.zig",), "zig-safe": ("hash.zig",), "blood": ("hash.blood",)}
+    sources = {p: (HERE / p).read_text(encoding="utf8") for name in programs for p in files[name]}
+    for p in files["qq"]:
+        sources[f"pretty/{p}"] = execute([qq, "fmt", "--pretty", HERE / p])
     counts, version = o200k_counts(sources)
-    pretty = counts.pop("pretty")
-    return {"prod_o200k": counts, "qq_pretty_prod_o200k": pretty, "tokenizer_version": version}
+    prod = {name: sum(counts[p] for p in files[name]) for name in programs}
+    pretty = sum(counts[f"pretty/{p}"] for p in files["qq"])
+    return {"prod_o200k": prod, "qq_pretty_prod_o200k": pretty, "tokenizer_version": version}
 
 
 def execute(args, cwd=None, timeout=300, env=None):

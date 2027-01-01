@@ -11,7 +11,6 @@ import subprocess as sp
 import sys
 import time
 
-from build_inputs import HARNESS, inputs, server_files
 from check import is_sha256, require
 
 HERE = Path(__file__).resolve().parent
@@ -20,6 +19,7 @@ sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
 from apps.flagship import identity_json, parse_build_json, source_revision, std_snapshot
+from apps.http.build_inputs import HARNESS, inputs, server_files
 from apps.http.qq_release import build_host, release_args
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
@@ -59,8 +59,9 @@ def check_qq(qq, seed):
 def token_counts(qq, names):
     paths = {p for name in names for p in inputs(name)[0]} | {"check.py"}
     texts = {p: (HERE / p).read_text() for p in sorted(paths)}
-    if "http.qq" in texts:
-        texts["pretty"] = sp.check_output([qq, "fmt", "--pretty", HERE / "http.qq"], text=True)
+    if "qq" in names:
+        for source in inputs("qq")[0]:
+            texts[f"pretty/{source}"] = sp.check_output([qq, "fmt", "--pretty", HERE / source], text=True)
     counts = tokenize_batch(texts)
     require(counts, "Set QQ_TIKTOKEN_PATH to the js-tiktoken package directory")
     return {k: v["o200k"] for k, v in counts.items()}
@@ -196,7 +197,8 @@ def build(out, name, args, tokens, libs, go):
                 compile_ms=elapsed, build=[Path(cmd[0]).name,
                                            *[display_arg(s, out, args.qq, args.c_prefix) for s in cmd[1:]]],
                 prod_o200k=sum(tokens[p] for p in sources), test_o200k=tokens["check.py"],
-                qq_pretty_prod_o200k=tokens["pretty"] if name == "qq" else None, **settings)
+                qq_pretty_prod_o200k=sum(tokens[f"pretty/{p}"] for p in sources) if name == "qq" else None,
+                **settings)
 
 
 def reference_build(manifest, name, manifest_hash):
