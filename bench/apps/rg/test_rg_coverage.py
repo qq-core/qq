@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from run import BLOCK, TIERS, checks, ensure_coverage, main, measure, order, read_coverage, read_prepared
+from run import BLOCK, TIERS, checks, ensure_coverage, main, measure, order, read_coverage, read_manifest
 from run import report, write_rows
 
 PAGES = dict(page_size=4096, full=100, byte=100, repo=100)
@@ -70,7 +70,7 @@ class CoverageTest(TestCase):
     def test_resume_rejects_oversized_unselected_case(self):
         prepared = self.work / "prepared.json"
         prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
-        _, prepared_sha256 = read_prepared(prepared)
+        _, prepared_sha256 = read_manifest(prepared)
         host = dict(self.cohort["host"], pagesize=4096)
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
         case = self.work / "runs/byte-literal-warm.jsonl"
@@ -88,7 +88,7 @@ class CoverageTest(TestCase):
         from run import read_rounds
 
         (self.work / "prepared.json").write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
-        _, prepared_sha256 = read_prepared(self.work / "prepared.json")
+        _, prepared_sha256 = read_manifest(self.work / "prepared.json")
         host = dict(self.cohort["host"], pagesize=4096)
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
         rows = self.saved_rounds(cohort, "repo", BLOCK)
@@ -114,7 +114,7 @@ class CoverageTest(TestCase):
     def measured_cohort(self):
         prepared = self.work / "prepared.json"
         prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": PAGES})))
-        _, prepared_sha256 = read_prepared(prepared)
+        _, prepared_sha256 = read_manifest(prepared)
         host = dict(self.cohort["host"], pagesize=4096)
         runtime = dict(settings_sha256="a" * 64, libraries={name: [] for name in ("sample", *checks.REPO)})
         return dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime=runtime)
@@ -137,6 +137,36 @@ class CoverageTest(TestCase):
         pairs = [(row["median_ms"], row["iqr_ms"]) for row in summary["results"]]
         self.assertEqual(pairs, [(100.005, 0.105)] * 2)
         self.assertEqual(" ".join(output.getvalue().split()).count("100.00 ms IQR 0.10"), 2)
+
+    def test_report_keeps_previous_summary_if_replay_inputs_change(self):
+        cohort = self.measured_cohort()
+        runs = self.work / "runs"
+        rounds = runs / "repo-literal-warm.jsonl"
+        coverage = runs / "coverage.json"
+        write_rows(rounds, self.saved_rounds(cohort, "repo", BLOCK))
+        write_rows(coverage, [dict(cohort=cohort, tiers={"repo": dict(programs=list(checks.REPO), workers=2)})])
+        args = Namespace(work=self.work, tier="repo", query="literal", cache="warm")
+        summary = self.work / "summary-repo-literal-warm.json"
+        summary.write_bytes(b"previous\n")
+        before = set(self.work.iterdir())
+        encode = json.dumps
+        for path in (self.work / "prepared.json", coverage, rounds):
+            def change_input(value, **kwargs):
+                text = encode(value, **kwargs)
+                if isinstance(value, dict) and "results" in value:
+                    path.write_bytes(b"{}\n")
+                return text
+
+            with self.subTest(path=path.name), patch("run.verify"), redirect_stdout(StringIO()) as output:
+                original = path.read_bytes()
+                try:
+                    with patch.object(json, "dumps", change_input), self.assertRaisesRegex(ValueError, path.name):
+                        report(args)
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertEqual(summary.read_bytes(), b"previous\n")
+                    self.assertEqual(set(self.work.iterdir()), before)
+                finally:
+                    path.write_bytes(original)
 
     def test_report_checks_cohort_types_in_every_round_and_coverage(self):
         cohort = self.measured_cohort()
@@ -210,7 +240,7 @@ class CoverageTest(TestCase):
         prepared = self.work / "prepared.json"
         prepared.write_text(json.dumps(dict(self.info, vs_rg=False, programs=dict.fromkeys(checks.BYTE),
                                            corpus={"cache_pages": PAGES})))
-        _, prepared_sha256 = read_prepared(prepared)
+        _, prepared_sha256 = read_manifest(prepared)
         host = dict(self.cohort["host"], pagesize=4096, clock_ticks=100, siblings=["12", "13"])
         cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
         runs = self.work / "runs"

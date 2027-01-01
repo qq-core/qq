@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build, check and time the parallel Linux source search pilot."""
 import argparse
-import json
 import os
 import platform
 import subprocess
@@ -14,7 +13,8 @@ from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snap
 from apps.flagship import checkpoint, identity_json, median_iqr_ms, mount_identity, order, parse_build_json
 from apps.flagship import verify_prepared_qq
 from apps.runtime import capture_runtime, driver_scheduler, validate_runtime
-from search_rounds import log_digests, ordered_rounds, paired_times, read_rounds, validate_memory, validate_sample
+from search_rounds import log_digests, ordered_rounds, paired_times, read_rounds, write_rows
+from search_rounds import validate_memory, validate_sample
 import checks
 import fixtures
 import isolation
@@ -51,7 +51,7 @@ def prepare(args):
         print(f"{mode} selects {stats['files']:,} files containing {stats['bytes']:,} bytes")
 
 
-def read_prepared(path):
+def read_manifest(path):
     data = path.read_bytes()
     return parse_build_json(data), sha256(data).hexdigest()
 
@@ -195,11 +195,13 @@ def cases(args):
                 yield mode, query, cache
 
 
-def read_coverage(work, info, cohort):
+def read_coverage(work, info, cohort, *, inputs=None):
     path = work / "runs" / "coverage.json"
     if not path.is_file():
         return {}
-    evidence = parse_build_json(path.read_bytes())
+    evidence, fingerprint = read_manifest(path)
+    if inputs is not None:
+        inputs[path] = fingerprint
     coverage = evidence.get("tiers") if isinstance(evidence, dict) else None
     if not isinstance(coverage, dict) or identity_json(evidence.get("cohort")) != identity_json(cohort):
         raise ValueError("Full-tree coverage belongs to a different measurement cohort")
@@ -210,17 +212,6 @@ def read_coverage(work, info, cohort):
                 or type(result.get("workers")) is not int or result["workers"] != workers):
             raise ValueError(f"Invalid measured coverage for {mode}")
     return coverage
-
-
-def write_rows(dest, rows, *, indent=None):
-    out = tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False)
-    temp = Path(out.name)
-    try:
-        with out:
-            out.writelines(json.dumps(row, indent=indent) + "\n" for row in rows)
-        temp.replace(dest)
-    finally:
-        temp.unlink(missing_ok=True)
 
 
 def ensure_coverage(work, info, cohort, selected, *, check_batch=None):
@@ -257,7 +248,7 @@ def measure(args):
     if args.blocks < 1 or args.batch <= 0:
         raise ValueError("Use positive block and batch counts")
     prepared = work / "prepared.json"
-    info, prepared_sha256 = read_prepared(prepared)
+    info, prepared_sha256 = read_manifest(prepared)
     target = args.blocks * BLOCK
     rounds = dict.fromkeys(TIERS, target)
     cohort = dict(host=host(cpus, work), prepared_sha256=prepared_sha256, rounds=rounds)
@@ -304,7 +295,7 @@ def rss_text(kib):
 def report(args, *, require_isolation=False):
     work = args.work.resolve()
     prepared = work / "prepared.json"
-    info, prepared_sha256 = read_prepared(prepared)
+    info, prepared_sha256 = read_manifest(prepared)
     verify(work, info, check_link_inputs=False)
     cache_pages = info["corpus"]["cache_pages"]
     selected = list(cases(args))
@@ -324,7 +315,8 @@ def report(args, *, require_isolation=False):
             or identity_json(round_counts) != identity_json(dict.fromkeys(TIERS, rounds))):
         raise ValueError("Incompatible measurements")
     check_runtime(cohort.get("runtime"), info)
-    coverage = read_coverage(work, info, cohort)
+    inputs = {prepared: prepared_sha256}
+    coverage = read_coverage(work, info, cohort, inputs=inputs)
     selected_tiers = dict.fromkeys(mode for mode, _, _ in selected)
     missing = [mode for mode in selected_tiers if mode not in coverage]
     if missing:
@@ -338,7 +330,7 @@ def report(args, *, require_isolation=False):
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
         path = work / f"runs/{mode}-{k}-{cache}.jsonl"
-        rows = read_rounds(path, cohort, programs, cache_pages)
+        rows = read_rounds(path, cohort, programs, cache_pages, inputs=inputs)
         if len(rows) != cohort["rounds"][mode]:
             raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
         saved_cases.append(rows)
@@ -393,7 +385,6 @@ def report(args, *, require_isolation=False):
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
     ignore_files = fixtures.ignore_files(info["corpus"])
-    print(f"Linux 6.12, projection {ignore_files}")
     out = dict(cohort=cohort, cases=labels, comparisons=comparisons, results=results, cache_pages=cache_pages,
                ignore_files=ignore_files,
                cpu_isolation=cpu_isolation, sibling_counter_note=isolation.COUNTER_NOTE,
@@ -403,8 +394,10 @@ def report(args, *, require_isolation=False):
     suffix = ""
     if args.tier or args.query or args.cache:
         suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"
+    write_rows(work / f"summary{suffix}.json", [out], indent=2, inputs=inputs)
+    print(f"Linux 6.12, projection {ignore_files}")
+    if suffix:
         print(f"Selected cases only ({rounds} rounds each): {', '.join(labels)}")
-    write_rows(work / f"summary{suffix}.json", [out], indent=2)
     for label, decision in cpu_isolation.items():
         if decision["status"] == "diagnostic":
             print(f"{label}  Diagnostic timing. {decision['reason']}.")

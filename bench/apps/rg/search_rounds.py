@@ -1,10 +1,29 @@
 """Validate search sample metrics and the order of saved CPU observations."""
 
+import json
+import tempfile
 from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
 from statistics import median, quantiles
 
 from apps.flagship import digest, identity_json, order, parse_build_json, valid_rss
 import isolation
+
+
+def write_rows(dest, rows, *, indent=None, inputs=None):
+    out = tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False)
+    temp = Path(out.name)
+    try:
+        with out:
+            out.writelines(json.dumps(row, indent=indent) + "\n" for row in rows)
+        # Recheck the exact bytes used for the summary after serialization, before publication.
+        for path, expected in (inputs or {}).items():
+            if digest(path) != expected:
+                raise ValueError(f"Search input changed during report: {path}")
+        temp.replace(dest)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def log_digests(directory):
@@ -47,17 +66,22 @@ def validate_sample(data, mode, cache, cache_pages):
                          f"{outside_target} pages outside target in the full tree, limit {limit}")
 
 
-def read_rounds(path, cohort, programs, cache_pages):
+def read_rounds(path, cohort, programs, cache_pages, *, inputs=None):
     rows = []
     if path.exists():
         siblings = isolation.siblings(cohort["host"])
+        checksum = sha256()
         with path.open("rb") as saved:
             for index, line in enumerate(saved):
+                if inputs is not None:
+                    checksum.update(line)
                 row = read_round(line, path, index, cohort, programs)
                 for entry in row["samples"]:
                     validate_sample(entry, row["mode"], row["cache"], cache_pages)
                 rows.append(row)
         isolation.validate_windows(rows, siblings)
+        if inputs is not None:
+            inputs[path] = checksum.hexdigest()
     return rows
 
 
