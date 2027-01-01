@@ -96,7 +96,9 @@ def mir(root, qq, target):
     trial = Build(root, qq, "main.qq", ("-t", "c11") if target == "c11" else ())
     flags = ("--mir",) if target == "c11" else ("--mir", "-t", "native")
     provider = root / "core.qq"
-    (root / trial.entry).write_text("import core\nmain() int: core.add(3)\n")
+    # Keep an unrelated error payload in the graph while the selected body stays scalar.
+    (root / trial.entry).write_text("import core\nmain() int: core.add(3)\n"
+                                    "probe(n uint) uint!bad(uint):\n n<2 else fail bad(n)\n n\n")
     provider.write_text("add(n int) int: n+4\n")
     _, first = trial.compare(flags=flags)
     seed = trial.records(pin=True)

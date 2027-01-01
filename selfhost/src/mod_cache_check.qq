@@ -119,7 +119,7 @@ TokenPair._overlay(sp *Pool,x,y str,fi,i uint) ?byte[32] uses alloc:
  h.finish_bytes()
 
 // Only a complete spelling match can supply a layout for a fresh parse.
-TokenPair._line(sp *Pool,x,y str,raw,i uint,result *mod_cache_edit.Literal) str uses alloc mem io:
+TokenPair._line(sp *Pool,x,y str,raw,i uint,result *mod_cache_edit.Literal,image bool) str uses alloc mem io:
  a,b=(before[i],after[i])
  if raw==ast.NO||before[raw].line!=a.line||after[raw].line!=b.line: raw=i
  end=i
@@ -134,16 +134,18 @@ TokenPair._line(sp *Pool,x,y str,raw,i uint,result *mod_cache_edit.Literal) str 
  if l==r&&x[..l]==y[..r]&&x[p..]==y[q..]:
   if result.required&&i>0&&raw==i&&end==i&&a.kind==b.kind: result.note(self,i)
   return ""
+ if !image: return ""
  code=join3(sp,x[..l],y[r..q],x[p..])
  if _same_tokens(code,y,_Match.Image): code else: ""
 
-_image_source(sp *Pool,x,y str,fi uint,result *mod_cache_edit.Literal) (bool,str,?byte[32]) uses io alloc mem:
+_match_source(sp *Pool,x,y str,fi uint,result *mod_cache_edit.Literal,
+ image bool) (bool,str,?byte[32]) uses io alloc mem:
  use pair=TokenPair{ctx=ast.ctx_new()}
  if !pair.scan(x,y): return (false,"",none)
  raw=ast.NO
  i=pair._difference_at(x,y,_Match.Value,&raw) else return (true,"",none)
- overlay=pair._overlay(sp,x,y,fi,i)
- (false,pair._line(sp,x,y,raw,i,result),overlay)
+ overlay=if image: pair._overlay(sp,x,y,fi,i) else: none
+ (false,pair._line(sp,x,y,raw,i,result,image),overlay)
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
@@ -384,13 +386,12 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   src=bytes.reader(data)
   text=_text(&src) !_: return false
   payload=data[src.pos..]
-  // Try the original image or the exact single edit still in the cache.
-  // Keep the full origin so the loader retains its original source hashes.
-  if origin.image_miss:
+  // A build without an image still needs the same proof for a single literal.
+  if origin.image_miss||request==none&&native&&literal.required&&!mixed:
+   literal.blocked=rows[fi].blocked
+   original,code,image=_match_source(sp,text,ctx.files[fi].src,fi,&literal,origin.image_miss)
    if files=request:
     prior=mod_cache_reach.Origin{=stamp}
-    literal.blocked=rows[fi].blocked
-    original,code,image=_image_source(sp,text,ctx.files[fi].src,fi,&literal)
     if code.len!=0&&hashes.len!=0&&plan.boundaries.len==0: layout=code
     if delta=image:
      prior.edited=true

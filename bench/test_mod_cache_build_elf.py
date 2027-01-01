@@ -25,6 +25,14 @@ main() uint:
  a uint[2]=[3,7]
  a[core.label().len-1]+p.a+core.Pair.size+(core.Mode.on as uint)+core.K+core.width<uint>()
 '''
+PAYLOAD_ENTRY = '''import core
+main() uint: read(3) catch bad(t): 90+t.id
+struct Issue: id uint
+read(n uint) uint!bad(Issue):
+ k=core.pick(n)
+ k<2 else fail bad(Issue{k})
+ 70+k
+'''
 
 
 class Build:
@@ -105,6 +113,15 @@ class Build:
         graph.write_bytes(saved[:-1])
         self.compare(target, 51)
         require(graph.read_bytes() == saved, "truncated graph was not repaired")
+
+        # A scalar in another module can change whether a typed error is returned.
+        change(self.main, PAYLOAD_ENTRY)
+        change(self.core, "pick(n uint) uint: n&1\n")
+        before = self.compare(target, 71)
+        pinned = self.records(pin=True)
+        change(self.core, "pick(n uint) uint: n&2\n")
+        require(self.compare(target, 92) != before and self.records() == pinned,
+                f"{target} replaced the checked graph after a scalar edit")
 
 
 def main():
