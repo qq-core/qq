@@ -10,8 +10,8 @@ DIGEST_TARGETS = "interp-sh,interp-s0,c11,native,x86_64-linux,aarch64-linux,risc
 # Catch missing or truncated domains after the migration. Adding suites needs no central edit.
 _MIN_SUITES = {
     "backends": 127,
-    "compiler_cases": 32,
-    "dx": 27,
+    "compiler_cases": 34,
+    "dx": 32,
     "fs_exec": 1,
     "mir_abi": 9,
     "module_cache": 17,

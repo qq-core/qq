@@ -1,4 +1,15 @@
+import shutil
+
+
 def suites(c):
+    coverage = ("test_coverage", "test_cli_coverage", "test_coverage_sdk")
+    rows = [(name, (*c.sh, "--std", "std")) for name in coverage]
+    rows.append(("test_dap_adapters", [*c.sh, "--fixtures-only"]))
+    rows.append(("test_posix_child", c.both))
+    if shutil.which("readelf"):
+        for suite in ("test_dap_dwarf", "test_dap_receiver", "test_dap_blocks"):
+            rows.append((suite, [*c.sh, "--inspect-only"]))
+
     checks = (
         "test_dx_callback_effects",
         "test_dx_commas",
@@ -28,4 +39,5 @@ def suites(c):
         "test_record_slot_locations",
         "test_spaced_record_literals",
     )
-    return [(name, c.both) for name in checks]
+    rows.extend((name, c.both) for name in checks)
+    return rows
