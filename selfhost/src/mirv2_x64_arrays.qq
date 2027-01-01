@@ -137,7 +137,6 @@ _move(g *XGen,p Access,k uint,write bool) uses alloc:
   if r==0: st64_fp(g,RAX,g.loc_off[p.value])
 
 pkg emit(g *XGen,s,n uint) uint uses alloc mem:
- if !g.release||g.is_win||g.is_raw||g.counters||g.cur_fn>=g.sm.fns.len: return 0
  sm=g.sm
  sid=sm.ctx.ids[s]
  kind=sm.ctx.stmts[sid].kind

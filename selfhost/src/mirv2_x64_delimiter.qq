@@ -1,0 +1,104 @@
+/// Save a search result, then advance the cursor only on a match.
+import ast.*
+import tys.*
+import x64_gen.*
+import x64_asm.*
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/mir2_byte_scan
+import mirv2_bridge: Builder
+import bk_util: is_local
+
+_home(g *XGen,id uint) bool:
+ if id>=g.loc_reg.len||g.loc_nopin[id]!=0||g.loc_xreg[id]!=0: return false
+ if g.loc_reg[id]!=0: return !(g.loc_reg[id] in RAX,RCX,RDX)
+ g.loc_off[id]>=8&&g.loc_off[id]<=0x7fff_0000
+
+// Lower the source loop with the cursor as its only mutable word.
+// The returned index must be the first hit, the length or the original
+// out-of-range start. A bound from a different source cannot prove this.
+_proven(g *XGen,sid uint,p bk_scan.Prefix) bool uses alloc mem:
+ f=g.sm.fns[g.cur_fn]
+ if f.recv!=NO||f.par_n==0||p.index>=f.nlocals: return false
+ ty=g.sm.fparams[f.par_s].ty
+ if ty!=T_STR&&(!g.sm.is_const_slice(ty)||g.sm.elem_ty(ty)!=T_U8): return false
+ use table=signatures.new(1)
+ modes=[signatures.VIEW_SHARED,signatures.BY_VALUE]
+ if !table.define_borrows(0,[types.U8,types.U64],modes[..],types.U64): return false
+ use raw=ir.Mir{result=types.U64}
+ use b=Builder{sm=g.sm fid=g.cur_fn declarations=&table m=&raw
+  slots=vec.filled<uint>(f.nlocals,NO) formals=table.entries[0].params}
+ b.begin([types.U64])
+ loc=ir.SourceLoc{}
+ if !b.bind(p.index,types.U64,0,loc)||!b.statement(sid,false): return false
+ value=b.load_slot(b.slots[p.index],loc)
+ b.ret(value,loc)
+ use m=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,&table,0,&m,word_casts=true,view=0): return false
+ plan=mir2_byte_scan.plan(&m,&table,0) else: return false
+ plan.view==p.view&&plan.start==1&&plan.needle==p.ch
+
+// Retesting the delimiter is redundant only on the same length,
+// byte address and literal, with no effects before the increment.
+_advance(sm *Sema,sid uint,p bk_scan.Prefix) bool:
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_IF||drop_plan.stmt_acts(sm,sid).1!=0: return false
+ d=sm.ctx.ifs[st.a]
+ if d.has_bind||d.eb_n!=0||d.el_n!=0||d.th_n!=1||drop_plan.branch_act(sm,drop_plan.BR_IF,st.a)!=NO: return false
+ both=sm.ctx.exprs[d.cond]
+ if both.kind!=EK_BINARY||both.a!=BO_LAND: return false
+ guard=sm.ctx.exprs[both.b]
+ if guard.kind!=EK_BINARY||guard.a!=BO_LT||!is_local(sm,guard.b,p.index): return false
+ field=sm.ctx.exprs[guard.c]
+ len=sm.einfo[guard.c]
+ if field.kind!=EK_FIELD||len.rk!=RK_SLICE_LEN||len.r1!=NO||!is_local(sm,field.a,p.view): return false
+ cmp=sm.ctx.exprs[both.c]
+ if cmp.kind!=EK_BINARY||cmp.a!=BO_EQ: return false
+ load=sm.ctx.exprs[cmp.b]
+ if load.kind!=EK_INDEX||load.flag||!is_local(sm,load.a,p.view)||!is_local(sm,load.b,p.index): return false
+ if sm.einfo[cmp.b].ty!=T_U8||!(sm.ctx.exprs[cmp.c].kind in EK_CHAR,EK_INT): return false
+ key=bk_util.const_u64(sm,cmp.c)
+ if !key.ok||key.v!=p.ch: return false
+ lhs=byte_count.inc_lhs(sm,d.th_s,1)
+ if lhs==NO||!is_local(sm,lhs,p.index): return false
+ inc=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+ inc.kind==SK_INCDEC||sm.ctx.exprs[inc.c].kind==EK_INT
+
+pkg emit(g *XGen,s,n uint) uint uses alloc mem:
+ if n<3: return 0
+ sm=g.sm
+ sid=sm.ctx.ids[s]
+ st=sm.ctx.stmts[sid]
+ if st.f!=0: return 0
+ p=bk_scan.prefix(sm,st) else: return 0
+ if p.view!=0||p.limit!=NO||!_home(g,p.index): return 0
+ save=sm.ctx.ids[s+1]
+ copy=sm.ctx.stmts[save]
+ info=sm.sinfo[save]
+ if copy.kind!=SK_ASSIGN||copy.b!=AO_SET||copy.c==NO||!info.is_new||info.var_ty!=T_U64: return 0
+ dst=info.var_id
+ if !is_local(sm,copy.a,dst)||!is_local(sm,copy.c,p.index)||!_home(g,dst): return 0
+ if g.loc_reg[dst]==g.loc_reg[p.index]&&(g.loc_reg[dst]!=0||g.loc_off[dst]==g.loc_off[p.index]): return 0
+ if drop_plan.stmt_acts(sm,save).1!=0||!_advance(sm,sm.ctx.ids[s+2],p): return 0
+ split=x64_sroa.is_sp_param(g,0)
+ if split:
+  if !_home(g,g.sp_ptr[0])||!_home(g,g.sp_len[0]): return 0
+ elif g.loc_off[0]<16||g.loc_nopin[0]==1: return 0
+ if !_proven(g,sid,p): return 0
+ x64_cfi.statement(g,g.sm.ctx.stmts[sid])
+ ld_loc(g,RAX,p.index,T_U64)
+ if split:
+  ld_loc(g,RCX,g.sp_len[0],T_U64)
+  ld_loc(g,RDX,g.sp_ptr[0],T_U64)
+ else:
+  ld64_fp(g,RCX,g.loc_off[0]-8)
+  ld64_fp(g,RDX,g.loc_off[0])
+ mirv2_x64_scan.loop(&g.a,RAX,p.ch,false)
+ // Restoring the length to the negative offset carries exactly on a
+ // hit. The saved position uses a move, which preserves that carry.
+ st_loc(g,RAX,dst,T_U64)
+ g.a.adc_i0(RAX)
+ st_loc(g,RAX,p.index,T_U64)
+ mirv2_x64_index.note(g)
+ 3

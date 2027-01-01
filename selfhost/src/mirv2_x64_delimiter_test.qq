@@ -1,0 +1,40 @@
+import ast
+
+_selector(tail str,selected bool) uses alloc mem io:
+ use text=str.replace_all(r"search(data,other str,pos uint) uint:
+ while pos<data.len&&data[pos]!=10:
+  pos+=1
+ hi=pos
+ IF
+ hi*17+pos
+main() uses io:
+ f fn(str,str,uint) uint=search
+ print_u(f(arg(1),arg(2),arg(3).len))
+","IF",tail)
+ _verify(text.as_str(),selected)
+
+_verify(src str,selected bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="delimiter.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use image=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(image.ok&&receipt.verify_bytes("x86_64-linux",image.data.as_str()).ok)
+ // Whole-function selection can also cover an uncombined loop.
+ code=image.data.as_str()
+ assert(str.contains(code,"\x80\x3c\x02\x0a")==selected)
+ assert(str.contains(code,"\x48\x83\xd0\x00")==selected)
+ if selected: assert(count!=0)
+
+test "a delimiter hit saves the index before advancing the same cursor":
+ _selector("if pos<data.len&&data[pos]==10: pos+=1",true)
+ _selector("if pos<data.len&&data[pos]==10: pos++",true)
+ _selector("if pos<data.len&&data[pos]==10: pos+=2",false)
+ _selector("if pos<data.len&&data[pos]==10: hi++",false)
+
+test "an exit from one view proves only that delimiter and index":
+ _selector("if pos<data.len&&data[pos]==13: pos++",false)
+ _selector("if pos<other.len&&other[pos]==10: pos++",false)
+ _selector("if pos<data.len&&data[0]==10: pos++",false)
+ _selector("if pos<=data.len&&data[pos]==10: pos++",false)
+ _selector("pos+=1\n if pos<data.len&&data[pos]==10: pos++",false)

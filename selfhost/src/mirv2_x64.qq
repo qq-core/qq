@@ -129,3 +129,10 @@ _scalar_body(text,code str,leaf bool) bool:
    products-=1
   off+=d.len
  products==0
+
+// Both forms operate on complete statements before direct code generation.
+pkg statements(g *x64_gen.XGen,s,n uint) uint uses alloc mem:
+ if !g.release||g.is_win||g.is_raw||g.counters||g.cur_fn>=g.sm.fns.len: return 0
+ if g.inl_depth!=0||g.sm.preserve_calls: return 0
+ if g.sm.ctx.stmts[g.sm.ctx.ids[s]].kind==ast.SK_WHILE: return mirv2_x64_delimiter.emit(g,s,n)
+ mirv2_x64_arrays.emit(g,s,n)
