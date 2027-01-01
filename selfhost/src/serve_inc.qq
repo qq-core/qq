@@ -173,12 +173,26 @@ _integer(ctx const *Ctx,id uint,t ?const *tok.Tok,seen *bool,depth uint) bool:
    _integer(ctx,e.b,t,seen,depth-1)&&_integer(ctx,e.c,t,seen,depth-1)
   _: false
 
+_integer_result(ctx const *Ctx,start,n uint,t ?const *tok.Tok,seen *bool) bool:
+ if n!=1: return false
+ s=&ctx.stmts[ctx.ids[start]]
+ if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return false
+ _integer(ctx,s.a,t,seen,64)
+
 pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none) bool:
  if fd.body_n!=1||fd.recv.len!=0||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
- s=ctx.stmts[ctx.ids[fd.body_s]]
- if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return false
+ s=&ctx.stmts[ctx.ids[fd.body_s]]
  seen=t==none
- _integer(ctx,s.a,t,&seen,64)&&seen
+ if s.kind!=SK_IF: return _integer_result(ctx,fd.body_s,1,t,&seen)&&seen
+ // Check every arm even when only a condition changed.
+ d=&ctx.ifs[s.a]
+ if s.d!=0||d.has_bind||!_integer(ctx,d.cond,t,&seen,64): return false
+ if !_integer_result(ctx,d.th_s,d.th_n,t,&seen): return false
+ for j in d.el_s..d.el_s+d.el_n:
+  arm=&ctx.elifs[j]
+  if arm.has_bind||!_integer(ctx,arm.cond,t,&seen,64): return false
+  if !_integer_result(ctx,arm.b_s,arm.b_n,t,&seen): return false
+ _integer_result(ctx,d.eb_s,d.eb_n,t,&seen)&&seen
 
 // The disk reader can recheck one closed body outside modules with typed
 // errors. The parser and typed walk must agree on every site.

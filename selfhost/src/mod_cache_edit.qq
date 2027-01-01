@@ -63,6 +63,7 @@ pkg Literal.checked(live *serve_inc.Live,edits const *mod_cache_scalar_edit.Edit
  if kind==tok.TK_STR: return mod_cache_x64_proof.comparison(live)
  returned=false
  if edits.calls||edits.div_checks||!mod_cache_x64_proof.candidate(live,edits,&returned): return false
- // Recompute verifier decisions whenever this function was visited.
- live.sm.reach_state.parts.leaf=mod_cache_x64_plan.Leaf{}
+ // Fixed-width integer edits can compare the old and new return facts.
+ // Any change in the facts still requires fresh verifier decisions.
+ if !edits.fixed_int: live.sm.reach_state.parts.leaf=mod_cache_x64_plan.Leaf{}
  true

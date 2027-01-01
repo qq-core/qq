@@ -273,6 +273,31 @@ name(c Color,a,b Pair) str:
         require(self.build(False, "--verify-output") == cached, "aggregate branch result differs")
         require(self.records() != seed, "aggregate comparison reused the checked graph")
 
+        self.return_facts()
+
+    def return_facts(self):
+        # Unrelated typed errors require a checked literal edit. A changed
+        # relation to the parameter can bring back the caller's check.
+        change(self.main, """import core
+read(n uint) uint!bad(uint): fail bad(n)
+limit(k,n uint) uint req k<=n: k
+main() uint uses io:
+ n=read(os.argc()) catch bad(v): v
+ a uint[2]=[5,9]
+ a[limit(core.pick(n),n)]
+""")
+        previous = self.records()
+        source = "pick(n uint) uint: if n<2: 0 else: 2\n"
+        change(self.core, source)
+        self.compare(exit_code=5)
+        seed = self.records(pin=True)
+        require(any(p.suffix == ".graph" for p in seed.keys() - previous.keys()), "missing checked graph")
+        for bound, code, trap in (("1", 1, b"(req)"), ("3", 5, None), ("2", 5, None)):
+            change(self.core, source.replace("<2", "<" + bound))
+            cached = self.compare(exit_code=code, trap=trap)
+            require(self.build(False, "--verify-output") == cached, "verified return facts differ")
+            require(self.records() == seed, "changing a scalar condition replaced the checked graph")
+
     def resized_locations(self):
         change(self.main, "import core\nmain() uint: core.locations()+core.label().len\n")
         source = """label() str: "ab"

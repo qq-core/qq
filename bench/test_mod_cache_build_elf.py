@@ -123,6 +123,18 @@ class Build:
         require(self.compare(target, 92) != before and self.records() == pinned,
                 f"{target} replaced the checked graph after a scalar edit")
 
+        branch = "pick(n uint) uint: if n==0: 0 elif n==3: 1 else: 2\n"
+        change(self.core, branch)
+        self.compare(target, 71)
+        pinned = self.records(pin=True)
+        for body, code in (("n==4: 1", 92), ("n==3: 3", 93)):
+            change(self.core, branch.replace("n==3: 1", body))
+            self.compare(target, code)
+            require(self.records() == pinned, f"{target} replaced the graph after a branch edit")
+        change(self.core, branch.replace("3: 1", "3: 11"))
+        self.compare(target, 101)
+        require(self.records() != pinned, f"{target} reused the graph after moving an inline else")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
