@@ -2,6 +2,7 @@
 import std/vec
 import std/map
 import std/io
+import std/_reactor_order as order
 
 const _OPEN=0
 const _SET=1
@@ -16,32 +17,18 @@ const _BATCH=64
 const _INTERP_POLL_CAP=256
 const _WAKE_DRAIN_READS=512
 const _WAKE_DRAIN_BYTES=16_384
-const _IN=1
-const _OUT=2
+const _IN=order.IN
+const _OUT=order.OUT
 const _ARMED=4
 const _WAKE_TAG=1
 const _FAIL=12
 const _STAGED=0xffff_ffff_ffff_ffff
 
-// All links are one-based. A registration joins the list for its descriptor.
-// Keep the two reference counts so removing one duplicate takes constant time.
-struct _Link: prev,next,group uint
-struct _Group:
- fd int
- first,reads,writes,next,tag uint
- dirty,armed,detached bool
-
-_Group.events() uint: (if reads>0: _IN else: 0)|(if writes>0: _OUT else: 0)
-
-_Group._subtract(events uint):
- if (events&_IN)!=0: reads--
- if (events&_OUT)!=0: writes--
-
 pkg struct Queue:
  _fds vec.Vec<int>
  _masks,_results,_ready vec.Vec<uint>
- _links vec.Vec<_Link>
- _groups vec.Vec<_Group>
+ _links vec.Vec<order.Link>
+ _groups vec.Vec<order.Group>
  _index map.U64Map
  _pending,_free,_count,_serial,_staged,_tail uint
  _handle,_signal_fd,_wake_fd int
@@ -116,14 +103,14 @@ Queue._insert(i uint,fd int,events uint) uses alloc:
  // Allow one complete change of registrations before deferring new descriptors.
  // An index this full already has pending removals, so even wait(0) will sync.
  if _staged!=0||_index.len>=2*_fds.len {_stage(i);return}
- group=_Group{=fd first=i+1 next=_pending dirty=true reads=events&_IN writes=(events&_OUT)>>1}
+ group=order.Group{=fd first=i+1 next=_pending dirty=true reads=events&_IN writes=(events&_OUT)>>1}
  id=_groups.len
  if _free!=0:
   id=_free-1;_free=_groups[id].next
   _groups[id]=group
  else: _groups.push(group)
  _index.set(fd as uint,id)
- _pending=id+1;_links[i]=_Link{group=id}
+ _pending=id+1;_links[i]=order.Link{group=id}
 
 pkg Queue.remove(i uint): _unlink(i,false)
 
@@ -131,56 +118,84 @@ pkg Queue.remove(i uint): _unlink(i,false)
 pkg Queue.disarm(i uint): _unlink(i,true)
 
 Queue._unlink(i uint,may_rearm bool):
- if i<_fds.len&&_fds[i]>=0: _detach(i,may_rearm)
+ if i<_fds.len&&_fds[i]>=0:
+  _detach(i,may_rearm)
+  _fds[i]=-1;_masks[i]=0
 
 Queue._detach(i uint,may_rearm bool):
  link=_links[i];g=link.group
  if link.prev!=0: _links[link.prev-1].next=link.next
  elif g==_STAGED: _staged=link.next
- else:
-  _groups[g].first=link.next
-  // The caller can close the descriptor once its last registration is removed.
-  if link.next==0&&!may_rearm: _groups[g].detached=true
  if link.next!=0: _links[link.next-1].prev=link.prev
  elif g==_STAGED: _tail=link.prev
  if g!=_STAGED:
-  _groups[g]._subtract(_masks[i])
+  if _groups[g].first==i+1:
+   _groups[g].first=if link.next!=0: link.next else: link.prev
+   if link.next==0&&link.prev==0&&!may_rearm: _groups[g].detached=true
+  _groups[g].subtract(_masks[i])
   _change(g)
- _fds[i]=-1;_masks[i]=0;_results[i]=0
+ _results[i]=0
+
+Queue._append(fd int,events uint) uses alloc:
+ _fds.push(fd);_masks.push(events)
+ _results.push(0);_ready.push(0)
+ _links.push(order.Link{group=_STAGED})
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
- while _fds.len<=i:
-  _fds.push(-1);_masks.push(0);_results.push(0);_ready.push(0);_links.push(_Link{})
- // A zero mask still requests errors on a live descriptor.
- if fd>=0&&((events&3)==0||fd>0x7fff_ffff): _fallback=true
- // Updating the head leaves the group order intact. Other duplicates move to the front.
- g uint
- if fd>=0&&_fds[i]==fd&&_links[i].prev==0&&_links[i].group!=_STAGED:
-  _results[i]=0
-  if _masks[i]==events: return
-  g=_links[i].group
-  _groups[g]._subtract(_masks[i])
+ g=_STAGED
+ // Earlier indices have a large unsigned distance from the end.
+ if i-_fds.len<4:
+  while _fds.len<i: _append(-1,0)
+  if fd<0 {_append(-1,0);return} else: _append(fd,events)
  else:
+  if i>_fds.len:
+   n=i+1;if n==0: vec.oom()
+   _fds.grow_fill(n,-1);_masks.grow_zeros(n);_results.grow_zeros(n)
+   _ready.grow_zeros(n);_links.grow_fill(n,order.Link{group=_STAGED})
+  if fd<0 {_unlink(i,false);return}
+  g=_links[i].group
+  if _fds[i]==fd&&g!=_STAGED:
+   _results[i]=0
+   // Moving a duplicate to the front need not update the kernel watch.
+   if _links[i].prev!=0&&!_fallback:
+    order.promote(_links[..],i,_groups[g].first)
+    _groups[g].first=i+1
+   old=_masks[i];if old==events: return
+   idle=(events&3)==0;if idle: _fallback=true
+   next=_links[i].next
+   if !_fallback||idle==((old&3)==0)||(next|_links[i].prev)==0||_groups[g].shift(i,next,idle):
+    group=&_groups[g]
+    group.reads=group.reads-(old&_IN)+(events&_IN)
+    group.writes=group.writes-((old&_OUT)>>1)+((events&_OUT)>>1)
+    if !group.dirty&&(!_fallback||_handle>0): _change(g)
+    _masks[i]=events
+    return
   if _fds[i]>=0: _detach(i,false)
-  if fd<0: return
-  _fds[i]=fd
+  _fds[i]=fd;_masks[i]=events
+ idle=(events&3)==0
+ if idle||fd>0x7fff_ffff: _fallback=true
+ // Try the most recent pending registration for a new slot. A removed
+ // slot can reuse its old group while that group is still pending.
+ if g==_STAGED: g=_pending-1
+ if g>=_groups.len||!_groups[g].dirty||_groups[g].fd!=fd:
   if _index.get(fd as uint) as existing: g=existing
-  else:
-   _masks[i]=events
-   _insert(i,fd,events)
-   return
-  h=_groups[g].first
-  _links[i]=_Link{next=h group=g}
-  if h!=0: _links[h-1].prev=i+1
-  _groups[g].first=i+1
- _masks[i]=events
- if (events&_IN)!=0: _groups[g].reads++
- if (events&_OUT)!=0: _groups[g].writes++
- _change(g)
+  else {_insert(i,fd,events);return}
+ // Insert between the idle prefix and the first active slot.
+ next=_groups[g].first;prev=0
+ if _fallback:
+  if (_groups[g].reads|_groups[g].writes)==0 {prev=next;next=0}
+  else: prev=_links[next-1].prev
+  if prev!=0: _links[prev-1].next=i+1
+ _links[i]=order.Link{=prev =next group=g}
+ if next!=0: _links[next-1].prev=i+1
+ group=&_groups[g]
+ if !idle||next==0: group.first=i+1
+ group.reads+=events&_IN;group.writes+=(events&_OUT)>>1
+ if !group.dirty&&(!_fallback||_handle>0): _change(g)
 
 // Preserve update order when several slots move to the same descriptor.
 Queue._stage(i uint):
- _links[i]=_Link{group=_STAGED prev=_tail}
+ _links[i]=order.Link{group=_STAGED prev=_tail}
  if _tail==0: _staged=i+1
  else: _links[_tail-1].next=i+1
  _tail=i+1
@@ -329,27 +344,6 @@ Queue._pack_poll(n uint) uses alloc:
  if _wake_fd>=0:
   _ready[j]=_wake_fd as uint;_ready[n+j]=_IN
 
-// The bitset fits behind the ready groups. Output through slot i
-// cannot reach the next unread word.
-Queue._sparse_poll(users,groups uint):
- off=_ready.len-((users+63)>>6)
- for j in off.._ready.len: _ready[j]=0
- for k..groups:
-  g=_ready[k];bits=_groups[g].tag;p=_groups[g].first
-  while p!=0:
-   i=p-1;p=_links[i].next
-   mask=bits&(_masks[i]|_FAIL)
-   if mask==0: continue
-   _results[i]=mask
-   _ready[off+(i>>6)]|=1<<(i&63)
- n=0
- for j in off.._ready.len:
-  word=_ready[j]
-  while word!=0:
-   _ready[n]=((j-off)<<6)+ctz(word)
-   word&=word-1;n++
- _count=n
-
 Queue._unpack_poll(users uint):
  holes=_index.len!=_groups.len
  if holes:
@@ -364,15 +358,12 @@ Queue._unpack_poll(users uint):
   if (bits&_FAIL)!=0: weight=users
   else: weight+=group.reads+group.writes
   _ready[groups]=g;groups++
- // A single ready group or a shared result avoids per-slot group lookups.
- if weight<=users/4 {_sparse_poll(users,groups);return}
  n=0
- if groups==1||common!=0:
-  hot=_groups[_ready[0]]
-  for i..users:
-   if _fds[i]<0||(common==0&&_fds[i]!=hot.fd): continue
-   mask=hot.tag&(_masks[i]|_FAIL)
-   if mask!=0 {_results[i]=mask;_ready[n]=i;n++}
+ if weight<=users/4:
+  n=order.sparse(_ready[..],_results[..],_masks[..],_links[..],_groups[..],groups,weight)
+ elif common!=0: n=order.common(_ready[..],_results[..],_masks[..],_fds[..],common,_FAIL)
+ elif groups==1:
+  hot=_groups[_ready[0]];n=order.single(_ready[..],_results[..],_masks[..],_fds[..],hot.fd,hot.tag,_FAIL)
  else:
   for i..users:
    if _fds[i]<0: continue
@@ -528,6 +519,11 @@ test "pending replacements keep bounded groups and the last mask per slot":
  g=q._groups[q._links[0].group]
  assert(g.first==1&&q._links[0].next==2&&q._links[1].next==0)
  assert(g.reads==1&&g.writes==1)
+ // Activating the penultimate slot must leave the last idle slot outside the active walk.
+ q.set(0,500,0);q.set(1,500,0)
+ q.set(0,500,_IN)
+ assert(q._groups[q._links[0].group].first==1)
+ assert(q._links[0].prev==2&&q._links[0].next==0&&q._links[1].next==1)
 
 test "replayed read events can also deliver writes to another slot":
  use q=queue()
@@ -535,6 +531,7 @@ test "replayed read events can also deliver writes to another slot":
  g=q._links[2].group
  tag=(1<<32)|(g+1)
  q._groups[g].tag=tag;q._groups[g].armed=true
+ q._pending=0;q._groups[g].dirty=false
  word=tag<<4
  assert(q._dispatch(word|_IN)==2&&q.count()==2)
  assert(q._dispatch(word|_IN)==1)
@@ -542,3 +539,11 @@ test "replayed read events can also deliver writes to another slot":
  assert(q._dispatch(word|_OUT)==1)
  assert(q.ready(0)==2&&q.ready(1)==1&&q.ready(2)==0)
  assert(q.revents(0)==_OUT&&q.revents(1)==(_IN|_OUT)&&q.revents(2)==_IN)
+ // Reordering a duplicate preserves its watch and previous ready indices.
+ q.set(0,7,_OUT)
+ assert(q._pending==0&&q._groups[g].first==1)
+ assert(q.count()==3&&q.ready(0)==2&&q.ready(1)==1&&q.ready(2)==0)
+ assert(q.revents(0)==0&&q.revents(1)==(_IN|_OUT)&&q.revents(2)==_IN)
+ q.set(1,7,_OUT);q.set(2,7,_IN)
+ assert(q._pending==g+1&&q._groups[g].first==3)
+ assert(q._groups[g].reads==1&&q._groups[g].writes==2)

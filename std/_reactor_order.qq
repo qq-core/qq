@@ -1,0 +1,151 @@
+/// Registration links and ordered results for the poll fallback.
+import std/_sort_core as sort
+import std/mem
+
+pkg const IN=1
+pkg const OUT=2
+
+// All links are one-based. A registration joins the list for its descriptor.
+// Keep the two reference counts so removing one duplicate takes constant time.
+pkg struct Group:
+ fd int
+ // First active slot or, with no interests, the last idle slot.
+ first,reads,writes,next,tag uint
+ dirty,armed,detached bool
+
+pkg Group.events() uint: (if reads>0: IN else: 0)|(if writes>0: OUT else: 0)
+
+pkg Group.subtract(events uint):
+ if (events&IN)!=0: reads--
+ if (events&OUT)!=0: writes--
+
+// When a slot changes between idle and active, move the boundary if
+// the slot is next to it. Otherwise the caller must relink the slot.
+pkg Group.shift(i,next uint,idle bool) bool:
+ if first==i+1:
+  if idle&&next!=0: first=next
+ else:
+  if idle||first!=next||(reads|writes)==0: return false
+  first=i+1
+ true
+
+// Both neighbors are one-based slot indices, with zero for no neighbor.
+pkg struct Link: prev,next,group uint
+
+// An unchanged native watch can still change duplicate dispatch order.
+pkg promote(links []Link,i,first uint):
+ slot=links[i]
+ links[slot.prev-1].next=slot.next
+ if slot.next!=0: links[slot.next-1].prev=slot.prev
+ links[i].prev=0;links[i].next=first
+ links[first-1].prev=i+1
+
+// Ready has room for two words per descriptor and one per user slot,
+// whichever is larger. Descriptor IDs occupy at most the front half.
+// The sparse path has at most users/4 matches. Copy a partial result to
+// the tail as a short list or bitmap, leaving unread descriptor IDs alone.
+// An empty bitmap range selects the list when insertion work fits in a scan.
+_start(ready []uint,users,weight,first,end uint) (uint,uint):
+ words=(users+63)>>6
+ if weight<=32&&weight*weight<=words:
+  for i in first..end: ready[ready.len-end+i]=ready[i]
+  return (ready.len,end-first)
+ off=ready.len-words
+ for j in off..ready.len: ready[j]=0
+ for j in first..end:
+  i=ready[j]
+  ready[off+(i>>6)]|=1<<(i&63)
+ (off,0)
+
+// Read the short list from the tail or enumerate the marked slots.
+_finish(ready []uint,off,n uint) uint:
+ if off==ready.len:
+  mem.copy_within(ready,0,ready.len-n,n)
+  sort.insertion(ready[..n])
+  return n
+ // Output through slot i cannot reach the next unread bitmap word.
+ for j in off..ready.len:
+  word=ready[j];base=(j-off)<<6
+  if word==0xffff_ffff_ffff_ffff:
+   for i in base..base+64 {ready[n]=i;n++}
+   continue
+  while word!=0:
+   ready[n]=base+ctz(word)
+   word&=word-1;n++
+ n
+
+// Disabled slots have a zero mask. For a common read or write event,
+// every result depends only on its mask.
+_shared(ready,results []uint,masks const []uint,bits uint) uint:
+ n=0
+ for i..masks.len:
+  mask=bits&masks[i]
+  results[i]=mask
+  ready[n]=i;n+=(mask!=0) as uint
+ n
+
+// A shared failure reaches every live slot, even with a zero mask.
+pkg common(ready,results []uint,masks const []uint,fds const []int,bits,failures uint) uint:
+ if (bits&failures)==0: return _shared(ready,results,masks,bits)
+ n=0
+ for i..fds.len:
+  if fds[i]<0: continue
+  results[i]=bits&(masks[i]|failures);ready[n]=i;n++
+ n
+
+// When only one descriptor has events, its registrations can be found by fd.
+pkg single(ready,results []uint,masks const []uint,fds const []int,fd int,bits,failures uint) uint:
+ n=0
+ for i..fds.len:
+  if fds[i]!=fd: continue
+  mask=bits&(masks[i]|failures)
+  if mask!=0 {results[i]=mask;ready[n]=i;n++}
+ n
+
+// Fill backwards while the slots are in descending order. Handle
+// adjacent swaps and at most one longer insertion in linear time.
+// On further disorder, save the sorted suffix before collecting the rest.
+_descending(ready,results []uint,masks const []uint,links const []Link,p,bits,left uint) (uint,uint):
+ end=left;limit=masks.len;shifted=false
+ while left!=0&&p!=0:
+  i=p-1
+  mask=masks[i]&bits
+  if mask==0 {p=links[i].next;continue}
+  if i>=limit:
+   if left+1<end&&ready[left+1]<i:
+    if shifted: break
+    shifted=true;j=left
+    while j<end&&ready[j]<i:
+     ready[j-1]=ready[j];j++
+    ready[j-1]=i;left--
+   else {ready[left]=i;left--;ready[left]=limit}
+  else {limit=i;left--;ready[left]=i}
+  results[i]=mask
+  p=links[i].next
+ (p,left)
+
+pkg sparse(ready,results []uint,masks const []uint,links const []Link,rows const []Group,groups,weight uint) uint:
+ off=ready.len;n=0
+ for k..groups:
+  g=ready[k];group=&rows[g]
+  bits=group.tag;p=group.first
+  if k==0:
+   left=0;end=0
+   if groups==1:
+    // Each subscription contributes at most one ready slot. A slot
+    // with both events may leave a gap at the front of the buffer.
+    end=if bits==IN: group.reads elif bits==OUT: group.writes else: weight
+    p,left=_descending(ready,results,masks,links,p,bits,end)
+    if left==0: return end
+    if p==0:
+     mem.copy_within(ready,0,left,end-left)
+     return end-left
+   off,n=_start(ready,masks.len,weight,left,end)
+  while p!=0:
+   i=p-1;p=links[i].next
+   mask=bits&masks[i]
+   if mask==0: continue
+   results[i]=mask
+   if off!=ready.len: ready[off+(i>>6)]|=1<<(i&63)
+   else {n++;ready[ready.len-n]=i}
+ _finish(ready,off,n)
