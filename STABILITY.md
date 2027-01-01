@@ -26,7 +26,8 @@ This document defines the stability tiers, machine-readable JSON schemas, persis
 | `qq bench --json` timing fields and `"p95_method":"nearest_rank"` | `Evolving` | `bench/test_cli_bench.py` |
 | Root-scoped `qq lint [--fix] [--json]` diagnostics `E131`, `L001` to `L003` and whitespace repair | `Evolving` | `bench/test_cli_lint.py` |
 | `qq doctor --json` host-tool status and feature report | `Evolving` | `bench/test_doctor.py` |
-| `qq doc --compact [--all] <mod...>` and batch `qq doc [--compact] std/<mod>.<symbol> ...` | `Evolving` | `bench/test_introspection.py` |
+| SDK module names such as `qq doc par`, compact listings with `--compact` or `--all` and batch `qq doc [--compact] std/<mod>.<symbol> ...` | `Evolving` | `bench/test_doc_compact_symbols.py`, `bench/test_introspection.py` |
+| `qq api-check --snapshot` and `qq api-check --baseline FILE` for public declarations and selected ownership facts | `Evolving` | `bench/test_api_check.py` |
 | `qq refactor ... --json` checked edit preview and write result | `Evolving` | `bench/cli_resources.py`, `bench/lsp_session.py` |
 | `qq serve` line-delimited JSON protocol (`c`, `s`, `x`, `safety`, `cost`, `refs`, `impact`) | `Stable v0.7+` | `bench/query_session.py`, `bench/safety_report.py` |
 | Diagnostic code permanence (`E001..E020`, `E100..E136`) | `Stable v0.7+` | `bench/safety_matrix.py`, `bench/fix_edits.py`, `bench/test_dx_private_fields.py` |

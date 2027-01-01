@@ -26,7 +26,9 @@ Run `qq ownership payload --json frame.qq`. Look for `"return_from":["packet"]`.
 
 ## Find APIs and verify
 
-Use `qq doc --compact std/bytes` for compact signatures and effects, `qq guide std bytes crypto` for common patterns, `qq std bytes` for full module docs and `qq doc std/bytes.Reader.take_str` for one method. `qq find "read line"` searches names and notes.
+`qq find "read line"` searches names and notes. Try `qq guide std bytes crypto` for common patterns. If no local path matches, `qq doc bytes` opens `std/bytes`. Use `qq doc --compact bytes` for signatures and effects. Keep the prefix for one method, as in `qq doc std/bytes.Reader.take_str`.
+
+Before editing a library, run `qq api-check --snapshot lib.qq > api.json` in Bash from the project root. After the edit, run `qq api-check --baseline api.json lib.qq`. A change in which input a result borrows from can affect callers even when the signature stays the same. Keep caller tests for generic code, indirect calls and behavior.
 
 Use `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE` and `qq d FILE`. Run the same acceptance tests when comparing another language. See [benchmarks](bench/README.md).
 
