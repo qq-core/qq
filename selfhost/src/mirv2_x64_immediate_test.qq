@@ -7,7 +7,7 @@ import x64_asm
 // All eight volatile homes are in use before the literal. Only a
 // materialized operand needs to borrow and restore a ninth register.
 test "signed word immediates leave the preserved bank untouched":
- for i,bits in [0x7fffffff as uint,0xffffffff80000000,0x80000000,0xffffffff7fffffff]:
+ for i,bits in [0x7fffffff as uint,0xffffffff80000000,0xffffffff,0x80000000,0xffffffff7fffffff]:
   use m=ir.Mir{result=types.U64}
   b=m.start([types.U64,types.U64,types.U64,types.U64,types.U64,types.U64])
   for j..2: _=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=j y=j+1})
@@ -18,7 +18,7 @@ test "signed word immediates leave the preserved bank untouched":
   assert(verify.check(&m)==none)
   saved=false
   use out=mirv2_x64_emit.emit(&m,0,&saved) else: trap()
-  assert(saved==(i>=2)&&out.code.len!=0)
+  assert(saved==(i>=3)&&out.code.len!=0)
 
 test "MirV2 preserves a sum input already in the return register":
  use table=signatures.new(1)
@@ -105,3 +105,30 @@ test "a word result does not widen byte arithmetic":
  m.finish(b,ir.Term{kind=ir.RET =value})
  assert(verify.check(&m)==none)
  assert(mirv2_x64_emit.emit(&m,0)==none)
+
+// A 32-bit AND immediate would sign extend to all ones. A 32-bit
+// register write must still clear the high half when the sum is in RAX.
+test "word masks zero extend both incoming words and wide sums":
+ for bits in [0xff as uint,0xffff,0xffffffff]:
+  for wide in [false,true]:
+   use m=ir.Mir{result=types.U64}
+   b=m.start([types.U64])
+   use expected=x64_asm.Asm{}
+   src=x64_asm.RDI
+   input=0
+   if wide:
+    k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=0x100000010})
+    input=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=0 y=k})
+    expected.mov_ri64(x64_asm.RAX,0x100000010)
+    expected.add(x64_asm.RAX,src)
+    src=x64_asm.RAX
+   mask=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=bits})
+   value=m.add(ir.Inst{op=ir.BIT_AND ty=types.U64 x=input y=mask})
+   m.finish(b,ir.Term{kind=ir.RET =value})
+   assert(verify.check(&m)==none)
+   use out=mirv2_x64_emit.emit(&m,0) else: trap()
+   if bits==0xff: expected.movzx8(x64_asm.RAX,src)
+   elif bits==0xffff: expected.movzx16(x64_asm.RAX,src)
+   else: expected.mov_rr32(x64_asm.RAX,src)
+   expected.ret_()
+   assert(out.code.as_str()==expected.code.as_str())

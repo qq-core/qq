@@ -11,7 +11,7 @@ struct Bank:
 
 struct RegisterFile:
  gp,fp Bank
- // Encode signed 32-bit right operands and masked word shift counts directly.
+ // Encode signed 32-bit right operands, low word masks and shift counts directly.
  word_immediates bool
 
 enum HomeKind: absent,gp,fp,stack

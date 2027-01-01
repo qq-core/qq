@@ -4,6 +4,16 @@ import mir2/ir
 import mir2/types
 import x64_asm.*
 
+// The upper half of a 32-bit destination is always zero. Even a
+// self copy is required when the input may contain a wider value.
+pkg word_imm(a *Asm,op,dst,src uint,imm int) uses alloc:
+ if op==ALU_AND:
+  if imm==0xff {a.movzx8(dst,src);return}
+  if imm==0xffff {a.movzx16(dst,src);return}
+  if imm==0xffffffff {a.mov_rr32(dst,src);return}
+ a.mov_rr(dst,src)
+ a.alu_ri(op,dst,imm)
+
 // A combined product reads both halves before restoring a live register.
 // The restoring move leaves the flags for a following zero test.
 pkg high(a *Asm,dst,x,y,mask uint,combine uint=NO) bool uses alloc:
