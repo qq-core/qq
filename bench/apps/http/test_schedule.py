@@ -19,13 +19,17 @@ from check import response_sizes
 
 
 class ScheduleTest(unittest.TestCase):
-    def test_selected_compiler_cannot_schedule_reference_only_build(self):
-        argv = ["run.py", "build", "out", "--server-cpus", "0", "--load-cpus", "0", "--connections", "64"]
-        with (patch.object(sys, "argv", argv), patch.dict(os.environ, {"QQ_BIN": "selected-qq"}),
-              patch.object(run, "read", return_value={"arms": {"hyper": {}}}), patch.object(run, "verify"),
-              patch.object(run, "hardware", side_effect=AssertionError("reference-only run reached setup"))):
-            with self.assertRaisesRegex(ValueError, "requires a qq server in the build"):
-                run.main()
+    def test_reference_build_cannot_start_a_run_that_report_will_reject(self):
+        with tempfile.TemporaryDirectory() as temp:
+            build = Path(temp)
+            run.save(build / "build.json", {"arms": {"hyper": {}}})
+            args = ["run.py", temp, str(build / "out"), "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
+            for compiler, mode in product(("", "selected-qq"), ([], ["--smoke"])):
+                with (self.subTest(compiler=compiler, mode=mode), patch.object(sys, "argv", args + mode),
+                      patch.dict(os.environ, QQ_BIN=compiler), patch.object(run, "verify"),
+                      patch.object(run, "workload", side_effect=AssertionError("scheduled a reference-only run"))):
+                    with self.assertRaisesRegex(ValueError, "requires a qq server in the build"):
+                        run.main()
 
     def test_resume_and_sample_publication_require_matching_runtime(self):
         with tempfile.TemporaryDirectory() as temp:

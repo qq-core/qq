@@ -331,14 +331,14 @@ def main():
     require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= max(connections) + 128, "raise the open file limit")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
+    # Reference-only builds can supply executables, but the report needs a qq row.
+    names = list(manifest["arms"])
+    require("qq" in names, "an HTTP run requires a qq server in the build")
+    if args.comparison:
+        require(len(names) > 1, "a comparison requires qq and at least one reference server")
     verify(build, manifest, live=True)
     if os.environ.get("QQ_BIN"):
-        require("qq" in manifest["arms"], "the selected qq compiler requires a qq server in the build")
         check_compiler(manifest["tools"]["qq"]["sha256"])
-    names = list(manifest["arms"])
-    require(names, "expected at least one server")
-    if args.comparison:
-        require("qq" in names and len(names) > 1, "a comparison requires qq and at least one reference server")
     if args.smoke:
         args.rounds, args.requests = 1, 12_000
     else:
