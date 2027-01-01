@@ -1,5 +1,7 @@
 /// ARMv8-A AArch64 instruction encoder, fixup buffer, and little/big-endian byte helpers.
 
+import std/bytes
+
 X0 = 0; X2 = 2; X14 = 14; X15 = 15; X16 = 16
 FP = 29; LR = 30; SP = 31
 
@@ -385,15 +387,15 @@ Asm.patch_adrp_add(idx,rd,pc,target uint):
 
 // --- Byte-buffer helpers ---
 put16(b *Buf, v uint) uses alloc:
- b.push_byte((v & 0xff) as byte)
- b.push_byte(((v >> 8) & 0xff) as byte)
+ b.push_byte(v as byte)
+ b.push_byte((v>>8) as byte)
 
 put32(b *Buf, v uint) uses alloc:
- b.push_byte((v & 0xff) as byte); b.push_byte(((v >> 8) & 0xff) as byte)
- b.push_byte(((v >> 16) & 0xff) as byte); b.push_byte(((v >> 24) & 0xff) as byte)
+ b.push_byte(v as byte);b.push_byte((v>>8) as byte)
+ b.push_byte((v>>16) as byte);b.push_byte((v>>24) as byte)
 
 put64(b *Buf, v uint) uses alloc:
- put32(b, v & 0xffffffff); put32(b, (v >> 32) & 0xffffffff)
+ bytes.push_u64_le(b,v)
 
 put32_be(b *Buf, v uint) uses alloc:
  b.push_byte(((v >> 24) & 0xff) as byte); b.push_byte(((v >> 16) & 0xff) as byte)
