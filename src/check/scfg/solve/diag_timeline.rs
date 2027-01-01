@@ -38,14 +38,12 @@ fn creator(cfg: &Scfg, owner: u64, at: ScfgSpan) -> u32 {
     flow[cfg.entry as usize].input = if root_kind(owner) == SC_ROOT_PARAM { 1 } else { SC_NO };
     let mut pending = vec![cfg.entry as usize];
     while let Some(b) = pending.pop() {
-        let Some(op) = cfg.ops.get(cfg.blocks[b].terminator_op as usize) else { continue };
-        if op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
         let f = flow[b];
         let output = if f.write == 0 { f.input } else { f.write };
-        for t in [op.target, op.target2] {
-            let Some(dst) = flow.get_mut(t as usize) else { continue };
+        for t in solve_run::successors(cfg, b) {
+            let dst = &mut flow[t];
             let next = join(dst.input, output);
-            if next != dst.input { dst.input = next; pending.push(t as usize); }
+            if next != dst.input { dst.input = next; pending.push(t); }
         }
     }
     let mut witness = 0;

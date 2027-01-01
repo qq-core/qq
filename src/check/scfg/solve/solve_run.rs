@@ -307,6 +307,14 @@ pub(crate) fn solve_cfg(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts) -
     solve_with_inputs(c, cfg, sum, facts, &mut Inputs::default())
 }
 
+pub(super) fn successors(cfg: &Scfg, b: usize) -> impl Iterator<Item = usize> {
+    let term = cfg.ops.get(cfg.blocks[b].terminator_op as usize);
+    term.filter(|op| op.kind == SC_EXIT && op.subkind == SC_BRANCH).into_iter()
+        .flat_map(|op| std::iter::once(op.target).chain((op.target2 != op.target).then_some(op.target2)))
+        .map(|t| t as usize)
+        .filter(|&t| t < cfg.blocks.len())
+}
+
 // Iterative depth-first traversal avoids recursive calls for deep branches.
 pub(super) fn postorder(cfg: &Scfg) -> Vec<usize> { postorder_from(cfg, cfg.entry, SC_NO) }
 pub(super) fn postorder_from(cfg: &Scfg, start: u32, stop: u32) -> Vec<usize> {
@@ -314,19 +322,16 @@ pub(super) fn postorder_from(cfg: &Scfg, start: u32, stop: u32) -> Vec<usize> {
     if n == 1 { return vec![cfg.entry as usize]; }
     let mut order = Vec::with_capacity(n);
     let mut seen = vec![false; n];
-    let mut stack = vec![start as usize];
+    let mut stack = Vec::with_capacity(n);
+    stack.push(start as usize);
     while let Some(b) = stack.pop() {
         if b >= n {
             order.push(b - n);
-            continue;
+        } else if !seen[b] {
+            seen[b] = true;
+            stack.push(b + n);
+            if b as u32 != stop { successors(cfg, b).for_each(|t| stack.push(t)); }
         }
-        if seen[b] { continue; }
-        seen[b] = true;
-        stack.push(b + n);
-        let Some(op) = cfg.ops.get(cfg.blocks[b].terminator_op as usize) else { continue };
-        if b as u32 == stop || op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
-        if (op.target as usize) < n { stack.push(op.target as usize); }
-        if (op.target2 as usize) < n && op.target2 != op.target { stack.push(op.target2 as usize); }
     }
     order
 }

@@ -56,10 +56,7 @@ fn prior(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> u8 {
     // Both arms remain in the graph, even if a constant guard bypasses one.
     let mut incoming = vec![Vec::new(); cfg.blocks.len()];
     for b in solve_run::postorder(cfg) {
-        let Some(step) = cfg.ops.get(cfg.blocks[b].terminator_op as usize) else { continue };
-        if step.kind != SC_EXIT || step.subkind != SC_BRANCH { continue; }
-        if let Some(pred) = incoming.get_mut(step.target as usize) { pred.push(b); }
-        if step.target2 != step.target && let Some(pred) = incoming.get_mut(step.target2 as usize) { pred.push(b); }
+        for t in solve_run::successors(cfg, b) { incoming[t].push(b); }
     }
     let mut result = 0;
     let mut work = std::mem::take(&mut incoming[op.block as usize]);
