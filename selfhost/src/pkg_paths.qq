@@ -28,12 +28,120 @@ pkg join(sp *Pool,base,child str) str uses io alloc mem:
  elif path.is_abs(p): return p
  pkg_cache.join_raw(sp,base,p)
 
-// Resolve aliases in the parent before reading a live tree. The checkout must itself be a directory.
-pkg checkout(sp *Pool,declared str,err *str) str uses io alloc mem:
- if !pkg_cache.require_real_dir(sp,declared,err): return ""
- real=pkg_cache.canon(sp,declared)
- if real.len==0: *err=join2(sp,"path_canon:",declared)
- real
+pkg struct Checkout:
+ path,snapshot str
+ missing bool
+ outer,tree str
+
+_ascends(rest str) bool:
+ rest==".."||str.starts_with(rest,"../")||str.ends_with(rest,"/..")||str.contains(rest,"/../")
+
+// A simple sibling path never needs the enclosing snapshot. After leaving
+// the missing tree, only a real detour back through an ancestor can use it.
+pkg Checkout.climbs(sp *Pool,val str) bool uses io alloc mem:
+ if !str.contains(val,"..")||anchored(path,val): return false
+ win=_windows(path);rest=val;sep=str.buf_new()
+ if win&&str.contains(val,"\\"):
+  sep=str.replace_all(val,"\\","/");rest=sep.as_str()
+ depth=0;base=path
+ while rest.len>0:
+  n=str.index_of_byte(rest,'/') ??rest.len
+  part=rest[..n]
+  if part=="..":
+   if depth==0: base=source_path.parent(base,win)
+   else: depth--
+  elif !(part in "","."):
+   if base!=path:
+    if !_ascends(rest): return false
+    if fs.path_kind(base)==fs.PK_MISSING: return true
+    parent=source_path.parent(path,win)
+    while parent.len!=0&&fs.path_kind(parent)==fs.PK_MISSING:
+     if tail=_snapshot_resume(sp,base,rest,parent,win): if _ascends(tail): return true
+     next=source_path.parent(parent,win)
+     if next==parent: break
+     parent=next
+    return false
+   depth++
+  if n==rest.len: break
+  rest=rest[n+1..]
+ false
+
+// Each step in an absent checkout must be a directory or an omitted empty directory.
+_probe(sp *Pool,dir,part str) str uses io alloc mem:
+ next=pkg_cache.join_raw(sp,dir,part)
+ if fs.path_kind(next) in fs.PK_DIR,fs.PK_MISSING: next else: ""
+
+Checkout._outer_dir(sp *Pool,base str) str uses io alloc mem:
+ if base==outer: return tree
+ dir=tree;rest=base[outer.len+1..]
+ while rest.len>0:
+  n=str.index_of_byte(rest,'/') ??rest.len
+  dir=_probe(sp,dir,rest[..n])
+  if dir.len==0||n==rest.len: break
+  rest=rest[n+1..]
+ dir
+
+// Only mount the snapshot again at the same checkout under its recorded parent.
+_snapshot_resume(sp *Pool,base,tail,checkout_path str,win bool) ?str uses io alloc mem:
+ parent=source_path.parent(checkout_path,win)
+ name=path.base(checkout_path)
+ rest=tail
+ while rest.len>0:
+  n=str.index_of_byte(rest,'/') ??rest.len
+  next=if n==rest.len: "" else: rest[n+1..]
+  if rest[..n]==name:
+   offset=tail.len-rest.len
+   if offset==0&&base==parent: return next
+   prefix=pkg_cache.join_raw(sp,base,tail[..offset])
+   if resolve_with_missing_tail(sp,prefix,win,.reentry)==parent: return next
+  rest=next
+ none
+
+// Check snapshot components at the absent checkout and leave outside paths to the filesystem.
+pkg Checkout.child(sp *Pool,val str) str uses io alloc mem:
+ if snapshot.len==0||anchored(path,val): return join(sp,path,val)
+ win=_windows(path)
+ tail=val
+ if win&&str.contains(tail,"\\") {sep=str.replace_all(tail,"\\","/");tail=sp.take(&sep)}
+ base=path;probe=snapshot
+ top=if outer.len==0: path else: outer
+ root=if tree.len==0: snapshot else: tree
+ while true:
+  n=str.index_of_byte(tail,'/') ??tail.len
+  part=tail[..n]
+  if part=="..":
+   base=source_path.parent(base,win)
+   if probe==root: probe=""
+   elif probe==snapshot:
+    probe=_outer_dir(sp,base)
+    if probe.len==0: return ""
+   elif probe.len>0: probe=source_path.parent(probe,win)
+  elif !(part in "","."):
+   if win&&source_path.has_drive(part): return ""
+   if probe.len==0:
+    if resumed=_snapshot_resume(sp,base,tail,top,win):
+     base=top;probe=root;tail=resumed
+     continue
+    return pkg_cache.join_raw(sp,base,tail)
+   base=pkg_cache.join_raw(sp,base,part)
+   probe=if base==path: snapshot else: _probe(sp,probe,part)
+   if probe.len==0: return ""
+  if n==tail.len: return base
+  tail=tail[n+1..]
+ ""
+
+// Resolve aliases before reading a live tree or identifying an absent checkout.
+pkg checkout(sp *Pool,declared str,err *str,allow_missing bool=false) Checkout uses io alloc mem:
+ issue=""
+ if pkg_cache.require_real_dir(sp,declared,&issue):
+  real=pkg_cache.canon(sp,declared)
+  if real.len>0: return Checkout{path=real}
+  issue=join2(sp,"path_canon:",declared)
+ elif allow_missing&&str.starts_with(issue,"missing:"):
+  loc=_confirmed_missing(sp,declared,_windows(declared))
+  if loc.len>0: return Checkout{path=loc missing=true}
+ *err=issue
+ Checkout{}
 
 // These paths come from the filesystem. A different volume has no relative path.
 pkg relative(sp *Pool,base,target str) str uses alloc:
@@ -64,31 +172,73 @@ _split_slash(s str,out *Vec<str>) uses alloc:
   if i>st: out.push(s[st..i])
   if i<s.len: i++
 
+// Confirm absence relative to a resolved parent because path_kind can also report lookup errors.
+_missing_child(parent,tail str,win bool) bool uses io alloc mem:
+ n=str.index_of_byte(tail,'/') ??tail.len
+ name=tail[..n]
+ if name in "",".","..": return false
+ if fs.dir_ops_supported():
+  dir=fs.open_dir(parent) !_: return false
+  return (dir.kind(name) !_: fs.PK_OTHER)==fs.PK_MISSING
+ entries=fs.list_dir(parent) !_: return false
+ for i..entries.len():
+  entry=entries.name(i)
+  if entry==name||(win&&str.eq_ignore_ascii(entry,name)): return false
+ true
+
+pkg enum Tail: recorded,missing,reentry,ancestry
+
 // Resolve existing parents before appending a missing path suffix.
-pkg resolve_with_missing_tail(sp *Pool,p str,win bool) str uses io alloc mem:
+pkg resolve_with_missing_tail(sp *Pool,p str,win bool,mode Tail=.recorded) str uses io alloc mem:
  cur=p
  if win&&str.contains(cur,"\\") {sep=str.replace_all(cur,"\\","/");cur=sp.take(&sep)}
  // Retain the drive when a relative path has no existing parent yet.
  if win&&source_path.has_drive(cur)&&source_path.volume(cur)==0: cur=join3(sp,cur[..2],"./",cur[2..])
  full=cur.len;tail=""
  while true:
-  real=pkg_cache.canon(sp,cur)
-  if real.len>0:
-   if cur.len<full&&fs.path_kind(real)!=fs.PK_DIR: return ""
-   return source_path.logical(sp,pkg_cache.join_raw(sp,real,tail),win)
-  // A broken parent link still exists. Its target cannot be inferred from the spelling.
-  if fs.path_kind(cur)!=fs.PK_MISSING: return ""
+  // Check the original prefix. Some systems resolve a file followed by "..".
+  kind=fs.path_kind(cur)
+  if kind!=fs.PK_MISSING:
+   if kind==fs.PK_LINK:
+    info=fs.stat(cur) !io: return ""
+    if cur.len<full&&info.mode&0o170000!=0o040000: return ""
+   elif cur.len<full&&kind!=fs.PK_DIR: return ""
+   real=pkg_cache.canon(sp,cur)
+   if real.len==0: return ""
+   if tail.len==0&&(mode in .missing,.ancestry): return ""
+   if mode!=.recorded&&tail.len>0&&!_missing_child(real,tail,win): return ""
+   // Keep unresolved .. components when comparing two declared checkout prefixes.
+   joined=pkg_cache.join_raw(sp,real,tail)
+   if mode==.ancestry: return joined
+   return source_path.logical(sp,joined,win)
   parent=source_path.parent(cur,win)
   if parent==cur: return ""
   // A trailing slash has no component. Taking its basename would count the leaf twice.
-  if !str.ends_with(cur,"/"): tail=pkg_cache.join_raw(sp,path.base(cur),tail)
+  if !str.ends_with(cur,"/"):
+   part=path.base(cur)
+   // Only the filesystem can resolve an outside detour through "..".
+   if mode==.reentry&&part=="..": return ""
+   if mode!=.ancestry||part!=".": tail=pkg_cache.join_raw(sp,part,tail)
   cur=parent
  ""
 
+// A missing detour before ".." cannot turn a present checkout into an absent one.
+_confirmed_missing(sp *Pool,p str,win bool) str uses io alloc mem:
+ loc,_=missing_paths(sp,p,win)
+ loc
+
+pkg missing_paths(sp *Pool,p str,win bool) (str,str) uses io alloc mem:
+ key=resolve_with_missing_tail(sp,p,win,.ancestry)
+ if key.len==0: return ("","")
+ loc=source_path.logical(sp,key,win)
+ if loc==p||loc==resolve_with_missing_tail(sp,loc,win,.missing): return (loc,key)
+ ("","")
+
 // Child paths are relative to their parent. Pins are relative to the lock root.
-pkg pin_matches(sp *Pool,root,base,relative,source str,live bool) bool uses io alloc mem:
+pkg pin_matches(sp *Pool,root str,base Checkout,relative,source str,live bool) bool uses io alloc mem:
  if !str.starts_with(source,"path:"): return false
- expected=join(sp,base,relative)
+ expected=base.child(sp,relative)
+ if expected.len==0: return false
  locked=join(sp,root,source[5..])
  win=source_path.volume(root)>0
  if live:
@@ -98,6 +248,8 @@ pkg pin_matches(sp *Pool,root,base,relative,source str,live bool) bool uses io a
    return actual.len>0&&actual==pkg_cache.canon(sp,locked)
   // Resolve aliases in existing parents only while both checkouts are absent.
   if kind!=fs.PK_MISSING||fs.path_kind(locked)!=fs.PK_MISSING: return false
- elif source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
+  a=_confirmed_missing(sp,expected,win)
+  return a.len>0&&(expected==locked||a==_confirmed_missing(sp,locked,win))
+ if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
  a=resolve_with_missing_tail(sp,expected,win)
  a.len>0&&a==resolve_with_missing_tail(sp,locked,win)

@@ -3,7 +3,18 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+
+
+MISSING_ALPHA = re.compile(r"(?m)missing:[^\r\n]*[/\\]alpha(?=\r?$)")
+
+
+def diagnostic_offset(stderr, diagnostic):
+    if isinstance(diagnostic, str):
+        return stderr.find(diagnostic)
+    match = diagnostic.search(stderr)
+    return match.start() if match else -1
 
 
 def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
@@ -68,10 +79,10 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
             if result.returncode != bool(errors):
                 raise AssertionError((imports, result))
             if errors:
-                positions = [result.stderr.find(error) for error in errors]
+                positions = [diagnostic_offset(result.stderr, error) for error in errors]
                 if min(positions) < 0 or positions != sorted(positions):
                     raise AssertionError(result)
-                if any(error in result.stderr for error in absent):
+                if any(diagnostic_offset(result.stderr, error) >= 0 for error in absent):
                     raise AssertionError(result)
             else:
                 report = json.loads(result.stdout)
@@ -79,23 +90,23 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
                     raise AssertionError(result)
             unchanged()
 
+    missing = (MISSING_ALPHA,)
     for helper in ("import leaf as locked_leaf\nvalue() int: locked_leaf.value()\n",
                    "value() int: leaf.value()\n"):
         (src / "helper.qq").write_text(helper)
         (src / "helper2.qq").write_text(helper)
         expr = "zeta.value() + helper.value() == 12"
-        stale = ("drift:alpha",)
         verify(("helper", "zeta"), expr)
         verify(("zeta", "helper"), expr)
         verify(("helper", "helper2", "zeta"), "zeta.value() + helper.value() + helper2.value() == 19")
-        verify(("helper",), "helper.value() == 7", stale)
+        verify(("helper",), "helper.value() == 7", missing)
         verify(("wrapper", "helper"), "wrapper.value() + helper.value() == 12")
-        verify(("helper", "wrapper"), "wrapper.value() + helper.value() == 12", stale)
+        verify(("helper", "wrapper"), "wrapper.value() + helper.value() == 12", missing)
 
         zeta_src.write_text("value() int: 5\n")
-        verify(("helper", "zeta"), expr, stale)
+        verify(("helper", "zeta"), expr, missing)
         zeta_src.write_text('import "zeta_middle/missing" as local\nvalue() int: local.value()\n')
-        verify(("helper", "zeta"), expr, stale)
+        verify(("helper", "zeta"), expr, missing)
         verify(("zeta", "helper"), expr)
         zeta_src.write_text(active)
 
@@ -103,8 +114,8 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
         saved = manifest.read_bytes()
         manifest.write_text('name = "zeta_middle"\n')
         mismatch = ("lock_deps_mismatch:zeta_middle",)
-        verify(("helper", "zeta"), expr, stale, mismatch)
-        verify(("zeta", "helper"), expr, mismatch, stale)
+        verify(("helper", "zeta"), expr, missing, mismatch)
+        verify(("zeta", "helper"), expr, mismatch, missing)
         manifest.write_bytes(saved)
 
         middle_src, leaf_src = middle / "src/lib.qq", leaf / "src/lib.qq"
@@ -112,20 +123,20 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
         middle_src.write_text("value() int: missing_middle_value()\n")
         leaf_src.write_text("value() int: missing_leaf_value()\n")
         controls = ("missing_leaf_value", "missing_middle_value")
-        verify(("helper", "zeta"), expr, controls, stale)
-        verify(("zeta", "helper"), expr, controls[::-1], stale)
+        verify(("helper", "zeta"), expr, controls, missing)
+        verify(("zeta", "helper"), expr, controls[::-1], missing)
         for source, saved in zip((middle_src, leaf_src), saved_sources, strict=True):
             source.write_bytes(saved)
     cascade = src / "cascade.qq"
     cascade.write_text("import leaf as first\nimport tail_value as next\nvalue() int: first.value()+next.value()\n")
     verify(("cascade", "zeta"), "cascade.value() == 10")
     cascade.write_text("import tail_value as next\nimport leaf as first\nvalue() int: first.value()+next.value()\n")
-    verify(("cascade", "zeta"), "cascade.value() == 10", ("drift:alpha",))
+    verify(("cascade", "zeta"), "cascade.value() == 10", missing)
 
     (src / "helper.qq").write_text('import "leaf/missing" as selected\nvalue() int: selected.value()\n')
     (src / "leaf").mkdir()
     (src / "leaf/missing.qq").write_text("value() int: 5\n")
-    verify(("helper", "zeta"), "helper.value() == 5", ("drift:alpha",))
+    verify(("helper", "zeta"), "helper.value() == 5", missing)
 
     (src / "helper.qq").write_text("import leaf as locked_leaf\nvalue() int: locked_leaf.value()\n")
     for name in ("prefix_parse", "pending_parse"):
@@ -136,8 +147,8 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
         if result.returncode != 1:
             raise AssertionError(result)
         prefix = result.stderr.find("prefix_parse.qq")
-        drift = result.stderr.find("drift:alpha")
-        first, second = (prefix, drift) if tool == qq else (drift, prefix)
+        route = diagnostic_offset(result.stderr, MISSING_ALPHA)
+        first, second = (prefix, route) if tool == qq else (route, prefix)
         if not 0 <= first < second:
             raise AssertionError(result)
         if "pending_parse.qq" in result.stderr:

@@ -131,9 +131,9 @@ test "archive leaves require a fixed prepared owner and no competing name":
  assert(!_separable(&plan,&roots,&memo,&active))
  // A second prepared owner still competes until the permanent bounds
  // exclude it. Its archive is not interchangeable with the active one.
- memo[4].child_base="other"
+ memo[4].child_base.path="other"
  memo[4].children.push(Dep{name="archive" kind=SPEC_URL val=url})
- memo.push(pkg_resolve.Prepared{it={name="archive" kind=SPEC_URL val=url from_dir="other"}})
+ memo.push(pkg_resolve.Prepared{it={name="archive" kind=SPEC_URL val=url from_dir={path="other"}}})
  assert(!_separable(&plan,&roots,&memo,&active))
  roots[0].val=ver
  assert(_separable(&plan,&roots,&memo,&active))

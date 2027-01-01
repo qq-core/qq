@@ -1,5 +1,5 @@
 //! Link a static archive before any libraries that supply its symbols.
-use super::{Manifest, Origin, edges::LivePaths, metadata, parse};
+use super::{Manifest, edges::LivePaths, metadata, parse};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
@@ -40,8 +40,8 @@ pub(in crate::cli) fn link_inputs(mf: &Manifest, packages: &[String]) -> Result<
         let origin = live.origin(mf, &pins, pin)?;
         let (dir, text) = origin.link_manifest()?;
         let deps = super::child_deps(&text)?;
-        live.check(&mf.lock_root, &pins, pin, &deps)?;
-        let expected_sha = (!matches!(origin, Origin::Local(_))).then(|| pin.sha.clone());
+        live.check(&mf.lock_root, &pins, pin, &deps, &origin)?;
+        let expected_sha = origin.expected_sha().map(str::to_owned);
         dirs.push((name.clone(), dir, text, expected_sha));
         for child in &pin.deps {
             let n = parents.get_mut(child).unwrap();

@@ -260,6 +260,8 @@ pub(super) struct Packages {
     missing: bool,
     scope: scope::Scope,
     live: edges::LivePaths,
+    covers: BTreeMap<String, PathBuf>,
+    interiors: BTreeMap<String, String>,
     trees: BTreeMap<Origin, Tree>,
     pub mounted: BTreeMap<String, Origin>,
 }
@@ -272,9 +274,75 @@ fn source_matches(project: &Path, lock: &Path, name: &str, wanted: &str, source:
     if let (Some(a), Some(b)) = (wanted.strip_prefix("path:"), source.strip_prefix("path:")) {
         let (a, b) = (project.join(a), lock.join(b));
         if a == b { return true; }
-        return a.is_dir() && b.is_dir() && edges::same_live_dir(&a, &b);
+        return edges::same_checkout(&a, &b);
     }
     wanted == source
+}
+
+// Each name identifies one immutable vendor row for this load.
+struct SourceCovers<'a> {
+    live: &'a edges::LivePaths,
+    checked: &'a mut BTreeMap<String, PathBuf>,
+    interiors: &'a mut BTreeMap<String, String>,
+}
+
+// Sync records transitive paths using the real checkout. If this lost the
+// parent spelling, follow its manifest edges inside the verified snapshot.
+// Each child establishes its own subtree, never an unrelated sibling.
+fn declares_nested(
+    root: &Path, pins: &BTreeMap<String, Pin>, outer: &Pin, base: &Path, dir: &Path, nested: &Path,
+    interiors: &mut BTreeMap<String, String>,
+) -> bool {
+    let mut pending = vec![(outer, PathBuf::new())];
+    let mut seen = BTreeSet::from([&outer.name]);
+    while let Some((pin, at)) = pending.pop() {
+        let Ok(Some(doc)) = metadata(&dir.join(&at).join("qq.toml")) else { continue };
+        let Ok(deps) = child_deps(&doc) else { continue };
+        for (name, spec) in deps {
+            let Some(rel) = spec.strip_prefix("path:") else { continue };
+            if !pin.deps.contains(&name) || seen.contains(&name) { continue; }
+            let Some(next) = pins.get(&name) else { continue };
+            let Some(source) = next.source.strip_prefix("path:") else { continue };
+            let child = at.join(rel);
+            if !pkg_tree::covered_checkout(Path::new(""), &child) { continue; }
+            let path = pkg_tree::normalized(&child);
+            if path.as_os_str().is_empty() { continue; }
+            let expected = base.join(&path);
+            let contains = pkg_tree::covered_checkout(&expected, nested);
+            if !contains && next.deps.is_empty() { continue; }
+            let Some((_, key)) = edges::missing_paths(&root.join(source)) else { continue };
+            if key != expected { continue; }
+            if key == nested { return true; }
+            // Cache only a matching intermediate pin in this exact outer snapshot.
+            if interiors.get(&name) != Some(&outer.name) {
+                if !pkg_tree::nested_pin(dir, &path, &next.sha) { continue; }
+                interiors.insert(name, outer.name.clone());
+            }
+            if contains { return true; }
+            seen.insert(&next.name);
+            pending.push((next, path));
+        }
+    }
+    false
+}
+
+// Keep the bytes verified for this pin. Only their module paths can be
+// shared with an equivalent copy in an enclosing checkout or another alias.
+fn shared_root(
+    root: &Path, pins: &BTreeMap<String, Pin>, pin: &Pin, sources: SourceCovers<'_>, origin: &Origin, tree: &Tree,
+) -> Option<PathBuf> {
+    let Origin::Vendor { dir, checkout: Some(path), .. } = origin else { return None };
+    let verified = dir.canonicalize().ok()?;
+    let relative = tree.root.strip_prefix(&verified).ok()?;
+    sources.checked.insert(pin.name.clone(), verified);
+    edges::enclosing_snapshot(root, pins, pin, path, Some(sources), |cover| {
+        let selected = cover.snapshot.join(path.strip_prefix(cover.checkout).ok()?);
+        // An empty directory can change the default source root without
+        // changing the pinned files. Keep this package's original choice.
+        if relative.as_os_str().is_empty() { return Some(selected); }
+        let target = pkg_tree::snapshot_dir(&selected, relative)?;
+        pkg_tree::directory(&target).ok()?.then_some(target)
+    })
 }
 
 impl Packages {
@@ -301,7 +369,6 @@ impl Packages {
 
     pub fn confirm_source(&self, source: &Source, confirmed: &mut BTreeSet<String>) {
         let Some(name) = source.owner.as_ref() else { return };
-        if !matches!(self.mounted.get(name), Some(Origin::Local(_))) { return; }
         self.live.confirm_children(&self.pins.as_ref().unwrap()[name], confirmed);
     }
 
@@ -337,7 +404,15 @@ impl Packages {
                 self.trees.insert(origin.clone(), origin.load()?);
             }
             // A shared tree can be mounted by different lock rows. Check each parent's edges.
-            self.live.check(lock, pins, pin, &self.trees[&origin].deps)?;
+            self.live.check(lock, pins, pin, &self.trees[&origin].deps, &origin)?;
+            let sources = SourceCovers { live: &self.live, checked: &mut self.covers, interiors: &mut self.interiors };
+            if let Some(root) = shared_root(lock, pins, pin, sources, &origin, &self.trees[&origin]) {
+                let tree = self.trees.get_mut(&origin).unwrap();
+                tree.sources = std::mem::take(&mut tree.sources).into_iter().map(|(path, text)| {
+                    (root.join(path.strip_prefix(&tree.root).unwrap()), text)
+                }).collect();
+                tree.root = root;
+            }
             self.mounted.insert(name.to_string(), origin);
         }
         Ok(self.tree(name).imported_path(name, rest)?.map(|path| Source::locked(path, name, rest.is_empty())))

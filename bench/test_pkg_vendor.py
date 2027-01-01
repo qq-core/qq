@@ -8,7 +8,23 @@ import subprocess
 import tempfile
 
 from pkg_mvs_fixture import ROOT, V, Project, manifest, package, run
-from pkg_vendor_cases import cache_output, cache_pinned, command, config, workspace_output
+from pkg_vendor_cases import cache_output, cache_pinned, check_local_order, command, config, workspace_output
+from pkg_vendor_local import (
+    ITEM, replay_types,
+    check_local_alias_prefix,
+    check_local_outer,
+    check_local_standalone,
+    check_local_types,
+    check_local_nested_types,
+    check_local_workspace,
+    check_local_workspace_alias,
+    check_local_direct_enclosed,
+    check_local_workspace_enclosed,
+    check_local_workspace_nested,
+    check_local_workspace_nested_alias,
+    check_local_workspace_reentry,
+    check_local_workspace_reentry_alias,
+)
 from pkg_why_live_fixture import check_live_new_edge, check_live_routes, check_offline_path_alias
 from seed_fixture import seed_copy
 
@@ -400,6 +416,46 @@ def shared_pin(p):
     p.expect_lock(mid=V, common=V)
 
 
+def check_local_direct_types(p):
+    check_local_types(p, workspace=False)
+
+
+def check_local_nested_detour(p):
+    check_local_nested_types(p, alias="../outer/inside/..")
+
+
+def check_local_inside_detour(p):
+    p.select()
+    outer = p.base / "tree/units"
+    inside = outer / "src/inside"
+    inside.mkdir(parents=True)
+    (outer / "qq.toml").write_text(manifest("units", V, {}))
+    (inside / "qq.toml").write_text(manifest("inside", V, {}))
+    (inside / "lib.qq").write_text(ITEM)
+    p.doc.write_text(p.doc.read_text() + '[deps]\nvia={path="../tree/units/src/.."}\n'
+                     'a={path="../tree/./units"}\nwhole={path="../tree/units"}\n'
+                     'child={path="../tree/units/src/inside/../inside"}\n')
+    p.sync(via=V, a=V, child=V, whole=V)
+    replay_types(p, (outer.parent,), tuple((f"import {alias}/inside/lib as left\nimport child", "child", 17, ())
+                                      for alias in ("a", "via", "whole")))
+
+
+def check_local_missing_detour(p):
+    # Once via disappears, the lock cannot prove that via/.. meant found.
+    p.select()
+    found, other = p.base / "found", p.base / "other"
+    for base in (found, other):
+        unit = base / "units"
+        unit.mkdir(parents=True)
+        (unit / "lib.qq").write_text(ITEM)
+        (unit / "qq.toml").write_text(manifest("units", V, {}))
+    (other / "hop").mkdir()
+    (found / "via").symlink_to("../other/hop", target_is_directory=True)
+    p.doc.write_text(p.doc.read_text() + '[deps]\nleft={path="../found/units"}\nright={path="../found/via/../units"}\n')
+    p.sync(left=V, right=V)
+    replay_types(p, (found, other), (("import left\nimport right", "right", 1, ("E116",)),))
+
+
 def aliases(p):
     # Named copies can drift independently even when their source hashes match.
     p.select(first=V, second=V)
@@ -420,9 +476,17 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     live = (check_live_routes, check_live_new_edge, check_offline_path_alias)
+    local = (check_local_workspace, check_local_workspace_reentry, check_local_workspace_nested,
+             check_local_workspace_enclosed, check_local_direct_enclosed, check_local_outer, check_local_standalone,
+             check_local_types, check_local_direct_types, check_local_nested_types,
+             check_local_nested_detour, check_local_inside_detour)
+    if os.name == "posix":
+        local += (check_local_alias_prefix, check_local_workspace_alias, check_local_workspace_reentry_alias,
+                  check_local_workspace_nested_alias, check_local_missing_detour, check_local_order)
     cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
              why_stale_local_route, *live, vendor, recovered_pin,
-             shared_pin, aliases, workspace_output, cache_output, cache_pinned)
+             shared_pin, aliases, workspace_output, cache_output, cache_pinned,
+             *local)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             project = Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve())

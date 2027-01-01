@@ -20,7 +20,7 @@ FixedScan.close() uses alloc {heads.close();next.close();marks.close()}
 
 // Use the same preparation identity as the ordinary walk. Each command has
 // a single origin for its direct roots. A missing origin may require a fetch.
-FixedScan.child(memo const *Vec<pkg_resolve.Prepared>,d Dep,base str,direct bool) ?uint:
+FixedScan.child(memo const *Vec<pkg_resolve.Prepared>,d Dep,base pkg_paths.Checkout,direct bool) ?uint:
  at=heads.get(d.name) ??ast.NO
  while at!=ast.NO&&work>0:
   work--
@@ -35,7 +35,7 @@ FixedScan.collect(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,id
  if depth>MAX_RESOLVE_DEPTH {out.partial=true;return true}
  direct=row==ast.NO
  n=if direct: roots.len else: memo[row].children.len
- base=if direct: "" else: memo[row].child_base
+ base=if direct: pkg_paths.Checkout{} else: memo[row].child_base
  for pos..n:
   if work==0: return false
   work--
@@ -331,7 +331,7 @@ pkg source_parents(name str,plan const *pkg_mvs.Plan,
  memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap) Vec<bool> uses io alloc mem:
  root=""
  for r in memo.iter_ref():
-  if r.it.direct {root=r.it.from_dir;break}
+  if r.it.direct {root=r.it.from_dir.path;break}
  scope=vec.zeros<bool>(plan.items.len)
  if root.len==0: return scope
  scratch=pool.pool_new()
@@ -349,7 +349,8 @@ pkg source_parents(name str,plan const *pkg_mvs.Plan,
    if child==ast.NO: continue
    selected=&memo[child]
    if d.kind!=selected.it.kind: continue
-   if d.kind!=SPEC_VER&&!pkg_source.matches(&scratch,root,d,selected.source,"",row.child_base): continue
+   if d.kind!=SPEC_VER:
+    if !pkg_source.matches(&scratch,root,d,selected.source,"",row.child_base): continue
    parents[child].push(pos)
  head=0
  while head<pending.len:

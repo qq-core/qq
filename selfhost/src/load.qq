@@ -4,7 +4,7 @@ import ast.*; import pkg_cache.*; import pkg_load; import pkg_policy; import pkg
 struct Manifest: found bool, err,root, entry, src_dir, std_dir, text str
 _ST_NONE = 0; pkg const ST_OK = 1; pkg const ST_ERR = 2
 struct DirCache { idx map.StrMap, maps Vec<map.StrMap>, canons Vec<str>, canon_idx map.StrMap, canon_vals Vec<str>, dp Pool }
-struct PkgInfo: src_dir,src_canon str,via,dir_len uint
+struct PkgInfo: src_dir,src_canon str,via,dir_len,interior uint,cover_checked bool
 struct LiveImport: name,rest str
 struct PkgState:
  root,lock_root,err str

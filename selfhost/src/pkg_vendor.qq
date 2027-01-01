@@ -16,11 +16,22 @@ _vendor_dir(sp *Pool,root,name str,err *str) str uses io alloc mem:
 
 /// A published package must match its pin even when a cache entry also exists.
 pkg verified(sp *Pool,root,name,sha str,err *str,allow_missing bool=false,
- capture ?*ManifestCapture=none) str uses io alloc mem:
+ capture ?*ManifestCapture=none,missing_checkout str="") str uses io alloc mem:
  dir=_vendor_dir(sp,root,name,err)
  if (*err).len>0: return ""
  if dir.len>0: return if _matches_pin(sp,dir,name,sha,err,capture): dir else: ""
+ if missing_checkout.len>0 { *err=join2(sp,"missing:",missing_checkout);return ""}
  verified_dir(sp,sha,err,allow_missing,capture)
+
+// Each route identifies one immutable vendor row for this source load.
+pkg cover(sp *Pool,root,name,sha str,checked *bool) str uses io alloc mem:
+ issue=""
+ dir=_vendor_dir(sp,root,name,&issue)
+ if dir.len==0: return ""
+ if (*checked): return if require_real_dir(sp,dir,&issue): dir else: ""
+ if !_matches_pin(sp,dir,name,sha,&issue): return ""
+ *checked=true
+ dir
 
 struct Snapshot: dir,sha,text str
 
@@ -44,14 +55,16 @@ pkg Manifests.record(sp *Pool,root,name,sha str,err *str) bool uses io alloc mem
   remaining-=text.len
  true
 
-pkg Manifests.find(sp *Pool,root,name,sha str) (str,?str) uses io alloc mem:
+pkg Manifests.find(sp *Pool,root,name,sha str,vendor_only bool=false) (str,?str) uses io alloc mem:
  i=index.get(name) else: return ("",none)
  entry=entries[i]
  if entry.sha!=sha: return ("",none)
  issue=""
  dir=_vendor_dir(sp,root,name,&issue)
  if issue.len>0: return ("",none)
- if dir.len==0: dir=pinned_dir(sp,sha,&issue)
+ if dir.len==0:
+  if vendor_only: return ("",none)
+  dir=pinned_dir(sp,sha,&issue)
  if dir!=entry.dir||!require_real_dir(sp,dir,&issue): return ("",none)
  text ?str=entry.text
  (dir,text)

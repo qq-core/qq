@@ -5,6 +5,32 @@ from pathlib import Path
 import tempfile
 
 from pkg_mvs_fixture import V, manifest, run
+from pkg_vendor_local import ORIGINAL, check_detour
+
+
+def check_local_order(p):
+    # Both candidates can cover child after relocation. At equal depth the
+    # first pin wins even though the other path uses a shorter spelling.
+    p.select("old/app")
+    old = p.app.parent
+    (old / "long").mkdir()
+    (old / "other/hop").mkdir(parents=True)
+    (old / "x").symlink_to("other/hop", target_is_directory=True)
+    (old / "box/pass").mkdir(parents=True)
+    (old / "other/box").mkdir()
+    (old / "other/box/pass").write_text("file\n")
+    p.doc.write_text(p.doc.read_text() + '[deps]\na = { path = "../long/../box" }\n'
+                     'b = { path = "../x/../box" }\nchild = { path = "../box/child" }\n')
+    (p.app / "src/main.qq").write_text("import child\nmain() int: child.value()\n")
+    child = ("child", '[deps]\nscale = { path = "../pass/../../scale" }\n',
+             "import scale\nvalue() int: scale.value()\n")
+    check_detour(p, (
+        ("box", "a", "", "zero() int: 0\n"),
+        ("other/box", "b", "", "zero() int: 0\n"),
+        ("box/child", *child),
+        ("other/box/child", *child),
+        ("scale", "scale", "", ORIGINAL),
+    ))
 
 
 def config(p, cold):

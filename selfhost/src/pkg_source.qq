@@ -1,6 +1,6 @@
 /// Compare manifest requirements with the sources recorded in qq.lock.
 
-import pkg_fetch;import pkg_manifest.*;import pool.*
+import std/sort;import pkg_fetch;import pkg_lock.*;import pkg_manifest.*;import pkg_paths;import pkg_vendor;import pool.*
 
 // Transitive paths in the lock are relative to the project root.
 pkg project_path(sp *Pool,root,local str) str uses io alloc mem:
@@ -25,20 +25,225 @@ pkg registry_pin(name,source,registry str) ?(str,str) uses io alloc mem:
  if frag.len<=name.len||frag[name.len]!='@'||!str.starts_with(frag,name): return none
  (base,frag[name.len+1..])
 
-pkg matches(sp *Pool,root str,d Dep,source,registry str,base str="",direct bool=false) bool uses io alloc mem:
+pkg matches(sp *Pool,root str,d Dep,source,registry str,
+ base pkg_paths.Checkout,direct bool=false) bool uses io alloc mem:
  if d.kind==SPEC_PATH:
   if !str.starts_with(source,"path:"): return false
   pin=source[5..]
   if direct&&pin==d.val: return true
-  a=pkg_paths.join(sp,base,d.val)
-  if !direct&&pin==project_path(sp,root,a): return true
-  b=pkg_paths.join(sp,root,pin)
-  if fs.path_kind(a)!=fs.PK_DIR||fs.path_kind(b)!=fs.PK_DIR: return false
-  actual=pkg_cache.canon(sp,a)
-  return actual.len>0&&actual==pkg_cache.canon(sp,b)
+  return pkg_paths.pin_matches(sp,root,base,d.val,source,true)
  if d.kind==SPEC_GIT:
   if d.rev.len==0: return false
   return source==join3(sp,join2(sp,"git:",d.val),"#",d.rev)
  if d.kind==SPEC_URL: return str.starts_with(source,"url:")&&source[4..]==d.val
  _,version=registry_pin(d.name,source,registry) else return false
  pkg_semver.satisfies(version,d.val)
+
+pkg struct Selected:
+ base pkg_paths.Checkout
+ dir str
+ text ?str
+
+_snapshot(sp *Pool,root,name,sha,missing str,err *str,
+ snapshots ?const *pkg_vendor.Manifests) (str,?str) uses io alloc mem:
+ if cache=snapshots:
+  dir,text=cache.find(sp,root,name,sha,missing.len>0)
+  if text!=none: return (dir,text)
+ (pkg_vendor.verified(sp,root,name,sha,err,missing_checkout=missing),none)
+
+// A live edge can use a pinned vendor tree only when its original checkout is absent.
+pkg select(sp *Pool,root,name,sha,source str,live,allow_vendor bool,err *str,
+ snapshots ?const *pkg_vendor.Manifests) Selected uses io alloc mem:
+ declared=""
+ if str.starts_with(source,"path:"): declared=pkg_paths.join(sp,root,source[5..])
+ base=pkg_paths.Checkout{path=declared}
+ if live:
+  base=pkg_paths.checkout(sp,declared,err,allow_vendor)
+  if base.path.len==0: return Selected{}
+  if !base.missing: return Selected{=base dir=base.path}
+ missing=if base.missing: declared else: ""
+ dir,text=_snapshot(sp,root,name,sha,missing,err,snapshots)
+ if base.missing: base.snapshot=dir
+ Selected{=base =dir =text}
+
+// Locked resolution checks live bytes even though it reads from the pinned snapshot.
+pkg local_snapshot(sp *Pool,root,name,sha,declared str,locked bool,err *str) (pkg_paths.Checkout,str) uses io alloc mem:
+ base=pkg_paths.checkout(sp,declared,err,locked)
+ if base.path.len==0||!locked: return (base,"")
+ missing=if base.missing: declared else: ""
+ dir=pkg_vendor.verified(sp,root,name,sha,err,missing_checkout=missing)
+ if dir.len>0&&!base.missing&&pkg_cache.hash_dir(sp,base.path,err)!=sha:
+  if (*err).len==0: *err=join2(sp,"drift:",name)
+  return (pkg_paths.Checkout{},"")
+ if dir.len==0: return (pkg_paths.Checkout{},"")
+ if base.missing: base.snapshot=dir
+ (base,dir)
+
+struct Candidate: path str,index uint,verify bool,length uint,witness str
+
+// A verified checkout contains no links except in ignored paths.
+// A detour is unambiguous only while it stays under that checkout.
+_covered(key,nested str) bool:
+ if key==nested: return true
+ if key.len>=nested.len||!str.starts_with(nested,key)||nested[key.len]!='/': return false
+ tail=nested[key.len+1..]
+ if pkg_cache.ignored_parent(tail,true): return false
+ depth=0
+ while tail.len>0:
+  n=str.index_of_byte(tail,'/') ??tail.len
+  part=tail[..n]
+  if part=="..":
+   if depth==0: return false
+   depth--
+  elif !(part in "","."): depth++
+  if n==tail.len: break
+  tail=tail[n+1..]
+ true
+
+// Sync records transitive paths using the real checkout. If this lost the
+// parent spelling, follow its manifest edges inside the verified snapshot.
+// Each child establishes its own subtree, never an unrelated sibling.
+struct Step: index uint,dir str
+_declares(sp *Pool,root str,pins const *Vec<LockedPkg>,outer Candidate,dir str,live *Vec<load.PkgInfo>) bool uses io alloc mem:
+ use pending=vec.new<Step>()
+ use seen=vec.zeros<bool>(pins.len)
+ win=source_path.volume(dir)>0
+ pending.push(Step{outer.index dir});seen[outer.index]=true
+ while step=pending.pop():
+  use children=vec.new<Dep>();issue=""
+  if !read_deps(sp,step.dir,&children,&issue): continue
+  names=pins[step.index].deps[..];j=0
+  for d in children:
+   if d.kind!=SPEC_PATH||pkg_paths.anchored(dir,d.val): continue
+   while j<names.len&&str_lt(names[j],d.name): j++
+   if j==names.len||names[j]!=d.name: continue
+   i=find_pkg(pins,d.name)
+   if i==ast.NO||seen[i]||!str.starts_with(pins[i].source,"path:"): continue
+   child=pkg_paths.join(sp,step.dir,d.val)
+   if !_covered(dir,child): continue
+   resolved=source_path.logical(sp,child,win)
+   if resolved.len<=dir.len: continue
+   path=resolved[dir.len+1..]
+   expected=pkg_cache.join_raw(sp,outer.path,path)
+   contains=_covered(expected,outer.witness)
+   if !contains&&pins[i].deps.len==0: continue
+   _,key=pkg_paths.missing_paths(sp,pkg_paths.join(sp,root,pins[i].source[5..]),win)
+   if key!=expected: continue
+   if key==outer.witness: return true
+   verified=pkg_cache.require_under(sp,dir,path,true,&issue)
+   if verified.len==0: continue
+   // Cache only a matching intermediate pin in this exact outer snapshot.
+   if live[i].interior!=outer.index+1:
+    if pkg_cache.hash_dir(sp,verified,&issue)!=pins[i].sha: continue
+    live[i].interior=outer.index+1
+   if contains: return true
+   seen[i]=true;pending.push(Step{i verified})
+ false
+
+// Two direct dependencies can share a checkout without a dependency edge.
+// An unresolved alias followed by .. cannot establish that relationship.
+pkg enclosing(sp *Pool,root str,pins const *Vec<LockedPkg>,name str,
+ base pkg_paths.Checkout,children const *Vec<Dep>,
+ snapshots ?const *pkg_vendor.Manifests=none) (str,str) uses io alloc mem:
+ if base.snapshot.len==0: return ("","")
+ scratch=pool_new();climbs=false
+ for d in *children:
+  if d.kind==SPEC_PATH&&base.climbs(&scratch,d.val) {climbs=true;break}
+ if !climbs: return ("","")
+ li=find_pkg(pins,name)
+ if li==ast.NO||!str.starts_with(pins[li].source,"path:"): return ("","")
+ _cover(sp,root,pins,li,base.path,snapshots,none)
+
+// An empty directory can change the default source root without changing
+// the pinned files. Keep the requesting package's choice across aliases.
+pkg shared_root(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,routes *Vec<load.PkgInfo>,
+ path,dir,src str) (str,str) uses io alloc mem:
+ routes[li].cover_checked=true
+ selected,target=_cover(sp,root,pins,li,path,none,routes,src[dir.len..])
+ if selected.len==0: return (dir,src)
+ (selected,target)
+
+_cover(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,path str,
+ snapshots ?const *pkg_vendor.Manifests,routes ?*Vec<load.PkgInfo>,relative str="") (str,str) uses io alloc mem:
+ win=source_path.volume(path)>0
+ enclosed=fs.path_kind(source_path.parent(path,win))==fs.PK_MISSING
+ if !enclosed&&routes==none: return ("","")
+ scratch=pool_new()
+ origin=pkg_paths.join(&scratch,root,pins[li].source[5..])
+ nested=pkg_paths.resolve_with_missing_tail(&scratch,origin,win,.ancestry)
+ if nested.len==0: return ("","")
+ detour=nested!=path
+ use choices=vec.new<Candidate>()
+ for i..pins.len:
+  p=&pins[i]
+  if i==li||!str.starts_with(p.source,"path:"): continue
+  if live=routes: if live[i].via==ast.NO: continue
+  alias=routes!=none&&(detour||i<li)&&p.sha==pins[li].sha
+  if !alias&&!enclosed: continue
+  declared=pkg_paths.join(&scratch,root,p.source[5..])
+  parent,key=pkg_paths.missing_paths(&scratch,declared,win)
+  n=parent.len
+  if n==0||!str.starts_with(path,parent): continue
+  same=n==path.len
+  if same&&(!alias||key==nested&&i>li)||!same&&path[n]!='/': continue
+  witness=""
+  if routes!=none&&!_covered(key,nested):
+   if same||p.deps.len==0: continue
+   witness=nested
+  verify=if routes!=none: !same else: pkg_cache.join_raw(&scratch,key,path[n+1..])!=nested
+  candidate=Candidate{parent i verify str.count(key,"/") witness}
+  if enclosed||detour {choices.push(candidate);continue}
+  // Without an enclosing directory the lock is already in alias order.
+  a,b=_accept(sp,root,pins,li,path,snapshots,routes,relative,candidate)
+  if a.len>0: return (a,b)
+ // Prefer the outermost checkout and its shortest proven spelling, then lock order.
+ sort.sort_by<Candidate>(choices[..],|a,b|if a.path.len!=b.path.len: int(a.path.len)-int(b.path.len)
+  elif a.verify!=b.verify: if a.verify: 1 else: -1
+  elif a.length!=b.length: int(a.length)-int(b.length)
+  else: int(a.index)-int(b.index))
+ for candidate in choices:
+  a,b=_accept(sp,root,pins,li,path,snapshots,routes,relative,candidate)
+  if a.len>0: return (a,b)
+ ("","")
+
+_accept(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,path str,
+ snapshots ?const *pkg_vendor.Manifests,routes ?*Vec<load.PkgInfo>,relative str,candidate Candidate) (str,str) uses io alloc mem:
+ scratch=pool_new()
+ p=&pins[candidate.index];issue=""
+ dir=""
+ if live=routes:
+  dir=pkg_vendor.cover(&scratch,root,p.name,p.sha,&live[candidate.index].cover_checked)
+ else:
+  dir,_=_snapshot(&scratch,root,p.name,p.sha,candidate.path,&issue,snapshots)
+ if dir.len==0: return ("","")
+ // A direct pin can keep an alias that a transitive pin already resolved.
+ // Check the nested package itself before relying on the larger snapshot.
+ selected=dir
+ if candidate.verify:
+  suffix=path[candidate.path.len+1..]
+  if pkg_cache.ignored_parent(suffix,true): return ("","")
+  if candidate.witness.len>0:
+   live=routes else return ("","")
+   if !_declares(&scratch,root,pins,candidate,dir,live): return ("","")
+  selected=pkg_cache.require_under(&scratch,dir,suffix,true,&issue)
+  if selected.len==0||pkg_cache.hash_dir(&scratch,selected,&issue)!=pins[li].sha: return ("","")
+ if routes==none: return (sp.dup(candidate.path),sp.dup(dir))
+ if relative.len==0 {base=sp.dup(selected);return (base,base)}
+ rel=relative[1..]
+ if pkg_cache.ignored_parent(rel,true): return ("","")
+ target=pkg_cache.require_under(&scratch,selected,rel,true,&issue)
+ if target.len==0: return ("","")
+ (sp.dup(selected),sp.dup(target))
+
+// Legacy lock records have only child names. Keep the old exact fallback for
+// index-only edges until a fresh resolution records their requirements.
+pkg legacy_edges(sp *Pool,names const *Vec<str>,pins const *Vec<LockedPkg>,children *Vec<Dep>,err *str) bool uses alloc:
+ n=children.len;mi=0
+ for name in *names:
+  while mi<n&&str_lt(children[mi].name,name): mi++
+  if mi<n&&children[mi].name==name: continue
+  li=find_pkg(pins,name)
+  if li==ast.NO { *err=join2(sp,"lock_missing_dep:",name);return false}
+  if !str.starts_with(pins[li].source,"registry:") { *err=join2(sp,"drift:",name);return false}
+  children.push(Dep{name=sp.dup(name) kind=SPEC_VER val=sp.dup(pins[li].ver)})
+ true

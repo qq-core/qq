@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from pkg_live_cache import check_cache
-from pkg_live_retry import check_deferred_routes
+from pkg_live_retry import MISSING_ALPHA, check_deferred_routes, diagnostic_offset
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -353,7 +353,7 @@ def shared_import_order(qq, qqc, base, depth):
             if result.returncode != int(bool(error)):
                 raise AssertionError((depth, imports, result))
             if error:
-                if error not in result.stderr:
+                if diagnostic_offset(result.stderr, error) < 0:
                     raise AssertionError((depth, imports, result))
             else:
                 if json.loads(result.stdout)["passed"] != 1:
@@ -368,37 +368,37 @@ def shared_import_order(qq, qqc, base, depth):
     for imports in orders:
         check_imports(imports, "leaf.value() + zeta.value() == 12")
     check_imports(("zeta",), "leaf.value() + zeta.value() == 12")
-    check_imports((), "leaf.value() == 7", "drift:alpha")
-    check_imports(("leaf",), "leaf.value() == 7", "drift:alpha")
+    check_imports((), "leaf.value() == 7", MISSING_ALPHA)
+    check_imports(("leaf",), "leaf.value() == 7", MISSING_ALPHA)
     for imports in (('"./zeta"', "leaf"), ("leaf", '"./zeta"')):
-        check_imports(imports, "leaf.value() + zeta.value() == 107", "drift:alpha")
+        check_imports(imports, "leaf.value() + zeta.value() == 107", MISSING_ALPHA)
     release = app / "src/main.qq"
     release.write_text("import leaf\nimport zeta\nmain() int: leaf.value() + zeta.value()\n")
     for tool in qq, qqc:
         result = run(tool, "run", "-t", "interp", "src/main.qq")
-        if result.returncode != 1 or "drift:alpha" not in result.stderr:
+        if result.returncode != 1 or diagnostic_offset(result.stderr, MISSING_ALPHA) < 0:
             raise AssertionError(result)
     (app / "src/zeta").mkdir()
     (app / "src/zeta/sub.qq").write_text("value() int: 100\n")
-    check_imports(("leaf", '"zeta/sub" as sub'), "leaf.value() + sub.value() == 107", "drift:alpha")
+    check_imports(("leaf", '"zeta/sub" as sub'), "leaf.value() + sub.value() == 107", MISSING_ALPHA)
     (zeta / "src/sub.qq").write_text("value() int: 5\n")
     for imports in (("leaf", '"zeta/sub" as sub'), ('"zeta/sub" as sub', "leaf")):
         check_imports(imports, "leaf.value() + sub.value() == 12")
     (zeta / "qq.toml").write_text('src = "occupied"\n' + manifest)
     (zeta / "occupied").write_text("file, not a directory\n")
-    check_imports(("leaf", "zeta"), "leaf.value() == 7", "drift:alpha")
+    check_imports(("leaf", "zeta"), "leaf.value() == 7", MISSING_ALPHA)
     check_imports(("zeta", "leaf"), "leaf.value() == 7", "not_dir:")
     (zeta / "qq.toml").write_text(manifest)
     if depth == 2:
         (base / "eta_middle/qq.toml").write_text('name = "eta_middle"\n')
         for imports in (("leaf", "eta", "zeta"), ("leaf", "zeta", "eta")):
             check_imports(imports, "leaf.value() + eta.value() + zeta.value() == 17")
-        check_imports(("leaf", "eta"), "leaf.value() == 7", "drift:alpha")
+        check_imports(("leaf", "eta"), "leaf.value() == 7", MISSING_ALPHA)
         if os.name != "nt":
             middle = base / "zeta_middle"
             (middle / "src").rename(middle / "saved")
             (middle / "src").symlink_to(middle / "absent", target_is_directory=True)
-            check_imports(("leaf", "zeta"), "leaf.value() == 7", "drift:alpha")
+            check_imports(("leaf", "zeta"), "leaf.value() == 7", MISSING_ALPHA)
     print(f"PASS shared live imports at path depth {depth}")
 
 

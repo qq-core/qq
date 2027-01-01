@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(super) struct Tree {
     pub root: PathBuf,
@@ -63,6 +63,50 @@ fn bundle_included(name: &str) -> bool {
 
 fn ignored(name: &str) -> bool {
     matches!(name, ".git" | "target" | ".DS_Store" | "qq.lock")
+}
+
+// A lock-only checkout can be absent. Compare its recorded path relative to
+// the project with the dependency path relative to its declaring package.
+pub(super) fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if out.file_name().is_some() => { out.pop(); }
+            Component::ParentDir if out.has_root() => {}
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
+// A verified checkout contains no links except in ignored paths.
+// A detour is unambiguous only while it stays under that checkout.
+pub(super) fn covered_checkout(key: &Path, nested: &Path) -> bool {
+    let Ok(tail) = nested.strip_prefix(key) else { return false };
+    let mut depth = 0;
+    for part in tail.components() {
+        match part {
+            Component::Normal(name) if name.to_str().is_some_and(|n| !ignored(n)) => depth += 1,
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+// A direct pin can keep an alias that a transitive pin already resolved.
+// Only count a nested package that is part of the enclosing snapshot.
+pub(super) fn nested_pin(dir: &Path, suffix: &Path, pin: &str) -> bool {
+    snapshot_dir(dir, suffix).is_some_and(|path| verified(&path, pin, false).is_ok())
+}
+
+pub(super) fn snapshot_dir(dir: &Path, suffix: &Path) -> Option<PathBuf> {
+    let relative = suffix.to_str()?;
+    let relative = if cfg!(windows) { relative.replace('\\', "/").into() } else { Cow::Borrowed(relative) };
+    if relative.split('/').any(ignored) { return None; }
+    subdirectory(dir, &relative).ok()
 }
 
 fn collect(dir: &Path, prefix: &str, depth: u8, files: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
@@ -211,29 +255,48 @@ pub(super) fn hash_bundle_package(dir: &Path) -> Result<String, String> {
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) enum Origin {
     Cached(String),
-    Vendor(PathBuf, String),
+    Vendor { dir: PathBuf, sha: String, checkout: Option<PathBuf> },
     Local(PathBuf),
 }
 
 impl Origin {
-    pub fn local(dir: &Path) -> Result<Self, String> {
-        if !directory(dir)? { return Err(format!("missing:{}", dir.display())); }
-        Ok(Self::Local(dir.canonicalize().map_err(|e| e.to_string())?))
+    pub fn local(dir: &Path) -> Result<Option<Self>, String> {
+        if !directory(dir)? { return Ok(None); }
+        Ok(Some(Self::Local(dir.canonicalize().map_err(|e| e.to_string())?)))
+    }
+
+    pub fn vendor(root: &Path, name: &str, sha: &str, checkout: Option<PathBuf>) -> Result<Option<Self>, String> {
+        let vendor = root.join("vendor");
+        let dir = vendor.join(name);
+        if directory(&vendor)? && directory(&dir)? {
+            return Ok(Some(Self::Vendor { dir, sha: sha.into(), checkout }));
+        }
+        Ok(None)
     }
 
     pub fn snapshot(root: &Path, name: &str, sha: &str) -> Result<Self, String> {
-        let vendor = root.join("vendor");
-        let path = vendor.join(name);
-        if directory(&vendor)? && directory(&path)? {
-            return Ok(Self::Vendor(path, sha.into()));
+        Ok(Self::vendor(root, name, sha, None)?.unwrap_or_else(|| Self::Cached(sha.into())))
+    }
+
+    pub fn declared_checkout(&self) -> Option<(&Path, Option<&Path>)> {
+        match self {
+            Self::Local(dir) => Some((dir, None)),
+            Self::Vendor { dir, checkout: Some(path), .. } => Some((path, Some(dir))),
+            _ => None,
         }
-        Ok(Self::Cached(sha.into()))
+    }
+
+    pub fn expected_sha(&self) -> Option<&str> {
+        match self {
+            Self::Local(_) => None,
+            Self::Cached(sha) | Self::Vendor { sha, .. } => Some(sha),
+        }
     }
 
     fn checked_bytes(&self, keep_sources: bool) -> Result<Verified, String> {
         match self {
             Self::Cached(pin) => verified(&cache_path(pin)?, pin, keep_sources),
-            Self::Vendor(dir, pin) => verified(dir, pin, keep_sources),
+            Self::Vendor { dir, sha, .. } => verified(dir, sha, keep_sources),
             Self::Local(_) => unreachable!(),
         }
     }

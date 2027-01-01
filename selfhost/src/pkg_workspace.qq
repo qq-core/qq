@@ -211,22 +211,21 @@ test "workspace parser separates absent config from malformed config":
  assert(parse_members(&sp,src,&out,&err)&&out.len==1&&out[0]=="apps/api")
 
 // Preserve direct manifest spelling and resolve other paths at their declaration site.
-pkg rebase(sp *Pool,root,from,val str,err *str) str uses io alloc mem:
+pkg rebase(sp *Pool,root,from,val str,err *str,allow_missing bool=false) str uses io alloc mem:
  if root==from: return val
- path=pkg_paths.join(sp,from,val)
- if !pkg_cache.require_real_dir(sp,path,err): return ""
- real=pkg_cache.canon(sp,path)
- if real.len==0 { *err="workspace_path_canon";return ""}
- pkg_paths.relative(sp,root,real)
+ declared=pkg_paths.join(sp,from,val)
+ checkout=pkg_paths.checkout(sp,declared,err,allow_missing)
+ if checkout.path.len==0: return ""
+ pkg_paths.relative(sp,root,checkout.path)
 
-_append_vec(sp *Pool,root,from str,rows const *Vec<pkg_manifest.Dep>,
- out *Vec<pkg_manifest.Dep>,err *str) bool uses io alloc mem:
+_append_vec(sp *Pool,root,from str,rows const *Vec<pkg_manifest.Dep>,out *Vec<pkg_manifest.Dep>,err *str,
+ allow_missing bool=false) bool uses io alloc mem:
  if out.len+rows.len>pkg_manifest.MAX_RESOLVE_EDGES { *err="resolve_limit_edges";return false}
  for i..rows.len:
   d=rows[i]
   val=d.val
   if d.kind==pkg_manifest.SPEC_PATH:
-   val=rebase(sp,root,from,d.val,err)
+   val=rebase(sp,root,from,d.val,err,allow_missing)
    if val.len==0: return false
   out.push(pkg_manifest.Dep{name=sp.dup(d.name) kind=d.kind val=sp.dup(val) rev=sp.dup(d.rev)})
  true
@@ -241,28 +240,30 @@ struct Project:
 pkg Project.read(sp *Pool,err *str) bool uses io alloc mem:
  pkg_manifest.read_deps(sp,dir,&deps,err,&text,policy=&grants,dev_deps=&dev)
 
-Project._append(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy) bool uses io alloc mem:
+Project._append(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
+ allow_missing bool) bool uses io alloc mem:
  first=out.len
- if !_append_vec(sp,root,dir,&deps,out,err)||!_append_vec(sp,root,dir,&dev,out,err): return false
+ if !_append_vec(sp,root,dir,&deps,out,err,allow_missing): return false
+ if !_append_vec(sp,root,dir,&dev,out,err,allow_missing): return false
  file=if dir==root: "qq.toml" else: join2(sp,pkg_paths.relative(sp,root,dir),"/qq.toml")
  policy.track(sp,out,first,file,&grants)
  true
 
 _append_deps(sp *Pool,root,from str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
- edited ?*Project=none) bool uses io alloc mem:
+ edited ?*Project=none,allow_missing bool=false) bool uses io alloc mem:
  if edit=edited:
-  if edit.dir==from: return edit._append(sp,root,out,err,policy)
+  if edit.dir==from: return edit._append(sp,root,out,err,policy,allow_missing)
  local=Project{dir=from}
- local.read(sp,err)&&local._append(sp,root,out,err,policy)
+ local.read(sp,err)&&local._append(sp,root,out,err,policy,allow_missing)
 
 _members(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
- edited ?*Project=none,projects ?*Vec<str>=none) bool uses io alloc mem:
+ edited ?*Project=none,projects ?*Vec<str> =none,allow_missing bool=false) bool uses io alloc mem:
  members=vec.new<str>()
  if !read_members(sp,root,&members,err): return false
  if members.len>0&&edited==none: policy.track(sp,out,0)
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
-  if !_append_deps(sp,root,dir,out,err,policy,edited): return false
+  if !_append_deps(sp,root,dir,out,err,policy,edited,allow_missing): return false
   if dirs=projects: dirs.push(dir)
  true
 
@@ -276,9 +277,9 @@ pkg Project.collect(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,
 
 /// Append dev and member dependencies to the root dependencies already parsed.
 pkg append_dev_graph(sp *Pool,root str,out,dev *Vec<pkg_manifest.Dep>,err *str,
- policy *pkg_policy.Policy,projects ?*Vec<str>=none) bool uses io alloc mem:
+ policy *pkg_policy.Policy,projects ?*Vec<str> =none,allow_missing bool=false) bool uses io alloc mem:
  if dirs=projects: dirs.push(root)
- _append_vec(sp,root,root,dev,out,err)&&_members(sp,root,out,err,policy,projects=projects)
+ _append_vec(sp,root,root,dev,out,err)&&_members(sp,root,out,err,policy,projects=projects,allow_missing=allow_missing)
 
 /// Finds the nearest workspace and optionally the caller's first nonempty manifest.
 pkg discover_workspace(sp *Pool,start str,err *str,caller ?*str=none) str uses io alloc mem:
