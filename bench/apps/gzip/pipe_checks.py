@@ -6,6 +6,9 @@ import os
 import random
 import select
 import subprocess
+import zlib
+
+_BLOCK = 65535
 
 
 def _wait_for_reader(pipe):
@@ -17,23 +20,46 @@ def _wait_for_reader(pipe):
 
 
 def short_read_cases():
-    block = 65535
-    plain = (bytes(range(256)) * 257)[:block + 2]
-    yield "6", plain, (*range(0, block - 1, 4096), block - 1, len(plain))
+    plain = (bytes(range(256)) * 257)[:_BLOCK + 2]
+    yield "6", plain, (*range(0, _BLOCK - 1, 4096), _BLOCK - 1, len(plain))
 
     # A third block repeats the oldest 258 bytes still in the second block's window.
-    blocks = random.Random(1).randbytes(2 * block)
+    blocks = random.Random(1).randbytes(2 * _BLOCK)
     plain = blocks + blocks[-32768:][:258]
     # Short fragments cross the window edge and both block boundaries.
-    offsets = (0, *range(1, len(plain), 4096), 32767, block - 1, 2 * block - 1, len(plain))
-    yield "1", plain, sorted(offsets)
+    offsets = (0, *range(1, len(plain), 4096), 32767, _BLOCK - 1, 2 * _BLOCK - 1, len(plain))
+    yield "1", plain, offsets
+
+    # Only the previous block contains a useful match for this random suffix.
+    repeated = 30 * 1024
+    plain = blocks[:_BLOCK] + blocks[_BLOCK - repeated:_BLOCK]
+    yield "9", plain, (*range(0, len(plain), 4096), len(plain)), repeated
 
 
-def write_fragments(pipe, fragments):
+def _write_fragments(pipe, *fragments):
     for part in fragments:
         _wait_for_reader(pipe)
         if pipe.write(part) != len(part):
             raise AssertionError("gzip input fragment was not written in full")
+
+
+def feed_encoder(pipe, output, plain, offsets):
+    # The first byte after each block triggers its output. Once the next byte drains,
+    # the synchronous encoder has finished writing the previous fragment.
+    stops = range(_BLOCK + 2, len(plain) + 1, _BLOCK)
+    offsets = sorted({*offsets, *stops, *(end - 1 for end in stops)})
+    for start, end in zip(offsets, offsets[1:]):
+        _write_fragments(pipe, plain[start:end])
+        if end not in stops:
+            continue
+        _wait_for_reader(pipe)
+        # Leave the child's output offset intact. The last DEFLATE code may be incomplete.
+        fd = output.fileno()
+        decoder = zlib.decompressobj(31)
+        prefix = decoder.decompress(os.pread(fd, os.fstat(fd).st_size, 0))
+        boundary = end - 2
+        if decoder.eof or len(prefix) <= boundary - 32768 or not plain.startswith(prefix, 0, end):
+            raise AssertionError(f"gzip did not emit an unfinished stream past byte {boundary - 32768} before EOF")
 
 
 @contextmanager
@@ -56,7 +82,7 @@ def check_open_pipe(binary, root, env):
         readable.register(output, select.POLLIN)
         for plain in (b"one", b"two"):
             member = gzip.compress(plain, mtime=0)
-            write_fragments(pipe, (member[:1], member[1:-7], member[-7:-1], member[-1:]))
+            _write_fragments(pipe, member[:1], member[1:-7], member[-7:-1], member[-1:])
             # The producer waits for the verified reply before sending another member or EOF.
             if not readable.poll(30_000) or output.read(len(plain)) != plain:
                 raise AssertionError("gzip did not return the completed member on an open pipe")
@@ -68,11 +94,11 @@ def check_open_pipe(binary, root, env):
     last = gzip.compress(b"last", mtime=0)
     with target.open("rb") as previous:
         with _extract(binary, target, env) as (pipe, _):
-            write_fragments(pipe, (gzip.compress(first, mtime=0), last[:1], last[1:-8]))
+            _write_fragments(pipe, gzip.compress(first, mtime=0), last[:1], last[1:-8])
             _wait_for_reader(pipe)
             if not os.path.samefile(target, previous.fileno()) or target.read_bytes() != b"previous":
                 raise AssertionError("gzip published output before the second trailer")
-            write_fragments(pipe, (last[-8:],))
+            _write_fragments(pipe, last[-8:])
         if os.path.samefile(target, previous.fileno()) or previous.read() != b"previous":
             raise AssertionError("gzip did not replace the previous file atomically")
     if target.read_bytes() != first + b"last":

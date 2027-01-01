@@ -20,7 +20,7 @@ APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.gzip.pipe_checks import check_open_pipe, check_stdout_aliases, short_read_cases, write_fragments
+from apps.gzip.pipe_checks import check_open_pipe, check_stdout_aliases, feed_encoder, short_read_cases
 from verify_receipts import build_probe, replay_receipt, verified_wasm
 
 
@@ -99,7 +99,7 @@ def check_redirected_input(binary, root, env):
             raise AssertionError("distinct output changed the input or decoded bytes")
 
 
-def check_short_reads(binary, root, env, level, plain, offsets):
+def check_short_reads(binary, root, env, level, plain, offsets, repeated=0):
     source = root / "fragmented.bin"
     source.write_bytes(plain)
     named = subprocess.run([binary, source, "-", level], capture_output=True, env=env, timeout=30, check=True)
@@ -109,7 +109,7 @@ def check_short_reads(binary, root, env, level, plain, offsets):
                               stderr=diagnostics, env=env, pipesize=1, bufsize=0) as child:
             try:
                 with child.stdin as pipe:
-                    write_fragments(pipe, (plain[a:b] for a, b in zip(offsets, offsets[1:])))
+                    feed_encoder(pipe, output, plain, offsets)
                 status = child.wait(timeout=30)
             except BaseException:
                 child.kill()
@@ -119,6 +119,8 @@ def check_short_reads(binary, root, env, level, plain, offsets):
         encoded, error = output.read(), diagnostics.read()
     if status or error or named.stderr or encoded != named.stdout or decode_single_member(encoded) != plain:
         raise AssertionError(f"level {level}: fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
+    if repeated and len(encoded) > len(plain) - repeated // 2:
+        raise AssertionError(f"level {level}: gzip lost compression history across blocks")
 
 
 def set_stream_address_space_limit():
