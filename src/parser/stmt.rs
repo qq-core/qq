@@ -18,6 +18,7 @@ pub(super) struct IfParts {
 mod for_header;
 mod match_diag;
 mod pattern;
+mod raw;
 use for_header::ForSeparator;
 
 impl Parser<'_> {
@@ -67,6 +68,10 @@ impl Parser<'_> {
         let start = self.cur().span;
         if self.at_ident() && self.word_assignment(0).is_some() {
             self.diags.error("E010", start, "expected a statement separator before this assignment");
+        }
+        if self.at(&TokKind::Else) && raw::recover_else(self) {
+            let value = self.expr(Expr::Int(0), start);
+            return self.stmt(Stmt::Expr(value), start);
         }
         match self.stmt_kind(0) {
             TokKind::Return => { self.bump(); let val = self.parse_opt_return_val(); self.stmt(Stmt::Return(val), start) }

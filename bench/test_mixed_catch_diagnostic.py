@@ -87,6 +87,26 @@ def check(compilers, path, body, expected):
         assert not row["ok"] and actual == expected, (exe, body, actual, expected)
 
 
+def tag_bang(compilers, path):
+    hint = "omit '!' before an error tag inside 'catch'"
+    body = "probe() uint:\n v=read() catch:\n  !bad(n): n\n  !_: 0\n v"
+    check(compilers, path, body, [site(body, mark, "E010", hint) for mark in ("!bad", "!_")])
+    before = path.read_bytes()
+    after = before.replace(b"!bad(n)", b"bad(n)").replace(b"!_:", b"_:")
+    for exe in compilers:
+        path.write_bytes(before)
+        result = run(exe, path, "check", "--no-cache", "--json", "--fix", "--atomic")
+        if (result.returncode or result.stderr or json.loads(result.stdout) != {"ok": True, "fixed": 2}
+                or path.read_bytes() != after):
+            raise AssertionError((exe, result, path.read_bytes()))
+        result = run(exe, path, "check", "--no-cache", "--json")
+        if result.returncode or result.stderr or json.loads(result.stdout) != {"ok": True}:
+            raise AssertionError((exe, result))
+    body = "probe() uint: read() catch { end|!bad(n): n, !other: 0 }"
+    check(compilers, path, body, [site(body, "!bad", "E010", hint), site(body, "bad(n)", "E116", CONSISTENT),
+                                  site(body, "!other", "E010", hint)])
+
+
 def early_return(compilers, path):
     hint = "write 'catch return' without braces or a colon, as in 'catch return 0'"
     prefix = "probe() uint:\n x=read() catch"
@@ -261,6 +281,7 @@ def main():
             assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), (exe, result)
         braced_layout(compilers, path)
         early_return(compilers, path)
+        tag_bang(compilers, path)
     print("PASS mixed catch diagnostic and delimiter controls in both compilers")
 
 

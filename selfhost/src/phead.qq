@@ -453,7 +453,7 @@ pkg postfix_try(p *Parser,operand,ln,col uint) uint uses alloc mem:
 
 pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
  mark=p.sc.strs.len;wild=false;malformed=false;arm=CatchArm{}
- while p.at_id():
+ while p.at_id()||diag_hints.eat_catch_tag_bang(p):
   pos=p.cur(); tag=p.expect_id("error tag"); name=""
   if p.at(TK_LPAREN):
    name=_catch_payload_binding(p,tag,p.sc.strs.len!=mark,&malformed) else {p.sc.strs.truncate(mark);return none}
@@ -466,7 +466,9 @@ pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
     err_code(p.ctx,"E116",p.file,pos.line,pos.col,"every grouped tag must bind the same payload name");malformed=true
    p.sc.strs.push(tag)
   if !p.eat(TK_PIPE): break
-  if !p.at_id() { _=p.expect_id("error tag"); break }
+  if !p.at_id()&&!diag_hints.eat_catch_tag_bang(p):
+   _=p.expect_id("error tag")
+   break
  if p.eat(TK_AS):
   at=p.cur(); name=p.expect_id("error tag binding name")
   if arm.is_payload:

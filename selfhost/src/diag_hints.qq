@@ -353,6 +353,20 @@ recover_braced_arm(p *Parser) bool uses alloc mem io:
  p.pos+=end
  true
 
+eat_catch_tag_bang(p *Parser) bool uses alloc mem io:
+ if !p.at(TK_BANG)||p.peek_kind(1)!=TK_IDENT: return false
+ i=2
+ if p.peek_kind(i)==TK_LPAREN:
+  if p.peek_kind(i+1)!=TK_IDENT||p.peek_kind(i+2)!=TK_RPAREN: return false
+  i+=3
+ if p.peek_kind(i)==TK_AS&&p.peek_kind(i+1)==TK_IDENT: i+=2
+ if !(p.peek_kind(i) in TK_COLON,TK_LBRACE,TK_PIPE): return false
+ t=p.bump()
+ msg="omit '!' before an error tag inside 'catch'"
+ if t.start+1==p.cur().start: err_fix_at(p.ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,t.start,"",t.start+1)
+ else: err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
+ true
+
 // Let the ordinary fallback parser consume the return statement or block.
 catch_return(p *Parser) bool uses alloc mem io:
  if !(p.at(TK_LBRACE)||p.at(TK_COLON)): return false

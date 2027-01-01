@@ -193,10 +193,32 @@ impl Parser<'_> {
         None
     }
 
+    fn eat_catch_tag_bang(&mut self) -> bool {
+        if !self.at(&TokKind::Bang) || !matches!(self.peek(1).kind, TokKind::Ident(_)) { return false; }
+        let mut i = 2;
+        if self.peek(i).kind == TokKind::LParen {
+            if !matches!(self.peek(i + 1).kind, TokKind::Ident(_)) || self.peek(i + 2).kind != TokKind::RParen {
+                return false;
+            }
+            i += 3;
+        }
+        if self.peek(i).kind == TokKind::As && matches!(self.peek(i + 1).kind, TokKind::Ident(_)) { i += 2; }
+        if !matches!(self.peek(i).kind, TokKind::Colon | TokKind::LBrace | TokKind::Pipe) { return false; }
+        let span = self.bump().span;
+        let msg = "omit '!' before an error tag inside 'catch'";
+        if span.end == self.cur().span.start {
+            self.diags.error_fix("E010", span, msg,
+                Fix { line: 0, at: span.start as usize, old: "!".into(), new: String::new() });
+        } else {
+            self.diags.error("E010", span, msg);
+        }
+        true
+    }
+
     fn catch_arm(&mut self) -> Option<CatchArm> {
         let mut arm = CatchArm { tags: Vec::new(), bind: None, is_payload: false, body: Vec::new() };
         let (mut wildcard, mut malformed) = (false, false);
-        while self.at_ident() {
+        while self.at_ident() || self.eat_catch_tag_bang() {
             let (tag, span) = self.expect_ident("error tag");
             let name = if self.eat(&TokKind::LParen) {
                 self.catch_payload_binding(&tag, !arm.tags.is_empty(), &mut malformed)?
@@ -218,7 +240,7 @@ impl Parser<'_> {
                 arm.tags.push(tag);
             }
             if !self.eat(&TokKind::Pipe) { break; }
-            if !self.at_ident() { self.expect_ident("error tag"); break; }
+            if !self.at_ident() && !self.eat_catch_tag_bang() { self.expect_ident("error tag"); break; }
         }
         if self.eat(&TokKind::As) {
             let (name, at) = self.expect_ident("error tag binding name");

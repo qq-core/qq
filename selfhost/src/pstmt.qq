@@ -110,6 +110,9 @@ parse_stmt(p *Parser) uint uses alloc mem io:
    p.pos++; err_code(p.ctx,"E010",p.file,ln,col,"resource binding needs a name. Write 'use name = expression'")
    val = _assigned_value(p)
    r = _mk_s(p, SK_EXPR, ln, col, val, 0, 0)
+  elif k==TK_ELSE&&diag_raw.recover_else(p):
+   val=add_e(p.ctx,mk_e(EK_INT,p.file,ln,col))
+   r=_mk_s(p,SK_EXPR,ln,col,val,0,0)
   elif k == TK_IDENT || k == TK_WITH: r = _parse_expr_stmt(p, ln, col, k == TK_WITH)
   else:
    r = match k:
