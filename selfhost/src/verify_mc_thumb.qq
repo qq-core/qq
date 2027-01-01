@@ -42,6 +42,7 @@ pkg struct StackStep:
  incoming uint
  target ThumbAddress
  width,count uint
+ index_bits word
  increases bool
  err str
 
@@ -234,10 +235,16 @@ StackWalk.step(fid uint,before StackState,decoded ThumbOp,h,k uint,replaced uint
  low=op.stack_off-(before.depth as int)
  if op.stack_store:
   if op.stack_bytes==0:
-   if op.shift==0&&(op.index & r.bounds.smaller)!=0:
+   if op.shift==0&&(op.index & r.bounds.smaller)!=0&&r.bounds.limit_of(op.index)==0:
+    // The count is symbolic until the caller supplies a numeric limit.
+    step.index_bits=r.addresses[ctz(op.index)].bits
     step.count=op.index
     step.target=r.addresses[ctz(op.base)].plus(op.stack_off)
-   else: step.target=r.target(op)
+   else:
+    step.target=r.target(op)
+    if op.index!=0:
+     step.index_bits=step.target.bits & ~r.addresses[ctz(op.base)].bits
+     step.target.bits&=~step.index_bits
    step.width=op.width
    step.increases=r.bounds.store_limit(op.push)!=1
   else:
@@ -276,6 +283,7 @@ StackWalk.visit(entry,at uint,path StackState,back bool=false) McVerifyRes uses 
 
 StackWalk.record(fid,at uint,step StackStep) uses mem:
  if step.width!=0: fns[fid].stores.add(step.target,step.width,step.count,step.increases)
+ if step.index_bits!=0: fns[fid].stores.add(ThumbAddress{bits=step.index_bits,off=TH_SP_UNKNOWN},step.width)
  if step.path.depth>fns[fid].peak: fns[fid].peak=step.path.depth
  if step.incoming>fns[fid].incoming:
   fns[fid].incoming=step.incoming

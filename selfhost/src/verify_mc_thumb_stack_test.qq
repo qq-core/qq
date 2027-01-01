@@ -488,3 +488,13 @@ test "Thumb a tracked write cannot hide a second write with unknown origin":
   _,err=r.apply(&child,&out,16,4)
   args=r.arguments(16)
   assert(err.len==0&&out.untracked==mixed&&args.hi[13]==(if mixed: 0 else: 16))
+
+test "Thumb callee preserves the bounded index origin":
+ // Exchanging the frame argument and the scalar makes the index an address.
+ assert(_peak([0xb510,0xb084,0x4668,0x210f,0xf000,0xf802,0xb004,0xbd10,0x2910,0xd200,0x5442,0x4770],24))
+ code=[0xb510,0xb084,0x2014,0x4669,0xf000,0xf802,0xb004,0xbd10,0x2910,0xd200,0x5442,0x4770]
+ assert(_stack_error(code,"unknown Thumb stack store address"))
+
+test "Thumb callee preserves the countdown index origin":
+ code=[0xb510,0xb084,0x2014,0x4669,0xf000,0xf802,0xb004,0xbd10,0xb119,0x2200,0x3901,0x5442,0xd1fc,0x4770]
+ assert(_stack_error(code,"unknown Thumb stack store address"))

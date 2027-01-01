@@ -1,5 +1,7 @@
 import verify_mc_thumb: verify_raw
-import verify_mc_thumb_decode: narrow,extended,TH_BAD,TH_NEXT,TH_RETURN
+import verify_mc_thumb_decode: narrow,extended,TH_BAD,TH_NEXT,ThumbOp,TH_SP_UNKNOWN,TH_RETURN
+import verify_mc_thumb_frame: FrameRegs,ThumbAddress,ThumbStores
+import verify_mc_thumb_range: ThumbBounds
 
 _u16(b *str.Buf,w uint) uses alloc:
  b.push_byte(w as byte);b.push_byte((w>>8) as byte)
@@ -176,3 +178,103 @@ test "Thumb wide register shifts validate operands and track LR writes":
  for pair in [[0xfa0d,0xfc03],[0xfa0f,0xfc03],[0xfa01,0xfd03],[0xfa01,0xff03],
   [0xfa01,0xfc0d],[0xfa01,0xfc0f],[0xfa01,0xfc13]]:
   assert(extended(pair[0],pair[1]).kind==TH_BAD)
+
+_bounded_pair() FrameRegs:
+ r=FrameRegs{}
+ r.derived=3
+ r.addresses[0]=ThumbAddress{bits=1,off=4}
+ r.addresses[1]=ThumbAddress{bits=2,off=TH_SP_UNKNOWN}
+ r.bounds.hi[1]=4
+ r
+
+test "Thumb bounded index keeps both origins through an indexed read":
+ r=_bounded_pair()
+ op=ThumbOp{kind=TH_NEXT,writes=4,base=1,index=2,width=4}
+ addr=r.target(op)
+ assert(addr.bits==3&&addr.off==4&&addr.span==3)
+ bounds=ThumbBounds{}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ assert(r.addresses[2].bits==3&&r.addresses[2].off==TH_SP_UNKNOWN)
+
+test "Thumb bounded sums preserve both origins and the scaled range":
+ r=_bounded_pair()
+ op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=1,add_right=2,shift=1}
+ bounds=ThumbBounds{}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ a=r.addresses[2]
+ assert(a.bits==3&&a.off==4&&a.span==6)
+ op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=2,add_right=1}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ a=r.addresses[2]
+ assert(a.bits==3&&a.off==4&&a.span==3)
+
+test "a bounded field offsets the caller frame without redirecting the write":
+ r=_bounded_pair()
+ r.addresses[0]=ThumbAddress{bits=1<<23,off=-64}
+ op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=1,add_right=2,shift=1}
+ bounds=ThumbBounds{}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ a=r.addresses[2]
+ assert(a.bits==1<<23&&a.off==-64&&a.span==6)
+
+test "a bounded index widens only the exact caller destination":
+ r=_bounded_pair()
+ r.addresses[0]=ThumbAddress{bits=1<<23,off=-64}
+ op=ThumbOp{kind=TH_NEXT,writes=4,base=1,index=2,width=4,shift=1}
+ addr=r.target(op)
+ assert(addr.bits==1<<23&&addr.off==-64&&addr.span==6)
+ r.bounds.hi[1]=0
+ addr=r.target(op)
+ assert(addr.bits==(1<<23|2)&&addr.off==TH_SP_UNKNOWN)
+
+test "an index alone does not supply a displacement":
+ r=_bounded_pair()
+ r.addresses[0]=ThumbAddress{}
+ op=ThumbOp{kind=TH_NEXT,writes=4,base=1,index=2,width=4}
+ addr=r.target(op)
+ assert(addr.bits==2&&addr.off==TH_SP_UNKNOWN)
+
+test "caller summaries keep uncertain displacements separate from proven offsets":
+ r=_bounded_pair()
+ op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=1,add_right=2,shift=1}
+ bounds=ThumbBounds{}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ summary=ThumbStores{}
+ summary.add(r.addresses[2],4)
+ assert(summary.affected==3&&summary.low[1]==TH_SP_UNKNOWN)
+
+test "a bounded caller range must fit before the index is treated as a scalar":
+ r=_bounded_pair()
+ r.addresses[0]=ThumbAddress{bits=1<<23,off=-64}
+ r.addresses[0].span=65534
+ op=ThumbOp{kind=TH_NEXT,writes=4,base=1,index=2,width=4}
+ addr=r.target(op)
+ assert(addr.bits==(1<<23|2)&&addr.off==TH_SP_UNKNOWN)
+
+test "a frame origin carried only by the index has no proven frame offset":
+ r=_bounded_pair()
+ r.addresses[1]=ThumbAddress{bits=1<<13,off=-4}
+ op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=1,add_right=2,shift=1}
+ bounds=ThumbBounds{}
+ _=r.advance(op,0,0,8,0,0,&bounds)
+ a=r.addresses[2]
+ assert(a.bits==(1<<13|1)&&a.off==TH_SP_UNKNOWN)
+
+test "a bounded frame alignment offset keeps the base and the full span":
+ for i..5:
+  r=_bounded_pair()
+  r.addresses[0]=ThumbAddress{bits=1<<13,off=-202}
+  r.addresses[1]=ThumbAddress{bits=1<<13,off=TH_SP_UNKNOWN}
+  r.bounds.hi[1]=65
+  if i==1: r.addresses[0].bits|=1
+  if i==2: r.addresses[1].bits|=2
+  if i==3: r.addresses[0].off=TH_SP_UNKNOWN
+  if i==4: r.bounds.hi[1]=0
+  direct=r.target(ThumbOp{base=1,index=2,width=1})
+  op=ThumbOp{kind=TH_NEXT,writes=4,reads=3,delta=TH_SP_UNKNOWN,add_left=1,add_right=2}
+  bounds=ThumbBounds{}
+  _=r.advance(op,0,0,208,0,0,&bounds)
+  a=r.addresses[2]
+  assert(direct.same(a))
+  if i==0: assert(a.bits==1<<13&&a.off==-202&&a.span==64)
+  else: assert(a.off==TH_SP_UNKNOWN)

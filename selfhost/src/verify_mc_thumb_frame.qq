@@ -51,6 +51,8 @@ pkg struct ThumbStores:
 
 pkg ThumbStores.add(base ThumbAddress,n uint,count uint=0,may_increase bool=false):
  bits=base.bits as uint
+ // One displacement cannot describe several unrelated destinations.
+ if popcnt(bits)>1: base=base.unknown()
  if may_increase:
   increases|=bits
   if bits==0: untracked=true
@@ -199,17 +201,26 @@ pkg FrameRegs.apply(child const *ThumbStores,out *ThumbStores,depth,saved uint) 
 
 _unknown_frame() ThumbAddress: ThumbAddress{bits=0x2000 off=TH_SP_UNKNOWN}
 
+ThumbAddress.indexed(other word,extent uint) ThumbAddress:
+ // An alignment offset may come from the same frame as its base.
+ // A frame index cannot supply a frame origin for any other base.
+ frame=1<<13
+ mixed=(other & frame)!=0&&(bits!=frame||other!=frame)
+ if bits==0||mixed||off==TH_SP_UNKNOWN||extent>65535||off>2147483647-(extent as int):
+  return ThumbAddress{bits=bits|other}.unknown()
+ // A bounded scalar moves an exact caller address within the same frame.
+ if bits==1<<_CALLER&&count==0: other=0
+ ThumbAddress{bits=bits|other,=off,span=extent as u16,=count}
+
 pkg FrameRegs.target(op ThumbOp) ThumbAddress:
  base=addresses[ctz(op.base)].plus(op.stack_off)
  if op.index==0: return base
  n=bounds.limit_of(op.index)
+ other=addresses[ctz(op.index)].bits
  if n==0:
-  base.bits|=addresses[ctz(op.index)].bits
+  base.bits|=other
   return base.unknown()
- span=(base.span as uint)+((n-1)<<op.shift)
- if span>65535: return base.unknown()
- base.span=span as u16
- base
+ base.indexed(other,(base.span as uint)+((n-1)<<op.shift))
 
 FrameRegs.value(op ThumbOp,depth uint,out *ThumbBounds) ThumbAddress:
  // An unresolved frame load can return a saved address.
@@ -233,9 +244,7 @@ FrameRegs.value(op ThumbOp,depth uint,out *ThumbBounds) ThumbAddress:
   span=base.span as uint
   if op.shift==0: span=out.sums.extend(op.writes,left,right,base.off,span,span+n-1)
   else: span+=(n-1)<<op.shift
-  if span>65535: return base.unknown()
-  base.span=span as u16
-  return base
+  return base.indexed(addresses[ctz(right)].bits,span)
  while sources!=0:
   base.bits|=addresses[ctz(sources)].bits
   sources&=sources-1
