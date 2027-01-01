@@ -6,11 +6,17 @@ import std/str
 import std/html
 
 extract(page str) Buf uses alloc:
- h=html.parse(page);pos=0
- hint=page.len;hint min=4096
- result=str.buf_with_cap(hint);result.push("{\"links\":[")
- first=result.len;fields=Buf{}
- scratch=Buf{};names=Buf{};attrs=html.attrs()
+ h=html.parse(page)
+ pos=0
+ hint=page.len
+ hint min=4096
+ result=str.buf_with_cap(hint)
+ result.push("{\"links\":[")
+ first=result.len
+ fields=Buf{}
+ scratch=Buf{}
+ names=Buf{}
+ attrs=html.attrs()
  while h.next(&pos) as tag:
   name=match tag.name[0]|32:
    'a': if tag.name.len==1: "a" else: "area"
@@ -31,18 +37,26 @@ extract(page str) Buf uses alloc:
    out.push(if out.len>0: ",{\"tag\":" else: "{\"tag\":")
    json.push_str(out,name)
   out.push(",\"attrs\":{")
-  attrs.clear();start=out.len
+  attrs.clear()
+  start=out.len
   while tag.next_attr(&attrs,&names,&scratch) as a:
    if link&&a.key=="href": continue
    json.push_kv_str(out,out.len==start,a.key,a.value)
   label=if name in "input","area": "" else: h.text(&pos,name,&scratch)
-  out.push("},\"text\":");json.push_str(out,label);out.push_byte('}')
+  out.push("},\"text\":")
+  json.push_str(out,label)
+  out.push_byte('}')
  result.push(f"],\"fields\":[{fields.as_str()}]}}")
  result
 
 test "links, fields and ignored markup":
- doc=extract("<header><b>1</b><strong>2</strong><script><a href=z></script></header><A HREF='/a&amp;b'>x<b>y</b></A><label><InPuT name=q></label>")
- assert(doc.as_str()=="{\"links\":[{\"href\":\"/a&b\",\"attrs\":{},\"text\":\"xy\"}],\"fields\":[{\"tag\":\"input\",\"attrs\":{\"name\":\"q\"},\"text\":\"\"}]}")
+ header="<header><b>1</b><strong>2</strong><script><a href=z></script></header>"
+ page=f"{header}<A HREF='/a&amp;b'>x<b>y</b></A><label><InPuT name=q></label>"
+ doc=extract(page.as_str())
+ links="{\"links\":[{\"href\":\"/a&b\",\"attrs\":{},\"text\":\"xy\"}],"
+ fields="\"fields\":[{\"tag\":\"input\",\"attrs\":{\"name\":\"q\"},\"text\":\"\"}]}"
+ expected=f"{links}{fields}"
+ assert(doc.as_str()==expected.as_str())
 
 test "keep first attributes and decode numeric references":
  doc=extract("<a\x0chref='' href=x title='&#x1f600;' TITLE=y> &#65; </a>")
@@ -71,7 +85,7 @@ serve(use s Server) bool uses alloc io net:
   http.write_resp_timeout(&conn,200,"text/html",page.as_str(),5000) !_: return _error(i,count,"write")
  true
 
-_run(page Buf,loopback,timed bool,count):
+_run(page Buf,loopback,timed bool,count)!write:
  output=Buf{}
  elapsed=0
  if loopback:
@@ -96,9 +110,10 @@ _run(page Buf,loopback,timed bool,count):
   for _..count: output=extract(page.as_str())
   elapsed=clock_ns()-start
  if timed: eputs(f"{elapsed}")
- puts(output.as_str())
+ output.push_byte('\n')
+ io.write_stdout(output.as_str())?
 
-main() uses io alloc net sync panic:
+!main() uses io alloc net sync panic:
  n=args_len()
  i=if n>1&&arg(1)=="--loopback": 2 else: 1
  source=if n>i: arg(i) else: "https://example.com/"
@@ -109,4 +124,4 @@ main() uses io alloc net sync panic:
   exit(2)
  page=_read(source) !_: return _die("Could not read HTML")
  if !str.is_utf8(page.as_str()): return _die("Expected UTF-8 HTML")
- _run(page,i==2,timed,count)
+ _run(page,i==2,timed,count)?

@@ -40,10 +40,12 @@ class OutputFailureTest(unittest.TestCase):
             return result
 
     @unittest.skipUnless(QQ, "needs qq")
-    def test_reports_and_stacks_fail_when_stdout_is_full(self):
-        for name, case in (("reports", self.report), ("stacks", self.stack)):
+    def test_qq_checks_stdout_writes(self):
+        links = b'<input name=q>', b'{"links":[],"fields":[{"tag":"input","attrs":{"name":"q"},"text":""}]}\n'
+        cases = {"reports": self.report, "stacks": self.stack, "links": links}
+        for name, paths in runner.source_paths(cases).items():
             with self.subTest(name=name):
-                result = self.check_full([QQ, "build", "--release"], HERE / name / f"{name}.qq", case,
+                result = self.check_full([QQ, "build", "--release"], paths["qq"], cases[name],
                                          dict(os.environ, QQ_STD=str(ROOT / "std")))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(b"write", result.stderr)
