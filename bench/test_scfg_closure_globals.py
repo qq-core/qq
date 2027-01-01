@@ -12,7 +12,39 @@ else:
     from scfg_test_args import parse_compilers
 
 
-def cases():
+def wide_inputs():
+    # Cover the last inline bit and both sides of the explicit slot boundary.
+    for count in (63, 64, 65):
+        args = ",".join(f"p{i}" for i in range(count))
+        params = "uint," * (count - 1) + "const *uint"
+        actual = "0," * (count - 1) + "&value"
+        signature = f"Fn({params}) uint"
+        literal = f"|{args}| *p{count - 1}"
+        reader = f"reader() {signature}: {literal}\n"
+        prefix = "mut tick=3\n"
+        setup = "run() uint:\n value=7\n read=reader()\n"
+        call = f"read({actual})\nmain(): _=run()\n"
+        yield f"wide_reader_{count}", prefix + reader + setup + " " + call
+
+        if count != 65:
+            continue
+        parameter = f"run(read {signature}) uint:\n value=7\n @read({actual})\n"
+        yield "wide_unresolved", prefix + parameter + "main() int: 0\n"
+        # A matching literal does not account for a caller's callback.
+        yield "wide_open", prefix + reader + parameter
+        other = f"other(k uint):\n f {signature}={literal}+k\n _=f\n"
+        reject = setup + " @" + call
+        yield "wide_captured", prefix + reader + other + reject
+        # The indirect call through a record contributes retention on a later pass.
+        inner = "struct Holder: ptr const *uint\ninner() Fn(Holder) uint: |b| *b.ptr\n"
+        body = f"{{ f=inner(); f(Holder{{p{count - 1}}}) }}"
+        nested = f"reader() {signature}: |{args}| {body}\n"
+        yield "wide_nested", prefix + inner + nested + reject
+
+
+def cases(*, selfhost_only=False):
+    if selfhost_only:
+        yield from wide_inputs()
     yield "captured_scalar", """mut count uint
 read() uint:
  value=7
@@ -124,7 +156,7 @@ def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
     with tempfile.TemporaryDirectory(prefix="scfg_closure_globals_") as folder:
         directory = Path(folder)
-        for count, (name, marked) in enumerate(cases(), 1):
+        for count, (name, marked) in enumerate(cases(selfhost_only=len(binaries) == 1), 1):
             sites = [("E122", line, text.index("@") + 1)
                      for line, text in enumerate(marked.splitlines(), 1) if "@" in text]
             source = marked.replace("@", "")

@@ -31,16 +31,18 @@ _open_params(sm *Sema,slots *SlotTable,out *ScfgFnSum,first,n uint,is_iface bool
    if closes: row|=SLOT_CLOSE
    slots.record(&out.wide,i+1,row)
 
-pkg unknown_fnptr_summary(sm *Sema,slots *SlotTable,t Ty,found,captured bool,wide uint) ScfgFnSum uses alloc:
+pkg unknown_fnptr_summary(sm *Sema,sum *ScfgSum,t Ty,nonretaining,captured bool,wide uint) ScfgFnSum uses alloc:
  ovf=t.b>=63;cl=t.kind==K_CLOSURE
  stateful=cl&&(clos_eff(t) & (EFF_MEM|EFF_STATE))!=0
  gm=if cl&&sm.globals.len>0: ~0 else: 0
- gp=if cl&&found: gm else: ~0
- if gm!=0&&found&&!stateful&&!ovf&&scfg_indirect.readonly_inputs(sm,t): gp=0
+ gp=if cl&&nonretaining: gm else: ~0
+ // Wide inputs require a closed set of capture-free targets.
+ eligible=!ovf||!sum.open_world&&!captured
+ if gm!=0&&nonretaining&&!stateful&&eligible&&scfg_indirect.readonly_inputs(sm,t): gp=0
  out=ScfgFnSum{ret_b=~0 mut_p=~0 invoke_p=~0 glob_p=gp glob_mut=gm ret_all=ovf glob_all=ovf&&gp!=0 wide=wide}
  // Captures or external state may alias even a read-only argument.
  if cl&&(captured||stateful): return out
- _open_params(sm,slots,&out,t.a,t.b,false)
+ _open_params(sm,&sum.slots,&out,t.a,t.b,false)
  out
 
 pkg unknown_iface_summary(sm *Sema,slots *SlotTable,idx uint) ScfgFnSum uses alloc:

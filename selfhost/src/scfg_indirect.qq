@@ -86,7 +86,8 @@ pkg readonly_inputs(sm *Sema,t Ty) bool uses alloc:
  for i..t.b:
   ty=sm.tids[t.a+i]
   kind=_input_kind(sm,ty)
-  if kind==.blocked||t.flag&&kind!=.plain: return false
+  // Wide signatures skip the body proof for text and record inputs.
+  if kind==.blocked||(t.flag||t.b>=63)&&kind!=.plain: return false
   if kind==.fields: fields=true
   if ty!=T_STR&&!is_scalar_ty(sm,ty)&&(!sm.is_const_ptr(ty)||sm.tys[sm.tys[ty].a].kind!=K_STRUCT): records=false
  !fields||records&&clos_eff(t)==0&&is_scalar_ty(sm,clos_ret(t))

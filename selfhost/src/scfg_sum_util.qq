@@ -443,10 +443,10 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
   // A matching thunk contributes stores but does not close an open callback.
   // A sparse invocation row would replace the open defaults for all high slots.
   if cl || !found:
-   if sum.fnptr_sums[i].ret_b!=~0:
-    gp=out.glob_p
-    out=scfg_sum_open.unknown_fnptr_summary(sm,&sum.slots,t,found,captured,out.wide)
-    out.glob_p|=gp
+   // A later target effect must also reach each explicit high slot.
+   retains=out.glob_p!=0
+   if sum.fnptr_sums[i].ret_b!=~0||retains&&sum.fnptr_sums[i].glob_p==0:
+    out=scfg_sum_open.unknown_fnptr_summary(sm,sum,t,found&&!retains,captured,out.wide)
    sum.slots.merge(&sum.fnptr_sums[i].wide,out.wide)
   if merge_fn_sum(&sum.fnptr_sums[i], out): chg=true
  chg
