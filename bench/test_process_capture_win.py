@@ -11,8 +11,10 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
+from direct_host import require_output, wine_drive
 from test_sys_stdlib import run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,23 +69,26 @@ def child_output(program: str, args: list[str]) -> bytes:
 
 
 def parse_capture(result: subprocess.CompletedProcess) -> dict:
-    assert result.stderr == b"", ("capture host stderr", result.stderr)
-    if result.returncode in (10, 11, 12):
-        kind = {10: "exec", 11: "io", 12: "limit"}[result.returncode]
-        assert result.stdout == f"ERR {kind}\n".encode(), result.stdout
+    rc = result.returncode
+    if rc in (10, 11, 12):
+        kind = {10: "exec", 11: "io", 12: "limit"}[rc]
+        require_output("capture error", rc, result.stdout, result.stderr, f"ERR {kind}\n".encode(), expected_status=rc)
         return {"kind": kind}
-    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    status, rest = result.stdout.split(b"\n", 1)
-    size, rest = rest.split(b"\n", 1)
-    assert status.startswith(b"STATUS ") and size.startswith(b"STDOUT ")
-    length = int(size[7:])
-    assert 0 <= length <= 65536, length
-    stdout, tail = rest[:length], rest[length:]
-    errsize, errhex = tail.split(b"\n", 1)
-    assert errsize.startswith(b"STDERR ") and errhex.endswith(b"\n"), tail
-    stderr = bytes.fromhex(errhex.decode().strip())
-    assert len(stdout) == length and len(stderr) == int(errsize[7:])
-    return {"kind": "output", "code": int(status[7:]), "stdout_hex": stdout.hex(), "stderr_hex": stderr.hex()}
+    status, size, rest = result.stdout.split(b"\n", 2)
+    code = int(status.removeprefix(b"STATUS "))
+    length = int(size.removeprefix(b"STDOUT "))
+    if not 0 <= length <= 65536:
+        raise AssertionError(("stdout length", length))
+    stdout = rest[:length]
+    _, errhex = rest[length:].split(b"\n", 1)
+    stderr = bytes.fromhex(errhex.decode())
+    if len(stderr) > 65536:
+        raise AssertionError(("stderr length", len(stderr)))
+    # Rebuild the complete frame so extra bytes and misreported lengths fail too.
+    expected = (f"STATUS {code}\nSTDOUT {len(stdout)}\n".encode() + stdout
+                + f"STDERR {len(stderr)}\n{stderr.hex()}\n".encode())
+    require_output("capture frame", rc, result.stdout, result.stderr, expected)
+    return {"kind": "output", "code": code, "stdout_hex": stdout.hex(), "stderr_hex": stderr.hex()}
 
 
 def run_stdin(cmd: list, cwd: Path, env: dict, payload: bytes) -> subprocess.CompletedProcess:
@@ -126,9 +131,8 @@ def check_cases(wine: Path, tmp: Path, env: dict, mode: str) -> list[dict]:
         # Prove launcher ingress independently from capture and its temporary path.
         direct_program = tmp / ("argv_hex.exe" if name == "invalid-program-name" else relative)
         direct = run([wine, direct_program, *args], tmp, env)
-        assert direct.stderr == b"", (name, "direct host stderr", direct.stderr)
         expected = child_output(winpath(direct_program), args)
-        assert direct.stdout == expected, (name, "direct argv ingress", direct.stdout, expected)
+        require_output(name, direct.returncode, direct.stdout, direct.stderr, expected)
         captured = run([wine, tmp / "capture_argv.exe", program, *args], tmp, settings, expect=None)
         actual = parse_capture(captured)
         wanted = baseline if mode == "baseline" or name == "invalid-program-name" else "output"
@@ -150,6 +154,28 @@ def check_high_status(prefix: list, tmp: Path, settings: dict, label: str) -> di
     exact = actual == wanted
     print(f"{'PASS' if exact else 'FAIL'} {label} high exit status got={actual.get('code')}", flush=True)
     return {"case": f"high-status-{label}", "expected": wanted, "actual": actual, "pass": exact}
+
+
+@contextmanager
+def wine_session(wine: Path, tmp: Path, settings: dict):
+    if settings.get("WINEPREFIX"):
+        errors = []
+        with wine_drive(wine, errors.append):
+            yield
+        if errors:
+            raise AssertionError(errors)
+        return
+    settings["WINEPREFIX"] = str(tmp / "wineprefix")
+    try:
+        yield
+    finally:
+        server = wine.with_name("wineserver64")
+        if not server.is_file():
+            found = shutil.which("wineserver")
+            server = Path(found) if found else None
+        if server:
+            run([server, "-k"], tmp, settings, expect=None)
+            run([server, "-w"], tmp, settings)
 
 
 def main() -> None:
@@ -180,11 +206,12 @@ def main() -> None:
             shutil.copyfile(tmp / "argv_hex.exe", tmp / name / "argv_hex.exe")
         for name in ("tmp", "tmp with spaces", "tmp&literal"):
             (tmp / name).mkdir()
-        settings.update(WINEPREFIX=str(tmp / "wineprefix"), WINEARCH="win64", WINEDEBUG="-all", QQ_CAPTURE_WIN_SENTINEL="expanded_sentinel")
-        try:
+        settings.update(WINEARCH="win64", WINEDEBUG="-all", QQ_CAPTURE_WIN_SENTINEL="expanded_sentinel")
+        with wine_session(wine, tmp, settings):
             # Prefix initialization can print Wine diagnostics before measurements.
             warmup = run([wine, tmp / "argv_hex.exe", "warmup"], tmp, settings)
-            assert warmup.stdout == child_output(winpath(tmp / "argv_hex.exe"), ["warmup"])
+            if warmup.stdout != child_output(winpath(tmp / "argv_hex.exe"), ["warmup"]):
+                raise AssertionError(("warmup", warmup.stdout))
             results = check_cases(wine, tmp, settings, args.mode)
             if args.mode == "literal":
                 results.append(check_high_status([wine, tmp / "capture_argv.exe"], tmp, settings, "direct"))
@@ -192,9 +219,10 @@ def main() -> None:
                     interp = [wine, args.qqc_win.resolve(), "run", "-t", "interp", "capture_argv.qq", "--"]
                     results.append(check_high_status(interp, tmp, dict(settings, QQ_STD=winpath(args.std)), "stage0"))
             payload = b"qq-inherited-stdin-probe\n"
+            if args.mode == "literal":
+                payload += b"\r\n\x00\x1a\xffSTDERR 0\n\n"
             direct = run_stdin([wine, tmp / "stdin_echo.exe"], tmp, settings, payload)
-            assert direct.returncode == 0 and direct.stdout == payload and direct.stderr == b"", (
-                "direct stdin fixture", direct.returncode, direct.stdout, direct.stderr)
+            require_output("direct stdin fixture", direct.returncode, direct.stdout, direct.stderr, payload)
             captured = run_stdin([wine, tmp / "capture_argv.exe", winpath(tmp / "stdin_echo.exe")],
                                  tmp, settings, payload)
             actual = parse_capture(captured)
@@ -204,14 +232,6 @@ def main() -> None:
                             "actual": actual, "pass": exact})
             print(f"{'PASS' if exact else 'FAIL'} {args.mode} stdin-inheritance expected=echo actual={actual['kind']}",
                   flush=True)
-        finally:
-            server = wine.with_name("wineserver64")
-            if not server.is_file():
-                found = shutil.which("wineserver")
-                server = Path(found) if found else None
-            if server:
-                run([server, "-k"], tmp, settings, expect=None)
-                run([server, "-w"], tmp, settings)
         if args.report:
             metadata = dict(mode=args.mode, compiler=str(args.qq.resolve()), stdlib=str(args.std.resolve()),
                             compiler_sha256=hashlib.sha256(args.qq.resolve().read_bytes()).hexdigest(),
@@ -219,7 +239,8 @@ def main() -> None:
                             execution="Wine on Linux", results=results)
             args.report.write_text(json.dumps(metadata, indent=2) + "\n")
         failures = sum(not row["pass"] for row in results)
-        assert failures == 0, f"{failures}/{len(results)} Windows capture cases failed in {args.mode} mode"
+        if failures:
+            raise AssertionError(f"{failures}/{len(results)} Windows capture cases failed in {args.mode} mode")
     print(f"PASS {len(results)}/{len(results)} Windows capture cases via Wine on Linux ({args.mode})")
 
 
