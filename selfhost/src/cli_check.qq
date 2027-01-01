@@ -49,10 +49,13 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
    o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.library_mode)
  else: check_cache.Entry{}
  miss=loaded&&(!reuse||!key.clean())
+ repairs=check_repair.Plan{}
+ repair=!o.dead&&state.repair_budget>0&&((o.as_json&&!o.fix)||(can_fix&&(o.dry_run||o.atomic)))
  if miss&&plan.snapshot&&key.name.len!=0:
   use checked=mod_cache_check.checked(&ctx)
   checked.check(sp,&plan,"check","",false,false,false,false,false,false,0,false,key.image)
   failed=ctx.errs!=0
+  if failed&&repair: repairs=check_repair.discover(&checked.live.sm,state.repair_budget)
   if !failed&&ctx.warnings.len==0: key.mark_clean()
  elif miss:
   sm=chk.check_ex(&ctx,o.warn_leaks,o.freestanding,o.has_sl,o.stack_limit,o.cfg_cutover,o.library_mode)
@@ -70,10 +73,12 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
   if !failed&&o.dead&&!state.aborted:
    _format_dead(&sm,exports,&report.dead)
    failed=ctx.errs > 0
+  if failed&&repair: repairs=check_repair.discover(&sm,state.repair_budget)
   drop_val(&sm)
  elif o.cfg_cutover: scfg_cutover.emit_frontend_failed(o.as_json,&cutover)
- if miss&&failed&&((o.as_json&&!o.fix)||(can_fix&&(o.dry_run||o.atomic))):
+ if miss&&failed&&repair:
   before=os.now_ns()
+  repairs.propose(&ctx)
   left=state.repair_budget
   state.validated+=check_repair.validate(&ctx,files,mf,o,state.edits[..],&left)
   state.repair_budget=left

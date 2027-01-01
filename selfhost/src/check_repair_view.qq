@@ -1,0 +1,84 @@
+/// Bind a temporary standard buffer before taking its view in a local initializer.
+import ast.*
+import tys.*
+
+pkg struct Site: first,start,size,at,end uint,crlf bool
+
+// Keep the declaration, getter and any trailing comment in place.
+_source(ctx const *Ctx,st Stmt,rhs,owner Expr) ?Site:
+ file=st.file
+ raw=ctx.files[file].src
+ lhs=if st.kind==SK_DECL: Expr{file=file s=st.s} else: ctx.exprs[st.a]
+ if st.kind==SK_ASSIGN&&lhs.kind!=EK_IDENT: return none
+ if lhs.s=="_"||lhs.s.len==0: return none
+ callee=ctx.exprs[owner.a]
+ if callee.kind==EK_FIELD: callee=ctx.exprs[callee.a]
+ if callee.kind!=EK_IDENT||callee.file!=file||callee.line!=st.line: return none
+ start=suggest.name_start(ctx,lhs) else return none
+ at=suggest.name_start(ctx,callee) else return none
+ end=owner.end as uint
+ stop=rhs.end as uint
+ if start>=at||at>=end||end>stop||stop>raw.len||raw[end-1]!=')': return none
+ if str.contains(raw[start..stop],"\n")||!str.ends_with(str.trim(raw[start..at]),"="): return none
+ first=if nl=str.last_index_of_byte(raw[..start],'\n'): nl+1 else: 0
+ if str.trim(raw[first..start])!="": return none
+ tail=raw[stop..]
+ if nl=str.index_of_byte(tail,'\n'): tail=tail[..nl]
+ rest=str.trim(tail)
+ if rest.len>0&&!str.starts_with(rest,"//"): return none
+ Site{first start lhs.s.len at end str.ends_with(tail,"\r")}
+
+_initializer(sm *Sema,sid,id uint) ?Site:
+ ctx const *Ctx=sm.ctx
+ rhs=ctx.exprs[id]
+ if rhs.kind!=EK_CALL||rhs.a>=sm.einfo.len: return none
+ owner=if view_coerce.owner_view(sm,id,sm.sinfo[sid].var_ty): id else: view_coerce.view_getter(sm,id)
+ if owner>=sm.einfo.len: return none
+ call=ctx.exprs[owner]
+ ty=sm.einfo[owner].ty
+ if call.kind!=EK_CALL||call.a>=sm.einfo.len||ty>=sm.tys.len||sm.is_ptr(ty): return none
+ if !scfg_sum_util.is_scalar_ty(sm,sm.vec_buf_elem(ty)): return none
+ callee=sm.einfo[call.a]
+ if callee.rk!=RK_FN||callee.r1>=sm.fns.len: return none
+ f=sm.fns[callee.r1]
+ if f.recv!=NO||f.module!=sm.structs[sm.struct_of(ty)].module: return none
+ _source(ctx,ctx.stmts[sid],rhs,call)
+
+pkg find(sm *Sema,i uint,probes *uint) ?Site:
+ d=sm.ctx.diags[i]
+ if d.file>=sm.ctx.files.len: return none
+ // A getter can report both the binding and each later use. Only
+ // the binding owns the edit. Its origin points to the initializer.
+ site=SourceLoc{d.file d.line d.col}
+ getter=d.msg==scfg_state.diag_msg(scfg_ir.SC_DIAG_ESCAPE)
+ if getter:
+  if d.mutation!=site||d.binding.file!=d.file||d.binding.line!=d.line||d.binding.col<=d.col: return none
+  site=d.binding
+ elif d.msg!=safety_view.TEMP_VIEW: return none
+ // Count primary initializers, including unsupported ones. Later uses
+ // never scan the function table or consume an initializer probe.
+ if *probes==0: return none
+ *probes-=1
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.file!=d.file||f.is_mono||f.decl==0: continue
+  if f.ret!=T_VOID&&!scfg_sum_util.is_scalar_ty(sm,f.ret): continue
+  for k..f.body_n:
+   sid=sm.ctx.ids[f.body_s+k]
+   st=sm.ctx.stmts[sid]
+   if st.file!=d.file||st.line!=d.line||sid>=sm.sinfo.len: continue
+   id=if st.kind==SK_DECL: st.b elif st.kind==SK_ASSIGN&&sm.sinfo[sid].is_new: st.c else: NO
+   if id>=sm.einfo.len: continue
+   rhs=sm.ctx.exprs[id]
+   if getter&&st.col!=d.col: continue
+   if site==SourceLoc{rhs.file rhs.line rhs.col}: return _initializer(sm,sid,id)
+ none
+
+pkg Site.propose(ctx *Ctx,i uint) uses alloc mem:
+ raw=ctx.files[ctx.diags[i].file].src
+ newline=if crlf: "\r\n" else: "\n"
+ use name=f"{raw[start..start+size]}_owner"
+ if !check_repair.fresh(raw,&name,ctx.diags[i].line): return
+ local=name.as_str()
+ text=f"use {local}={raw[at..end]}{newline}{raw[first..at]}{local}"
+ check_repair.replace(ctx,i,start,end,&text)

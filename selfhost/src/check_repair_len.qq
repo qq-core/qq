@@ -1,0 +1,73 @@
+/// Copy a view's length before an adjacent append. Never move an index, a call or a user field.
+import ast.*
+import tys.*
+
+pkg struct Site: owner,view uint,explicit bool
+
+_append(sm const *Sema,id uint,at SourceLoc) ?uint:
+ ctx const *Ctx=sm.ctx
+ if id>=sm.einfo.len: return none
+ call=ctx.exprs[id]
+ if call.kind!=EK_CALL||call.ival!=1||call.a>=sm.einfo.len||call.d>=ctx.cargs.len: return none
+ method=ctx.exprs[call.a]
+ info=sm.einfo[call.a]
+ if method.kind!=EK_FIELD||method.s!="push"||info.rk!=RK_METHOD||info.r2!=0||info.r1>=sm.fns.len: return none
+ if method.a>=sm.einfo.len||sm.vec_buf_elem(sm.einfo[method.a].ty)==NO: return none
+ mod=sm.fns[info.r1].module
+ if mod>=ctx.mods.len||!ctx.mods[mod].is_std: return none
+ owner=ctx.exprs[method.a]
+ if owner.kind!=EK_IDENT||sm.einfo[method.a].rk!=RK_LOCAL||SourceLoc{owner.file owner.line owner.col}!=at: return none
+ value=ctx.cargs[call.d].val
+ if value>=sm.einfo.len: return none
+ arg=ctx.exprs[value]
+ if !(arg.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT): return none
+ method.a
+
+pkg find(sm const *Sema,i uint) ?Site:
+ ctx const *Ctx=sm.ctx
+ d=ctx.diags[i]
+ m=d.mutation
+ if d.file>=ctx.files.len||m.file!=d.file||m.line==0||m.line+1!=d.line: return none
+ if d.binding.line==0||d.binding.file!=d.file||d.binding.line>=m.line: return none
+ if d.trace.moved.line!=0||d.trace.cleanup.line!=0||d.trace.iteration: return none
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.file!=d.file||f.is_mono||f.decl==0||f.body_n<2||f.ret!=T_U64: continue
+  tail=f.body_s+f.body_n-1
+  last=ctx.stmts[ctx.ids[tail]]
+  if !(last.kind in SK_EXPR,SK_RETURN)||last.a>=sm.einfo.len: continue
+  field=ctx.exprs[last.a]
+  if field.kind!=EK_FIELD||field.s!="len"||sm.einfo[last.a].rk!=RK_SLICE_LEN: continue
+  if field.a>=sm.einfo.len: continue
+  view=ctx.exprs[field.a]
+  if view.kind!=EK_IDENT||view.line!=d.line||view.col!=d.col||view.file!=d.file: continue
+  info=sm.einfo[field.a]
+  if info.rk!=RK_LOCAL||info.ty>=sm.tys.len||!sm.is_slice_like(info.ty): return none
+  prev=ctx.stmts[ctx.ids[tail-1]]
+  if prev.kind!=SK_EXPR: return none
+  owner=_append(sm,prev.a,m) else return none
+  return Site{owner field.a last.kind==SK_RETURN}
+ none
+
+pkg Site.propose(ctx *Ctx,i uint) uses alloc mem:
+ if owner>=ctx.exprs.len||view>=ctx.exprs.len: return
+ source=ctx.exprs[owner]
+ use_site=ctx.exprs[view]
+ raw=ctx.files[use_site.file].src
+ start=suggest.name_start(ctx,source) else return
+ use_at=suggest.name_start(ctx,use_site) else return
+ end=use_at+use_site.s.len+4
+ if start>=use_at||end>raw.len||raw[use_at+use_site.s.len..end]!=".len": return
+ first=if nl=str.last_index_of_byte(raw[..start],'\n'): nl+1 else: 0
+ split=str.index_of_byte(raw[start..use_at],'\n') else return
+ last=start+split+1
+ indent=raw[first..start]
+ if str.trim(indent)!=""||!str.starts_with(raw[last..use_at],indent): return
+ prefix=if explicit: "return " else: ""
+ if raw[last+indent.len..use_at]!=prefix: return
+ newline=if last>1&&raw[last-2]=='\r': "\r\n" else: "\n"
+ use name=str.buf_from("saved_len")
+ if !check_repair.fresh(raw,&name,ctx.diags[i].line): return
+ local=name.as_str()
+ text=f"{local} uint={raw[use_at..end]}{newline}{indent}{raw[start..use_at]}{local}"
+ check_repair.replace(ctx,i,start,end,&text)

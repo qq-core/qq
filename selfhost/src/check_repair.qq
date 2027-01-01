@@ -3,6 +3,53 @@ import ast.*
 
 pkg const LIMIT=4
 
+// Keep only source indices while the semantic state is live. Build the text
+// after checking has released its mutable borrow of the context.
+struct Candidate:
+ row uint
+ length ?check_repair_len.Site
+ view ?check_repair_view.Site
+
+pkg struct Plan: sites Candidate[LIMIT],n uint
+
+pkg discover(sm *tys.Sema,limit uint) Plan:
+ plan=Plan{}
+ probes=limit
+ // One transfer can have both a move and a cleanup diagnostic. Count candidate edits.
+ for i..sm.ctx.diags.len:
+  d=sm.ctx.diags[i]
+  if !(d.code in "E130","E122")||d.suggest_end!=0||d.fix_kind!=FX_NONE: continue
+  site=Candidate{row=i}
+  if d.code=="E130":
+   length=check_repair_len.find(sm,i) else return Plan{}
+   site.length=length
+  else:
+   view=check_repair_view.find(sm,i,&probes) else continue
+   site.view=view
+  if plan.n>=limit||plan.n>=plan.sites.len: return Plan{}
+  plan.sites[plan.n]=site
+  plan.n++
+ plan
+
+pkg Plan.propose(ctx *Ctx) uses alloc mem:
+ for site in sites[..n]:
+  if site.row>=ctx.diags.len: continue
+  if length=site.length: length.propose(ctx,site.row)
+  if view=site.view: view.propose(ctx,site.row)
+
+// A previous editor action may already have introduced this name.
+pkg fresh(raw str,name *Buf,line uint) bool uses alloc:
+ if !str.contains(raw,name.as_str()): return true
+ name.push_u64(line)
+ !str.contains(raw,name.as_str())
+
+pkg replace(ctx *Ctx,i,start,end uint,text *Buf) uses alloc mem:
+ replacement=ctx.sp.take(text)
+ ctx.diags[i].fix_at=start
+ ctx.diags[i].suggest_end=end
+ ctx.diags[i].fix_arg=replacement
+ ctx.diags[i].try_repair=true
+
 _check(files const *Vec<str>,edits const []load.Edit,o const *cli_check.Opts) bool uses alloc mem io:
  ctx=ctx_new()
  defer cli_aux.close_ctx_srcs(&ctx)
@@ -14,6 +61,10 @@ _check(files const *Vec<str>,edits const []load.Edit,o const *cli_check.Opts) bo
  if o.cfg_cutover:
   use rep=scfg_cutover.run(&sm)
   if !rep.frontend_ok||!rep.complete: return false
+ // Apply the same shadow gate to suggestions, previews and writes.
+ if o.cfg_shadow:
+  use rep=scfg_smoke.shadow_run(&sm,files)
+  if !rep.ok: return false
  ctx.errs==0&&ctx.warnings.len==0
 
 _trial(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
@@ -27,14 +78,14 @@ _trial(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
 
 pkg validate(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
  o const *cli_check.Opts,prior const []load.Edit,left *uint) uint uses alloc mem io:
- if *left==0||ctx.errs==0||o.cfg_shadow||o.dead: return 0
+ if ctx.errs==0: return 0
  rows uint[LIMIT]
  n=0
  for i,d in ctx.diags:
   if d.fix_kind!=FX_NONE: return 0
   if !d.try_repair&&(d.code!="E123"||d.trace.take==0): continue
   if d.file>=ctx.files.len||d.suggest_end==0||d.suggest_end<d.fix_at: return 0
-  if n==*left: return 0
+  if n>=*left||n>=rows.len: return 0
   for j..n:
    other=&ctx.diags[rows[j]]
    if other.file!=d.file: continue

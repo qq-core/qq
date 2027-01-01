@@ -235,7 +235,12 @@ main() uses alloc:
             return json.loads(result.stdout)
 
         source.write_bytes(original)
-        rows = check()["errors"]
+        data = check()
+        if not flags:
+            shadow = check("--safety-cfg-shadow")
+            if not shadow.pop("safety_cfg_shadow")["ok"] or shadow != data:
+                raise AssertionError((data, shadow))
+        rows = data["errors"]
         if [row.get("suggest") for row in rows if row.get("validated")] != [edit]:
             raise AssertionError(rows)
         preview = check("--fix", "--dry-run")
@@ -283,6 +288,152 @@ main() uses alloc:
         raise AssertionError(data)
 
 
+def check_local_edits(binary, source, sdk, original, expected, edits, code):
+    source.write_bytes(expected)
+    invoke(binary, source, sdk, "check", "--json")
+    for flags in ((), ("--safety-cfg-shadow",), ("--no-cache", CUTOVER)):
+        source.write_bytes(original)
+        run = invoke(binary, source, sdk, "check", "--json", *flags, status=1)
+        rows = json.loads(run.stdout)["errors"]
+        if [row.get("suggest") for row in rows if row["code"] == code and row.get("validated")] != edits:
+            raise AssertionError(rows)
+        preview = invoke(binary, source, sdk, "check", "--json", *flags, "--fix", "--dry-run", status=1)
+        reverse = [dict(edit, file=source.name, validated=True) for edit in reversed(edits)]
+        if json.loads(preview.stdout).get("edits") != reverse or source.read_bytes() != original:
+            raise AssertionError(preview.stdout)
+        dry = invoke(binary, source, sdk, "check", *flags, "--fix", "--dry-run", status=1)
+        lines = [original[:edit["p"][0]].count(b"\n") + 1 for edit in edits]
+        if any(f"{source.name}:{n}: ".encode() not in dry.stdout for n in lines) or source.read_bytes() != original:
+            raise AssertionError((dry.stdout, dry.stderr))
+        after = invoke(binary, source, sdk, "check", *flags, "--fix", "--atomic", "--json")
+        data = json.loads(after.stdout)
+        if data.get("fixed") != len(edits) or data.get("validated") is not True or source.read_bytes() != expected:
+            raise AssertionError((after.stdout, source.read_bytes()))
+        invoke(binary, source, sdk, "run", "-t", "interp")
+
+
+def check_length(binary, source, sdk):
+    original = """import std/str
+import std/vec
+size() uint uses alloc:
+ use b=str.buf_from("abc")
+ view=b.as_str()
+ b.push("!") // café
+ return view.len
+count() uint uses alloc:
+ use ids=vec.new<uint>()
+ ids.push(8)
+ v=ids.as_slice()
+ ids.push(42)
+ v.len
+main() uses alloc:
+ assert(size()==3&&count()==1)
+""".replace("\n", "\r\n").encode()
+    expected = original
+    edits = []
+    for push, read in ((b'b.push("!")', b"view.len"), (b"ids.push(42)", b"v.len")):
+        start = original.index(push)
+        stop = original.index(read) + len(read)
+        old = original[start:stop]
+        new = b"saved_len uint=" + read + b"\r\n " + old[:-len(read)] + b"saved_len"
+        edits.append({"p": [start, stop], "s": new.decode()})
+        expected = expected.replace(old, new)
+    check_local_edits(binary, source, sdk, original, expected, edits, "E130")
+
+    # Each editor action may be applied separately before the next check.
+    for first, left in (edits, edits[::-1]):
+        a, b = first["p"]
+        partial = original[:a] + first["s"].encode() + original[b:]
+        start, end = left["p"]
+        stop = partial.index(original[start:end]) + end - start
+        line = partial[:stop].count(b"\n") + 1
+        new = left["s"].encode()
+        want = expected.replace(new, new.replace(b"saved_len", f"saved_len{line}".encode()))
+        source.write_bytes(partial)
+        result = invoke(binary, source, sdk, "check", "--json", "--fix", "--atomic")
+        if json.loads(result.stdout).get("fixed") != 1 or source.read_bytes() != want:
+            raise AssertionError((result.stdout, source.read_bytes()))
+
+    for tail in (' b.push("!")\n view[0] as uint', ' b.push("!")\n _=view.len\n view.len',
+                 ' b.push("!"); view.len', ' b.push(view)\n view.len', ' b.close()\n view.len',
+                 ' saved_len8=1\n _=saved_len8\n b.push("!")\n view.len'):
+        raw = ('import std/str\nsize() uint uses alloc:\n use b=str.buf_from("abc")\n view=b.as_str()\n'
+               + tail + '\n').encode()
+        source.write_bytes(raw)
+        result = invoke(binary, source, sdk, "check", "--json", "--fix", "--dry-run", status=1)
+        data = json.loads(result.stdout)
+        proposed = any("suggest" in row or row.get("validated") for row in data["errors"])
+        if "edits" in data or proposed or source.read_bytes() != raw:
+            raise AssertionError((tail, data))
+
+    # Length and transfer edits share a single budget and recheck.
+    sizes = original[original.index(b"size()"):].replace(b"str.", b"text.").replace(b"vec.", b"arr.")
+    for stop, count in ((b"buffered()", 4), (b"fresh()", 0)):
+        raw = SOURCE.split(stop)[0] + sizes
+        source.write_bytes(raw)
+        result = invoke(binary, source, sdk, "check", "--json", "--fix", "--dry-run", status=1)
+        data = json.loads(result.stdout)
+        if len(data.get("edits", [])) != count or source.read_bytes() != raw:
+            raise AssertionError(data)
+        if sum(row.get("validated", False) for row in data["errors"]) != count:
+            raise AssertionError(data)
+
+
+def check_view(binary, source, sdk):
+    raw = """import std/str as text
+import std/vec
+read() uint uses alloc:
+ s str = text.buf_from("hé") // keep this
+ name str=text.buf_from("abc").as_str()
+ s.len+name.len
+make() uint uses alloc:
+ xs const []uint=vec.zeros<uint>(4)
+ xs.len
+inspect() uint uses alloc:
+ msg=text.buf_from("hello").as_str()
+ msg.len
+main() uses alloc:
+ assert(read()==6&&make()==4&&inspect()==5)
+""".replace("\n", "\r\n").encode()
+    edits = []
+    fixed = raw
+    for lhs in (b"s str = ", b"name str=", b"xs const []uint=", b"msg="):
+        start = raw.index(lhs)
+        stop = raw.index(b")", start) + 1
+        owner = raw[start + len(lhs):stop]
+        name = lhs.split(b"=")[0].split()[0] + b"_owner"
+        replacement = b"use " + name + b"=" + owner + b"\r\n " + lhs + name
+        edits.append({"p": [start, stop], "s": replacement.decode()})
+        fixed = fixed.replace(raw[start:stop], replacement)
+    check_local_edits(binary, source, sdk, raw, fixed, edits, "E122")
+
+    # A single editor edit must leave the other suggestions available on the next check.
+    first = edits[0]
+    a, b = first["p"]
+    source.write_bytes(raw[:a] + first["s"].encode() + raw[b:])
+    result = invoke(binary, source, sdk, "check", "--json", "--fix", "--atomic")
+    if json.loads(result.stdout).get("fixed") != 3 or source.read_bytes() != fixed:
+        raise AssertionError((result.stdout, source.read_bytes()))
+
+    decl = ' s str=str.buf_from("a")\n'
+    head = "f() uint uses alloc:\n"
+    for body in ('escape() str uses alloc: str.buf_from("a")\n',
+                 head + ' s_owner5=1\n _=s_owner5\n' + decl + ' s.len\n',
+                 head + ' s str=""\n s=str.buf_from("a")\n s.len\n',
+                 head + ' s str=str.buf_from(\n  "a")\n s.len\n',
+                 head + ' s str=factory()\n s.len\nfactory() str.Buf uses alloc: str.buf_from("a")\n',
+                 head + decl + ' x=str.buf_new()\n x.close()\n x.close()\n s.len\n'):
+        code = ("import std/str\n" + body).encode()
+        source.write_bytes(code)
+        run = invoke(binary, source, sdk, "check", "--json", "--fix", "--dry-run", status=1)
+        data = json.loads(run.stdout)
+        errors = [d for d in data["errors"] if d["code"] == "E122"]
+        if not errors or "edits" in data or any("suggest" in d or d.get("validated") for d in errors):
+            raise AssertionError((body, data))
+        if source.read_bytes() != code:
+            raise AssertionError(source.read_bytes())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
@@ -305,6 +456,8 @@ def main():
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
         check_validated(args.qq.resolve(), root / "owner.qq", sdk, changed)
+        check_length(args.qq.resolve(), root / "owner.qq", sdk)
+        check_view(args.qq.resolve(), root / "owner.qq", sdk)
         for binary in (args.qqc, args.qq):
             check_repairs(binary.resolve(), root / "owner.qq", sdk, changed, unrelated)
             check_ordinary(binary.resolve(), root / "owner.qq", sdk, changed)
