@@ -7,7 +7,6 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
 
-mod atomics;
 mod step;
 mod fs_ops;
 mod proc_cap;
@@ -220,14 +219,32 @@ impl<'a> Vm<'a> {
         u64::from_le_bytes(buf)
     }
 
-    pub(crate) fn write_u64_opt(&mut self, addr: u64, val: u64) -> Option<()> {
-        if addr != 0 {
-            let off = self.tr(addr_to_off(addr, 8), 0x20)?;
-            self.check_live(off, 8)?;
-            self.check_write(off, 8)?;
-            self.mem[off..off + 8].copy_from_slice(&val.to_le_bytes());
-        }
+    fn write_u64_at(&mut self, off: usize, val: u64) -> Option<()> {
+        self.check_write(off, 8)?;
+        self.mem[off..off + 8].copy_from_slice(&val.to_le_bytes());
         Some(())
+    }
+
+    pub(crate) fn write_u64_opt(&mut self, addr: u64, val: u64) -> Option<()> {
+        if addr == 0 { return Some(()); }
+        let off = self.slice_range(addr, 8)?.start;
+        self.write_u64_at(off, val)
+    }
+
+    fn rt_atomic(&mut self, func: RuntimeFn, ptr: u64, v1: u64, v2: u64) -> Option<u64> {
+        let off = self.slice_range(ptr, 8)?.start;
+        let cur = self.read_u64_at(off);
+        let (ret, next) = match func {
+            RuntimeFn::AtomicLoad => return Some(cur),
+            RuntimeFn::AtomicStore => (0, v1),
+            RuntimeFn::AtomicAdd => (cur, cur.wrapping_add(v1)),
+            RuntimeFn::AtomicSub => (cur, cur.wrapping_sub(v1)),
+            RuntimeFn::AtomicXchg => (cur, v1),
+            RuntimeFn::AtomicCas => (cur, if cur == v1 { v2 } else { cur }),
+            _ => unreachable!(),
+        };
+        self.write_u64_at(off, next)?;
+        Some(ret)
     }
 
     fn push_frame(
