@@ -18,52 +18,6 @@ IP = "127.0.0.1"
 FIXTURES = ROOT / "bench/fixtures"
 CLIENT = (FIXTURES / "tls_webpki.qq").read_text()
 
-ORACLE = r'''
-import std/bytes: read_u16_be
-import std/fs
-import std/os
-import std/_tls_aes
-import std/_tls_ecdsa
-import std/_tls_p384
-import std/_tls_rsa
-import std/_tls_verify
-
-_signature(kind byte,spki,msg,sig str) bool:
- if kind==9: return _tls_p384.verify_certificate_signature_sha256(msg,sig,spki)
- if kind==8: return _tls_verify.verify_certificate_verify_spki(spki,sig,msg)
- if kind==1: return _tls_rsa.verify_pss_sha256(spki,msg,sig)
- if kind==2: return _tls_rsa.verify_sha256_pkcs1(msg,sig,spki)
- if kind==3: return _tls_ecdsa.verify_sha256(spki,msg,sig)
- if kind==4: return _tls_p384.verify_sha384(spki,msg,sig)
- if kind==5: return _tls_ecdsa.verify_sha384(spki,msg,sig)
- if kind==6: return _tls_rsa.verify_sha384_pkcs1(msg,sig,spki)
- kind==7&&_tls_rsa.verify_sha512_pkcs1(msg,sig,spki)
-
-main() int uses io alloc:
- use file=fs.read_limit(os.argv(1),1048576)?
- data=file.as_str(); pos=0
- while pos<data.len:
-  kind=data[pos]; pos++
-  parts str[6]
-  for i..6:
-   n=read_u16_be(data,pos); pos+=2
-   parts[i]=data[pos..pos+n]; pos+=n
-  if kind!=0:
-   if !_signature(kind,parts[0],parts[1],parts[2]): return 1
-   for i in 3..6:
-    if parts[i].len>0&&_signature(kind,parts[0],parts[1],parts[i]): return 2
-   continue
-  tag byte[16]; out byte[16640]; n=parts[3].len
-  _tls_aes.seal(parts[0],parts[1],parts[2],parts[3],out[..n],tag[..])?
-  if out[..n] as str!=parts[4]||tag[..] as str!=parts[5]: return 3
-  tag[0]^=1; rejected=false
-  _tls_aes.open(parts[0],parts[1],parts[2],parts[4],tag[..] as str,out[..n]) !badtag: rejected=true
-  if !rejected||out[..n] as str!=parts[4]: return 4
-  _tls_aes.open(parts[0],parts[1],parts[2],parts[4],parts[5],out[..n])?
-  if out[..n] as str!=parts[3]: return 5
- 0
-'''
-
 
 def vectors():
     import random
@@ -141,7 +95,7 @@ def check_vectors(tmp, build):
             out.write(bytes([kind]))
             for field in fields:
                 out.write(len(field).to_bytes(2, "big") + field)
-    oracle = build("oracle", ORACLE)
+    oracle = build("oracle", (FIXTURES / "tls_vectors.qq").read_text())
     subprocess.run([oracle, corpus], check=True, timeout=60)
     print(f"{count} cryptography vectors and their rejection controls passed", flush=True)
 
@@ -181,6 +135,8 @@ def certificates(*, large=False):
     sign("ed", None, ca, None)
     keypair("other-ed", "ed25519", "ed")
     sign("other-ed", None, ca, None)
+    # During a CA rollover both roots can have the same subject. Try the signing key second.
+    Path("rollover.pem").write_bytes(Path("other-ed.pem").read_bytes() + Path("ed.pem").read_bytes())
     keypair("ed-leaf", "ed25519")
     sign("ed-leaf", "ed", ee + "subjectAltName=IP:" + IP, None)
     openssl("verify", "-purpose", "sslserver", "-CAfile", "ed.pem", "-verify_ip", IP, "ed-leaf.pem")
@@ -456,6 +412,7 @@ def main():
         for suite, leaf, ca, host, result, *group in [
             (AES256, "ed-leaf", "ed.pem", IP, "accept"),
             (AES128, "ed-leaf", "other-ed.pem", IP, "reject"),
+            (AES256, "ed-leaf", "rollover.pem", IP, "accept"),
             (AES128, "scrambled", "p384.pem", IP, "accept"),
             (AES128, "scrambled", "p256.pem", IP, "reject"),
             (AES128, "limited", "p384.pem", IP, "reject"),

@@ -1,0 +1,44 @@
+// Read the signature cases written by test_tls_webpki.py and check each result.
+import std/bytes: read_u16_be
+import std/fs
+import std/os
+import std/_tls_aes
+import std/_tls_ecdsa
+import std/_tls_p384
+import std/_tls_rsa
+import std/_tls_verify
+
+_signature(kind byte,spki,msg,sig str) bool:
+ if kind==9: return _tls_p384.verify_certificate_signature_sha256(msg,sig,spki)
+ if kind==8: return _tls_verify.verify_certificate_verify_spki(spki,sig,msg)
+ if kind==1: return _tls_rsa.verify_pss_sha256(spki,msg,sig)
+ if kind==2: return _tls_rsa.verify_sha256_pkcs1(msg,sig,spki)
+ if kind==3: return _tls_ecdsa.verify_sha256(spki,msg,sig)
+ if kind==4: return _tls_p384.verify_sha384(spki,msg,sig)
+ if kind==5: return _tls_ecdsa.verify_sha384(spki,msg,sig)
+ if kind==6: return _tls_rsa.verify_sha384_pkcs1(msg,sig,spki)
+ kind==7&&_tls_rsa.verify_sha512_pkcs1(msg,sig,spki)
+
+main() int uses io alloc:
+ use file=fs.read_limit(os.argv(1),1048576)?
+ data=file.as_str();pos=0
+ while pos<data.len:
+  kind=data[pos];pos++
+  parts str[6]
+  for i..6:
+   n=read_u16_be(data,pos);pos+=2
+   parts[i]=data[pos..pos+n];pos+=n
+  if kind!=0:
+   if !_signature(kind,parts[0],parts[1],parts[2]): return 1
+   for i in 3..6:
+    if parts[i].len>0&&_signature(kind,parts[0],parts[1],parts[i]): return 2
+   continue
+  tag byte[16];out byte[16640];n=parts[3].len
+  _tls_aes.seal(parts[0],parts[1],parts[2],parts[3],out[..n],tag[..])?
+  if out[..n] as str!=parts[4]||tag[..] as str!=parts[5]: return 3
+  tag[0]^=1;rejected=false
+  _tls_aes.open(parts[0],parts[1],parts[2],parts[4],tag[..] as str,out[..n]) !badtag: rejected=true
+  if !rejected||out[..n] as str!=parts[4]: return 4
+  _tls_aes.open(parts[0],parts[1],parts[2],parts[4],parts[5],out[..n])?
+  if out[..n] as str!=parts[3]: return 5
+ 0
