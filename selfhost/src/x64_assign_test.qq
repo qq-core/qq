@@ -1,0 +1,46 @@
+import ast
+import tys
+import x64_gen
+import x64_assign
+import mirv2_bridge_fixture
+
+_check_clears(sm *tys.Sema,fid uint) uses alloc mem:
+ body=sm.fns[fid].body_s
+ locals=sm.fns[fid].nlocals
+ use g=x64_gen.gen_cached_linux(sm,false)
+ g.cur_fn=fid
+ for i..locals: g.loc_off.push(64*(i+1))
+ for mode..4:
+  g.mir_checks=mode!=0
+  g.inl_depth=if mode==2: 1 else: 0
+  g.counters=mode==3
+  for i..2:
+   sid=g.sm.ctx.ids[body+i]
+   si=g.sm.sinfo[sid]
+   start=g.a.pos()
+   x64_assign.emit_decl(&g,ast.NO,si)
+   assert((g.a.pos()==start)==(mode==1&&i==0))
+
+test "x86-64 clears only the fixed arrays with uncovered reads in a checked MIR build":
+ src=r"fill(limit uint) uint:
+ full uint[8]
+ partial uint[8]
+ n uint=0
+ while n<limit:
+  full[n]=n+1
+  if n!=3: partial[n]=n+1
+  n+=1
+ total=0
+ for j..n: total+=full[j]+partial[j]
+ total
+
+main() uint: fill(8)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="clear.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ fid=ast.NO
+ for id,f in sm.fns:
+  if f.name=="fill": fid=id
+ assert(fid!=ast.NO)
+ _check_clears(&sm,fid)

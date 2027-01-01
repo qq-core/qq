@@ -10,6 +10,13 @@ _init_const(g *XGen,r,eid,ty uint) bool:
  g.a.mov_ri64(r,bk_util.norm_const(c.v,g.sm.tys[ty]))
  true
 
+// Leave the logical initialization intact. The bridge must account for every
+// read of this array before the emitter can omit its physical clear.
+_written_prefix(g const *XGen,si tys.StmtInfo) bool uses alloc:
+ if !g.mir_checks||!g.release||g.is_win||g.is_raw||g.counters||g.inl_depth!=0: return false
+ if g.cur_fn==NO||g.sm.tys[si.var_ty].kind!=tys.K_ARRAY: return false
+ mirv2_x64_written.proven(g.sm,g.cur_fn,si.var_id)
+
 pkg emit_decl(g *XGen,rhs uint,si tys.StmtInfo) uses alloc mem:
  lo=g.loc_off[si.var_id];sc=is_scalar(g.sm,si.var_ty)
  if rhs!=NO:
@@ -24,7 +31,7 @@ pkg emit_decl(g *XGen,rhs uint,si tys.StmtInfo) uses alloc mem:
   if xr!=0: g.a.xorp(false,xr,xr)
   elif r!=0: g.a.mov_ri64(r,0)
   else {g.a.mov_ri64(RAX,0);st_fp_scalar(g,RAX,lo,si.var_ty)}
- else: emit_zero_fp(g,lo,g.sm.ty_size(si.var_ty))
+ elif !_written_prefix(g,si): emit_zero_fp(g,lo,g.sm.ty_size(si.var_ty))
  push_imp(g,si.var_id,rhs!=NO)
 
 pkg emit_local_incdec(g *XGen,lid,ty uint,inc bool) uses alloc mem:
