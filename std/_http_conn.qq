@@ -9,6 +9,26 @@ import std/_http_write as write
 
 pkg is_open(stream const *net.TcpStream) bool: stream.open&&stream.fd>=0
 
+pkg check_read(c const *http.Conn,read_timeout_ms int,max_head uint,head_on_limit ?*bool)!net|limit:
+ if head=head_on_limit: *head=false
+ 1<=max_head<=_http_head.MAX_BYTES else limit
+ c.is_open()&&1<=read_timeout_ms<=net.MAX_IO_TIMEOUT_MS else net
+
+// Unregister before framing can close the stream. A wake and a ready socket may share one batch.
+pkg wait_wakeable(p *net.Poller,fd int,idle_timeout_ms int) uint!net|timeout|canceled uses alloc io net:
+ dl=net.deadline_after(idle_timeout_ms)?
+ p.add(fd,net.POLL_IN)
+ defer _=p.remove(fd)
+ ms=net.deadline_remaining(dl)
+ while ms>0:
+  _=p.wait(ms)?
+  if p.woken()||p.interrupted(): fail canceled
+  ms=net.deadline_remaining(dl)
+  if ms==0: break
+  ready=p.revents(0)
+  if ready!=0: return ready
+ fail timeout
+
 pkg wait_request(stream *net.TcpStream,idle_timeout_ms int) uint!net|timeout uses io net:
  idle_dl=net.deadline_after(idle_timeout_ms)?
  stream.wait_io_deadline(net.POLL_IN,idle_dl,0)?
@@ -40,8 +60,7 @@ struct ReqReader:
 /// The timeout starts when the reader takes the first bytes of a request. The caller controls idle time.
 req_reader(c http.Conn,max_body uint,read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  raw_query bool=false,max_head uint=_http_head.MAX_BYTES) ReqReader!net|limit uses alloc io net:
- 1<=max_head<=_http_head.MAX_BYTES else limit
- c.is_open()&&1<=read_timeout_ms<=net.MAX_IO_TIMEOUT_MS else net
+ check_read(&c,read_timeout_ms,max_head,none)?
  if !c.stream.nonblock: c.set_nonblock(true)?
  state=http_frame.request_frame(max_body,max_head,read_timeout_ms,raw_query)
  ReqReader{_conn=c _state=state}

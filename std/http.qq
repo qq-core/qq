@@ -158,12 +158,26 @@ Conn.read_req(max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  raw_query bool=false,ready uint=0,
  max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
- if head=head_on_limit: *head=false
- 1<=max_head<=_http_head.MAX_BYTES else limit
- if !is_open(): fail net
- 1 <=read_timeout_ms <=_MAX_TO_MS else net
+ conn.check_read(self,read_timeout_ms,max_head,head_on_limit)?
  ready&=net.POLL_IN|net.POLL_HUP|net.POLL_ERR
  if rbuf.len==0&&ready==0: ready=conn.wait_request(&stream,idle_timeout_ms)?
+ _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
+
+/// Like `read_req`, with an idle wait that returns `canceled` on a wake before consuming any socket bytes.
+/// Pass an empty poller from `net.poller_with_waker()`. On POSIX, `signal.install()` also enables shutdown wakes.
+/// When a wait reports both a wake and a ready socket, the wake takes precedence.
+/// Buffered bytes skip the wait and leave a queued wake pending.
+/// After the first bytes, `read_timeout_ms` bounds the request. Expiry returns `net` and ends reuse.
+Conn.read_req_wakeable(p *net.Poller,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,raw_query bool=false,max_head uint=_http_head.MAX_BYTES,
+ head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout|canceled uses alloc io net:
+ conn.check_read(self,read_timeout_ms,max_head,head_on_limit)?
+ p.len()==0 else net
+ ready=if rbuf.len==0: conn.wait_wakeable(p,fd(),idle_timeout_ms)? else: 0
+ _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
+
+Conn._read_ready(max_body uint,read_timeout_ms int,raw_query bool,ready,max_head uint,
+ head_on_limit ?*bool) Req!net|badhttp|limit|eof uses alloc io net:
  dl=net.deadline_after(read_timeout_ms)?
  // Once framing starts, only a complete message can permit reuse.
  keep_alive=false
