@@ -2,6 +2,7 @@
 """Keep independent solver reports at the source sites that triggered them."""
 
 import argparse
+import json
 from pathlib import Path
 import tempfile
 
@@ -9,6 +10,40 @@ from test_scfg_cutover_gate import ROOT, cases as gate_cases, check
 
 
 def cases():
+    yield "indirect_cleanup", "E123", """import std/vec
+count() uint uses alloc:
+ v=vec.new<uint>()
+ if true:
+  use p=&v
+  v=vec.new<uint>()
+ v.len
+""", [(7, 2)]
+    yield "view_cleanup", "E130", """import std/str
+size() uint uses alloc:
+ b=str.buf_from("sample")
+ v=b.as_str()
+ if true:
+  use p=&b
+ v.len
+""", [(7, 2)]
+    yield "reverse_cleanup", "E123", """struct Item: n uint
+Item.close(): n=0
+f() uint:
+ v=Item{4}
+ if true:
+  use p=&v
+  use q=&v
+ v.n
+""", [(6, 3), (8, 2)]
+    yield "separate_exits", "E123", """import std/vec
+f(c bool) uses alloc:
+ v=vec.new<uint>()
+ use p=&v
+ if c:
+  v.close()
+  return
+ v.close()
+""", [(4, 2), (7, 3)]
     yield "pointer_reads", "E130", """struct Raw: n uint
 Raw.close(): n=0
 Raw.ptr() *uint: &n
@@ -218,6 +253,25 @@ def main():
             results = [check(binary, path) for binary in binaries]
             sites = [sorted((line, col) for code, line, col in local.elements() if code == wanted_code)
                      for local, _, _ in results]
+            if name == "indirect_cleanup":
+                for _, _, rows in results:
+                    (row,) = map(json.loads, rows.elements())
+                    owner = dict(file=path.name, kind="owner_created", line=6, col=3)
+                    if row.get("mutation") != dict(file=path.name, line=5, col=3) or owner not in row["timeline"]:
+                        raise AssertionError(row)
+            if name == "view_cleanup":
+                for _, _, rows in results:
+                    (row,) = map(json.loads, rows.elements())
+                    end = dict(file=path.name, line=6, col=3)
+                    if row.get("mutation") != end or dict(end, kind="borrow_end") not in row["timeline"]:
+                        raise AssertionError(row)
+            if name in {"separate_exits", "reverse_cleanup"}:
+                earlier = [(8, 2), (6, 3)] if name == "separate_exits" else [(7, 3), (7, 3)]
+                for _, _, rows in results:
+                    pairs = sorted(((r["line"], r["col"]), (r["mutation"]["line"], r["mutation"]["col"]))
+                                   for r in map(json.loads, rows.elements()))
+                    if pairs != list(zip(expected, earlier, strict=True)):
+                        raise AssertionError(pairs)
             if results[0] != results[1] or any(actual != expected for actual in sites):
                 print(f"FAIL {name} {sites}, expected {expected}")
             else:

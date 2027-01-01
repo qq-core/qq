@@ -474,5 +474,11 @@ pkg drop_locals(w *LowerWalk,mark,end,origin,file,line,col,skip_p uint,pop bool=
    sp=w.cfg.places[skip_p];vp=w.cfg.places[v.place]
    if sp.root_kind==vp.root_kind&&sp.root==vp.root: continue
   if indirect||is_owns_ty(w.sm,v.ty):
-   record_op(w,SC_DROP,0,origin,file,line,col,0,NO,NO,v.place,v.stmt,v.ty,0,if v.managed: 1 else: 0)
+   at=SourceLoc{=file =line =col};stop=0
+   if indirect&&file==w.source.file&&line==w.source.line&&col==w.source.col:
+    // Use the keyword range for cleanup and keep the binding copy's point distinct.
+    s=w.sm.ctx.stmts[v.stmt]
+    at=SourceLoc{file=s.file line=s.line col=s.col}
+    stop=span_offset(w.sm,w.source.file,w.lines,s.file,s.line,s.col)+"use".len
+   record_op(w,SC_DROP,0,origin,at.file,at.line,at.col,stop,NO,NO,v.place,v.stmt,v.ty,0,if v.managed: 1 else: 0)
  if pop: w.locals.truncate(mark)

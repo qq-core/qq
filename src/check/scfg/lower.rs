@@ -241,7 +241,12 @@ impl<'a> Walker<'a> {
             let indirect = v.managed && matches!(self.c.types.get(v.ty), Ty::Ptr { .. }) && self.c.stmt_close.contains_key(&v.stmt);
             if indirect || !moved && self.facts.owns(v.ty) {
                 let drop = op(SC_DROP).data(SC_NO, SC_NO, v.place).aux(v.stmt.0).targets(v.ty.0, 0);
-                self.point(origin, span, drop.flag(v.managed));
+                let drop = drop.flag(v.managed);
+                if indirect && span == self.source_span {
+                    // Use the keyword range for cleanup and keep the binding copy's point distinct.
+                    let site = self.stmt_ref(v.stmt).1;
+                    self.record(origin, Span { end: site.start + "use".len() as u32, ..site }, drop);
+                } else { self.point(origin, span, drop); }
             }
         }
     }
