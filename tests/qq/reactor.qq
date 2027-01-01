@@ -6,16 +6,23 @@ test "reactor groups duplicate descriptors and updates one slot":
  p=net.poller()
  p.add(server.fd,net.POLL_IN); p.add(server.fd,net.POLL_OUT)
  assert(p.wait(1000)?==1)
- assert(p.revents(0)==0&&(p.revents(1)&net.POLL_OUT)!=0)
+ assert(p.revents(0)==0&&p.revents(1)==net.POLL_OUT)
+ // Observe the same read on both slots before restoring the write watch.
+ assert(p.set(1,server.fd,net.POLL_IN))
  _=client.write_str("x")?
- assert(server.poll_read(1000))
  assert(p.wait(1000)?==2)
- assert((p.revents(0)&net.POLL_IN)!=0&&(p.revents(1)&net.POLL_OUT)!=0)
+ assert(p.revents(0)==net.POLL_IN&&p.revents(1)==net.POLL_IN)
+ assert(p.set(1,server.fd,net.POLL_OUT))
+ assert(p.wait(1000)?==2)
+ assert(p.revents(0)==net.POLL_IN&&p.revents(1)==net.POLL_OUT)
  b byte[1]; assert(server.read_into(b[..])?==1&&b[0]=='x')
  assert(p.set(1,-1,0))
  _=client.write_str("y")?
- assert(p.wait(1000)?==1&&(p.revents(0)&net.POLL_IN)!=0&&p.revents(1)==0)
+ assert(p.wait(1000)?==1&&p.revents(0)==net.POLL_IN&&p.revents(1)==0)
+ assert(server.read_into(b[..])?==1&&b[0]=='y')
  p.clear(); p.add(server.fd,net.POLL_IN)
+ assert(p.len()==1&&p.wait(0)?==0)
  _=client.write_str("z")?
- assert(p.wait(1000)?==1&&(p.revents(0)&net.POLL_IN)!=0)
+ assert(p.wait(1000)?==1&&p.revents(0)==net.POLL_IN)
+ assert(server.read_into(b[..])?==1&&b[0]=='z')
  p.close(); server.close(); client.close(); ln.close()
