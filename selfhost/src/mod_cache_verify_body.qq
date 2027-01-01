@@ -58,7 +58,7 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    // Only a direct bit count may consume a change inside its argument.
    edit.calls=true
    return _expr(sm,a,b,none,true,edit)
-  if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_IN,EK_IF): return false
+  if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_CHAINED,EK_IN,EK_IF): return false
   if x.kind==EK_IDENT:
    // A bare constant must keep its checked value and spelling.
    if rk!=RK_LOCAL&&(rk!=RK_CONST||sm.einfo[a].r2!=0): return false
@@ -102,6 +102,13 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    if x.a in BO_EQ,BO_NE:
     if !_direct(sm,sm.einfo[x.b].ty)||!_direct(sm,sm.einfo[x.c].ty): return false
    _expr(sm,x.b,y.b,edits,exact)&&_expr(sm,x.c,y.c,edits,exact)
+  EK_CHAINED:
+   if !_narrow(edits)||ty!=T_BOOL||x.d!=y.d||x.b!=y.b||x.b!=x.d+1: return false
+   for i..x.d:
+    if ctx.ids[x.c+i]!=ctx.ids[y.c+i]: return false
+   for i..x.b:
+    if !_expr(sm,ctx.ids[x.a+i],ctx.ids[y.a+i],edits): return false
+   true
   EK_IN:
    if x.c!=y.c||!_direct(sm,sm.einfo[x.a].ty)||!_expr(sm,x.a,y.a,edits,exact): return false
    for i..x.c:

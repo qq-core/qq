@@ -323,6 +323,22 @@ def narrow(trial):
         require(trial.records() == seed, "a rejected literal replaced the checked generation")
 
 
+def chain(trial):
+    source = "offset(n uint) uint: if 1<=n+1<=5: 1 else: 5\n"
+    change(trial.main, ENTRY.replace("offset()", "offset(4)"))
+    change(trial.core, source)
+    build(trial, 7)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for old, new in (("<=5", "<=4"), ("+1", "+2")):
+        change(trial.core, source.replace(old, new))
+        build(trial, 1, BOUNDS)
+        require(trial.records() == seed, "a changed comparison operand replaced the checked graph")
+    change(trial.core, source.replace("<=5", "<5"))
+    build(trial, 1, BOUNDS)
+    require(trial.records() != seed, "a changed comparison operator kept the checked graph")
+
+
 def character(trial):
     source = "offset(c byte) uint: if c=='a': 2 else: 9\n"
     change(trial.main, ENTRY.replace("offset()", "offset('a')"))
@@ -376,6 +392,7 @@ def main():
         ("division", divisor, (" x=21/(3-n)",)),
         ("remainder assignment", divisor, (" x=21\n x%=3-n",)),
         ("mixed literals", mixed, ()),
+        ("chained comparison", chain, ()),
         ("character", character, ()),
         ("byte match", match_result, ()),
         ("earlier reflection", earlier_reflection, ()),
