@@ -3,51 +3,52 @@
 
 import std/_core_unsafe: copy_cstr
 import std/_dylib
-import std/_metal_rects
 import std/bytes
 import std/gfx
 import std/str
 import std/vec
 
-const _FMT_RGBA8 uint = 70
-const _TEX_USAGE uint = 5 // MTLTextureUsageShaderRead (1) | MTLTextureUsageRenderTarget (4)
-const _STOR_SHARED uint = 0
-const _LOAD_DONT_CARE uint = 0
-const _STORE_STORE uint = 1
-const _PRIM_TRI uint = 3
-const _PRIM_STRIP uint = 4
-const _BLEND_ADD uint = 0
-const _FAC_ONE uint = 1
-const _FAC_SRC_A uint = 4
-const _FAC_INV_SRC_A uint = 5
-const _MAX_DIM uint = 16384
+const _FMT_RGBA8 uint=70
+const _TEX_USAGE uint=5 // MTLTextureUsageShaderRead (1) | MTLTextureUsageRenderTarget (4)
+const _STOR_SHARED uint=0
+const _LOAD_DONT_CARE uint=0
+const _STORE_STORE uint=1
+const _PRIM_TRI uint=3
+const _PRIM_STRIP uint=4
+const _BLEND_ADD uint=0
+const _FAC_ONE uint=1
+const _FAC_SRC_A uint=4
+const _FAC_INV_SRC_A uint=5
+const _MAX_DIM uint=16384
+const _INIT_RECTS uint=256
+const _MAX_RECTS uint=1 <<22
 
-type MetalErr = no_device | no_queue | shader_err | pipeline_err | alloc_err | bad_size
+type MetalErr=no_device|no_queue|shader_err|pipeline_err|alloc_err|bad_size
 
 /// Offscreen Metal GPU instanced-SDF renderer.
 @zero_valid struct MetalCtx:
- w, h uint
+ w,h uint
  // A nonzero device is installed only after the runtime table is published.
- _dev, _queue, _clear_pipe, _sdf_pipe uint
- _font_buf, _rect_buf, _rect_ptr, _rect_cap, _tex, _rpd uint
+ _dev,_queue,_clear_pipe,_sdf_pipe uint
+ _font_buf,_rect_buf,_rect_ptr,_rect_cap,_tex,_rpd uint
 
-pkg struct MtlRegion: ox, oy, oz, w, h, d uint
+pkg struct MtlRegion: ox,oy,oz,w,h,d uint
 
 struct _Fn0: f fn() uint
 struct _Fn1: f fn(uint) uint
 struct _FnPop: f fn(uint)
-struct _FnM0: f fn(uint, uint) uint
-struct _FnM1: f fn(uint, uint, uint) uint
-struct _FnM2: f fn(uint, uint, uint, uint) uint
-struct _FnM3: f fn(uint, uint, uint, uint, uint) uint
-struct _FnM4: f fn(uint, uint, uint, uint, uint, uint) uint
-struct _FnM4v: f fn(uint, uint, uint, uint, uint, uint)
+struct _FnM0: f fn(uint,uint) uint
+struct _FnM1: f fn(uint,uint,uint) uint
+struct _FnM2: f fn(uint,uint,uint,uint) uint
+struct _FnM3: f fn(uint,uint,uint,uint,uint) uint
+struct _FnM4: f fn(uint,uint,uint,uint,uint,uint) uint
+struct _FnM4v: f fn(uint,uint,uint,uint,uint,uint)
 
 struct _Rt:
- p_msg, p_cls, p_sel, p_dev, p_push, p_pop uint
- s_rel, s_name, s_utf8, s_str_utf8, s_cmd, s_enc, s_pipe uint
- s_vb, s_fb, s_vbuf, s_fbuf, s_draw, s_draw_i uint
- s_end, s_com, s_wait, s_getb, s_cont, s_buf uint
+ p_msg,p_cls,p_sel,p_dev,p_push,p_pop uint
+ s_rel,s_name,s_utf8,s_str_utf8,s_cmd,s_enc,s_pipe uint
+ s_vb,s_fb,s_vbuf,s_fbuf,s_draw,s_draw_i uint
+ s_end,s_com,s_wait,s_getb,s_cont,s_buf uint
 
 mut _rt _Rt
 mut _rt_init _dylib.Init=_dylib.init()
@@ -62,29 +63,29 @@ _register_sel(p uint,name str) uint uses mem: load(&p as const *_Fn1).f(name.ptr
 /// Registers a NUL-terminated selector name after `objc_ensure()` succeeds.
 pkg sel(name str) uint uses mem state: _register_sel(_rt.p_sel,name)
 /// Looks up an Objective-C class by NUL-terminated name after `objc_ensure()` succeeds.
-pkg cls(name str) uint uses mem state { p = _rt.p_cls; load(&p as const *_Fn1).f(name.ptr as uint) }
+pkg cls(name str) uint uses mem state {p=_rt.p_cls;load(&p as const *_Fn1).f(name.ptr as uint)}
 /// Opens an autorelease pool and returns the token for `pool_pop`.
-pkg pool_push() uint uses mem state { p = _rt.p_push; load(&p as const *_Fn0).f() }
+pkg pool_push() uint uses mem state {p=_rt.p_push;load(&p as const *_Fn0).f()}
 /// Drains the autorelease pool identified by the token.
-pkg pool_pop(pool uint) uses mem state { p = _rt.p_pop; load(&p as const *_FnPop).f(pool) }
+pkg pool_pop(pool uint) uses mem state {p=_rt.p_pop;load(&p as const *_FnPop).f(pool)}
 /// Returns the retained default Metal device or zero if unavailable.
-pkg default_dev() uint uses mem state { p = _rt.p_dev; load(&p as const *_Fn0).f() }
+pkg default_dev() uint uses mem state {p=_rt.p_dev;load(&p as const *_Fn0).f()}
 /// Sends an Objective-C message with no arguments and returns a machine word.
-pkg msg0(o, s uint) uint uses mem state { p = _rt.p_msg; load(&p as const *_FnM0).f(o, s) }
+pkg msg0(o,s uint) uint uses mem state {p=_rt.p_msg;load(&p as const *_FnM0).f(o,s)}
 /// Sends one machine-word argument to an Objective-C selector and returns a word.
-pkg msg1(o, s, a uint) uint uses mem state { p = _rt.p_msg; load(&p as const *_FnM1).f(o, s, a) }
+pkg msg1(o,s,a uint) uint uses mem state {p=_rt.p_msg;load(&p as const *_FnM1).f(o,s,a)}
 /// Sends two machine-word arguments to an Objective-C selector and returns a word.
-pkg msg2(o, s, a, b uint) uint uses mem state { p = _rt.p_msg; load(&p as const *_FnM2).f(o, s, a, b) }
+pkg msg2(o,s,a,b uint) uint uses mem state {p=_rt.p_msg;load(&p as const *_FnM2).f(o,s,a,b)}
 /// Sends three machine-word arguments to an Objective-C selector and returns a word.
-pkg msg3(o, s, a, b, c uint) uint uses mem state { p = _rt.p_msg; load(&p as const *_FnM3).f(o, s, a, b, c) }
+pkg msg3(o,s,a,b,c uint) uint uses mem state {p=_rt.p_msg;load(&p as const *_FnM3).f(o,s,a,b,c)}
 /// Sends four machine-word arguments to an Objective-C selector and returns a word.
-pkg msg4(o, s, a, b, c, d uint) uint uses mem state { p = _rt.p_msg; load(&p as const *_FnM4).f(o, s, a, b, c, d) }
+pkg msg4(o,s,a,b,c,d uint) uint uses mem state {p=_rt.p_msg;load(&p as const *_FnM4).f(o,s,a,b,c,d)}
 /// Calls a void Objective-C method with four machine-word arguments.
-pkg msg4v(o, s, a, b, c, d uint) uses mem state { p = _rt.p_msg; load(&p as const *_FnM4v).f(o, s, a, b, c, d) }
+pkg msg4v(o,s,a,b,c,d uint) uses mem state {p=_rt.p_msg;load(&p as const *_FnM4v).f(o,s,a,b,c,d)}
 /// Sends `release` to a nonzero Objective-C handle.
-pkg release(h uint) uses mem state { if h != 0: _ = msg0(h, _rt.s_rel) }
+pkg release(h uint) uses mem state {if h!=0: _=msg0(h,_rt.s_rel)}
 /// Creates an autoreleased NSString from a NUL-terminated UTF-8 pointer.
-pkg ns_str(cstr uint) uint uses mem state: msg1(cls("NSString\0"), _rt.s_str_utf8, cstr)
+pkg ns_str(cstr uint) uint uses mem state: msg1(cls("NSString\0"),_rt.s_str_utf8,cstr)
 
 /// Ensures the macOS ObjC/Foundation/Metal runtime bridge is loaded.
 pkg objc_ensure() bool uses io state sync:
@@ -133,76 +134,73 @@ _load_objc() bool uses io mem state:
  true
 
 _msl_source() str.Buf uses alloc:
- sb = str.buf_with_cap(3072)
- sb.push("#include <metal_stdlib>\nusing namespace metal;\n")
- sb.push("struct SdfRect{float x,y,w,h;float radius,border_w,soft,_pad;uint fill,border,clip_xy,clip_wh;uint glyph,flags,uv_xy,uv_wh;};\n")
- sb.push("struct VsOut{float4 pos[[position]];uint iid[[flat]];};\n")
- sb.push("static inline float4 unpack_rgba(uint c){return float4(float(c&255u),float((c>>8u)&255u),float((c>>16u)&255u),float((c>>24u)&255u))/255.0f;}\n")
- sb.push("static inline float sdf_rrect(float2 p,float2 hs,float rad){float r=clamp(rad,0.0f,min(hs.x,hs.y));float2 q=abs(p)-(hs-float2(r));return length(max(q,float2(0.0f)))+min(max(q.x,q.y),0.0f)-r;}\n")
- sb.push("vertex float4 clear_vs(uint vid[[vertex_id]]){return float4((vid==1u)?3.0f:-1.0f,(vid==2u)?3.0f:-1.0f,0.0f,1.0f);}\n")
- sb.push("fragment float4 clear_fs(constant uint &c[[buffer(0)]]){return unpack_rgba(c);}\n")
- sb.push("vertex VsOut sdf_vs(uint vid[[vertex_id]],uint iid[[instance_id]],constant float2 &vp[[buffer(0)]],device const SdfRect *rects[[buffer(1)]]){\n")
- sb.push(" VsOut o;o.iid=iid;SdfRect r=rects[iid];\n")
- sb.push(" float cx0=float(r.clip_xy&0xffffu),cy0=float(r.clip_xy>>16u),cw=float(r.clip_wh&0xffffu),ch=float(r.clip_wh>>16u);\n")
- sb.push(" float pad=(r.flags==2u)?(max(r.soft,0.5f)+1.0f):((r.flags==1u)?0.5f:1.0f);\n")
+ sb=str.buf_with_cap(3072)
+ sb.push("#include <metal_stdlib>\nusing namespace metal;\nstruct SdfRect{float x,y,w,h;")
+ sb.push("float radius,border_w,soft,_pad;uint fill,border,clip_xy,clip_wh;uint glyph,flags,uv_xy,uv_wh;};\n")
+ sb.push("struct VsOut{float4 pos[[position]];uint iid[[flat]];};\nstatic inline float4 unpack_rgba(uint c){")
+ sb.push("return float4(float(c&255u),float((c>>8u)&255u),float((c>>16u)&255u),float((c>>24u)&255u))/255.0f;}\n")
+ sb.push("static inline float sdf_rrect(float2 p,float2 hs,float rad){float r=clamp(rad,0.0f,min(hs.x,hs.y));")
+ sb.push("float2 q=abs(p)-(hs-float2(r));return length(max(q,float2(0.0f)))+min(max(q.x,q.y),0.0f)-r;}\n")
+ sb.push("vertex float4 clear_vs(uint vid[[vertex_id]]){return float4((vid==1u)?3.0f:-1.0f,(vid==2u)?3.0f:-1.0f,")
+ sb.push("0.0f,1.0f);}\nfragment float4 clear_fs(constant uint &c[[buffer(0)]]){return unpack_rgba(c);}\n")
+ sb.push("vertex VsOut sdf_vs(uint vid[[vertex_id]],uint iid[[instance_id]],constant float2 &vp[[buffer(0)]],")
+ sb.push("device const SdfRect *rects[[buffer(1)]]){\n VsOut o;o.iid=iid;SdfRect r=rects[iid];\n")
+ sb.push(" float cx0=float(r.clip_xy&0xffffu),cy0=float(r.clip_xy>>16u),cw=float(r.clip_wh&0xffffu),")
+ sb.push("ch=float(r.clip_wh>>16u);\n float pad=(r.flags==2u)?(max(r.soft,0.5f)+1.0f):((r.flags==1u)?0.5f:1.0f);\n")
  sb.push(" float qx0=max(r.x-pad,cx0),qy0=max(r.y-pad,cy0),qx1=min(r.x+r.w+pad,cx0+cw),qy1=min(r.y+r.h+pad,cy0+ch);\n")
- sb.push(" if(r.w<=0.0f||r.h<=0.0f||cw<=0.0f||ch<=0.0f||qx0>=qx1||qy0>=qy1){o.pos=float4(-2.0f,-2.0f,0.0f,1.0f);return o;}\n")
- sb.push(" float px=mix(qx0,qx1,float(vid&1u)),py=mix(qy0,qy1,float((vid>>1u)&1u));\n")
+ sb.push(" if(r.w<=0.0f||r.h<=0.0f||cw<=0.0f||ch<=0.0f||qx0>=qx1||qy0>=qy1){o.pos=float4(-2.0f,-2.0f,0.0f,1.0f);")
+ sb.push("return o;}\n float px=mix(qx0,qx1,float(vid&1u)),py=mix(qy0,qy1,float((vid>>1u)&1u));\n")
  sb.push(" o.pos=float4((px/vp.x)*2.0f-1.0f,1.0f-(py/vp.y)*2.0f,0.0f,1.0f);return o;\n}\n")
- sb.push("fragment float4 sdf_fs(VsOut v[[stage_in]],device const SdfRect *rects[[buffer(1)]],constant uint2 *font[[buffer(2)]]){\n")
- sb.push(" SdfRect r=rects[v.iid];float2 p=v.pos.xy;\n")
- sb.push(" float cx0=float(r.clip_xy&0xffffu),cy0=float(r.clip_xy>>16u),cw=float(r.clip_wh&0xffffu),ch=float(r.clip_wh>>16u);\n")
- sb.push(" if(p.x<cx0||p.y<cy0||p.x>=cx0+cw||p.y>=cy0+ch)discard_fragment();\n")
- sb.push(" float4 fill=unpack_rgba(r.fill);\n")
- sb.push(" if(r.flags==1u){\n")
- sb.push("  if(r.glyph>=96u||fill.a<=0.0f)discard_fragment();\n")
+ sb.push("fragment float4 sdf_fs(VsOut v[[stage_in]],device const SdfRect *rects[[buffer(1)]],")
+ sb.push("constant uint2 *font[[buffer(2)]]){\n SdfRect r=rects[v.iid];float2 p=v.pos.xy;\n")
+ sb.push(" float cx0=float(r.clip_xy&0xffffu),cy0=float(r.clip_xy>>16u),cw=float(r.clip_wh&0xffffu),")
+ sb.push("ch=float(r.clip_wh>>16u);\n if(p.x<cx0||p.y<cy0||p.x>=cx0+cw||p.y>=cy0+ch)discard_fragment();\n")
+ sb.push(" float4 fill=unpack_rgba(r.fill);\n if(r.flags==1u){\n  if(r.glyph>=96u||fill.a<=0.0f)discard_fragment();\n")
  sb.push("  float2 lp=p-float2(r.x,r.y);if(lp.x<0.0f||lp.y<0.0f||lp.x>=r.w||lp.y>=r.h)discard_fragment();\n")
  sb.push("  uint gx=min(uint(floor((lp.x*5.0f)/r.w)),4u),gy=min(uint(floor((lp.y*7.0f)/r.h)),6u);\n")
  sb.push("  uint bit=gy*5u+gx;uint2 fg=font[r.glyph];uint fw=(bit<32u)?fg.x:fg.y;\n")
  sb.push("  if(((fw>>(bit&31u))&1u)==0u)discard_fragment();return fill;\n }\n")
  sb.push(" float2 hs=float2(r.w,r.h)*0.5f;float d=sdf_rrect(p-(float2(r.x,r.y)+hs),hs,r.radius);\n")
- sb.push(" if(r.flags==2u){\n")
- sb.push("  float soft=max(r.soft,0.5f);float t=clamp((soft-d)/(2.0f*soft),0.0f,1.0f);\n")
+ sb.push(" if(r.flags==2u){\n  float soft=max(r.soft,0.5f);float t=clamp((soft-d)/(2.0f*soft),0.0f,1.0f);\n")
  sb.push("  float a=fill.a*(t*t*(3.0f-2.0f*t));if(a<=0.0f)discard_fragment();return float4(fill.rgb,a);\n }\n")
  sb.push(" float cov=clamp(0.5f-d,0.0f,1.0f);if(cov<=0.0f)discard_fragment();\n")
  sb.push(" float4 bdr=unpack_rgba(r.border);float bw=max(r.border_w,0.0f);\n")
  sb.push(" if(bw<=0.0f||bdr.a<=0.0f){float a=fill.a*cov;if(a<=0.0f)discard_fragment();return float4(fill.rgb,a);}\n")
  sb.push(" float cov_in=min(clamp(0.5f-(d+bw),0.0f,1.0f),cov);\n")
  sb.push(" float fa=fill.a*cov_in,ba=bdr.a*(cov-cov_in),at=fa+ba;if(at<=0.0f)discard_fragment();\n")
- sb.push(" return float4((fill.rgb*fa+bdr.rgb*ba)/at,min(at,1.0f));\n}\n")
- sb.push_byte(0)
+ sb.push(" return float4((fill.rgb*fa+bdr.rgb*ba)/at,min(at,1.0f));\n}\n\0")
  sb
 
-_make_pipe(dev, lib uint, vname, fname str, blend bool) uint uses mem:
- vs = msg1(lib, sel("newFunctionWithName:\0"), ns_str(vname.ptr as uint))
- fs = msg1(lib, sel("newFunctionWithName:\0"), ns_str(fname.ptr as uint))
- if vs == 0 || fs == 0 { release(vs); release(fs); return 0 }
- pd = msg0(msg0(cls("MTLRenderPipelineDescriptor\0"), sel("alloc\0")), sel("init\0"))
- if pd == 0 { release(vs); release(fs); return 0 }
- _ = msg1(pd, sel("setVertexFunction:\0"), vs)
- _ = msg1(pd, sel("setFragmentFunction:\0"), fs)
- att0 = msg1(msg0(pd, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
- _ = msg1(att0, sel("setPixelFormat:\0"), _FMT_RGBA8)
+_make_pipe(dev,lib uint,vname,fname str,blend bool) uint uses mem:
+ vs=msg1(lib,sel("newFunctionWithName:\0"),ns_str(vname.ptr as uint))
+ fs=msg1(lib,sel("newFunctionWithName:\0"),ns_str(fname.ptr as uint))
+ if vs==0||fs==0 {release(vs);release(fs);return 0}
+ pd=msg0(msg0(cls("MTLRenderPipelineDescriptor\0"),sel("alloc\0")),sel("init\0"))
+ if pd==0 {release(vs);release(fs);return 0}
+ _=msg1(pd,sel("setVertexFunction:\0"),vs)
+ _=msg1(pd,sel("setFragmentFunction:\0"),fs)
+ att0=msg1(msg0(pd,sel("colorAttachments\0")),sel("objectAtIndexedSubscript:\0"),0)
+ _=msg1(att0,sel("setPixelFormat:\0"),_FMT_RGBA8)
  if blend:
-  _ = msg1(att0, sel("setBlendingEnabled:\0"), 1)
-  _ = msg1(att0, sel("setRgbBlendOperation:\0"), _BLEND_ADD)
-  _ = msg1(att0, sel("setAlphaBlendOperation:\0"), _BLEND_ADD)
-  _ = msg1(att0, sel("setSourceRGBBlendFactor:\0"), _FAC_SRC_A)
-  _ = msg1(att0, sel("setDestinationRGBBlendFactor:\0"), _FAC_INV_SRC_A)
-  _ = msg1(att0, sel("setSourceAlphaBlendFactor:\0"), _FAC_ONE)
-  _ = msg1(att0, sel("setDestinationAlphaBlendFactor:\0"), _FAC_INV_SRC_A)
- err uint = 0
- pipe = msg2(dev, sel("newRenderPipelineStateWithDescriptor:error:\0"), pd, &err as uint)
- release(pd); release(vs); release(fs)
+  _=msg1(att0,sel("setBlendingEnabled:\0"),1)
+  _=msg1(att0,sel("setRgbBlendOperation:\0"),_BLEND_ADD)
+  _=msg1(att0,sel("setAlphaBlendOperation:\0"),_BLEND_ADD)
+  _=msg1(att0,sel("setSourceRGBBlendFactor:\0"),_FAC_SRC_A)
+  _=msg1(att0,sel("setDestinationRGBBlendFactor:\0"),_FAC_INV_SRC_A)
+  _=msg1(att0,sel("setSourceAlphaBlendFactor:\0"),_FAC_ONE)
+  _=msg1(att0,sel("setDestinationAlphaBlendFactor:\0"),_FAC_INV_SRC_A)
+ err uint=0
+ pipe=msg2(dev,sel("newRenderPipelineStateWithDescriptor:error:\0"),pd,&err as uint)
+ release(pd);release(vs);release(fs)
  pipe
 
 /// Returns `true` if a Metal GPU device is available on this host.
 available() bool uses io state sync:
  if !objc_ensure(): return false
  trust:
-  pool = pool_push()
-  dev = default_dev()
-  ok = dev != 0
+  pool=pool_push()
+  dev=default_dev()
+  ok=dev!=0
   if ok: release(dev)
   pool_pop(pool)
   ok
@@ -211,70 +209,70 @@ available() bool uses io state sync:
 MetalCtx.close() uses alloc io state:
  if _dev==0: return
  trust:
-  pool = pool_push()
-  release(_rpd); _rpd = 0
-  release(_tex); _tex = 0
-  release(_rect_buf); _rect_buf = 0; _rect_ptr = 0; _rect_cap = 0
-  release(_font_buf); _font_buf = 0
-  release(_sdf_pipe); _sdf_pipe = 0
-  release(_clear_pipe); _clear_pipe = 0
-  release(_queue); _queue = 0
-  release(_dev); _dev = 0
+  pool=pool_push()
+  release(_rpd);_rpd=0
+  release(_tex);_tex=0
+  release(_rect_buf);_rect_buf=0;_rect_ptr=0;_rect_cap=0
+  release(_font_buf);_font_buf=0
+  release(_sdf_pipe);_sdf_pipe=0
+  release(_clear_pipe);_clear_pipe=0
+  release(_queue);_queue=0
+  release(_dev);_dev=0
   pool_pop(pool)
 
 /// Initializes an offscreen `w x h` RGBA8 Metal GPU instanced-SDF renderer.
 init(w,h uint) MetalCtx!MetalErr uses alloc io state sync:
- if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: fail bad_size
+ if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
  if !objc_ensure(): fail no_device
- src = _msl_source()
- ctx = MetalCtx{=w, =h}
- err_code uint = 0
+ src=_msl_source()
+ ctx=MetalCtx{=w, =h}
+ err_code uint=0
  trust:
-  pool = pool_push()
-  dev = default_dev()
-  if dev == 0: err_code = 1
+  pool=pool_push()
+  dev=default_dev()
+  if dev==0: err_code=1
   else:
-   ctx._dev = dev
-   q = msg0(dev, sel("newCommandQueue\0"))
-   if q == 0: err_code = 2
+   ctx._dev=dev
+   q=msg0(dev,sel("newCommandQueue\0"))
+   if q==0: err_code=2
    else:
-    ctx._queue = q
-    nserr uint = 0
-    lib = msg3(dev, sel("newLibraryWithSource:options:error:\0"), ns_str(src.ptr as uint), 0, &nserr as uint)
-    if lib == 0: err_code = 3
+    ctx._queue=q
+    nserr uint=0
+    lib=msg3(dev,sel("newLibraryWithSource:options:error:\0"),ns_str(src.ptr as uint),0,&nserr as uint)
+    if lib==0: err_code=3
     else:
-     cp = _make_pipe(dev, lib, "clear_vs\0", "clear_fs\0", false)
-     sp = _make_pipe(dev, lib, "sdf_vs\0", "sdf_fs\0", true)
+     cp=_make_pipe(dev,lib,"clear_vs\0","clear_fs\0",false)
+     sp=_make_pipe(dev,lib,"sdf_vs\0","sdf_fs\0",true)
      release(lib)
-     if cp == 0 || sp == 0 { release(cp); release(sp); err_code = 4 }
+     if cp==0||sp==0 {release(cp);release(sp);err_code=4}
      else:
-      ctx._clear_pipe = cp; ctx._sdf_pipe = sp
-      fbuf = msg3(dev, sel("newBufferWithBytes:length:options:\0"), gfx.FONT_5X7.ptr as uint, 768, _STOR_SHARED)
-      init_cap uint = 256
-      rbuf = msg2(dev, _rt.s_buf, init_cap * 64, _STOR_SHARED)
-      td = msg4(cls("MTLTextureDescriptor\0"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:\0"), _FMT_RGBA8, w, h, 0)
-      tex uint = 0
-      if td != 0:
-       _ = msg1(td, sel("setUsage:\0"), _TEX_USAGE)
-       _ = msg1(td, sel("setStorageMode:\0"), _STOR_SHARED)
-       tex = msg1(dev, sel("newTextureWithDescriptor:\0"), td)
-      rpd = msg0(msg0(cls("MTLRenderPassDescriptor\0"), sel("alloc\0")), sel("init\0"))
-      if fbuf == 0 || rbuf == 0 || tex == 0 || rpd == 0:
-       release(fbuf); release(rbuf); release(tex); release(rpd); err_code = 5
+      ctx._clear_pipe=cp;ctx._sdf_pipe=sp
+      fbuf=msg3(dev,sel("newBufferWithBytes:length:options:\0"),gfx.FONT_5X7.ptr as uint,768,_STOR_SHARED)
+      rbuf=msg2(dev,_rt.s_buf,_INIT_RECTS * 64,_STOR_SHARED)
+      td=msg4(cls("MTLTextureDescriptor\0"),sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:\0"),
+       _FMT_RGBA8,w,h,0)
+      tex uint=0
+      if td!=0:
+       _=msg1(td,sel("setUsage:\0"),_TEX_USAGE)
+       _=msg1(td,sel("setStorageMode:\0"),_STOR_SHARED)
+       tex=msg1(dev,sel("newTextureWithDescriptor:\0"),td)
+      rpd=msg0(msg0(cls("MTLRenderPassDescriptor\0"),sel("alloc\0")),sel("init\0"))
+      if fbuf==0||rbuf==0||tex==0||rpd==0:
+       release(fbuf);release(rbuf);release(tex);release(rpd);err_code=5
       else:
-       att0 = msg1(msg0(rpd, sel("colorAttachments\0")), sel("objectAtIndexedSubscript:\0"), 0)
-       _ = msg1(att0, sel("setTexture:\0"), tex)
-       _ = msg1(att0, sel("setLoadAction:\0"), _LOAD_DONT_CARE)
-       _ = msg1(att0, sel("setStoreAction:\0"), _STORE_STORE)
-       ctx._font_buf = fbuf; ctx._rect_buf = rbuf
-       ctx._rect_ptr = msg0(rbuf, _rt.s_cont)
-       ctx._rect_cap = init_cap; ctx._tex = tex; ctx._rpd = rpd
+       att0=msg1(msg0(rpd,sel("colorAttachments\0")),sel("objectAtIndexedSubscript:\0"),0)
+       _=msg1(att0,sel("setTexture:\0"),tex)
+       _=msg1(att0,sel("setLoadAction:\0"),_LOAD_DONT_CARE)
+       _=msg1(att0,sel("setStoreAction:\0"),_STORE_STORE)
+       ctx._font_buf=fbuf;ctx._rect_buf=rbuf
+       ctx._rect_ptr=msg0(rbuf,_rt.s_cont)
+       ctx._rect_cap=_INIT_RECTS;ctx._tex=tex;ctx._rpd=rpd
   pool_pop(pool)
- if err_code != 0:
-  if err_code == 1: fail no_device
-  elif err_code == 2: fail no_queue
-  elif err_code == 3: fail shader_err
-  elif err_code == 4: fail pipeline_err
+ if err_code!=0:
+  if err_code==1: fail no_device
+  elif err_code==2: fail no_queue
+  elif err_code==3: fail shader_err
+  elif err_code==4: fail pipeline_err
   else: fail alloc_err
  ctx
 
@@ -288,64 +286,80 @@ MetalCtx.device_name() str.Buf uses alloc io state:
   pool_pop(pool)
   out
 
+_rect_capacity(cur,want uint) uint:
+ if want > _MAX_RECTS: return 0
+ ncap=if cur==0: _INIT_RECTS else: cur
+ while ncap < want: ncap*=2
+ if ncap > _MAX_RECTS: _MAX_RECTS else: ncap
+
 /// Renders `rects` in one instanced Metal GPU draw call into `out_rgba` (`w * h * 4` bytes).
-MetalCtx.render(rects []gfx.SdfRect, clear_rgba word, out_rgba []byte) !MetalErr uses alloc io state:
- if rects.len > _metal_rects.MAX_RECTS: fail bad_size
- if _dev == 0 || _queue == 0 || _tex == 0: fail no_device
- if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: fail bad_size
- need = w * h * 4
+MetalCtx.render(rects []gfx.SdfRect,clear_rgba word,out_rgba []byte) !MetalErr uses alloc io state:
+ if rects.len > _MAX_RECTS: fail bad_size
+ if _dev==0||_queue==0||_tex==0: fail no_device
+ if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
+ need=w * h * 4
  if out_rgba.len < need: fail bad_size
- ok = trust:
-  pool = pool_push()
-  good = true
+ ok=trust:
+  pool=pool_push()
+  good=true
   if rects.len > _rect_cap:
-   ncap=_metal_rects.capacity(_rect_cap,rects.len)
-   if ncap == 0: good = false
+   ncap=_rect_capacity(_rect_cap,rects.len)
+   if ncap==0: good=false
    else:
-    nb = msg2(_dev, _rt.s_buf, ncap * 64, _STOR_SHARED)
-    if nb == 0: good = false
-    else { release(_rect_buf); _rect_buf = nb; _rect_ptr = msg0(nb, _rt.s_cont); _rect_cap = ncap }
-  if good && rects.len > 0:
+    nb=msg2(_dev,_rt.s_buf,ncap * 64,_STOR_SHARED)
+    if nb==0: good=false
+    else {release(_rect_buf);_rect_buf=nb;_rect_ptr=msg0(nb,_rt.s_cont);_rect_cap=ncap}
+  if good&&rects.len > 0:
    // The Metal buffer owns the mapped memory for the duration of the copy.
    contents uint=_rect_ptr
    if contents==0: good=false
    else: memcpy(contents as *gfx.SdfRect,rects.ptr,rects.len * 64)
   if good:
-   cb = msg0(_queue, _rt.s_cmd)
-   enc = if cb != 0: msg1(cb, _rt.s_enc, _rpd) else: 0
-   if enc == 0: good = false
+   cb=msg0(_queue,_rt.s_cmd)
+   enc=if cb!=0: msg1(cb,_rt.s_enc,_rpd) else: 0
+   if enc==0: good=false
    else:
-    cc word = clear_rgba
-    _ = msg1(enc, _rt.s_pipe, _clear_pipe)
-    _ = msg3(enc, _rt.s_fb, &cc as uint, 4, 0)
-    _ = msg3(enc, _rt.s_draw, _PRIM_TRI, 0, 3)
+    cc word=clear_rgba
+    _=msg1(enc,_rt.s_pipe,_clear_pipe)
+    _=msg3(enc,_rt.s_fb,&cc as uint,4,0)
+    _=msg3(enc,_rt.s_draw,_PRIM_TRI,0,3)
     if rects.len > 0:
-     vp f32[2] = [w as f32, h as f32]
-     _ = msg1(enc, _rt.s_pipe, _sdf_pipe)
-     _ = msg3(enc, _rt.s_vb, vp.ptr as uint, 8, 0)
-     _ = msg3(enc, _rt.s_vbuf, _rect_buf, 0, 1)
-     _ = msg3(enc, _rt.s_fbuf, _rect_buf, 0, 1)
-     _ = msg3(enc, _rt.s_fbuf, _font_buf, 0, 2)
-     _ = msg4(enc, _rt.s_draw_i, _PRIM_STRIP, 0, 4, rects.len)
-    _ = msg0(enc, _rt.s_end)
-    _ = msg0(cb, _rt.s_com)
-    _ = msg0(cb, _rt.s_wait)
-    reg = MtlRegion{=w, =h, d = 1}
-    msg4v(_tex, _rt.s_getb, out_rgba.ptr as uint, w * 4, &reg as uint, 0)
+     vp f32[2]=[w as f32,h as f32]
+     _=msg1(enc,_rt.s_pipe,_sdf_pipe)
+     _=msg3(enc,_rt.s_vb,vp.ptr as uint,8,0)
+     _=msg3(enc,_rt.s_vbuf,_rect_buf,0,1)
+     _=msg3(enc,_rt.s_fbuf,_rect_buf,0,1)
+     _=msg3(enc,_rt.s_fbuf,_font_buf,0,2)
+     _=msg4(enc,_rt.s_draw_i,_PRIM_STRIP,0,4,rects.len)
+    _=msg0(enc,_rt.s_end)
+    _=msg0(cb,_rt.s_com)
+    _=msg0(cb,_rt.s_wait)
+    reg=MtlRegion{=w, =h,d=1}
+    msg4v(_tex,_rt.s_getb,out_rgba.ptr as uint,w * 4,&reg as uint,0)
   pool_pop(pool)
   good
  if !ok: fail alloc_err
 
 /// Renders `dl` in one instanced Metal GPU draw call into `out_rgba` (`w * h * 4` bytes).
-MetalCtx.render_dl(dl const *gfx.DrawList, clear_rgba word, out_rgba []byte) !MetalErr uses alloc io state:
- render(dl.as_rects(), clear_rgba, out_rgba)?
+MetalCtx.render_dl(dl const *gfx.DrawList,clear_rgba word,out_rgba []byte) !MetalErr uses alloc io state:
+ render(dl.as_rects(),clear_rgba,out_rgba)?
 
-_ch_diff(a, b byte) uint: if a >= b: (a - b) as uint else: (b - a) as uint
+_ch_diff(a,b byte) uint: if a>=b: (a - b) as uint else: (b - a) as uint
+
+test "metal rect buffer capacity cap avoids overflow and unbounded growth":
+ assert(_rect_capacity(0,0)==256)
+ assert(_rect_capacity(256,256)==256)
+ assert(_rect_capacity(256,280)==512)
+ assert(_rect_capacity(256,_MAX_RECTS)==_MAX_RECTS)
+ assert(_rect_capacity(_MAX_RECTS - 1,_MAX_RECTS)==_MAX_RECTS)
+ assert(_rect_capacity(256,_MAX_RECTS+1)==0)
+ assert(_rect_capacity(256,0xffff_ffff_ffff_ffff)==0)
+ assert(_rect_capacity(0xffff_ffff_ffff_ffff,16)==_MAX_RECTS)
 
 test "metal instanced-sdf gpu render":
- assert(gfx.SdfRect.size == 64)
- bad_hit = false
- _ = init(0, 16) !bad_size { bad_hit = true; MetalCtx{} } !_: MetalCtx{}
+ assert(gfx.SdfRect.size==64)
+ bad_hit=false
+ _=init(0,16) !bad_size {bad_hit=true;MetalCtx{}} !_: MetalCtx{}
  assert(bad_hit)
  empty_ctx=MetalCtx{}
  empty_rects gfx.SdfRect[1]
@@ -355,53 +369,53 @@ test "metal instanced-sdf gpu render":
  empty_ctx.close()
  assert(closed_hit)
  if !available():
-  absent = false
-  _ = init(64, 48) !no_device { absent = true; MetalCtx{} } !_: MetalCtx{}
+  absent=false
+  _=init(64,48) !no_device {absent=true;MetalCtx{}} !_: MetalCtx{}
   assert(absent)
   return
- ctx = init(64, 48)?
- dev_name = ctx.device_name()
+ ctx=init(64,48)?
+ dev_name=ctx.device_name()
  assert(dev_name.len > 0)
- dl = gfx.draw_list_new(16)
- bg = gfx.rgb(18, 21, 28)
- dl.shadow(6.0, 8.0, 52.0, 32.0, 6.0, 4.0, gfx.rgba(0, 0, 0, 128))
- dl.rrect(6.0, 6.0, 52.0, 32.0, 6.0, gfx.rgb(32, 42, 64), gfx.rgb(80, 140, 255), 1.5)
- dl.push_clip(10.0, 10.0, 40.0, 20.0)
- dl.text(12.0, 16.0, "QQ 0.7", gfx.rgb(240, 244, 255), 1.0)
+ dl=gfx.draw_list_new(16)
+ bg=gfx.rgb(18,21,28)
+ dl.shadow(6.0,8.0,52.0,32.0,6.0,4.0,gfx.rgba(0,0,0,128))
+ dl.rrect(6.0,6.0,52.0,32.0,6.0,gfx.rgb(32,42,64),gfx.rgb(80,140,255),1.5)
+ dl.push_clip(10.0,10.0,40.0,20.0)
+ dl.text(12.0,16.0,"QQ 0.7",gfx.rgb(240,244,255),1.0)
  dl.pop_clip()
- gpu1 = vec.zeros<byte>(64 * 48 * 4)
- gpu2 = vec.zeros<byte>(64 * 48 * 4)
- ctx.render_dl(&dl, bg, gpu1.as_slice())?
- ctx.render_dl(&dl, bg, gpu2.as_slice())?
- g = gpu1.as_slice()
- assert(bytes.eq(g, gpu2.as_slice()))
- o_bg = (2 * 64 + 2) * 4
- assert(g[o_bg] == 18 && g[o_bg + 1] == 21 && g[o_bg + 2] == 28 && g[o_bg + 3] == 255)
- o_in = (30 * 64 + 20) * 4
- assert(g[o_in] == 32 && g[o_in + 1] == 42 && g[o_in + 2] == 64 && g[o_in + 3] == 255)
- o_gl = (16 * 64 + 13) * 4
- assert(g[o_gl] == 240 && g[o_gl + 1] == 244 && g[o_gl + 2] == 255 && g[o_gl + 3] == 255)
- o_sh = (41 * 64 + 32) * 4
- assert(g[o_sh] < 18 && g[o_sh + 3] == 255)
- fb = gfx.fb_new(64, 48)
+ gpu1=vec.zeros<byte>(64 * 48 * 4)
+ gpu2=vec.zeros<byte>(64 * 48 * 4)
+ ctx.render_dl(&dl,bg,gpu1.as_slice())?
+ ctx.render_dl(&dl,bg,gpu2.as_slice())?
+ g=gpu1.as_slice()
+ assert(bytes.eq(g,gpu2.as_slice()))
+ o_bg=(2 * 64+2) * 4
+ assert(g[o_bg]==18&&g[o_bg+1]==21&&g[o_bg+2]==28&&g[o_bg+3]==255)
+ o_in=(30 * 64+20) * 4
+ assert(g[o_in]==32&&g[o_in+1]==42&&g[o_in+2]==64&&g[o_in+3]==255)
+ o_gl=(16 * 64+13) * 4
+ assert(g[o_gl]==240&&g[o_gl+1]==244&&g[o_gl+2]==255&&g[o_gl+3]==255)
+ o_sh=(41 * 64+32) * 4
+ assert(g[o_sh] < 18&&g[o_sh+3]==255)
+ fb=gfx.fb_new(64,48)
  fb.clear(bg)
  fb.rasterize(&dl)
- c = fb.as_bytes()
- match_px uint = 0
+ c=fb.as_bytes()
+ match_px uint=0
  for p..(64 * 48):
-  o = p * 4
-  if _ch_diff(g[o], c[o]) <= 3 && _ch_diff(g[o + 1], c[o + 1]) <= 3 && _ch_diff(g[o + 2], c[o + 2]) <= 3 && _ch_diff(g[o + 3], c[o + 3]) <= 3:
+  o=p * 4
+  if _ch_diff(g[o],c[o]) <=3&&_ch_diff(g[o+1],c[o+1]) <=3&&_ch_diff(g[o+2],c[o+2]) <=3&&_ch_diff(g[o+3],c[o+3]) <=3:
    match_px++
- assert(match_px * 100 >= 64 * 48 * 99)
+ assert(match_px * 100>=64 * 48 * 99)
  // Verify clear-only (0 rects, translucent alpha), bad_size output check, and >256 rect buffer growth.
- empty_r = dl.as_rects()[..0]
- ctx.render(empty_r, gfx.rgba(10, 20, 30, 128), gpu2.as_slice())?
- g2 = gpu2.as_slice()
- assert(g2[0] == 10 && g2[1] == 20 && g2[2] == 30 && g2[3] == 128)
- short_hit = false
- ctx.render(empty_r, bg, gpu2.as_slice()[..16]) !bad_size { short_hit = true } !_: {}
+ empty_r=dl.as_rects()[..0]
+ ctx.render(empty_r,gfx.rgba(10,20,30,128),gpu2.as_slice())?
+ g2=gpu2.as_slice()
+ assert(g2[0]==10&&g2[1]==20&&g2[2]==30&&g2[3]==128)
+ short_hit=false
+ ctx.render(empty_r,bg,gpu2.as_slice()[..16]) !bad_size {short_hit=true} !_: {}
  assert(short_hit)
- dl_big = gfx.draw_list_new(300)
- for i..280: dl_big.rect(((i % 28) * 2) as f32, ((i / 28) * 4) as f32, 2.0, 3.0, gfx.rgb(200, 100, 50))
- ctx.render_dl(&dl_big, bg, gpu2.as_slice())?
- assert(g2[0] == 200 && g2[1] == 100 && g2[2] == 50 && g2[3] == 255 && ctx._rect_cap >= 512)
+ dl_big=gfx.draw_list_new(300)
+ for i..280: dl_big.rect(((i%28) * 2) as f32,((i/28) * 4) as f32,2.0,3.0,gfx.rgb(200,100,50))
+ ctx.render_dl(&dl_big,bg,gpu2.as_slice())?
+ assert(g2[0]==200&&g2[1]==100&&g2[2]==50&&g2[3]==255&&ctx._rect_cap>=512)
