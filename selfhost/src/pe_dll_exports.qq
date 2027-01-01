@@ -30,7 +30,8 @@ _fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
 
 Reader._file(rva,size uint) ?FileRange:
  if _fits(headers,rva,size): return FileRange{off=rva len=headers-rva}
- for s in sections:
+ for i..sections.len:
+  s=&sections[i]
   if rva<s.rva: continue
   local=rva-s.rva
   if _fits(s.raw,local,size): return FileRange{off=s.off+local len=s.raw-local}
@@ -38,7 +39,7 @@ Reader._file(rva,size uint) ?FileRange:
 
 Reader._section(rva uint) ?uint:
  for i..sections.len:
-  s=sections[i]
+  s=&sections[i]
   if rva>=s.rva&&rva-s.rva<s.size: return i
  none
 
@@ -192,6 +193,7 @@ Reader._cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io:
 
 pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
  lo=0;hi=nname
+ prefetch=!repeat&&dir_size>cache.len
  word byte[4]
  while lo<hi:
   i=lo+(hi-lo)/2
@@ -209,4 +211,11 @@ pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
    s=_section(rva) else: fail bad_pe
    // PE export entries carry addresses and have no declaration type.
    return if (sections[s].flags&0x20000000)!=0: .executable else: .data
+  // Reuse the section buffer once the remaining name pointers fit.
+  // Keep only the bytes read. _view fetches any missing pointers.
+  if prefetch&&hi-lo>1&&(hi-lo)*4<=cache.len:
+   start=names_off+4*lo
+   got=f.pread(cache[..(hi-lo)*4],start) !_: 0
+   cache.truncate(got)
+   prefetch=false
  .missing
