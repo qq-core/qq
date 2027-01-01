@@ -100,16 +100,15 @@ pkg arms(ctx const *Ctx,id uint) ?Arms:
 struct Exit: block,value uint
 
 // Leave the builder on the false edge. Only that path evaluates the next condition.
-_split(b *Builder,cond_id,eid,last,lid uint,ty byte,loc ir.SourceLoc) ?Exit uses alloc mem:
+_split(b *Builder,cond_id,lid,source uint,body,last ir.Span,loc ir.SourceLoc) ?Exit uses alloc mem:
  split=mirv2_bridge_option.condition(b,cond_id,lid!=NO,loc) else: return none
  if lid==NO: spill(b,loc)
  before=b.initialized.len
- yes=mirv2_bridge_option.bind(b,split,lid,loc,expr=eid) else: return none
- value=mirv2_bridge_expr.lower(b,eid) else: return none
- if b.m.code[value].ty!=ty: return none
+ yes=mirv2_bridge_option.bind(b,split,lid,loc,body) else: return none
+ value=mirv2_bridge_match.arm_value(b,body.first,body.count,source,loc) else: return none
  end=b.block
  b.initialized.len=before
- no=mirv2_bridge_order.arm(b,split.guard,positive=false,expr=last)
+ no=mirv2_bridge_order.arm(b,split.guard,last,positive=false)
  mirv2_bridge_option.finish(b,split,yes,no,loc)
  Exit{end,value}
 
@@ -127,34 +126,41 @@ _guarded(b *Builder,cond,first,count uint,ty byte,loc ir.SourceLoc) ?uint uses a
  payload
 
 /// Carry a scalar value out of exactly one evaluated arm.
-pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint=NO) ?uint uses alloc mem:
+pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint) ?uint uses alloc mem:
  ctx=b.sm.ctx
  d=ctx.ifs[id]
- if d.has_bind&&eid!=NO:
+ if d.has_bind:
   cond=patterns.guarded_input(b.sm,eid)
   if cond!=NO:
    if drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0: return none
    return _guarded(b,cond,d.eb_s,d.eb_n,ty,loc)
- pair=_ends(ctx,d) else: return none
- if drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0||drop_plan.stmt_acts(b.sm,ctx.ids[d.eb_s]).1!=0: return none
+ branches(b,id,b.sm.einfo[eid].ty,loc)
+
+// Match and conditional arms share the same scoped result conversion.
+// A return or trap ends its own path without supplying a join argument.
+pkg branches(b *Builder,id,source uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ty=mirv2_bridge_expr.scalar(source)
+ if ty==types.VOID: return none
+ d=b.sm.ctx.ifs[id]
+ yes=ir.Span{first=d.th_s count=d.th_n}
+ no=ir.Span{first=d.eb_s count=d.eb_n}
  lid=if d.has_bind: b.sm.if_var[id] else: NO
- first=_split(b,pair.cond,pair.yes,if d.el_n==0: pair.no else: NO,lid,ty,loc) else: return none
+ first=_split(b,d.cond,lid,source,yes,if d.el_n==0: no else: ir.Span{},loc) else: return none
  before=b.initialized.len
  use more=Vec<Exit>{}
  for i in d.el_s..d.el_s+d.el_n:
-  current=b.sm.ctx
-  el=current.elifs[i]
-  expr=_single(current,el.b_s,el.b_n) else: return none
-  if drop_plan.stmt_acts(b.sm,current.ids[el.b_s]).1!=0: return none
+  el=b.sm.ctx.elifs[i]
+  body=ir.Span{first=el.b_s count=el.b_n}
   binding=if el.has_bind: b.sm.elif_var[i] else: NO
-  arm=_split(b,el.cond,expr,if i+1==d.el_s+d.el_n: pair.no else: NO,binding,ty,loc) else: return none
-  more.push(arm)
- right=mirv2_bridge_expr.lower(b,pair.no) else: return none
- if b.m.code[right].ty!=ty: return none
- no_end=b.block
+  last=if i+1==d.el_s+d.el_n: no else: ir.Span{}
+  arm=_split(b,el.cond,binding,source,body,last,loc) else: return none
+  if arm.block!=NO: more.push(arm)
+ right=mirv2_bridge_match.arm_value(b,no.first,no.count,source,loc) else: return none
+ end=b.block
  b.initialized.len=before
+ if first.block==NO&&more.len==0&&end==NO: return none
  join=b.begin([ty])
- b.jump(first.block,join,loc,[first.value])
+ if first.block!=NO: b.jump(first.block,join,loc,[first.value])
  for a in more: b.jump(a.block,join,loc,[a.value])
- b.jump(no_end,join,loc,[right])
+ if end!=NO: b.jump(end,join,loc,[right])
  b.m.blocks[join].first

@@ -99,7 +99,7 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc) ?uint uses alloc 
    return _lower(b,st.a,st.b,st.c,false,wanted,at,ty)
  if st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
-  return mirv2_bridge_logic.select(b,st.a,mirv2_bridge_expr.scalar(ty),at)
+  return mirv2_bridge_logic.branches(b,st.a,ty,at)
  if st.kind!=SK_EXPR:
   if !b.statement(sid,false)||b.block!=NO: return none
   return NO

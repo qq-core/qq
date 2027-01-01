@@ -355,3 +355,30 @@ main() int:
  assert(join.params==1&&join.term.kind==ir.RET)
  sum=body.code[join.term.value]
  assert(sum.op==ir.ADD&&sum.y==join.first&&body.code[sum.x].op==ir.LOAD)
+
+test "a conditional result excludes returning arms and branch locals from the join":
+ src=r"main() int:
+ n int=2
+ x=if n<0:
+  v=n-2
+  1-v
+ elif n==0:
+  return 33
+ else:
+  v=n*2
+  7+v
+ x+4
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH)
+ second=body.blocks[first.no.target].term
+ assert(second.kind==ir.BRANCH&&body.blocks[second.yes.target].term.kind==ir.RET)
+ left=body.blocks[first.yes.target].term
+ right=body.blocks[second.no.target].term
+ assert(left.kind==ir.JUMP&&right.kind==ir.JUMP)
+ assert(left.yes.target==right.yes.target&&left.yes.count==1&&right.yes.count==1)
+ join=body.blocks[left.yes.target]
+ assert(join.init.count==1&&join.params==1&&body.code[join.first].ty==types.I64)
+ assert(body.code[body.args[left.yes.first]].op==ir.SUB&&body.code[body.args[right.yes.first]].op==ir.ADD)
