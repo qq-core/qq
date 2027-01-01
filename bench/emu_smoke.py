@@ -466,7 +466,7 @@ def _map_linux64(
     data = binary.read_bytes()
     if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         raise RuntimeError("not little-endian ELF64")
-    expected = {"EM_AARCH64": 183, "EM_RISCV": 243}[machine]
+    expected = {"EM_AARCH64": 183, "EM_RISCV": 243, "EM_X86_64": 62}[machine]
     e_machine = struct.unpack_from("<H", data, 18)[0]
     if e_machine != expected:
         raise RuntimeError(f"expected {machine} ({expected}), got {e_machine}")

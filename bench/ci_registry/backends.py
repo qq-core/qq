@@ -46,6 +46,7 @@ def suites(c):
             *c.sh, "--require-ipv6", "--target", "x86_64-linux",
             "--target", "aarch64-linux", "--target", "riscv64-linux",
         ]),
+        ("test_linux_poll_retry", c.sh),
         ("test_linux_slab", c.sh),
         ("test_linux_stacks", c.sh),
         ("test_raw_checked_arithmetic", require_qemu),
