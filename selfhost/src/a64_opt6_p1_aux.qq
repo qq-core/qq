@@ -94,14 +94,14 @@ pkg p1_handle_fmov(
 ):
  trust:
   db = w >> 31
-  if (w & 0x00010000) == 0:
-   rd = w & 31; fnr = (w >> 5) & 31; tag = (db << 5) | fnr
-   if rd < 31 && (st.fpmask & (1 << rd)) != 0 && (sc.fp_src[rd] as uint) == tag { wp[i] = 0; st.has_del = true }
+  if !mirv2_a64_float.to_fp(w):
+   rd=w&31;rbit=1<<rd;tag=(db<<5)|((w>>5)&31)
+   // Equality of the low word alone cannot justify dropping a W write.
+   if rd<31&&(st.fpmask&rbit)!=0&&(sc.fp_src[rd] as uint)==tag&&(db!=0||(st.z32&rbit)!=0) {wp[i]=0;st.has_del=true}
    elif rd == 29: p1_clr_all(st, ax)
    elif rd < 31:
-    rbit = 1 << rd; p1_kill_reg(st, sb, sc, ax, rd, false)
-    st.z8 &= ~rbit; st.z16 &= ~rbit
-    if db == 0: st.z32 |= rbit else: st.z32 &= ~rbit
+    p1_kill_reg(st,sb,sc,ax,rd,true)
+    if db==0: st.z32|=rbit
     sc.fp_src[rd] = tag as byte; sc.fp_idx[rd] = i; st.fpmask |= rbit
    return
   fd = w & 31; rn = (w >> 5) & 31
@@ -111,10 +111,10 @@ pkg p1_handle_fmov(
    rn = orig
   if rn < 31 && (st.fpmask & (1 << rn)) != 0 && ((sc.fp_src[rn] as uint) >> 5) == db:
    dk = (sc.fp_src[rn] as uint) & 31; pi = sc.fp_idx[rn]
-   if fd == dk { wp[i] = 0; st.has_del = true }
-   else { wp[i] = ((if db != 0: 0x1e604000 else: 0x1e204000) | (dk << 5) | fd) as word; st.fpmask = p1_kill_fp_d(sc.fp_src.ptr, st.fpmask, fd); st.vzm &= ~(1 << fd) }
+   wp[i]=mirv2_a64_float.scalar_copy(db,fd,dk)
+   st.fpmask=p1_kill_fp_d(sc.fp_src.ptr,st.fpmask,fd);st.vzm&=~(1<<fd)
    if p1_can_kill_copy(wp, tp, tot, pi, i, i, rn, ret_x1) { wp[pi] = 0; st.has_del = true; p1_kill_dead_src(st, sc, ax, rn) }
-   elif fd != dk { sc.fp_src[rn] = ((db << 5) | fd) as byte; sc.fp_idx[rn] = NO; st.fpmask |= 1 << rn }
+   else {sc.fp_src[rn]=((db <<5)|fd) as byte;sc.fp_idx[rn]=NO;st.fpmask|=1 <<rn}
    return
   if rn == 31 || ((st.imask & (1 << rn)) != 0 && sc.ivals[rn] == 0):
    if (st.vzm & (1 << fd)) != 0 { wp[i] = 0; st.has_del = true }

@@ -93,7 +93,8 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
      gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,ds)
      i++;continue
     d2d[dt]=((db <<5)|ds) as byte;d2d_i[dt]=i;dm|=1 <<dt;i++;continue
-   if (w & 0x7fbffc00)==0x1e260000:
+   transfer=mirv2_a64_float.move(w)
+   if transfer&&!mirv2_a64_float.to_fp(w):
     db=w>>31;rd=w & 31;ds=(w>>5) & 31
     if rd < 31&&rd!=29:
      if ds<8&&avail_d!=0:
@@ -106,7 +107,7 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
      if pf_n < 40 {pf_idx[pf_n]=i;pf_reg[pf_n]=rd as byte;pf_n++}
     elif rd==29: gm=0
     i++;continue
-   if (w & 0x7fbffc00)==0x1e270000:
+   if transfer:
     db=w>>31;dt=w & 31;rn=(w>>5) & 31
     if rn<31&&i+2<tot&&(db!=0||(gm&(1<<rn))==0):
      j=mirv2_a64_float.next_unmarked(wp,tp,tot,i)
@@ -119,16 +120,15 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
        gm&=~(1<<rd);i=k+1;continue
     if rn < 31&&(gm & (1 <<rn))!=0&&((g2d[rn] as uint)>>5)==db:
      dk=(g2d[rn] as uint) & 31
-     wp[i]=((if db!=0: 0x1e604000 else: 0x1e204000)|(dk <<5)|dt) as word
+     wp[i]=mirv2_a64_float.scalar_copy(db,dt,dk)
      gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
      d2d[dt]=((db <<5)|dk) as byte;d2d_i[dt]=i;dm|=1 <<dt;i++;continue
+    gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
     if rn<31&&dt<8&&avail_d!=0&&mirv2_a64_float.reused(wp,tp,tot,i,rn,db,dt):
      dk=ctz(avail_d);avail_d^=1 <<dk
      wp[i]=((w & 0xffffffe0)|dk) as word
-     gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
      g2d[rn]=((db <<5)|dk) as byte;gm|=1 <<rn
      d2d[dt]=((db <<5)|dk) as byte;d2d_i[dt]=NO;dm|=1 <<dt;i++;continue
-    gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
     if rn < 31&&(gm & (1 <<rn))==0 {g2d[rn]=((db <<5)|dt) as byte;gm|=1 <<rn}
     i++;continue
    g5=(w>>25)&15

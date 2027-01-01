@@ -53,21 +53,26 @@ pkg redirect(w,db uint) bool:
  (w&0xffffffe0)==0x4f00e400
 
 pkg group(w uint) bool: (w&0x0c000000)==0x0c000000
-move(w uint) bool: (w&0x7fbefc00)==0x1e260000
+pkg move(w uint) bool: (w&0x7fbefc00)==0x1e260000
+// For a move between banks, bit 16 selects the floating destination.
+pkg to_fp(w uint) bool: (w&0x10000)!=0
+
+// A scalar write clears the upper lanes even when the registers coincide.
+pkg scalar_copy(db,d,n uint) word: (0x1e204000|(db<<22)|(n<<5)|d) as word
 
 // Only a move between register banks can establish a promotion width.
 pkg pool(wp const *word,tot,body uint) (uint,uint) uses mem:
  available=0xffff00f0;gprs=0
  for i in body..tot:
   w=wp[i] as uint;if !group(w): continue
-  if move(w): gprs|=1<<(if (w&0x10000)==0: w&31 else: (w>>5)&31)
+  if move(w): gprs|=1<<(if to_fp(w): (w>>5)&31 else: w&31)
   reads,writes=masks(w)
   available&=~(reads|writes);if available==0: break
  (available,gprs)
 
 pkg masks(w uint) (uint,uint):
  d=1<<(w&31);n=1<<((w>>5)&31)
- if move(w): return if (w&0x10000)!=0: (0,d) else: (n,0)
+ if move(w): return if to_fp(w): (0,d) else: (n,0)
  fields=sources(w)
  if fields!=0: return (if fields==STORE: d elif (fields&2)!=0: n|(1<<((w>>16)&31)) else: n,if (fields&WRITE)!=0: d else: 0)
  if _producer(w)||_load(w)||(w&0xffffffe0)==0x4f00e400: return (0,d)

@@ -296,7 +296,7 @@ pkg peep_p1(wp *word, tp *uint, sb *byte, fx_p *Fixup, tr_p *uint, sw_sf, body_r
     st.vzm |= vb
     if st.fpmask != 0: st.fpmask = p1_kill_fp_d(sc.fp_src.ptr, st.fpmask, vd)
     i++; continue
-   if (hi == 0x9e || hi == 0x1e) && ((w & 0x7fbffc00) == 0x1e260000 || (w & 0x7fbffc00) == 0x1e270000) { p1_handle_fmov(&st, wp, tp, sb, sc, ax, w, i, tot, ret_x1); i++; continue }
+   if mirv2_a64_float.move(w) {p1_handle_fmov(&st,wp,tp,sb,sc,ax,w,i,tot,ret_x1);i++;continue}
    if st.cmask != 0 && ((((st.cmask >> (w & 31)) | (st.cmask >> ((w >> 5) & 31)) | (st.cmask >> ((w >> 16) & 31)) | (st.cmask >> ((w >> 10) & 31))) & 1) != 0):
     w = p1_copy_prop(&st, wp, tp, sc, ax, w, i, tot, ret_x1)
    if (hi == 0xeb || hi == 0xf1) && ((w & 0xffe0fc1f) == 0xeb00001f || (w & 0xff80001f) == 0xf100001f):

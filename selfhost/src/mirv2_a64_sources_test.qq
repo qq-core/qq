@@ -63,3 +63,25 @@ test "AArch64 drops saved FP equalities at a call reached by a branch":
   marks uint[6];marks[0]=8
   _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],6,0,0xffffffff,false,false)
   assert(words[0]==0x1e604048&&words[4]==0xfd0003e8)
+
+_round_trip(first,mid,back,store uint,alias uint=0) word:
+ words=[alias as word,first as word,mid as word,back as word,store as word,0xd65f03c0 as word]
+ marks uint[6];scratch byte[4096]
+ fx a64_asm.Fixup[1];tr uint[1];limit=0xffffffff
+ if alias==0: _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],6,0,0xffffffff,false,false)
+ _=a64_opt6_p1.peep_p1(&words[0],&marks[0],&scratch[0],&fx[0],&tr[0],0,0,6,0,&limit,false)
+ assert(words[4]==store as word)
+ words[3]
+
+test "AArch64 keeps upper lane clearing through an integer alias":
+ // FMOV to register 3, MOV X6,X3, FMOV back to register 2, then a wider store.
+ assert(_round_trip(0x1e260043,0xaa0303e6,0x1e2700c2,0xfd0001e2)==0x1e204042)
+ assert(_round_trip(0x9e660043,0xaa0303e6,0x9e6700c2,0x3d8001e2)==0x1e604042)
+
+test "AArch64 keeps a word write when the high half of X3 is unknown":
+ assert(_round_trip(0x1e270062,0xd503201f,0x1e260043,0xf90001e3)==0x1e260043)
+ assert(_round_trip(0x9e670062,0xd503201f,0x9e660043,0xf90001e3)==0)
+
+test "AArch64 discards a double alias after writing the low word":
+ // A write to S2 changes the value seen by the second read of D2.
+ assert(_round_trip(0x1e260044,0x1e270082,0x9e660041,0xf90001e1,0x9e660041)==0x9e660041)
