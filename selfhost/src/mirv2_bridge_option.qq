@@ -23,7 +23,7 @@ pkg wrap(b *Builder,eid,ty,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
  payload=mirv2_bridge_calls.coerce(b,eid,b.sm.unwrap_opt(ty),loc) else: return none
  b.m.add(ir.Inst{op=ir.OPT_SOME x=tag y=payload =loc})
 
-pkg struct Split: source,value uint,ty byte,guard ?mirv2_bridge_order.Comparison
+pkg struct Split: source,value uint,ty byte,guard ?mirv2_bridge_order.Comparison,payload ?uint
 
 _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  ty=b.sm.einfo[eid].ty
@@ -36,8 +36,22 @@ _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  b.initialized.len=live
  Split{source=b.block =value ty=inner}
 
+// A scalar binding tests the value once and forwards it with its original type.
+_scalar(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?Split uses alloc mem:
+ if !types.integer_or_bool(ty): return none
+ mirv2_bridge_logic.spill(b,loc)
+ x=mirv2_bridge_expr.lower(b,eid) else: return none
+ value=x
+ if ty!=types.BOOL:
+  zero=b.m.add(ir.Inst{op=ir.LIT =ty =loc})
+  value=b.m.add(ir.Inst{op=ir.NE ty=types.BOOL =x y=zero =loc})
+ Split{source=b.block =value =ty payload=x}
+
 pkg condition(b *Builder,eid uint,binds bool,loc ir.SourceLoc) ?Split uses alloc mem:
- if binds: return _split(b,eid,loc)
+ if binds:
+  ty=scalar(b.sm.einfo[eid].ty)
+  if ty!=types.VOID: return _scalar(b,eid,ty,loc)
+  return _split(b,eid,loc)
  value=b.condition(eid) else: return none
  s=Split{source=b.block =value ty=types.VOID}
  if b.guards!=none: s.guard=mirv2_bridge_order.guard(b,value)
@@ -56,6 +70,9 @@ pkg finish(b *Builder,s Split,yes,no uint,loc ir.SourceLoc) uses alloc:
    args uint[2]=[cmp.x,cmp.y]
    b.branch(s.source,s.value,yes,no,loc,args[..b.m.blocks[yes].params],args[..b.m.blocks[no].params])
   else: b.branch(s.source,s.value,yes,no,loc)
+  return
+ if x=s.payload:
+  b.branch(s.source,s.value,yes,no,loc,[x])
   return
  present=b.m.edge(yes,[])
  empty=b.m.edge(no,[])

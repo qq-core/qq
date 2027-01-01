@@ -68,6 +68,23 @@ main() int: pick()
  assert(left.term.kind==ir.JUMP&&right.term.kind==ir.JUMP&&miss.term.kind==ir.JUMP)
  assert(left.term.yes.target==right.term.yes.target&&left.term.yes.target==miss.term.yes.target)
 
+test "MirV2 passes the original integer and boolean only along the taken edge":
+ src=r"source(n i16) i16: n
+pick(n i16) int:
+ 40+(if v=source(n): v as int elif ok=n==0: (if ok: 2 else: 1) else: 0)
+main() int: pick(2)
+"
+ use body=_pick(src)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH&&first.yes.count==1&&first.no.count==0)
+ test_value=body.code[first.value]
+ assert(test_value.op==ir.NE&&body.args[first.yes.first]==test_value.x)
+ assert(body.code[test_value.x].op==ir.CALL&&body.code[test_value.x].ty==types.I16)
+ assert(body.code[test_value.y].op==ir.LIT&&body.code[test_value.y].x==0&&body.calls.len==1)
+ next=body.blocks[first.no.target].term
+ assert(next.kind==ir.BRANCH&&next.yes.count==1&&next.no.count==0)
+ assert(body.code[next.value].ty==types.BOOL&&body.args[next.yes.first]==next.value)
+
 _pick(src str,layouts ?*storage.Storage=none) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
