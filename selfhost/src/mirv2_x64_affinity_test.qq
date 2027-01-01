@@ -1,4 +1,6 @@
 import ast
+import x64_asm
+import mirv2_x64_jumps: Jump
 import mir2/ir
 import mir2/types: U64,BOOL
 import mir2/verify
@@ -48,6 +50,10 @@ main() uses io:
 // edge. It must read RSI before the shared copy overwrites it. The
 // last jump reaches across the XOR chain at the rel8 limit.
 test "a shared move preserves the condition and both short jump ranges":
+ _distance(29)
+ _distance(30)
+
+_distance(count uint) uses alloc panic:
  use m=ir.Mir{result=U64}
  entry=m.start([U64,BOOL,BOOL])
  yes=m.edge(1,[0,1])
@@ -59,7 +65,7 @@ test "a shared move preserves the condition and both short jump ranges":
  m.finish(test_block,ir.Term{kind=ir.BRANCH value=4 =yes =no})
  chain=m.start([U64])
  value=5
- for i..29:
+ for i..count:
   lit=m.add(ir.Inst{op=ir.LIT ty=U64 x=1})
   value=m.add(ir.Inst{op=ir.BIT_XOR ty=U64 x=value y=lit})
  m.finish(chain,ir.Term{kind=ir.RET =value})
@@ -71,6 +77,22 @@ test "a shared move preserves the condition and both short jump ranges":
  assert(verify.check(&m)==none)
  use out=mirv2_x64_emit.emit(&m,0) else: trap()
  assert(str.contains(out.code.as_str(),"\x48\x85\xf6\x48\x89\xfe"))
+
+// The final jump must grow. That pushes the first destination beyond
+// +127 and changes both the local skip distance and the call fixup.
+test "widening across a short branch moves its label and the following call":
+ use a=x64_asm.Asm{}
+ a.jcc_rel8(x64_asm.CC_E,0)
+ a.jcc_rel8(x64_asm.CC_NE,0)
+ a.jmp_rel8(0)
+ pos=a.call_rel32()
+ a.add_fix(x64_asm.FX_FN,pos,7)
+ while a.pos()<200: a.u8(0x90)
+ a.ret_()
+ jumps=[Jump{end=2 target=0},Jump{end=4 target=ast.NO},Jump{end=6 target=1}]
+ assert(mirv2_x64_jumps.finish(&a,jumps,[129,200]))
+ assert(a.pos()==208&&a.fixes[0].off==14&&a.fixes[0].a==7)
+ assert(a.code.as_str()[..14]=="\x0f\x84\x82\x00\x00\x00\x75\x05\xe9\xc2\x00\x00\x00\xe8")
 
 _linked(name str,limit uint,src str) uses alloc mem io:
  use ctx=ast.ctx_new()

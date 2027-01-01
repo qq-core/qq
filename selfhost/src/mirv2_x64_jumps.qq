@@ -1,0 +1,78 @@
+/// Resolve branches in the emitted order of x86-64 scalar blocks.
+import ast: NO
+import x64_asm: Asm
+
+// A local branch skips the following jump and its argument copies.
+pkg struct Jump: end,target uint
+
+_short(delta int) bool: delta>=-128&&delta<=127
+
+_target(jumps const []Jump,labels const []uint,i uint) uint:
+ target=jumps[i].target
+ if target==NO: jumps[i+1].end else: labels[target]
+
+pkg finish(a *Asm,jumps const []Jump,labels const []uint) bool uses alloc:
+ if a.overflow: return false
+ for i,j in jumps:
+  delta=(_target(jumps,labels,i) as int)-(j.end as int)
+  if !_short(delta): return _expand(a,jumps,labels)
+  a.code[j.end-1]=delta as byte
+ true
+
+struct Span: delta int,target,growth uint
+
+// A wider encoding can only increase distances across its old end.
+// Visit each widened jump once. Only jumps within 128 bytes could
+// still fit a short displacement and cross the changed instruction.
+_layout(code str,jumps const []Jump,labels const []uint) Vec<Span> uses alloc:
+ spans=vec.filled(jumps.len,Span{})
+ use work=vec.new<uint>()
+ for i,j in jumps:
+  target=_target(jumps,labels,i)
+  delta=(target as int)-(j.end as int)
+  spans[i]=Span{=delta =target}
+  if !_short(delta): work.push(i)
+ while k=work.pop():
+  at=jumps[k].end
+  extra=if code[at-2]==0xeb: 3 else: 4
+  spans[k].growth=extra
+  first=k
+  while first>0&&jumps[first-1].end+128>=at: first-=1
+  for i in first..jumps.len:
+   j=jumps[i]
+   if j.end>at+128: break
+   if (j.end<at)==(spans[i].target<at)||!_short(spans[i].delta): continue
+   if j.end<at: spans[i].delta+=extra as int
+   else: spans[i].delta-=extra as int
+   if !_short(spans[i].delta): work.push(i)
+ for i in 1..spans.len: spans[i].growth+=spans[i-1].growth
+ spans
+
+_offset(pos uint,jumps const []Jump,spans const []Span) uint:
+ lo=0
+ hi=jumps.len
+ while lo<hi:
+  mid=(lo+hi)/2
+  if jumps[mid].end<=pos: lo=mid+1
+  else: hi=mid
+ if lo==0: pos else: pos+spans[lo-1].growth
+
+_expand(a *Asm,jumps const []Jump,labels const []uint) bool uses alloc:
+ use code=a.code.take()
+ use spans=_layout(code.as_str(),jumps,labels)
+ a.code.reserve(code.len+spans[spans.len-1].growth)
+ first=0
+ for i,j in jumps:
+  delta=spans[i].delta
+  if _short(delta):
+   a.code.push(code.as_str()[first..j.end])
+   a.code[a.pos()-1]=delta as byte
+  else:
+   a.code.push(code.as_str()[first..j.end-2])
+   op=code[j.end-2]
+   slot=if op==0xeb: a.jmp_rel32() else: a.jcc_rel32((op&15) as uint)
+   if !a.patch_rel32(slot,_offset(spans[i].target,jumps,spans[..])): return false
+  first=j.end
+ a.code.push(code.as_str()[first..])
+ for i..a.fixes.len: a.fixes[i].off=_offset(a.fixes[i].off,jumps,spans[..])
+ !a.overflow

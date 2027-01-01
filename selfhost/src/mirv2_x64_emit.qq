@@ -6,6 +6,7 @@ import mir2/regalloc
 import mir2/edge_transfer
 import mir2/copy_schedule: Move
 import mir_bridge: Body
+import mirv2_x64_jumps: Jump
 import x64_asm.*
 
 _VOLATILE=8
@@ -166,8 +167,6 @@ _compare(a *Asm,x,y uint,imm int,mask bool=false) uses alloc:
  elif y==NO: a.cmp_i(x,imm)
  else: a.cmp(x,y)
 
-struct Jump: end,target uint
-
 struct Code:
  m const *ir.Mir
  plan const *regalloc.Plan
@@ -239,12 +238,6 @@ Code._jump(target,next uint) uses alloc:
   a.jmp_rel8(0)
   jumps.push(Jump{end=a.pos() =target})
 
-Code._patch(end,target uint) bool:
- delta=(target as int)-(end as int)
- if delta< -128||delta>127: return false
- a.code[end-1]=delta as byte
- true
-
 Code._branch(i,cc,next uint,x uint=NO,y uint=NO,imm int=0,mask bool=false) bool uses alloc:
  yes=copies.edge(m,plan,i,0) else: return false
  no=copies.edge(m,plan,i,1) else: return false
@@ -253,14 +246,12 @@ Code._branch(i,cc,next uint,x uint=NO,y uint=NO,imm int=0,mask bool=false) bool 
   if !_moves(path.prefix,x,y,imm,mask): return false
  elif x!=NO: _compare(&a,x,y,imm,mask)
  a.jcc_rel8(if path.flip: cc^1 else: cc,0)
- end=a.pos()
+ jumps.push(Jump{end=a.pos() target=if path.direct: path.dest else: NO})
  if path.other.count!=0&&!_moves(path.other): return false
- if path.direct:
-  jumps.push(Jump{=end target=path.dest})
-  _jump(path.rest,next)
+ if path.direct: _jump(path.rest,next)
  else:
   _jump(path.rest,NO)
-  if !_patch(end,a.pos())||!_moves(path.taken): return false
+  if !_moves(path.taken): return false
   _jump(path.dest,next)
  true
 
@@ -484,8 +475,5 @@ pkg emit(m const *ir.Mir,fid uint) ?Body uses alloc:
   id=order[j]
   labels[id]=c.a.pos()
   if !c._block(id,order[j+1],m.blocks[id]): return none
- for k in 0..c.jumps.len:
-  jump=c.jumps[k]
-  if !c._patch(jump.end,labels[jump.target]): return none
- if c.a.overflow: return none
+ if !mirv2_x64_jumps.finish(&c.a,c.jumps[..],labels[..]): return none
  Body{=fid code=c.a.code.take() fixes=c.a.fixes.take()}
