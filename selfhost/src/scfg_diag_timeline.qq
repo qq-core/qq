@@ -152,7 +152,7 @@ _operand_pair(sm const *Sema,ex const *Expr) (uint,uint) uses alloc mem:
 
 // A method that touches global state can conflict with an implicit operand.
 // Otherwise a reported receiver and one written non-literal identify both sites.
-_receiver_pair(sm *Sema,ex const *Expr,t *diag_timeline.Trace):
+_receiver_pair(sm const *Sema,ex const *Expr,t *diag_timeline.Trace):
  callee=sm.einfo[ex.a]
  if callee.rk!=RK_METHOD||callee.r2!=0||safety_util.fn_eff(sm.fns[callee.r1]) & EFF_STATE!=0: return
  field=sm.ctx.exprs[ex.a]
