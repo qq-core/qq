@@ -219,6 +219,9 @@ Thread.join() int uses sync {trust {th=atomic_xchg(&h,0);if th==0: 0 else: threa
 /// Joins the thread and discards the status. Scope exit calls this automatically.
 Thread.close() uses sync: _=join()
 struct _CSlot<T>: seq Atomic,val mem.Uninit<T>
+// The caller holds the slab live and reduces i below its checked capacity.
+// S is the entire slot, including the sequence word and any padding.
+_slot_at<S>(p *S,i uint) *S: trust {p+i*S.size}
 struct Chan<T>:
  slots *_CSlot<T>
  cap,mask uint
@@ -261,7 +264,7 @@ pkg Chan<T>.park_context<C>(ctx const *C,send bool)!canceled|deadline uses io sy
  pos=if send: tail.load() else: head.load()
  if (pos&_CLOSED_BIT)!=0: return
  // The endpoint keeps the slab live. Capacity is always at least one.
- sp=trust {&slots[pos%cap].seq}
+ sp=&_slot_at(slots,pos%cap).seq
  waiter(send).park(ctx,send,pos,sp)?
 
 Chan<T>._send<R>(val T,blk bool) R uses sync:
@@ -271,7 +274,8 @@ Chan<T>._send<R>(val T,blk bool) R uses sync:
  pos=tail.load()
  while (pos&_CLOSED_BIT)==0:
   i=pos&mask;if i>=cap: i%=cap
-  sl=trust { &sbase[i]};want=pos<<1
+  want=pos<<1
+  sl=_slot_at(sbase,i)
   dif=(sl.seq.load() as int)-(want as int)
   if dif==0:
    old=tail.cas(pos,pos+1)
@@ -291,7 +295,8 @@ Chan<T>._recv(blk bool) ?T uses sync:
  pos=head.load()
  while true:
   i=pos&mask;if i>=cap: i%=cap
-  sl=trust { &sbase[i]};want=(pos<<1)+1
+  want=(pos<<1)+1
+  sl=_slot_at(sbase,i)
   dif=(sl.seq.load() as int)-(want as int)
   if dif==0:
    old=head.cas(pos,pos+1)
@@ -338,8 +343,9 @@ Chan<T>.close() uses alloc sync:
  if T.has_close:
   for i in first..last:
    j=i&ring_mask;if j>=capacity: j%=capacity
-   sl=trust { &slab[j]}
-   if sl.seq.load()==(i<<1)+1: sl.val.drop_live()
+   want=(i<<1)+1
+   sl=_slot_at(slab,j)
+   if sl.seq.load()==want: sl.val.drop_live()
  raw.dispose(&slab)
 struct Job: f fn(uint),arg uint
 /// Pool calls share a stable close gate. Keep the handle alive during calls.
