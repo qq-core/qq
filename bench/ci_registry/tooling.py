@@ -1,5 +1,7 @@
 def suites(c):
     return [
+        ("test_sdk_catalog_path", c.both),
+        ("test_sdk_configured_path", c.both),
         ("find", c.both),
         ("lsp_refs_workspace", c.sh),
         ("lsp_session", c.sh),

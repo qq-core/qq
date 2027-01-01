@@ -20,10 +20,9 @@ _MIN_SUITES = {
     "safety": 20,
     "scfg": 67,
     "scfg_cases": 28,
-    "sdk_catalog_path": 2,
     "standalone": 231,
     "stdlib": 26,
-    "tooling": 23,
+    "tooling": 28,
     "verify_programs": 7,
 }
 
@@ -89,6 +88,9 @@ class Registry:
                 if not (directory.parent / f"{stem}.py").is_file():
                     raise ValueError(f"{path.name}: missing {script}")
                 jobs[name] = [sys.executable, script, *opts]
+        missing = {"test_sdk_catalog_path", "test_sdk_configured_path"} - jobs.keys()
+        if missing:
+            raise ValueError(f"missing SDK path checks: {sorted(missing)}")
         for name, variant in self.variants.items():
             if variant.script not in jobs or variant.script in self.variants:
                 raise ValueError(f"{name}: missing base suite {variant.script}")
