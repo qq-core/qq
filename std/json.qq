@@ -429,6 +429,11 @@ ObjIter._next_span_slow(plain_end,end uint,first uint=0) bool:
 ObjIter.next() ?(str,str):
  if _done||!_next_span<bool>(): return none
  (_src[_ks.._ke],_src[_vs.._ve])
+/// Return `(key_start, key_end, value_start, value_end)` or `none`. Offsets count bytes in the original input.
+/// Ends are exclusive. The raw key excludes quotes. Check `.ok()` after exhaustion for syntax errors.
+ObjIter.next_span() ?(uint,uint,uint,uint):
+ if _done||!_next_span<bool>(): return none
+ (_ks,_ke,_vs,_ve)
 /// Returns `(key_start, key_end, value_start, value_end, number)` or `none`.
 /// The half-open byte ranges refer to the original input, with quotes excluded from the raw key.
 /// `number` holds an unsigned decimal integer if it fits in `uint`. Check `.ok()` after exhaustion.

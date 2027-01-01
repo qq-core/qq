@@ -7,12 +7,16 @@ strict_uint(s str) ?uint:
 
 check(src str) uses panic:
  raw=json.obj_iter(src);typed=json.obj_iter(src)
+ spans=json.obj_iter(src)
  while raw.next() as item:
   ks,ke,vs,ve,num=typed.next_span_with_u64() else trap()
+  span=spans.next_span() else trap()
+  assert(span.0==ks&&span.1==ke&&span.2==vs&&span.3==ve)
   assert(src[ks..ke]==item.0&&src[vs..ve]==item.1)
   expect=strict_uint(item.1)
   assert(num==expect)
  assert(typed.next_span_with_u64()==none&&raw.ok()==typed.ok())
+ assert(spans.next_span()==none&&spans.ok()==raw.ok())
 
 test "JSON unsigned member word scan keeps tails, separators, and overflow":
  for digits in ["0","1","90","819","4058","23456","988765","7654321","12345678","123456789","9223372036854775808",
