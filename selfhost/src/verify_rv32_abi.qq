@@ -1,6 +1,6 @@
 /// Per-call save slots and frame checks for RV32 stores.
 import verify_rv32_values.*
-import verify_rv32_words: plain,reload,store
+import verify_rv32_words: plain,reload,store,copy_bytes
 
 // Byte offsets refer to the start of the relocatable code image.
 // JALR clears the low bit after adding its signed immediate.
@@ -103,6 +103,7 @@ pkg rv_unknown_args(st const *RvState,caller ?const *RvCaller=none) bool:
 // A counted store can replace a sequence of iterations only when the
 // pointers and remaining length change by exactly the access width.
 pkg struct RvLoop: body uint[5]
+_COPY_PAIRS=512
 
 _step(w,r uint,delta int) bool:
  (w&0xfffff)==(0x13|(r<<7)|(r<<15))&&w>>20==((delta as uint)&4095)
@@ -151,21 +152,22 @@ pkg repeated(st *RvState,ops const *RvLoop,len,count,limit uint,caller ?const *R
  advanced=(1<<dst)|(if copy: 1<<src else: 0)
  if ((st.code|st.mixed)&advanced)!=0||(writes&RV_SAVED)!=0: return 0
  if inside&&saved_span(st,first,last,caller): return -2
- direct=copy&&!plain(st,src,delta)
- if direct:
-  // Follow the actual load and store order when the input can contain
-  // a frame word. Bound the work even for a large count.
-  if amount>512: return 0
-  source=(st.addr_valid&(1<<src))!=0
-  if source:
-   x=st.value[src]
-   y=x+delta
-   if st.span[src]!=0||x<st.value[2]||x>0||y<st.value[2]||y>0: return 0
-  pos=if back: inc else: 0 as int
-  for i..(amount/step) as uint:
-   reload(st,source,st.value[src]+pos,0,width,src,val)
-   store(st,inside,st.value[dst]+pos,0,width,val)
-   pos+=inc
+ if copy&&!plain(st,src,delta):
+  // Group longer byte copies only when each word can be transferred intact.
+  pairs=(amount/step) as uint
+  if pairs>_COPY_PAIRS:
+   if width!=1||pairs>4*_COPY_PAIRS||!copy_bytes(st,src,dst,val,delta,inside): return 0
+  else:
+   source=(st.addr_valid&(1<<src))!=0
+   if source:
+    x=st.value[src]
+    y=x+delta
+    if st.span[src]!=0||x<st.value[2]||x>0||y<st.value[2]||y>0: return 0
+   pos=if back: inc else: 0 as int
+   for i..pairs:
+    reload(st,source,st.value[src]+pos,0,width,src,val)
+    store(st,inside,st.value[dst]+pos,0,width,val)
+    pos+=inc
  else:
   if copy: forget(st,1<<val)
   store(st,inside,first,amount-step,width,val,true)

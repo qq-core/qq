@@ -2,6 +2,7 @@ import rv_common.*
 import verify_rv32_test_cases.*
 import verify_rv32_abi: RvLoop,repeated
 import verify_rv32_values: RvState
+import verify_rv32_words: store,reload
 
 test "RV32 counted stores preserve code origins on every advanced pointer":
  for copy in [false,true]:
@@ -288,3 +289,46 @@ test "RV32 nested replay distinguishes scalar spills before a system call":
   a.call_pos(wrapper)
   restore_link(&a)
   check_frame(&a,if mode in 0,2: ~0 else: call)
+
+test "RV32 repeated copies keep the transfer order and final load width":
+ for width in [1,4]:
+  step=width as int
+  for back in [false,true]:
+   use a=asm_new(false,5)
+   if back:
+    a.addi(A1,A1,-step)
+    a.addi(A0,A0,-step)
+   if width==4:
+    a.lw(T0,A1,0)
+    a.sw(T0,A0,0)
+   else:
+    a.lbu(T0,A1,0)
+    a.sb(T0,A0,0)
+   if !back:
+    a.addi(A1,A1,step)
+    a.addi(A0,A0,step)
+   a.addi(A2,A2,-step)
+   ops=RvLoop{}
+   for i..5: ops.body[i]=a.words[i] as uint
+   st=RvState{addr_valid=(1<<SP)|(1<<A0)|(1<<A1)|(1<<T1) scalar=(1<<A2)|(1<<A3) code=1<<T2}
+   st.value[SP]=-4096
+   st.value[A0]=if back: 0 else: -2052
+   st.value[A1]=if back: -4 else: -2048
+   st.value[A2]=2048+step-1
+   st.value[A3]=step
+   st.value[T1]=-52
+   st.value[T2]=128
+   first=if back: -8 else: -2048
+   last=if back: -2052 else: -4
+   shift=if back: 4 else: -4
+   store(&st,true,first,0,4,T1)
+   store(&st,true,last,0,4,T2)
+   assert(repeated(&st,&ops,5,A2,A3,none)==1)
+   assert(st.value[A2]==step-1&&st.value[A3]==step)
+   assert(st.value[A1]==(if back: -2052 else: 0)&&st.value[A0]==st.value[A1]+shift)
+   if width==4: assert((st.code&(1<<T0))!=0&&st.value[T0]==128)
+   else: assert((st.mixed&(1<<T0))!=0&&(st.code&(1<<T0))==0)
+   reload(&st,true,first+shift,0,4,A0,T0)
+   assert((st.addr_valid&(1<<T0))!=0&&st.value[T0]==-52)
+   reload(&st,true,last+shift,0,4,A0,T0)
+   assert((st.code&(1<<T0))!=0&&st.value[T0]==128)

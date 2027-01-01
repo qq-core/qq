@@ -379,20 +379,24 @@ pkg plain(st const *RvState,r uint,delta int) bool:
 // Four ordered byte pairs between aligned words move the entire
 // value, even if a later pair reads a word that has just been copied.
 // The temporary still holds only the final byte.
-pkg copy_bytes(st *RvState,src,dst,tmp uint,count int,inside bool) bool:
- x=st.value[src]
- y=st.value[dst]
+pkg copy_bytes(st *RvState,src,dst,tmp uint,delta int,inside bool) bool:
+ back=delta<0
+ count=if back: -delta else: delta
+ shift=if back: delta else: 0 as int
+ x=st.value[src]+shift
+ y=st.value[dst]+shift
  if inside&&(st.addr_valid&(1<<src))!=0&&st.span[src]==0&&((x|y|count)&3)==0:
   if x<st.value[2]||x+count>0: return false
   off=0 as int
   while off<count:
-   reload(st,true,x+off,0,4,src,tmp)
-   store(st,true,y+off,0,4,tmp,bulk=true)
+   at=if back: count-off-4 else: off
+   reload(st,true,x+at,0,4,src,tmp)
+   store(st,true,y+at,0,4,tmp,bulk=true)
    off+=4
   verify_rv32_ranges.copy(&st.words.views,x,y,count)
-  reload(st,true,x+count-1,0,1,src,tmp)
+  reload(st,true,if back: x else: x+count-1,0,1,src,tmp)
   return true
- if !plain(st,src,count): return false
+ if back||!plain(st,src,count): return false
  forget(st,1<<tmp)
  store(st,inside,y,count-1,1,tmp)
  true
