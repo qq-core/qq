@@ -2,6 +2,7 @@
 
 
 def mutable_sibling_fields():
+    yield from interface_arguments()
     decl = """import std/vec
 struct Assembler: words vec.Vec<uint>, imports vec.Vec<str>
 struct State: code Assembler, ro Buf
@@ -173,3 +174,20 @@ probe(r Holder):
     fields = head + "struct Holder: left,right Pair[2]\nprobe(r Holder):\n"
     for side in ("left", "right"):
         yield f"address_arrays_{side}", fields + f" copy(&(*(&r)).left[0].x,&r.{side}[0].x)\n", side == "left"
+
+
+def interface_arguments():
+    decl = """iface Step: bump()
+struct Cell: n uint
+Cell.bump(): n++
+struct Holder: step Step
+pair(x,y Step): _=x
+observe(step Step,read const *Cell): _=read.n
+"""
+    for name, value, conflict in (("same", "a", True), ("other", "b", False)):
+        copy = f"f(a,b Step):\n p={value}\n pair(a,p)\n"
+        yield "interface_pair_" + name, decl + copy, conflict
+        named = f"f(a,b Cell):\n observe(read=&a,step=&{value})\n"
+        yield "interface_named_" + name, decl + named, conflict
+        field = f"f(a,b Cell):\n h=Holder{{&{value}}}\n observe(h.step,&a)\n"
+        yield "interface_field_" + name, decl + field, conflict

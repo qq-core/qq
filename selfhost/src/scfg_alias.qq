@@ -311,7 +311,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   pt0=call_param_ty(sm,eid,pi);pt=if pt0!=NO: pt0 else: at
   if pt0!=NO&&pt!=T_ERR&&!is_view_ty(sm,pt)&&!is_owns_ty(sm,pt) {g++;continue}
   am=effect.mut_p||effect.scalar_mut||effect.close_p||(is_owns_ty(sm,at)&&is_owns_ty(sm,pt))
-  if !am&&pt<sm.tys.len&&((sm.tys[pt].kind in K_PTR,K_SLICE&&!sm.tys[pt].flag)||sm.tys[pt].kind==K_BYTES): am=true
+  if !am&&pt<sm.tys.len: am=(sm.tys[pt].kind in K_PTR,K_SLICE&&!sm.tys[pt].flag)||sm.tys[pt].kind in K_BYTES,K_IFACE
   if is_arena_ty(sm,at): am=false
   if scfg_alias_proof.const_ptr_only_arg(sm,pt): am=false
   a_is_ref=sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY
