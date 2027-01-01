@@ -117,16 +117,14 @@ pkg try_local_exit(g *AGen,eid,pr,tt uint) bool uses alloc mem:
 _loc_of(sm *tys.Sema,eid uint) uint:
  ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
  if ex.kind==EK_IDENT&&ei.rk==tys.RK_LOCAL: ei.r1 else: NO
-struct CmpIf: ok bool,op,la,lb,lt,lf uint
-_match_cmp_if(sm *tys.Sema,eid uint) CmpIf:
- ex=sm.ctx.exprs[eid];if ex.kind!=EK_IF: return CmpIf{}
- d=mirv2_bridge_logic.arms(sm.ctx,ex.a) else: return CmpIf{}
- ce=sm.ctx.exprs[d.cond];if ce.kind!=EK_BINARY||!is_cmp(ce.a): return CmpIf{}
- la,lb=(_loc_of(sm,ce.b),_loc_of(sm,ce.c))
- lt,lf=(_loc_of(sm,d.yes),_loc_of(sm,d.no))
- if la==NO||lb==NO||lt==NO||lf==NO: return CmpIf{}
- CmpIf{ok=true op=ce.a la=la lb=lb lt=lt lf=lf}
-/// Fuses `t = if a <op> b: a else: b; b = if a <op> b: b else: a; a = t` into `cmp; csel; csel; mov`.
+_swap_op(sm *tys.Sema,eid,a,b,yes,no uint) uint:
+ e=&sm.ctx.exprs[eid];if e.kind!=EK_IF: return NO
+ d=mirv2_bridge_logic.arms(sm.ctx,e.a) else: return NO
+ c=&sm.ctx.exprs[d.cond]
+ if c.kind!=EK_BINARY||!is_cmp(c.a)||!bk_util.is_local(sm,c.b,a)||!bk_util.is_local(sm,c.c,b): return NO
+ if bk_util.is_local(sm,d.yes,yes)&&bk_util.is_local(sm,d.no,no): c.a else: NO
+
+/// Both assignments compare the same locals in the same order and select opposite arms.
 try_emit_cswap(g *AGen,s,i,n uint) uint uses alloc mem:
  if i+2>=n: return 0
  sm=g.sm;id0=sm.ctx.ids[s+i];id1=sm.ctx.ids[s+i+1];id2=sm.ctx.ids[s+i+2]
@@ -135,13 +133,14 @@ try_emit_cswap(g *AGen,s,i,n uint) uint uses alloc mem:
  si0=sm.sinfo[id0];si1=sm.sinfo[id1];si2=sm.sinfo[id2]
  if si1.is_new||si2.is_new||s1.b!=AO_SET||s2.b!=AO_SET||(!si0.is_new&&s0.b!=AO_SET): return 0
  ltmp=if si0.is_new: si0.var_id else: _loc_of(sm,s0.a);if ltmp==NO: return 0
- c0=_match_cmp_if(sm,s0.c);if !c0.ok||c0.lt!=c0.la||c0.lf!=c0.lb: return 0
- if _loc_of(sm,s1.a)!=c0.lb||_loc_of(sm,s2.a)!=c0.la||_loc_of(sm,s2.c)!=ltmp: return 0
- c1=_match_cmp_if(sm,s1.c);if !c1.ok||c1.op!=c0.op||c1.la!=c0.la||c1.lb!=c0.lb||c1.lt!=c0.lb||c1.lf!=c0.la: return 0
- ta=g.loc_ty[c0.la];if ta!=g.loc_ty[c0.lb]||ta!=g.loc_ty[ltmp]||sm.tys[ta].kind!=tys.K_INT: return 0
- rt=g.loc_reg[ltmp];ra=g.loc_reg[c0.la];rb=g.loc_reg[c0.lb]
+ la,lb=(_loc_of(sm,s2.a),_loc_of(sm,s1.a))
+ if la==NO||lb==NO||!bk_util.is_local(sm,s2.c,ltmp): return 0
+ op=_swap_op(sm,s0.c,la,lb,la,lb)
+ if op==NO||_swap_op(sm,s1.c,la,lb,lb,la)!=op: return 0
+ ta=g.loc_ty[la];if ta!=g.loc_ty[lb]||ta!=g.loc_ty[ltmp]||sm.tys[ta].kind!=tys.K_INT: return 0
+ rt=g.loc_reg[ltmp];ra=g.loc_reg[la];rb=g.loc_reg[lb]
  if rt==0||ra==0||rb==0||rt==ra||rt==rb||ra==rb: return 0
- cc=a64_opt.int_cc(c0.op,sm.tys[ta].flag)
+ cc=a64_opt.int_cc(op,sm.tys[ta].flag)
  g.a.cmp(ra,rb);g.a.csel(rt,ra,rb,cc);g.a.csel(rb,rb,ra,cc);g.a.mov_reg(ra,rt);3
 /// Fast-paths spilled scalar local `=`, `+=`, `-=` directly via `ldur`/`stur` (3 insns for small imm).
 try_spill_assign(g *AGen,st Stmt,tt uint) bool uses alloc mem:
