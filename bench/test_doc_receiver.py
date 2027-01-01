@@ -62,6 +62,19 @@ def check(qq, sdk, root):
             " h.with_mut(|v| *v)")
     witness("import std/par", "close(h const *par.SharedLock<uint>) uses alloc sync: h.close()", rejected=True)
 
+    read_only = "Accepts a const *Vec receiver."
+    exclusive = "A const *Vec receiver requires the mem effect."
+    card("std/vec.Vec<uint>.get", "Vec<T>.get(i uint) T", read_only)
+    popped = card("std/vec.Vec<[]uint>.pop", "Vec<T>.pop() ?T", exclusive)
+    if "This card shows the generic declaration. Verify call effects with qq check." not in popped:
+        raise AssertionError(popped)
+    witness("import std/vec", "read(v const *vec.Vec<uint>) uint: v.get(0)")
+    witness("import std/vec", "pop(v const *vec.Vec<[]uint>) ?[]uint: v.pop()", rejected=True)
+    taken = run("doc", f"{handle}<uint>.take_last")
+    if "A const *SharedLock receiver requires the mem effect." not in taken.splitlines():
+        raise AssertionError(taken)
+    witness("import std/par", "take(h const *par.SharedLock<uint>) ?uint uses alloc sync: h.take_last()", rejected=True)
+
     custom = root / "sdk"
     custom.mkdir()
     (custom / "counter.qq").write_text(
@@ -71,6 +84,13 @@ def check(qq, sdk, root):
         "Counter.reset(): clear()\n"
         "struct Open<T>: value T\n"
         "Open<T>.read() T: value\n"
+        "Open<T>.relay(x T): _write(self,x)\n"
+        "_write<T>(dst *Open<T>,x T): dst.value=x\n"
+        "Open<T>.blocked() T:\n"
+        " _=read()\n"
+        ' comptime_error("not available")\n'
+        " value\n"
+        "Open<T>.outer() T: blocked()\n"
         "struct DefaultClose: value uint\n"
         "DefaultClose.close(marker uint=0): _=marker\n"
         "fn_read() uint: 7\n",
@@ -79,6 +99,28 @@ def check(qq, sdk, root):
     card("std/counter.Counter.read", "Counter.read() uint", "Accepts a const *Counter receiver.", std=custom)
     card("std/counter.Counter.reset", "Counter.reset()", "A const *Counter receiver requires the mem effect.", std=custom)
     card("std/counter.Open.read", "Open<T>.read() T", std=custom)
+    box = "std/counter.Open<uint>"
+    read = "Accepts a const *Open receiver."
+    write = "A const *Open receiver requires the mem effect."
+    unknown = "Check the call with qq check before using a const *Open receiver."
+    notes = {f"{box}.outer": unknown, f"{box}.read": read, f"{box}.relay": write,
+             "std/counter.Open<Missing>.relay": unknown, "std/counter.Open.read": unknown}
+    singles = {q: run("doc", q, std=custom) for q in notes}
+    for q, note in notes.items():
+        if note not in singles[q].splitlines():
+            raise AssertionError((q, singles[q]))
+    # A rejected specialization affects its callers, without changing its own valid callees.
+    for order in (list(notes), list(reversed(notes))):
+        batch = run("doc", *order, std=custom)
+        if batch != "".join(f"{q}\n{singles[q]}" for q in order):
+            raise AssertionError(batch)
+    rows = run("doc", box, std=custom).splitlines()
+    if ("  Open<T>.read() T [accepts const receiver]" not in rows
+            or "  Open<T>.relay(x T) [const receiver requires mem]" not in rows
+            or "  Open<T>.outer() T [const?]" not in rows):
+        raise AssertionError(rows)
+    witness("import std/counter", "update(o const *counter.Open<uint>): o.relay(1)", std=custom, rejected=True)
+    witness("import std/counter", "update(o *counter.Open<uint>): o.relay(1)", std=custom)
     card("std/counter.DefaultClose.close", "DefaultClose.close(marker uint = 0)", std=custom)
     card("std/counter.fn_read", "fn_read() uint", std=custom)
     group = run("doc", "std/counter.Counter", std=custom)

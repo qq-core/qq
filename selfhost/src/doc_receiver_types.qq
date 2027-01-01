@@ -1,0 +1,111 @@
+/// Resolve explicitly named generic receivers once per documentation batch.
+import ast.*;import tys.*;import doc_symbol: Selector
+
+pkg struct Batch: ids Vec<uint>,rejected Vec<byte>
+pkg struct Target: rid uint,rejected const []byte
+Batch.close() uses alloc {ids.close();rejected.close()}
+pkg Batch.at(i uint) Target: Target{rid=ids?[i] ??NO rejected=rejected[..]}
+
+pkg Target.method(sm const *Sema,mi uint,fd FnDecl) uint uses alloc mem:
+ if rid==NO: return sigs.lookup_fn_id(sm,mi,fd)
+ fid=mono.cached_method(sm,rid,fd.name,[]) else return NO
+ if fid<rejected.len&&rejected[fid]!=0: NO else: fid
+
+pkg head(raw,recv,symbol str) str:
+ if recv.len>0:
+  owner,name=str.rsplit_once(raw,".") else return ""
+  if name!=symbol: return ""
+  raw=owner
+ if str.contains(raw,"<"): raw else: ""
+
+_resolve(sm *Sema,owner,scope uint,name,raw str) uint uses alloc mem io:
+ use key=pool.LookupKey{}
+ k=key.make(owner,name)
+ di=if s=sm.gstruct_map.get(k): sm.gstructs[s].decl_idx
+ elif e=sm.genum_map.get(k): sm.genums[e].decl_idx
+ else: return NO
+ if !doc.pub_decl(sm.ctx.decls[di])||sm.ctx.decls[di].is_opaque: return NO
+ ty=doc_send_sync.concrete_type(sm,owner,scope,di,raw)
+ if ty==NO: return NO
+ t=sm.tys[ty]
+ if t.kind==K_STRUCT: t.a elif t.kind==K_ENUM: RECV_ENUM|t.a else: NO
+
+_request(sp *pool.Pool,sm *Sema,rid,di uint,b *Batch) uses alloc mem io:
+ d=sm.ctx.decls[di]
+ name=sp.dup(d.name)
+ errors=sm.ctx.errs
+ fid=mono.lookup_method(sm,rid,name,vec.new<uint>(),d.file,d.line,d.col,true)
+ if fid!=NO&&sm.ctx.errs!=errors:
+  b.rejected.grow_zeros(fid+1)
+  b.rejected[fid]=1
+
+// An invalid operation on one element type does not rule out unrelated methods.
+// Identify rejected bodies on the settled graph and follow their callers.
+_rejections(fc *chk.FnCtx,first,errors uint,b *Batch) bool uses alloc mem io:
+ n=fc.sm.fns.len
+ b.rejected.grow_zeros(n)
+ if fc.sm.ctx.errs!=errors:
+  before=fc.sm.ctx.errs
+  for fi in first..n:
+   at=fc.sm.ctx.errs
+   _=chk.check_fn(fc,fi)
+   if fc.sm.ctx.errs!=at: b.rejected[fi]=1
+  if fc.sm.ctx.errs-before<before-errors||fc.sm.fns.len!=n: return false
+ use pending=vec.new<uint>()
+ for i in first..n: if b.rejected[i]!=0: pending.push(i)
+ while fi=pending.pop():
+  if fi>=fc.cg_head.len: continue
+  edge=fc.cg_head[fi]
+  while edge!=NO:
+   e=fc.cg_edges[edge];edge=e.next
+   if e.caller>=first&&b.rejected[e.caller]==0:
+    b.rejected[e.caller]=1
+    pending.push(e.caller)
+ true
+
+_receiver(sp *pool.Pool,sm *Sema,mi,scope uint,q Selector,b *Batch) uint uses alloc mem io:
+ if mi>=sm.ctx.mods.len||(!sm.ctx.mods[mi].is_std&&!pkg_route.locked_module(sm.ctx,mi)): return NO
+ name=if q.recv.len>0: q.recv else: q.symbol
+ owner=sm.exports.owner(mi,name)
+ if owner>=sm.ctx.mods.len: return NO
+ raw=sp.dup(q.concrete)
+ rid=_resolve(sm,owner,scope,name,raw)
+ if rid==NO: return NO
+ start=sm.ctx.mods[owner].decl_s
+ for i in start..start+sm.ctx.mods[owner].decl_n:
+  d=sm.ctx.decls[i]
+  if d.kind!=DK_FN||q.recv.len>0&&d.name!=q.symbol: continue
+  fd=sm.ctx.fndecls[d.a]
+  if fd.recv!=name||fd.tp_n!=0||!doc.pub_fn(sm.ctx,sm.ctx.mods[owner],fd): continue
+  _request(sp,sm,rid,i,b)
+ rid
+
+_collect(sp *pool.Pool,fc *chk.FnCtx,base *chk.Baseline,scope uint,modules const []uint,
+ queries const []Selector,b *Batch,facts *validate_facts.ValidationFacts) uses alloc mem io:
+ first=fc.sm.fns.len
+ for q in queries:
+  if q.concrete.len==0 {b.ids.push(NO);continue}
+  rid=_receiver(sp,fc.sm,modules[q.root],scope,q,b)
+  b.ids.push(rid)
+ if fc.sm.fns.len==first: return
+ errors=fc.sm.ctx.errs
+ if !chk.infer_new_suffix(fc,first): return
+ if (b.rejected.len!=0||fc.sm.ctx.errs!=errors)&&!_rejections(fc,first,errors,b): return
+ // The suffix can add pointer types that were absent from the original graph.
+ _=safety_util.init_ty_flags(fc.sm)
+ safety_flow.compute_summaries_into(fc,0,&base.sum)
+ if fc.flow_failed: return
+ use added=validate_facts.from_legacy(fc.sm,&base.sum)
+ facts.constants.fns.extend_slice(added.constants.fns[first..])
+
+pkg prepare(sp *pool.Pool,sm *Sema,base *chk.Baseline,scope uint,modules const []uint,
+ queries const []Selector,b *Batch,facts *validate_facts.ValidationFacts) uses alloc mem io:
+ errors=sm.ctx.errs;silent=sm.ctx.silent
+ sm.ctx.silent=true
+ // Continue the original call graph and compute the new summaries once.
+ fc=chk.FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<chk.ScopeVar>(32)
+  last_glob=NO inf_ret=T_VOID ret_lid=NO old_sil=true parsed_exprs=sm.ctx.exprs.len ms0=sm.structs.len me0=sm.enums.len
+  cg_head=base.cg_head.take() cg_edges=base.cg_edges.take() edge_seen=map.u64_new()
+  eff_head=base.eff_head.take() eff_edges=base.eff_edges.take()}
+ _collect(sp,&fc,base,scope,modules,queries,b,facts)
+ sm.ctx.errs=errors;sm.ctx.silent=silent

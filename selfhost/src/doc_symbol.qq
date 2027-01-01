@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_receiver;import validate_facts
 import doc_record;import err_payload;import pool.*;import sigs.*
 
-struct Selector: recv,symbol str,root uint,page bool
+struct Selector: recv,symbol str,root uint,page bool,concrete str
 struct Selected: decl,member uint
 
 is_query(a str) bool:
@@ -262,6 +262,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  use receivers=map.str_with_cap(args.len)
  for i,a in args:
   modpath=a;recv="";symbol=""
+  concrete=""
   if exact[i]:
    if doc_builtin.is_target(a):
     queries.push(Selector{root=NO})
@@ -273,13 +274,14 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
     continue
    if pair=str.split_once(symbol,"."):
     if pair.0.len>0 {recv=pair.0;symbol=pair.1}
+   concrete=doc_receiver_types.head(raw,recv,symbol)
    receivers.set(if recv.len>0: recv else: symbol,1)
    // A literal page may share the module prefix of a distinct package query.
    if !is_query(a)&&!cli_sdk_hint.doc_selector(modpath): modpath=a
   root=files.len
   if seen=roots.get(modpath): root=seen
   else {roots.set(modpath,root);files.push(modpath)}
-  queries.push(Selector{recv symbol root page=!exact[i]})
+  queries.push(Selector{recv symbol root page=!exact[i] =concrete})
  heading=queries.len>1
  status int=0
  if files.len==0:
@@ -290,12 +292,10 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  scoped=false;sdk=""
  use type_roots=map.str_new()
  requested=files.len
- for i,q in queries:
-  if q.page||q.root==NO||q.recv.len>0: continue
-  _,raw=str.split_once(args[i],".") else continue
-  if !str.contains(raw,"<"): continue
+ for q in queries:
+  if q.concrete.len==0: continue
   if !scoped {sdk=find_cli_std_dir(sp);scoped=true}
-  doc_send_sync.add_type_roots(&ctx,sp,raw,sdk,&type_roots,&files)
+  doc_send_sync.add_type_roots(&ctx,sp,sp.dup(q.concrete),sdk,&type_roots,&files)
  if !cli_sdk_hint.load_docs(sp,&ctx,&files): return 1
  scope=if scoped: doc_send_sync.type_scope(&ctx,sp) else: NO
  sm=tys.sema_new(&ctx)
@@ -305,7 +305,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  wants_receivers=false
  for i..ctx.fndecls.len:
   fd=ctx.fndecls[i]
-  if fd.recv.len>0&&fd.rtp_n==0&&fd.tp_n==0&&receivers.has(fd.recv):
+  if fd.recv.len>0&&(scoped||fd.rtp_n==0)&&fd.tp_n==0&&receivers.has(fd.recv):
    wants_receivers=true
    break
  chk.check_into(&sm,false,false,false,0,base=if wants_receivers: &base else: none)
@@ -316,6 +316,8 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  for i..requested: modules.push(_module(&sm,sp,source_path.input(sp,files[i],win)))
  use comments=doc_comments.Cache{};use page=Buf{};use shown=map.u64_new()
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
+ use instances=doc_receiver_types.Batch{}
+ if scoped&&base.valid: doc_receiver_types.prepare(sp,&sm,&base,scope,modules[..],queries[..],&instances,&facts)
  for i,arg in args:
   q=queries[i]
   if q.root==NO:
@@ -339,7 +341,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    if !sm.ctx.mods[mi].is_std: mi=NO
   hit=_select(&sm,q,arg,mi) else {status=2;continue}
   if heading: io.println(arg)
-  if hit.member==NO: _render(&sm,mi,hit.decl,scope,&facts,&comments,sp,arg)
+  if hit.member==NO: _render(&sm,mi,hit.decl,scope,instances.at(i),&facts,&comments,sp,arg)
   else: _render_member(sm.ctx,hit,&comments)
  status
 
@@ -356,17 +358,17 @@ _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
  doc.fmt_signature(sm.ctx,sm.ctx.fndecls[id],sb,true,inferred,"")
  sigs.push_trust_tag(tag,sb)
 
-_push_methods(sm *tys.Sema,mi uint,recv str,out *Buf,facts const *validate_facts.ValidationFacts) uses alloc mem:
+_push_methods(sm *tys.Sema,mi uint,target doc_receiver_types.Target,recv str,out *Buf,facts const *validate_facts.ValidationFacts) uses alloc mem:
  explained=false
- ctx=sm.ctx;m=ctx.mods[mi];opened=false;use msig=Buf{}
- for di in m.decl_s..m.decl_s+m.decl_n:
-  dl=ctx.decls[di]
+ start=sm.ctx.mods[mi].decl_s;opened=false;use msig=Buf{}
+ for di in start..start+sm.ctx.mods[mi].decl_n:
+  dl=sm.ctx.decls[di]
   if dl.kind!=DK_FN: continue
-  fd=ctx.fndecls[dl.a]
-  if fd.recv!=recv||!doc.pub_fn(ctx,m,fd): continue
+  fd=sm.ctx.fndecls[dl.a]
+  if fd.recv!=recv||!doc.pub_fn(sm.ctx,sm.ctx.mods[mi],fd): continue
   msig.clear()
   _signature(sm,mi,dl.a,&msig)
-  if doc_receiver.push_compact(sm,mi,dl.a,&facts.constants,&msig,explained): explained=true
+  if doc_receiver.push_compact(sm,mi,dl.a,&facts.constants,&msig,explained,target): explained=true
   if !opened {out.push("Methods:\n");opened=true}
   out.push("  ");out.push(msig.as_str());out.push_byte('\n')
 
@@ -442,7 +444,7 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
   _push_docs(ctx,dl.file,im.line,im.col,&out,comments)
  io.println(out.as_str())
 
-_render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFacts,
+_render(sm *tys.Sema,mi,di,scope uint,target doc_receiver_types.Target,facts const *validate_facts.ValidationFacts,
  comments *doc_comments.Cache,sp *Pool,selector str) uses io alloc mem:
  dl=sm.ctx.decls[di]
  if dl.file!=sm.ctx.mods[mi].file:
@@ -450,9 +452,9 @@ _render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFact
   mi=_symbol_owner(sm,mi,recv,dl.name)
  sig=Buf{};out=Buf{};effects=Buf{};errs=Buf{};generic=false
  if dl.kind==DK_FN:
-  fd=sm.ctx.fndecls[dl.a]
-  generic=(fd.rtp_n>0||fd.tp_n>0)&&str.contains(selector,"<")
   _signature(sm,mi,dl.a,&sig)
+  fd=sm.ctx.fndecls[dl.a]
+  generic=(fd.rtp_n>0||fd.tp_n>0||target.rid!=NO)&&str.contains(selector,"<")
   // The signature can be generic while a checked instance has effects from its type arguments.
   declared=0
   for i..fd.eff_n: declared|=tys.eff_bit(sm.ctx.strs[fd.eff_s+i])
@@ -462,17 +464,17 @@ _render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFact
  elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_decl_sig_to(sm,mi,dl,true,true,&sig)
  else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig)
  out.push(f"Signature: {sig.as_str()}\n")
- doc_send_sync.append_symbol(sm,mi,scope,di,selector,&out)
+ doc_send_sync.append_symbol(sm,mi,scope,di,selector,&out,target.rid)
  dl=sm.ctx.decls[di]
  if effects.len>0: out.push(f"Effects: {effects.as_str()}\n")
  if generic: out.push("This card shows the generic declaration. Verify call effects with qq check.\n")
  if errs.len>0: out.push(f"Error triggers: {errs.as_str()}\n")
- if dl.kind==DK_FN: doc_receiver.push(sm,mi,dl.a,&facts.constants,&out)
+ if dl.kind==DK_FN: doc_receiver.push(sm,mi,dl.a,&facts.constants,&out,target)
  if dl.kind==DK_STRUCT: _record_notes(sm,mi,dl,&out)
  _push_docs(sm.ctx,dl.file,dl.line,dl.col,&out,comments)
  if dl.kind in DK_STRUCT,DK_ENUM:
   recv=sp.dup(sm.ctx.decls[di].name)
-  _push_methods(sm,mi,recv,&out,facts)
+  _push_methods(sm,mi,target,recv,&out,facts)
  io.println(out.as_str())
 
 /// Share one checked snapshot for exact symbols and any requested pages.

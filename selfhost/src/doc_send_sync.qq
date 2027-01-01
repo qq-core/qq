@@ -84,7 +84,10 @@ _resolved(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
    for j in v.f_s..v.f_s+v.f_n: if !_resolved(sm,sm.vfields[j].ty,seen): return false
  true
 
-_concrete_type(sm *Sema,mi,scope uint,dl Decl,raw str) uint uses io alloc mem:
+pkg concrete_type(sm *Sema,mi,scope,di uint,raw str) uint uses io alloc mem:
+ use sp=pool_new()
+ src=sm.ctx.decls[di]
+ dl=Decl{b=src.b name=sp.dup(src.name) file=src.file line=src.line col=src.col}
  errors=sm.ctx.errs;silent=sm.ctx.silent
  sm.ctx.silent=true
  defer {sm.ctx.errs=errors;sm.ctx.silent=silent}
@@ -105,17 +108,17 @@ _concrete_type(sm *Sema,mi,scope uint,dl Decl,raw str) uint uses io alloc mem:
  use seen=vec.new<uint>()
  if _resolved(sm,ty,&seen): ty else: NO
 
-pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf) uses io alloc mem:
+pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf,rid uint=NO) uses io alloc mem:
  src=sm.ctx.decls[di]
  if !(src.kind in DK_STRUCT,DK_ENUM)||src.is_opaque: return
- use sp=pool_new()
- dl=Decl{kind=src.kind b=src.b name=sp.dup(src.name) file=src.file line=src.line col=src.col}
- if dl.b==0:
+ if src.b==0:
+  use sp=pool_new()
+  dl=Decl{kind=src.kind name=sp.dup(src.name)}
   badge=labels(sm,mi,dl)
   if badge.len>0: out.push(f"Thread safety: {badge}\n")
   return
  _,raw=str.split_once(selector,".") else return
- if raw==dl.name:
+ if raw==src.name:
   out.push("Replace the type parameters in `qq doc '")
   for b in selector:
    if b=='\'': out.push("'\\''")
@@ -123,7 +126,7 @@ pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf) uses io alloc
   sigs.push_targs(sm.ctx,src.a,src.b,out)
   out.push("'` to check Send and Sync.\n")
   return
- ty=if scope==NO: NO else: _concrete_type(sm,mi,scope,dl,raw)
+ ty=if rid!=NO: sm.recv_ty(rid) elif scope==NO: NO else: concrete_type(sm,mi,scope,di,raw)
  if ty==NO:
   out.push("Could not resolve the type arguments for thread safety. Verify the type with qq check.\n")
   return

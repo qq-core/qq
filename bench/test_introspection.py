@@ -216,7 +216,6 @@ def check(qq: Path, std: Path) -> None:
         ("std/map.Map<str,vec.Vec<uint>>.get", "std/map.Map.get"),
         ("std/map.Map<str,Vec2<uint>>.get", "std/map.Map.get"),
         ("std/map.Map<(str,uint),vec.Vec<uint>>.get", "std/map.Map.get"),
-        ("std/vec.Vec<[]uint>.pop", "std/vec.Vec.pop"),
         ("std/map.Map<str,OwnedFn() uint>.get", "std/map.Map.get"),
         ("std/map.Map<str,OwnedFn() -> uint>.get", "std/map.Map.get"),
         ("std/map.Map<str,OwnedFn() -> []uint>.get", "std/map.Map.get"),
