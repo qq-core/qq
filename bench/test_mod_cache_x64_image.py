@@ -589,6 +589,47 @@ def foreign_errors(trial, *flags):
     require(trial.records() != saved, 'a call in another arm passed the literal table check')
 
 
+def foreign_payloads(trial, *flags):
+    entry = ENTRY.replace('io:', 'io state:').replace(' (v+core.layout()+core.label()[0] as uint)&255', '''
+ _=read(v)
+ key=handled(v)
+ if trace!=2: return 11
+ word=core.describe(key)
+ (word[0] as uint)+word.len''')
+    entry += '''mut trace=0
+struct Ticket: id uint
+Ticket.close() uses state: trace+=id
+read(n uint) uint!lost(Ticket)|empty:
+ if n==0: fail empty
+ n==2 else fail lost(Ticket{n})
+ n
+relay(n uint) uint!lost(Ticket): read(n) catch {empty: 31}?
+forward(n uint) uint!lost(Ticket): relay(n)?
+handled(n uint) uint uses state: forward(n) catch lost(t): t.id
+'''
+    table = 'describe(k uint) str:\n match k:\n  1: "seven"\n  _: "zero"\n'
+    change(trial.main, entry)
+    change(trial.core, table)
+    same(trial, 120, *flags)
+    records = images(trial, 'xpayload')
+    require(len(records) == 1, 'a checked program lost its payload visit record')
+    record, = records
+    original = record.read_bytes()
+    seed = trial.records(pin=True)
+    for word in ('eight', 'two', 'ten'):
+        change(trial.core, table.replace('seven', word))
+        if word == 'two':
+            record.write_bytes(original[:-1])
+        if word == 'ten':
+            record.unlink()
+        fresh = trial.build(False, '--verify-output', *flags)
+        require(fresh[2] == (ord(word[0]) + len(word), b'', b''), fresh[0::2])
+        result = trial.build(True, *flags) if word == 'ten' else watched(trial, record, True, *flags)
+        require(result == fresh and trial.records() == seed, 'edited payload cleanup or graph changed')
+        require(trial.build(True, *flags) == fresh, 'payload image replay changed')
+    require(not record.exists(), 'an edit published visits under the original graph')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -611,6 +652,8 @@ def main():
             foreign_errors(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_membership_') as directory:
             foreign_membership(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_foreign_payloads_') as directory:
+            foreign_payloads(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:
             unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_method_') as directory:

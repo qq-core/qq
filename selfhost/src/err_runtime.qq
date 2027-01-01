@@ -9,7 +9,7 @@ pkg struct Sites:
  calls,handlers,failures,optional Vec<uint>
  test_start uint
  flow Vec<byte>
- invalid,scan_global bool
+ invalid,scan_global,has_flow bool
 
 pkg Sites.close() uses alloc:
  calls.close()
@@ -88,6 +88,8 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
  if fid==NO||call.kind!=EK_CALL {invalid=true;return}
  cal=sm.einfo[call.a]
  if !(cal.rk in RK_FN,RK_METHOD)||!typed_fn(sm,sm.fns[cal.r1]) {invalid=true;return}
+ // A forwarding expression can affect cleanup without adding a handler.
+ has_flow=true
  flow[ex.a]|=CONSUMED
  if ex.kind==EK_CATCH: handlers.push(id)
  if ex.kind==EK_CATCH&&(!ex.flag||info.r3==0): return
@@ -108,18 +110,20 @@ pkg prepare_issue(sm *Sema) ?str uses alloc mem io:
  if !_prepare_payloads(sm): return "cannot lower a typed error without a matching payload destination"
  none
 
-_prepare_payloads(sm *Sema) bool uses alloc mem:
+_prepare_payloads(sm *Sema) bool uses alloc mem io:
  if !err_payload.has_payloads(sm): return true
  if !_schema(sm): return false
  use empty=reach.Reach{}
  use todo=vec.new<uint>()
  first=err_entry.adapt(sm)
+ use visits=mod_cache_payload.open(sm)
  use sites=Sites{flow=vec.zeros<byte>(sm.einfo.len) test_start=first}
  // Visit globals first. They have no caller frame for a typed result.
  for i..sm.globals.len+sm.fns.len:
   sites.calls.clear()
   sites.handlers.clear()
   sites.failures.clear()
+  sites.has_flow=false
   w=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
    wl=&todo for_impact=true payloads=&sites}
   if i<sm.globals.len:
@@ -127,10 +131,13 @@ _prepare_payloads(sm *Sema) bool uses alloc mem:
    if sites.invalid: return false
    continue
   fid=i-sm.globals.len
+  if visits.skip(sm,fid): continue
   w.current=fid+1
   reach.walk_fn(&w,fid)
   if sites.invalid: return false
+  visits.record(&sites)
   err_lower.body(sm,fid,&sites)
  for id in sites.optional: err_entry.optional(sm,id)
  for fid..sm.fns.len: if typed_fn(sm,sm.fns[fid]): err_lower.signature(sm,fid)
+ visits.save(sm)
  true
