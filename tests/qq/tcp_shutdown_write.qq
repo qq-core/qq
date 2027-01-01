@@ -4,12 +4,15 @@ test "TCP write shutdown sends queued data and EOF while the peer can still repl
  use listener=net.listen("127.0.0.1",0)?
  for mode..2:
   use client=net.connect("127.0.0.1",listener.port()?)?
-  use server=listener.accept()?
-  if mode!=0: server.set_nonblock(true)?
-  fd=server.fd
+  accepted=listener.accept()?
+  if mode!=0: accepted.set_nonblock(true)?
+  fd=accepted.fd
   use p=net.poller()
   p.add(fd,net.POLL_IN)
   assert(p.wait(0)?==0)
+  use server=accepted.take()
+  assert(!accepted.open&&accepted.fd<0&&!accepted.nonblock)
+  accepted.close()
   assert(server.write_str("sent")?==4)
   server.shutdown_write()?
   assert(server.open&&server.fd==fd&&server.nonblock==(mode!=0))
