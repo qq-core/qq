@@ -318,7 +318,7 @@ pkg same_scalar_return(ctx *Ctx,sm *Sema,fid,old_body uint,unused bool) bool use
   flags=(IP_ACTIVE|IP_DO_RET|(top*IP_TOP)) as byte
   a=_scalar_return(ctx,sm,fid,old_body,flags)
   b=_scalar_return(ctx,sm,fid,f.body_s,flags)
-  if !ip_same_scalar(a,b,unused&&(f.ret in T_U64,T_I64)): return false
+  if !ip_same_scalar(a,b,unused&&summary_integer(f.ret)): return false
  true
 
 _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:

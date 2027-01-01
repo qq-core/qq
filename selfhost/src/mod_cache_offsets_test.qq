@@ -466,7 +466,14 @@ test "signed return changes require fresh checks when a caller reads the result"
  index="\nmain() uint: \"x\"[(pick(0)+1) as uint] as uint\n"
  _change(head,"1","2",index,false,observed=1)
  store="\nmain() uint:\n a int[1]=[0]\n i=0\n a[i]=pick(0)\n a[0] as uint\n"
- _change(head,"1","2",store,false,true,1)
+ _change(head,"1","2",store,true,observed=verify_ip.UNUSED_VALUE)
+
+test "narrow returns distinguish a discarded argument from an array index":
+ head="pick(n uint) byte: "
+ tail="\nsink(x byte): _=x\nmain() uint:\n sink(pick(0))\n _=\"x\"[0]\n 0\n"
+ _change(head,"1","2",tail,true,observed=verify_ip.UNUSED_VALUE)
+ index="\nmain() uint: \"xy\"[pick(0) as uint] as uint\n"
+ _change(head,"1","2",index,false,observed=1)
 
 test "only an unused return length can change without a fresh check":
  a="name() str: \""

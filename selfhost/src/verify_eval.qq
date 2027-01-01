@@ -39,7 +39,7 @@ _eval_branch_cond(v *Ver,e *Env,id uint) uses alloc:
  if v.ctx.exprs[other].kind!=EK_IDENT&&!is_const_ex(v,other): return
  if v.sm.is_int(v.sm.einfo[ix].ty)&&v.sm.is_int(v.sm.einfo[other].ty): refine_checked_slice_read(v,e,ix,record=false)
 
-_eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses alloc:
+_eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint,discarded bool) Ev uses alloc:
  ci=&v.sm.einfo[ea];crk=ci.rk;cr1=ci.r1
  if crk==RK_BUILTIN:
   if cr1==BI_CAST&&eiv>=1:
@@ -64,7 +64,9 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses
  is_dir=(crk in RK_FN,RK_METHOD)&&cr1 < v.ip.flags.len&&v.sm.einfo[call_eid].rk!=RK_PUSH_FSTR
  fl=if is_dir: v.ip.flags[cr1] else: 0
  has_ret=v.ip.active_pass>=1&&(fl & IP_HAS_RET)!=0
- if has_ret&&v.con.visited[cr1]==UNUSED_VALUE:
+ // A discarded direct integer has no caller-visible summary. Equality
+ // still tracks only unsigned machine integers against a full range.
+ if has_ret&&v.con.visited[cr1]==UNUSED_VALUE&&!(discarded&&crk==RK_FN&&summary_integer(rty)):
   if slot=operand:
    if rty==T_U64&&crk==RK_FN: *slot=cr1
    else: v.con.visited[cr1]=1
@@ -204,8 +206,7 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,discarded bool=false) Ev u
  elif k in EK_ADDROF,EK_DEREF: _=eval_ex(v,e,ea)
  elif k==EK_CALL:
   // Only casts propagate a discarded value. Keep nested checks and effects.
-  ignored=NO
-  return _eval_call(v,e,id,ea,ed,eiv,eln,ety,if discarded: &ignored else: operand)
+  return _eval_call(v,e,id,ea,ed,eiv,eln,ety,operand,discarded)
  elif k==EK_STRUCT {for i..ec: _=eval_ex(v,e,v.ctx.lfields[eb+i].val)}
  elif k==EK_FSTR {for i..ec {pe=v.ctx.ids[ea+i];if pe!=NO: _=eval_ex(v,e,pe)}}
  elif k==EK_ARRAY {for i..eb: _=eval_ex(v,e,v.ctx.ids[ea+i])}
