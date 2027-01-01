@@ -117,15 +117,15 @@ _scan_nv_e(g *AGen, p *NVecPlan, eid uint) (bool, uint) uses mem:
   return (true, if dm > 1: dm else: 1)
  (false, 0)
 
-_is_loc_lid(sm *Sema, eid, lid uint) bool: sm.ctx.exprs[eid].kind == EK_IDENT && sm.einfo[eid].rk == RK_LOCAL && sm.einfo[eid].r1 == lid
-_match_sq_pair(sm *Sema, eid, s0, s1 uint) bool { ex = sm.ctx.exprs[eid]; if ex.kind != EK_BINARY || ex.a != BO_ADD { return false }; lb = sm.ctx.exprs[ex.b]; rb = sm.ctx.exprs[ex.c]; lb.kind == EK_BINARY && lb.a == BO_MUL && rb.kind == EK_BINARY && rb.a == BO_MUL && _is_loc_lid(sm, lb.b, s0) && _is_loc_lid(sm, lb.c, s0) && _is_loc_lid(sm, rb.b, s1) && _is_loc_lid(sm, rb.c, s1) }
+_match_sq_pair(sm *Sema,eid,s0,s1 uint) bool {ex=sm.ctx.exprs[eid];if ex.kind!=EK_BINARY||ex.a!=BO_ADD {return false};lb=sm.ctx.exprs[ex.b];rb=sm.ctx.exprs[ex.c];lb.kind==EK_BINARY&&lb.a==BO_MUL&&rb.kind==EK_BINARY&&rb.a==BO_MUL&&bk_util.is_local(sm,lb.b,s0)&&bk_util.is_local(sm,lb.c,s0)&&bk_util.is_local(sm,rb.b,s1)&&bk_util.is_local(sm,rb.c,s1)}
 _uses_slp_unpaired(sm *Sema, eid, s0, s1 uint) bool uses mem:
- if eid == NO || _match_sq_pair(sm, eid, s0, s1) { return false }; if _is_loc_lid(sm, eid, s0) || _is_loc_lid(sm, eid, s1) { return true }
+ if eid==NO||_match_sq_pair(sm,eid,s0,s1) {return false};if bk_util.is_local(sm,eid,s0)||bk_util.is_local(sm,eid,s1) {return true}
  ex = sm.ctx.exprs[eid]
  if ex.kind == EK_BINARY: return _uses_slp_unpaired(sm, ex.b, s0, s1) || _uses_slp_unpaired(sm, ex.c, s0, s1)
  if ex.kind == EK_UNARY: return _uses_slp_unpaired(sm, ex.b, s0, s1)
  ex.kind == EK_CALL && ex.ival == 1 && _uses_slp_unpaired(sm, sm.ctx.cargs[ex.d].val, s0, s1)
-_match_mul_s(sm *Sema, p *NVecPlan, eid, s_lid uint) uint uses mem { ex = sm.ctx.exprs[eid]; if ex.kind != EK_BINARY || ex.a != BO_MUL { return NO }; if _is_loc_lid(sm, ex.b, s_lid) { return _perm_dreg(sm, p, ex.c) }; if _is_loc_lid(sm, ex.c, s_lid) { return _perm_dreg(sm, p, ex.b) }; NO }
+_match_mul_s(sm *Sema,p *NVecPlan,eid,s_lid uint) uint uses mem:
+ if id=mirv2_interval.other_operand(sm,eid,BO_MUL,s_lid): _perm_dreg(sm,p,id) else: NO
 _match_1d_mul(sm *Sema, p *NVecPlan, eid uint) (uint, uint) uses mem:
  ex = sm.ctx.exprs[eid]; if ex.kind != EK_BINARY || ex.a != BO_MUL: return (NO, 0)
  rb = _perm_dreg(sm, p, ex.b); if rb != NO { sf = _match_sf(sm, ex.c, p.jlid); if sf.ok && sf.is_j: return (rb, sf.off) }
@@ -359,22 +359,19 @@ try_neon_f64_pair(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses allo
   if st2.kind == SK_FOR_RANGE && st2.filter == NO && !st2.flag && st2.f == 0:
    ci0 = a64_opt.const_u64(sm, st.a); ci1 = a64_opt.const_u64(sm, st.b); cj1 = a64_opt.const_u64(sm, st2.b)
    if ci0.ok && ci1.ok && cj1.ok && ci0.v < ci1.v && ci1.v - ci0.v <= 6 && cj1.v <= 10:
-    ae = sm.ctx.exprs[st2.a]; outer_ilid = si.var_id; c_off = 0; ok_lo = false
-    if ae.kind == EK_BINARY && ae.a == BO_ADD:
-     if _is_loc_lid(sm, ae.b, outer_ilid) { cc = a64_opt.const_u64(sm, ae.c); if cc.ok && cc.v >= 1 && cc.v <= 4 { c_off = cc.v; ok_lo = true } }
-     elif _is_loc_lid(sm, ae.c, outer_ilid) { cc = a64_opt.const_u64(sm, ae.b); if cc.ok && cc.v >= 1 && cc.v <= 4 { c_off = cc.v; ok_lo = true } }
-    if ok_lo:
-     pairs = 0; for iv in ci0.v..ci1.v { if iv + c_off < cj1.v: pairs += cj1.v - (iv + c_off) }
+    offset=if id=mirv2_interval.other_operand(sm,st2.a,BO_ADD,si.var_id): a64_opt.const_u64(sm,id) else: bk_util.OptU{}
+    if offset.ok&&1<=offset.v<=4:
+     pairs=0;for iv in ci0.v..ci1.v {if iv+offset.v < cj1.v: pairs+=cj1.v - (iv+offset.v)}
      p = NVecPlan{}
-     if pairs >= 2 && pairs <= 20 && _analyze_sc_loop(g, st2, si2, &p) && p.ilid == outer_ilid && cj1.v * p.stride <= 32760 && pairs * _count_sqrt(sm, st2) <= 32:
+     if pairs>=2&&pairs <=20&&_analyze_sc_loop(g,st2,si2,&p)&&p.ilid==si.var_id&&cj1.v * p.stride <=32760&&pairs * _count_sqrt(sm,st2) <=32:
       ld_loc(g, 14, p.plid, T_U64); _emit_preload_inv(g, &p)
       ns NanStub[32]; nn = 0
       for iv in ci0.v..ci1.v:
-       if iv + c_off >= cj1.v: continue
+       if iv+offset.v>=cj1.v: continue
        ioff = iv * p.stride; _emit_load_i(g, &p, 14, ioff)
-       for jv in (iv + c_off)..cj1.v: _emit_sc_body(g, &p, st2, jv * p.stride, ns.ptr, &nn)
+       for jv in (iv+offset.v)..cj1.v: _emit_sc_body(g,&p,st2,jv * p.stride,ns.ptr,&nn)
        _emit_store_i(g, &p, 14, ioff)
-      g.a.movz(9, ci1.v, 0); st_loc(g, 9, outer_ilid, T_U64)
+      g.a.movz(9,ci1.v,0);st_loc(g,9,si.var_id,T_U64)
       _emit_nan_stubs(g, ns.ptr, nn); return
  p = NVecPlan{}
  if !_analyze_sc_loop(g, st, si, &p): return

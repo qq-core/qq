@@ -393,10 +393,8 @@ pkg parse_f64_ptr_idx(sm *Sema, eid, ilid uint) F64Ref:
  ae = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]
  if ae.kind != EK_IDENT || aei.rk != RK_LOCAL || sm.tys[aei.ty].kind != K_PTR || sm.vec_buf_elem(aei.ty) != NO || aei.r1 == ilid: return F64Ref{}
  if is_local(sm, ex.b, ilid): return F64Ref{ok=true plid=aei.r1 blid=NO}
- ie = sm.ctx.exprs[ex.b]
- if ie.kind == EK_BINARY && ie.a == BO_ADD:
-  be = if is_local(sm, ie.c, ilid): ie.b elif is_local(sm, ie.b, ilid): ie.c else: NO
-  if be != NO && sm.ctx.exprs[be].kind == EK_IDENT && sm.einfo[be].rk == RK_LOCAL && sm.einfo[be].ty == T_U64 && sm.einfo[be].r1 != ilid:
+ if be=mirv2_interval.other_operand(sm,ex.b,BO_ADD,ilid):
+  if sm.ctx.exprs[be].kind==EK_IDENT&&sm.einfo[be].rk==RK_LOCAL&&sm.einfo[be].ty==T_U64&&sm.einfo[be].r1!=ilid:
    return F64Ref{ok=true plid=aei.r1 blid=sm.einfo[be].r1}
  F64Ref{}
 

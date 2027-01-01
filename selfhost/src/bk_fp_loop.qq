@@ -5,9 +5,6 @@ import bk_util: is_local,not_in4,parse_f64_ptr_idx,F64Ref
 
 pkg struct Sum: total,base,offset,kind,length,ty,load uint
 
-_other(sm *Sema,e Expr,lid uint) uint:
- if is_local(sm,e.b,lid): e.c elif is_local(sm,e.c,lid): e.b else: NO
-
 pkg sum(sm *Sema,st Stmt,i uint,nopin const []byte) ?Sum:
  if st.d!=1: return none
  ctx=sm.ctx;bs=ctx.stmts[ctx.ids[st.c]]
@@ -25,8 +22,8 @@ pkg sum(sm *Sema,st Stmt,i uint,nopin const []byte) ?Sum:
  elif t.kind!=K_PTR||elem!=NO: return none
  offset=NO
  if !is_local(sm,ix.b,i):
-  add=ctx.exprs[ix.b];if add.kind!=EK_BINARY||add.a!=BO_ADD: return none
-  id=_other(sm,add,i);if id==NO||sm.einfo[id].ty!=T_U64: return none
+  id=mirv2_interval.other_operand(sm,ix.b,BO_ADD,i) else: return none
+  if sm.einfo[id].ty!=T_U64: return none
   offset=sm.einfo[id].r1;if !is_local(sm,id,offset)||offset==i: return none
  Sum{=total =base =offset =kind length=t.b ty=src.ty load=bs.c}
 
@@ -80,9 +77,8 @@ pkg gemm(sm *Sema,st Stmt,k uint) ?Gemm:
  x=sm.sinfo[ai].var_id;row=sm.sinfo[bi].var_id;j=sm.sinfo[ji].var_id
  if k==x||k==row||k==j||x==row||x==j||row==j: return none
  a=parse_f64_ptr_idx(sm,sa.c,k);if !a.ok: return none
- mul=ctx.exprs[sb.c]
- if mul.kind!=EK_BINARY||mul.a!=BO_MUL||sm.einfo[sb.c].ty!=T_U64: return none
- stride=_other(sm,mul,k);if stride==NO: return none
+ if sm.einfo[sb.c].ty!=T_U64: return none
+ stride=mirv2_interval.other_operand(sm,sb.c,BO_MUL,k) else: return none
  p=axpy(sm,inner,j) else return none
  b=p.b;c=p.c;if p.x!=x||b.blid!=row: return none
  for v in [a.plid,a.blid,b.plid,c.plid,c.blid]: if !not_in4(v,k,x,row,j): return none

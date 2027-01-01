@@ -90,10 +90,7 @@ try_unroll4(g *AGen, st Stmt, ilid, ir, eimm, er, eslot uint) uses alloc mem:
  // The first temporary may carry the counter when later statements never read it.
  sid0=sm.ctx.ids[st.c];s0=sm.ctx.stmts[sid0];offset=bk_util.OptU{}
  if iv_end==1&&s0.b==AO_SET:
-  e=sm.ctx.exprs[s0.c]
-  if e.kind==EK_BINARY&&e.a==BO_ADD:
-   if bk_util.is_local(sm,e.b,ilid): offset=a64_opt.const_u64(sm,e.c)
-   elif bk_util.is_local(sm,e.c,ilid): offset=a64_opt.const_u64(sm,e.b)
+  if id=mirv2_interval.other_operand(sm,s0.c,BO_ADD,ilid): offset=a64_opt.const_u64(sm,id)
  ar = g.loc_reg[acc_lid]; for r in 11..14 { if acc_ao == AO_AND: g.a.movn(r, 0, 0) else: g.a.movz(r, 0, 0) }
  old_esp = g.esp; g.esp = g.esp_lim
  if offset.ok:

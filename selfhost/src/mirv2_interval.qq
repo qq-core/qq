@@ -1,6 +1,14 @@
 /// Normalize two comparisons only for callers that can prove both endpoints constant.
 import ast.*
 
+// Loop bounds, offsets and strides can put the index on either side.
+pkg other_operand(sm const *tys.Sema,eid,op,lid uint) ?uint:
+ e=&sm.ctx.exprs[eid]
+ if e.kind!=EK_BINARY||e.a!=op: return none
+ if bk_util.is_local(sm,e.b,lid): return e.c
+ if bk_util.is_local(sm,e.c,lid): return e.b
+ none
+
 pkg struct Chain: low,mid,high uint,open_low,open_high bool
 
 pkg chain(sm const *tys.Sema,ex Expr,ascending bool=false) ?Chain:
