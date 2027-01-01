@@ -7,30 +7,433 @@ _gather_cap(st *safety_state.State,vids *Vec<uint>,loc_src *Vec<byte>,cn,mb,ma,
  addr_caps uint,ob,oa *Vec<uint>) bool uses alloc:
  ls=false
  for si..cn:
-  b=safety_store.cap_bit(si);sv=vids[si]
-  if (mb & b)!=0:
-   if sv!=NO:
-    if (addr_caps & b)!=0: safety_util.push_u_uniq(ob,sv)
-    for bi..st.borrows.len {if st.borrows[bi].src==sv: safety_util.push_u_uniq(ob,st.borrows[bi].own)}
-    for ai..st.arena.len {if st.arena[ai].src==sv: safety_util.push_u_uniq(oa,st.arena[ai].own)}
-   if loc_src[si]!=0: ls=true
-  if (ma & b)!=0:
-   if sv!=NO:
-    safety_util.push_u_uniq(oa,sv)
-    for bi..st.borrows.len {if st.borrows[bi].src==sv: safety_util.push_u_uniq(oa,st.borrows[bi].own)}
-    for ai..st.arena.len {if st.arena[ai].src==sv: safety_util.push_u_uniq(oa,st.arena[ai].own)}
-   if loc_src[si]!=0: ls=true
+  b=safety_store.cap_bit(si)
+  if ((mb|ma)&b)==0: continue
+  if loc_src[si]!=0: ls=true
+  sv=vids[si]
+  if sv==NO: continue
+  edges=sv>=st.flags.len||(st.flags[sv]&safety_state.FL_EDGED)!=0
+  if (mb&b)!=0:
+   if (addr_caps&b)!=0: safety_util.push_u_uniq(ob,sv)
+   if edges:
+    for e in st.borrows: if e.src==sv: safety_util.push_u_uniq(ob,e.own)
+    for e in st.arena: if e.src==sv: safety_util.push_u_uniq(oa,e.own)
+  if (ma&b)!=0:
+   safety_util.push_u_uniq(oa,sv)
+   if edges:
+    for e in st.borrows: if e.src==sv: safety_util.push_u_uniq(oa,e.own)
+    if (mb&b)==0:
+     for e in st.arena: if e.src==sv: safety_util.push_u_uniq(oa,e.own)
  ls
 
 _add_cap_own(st *safety_state.State,tv uint,ob,oa *Vec<uint>) uses alloc:
  if tv>=st.flags.len: return
+ // Each list is unique. Two entries guarantee at least one non-self edge.
+ // A fresh destination has no earlier field or inherited edge to merge.
+ if (st.flags[tv]&safety_state.FL_EDGED)==0&&(ob.len>1||oa.len>1):
+  safety_field.forget_storage(st,tv)
+  for v in *ob: if v!=tv: st.borrows.push(safety_state.BEdge{src=tv own=v})
+  for v in *oa: if v!=tv: st.arena.push(safety_state.BEdge{src=tv own=v})
+  st.flags[tv]|=safety_state.FL_EDGED
+  return
  for i..ob.len {if ob[i]!=tv: safety_state.state_add_borrow(st,tv,ob[i])}
  for i..oa.len {if oa[i]!=tv: safety_state.state_add_arena(st,tv,oa[i])}
 
 _is_esc_vid(sc *safety_state.SCtx,st *safety_state.State,v uint) bool:
  safety_borrow.is_ref_or_pal(sc,st,v)||safety_index.has_glob_alias(st,v)
 
-pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uint) uses alloc mem io:
+pkg source_mask(sc *safety_state.SCtx,thunk,effects uint) uint:
+ // A store through a capture can introduce new write targets.
+ mask=effects
+ if thunk<sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[thunk]!=NO:
+  cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
+  for di..cf.n:
+   if (effects&safety_store.cap_bit(di))!=0:
+    mask|=sc.sum.cap_flows.ib[cf.start+di]|sc.sum.cap_flows.ia[cf.start+di]
+    mask|=sc.sum.cap_flows.wb[cf.start+di]|sc.sum.cap_flows.wa[cf.start+di]
+ mask
+
+// An explicit none is different from an unresolved address.
+pkg struct Choice: paths uint,empty,unknown bool
+
+_has(c Choice) bool: c.paths!=0||c.unknown
+_valid(c Choice) bool: _has(c)||c.empty
+pkg join_choice(a,b Choice) Choice: Choice{a.paths|b.paths a.empty||b.empty a.unknown||b.unknown}
+
+pkg replacement(paths *Vec<safety_pointer.PtrPath>,owner uint,via safety_state.Projection) Choice uses alloc:
+ if owner==NO: return Choice{empty=true,unknown=true}
+ for i..paths.len:
+  p=paths[i]
+  if p.base==owner&&p.off==via.off&&p.via.pid==via.pid: return Choice{paths=safety_store.cap_bit(i)}
+ // Overflow paths share the last bit, so retaining one always retains all of them.
+ paths.push(safety_pointer.PtrPath{owner via.off via})
+ Choice{paths=safety_store.cap_bit(paths.len-1)}
+
+// Look up the copied slot at this visit. Other fields can refer to unrelated owners.
+_copy(sc *safety_state.SCtx,st const *safety_state.State,thunk,id uint,paths *Vec<safety_pointer.PtrPath>,rows const *Vec<Choice>,row uint) Choice uses alloc:
+ sm=sc.sm;path=safety_pointer.pointer_path(sm,id)
+ if sm.einfo[path.base].rk!=tys.RK_CAPTURE||!safety_expr.is_pure_ret_expr(sc,id,0): return Choice{}
+ if sm.ctx.exprs[id].kind==EK_INDEX&&(path.off==safety_pointee.ANY||path.base==id): return Choice{}
+ si=sm.einfo[path.base].r1
+ if thunk>=sc.sum.cap_flows.idx.len||sc.sum.cap_flows.idx[thunk]==NO: return Choice{}
+ cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
+ if si>=cf.n: return Choice{}
+ mask=safety_store.cap_bit(si)
+ // A write through a field can mutate the pointee without replacing the field.
+ ty=sm.einfo[path.base].ty
+ indirect=id!=path.base&&(ty==NO||sm.tys[ty].kind!=tys.K_STRUCT)
+ if id==path.base&&safety_ptr_view.optional_ptr(sm,ty): return rows[row+si]
+ // In a body understood by _flow, only optional slots can be replaced.
+ // A plain pointer or inline field can share its bit with such a slot.
+ shared=si>=62&&cf.n>63&&!indirect&&(id==path.base||sm.ctx.exprs[id].a==path.base)
+ if !shared&&mask&cf.rebind_caps!=0||mask&cf.mut_caps!=0&&(indirect||mask&cf.addr_caps!=0): return Choice{empty=true,unknown=true}
+ src=owner_vid(sc,thunk,si)
+ if id==path.base: return _initial(st,src,paths)
+ return lambda_capture_fields.load(st,src,path.off,paths)
+
+_value(sc *safety_state.SCtx,st const *safety_state.State,thunk,id,depth uint,
+ paths *Vec<safety_pointer.PtrPath>,rows const *Vec<Choice>,row uint,slots const *Vec<Slot>) Choice uses alloc:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.kind==EK_NONE||sm.einfo[id].rk==tys.RK_OPT_NONE: return Choice{empty=true}
+ if e.kind==EK_ADDROF:
+  path=safety_pointer.pointer_path(sm,e.a);base=sm.einfo[path.base]
+  if !(base.rk in tys.RK_GLOBAL,tys.RK_CAPTURE): return Choice{}
+  via=safety_state.Projection{}
+  if path.base!=e.a:
+   // Taking the address of a fixed inline field does not move its owner.
+   if sm.is_ptr(base.ty)||path.off==safety_pointee.ANY: return Choice{}
+   via=safety_state.Projection{path.off safety_path.project_path(sc,e.a,path.base,0) false}
+  owner=if base.rk==tys.RK_GLOBAL: safety_glob.global_owner(base.r1) else: owner_vid(sc,thunk,base.r1)
+  return replacement(paths,owner,via)
+ if e.kind==EK_DEREF:
+  ci=lambda_capture_slots.alias(sm,e.a,slots)
+  return if ci==NO: Choice{} else: rows[row+ci]
+ if depth>=8: return Choice{}
+ if e.kind==EK_CALL&&e.ival==1&&sm.einfo[e.a].rk==tys.RK_FN:
+  fid=sm.einfo[e.a].r1
+  sid=safety_pointer.single_body(sm,fid)
+  if sid==NO||sm.fns[fid].par_n!=1||sm.fns[fid].recv!=NO: return Choice{}
+  s=sm.ctx.stmts[sid]
+  if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO||sm.einfo[s.a].rk!=tys.RK_LOCAL||sm.einfo[s.a].r1!=0: return Choice{}
+  return _value(sc,st,thunk,sm.ctx.cargs[e.d].val,depth+1,paths,rows,row,slots)
+ if e.kind in EK_FIELD,EK_INDEX:
+  ci=lambda_capture_slots.cell(sm,id,0,slots)
+  if ci!=NO: return rows[row+ci]
+ if e.kind in EK_IDENT,EK_FIELD,EK_INDEX: return _copy(sc,st,thunk,id,paths,rows,row)
+ if e.kind!=EK_IF: return Choice{}
+ b=sm.ctx.ifs[e.a]
+ if b.el_n!=0||b.th_n!=1||b.eb_n!=1||!safety_expr.is_pure_ret_expr(sc,b.cond,0): return Choice{}
+ mask=Choice{}
+ for i..2:
+  arm=sc.sm.ctx.stmts[sc.sm.ctx.ids[if i==0: b.th_s else: b.eb_s]]
+  if arm.kind!=SK_EXPR: return Choice{}
+  val=_value(sc,st,thunk,arm.a,depth+1,paths,rows,row,slots)
+  if !_valid(val): return Choice{}
+  mask=join_choice(mask,val)
+ mask
+
+_fill(old,val Choice) Choice:
+ if !old.empty: return old
+ old.empty=false
+ join_choice(old,val)
+
+// The first row holds possible entries. The second joins all returns. Fork a
+// row at a branch so a copy observes the slot at that statement, including none.
+_merge(rows *Vec<Choice>,to,from,n uint) bool:
+ changed=false
+ for i..n:
+  a=rows[to+i];b=rows[from+i]
+  if (b.paths&~a.paths)!=0||b.empty&&!a.empty||b.unknown&&!a.unknown:
+   rows[to+i]=join_choice(a,b)
+   changed=true
+ changed
+
+// Slots for fields precede local aliases, with the newest assignment last.
+pkg struct Slot: vid,ci,field uint
+pkg struct Copy: dst,src uint
+
+_flow(sc *safety_state.SCtx,st const *safety_state.State,thunk,start,n,depth,cn,row uint,
+ rows *Vec<Choice>,paths *Vec<safety_pointer.PtrPath>,slots *Vec<Slot>,copies *Vec<Copy>,
+ read *lambda_capture_slots.Read,bound uint=NO,source Choice=Choice{},tail bool=false) (bool,bool) uses alloc:
+ if depth>=8: return (false,false)
+ can_split=depth==0
+ mark=slots.len;defer: slots.len=mark
+ for i..n:
+  // Only the slot numbers are fixed. Each pass reads the value at this statement.
+  if depth==0&&i<copies.len&&copies[i].src!=NO:
+   op=copies[i]
+   val=rows[row+op.src]
+   rows[row+op.dst]=val
+   continue
+  sm=sc.sm;sid=sm.ctx.ids[start+i];s=sm.ctx.stmts[sid]
+  if s.kind==SK_DECL||s.kind==SK_ASSIGN&&s.b==AO_SET&&sm.einfo[s.a].rk==tys.RK_LOCAL:
+   val=if s.kind==SK_DECL: s.b else: s.c
+   if val!=NO:
+    ci=lambda_capture_slots.address(sm,val,cn,slots)
+    if ci!=NO||lambda_capture_slots.fixed(sm,val):
+     if ci==NO&&s.kind==SK_ASSIGN&&!sm.sinfo[sid].is_new: return (false,false)
+     if s.kind==SK_ASSIGN&&!sm.sinfo[sid].is_new:
+      if lambda_capture_slots.alias(sm,s.a,slots)==ci: continue
+      if !tail&&lambda_capture_slots.alias(sm,s.a,slots,mark)==NO: return (false,false)
+     v=if s.kind==SK_DECL: sm.sinfo[sid].var_id else: sm.einfo[s.a].r1
+     slots.push(Slot{v ci NO})
+     continue
+  if s.kind==SK_DEFER:
+   if lambda_capture_slots.later(sc,s,slots): continue
+   ci=lambda_capture_slots.deferred(sm,s)
+   if ci==NO: return (false,false)
+   if depth==0||tail:
+    // The clear runs after the ordinary statements on this visit.
+    rows[cn+ci].empty=true
+   elif i+1==n: rows[row+ci]=Choice{empty=true}
+   else: return (false,false)
+   continue
+  if s.kind==SK_RETURN&&s.a==NO:
+   _=_merge(rows,cn,row,cn)
+   return (true,true)
+  if s.kind==SK_IF:
+   b=sm.ctx.ifs[s.a]
+   if b.el_n!=0: return (false,false)
+   local=bound;origin=source;guard=NO
+   if b.has_bind:
+    local=sm.if_var[s.a];origin=Choice{}
+    guard=lambda_capture_slots.cell(sm,b.cond,cn,slots)
+    if guard!=NO: origin=rows[row+guard]
+    elif safety_ptr_view.optional_ptr(sm,sm.einfo[b.cond].ty):
+     origin=_value(sc,st,thunk,b.cond,0,paths,rows,row,slots)
+    if guard!=NO&&drop_optional.guarded_write(sc,s.a): lambda_capture_slots.observe(read,b.cond,origin,local)
+   // _value checks the guard and both arms of an optional conditional expression.
+   if !(b.has_bind&&_valid(origin)&&sc.sm.ctx.exprs[b.cond].kind==EK_IF)&&!safety_expr.is_pure_ret_expr(sc,b.cond,0): return (false,false)
+   // Follow a selected address through the suffix so a load still sees
+   // the same cell as its preceding store. Split the outer block only.
+   if can_split&&lambda_capture_slots.select(sc.sm,s.a,cn,slots):
+    can_split=false
+    fork=rows.len
+    rows.extend_from_within(row,row+cn)
+    ok,stop=_flow(sc,st,thunk,start+i+1,n-i-1,depth+1,cn,fork,rows,paths,slots,copies,read,tail=true)
+    slots.len--
+    if !ok: return (false,false)
+    if !stop: _=_merge(rows,cn,fork,cn)
+    rows.len=fork
+    continue
+   tested=b.has_bind&&_valid(origin)
+   yes_stop=tested&&!_has(origin)
+   no_stop=tested&&!origin.empty&&!origin.unknown
+   if yes_stop&&b.eb_n==0: continue
+   fork=rows.len
+   rows.extend_from_within(row,row+cn)
+   if !yes_stop:
+    origin.empty=false
+    if guard!=NO: rows[fork+guard]=origin
+    ok,stop=_flow(sc,st,thunk,b.th_s,b.th_n,depth+1,cn,fork,rows,paths,slots,copies,read,local,origin)
+    if !ok: return (false,false)
+    yes_stop=stop
+   if !no_stop:
+    if guard!=NO: rows[row+guard]=Choice{empty=true}
+    ok,stop=_flow(sc,st,thunk,b.eb_s,b.eb_n,depth+1,cn,row,rows,paths,slots,copies,read,bound,source)
+    if !ok: return (false,false)
+    no_stop=stop
+   if yes_stop&&no_stop: return (true,true)
+   if no_stop: for j..cn: rows[row+j]=rows[fork+j]
+   elif !yes_stop: _=_merge(rows,row,fork,cn)
+   rows.len=fork
+   continue
+  if s.kind in SK_WHILE,SK_FOR_RANGE:
+   if s.f!=0||!safety_expr.is_pure_ret_expr(sc,s.a,0): return (false,false)
+   body=s.b;count=s.c
+   if s.kind==SK_FOR_RANGE:
+    if !safety_expr.is_pure_ret_expr(sc,s.b,0)||!safety_expr.is_pure_ret_expr(sc,s.filter,0): return (false,false)
+    body=s.c;count=s.d
+   elif s.flag: return (false,false)
+   for pass..cn+2:
+    fork=rows.len
+    rows.extend_from_within(row,row+cn)
+    ok,stop=_flow(sc,st,thunk,body,count,depth+1,cn,fork,rows,paths,slots,copies,read,bound,source)
+    if !ok: return (false,false)
+    stable=stop||!_merge(rows,row,fork,cn)
+    rows.len=fork
+    if stable: break
+    if pass==cn+1: return (false,false)
+   continue
+  if s.kind==SK_EXPR:
+   if !lambda_capture_slots.call(sc,st,thunk,s.a,row,cn,rows,paths,slots,read): return (false,false)
+   continue
+  if s.kind!=SK_ASSIGN: return (false,false)
+  lhs=sm.ctx.exprs[s.a]
+  if lhs.kind==EK_IDENT&&lhs.s=="_"&&safety_expr.is_pure_ret_expr(sc,s.c,0): continue
+  dst=sm.einfo[s.a]
+  ci=lambda_capture_slots.cell(sm,s.a,cn,slots)
+  if ci==NO&&lhs.kind==EK_DEREF&&lambda_capture_slots.clears(sm,s):
+   if !lambda_capture_slots.clear_saved(sc,st,thunk,lhs.a,row,cn,rows,read): return (false,false)
+   continue
+  if ci!=NO:
+   val=source
+   if bound==NO||sm.einfo[s.c].rk!=tys.RK_LOCAL||sm.einfo[s.c].r1!=bound:
+    val=_value(sc,st,thunk,s.c,0,paths,rows,row,slots)
+   if !_valid(val): return (false,false)
+   pos=row+ci
+   if s.b==AO_QQ: val=_fill(rows[pos],val)
+   elif s.b!=AO_SET: return (false,false)
+   rows[pos]=val
+   if depth==0&&s.b==AO_SET&&dst.rk==tys.RK_CAPTURE&&sc.sm.ctx.exprs[s.c].kind==EK_IDENT:
+    src=sc.sm.einfo[s.c]
+    if src.rk==tys.RK_CAPTURE&&src.ty==dst.ty&&src.r1<cn:
+     if copies.len==0: copies.grow_fill(n,Copy{src=NO})
+     copies[i]=Copy{ci src.r1}
+  elif lambda_capture_slots.separate(sc,s,slots): continue
+  elif !((dst.rk==tys.RK_LOCAL&&!sm.is_ptr(dst.ty)||safety_cursor.number(sm,s.a))&&safety_expr.is_pure_ret_expr(sc,s.a,0)&&safety_expr.is_pure_ret_expr(sc,s.c,0)):
+   return (false,false)
+  elif !(lhs.kind==EK_IDENT&&(dst.rk==tys.RK_LOCAL||dst.ty==tys.T_BOOL)):
+   if !(lhs.kind in EK_FIELD,EK_DEREF)||read.at==0||sm.einfo[lhs.a].rk!=tys.RK_LOCAL||sm.einfo[lhs.a].r1!=read.local: read.other=true
+ (true,false)
+
+_initial(st const *safety_state.State,owner uint,paths *Vec<safety_pointer.PtrPath>) Choice uses alloc:
+ if owner==NO: return Choice{empty=true,unknown=true}
+ val=Choice{}
+ for k..st.pointers.len:
+  e=&st.pointers[k]
+  if e.src!=owner||e.field<safety_pointer.PTR_ADDRESS: continue
+  via=e.via;via.off=e.field-safety_pointer.PTR_ADDRESS
+  if via.partial: val=join_choice(val,Choice{empty=true,unknown=true})
+  val=join_choice(val,if e.own==NO: Choice{empty=true} else: replacement(paths,e.own,via))
+ if _valid(val): val else: Choice{empty=true,unknown=true}
+
+// All destinations of a call see the same incoming slots. Compute the rows
+// once before installing any of the outgoing addresses.
+pkg struct Exits:
+ rows Vec<Choice>
+ paths Vec<safety_pointer.PtrPath>
+ initial uint
+ read lambda_capture_slots.Read
+ ready,known bool
+
+pkg exits() Exits: Exits{rows=vec.new<Choice>() paths=vec.new<safety_pointer.PtrPath>()}
+pkg Exits.close() uses alloc:
+ rows.close()
+ paths.close()
+
+pkg compute(sc *safety_state.SCtx,st const *safety_state.State,thunk uint,ex *Exits,slots *Vec<Slot>) uses alloc:
+ ex.ready=true
+ f=&sc.sm.fns[thunk]
+ if f.req_n!=0||f.ens_n!=0||f.fallible: return
+ cn=f.cap_n+slots.len;cs=f.cap_s
+ first=f.body_s;count=f.body_n
+ ex.rows.grow_fill(cn*2,Choice{})
+ for si..f.cap_n:
+  if safety_ptr_view.optional_ptr(sc.sm,sc.sm.caps[cs+si].ty):
+   initial=_initial(st,owner_vid(sc,thunk,si),&ex.paths)
+   ex.rows[si]=initial
+ ex.initial=ex.paths.len
+ use copies=vec.new<Copy>()
+ // Each new entry can advance an address by one capture. Unknown loops fall back.
+ for pass..cn+2:
+  row=cn*2
+  ex.rows.extend_from_within(0,cn)
+  ok,stop=_flow(sc,st,thunk,first,count,0,cn,row,&ex.rows,&ex.paths,slots,&copies,&ex.read)
+  if !ok: return
+  if !stop&&pass==0&&copies.len>0&&drop_optional.repeat(sc,first,cn,&copies,&ex.rows):
+   // The copy summary has not inspected later visits at the binding site.
+   ex.read.at=0
+   ex.known=true
+   return
+  if !stop: _=_merge(&ex.rows,cn,row,cn)
+  ex.rows.len=row
+  if _merge(&ex.rows,0,cn,cn):
+   // Only a return can reach a later visit. Mixing in the first entry
+   // would make a freshly filled slot appear empty again.
+   if pass==0&&slots.len==0:
+    for j..cn: ex.rows[j]=ex.rows[cn+j]
+   continue
+  ex.known=true
+  return
+
+pkg optional_exit(sc *safety_state.SCtx,st const *safety_state.State,thunk,ci uint,ex *Exits,out *Vec<safety_pointer.PtrPath>) (Choice,bool) uses alloc:
+ if !ex.ready:
+  use slots=vec.new<Slot>()
+  compute(sc,st,thunk,ex,&slots)
+ cn=sc.sm.fns[thunk].cap_n
+ if ex.known&&ci<cn:
+  val=ex.rows[cn+ci]
+  for i..ex.paths.len: if (val.paths&safety_store.cap_bit(i))!=0: out.push(ex.paths[i])
+  return (val,true)
+ for i in ex.initial..ex.paths.len: out.push(ex.paths[i])
+ (Choice{empty=true},false)
+
+pkg owner_vid(sc *safety_state.SCtx,thunk,si uint) uint:
+ cp=sc.sm.caps[sc.sm.fns[thunk].cap_s+si]
+ if cp.is_self: return sc.self_vid
+ if cp.outer_cap==NO: cp.outer_lid else: safety_arena.cap_vid(sc,cp.outer_cap)
+
+// Only an unresolved value needs the full set of captured sources.
+pkg add_roots(sc *safety_state.SCtx,st const *safety_state.State,thunk,ci uint,out *Vec<safety_pointer.PtrPath>) uses alloc:
+ if thunk>=sc.sum.cap_flows.idx.len||sc.sum.cap_flows.idx[thunk]==NO: return
+ cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
+ if ci>=cf.n: return
+ // A later visit can copy an address written on any earlier visit.
+ mask=sc.sum.cap_flows.wb[cf.start+ci]
+ seen=0
+ while (mask&~seen)!=0:
+  i=ctz(mask&~seen)
+  seen|=1<<i
+  if i>=63: continue
+  if i<cf.n: mask|=sc.sum.cap_flows.wb[cf.start+i]
+  if i==62&&cf.n>63:
+   for extra in 63..cf.n: mask|=sc.sum.cap_flows.wb[cf.start+extra]
+ cs=sc.sm.fns[thunk].cap_s
+ dest=sc.sm.caps[cs+ci].ty
+ to=sc.sm.tys[sc.sm.tys[dest].a].a
+ use roots=vec.new<safety_pointer.PtrPath>()
+ use work=vec.new<safety_ptr_return.Origin>()
+ for si..cf.n:
+  bit=safety_store.cap_bit(si)
+  if (mask&bit)==0: continue
+  src=owner_vid(sc,thunk,si)
+  if src==NO: continue
+  ty=sc.sm.caps[cs+si].ty
+  if safety_ptr_view.optional_ptr(sc.sm,ty): ty=sc.sm.tys[ty].a
+  ptr=ty!=NO&&sc.sm.is_ptr(ty)
+  if ptr: ty=sc.sm.tys[ty].a
+  roots.clear()
+  safety_pointer.vid_places(st,src,0,&roots)
+  for p in roots:
+   safety_ptr_return.reachable(sc.sm,st,ty,p.base,p.via,&work)
+   for i..work.len:
+    if i==0&&!ptr&&(cf.addr_caps&bit)==0: continue
+    q=work[i]
+    if q.owner==NO: continue
+    if q.ty==to: out.push(safety_pointer.PtrPath{q.owner q.via.off q.via})
+    elif q.ty==NO||safety_ptr_return.contains(sc.sm,q.ty,to): out.push(safety_pointer.PtrPath{q.owner safety_pointee.ANY q.via})
+
+pkg optional_sources(sc *safety_state.SCtx,thunk,ci,v uint,known bool,paths const *Vec<safety_pointer.PtrPath>) uint:
+ if known:
+  if paths.len==0: return v
+  for p in *paths: if p.base!=paths[0].base: return NO
+  return paths[0].base
+ if thunk>=sc.sum.cap_flows.idx.len||sc.sum.cap_flows.idx[thunk]==NO: return NO
+ cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
+ if ci>=cf.n: return NO
+ mask=sc.sum.cap_flows.wb[cf.start+ci]
+ if mask==0: return v
+ if mask&(mask-1)!=0||mask>=safety_store.cap_bit(62): return NO
+ si=ctz(mask)
+ if si>=cf.n||mask&cf.addr_caps==0: return NO
+ owner_vid(sc,thunk,si)
+
+_add(st *safety_state.State,v,owner uint,via safety_state.Projection=safety_state.Projection{}) uses alloc:
+ _=safety_pointer.add_pointer(st,safety_state.Pointer{v owner safety_pointer.PTR_ADDRESS+via.off via})
+
+_optional_store(sc *safety_state.SCtx,st *safety_state.State,thunk,di,v,ty uint,owners *Vec<uint>,ex *Exits) uses alloc:
+ if v==NO||!sc.dl.track_first||!safety_ptr_view.optional_ptr(sc.sm,ty): return
+ use paths=vec.new<safety_pointer.PtrPath>()
+ val,known=optional_exit(sc,st,thunk,di,ex,&paths)
+ // A helper can install a global address without copying another capture.
+ if !known||val.unknown:
+  _add(st,v,NO,safety_state.Projection{partial=true})
+  for src in *owners: if src!=v: _add(st,v,src)
+ elif val.empty: _add(st,v,NO)
+ for p in paths: if p.base!=v: _add(st,v,p.base,p.via)
+
+pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uint,ex *Exits) uses alloc mem io:
  sm=sc.sm
  cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]];cf_s=cf.start
  use vids=vec.with_cap<uint>(cn);use esc_dst=vec.with_cap<byte>(cn);use loc_src=vec.with_cap<byte>(cn)
@@ -50,10 +453,12 @@ pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uin
   if loc_src[si]!=0&&(cf.param_src & b)!=0:
    safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
  use ob=vec.new<uint>();use oa=vec.new<uint>();use tgts=vec.new<uint>()
+ saved=0;local_src=false
  for di..cn:
   if di>=cf.n: break
   ib=sc.sum.cap_flows.ib[cf_s+di];ia=sc.sum.cap_flows.ia[cf_s+di]
   if ib!=0||ia!=0:
+   saved=0
    ob.clear();oa.clear();ls=_gather_cap(st,&vids,&loc_src,cn,ib,ia,cf.addr_caps,&ob,&oa)
    if ls&&esc_dst[di]!=0:
     safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
@@ -71,12 +476,22 @@ pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uin
        safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
       if tv < st.flags.len: st.flags[tv]|=safety_state.FL_ALIAS
   wb=sc.sum.cap_flows.wb[cf_s+di];wa=sc.sum.cap_flows.wa[cf_s+di]
+  if wb==0&&wa==0&&((cf.rebind_caps|cf.addr_caps)&safety_store.cap_bit(di))!=0:
+   saved=0
+   ob.clear();_optional_store(sc,st,thunk,di,vids[di],sc.sm.caps[cs+di].ty,&ob,ex)
   if wb!=0||wa!=0:
-   ob.clear();oa.clear();ls=_gather_cap(st,&vids,&loc_src,cn,wb,wa,cf.addr_caps,&ob,&oa)
-   if sm.caps[cs+di].outer_cap!=NO:
+   // Each addressed source contributes itself before its owners. Adding the
+   // same list of borrows to one of them preserves both the set and its order.
+   if wa!=0||saved!=wb:
+    ob.clear();oa.clear()
+    local_src=_gather_cap(st,&vids,&loc_src,cn,wb,wa,cf.addr_caps,&ob,&oa)
+    saved=if wa==0&&oa.len==0&&(wb&cf.addr_caps)==wb: wb else: 0
+   ls=local_src
+   if sc.sm.caps[cs+di].outer_cap!=NO:
     for si..cn:
-     if ((wb|wa) & safety_store.cap_bit(si))!=0&&loc_src[si]!=0&&sm.caps[cs+si].outer_cap==NO:
+     if ((wb|wa) & safety_store.cap_bit(si))!=0&&loc_src[si]!=0&&sc.sm.caps[cs+si].outer_cap==NO:
       safety_state.emit_e122(sc,fi,ln,col,
        "cannot store reference to local stack variable into captured outer variable (dangling pointer)")
    dv=vids[di]
+   _optional_store(sc,st,thunk,di,dv,sc.sm.caps[cs+di].ty,&ob,ex)
    if dv!=NO {_add_cap_own(st,dv,&ob,&oa);if ls&&dv < st.flags.len {st.flags[dv]|=safety_state.FL_ALIAS}}

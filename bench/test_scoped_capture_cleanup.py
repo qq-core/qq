@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 from cases.conditional_cleanup import CASES as CONDITIONAL
 from cases.implicit import _check, _run
+from cases.optional_cleanup import CASES as OPTIONAL
 from cases.scoped_pointer_cleanup import CASES as POINTERS
 from safety_matrix import DEFAULT_SELFHOST, STD_DIR, run_case
 
@@ -459,6 +460,7 @@ f(ok bool) uses state:
  h.take(&x)
 """, "err:E123", must_contain=("helper may leave 'x' only conditionally closed",)),
     *CONDITIONAL,
+    *OPTIONAL,
     *POINTERS,
 ]
 

@@ -1,0 +1,125 @@
+/// Apply a scoped callback's first writes to the matching outer cleanup flags.
+import ast.*;import tys.*
+
+// Run the writeback after user defers, including on an early exit. A later
+// invocation without a write must preserve an already live owner.
+pkg wrap(sm *Sema,first,n uint) uses alloc mem:
+ link=sm.erased.borrowed.capture_flags[first];id=link.eid
+ fid=link.thunk;f=sm.fns[fid];ei=sm.einfo[id]
+ cs=sm.caps.len
+ sm.caps.extend_from_within(ei.r3,ei.r3+ei.r4)
+ fs,_=drop_plan.fn_flags(sm,fid);guarded=false
+ for i..n:
+  entry=sm.erased.borrowed.capture_flags[first+i]
+  if entry.position!=NO {guarded=true;link=entry}
+ total=n+((link.alt!=NO) as uint)
+ for i..total:
+  flag=if i==n: link.alt_flag else: sm.erased.borrowed.capture_flags[first+i].lid
+  sm.caps.push(CapItem{ty=T_BOOL outer_lid=flag outer_cap=NO})
+  outer=sm.add_typed_expr(Expr{kind=EK_IDENT},ExprInfo{ty=T_BOOL rk=RK_CAPTURE r1=ei.r4+i iface_impl=NO})
+  arm=drop_post.set_flag(sm,outer,true)
+  sm.ctx.ids.push(arm)
+ check=NO;saved=NO
+ if guarded:
+  if link.observed!=0&&sm.ctx.exprs[link.slot].kind==EK_DEREF:
+   // Each alias for the same owner uses its first dirty flag.
+   i=0
+   while sm.erased.borrowed.capture_flags[first+i].lid!=link.lid: i++
+   saved=typed.local(sm,fs+i,T_BOOL,"$written")
+  check=_entry(sm,link,ei.r4+total,saved)
+ second=NO
+ if link.alt!=NO:
+  other=link
+  other.anchor=link.alt
+  second=_entry(sm,other,ei.r4+total+1)
+ guards=sm.ctx.ids.len
+ for i..total:
+  dirty=typed.local(sm,fs+(if i==n: 0 else: i),T_BOOL,"$written")
+  entry=if i==n: link else: sm.erased.borrowed.capture_flags[first+i]
+  cond=dirty
+  // Aliases share the first dirty flag for their owner.
+  if guarded&&saved==NO&&entry.lid==link.lid:
+   same=typed.local(sm,f.nlocals+((i==n) as uint),T_BOOL,"$same")
+   cond=typed.binary(sm,BO_LAND,cond,same,T_BOOL)
+  block=drop_emit.push_if(sm,IfData{=cond th_s=guards-total+i th_n=1})
+  branch=drop_post.plain_stmt(sm,Stmt{kind=SK_IF a=block})
+  sm.ctx.ids.push(branch)
+ pending=drop_post.plain_stmt(sm,Stmt{kind=SK_DEFER a=guards b=total})
+ if saved!=NO:
+  // The address only selects the writes in the successful arm. An absent
+  // slot may have an independent write in the other arm.
+  same=typed.local(sm,f.nlocals,T_BOOL,"$same")
+  restore=drop_post.plain_stmt(sm,Stmt{kind=SK_ASSIGN a=saved b=AO_SET c=same})
+  branch=sm.ctx.stmts[sm.ctx.ids[f.body_s+link.position]].a
+  b=sm.ctx.ifs[branch]
+  sm.ctx.ifs[branch].th_s=sm.ctx.ids.len
+  sm.ctx.ifs[branch].th_n++
+  sm.ctx.ids.extend_from_within(b.th_s,b.th_s+b.th_n)
+  sm.ctx.ids.push(restore)
+ body=sm.ctx.ids.len
+ for i..n:
+  dirty=typed.local(sm,fs+i,T_BOOL,"$written")
+  slot=sm.erased.borrowed.capture_flags[first+i].guard
+  init=drop_optional.initial(sm,dirty,slot)
+  sm.ctx.ids.push(init)
+ sm.ctx.ids.push(pending)
+ start=f.body_s
+ if check!=NO:
+  start+=link.position
+  sm.ctx.ids.extend_from_within(f.body_s,start)
+  sm.ctx.ids.push(check)
+  if second!=NO: sm.ctx.ids.push(second)
+ sm.ctx.ids.extend_from_within(start,f.body_s+f.body_n)
+ sm.fns[fid].body_s=body;sm.fns[fid].body_n=sm.ctx.ids.len-body
+ cn=ei.r4+total+(guarded as uint)+((second!=NO) as uint);env=sm.mk_array(T_U64,cn)
+ sm.fns[fid].cap_s=cs;sm.fns[fid].cap_n=cn
+ sm.einfo[id].r3=cs;sm.einfo[id].r4=cn;sm.einfo[id].ord_s=env
+
+// Resolve the optional field after allocating the capture expression.
+_owner(sm *Sema,link drop_capture.Link,idx,to uint) uint uses alloc:
+ owner=sm.add_typed_expr(Expr{kind=EK_IDENT},ExprInfo{ty=link.owner_ty rk=RK_CAPTURE r1=idx iface_impl=NO})
+ if to==link.owner_ty: return owner
+ _member(sm,owner,sm.tys[link.owner_ty].a,drop_capture_guard.slot_field(sm,link,to))
+
+_member(sm *Sema,owner,sid,i uint) uint uses alloc:
+ to=sm.sfields[sm.structs[sid].f_s+i].ty
+ field=sm.add_typed_expr(Expr{kind=EK_FIELD a=owner},ExprInfo{ty=to rk=RK_FIELD r1=sid r2=i iface_impl=NO})
+ ctx=sm.ctx;ctx.exprs[field].s=sm.sfields[sm.structs[sid].f_s+i].name
+ field
+
+// Capture the owner's address after the cleanup flags so child indices stay fixed.
+_entry(sm *Sema,link drop_capture.Link,idx uint,saved uint=NO) uint uses alloc:
+ fid=link.thunk;lid=sm.fns[fid].nlocals
+ sm.fns[fid].nlocals++
+ sm.drops.fn_flag_n[fid]++
+ anchor=if link.anchor==NO: link.root else: link.anchor
+ sm.caps.push(CapItem{ty=link.owner_ty outer_lid=anchor outer_cap=NO})
+ ty=sm.einfo[link.slot].ty
+ field_ptr=sm.tys[ty].kind==K_PTR
+ if !field_ptr: ty=sm.tys[ty].a
+ owner=_owner(sm,link,idx,sm.tys[ty].a)
+ addr=sm.add_typed_expr(Expr{kind=EK_ADDROF a=owner},ExprInfo{=ty iface_impl=NO})
+ slot=drop_optional.copy_slot(sm,link.slot)
+ base=if sm.ctx.exprs[slot].kind==EK_FIELD: sm.ctx.exprs[slot].a else: slot
+ if sm.ctx.exprs[slot].kind!=EK_DEREF: sm.einfo[base].r1=link.ci
+ if field_ptr:
+  sm.einfo[base].rk=RK_CAPTURE
+  same=typed.binary(sm,BO_EQ,slot,addr,T_BOOL)
+  target=typed.local(sm,lid,T_BOOL,"$same")
+  return drop_post.plain_stmt(sm,Stmt{kind=SK_ASSIGN a=target b=AO_SET c=same})
+ value=sm.add_typed_expr(Expr{kind=EK_COALESCE a=slot b=addr},ExprInfo{=ty iface_impl=NO})
+ same=typed.binary(sm,BO_EQ,value,addr,T_BOOL)
+ // The successful binding already tests presence.
+ cond=if saved==NO: drop_optional.writeback(sm,same,slot) else: typed.binary(sm,BO_LOR,saved,same,T_BOOL)
+ // A helper that binds a second optional may skip the write even
+ // when the outer address matches. Test that field on the same record.
+ if link.anchor!=NO&&link.field!=NO&&slot==base:
+  sid=sm.tys[link.owner_ty].a
+  for i..sm.structs[sid].f_n:
+   f=sm.sfields[sm.structs[sid].f_s+i]
+   if f.off==link.field&&safety_ptr_view.optional_ptr(sm,f.ty):
+    field=_member(sm,owner,sid,i)
+    cond=drop_optional.writeback(sm,cond,field)
+    break
+ target=typed.local(sm,lid,T_BOOL,"$same")
+ drop_post.plain_stmt(sm,Stmt{kind=SK_ASSIGN a=target b=AO_SET c=cond})

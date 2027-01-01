@@ -277,7 +277,7 @@ _call_flow_in(fl *FlowCtx, id, recv, fid, ed, eival uint, slots []safety_store.F
  rmb = 0; rma = 0
  if recv == NO { if has_r: rmb = 1 }
  elif !has_st && (any_m & 1) == 0 { if ctx.exprs[recv].kind > EK_DOTIDENT: expr_eff(fl, recv) }
- else { rmb = expr_flow(fl,recv,true,((fm|fa)&1)!=0,false); rma = fl.last_a }
+ else {rmb=expr_flow(fl,recv,true,((fm|fa)&1)!=0||fl.in_lambda&&has_st&&(sum.stores.supplies(fid,1)||sum.stores_a.supplies(fid,1)),false);rma=fl.last_a}
  rmu = rmb | rma
  writable=0
  if rmu!=0 && (has_st || ((fmp|fam)&1)!=0) && (recv==NO || safety_store.external(sm,recv)): writable=1

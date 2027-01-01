@@ -21,6 +21,12 @@ Table.contains(fid,dst,src uint) bool:
  r=spans[fid]
  dst<r.n&&(rows[r.start+dst]&(1<<src))!=0
 
+// A method can store its receiver through an argument without returning it.
+Table.supplies(fid,mask uint) bool:
+ r=spans[fid]
+ for i..r.n: if (rows[r.start+i]&mask)!=0: return true
+ false
+
 // Most functions have no stores. Keep only the prefix through the last nonempty row.
 Table.update(fid uint,v []uint) bool uses alloc:
  r=spans[fid]

@@ -113,7 +113,7 @@ safety_one(sc *SCtx,st *State,has_chan bool,fi uint,
  // A pointer may be bound before the declaration of a later write target.
  bare=false
  locals=validate.check_fn(sc.sm,vf,fi,bare_owner=&bare)
- sc.dl.track_first=bare||sc.dl.capture_n!=0
+ sc.dl.track_first=bare||drop_live.observes(&sc.dl)
  if sc.dl.track_first:
   for pi..f_pn: safety_ptr_view.seed_slots(sc.sm,st,pi,sc.sm.fparams[f_ps+pi].ty)
  if sm.fns[fi].req_n!=0||sm.fns[fi].ens_n!=0: drop_post.check(sc,st,sm.fns[fi])

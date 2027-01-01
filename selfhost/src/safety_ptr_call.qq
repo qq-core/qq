@@ -3,6 +3,7 @@ import ast.*;import safety_pointer.*;import safety_state.*;import tys.*
 
 // A body-only edit can change which local the caller must clean up.
 pkg inspected(sm *Sema,fid uint) bool:
+ if drop_optional.inspected(sm,fid): return true
  n=count(sm,fid)
  (n!=0&&store(sm,fid,none,n=n).0!=NO)||_resolve(sm,fid).1!=NO||safety_ptr_literal.scalar_store(sm,fid)||safety_ptr_literal.observer(sm,fid)
 

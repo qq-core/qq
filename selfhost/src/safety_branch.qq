@@ -6,6 +6,7 @@ _bind_if(sc *SCtx, dst *State, src *State, cond, vid, vty uint, bk byte, bkey ui
  if vid != NO: view_coerce.check_temp_owner_view(sc, cond, sc.sm.einfo[cond].ty)
  sc.splits.register(vid,sc.splits.depth+1)
  safety_loop.mark_born(sc, vid); cown = expr_owners(sc, cond, src)
+ drop_optional.split(sc,dst,src,cond)
  take = patterns.bind_cond(sc,dst,cond,vid,sc.sum.is_move_ty(sc.sm,vty),ce,cpa,bk,bkey,&cown)
  safety_index.note_const_view(sc, vid, vty)
  if take:

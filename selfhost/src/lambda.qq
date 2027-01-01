@@ -318,6 +318,9 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
 safety_lambda(sc *safety_state.SCtx,id,fi,ln,col uint,st *safety_state.State) bool uses alloc mem io:
  sm=sc.sm;ei=&sm.einfo[id];thunk=ei.r1;cs=sm.fns[thunk].cap_s;cn=sm.fns[thunk].cap_n
  safety_capture.record_capture_edges(sm,sc,st,thunk,cs,cn)
+ // The incoming cleanup links and outgoing borrows see the same capture values.
+ use exits=lambda_capture_flow.exits()
+ if sc.dl.track_first||st.pointers.len!=0: drop_capture.record(sc,st,id,&exits)
  for ci..cn:
   cp=sc.sm.caps[cs+ci];lid=cp.outer_lid
   if !cp.is_self&&cp.outer_cap==NO&&lid < st.flags.len:
@@ -334,7 +337,7 @@ safety_lambda(sc *safety_state.SCtx,id,fi,ln,col uint,st *safety_state.State) bo
     msg=safety_names.stale_use_msg(sc,inv.reported,sc.sm.caps[cs+ci].name)
     safety_state.emit_e130(sc,id,fi,ln,col,msg,inv.mutation,lid)
  if thunk < sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[thunk]!=NO&&cn > 0:
-  lambda_capture_flow.apply(sc,st,thunk,cs,cn,fi,ln,col)
+  lambda_capture_flow.apply(sc,st,thunk,cs,cn,fi,ln,col,&exits)
  cn > 0
 
 cap_masks(sc *safety_state.SCtx,thunk uint) (uint,uint,uint):

@@ -81,6 +81,7 @@ _push_closure_intra(sm *Sema,rec ClosureIntra) uses alloc:
  sm.closure_intra.push(rec)
 
 record_capture_intra(sm *Sema,sc *SCtx,st *State,thunk uint,vids *Vec<uint>,cn uint) uses alloc:
+ if st.intra_e.len==0&&st.intra_i.len==0&&st.intra_l.len==0: return
  for ci..cn:
   src=(*vids)[ci];if src==NO: continue
   use bases=vec.new<uint>();_capture_intra_base(sm,sc,st,src,&bases)
@@ -124,6 +125,7 @@ record_capture_edges(sm *Sema,sc *SCtx,st *State,thunk,cs,cn uint) uses alloc:
   for cp in st.cpaths:
    if cp.vid==v: sc.captured_paths.push(ClosedPath{thunk ci cp.pid})
  record_capture_intra(sm,sc,st,thunk,&vids,cn)
+ if st.borrows.len==0&&st.arena.len==0: return
  use ptrs=vec.new<Pointer>();for p in st.pointers: ptrs.push(p)
  use bors=vec.new<BEdge>();for e in st.borrows: bors.push(e)
  for ci..cn:

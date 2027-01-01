@@ -1,0 +1,480 @@
+/// A callback may replace a pending owner with an already live one.
+/// Compare the address once while the slot is stable across all guarded writes.
+import ast.*;import safety_state.*;import tys.*
+
+pkg address(st const *State,v,owner uint) uint:
+ pos=NO
+ for e in st.pointers:
+  if e.src!=v||e.field<safety_pointer.PTR_ADDRESS||e.own==NO&&!e.via.partial: continue
+  off=e.field-safety_pointer.PTR_ADDRESS
+  if e.own!=owner||e.via.partial||pos!=NO&&pos!=off: return NO
+  pos=off
+ pos
+
+pkg slot_field(sm *Sema,link drop_capture.Link,to uint) uint:
+ t=sm.tys[link.owner_ty]
+ if t.kind==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n:
+   f=sm.sfields[si.f_s+i]
+   if f.off==link.offset&&f.ty==to: return i
+ NO
+
+_slot(sm *Sema,id,ci uint,link drop_capture.Link) bool:
+ ty=sm.einfo[id].ty
+ if !safety_ptr_view.optional_ptr(sm,ty): return false
+ to=sm.tys[sm.tys[ty].a].a
+ if link.parent!=NO: return false
+ if link.owner_ty==to:
+  if link.offset!=0: return false
+ elif slot_field(sm,link,to)==NO: return false
+ w=Window{=ci field=link.field}
+ _matches(sm,id,&w)
+
+// Record only complete replacement calls that do not write the old pointee.
+pkg replace(sc *SCtx,arg,call uint):
+ if sc.dl.capture_n==0||sc.sm.ctx.exprs[arg].kind!=EK_ADDROF: return
+ first=sc.dl.capture_first.get(sc.fid) else return
+ sm=sc.sm;slot=sm.ctx.exprs[arg].a
+ for i in first..sm.erased.borrowed.capture_flags.len:
+  link=sm.erased.borrowed.capture_flags[i]
+  if link.thunk!=sc.fid: break
+  if link.owner_ty==NO||!_slot(sm,slot,link.ci,link): continue
+  sm.erased.borrowed.capture_flags[i].replace=call
+  sm.erased.borrowed.capture_flags[i].slot=slot
+  return
+
+_WRITE=1
+_REPLACE=2
+
+// An optional record can route a write through one fixed pointer field.
+// The field stays unchanged throughout the callback and its children.
+_projected(sm const *Sema,id,v,off uint) bool:
+ field=sm.einfo[id]
+ if field.rk!=RK_FIELD||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ e=sm.einfo[sm.ctx.exprs[id].a]
+ e.rk==RK_LOCAL&&e.r1==v&&sm.sfields[sm.structs[field.r1].f_s+field.r2].off==off
+
+_payload(sc *SCtx,id,off uint) bool:
+ if off==NO: return drop_optional.guarded_write(sc,id)
+ sm=sc.sm;b=sm.ctx.ifs[id]
+ if b.th_n!=1: return false
+ s=sm.ctx.stmts[sm.ctx.ids[b.th_s]];v=sm.if_var[id]
+ if s.kind==SK_IF:
+  inner=sm.ctx.ifs[s.a]
+  return inner.has_bind&&inner.el_n==0&&inner.eb_n==0&&_projected(sm,inner.cond,v,off)&&drop_optional.guarded_write(sc,s.a)
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET||!safety_cursor.number(sm,s.a)||!safety_expr.is_pure_ret_expr(sc,s.c,0): return false
+ e=sm.ctx.exprs[s.a]
+ (e.kind in EK_FIELD,EK_DEREF)&&_projected(sm,e.a,v,off)
+
+struct Window: ci,field,off,slot,replace uint;helper bool
+pkg captured(sm const *Sema,id,ci,field uint,indirect bool=false) bool:
+ if !safety_ptr_view.optional_ptr(sm,sm.einfo[id].ty): return false
+ base=id
+ if field!=NO:
+  e=sm.einfo[id]
+  if sm.ctx.exprs[id].kind!=EK_FIELD||e.rk!=RK_FIELD||sm.sfields[sm.structs[e.r1].f_s+e.r2].off!=field: return false
+  base=sm.ctx.exprs[id].a
+  kind=sm.tys[sm.einfo[base].ty].kind
+  if kind!=K_STRUCT&&!(indirect&&kind==K_PTR): return false
+ if sm.ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_CAPTURE||sm.einfo[base].r1!=ci: return false
+ true
+
+_matches(sm *Sema,id uint,w *Window) bool:
+ if !captured(sm,id,w.ci,w.field): return false
+ w.slot=id
+ true
+
+// A one-argument helper may only perform the guarded write.
+_writer(sc *SCtx,id uint,w *Window) bool:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.ival!=1: return false
+ a=sm.ctx.exprs[sm.ctx.cargs[e.d].val]
+ if a.kind!=EK_ADDROF||!_matches(sm,a.a,w): return false
+ fid=sm.einfo[e.a].r1
+ if !_unary(sm,fid): return false
+ sid=safety_pointer.single_body(sm,fid)
+ if sid==NO: return false
+ s=sm.ctx.stmts[sid]
+ if s.kind!=SK_IF: return false
+ b=sm.ctx.ifs[s.a]
+ if !b.has_bind||b.el_n!=0||b.eb_n!=0: return false
+ cond=sm.ctx.exprs[b.cond]
+ cond.kind==EK_DEREF&&sm.einfo[cond.a].rk==RK_LOCAL&&sm.einfo[cond.a].r1==0&&_payload(sc,s.a,w.off)
+
+_subcall(sc *SCtx,id,depth uint,w *Window) uint:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_FN: return NO
+ if w.replace==NO&&_writer(sc,id,w):
+  w.helper=true
+  return _WRITE
+ found=false;effect=0
+ for i..e.ival:
+  arg=sm.ctx.cargs[e.d+i].val
+  if sm.ctx.exprs[arg].kind!=EK_LAMBDA:
+   if !safety_cursor.number(sm,arg)||!safety_expr.is_pure_ret_expr(sc,arg,0): return NO
+   continue
+  ei=sm.einfo[arg]
+  if found||ei.rk!=RK_CLOSURE||w.replace!=NO&&ei.r4!=1: return NO
+  found=true
+  prev=w.ci
+  w.ci=NO
+  for j..ei.r4:
+   if sm.caps[ei.r3+j].outer_cap==prev: w.ci=j
+  if w.ci==NO: return NO
+  f=sm.fns[ei.r1]
+  effect=_scan(sc,f.body_s,f.body_n,depth+1,w)
+  if w.replace!=NO&&effect!=_WRITE: return NO
+  w.ci=prev
+ if found: effect else: NO
+
+_scan(sc *SCtx,start,n,depth uint,w *Window) uint:
+ if depth>=16: return NO
+ sm=sc.sm;effect=0
+ for i..n:
+  s=sm.ctx.stmts[sm.ctx.ids[start+i]]
+  if s.kind==SK_RETURN&&s.a==NO: continue
+  if s.kind==SK_ASSIGN&&s.b==AO_SET:
+   if _matches(sm,s.a,w):
+    rhs=sm.ctx.exprs[s.c]
+    if rhs.kind!=EK_NONE&&(w.replace!=NO||rhs.kind!=EK_ADDROF||sm.ctx.exprs[rhs.a].kind!=EK_IDENT||sm.einfo[rhs.a].rk!=RK_CAPTURE): return NO
+    effect|=_REPLACE
+   elif sm.ctx.exprs[s.a].kind!=EK_IDENT||!safety_cursor.number(sm,s.a)||!safety_expr.is_pure_ret_expr(sc,s.c,0): return NO
+  elif s.kind==SK_IF:
+   b=sm.ctx.ifs[s.a]
+   if b.el_n!=0: return NO
+   if b.has_bind:
+    if b.eb_n!=0||!_matches(sm,b.cond,w)||!_payload(sc,s.a,w.off): return NO
+    effect|=_WRITE
+   else:
+    if !safety_expr.is_pure_ret_expr(sc,b.cond,0): return NO
+    effect|=_scan(sc,b.th_s,b.th_n,depth+1,w)|_scan(sc,b.eb_s,b.eb_n,depth+1,w)
+  elif s.kind==SK_EXPR&&s.a==w.replace:
+   e=sm.ctx.exprs[s.a];callee=sm.einfo[e.a]
+   if callee.rk==RK_METHOD&&callee.r2==0&&!safety_expr.is_pure_ret_expr(sc,sm.ctx.exprs[e.a].a,0): return NO
+   for j..e.ival:
+    a=sm.ctx.cargs[e.d+j].val
+    if sm.ctx.exprs[a].kind==EK_ADDROF:
+     a=sm.ctx.exprs[a].a
+     while sm.einfo[a].rk==RK_FIELD: a=sm.ctx.exprs[a].a
+    if sm.ctx.exprs[a].kind!=EK_IDENT&&!safety_expr.is_pure_ret_expr(sc,a,0): return NO
+   effect|=_REPLACE
+  elif s.kind==SK_EXPR: effect|=_subcall(sc,s.a,depth,w)
+  else: return NO
+  if effect==NO: return NO
+ effect
+
+// Take one address sample before an uninterrupted group of guarded writes.
+_position(sc *SCtx,fid uint,w *Window) uint:
+ f=sc.sm.fns[fid]
+ first=NO
+ changed=false
+ replaces=false
+ for i..f.body_n:
+  effect=_scan(sc,f.body_s+i,1,0,w)
+  if effect==0: continue
+  if effect==_REPLACE {replaces=true;changed=first!=NO}
+  elif effect==_WRITE&&!changed:
+   if first==NO: first=i
+  else: return NO
+ if replaces||w.off!=NO&&w.helper: first else: NO
+
+// An unresolved empty slot can receive a different address on the next
+// invocation. Check all captures, including stores through another slot.
+pkg can_arm(sc *SCtx,st const *State,fid uint,skip uint=NO) bool uses alloc:
+ if fid>=sc.sum.cap_flows.idx.len||sc.sum.cap_flows.idx[fid]==NO: return true
+ if sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[fid]].param_to_cap: return true
+ use work=vec.new<uint>()
+ for ci..sc.sm.fns[fid].cap_n:
+  if ci==skip: continue
+  v=lambda_capture_flow.owner_vid(sc,fid,ci)
+  if v==NO: return true
+  work.push(v)
+ i=0
+ while i<work.len:
+  v=work[i];i++
+  if drop_capture.needs_flag(sc,st,v)||drop_capture.invalid(st,v): return true
+  for p in st.pointers:
+   if p.src!=v: continue
+   if p.via.partial: return true
+   if p.own!=NO: safety_util.push_u_uniq(&work,p.own)
+  for e in st.borrows:
+   if e.src==v&&e.own!=NO: safety_util.push_u_uniq(&work,e.own)
+ false
+
+pkg plan(sc *SCtx,st *State,id,start uint,fresh bool) uses alloc:
+ if fresh&&lambda_capture_fields.sample(sc,st,id,start): return
+ links=&sc.dl.links
+ if !fresh:
+  for i..links.len:
+   if links[i].eid!=id: continue
+   links[i].position=NO
+   links[i].anchor=NO
+   links[i].alt=NO
+   links[i].owner_ty=NO
+  return
+ at=NO
+ for i in start..links.len:
+  if links[i].lid==NO: continue
+  if at!=NO: return
+  at=i
+ if at==NO: return
+ sm=sc.sm;entry=links[at]
+ if entry.parent!=NO||entry.partial||entry.offset!=0||entry.root!=entry.lid||entry.lid>=sm.fns[sc.fid].nlocals: return
+ cp=sm.caps[sm.einfo[id].r3+entry.ci];v=cp.outer_lid
+ if cp.outer_cap!=NO||cp.is_self||drop_capture.invalid(st,v): return
+ w=Window{ci=entry.ci field=entry.field off=NO slot=NO replace=NO}
+ anchor=entry.root
+ if safety_ptr_view.optional_ptr(sm,cp.ty):
+  anchor=lambda_capture_fields.target(st,v,safety_pointer.PTR_ADDRESS)
+  if anchor>=sm.fns[sc.fid].nlocals||drop_capture.invalid(st,anchor): return
+  w.field=NO;w.off=entry.field
+  if w.off==NO:
+   if anchor!=entry.root: return
+  elif lambda_capture_fields.target(st,anchor,w.off)!=entry.root: return
+ elif w.field==NO||sm.tys[cp.ty].kind!=K_STRUCT||lambda_capture_fields.target(st,v,w.field)!=entry.root: return
+ pos=_position(sc,entry.thunk,&w)
+ if pos==NO||w.slot==NO||can_arm(sc,st,entry.thunk,entry.ci): return
+ to=sm.tys[sm.tys[sm.einfo[w.slot].ty].a].a
+ if anchor>=sc.var_ty.len||sc.var_ty[anchor]!=to+1: return
+ e=&sc.dl.links[at]
+ e.anchor=anchor
+ e.owner_ty=to
+ e.position=pos
+ e.slot=w.slot
+
+// Nested writes feed this invocation's dirty flag. Only the outer
+// callback needs a runtime comparison against the original address.
+pkg guarded(sc *SCtx,st const *State,site uint,helper bool=false) uint uses alloc mem io:
+ if sc.dl.capture_n==0: return NO
+ sm=sc.sm
+ for i..sc.dl.incoming.len:
+  p=sc.dl.incoming[i];node=sc.dl.nodes[p.node]
+  if sc.dl.loc_info[p.owner].flag_lid==NO: continue
+  protected=node.guarded&&sc.dl.capture_n==1
+  if !protected&&!helper: continue
+  ty=sm.caps[sm.fns[sc.fid].cap_s+node.ci].ty
+  field=if p.field==safety_pointer.PTR_ADDRESS: NO else: p.field
+  w=Window{ci=node.ci =field off=NO}
+  if safety_ptr_view.optional_ptr(sm,ty) {w.off=field;w.field=NO}
+  e=sm.ctx.exprs[site]
+  if helper:
+   if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_FN||!_writer(sc,site,&w): continue
+   if protected: return p.owner
+   // The ordinary helper summary only sees the record. A first write
+   // through its field also needs an unambiguous cleanup destination.
+   if w.off==NO: continue
+   present,_=safety_ptr_view.presence(st,p.capture)
+   if present:
+    drop_capture.ambiguous(sc,site)
+    return NO
+  else:
+   if !(e.kind in EK_FIELD,EK_DEREF)||!safety_cursor.number(sm,site): return NO
+   base=sm.einfo[e.a]
+   if base.rk==RK_LOCAL||w.off!=NO&&base.rk==RK_FIELD&&sm.sfields[sm.structs[base.r1].f_s+base.r2].off==w.off: return p.owner
+ NO
+
+_unary(sm *Sema,fid uint) bool: sm.fns[fid].par_n==1&&_plain(sm,fid)
+
+_plain(sm *Sema,fid uint) bool:
+ f=&sm.fns[fid]
+ f.recv==NO&&f.ret==T_VOID&&!f.fallible&&!f.has_trust&&!f.has_arena_trust&&f.req_n==0&&f.ens_n==0
+
+// Require unconditional calls to the parameter or a single forwarding call.
+_invokes(sm *Sema,fid uint,once bool=false) bool:
+ checkpoint=NO
+ for step in 1..=sm.fns.len:
+  if fid==checkpoint||!_unary(sm,fid): return false
+  if (step&(step-1))==0: checkpoint=fid
+  start=sm.fns[fid].body_s
+  count=sm.fns[fid].body_n
+  if count==0||once&&count>1: return false
+  next=NO
+  for i..count:
+   s=sm.ctx.stmts[sm.ctx.ids[start+i]]
+   if s.kind!=SK_EXPR: return false
+   ok,via=_callback(sm,s.a,1)
+   if !ok||via!=NO&&count!=1: return false
+   next=via
+  if next==NO: return true
+  fid=next
+ false
+
+_invoked(sm *Sema,id uint) uint:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||e.ival!=1||sm.einfo[e.a].rk!=RK_FN: return NO
+ arg=sm.ctx.cargs[e.d].val
+ if sm.ctx.exprs[arg].kind!=EK_LAMBDA||sm.einfo[arg].rk!=RK_CLOSURE: return NO
+ if _invokes(sm,sm.einfo[e.a].r1): sm.einfo[arg].r1 else: NO
+
+// Keep the earlier address for borrowing. For cleanup, ask whether every
+// present exit selects the same local even with unknown callback inputs.
+_returned(sc *SCtx,cond uint) ?safety_pointer.PtrPath uses alloc:
+ sm=sc.sm;ctx=sm.ctx
+ slot=sm.einfo[cond]
+ if slot.rk!=RK_LOCAL||ctx.exprs[cond].kind!=EK_IDENT: return none
+ prev=drop_optional.preceding(sc)
+ if prev==NO: return none
+ thunk=_invoked(sm,prev)
+ if thunk==NO: return none
+ f=&sm.fns[thunk]
+ if f.par_n!=1||f.ret!=T_VOID||f.has_trust||f.has_arena_trust: return none
+ for i..f.cap_n:
+  cp=sm.caps[f.cap_s+i]
+  if cp.is_self||cp.outer_cap!=NO||cp.outer_lid!=slot.r1||cp.ty!=slot.ty: continue
+  use exits=lambda_capture_flow.exits()
+  use paths=vec.new<safety_pointer.PtrPath>()
+  unknown=State{}
+  val,known=lambda_capture_flow.optional_exit(sc,&unknown,thunk,i,&exits,&paths)
+  if !known||val.unknown||paths.len!=1: return none
+  p=paths[0]
+  if p.base>=sc.dl.nloc||p.via.partial||p.off>=safety_pointer.PTR_ADDRESS: return none
+  return p
+ none
+
+_after_call(sc *SCtx,st const *State,v,site uint) uint uses alloc:
+ at=sc.dl.binding.at
+ if at<=sc.dl.binding.start||sc.defer_base!=0: return NO
+ sm=sc.sm;ctx=sm.ctx
+ cur=ctx.stmts[ctx.ids[at]]
+ if cur.kind!=SK_IF||sm.if_var[cur.a]!=v: return NO
+ arm=ctx.ifs[cur.a]
+ if !arm.has_bind||arm.th_s!=sc.stmt_s||sc.stmt_n>=arm.th_n: return NO
+ if ctx.stmts[ctx.ids[arm.th_s+sc.stmt_n]].a!=site: return NO
+ if sc.dl.binding.end==0:
+  end,writes=drop_optional.scalar_prefix(sc,cur.a)
+  if writes==0 {sc.dl.binding.at=0;return NO}
+  target=_returned(sc,arm.cond)
+  sc.dl.binding.end=end;sc.dl.binding.target=target
+ if sc.stmt_n>=sc.dl.binding.end: return NO
+ p=sc.dl.binding.target else return NO
+ found=false
+ for e in st.pointers:
+  if e.src!=v||e.field<safety_pointer.PTR_ADDRESS: continue
+  if e.via.partial: return NO
+  if e.own==p.base&&e.field-safety_pointer.PTR_ADDRESS==p.off&&e.via.pid==p.via.pid: found=true
+ if found: p.base else: NO
+
+// At a join the binding can select one pending owner or an already live one.
+pkg selected(sc *SCtx,st const *State,v,site uint) uint uses alloc:
+ target=sc.sm.ctx.exprs[site]
+ if !(target.kind in EK_FIELD,EK_DEREF): return NO
+ base=sc.sm.einfo[target.a]
+ if base.rk!=RK_LOCAL||base.r1!=v: return NO
+ if sc.dl.capture_n==0: return _after_call(sc,st,v,site)
+ owner=NO
+ for e in st.pointers:
+  if e.src!=v||e.field<safety_pointer.PTR_ADDRESS: continue
+  if e.via.partial||e.own>=sc.dl.nloc||sc.dl.elig[e.own]!=0: return NO
+  if sc.dl.loc_info[e.own].flag_lid==NO: continue
+  if owner!=NO&&owner!=e.own: return NO
+  owner=e.own
+ if owner!=NO:
+  for i..sc.dl.incoming.len:
+   p=sc.dl.incoming[i]
+   if p.owner==owner&&protect(sc,p): return owner
+ NO
+
+pkg protect(sc *SCtx,p drop_capture.Incoming) bool:
+ if p.base!=p.capture||sc.dl.loc_info[p.owner].flag_lid==NO: return false
+ first=sc.dl.capture_first.get(sc.fid) else return false
+ sm=sc.sm
+ for i in first..sm.erased.borrowed.capture_flags.len:
+  link=sm.erased.borrowed.capture_flags[i]
+  if link.thunk!=sc.fid: break
+  if link.replace==NO||link.guard!=NO||link.root!=p.root||sc.dl.nodes[p.node].ci!=link.ci: continue
+  if (if link.field==NO: safety_pointer.PTR_ADDRESS else: link.field)!=p.field: continue
+  if link.position!=NO: return true
+  for k in first..sm.erased.borrowed.capture_flags.len:
+   other=sm.erased.borrowed.capture_flags[k]
+   if other.thunk!=sc.fid: break
+   if other.position!=NO: return false
+  w=Window{ci=link.ci field=link.field off=NO replace=link.replace}
+  position=_position(sc,sc.fid,&w)
+  if position==NO: return false
+  sm.erased.borrowed.capture_flags[i].position=position
+  return true
+ false
+
+// The selector replaces its output even when the source field could
+// refer to a callback argument. It cannot write the old pointee.
+pkg sampled(sc *SCtx,call uint) bool:
+ if sc.dl.capture_n==0: return false
+ first=sc.dl.capture_first.get(sc.fid) else return false
+ sm=sc.sm
+ for i in first..sm.erased.borrowed.capture_flags.len:
+  e=sm.erased.borrowed.capture_flags[i]
+  if e.thunk!=sc.fid: break
+  if e.position==NO||e.slot==NO||sm.tys[sm.einfo[e.slot].ty].kind!=K_PTR: continue
+  s=sm.ctx.stmts[sm.ctx.ids[sm.fns[sc.fid].body_s+e.position]]
+  return s.kind==SK_EXPR&&s.a==call
+ false
+
+// A nested writer consumes the selector's output. Carry the single
+// guarded dirty bit into that writer, leaving ordinary borrows intact.
+pkg inherited(sc *SCtx,id,ci uint) uint uses alloc:
+ if sc.dl.capture_n!=1: return NO
+ first=sc.dl.capture_first.get(sc.fid) else return NO
+ sm=sc.sm;f=sm.fns[sc.fid]
+ for i in first..sm.erased.borrowed.capture_flags.len:
+  e=sm.erased.borrowed.capture_flags[i]
+  if e.thunk!=sc.fid: break
+  if e.position==NO||e.slot==NO||sm.tys[sm.einfo[e.slot].ty].kind!=K_PTR||e.position+2!=f.body_n: continue
+  if !lambda_capture_fields.writer_input(sc,f.body_s+e.position,id,ci): return NO
+  for p in sc.dl.incoming:
+   n=sc.dl.nodes[p.node]
+   if n.guarded&&n.ci==e.ci&&p.field==e.field&&sc.dl.loc_info[p.owner].flag_lid!=NO: return p.owner
+  break
+ NO
+
+// A direct call invokes the parameter here. A forwarding call delegates
+// the visit count to its sole callee.
+_callback(sm *Sema,id,n uint) (bool,uint):
+ call=sm.ctx.exprs[id]
+ if call.kind!=EK_CALL: return (false,NO)
+ target=call.a;via=NO
+ if call.ival==1&&sm.einfo[target].rk==RK_FN:
+  via=sm.einfo[target].r1
+  target=sm.ctx.cargs[call.d].val
+ elif call.ival!=0: return (false,NO)
+ p=sm.einfo[target]
+ ok=sm.ctx.exprs[target].kind==EK_IDENT&&p.rk==RK_LOCAL&&p.r1<n&&p.ty!=NO&&sm.tys[p.ty].kind==K_CLOSURE
+ (ok,via)
+
+// Maximum callback visits on a path through this block, or NO if unknown.
+// Scan backwards so a return cuts off the suffix and a deferred invocation
+// counts even when the following statements exit early.
+_visits(sc *SCtx,start,n,params,later,depth uint) uint:
+ if depth>=16: return NO
+ sm=sc.sm
+ for i..n:
+  s=sm.ctx.stmts[sm.ctx.ids[start+n-i-1]]
+  if s.kind==SK_RETURN&&s.a==NO: later=0
+  elif s.kind==SK_IF:
+   b=sm.ctx.ifs[s.a]
+   if b.has_bind||b.el_n!=0||!safety_expr.is_pure_ret_expr(sc,b.cond,0): return NO
+   yes=_visits(sc,b.th_s,b.th_n,params,later,depth+1)
+   no=_visits(sc,b.eb_s,b.eb_n,params,later,depth+1)
+   later=yes|no
+  else:
+   if s.kind==SK_DEFER&&s.b==1: s=sm.ctx.stmts[sm.ctx.ids[s.a]]
+   if s.kind!=SK_EXPR||later!=0: return NO
+   ok,via=_callback(sm,s.a,params)
+   if !ok||via!=NO&&!_invokes(sm,via,true): return NO
+   later=1
+  if later==NO: return NO
+ later
+
+// An exit address cannot become the next entry of a one-shot callback.
+pkg single(sc *SCtx,id uint) bool:
+ sm=sc.sm
+ if sc.dl.incoming.len!=0||sc.stmt_s+sc.stmt_n>=sm.ctx.ids.len: return false
+ stmt=sm.ctx.stmts[sm.ctx.ids[sc.stmt_s+sc.stmt_n]]
+ if stmt.kind!=SK_EXPR: return false
+ call=sm.ctx.exprs[stmt.a]
+ if call.kind!=EK_CALL||sm.einfo[call.a].rk!=RK_FN: return false
+ fid=sm.einfo[call.a].r1
+ for i..call.ival:
+  if sm.ctx.cargs[call.d+i].val==id:
+   return _plain(sm,fid)&&_visits(sc,sm.fns[fid].body_s,sm.fns[fid].body_n,sm.fns[fid].par_n,0,0)==1
+ false

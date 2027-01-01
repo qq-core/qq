@@ -47,7 +47,7 @@ _project_values(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uin
 _project_at(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uint,
  out,values *Vec<PtrPath>,start,end,first uint) uses alloc:
  ty=sc.sm.einfo[field].ty;size=sc.sm.ty_size(ty)
- leaf=sc.sm.tys[ty].kind in K_PTR,K_IFACE
+ leaf=(sc.sm.tys[ty].kind in K_PTR,K_IFACE)||sc.dl.track_first&&safety_ptr_view.optional_ptr(sc.sm,ty)
  for j in start..end:
   p=values[j]
   if ptr&&p.off<PTR_ADDRESS: continue
@@ -61,9 +61,11 @@ _project_at(sc *SCtx,st *State,field uint,path PtrPath,take,ptr bool,off uint,
    _put(out,p.base,off,via,first)
   elif ptr:
    pos=slot_offset(p.off-PTR_ADDRESS,path.off);found=false
+   // A standalone pointer stores its address above the inline field range.
+   cell=leaf&&sc.dl.track_first&&sc.sm.ctx.exprs[field].kind==EK_DEREF&&pos==0&&p.base<sc.var_ty.len&&sc.var_ty[p.base]==ty+1
    for e in st.pointers:
     if e.src!=p.base: continue
-    dst=safety_ptr_view.copy_slot(e.field,pos,size,off,leaf)
+    dst=if cell&&e.field>=PTR_ADDRESS: off else: safety_ptr_view.copy_slot(e.field,pos,size,off,leaf)
     if dst==NO: continue
     found=true;via=e.via
     if p.via.partial: via.partial=true
@@ -80,8 +82,16 @@ pkg getter(sc *SCtx,st *State,call,val,off uint,out *Vec<PtrPath>,outer uint=NO)
 // A getter can return an inline value, its address or an indirect pointer.
 _getter(sc *SCtx,st *State,call,val,off uint,out,input *Vec<PtrPath>,seen *Vec<ArgRange>,outer uint=NO) bool uses alloc:
  sm=sc.sm;ex=sm.ctx.exprs[val];take=ex.kind==EK_ADDROF
+ if ex.kind==EK_CALL&&sc.dl.track_first&&sm.einfo[val].ty!=NO:
+  ty=sm.einfo[val].ty
+  if !sm.is_ptr(ty)&&!safety_ptr_view.optional_ptr(sm,ty): return false
+  target,param=drop_optional.forwarded(sm,val)
+  if target==NO||outer!=NO&&param!=0: return false
+  if outer==NO: outer=param
+  val=target;ex=sm.ctx.exprs[val]
  field=if take: ex.a else: val
- if !(sm.einfo[field].rk in RK_FIELD,RK_SELF_FIELD)&&sm.ctx.exprs[field].kind!=EK_INDEX: return false
+ load=!take&&sc.dl.track_first&&sm.ctx.exprs[field].kind==EK_DEREF
+ if !load&&!(sm.einfo[field].rk in RK_FIELD,RK_SELF_FIELD)&&sm.ctx.exprs[field].kind!=EK_INDEX: return false
  path=pointer_path(sm,field);root=sm.einfo[path.base]
  if root.ty==NO||sm.einfo[field].ty==NO: return false
  // Evaluating a subscript may change which pointer the getter reads.
@@ -91,10 +101,10 @@ _getter(sc *SCtx,st *State,call,val,off uint,out,input *Vec<PtrPath>,seen *Vec<A
    step=sm.ctx.exprs[part]
    if step.kind==EK_INDEX&&!safety_expr.is_pure_ret_expr(sc,step.b,0): return false
    part=step.a
- projected=(root.rk in RK_FIELD,RK_SELF_FIELD)||sm.ctx.exprs[path.base].kind==EK_INDEX
+ projected=(root.rk in RK_FIELD,RK_SELF_FIELD)||sm.ctx.exprs[path.base].kind==EK_INDEX||sc.dl.track_first&&sm.ctx.exprs[path.base].kind==EK_DEREF
  if field!=path.base&&projected&&sm.is_ptr(root.ty):
   use bases=vec.new<PtrPath>()
-  if !_getter(sc,st,call,path.base,PTR_ADDRESS,&bases,input,seen): return false
+  if !_getter(sc,st,call,path.base,PTR_ADDRESS,&bases,input,seen,outer): return false
   return _project_values(sc,st,field,path,take,true,off,out,&bases,0,bases.len)
  ce=sm.ctx.exprs[call];arg=NO
  if root.rk==RK_LOCAL:
@@ -166,7 +176,7 @@ pkg inspected_result(sm *Sema,fid,mask uint) bool:
  f=sm.fns[fid]
  if f.ret==NO: return false
  k=sm.tys[f.ret].kind
- paths=(mask!=0||f.par_n>=64)&&(k in K_PTR,K_STRUCT,K_IFACE,K_ARRAY)
+ paths=(mask!=0||f.par_n>=64)&&((k in K_PTR,K_STRUCT,K_IFACE,K_ARRAY)||safety_ptr_view.optional_ptr(sm,f.ret))
  if !paths&&mask==0&&!safety_field.scalar_storage(sm,f.ret): return false
  if single_body(sm,fid)!=NO: return true
  val,_,init=_exits(sm,fid,paths,k==K_STRUCT)
@@ -202,38 +212,68 @@ _record(sc *SCtx,st *State,id,val,init,ty,off uint,out *Vec<PtrPath>) bool uses 
 
 // A helper can return a pointer stored in a record passed by value or address.
 _sources(sc *SCtx,st *State,arg,at,ty,off uint,out *Vec<PtrPath>,start uint) uses alloc:
- sm=sc.sm;ptr=sm.is_ptr(at);use paths=vec.new<PtrPath>()
+ ptr=sc.sm.is_ptr(at);use paths=vec.new<PtrPath>()
  _=collect_inputs(sc,st,arg,NO,if ptr: PTR_ADDRESS else: 0,&paths)
- pointee=if ptr: sc.sm.tys[at].a else: at
- size=if ptr&&(sc.sm.tys[pointee].kind in K_STRUCT,K_ARRAY): sc.sm.ty_size(pointee) else: 0
+ sm=sc.sm;use work=vec.new<Origin>()
  for p in paths:
-  if ptr:
-   _return_slot(sc,at,0,ty,off,p.base,p.via,out,start)
-   if size==0: continue
-   base=p.off-PTR_ADDRESS
-   for e in st.pointers:
-    if e.src==p.base&&base<=e.field<base+size:
-     _return_slot(sc,pointee,e.field-base,ty,off,e.own,e.via,out,start)
-  else: _return_slot(sc,at,p.off,ty,off,p.base,p.via,out,start)
+  from=if ptr: sm.tys[at].a else: pointee_at(sm,at,p.off)
+  if from==NO: continue
+  if !ptr&&!sc.dl.track_first||ptr&&p.off<PTR_ADDRESS:
+   _target_slot(sc,from,ty,off,p.base,p.via,out,start)
+   continue
+  reachable(sm,st,from,p.base,p.via,&work,sc.dl.track_first)
+  for q in work: _target_slot(sc,q.ty,ty,off,q.owner,q.via,out,start)
+
+pkg struct Origin: ty,owner uint,via Projection
+
+// Each load starts a fresh layout. A pointer cycle can revisit a record.
+pkg reachable(sm *Sema,st const *State,ty,v uint,via Projection,work *Vec<Origin>,deep bool=true) uses alloc:
+ work.clear()
+ work.push(Origin{ty v via})
+ i=0
+ while i<work.len:
+  q=work[i];i++
+  if q.owner==NO||q.ty==NO: continue
+  slot=sm.is_ptr(q.ty)||safety_ptr_view.optional_ptr(sm,q.ty)
+  if !slot&&!(sm.tys[q.ty].kind in K_STRUCT,K_ARRAY): continue
+  pos=q.via.off
+  for e in st.pointers:
+   if e.src!=q.owner: continue
+   from=NO
+   if slot:
+    if !(pos==0&&e.field>=PTR_ADDRESS||safety_ptr_view.matches_slot(e.field,pos)): continue
+    from=pointee_at(sm,q.ty,0)
+   elif pos<=e.field<pos+sm.ty_size(q.ty): from=pointee_at(sm,q.ty,e.field-pos)
+   if from==NO: continue
+   seen=false
+   for p in *work:
+    if p.owner==e.own&&p.ty==from&&p.via.off==e.via.off&&p.via.pid==e.via.pid&&p.via.partial==e.via.partial:
+     seen=true
+     break
+   if !seen: work.push(Origin{from e.own e.via})
+  if !deep: break
 
 // Each field and array element resets the origin inside the inline layout.
-pkg pointee_at(sm const *Sema,src,pos uint) uint:
+pkg pointer_at(sm const *Sema,src,pos uint) uint:
  if src==NO: return NO
+ if safety_ptr_view.optional_ptr(sm,src): return src
  t=sm.tys[src]
  if t.kind==K_STRUCT:
   si=sm.structs[t.a]
   for j..si.f_n:
    f=sm.sfields[si.f_s+j]
-   if f.off<=pos<f.off+sm.ty_size(f.ty): return pointee_at(sm,f.ty,pos-f.off)
+   if f.off<=pos<f.off+sm.ty_size(f.ty): return pointer_at(sm,f.ty,pos-f.off)
  elif t.kind==K_ARRAY:
   stride=sm.ty_size(t.a)
-  if stride!=0&&pos<sm.ty_size(src): return pointee_at(sm,t.a,pos%stride)
- elif t.kind==K_PTR: return t.a
+  if stride!=0&&pos<sm.ty_size(src): return pointer_at(sm,t.a,pos%stride)
+ elif t.kind==K_PTR: return src
  NO
 
-_return_slot(sc *SCtx,src,pos,ty,off,v uint,via Projection,out *Vec<PtrPath>,start uint) uses alloc:
- from=pointee_at(sc.sm,src,pos)
- if from!=NO: _target_slot(sc,from,ty,off,v,via,out,start)
+pkg pointee_at(sm const *Sema,src,pos uint) uint:
+ ty=pointer_at(sm,src,pos)
+ if ty==NO: return NO
+ if safety_ptr_view.optional_ptr(sm,ty): ty=sm.tys[ty].a
+ sm.tys[ty].a
 
 _target_slot(sc *SCtx,from,ty,off,v uint,via Projection,out *Vec<PtrPath>,start uint) uses alloc:
  sm=sc.sm
@@ -248,18 +288,18 @@ _target_slot(sc *SCtx,from,ty,off,v uint,via Projection,out *Vec<PtrPath>,start 
   elif to==T_BOOL||sm.is_int(to)||sm.is_float(to):
    // A scalar write arms its owner. Matching every scalar field to every
    // result slot creates unrelated paths for the same cleanup.
-   if _contains(sm,from,to): _put(out,v,off,via,start)
+   if contains(sm,from,to): _put(out,v,off,via,start)
   else: _inline(sc,from,to,off,v,via,out,start)
 
-_contains(sm *Sema,src,ty uint) bool:
+pkg contains(sm *Sema,src,ty uint) bool:
  if sm.tys[src].kind==K_ARRAY:
   t=sm.tys[src]
-  return t.b!=0&&(t.a==ty||_contains(sm,t.a,ty))
+  return t.b!=0&&(t.a==ty||contains(sm,t.a,ty))
  if sm.tys[src].kind!=K_STRUCT: return false
  si=sm.structs[sm.tys[src].a]
  for j..si.f_n:
   f=sm.sfields[si.f_s+j]
-  if f.ty==ty||_contains(sm,f.ty,ty): return true
+  if f.ty==ty||contains(sm,f.ty,ty): return true
  false
 
 // An opaque helper may take the address of a field in the referenced record.
@@ -287,7 +327,8 @@ pkg call_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) bool uses allo
  sm=sc.sm;ex=sm.ctx.exprs[id];ty=sm.einfo[id].ty
  ci=sm.einfo[ex.a]
  if ci.rk!=RK_FN&&ci.rk!=RK_METHOD: return false
- fm=sc.sum.ret_b[ci.r1]
+ fm=sc.sum.ret_b[ci.r1];declared=ty
+ if sc.dl.track_first&&safety_ptr_view.optional_ptr(sm,ty): ty=sm.tys[ty].a
  if sc.dl.track_first&&(sm.tys[ty].kind in K_PTR,K_IFACE,K_STRUCT,K_ARRAY):
   gm=sc.sum.globals.fn_ret_mask(ci.r1)
   if gm!=0:
@@ -332,7 +373,7 @@ pkg call_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) bool uses allo
   arg=sc.sm.ctx.cargs[ex.d+i].val;at=sc.sm.einfo[arg].ty
   if scoped&&at!=NO&&at!=ty&&(sc.sm.tys[at].kind in K_PTR,K_STRUCT,K_ARRAY):
    _sources(sc,st,arg,at,ty,off,out,start)
-  elif at==ty: refs.push(PtrPath{arg off Projection{}})
+  elif at==ty||at==declared: refs.push(PtrPath{arg off Projection{}})
   elif sc.sm.tys[ty].kind==K_STRUCT&&at!=NO&&sc.sm.is_ptr(at):
    si=sc.sm.structs[sc.sm.tys[ty].a]
    for j..si.f_n:

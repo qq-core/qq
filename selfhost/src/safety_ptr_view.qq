@@ -121,6 +121,7 @@ pkg slot_delta(sm *Sema,idx,elem uint,limit uint=NO) uint:
 // Array storage has the same layout as its inline elements. A slice only refers to its backing table.
 pkg inline_elem(sm *Sema,ty uint,track bool) bool:
  if ty==NO: return false
+ ty=tracked_ty(sm,ty,track)
  if sm.tys[ty].kind in K_STRUCT,K_ARRAY: return ty>=sm.ty_flags.len||(sm.ty_flags[ty]&safety_flags.ESCAPE)!=0
  (track&&sm.is_ptr(ty))||safety_pointee.alias_elem(sm,ty)
 
@@ -136,7 +137,7 @@ _layout(sm *Sema,ty,off,v uint,out *Vec<PtrPath>,budget *uint) bool uses alloc:
  if ty==NO: return true
  if *budget==0: return false
  *budget-=1
- if drop_capture.indirect(sm,ty):
+ if drop_capture.indirect(sm,ty)||optional_ptr(sm,ty):
   out.push(PtrPath{v off Projection{partial=v==NO}})
   return true
  t=sm.tys[ty]
@@ -155,15 +156,61 @@ _layout(sm *Sema,ty,off,v uint,out *Vec<PtrPath>,budget *uint) bool uses alloc:
 
 // Keep an incoming alternative when a branch writes only one field of a parameter.
 pkg seed_slots(sm *Sema,st *State,vid,ty uint) uses alloc:
+ if optional_ptr(sm,ty):
+  seed_param(st,vid)
+  st.pointers.push(Pointer{vid NO PTR_ADDRESS Projection{}})
+  return
  if ty==NO||!(sm.tys[ty].kind in K_STRUCT,K_ARRAY): return
  use input=vec.new<PtrPath>()
  missing_inputs(sm,ty,0,NO,&input)
  for p in input: st.pointers.push(Pointer{vid p.base p.off p.via})
 
+pkg optional_ptr(sm const *Sema,ty uint) bool:
+ ty!=NO&&sm.tys[ty].kind==K_OPT&&sm.is_ptr(sm.tys[ty].a)
+
+// A present optional pointer has the same address as its payload.
+pkg tracked_ty(sm const *Sema,ty uint,track bool) uint:
+ if track&&optional_ptr(sm,ty): sm.tys[ty].a else: ty
+
+// A precise path with no owner is an explicit none. Missing paths remain unknown.
+pkg presence(st const *State,v uint) (bool,bool):
+ present=false;empty=false
+ for k..st.pointers.len:
+  e=&st.pointers[k]
+  if e.src!=v||e.field<PTR_ADDRESS: continue
+  if e.via.partial: return (true,true)
+  if e.own==NO: empty=true
+  else: present=true
+ (present||!empty,empty||!present)
+
+// Rebinding an optional slot does not write through its old address.
+// An ordinary assignment binds the new value later. Only empty paths take a ??=.
+pkg rebind_optional(sc *SCtx,st *State,target,sid uint) bool uses alloc:
+ sm=sc.sm;ei=sm.einfo[target]
+ if !optional_ptr(sm,ei.ty): return false
+ s=sm.ctx.stmts[sid]
+ fill=s.kind==SK_ASSIGN&&s.b==AO_QQ
+ if !(ei.rk in RK_LOCAL,RK_CAPTURE): return sc.dl.track_first&&drop_optional.rebind(sc,st,target,s.c,fill)
+ if !sc.dl.track_first||!fill: return true
+ v=if ei.rk==RK_LOCAL: ei.r1 else: safety_arena.cap_vid(sc,ei.r1)
+ if v==NO||drop_capture.invalid(st,v): return true
+ present,empty=presence(st,v)
+ if !empty: return true
+ use input=vec.new<PtrPath>()
+ _=collect_inputs(sc,st,s.c,NO,PTR_ADDRESS,&input)
+ if present:
+  for p in st.pointers:
+   if p.src==v&&p.field>=PTR_ADDRESS&&(p.own!=NO||p.via.partial): input.push(PtrPath{p.own p.field p.via})
+ store_ptrs(st,PtrPath{v PTR_ADDRESS Projection{}},NO-PTR_ADDRESS,&input,true)
+ true
+
 pkg complete_inputs(sm *Sema,id,off,first uint,out *Vec<PtrPath>,ok bool) uses alloc:
  ty=sm.einfo[id].ty
  if ty==NO: return
- if first==out.len: missing_inputs(sm,ty,off,NO,out)
+ if first==out.len&&optional_ptr(sm,ty):
+  empty=sm.ctx.exprs[id].kind==EK_NONE||sm.einfo[id].rk==RK_OPT_NONE
+  out.push(PtrPath{NO off Projection{partial=!empty}})
+ elif first==out.len: missing_inputs(sm,ty,off,NO,out)
  elif !ok&&(drop_capture.indirect(sm,ty)||sm.ctx.exprs[id].kind==EK_CALL):
   for i in first..out.len: out[i].via.partial=true
 
@@ -185,11 +232,21 @@ pkg project_inputs(sc *SCtx,st *State,id,off uint,leaf bool,out *Vec<PtrPath>) u
   if st.pointers.len==0: return
   use places=pointer_places(sc,st,id)
   deref=sc.sm.ctx.exprs[id].kind==EK_DEREF
+  optional=deref&&leaf&&optional_ptr(sc.sm,ty)
+  if sc.dl.track_first&&optional&&places.len>1:
+   value=lambda_capture_slots.reload(sc,id)
+   if value!=NO:
+    _=collect_inputs(sc,st,value,NO,off,out)
+    return
   for p in places:
+   // A successful optional binding rules out an explicit none on this path.
+   if p.base==NO&&!p.via.partial: continue
    first=out.len
    for e in st.pointers:
     if e.src!=p.base: continue
-    cell=deref&&leaf&&p.off==0&&e.field>=PTR_ADDRESS&&e.own!=e.src
+    // A captured optional uses its own slot for the incoming address.
+    incoming=optional&&p.base<sc.var_ty.len&&sc.var_ty[p.base]==ty+1
+    cell=deref&&leaf&&p.off==0&&e.field>=PTR_ADDRESS&&(e.own!=e.src||incoming)
     dst=if cell: off else: copy_slot(e.field,p.off,size,off,leaf)
     if dst==NO: continue
     via=e.via
@@ -213,7 +270,7 @@ pkg definite(places *Vec<PtrPath>) bool:
  true
 
 pkg store_target(sm *Sema,id uint,track bool=false) bool:
- ei=sm.einfo[id]
+ ei=sm.einfo[id];ei.ty=tracked_ty(sm,ei.ty,track)
  if ei.ty==NO: return false
  ex=sm.ctx.exprs[id]
  if ex.kind==EK_INDEX:

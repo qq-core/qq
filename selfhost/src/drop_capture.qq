@@ -2,22 +2,21 @@
 import ast.*;import tys.*;import safety_state.*
 
 // The enclosing frame turns the owner's local ID into its cleanup flag at commit.
-pkg struct Link: eid,thunk,ci,lid,outer_cap,field,root,parent,offset uint;partial bool
-
+pkg struct Link: eid,thunk,ci,lid,field,root,parent,offset,guard,owner_ty,slot,replace,position,anchor,alt,alt_flag,observed uint;partial,empty bool
 // Keep one group per literal even when a loop revisits it.
 pkg link(lc *drop_live.LiveCtx,eid,thunk,ci,lid uint,field uint=NO,root uint=NO,
- parent uint=NO,offset uint=0,partial bool=false) uses alloc:
+ parent uint=NO,offset uint=0,partial bool=false,empty bool=false) uses alloc:
  if lid>=lc.nloc&&lid!=NO: return
  pos=lc.links.len
  for i..lc.links.len:
-  old=lc.links[i]
+  old=&lc.links[i]
   if old.eid!=eid: continue
-  if old.ci==ci&&old.field==field&&old.root==root&&old.parent==parent&&old.offset==offset:
-   if old.lid==NO: lc.links[i].lid=lid
-   if partial: lc.links[i].partial=true
+  if old.ci==ci&&old.field==field&&old.root==root&&old.parent==parent&&old.offset==offset&&old.empty==empty:
+   if old.lid==NO: old.lid=lid
+   if partial: old.partial=true
    return
   pos=i+1
- lc.links.push(Link{=eid thunk ci lid outer_cap=NO field root parent offset partial})
+ lc.links.push(Link{=eid thunk ci lid field root parent offset guard=NO owner_ty=NO slot=NO replace=NO position=NO anchor=NO alt=NO alt_flag=NO partial empty})
  j=lc.links.len-1
  while j>pos {lc.links.swap(j,j-1);j--}
 
@@ -25,9 +24,11 @@ pkg shared(lc const *drop_live.LiveCtx,lid uint) bool:
  for entry in lc.links: if entry.lid==lid: return true
  false
 
+_address(sm const *Sema,ty uint) bool: indirect(sm,ty)||safety_ptr_view.optional_ptr(sm,ty)
+
 pkg indirect(sm const *Sema,ty uint) bool: ty!=NO&&(sm.tys[ty].kind in K_PTR,K_IFACE)
 
-_needs_flag(sc const *SCtx,st const *State,v uint) bool:
+pkg needs_flag(sc const *SCtx,st const *State,v uint) bool:
  if v>=sc.dl.nloc: return false
  ld=sc.dl.loc_info[v]
  if sc.dl.elig[v]==0: return ld.flag_lid!=NO
@@ -47,22 +48,33 @@ pkg borrow(sc const *SCtx,v uint) uint:
  v
 
 // A field can be reached through the record or an address of it.
-_fields(sc const *SCtx,st const *State,v,ty uint) Vec<Pointer> uses alloc:
- use roots=vec.new<safety_pointer.PtrPath>()
- safety_pointer.vid_places(st,v,0,&roots)
+_fields(sc *SCtx,st const *State,v,ty uint,roots *Vec<safety_pointer.PtrPath>) Vec<Pointer> uses alloc:
+ optional=safety_ptr_view.optional_ptr(sc.sm,ty)
+ if optional: ty=sc.sm.tys[ty].a
+ safety_pointer.vid_places(st,v,0,roots)
  result=vec.new<Pointer>()
- for base in roots:
+ inner=if ty!=NO&&sc.sm.tys[ty].kind==K_PTR: sc.sm.tys[ty].a else: ty
+ limit=if inner!=NO&&(sc.sm.tys[inner].kind in K_STRUCT,K_ARRAY): sc.sm.ty_size(inner) else: NO
+ for base in *roots:
+  if optional&&base.base==NO&&!base.via.partial: continue
   start=result.len
   cell=ty!=NO&&sc.sm.tys[ty].kind==K_PTR&&base.base<sc.var_ty.len&&sc.var_ty[base.base]==sc.sm.tys[ty].a+1
-  for p in st.pointers:
-   if cell&&p.src==base.base&&p.field>=safety_pointer.PTR_ADDRESS&&p.src!=p.own:
-    result.push(Pointer{NO p.own 0 p.via})
-   elif p.src==base.base&&base.off<=p.field<safety_pointer.PTR_ADDRESS:
-    result.push(Pointer{NO p.own p.field-base.off p.via})
+  for i..st.pointers.len:
+   p=&st.pointers[i]
+   if p.src!=base.base: continue
+   if cell&&p.field>=safety_pointer.PTR_ADDRESS&&p.src!=p.own: result.push(Pointer{NO p.own 0 p.via})
+   elif p.field<safety_pointer.PTR_ADDRESS&&(base.off==safety_pointee.ANY||base.off<=p.field):
+    field=if base.off==safety_pointee.ANY: base.off else: p.field-base.off
+    if field!=safety_pointee.ANY&&field>=limit: continue
+    result.push(Pointer{NO p.own field p.via})
   if start==result.len&&roots.len>1&&ty!=NO&&sc.sm.tys[ty].kind==K_PTR:
    use slots=vec.new<safety_pointer.PtrPath>()
    safety_ptr_view.missing_inputs(sc.sm,sc.sm.tys[ty].a,0,NO,&slots)
    for s in slots: result.push(Pointer{NO NO s.off s.via})
+ follow(sc,st,&result)
+ result
+
+pkg follow(sc const *SCtx,st const *State,result *Vec<Pointer>,slots bool=false) uses alloc:
  // Each pointer dereference starts a new layout. Visit each reachable owner
  // only once, even when the record points back into the capture.
  i=0
@@ -74,9 +86,8 @@ _fields(sc const *SCtx,st const *State,v,ty uint) Vec<Pointer> uses alloc:
   for p in st.pointers:
    if p.src!=owner: continue
    if p.field<safety_pointer.PTR_ADDRESS: result.push(p)
-   elif p.src!=p.own&&owner<sc.var_ty.len&&sc.var_ty[owner]!=0&&sc.sm.is_ptr(sc.var_ty[owner]-1):
+   elif p.src!=p.own&&(slots||owner<sc.var_ty.len&&sc.var_ty[owner]!=0&&sc.sm.is_ptr(sc.sm.unwrap_opts(sc.var_ty[owner]-1))):
     result.push(Pointer{owner p.own 0 p.via})
- result
 
 _distinct(sc const *SCtx,x,y uint) bool:
  if x==NO||x==y: return false
@@ -85,77 +96,79 @@ _distinct(sc const *SCtx,x,y uint) bool:
  fl==NO||sc.dl.loc_info[y].flag_lid!=fl
 
 struct Destination: owner uint,multiple,needs bool
-
 _consider(sc *SCtx,st const *State,to *Destination,v,site uint,write bool) uses alloc:
  if _distinct(sc,to.owner,v): to.multiple=true
- elif write&&to.owner!=NO&&to.owner!=v: _record_write(sc,to.owner,site)
- if _needs_flag(sc,st,v): to.needs=true
+ if write&&to.owner!=NO&&to.owner!=v: _record_write(sc,to.owner,site)
+ if needs_flag(sc,st,v): to.needs=true
  to.owner=v
 
-_destination(sc *SCtx,to Destination,site uint) uint uses alloc mem io:
+pkg ambiguous(sc *SCtx,site uint) uses alloc mem io:
+ e=sc.sm.ctx.exprs[site]
+ emit_e123(sc,site,e.file,e.line,e.col,"ambiguous first write, initialize each owner in its own branch")
+
+_destination(sc *SCtx,to Destination,site uint,write bool=true) uint uses alloc mem io:
  if !to.multiple: return to.owner
  if to.needs:
-  e=sc.sm.ctx.exprs[site]
-  emit_e123(sc,site,e.file,e.line,e.col,"ambiguous first write, initialize each owner in its own branch")
+  ambiguous(sc,site)
+ elif write&&to.owner!=NO: _record_write(sc,to.owner,site)
  NO
+pkg invalid(st const *State,v uint) bool: v<st.inv_own.len&&st.inv_own[v].own!=NO
 
-_invalid(st const *State,v uint) bool: v<st.inv_own.len&&st.inv_own[v].own!=NO
-
-pkg result_owner(sc *SCtx,st *State,id,site,v uint) uint uses alloc mem io:
- if _invalid(st,v): return NO
- to=Destination{owner=NO}
+pkg result_owner(sc *SCtx,st *State,id,site,v uint,uncertain bool=false) uint uses alloc mem io:
+ if invalid(st,v): return NO
  use roots=vec.new<safety_pointer.PtrPath>()
  _=safety_pointer.collect_inputs(sc,st,id,NO,0,&roots)
- for p in roots:
-  if p.via.partial: to.multiple=true
+ path_owner(sc,st,&roots,site,safety_ptr_view.optional_ptr(sc.sm,sc.sm.einfo[id].ty),uncertain)
+pkg path_owner(sc *SCtx,st *State,roots const *Vec<safety_pointer.PtrPath>,site uint,optional,uncertain bool) uint uses alloc mem io:
+ to=Destination{owner=NO multiple=uncertain}
+ for p in *roots:
+  if p.via.partial||p.base==NO&&optional: to.multiple=true
   if p.base==NO: continue
   _consider(sc,st,&to,p.base,site,true)
  _destination(sc,to,site)
-
 // Only the current destination can gain a cleanup. A branch join with
 // several destinations is harmless when each owner is already live.
-pkg write_owner(sc *SCtx,st const *State,v,site uint,write bool=true) uint uses alloc mem io:
- if _invalid(st,v): return NO
- to=Destination{owner=NO}
- for e in st.pointers:
-  if e.src!=v||e.field<safety_pointer.PTR_ADDRESS: continue
+pkg write_owner(sc *SCtx,st const *State,v,site uint,write bool=true,uncertain bool=false) uint uses alloc mem io:
+ if invalid(st,v): return NO
+ to=Destination{owner=NO multiple=uncertain};empty=false
+ for i..st.pointers.len:
+  if st.pointers[i].src!=v||st.pointers[i].field<safety_pointer.PTR_ADDRESS: continue
+  e=&st.pointers[i]
   if e.via.partial: to.multiple=true
-  if e.own==NO: continue
+  if e.own==NO {empty=true;continue}
   _consider(sc,st,&to,e.own,site,write)
- // A callback can also rebind the pointer. Skip payload dependencies.
- fallback=to.owner==NO||safety_util.has_u(&sc.dl.rebound,v)
+ // A callback can rebind the pointer. Skip payload dependencies.
+ fallback=to.owner==NO&&(!empty||to.multiple)||safety_util.has_u(&sc.dl.rebound,v)
  for e in st.borrows:
   if !fallback: break
   if e.src!=v||e.own==v||e.inherited||source(sc,v)!=NO: continue
   _consider(sc,st,&to,e.own,site,write)
- if to.owner==NO: return v
- _destination(sc,to,site)
+ if to.multiple&&to.needs&&write&&!fallback&&!uncertain&&!empty:
+  owner=drop_capture_guard.selected(sc,st,v,site)
+  if owner!=NO: return owner
+ if to.owner==NO: v else: _destination(sc,to,site,write)
 
 // A slot is the incoming address of one capture or one of its pointer fields.
-pkg struct Node: prev,ci,field,first,written,root,parent uint;changed,seen,pending bool
+pkg struct Node: prev,ci,field,first,written,root,parent uint;changed,seen,pending,only_none,stable,cleared,helper,guarded,single bool
 pkg struct Redirect: dst,next uint
-
 _node(lc *drop_live.LiveCtx,fid,ci,field uint,parent uint=NO) uint uses alloc:
  prev=NO
  if first=lc.capture_head.get(fid):
   prev=first;i=first
   while i!=NO:
-   p=lc.nodes[i]
+   p=&lc.nodes[i]
    if p.ci==ci&&p.field==field&&p.parent==parent: return i
    i=p.prev
  lc.capture_head.set(fid,lc.nodes.len)
  lc.nodes.push(Node{=prev ci field parent first=NO written=NO root=NO})
  lc.nodes.len-1
 
-_change(lc *drop_live.LiveCtx,id uint) uses alloc:
- if lc.nodes[id].changed: return
- lc.nodes[id].changed=true
- lc.changes.push(id)
+pkg change(lc *drop_live.LiveCtx,id uint) uses alloc:
+ if !lc.nodes[id].changed {lc.nodes[id].changed=true;lc.changes.push(id)}
 
 _forward(lc *drop_live.LiveCtx,src,dst uint) uses alloc:
- if lc.nodes[src].changed:
-  _change(lc,dst)
-  return
+ if lc.nodes[src].changed {change(lc,dst);return}
+ if lc.nodes[src].cleared: drop_optional.cleared(lc,dst)
  first=lc.nodes[src].first
  lc.nodes[src].first=lc.redirects.len
  lc.redirects.push(Redirect{dst first})
@@ -165,10 +178,10 @@ _inputs(lc *drop_live.LiveCtx,st const *State,fid,ci,field,base,owner,root,dest 
  parent uint=NO) uses alloc:
  if lc.incoming.len==0&&!lc.track_first: return
  child=_node(lc,fid,ci,field,parent)
- // The same deferred literal can run on several exits. Keep only a root common to every visit.
- if fresh&&!lc.nodes[child].seen: lc.nodes[child].root=root
+ // An absent visit cannot reach a guarded write. All present visits must agree.
+ if (fresh&&!lc.nodes[child].seen)||lc.nodes[child].only_none: lc.nodes[child].root=root
  elif lc.nodes[child].root!=root: lc.nodes[child].root=NO
- lc.nodes[child].seen=true
+ lc.nodes[child].seen=true;lc.nodes[child].only_none=false
  if dest!=NO: lc.nodes[child].pending=true
  if lc.incoming.len==0: return
  use places=vec.new<safety_pointer.PtrPath>()
@@ -179,63 +192,94 @@ _inputs(lc *drop_live.LiveCtx,st const *State,fid,ci,field,base,owner,root,dest 
    if p.base==base&&p.field==field: _forward(lc,child,p.node)
   else:
    for q in places:
-    if p.base==q.base&&p.field==q.off:
-     _forward(lc,child,p.node)
-     break
-  if p.owner==owner: _forward(lc,p.node,child)
+    if p.base==q.base&&p.field==q.off {_forward(lc,child,p.node);break}
+  if p.owner==owner:
+   if lc.nodes[p.node].guarded: lc.nodes[child].guarded=true
+   _forward(lc,p.node,child)
   elif field==safety_pointer.PTR_ADDRESS:
    for e in st.pointers:
-    if e.src==base&&e.field>=field&&e.own==p.owner:
-     _forward(lc,p.node,child)
-     break
+    if e.src==base&&e.field>=field&&e.own==p.owner {_forward(lc,p.node,child);break}
 
 _visit(lc *drop_live.LiveCtx,fid uint) uses alloc:
  // An empty visit matters if a later exit supplies a previously absent field.
  i=lc.capture_head.get(fid)??NO
  if i==NO {lc.capture_head.set(fid,NO);return}
  while i!=NO:
-  if !lc.nodes[i].seen: lc.nodes[i].root=NO
-  if lc.nodes[i].pending&&lc.nodes[i].root==NO: _change(lc,i)
+  if !lc.nodes[i].seen {lc.nodes[i].root=NO;lc.nodes[i].only_none=false}
+  if lc.nodes[i].pending&&lc.nodes[i].root==NO: change(lc,i)
   lc.nodes[i].seen=false
   i=lc.nodes[i].prev
 
-pkg record(sc *SCtx,st const *State,id uint) uses alloc mem io:
+_absent(lc *drop_live.LiveCtx,fid,ci,field uint,fresh bool,parent uint=NO) uses alloc:
+ child=_node(lc,fid,ci,field,parent)
+ if fresh&&!lc.nodes[child].seen: lc.nodes[child].only_none=true
+ lc.nodes[child].seen=true
+
+// A store through another name for this field can change its next entry.
+pkg unknown(lc *drop_live.LiveCtx,fid,ci,field,parent uint) uses alloc:
+ node=_node(lc,fid,ci,field,parent)
+ change(lc,node)
+
+pkg record(sc *SCtx,st *State,id uint,ex *lambda_capture_flow.Exits) uses alloc mem io:
  ei=sc.sm.einfo[id]
  mc,rc,_=lambda.cap_masks(sc,ei.r1)
+ use fields=lambda_capture_fields.new()
+ start=sc.dl.links.len
  fresh=!sc.dl.capture_head.has(ei.r1)
- // A store through a capture can introduce new write targets.
- changed=mc|rc;mask=changed
- if ei.r1<sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[ei.r1]!=NO:
-  cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[ei.r1]]
-  for di..cf.n:
-   if (changed&safety_store.cap_bit(di))!=0:
-    mask|=sc.sum.cap_flows.ib[cf.start+di]|sc.sum.cap_flows.ia[cf.start+di]
-    mask|=sc.sum.cap_flows.wb[cf.start+di]|sc.sum.cap_flows.wa[cf.start+di]
+ one_visit ?bool=none
+ mask=lambda_capture_flow.source_mask(sc,ei.r1,mc|rc)
  for ci..ei.r4:
   if (mask&safety_store.cap_bit(ci))==0: continue
   cp=sc.sm.caps[ei.r3+ci]
   if cp.is_self: continue
-  v=if cp.outer_cap==NO: cp.outer_lid else: safety_arena.cap_vid(sc,cp.outer_cap)
+  v=lambda_capture_flow.owner_vid(sc,ei.r1,ci)
   if v==NO: continue
-  ptr=indirect(sc.sm,cp.ty)
-  if ptr&&(rc&safety_store.cap_bit(ci))!=0: safety_util.push_u_uniq(&sc.dl.rebound,v)
-  o=if ptr: write_owner(sc,st,v,id,false) else: v
+  ptr=_address(sc.sm,cp.ty)
+  rebind=ptr&&(rc&safety_store.cap_bit(ci))!=0
+  optional=sc.dl.track_first&&safety_ptr_view.optional_ptr(sc.sm,cp.ty)
+  if rebind&&!optional: safety_util.push_u_uniq(&sc.dl.rebound,v)
+  o=if optional&&cp.outer_cap!=NO: drop_capture_guard.inherited(sc,id,cp.outer_cap) else: NO
+  if o==NO: o=if ptr: write_owner(sc,st,v,id,false) else: v
+  use paths=vec.new<safety_pointer.PtrPath>()
+  if optional:
+   present,empty=safety_ptr_view.presence(st,v)
+   if rebind:
+    one_visit ??=fresh&&drop_capture_guard.single(sc,id)
+    node=_node(&sc.dl,ei.r1,ci,safety_pointer.PTR_ADDRESS)
+    sc.dl.nodes[node].single=one_visit??false
+    cleared,owner=drop_optional.redirect(sc,st,ei.r1,ci,v,o,node,fresh,present,ex,&paths)
+    o=owner
+    if cleared: empty=true
+    if !present&&o==NO&&drop_capture_guard.can_arm(sc,st,ei.r1): change(&sc.dl,node)
+   if empty: link(&sc.dl,id,ei.r1,ci,NO,empty=true)
+   if !present&&o==v:
+    _absent(&sc.dl,ei.r1,ci,safety_pointer.PTR_ADDRESS,fresh)
+    continue
   if ptr:
-   dest=if _needs_flag(sc,st,o): o else: NO
+   dest=if needs_flag(sc,st,o): o else: NO
    root=borrow(sc,o)
    _inputs(&sc.dl,st,ei.r1,ci,safety_pointer.PTR_ADDRESS,v,if o==NO: v else: o,root,dest,fresh)
-   link(&sc.dl,id,ei.r1,ci,dest,root=root)
-  elif _needs_flag(sc,st,o): link(&sc.dl,id,ei.r1,ci,o)
+   pos=if optional&&dest!=NO: drop_capture_guard.address(st,v,dest) else: 0
+   link(&sc.dl,id,ei.r1,ci,dest,root=root,offset=pos)
+  elif needs_flag(sc,st,o): link(&sc.dl,id,ei.r1,ci,o)
   // Preserve all field alternatives until the actual write.
   if st.pointers.len==0: continue
-  use members=_fields(sc,st,v,cp.ty)
+  use members=_fields(sc,st,v,cp.ty,&paths)
+  if sc.dl.track_first: lambda_capture_fields.refill(sc,st,ei.r1,ci,&members,&fields)
   for p in members:
-   dest=if _needs_flag(sc,st,p.own): p.own else: NO
-   root=borrow(sc,p.own)
-   parent=borrow(sc,p.src);base=if p.src==NO: v else: p.src
+   dest=if needs_flag(sc,st,p.own): p.own else: NO
+   root=borrow(sc,p.own);parent=borrow(sc,p.src)
+   base=if p.src==NO: v else: p.src
+   if p.own==NO&&!p.via.partial:
+    _absent(&sc.dl,ei.r1,ci,p.field,fresh,parent)
+    link(&sc.dl,id,ei.r1,ci,NO,p.field,parent=parent,empty=true)
+    continue
    _inputs(&sc.dl,st,ei.r1,ci,p.field,base,p.own,root,dest,fresh,parent)
    link(&sc.dl,id,ei.r1,ci,dest,p.field,root,parent,p.via.off,p.via.partial)
- if mask!=0&&sc.dl.track_first: _visit(&sc.dl,ei.r1)
+ if mask!=0&&sc.dl.track_first:
+  _visit(&sc.dl,ei.r1)
+  drop_capture_guard.plan(sc,st,id,start,fresh)
+  lambda_capture_slots.remember(sc,st,id,ei.r1,ex,start,fresh)
 
 // Each pass can start with entries from an earlier check. Index each new group once.
 pkg group(sm const *Sema,lc *drop_live.LiveCtx,fid uint) (uint,uint) uses alloc:
@@ -243,29 +287,31 @@ pkg group(sm const *Sema,lc *drop_live.LiveCtx,fid uint) (uint,uint) uses alloc:
  for i in lc.indexed_flags..flags.len:
   fn_id=flags[i].thunk
   if i==0||flags[i-1].thunk!=fn_id: lc.capture_first.set(fn_id,i)
- lc.indexed_flags=flags.len
+ lc.indexed_flags=flags.len;n=0
  first=lc.capture_first.get(fid) else return (NO,0)
- n=0
  for i in first..flags.len:
   if flags[i].thunk!=fid: break
   if flags[i].field!=NO: n++
  (first,n)
 
-_armed(e Link) bool: e.lid!=NO||e.outer_cap!=NO
-
+_armed(e Link) bool: e.lid!=NO
+struct Seed: root uint,present,empty bool
 _seed(sm const *Sema,lc *drop_live.LiveCtx,st *State,first,cn uint) uses alloc:
- // Keep every incoming address on paths that skip a rebind.
+ // A revisit can add alternatives out of capture order. Keep the last root and any empty path.
+ use seeds=vec.filled(cn,Seed{root=NO})
+ for j in first..sm.erased.borrowed.capture_flags.len:
+  e=&sm.erased.borrowed.capture_flags[j]
+  if e.thunk!=lc.fid: break
+  if e.ci>=cn||e.field!=NO: continue
+  if e.empty: seeds[e.ci].empty=true
+  else {seeds[e.ci].root=e.root;seeds[e.ci].present=true}
  for ci..cn:
-  if indirect(sm,sm.caps[sm.fns[lc.fid].cap_s+ci].ty):
-   v=lc.nloc-cn+ci
-   safety_pointer.seed_param(st,v)
-   node=_node(lc,lc.fid,ci,safety_pointer.PTR_ADDRESS)
-   root=NO
-   for j in first..sm.erased.borrowed.capture_flags.len:
-    e=sm.erased.borrowed.capture_flags[j]
-    if e.thunk!=lc.fid: break
-    if e.ci==ci&&e.field==NO {root=e.root;break}
-   lc.incoming.push(Incoming{v safety_pointer.PTR_ADDRESS v root node v 0 NO})
+  if !_address(sm,sm.caps[sm.fns[lc.fid].cap_s+ci].ty): continue
+  v=lc.nloc-cn+ci;seed=seeds[ci]
+  node=_node(lc,lc.fid,ci,safety_pointer.PTR_ADDRESS)
+  if seed.empty: st.pointers.push(Pointer{v NO safety_pointer.PTR_ADDRESS Projection{}})
+  if seed.present||!seed.empty: safety_pointer.seed_param(st,v)
+  lc.incoming.push(Incoming{v safety_pointer.PTR_ADDRESS v seed.root node v 0 NO})
 
 // Aliases of one record share its mutable fields. Keep each path's own
 // redirect history so a later invocation observes a change to any parent.
@@ -281,12 +327,13 @@ _attach(sm const *Sema,lc *drop_live.LiveCtx,st *State,first,cv,slot uint,entry 
  base=cv;ty=NO
  if entry.parent==NO:
   ty=sm.caps[sm.fns[lc.fid].cap_s+entry.ci].ty
+  if safety_ptr_view.optional_ptr(sm,ty): ty=sm.tys[ty].a
   if ty!=NO&&sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
   ty=safety_ptr_return.pointee_at(sm,ty,entry.field)
  for i..lc.incoming.len:
   p=lc.incoming[i]
   if p.field==safety_pointer.PTR_ADDRESS:
-   if p.base==cv&&entry.parent==NO: _forward(lc,p.node,node)
+   if p.base==cv&&entry.parent==NO&&!lc.nodes[p.node].stable: _forward(lc,p.node,node)
    continue
   if p.root==NO: continue
   // A leaf shares its cleanup flag, but a redirect of one address cannot change another.
@@ -298,6 +345,9 @@ _attach(sm const *Sema,lc *drop_live.LiveCtx,st *State,first,cv,slot uint,entry 
     if entry.field<p.offset||entry.field-p.offset>=sm.ty_size(p.ty): continue
     ty=safety_ptr_return.pointee_at(sm,p.ty,entry.field-p.offset)
    if p.node!=node: _forward(lc,p.node,node)
+ if entry.empty:
+  _=safety_pointer.add_pointer(st,Pointer{base NO entry.field Projection{}})
+  return NO
  via=Projection{off=entry.offset partial=entry.partial}
  _=safety_pointer.add_pointer(st,Pointer{base slot entry.field via})
  lc.incoming.push(Incoming{base entry.field slot entry.root node cv entry.offset ty})
@@ -308,26 +358,28 @@ _attach(sm const *Sema,lc *drop_live.LiveCtx,st *State,first,cv,slot uint,entry 
 pkg enter(sm const *Sema,lc *drop_live.LiveCtx,st *State,first uint) uses alloc:
  cn=sm.fns[lc.fid].cap_n
  _seed(sm,lc,st,first,cn)
+ slot=lc.nloc-cn
  for i in first..sm.erased.borrowed.capture_flags.len:
   entry=sm.erased.borrowed.capture_flags[i]
   if entry.thunk!=lc.fid: break
+  if entry.field!=NO: slot--
   cv=safety_arena.cap_slot(lc.nloc,cn,entry.ci)
   if cv==NO: continue
-  flag=sm.fns[lc.fid].nlocals
-  slot=lc.nloc-cn;same=false
-  for j..i-first+1:
-   old=sm.erased.borrowed.capture_flags[first+j]
-   match_owner=old.lid==entry.lid&&old.outer_cap==entry.outer_cap
-   if old.field!=NO: slot--
-   if !same&&match_owner: same=true
-   if !same&&_armed(old): flag++
-  if entry.field!=NO:
-   cv=_attach(sm,lc,st,first,cv,slot,entry)
+  if entry.field!=NO: cv=_attach(sm,lc,st,first,cv,slot,entry)
   if !_armed(entry): continue
+  if entry.anchor!=NO:
+   field=if entry.field==NO: safety_pointer.PTR_ADDRESS else: entry.field
+   node=_node(lc,lc.fid,entry.ci,field)
+   lc.nodes[node].guarded=true
+  flag=sm.fns[lc.fid].nlocals
+  for j in first..i:
+   old=sm.erased.borrowed.capture_flags[j]
+   if old.lid==entry.lid: break
+   if _armed(old): flag++
   lc.loc_info[cv].flag_lid=flag
   st.live[cv]=drop_live.LV_DEAD
-  lc.capture_n++;lc.active=true
-
+  lc.capture_n++
+ lc.active=drop_live.observes(lc)
 // A scoped callback can run again after it has redirected an input.
 pkg struct Incoming: base,field,owner,root,node,capture,offset,ty uint
 
@@ -338,9 +390,10 @@ _record_write(sc *SCtx,v,site uint) uses alloc:
    if sc.dl.nodes[p.node].changed&&sc.dl.nodes[p.node].written==NO: sc.dl.changes.push(p.node)
    sc.dl.nodes[p.node].written=site
 
-pkg written(sc *SCtx,st *State,v,site uint) uses alloc:
+pkg written(sc *SCtx,st *State,v,site uint,conditional bool=false) uses alloc:
  if sc.dl.incoming.len==0: return
  _record_write(sc,v,site)
+ if conditional: return
  if v<sc.dl.nloc&&sc.dl.elig[v]==0&&sc.dl.loc_info[v].flag_lid!=NO:
   st.live[v]=drop_live.LV_LIVE
   for p in sc.dl.incoming:
@@ -371,13 +424,21 @@ _original(sc const *SCtx,base,field,owner,offset uint) bool:
 pkg on_exit(sc *SCtx,st const *State) uses alloc:
  for i..sc.dl.incoming.len:
   p=sc.dl.incoming[i]
-  for e in st.pointers:
+  for k..st.pointers.len:
+   e=&st.pointers[k]
    field=if e.field>=safety_pointer.PTR_ADDRESS: safety_pointer.PTR_ADDRESS else: e.field
    if e.src!=p.base||field!=p.field: continue
+   if e.own==NO&&!e.via.partial:
+    if _dormant(sc,st,p.owner): drop_optional.cleared(&sc.dl,p.node)
+    continue
    if p.owner==e.own&&p.offset==e.via.off: continue
    if _original(sc,e.src,field,e.own,e.via.off): continue
    moved=_distinct(sc,p.owner,e.own)||p.offset!=e.via.off
-   if moved&&(_pending(sc,st,p.owner)||_pending(sc,st,e.own)): _change(&sc.dl,p.node)
+   pending=moved&&_pending(sc,st,e.own)
+   if pending||moved&&_pending(sc,st,p.owner):
+    if sc.dl.nodes[p.node].single: continue
+    if pending||e.own>=sc.dl.nloc||e.via.partial||sc.dl.loc_info[e.own].flag_lid!=NO||!drop_capture_guard.protect(sc,p):
+     change(&sc.dl,p.node)
    else:
     for j..sc.dl.incoming.len:
      src=sc.dl.incoming[j]
@@ -388,16 +449,14 @@ pkg finish(sc *SCtx,st const *State) uses alloc mem io:
  if !st.diverged: on_exit(sc,st)
  k=0
  while k<sc.dl.changes.len:
-  p=sc.dl.nodes[sc.dl.changes[k]]
-  k++
+  p=sc.dl.nodes[sc.dl.changes[k]];k++
   next=p.first
   while next!=NO:
    e=sc.dl.redirects[next]
-   _change(&sc.dl,e.dst)
+   change(&sc.dl,e.dst)
    next=e.next
-  if p.written!=NO:
-   e=sc.sm.ctx.exprs[p.written]
-   emit_e123(sc,p.written,e.file,e.line,e.col,"ambiguous first write, initialize each owner in its own branch")
+  if p.written!=NO&&!p.guarded:
+   ambiguous(sc,p.written)
  sc.dl.changes.clear()
 
 // Diagnostics on a copied pointer field name the original capture.
@@ -408,54 +467,22 @@ pkg source(sc *SCtx,v uint) uint:
   if p.owner==v&&p.field!=safety_pointer.PTR_ADDRESS: return p.capture
  NO
 
-// Flag slots follow the user captures in the same order as enter. Forward
-// the original owner's address through each enclosing environment.
+// A child marks this invocation's local flag. Only the enclosing callback
+// knows whether a redirected write should reach the original owner.
 pkg commit(lc const *drop_live.LiveCtx,sm *Sema,orig uint) uses alloc:
  for j..lc.links.len:
   entry=lc.links[j]
+  if entry.lid==NO&&entry.alt!=NO {entry.lid=entry.alt;entry.alt=NO}
   fl=if entry.lid==NO: NO else: lc.loc_info[entry.lid].flag_lid
   if fl==NO:
    if entry.field!=NO||entry.lid==NO:
     entry.lid=NO
     sm.erased.borrowed.capture_flags.push(entry)
    continue
-  outer=if entry.lid<orig: NO else: sm.fns[lc.fid].cap_n+(fl-orig)
-  lid=if outer==NO: fl else: NO
-  entry.lid=lid;entry.outer_cap=outer
+  if entry.anchor==NO&&entry.lid==entry.root&&entry.lid<orig&&!entry.partial&&entry.offset<safety_pointee.ANY: entry.owner_ty=lc.loc_info[entry.lid].ty
+  if entry.alt!=NO: entry.alt_flag=lc.loc_info[entry.alt].flag_lid
+  entry.lid=fl
   sm.erased.borrowed.capture_flags.push(entry)
-
-// Run the writeback after user defers, including on an early exit. A later
-// invocation without a write must preserve an already live owner.
-_wrap(sm *Sema,first,n uint) uses alloc mem:
- link=sm.erased.borrowed.capture_flags[first];id=link.eid
- fid=link.thunk;f=sm.fns[fid];ei=sm.einfo[id]
- cs=sm.caps.len
- sm.caps.extend_from_within(ei.r3,ei.r3+ei.r4)
- fs,_=drop_plan.fn_flags(sm,fid)
- for i..n:
-  entry=sm.erased.borrowed.capture_flags[first+i]
-  sm.caps.push(CapItem{ty=T_BOOL outer_lid=entry.lid outer_cap=entry.outer_cap})
-  outer=sm.add_typed_expr(Expr{kind=EK_IDENT},ExprInfo{ty=T_BOOL rk=RK_CAPTURE r1=ei.r4+i iface_impl=NO})
-  arm=drop_post.set_flag(sm,outer,true)
-  sm.ctx.ids.push(arm)
- guards=sm.ctx.ids.len
- for i..n:
-  dirty=typed.local(sm,fs+i,T_BOOL,"$written")
-  block=drop_emit.push_if(sm,IfData{cond=dirty th_s=guards-n+i th_n=1})
-  check=drop_post.plain_stmt(sm,Stmt{kind=SK_IF a=block})
-  sm.ctx.ids.push(check)
- pending=drop_post.plain_stmt(sm,Stmt{kind=SK_DEFER a=guards b=n})
- body=sm.ctx.ids.len
- for i..n:
-  dirty=typed.local(sm,fs+i,T_BOOL,"$written")
-  init=drop_post.set_flag(sm,dirty,false)
-  sm.ctx.ids.push(init)
- sm.ctx.ids.push(pending)
- sm.ctx.ids.extend_from_within(f.body_s,f.body_s+f.body_n)
- sm.fns[fid].body_s=body;sm.fns[fid].body_n=sm.ctx.ids.len-body
- cn=ei.r4+n;env=sm.mk_array(T_U64,cn)
- sm.fns[fid].cap_s=cs;sm.fns[fid].cap_n=cn
- sm.einfo[id].r3=cs;sm.einfo[id].r4=cn;sm.einfo[id].ord_s=env
 
 pkg materialize(sm *Sema) uses alloc mem:
  // Already live targets carry no address in the runtime environment.
@@ -470,4 +497,4 @@ pkg materialize(sm *Sema) uses alloc mem:
  while i<n:
   first=i;id=sm.erased.borrowed.capture_flags[i].eid
   while i<n&&sm.erased.borrowed.capture_flags[i].eid==id: i++
-  _wrap(sm,first,i-first)
+  drop_capture_emit.wrap(sm,first,i-first)

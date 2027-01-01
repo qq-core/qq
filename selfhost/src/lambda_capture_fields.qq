@@ -1,0 +1,494 @@
+/// Repeated callback invocations can share mutable pointer fields through aliases.
+import ast.*;import safety_state.*;import tys.*;import lambda_capture_flow.*
+
+struct Cell: base,off uint;optional,shared bool
+pkg struct Fields:
+ slots Vec<Slot>
+ cells Vec<Cell>
+ ex Exits
+ ready,active,uncertain,checked,fixed bool
+pkg new() Fields: Fields{slots=vec.new<Slot>() cells=vec.new<Cell>() ex=exits()}
+pkg Fields.close() uses alloc:
+ slots.close()
+ cells.close()
+ ex.close()
+
+// Two names for the same storage share a row. Equal offsets in different
+// records do not. A capture may start partway through a larger record.
+_collect(sc *SCtx,st const *State,fid uint,g *Fields) uses alloc:
+ sm=sc.sm;f=sm.fns[fid]
+ use places=vec.new<safety_pointer.PtrPath>();use layout=vec.new<safety_pointer.PtrPath>()
+ use nested=vec.new<Pointer>()
+ for ci..f.cap_n:
+  ty=sm.caps[f.cap_s+ci].ty
+  if ty==NO: continue
+  v=owner_vid(sc,fid,ci)
+  if v==NO: continue
+  if safety_ptr_view.optional_ptr(sm,ty)||sm.tys[ty].kind==K_PTR&&sm.is_ptr(sm.tys[ty].a):
+   nested.push(Pointer{NO v 0 Projection{}})
+   continue
+  if sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
+  if ty==NO||!(sm.tys[ty].kind in K_STRUCT,K_ARRAY)&&!safety_ptr_view.optional_ptr(sm,ty): continue
+  places.clear()
+  safety_pointer.vid_places(st,v,0,&places)
+  if !safety_ptr_view.definite(&places)||places[0].base==NO {g.uncertain=true;continue}
+  base=places[0].base
+  layout.clear()
+  safety_ptr_view.missing_inputs(sm,ty,0,v,&layout)
+  for field in layout:
+   off=safety_pointer.slot_offset(places[0].off,field.off)
+   if off==safety_pointee.ANY {g.uncertain=true;continue}
+   for p in st.pointers:
+    if p.src==base&&p.field==off&&p.own!=NO: nested.push(p)
+   optional=safety_ptr_view.optional_ptr(sm,safety_ptr_return.pointer_at(sm,ty,field.off))
+   at=g.cells.len
+   for k..g.cells.len:
+    if g.cells[k].base==base&&g.cells[k].off==off {at=k;break}
+   if at==g.cells.len:
+    g.cells.push(Cell{=base off optional})
+   else: g.cells[at].shared=true
+   g.slots.push(Slot{ci f.cap_n+at field.off})
+
+ if g.cells.len==0: return
+ first=nested.len
+ drop_capture.follow(sc,st,&nested)
+ for i in first..nested.len:
+  p=nested[i]
+  for j..g.cells.len:
+   if g.cells[j].base==p.src&&g.cells[j].off==p.field: g.cells[j].shared=true
+
+_pure(sc *SCtx,id uint) bool:
+ ctx=sc.sm.ctx
+ if ctx.exprs[id].kind==EK_ADDROF:
+  id=ctx.exprs[id].a
+  if ctx.exprs[id].kind==EK_IDENT: return true
+ safety_expr.is_pure_ret_expr(sc,id,0)
+
+// A helper that assigns through &p can replace a captured optional pointer
+// without changing the record it read. Include getters and receiver methods.
+_read(sc *SCtx,id uint) bool uses alloc:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL: return _pure(sc,id)
+ if sm.einfo[e.a].rk!=RK_FN: return false
+ fid=sm.einfo[e.a].r1;f=sm.fns[fid]
+ if f.fallible||f.has_trust||f.has_arena_trust||f.recv!=NO||f.par_n!=e.ival: return false
+ result=safety_util.getter_result(sm,fid)
+ if result==NO: return false
+ if sm.ctx.exprs[result].kind==EK_CALL:
+  field,_=drop_optional.forwarded(sm,result)
+  if field==NO: return false
+  result=field
+ if !safety_expr.is_pure_ret_expr(sc,result,0): return false
+ for i..e.ival:
+  arg=sm.ctx.cargs[e.d+i]
+  if arg.is_def||!_pure(sc,arg.val): return false
+ true
+
+struct Output: ci,first,other uint;full bool
+_output(sc *SCtx,fid,id uint) Output uses alloc:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL: return Output{ci=NO}
+ ci=sm.einfo[e.a]
+ if ci.rk==RK_METHOD:
+  if ci.r2!=0||!safety_expr.is_pure_ret_expr(sc,sm.ctx.exprs[e.a].a,0): return Output{ci=NO}
+ elif ci.rk!=RK_FN: return Output{ci=NO}
+ if sm.fns[ci.r1].par_n!=e.ival: return Output{ci=NO}
+ result=Output{ci=NO}
+ for i..e.ival:
+  arg=sm.ctx.cargs[e.d+i]
+  if arg.is_def||!_read(sc,arg.val): return Output{ci=NO}
+  a=sm.ctx.exprs[arg.val]
+  if a.kind!=EK_ADDROF: continue
+  p=sm.einfo[a.a]
+  if p.rk!=RK_CAPTURE||!safety_ptr_view.optional_ptr(sm,p.ty): continue
+  if fid!=NO:
+   v=owner_vid(sc,fid,p.r1)
+   if v>=sc.var_ty.len||sc.var_ty[v]!=p.ty+1: return Output{ci=NO}
+  first,other,full=drop_optional.selection(sc,ci.r1,safety_util.arg_to_param(sm,id,i))
+  if first!=NO&&_read(sc,first)&&(other==NO||_read(sc,other)): result=Output{p.r1 first other full}
+ result
+
+_reads(sc *SCtx,fid,start,n,depth uint) bool uses alloc:
+ if depth>=8: return false
+ sm=sc.sm
+ for i..n:
+  sid=sm.ctx.ids[start+i];s=sm.ctx.stmts[sid]
+  if s.kind==SK_RETURN&&s.a==NO||s.kind==SK_BREAK: continue
+  if s.kind==SK_IF:
+   b=sm.ctx.ifs[s.a]
+   if b.el_n!=0||!_read(sc,b.cond): return false
+   if !_reads(sc,fid,b.th_s,b.th_n,depth+1)||!_reads(sc,fid,b.eb_s,b.eb_n,depth+1): return false
+  elif s.kind==SK_WHILE:
+   if s.f!=0||!_read(sc,s.a)||!_reads(sc,fid,s.b,s.c,depth+1): return false
+  elif s.kind==SK_DECL:
+   if !safety_ptr_view.optional_ptr(sm,sm.sinfo[sid].var_ty)||s.b==NO||!_read(sc,s.b): return false
+  elif s.kind==SK_ASSIGN:
+   lhs=sm.ctx.exprs[s.a]
+   if lhs.kind==EK_IDENT&&lhs.s=="_"&&_read(sc,s.c): continue
+   a=sm.einfo[s.a]
+   local=a.rk==RK_LOCAL&&safety_ptr_view.optional_ptr(sm,a.ty)
+   if !local&&(!safety_cursor.number(sm,s.a)||!safety_expr.is_pure_ret_expr(sc,s.a,0)): return false
+   if !_read(sc,s.c): return false
+  elif s.kind!=SK_EXPR||fid==NO||_output(sc,fid,s.a).ci==NO: return false
+ true
+
+// Standalone optional pointer slots may be outputs even when every record
+// stays unchanged. Check the type of the storage, including nested aliases.
+_fixed(sc *SCtx,fid,v uint,g *Fields) bool uses alloc:
+ if v>=sc.var_ty.len||sc.var_ty[v]==0||!(sc.sm.tys[sc.var_ty[v]-1].kind in K_STRUCT,K_ARRAY): return false
+ if !g.checked:
+  g.checked=true
+  f=sc.sm.fns[fid]
+  g.fixed=f.req_n==0&&f.ens_n==0&&!f.fallible&&_reads(sc,fid,f.body_s,f.body_n,0)
+ g.fixed
+
+pkg load(st const *State,src,off uint,paths *Vec<safety_pointer.PtrPath>) Choice uses alloc:
+ val=Choice{}
+ use roots=vec.new<safety_pointer.PtrPath>()
+ safety_pointer.vid_places(st,src,off,&roots)
+ for p in roots:
+  if p.via.partial||p.base==NO||p.off==safety_pointee.ANY:
+   val=join_choice(val,Choice{empty=true,unknown=true})
+   if p.base==NO: continue
+  found=false
+  for e in st.pointers:
+   if e.src!=p.base||!safety_ptr_view.matches_slot(e.field,p.off): continue
+   if e.via.partial: val=join_choice(val,Choice{empty=true,unknown=true})
+   found=true
+   val=join_choice(val,if e.own==NO: Choice{empty=true} else: replacement(paths,e.own,e.via))
+  if !found: val=join_choice(val,Choice{empty=true,unknown=true})
+ val
+
+_empty(sm const *Sema,src uint) bool: sm.ctx.exprs[src].kind==EK_NONE||sm.einfo[src].rk==RK_OPT_NONE
+
+// A by-value setter reads one pointer field of its record argument.
+_argument(sm *Sema,id,src uint) (uint,uint) uses alloc:
+ field,pi=drop_optional.forwarded(sm,src)
+ if field==NO||sm.ctx.exprs[field].kind!=EK_FIELD||sm.einfo[field].rk!=RK_FIELD: return (NO,NO)
+ ty=sm.einfo[field].ty
+ if ty==NO||sm.tys[ty].kind!=K_PTR: return (NO,NO)
+ base=sm.einfo[sm.ctx.exprs[field].a]
+ if base.rk!=RK_LOCAL||base.ty==NO||sm.tys[base.ty].kind!=K_STRUCT: return (NO,NO)
+ e=sm.ctx.exprs[id]
+ for i..e.ival:
+  if safety_util.arg_to_param(sm,id,i)!=pi: continue
+  arg=sm.einfo[sm.ctx.cargs[e.d+i].val]
+  if arg.rk!=RK_CAPTURE||arg.ty!=base.ty: return (NO,NO)
+  return (field,arg.r1)
+ (NO,NO)
+
+_choice(sc *SCtx,st const *State,fid,id,src uint,paths *Vec<safety_pointer.PtrPath>) Choice uses alloc:
+ sm=sc.sm
+ if _empty(sm,src): return Choice{empty=true}
+ field,ci=_argument(sm,id,src)
+ if ci==NO: return Choice{}
+ v=owner_vid(sc,fid,ci)
+ if v==NO: return Choice{}
+ load(st,v,safety_pointer.pointer_path(sm,field).off,paths)
+
+// Calls that pass only scalars and a nested writer cannot replace a slot.
+pkg nested(sc *SCtx,id uint) uint:
+ sm=sc.sm;e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_FN: return NO
+ callee=sm.fns[sm.einfo[e.a].r1]
+ if callee.par_n!=e.ival||callee.has_trust||callee.has_arena_trust: return NO
+ found=NO
+ for i..e.ival:
+  a=sm.ctx.cargs[e.d+i]
+  if a.is_def: return NO
+  arg=sm.einfo[a.val]
+  if sm.ctx.exprs[a.val].kind!=EK_LAMBDA:
+   if !safety_cursor.number(sm,a.val)||!safety_expr.is_pure_ret_expr(sc,a.val,0): return NO
+   continue
+  if found!=NO||arg.rk!=RK_CLOSURE: return NO
+  found=arg.r1
+  f=sm.fns[arg.r1]
+  if f.req_n!=0||f.ens_n!=0||f.fallible||f.has_trust||f.has_arena_trust: return NO
+ found
+
+_inner(sc *SCtx,id uint) bool uses alloc:
+ child=nested(sc,id)
+ if child==NO: return false
+ f=sc.sm.fns[child]
+ _reads(sc,NO,f.body_s,f.body_n,0)
+
+pkg apply_call(sc *SCtx,st const *State,fid,id,row uint,rows *Vec<Choice>,paths *Vec<safety_pointer.PtrPath>) bool uses alloc:
+ out=_output(sc,fid,id)
+ if out.ci==NO: return _inner(sc,id)
+ val=_choice(sc,st,fid,id,out.first,paths)
+ if val.paths==0&&!val.empty: return false
+ if out.other!=NO:
+  alt=_choice(sc,st,fid,id,out.other,paths)
+  if alt.paths==0&&!alt.empty: return false
+  val=join_choice(val,alt)
+ pos=row+out.ci
+ rows[pos]=if out.full: val else: join_choice(rows[pos],val)
+ true
+
+// Ordinary pointer fields need only a storage identity. Build the choice
+// rows lazily when an optional field could be refilled on another visit.
+_refills(sc *SCtx,st const *State,fid,n uint,g *Fields) uses alloc:
+ g.ex.rows.grow_fill(n+g.cells.len,Choice{})
+ for j..g.cells.len:
+  cell=g.cells[j]
+  if !cell.optional: continue
+  val=Choice{}
+  for p in st.pointers:
+   if p.src!=cell.base||!safety_ptr_view.matches_slot(p.field,cell.off): continue
+   q=if p.own==NO: Choice{empty=true} else: replacement(&g.ex.paths,p.own,p.via)
+   if p.via.partial: q.unknown=true
+   val=join_choice(val,q)
+  if val.paths==0&&!val.empty: val.unknown=true
+  g.ex.rows[n+j]=val
+ compute(sc,st,fid,&g.ex,&g.slots)
+
+pkg refill(sc *SCtx,st const *State,fid,ci uint,members *Vec<Pointer>,g *Fields) uses alloc:
+ if members.len==0: return
+ if !g.ready:
+  g.ready=true
+  if !drop_capture_guard.can_arm(sc,st,fid): return
+  g.active=true
+  _collect(sc,st,fid,g)
+ if !g.active: return
+ count=members.len
+ for i..count:
+  p=members[i]
+  if p.own==NO&&p.via.partial: continue
+  known=false
+  if p.src==NO:
+   for slot in g.slots:
+    if slot.vid==ci&&slot.field==p.field {known=true;break}
+  if known: continue
+  ty=sc.sm.caps[sc.sm.fns[fid].cap_s+ci].ty
+  if p.src!=NO:
+   if p.src>=sc.var_ty.len||sc.var_ty[p.src]==0: continue
+   ty=sc.var_ty[p.src]-1
+  else:
+   if safety_ptr_view.optional_ptr(sc.sm,ty): ty=sc.sm.tys[ty].a
+   if ty!=NO&&sc.sm.tys[ty].kind==K_PTR: ty=sc.sm.tys[ty].a
+  if !safety_ptr_view.optional_ptr(sc.sm,safety_ptr_return.pointer_at(sc.sm,ty,p.field)): continue
+  if p.own!=NO&&!drop_capture.needs_flag(sc,st,p.own)||_fixed(sc,fid,p.src,g): continue
+  drop_capture.unknown(&sc.dl,fid,ci,p.field,drop_capture.borrow(sc,p.src))
+  if p.own==NO:
+   p.via.partial=true
+   members.push(p)
+ n=sc.sm.fns[fid].cap_n
+ for j..g.slots.len:
+  slot=g.slots[j]
+  if slot.vid!=ci: continue
+  cell=g.cells[slot.ci-n]
+  shared=g.uncertain||cell.shared
+  if !cell.optional:
+   if shared&&!_fixed(sc,fid,cell.base,g): drop_capture.unknown(&sc.dl,fid,ci,slot.field,NO)
+   continue
+  absent=false;present=false
+  for p in *members:
+   if p.src!=NO||p.field!=slot.field: continue
+   if p.own==NO&&!p.via.partial: absent=true
+   else: present=true
+  if !shared&&(!absent||present)||_fixed(sc,fid,cell.base,g): continue
+  if !g.ex.ready: _refills(sc,st,fid,n,g)
+  val=if g.ex.known: g.ex.rows[slot.ci] else: Choice{unknown=true}
+  if val.unknown:
+   if shared: drop_capture.unknown(&sc.dl,fid,ci,slot.field,NO)
+   members.push(Pointer{NO NO slot.field Projection{partial=true}})
+  for i..g.ex.paths.len:
+   if (val.paths&safety_store.cap_bit(i))==0: continue
+   p=g.ex.paths[i]
+   members.push(Pointer{NO p.base slot.field p.via})
+// Keep the owner's byte offset when an address points into a record.
+// An unknown array index can also select the requested field.
+pkg projection(st const *State,v,off uint,nullable bool=false) (uint,uint):
+ owner=NO;offset=NO;direct=off==safety_pointer.PTR_ADDRESS
+ for p in st.pointers:
+  if p.src!=v: continue
+  if direct:
+   if p.field<off: continue
+  elif !safety_ptr_view.matches_slot(p.field,off): continue
+  elif p.field!=off: return (NO,NO)
+  if p.via.partial: return (NO,NO)
+  if p.own==NO:
+   if nullable: continue
+   return (NO,NO)
+  pos=if direct: p.field-off else: p.via.off
+  if direct&&p.via.off!=0&&p.via.off!=pos: return (NO,NO)
+  if owner!=NO&&(owner!=p.own||offset!=pos): return (NO,NO)
+  owner=p.own;offset=pos
+ (owner,offset)
+
+// A whole record may be absent on an untaken branch.
+pkg target(st const *State,v,off uint) uint:
+ owner,pos=projection(st,v,off,true)
+ if pos==0: owner else: NO
+
+// The copied fields must refer to this local record. In a nested
+// callback, resolve each capture back to its enclosing slot.
+_record(sc *SCtx,st const *State,path const *Vec<uint>,id,owner uint,read bool=false) bool:
+ sm=sc.sm
+ if sm.ctx.exprs[id].kind!=EK_FIELD||sm.einfo[id].rk!=RK_FIELD: return false
+ v=sm.einfo[sm.ctx.exprs[id].a]
+ if v.rk==RK_LOCAL: return read&&path.len==1&&v.r1==1&&sm.fns[(*path)[0]].par_n==2&&sm.tys[v.ty].kind==K_STRUCT
+ if v.rk!=RK_CAPTURE: return false
+ ci=v.r1;i=path.len
+ while i>0:
+  i--;f=sm.fns[(*path)[i]]
+  if ci>=f.cap_n: return false
+  cp=sm.caps[f.cap_s+ci]
+  if cp.is_self: return false
+  if i!=0 {ci=cp.outer_cap;continue}
+  if cp.outer_cap!=NO||cp.ty==NO||drop_capture.invalid(st,cp.outer_lid): return false
+  row=if sm.tys[cp.ty].kind==K_PTR: target(st,cp.outer_lid,safety_pointer.PTR_ADDRESS) else: cp.outer_lid
+  if row==owner: return true
+  if !read||row>=sm.fns[sc.fid].nlocals||drop_capture.invalid(st,row): return false
+  src=target(st,row,sm.sfields[sm.structs[sm.einfo[id].r1].f_s+sm.einfo[id].r2].off)
+  return src<sc.dl.nloc&&sc.dl.elig[src]!=0&&st.live[src]==drop_live.LV_LIVE&&!drop_capture.invalid(st,src)
+ false
+
+// Before taking the address sample, allow pointer copies and scalar
+// control variables. A store through a selected pointer belongs below.
+_copies(sc *SCtx,st const *State,path *Vec<uint>,owner,start,n,depth uint,changed *bool) bool uses alloc:
+ if depth>=8: return false
+ sm=sc.sm
+ for i..n:
+  s=sm.ctx.stmts[sm.ctx.ids[start+i]]
+  if s.kind==SK_RETURN&&s.a==NO: continue
+  if s.kind==SK_IF:
+   b=sm.ctx.ifs[s.a]
+   if b.has_bind||b.el_n!=0||!safety_expr.is_pure_ret_expr(sc,b.cond,0): return false
+   if !_copies(sc,st,path,owner,b.th_s,b.th_n,depth+1,changed)||!_copies(sc,st,path,owner,b.eb_s,b.eb_n,depth+1,changed): return false
+  elif s.kind==SK_EXPR:
+   inner=nested(sc,s.a)
+   if inner==NO: return false
+   f=sm.fns[inner]
+   path.push(inner)
+   if !_copies(sc,st,path,owner,f.body_s,f.body_n,depth+1,changed): return false
+   path.len--
+  elif s.kind==SK_ASSIGN&&s.b==AO_SET&&safety_expr.is_pure_ret_expr(sc,s.c,0):
+   e=sm.ctx.exprs[s.a];a=sm.einfo[s.a]
+   if e.kind==EK_IDENT&&safety_cursor.number(sm,s.a): continue
+   if a.ty==NO||sm.tys[a.ty].kind!=K_PTR: return false
+   if !_record(sc,st,path,s.a,owner)||!_record(sc,st,path,s.c,owner,true): return false
+   *changed=true
+  else: return false
+ true
+
+_writer(sc *SCtx,sid,ci,depth uint) bool:
+ if depth>=8: return false
+ sm=sc.sm;s=sm.ctx.stmts[sid]
+ if s.kind==SK_IF:
+  b=sm.ctx.ifs[s.a]
+  return b.has_bind&&b.el_n==0&&b.eb_n==0&&drop_capture_guard.captured(sm,b.cond,ci,NO)&&drop_optional.guarded_write(sc,s.a)
+ if s.kind!=SK_EXPR: return false
+ child=nested(sc,s.a)
+ if child==NO: return false
+ body=safety_pointer.single_body(sm,child)
+ if body==NO: return false
+ f=sm.fns[child]
+ for i..f.cap_n:
+  if sm.caps[f.cap_s+i].outer_cap==ci: return _writer(sc,body,i,depth+1)
+ false
+
+// A complete store immediately followed by a guarded write uses either
+// the selected field of the value argument or no pointer at all.
+_pair(sc *SCtx,start,n,depth uint) (uint,uint) uses alloc:
+ if depth>=8||n==0||n>2: return (NO,NO)
+ sm=sc.sm;s=sm.ctx.stmts[sm.ctx.ids[start]]
+ if s.kind!=SK_EXPR: return (NO,NO)
+ if n==1:
+  child=nested(sc,s.a)
+  if child==NO: return (NO,NO)
+  f=sm.fns[child]
+  field,ci=_pair(sc,f.body_s,f.body_n,depth+1)
+  if ci>=f.cap_n: return (NO,NO)
+  return (field,sm.caps[f.cap_s+ci].outer_cap)
+ out=_output(sc,NO,s.a)
+ if !out.full||!_writer(sc,sm.ctx.ids[start+1],out.ci,0): return (NO,NO)
+ src=out.first
+ if out.other!=NO:
+  if _empty(sm,src): src=out.other
+  elif !_empty(sm,out.other): return (NO,NO)
+ _argument(sm,s.a,src)
+
+// A value parameter can also name an owner outside the captures. Limit
+// this to direct calls whose other pending local is an input to that call.
+_parameter(sc *SCtx,st const *State,id,owner,to uint) (bool,uint):
+ sm=sc.sm
+ if sc.dl.incoming.len!=0||sc.defer_base!=0||sc.stmt_s+sc.stmt_n>=sm.ctx.ids.len: return (false,NO)
+ s=sm.ctx.stmts[sm.ctx.ids[sc.stmt_s+sc.stmt_n]]
+ if s.kind!=SK_EXPR: return (false,NO)
+ call=sm.ctx.exprs[s.a]
+ if call.kind!=EK_CALL||sm.einfo[call.a].rk!=RK_FN||call.ival<2||sm.ctx.cargs[call.d+call.ival-1].val!=id: return (false,NO)
+ alt=NO
+ for x in st.first:
+  v=x.v
+  if v==owner||!drop_capture.needs_flag(sc,st,v): continue
+  if alt!=NO||v>=sm.fns[sc.fid].nlocals||v>=sc.var_ty.len||sc.var_ty[v]!=to+1||drop_capture.invalid(st,v): return (false,NO)
+  if (st.flags[v]&(FL_CLOSED|FL_MOVED))!=0: return (false,NO)
+  found=false
+  for i..call.ival-1:
+   arg=sm.einfo[sm.ctx.cargs[call.d+i].val]
+   if arg.rk!=RK_LOCAL||arg.ty==NO||sm.tys[arg.ty].kind!=K_STRUCT: continue
+   for p in st.pointers:
+    if p.src==arg.r1&&p.own==v&&!p.via.partial&&p.via.off==0: found=true
+  if !found: return (false,NO)
+  alt=v
+ (true,alt)
+
+pkg sample(sc *SCtx,st *State,id,start uint) bool uses alloc:
+ sm=sc.sm;ei=sm.einfo[id];f=sm.fns[ei.r1]
+ if start==sc.dl.links.len||f.body_n<2||f.par_n<1||f.par_n>2||f.req_n!=0||f.ens_n!=0||f.fallible: return false
+ at=NO;owner=NO
+ for i in start..sc.dl.links.len:
+  e=sc.dl.links[i]
+  if e.lid==NO: continue
+  if e.root!=e.lid||e.partial||e.offset!=0||owner!=NO&&owner!=e.lid: return false
+  if e.field!=NO&&e.parent==NO: at=i
+  owner=e.lid
+ if owner==NO:
+  if f.par_n==1: return false
+ elif at==NO||owner>=sm.fns[sc.fid].nlocals||owner>=sc.var_ty.len||drop_capture.invalid(st,owner): return false
+ for size in 1..=2:
+  pos=f.body_n-size
+  if pos==0: break
+  slot,ci=_pair(sc,f.body_s+pos,size,0)
+  if slot==NO||ci>=f.cap_n: continue
+  cp=sm.caps[f.cap_s+ci]
+  if cp.outer_cap!=NO||cp.is_self||drop_capture.invalid(st,cp.outer_lid): return false
+  to=sm.tys[sm.einfo[slot].ty].a
+  if owner!=NO&&(sc.var_ty[owner]!=to+1||cp.outer_lid==owner): return false
+  off=safety_pointer.pointer_path(sm,slot).off
+  initial=target(st,cp.outer_lid,off)
+  if owner!=NO&&initial!=owner: return false
+  if owner==NO&&(initial>=sc.dl.nloc||sc.dl.elig[initial]==0||st.live[initial]!=drop_live.LV_LIVE): return false
+  changed=false
+  use path=vec.new<uint>()
+  path.push(ei.r1)
+  if !_copies(sc,st,&path,cp.outer_lid,f.body_s,pos,0,&changed)||!changed: return false
+  alt=NO
+  if f.par_n>1:
+   ok,other=_parameter(sc,st,id,owner,to)
+   if !ok||owner==NO&&other==NO: return false
+   alt=other
+  for i in start..sc.dl.links.len:
+   e=&sc.dl.links[i]
+   if e.ci!=ci||e.field!=off||e.parent!=NO||e.lid!=owner: continue
+   e.alt=alt
+   e.anchor=if owner==NO: alt else: owner
+   e.owner_ty=to
+   e.slot=slot
+   e.position=pos
+   if alt!=NO:
+    sc.dl.need_flag[alt]=1
+    if owner!=NO: sc.dl.need_flag[owner]=1
+    st.live[alt]=drop_live.LV_BOTH
+    k=drop_field.find_first(st,alt)
+    if k!=NO: st.first[k].seen=NO
+   return true
+ false
+
+pkg writer_input(sc *SCtx,pos,id,ci uint) bool uses alloc:
+ sm=sc.sm
+ first=sm.ctx.stmts[sm.ctx.ids[pos]];last=sm.ctx.stmts[sm.ctx.ids[pos+1]]
+ if first.kind!=SK_EXPR||last.kind!=SK_EXPR||nested(sc,last.a)!=sm.einfo[id].r1: return false
+ out=_output(sc,NO,first.a)
+ out.full&&out.ci==ci

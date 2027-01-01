@@ -28,7 +28,7 @@ struct LiveCtx:
  incoming Vec<drop_capture.Incoming>
  // The enclosing function and its thunks share these edges for one check.
  capture_head,capture_first map.U64Map;changes Vec<uint>
- indexed_flags uint
+ indexed_flags uint;binding drop_optional.Binding
  nodes Vec<drop_capture.Node>;redirects Vec<drop_capture.Redirect>
  capture_n uint;track_first bool;rebound Vec<uint>
  guard_ptrs Vec<safety_pointee.GuardPtr>
@@ -55,7 +55,7 @@ live_reset(lc *LiveCtx, fid, nloc uint) uses alloc:
  lc.fields.clear(); lc.pend_vid.clear(); lc.acts.clear(); lc.reps.clear(); lc.unps.clear(); lc.unp_sid.clear(); lc.pends.clear()
  lc.close_sites.clear()
  lc.links.clear();lc.capture_n=0;lc.rebound.clear()
- lc.track_first=false
+ lc.track_first=false;lc.binding=drop_optional.Binding{}
  lc.incoming.clear()
  if lc.rep_idx.len > 0: lc.rep_idx.clear()
  if lc.act_seen.len > 0: lc.act_seen.clear()
@@ -220,10 +220,14 @@ _arm_local(sc *SCtx,st *State,key,v uint,is_stmt bool,mask uint) uses alloc mem:
   st.live[v]=LV_LIVE
   add_arm(&sc.dl,is_stmt,key,v)
 
+// A later call can redirect a live capture to an owner still awaiting its first write.
+pkg observes(lc const *LiveCtx) bool: lc.capture_n!=0||lc.incoming.len!=0
+
 note_arm(sc *SCtx,is_stmt bool,key,target uint,st *State,receiver bool=false) uses alloc mem io:
  if !sc.dl.active||target==NO: return
- sm=sc.sm;arg=peel_casts(sm.ctx,target);pl=unwrap_addr(sm.ctx,arg)
- // Passing a callback by value does not initialize its container.
+ arg=peel_casts(sc.sm.ctx,target);pl=unwrap_addr(sc.sm.ctx,arg)
+ if is_stmt&&safety_ptr_view.rebind_optional(sc,st,pl,key): return
+ sm=sc.sm
  if !is_stmt&&!receiver&&pl==arg:
   ty=sm.einfo[pl].ty
   if ty!=NO&&(sm.tys[sm.unwrap_opts(ty)].kind in K_CLOSURE,K_IFACE): return
@@ -231,14 +235,15 @@ note_arm(sc *SCtx,is_stmt bool,key,target uint,st *State,receiver bool=false) us
  written=if !is_stmt&&pl==arg: pl else: base
  path=safety_pointer.pointer_path(sm,written);root=path.base
  v=local_root_vid(sm,root)
- if v==NO&&sc.dl.capture_n!=0:
+ if v==NO&&observes(&sc.dl):
   cap=safety_borrow.capture_id(sm,root)
   if cap!=NO: v=safety_arena.cap_vid(sc,sm.einfo[cap].r1)
  if root!=NO&&drop_capture.indirect(sm,sm.einfo[written].ty):
-  // Rebinding a pointer slot does not write through its old value.
   if base==pl&&(is_stmt||pl!=arg): return
   kind=sm.ctx.exprs[written].kind
-  if kind in EK_FIELD,EK_INDEX,EK_DEREF||safety_pointer.computed(sm.ctx.exprs[root].kind):
+  protected=if is_stmt: drop_capture_guard.guarded(sc,st,target) else: NO
+  if protected!=NO: v=protected
+  elif kind in EK_FIELD,EK_INDEX,EK_DEREF||safety_pointer.computed(sc.sm.ctx.exprs[root].kind):
    v=drop_capture.result_owner(sc,st,written,target,v)
    if v==NO: return
   elif v!=NO:
@@ -278,17 +283,20 @@ _arm_callback(sc *SCtx,st *State,cb uint) uses alloc mem:
 
 arm_call_args(sc *SCtx,id,rk,r1,ea,ed,eival uint,st *State) uses alloc mem io:
  if rk == RK_FN || rk == RK_METHOD:
-  if rk==RK_METHOD&&sc.sm.einfo[ea].r2==0&&sc.sum.mut_self[r1]!=0&&!sc.sum.scalar_receiver(r1):
-   _arm_callback(sc,st,sc.sm.ctx.exprs[ea].a)
-  f_pn=sc.sm.fns[r1].par_n;f_ps=sc.sm.fns[r1].par_s
+  if rk==RK_METHOD&&sc.sm.einfo[ea].r2==0:
+   if sc.sum.mut_self[r1]!=0&&!sc.sum.scalar_receiver(r1): _arm_callback(sc,st,sc.sm.ctx.exprs[ea].a)
+   if sc.dl.track_first&&sc.sum.mut_self[r1]!=0&&drop_optional.receiver(sc.sm,r1):
+    owner=lambda_capture_slots.method_owner(sc,st,id)
+    if owner!=NO: _arm_local(sc,st,id,owner,false,NO)
   for ai..eival:
    pi=arg_to_param(sc.sm,id,ai)
-   if pi < f_pn&&sc.sum.mutates_slot(r1,pi+1):
-    pty=sc.sm.fparams[f_ps+pi].ty
-    av=sc.sm.ctx.cargs[ed+ai].val
+   if pi<sc.sm.fns[r1].par_n&&sc.sum.mutates_slot(r1,pi+1):
+    pty=sc.sm.fparams[sc.sm.fns[r1].par_s+pi].ty;av=sc.sm.ctx.cargs[ed+ai].val
     _arm_callback(sc,st,av)
-    if pi<63&&(safety_flow.writes(sc.sum,r1)&(1<<(pi+1)))==0: continue
-    if contains_mut_ptr0(sc.sm,pty): note_arm(sc,false,id,av,st)
+    if pi<63&&(safety_flow.writes(sc.sum,r1)&(1<<(pi+1)))==0||!contains_mut_ptr0(sc.sm,pty): continue
+    handled,owner=drop_optional.output(sc,st,r1,pi,pty,av,id)
+    if !handled: note_arm(sc,false,id,av,st)
+    elif owner!=NO: _arm_local(sc,st,id,owner,false,NO)
  elif rk == RK_BUILTIN:
   outputs=if r1==BI_STORE||r1==BI_REALLOC||safety_close.is_mut_bi0(r1): 1 else: io_outputs(r1)
   while outputs!=0:
@@ -303,8 +311,7 @@ arm_call_args(sc *SCtx,id,rk,r1,ea,ed,eival uint,st *State) uses alloc mem io:
    if idx<sc.sum.iface_effects.len: writes=sc.sum.iface_effects[idx].writes
    if (writes&1)!=0: note_arm(sc,false,id,cb,st,receiver=true)
   for ai..eival:
-   av=sc.sm.ctx.cargs[ed+ai].val
-   at=sc.sm.einfo[av].ty
+   av=sc.sm.ctx.cargs[ed+ai].val;at=sc.sm.einfo[av].ty
    _arm_callback(sc,st,av)
    if !contains_mut_ptr0(sc.sm,at): continue
    if rk==RK_IFACE_CALL:

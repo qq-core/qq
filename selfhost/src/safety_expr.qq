@@ -27,8 +27,6 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
  if k<=EK_NONE||(k==EK_FIELD&&(rk in RK_CONST,RK_CONST_STR)):
   return _finish(sc,id,st,dest,caught,false)
  if array_slot==bk_util.ARRAY_LOCAL: safety_projection.place(sc,id)
- if k==EK_LAMBDA&&rk==RK_CLOSURE&&(sc.dl.track_first||st.pointers.len!=0):
-  drop_capture.record(sc,st,id)
  if k==EK_FIELD&&rk==RK_SLICE_LEN: safety_projection.array_arg(sc.sm,sc.sm.ctx.exprs[id].a)
  if k==EK_FIELD&&rk==RK_SLICE_PTR&&meta!=0: safety_projection.place(sc,sc.sm.ctx.exprs[id].a)
  discard=(drop_live.dest_discards(dest)&&sc.sum.is_owning_expr(sc.sm,id)&&

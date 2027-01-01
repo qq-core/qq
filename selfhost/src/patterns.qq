@@ -458,6 +458,9 @@ bind_cond(sc *safety_state.SCtx,st *safety_state.State,cond,vid uint,owned,esc,p
    if safety_cursor.view(sc,cond,owners.b[i]):
     st.borrows[st.borrows.len-owners.b.len+i].field=safety_cursor.VIEW
  if !owned && e.kind==EK_CALL: safety_cursor.bind_record_result(sc,vid,cond)
+ if vid!=NO&&sc.dl.track_first&&safety_ptr_view.optional_ptr(sc.sm,sc.sm.einfo[cond].ty):
+  safety_pointer.bind_pointers(sc,st,vid,cond)
+  lambda_capture_slots.bind(sc,st,vid,cond)
  safety_intra.record_local(sc, vid, cond, st)
  owned
 
