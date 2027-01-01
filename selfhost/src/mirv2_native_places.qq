@@ -12,13 +12,6 @@ pkg struct Parts:
  words Vec<byte>
  values Vec<?uint>
 
-Parts.close() uses alloc:
- roots.close()
- members.close()
- items.close()
- words.close()
- values.close()
-
 // Reserve sibling indices together, including for nested records. Check the immediate
 // member count before expanding an array so a large extent cannot exhaust memory.
 Parts._split(table const *Storage,ty,depth uint) ?Region uses alloc:

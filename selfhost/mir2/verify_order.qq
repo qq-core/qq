@@ -18,12 +18,6 @@ struct Orders:
 enum OrderIssue: layout,fact,edge,step
 struct OrderFailure: issue OrderIssue,block,arm,fact uint
 
-Orders.close() uses alloc:
- blocks.close()
- facts.close()
- edges.close()
- steps.close()
-
 /// Add rows in block order. Relations name entry parameter ordinals.
 Orders.add_block(facts0 const []Order,count uint) uses alloc:
  facts_at=facts.len

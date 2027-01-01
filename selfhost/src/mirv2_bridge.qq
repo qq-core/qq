@@ -32,15 +32,6 @@ pkg struct Builder:
  block uint
  may_split bool
 
-Builder.close() uses alloc:
- pending.close()
- storage_types.close()
- slots.close()
- initialized.close()
- held.close()
- view_locals.close()
- transfers.close()
-
 /// Lower a checked function into an empty body for independent replay.
 /// Local aggregates and registered cleanup receivers share the layout table.
 /// Supply an empty order table to carry index comparisons and replay it with the body.

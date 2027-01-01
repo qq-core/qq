@@ -15,11 +15,6 @@ struct Fields:
  ids Vec<uint>
  call,budget uint
 
-Fields.close() uses alloc:
- source.close()
- result.close()
- ids.close()
-
 // A load observes the last assignment at that point. Require a single
 // returned record, with no later writes after the captured snapshot.
 Fields.analyze(m const *Mir) bool uses alloc:

@@ -89,11 +89,6 @@ struct Rename:
  parts const *Parts
  values,slots,args Vec<uint>
 
-Rename.close() uses alloc:
- values.close()
- slots.close()
- args.close()
-
 Rename._edge(e ir.Edge) ?ir.Edge uses alloc:
  args.clear()
  for i in e.first..e.first+e.count: args.push(values[source.args[i]])
