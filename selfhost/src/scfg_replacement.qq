@@ -4,11 +4,13 @@ import tys.*
 import scfg_ir.*
 import scfg_state.*
 import scfg_alias
+import drop_field
 import scfg_assign
 import scfg_drop_mut
 import scfg_liveness
 import owned
 import std/vec
+import std/str
 
 LIVE=1
 EMPTY=2
@@ -172,22 +174,20 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
  if !valid: scfg_alias.emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,key,op.span,origin,op.span)
 
 // Suggest replacement only for a direct parameter or an unpacked field.
-_replace_arg(sm *Sema,cfg const *Scfg,p ScfgPlace) str uses alloc mem:
- if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1: return ""
+_replace_arg(sm const *Sema,cfg const *Scfg,p ScfgPlace) str.Buf uses alloc:
+ if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1: return str.buf_new()
  id=cfg.projections[p.projection_s].origin_expr
- if id>=sm.einfo.len: return ""
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return str.buf_new()
  e=sm.ctx.exprs[id];info=sm.einfo[id]
  if e.kind==EK_IDENT&&info.rk==RK_SELF_FIELD&&!sm.structs[info.r1].is_packed:
-  a=f"&{e.s}"
-  return sm.ctx.sp.take(&a)
- if !(e.kind in EK_DEREF,EK_FIELD)||e.a>=sm.ctx.exprs.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return ""
+  return f"&{e.s}"
+ if !(e.kind in EK_DEREF,EK_FIELD)||e.a>=sm.ctx.exprs.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return str.buf_new()
  name=sm.ctx.exprs[e.a].s
- if e.kind==EK_DEREF: return name
- if info.rk!=RK_FIELD||sm.structs[info.r1].is_packed: return ""
- arg=f"&{name}.{e.s}"
- sm.ctx.sp.take(&arg)
+ if e.kind==EK_DEREF: return str.buf_from(name)
+ if info.rk!=RK_FIELD||sm.structs[info.r1].is_packed: return str.buf_new()
+ f"&{name}.{e.s}"
 
-pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
+pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag,diags const []ScfgDiag) str uses alloc mem:
  for i..cfg.ops.len:
   op=cfg.ops[i]
   if op.span!=d.primary: continue
@@ -208,15 +208,26 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
    step=cfg.ops[j]
    if step.kind==SC_DROP&&step.subkind==1: deferred=step.span.start<op.span.start
    if deferred&&step.kind==SC_CLOSE&&step.span.start<op.span.start&&place_key(cfg,step.place)==key:
-    return "cannot drop the old value automatically (cleanup is deferred, mutate in place)"
-  if d.origin!=op.span: return "cannot drop the old value automatically (make cleanup consistent on every path before assigning)"
+    return drop_field.REPLACE_DEFERRED
+  if d.origin!=op.span: return drop_field.REPLACE_CLOSED
+  last=cfg.projections[p.projection_s+p.projection_n-1]
+  // A later use, including a deferred close, can depend on this move.
+  if op.origin_expr>=sm.ctx.exprs.len: return diag_msg(d.kind)
+  rhs=sm.ctx.exprs[op.origin_expr]
+  for e in diags:
+   if e.kind!=SC_DIAG_REPLACE&&e.invalidation==op.span: return diag_msg(d.kind)
+   if e.primary.file==rhs.file&&e.primary.line==rhs.line&&e.primary.col==rhs.col: return diag_msg(d.kind)
+  hint=drop_field.vector_replacement(sm,last.origin_expr,op.origin_expr)
+  if hint.len>0: return hint
   for j..i:
    o=cfg.ops[j]
    if o.kind==SC_SWAP&&(root_key(cfg,o.place)==root||root_key(cfg,o.src)==root): return diag_msg(d.kind)
    if root_key(cfg,o.dst)==root&&cfg.places[o.dst].projection_n==0: return diag_msg(d.kind)
-  arg=_replace_arg(sm,cfg,p)
+  use arg=_replace_arg(sm,cfg,p)
   if arg.len==0: return diag_msg(d.kind)
-  reason="cannot drop the old value automatically"
-  msg=f"{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)"
-  return sm.ctx.sp.take(&msg)
+  if cfg.fn_id>=sm.fns.len: return diag_msg(d.kind)
+  use sc=safety_state.SCtx{=sm fid=cfg.fn_id nloc=sm.fns[cfg.fn_id].nlocals}
+  _=safety_state.lname(&sc,0)
+  names=drop_field.bound(&sc)
+  return drop_field.replacement_hint(sm,arg.as_str(),op.origin_expr,op.target,names)
  diag_msg(d.kind)

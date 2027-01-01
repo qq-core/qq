@@ -1,3 +1,5 @@
+mod effects;
+mod replacement;
 use super::{Checker, Cleanup, ExprId, SCtx, Span, State, VarId};
 use crate::ast::{Decl, Module};
 use crate::span::EffectOrigin;

@@ -116,11 +116,11 @@ impl Checker<'_> {
         structs.chain(enums).map(|ty| self.declared_close(&ty) != Cleanup::Trivial).collect()
     }
 
-    fn inline_children(&self, ty: TyId) -> Vec<TyId> {
-        match *self.types.get(ty) {
-            Ty::Struct(s) if super::safety::thread::is_uninit_struct(&self.types, self.mod_meta(), s) => Vec::new(),
-            Ty::Struct(s) => self.types.structs[s.0 as usize].fields.iter().map(|f| f.ty).collect(),
-            Ty::Enum(e) => self.types.enums[e.0 as usize].variants.iter()
+    pub(super) fn inline_children(types: &TypeArena, modules: &[Module], ty: TyId) -> Vec<TyId> {
+        match *types.get(ty) {
+            Ty::Struct(s) if super::safety::thread::is_uninit_struct(types, modules, s) => Vec::new(),
+            Ty::Struct(s) => types.structs[s.0 as usize].fields.iter().map(|f| f.ty).collect(),
+            Ty::Enum(e) => types.enums[e.0 as usize].variants.iter()
                 .flat_map(|v| v.fields.iter().map(|f| f.1)).collect(),
             Ty::Opt(inner) | Ty::Array { inner, len: 1.. } => vec![inner],
             _ => Vec::new(),
@@ -168,7 +168,7 @@ impl Checker<'_> {
             }
             self.drops.by_type.insert(current, cleanup);
             if cleanup == Cleanup::Trivial {
-                let children = self.inline_children(current);
+                let children = Self::inline_children(&self.types, self.mod_meta(), current);
                 if !children.is_empty() {
                     let parent = work.len();
                     work.push((current, None));
@@ -315,7 +315,7 @@ impl Checker<'_> {
         let span = arena.get_stmt(sid).1;
         let unknown = |checker: &mut Self, sc: &mut SCtx, st: &State| {
             if sc.in_trust { return None; }
-            let msg = checker.replacement_error(arena, target, sc, st);
+            let msg = checker.replacement_error(arena, sid, target, sc, st);
             checker.emit_e123(sc, target, span, msg);
             None
         };
@@ -426,13 +426,13 @@ impl Checker<'_> {
     // entire receiver, but not a sibling view outside that receiver.
     pub(super) fn drops_no_views(&self, ty: TyId) -> bool {
         if !self.drops.structural(ty) { return false; }
-        let mut work = self.inline_children(ty);
+        let mut work = Self::inline_children(&self.types, self.mod_meta(), ty);
         let mut visited = FxSet::default();
         let mut seen = Vec::new();
         while let Some(t) = work.pop() {
             if self.drops.call(t).is_none() || !visited.insert(t) { continue; }
             if self.drops.structural(t) {
-                work.extend(self.inline_children(t));
+                work.extend(Self::inline_children(&self.types, self.mod_meta(), t));
             } else if super::safety_util::is_escape_ty(&self.types, t, &mut seen) {
                 return false;
             }

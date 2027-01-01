@@ -195,21 +195,7 @@ pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut V
     if !valid { emit(out, diag(DIAG_REPLACE, cfg, key, op.span, origin, op.span)); }
 }
 
-// Suggest replacement only for a direct parameter or an unpacked field.
-fn replace_arg(c: &Checked, cfg: &Scfg, slot: ScfgPlace) -> Option<String> {
-    if slot.root_kind != SC_ROOT_PARAM || slot.projection_len != 1 { return None; }
-    let id = ExprId(cfg.projections[slot.projection_start as usize].origin_expr);
-    let (base, field) = match (c.program.arena.get_expr(id).0, c.expr_res.get(&id)) {
-        (Expr::Deref(base), _) => (base, None),
-        (Expr::Field { base, name }, Some(ExprRes::FieldAccess(s, _))) if !c.types.structs[s.0 as usize].packed => (base, Some(name)),
-        (Expr::Ident(name), Some(ExprRes::SelfField(s, _))) if !c.types.structs[s.0 as usize].packed => return Some(format!("&{name}")),
-        _ => return None,
-    };
-    let Expr::Ident(name) = c.program.arena.get_expr(*base).0 else { return None };
-    Some(if let Some(field) = field { format!("&{name}.{field}") } else { name.clone() })
-}
-
-pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+pub(in super::super) fn message(c: &Checked, facts: &Facts, cfg: &Scfg, d: &Diag, diags: &[Diag]) -> Option<String> {
     let reason = "cannot drop the old value automatically";
     for (i, op) in cfg.ops.iter().enumerate() {
         if op.span != d.primary { continue; }
@@ -234,14 +220,20 @@ pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) 
             }
         }
         if d.origin != op.span { return Some(format!("{reason} (make cleanup consistent on every path before assigning)")); }
+        let p = &cfg.places[op.dst as usize];
+        let last = &cfg.projections[(p.projection_start + p.projection_len - 1) as usize];
+        // A later use, including a deferred close, can depend on this move.
+        let rhs = c.program.arena.exprs.get(op.origin_expr as usize)?.1;
+        if diags.iter().any(|e| (e.primary.file == rhs.file.0 && e.primary.start == rhs.start)
+            || (e.kind != DIAG_REPLACE && e.invalidation == op.span)) { return None; }
+        let method = |ty| facts.cleanup.method(c, ty);
+        if let Some(msg) = c.vector_replacement(last.origin_expr, op.origin_expr, method) { return Some(msg); }
         let rebound = cfg.ops[..i].iter().any(|o| {
             if o.kind == SC_SWAP { return root_key(cfg, o.place) == root || root_key(cfg, o.src) == root; }
             root_key(cfg, o.dst) == root && cfg.places[o.dst as usize].projection_len == 0
         });
-        if !rebound && let Some(arg) = replace_arg(c, cfg, *cfg.places.get(op.dst as usize)?) {
-            return Some(format!(
-                "{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)"
-            ));
+        if !rebound && p.root_kind == SC_ROOT_PARAM && p.projection_len == 1 {
+            return c.slot_replacement(ExprId(last.origin_expr), op.origin_expr, cfg.fn_id, method);
         }
         return None;
     }

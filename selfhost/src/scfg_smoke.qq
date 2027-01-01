@@ -53,7 +53,7 @@ _view_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   return pool.join3(&sm.ctx.sp,"use of view invalidated by mutation of '",owner,"'")
  diag_msg(d.kind)
 
-pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
+pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag,diags const []ScfgDiag) str uses alloc mem:
  k=d.kind
  if k==SC_DIAG_MANAGED_MOVE:
   for op in cfg.ops:
@@ -154,7 +154,7 @@ pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
      return diag_msg(SC_DIAG_VIEW_MUT as byte)
     break
    if op.span==d.origin: prior=true
- if k==SC_DIAG_REPLACE: return scfg_replacement.message(sm,cfg,d)
+ if k==SC_DIAG_REPLACE: return scfg_replacement.message(sm,cfg,d,diags)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:
   for o in cfg.ops {if o.kind==SC_CALL&&o.span==d.primary: return scfg_close_effects.message(sm,cfg,d)}
@@ -298,7 +298,7 @@ shadow_run(sm *Sema,roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   if sr.widened {rep.fns_widened++;rep.ok=false}
   for i..sr.diags.len:
    if rep.diags.len==SHADOW_FINDING_LIMIT {rep.findings_truncated=true;rep.ok=false;break}
-   rep.messages.push(owner_message(sm,&a,sr.diags[i]))
+   rep.messages.push(owner_message(sm,&a,sr.diags[i],sr.diags[..]))
    rep.diags.push(sr.diags[i])
   sr.close();a.close()
  use sources=scfg_global.GlobalLines{}

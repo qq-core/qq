@@ -168,10 +168,12 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         if !c.erased_generated.contains(fid) && !c.drops.helpers.contains_key(fid) {
             let room = SHADOW_FINDING_LIMIT.saturating_sub(findings.len());
             let count = solved.diags.len();
-            for d in solved.diags.into_iter().take(room) {
-                if let Some(msg) = super::solve::owner_message(c, &cfg, &d) { report.messages.insert(findings.len(), msg); }
-                findings.push(d);
+            for (i, d) in solved.diags.iter().take(room).enumerate() {
+                if let Some(msg) = super::solve::owner_message(c, &facts, &cfg, d, &solved.diags) {
+                    report.messages.insert(findings.len() + i, msg);
+                }
             }
+            findings.extend(solved.diags.into_iter().take(room));
             if count > room {
                 report.findings_truncated = true;
                 report.ok = false;

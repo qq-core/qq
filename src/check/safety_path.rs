@@ -212,34 +212,6 @@ impl Checker<'_> {
         }
     }
 
-    // Use the spelling of a direct parameter or field in the replacement hint.
-    // Taking the address of a packed field can itself require a new effect.
-    pub(super) fn replacement_error(&self, arena: &Arena, id: ExprId, sc: &SCtx, st: &State) -> String {
-        let place = match (arena.get_expr(id).0, self.expr_res.get(&id)) {
-            (Expr::Deref(p), _) => self.parameter_root(*p, sc, st).map(|v| (v, sc.name_of(v).to_owned())),
-            (Expr::Field { base, name }, Some(ExprRes::FieldAccess(s, _))) if !self.types.structs[s.0 as usize].packed =>
-                self.parameter_root(*base, sc, st).map(|v| (v, format!("&{}.{name}", sc.name_of(v)))),
-            (Expr::Ident(name), Some(ExprRes::SelfField(s, _))) if !self.types.structs[s.0 as usize].packed =>
-                sc.self_vid.map(|v| (v, format!("&{name}"))),
-            _ => None,
-        };
-        let reason = "cannot drop the old value automatically";
-        let target = self.extract_var_path(arena, id, sc)
-            .or_else(|| place.as_ref().map(|&(v, _)| (v, String::new())));
-        if let Some((v, path)) = target {
-            if st.is_path_deferred(v, &path) {
-                return format!("{reason} (cleanup is deferred, mutate in place)");
-            }
-            if st.is_path_closed(v, &path) {
-                return format!("{reason} (make cleanup consistent on every path before assigning)");
-            }
-        }
-        if let Some((_, arg)) = place {
-            return format!("{reason} (use 'mem.replace({arg}, replacement)' from 'std/mem' to get the old value)");
-        }
-        format!("{reason} (mutate in place or assign directly to the owner)")
-    }
-
     // A by-value `with` holds a copy. Only a pointer can designate an existing
     // owner. Resolve its storage now, before a shadow can change name lookup.
     pub(super) fn with_owner(&self, arena: &Arena, id: ExprId, sc: &mut SCtx) -> (Option<VarId>, bool) {

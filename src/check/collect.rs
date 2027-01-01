@@ -236,7 +236,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         thread_substs,
         stmt_var_ty: c.stmt_var_ty, stmt_close: c.stmt_close, stmt_with_key: c.stmt_with_key, vtables: c.vtables,
         expr_iface_box: c.expr_iface_box, docs: c.docs, erased_generated: c.erased.generated, legacy_safety_runs: c.legacy_safety_runs,
-        trusted_mem: c.trusted_mem, program: Program { arena, modules },
+        readonly_places: c.readonly_places, trusted_mem: c.trusted_mem, program: Program { arena, modules },
     }
 }
 

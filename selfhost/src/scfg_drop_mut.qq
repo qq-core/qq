@@ -311,7 +311,9 @@ _indirect_store(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool, 
   return
  root=root_key(cfg,op.dst); temp=p.root_kind==SC_ROOT_TEMP
  if emit&&st.trust_depth==0&&(temp||!replacement_slot(sm,cfg,st,root,op.target)):
-  emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,root,op.span,op.span,op.span)
+  closed=st.find_closed(root)
+  origin=if closed==NO: op.span else: st.closed[closed].span
+  emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,root,op.span,origin,op.span)
  if !temp: return
  for i..st.deps.len:
   d=st.deps[i]

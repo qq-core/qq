@@ -238,14 +238,16 @@ struct ConstructorFindings {
 }
 
 impl ConstructorFindings {
-    fn promote(&mut self, c: &Checked, sm: &SourceMap, diags: &mut DiagBag, cfg: &Scfg, solved: &SolveRes, fallback: Span) {
+    fn promote(&mut self, (c, facts): (&Checked, &Facts), sm: &SourceMap, diags: &mut DiagBag,
+        cfg: &Scfg, solved: &SolveRes, fallback: Span) {
         for d in &solved.diags {
             let site = cell_site(c, cfg, d).or_else(|| chan_site(c, cfg, d));
             if matches!(site, Some(ConstructorSite::Template)) {
                 self.pending.push((d.clone(), fallback));
                 continue;
             }
-            let message = optional_owner_message(c, cfg, d).or_else(|| super::solve::owner_message(c, cfg, d));
+            let message = optional_owner_message(c, cfg, d)
+                .or_else(|| super::solve::owner_message(c, facts, cfg, d, &solved.diags));
             promote_diag(sm, diags, d, fallback, message);
             super::solve::diag_timeline::record(c, sm, cfg, d, diags.items.last_mut().unwrap());
             if let Some(ConstructorSite::Call(fid)) = site && solved.converged && to_span(sm, d.primary).is_some() {
@@ -301,7 +303,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.globals_unconverged += 1;
             diags.error("E122", global.span, format!("Safety CFG solver did not converge for global '{}'", global.name));
         }
-        constructors.promote(c, sm, diags, &cfg, &solved, global.span);
+        constructors.promote((c, &facts), sm, diags, &cfg, &solved, global.span);
     }
     for (fid, _, _, _, body) in &c.fn_bodies {
         if c.erased_generated.contains(fid) || c.drops.helpers.contains_key(fid) {
@@ -328,7 +330,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.fns_unconverged += 1;
             diags.error("E122", sig.span, format!("Safety CFG solver did not converge for '{}'", sig.display_name(&c.types)));
         }
-        constructors.promote(c, sm, diags, &cfg, &solved, sig.span);
+        constructors.promote((c, &facts), sm, diags, &cfg, &solved, sig.span);
     }
     constructors.finish(sm, diags);
     let coverage_matches = rep.file_coverage.iter().all(|row| row.globals_declared == row.globals_checked);

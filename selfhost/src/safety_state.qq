@@ -72,6 +72,7 @@ struct SCtx:
  with_roots Vec<WithRoot>
  with_aliases Vec<WithAlias>
  lid_name Vec<safety_names.LocalName>
+ with_fields drop_field.Bound
  seen_owned Vec<byte>
  cp_strs Vec<str>
  cp_map map.StrMap

@@ -140,7 +140,13 @@ _block(sc *SCtx,start,n uint):
   elif k==SK_IF: _if(sc,st.a,site)
   elif k==SK_MATCH: _match(sc,st.a,st.b,st.c)
   elif k in SK_DEFER,SK_TRUST: _block(sc,st.a,st.b)
-  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_INCDEC: _expr(sc,st.a)
+  elif k==SK_WITH:
+   if si.var_id!=NO:
+    fields=sc.with_fields
+    fields.open_record(sc.sm,si.extra)
+    sc.with_fields=fields
+   _expr(sc,st.a)
+  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_INCDEC: _expr(sc,st.a)
   elif k==SK_GUARD:
    _expr(sc,st.a)
    if st.b in GK_RETURN,GK_FAIL: _expr(sc,st.c)

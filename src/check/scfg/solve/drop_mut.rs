@@ -170,7 +170,8 @@ fn indirect_store(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, out: Opti
     let temp = root_kind(root) == SC_ROOT_TEMP;
     if st.trust == 0 && let Some(out) = out
         && (temp || !replacement_slot(c, cfg, st, root, TyId(op.target))) {
-        emit(out, diag(DIAG_REPLACE, cfg, root, op.span, op.span, op.span));
+        let origin = event(&st.closed, root).map_or(op.span, |i| st.closed[i].span);
+        emit(out, diag(DIAG_REPLACE, cfg, root, op.span, origin, op.span));
     }
     if !temp { return; }
     for i in 0..st.deps.len() {

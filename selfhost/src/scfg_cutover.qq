@@ -289,7 +289,7 @@ _promote_solved(
   if site.template:
    pending.push(PendingConstructorFinding{diag=d fallback=fallback})
    continue
-  message=_optional_owner_message(sm,cfg,d) ?? scfg_smoke.owner_message(sm,cfg,d)
+  message=_optional_owner_message(sm,cfg,d) ??scfg_smoke.owner_message(sm,cfg,d,sr.diags[..])
   _promote_diag(sm,d,fallback,message,cfg)
   if site.callee!=NO && sr.converged && d.primary.line!=0 && d.primary.file<sm.ctx.files.len && !safety_util.has_u(reported,site.callee):
    reported.push(site.callee)

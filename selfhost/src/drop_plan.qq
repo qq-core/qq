@@ -258,6 +258,33 @@ pkg push_children(sm *Sema,ty uint,out *Vec<uint>) uses alloc:
  elif k == K_OPT || (k == K_ARRAY && t.b > 0):
   out.push(t.a)
 
+// Follow inline cleanup before structural helpers exist. An unused generic
+// close may or may not drop its fields, so mark their effects as conditional.
+pkg replacement_close(sm *Sema,t uint,work,possible *Vec<uint>,payload bool) ?uint uses alloc mem:
+ cf=call_of(&sm.drops,t)
+ if cf==NO:
+  kind,method=_declared_close(sm,t)
+  cf=method
+  if kind==CL_NEEDED:
+   info=sm.tys[t]
+   rid=if info.kind==K_ENUM: RECV_ENUM|info.a else: info.a
+   slot=mono.method_template(sm,rid,"close")
+   if slot==NO: return 0
+   fd=sm.ctx.fndecls[sm.ctx.decls[sm.gmethods[slot].decl_idx].a]
+   if fd.fallible||fd.ret!=NO||fd.is_pkg||sm.ctx.mods[sm.gmethods[slot].module].pkg_item(sm.ctx,fd.recv): return none
+   effects=0
+   for i..fd.eff_n: effects|=eff_bit(sm.ctx.strs[fd.eff_s+i])
+   if !payload: push_children(sm,t,possible)
+   return effects
+ if cf<sm.fns.len&&!is_helper(sm,cf):
+  // Implicit calls in a private close can acquire effects after this pass.
+  f=sm.fns[cf]
+  if f.is_priv||f.fallible||f.err_n!=0||f.ret!=T_VOID: return none
+  if f.is_mono&&!payload: push_children(sm,t,possible)
+  return safety_util.fn_eff(f)
+ push_children(sm,t,work)
+ 0
+
 _sort_dedup(v *Vec<uint>):
  n = v.len
  for i in 1..n:

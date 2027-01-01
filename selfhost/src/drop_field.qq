@@ -198,33 +198,205 @@ restore_param(sc *SCtx, st *State, id uint) bool:
    state_revive_path(sc,st,v,""); return true
  false
 
+pkg const REPLACE_DEFERRED="cannot drop the old value automatically (cleanup is deferred, mutate in place)"
+pkg const REPLACE_CLOSED=(
+ "cannot drop the old value automatically (make cleanup consistent on every path before assigning)")
+
+_diagnosed(sm const *Sema,s Stmt) bool:
+ rhs=sm.ctx.exprs[s.c]
+ for d in sm.ctx.diags:
+  if d.file==s.file&&d.line==s.line&&d.col==s.col: return true
+  if d.file==rhs.file&&d.line==rhs.line&&d.col==rhs.col: return true
+  if rhs.kind!=EK_IDENT&&d.file==s.file&&d.line>=s.line: return true
+ false
+
+pkg struct Bound: mem,slots bool
+
+pkg Bound.open_record(sm const *Sema,sid uint):
+ if sid>=sm.structs.len: return
+ if sm.field_idx(sid,"mem")!=NO: mem=true
+ if sm.field_idx(sid,"slots")!=NO: slots=true
+
+_module_value(sm const *Sema,mi uint,name str) bool uses alloc mem:
+ (imports.has_sym(sm,mi,name,imports.PK_BODY_ASSIGN)||
+  imports.imported(sm,mi,name,imports.PK_BODY_ASSIGN)<imports.IMP_AMBIG)
+
+pkg bound(sc const *SCtx) Bound uses alloc mem:
+ names=sc.with_fields
+ if sc.fid<sc.sm.fns.len:
+  f=sc.sm.fns[sc.fid]
+  names.open_record(sc.sm,f.recv)
+  for i in f.par_s..f.par_s+f.par_n:
+   p=sc.sm.fparams[i]
+   if p.use_fields: names.open_record(sc.sm,sc.sm.source_record(p.ty))
+  if _module_value(sc.sm,f.module,"mem"): names.mem=true
+  if _module_value(sc.sm,f.module,"slots"): names.slots=true
+  m=sc.sm.ctx.mods[f.module]
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   imp=sc.sm.ctx.imports[i]
+   if imp.path=="std/mem": continue
+   name=import_alias(imp)
+   if name=="mem": names.mem=true
+   if name=="slots": names.slots=true
+ for binding in sc.lid_name:
+  if binding.name=="mem": names.mem=true
+  if binding.name=="slots": names.slots=true
+ names
+
+// These library owners can drop a payload behind a pointer. A borrowed
+// lock guard only releases its lock.
+_payloads(sm *Sema,t uint,work *Vec<uint>) bool uses alloc:
+ if sm.tys[t].kind!=K_STRUCT: return false
+ s=sm.structs[sm.tys[t].a]
+ if !s.is_mono: return false
+ mod=safety_util.std_short_name(sm.ctx,s.orig_mod)
+ name=s.orig_name
+ owner=match mod:
+  "box": name=="Box"
+  "vec": name in "Vec","VecIntoIter"
+  "map": name=="Map"
+  "map_iter": name=="MapIntoIter"
+  "sync": name=="Chan"
+  "par": name in "Locked","Future","OneShot","Shared","SharedLock","ReadGuard","WriteGuard"
+  _: false
+ if owner: for i..s.orig_n: work.push(sm.tids[s.orig_s+i])
+ owner
+
+_effect(sm *Sema,ty uint) ?str uses alloc mem:
+ use work=vec.new<uint>()
+ use possible=vec.new<uint>()
+ use seen=map.u64_new_fast()
+ work.push(ty)
+ eff=0;required=NO
+ while true:
+  while t=work.pop():
+   if t>=sm.tys.len||seen.get(t)!=none: continue
+   seen.set(t,1)
+   payload=_payloads(sm,t,&work)
+   effects=drop_plan.replacement_close(sm,t,&work,&possible,payload) else return none
+   eff|=effects
+  eff&=EFF_ENF
+  if possible.len==0: break
+  if required==NO: required=eff
+  while child=possible.pop(): work.push(child)
+ if eff==0: return ""
+ names=fmt_eff(&sm.ctx.sp,eff)
+ if required==NO||required==eff:
+  return pool.join3(&sm.ctx.sp,
+   ". For this drop, include 'uses ",names,"' when declaring effects on the enclosing function")
+ hint=f". If close drops its fields, include 'uses {names}' when declaring effects on the enclosing function"
+ if required!=0:
+  base=fmt_eff(&sm.ctx.sp,required)
+  hint.push(f". Otherwise include 'uses {base}' for this drop")
+ sm.ctx.sp.take(&hint)
+
+pkg replacement_hint(sm *Sema,arg str,rhs,ty uint,names Bound) str uses alloc mem:
+ // A returned view can still depend on the slot that replace changes.
+ cleanup ?str=none
+ view=can_store_escape(sm,ty)&&!is_send_ty0(sm,ty)
+ if !view: cleanup=_effect(sm,ty)
+ swap=cleanup==none
+ suffix=cleanup??""
+ typed=rhs<sm.einfo.len&&rhs<sm.ctx.exprs.len&&sm.einfo[rhs].ty==ty
+ named=typed&&sm.einfo[rhs].rk==RK_LOCAL&&sm.ctx.exprs[rhs].kind==EK_IDENT
+ value=if named: sm.ctx.exprs[rhs].s else: ""
+ shadow=names.mem||value=="mem"||arg=="&mem"
+ slots=names.slots||value=="slots"||arg=="&slots"
+ reason="cannot drop the old value automatically"
+ if shadow&&slots:
+  if swap:
+   return "cannot drop the old value automatically (use 'std/mem' with a free alias to swap distinct initialized slots)"
+  hint=str.buf_from(reason)
+  hint.push(" (for an initialized slot, import 'std/mem' with a free alias and discard the result of 'replace')")
+  hint.push(suffix)
+  return sm.ctx.sp.take(&hint)
+ alias=if shadow: " as slots" else: ""
+ module=if shadow: "slots" else: "mem"
+ msg=str.buf_from(reason)
+ if !named:
+  if view:
+   msg.push(" (have the caller initialize a distinct slot of the same type with the right-hand side. ")
+   msg.push(f"Use 'import std/mem{alias}' and '{module}.swap' with '{arg}' and a pointer to that slot. ")
+   msg.push("Return the old value there)")
+  elif swap:
+   msg.push(" (initialize a distinct slot of the same type with the right-hand side, then use ")
+   msg.push(f"'import std/mem{alias}' and '{module}.swap' with '{arg}' and the address of that slot. ")
+   msg.push("Handle the old value there)")
+  else:
+   msg.push(" (if initialized, save the original right-hand side in a local of the slot type. ")
+   msg.push(f"Use 'import std/mem{alias}' and discard the result of '{module}.replace' with ")
+   msg.push(f"'{arg}' and the saved value)")
+ elif view:
+  msg.push(" (have the caller initialize a distinct slot of the same type with the new value. ")
+  msg.push(f"Take '{value}' as a mutable pointer to that slot and use 'import std/mem{alias}' with ")
+  msg.push(f"'{module}.swap({arg}, {value})'. '{value}' receives the old value)")
+ elif swap:
+  msg.push(f" (for distinct initialized slots, use 'import std/mem{alias}' and '{module}.swap({arg}, &{value})'. ")
+  msg.push(f"Handle the old value in '{value}' or return it to the caller)")
+ else:
+  msg.push(f" (if initialized, drop it with 'import std/mem{alias}' and '_ = {module}.replace({arg}, {value})')")
+ msg.push(suffix)
+ sm.ctx.sp.take(&msg)
+
+// A replacement call must name the resolved vector and preserve evaluation order.
+pkg vector_replacement(sm *Sema,id,rhs uint) str uses alloc mem:
+ ctx=sm.ctx
+ if id>=ctx.exprs.len||rhs>=sm.einfo.len||rhs>=ctx.exprs.len: return ""
+ e=ctx.exprs[id]
+ if e.kind!=EK_INDEX||e.flag||sm.einfo[rhs].rk!=RK_LOCAL||ctx.exprs[rhs].kind!=EK_IDENT: return ""
+ info=sm.einfo[e.a];item=sm.vec_buf_elem(info.ty)
+ if item==NO||item==T_U8||item!=sm.einfo[rhs].ty||(info.mem_ops&MEM_READONLY)!=0: return ""
+ if sm.is_const_ptr(info.ty)||sm.ty_size(item)==0||sm.einfo[e.b].ty!=T_U64: return ""
+ base=ctx.exprs[e.a];receiver=base.s
+ if base.kind==EK_FIELD&&info.rk==RK_FIELD&&!sm.structs[info.r1].is_packed:
+  root=sm.einfo[base.a]
+  if !(root.rk in RK_LOCAL,RK_SELF)||root.ty==NO||sm.is_const_ptr(root.ty)||ctx.exprs[base.a].kind!=EK_IDENT: return ""
+  field=f"{ctx.exprs[base.a].s}.{base.s}"
+  receiver=ctx.sp.take(&field)
+ elif base.kind!=EK_IDENT||!(info.rk==RK_LOCAL||(info.rk==RK_SELF_FIELD&&!sm.structs[info.r1].is_packed)): return ""
+ idx=ctx.exprs[e.b];index=idx.s
+ if idx.kind==EK_INT:
+  text=f"{idx.ival}";index=ctx.sp.take(&text)
+ elif idx.kind!=EK_IDENT||sm.einfo[e.b].rk!=RK_LOCAL: return ""
+ msg=f"cannot drop the old value automatically (use '{receiver}"
+ args=f"({index}, {ctx.exprs[rhs].s})"
+ suffix=_effect(sm,item)
+ msg.push(if suffix==none: ".replace" else: ".set")
+ msg.push_buf(&args)
+ if note=suffix: msg.push(f"' to replace the element and drop its previous value){note}")
+ else: msg.push("' and return the old element or handle its cleanup explicitly)")
+ sm.ctx.sp.take(&msg)
+
 // Use the spelling of a direct parameter or field in the replacement hint.
 // Taking the address of a packed field can itself require a new effect.
 _unknown(sc *SCtx, st *State, sid, target uint) uses alloc mem io:
  if sc.in_trust: return
+ vp=safety_borrow.extract_var_path(sc,target)
  sm=sc.sm; ctx=sm.ctx; s=ctx.stmts[sid]; e=ctx.exprs[target]; info=sm.einfo[target]
  v=NO
  if e.kind==EK_DEREF || (e.kind==EK_FIELD && info.rk==RK_FIELD && !sm.structs[info.r1].is_packed):
   v=_param(sc,st,e.a)
  elif e.kind==EK_IDENT && info.rk==RK_SELF_FIELD && !sm.structs[info.r1].is_packed:
   v=sc.self_vid
- msg=str.buf_from("cannot drop the old value automatically (")
- vp=safety_borrow.extract_var_path(sc,target)
+ msg="cannot drop the old value automatically (mutate in place or assign directly to the owner)"
  root=if vp.ok: vp.vid else: v
  if root!=NO && state_is_path_deferred(sc,st,root,vp.path):
-  msg.push("cleanup is deferred, mutate in place)")
+  msg=REPLACE_DEFERRED
  elif root!=NO && state_is_path_closed(sc,st,root,vp.path):
-  msg.push("make cleanup consistent on every path before assigning)")
- elif v==NO: msg.push("mutate in place or assign directly to the owner)")
- else:
-  msg.push("use 'mem.replace(")
-  if e.kind==EK_DEREF: msg.push(lname(sc,v))
+  msg=REPLACE_CLOSED
+ elif s.kind!=SK_ASSIGN||s.c>=ctx.exprs.len||_diagnosed(sm,s): return emit_e123(sc,target,s.file,s.line,s.col,msg)
+ elif e.kind==EK_INDEX:
+  hint=vector_replacement(sm,target,s.c)
+  if hint.len>0: return emit_e123(sc,target,s.file,s.line,s.col,hint)
+ elif v!=NO:
+  name=lname(sc,v)
+  names=bound(sc)
+  if e.kind==EK_DEREF: msg=replacement_hint(sc.sm,name,s.c,info.ty,names)
   else:
-   msg.push("&")
-   if e.kind==EK_FIELD { msg.push(lname(sc,v)); msg.push(".") }
-   msg.push(e.s)
-  msg.push(", replacement)' from 'std/mem' to get the old value)")
- emit_e123(sc,target,s.file,s.line,s.col,ctx.sp.take(&msg))
+   field=sc.sm.ctx.exprs[target].s
+   use arg=if e.kind==EK_FIELD: f"&{name}.{field}" else: f"&{field}"
+   msg=replacement_hint(sc.sm,arg.as_str(),s.c,info.ty,names)
+ emit_e123(sc,target,s.file,s.line,s.col,msg)
 
 note_replace(sc *SCtx, st *State, sid, target uint, reinit bool, own *OwnPair) uses alloc mem io:
  sm=sc.sm; ei=sm.einfo[target]; v=_root(sc,target)

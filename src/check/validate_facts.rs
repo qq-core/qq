@@ -133,7 +133,7 @@ impl Checker<'_> {
             const_arrays: Vec::new(),
             err_aliases: HashMap::new(),
             mod_names: HashMap::new(),
-            exports: Default::default(), mod_aliases: HashMap::new(),
+            exports: std::mem::take(&mut self.exports), mod_aliases: HashMap::new(),
             trusted_mem: Default::default(),
             expr_ty: super::fx::ty_vec_to_std(self.expr_ty.clone(), ExprId),
             expr_err: HashMap::new(),
@@ -151,6 +151,7 @@ impl Checker<'_> {
             docs: HashMap::new(),
             erased_bounds: Vec::new(),
             erased_generated: std::mem::take(&mut self.erased.generated),
+            readonly_places: std::mem::take(&mut self.readonly_places),
             legacy_safety_runs: self.legacy_safety_runs,
             program: Program { arena: std::mem::take(arena), modules: modules.to_vec() },
         };
@@ -166,6 +167,7 @@ impl Checker<'_> {
             CutoverInputs::Ready(from_scfg(&checked, &scfg_facts, &sums))
         } else { CutoverInputs::Resolve(owners) };
         self.types = checked.types;
+        self.exports = checked.exports;
         self.fns = checked.fns;
         self.fn_bodies = checked.fn_bodies;
         self.globals = checked.globals;
@@ -180,6 +182,7 @@ impl Checker<'_> {
         self.stmt_with_key = checked.stmt_with_key;
         self.vtables = checked.vtables;
         self.expr_iface_box = checked.expr_iface_box;
+        self.readonly_places = checked.readonly_places;
         self.erased.generated = checked.erased_generated;
         *arena = std::mem::take(&mut checked.program.arena);
         inputs

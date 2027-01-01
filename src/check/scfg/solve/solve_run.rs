@@ -9,7 +9,7 @@ use liveness::Live;
 
 // Resolve a named owner while the typed operations are still available.
 // The source location alone cannot distinguish captures of the same closure.
-pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+pub(crate) fn owner_message(c: &Checked, facts: &Facts, cfg: &Scfg, d: &Diag, diags: &[Diag]) -> Option<String> {
     let local = |id| match c.expr_res.get(&id)? { ExprRes::Local(n) => Some(n.as_str()), _ => None };
     let copies = cfg.ops.iter().filter(|o| o.kind == SC_COPY && place_key(cfg, o.src) == d.place);
     if matches!(d.kind, DIAG_MANAGED_MOVE | DIAG_BORROW_CLEANUP) {
@@ -102,7 +102,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
         return Some(format!("cannot reassign '{name}' while managed by 'defer'"));
     }
-    if d.kind == drop_mut::DIAG_REPLACE { return drop_mut::replacement::message(c, cfg, d); }
+    if d.kind == drop_mut::DIAG_REPLACE { return drop_mut::replacement::message(c, facts, cfg, d, diags); }
     if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT | DIAG_MANAGED_CLOSE)
         || (d.kind == DIAG_DBL_CLOSE && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary)) {
         return close_effects::message(c, cfg, d);

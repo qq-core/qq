@@ -346,6 +346,7 @@ pub struct Checked {
     pub mod_aliases: HashMap<(usize, String), usize>,
     pub(crate) trusted_mem: fx::FxMap<usize, Span>,
     pub expr_ty: HashMap<ExprId, TyId>,
+    readonly_places: fx::FxSet<ExprId>,
     pub expr_err: HashMap<ExprId, ErrSet>,
     pub expr_res: HashMap<ExprId, ExprRes>,
     fn_values: locals::FnValues,

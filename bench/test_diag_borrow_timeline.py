@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from cases import build_cases
+from diag_replacements import replacement_calls
 from test_diag_display_columns import text_headers
 from test_diag_timeline import BORROW, CLEANUP, CONFLICT, CUTOVER, END, MOVE, NAME, OWNER, ROOT, events, require, run
 
@@ -271,6 +272,19 @@ def check(binary, wd):
         text = run(binary, wd, NAME, *flags).stderr
         if not (b"owner created at 4:2 -> borrow starts at 5:5 -> owner moved at 6:12" in text):
             raise AssertionError(text)
+    replacement_repairs(binary, wd)
+
+
+def replacement_repairs(binary, wd):
+    replacement_calls(binary, wd)
+    path = wd / NAME
+    owner = "struct Item: n uint\nItem.close(): n=0\nstruct Holder: item Item\n"
+    for flags in ((), (CUTOVER,)):
+        for before, reason in (("defer p.close()", "cleanup is deferred"), ("if c: p.close()", "every path")):
+            path.write_text(owner + f"put(p *Item, c bool):\n {before}\n next=Item{{2}}\n *p=next\n")
+            rows = json.loads(run(binary, wd, NAME, *flags, "--json").stdout)["errors"]
+            require(any(r["code"] == "E123" and reason in r["msg"] for r in rows), rows)
+            require(all("mem.replace" not in r["msg"] for r in rows), rows)
 
 
 def deferred_invalidation(binary, wd, sources):
