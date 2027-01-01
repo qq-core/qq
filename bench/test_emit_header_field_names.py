@@ -23,8 +23,11 @@ later_size(x const *later.Buf) uint: x.n
 last_size(x const *last.Buf) uint: x.n
 struct MacroFields: UINT64_MAX byte, value uint, UINT8_C uint
 roundtrip(input MacroFields) MacroFields: input
-struct Platforms: linux,unix,qqf_0 int
-platforms(linux,unix int) Platforms: Platforms{linux,unix,11}
+struct Platforms:
+ linux,unix,qqf_0,sun,sparc,mips int
+ WIN32 int, WIN64 int, WINNT int, MIPSEB int, MIPSEL int
+ TARGET_OS_MAC int, TARGET_IPHONE_SIMULATOR int, TARGET_OS_VENDOR int
+platforms(linux,unix,sun int,WIN32 int) Platforms: Platforms{linux,unix,11,sun,13,17,WIN32,19,23,37,41,43,47,53}
 i386(n int) int: n+3
 struct Item: value int
 struct Pair:
@@ -90,8 +93,11 @@ int main(void) {
     MacroFields input = {3, 7, 11};
     MacroFields output = roundtrip(input);
     if (output.qqf_0 != 3 || output.value != 7 || output.qqf_2 != 11) return 2;
-    Platforms os = platforms(3, 7);
+    Platforms os = platforms(3, 7, 29, 31);
     if (os.qqf_0_ != 3 || os.qqf_1 != 7 || os.qqf_2 != 11) return 7;
+    if (os.qqf_3 != 29 || os.qqf_4 != 13 || os.qqf_5 != 17) return 8;
+    if (os.qqf_6 != 31 || os.qqf_7 != 19 || os.qqf_8 != 23) return 9;
+    if (os.qqf_9 != 37 || os.qqf_10 != 41 || os.qqf_11 != 43 || os.qqf_12 != 47 || os.TARGET_OS_VENDOR != 53) return 10;
     Pair pair = make_pair(3, 7, 11);
     if (pair.Item.value != 3 || pair.rest[1].value != 11 || pair_values(pair) != 1173) return 3;
     Ref ref = {&pair.Item, &pair.rest[0]};
@@ -120,9 +126,16 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
     if not header.exists():
         raise SystemExit(f"{qq.name} did not emit {header.name}")
     contents = header.read_text(encoding="utf-8")
-    for field in ("UINT64_MAX", "UINT8_C", "linux", "unix"):
+    platforms = ("linux", "unix", "sun", "sparc", "mips", "MIPSEB", "MIPSEL",
+                 "WIN32", "WIN64", "WINNT", "TARGET_OS_MAC", "TARGET_IPHONE_SIMULATOR")
+    for field in ("UINT64_MAX", "UINT8_C", *platforms):
         if f"/* qq field {field} */" not in contents:
             raise SystemExit(f"{qq.name} header omitted source field {field}:\n{contents}")
+    # Exercise predefined identifiers even on hosts with strict defaults.
+    macros = list(enumerate((*platforms, "i386"), 31))
+    override = "".join(f"#undef {name}\n#define {name} {value}\n" for value, name in macros)
+    changed = " || ".join(f"{name} != {value}" for value, name in macros)
+    check = f"#if {changed}\n#error changed platform macros\n#endif\n#undef i386\n"
     for compiler, standard in compilers:
         cpp = standard == "c++11"
         consumer = out.with_suffix(".cpp" if cpp else ".c")
@@ -137,9 +150,6 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
                 '}\nusing namespace bindings;\n',
             ))
         flags = [compiler, f"-std={standard}", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
-        # Exercise predefined identifiers even on hosts with strict defaults.
-        override = "#undef linux\n#undef unix\n#undef i386\n#define linux 31\n#define unix 37\n#define i386 41\n"
-        check = "#if linux != 31 || unix != 37 || i386 != 41\n#error changed platform macros\n#endif\n#undef i386\n"
         for scope, preamble in includes:
             text = CALLER_MACRO + override + preamble + CHECK_CALLER_MACRO + check + CONSUMER
             consumer.write_text(text, encoding="utf-8")

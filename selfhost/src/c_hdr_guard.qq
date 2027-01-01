@@ -58,9 +58,13 @@ pkg declare_records(b *str.Buf,sm const *Sema,ids const []uint,names const []str
   else {b.push("typedef struct ");b.push(nm);b.push_byte(' ');b.push(nm);b.push(";\n")}
  if ids.len > 0: b.push_byte('\n')
 
-// GNU modes define these names before including the header. Rename
+// Some targets predefine macros outside the reserved namespace. Rename
 // local identifiers, but keep exported functions and opaque tags intact.
-pkg predefined(name str) bool: name in "linux","unix","i386"
+pkg predefined(name str) bool:
+ prefix="TARGET_OS_"
+ if !str.starts_with(name,prefix):
+  return name in "linux","unix","i386","sun","sparc","mips","MIPSEB","MIPSEL","WIN32","WIN64","WINNT","TARGET_IPHONE_SIMULATOR"
+ name[prefix.len..] in "DRIVERKIT","EMBEDDED","IOS","IPHONE","LINUX","MAC","MACCATALYST","NANO","OSX","SIMULATOR","TV","UIKITFORMAC","UNIX","WATCH","WIN32","WINDOWS"
 
 pkg macro(b *str.Buf,name str,save bool) uses alloc:
  b.push(if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
