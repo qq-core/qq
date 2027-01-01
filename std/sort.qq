@@ -262,3 +262,12 @@ test "string slice sorting and binary searches use byte order":
  scrambled str[5]=["z","b","a","b","aa"]
  insertion(scrambled[..])
  assert(is_sorted(scrambled[..])&&lower_bound(scrambled[..],"b")==2&&upper_bound(scrambled[..],"b")==4)
+
+ // The last byte orders the strings opposite to the first differing byte.
+ a="0123456789abcdef\x7f\xff"
+ b="_0123456789abcdef\x80\0"
+ for i..a.len-1:
+  x=a[i..];y=b[i+1..];n=x.len-2
+  assert(cmp_str(x[..n],y[..n])==0)
+  assert(cmp_str(x[..n+1],y[..n+1])==-1)
+  assert(cmp_str(x,y)==-1&&cmp_str(y,x)==1)
