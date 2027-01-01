@@ -14,6 +14,30 @@ def check_complete(qq, cwd):
     prefix = "struct Row: count,cost,code,flag uint\ninspect(x Row) uint:\n"
     main.write_text(prefix + " x.count\n", encoding="utf-8")
     key = "complete main.qq:3:4"
+    # Project resolution can fail before the completion page is built.
+    manifest = cwd / "qq.toml"
+    with session(qq, cwd, raw=True) as query:
+        error = query(key)
+        require(not json.loads(error)["ok"], error)
+        small = query(f"{key} -b 40")
+        require(len(small) <= 40 and json.loads(small) == {"ok": False, "min": len(error)}, small)
+        require(query(f"{key} --bytes {len(error) - 1}") == small, small)
+        require(query(f"{key} -b {len(error)}") == error, error)
+        usage = query("complete malformed")
+        for request in ("complete malformed -b 40", "complete main.qq:1: --bytes 40",
+                        f"{key} --after -b 40", f"{key} -b 300 --bytes 40"):
+            reply = query(request)
+            require(len(reply) <= 40 and json.loads(reply) == {"ok": False, "min": len(usage)}, (request, reply))
+        require(query(f"complete malformed -b {len(usage)}") == usage, usage)
+        spaced = "complete notes -b 40 today.qq:1:1 --bad"
+        for flags in ("", " --bytes 300"):
+            require(query(spaced + flags) == usage, spaced)
+        for payload in ("complete " + "x" * 4096, " " * 4096 + "complete malformed"):
+            over = query(payload + " -b 40")
+            require(len(over) <= 40 and "4096" in json.loads(over)["err"], over)
+        manifest.write_text('entry="main.qq"\n', encoding="utf-8")
+        require(json.loads(query(key))["ok"], error)
+    manifest.unlink()
     with session(qq, cwd, main.name, raw=True) as query:
         raw = query(key)
         full = json.loads(raw)

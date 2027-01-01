@@ -173,10 +173,30 @@ _position(line str,pos *uint) str:
  _=_word(line,pos)
  str.trim_left(line[start..*pos])
 
-_error(out *Buf,msg str) uses alloc:
+// A malformed position or an option missing its value can consume the
+// next flag. On errors only, recover the smallest valid completion budget.
+_error_budget(line str) uint:
+ pos=0
+ if _word(line,&pos)!="complete": return 0
+ // A valid location can include flag-like words in its path.
+ end=pos
+ request=serve_complete.Request{}
+ if request.location(_position(line,&end)): pos=end
+ cap=0
+ previous=""
+ while pos<line.len:
+  word=_word(line,&pos)
+  if previous.len>0&&previous[0]=='-':
+   trial=serve_complete.Request{}
+   if trial.option(previous,word)&&trial.cap!=0&&(cap==0||trial.cap<cap): cap=trial.cap
+  previous=word
+ cap
+
+_error(out *Buf,msg str,cap uint=0) uses alloc:
  out.push("{\"ok\":false,\"err\":")
  sigs.push_jstr(out,msg)
  out.push("}\n")
+ if cap!=0&&out.len>cap: serve_complete.minimum(out,out.len)
 
 _text(out *Buf,s str) uses alloc:
  out.push("{\"ok\":true,\"out\":")
@@ -264,11 +284,13 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
    "ownership Name [--full]",
    "find TERMS...",
   ]," | ")
-  _error(out,usage.as_str())
+  _error(out,usage.as_str(),_error_budget(line))
   return false
  fresh=load.Manifest{}
  msg=resolve_inputs(sp,files,&fresh)
- if msg.len>0 {_error(out,msg);return false}
+ if msg.len>0:
+  _error(out,msg,completion.cap)
+  return false
  if op=="safety"&&safety_report.input_issue(sp,files,true,out): return false
  if op=="c":
   use groups=pkg_check_groups.plan(sp,files)
@@ -314,7 +336,7 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
   if refreshed: live.sm.ctx.swap_rewrites(true)
   if err.len>0:
    out.clear()
-   _error(out,err)
+   _error(out,err,completion.cap)
  elif op=="cost":
   _begin_typed()
   _=cost.report(&live.sm,files,&costs,true,out,name)
@@ -343,7 +365,10 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
   x_buf.clear()
   if refs.format_context(ctx,name,true,false,25,cap,&x_buf): _text(out,x_buf.as_str())
   else: _error(out,"not found")
- if !str.is_utf8(out.as_str()) {out.clear();_error(out,"invalid UTF-8 result");return true}
+ if !str.is_utf8(out.as_str()):
+  out.clear()
+  _error(out,"invalid UTF-8 result",completion.cap)
+  return true
  if out.len<=65536:
   reply=Reply{str.buf_from(line),str.buf_from(out.as_str()),sequence}
   if replies.len<_MAX_XCACHE: replies.push(reply)
@@ -355,14 +380,17 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
 
 _reply(sess *Session,line str,long bool,st,n uint,out *Buf) bool uses alloc mem io sync:
  out.clear()
- if long: _error(out,"request exceeds 4096 bytes")
- elif !str.is_utf8(line): _error(out,"invalid UTF-8 request")
+ // A budget may fall past the line limit. Keep this reply within 40 bytes.
+ if long: _error(out,"over 4096 bytes")
+ elif !str.is_utf8(line): _error(out,"invalid UTF-8 request",_error_budget(line))
  else:
   use sp=pool.pool_new()
   use files=vec.with_cap<str>(n-st)
   for i in st..n: files.push(os.argv(i))
   verified=sess.query(line,&files,&sp,out)
-  if !verified&&!str.is_utf8(out.as_str()) {out.clear();_error(out,"invalid UTF-8 result")}
+  if !verified&&!str.is_utf8(out.as_str()):
+   out.clear()
+   _error(out,"invalid UTF-8 result",_error_budget(line))
  io.write_all_fd(1,out.as_str())
 
 run(st,n uint) int uses io alloc mem sync:

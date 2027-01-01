@@ -27,6 +27,12 @@ pkg Request.option(flag,arg str) bool:
  else: return false
  true
 
+pkg minimum(out *Buf,need uint) uses alloc:
+ out.clear()
+ out.push("{\"ok\":false,\"min\":")
+ out.push_u64(need)
+ out.push("}\n")
+
 // The count includes the closing bracket, continuation and final newline.
 Request._page(items str,out *Buf) bool uses alloc mem:
  out.push("{\"ok\":true,\"out\":")
@@ -44,14 +50,11 @@ Request._page(items str,out *Buf) bool uses alloc mem:
   need=out.len+((count!=after) as uint)+value.len+"]}\n".len
   if following!=none: need+=",\"next\":".len+str.digits10(count+1)
   if cap!=0&&need>cap:
-   if count==after:
-    out.clear()
-    out.push("{\"ok\":false,\"min\":")
-    out.push_u64(need)
+   if count==after: minimum(out,need)
    else:
     out.push("],\"next\":")
     out.push_u64(count)
-   out.push("}\n")
+    out.push("}\n")
    return true
   if count!=after: out.push_byte(',')
   out.push(value)
