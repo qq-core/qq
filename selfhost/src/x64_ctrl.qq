@@ -275,8 +275,7 @@ pkg emit_coalesce(g *XGen,ex Expr,ty,dst uint) uses alloc mem:
  g.a.patch_here(j_end);if !sc: fp_addr(g,RAX,d)
 
 pkg emit_match_val(g *XGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
- sty0=g.sm.einfo[scrut].ty;is_pe=g.sm.is_ptr(sty0)&&g.sm.tys[g.sm.tys[sty0].a].kind==tys.K_ENUM
- sty=if is_pe: g.sm.tys[sty0].a else: sty0;sc=is_scalar(g.sm,sty);has_clob=false
+ sty,is_pe=bk_match.subject(g.sm,scrut);sc=is_scalar(g.sm,sty);has_clob=false
  // A local string needs no saved copy when every pattern preserves its pointer and length.
  pair=g.sm.is_str_like(sty)&&g.sm.ctx.exprs[scrut].kind==EK_IDENT&&g.sm.einfo[scrut].rk==tys.RK_LOCAL
  if pair&&(drop_plan.expr_acts(g.sm,scrut).1!=0||drop_plan.has_temp(g.sm,scrut)): pair=false
@@ -309,7 +308,7 @@ pkg emit_match_val(g *XGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
    x64_expr.emit_val(g,scrut,0)
    if sc {ld_scalar(g,RAX,RAX,sty);st_fp_scalar(g,RAX,sslot,sty)}
    else {fp_addr(g,R10,sslot);emit_copy(g,RAX,g.sm.ty_size(sty))}
-  else {x64_expr.emit_val(g,scrut,if sc: 0 else: sslot);if sc: st_fp_scalar(g,RAX,sslot,sty)}
+  else {x64_expr.emit_coerce(g,scrut,sty,if sc: 0 else: sslot);if sc: st_fp_scalar(g,RAX,sslot,sty)}
  // A failed tag/scalar comparison leaves RAX intact for the next alternative or arm.
  if tagged:
   if ptr_mode: ld_scalar(g,RAX,R10,g.sm.enums[g.sm.tys[sty].a].tag_ty())

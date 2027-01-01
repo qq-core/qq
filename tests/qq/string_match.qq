@@ -93,3 +93,26 @@ test "adjacent string arms share a width without changing the selected value":
    "abcdefgi": 16
    _: 17
   assert(calls==i+1&&hit==(if i<17: i else: 17))
+
+const RAW_KEY="a\0\xff"
+
+fixed(n byte) uint:
+ a byte[3]=[97,n,255]
+ match a {"a"|RAW_KEY: 1,"aZ\xff": 2,_: 3}
+
+array_once(calls *uint) byte[17]:
+ *calls+=1
+ a byte[17]
+ for i,c in "0123456789abcdefg": a[i]=c
+ a
+
+test "fixed byte arrays match every byte and evaluate the subject once":
+ assert(fixed(0)==1&&fixed(90)==2&&fixed(98)==3)
+ empty byte[0]
+ assert(match empty {"x": false,"": true,_: false})
+ calls=0
+ got=match array_once(&calls):
+  LAST_PAIR|"0123456789abcdefx": 1
+  "0123456789abcdefg": 2
+  _: 3
+ assert(calls==1&&got==2)

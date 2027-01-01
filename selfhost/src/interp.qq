@@ -405,9 +405,7 @@ exec_if_val(vm *Vm,id,rslot,rty uint,tail bool=false) uses alloc mem io sync net
  if d.eb_n > 0: exec_block_val(vm,d.eb_s,d.eb_n,rslot,rty,NO,tail)
 
 exec_match_val(vm *Vm,scrut,a_s,a_n,rslot,rty uint,tail bool=false) uses alloc mem io sync net:
- sm=vm.sm;sty=sm.einfo[scrut].ty
- is_ep=sty!=NO&&sty!=tys.T_ERR&&sm.tys[sty].kind==tys.K_PTR&&sm.tys[sm.tys[sty].a].kind==tys.K_ENUM
- if is_ep: sty=sm.tys[sty].a
+ sm=vm.sm;sty,is_ep=bk_match.subject(sm,scrut)
  sa=vm.temp_slot(sty)
  if vm.flow!=FL_NONE: return
  if is_ep {pa=eval_val(vm,scrut,NO);if vm.flow==FL_NONE: mem_copy(vm,sa,pa,vm.sm.ty_size(sty),0,vm.last_prov)}

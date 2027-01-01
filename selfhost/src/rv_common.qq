@@ -328,12 +328,6 @@ trap_if(g *RGen, f3, rs1, rs2, code uint) uses alloc:
 // Register allocation must account for the same implicit calls as emission.
 pkg inline_bytes(g *RGen) uint: if g.a.rv64: 32 else: 24
 
-pkg match_value(g *RGen,scrut uint) (uint,bool):
- ty=g.sm.einfo[scrut].ty
- if g.sm.is_ptr(ty) && g.sm.tys[g.sm.tys[ty].a].kind==K_ENUM:
-  return (g.sm.tys[ty].a,true)
- (ty,false)
-
 // Frame slots and projected places pass both offsets. Unknown raw addresses admit bytes only.
 emit_copy(g *RGen,dst,src,n uint,offsets uint=NO) uses alloc:
  if n==0||dst==src: return

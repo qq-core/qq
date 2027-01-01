@@ -326,8 +326,7 @@ emit_if_val(g *WGen, id, rslot, rty uint) uses alloc mem:
  end_blk(g)
 
 emit_match_val(g *WGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
- sty0 = g.sm.einfo[scrut].ty; is_pe = g.sm.is_ptr(sty0) && g.sm.tys[g.sm.tys[sty0].a].kind == tys.K_ENUM
- sty = if is_pe: g.sm.tys[sty0].a else: sty0; sslot = 0
+ sty,is_pe=bk_match.subject(g.sm,scrut);sslot=0
  // Match cleanups need a frame address even for scalar tags.
  has_imp=drop_plan.match_has_imp(g.sm,g.cur_fn,a_s,a_n)
  if !is_pe&&!has_imp&&is_scalar(g.sm,sty):

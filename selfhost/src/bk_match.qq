@@ -1,6 +1,16 @@
-/// Plan integer jump tables with source-order precedence.
+/// Match subjects, scalar comparisons and integer jump tables.
 
 import ast.*;import tys.*
+
+// String patterns read a pointer and length. A byte array supplies its inline storage as a read-only view.
+// Enum pointers instead match the value at the pointer.
+pkg subject(sm const *Sema,scrut uint) (uint,bool):
+ ty=sm.einfo[scrut].ty
+ if ty==NO||ty==T_ERR: return (ty,false)
+ t=&sm.tys[ty]
+ if t.kind==K_PTR&&sm.tys[t.a].kind==K_ENUM: return (t.a,true)
+ if t.kind==K_ARRAY&&t.a==T_U8: return (T_STR,false)
+ (ty,false)
 
 pkg struct Keys<T>: lo,hi,count,covered,cap uint,slots T[128]
 

@@ -300,10 +300,9 @@ pkg scan_if(g *AGen,sc *Scan,id,depth uint,tail bool=false):
  scan_stmts(g,sc,d.eb_s,d.eb_n,depth,ok_t)
 
 pkg scan_match(g *AGen,sc *Scan,scrut,a_s,a_n,depth uint):
- w=weight(depth);sty0=g.sm.einfo[scrut].ty
- sty=if g.sm.is_ptr(sty0)&&g.sm.tys[g.sm.tys[sty0].a].kind==K_ENUM: g.sm.tys[sty0].a else: sty0
+ w=weight(depth);sty,_=bk_match.subject(g.sm,scrut)
  expr.visit(g,sc,scrut,depth)
- if big_ty(g,sty)||(g.sm.is_str_like(sty0)&&!a64_opt2.short_match(g.sm,a_s,a_n)):
+ if big_ty(g,sty)||(g.sm.is_str_like(sty)&&!a64_opt2.short_match(g.sm,a_s,a_n)):
   sc.not_leaf=true
   call_pt(g,sc)
  if !is_sc(g,sty)&&g.sm.tys[sty].kind==K_ENUM&&g.sm.enums[g.sm.tys[sty].a].is_tagged: sc.needs_fp=true

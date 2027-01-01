@@ -343,8 +343,7 @@ try_emit_if_cinc(g *AGen,if_id uint) bool uses alloc mem:
  true
 /// Converts pairwise-disjoint scalar `match` counter arms (`pat => x++`) into branchless `cinc`.
 try_emit_match_cinc(g *AGen,scrut,a_s,a_n uint) bool uses alloc mem:
- sm=g.sm;sty0=sm.einfo[scrut].ty
- is_pe=sm.is_ptr(sty0)&&sm.tys[sm.tys[sty0].a].kind==tys.K_ENUM;sty=if is_pe: sm.tys[sty0].a else: sty0
+ sm=g.sm;sty,is_pe=bk_match.subject(sm,scrut)
  p=byte_count.Classes{}
  if !is_scalar(sm,sty)||sm.is_float(sty)||!byte_count.match_counts(sm,a_s,a_n,sm.is_signed(sty),&p): return false
  xrs uint[16]

@@ -99,12 +99,10 @@ pkg replace(g *CGen,ty,ptr,rhs uint) uses alloc mem:
  wb(g,'=');w_tm(g,rhs);w(g,";\n")
 
 pkg scrutinee(g *CGen,eid uint) uint uses alloc mem:
- ty=g.sm.einfo[eid].ty
+ ty,is_pe=bk_match.subject(g.sm,eid)
  if ty==tys.T_VOID: cval.emit_discard(g,eid)
- elif g.sm.is_ptr(ty)&&g.sm.tys[g.sm.tys[ty].a].kind==tys.K_ENUM:
-  indirect(g,eid,false)
-  return g.sm.tys[ty].a
- else: cval.emit_expr(g,eid)
+ elif is_pe: indirect(g,eid,false)
+ else: cval.emit_coerce(g,eid,ty)
  ty
 
 // Field parameters and with bindings need the qualifier of their declared pointer.
