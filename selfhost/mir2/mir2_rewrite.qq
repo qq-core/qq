@@ -150,6 +150,7 @@ struct Mark:
  live,zeros,recast Vec<bool>
  pending,returns Vec<uint>
  pairs Vec<Pair>
+ first_pair uint
  products bool
 
 Mark.need(n const *Numbers,id uint) uses alloc:
@@ -167,6 +168,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
  use owners=vec.zeros<uint>(m.code.len)
  negated=~0 as uint
  variable=false
+ first_pair=m.code.len
  for i,b in m.blocks:
   if blocks[i]==~0: continue
   if source=mir2_gvn.returned(m,g,n,terms,i):
@@ -195,15 +197,14 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
    a=&m.code[v.x]
    c=&m.code[v.y]
    literal=0 as uint
-   pair=Pair{}
-   if (op in ADD,SUB)&&(a.op==SHL||c.op==SHL):
+   pair=if (op in ADD,SUB)&&(a.op==SHL||c.op==SHL):
     scale=mir2_factor.scaled(m,id,v) else: continue
     literal=n.local[scale.literal]
-    pair=Pair{op=MUL x=scale.base y=scale.factor}
+    Pair{op=MUL x=scale.base y=scale.factor}
    elif a.op==BIT_AND&&c.op==BIT_AND:
     if op==SUB: continue
     word=_whole(m,n,a,c) else: continue
-    pair=Pair{op=COPY x=word y=word}
+    Pair{op=COPY x=word y=word}
    elif (a.op in BIT_OR,BIT_AND)||(c.op in BIT_OR,BIT_AND):
     result=_partition(op,a.op,c.op)
     if result==0: continue
@@ -212,16 +213,16 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     x=n.local[a.x]
     y=n.local[a.y]
     if !(x==n.local[c.x]&&y==n.local[c.y]||x==n.local[c.y]&&y==n.local[c.x]): continue
-    pair=Pair{op=result =x =y}
+    Pair{op=result =x =y}
    elif op==SUB&&a.op==INT_CAST&&c.op==INT_CAST:
     bits=mir2_sign.width(m,n,id,after,v,a,c) else: continue
-    pair=Pair{op=SHR x=m.code[a.x].x y=bits}
+    Pair{op=SHR x=m.code[a.x].x y=bits}
    else:
     if op==BIT_XOR:
      if a.op!=BIT_XOR||c.op!=BIT_XOR: continue
     elif op==BIT_OR||!(a.op in ADD,SUB)||!(c.op in ADD,SUB): continue
     found=_cancel(n,op,a,c) else: continue
-    pair=found
+    found
    if n.local[id]!=id||n.local[v.x]!=v.x||n.local[v.y]!=v.y: continue
    if !counted:
     // Include edge arguments and uses of equivalent local values.
@@ -243,8 +244,11 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
    // A field replaces its own shift. Other pairs can disturb the count register.
    if !variable&&pairs.len==0: variable=mir2_sign.has_variable_shift(m)
    if variable&&pair.op!=SHR: continue
-   if pairs.len==0: pairs.grow_fill(m.code.len,Pair{})
-   pairs[id]=pair
+   // Blocks cover consecutive instruction ranges. Only the suffix can contain a rewrite.
+   if pairs.len==0:
+    first_pair=id
+    pairs.grow_fill(m.code.len-id,Pair{})
+   pairs[id-first_pair]=pair
   for id in b.first..start: owners[id]=i
   if terms[i].kind in RET,BRANCH: need(n,terms[i].value)
  while pending.pop() as id:
@@ -274,8 +278,8 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     if (v.op in SUB,BIT_XOR)&&n.local[v.x]==n.local[v.y]:
      zero(m,id)
      continue
-    if pairs.len!=0&&pairs[id].op!=0:
-     p=pairs[id]
+    if id>=first_pair&&pairs[id-first_pair].op!=0:
+     p=pairs[id-first_pair]
      need(n,p.x)
      if p.op!=MUL&&(p.op!=SHR||m.code[p.y].op!=LIT): need(n,p.y)
      continue
@@ -463,8 +467,8 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
     if id==end+1&&roots.recast.len!=0&&roots.recast[i]:
      w.ids[id]=w.recast(m,out,end,v)
      continue
-    if roots.pairs.len!=0&&roots.pairs[id].op!=0:
-     p=roots.pairs[id]
+    if id>=roots.first_pair&&roots.pairs[id-roots.first_pair].op!=0:
+     p=roots.pairs[id-roots.first_pair]
      if p.op==COPY:
       w.ids[id]=w.ids[p.x]
       continue
