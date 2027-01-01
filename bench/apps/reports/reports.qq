@@ -11,12 +11,12 @@ Report.print(route str)!write uses io alloc:
  routes=map.new<str,uint>()
  reports=vec.new<Report>()
  for line in str.lines(input.as_str()):
-  sep=str.index_of_byte(line,'\t') else fail badint
-  fields=str.split_by(line[sep+1..],'\t')
-  route=line[..sep]
+  route,rest=str.split_once(line,"\t") else fail badint
+  fields=str.split_by(rest,'\t')
   status=fields.next_u64()?
   size=fields.next_u64()?
   latency=fields.next_u64()?
+  fields.next()==none else badint
   index=*routes.get_or_put(route,reports.len)
   if index==reports.len: reports.push(Report{})
   r=&reports[index]

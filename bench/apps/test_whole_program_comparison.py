@@ -22,48 +22,66 @@ ROOT = HERE.parents[1]
 QQ = shutil.which(os.environ.get("QQ_BIN", str(ROOT / "bin/qq")))
 
 
-@unittest.skipUnless(sys.platform == "linux" and Path("/dev/full").exists(), "needs /dev/full")
-class OutputFailureTest(unittest.TestCase):
-    report = b"/a\t200\t1\t8\n", b"/a\t1\t0\t1\t8\t8\t8\n"
-    stack = b"run;query 1\n", b"run\t1\t0\nrun;query\t1\t1\n"
+class ProgramTest(unittest.TestCase):
+    cases = {
+        "reports": (b"/\xff\t503\t3\t20\r\n/\xff\t200\t9\t5", b"/\xff\t2\t1\t12\t5\t20\t20\n"),
+        "stacks": (b"run;query 1\n", b"run\t1\t0\nrun;query\t1\t1\n"),
+        "links": (b'<input name=q>', b'{"links":[],"fields":[{"tag":"input","attrs":{"name":"q"},"text":""}]}\n'),
+        # A small result without a newline stays in Rust's stdout buffer until the final flush.
+        "terrain": (struct.pack("<IIBB", 2, 1, 1, 8), struct.pack("<II", 0, 8)),
+    }
 
-    def check_full(self, build, source_file, case, env=None):
-        data, expected = case
-        with TemporaryDirectory() as directory, open("/dev/full", "wb") as full:
-            source = Path(directory) / "input"
-            binary = Path(directory) / "program"
-            source.write_bytes(data)
-            subprocess.run([*build, "-o", binary, source_file], cwd=ROOT, env=env, check=True, timeout=60)
-            self.assertEqual(subprocess.check_output([binary, source], timeout=5), expected)
-            result = subprocess.run([binary, source], stdout=full, stderr=subprocess.PIPE, timeout=5)
-            self.assertGreater(result.returncode, 0, result.stderr)
-            return result
+    def check_program(self, name, lang, build=None, env=None):
+        source = runner.source_paths([name])[name][lang]
+        data, expected = self.cases[name]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input"
+            if build:
+                binary = Path(directory) / "program"
+                subprocess.run([*build, "-o", binary, source], cwd=ROOT, env=env, check=True, timeout=60)
+                cmd = [binary, path]
+            else:
+                cmd = [sys.executable, *runner.PYTHON_FLAGS, source, path]
+            path.write_bytes(data)
+            self.assertEqual(subprocess.check_output(cmd, timeout=5), expected)
+            if sys.platform == "linux" and Path("/dev/full").exists():
+                with open("/dev/full", "wb") as full:
+                    result = subprocess.run(cmd, stdout=full, stderr=subprocess.PIPE, timeout=5)
+                self.assertGreater(result.returncode, 0, result.stderr)
+                if lang == "qq":
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"write", result.stderr)
+            if name == "reports":
+                # A missing field must not consume the following row. The latency ends at the line boundary.
+                for row in (b"/broken\n/ok\t200\t1\t2\n", b"/extra\t200\t1\t2\t3\n", b"/extra\t200\t1\t2\t"):
+                    with self.subTest(row=row):
+                        path.write_bytes(row)
+                        result = subprocess.run(cmd, capture_output=True, timeout=5)
+                        self.assertGreater(result.returncode, 0, result.stdout)
 
     @unittest.skipUnless(QQ, "needs qq")
-    def test_qq_checks_stdout_writes(self):
-        links = b'<input name=q>', b'{"links":[],"fields":[{"tag":"input","attrs":{"name":"q"},"text":""}]}\n'
-        cases = {"reports": self.report, "stacks": self.stack, "links": links}
-        for name, paths in runner.source_paths(cases).items():
+    def test_qq_programs(self):
+        for name in ("reports", "stacks", "links"):
             with self.subTest(name=name):
-                result = self.check_full([QQ, "build", "--release"], paths["qq"], cases[name],
-                                         dict(os.environ, QQ_STD=str(ROOT / "std")))
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(b"write", result.stderr)
+                self.check_program(name, "qq", [QQ, "build", "--release"], dict(os.environ, QQ_STD=str(ROOT / "std")))
 
     @unittest.skipUnless(shutil.which("rustc"), "needs rustc")
-    def test_rust_terrain_checks_the_final_flush(self):
-        # A small binary result without a newline stays in the stdout buffer.
-        case = struct.pack("<IIBB", 2, 1, 1, 8), struct.pack("<II", 0, 8)
-        self.check_full(["rustc", "--edition=2024", "-C", "opt-level=3"], HERE / "terrain/terrain.rs", case)
+    def test_rust_programs(self):
+        for name in ("reports", "terrain"):
+            with self.subTest(name=name):
+                self.check_program(name, "Rust", ["rustc", "--edition=2024", "-C", "opt-level=3"])
 
     @unittest.skipUnless(shutil.which("go"), "needs Go")
-    def test_go_reports_checks_the_write(self):
+    def test_go_reports(self):
         env = dict(os.environ, **runner.GO_BUILD_OVERRIDES)
         version = subprocess.check_output(["go", "version"], text=True, env=env, timeout=10)
         release = re.search(r"\bgo(\d+)\.(\d+)", version)
-        if release and tuple(map(int, release.groups())) < (1, 23):
-            self.skipTest("maps.Keys needs Go 1.23")
-        self.check_full(["go", "build", "-trimpath"], HERE / "reports/reports.go", self.report, env)
+        if release and tuple(map(int, release.groups())) < (1, 24):
+            self.skipTest("bytes.Lines needs Go 1.24")
+        self.check_program("reports", "Go", ["go", "build", "-trimpath"], env)
+
+    def test_python_reports(self):
+        self.check_program("reports", "Python")
 
 
 class LinksOutputTest(unittest.TestCase):

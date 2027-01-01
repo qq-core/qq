@@ -31,10 +31,10 @@ fn main() -> io::Result<()> {
     let input = fs::read(env::args_os().nth(1).unwrap())?;
     let mut reports = HashMap::<&[u8], Report>::new();
     for line in input.split_inclusive(|&byte| byte == b'\n') {
-        let line = line
-            .strip_suffix(b"\r\n")
-            .or_else(|| line.strip_suffix(b"\n"))
-            .unwrap_or(line);
+        let line = match line.strip_suffix(b"\n") {
+            Some(body) => body.strip_suffix(b"\r").unwrap_or(body),
+            None => line,
+        };
         let mut fields = line.split(|&byte| byte == b'\t');
         let route = fields.next().unwrap();
         let mut next_number = || number(fields.next().unwrap());
@@ -44,6 +44,7 @@ fn main() -> io::Result<()> {
         }
         report.total += next_number();
         report.times.push(next_number());
+        assert!(fields.next().is_none(), "extra field");
     }
 
     let mut rows: Vec<_> = reports.into_iter().collect();

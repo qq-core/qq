@@ -25,15 +25,13 @@ func number(field []byte) uint64 {
 func collectReports(input []byte) map[string]*report {
 	reports := make(map[string]*report)
 	tab := []byte{'\t'}
-	for len(input) > 0 {
-		route, rest, _ := bytes.Cut(input, tab)
-		status, rest, _ := bytes.Cut(rest, tab)
-		size, rest, _ := bytes.Cut(rest, tab)
-		latency, rest, terminated := bytes.Cut(rest, []byte{'\n'})
-		input = rest
-		if terminated {
-			latency = bytes.TrimSuffix(latency, []byte{'\r'})
+	for line := range bytes.Lines(input) {
+		if n := len(line); line[n-1] == '\n' {
+			line = bytes.TrimSuffix(line[:n-1], []byte{'\r'})
 		}
+		route, fields, _ := bytes.Cut(line, tab)
+		status, fields, _ := bytes.Cut(fields, tab)
+		size, latency, _ := bytes.Cut(fields, tab)
 		r := reports[string(route)]
 		if r == nil {
 			r = &report{}
