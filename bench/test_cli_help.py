@@ -391,9 +391,10 @@ def check_stage0_topics(qq, qqc, root):
         forwarded = run(seed, "help", topic)
         assert forwarded == direct, (topic, forwarded)
 
-    if b"qq dap " not in run(seed, "--help")[1]:
-        raise AssertionError("missing dap in seed usage")
-    for cmd in ("dap", "check", "sigs", "init", "test", "build", "run"):
+    usage = run(seed, "--help")[1]
+    for cmd in ("dap", "profile", "check", "sigs", "init", "test", "build", "run"):
+        if f"qq {cmd} ".encode() not in usage:
+            raise AssertionError(f"missing {cmd} in seed usage")
         page = run(pure, "help", cmd)
         if page[0] or page[2] or not page[1].startswith(f"usage: qq {cmd} ".encode()):
             raise AssertionError((cmd, page))

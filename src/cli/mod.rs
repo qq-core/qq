@@ -122,7 +122,7 @@ fn print_usage(stdout: Option<&mut Output>) {
         ")\n\n\
          Usage:\n  \
            qq init [--lib] <name> [--json]\n  \
-           qq c|d|m|s|t|v|x|serve [...] | qq doctor [--json] | qq bench [...] (via bin/qq)\n  \
+           qq c|d|m|s|t|v|x|serve [...] | qq doctor [--json] | qq bench [...] | qq profile [...] (via bin/qq)\n  \
            qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE (via bin/qq)\n  \
            qq update [--check | --version X.Y.Z] [--json] (via bin/qq)\n  \
            qq explain E### [--json] (via bin/qq)\n  \
