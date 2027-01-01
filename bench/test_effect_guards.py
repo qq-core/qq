@@ -183,6 +183,13 @@ def check(tool, base, seed, home):
         assert set(work.iterdir()) == {source, sentinel}, (args, list(work.iterdir()))
         return p.stdout
 
+    if not seed:
+        # The verifier sees the adapters before a test driver binds them.
+        source.write_text(IMPORT + "main() uses alloc: use files=mock.mem_fs()\n", encoding="utf-8")
+        report = json.loads(run("verify", "--brief", "--json", source))
+        if report["disproved"] != 0:
+            raise AssertionError(report)
+
     for body, line, col in DENIED:
         source.write_text(IMPORT + body, encoding="utf-8")
         row = json.loads(run("check", "--json", source, code=1))

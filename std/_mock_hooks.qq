@@ -403,9 +403,7 @@ _raw_chmod(p str) int uses state sync io alloc:
  chmod_exec(p)
 
 // The test driver binds the consuming filesystem ABI adapter with the guards.
-_publish_owned(b str.Buf) str:
- assert(false)
- ""
+_publish_owned(b str.Buf) str: trap()
 
 _raw_read_dir(p str) ?str uses state sync io alloc:
  _lock()
