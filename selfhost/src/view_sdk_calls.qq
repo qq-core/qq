@@ -131,7 +131,7 @@ pkg function(mod,name str) (uint,uint):
    if mod=="gzip":
     if has_name(name,"compress compress_str deflate deflate_str"): return (NO,91)
     if has_name(name,"decompress decompress_single decompress_str inflate inflate_str"): return (1,91)
-    if name in "decompress_into","inflate_into": return (0,0)
+    if has_name(name,"decompress_into decompress_single_into inflate_into"): return (0,0)
     if name in "decompress_to","verify": return (2,0)
    if mod=="html":
     if has_name(name,"decode lower trim"): return (NO,1)
