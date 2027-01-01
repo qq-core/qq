@@ -146,9 +146,9 @@ CHECKSUMS = {
 }
 
 
-def bench_kernel(name, binaries, runs=5):
+def bench_kernel(name, binaries, runs=5, *, args=()):
     expected = CHECKSUMS[name]
-    results = bench_group({key: [exe] for key, exe in binaries.items()}, runs)
+    results = bench_group({key: [exe, *args] for key, exe in binaries.items()}, runs)
     outputs = {}
     for key, (_, _, p) in results.items():
         output = p.stdout[:-1] if p.stdout.endswith("\n") else p.stdout
