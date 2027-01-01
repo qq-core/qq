@@ -6,8 +6,6 @@ import mir2/signatures: Signatures
 import mir2/verify
 import mir_bridge: Body
 import x64_asm.*
-import mir/mir_ir: BOUNDS
-import mir/mir_flow
 
 struct Reader: m const *ir.Mir,at uint
 
@@ -72,7 +70,7 @@ Reader.read(view uint,fixes const []Fix) ?Read:
  first=if fixes.len==0: 0 else: fixes[0].a
  mixed=false
  for f in fixes:
-  if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+  if f.kind!=FX_TRAP||(f.a&255)!=ir.TRAP_BOUNDS: return none
   if f.a!=first: mixed=true
  if mixed&&fixes.len!=n: return none
  out=Read{width=n =dynamic}

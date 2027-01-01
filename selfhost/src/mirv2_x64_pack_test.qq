@@ -4,8 +4,6 @@ import prs
 import chk
 import mir2/ir
 import mir2/storage: Storage
-import mir/mir_flow
-import mir/mir_ir: BOUNDS
 import x64_asm: Fix,FX_TRAP
 
 test "MirV2 keeps the first failing byte and rejects a changed read":
@@ -28,7 +26,7 @@ main() uses io: print_u(word(0,arg(1))+gap(0,arg(1))+extra(0,arg(1)))
  use live=vec.filled(sm.fns.len,true)
  use t=mirv2_native_ssa.declare(&sm,live[..],bytes=true)
  text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
- code=mir_flow.trap_code(BOUNDS)
+ code=ir.TRAP_BOUNDS
  bare=Fix{kind=FX_TRAP off=8 a=code}
  first=Fix{kind=FX_TRAP off=8 a=code|(2<<32)}
  next=Fix{kind=FX_TRAP off=20 a=code|(3<<32)}

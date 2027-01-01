@@ -7,8 +7,6 @@ import mir2/storage: Storage
 import mir2/signatures: Signatures
 import mir_bridge: Body
 import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP,R10
-import mir/mir_ir: BOUNDS
-import mir/mir_flow
 import verify_x64_decode: XK_MUL,XK_XMM_LOAD,XK_XMM_STORE,XK_JMP
 
 // PMOVMSKB and MOVMSKPS/PD write integer registers, so the vector
@@ -63,7 +61,7 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
   if !_direct(text,c.pos[fid],fixes): return none
  elif !literal:
   for f in fixes:
-   if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+   if f.kind!=FX_TRAP||(f.a&255)!=ir.TRAP_BOUNDS: return none
  use raw=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none

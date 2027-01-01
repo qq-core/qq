@@ -2,8 +2,6 @@
 /// Replay the exact helper and the caller before dropping any of its calls.
 import ast: NO
 import tys: Sema,T_U64,T_U8
-import mir/mir_flow
-import mir/mir_ir: BOUNDS
 import mir2/ir
 import mir2/types: U64,U8
 import mir2/signatures: Signatures
@@ -20,7 +18,7 @@ _callee(fixes const []Fix) ?uint:
   if f.kind==FX_FN:
    if f.a==NO||id!=NO&&id!=f.a: return none
    id=f.a
-  elif f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+  elif f.kind!=FX_TRAP||(f.a&255)!=ir.TRAP_BOUNDS: return none
  if id==NO: return none
  id
 

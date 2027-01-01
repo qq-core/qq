@@ -1,6 +1,5 @@
 import ast
-import mir/mir_flow
-import mir/mir_ir: BOUNDS,DIV_ZERO
+import mir2/ir
 import x64_asm: Fix,FX_TRAP,FX_FN
 
 const SOURCE=r"other(a,b uint) (uint,uint): (a+b,a*b)
@@ -37,7 +36,7 @@ _check(src str,expected bool) uses alloc mem:
  use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
  start=37
  text="\x0f\x83\0\0\0\0\xe8\0\0\0\0PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
- check=Fix{kind=FX_TRAP a=mir_flow.trap_code(BOUNDS) off=start+2}
+ check=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=start+2}
  call=Fix{kind=FX_FN a=pair off=start+7}
  // Both successful selection and late rejection must retire the helper.
  mark=c.table.param_types.len
@@ -61,7 +60,7 @@ _check(src str,expected bool) uses alloc mem:
  call.off++
  assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call])==none)
  call.off--
- check.a=mir_flow.trap_code(DIV_ZERO)
+ check.a=ir.TRAP_DIV_ZERO
  assert(mirv2_x64_pair.select(&sm,&c.table,fold,start,text,[check,call])==none)
 
 test "MirV2 checks the actual pair definition and both fixups before selecting a byte fold":

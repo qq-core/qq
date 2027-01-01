@@ -1,7 +1,6 @@
 import ast
 import x64_asm: FX_TRAP,CC_B
-import mir/mir_flow
-import mir/mir_ir: BOUNDS
+import mir2/ir
 
 // Writing the variable used as the range bound must leave the saved
 // stop intact. Additional updates to an ordinal must stay scalar.
@@ -56,7 +55,7 @@ _budget(sm *tys.Sema,fid,sites,size uint) uses alloc mem:
  n=sm.fns.len
  g=x64_gen.XGen{=sm fn_pos=vec.zeros<uint>(n) mir_callers=vec.zeros<bool>(n)}
  g.mir_callers[fid]=true
- key=0x135700|mir_flow.trap_code(BOUNDS)
+ key=0x135700|ir.TRAP_BOUNDS
  x64_vec.pmovmskb(&g.a,0,0)
  for i..sites:
   off=g.a.jcc_trap(CC_B)

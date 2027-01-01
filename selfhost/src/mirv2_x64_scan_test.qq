@@ -1,8 +1,7 @@
 import ast
 import mirv2_x64
 import x64_asm: Fix,FX_TRAP,FX_FN
-import mir/mir_flow
-import mir/mir_ir: BOUNDS,DIV_ZERO
+import mir2/ir
 
 // Give the selector a fixed budget independently of earlier layout choices.
 _select(src str,expected bool) uses alloc mem io:
@@ -15,14 +14,14 @@ _select(src str,expected bool) uses alloc mem io:
  for i in 0..sm.fns.len:
   if sm.fns[i].name!="scan": continue
   text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
-  bounds=Fix{kind=FX_TRAP a=mir_flow.trap_code(BOUNDS) off=8}
+  bounds=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=8}
   use body=mirv2_x64.select(&sm,&c,i,text,[bounds]) else:
    assert(!expected)
    return
   assert(expected&&body.fixes.len==0&&body.code.len<text.len)
   assert(mirv2_x64.select(&sm,&c,i,text[..8],[])==none)
   assert(mirv2_x64.select(&sm,&c,i,text,[Fix{kind=FX_FN off=8}])==none)
-  bounds.a=mir_flow.trap_code(DIV_ZERO)
+  bounds.a=ir.TRAP_DIV_ZERO
   assert(mirv2_x64.select(&sm,&c,i,text,[bounds])==none)
   return
  assert(false)

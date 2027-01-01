@@ -7,8 +7,6 @@ import mir2/types: U8,U64
 import mir2/storage: Storage
 import mir2/signatures: Signatures,VIEW_SHARED
 import mir2/verify
-import mir/mir_ir: BOUNDS
-import mir/mir_flow
 import mir_bridge: Body
 import x64_asm.*
 
@@ -274,7 +272,7 @@ pkg declare(sm *Sema,live const []bool) Signatures uses alloc mem:
 pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
  if fid>=t.entries.len||!t.entries[fid].present||t.entries[fid].result==U64: return none
  for f in fixes:
-  if f.kind!=FX_FN&&(f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS)): return none
+  if f.kind!=FX_FN&&(f.kind!=FX_TRAP||(f.a&255)!=ir.TRAP_BOUNDS): return none
  sites=mirv2_x64_sites.direct(text,start,fixes,FX_TRAP,inlined=true) else: return none
  use layouts=Storage{}
  result=mirv2_bridge_record.element_type(sm,&layouts,sm.fns[fid].ret) else: return none
