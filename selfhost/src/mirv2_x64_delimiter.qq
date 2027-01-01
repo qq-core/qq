@@ -43,27 +43,31 @@ _proven(g *XGen,sid uint,p bk_scan.Prefix) bool uses alloc mem:
  plan=mir2_byte_scan.plan(&m,&table,0) else: return false
  plan.view==p.view&&plan.start==1-p.view&&plan.needle==p.ch
 
-// Retesting the delimiter is redundant only on the same length,
-// byte address and literal, with no effects before the increment.
+_retest(sm *Sema,id uint,p bk_scan.Prefix) bool:
+ cmp=sm.ctx.exprs[id]
+ if cmp.kind!=EK_BINARY||cmp.a!=BO_EQ: return false
+ load=sm.ctx.exprs[cmp.b]
+ if load.kind!=EK_INDEX||load.flag||!is_local(sm,load.a,p.view)||!is_local(sm,load.b,p.index): return false
+ if sm.einfo[cmp.b].ty!=T_U8||!(sm.ctx.exprs[cmp.c].kind in EK_CHAR,EK_INT): return false
+ key=bk_util.const_u64(sm,cmp.c)
+ key.ok&&key.v==p.ch
+
+// Only a match can exit the search with the cursor below this length.
+// The source may also retest the same byte before advancing.
 _advance(sm *Sema,sid uint,p bk_scan.Prefix) bool:
  st=sm.ctx.stmts[sid]
  if st.kind!=SK_IF||drop_plan.stmt_acts(sm,sid).1!=0: return false
  d=sm.ctx.ifs[st.a]
  if d.has_bind||d.eb_n!=0||d.el_n!=0||d.th_n!=1||drop_plan.branch_act(sm,drop_plan.BR_IF,st.a)!=NO: return false
  both=sm.ctx.exprs[d.cond]
- if both.kind!=EK_BINARY||both.a!=BO_LAND: return false
- guard=sm.ctx.exprs[both.b]
+ if both.kind!=EK_BINARY: return false
+ retest=both.a==BO_LAND
+ guard=if retest: sm.ctx.exprs[both.b] else: both
  if guard.kind!=EK_BINARY||guard.a!=BO_LT||!is_local(sm,guard.b,p.index): return false
  field=sm.ctx.exprs[guard.c]
  len=sm.einfo[guard.c]
  if field.kind!=EK_FIELD||len.rk!=RK_SLICE_LEN||len.r1!=NO||!is_local(sm,field.a,p.view): return false
- cmp=sm.ctx.exprs[both.c]
- if cmp.kind!=EK_BINARY||cmp.a!=BO_EQ: return false
- load=sm.ctx.exprs[cmp.b]
- if load.kind!=EK_INDEX||load.flag||!is_local(sm,load.a,p.view)||!is_local(sm,load.b,p.index): return false
- if sm.einfo[cmp.b].ty!=T_U8||!(sm.ctx.exprs[cmp.c].kind in EK_CHAR,EK_INT): return false
- key=bk_util.const_u64(sm,cmp.c)
- if !key.ok||key.v!=p.ch: return false
+ if retest&&!_retest(sm,both.c,p): return false
  lhs=byte_count.inc_lhs(sm,d.th_s,1)
  if lhs==NO||!is_local(sm,lhs,p.index): return false
  inc=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
@@ -109,9 +113,10 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  p=bk_scan.prefix(sm,st) else: return 0
  if p.view>1||p.limit!=NO||!_home(g,p.index): return 0
  dst=_saved(g,s,n,p)
+ advance=dst!=NO||n>=2&&_advance(sm,sm.ctx.ids[s+1],p)
  // An embedded loop claims the enclosing machine function. Leave a
  // plain search eligible for a shorter frameless replacement.
- if dst==NO&&mir_flow.eligible(sm,g.cur_fn,mir_x64_emit.MAX_LOCALS,option=true): return 0
+ if !advance&&mir_flow.eligible(sm,g.cur_fn,mir_x64_emit.MAX_LOCALS,option=true): return 0
  split=x64_sroa.is_sp_param(g,p.view)
  if split:
   if !_home(g,g.sp_ptr[p.view])||!_home(g,g.sp_len[p.view]): return 0
@@ -119,7 +124,7 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  if !_proven(g,sid,p): return 0
  x64_cfi.statement(g,g.sm.ctx.stmts[sid])
  i=g.loc_reg[p.index]
- if i==0||dst!=NO:
+ if i==0:
   ld_loc(g,RAX,p.index,T_U64)
   i=RAX
  len=RCX
@@ -127,20 +132,20 @@ pkg emit(g *XGen,s,n uint) uint uses alloc mem:
  if split:
   l=g.sp_len[p.view]
   b=g.sp_ptr[p.view]
-  if dst==NO&&g.loc_reg[l]!=0: len=g.loc_reg[l]
+  if g.loc_reg[l]!=0: len=g.loc_reg[l]
   else: ld_loc(g,RCX,l,T_U64)
-  if dst==NO&&g.loc_reg[b]!=0: base=g.loc_reg[b]
+  if g.loc_reg[b]!=0: base=g.loc_reg[b]
   else: ld_loc(g,RDX,b,T_U64)
  else:
   ld64_fp(g,RCX,g.loc_off[p.view]-8)
   ld64_fp(g,RDX,g.loc_off[p.view])
- if dst==NO: _search(&g.a,base,len,i,p.ch)
- else:
-  mirv2_x64_scan.loop(&g.a,RAX,p.ch,false)
-  // Restoring the length to the negative offset carries exactly on a
-  // hit. The saved position uses a move, which preserves that carry.
-  st_loc(g,RAX,dst,T_U64)
-  g.a.adc_i0(RAX)
+ _search(&g.a,base,len,i,p.ch)
+ if advance:
+  // A hit leaves the cursor below the bound. Save the old index
+  // with a move so the carry from the comparison still counts it.
+  g.a.cmp(i,len)
+  if dst!=NO: st_loc(g,i,dst,T_U64)
+  g.a.adc_i0(i)
  if i==RAX: st_loc(g,RAX,p.index,T_U64)
  mirv2_x64_index.note(g)
- if dst!=NO: 3 else: 1
+ if dst!=NO: 3 elif advance: 2 else: 1

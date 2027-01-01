@@ -13,7 +13,25 @@ main() uses io:
 ","IF",tail)
  _verify(text.as_str(),selected)
 
-_verify(src str,selected bool) uint uses alloc mem io:
+// These small functions keep the cursor and saved position in registers.
+// A conditional increment elsewhere can also use ADC with a zero operand.
+_consumes(code str,saved bool) bool uses alloc:
+ for i..16:
+  use a=x64_asm.Asm{}
+  a.adc_i0(i)
+  rest=code
+  while at=str.find(rest,a.code.as_str()):
+   if at>=3:
+    for r..16:
+     if i==r: continue
+     use prev=x64_asm.Asm{}
+     if saved: prev.mov_rr(r,i)
+     else: prev.cmp(i,r)
+     if rest[at-3..at]==prev.code.as_str(): return true
+   rest=rest[at+a.code.len..]
+ false
+
+_verify(src str,selected bool,saved bool=true) uint uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="delimiter.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -22,8 +40,7 @@ _verify(src str,selected bool) uint uses alloc mem io:
  assert(image.ok&&receipt.verify_bytes("x86_64-linux",image.data.as_str()).ok)
  // Whole-function selection can also cover an uncombined loop.
  code=image.data.as_str()
- assert(str.contains(code,"\x80\x3c\x02\x0a")==selected)
- assert(str.contains(code,"\x48\x83\xd0\x00")==selected)
+ assert(_consumes(code,saved)==selected)
  if selected: assert(count!=0)
  count
 
@@ -50,3 +67,20 @@ main() uses io:
  print_u(f(arg(3),arg(2),arg(1).len) as uint)
 ","VIEW",source)
   assert((_verify(src.as_str(),false)!=0)==(source=="data"))
+
+test "a search can advance on its length check with or without a saved index":
+ _selector("if pos<data.len: pos++",true)
+ _selector("if pos<other.len: pos++",false)
+ _selector("if pos<=data.len: pos++",false)
+ _selector("if pos<data.len: hi++",false)
+ _selector("if pos==0: hi++",false)
+ for op in ["<","<="]:
+  use src=str.replace_all(r"next(data str,pos uint) uint:
+ while pos<data.len&&data[pos]!=10: pos++
+ if posOPdata.len: pos+=1
+ pos
+main() uses io:
+ f fn(str,uint) uint=next
+ print_u(f(arg(1),arg(2).len))
+","OP",op)
+  _=_verify(src.as_str(),op=="<",saved=false)

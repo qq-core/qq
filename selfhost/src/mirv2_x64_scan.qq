@@ -62,17 +62,13 @@ _count(m const *ir.Mir,table const *Signatures,fid,view uint) ?(uint,uint,uint) 
  if end.params!=1||end.end!=end.first+1||end.term.kind!=ir.RET||end.term.value!=end.first: return none
  (p.needle,m.args[e.first],m.args[e.first+1])
 
+// An unsigned borrow means at least one byte remains. The offset
+// from the end then reaches zero exactly after the last valid byte.
+// Adding the length back also recovers an out-of-range start.
 _loop(a *Asm,view,i,needle uint,count bool) uses alloc:
  src=x64_rt_linux.arg_reg(false,view)
  a.load(RCX,src,8,8)
  a.load(RDX,src,0,8)
- loop(a,i,needle,count)
- a.ret_()
-
-// An unsigned borrow means at least one byte remains. The offset
-// from the end then reaches zero exactly after the last valid byte.
-// Adding the length back also recovers an out-of-range start.
-pkg loop(a *Asm,i,needle uint,count bool) uses alloc:
  a.sub(i,RCX)
  a.jcc_rel8(CC_AE,0)
  empty=a.pos()
@@ -93,6 +89,7 @@ pkg loop(a *Asm,i,needle uint,count bool) uses alloc:
  if !count:
   a.code[hit-1]=(a.pos()-hit) as byte
   a.add(RAX,RCX)
+ a.ret_()
 
 pkg emit(m const *ir.Mir,table const *Signatures,fid,view uint,text str) ?Body uses alloc:
  use a=Asm{}
