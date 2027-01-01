@@ -7,11 +7,14 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+from pathlib import Path
 
 if __package__:
-    from .measure import BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench, bench_kernel, host, peak_rss, require_tools, run
+    from .measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
+                          host, peak_rss, require_tools, run)
 else:
-    from measure import BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench, bench_kernel, host, peak_rss, require_tools, run
+    from measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
+                         host, peak_rss, require_tools, run)
 
 QQ = os.environ.get("QQ_BIN", os.path.join(ROOT, "bin", "qq"))
 
@@ -555,18 +558,23 @@ def gen_synthetic(tmp, n_fns, tag):
         )
         rs.append(
             f"fn fn_{k}(x:u64)->u64{{\n let a=x.wrapping_add({k});\n let b=a.wrapping_mul(3).wrapping_add(1);\n"
-            f" let mut c=b^(a>>2);\n if c>100{{c=c.wrapping_sub(50);}}\n for i in 0..4{{c=c.wrapping_add(i+{k});}}\n c\n}}\n"
+            " let mut c=b^(a>>2);\n if c>100{c=c.wrapping_sub(50);}\n"
+            f" for i in 0..4{{c=c.wrapping_add(i+{k});}}\n c\n}}\n"
         )
     qq.append("main() uses io:\n s=0\n" + "".join(f" s+=fn_{k}({k})\n" for k in range(n_fns)) + " print_u(s)\n")
-    c.append("int main(void){\n uint64_t s=0;\n" + "".join(f" s+=fn_{k}({k});\n" for k in range(n_fns)) + ' printf("%" PRIu64 "\\n",s);\n return 0;\n}\n')
-    rs.append("fn main(){\n let mut s:u64=0;\n" + "".join(f" s=s.wrapping_add(fn_{k}({k}));\n" for k in range(n_fns)) + ' println!("{}",s);\n}\n')
+    c.append("int main(void){\n uint64_t s=0;\n" + "".join(f" s+=fn_{k}({k});\n" for k in range(n_fns))
+             + ' printf("%" PRIu64 "\\n",s);\n return 0;\n}\n')
+    rs.append("fn main(){\n let mut s:u64=0;\n" + "".join(f" s=s.wrapping_add(fn_{k}({k}));\n" for k in range(n_fns))
+              + ' println!("{}",s);\n}\n')
+    return write_sources(tmp, tag, {"qq": "".join(qq), "c": "".join(c), "rs": "".join(rs)})
+
+
+def write_sources(tmp, tag, sources):
     paths = {}
-    for ext, parts in (("qq", qq), ("c", c), ("rs", rs)):
-        text = "".join(parts)
-        p = os.path.join(tmp, f"{tag}.{ext}")
-        with open(p, "w") as f:
-            f.write(text)
-        paths[ext] = (p, text.count("\n"))
+    for ext, text in sources.items():
+        path = Path(tmp) / f"{tag}.{ext}"
+        path.write_text(text, encoding="utf-8")
+        paths[ext] = (str(path), text.count("\n"))
     return paths
 
 
@@ -604,14 +612,14 @@ def count_tokens():
         "out[k]={qq:enc.encode(v.qq).length,c:enc.encode(v.c).length,rs:enc.encode(v.rs).length};}"
         "console.log(JSON.stringify(out));"
     )
-    p = subprocess.run(["node", "-e", js, os.path.abspath(module)], input=json.dumps(PROGS), check=True, capture_output=True, text=True)
-    return json.loads(p.stdout)
+    cmd = ["node", "-e", js, os.path.abspath(module)]
+    return json.loads(subprocess.run(cmd, input=json.dumps(PROGS), check=True, capture_output=True, text=True).stdout)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", default=QQ, help="Compiler path (defaults to QQ_BIN or bin/qq)")
-    parser.add_argument("--targets", action="store_true", help="Include extra compiler targets and Wasm timings in Node")
+    parser.add_argument("--targets", action="store_true", help="Include extra targets and Wasm timings in Node")
     parser.add_argument("--keep-dir", help="Save selected binaries and generated C here")
     args = parser.parse_args()
     compiler = os.path.abspath(shutil.which(args.qq) or args.qq)
@@ -634,34 +642,35 @@ def main():
         return [compiler, "build", "--release", *flags, src, "-o", out]
 
     with tempfile.TemporaryDirectory(prefix="qq_suite_") as tmp:
-        # 1. Compile time
-        bc = os.path.join(tmp, "bench.c")
-        brs = os.path.join(tmp, "bench.rs")
-        open(bc, "w").write(BENCH_SMALL_C)
-        open(brs, "w").write(BENCH_SMALL_RS)
-        bench_loc = len(open(BENCH_QQ).read().splitlines())
+        small = write_sources(tmp, "bench", {"c": BENCH_SMALL_C, "rs": BENCH_SMALL_RS})
+        bench_loc = len(Path(BENCH_QQ).read_text(encoding="utf-8").splitlines())
         s1 = gen_synthetic(tmp, 125, "syn1k")
         s5 = gen_synthetic(tmp, 625, "syn5k")
 
         workloads = [
-            (f"bench ({bench_loc} LOC)", BENCH_QQ, bc, brs, "sb", 7),
-            (f"1k LOC (125 fns: qq {s1['qq'][1]}, c {s1['c'][1]}, rs {s1['rs'][1]})", s1["qq"][0], s1["c"][0], s1["rs"][0], "s1", 5),
-            (f"5k LOC (625 fns: qq {s5['qq'][1]}, c {s5['c'][1]}, rs {s5['rs'][1]})", s5["qq"][0], s5["c"][0], s5["rs"][0], "s5", 5),
+            (f"bench ({bench_loc} LOC)", BENCH_QQ, small["c"][0], small["rs"][0], "sb", "4058996834886834854"),
+            (f"1k LOC (125 fns: qq {s1['qq'][1]}, c {s1['c'][1]}, rs {s1['rs'][1]})",
+             s1["qq"][0], s1["c"][0], s1["rs"][0], "s1", "73039"),
+            (f"5k LOC (625 fns: qq {s5['qq'][1]}, c {s5['c'][1]}, rs {s5['rs'][1]})",
+             s5["qq"][0], s5["c"][0], s5["rs"][0], "s5", "1930759"),
         ]
-        print("## 1. Compile Time (ms)\n")
-        for title, pq, pc, pr, tag, runs in workloads:
-            print(f"### {title} (1 warmup + {runs} runs)\n")
-            print("| Compiler | Median (ms) | Min (ms) |")
-            print("|---|---:|---:|")
-            cmds = [
-                ("qq", build(pq, f"{tmp}/{tag}_qq")),
-                ("clang -O0", ["clang", "-O0", pc, "-o", f"{tmp}/{tag}_c0"]),
-                ("clang -O3", ["clang", "-O3", pc, "-o", f"{tmp}/{tag}_c3"]),
-                ("rustc -C opt-level=0", ["rustc", "-C", "opt-level=0", pr, "-o", f"{tmp}/{tag}_r0"]),
-                (rust, [*RUST_OPT, pr, "-o", f"{tmp}/{tag}_r3"]),
-            ]
-            for label, cmd in cmds:
-                med, mn, _ = bench(cmd, runs=runs, warmup=1)
+        print("## 1. Compile Time (ms)\n\nOne warmup and ten interleaved rounds. Output checks are untimed.\n")
+        for title, pq, pc, pr, tag, expected in workloads:
+            cmds = {
+                "qq": build(pq, f"{tmp}/{tag}_qq"),
+                "clang -O0": ["clang", "-O0", pc, "-o", f"{tmp}/{tag}_c0"],
+                "clang -O3": ["clang", "-O3", pc, "-o", f"{tmp}/{tag}_c3"],
+                "rustc -C opt-level=0": ["rustc", "-C", "opt-level=0", pr, "-o", f"{tmp}/{tag}_r0"],
+                rust: [*RUST_OPT, pr, "-o", f"{tmp}/{tag}_r3"],
+            }
+            results = bench_group(cmds, runs=10, warmup=1)
+            for label, cmd in cmds.items():
+                out = run([cmd[-1]]).stdout
+                if out != expected + "\n":
+                    raise RuntimeError(f"{title} {label} printed {out!r}, expected {expected}")
+            print(f"### {title} (checksum {expected})\n")
+            print("| Compiler | Median (ms) | Min (ms) |\n|---|---:|---:|")
+            for label, (med, mn, _) in results.items():
                 print(f"| `{label}` | {med:.2f} | {mn:.2f} |")
             print()
 
@@ -687,10 +696,8 @@ def main():
         print("|---|---:|---:|---:|---:|")
         wasm_rows = []
         for name, srcs in PROGS.items():
-            pq, pc, pr = (os.path.join(tmp, f"{name}.{e}") for e in ("qq", "c", "rs"))
-            open(pq, "w").write(srcs["qq"])
-            open(pc, "w").write(srcs["c"])
-            open(pr, "w").write(srcs["rs"])
+            sources = write_sources(tmp, name, srcs)
+            pq, pc, pr = (sources[ext][0] for ext in ("qq", "c", "rs"))
             b_qq, b_c, b_r = (os.path.join(tmp, f"{name}_{s}") for s in ("qq", "c", "r"))
             run(build(pq, b_qq))
             run(["clang", "-O3", pc, "-o", b_c])
@@ -734,20 +741,17 @@ def main():
         print("| Program | " + " | ".join(f"`{label}`" for label in labels) + " |")
         print("|---|" + "---:|" * len(labels))
         for name, srcs in (("hello", HELLO), ("mix_work", PROGS["mix_work"])):
-            pq, pc, pr = (os.path.join(tmp, f"sz_{name}.{e}") for e in ("qq", "c", "rs"))
-            open(pq, "w").write(srcs["qq"])
-            open(pc, "w").write(srcs["c"])
-            open(pr, "w").write(srcs["rs"])
+            sources = write_sources(tmp, f"sz_{name}", srcs)
+            pq, pc, pr = (sources[ext][0] for ext in ("qq", "c", "rs"))
             outs = [
                 build(pq, f"{tmp}/sz_{name}_qq"),
                 ["clang", "-O3", pc, "-o", f"{tmp}/sz_{name}_c"],
                 [*RUST_OPT, pr, "-o", f"{tmp}/sz_{name}_r"],
                 [*rust_lto, pr, "-o", f"{tmp}/sz_{name}_rs"],
             ]
-            sizes = []
             for cmd in outs:
                 run(cmd)
-                sizes.append(f"{os.path.getsize(cmd[-1]):,}")
+            sizes = [f"{os.path.getsize(cmd[-1]):,}" for cmd in outs]
             print(f"| `{name}` | " + " | ".join(sizes) + " |")
         print("\nSizes cover the output files only. Shared libraries are excluded.\n")
 
@@ -768,18 +772,16 @@ def main():
                 )
             print()
 
-
         if args.targets:
             print("## Additional compiler targets\n")
-            print("| Source | Operation | Runs after one warmup | Median (ms) | Min (ms) |")
-            print("|---|---|---:|---:|---:|")
+            print("| Source | Operation | Runs after one warmup | Median (ms) | Min (ms) |\n|---|---|---:|---:|---:|")
             targets = (other, "wasm32")
-            for title, pq, _, _, tag, runs in workloads:
-                cmds = [("check", [compiler, "check", pq])]
-                cmds.extend((f"build --release -t {t}", build(pq, f"{tmp}/{tag}_{t}", t)) for t in targets)
-                for label, cmd in cmds:
-                    med, mn, _ = bench(cmd, runs=runs, warmup=1)
-                    print(f"| {title} | `{label}` | {runs} | {med:.2f} | {mn:.2f} |")
+            for title, pq, _, _, tag, _ in workloads:
+                cmds = {"check": [compiler, "check", pq]}
+                for target in targets:
+                    cmds[f"build --release -t {target}"] = build(pq, f"{tmp}/{tag}_{target}", target)
+                for label, (med, mn, _) in bench_group(cmds, runs=rounds, warmup=1).items():
+                    print(f"| {title} | `{label}` | {rounds} | {med:.2f} | {mn:.2f} |")
             print("\n| Target | 5k LOC peak RSS (bytes) | hello (bytes) | mix_work (bytes) |")
             print("|---|---:|---:|---:|")
             for target in targets:
