@@ -9,6 +9,8 @@ import std/testing
 const _MAX_CERT_BYTES=1_048_576
 /// Maximum number of certificates accepted in one parsed chain.
 const MAX_CHAIN_DEPTH=16
+const _VERSION="\xa0\x03\x02\x01\x02"
+const _TRUE="\x01\x01\xff"
 const _OID_BASIC="\x55\x1d\x13"
 const _OID_KU="\x55\x1d\x0f"
 const _OID_EKU="\x55\x1d\x25"
@@ -92,9 +94,8 @@ _basic(s str,t _tls_der.Tlv) ?(bool,int):
  if t.tag!=0x30: return none
  p=t.head;ca=false;path=-1
  if p<t.end&&s[p]==1:
-  b=_tls_der.read_tlv(s,p,t.end)?
-  if b.end-b.head!=1||s[b.head]!=0xff: return none
-  ca=true;p=b.end
+  if !str.starts_with(s[p..t.end],_TRUE): return none
+  ca=true;p+=_TRUE.len
  if p<t.end:
   n=_tls_der.read_tlv(s,p,t.end)?;path=_tls_der.positive_small(s,n,0x7fff_ffff_ffff_ffff)? as int;p=n.end
  if p!=t.end||path>=0&&!ca: return none
@@ -146,9 +147,8 @@ _extensions(s str,t _tls_der.Tlv,c *Certificate,nodes *uint) bool:
   seen[count]=raw;count++
   q=o.end;critical=false
   if q<e.end&&s[q]==1:
-   b=_need_tlv(s,q,e.end) !bad_der: return false
-   if b.end-b.head!=1||s[b.head]!=0xff: return false
-   critical=true;q=b.end
+   if !str.starts_with(s[q..e.end],_TRUE): return false
+   critical=true;q+=_TRUE.len
   val=_need_tlv(s,q,e.end) !bad_der: return false
   if val.tag!=4||val.end!=e.end: return false
   if !_tls_der.count_nodes(nodes,3+(critical as uint)): return false
@@ -211,11 +211,10 @@ _parse(der str,anchor bool) ?Certificate:
  sig=_tls_der.read_tlv(der,outer_alg.end,root.end)?
  if sig.tag!=3||sig.end!=root.end||sig.head+1>=sig.end||der[sig.head]!=0: return none
  c=Certificate{der=der tbs=der[root.head..t.end] signature_alg=der[t.end..outer_alg.end] signature=der[sig.head+1..sig.end] path_len=-1 server_auth=true}
- p=t.head;version=_tls_der.read_tlv(der,p,t.end)?
- if version.tag!=0xa0: return none
- v=_tls_der.read_tlv(der,version.head,version.end)?
- if _tls_der.positive_small(der,v,2)?!=2||v.end!=version.end: return none
- p=version.end;serial=_tls_der.read_tlv(der,p,t.end)?
+ // X.509 v3 has one canonical explicit version field.
+ if !str.starts_with(der[t.head..t.end],_VERSION): return none
+ p=t.head+_VERSION.len
+ serial=_tls_der.read_tlv(der,p,t.end)?
  if !_tls_der.nonnegative(der,serial)||serial.end-serial.head>21: return none
  if serial.end-serial.head==21&&der[serial.head]!=0: return none
  if !anchor&&serial.end-serial.head==1&&der[serial.head]==0: return none
