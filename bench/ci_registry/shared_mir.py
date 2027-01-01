@@ -41,10 +41,10 @@ def suites(c):
             label = "mir_typed_abi" if folder == PILOT and "mir_abi" in names else names[0]
             args = (*c.both, *options, "--tests-only", *paths)
             jobs.append((prefix + label, Variant("test_shared_mir", args, lambda: None)))
-    roots = {"agg_eq", "cgen_self", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
-             "rv64_ctz_branch", "serve_inc_chk", "word_ranges", "verify_elf_layout", "verify_mc_a64"}
+    roots = {"agg_eq", "cgen_const_arr", "cgen_self", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
+             "rv32_result", "rv64_ctz_branch", "serve_inc_chk", "word_ranges", "verify_elf_layout", "verify_mc_a64"}
     files = [file for name, file in _test_files("selfhost/src", roots, "*_test.qq", "verify_*.qq")
-             if file not in covered and (name in roots or name.startswith("verify_"))]
+             if file not in covered and (name in roots or name.startswith(("pe_", "verify_")))]
     # Spread costly compiler builds across jobs, with at most eight drivers per timeout.
     for index, batch in enumerate(_batches(files, 8)):
         args = (*c.sh, "--direct-tests", *batch)
