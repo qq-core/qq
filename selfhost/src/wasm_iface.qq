@@ -157,17 +157,17 @@ emit_slice(g *WGen,eid uint,ex Expr,ty,dst uint) uses alloc mem:
  d=if dst!=NO: dst else: alloc_tmp(g,16,8)
  bt=g.sm.einfo[ex.a].ty;bty=g.sm.tys[bt];is_vb=g.sm.vec_buf_elem(bt)!=NO
  has_lo=ex.b!=NO;has_hi=ex.c!=NO
- check=!g.unchecked&&!is_elid(g,eid)&&(is_seq_kind(bty.kind)||is_vb)&&(has_lo||has_hi)
- lget(&g.b,g.fp_loc);_push_view(g,ex,!has_hi||check)
+ checks=bk_util.slice_checks(g.sm,eid,bty.kind!=K_PTR||is_vb,!g.unchecked&&!is_elid(g,eid))
+ lget(&g.b,g.fp_loc);_push_view(g,ex,!has_hi||checks.upper)
  if has_lo: wasm_expr.emit_coerce(g,ex.b,T_U64,NO)
  if has_hi {wasm_expr.emit_coerce(g,ex.c,T_U64,NO);lset(&g.b,g.t1)}
  if has_lo: w_lset(g,g.t0)
  if !has_hi: lset(&g.b,g.t1)
- if check:
-  if has_hi {lget(&g.b,g.t1);wasm_enc.op(&g.b,I64_LT_U)}
-  if has_lo:
+ if checks.order||checks.upper:
+  if checks.upper {lget(&g.b,g.t1);wasm_enc.op(&g.b,I64_LT_U)}
+  if checks.order:
    w_lget(g,g.t0);lget(&g.b,g.t1);wasm_enc.op(&g.b,I64_GT_U)
-   if has_hi: wasm_enc.op(&g.b,I32_OR)
+   if checks.upper: wasm_enc.op(&g.b,I32_OR)
   if g.trap5_fn!=NO: call(&g.b,g.trap5_fn) else {begin_if(g,VOID);call_trap(g,5);end_blk(g)}
  if has_lo:
   lget(&g.b,g.t0);i64c(&g.b,g.sm.ty_size(g.sm.elem_ty(ty)))

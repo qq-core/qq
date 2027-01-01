@@ -353,7 +353,7 @@ try_fast_for_iter(g *AGen, st Stmt, si StmtInfo) bool uses alloc mem:
  if !iter_call_free(g, st): return false
  pr = 9 + g.esp; er = 10 + g.esp
  it_ty = sm.einfo[st.a].ty; ity = sm.tys[it_ty]; ax = sm.ctx.exprs[st.a]; loaded = false
- if ax.kind == EK_SLICE && ax.c != NO:
+ if ax.kind==EK_SLICE&&ax.c!=NO&&(g.unchecked||!bk_util.slice_order(g.sm,ax.b)):
   bt = sm.einfo[ax.a].ty
   if sm.tys[bt].kind == K_PTR && sm.vec_buf_elem(bt) == NO:
    bp = a64_reg.pinned_read(g, ax.a)

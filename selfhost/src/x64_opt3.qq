@@ -72,23 +72,12 @@ try_load_str_pair_fast(g *XGen, eid, rp, rl uint) bool uses alloc mem:
  if sm.ty_size(sm.elem_ty(ei.ty)) != 1: return false
  if !is_call_free(sm, ex.a) || (ex.b != NO && !is_call_free(sm, ex.b)) || (ex.c != NO && !is_call_free(sm, ex.c)): return false
  if bty.kind == K_PTR && !is_vb:
-  if ex.c == NO: return false
-  // Fast zero-spill `ptr[lo..hi]`: handle `ptr[o..o+K]` in 2 insns!
+  if ex.c==NO||(!g.unchecked&&bk_util.slice_order(sm,ex.b)): return false
   aex = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]
   if !(aex.kind == EK_IDENT && aei.rk == RK_LOCAL): return false
   if ex.b == NO { g.a.mov_ri64(RCX, 0) }
   elif can_simple(sm, ex.b, sm.einfo[ex.b].ty) { _= try_emit_simple(g, ex.b, RCX) }
   else { x64_expr.emit_coerce(g, ex.b, T_U64, 0); g.a.mov_rr(RCX, RAX) }
-  // Check `hi == lo + const` (e.g. `tab[o..o+5]` or `arena[o..o+16]`) to avoid recomputing `lo`!
-  hx = sm.ctx.exprs[ex.c]; k_ok = false; k_val = 0
-  if ex.b != NO && hx.kind == EK_BINARY && hx.a == BO_ADD:
-   c1 = const_u64(sm, hx.c); c0 = const_u64(sm, hx.b)
-   if c1.ok && sm.ctx.exprs[ex.b].kind == EK_IDENT && sm.ctx.exprs[hx.b].kind == EK_IDENT && sm.einfo[ex.b].rk == RK_LOCAL && sm.einfo[hx.b].rk == RK_LOCAL && sm.einfo[ex.b].r1 == sm.einfo[hx.b].r1 { k_ok = true; k_val = c1.v }
-   elif c0.ok && sm.ctx.exprs[ex.b].kind == EK_IDENT && sm.ctx.exprs[hx.c].kind == EK_IDENT && sm.einfo[ex.b].rk == RK_LOCAL && sm.einfo[hx.c].rk == RK_LOCAL && sm.einfo[ex.b].r1 == sm.einfo[hx.c].r1 { k_ok = true; k_val = c0.v }
-  if k_ok:
-   bp = pinned_of(g, ex.a)
-   if bp != 0: g.a.lea_idx(rp, bp, RCX, 0, 0) else { ld_loc(g, RAX, aei.r1, bt); g.a.lea_idx(rp, RAX, RCX, 0, 0) }
-   g.a.mov_ri64(rl, k_val); return true
   if can_simple(sm, ex.c, sm.einfo[ex.c].ty) { _= try_emit_simple(g, ex.c, RAX) }
   else { ts = alloc_tmp(g, 8, 8); st64_fp(g, RCX, ts); x64_expr.emit_coerce(g, ex.c, T_U64, 0); ld64_fp(g, RCX, ts) }
   lt = if rp != RDX && rl != RDX: RDX elif rp != R10 && rl != R10: R10 else: R11

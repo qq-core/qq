@@ -422,13 +422,14 @@ pkg slice_temp(g *CGen,eid uint,ex ast.Expr,ty uint,local bool) uint uses alloc 
  else { w_tm(g, pt); w(g, ".len") }
  w(g, ";\n")
  ltm = ast.NO
- if !g.unchecked && !is_elid(g, eid) && (is_seq_kind(bty.kind) || vbe != ast.NO):
+ checks=bk_util.slice_checks(g.sm,eid,bkind!=2,!g.unchecked&&!is_elid(g,eid))
+ if checks.order||checks.upper:
   ltm=next_tmp(g);if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   g.need_slice = true
   w(g,"uint64_t ");w_tm(g,ltm);w(g,"=qq_sl_len(");cgen_trap.bounds(g,ex.file,ex.line)
   w_tm(g,stm);wb(g,',');w_tm(g,etm);wb(g,',')
   if bkind == 1: w_tm(g, ln)
-  elif bkind == 2: w(g, "0ULL")
+  elif bkind==2: w_tm(g,etm)
   elif bkind == 3 { wu(g, alen); w(g, "ULL") }
   else { w_tm(g, pt); w(g, ".len") }
   w(g, ");\n")

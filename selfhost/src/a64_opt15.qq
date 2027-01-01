@@ -410,9 +410,9 @@ pkg try_ret_slice(g *AGen, eid uint) bool uses alloc mem:
  if ex.c != NO:
   er = pinned_read(g, ex.c)
   if er in 0, 14, 15 || er == br { _= try_emit_simple(g, ex.c, 1); er = 1 }
- if !g.unchecked && !is_elid(g, eid) && !is_raw:
+ if !g.unchecked&&!is_elid(g,eid):
   if !z_lo { g.a.cmp(br, er); a64_chk.emit_trap_br(g, a64_chk.TRAP_BOUNDS, CC_HI, 0) }
-  if ex.c != NO { g.a.cmp(er, 15); a64_chk.emit_trap_br(g, a64_chk.TRAP_BOUNDS, CC_HI, 0) }
+  if !is_raw&&ex.c!=NO {g.a.cmp(er,15);a64_chk.emit_trap_br(g,a64_chk.TRAP_BOUNDS,CC_HI,0)}
  if z_lo { g.a.mov_reg(17, 14); if er != 15: g.a.mov_reg(15, er) }
  else { g.a.sub(15, er, br); a64_chk.emit_scale_add(&g.a, 17, 14, br, 16, sm.ty_size(sm.elem_ty(ei.ty))) }
  sr = if g.sret_reg != 0: g.sret_reg else { ld64_fp(g, 0, g.sret_off); 0 }

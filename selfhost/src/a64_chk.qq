@@ -326,7 +326,7 @@ pkg windows(g *AGen, eid, elem, axis uint) ?uint uses alloc mem:
  count
 
 /// Emits `EK_SLICE` (`a[lo..hi]`) into `dst` (or a new 16B stack slot), returning its address in `X0`.
-/// For non-pointer sequences when `!g.unchecked`, enforces `lo <=u hi && hi <=u len` (`TRAP_BOUNDS`).
+/// Checked slices require ordered bounds and, when a length is available, an end within that length.
 emit_slice(g *AGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  d = if dst != 0: dst else: alloc_tmp(g, 16)
  sm = g.sm; bt = sm.einfo[ex.a].ty; bty = sm.tys[bt]; is_vb = sm.vec_buf_elem(bt) != NO; raw = bty.kind == tys.K_PTR && !is_vb
@@ -355,9 +355,9 @@ emit_slice(g *AGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
   if ex.b != NO { emit_coerce(g, ex.b, tys.T_U64, 0); if ex.c == NO: g.a.mov_reg(1, 0) else: st64_fp(g, 0, ss) }
   if ex.c == NO: ld64_fp(g, 0, ls) else: emit_coerce(g, ex.c, tys.T_U64, 0)
   if ss != 0: ld64_fp(g, 1, ss)
-  if !g.unchecked && !is_elid(g, eid) && (bk_util.is_seq_kind(bty.kind) || is_vb):
-   if ex.b != NO { g.a.cmp(1, 0); _check(g, a64_asm.CC_HI, a64_trap.LO, 1, 0) }
-   if ex.c != NO { ld64_fp(g, 14, ls); g.a.cmp(0, 14); _check(g, a64_asm.CC_HI, a64_trap.HI, 0, 14) }
+  checks=bk_util.slice_checks(g.sm,eid,!raw,!g.unchecked&&!is_elid(g,eid))
+  if checks.order {g.a.cmp(1,0);_check(g,a64_asm.CC_HI,a64_trap.LO,1,0)}
+  if checks.upper {ld64_fp(g,14,ls);g.a.cmp(0,14);_check(g,a64_asm.CC_HI,a64_trap.HI,0,14)}
   ld64_fp(g, 17, ps)
   if ex.b == NO: g.a.mov_reg(15, 0) else { g.a.sub(15, 0, 1); emit_scale_add(&g.a, 17, 17, 1, 14, esz) }
  store_slice(g, d, dst, 17, 15)

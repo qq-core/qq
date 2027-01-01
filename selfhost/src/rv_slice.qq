@@ -18,16 +18,22 @@ emit(g *RGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  else: ld_fat_pair(&g.a, T0, T1, A0)
  if ex.b!=NO||ex.c!=NO:
   ps = alloc_w(g); ls = alloc_w(g); st_w_fp(g, if ptr: A0 else: T0, ps); st_w_fp(g, T1, ls)
-  chk = !g.unchecked && !is_elid(g, eid) && (bk_util.is_seq_kind(bty.kind) || is_vb)
-  ss = if ex.b != NO && ex.c != NO: alloc_w(g) else: 0
-  if ex.b != NO:
-   _slice_bound(g, ex.b, chk)
-   if ex.c == NO: g.a.mv(T0, A0) else: st_w_fp(g, A0, ss)
+  chk=!g.unchecked&&!is_elid(g,eid)
+  checks=bk_util.slice_checks(g.sm,eid,bty.kind!=K_PTR||is_vb,chk)
+  // Evaluate both bounds before RV32 checks either high word.
+  wide=!g.a.rv64&&checks.order&&ex.c!=NO
+  ss=if wide: alloc_tmp(g,8,8) elif ex.b!=NO&&ex.c!=NO: alloc_w(g) else: 0
+  if ex.b!=NO:
+   _slice_bound(g,ex.b,checks.order&&!wide)
+   if wide: st64_fp(g,A0,A1,ss)
+   elif ex.c==NO: g.a.mv(T0,A0)
+   else: st_w_fp(g,A0,ss)
   if ex.c == NO: ld_w_fp(g, A0, ls) else: _slice_bound(g, ex.c, chk)
-  if ss != 0: ld_w_fp(g, T0, ss)
-  if chk && ex.c != NO: ld_w_fp(g, T1, ls)
-  if chk && ex.b != NO: trap_if(g, BR_LTU, A0, T0, 5)
-  if chk && ex.c != NO: trap_if(g, BR_LTU, T1, A0, 5)
+  if wide {ld64_fp(g,T0,T2,ss);trap_if(g,BR_NE,T2,ZERO,5)}
+  elif ss!=0: ld_w_fp(g,T0,ss)
+  if checks.upper: ld_w_fp(g,T1,ls)
+  if checks.order: trap_if(g,BR_LTU,A0,T0,5)
+  if checks.upper: trap_if(g,BR_LTU,T1,A0,5)
   if ex.b == NO { ld_w_fp(g, T0, ps); g.a.mv(T1, A0) }
   else:
    ld_w_fp(g, T2, ps); g.a.sub(T1, A0, T0)
