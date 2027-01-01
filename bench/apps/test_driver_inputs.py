@@ -11,8 +11,11 @@ def check_driver(app):
     folder = here / app
     sys.path.insert(0, str(folder))
     import run
+    from apps.flagship import APPS
 
     if app == "gzip":
+        # A new checked module must enter both capture modes without a second registration.
+        APPS[app] += ("extra.qq",)
         inputs = [run.driver_inputs(run.RUNNER, False, None, live) for live in (False, True)]
         if ("runtime" in inputs[0]) or ("runtime" not in inputs[1]):
             raise ValueError("runtime evidence key must follow library capture")
@@ -24,7 +27,6 @@ def check_driver(app):
         if app == "rg":
             sources &= run.snapshot(True).keys()
         recorded = {(folder / path).resolve() for path in sources}
-    from apps.flagship import APPS
     expected = {folder / name for name in APPS[app]}
     if expected - recorded:
         raise ValueError(f"{app} omitted checked modules {expected - recorded}")

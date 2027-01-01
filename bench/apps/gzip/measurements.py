@@ -14,7 +14,7 @@ from contextlib import contextmanager, nullcontext
 from fractions import Fraction
 
 from apps.driver_inputs import SHARED
-from apps.flagship import (digest, mount_identity, order, pause_reason, rss_page_size, valid_mount_records,
+from apps.flagship import (APPS, digest, mount_identity, order, pause_reason, rss_page_size, valid_mount_records,
                            valid_rss, vmhwm)
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
@@ -35,10 +35,11 @@ _TRANSITION_CYCLES = {3: 6, 4: 12}
 def driver_inputs(runner, native, python_cli, inspect_runtime):
     bench = runner.parents[2]
     files = {name: bench / path for name, path in SHARED.items()}
-    files.update({"app": runner.with_name("main.qq"), "app-cli": runner.with_name("cli.qq"),
-                  "app-stream": runner.with_name("stream.qq"), "runner": runner,
-                  "commands": runner.with_name("commands.py"), "measurements": runner.with_name("measurements.py"),
-                  **isolation.SOURCE_FILES})
+    for index, name in enumerate(APPS["gzip"]):
+        key = "app" if index == 0 else f"app-{name.removesuffix('.qq')}"
+        files[key] = runner.parent / name
+    files.update(runner=runner, commands=runner.with_name("commands.py"),
+                 measurements=runner.with_name("measurements.py"), **isolation.SOURCE_FILES)
     if native:
         files["included-adapter-source"] = runner.with_name("zlib_ng.c")
     if python_cli:
