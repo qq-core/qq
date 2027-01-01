@@ -49,6 +49,15 @@ SHARED = r"""test "extra constants":
 """
 ONLY_TEST = SHARED.replace(" assert", ' assert("unused sample".len==13)\n assert')
 
+# A test can intern either production string first, even when both remain live.
+LEADING = """test "extra reference": puts("left")
+main() int uses io:
+ puts("left")
+ puts("right")
+ puts("left")
+ 0
+"""
+
 
 def check(tool, work):
     source, output = work / "main.qq", work / "out.c"
@@ -63,6 +72,7 @@ def check(tool, work):
     for plain, extra, result in [
         (DYNAMIC, DYNAMIC + TEST, 12),
         (LITERALS + SHARED, LITERALS + ONLY_TEST, 17),
+        (LEADING, LEADING.replace('"left"', '"right"', 1), 0),
         (DISPATCH, DISPATCH.replace("mut base", "mut unused byte[89]\nmut base"), 43),
     ]:
         texts = []

@@ -43,11 +43,26 @@ impl RodataPool {
     }
 }
 
-fn compact_constants(bytes: &mut Vec<u8>, objects: &mut Vec<Constant>, sites: Vec<&mut u32>) {
+fn compact_constants(bytes: &mut Vec<u8>, objects: &mut Vec<Constant>, arrays: usize, sites: Vec<&mut u32>) {
+    // A dead function can intern a live string first. Record first use in live MIR instead.
     let mut offsets = HashMap::with_capacity(sites.len().min(objects.len()));
-    for off in &sites { offsets.insert(**off, 0); }
-    if offsets.len() == objects.len() { return; }
-    // Each source is at or after its destination. Drop dead bytes in alignment gaps too.
+    for off in &sites {
+        let rank = offsets.len() as u32;
+        offsets.entry(**off).or_insert(rank);
+    }
+
+    // Lowering puts aligned arrays before strings. Keep that prefix in declaration order
+    // so padding cannot grow. Only reordered strings can overwrite a later source.
+    let strings = &mut objects[arrays..];
+    let saved = if strings.iter().filter_map(|obj| offsets.get(&obj.offset)).is_sorted() {
+        if offsets.len() == objects.len() { return; }
+        None
+    } else {
+        let base = strings[0].offset as usize;
+        strings.sort_unstable_by_key(|obj| offsets.get(&obj.offset));
+        Some((base, bytes[base..].to_vec()))
+    };
+
     let mut end = 0usize;
     objects.retain_mut(|obj| {
         let Some(slot) = offsets.get_mut(&obj.offset) else { return false };
@@ -55,7 +70,11 @@ fn compact_constants(bytes: &mut Vec<u8>, objects: &mut Vec<Constant>, sites: Ve
         let old = obj.offset as usize;
         let len = obj.len as usize;
         bytes[end..start].fill(0);
-        if old != start { bytes.copy_within(old..old + len, start); }
+        if let Some((base, source)) = &saved && old >= *base {
+            bytes[start..start + len].copy_from_slice(&source[old - base..][..len]);
+        } else if old != start {
+            bytes.copy_within(old..old + len, start);
+        }
         obj.offset = start as u32;
         *slot = obj.offset;
         end = start + len;
@@ -89,7 +108,7 @@ impl MirProgram {
                 }
             }
         }
-        compact_constants(&mut self.rodata, &mut self.constants, constants);
+        compact_constants(&mut self.rodata, &mut self.constants, checked.const_arrays.len(), constants);
         // A reachable zero-sized global can sit at globals_size. Keep a base
         // object for its address even when no global needs compaction.
         if all_init {
