@@ -78,3 +78,61 @@ test "two uses by the same sum may share one product":
 test "leave distinct operands, a changing coefficient and shared products in place":
  for s in [Shape{swap=true},Shape{shared=true},Shape{different=true},Shape{divide=true}]:
   _exercise(I64,s,false)
+
+struct Chain:
+ reverse,flip,checked bool
+ op,shift,shared byte
+
+_chain(ty byte,k,bits uint,s Chain) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ input=if s.checked: REM else: BIT_XOR
+ x=m.add(Inst{op=input =ty x=0 y=1 loc=SourceLoc{line=13 col=7}})
+ first=m.add(Inst{op=LIT =ty x=k})
+ factor=if s.shared==LIT&&s.reverse: m.add(m.code[first]) else: first
+ p=m.add(Inst{op=MUL =ty x=if s.flip: factor else: x y=if s.flip: x else: factor})
+ amount=m.add(Inst{op=LIT =ty x=bits})
+ q=m.add(Inst{op=s.shift =ty x=p y=amount})
+ value=m.add(Inst{op=s.op =ty x=if s.reverse: q else: p y=if s.reverse: p else: q})
+ if s.shared!=0:
+  // Place an equal literal on either side of the product.
+  extra=if s.shared==MUL: p elif s.shared==SHL: q elif s.reverse: first else: m.add(m.code[first])
+  value=m.add(Inst{op=BIT_XOR =ty x=value y=extra})
+ m.finish(entry,Term{kind=RET =value})
+ m
+
+_compare(ty byte,k,bits uint,s Chain,fold bool) uses alloc panic:
+ use table=signatures.new(1)
+ table.define(0,[ty,ty],ty)
+ use original=_chain(ty,k,bits,s)
+ use m=_chain(ty,k,bits,s)
+ check(&m,&table)
+ root=m.code[m.blocks[0].term.value]
+ if s.shared!=0:
+  assert(root.op==BIT_XOR)
+  root=m.code[root.x]
+ assert(root.op==(if fold: MUL else: s.op))
+ mask=(~(0 as uint))>>(64-width(ty))
+ for x in [0,1,mask,mask>>1,(mask>>1)+1]:
+  for d in [0,3]:
+   args=[x,d]
+   before=run(&original,args[..])
+   assert(run(&m,args[..])==before)
+   if s.checked&&d==0: assert(before.trap==TRAP_DIV_ZERO&&before.line==13)
+
+test "absorb a shifted product with either sign and keep the checked input":
+ for ty in [U64,I64]:
+  for op in [ADD,SUB]:
+   for side in [true,false]:
+    _compare(ty,137,66,Chain{=op shift=SHL reverse=side flip=!side checked=side},true)
+    _compare(ty,0-137,3,Chain{=op shift=SHL reverse=side},true)
+
+test "keep shared products, cheap scales, other widths and right shifts":
+ for shared in [MUL,SHL,LIT]:
+  for reverse in [true,false]: _compare(I64,137,17,Chain{op=ADD shift=SHL =shared =reverse},false)
+ _compare(I64,137,2,Chain{op=BIT_XOR shift=SHL},false)
+ _compare(I64,137,2,Chain{op=ADD shift=SHR},false)
+ plus=Chain{op=ADD shift=SHL}
+ _compare(I32,137,2,plus,false)
+ for k in [9,28,0-16]: _compare(U64,k,2,plus,false)
+ _compare(U64,137,31,plus,false)

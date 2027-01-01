@@ -1,6 +1,6 @@
 /// Distribute a shared varying word over loop-invariant coefficients.
 /// Fixed-width integer addition, subtraction and multiplication all wrap
-/// at the same width. Division, casts and shifts are never reassociated.
+/// at the same width. A fixed left shift scales an entire word.
 import ir.*
 import mir2_flow: Flow,word,supported
 import mir2_gvn
@@ -103,3 +103,39 @@ pkg Factors.root(id uint) bool:
  products.len!=0&&products[id].varying!=~0&&!products[id].nested
 
 pkg Factors.operand(id uint) uint: products[id].varying
+
+pkg struct Constant: base,literal uint
+
+pkg constant(m const *Mir,v const *Inst) ?Constant:
+ base=v.x
+ literal=v.y
+ if m.code[literal].op!=LIT: base,literal=(literal,base)
+ if m.code[literal].op!=LIT||m.code[base].op==LIT: return none
+ Constant{=base =literal}
+
+pkg struct Scale: base,literal,factor uint
+
+// Fold p ± (p << k) when p already needs a multiply. Keep the
+// original if a shift or a scaled add can form its coefficient.
+// Do not extend the input across any intervening computation.
+pkg scaled(m const *Mir,id uint,v const *Inst) ?Scale:
+ product=v.x
+ shift=v.y
+ if m.code[product].op!=MUL: product,shift=(shift,product)
+ p=&m.code[product]
+ s=m.code[shift]
+ if p.op!=MUL||s.op!=SHL||s.x!=product||shift+1!=id: return none
+ count=m.code[s.y]
+ if count.op!=LIT||count.x&63==0: return none
+ if shift!=product+1&&(shift!=product+2||s.y!=product+1): return none
+ c=constant(m,p) else: return none
+ k=m.code[c.literal].x
+ // Two bits or one run of ones can use shifts with an add or subtract.
+ if popcnt(k)<=2: return none
+ odd=k>>ctz(k)
+ if odd&(odd+1)==0: return none
+ term=k<<(count.x&63)
+ factor=if v.op==ADD: k+term elif v.x==product: k-term else: term-k
+ // Keep a signed x64 immediate and at most two moves on AArch64.
+ if factor+0x8000_0000>0xffff_ffff: return none
+ Scale{base=c.base literal=c.literal =factor}

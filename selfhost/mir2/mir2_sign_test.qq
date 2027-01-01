@@ -1,0 +1,170 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+struct Form:
+ loop,other,split,checked,variable,alias,computed bool
+ step,base,bias,keep,width uint
+
+_field(m *Mir,p,x,bits,one uint,s Form) uint uses alloc:
+ top=if s.base==0: one else: m.add(Inst{op=LIT ty=U64 x=s.base})
+ if s.computed: bits=m.add(Inst{op=BIT_XOR ty=U64 x=bits y=one})
+ delta=if s.bias==0: one else: m.add(Inst{op=LIT ty=U64 x=s.bias})
+ j=m.add(Inst{op=SUB ty=U64 x=bits y=delta})
+ hi=m.add(Inst{op=SHL ty=U64 x=top y=j})
+ step=if s.step==0: one else: m.add(Inst{op=LIT ty=U64 x=s.step})
+ lo=m.add(Inst{op=SUB ty=U64 x=hi y=step})
+ field=m.add(Inst{op=BIT_AND ty=U64 =x y=lo})
+ sign=m.add(Inst{op=BIT_AND ty=U64 x=if s.other: p+1 else: x y=hi})
+ if s.split: _=m.call(1,U64,[p,p+1],SourceLoc{line=45 col=4})
+ a=m.add(Inst{op=INT_CAST ty=I64 x=field})
+ b=m.add(Inst{op=INT_CAST ty=I64 x=sign})
+ value=m.add(Inst{op=SUB ty=I64 x=a y=b})
+ if s.keep!=0:
+  read=if s.keep==1: field elif s.keep==2: sign elif s.keep==3: hi else: lo
+  if s.alias: read=m.add(m.code[read])
+  _=m.call(1,U64,[read,x],SourceLoc{line=48 col=5})
+ value
+
+_extract(s Form) Mir uses alloc:
+ m=Mir{result=I64}
+ entry=m.start([U64,U64])
+ p=0 as uint
+ if s.loop:
+  e=m.edge(1,[0,1])
+  m.finish(entry,Term{kind=JUMP yes=e})
+  h=m.code.len
+  header=m.start([U64,U64])
+  zero=m.add(Inst{op=LIT ty=U64})
+  more=m.add(Inst{op=NE ty=BOOL x=h+1 y=zero})
+  yes=m.edge(2,[h,h+1])
+  no=m.edge(3,[h])
+  m.finish(header,Term{kind=BRANCH value=more =yes =no})
+  p=m.code.len
+  entry=m.start([U64,U64])
+ x=p
+ if s.loop: x=m.add(Inst{op=BIT_XOR ty=U64 x=p y=p+1})
+ if s.checked: x=m.add(Inst{op=REM ty=U64 x=p y=p+1 loc=SourceLoc{line=31 col=3}})
+ bits=if (s.loop||s.split)&&!s.variable: m.add(Inst{op=LIT ty=U64 x=if s.width!=0: s.width else: 13}) else: p+1
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ value=_field(&m,p,x,bits,one,s)
+ if s.loop:
+  word=m.add(Inst{op=INT_CAST ty=U64 x=value})
+  next=m.add(Inst{op=SUB ty=U64 x=p+1 y=one})
+  back=m.edge(1,[word,next])
+  m.finish(entry,Term{kind=JUMP yes=back})
+  end=m.code.len
+  entry=m.start([U64])
+  value=m.add(Inst{op=INT_CAST ty=I64 x=end})
+ m.finish(entry,Term{kind=RET =value})
+ m
+
+_compare(s Form,fold bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],I64)
+ table.define(1,[U64,U64],U64)
+ use original=_extract(s)
+ use m=_extract(s)
+ check(&m,&table)
+ shifted=false
+ for v in m.code:
+  if v.op!=SHR: continue
+  assert(v.ty==I64)
+  if s.loop: assert(m.code[v.y].op==LIT&&m.code[v.y].x==51)
+  shifted=true
+ assert(shifted==fold)
+ for width in [0,1,2,7,13,63,64,65,127,~0]:
+  if s.loop&&width>13: continue
+  sign=(1 as uint)<<((width-1)&63)
+  for x in [0,sign-1,sign,sign+1,~0,0x8000_0000_0000_0ff1]:
+   args=[x,width]
+   before=run(&original,args[..])
+   assert(run(&m,args[..])==before)
+   if s.checked&&width==0: assert(before.trap==TRAP_DIV_ZERO&&before.line==31)
+
+test "extend the low field at a wrapping width and keep the checked input":
+ _compare(Form{},true)
+ _compare(Form{checked=true},true)
+ _compare(Form{computed=true},true)
+
+test "remove both carried masks for a fixed field":
+ _compare(Form{loop=true},true)
+ _compare(Form{loop=true variable=true},false)
+ _compare(Form{loop=true width=65},false)
+
+test "keep masks with a different input, a different bit pattern or another reader":
+ for s in [Form{other=true},Form{step=2},Form{base=2},Form{bias=2},Form{split=true},Form{split=true variable=true}]:
+  _compare(s,false)
+ for keep in 1..=4:
+  _compare(Form{=keep},false)
+  _compare(Form{=keep alias=true},false)
+  _compare(Form{=keep loop=true},false)
+
+// Pass the accumulator first at the header and second in the body.
+_carried(op byte,width uint,narrow bool=false) Mir uses alloc:
+ m=Mir{result=I64}
+ a=m.start([I64,I64])
+ first=m.edge(1,[1,0])
+ m.finish(a,Term{kind=JUMP yes=first})
+ h=m.code.len
+ head=m.start([I64,I64])
+ zero=m.add(Inst{op=LIT ty=I64})
+ more=m.add(Inst{op=GT ty=BOOL x=h+1 y=zero})
+ yes=m.edge(2,[h+1,h])
+ no=m.edge(3,[h])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([I64,I64])
+ lhs=m.add(Inst{op=INT_CAST ty=U64 x=p})
+ rhs=m.add(Inst{op=INT_CAST ty=U64 x=p+1})
+ if op==SHR:
+  lhs=rhs
+  rhs=m.add(Inst{op=LIT ty=U64 x=1})
+ x=m.add(Inst{=op ty=U64 x=lhs y=rhs loc=SourceLoc{line=61 col=8}})
+ if narrow:
+  small=m.add(Inst{op=INT_CAST ty=U8 =x})
+  x=m.add(Inst{op=INT_CAST ty=U64 x=small})
+ bits=m.add(Inst{op=LIT ty=U64 x=width})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ value=_field(&m,p,x,bits,one,Form{})
+ step=m.add(Inst{op=LIT ty=I64 x=1})
+ next=m.add(Inst{op=SUB ty=I64 x=p y=step})
+ back=m.edge(1,[value,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ result=m.code.len
+ end=m.start([I64])
+ m.finish(end,Term{kind=RET value=result})
+ m
+
+_observe(op byte,width uint,delay bool,narrow bool=false) uses alloc panic:
+ use table=signatures.new(1)
+ table.define(0,[I64,I64],I64)
+ use original=_carried(op,width,narrow)
+ use m=_carried(op,width,narrow)
+ check(&m,&table)
+ repeated=false
+ for i,b in m.blocks:
+  if b.term.kind!=BRANCH||b.term.yes.target!=i: continue
+  repeated=true
+  for id in b.first+b.params..b.end:
+   assert(!(m.code[id].op in INT_CAST,SHL,SHR))
+ assert(repeated==delay)
+ for count in [0,1,2,7,19,~0,0x8000_0000_0000_0000]:
+  for x in [0,1,2,13,0x1ff,0x1000,0x8000_0000_0000_0ff1,~0]:
+   args=[count,x]
+   expected=run(&original,args[..])
+   assert(run(&m,args[..])==expected)
+   if count==0||count>>63!=0: assert(expected.value==x)
+   if op==SHR&&x==2&&count==2: assert(expected.value==~0)
+   if op==REM&&x==0&&count==1: assert(expected.trap==TRAP_DIV_ZERO&&expected.line==61)
+
+test "defer a signed field across word updates but keep the empty path":
+ _observe(SUB,13,true)
+ _observe(BIT_XOR,1,true)
+ _observe(MUL,64,true)
+
+test "keep the extension before high-bit reads, narrow casts and checked operations":
+ _observe(SHR,1,false)
+ _observe(SUB,13,false,true)
+ _observe(REM,7,false)

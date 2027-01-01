@@ -1,0 +1,167 @@
+/// Recover a signed word from the difference of its low bits and sign bit.
+import ir.*
+import std/mem
+import std/vec
+import types: I64,U64
+import mir2_gvn: Numbers
+
+// Removing an input can displace a variable count from its fixed
+// register and add a save and restore on every iteration.
+pkg has_variable_shift(m const *Mir) bool:
+ for j in 0..m.code.len:
+  v=&m.code[j]
+  if (v.op in SHL,SHR)&&m.code[v.y].op!=LIT: return true
+ false
+
+_one(v Inst) bool: v.op==LIT&&v.x==1
+
+// A pair of masks can arrive as loop parameters. Follow global names
+// to prove the width, but emit only a literal or a local register.
+pkg width(m const *Mir,n const *Numbers,id,after uint,v,a,b const *Inst) ?uint:
+ if v.ty!=I64||a.x<after||b.x<after: return none
+ x=m.code[a.x]
+ y=m.code[b.x]
+ if x.op!=BIT_AND||y.op!=BIT_AND||x.ty!=U64||y.ty!=U64||x.x!=y.x: return none
+ lo=m.code[n.name[x.y]]
+ hi=m.code[n.name[y.y]]
+ if lo.op!=SUB||n.name[lo.x]!=n.name[y.y]||!_one(m.code[n.name[lo.y]]): return none
+ if hi.op!=SHL||!_one(m.code[n.name[hi.x]]): return none
+ j=m.code[n.name[hi.y]]
+ if j.op!=SUB||j.ty!=U64||!_one(m.code[n.name[j.y]]): return none
+ bits=n.name[j.x]
+ // A variable count can need two saves of the x64 count register
+ // on each iteration, even when the masks are loop invariants.
+ if m.code[bits].op!=LIT:
+  if m.blocks.len!=1||m.blocks[0].term.kind!=RET: return none
+  if m.blocks[0].term.value!=id||n.local[hi.y]<after: return none
+  return n.local[j.x]
+ // Keep loops with a wrapped literal on the existing constant path.
+ if m.blocks.len!=1&&(m.code[bits].x-1)>=64: return none
+ bits
+
+// Both casts are private. Reusing either masked input would keep the
+// subtraction's work alive in addition to the two shifts.
+pkg unshared(m const *Mir,n const *Numbers,reads const []uint,block Block,a,b const *Inst) bool:
+ x=m.code[a.x]
+ y=m.code[b.x]
+ if reads[n.local[a.x]]!=1||reads[n.local[b.x]]!=1: return false
+ low=n.local[x.y]
+ high=n.local[y.y]
+ if m.code[low].op==SUB: return reads[low]==1&&reads[high]==2
+ // Lifted masks can also feed themselves on the back edge. Keep
+ // both lanes private apart from that unchanged transfer.
+ if block.term.kind!=JUMP: return false
+ e=block.term.yes
+ for id in [low,high]:
+  if m.code[id].op!=PARAM||reads[id]!=2: return false
+  k=id-block.first
+  if k>=e.count||m.args[e.first+k]!=id: return false
+ true
+
+// Remember the exact projection for a possible move to the loop exit.
+// A different cast in the same body has no such plan.
+pkg struct Field: prefix,input,shift,output uint
+
+// j=(bits-1)&63 selects the sign bit. Its distance from bit 63 is
+// (-bits)&63, so widths divisible by 64 retain the whole input.
+pkg Field.emit(m const *Mir,out *Mir,ids const []uint,word,bits uint,loc SourceLoc) uint uses alloc:
+ input=ids[word]
+ prefix=out.code.len
+ s=m.code[bits]
+ shift=(0-s.x)&63
+ if s.op==LIT&&shift==0:
+  output=out.add(Inst{op=INT_CAST ty=I64 x=input =loc})
+  return output
+ k=out.add(Inst{op=LIT ty=U64 =loc x=if s.op==LIT: shift else: 0})
+ if s.op!=LIT: k=out.add(Inst{op=SUB ty=U64 x=k y=ids[bits] =loc})
+ left=out.add(Inst{op=SHL ty=U64 x=input y=k =loc})
+ signed=out.add(Inst{op=INT_CAST ty=I64 x=left =loc})
+ output=out.add(Inst{op=SHR ty=I64 x=signed y=k =loc})
+ output
+
+// The signed value is observed only by the next update and the exit.
+// A word cast, a wrapping word operation or a bitwise operation cannot
+// feed higher bits back into the low field. Carry those bits through
+// the loop and extend them once on exit. Keep a zero-trip seed intact.
+// Only the two header parameters enter the body, in either order.
+pkg Field.delay(m *Mir) uses alloc:
+ if output==0||m.blocks.len!=4||m.calls.len!=0||m.result!=I64: return
+ entry=m.blocks[0]
+ h=m.blocks[1]
+ b=m.blocks[2]
+ exit=m.blocks[3]
+ if entry.end!=entry.params||entry.params!=2||m.code[0].ty!=I64||m.code[1].ty!=I64: return
+ if entry.term.kind!=JUMP||entry.term.yes.target!=1||h.params!=2: return
+ t=h.term
+ if t.kind!=BRANCH||t.yes.target!=2||t.no.target!=3: return
+ if exit.params!=1||exit.end!=exit.first+1||exit.term.kind!=RET: return
+ if b.term.kind!=JUMP||b.term.yes.target!=1: return
+ i=h.first+h.params
+ if h.end!=i+2||t.value!=i+1: return
+ zero=m.code[i]
+ cmp=m.code[t.value]
+ if zero.op!=LIT||zero.x!=0||!(cmp.op in GT,NE)||cmp.x>=i||cmp.y!=i: return
+ x=m.args[t.no.first]
+ if x>=i||x==cmp.x: return
+ column=x-h.first
+ n=cmp.x-h.first
+ back=b.term.yes.first
+ start=b.first+b.params
+ if prefix<start||output+3!=b.end||m.args[back+n]!=b.end-1||m.args[back+column]!=output: return
+ step=m.code[b.end-1]
+ if step.op!=SUB||step.x>=start||step.y!=b.end-2||!_one(m.code[step.y]): return
+ if m.args[t.yes.first+(step.x-b.first)]!=cmp.x: return
+ for id in b.first..prefix:
+  v=m.code[id]
+  if !(v.ty in I64,U64)||!(v.op in PARAM,LIT,INT_CAST,ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR): return
+ // Header edges can duplicate the seed or permute both arguments.
+ seed=m.args[entry.term.yes.first+column]
+ count=m.args[entry.term.yes.first+n]
+ use out=Mir{result=I64}
+ first=out.start([I64,I64])
+ cmp.x=count
+ cmp.y=out.add(zero)
+ guard=out.add(cmp)
+ body=if shift!=0: 2 else: 1
+ yes=out.edge(body,[seed,count])
+ no=out.edge(if shift!=0: 1 else: 2,[seed])
+ out.finish(first,Term{kind=BRANCH value=guard =yes =no loc=t.loc})
+ if shift!=0:
+  original=out.code.len
+  skip=out.start([I64])
+  out.finish(skip,Term{kind=RET value=original loc=exit.term.loc})
+ p=out.code.len
+ loop=out.start([I64,I64])
+ use ids=vec.with_cap<uint>(prefix-b.first)
+ for arg in m.args[t.yes.first..t.yes.first+t.yes.count]:
+  if arg>=i: return
+  ids.push(if arg==x: p else: p+1)
+ for id in start..prefix:
+  v=m.code[id]
+  if v.op==INT_CAST:
+   ids.push(ids[v.x-b.first])
+   continue
+  v.ty=I64
+  if v.op!=LIT:
+   v.x=ids[v.x-b.first]
+   v.y=ids[v.y-b.first]
+  ids.push(out.add(v))
+ value=ids[input-b.first]
+ step.x=p+1
+ step.y=out.add(m.code[b.end-2])
+ next=out.add(step)
+ cmp.x=next
+ cmp.y=out.add(zero)
+ more=out.add(cmp)
+ yes=out.edge(loop,[value,next])
+ no=out.edge(loop+1,[value])
+ out.finish(loop,Term{kind=BRANCH value=more =yes =no loc=t.loc})
+ result=out.code.len
+ end=out.start([I64])
+ if shift!=0:
+  loc=m.code[output].loc
+  k=out.add(Inst{op=LIT ty=U64 x=shift =loc})
+  result=out.add(Inst{op=SHL ty=I64 x=result y=k =loc})
+  result=out.add(Inst{op=SHR ty=I64 x=result y=k =loc})
+ out.finish(end,Term{kind=RET value=result loc=exit.term.loc})
+ mem.swap(m,&out)
