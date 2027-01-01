@@ -7,7 +7,7 @@ import scfg_drop_mut;import scfg_reserved;import scfg_captured_close;import scfg
 import safety_util;import std/vec;import scfg_capture;import scfg_slot_load
 import scfg_store_order;import scfg_sum_match;import scfg_call_effect
 import scfg_call_store: content_propagate,store_install,store_sibling,store_source
-import scfg_element_address
+import scfg_element_address;import scfg_receiver_escape
 
 _is_view_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
 _is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&scfg_call_effect.owns_type(sm,sm.einfo[eid].ty)
@@ -268,7 +268,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   if efid==NO: scfg_captured_close.callback(sm,cfg,st,op,out)
   if ((cs.glob_p&1)!=0&&op.place!=NO&&recv_e!=NO&&!_is_namespace_expr(sm,recv_e)&&
    !scfg_captured_close.nonpublishing_callback(sm,sum,op,efid)):
-   scfg_call_loans.global_receiver(sm,cfg,st,op,recv_e,scfg_reach.has_ptr_base(sm,recv_e),out)
+   scfg_receiver_escape.global_receiver(sm,cfg,st,op,recv_e,scfg_reach.has_ptr_base(sm,recv_e),out)
   ex0=sm.ctx.exprs[eid]
   for i..arg_n:
    if arg_s+i>=cfg.values.len||i>=ex0.ival: break
