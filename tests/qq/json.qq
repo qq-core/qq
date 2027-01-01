@@ -239,6 +239,17 @@ test "pull appends decoded keys and restores the prefix on a missing colon":
   assert(q.enter_object()&&!q.next_key_into(&b)&&b.as_str()=="prefixab🚀")
   assert(q.next_key()==none&&!q.skip_val()&&!q.finish())
 
+test "pull borrows the original value and resumes at its delimiter":
+ p=pull("{\"a\": \t[ -0, {\"x\": \"\\u0062\"} ] \n,\"b\": \"a\\nb\" }")
+ assert(p.enter_object()&&p.raw_val()==none&&p.next_key()=="a"&&p.parse_bool()==none)
+ assert(p.raw_val()=="[ -0, {\"x\": \"\\u0062\"} ]"&&p.raw_val()==none)
+ assert(p.next_key()=="b"&&p.raw_val()=="\"a\\nb\""&&p.next_key()==none&&p.finish())
+ q=pull(" \r1e999 true")
+ assert(q.parse_f64()==none&&q.raw_val()=="1e999"&&!q.finish())
+ r=pull(" [1,] ")
+ assert(r.raw_val()==none&&r.enter_array()&&r.next_element()&&r.raw_val()=="1")
+ assert(!r.next_element()&&!r.finish())
+
 test "pull restores unread numbers and string output on failure":
  for invalid in ["+1","00","-01","- 1"]:
   v=pull(invalid)
@@ -283,9 +294,10 @@ test "pull shares the depth budget across typed and skipped values":
    if (i&1)==0: assert(p.enter_array()&&p.next_element())
    else: assert(p.enter_object()&&p.next_key()=="k")
   if n==128:
-   assert(!p.enter_array()&&!p.skip_val()&&!p.finish())
+   assert(!p.enter_array()&&p.raw_val()==none&&!p.skip_val()&&!p.finish())
    continue
-  assert(p.skip_val())
+  if n==127: assert(p.raw_val()=="[]")
+  else: assert(p.skip_val())
   for i..n:
    if ((n-i)&1)==0: assert(p.next_key()==none)
    else: assert(!p.next_element())

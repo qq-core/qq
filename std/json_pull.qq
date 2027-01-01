@@ -122,10 +122,17 @@ Pull.parse_raw_str() ?str:
 Pull.parse_str(out *str.Buf) bool uses alloc:
  if !_value||!str_at(_src,&_pos,out): return false
  _value=false;true
-/// Validates and skips one value, counting enclosing containers toward the depth limit.
-Pull.skip_val() bool:
+Pull._skip_from(p uint) bool:
  if !_value: return false
- _pos=skip_at(_src,_pos,MAX_DEPTH-_depth) !_: return false
+ _pos=skip_at(_src,p,MAX_DEPTH-_depth) !_: return false
  _value=false;true
+/// Validates and skips one value, counting enclosing containers toward the depth limit.
+Pull.skip_val() bool: _skip_from(_pos)
+/// Borrows one validated JSON value until the next read. Keeps quotes, escapes and internal whitespace.
+/// Excludes surrounding whitespace. A failed read leaves the value unread.
+Pull.raw_val() ?str:
+ p=_ws(_pos)
+ if !_skip_from(p): return none
+ _src[p.._pos]
 /// Reports whether exactly one complete JSON value was consumed.
 Pull.finish() bool: _pos!=0&&!_value&&_depth==0&&_ws(_pos)==_src.len
