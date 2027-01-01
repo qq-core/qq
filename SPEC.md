@@ -334,7 +334,7 @@ main() uses io alloc:
 
 Run `qq run -t interp counter.qq`. The counter starts at `3`. After the increment, closing the map prints `4`.
 
-For the next two steps, use a compiler built from this checkout. The qq 0.8.24 SDK accepts `entry` here and doesn’t recognise `@zero_valid`.
+If you use the qq 0.8.24 SDK, keep `get_or_put` and skip the next two steps. That release accepts `entry` here and doesn’t recognise `@zero_valid`.
 
 Replace `counts.get_or_put(7,Counter{3})` with `counts.entry(7)` and run `qq check counter.qq`. You get `E133`. For a missing key, `entry` fills the value with zeros. The compiler needs to know whether `Counter.close` can handle that state.
 
@@ -692,30 +692,36 @@ Try `qq fmt --pretty --check greeting.qq` on [the first program](#a-program-and-
 
 #### Inspect source and libraries
 
-- `qq safety [--tests] [--json] [files...]`
+- `qq safety [--json] [--tests] [--require-proved] [--deny-extern] [--max-trust N] [files...]`
 - `qq cost [--fn NAME] [--json] [files...]`
 - `qq profile [--json] [--save PATH] [--allocations|--folded PATH] FILE.qq [-- args...]`
 - `qq profile --report PATH [--top N] [--focus TEXT [--callers-in TEXT]] [--folded PATH] [--json]`
 - `qq profile --compare BEFORE AFTER [--top N] [--focus TEXT] [--json]`
-- `qq sigs|s [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines]`
+- `qq sigs|s [--no-deps] [--no-std] [--pub] [--layout] [--lines] [--json] [--timings] [files...]`
 - `qq api-check (--snapshot | --baseline file) [--] [files...]`
-- `qq sym <Name> [--dense] [--json]`
-- `qq refs <Name>`
+- `qq sym <Name> [--dense] [--json] [files...]`
+- `qq refs <Name> [--count] [--json] [files...]`
 - `qq impact <Name> [--tests] [--count] [--json] [files...]`
 - `qq ownership <Name> [--full] [--json] [files...]`
-- `qq context|x <Name> [--dense] [-b|--bytes N]`
+- `qq context|x <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...]`
 - `qq view [--style python|js|go] [--diff [OLD]] FILE`
 - `qq view --flow NAME FILE`
-- `qq map|m [--json|--mermaid] [--summary] [--no-edges] [--no-std] [--dead] [-m|--module m] [--no-verify] [--lines]`
-- `qq verify|v [--json] [--brief] [--no-tests] [--smt-dir dir] [--timings] [files...]`
+- `qq map|m [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE] [--lines] [--json|--mermaid] [--timings] [files...]`
+- `qq verify|v [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]`
 - `qq doc [--html] [--deps|--no-deps] [--no-std] [-o FILE] [files...]`
 - `qq doc --compact [--all] <mod...> | qq doc --all <mod...>`
 - `qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]`
 - `qq guide std [mod...]`
-- `qq std [mod...]`
+- `qq std [mod...] [--all] [--lines] [--json]`
 - `qq find [--all] [--json] <terms...>`
-- `qq audit`
+- `qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]`
 - `qqc ir` (Stage 0 only)
+
+These commands use [the first program](#a-program-and-a-test). If you renamed `twice`, use the new name in both commands.
+
+`qq refs twice --count greeting.qq` prints `2`. Drop `--count` to see both calls, one in `main` and one in the test.
+
+`qq context twice --limit 1 --json greeting.qq` shows one call in `refs`. The field `total_refs` still counts both.
 
 #### Build, run and test
 
