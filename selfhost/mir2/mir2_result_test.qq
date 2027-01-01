@@ -1,0 +1,74 @@
+import ir.*
+import types.*
+import regalloc: Bank,RegisterFile,Home,scalar_homes
+import signatures
+import verify
+
+// The entry argument must keep its incoming home. A different return
+// takes a call result, which can stay in the ABI register all the way.
+test "a pinned input does not constrain a separate result":
+ use table=signatures.new(2)
+ table.define(0,[U64,BOOL],U64)
+ table.define(1,[],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,BOOL])
+ yes=m.edge(1,[0])
+ no=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=1 =yes =no})
+ left=m.start([U64])
+ m.finish(left,Term{kind=RET value=2})
+ right=m.start([])
+ value=m.call(1,U64,[],SourceLoc{line=1 col=1})
+ out=m.edge(3,[value])
+ m.finish(right,Term{kind=JUMP yes=out})
+ end=m.start([U64])
+ m.finish(end,Term{kind=RET value=value+1})
+ assert(verify.check_body(&m,&table,0)==none)
+ file=RegisterFile{gp=Bank{regs=7}}
+ result=Home{kind=.gp index=2}
+ use p=scalar_homes(&m,file,result=result) else: trap()
+ assert(p.valid(&m,file))
+ assert(p.home_at(0,0)==p.home_at(2,2)&&p.home_at(0,0)!=result)
+ assert(p.home_at(value,value)==result&&p.home_at(value+1,value+1)==result)
+
+// A last read at the defining instruction can share the result home.
+// A later branch still needs its condition after the comparison.
+test "a result can replace a dying input but not a live condition":
+ use m=Mir{result=BOOL}
+ entry=m.start([U64,U64,BOOL])
+ cmp=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[cmp])
+ no=m.edge(2,[cmp])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ left=m.start([BOOL])
+ m.finish(left,Term{kind=RET value=cmp+1})
+ right=m.start([BOOL])
+ m.finish(right,Term{kind=RET value=cmp+2})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=7}}
+ for i in [1,2]:
+  result=Home{kind=.gp index=i}
+  use p=scalar_homes(&m,file,result=result) else: trap()
+  assert(p.valid(&m,file))
+  for j in cmp..m.code.len: assert((p.home_at(j,j)==result)==(i==1))
+
+// A void return has a zero value field. That field does not read the
+// first instruction, even when its value flows to another block.
+test "void exits leave a forwarded condition alone":
+ use m=Mir{}
+ entry=m.start([])
+ flag=m.add(Inst{op=LIT ty=BOOL x=1})
+ edge=m.edge(1,[flag])
+ m.finish(entry,Term{kind=JUMP yes=edge})
+ check=m.start([BOOL])
+ yes=m.edge(2,[])
+ no=m.edge(3,[])
+ m.finish(check,Term{kind=BRANCH value=flag+1 =yes =no})
+ for i..2:
+  done=m.start([])
+  m.finish(done,Term{kind=RET})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=7}}
+ use plain=scalar_homes(&m,file) else: trap()
+ use hinted=scalar_homes(&m,file,result=Home{kind=.gp index=2}) else: trap()
+ for id..m.code.len: assert(plain.home_at(id,id)==hinted.home_at(id,id))

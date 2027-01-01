@@ -5,8 +5,7 @@ import mir2/storage: Storage
 // Both arms arrive in the original argument registers. A separate
 // permutation on the computed arm would require a cycle temporary.
 test "a word join reaches the linked image without a register exchange":
- use ctx=ast.ctx_new()
- src=r"fold(x,y uint,flag bool) uint:
+ _linked("fold",19,r"fold(x,y uint,flag bool) uint:
  if flag:
   t=x^y
   x=t+t
@@ -15,20 +14,34 @@ test "a word join reaches the linked image without a register exchange":
 main() uses io:
  f fn(uint,uint,bool) uint=fold
  print_u(f(arg(1).len,arg(2).len,arg(3).len!=0))
-"
+")
+
+// The true arm returns its comparison. The false arm can return on
+// either side of the nested disjunction.
+test "short circuit results reach the return register on every edge":
+ _linked("choose",36,r"choose(v,a,b,c,d int) bool:
+ if v<a: b<v else: (v<c)||(v<d)
+
+main() uses io:
+ f fn(int,int,int,int,int) bool=choose
+ print_u(f(arg(1).len as int,arg(2).len as int,arg(3).len as int,arg(4).len as int,arg(5).len as int) as uint)
+")
+
+_linked(name str,limit uint,src str) uses alloc mem io:
+ use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="join.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
  fid=ast.NO
  for i..sm.fns.len:
-  if sm.fns[i].name=="fold": fid=i
+  if sm.fns[i].name==name: fid=i
  assert(fid!=ast.NO)
  use layouts=Storage{}
  use raw=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  use body=ir.Mir{}
  assert(mirv2_native_ssa.promote(&raw,&funcs.table,fid,&body,layouts=&layouts))
  use out=mirv2_x64_emit.emit(&body,fid) else: trap()
- assert(out.fixes.len==0&&out.code.len<=19)
+ assert(out.fixes.len==0&&out.code.len<=limit)
  count=0
  use image=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
  assert(image.ok&&count==1)

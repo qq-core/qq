@@ -1,6 +1,7 @@
 /// Align register homes across the edges of a closed SSA graph.
-import ir: Mir,Block,Edge,successor_count,INVOKE,OPT_BRANCH,VIEW_PARAM,JUMP,ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR
-import regalloc: Plan,Home
+import ir: Mir,Block,Edge,successor_count,INVOKE,OPT_BRANCH,VIEW_PARAM,RET,JUMP
+import ir: ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR
+import regalloc: Plan,Home,RegisterFile
 import liveness: Lifetime
 import edge_transfer: BANK_SIZE,STACK_BASE
 import copy_schedule: Move
@@ -285,13 +286,21 @@ _mismatch(m const *Mir,p const *Plan) bool:
 /// Rename whole blocks before the allocator replays the final plan. Pin
 /// ABI arguments, implicit results and live call crossings.
 /// Then adjust smaller groups of interfering values, including self-edges.
-pkg align(m const *Mir,p *Plan,life const []Lifetime,groups []uint) uses alloc:
+pkg align(m const *Mir,p *Plan,life const []Lifetime,groups []uint,file const *RegisterFile,result Home) uses alloc:
  if m.blocks.len<2||m.args.len==0: return
  edges=0
- for b in m.blocks:
+ needed=false
+ for i..m.blocks.len:
+  b=&m.blocks[i]
   if b.term.kind in INVOKE,OPT_BRANCH: return
+  if i!=0&&b.term.kind==RET&&b.term.value<b.first+b.params: needed=true
   edges+=successor_count(b.term)
- if !_mismatch(m,p): return
+ if _mismatch(m,p): _align_edges(m,p,life,groups,edges)
+ if needed&&m.result!=types.VOID&&(result.kind in .gp,.fp):
+  bank=if result.kind==.gp: file.gp else: file.fp
+  mir2_affinity.results(m,p,result,bank.regs&~bank.preserved,life,groups)
+
+_align_edges(m const *Mir,p *Plan,life const []Lifetime,groups []uint,edges uint) uses alloc:
  edges min=m.blocks.len*2+m.switch_cases.len
  use g=Graph{nodes=vec.filled(m.blocks.len,Node{}) arcs=vec.with_cap<Arc>(edges)
   cuts=vec.with_cap<uint>(edges) members=vec.with_cap<uint>(m.blocks.len)

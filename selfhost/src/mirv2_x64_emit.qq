@@ -473,7 +473,7 @@ pkg emit(m const *ir.Mir,fid uint) ?Body uses alloc:
  if m.calls.len!=0:
   file.gp.preserved=((1<<_REGS)-1)&~file.gp.regs
   file.gp.regs|=file.gp.preserved
- use plan=regalloc.scalar_homes(m,file) else: return none
+ use plan=regalloc.scalar_homes(m,file,result=regalloc.Home{kind=.gp index=7}) else: return none
  if plan.words!=0||plan.saves.len!=0: return none
  use c=Code{=m plan=&plan fold=_operands(m,&plan) copies=edge_transfer.prepare(&plan)}
  if !c._entry(): return none

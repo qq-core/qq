@@ -109,7 +109,8 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
 /// Place, view and aggregate representations and ABI transfers are separate.
 /// Values in caller-saved registers spill at the first clobber they cross.
 /// A spilled value stays in its frame word for the rest of its lifetime.
-scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan uses alloc:
+/// A preferred result register can remove copies through a returned block parameter.
+scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none,result Home=Home{}) ?Plan uses alloc:
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return none
  use life=measure(m,layouts,scalar_ends=true) else: return none
  p=Plan{assignments=vec.filled(m.code.len,Assignment{}) blocks=vec.with_cap<Span>(m.blocks.len)}
@@ -126,7 +127,7 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
  // Reuse the expired rows as the disjoint sets for edge alignment.
- mir2_coalesce.align(m,&p,life[..],scan.expire[..])
+ mir2_coalesce.align(m,&p,life[..],scan.expire[..],&file,result)
  // All spill words have expired. Reuse the free list for occupancy checks.
  if !p._replay(m,file,life[..],&scan.spare): return none
  p

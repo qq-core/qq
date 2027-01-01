@@ -191,3 +191,52 @@ pkg improve(m const *Mir,p *Plan,life const []Lifetime,groups []uint,edges const
   for id,r in ranges:
    if r.reg<STACK_BASE: p.assignments[id].initial.index=r.reg%BANK_SIZE
  changed
+
+// A marked root stands for itself. All other links are already flat.
+_group(parent const []uint,id uint) uint: if parent[id]==parent.len: id else: parent[id]
+
+/// Give each returned block parameter and all its incoming values the
+/// same volatile register. Independent groups can succeed separately.
+pkg results(m const *Mir,p *Plan,dst regalloc.Home,allowed uint,life const []Lifetime,parent []uint):
+ if dst.index>=BANK_SIZE||allowed&((1 as uint)<<dst.index)==0: return
+ for id..m.code.len: parent[id]=id
+ for i..m.blocks.len:
+  b=&m.blocks[i]
+  for arm..successor_count(b.term):
+   e=m.successor(b.term,arm)
+   first=m.blocks[e.target].first
+   for k..e.count:
+    if p.assignments[first+k].initial.kind!=.absent: _join(parent,m.args[e.first+k],first+k)
+ end=m.code.len
+ while end!=0:
+  end-=1
+  parent[end]=parent[parent[end]]
+ for i in 1..m.blocks.len:
+  b=&m.blocks[i]
+  if b.term.kind==RET&&b.term.value<b.first+b.params:
+   root=_group(parent,b.term.value)
+   parent[root]=parent.len
+ // Each moved value holds the register through its exit. Only one
+ // can move per block and the old occupant must die by its definition.
+ for i..m.blocks.len:
+  b=&m.blocks[i]
+  start=b.end
+  busy=0
+  for id in b.first..b.end:
+   op=m.code[id].op
+   h=p.assignments[id].initial
+   if op in SHL,SHR,UMULH,DIV,REM: busy max=id+1
+   if h==dst: busy max=life[id].last
+   root=_group(parent,id)
+   if parent[root]!=parent.len: continue
+   if life[id].first_call!=0||h.kind!=dst.kind||allowed&((1 as uint)<<h.index)==0:
+    parent[root]=root
+   elif h!=dst:
+    if (start!=b.end||life[id].last!=b.end||i==0&&id<b.first+b.params||
+     !(op in PARAM,LIT,CALL,EQ,NE,LT,LE,GT,GE)): parent[root]=root
+    else: start=id
+  if busy>start:
+   root=_group(parent,start)
+   parent[root]=root
+ for id..m.code.len:
+  if parent[_group(parent,id)]==parent.len: p.assignments[id].initial=dst
