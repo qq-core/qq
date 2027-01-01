@@ -221,6 +221,13 @@ def check_ignore_rules(folder, programs):
         "src/narrow-a": 0, "src/narrow-c": 0, "src/narrow-d": 1, "src/narrow-z": 1,
         "trace-7.log": 0, "src/trace-8.txt": 0, "trace-x.log": 1, "trace-3{.log,.txt}": 1,
         "level-xa": 0, "level-4b": 1, "src/level-zc": 0,
+        "Aq": 0, "src/Bq": 0, "Cd": 0, "Ad": 1, "Cq": 1,
+        "pre-ZZ42": 0, "pre-Z7-42": 0, "pre-ZZ47": 1, "pre-T7-42": 0, "pre-T7-41": 1,
+        "src/98Qz7": 0, "src/98Jf6": 0, "98Vg8": 0, "98vG8": 1,
+        "91.w": 0, "91KW9": 0, "91.v": 1, "91kw9": 1,
+        "src/9/u": 0, "src/8/u": 1, "src/q/u": 0, "src/Q/u": 1,
+        "src/east/u": 0, "src/west/u": 0, "src/rest/u": 1, "east/u": 1,
+        "src/a/v": 0, "src/ab/v": 1, "src/zoo/v": 0,
         "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
         "src/{a,{b,c}": 1, "src/{a,b": 1, "src/{a,c": 1,
         "src/{class.c": 0, "src/}class.c": 0, "src/class.c": 1,
@@ -277,6 +284,9 @@ def check_ignore_rules(folder, programs):
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
+            ignore.write(b"{[AB]q,Cd}\n")
+            ignore.write(b"*{[Z]Z,{Z,T}7-}42*\n")
+            ignore.write(b"*{Qz7,{Jf6,Vg8}}\n*{.w,[K][W][9]}\n")
             # The last row of this product starts after the first 64 alternatives.
             choices = b"{aa,bb,cc,dd,ee,ff,gg,hh,ii}.{01,02,03,04,05,06,07,08}\n"
             ignore.write(b"drop." + choices + b"restore.*\n!/restore." + choices)
@@ -292,7 +302,7 @@ def check_ignore_rules(folder, programs):
         )
         # A malformed UTF-8 line must neither hide a file nor discard the next rule.
         (root / ".rgignore").write_bytes(b"*.gen\r\n*.{obj,b\xe4k}\r\n*.{dep,b\xc3\xa4k}\r\n")
-        (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n")
+        (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n{east,west,[q9]}/u\n{zoo,?}/v\n")
         (root / "src/.ignore").write_bytes(b"!keep.bak\n!*.gen\n")
         (root / "src/.rgignore").write_bytes(b"!keep.gen\n[[]{debug,release}[]].bin\n")
         for name in sample:

@@ -10,7 +10,7 @@ import std/unicode
 import std/vec
 
 enum _Pattern: Leaf(str.Buf),Path(str.Buf),Literal(str.Buf),Suffix(str.Buf),Choices(_Choices)
-struct Rule: pattern _Pattern,base,priority uint,dir,allow bool,ending byte
+struct Rule: pattern _Pattern,base uint,need _Required,priority,ending byte,dir,allow bool
 struct _Group: rules vec.Vec<Rule>,parent ?par.Shared<_Group>,base uint
 pkg struct Rules: head ?par.Shared<_Group>,git_base uint
 
@@ -51,7 +51,8 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
  // Scan nearest rules first. Higher-priority sources can override them.
  link=opt.as_ref(&head)
  last=leaf[leaf.len-1]
- best=0;show=!hidden
+ present=0 as u32
+ best=0 as byte;show=!hidden
  while handle=link:
   group=handle.as_ref()
   // Git rules stop at the nearest repository. Plain ignore rules keep walking.
@@ -64,6 +65,12 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
    if r.dir&&!dir: continue
    if r.ending!=0&&r.ending!=last: continue
    target=if r.base!=0: full[r.base..] else: leaf
+   if r.need.choice!=0||r.need.common!=0:
+    if r.need.first:
+     if target.len==0||(r.need.choice&_bit(target[0]))==0: continue
+    else:
+     if present==0: for b in leaf: present|=_bit(b)
+     if !r.need._allows(present): continue
    if r.pattern._matches(target):
     best=r.priority;show=r.allow
     if best==_RG_IGNORE: return show
@@ -101,7 +108,7 @@ _load_exclude(rules *vec.Vec<Rule>,folder,marker str,mode,base uint)!io uses io 
  size=fs.size(file) !io: 0
  if size!=0: _load(rules,file,base,_GIT_EXCLUDE)?
 
-_load_file(rules *vec.Vec<Rule>,folder,name str,base,priority uint,kind int)!io uses io alloc:
+_load_file(rules *vec.Vec<Rule>,folder,name str,base uint,priority byte,kind int)!io uses io alloc:
  if kind in fs.PK_FILE,fs.PK_LINK,fs.PK_OTHER:
   file=path.join(folder,name)
   // A linked ignore file supplies rules only when it resolves to a regular file.
@@ -167,7 +174,7 @@ _ignore_pattern(s str,path_rule *bool) ?_Pattern uses alloc:
  if str.ends_with(s,"/**"): pat.push("/*")
  _Pattern.Path(pat)
 
-_load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
+_load(rules *vec.Vec<Rule>,path str,base uint,priority byte)!io uses io alloc:
  text=fs.read_all(path) !_: fail io
  rules_text=text.as_str()
  while str.starts_with(rules_text,"\xef\xbb\xbf"): rules_text=rules_text[3..]
@@ -197,7 +204,8 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
    // The path and its last component end in the same byte. Only filter on a required literal.
    ending=line[line.len-1]
    if ending in '*','?',']','}','/': ending=0
-   rules.push(Rule{=pattern base=offset priority dir allow ending})
+   need=pattern._required(path_rule,ending)
+   rules.push(Rule{=pattern base=offset need priority ending dir allow})
 
 struct _ByteClass: words uint[4]
 
@@ -270,6 +278,56 @@ _ignore_class(s str,i uint) ?(_ByteClass,uint)!invalid:
 
 enum _Step: Byte(byte),One,Class(_ByteClass),Star(bool),Directory,Split(uint),Jump(uint)
 struct _Choices: steps vec.Vec<_Step>
+
+_bit(b byte) u32: (1 as u32)<<(b&31)
+
+_ByteClass._bits() u32:
+ all=words[0]|words[1]|words[2]|words[3]
+ (all|(all>>32)) as u32
+
+// Test the first byte when every branch requires one of the choices there.
+// Otherwise a leaf needs all common bits and one of any remaining choices.
+struct _Required: choice,common u32,first bool
+
+_Required._allows(present u32) bool:
+ (common&present)==common&&(choice==0||(choice&present)!=0)
+
+_Pattern._required(path_rule bool,ending byte) _Required:
+ match self:
+  .Choices(r):
+   i=r.steps.len
+   bits _Required[256]
+   if i>=bits.len: return _Required{}
+   while i>0:
+    i--
+    next=bits[i+1]
+    match &r.steps[i]:
+     .Byte(b):
+      bit=_bit(b)
+      bits[i]=_Required{choice=bit common=next.common|bit first=true}
+     .Class(chars):
+      mask=chars._bits()
+      width=popcnt(mask as uint)
+      bits[i].common=next.common
+      if width==1: bits[i].common|=mask
+      if !path_rule&&next.choice!=0&&popcnt(next.choice as uint)<width: mask=next.choice
+      else: bits[i].first=true
+      bits[i].choice=mask
+     .Jump(to): bits[i]=bits[to]
+     .Split(to):
+      branch=bits[to]
+      bits[i].common=next.common&branch.common
+      bits[i].first=next.first&&branch.first
+      if next.choice!=0&&branch.choice!=0: bits[i].choice=next.choice|branch.choice
+     _: if !path_rule {bits[i]=next;bits[i].first=false}
+   need=bits[0]
+   if need.choice==0xffffffff: need.choice=0
+   if path_rule||need.first: need.common=0
+   else:
+    if (need.choice&need.common)!=0: need.choice=0
+    if ending!=0: need.common&=~_bit(ending)
+   need
+  _: _Required{}
 
 // Empty transitions only go forward. Reuse each step for the next byte
 // once visited and delay a consuming advance by one step.
