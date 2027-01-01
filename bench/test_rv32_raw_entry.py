@@ -26,6 +26,8 @@ OVERFLOW = 0x995CA76B  # FNV-1a tag for overflow
 MAX = 0xFFFFFFFFFFFFFFFF
 WIDTH_PROBE = 1 << 32
 WIDTH_EXPECTED = 0x333423432323
+CATCH_PROBE = 2 << 32
+CATCH_EXPECTED = 0x300000001
 
 CHECKED_ADD = """\
 _checked_add(a,b uint) uint!overflow:
@@ -62,6 +64,11 @@ main() uint!overflow uses mem:
  if a>>32==1:
   result=0
   for i,offset in [0,1,2,0x8000_0000,0xffff_ffff,0x7fff_ffff]: result|=_word_patterns(a+offset)<<(8*i)
+  return result
+ if a>>32==2:
+  result=_checked_add(a,{MAX:#x}) !overflow:
+   match a:
+    {CATCH_PROBE:#x}: {CATCH_EXPECTED:#x}
   return result
  _checked_add(a,1)?
 """
@@ -191,19 +198,19 @@ def check(compiler, emulator, work):
         raw, report_data = build_checked([*cmd, "--stack-limit", "4096"], image, receipt, profile)
         check_initializer(compiler, emulator, work, profile)
         if emulator:
-            for value, expected in ((41, 42), (0, 7)):
+            cases = ((41, 42), (0, 7), (WIDTH_PROBE, WIDTH_EXPECTED),
+                     (CATCH_PROBE, CATCH_EXPECTED), (CATCH_PROBE + 1, 0))
+            for value, expected in cases:
                 _, opcode, regs = observe(emulator, image, work, value, False)
-                require((opcode, regs["a0"], regs["a1"], regs["a2"]) == (WFI, expected, 0, 0),
+                result = regs["a1"] << 32 | regs["a0"]
+                require((opcode, result, regs["a2"]) == (WFI, expected, 0),
                         f"{profile} reset input {value}: expected {expected}, got opcode {opcode:#x} and {regs}")
             _, opcode, regs = observe(emulator, image, work, MAX, False)
             require((opcode, regs["a0"], regs["a2"]) == (EBREAK, 0x11, OVERFLOW), (hex(opcode), regs))
             address, opcode, regs = observe(emulator, image, work, MAX, True)
             require((address, opcode, regs["a2"], regs["sp"], regs["ra"]) ==
                     (LOAD + 12, WFI, OVERFLOW, 0x80100000, LOAD + 12), regs)
-            _, opcode, regs = observe(emulator, image, work, WIDTH_PROBE, False)
-            require(opcode == WFI and regs["a2"] == 0 and (regs["a1"] << 32 | regs["a0"]) == WIDTH_EXPECTED,
-                    (hex(opcode), regs))
-            print(f"PASS {profile} QEMU integer pattern widths")
+            print(f"PASS {profile} QEMU integer pattern widths and wide catch results")
             print(f"PASS {profile} QEMU reset success, caught overflow, trap 0x11 and caller error return")
         require(struct.pack("<2I", 0x01100513, EBREAK) in raw, "missing trap 0x11")
         rejected = subprocess.run([*cmd, "--verify-output", "--receipt", receipt, "-o", image, "--stack-limit", "1"],

@@ -142,13 +142,19 @@ pkg tail(g *RGen,sid,slot,ty uint) uses alloc mem:
    if g.a.rv64: st_w_fp(g,A0,slot) else: st_val_fp(g,slot,ty)
  else: _arms(g,st.kind,st.a,st.b,st.c,slot,ty)
 
+// A missing arm produces zero in the result registers or leaves a cleared aggregate.
+pkg value_slot(g *RGen,ty,dst uint) uint uses alloc mem:
+ if ty==T_VOID: return 0
+ if is_scalar(g.sm,ty): return VAL_A0
+ slot=if dst!=0: dst else: alloc_tmp_ty(g,ty)
+ emit_zero_fp(g,slot,g.sm.ty_size(ty))
+ slot
+
 pkg emit_value(g *RGen,k byte,a,b,c,ty,dst uint) uses alloc mem:
- agg=ty!=T_VOID&&!is_scalar(g.sm,ty)
- slot=if ty==T_VOID: 0 elif !agg: VAL_A0 elif dst!=0: dst else: alloc_tmp_ty(g,ty)
- if agg: emit_zero_fp(g,slot,g.sm.ty_size(ty))
+ slot=value_slot(g,ty,dst)
  kind=if k==EK_IF: SK_IF elif k==EK_MATCH: SK_MATCH else: SK_TRUST
  _arms(g,kind as byte,a,b,c,slot,ty)
- if agg: fp_addr(g,A0,slot)
+ if slot!=0&&slot!=VAL_A0: fp_addr(g,A0,slot)
 
 pkg sequence(g *RGen,s,n uint,direct bool=false) uses alloc mem:
  for i..n:
