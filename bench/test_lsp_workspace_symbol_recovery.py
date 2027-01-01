@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep workspace symbols available while a declaration is incomplete."""
+"""Check workspace symbol recovery and project discovery without a workspace root."""
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +20,17 @@ AFTER = "recover_after() uint: 3\r\n"
 DECOY = "recover_in_literal() uint: 0"
 
 
+def symbol(uri, name, line=0, pos=0, *, kind=12, label=None):
+    return {"name": label or name, "kind": kind,
+            "location": {"uri": uri, "range": span(line, pos, pos + len(name))}}
+
+
+def search(client, label, query, *expected):
+    hits = client.call("workspace/symbol", {"query": query})
+    key = lambda hit: hit["name"]
+    require(sorted(hits, key=key) == sorted(expected, key=key), (label, query, hits, expected))
+
+
 def check(qq, root):
     draft = root / "draft 🙂.qq"
     uri = draft.as_uri()
@@ -28,21 +39,12 @@ def check(qq, root):
     draft_line = f'draft() str: "{DECOY}\r\n'
     draft.write_bytes((HEAD + draft_line + AFTER).encode("utf-8"))
 
-    def symbol(name, label, kind, at, pos, source=uri):
-        return {"name": label, "kind": kind,
-                "location": {"uri": source, "range": span(at, pos, pos + len(name))}}
-
-    peer_hit = symbol("recover_peer", "recover_peer", 12, 0, 0, peer.as_uri())
-    method = symbol("recover_method", "RecoveryBox.recover_method", 6, 1,
-                    units(HEAD.splitlines()[1].split("recover_method")[0]))
-    tall = symbol("recover_tall", "recover_tall", 12, 2, 0)
+    peer_hit = symbol(peer.as_uri(), "recover_peer")
+    pos = units(HEAD.splitlines()[1].split("recover_method")[0])
+    method = symbol(uri, "recover_method", 1, pos, kind=6, label="RecoveryBox.recover_method")
+    tall = symbol(uri, "recover_tall", 2)
     limit = "recover_tall() uint: 1" + "+1" * 256
-    after = symbol("recover_after", "recover_after", 12, 3, 0)
-
-    def search(client, label, query, *expected):
-        hits = client.call("workspace/symbol", {"query": query})
-        key = lambda hit: hit["name"]
-        require(sorted(hits, key=key) == sorted(expected, key=key), (label, query, hits, expected))
+    after = symbol(uri, "recover_after", 3)
 
     caps = {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}}
     with server(qq, root, rootUri=root.as_uri(), capabilities=caps) as client:
@@ -72,13 +74,75 @@ def check(qq, root):
         search(client, "closed again", "recover_", method, after, peer_hit)
 
 
+def rootless(qq, root):
+    def open_clean(client, uri, text):
+        diagnostics = client.edit("Open", text, 1, uri)
+        require(not diagnostics, (uri, diagnostics))
+
+    launch = root / "launch"
+    launch.mkdir()
+    project = root / "project"
+    source = project / "code"
+    source.mkdir(parents=True)
+    (project / "qq.toml").write_text('entry = "code/source.qq"\nsrc = "code"\n')
+    (project / "decoy.qq").write_text("scope_probe_project_decoy() uint: 2\n")
+    (launch / "decoy.qq").write_text("scope_probe_launch_decoy() uint: 3\n")
+    local = source / "source.qq"
+    text = "scope_probe_real() uint: 1\n"
+    local.write_text(text)
+    uri = local.as_uri()
+    untitled = "untitled:Untitled-1"
+    virtual = "virtual_only() uint: 0\n"
+    name = "scope_probe_real"
+    query = "scope_probe_"
+    expected = [symbol(uri, name)]
+
+    cases = [
+        ("local first", [(uri, text), (untitled, virtual)], {}, expected),
+        ("untitled first", [(untitled, virtual), (uri, text)], {"workspaceFolders": None}, expected),
+        ("explicit root", [(untitled, virtual)], {"rootUri": source.as_uri()}, expected),
+        ("explicit empty folders", [(uri, text)], {"rootUri": source.as_uri(), "workspaceFolders": []}, []),
+    ]
+    for label, opens, params, want in cases:
+        with server(qq, launch, **params) as client:
+            for opened, contents in opens:
+                open_clean(client, opened, contents)
+            if label == "untitled first":
+                hover = client.hover(0, 4, uri)
+                require(hover and name + "() uint" in hover, (label, hover))
+            search(client, label, query, *want)
+            if label == "untitled first":
+                diagnostics = client.edit("Close", uri=untitled)
+                require(not diagnostics, (label, diagnostics))
+                search(client, "after closing untitled", query, *expected)
+
+    # Scanning the launch directory would exceed the file size limit.
+    oversized = launch / "oversized.qq"
+    oversized.write_text("//" + "x" * (1024 * 1024))
+    with server(qq, launch) as client:
+        open_clean(client, untitled, virtual)
+        search(client, "virtual only", query)
+
+    (project / "qq.toml").write_text("src = 2\n")
+    oversized.unlink()
+    with server(qq, launch) as client:
+        open_clean(client, untitled, virtual)
+        diagnostic, = client.edit("Open", text, 1, uri)
+        require(diagnostic["code"] == "E001", diagnostic)
+        reply = client.request_raw("workspace/symbol", {"query": query})
+        require("result" not in reply and reply.get("error") == {
+            "code": -32803, "message": "cannot discover the project source directory",
+        }, reply)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    args = parser.parse_args()
-    with TemporaryDirectory(prefix="qq-lsp-symbol-recovery-") as temp:
-        check(args.qq.resolve(), Path(temp).resolve())
-    print("Workspace symbols survive incomplete declarations")
+    qq = parser.parse_args().qq.resolve()
+    for test in (check, rootless):
+        with TemporaryDirectory(prefix="qq-lsp-symbols-") as temp:
+            test(qq, Path(temp).resolve())
+    print("Workspace symbol recovery and rootless project discovery passed")
 
 
 if __name__ == "__main__":
