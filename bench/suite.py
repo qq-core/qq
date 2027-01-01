@@ -12,12 +12,12 @@ from pathlib import Path
 if __package__:
     from .suite_kernels import C_HEADERS, HEAP_KERNELS
     from .verify_receipts import unique_fields
-    from .measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
+    from .measure import (BENCH_QQ, CHECKSUMS, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
                           host, peak_rss, require_tools, run)
 else:
     from suite_kernels import C_HEADERS, HEAP_KERNELS
     from verify_receipts import unique_fields
-    from measure import (BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
+    from measure import (BENCH_QQ, CHECKSUMS, ROOT, RUN_A64, RUST_OPT, bench_group, bench_kernel,
                          host, peak_rss, require_tools, run)
 
 QQ = os.environ.get("QQ_BIN", os.path.join(ROOT, "bin", "qq"))
@@ -196,6 +196,40 @@ def count_tokens():
     return json.loads(subprocess.run(cmd, input=json.dumps(PROGS), check=True, capture_output=True, text=True).stdout)
 
 
+def product_size(exe):
+    size = os.path.getsize(exe)
+    if not size or not Path(exe).is_file():
+        raise RuntimeError(f"Expected a nonempty build output at {exe}")
+    return size
+
+
+def check_product(label, exe, expected):
+    out = subprocess.run([exe], cwd=ROOT, capture_output=True, check=True, timeout=60).stdout
+    if out != (expected + "\n").encode():
+        raise RuntimeError(f"{label} printed {out!r}, expected {expected}")
+
+
+def bench_builds(commands, expected, runs, warmup):
+    # Keep the compiler arguments fixed and run the products only after the whole group finishes.
+    products = []
+
+    def collect(label, cmd):
+        if cmd[1] == "check":
+            return
+        path = Path(cmd[-1])
+        saved = path.rename(path.with_name(f"{path.name}.{len(products)}"))
+        products.append((label, saved))
+
+    results = bench_group(commands, runs, warmup, after_run=collect)
+    for label, exe in products:
+        if expected is None:
+            product_size(exe)
+        else:
+            check_product(label, exe, expected)
+        exe.unlink()
+    return results
+
+
 def check_kernel(compiler, source):
     raw = run([compiler, "safety", "--json", source]).stdout
     report = json.loads(raw, object_pairs_hook=unique_fields)
@@ -237,14 +271,16 @@ def main():
         s1 = gen_synthetic(tmp, 125, "syn1k")
         s5 = gen_synthetic(tmp, 625, "syn5k")
 
+        large_checksum = "1930759"
         workloads = [
             (f"bench ({bench_loc} LOC)", BENCH_QQ, small["c"][0], small["rs"][0], "sb", "4058996834886834854"),
             (f"1k LOC (125 fns: qq {s1['qq'][1]}, c {s1['c'][1]}, rs {s1['rs'][1]})",
              s1["qq"][0], s1["c"][0], s1["rs"][0], "s1", "73039"),
             (f"5k LOC (625 fns: qq {s5['qq'][1]}, c {s5['c'][1]}, rs {s5['rs'][1]})",
-             s5["qq"][0], s5["c"][0], s5["rs"][0], "s5", "1930759"),
+             s5["qq"][0], s5["c"][0], s5["rs"][0], "s5", large_checksum),
         ]
-        print("## 1. Compile Time (ms)\n\nOne warmup and ten interleaved rounds. Output checks are untimed.\n")
+        print("## 1. Compile Time (ms)\n\nOne warmup and ten interleaved rounds. "
+              "We run and check every executable after timing its group.\n")
         for title, pq, pc, pr, tag, expected in workloads:
             cmds = {
                 "qq": build(pq, f"{tmp}/{tag}_qq"),
@@ -253,11 +289,7 @@ def main():
                 "rustc -C opt-level=0": ["rustc", "-C", "opt-level=0", pr, "-o", f"{tmp}/{tag}_r0"],
                 rust: [*RUST_OPT, pr, "-o", f"{tmp}/{tag}_r3"],
             }
-            results = bench_group(cmds, runs=10, warmup=1)
-            for label, cmd in cmds.items():
-                out = run([cmd[-1]]).stdout
-                if out != expected + "\n":
-                    raise RuntimeError(f"{title} {label} printed {out!r}, expected {expected}")
+            results = bench_builds(cmds, expected, runs=10, warmup=1)
             print(f"### {title} (checksum {expected})\n")
             print("| Compiler | Median (ms) | Min (ms) |\n|---|---:|---:|")
             for label, (med, mn, _) in results.items():
@@ -275,6 +307,8 @@ def main():
         ]
         for label, cmd in rss_cmds:
             size = peak_rss(cmd)
+            if size is not None or Path(cmd[-1]).is_file():
+                check_product(label, cmd[-1], large_checksum)
             values = f"{size:,} | {size / (1024 * 1024):.2f}" if size is not None else "— | —"
             print(f"| `{label}` | {values} |")
         print()
@@ -345,7 +379,8 @@ def main():
             ]
             for cmd in outs:
                 run(cmd)
-            sizes = [f"{os.path.getsize(cmd[-1]):,}" for cmd in outs]
+                check_product(cmd[0], cmd[-1], "hello" if name == "hello" else CHECKSUMS[name])
+            sizes = [f"{product_size(cmd[-1]):,}" for cmd in outs]
             print(f"| `{name}` | " + " | ".join(sizes) + " |")
         print("\nSizes cover the output files only. Shared libraries are excluded.\n")
 
@@ -368,23 +403,28 @@ def main():
 
         if args.targets:
             print("## Additional compiler targets\n")
+            print("For these builds we check that each invocation writes a nonempty file.\n")
             print("| Source | Operation | Runs after one warmup | Median (ms) | Min (ms) |\n|---|---|---:|---:|---:|")
             targets = (other, "wasm32")
             for title, pq, _, _, tag, _ in workloads:
                 cmds = {"check": [compiler, "check", pq]}
                 for target in targets:
                     cmds[f"build --release -t {target}"] = build(pq, f"{tmp}/{tag}_{target}", target)
-                for label, (med, mn, _) in bench_group(cmds, runs=rounds, warmup=1).items():
+                results = bench_builds(cmds, None, runs=rounds, warmup=1)
+                for label, (med, mn, _) in results.items():
                     print(f"| {title} | `{label}` | {rounds} | {med:.2f} | {mn:.2f} |")
             print("\n| Target | 5k LOC peak RSS (bytes) | hello (bytes) | mix_work (bytes) |")
             print("|---|---:|---:|---:|")
             for target in targets:
-                rss = peak_rss(build(s5["qq"][0], f"{tmp}/rss_{target}", target))
+                binary = f"{tmp}/rss_{target}"
+                rss = peak_rss(build(s5["qq"][0], binary, target))
+                if rss is not None or Path(binary).is_file():
+                    product_size(binary)
                 sizes = []
                 for name in ("hello", "mix_work"):
                     out = f"{tmp}/sz_{name}_{target}"
                     run(build(f"{tmp}/sz_{name}.qq", out, target))
-                    sizes.append(f"{os.path.getsize(out):,}")
+                    sizes.append(f"{product_size(out):,}")
                 peak = f"{rss:,}" if rss is not None else "—"
                 print(f"| `{target}` | {peak} | " + " | ".join(sizes) + " |")
 

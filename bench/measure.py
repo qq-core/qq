@@ -109,8 +109,8 @@ def round_orders(commands, runs, warmup):
         yield rows[i % len(rows)]
 
 
-def bench_group(commands, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True):
-    """Check each program against its own previous output."""
+def bench_group(commands, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True, *, after_run=None):
+    """Check each program against its own previous output. Run the hook outside each timing, including warmups."""
     times = {key: [] for key in commands}
     last = {}
     for i, order in enumerate(round_orders(commands, runs, warmup)):
@@ -125,6 +125,8 @@ def bench_group(commands, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), s
             if prev and (prev.returncode != p.returncode or (stable and prev.stdout != p.stdout)):
                 raise RuntimeError(f"Inconsistent results for {cmd[0]} on run {i + 1}")
             last[key] = p
+            if after_run is not None:
+                after_run(key, cmd)
     return {key: (statistics.median(ts), min(ts), last[key]) for key, ts in times.items()}
 
 

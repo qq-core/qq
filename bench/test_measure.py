@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that kernel checksums reject whitespace-corrupted output."""
+"""Check benchmark outputs and peak memory measurements."""
 
 from pathlib import Path
 import shutil
@@ -8,6 +8,37 @@ import sys
 import tempfile
 
 from measure import bench_kernel, peak_rss
+from suite import bench_builds
+
+
+def check_repeated_builds(root):
+    # An incorrect warmup can be overwritten. A missing last build can reuse a prior executable.
+    events = root / "events"
+    compiler = root / "build.py"
+    compiler.write_text("""\
+from pathlib import Path
+import shutil, sys
+events, first, last, output = map(Path, sys.argv[1:])
+with events.open("a") as log:
+    log.write("B")
+marker = output.with_suffix(".seen")
+source = last if marker.exists() else first
+marker.touch()
+if source.is_file():
+    shutil.copy(source, output)
+""")
+    good, bad = root / "good.py", root / "bad.py"
+    command = [sys.executable, compiler, events, good, good, root / "valid"]
+    bench_builds({"test": command}, "9505040092296301030", runs=1, warmup=1)
+    if events.read_text() != "BBRR":
+        raise RuntimeError("expected both builds to finish before either output check")
+    for first, last, error in ((bad, good, RuntimeError), (good, root / "missing", FileNotFoundError)):
+        command = [sys.executable, compiler, events, first, last, root / first.stem]
+        try:
+            bench_builds({"test": command}, "9505040092296301030", runs=1, warmup=1)
+        except error:
+            continue
+        raise RuntimeError(f"accepted invalid build sequence {first} then {last}")
 
 
 def main() -> None:
@@ -27,6 +58,10 @@ def main() -> None:
         good.write_text("#!/usr/bin/env python3\nprint('9505040092296301030')\n")
         good.chmod(0o755)
         bench_kernel("mix_work", {"good": str(good)}, runs=1)
+        with good.open("a") as code:
+            code.write("from pathlib import Path\n"
+                       "with Path(__file__).with_name('events').open('a') as out: out.write('R')\n")
+        check_repeated_builds(root)
     time_bin = shutil.which("time")
     if sys.platform == "linux" and time_bin:
         version = subprocess.run(
