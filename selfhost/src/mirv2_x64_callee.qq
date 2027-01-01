@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/signatures
+import mir2/mir2_opt
 import x64_gen: XGen,ld_loc
 import x64_asm: RBX,R12,R13,R14,R15
 import verify_x64_decode.*
@@ -36,6 +37,18 @@ _simple(g *XGen,id,ty uint) bool:
  if e.r1>=g.loc_reg.len||e.r1>=g.loc_off.len||!(g.loc_reg[e.r1] in 0,RBX,R12,R13,R14,R15): return false
  !drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
 
+// Promotion makes a literal visible through copies of a local.
+// A cast between full words preserves its bits. Use the destination
+// type so later comparisons and shifts keep their signedness.
+_fold_literals(m *ir.Mir) bool:
+ changed=false
+ for i in 0..m.code.len:
+  v=m.code[i]
+  if !mirv2_native_ssa.word_cast(m,v)||m.code[v.x].op!=ir.LIT: continue
+  m.code[i]=ir.Inst{op=ir.LIT ty=v.ty x=m.code[v.x].x loc=v.loc}
+  changed=true
+ changed
+
 pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if !g.mir_checks||g.debug||g.is_raw||g.is_win||g.counters||g.sm.preserve_calls: return false
  if g.loops.len==0||g.inl_depth!=0||ex.ival>6||ei.fallible||ei.ord_n!=0||ei.rk!=RK_NONE: return false
@@ -61,6 +74,7 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw)||raw.calls.len!=0: return false
  use body=ir.Mir{}
  if !mirv2_native_ssa.promote(&raw,&table,fid,&body,word_casts=true): return false
+ if _fold_literals(&body)&&!mir2_opt.optimize(&body,&table,fid): return false
  if body.blocks.len!=1||body.blocks[0].term.kind!=ir.RET||body.calls.len!=0: return false
  if body.blocks[0].params!=ex.ival: return false
  // Retain live arguments in preserved registers and load the rest

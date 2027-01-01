@@ -89,3 +89,19 @@ main() uses io:
   x=f(x,y)
  print_u(x)
 ",1)
+
+test "callback shifts and unsigned guards see full word literals through locals":
+ for i,cast in ["uint","byte"]:
+  for body in ["k=0x100000001 as CAST as int\n (x<<k)+y","k=256 as CAST as int\n if k as uint>0: return x+y\n x^y"]:
+   use step=str.replace_all(body,"CAST",cast)
+   use src=str.replace_all(r"step(x,y int) int:
+ BODY
+main() uses io:
+ f fn(int,int) int=step
+ x=arg(1).len as int
+ y=arg(2).len as int
+ for j..arg(3).len:
+  x=f(x,y)
+ print_u(x as uint)
+","BODY",step.as_str())
+   _calls(src.as_str(),i)
