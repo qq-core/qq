@@ -137,7 +137,7 @@ lookup_fn_id(sm const *Sema,mi uint,fd FnDecl,skip_generic bool=false) uint uses
  imports.lookup_fn(sm,mi,fd.recv,fd.name,skip_generic) ??NO
 
 /// Formatted signatures with `--no-deps`, `--no-std`, `--pub`, `--layout`, `--lines`, and `--json`.
-format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem:
+format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem io:
  sb=str.buf_with_cap(sm.fns.len * 48+sm.structs.len * 64+256)
  if opts.json {sigs_json.fmt_json(sm,opts,&sb);return sb}
  pref=shared_dir_prefix(sm.ctx,opts)

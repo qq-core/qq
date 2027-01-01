@@ -106,9 +106,12 @@ def hidden_fields(run, work):
     row = records(pairs)[source.name, "structs", "Shelf"]
     require(row["init_from"] == row["move_from"] == row["cleanup_from"] == ["T"], row)
 
-    wrapper = "import std/mem\nstruct Shelf<T>: key T, _extra mem.Uninit<T>\n"
+    wrapper = "import std/mem\nstruct Shelf<T>: key uint, _extra mem.Uninit<T>\n"
     row = records(snap(wrapper))[source.name, "structs", "Shelf"]
     require(row["move_from"] == ["T"] and "init_from" not in row and "cleanup_from" not in row, row)
+
+    row = records(snap(wrapper.replace("key uint", "key T")))[source.name, "structs", "Shelf"]
+    require(row["init_from"] == row["move_from"] == row["cleanup_from"] == ["T"], row)
 
     sdk = snap("import std/cell\nimport std/mem\n"
                "struct CellBox<T>: key T, _val cell.Cell<byte>\n"
@@ -156,6 +159,90 @@ struct Slots<T>: _v _Zero<T>
         row = rows[source.name, "structs", name]
         require(row["cleanup"] == ["alloc" if name == "Raw" else "state"] and "cleanup_from" not in row, row)
     require(rows[source.name, "structs", "Slots"]["init_from"] == ["T"], rows)
+
+
+def cleanup_contracts(run, work):
+    source = work / "holder.qq"
+
+    def snapshot(body):
+        source.write_text(body, encoding="utf-8")
+        return records(run("api-check", "--snapshot", source.name).stdout)
+
+    heads = "struct Box<T>: item _Slot<T>\nenum Entry<T>: First(_Slot<T>), Empty\n"
+    for bound in ("0", "1 - 1", "_count", "1 + 0", "1", "T.size"):
+        rows = snapshot(f"_count=0\nstruct _Slot<T>: data T[{bound}]\n" + heads)
+        for kind, name in (("structs", "Box"), ("enums", "Entry")):
+            row = rows[source.name, kind, name]
+            for key in ("init_from", "move_from", "cleanup_from"):
+                require(row.get(key, []) == ([] if bound in ("0", "1 - 1", "_count") else ["T"]), (bound, row))
+
+    for close in ("(): _=id", "<U>(): _=U.size", "()!bad: fail bad", "() uint: id"):
+        rows = snapshot("struct Root: id uint\nstruct _Slot<T>: id uint\nstruct Nested: item Root\n" + heads
+                        + f"pkg Root.close{close}\npkg _Slot<T>.close{close}\n")
+        for kind, name in (("structs", "Root"), ("structs", "Nested"), ("structs", "Box"), ("enums", "Entry")):
+            row = rows[source.name, kind, name]
+            require(row["move_only"] and row.get("invalid_cleanup", False) == (close != "(): _=id"), (close, row))
+
+
+def public_obligations(run, work):
+    source = work / "public.qq"
+    imported = work / "other.qq"
+    baseline = work / "public.json"
+    base = """import other
+struct Root: key uint
+struct Shelf<T>: key T
+enum Message: Empty, Scalar(uint)
+enum Response<T>: Empty, Value(T)
+struct _Inner: id uint
+struct Local: item _Inner
+struct External<T>: item other.Host, rest T
+struct Private<T>: _item other.Host, rest T
+enum Later: Empty, Value(_Inner)
+enum First<T>: Value(_Inner), Other(T)
+"""
+    methods = """pkg Root.close() uses state: other.touch()
+pkg Shelf<T>.close() uses state: other.touch()
+pkg Message.close() uses state: other.touch()
+pkg Response<T>.close() uses state: other.touch()
+_Inner.close() uses io: _=0
+"""
+    imported.write_text("struct Host: id uint\n", encoding="utf-8")
+    source.write_text(base, encoding="utf-8")
+    original = run("api-check", "--snapshot", source.name).stdout
+    baseline.write_bytes(original)
+
+    def signature():
+        modules = json.loads(run("sigs", "--pub", "--json", source.name).stdout)["modules"]
+        return next(module for module in modules if module["name"] == "public")
+
+    sigs = signature()
+    source.write_text(base.replace("_item ", "_new ") + "pkg Root.inspect() uint: key\n", encoding="utf-8")
+    require(run("api-check", "--snapshot", source.name).stdout == original, original)
+
+    imported.write_text("struct Host: id *uint\ntouch() uses state: _=0\nHost.close() uses io: _=0\n", encoding="utf-8")
+    source.write_text(base.replace("id uint", "id *uint") + methods, encoding="utf-8")
+    require(signature() == sigs, sigs)
+    diff = run("api-check", "--baseline", baseline.name, source.name, status=1)
+    rows = records(run("api-check", "--snapshot", source.name).stdout)
+    changed = []
+    for kind, names in (("enums", ("First", "Later", "Message", "Response")),
+                        ("structs", ("External", "Local", "Private", "Root", "Shelf"))):
+        for name in names:
+            changed.append(f'changed "public.qq" {kind} "{name}"')
+            row = rows[source.name, kind, name]
+            owner = name in ("Root", "Shelf", "Message", "Response")
+            require(row["move_only"] and row["cleanup"] == ["state" if owner else "io"], row)
+            require(("requires_init" in row) == (not owner and name != "Later"), row)
+            expected = ["T"] if name in ("First", "External", "Private") else []
+            require(row.get("cleanup_from", []) == expected, row)
+    require(diff.stdout.decode().splitlines() == changed, diff)
+
+    sdk = records(run("api-check", "--snapshot", "std/vec", "std/cell").stdout)
+    vector = sdk["std/vec.qq", "structs", "Vec"]
+    require("requires_init" not in vector and vector["cleanup_from"] == ["T"], vector)
+    for name in ("Cell", "SyncCell"):
+        row = sdk["std/cell.qq", "structs", name]
+        require(row["move_only"] and row["init_from"] == row["cleanup_from"] == ["T"], row)
 
 
 def template_types(run, work):
@@ -247,6 +334,8 @@ def external_path(run, work):
 
 
 def declarations(run, work):
+    public_obligations(run, work)
+    cleanup_contracts(run, work)
     hidden_fields(run, work)
     template_types(run, work)
     public_imports(run, work)

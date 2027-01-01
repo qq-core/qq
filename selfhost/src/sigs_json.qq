@@ -2,7 +2,7 @@
 
 import ast.*; import pool.*; import sigs.*; import tys.*
 
-pkg fmt_json(sm *Sema, opts SigsOpts, sb *Buf) uses alloc mem:
+pkg fmt_json(sm *Sema,opts SigsOpts,sb *Buf) uses alloc mem io:
  tmp = str.buf_new()
  sb.push("{\"modules\":["); fm = true
  for mi..opts.limit(sm.ctx.mods.len):
@@ -12,7 +12,7 @@ pkg fmt_json(sm *Sema, opts SigsOpts, sb *Buf) uses alloc mem:
   _=push_module(sm,mi,opts,sb,&tmp)
  sb.push("]}\n")
 
-pkg push_module(sm *Sema,mi uint,opts SigsOpts,sb,tmp *Buf) bool uses alloc mem:
+pkg push_module(sm *Sema,mi uint,opts SigsOpts,sb,tmp *Buf) bool uses alloc mem io:
  m=sm.ctx.mods[mi]
  sb.push("{\"name\":");push_jstr(sb,m.name)
  if opts.lines&&m.file<sm.ctx.files.len {sb.push(",\"file\":");push_jstr(sb,sm.ctx.files[m.file].path)}
@@ -88,7 +88,12 @@ _j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
  for di in start..start+n:
   dl=sm.ctx.decls[di]
   if dl.kind!=DK_ENUM||!opts.includes(di)||!doc.pub_decl(dl): continue
-  if dl.b > 0 { j_open(sb, &se, "enums"); doc.j_enum(sm.ctx, dl, opts, sb); continue }
+  if dl.b>0:
+   j_open(sb,&se,"enums")
+   tmp.clear()
+   if opts.type_paths!=none&&!api_check_fields.template(sm,mi,di,tmp): return false
+   doc.j_enum(sm.ctx,sm.ctx.decls[di],opts,sb,obligations=tmp.as_str())
+   continue
   if eid = sm.enum_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
    ei = sm.enums[eid]; j_open(sb, &se, "enums"); sb.push("{\"name\":"); push_jstr(sb, ei.name)
    if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
@@ -99,7 +104,9 @@ _j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
    if ei.is_tagged:
     if opts.type_paths!=none: _payloads(sm,dl,ei,opts,sb)
     else: doc.j_payloads(sm.ctx,dl,sb)
-   jline(sb, dl.line, opts.lines); sb.push_byte('}')
+   if opts.type_paths!=none: api_check_fields.emit(sm,RECV_ENUM|eid,sb)
+   jline(sb,sm.ctx.decls[di].line,opts.lines)
+   sb.push_byte('}')
  if se: sb.push_byte(']')
  use ifaces = vec.new<uint>()
  for di in start..start+n:
@@ -126,7 +133,7 @@ _j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
     text=if opts.type_paths!=none: checked_type(sm,f.ty,opts) else: field_type(sm,d.ty,f.ty)
     sb.push(",\"ty\":");push_jstr(sb,text);sb.push_byte('}')
    if ff: sb.push_byte(']')
-   if omitted&&opts.type_paths!=none: api_check_fields.emit(sm,di,sid,sb)
+   if opts.type_paths!=none: api_check_fields.emit(sm,sid,sb)
    jline(sb,sm.ctx.decls[di].line,opts.lines)
    sb.push_byte('}')
  if ss: sb.push_byte(']')

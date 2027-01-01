@@ -113,7 +113,7 @@ _module_paths(ctx const *Ctx,sp *Pool) Vec<str> uses io alloc mem:
  paths
 
 _capture(sm *Sema,summary const *scfg_sum_util.ScfgSum,out *Records,wanted *map.StrMap,
- paths const *Vec<str>) bool uses alloc mem:
+ paths const *Vec<str>) bool uses alloc mem io:
  use sp=pool_new()
  use views=vec.with_cap<View>(sm.ctx.mods.len)
  for _..sm.ctx.mods.len: views.push(View{})
