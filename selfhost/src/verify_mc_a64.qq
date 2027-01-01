@@ -4,6 +4,7 @@
 import std/bytes
 import verify_a64_dispatch as dispatch
 import verify_mc_a64_state: Frame,visit
+import verify_a64_frame: frame_access,place_access
 
 struct McVerifyRes:
  ok bool
@@ -134,6 +135,37 @@ _track_other_writes(st *Frame,w uint) bool:
   _write_fp(st,w & 31)
  true
 
+// A partial value cannot restore a whole preserved register.
+_transfer(st *Frame,w uint) (bool,str):
+ base=(w>>5) & 31
+ if base!=31&&(base!=29||!st.fp_ok): return (false,"")
+ a=frame_access(w)
+ if a.count==0: return (false,"")
+ off int=0
+ if a.pair:
+  // A tagged pair stores two words and advances in 16-byte units.
+  step=if !a.vector&&!a.reading&&w>>30==1: 16 else: a.width
+  off=_sext((w>>15) & 127,7) * step
+ elif a.scaled: off=(((w>>10) & 4095) as int) * a.width
+ elif !a.structure: off=_sext((w>>12) & 511,9)
+ issue=place_access(st,&a,base,off)
+ if issue!="": return (true,issue)
+ if base==29&&(a.mode==1||a.mode==3): _write_gpr(st,base)
+ for i ..a.count:
+  r=if a.pair&&i==1: (w>>10) & 31 else: (w+i) & 31
+  if a.partial||a.width<8:
+   if a.reading:
+    if a.vector: _write_fp(st,r)
+    else: _write_gpr(st,r)
+   continue
+  idx=if a.vector: _cs_fp_idx(r) else: _cs_gpr_idx(r)
+  addr=a.addr+(i as int) * a.width
+  if a.reading:
+   _rest_reg(st,idx,addr)
+   if !a.vector&&r==16: st.x16_ok=false
+  elif !_save_reg(st,idx,addr): return (true,"save outside stack frame")
+ (true,"")
+
 /// Checks frame/SP/callee-saved invariants for one discovered function entry.
 _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
  is_fn,is_nr,lit,targets,head *Vec<uint>,states,wl *Vec<Frame>) (bool,str,uint) uses alloc mem:
@@ -232,54 +264,10 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
     if !st.x16_ok: return (false,"dynamic sp adjustment with unknown x16",text_off+pc * 4)
     if w==0xcb3063ff: st.sp-=st.x16 as int else: st.sp+=st.x16 as int
     pc++;continue
-   // STP/LDP 64-bit GPR (`0xa8..`) or FP (`0x6c..`) on SP or X29
-   if (w & 0xfe000000)==0xa8000000||(w & 0xfe000000)==0x6c000000:
-    is_fp=(w & 0x04000000)!=0;rn=(w>>5) & 31
-    rt=w & 31;rt2=(w>>10) & 31
-    md=(w>>23) & 3;is_ld=((w>>22) & 1)!=0;off=_sext((w>>15) & 0x7f,7) * 8
-    if rn==31||(rn==29&&st.fp_ok&&md==2):
-     addr int=0
-     if rn==31:
-      if md==3 {
-       st.sp+=off;addr=st.sp
-       if (st.sp & 15)!=0: return (false,"misaligned SP on stack access",text_off+pc * 4)
-      }
-      elif md==1 {
-       if (st.sp & 15)!=0 {return (false,"misaligned SP on stack access",text_off+pc * 4)}
-       addr=st.sp;st.sp+=off
-       if (st.sp & 15)!=0: return (false,"misaligned SP after stack pop",text_off+pc * 4)
-      }
-      else {if (st.sp & 15)!=0 {return (false,"misaligned SP on stack access",text_off+pc * 4)};addr=st.sp+off}
-     else {addr=st.fp+off}
-     i1=if is_fp: _cs_fp_idx(rt) else: _cs_gpr_idx(rt);i2=if is_fp: _cs_fp_idx(rt2) else: _cs_gpr_idx(rt2)
-     if is_ld {_rest_reg(&st,i1,addr);_rest_reg(&st,i2,addr+8);if !is_fp&&(rt==16||rt2==16): st.x16_ok=false}
-     elif !_save_reg(&st,i1,addr)||!_save_reg(&st,i2,addr+8):
-      return (false,"AArch64 save outside allocated stack frame",text_off+pc * 4)
-     pc++;continue
-   // STR/LDR 64-bit GPR (`0xf8`/`0xf9`) or FP (`0xfc`/`0xfd`) on SP or X29
-   if (w & 0xfb800000)==0xf9000000||(w & 0xfba00400)==0xf8000400:
-    is_fp=(w & 0x04000000)!=0;rn=(w>>5) & 31
-    rt=w & 31;is_ld=((w>>22) & 1)!=0;is_u=((w>>24) & 1)!=0
-    if rn==31||(rn==29&&st.fp_ok&&is_u):
-     addr int=0
-     if is_u:
-      if rn==31&&(st.sp & 15)!=0: return (false,"misaligned SP on stack access",text_off+pc * 4)
-      addr=(if rn==31: st.sp else: st.fp)+((((w>>10) & 0xfff) * 8) as int)
-     else:
-      off=_sext((w>>12) & 0x1ff,9)
-      if ((w>>11) & 1)!=0 {
-       st.sp+=off;addr=st.sp
-       if (st.sp & 15)!=0: return (false,"misaligned SP on stack access",text_off+pc * 4)
-      }
-      else {
-       if (st.sp & 15)!=0 {return (false,"misaligned SP on stack access",text_off+pc * 4)}
-       addr=st.sp;st.sp+=off
-       if (st.sp & 15)!=0: return (false,"misaligned SP after stack pop",text_off+pc * 4)
-      }
-     i1=if is_fp: _cs_fp_idx(rt) else: _cs_gpr_idx(rt)
-     if is_ld {_rest_reg(&st,i1,addr);if !is_fp&&rt==16: st.x16_ok=false}
-     elif !_save_reg(&st,i1,addr): return (false,"AArch64 save outside allocated stack frame",text_off+pc * 4)
-     pc++;continue
+   if (w & 0x0a000000)==0x08000000:
+    handled,issue=_transfer(&st,w)
+    if issue!="": return (false,issue,text_off+pc * 4)
+    if handled {pc++;continue}
    if !_track_other_writes(&st,w): return (false,"untracked SP modification",text_off+pc * 4)
    pc++
    if pc < n&&pc!=f_entry&&_bget(is_fn,pc)&&st.sp==0&&st.sv==0&&st.dirty==0: break

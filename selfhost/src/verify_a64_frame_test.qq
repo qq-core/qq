@@ -45,3 +45,37 @@ test "AArch64 saved words stay live across both kinds of call":
    a.ret()
    a.ret()
    assert(_ok(&a)==(offset==16))
+
+_fits(w,depth uint) bool uses alloc mem:
+ use a=asm_with_cap(4)
+ a.sub_imm(SP,SP,depth)
+ a.emit(w)
+ a.add_imm(SP,SP,depth)
+ a.ret()
+ _ok(&a)
+
+test "AArch64 frame checks both ends of signed byte offsets":
+ // The last immediate encodes a displacement of minus one byte.
+ for off in [0,8,9,16,511]:
+  w=0xf80003e0|(off<<12)
+  assert(_fits(w,16)==(off<=8))
+  assert(!_fits(w,24))
+
+test "AArch64 frame uses the full width and scale for vector slots":
+ use q=asm_with_cap(4)
+ q.stp_q_off(0,1,SP,0)
+ q.stp_q_off(0,1,SP,16)
+ q.stur_q(0,SP,0)
+ q.stur_q(0,SP,1)
+ for depth in [0,8,16,24,32]:
+  // The pair occupies 32 bytes even when both registers are temporary.
+  assert(_fits(q.words[0] as uint,depth)==(depth==32))
+  assert(!_fits(q.words[1] as uint,depth))
+  assert(_fits(0x3d8007e0,depth)==(depth==32))
+  assert(_fits(q.words[2] as uint,depth)==(depth==16||depth==32))
+  assert(_fits(q.words[3] as uint,depth)==(depth==32))
+
+test "AArch64 frame counts all vectors in a structure":
+ for depth in [0,8,16,24,32]:
+  assert(_fits(0x4c0073e0,depth)==(depth==16||depth==32))
+  assert(_fits(0x4c00a3e0,depth)==(depth==32))

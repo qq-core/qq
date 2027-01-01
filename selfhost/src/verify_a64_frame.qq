@@ -1,0 +1,67 @@
+// Compute the entire byte range before recording any preserved register slots.
+import verify_mc_a64_state: Frame
+
+pkg struct FrameAccess:
+ width,addr int
+ count,mode uint
+ vector,reading,pair,scaled,structure,partial bool
+
+// Whole structures use one to four vectors. Lane transfers use one element per vector.
+_structure(w uint,a *FrameAccess):
+ a.structure=true
+ if ((w>>24) & 1)==0:
+  kind=(w>>12) & 15
+  a.width=if w>>30==0: 8 else: 16
+  a.partial=kind==0||kind==4||kind==8
+  if kind==7: a.count=1
+  elif kind==8||kind==10: a.count=2
+  elif kind==4||kind==6: a.count=3
+  elif kind==0||kind==2: a.count=4
+  return
+ a.partial=true
+ // The decoder admits the one- and three-register lane forms.
+ a.count=1+((w>>12) & 2)
+ scale=(w>>14) & 3
+ size=(w>>10) & 3
+ if scale==3: scale=size
+ elif scale==2: scale+=size & 1
+ a.width=(1<<scale) as int
+
+pkg frame_access(w uint) FrameAccess:
+ a=FrameAccess{}
+ a.vector=((w>>26) & 1)!=0
+ a.reading=((w>>22) & 1)!=0
+ size=w>>30
+ if (w & 0x3a000000)==0x28000000:
+  a.pair=true
+  a.mode=(w>>23) & 3
+  a.count=2
+  if a.vector: a.width=(4<<size) as int
+  else: a.width=if size==2||(size==1&&!a.reading): 8 else: 4
+ elif (w & 0x3b000000)==0x39000000||(w & 0x3b200000)==0x38000000:
+  wide=((w>>23) & 1)!=0
+  if !a.vector&&wide&&size==3: return a
+  if !a.vector&&wide: a.reading=true
+  a.width=if a.vector&&wide: 16 else: (1<<size) as int
+  a.count=1
+  a.scaled=((w>>24) & 1)!=0
+  if !a.scaled: a.mode=(w>>10) & 3
+ elif (w & 0xbfbf0000)==0x0c000000||(w & 0xbfbf0000)==0x0d000000:
+  _structure(w,&a)
+ a
+
+// Pre-indexing allocates before the transfer. Post-indexing releases afterwards.
+pkg place_access(st *Frame,a *FrameAccess,base uint,off int) str:
+ low=st.sp
+ if base==31&&(low & 15)!=0: return "misaligned stack access"
+ a.addr=(if base==31: low else: st.fp)+off
+ if base==31&&(a.mode==1||a.mode==3):
+  st.sp+=off
+  if (st.sp & 15)!=0: return "misaligned stack"
+  if a.mode==1: a.addr=low
+  else: low=st.sp
+ elif a.mode==1: a.addr=st.fp
+ // The caller supplies stack arguments above the entry pointer.
+ incoming=a.reading&&a.addr>=0&&(a.scaled||(a.pair&&a.mode==2))
+ if !incoming&&(a.addr<low||a.addr > -(a.width * (a.count as int))): return "access outside stack frame"
+ ""
