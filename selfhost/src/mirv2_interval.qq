@@ -9,6 +9,14 @@ pkg other_operand(sm const *tys.Sema,eid,op,lid uint) ?uint:
  if bk_util.is_local(sm,e.c,lid): return e.b
  none
 
+_square(sm const *tys.Sema,eid,lid uint) bool:
+ other=other_operand(sm,eid,BO_MUL,lid) else: return false
+ bk_util.is_local(sm,other,lid)
+
+pkg sum_of_squares(sm const *tys.Sema,eid,x,y uint) bool:
+ e=&sm.ctx.exprs[eid]
+ e.kind==EK_BINARY&&e.a==BO_ADD&&_square(sm,e.b,x)&&_square(sm,e.c,y)
+
 pkg struct Chain: low,mid,high uint,open_low,open_high bool
 
 pkg chain(sm const *tys.Sema,ex Expr,ascending bool=false) ?Chain:

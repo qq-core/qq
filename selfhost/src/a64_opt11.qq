@@ -117,9 +117,9 @@ _scan_nv_e(g *AGen, p *NVecPlan, eid uint) (bool, uint) uses mem:
   return (true, if dm > 1: dm else: 1)
  (false, 0)
 
-_match_sq_pair(sm *Sema,eid,s0,s1 uint) bool {ex=sm.ctx.exprs[eid];if ex.kind!=EK_BINARY||ex.a!=BO_ADD {return false};lb=sm.ctx.exprs[ex.b];rb=sm.ctx.exprs[ex.c];lb.kind==EK_BINARY&&lb.a==BO_MUL&&rb.kind==EK_BINARY&&rb.a==BO_MUL&&bk_util.is_local(sm,lb.b,s0)&&bk_util.is_local(sm,lb.c,s0)&&bk_util.is_local(sm,rb.b,s1)&&bk_util.is_local(sm,rb.c,s1)}
 _uses_slp_unpaired(sm *Sema, eid, s0, s1 uint) bool uses mem:
- if eid==NO||_match_sq_pair(sm,eid,s0,s1) {return false};if bk_util.is_local(sm,eid,s0)||bk_util.is_local(sm,eid,s1) {return true}
+ if eid==NO||mirv2_interval.sum_of_squares(sm,eid,s0,s1): return false
+ if bk_util.is_local(sm,eid,s0)||bk_util.is_local(sm,eid,s1): return true
  ex = sm.ctx.exprs[eid]
  if ex.kind == EK_BINARY: return _uses_slp_unpaired(sm, ex.b, s0, s1) || _uses_slp_unpaired(sm, ex.c, s0, s1)
  if ex.kind == EK_UNARY: return _uses_slp_unpaired(sm, ex.b, s0, s1)
@@ -254,7 +254,7 @@ _emit_2d_op(a *Asm, op, vd, vn, vm uint) uses alloc { if op == BO_ADD: a.emit(0x
 
 _emit_sc_into(g *AGen, p *NVecPlan, eid, dst, sp, j_off uint, ns *NanStub, nn *uint) uses alloc mem:
  sm = g.sm
- if p.slp_ok && _match_sq_pair(sm, eid, p.slp_s0, p.slp_s1):
+ if p.slp_ok&&mirv2_interval.sum_of_squares(sm,eid,p.slp_s0,p.slp_s1):
   g.a.emit(0x6e60dc00 | (p.slp_q << 16) | (p.slp_q << 5) | dst)
   g.a.emit(0x7e70d800 | (dst << 5) | dst); return
  pr = _perm_dreg(sm, p, eid)
