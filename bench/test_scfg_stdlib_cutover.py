@@ -307,7 +307,7 @@ def check_compiler_imports(binaries, sdk):
         "linux_pthread", "linux_slab", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "numeric_bounds", "pe", "pe_crt_exports", "pe_exports",
         "reg_alloc",
-        "rv_frame", "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp",
+        "rv_frame", "rv_packed_opt", "rv_rhs", "safety_backing", "safety_stack", "trap_table", "verify_x64_cmp",
         "word_icf",
     )
     clean += tuple(source / f"{name}.qq" for name in tooling + support)
