@@ -1,7 +1,7 @@
 import ast
 import x64_asm: Fix,FX_FN,FX_RT,FX_TRAP,RT_STR_EQ
 
-_probe(src str,helper,expected bool,checked bool=false) uses alloc mem io:
+_probe(src str,helper,expected bool,checks uint=0) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="shared.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -18,9 +18,9 @@ _probe(src str,helper,expected bool,checked bool=false) uses alloc mem io:
  fix=Fix{off=start+1 kind=if helper: FX_FN else: FX_RT a=if helper: callee else: RT_STR_EQ}
  use buf=str.buf_with_cap(128)
  use sites=vec.new<Fix>()
- if checked:
+ for i..checks:
   buf.push("\x0f\x87\0\0\0\0")
-  sites.push(Fix{off=start+2 kind=FX_TRAP a=5})
+  sites.push(Fix{off=start+buf.len-4 kind=FX_TRAP a=5})
   fix.off+=6
  sites.push(fix)
  buf.push("\xe8\0\0\0\0")
@@ -35,13 +35,13 @@ _probe(src str,helper,expected bool,checked bool=false) uses alloc mem io:
  assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text[..b.code.len],sites[..])==none)
  fix.a=id
  if !helper: fix.a=RT_STR_EQ+1
- if checked:
-  sites[0].a=16
+ for i..checks:
+  sites[i].a=16
   assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
-  sites[0].a=5
-  sites[0].off++
+  sites[i].a=5
+  sites[i].off++
   assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
-  sites[0].off-=1
+  sites[i].off-=1
  sites[sites.len-1]=fix
  assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text,sites[..])==none)
 
@@ -86,13 +86,43 @@ main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 test "MirV2 needs the ordered length difference for a checked suffix":
  _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[x.len-k.len..]==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
-",false,true,true)
+",false,true,1)
  _probe(r"match_key(k,x str) bool: x.len>k.len&&x[x.len-k.len..]==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
-",false,true,true)
+",false,true,1)
  _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[k.len-x.len..]==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
-",false,false,true)
+",false,false,1)
  _probe(r"match_key(x,k str) bool: k.len>=x.len&&x[x.len-k.len..]==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
-",false,false,true)
+",false,false,1)
+
+test "MirV2 accepts an explicit suffix end only on its own view":
+ _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[x.len-k.len..x.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true,2)
+ _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[x.len-k.len..k.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false,2)
+
+test "MirV2 retains a nonempty view only on edges excluding zero":
+ _probe(r"match_key(x,k str) bool: x.len!=0&&x[0]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)
+ _probe(r"match_key(x,k str) bool: x.len>k.len&&x[0]==47&&x[..k.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)
+ _probe(r"match_key(x,k str) bool: x.len>=k.len&&x[0]==47&&x[..k.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool: x.len<2&&x[0]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool: (x.len!=0||k.len!=0)&&x[0]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool:
+ if x.len<128: return false
+ x[0]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)

@@ -29,7 +29,7 @@ _equal(a *Asm,g Test) uses alloc:
  // Keep the source operand order when forwarding the two data pointers.
  a.load(RDX,if g.left==0: RSI else: RDI,0,8)
  a.load(RDI,if g.left==0: RDI else: RSI,0,8)
- if g.suffix:
+ if g.checks!=0:
   // Only the longer view moves. Its length is dead after subtraction.
   delta=if g.root==0: RAX else: RCX
   a.sub(delta,if g.root==0: RCX else: RAX)
@@ -124,7 +124,7 @@ _plan(sm *Sema,t const *Signatures,fid,callee uint,tests *Vec<Test>) bool uses a
  mirv2_x64_prefix_flow.plan(&m,callee,tests[..])
 
 pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc mem:
- if fixes.len<1||fixes.len>2||!_signature(t,fid): return none
+ if fixes.len<1||fixes.len>3||!_signature(t,fid): return none
  call=fixes[fixes.len-1]
  callee=NO
  if call.kind==FX_RT&&call.a==RT_STR_EQ:
@@ -132,20 +132,24 @@ pkg select(sm *Sema,t const *Signatures,fid,start uint,text str,fixes const []Fi
   call.kind=FX_FN
  elif call.kind==FX_FN&&call.a!=NO&&call.a!=fid: callee=call.a
  else: return none
- if fixes.len==2:
-  trap=fixes[0]
-  if callee!=NO||trap.kind!=FX_TRAP||(trap.a&255)!=mir_flow.trap_code(BOUNDS): return none
-  if mirv2_x64_sites.direct(text,start,[trap,call],FX_TRAP)!=1: return none
-  if text[trap.off-start-1]!=0x80+CC_A: return none
- elif mirv2_x64_sites.direct(text,start,[call],FX_TRAP)!=1: return none
+ checks=fixes.len-1
+ sites Fix[3]
+ for i..checks:
+  f=fixes[i]
+  if callee!=NO||f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
+  sites[i]=f
+ sites[checks]=call
+ if mirv2_x64_sites.direct(text,start,sites[..fixes.len],FX_TRAP)!=1: return none
+ for i..checks:
+  if text[sites[i].off-start-1]!=0x80+CC_A: return none
  use tests=vec.new<Test>()
  if !_plan(sm,t,fid,callee,&tests): return none
- if fixes.len==2:
-  // Only the proven suffix range accounts for this bounds branch.
-  suffix=false
+ if checks!=0:
+  // The low bound needs one branch. An explicit end needs a second.
+  matched=false
   for g in tests:
-   if g.suffix: suffix=true
-  if !suffix: return none
+   if g.checks==checks: matched=true
+  if !matched: return none
  if callee!=NO:
   // Prove the forwarded predicate only reads its shared inputs.
   use helper=vec.new<Test>()

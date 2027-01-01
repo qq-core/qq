@@ -12,7 +12,7 @@ const INDEX=4
 const CALL=5
 const EQUAL=6
 
-pkg struct Test: kind,root,bits,cc,yes,no,left uint,suffix bool
+pkg struct Test: kind,root,bits,cc,yes,no,left,checks uint
 struct Facts: order,positive uint
 const LESS=1
 const SAME=2
@@ -115,7 +115,10 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
  root=_root(m,p.base) else: return none
  index=m.code[p.item]
  if index.op==ir.LIT&&index.x==0:
-  if f.positive&(1<<root)==0: return none
+  if f.positive&(1<<root)==0:
+   // A larger length is positive. An equal length needs a positive peer.
+   if f.order&(if root==0: LESS else: MORE)!=0: return none
+   if f.order&SAME!=0&&f.positive==0: return none
   return Test{kind=HEAD =root bits=rhs.x =cc}
  // Equal lengths permit the range, but the following byte needs strict order.
  if _length(m,p.item)!=(1-root)||f.order!=(if root==0: MORE else: LESS): return none
@@ -129,7 +132,7 @@ _test(m const *ir.Mir,i uint,f Facts,callee uint) ?Test:
   if callee!=NO: return none
   w=mirv2_x64_prefix_equal.match_loop(m,i) else: return none
   if w.root!=NO&&f.order&(if w.root==0: LESS else: MORE)!=0: return none
-  return Test{kind=EQUAL root=w.root left=w.left suffix=w.suffix}
+  return Test{kind=EQUAL root=w.root left=w.left checks=w.checks}
  if t.kind==ir.SWITCH:
   if t.cases.count!=1: return none
   for j in b.first..b.end:
@@ -191,8 +194,11 @@ pkg plan(m const *ir.Mir,callee uint,out []Test) bool:
    z.order&=~mask
    if y.order==0||z.order==0: return false
   if g.kind==LENGTH:
-   if g.cc==CC_E&&g.bits!=0: y.positive|=1<<g.root
-   if g.cc==CC_NE&&g.bits!=0: z.positive|=1<<g.root
+   // Zero is equal to zero and below every other unsigned literal.
+   // Only the edge that excludes zero establishes a first byte.
+   zero=if g.bits==0: SAME else: LESS
+   if _orders(g.cc,0)&zero==0: y.positive|=1<<g.root
+   else: z.positive|=1<<g.root
   _merge(&incoming[g.yes],y)
   _merge(&incoming[g.no],z)
  found

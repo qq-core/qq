@@ -5,8 +5,8 @@ import mir2/ir
 import mir2/types: BOOL,U64
 
 struct Cursor: m const *ir.Mir,id,end uint
-struct Input: root,view,lo,hi uint,suffix bool
-pkg struct Window: root,left uint,suffix bool
+struct Input: root,view,lo,hi,checks uint
+pkg struct Window: root,left,checks uint
 
 Cursor.take(op byte) ?uint:
  if id>=end||m.code[id].op!=op: return none
@@ -52,10 +52,17 @@ Cursor.input() ?Input:
   k=length(1-root) else: return none
   lo=take(ir.SUB) else: return none
   if m.code[lo].x!=n||m.code[lo].y!=k: return none
-  hi=take(ir.VIEW_LEN) else: return none
-  if m.code[hi].x!=base: return none
+  // An explicit upper bound evaluates the same formal again.
+  checks=1
+  hi=NO
+  if id<end&&m.code[id].op==ir.VIEW_ARG:
+   checks=2
+   hi=length(root) else: return none
+  else:
+   hi=take(ir.VIEW_LEN) else: return none
+   if m.code[hi].x!=base: return none
   view=range(base,lo,hi) else: return none
-  return Input{=root =view =lo =hi suffix=true}
+  return Input{=root =view =lo =hi =checks}
  Input{=root view=base lo=NO}
 
 Cursor.save(value uint) ?uint:
@@ -129,7 +136,7 @@ pkg match_loop(m const *ir.Mir,entry uint) ?Window:
  if x.lo!=NO||y.lo!=NO:
   part=if x.lo!=NO: x else: y
   window.root=part.root
-  window.suffix=part.suffix
+  window.checks=part.checks
   part.lo=c.save(part.lo) else: return none
   part.hi=c.save(part.hi) else: return none
   if part.lo==part.hi: return none
