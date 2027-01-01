@@ -464,28 +464,19 @@ enum_base(fc *FnCtx,base uint) uint uses alloc mem io:
   return imports.IMP_AMBIG
  g
 
-explicit_enum(fc *FnCtx,ex Expr) uint uses alloc mem io:
- g=enum_base(fc,ex.a)
- if g>=imports.IMP_AMBIG: return g
- sm=fc.sm;t=sm.genums[g];args=vec.with_cap<uint>(ex.c)
- for i..ex.c:
-  args.push(mono.resolve_ty(sm,fc.module,sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,
-   ex.file,ex.line,ex.col,fc.report,opaque_ok=true))
- eid=mono.inst_enum(sm,t.module,sm.ctx.decls[t.decl_idx].name,args,ex.file,ex.line,ex.col,fc.report)
- if eid==NO: imports.IMP_AMBIG else: eid
-
-enum_call(fc *FnCtx,id uint,ex,ce Expr,g,exp uint,args Vec<uint>) uint uses alloc mem io:
- sm=fc.sm;a=args
- if g==imports.IMP_AMBIG {a.close();return ccall.check_args_err(fc,ex)}
- t=sm.genums[g];dl=sm.ctx.decls[t.decl_idx]
+enum_call(fc *FnCtx,id uint,ex Expr,g,exp uint) uint uses alloc mem io:
+ if g==imports.IMP_AMBIG: return ccall.check_args_err(fc,ex)
+ sm=fc.sm
+ t=sm.genums[g]
+ dl=sm.ctx.decls[t.decl_idx]
  vi=0
- while vi<dl.d&&sm.ctx.variants[dl.c+vi].name!=ce.s: vi++
+ while vi<dl.d&&sm.ctx.variants[dl.c+vi].name!=sm.ctx.exprs[ex.a].s: vi++
  if vi==dl.d:
-  a.close()
-  if fc.report: suggest.ctor(fc,ce,dl)
+  if fc.report: suggest.ctor(fc,ex.a,t.decl_idx)
   return ccall.check_args_err(fc,ex)
- if a.len==0:
-  a.close()
+ a Vec<uint>
+ if ex.c!=0: a=ccall.type_args(fc,ex)
+ else:
   if exp!=NO:
    et=sm.tys[sm.unwrap_opts(exp)]
    if et.kind==K_ENUM&&sm.enums[et.a].is_mono&&sm.enums[et.a].decl_idx==t.decl_idx:

@@ -8,7 +8,7 @@ inst_fn_c(fc *chk.FnCtx, tmi uint, nm str, targs Vec<uint>, fi, ln, col uint) ui
 lookup_method_c(fc *chk.FnCtx, sid uint, nm str, targs Vec<uint>, fi, ln, col uint,tmpl uint=NO) uint uses alloc mem io:
  mono.lookup_method(fc.sm,sid,nm,targs,fi,ln,col,fc.report,tmpl)
 
-_callable_field(sm const *Sema,ty uint) bool:
+pkg callable_field(sm const *Sema,ty uint) bool:
  (sm.tys[ty].kind in K_FNPTR,K_CLOSURE) || owned.is_closure(sm,ty)
 
 // The nearest field shadows outer fields. In call position a scalar still permits method and function lookup.
@@ -20,7 +20,7 @@ pkg implicit_field(fc *chk.FnCtx,name str,as_cal bool,id uint=NO) uint:
  fi=fc.sm.field_idx(sid,name)
  if fi==NO: return NO
  ft=fc.sm.sfields[fc.sm.structs[sid].f_s+fi].ty
- if as_cal && !_callable_field(fc.sm,ft) && (wi!=NO || owned.invoke(fc.sm,sid)==NO): return NO
+ if as_cal&&!callable_field(fc.sm,ft)&&(wi!=NO||owned.invoke(fc.sm,sid)==NO): return NO
  if id!=NO:
   ei=&fc.sm.einfo[id]; ei.r2=fi
   if wi==NO { ei.rk=RK_SELF_FIELD; ei.r1=sid }
@@ -86,8 +86,7 @@ check_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint,literal_hint bool) uint 
  if rk == RK_ENUM_VAL:
   return finish_enum_call(fc, id, ex, ci.r1, ci.r2)
  if rk == RK_IFACE_CALL:
-  if fc.fn_id != NO: fc.sm.fns[fc.fn_id].has_ind_call = true
-  return _finish_iface_call(fc, id, ex, ci.r1, ci.r2)
+  return finish_iface_call(fc,id,ex,ci.r1,ci.r2)
  cty = fc.sm.tys[ct]
  if cty.kind==K_STRUCT:
   fid=owned.invoke(fc.sm,cty.a)
@@ -116,64 +115,60 @@ check_args_err(fc *chk.FnCtx, ex Expr) uint uses alloc mem io:
  for i..ex.ival: _=check_expr(fc, fc.sm.ctx.cargs[ex.d + i].val, NO)
  T_ERR
 
-_check_gen_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint) uint:
- id=site.id
- targs = vec.with_cap<uint>(ex.c)
+// Resolve explicit arguments only when a callable or method lookup needs them.
+pkg type_args(fc const *chk.FnCtx,ex Expr,opaque_ok bool=true) Vec<uint> uses alloc mem io:
+ args=vec.with_cap<uint>(ex.c)
  for i..ex.c:
-  targs.push(mono.resolve_ty(fc.sm, fc.module, fc.sm.ctx.ids[ex.b + i], fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report, opaque_ok=true))
- gtmi=NO
- ce = fc.sm.ctx.exprs[ex.a]
- if ce.kind==EK_IDENT && !_local_callee(fc,ce.s):
-  tmpl=if fc.recv!=NO: mono.method_template(fc.sm,fc.recv,ce.s) else: NO
-  if tmpl!=NO:
-   mfid=lookup_method_c(fc,fc.recv,ce.s,targs,ex.file,ex.line,ex.col,tmpl)
-   if mfid==NO: return check_args_err(fc,ex)
-   return ccall_infer_field.finish_method(fc,id,ex,mfid,true)
-  gtmi=_generic_module(fc,ce)
- elif ce.kind==EK_FIELD:
-  tmi=reexport.prefix(fc,ce.a, ce.s)
-  if tmi!=NO:
-   if imports.has_sym(fc.sm,tmi,ce.s,imports.PK_GFN): gtmi=tmi
-  else:
-   if fc.sm.genums.len!=0:
-    g=infer.enum_base(fc,ce.a)
-    if g!=NO: return infer.enum_call(fc,id,ex,ce,g,NO,targs)
-   bt=check_expr(fc,ce.a,NO)
-   sid=fc.sm.source_record(bt); eid=fc.sm.enum_of(bt)
-   rid=if sid!=NO: sid elif eid!=NO: RECV_ENUM|eid else: NO
-   if sid!=NO:
-    fi=fc.sm.field_idx(sid,ce.s)
-    if fi!=NO:
-     targs.close()
-     ft=fc.sm.sfields[fc.sm.structs[sid].f_s+fi].ty
-     safety_chk.check_field_access(fc,sid,fi,ft,ex.a)
-     return _type_args_error(fc,ex,ft)
-   callee=fc.sm.ctx.exprs[ex.a]
-   tmpl=if rid==NO: NO else: mono.method_template(fc.sm,rid,callee.s)
-   if tmpl!=NO:
-    mfid=lookup_method_c(fc,rid,callee.s,targs,ex.file,ex.line,ex.col,tmpl)
-    if mfid!=NO: return ccall_infer_field.finish_method(fc,id,ex,mfid,false)
-   else:
-    if fc.report&&bt!=T_ERR:
-     suggest.member(fc,callee,bt,true,exp,site,targs[..])
-    targs.close()
-   _=check_args_err(fc,ex)
-   return infer.projection(fc,bt)
- if gtmi!=NO:
-  fid=inst_fn_c(fc,gtmi,ce.s,targs,ex.file,ex.line,ex.col)
-  if fid==NO: return check_args_err(fc,ex)
-  fc.sm.einfo[ex.a].rk=RK_FN; fc.sm.einfo[ex.a].r1=fid
-  return finish_fn_call(fc,id,ex,fid)
- targs.close()
- ct=check_expr_m(fc,ex.a,NO,1)
- k=fc.sm.einfo[ex.a].rk
- _type_args_error(fc,ex,ct,(k in RK_LOCAL,RK_CAPTURE,RK_GLOBAL,RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD))
+  args.push(mono.resolve_ty(fc.sm,fc.module,fc.sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,
+   ex.file,ex.line,ex.col,fc.report,opaque_ok=opaque_ok))
+ args
 
-_type_args_error(fc *chk.FnCtx,ex Expr,ty uint,value bool=true) uint:
- if fc.report && ty!=T_ERR:
-  if value && !_callable_field(fc.sm,ty): suggest.typed(fc.sm,"E110",ex.file,ex.line,ex.col,"cannot call value of type",ty)
-  else: err_code(fc.sm.ctx,"E111",ex.file,ex.line,ex.col,"non-generic call takes no type arguments")
- check_args_err(fc,ex)
+_check_gen_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint) uint:
+ cid=ex.a
+ kind=fc.sm.ctx.exprs[cid].kind
+ gtmi=NO
+ if kind==EK_IDENT&&!_local_callee(fc,fc.sm.ctx.exprs[cid].s):
+  if fc.recv!=NO:
+   tmpl=mono.method_template(fc.sm,fc.recv,fc.sm.ctx.exprs[cid].s)
+   if tmpl!=NO:
+    args=type_args(fc,ex)
+    mfid=mono.lookup_method(fc.sm,fc.recv,fc.sm.ctx.exprs[cid].s,args,ex.file,ex.line,ex.col,fc.report,tmpl)
+    if mfid==NO: return check_args_err(fc,ex)
+    return ccall_infer_field.finish_method(fc,site.id,ex,mfid,true)
+   if fc.report:
+    args=type_args(fc,ex)
+    args.close()
+  gtmi=_generic_module(fc,fc.sm.ctx.exprs[cid])
+ elif kind==EK_FIELD:
+  base=fc.sm.ctx.exprs[cid].a
+  if fc.sm.genums.len!=0:
+   g=infer.enum_base(fc,base)
+   if g!=NO: return infer.enum_call(fc,site.id,ex,g,NO)
+  mi=reexport.prefix(fc,base,fc.sm.ctx.exprs[cid].s)
+  if mi==NO: return ccall_infer_field.explicit(fc,site,ex,exp)
+  if imports.has_sym(fc.sm,mi,fc.sm.ctx.exprs[cid].s,imports.PK_GFN): gtmi=mi
+ if gtmi!=NO:
+  args=type_args(fc,ex)
+  fid=inst_fn_c(fc,gtmi,fc.sm.ctx.exprs[cid].s,args,ex.file,ex.line,ex.col)
+  if fid==NO: return check_args_err(fc,ex)
+  fc.sm.einfo[ex.a].rk=RK_FN
+  fc.sm.einfo[ex.a].r1=fid
+  return finish_fn_call(fc,site.id,ex,fid)
+ ct=check_expr_m(fc,ex.a,NO,1|MODE_EXPLICIT)
+ k=fc.sm.einfo[ex.a].rk
+ if k in RK_FN,RK_EXTERN:
+  non_generic(fc,ex)
+  fid=fc.sm.einfo[ex.a].r1
+  return if k==RK_FN: finish_fn_call(fc,site.id,ex,fid) else: _finish_ext_call(fc,site.id,ex,fid)
+ value=k in RK_LOCAL,RK_CAPTURE,RK_GLOBAL,RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD
+ ccall_infer_field.reject_type_args(fc,ex,ct,value)
+
+pkg non_generic(fc *chk.FnCtx,ex Expr) uses alloc mem io:
+ if !fc.report: return
+ // Method probes allow opaque arguments. A non-generic call requires value layouts.
+ args=type_args(fc,ex,false)
+ args.close()
+ err_code(fc.sm.ctx,"E111",ex.file,ex.line,ex.col,"non-generic call takes no type arguments")
 
 check_initializer(fc *chk.FnCtx,id,expected,fi,ln,col uint,local bool=false) uses alloc mem io:
  actual = check_expr(fc, id, expected)
@@ -326,7 +321,7 @@ check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uin
    else:
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
     if local=result_diag.local_borrow(fc,eid,fr,to,callee):
-     if !_callable_field(sm,fr): msg.push(f" (pass '&{local}' to borrow it)")
+     if !callable_field(sm,fr): msg.push(f" (pass '&{local}' to borrow it)")
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
     else: result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
@@ -408,7 +403,8 @@ _satisfies_iface(sm *Sema, sid uint, iid uint, fi uint, ln uint, col uint) uint:
   fids.push(fid)
  sm.add_iface_impl(iid, sid, &fids, SourceLoc{fi,ln,col})
 
-_finish_iface_call(fc *chk.FnCtx, id uint, ex Expr, iid uint, mi uint) uint:
+pkg finish_iface_call(fc *chk.FnCtx,id uint,ex Expr,iid,mi uint) uint uses alloc mem io:
+ if fc.fn_id!=NO: fc.sm.fns[fc.fn_id].has_ind_call=true
  im = fc.sm.imethods[fc.sm.ifaces[iid].im_s + mi]
  fc.eff |= im.eff
  _check_args(fc, id, ex, im.par_s, im.par_n, im.name)

@@ -1,6 +1,15 @@
-/// Implicit generic calls with a qualified callee.
+/// Generic calls with a qualified callee.
 
 import ast.*;import tys.*
+
+pkg explicit_enum(fc *chk.FnCtx,id uint) uint uses alloc mem io:
+ g=infer.enum_base(fc,fc.sm.ctx.exprs[id].a)
+ if g>=imports.IMP_AMBIG: return g
+ ex=fc.sm.ctx.exprs[id]
+ t=fc.sm.genums[g]
+ args=ccall.type_args(fc,ex)
+ eid=mono.inst_enum(fc.sm,t.module,fc.sm.ctx.decls[t.decl_idx].name,args,ex.file,ex.line,ex.col,fc.report)
+ if eid==NO: imports.IMP_AMBIG else: eid
 
 pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses alloc mem io:
  cid=ex.a
@@ -8,7 +17,7 @@ pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses a
  // Resolve enum constructors before module functions and receiver methods.
  if fc.sm.genums.len!=0:
   g=infer.enum_base(fc,base)
-  if g!=NO: return infer.enum_call(fc,id,ex,fc.sm.ctx.exprs[cid],g,exp,vec.new<uint>())
+  if g!=NO: return infer.enum_call(fc,id,ex,g,exp)
  if fc.sm.may_be_gfn(fc.sm.ctx.exprs[cid].s):
   mi=reexport.prefix(fc,base,fc.sm.ctx.exprs[cid].s)
   name=fc.sm.ctx.exprs[cid].s
@@ -34,3 +43,51 @@ pkg finish_method(fc *chk.FnCtx,id uint,ex Expr,fid uint,is_self bool,exp uint=N
  info=&fc.sm.einfo[ex.a]
  info.rk=RK_METHOD;info.r1=fid;info.r2=if is_self: 1 else: 0
  ccall.finish_fn_call(fc,id,ex,fid,exp)
+
+pkg reject_type_args(fc *chk.FnCtx,ex Expr,ty uint,value bool) uint:
+ if fc.report&&ty!=T_ERR:
+  if value&&!ccall.callable_field(fc.sm,ty):
+   suggest.typed(fc.sm,"E110",ex.file,ex.line,ex.col,"cannot call value of type",ty)
+  else: ccall.non_generic(fc,ex)
+ ccall.check_args_err(fc,ex)
+
+pkg explicit(fc *chk.FnCtx,site cexpr.CallSite,ex Expr,exp uint) uint uses alloc mem io:
+ bt=cexpr.check_expr(fc,fc.sm.ctx.exprs[ex.a].a,NO)
+ cid=ex.a
+ sid=fc.sm.source_record(bt)
+ eid=fc.sm.enum_of(bt)
+ rid=if sid!=NO: sid elif eid!=NO: RECV_ENUM|eid else: NO
+ if rid==NO:
+  if fc.sm.tys[bt].kind==K_IFACE:
+   iid=fc.sm.tys[bt].a
+   mi=fc.sm.imethod_idx(iid,fc.sm.ctx.exprs[cid].s)
+   if mi!=NO:
+    ccall.non_generic(fc,ex)
+    bind_iface(fc,ex.a,iid,mi,ex)
+    return ccall.finish_iface_call(fc,site.id,ex,iid,mi)
+  if fc.report&&bt!=T_ERR: suggest.member(fc,cid,bt,true,exp,site)
+ else:
+  fi=if sid!=NO: fc.sm.field_idx(sid,fc.sm.ctx.exprs[cid].s) else: NO
+  ft=if fi!=NO: fc.sm.sfields[fc.sm.structs[sid].f_s+fi].ty else: NO
+  if fi==NO||!ccall.callable_field(fc.sm,ft):
+   args=ccall.type_args(fc,ex)
+   tmpl=mono.method_template(fc.sm,rid,fc.sm.ctx.exprs[cid].s)
+   if tmpl!=NO:
+    mfid=mono.lookup_method(fc.sm,rid,fc.sm.ctx.exprs[cid].s,args,ex.file,ex.line,ex.col,fc.report,tmpl)
+    if mfid==NO: return ccall.check_args_err(fc,ex)
+    return finish_method(fc,site.id,ex,mfid,false)
+   if fi==NO&&fc.report&&bt!=T_ERR: suggest.member(fc,cid,bt,true,exp,site,args[..])
+   args.close()
+  if fi!=NO:
+   safety_chk.check_field_access(fc,sid,fi,ft,ex.a)
+   return reject_type_args(fc,ex,ft,true)
+ _=ccall.check_args_err(fc,ex)
+ infer.projection(fc,bt)
+
+pkg bind_iface(fc *chk.FnCtx,id,iid,mi uint,at Expr) uses alloc mem io:
+ name=fc.sm.ctx.exprs[id].s
+ if pool.is_priv(name): mono.check_priv(fc.sm,fc.module,fc.sm.ifaces[iid].module,name,at.file,at.line,at.col,fc.report)
+ info=&fc.sm.einfo[id]
+ info.rk=RK_IFACE_CALL
+ info.r1=iid
+ info.r2=mi

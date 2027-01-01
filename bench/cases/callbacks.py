@@ -300,6 +300,29 @@ main() uses alloc:
 local() { pick=4; pick(1) }
 capture() { pick=4; cb=move || { pick(1) }; cb() }
 """, min_count=2, selfhost_strict=True),
+    Case("explicit_callee_resolution", "cap", "check", "err:E108", """main():
+ n=4
+ _=absent<Missing>(other)
+ _=n<byte[1-2]>()
+""", allow_extra=("E110",), must_contain=("absent", "other", "cannot call value"),
+         must_not_contain_re=r"E102|E015", selfhost_strict=True),
+    Case("explicit_callee_variant", "cap", "check", "err:E107", """enum Pick<T>: some(T),empty
+main(): _=Pick.missing<Unknown>(1)
+""", must_not_contain_re=r"E102", selfhost_strict=True),
+    Case("explicit_callee_interface", "cap", "check", "err:E116", """extern struct Handle
+iface Action:
+ run(n uint) uint
+probe(x Action) uint: x.run<Handle>()
+""", allow_extra=("E111",),
+        must_contain=("no value layout", "non-generic call", "expects 1 argument"),
+        selfhost_strict=True),
+    Case("explicit_callee_implicit_probe", "cap", "check", "err:E116", """extern struct Handle
+struct Item: n uint
+plain(x uint) uint: x
+Item.bad() uint: plain<Handle>()
+""", allow_extra=("E111",),
+        must_contain=("no value layout", "non-generic call", "'plain' expects 1 argument"),
+        selfhost_strict=True),
     Case("implicit_callee_field_type_args", "cap", "check", "err:E111", """struct Callback: pick fn(uint) uint
 struct Job: pick OwnedFn(uint) uint
 pick<T>(x T) T: x

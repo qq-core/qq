@@ -338,10 +338,16 @@ const_mismatch(sm *Sema, name str, cv consts.CVal, cty, fi, ln, col uint, bad_ra
  text=sm.ctx.sp.take(&sb);err_code(sm.ctx,"E116",fi,ln,col,text)
  false
 
-member(fc *chk.FnCtx,ex Expr,bt uint,call bool,expected uint,
+member(fc *chk.FnCtx,id,bt uint,call bool,expected uint,
  site cexpr.CallSite,extra const []uint=[]) uses io mem alloc:
- if selector_diag.report(fc,ex,bt): return
- c=Choice{want=ex.s};sm=fc.sm;sid=sm.source_record(bt);eid=if call&&sid==NO: sm.enum_of(bt) else: NO
+ if selector_diag.report(fc,id,bt): return
+ sm=fc.sm
+ sid=sm.source_record(bt)
+ eid=if call&&sid==NO: sm.enum_of(bt) else: NO
+ kind=if call: "method" else: "field or method"
+ use prefix=f"type '{owned.diagnostic_type(sm,bt)}' has no {kind} '"
+ end=selector_diag.member_hint(fc,id,bt,call)
+ c=Choice{want=fc.sm.ctx.exprs[id].s}
  if expected==T_ERR||expected==T_VOID: expected=NO
  if sid!=NO: c=if call: _methods(c,fc,sid,expected,site,extra) else: _fields(c,fc,sid)
  elif !call&&(sm.is_slice_like(bt)||sm.tys[bt].kind==K_ARRAY):
@@ -350,27 +356,11 @@ member(fc *chk.FnCtx,ex Expr,bt uint,call bool,expected uint,
   en=&sm.enums[eid]
   name=if en.is_mono: en.orig_name else: en.name
   c=_decls(c,fc,en.module,name,true,RECV_ENUM|eid,expected,site,extra)
- kind=if call: "method" else: "field or method"
- use prefix=f"type '{owned.diagnostic_type(sm,bt)}' has no {kind} '"
- end="'"
- if !sm.freestanding&&sm.is_ptr(bt)&&sm.is_opt(sm.tys[bt].a):
-  end=if sm.tys[bt].flag: "' (borrow the payload with 'opt.as_ref(slot)' from 'std/opt')"
-  else: "' (borrow the payload with 'opt.as_ref(slot)' or 'opt.as_mut(slot)' from 'std/opt')"
- elif call&&ex.s=="at"&&(sm.tys[bt].kind in K_SLICE,K_BYTES):
-  end="' (check 'i < xs.len' before borrowing '&xs[i]' or iterate with 'iter.refs(xs)')"
- elif call && _needs_guide(c):
-  if bt==T_STR && ex.s!="len" && ex.s!="ptr":
-   alias=selector_diag.str_prefix(fc,ex.s)
-   if alias.len>0:
-    hint=f"' (call '{alias}.{ex.s}' with the string first)"
-    end=sm.ctx.sp.take(&hint)
-   else: end=std_suffix(sm.ctx,"str")
-  elif sid!=NO:
-   s=&sm.structs[sid]
-   base=if s.is_mono: s.orig_name else: s.name
-   if s.module!=NO && !imports.hidden(sm.ctx,fc.module,s.module,base): end=std_suffix(sm.ctx,std_name(sm.ctx,s.module))
-  elif eid!=NO: end=std_suffix(sm.ctx,std_name(sm.ctx,imports.visible_enum_module(sm,fc.module,eid)))
- _report(sm.ctx,ex,c,"E109",prefix.as_str(),end)
+ if call&&end=="'"&&_needs_guide(c):
+  hint=selector_diag.member_guide(fc,id,bt,sid,eid)
+  _report(fc.sm.ctx,fc.sm.ctx.exprs[id],Choice{},"E109",prefix.as_str(),hint)
+  return
+ _report(fc.sm.ctx,fc.sm.ctx.exprs[id],c,"E109",prefix.as_str(),end)
 
 variant(fc *chk.FnCtx,ex Expr,eid uint) uses io mem alloc:
  c=Choice{want=ex.s}; sm=fc.sm; end="'"
@@ -382,10 +372,12 @@ variant(fc *chk.FnCtx,ex Expr,eid uint) uses io mem alloc:
    if _needs_guide(c): end=std_suffix(sm.ctx,std_name(sm.ctx,mi))
  _report(sm.ctx,ex,c,"E107","unknown enum variant '",end)
 
-ctor(fc *chk.FnCtx,ex Expr,dl Decl) uses io mem alloc:
- c=Choice{want=ex.s}; ctx=fc.sm.ctx
+ctor(fc const *chk.FnCtx,id,decl uint) uses io mem alloc:
+ ctx=fc.sm.ctx
+ dl=ctx.decls[decl]
+ c=Choice{want=ctx.exprs[id].s}
  for i..dl.d: c=_add(c,ctx.variants[dl.c+i].name)
- _report(ctx,ex,c,"E107","unknown enum variant '")
+ _report(fc.sm.ctx,ctx.exprs[id],c,"E107","unknown enum variant '")
 
 // Record the first unmasked length access where the checker charges mem.
 // An expression index is one-based so zero-filled slots mean no access.

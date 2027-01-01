@@ -7,8 +7,9 @@ _written(ctx const *Ctx,ex Expr) ?str:
  start=lex_source.selector_number_start(raw,ex.end) else return none
  raw[start..ex.end]
 
-pkg report(fc *chk.FnCtx,ex Expr,bt uint) bool uses io mem alloc:
+pkg report(fc const *chk.FnCtx,id,bt uint) bool uses io mem alloc:
  sm=fc.sm
+ ex=sm.ctx.exprs[id]
  written=_written(sm.ctx,ex) else return false
  site=ex;site.s=written
  line,col,_=suggest.name_site(sm.ctx,site)
@@ -17,9 +18,36 @@ pkg report(fc *chk.FnCtx,ex Expr,bt uint) bool uses io mem alloc:
  err_code(sm.ctx,"E109",ex.file,line,col,text)
  true
 
+pkg member_hint(fc *chk.FnCtx,id,bt uint,call bool) str uses io mem alloc:
+ sm=fc.sm
+ if !sm.freestanding&&sm.is_ptr(bt)&&sm.is_opt(sm.tys[bt].a):
+  if sm.tys[bt].flag: return "' (borrow the payload with 'opt.as_ref(slot)' from 'std/opt')"
+  return "' (borrow the payload with 'opt.as_ref(slot)' or 'opt.as_mut(slot)' from 'std/opt')"
+ if call&&sm.ctx.exprs[id].s=="at"&&(sm.tys[bt].kind in tys.K_SLICE,tys.K_BYTES):
+  return "' (check 'i < xs.len' before borrowing '&xs[i]' or iterate with 'iter.refs(xs)')"
+ "'"
+
+pkg member_guide(fc *chk.FnCtx,id,bt,sid,eid uint) str uses io mem alloc:
+ sm=fc.sm
+ if bt==tys.T_STR&&!(sm.ctx.exprs[id].s in "len","ptr"):
+  alias=str_prefix(fc,id)
+  if alias.len==0: return suggest.std_suffix(fc.sm.ctx,"str")
+  hint=f"' (call '{alias}.{fc.sm.ctx.exprs[id].s}' with the string first)"
+  return fc.sm.ctx.sp.take(&hint)
+ mi=NO
+ if sid!=NO:
+  s=&sm.structs[sid]
+  base=if s.is_mono: s.orig_name else: s.name
+  if s.module!=NO&&!imports.hidden(sm.ctx,fc.module,s.module,base): mi=s.module
+ elif eid!=NO: mi=imports.visible_enum_module(sm,fc.module,eid)
+ if mi==NO: return "'"
+ name=suggest.std_name(sm.ctx,mi)
+ suggest.std_suffix(fc.sm.ctx,name)
+
 // A new qualifier can load a local peer before a transitive SDK import.
-pkg str_prefix(fc *chk.FnCtx,name str) str uses alloc mem io:
+str_prefix(fc *chk.FnCtx,selector uint) str uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx;m=ctx.mods[fc.module]
+ name=ctx.exprs[selector].s
  mi=NO
  for i..m.imp_n:
   target=ctx.imports[m.imp_s+i].target

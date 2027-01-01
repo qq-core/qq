@@ -2,6 +2,7 @@
 
 import ast.*; import chk.*; import tys.*
 _MODE_STMT=8
+MODE_EXPLICIT=512 // Method lookup already considered the explicit type arguments.
 // A peer guides arithmetic, but cannot force a generic call to narrow.
 MODE_PEER=32
 MODE_CAUGHT=64 // A '?' on this value would skip an enclosing handler.
@@ -147,7 +148,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
    result_diag.missing_owner_result(fc.sm,id)
   if fc.sm.tys[ty].kind==K_CLOSURE: closure.save_value(fc,id,ty)
   fc.in_inf_ret_tail=prev_tail; fc.discard_tail=prev_discard; fc.tail_mode=prev_mode
- elif k == EK_GENERIC_REF: ty = lambda.check_generic_ref(fc, id, ex, as_cal, ein)
+ elif k==EK_GENERIC_REF: ty=lambda.check_generic_ref(fc,id,as_cal,ein)
  elif k == EK_FSTR: ty = fstr.check_fstr(fc, id, ex)
  elif k==EK_LAMBDA:
   ty=lambda.check_lambda(fc,id,ex,exp)
@@ -204,7 +205,7 @@ resolve_type_node(fc *FnCtx, eid uint) uint uses alloc mem io:
   if tmi != NO:
    ut = fc.sm.lookup_user_ty(tmi, ex.s)
    if ut != NO { mono.check_priv(fc.sm, fc.module, tmi, ex.s, ex.file, ex.line, ex.col, fc.report); return ut }
- if ex.kind == EK_GENERIC_REF: return lambda.resolve_generic_type_node(fc, ex)
+ if ex.kind==EK_GENERIC_REF: return lambda.resolve_generic_type_node(fc,eid)
  NO
 
 check_mod_val(fc *FnCtx, id uint, tmi uint, nm str, ein, mode uint, fi uint, ln uint, col uint) uint uses alloc mem io:
@@ -241,7 +242,7 @@ _check_ident(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
  if fc.withs.len!=0 || fc.recv<RECV_ENUM:
   ft=ccall.implicit_field(fc,ex.s,as_cal,id)
   if ft!=NO: return ft
- if fc.recv != NO && as_cal:
+ if fc.recv!=NO&&as_cal&&(mode&MODE_EXPLICIT)==0:
   kb byte[128]
   mfid = fc.sm.method_map.get(pool.key_mi_buf(kb, fc.recv, ex.s, &fc.sm.ctx.sp)) ?? ccall.lookup_method_c(fc, fc.recv, ex.s, vec.new<uint>(), ex.file, ex.line, ex.col)
   if mfid != NO { fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid; fc.sm.einfo[id].r2 = 1; return fc.sm.fns[mfid].ret }
@@ -349,7 +350,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
      if imports.hidden(fc.sm.ctx,fc.module,tmi,be.s) { mono.check_priv(fc.sm,fc.module,tmi,be.s,be.file,be.line,be.col,fc.report); return T_ERR }
      return _named_variant(fc,id,ex,enid,as_cal)
   elif fc.sm.genum_map.len > 0 && be.kind == EK_GENERIC_REF:
-   geid=infer.explicit_enum(fc,be)
+   geid=ccall_infer_field.explicit_enum(fc,ex.a)
    if geid==imports.IMP_AMBIG: return T_ERR
    if geid!=NO: return _named_variant(fc,id,ex,geid,as_cal)
   tmi = reexport.prefix(fc, ex.a, ex.s)
@@ -385,8 +386,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
  if bty.kind == K_IFACE:
   iid = bty.a; mi = fc.sm.imethod_idx(iid, ex.s)
   if mi != NO:
-   if pool.is_priv(ex.s): mono.check_priv(fc.sm, fc.module, fc.sm.ifaces[iid].module, ex.s, ex.file, ex.line, ex.col, fc.report)
-   fc.sm.einfo[id].rk = RK_IFACE_CALL; fc.sm.einfo[id].r1 = iid; fc.sm.einfo[id].r2 = mi
+   ccall_infer_field.bind_iface(fc,id,iid,mi,ex)
    return fc.sm.imethods[fc.sm.ifaces[iid].im_s + mi].ret
  sid = fc.sm.source_record(bt)
  if sid != NO:
@@ -419,7 +419,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
    fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid; fc.sm.einfo[id].r2 = 0; return fc.sm.fns[mfid].ret
   if fc.sm.mono_limit_hit: return T_ERR
  if is_val_prop && bt != T_ERR { fc.sm.einfo[id].rk = RK_CONST; if ex.s == "has_close" { hc = if drop_plan.has_close(fc, bt): 1 else: 0; fc.sm.einfo[id].r1 = hc; return T_BOOL }; fc.sm.einfo[id].r1 = if ex.s == "size": fc.sm.ty_size(bt) else: fc.sm.ty_align(bt); return T_U64 }
- if fc.report&&bt!=T_ERR: suggest.member(fc,ex,bt,as_cal,exp,site)
+ if fc.report&&bt!=T_ERR: suggest.member(fc,id,bt,as_cal,exp,site)
  infer.projection(fc,bt)
 
 _check_arr_lit(fc *FnCtx, ex Expr, ein uint) uint:
