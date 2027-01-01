@@ -1,5 +1,5 @@
 /// Portable integer, bitwise, and IEEE-754 floating-point math helpers.
-import std/_math_wide;import std/_bit_repr: bitcast
+import std/_bit_repr: bitcast,leading_zeros
 import std/_math_reduce
 /// Ratio of a circle's circumference to its diameter (`pi`).
 const PI=3.14159265358979323846
@@ -411,8 +411,33 @@ checked_add_u64(a,b uint) ?uint {r=a+b;if r<a: none else: r}
 checked_sub_u64(a,b uint) ?uint: if a<b: none else: a-b
 /// Returns the 128-bit unsigned product as `(high, low)`, where `low` is the wrapping product modulo `2^64`.
 mul_u64_wide(a,b uint) (uint,uint): (umulh(a,b),a*b)
+const _DIGIT=1 <<32
+const _MASK=_DIGIT - 1
+_quotient_digit(upper,lower,div_hi,div_lo uint) uint:
+ q=upper/div_hi;r=upper - q * div_hi
+ // With the divisor normalised, the estimate is at most two above the true digit.
+ while q>=_DIGIT||q * div_lo > ((r <<32)|lower):
+  q--;r+=div_hi
+  if r>=_DIGIT: break
+ q
 /// Returns `(quotient,remainder)`, or `none` if `d` is zero or the quotient overflows.
-div_rem_u128_u64(hi,lo,d uint) ?(uint,uint): _math_wide.div_rem(hi,lo,d)
+div_rem_u128_u64(hi,lo,d uint) ?(uint,uint):
+ if hi>=d: return none
+ if hi==0 {q=lo/d;return (q,lo - q * d)}
+ if d <=_MASK:
+  top=(hi <<32)|(lo>>32);qh=top/d
+  bot=((top - qh * d) <<32)|(lo & _MASK);ql=bot/d
+  return ((qh <<32)|ql,bot - ql * d)
+ // Shift the high bit into place before dividing in two base-2^32 digits.
+ s=leading_zeros(d);dv=d <<s
+ dh=dv>>32;dl=dv & _MASK
+ top=(hi <<s)|(if s==0: 0 else: lo>>(64 - s));bot=lo <<s
+ n1=bot>>32;n0=bot & _MASK
+ q1=_quotient_digit(top,n1,dh,dl)
+ // Each subtraction leaves a single-word remainder, so the high bits cancel.
+ mid=((top <<32)|n1) - q1 * dv
+ q0=_quotient_digit(mid,n0,dh,dl)
+ ((q1 <<32)|q0,(((mid <<32)|n0) - q0 * dv)>>s)
 /// Returns the unsigned product, or `none` on overflow.
 checked_mul_u64(a,b uint) ?uint: if umulh(a,b)!=0: none else: a*b
 /// Returns the signed sum, or `none` on overflow.

@@ -8,6 +8,8 @@ pkg bitcast<T,U>(v T) U:
  trust {memcpy(&u,&v,T.size)}
  u
 
+pkg leading_zeros(x uint) uint: clz(x)
+
 // The caller provides four or eight readable bytes starting at offset o. Byte reads need no word alignment.
 /// Reads 4 little-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u32_le(p const *byte,o uint) uint uses mem:
