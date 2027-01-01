@@ -487,6 +487,22 @@ def trap_sites(trial):
     trial.compare(exit_code=1, trap=b'bounds) at main.qq:518')
 
 
+def escaped_comparison(trial, *flags):
+    entry = ENTRY.replace('core.layout()+core.label()[0] as uint', 'core.accepts("green") as uint')
+    change(trial.main, entry + 'accept(f fn(uint) uint!bad(uint)): _=f\n')
+    table = 'accepts(s str) bool: s in "red","{}","blue"\n'
+    for word, keep in ((r'\x62lack', True), ('black', False), ('everblue', False)):
+        change(trial.core, table.format(r'\x67reen'))
+        same(trial, 2, *flags)
+        seed = trial.records(pin=True)
+        change(trial.core, table.format(word))
+        same(trial, 1, *flags)
+        if keep:
+            require(trial.records() == seed and images(trial, 'x64edit'), 'escaped comparison lost its graph')
+        else:
+            require(trial.records() != seed, 'a changed string width reused the comparison graph')
+
+
 def mir_images(trial):
     change(trial.main, "import core\nmain() uint uses io:\n v=0\n" + " v+=1\n" * 512
            + " f fn(uint,uint,uint) uint=core.compound\n"
@@ -681,6 +697,8 @@ def main():
             foreign_errors(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_membership_') as directory:
             foreign_membership(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_escaped_comparison_') as directory:
+            escaped_comparison(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_payloads_') as directory:
             foreign_payloads(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_integer_') as directory:

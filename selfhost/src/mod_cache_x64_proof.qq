@@ -45,19 +45,21 @@ _value(sm const *Sema,f const *FnInfo,file uint,comparison bool=false) ?uint:
  if !_string(sm,id,file): return none
  id
 
-// The verifier transfers a direct argument or return literal's decoded
-// length. Require the same length and no other source edit.
-_strings(live const *serve_inc.Live,x,y str,before,after const *Vec<tok.Tok>) bool:
- for i,a in *before:
-  b=&(*after)[i]
-  if a.kind!=b.kind||a.start!=b.start||a.len!=b.len||a.line!=b.line||a.col!=b.col: return false
+// One ordinary string changed. Keep both its source width and its
+// decoded length and compare every byte outside the token.
+_strings(pair const *mod_cache_check.TokenPair) ?uint:
+ x,y=(pair.ctx.files[0].src,pair.ctx.files[1].src)
+ if x.len!=y.len: return none
+ for i,a in pair.before:
+  b=&pair.after[i]
+  if a.kind!=b.kind||a.start!=b.start||a.len!=b.len||a.line!=b.line||a.col!=b.col: return none
   if a.kind!=tok.TK_STR||a.text==b.text: continue
   p=a.start
   q=p+a.len
-  if b.line==0||b.col==0||q>x.len||p>=q||x[p]!='"'||y[p]!='"': return false
-  if a.text.len!=b.text.len||x[..p]!=y[..p]||x[q..]!=y[q..]: return false
-  return _site(live,b)
- false
+  if b.line==0||b.col==0||q>x.len||p>=q||x[p]!='"'||y[p]!='"': return none
+  if a.text.len!=b.text.len||x[..p]!=y[..p]||x[q..]!=y[q..]: return none
+  return i
+ none
 
 // Follow the checked body so only the final expression of a returning
 // block can stand for a return. A loop body never inherits that position.
@@ -121,7 +123,7 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
  sm.ctx.exprs[old].s.len==sm.ctx.exprs[new].s.len&&_quoted(live,old,new)
 
 // A comparison can change its result. Only an unvisited function can reuse its decisions.
-pkg comparison(live const *serve_inc.Live) bool uses alloc:
+pkg comparison(live const *serve_inc.Live) bool uses alloc mem io:
  if live.fn_undo.len!=1: return false
  sm=&live.sm
  u=&live.fn_undo[0]
@@ -143,7 +145,7 @@ pkg comparison(live const *serve_inc.Live) bool uses alloc:
  if changed==NO: return false
  _quoted(live,ctx.ids[a.b+changed],ctx.ids[b.b+changed])
 
-_quoted(live const *serve_inc.Live,old,new uint) bool uses alloc:
+_quoted(live const *serve_inc.Live,old,new uint) bool uses alloc mem io:
  ctx const *Ctx=live.sm.ctx
  a=&ctx.exprs[old]
  b=&ctx.exprs[new]
@@ -154,8 +156,15 @@ _quoted(live const *serve_inc.Live,old,new uint) bool uses alloc:
  if a.line>lines.nlines: return false
  begin=lines.offs[a.line-1]+a.col
  p,q=(begin+a.s.len,begin+b.s.len)
- if p>=x.len||q>=y.len||x[begin-1]!='"'||x[p]!='"'||y[q]!='"': return false
- x[..begin]==y[..begin]&&x[p..]==y[q..]&&x[begin..p]==a.s&&y[begin..q]==b.s
+ if p>=x.len||q>=y.len||x[begin-1]!='"'||y[begin-1]!='"': return false
+ if x[p]=='"'&&y[q]=='"'&&x[begin..p]==a.s&&y[begin..q]==b.s:
+  return x[..begin]==y[..begin]&&x[p..]==y[q..]
+ // Escapes can move the closing quote past the decoded bytes.
+ if x.len!=y.len||a.s.len!=b.s.len: return false
+ use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
+ if !pair.scan(x,y): return false
+ i=_strings(&pair) else return false
+ pair.before[i].start==begin-1&&pair.before[i].text==a.s&&pair.after[i].text==b.s
 
 // Compare every byte outside the checked sites. Multiple changes must
 // keep their widths and match distinct parser and checker sites.
@@ -164,7 +173,9 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
  if changes==none&&x.len!=y.len: return false
  use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
  if !pair.scan(x,y): return false
- edits=changes else return _strings(live,x,y,&pair.before,&pair.after)
+ edits=changes else:
+  i=_strings(&pair) else return false
+  return _site(live,&pair.after[i])
  left,line,covered,matched=(NO,0,0,0)
  for i,a in pair.before:
   b=&pair.after[i]
