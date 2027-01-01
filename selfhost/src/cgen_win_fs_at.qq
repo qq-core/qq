@@ -38,12 +38,7 @@ static int64_t qq_win_fs_at(uint64_t f, uint64_t op, const char *p, uint64_t n, 
  HANDLE src=(HANDLE)_get_osfhandle((int)f);
  if(src==INVALID_HANDLE_VALUE)return -2;
  HANDLE dst=qq_win_open_entry((const uint8_t*)p,n);
- if(dst==INVALID_HANDLE_VALUE)return -2;
- FILE_ID_INFO si,di;
- BOOL ok=GetFileInformationByHandleEx(src,FileIdInfo,&si,sizeof(si))&&
-         GetFileInformationByHandleEx(dst,FileIdInfo,&di,sizeof(di));
- if(!CloseHandle(dst)||!ok)return -2;
- return si.VolumeSerialNumber==di.VolumeSerialNumber&&!memcmp(si.FileId.Identifier,di.FileId.Identifier,16);
+ return qq_win_compare_and_close(src, dst);
 }
 #endif
 ")

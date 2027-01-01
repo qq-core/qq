@@ -29,13 +29,39 @@ static char *qq_dos_name(wchar_t *path, DWORD n, uint64_t *len) {
  *len = (uint64_t)bytes;
  return out;
 }
+// Use one current directory snapshot for both the open and the comparison.
+static const char *qq_bind_dos(const char *name, char *buf, wchar_t *cwd) {
+ size_t n = strlen(name), d = 0;
+ if (!n || n >= MAX_PATH || name[0] == '\\' || name[0] == '/') return name;
+ if (name[1] != ':') {
+  d = GetCurrentDirectoryW(MAX_PATH, cwd);
+  if (d < 3 || d + n + 1 >= MAX_PATH || cwd[1] != ':' || cwd[2] != '\\') return name;
+  for (size_t i = 0; i < d; i++) {
+   if ((cwd[i] == '.' || cwd[i] == ' ') && (!cwd[i + 1] || cwd[i + 1] == '\\')) return name;
+   if (cwd[i] >= 128) return name;
+   buf[i] = cwd[i] == '\\' ? '/' : (char)cwd[i];
+  }
+  if (n == 1 && name[0] == '.') n = 0;
+  else if (buf[d - 1] != '/') buf[d++] = '/';
+ }
+ for (size_t i = 0; i < n; i++) {
+  if ((uint8_t)name[i] >= 128) return name;
+  buf[d++] = name[i] == '\\' ? '/' : name[i];
+ }
+ buf[d] = 0;
+ return buf;
+}
 static char *qq_final_path(void *name, int wide, uint64_t *len) {
  *len = 0;
  if (!name) return NULL;
- HANDLE h = qq_win_open_meta(name, wide, 1);
- free(name);
- if (h == INVALID_HANDLE_VALUE) return NULL;
  wchar_t local[512], *path = local;
+ char bound[MAX_PATH];
+ const void *input = wide ? name : qq_bind_dos(name, bound, local);
+ HANDLE h = qq_win_open_meta(input, wide, 1);
+ if (h == INVALID_HANDLE_VALUE) {
+  free(name);
+  return NULL;
+ }
  DWORD size = sizeof local / sizeof *local;
  DWORD units = GetFinalPathNameByHandleW(h, path, size, 0);
  if (units >= size && units <= 32768) {
@@ -44,8 +70,17 @@ static char *qq_final_path(void *name, int wide, uint64_t *len) {
   if (!path) qq_trap(0x12);
   units = GetFinalPathNameByHandleW(h, path, size, 0);
  }
- char *out = CloseHandle(h) && units && units < size ? qq_dos_name(path, units, len) : NULL;
+ char *out = units && units < size ? qq_dos_name(path, units, len) : NULL;
  if (path != local) free(path);
+ // A DOS spelling can name a sibling after a trailing dot or space is lost.
+ int same = out && *len <= 32766 && ((!wide && !strcmp(input, out)) ||
+            qq_win_compare_and_close(h, qq_win_open_meta(out, 0, 1)) == 1);
+ free(name);
+ if (!CloseHandle(h) || !same) {
+  free(out);
+  *len = 0;
+  return NULL;
+ }
  return out;
 }
 #define QQ_REALPATH(p,n,dup,len) (qq_win_path_extended((p),(n)) \

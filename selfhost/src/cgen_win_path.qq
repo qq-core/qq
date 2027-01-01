@@ -49,6 +49,20 @@ static inline HANDLE qq_win_open_meta(const void *name, int wide, int follow) {
              : CreateFileA(name, access, share, NULL, OPEN_EXISTING, flags, NULL);
 }
 
+#if _WIN32_WINNT >= 0x0600
+// Consume dst. FileIdInfo (18) returns a volume serial and a 128-bit file ID.
+// Headers targeting Windows 7 omit the record even when running on newer systems.
+static inline int qq_win_compare_and_close(HANDLE src, HANDLE dst) {
+ if (dst == INVALID_HANDLE_VALUE) return -2;
+ const FILE_INFO_BY_HANDLE_CLASS info = (FILE_INFO_BY_HANDLE_CLASS)18;
+ ULONGLONG a[3], b[3];
+ BOOL ok = GetFileInformationByHandleEx(src, info, a, sizeof a) &&
+           GetFileInformationByHandleEx(dst, info, b, sizeof b);
+ if (!CloseHandle(dst) || !ok) return -2;
+ return !memcmp(a, b, sizeof a);
+}
+#endif
+
 static inline int qq_win_kind(DWORD attr) {
  if (attr & FILE_ATTRIBUTE_REPARSE_POINT) return 3;
  return (attr & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
