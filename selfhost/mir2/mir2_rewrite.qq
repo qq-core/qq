@@ -331,13 +331,20 @@ pkg incoming(m const *Mir,terms const []Term) Vec<uint> uses alloc:
  counts=vec.zeros<uint>(terms.len)
  use work=vec.new<uint>()
  counts[0]=1
- work.push(0)
- while work.pop() as i:
+ // Follow one new successor directly. Only forks need a worklist.
+ i=0
+ while true:
   t=terms[i]
+  i=~0
   for arm in 0..successor_count(t):
    target=m.successor(t,arm).target
-   if counts[target]==0: work.push(target)
+   if counts[target]==0:
+    if i!=~0: work.push(i)
+    i=target
    counts[target]++
+  if i==~0:
+   next=work.pop() else: break
+   i=next
  counts
 
 pkg remap(m const *Mir,terms const []Term,merge bool=true) Vec<uint> uses alloc:
@@ -351,7 +358,7 @@ pkg remap(m const *Mir,terms const []Term,merge bool=true) Vec<uint> uses alloc:
   if blocks[i]==0:
    blocks[i]=~0
    continue
-  t=terms[prior]
+  t=&terms[prior]
   if !merge||blocks[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
   blocks[i]=next
   prior=i
@@ -366,7 +373,7 @@ Mark.transfer(m const *Mir,w *Writer,out *Mir,e Edge,blocks const []uint) Edge u
 // can overlap and did not consistently benefit from moving the cast.
 // The old accumulator must die here and the counter must stay live.
 Mark.plan_cast(m const *Mir,g const *Flow,n const *Numbers,i uint) uses alloc:
- b=m.blocks[i]
+ b=&m.blocks[i]
  k=b.first+b.params
  if b.end!=k+4||b.term.kind!=JUMP||g.rank[b.term.yes.target]>g.rank[i]: return
  cast=m.code[k]
@@ -421,22 +428,27 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
  // Preserve all ABI positions. No edge enters the first block.
  for id in 0..params: roots.live[id]=true
  changed=roots.products||roots.pairs.len!=0
- for i,b in m.blocks:
-  if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
-  roots.plan_cast(m,g,n,i)
+ for i in 0..blocks.len:
+  if blocks[i]!=i||terms[i].kind!=m.blocks[i].term.kind: changed=true
+  if blocks[i]!=~0: roots.plan_cast(m,g,n,i)
  if !changed:
   for keep in roots.live:
    if !keep:
     changed=true
     break
  if !changed: return false
+ // Remapped IDs are dense in layout order. The entry always survives.
+ last=blocks.len-1
+ while blocks[last]==~0: last--
+ use storage=vec.with_cap<Block>(blocks[last]+1)
+ mem.swap(&out.blocks,&storage)
  use w=writer(m,out)
  field=mir2_sign.Field{}
  prior=0
- for i in 0..m.blocks.len:
-  b=m.blocks[i]
-  if blocks[i]==~0: continue
+ for i in 0..last+1:
   block=blocks[i]
+  if block==~0: continue
+  b=&m.blocks[i]
   if roots.returns.len!=0&&roots.returns[i]!=0:
    t=terms[i]
    t.value=out.code.len

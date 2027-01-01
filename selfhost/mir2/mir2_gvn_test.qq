@@ -75,7 +75,9 @@ test "a guarded product needs one transfer and the same factors on every incomin
     use m=_product(changed,join,fold,effect)
     use original=_product(changed,join,fold,effect)
     check(&m,&table)
-    if !fold:
+    if fold:
+     assert(m.blocks.len==1&&m.blocks.cap==1)
+    else:
      assert(m.blocks[1].params==(if changed||join||effect: 2 else: 1))
      count=0
      for v in m.code:
