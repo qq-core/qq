@@ -138,11 +138,11 @@ pkg lookup(mod,owner,name str) (uint,uint):
     if owner==""&&_has(name,"fmt_u64 path_dir path_stem strip_prefix strip_suffix trim trim_left"): return (NO,1)
     if owner==""&&name=="trim_right": return (NO,1)
     if owner==""&&name=="lines": return (NO,73)
-    if owner==""&&_has(name,"parse_i64 parse_i64_strict parse_u64 parse_u64_strict"): return (1,0)
+    if owner==""&&_has(name,"parse parse_i64 parse_i64_strict parse_u64 parse_u64_strict"): return (1,0)
     if owner==""&&name=="split": return (NO,74)
     if owner==""&&name=="split_ascii_whitespace": return (NO,71)
     if owner==""&&name=="split_by": return (NO,75)
-    if owner=="Buf": return if name=="as_str": (NO,1) elif name=="take": (NO,72) else: (NO,0)
+    if owner=="Buf": return if name=="as_str": (NO,1) elif name in "clone","take": (NO,72) else: (NO,0)
     if owner=="Split"&&name=="next_u64": return (1,0)
     if owner=="SplitByte"&&name=="next_u64": return (1,0)
    if mod=="tar":
