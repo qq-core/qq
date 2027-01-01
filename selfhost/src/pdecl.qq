@@ -1,6 +1,6 @@
 /// Top-level declaration parsing (imports, structs, enums, fns, consts, globals, externs, tests).
 
-import ast.*;import prs.*;import tok.*;import decl_attrs
+import ast.*;import prs.*;import tok.*
 
 parse_mod(p *Parser,name str) uint uses alloc mem io:
  im=p.ctx.imports.len; dm=p.ctx.decls.len; has_pkg=false
@@ -27,13 +27,14 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
     if !p.at_stmt_end(): _recover_decl(p)
   else:
    at_pos=p.pos
-   attrs=decl_attrs.parse(p)
+   attrs=_type_attrs(p)
+   annotated=p.pos!=at_pos
    tag=Intrinsic.ordinary
-   if attrs.first==0&&p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="intrinsic":
+   if !annotated&&p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="intrinsic":
     tag=intrinsic.parse(p)
     if tag==.ordinary {_recover_decl(p);p.skip_nl();continue}
    pkg=_eat_pkg(p)
-   if !attrs.accepts(p) {_recover_decl(p);p.skip_nl();continue}
+   if annotated&&!attrs.accepts(p) {_recover_decl(p);p.skip_nl();continue}
    start=p.ctx.diags.len
    d=_parse_decl(p)
    if p.depth_hit: break
@@ -41,7 +42,7 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
    for i in start..p.ctx.diags.len: if p.ctx.diags[i].code=="E020" {d.kind=0;break}
    if d.kind!=0:
     if tag!=.ordinary: intrinsic.bind(p,&d,tag,at_pos)
-    attrs.bind(p,&d)
+    if annotated: attrs.bind(p,&d,at_pos)
     d.end_at=_decl_end(p,bef)
     if pkg:
      has_pkg=true
@@ -65,6 +66,43 @@ _decl_end(p *Parser, start uint) uint:
   t=&p.toks[i]
   if t.kind>TK_DOC: return t.start+t.len
  0
+
+struct _TypeAttrs: non_exhaustive,zero_valid uint
+
+_type_attrs(p *Parser) _TypeAttrs uses alloc mem io:
+ attrs=_TypeAttrs{NO NO}
+ while p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT:
+  non_exhaustive=p.peek(1).text=="non_exhaustive"
+  if !non_exhaustive&&p.peek(1).text!="zero_valid": break
+  site=p.pos
+  at=p.bump();p.bump()
+  if non_exhaustive:
+   if attrs.non_exhaustive==NO: attrs.non_exhaustive=site
+   else: err_code(p.ctx,"E012",p.file,at.line,at.col,"duplicate '@non_exhaustive' attribute")
+  elif attrs.zero_valid==NO: attrs.zero_valid=site
+  else: err_code(p.ctx,"E012",p.file,at.line,at.col,"duplicate '@zero_valid' attribute")
+  while p.eat(TK_NL) {}
+ attrs
+
+_TypeAttrs.accepts(p *Parser) bool uses alloc mem io:
+ kind=if p.at(TK_PUB): p.peek_kind(1) else: p.peek_kind(0)
+ if non_exhaustive!=NO&&kind!=TK_ENUM:
+  at=p.toks[non_exhaustive]
+  err_code(p.ctx,"E012",p.file,at.line,at.col,"'@non_exhaustive' must precede an enum declaration")
+  return false
+ if zero_valid!=NO&&!(kind in TK_STRUCT,TK_PACKED,TK_ENUM):
+  at=p.toks[zero_valid]
+  err_code(p.ctx,"E012",p.file,at.line,at.col,"'@zero_valid' requires a record or enum declaration")
+  return false
+ true
+
+_TypeAttrs.bind(p *Parser,d *Decl,first uint) uses mem:
+ start=&p.toks[first]
+ d.line=start.line;d.col=start.col
+ if non_exhaustive!=NO: d.flag=true
+ if zero_valid!=NO:
+  at=&p.toks[zero_valid]
+  d.zero_line=at.line as word;d.zero_col=at.col as word
 
 // Keep pkg(...), pkg.method(...) and typed constants named pkg ordinary identifiers.
 _eat_pkg(p *Parser) bool:
