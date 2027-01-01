@@ -78,13 +78,19 @@ _other(v Inst,name const []uint,key uint) ?uint:
  if name[v.y]==key: return name[v.x]
  none
 
-// Addition and subtraction wrap at the operand width. No reassociation
-// through a cast or across a checked operation is needed.
+// Integer identities use the operand width. Calls and checked arithmetic
+// remain independent roots, even when the result is multiplied by zero.
 _residual(m const *Mir,name const []uint,v Inst) ?uint:
  x=name[v.x]
  y=name[v.y]
  a=m.code[x]
  b=m.code[y]
+ if v.op==MUL:
+  // Prefer the literal when the other factor also computes zero.
+  if a.op==LIT&&a.x==0: return x
+  if _zero(b,name)||a.op==LIT&&a.x==1: return y
+  if _zero(a,name)||b.op==LIT&&b.x==1: return x
+  return none
  if _zero(b,name): return x
  if v.op!=SUB&&_zero(a,name): return y
  match v.op:
@@ -125,7 +131,7 @@ _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint
   // casts at the return so neither value has to live across a call.
   if b.term.kind==RET&&b.term.value==id&&id+1==b.end&&v.x+1==id&&a.op==INT_CAST:
    if m.code[a.x].ty==v.ty&&width(a.ty)>=width(v.ty): return name[a.x]
- if v.op in ADD,SUB,BIT_XOR:
+ if v.op in ADD,SUB,BIT_XOR,MUL:
   if key=_residual(m,name,v):
    // A missing operand must not turn a dead computation into the
    // preferred source of a later literal or a cheaper expression.

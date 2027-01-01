@@ -33,18 +33,24 @@ test "intersecting or combining two fields needs a shared source":
       args=[x,full,3,full^x]
       assert(run(&m,args[..])==run(&before,args[..]))
 
-test "absorbing a field preserves calls around a checked operation":
+test "absorbing a field or product keeps calls around a checked operation":
  use table=signatures.new(2)
  table.define(0,[U64,U64],U64)
  table.define(1,[U64],U64)
- for op in [BIT_AND,BIT_OR]:
+ for op in [BIT_AND,BIT_OR,MUL]:
   use m=Mir{result=U64}
   b=m.start([U64,U64])
   a=m.call(1,U64,[0],SourceLoc{line=2 col=1})
   q=m.add(Inst{op=DIV ty=U64 x=a y=1 loc=SourceLoc{line=3 col=4}})
   v=m.call(1,U64,[q],SourceLoc{line=4 col=1})
-  both=m.add(Inst{op=if op==BIT_AND: BIT_OR else: BIT_AND ty=U64 x=v})
-  value=m.add(Inst{=op ty=U64 y=both})
+  value=0
+  if op==MUL:
+   zero=m.add(Inst{op=LIT ty=U64})
+   both=m.add(Inst{op=MUL ty=U64 x=v y=zero})
+   value=m.add(Inst{op=SUB ty=U64 y=both})
+  else:
+   both=m.add(Inst{op=if op==BIT_AND: BIT_OR else: BIT_AND ty=U64 x=v})
+   value=m.add(Inst{=op ty=U64 y=both})
   m.finish(b,Term{kind=RET =value})
   bad=run(&m,[17,0])
   good=run(&m,[17,3])
@@ -55,11 +61,13 @@ test "absorbing a field preserves calls around a checked operation":
 
 // A block can receive both fields without receiving the common source.
 // Check the local result as well as the value on each incoming edge.
-_join(loop,change bool) Mir uses alloc:
+_join(loop,change bool,scale ?uint) Mir uses alloc:
  m=Mir{result=U64}
  b=m.start([U64,U64,U64,BOOL])
  lo=m.add(Inst{op=BIT_AND ty=U64 y=1})
- hi=m.add(Inst{op=BIT_OR ty=U64 y=2})
+ hi=0
+ if k=scale: hi=m.add(Inst{op=LIT ty=U64 x=k})
+ else: hi=m.add(Inst{op=BIT_OR ty=U64 y=2})
  start=m.edge(1,[lo,hi,3])
  if loop: m.finish(b,Term{kind=JUMP yes=start})
  else:
@@ -67,10 +75,10 @@ _join(loop,change bool) Mir uses alloc:
   m.finish(b,Term{kind=BRANCH value=3 yes=start no=alt})
  p=m.code.len
  h=m.start([U64,U64,BOOL])
- value=m.add(Inst{op=BIT_AND ty=U64 x=p+1 y=p})
+ value=m.add(Inst{op=if scale==none: BIT_AND else: MUL ty=U64 x=p+1 y=p})
  if loop:
   done=m.add(Inst{op=LIT ty=BOOL})
-  alt=m.add(Inst{op=LIT ty=U64})
+  alt=m.add(Inst{op=LIT ty=U64 x=if scale==none: 0 else: 5})
   back=m.edge(1,[p,if change: alt else: p+1,done])
   exit=m.edge(2,[value])
   m.finish(h,Term{kind=BRANCH value=p+2 yes=back no=exit})
@@ -79,21 +87,45 @@ _join(loop,change bool) Mir uses alloc:
  else: m.finish(h,Term{kind=RET =value})
  m
 
-test "a parallel edge or a changed loop column can break a bit inclusion":
+test "a parallel edge or a changed loop column can break an identity":
  use table=signatures.new(1)
  table.define(0,[U64,U64,U64,BOOL],U64)
- for loop in [false,true]:
-  for change in [false,true]:
-   use m=_join(loop,change)
-   use before=_join(loop,change)
-   use g=mir2_flow.analyze(&m)
-   use n=mir2_gvn.number(&m,&g)
-   p=m.blocks[1].first
-   assert(n.local[p+3]==(if change: p+3 else: p))
-   check(&m,&table)
-   for side in [0,1]:
-    args=[0xf3,0x53,0x80,side]
-    assert(run(&m,args[..])==run(&before,args[..]))
+ factors [4]?uint=[none,0,1,3]
+ for scale in factors:
+  for loop in [false,true]:
+   for change in [false,true]:
+    use m=_join(loop,change,scale)
+    use before=_join(loop,change,scale)
+    use g=mir2_flow.analyze(&m)
+    use n=mir2_gvn.number(&m,&g)
+    p=m.blocks[1].first
+    expected=if change||scale==3: p+3 elif scale==0: p+1 else: p
+    assert(n.local[p+3]==expected)
+    check(&m,&table)
+    for side in [0,1]:
+     args=[0xf3,0x53,0x80,side]
+     assert(run(&m,args[..])==run(&before,args[..]))
+
+// A literal zero can replace the entire chain even when the other
+// factor also vanishes. Otherwise the computed zero stays available.
+test "a product can reuse a known zero in either operand order":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  for op in [SUB,BIT_XOR]:
+   for left in [true,false]:
+    for literal in [false,true]:
+     use m=Mir{result=ty}
+     b=m.start([ty,ty])
+     v=m.add(Inst{op=ADD =ty y=1})
+     z=m.add(Inst{=op =ty x=v y=v})
+     k=if literal: m.add(Inst{op=LIT =ty}) else: 1
+     result=m.add(Inst{op=MUL =ty x=if left: z else: k y=if left: k else: z})
+     m.finish(b,Term{kind=RET value=result})
+     check(&m,&table)
+     assert(run(&m,[127,3]).value==0)
+     for inst in m.code: assert(inst.op!=MUL)
+     if literal: assert(m.code[m.blocks[0].term.value].op==LIT)
 
 test "a field can have a local replacement with a different number":
  use table=signatures.new(1)
