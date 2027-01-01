@@ -166,8 +166,10 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   if ex.kind==EK_BINARY&&(ex.a in BO_EQ,BO_NE)&&_shared_bytes(sm,ex.b)&&_shared_bytes(sm,ex.c):
    return mirv2_bridge_text.lower(b,eid,loc)
  if ex.kind==EK_CALL&&ei.rk==RK_NONE:
-  if ex.ival==1&&sm.einfo[ex.a].rk==RK_BUILTIN:
-   return _word(b,sm.einfo[ex.a].r1,ex.d,ei.ty,loc)
+  if sm.einfo[ex.a].rk==RK_BUILTIN:
+   bid=sm.einfo[ex.a].r1
+   if ex.ival==1: return _word(b,bid,ex.d,ei.ty,loc)
+   if bid==BI_ALIGN_UP&&ex.ival==2&&ei.ty==T_U64: return _align_up(b,ex.d,loc)
   return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none
@@ -253,3 +255,25 @@ _word(b *Builder,bid,first,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  arg=b.sm.ctx.cargs[first].val
  x=mirv2_bridge_calls.coerce(b,arg,ty,loc) else: return none
  b.m.add(ir.Inst{=op ty=scalar(ty) =x =loc})
+
+// A zero alignment leaves the value unchanged. For every other alignment
+// the adjustment is one less than the second argument, including non-powers of two.
+_align_up(b *Builder,first uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ left=b.sm.ctx.cargs[first].val
+ right=b.sm.ctx.cargs[first+1].val
+ value=mirv2_bridge_calls.coerce(b,left,T_U64,loc) else: return none
+ x,raw=mirv2_bridge_logic.operands(b,value,right,loc) else: return none
+ a=mirv2_bridge_calls.widen(b,raw,b.sm.einfo[right].ty,T_U64,loc) else: return none
+ mask=if b.m.code[a].op==ir.LIT:
+  n=b.m.code[a].x
+  if n<=1: return x
+  _literal(b,types.U64,n-1,loc)
+ else:
+  zero=_literal(b,types.U64,0,loc)
+  nonzero=b.m.add(ir.Inst{op=ir.NE ty=types.BOOL x=a y=zero =loc})
+  delta=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=nonzero =loc})
+  b.m.add(ir.Inst{op=ir.SUB ty=types.U64 x=a y=delta =loc})
+ sum=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 =x y=mask =loc})
+ ones=_literal(b,types.U64,~0,loc)
+ keep=b.m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=mask y=ones =loc})
+ b.m.add(ir.Inst{op=ir.BIT_AND ty=types.U64 x=sum y=keep =loc})

@@ -130,3 +130,29 @@ main() int!missing:
   if seen in 0,3,4: assert(body.code[v.x].op==ir.INT_CAST)
   seen++
  assert(seen==ops.len)
+
+test "MirV2 keeps the input across a fallible alignment and reuses its zero-safe mask":
+ src=r"width(n byte) byte!missing:
+ if n==1: fail missing
+ n
+
+main() int!missing:
+ start u16=41
+ align_up(start,width(0)?) as int
+"
+ use body=_main(ast.File{path="align.qq" =src})
+ invoke=body.blocks[0].term
+ assert(invoke.kind==ir.INVOKE&&body.calls.len==1)
+ result=body.blocks[invoke.yes.target]
+ aligned=body.code[body.code[result.term.value].x]
+ assert(aligned.op==ir.BIT_AND)
+ sum=body.code[aligned.x]
+ keep=body.code[aligned.y]
+ assert(sum.op==ir.ADD&&body.code[sum.x].op==ir.LOAD)
+ assert(keep.op==ir.BIT_XOR&&keep.x==sum.y&&body.code[keep.y].x==~0)
+ mask=body.code[sum.y]
+ assert(mask.op==ir.SUB&&body.code[mask.x].op==ir.INT_CAST&&body.code[mask.x].x==result.first)
+ delta=body.code[mask.y]
+ assert(delta.op==ir.INT_CAST)
+ nonzero=body.code[delta.x]
+ assert(nonzero.op==ir.NE&&nonzero.x==mask.x&&body.code[nonzero.y].x==0)
