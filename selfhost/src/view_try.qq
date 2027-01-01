@@ -11,20 +11,22 @@ import view_place
 // A selected import can be hidden by a type parameter or another declaration.
 _origin(use v *View,ns,name str) str:
  with tree
+ if imports.len==0||ns=="self": return ""
  symbol=if ns.len>0: ns else: name
- if view_names.type_parameter(v,symbol): return ""
- mod=view_names.std_module(v,ns,name,true)
- if mod.len==0: return ""
- for d in decls:
-  if d.name==symbol&&(d.kind in DK_IFACE,DK_EXTERN||d.kind==DK_FN&&fndecls[d.a].recv.len==0): return ""
- hits=0
+ path=""
  for m in imports:
   if m.kind==IK_ALL&&ns.len==0: return ""
-  if import_alias(m)==symbol: hits++
-  for i..m.item_n: if imp_items[m.item_s+i].name==symbol: hits++
- if hits==1: mod else: ""
+  if import_alias(m)==symbol:
+   if ns.len==0||path.len!=0: return ""
+   path=m.path
+  for i..m.item_n if imp_items[m.item_s+i].name==symbol:
+   if ns.len>0||m.kind!=IK_LIST||path.len!=0: return ""
+   path=m.path
+ if !str.starts_with(path,"std/"): return ""
+ if view_names.type_parameter(v,symbol)||view_names.hides_module(v,symbol,true,ns.len==0): return ""
+ path[4..]
 
-_module(use v *View,callee Expr) str:
+pkg call_module(use v *View,callee Expr) str:
  with tree
  if callee.kind==EK_IDENT: return _origin(v,"",callee.s)
  if callee.kind==EK_FIELD:
@@ -32,62 +34,51 @@ _module(use v *View,callee Expr) str:
   if base.kind==EK_IDENT: return _origin(v,base.s,callee.s)
  ""
 
-_opens(name str) bool: name in "open","open_rw","open_append","create","create_excl"
-
-// Reader and Writer methods with the same spelling can return different counts.
-_method(mod,owner,name str) uint:
- if mod=="fs"&&owner=="File":
-  if name in "read","read_into","write","size","seek","pread","pwrite","stat","read_buf","read_limit": return 1
-  if name in "read_exact","write_all","truncate","sync","sync_data","pread_exact","pwrite_all","close_checked": return 0
- if mod=="bytes"&&owner=="Reader":
-  if name in "take","take_str","u8","u16_le","u16_be","u24_be","u32_le","u32_be","u64_le","u64_be": return 1
- if mod=="bufio":
-  if owner=="Reader":
-   if name in "read","read_until_into","read_line_into","skip_until": return 1
-   if name in "read_exact_into","read_all_into": return 0
-  elif owner=="Writer"&&name in "flush","write_str","write","write_byte","write_line": return 0
- NO
-
-_receiver(use v *View,callee Expr) uint:
+// Resolve each factory while its arguments and receiver still refer to the original names.
+pkg receiver_result(use v *View,id uint) uint:
  with tree
- if callee.kind!=EK_FIELD: return NO
- base=exprs[callee.a]
- if base.kind!=EK_IDENT: return NO
- b=v.binding(base.s) else return NO
- ty=b.ty
- if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
- if ty<tys.len:
-  t=tys[ty]
-  if !(t.kind in TE_QUAL,TE_NAMED): return NO
-  owner=if t.kind==TE_QUAL: t.s2 else: t.s
-  if !(owner in "File","Reader","Writer"): return NO
-  if t.kind==TE_QUAL: return _method(_origin(v,t.s,owner),owner,callee.s)
-  // An element type can come from a generic helper's return declaration.
-  if view_type_scope.parameter_at(v,owner): return NO
-  return _method(_origin(v,"",owner),owner,callee.s)
- // A later assignment cannot establish the type of an untyped receiver.
- if !b.has_initial||b.origin==0||b.initial!=b.origin-1: return NO
- e=exprs[b.initial]
+ e=exprs[id]
  if e.kind in EK_TRY,EK_CATCH: e=exprs[e.a]
- if e.kind!=EK_CALL: return NO
- factory=exprs[e.a];mod=_module(v,factory);name=factory.s
- if mod=="fs"&&_opens(name): return _method(mod,"File",callee.s)
- if mod=="bytes"&&name in "reader","reader_at": return _method(mod,"Reader",callee.s)
- if mod=="bufio":
-  if name in "reader_file","reader_stdin","reader_str","reader_bytes": return _method(mod,"Reader",callee.s)
-  if name in "writer_file","writer_stdout","writer_buf": return _method(mod,"Writer",callee.s)
- NO
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s): return b.sdk
+ if e.kind!=EK_CALL: return 0
+ callee=exprs[e.a]
+ mod=call_module(v,callee)
+ owner=""
+ if mod.len==0:
+  if callee.kind!=EK_FIELD: return 0
+  mod,owner=sdk_receiver(v,callee)
+  if mod.len==0||owner.len==0: return 0
+ view_sdk.factory(mod,callee.s,owner)
+
+pkg sdk_receiver(use v *View,callee Expr) (str,str):
+ with tree
+ if callee.kind!=EK_FIELD||imports.len==0: return ("","")
+ base=exprs[callee.a]
+ ty=NO
+ if base.kind==EK_FIELD: ty=view_names.expr_type(v,callee.a)
+ elif base.kind==EK_IDENT:
+  if b=v.binding(base.s):
+   ty=b.ty
+   if ty>=tys.len: return view_sdk.receiver(b.sdk)
+  else: ty=view_names.expr_type(v,callee.a)
+ elif base.kind in EK_CALL,EK_TRY,EK_CATCH:
+  return view_sdk.receiver(receiver_result(v,callee.a))
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty>=tys.len: return ("","")
+ t=tys[ty]
+ if t.kind in TE_QUAL,TE_GENERIC:
+  if t.s.len==0&&view_type_scope.parameter_at(v,t.s2): return ("","")
+  return (_origin(v,t.s,t.s2),t.s2)
+ if t.kind!=TE_NAMED||view_type_scope.parameter_at(v,t.s): return ("","")
+ (_origin(v,"",t.s),t.s)
 
 _standard(use v *View,callee Expr) uint:
  if !(callee.kind in EK_FIELD,EK_IDENT): return NO
- mod=_module(v,callee);name=callee.s
- if mod=="fs":
-  if _opens(name)||name in "read_all","read_buf","read_limit","stat","size": return 1
-  if name in "temp_file_path","temp_dir_new","list_dir","real_path","walk_dir": return 1
-  if name=="temp_file_new": return 2
-  if name in "read_into","write_all","append_all","write_atomic","remove","mkdir_all","remove_all","rename": return 0
- if mod=="par"&&name=="go"||mod=="sync"&&name=="pool_new": return 1
- _receiver(v,callee)
+ mod=call_module(v,callee)
+ if mod.len>0: return view_sdk.width(mod,"",callee.s)
+ path,owner=sdk_receiver(v,callee)
+ if path.len==0||owner.len==0: NO else: view_sdk.width(path,owner,callee.s)
 
 // A question mark can also follow an infallible call. An optional can exit with none.
 const PLAIN=NO-1
@@ -108,7 +99,7 @@ _declared_count(use v *View,di uint) uint:
  view_fn_result.count(v,di)
 
 // A callback written to return T supplies one value even when T is a tuple.
-_callback_width(use v *View,id,n uint) uint:
+pkg callback_width(use v *View,id,n uint) uint:
  with tree
  call=exprs[id]
  if exprs[call.a].kind!=EK_IDENT: return n
@@ -125,7 +116,7 @@ pkg result(use v *View,e Expr) (uint,uint):
  di=view_names.declaration(v,call)
  if di!=NO: return (_declared_count(v,di),di)
  if n=facts.calls.get(e.end):
-  if n!=NO&&n!=PLAIN: n=_callback_width(v,e.a,n)
+  if n!=NO&&n!=PLAIN: n=callback_width(v,e.a,n)
   return (n,NO)
  // A project module can replace even an explicit SDK import.
  need_facts=true
@@ -144,18 +135,23 @@ pkg guard(use v *View,scoped bool=false,name str="") uses alloc:
 
 // A typed temporary is already declared. Give its call a fresh error name
 // when the surrounding scope already has a result to preserve.
-_bind(use v *View,id uint,declared bool=false) uses alloc:
+pkg bind_result(use v *View,id uint,declared bool=false) uses alloc:
  known=v.known(go_err)
  err=if declared&&known: view_names.generated(v,"qq_err",id) else: ""
  v.put(", ");out.push(if err.len>0: err else: go_err);v.put(" := ");v.expr(id)
  if !known: names.push(Binding{name=go_err ty=NO})
  guard(v,name=err)
 
+_single_result(use v *View,id uint) bool:
+ e=tree.exprs[id]
+ count(v,Expr{kind=e.kind a=e.a end=e.end})==1
+
 pkg resource(use v *View,st Stmt) uses alloc:
  v.put(st.s)
- e=tree.exprs[st.a];id=e.a
- if count(v,e)==1: _bind(v,id)
- else {v.put(" := ");v.expr(st.a)}
+ if _single_result(v,st.a): bind_result(v,tree.exprs[st.a].a)
+ else:
+  v.put(" := ")
+  v.expr(st.a)
 
 _drop(use v *View,id,n uint,lhs uint=NO,targets uint=NO) uses alloc:
  v.put("if ")
@@ -177,7 +173,8 @@ pkg statement(use v *View,e Expr) bool uses alloc:
 _saved(use v *View,e Expr) uint uses alloc:
  slot=names.len
  names.push(Binding{name=view_names.generated(v,"result",e.line) ty=NO})
- v.put(names[slot].name);_bind(v,e.a)
+ v.put(names[slot].name)
+ bind_result(v,e.a)
  v.line(seen)
  slot
 
@@ -219,14 +216,16 @@ pkg assign(use v *View,lhs uint,e Expr,fresh bool,to uint,trusted bool=false) bo
  if n==PLAIN:
   if drop:
    if width=facts.plain.get(e.end):
-    width=_callback_width(v,e.a,width)
+    width=callback_width(v,e.a,width)
     if width==NO {raw=true;return true}
     view_fn_result.go_targets(v,NO,fallback=width)
     v.expr(e.a)
    else: view_fn_result.discard(v,e.a)
   else {view_place.bind_to(v,lhs,fresh);v.expr(e.a)}
  elif drop: _drop(v,e.a,n,lhs)
- elif fresh {v.expr(lhs);_bind(v,e.a)}
+ elif fresh:
+  v.expr(lhs)
+  bind_result(v,e.a)
  else:
   cast=if _converts(v,di,to): to else: NO
   slot=_saved(v,e)
@@ -248,7 +247,9 @@ pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:
   names.push(Binding{=name ty=st.a})
   v.put("var ");view_sites.word(v,st.s,name);v.put(" ");v.ty(st.a)
   v.before(call.line);v.line(seen)
-  if to==NO {v.put(name);_bind(v,e.a,true)}
+  if to==NO:
+   v.put(name)
+   bind_result(v,e.a,true)
   else:
    slot=_saved(v,e);v.put(name);v.put(" = ");_emit_value(v,slot,to)
   v.line(seen);view_scope.synthetic(v,st.s);v.put(if st.s=="_": " = " else: " := ");v.put(name)
@@ -268,6 +269,7 @@ pkg unpack(use v *View,st Stmt,e Expr) bool uses alloc:
   for j..i: if strs[st.a+j]==name: return false
   fresh=true
  if !fresh {_drop(v,e.a,st.b,targets=st.a);return true}
- view_unpack.targets(v,st.a,st.b);_bind(v,e.a)
- _=view_unpack.bind_targets(v,st.a,st.b)
+ view_unpack.targets(v,st.a,st.b)
+ bind_result(v,e.a)
+ _=view_unpack.bind_targets(v,st.a,st.b,source=e.a)
  true

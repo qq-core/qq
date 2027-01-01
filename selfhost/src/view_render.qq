@@ -127,12 +127,18 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
 _test(use v *View,d Decl):
  tests++
  if lang==JS:
-  v.put("test(");doc.push_str_lit(d.name,&out);v.put(", () =>");v.begin()
+  v.put("test(")
+  doc.push_str_lit(d.name,&out,false)
+  v.put(", () =>")
+  v.begin()
  else:
   v.put(if lang==PY: "def test_" else: "func Test");out.push_u64(tests)
   v.put(if lang==PY: "()" else: "(t *testing.T)");v.begin()
   if lang==PY:
-   v.line(seen);v.put("\"\"");doc.push_str_lit(d.name,&out);v.put("\"\"")
+   v.line(seen)
+   v.put("\"\"")
+   doc.push_str_lit(d.name,&out,false)
+   v.put("\"\"")
   else {v.line(seen);v.put("// ");sigs.push_json_esc(&out,d.name)}
  in_test=true;view_block.render(v,d.a,d.b);in_test=false;v.end_block()
  if lang==JS: v.put(")")
@@ -227,24 +233,39 @@ _extern(use v *View,d Decl):
 _needs_gap(kind uint) bool: kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST
 
 _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
- with tree
  repeated=view_import.collect(v);view_length.collect(v)
- imp=0;mark=0;n=0;skip=0;old=0;owner=""
- for i..decls.len:
+ imp=0
+ mark=0
+ n=0
+ skip=0
+ old=0
+ had_helper=false
+ first=0
+ owner=""
+ for i..tree.decls.len:
   if i<skip: continue
+  with tree
   d=decls[i];current_fn=if d.kind==DK_FN: d.a else: NO
+  leading=imp<tree.imports.len&&view_import.before(tree.imports[imp],d)
   if lang==PY:
    // Only nest consecutive methods of the immediately preceding record.
-   if imp<imports.len&&imports[imp].line<=d.line||d.kind!=DK_FN||fndecls[d.a].recv!=owner: owner=""
+   if leading||d.kind!=DK_FN||tree.fndecls[d.a].recv!=owner: owner=""
    depth=if owner.len>0: 1 else: 0
    if d.kind==DK_STRUCT: owner=d.name
-  while imp<imports.len&&imports[imp].line<=d.line: imp=view_import.render(v,imp,d.line,tokens,repeated)
-  prev=if i>0: decls[i-1].kind else: 0
+  while imp<tree.imports.len&&view_import.before(tree.imports[imp],d):
+   imp=view_import.render(v,imp,i,tokens,repeated)
+  prev=if i>0: tree.decls[i-1].kind else: 0
   if _needs_gap(d.kind)||_needs_gap(prev): v.gap(if lang==PY&&depth==0: 2 else: 1)
   elif i==0&&imp>0: v.gap(1)
   v.before(d.line)
   view_layout.flush(v)
-  if i==0||decls[i-1].line!=d.line {mark=out.len;n=lines.len;old=sites.len}
+  if i==0||leading||tree.decls[i-1].line!=d.line:
+   first=i
+   mark=out.len
+   n=lines.len
+   old=sites.len
+   had_helper=go_receiver.len>0
+  if plain_output: inline_qq=false
   names.clear();receiver="";fields_of="";go_fallible=false;optional_result=false;return_ty=NO
   v.line(d.line)
   if d.is_pkg {v.put(if lang==PY: "# package-private" else: "// package-private");v.line(d.line)}
@@ -253,23 +274,33 @@ _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
   elif d.kind==DK_IFACE: _iface(v,d)
   elif d.kind==DK_EXTERN: _extern(v,d)
   elif d.kind==DK_ERRALIAS: view_lit.error_alias(v,d)
-  elif d.kind==DK_FN: _fn(v,fndecls[d.a],d.a,tokens)
+  elif d.kind==DK_FN:
+   with tree
+   _fn(v,fndecls[d.a],d.a,tokens)
   elif d.kind==DK_TEST: _test(v,d)
   elif d.kind==DK_GLOBAL&&d.val==NO: view_lit.declaration(v,Stmt{s=d.name a=d.ty b=NO},true)
   elif d.kind in DK_CONST,DK_GLOBAL:
    if lang!=PY: v.put(if d.kind==DK_CONST: "const " elif lang==JS: "let " else: "var ")
-   if d.ty!=NO&&!(lang==GO&&tys[d.ty].kind==TE_ARRAY&&tys[d.ty].s=="_"): v.typed(d.name,d.ty)
+   if d.ty!=NO&&!(lang==GO&&tree.tys[d.ty].kind==TE_ARRAY&&tree.tys[d.ty].s=="_"): v.typed(d.name,d.ty)
    else: v.put(d.name)
    if d.val!=NO {v.put(" = ");v.expr(d.val,expected=d.ty)} else: raw=true
   else: raw=true
-  if raw:
+  // Only editor output can mark an inline qq fragment. A plain reading keeps
+  // the whole declaration in source comments after recording all type requests.
+  if raw||plain_output&&inline_qq:
    for j..modules.len: if modules[j].first_use>mark: modules[j].first_use=0
    hints.clear();row_start=mark
+   if !had_helper: go_receiver=""
    out.truncate(mark);lines.truncate(n);sites.truncate(old);depth=0;raw=false;owner=""
    skip=i+1
-   while skip<decls.len&&decls[skip].line==d.line: skip++
-   end=if skip<decls.len: decls[skip].line else: idx.nlines+1
-   if imp<imports.len: end min=imports[imp].line
+   while skip<tree.decls.len&&tree.decls[skip].line==d.line:
+    if imp<tree.imports.len&&view_import.before(tree.imports[imp],tree.decls[skip]): break
+    skip++
+   last=tree.decls[skip-1].end_at
+   end=if skip<tree.decls.len: tree.decls[skip].line else: idx.nlines+1
+   if imp<tree.imports.len:
+    row=tree.imports[imp].line
+    end min=if idx.offs[row-1]<last: row+1 else: row
    end max=d.line+1
    while end>d.line+1:
     if comments[end-2]!=0&&str.trim(sigs.get_line(src,&idx,end-1)).len>0: break
@@ -277,16 +308,33 @@ _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
    for j in d.line..end:
     v.line(j);v.put(if lang==PY: "# qq | " else: "// qq | ")
     text=sigs.get_line(src,&idx,j)
+    pos=idx.offs[j-1]
+    // Keep both adjacent imports out of the copied declaration.
+    if imp<tree.imports.len&&tree.imports[imp].line==j&&pos<last&&last<pos+text.len:
+     text=text[..last-pos]
+    if j==d.line&&imp>0&&tree.imports[imp-1].line==j:
+     start=view_layout.locate(tokens,pos+tree.decls[first].col-1,0)
+     while start>0&&tokens[start-1].line==j&&tokens[start-1].kind!=tok.TK_SEMI: start--
+     if start<tokens.len&&tokens[start].start>=pos&&tokens[start].start-pos<text.len:
+      text=text[tokens[start].start-pos..]
+      pos=tokens[start].start
     if track_sites&&text.len>0:
-     view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites,inner,src,out.len-row_start)
+     view_layout.source_sites(Site{out.len pos text.len},tokens,&sites,inner,src,out.len-row_start)
     out.push(text);seen=j;comments[j-1]=NO
  if lang==PY: depth=0
- while imp<imports.len: imp=view_import.render(v,imp,NO,tokens,repeated)
+ while imp<tree.imports.len: imp=view_import.render(v,imp,tree.decls.len,tokens,repeated)
  v.before(idx.nlines+1)
  if out.len>0&&out[out.len-1]!='\n': v.line(idx.nlines,true)
+ if go_receiver.len>0:
+  v.line(idx.nlines)
+  v.put("func ")
+  out.push(go_receiver)
+  v.put("[T any](value T) *T { return &value }")
+  v.line(idx.nlines,true)
 
+struct Request: other,guards bool
 struct _Syntax{}
-_Syntax.collect(root const *Ctx,lang uint,data *Facts) bool: false
+_Syntax.collect(root const *Ctx,lang uint,data *Facts,guards bool) bool: false
 
 pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf uses io mem alloc:
  project_with(_Syntax{},lang,name,src,plain,lines_only)
@@ -309,12 +357,13 @@ pkg project_with<T>(source T,lang uint,name,src str,plain bool=true,lines_only b
 _project<T>(source T,ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,
  plain,lines_only bool,inner const []tok.LinkSpan) Buf:
  // Ask for checked types only when syntax leaves a projection unresolved.
- retry=false;storage=pool.pool_new()
- output=_print(ctx,lang,src,tokens,plain,lines_only,inner,empty_facts(),&retry,&storage)
- if retry:
-  data=empty_facts()
-  if source.collect(ctx,lang,&data):
-   return _print(ctx,lang,src,tokens,plain,lines_only,inner,data,&retry,&storage)
+ retry=Request{}
+ storage=pool.pool_new()
+ data=empty_facts()
+ output=_print(ctx,lang,src,tokens,plain,lines_only,inner,empty_facts(),&retry,&storage,&data)
+ checked=(retry.other||retry.guards)&&source.collect(ctx,lang,&data,retry.guards)
+ if checked||data.callable.len>0:
+  return _print(ctx,lang,src,tokens,plain,lines_only,inner,data,&retry,&storage)
  return output
 
 // Only gaps outside lexer tokens can contain comments, including after raw strings.
@@ -338,7 +387,7 @@ _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
     cleanup=name in "closing","ExitStack","DisposableStack"
     result=t.len>6&&name[..6]=="result"&&str.is_digit(name[6])
     if cleanup||result||str.starts_with(name,"qq_"): source_names.push(name)
-   elif t.kind==tok.TK_FSTR&&lang==GO&&!embedded_names: embedded_names=str.contains(t.text,"qq_")
+   elif t.kind==tok.TK_FSTR&&!embedded_names: embedded_names=str.contains(t.text,"qq_")
    if t.kind>tok.TK_DOC: pos=t.start+t.len
   pos max=lo
   while pos<hi&&str.is_space(src[pos]): pos++
@@ -369,9 +418,12 @@ _next_writes(ctx const *Ctx) Vec<uint>:
    last.set(name,k)
  writes
 
-_print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool,inner const []tok.LinkSpan,checked Facts,retry *bool,storage *pool.Pool) Buf:
+_print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool,inner const []tok.LinkSpan,
+ checked Facts,retry *Request,storage *pool.Pool,known ?*Facts=none) Buf:
  writes=if lang==JS: _next_writes(ctx) else: vec.new<uint>()
- v=View{tree=ctx text_pool=storage =writes src=src idx=sigs.build_lines(src) lang=lang go_expected=NO facts=checked}
+ v=View{tree=ctx text_pool=storage plain_output=plain =writes src=src idx=sigs.build_lines(src)
+  lang=lang go_expected=NO facts=checked}
+ v.check_calls=known!=none&&view_length.candidates(ctx)
  _index_comments(&v,tokens)
  if ctx.lfields.len>0: v.record_ends=view_record.index(ctx,&v.idx,tokens,lang==GO)
  v.track_sites=!plain&&!lines_only
@@ -387,8 +439,8 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
   if ctx.carms.len>0:
    error_name=view_names.local(&v,tokens,"err")
    v.js_err=error_name
+ v.guard_facts=view_guard.needs_local_facts(ctx)
  if lang==GO:
-  v.guard_facts=view_guard.needs_local_facts(ctx)
   view_format.prepare(&v,tokens);view_str.prepare(&v,tokens)
   v.go_prefix=view_names.go_prefix(src,tokens)
   go_err_name=view_names.local(&v,tokens,"err")
@@ -407,10 +459,15 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
  _render(&v,tokens,inner)
- *retry=v.need_facts
+ *retry=Request{v.need_facts v.need_guards}
+ if dest=known:
+  if v.need_guards: for at,kind in v.facts.guards: dest.guards.set(at,kind)
+  if v.check_calls: view_length.finish(&v,dest)
  data=Buf{};rows=vec.new<uint>()
  view_import.insert(&v,&data,&rows)
  output=if data.len==0: v.out.take() else: data
+ if v.track_sites&&v.inline_qq: v.sites=view_layout.expand(v.sites.as_const_slice(),src,tokens,inner)
+ if lang==GO: if escaped=view_format.go_text(output.as_str(),&v.sites): output=escaped
  if plain: return output
  view_rows=if rows.len==0: v.lines.take() else: rows.take()
  result=str.buf_with_cap(output.len+6*view_rows.len+16*v.sites.len+32)
@@ -421,6 +478,5 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
  for i,ln in view_rows {if i>0: result.push_byte(',');result.push_u64(ln)}
  if lines_only {result.push("]}");return result}
  result.push("],\"sites\":[")
- if v.inline_qq: v.sites=view_layout.expand(v.sites.as_const_slice(),src,tokens,inner)
  view_sites.append(&v,tokens,output.as_str(),&result,inner)
  result

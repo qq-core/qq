@@ -109,7 +109,7 @@ pkg call(use v *View,e Expr) bool uses alloc:
  if callee.s!="close"||e.c!=0||tree.explicit_args(&e)!=0: return false
  m=NO
  if callee.kind==EK_FIELD: m=_value(v,callee.a)
- elif callee.kind==EK_IDENT&&fields_of.len==0&&v.field(callee.s)&&_record(tree,receiver)!=NO: m=_method(v,receiver)
+ elif callee.kind==EK_IDENT&&fields_of.len==0&&v.field(callee.s,true)&&_record(tree,receiver)!=NO: m=_method(v,receiver)
  if m==NO: return false
  name(v,m,callee.s);v.put(".call(")
  if callee.kind==EK_FIELD: v.expr(callee.a) else: v.put("this")

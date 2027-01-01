@@ -57,11 +57,12 @@ _arm_end(use v *View,id uint) uint:
  row
 
 // These names can capture operators or helpers emitted around the selected expression.
-_target_name(name str,lang uint) bool:
+pkg target_name(name str,lang uint) bool:
  if name in "_","qq","get_optional": return false
  if lang==PY:
   return !(name in "__debug__","len","trunc_div","trunc_rem","byte","byte_len","byte_at")
  if lang==JS:
+  if name in "view","bitnot","onError","require_some","unwrap_or_return": return false
   return !(name in "Math","byte","byteLength","byteAt","zero","TextEncoder","globalThis")
  name!="nil"
 
@@ -108,7 +109,8 @@ _yes(use v *View,b IfData,st Stmt,expected,payload uint,alias str="") uses alloc
  py_lambda=inside;names.truncate(mark)
 
 pkg render(use v *View,b IfData,yes,no Stmt,expected uint) bool uses alloc:
- if yes.kind!=SK_EXPR||no.kind!=SK_EXPR||view_scope.implicit(v)||b.bind==fields_of||!_target_name(b.bind,lang): return false
+ if (yes.kind!=SK_EXPR||no.kind!=SK_EXPR||view_scope.implicit(v)||
+  b.bind==fields_of||!target_name(b.bind,lang)): return false
  payload=view_optional.loop_payload(v,b.cond)
  if payload==NO||!_rows(v,b.cond,seen,seen): return false
  last=_arm_end(v,yes.a)

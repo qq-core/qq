@@ -2,6 +2,7 @@
 import ast.*
 import view_expr.*
 import view_names
+import view_item
 import view_place
 import view_sites
 import view_block
@@ -9,23 +10,25 @@ import view_cleanup
 
 // In a two-name loop the first name is a sequence index or part of the yielded pair.
 _INDEXED=0
-_ITERATOR=1
+pkg const ITERATOR=1
 _MAP=2
 _MAP_ITER=3
 _MAP_DRAIN=4
-_GO_TEXT=5
+pkg const GO_TEXT=5
+_PAIR=6
+_SCALAR=7
 
 pkg loop_site(s Stmt) uint: (s.line<<32)|s.col
 
 pkg checked_kind(sm *tys.Sema,t uint,go bool) uint:
- if go&&t==tys.T_STR: return _GO_TEXT
+ if go&&t==tys.T_STR: return GO_TEXT
  if sm.vec_buf_elem(t)!=NO||!sm.is_ptr(t)&&sm.elem_ty(t)!=NO: return _INDEXED
  sid=sm.struct_of(t)
- if sid==NO: return _ITERATOR
+ if sid==NO: return ITERATOR
  si=sm.structs[sid]
  mod=safety_util.std_short_name(sm.ctx,if si.is_mono: si.orig_mod else: si.module)
  name=if si.is_mono: si.orig_name else: si.name
- _map_kind(mod,name) ??_ITERATOR
+ _map_kind(mod,name) ??ITERATOR
 
 _map_kind(mod,name str) ?uint:
  if (mod=="map"&&name in "Map","StrMap","U64Map")||(mod=="owned_map"&&name=="OwnedStrMap"): return _MAP
@@ -39,70 +42,85 @@ _typed(use v *View,ty uint) uint:
  if ty>=tys.len: return _INDEXED
  t=tys[ty]
  if t.kind==TE_PTR {ty=t.a;if ty>=tys.len: return _INDEXED;t=tys[ty]}
+ if t.kind==TE_NAMED&&pool.is_scalar_name(t.s): return _INDEXED
  if !(t.kind in TE_NAMED,TE_QUAL,TE_GENERIC): return _INDEXED
  name=if t.kind==TE_NAMED: t.s else: t.s2
  ns=if t.kind==TE_NAMED: "" else: t.s
  if ns.len==0:
   if t.kind==TE_NAMED&&view_type_scope.parameter_at(v,name): return _INDEXED
   for f in fndecls if f.recv==name&&f.par_n==0&&!f.fallible&&f.ret<tys.len:
-   if f.name=="iter"||f.name=="next"&&tys[f.ret].kind==TE_OPT: return _ITERATOR
+   if f.name=="iter"||f.name=="next"&&tys[f.ret].kind==TE_OPT: return ITERATOR
  mod=view_names.std_module(v,ns,name)
- if mapped=_map_kind(mod,name): return mapped
- if mod=="collections"&&name in "Deque","DequeIter","StrSet","U64Set": return _ITERATOR
- if mod=="fs"&&name in "DirList","DirIter","Lines","LinesIter": return _ITERATOR
- if mod=="iter"&&name in "Items","Refs","Slices"||mod=="vec"&&name=="VecIntoIter": return _ITERATOR
- if mod=="str"&&name in "Lines","Split","SplitByte": return _ITERATOR
- _INDEXED
+ _sdk_kind(mod,name)
 
-_element_type(ctx const *Ctx,ty uint) uint:
- if ty>=ctx.tys.len: return NO
- t=ctx.tys[ty]
- if t.kind==TE_PTR {ty=t.a;if ty>=ctx.tys.len: return NO;t=ctx.tys[ty]}
- if t.kind in TE_ARRAY,TE_SLICE: return t.a
- view_names.go_vec_type_element(ctx,ty)
+_sdk_kind(mod,name str) uint:
+ if mod.len==0||name.len==0: return _INDEXED
+ if mapped=_map_kind(mod,name): return mapped
+ width,kind=view_sdk.item(mod,name)
+ if width==2: _PAIR elif kind!=0: ITERATOR elif width>0: _SCALAR else: _INDEXED
+
+_result(v *View,key uint) uint:
+ if key==0: return _INDEXED
+ if key==view_sdk.TEXT: return if v.lang==GO: GO_TEXT else: _INDEXED
+ mod,name=view_sdk.receiver(key)
+ _sdk_kind(mod,name)
 
 _factory(use v *View,e Expr) uint:
  with tree
- callee=exprs[e.a];ns="";name=callee.s
+ callee=exprs[e.a]
+ name=callee.s
  if callee.kind==EK_FIELD:
   if e.ival==0&&name in "iter","iter_ref","into_iter":
-   if iteration(v,callee.a)==_MAP: return if name=="into_iter": _MAP_DRAIN else: _MAP_ITER
+   kind=iteration(v,callee.a)
+   if kind==_PAIR&&name=="iter": return _PAIR
+   if kind==_MAP: return if name=="into_iter": _MAP_DRAIN else: _MAP_ITER
    di=view_names.declaration(v,e)
-   if di!=NO&&_element_type(tree,fndecls[di].ret)!=NO: return _INDEXED
-   return _ITERATOR
+   if di!=NO&&view_item.element(tree,view_fn_result.method_type(tree,di))!=NO: return _INDEXED
+   return ITERATOR
   if e.ival==0&&name=="clone"&&iteration(v,callee.a)==_MAP: return _MAP
-  base=exprs[callee.a]
-  if base.kind!=EK_IDENT: return _INDEXED
-  ns=base.s
  elif callee.kind!=EK_IDENT: return _INDEXED
- mod=view_names.std_module(v,ns,name)
- if mod=="map":
-  if name in "str_map","u64_map","str_new_fast","str_with_cap_fast","u64_new_fast","u64_with_cap_fast": return _MAP
-  if str.starts_with(name,"str_")||str.starts_with(name,"u64_"): name=name[4..]
- if mod in "map","owned_map"&&name in "new","new_fast","with_cap","with_cap_fast","new_keyed","new_random": return _MAP
- if mod=="str"&&name in "lines","split","split_by": return _ITERATOR
- if mod=="iter"&&name in "items","refs","chunks","windows": return _ITERATOR
- if mod=="fs"&&name in "list_dir","walk_dir","read_lines": return _ITERATOR
- if mod=="collections"&&name in "deque_new","deque_with_cap","str_set","u64_set","str_set_with_cap","u64_set_with_cap":
-  return _ITERATOR
- _INDEXED
+ mod=view_item.module(v,callee)
+ if mod.len>0: return _result(v,view_sdk.factory(mod,name))
+ if imports.len==0||!view_sdk.iterable_method(name): return _INDEXED
+ path,owner=view_try.sdk_receiver(v,callee)
+ if path.len==0||owner.len==0: return _INDEXED
+ _result(v,view_sdk.factory(path,name,owner))
+
+_type_kind(v *View,ty uint,go_text bool) uint:
+ if go_text&&view_length.string_type(v,ty)&&!view_scope.implicit(v): return GO_TEXT
+ _typed(v,ty)
+
+// A Go binding already looked up the result of the call inside a try or catch.
+pkg bound_iteration(use v *View,id,ty uint) uint:
+ with tree
+ if lang==GO:
+  e=exprs[id]
+  if e.kind==EK_CALL&&ty!=NO: return _type_kind(v,ty,true)
+  if ty==NO&&e.kind in EK_TRY,EK_CATCH&&destination==none:
+   call=exprs[e.a]
+   if call.kind==EK_CALL: return _factory(v,call)
+ iteration(v,id,lang==GO)
 
 pkg iteration(use v *View,id uint,go_text bool=false) uint:
  with tree
  e=exprs[id]
- if e.kind in EK_TRY,EK_CATCH,EK_ADDROF,EK_DEREF: return iteration(v,e.a)
+ if e.kind in EK_TRY,EK_CATCH,EK_ADDROF,EK_DEREF:
+  if go_text&&(e.kind in EK_TRY,EK_DEREF):
+   ty=view_names.expr_type(v,id)
+   if view_length.string_type(v,ty)&&!view_scope.implicit(v): return GO_TEXT
+  return iteration(v,e.a,go_text&&(e.kind in EK_TRY,EK_CATCH))
+ if go_text&&e.kind==EK_STR: return GO_TEXT
+ if go_text&&e.kind==EK_SLICE: return if iteration(v,e.a,true)==GO_TEXT: GO_TEXT else: _INDEXED
  if e.kind==EK_IDENT:
   if b=v.binding(e.s):
    if b.iteration!=_INDEXED: return b.iteration
-   kind=_typed(v,b.ty)
-   if go_text&&kind==_INDEXED&&!view_scope.implicit(v)&&view_length.string_type(v,b.ty): return _GO_TEXT
-   return kind
+   return _type_kind(v,b.ty,go_text)
+  if go_text&&!view_scope.implicit(v)&&!v.field(e.s)&&view_go.string_constant(tree,e.s): return GO_TEXT
  if e.kind==EK_CALL:
   kind=_factory(v,e)
   if kind!=_INDEXED: return kind
- kind=_typed(v,view_names.expr_type(v,id))
- if go_text&&kind==_INDEXED&&e.kind==EK_CALL&&_go_text_call(v,e): return _GO_TEXT
- kind
+ ty=view_names.expr_type(v,id)
+ _type_kind(v,ty,go_text)
 
 pkg map_type(use v *View,ty uint) bool: _typed(v,ty) in _MAP,_MAP_ITER
 pkg map_factory(use v *View,e Expr) bool: _factory(v,e)==_MAP
@@ -244,28 +262,6 @@ _prepare_exit(use v *View,id,kind uint,signal str="") uses alloc:
  v.end_block();v.line(seen)
  replacement=Replacement{=id =slot optional=true}
 
-// Reevaluate the optional at the start of each iteration. Its payload
-// becomes the loop binding only after the presence check succeeds.
-_while_bound(use v *View,s Stmt) bool uses alloc:
- ty=view_optional.loop_payload(v,s.a)
- if ty==NO: return false
- if s.s=="nil"||!v.available("nil",true)||view_names.type_parameter(v,"nil") {raw=true;return true}
- at=suggest.name_start(tree,Expr{s=s.s}) else return false
- if s.line<idx.offs.len&&at>=idx.offs[s.line]: return false
- name=_generated(v,"qq_option",s.line)
- v.put("for");v.begin();v.line(seen)
- view_place.missing(v,s.a,name,source=s.s)
- v.line(seen);v.put("break");v.end_block()
- mark=names.len
- if s.s!="_":
-  v.line(seen);view_scope.synthetic(v,s.s);v.put(" := *");v.put(name)
-  v.line(seen);v.put("_ = ");view_scope.synthetic(v,s.s)
-  names.push(Binding{name=s.s =ty})
- view_block.emit_invariants(v,s)
- view_block.emit_body(v,s.b,s.c)
- names.truncate(mark);v.end_block()
- true
-
 _while_exit(use v *View,s Stmt,id uint,kind uint) uses alloc:
  with tree
  skip=_generated(v,"qq_skip",s.line)
@@ -328,19 +324,6 @@ _helper(use v *View,s Stmt,name str) uses alloc:
   v.put("qq.")
  v.put(name);v.put("(")
 
-_literal_text(ctx const *Ctx,id uint) bool:
- e=ctx.exprs[id]
- e.kind==EK_STR||e.kind==EK_SLICE&&ctx.exprs[e.a].kind==EK_STR
-
-// A written string type gives Go enough information to iterate bytes.
-_go_text_call(use v *View,e Expr) bool:
- with tree
- if exprs[e.a].kind!=EK_IDENT||view_scope.implicit(v): return false
- di=view_names.declaration(v,e)
- if di==NO: return false
- f=fndecls[di]
- f.recv.len==0&&f.tp_n==0&&f.rtp_n==0&&!f.fallible&&view_length.string_type(v,f.ret)
-
 _go_builtin(use v *View,name str) bool:
  v.available(name,true)&&!view_names.type_parameter(v,name)
 
@@ -350,6 +333,27 @@ _go_byte_source(use v *View,id uint) uses alloc:
  else {raw=true;return}
  _bound_row(v,id);v.expr(id);v.put(")")
 
+_bind_items(use v *View,s Stmt,range,go_index,structural,map_loop bool,
+ source,source_ty,kind,elem uint) uses alloc:
+ item=Binding{name=s.s ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: elem else: NO}
+ index_ty=if go_index||lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO
+ if map_loop:
+  pair=view_member.entries(v,source)
+  if s.flag:
+   item.ty=pair.value
+   index_ty=pair.key
+  else: view_member.bind_entries(&item,pair,true)
+ elif kind==ITERATOR&&!s.flag&&item.ty==NO: view_item.bind(v,&item,source,source_ty)
+ elif kind==_PAIR&&!s.flag: view_member.bind_entries(&item,Entries{NO NO true},true)
+ index=Binding{name=s.s2 ty=index_ty}
+ if range: view_guard.index_binding(&item)
+ elif s.flag&&!structural:
+  item.ty=elem
+  view_guard.index_binding(&index)
+ if !range&&!structural&&item.ty==NO: item.ty=view_item.slice_element(v,source)
+ names.push(item)
+ names.push(index)
+
 render(use v *View,s Stmt) uses alloc:
  with tree
  saved=replacement
@@ -358,15 +362,13 @@ render(use v *View,s Stmt) uses alloc:
   if id!=NO:
    kind=_exit_kind(v,id);_while_exit(v,s,id,kind)
    replacement=saved;return
-  if lang==GO&&s.flag&&_while_bound(v,s) {replacement=saved;return}
-  cond=exprs[s.a]
-  if lang!=PY&&s.flag:
-   v.put(if lang==JS: "while (true)" else: "for");v.begin();v.line(seen)
-   view_place.missing(v,s.a,s.s);v.line(seen);v.put("break");v.end_block()
-  elif lang==GO&&cond.kind==EK_BOOL&&cond.flag {v.put("for");v.begin()}
-  else: view_block.emit_condition(v,if lang==GO: "for " else: "while ",s.a,s.s)
+  binding=view_guard.loop(v,s)
   view_block.emit_invariants(v,s)
-  view_block.emit_body(v,s.b,s.c,false,s.s);v.end_block()
+  view_guard.body(v,s.b,s.c,false,NO,binding)
+  v.end_block()
+  if lang==JS&&s.flag:
+   v.put(" else { break }")
+   v.end_block()
   replacement=saved;return
  range=s.kind==SK_FOR_RANGE
  guard=if range: s.filter else: s.b
@@ -390,17 +392,21 @@ render(use v *View,s Stmt) uses alloc:
   signal=_signal(v,s)
   v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ")
   v.put(v.style("False","false","false"));v.line(seen)
- kind=if range: _INDEXED else: facts.loops.get(loop_site(s)) ??iteration(v,s.a,lang==GO)
- if !range&&!need_facts&&kind!=_GO_TEXT:
-  if !(tree.exprs[s.a].kind in EK_ARRAY,EK_STR)&&_element_type(tree,view_names.expr_type(v,s.a))==NO:
-   need_facts=true
+ // Resolve the source once before a loop binding can hide it.
+ source_ty=if range: NO else: view_names.expr_type(v,s.a)
+ elem=view_item.element(tree,source_ty)
+ // A known sequence takes precedence over an SDK guess from an earlier assignment.
+ kind=if range: _INDEXED else: facts.loops.get(loop_site(s)) ??(if elem!=NO: _INDEXED else: iteration(v,s.a,lang==GO))
+ if !range&&!need_facts&&elem==NO&&!(tree.exprs[s.a].kind in EK_ARRAY,EK_STR):
+  // An inferred SDK string may instead come from a project module.
+  if kind!=GO_TEXT||source_ty==NO&&tree.imports.len>0: need_facts=true
  // A draining iterator closes any unvisited entries on drop.
  if kind in NO,_MAP_DRAIN {raw=true;replacement=saved;return}
- structural=!(kind in _INDEXED,_GO_TEXT)
+ structural=!(kind in _INDEXED,GO_TEXT)
  map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.
  source=if kind==_MAP&&exprs[s.a].kind==EK_ADDROF: exprs[s.a].a else: s.a
- go_bytes=kind==_GO_TEXT||lang==GO&&!range&&!structural&&_literal_text(tree,source)
+ go_bytes=kind==GO_TEXT
  go_index=go_bytes&&s.flag&&s.s2!="_"
  if go_index&&(s.s=="uint"||s.s2=="uint"||!_go_builtin(v,"uint")) {raw=true;replacement=saved;return}
  if !map_loop: v.put(if lang==JS: "for (" else: "for ")
@@ -471,14 +477,7 @@ render(use v *View,s Stmt) uses alloc:
   v.line(seen);view_scope.synthetic(v,s.s2);v.put(" := uint(")
   view_scope.synthetic(v,s.s2);v.put(")")
  mark=names.len
- item=Binding{name=s.s ty=if range&&lang!=JS: NO-1 elif !range&&!s.flag: _element_type(tree,view_names.expr_type(v,source)) else: NO}
- index_ty=if go_index||lang==PY&&!range&&s.flag&&!structural: NO-1 else: NO
- if map_loop:
-  pair=view_member.entries(v,source)
-  if s.flag {item.ty=pair.value;index_ty=pair.key}
-  else: view_member.bind_entries(&item,pair,true)
- names.push(item)
- names.push(Binding{name=s.s2 ty=index_ty})
+ _bind_items(v,s,range,go_index,structural,map_loop,source,source_ty,kind,elem)
  if guard_exit!=NO:
   v.before(exprs[guard].line)
   v.line(seen)

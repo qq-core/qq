@@ -25,11 +25,12 @@ _field(use v *View,owner str,t TyExpr) uint:
  NO-1
 
 // During Go return inference the statements have not yet populated the local bindings.
-_prior(use v *View,name str,start,count uint) uint:
+_prior(use v *View,name str,start,count uint) ?uint:
  with tree
  key=name;value=NO
  for j..count:
   st=stmts[ids[start+count-1-j]]
+  if st.kind==SK_UNPACK&&has_name(strs[st.a..st.a+st.b],key): return NO
   if st.kind==SK_DECL&&st.s==key:
    if st.a!=NO: return st.a
    if st.b==NO: return NO
@@ -38,30 +39,104 @@ _prior(use v *View,name str,start,count uint) uint:
   else: continue
   if exprs[value].kind!=EK_IDENT: break
   key=exprs[value].s
- view_names.expr_type(v,value)
+ if value!=NO: view_names.expr_type(v,value) else: none
 
-_base_type(use v *View,id uint) uint:
+// Follow the same result arm as tail_value, looking for the innermost binding first.
+_tail(use v *View,name str,start,count uint) ?uint:
+ if count==0: return none
+ with tree
+ st=stmts[ids[start+count-1]]
+ if st.kind==SK_TRUST:
+  if ty=_tail(v,name,st.a,st.b): return ty
+ elif st.kind==SK_IF:
+  b=ifs[st.a]
+  if ty=_tail(v,name,b.eb_s,b.eb_n): return ty
+ elif st.kind==SK_MATCH&&st.c>0:
+  arm=arms[st.b+st.c-1]
+  if ty=_tail(v,name,arm.b_s,arm.b_n): return ty
+ _prior(v,name,start,count-1)
+
+pkg base_type(use v *View,id uint) uint:
  with tree
  base=exprs[id];ty=view_names.expr_type(v,id)
  if ty==NO&&base.kind==EK_IDENT&&!v.known(base.s):
   for d in decls: if d.kind in DK_GLOBAL,DK_CONST&&d.name==base.s {ty=d.ty;break}
- if ty==NO&&base.kind==EK_FIELD&&exprs[base.a].kind==EK_IDENT&&view_names.explicit_self(v,exprs[base.a].s):
-  owner=fndecls[current_fn].recv
-  for d in decls if d.kind==DK_STRUCT&&d.name==owner:
-   for i..d.d: if fields[d.c+i].name==base.s {ty=fields[d.c+i].ty;break}
  ty
 
-pkg resolve(v *View,e Expr,start uint=0,count uint=0) uint: resolve_base(v,e.a,start,count)
+pkg resolve(v *View,e Expr,start uint=NO,count uint=0) uint: resolve_base(v,e.a,start,count)
 
-pkg resolve_base(use v *View,id uint,start uint=0,count uint=0) uint:
+// Assignments preserve a local's type. Connect the original binding sites
+// while aliases are in scope, before another assignment or closure hides them.
+// Site zero represents a value used as a function.
+pkg candidates(ctx const *Ctx) bool:
+ with ctx
+ for st in stmts if st.kind==SK_ASSIGN&&st.b==AO_SET:
+  e=exprs[st.c]
+  if e.kind==EK_FIELD&&e.s=="len"&&exprs[e.a].kind==EK_IDENT: return true
+ false
+
+_root(use v const *View,id uint) uint:
+ while parent=facts.parents.get(id): id=parent
+ id
+
+pkg called(use v *View,name str) uses alloc:
+ local=v.binding(name) else return
+ id=_root(v,local.origin)
+ if id!=0: facts.parents.set(id,0)
+
+pkg assign(use v *View,slot uint,e Expr) uses alloc:
+ if e.kind!=EK_IDENT&&(e.kind!=EK_FIELD||e.s!="len"): return
  with tree
- if lengths.len==0: return NO-1
+ origin=names[slot].origin
+ if origin==0: return
+ if e.kind==EK_FIELD:
+  base=exprs[e.a]
+  if base.kind==EK_IDENT&&_namespace(v,base.s)==none: facts.callable.set(e.a,origin)
+  return
+ source=v.binding(e.s) else return
+ if source.origin==0: return
+ a=_root(v,origin)
+ b=_root(v,source.origin)
+ if a>b: facts.parents.set(a,b) elif a<b: facts.parents.set(b,a)
+
+pkg finish(use v const *View,dest *Facts) uses alloc:
+ for base,origin in facts.callable:
+  if _root(v,origin)==0: dest.callable.set(base,0)
+
+pkg function(ctx const *Ctx,ty uint) bool: ty<ctx.tys.len&&ctx.tys[ty].kind in TE_FNPTR,TE_CLOSURE
+
+// A module can export a value named len. A selected or wildcard import
+// can supply a value of the same name, so leave that case undecided.
+_namespace(use v *View,name str) ?bool:
+ with tree
+ if name=="self"||view_scope.implicit(v)||v.known(name)||v.field(name): return false
+ for d in decls: if d.name==name&&d.kind in DK_CONST,DK_GLOBAL: return false
+ for item in imp_items: if item.name==name: return none
+ found=false
+ for m in imports:
+  if m.kind==IK_ALL: return none
+  if import_alias(m)==name: found=true
+ if found||receiver.len>0&&v.field(name,true): return true
+ none
+
+pkg resolve_base(use v *View,id uint,start uint=NO,count uint=0) uint:
+ with tree
  base=exprs[id]
- if base.kind==EK_IDENT&&view_names.explicit_self(v,base.s): return _field(v,fndecls[current_fn].recv,TyExpr{})
- ty=if count>0&&base.kind==EK_IDENT: _prior(v,base.s,start,count) else: NO
+ ty=NO
+ if base.kind==EK_IDENT:
+  if view_names.explicit_self(v,base.s): return _field(v,fndecls[current_fn].recv,TyExpr{})
+  prior ?uint=none
+  if start!=NO&&current_fn!=NO&&start==fndecls[current_fn].body_s&&count+1==fndecls[current_fn].body_n:
+   prior=_tail(v,base.s,start,count+1)
+  elif count>0: prior=_prior(v,base.s,start,count)
+  if known=prior: ty=known
+  elif module=_namespace(v,base.s):
+   if module: return NO
+  elif facts.callable.len>0&&(facts.callable.get(id) ??NO)==0: return NO
+ if lengths.len==0: return NO-1
  if ty==NO:
   if base.kind==EK_FIELD&&base.s=="len": ty=resolve_base(v,base.a,start,count)
-  else: ty=_base_type(v,id)
+  else: ty=base_type(v,id)
  if ty>=tys.len: return NO-1
  t=tys[ty]
  if t.kind==TE_PTR: t=tys[t.a]
@@ -124,9 +199,9 @@ _byte_count(use v *View,id uint) bool:
    callee=exprs[e.a]
    if callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&!view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg"): return true
   if e.kind==EK_DEREF||e.kind==EK_IF&&ifs[e.a].bind=="$v":
-   ty=_base_type(v,if e.kind==EK_DEREF: e.a else: ifs[e.a].cond)
+   ty=base_type(v,if e.kind==EK_DEREF: e.a else: ifs[e.a].cond)
    return ty<tys.len&&tys[ty].kind==(if e.kind==EK_DEREF: TE_PTR else: TE_OPT)&&string_type(v,tys[ty].a)
-  if !string_type(v,_base_type(v,id)): return false
+  if !string_type(v,base_type(v,id)): return false
   // A generic receiver can shadow a record that declares the same field or method.
   field=if e.kind==EK_CALL: exprs[e.a] else: e
   for _..16:

@@ -44,10 +44,23 @@ selector(use v *View,e Expr) uses alloc:
   v.expr(e.a,11);v.put("_");v.put(e.s);return
  v.expr(e.a,11);v.put(".");v.put(e.s,true)
 
+pkg method_receiver(use v *View,callee Expr,ty uint) uses alloc:
+ with tree
+ if callee.kind!=EK_FIELD:
+  out.push(method_self)
+  return
+ base=exprs[callee.a]
+ indirect=ty<tys.len&&tys[ty].kind==TE_PTR
+ if base.kind==EK_IDENT&&!indirect:
+  if view_names.explicit_self(v,base.s): indirect=true
+  elif b=v.binding(base.s): indirect=b.borrowed_item
+ if indirect: v.expr(callee.a,11)
+ else: view_place.method_address(v,callee.a)
+
 pkg predicate(e Expr) bool:
  e.kind in EK_BOOL,EK_CHAINED,EK_IN||e.kind==EK_BINARY&&e.a<=BO_GE||e.kind==EK_UNARY&&e.a==UO_NOT
 
-_string_constant(ctx const *Ctx,name str) bool:
+pkg string_constant(ctx const *Ctx,name str) bool:
  for d in ctx.decls:
   if d.kind==DK_CONST&&d.name==name&&d.val!=NO&&ctx.exprs[d.val].kind==EK_STR: return true
  false
@@ -61,7 +74,9 @@ _infer(use v *View,id uint,start uint=0,count uint=0) bool:
  if e.kind==EK_CHAR {v.put("byte");return true}
  if e.kind==EK_UNARY&&e.a==UO_NEG&&exprs[e.b].kind==EK_INT {v.put("int");return true}
  if e.kind==EK_IDENT:
-  if _string_constant(tree,e.s) {v.put("str");return true}
+  if string_constant(tree,e.s):
+   v.put("str")
+   return true
   if x=v.binding(e.s):
    if x.ty==NO-1 {v.put("uint");return true}
    if x.ty<tys.len {v.ty(x.ty);return true}
@@ -330,7 +345,7 @@ match_type(use v *View,e Expr) bool uses alloc:
  with tree
  if e.kind!=EK_MATCH: return false
  if v.go_expected!=NO {v.ty(v.go_expected);return true}
- all_numeric=true;negative=false
+ negative=false
  for i..e.c:
   a=arms[e.b+i]
   if a.b_n==0: return false
@@ -339,14 +354,9 @@ match_type(use v *View,e Expr) bool uses alloc:
   value=exprs[st.a]
   if value.kind==EK_INT: continue
   if value.kind==EK_UNARY&&value.a==UO_NEG&&exprs[value.b].kind==EK_INT {negative=true;continue}
-  all_numeric=false
-  if _infer(v,st.a): return true
-  if value.kind==EK_STR {v.put("str");return true}
-  if value.kind==EK_CHAR {v.put("byte");return true}
-  if value.kind==EK_FLOAT {v.put("f64");return true}
-  return false
- if all_numeric {v.put(if negative: "int" else: "uint");return true}
- false
+  return _infer(v,st.a)
+ v.put(if negative: "int" else: "uint")
+ true
 
 // Inspect the arms once before choosing an eager helper or a lazy closure.
 pkg inline_head(use v *View,b IfData,expected uint,predicate bool) bool uses alloc:
@@ -418,6 +428,11 @@ _zero(use v *View,id uint):
    for d in decls: if d.kind==DK_STRUCT&&d.name==t.s {local_record=true;break}
   mark=sites.len
   if local_record {v.ty(id);v.put("{}")}
+  elif !v.available("new",true)||view_names.type_parameter(v,"new"):
+   // A named result starts at the zero value even if new names a local.
+   v.put("func() (z ")
+   v.ty(id)
+   v.put(") { return }()")
   else {v.put("*new(");v.ty(id);v.put(")")}
   sites.truncate(mark)
  v.put(", ")

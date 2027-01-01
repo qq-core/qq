@@ -61,7 +61,7 @@ _Row.expr(id uint) bool:
   if id!=root&&e.s=="len": return false
   at=suggest.name_start(viewer.tree,e) else return false
   if at<start||at>=stop: return false
- if e.kind==EK_STR: return !str.contains(e.s,"\n")&&!str.contains(e.s,"\xef\xbb\xbf")
+ if e.kind==EK_STR: return !str.contains(e.s,"\n")
  view_lit.fixed_operands(self,e)
 
 _on_row(use v *View,id uint,search uint=NO,binder str="") bool:

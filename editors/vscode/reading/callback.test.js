@@ -248,7 +248,40 @@ report(value uint) uses io:
   assert.doesNotMatch(uncertain.text, /func\(\) bool/)
 }
 
+function checkBorrowed(read, style) {
+  const borrowed = `import std/vec as rows
+import std/map
+pick<T>(v const *T,f Fn(const *T) uint) uint: f(v)
+pick_pair(v const *(uint,uint)) uint:
+ pick<(uint,uint)>(v,|item| item.0+(*item).1)
+count(xs *rows.Vec<(uint,uint)>,d map.Map<uint,(uint,uint)>) uint uses alloc:
+ xs.sort_by_key(|x| x.0+(*x).1)
+ xs.sort_by_key(|t const *(uint,uint)| (*t).0+t.1)
+ xs.sort_by(|a,b| (a.1 as int)-(b.0 as int))
+ grouped=d.into_entries()
+ grouped.retain(|r| (*r).1.0>0)
+ if xs.any(|p| p.1>0): return grouped.len
+ 0
+`
+  const view = read(borrowed, style)
+  assert.ok(!view.mixed && !view.paused, view.text)
+  for (const [input, go, other] of [
+    ['item.0', 'item.First', 'deref(item)[0]'], ['(*item).1', '(*item).Second', 'deref(item)[1]'],
+    ['x.0', 'x.First', 'deref(x)[0]'], ['(*x).1', '(*x).Second', 'deref(x)[1]'],
+    ['(*t).0', '(*t).First', 'deref(t)[0]'], ['t.1', 't.Second', 'deref(t)[1]'],
+    ['a.1', 'a.Second', 'deref(a)[1]'], ['b.0', 'b.First', 'deref(b)[0]'],
+    ['(*r).1.0', '(*r).Second.First', 'deref(r)[1][0]']
+  ]) {
+    assert.ok(view.text.includes(style === 3 ? go : other), view.text)
+    const at = borrowed.indexOf(input) + input.length - 1
+    const site = view.sites.find(s => s.start === at)
+    const digit = borrowed[at]
+    assert.equal(site?.value, style === 3 ? (digit === '0' ? 'First' : 'Second') : digit, input)
+  }
+}
+
 module.exports = function checkCallbacks(read, style) {
+  checkBorrowed(read, style)
   if (style === 3) {
     explicitGeneric(read)
     booleanBranches(read)

@@ -52,6 +52,40 @@ write(w *stream.Writer,s str)!write uses io alloc:
     assert.equal(lines[text.slice(0, site.at).split('\n').length - 1], source.slice(0, start).split('\n').length)
   }
   if (style !== 3) return
+  const forwarded = read(`import std/http
+import std/net as socket
+struct Client: reader http.ReqReader
+Client.flush() !net|timeout|wouldblock uses net io alloc:
+ reader.try_flush()?
+ self.reader.try_flush()?
+ return
+port(s const *socket.UdpSocket,r *http.ReqReader) uint!net|timeout|wouldblock uses net io alloc:
+ r.try_flush()?
+ addr=s.local_addr()?
+ addr.port
+`, style)
+  assert.ok(!forwarded.mixed && !forwarded.paused, forwarded.text)
+  assert.match(forwarded.text, /if err := r\.try_flush\(\); err != nil/)
+  assert.match(forwarded.text, /addr, err := s\.local_addr\(\)\s+if err != nil/)
+  assert.equal(forwarded.text.match(/if err := self\.reader\.try_flush\(\); err != nil/g)?.length, 2)
+  const directory = `import std/fs as disk
+open_count(path str,file *disk.File) uint!io|unsupported uses io:
+ links=file.link_count()?
+ file.lock_shared()?
+ file.unlock()?
+ use dir=disk.open_dir(path)?
+ kind=dir.kind("item")?
+ if kind==0: dir.mkdir("item")?
+ links
+`
+  const listing = read(directory, style)
+  assert.ok(!listing.mixed && !listing.paused, listing.text)
+  assert.match(listing.text, /links, err := file\.link_count\(\)\s+if err != nil/)
+  assert.match(listing.text, /if err := file\.unlock\(\); err != nil/)
+  assert.match(listing.text, /dir, err := disk\.open_dir\(path\)\s+if err != nil/)
+  assert.match(listing.text, /kind, err := dir\.kind\("item"\)\s+if err != nil/)
+  assert.match(listing.text, /if err := dir\.mkdir\("item"\); err != nil/)
+  assert.match(read(directory.replace('std/fs', 'local/fs'), style).text, /links := propagate\(file\.link_count\(\)\)/)
   assert.match(text, /file, err1 := open\(path\)\s+if err1 != nil \{\s+return 0, err1\s+\}\s+defer file\.close\(\)/)
   assert.match(text, /file, err1 := open\(path\)\s+if err1 != nil \{\s+return err1\s+\}\s+onBlockExit\(func\(\) \{ file\.close\(\) \}\)/)
   assert.equal(text.match(/file\.close\(\)/g)?.length, 2)
@@ -103,6 +137,45 @@ read(x Box) uint!read:
  data
 `, style)
   assert.match(inferred.text, /data := propagate\(a\.read_buf\(\)\)/)
+  const chain = `import std/stats
+import std/math3d
+merge(a,b,c stats.Stats,other ?uint)!overflow:
+ two=a.merge(b)?
+ if a=other:
+  _=two.merge(c)?
+  _=a+1
+unit(a,b math3d.Vec3)!bad_vector:
+ delta=a.sub(b)
+ _=delta.normalized()?
+ _=a.add(b).normalized()?
+ m=math3d.identity()
+ t=m.transform_vector(a)
+ _=t.normalized()?
+`
+  const result = read(chain, style)
+  assert.ok(!result.mixed && !result.paused, result.text)
+  const localChain = read(chain.replaceAll('std/', 'local/'), style)
+  for (const call of ['two.merge(c)', 'delta.normalized()', 'a.add(b).normalized()', 't.normalized()']) {
+    assert.ok(result.text.includes('_, err := ' + call + '; err != nil'), result.text)
+    assert.ok(localChain.text.includes('propagate(' + call + ')'), localChain.text)
+  }
+  const sameName = `import std/stats as self
+struct Custom: n uint
+Custom.new() Custom: Custom{1}
+Custom.merge() (uint,uint)!bad:
+ if n==0: fail bad
+ (n,n)
+Custom.run()!bad:
+ a=self.new()
+ _=a.merge()?
+ _=self.new().merge()?
+`
+  const methods = read(sameName, style)
+  assert.ok(!methods.paused && !methods.mixed, methods.text)
+  assert.match(methods.text, /if _, _, err := a\.merge\(\); err != nil/)
+  assert.match(methods.text, /if _, _, err := self\.new\(\)\.merge\(\); err != nil/)
+  const hidden = read(sameName.replace('new() Custom:', 'new():'), style)
+  assert.doesNotMatch(hidden.text, /if _, err := .*\.merge\(/)
   const sibling = source.replaceAll('std/', 'local/')
   assert.match(read(sibling, style).text, /tag := propagate\(r\.take\(2\)\)/)
 }

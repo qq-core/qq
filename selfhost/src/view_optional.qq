@@ -169,13 +169,51 @@ pkg loop_payload(use v *View,id uint) uint:
  if ty==NO||view_names.type_parameter(v,tree.tys[ty].s): return NO
  ty
 
+_let_payload(use v *View,id uint,name str) ?uint:
+ with tree
+ e=exprs[id]
+ ty=NO
+ propagate=e.kind==EK_TRY
+ if propagate:
+  if !go_fallible||optional_result||in_test||view_scope.implicit(v): return none
+  if return_ty==NO&&(current_fn>=fndecls.len||!view_fn_result.known_void(tree,fndecls[current_fn])): return none
+  e=exprs[e.a]
+  if e.kind!=EK_CALL: return none
+ if e.kind==EK_CALL:
+  di=view_names.declaration(v,e)
+  if di==NO:
+   if propagate: return none
+   return view_guard.checked_option(v,name)
+  f=fndecls[di]
+  // A question mark on an infallible call removes the optional itself.
+  if f.tp_n!=0||f.rtp_n!=0||f.fallible!=propagate: return none
+  ty=f.ret
+ elif e.kind==EK_FIELD:
+  ty=view_names.expr_type(v,id)
+  if ty==NO: ty=view_member.field_type(v,view_length.base_type(v,e.a),e.s)
+  if ty==NO: return view_guard.checked_option(v,name)
+ elif !_guard_input(v,id): return none
+ elif e.kind==EK_IDENT: ty=view_names.expr_type(v,id)
+ if ty==NO: ty=_payload(v,id)
+ else:
+  if ty>=tys.len||tys[ty].kind!=TE_OPT||view_guard.declared_kind(tree,ty,true)==none: return none
+  ty=tys[ty].a
+  if tys[ty].kind!=TE_NAMED: return ty
+  if !_scalar(v,ty): return none
+ if ty==NO||view_type_scope.parameter_at(v,tys[ty].s)||view_names.type_parameter(v,tys[ty].s): return none
+ ty
+
 // Evaluate the optional before the new name enters scope.
 pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
- if !view_block.exits(tree,b.eb_s,b.eb_n)||!_guard_input(v,b.cond) {raw=true;return}
- ty=_payload(v,b.cond)
- if ty==NO||view_names.type_parameter(v,tree.tys[ty].s) {raw=true;return}
+ if !view_block.exits(tree,b.eb_s,b.eb_n)||!view_guard.binding_safe(v,st.s):
+  raw=true
+  return
+ ty=_let_payload(v,b.cond,st.s) else {
+  raw=true
+  return
+ }
  tmp=view_names.generated(v,"qq_value",st.b)
- missing(v,b.cond,tmp,source=st.s)
+ missing(v,b.cond,tmp,source=st.s,propagate=tree.exprs[b.cond].kind==EK_TRY)
  view_block.emit_body(v,b.eb_s,b.eb_n);v.end_block();v.line(seen)
  mark=sites.len;v.put(st.s,true)
  v.put(" := *");v.put(tmp);v.line(seen)

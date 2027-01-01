@@ -118,8 +118,8 @@ _params(use v *View,e Expr,c Callback,inline_py bool=false) uses alloc:
   inferred=p.ty==NO
   if inferred: p.ty=if c.sig!=NO: ids[tys[c.sig].a+i] else: c.elem
   if lang!=GO&&p.name=="_"&&i>0&&v.known("_"): p.name=view_names.generated(v,"qq_unused",i)
-  resolved=if inferred: view_params.item(tree,c,p.ty) else: p.ty
-  names.push(view_member.callback(p.name,resolved,c))
+  resolved,borrowed=if inferred: view_params.item(tree,c,p.ty) else: (p.ty,false)
+  names.push(view_member.callback(p.name,resolved,c,borrowed))
   if lang==GO&&inferred&&p.ty!=NO:
    saved=callback_types;callback_types=c.types
    view_scope.inferred(v,p.name,p.ty,c.elem!=NO)
@@ -450,7 +450,7 @@ quoted(use v *View,ch byte) uses alloc {out.push_byte('\'');doc.literal_byte(&ou
 
 pattern(use v *View,p Pat,value uint) uses alloc:
  if p.kind==PK_WILD: v.put("_")
- elif p.kind==PK_STR: doc.push_str_lit(p.s,&out)
+ elif p.kind==PK_STR: doc.push_str_lit(p.s,&out,false)
  elif p.kind==PK_CHAR&&lang==GO: quoted(v,p.ival as byte)
  elif p.kind in PK_INT,PK_CHAR:
   if p.is_bool: v.put(if p.ival==0: v.style("False","false","false") else: v.style("True","true","true"))

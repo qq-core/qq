@@ -1,4 +1,4 @@
-/// Resolve calls, iterators and selectors for a native file preview.
+/// Resolve calls, guards, iterators and selectors for a native file preview.
 import ast.*
 import view_expr: Facts,GO
 import tys: Sema,T_ERR,T_VOID,RK_FIELD,RK_OPT_TRY,RK_FN,RK_METHOD
@@ -40,7 +40,7 @@ _count(sm const *Sema,id uint,plain *map.U64Map) ?uint uses alloc mem:
  _width(sm,sm.ctx.exprs[e.a],info.ty)
 
 // A numeric selector can name a record field such as _0 or a tuple slot.
-_selector(sm const *Sema,id uint) ?uint:
+_selector(sm const *Sema,id uint,go bool) ?uint:
  if sm.einfo[id].rk!=RK_FIELD: return none
  base=sm.ctx.exprs[id].a
  if base>=sm.einfo.len: return none
@@ -51,29 +51,48 @@ _selector(sm const *Sema,id uint) ?uint:
  if ty>=sm.tys.len||sm.struct_of(ty)==NO: return none
  sid=tuple_chk.tuple_sid(sm,ty)
  width=if sid==NO: 0 else: sm.structs[sid].f_n
- view_member.selector(width,pointer)
+ target=sm.ctx.exprs[base]
+ // Keep propagation when a generic call can also be optional or fallible.
+ plain=false
+ if go&&target.kind==EK_TRY&&target.a<sm.einfo.len&&sm.ctx.exprs[target.a].kind==EK_CALL:
+  call=sm.einfo[target.a]
+  plain=sm.einfo[base].rk!=RK_OPT_TRY&&!call.fallible&&call.ty<sm.tys.len&&!sm.is_opt(call.ty)
+  if plain: target=sm.ctx.exprs[target.a]
+ split=go&&width>1&&!pointer&&target.kind==EK_CALL&&_width(sm,target,ty)>1
+ view_member.selector(width,pointer,split,plain)
+
+// Keep the type of the tested expression before the binding unwraps it.
+// All copies of a generic arm share the source byte of its binding.
+_guard(sm const *Sema,id uint,bind str,go bool,data *Facts) uses alloc mem:
+ if bind=="$v"||id>=sm.einfo.len||sm.ctx.exprs[id].file!=0: return
+ at=view_guard.binding_byte(sm.ctx,bind)
+ ty=sm.einfo[id].ty
+ if at==NO||ty>=sm.tys.len||ty in T_VOID,T_ERR: return
+ _record(&data.guards,at,view_guard.checked_kind(sm,ty,go))
 
 // Lowering rewrites loops. Remember the parsed sites, then keep only scalar
 // results keyed by source position. Neither arena owns the other's nodes.
 pkg struct Source{}
-pkg Source.collect(root const *Ctx,lang uint,data *Facts) bool uses io alloc mem:
+pkg Source.collect(root const *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
  // Inferred callback arguments and guards can need checking even in a single file.
  if root.mods.len==0: return false
- if lang==GO:
-  if view_import_result.single(root,data): return true
-  data.calls.clear()
+ if (lang==GO||guards)&&view_import_result.single(root,lang,data,guards): return true
+ data.calls.clear()
+ data.guards.clear()
+ data.selectors.clear()
+ data.loops.clear()
  path=root.files[0].path;src=root.files[0].src
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  if !_open(&ctx,path,src): return false
- return _check(&ctx,lang,data)
+ return _check(&ctx,lang,data,guards)
 
 _open(ctx *Ctx,path,src str) bool uses io alloc mem:
  files=vec.filled<str>(1,path)
  overlay=[load_overlay.Source{path src}]
  load.editor(ctx,&files,overlay[..])&&ctx.errs==0&&ctx.mods.len>0
 
-_check(ctx *Ctx,lang uint,data *Facts) bool uses io alloc mem:
+_check(ctx *Ctx,lang uint,data *Facts,guards bool) bool uses io alloc mem:
  loops=vec.new<Loop>()
  positions=map.u64_new_fast()
  for s in ctx.stmts:
@@ -83,6 +102,12 @@ _check(ctx *Ctx,lang uint,data *Facts) bool uses io alloc mem:
    loops.push(Loop{view_loop.loop_site(s) e.kind e.end})
  sm=chk.check(ctx)
  if ctx.errs>0: return false
+ if guards:
+  for b in ctx.ifs: if b.has_bind: _guard(&sm,b.cond,b.bind,lang==GO,data)
+  for a in ctx.elifs: if a.has_bind: _guard(&sm,a.cond,a.bind,lang==GO,data)
+  for s in ctx.stmts:
+   input=view_guard.statement_input(ctx,s,lang==GO)
+   if input!=NO: _guard(&sm,input,s.s,lang==GO,data)
  // The checker appends a copy of each specialized body after the parsed nodes.
  for i..sm.ctx.exprs.len:
   e=sm.ctx.exprs[i]
@@ -90,11 +115,12 @@ _check(ctx *Ctx,lang uint,data *Facts) bool uses io alloc mem:
   if lang==GO&&e.kind==EK_TRY&&e.end!=0&&sm.ctx.exprs[e.a].kind==EK_CALL:
    if n=_count(&sm,i,&data.plain): _record(&data.calls,e.end,n)
   if e.kind==EK_FIELD&&e.end!=0:
-   if n=_selector(&sm,i): _record(&data.selectors,e.end,n)
+   if n=_selector(&sm,i,lang==GO): _record(&data.selectors,e.end,n)
+  if loops.len==0: continue
   at=positions.get(_position(e)) else continue
   loop=loops[at]
   if e.kind!=loop.kind||e.end!=loop.end: continue
   ty=sm.einfo[i].ty
   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
    _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))
- data.calls.len>0||data.loops.len>0||data.selectors.len>0
+ data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0

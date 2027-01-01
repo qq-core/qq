@@ -3,12 +3,20 @@ import ast.*
 import view_expr: Facts
 
 // A receiver can have a qualified type or come from an earlier checked signature.
-struct Imports: sites const []byte,sources const []peer_refs.Source,results map.U64Map
+struct Imports: sites const []byte,sources const []peer_refs.Source,results,assigned map.U64Map
+
+// The source can carry a sequence or tuple shape even after unpacking.
+Imports.written(root const *Ctx,id uint) ?uint:
+ if root.exprs[id].kind!=EK_IDENT||sites[id]!=peer_refs.BOUND: return none
+ src=sources[id]
+ if src.init!=NO||src.member||src.ty>=root.tys.len: return none
+ src.ty
+
 Imports.owner(root,ctx const *Ctx,id uint) ?str:
  with root
  imp=imports[0]
  call=exprs[id];callee=exprs[call.a]
- if callee.kind==EK_IDENT&&imp.kind==IK_LIST&&sites[id]==peer_refs.FREE:
+ if callee.kind==EK_IDENT&&imp.kind==IK_LIST:
   for i..imp.item_n: if imp_items[imp.item_s+i].name==callee.s: return ""
  if callee.kind!=EK_FIELD||exprs[callee.a].kind!=EK_IDENT: return none
  if sites[id]==peer_refs.FREE:
@@ -23,7 +31,7 @@ Imports.owner(root,ctx const *Ctx,id uint) ?str:
  if ty<tys.len&&tys[ty].kind==TE_QUAL&&tys[ty].s==import_alias(imp): return tys[ty].s2
  none
 
-_signature(ctx const *Ctx,owner,name str,argc uint) ?uint:
+_signature(ctx const *Ctx,owner,name str,argc uint,fallible bool) ?uint:
  found=NO
  m=ctx.mods[1]
  for i in m.decl_s..m.decl_s+m.decl_n:
@@ -31,36 +39,106 @@ _signature(ctx const *Ctx,owner,name str,argc uint) ?uint:
   if d.kind!=DK_FN: continue
   f=ctx.fndecls[d.a]
   if f.name!=name||f.recv!=owner: continue
-  if found!=NO||!doc.pub_fn(ctx,m,f)||!f.fallible||f.tp_n!=0||f.rtp_n!=0: return none
+  if found!=NO||!doc.pub_fn(ctx,m,f)||f.fallible!=fallible||f.tp_n!=0||f.rtp_n!=0: return none
   if f.par_n!=argc: return none
-  if f.ret==NO&&!view_fn_result.known_void(ctx,f): return none
-  if f.ret!=NO&&ctx.tys[f.ret].kind==TE_OPT: return none
+  if fallible:
+   if f.ret==NO&&!view_fn_result.known_void(ctx,f): return none
+   if f.ret!=NO&&ctx.tys[f.ret].kind==TE_OPT: return none
   found=d.a
  if found==NO: return none
  found
 
+Imports.result(root const *Ctx,ctx *Ctx,id uint,fallible bool) ?uint uses io alloc mem:
+ call=root.exprs[id]
+ if call.kind!=EK_CALL||call.c!=0: return none
+ // A bound callable needs the normal checker, even with one SDK import.
+ if root.exprs[call.a].kind==EK_IDENT&&sites[id]!=peer_refs.FREE: return none
+ if ctx.mods.len==0&&!load.direct_import(ctx,root.files[0].path,root.files[0].src): return none
+ receiver=owner(root,ctx,id) else return none
+ di=_signature(ctx,receiver,root.exprs[call.a].s,root.explicit_args(&call),fallible) else return none
+ ctx.fndecls[di].ret
+
+struct Pending: at,id uint
+
+// The first unresolved guard can hide a later one. Check all sites before
+// opening the import so a full check never loads it twice for a local guard.
+Imports.guard(root const *Ctx,id uint,bind str,go bool,facts *Facts,pending *Vec<Pending>) bool uses alloc mem:
+ if bind=="$v": return true
+ at=view_guard.binding_byte(root,bind)
+ if at==NO: return false
+ if facts.guards.has(at): return true
+ // A preceding unresolved arm can stop rendering before this parameter.
+ // Match its type node too, since another binding may share the name.
+ e=root.exprs[id]
+ if e.kind in EK_INT,EK_CHAR||view_go.predicate(e): return true
+ if ty=written(root,id):
+  for p in root.params:
+   if p.ty!=ty||p.name!=e.s: continue
+   kind=view_guard.declared_kind(root,ty,go) else return false
+   facts.guards.set(at,kind)
+   return true
+ // A projected value may share the call's origin after unwrapping.
+ // Only an assignment from that call to this exact name retains its type.
+ if root.exprs[id].kind==EK_IDENT:
+  src=sources[id]
+  if sites[id]!=peer_refs.BOUND||src.ty!=NO||src.init>=id: return false
+  target=assigned.get(src.init) else return false
+  if root.exprs[target].s!=root.exprs[id].s: return false
+  id=src.init
+ if root.exprs[id].kind!=EK_CALL: return false
+ pending.push(Pending{at id})
+ true
+
 // A loop, reexport or inferred type can require the normal checked pass.
-pkg single(root const *Ctx,facts *Facts) bool uses io alloc mem:
+pkg single(root const *Ctx,lang uint,facts *Facts,guards bool) bool uses io alloc mem:
  if root.imports.len!=1||root.mods.len!=1: return false
  imp=root.imports[0]
  if !str.starts_with(imp.path,"std/")||imp.kind==IK_ALL: return false
- for s in root.stmts: if s.kind==SK_FOR_ITER: return false
- for f in root.fndecls: if f.tp_n!=0||f.rtp_n!=0: return false
+ aliases=guards&&imp.kind!=IK_LIST
+ for f in root.fndecls:
+  if f.tp_n!=0||f.rtp_n!=0: return false
+  if f.recv.len>0: aliases=false
+ if aliases: for p in root.params: if p.use_fields: aliases=false
+ assigned=map.u64_new_fast()
+ for s in root.stmts:
+  if s.kind==SK_WITH: return false
+  if aliases&&s.kind==SK_ASSIGN&&s.b==AO_SET&&root.exprs[s.a].kind==EK_IDENT&&root.exprs[s.c].kind==EK_CALL:
+   assigned.set(s.c,s.a)
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  use sources=vec.filled<peer_refs.Source>(root.exprs.len,peer_refs.Source{NO NO})
  use sites=peer_refs.bindings(root,root.mods[0],0,root.exprs.len,sources[..])
- imports=Imports{sites[..] sources[..] map.u64_new_fast()}
+ imports=Imports{sites[..] sources[..] map.u64_new_fast() assigned}
+ // A literal or a known sequence can use indexed iteration even when a
+ // method called iter produced the sequence. Record the default explicitly.
+ for s in root.stmts:
+  if s.kind!=SK_FOR_ITER||root.exprs[s.a].kind in EK_ARRAY,EK_STR: continue
+  ty=imports.written(root,s.a) else return false
+  if !(root.tys[ty].kind in TE_SLICE,TE_ARRAY): return false
+  facts.loops.set(view_loop.loop_site(s),0)
+ for e in root.exprs:
+  if e.kind!=EK_FIELD||e.end==0: continue
+  ty=imports.written(root,e.a) else return false
+  if root.tys[ty].kind!=TE_TUPLE: return false
+  // Unpacking can leave the renderer without a local type.
+  facts.selectors.set(e.end,view_member.selector(root.tys[ty].b,false,false,false))
+ go=lang==view_expr.GO
+ use pending=vec.new<Pending>()
+ if guards:
+  for b in root.ifs: if b.has_bind&&!imports.guard(root,b.cond,b.bind,go,facts,&pending): return false
+  for a in root.elifs: if a.has_bind&&!imports.guard(root,a.cond,a.bind,go,facts,&pending): return false
+  for s in root.stmts:
+   input=view_guard.statement_input(root,s,go)
+   if input!=NO&&!imports.guard(root,input,s.s,go,facts,&pending): return false
  for id,e in root.exprs:
-  if e.kind==EK_FIELD&&e.end!=0: return false
-  if e.kind!=EK_TRY: continue
-  call=root.exprs[e.a]
-  if call.kind!=EK_CALL||e.end==0||call.c!=0: return false
-  if ctx.mods.len==0&&!load.direct_import(&ctx,root.files[0].path,root.files[0].src): return false
-  receiver=imports.owner(root,&ctx,e.a) else return false
-  di=_signature(&ctx,receiver,root.exprs[call.a].s,root.explicit_args(&call)) else return false
-  ret=ctx.fndecls[di].ret
+  if !go||e.kind!=EK_TRY: continue
+  if e.end==0: return false
+  ret=imports.result(root,&ctx,e.a,true) else return false
   facts.calls.set(e.end,view_fn_result.declared(&ctx,ret))
-  if receiver.len==0&&ctx.mods[1].is_std&&ret<ctx.tys.len&&ctx.tys[ret].kind==TE_NAMED:
+  if sites[e.a]==peer_refs.FREE&&ctx.mods[1].is_std&&ret<ctx.tys.len&&ctx.tys[ret].kind==TE_NAMED:
    imports.results.set(id,ret)
- true
+ for item in pending:
+  ret=imports.result(root,&ctx,item.id,false) else return false
+  kind=view_guard.declared_kind(&ctx,ret,go) else return false
+  facts.guards.set(item.at,kind)
+ facts.calls.len>0||pending.len>0

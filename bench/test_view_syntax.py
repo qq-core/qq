@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise selectors that require a callback type and imports containing Python keywords."""
+"""Check projected syntax and selector spellings against the source types."""
 import argparse
 import ast
 from pathlib import Path
 from shutil import which
 import subprocess
+import warnings
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +122,12 @@ struct Stepper<T>: cb Fn(T) uint
 by_literal() uint:
  job=Stepper<(uint,uint)>{cb=|stored| stored.0}
  job.cb((1,2))
+label(s str) uint:
+ match s:
+  "a\\0b": 1
+  _: 0
+test "case\\x001":
+ assert(true)
 rank() uses alloc:
  m=map.new<str,uint>()
  rows=m.into_entries()
@@ -133,7 +140,9 @@ rank() uses alloc:
 
 def parse(style, output):
     if style == "python":
-        ast.parse(output)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SyntaxWarning)
+            compile(output, "<qq view>", "exec")
     elif style == "go" and which("gofmt"):
         subprocess.run(["gofmt", "-e"], input="package sample\n" + output, timeout=15,
                        text=True, stdout=subprocess.DEVNULL, check=True)
@@ -152,6 +161,151 @@ def projected(output):
     return "\n".join(line for line in output.splitlines() if not line.lstrip().startswith(("# qq |", "// qq |")))
 
 
+def check_results(run, root):
+    # A method name can also qualify a module. Fields and bare calls still use the receiver.
+    (root / "tools.qq").write_text("key() uint: 2\nlen() uint: 3\nsort() uint: 1\n", encoding="utf-8")
+    (root / "qualified.qq").write_text("""import tools: sort
+import tools as sort
+import tools as source
+struct Box: value uint
+Box.sort() uint: value
+Box.len<T>(x T) T: x
+apply(b Box) uint: b.len<uint>(1)
+apply_ptr(b *Box) uint: b.len<uint>(2)
+box() Box: Box{1}
+from_value(qq_receiver0 uint) uint: box().len<uint>(qq_receiver0)
+items(b []Box) []Box: b
+from_item(b []Box) uint: items(b)[0].len<uint>(4)
+id<T>(x T) T: x
+via_id(b Box) uint: id<Box>(b).len<uint>(5)
+struct Wrap<T>: value T
+Wrap<T>.take<U>(x U) U: x
+wrap<T>(x T) Wrap<T>: Wrap<T>{x}
+via_wrap() bool: wrap<uint>(6).take<bool>(true)
+Box.read() uint:
+ size=sort.len
+ saved=size
+ sort.key()+sort.len()+saved()+sort()
+consume(f fn() uint) uint: f()
+Box.via() uint: consume(sort.len)
+Box.give() fn() uint: sort.len
+Box.local(ok bool):
+ if ok: 1
+ else:
+  source="abc"
+  source.len+1
+struct Word: n uint
+Word.key() uint: n
+struct Item: sort Word
+Item.read() uint: sort.key()
+value() uint: 42
+Item.value() uint: 23
+Item.apply() uint:
+ f=value
+ f()+value()
+pair() (str,uint): ("abc",1)
+prior():
+ sort,_=pair()
+ sort.len
+struct Call: len fn() uint
+read(c Call):
+ f=c.len
+ _=f()
+ f
+""", encoding="utf-8")
+    run("check", "--no-cache", "qualified.qq")
+    for style in ("python", "js", "go"):
+        output = run("view", "--style", style, "qualified.qq")
+        parse(style, output)
+        owner = "this" if style == "js" else "self"
+        op = ":=" if style == "go" else "="
+        lines = {line.strip() for line in projected(output).splitlines()}
+        receivers = {"return qq_Box_len[uint](&b, 1)", "return qq_Box_len[uint](b, 2)",
+                     "return qq_Box_len[uint](qq_receiver0_(box()), qq_receiver0)",
+                     "return qq_Box_len[uint](&items(b)[0], 4)",
+                     "return qq_Box_len[uint](qq_receiver0_(id[Box](b)), 5)",
+                     "return qq_Wrap_take[bool](qq_receiver0_(wrap[uint](6)), true)",
+                     "func qq_receiver0_[T any](value T) *T { return &value }"}
+        if style == "go" and not receivers <= lines:
+            raise AssertionError(output)
+        if style == "go" and not {"func prior() uint {", "func read(c Call) func() uint {", "func (self *Box) local(ok bool) uint {"} <= lines:
+            raise AssertionError(output)
+        decl = "const " if style == "js" else ""
+        for expr in (f"{decl}f {op} value", f"{decl}size {op} sort.len", f"return {owner}.sort.key()",
+                     f"return sort.key() + sort.len() + saved() + {owner}.sort()", f"return f() + {owner}.value()",
+                     "return consume(sort.len)", "return sort.len"):
+            if expr not in lines:
+                raise AssertionError((style, expr, output))
+
+    # A wildcard can supply a collection even when a module has the same alias.
+    (root / "values.qq").write_text('const sort="word"\n', encoding="utf-8")
+    (root / "wild.qq").write_text("""import tools as sort
+import values.*
+struct Box: n uint
+Box.sort() uint: n
+Box.size() uint: sort.len
+""", encoding="utf-8")
+    run("check", "--no-cache", "wild.qq")
+    for style, length in (("python", "len(sort)"), ("js", "sort.length"), ("go", "uint(len(sort))")):
+        output = run("view", "--style", style, "wild.qq")
+        if f"return {length}" not in projected(output):
+            raise AssertionError(output)
+
+    # The two calls have the same checked result type. Only one has multiple Go results.
+    (root / "choices.qq").write_text("""pair(n uint) (uint,uint): (n,n+1)
+keep<T>(x T) T: x
+apply(f Fn(uint) uint,n uint) uint: f(n)
+copy(n uint) uint: n
+""", encoding="utf-8")
+    (root / "results.qq").write_text(r"""import choices; forward(n uint) uint: choices.apply(|x| choices.copy(x),n)
+lookup(n uint) (uint,uint)!empty:
+ if n==0: fail empty
+ choices.pair(n)
+first(n uint) uint: choices.pair(n).0
+last(n uint) uint!empty: (lookup(n)?).1
+kept(x (uint,uint)) uint: choices.keep(x).1
+unknown<T>(x T) uint: x.0
+read<T>(f fn(uint) T,n uint) uint: f(n).1
+second(n uint) uint: read(choices.pair,n)
+plain(n uint) uint: (choices.pair(n)?).0
+maybe(n uint) ?uint: if n==0: none as ?uint else: n as ?uint
+present(cast uint) bool: (cast as ?uint)!=none
+struct Pair: x uint
+Pair.get() (uint,uint): (x,1)
+struct Box<T>: x T
+Box<T>.get() T: x
+pick<T>(x T) uint: x.get().0
+both(a Pair,b Box<(uint,uint)>) uint: pick(a)+pick(b)
+struct Maybe: n uint
+Maybe.get() ?(uint,uint): (n,n)
+tried<T>(x T) ?uint: (x.get()?).0
+select(a Pair,b Maybe) ?uint: tried(a)?+tried(b)?
+pub import std/str: starts_with,ends_with
+marked(s str) bool: starts_with(s,"\xef\xbb\xbf")&&ends_with(s,"!")
+show(n uint) Buf uses alloc: f"\xef\xbb\xbf{n}%"
+""", encoding="utf-8")
+    run("check", "--no-cache", "results.qq")
+    for style in ("python", "js", "go"):
+        output = run("view", "--style", style, "results.qq")
+        parse(style, output)
+        if "qq | unknown<T>" not in output:
+            raise AssertionError(output)
+        if style == "go":
+            required = ("tuple(choices.pair(n)).First", "propagate(lookup(n)).Second", "choices.keep(x).Second",
+                        "return f(n).Second", "qq | pick<T>", "qq | tried<T>", "qq | forward(n uint)",
+                        "qq | pub import std/str: starts_with,ends_with", r"\ufeff")
+            if output.count("tuple(choices.pair(n)).First") != 2 or "qq | import choices" in output:
+                raise AssertionError(output)
+            if "\ufeff" in output or "tuple(choices.keep(x))" in output:
+                raise AssertionError(output)
+        else:
+            required = ("choices.pair(n)[0]", "lookup(n)[1]", "choices.keep(x)[1]", "x.get()[0]", "f(n)[1]")
+        if style == "python":
+            required += ("cast(uint | None, None)", "cast(uint | None, n)", "qq.cast(uint | None, cast) is not None")
+        if any(piece not in output for piece in required):
+            raise AssertionError(output)
+
+
 def check(qq, root):
     def run(*args):
         result = subprocess.run([qq, *args], cwd=root, capture_output=True, text=True, timeout=30)
@@ -159,6 +313,7 @@ def check(qq, root):
             raise AssertionError(result)
         return result.stdout
 
+    check_results(run, root)
     path = root / "sort.qq"
     path.write_text(SOURCE, encoding="utf-8")
     run("check", "--no-cache", path.name)
@@ -166,7 +321,16 @@ def check(qq, root):
         output = run("view", "--style", style, path.name)
         parse(style, output)
         output = projected(output)
-        expected = ("a.First", "a.V3", "b.Second") if style == "go" else ("a[0]", "a[2]", "b[1]")
+        if r'"a\x00b"' not in output:
+            raise AssertionError(output)
+        # A zero byte followed by a digit must not become an octal escape.
+        if style != "go" and r'"case\x001"' not in output:
+            raise AssertionError(output)
+
+        def borrowed(name, suffix):
+            return (name if style == "go" else f"deref({name})") + suffix
+
+        expected = ("a.First", "a.V3", "b.Second") if style == "go" else ("deref(a)[0]", "deref(a)[2]", "deref(b)[1]")
         if style == "go":
             if "func(f /* readonly */ *func(uint) uint) bool" not in output:
                 raise AssertionError(output)
@@ -175,21 +339,21 @@ def check(qq, root):
             key = "sort_by_key(func(a /* readonly */ *Tuple[uint, uint]) byte {"
             if output.count(key) != 2 or output.count("return key(a.First)") != 2:
                 raise AssertionError(output)
-        nested = "m.Second.First" if style == "go" else "m[1][0]"
+        nested = borrowed("m", ".Second.First" if style == "go" else "[1][0]")
         loop = ("pair.Second.First", "value.First") if style == "go" else ("pair[1][0]", "value[0]")
         first, second = (".First", ".Second") if style == "go" else ("[0]", "[1]")
-        predicates = ("h" + first, "i" + second, "j" + first, "k" + second, "p" + first)
+        predicates = (borrowed("h", first), borrowed("i", second), borrowed("j", first), borrowed("k", second), "p" + first)
         # A checked implicit receiver supplies the borrowed parameter as well as its width.
         if style == "go":
             implicit = ("seen.First", "taken.Second", "wide.V2.First", "wide.V3", "kept.Second")
         else:
             implicit = ("deref(seen)[0]", "deref(taken)[1]", "deref(wide)[1][0]", "deref(wide)[2]", "deref(kept)[1]")
-        copied = ("entry" + second + second, "val" + first, "spelled" + second, "named" + second + first)
+        copied = (borrowed("entry", second + second), "val" + first, borrowed("spelled", second), borrowed("named", second + first))
         local = ("inline" + second, "block" + first, "method" + second, "generic" + first, "capture" + first)
-        calls = ("infield" + first, "alias" + first, "param" + first, "wrapped" + second, "elem" + first,
+        calls = ("infield" + first, "alias" + first, "param" + first, borrowed("wrapped", second), "elem" + first,
                  "captured" + first, "replaced" + second, "assigned" + first, "output" + second,
                  "explicit" + first, "field" + second, "held" + second, "stored" + first)
-        if any(field not in output for field in (*expected, *loop, *predicates, *implicit, *copied, *local, *calls, nested, "a._0")):
+        if any(field not in output for field in (*expected, *loop, *predicates, *implicit, *copied, *local, *calls, nested, borrowed("a", "._0"))):
             raise AssertionError(output)
 
     # The editor can preview a move closure before its receiver accepts OwnedFn.

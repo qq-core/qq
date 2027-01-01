@@ -22,6 +22,39 @@ _spec(use v *View,s str) uses alloc:
   if s[0]=='.': v.put("f")
   elif lang==GO: v.put("d")
 
+// Go rejects a byte order mark even in strings and comments. Escape it after
+// layout so copied qq rows and projected expressions follow the same rule.
+pkg go_text(text str,sites *Vec<Site>) ?Buf uses alloc:
+ mark="\xef\xbb\xbf"
+ escape="\\ufeff"
+ at=str.find(text,mark) else return none
+ out=str.buf_with_cap(text.len+3)
+ offset=0
+ marks=vec.new<uint>()
+ while true:
+  out.push(text[offset..at])
+  out.push(escape)
+  if sites.len>0: marks.push(at)
+  offset=at+mark.len
+  next=str.find(text[offset..],mark) else break
+  at=offset+next
+ out.push(text[offset..])
+ // Links are ordered by displayed byte, even for reordered arguments.
+ j=0
+ delta=escape.len-mark.len
+ for i..sites.len:
+  site=sites[i]
+  while j<marks.len&&marks[j]<site.view: j++
+  width=if site.shown==0: site.size else: site.shown
+  k=j
+  while k<marks.len&&marks[k]<site.view+width: k++
+  sites[i].view+=delta*j
+  if k==j: continue
+  width+=delta*(k-j)
+  if site.shown>0: sites[i].shown=width
+  else: sites[i].size=width
+ out
+
 _literal(use v *View,s str) uses alloc:
  // A Go string can hold arbitrary bytes. A Unicode escape would encode a new rune.
  if lang==GO&&!str.is_utf8(s):
@@ -46,7 +79,7 @@ _radix(v *View,id uint,s str) bool:
  budget=24
  _constant_int(v,id,&budget)==_UNTYPED_INT
 
-_named(use v *View,e Expr,name str) bool:
+_named(use v const *View,e Expr,name str) bool:
  with tree
  if e.kind!=EK_IDENT: return false
  b=v.binding(e.s) else return false

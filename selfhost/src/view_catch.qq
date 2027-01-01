@@ -150,7 +150,7 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
  elif ret: v.put("return ")
  v.expr(e.a)
  if reassign: _go_commit(v,lhs)
- if lang==GO: if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
+ if lang==GO: if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b,source=e.a)
  if lang!=GO: v.end_block()
  if lang==JS:
   v.put(" catch")

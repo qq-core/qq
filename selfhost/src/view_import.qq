@@ -98,9 +98,13 @@ _source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
  start=idx.offs[m.line-1]+m.col-1
  first=view_layout.locate(tokens,start,0)
  if first+1>=tokens.len||tokens[first].start!=start||tokens[first].kind!=tok.TK_IMPORT: return false
+ if m.reexport&&first>0&&tokens[first-1].kind==tok.TK_PUB: start=tokens[first-1].start
  i=first+2
  while i+1<tokens.len&&tokens[i].kind==tok.TK_SLASH: i+=2
  if m.kind==IK_ALL||m.alias.len>0: i+=2
+ elif m.kind==IK_LIST:
+  i+=2*m.item_n
+  if i<tokens.len&&tokens[i].kind==tok.TK_COMMA: i++
  if i>tokens.len: return false
  end=tokens[i-1].start+tokens[i-1].len
  if end<=start||end>src.len: return false
@@ -109,24 +113,38 @@ _source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
  out.push(src[start..end]);inline_qq=true
  true
 
-// Preserve source order and keep imports separated by comments or declarations apart.
+pkg before(m Import,d Decl) bool: m.line<d.line||m.line==d.line&&m.col<d.col
+
+// Keep imports separated by comments or declarations apart. The limit is
+// the next declaration, even when a whole group shares one source row.
 pkg render(use v *View,start,limit uint,tokens const *Vec<tok.Tok>,repeated const []bool) uint:
- with tree
  stop=start+1
  // A wildcard has no finite list of names for an indirect import.
- imp=imports[start]
+ imp=tree.imports[start]
  keyword=lang==PY&&imp.kind==IK_ALL&&_py_keyword_path(imp.path)
- if (keyword||start<repeated.len&&repeated[start])&&_source_import(v,imp,tokens): return stop
+ // A late import is valid qq. Go requires all imports before the first declaration.
+ late=lang==GO&&limit>0
+ if late||keyword||start<repeated.len&&repeated[start]:
+  with tree
+  if _source_import(v,imports[start],tokens): return stop
  if lang==GO:
-  while stop<imports.len&&imports[stop].line<=limit&&imports[stop].line<=imports[stop-1].line+1: stop++
- if stop==start+1 {_import(v,imports[start],start);return stop}
- at=imports[start].line
+  while stop<tree.imports.len&&tree.imports[stop].line<=tree.imports[stop-1].line+1:
+   if limit<tree.decls.len&&!before(tree.imports[stop],tree.decls[limit]): break
+   stop++
+ if stop==start+1:
+  with tree
+  _import(v,imports[start],start)
+  return stop
+ at=tree.imports[start].line
  v.before(at);v.line(at);v.put("import (");depth++
  for i in start..stop:
-  m=imports[i]
-  if i>start&&str.starts_with(m.path,"std/")!=str.starts_with(imports[i-1].path,"std/"):
-   v.before(m.line);v.line(m.line,true)
-  _import(v,m,i,true)
+  m=tree.imports[i]
+  row=m.line
+  if i>start&&str.starts_with(m.path,"std/")!=str.starts_with(tree.imports[i-1].path,"std/"):
+   v.before(row)
+   v.line(row,true)
+  with tree
+  _import(v,imports[i],i,true)
  v.end_block(")")
  stop
 

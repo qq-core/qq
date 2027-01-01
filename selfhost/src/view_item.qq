@@ -1,0 +1,128 @@
+/// Resolve iterator items from written types and the initial cursor expression.
+import ast.*
+import view_expr.*
+import view_names
+
+pkg element(ctx const *Ctx,ty uint) uint:
+ if ty>=ctx.tys.len: return NO
+ t=ctx.tys[ty]
+ if t.kind==TE_PTR:
+  ty=t.a
+  if ty>=ctx.tys.len: return NO
+  t=ctx.tys[ty]
+ if t.kind in TE_ARRAY,TE_SLICE: return t.a
+ view_names.go_vec_type_element(ctx,ty)
+
+_typed(use v *View,ty uint) (uint,byte):
+ with tree
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty>=tys.len: return (NO,0)
+ t=tys[ty]
+ if t.kind!=TE_GENERIC||t.b!=1: return (NO,0)
+ mod=view_names.std_module(v,t.s,t.s2)
+ _,kind=view_sdk.item(mod,t.s2)
+ if kind==0: (NO,0) else: (ids[t.a],kind)
+
+// Use the same import resolution for a cursor and its item type.
+pkg module(use v *View,callee Expr) str:
+ with tree
+ ns=""
+ if callee.kind==EK_FIELD:
+  base=exprs[callee.a]
+  if base.kind!=EK_IDENT: return ""
+  ns=base.s
+ elif callee.kind!=EK_IDENT: return ""
+ view_names.std_module(v,ns,callee.s)
+
+_infer(use v *View,id,ty uint) (uint,byte):
+ with tree
+ e=exprs[id]
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s):
+   if b.cursor_elem!=0: return (b.cursor_elem-1,b.cursor_kind)
+ if ty<tys.len: return _typed(v,ty)
+ if e.kind!=EK_CALL: return (NO,0)
+ callee=exprs[e.a]
+ if callee.kind==EK_FIELD&&e.ival==0:
+  if callee.s=="iter": return _typed(v,view_names.expr_type(v,callee.a))
+  if callee.s=="into_iter": return (view_names.go_vec_element_expr(v,callee.a),view_sdk.VALUE)
+ if e.ival==0: return (NO,0)
+ kind,source=view_sdk.slice_item(module(v,callee),callee.s)
+ if kind==0: return (NO,0)
+ if e.c==1: return (ids[e.b],kind)
+ for i..e.ival:
+  arg=cargs[e.d+i]
+  if arg.has_name&&arg.name!=source: continue
+  ty=element(tree,view_names.expr_type(v,arg.val))
+  if ty==NO: ty=slice_element(v,arg.val)
+  return (ty,kind)
+ (NO,0)
+
+// Resolve the argument before a later declaration can hide its name.
+pkg capture(v *View,cursor *Binding,id uint):
+ e=v.tree.exprs[id]
+ if e.kind==EK_IDENT:
+  if src=v.binding(e.s):
+   cursor.sdk=src.sdk
+   cursor.cursor_elem=src.cursor_elem
+   cursor.cursor_kind=src.cursor_kind
+   if src.borrowed_item||src.tuple_pair||src.implicit_tuple:
+    cursor.ty=src.ty
+    cursor.borrowed_item=src.borrowed_item
+    cursor.implicit_tuple=src.implicit_tuple
+    if src.tuple_pair: view_member.bind_entries(cursor,view_member.bound(src),true)
+   if src.cursor_elem!=0: return
+ elif cursor.ty==NO&&v.tree.imports.len>0: cursor.sdk=view_try.receiver_result(v,id)
+ if cursor.iteration!=view_loop.ITERATOR: return
+ ty,kind=_infer(v,id,view_names.expr_type(v,id))
+ if ty==NO: return
+ cursor.cursor_elem=ty+1
+ cursor.cursor_kind=kind
+
+// A slice yielded by a cursor can be indexed or iterated without another next call.
+pkg slice_element(use v *View,id uint) uint:
+ e=tree.exprs[id]
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s):
+   if b.cursor_kind==0&&b.cursor_elem!=0: return b.cursor_elem-1
+ NO
+
+pkg bind(use v *View,item *Binding,source,source_ty uint):
+ ty,kind=_infer(v,source,source_ty)
+ if ty==NO: return
+ if kind==view_sdk.SLICE:
+  item.cursor_elem=ty+1
+  return
+ item.ty=ty
+ item.implicit_tuple=true
+ item.borrowed_item=kind==view_sdk.REF
+
+// Go ranges over code points in a string. Mark only the tuple positions that need bytes.
+pkg text_fields(use v *View,id uint) uint:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_TRUST&&e.b>0:
+  st=stmts[ids[e.a+e.b-1]]
+  if st.kind!=SK_EXPR: return 0
+  e=exprs[st.a]
+ if e.kind==EK_STRUCT&&e.a==NO&&e.flag:
+  bits=0
+  for i..e.c:
+   if i<64&&view_loop.iteration(v,lfields[e.b+i].val,true)==view_loop.GO_TEXT: bits|=1<<i
+  return bits
+ if view_block.optional_exit(tree,e): e=exprs[ifs[e.a].cond]
+ if e.kind==EK_TRY: e=exprs[e.a]
+ if e.kind!=EK_CALL||view_scope.implicit(v): return 0
+ ty=view_fn_result.call_type(v,e)
+ if ty!=NO:
+  if ty<tys.len&&tys[ty].kind==TE_OPT: ty=tys[ty].a
+  if ty>=tys.len||tys[ty].kind!=TE_TUPLE: return 0
+  bits=0
+  for i..tys[ty].b:
+   if i<64&&view_length.string_type(v,ids[tys[ty].a+i]): bits|=1<<i
+  return bits
+ callee=exprs[e.a]
+ mod=module(v,callee)
+ if mod.len!=0: return view_sdk.text_fields(mod,"",callee.s)
+ path,owner=view_try.sdk_receiver(v,callee)
+ if owner.len==0: 0 else: view_sdk.text_fields(path,owner,callee.s)

@@ -15,7 +15,13 @@ _names(use v *View,mark uint,nonlocal bool):
   for i in mark..py_nonlocals.len:
    name=py_nonlocals[i]
    if has_name(py_nonlocals[mark..i],name): continue
+   slot=0
+   if guard_aliases: if local=v.binding(name): slot=local.display
    if !first: out.push(", ")
+   if slot>0:
+    first=false
+    view_names.put_temp(v,slot-1)
+    continue
    first=false;v.py_name(name)
  else:
   for i in mark..py_writes.len:

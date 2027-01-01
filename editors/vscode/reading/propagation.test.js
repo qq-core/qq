@@ -50,8 +50,8 @@ inspect(path str) uint!open|write uses io:
   const local = read(reassigned, 3).text
   assert.match(local, /_ = propagate\(item\.close_checked\(\)\)/)
   const imported = read(retained, 3).text
-  assert.match(imported, /propagate\(file\.close_checked\(\)\)/)
-  assert.equal((imported.match(/if err := file\.close_checked\(\); err != nil/g) ?? []).length, 1, imported)
+  assert.doesNotMatch(imported, /propagate\(file\.close_checked\(\)\)/)
+  assert.equal((imported.match(/if err := file\.close_checked\(\); err != nil/g) ?? []).length, 2, imported)
 }
 
 function checkInferredSuccess(read, style) {

@@ -242,6 +242,7 @@ _body(use v *View,e Expr,outer,annotation,local_record uint) uses alloc:
   same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
   shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
   if shorthand: shorthand=!v.field(value.s)&&!view_names.js_reserved(value.s)
+  if shorthand&&guard_aliases: if binding=v.binding(value.s): shorthand=binding.display==0
   if slots||(f.has_name||mixed)&&!shorthand:
    field_len=field_name.len
    // A bare __proto__ key sets the object prototype in JavaScript.

@@ -108,7 +108,7 @@ empty(input ?uint) uint:
 const rowAt = (text, start) => text.slice(0, start).split('\n').length
 
 module.exports = function checkOptionalStatementGuards(read, style) {
-  if (style !== 3) return
+  if (style !== 3) return require('./guard-bindings.test')(read, style)
   checkScope(read)
   checkNestedPlaces(read)
   checkOriginalTypes(read)
@@ -117,6 +117,8 @@ module.exports = function checkOptionalStatementGuards(read, style) {
   checkHelperShadows(read)
   checkFreshPlaces(read)
   checkScalarGuards(read)
+  checkDeclaredGuards(read)
+  checkLoopBindings(read)
   checkInterpolatedName(read)
   const freshSource = 'fresh(input ?uint) uint:\n x=if x=input: x+1 else: 9\n x\n'
   for (const source of [freshSource, freshSource.replaceAll('\n', '\r\n')]) {
@@ -226,6 +228,65 @@ function bothEndings(read, fixture, check) {
     assert.ok(!result.paused, result.text)
     check(source, result)
   }
+}
+
+function checkDeclaredGuards(read) {
+  const code = `struct State: saved ?uint
+mut store State
+load() uint uses state:
+ let saved=store.saved else: return 11
+ saved
+step(n ?*uint) uint:
+ let line=n else: return 13
+ *line
+read(calls *uint,n ?uint,skip bool) ?uint!bad:
+ *calls+=1
+ if skip: fail bad
+ n
+fetch(calls *uint,n ?uint,skip bool) uint!bad:
+ let count=read(calls,n,skip)? else: return 17
+ count
+`
+  bothEndings(read, code, (source, view) => {
+    const {text} = view
+    assert.ok(!view.mixed, text)
+    for (const anchor of ['saved=store', 'line=n', 'count=read']) checkGuardLink(source, view, anchor, /^qq_value\d+$/)
+    assert.match(text, /(qq_value\d+) := store\.saved\s+if \1 == nil \{\s+return 11\s+\}\s+saved := \*\1/)
+    assert.match(text, /(qq_value\d+) := n\s+if \1 == nil \{\s+return 13\s+\}\s+line := \*\1/)
+    assert.equal(text.split('read(calls, n, skip)').length, 2, text)
+    assert.match(text, /(qq_value\d+), (\w+) := read\(calls, n, skip\)\s+if \2 != nil \{\s+return 0, \2\s+\}\s+if \1 == nil \{\s+return 17, nil\s+\}\s+count := \*\1/)
+  })
+  // The projected error needs a result type and an unambiguous zero value.
+  bothEndings(read, `checked(ok bool) ?uint!bad:
+ if !ok: fail bad
+ none
+infer(ok bool,n uint)!bad:
+ let x=checked(ok)? else: return n
+ x
+shadow(ok bool,new uint) [2]uint!bad:
+ let x=checked(ok)? else: return [0,new]
+ [x,new]
+`, (source, view) => {
+    assert.match(view.text, /qq [|] infer\(ok bool/)
+    assert.match(view.text, /return func\(\) \(z \[2\]uint\) \{ return \}\(\), err/)
+    assert.doesNotMatch(view.text, /\*new\(/)
+  })
+}
+
+function checkLoopBindings(read) {
+  bothEndings(read, `enabled(x bool) bool: x
+probe(x bool,n uint) uint:
+ while enabled(
+  x) as ready: return 1
+ while value=n: return value
+ 0
+`, (source, view) => {
+    assert.ok(!view.mixed, view.text)
+    assert.match(view.text, /(qq_guard\d+) := enabled\([\s\S]*?if !\1 \{/)
+    assert.match(view.text, /(qq_guard\d+) := n\s+if \1 == 0 \{/)
+    checkGuardLink(source, view, 'ready:', /^qq_guard\d+$/)
+    checkGuardLink(source, view, 'value=n', /^qq_guard\d+$/)
+  })
 }
 
 function checkNestedPlaces(read) {

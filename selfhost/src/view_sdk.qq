@@ -1,0 +1,175 @@
+/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-sdk.
+import view_sdk_calls: lookup
+
+pkg width(mod,owner,name str) uint:
+ n,_=lookup(mod,owner,name)
+ n
+
+pkg receiver(key uint) (str,str):
+ match key {
+  2: ("bufio","Reader"),
+  3: ("bufio","Writer"),
+  4: ("bytes","Reader"),
+  5: ("bytes","Writer"),
+  6: ("cli","Args"),
+  7: ("cli","Values"),
+  8: ("collections","Deque"),
+  9: ("collections","DequeIter"),
+  10: ("collections","StrSet"),
+  11: ("collections","U64Set"),
+  12: ("context","Context"),
+  13: ("csv","Reader"),
+  14: ("csv","Row"),
+  15: ("csv","Table"),
+  16: ("deflate","Inflater"),
+  17: ("dns","Question"),
+  18: ("dns","Record"),
+  19: ("dns","Srv"),
+  20: ("encoding","B64Dec"),
+  21: ("fs","AtomicFile"),
+  22: ("fs","Dir"),
+  23: ("fs","DirIter"),
+  24: ("fs","DirList"),
+  25: ("fs","File"),
+  26: ("fs","Lines"),
+  27: ("fs","LinesIter"),
+  28: ("fs","MmapRo"),
+  29: ("h2","H2Config"),
+  30: ("h2","H2Conn"),
+  31: ("h2","H2Req"),
+  32: ("html","Page"),
+  33: ("html_cursor","Cursor"),
+  34: ("http","Conn"),
+  35: ("http","Req"),
+  36: ("http","ReqReader"),
+  37: ("http","Resp"),
+  38: ("http","Server"),
+  39: ("http_tls","Client"),
+  40: ("iter","Items"),
+  41: ("iter","Refs"),
+  42: ("iter","Slices"),
+  43: ("json","ArrIter"),
+  44: ("json","ObjIter"),
+  45: ("json_builder","Arr"),
+  46: ("json_builder","Obj"),
+  47: ("kv","Db"),
+  48: ("map","Map"),
+  49: ("map","StrMap"),
+  50: ("map","U64Map"),
+  51: ("math3d","Mat4"),
+  52: ("math3d","Vec3"),
+  53: ("metal","MetalCtx"),
+  54: ("mock","LiveClock"),
+  55: ("mock","LiveFs"),
+  56: ("mock","MemFs"),
+  57: ("mock","MockClock"),
+  58: ("net","Poller"),
+  59: ("net","TcpListener"),
+  60: ("net","TcpStream"),
+  61: ("net","UdpSocket"),
+  62: ("net_udp","UdpSocket"),
+  63: ("owned_map","IntoIter"),
+  64: ("owned_map","Iter"),
+  65: ("owned_map","OwnedStrMap"),
+  66: ("owned_set","Iter"),
+  67: ("owned_set","OwnedStrSet"),
+  68: ("par","TryFuture"),
+  69: ("sha512","Sha512"),
+  70: ("stats","Stats"),
+  71: ("str","AsciiWords"),
+  72: ("str","Buf"),
+  73: ("str","Lines"),
+  74: ("str","Split"),
+  75: ("str","SplitByte"),
+  76: ("tar","Archive"),
+  77: ("tar","Writer"),
+  78: ("template","Error"),
+  79: ("template","Template"),
+  80: ("time","DateTime"),
+  81: ("tls","TlsConfig"),
+  82: ("tls13","ClientHand"),
+  83: ("tls13","KeySchedule"),
+  84: ("tls13","ServerHand"),
+  85: ("tls13","TrafficState"),
+  86: ("tls13","Transcript"),
+  87: ("tls_io","Stream"),
+  88: ("tls_net","TlsStream"),
+  89: ("toml","Doc"),
+  90: ("ui","Ui"),
+  91: ("uuid","V7Clock"),
+  92: ("vec","Vec"),
+  93: ("vec","VecIntoIter"),
+  94: ("ws_session","Session"),
+  95: ("xml","Scanner"),
+  96: ("yaml","Doc"),
+  97: ("yaml","Entries"),
+  98: ("zip","Archive"),
+  99: ("zip","Writer"),
+  100: ("zstd","Decoder"),
+  101: ("zstd","Encoder"),
+  _: ("","")
+ }
+
+pkg factory(mod,name str,owner str="") uint:
+ _,key=lookup(mod,owner,name)
+ key
+
+pkg const TEXT=1
+pkg iterable_method(name str) bool:
+ if name in "as_str","body","buffered_bytes","bytes","clone","entries","entry_data","entry_name","finish": return true
+ if name in "first_alpn","frame_str","get","get_or","into_iter","iter","key","key_at","method","name": return true
+ if name in "name_str","path","pending","pos_at","raw","reason_str","relative","section","sni_name": return true
+ if name in "snippet_str","take_str","target_str","text","text_str","upgrade_bytes","val","values","view": return true
+ false
+
+pkg text_fields(mod,owner,name str) uint:
+ if mod=="fs"&&owner=="DirIter"&&name=="next": return 1
+ if mod=="h2"&&owner==""&&name=="parse_frame": return 8
+ if mod=="http"&&owner=="Req"&&name=="raw_header_at": return 3
+ if mod=="http"&&owner=="Resp"&&name=="raw_header_at": return 3
+ if mod=="json"&&owner==""&&name=="obj_get_pair": return 3
+ if mod=="json"&&owner=="ObjIter"&&name=="next": return 3
+ if mod=="map_iter"&&owner=="StrMapIter"&&name=="next": return 1
+ if mod=="owned_map"&&owner=="Iter"&&name=="next": return 1
+ if mod=="str"&&owner==""&&name in "rsplit_once","split_once": return 3
+ if mod=="tls"&&owner==""&&name=="parse_record": return 4
+ if mod=="tls13"&&owner==""&&name in "ch_extract","sh_extract": return 3
+ if mod=="url"&&owner==""&&name=="parse_target": return 2
+ if mod=="yaml"&&owner=="Entries"&&name=="next": return 1
+ 0
+
+pkg vector_inputs(name str) uint:
+ if name in "all","any","find_by","retain","sort_by_key": return 1
+ if name=="sort_by": return 2
+ 0
+
+pkg const VALUE=1
+pkg const REF=2
+pkg const SLICE=3
+
+pkg slice_item(mod,name str) (byte,str):
+ if mod=="iter"&&name=="chunks": return (SLICE,"src")
+ if mod=="iter"&&name=="items": return (VALUE,"src")
+ if mod=="iter"&&name=="refs": return (REF,"src")
+ if mod=="iter"&&name=="windows": return (SLICE,"src")
+ (0,"")
+
+pkg item(mod,name str) (uint,byte):
+ if mod=="cli"&&name=="Values": return (1,0)
+ if mod=="collections"&&name in "StrSet","U64Set": return (1,0)
+ if mod=="collections"&&name in "Deque","DequeIter": return (1,VALUE)
+ if mod=="fs"&&name in "Lines","LinesIter": return (1,0)
+ if mod=="fs"&&name in "DirIter","DirList": return (2,0)
+ if mod=="iter"&&name=="Refs": return (1,REF)
+ if mod=="iter"&&name=="Slices": return (1,SLICE)
+ if mod=="iter"&&name=="Items": return (1,VALUE)
+ if mod=="json"&&name=="ArrIter": return (1,0)
+ if mod=="json"&&name=="ObjIter": return (2,0)
+ if mod=="map"&&name in "Map","StrMap","U64Map": return (2,0)
+ if mod=="map_iter"&&name in "MapIntoIter","MapIter","MapRefIter","StrMapIter","U64MapIter": return (2,0)
+ if mod=="owned_map"&&name in "IntoIter","Iter","OwnedStrMap": return (2,0)
+ if mod=="owned_set"&&name in "Iter","OwnedStrSet": return (1,0)
+ if mod=="str"&&name in "AsciiWords","Lines","Split","SplitByte": return (1,0)
+ if mod=="vec"&&name=="VecIntoIter": return (1,VALUE)
+ if mod=="yaml"&&name=="Entries": return (2,0)
+ (0,0)

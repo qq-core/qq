@@ -47,6 +47,25 @@ unused(input ?uint) uint:
     }
   }
   if (style === 3) {
+    const local = read(`struct Row: value ?uint
+Row.peek() ?uint: value
+read(r Row) uint:
+ let n=r.peek() else: return 7
+ let m=r.value else: return 11
+ n+m
+`, style)
+    assert.ok(!local.mixed && !local.paused, local.text)
+    assert.equal(local.text.split('r.peek()').length, 2)
+    assert.match(local.text, /(qq_value\d+) := r\.peek\(\)\s+if \1 == nil \{\s+return 7\s+\}\s+n := \*\1/)
+    assert.match(local.text, /(qq_value\d+) := r\.value\s+if \1 == nil \{\s+return 11\s+\}\s+m := \*\1/)
+    const hidden = read(`struct Row: value ?uint
+read(r Row) ?uint:
+ let Optional=r.value else: return none
+ typed ?uint=Optional
+ typed
+`, style)
+    assert.ok(hidden.mixed && !hidden.paused, hidden.text)
+    assert.match(hidden.text, /qq \| +let Optional=/)
     const generic = read(`pick<str>(value str) ?str: value
 step(input uint) uint:
  let value=pick<uint>(input) else: return 1
@@ -117,10 +136,13 @@ direct() uses alloc:
     const shadow = read('bad(nil uint,input ?uint):\n while item=input: break\n', style)
     assert.ok(shadow.mixed && !shadow.paused, shadow.text)
     assert.match(shadow.text, /qq \| +while item=input/)
-    const unproved = read('import local: Vec\nread(items Vec<uint>[2]):\n while item=items[0].pop(): take(item)\n', style)
-    assert.ok(!unproved.mixed && !unproved.paused, unproved.text)
-    assert.match(unproved.text, /item := items\[0\]\.pop\(\)/)
-    assert.doesNotMatch(unproved.text, /qq_option/)
+    // An imported Vec can define a scalar pop. Preserve the unresolved source.
+    const unknown = 'import local: Vec\nread(items Vec<uint>[2]):\n while item=items[0].pop(): take(item)\n'
+    const unproved = read(unknown, style)
+    assert.ok(unproved.mixed && !unproved.paused, unproved.text)
+    assert.match(unproved.text, /qq \|  while item=items\[0\]\.pop\(\)/)
+    assert.ok(unproved.sites.some(s => s.start === unknown.indexOf('item=')))
+    assert.doesNotMatch(unproved.text, /qq_option|== nil/)
     const generic = read(`struct Box:
  items Vec<uint>[1]
  values Vec<?uint>
@@ -147,12 +169,11 @@ read_generic<uint>(bag Vec<uint>[2]):
  while item=bag[0].pop(): take(item)
 main() uint: read<Other>(Other{[Small{3}],[4]})+read_iter<Other>(Other{[Small{3}],[4]})
 `, style)
-    assert.ok(!generic.mixed && !generic.paused, generic.text)
-    assert.match(generic.text, /item := box\.items\[0\]\.pop\(\)/)
-    assert.match(generic.text, /item := bag\.pop\(\)/)
-    assert.match(generic.text, /item := input/)
-    assert.match(generic.text, /item := bag\[0\]\.pop\(\)/)
-    assert.doesNotMatch(generic.text, /qq_option/)
+    assert.ok(generic.mixed && !generic.paused, generic.text)
+    for (const expr of ['box.items[0].pop()', 'bag.pop()', 'input', 'bag[0].pop()']) {
+      assert.ok(generic.text.includes(`while item=${expr}:`), generic.text)
+    }
+    assert.doesNotMatch(generic.text, /qq_option|== nil/)
     const withAlias = `// A compass 🧭
 import sibling as qq_option4_
 format(input ?uint, qq_value4 uint) uses alloc io:

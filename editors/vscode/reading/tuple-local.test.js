@@ -127,6 +127,25 @@ _chained(p ((uint,str),bool)) str: p.0.0O_1
   assert.equal(link.length, 1)
   assert.equal(link[0].value, style === 3 ? 'First' : '0')
   assert.equal(write.lines[write.text.slice(0, link[0].at).split('\n').length - 1], 1)
+  const calls = `pair(n uint) (uint,uint): (n,n+1)
+lookup(n uint) (uint,uint)!empty:
+ if n==0: fail empty
+ pair(n)
+first(n uint) uint: pair(n).0
+last(n uint) uint!empty: (lookup(n)?).1
+`
+  const { sites, ...result } = read(calls, style)
+  assert.ok(!result.paused && !result.mixed, result.text)
+  assert.deepEqual(preview(calls, style), result)
+  for (const [source, text, field] of [
+    ['pair(n).0', 'tuple(pair(n)).First', 'pair(n)[0]'],
+    ['(lookup(n)?).1', 'propagate(lookup(n)).Second', 'lookup(n)[1]']
+  ]) {
+    const site = sites.find(s => s.start === calls.indexOf(source) + source.length - 1)
+    const expected = style === 3 ? text : field
+    assert.ok(result.text.includes(expected), result.text)
+    assert.equal(site?.value, style === 3 ? text.split('.').at(-1) : source.at(-1))
+  }
   const unknown = read('_unknown<T>(p T) uint: p.0 + 1\n', style)
   assert.ok(unknown.mixed && !unknown.paused, unknown.text)
   assert.match(unknown.text, /return p\.0 \+ 1/)

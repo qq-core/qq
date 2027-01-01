@@ -57,6 +57,7 @@ pkg render(use v *View,f FnDecl,leading bool,close uint) uses alloc:
   if p.use_fields:
    if receiver.len>0||fields_of.len>0 {raw=true;return}
    receiver=view_names.record(tree,p.ty)
+   if view_names.type_parameter(v,receiver): receiver=""
    fields_of=p.name
   if split {v.before(p.line);v.line(seen)}
   elif i>0: v.comma()
@@ -148,11 +149,14 @@ pkg inputs(use v *View,call Expr,index,count uint) Callback:
  if c.sig!=NO {c.types=_types(v,call);return c}
  callee=exprs[call.a]
  if callee.kind!=EK_FIELD||sig!=NO: return c
+ owned=exprs[cargs[call.d+index].val].flag
+ predicate=count>0&&call.ival==1&&view_sdk.vector_inputs(callee.s)==count
+ if !owned&&!predicate: return c
  elem=view_names.go_vec_element_expr(v,callee.a)
  // An owned closure can be stored in the vector, unlike a borrowed predicate.
- if exprs[cargs[call.d+index].val].flag&&elem<tys.len&&tys[elem].kind in TE_CLOSURE,TE_FNPTR:
+ if owned&&elem<tys.len&&tys[elem].kind in TE_CLOSURE,TE_FNPTR:
   return signature(tree,elem,count)
- if count in 1,2:
+ if predicate:
   if elem!=NO: c.elem=elem
   elif pair=view_loop.entry_pairs(v,callee.a): c.pair=pair
   else:
@@ -162,17 +166,18 @@ pkg inputs(use v *View,call Expr,index,count uint) Callback:
    if hint<tys.len:
     t=tys[hint]
     if t.kind==TE_TUPLE: c.hint=hint
-    elif lang==GO&&count==2&&call.ival==1&&callee.s=="sort_by":
+    elif lang==GO&&count==2:
      if t.kind==TE_NAMED&&pool.is_scalar_name(t.s)&&!view_names.type_parameter(v,t.s): c.elem=hint
+  c.borrowed=(c.elem!=NO||c.pair!=none||c.hint!=none)&&!owned
  c
 
 // A borrowed type parameter still selects fields on its concrete target.
-pkg item(ctx const *Ctx,c Callback,id uint) uint:
+pkg item(ctx const *Ctx,c Callback,id uint) (uint,bool):
  if c.types.count>0&&id<ctx.tys.len&&ctx.tys[id].kind==TE_PTR:
   inner=ctx.tys[id].a
   result=view_specialize.resolve(ctx,c.types,inner)
-  if result!=inner: return result
- view_specialize.resolve(ctx,c.types,id)
+  if result!=inner: return (result,true)
+ (view_specialize.resolve(ctx,c.types,id),c.borrowed)
 
 _go_discard_callback(use v *View,id,sig uint) bool uses alloc:
  with tree
@@ -203,7 +208,8 @@ pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  if arg.kind==EK_LAMBDA:
   expected=inputs(v,e,i,arg.b)
   return view_lit.selector(v,a.val,arg,0,expected)
- sig=if lang==GO||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
+ selector=arg.kind==EK_FIELD&&arg.s=="len"||check_calls&&arg.kind==EK_IDENT
+ sig=if lang==GO||selector||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO
  old=go_expected;go_expected=sig;defer {go_expected=old}
  if lang==GO&&_go_discard_callback(v,a.val,sig): return
  v.expr(a.val,0,lang==GO&&(tight||e.ival>1),sig)

@@ -1,0 +1,84 @@
+/// Keep the order and scope of conditional arms when rendering a branch.
+import ast.*
+import view_expr.*
+
+// An early exit must stay in the chosen branch and in the enclosing loop or function.
+_guarded_arm(ctx const *Ctx,start,count uint) bool:
+ if count==0: return false
+ st=ctx.stmts[ctx.ids[start+count-1]]
+ st.kind==SK_EXPR&&view_block.optional_exit(ctx,ctx.exprs[st.a])
+
+pkg guarded_tuple(ctx const *Ctx,b IfData) bool:
+ if _guarded_arm(ctx,b.th_s,b.th_n)||_guarded_arm(ctx,b.eb_s,b.eb_n): return true
+ for i..b.el_n:
+  part=ctx.elifs[b.el_s+i]
+  if _guarded_arm(ctx,part.b_s,part.b_n): return true
+ false
+
+// A JavaScript clause with its own initializer needs an enclosing else block.
+pkg next_clause(use v *View,index uint,tail bool,dest uint) bool uses alloc:
+ arm=tree.elifs[index]
+ row=tree.exprs[arm.cond].line
+ nested=lang==JS&&arm.has_bind
+ id=arm.cond
+ start=arm.b_s
+ count=arm.b_n
+ at=view_guard.binding_byte(tree,arm.bind)
+ size=arm.bind.len
+ view_block.next_arm(v,row)
+ if nested:
+  v.put("else")
+  v.begin()
+  v.line(seen)
+ if size>0&&at==NO:
+  raw=true
+  return nested
+ name=if size>0: view_guard.saved_name(v,at,size) else: ""
+ guard=view_guard.condition(v,if lang==PY: "elif " else: "else if ",id,name,at)
+ view_guard.body(v,start,count,tail,dest,guard)
+ v.end_block()
+ nested
+
+_go_elif(use v *View,slot uint,tail bool,dest uint) uses alloc:
+ e=tree.elifs[slot]
+ id=e.cond
+ start=e.b_s
+ count=e.b_n
+ size=e.bind.len
+ at=if size==0: NO else: view_guard.binding_byte(tree,e.bind)
+ row=tree.exprs[id].line
+ view_block.next_arm(v,row)
+ view_guard.go_arm(v,"else if ",id,at,size,start,count,tail,dest)
+
+pkg go_branch(use v *View,b IfData,tail bool,dest,tmp uint) uses alloc:
+ // A nested arm cannot select the original assignment place after its parent condition.
+ if tail&&dest!=NO&&!view_place.discard_place(tree,dest):
+  selected=destination else:
+   raw=true
+   return
+  if selected.id!=dest:
+   raw=true
+   return
+ first=b.el_s
+ count=b.el_n
+ else_start=b.eb_s
+ else_count=b.eb_n
+ start=b.th_s
+ size=b.th_n
+ if tmp!=NO:
+  v.put("if !")
+  for i..names[tmp].name.len:
+   ch=names[tmp].name[i]
+   out.push_byte(ch)
+  v.begin()
+  view_block.emit_body(v,start,size,tail,dest=dest)
+  v.end_block()
+ else:
+  n=b.bind.len
+  at=if n==0: NO else: view_guard.binding_byte(tree,b.bind)
+  view_guard.go_arm(v,"if ",b.cond,at,n,start,size,tail,dest)
+ if raw: return
+ for i..count:
+  _go_elif(v,first+i,tail,dest)
+  if raw: return
+ if else_count>0: view_block.emit_else(v,else_start,else_count,tail,dest)

@@ -2,6 +2,7 @@
 """Run the VS Code reading-mode suite against the current selfhost view Wasm."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -18,10 +19,359 @@ RUNNER = "\n".join([
 ])
 
 
+# The offline reader has no SDK files. Derive its call shapes from checked signatures.
+def result_width(fn):
+    ret = fn.get("ret")
+    if not ret:
+        # Unspecialized generics can infer a result from their body.
+        return None if fn.get("type_params") else 0
+    if ret.startswith("?"):
+        return None
+    return tuple_width(ret)
+
+
+def tuple_width(ret):
+    return len(tuple_parts(ret))
+
+
+def tuple_parts(ret):
+    if not ret.startswith("("):
+        return [ret]
+    depth = 0
+    start = 1
+    parts = []
+    for i, char in enumerate(ret):
+        if char in "(<[":
+            depth += 1
+        elif char in ")>]":
+            depth -= 1
+        elif depth == 1 and char == ",":
+            parts.append(ret[start:i].strip())
+            start = i + 1
+    return [*parts, ret[start:-1].strip()]
+
+
+def result_name(fn):
+    name = fn.get("ret", "").partition("<")[0]
+    return "" if name in fn.get("type_params", ()) else name
+
+
+def iterator_shapes(modules):
+    # A cursor returns an optional from next(). A collection's iter() returns a cursor.
+    cursors = {}
+    records = {}
+    collections = []
+    for mod, module in modules.items():
+        for record in module.get("structs", []):
+            records.setdefault(record["name"], set()).add(mod)
+        for fn in module.get("fns", []):
+            owner, _, name = fn["name"].rpartition(".")
+            if not owner or fn.get("params") or fn.get("errs"):
+                continue
+            if name == "next" and fn.get("ret", "").startswith("?"):
+                item = fn["ret"][1:]
+                params = fn.get("type_params", [])
+                kind = "0"
+                if params == [item]:
+                    kind = "VALUE"
+                elif len(params) == 1 and item == f"const *{params[0]}":
+                    kind = "REF"
+                elif len(params) == 1 and item == f"const []{params[0]}":
+                    kind = "SLICE"
+                cursors[mod, owner] = tuple_width(item), kind
+            if name == "iter":
+                collections.append((mod, owner, fn))
+    owners = cursors.copy()
+    for mod, owner, fn in collections:
+        result = result_name(fn)
+        prefix, _, name = result.rpartition(".")
+        paths = records.get(name, set())
+        if not prefix:
+            if mod in paths:
+                prefix = mod
+            elif len(paths) == 1:
+                prefix, = paths
+        if (prefix, name) in cursors:
+            count, kind = cursors[prefix, name]
+            params = fn.get("type_params", [])
+            forwards = len(params) == 1 and fn["ret"] == f"{result}<{params[0]}>"
+            owners[mod, owner] = count, kind if forwards else "0"
+    return owners, records
+
+
+def sdk_functions(modules, mod, owners, records):
+    functions = [(fn, result_name(fn)) for fn in modules[mod].get("fns", [])]
+    forwarded = {}
+    for group in modules[mod].get("reexports", []):
+        if group["path"].startswith("std/"):
+            forwarded.setdefault(group["path"][4:], set()).update(group.get("items", []))
+    for target, visible in forwarded.items():
+        for name in visible:
+            if (target, name) in owners:
+                owners[mod, name] = owners[target, name]
+        # A reexported type brings its public methods along with it.
+        for fn in modules.get(target, {}).get("fns", []):
+            if fn["name"].partition(".")[0] in visible:
+                # A same-named local type cannot stand in for a hidden return type.
+                result = result_name(fn)
+                # A method can also return a type defined by the public module itself.
+                exposed = result == "str" or result in visible or records.get(result) == {mod}
+                functions.append((fn, result if exposed else ""))
+    return functions
+
+
+def grouped(names, render, limit=120):
+    # Keep each test complete, including the longest receiver prefix and result.
+    group = []
+    for name in sorted(names):
+        if group and len(render([*group, name])) > limit:
+            yield render(group)
+            group = []
+        group.append(name)
+    if group:
+        yield render(group)
+
+
+def cases(prefix, names, value):
+    return grouped(names, lambda part: f" if {prefix}name{choices(part)}: return {value}")
+
+
+def call_test(names):
+    if len(names) < 3:
+        return f"name{choices(names)}"
+    return f'_has(name,"{" ".join(names)}")'
+
+
+def dispatch(calls, factories):
+    # Each call has one width and at most one receiver. Group names with the same result.
+    widths = {(m, o, n): w for (m, o, w), names in calls.items() for n in names}
+    keys = {(m, o, n): k for (m, o, k), names in factories.items() for n in names}
+    groups = {}
+    for fn in sorted(widths.keys() | keys.keys()):
+        mod, owner, name = fn
+        result = f"({widths.get(fn, 'NO')},{keys.get(fn, 0)})"
+        groups.setdefault((mod, owner, result), []).append(name)
+    lengths = {}
+    for (mod, owner, result), names in groups.items():
+        by_owner = lengths.setdefault(len(mod), {}).setdefault(mod, {})
+        tests = by_owner.setdefault(owner, [])
+        room = 120 - len(f'    if owner=="{owner}"&&: return {result}')
+        tests.extend((test, result) for test in grouped(names, call_test, room))
+    lines = [" match mod.len:"]
+    for size, modules in sorted(lengths.items()):
+        lines.append(f"  {size}:")
+        for mod, by_owner in modules.items():
+            branches = []
+            for owner, tests in by_owner.items():
+                # Compare the receiver only once for short groups of methods.
+                choices_by_name = " elif ".join(f"{test}: {result}" for test, result in tests)
+                branch = f'owner=="{owner}": return if {choices_by_name} else: (NO,0)'
+                if len(tests) > 1 and len(branch) + len("    if ") <= 120:
+                    branches.append(branch)
+                else:
+                    branches.extend(f'owner=="{owner}"&&{t}: return {r}' for t, r in tests)
+            if len(branches) == 1 and len(mod) + len(branches[0]) + len('   if mod==""&&') <= 120:
+                lines.append(f'   if mod=="{mod}"&&{branches[0]}')
+            else:
+                lines.append(f'   if mod=="{mod}":')
+                lines.extend(f"    if {branch}" for branch in branches)
+    return [*lines, "  _: return (NO,0)", " (NO,0)", ""]
+
+
+def vector_inputs(module):
+    # Only an entire callback input of type const *T borrows a vector item.
+    args = next((s.get("type_params") for s in module.get("structs", []) if s["name"] == "Vec"), None)
+    if not args or len(args) != 1:
+        return []
+    methods = {}
+    for fn in module.get("fns", []):
+        owner, _, name = fn["name"].rpartition(".")
+        params = fn.get("params", [])
+        if owner != "Vec" or len(params) != 1:
+            continue
+        inputs, _, _ = params[0]["ty"].partition(")")
+        if not inputs.startswith("Fn("):
+            continue
+        types = inputs[3:].split(", ")
+        if all(t == f"const *{args[0]}" for t in types):
+            methods.setdefault(len(types), []).append(name)
+    return [line for n, names in sorted(methods.items()) for line in cases("", names, n)]
+
+
+def qualified_results(modules, declarations):
+    # Checked signatures can omit the result's module. Only reuse a qualifier when
+    # a single declaration in the entire import graph can supply that type.
+    paths = {m["file"]: mod for mod, m in modules.items()}
+    providers = {}
+    for module in declarations:
+        mod = paths.get(module["file"])
+        for kind in ("structs", "enums", "ifaces"):
+            for record in module.get(kind, []):
+                name = record["name"]
+                providers[name] = mod if kind == "structs" and name not in providers else None
+    for module in declarations:
+        mod = paths.get(module["file"])
+        if not mod or mod.startswith("_"):
+            continue
+        results = {}
+        for fn in module.get("fns", []):
+            method = fn["name"]
+            results[method] = fn if method not in results else None
+        for fn in modules[mod].get("fns", []):
+            decl = results.get(fn["name"])
+            if not decl or decl["line"] != fn["line"]:
+                continue
+            ty = decl.get("ret", "")
+            path, dot, name = ty.partition(".")
+            # An uninstantiated generic can retain an unresolved import alias.
+            if not dot or path == mod or fn.get("type_params"):
+                continue
+            if providers.get(name) == path and fn.get("ret") in (ty, name):
+                yield mod, fn["name"], (path, name)
+
+
+def sdk_source(modules, declarations):
+    owners, records = iterator_shapes(modules)
+    calls = {}
+    factories = {}
+    iterators = []
+    methods = set()
+    text_parts = {}
+    slices = []
+    for mod in sorted(modules):
+        if mod.startswith("_"):
+            continue
+        functions = sdk_functions(modules, mod, owners, records)
+        types = {}
+        known = {"str"}
+        parents = {}
+        for (path, name), shape in owners.items():
+            if mod == path:
+                known.add(name)
+                types.setdefault(shape, []).append(name)
+        for (count, kind), names in sorted(types.items()):
+            iterators.extend(cases(f'mod=="{mod}"&&', names, f"({count},{kind})"))
+        # An inferred receiver only needs a name if it provides a method we can project.
+        for fn, result in functions:
+            owner, _, name = fn["name"].rpartition(".")
+            ret = fn.get("ret", "").removeprefix("?")
+            if ret.startswith("("):
+                parts = tuple_parts(ret)
+                mask = sum(1 << i for i, ty in enumerate(parts) if ty == "str")
+                if mask:
+                    text_parts.setdefault((mod, owner, mask), set()).add(name)
+                    if owner:
+                        known.add(owner)
+            n = result_width(fn) if fn.get("errs") else None
+            if n is not None:
+                calls.setdefault((mod, owner, n), []).append(name)
+                if owner:
+                    known.add(owner)
+            if owner and result:
+                parents.setdefault(result, set()).add(owner)
+                if result == "str" or (mod, result) in owners:
+                    methods.add(name)
+        # A receiver may reach a fallible method or iterator through several return types.
+        pending = list(known)
+        while pending:
+            for owner in parents.get(pending.pop(), ()):
+                if owner not in known:
+                    known.add(owner)
+                    pending.append(owner)
+        for fn, result in functions:
+            owner, _, name = fn["name"].rpartition(".")
+            if result in known:
+                factories.setdefault((mod, owner, result), []).append(name)
+                if owner:
+                    continue
+                params = fn.get("type_params", [])
+                if len(params) != 1 or fn["ret"] != f"{result}<{params[0]}>":
+                    continue
+                inputs = fn.get("params", [])
+                if inputs and inputs[0]["ty"] == f"const []{params[0]}" and (mod, result) in owners:
+                    _, kind = owners[mod, result]
+                    if kind != "0":
+                        source = inputs[0]["name"]
+                        slices.append(f' if mod=="{mod}"&&name=="{fn["name"]}": return ({kind},"{source}")')
+    # Store a scalar on each binding so a receiver can survive name shadowing.
+    # All modules share one string result. Record types also need their defining module.
+    results = {(m, r) for m, _, r in factories if r != "str"}
+    types = {key: i for i, key in enumerate(sorted(results), 2)}
+    arms = [f'{i}: ("{m}","{r}")' for (m, r), i in types.items()]
+    results = [f"  {arm}," for arm in arms]
+    factories = {(m, owner, 1 if r == "str" else types[m, r]): names
+                 for (m, owner, r), names in factories.items()}
+    claimed = {(m, o, n) for (m, o, _), names in factories.items() for n in names}
+    for mod, method, target in qualified_results(modules, declarations):
+        owner, _, name = method.rpartition(".")
+        if target in types and (mod, owner, name) not in claimed:
+            factories.setdefault((mod, owner, types[target]), []).append(name)
+    fields = [line for (mod, owner, mask), names in sorted(text_parts.items())
+              for line in cases(f'mod=="{mod}"&&owner=="{owner}"&&', names, mask)]
+    lookup = ["/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-calls.",
+              "import ast: NO", "",
+              "_has(name,items str) bool:",
+              " start=0",
+              " for i..items.len:",
+              "  if items[i]!=' ': continue",
+              "  if i-start==name.len&&items[start..i]==name: return true",
+              "  start=i+1",
+              " items[start..]==name",
+              "",
+             "pkg lookup(mod,owner,name str) (uint,uint):", *dispatch(calls, factories)]
+    lines = ["/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-sdk.",
+             "import view_sdk_calls: lookup", "",
+             "pkg width(mod,owner,name str) uint:", " n,_=lookup(mod,owner,name)", " n", "",
+             "pkg receiver(key uint) (str,str):", " match key {", *results, '  _: ("","")', " }", "",
+             'pkg factory(mod,name str,owner str="") uint:', " _,key=lookup(mod,owner,name)", " key", "",
+             "pkg const TEXT=1",
+             "pkg iterable_method(name str) bool:", *cases("", methods, "true"), " false",
+             "", "pkg text_fields(mod,owner,name str) uint:", *fields, " 0",
+             "", "pkg vector_inputs(name str) uint:", *vector_inputs(modules.get("vec", {})), " 0",
+             "", "pkg const VALUE=1", "pkg const REF=2", "pkg const SLICE=3", "",
+             "pkg slice_item(mod,name str) (byte,str):", *sorted(slices), ' (0,"")', "",
+             "pkg item(mod,name str) (uint,byte):", *iterators, " (0,0)", ""]
+    return {
+        "sdk": ("view_sdk", "\n".join(lines)),
+        "calls": ("view_sdk_calls", "\n".join(lookup)),
+    }
+
+
+def choices(names):
+    return ("==" if len(names) == 1 else " in ") + ",".join(json.dumps(name) for name in sorted(names))
+
+
+def reader_sdk(qq, work, settings):
+    source = work / "sdk.qq"
+    names = sorted(p.stem for p in (ROOT / "std").glob("*.qq")
+                   if not p.name.startswith("_") and not p.stem.endswith("_test"))
+    source.write_text("".join(f"import std/{mod}\n" for mod in names), encoding="utf-8")
+    sigs = subprocess.check_output([qq, "sigs", "--pub", "--json", "--lines", source],
+                                   cwd=work, env=settings, timeout=60)
+    root = (ROOT / "std").resolve()
+    modules = {Path(m["file"]).resolve(): m for m in json.loads(sigs)["modules"]}
+    sdk = {path.stem: m for path, m in modules.items() if path.parent == root}
+    missing = set(names) - sdk.keys()
+    if missing:
+        raise RuntimeError(f"Missing SDK signatures for {sorted(missing)}")
+    # Both calls use absolute paths. Pass the checked compiler's exact file spellings.
+    files = [m["file"] for path, m in modules.items() if path != source]
+    syntax = subprocess.check_output([qq, "sigs", "--no-deps", "--json", "--lines", *files],
+                                     cwd=work, env=settings, timeout=60)
+    declarations = json.loads(syntax)["modules"]
+    if {m["file"] for m in declarations} != set(files):
+        raise RuntimeError("Incomplete SDK declaration list")
+    return sdk_source(sdk, declarations)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--node", default="node")
+    outputs = parser.add_mutually_exclusive_group()
+    for flag in ("sdk", "calls"):
+        outputs.add_argument(f"--print-{flag}", dest="output", action="store_const", const=flag,
+                             help=f"write the offline reader {flag} signatures to stdout")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-vscode-reader-") as tmp:
         work = Path(tmp).resolve()
@@ -31,6 +381,14 @@ def main():
             QQ_STD=str(ROOT / "std"),
             QQ_CACHE_DIR=str(work / "cache"),
         )
+        generated = reader_sdk(args.qq.resolve(), work, settings)
+        if args.output:
+            print(generated[args.output][1], end="")
+            return
+        for flag, (name, content) in generated.items():
+            path = ROOT / f"selfhost/src/{name}.qq"
+            if path.read_text(encoding="utf-8") != content:
+                raise RuntimeError(f"Refresh {path.name} with bench/test_vscode_reader.py --print-{flag}")
         subprocess.run(
             [args.qq.resolve(), "build", "-t", "web", "-o", out_dir, ROOT / "selfhost/src/view.qq"],
             cwd=work,

@@ -1,4 +1,4 @@
-/// Keep Go condition bindings local to the successful arm.
+/// Keep condition bindings local to the successful arm.
 import ast.*
 import view_expr.*
 import tys: scalar_by_name,T_BOOL,T_U8,T_I64
@@ -9,35 +9,196 @@ const _NONZERO=3
 const _NONNIL=4
 const _UNRESOLVED=5
 
-struct Guard: ty uint,kind byte
+struct Guard: ty,display,at,size uint,kind byte,checked bool
 
-pkg condition(use v *View,prefix str,condition uint,name str="") uses alloc:
+// Only an explicit scalar or pointer result can skip full type checking.
+pkg declared_kind(ctx const *Ctx,ty uint,go bool) ?uint:
+ if ty>=ctx.tys.len: return none
+ t=ctx.tys[ty]
+ if t.kind==TE_OPT:
+  inner=ctx.tys[t.a]
+  if !go||inner.kind in TE_PTR,TE_FNPTR,TE_SLICE||inner.kind==TE_NAMED&&pool.is_scalar_name(inner.s): return _OPTION
+ elif t.kind in TE_PTR,TE_FNPTR: return _NONNIL
+ elif t.kind==TE_NAMED:
+  k=scalar_by_name(t.s)
+  if k==T_BOOL: return _BOOL
+  if k>=T_U8&&k<=T_I64: return _NONZERO
+ none
+
+pkg checked_kind(sm const *tys.Sema,ty uint,go bool) uint:
+ t=sm.tys[ty]
+ if t.kind==tys.K_BOOL: return _BOOL
+ if t.kind in tys.K_INT,tys.K_ENUM: return _NONZERO
+ if t.kind in tys.K_PTR,tys.K_FNPTR: return _NONNIL
+ if sm.is_opt(ty):
+  if !go: return _OPTION
+  if sm.tys[t.a].kind in tys.K_BOOL,tys.K_INT,tys.K_FLOAT,tys.K_PTR,tys.K_FNPTR,tys.K_STR,tys.K_SLICE: return _OPTION
+ NO
+
+// Only actual guard sites can request another pass. Local initializers
+// also call _input while collecting facts for later identifier guards.
+_named(use v *View,id,at uint) Guard:
+ guard=_input(v,id)
+ if at==NO: return guard
+ if guard.kind!=0:
+  // Preserve the syntax pass's answer for the single-import resolver.
+  if tree.imports.len==1: facts.guards.set(at,guard.kind)
+  return guard
+ if kind=facts.guards.get(at):
+  if kind==NO:
+   raw=true
+   return guard
+  return Guard{ty=NO kind=kind as byte checked=true}
+ need_guards=true
+ guard
+
+// A Python assignment expression binds throughout the function. Even an
+// implicit module name used outside this arm must keep its original meaning.
+_display(use v *View,name str,id uint) uint uses alloc:
+ if lang!=PY||name.len==0||name=="$v": return 0
+ source_names.push(view_names.generated(v,"qq_option",id))
+ source_names.len
+
+_display_word(use v *View,name str,slot uint,at uint=NO) uses alloc:
+ if at==NO: at=binding_byte(tree,name)
+ view_names.put_temp(v,slot-1,at,name.len)
+
+pkg renamed(use v *View,name str) bool uses alloc:
+ if local=v.binding(name):
+  if local.display>0:
+   _display_word(v,name,local.display)
+   return true
+ false
+
+// A present optional can contain false or zero. Test its tag before looking at the payload.
+pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO) Guard uses alloc:
+ guard=Guard{}
+ if name.len>0&&name!="$v":
+  if at==NO: at=binding_byte(tree,name)
+  guard=_named(v,condition,at)
+  if guard.kind==0||at==NO:
+   raw=true
+   v.begin()
+   return Guard{}
+  guard.at=at
+  guard.size=name.len
+ // Evaluate the JavaScript initializer before introducing the local.
  if lang==JS&&name.len>0:
+  tmp=view_names.generated(v,"qq_option",condition)
   v.put("const ")
-  v.put(name)
+  if name=="_": view_sites.word(v,name,tmp,at) else: v.put(tmp)
   v.put(" = ")
   v.expr(condition)
   v.line(seen)
-  v.put("if (");v.put(name);v.put(" !== null)")
- else:
-  v.put(prefix)
-  if lang==JS: v.put("(")
-  if name.len>0:
-   if lang==PY: v.put("(")
-   v.put(name);v.put(" := ")
-  v.hint(view_layout.CONDITION);v.expr(condition);v.hint(view_layout.END)
-  if name.len>0:
-   if lang==PY: v.put(") is not None")
-   else {v.put("; ");v.put(name);v.put(" != nil")}
-  if lang==JS: v.put(")")
+  v.put("if (")
+  v.put(tmp)
+  if guard.kind==_NONZERO: v.put(" !== 0")
+  elif guard.kind!=_BOOL: v.put(" !== null")
+  v.put(")")
+  v.begin()
+  if name!="_":
+   v.line(seen)
+   v.put("let ")
+   if binding_safe(v,name):
+    if view_names.js_reserved(name): out.push_byte('$')
+    view_sites.word(v,name,name,at)
+   else:
+    source_names.push(view_names.generated(v,"qq_guard",condition))
+    guard.display=source_names.len
+    _display_word(v,name,guard.display,at)
+   v.put(" = ")
+   v.put(tmp)
+  return guard
+ slot=_display(v,name,condition)
+ v.put(prefix)
+ if lang==JS: v.put("(")
+ if name.len>0:
+  if lang==PY: v.put("(")
+  if slot==0: v.put(name) else: _display_word(v,name,slot,at)
+  v.put(" := ")
+ v.hint(view_layout.CONDITION)
+ v.expr(condition)
+ v.hint(view_layout.END)
+ if name.len>0:
+  if lang==PY:
+   v.put(")")
+   if guard.kind==_NONZERO: v.put(" != 0")
+   elif guard.kind!=_BOOL: v.put(" is not None")
+  else {
+   v.put("; ")
+   v.put(name)
+   v.put(" != nil")
+  }
+ if lang==JS: v.put(")")
  v.begin()
+ guard.display=slot
+ guard
 
-_type(use v *View,ty uint,scalar bool=true) Guard:
+pkg body(use v *View,start,count uint,tail bool,dest uint,guard Guard) uses alloc:
+ mark=names.len
+ outer=guard_aliases
+ if guard.size>0:
+  if guard.at>=src.len||guard.size>src.len-guard.at:
+   raw=true
+   return
+  name=saved_name(v,guard.at,guard.size)
+  if guard.display>0: guard_aliases=true
+  entry=Binding{=name ty=if guard.kind==0: NO else: guard.ty display=guard.display}
+  if guard.kind in _BOOL,_NONZERO:
+   entry.guard_kind=guard.kind
+   entry.guard_ty=guard.ty
+  names.push(entry)
+ view_block.emit_body(v,start,count,tail,dest=dest)
+ names.truncate(mark)
+ guard_aliases=outer
+
+// Reevaluate the test before bringing the successful value into scope.
+_go_loop(use v *View,s Stmt) Guard uses alloc:
+ at=binding_byte(tree,s.s)
+ guard=_named(v,s.a,at)
+ v.put("for")
+ v.begin()
+ v.line(seen)
+ if guard.kind==0||at==NO||!_go_safe(v,s.s,guard):
+  raw=true
+  return Guard{}
+ slot=source_names.len
+ _head(v,"",s.a,at,s.s.len,slot,guard,loop=true)
+ if raw: return Guard{}
+ v.line(seen)
+ v.put("break")
+ v.end_block()
+ if s.s=="_": return Guard{}
+ v.line(seen)
+ view_scope.synthetic(v,s.s)
+ v.put(if guard.kind==_OPTION: " := *" else: " := ")
+ view_names.put_temp(v,slot)
+ v.line(seen)
+ v.put("_ = ")
+ view_scope.synthetic(v,s.s)
+ guard.at=at
+ guard.size=s.s.len
+ guard
+
+pkg loop(use v *View,s Stmt) Guard uses alloc:
+ cond=tree.exprs[s.a]
+ if lang==JS&&s.flag:
+  v.put("while (true)")
+  v.begin()
+  v.line(seen)
+  return condition(v,"if ",s.a,s.s)
+ if lang==GO&&s.flag: return _go_loop(v,s)
+ if lang==GO&&cond.kind==EK_BOOL&&cond.flag:
+  v.put("for")
+  v.begin()
+  return Guard{}
+ condition(v,if lang==GO: "for " else: "while ",s.a,s.s)
+
+_type(use v *View,ty uint) Guard:
  with tree
  if ty>=tys.len: return Guard{}
  t=tys[ty]
  if t.kind==TE_OPT: return Guard{ty=t.a kind=_OPTION}
- if !scalar: return Guard{}
  if t.kind in TE_PTR,TE_FNPTR: return Guard{=ty kind=_NONNIL}
  if t.kind!=TE_NAMED: return Guard{}
  k=scalar_by_name(t.s)
@@ -67,11 +228,20 @@ _bound(use v *View,ty,known uint,kind byte) Guard:
 _ident(use v *View,id uint,e Expr) Guard:
  if b=v.binding(e.s): return _bound(v,b.ty,b.guard_ty,b.guard_kind)
  ty=view_names.expr_type(v,id)
- _type(v,ty,scalar=false)
+ _type(v,ty)
 
 _input(use v *View,id uint) Guard:
  with tree
  e=exprs[id]
+ if e.kind==EK_TRY:
+  // An identifier loses its optional tag. A call can infer errors from its
+  // body and still return an optional, so let the checker decide that case.
+  source=exprs[e.a]
+  if source.kind==EK_IDENT:
+   parent=_ident(v,e.a,source)
+   if parent.kind==_OPTION: return _type(v,parent.ty)
+  if source.kind==EK_INDEX&&source.flag: return _type(v,view_names.expr_type(v,e.a))
+  return Guard{}
  if e.kind==EK_CALL:
   known=_call(v,e)
   if known.kind!=0: return known
@@ -82,9 +252,10 @@ _input(use v *View,id uint) Guard:
  if e.kind==EK_IDENT: return _ident(v,id,e)
  if e.kind==EK_INDEX&&e.flag: return Guard{ty=view_names.expr_type(v,id) kind=_OPTION}
  if view_go.predicate(e): return Guard{ty=NO kind=_BOOL}
+ if e.kind in EK_INT,EK_CHAR: return Guard{ty=NO kind=_NONZERO}
  if e.kind in EK_CAST,EK_DEREF,EK_FIELD,EK_INDEX:
   ty=view_names.expr_type(v,id)
-  return _type(v,ty,e.kind==EK_CAST||e.kind==EK_DEREF)
+  return _type(v,ty)
  Guard{}
 
 _named_local(ctx const *Ctx,name str,id uint) bool:
@@ -94,14 +265,14 @@ _named_local(ctx const *Ctx,name str,id uint) bool:
 pkg needs_local_facts(ctx const *Ctx) bool:
  for branch in ctx.ifs: if branch.has_bind&&_named_local(ctx,branch.bind,branch.cond): return true
  for arm in ctx.elifs: if arm.has_bind&&_named_local(ctx,arm.bind,arm.cond): return true
+ for s in ctx.stmts: if s.kind==SK_WHILE&&s.flag&&_named_local(ctx,s.s,s.a): return true
  false
 
-// Resolve a call or checked index before later declarations can change its meaning.
+// Remember the initializer's guard type before another declaration can hide it.
 pkg local_guard(use v *View,id uint) Guard:
- e=tree.exprs[id]
- if e.kind!=EK_CALL&&!(e.kind==EK_INDEX&&e.flag): return Guard{}
  guard=_input(v,id)
- if guard.kind==0: Guard{kind=_UNRESOLVED} else: guard
+ if guard.kind!=0: return guard
+ if tree.exprs[id].kind in EK_CALL,EK_TRY: Guard{kind=_UNRESOLVED} else: Guard{}
 
 pkg default_arm(ctx const *Ctx,b IfData,i uint) Elif:
  if i!=0: return ctx.elifs[b.el_s+i-1]
@@ -143,37 +314,48 @@ _plain_payload(ctx const *Ctx,rows const *sigs.LineIdx,id uint,budget *uint) boo
   return true
  false
 
-// Go shares a namespace for local values, types, and predeclared names.
+// A local can hide a generated reference to a type or import.
 pkg binding_safe(use v const *View,name str) bool:
  if name=="_": return true
  if name==fields_of||view_names.signature_parameter(tree,current_fn,name)||pool.is_scalar_name(name): return false
  if name==method_self&&current_fn<tree.fndecls.len&&tree.fndecls[current_fn].recv.len>0: return false
+ for item in tree.imports: if import_alias(item)==name: return false
+ for item in tree.imp_items: if item.name==name: return false
+ for d in tree.decls: if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_ERRALIAS&&d.name==name: return false
+ if lang!=GO: return view_optional_inline.target_name(name,lang)
  if name in "nil","true","false","string","error","any","comparable","rune","uintptr": return false
  if name in "float32","float64","int8","int16","int32","int64","uint8","uint16","uint32","uint64": return false
  if name in "complex64","complex128","append","cap","clear","close","complex","copy","delete","imag": return false
  if name in "len","make","max","min","new","panic","print","println","real","recover","iota": return false
  if name in "Optional","Tuple","qq","choose","tuple","onError": return false
  if name in "auto","trust","trust_arena","unwrap_or_trap","unwrap_or_return","require_some": return false
- for item in tree.imports: if import_alias(item)==name: return false
- for item in tree.imp_items: if item.name==name: return false
- for d in tree.decls: if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_ERRALIAS&&d.name==name: return false
  true
 
-_head(use v *View,prefix str,id,start,size,slot uint,guard Guard) uses alloc:
+_go_safe(use v *View,name str,guard Guard) bool:
+ if !binding_safe(v,name): return false
+ budget=32
+ if guard.kind==_OPTION&&!guard.checked&&!_plain_payload(tree,&idx,guard.ty,&budget): return false
+ if guard.kind in _OPTION,_NONNIL&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")): return false
+ true
+
+_head(use v *View,prefix str,id,start,size,slot uint,guard Guard,loop bool=false) uses alloc:
  stem=if guard.kind==_OPTION: "qq_option" else: "qq_guard"
- source_names.push(view_names.generated(v,stem,id))
+ source_names.push(view_names.generated(v,stem,if loop: seen else: id))
  first=view_sites.on_row(v,start,seen)
  v.put(prefix)
  view_names.put_temp(v,slot,if first: start else: NO,size)
  v.put(" := ")
  v.hint(view_layout.CONDITION);v.expr(id);v.hint(view_layout.END)
- v.put("; ")
+ if loop:
+  v.line(seen)
+  v.put(if guard.kind==_BOOL: "if !" else: "if ")
+ else: v.put("; ")
  // A postfix binder can be on the closing row of a continued condition.
  if first: view_names.put_temp(v,slot)
  elif view_sites.on_row(v,start,seen): view_names.put_temp(v,slot,start,size)
  else {raw=true;return}
- if guard.kind==_NONZERO: v.put(" != 0")
- elif guard.kind!=_BOOL: v.put(" != nil")
+ if guard.kind==_NONZERO: v.put(if loop: " == 0" else: " != 0")
+ elif guard.kind!=_BOOL: v.put(if loop: " == nil" else: " != nil")
  v.begin()
 
 _bind(use v *View,name str,slot uint,guard Guard) uses alloc:
@@ -185,24 +367,39 @@ _bind(use v *View,name str,slot uint,guard Guard) uses alloc:
  v.put(name)
  names.push(Binding{=name ty=guard.ty initial=NO})
 
+// A let binding names the tested value on the declaration.
+pkg statement_input(ctx const *Ctx,s Stmt,go bool) uint:
+ if s.kind==SK_WHILE&&s.flag: return s.a
+ if !go||s.kind!=SK_DECL||s.a!=NO||s.s=="$discard": return NO
+ // The checker also inserts declarations when a value needs cleanup.
+ if s.b>=ctx.exprs.len||!view_block.optional_exit(ctx,ctx.exprs[s.b]): return NO
+ ctx.ifs[ctx.exprs[s.b].a].cond
+
+// A checked import can establish presence without a local type node.
+pkg checked_option(use v *View,name str) ?uint:
+ at=binding_byte(tree,name)
+ if at==NO: return none
+ if kind=facts.guards.get(at): return if kind==_OPTION: NO else: none
+ need_guards=true
+ none
+
 pkg binding_byte(ctx const *Ctx,name str) uint:
  suggest.name_start(ctx,Expr{s=name}) ??NO
 
-_saved_name(use v *View,at,size uint) str uses alloc:
+pkg saved_name(use v *View,at,size uint) str uses alloc:
  copy=str.buf_from(src[at..at+size])
  text_pool.take(&copy)
 
-_go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uint) uses alloc:
+pkg go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uint) uses alloc:
  if size==0:
   condition(v,prefix,id)
   view_block.emit_body(v,start,count,tail,dest=dest);v.end_block();return
  if at==NO||at>src.len||size>src.len-at {raw=true;return}
- name=_saved_name(v,at,size)
- guard=_input(v,id)
- if guard.kind==0||!binding_safe(v,name) {raw=true;return}
- budget=32
- if guard.kind==_OPTION&&!_plain_payload(tree,&idx,guard.ty,&budget) {raw=true;return}
- if guard.kind in _OPTION,_NONNIL&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
+ name=saved_name(v,at,size)
+ guard=_named(v,id,at)
+ if guard.kind==0||!_go_safe(v,name,guard):
+  raw=true
+  return
  slot=source_names.len
  _head(v,prefix,id,at,size,slot,guard)
  if raw: return
@@ -213,43 +410,6 @@ _go_arm(use v *View,prefix str,id,at,size,start,count uint,tail bool,dest uint) 
  view_block.emit_body(v,start,count,tail,dest=dest)
  names.truncate(mark);v.end_block()
 
-_go_elif(use v *View,slot uint,tail bool,dest uint) uses alloc:
- e=tree.elifs[slot]
- id=e.cond
- start=e.b_s
- count=e.b_n
- size=e.bind.len
- at=if size==0: NO else: binding_byte(tree,e.bind)
- row=tree.exprs[id].line
- view_block.next_arm(v,row)
- _go_arm(v,"else if ",id,at,size,start,count,tail,dest)
-
-pkg go_branch(use v *View,b IfData,tail bool,dest,tmp uint) uses alloc:
- // A nested arm cannot select the original assignment place after its parent condition.
- if tail&&dest!=NO&&!_discard_place(tree,dest):
-  selected=destination else {raw=true;return}
-  if selected.id!=dest {raw=true;return}
- first=b.el_s
- count=b.el_n
- else_start=b.eb_s
- else_count=b.eb_n
- start=b.th_s;size=b.th_n
- if tmp!=NO:
-  v.put("if !")
-  for i..names[tmp].name.len:
-   ch=names[tmp].name[i]
-   out.push_byte(ch)
-  v.begin()
-  view_block.emit_body(v,start,size,tail,dest=dest);v.end_block()
- else:
-  n=b.bind.len;at=if n==0: NO else: binding_byte(tree,b.bind)
-  _go_arm(v,"if ",b.cond,at,n,start,size,tail,dest)
- if raw: return
- for i..count:
-  _go_elif(v,first+i,tail,dest)
-  if raw: return
- if else_count>0: view_block.emit_else(v,else_start,else_count,tail,dest)
-
 pkg has_binding(ctx const *Ctx,b IfData,name str) bool:
  if b.has_bind&&(name.len==0||b.bind==name): return true
  for i..b.el_n:
@@ -257,66 +417,10 @@ pkg has_binding(ctx const *Ctx,b IfData,name str) bool:
   if arm.has_bind&&(name.len==0||arm.bind==name): return true
  false
 
-// The destination is introduced after the branch in qq.
-pkg fresh_place(use v const *View,dest,branch uint) bool:
- if !has_binding(tree,tree.ifs[branch],""): return true
- name=tree.exprs[dest].s
- if !binding_safe(v,name): return false
- for m in tree.imports: if m.kind==IK_ALL: return false
- for d in tree.decls: if d.kind in DK_CONST,DK_EXTERN&&d.name==name: return false
- for f in tree.fndecls: if f.recv.len==0&&f.name==name: return false
- true
-
-_discard_place(ctx const *Ctx,id uint) bool:
- e=ctx.exprs[id]
- e.kind==EK_IDENT&&e.s=="_"
-
-_destination(use v *View,dest,branch uint) bool:
- if lang!=GO||_discard_place(tree,dest): return false
- if d=destination: if d.id==dest: return false
- has_binding(tree,tree.ifs[branch],"")
-
-// A direct value arm uses the captured place. Nested control flow may exit without storing.
-_direct_value(ctx const *Ctx,start,count uint) bool:
- if count==0: return false
- with ctx
- st=stmts[ids[start+count-1]]
- if st.kind!=SK_EXPR: return false
- e=exprs[st.a]
- if e.kind in EK_IF,EK_MATCH,EK_CATCH: return false
- !(e.kind==EK_CALL&&exprs[e.a].kind==EK_IDENT&&exprs[e.a].s=="trap"&&ctx.explicit_args(&e)==0)
-
-_written(ctx const *Ctx,b IfData,fallback bool) bool:
- if _direct_value(ctx,b.th_s,b.th_n)||fallback&&_direct_value(ctx,b.eb_s,b.eb_n): return true
- for i..b.el_n:
-  arm=ctx.elifs[b.el_s+i]
-  if _direct_value(ctx,arm.b_s,arm.b_n): return true
- false
-
-pkg struct Place: mark uint,saved ?Destination,selected bool
-
-// Arm declarations can hide the destination even when the guard binds a different name.
-// Select the original place before evaluating the condition.
-pkg select_place(use v *View,dest,id uint,declared bool,fallback bool=true) Place uses alloc:
- line=tree.exprs[id].line;branch=tree.exprs[id].a
- if !_destination(v,dest,branch):
-  view_place.branch_row(v,line,declared);return Place{}
- tmp=view_names.generated(v,"qq_dest",id)
- ty=view_names.expr_type(v,dest)
- if declared: v.line(seen)
- v.put(tmp);v.put(" := ")
- first=sites.len;view_place.address(v,dest)
- if declared: sites.truncate(first)
- // The address is evaluated even when all arms exit.
- if !_written(tree,tree.ifs[branch],fallback):
-  v.line(seen);v.put("_ = ");out.push(tmp)
- mark=names.len;saved=destination
- names.push(Binding{name=tmp =ty});destination=Destination{id=dest slot=mark}
- view_place.branch_row(v,line,true)
- Place{=mark =saved selected=true}
-
-pkg restore_place(use v *View,p Place):
- if p.selected {names.truncate(p.mark);destination=p.saved}
+// A range value and a sequence index are integers even without a type annotation.
+pkg index_binding(b *Binding):
+ b.guard_kind=_NONZERO
+ b.guard_ty=NO
 
 _same_guard_type(use v *View,a,b uint) bool:
  with tree
@@ -331,6 +435,8 @@ pkg reassign_local(use v *View,slot,id uint):
  item=names[slot]
  if item.written_type||item.origin==0&&item.ty<tree.tys.len: return
  current=_bound(v,item.ty,item.guard_ty,item.guard_kind);next=_input(v,id)
+ // A literal can have a known test without a type node.
+ if current.kind in _BOOL,_NONZERO&&current.kind==next.kind: return
  if current.kind==0||next.kind!=current.kind||!_same_guard_type(v,current.ty,next.ty):
   next=Guard{ty=NO kind=_UNRESOLVED}
  names[slot].guard_ty=next.ty;names[slot].guard_kind=next.kind

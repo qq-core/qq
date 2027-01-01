@@ -31,17 +31,20 @@ pkg target_known(use v *View,name str) bool:
  false
 
 // A mixed destructuring assignment needs a separate declaration for new names.
-pkg bind_targets(use v *View,start,count uint,separate bool=true) bool uses alloc:
- with tree
+pkg bind_targets(use v *View,start,count uint,separate bool=true,source uint=NO) bool uses alloc:
+ text=if lang==GO&&source!=NO: view_item.text_fields(v,source) else: 0
  fresh=false
  for j..count:
+  with tree
   name=strs[start+j]
   if name=="_": continue
   if target_known(v,name):
    if lang==PY&&has_name(py_captures.as_slice(),name): py_nonlocals.push(name)
    continue
   if lang==JS&&separate {v.put(if fresh: ", " else: "let ");v.put(name)}
-  names.push(Binding{name=name ty=NO});fresh=true
+  kind=if j<64&&text&(1<<j)!=0: view_loop.GO_TEXT else: 0
+  names.push(Binding{name=name ty=NO iteration=kind})
+  fresh=true
  if lang==JS&&separate&&fresh: v.line(seen)
  fresh
 
@@ -54,6 +57,7 @@ pkg targets(use v *View,start,count uint,prefix str="") uses alloc:
  for j..count:
   if j>0: v.put(", ")
   name=strs[start+j]
+  if guard_aliases&&view_guard.renamed(v,name): continue
   if lang!=JS||name!="_": v.put(name)
  if lang==JS: v.put("]")
 
@@ -271,9 +275,10 @@ _branch(use v *View,st Stmt,arm CatchArm,callee uint) uses alloc:
  tuple_value(v,value.a)
 
 _render(use v *View,st Stmt,e Expr):
- with tree
  // Keep the source names on the destructuring assignment itself.
- mark=sites.len;fresh=bind_targets(v,st.a,st.b);sites.truncate(mark)
+ mark=sites.len
+ fresh=bind_targets(v,st.a,st.b,source=e.a)
+ sites.truncate(mark)
  known_err=v.known(go_err)
  if lang==GO&&!known_err: names.push(Binding{name=go_err ty=NO})
  if lang!=GO:
@@ -286,9 +291,13 @@ _render(use v *View,st Stmt,e Expr):
  if lang!=GO: v.end_block()
  if lang==JS:
   v.put(" catch")
-  if e.c>1||carms[e.b].tag_n>0 {v.put(" (");v.put(js_err);v.put(")")}
+  if e.c>1||tree.carms[e.b].tag_n>0:
+   v.put(" (")
+   out.push(js_err)
+   v.put(")")
   v.begin()
  for i..e.c:
+  with tree
   arm=carms[e.b+i]
   branch=view_catch.header(v,arm,i,arm.bind)
   if !arm.is_payload: v.before(stmts[ids[arm.b_s]].line)

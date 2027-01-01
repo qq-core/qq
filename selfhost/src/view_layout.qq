@@ -146,6 +146,8 @@ pkg locate(tokens const *Vec<tok.Tok>,start,lo uint) uint:
   if tokens[k].start<start: lo=k+1
   else: hi=k
  while lo<hi&&tokens[lo].start<start: lo++
+ // A zero-width dedent can share the next token's first byte.
+ while lo<tokens.len&&tokens[lo].start==start&&tokens[lo].len==0: lo++
  lo
 
 // Split intact source spans into editor tokens after layout.
@@ -216,12 +218,13 @@ _link_at(links const []tok.LinkSpan,start uint) uint:
   else: hi=mid
  lo
 
-pkg inner_kind(links const []tok.LinkSpan,start,size uint) byte:
+// A decoded string can have a different width from its spelling.
+pkg inner_token(links const []tok.LinkSpan,start,size uint) ?tok.LinkSpan:
  i=_link_at(links,start)
  while i<links.len&&links[i].start==start:
-  if links[i].len==size: return links[i].kind
+  if links[i].len==size||links[i].kind==tok.TK_STR: return links[i]
   i++
- tok.TK_EOF
+ none
 
 _raw_width(literal str,prefix uint) uint:
  width=literal.len

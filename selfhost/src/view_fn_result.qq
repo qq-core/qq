@@ -33,6 +33,53 @@ pkg inferred(ctx const *Ctx,f FnDecl) uint:
   if !_failure(ctx,stmts[ids[f.body_s+i]]): return NO
  ty
 
+// A direct field belongs to the method's receiver, even when the caller shadows it.
+pkg method_type(ctx const *Ctx,di uint) uint:
+ with ctx
+ f=&fndecls[di]
+ if f.ret!=NO||f.recv.len==0||f.body_n!=1||f.par_n!=0||f.tp_n!=0||f.rtp_n!=0: return f.ret
+ st=stmts[ids[f.body_s]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a>=exprs.len: return NO
+ e=exprs[st.a]
+ if e.kind in EK_CAST,EK_STRUCT: return e.a
+ if e.kind==EK_FIELD:
+  base=exprs[e.a]
+  if base.kind!=EK_IDENT||base.s!="self": return NO
+ elif e.kind!=EK_IDENT||e.s=="self": return NO
+ view_member.record_field(ctx,f.recv,e.s)
+
+// Resolve the receiver once for both methods and callable fields.
+pkg call_type(use v *View,e Expr) uint:
+ with tree
+ callee=exprs[e.a]
+ sig=NO
+ if callee.kind==EK_FIELD:
+  base=view_names.expr_type(v,callee.a)
+  di=view_names.declaration(v,e,base)
+  if di!=NO: return method_type(tree,di)
+  if callee.s=="take"&&base<tys.len:
+   ty=base
+   if tys[ty].kind==TE_PTR: ty=tys[ty].a
+   if ty<tys.len:
+    t=tys[ty]
+    if view_names.go_vec_type_element(tree,ty)!=NO: return ty
+    if t.kind==TE_NAMED&&t.s=="Buf":
+     for d in decls: if d.kind==DK_STRUCT&&d.name=="Buf": return NO
+     return ty
+    if t.kind==TE_QUAL&&t.s2=="Buf"&&view_names.std_module(v,t.s,t.s2)=="str": return ty
+  target=exprs[callee.a]
+  if target.kind==EK_IDENT&&view_names.explicit_self(v,target.s):
+   sig=view_member.record_field(tree,fndecls[current_fn].recv,callee.s)
+  elif base<tys.len: sig=view_member.field_type(v,base,callee.s)
+ else:
+  di=view_names.declaration(v,e)
+  if di!=NO:
+   ret=method_type(tree,di)
+   if args=view_specialize.call(v,e): return view_specialize.resolve(tree,args,ret)
+   return ret
+  sig=view_names.expr_type(v,e.a)
+ if sig<tys.len&&tys[sig].kind in TE_CLOSURE,TE_FNPTR: tys[sig].c else: NO
+
 pkg declared(ctx const *Ctx,ret uint) uint:
  if sigs.is_void_te(ctx,ret): return 0
  t=ctx.tys[ret]

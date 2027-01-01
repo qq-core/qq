@@ -5,7 +5,7 @@ import view_chain
 
 // A bare call cannot be an assignment target. Pointer slot zero names the same place.
 place(use v *View,id uint) uses alloc:
- if d=destination: if d.id==id: return indirect(v,names[d.slot].name)
+ if d=destination: if d.id==id: return selected(v,d)
  e=tree.exprs[id]
  if lang==PY&&e.kind==EK_IDENT:
   if has_name(py_captures.as_slice(),e.s): py_nonlocals.push(e.s)
@@ -81,8 +81,9 @@ pkg js_choice(use v *View,st Stmt) uses alloc:
  if seen<idx.offs.len&&value.end as uint>idx.offs[seen] {raw=true;return}
  if b.el_n!=0||b.th_n!=1||b.eb_n!=1||view_scope.implicit(v) {raw=true;return}
  // The payload must stay distinct from the helpers used by the selected value.
- if b.bind in "Math","byte","byteLength","byteAt","zero","TextEncoder","globalThis","qq" {raw=true;return}
- if b.bind in "view","bitnot","onError","require_some","unwrap_or_return" {raw=true;return}
+ if !view_guard.binding_safe(v,b.bind):
+  raw=true
+  return
  yes=stmts[ids[b.th_s]];no=stmts[ids[b.eb_s]]
  if yes.kind!=SK_EXPR||no.kind!=SK_EXPR||yes.line!=seen||no.line!=seen {raw=true;return}
  if exprs[b.cond].line!=seen||exprs[yes.a].line!=seen||exprs[no.a].line!=seen {raw=true;return}
@@ -138,6 +139,35 @@ pkg js_choice(use v *View,st Stmt) uses alloc:
  _js_store(v,array,index,no,typ.a)
  v.end_block();v.end_block()
 
+// A returned array is a value. A returned slice still refers to its elements.
+_temporary_value(use v *View,id uint) bool:
+ with tree
+ at=id
+ while at<exprs.len:
+  e=exprs[at]
+  if e.kind==EK_STRUCT: return at!=id
+  if e.kind in EK_CALL,EK_CAST,EK_TRY: return true
+  if !(e.kind in EK_FIELD,EK_INDEX)||e.a>=at: return false
+  owner=view_names.expr_type(v,e.a)
+  if owner>=tys.len||tys[owner].kind==TE_PTR: return false
+  if e.kind==EK_INDEX&&tys[owner].kind!=TE_ARRAY: return false
+  at=e.a
+ false
+
+// Go infers the concrete type of a returned value, including nested type arguments.
+pkg method_address(use v *View,id uint) uses alloc:
+ if !_temporary_value(v,id):
+  v.put("&")
+  v.expr(id,11)
+  return
+ if go_receiver.len==0:
+  name=view_names.generated(v,"qq_receiver",0)
+  go_receiver=name
+ out.push(go_receiver)
+ v.put("(")
+ v.expr(id)
+ v.put(")")
+
 pkg address(use v *View,id uint) uses alloc:
  e=tree.exprs[id]
  if e.kind==EK_DEREF: v.expr(e.a)
@@ -147,11 +177,17 @@ pkg address(use v *View,id uint) uses alloc:
 _save(use v *View,id uint) uses alloc:
  out.push(place_slot);v.put(" = ");address(v,id);v.line(seen)
 
-pkg indirect(use v *View,slot ?str=none) uses alloc:
- if lang==GO: v.put("*")
- if name=slot: v.put(name)
- else: out.push(place_slot)
- if lang!=GO: v.put("[0]")
+// Both a guard and an optional fallback save their destination in names.
+pkg selected(use v *View,d Destination) uses alloc: indirect(v,d.slot,d.direct)
+
+pkg indirect(use v *View,slot uint=NO,direct bool=false) uses alloc:
+ if !direct&&lang==GO: v.put("*")
+ if slot==NO: out.push(place_slot)
+ else:
+  for i..names[slot].name.len:
+   ch=names[slot].name[i]
+   out.push_byte(ch)
+ if !direct&&lang!=GO: v.put("[0]")
 
 // qq reads the scalar only after evaluating the right-hand side.
 update(use v *View,st Stmt,op str) uses alloc:
@@ -166,10 +202,15 @@ update(use v *View,st Stmt,op str) uses alloc:
 through(use v *View,st Stmt) uses alloc:
  _save(v,st.a);indirect(v);v.put(" = ");v.expr(st.c)
 
-missing(use v *View,condition uint,name str,source str="") uses alloc:
+missing(use v *View,condition uint,name str,source str="",propagate bool=false) uses alloc:
  if lang==JS: v.put("const ")
  if source.len>0: view_sites.word(v,source,name) else: v.put(name)
- v.put(if lang==GO: " := " else: " = ");v.expr(condition);v.line(seen)
+ if propagate: view_try.bind_result(v,tree.exprs[condition].a)
+ else {
+  v.put(if lang==GO: " := " else: " = ")
+  v.expr(condition)
+ }
+ v.line(seen)
  v.put(if lang==JS: "if (" else: "if ");v.put(name)
  v.put(v.style(" is None"," === null)"," == nil"));v.begin()
 
@@ -198,3 +239,116 @@ pkg branch_row(use v *View,row uint,declared bool) uses alloc:
   if row_start>0: row_start--
   out.truncate(row_start);lines.truncate(lines.len-1)
  v.before(row);v.line(seen)
+
+// The destination is introduced after the branch in qq.
+pkg fresh_place(use v const *View,dest,branch uint) bool:
+ if !view_guard.has_binding(tree,tree.ifs[branch],""): return true
+ name=tree.exprs[dest].s
+ if !view_guard.binding_safe(v,name): return false
+ for m in tree.imports: if m.kind==IK_ALL: return false
+ for d in tree.decls: if d.kind in DK_CONST,DK_EXTERN&&d.name==name: return false
+ for f in tree.fndecls: if f.recv.len==0&&f.name==name: return false
+ true
+
+pkg discard_place(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ e.kind==EK_IDENT&&e.s=="_"
+
+_destination(use v *View,dest,branch uint) bool:
+ if lang!=GO||discard_place(tree,dest): return false
+ if d=destination: if d.id==dest: return false
+ view_guard.has_binding(tree,tree.ifs[branch],"")
+
+// A direct value arm uses the captured place. Nested control flow may exit without storing.
+_direct_value(ctx const *Ctx,start,count uint) bool:
+ if count==0: return false
+ with ctx
+ st=stmts[ids[start+count-1]]
+ if st.kind!=SK_EXPR: return false
+ e=exprs[st.a]
+ if e.kind in EK_IF,EK_MATCH,EK_CATCH: return false
+ !(e.kind==EK_CALL&&exprs[e.a].kind==EK_IDENT&&exprs[e.a].s=="trap"&&ctx.explicit_args(&e)==0)
+
+_written(ctx const *Ctx,b IfData,fallback bool) bool:
+ if _direct_value(ctx,b.th_s,b.th_n)||fallback&&_direct_value(ctx,b.eb_s,b.eb_n): return true
+ for i..b.el_n:
+  arm=ctx.elifs[b.el_s+i]
+  if _direct_value(ctx,arm.b_s,arm.b_n): return true
+ false
+
+pkg struct Place: mark uint,saved ?Destination,selected bool
+
+// Arm declarations can hide the destination even when the guard binds a different name.
+// Select the original place before evaluating the condition.
+pkg select_place(use v *View,dest,id uint,declared bool,fallback bool=true) Place uses alloc:
+ line=tree.exprs[id].line
+ branch=tree.exprs[id].a
+ if !_destination(v,dest,branch):
+  // A parenthesized if can start after the destination and its comment.
+  if !declared&&line>seen&&lang!=GO:
+   with tree
+   captured=arm_place(v,dest,ifs[branch],line)
+   if captured.selected: return captured
+  branch_row(v,line,declared)
+  return Place{}
+ tmp=view_names.generated(v,"qq_dest",id)
+ ty=view_names.expr_type(v,dest)
+ if declared: v.line(seen)
+ v.put(tmp)
+ v.put(" := ")
+ first=sites.len
+ address(v,dest)
+ if declared: sites.truncate(first)
+ // The address is evaluated even when all arms exit.
+ if !_written(tree,tree.ifs[branch],fallback):
+  v.line(seen)
+  v.put("_ = ")
+  out.push(tmp)
+ mark=names.len
+ saved=destination
+ names.push(Binding{name=tmp =ty})
+ destination=Destination{id=dest slot=mark}
+ branch_row(v,line,true)
+ Place{=mark =saved selected=true}
+
+// An arm can use the name that receives the value of the whole expression.
+// Store a simple result outside the arm. Capture a field or pointer before it.
+pkg arm_place(use v *View,dest uint,b IfData,row uint=0) Place uses alloc:
+ if lang==GO||dest==NO||discard_place(tree,dest): return Place{}
+ if d=destination: if d.id==dest: return Place{}
+ direct=tree.exprs[dest].kind==EK_IDENT
+ if !view_guard.has_binding(tree,b,""): return Place{}
+ tmp=view_names.generated(v,"qq_dest",dest)
+ if !direct:
+  if lang==JS: v.put("const ")
+  v.put(tmp)
+  v.put(" = ")
+  address(v,dest)
+ else:
+  if lang==JS: v.put("let ")
+  // Link the destination on its source row. A fresh JS declaration already owns it.
+  e=tree.exprs[dest]
+  at=suggest.name_start(tree,e) ??NO
+  if track_sites&&at!=NO&&view_sites.on_row(v,at,seen)&&(sites.len==0||sites[sites.len-1].source!=at):
+   sites.push(Site{out.len at e.s.len tmp.len})
+  out.push(tmp)
+  if lang==PY: v.put(": object")
+ branch_row(v,row,true)
+ mark=names.len
+ saved=destination
+ names.push(Binding{name=tmp ty=NO})
+ destination=Destination{id=dest slot=mark =direct}
+ Place{=mark =saved selected=true}
+
+pkg restore_place(use v *View,p Place) uses alloc:
+ if !p.selected: return
+ d=destination else return
+ destination=p.saved
+ if d.direct&&!raw:
+  v.line(seen)
+  mark=sites.len
+  place(v,d.id)
+  sites.truncate(mark)
+  v.put(" = ")
+  selected(v,d)
+ names.truncate(p.mark)

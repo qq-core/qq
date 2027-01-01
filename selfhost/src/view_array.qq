@@ -35,10 +35,7 @@ _scalar(use v *View,id,budget uint) uint:
  e=exprs[id]
  if e.kind==EK_INT: return _LITERAL
  if e.kind==EK_BOOL: return _BOOL
- if e.kind==EK_STR:
-  // Go rejects a raw byte-order mark even in a string literal.
-  if str.contains(e.s,"\xef\xbb\xbf")&&str.is_utf8(e.s): return 0
-  return _STRING
+ if e.kind==EK_STR: return _STRING
  if e.kind==EK_IDENT:
   b=v.binding(e.s) else return 0
   if b.has_initial||b.ty>=tys.len: return 0

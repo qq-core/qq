@@ -126,6 +126,12 @@ variant(use v *View,name str,ty uint=NO) uses alloc:
   v.put(variant_ns);v.put(".");v.put(name,true);return
  if ty>=tys.len {raw=true;return}
  t=tys[ty]
+ // A guard can hide the type from a wildcard import unless it has a generated alias.
+ if t.kind==TE_NAMED:
+  if local=v.binding(t.s):
+   if local.display==0:
+    raw=true
+    return
  if t.kind!=TE_QUAL&&(t.kind!=TE_NAMED||!_variant_type(tree,t.s,name)) {raw=true;return}
  // The owner here is inferred. Only the variant has a source location.
  mark=sites.len;v.ty(ty);sites.truncate(mark)
@@ -133,20 +139,16 @@ variant(use v *View,name str,ty uint=NO) uses alloc:
  v.put(name,true)
 
 // The file reader has no signatures for imports or dynamically bound callees.
-declaration(use v *View,call Expr) uint:
+declaration(use v *View,call Expr,base_type ?uint=none) uint:
  with tree
  callee=exprs[call.a];recv=""
  if callee.kind==EK_IDENT:
   if v.known(callee.s)||view_scope.implicit(v): return NO
-  if v.field(callee.s): recv=receiver
+  if v.field(callee.s,true): recv=receiver
  elif callee.kind==EK_FIELD:
   base=exprs[callee.a]
-  ty=v.bound_type(base)
-  if base.kind==EK_IDENT:
-   if explicit_self(v,base.s): recv=fndecls[current_fn].recv
-   if b=v.binding(base.s):
-    ty=b.ty
-    if ty==NO&&b.has_initial&&b.initial<callee.a: ty=expr_type(v,b.initial)
+  ty=if known=base_type: known else: expr_type(v,callee.a)
+  if base.kind==EK_IDENT&&explicit_self(v,base.s): recv=fndecls[current_fn].recv
   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
   if ty<tys.len&&tys[ty].kind==TE_NAMED:
    recv=tys[ty].s
@@ -227,14 +229,6 @@ put_go_method_name(use v *View,di uint) uses alloc:
  with tree
  f=fndecls[di];out.push("qq_");out.push(f.recv);out.push_byte('_');out.push(f.name)
 
-go_method_receiver(use v *View,callee Expr) uses alloc:
- with tree
- if callee.kind!=EK_FIELD {v.put(method_self);return}
- base=exprs[callee.a]
- if base.kind==EK_IDENT&&explicit_self(v,base.s) {v.expr(callee.a,11);return}
- ty=v.bound_type(base)
- if ty<tys.len&&tys[ty].kind==TE_PTR {v.expr(callee.a,11)} else {v.put("&");v.expr(callee.a,11)}
-
 // Only trust a concrete local parameter. Named arguments can occur out of order.
 parameter(use v *View,call Expr,index uint) uint:
  with tree
@@ -285,24 +279,28 @@ parameter(use v *View,call Expr,index uint) uint:
   for j..index: if cargs[call.d+j].has_name: return NO
  params[f.par_s+index].ty
 
+pkg hides_module(use v *View,symbol str,explicit_only,called bool) bool:
+ if v.known(symbol)||v.field(symbol,called): return true
+ if explicit_only:
+  for d in tree.decls if d.name==symbol:
+   if d.kind in DK_GLOBAL,DK_CONST,DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN: return true
+   if d.kind==DK_FN&&tree.fndecls[d.a].recv.len==0: return true
+ false
+
 pkg std_module(use v *View,ns,name str,explicit_only bool=false) str:
  with tree
- if explicit_only:
-  symbol=if ns.len>0: ns else: name
-  for d in decls: if d.name==symbol&&d.kind in DK_GLOBAL,DK_CONST,DK_STRUCT,DK_ENUM: return ""
+ symbol=if ns.len>0: ns else: name
+ if ns=="self"||hides_module(v,symbol,explicit_only,ns.len==0): return ""
  if ns.len>0:
-  if v.known(ns)||v.field(ns): return ""
-  for m in imports:
-   if import_alias(m)==ns: return if str.starts_with(m.path,"std/"): m.path[4..] else: ""
+  for m in imports if import_alias(m)==ns: return if str.starts_with(m.path,"std/"): m.path[4..] else: ""
   if explicit_only: return ""
   if ns in "iter","map","str","fs","collections","owned_map","map_iter","vec":
    for d in decls: if d.name==ns&&d.kind in DK_GLOBAL,DK_CONST,DK_STRUCT,DK_ENUM: return ""
    return ns
   return ""
- if v.known(name)||v.field(name): return ""
  for m in imports if m.kind==IK_LIST:
-  for i..m.item_n:
-   if imp_items[m.item_s+i].name==name: return if str.starts_with(m.path,"std/"): m.path[4..] else: ""
+  for i..m.item_n if imp_items[m.item_s+i].name==name:
+   return if str.starts_with(m.path,"std/"): m.path[4..] else: ""
  ""
 
 _buf_append(use v *View,callee Expr) bool:
@@ -383,6 +381,9 @@ pkg local_record(ctx const *Ctx,ty uint) uint:
  t=ctx.tys[ty]
  if t.kind==TE_PTR: t=ctx.tys[t.a]
  owner=if t.kind==TE_NAMED: t.s elif t.kind==TE_GENERIC&&t.s.len==0: t.s2 else: return NO
+ record_decl(ctx,owner)
+
+pkg record_decl(ctx const *Ctx,owner str) uint:
  for i..ctx.decls.len:
   d=&ctx.decls[i]
   if d.kind==DK_STRUCT&&d.name==owner: return i
@@ -420,14 +421,15 @@ pkg expr_type(use v *View,id uint) uint:
     ty=expr_type(v,b.initial)
     if ty>0&&ty<tys.len: return ty
    return b.ty
-  if e.kind==EK_IDENT&&v.field(e.s):
-   for d in decls:
-    if d.kind!=DK_STRUCT||d.name!=receiver: continue
-    for i..d.d: if fields[d.c+i].name==e.s: return fields[d.c+i].ty
+  if v.field(e.s): return view_member.record_field(tree,receiver,e.s)
  if e.kind==EK_FIELD:
+  base=exprs[e.a]
+  if base.kind==EK_IDENT&&explicit_self(v,base.s): return view_member.record_field(tree,fndecls[current_fn].recv,e.s)
   if part=view_member.entry_field(v,e): return part
-  return view_member.field_type(tree,expr_type(v,e.a),e.s)
+  return view_member.field_type(v,expr_type(v,e.a),e.s)
  if e.kind in EK_TRY,EK_DEREF:
+  if e.kind==EK_DEREF&&exprs[e.a].kind==EK_IDENT:
+   if b=v.binding(exprs[e.a].s): if b.borrowed_item: return b.ty
   ty=expr_type(v,e.a)
   t=if e.kind==EK_TRY: TE_OPT else: TE_PTR
   if ty<tys.len&&tys[ty].kind==t: return tys[ty].a
@@ -439,20 +441,8 @@ pkg expr_type(use v *View,id uint) uint:
    if t.kind==TE_PTR {ty=t.a;if ty>=tys.len: return NO;t=tys[ty]}
    if t.kind in TE_SLICE,TE_ARRAY: return t.a
    if t.kind==TE_GENERIC: return go_vec_type_element(tree,ty)
- if e.kind==EK_CALL:
-  callee=exprs[e.a]
-  if callee.kind==EK_FIELD&&callee.s=="take":
-   ty=expr_type(v,callee.a)
-   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
-   if ty<tys.len:
-    t=tys[ty]
-    if go_vec_type_element(tree,ty)!=NO: return ty
-    if t.kind==TE_NAMED&&t.s=="Buf":
-     for d in decls: if d.kind==DK_STRUCT&&d.name=="Buf": return NO
-     return ty
-    if t.kind==TE_QUAL&&t.s2=="Buf"&&std_module(v,t.s,t.s2)=="str": return ty
-  di=declaration(v,e)
-  if di!=NO: return fndecls[di].ret
+  return view_item.slice_element(v,e.a)
+ if e.kind==EK_CALL: return view_fn_result.call_type(v,e)
  NO
 
 pkg local_type(use v *View,st Stmt) uint:
