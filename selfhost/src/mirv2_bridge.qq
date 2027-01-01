@@ -22,6 +22,7 @@ pkg struct Builder:
  layouts ?*Storage
  storage_types Vec<NominalStorage>
  slots,initialized Vec<uint>
+ view_assignments ?*Vec<bool>
  witness ir.Span
  held Vec<Held>
  view_locals Vec<mirv2_bridge_array.LocalView>
@@ -43,7 +44,8 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  body.result=scalar(f.ret)
  body.fallible=f.fallible
  use guards=Vec<Guard>{}
- use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
+ use assigned=Vec<bool>{}
+ use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO) view_assignments=&assigned}
  if sig.result!=body.result:
   if !mirv2_bridge_calls.result_matches(sm,f.ret,sig.result,f.fallible,layouts): return false
   b.storage_types.push(NominalStorage{source=f.ret layout=sig.result})

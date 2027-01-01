@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import mir2/ir
+import reach
 import mir2/types
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,scalar
@@ -72,6 +73,8 @@ pkg struct ViewAt: id,origin,lo,hi,home uint
 
 _whole(b *Builder,eid uint) ?ViewAt uses alloc:
  id=formal(b,eid) else: return none
+ ex=&b.sm.ctx.exprs[eid]
+ b.m.code[id].loc=location(ex.file,ex.line,ex.col)
  ViewAt{=id origin=eid lo=NO hi=NO home=NO}
 
 pkg struct LocalView: lid,block,lo,hi uint,view ViewAt
@@ -97,6 +100,27 @@ _replay(b *Builder,view ViewAt,lo,hi uint,write bool) ?ViewAt uses alloc mem:
  id=b.m.view(ir.VIEW_RANGE,d,inst.loc)
  ViewAt{=id origin=view.origin =lo =hi home=view.home}
 
+// Only a binding write needs saved bounds for an entire argument.
+// Scan once, including the final expression of a match arm.
+_assignments(sm *Sema,fid uint,assigned *Vec<bool>) uses alloc:
+ f=sm.fns[fid]
+ assigned.grow_zeros(f.nlocals)
+ use ids=Vec<uint>{}
+ use empty=reach.Reach{}
+ use pending=Vec<uint>{}
+ walk=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live wl=&pending stmt_ids=&ids}
+ reach.walk_body(&walk,f.body_s,f.body_n)
+ for sid in ids:
+  st=&sm.ctx.stmts[sid]
+  if st.kind!=SK_ASSIGN||sm.sinfo[sid].is_new||sm.ctx.exprs[st.a].kind!=EK_IDENT: continue
+  info=&sm.einfo[st.a]
+  if info.rk==RK_LOCAL&&info.r1<assigned.len: (*assigned)[info.r1]=true
+
+_reassigned(b *Builder,lid uint) bool uses alloc:
+ assigned=b.view_assignments else: return false
+ if assigned.len==0: _assignments(b.sm,b.fid,assigned)
+ (*assigned)[lid]
+
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  if eid==NO: return false
  lid=si.var_id
@@ -104,6 +128,9 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  element=scalar(b.sm.elem_ty(si.var_ty))
  if element==types.VOID: return false
  view=slice_view(b,eid,loc,whole=true) else: return false
+ if view.lo==NO&&_reassigned(b,lid):
+  view.lo=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 =loc})
+  view.hi=view_length(b,view.id,loc)
  inst=b.m.code[view.id]
  data=b.m.views[inst.x]
  if data.element!=element: return false

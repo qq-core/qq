@@ -60,6 +60,75 @@ main() int:
  relay(codes[1..],word,0)
 """, 18, 3, None, None
 
+    yield "whole_loop", """total(xs const []int) int:
+ rest=xs
+ acc int=0
+ while rest.len!=0:
+  acc+=rest[0]
+  rest=rest[1..]
+ acc
+
+main() int:
+ a int[3]=[3,7,13]
+ total(a[..])+total(a[..0])
+""", 23, 2, None, None
+
+    yield "whole_branch", """read(xs const []int,take bool) int:
+ v const []int=xs
+ before=v
+ if take: v=v[1..]
+ v[0]+before[0]+(v.len as int)
+
+main() int:
+ a int[3]=[3,7,13]
+ read(a[..],false)+2*read(a[..],true)
+""", 33, 2, None, None
+
+    yield "whole_alias_write", """write(xs []int) int:
+ original=xs
+ v=original
+ v=v[1..]
+ v[0]+=5
+ v=xs
+ v[0]+=7
+ v.len as int
+
+main() int:
+ a int[3]=[3,7,13]
+ write(a[..])+a[0]*2+a[1]
+""", 35, 2, None, None
+
+    yield "whole_empty_end", """read(xs const []int) int:
+ v=xs
+ v=v[v.len..]
+ v[0]
+
+main() int:
+ a int[3]=[3,7,13]
+ read(a[..])
+""", 1, 2, None, 5
+
+    yield "whole_nested_arm","""read(xs const []int,key int) int:
+ n int=match key {
+  0 => 20,
+  _ => {
+   tail=xs
+   (match key {
+    1 => {
+     tail=tail[1..]
+     tail[0]
+    },
+    _ => tail[0]
+   })
+  }
+ }
+ n
+
+main() int:
+ a int[3]=[3,7,13]
+ read(a[..],1)+read(a[..],2)
+""", 10, 2, None, None
+
     yield "slice_local_whole_array", """read(n int) int:
  a int[3]=[n,7,11]
  window const []int=a
