@@ -241,9 +241,36 @@ impl DiagBag {
         self.items.iter().any(|d| d.level == Level::Error)
     }
 
+    // Keep two uses per invalidated binding in human output. Count the rest on
+    // the second use without dropping the locations used by fixes or JSON.
+    fn repeated_uses(&self) -> Vec<usize> {
+        let mut marks = Vec::new();
+        if self.items.len() < 3 { return marks; }
+        let mut sites = std::collections::HashMap::new();
+        for (i, d) in self.items.iter().enumerate() {
+            if d.code != "E130" || d.fix.is_some() || d.hint.is_some() || d.origin.is_some() { continue; }
+            let (Some(b), Some(m)) = (d.binding, d.mutation) else { continue };
+            if b.file != d.span.file || m.file != d.span.file || d.span.start == b.start || d.span.start == m.start { continue; }
+            let key = (d.span.file, b.start, m.start, d.msg.as_str());
+            sites.entry(key).and_modify(|slot: &mut Option<usize>| {
+                if let Some(second) = *slot {
+                    if marks.is_empty() { marks.resize(self.items.len(), 0); }
+                    marks[second] += 1;
+                    marks[i] = usize::MAX;
+                } else {
+                    *slot = Some(i);
+                }
+            }).or_insert(None);
+        }
+        marks
+    }
+
     pub fn render_human(&self, sm: &SourceMap) -> String {
         let mut out = String::new();
-        for d in &self.items {
+        let marks = self.repeated_uses();
+        for (i, d) in self.items.iter().enumerate() {
+            let omitted = marks.get(i).copied().unwrap_or_default();
+            if omitted == usize::MAX { continue; }
             if (d.span.file.0 as usize) >= sm.files.len() {
                 out.push_str(&format!("{}[{}]: {}\n", d.level.as_str(), d.code, terminal_esc(&d.msg)));
                 continue;
@@ -295,6 +322,10 @@ impl DiagBag {
             if let Some(ref fx) = d.fix && fx.matches_source(&f.src) {
                 let what = if fx.old.is_empty() { "insert".into() } else { format!("replace `{}` with", terminal_esc(&fx.old)) };
                 out.push_str(&format!("fix (line {}, byte {}): {what} `{}`\n", if fx.line == 0 { line } else { fx.line }, fx.at, terminal_esc(&fx.new)));
+            }
+            if omitted > 0 {
+                let uses = if omitted == 1 { "use" } else { "uses" };
+                out.push_str(&format!("  note: omitted {omitted} more {uses} after the same change. Run qq check --json for all locations.\n"));
             }
         }
         out

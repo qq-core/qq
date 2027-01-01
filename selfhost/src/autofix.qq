@@ -320,7 +320,7 @@ append_check_text(ctx *Ctx,compact bool,out,err *Buf) uses alloc mem:
     out.push_byte('\n')
    i = j
  elif ctx.quiet:
-  for i..ctx.diags.len: diag_columns.append_error(ctx,i,err)
+  diag_columns.append_errors(ctx,0,err)
 
 print_fix_summary(fixed_n,fixed_f uint,dry_run bool) uses alloc io:
  if fixed_n > 0:

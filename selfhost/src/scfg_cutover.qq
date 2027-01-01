@@ -391,7 +391,9 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
  rep
 
 run_emit(sm *Sema, as_json bool, sb *Buf) uses alloc mem io:
+ batch=diag_ownership.buffer(sm.ctx)
  use rep=run(sm)
+ diag_ownership.flush(sm.ctx,batch)
  if !as_json: return
  _format_fields(&rep,sb)
  _format_coverage(&rep,sb,&sm.ctx.files)

@@ -134,5 +134,5 @@ pkg finish(sm *Sema,batch Batch) uses alloc mem io:
 pkg flush(ctx *Ctx,batch Batch) uses alloc mem io:
  ctx.quiet=batch.quiet
  if batch.quiet: return
- for i in batch.first..ctx.diags.len: diag_columns.print_error(ctx,i)
+ diag_columns.print_errors(ctx,batch.first)
  for i in batch.warnings..ctx.warnings.len: diag_columns.print_warning(ctx,i)

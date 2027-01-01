@@ -126,6 +126,49 @@ append_error(ctx *Ctx,i uint,sb *Buf) uses alloc mem:
  diag_timeline.human(ctx,i,sb)
  _append_fix(ctx,i,sb)
 
+// Only shorten human output. Keep every location for edits, JSON and compact output.
+// Record the second use of each invalidated binding and count later uses there.
+_repeated(ctx const *Ctx,first uint) Vec<uint> uses alloc:
+ marks=vec.new<uint>()
+ if ctx.diags.len-first<3: return marks
+ use sp=pool.pool_new()
+ use sites=map.str_new()
+ for i in first..ctx.diags.len:
+  d=&ctx.diags[i]
+  if d.code!="E130"||d.fix_kind!=FX_NONE||d.suggest_end!=0||d.origin.line!=0: continue
+  b=d.binding;m=d.mutation
+  if b.line==0||m.line==0||b.file!=d.file||m.file!=d.file: continue
+  at=SourceLoc{d.file d.line d.col}
+  if at==b||at==m: continue
+  text=f"{d.file}/{b.line}/{b.col}/{m.line}/{m.col}/{d.msg}"
+  key=sp.take(&text)
+  if prev=sites.get(key):
+   if prev==NO: sites.set(key,i-first)
+   else:
+    if marks.len==0: marks=vec.zeros<uint>(ctx.diags.len-first)
+    marks[prev]++
+    marks[i-first]=NO
+  else: sites.set(key,NO)
+ marks
+
+pkg append_errors(ctx *Ctx,first uint,sb *Buf) uses alloc mem:
+ use marks=_repeated(ctx,first)
+ for i in first..ctx.diags.len:
+  n=if marks.len==0: 0 else: marks[i-first]
+  if n==NO: continue
+  append_error(ctx,i,sb)
+  if n>0:
+   sb.push("  note: omitted ")
+   sb.push_u64(n)
+   sb.push(if n==1: " more use" else: " more uses")
+   sb.push(" after the same change. Run qq check --json for all locations.\n")
+
+pkg print_errors(ctx *Ctx,first uint) uses alloc mem io:
+ if first==ctx.diags.len: return
+ use sb=Buf{}
+ append_errors(ctx,first,&sb)
+ _print_buffer(sb.as_str())
+
 print_error(ctx *Ctx,i uint) uses alloc mem io:
  use sb=str.buf_with_cap(ctx.diags[i].msg.len+64)
  append_error(ctx,i,&sb)

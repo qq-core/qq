@@ -129,7 +129,54 @@ def check_wide_sites(qq: Path, qqc: Path, wd: Path) -> None:
                 raise AssertionError((driver, name, expected, sites, shown))
 
 
+def check_cascades(qq, qqc, wd):
+    # Interleave two views of one owner, then invalidate a new borrow of a.
+    name = "repeat.qq"
+    (wd / name).write_text("""import std/str
+repeat() uses alloc:
+ use buf=str.buf_from("ab")
+ a=buf.as_str()
+ b=buf.as_str()
+ buf.push("c")
+ _=a.len
+ _=b.len
+ _=a.len
+ _=b.len
+ _=a.len
+ _=b.len
+ _=a.len
+ a=buf.as_str()
+ buf.push("d")
+ _=a.len
+ _=a.len
+ _=a.len
+swap(a,b *uint): *a=*b
+unrelated() { n=1;swap(&n,&n) }
+""")
+    for binary in (qq, qqc):
+        for flags in ((), ("--safety-cfg-cutover",)):
+            report = json.loads(run(binary, wd, name, *flags, "--json").stdout)
+            rows = report["errors"]
+            views = [r for r in rows if r["code"] == "E130"]
+            if [r["line"] for r in views] != [*range(7, 14), 16, 17, 18] or [r["mutation"]["line"] for r in views] != [6] * 7 + [15] * 3:
+                raise AssertionError(rows)
+            compact = run(binary, wd, name, *flags, "--compact")
+            if compact.stdout.count(b" E130 ") != 10:
+                raise AssertionError(compact)
+            result = run(binary, wd, name, *flags)
+            dry = run(binary, wd, name, *flags, "--fix", "--dry-run")
+            if dry.stderr != result.stderr:
+                raise AssertionError((dry.stderr, result.stderr))
+            shown = [(line, body.split(b":")[0]) for line, _, body in text_headers(result, name) if body.startswith(b"error[")]
+            if shown != [(line, b"error[E130]") for line in (7, 8, 9, 10, 16, 17)] + [(20, b"error[E132]")]:
+                raise AssertionError(shown)
+            counts = re.findall(rb"note: omitted (\d+) more (uses?) after the same change", result.stderr)
+            if counts != [(b"2", b"uses"), (b"1", b"use"), (b"1", b"use")]:
+                raise AssertionError(result.stderr)
+
+
 def check_deferred_output(qq: Path, qqc: Path, wd: Path) -> None:
+    check_cascades(qq, qqc, wd)
     name = "unicode_alias.qq"
     for binary in (qqc, qq):
         human = text_headers(run(binary, wd, name), name)
