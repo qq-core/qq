@@ -1,0 +1,279 @@
+import ir.*
+import types.*
+import signatures
+import mir2_flow
+import mir2_gvn
+import mir2_bce
+import mir2_rewrite
+import std/mem
+import mir2_opt_test: check,run
+import mir2_short_test: append_sum
+
+// Source negation lowers to a subtraction from zero.
+_word(m *Mir,ty byte,value uint) uint uses alloc:
+ if ty!=I64||(value as int)>=0: return m.add(Inst{op=LIT =ty x=value})
+ zero=m.add(Inst{op=LIT =ty})
+ magnitude=m.add(Inst{op=LIT =ty x=0-value})
+ m.add(Inst{op=SUB =ty x=zero y=magnitude})
+
+// Copy from a different parameter than the one used to advance the
+// counter. Both copies on the exit must observe the same previous value.
+_previous(ty,cmp byte,up bool,lo,hi,stride uint,variable,checked bool,single bool=false) Mir uses alloc:
+ m=Mir{result=ty}
+ b=m.start([ty,ty,ty,ty])
+ lower=0
+ upper=1
+ if !variable:
+  lower=_word(&m,ty,lo)
+  upper=_word(&m,ty,hi)
+ start=if up: lower else: upper
+ end=if up: upper else: lower
+ go=m.edge(1,[2,end,start,3])
+ m.finish(b,Term{kind=JUMP yes=go})
+ h=m.code.len
+ header=m.start([ty,ty,ty,ty])
+ more=m.add(Inst{op=cmp ty=BOOL x=h+2 y=h+1})
+ yes=m.edge(2,[h+1,h+3,h+2,h+2])
+ no=if single: m.edge(3,[h]) else: m.edge(3,[h,h+2,h,h+3])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty,ty])
+ step=m.add(Inst{op=LIT =ty x=stride})
+ next=m.add(Inst{op=if up: ADD else: SUB, =ty x=p+3 y=step})
+ if checked: _=m.add(Inst{op=DIV =ty x=p+3 y=p+1 loc=SourceLoc{line=12 col=3}})
+ back=m.edge(1,[p+2,p,next,p+1])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ if single:
+  done=m.start([ty])
+  m.finish(done,Term{kind=RET value=q})
+  return m
+ done=m.start([ty,ty,ty,ty])
+ masked=m.add(Inst{op=BIT_AND =ty x=q+2 y=q+3})
+ a=m.add(Inst{op=ADD =ty x=q y=masked})
+ v=m.add(Inst{op=SUB =ty x=a y=q+1})
+ r=m.add(Inst{op=BIT_XOR =ty x=v y=q+3})
+ m.finish(done,Term{kind=RET value=r})
+ m
+
+_cycle(m const *Mir) bool:
+ for i,b in m.blocks:
+  if b.term.kind==JUMP&&b.term.yes.target<=i: return true
+  if b.term.kind==BRANCH&&(b.term.yes.target<=i||b.term.no.target<=i): return true
+ false
+
+_case(ty byte,lo,hi,stride uint,fold bool,wrap bool=false,variable bool=false,checked bool=false,single bool=false) uses alloc panic:
+ use table=signatures.new(1)
+ table.define(0,[ty,ty,ty,ty],ty)
+ for up in [false,true]:
+  cmp=if wrap: NE elif up: LT else: GT
+  use m=_previous(ty,cmp,up,lo,hi,stride,variable,checked,single)
+  use before=_previous(ty,cmp,up,lo,hi,stride,variable,checked,single)
+  check(&m,&table)
+  assert(_cycle(&m)!=fold)
+  if fold&&wrap:
+   for b in m.blocks: assert(b.term.kind!=BRANCH)
+  for seed in [0,~0,42]:
+   for divisor in [0,17]:
+    args=[lo,hi,seed,divisor]
+    assert(run(&m,args)==run(&before,args))
+
+test "the last parallel copy precedes the final step in either direction":
+ for ty in [I64,U64]:
+  _case(ty,3,15,3,true)
+  _case(ty,0,8,1,true)
+  _case(ty,8,3,1,true)
+  _case(ty,0x8000000000000000,0x8000000000000014,5,true)
+  _case(ty,~2,2,1,true,wrap=true)
+ _case(I64,~6,5,3,true)
+
+test "keep short, inexact, variable and checked counter copies":
+ for ty in [I64,U64]:
+  _case(ty,3,12,3,false)
+  _case(ty,3,16,3,false)
+  _case(ty,3,15,1,false,variable=true)
+  _case(ty,3,15,3,false,checked=true)
+
+test "fixed inequality can cross the sign bit or return a single copy":
+ _case(I64,0x7ffffffffffffffe,0x8000000000000002,1,true,wrap=true)
+ _case(I64,~16,~8,1,true,wrap=true,single=true)
+ _case(I64,~12,~9,1,false,wrap=true)
+
+_copy_mask() Mir uses alloc:
+ m=_previous(I64,NE,true,0,0,1,true,false)
+ latch=m.blocks[2]
+ m.args[latch.term.yes.first]=latch.first+1
+ m
+
+// Copying an invariant input works even when the number of steps is
+// unknown. A skipped entry test would replace the seed on an empty range.
+test "equal inputs keep the seed in a shortened inequality loop":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64,I64],I64)
+ use m=_copy_mask()
+ use before=_copy_mask()
+ check(&m,&table)
+ assert(!_cycle(&m))
+ for hi in [0,1,3]:
+  args=[0,hi,42,17]
+  assert(run(&m,args)==run(&before,args))
+
+// Proving the first interval too early can prevent another loop from
+// being reduced after a redundant guard disappears.
+enum Update: product,odd,even,power,scaled,literal,paired,high,zero
+
+_two_loops(shift bool=false,kind Update=Update.product,variable bool=false,scale uint=2) Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([I64])
+ start=_word(&m,I64,if kind in Update.product,Update.even: ~7 elif kind in Update.high,Update.zero: ~6 else: ~4)
+ entry=m.edge(1,[0,start,0])
+ m.finish(b,Term{kind=JUMP yes=entry})
+ h=m.code.len
+ head=m.start([I64,I64,I64])
+ end=m.add(Inst{op=LIT ty=I64 x=0})
+ more=m.add(Inst{op=NE ty=BOOL x=h+1 y=end})
+ yes=m.edge(2,[h,h+1,h+2])
+ no=if kind==.paired: m.edge(3,[h,h+2]) else: m.edge(3,[h])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([I64,I64,I64])
+ one=m.add(Inst{op=LIT ty=I64 x=1})
+ next=m.add(Inst{op=ADD ty=I64 x=p+1 y=one})
+ other=p+2
+ value=p
+ if kind in Update.odd,Update.even,Update.power,Update.high,Update.zero:
+  k=m.add(Inst{op=LIT ty=I64 x=14})
+  if kind in Update.power,Update.high,Update.zero:
+   amount=if kind==.power: one else: m.add(Inst{op=LIT ty=I64 x=if kind==.high: 9 else: 12})
+   value=m.add(Inst{op=SHL ty=I64 x=p y=amount})
+  value=m.add(Inst{op=SUB ty=I64 x=k y=value})
+ elif kind in Update.scaled,Update.literal:
+  k=if kind==.scaled: other else: m.add(Inst{op=LIT ty=I64 x=scale})
+  term=m.add(Inst{op=MUL ty=I64 x=p+1 y=k})
+  value=m.add(Inst{op=ADD ty=I64 x=p y=term})
+ else:
+  k=m.add(Inst{op=LIT ty=I64 x=3})
+  value=m.add(Inst{op=MUL ty=I64 x=p y=k})
+  if kind==.paired:
+   base=m.add(Inst{op=LIT ty=I64 x=14})
+   other=m.add(Inst{op=SUB ty=I64 x=base y=other})
+ back=m.edge(1,[value,next,other])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ last=if kind==.paired: m.start([I64,I64]) else: m.start([I64])
+ total=if kind==.paired: m.add(Inst{op=ADD ty=I64 x=q y=q+1}) else: q
+ cast=m.add(Inst{op=INT_CAST ty=U64 x=total})
+ m.finish(last,Term{kind=RET value=cast})
+ if variable: _variable_sum(&m)
+ else: append_sum(&m,true)
+ if shift:
+  // The low seven bits of a left shift by seven cannot equal nine.
+  for i in 0..m.code.len:
+   if m.code[i].op==BIT_AND: m.code[i].op=SHL
+ m
+
+test "a signed product and the later guarded sum both fold after pruning":
+ use table=signatures.new(1)
+ table.define(0,[I64],U64)
+ use m=_two_loops()
+ args=[9]
+ expected=run(&m,args)
+ check(&m,&table)
+ assert(expected.value==9*6561+185&&run(&m,args)==expected)
+ assert(!_cycle(&m))
+
+// Joining the two entry blocks changes when the shift proof runs.
+// Check a product that reuses its scale, two signs, a variable
+// scale and an exit with two results. Keep the 37-step sum folded.
+_join(m *Mir) uses alloc panic:
+ use g=mir2_flow.analyze(m)
+ use n=mir2_gvn.number(m,&g)
+ use choices=mir2_bce.branches(m,&g,n.name[..],reduce=true)
+ use merged=Mir{}
+ assert(mir2_rewrite.prune(m,&g,&n,choices.terms[..],&merged))
+ mem.swap(m,&merged)
+
+test "a shifted guard preserves the longer reduction in both layouts":
+ use table=signatures.new(1)
+ table.define(0,[I64],U64)
+ for joined in [false,true]:
+  for kind in [Update.product,Update.odd,Update.even,Update.power,Update.scaled,Update.literal,Update.paired,Update.high,Update.zero]:
+   use m=_two_loops(true,kind)
+   if joined: _join(&m)
+   args=[9]
+   expected=run(&m,args)
+   check(&m,&table)
+   assert(run(&m,args)==expected)
+   for v in m.code: assert(v.op!=LIT||v.x!=37)
+   if kind in Update.product,Update.even,Update.literal,Update.high,Update.zero: assert(!_cycle(&m))
+
+// The first loop adds -15 times the scale. The second adds 185
+// after a change of signedness. Keep two small offsets when their
+// sum needs a wider immediate.
+test "combine adjacent word offsets only when the sum stays cheap":
+ use table=signatures.new(1)
+ table.define(0,[I64],U64)
+ // The first offset is -15 times the scale. The offsets 2040 and 2100
+ // straddle the signed 12-bit limit. The last scale cancels 185.
+ for scale in [2,~135,~139,~273,0xaaaaaaaaaaaaaab7]:
+  use m=_two_loops(true,Update.literal,scale=scale)
+  use before=_two_loops(true,Update.literal,scale=scale)
+  check(&m,&table)
+  adds=0
+  for v in m.code:
+   if v.op==ADD: adds++
+  assert(adds==(if scale==~135: 2 elif scale*15==185: 0 else: 1))
+  for seed in [0,~0,0x7fffffffffffffff]:
+   args=[seed]
+   assert(run(&m,args)==run(&before,args))
+   assert(run(&m,args).value==seed+185-15*scale)
+
+// Removing the mask guard exposes a sum with two variable factors.
+// Restoring that guard must leave the earlier signed product eligible.
+_variable_sum(m *Mir) uses alloc:
+ value=m.blocks[3].term.value
+ start=m.edge(4,[value])
+ m.finish(3,Term{kind=JUMP yes=start})
+ a=m.code.len
+ entry=m.start([U64])
+ seven=m.add(Inst{op=LIT ty=U64 x=7})
+ limit=m.add(Inst{op=BIT_AND ty=U64 x=a y=seven})
+ zero=m.add(Inst{op=LIT ty=U64})
+ begin=m.edge(5,[a,limit,zero,zero])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ head=m.start([U64,U64,U64,U64])
+ more=m.add(Inst{op=LT ty=BOOL x=h+3 y=h+1})
+ body=m.edge(6,[h,h+1,h+2,h+3])
+ stop=m.edge(8,[h+2])
+ m.finish(head,Term{kind=BRANCH value=more yes=body no=stop})
+ g=m.code.len
+ guard=m.start([U64,U64,U64,U64])
+ mask=m.add(Inst{op=LIT ty=U64 x=6})
+ bits=m.add(Inst{op=BIT_AND ty=U64 x=g+2 y=mask})
+ bit=m.add(Inst{op=LIT ty=U64 x=1})
+ hit=m.add(Inst{op=EQ ty=BOOL x=bits y=bit})
+ leave=m.edge(8,[g])
+ keep=m.edge(7,[g,g+1,g+2,g+3])
+ m.finish(guard,Term{kind=BRANCH value=hit yes=leave no=keep})
+ b=m.code.len
+ latch=m.start([U64,U64,U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ sum=m.add(Inst{op=ADD ty=U64 x=b+2 y=b})
+ next=m.add(Inst{op=ADD ty=U64 x=b+3 y=one})
+ back=m.edge(5,[b,b+1,sum,next])
+ m.finish(latch,Term{kind=JUMP yes=back})
+ done=m.start([U64])
+ m.finish(done,Term{kind=RET value=m.blocks[done].first})
+
+test "restoring a mask guard keeps the earlier signed product":
+ use table=signatures.new(1)
+ table.define(0,[I64],U64)
+ use m=_two_loops(variable=true)
+ use before=_two_loops(variable=true)
+ check(&m,&table)
+ for seed in [0,7,9,~0]:
+  value=seed*6561
+  args=[seed]
+  assert(run(&m,args).value==value*(value&7)&&run(&m,args)==run(&before,args))
+ for v in m.code: assert(v.op!=NE)

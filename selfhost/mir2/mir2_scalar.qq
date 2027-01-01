@@ -1,5 +1,6 @@
 /// Scalar passes between promotion and register allocation.
-import ir: Mir,MUL,LIT,BIT_AND,SHL,JUMP
+import ir: Mir,MUL,LIT,BIT_AND,SHL,JUMP,ADD,INT_CAST,RET
+import types: I64,U64
 import signatures: Signatures
 import verify
 import storage: Storage
@@ -7,7 +8,7 @@ import mir2_flow
 import mir2_thread
 import mir2_reassociate
 import mir2_licm
-import mir2_reduce
+import mir2_reduce: Phase
 import mir2_accumulate: candidate
 import mir2_gvn
 import mir2_bce
@@ -53,7 +54,9 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
   if changed&&(first.blocks.len<m.blocks.len||_field(m,g,&numbers,&first))&&candidate(&first):
    if verify.check_body(&first,table,fid,layouts)!=none: return false
    use smaller=mir2_flow.analyze(&first)
-   _=mir2_reduce.shorten(&first,&smaller,&trial,retry=true)
+   // Wait for a deferred shift to expose the later loop.
+   phase=if shifted: Phase.shifted elif choices.shifts.len!=0: Phase.pending else: Phase.pruned
+   _=mir2_reduce.shorten(&first,&smaller,&trial,phase)
   if trial.blocks.len==0:
    if choices.shifts.len!=0:
     mem.swap(&saved,&first)
@@ -80,6 +83,57 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
   mem.swap(reduced,&trial)
   return true
 
+// A word add can encode a shifted 12-bit magnitude directly.
+_wide_offset(x uint) bool: x+4095>=8191&&x&4095!=0
+
+// Two completed loops can leave a pair of adjacent word offsets.
+// The final straight-line chain has no other reader. A signedness
+// change between the additions leaves all 64 bits unchanged.
+_offsets(m *Mir):
+ n=m.code.len
+ if m.blocks.len!=1||n<5: return
+ b=m.blocks[0]
+ if b.term.kind!=RET||b.term.value!=n-1: return
+ last=n-1
+ if m.code[last].op==INT_CAST:
+  if m.code[last].x!=last-1: return
+  last--
+ v=m.code[last]
+ if v.op!=ADD||!(v.ty in I64,U64)||v.x!=last-2||v.y!=last-1||m.code[v.y].op!=LIT: return
+ mid=v.x
+ if m.code[mid].op==INT_CAST:
+  if m.code[mid].x!=mid-1: return
+  mid--
+ a=m.code[mid]
+ if mid<2||a.op!=ADD||!(a.ty in I64,U64)||a.y!=mid-1||a.x>=mid-1||m.code[a.y].op!=LIT: return
+ x=m.code[a.y].x
+ y=m.code[v.y].x
+ k=x+y
+ // Keep two short immediates when their sum needs a wider constant.
+ if k+2048>=4096:
+  // AArch64 loads this range in one move. RV64 can need two instructions.
+  if k+65536<131072:
+   if x+2048<4096&&y+2048<4096: return
+  elif k+0x80000000>=0x100000000||!(_wide_offset(x)||_wide_offset(y)): return
+ base=a.x
+ end=mid-1
+ if k!=0:
+  m.code[a.y].x=k
+  base=mid
+  end=mid+1
+ // The intermediate cast preserves all bits. Convert the sum once
+ // to the original result type, including any final narrowing.
+ result=m.code[n-1]
+ if result.ty!=a.ty:
+  cast=if result.op==INT_CAST: result else: m.code[v.x]
+  cast.x=base
+  m.code[end]=cast
+  base=end
+  end++
+ m.code.truncate(end)
+ m.blocks[0].end=end
+ m.blocks[0].term.value=base
+
 _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out *Mir) bool uses alloc:
  use reduced=Mir{}
@@ -93,6 +147,7 @@ _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  use choices=mir2_bce.branches(&reduced,&updated,numbers.name[..])
  choices.apply_shifts()
  if !mir2_rewrite.prune(&reduced,&updated,&numbers,choices.terms[..],out): mem.swap(out,&reduced)
+ _offsets(out)
  true
 
 _loops(m const *Mir,table const *Signatures,fid uint,
