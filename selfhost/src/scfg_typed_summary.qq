@@ -21,6 +21,8 @@ struct Scan:
  sm *Sema
  slot,budget uint
  out *ReturnedPaths
+ bindings,exits ?*ReturnedPaths
+ result_ty uint
  fids,calls uint[8]
 
 // Resolve an exit against the caller's actual argument at each level.
@@ -37,10 +39,13 @@ _record(w *Scan,p ScfgTypedPlace,level uint) bool:
   level--
   p=typed_place_select(typed_expr_place(sm,w.fids[level],arg),p.path)
  if p.slot!=w.slot: return true
- for i..w.out.len: if w.out.keys[i]==p.path.key: return true
- if w.out.len==w.out.keys.len: return false
- w.out.keys[w.out.len]=p.path.key
- w.out.len++
+ _add(w.out,p.path.key)
+
+_add(out *ReturnedPaths,value uint) bool:
+ for i..out.len: if out.keys[i]==value: return true
+ if out.len==out.keys.len: return false
+ out.keys[out.len]=value
+ out.len++
  true
 
 _function(w *Scan,fid,level uint) bool uses alloc:
@@ -55,11 +60,14 @@ _function(w *Scan,fid,level uint) bool uses alloc:
 _value(w *Scan,id,level uint,result bool=true) bool uses alloc:
  if !proof_step(&w.budget)||id>=w.sm.einfo.len: return false
  fid=w.fids[level]
- if result&&w.sm.einfo[id].ty!=w.sm.fns[fid].ret: return false
+ if result:
+  ty=if w.bindings!=none: w.result_ty else: w.sm.fns[fid].ret
+  if w.sm.einfo[id].ty!=ty: return false
  e=w.sm.ctx.exprs[id]
  if e.kind==EK_IF: return _branches(w,e.a,level,result)
  if e.kind==EK_MATCH: return _arms(w,e.a,e.b,e.c,level,result)
  if !result: return simple_value(w.sm.ctx,id,&w.budget)
+ if w.bindings!=none: return _add(w.out,id)
  if e.kind!=EK_CALL: return _record(w,typed_expr_place(w.sm,fid,id),level)
  if level+1>=w.calls.len: return false
  for i..e.ival: if !_value(w,w.sm.ctx.cargs[e.d+i].val,level,false): return false
@@ -82,13 +90,23 @@ _arms(w *Scan,id,start,n,level uint,tail bool) bool uses alloc:
   if !_block(w,arm.b_s,arm.b_n,level,tail): return false
  true
 
+// An explicit return exits the function even in an operand or initializer.
+_return(w *Scan,id,level uint) bool uses alloc:
+ if exits=w.exits: return _add(exits,id)
+ _value(w,id,level)
+
 // Only a result position forwards its last expression.
 _block(w *Scan,start,n,level uint,tail bool) bool uses alloc:
  for i..n:
   if !proof_step(&w.budget): return false
-  st=w.sm.ctx.stmts[w.sm.ctx.ids[start+i]]
+  sid=w.sm.ctx.ids[start+i]
+  st=w.sm.ctx.stmts[sid]
   last=tail&&i+1==n
-  if st.kind==SK_RETURN: return _value(w,st.a,level)
+  if !last&&(st.kind in SK_DECL,SK_ASSIGN):
+   defs=w.bindings else return false
+   if !_add(defs,sid): return false
+   continue
+  if st.kind==SK_RETURN: return _return(w,st.a,level)
   if st.kind==SK_EXPR:
    if !_value(w,st.a,level,last): return false
   elif st.kind==SK_IF:
@@ -96,7 +114,7 @@ _block(w *Scan,start,n,level uint,tail bool) bool uses alloc:
   elif st.kind==SK_MATCH:
    if !_arms(w,st.a,st.b,st.c,level,last): return false
   elif st.kind==SK_GUARD&&!last&&st.b==GK_RETURN:
-   if !_value(w,st.a,level,false)||!_value(w,st.c,level): return false
+   if !_value(w,st.a,level,false)||!_return(w,st.c,level): return false
   else: return false
  !tail||n!=0
 
@@ -118,3 +136,15 @@ pkg returned_paths(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint,out *Returned
  if _function(&scan,fid,0): return out.len!=0
  out.len=0
  true
+
+// A record needs each result expression in its own binding scope.
+pkg result_exprs(sm *Sema,fid,start,n,expr uint,out,defs,exits *ReturnedPaths) bool uses alloc:
+ if !sm.drops.cutover: return false
+ f=&sm.fns[fid]
+ if f.erased_helper||(f.decl_eff|f.inf_eff)!=0||drop_plan.fn_has_drops(sm,fid): return false
+ scan=Scan{=sm =out budget=128 bindings=defs result_ty=sm.fns[fid].ret}
+ scan.fids[0]=fid
+ if expr==NO: return _block(&scan,start,n,0,true)&&out.len!=0
+ scan.exits=exits
+ scan.result_ty=sm.einfo[expr].ty
+ _value(&scan,expr,0)&&out.len!=0

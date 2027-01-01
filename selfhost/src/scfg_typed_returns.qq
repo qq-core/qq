@@ -1,15 +1,20 @@
 /// Map each field of a returned record to its formal input.
 import scfg_sum_util: is_view_ty,is_scalar_ty
-import drop_plan
+import drop_plan;import scfg_sum_close: simple_value
+import tuple_chk;import scfg_typed_summary
 import ast.*;import tys.*;import std/vec;import scfg_ir.*;import scfg_typed_path.*
 
 struct Binding: local,start,end,siblings uint
-pkg struct Origin: slot,ty uint,path ScfgTypedPath
+pkg struct Origin: slot,ty,source uint,path ScfgTypedPath
 pkg struct RecordMap:
- rows Vec<Origin>
+ rows,exits Vec<Origin>
+ exit_siblings uint
  start,calls,siblings uint
+ conditional bool
 
-pkg RecordMap.close() uses alloc: rows.close()
+pkg RecordMap.close() uses alloc:
+ rows.close()
+ exits.close()
 
 _direct(sm *Sema,eid uint) uint:
  if eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_CALL: return NO
@@ -43,11 +48,35 @@ pkg ptr_fits(sm *Sema,src,dst uint) bool:
  a=sm.tys[src];b=sm.tys[dst]
  a.kind==K_PTR&&b.kind==K_PTR&&a.a==b.a&&!a.flag&&b.flag
 
-_value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out *RecordMap) bool uses alloc:
+view_fits(sm *Sema,src,dst uint) bool:
+ if ptr_fits(sm,src,dst): return true
+ sm.drops.cutover&&src<sm.tys.len&&dst<sm.tys.len&&sm.same_view(src,dst)&&sm.can_widen(src,dst)
+
+// A named record keeps its aggregate loan even when returned inside a tuple.
+pkg accepts(sm *Sema,ty,actual uint,pos Origin) bool:
+ if sm.drops.cutover&&actual<sm.tys.len&&sm.tys[actual].kind==K_ARRAY&&sm.is_slice_like(pos.ty):
+  return sm.can_widen(actual,pos.ty)
+ if !view_fits(sm,actual,pos.ty): return false
+ if sm.is_slice_like(pos.ty): return true
+ tag=key_field_tag(pos.path.key)
+ if tag==0||pos.path.loads!=0: return false
+ fields uint[8]
+ start=field_suffix(&tag,fields[..])
+ if tag!=0: return false
+ for i in start..fields.len:
+  sid=tuple_chk.tuple_sid(sm,ty)
+  if sid==NO||fields[i]>=sm.structs[sid].f_n: return false
+  ty=sm.sfields[sm.structs[sid].f_s+fields[i]].ty
+ ty==pos.ty
+
+_value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
  if id>=sm.einfo.len||ty>=sm.tys.len||path.unknown: return false
  e=sm.ctx.exprs[id]
- if !is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&inert(sm,id): return true
- if !ptr_fits(sm,sm.einfo[id].ty,ty): return false
+ if !is_view_ty(sm,ty)&&!is_owns_ty(sm,ty):
+  if inert(sm,id): return true
+  if sm.drops.cutover&&_scalar(sm,id): return true
+ if !view_fits(sm,sm.einfo[id].ty,ty): return false
+ if e.kind in EK_IF,EK_MATCH: return _exits(sm,fid,ty,0,0,id,path,locals,out)
  if e.kind==EK_STRUCT:
   if sm.tys[ty].kind!=K_STRUCT: return false
   for i..e.c:
@@ -55,11 +84,16 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
    slot=literal_field(sm,ty,field,i)
    if !_value(sm,fid,field.val,slot.ty,typed_path_field(path,slot.index),locals,out): return false
   return true
+ if sm.drops.cutover&&sm.is_slice_like(ty):
+  id=_view_source(sm,id)
+  if id==NO: return false
+  ty=sm.einfo[id].ty
+  e=sm.ctx.exprs[id]
  if e.kind==EK_STR: return ty==T_STR
  if e.kind==EK_CALL: return _forward(sm,fid,id,ty,path,locals,out)
  pos=typed_expr_place(sm,fid,id)
  if pos.path.unknown||pos.address||pos.path.loads!=0: return false
- if pos.path.len!=0&&(!sm.drops.cutover||pos.slot!=NO): return false
+ if pos.path.len!=0&&!sm.drops.cutover: return false
  if pos.slot==NO:
   for b in *locals:
    if b.local!=pos.local: continue
@@ -82,32 +116,58 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
   return false
  f=sm.fns[fid]
  if pos.slot==0||pos.slot>f.par_n||out.rows.len>=64: return false
- if !sm.is_ptr(ty)&&!sm.is_slice_like(ty): return false
  p=sm.fparams[f.par_s+pos.slot-1]
- if !ptr_fits(sm,p.ty,ty)||p.has_def: return false
+ if p.has_def: return false
+ if pos.path.len!=0||sm.tys[ty].kind==K_STRUCT:
+  if !sm.drops.cutover||p.ty>=sm.tys.len||sm.tys[p.ty].kind!=K_STRUCT: return false
+  return _inline(sm,pos.slot,sm.einfo[id].ty,pos.path,path,out)
+ if !sm.is_ptr(ty)&&!sm.is_slice_like(ty)||!view_fits(sm,p.ty,ty): return false
+ if sm.is_slice_like(ty): ty=p.ty
  out.rows.push(Origin{slot=pos.slot =ty =path})
+ true
+
+// The callee receives its own record. Map each borrowed leaf to the
+// corresponding field in the caller, without walking through pointers.
+_inline(sm *Sema,slot,ty uint,src,dst ScfgTypedPath,out *RecordMap) bool uses alloc:
+ if ty>=sm.tys.len||src.unknown||dst.unknown||out.rows.len>=64: return false
+ if sm.is_ptr(ty)||sm.is_slice_like(ty):
+  out.rows.push(Origin{=slot =ty source=src.key path=dst})
+  return true
+ if sm.tys[ty].kind!=K_STRUCT||is_owns_ty(sm,ty): return false
+ st=sm.structs[sm.tys[ty].a]
+ for i..st.f_n:
+  field=sm.sfields[st.f_s+i].ty
+  if !is_view_ty(sm,field)&&!is_owns_ty(sm,field): continue
+  if !_inline(sm,slot,field,typed_path_field(src,i),typed_path_field(dst,i),out): return false
  true
 
 // A helper returns fields relative to its own formal slots. Resolve each slot
 // through the call's argument order and then through the enclosing bindings.
-_forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out *RecordMap) bool uses alloc:
+_forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
  count=sm.ctx.exprs[id].ival
  if count==0: return _empty(sm,id)
- if !sm.drops.cutover||out.calls>=8||count>62||sm.tys[ty].kind!=K_STRUCT: return false
+ if !sm.drops.cutover||out.calls>=8||count>62||sm.tys[ty].kind!=K_STRUCT&&!sm.is_slice_like(ty): return false
  inner=_direct(sm,id)
  if inner==NO: return false
  f=sm.fns[inner]
  if f.par_n!=count||f.erased_helper||drop_plan.fn_has_drops(sm,inner): return false
  for i..count:
   p=sm.fparams[f.par_s+i];arg=sm.call_arg(id,i)
-  if p.has_def||arg>=sm.einfo.len||!ptr_fits(sm,sm.einfo[arg].ty,p.ty)||!inert(sm,arg): return false
+  if p.has_def||arg>=sm.einfo.len||!view_fits(sm,sm.einfo[arg].ty,p.ty): return false
+  if sm.is_slice_like(p.ty):
+   arg=_view_source(sm,arg)
+   if arg==NO: return false
+   if sm.ctx.exprs[arg].kind==EK_STR: continue
+  if !inert(sm,arg): return false
   if !sm.is_ptr(p.ty)&&!sm.is_slice_like(p.ty)&&!is_scalar_ty(sm,p.ty): return false
  // Charge the whole expansion, including sibling calls, to one budget.
  use result=RecordMap{calls=out.calls+1}
  if !_collect(sm,inner,ty,&result): return false
  out.calls=result.calls
+ out.conditional=out.conditional||result.conditional
  for i in result.start..result.rows.len:
   row=result.rows[i]
+  if row.source!=0: return false
   result.siblings&=~(1<<row.slot)
   arg=sm.call_arg(id,row.slot-1)
   if !_value(sm,fid,arg,row.ty,typed_path_append(path,row.path),locals,out): return false
@@ -135,22 +195,144 @@ pkg collect(sm *Sema,eid,ty,required uint,out *RecordMap) bool uses alloc:
   out.rows.push(Origin{=slot ty=sm.fparams[sm.fns[fid].par_s+slot-1].ty})
  true
 
-// Only fresh bindings precede the return. A replacement or alternate exit needs a join.
+// Coalesce repeated sources across branches without discarding the
+// bindings that occupy the prefix of the same vector.
+_merge(rows *Vec<Origin>,start,first uint):
+ next=first
+ for i in first..rows.len:
+  row=rows[i]
+  found=false
+  for j in start..next:
+   if rows[j]==row:
+    found=true
+    break
+  if !found:
+   rows[next]=row
+   next++
+ rows.truncate(next)
+
+// Collect only the origins that can reach each result field. All exits
+// share the same fresh bindings and the same expansion budget.
+_exits(sm *Sema,fid,ty,start,n,expr uint,path ScfgTypedPath,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
+ ids=scfg_typed_summary.ReturnedPaths{}
+ defs=scfg_typed_summary.ReturnedPaths{}
+ exits=scfg_typed_summary.ReturnedPaths{}
+ if out.calls>=8||!scfg_typed_summary.result_exprs(sm,fid,start,n,expr,&ids,&defs,&exits): return false
+ out.calls++
+ original=locals.len
+ keep=out.rows.len
+ for i..defs.len:
+  if !_bind(sm,fid,defs.keys[i],locals,out,false,expr==NO): return false
+ begin=out.rows.len
+ // Resolve returns before discarding the bindings of this expression.
+ // The local value can be overwritten or never used.
+ if exits.len!=0:
+  saved=out.siblings
+  out.siblings=0
+  for i..exits.len:
+   ret=sm.fns[fid].ret
+   if !_value(sm,fid,exits.keys[i],ret,ScfgTypedPath{},locals,out): return false
+  for i in begin..out.rows.len:
+   if out.exits.len>=64: return false
+   out.exits.push(out.rows[i])
+  out.rows.truncate(begin)
+  out.exit_siblings|=out.siblings
+  out.siblings=saved
+  out.conditional=true
+ for i..ids.len:
+  first=out.rows.len
+  if !_value(sm,fid,ids.keys[i],ty,path,locals,out): return false
+  if i!=0: _merge(&out.rows,begin,first)
+ if ids.len>1:
+  for i in begin..out.rows.len:
+   if !sm.is_slice_like(out.rows[i].ty): return false
+  out.conditional=true
+ if keep<begin:
+  for i in begin..out.rows.len: out.rows[keep+i-begin]=out.rows[i]
+  out.rows.truncate(keep+out.rows.len-begin)
+ if locals.len>original: locals.truncate(original)
+ true
+
+// Replace a whole local in the prefix. Inside the terminal branch scan,
+// keep both the old and new views until the last result is resolved.
+// An expression with later uses needs a separate continuation state.
+_bind(sm *Sema,fid,sid uint,locals *Vec<Binding>,out *RecordMap,prefix bool,terminal bool=false) bool uses alloc:
+ s=sm.ctx.stmts[sid]
+ if !(s.kind in SK_DECL,SK_ASSIGN)||sid>=sm.sinfo.len||s.kind==SK_ASSIGN&&s.b!=AO_SET: return false
+ si=sm.sinfo[sid]
+ local=si.var_id
+ ty=si.var_ty
+ replace=s.kind==SK_ASSIGN&&!si.is_new
+ if replace:
+  if !prefix&&!terminal||!sm.drops.cutover||s.a>=sm.einfo.len||sm.ctx.exprs[s.a].kind!=EK_IDENT: return false
+  left=sm.einfo[s.a]
+  if left.rk!=RK_LOCAL||left.ty>=sm.tys.len||!sm.is_slice_like(left.ty): return false
+  local=left.r1
+  ty=left.ty
+ if local==NO||local<sm.fns[fid].par_n: return false
+ rhs=if s.kind==SK_DECL: s.b else: s.c
+ start=out.rows.len
+ saved=out.siblings
+ out.siblings=0
+ if !_value(sm,fid,rhs,ty,ScfgTypedPath{},locals,out): return false
+ next=Binding{=local =start end=out.rows.len siblings=out.siblings}
+ out.siblings=saved
+ for i..locals.len:
+  if locals[i].local!=local: continue
+  if !replace: return false
+  if terminal:
+   prev=locals[i]
+   next.siblings|=prev.siblings
+   for j in prev.start..prev.end:
+    if out.rows.len>=64: return false
+    out.rows.push(out.rows[j])
+   next.end=out.rows.len
+   out.conditional=true
+  locals[i]=next
+  return true
+ if replace: return false
+ locals.push(next)
+ true
+
 _collect(sm *Sema,fid,ty uint,out *RecordMap) bool uses alloc:
+ if !_body(sm,fid,ty,out): return false
+ if out.exits.len==0: return true
+ first=out.rows.len
+ if out.exits.len+first>64: return false
+ out.siblings|=out.exit_siblings
+ for i..out.exits.len: out.rows.push(out.exits[i])
+ _merge(&out.rows,out.start,first)
+ for i in out.start..out.rows.len:
+  if !sm.is_slice_like(out.rows[i].ty): return false
+ true
+
+_body(sm *Sema,fid,ty uint,out *RecordMap) bool uses alloc:
  f=sm.fns[fid]
  if f.ret!=ty||f.par_n>62: return false
  use locals=vec.new<Binding>()
  for i..f.body_n:
   sid=sm.ctx.ids[f.body_s+i];s=sm.ctx.stmts[sid]
   out.start=out.rows.len
+  if s.kind in SK_IF,SK_MATCH,SK_GUARD: return _exits(sm,fid,ty,f.body_s+i,f.body_n-i,NO,ScfgTypedPath{},&locals,out)
   if i+1==f.body_n:
-   if !(s.kind in SK_EXPR,SK_RETURN): return false
+   if !(s.kind in SK_EXPR,SK_RETURN)||s.a>=sm.einfo.len: return false
    return _value(sm,fid,s.a,ty,ScfgTypedPath{},&locals,out)
-  if !(s.kind in SK_DECL,SK_ASSIGN)||sid>=sm.sinfo.len: return false
-  si=sm.sinfo[sid]
-  if si.var_id==NO||si.var_id<f.par_n||s.kind==SK_ASSIGN&&(!si.is_new||s.b!=AO_SET): return false
-  rhs=if s.kind==SK_DECL: s.b else: s.c
-  if !_value(sm,fid,rhs,si.var_ty,ScfgTypedPath{},&locals,out): return false
-  locals.push(Binding{local=si.var_id start=out.start end=out.rows.len siblings=out.siblings})
-  out.siblings=0
+  if !_bind(sm,fid,sid,&locals,out,true): return false
  false
+
+_scalar(sm *Sema,id uint) bool:
+ budget=64
+ id<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[id].ty)&&simple_value(sm.ctx,id,&budget)
+
+// A slice or a view conversion changes the descriptor, preserving the backing.
+_view_source(sm *Sema,id uint) uint:
+ while id<sm.einfo.len:
+  e=sm.ctx.exprs[id]
+  if !(e.kind in EK_SLICE,EK_CAST): return id
+  if e.kind==EK_SLICE&&((e.b!=NO&&!_scalar(sm,e.b))||(e.c!=NO&&!_scalar(sm,e.c))): return NO
+  ty=sm.einfo[id].ty
+  id=if e.kind==EK_SLICE: e.a else: e.b
+  if id>=sm.einfo.len: return NO
+  src=sm.einfo[id].ty
+  if src>=sm.tys.len||!sm.same_view(src,ty)||sm.is_mut_slice(ty)&&!sm.is_mut_slice(src): return NO
+ NO

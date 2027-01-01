@@ -120,7 +120,8 @@ pkg returned(sm *Sema,cfg const *Scfg,op ScfgOp,ty,root,required uint) uint uses
   if !pointer_input(sm,row.ty,ty)||row.path.key!=key_field_tag(root)<<24: continue
   j=scfg_call_loans.argument_index(sm,id,op.target,row.slot) else return NO
   if op.aux+j>=cfg.values.len: return NO
-  return place_key(cfg,cfg.values[op.aux+j])
+  key=project_write(place_key(cfg,cfg.values[op.aux+j]),row.source)
+  return if saturated_path(key): NO else: key
  NO
 
 import std/vec

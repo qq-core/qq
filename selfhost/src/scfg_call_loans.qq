@@ -139,6 +139,7 @@ pkg consumed(sm *Sema, st const *ScfgState, eid, ae, pi, key uint) bool:
  scfg_sum_stability.global_vector_move(sm,sm.einfo[ce].r1,pi,ty)
 
 import scfg_sum_stability
+import scfg_typed_path;import scfg_alias_slot
 
 pkg unconditional_setter(sm *Sema,edge ScfgStoreEdge,op ScfgOp) bool:
  resolved_callee_fid(sm,op.origin_expr)==edge.fid&&definite_replacement(sm,edge)
@@ -369,20 +370,6 @@ pkg argument_index(sm *Sema,eid,count,slot uint) ?uint:
 import scfg_typed_returns
 import tuple_chk
 
-// A named record keeps its aggregate loan even when returned inside a tuple.
-_tuple_ptr(sm *Sema,ty,actual uint,pos scfg_typed_returns.Origin) bool:
- if !scfg_typed_returns.ptr_fits(sm,actual,pos.ty): return false
- tag=key_field_tag(pos.path.key)
- if tag==0||pos.path.loads!=0: return false
- fields uint[8]
- start=field_suffix(&tag,fields[..])
- if tag!=0: return false
- for i in start..fields.len:
-  sid=tuple_chk.tuple_sid(sm,ty)
-  if sid==NO||fields[i]>=sm.structs[sid].f_n: return false
-  ty=sm.sfields[sm.structs[sid].f_s+fields[i]].ty
- ty==pos.ty
-
 // Validate every field before publishing either the result or a projection.
 // A copied descriptor retains its backing storage, without borrowing the slot itself.
 pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *ScfgFnSum,dst uint) bool uses alloc:
@@ -405,13 +392,25 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
   if src>=cfg.places.len||arg>=sm.einfo.len: return false
   actual=sm.einfo[arg].ty
-  if actual!=ft&&!_tuple_ptr(sm,ty,actual,pos): return false
   key=place_key(cfg,src);target=project_write(dst,pos.path.key)
   if key==NO||saturated_path(target): return false
+  if pos.source!=0:
+   if actual!=call_param_ty(sm,eid,pos.slot-1): return false
+   key=project_write(key,pos.source)
+   if !scfg_typed_path.complete_projection(cfg,st,key_root_only(key),key): return false
+  elif actual!=ft&&!scfg_typed_returns.accepts(sm,ty,actual,pos): return false
   if !view:
-   if !(sm.ctx.exprs[arg].kind in EK_IDENT,EK_ADDROF): return false
+   if pos.source==0&&!(sm.ctx.exprs[arg].kind in EK_IDENT,EK_ADDROF): return false
    if scfg_assign.view_slot(sm,st,key,arg)!=NO||vector_payload(sm,ft,ty,true): return false
   collect_source_deps(&st.deps,key,&deps)
+  if deps.len==0&&view&&sm.drops.cutover:
+   if sm.ctx.exprs[arg].kind!=EK_STR:
+    if sm.ctx.exprs[arg].kind!=EK_IDENT||sm.einfo[arg].rk!=RK_LOCAL: return false
+    local=local_root_key(sm,cfg.fn_id,sm.einfo[arg].r1)
+    value=scfg_alias_slot.binding(sm,cfg,st,arg,local)
+    if value>=sm.einfo.len||sm.ctx.exprs[value].kind!=EK_STR: return false
+   mask|=1<<pos.slot
+   continue
   if deps.len==0||!view&&deps.len!=1||st.deps.len+2*(inputs.len+deps.len)>SC_DEP_LIMIT: return false
   for source in deps:
    d=source
@@ -421,6 +420,7 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
     // Keep the aggregate loan for named views with projected or external storage.
     if !unpack&&(key_root_kind(d.target)!=SC_ROOT_LOCAL||d.target!=key_root_only(d.target)): return false
     d.flags&=~1
+    if record.conditional: d.flags|=2
    elif (d.flags&3)!=1||d.storage_place!=0: return false
    d.place=target
    inputs.push(d)

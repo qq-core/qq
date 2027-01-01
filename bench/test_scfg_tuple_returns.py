@@ -25,7 +25,76 @@ probe(a,b *str.Buf,flag bool) uint uses alloc:
 """
 
 
+def view_origins():
+    head = "split(a,b bytes) (str,str):\n"
+    main = "main():\n x byte[8]\n y byte[8]\n"
+    pair = " (a as str,b as str)\n"
+    early = " temp=if a.len==0: return (b as str,a as str) else: (a as str,b as str)\n"
+    change = " view=a\n if a.len>1: view=b\n (view as str,b as str)\n"
+    local = " if a.len>1:\n  view=a[..]\n  return (view as str,b as str)\n view=a[1..]\n (view as str,b as str)\n"
+    for name, body, both in (
+        ("initializer_exit", early + pair, True),
+        ("branch_assignment", change, True),
+        ("scoped_view", local, False),
+        ("array_input", pair, False),
+    ):
+        args = "x,y" if name == "array_input" else "x[..],y[..]"
+        source = head + body + main + f" v,_=split({args})\n"
+        line = len(source.splitlines())
+        for owner in "xy":
+            code = source + f" {owner}[0]=1\n _=v[0]\n"
+            col = 12 if owner == "x" else 18
+            expected = [("E130", line+2, 4, line, col, line+1, 2)] if both or owner == "x" else []
+            yield f"{name}_{owner}", code, expected
+
+
+def aggregate_backing():
+    pair = "pair(v bytes) (str,uint): (v[..] as str,v.len)\n"
+    get = "get() str:\n row byte[8]\n data,_=pair(row[..])\n data\n"
+    yield "slice_escape", pair + get, [("E122", 2, 1, 4, 14, 2, 1)]
+    read = "main():\n row byte[8]\n data,_=pair(row[..3])\n row[0]=1\n _=data[0]\n"
+    yield "implicit_view", pair.replace(" as str", "") + read, [("E130", 6, 4, 4, 14, 5, 2)]
+    early = "pair(v bytes) (str,uint):\n if v.len<3: return (v[..] as str,0)\n (v[1..] as str,v.len)\n"
+    yield "early_view", early + read, [("E130", 8, 4, 6, 14, 7, 2)]
+
+    buffers = "main():\n x byte[8]\n y byte[8]\n"
+    selected = " v,_=relay(x[..],y[..])\n"
+    take = "take(left,right str) (str,str): (right,left)\n"
+    relay = "relay(x,y bytes) (str,str): take(right=x[1..x.len],left=y[..])\n"
+    nested = "relay(x,y bytes) (str,str): (read(x),read(y))\n"
+    single = "read(v bytes) str: v[..] as str\n"
+    literal = ' v,_=take(right=x[..],left="fixed")\n'
+    parts = "struct Parts: a,b bytes\n"
+    field = "relay(p Parts) (str,str): (p.a[..] as str,p.b[..] as str)\n"
+    unpack = " v,_=relay(Parts{a=x[..] b=y[..]})\n"
+    for label, source, line, col in (
+        ("forwarded_bounds", take + relay + buffers + selected, 6, 12),
+        ("view_call", single + nested + buffers + selected, 6, 12),
+        ("literal_input", take + buffers + literal, 5, 17),
+        ("inline_input", parts + field + buffers + unpack, 6, 20),
+    ):
+        for owner in "xy":
+            expected = [("E130", line+2, 4, line, col, line+1, 2)] if owner == "x" else []
+            yield f"{label}_{owner}", source + f" {owner}[0]=1\n _=v[0]\n", expected
+
+    split = "split(a,b bytes) (str,str): (a[..] as str,b[..] as str)\n"
+    either = """either(a,b bytes) (str,str):
+ if a.len>1: return (a[1..] as str,b[..] as str)
+ (b[..] as str,a[..] as str)
+"""
+    for reverse in (False, True):
+        first, second = ("split", "either") if reverse else ("either", "split")
+        branch = f" t={first}(x[..],y[..])\n if x[0]>0: t={second}(x[..],y[..])\n v,_=t\n"
+        for owner in "yz":
+            code = split + either + buffers + " z byte[8]\n" + branch + f" {owner}[0]=1\n _=v[0]\n"
+            line, col = (10, 28) if reverse else (9, 17)
+            expected = [("E130", 13, 4, line, col, 12, 2)] if owner == "y" else []
+            yield f"joined_{first}_{owner}", code, expected
+
+
 def cases():
+    yield from aggregate_backing()
+    yield from view_origins()
     for name, helper, call in (
         ("input", "pack(x const *str.Buf) (const *str.Buf,int): (x,1)", "pack(&a)"),
         ("field", "pack(x *str.Buf) (const *str.Buf,int): (x,1)", "pack(&a)"),

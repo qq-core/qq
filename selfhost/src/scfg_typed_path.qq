@@ -130,6 +130,9 @@ pkg selected_field(read ?*Sema,cfg const *Scfg,st const *ScfgState,k uint) bool:
 // Every enclosing loan must have a projected copy with the same origin.
 _complete(cfg const *Scfg,st const *ScfgState,pid uint) bool:
  root=root_key(cfg,pid);key=place_key(cfg,pid)
+ complete_projection(cfg,st,root,key)
+
+pkg complete_projection(cfg const *Scfg,st const *ScfgState,root,key uint) bool:
  if root==key||saturated_path(key)||st.is_addressed(root): return false
  exact=false
  for d in st.deps:
