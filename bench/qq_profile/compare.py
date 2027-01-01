@@ -11,6 +11,7 @@ else:
 
 
 _BRIDGE = re.compile(r"__erased\$h[0-9a-f]{64}\.(?:__invoke\$|close)|__read_callback\$h[0-9a-f]{64}")
+DIAGNOSTIC_METHODS = (*events.ALLOCATION_METHODS, "c11.events")
 
 
 def _delta(before, after):
@@ -34,7 +35,7 @@ def _duplicates(frames, same):
 
 
 def _identities(profile, duplicates, same_binary, focus, local):
-    counters = profile["method"] in events.ALLOCATION_METHODS
+    counters = profile["method"] in DIAGNOSTIC_METHODS
     frames = profile["records" if counters else "frames"]
     elf = profile["unit"] == "cpu_samples"
     direct = profile["method"] == build.DIRECT_ALLOCATIONS
@@ -85,11 +86,13 @@ def _counts(profile, identities):
 
 
 def _requests(before, after, left, right, top):
+    fields = (*build.COUNTERS, *events.TIMERS) if before["method"] == "c11.events" else build.COUNTERS
+
     def totals(records, identities):
         keys, matches = identities
-        counts = {field: Counter() for field in build.COUNTERS}
+        counts = {field: Counter() for field in fields}
         for key, row in records.items():
-            for field in build.COUNTERS:
+            for field in fields:
                 counts[field][keys[key]] += row[field]
         return counts, matches
 
@@ -97,13 +100,13 @@ def _requests(before, after, left, right, top):
     b, mb = totals(after["records"], right)
 
     def weight(key):
-        fields = ("requested_bytes", "calls", "alloc_calls", "realloc_calls")
-        return tuple(-abs(b[k][key]-a[k][key]) for k in fields), key
+        priority = (("self_ns", "inclusive_ns", "requested_bytes", "calls") if before["method"] == "c11.events"
+                    else ("requested_bytes", "calls", "alloc_calls", "realloc_calls"))
+        return tuple(-abs(b[k][key]-a[k][key]) for k in priority), key
 
     rows = []
     for key in sorted(ma | mb, key=weight)[:top]:
-        fields = {field: _delta(a[field][key], b[field][key]) for field in build.COUNTERS}
-        rows.append(_row(key, **fields))
+        rows.append(_row(key, **{field: _delta(a[field][key], b[field][key]) for field in fields}))
     return rows
 
 
@@ -116,7 +119,7 @@ def compare(before, after, top, focus=""):
     possible = []
     coverage = {k: [] for k in _COVERAGE}
     for side, p in (("before", before), ("after", after)):
-        if p["method"] in events.ALLOCATION_METHODS:
+        if p["method"] in DIAGNOSTIC_METHODS:
             events.validate(p)
             summary = p
         else:
@@ -138,7 +141,7 @@ def compare(before, after, top, focus=""):
     if has_allocations != ("allocations" in after):
         raise ValueError("different allocation instrumentation, use matching profile settings")
     a, b = before["run"], after["run"]
-    diagnostic = before["method"] in events.ALLOCATION_METHODS
+    diagnostic = before["method"] in DIAGNOSTIC_METHODS
     if not diagnostic and min(before["samples"], after["samples"]) < 100:
         warnings.append("Few samples. Small differences can change with one observation.")
     output = (a["stdout_bytes"], a["stdout_sha256"]) == (b["stdout_bytes"], b["stdout_sha256"])
@@ -204,12 +207,19 @@ def display(result):
     for k, v in metrics.items():
         pp = f'   {v["delta_pp"]:.3f} pp' if "delta_pp" in v else ""
         print(f'{k:<20} {v["before"]} → {v["after"]}   {v["delta"]:+}{pp}')
-    print("   self pp    incl pp   function" if samples else
-          "       calls       alloc   realloc     delta bytes   function")
+    if samples:
+        print("   self pp    incl pp   function")
+    elif result["method"] == "c11.events":
+        print("  delta calls   delta self ns   delta incl ns     delta bytes   function")
+    else:
+        print("       calls       alloc   realloc     delta bytes   function")
     for row in result["hotspots"]:
         tag = f' [{row["id"]}]' if "id" in row else ""
         if samples:
             print(f'{row["self"]["delta_pp"]:+10.3f} {row["inclusive"]["delta_pp"]:+10.3f}   {report.label(row)}{tag}')
+        elif result["method"] == "c11.events":
+            print(f'{row["calls"]["delta"]:+13} {row["self_ns"]["delta"]:+15} {row["inclusive_ns"]["delta"]:+15} '
+                  f'{row["requested_bytes"]["delta"]:+15}   {report.label(row)}{tag}')
         else:
             print(f'{row["calls"]["delta"]:+12} {row["alloc_calls"]["delta"]:+11} {row["realloc_calls"]["delta"]:+9} '
                   f'{row["requested_bytes"]["delta"]:+15}   {report.label(row)}{tag}')

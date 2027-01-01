@@ -37,6 +37,18 @@ def profile(timed):
 class Events(unittest.TestCase):
     qq = build.QQ
 
+    def test_timed_cli_rejects_sample_only_options(self):
+        driver = Path(__file__).resolve().parent / "qq_profile/run.py"
+        cases = ((["--events", "--report", "missing.json"], b"--events requires a program"),
+                 (["--instrument", "count", "--report", "missing.json"], b"--instrument requires"),
+                 (["--direct", "--events", "missing.qq"], b"--direct requires"),
+                 (["--events", "--folded", "trace.folded", "missing.qq"], b"cannot export sampled stacks"))
+        for flags, message in cases:
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, "-B", driver, *flags], capture_output=True)
+                self.assertEqual((result.returncode, result.stdout), (2, b""))
+                self.assertIn(message, result.stderr)
+
     def test_verifier_counts_on_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.json"
@@ -165,7 +177,8 @@ class Compiled(unittest.TestCase):
         if compiler is None:
             self.fail(f"required qq compiler {self.qq!r} is missing or not executable")
         driver = Path(__file__).resolve().parent / "qq_profile/run.py"
-        command = [sys.executable, "-B", driver, "--qq", Path(compiler).resolve(), "--allocations"]
+        driver_command = [sys.executable, "-B", driver, "--qq", Path(compiler).resolve()]
+        command = [*driver_command, "--allocations"]
         program = ("import first/calc as first\nimport second/calc as second\n"
                    "main() uses io: print_u(first.count(2)+second.count(3))\n")
         with tempfile.TemporaryDirectory() as directory:
@@ -193,6 +206,31 @@ class Compiled(unittest.TestCase):
             self.assertEqual(result["stdout_sha256"], hashlib.sha256(b"18\n").hexdigest())
             self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"]) for r in result["hotspots"]},
                              {"mirror/src/first/calc.qq": (1, 1), "mirror/src/second/calc.qq": (1, 1)})
+
+            captures = []
+            for copy_name, absolute in (("before", False), ("after", True)):
+                cwd = root / copy_name
+                entry = (root / "linked" if absolute else cwd) / "mirror/src/main.qq"
+                save = cwd / "timed.json"
+                subprocess.run([*driver_command, "--events", "--instrument", "count", "--save", save, entry],
+                               cwd=cwd, check=True, capture_output=True)
+                captures.append(save)
+                replay = subprocess.run([*driver_command, "--report", save, "--json"],
+                                        cwd=cwd, check=True, capture_output=True)
+                replayed = json.loads(replay.stdout)
+                self.assertEqual((replayed["method"], replayed["instrument"]), ("c11.events", "count"))
+            self.assertIn(b"self ms    incl ms",
+                          subprocess.check_output([*driver_command, "--report", captures[0]]))
+            timed = subprocess.run([*driver_command, "--compare", *captures, "--focus", "count", "--json"],
+                                   check=True, capture_output=True)
+            self.assertIn(b"delta self ns", subprocess.check_output([*driver_command, "--compare", *captures]))
+            result = json.loads(timed.stdout)
+            self.assertEqual((result["method"], result["unit"], result["stdout_sha256"]),
+                             ("c11.events", events.UNIT, hashlib.sha256(b"18\n").hexdigest()))
+            self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"])
+                              for r in result["hotspots"]},
+                             {"mirror/src/first/calc.qq": (1, 1), "mirror/src/second/calc.qq": (1, 1)})
+            self.assertTrue(all("self_ns" in r and "inclusive_ns" in r for r in result["hotspots"]))
 
     def live_capture(self, body, fail_resize=False):
         with tempfile.TemporaryDirectory() as root:

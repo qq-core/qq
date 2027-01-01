@@ -17,9 +17,11 @@ else:
     import report
     import sampling
 
+DIAGNOSTIC_METHODS = (*events.ALLOCATION_METHODS, "c11.events")
+
 
 def profile(args, dest):
-    if getattr(args, "allocations", False) or getattr(args, "live", False):
+    if getattr(args, "allocations", False) or getattr(args, "live", False) or getattr(args, "events", False):
         return events.capture(args, dest)
     binary = dest / "qq-profiled"
     if sys.platform == "linux":
@@ -100,6 +102,9 @@ def main():
     diagnostic.add_argument("--live", action="store_true", help="track current and peak requested heap bytes in generated C")
     diagnostic.add_argument("--allocations", action="store_true",
                             help="count calls and requested bytes in a separate C11 build")
+    diagnostic.add_argument("--events", action="store_true",
+                            help="time calls and allocations in a separate C11 build")
+    parser.add_argument("--instrument", default="", help="match functions to instrument in a diagnostic build")
     parser.add_argument("--top", default=5, type=int)
     parser.add_argument("--focus", default="", help="name, symbol or source substring")
     parser.add_argument("--callers-in", default="", help="nearest ancestor matching a name, symbol or source substring")
@@ -117,12 +122,15 @@ def main():
         parser.error("supply a QQ program, --report FILE or --compare BEFORE AFTER")
     if args.save and not args.program or args.folded and args.compare:
         parser.error("--save requires a program and --folded requires a program or --report")
-    if (args.allocations or args.live) and (not args.program or args.folded):
-        parser.error(("--live" if args.live else "--allocations") + " requires a program and cannot export sampled stacks")
+    if (args.allocations or args.live or args.events) and (not args.program or args.folded):
+        mode = "--live" if args.live else "--events" if args.events else "--allocations"
+        parser.error(mode + " requires a program and cannot export sampled stacks")
+    if args.instrument and not (args.allocations or args.live or args.events):
+        parser.error("--instrument requires --events, --allocations or --live")
     if args.direct and (sys.platform != "darwin" or platform.machine() != "arm64" or not args.program
-                        or args.allocations or args.live):
+                        or args.allocations or args.live or args.events):
         parser.error("--direct requires Apple Silicon macOS program sampling")
-    if args.callers_in and (not args.focus or args.compare or args.allocations or args.live):
+    if args.callers_in and (not args.focus or args.compare or args.allocations or args.live or args.events):
         parser.error("--callers-in requires --focus with sampled stacks from one capture")
     if min(args.seconds, args.interval_ms, args.top) < 1:
         parser.error("duration, interval and top must be positive")
@@ -130,7 +138,7 @@ def main():
     if any(p.exists() or not p.parent.is_dir() for p in outputs) or len({p.resolve() for p in outputs}) < len(outputs):
         parser.error("outputs require distinct new paths in existing directories")
     if args.require_sample_uuid and args.program and (
-            sys.platform != "darwin" or args.allocations or getattr(args, "live", False)):
+            sys.platform != "darwin" or args.allocations or args.live or args.events):
         parser.error("--require-sample-uuid requires macOS process sampling")
 
     def check_uuid(data, side):
@@ -161,7 +169,7 @@ def main():
             else:
                 with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
                     data = profile(args, Path(root))
-            if data["method"] in events.ALLOCATION_METHODS:
+            if data["method"] in DIAGNOSTIC_METHODS:
                 check_uuid(data, "report")
                 if args.folded:
                     raise ValueError("--folded requires sampled stacks")
@@ -179,7 +187,7 @@ def main():
             print(json.dumps(result, sort_keys=True, separators=(",", ":"), allow_nan=False))
         elif args.compare:
             compare.display(result)
-        elif result["method"] in events.ALLOCATION_METHODS:
+        elif result["method"] in DIAGNOSTIC_METHODS:
             events.display(result)
         else:
             report.display(result)
