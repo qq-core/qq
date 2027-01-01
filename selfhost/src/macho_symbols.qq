@@ -1,5 +1,5 @@
 /// Mach-O local function symbols and indirect imports for debuggers and profilers.
-import a64_asm: put32,put64
+import std/bytes: push_u32_le,push_u64_le
 
 MAX_LIBRARY_ORDINAL=0xfd
 MH_NLIST_OUTOFSYNC_WITH_DYLDINFO=0x04000000
@@ -28,48 +28,56 @@ pkg struct Table: symoff,locals,imports,indirect,stroff,size uint
 
 // Write nlist_64 entries and a file-relative string table before signing.
 // The first section of __TEXT is always __text.
-pkg append(b *Buf,l *a64_macho.MachoLayout,imps const []str,syms const []elf64.Sym) Table uses alloc:
+pkg append(b *Buf,l *a64_macho.MachoLayout,imps const []str,syms const []elf64.Sym,imports_off uint) Table uses alloc:
  // Legacy readers can interpret the flat lookup ordinal as dylib 254.
  // Keep all bindings in the chained table when the nlist ordinals could be ambiguous.
  n=if l.dylibs.count<=MAX_LIBRARY_ORDINAL: imps.len else: 0
  p=l.le_fileoff+b.len
  // Empty tables still need file offsets inside __LINKEDIT.
  if syms.len+n==0: return Table{symoff=p stroff=p}
+ // Each nlist_64 is 16 bytes. Each import has two 4-byte indirect indices.
+ b.reserve(16*(syms.len+n)+8*n)
  base=a64_macho.TEXT_VMADDR+l.code_off
- use names=str.buf_new()
- names.push_byte(0)
+ // A local name gains a prefix and a terminator. Cleaning can only shorten it.
+ cap=0
+ for s in syms: cap+=s.name.len+2
+ use names=str.buf_with_cap(cap)
  for s in syms:
-  put32(b,names.len)
-  put32(b,0x010e) // N_SECT, section 1, descriptor 0
-  put64(b,base+s.off)
+  push_u32_le(b,names.len+1)
+  push_u32_le(b,0x010e) // N_SECT, section 1, descriptor 0
+  push_u64_le(b,base+s.off)
   names.push_byte('_')
   trap_table.append_clean(&names,s.name)
   names.push_byte(0)
+ size=names.len+1
  for i..n:
-  put32(b,names.len)
+  push_u32_le(b,size)
   ordinal=l.dylibs.ordinal(i)&0xff
-  put32(b,1|(ordinal<<24)) // N_UNDF | N_EXT, section 0, library ordinal in n_desc
-  put64(b,0)
-  names.push(imps[i])
-  names.push_byte(0)
+  push_u32_le(b,1|(ordinal<<24)) // N_UNDF | N_EXT, section 0, library ordinal in n_desc
+  push_u64_le(b,0)
+  size+=imps[i].len+1
  ind=if n>0: l.le_fileoff+b.len else: 0
  // Each section starts at its own run of indices into the undefined nlists.
- for _..2:
-  for i..n: put32(b,syms.len+i)
+ first=b.len
+ for i..n: push_u32_le(b,syms.len+i)
+ b.extend_from_within(first,b.len)
  q=l.le_fileoff+b.len
+ b.push_byte(0)
  b.push(names.as_str())
+ // Chained fixups store the same import names in the same order.
+ if n>0: b.extend_from_within(imports_off,imports_off+size-(names.len+1))
  while (b.len&15)!=0: b.push_byte(0)
- Table{p,syms.len,n,ind,q,names.len}
+ Table{p,syms.len,n,ind,q,size}
 
 pkg Table.symtab(cmds *Buf) uses alloc:
- put32(cmds,symoff);put32(cmds,locals+imports)
- put32(cmds,stroff);put32(cmds,size)
+ push_u32_le(cmds,symoff);push_u32_le(cmds,locals+imports)
+ push_u32_le(cmds,stroff);push_u32_le(cmds,size)
 
 pkg Table.dysymtab(cmds *Buf) uses alloc:
  // Locals come first, followed by undefined imports. No symbols are exported.
- put32(cmds,0);put32(cmds,locals)
- put32(cmds,locals);put32(cmds,0)
- put32(cmds,locals);put32(cmds,imports)
- for _..6: put32(cmds,0)
- put32(cmds,indirect);put32(cmds,imports*2)
- for _..4: put32(cmds,0)
+ push_u32_le(cmds,0);push_u32_le(cmds,locals)
+ push_u32_le(cmds,locals);push_u32_le(cmds,0)
+ push_u32_le(cmds,locals);push_u32_le(cmds,imports)
+ for _..6: push_u32_le(cmds,0)
+ push_u32_le(cmds,indirect);push_u32_le(cmds,imports*2)
+ for _..4: push_u32_le(cmds,0)

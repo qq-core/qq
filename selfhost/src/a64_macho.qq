@@ -141,11 +141,10 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
    for i in first..last:
     nx = if i + 1 < last: 2 else: 0
     put64(&got, (1 << 63) | (nx << 51) | (i & 0xffffff))
- use fixups=if l.has_imports: macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs) else: str.buf_new()
- use le_pre=str.buf_with_cap(fixups.len+16)
- le_pre.push(fixups.as_str())
- pad_to(&le_pre, 16)
- symbols=macho_symbols.append(&le_pre,l,imps[..],syms)
+ imports_off=0
+ use le_pre=if l.has_imports: macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs,&imports_off) else: str.buf_new()
+ fixups_len=le_pre.len
+ symbols=macho_symbols.append(&le_pre,l,imps[..],syms,imports_off)
  cs_off=l.signature_offset(le_pre.len) ??return str.buf_new()
  cpg = 1 << CS_PAGE_SHIFT
  nslots = (cs_off + cpg - 1) / cpg
@@ -181,7 +180,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  empty.close()
  if l.has_imports:
   put32(&cmds, LC_DYLD_CHAINED_FIXUPS); put32(&cmds, 16)
-  put32(&cmds, l.le_fileoff); put32(&cmds, fixups.len); ncmds++
+  put32(&cmds,l.le_fileoff);put32(&cmds,fixups_len);ncmds++
  put32(&cmds, LC_SYMTAB); put32(&cmds, 24)
  symbols.symtab(&cmds)
  ncmds++
