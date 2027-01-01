@@ -16,7 +16,7 @@ PKG_CONFIG = """\
 int main(int argc, char **argv) {
     const char *dir = getenv("QQ_FIXTURE_LIBRARY_PATH");
     if (!dir || argc != 3 || strcmp(argv[1], "--libs") || strcmp(argv[2], "windows-fixture")) return 2;
-    printf("-L'%s' -lwindows_fixture\\n", dir);
+    printf("-L\\\"%s\\\" -lwindows_fixture\\n", dir);
     return 0;
 }
 """

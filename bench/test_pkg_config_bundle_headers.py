@@ -153,6 +153,7 @@ def check_link_preflight(qq, seed, app, manifest, env, trace):
 
 def check(qq, qqc, pkg_config, cc, ar, root):
     sdk, lib = make_sdk(root, cc, ar)
+    quoted = shutil.copytree(sdk, root / r"SDK files\current")
     first = make_bridge(root, "first", 19, link_sdk=True)
     second = make_bridge(root, "second", 4, link_sdk=False)
     app = root / "app"
@@ -214,6 +215,11 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I .//./ -I ./headers/local/',
                      QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
         run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
+        check_queries(trace, HEADERS, LIBS)
+        # Use a literal backslash in a POSIX directory name to exercise both path parsers.
+        paths = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I"{quoted}/include" -I. -I./headers/local',
+                     QQ_TEST_LIB_OUTPUT=f'-L"{quoted}/lib" -lqq_fixture_sdk')
+        run(tool, ["run", "-t", "native", "src/main.qq"], app, paths)
         check_queries(trace, HEADERS, LIBS)
         archive = root / f"lib-{index}.a"
         run(tool, ["build", "-t", "staticlib", "--emit-header", "-o", str(archive), "src/lib.qq"], first, env)

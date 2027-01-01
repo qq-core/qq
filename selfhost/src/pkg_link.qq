@@ -98,22 +98,22 @@ _push_unique(sp *Pool,out *Vec<str>,value str):
 _config_tokens(sp *Pool,raw str,tokens *Vec<str>,err *str) bool uses alloc:
  token=str.buf_new();quote byte=0;escaped=false;active=false
  for b in raw:
-  if escaped {token.push_byte(b);escaped=false;active=true;continue}
-  if b=='\\'&&quote!='\'' {escaped=true;active=true;continue}
-  if quote!=0:
-   if b==quote: quote=0
-   else: token.push_byte(b)
-   continue
-  if b in '\'','"' {quote=b;active=true;continue}
-  if b==' '||('\t' <=b&&b <='\r'):
+  if escaped:
+   // Double quotes preserve backslashes before ordinary path characters.
+   if quote=='"'&&!(b in '"','\\','$','`'): token.push_byte('\\')
+   escaped=false
+  elif b=='\\'&&quote!='\'' {escaped=true;continue}
+  elif quote!=0:
+   if b==quote {quote=0;continue}
+  elif b in '\'','"' {quote=b;active=true;continue}
+  elif b==' '||('\t' <=b&&b <='\r'):
    if active {tokens.push(sp.dup(token.as_str()));token.clear();active=false}
    continue
   token.push_byte(b);active=true
  if quote!=0||escaped { *err="link_pkg_config_quoting";return false}
  if active: tokens.push(sp.dup(token.as_str()))
  // pkgconf can escape each byte of a character.
- for arg in tokens:
-  if !str.is_utf8(arg) { *err="link_pkg_config_io";return false}
+ for arg in tokens: if !str.is_utf8(arg) { *err="link_pkg_config_io";return false}
  true
 
 _config_value(flag,prefix str,tokens const []str,i *uint) ?str:

@@ -136,7 +136,11 @@ pub(super) fn tokens(output: &[u8]) -> Result<Vec<String>, String> {
         active = true;
         match c {
             b'\\' if quote != Some(b'\'') => {
-                arg.push(bytes.next().ok_or("link_pkg_config_quoting")?)
+                let next = bytes.next().ok_or("link_pkg_config_quoting")?;
+                if quote == Some(b'"') && !matches!(next, b'"' | b'\\' | b'$' | b'`') {
+                    arg.push(c);
+                }
+                arg.push(next);
             }
             _ if quote == Some(c) => quote = None,
             b'"' | b'\'' if quote.is_none() => quote = Some(c),
