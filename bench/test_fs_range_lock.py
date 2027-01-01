@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import test_fs_file_lock as locks
+from test_host_abi import ABIS, image_abi
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/fs_range_lock.qq"
@@ -51,15 +52,20 @@ def runner(target, wine):
     return locks.runner(target, wine)
 
 
+def interpreter_locks(compiler):
+    abi = image_abi(Path(compiler))
+    return abi == (0, 0x20000) or any(abi == ABIS[t] for t in TARGETS if t.endswith("-linux") or t == "aarch64")
+
+
 def exercise_locks(command, target, work, settings=None):
     (work / "data").write_bytes(b"x")
-    if target in ("interp", "wasm32-wasi"):
+    if target == "wasm32-wasi" or (target == "interp" and not interpreter_locks(command[0])):
         run(command, "fallback", work, settings)
         return
-    run(command, "validate", work, settings)
+    run(command, "interp" if target == "interp" else "validate", work, settings)
     modes = ["shared", "exclusive"]
     if target.endswith("-linux") or target == "aarch64" or (
-            target == "native" and platform.system() in ("Linux", "Darwin")):
+            target in ("native", "interp") and platform.system() in ("Linux", "Darwin")):
         modes.append("posix-close")
     for mode in modes:
         contention(command, work / mode, settings, mode)

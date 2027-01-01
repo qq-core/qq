@@ -68,7 +68,12 @@ main() int uses io mem:
  if args_len()!=2: return 1
  f=fs.open_rw("data") !open: return 2
  mode=arg(1)
- if mode in "fallback","validate":
+ if mode in "fallback","validate","interp":
+  if mode=="interp":
+   assert(sys_fs_lock_range(-1,16,0,1)==1)
+   assert(sys_fs_lock_range(f.fd,5,0,0)==-2)
+   assert(sys_fs_lock_range(f.fd,5,_MAX_END,1)==-2)
+   assert(sys_fs_lock_range(f.fd,0x1_0000_0005,0,1)==-2)
   if mode=="fallback": _fallback(&f)
   else: _validate(&f)
   closed fs.File

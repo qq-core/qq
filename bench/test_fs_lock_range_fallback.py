@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Exercise the interpreter and Wasm fallback for byte-range locks."""
+"""Check byte-range lock argument order and unsupported targets."""
 
 import argparse
 import os
@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+
+from test_fs_range_lock import interpreter_locks
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """
@@ -19,7 +21,7 @@ main() int uses io:
  trace=0
  r=sys_fs_lock_range(_step(&trace,1,7) as int,_step(&trace,2,4) as int,
   _step(&trace,3,0x7fff_ffff_ffff_fffe),_step(&trace,4,1))
- if trace!=1234||r!=-3: return 10
+ if trace!=1234||r!={expected}: return 10
 """
 WASM_VALIDATION = """\
  trace=0
@@ -67,15 +69,16 @@ def main():
         work = Path(directory)
         source = work / "range_lock.qq"
         runner = work / "run.cjs"
-        source.write_text(SOURCE.lstrip() + " 7\n", encoding="utf-8")
+        expected = -2 if interpreter_locks(qq) else -3
+        source.write_text(SOURCE.lstrip().format(expected=expected) + " 7\n", encoding="utf-8")
         expect_fallback([qq, "run", "-t", "interp", "--strict-borrows", str(source)],
                         "Selfhost interpreter", settings)
-        print("PASS Selfhost interpreter evaluates arguments and returns unsupported")
+        print("PASS Selfhost interpreter evaluates arguments before checking the descriptor")
         node = shutil.which("node")
         if node is None:
             print("SKIP Wasm byte-range fallback execution needs Node")
             return
-        source.write_text(SOURCE.lstrip() + WASM_VALIDATION, encoding="utf-8")
+        source.write_text(SOURCE.lstrip().format(expected=-3) + WASM_VALIDATION, encoding="utf-8")
         runner.write_text(RUNNER, encoding="utf-8")
         for target in ("wasm32", "wasm32-wasi"):
             for flags in ([], ["--release"]):

@@ -9,6 +9,7 @@ impl Vm<'_> {
         use RuntimeFn::*;
         let fd = a[0] as i64;
         match func {
+            FsLockRange => Some(lock_range(self, a) as u64),
             TruncateFd => {
                 let Some(f) = self.files.get(&fd) else { return Some(u64::MAX) };
                 Some(ok_i64(a[1] <= i64::MAX as u64 && retry(|| f.set_len(a[1])).is_ok()))
@@ -52,6 +53,69 @@ impl Vm<'_> {
             }
             _ => unreachable!(),
         }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn lock_range(_: &Vm<'_>, _: &[u64]) -> i64 { -3 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn lock_range(vm: &Vm<'_>, a: &[u64]) -> i64 {
+    use std::os::fd::AsRawFd;
+
+    if !cfg!(all(target_pointer_width = "64", target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"))) {
+        return -3;
+    }
+    let (op, ofd) = match a[1] {
+        16 => return 1,
+        1..=5 => (a[1], false),
+        17..=21 => (a[1] - 16, true),
+        _ => return -2,
+    };
+    let (start, len) = (a[2], a[3]);
+    if len == 0 || len > i64::MAX as u64 || start > i64::MAX as u64 - len { return -2; }
+    let Some(file) = vm.files.get(&(a[0] as i64)) else { return -2 };
+
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    struct Flock { kind: i16, whence: i16, pad: i32, start: i64, len: i64, pid: i32, tail: i32 }
+    #[cfg(target_os = "macos")]
+    #[repr(C)]
+    struct Flock { start: i64, len: i64, pid: i32, kind: i16, whence: i16 }
+    unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
+
+    const MAC: bool = cfg!(target_os = "macos");
+    const UNLOCK: i16 = 2;
+    let kind = match op {
+        1 | 4 => if MAC { 1 } else { 0 },
+        3 => UNLOCK,
+        _ => if MAC { 3 } else { 1 },
+    };
+    let mut range = Flock {
+        kind, whence: 0, start: start as i64, len: len as i64, pid: 0,
+        #[cfg(target_os = "linux")] pad: 0,
+        #[cfg(target_os = "linux")] tail: 0,
+    };
+    // F_GETLK and F_SETLK operate on the process. The OFD commands track this open file.
+    let (get, set) = match (MAC, ofd) {
+        (false, false) => (5, 6),
+        (false, true) => (36, 37),
+        (true, false) => (7, 8),
+        (true, true) => (92, 90),
+    };
+    let query = op >= 4;
+    let cmd = if query { get } else { set };
+    // SAFETY: the guest table keeps the file open and the matching flock is writable for the call.
+    if unsafe { fcntl(file.as_raw_fd(), cmd, &raw mut range) } == 0 {
+        return i64::from(query && range.kind != UNLOCK);
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(22) if ofd => -3,
+        Some(38 | 95) if !MAC => -3,
+        Some(45 | 78 | 102) if MAC => -3,
+        Some(e) if op <= 2 && (e == 13 || e == if MAC { 35 } else { 11 }) => 1,
+        _ => -2,
     }
 }
 
