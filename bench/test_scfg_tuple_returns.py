@@ -92,7 +92,33 @@ def aggregate_backing():
             yield f"joined_{first}_{owner}", code, expected
 
 
+def incoming_slices():
+    shared = """import std/str
+struct Pair: first,second []str.Buf
+pair(first,second []str.Buf) Pair: Pair{first,second}
+reset(item *str.Buf) uses alloc mem: item.clear()
+total(p Pair) uint: p.first.len+p.second.len
+check(a,b,c []str.Buf,i uint) uint uses alloc mem:
+"""
+    call = " rec=pair(second=a,first=b)\n"
+    for owner, col in (("a", 18), ("b", 26)):
+        code = shared + call + f" {owner}[i].clear()\n total(rec)\n"
+        yield f"whole_{owner}", code, [("E130", 9, 8, 7, col, 8, 2)]
+        for field, source, setup, line in (
+            ("rec.first", "b", "", 8),
+            ("copy.second", "a", " copy=rec\n", 9),
+        ):
+            code = shared + call + setup + f" view={owner}[i].as_str()\n reset(&{field}[i])\n view.len\n"
+            site = ("E130", line + 2, 2, line, 7, line + 1, 2)
+            yield f"incoming_{source}_{owner}", code, [site] if owner == source else []
+    for label, setup in (("addressed", " _=&b\n"), ("rebound", " b=c\n")):
+        code = shared + setup + call
+        code += " view=a[i].as_str()\n reset(&rec.first[i])\n view.len\n"
+        yield label, code, [("E130", 11, 2, 9, 7, 10, 2)]
+
+
 def cases():
+    yield from incoming_slices()
     yield from aggregate_backing()
     yield from view_origins()
     for name, helper, call in (

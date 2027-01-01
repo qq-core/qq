@@ -19,6 +19,31 @@ pkg ident_key(sm *Sema,fn_id,id uint) uint:
  elif rk in RK_SELF,RK_SELF_FIELD: base=(SC_ROOT_PARAM as uint)<<56
  if rk in RK_SELF_FIELD,RK_WITH_FIELD: compose_field_key(base,ei.r2) else: base
 
+// A returned record often uses several parameters from the same block of 64.
+// Parameter slots are one-based. A zero first slot means the cache is empty.
+pkg struct ParameterWrites: first,bits uint
+
+_written_parameter(cfg const *Scfg,pid,first uint,swap bool) uint:
+ if pid>=cfg.places.len: return 0
+ p=&cfg.places[pid]
+ if p.root_kind!=SC_ROOT_PARAM||!swap&&p.projection_n!=0: return 0
+ slot=p.root & 0x00ffffff
+ if slot>=first&&slot-first<64: 1<<(slot-first) else: 0
+
+pkg unchanged_parameter(cfg const *Scfg,slot uint,cache ?*ParameterWrites) bool:
+ first=((slot-1) & ~63)+1
+ bit=1<<(slot-first)
+ if saved=cache:
+  if saved.first==first: return (saved.bits & bit)==0
+ bits=0
+ for i..cfg.ops.len:
+  op=&cfg.ops[i]
+  if op.dst<cfg.places.len: bits|=_written_parameter(cfg,op.dst,first,false)
+  if op.kind==SC_SWAP: bits|=_written_parameter(cfg,op.src,first,true)|_written_parameter(cfg,op.place,first,true)
+  if (bits & bit)!=0: return false
+ if saved=cache: *saved=ParameterWrites{=first bits}
+ true
+
 // A slice, index or storage pointer resets the pending field path.
 pkg projected_key(sm *Sema,fn_id,eid uint) uint:
  flds uint[16];n=0;cur=eid

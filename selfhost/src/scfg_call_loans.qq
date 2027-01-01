@@ -382,6 +382,7 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  use record=scfg_typed_returns.RecordMap{}
  if !scfg_typed_returns.collect(sm,eid,ty,cs.ret_b,&record): return false
+ writes=scfg_alias_slot.ParameterWrites{}
  mask=0;unpack=tuple_chk.tuple_sid(sm,ty)!=NO
  use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
  for i in record.start..record.rows.len:
@@ -417,8 +418,15 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
    if d.gen!=0||!dep_physical(d)||saturated_path(d.target)||d.target==dst||d.target==target: return false
    if view:
     if d.kind>1||key_root_kind(d.target)==SC_ROOT_TEMP: return false
-    // Keep the aggregate loan for named views with projected or external storage.
-    if !unpack&&(key_root_kind(d.target)!=SC_ROOT_LOCAL||d.target!=key_root_only(d.target)): return false
+    // An incoming slice can supply a field while the whole record retains its loan.
+    if !unpack:
+     if d.target!=key_root_only(d.target): return false
+     if key_root_kind(d.target)!=SC_ROOT_LOCAL:
+      // A single incoming slice lends every field the same backing. Keep the aggregate loan.
+      if (cs.ret_b & (cs.ret_b-1))==0: return false
+      if pos.source!=0||actual!=ft||sm.tys[ft].kind!=K_SLICE||deps.len!=1: return false
+      if d!=ScfgDep{place=key target=d.target origin=d.origin}: return false
+      if expr_place_key(sm,cfg.fn_id,arg)!=d.target||!incoming_parameter(sm,cfg,st,arg,d.target,&writes): return false
     d.flags&=~1
     if record.conditional: d.flags|=2
    elif (d.flags&3)!=1||d.storage_place!=0: return false

@@ -21,7 +21,8 @@ pkg inline_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace,
 
 pkg local_copy(cfg const *Scfg,root uint) bool:
  // Method receivers can produce a loan without an explicit address.
- for op in cfg.ops:
+ for i..cfg.ops.len:
+  op=&cfg.ops[i]
   if op.kind==SC_CALL&&root_key(cfg,op.place)==root: return false
   if (op.kind in SC_COPY,SC_MOVE)&&(op.flags in SC_BIND_PAYLOAD,SC_BIND_INTERIOR)&&root_key(cfg,op.dst)==root:
    return false

@@ -63,6 +63,7 @@ pkg check_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, sp Scfg
  if ci!=NO { emit_diag(out, SC_DIAG_CLOSED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.closed[ci].span); return }
  mi=st.find_moved(k); if mi==NO && rk!=k: mi=st.find_moved(rk)
  if mi!=NO { emit_diag(out, SC_DIAG_MOVED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.moved[mi].span); return }
+ if st.deps.len==0: return
  if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid)&&!scfg_typed_path.selects_view(sm,cfg,st,pid):
   check_loans(cfg,st,k,sp,out,sm)
  p=cfg.places[pid]
@@ -71,13 +72,10 @@ pkg check_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, sp Scfg
   if slot!=NO: check_loans(cfg,st,slot,sp,out)
 
 pkg check_loans(cfg const *Scfg,st const *ScfgState,k uint,sp ScfgSpan,out *Vec<ScfgDiag>,read ?*Sema=none) uses alloc:
- rk=key_root_only(k); has_exact=false
- if k!=rk:
-  for i..st.deps.len { if st.deps[i].place==k { has_exact=true; break } }
+ source=dep_source(&st.deps,k)
  for i..st.deps.len:
+  if st.deps[i].place!=source||source!=k&&st.deps[i].kind==0: continue
   d=st.deps[i]
-  if d.place!=k && (has_exact || d.place!=rk): continue
-  if k!=rk && !has_exact && d.place==rk && d.kind==0: continue
   if d.gen!=0: d=scfg_reach.stale_origin(cfg,st,d)
   if scfg_reach.return_drop(cfg,st,d): continue
   if d.kind==1 && d.flags==1 && d.gen==0 && scfg_drop_mut.adjacent_external_read(cfg,st,k,d): continue
@@ -211,6 +209,10 @@ pkg check_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,emit bool,out *
  if op.kind==SC_MOVE&&op.target!=0&&op.target!=NO: refine_empty_vector(sm,cfg,st,op)
  if !emit || st.trust_depth>0: return
  if op.target2!=0: emit_diag(out,SC_DIAG_DEFER_WRITE as byte,cfg.fn_id,place_key(cfg,op.dst),op.span,cfg.ops[op.target2-1].span,op.span)
+ // A whole local or temporary cannot publish a loan outside this frame.
+ if op.dst<cfg.places.len:
+  dst=&cfg.places[op.dst]
+  if dst.projection_n==0&&(dst.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return
  sk=place_key(cfg, op.src)
  if sk==NO: return
  view=op.kind==SC_ASSIGN && op.flags==SC_VIEW_STORE
@@ -295,18 +297,16 @@ _retained_target(sm *Sema, cfg const *Scfg, base,field,target uint) bool:
  value=sm.einfo[field].ty
  ty==value && !(sm.tys[ty].kind==K_PTR && sm.tys[ty].a==sm.tys[sm.einfo[base].ty].a)
 
+import scfg_alias_slot: ParameterWrites,unchanged_parameter
+
 // An incoming pointer can retain another object's backing without pointing to that object.
 // Rebinding its slot or taking its address leaves the possible pointees unknown.
-pkg incoming_parameter(sm *Sema, cfg const *Scfg, st const *ScfgState, base,key uint) bool:
- if key_root_kind(key)!=SC_ROOT_PARAM || key!=key_root_only(key) || st.is_addressed(key): return false
- if base>=sm.ctx.exprs.len || sm.ctx.exprs[base].kind!=EK_IDENT || cfg.fn_id>=sm.fns.len: return false
+pkg incoming_parameter(sm *Sema,cfg const *Scfg,st const *ScfgState,base,key uint,writes ?*ParameterWrites=none) bool:
+ if key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||st.is_addressed(key): return false
+ if base>=sm.ctx.exprs.len||sm.ctx.exprs[base].kind!=EK_IDENT||cfg.fn_id>=sm.fns.len: return false
  slot=key & 0x00ffffff
- if slot==0 || slot>sm.fns[cfg.fn_id].par_n: return false
- for j..cfg.ops.len:
-  o=cfg.ops[j]
-  if o.dst<cfg.places.len && cfg.places[o.dst].projection_n==0 && root_key(cfg,o.dst)==key: return false
-  if o.kind==SC_SWAP && (root_key(cfg,o.src)==key || root_key(cfg,o.place)==key): return false
- true
+ if slot==0||slot>sm.fns[cfg.fn_id].par_n: return false
+ unchanged_parameter(cfg,slot,writes)
 
 // An allocation pointer without its own backing stays tied to the owner.
 _anchor_owner(sm *Sema, cfg const *Scfg, st *ScfgState, base, dk, sk uint, span ScfgSpan) uses alloc:

@@ -97,14 +97,14 @@ inline_view(sm const *Sema,fid,eid uint) bool:
 pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
  if !sm.drops.cutover||st.saturated||st.deps.len==0||st.current_op==0||st.current_op>cfg.ops.len: return false
  i=st.current_op-1
- cur=cfg.ops[i]
+ cur=&cfg.ops[i]
  if cur.src!=pid&&cur.place!=pid: return false
  while cur.kind==SC_COPY&&cur.flags==0&&cur.subkind<=1&&cur.place<cfg.places.len:
   ex=cur.origin_expr
   if ex>=sm.einfo.len||ex>=sm.ctx.exprs.len: return false
   ty=sm.einfo[ex].ty
   if ty>=sm.tys.len: return false
-  place=cfg.places[cur.place]
+  place=&cfg.places[cur.place]
   if place.root_kind!=SC_ROOT_LOCAL: return false
   if sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE:
    if cur.place==pid||!inline_view(sm,cfg.fn_id,ex): return false
@@ -112,9 +112,9 @@ pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
   if cur.subkind!=0||sm.tys[ty].kind!=K_STRUCT||cur.dst>=cfg.places.len||cfg.places[cur.dst].root_kind!=SC_ROOT_TEMP: return false
   i++
   if i>=cfg.ops.len: return false
-  use_op=cfg.ops[i]
+  use_op=&cfg.ops[i]
   if use_op.src!=cur.dst||use_op.block!=cur.block||use_op.origin_expr>=sm.ctx.exprs.len: return false
-  field=sm.ctx.exprs[use_op.origin_expr]
+  field=&sm.ctx.exprs[use_op.origin_expr]
   if field.kind!=EK_FIELD||field.a!=ex: return false
   cur=use_op
  false
@@ -123,7 +123,7 @@ pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
 pkg selected_field(read ?*Sema,cfg const *Scfg,st const *ScfgState,k uint) bool:
  if k==key_root_only(k)||st.current_op==0||st.current_op>cfg.ops.len: return false
  if sm=read:
-  op=cfg.ops[st.current_op-1]
+  op=&cfg.ops[st.current_op-1]
   return op.src!=NO&&op.src!=op.place&&place_key(cfg,op.place)==k&&selects_view(sm,cfg,st,op.src)
  false
 
@@ -135,18 +135,24 @@ _complete(cfg const *Scfg,st const *ScfgState,pid uint) bool:
 pkg complete_projection(cfg const *Scfg,st const *ScfgState,root,key uint) bool:
  if root==key||saturated_path(key)||st.is_addressed(root): return false
  exact=false
- for d in st.deps:
+ for i..st.deps.len:
+  d=&st.deps[i]
   if d.place==key&&((d.flags & 2)==0||d.covered): exact=true
   if key_root_only(d.place)!=root: continue
   if saturated_path(d.place)||saturated_path(d.target): return false
   if d.place==key||!keys_overlap(d.place,key): continue
   if key_field_tag(d.place)>=key_field_tag(key): return false
   found=false
-  for f in st.deps:
+  for j..st.deps.len:
+   f=&st.deps[j]
+   if f.target!=d.target: continue
    if key_field_tag(f.place)<=key_field_tag(d.place)||!keys_overlap(f.place,d.place): continue
    if f.place!=key&&keys_overlap(f.place,key): continue
-   match_dep=d;match_dep.place=f.place
-   if match_dep==f {found=true;break}
+   match_dep=*d
+   match_dep.place=f.place
+   if match_dep==*f:
+    found=true
+    break
   if !found: return false
  exact&&scfg_table.local_copy(cfg,root)
 
