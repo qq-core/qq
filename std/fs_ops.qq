@@ -451,3 +451,21 @@ test "fs stage lookup error cleans stage while replaced stage stays intact":
  assert(rejected2&&fs_at.kind_at(pair.0,other)==fs.PK_FILE)
  _=fs_at.unlink_at(pair.0,".qqcp.orig_fd")
  _=fs_at.unlink_at(pair.0,other)
+
+test "staged metadata follows the open file until commit":
+ if !fs.dir_ops_supported(): return
+ dir=fs.temp_dir_new("qq_stage_stat_")?
+ defer: _=fs.remove_all(dir.as_str())
+ file=paths.join(dir.as_str(),"data")
+ fs.write_atomic(file.as_str(),"old")?
+ stage=fs.atomic_file(file.as_str(),0o664)?
+ assert(stage.stat()?.size==0)
+ stage.write_all("new data")?
+ mode=stage.stat()?.mode
+ assert(stage.stat()?.size==8&&fs.stat(file.as_str())?.size==3)
+ stage.commit()?
+ published=fs.open(file.as_str())?
+ info=published.stat()?
+ assert(info.size==8&&info.mode==mode)
+ _=stage.stat() !io: return
+ assert(false)
