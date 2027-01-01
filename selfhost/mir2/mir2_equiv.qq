@@ -3,7 +3,7 @@
 /// the edge that entered it. Check all such pairs, including cycles.
 import ir.*
 import mir2_flow: Flow
-import types: I64
+import types: I64,width
 
 struct Pair: block,x,y uint
 struct Proof: todo Pair[12],count uint
@@ -54,17 +54,25 @@ pkg carried(m const *Mir,g const *Flow,block,x,y uint) bool:
   i++
  true
 
-// Source negation is a subtraction from zero. Do not look through
-// a cast for a nonzero value. The cast can change its width or sign.
-_literal(m const *Mir,arg uint,negative bool) ?uint:
+// Zero survives every integer cast. For nonzero endpoints require
+// equal widths throughout and let the loop comparison supply the sign.
+// Only the interval proof opts in, so seeds and scales keep their cost.
+_literal(m const *Mir,arg uint,negative bool,converted ?*bool) ?uint:
  v=m.code[arg]
  if v.op==LIT: return v.x
  if v.op==INT_CAST:
+  intact=true
   for _ in 0..4:
-   v=m.code[v.x]
+   src=m.code[v.x]
+   if width(src.ty)!=width(v.ty): intact=false
+   v=src
    if v.op!=INT_CAST: break
-  if v.op==LIT&&v.x==0: return 0
-  return none
+  if v.op!=LIT: return none
+  if v.x==0: return 0
+  used=converted else: return none
+  if !intact: return none
+  *used=true
+  return v.x
  if !negative||v.ty!=I64||v.op!=SUB: return none
  a=m.code[v.x]
  b=m.code[v.y]
@@ -72,19 +80,19 @@ _literal(m const *Mir,arg uint,negative bool) ?uint:
  none
 
 // Every outside edge must agree.
-pkg entry_value(m const *Mir,g const *Flow,block,latch,column uint,negative bool=false) ?uint:
+pkg entry_value(m const *Mir,g const *Flow,block,latch,column uint,negative bool=false,converted ?*bool=none) ?uint:
  if block==0: return none
  result ?uint=none
  for link in g.predecessors(block):
   if link.source==latch: continue
   if link.edge.count!=m.blocks[block].params: return none
   arg=m.args[link.edge.first+column]
-  value=_literal(m,arg,negative) else: return none
+  value=_literal(m,arg,negative,converted) else: return none
   if previous=result:
    if previous!=value: return none
   result=value
  result
 
-pkg bound(m const *Mir,g const *Flow,block,latch,id uint,negative bool) ?uint:
- if m.code[id].op!=PARAM: return _literal(m,id,negative)
- entry_value(m,g,block,latch,id-m.blocks[block].first,negative=negative)
+pkg bound(m const *Mir,g const *Flow,block,latch,id uint,negative bool,converted ?*bool=none) ?uint:
+ if m.code[id].op!=PARAM: return _literal(m,id,negative,converted)
+ entry_value(m,g,block,latch,id-m.blocks[block].first,negative=negative,converted=converted)

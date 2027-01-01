@@ -101,3 +101,52 @@ test "an equal latch cannot hide a different call or its trap on the other latch
   before=run(&original,args)
   assert(before.line==17*side)
   assert(run(&m,args)==before)
+
+test "cast loop bounds prove entry only in the comparison order":
+ use table=signatures.new(1)
+ table.define(0,[I64],I64)
+ for mode in 0..6:
+  narrow=mode==1
+  // The same bits give -3 through a word and 253 through a byte.
+  negative=mode in 1,2
+  empty=narrow||mode==3
+  use m=Mir{result=I64}
+  entry=m.start([I64])
+  lo=if negative: ~(2 as uint) else: 259 as uint
+  k=m.add(Inst{op=LIT ty=U64 x=lo})
+  mid=m.add(Inst{op=INT_CAST ty=if narrow: U8 else: I64 x=k})
+  start=m.add(Inst{op=INT_CAST ty=I64 x=mid})
+  init=m.edge(1,[start,0])
+  m.finish(entry,Term{kind=JUMP yes=init})
+  i=m.code.len
+  head=m.start([I64,I64])
+  hi=if negative: 3 elif empty: ~(0 as uint) else: 265
+  limit=m.add(Inst{op=LIT ty=I64 x=hi})
+  more=m.add(Inst{op=LT ty=BOOL x=i y=limit})
+  yes=m.edge(2,[i,i+1])
+  no=m.edge(3,[i+1])
+  m.finish(head,Term{kind=BRANCH value=more =yes =no})
+  p=m.code.len
+  body=m.start([I64,I64])
+  one=m.add(Inst{op=LIT ty=I64 x=1})
+  next=m.add(Inst{op=ADD ty=I64 x=p y=one})
+  value=p+1
+  if mode>=4:
+   k2=m.add(Inst{op=LIT ty=I64 x=if mode==4: 65539 else: 7})
+   scaled=m.add(Inst{op=MUL ty=I64 x=value y=k2})
+   value=m.add(Inst{op=ADD ty=I64 x=scaled y=p})
+  else:
+   amount=m.add(Inst{op=LIT ty=U64 x=2})
+   value=m.add(Inst{op=SHR ty=I64 x=p+1 y=amount})
+  back=m.edge(1,[next,value])
+  m.finish(body,Term{kind=JUMP yes=back})
+  done=m.start([I64])
+  m.finish(done,Term{kind=RET value=m.blocks[done].first})
+  expected=run(&m,[0x12345678])
+  check(&m,&table)
+  if mode<4: assert(expected.value==(if empty: 0x12345678 else: 0x12345))
+  assert(run(&m,[0x12345678])==expected)
+  branch=false
+  for block in m.blocks:
+   if block.term.kind==BRANCH: branch=true
+  assert(branch==(empty||mode==4))

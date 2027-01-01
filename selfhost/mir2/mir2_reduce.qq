@@ -4,7 +4,7 @@ import ir.*
 import types: I64,U64,BOOL
 import mir2_flow: Flow
 import mir2_equiv
-import mir2_accumulate: Step,Series,bitwise,Linear,trip_count,find_latch,incoming,fixed,vanishes,parameter,can_lift,isolated
+import mir2_accumulate: Step,Series,bitwise,Linear,find_latch,incoming,fixed,vanishes,parameter,can_lift,isolated
 import mir2_thread: Layout
 import mir2_triangle
 import mir2_rewrite: Writer,writer
@@ -14,7 +14,7 @@ pkg enum Phase: initial,pruned,pending,shifted
 
 struct Loop:
  header,latch_id,final_guard,lift,count,initial,limit,constant,trips,bottom,stride uint
- up,from_zero,direct,rotate,once,early,costly_scale,variable,neutral,shifted bool
+ up,from_zero,direct,rotate,once,early,costly_scale,variable,neutral,shifted,entered,converted bool
 
 Loop.source(m const *Mir,id uint) uint: incoming(m,&m.blocks[latch_id],&m.blocks[header],id)
 
@@ -153,17 +153,21 @@ Loop.settles(m const *Mir,id uint) bool:
   if source(m,x)==id: return true
  false
 
-// The header still handles empty intervals. Only a unit step may
-// use an unknown bound or cross the word boundary under !=.
 Loop.interval(m const *Mir,g const *Flow,last uint,negative bool):
- end=m.code[last]
- if !up: from_zero=end.op==LIT&&end.x==0
- start=mir2_equiv.bound(m,g,header,latch_id,initial,negative) else: return
- if up: from_zero=start==0
- bound=mir2_equiv.bound(m,g,header,latch_id,last,negative) else: return
- if limit==~0: constant=bound
- bottom=if up: start else: bound
- trips=trip_count(m.code[initial].ty,bottom,if up: bound else: start,stride)
+ r=mir2_accumulate.interval(m,g,header,latch_id,initial,last,stride,up,negative)
+ from_zero=r.from_zero
+ if r.trips==0: return
+ // A single invariant update already has a variable closed form.
+ // Keep it when the extra proof would only change the multiplier.
+ if r.converted&&stride==1&&limit!=~0:
+  if id=mir2_accumulate.single_change(m,header,latch_id):
+   if step=update(m,g,id):
+    if !step.series: return
+ if limit==~0: constant=r.limit
+ bottom=r.bottom
+ trips=r.trips
+ entered=r.entered
+ converted=r.converted
 
 // A proven step cannot wrap before reaching a strict bound. Once a
 // lower bound holds on entry it keeps holding as the counter increases.
@@ -194,15 +198,7 @@ _lift(m const *Mir,g const *Flow,loop Loop,suffix uint) ?Loop:
 
 // Only a single changing result may use a newly proven signed interval.
 Loop.affordable(m const *Mir,g const *Flow) bool:
- head=m.blocks[header]
- e=head.term.no
- id=~0 as uint
- for arg in m.args[e.first..e.first+e.count]:
-  if !parameter(m,head,arg): return false
-  if fixed(m,&head,&m.blocks[latch_id],arg)!=~0: continue
-  if id!=~0: return false
-  id=arg
- if id==~0: return false
+ id=mir2_accumulate.single_change(m,header,latch_id) else: return false
  step=update(m,g,id) else: return false
  // The scaled counter already needs a product. A fixed number
  // of steps replaces it with a multiplication by a constant.
@@ -282,6 +278,11 @@ _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
    loop.neutral=false
    loop.once=true
    continue
+  if loop.converted&&step.op==MUL:
+   // The whole product must fit positive signed immediates, including
+   // the coefficient of an independently changing second column.
+   form=step.product(loop.trips)
+   if (form.factor|form.offset|step.weight)>0x7fff_ffff: return none
   if step.pair||step.series||!(step.op in ADD,SUB,BIT_XOR): loop.neutral=false
   if step.pair:
    // A countdown can receive a zero bound on every outside edge.
@@ -294,7 +295,7 @@ _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
    if step.displaced&&!loop.from_zero&&loop.trips==0:
     if popcnt(step.scale)>1&&!(step.scale in 3,5,9): return none
    // Keep the empty return next to the entry test.
-   if t.no.count==1&&!loop.skip_test(m)&&latch_id==i+1&&t.no.target==i+2:
+   if t.no.count==1&&!loop.skip_test()&&latch_id==i+1&&t.no.target==i+2:
     last=m.blocks[t.no.target]
     loop.early=last.term.kind==RET&&last.end==last.first+1
   if bitwise(step.op):
@@ -324,10 +325,7 @@ _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
   if m.code[step.scale].op!=LIT: loop.lift=suffix
  loop
 
-// A nonzero modular distance proves inequality. For a strict
-// comparison, either prove arrival or preserve the empty result.
-Loop.skip_test(m const *Mir,skip_empty bool=false) bool:
- direct||lift==0&&(skip_empty&&neutral||stride!=1||trips!=0&&m.code[m.blocks[header].term.value].op==NE)
+Loop.skip_test(skip_empty bool=false) bool: direct||lift==0&&(entered||skip_empty&&neutral)
 
 // Exit arguments are computed in parallel, using the original counter.
 Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer,skip_empty bool) Term uses alloc:
@@ -395,7 +393,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer,skip_empty bool) Term us
   return Term{kind=BRANCH value=test_id yes=odd no=out.edge(edge.target,w.args[..]) =loc}
  last=&m.blocks[edge.target]
  // Keep the sole edge to the return when we removed the entry test.
- if !skip_test(m,skip_empty)&&edge.count==1&&last.end==last.first+1&&last.term.kind==RET:
+ if !skip_test(skip_empty)&&edge.count==1&&last.end==last.first+1&&last.term.kind==RET:
   return Term{kind=RET value=w.args[0] loc=last.term.loc}
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
 
@@ -448,7 +446,7 @@ pkg Reductions.emit(m const *Mir,g const *Flow,out *Mir,partial bool=false) bool
    layout.plan(m.blocks.len,i,loop.latch_id,loop.final_guard,loop.lift)
   elif loop.early: layout.plan(m.blocks.len,i,i+1,i+2,0)
   target=if loop.lift!=0: i-2 else: loop.latch_id
-  if loop.skip_test(m,skip_empty): plans[i]=j
+  if loop.skip_test(skip_empty): plans[i]=j
   plans[target]=j
   // A replaced latch keeps its parameters. A one-step mask still
   // needs the rest of the body and lifting keeps the entire loop.

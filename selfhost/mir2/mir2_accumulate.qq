@@ -277,19 +277,43 @@ pkg Step.identity(m const *Mir) bool:
  if op==BIT_AND: return d.x==((~(0 as uint))>>(64-width(d.ty)))
  d.x==0
 
-// A wider step needs an ordered interval and exact arrival. Subtraction
-// then gives the full distance even when a signed range crosses zero.
-// Keep tiny runs on the ordinary path to avoid an extra multiply.
-pkg trip_count(ty byte,lo,hi,stride uint) uint:
- if stride==0: return 0
+pkg struct Interval: bottom,limit,trips uint,from_zero,entered,converted bool
+
+// Count in the comparison's order. A nonzero modular distance is
+// enough for !=, even when the counter crosses the word boundary.
+// A wider step needs exact arrival as well as ordered endpoints.
+pkg interval(m const *Mir,g const *Flow,header,latch,initial,last,stride uint,up,negative bool) Interval:
+ end=m.code[last]
+ r=Interval{from_zero=!up&&end.op==LIT&&end.x==0}
+ cast=false
+ start=mir2_equiv.bound(m,g,header,latch,initial,negative,&cast) else: return r
+ if up: r.from_zero=start==0
+ limit=mir2_equiv.bound(m,g,header,latch,last,negative,&cast) else: return r
+ lo=if up: start else: limit
+ hi=if up: limit else: start
+ ordered=if m.code[initial].ty==I64: (lo as int)<(hi as int) else: lo<hi
  n=hi-lo
  if stride!=1:
-  if ty==I64:
-   if (lo as int)>=(hi as int): return 0
-  elif lo>=hi: return 0
-  if n%stride!=0: return 0
+  if stride==0||!ordered||n%stride!=0: return r
   n/=stride
- if n>=4: n else: 0
+ if n<4: return r
+ entered=ordered||m.code[m.blocks[header].term.value].op==NE
+ // Do not expand a new product for a loop that never runs. Existing
+ // unit reductions can still leave the empty case to the header.
+ if cast&&!entered: return r
+ Interval{bottom=lo =limit trips=n from_zero=r.from_zero =entered converted=cast}
+
+pkg single_change(m const *Mir,header,latch uint) ?uint:
+ head=&m.blocks[header]
+ e=head.term.no
+ id=~0 as uint
+ for arg in m.args[e.first..e.first+e.count]:
+  if !parameter(m,*head,arg): return none
+  if fixed(m,head,&m.blocks[latch],arg)!=~0: continue
+  if id!=~0: return none
+  id=arg
+ if id==~0: return none
+ id
 
 // The inner update must start from the right accumulator column.
 // A subtraction can only take that accumulator on its left.
@@ -339,13 +363,15 @@ _triangle(out *Mir,count uint,ty byte,loc SourceLoc,lower bool) uint uses alloc:
  if ty==I64: return out.add(Inst{op=INT_CAST ty=I64 x=sum =loc})
  sum
 
+pkg Step.product(trips uint) Linear:
+ if complete: linear else: linear.repeat(trips)
+
 pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint,
  unguarded bool=false) uint uses alloc:
  if step.identity(m): return ids[step.base]
  ty=m.code[step.base].ty
  if step.op==MUL:
-  form=step.linear
-  if !step.complete: form=form.repeat(trips)
+  form=step.product(trips)
   x=form.emit(out,ids[step.base],ty,step.loc,seed,shifted)
   if step.weight!=0:
    // The entry literal, if any, belongs only to the first column.
