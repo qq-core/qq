@@ -143,21 +143,32 @@ apply_fixes(ctx *Ctx, req_files const *Vec<str>, mf load.Manifest, dry_run,as_js
    else:
     use ob=str.buf_with_cap(if dry_run: 128 else: raw.len+fe*4)
     pos=0; j=0; ln=0
+    first=0
     while j<v.len:
      p=v[j].at; k=j+1
      while k<v.len&&v[k].at==p: k++
-     if dry_run:
+     if dry_run&&first==0:
       while ln+1<li.nlines&&li.offs[ln+1]<=p: ln++
-      if ob.len==0: pos=li.offs[ln]
+      first=ln+1
+      pos=li.offs[ln]
      ob.push(raw[pos..p]); append_group(&ob,ctx,v[j..k]); pos=_group_end(v[j..k]); j=k
      if dry_run:
+      // A replacement can join lines. Label the preview at its start and take
+      // the suffix from the line where the last replacement ends.
+      while ln+1<li.nlines&&li.offs[ln+1]<=pos: ln++
       end=li.offs[ln]+sigs.get_line(raw,&li,ln+1).len
       if j==v.len||v[j].at>end:
-       ob.push(raw[pos..end])
+       if pos<end: ob.push(raw[pos..end])
        use line_sb=str.buf_with_cap(fp.len+ob.len+16)
-       line_sb.push("fix "); push_term_esc(&line_sb,fp); line_sb.push_byte(':'); line_sb.push_u64(ln+1); line_sb.push(": "); push_term_esc(&line_sb,ob.as_str())
+       line_sb.push("fix ")
+       push_term_esc(&line_sb,fp)
+       line_sb.push_byte(':')
+       line_sb.push_u64(first)
+       line_sb.push(": ")
+       push_term_esc(&line_sb,ob.as_str())
        io.println(line_sb.as_str())
        ob.clear()
+       first=0
     if !dry_run:
      ob.push(raw[pos..])
      if atomic: _stage(edits,fp,raw,ob.as_str())

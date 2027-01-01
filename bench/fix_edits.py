@@ -191,6 +191,16 @@ def check(qq, stage0, wd):
         assert rows == [warn, err, {"fixed": 1, "edits": dry["edits"]}]
         assert report(stage0, 0, "--fix", "--warn-leaks") == {"ok": True, "warnings": [warn], "fixed": 1}
 
+    # A replacement can cross a line break. Keep the original line number and
+    # preview the suffix of the joined line, including its trailing comment.
+    raw = ("probe(ok bool) uint {\r\n if ok:\r\n  return 7 // π\r\n"
+           " if !ok:\r\n  return 8\r\n return 9\r\n}\r\n").encode()
+    path.write_bytes(raw)
+    preview = run(qq, 1, "--fix", "--dry-run")
+    if ("p.qq:2:  if ok: return 7 // π".encode() not in preview or
+            b"p.qq:4:  if !ok: return 8" not in preview or path.read_bytes() != raw):
+        raise AssertionError(preview)
+
     def verify(marked, *inserts, old=""):
         # Each @ stands for the original bytes replaced by this edit.
         parts = marked.split("@")
