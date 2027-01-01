@@ -477,12 +477,16 @@ test "canceling an ancestor wakes a parked sender and drops only the unsent owne
  value=par.shared<uint>(42)
  assert(tx.send(value.clone()))
  use limit=context.with_timeout(none,time.from_ms(3000))
- use root=context.with_cancel(&limit)
+ use long=context.with_timeout(none,time.from_sec(30))
+ use root=context.with_cancel(&long)
  child=context.with_cancel(&root)
  worker=par.go(_send_until,_ContextSend{tx=tx.clone() value=value.clone() ctx=child})?
- while tx._end.as_ref().queue.as_ref().wait_full.load()==0:
+ q=tx._end.as_ref().queue.as_ref()
+ while q.wait_full.load()==0:
   assert(!limit.is_expired())
   sleep_ns(50_000)
+ // Let the sender enter the timed wait before canceling.
+ q.mu.acquire();q.mu.release()
  root.cancel()
  assert(worker.join()&&!limit.is_expired()&&value.strong_count()==2)
  rx.close()

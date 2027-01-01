@@ -64,5 +64,7 @@ pkg Wait.park<C>(ctx const *C,send bool,pos uint,seq const *Atomic)!canceled|dea
  if (seq.load() as int)-(want as int)>=0: return
  if left=ctx.remaining():
   left.ns>0 else deadline
-  _=cv.park_timeout_locked(mu,(left.ns-1)/1_000_000+1)
+  // Interpreters allow ten seconds per wait. The caller rechecks the context after each wake.
+  ms=(left.ns-1)/1_000_000+1
+  _=cv.park_timeout_locked(mu,if ms>10_000: 10_000 else: ms)
  else: cv.park_locked(mu)
