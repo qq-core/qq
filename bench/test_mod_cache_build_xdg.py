@@ -17,7 +17,7 @@ from test_mod_cache_bundle import ROOT, require, same_stamp_edit
 def exercise_check(qq, root):
     root.mkdir(mode=0o700)
     entry = root / "large.qq"
-    # Selfhost binaries without a build ID skip caching very small checks.
+    # Keep the check large enough to exercise default cache selection.
     source = "".join(f"f{i}(x uint) uint:\n n=x\n" + " n+=1\n" * 20 + " n\n" for i in range(240))
     entry.write_text(source + "main() uint: f0(0)\n", encoding="utf-8")
     settings = {"PATH": "", "HOME": str(root), "TMPDIR": str(root), "QQ_STD": str(ROOT / "std")}
@@ -81,9 +81,15 @@ def exercise_admission(qq, root, entry, settings, cold):
     tracer = shutil.which("strace", path="/usr/bin:/bin")
     if tracer and not strace_can_trace(tracer):
         tracer = None
-    for cache in (valid, public, nested, "relative", root / "missing/../private"):
-        options = settings | {"QQ_CACHE_DIR": str(cache), "XDG_CACHE_HOME": str(fallback)}
-        for args in (["check"], ["build", "--release", "-t", "x86_64-linux", "-o", out]):
+    # A tiny default check skips the compiler read. A release build
+    # and an explicitly selected private cache still use the full image.
+    for cache in (None, valid, public, nested, "relative", root / "missing/../private"):
+        options = settings | {"XDG_CACHE_HOME": str(fallback)}
+        commands = [["check"]]
+        if cache is not None:
+            options["QQ_CACHE_DIR"] = str(cache)
+            commands.append(["build", "--release", "-t", "x86_64-linux", "-o", out])
+        for args in commands:
             out.unlink(missing_ok=True)
             command = [qq, *args, entry.name]
             if tracer:

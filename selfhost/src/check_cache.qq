@@ -1,6 +1,5 @@
 /// Reuse clean checks and checked module records.
 import pool.*
-import std/bytes
 
 struct Entry: dir int,name,key,image str,borrowed bool
 
@@ -114,18 +113,7 @@ Entry.clean() bool uses io alloc mem:
 
 Entry.mark_clean() uses io alloc: self.publish(key)
 
-// Small checks can cost less than reading a direct compiler image.
-_has_id(s str) bool:
- if str.starts_with(s,"\x7fELF"):
-  if i=str.find(s,"\x03\0\0\0GNU\0"):
-   if i>=8&&bytes.read_u32_le(s,i-8)==4:
-    n=bytes.read_u32_le(s,i-4)
-    return n>=8&&i+8+n<=s.len
- if str.starts_with(s,"\xcf\xfa\xed\xfe"):
-  if i=str.find(s,"\x1b\0\0\0\x18\0\0\0"): return i+24<=s.len
- false
-
-_image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
+_image(h *crypto.Sha256,path str,compiler bool) bool uses io:
  if path.len==0: return false
  use f=fs.open(path) !_: return false
  st=f.stat() !_: return false
@@ -139,9 +127,6 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
   n=f.read(buf[..]) !_: return false
   if n==0: return false
   h.update_bytes(buf[..n])
-  if compiler&&total==0:
-   // A build ID is a hint for the cost heuristic, never a substitute for the remaining bytes.
-   if small&&os.env_or("QQ_CACHE_DIR","").len==0&&!_has_id(buf[..n] as str): return false
   total+=n
  total==st.size
 
@@ -157,16 +142,9 @@ _running_cli() bool uses io:
  head[a.len]==0&&head[n-1]==0&&head[..a.len] as str==a&&head[a.len+1..n-1] as str==b
 
 // A replacement at argv(0) may be a different executable from the running image.
-_compiler(sp *Pool,h *crypto.Sha256,small bool=false,require_running bool=false) bool uses io alloc mem:
+pkg compiler_image(_sp *Pool,h *crypto.Sha256) bool uses io:
  exe="/proc/self/exe"
- if fs.is_symlink(exe):
-  if require_running&&!_running_cli(): return false
-  return _image(h,exe,true,small)
- if require_running: return false
- _image(h,source_path.resolve_exe(sp,os.argv(0)),true,small)
-
-pkg compiler_image(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
- _compiler(sp,h,require_running=true)
+ fs.is_symlink(exe)&&_running_cli()&&_image(h,exe,true)
 
 pkg image(h *crypto.Sha256,path str) bool uses io: _image(h,path,false)
 
@@ -175,11 +153,12 @@ check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,cached_image *str,
  warn,free,has_sl bool,limit uint,lib bool=false) Entry uses io alloc mem:
  if ctx.diags.len>0||ctx.warnings.len>0: return Entry{}
  if mod_cache.has_audit_grant(ctx): return Entry{}
- // Small checks can skip hashing until the invocation already has a digest.
+ // A fresh check can cost less than reading the compiler image. Reuse a digest
+ // already computed for another group, or honor an explicit cache directory.
  if (*cached_image).len==0:
+  if ctx.exprs.len+3*ctx.stmts.len<22_000&&os.env_or("QQ_CACHE_DIR","").len==0: return Entry{}
   prefix=crypto.sha256_init()
-  // Weight statements more heavily to estimate the checking work a hit can save.
-  if !_compiler(sp,&prefix,ctx.exprs.len+3*ctx.stmts.len<22_000,require_running=true): return Entry{}
+  if !compiler_image(sp,&prefix): return Entry{}
   *cached_image=mod_cache_io.digest(sp,&prefix)
  image=*cached_image
  h=crypto.sha256_init()
