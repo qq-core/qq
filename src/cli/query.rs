@@ -1,16 +1,43 @@
 //! Source queries and transactional edits for the bootstrap CLI.
 mod check_report;
-mod exports;
 
 use super::imports::LabelPolicy;
 use super::project::SdkLookup;
 use super::loader::{self, Timings};
 use super::{Output, cache, fix, parse_stack_limit};
-use crate::check::CheckOpts;
+use crate::check::{CheckOpts, Checked};
+use crate::types::{FnId, Ty};
 use crate::span::{DiagBag, SourceMap, json_esc, terminal_esc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+
+// Wasm code generation is delegated to Selfhost. Keep this resolver in parity with wasm_abi.qq.
+fn resolve_exports(c: &Checked, names: &[&str]) -> Result<Vec<FnId>, String> {
+    let scalar = |ty: &Ty| matches!(ty, Ty::Bool | Ty::Int { .. } | Ty::Float { .. });
+    let mut root: HashMap<_, _> = c.fns.iter().filter(|f| {
+        f.module == 0 && f.recv.is_none() && f.recv_enum.is_none() && !f.is_mono
+            && !f.is_test && !f.fallible && !f.is_private && !f.name.starts_with('_')
+    }).map(|f| (f.name.as_str(), Some(f))).collect();
+    let mut roots = Vec::with_capacity(names.len());
+    for &name in names {
+        let error = |reason: &str| format!("wasm export {name}: {reason}");
+        if matches!(name, "memory" | "main" | "qq_alloc" | "qq_free" | "qq_last_err") {
+            return Err(error("reserved name"));
+        }
+        let entry = root.get_mut(name).ok_or_else(|| error("expected a public non-fallible root function"))?;
+        let f = entry.take().ok_or_else(|| error("duplicate name"))?;
+        if f.params.iter().any(|(_, ty, _)| !scalar(c.types.get(*ty))) {
+            return Err(error("expected scalar parameters"));
+        }
+        let ret = c.types.get(f.ret);
+        if !matches!(ret, Ty::Void) && !scalar(ret) {
+            return Err(error("expected a scalar or void result"));
+        }
+        roots.push(f.id);
+    }
+    Ok(roots)
+}
 
 // Relabel only the final report. Literal roots and preview targets stay replayable.
 fn sdk_labels(sm: &mut SourceMap, literal: &HashSet<PathBuf>) {
@@ -175,7 +202,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             && let Some(g) = loaded.iter_mut().find(|g| g.primary && g.report.ok)
             && let Some(checked) = &g.checked
         {
-            match exports::resolve(checked, &export_names) {
+            match resolve_exports(checked, &export_names) {
                 Ok(fids) => exports = fids,
                 Err(msg) => {
                     loader::input_error(&mut g.report.sm, &mut g.report.diags, msg);
