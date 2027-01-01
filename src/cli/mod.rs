@@ -120,7 +120,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE (via bin/qq)\n  \
            qq update [--check | --version X.Y.Z] [--json] (via bin/qq)\n  \
            qq explain E### [--json] (via bin/qq)\n  \
-           qq check [--no-cache] [--no-installed-sdk] [--json|--jsonl|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
+           qq check [--no-cache] [--no-installed-sdk] [--json|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
            [--warn-leaks] [--freestanding] [--library] [--stack-limit <bytes>] [--timings] [files...]\n  \
            qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [--timings] [files...]\n  \
            qq sym <Name> [--dense] [--json] [files...]\n  \
@@ -141,23 +141,32 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq lint [--fix] [--json] [--export Name]... [files...] (via bin/qq)\n  \
            qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
            qq refactor extract <file> <start> <end> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
-           qq ir [--no-opt] [--release] [--unchecked] [files...]\n  \
-           qq build [--no-installed-sdk] [-g|--debug] [-t native|aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|\
-           riscv64-linux|riscv64-raw|riscv32-raw|wasm32|wasm32-wasi|web|c11|dylib|so|dll|staticlib] [--export Name] \
+           qq build [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
+           [-t native|aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|riscv64-linux|\
+           riscv64-raw|riscv32-raw|thumbv7em-raw|wasm32|wasm32-wasi|web|c11|dylib|so|dll|staticlib] \
            [--emit-header[=out.h]] [--emit-def[=out.def]] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] \
-           [--verify-output] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] [--no-opt] [--timings] [--json] \
-           [-o out] [-L dir] [-l lib] [files...]\n  \
-           qq run [--no-installed-sdk] [-g|--debug] [-t native|aarch64|wasm32|web|interp] [-O0..-O3] [--release] [--wasm-simd] \
-           [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] [-L dir] [-l lib] [files...] [-- \
-           args...]\n  \
-           qq test [--no-cache] [--workspace] [-t aarch64|aarch64-linux|x86_64-linux|native|wasm32|web|interp] \
-           [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--wasm-simd] [--unchecked] \
-           [--warn-leaks] [--freestanding] [--json|--jsonl] [--fail-only] [-k|--filter substr] [-L dir] [-l lib] \
-           [paths...]\n  \
+           [--verify-output] [--receipt path|-] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] \
+           [--timings] [-o out] [-L dir] [-l lib] [files...]\n  \
+           qq build -t wasm32|wasm32-wasi|web [--export Name]... [files...] (via bin/qq)\n  \
+           qq build -t thumbv7em-raw --freestanding [files...] (requires Clang and LLD)\n  \
+           qq run [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
+           [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
+           [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] \
+           [--interleave[=N]] [--strict-borrows] [--timings] [-L dir] [-l lib] [files...] [-- args...]\n  \
+           qq test [--no-cache] [--workspace] [--doc] \
+           [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
+           [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--verify-output] [--wasm-simd] \
+           [--coverage [--min-coverage N] [--lcov path]] [--unchecked] [--warn-leaks] [--freestanding] [--json] \
+           [--fail-only] [-k|--filter substr] [-L dir] [-l lib] [paths...]\n  \
            qq test --affected Name [...] (via bin/qq)\n  \
            qq get|add|rm|sync|tidy|list|pkg-verify|pkg-audit|cache|info|vendor|why [...]\n  \
            qq dap [--adapter auto|lldb|gdb] [--formatters DIR] (via bin/qq)\n  \
-           qq help <cmd> | qq lsp | qq version"
+           qq help <cmd> | qq lsp | qq version\n\n\
+         Local qqc commands and output modes\n  \
+           qqc ir [--no-opt] [--release] [--unchecked] [files...]\n  \
+           qqc check --jsonl [files...]\n  \
+           qqc build -t native|c11 --json [-o out] [files...]\n  \
+           qqc test -t native|interp --jsonl [paths...]"
     );
     if let Some(out) = stdout {
         out.print(format_args!("{usage}\n"));

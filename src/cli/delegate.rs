@@ -27,6 +27,7 @@ fn is_delegated_target(t: &str) -> bool {
                 | "wasm32-wasi"
                 | "aarch64-macos"
                 | "aarch64-raw"
+                | "thumbv7em-raw"
                 | "raw"
                 | "dylib"
                 | "so"

@@ -255,6 +255,61 @@ def check_tooling_forwarding(pure, seed, root, run):
         assert run(seed, command, "--help") == expected, command
 
 
+def check_seed_codegen(pure, seed, root, run):
+    import re
+    from itertools import takewhile
+
+    usage = run(seed, "--help")[1]
+    rows = [line.strip() for line in usage.splitlines()]
+    for cmd in (b"qqc ir ", b"qqc check --jsonl", b"qqc build -t native|c11 --json", b"qqc test -t native|interp --jsonl"):
+        if not any(row.startswith(cmd) for row in rows):
+            raise AssertionError((cmd, usage))
+    for row in rows:
+        if row.startswith(b"qq ir ") or (row.startswith((b"qq test ", b"qq check ")) and b"--jsonl" in row):
+            raise AssertionError(row)
+        if row.startswith(b"qq build ") and (b"--json" in row or (b"--export" in row and b"native" in row)):
+            raise AssertionError(row)
+
+    # Compare target sets and long options with the installed driver's help.
+    def targets(row):
+        return set(row.split(b"[-t ", 1)[1].split(b"]", 1)[0].split(b"|"))
+
+    def options(text):
+        return set(re.findall(rb"--[a-z][a-z-]*", text))
+
+    for cmd in ("build", "run", "test"):
+        page = run(pure, "help", cmd)[1]
+        synopsis = b" ".join(takewhile(lambda line: line.startswith((b"usage:", b"  [")), page.splitlines()))
+        commands = [row for row in rows if row.startswith(f"qq {cmd} ".encode())]
+        if cmd == "test":
+            advertised = targets(synopsis)
+        else:
+            table = page.split(b"\nTargets\n", 1)[1]
+            names = b" ".join(takewhile(lambda line: line.startswith(b"  "), table.splitlines()))
+            advertised = {name.split()[0] for name in names.split(b",")}
+        actual = targets(commands[0])
+        flags = options(synopsis) ^ options(b" ".join(commands))
+        if actual != advertised or flags:
+            raise AssertionError((cmd, actual ^ advertised, flags))
+
+    example = root / "output.qq"
+    example.write_text("total() int: 27\nmain() int: total()\n", encoding="utf-8")
+    # A receipt or verification flag would select the installed driver on its own.
+    args = ("build", "-t", "thumbv7em-raw", example)
+    expected = run(pure, *args)
+    actual = run(seed, *args)
+    if expected[0] != 2 or b"requires --freestanding" not in expected[2] or actual != expected:
+        raise AssertionError((expected, actual))
+    target = root / "output.c"
+    code, out, err = run(seed, "build", "-t", "c11", "--json", "-o", target, example)
+    if code or err or json.loads(out)["bytes"] != target.stat().st_size:
+        raise AssertionError((code, out, err))
+    for driver in (pure, seed):
+        code, out, err = run(driver, "build", "-t", "wasm32", "--export", "total", "-o", root / "output.wasm", example)
+        if code or err:
+            raise AssertionError((code, out, err))
+
+
 def check_stage0_topics(qq, qqc, root):
     package = root / "install"
     suffix = ".exe" if os.name == "nt" else ""
@@ -304,6 +359,8 @@ def check_stage0_topics(qq, qqc, root):
         page = run(pure, "help", cmd)
         for target in ("rv64-linux", "x86_64-windows"):
             assert run(seed, cmd, "-t", target, "--help") == page, (cmd, target)
+
+    check_seed_codegen(pure, seed, root, run)
 
     def init_usage():
         for flags in (("--help", "--json"), ("--json", "-h")):
