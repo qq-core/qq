@@ -1,3 +1,5 @@
+from verify_hosted_compiler import COMPILER_GROUPS
+
 from . import Variant
 
 
@@ -137,8 +139,7 @@ def suites(c):
         ("wasm_wasi", (*c.sh, "--line-writes")),
         # Run compiler receipt comparisons and Linux children by target family and profile.
         ("verify_output", (*c.sh, "--group", "fixtures")),
-        ("verify_output_x64", Variant("verify_output", (*hosted, "x64"), lambda: None)),
-        ("verify_output_a64_rv64", Variant("verify_output", (*hosted, "a64-rv64"), lambda: None)),
-        ("verify_output_x64_dev", Variant("verify_output", (*hosted, "x64-dev"), lambda: None)),
-        ("verify_output_a64_rv64_dev", Variant("verify_output", (*hosted, "a64-rv64-dev"), lambda: None)),
+    ] + [
+        (f"verify_output_{group.replace('-', '_')}", Variant("verify_output", (*hosted, group), lambda: None))
+        for group in COMPILER_GROUPS
     ]

@@ -13,7 +13,7 @@ from unittest.mock import patch
 from ci_registry import Registry, Variant
 from ci_registry.backends import suites as backend_suites
 from direct_host import verified_artifact
-from verify_hosted_compiler import check_linux_compiler, run_child
+from verify_hosted_compiler import COMPILER_GROUPS, check_linux_compiler, run_child
 from verify_output import run_probe
 from verify_receipts import check_receipt_schema, replay_counts
 
@@ -216,7 +216,9 @@ class ReceiptSchema(unittest.TestCase):
         jobs = backend_suites(Registry("qq", "qqc", self.artifact.parent))
         groups = [job.args[job.args.index("--group") + 1] for _, job in jobs
                   if isinstance(job, Variant) and job.script == "verify_output" and "--run-hosted-linux" in job.args]
-        self.assertCountEqual(groups, ("x64", "x64-dev", "a64-rv64", "a64-rv64-dev"))
+        families = (("x86_64-windows", "x86_64-linux"), ("aarch64-linux", "aarch64"), ("riscv64-linux",))
+        self.assertCountEqual([COMPILER_GROUPS[group] for group in groups],
+                              [(targets, release) for targets in families for release in (True, False)])
 
     def test_hosted_child_must_run_the_division_case(self):
         root = self.artifact.parent

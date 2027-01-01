@@ -9,7 +9,8 @@ from verify_receipts import build_receipt, replay_receipt
 
 COMPILER_TARGETS = {
     "x64": ("x86_64-windows", "x86_64-linux"),
-    "a64-rv64": ("aarch64-linux", "aarch64", "riscv64-linux"),
+    "a64": ("aarch64-linux", "aarch64"),
+    "rv64": ("riscv64-linux",),
 }
 COMPILER_GROUPS = {
     name if release else f"{name}-dev": (targets, release)
