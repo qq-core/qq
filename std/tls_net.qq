@@ -187,9 +187,11 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  rec=str.buf_new()
  use hs_buf=_tls_flight_buf.with_cap(0)
  pt byte[_REC_PT_CAP]
- recs=0
+ // Reserve a full record before every read, including alerts and compatibility CCS.
+ room=32*tls13.MAX_PLAINTEXT
  while !flight.complete():
-  recs+=1;if recs>32 {fail badrec}
+  if room<tls13.MAX_PLAINTEXT: fail badrec
+  room-=tls13.MAX_PLAINTEXT
   rec.clear()
   rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl,true)?
   if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len())?;continue}
@@ -203,6 +205,7 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
   if buffered: hs_buf.push_growing(pt[..pn] as str,_MAX_HS_BYTES)
   s=if buffered: hs_buf.as_str() else: pt[..pn] as str
   consumed=flight.consume(s,&hs.tr,&suite,&hs.leaf_spki)?
+  if consumed==0&&s.len>0: room+=flight.fragment_credit(s[0],pn,rec.len)
   if buffered:
    if consumed>0: hs_buf.discard(consumed)
   elif consumed<pn: hs_buf.push_growing(pt[consumed..pn] as str,_MAX_HS_BYTES)

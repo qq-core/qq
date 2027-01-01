@@ -131,6 +131,15 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
  if complete()&&off<s.len: fail badtls
  off
 
+// RFC 9846 §5.1 allows a Certificate or CertificateRequest across records.
+// Only return unused room for a partial message at the certificate stage.
+// Charge at least one eighth of a record, including any padding on the wire.
+pkg ServerFlight<R>.fragment_credit(kind byte,progress,wire uint) uint:
+ if !webpki||stage!=1||progress<512||wire>=tls13.MAX_PLAINTEXT: return 0
+ if kind!=pinned.HS_CERTIFICATE&&(kind!=_tls_cert.REQUEST||requested): return 0
+ wire max=2048
+ tls13.MAX_PLAINTEXT-wire
+
 // Application secrets use the transcript through server Finished. When a server
 // requests a client certificate, client Finished also covers our empty list.
 pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficState,
@@ -149,6 +158,23 @@ pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficSta
  tr.update(cf_hs[..4+hash_len] as str)
  cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],wire[off..])?
  _=conn.write_str_deadline(wire[..off+cn] as str,dl)?
+
+test "WebPKI fragments count wire padding and require certificate progress":
+ flight=ServerFlight<PemRoots>{webpki=true stage=1}
+ cert=pinned.HS_CERTIFICATE;req=_tls_cert.REQUEST
+ // A maximum CertificateRequest needs 128 partial 512-byte records and a tail.
+ full=tls13.MAX_PLAINTEXT
+ assert((full-flight.fragment_credit(req,512,534))*128==16*full)
+ assert(flight.fragment_credit(req,511,534)==0)
+ assert(flight.fragment_credit(req,512,4096)==full-4096)
+ assert(flight.fragment_credit(cert,full,full+22)==0)
+ flight.requested=true
+ assert(flight.fragment_credit(req,512,534)==0)
+ assert(flight.fragment_credit(cert,512,534)==full-2048)
+ flight.stage=2
+ assert(flight.fragment_credit(cert,512,534)==0)
+ flight.stage=1;flight.webpki=false
+ assert(flight.fragment_credit(cert,512,534)==0)
 
 test "ClientHello separates certificate and CertificateVerify signature schemes":
  cfg=client_hello_config("localhost.",tls13.GROUP_X25519)
