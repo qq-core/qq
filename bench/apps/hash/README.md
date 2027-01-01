@@ -26,7 +26,9 @@ python3 -B bench/apps/hash/run.py report "$work"
 
 Run `python3 -B bench/apps/hash/test_report.py` to check report validation and publication without building the benchmark.
 
-Preparation builds each executable once and runs edge, small-file, 1 GiB, both-mode, invalid-mode and path controls. The latter check symlink and hard-link replacement, raw parent traversal and trailing slashes on roots and outputs. It records compiler versions and digests, stripped and unstripped sizes, source digests, loaded shared-library digests and `o200k_base` production counts. Counts exclude manifests and the shared Python checks. No implementation has inline tests.
+Preparation builds each executable once and runs edge, small-file, 1 GiB, both-mode, invalid-mode and path controls. The latter check symlink and hard-link replacement, raw parent traversal and trailing slashes on roots and outputs. It records compiler versions and digests, stripped and unstripped sizes, source digests, loaded shared-library digests and `o200k_base` token counts.
+
+For qq, `test_o200k` counts the top-level `test` blocks. Helpers outside those blocks, including the reader used by the cancellation test, count toward `prod_o200k`. Both counts exclude manifests and the shared Python checks.
 
 By default the runner measures seven executables in two modes over 14 rounds. Use a multiple of 14 for `--rounds` with this set. In each block of 14 rounds, the Williams schedule puts every combination of executable and mode in each position once. Across the block, each combination immediately follows every other one once, counting only runs in the same round.
 
