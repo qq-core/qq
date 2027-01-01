@@ -19,6 +19,17 @@ pkg float_constant(sm const *Sema,ex const *Expr,ei const *ExprInfo,to uint) ?ui
  bits=consts.float_literal_bits(ex.s,ei.ty==T_F32)
  interp_expr.eval_cast_scalar(sm,bits,ei.ty,to)
 
+// Unary minus toggles the sign bit at the requested width, including for signed zero.
+pkg float_operand(sm const *Sema,eid,to uint) ?uint:
+ id=eid;neg=false
+ while true:
+  ex=&sm.ctx.exprs[id];ei=&sm.einfo[id]
+  if bits=float_constant(sm,ex,ei,to):
+   if !neg: return bits
+   return bits^(if to==T_F32: 1 <<31 else: 1 <<63)
+  if ex.kind!=EK_UNARY||ex.a!=UO_NEG||sm.einfo[ex.b].ty!=ei.ty: return none
+  neg=!neg;id=ex.b
+
 // Only fold the hosted sys_fs_at(-1,0,"","") probe. Other calls must evaluate every operand.
 pkg literal_platform(ctx const *Ctx,args uint,raw bool,win bool=false) ?uint:
  if raw: return none

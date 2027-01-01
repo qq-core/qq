@@ -13,12 +13,9 @@ _emit_u64_arg(g *AGen,rd uint,a bk_fp_loop.Arg) uses alloc:
 
 // --- 1. Fixed-point `ucvtf d0, rn, #k` for `(uint_expr as f64) * 2^-k` ---
 _pow2_neg_exp(sm *Sema, eid uint) uint:
- ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ei.ty != T_F64: return 0
- bits=0
- if ei.rk==RK_CONST && ei.r2!=0: bits=ei.r1
- elif ex.kind==EK_FLOAT: bits=consts.float_literal_bits(ex.s,false)
- else: return 0
+ ei=&sm.einfo[eid]
+ if ei.ty!=T_F64: return 0
+ bits=bk_util.float_constant(sm,&sm.ctx.exprs[eid],ei,T_F64) ??0
  if (bits >> 63) != 0 || (bits & 0xfffffffffffff) != 0: return 0
  exp = (bits >> 52) & 0x7ff
  if exp >= 1023 || 1023 - exp > 64: return 0

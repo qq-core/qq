@@ -167,16 +167,8 @@ pkg ld_fp_loc(g *XGen,xd,lid uint,dbl bool) uses alloc:
 
 /// Returns `(ok, bits)` if `eid` is a compile-time float literal or constant of type `ty`.
 pkg fp_const_bits(sm *Sema,eid,ty uint) (bool,uint):
- if !sm.is_float(ty)||sm.einfo[eid].ty!=ty: return (false,0)
- dbl=sm.tys[ty].a==64;ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
- if ei.rk==RK_CONST&&ei.r2!=0: return (true,ei.r1)
- if ex.kind==EK_FLOAT:
-  f=consts.parse_f64(ex.s)
-  if dbl: return (true,trust {load(&f as *uint)})
-  f3=f as f32;return (true,trust {load(&f3 as *word) as uint})
- if ex.kind==EK_UNARY&&ex.a==UO_NEG:
-  ok,b=fp_const_bits(sm,ex.b,ty)
-  if ok: return (true,b^(if dbl: (1 as uint) <<63 else: 0x80000000))
+ if sm.einfo[eid].ty==ty:
+  if bits=bk_util.float_operand(sm,eid,ty): return (true,bits)
  (false,0)
 
 /// Checks if `eid` is a loop-invariant constant or unaliased local of type `ty`.

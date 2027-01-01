@@ -193,15 +193,6 @@ pkg lval_addr(g *RGen,id uint) (bool,bool):
  (true,t.kind==K_ARRAY&&(g.unchecked||is_elid(g,id)||bk_util.idx_const_ok(sm,e.b,t.b)))
 
 // --- 2. Direct RV64FD FP expression trees (FT0..FT7, zero GPR ping-pong) ---
-_fp_const(sm const *Sema,eid,tty uint) (bool,uint):
- ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid]
- if bits=bk_util.float_constant(sm,ex,ei,tty): return (true,bits)
- if ex.kind==EK_UNARY&&ex.a==UO_NEG&&sm.tys[ei.ty].kind==K_FLOAT:
-  tdbl=sm.tys[tty].a==64
-  ok, b = _fp_const(sm, ex.b, tty)
-  if ok: return (true, b ^ (if tdbl: (1 << 63) else: (1 << 31)))
- (false, 0)
-
 _no_fp_int(sm *Sema, id, d uint) bool:
  if d > 8 || id == NO: return false
  if sm.is_float(sm.einfo[id].ty) || drop_plan.expr_acts(sm, id).1 > 0 || drop_plan.has_temp(sm, id): return false
@@ -219,7 +210,7 @@ can_fp_tree(g *RGen, eid, tty, depth uint) bool:
  if depth >= 6 || eid == NO: return false
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; tk = sm.tys[et].kind
  if drop_plan.expr_acts(sm, eid).1 > 0 || drop_plan.has_temp(sm, eid): return false
- ok, _ = _fp_const(sm, eid, tty); if ok: return true
+ if bk_util.float_operand(sm,eid,tty)!=none: return true
  if tk == K_INT || tk == K_BOOL || tk == K_ENUM: return _no_fp_int(sm, eid, 0)
  if tk != K_FLOAT: return false
  if ex.kind == EK_IDENT && (ei.rk in RK_LOCAL,RK_SELF_FIELD): return true
@@ -264,8 +255,8 @@ pkg fp_result(a *Asm,dbl bool,op,rd uint) uses alloc:
 emit_fp_tree(g *RGen, eid, tty, fd uint) uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; tk = sm.tys[et].kind
  tdbl = sm.tys[tty].a == 64; edbl = sm.tys[et].a == 64
- cok, cb = _fp_const(sm, eid, tty)
- if cok { g.a.li(T0, cb); fmv_from_gpr(&g.a, tdbl, fd, T0); return }
+ if bits=bk_util.float_operand(sm,eid,tty):
+  g.a.li(T0,bits);fmv_from_gpr(&g.a,tdbl,fd,T0);return
  if tk == K_INT || tk == K_BOOL || tk == K_ENUM:
   _emit_vf(g, eid, A0)
   if sm.tys[et].flag: fcvt_from_l(&g.a, tdbl, fd, A0) else: fcvt_from_lu(&g.a, tdbl, fd, A0)

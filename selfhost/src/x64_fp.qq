@@ -125,15 +125,6 @@ is_u64_nonneg(sm *Sema, eid uint) bool:
   if ex.a == BO_SHR { c1 = const_u64(sm, ex.c); return c1.ok && c1.v >= 1 && c1.v < 64 }
  false
 
-_fp_lit_bits(sm *Sema, eid uint, dbl bool) (bool, uint):
- ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ei.rk == RK_CONST && ei.r2 != 0: return (true, ei.r1)
- if ex.kind == EK_FLOAT { f = consts.parse_f64(ex.s); if !dbl { f3 = f as f32; return (true, trust { load(&f3 as *word) as uint }) }; return (true, trust { load(&f as *uint) }) }
- if ex.kind == EK_UNARY && ex.a == UO_NEG:
-  ok, b = _fp_lit_bits(sm, ex.b, dbl)
-  if ok: return (true, b ^ (if dbl: 1 << 63 else: 0x80000000))
- (false, 0)
-
 _fp_sse_op(op uint) uint: if op == BO_ADD: SSE_ADD elif op == BO_SUB: SSE_SUB elif op == BO_MUL: SSE_MUL elif op == BO_DIV: SSE_DIV else: 0
 
 _is_int_only(sm *Sema, eid uint) bool:
@@ -150,8 +141,7 @@ _is_int_only(sm *Sema, eid uint) bool:
 _is_xmm_pure(g *XGen, eid, xd uint) bool:
  sm = g.sm; if xd > 3 || drop_plan.expr_acts(sm, eid).1 > 0 || drop_plan.has_temp(sm, eid): return false
  ty = sm.einfo[eid].ty; if !sm.is_float(ty): return false
- dbl = sm.tys[ty].a == 64
- ok_l, _ = _fp_lit_bits(sm, eid, dbl); if ok_l: return true
+ if bk_util.float_operand(sm,eid,ty)!=none: return true
  ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; k = ex.kind
  if k == EK_IDENT && (ei.rk == RK_LOCAL || (ei.rk == RK_SELF_FIELD && sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off <= 0x7fffffff)): return true
  if k == EK_FIELD && ei.rk == RK_FIELD && sm.ctx.exprs[ex.a].kind == EK_IDENT && sm.einfo[ex.a].rk == RK_LOCAL && sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off <= 0x7fffffff: return true
@@ -180,8 +170,10 @@ _emit_fp_idx_ld(g *XGen, eid, xd uint, dbl bool) bool uses alloc mem:
 emit_fp_xmm(g *XGen, eid, xd uint, dbl bool) uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; ty = ei.ty; nb = if dbl: 8 else: 4
  if drop_plan.expr_acts(sm, eid).1 == 0 && !drop_plan.has_temp(sm, eid):
-  ok_l, bits = _fp_lit_bits(sm, eid, dbl)
-  if ok_l { if bits == 0: g.a.xorp(false, xd, xd) else { ro = intern_ro_fp(g, bits, nb); ld_fp_ro(&g.a, dbl, xd, ro) }; return }
+  if bits=bk_util.float_operand(sm,eid,ty):
+   if bits==0: g.a.xorp(false,xd,xd)
+   else {ro=intern_ro_fp(g,bits,nb);ld_fp_ro(&g.a,dbl,xd,ro)}
+   return
   if ex.kind == EK_IDENT:
    if ei.rk == RK_LOCAL:
     xr = xreg_of(g, ei.r1); if xr != 0 { mov_xx(&g.a, xd, xr); return }
@@ -213,8 +205,10 @@ emit_fp_xmm(g *XGen, eid, xd uint, dbl bool) uses alloc mem:
    if op != 0 && sm.einfo[ex.b].ty == ty && sm.einfo[ex.c].ty == ty:
     // Check if RHS can be fused directly as a register or `.rodata` memory operand.
     re = sm.ctx.exprs[ex.c]; rei = sm.einfo[ex.c]
-    ok_rl, rbits = _fp_lit_bits(sm, ex.c, dbl)
-    if ok_rl && rbits != 0 { emit_fp_xmm(g, ex.b, xd, dbl); ro = intern_ro_fp(g, rbits, nb); fp_bin_ro(&g.a, dbl, op, xd, ro); return }
+    rbits=bk_util.float_operand(sm,ex.c,ty) ??0
+    if rbits!=0:
+     emit_fp_xmm(g,ex.b,xd,dbl);ro=intern_ro_fp(g,rbits,nb)
+     fp_bin_ro(&g.a,dbl,op,xd,ro);return
     if re.kind == EK_IDENT && rei.rk == RK_LOCAL && xreg_of(g, rei.r1) != 0 && xreg_of(g, rei.r1) != xd { emit_fp_xmm(g, ex.b, xd, dbl); g.a.fp_bin(dbl, op, xd, xreg_of(g, rei.r1)); return }
     if xd < 3 && _is_xmm_pure(g, ex.c, xd + 1) { emit_fp_xmm(g, ex.b, xd, dbl); emit_fp_xmm(g, ex.c, xd + 1, dbl); g.a.fp_bin(dbl, op, xd, xd + 1); return }
     emit_fp_xmm(g, ex.b, 0, dbl); ts = alloc_tmp(g, 8, 8); st_s_mem(&g.a, dbl, RBP, 0 - (ts as int), 0)
@@ -264,8 +258,8 @@ try_fp_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
  bop = ao_to_bo(st.b); op = _fp_sse_op(bop); if op == 0: return false
  if xr != 0:
   re = g.sm.ctx.exprs[st.c]; rei = g.sm.einfo[st.c]
-  ok_rl, rbits = _fp_lit_bits(g.sm, st.c, dbl)
-  if ok_rl && rbits != 0 { ro = intern_ro_fp(g, rbits, nb); fp_bin_ro(&g.a, dbl, op, xr, ro); return true }
+  rbits=bk_util.float_operand(g.sm,st.c,tt) ??0
+  if rbits!=0 {ro=intern_ro_fp(g,rbits,nb);fp_bin_ro(&g.a,dbl,op,xr,ro);return true}
   if re.kind == EK_IDENT && rei.rk == RK_LOCAL && xreg_of(g, rei.r1) != 0 { g.a.fp_bin(dbl, op, xr, xreg_of(g, rei.r1)); return true }
   emit_fp_xmm(g, st.c, 0, dbl); g.a.fp_bin(dbl, op, xr, 0); return true
  if lid < g.loc_reg.len && g.loc_reg[lid] != 0: return false
