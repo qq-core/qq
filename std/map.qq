@@ -106,8 +106,7 @@ StrMap.clone() StrMap uses alloc:
   raw=alloc(size);memcpy(raw,ctrl as const *byte,size)
   StrMap{ctrl=raw as *uint ents=(raw+cap) as *map_iter.StrSlot len=len cap=cap fill=fill seed=seed k1=k1 keyed=keyed}
 /// Yields borrowed keys and copied values without allocating. Keep the map unchanged during iteration.
-StrMap.iter() map_iter.StrMapIter:
- trust {map_iter.StrMapIter{ctrl=ctrl as const *uint ents=ents as const *uint ng=cap>>3}}
+StrMap.iter() map_iter.StrMapIter: trust {map_iter.StrMapIter{=ctrl ents ng=cap>>3}}
 /// Collects all `(key, val)` pairs into a `Vec<(str, uint)>` with borrowed key views.
 StrMap.entries() Vec<(str,uint)> uses alloc:
  out=vec.with_cap<(str,uint)>(len);it=iter()

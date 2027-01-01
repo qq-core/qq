@@ -17,7 +17,7 @@ pkg struct StrSlot:
 /// Zero-alloc borrowing iterator over `(str, uint)` entries of a `StrMap`.
 struct StrMapIter:
  ctrl const *uint
- ents const *uint
+ ents const *StrSlot
  ng,gi,mask uint
 
 /// Advances to the next `(key, val)` pair in the `StrMap`, or returns `none`.
@@ -27,9 +27,26 @@ StrMapIter.next() ?(str,uint):
    if gi>=ng: return none
    mask=ctrl[gi]&map_hash.SWAR_HIGH;gi++
   os=ctz(mask)>>3;mask&=mask-1
-  ep=&(ents as const *StrSlot)[((gi-1)<<3)+os]
+  ep=&ents[((gi-1)<<3)+os]
   if ep.key.len!=0: return (ep.key,ep.val)
   ("",ep.val)
+
+test "string iteration keeps the slot type across empty groups and partial masks":
+ ctrl uint[4]=[0,0x8000_0000_0000_0080,0x0101_0101_0101_0101,0x8000_0000_0000_0000]
+ slots StrSlot[32]
+ slots[8]=StrSlot{key="a\x00b" val=3}
+ slots[15]=StrSlot{key="" val=5}
+ slots[31]=StrSlot{key="z" val=7}
+ it=StrMapIter{ctrl=&ctrl[0] ents=&slots[0] ng=ctrl.len}
+ first=it.next() ??trap()
+ assert(first.0=="a\x00b"&&first.1==3)
+ copy=it
+ empty=it.next() ??trap()
+ last=it.next() ??trap()
+ assert(empty.0==""&&empty.1==5&&last.0=="z"&&last.1==7)
+ assert(it.next()==none&&it.next()==none)
+ again=copy.next() ??trap()
+ assert(again.0==""&&again.1==5)
 
 /// Zero-alloc borrowing iterator over `(uint, uint)` entries of a `U64Map`.
 struct U64MapIter:
