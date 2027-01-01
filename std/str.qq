@@ -28,24 +28,7 @@ strip_prefix(s,pre str) str: if starts_with(s,pre): s[pre.len..] else: s
 /// Borrows `s` without one matching suffix, or all of `s` if absent.
 strip_suffix(s,suf str) str: if ends_with(s,suf): s[..s.len-suf.len] else: s
 /// Compares bytes while ignoring case for ASCII letters only.
-eq_ignore_ascii(a,b str) bool:
- n=a.len;if n!=b.len: return false
- // Compare the remainder first so all subsequent loads span exactly eight bytes.
- i=0;prefix=n%8
- while i<prefix:
-  x=a[i];d=x^b[i]
-  if d!=0&&(d!=32||(x|32)-'a'>=26): return false
-  i++
- while i<n:
-  x=0
-  y=0
-  trust {x=r_u64_le(a.ptr,i);y=r_u64_le(b.ptr,i)}
-  // Set bit 7 before subtraction so lanes do not borrow. Only ASCII letters may differ by bit 5.
-  z=(x|(160*_SWAR_ONES))-97*_SWAR_ONES
-  letters=(z^(z-26*_SWAR_ONES))&~x&_SWAR_HIGH
-  if (x^y)&~(letters>>2)!=0: return false
-  i+=8
- true
+eq_ignore_ascii(a,b str) bool: str_scan.eq_ignore_ascii(a,b)
 pkg splat_byte(ch byte) uint: (ch as uint)*_SWAR_ONES
 // Only the first set lane is exact. Reverse before subtraction for a last hit.
 pkg zero_byte_hits(x uint) uint: ((x-_SWAR_ONES)&(~x))&_SWAR_HIGH
