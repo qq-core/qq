@@ -238,6 +238,53 @@ run() uint uses alloc:
                     expected.append(("E130", len(lines), 2, at, col, len(lines) - 1, 2))
                 yield f"{name}_{unpack.index('v')}_{owner}", code, expected
 
+    yield from forward_inline()
+
+
+def forward_inline():
+    # Pass a local copy in a different argument order from the declaration.
+    swap = "Pair{low=r.pair.high high=r.pair.low}"
+    join = "if r.pair.high.len>0: r.pair else: " + swap
+    for tag, init, low in (("swap", swap, {"second"}), ("join", join, {"first", "second"})):
+        code = """struct Pair: low,high const []byte
+struct Row: pair Pair
+merge(a,b Pair) Pair: Pair{low=b.low high=a.low}
+outer(r Row) Pair:
+ tmp=""" + init + """
+ merge(b=tmp,a=r.pair)
+check_value() uint:
+ first byte[3]=[1,2,3]
+ second byte[3]=[4,5,6]
+ row=Row{pair=Pair{low=first[..] high=second[..]}}
+ result=outer(row)
+"""
+        for field, origins in (("low", low), ("high", {"first"})):
+            for owner, col in (("first", 24), ("second", 39)):
+                source = code + f" chosen=result.{field}\n {owner}[0]=0\n return chosen.len\nmain() int: 0\n"
+                expected = [("E130", 14, 9, 10, col, 13, 2)] if owner in origins else []
+                yield f"forward_{tag}_{field}_{owner}", source, expected
+
+    # The local and result fill the map. Selecting the first field must
+    # still work without reserving space for a third copy.
+    fields = [f"v{i}" for i in range(32)]
+    values = " ".join(k + ("=first[..]" if i == 0 else "=second[..]") for i, k in enumerate(fields))
+    wide = f"""struct Wide: {",".join(fields)} const []byte
+copy_record(p Wide) Wide: p
+outer(p Wide) Wide:
+ tmp=p
+ copy_record(tmp)
+check_value() uint:
+ first byte[3]=[1,2,3]
+ second byte[3]=[4,5,6]
+ row=Wide{{{values}}}
+ result=outer(row)
+ chosen=result.v0
+"""
+    for owner in ("first", "second"):
+        source = wide + f" {owner}[0]=0\n return chosen.len\nmain() int: 0\n"
+        expected = [("E130", 13, 9, 9, 14, 12, 2)] if owner == "first" else []
+        yield f"forward_wide_{owner}", source, expected
+
 
 def sites(binary, path):
     result = subprocess.run(

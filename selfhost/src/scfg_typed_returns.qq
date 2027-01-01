@@ -141,6 +141,55 @@ _inline(sm *Sema,slot,ty uint,src,dst ScfgTypedPath,out *RecordMap) bool uses al
   if !_inline(sm,slot,field,typed_path_field(src,i),typed_path_field(dst,i),out): return false
  true
 
+// Project a selected view through the argument, preserving the source
+// field and the destination independently across nested calls.
+_project_input(sm *Sema,fid,arg uint,row Origin,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
+ if row.path.unknown: return false
+ if row.source==0: return _value(sm,fid,arg,row.ty,row.path,locals,out)
+ if !sm.is_slice_like(row.ty): return false
+ pos=typed_expr_place(sm,fid,arg)
+ if pos.path.unknown||pos.address||pos.path.loads!=0: return false
+ source=append_suffix(pos.path.key,key_field_tag(row.source),0)
+ if saturated_path(source): return false
+ if pos.slot!=NO:
+  f=sm.fns[fid]
+  if pos.slot==0||pos.slot>f.par_n||out.rows.len>=64: return false
+  p=sm.fparams[f.par_s+pos.slot-1]
+  if p.has_def||p.ty>=sm.tys.len||sm.tys[p.ty].kind!=K_STRUCT: return false
+  row.slot=pos.slot
+  row.source=source
+  out.rows.push(row)
+  return true
+ // Read a single binding in place. Multiple definitions need the same
+ // predecessor walk as a direct selection from this local.
+ first=out.rows.len
+ input=Binding{local=NO}
+ many=false
+ for b in *locals:
+  if b.local!=pos.local: continue
+  if input.local!=NO:
+   many=true
+   break
+  input=b
+ if many:
+  if !_value(sm,fid,arg,sm.einfo[arg].ty,ScfgTypedPath{},locals,out): return false
+  input=Binding{start=first end=out.rows.len}
+  source=row.source
+ out.siblings|=input.siblings
+ next=first
+ for i in input.start..input.end:
+  src=out.rows[i]
+  if src.path.key!=source:
+   out.siblings|=1<<src.slot
+   continue
+  if next>=64||!view_fits(sm,src.ty,row.ty): return false
+  src.path=row.path
+  if next<out.rows.len: out.rows[next]=src
+  else: out.rows.push(src)
+  next++
+ out.rows.truncate(next)
+ next!=first
+
 // A helper returns fields relative to its own formal slots. Resolve each slot
 // through the call's argument order and then through the enclosing bindings.
 _forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
@@ -159,7 +208,8 @@ _forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *Re
    if arg==NO: return false
    if sm.ctx.exprs[arg].kind==EK_STR: continue
   if !inert(sm,arg): return false
-  if !sm.is_ptr(p.ty)&&!sm.is_slice_like(p.ty)&&!is_scalar_ty(sm,p.ty): return false
+  if sm.is_ptr(p.ty)||sm.is_slice_like(p.ty)||is_scalar_ty(sm,p.ty): continue
+  if p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0||sm.tys[p.ty].kind!=K_STRUCT||sm.einfo[arg].ty!=p.ty: return false
  // Charge the whole expansion, including sibling calls, to one budget.
  use result=RecordMap{calls=out.calls+1}
  if !_collect(sm,inner,ty,&result): return false
@@ -167,10 +217,9 @@ _forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *Re
  out.conditional=out.conditional||result.conditional
  for i in result.start..result.rows.len:
   row=result.rows[i]
-  if row.source!=0: return false
   result.siblings&=~(1<<row.slot)
-  arg=sm.call_arg(id,row.slot-1)
-  if !_value(sm,fid,arg,row.ty,typed_path_append(path,row.path),locals,out): return false
+  row.path=typed_path_append(path,row.path)
+  if !_project_input(sm,fid,sm.call_arg(id,row.slot-1),row,locals,out): return false
  // Translate unselected fields through the caller's bindings as well.
  while result.siblings!=0:
   i=ctz(result.siblings)-1;result.siblings&=result.siblings-1
