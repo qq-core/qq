@@ -328,8 +328,8 @@ serve(job Job) uses io net:
     field_return = """import std/str
 struct Query: name str.Buf
 struct Parser: q Query, token str.Buf
-parse() Query uses alloc:
- p=Parser{Query{str.buf_from("result")}, str.buf_from("token")}
+
+parse(p *Parser) Query uses alloc:
  return p.q
 """
     for mode in ((), ("--safety-cfg-cutover",)):
