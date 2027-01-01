@@ -9,7 +9,7 @@ import shlex
 import tempfile
 
 from seed_fixture import seed_copy
-from test_introspection import CONST_HELP, RECEIVER_NOTES, card_signatures, overflow_rows, run
+from test_introspection import CONST_HELP, RECEIVER_NOTES, card_signatures, run
 
 
 def check_lookup_hint(compiler, sdk):
@@ -27,7 +27,7 @@ def check_lookup_hint(compiler, sdk):
         if cards != expected:
             raise AssertionError(cards)
 
-    # Read names from the overflow rows and request their signatures in one call.
+    # Match each callable to its exact documentation, including its error triggers.
     cases = (
         ("std/fs", "write_atomic", "write_atomic(path, data str, durable bool = false)", "alloc io", "io, open, write"),
         ("std/bufio", "Reader.read_line_view", "Reader.read_line_view(scratch *str.Buf,", "alloc io", "read, toolong"),
@@ -35,19 +35,12 @@ def check_lookup_hint(compiler, sdk):
         ("std/time", "parse_rfc3339", "parse_rfc3339(s str) DateTime!badtime", "", "badtime"),
     )
     selectors = []
-    batched = False
-    for module, name, _, _, _ in cases:
-        card = doc("--compact", module)
-        before, names, _, examples = overflow_rows(module, card.splitlines()[1:])
-        if name not in names or any(row.startswith(f"  {name}(") for row in before):
-            raise AssertionError(card)
-        lookup = doc(*examples)
-        batched |= len(examples) == 2
-        if lookup.count("Signature: ") != len(examples):
-            raise AssertionError((card, lookup))
+    for module, name, signature, _, _ in cases:
+        lines = doc("--compact", module).splitlines()
+        short = signature.replace("str.Buf", "Buf")
+        if sum(row.startswith(f"  {short}") for row in lines) != 1:
+            raise AssertionError((module, signature, lines))
         selectors.append(f"{module}.{name}")
-    if not batched:
-        raise AssertionError("Missing batched lookup example")
     exact = doc(*selectors)
     sections = exact.rstrip("\n").split("\n\n")
     for selector, (_, _, signature, effects, errors), section in zip(selectors, cases, sections, strict=True):
@@ -265,16 +258,11 @@ def check_sequence_cards(compiler, sdk):
     if result.returncode or result.stderr:
         raise AssertionError(result)
     for card in result.stdout.strip().split("\n\n"):
-        head, sep, tail = card.partition("More names.")
-        module, *lines = head.splitlines()
-        if not sep or module not in pairs or len(card.encode()) > 1620:
+        module, *lines = card.splitlines()
+        if module not in pairs or "More names." in lines:
             raise AssertionError(card)
-        remaining = tail.splitlines()[1:]
         for sig in pairs.pop(module):
-            receiver, _, name = sig.partition("(")[0].rpartition(".")
-            group = receiver.partition("<")[0] + ": "
-            rows = [row for row in remaining if row.strip().startswith(group)] if receiver else remaining[:1]
-            if lines.count("  " + sig) != 1 or any(name in row.split() for row in rows):
+            if lines.count("  " + sig) != 1:
                 raise AssertionError((sig, card))
     if pairs:
         raise AssertionError(pairs)
@@ -609,23 +597,16 @@ struct Slot<T>: value T
 
     params = ", ".join(f"argument_{i}" for i in range(70)) + " str"
     signature = f"iface Wide: send({params}) bool uses io sync"
-    # The oversized type must leave the callable signature visible.
+    # Both interface methods and ordinary functions keep their signatures after the data budget fills.
     (local / "wide_iface.qq").write_text(signature + "\ncount(s str) uint: s.len\n", encoding="utf-8")
-    limited = run(compiler, local, "doc", "--compact", "std/wide_iface")
-    expected = (
-        "std/wide_iface\n  iface Wide\n  count(s str) uint\n"
-        "qq doc --all std/wide_iface\nqq doc std/wide_iface.Wide\n"
-    )
-    if (limited.returncode, limited.stderr, limited.stdout) != (0, "", expected):
-        raise AssertionError(limited)
-    lookup = limited.stdout.splitlines()[-1].split()[-1]
-    exact = run(compiler, local, "doc", lookup)
+    expected = f"std/wide_iface\n  {signature}\n  count(s str) uint\n"
+    for flags in ((), ("--all",)):
+        result = run(compiler, local, "doc", "--compact", *flags, "std/wide_iface")
+        if (result.returncode, result.stderr, result.stdout) != (0, "", expected):
+            raise AssertionError(result)
+    exact = run(compiler, local, "doc", "std/wide_iface.Wide")
     if exact.returncode or exact.stderr or exact.stdout.splitlines()[:1] != [f"Signature: {signature}"]:
         raise AssertionError(exact)
-    whole = run(compiler, local, "doc", "--compact", "--all", "std/wide_iface")
-    expected = f"std/wide_iface\n  {signature}\n  count(s str) uint\n"
-    if (whole.returncode, whole.stderr, whole.stdout) != (0, "", expected):
-        raise AssertionError(whole)
 
 
 def check_doc_aliases(compiler, sdk, local):
@@ -673,7 +654,7 @@ def check_doc_aliases(compiler, sdk, local):
         if 'local_choice() uint' not in doc('--compact', 'std/par'):
             raise AssertionError(literal)
         shadow = doc('--compact', str(sdk / 'par.qq'))
-        if 'qq doc ' in shadow or not shadow.endswith('Use --all for all signatures.\n'):
+        if 'qq doc ' in shadow or '  map' not in shadow:
             raise AssertionError(shadow)
         (root / 'std/par').unlink()
         (root / 'std/par').mkdir()

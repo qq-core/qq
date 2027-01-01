@@ -24,8 +24,9 @@ def check(qq, qqc, sdk, root):
     bytes_doc = run(qq, 'doc', '--compact', 'std/bytes')
     assert '  read_u16_le(s const []byte, o) uint\n' in bytes_doc, bytes_doc
     assert '  Reader.take(n) const []byte!short\n' in bytes_doc, bytes_doc
-    assert 'r_u16_le' in bytes_doc.split() and 'r_u16_le(' not in bytes_doc, bytes_doc
-    assert '  r_u16_le(p const *byte, o) uint uses mem\n' in run(qq, 'doc', '--compact', '--all', 'std/bytes')
+    raw = "  r_u16_le(p const *byte, o) uint uses mem\n"
+    if raw not in bytes_doc or raw not in run(qq, 'doc', '--all', 'std/bytes'):
+        raise AssertionError(bytes_doc)
 
     wanted = {
         'std/sync.Chan.send': 'sync',

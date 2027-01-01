@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -22,25 +21,11 @@ RECEIVER_NOTES = (
 CONST_HELP = " [const receiver? Run qq check.]"
 
 
-def overflow_rows(module, lines):
-    split = lines.index("More names.")
-    if not lines[-1].startswith("qq doc "):
-        raise AssertionError((module, lines))
-    examples = lines[-1].split()[2:]
-    rows = lines[split + 1:-1]
-    if rows and rows[-1] == f"qq doc --all {module}":
-        rows.pop()
-    tail = rows.pop() if rows and rows[-1].startswith("+") else None
-    names = []
-    for row in rows:
-        group, sep, rest = row.strip().partition(": ")
-        if sep:
-            names.extend(f"{group}.{name}" for name in rest.split())
-        else:
-            names.extend(group.split())
-    if not 1 <= len(examples) <= 2 or not set(examples) <= {f"{module}.{name}" for name in names}:
-        raise AssertionError((module, examples, names))
-    return lines[:split], names, tail, examples
+def callable_rows(lines):
+    # Named data declarations can also contain function types and enum payloads.
+    data = ("struct ", "extern struct ", "enum ", "const ", "mut ", "type ", "@")
+    return sorted(line for line in lines if line.startswith("  ") and "(" in line
+                  and not line.lstrip().startswith(data))
 
 
 def card_signatures(text: str) -> list[str]:
@@ -78,17 +63,17 @@ def check_nested_overflow(qq: Path, sdk: Path) -> None:
     for i, module in enumerate(modules):
         file = sdk / (module[4:] + ".qq")
         file.parent.mkdir()
-        file.write_text(f"const qq=7\nconst pick={i}\n" + names)
+        file.write_text("const qq=7\n" + names + f"const pick={i}\niface Sink: write(id uint) bool uses io\n")
     cards = run(qq, sdk, "doc", "--compact", *modules)
     expansions = [line for line in cards.stdout.splitlines() if line.startswith("qq doc --all ")]
     if cards.returncode or cards.stderr or expansions != [f"qq doc --all {modules[0]}"]:
         raise AssertionError(cards)
     for i, (module, card) in enumerate(zip(modules, cards.stdout.rstrip().split("\n\n"), strict=True)):
         label, *lines = card.splitlines()
-        _, names, _, examples = overflow_rows(module, lines)
-        if label != module or "qq" not in names or examples != [module + ".pick"]:
+        if (label != module or "  const qq=7" not in lines or f"  const pick={i}" in lines
+                or "  iface Sink: write(id) bool uses io" not in lines or lines[-1] != f"qq doc {module}.pick"):
             raise AssertionError(card)
-        lookup = run(qq, sdk, "doc", *examples)
+        lookup = run(qq, sdk, "doc", module + ".pick")
         if lookup.returncode or lookup.stderr or lookup.stdout.strip() != f"Signature: const pick={i}":
             raise AssertionError(lookup)
 
@@ -281,76 +266,54 @@ def check(qq: Path, std: Path) -> None:
     if not (f"  DateTime.fmt_rfc3339(b *str.Buf) uses alloc{RECEIVER_NOTES[0]}\n" in dt_doc.stdout):
         raise AssertionError()
 
-    modules = ("std/fs", "std/http", "std/cookies", "std/time", "std/vec")
-    compact = run(qq, std, "doc", "--compact", *modules)
-    if not (compact.returncode == 0):
-        raise AssertionError((compact.stdout, compact.stderr))
-    cards = {lines[0]: lines[1:] for card in compact.stdout.strip().split("\n\n")
-             if (lines := card.splitlines())}
-    if not (set(cards) == set(modules)):
-        raise AssertionError(compact.stdout)
-    required = {
-        "std/fs": (("open(path str) File!open uses io", "MmapRo.len() uint"),
-                   {"File", "read_all", "write_all", "write_atomic", "File.read_into"}),
-        "std/http": (("should_keep_alive(req const *Req) bool", "Resp.body() str"),
-                     {"Req", "Server", "Conn", "connect_keepalive", "get_url", "serve_listen",
-                      "Conn.write_resp", "Req.body", "Server.accept"}),
-        "std/time": (("now() Instant uses io",), {"parse_rfc3339"}),
-        "std/vec": (("Vec<T>.get(i uint) T", "Vec<T>.at(i uint) ?const *T", "Vec<T>.at_mut(i uint) ?*T"),
-                    {"Vec", "VecIntoIter", "Vec.push", "VecIntoIter.next"}),
-    }
-    for mod, (signatures, needed) in required.items():
-        previews, names, tail, _ = overflow_rows(mod, cards[mod])
-        if not (all("  " + signature in previews for signature in signatures)):
-            raise AssertionError(cards[mod])
-        preview_names = {re.sub(r"<[^<>]*>", "", signature.strip().split("(")[0]) for signature in previews}
-        visible = preview_names | set(names)
-        missing = needed - visible
-        # The bounded card reserves a method per receiver. The full card lists every method.
-        for name in sorted(missing):
-            receiver, sep, _ = name.partition(".")
-            if not sep or not any(item.startswith(receiver + ".") for item in visible):
-                raise AssertionError((mod, name, cards[mod]))
-        if not (len(names) == len(set(names)) and not preview_names & set(names)):
-            raise AssertionError(cards[mod])
-        full = run(qq, std, "doc", "--compact", "--all", mod)
-        if not (full.returncode == 0 and "qq doc --all" not in full.stdout):
-            raise AssertionError(full)
-        full_lines = card_signatures(full.stdout)
-        if mod == "std/vec" and not any(
-            "Vec<T>.push(" in line and line.endswith(RECEIVER_NOTES[-1]) for line in full.stdout.splitlines()
-        ):
-            raise AssertionError(full)
-        if not (set(previews) <= set(full_lines)):
-            raise AssertionError((previews, full))
-        full_names = {re.sub(r"<[^<>]*>", "", line.strip().partition("(")[0]) for line in full_lines}
-        if not (missing <= full_names):
-            raise AssertionError((mod, missing - full_names, full))
-        omitted = len(full_lines) - 1 - len(previews) - len(names)
-        if omitted < 0 or tail != (f"+{omitted} more." if omitted else None):
-            raise AssertionError((tail, full))
-    if not (cards["std/cookies"][-1].startswith("  Reader.next(")):
-        raise AssertionError(cards["std/cookies"])
+    modules = tuple(f"std/{path.stem}" for path in sorted(std.glob("*.qq")))
 
-    module_args = tuple(f"std/{path.stem}" for path in sorted(std.glob("*.qq")))
-    compact_std = run(qq, std, "doc", "--compact", *module_args)
-    if not (compact_std.returncode == 0):
-        raise AssertionError((compact_std.stdout[-2000:], compact_std.stderr))
-    std_cards = {card.splitlines()[0]: card for card in compact_std.stdout.strip().split("\n\n") if card}
-    if not (len(std_cards) == len(module_args)):
-        raise AssertionError((len(std_cards), len(module_args)))
-    if not (max(len(card.encode()) for card in std_cards.values()) <= 1620):
-        raise AssertionError()
-    constants = std_cards["std/webgl_const"].splitlines()
-    previews, names, more, _ = overflow_rows(constants[0], constants[1:])
-    if previews:
-        raise AssertionError(constants)
-    full = run(qq, std, "doc", "--compact", "--all", "std/webgl_const")
-    omitted = len(full.stdout.splitlines()) - 1 - len(names)
-    if not (full.returncode == 0 and omitted > 0):
-        raise AssertionError(full)
-    if more != f"+{omitted} more.":
-        raise AssertionError(more)
+    def listing(*flags):
+        result = run(qq, std, "doc", *flags, *modules)
+        if result.returncode or result.stderr or "More names." in result.stdout:
+            raise AssertionError((flags, result.returncode, result.stderr))
+        cards = {lines[0]: lines[1:] for card in result.stdout.rstrip().split("\n\n")
+                 if (lines := card.splitlines())}
+        if set(cards) != set(modules):
+            raise AssertionError(set(cards) ^ set(modules))
+        return cards
+
+    compact = listing("--compact")
+    full = listing("--all")
+    for mod, lines in compact.items():
+        expanded = card_signatures("\n".join(full[mod]))
+        # Preserve every callable, including its effects and overload count.
+        actual = callable_rows(lines)
+        expected = callable_rows(expanded)
+        if actual != expected:
+            raise AssertionError((mod, actual, expected))
+        size = sum(len(line.encode()) + 1 for line in lines if line.startswith("  "))
+        data = size - sum(len(line.encode()) + 1 for line in actual)
+        if not 0 <= data <= 800:
+            raise AssertionError((mod, data))
+        omitted = len(expanded) - sum(line.startswith("  ") for line in lines)
+        if any(line.startswith("No public symbols.") for line in lines):
+            continue
+        counts = [line for line in lines if line.startswith("+")]
+        if omitted < 0 or counts != ([f"+{omitted} more."] if omitted else []):
+            raise AssertionError((mod, omitted, counts))
+    if not any(line.startswith("+") for line in compact["std/webgl_const"]):
+        raise AssertionError(compact["std/webgl_const"])
+    if not any(line.startswith("  Vec<T>.push(") and line.endswith(RECEIVER_NOTES[-1])
+               for line in full["std/vec"]):
+        raise AssertionError(full["std/vec"])
+    if not compact["std/cookies"][-1].startswith("  Reader.next("):
+        raise AssertionError(compact["std/cookies"])
+    for mod, required in {
+        "std/fs": ("open(path str) File!open uses io", "MmapRo.len() uint", "File.read_into("),
+        "std/http": ("should_keep_alive(req const *Req) bool", "Resp.body() str", "Conn.write_resp(",
+                     "Req.body(", "Server.accept(", "connect_keepalive(", "serve_listen("),
+        "std/time": ("now() Instant uses io", "parse_rfc3339("),
+        "std/vec": ("Vec<T>.get(i uint) T", "Vec<T>.at(i uint) ?const *T", "Vec<T>.at_mut(i uint) ?*T"),
+    }.items():
+        for signature in required:
+            if not any(row.startswith("  " + signature) for row in compact[mod]):
+                raise AssertionError((mod, signature))
 
     doc_help = run(qq, std, "help", "doc")
     if (doc_help.returncode or "qq doc --compact" not in doc_help.stdout
@@ -409,11 +372,10 @@ def check(qq: Path, std: Path) -> None:
         small_fns = "".join(f"item_{i}(input str) uint: input.len\n" for i in range(40))
         local.write_text(long_fn + small_fns, encoding="utf-8")
         local_doc = run(qq, std, "doc", "--compact", str(local))
-        if not (local_doc.returncode == 0 and local_doc.stdout.endswith("Use --all for all signatures.\n")):
-            raise AssertionError(local_doc)
-        if not ("\n  item_0(input str) uint\n" in local_doc.stdout):
-            raise AssertionError(local_doc)
-        if not ("long_fn(" not in local_doc.stdout and " long_fn " in local_doc.stdout):
+        full_doc = run(qq, std, "doc", "--all", str(local))
+        if local_doc.returncode or full_doc.returncode or local_doc.stdout != full_doc.stdout:
+            raise AssertionError((local_doc, full_doc))
+        if "  item_0(input str) uint\n" not in local_doc.stdout or "  long_fn(" not in local_doc.stdout:
             raise AssertionError(local_doc)
         grouped = root / "grouped.qq"
         grouped.write_text(

@@ -207,7 +207,8 @@ def check(qq, qqc, root):
             raise AssertionError()
         if wide_card.splitlines() != [
             "std/wide", "  ping() uint",
-            "+3 more.", "qq doc --all std/wide",
+            f"  {wide}.read() uint", f"  {wide}.is_zero() bool",
+            "+1 more.", "qq doc --all std/wide",
         ]:
             raise AssertionError(wide_card)
         wide_full = checked(exe, "doc", "--compact", "--all", "std/wide")

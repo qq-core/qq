@@ -71,7 +71,10 @@ def check(qq, qqc, root):
         ),
         'Outcome.Ok': 'Signature: Outcome<T>.Ok\n\n',
         'Transfer.Busy': 'Signature: Transfer.Busy\n\n',
-        'Outcome.ready': 'Signature: Outcome<T>.ready() bool\n\n',
+        'Outcome.ready': (
+            'Signature: Outcome<T>.ready() bool\n'
+            'Check the call with qq check before using a const *Outcome receiver.\n\n'
+        ),
         'Ticket.age': (
             'Signature: Ticket.age uint\n'
             'Documentation: Milliseconds since the first submission.\n\n'
