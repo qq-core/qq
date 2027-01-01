@@ -1,3 +1,5 @@
+import verify_rv32_replay
+import verify_rv32_values
 import rv_common.*
 import verify_rv32_test_cases.*
 
@@ -157,3 +159,21 @@ test "RV32 spilled descriptors keep every surviving copy after source reuse":
   at=_index(&a,0,if mode==0: 40 else: 48)
   restore_link(&a,96,92)
   check_frame(&a,if mode==3: at else: ~0)
+
+test "RV32 caller intervals lose missing arguments and widen over repeated visits":
+ inputs=verify_rv32_replay.RvInputs{entry=3}
+ state=verify_rv32_values.RvState{}
+ verify_rv32_values.set_value(&state,10,false,3,4)
+ verify_rv32_values.set_value(&state,11,false,2,2)
+ verify_rv32_replay.rv_note_inputs(&inputs,&state,1,3)
+ state=verify_rv32_values.RvState{}
+ verify_rv32_values.set_value(&state,10,false,1,1)
+ verify_rv32_replay.rv_note_inputs(&inputs,&state,2,3)
+ verify_rv32_values.set_value(&state,10,false,2,6)
+ verify_rv32_values.set_value(&state,11,false,2,2)
+ verify_rv32_replay.rv_note_inputs(&inputs,&state,2,3)
+ result=verify_rv32_values.RvState{}
+ verify_rv32_replay.rv_apply_inputs(&inputs,&result)
+ assert(result.scalar==(1<<10)&&result.value[10]==1&&result.span[10]==5)
+ verify_rv32_replay.rv_note_inputs(&inputs,&state,3,3)
+ assert(inputs.known==0)

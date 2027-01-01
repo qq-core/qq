@@ -3,6 +3,7 @@ import rv_common.*
 import verify_rv32_test_cases.*
 import verify_rv32_values: RvState,clobber,local_call,set_value,forget
 import verify_rv32_words: store,reload,join_words
+import verify_rv32_replay.*
 
 test "RV32 masked address intervals retain every possible byte":
  for form..3:
@@ -281,3 +282,22 @@ test "RV32 replay keeps an unsigned remainder only for exact scalars":
    assert(st.value[10]==(if mode==0: 3 else: -2))
   else:
    assert(st.scalar&(1<<10)==0)
+
+test "recursive calls keep only the saved frame boundary":
+ buf byte[8]
+ bits Vec<uint>
+ memo Vec<uint>
+ for i in 0..9:
+  st=RvState{addr_valid=(1<<2)|(1<<8),scalar=1}
+  if i==1: st.value[8]=-4
+  if i==2: st.addr_valid|=1<<10
+  if i==3: st.words.external_frame=true
+  if i==6: st.addr_uncertain=true
+  if i==7: st.indexed=1<<8
+  if i==8: set_value(&st,8,true,0,4)
+  run=RvRun{local=true,induction=true}
+  target=uint(1)
+  if i==4: target=0
+  ok=rv_call(&st,&buf[0],target,2,2,&run,&bits,&memo,1,direct=i!=5)
+  assert(ok==(i==0)&&run.used==ok)
+  if ok: assert(run.local&&st.addr_valid&(1<<8)!=0)

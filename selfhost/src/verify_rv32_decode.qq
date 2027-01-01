@@ -1,6 +1,24 @@
 /// Instruction decoding and scalar transfer shared by frame verification and replay.
 import verify_rv32_values: RvState,reg_write,set_value
 
+pkg rv_valid_encoding(w uint) bool:
+ op=w & 0x7f
+ f3=(w>>12) & 7
+ f7=w>>25
+ if op==0x03: return f3<=5&&f3!=3
+ if op==0x23: return f3 <=2
+ if op==0x13:
+  if f3==1: return f7==0
+  if f3==5: return f7==0||f7==0x20
+  return true
+ if op==0x33: return f7==0||f7==1||f7==0x20&&(f3 in 0,5)
+ if op==0x63: return f3 in 0,1,4,5,6,7
+ if op==0x37||op==0x17||op==0x6f: return true
+ if op==0x67: return f3==0
+ if op==0x0f: return f3==0&&(w & 0x000fffff)==0x0000000f&&(((w>>28)==0)||w==0x8330000f)
+ if op==0x73: return w in 0x00000073,0x00100073,0x10500073
+ false
+
 pkg rv_word(p const *byte,o uint) uint:
  trust: (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)
 pkg rv_sext(v,bits uint) int:
@@ -42,6 +60,14 @@ pkg rv_rd(w uint) uint:
 // Bound both x <u n and x <=u n. A linked word contains the same value.
 // Comparisons cannot turn a possible frame address into a plain scalar.
 // Signed intervals crossing zero wrap in unsigned order.
+
+_less(x,sx,y,sy int,unsigned bool) int:
+ if unsigned: return _unsigned_lt(x,sx,y,sy)
+ if sx<0||sy<0||x< -2147483648||y< -2147483648||x>2147483647-sx||y>2147483647-sy: return 0
+ if x+sx<y: return 1
+ if x>=y+sy: return -1
+ 0
+
 _unsigned_lt(x,sx,y,sy int) int:
  if x<0&&x+sx>=0||y<0&&y+sy>=0: return 0
  if ((x+sx) as uint)<(y as uint): return 1
@@ -194,11 +220,11 @@ pkg rv_arithmetic(st *RvState,w,rd uint,imm int,pc uint):
    value=(x as u32 as uint%divisor) as i32 as int
    set_value(st,rd,false,value,value)
   return
- if kind==3&&lhs&&(op==0x13||op==0x33&&rhs&&w>>25==0):
+ if (kind==2||kind==3)&&lhs&&(op==0x13||op==0x33&&rhs&&w>>25==0):
   if op==0x13:
    y=imm
    sy=0
-  lt=_unsigned_lt(x,sx,y,sy)
+  lt=_less(x,sx,y,sy,kind==3)
   set_value(st,rd,false,if lt>0: 1 else: 0,if lt<0: 0 else: 1)
  elif lhs&&sx==0&&(op==0x13||op==0x33&&rhs&&sy==0&&w>>25==0)&&kind in 4,6,7:
   if op==0x13: y=imm

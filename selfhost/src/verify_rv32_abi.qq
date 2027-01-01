@@ -92,7 +92,15 @@ pkg rv_checked_regs(st *RvState,target uint):
 // released by an earlier call, even if the caller never reloads it.
 pkg rv_unknown_args(st const *RvState,caller ?const *RvCaller=none) bool:
  if !st.outer_saved&&!saved_span(st,st.value[2],st.ceiling,caller): return true
- if ((st.indexed|st.addr_valid)&~(1<<2))!=0: return false
+ return rv_local_args(st)
+
+pkg rv_local_args(st const *RvState,recursive bool=false) bool:
+ live=st.addr_valid
+ if recursive:
+  // The saved frame boundary is preserved across the call and is outside the arguments.
+  if st.addr_uncertain||st.indexed!=0: return false
+  if st.value[8]==0&&st.span[8]==0: live&=~(1<<8)
+ if ((st.indexed|live)&~(1<<2))!=0: return false
  m=&st.words
  if m.external_frame||m.released!=0: return false
  for g..2:

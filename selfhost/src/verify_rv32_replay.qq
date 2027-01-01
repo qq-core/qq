@@ -28,8 +28,49 @@ _repeat(st *RvState,p const *byte,pc,n,target,a,b uint,caller ?const *RvCaller) 
    if i<5: body.body[i]=w
  0
 
+// Keep arguments known at every incoming call and widen each interval across visits.
+// An unknown argument or recursive edge cannot supply a bound.
+pkg struct RvInputs:
+ entry,known uint
+ seen bool
+ callee ?*RvInputs
+ lo,hi int[8]
+
+pkg rv_deferred(inputs ?*RvInputs,entry uint) bool:
+ if f=inputs:
+  if entry==f.entry: return true
+  if g=f.callee: return entry==g.entry
+ return false
+
+pkg rv_note_inputs(f *RvInputs,st const *verify_rv32_values.RvState,caller,target uint):
+ if target!=f.entry: return
+ eligible=st.scalar&~(st.addr_valid|st.indexed|st.code|st.mixed)
+ if st.addr_uncertain||caller==target: eligible=0
+ if f.seen: f.known&=eligible
+ else: f.known=eligible&0x3fc00
+ for i in 0..8:
+  r=i+10
+  if f.known>>r&1==0: continue
+  lo=st.value[r]
+  span=st.span[r]
+  if lo<0||lo>0x7fffffff||span<0||span>0x7fffffff-lo:
+   f.known&=~(1<<r)
+   continue
+  if !f.seen||lo<f.lo[i]: f.lo[i]=lo
+  if !f.seen||lo+span>f.hi[i]: f.hi[i]=lo+span
+ f.seen=true
+
+pkg rv_apply_inputs(f const *RvInputs,st *verify_rv32_values.RvState):
+ for i in 0..8:
+  r=i+10
+  if f.known>>r&1!=0: verify_rv32_values.set_value(st,r,false,f.lo[i],f.hi[i])
+
 pkg struct RvRun:
+ recursive,induction bool
+ forwarded bool
  local,fast,used,widen,chain,exhausted bool
+ needs_inputs bool
+ inputs ?*RvInputs
  confirmed ?*Vec<uint>
 
 // Unrolled byte copies use the same source and destination base for
@@ -378,13 +419,23 @@ _transfer(st,callee *RvState):
  verify_rv32_words.return_words(&callee.words,&st.words)
  verify_rv32_words.copy_words(&st.words,&callee.words)
 
-pkg rv_call(st *RvState,p const *byte,target,n,next uint,run *RvRun,own *Vec<uint>) bool uses alloc mem:
+pkg rv_call(st *RvState,p const *byte,target,n,next uint,run *RvRun,
+ own,is_fn *Vec<uint>,entry uint,direct bool=false) bool uses alloc mem:
+ if f=run.inputs:
+  if target==0||target>>6>=is_fn.len||!rv_bget(is_fn,target): return false
+  if g=f.callee:
+   if target==f.entry&&(entry==f.entry||entry==g.entry): return false
+   rv_note_inputs(g,st,entry,target)
+  if caller=run.inputs: rv_note_inputs(caller,st,entry,target)
  verify_rv32_values.reset_trace(st)
  run.exhausted=false
  rv_link(st,next)
  st.linked=false
  st.floor=0
- if run.fast&&rv_bget(own,target):
+ if run.induction:
+  if !direct||entry!=target: return false
+  if !rv_local_args(st,recursive=true): return false
+ if run.induction||run.fast&&rv_bget(own,target):
   run.used=true
   verify_rv32_values.local_call(st,_VOLATILE)
   return true
@@ -426,6 +477,7 @@ pkg rv_call(st *RvState,p const *byte,target,n,next uint,run *RvRun,own *Vec<uin
   return true
  if result<0:
   run.exhausted=result==-1&&fuel==0
+  if f=run.inputs: run.forwarded=target==f.entry
   return false
  if result==1:
   _transfer(st,&callee)

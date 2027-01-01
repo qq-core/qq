@@ -63,6 +63,20 @@ _get_packed() word:
  keep=_packed(&out,28,2)
  keep+(out.left as word)+(out.right as word)+((out.wide ?? 0) as word)
 
+_pair(i,j uint) word:
+ a word[4]
+ b word[4]
+ a[i]=2
+ b[j]=40
+ a[i]+b[j]
+
+_forward(j uint) word: _pair(1,j)
+
+_lookup(n int) ?int:
+ if n<0: return none
+ if n==0: return 40
+ _lookup(n-1)
+
 main() word:
  a word[4]=[1,2,3,4]
 """
@@ -75,6 +89,9 @@ CASES = (
     ("tagged payload", "_get_choice()", 42),
     ("optional field", "_get_optional()", 42),
     ("packed optional assignment", "_get_packed()", 42),
+    ("two caller ranges", "_pair(1,2)+_pair(3,0)", 84),
+    ("forwarded caller range", "_pair(0,1)+_forward(3)", 84),
+    ("recursive optional value", "((_lookup(6)??0)+(_lookup(-1)??(a[1] as int))) as word", 42),
 )
 
 

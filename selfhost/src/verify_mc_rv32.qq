@@ -8,24 +8,6 @@ import verify_rv32_abi.*
 import verify_rv32_replay.*
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
-_valid(w uint) bool:
- op=w & 0x7f
- f3=(w>>12) & 7
- f7=w>>25
- if op==0x03: return f3<=5&&f3!=3
- if op==0x23: return f3 <=2
- if op==0x13:
-  if f3==1: return f7==0
-  if f3==5: return f7==0||f7==0x20
-  return true
- if op==0x33: return f7==0||f7==1||f7==0x20&&(f3 in 0,5)
- if op==0x63: return f3 in 0,1,4,5,6,7
- if op==0x37||op==0x17||op==0x6f: return true
- if op==0x67: return f3==0
- if op==0x0f: return f3==0&&(w & 0x000fffff)==0x0000000f&&(((w>>28)==0)||w==0x8330000f)
- if op==0x73: return w in 0x00000073,0x00100073,0x10500073
- false
-
 _rv_jalr_target(p const *byte,pc uint) (bool,int):
  w=rv_word(p,pc * 4)
  if (w & 0x707f)!=0x67||(((w>>7) & 31)!=0&&((w>>7) & 31)!=1): return (false,0)
@@ -167,15 +149,18 @@ _recheck(st *RvState,p const *byte,target,n uint,is_fn,join,own *Vec<uint>,
  rv_clobber(st)
  true
 
+_initial(entry uint) RvState: RvState{addr_valid=1<<2 scalar=1 mixed=2 queued=true pc=entry}
+
 _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
  cache *Vec<RvState>,run *RvRun,seed ?const *RvState=none,required ?*Vec<uint> =none) McVerifyRes uses alloc mem:
+ closed=run.confirmed!=none||run.inputs!=none||run.induction
  size=n*4
  for i..cache.len: join[cache[i].pc]=~0
  cache.clear()
  wl.clear()
  // The empty worklist has no other predecessors to merge at entry.
  if initial=seed: cache.push(*initial)
- else: cache.push(RvState{addr_valid=1<<2 scalar=1 mixed=2 queued=true pc=entry})
+ else: cache.push(_initial(entry))
  join[entry]=1
  wl.push(entry)
  while wl.len > 0:
@@ -187,7 +172,7 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
   first=true
   while pc < n:
    if pc!=entry&&rv_bget(is_fn,pc):
-    if seed!=none||run.confirmed!=none: return McVerifyRes{}
+    if seed!=none||closed: return McVerifyRes{}
     run.local=false
     ok,_=rv_check_ret(&st,st.ceiling)
     if !ok: return _fail("unrestored RV32 frame before next function",pc * 4)
@@ -235,7 +220,8 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
     if target<n:
      if (st.value[2]&15)!=0: return _fail("misaligned RV32 stack at indirect call",(pc+4)*4)
      rv_checked_regs(&st,target)
-     if !rv_call(&st,p,target,n,pc+5,run,own)&&(seed!=none||!_recheck(&st,p,target,n,is_fn,join,own,cache,run)):
+     if !rv_call(&st,p,target,n,pc+5,run,own,is_fn,entry)&&(seed!=none||
+      !_recheck(&st,p,target,n,is_fn,join,own,cache,run)):
       return _fail("RV32 call may overwrite a saved register",(pc+4)*4)
      pc+=5
      continue
@@ -244,15 +230,17 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
     if rd!=0:
      if rd!=1: return _fail("unsupported RV32 call link register",pc * 4)
      if (st.value[2] & 15)!=0: return _fail("misaligned RV32 stack at call",pc * 4)
-     target=(((pc*4) as int)+rv_jimm(w)) as uint
-     if !rv_call(&st,p,target/4,n,pc+1,run,own)&&(seed!=none||!_recheck(&st,p,target/4,n,is_fn,join,own,cache,run)):
+     target=((((pc*4) as int)+rv_jimm(w)) as uint)/4
+     if !rv_call(&st,p,target,n,pc+1,run,own,is_fn,entry,direct=true)&&(seed!=none||
+      !_recheck(&st,p,target,n,is_fn,join,own,cache,run)):
+      run.recursive=target==entry
       return _fail("RV32 call may overwrite a saved register",pc*4)
      pc++
      continue
     t=((pc * 4) as int)+rv_jimm(w)
     tu=(t as uint)/4
     if tu!=entry&&rv_bget(is_fn,tu):
-     if seed!=none||run.confirmed!=none: return McVerifyRes{}
+     if seed!=none||closed: return McVerifyRes{}
      run.local=false
      ok,_=rv_check_ret(&st,st.ceiling)
      if !ok: return _fail("unrestored RV32 frame at tail call",pc * 4)
@@ -275,10 +263,10 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
      if rd!=1: return _fail("unsupported RV32 indirect-call link register",pc * 4)
      if (st.value[2] & 15)!=0: return _fail("misaligned RV32 stack at indirect call",pc * 4)
      if resolved<n:
-      if !rv_call(&st,p,resolved,n,pc+1,run,own)&&!_recheck(&st,p,resolved,n,is_fn,join,own,cache,run):
+      if !rv_call(&st,p,resolved,n,pc+1,run,own,is_fn,entry)&&!_recheck(&st,p,resolved,n,is_fn,join,own,cache,run):
        return _fail("RV32 call may overwrite a saved register",pc*4)
      else:
-      if run.confirmed!=none: return McVerifyRes{}
+      if closed: return McVerifyRes{}
       if !rv_unknown_args(&st):
        if entry==0||required==none: return _fail("RV32 call may overwrite a saved register",pc*4)
        if sites=required: sites.push(pc)
@@ -289,14 +277,14 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
     if resolved<n:
      tu=resolved
      if rv_bget(is_fn,tu):
-      if run.confirmed!=none: return McVerifyRes{}
+      if closed: return McVerifyRes{}
       ok,_=rv_check_ret(&st,st.ceiling)
       if !ok: return _fail("unrestored RV32 frame at direct tail call",pc * 4)
       break
      if join[tu]==0: join[tu]=~0
      pc=tu
      continue
-    if run.confirmed!=none: return McVerifyRes{}
+    if closed: return McVerifyRes{}
     ok,_=rv_check_ret(&st,st.ceiling)
     if !ok: return _fail("unrestored RV32 frame at indirect tail call",pc * 4)
     break
@@ -339,6 +327,7 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
      if saved_span(&st,addr,end): return _fail("RV32 store overwrites a saved register",pc * 4)
      if !rv_save(&st,rs2,addr,st.span[rs1],width,st.ceiling): return _fail("invalid RV32 callee-save slot",pc * 4)
     elif (st.indexed & (1 <<rs1))!=0||st.sv!=0&&st.addr_uncertain:
+     run.needs_inputs=(st.indexed & (1 <<rs1))!=0
      if st.sv!=0: return _fail("untracked store may overwrite RV32 saved register",pc * 4)
      return _fail("untracked RV32 indexed stack store",pc * 4)
     if !known: run.local=false
@@ -372,9 +361,14 @@ _check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
  if run.local&&entry!=0&&seed==none: own[entry>>6]|=1<<(entry&63)
  McVerifyRes{ok=true}
 
+_frame_inputs(inputs ?*RvInputs,i uint) ?*RvInputs:
+ if i==0: return inputs
+ if f=inputs: return f.callee
+ return none
+
 /// Check every function before using its local-store proof. A conservative
 /// call result can require a second pass with precise register transfer.
-_verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>) McVerifyRes uses alloc mem:
+_verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>,inputs ?*RvInputs=none) McVerifyRes uses alloc mem:
  wl=vec.with_cap<uint>(16)
  cache=vec.with_cap<RvState>(16)
  own=vec.zeros<uint>(is_fn.len)
@@ -390,20 +384,53 @@ _verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>) McVerifyRes uses allo
   count=0
   for j..pending.len:
    entry=pending[j]
+   if rv_deferred(inputs,entry): continue
    before=required.len
-   run=RvRun{local=true fast=true}
+   run=RvRun{local=true fast=true inputs=inputs}
    res=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&run,required=&required)
    if run.used&&(!res.ok||required.len!=before):
     required.len=before
-    run=RvRun{local=true}
+    run=RvRun{local=true inputs=inputs}
     res=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&run,required=&required)
    if !res.ok:
     required.len=before
-    if pass!=0: return res
+    if pass!=0:
+     // All other entries must have passed without borrowing this proof.
+     if pending.len==1&&required.len==0&&run.recursive&&!run.exhausted&&entry!=0&&inputs==none:
+      // Prove only local frame effects. Never publish the assumption to callers.
+      check=RvRun{local=true induction=true}
+      initial=_initial(entry)
+      proof=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&check,seed=&initial)
+      if proof.ok&&check.local&&check.used&&!check.exhausted: continue
+     if entry==0||(inputs==none&&!run.needs_inputs): return res
+     callee=RvInputs{}
+     facts=RvInputs{entry=entry}
+     if f=inputs:
+      if !run.forwarded||f.callee!=none: return res
+      callee.entry=f.entry
+      facts.callee=&callee
+     for i..cache.len: join[cache[i].pc]=~0
+     if _verify_frames(p,n,is_fn,join,&facts).ok: return McVerifyRes{ok=true}
+     return res
     pending[count]=entry
     count++
   if count==0: break
   pending.len=count
+ // Check the forwarding caller before applying its argument ranges to the callee.
+ // Replay can update both sets of ranges. Read the current set again after the call.
+ for i in 0..2:
+  if facts=_frame_inputs(inputs,i):
+   if i==1&&facts.callee!=none: return McVerifyRes{}
+   if facts.known==0: return McVerifyRes{}
+   initial=_initial(facts.entry)
+   rv_apply_inputs(facts,&initial)
+   check=RvRun{inputs=inputs}
+   proof=_check_function(p,n,facts.entry,is_fn,join,&own,&wl,&cache,&check,seed=&initial)
+   if !proof.ok: return McVerifyRes{}
+   if current=_frame_inputs(inputs,i):
+    if current.known==0: return McVerifyRes{}
+   else: return McVerifyRes{}
+  else: break
  if required.len!=0:
   // An isolated function starts without the caller's callback addresses.
   // Replay every call from reset without local summaries. Require the
@@ -431,7 +458,7 @@ verify_raw(data str,code_len uint) McVerifyRes uses alloc mem:
  indirect_calls=0
  for i..n:
   w=rv_word(p,i * 4)
-  if !_valid(w): return _fail("illegal or unsupported RV32 instruction encoding",i * 4)
+  if !rv_valid_encoding(w): return _fail("illegal or unsupported RV32 instruction encoding",i * 4)
   op=w & 0x7f
   rd=(w>>7) & 31
   if op==0x63||op==0x6f:
