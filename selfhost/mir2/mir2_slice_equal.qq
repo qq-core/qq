@@ -1,4 +1,4 @@
-/// Bypass a byte equality loop after both checked ranges have been evaluated.
+/// Replay byte equality over whole arguments and checked ranges.
 /// The join receives equality even when its first operation negates the result.
 import ir.*
 import types: U8,U64
@@ -16,7 +16,7 @@ _one(m const *Mir,e Edge,to,id uint) bool:
 _two(m const *Mir,e Edge,x,y uint) bool:
  e.count==2&&m.args[e.first]==x&&m.args[e.first+1]==y
 
-// The four endpoint saves immediately precede the branch. A later store
+// Endpoint saves immediately precede the branch. A later store
 // to the same slot would change the range replayed by the loop.
 _endpoint(m const *Mir,k,save,value uint) ?uint:
  slot=m.code[k]
@@ -33,20 +33,29 @@ _endpoint(m const *Mir,k,save,value uint) ?uint:
 // alone cannot identify the bytes, or prove that a replay cannot trap.
 _read(m const *Mir,k,index,save,id uint) ?(uint,uint):
  v=m.code[id]
- if v.op!=VIEW_RANGE: return none
+ if !(v.op in VIEW_ARG,VIEW_RANGE): return none
  d=m.views[v.x]
- if d.element!=U8||!d.read_only||m.code[d.base].op!=VIEW_ARG: return none
- lo=_endpoint(m,k,save,d.lo) else: return none
- hi=_endpoint(m,k+2,save+2,d.hi) else: return none
- base=m.code[k+4]
- range=m.code[k+5]
- addr=m.code[k+6]
- load=m.code[k+7]
- if base.op!=VIEW_ARG||m.views[base.x].root!=d.root||range.op!=VIEW_RANGE: return none
- view=m.views[range.x]
- if view.base!=k+4||view.lo!=k+1||view.hi!=k+3||addr.op!=PLACE_INDEX: return none
+ if d.element!=U8||!d.read_only: return none
+ lo,hi=(~0 as uint,~0 as uint)
+ if v.op==VIEW_RANGE:
+  if m.code[d.base].op!=VIEW_ARG: return none
+  lo=_endpoint(m,k,save,d.lo) else: return none
+  hi=_endpoint(m,k+2,save+2,d.hi) else: return none
+  if lo==hi: return none
+  k+=4
+ base=m.code[k]
+ if base.op!=VIEW_ARG||m.views[base.x].root!=d.root: return none
+ if v.op==VIEW_RANGE:
+  range=m.code[k+1]
+  if range.op!=VIEW_RANGE: return none
+  view=m.views[range.x]
+  if view.base!=k||view.lo!=k-3||view.hi!=k-1: return none
+  k++
+ addr=m.code[k+1]
+ load=m.code[k+2]
+ if addr.op!=PLACE_INDEX||load.op!=LOAD||load.x!=k+1: return none
  p=m.places[addr.x]
- if p.base!=k+5||p.item!=index||load.op!=LOAD||load.x!=k+6: return none
+ if p.base!=k||p.item!=index: return none
  (lo,hi)
 
 _header(m const *Mir,h Block,join uint) bool:
@@ -55,15 +64,46 @@ _header(m const *Mir,h Block,join uint) bool:
  test_=m.code[k+2]
  test_.op==EQ&&test_.x==k&&test_.y==k+1&&_one(m,h.term.yes,join,k+2)&&_two(m,h.term.no,k,k+1)
 
-_step(m const *Mir,b Block,header,join uint) bool:
+_step(m const *Mir,b Block,header,join,right,eq uint) bool:
  j=b.first
- if b.params!=2||b.end!=j+21||b.term.kind!=BRANCH||b.term.value!=j+18: return false
- equal=m.code[j+18]
- one=m.code[j+19]
- next=m.code[j+20]
- if equal.op!=EQ||equal.x!=j+9||equal.y!=j+17||one.op!=LIT||one.x!=1: return false
- if next.op!=ADD||next.x!=j||next.y!=j+19: return false
- b.term.yes.target==header&&_two(m,b.term.yes,j+20,j+1)&&_one(m,b.term.no,join,j+18)
+ if b.params!=2||b.end!=eq+3||b.term.kind!=BRANCH||b.term.value!=eq: return false
+ equal=m.code[eq]
+ one=m.code[eq+1]
+ next=m.code[eq+2]
+ if equal.op!=EQ||equal.x!=right-1||equal.y!=eq-1||one.op!=LIT||one.ty!=U64||one.x!=1: return false
+ if next.op!=ADD||next.x!=j||next.y!=eq+1: return false
+ b.term.yes.target==header&&_two(m,b.term.yes,eq+2,j+1)&&_one(m,b.term.no,join,eq)
+
+/// Match the length test and induction loop in a verified body. Callers
+/// decide which entry operations and which uses of the result are legal.
+replay(m const *Mir,entry uint) ?(uint,uint):
+ b=m.blocks[entry]
+ t=b.term
+ if t.kind!=BRANCH||t.value<b.first+2||t.value+1>=b.end: return none
+ join=t.no.target
+ h=m.blocks[t.yes.target]
+ if !_header(m,h,join)||!_one(m,t.no,join,t.value): return none
+ n=t.value-2
+ a=m.code[n]
+ c=m.code[n+1]
+ same=m.code[n+2]
+ zero=m.code[n+3]
+ if a.op!=VIEW_LEN||c.op!=VIEW_LEN||same.op!=EQ||same.x!=n||same.y!=n+1: return none
+ if zero.op!=LIT||zero.ty!=U64||zero.x!=0||!_two(m,t.yes,n+3,n): return none
+ // Each range saves two endpoints and reloads them before the byte read.
+ x=(m.code[a.x].op==VIEW_RANGE) as uint
+ y=(m.code[c.x].op==VIEW_RANGE) as uint
+ save=n+4
+ if b.end!=save+4*(x+y): return none
+ body=m.blocks[h.term.no.target]
+ j=body.first
+ left=j+2
+ right=left+3+5*x
+ if !_step(m,body,t.yes.target,join,right,right+3+5*y): return none
+ l=_read(m,left,j,save,a.x) else: return none
+ r=_read(m,right,j,save+4*x,c.x) else: return none
+ if x+y==2&&(l.0==r.0||l.0==r.1||l.1==r.0||l.1==r.1): return none
+ (a.x,c.x)
 
 // Follow the unique incoming edge through an empty fallthrough block.
 // A second entry could reach the comparison without passing the guard.
@@ -136,28 +176,12 @@ plan(m const *Mir,table const *Signatures,fid,entry uint,layouts ?const *Storage
  b=m.blocks[entry]
  t=b.term
  if t.kind!=BRANCH||b.end-b.first<12||verify.check_body(m,table,fid,layouts)!=none: return none
- join=t.no.target
- header=t.yes.target
- h=m.blocks[header]
- if !_header(m,h,join)||!_one(m,t.no,join,t.value): return none
- body=m.blocks[h.term.no.target]
- if !_step(m,body,header,join): return none
- save=b.end-8
- if t.value!=save-2||!_two(m,t.yes,save-1,save-4): return none
- a=m.code[save-4]
- c=m.code[save-3]
- same=m.code[save-2]
- zero=m.code[save-1]
- if a.op!=VIEW_LEN||c.op!=VIEW_LEN||same.op!=EQ||same.x!=save-4||same.y!=save-3: return none
- if zero.op!=LIT||zero.ty!=U64||zero.x!=0: return none
- j=body.first
- l=_read(m,j+2,j,save,a.x) else: return none
- r=_read(m,j+10,j,save+4,c.x) else: return none
- if l.0==l.1||r.0==r.1||l.0==r.0||l.0==r.1||l.1==r.0||l.1==r.1: return none
+ left,right=replay(m,entry) else: return none
  params=table.entries[fid].params
- for id in [a.x,c.x]:
+ for id in [left,right]:
+  if m.code[id].op!=VIEW_RANGE: return none
   root=m.views[m.code[id].x].root
   if table.param_modes[params.first+root]!=VIEW_SHARED: return none
  width ?uint=none
- if entry!=0: width=_width(m,entry,m.views[m.code[a.x].x],m.views[m.code[c.x].x])
- Plan{left=a.x right=c.x =join =width}
+ if entry!=0: width=_width(m,entry,m.views[m.code[left].x],m.views[m.code[right].x])
+ Plan{=left =right join=t.no.target =width}

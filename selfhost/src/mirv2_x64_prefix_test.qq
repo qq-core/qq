@@ -1,4 +1,7 @@
 import ast
+import mir2/ir
+import mir2/verify
+import mir2/storage: Storage
 import x64_asm: Fix,FX_FN,FX_RT,FX_TRAP,RT_STR_EQ
 
 _probe(src str,helper,expected bool,checks uint=0,reversed bool=false) uses alloc mem io:
@@ -30,6 +33,26 @@ _probe(src str,helper,expected bool,checks uint=0,reversed bool=false) uses allo
   assert(!expected)
   return
  assert(expected&&b.code.len<text.len&&b.fixes.len==1)
+ if !helper:
+  // Substituting the limit is well typed but changes the indexed byte.
+  use layouts=Storage{}
+  use m=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,id,&c.table,&m,&layouts))
+  count=0
+  for i..m.blocks.len:
+   block=m.blocks[i]
+   if block.term.kind!=ir.BRANCH||block.term.yes.count!=2: continue
+   if mirv2_x64_prefix_equal.match_loop(&m,i)==none: continue
+   step=m.blocks[i+2]
+   for k in step.first..step.end:
+    v=m.code[k]
+    if v.op!=ir.PLACE_INDEX: continue
+    m.places[v.x].item=step.first+1
+    assert(verify.check_body(&m,&c.table,id,&layouts)==none)
+    assert(mirv2_x64_prefix_equal.match_loop(&m,i)==none)
+    m.places[v.x].item=step.first
+    count++
+  assert(count==2)
  f=b.fixes[0]
  assert(f.a==fix.a&&f.kind==fix.kind&&b.code.as_str()[f.off-1]==(if helper: 0xe8 else: 0xe9))
  if reversed:
@@ -104,6 +127,9 @@ main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 
 test "MirV2 needs the ordered length difference for a checked suffix":
  _probe(r"match_key(x,k str) bool: k.len<=x.len&&x[x.len-k.len..]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true,1)
+ _probe(r"match_key(x,k str) bool: k.len<=x.len&&k==x[x.len-k.len..]
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 ",false,true,1)
  _probe(r"match_key(k,x str) bool: x.len>k.len&&x[x.len-k.len..]==k
