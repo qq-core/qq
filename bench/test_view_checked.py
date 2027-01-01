@@ -181,6 +181,31 @@ def check(qq, root):
     # caller has no specialization, but the written result is still known.
     selected = root / "sdk-as-imported"
     selected.mkdir()
+    # Integer literals can borrow a floating type, even with a minus sign.
+    (selected / "math.qq").write_text("nan() int: -7\n", encoding="utf-8")
+    for sdk, ty in ((None, "f64"), (selected, "int")):
+        (root / "numbers.qq").write_text(f"""import std/math
+half(xs []f64) f64:
+ if xs[0] < -1 {{}} else {{return xs[0] / -2}}
+ 0
+mix(x f64) f64: x + (-5 / 2)
+part() {ty}:
+ n=math.nan()
+ if math.nan() < -1 {{}} else {{return n / -2}}
+ 0
+""", encoding="utf-8")
+        run("check", "--no-cache", "numbers.qq", sdk=sdk)
+        for style in EXPECTED:
+            text = run("view", "--style", style, "numbers.qq", sdk=sdk)
+            neg = "not " if style == "python" else "!"
+            if neg + "(xs[0] < -1)" not in text or "return xs[0] / -2" not in text:
+                raise AssertionError(text)
+            if not re.search(r"return x \+ -5 */ *2", text):
+                raise AssertionError(text)
+            signed = {"js": "Math.trunc(n / -2)", "python": "trunc_div(n, -2)"}
+            value = signed.get(style, "n / -2") if sdk else "n / -2"
+            if f"return {value}" not in text or (not sdk and neg + "(math.nan() < -1)" not in text):
+                raise AssertionError(text)
     (selected / "fs.qq").write_text(
         "remove<T>(x T) (uint,uint)!gone:\n if false: fail gone\n (1,2)\n", encoding="utf-8")
     (root / "width.qq").write_text(

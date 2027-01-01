@@ -42,3 +42,60 @@ pkg slice(use v *View,e Expr,tight bool) uses alloc:
  if lang==GO: v.put(if gap: " : " else: ":")
  else: v.put(view_py.slice_colon(v,e))
  v.expr(e.c,0,lang==GO);v.put("]")
+
+// A negative literal can still take a floating type from its other operand.
+_LITERAL=1
+_NEG_LITERAL=2
+_UINT=3
+_INT=4
+_FLOAT=5
+
+_numeric(use v *View,id uint) uint:
+ if id>=NO-2: return if id==NO: 0 elif id==NO-1: _UINT else: _INT
+ t=tree.tys[id]
+ if t.kind!=TE_NAMED||view_names.type_parameter(v,t.s): return 0
+ _scalar(v,t.s)
+
+_scalar(use v *View,name str) uint:
+ if name=="f32"||name=="f64": return _FLOAT
+ if name in "byte","half","word","uint"||(lang==PY&&name in "u8","u16","u32","u64","usize"): return _UINT
+ if name in "i8","i16","i32","int"||(lang==PY&&name in "i64","isize"): return _INT
+ 0
+
+_kind(use v *View,id uint) uint:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_FLOAT: return _FLOAT
+ if e.kind==EK_INT: return _LITERAL
+ if e.kind==EK_UNARY&&e.a==UO_NEG:
+  k=_kind(v,e.b)
+  return if k==_LITERAL: _NEG_LITERAL else: k
+ if e.kind==EK_BINARY: return _pair(v,e)
+ if e.kind==EK_FIELD&&e.s=="len": return _numeric(v,v.bound_type(e))
+ _numeric(v,view_names.expr_type(v,id))
+
+_pair(use v *View,e Expr) uint:
+ a=_kind(v,e.b)
+ b=_kind(v,e.c)
+ if a==b||b==_LITERAL: return a
+ if a==_LITERAL: return b
+ if a==_FLOAT||b==_FLOAT: return _FLOAT
+ if a==_NEG_LITERAL||b==_NEG_LITERAL: return if a==_INT||b==_INT: _INT else: 0
+ if a==0: return b
+ if b==0: a else: 0
+
+pkg unsigned_format(v *View,id uint) bool: _kind(v,id) in _LITERAL,_UINT
+pkg integer_pair(v *View,e Expr) bool: _pair(v,e) in _LITERAL,_NEG_LITERAL,_UINT,_INT
+pkg unsigned_pair(v *View,e Expr) bool: _pair(v,e) in _LITERAL,_UINT
+pkg signed_value(v *View,id uint) bool: _kind(v,id) in _NEG_LITERAL,_INT
+pkg unsigned_value(v *View,id uint) bool: _kind(v,id)==_UINT
+
+// A literal pair may take its type from a return, a parameter or a peer.
+// A checked specialization describes only that caller of a generic body.
+pkg division(use v *View,e Expr,expected uint) (bool,bool,bool):
+ k=_pair(v,e)
+ if k in _LITERAL,_NEG_LITERAL: k=_numeric(v,expected)
+ if k==0:
+  if ty=v.scalar_at(position(tree.exprs[e.c])):
+   if name=ty_text.scalar_name(ty): k=_scalar(v,name)
+ (k!=0,k==_INT,k==_FLOAT)

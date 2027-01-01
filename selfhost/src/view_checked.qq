@@ -10,8 +10,6 @@ _record(m *map.U64Map,key,value uint) uses alloc mem:
  if old=m.get(key): if old!=value: value=NO
  m.set(key,value)
 
-_position(e Expr) uint: (e.line<<32)|e.col
-
 // A parsed expression has its own ID. Specializations copy operands and can
 // share a first token even across nested casts, operators or postfix chains.
 _same_source(ctx const *Ctx,source,id,parsed uint) bool:
@@ -112,7 +110,7 @@ pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Reque
  if retry.sdk!=0&&!retry.lengths&&!retry.other&&!retry.guards:
   if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO):
    return data.selectors.len>0||data.buffers.len>0
- if (!retry.callbacks&&!retry.lengths&&retry.sdk==0&&(lang==GO||retry.guards)&&
+ if (!retry.scalars&&!retry.lengths&&retry.sdk==0&&(lang==GO||retry.guards)&&
   view_import_result.single(root,lang,data,retry.guards)): return true
  data.calls.clear()
  data.guards.clear()
@@ -291,7 +289,7 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
  for s in ctx.stmts:
   if s.file==0&&s.kind==SK_FOR_ITER:
    e=ctx.exprs[s.a]
-   positions.set(_position(e),loops.len)
+   positions.set(view_expr.position(e),loops.len)
    loops.push(Loop{view_loop.loop_site(s) s.a})
  parsed=ctx.exprs.len
  sm=chk.check(ctx)
@@ -309,9 +307,17 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
  for i..sm.ctx.exprs.len:
   e=sm.ctx.exprs[i]
   if e.file!=0||i>=sm.einfo.len: continue
-  if retry.callbacks&&e.kind==EK_CALL&&e.end!=0&&e.a<sm.einfo.len&&sm.einfo[e.a].rk in RK_METHOD,RK_FIELD:
-   info=sm.einfo[i]
-   if info.ty!=T_ERR: _record(&data.ends,e.end,if info.fallible||info.ty>tys.T_BYTES: NO else: info.ty)
+  if retry.scalars:
+   // Go uses the closing token of a callback call. A division chain shares
+   // the left operand's start, so use the start of each right operand.
+   key=NO
+   if lang==GO&&e.kind==EK_CALL&&e.end!=0&&e.a<sm.einfo.len&&sm.einfo[e.a].rk in RK_METHOD,RK_FIELD:
+    key=e.end
+   elif lang!=GO&&e.kind==EK_BINARY&&e.a in BO_DIV,BO_REM:
+    key=view_expr.position(sm.ctx.exprs[e.c])
+   if key!=NO:
+    info=sm.einfo[i]
+    if info.ty!=T_ERR: _record(&data.scalars,key,if info.fallible||info.ty>tys.T_BYTES: NO else: info.ty)
   if e.kind==EK_CALL&&sm.einfo[i].rk==tys.RK_NONE&&sm.einfo[i].ty in T_VOID,T_ERR:
    at=e.end
    payload=view_import_result.optional(&sm,i,lang==GO)
@@ -329,11 +335,11 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
   elif e.kind==EK_FIELD&&e.end!=0:
    if n=_selector(&sm,i,lang==GO): _record(&data.selectors,e.end,n)
   if loops.len==0: continue
-  at=positions.get(_position(e)) else continue
+  at=positions.get(view_expr.position(e)) else continue
   loop=loops[at]
   if !_same_source(sm.ctx,loop.source,i,parsed): continue
   ty=sm.einfo[i].ty
   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
    _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))
  _declared(&sm,root,retry.declared_lengths[..],data,lang==GO)
- data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0||data.options.len>0||data.ends.len>0
+ data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0||data.options.len>0||data.scalars.len>0

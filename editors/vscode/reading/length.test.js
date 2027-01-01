@@ -289,4 +289,30 @@ make_box(): Box{len:true}
   assert.equal(exact.length, 1)
   assert.ok(exact[0].symbol && exact[0].value === 'len')
   assert.equal(first.lines[first.text.slice(0, exact[0].at).split('\n').length - 1], 3)
+
+  const numbers = `import std/math
+floating(xs []f64) f64:
+ if xs[0] < -1 {} else {return xs[0] / -2}
+ 0
+unordered() f64:
+ if math.nan() < -1 {} else {return math.nan() / -2}
+ 0
+whole(ns []int) int:
+ if ns[0] < -1 {} else {return ns[0] / -2}
+ 0
+literal() int: -5 / 2
+mixed(x f64) f64: x + (-5 / 2)
+half<T>(x T) T: x / -2
+`
+  const numeric = project(numbers).text
+  assert.match(numeric, /return x \+ -5 *\/ *2/)
+  if (style !== 3) assert.match(numeric, /return qq\.div\(x, -2\)/)
+  // For NaN, both < and >= are false. Only negating < reaches the else arm.
+  assert.match(numeric, /(?:not |!)\(?xs\[0\] < -1/)
+  assert.match(numeric, /(?:not |!)\(?math\.nan\(\) < -1/)
+  assert.match(numeric, /return xs\[0\] \/ -2/)
+  if (style !== 3) assert.match(numeric, /return qq\.div\(math\.nan\(\), -2\)/)
+  assert.match(numeric, /ns\[0\] >= -1/)
+  assert.match(numeric, [/trunc_div\(ns\[0\], -2\)/, /Math\.trunc\(ns\[0\] \/ -2\)/, /ns\[0\] \/ -2/][style - 1])
+  assert.match(numeric, [/trunc_div\(-5, 2\)/, /Math\.trunc\(-5 \/ 2\)/, /-5 \/ 2/][style - 1])
 }

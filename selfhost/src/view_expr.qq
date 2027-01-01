@@ -19,7 +19,8 @@ struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Ar
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 pkg struct Facts:
- loops,calls,plain,selectors,guards,callable,parents,options,buffers,ends map.U64Map,offline bool,buffer_calls Vec<uint>
+ loops,calls,plain,selectors,guards,callable,parents,options,buffers,scalars map.U64Map
+ offline bool,buffer_calls Vec<uint>
 pkg empty_facts(offline bool=false) Facts:
  Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
   map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() offline}
@@ -28,7 +29,7 @@ struct View:
  tree const *Ctx
  text_pool *pool.Pool
  facts Facts
- need_facts,need_callbacks,need_guards,check_calls,need_lengths bool,sdk_lengths uint
+ need_facts,need_scalars,need_guards,check_calls,need_lengths bool,sdk_lengths uint
  sdk_calls Vec<view_length.Target>,declared_lengths Vec<view_length.Written>
  callback_types view_specialize.Args
  plain_output,inline_qq,reordered,inline_branch bool,record_ends Vec<uint>
@@ -191,77 +192,47 @@ View.typed(name str,id uint,width uint=0,member bool=false) uses alloc:
  put(if lang==GO: " " else: ": ");align(name.len,width)
  ty(id)
 
-// A bare literal can take its type from its other operand. Preserve ambiguous qq division.
-const _LITERAL=1;const _UINT=2;const _INT=3;const _FLOAT=4
-
 View.bound_type(e Expr) uint:
  if e.kind in EK_CAST,EK_STRUCT: return e.a
  if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NEG&&tree.exprs[e.b].kind==EK_INT: return NO-2
  if e.kind==EK_FIELD&&e.s=="len": return view_length.resolve(self,e)
  if e.kind==EK_INT: NO-1 else: NO
 
-View._numeric(id uint) uint:
- if id>=NO-2: return if id==NO: 0 elif id==NO-1: _UINT else: _INT
- t=tree.tys[id]
- if t.kind!=TE_NAMED: return 0
- if t.s=="f32"||t.s=="f64": return _FLOAT
- if t.s in "byte","half","word","uint"||(lang==PY&&t.s in "u8","u16","u32","u64","usize"): return _UINT
- if t.s in "i8","i16","i32","int"||(lang==PY&&t.s in "i64","isize"): return _INT
- 0
+pkg position(e Expr) uint: (e.line<<32)|e.col
 
-View._num_kind(id uint) uint:
- with tree
- e=exprs[id]
- if e.kind==EK_FLOAT: return _FLOAT
- if e.kind==EK_INT: return _LITERAL
- if e.kind==EK_UNARY&&e.a==UO_NEG:
-  k=_num_kind(e.b)
-  return if k==_LITERAL: _INT else: k
- if e.kind==EK_BINARY: return _both(e)
- if e.kind==EK_IDENT: if x=binding(e.s): return _numeric(x.ty)
- if e.kind==EK_CALL&&exprs[e.a].kind==EK_IDENT&&!known(exprs[e.a].s):
-  for f in fndecls if f.name==exprs[e.a].s&&f.recv.len==0&&f.tp_n==0&&f.ret!=NO: return _numeric(f.ret)
- if e.kind==EK_FIELD&&e.s=="len": return _numeric(bound_type(e))
- if e.kind in EK_IDENT,EK_FIELD:
-  recv=receiver
-  if e.kind==EK_FIELD:
-   base=exprs[e.a]
-   if base.kind!=EK_IDENT: return 0
-   recv=""
-   if x=binding(base.s): if x.ty<tys.len: recv=tys[x.ty].s
-  if recv.len>0:
-   for i,d in decls if d.kind==DK_STRUCT&&d.name==recv:
-    if f=view_names.declared_field(tree,i,e.s): return _numeric(f.ty)
- _numeric(bound_type(e))
+pkg View.scalar_at(key uint) ?uint:
+ if facts.offline: return none
+ if current_fn<tree.fndecls.len:
+  f=tree.fndecls[current_fn]
+  if f.tp_n!=0||f.rtp_n!=0: return none
+ need_scalars=true
+ facts.scalars.get(key)
 
-View._both(e Expr) uint:
- a=_num_kind(e.b);b=_num_kind(e.c)
- if a==b||b==_LITERAL: return a
- if a==_LITERAL: return b
- if a==_FLOAT||b==_FLOAT: return _FLOAT
- if a==0: return b
- if b==0: a else: 0
+pkg View.unsigned_format(id uint) bool: view_operators.unsigned_format(self,id)
+View.integer_pair(e Expr) bool: view_operators.integer_pair(self,e)
+View.unsigned_pair(e Expr) bool: view_operators.unsigned_pair(self,e)
+View.signed_value(id uint) bool: view_operators.signed_value(self,id)
+View.unsigned_value(id uint) bool: view_operators.unsigned_value(self,id)
 
-pkg View.unsigned_format(id uint) bool: _num_kind(id) in _LITERAL,_UINT
-View.integer_pair(e Expr) bool: _both(e) in _LITERAL,_UINT,_INT
-View.unsigned_pair(e Expr) bool: _both(e) in _LITERAL,_UINT
-View.signed_value(id uint) bool: _num_kind(id)==_INT
-View.unsigned_value(id uint) bool: _num_kind(id)==_UINT
-
-View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
+View.binary(e Expr,outer uint,tight bool=false,layout byte=0,expected uint=NO) uses alloc:
  with tree
  if e.a==BO_LAND&&exprs[e.b].kind==EK_BOOL&&!exprs[e.b].flag {put(style("False","false","false"));return}
  if e.a==BO_LOR&&exprs[e.b].kind==EK_BOOL&&exprs[e.b].flag {put(style("True","true","true"));return}
  prec=view_operators.precedence(lang,e.a)
  division=lang!=GO&&e.a==BO_DIV
  rem=lang==PY&&e.a==BO_REM
- num=if division||rem: _both(e) else: 0
- if (division||rem)&&(num==0||(lang==PY&&num==_INT)):
-  put(if num==0: "qq." else: "trunc_");put(if rem: "rem(" else: "div(")
-  hint(view_layout.ARGS);expr(e.b,layout=view_bin_rows.NESTED);comma()
-  expr(e.c,layout=view_bin_rows.NESTED);hint(view_layout.END);put(")")
+ known,signed,floating=if division||rem: view_operators.division(self,e,expected) else: (false,false,false)
+ if (division||rem)&&(!known||lang==PY&&signed):
+  put(if !known: "qq." else: "trunc_")
+  put(if rem: "rem(" else: "div(")
+  hint(view_layout.ARGS)
+  expr(e.b,expected=expected,layout=view_bin_rows.NESTED)
+  comma()
+  expr(e.c,expected=expected,layout=view_bin_rows.NESTED)
+  hint(view_layout.END)
+  put(")")
   return
- whole=lang==JS&&division&&num!=_FLOAT
+ whole=lang==JS&&division&&!floating
  wrap=prec<outer&&!whole
  if whole: put("Math.trunc(")
  if wrap: put("(")
@@ -271,6 +242,9 @@ View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
  left=if lang==PY&&prec==3: 4 else: prec
  lhs=if view_names.dot(tree,exprs[e.b]): view_names.expr_type(self,e.c) else: NO
  rhs=if view_names.dot(tree,exprs[e.c]): view_names.expr_type(self,e.b) else: NO
+ if lang!=GO&&e.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV:
+  if self.tree.exprs[e.b].kind==EK_BINARY: lhs=if expected!=NO: expected else: view_names.expr_type(self,e.c)
+  if self.tree.exprs[e.c].kind==EK_BINARY: rhs=if expected!=NO: expected else: view_names.expr_type(self,e.b)
  rows=layout==view_bin_rows.ACTIVE||split!=0
  child=if rows: view_bin_rows.ACTIVE else: view_bin_rows.NESTED
  logic=lang!=GO&&(e.a in BO_LAND,BO_LOR)
@@ -278,7 +252,7 @@ View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
  expr(e.b,left,lang==GO&&(tight||view_operators.tighter(tree,e.b,prec)),lhs,child)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.c].kind==EK_NONE:
   put(if e.a==BO_EQ: " is " else: " is not ")
- elif lang==PY&&division&&num!=_FLOAT: put(" // ")
+ elif lang==PY&&division&&!floating: put(" // ")
  else:
   row=if rows: exprs[e.c].line else: 0
   view_bin_rows.operator(self,e.a,tight&&prec>=4&&!view_operators.clash(tree,e),row)
@@ -423,7 +397,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0,c
  elif k==EK_CHAR&&lang!=GO:
   helper("byte");out.push_u64(e.ival);put(")")
  elif k in EK_CHAR,EK_FLOAT: doc_expr.write(tree,id,0,&out)
- elif k==EK_BINARY: binary(e,outer,tight,layout)
+ elif k==EK_BINARY: binary(e,outer,tight,layout,expected)
  elif k==EK_IN: view_chain.membership(self,id,outer)
  elif k==EK_CHAINED&&lang==GO&&!view_chain.go_simple(tree,id): raw=true
  elif k==EK_CHAINED&&lang!=PY&&view_chain.effectful(tree,e,lang): view_chain.render(self,e)
