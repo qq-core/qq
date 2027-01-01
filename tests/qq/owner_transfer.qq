@@ -1,3 +1,4 @@
+import std/mem
 import std/vec
 
 mut closed uint=0
@@ -6,7 +7,7 @@ struct Item: n uint
 Item.close() uses state:
  closed=closed*10+n
  n=0
-Item.bump() uint { n++; n }
+Item.bump() uint {n++;n}
 Item.set(nxt uint): n=nxt
 make(n uint) Item: Item{n}
 maybe(n uint) ?uint: if n==0: none else: n
@@ -20,10 +21,10 @@ probe(n uint) ?uint uses state:
 
 test "optional lift keeps a fresh owner alive through scalar use and closes it once":
  closed=0
- assert((probe(0) ?? 99)==99)
+ assert((probe(0) ??99)==99)
  assert(closed==135)
  closed=0
- assert((probe(7) ?? 99)==11)
+ assert((probe(7) ??99)==11)
  assert(closed==1357)
 
 struct Page: id uint,words uint[16]
@@ -60,3 +61,18 @@ test "close a temporary view after a call and before its branch":
   source ?const []Item=if i==0: none else: live.as_const_slice()
   n=read(source ??(missing() ??rows(5))) ??0
   assert(n==5-i&&closed==1235)
+
+_offer(slot *mem.Uninit<Item>,item Item,accept bool) bool uses state:
+ if !accept: return false
+ slot.write(item)
+ true
+
+test "a rejected item closes immediately and a stored item closes on drop":
+ closed=0
+ slot=mem.uninit<Item>()
+ assert(_offer(&slot,Item{1},true))
+ assert(closed==0)
+ assert(!_offer(&slot,Item{2},false))
+ assert(closed==2)
+ slot.drop_in_place()
+ assert(closed==21)
