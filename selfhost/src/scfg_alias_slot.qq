@@ -7,6 +7,7 @@ import scfg_assign
 import scfg_alias
 import scfg_table
 import scfg_table_path
+import scfg_typed_path;import scfg_split
 
 // A field introduced by self or with comes before the explicit projections.
 pkg ident_key(sm *Sema,fn_id,id uint) uint:
@@ -75,7 +76,7 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  for _..8:
   e=&ctx.exprs[id]
   if e.kind==EK_IDENT:
-   id=binding(sm,cfg,st,id,ident_key(sm,cfg.fn_id,id))
+   id=binding(sm,cfg,st,id,ident_key(sm,cfg.fn_id,id),true)
    if id==NO: return NO
    continue
   if e.kind==EK_CALL:
@@ -91,11 +92,23 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  e=ctx.exprs[id]
  if e.kind!=EK_ADDROF||e.a>=sm.einfo.len||ctx.exprs[e.a].kind!=EK_INDEX: return NO
  base=ctx.exprs[e.a].a
- if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL: return NO
- if ident_key(sm,cfg.fn_id,base)!=key: return NO
+ if base>=sm.einfo.len: return NO
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
+ if key_root_kind(key)==SC_ROOT_LOCAL:
+  // Only inline arrays have a fixed address throughout the local's lifetime.
+  path=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,base)
+  if sm.tys[ty].kind!=K_ARRAY||path.local==NO||path.path.unknown||path.path.loads!=0||path.address: return NO
+  if (local_root_key(sm,cfg.fn_id,path.local)|path.path.key)!=key: return NO
+ elif ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL||ident_key(sm,cfg.fn_id,base)!=key: return NO
  if scfg_table.inline_address(sm,id): id else: NO
+
+// The call writes the pointee, not the saved pointer. Require a live element address.
+pkg saved_receiver(sm *Sema,st const *ScfgState,id uint,d ScfgDep) bool:
+ if !sm.drops.cutover||st.saturated||id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ if d.gen!=0||d.flags!=0||d.storage_place==0||d.storage_tail!=0: return false
+ ty=sm.einfo[id].ty
+ sm.is_ptr(ty)&&scfg_split.guarded_record(sm,sm.tys[ty].a)
 
 // A reborrow can retain the fields after an index in its physical key.
 // Match that suffix only on the same inline array, never on a loaded view.
@@ -140,11 +153,14 @@ pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey ui
  elif y.valid&&!x.valid&&_saved_field(sm,cfg,st,a,y): x=y
  saved=!x.valid||!y.valid
  if saved:
-  if akey!=bkey||st.saturated||key_root_kind(akey)!=SC_ROOT_PARAM||akey!=key_root_only(akey): return false
+  if akey!=bkey||st.saturated: return false
+  if key_root_kind(akey)!=SC_ROOT_LOCAL:
+   if key_root_kind(akey)!=SC_ROOT_PARAM||akey!=key_root_only(akey): return false
+  elif !sm.drops.cutover: return false
   if !x.valid: x=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,a,akey))
   if !y.valid: y=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,b,akey))
  if !x.valid||!y.valid: return false
- if saved&&!scfg_table.stable_input(sm,cfg,akey): return false
+ if saved&&key_root_kind(akey)==SC_ROOT_PARAM&&!scfg_table.stable_input(sm,cfg,akey): return false
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)
  other=scfg_alias.expr_place_key(sm,cfg.fn_id,y.base)
  if ((key|other) & (1<<52))!=0: return false

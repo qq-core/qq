@@ -280,6 +280,10 @@ pkg copied_elements(sm *Sema,eid uint,out_excl *bool) bool uses alloc:
  if arg_ty>=sm.tys.len||sm.tys[arg_ty].kind!=K_SLICE||!sm.tys[arg_ty].flag||sm.tys[arg_ty].a!=elem: return false
  *out_excl=safety_arena.has_ext_mut_ptr0(sm,elem);true
 
+// An owned table can retain text without exposing writable external storage.
+pkg retained_storage(sm *Sema,ty uint) bool:
+ (_storage_type(sm,ty) & (EXTERNAL|BYTE_DATA|STRINGS))==STRINGS
+
 // Strings in inline rows can borrow bytes or words from the receiver.
 pkg independent_rows(sm *Sema,ty uint,text_write bool) bool:
  bits=_storage_type(sm,ty)

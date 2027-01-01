@@ -197,7 +197,7 @@ _extract_split(sm *Sema,fn_id,eid uint,dynamic,guarded bool) ?ScfgSplit:
  if (!lo.is_var&&lo.val>limit)||(!hi.is_var&&hi.val>limit): return none
  ScfgSplit{place=NO root=base_key lo=lo hi=hi}
 
-_guarded_record(sm *Sema,ty uint) bool:
+pkg guarded_record(sm *Sema,ty uint) bool:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||is_move_ty(sm,ty): return false
  row=sm.structs[sm.tys[ty].a]
  // Distinct indices name distinct storage only when the element stride is nonzero.
@@ -211,7 +211,7 @@ _extent(sm *Sema,ty uint,dynamic,guarded bool) ?uint:
  t=&sm.tys[ty]
  kind,elem,size=(t.kind,t.a,t.b)
  if kind!=K_ARRAY&&!(dynamic&&(kind in K_SLICE,K_BYTES)): return none
- if kind!=K_BYTES&&!is_scalar_ty(sm,elem)&&!(guarded&&_guarded_record(sm,elem)): return none
+ if kind!=K_BYTES&&!is_scalar_ty(sm,elem)&&!(guarded&&guarded_record(sm,elem)): return none
  if kind==K_ARRAY: size else: 0xffff_ffff_ffff_ffff
 
 _parse_bound(sm *Sema,fn_id,id,omitted,root,limit uint,dynamic bool) ?ScfgBound:
@@ -265,13 +265,13 @@ _offset(sm const *Sema,id uint) ?uint:
  if e.kind==EK_INT: return e.ival
  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: sm.einfo[id].r1 else: none
 
-_region(sm *Sema,fid,id uint) ?scfg_rel.Region:
+_region(sm *Sema,fid,id uint,receiver bool=false) ?scfg_rel.Region:
  a=&sm.ctx.exprs[id]
  if a.kind==EK_SLICE:
   s=_extract_split(sm,fid,id,true,true) else return none
   return scfg_rel.Region{root=s.root lo=s.lo hi=s.hi}
- if a.kind!=EK_ADDROF||a.a>=sm.ctx.exprs.len: return none
- e=&sm.ctx.exprs[a.a]
+ if !receiver&&(a.kind!=EK_ADDROF||a.a>=sm.ctx.exprs.len): return none
+ e=if receiver: a else: &sm.ctx.exprs[a.a]
  if e.kind!=EK_INDEX||e.flag||e.a>=sm.einfo.len: return none
  base=e.a;id=e.b
  root=scfg_typed_path.array_root(sm,fid,base,true,true)
@@ -293,31 +293,38 @@ import scfg_read
 
 // Only one pair may share a root. The conflict check can skip that root
 // only if no other argument reaches it through a saved descriptor.
-pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_start,arg_count uint) uint uses alloc:
- if arg_count<2||ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
+pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,
+ arg_start,arg_count,cell uint) uint uses alloc:
+ method=cell!=NO
+ if ce.r1>=sm.fns.len||ce.rk!=(if method: RK_METHOD else: RK_FN): return NO
+ if method&&(!sm.drops.cutover||st.saturated): return NO
+ count=arg_count+(if method: 1 else: 0)
+ if count<2: return NO
  sig=&sm.fns[ce.r1]
  if sig.par_n!=arg_count||sig.has_trust||sig.has_arena_trust||(safety_util.fn_eff(*sig)&EFF_MEM)!=0: return NO
- if arg_count==2:
-  x=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start].val) else return NO
-  y=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start+1].val) else return NO
-  return _guarded_root(sm,cfg,st,x,y)
+ if count==2:
+  first=if method: cell else: sm.ctx.cargs[arg_start].val
+  x=_region(sm,cfg.fn_id,first,method) else return NO
+  y=_region(sm,cfg.fn_id,sm.ctx.cargs[arg_start+arg_count-1].val) else return NO
+  return _guarded_root(sm,cfg,st,x,y,method)
  if !sm.drops.cutover||st.saturated: return NO
  // The split contract bounds the parameter count. Each region reads only
  // its base and simple bounds, so evaluating another argument cannot move it.
  use seen=vec.new<scfg_rel.Region>()
  pair=NO;budget=128
- for i..arg_count:
-  id=sm.ctx.cargs[arg_start+i].val
+ for i..count:
+  recv=method&&i==arg_count
+  id=if recv: cell else: sm.ctx.cargs[arg_start+i].val
   if id<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[id].ty):
    if !scfg_read.scalar_operand(sm,id,&budget): return NO
    continue
-  r=_region(sm,cfg.fn_id,id) else return NO
+  r=_region(sm,cfg.fn_id,id,recv) else return NO
   root=key_root_only(r.root)
   for d in st.deps: if key_root_only(d.place)==root: return NO
   for prior in seen:
    if prior.root!=r.root: continue
    if pair!=NO: return NO
-   pair=_guarded_root(sm,cfg,st,prior,r)
+   pair=_guarded_root(sm,cfg,st,prior,r,recv)
    if pair==NO: return NO
   seen.push(r)
  if pair==NO: return NO
@@ -331,7 +338,7 @@ pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_st
   for r in seen: if key_root_only(r.root)==key: return NO
  pair
 
-_guarded_root(sm *Sema,cfg const *Scfg,st const *ScfgState,x,y scfg_rel.Region) uint uses alloc:
+_guarded_root(sm *Sema,cfg const *Scfg,st const *ScfgState,x,y scfg_rel.Region,receiver bool) uint uses alloc:
  if x.root!=y.root: return NO
  if key_field_tag(x.root)!=0&&!scfg_rel.stable_root(st,key_root_only(x.root)): return NO
  // Equal translations preserve distinct points even on wrap, but give no ordering.
@@ -340,4 +347,9 @@ _guarded_root(sm *Sema,cfg const *Scfg,st const *ScfgState,x,y scfg_rel.Region) 
   k=x.lo.val
   return if k!=NO&&k==y.lo.val&&!st.is_addressed(k): x.root else: NO
  if x.offset!=0&&(!x.lo.is_var||!y.lo.is_var): return NO
+ // A constant point outside a constant half-open span needs no branch fact.
+ if receiver&&!x.lo.is_var&&!y.lo.is_var&&!x.hi.is_var&&!y.hi.is_var:
+  if x.point&&y.point: return if x.lo.val!=y.lo.val: x.root else: NO
+  if !x.point: return if y.lo.val<x.lo.val||y.lo.val>=x.hi.val: x.root else: NO
+  return if x.lo.val<y.lo.val||x.lo.val>=y.hi.val: x.root else: NO
  if scfg_rel.prove(sm,cfg,st,x,y): x.root else: NO

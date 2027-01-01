@@ -13,7 +13,45 @@ else:
     from test_scfg_cutover_gate import ROOT, check
 
 
+def receiver_cases():
+    row = """struct Row: n int
+Row.add(other *Row):
+ n+=other.n
+ other.n+=1
+Row.read(other const *Row):
+ n+=other.n
+Row.fill(other []Row):
+ n+=other[0].n
+ other[0].n+=1
+"""
+    for label, guard, reject in (
+        ("unknown", "", True),
+        ("equal", " if i!=j: return\n", True),
+        ("distinct", " if i==j: return\n", False),
+        ("changed", " if i==j: return\n j=i\n", True),
+    ):
+        args = "apply(rows []Row,i,j uint):\n" + guard
+        yield "receiver_" + label, row + args + " rows[i].add(&rows[j])\n", reject
+    setup = row + "apply():\n rows Row[4]\n"
+    for label, call, reject in (
+        ("read", "rows[0].read(&rows[0])", True),
+        ("separate", "rows[0].read(&rows[1])", False),
+        ("inside", "rows[1].fill(rows[..2])", True),
+        ("outside", "rows[2].fill(rows[..2])", False),
+        ("saved", "p.add(&rows[0])", True),
+        ("next", "p.add(&rows[1])", False),
+        ("backing", "part[0].add(&rows[0])", True),
+    ):
+        init = ""
+        if label in ("saved", "next"):
+            init = " p=&rows[0]\n"
+        elif label == "backing":
+            init = " part=rows[..]\n"
+        yield "receiver_" + label, setup + init + " " + call + "\n", reject
+
+
 def cases():
+    yield from receiver_cases()
     byte_split = """blend(dst bytes,src const []byte,bias int) int:
  if dst.len==0||src.len==0: return bias
  dst[0]=src[0]

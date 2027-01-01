@@ -9,6 +9,7 @@ import scfg_ops
 import scfg_table
 import scfg_read
 import scfg_alias_slot
+import scfg_split
 import safety_util
 import reserve
 import std/vec
@@ -18,16 +19,40 @@ pkg nested_view(outer,inner,origin ScfgSpan) bool:
  (outer.file==inner.file&&inner.file==origin.file&&outer.start<inner.start&&
   inner.start<=origin.start&&origin.start<inner.end&&inner.end<=outer.end)
 
-// Lowering can put the evaluated receiver in a temporary. Recover the
-// indexed source before comparing it with a mutable slice.
-pkg indexed_receiver(sm *Sema,op ScfgOp) uint:
- if op.place==NO: return NO
- ce=call_callee_expr(sm,op.origin_expr)
- if ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: return NO
- id=sm.ctx.exprs[ce].a
- if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
- if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_INDEX: return id
- NO
+pkg struct ReceiverIndex: expr,cell,key,sid uint,reference,slot,retained bool
+
+// Keep the evaluated expression for nested effects and the indexed owner for storage conflicts.
+pkg indexed_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,ce ExprInfo) ReceiverIndex:
+ callee=call_callee_expr(sm,eid)
+ sid=if ce.rk==RK_METHOD&&ce.r1<sm.fns.len: sm.fns[ce.r1].recv else: NO
+ r=ReceiverIndex{expr=NO cell=NO key=NO =sid}
+ if callee>=sm.ctx.exprs.len||sm.ctx.exprs[callee].kind!=EK_FIELD: return r
+ id=sm.ctx.exprs[callee].a
+ if id>=sm.einfo.len: return r
+ r.expr=id
+ ty=sm.einfo[id].ty
+ if ty<sm.tys.len:
+  r.reference=sm.tys[ty].kind in K_PTR,K_SLICE,K_STR,K_BYTES
+  if sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: r.sid=sm.tys[ty].a
+ if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_INDEX: return r
+ r.cell=id
+ r.key=scfg_alias_slot.projected_key(sm,cfg.fn_id,id)
+ r.slot=r.key!=NO&&!st.saturated&&scfg_split.guarded_record(sm,sm.einfo[id].ty)
+ if r.key!=NO&&!st.saturated&&st.deps.len!=0:
+  base=sm.ctx.exprs[id].a
+  if base<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[base].ty)==sm.einfo[id].ty:
+   r.retained=scfg_table.retained_storage(sm,sm.einfo[id].ty)&&scfg_ops.incoming_parameter(sm,cfg,st,base,r.key)
+ r
+
+// The receiving table owns its elements. Only the copied text can refer to another immutable input.
+pkg ReceiverIndex.retains(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
+ if !retained||d.storage_place!=0||d.storage_tail!=0||d.target==key: return false
+ if key_root_kind(d.target)!=SC_ROOT_PARAM||key_root_only(d.target)!=d.target: return false
+ f=&sm.fns[cfg.fn_id]
+ i=d.target & 0xffffffff
+ i!=0&&i<=f.par_n&&sm.is_const_ptr(sm.fparams[f.par_s+i-1].ty)
 
 pkg plain_slice(d ScfgDep) bool:
  d.kind==1&&d.gen==0&&d.flags==0&&d.storage_place==0&&d.storage_tail==0
