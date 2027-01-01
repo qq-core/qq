@@ -1,6 +1,7 @@
 import std/bytes
 import std/fs
 import std/io
+import std/opt
 import std/par
 import std/regex_lines as lines
 import std/str
@@ -122,8 +123,13 @@ regex_hits(file *Input,block bytes,wide *lines.Matcher,
 
 struct Folder: name str.Buf,rules ignore.Rules
 
-enum Job: Directory(Folder),Files(str.Buf)
-struct Work: stacks vec.Vec<vec.Vec<Job>>,pending uint,failed bool
+// Workers share the directory after loading its rules. Each index is
+// claimed once, including entries skipped by ignore rules.
+struct Listing: folder Folder,entries fs.DirList,cursor sync.Atomic
+struct Lane: stack vec.Vec<Folder>,open ?par.Shared<Listing>
+struct Share: group par.Shared<Listing>,first uint
+enum Job: Directory(Folder),Entries(Share)
+struct Work: lanes vec.Vec<Lane>,pending uint
 
 struct Worker:
  id uint
@@ -163,103 +169,110 @@ Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io
   output.push_byte('\n')
  if output.len>=65536&&!flush(): fail io
 
-// Owners take their latest job. Idle workers steal an older one.
-// Pending counts queued and active jobs, including the root.
-Worker.next(finished bool) ?Job uses sync:
- while true:
-  guard=work.lock()
-  w=guard.as_mut()
-  if finished:
-   w.pending--
-   if w.pending==0: ready.as_ref().shutdown()
-   finished=false
-  if w.failed||w.pending==0: return none
-  if w.stacks[id].len!=0: return w.stacks[id].pop()
-  for i..w.stacks.len:
-   if w.stacks[i].len!=0: return w.stacks[i].swap_remove(0)
-  guard.close()
-  if ready.as_ref().recv()==none: return none
+// Owners take the newest directory. Other workers steal an older one.
+Work.directory(id uint) ?Folder:
+ if lanes[id].stack.len!=0: return lanes[id].stack.pop()
+ for i..lanes.len:
+  if lanes[i].stack.len!=0: return lanes[i].stack.swap_remove(0)
  none
 
-Worker.publish(batch *vec.Vec<Job>) uses alloc sync:
- if batch.len==0: return
- guard=work.lock()
+// Count each helper as active until it publishes its own children.
+Work.join_list() ?Job uses sync:
+ for i..lanes.len:
+  if handle=opt.as_ref(&lanes[i].open):
+   list=handle.as_ref()
+   if list.cursor.load()>=list.entries.len(): continue
+   // Reserve a first entry before handing the listing to another worker.
+   first=list.cursor.inc()
+   if first>=list.entries.len(): continue
+   job=Job.Entries(Share{group=handle.clone() first})
+   pending++
+   return job
+ none
+
+// Release the queue lock before recv or try_send.
+Worker.try_next(finished bool) ?Job uses alloc sync:
+ use guard=work.lock()
  w=guard.as_mut()
+ if finished:
+  _=opt.take(&w.lanes[id].open)
+  w.pending--
+  if w.pending==0: ready.as_ref().shutdown()
+ if ready.as_ref().is_closed(): return none
+ if w.directory(id) as folder: return Job.Directory(folder)
+ w.join_list()
+
+Worker.next(finished bool) ?Job uses alloc sync:
+ while true:
+  if try_next(finished) as task: return task
+  if ready.as_ref().is_closed()||ready.as_ref().recv()==none: return none
+  finished=false
+ none
+
+Worker.enqueue(batch *vec.Vec<Folder>,open ?par.Shared<Listing>) uint uses alloc sync:
+ use guard=work.lock()
+ w=guard.as_mut()
+ // Publish even when all workers are busy. A peer can finish mid-scan.
  wake=batch.len
- w.pending+=wake
- while batch.pop() as task: w.stacks[id].push(task)
- guard.close()
- if !parallel: return
+ if open as group:
+  wake+=group.as_ref().entries.len() - 1
+  _=opt.replace(&w.lanes[id].open,group)
+ if w.pending>=w.lanes.len: wake=0
+ else: wake min=w.lanes.len-w.pending
+ w.pending+=batch.len
+ while batch.pop() as task: w.lanes[id].stack.push(task)
+ wake
+
+Worker.publish(batch *vec.Vec<Folder>,open ?par.Shared<Listing>) uses alloc sync:
+ if batch.len==0&&open==none: return
+ wake=enqueue(batch,open)
  for i..wake:
   if !ready.as_ref().try_send(1): break
 
-// Recheck between batches. Keep scanning locally while the other workers have work.
-Worker.needs_work() bool uses sync:
- guard=work.lock()
- w=guard.as_mut()
- w.pending<w.stacks.len*2
-
-struct Traversal: path str.Buf,children vec.Vec<Job>
+struct Traversal: path str.Buf,children vec.Vec<Folder>
 
 Traversal.visit(w *Worker,task Job,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  match task:
-  .Directory(folder): directory(w,folder,block,wide,q)?
-  .Files(paths):
-   for path in str.split_by(paths.as_str(),0):
-    if path.len!=0: w.scan(path,block,wide,q)?
+  .Directory(folder):
+   entries=fs.list_dir(folder.name)?
+   if w.repo: folder.rules.load_dir(folder.name,&entries)?
+   list=Listing{=folder =entries cursor=sync.atomic(1)}
+   if w.parallel&&list.entries.len()>1:
+    group=par.shared(list)
+    w.publish(&children,group.clone())
+    scan_entries(w,group.as_ref(),0,block,wide,q)?
+   else: scan_entries(w,&list,0,block,wide,q)?
+  .Entries(chunk): scan_entries(w,chunk.group.as_ref(),chunk.first,block,wide,q)?
 
-// Aim for two batches per worker when a directory is the main source of work.
-Worker.batch_size(entries uint) uint uses sync:
- if !parallel||entries<2: return 0
- guard=work.lock()
- w=guard.as_mut()
- workers=w.stacks.len
- if entries<128&&w.pending>=workers: return 0
- if entries>=32*workers: return 16
- 1+(entries-1)/(2*workers)
-
-Traversal.directory(w *Worker,folder Folder,block *vec.Vec<byte>,
+Traversal.scan_entries(w *Worker,list const *Listing,first uint,block *vec.Vec<byte>,
  wide *lines.Matcher,q const *Query)!io uses io alloc sync:
- entries=fs.list_dir(folder.name)?
  path.clear()
- path.push(folder.name)
+ path.push(list.folder.name)
  path.push_byte('/')
  base=path.len
- if w.repo: folder.rules.load_dir(folder.name,&entries)?
- batch=w.batch_size(entries.len())
- share=false
- files=str.buf_new()
- left=0
- for name,kind in entries:
+ for j in first..list.entries.len():
+  // A peer may have stopped the search while we were reading the last entry.
+  if w.ready.as_ref().is_closed(): fail io
+  i=if w.parallel&&j!=first: list.cursor.inc() else: j
+  if i>=list.entries.len(): break
+  name=list.entries.name(i)
   if name.len==0: continue
   hidden=name[0]=='.'
   if hidden&&!w.repo: continue
   path.truncate(base)
   path.push(name)
+  kind=list.entries.kind(i)
   k=if kind==fs.PK_OTHER: fs.path_kind(path) else: kind
-  if w.repo&&!folder.rules.visible(path,name,k==fs.PK_DIR,hidden): continue
+  if w.repo&&!list.folder.rules.visible(path,name,k==fs.PK_DIR,hidden): continue
   if k==fs.PK_DIR:
-   children.push(Job.Directory(Folder{name=str.buf_from(path) rules=folder.rules.clone()}))
-   if children.len>=8: w.publish(&children)
+   children.push(Folder{name=str.buf_from(path) rules=list.folder.rules.clone()})
+   if children.len>=8: w.publish(&children,none)
   elif k==fs.PK_FILE:
-   if batch!=0:
-    if left==0:
-     left=batch
-     share=w.needs_work()
-    left--
-    if share:
-     // Pack a batch in one buffer. A path cannot contain NUL.
-     if files.len==0: files.reserve(batch*(path.len+1))
-     files.push(path)
-     files.push_byte(0)
-     if left==0:
-      children.push(Job.Files(files.take()))
-      w.publish(&children)
-     continue
+   // A large file can keep the worker busy after its peers run out of entries.
+   if w.parallel&&children.len!=0: w.publish(&children,none)
    w.scan(path,block,wide,q)?
   elif k==fs.PK_MISSING: fail io
- if files.len!=0: children.push(Job.Files(files.take()))
- w.publish(&children)
+ w.publish(&children,none)
 
 run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  job,query=input
@@ -270,9 +283,6 @@ run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  finished=false
  while job.next(finished) as task:
   walk.visit(&job,task,&block,&wide,q) !io:
-   guard=job.work.lock()
-   w=guard.as_mut()
-   w.failed=true
    job.ready.as_ref().shutdown()
    return false
   finished=true
@@ -294,10 +304,10 @@ main() int uses io alloc sync panic:
  // Only a regular output can appear in the walk. Pipes need no per-file checks.
  redirected=fs.same_regular_file(1,1) !unsupported: false !io: return 1
  query=par.shared(Query{=needle pattern=rx =redirected})
- stacks=vec.with_cap<vec.Vec<Job>>(n)
- for i..n: stacks.push(vec.new<Job>())
- stacks[0].push(Job.Directory(Folder{name=str.buf_from(".")}))
- work=par.shared_lock(Work{=stacks pending=1})
+ lanes=vec.with_cap<Lane>(n)
+ for i..n: lanes.push(Lane{})
+ lanes[0].stack.push(Folder{name=str.buf_from(".")})
+ work=par.shared_lock(Work{=lanes pending=1})
  ready=par.shared(sync.chan<byte>(n))
  writable=par.shared_lock(true)
  tasks=vec.with_cap<par.Future<bool>>(n - 1)
@@ -307,7 +317,7 @@ main() int uses io alloc sync panic:
   worker=Worker{id=i parallel=true =repo work=work.clone()
    ready=ready.clone() writable=writable.clone()}
   task=par.go(run,(worker,query.clone())) !thread:
-   start.as_mut().failed=true
+   ready.as_ref().shutdown()
    start.close()
    return 1
   tasks.push(task)
@@ -317,3 +327,45 @@ main() int uses io alloc sync panic:
  for i..tasks.len:
   if !tasks[i].join(): return 1
  0
+
+test "a busy worker can join a listing but must stop at cancellation":
+ dir=fs.temp_dir_new("qq-search-")?
+ defer: _=fs.remove_all(dir)
+ path=str.buf_from(dir)
+ path.push("/one")
+ fs.write_all(path,"match")?
+ path.push("more")
+ fs.write_all(path,"match")?
+ entries=fs.list_dir(dir)?
+ list=par.shared(Listing{folder=Folder{name=str.buf_from(dir)} =entries cursor=sync.atomic(1)})
+ lanes=vec.new<Lane>()
+ for i..2: lanes.push(Lane{})
+ work=par.shared_lock(Work{=lanes pending=2})
+ ready=par.shared(sync.chan<byte>(2))
+ owner=Worker{parallel=true work=work.clone() ready=ready.clone()}
+ worker=Worker{id=1 parallel=true =work =ready}
+ batch=vec.new<Folder>()
+ owner.publish(&batch,list.clone())
+ // Both workers were busy. The second can join when its own job ends.
+ assert(worker.ready.as_ref().try_recv()==none)
+ guard=worker.work.lock()
+ assert(guard.as_mut().lanes[0].open!=none)
+ guard.close()
+ task=worker.next(true) else fail handoff
+ assert(list.as_ref().cursor.load()==2)
+ guard=worker.work.lock()
+ assert(guard.as_mut().pending==2)
+ guard.close()
+ batch.push(Folder{name=str.buf_from(dir)})
+ owner.publish(&batch,none)
+ assert(worker.ready.as_ref().try_send(1))
+ worker.ready.as_ref().shutdown()
+ q=Query{needle=str.buf_from("match")}
+ wide=lines.matcher(&q.pattern)
+ block=vec.zeros<byte>(64)
+ walk Traversal
+ stopped=false
+ walk.visit(&worker,task,&block,&wide,&q) !io: stopped=true
+ assert(stopped&&worker.output.len==0)
+ assert(worker.next(false)==none)
+ assert(worker.ready.as_ref().try_recv()==1)
