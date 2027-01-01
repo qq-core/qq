@@ -454,6 +454,13 @@ checked_mod_i64(a,b int) ?int: if b==0||(a==(_SIGN as int)&&b==-1): none else: a
 checked_mul_i64(a,b int) ?int:
  ua=abs_i(a);ub=abs_i(b);if umulh(ua,ub)!=0: return none
  p=ua*ub;if (a<0)!=(b<0): (if p>_SIGN: none else: (0-p) as int) else: (if p>=_SIGN: none else: p as int)
+_limit_i64(sign int) int: if sign<0: _SIGN as int else: (_SIGN-1) as int
+/// Returns the sum clamped to the signed 64-bit range.
+saturating_add_i64(a,b int) int: checked_add_i64(a,b) ??_limit_i64(a)
+/// Returns the difference clamped to the signed 64-bit range.
+saturating_sub_i64(a,b int) int: checked_sub_i64(a,b) ??_limit_i64(a)
+/// Returns the product clamped to the signed 64-bit range.
+saturating_mul_i64(a,b int) int: checked_mul_i64(a,b) ??_limit_i64(a^b)
 
 test "math basics and bitwise":
  assert(min_u(3,7)==3&&max_u(3,7)==7&&clamp_u(99,10,20)==20&&clamp_u(5,10,20)==10&&clamp_u64(15,10,20)==15)
