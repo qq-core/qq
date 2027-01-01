@@ -154,54 +154,56 @@ Conn.close() uses io alloc {keep_alive=false;rbuf.close();stream.close()}
 /// A body over `max_body` returns `limit` and ends keep-alive. The reader doesn't drain the body.
 /// You can send a 413 before closing. Use `write_head` if `head_on_limit` is true.
 /// Only a parsed HEAD request over the body limit sets `head_on_limit` to true.
+/// Use `read_req_keepalive` with `line_on_limit` to keep the method and target on a body limit.
 Conn.read_req(max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  raw_query bool=false,ready uint=0,
  max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
- conn.check_read(self,read_timeout_ms,max_head,head_on_limit)?
- ready&=net.POLL_IN|net.POLL_HUP|net.POLL_ERR
- if rbuf.len==0&&ready==0: ready=conn.wait_request(&stream,idle_timeout_ms)?
- _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
+ read_req_keepalive(self,max_body,idle_timeout_ms,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
 
 /// Like `read_req`, with an idle wait that returns `canceled` on a wake before consuming any socket bytes.
 /// Pass an empty poller from `net.poller_with_waker()`. On POSIX, `signal.install()` also enables shutdown wakes.
 /// When a wait reports both a wake and a ready socket, the wake takes precedence.
 /// Buffered bytes skip the wait and leave a queued wake pending.
 /// After the first bytes, `read_timeout_ms` bounds the request. Expiry returns `net` and ends reuse.
+/// `line_on_limit` works as in `read_req_keepalive` and is cleared even on a wake.
 Conn.read_req_wakeable(p *net.Poller,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,raw_query bool=false,max_head uint=_http_head.MAX_BYTES,
- head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout|canceled uses alloc io net:
- conn.check_read(self,read_timeout_ms,max_head,head_on_limit)?
+ head_on_limit ?*bool=none,line_on_limit ?*str.Buf=none) Req!net|badhttp|limit|eof|timeout|canceled uses alloc io net:
+ conn.check_read(self,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
  p.len()==0 else net
  ready=if rbuf.len==0: conn.wait_wakeable(p,fd(),idle_timeout_ms)? else: 0
- _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
+ _read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
 
 Conn._read_ready(max_body uint,read_timeout_ms int,raw_query bool,ready,max_head uint,
- head_on_limit ?*bool) Req!net|badhttp|limit|eof uses alloc io net:
+ head_on_limit ?*bool,line_on_limit ?*str.Buf) Req!net|badhttp|limit|eof uses alloc io net:
  dl=net.deadline_after(read_timeout_ms)?
  // Once framing starts, only a complete message can permit reuse.
  keep_alive=false
- raw,hs,h,_=http_frame.read_tcp(&stream,&rbuf,max_body,http_frame.REQUEST,dl,ready,raw_query,max_head,head_on_limit)?
- req=_request(raw,hs,h)
- keep_alive=req.should_keep_alive()
- req
+ raw,hs,h,_=http_frame.read_tcp(&stream,&rbuf,max_body,http_frame.REQUEST,dl,ready,
+  raw_query,max_head,head_on_limit,line_on_limit)?
+ keep_alive=http_host.options_allow_reuse(raw.as_str(),&hs,!h.http10)
+ _request(raw,hs,h)
 
-pkg Conn.read_step(state *http_frame.RequestFrame,
- head_on_limit ?*bool) Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
- if head=head_on_limit: *head=false
+pkg Conn.read_step(state *http_frame.RequestFrame) Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
  is_open() else net
  keep_alive=false
- raw,hs,h=state.next(&stream,&rbuf,head_on_limit) !wouldblock {keep_alive=true;fail wouldblock} ?
- req=_request(raw,hs,h)
- keep_alive=req.should_keep_alive()
- req
+ raw,hs,h=state.next(&stream,&rbuf) !wouldblock {keep_alive=true;fail wouldblock} ?
+ keep_alive=http_host.options_allow_reuse(raw.as_str(),&hs,!h.http10)
+ _request(raw,hs,h)
 
 /// Same as `Conn.read_req`, including its strict default for query escapes.
+/// On any body limit, `line_on_limit` receives the method, one space and the target with its query.
+/// Every read clears this buffer first. Split the result with `str.split_once(line.as_str()," ")`.
 read_req_keepalive(c *Conn,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  raw_query bool=false,ready uint=0,
- max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
- c.read_req(max_body,idle_timeout_ms,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
+ max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none,
+ line_on_limit ?*str.Buf=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
+ conn.check_read(c,read_timeout_ms,max_head,head_on_limit,line_on_limit)?
+ ready&=net.POLL_IN|net.POLL_HUP|net.POLL_ERR
+ if c.rbuf.len==0&&ready==0: ready=conn.wait_request(&c.stream,idle_timeout_ms)?
+ c._read_ready(max_body,read_timeout_ms,raw_query,ready,max_head,head_on_limit,line_on_limit)?
 pkg Conn.shutdown_write_step()!net uses net: stream.shutdown_write()?
 pkg Conn.discard_step(buf bytes) uint!net|wouldblock uses io {rbuf.clear();stream.try_read_into(buf)?}
 

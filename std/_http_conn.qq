@@ -9,8 +9,13 @@ import std/_http_write as write
 
 pkg is_open(stream const *net.TcpStream) bool: stream.open&&stream.fd>=0
 
-pkg check_read(c const *http.Conn,read_timeout_ms int,max_head uint,head_on_limit ?*bool)!net|limit:
+_clear_limit(head_on_limit ?*bool,line_on_limit ?*str.Buf):
  if head=head_on_limit: *head=false
+ if line=line_on_limit: line.clear()
+
+pkg check_read(c const *http.Conn,read_timeout_ms int,max_head uint,head_on_limit ?*bool,
+ line_on_limit ?*str.Buf=none)!net|limit:
+ _clear_limit(head_on_limit,line_on_limit)
  1<=max_head<=_http_head.MAX_BYTES else limit
  c.is_open()&&1<=read_timeout_ms<=net.MAX_IO_TIMEOUT_MS else net
 
@@ -47,7 +52,7 @@ pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,e
 enum _Reply: ready,closing,draining,failed
 
 /// Reads HTTP/1.1 requests and sends final responses without waiting for socket readiness.
-/// Read requests only through `try_read`. Drain buffered requests before waiting for more input.
+/// Use `try_read` or `try_read_with_line`. Drain buffered requests before waiting for more input.
 /// Errors keep the descriptor open so you can unregister it before dropping the reader.
 struct ReqReader:
  _conn http.Conn
@@ -81,11 +86,19 @@ ReqReader.deadline() ?uint:
 /// Returns one complete request. On `wouldblock`, wait for `events()` or the deadline and call again.
 /// Partial requests and unsent bytes of a 100 Continue response stay with this reader.
 /// Any other error ends reuse. On a body limit you can still reply. Use `try_write_head` if `head_on_limit` is true.
+/// Use `try_read_with_line` to keep the method and target on a body limit.
 ReqReader.try_read(head_on_limit ?*bool=none) http.Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io net:
- if _reply.len!=0:
-  if head=head_on_limit: *head=false
-  fail wouldblock
- _conn.read_step(&_state,head_on_limit)?
+ try_read_with_line(none,head_on_limit)?
+
+/// Like `try_read`. Clears the buffer on every call and stores the method, a space and the target on a body limit.
+ReqReader.try_read_with_line(line_on_limit ?*str.Buf,
+ head_on_limit ?*bool=none) http.Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io net:
+ _clear_limit(head_on_limit,line_on_limit)
+ if _reply.len!=0: fail wouldblock
+ _conn.read_step(&_state) !limit {
+  _state.h.record_limit(_state.raw.as_str(),head_on_limit,line_on_limit)
+  fail limit
+ } ?
 
 /// Start a final response with status 200 or above. On `wouldblock` the reader owns the unsent bytes and the caller may
 /// reuse its buffers. Wait for `events()` or `deadline()` and call `try_flush` before reading or replying again.

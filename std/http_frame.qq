@@ -13,7 +13,7 @@ pkg response_kind(head,connect bool) uint: if head: HEAD elif connect: CONNECT e
 
 pkg struct Head:
  status,sp1,sp2,boff,cl uint
- has_cl,is_ch,tunnel bool
+ has_cl,is_ch,tunnel,http10 bool
 
 struct RState:
  got_hdr,close_delim,is_ch,in_tr,keep_alive,forbid_content,raw_query bool
@@ -223,11 +223,14 @@ pkg struct RequestFrame:
 pkg request_frame(max_body,max_head uint,timeout_ms int,raw_query bool) RequestFrame:
  RequestFrame{=max_body =max_head =timeout_ms =raw_query}
 
-RequestFrame._advance(prev uint,tail *str.Buf,head_on_limit ?*bool) bool!badhttp|limit uses alloc:
+// Only a parsed request can reach a body limit. Its start line is still in the frame.
+pkg Head.record_limit(s str,head_on_limit ?*bool,line_on_limit ?*str.Buf) uses alloc:
+ if head=head_on_limit: *head=s[..sp1]=="HEAD"
+ if line=line_on_limit: line.push(s[..sp2])
+
+RequestFrame._advance(prev uint,tail *str.Buf) bool!badhttp|limit uses alloc:
  rc=_rstate_step(&st,&raw,prev,max_body,REQUEST,&hs,&h)
- if rc==ELIMIT:
-  if head=head_on_limit: *head=raw.as_str()[..h.sp1]=="HEAD"
-  fail limit
+ if rc==ELIMIT: fail limit
  if rc==OK:
   _stream_finish(&raw,&st,tail)
   return true
@@ -235,8 +238,8 @@ RequestFrame._advance(prev uint,tail *str.Buf,head_on_limit ?*bool) bool!badhttp
  if _take_continue(&st,h,&hs,&raw,&check_expect): pending=_http_head.CONTINUE_RESPONSE.len
  false
 
-pkg RequestFrame.next(stream *net.TcpStream,carry *str.Buf,head_on_limit ?*bool) (str.Buf,
- vec.Vec<http.Header>,Head)!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
+pkg RequestFrame.next(stream *net.TcpStream,carry *str.Buf) (str.Buf,vec.Vec<http.Header>,
+ Head)!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
  start=dl==0
  if start:
   st=_rstate_new(max_body,true,true,raw_query,max_head)
@@ -263,14 +266,15 @@ pkg RequestFrame.next(stream *net.TcpStream,carry *str.Buf,head_on_limit ?*bool)
   if start:
    dl=net.deadline_after(timeout_ms)?
    start=false
-  if _advance(prev,carry,head_on_limit)?:
+  if _advance(prev,carry)?:
    dl=0
    return (raw.take(),hs.take(),h)
 
 /// Reads one message. Persistent connections keep any extra bytes in `rbuf`.
 pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
  raw_query bool=false,max_head uint=_http_head.MAX_BYTES,
- head_on_limit ?*bool=none) (str.Buf,vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
+ head_on_limit ?*bool=none,line_on_limit ?*str.Buf=none) (str.Buf,vec.Vec<http.Header>,
+ Head,bool)!net|badhttp|limit|eof uses alloc io net:
  raw=if b=rbuf: b.take() else: str.buf_new()
  hs=vec.new<http.Header>();h=Head{}
  st=_rstate_new(max_body,kind==HEAD||kind==REQUEST,kind==REQUEST||rbuf!=none,raw_query,max_head)
@@ -293,7 +297,7 @@ pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
    raw.push(tmp[..r] as str)
    rc=_rstate_step(&st,&raw,prev,max_body,kind,&hs,&h)
  if rc==ELIMIT:
-  if head=head_on_limit: *head=kind==REQUEST&&raw.as_str()[..h.sp1]=="HEAD"
+  if kind==REQUEST: h.record_limit(raw.as_str(),head_on_limit,line_on_limit)
   fail limit
  rc==OK else badhttp
  _stream_finish(&raw,&st,rbuf)

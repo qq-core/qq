@@ -34,22 +34,51 @@ test "A parsed HEAD request keeps its method when the body limit ends reuse":
   for framing in ["Content-Length: 4\r\n\r\ndata","Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n0\r\n\r\n"]:
    cli=http.connect_keepalive("127.0.0.1",port)?
    srv=sv.accept_conn()?
-   wire=str.buf_from(method);wire.push(" / HTTP/1.1\r\nHost: localhost\r\n");wire.push(framing)
+   wire=str.buf_from(method);wire.push(" /a?b=%2F HTTP/1.1\r\nHost: localhost\r\n");wire.push(framing)
    _=cli.write_raw(wire.as_str(),2000)?
    head=true;limited=false
-   _=srv.read_req(3,2000,2000,max_head=0,head_on_limit=&head) !limit {limited=true;http.Req{}}
-   assert(limited&&!head&&srv.is_open())
+   line=str.buf_from("stale")
+   _=http.read_req_keepalive(&srv,3,2000,2000,max_head=0,head_on_limit=&head,line_on_limit=&line) !limit {limited=true;http.Req{}}
+   assert(limited&&!head&&line.len==0&&srv.is_open())
    limited=false
-   _=http.read_req_keepalive(&srv,3,2000,2000,head_on_limit=&head) !limit {limited=true;http.Req{}}
-   assert(limited&&!srv.is_open())
+   _=http.read_req_keepalive(&srv,3,2000,2000,head_on_limit=&head,line_on_limit=&line) !limit:
+    limited=true
+    http.Req{}
+   assert(limited&&head==(method=="HEAD")&&!srv.is_open())
    if head: srv.write_head(400,"",false,content_length=2,timeout_ms=2000)?
    else: srv.write_resp(400,"application/json","{}",false,2000)?
    srv.close()
+   let verb,target=str.split_once(line.as_str()," ") else: trap()
+   assert(verb==method&&target=="/a?b=%2F")
    res=cli.read_resp(2,method=="HEAD",2000)?
    assert(res.status==400&&res.header("Content-Length")=="2")
    assert(res.body()==(if method=="HEAD": "" else: "{}"))
    tail byte[1]
    assert(cli.read_raw(tail[..],2000)?==0)
+
+test "Both request readers agree with the request on connection reuse":
+ sv=http.serve_listen("127.0.0.1",0)?
+ port=sv.port()?
+ reuse=[false,true,false,false,false,true,true]
+ for i,suffix in ["1.0","1.0\r\nConnection: , keep-alive,",
+  "1.1\r\nHost: h\r\nConnection: close\r\nConnection: keep-alive",
+  "1.1\r\nHost: h\r\nConnection: keep-alive\r\nConnection:","1.1\r\nHost: h\r\nConnection: keep-alive close",
+  "1.1\r\nHost: h\r\nConnection: closed","1.1\r\nHost: h\r\nCollection: close"]:
+  wire=f"GET /HTTP/1.0 HTTP/{suffix}\r\n\r\n"
+  for incremental in [false,true]:
+   cli=http.connect_keepalive("127.0.0.1",port,2000)?
+   srv=sv.accept_conn()?
+   _=cli.write_raw(wire.as_str(),2000)?
+   if incremental:
+    r=http.req_reader(srv,0,2000)?
+    while true:
+     assert(r.conn().poll_read(2000))
+     req=r.try_read() !wouldblock: continue
+     assert(req.should_keep_alive()==reuse[i]&&r.conn().is_open()==reuse[i])
+     break
+   else:
+    req=srv.read_req(0,2000,2000)?
+    assert(req.should_keep_alive()==reuse[i]&&srv.is_open()==reuse[i])
 
 test "HEAD framing omits unknown lengths and preserves transfer metadata":
  sv=http.serve_listen("127.0.0.1",0)?
@@ -94,8 +123,10 @@ test "A blocked response owns its suffix until the next pipelined request can ru
  body.push(wire.as_str()[..65536])
  _=cli.write_raw("HEAD /next HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n",2000)?
  assert(r.conn().poll_read(2000))
- blocked=false
- _=r.try_read() !wouldblock {blocked=true;http.Req{}}
+ blocked=false;head=true
+ line=str.buf_from("stale")
+ _=r.try_read_with_line(&line,&head) !wouldblock {blocked=true;http.Req{}}
+ assert(!head&&line.len==0)
  rejected=false
  r.try_write_head(200,"",false,1) !net: rejected=true
  assert(blocked&&rejected&&r.deadline()==end)
@@ -111,9 +142,9 @@ test "A blocked response owns its suffix until the next pipelined request can ru
    assert(n>0&&buf[..n] as str==wire.as_str()[off..off+n])
    off+=n
  assert(r.deadline()==none&&r.events()==net.POLL_IN)
- head=false;limited=false
- _=r.try_read(&head) !limit {limited=true;http.Req{}}
- assert(head&&limited&&!r.conn().is_open())
+ limited=false
+ _=r.try_read_with_line(&line,&head) !limit {limited=true;http.Req{}}
+ assert(head&&limited&&line.as_str()=="HEAD /next"&&!r.conn().is_open())
  r.try_write_head(413,"",true,70_000,2000)?
  err=cli.read_resp(0,true,2000)?
  assert(err.status==413&&err.header("Content-Length")=="70000"&&!err.should_keep_alive())

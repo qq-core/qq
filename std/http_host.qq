@@ -176,12 +176,16 @@ pkg connection(keep, upgrade bool) str:
 pkg eval_keep_alive(raw const *str.Buf, hs const *vec.Vec<http.Header>, is_req bool,
  status uint = 0, is_head bool = false) bool:
  if !is_req && (status == 101 || (!is_head && _is_close_delim(raw, hs, status))): return false
- s = raw.as_str()
- keep = false
+ options_allow_reuse(raw.as_str(),hs,!_is_http10_raw(raw,hs,is_req))
+
+pkg options_allow_reuse(s str,hs const *vec.Vec<http.Header>,keep bool) bool:
  for h in hs:
   if h.name_len != 10 || (s[h.name_off] | 32) != 'c': continue
   if !str.eq_ignore_ascii(s[h.name_off..h.name_off + 10], "connection"): continue
   i = h.val_off; end = i + h.val_len
+  if h.val_len==10&&str.eq_ignore_ascii(s[i..end],"keep-alive"):
+   keep=true
+   continue
   count = 0
   while i < end:
    while i < end && (s[i] in ',', ' ', '\t'): i++
@@ -194,7 +198,7 @@ pkg eval_keep_alive(raw const *str.Buf, hs const *vec.Vec<http.Header>, is_req b
    while i < end && (s[i] in ' ', '\t'): i++
    if i < end && s[i] != ',': return false
   if count == 0: return false
- keep || !_is_http10_raw(raw, hs, is_req)
+ keep
 
 test "Host authority grammar accepts empty ports and rejects malformed ports":
  for s in ["example.com", "example.com:", "example.com:80", "example.com:00000080", "example.com:65535", "[::1]", "[::1]:", "[::1]:8080", "[2001:db8::ffff:192.0.2.128]", "[v1.a:b]", "a%41.example", "a!$&'()*+,;=._~-"]:
