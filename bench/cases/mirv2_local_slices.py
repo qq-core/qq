@@ -141,13 +141,93 @@ main() int:
 main() int: read(2)
 """, 1, 2, None, 5
 
-
-LOCAL_DECLINES = {
-    "rebound_slice": """main() int:
+    yield "rebound_slice", """main() int:
  a int[3]=[5,7,11]
  window const []int=a[0..1]
  window=a[1..3]
  window[1]
+""", 11, 1, None, None
+
+    yield "rebound_branch", """step(xs const []int,change bool) int:
+ v=xs[0..1]
+ old=v
+ if change: v=xs[1..3]
+ v[0]+old[0]+(v.len as int)
+
+main() int:
+ a int[3]=[7,13,23]
+ step(a[..],false)+2*step(a[..],true)
+""", 59, 2, None, None
+
+    yield "rebound_loop", """step(xs const []int) int:
+ v=xs[..]
+ sum int=0
+ while v.len!=0:
+  sum+=v[0]
+  v=v[1..]
+ sum
+
+main() int:
+ a int[3]=[7,13,23]
+ step(a[..])
+""", 43, 2, None, None
+
+    yield "rebound_mutable", """write(xs []int) int:
+ v=xs[..]
+ v=v[1..]
+ v[0]+=3
+ v=xs
+ v[0]+=5
+ v.len as int
+
+main() int:
+ a int[3]=[7,13,23]
+ n=write(a[..])
+ n+2*a[0]+a[1]
+""", 43, 2, None, None
+
+    yield "rebound_projection", """read(i uint) int:
+ rows int[3][2]=[[3,5,7],[11,13,17]]
+ v=rows[i][..]
+ i=1
+ if i==1: v=v[1..]
+ v[0]+v[1]
+
+main() int: read(0)
+""", 12, 2, None, None
+
+    yield "rebound_unused", """step(xs const []int,n uint) int:
+ v=xs[1..]
+ v=v[..n]
+ 0
+
+main() int:
+ a int[3]
+ step(a[..],3)
+""", 1, 2, None, 5
+
+
+LOCAL_DECLINES = {
+    "rebound_root": """main() int:
+ a int[3]=[5,7,11]
+ b int[3]=[13,17,19]
+ window const []int=a[0..1]
+ window=b[1..3]
+ window[1]
+""",
+    "rebound_row": """main() int:
+ a int[3][2]=[[5,7,11],[13,17,19]]
+ window const []int=a[0][0..1]
+ window=a[1][1..3]
+ window[1]
+""",
+    "rebound_field": """struct Pair: a int[2], b int[2]
+
+main() int:
+ x=Pair{a=[5,7] b=[11,13]}
+ v=x.a[..]
+ v=x.b[1..]
+ v[0]
 """,
     "escaping_local": """keep(a const []int) const []int:
  window=a

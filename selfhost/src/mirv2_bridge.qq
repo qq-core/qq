@@ -241,7 +241,10 @@ Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  if st.kind==SK_ASSIGN&&sm.einfo[dst_id].rk==RK_GLOBAL:
   return mirv2_bridge_global.assign(self,dst_id,op,rhs_id,loc)
  ty=scalar(sm.einfo[dst_id].ty)
- if ty==types.VOID: return op==AO_SET&&mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
+ if ty==types.VOID:
+  if op!=AO_SET: return false
+  if sm.is_slice_like(sm.einfo[dst_id].ty): return mirv2_bridge_array.rebind(self,dst_id,rhs_id,loc)
+  return mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
  // Check all destination projections before evaluating the right-hand side.
  original=assignment_place(dst_id) else: return false
  top=mirv2_bridge_record.retain(self,original)

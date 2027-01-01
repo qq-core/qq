@@ -114,6 +114,30 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  b.view_locals.push(binding)
  true
 
+// Keep the backing place fixed across branches. Each alias owns its bounds.
+// Different fields or indices can share a root without naming the same array.
+pkg rebind(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem:
+ row=_find_local(b,left) else: return false
+ saved=b.view_locals[row]
+ if saved.lo==NO: return false
+ live=b.initialized.len
+ view=slice_view(b,right,loc,whole=true) else: return false
+ before=saved.view
+ a=b.m.views[b.m.code[before.id].x]
+ c=b.m.views[b.m.code[view.id].x]
+ if a.root!=c.root||a.formal!=c.formal||a.element!=c.element: return false
+ if (before.home==NO)!=(view.home==NO): return false
+ if before.home!=NO&&!mirv2_bridge_boundary.same_window(b.m,before.origin,view.origin): return false
+ lo,hi=(view.lo,view.hi)
+ if lo==NO:
+  lo=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 =loc})
+  hi=view_length(b,view.id,loc)
+ b.store_slot(saved.lo,lo,loc)
+ b.store_slot(saved.hi,hi,loc)
+ b.initialized.len=live
+ b.view_locals[row].block=NO
+ true
+
 pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false,write bool=false) ?ViewAt uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
