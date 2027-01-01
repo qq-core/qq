@@ -58,10 +58,16 @@ pkg declare_records(b *str.Buf,sm const *Sema,ids const []uint,names const []str
   else {b.push("typedef struct ");b.push(nm);b.push_byte(' ');b.push(nm);b.push(";\n")}
  if ids.len > 0: b.push_byte('\n')
 
+// GNU modes define these names before including the header. Rename
+// local identifiers, but keep exported functions and opaque tags intact.
+pkg predefined(name str) bool: name in "linux","unix","i386"
+
+pkg macro(b *str.Buf,name str,save bool) uses alloc:
+ b.push(if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
+ b.push(name);b.push("\")\n")
+ if save {b.push("#undef ");b.push(name);b.push_byte('\n')}
+
 pkg opaque_macros(b *str.Buf,sm const *Sema,ids const []uint,save bool) uses alloc:
  for sid in ids:
   st=sm.structs[sid]
-  if !st.is_opaque: continue
-  b.push(if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
-  b.push(st.name);b.push("\")\n")
-  if save {b.push("#undef ");b.push(st.name);b.push_byte('\n')}
+  if st.is_opaque: macro(b,st.name,save)

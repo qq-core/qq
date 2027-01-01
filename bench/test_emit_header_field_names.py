@@ -23,6 +23,9 @@ later_size(x const *later.Buf) uint: x.n
 last_size(x const *last.Buf) uint: x.n
 struct MacroFields: UINT64_MAX byte, value uint, UINT8_C uint
 roundtrip(input MacroFields) MacroFields: input
+struct Platforms: linux,unix,qqf_0 int
+platforms(linux,unix int) Platforms: Platforms{linux,unix,11}
+i386(n int) int: n+3
 struct Item: value int
 struct Pair:
  Item Item
@@ -87,6 +90,8 @@ int main(void) {
     MacroFields input = {3, 7, 11};
     MacroFields output = roundtrip(input);
     if (output.qqf_0 != 3 || output.value != 7 || output.qqf_2 != 11) return 2;
+    Platforms os = platforms(3, 7);
+    if (os.qqf_0_ != 3 || os.qqf_1 != 7 || os.qqf_2 != 11) return 7;
     Pair pair = make_pair(3, 7, 11);
     if (pair.Item.value != 3 || pair.rest[1].value != 11 || pair_values(pair) != 1173) return 3;
     Ref ref = {&pair.Item, &pair.rest[0]};
@@ -98,7 +103,7 @@ int main(void) {
     if (view.qq_slice_u8.len != 3 || view.qq_bytes.len != 2 || byte_values(view) != 23) return 6;
     ptr element = {29};
     qq_cslice_ptr slice = {&element, 1};
-    return slice.ptr->value != 29 || slice_value(slice) != 29 || QQ_ABI_TYPE(41) != 42;
+    return slice.ptr->value != 29 || slice_value(slice) != 29 || QQ_ABI_TYPE(41) != 42 || i386(8) != 11;
 }
 """
 
@@ -115,7 +120,7 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
     if not header.exists():
         raise SystemExit(f"{qq.name} did not emit {header.name}")
     contents = header.read_text(encoding="utf-8")
-    for field in ("UINT64_MAX", "UINT8_C"):
+    for field in ("UINT64_MAX", "UINT8_C", "linux", "unix"):
         if f"/* qq field {field} */" not in contents:
             raise SystemExit(f"{qq.name} header omitted source field {field}:\n{contents}")
     for compiler, standard in compilers:
@@ -132,14 +137,18 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
                 '}\nusing namespace bindings;\n',
             ))
         flags = [compiler, f"-std={standard}", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
+        # Exercise predefined identifiers even on hosts with strict defaults.
+        override = "#undef linux\n#undef unix\n#undef i386\n#define linux 31\n#define unix 37\n#define i386 41\n"
+        check = "#if linux != 31 || unix != 37 || i386 != 41\n#error changed platform macros\n#endif\n#undef i386\n"
         for scope, preamble in includes:
-            consumer.write_text(CALLER_MACRO + preamble + CHECK_CALLER_MACRO + CONSUMER, encoding="utf-8")
+            text = CALLER_MACRO + override + preamble + CHECK_CALLER_MACRO + check + CONSUMER
+            consumer.write_text(text, encoding="utf-8")
             syntax = subprocess.run(
                 [*flags, "-fsyntax-only", str(consumer)], cwd=root, text=True, capture_output=True, timeout=30,
             )
             if syntax.returncode != 0:
                 raise SystemExit(f"{compiler} did not preserve the caller macro {scope}: {syntax.stderr}")
-            consumer.write_text(preamble + CONSUMER, encoding="utf-8")
+            consumer.write_text(preamble + "#undef i386\n" + CONSUMER, encoding="utf-8")
             linked = subprocess.run(
                 [*flags, str(consumer), str(out), "-lm", "-o", str(executable)],
                 cwd=root, text=True, capture_output=True, timeout=30,

@@ -76,8 +76,10 @@ pkg bad_name(s str) bool: c_keyword(s) || _is_c_reserved(s)
 pkg reserved_ty(s str) bool:
  s == "qq_str" || s == "qq_bytes" || str.starts_with(s, "qq_slice_") || str.starts_with(s, "qq_cslice_") || str.starts_with(s, "qqt_") || str.starts_with(s, "qqs_") || str.starts_with(s, "qqsl_") || str.starts_with(s, "qqa_") || str.starts_with(s, "qqo_") || str.starts_with(s, "qqe_") || str.starts_with(s, "qqf_") || str.starts_with(s, "qqg_") || str.starts_with(s, "qqr_")
 
+_c_local(s str) bool: !bad_name(s)&&!c_hdr_guard.predefined(s)
+
 _c_param(p const *AbiPlan, sp *Pool, s str, idx uint) str uses alloc mem:
- if s.len > 0 && !bad_name(s) && !reserved_ty(s) && (p.used_sn.get(s) ?? 0) == 0 && !str.starts_with(s, "qqp_"): return s
+ if s.len>0&&_c_local(s)&&!reserved_ty(s)&&(p.used_sn.get(s) ??0)==0&&!str.starts_with(s,"qqp_"): return s
  name=join_u(sp,"qqp_",idx)
  while (p.used_sn.get(name) ?? 0) != 0: name=join2(sp,name,"_")
  name
@@ -85,7 +87,7 @@ _c_param(p const *AbiPlan, sp *Pool, s str, idx uint) str uses alloc mem:
 _push_c_field_name(sm const *Sema, sid, fi uint, b *str.Buf) uses alloc:
  si = sm.structs[sid]
  name = sm.sfields[si.f_s + fi].name
- if !bad_name(name) && !str.starts_with(name, "__qq") && !str.starts_with(name, "qqf_") && !str.starts_with(name, "_qq_pad"):
+ if _c_local(name)&&!str.starts_with(name,"__qq")&&!str.starts_with(name,"qqf_")&&!str.starts_with(name,"_qq_pad"):
   b.push(name); return
  start = b.len
  b.push("qqf_"); b.push_u64(fi)
@@ -109,7 +111,7 @@ _assign_sname(c *_PlanCtx, sid uint) uses alloc mem:
   prefix=join_u(sp,join3(sp,"std_",prefix[4..],"_"),suffix)
  base = c_hdr_guard.record_name(sp, prefix, si.name)
  c.s_names[sid] = base
- if !c.used_sn.has(base) && !_header_name_reserved(base): c.used_sn.set(base, sid + 1)
+ if !c.used_sn.has(base)&&!_header_name_reserved(base)&&!c_hdr_guard.predefined(base): c.used_sn.set(base,sid+1)
 
 _finish_sname(c *_PlanCtx, sid uint) uses alloc mem:
  if c.sm.structs[sid].is_opaque: return
@@ -359,7 +361,10 @@ emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
   "#ifdef QQ_API\nQQ_API\n#elif defined(_WIN32) && !defined(QQ_STATIC)\n__declspec(dllimport)\n#else\nextern\n#endif\n"
  else: "extern "
  for fid in p.fids:
-  alias=pe_exports.kernel(sm.fns[fid].name)
+  name=sm.fns[fid].name
+  alias=pe_exports.kernel(name)
+  protect=c_hdr_guard.predefined(name)
+  if protect: c_hdr_guard.macro(&b,name,true)
   if alias:
    c_hdr_win.begin_msvc(&b,is_dll)
    _forward(p,sm,fid,&b,"static __inline ")
@@ -367,6 +372,7 @@ emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
   _push_fn_sig(p,sm,fid,pfx,&b)
   if alias: c_hdr_win.static_label(&b,sm.fns[fid].name,p.win_prefix,is_dll)
   b.push(if alias: ";\n#endif\n" else: ";\n")
+  if protect: c_hdr_guard.macro(&b,sm.fns[fid].name,false)
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],false)
  if aliases: b.push("#pragma pop_macro(\"QQ_ABI_TYPE\")\n")
  b.push("\n#ifdef __cplusplus\n}\n#endif\n")
