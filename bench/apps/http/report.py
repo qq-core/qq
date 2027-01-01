@@ -83,15 +83,30 @@ def varied_counts(row):
     return counts
 
 
-def summarize(manifest, cfg, rows, *, after_first_replies=False):
+def paired_ratios(qq, selected):
+    # The same client issues the same number of requests to both servers.
+    # Pair by round before taking quartiles, even if the server order changed.
+    pairs = [(qq[row["id"][0]], row) for row in selected]
+    return {
+        "rps": ratio_spread((round(ref["span_s"] * 1e9), round(q["span_s"] * 1e9)) for q, ref in pairs),
+        "p99.9": ratio_spread((round(q["latency_us"]["p99.9"] * 1000), round(ref["latency_us"]["p99.9"] * 1000))
+                              for q, ref in pairs),
+    }
+
+
+def summarize(manifest, cfg, rows, *, after_first_replies=False, paired=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
             batches = [row for row in rows if row["id"][1:3] == [c, n]]
             unmatched = max_unmatched_requests(batches)
+            if paired:
+                qq = {row["id"][0]: row for row in batches if row["id"][-1] == "qq"}
             for name, arm in manifest["arms"].items():
                 selected = [row for row in batches if row["id"][-1] == name]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
+                if paired and name != "qq":
+                    result["qq_over_reference"] = paired_ratios(qq, selected)
                 if len(manifest["arms"]) > 1:
                     result["max_unmatched_requests"] = unmatched[name]
                 if cfg.get("profile") == "varied":
@@ -241,6 +256,17 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
              ([f'{row["max_unmatched_requests"]:,}'] if compare_mix else []) +
              [fmt(row, p, 1) for p in PERCENTILES] + tail)
     line()
+    paired = [row for row in results if "qq_over_reference" in row]
+    if paired:
+        line("Divide each qq measurement by the reference in the same round, then take the median and quartiles. "
+             "Throughput above 1 means more requests per second for qq. Latency below 1 means lower p99.9 for qq.")
+        line()
+        table(["Reference", "Workers", "C", "Requests/s ratio", "p99.9 ratio"])
+        for row in paired:
+            ratios = row["qq_over_reference"]
+            item([labels[row["name"]], row["workers"], row["connections"], fmt(ratios, "rps", 3),
+                  fmt(ratios, "p99.9", 3)])
+        line()
     if "window_ms" in cfg:
         first, stop = cfg["window_ms"]
         line("## Established-connection window")
@@ -397,10 +423,11 @@ def main():
                        after_first_replies=args.after_first_replies)
     cpu, note, memory_complete = check_isolation(parser, cfg, rows, required=args.require_isolation)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
-    results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
+    qualified = full and cpu != "missing" and memory_complete
+    results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies, paired=qualified))
     if args.json:
         status = "smoke" if cfg["smoke"] else "pilot"
-        if full and cpu != "missing" and memory_complete:
+        if qualified:
             status = "qualified"
         comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
                           servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu,

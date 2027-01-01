@@ -112,6 +112,33 @@ class FirstRepliesTest(unittest.TestCase):
 
 
 class ReportTest(unittest.TestCase):
+    def test_round_pairs_can_reverse_both_comparisons_of_batch_medians(self):
+        manifest = {"arms": {name: {"binary_sha256": name} for name in ("qq", "go")}}
+        cfg = dict(workers=[1], connections=[2], rounds=12)
+        sample = metrics(*batch(139))
+        sample.update(dict.fromkeys(RSS, 1024))
+        # Each pair shares a round. Store the two series in opposite orders.
+        rows = []
+        for name, series in (
+            ("go", [(1, 300)] * 6 + [(0.5, 150)] * 6),
+            ("qq", [(0.625, 180)] + [(1.25, 360)] * 5 + [(0.625, 180)] * 6),
+        ):
+            indices = range(12) if name == "qq" else reversed(range(12))
+            for i in indices:
+                span, tail = series[i]
+                row = dict(sample, id=[i, 2, 1, name], span_s=span, requests=120_000, hits=[120_000],
+                           latency_us=dict.fromkeys(sample["latency_us"], tail))
+                rows.append(row)
+        qq, go = summarize(manifest, cfg, rows, paired=True)
+        self.assertEqual((qq["rps"]["median"], go["rps"]["median"]), (192_000, 180_000))
+        self.assertEqual((qq["p99.9"]["median"], go["p99.9"]["median"]), (180, 225))
+        self.assertNotIn("qq_over_reference", qq)
+        ratios = go["qq_over_reference"]
+        for key, expected in (("rps", 0.8), ("p99.9", 1.2)):
+            self.assertEqual([ratios[key][k] for k in ("n", "q1", "median", "q3")], [12] + [expected] * 3)
+        for result in summarize(manifest, cfg, rows):
+            self.assertNotIn("qq_over_reference", result)
+
     def test_varied_counts_weight_encoded_bytes_per_batch(self):
         manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
         cfg = dict(workers=[1], connections=[2], rounds=2, profile="varied")
