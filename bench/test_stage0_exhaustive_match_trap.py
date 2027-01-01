@@ -46,6 +46,17 @@ main() uses io panic mem:
  print_u(pick(stop,inner,kind,&item).value)
 """
 
+SCALAR_RESULT = """choose(stop,side bool) RESULT uses panic ens ready:
+ if stop:
+  return match side:
+   true: trap()
+   false: trap()
+ ready=!stop
+ 7
+main() uses panic: _=choose(false,true)
+"""
+
+
 PARTIAL = """struct Pair: value, tag uint
 route(stop bool) uses io panic:
  defer: puts("cleanup")
@@ -191,6 +202,16 @@ def suite(compiler, target, cc, root, env):
 
     if target != "interp":
         return
+    # Only the live result reaches the postcondition, after ready is bound.
+    src = root / "scalar.qq"
+    for ty in ("uint", "?uint"):
+        src.write_text(SCALAR_RESULT.replace("RESULT", ty), encoding="utf-8")
+        result = run([compiler, "ir", "--no-opt", src], [], root, env)
+        instructions = [line.strip() for line in result.stdout.splitlines()]
+        if result.returncode or instructions.count("trap ens") != 1:
+            raise AssertionError((ty, result))
+    print("PASS terminating scalar match postconditions")
+
     src = root / "control.qq"
     for name, source, args, expected in (
         ("partial", PARTIAL, ["continue"], "cleanup\n9\n"),

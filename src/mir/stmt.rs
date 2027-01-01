@@ -204,8 +204,9 @@ impl Lowerer<'_> {
             if !self.terminated { self.emit_opt_return(value); }
         } else if let Some(value) = self.lower_expr_ok(e) {
             let types = &self.c.types;
-            if matches!(value, Val::Void) && et == types.void && !types.is_scalar(types.unwrap_opts(rt)) {
-                // A terminating match can leave a synthetic join with no aggregate value.
+            if matches!(value, Val::Void) && et == types.void && types.unwrap_opts(rt) != types.void {
+                // A void operand can only succeed for void or an optional wrapping it.
+                // A synthetic join after a terminating operand has no result to return.
                 self.terminate(Term::Unreachable);
             } else if let Some(cv) = self.coerce_ok(value, et, rt) {
                 self.emit_return_ok(Some(cv));
