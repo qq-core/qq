@@ -3,7 +3,7 @@ import types.*
 import signatures
 import storage: Storage
 import verify
-import verify_graph: Issue
+import verify_graph: Issue,Failure
 
 _structs(layout *Storage) (uint,uint) uses alloc:
  record=layout.record([U64]) else: return (0,0)
@@ -45,10 +45,7 @@ _reject_abi(
  m const *Mir,layout const *Storage,table const *signatures.Signatures,
  fid uint,issue Issue,block,at uint
 ) uses alloc:
- err=verify.check_body(m,table,fid,layout) else:
-  assert(false)
-  return
- assert(err.issue==issue&&err.block==block&&err.at==at)
+ assert(verify.check_body(m,table,fid,layout)==Failure{=issue =block =at})
 
 test "aggregate parameter copies and returns use ABI order and exact declaration types":
  use layout=Storage{}

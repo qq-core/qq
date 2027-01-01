@@ -3,17 +3,12 @@ import types.*
 import signatures: Signatures,SHARED,MUTABLE,BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
 import storage: Storage
 import verify
-import verify_graph: Issue
+import verify_graph: Issue,Failure
 
 _at() SourceLoc: SourceLoc{file=1 line=7 col=4}
 
 _reject(m const *Mir,table const *Signatures,layout ?const *Storage,issue Issue,at uint) uses alloc:
- failure=verify.check_body(m,table,0,layout) else:
-  assert(false)
-  return
- assert(failure.issue==issue)
- assert(failure.block==0)
- assert(failure.at==at)
+ assert(verify.check_body(m,table,0,layout)==Failure{=issue block=0 =at})
 
 test "borrow witnesses cover each borrowed ABI operand and permit shared aliases":
  use table=signatures.new(2)

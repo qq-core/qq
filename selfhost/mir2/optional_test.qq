@@ -3,13 +3,10 @@ import types.*
 import signatures
 import storage: Storage
 import verify
-import verify_graph: Issue
+import verify_graph: Issue,Failure
 
 _bad(m const *Mir,layout const *Storage,issue Issue,block,at uint) uses alloc:
- error=verify.check(m,layout) else:
-  assert(false)
-  return
- assert(error.issue==issue&&error.block==block&&error.at==at)
+ assert(verify.check(m,layout)==Failure{=issue =block =at})
 
 test "optional scalar payload precedes explicit arguments only on the present edge":
  use layout=Storage{}

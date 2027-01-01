@@ -1,7 +1,7 @@
 import ir.*
 import types.*
 import verify
-import verify_graph: Issue
+import verify_graph: Issue,Failure
 
 _dispatch() Mir uses alloc:
  m=Mir{result=U64}
@@ -30,10 +30,7 @@ _dispatch() Mir uses alloc:
  m
 
 _reject_switch(m const *Mir,issue Issue,block,at uint) uses alloc:
- result=verify.check(m) else:
-  assert(false)
-  return
- assert(result.issue==issue&&result.block==block&&result.at==at)
+ assert(verify.check(m)==Failure{=issue =block =at})
 
 test "integer switch keeps distinct parallel arguments on edges with the same target":
  use m=_dispatch()
