@@ -66,7 +66,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  elif k in EK_CHAINED,EK_IN: ty=numeric.comparisons(fc,id)
  elif k == EK_CAST:
   ty = mono.resolve_ty(fc.sm, fc.module, ex.a, fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report)
-  cbuiltin.check_cast(fc,&ex,ex.b,ty)
+  cbuiltin.check_cast(fc,id,&ex,ex.b,ty)
  elif k == EK_ADDROF:
   it = check_expr_m(fc, ex.a, NO, MODE_WRITE)
   forward.address_taken(fc,ex.a,it)

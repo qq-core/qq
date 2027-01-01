@@ -54,7 +54,9 @@ impl Checker<'_> {
             (facts.is_owning_expr(&self.types, &self.expr_ty, root) && self.fresh_base(arena, root, false, facts)).then_some(root)
         }).or_else(|| {
             let (lt, rt) = (self.expr_ty[lhs.0 as usize], self.expr_ty[rhs.0 as usize]);
-            if lt == NO_TY || rt == NO_TY || !self.is_str_cmp(lt, rt) { return None; }
+            if lt == NO_TY || rt == NO_TY { return None; }
+            let payload = |t| self.types.unwrap_opt(t).unwrap_or(t);
+            if !self.is_str_cmp(payload(lt), payload(rt)) { return None; }
             let parts = self.view_parts(arena, arg);
             self.fresh_owner_view(arena, parts, self.types.str_, false, facts).then_some(parts.1)
         })?;

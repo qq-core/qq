@@ -333,7 +333,74 @@ rows() Row[1]: [Row{}]
 """ + "".join(f"read{i}() {ty}:\n pad byte[{pad}]\n _=pad[0]\n {expr}\n" for i, (ty, expr) in enumerate(_FRAME_READS))
 
 
+_CAST_OWNER = """import std/str
+mut trace=0
+struct Text: data str.Buf
+Text.close() uses alloc state:
+ trace=trace*10+3
+ data.close()
+text() Text uses alloc: Text{str.buf_from("ab")}
+"""
+
+_CAST_INPUTS = _CAST_OWNER + """index(stop bool) uint!missing uses state:
+ trace=trace*10+2
+ if stop: fail missing
+ 1
+pick(s str,i uint) byte uses state:
+ trace=trace*10+6
+ s[i]
+read(stop bool) byte!missing uses alloc state:
+ pick(text().data as str,index(stop)?)
+main() int uses alloc state:
+ ch=read(false) !missing: return 1
+ if ch!='b'||trace!=263: return 2
+ trace=0
+ _=read(true) !missing: 'a'
+ if trace!=23: return 3
+ trace=0
+ if str(text().data).len!=2||trace!=3: return 4
+ trace=0
+ _=text().data as const []byte
+ if trace!=3: return 5
+ 0
+"""
+
+
 CASES = [
+    Case("owner_view_cast_escape", "temporal", "check", "err:E122", """import std/vec
+import std/str
+read() uint uses alloc:
+ v=vec.from([1,2]) as const []uint
+ s=str(str.buf_from("abc"))
+ opt=str.buf_from("abc") as ?str
+ v.len+s.len+(opt??"").len
+""", must_contain=(" view ", " temporary ", ".qq:4:", ".qq:5:", ".qq:6:"), min_count=3, selfhost_strict=True),
+    Case("owner_view_cast_cleanup", "temporal", "run", "pass", _CAST_INPUTS,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("owner_view_cast_present", "temporal", "run", "pass", _CAST_OWNER + """size(s ?str) ?uint: s?.len
+read() ?uint uses alloc state:
+ _=(text().data as ?str)?
+ if trace!=33: return 0
+ trace=0
+ ((text().data as str) as ?str)?.len
+other() str uses state:
+ trace=9
+ "x"
+main() int uses alloc state:
+ if (size(text().data as ?str)??0)!=2||trace!=3: return 1
+ if (read()??0)!=2||trace!=3: return 2
+ trace=0
+ if ((text().data as ?str)??other()).len!=2||trace!=3: return 3
+ trace=0
+ _=text().data as ?const []byte
+ _=(text().data as ?str)??other()
+ if trace!=33: return 4
+ trace=0
+ if (text().data as ?str)!=(text().data as ?str)||trace!=33: return 5
+ 0
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("owner_view_cast_effect", "temporal", "check", "err:E105",
+         _CAST_OWNER + "size() uint uses alloc: (text().data as str).len\n", selfhost_strict=True),
     Case(
         "for_method_temp_owner_f134",
         "temporal",

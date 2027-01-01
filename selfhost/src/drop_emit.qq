@@ -33,7 +33,8 @@ pkg bind_view(sm *Sema, fid, view, owner, cf uint) uint uses alloc mem:
    parent=ex.b
    continue
   if ex.a==owner {sm.ctx.exprs[parent].a=local;break}
-  assert((ex.kind in EK_FIELD,EK_INDEX,EK_SLICE,EK_DEREF,EK_CALL))
+  // A lifted slice keeps its owner on the left of the unwrap or fallback.
+  assert((ex.kind in EK_FIELD,EK_INDEX,EK_SLICE,EK_DEREF,EK_CALL,EK_TRY,EK_COALESCE))
   parent=ex.a
  view
 
@@ -45,7 +46,7 @@ pkg saved_left(sm const *Sema, p drop_plan.PendDrop) uint:
 pkg saved_compare_left(sm const *Sema,cmp,owner uint) uint:
  e=sm.ctx.exprs[cmp]
  if e.kind!=EK_BINARY: return NO
- rhs=safety_alias.store_base(sm.ctx,e.c)
+ rhs=view_coerce.slice_base(sm,e.c)
  if rhs==owner: return e.b
  if sm.ctx.exprs[rhs].kind==EK_CALL && sm.einfo[sm.ctx.exprs[rhs].a].rk==RK_METHOD: rhs=sm.ctx.exprs[sm.ctx.exprs[rhs].a].a
  if rhs==owner || view_coerce.field_root(sm,rhs)==owner || drop_array.indexed_root(sm,rhs)==owner: return e.b

@@ -32,9 +32,19 @@ impl Checker<'_> {
         })
     }
 
-    // Only standard view getters preserve the storage across a slice.
+    // Lifting an explicit slice always produces a present value. Its fallback cannot run.
     pub(super) fn slice_source(&self, arena: &Arena, id: ExprId) -> ExprId {
-        let source = Self::store_base(arena, id);
+        let lift = match *arena.get_expr(id).0 {
+            Expr::Try(inner) | Expr::Coalesce { lhs: inner, .. } => inner,
+            _ => id,
+        };
+        let slice = match *arena.get_expr(lift).0 {
+            Expr::Cast { inner, .. } if matches!(arena.get_expr(inner).0, Expr::Slice { .. })
+                && self.is_ty(lift, |t| matches!(t, Ty::Opt(ty) if *ty == self.expr_ty[inner.0 as usize]))
+                && (lift == id || self.expr_ty[id.0 as usize] == self.expr_ty[inner.0 as usize]) => inner,
+            _ => id,
+        };
+        let source = Self::store_base(arena, slice);
         if source == id { id } else { self.view_getter(source).unwrap_or(source) }
     }
 
@@ -68,7 +78,9 @@ impl Checker<'_> {
     // Comparisons hold the left view across the right operand. Membership
     // holds the subject across all items, releasing each item before the next.
     pub(super) fn byte_cleanup(&self, arena: &Arena, id: ExprId) -> Option<ExprId> {
-        if self.globals.is_empty() || self.drops.implicit.temps.is_empty() || !self.is_byte_cmp_ty(self.expr_ty[id.0 as usize]) { return None; }
+        let ty = self.expr_ty[id.0 as usize];
+        if self.globals.is_empty() || self.drops.implicit.temps.is_empty() || ty == NO_TY
+            || !self.is_byte_cmp_ty(self.types.unwrap_opt(ty).unwrap_or(ty)) { return None; }
         let mut owner = self.view_parts(arena, id).1;
         if owner == id && self.expr_ty[id.0 as usize] == self.types.str_
             && let Some(&ExprRes::MethodCall { recv, .. }) = self.expr_res.get(&id) { owner = recv; }
@@ -203,11 +215,11 @@ impl Checker<'_> {
         loop {
             let base = match *arena.get_expr(owner).0 {
                 Expr::Index { base, checked: false, .. } => base,
-                Expr::Slice { .. } => owner,
+                Expr::Slice { .. } | Expr::Cast { .. } | Expr::Coalesce { .. } | Expr::Try(_) => owner,
                 _ => break,
             };
             let source = self.slice_source(arena, base);
-            if source == base && !self.is_ty(base, |t| matches!(t, Ty::Array { .. })) { break; }
+            if source == base && (base == owner || !self.is_ty(base, |t| matches!(t, Ty::Array { .. }))) { break; }
             owner = self.field_root(arena, source);
         }
         if owner != root { return Some(owner); }

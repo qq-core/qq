@@ -34,7 +34,10 @@ pkg collect(sm *Sema,facts const *drop_fresh.Facts) uses alloc mem:
    _scope(sm,facts,&sites,id,if e.kind==EK_INDEX: e.a else: id)
   elif e.kind==EK_BINARY&&(e.a in BO_EQ,BO_NE)&&info.ty==T_BOOL:
    if e.b>=sm.einfo.len||e.c>=sm.einfo.len: continue
-   if !view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.b].ty)&&!view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.c].ty): continue
+   lt=sm.einfo[e.b].ty
+   rt=sm.einfo[e.c].ty
+   if lt==NO||rt==NO: continue
+   if !view_coerce.is_byte_cmp_ty(sm,sm.unwrap_opt(lt))&&!view_coerce.is_byte_cmp_ty(sm,sm.unwrap_opt(rt)): continue
    for side..2:
     if p=drop_compare.placement(sm,facts,id,side):
      if !p.scoped: continue

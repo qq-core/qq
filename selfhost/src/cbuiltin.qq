@@ -39,7 +39,7 @@ _check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
   return
  fc.eff|=EFF_MEM
 
-pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
+pkg check_cast(fc *chk.FnCtx,id uint,ex const *Expr,value,to uint) uses alloc mem io:
  sm=fc.sm
  is_iface=sm.is_iface(to)
  is_none=sm.is_opt(to)&&sm.ctx.exprs[value].kind==EK_NONE
@@ -50,16 +50,30 @@ pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot slice unaligned packed struct field")
   _check_cast_operand(fc,value,from,to)
  closure.store(fc,value,to)
+ if !fc.report||fc.in_probe: return
+ sm=fc.sm
+ payload=if sm.is_opt(to): sm.unwrap_opt(to) else: to
+ view=sm.is_slice_like(payload)&&!sm.is_ptr(from)&&view_coerce.is_owner_view(sm,from,to)
+ if view: view=drop_projection.computed_owner(sm,safety_place_flow.inline_root(sm,value))
+ if !view&&ex.kind!=EK_CALL: return
+ if fc.in_fp:
+  fc.need_rep=true
+  return
+ ctx=sm.ctx
+ ty=ex.a
+ if ex.kind==EK_CALL: ty=add_te(ctx,TyExpr{kind=TE_NAMED s=ctx.exprs[ex.a].s})
+ if view:
+  // An optional still needs its outer cast to construct the present value.
+  slice=Expr{kind=EK_SLICE a=value b=NO c=NO file=ex.file line=ex.line col=ex.col end=ex.end}
+  if payload==to:
+   fc.sm.ctx.exprs[id]=slice
+   return
+  value=fc.sm.add_typed_expr(slice,ExprInfo{ty=payload iface_impl=NO})
+ fc.sm.ctx.exprs[id]=Expr{kind=EK_CAST a=ty b=value file=ex.file line=ex.line col=ex.col end=ex.end}
 
 _call_cast(fc *chk.FnCtx,id uint,ex *Expr,to uint) uint uses alloc mem io:
- ctx=fc.sm.ctx
- value=ctx.cargs[ex.d].val
- if fc.report && !fc.in_probe:
-  if fc.in_fp: fc.need_rep=true
-  else:
-   ty=add_te(ctx,TyExpr{kind=TE_NAMED s=ctx.exprs[ex.a].s})
-   ctx.exprs[id]=Expr{kind=EK_CAST a=ty b=value file=ex.file line=ex.line col=ex.col end=ex.end}
- check_cast(fc,ex,value,to)
+ value=fc.sm.ctx.cargs[ex.d].val
+ check_cast(fc,id,ex,value,to)
  if fc.report && fc.sm.is_slice_like(fc.sm.unwrap_opts(to)): safety_chk.pin_array(fc.sm,value)
  to
 

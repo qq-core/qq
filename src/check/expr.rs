@@ -171,6 +171,9 @@ impl Checker<'_> {
             }
             Expr::Cast { ty, inner } => {
                 let tt = self.resolve_type_ctx(arena, ctx, ty, span);
+                if ctx.report && !ctx.in_probe && self.types.is_slice_like(self.types.unwrap_opts(tt)) {
+                    ctx.call_casts.push((id, *inner, tt));
+                }
                 self.check_cast(arena, ctx, *inner, tt, span)
             }
             Expr::StructLit { ty, fields } =>

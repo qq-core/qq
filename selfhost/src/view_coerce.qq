@@ -86,9 +86,20 @@ check_temp_owner_view(sc *SCtx, id, dst uint, msg str=safety_view.TEMP_VIEW) use
   return
  safety_view.check_temp_view(sc, id, msg)
 
-// Only standard view getters preserve the storage across a slice.
+// Lifting an explicit slice always produces a present value. Its fallback cannot run.
+pkg slice_base(sm const *Sema,id uint) uint:
+ ex=sm.ctx.exprs[id]
+ lift=if ex.kind in EK_TRY,EK_COALESCE: ex.a else: id
+ node=sm.ctx.exprs[lift]
+ slice=id
+ if node.kind==EK_CAST&&sm.ctx.exprs[node.b].kind==EK_SLICE:
+  ty=sm.einfo[lift].ty
+  value=sm.einfo[node.b].ty
+  if ty!=NO&&sm.is_opt(ty)&&sm.unwrap_opt(ty)==value&&(lift==id||sm.einfo[id].ty==value): slice=node.b
+ safety_alias.store_base(sm.ctx,slice)
+
 pkg slice_source(sm *Sema,id uint) uint:
- source=safety_alias.store_base(sm.ctx,id)
+ source=slice_base(sm,id)
  if source==id: return id
  recv=view_getter(sm,source)
  if recv==NO: source else: recv
@@ -140,7 +151,8 @@ pkg view_parts(sm *Sema,id uint) (uint,uint):
 pkg pending_owner(sm *Sema,id uint) bool uses mem:
  if drop_plan.pending_cf(sm,id)!=NO: return true
  ex=sm.ctx.exprs[id]
- if ex.kind==EK_SLICE: return pending_owner(sm,field_root(sm,slice_source(sm,id)))
+ source=slice_source(sm,id)
+ if source!=id: return pending_owner(sm,field_root(sm,source))
  ex.kind==EK_COALESCE&&(pending_owner(sm,ex.a)||pending_owner(sm,ex.b))
 
 // Slices and inline array elements can alternate along a field path.
@@ -149,11 +161,11 @@ pkg scoped_read_root(sm *Sema,id,root uint) uint:
  owner=root
  while true:
   ex=sm.ctx.exprs[owner]
-  if ex.kind!=EK_SLICE&&(ex.kind!=EK_INDEX||ex.flag): break
-  base=if ex.kind==EK_SLICE: owner else: ex.a
+  if !(ex.kind in EK_SLICE,EK_CAST,EK_COALESCE,EK_TRY)&&(ex.kind!=EK_INDEX||ex.flag): break
+  base=if ex.kind==EK_INDEX: ex.a else: owner
   source=slice_source(sm,base)
   ty=sm.einfo[base].ty
-  if source==base&&(ty==NO||sm.tys[ty].kind!=K_ARRAY): break
+  if source==base&&(base==owner||ty==NO||sm.tys[ty].kind!=K_ARRAY): break
   owner=field_root(sm,source)
  if owner!=root: return owner
  info=sm.einfo[id]
@@ -219,7 +231,9 @@ _byte_owner(sm *Sema,id uint) uint:
  if root==NO: owner else: root
 
 _byte_cleanup(sc *SCtx,id uint,later bool) uint uses alloc mem:
- if !sc.fc.global_close || sc.dl.pend_seen.len==0 || !is_byte_cmp_ty(sc.sm,sc.sm.einfo[id].ty): return NO
+ if !sc.fc.global_close||sc.dl.pend_seen.len==0: return NO
+ ty=sc.sm.einfo[id].ty
+ if ty==NO||!is_byte_cmp_ty(sc.sm,sc.sm.unwrap_opt(ty)): return NO
  owner=_byte_owner(sc.sm,id)
  if drop_projection.pending_view(sc,owner,later)==0: NO else: owner
 

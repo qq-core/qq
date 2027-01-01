@@ -125,12 +125,35 @@ impl Checker<'_> {
 
     pub(super) fn normalize_call_casts(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
         for (id, inner, to) in ctx.call_casts.drain(..) {
-            if !matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(ty))) if *ty == to) { continue; }
-            let Expr::Call { callee, .. } = *arena.get_expr(id).0 else { continue };
-            let Expr::Ident(name) = arena.get_expr(callee).0 else { continue };
-            let ty = TypeExpr::Named(name.clone());
-            arena.exprs[id.0 as usize].0 = Expr::Cast { ty, inner };
-            self.expr_res.remove(&id);
+            let callee = match *arena.get_expr(id).0 {
+                Expr::Call { callee, .. }
+                    if matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(t))) if *t == to) =>
+                    Some(callee),
+                Expr::Cast { inner: value, .. } if value == inner => None,
+                _ => continue,
+            };
+            let mut value = inner;
+            let view = self.types.unwrap_opt(to).unwrap_or(to);
+            if self.types.is_slice_like(view) && self.is_ty(inner, |t| matches!(t, Ty::Struct(_)))
+                && self.owner_view(inner, to)
+                && self.computed_owner(arena, self.inline_root(arena, inner))
+            {
+                // An optional still needs its outer cast to construct the present value.
+                let slice = Expr::Slice { base: inner, start: None, end: None };
+                if view == to {
+                    arena.exprs[id.0 as usize].0 = slice;
+                    self.expr_res.remove(&id);
+                    continue;
+                }
+                value = arena.expr(slice, arena.get_expr(id).1);
+                self.expr_ty.push(view);
+                self.expr_has_err.push(false);
+            }
+            if let Some(callee) = callee {
+                let Expr::Ident(name) = arena.get_expr(callee).0 else { continue };
+                arena.exprs[id.0 as usize].0 = Expr::Cast { ty: TypeExpr::Named(name.clone()), inner: value };
+                self.expr_res.remove(&id);
+            } else if let Expr::Cast { inner, .. } = &mut arena.exprs[id.0 as usize].0 { *inner = value; }
         }
     }
 

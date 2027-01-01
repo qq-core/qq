@@ -31,8 +31,7 @@ impl Lowerer<'_> {
 
     fn lower_expr_at(&mut self, id: ExprId, e: &Expr, flow: ErrorFlow, discard: bool) -> (Val, Option<CallError>) {
         let c = self.c;
-        let ty = c.ty_of(id);
-        let base = self.cleanups.len();
+        let (ty, base) = (c.ty_of(id), self.cleanups.len());
         let (mut val, err) = if let Expr::Call { callee, args, .. } = e {
             self.lower_call(id, *callee, args, ty, flow)
         } else if let Some(res) = c.expr_res.get(&id) && let Some(val) = self.lower_expr_res(res, e, ty) {
@@ -75,7 +74,8 @@ impl Lowerer<'_> {
             match e {
                 Expr::Call { .. } => self.finish_call(id, base),
                 Expr::ArrayLit(_) if c.drops.borrows_elements(id) => self.discard_guards(base),
-                Expr::Slice { .. } if discard => self.run_cleanups_from(base, true),
+                Expr::Slice { .. } | Expr::Cast { .. } | Expr::Coalesce { .. } | Expr::Try(_)
+                    if discard && c.types.is_slice_like(c.types.unwrap_opts(ty)) => self.run_cleanups_from(base, true),
                 Expr::Binary { op: BinOp::Eq | BinOp::Ne, lhs, rhs }
                     if c.types.is_slice_like(c.types.unwrap_opts(c.ty_of(*lhs)))
                         || c.is_str_buf_ty(c.ty_of(*lhs)) || c.is_str_buf_ty(c.ty_of(*rhs)) => self.run_cleanups_from(base, true),
