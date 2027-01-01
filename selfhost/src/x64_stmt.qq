@@ -121,12 +121,12 @@ _emit_stmts(g *XGen,s,n uint) uses alloc mem:
  i=0
  while i < n:
   w=if g.debug: 0 else: x64_opt3.try_emit_store_combine(g,s,i,n)
+  if w==0&&g.mir_checks: w=mirv2_x64_arrays.emit(g,s+i,n-i)
   if w!=0 {i+=w;continue}
   sid=g.sm.ctx.ids[s+i]
   emit_stmt(g,sid)
   if g.debug&&!g.release&&g.cur_fn!=NO: x64_cfi.binding(g,sid)
   i++
-
 emit_block(g *XGen,s,n uint,bbase uint=NO) uses alloc mem:
  prev=g.here;x64_cfi.scope(g,true,s);defer x64_cfi.scope(g,false)
  base=if bbase!=NO: bbase else: g.clean.len

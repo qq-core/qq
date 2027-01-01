@@ -1,0 +1,36 @@
+import ast
+
+_layout(stmts str,expect bool) uses alloc mem io:
+ use src=str.replace_all(r"segments(n,lo,hi,i uint) uint:
+ a uint[32]
+ b uint[32]
+ c uint[31]
+ BODY
+main() uses io:
+ k=arg(1).len
+ f fn(uint,uint,uint,uint) uint=segments
+ print_u(f(k,k+8,k+9,k))
+","BODY",stmts)
+ _verify(src.as_str(),expect)
+
+_verify(src str,expect bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="segments.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use out=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+ assert(count==(if expect: 1 else: 0))
+
+test "a guard covers both word stores only at their verified indices":
+ _layout("if n<32:\n  a[n]=lo\n  b[n]=hi\n n+=1\n (a[0]^b[0])+n",true)
+ _layout("if n<32:\n  a[n]=lo\n  c[n]=hi\n a[0]^c[0]",false)
+ _layout("if n<32:\n  a[n]=lo\n  b[i]=hi\n a[0]^b[0]",false)
+ _layout("if n<=32:\n  a[n]=lo\n  b[n]=hi\n a[0]^b[0]",false)
+
+test "adjacent reads share a checked index only for a sufficient second extent":
+ _layout("x=a[i]\n y=b[i]\n x^y",true)
+ _layout("x=c[i]\n y=a[i]\n x^y",true)
+ _layout("x=a[i]\n y=c[i]\n x^y",false)
+ _layout("x=a[i]\n y=b[n]\n x^y",false)
+ _layout("x=a[i]\n i+=1\n y=b[i]\n x^y",false)

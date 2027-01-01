@@ -1,0 +1,177 @@
+/// Check two adjacent word accesses against their own fixed array layouts.
+import ast.*
+import tys.*
+import x64_gen.*
+import x64_asm.*
+import mir2/ir
+import mir2/types: VOID,U64,BOOL
+import mir2/storage: Storage
+import mir2/signatures: BY_VALUE,SHARED,MUTABLE
+import mir2/mir2_bounds
+
+struct Access: sid,eid,index,value,off,count uint
+
+_clean(sm *Sema,id uint) bool:
+ !sm.einfo[id].fallible&&!drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+_word(g *XGen,id uint) bool:
+ if id>=g.loc_reg.len||g.loc_nopin[id]!=0||g.loc_xreg[id]!=0||g.loc_ty[id]!=T_U64: return false
+ reg=g.loc_reg[id]
+ if reg!=0: return !(reg in R10,RAX)
+ g.loc_off[id]>=8&&g.loc_off[id]<=0x7fff_0000
+
+_access(g *XGen,sid uint,write bool) ?Access:
+ sm=g.sm
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET: return none
+ si=sm.sinfo[sid]
+ if si.is_new==write: return none
+ eid=if write: st.a else: st.c
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_INDEX||ex.flag||sm.einfo[eid].ty!=T_U64||!write&&is_elid(g,eid): return none
+ if sm.einfo[ex.b].ty!=T_U64||sm.ctx.exprs[ex.b].kind!=EK_IDENT||sm.einfo[ex.b].rk!=RK_LOCAL: return none
+ index=sm.einfo[ex.b].r1
+ if !_word(g,index)||drop_plan.stmt_acts(sm,sid).1!=0: return none
+ if sm.ctx.exprs[ex.a].kind!=EK_IDENT||sm.einfo[ex.a].rk!=RK_LOCAL: return none
+ base=sm.einfo[ex.a]
+ t=sm.tys[base.ty]
+ if t.kind!=K_ARRAY||t.a!=T_U64||t.b==0||t.b>0x0fff_ffff: return none
+ lid=base.r1
+ if lid<sm.fns[g.cur_fn].par_n||lid>=g.loc_off.len||g.loc_ty[lid]!=base.ty: return none
+ if g.loc_reg[lid]!=0||g.loc_xreg[lid]!=0: return none
+ off=g.loc_off[lid]
+ if off<t.b*8||off>0x7fff_0000: return none
+ for id in [st.a,st.c,ex.a,ex.b]:
+  if !_clean(sm,id): return none
+ value=si.var_id
+ if write:
+  if sm.ctx.exprs[st.c].kind!=EK_IDENT||sm.einfo[st.c].rk!=RK_LOCAL||sm.einfo[st.c].ty!=T_U64: return none
+  if drop_plan.rep_act(sm,sid,0).lid!=NO: return none
+  value=sm.einfo[st.c].r1
+ elif si.var_ty!=T_U64||!bk_util.is_local(sm,st.a,value): return none
+ if !_word(g,value): return none
+ Access{=sid =eid =index =value =off count=t.b}
+
+// In the frame the array begins at RBP - off and grows towards RBP.
+// Reject overlapping destinations and aliases of the shared subscript.
+_separate(g *XGen,a,b Access) bool:
+ if a.index!=b.index: return false
+ if a.off-a.count*8<b.off&&b.off-b.count*8<a.off: return false
+ for x in [a.index,a.value,b.value]:
+  if g.loc_reg[x]!=0: continue
+  k=g.loc_off[x]
+  for p in [a,b]:
+   if k>p.off-p.count*8&&k-8<p.off: return false
+ // The last load may replace a dead index with its result.
+ if a.value==a.index||b.value==a.index: return false
+ g.loc_reg[a.index]==0||g.loc_reg[a.index]!=g.loc_reg[a.value]
+
+// The two arrays are borrowed independently. A store takes its source
+// from a block parameter. A load produces a new local in the same block.
+_lower(m *ir.Mir,sm *Sema,p Access,ordinal,tag,item uint,write bool) uint uses alloc:
+ ex=sm.ctx.exprs[p.eid]
+ loc=mirv2_bridge_expr.location(ex.file,ex.line,ex.col)
+ base=m.arg_place(ordinal,tag)
+ place=m.place(ir.PLACE_INDEX,ir.Place{ty=U64 root=ordinal =base =item formal=true},loc)
+ if write: _=m.add(ir.Inst{op=ir.STORE x=place y=item+ordinal})
+ else:
+  v=m.add(ir.Inst{op=ir.LOAD ty=U64 x=place})
+  slot=m.slot(U64)
+  dst=m.root(slot)
+  _=m.add(ir.Inst{op=ir.STORE x=dst y=v})
+ place
+
+_checked(sm *Sema,a,b Access,limit uint) bool uses alloc mem:
+ use layouts=Storage{}
+ x=layouts.array(U64,a.count) else: return false
+ y=layouts.array(U64,b.count) else: return false
+ use table=signatures.new(1)
+ use m=ir.Mir{}
+ write=limit!=0
+ block=0
+ item=0
+ if write:
+  if !table.define_borrows(0,[U64,x,y,U64,U64],[BY_VALUE,MUTABLE,MUTABLE,BY_VALUE,BY_VALUE],VOID): return false
+  entry=m.start([U64,U64,U64])
+  n=m.add(ir.Inst{op=ir.LIT ty=U64 x=limit})
+  cond=m.add(ir.Inst{op=ir.LT ty=BOOL x=0 y=n})
+  pass=m.edge(1,[0,1,2])
+  done=m.edge(2,[])
+  m.finish(entry,ir.Term{kind=ir.BRANCH value=cond yes=pass no=done})
+  item=m.code.len
+  block=m.start([U64,U64,U64])
+ else:
+  if !table.define_borrows(0,[U64,x,y],[BY_VALUE,SHARED,SHARED],VOID): return false
+  block=m.start([U64])
+ first=_lower(&m,sm,a,1,x,item,write)
+ second=_lower(&m,sm,b,2,y,item,write)
+ m.finish(block,ir.Term{kind=ir.RET})
+ if write:
+  exit=m.start([])
+  m.finish(exit,ir.Term{kind=ir.RET})
+ use safe=mir2_bounds.proven(&m,&table,0,&layouts) else: return false
+ safe[first]==write&&safe[second]
+
+_guard(sm *Sema,sid uint) ?(uint,uint,uint):
+ st=sm.ctx.stmts[sid]
+ d=sm.ctx.ifs[st.a]
+ if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=2: return none
+ e=sm.ctx.exprs[d.cond]
+ if e.kind!=EK_BINARY||e.a!=BO_LT||sm.einfo[d.cond].ty!=T_BOOL: return none
+ if sm.ctx.exprs[e.b].kind!=EK_IDENT||sm.einfo[e.b].rk!=RK_LOCAL||sm.einfo[e.b].ty!=T_U64: return none
+ if sm.ctx.exprs[e.c].kind!=EK_INT||sm.einfo[e.c].ty!=T_U64: return none
+ if drop_plan.stmt_acts(sm,sid).1!=0||drop_plan.branch_act(sm,drop_plan.BR_IF,st.a)!=NO: return none
+ if !_clean(sm,d.cond)||!_clean(sm,e.b)||!_clean(sm,e.c): return none
+ limit=sm.ctx.exprs[e.c].ival
+ if limit==0||limit>0x7fff_ffff: return none
+ (d.th_s,sm.einfo[e.b].r1,limit)
+
+_move(g *XGen,p Access,k uint,write bool) uses alloc:
+ r=g.loc_reg[p.value]
+ reg=if r==0: RAX else: r
+ if write:
+  if r==0: ld64_fp(g,RAX,g.loc_off[p.value])
+  g.a.store_idx(RBP,k,3,0-(p.off as int),reg,8)
+ else:
+  g.a.load_idx(reg,RBP,k,3,0-(p.off as int),8)
+  if r==0: st64_fp(g,RAX,g.loc_off[p.value])
+
+pkg emit(g *XGen,s,n uint) uint uses alloc mem:
+ if !g.release||g.is_win||g.is_raw||g.counters||g.cur_fn>=g.sm.fns.len: return 0
+ sm=g.sm
+ sid=sm.ctx.ids[s]
+ kind=sm.ctx.stmts[sid].kind
+ write=kind==SK_IF
+ start=s
+ index=NO
+ limit=0
+ if write:
+  first,k,bound=_guard(sm,sid) else: return 0
+  start=first
+  index=k
+  limit=bound
+ elif n<2||kind!=SK_ASSIGN||!sm.sinfo[sid].is_new: return 0
+ a=_access(g,sm.ctx.ids[start],write) else: return 0
+ if write&&index!=a.index: return 0
+ b=_access(g,sm.ctx.ids[start+1],write) else: return 0
+ if !_separate(g,a,b)||!_checked(sm,a,b,limit): return 0
+ k=g.loc_reg[a.index]
+ if k==0:
+  ld64_fp(g,R10,g.loc_off[a.index])
+  k=R10
+ mirv2_x64_index.note(g)
+ if write:
+  x64_cfi.statement(g,g.sm.ctx.stmts[sid])
+  g.a.cmp_i(k,limit as int)
+  skip=g.a.jcc_rel32(CC_AE)
+  _move(g,a,k,true)
+  _move(g,b,k,true)
+  g.a.patch_here(skip)
+  return 1
+ x64_cfi.statement(g,g.sm.ctx.stmts[a.sid])
+ g.a.cmp_i(k,a.count as int)
+ trap_if(g,CC_AE,ir.TRAP_BOUNDS,x64_bt.INDEX,a.eid)
+ _move(g,a,k,false)
+ x64_cfi.statement(g,g.sm.ctx.stmts[b.sid])
+ _move(g,b,k,false)
+ 2
