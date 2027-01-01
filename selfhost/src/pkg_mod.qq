@@ -2,8 +2,6 @@
 
 import pkg_graph;import pkg_link;import pkg_lock.*;import pkg_manifest.*;import pkg_manifest_edit;
 import pkg_semver;import pkg_vendor;import pkg_workspace;import pool.*
-is_pkg_cmd(cmd str) bool:
- cmd in "get","add","rm","sync","tidy","list","pkg-audit","pkg-verify","cache","info","why","vendor"
 
 _print_err(msg str,as_json bool) int uses io alloc: pkg_cache.print_err(msg,as_json,1)
 

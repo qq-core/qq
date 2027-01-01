@@ -199,10 +199,10 @@ List reachable package capabilities and source sites. Text output also shows gra
  else: _package(cmd)
 
 _package(cmd str) ?Entry:
- if !pkg_mod.is_pkg_cmd(cmd): return none
  if cmd in "get","add": Entry{_pkg,
-  r"usage: qq add <spec>... [--as name] [--dry-run] [--allow-effects list] [--json]
+  r"usage: qq add <spec>... [--as name] [--dev] [--dry-run] [--allow-effects list] [--json]
 Use host/owner/repo@rev on github.com, gitlab.com or codeberg.org, git:URL#rev, a local path or name@version.
+Use --as with one spec. Use --dev for a development dependency.
   ex: qq add github.com/owner/units@v0.1.0 --json
 "}
  elif cmd=="sync": Entry{_pkg,
@@ -216,8 +216,34 @@ Restore dependencies. --locked verifies qq.lock and cached or vendored sources o
 Show a shortest dependency chain from this project or workspace.
   ex: qq why units
 "}
- else: Entry{_pkg,
-  r"usage: qq get|add|rm|sync|tidy|list|pkg-verify|cache|info [args...] [--json]
-Manage dependencies in qq.toml, qq.lock, and the global SHA-256 cache.
-  ex: qq get --allow-effects pure,alloc mathx@1.0.0
+ elif cmd=="rm": Entry{_pkg,
+  r"usage: qq rm <name> [--dev] [--json]
+Remove a dependency from qq.toml and update qq.lock. Use --dev for a development dependency.
+  ex: qq rm units --dev
 "}
+ elif cmd=="tidy": Entry{_pkg,
+  r"usage: qq tidy [--allow-effects list] [--json]
+Resolve dependencies from the manifest and rewrite qq.lock without reusing its pins.
+  ex: qq tidy --allow-effects pure,alloc
+"}
+ elif cmd=="list": Entry{_pkg,
+  r"usage: qq list [--json]
+List packages in qq.lock with their versions, effects and cache status.
+  ex: qq list --json
+"}
+ elif cmd=="pkg-verify": Entry{_pkg,
+  r"usage: qq pkg-verify [--json]
+Check the locked dependency graph and the contents of cached or vendored packages.
+  ex: qq pkg-verify --json
+"}
+ elif cmd=="cache": Entry{_pkg,
+  r"usage: qq cache [dir|path|ls|clean] [--json]
+Print the cache directory by default. ls lists cached packages and their sizes. clean deletes the cached packages.
+  ex: qq cache ls --json
+"}
+ elif cmd=="info": Entry{_pkg,
+  r"usage: qq info <name> [--json]
+Show a locked package's version, effects, dependencies and public signatures.
+  ex: qq info units
+"}
+ else: none

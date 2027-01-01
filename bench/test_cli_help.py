@@ -218,6 +218,34 @@ def check_help(qq, work, *, seed=False):
                  ("check", "--unknown-flag"), ("sigs", "--unknown-flag"), ("build", "--target")]:
         run(*args, status=2)
     check_help_values(run, pages)
+    check_package_commands(run, pages)
+
+
+def check_package_commands(run, pages):
+    operands = {"add": "<spec>...", "rm": "<name>", "info": "<name>", "cache": "[dir|path|ls|clean]"}
+    probes = {"--as": ["units"], "--dev": [], "--dry-run": [], "--locked": [], "--allow-effects": ["alloc"]}
+    for cmd in ("add", "get", "rm", "sync", "tidy", "list", "pkg-verify", "cache", "info"):
+        name = "add" if cmd == "get" else cmd
+        page = pages[cmd].decode()
+        usage = page.splitlines()[0]
+        prefix = f"usage: qq {name} {operands.get(name, '')}".rstrip()
+        if usage.partition(" [--")[0] != prefix or "[--json]" not in usage:
+            raise AssertionError((cmd, usage))
+        flags = set(re.findall(r"--[a-z-]+", usage))
+        # Stop at a known bad flag before loading a project or changing its dependencies.
+        for flag, values in probes.items():
+            result = run(cmd, "--json", flag, *values, "--stop", status=1, json_error=True)
+            error = json.loads(result.stdout).get("err")
+            if error != "bad_flag:" + ("--stop" if flag in flags else flag):
+                raise AssertionError((cmd, flag, error, usage))
+        example, = (line.strip() for line in page.splitlines() if line.strip().startswith("ex: "))
+        if not example.startswith(f"ex: qq {name} ") or set(re.findall(r"--[a-z-]+", page)) - flags:
+            raise AssertionError(page)
+    bad = run("cache", "other", "--json", status=2, json_error=True)
+    if json.loads(bad.stdout).get("err") != "usage: cache " + operands["cache"]:
+        raise AssertionError(bad)
+    if run("cache", "path").stdout != run("cache", "dir").stdout:
+        raise AssertionError("cache directory aliases disagree")
 
 
 def check_help_values(run, pages):

@@ -476,4 +476,4 @@ cmd_cache(sp *Pool,sub str,as_json bool) int uses io alloc mem:
    fs.remove_all(base) !_: return print_err("clean_fail",as_json,1)
   if as_json: io.println("{\"ok\":true}") else: io.println("ok")
   return 0
- print_err("usage: cache [dir|ls|clean]",as_json,2)
+ print_err("usage: cache [dir|path|ls|clean]",as_json,2)
