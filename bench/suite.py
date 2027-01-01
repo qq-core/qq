@@ -9,9 +9,9 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .measure import BENCH_QQ, ROOT, RUN_A64, bench, bench_kernel, host, peak_rss, require_tools, run
+    from .measure import BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench, bench_kernel, host, peak_rss, require_tools, run
 else:
-    from measure import BENCH_QQ, ROOT, RUN_A64, bench, bench_kernel, host, peak_rss, require_tools, run
+    from measure import BENCH_QQ, ROOT, RUN_A64, RUST_OPT, bench, bench_kernel, host, peak_rss, require_tools, run
 
 QQ = os.environ.get("QQ_BIN", os.path.join(ROOT, "bin", "qq"))
 
@@ -626,6 +626,7 @@ def main():
     print(f"# qq Benchmark Suite\n- Host: {host()}")
     print(f"- Compilers: `{version}` | `{clang_v}` | `{rustc_v}`")
     print("- The qq row uses `qq build --release`.\n")
+    rust = " ".join(RUST_OPT)
     other = "native" if RUN_A64 else "aarch64"
 
     def build(src, out, target=None):
@@ -657,7 +658,7 @@ def main():
                 ("clang -O0", ["clang", "-O0", pc, "-o", f"{tmp}/{tag}_c0"]),
                 ("clang -O3", ["clang", "-O3", pc, "-o", f"{tmp}/{tag}_c3"]),
                 ("rustc -C opt-level=0", ["rustc", "-C", "opt-level=0", pr, "-o", f"{tmp}/{tag}_r0"]),
-                ("rustc -O", ["rustc", "-O", pr, "-o", f"{tmp}/{tag}_r3"]),
+                (rust, [*RUST_OPT, pr, "-o", f"{tmp}/{tag}_r3"]),
             ]
             for label, cmd in cmds:
                 med, mn, _ = bench(cmd, runs=runs, warmup=1)
@@ -671,7 +672,7 @@ def main():
         rss_cmds = [
             ("qq", build(s5["qq"][0], f"{tmp}/rss_qq")),
             ("clang -O3", ["clang", "-O3", s5["c"][0], "-o", f"{tmp}/rss_c3"]),
-            ("rustc -O", ["rustc", "-O", s5["rs"][0], "-o", f"{tmp}/rss_r3"]),
+            (rust, [*RUST_OPT, s5["rs"][0], "-o", f"{tmp}/rss_r3"]),
         ]
         for label, cmd in rss_cmds:
             size = peak_rss(cmd)
@@ -682,7 +683,7 @@ def main():
         # 3. Runtime benchmarks
         rounds = 12
         print(f"## 3. Runtime (2 warmups + {rounds} balanced rounds, median / min ms)\n")
-        print("| Benchmark | `qq` | `clang -O3` | `rustc -O` | Checksum (all matched) |")
+        print(f"| Benchmark | `qq` | `clang -O3` | `{rust}` | Checksum (all matched) |")
         print("|---|---:|---:|---:|---:|")
         wasm_rows = []
         for name, srcs in PROGS.items():
@@ -693,7 +694,7 @@ def main():
             b_qq, b_c, b_r = (os.path.join(tmp, f"{name}_{s}") for s in ("qq", "c", "r"))
             run(build(pq, b_qq))
             run(["clang", "-O3", pc, "-o", b_c])
-            run(["rustc", "-O", pr, "-o", b_r])
+            run([*RUST_OPT, pr, "-o", b_r])
             if keep_dir and name in ("mix_work", "fib_rec", "sieve"):
                 base = os.path.join(keep_dir, name)
                 shutil.copy(b_c, base + "_c")
@@ -728,7 +729,8 @@ def main():
 
         # 4. Binary sizes
         print("## 4. Binary Sizes (bytes)\n")
-        labels = ["qq", "clang -O3", "rustc -O", "rustc -O strip+lto"]
+        rust_lto = [*RUST_OPT, "-C", "strip=symbols", "-C", "lto"]
+        labels = ["qq", "clang -O3", rust, " ".join(rust_lto)]
         print("| Program | " + " | ".join(f"`{label}`" for label in labels) + " |")
         print("|---|" + "---:|" * len(labels))
         for name, srcs in (("hello", HELLO), ("mix_work", PROGS["mix_work"])):
@@ -739,8 +741,8 @@ def main():
             outs = [
                 build(pq, f"{tmp}/sz_{name}_qq"),
                 ["clang", "-O3", pc, "-o", f"{tmp}/sz_{name}_c"],
-                ["rustc", "-O", pr, "-o", f"{tmp}/sz_{name}_r"],
-                ["rustc", "-O", "-C", "strip=symbols", "-C", "lto", pr, "-o", f"{tmp}/sz_{name}_rs"],
+                [*RUST_OPT, pr, "-o", f"{tmp}/sz_{name}_r"],
+                [*rust_lto, pr, "-o", f"{tmp}/sz_{name}_rs"],
             ]
             sizes = []
             for cmd in outs:

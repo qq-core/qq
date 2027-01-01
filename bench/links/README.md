@@ -38,7 +38,7 @@ Each GET uses a fresh loopback connection and a five-second budget. This probe m
 ```sh
 QQ_STD=std ./bin/qq run bench/links/links.qq -- --loopback bench/links/fixture.html
 mkdir -p .local
-rustc --edition=2021 -O bench/links/links.rs -o .local/links-rs
+rustc -C opt-level=3 --edition=2021 bench/links/links.rs -o .local/links-rs
 .local/links-rs --loopback bench/links/fixture.html
 go run bench/links/links.go --loopback bench/links/fixture.html
 python3 bench/links/links.py --loopback bench/links/fixture.html

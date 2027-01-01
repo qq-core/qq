@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 
 if __package__:
-    from .measure import ROOT, bench_group, fmt_rss, host, peak_rss, require_tools, round_orders, run
+    from .measure import ROOT, RUST_OPT, bench_group, fmt_rss, host, peak_rss, require_tools, round_orders, run
 else:
-    from measure import ROOT, bench_group, fmt_rss, host, peak_rss, require_tools, round_orders, run
+    from measure import ROOT, RUST_OPT, bench_group, fmt_rss, host, peak_rss, require_tools, round_orders, run
 
 SRC = Path(ROOT) / "bench" / "links"
 PAGE = SRC / "fixture.html"
@@ -25,11 +25,12 @@ def build(tmp):
     require_tools(qq, "go", "rustc")
     run([qq, "build", "--release", SRC / "links.qq", "-o", tmp / "qq"],
         env=dict(os.environ, QQ_STD=os.path.join(ROOT, "std")))
-    run(["rustc", "--edition=2021", "-O", SRC / "links.rs", "-o", tmp / "rust"])
+    rust = [*RUST_OPT, "--edition=2021"]
+    run([*rust, SRC / "links.rs", "-o", tmp / "rust"])
     run(["go", "build", "-o", tmp / "go", SRC / "links.go"])
     print(host())
     print(f"{run([qq, '--version']).stdout.strip()}, "
-          f"{run(['rustc', '-V']).stdout.split(' (')[0]}, "
+          f"{run(['rustc', '-V']).stdout.split(' (')[0]} {' '.join(rust[1:])}, "
           f"{run(['go', 'version']).stdout.split()[2]}, Python {sys.version.split()[0]}")
     return {"qq": [tmp / "qq"], "Rust": [tmp / "rust"], "Go": [tmp / "go"],
             "Python": [sys.executable, SRC / "links.py"]}

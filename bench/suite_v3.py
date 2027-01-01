@@ -8,9 +8,9 @@ import tempfile
 import time
 
 if __package__:
-    from .measure import ROOT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
+    from .measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
 else:
-    from measure import ROOT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
+    from measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
 
 QQ = os.environ.get("QQ_BIN", os.path.join(ROOT, "bin", "qq"))
 
@@ -524,7 +524,7 @@ def main():
         for name in selected:
             print(f"- `{name}`: {EXTRA[name]['desc']}")
         print()
-        print("| Benchmark | `qq` | `clang -O3` | `rustc -O` | `go build` | Checksum |")
+        print(f"| Benchmark | `qq` | `clang -O3` | `{' '.join(RUST_OPT)}` | `go build` | Checksum |")
         print("|---|---:|---:|---:|---:|---:|")
         for name in selected:
             spec = EXTRA[name]
@@ -534,7 +534,7 @@ def main():
             bq, br, bc, bg = (f"{tmp}/{name}_{s}" for s in ("q", "r", "c", "g"))
             run([compiler, "build", "--release", "-o", bq, pq])
             run(["clang", "-O3", "-pthread", pc, "-o", bc])
-            run(["rustc", "-O", pr, "-o", br])
+            run([*RUST_OPT, pr, "-o", br])
             run(["go", "build", "-o", bg, pg], cwd=gmod)
             res, chk = bench_kernel(name, {"qq": bq, "c": bc, "r": br, "g": bg}, runs=rounds)
             print(f"| `{name}` | {res['qq']} | {res['c']} | {res['r']} | {res['g']} | `{chk}` |")
