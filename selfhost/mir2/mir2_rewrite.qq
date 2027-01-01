@@ -107,6 +107,29 @@ _cancel(n const *Numbers,op byte,a,b const *Inst) ?Pair:
    return Pair{op=if neg_y: SUB else: ADD, =x =y}
  none
 
+// Reinterpreting a word literal changes its signedness only. A cast
+// from a smaller type could extend the sign bit instead.
+_mask(m const *Mir,n const *Numbers,id uint) ?uint:
+ v=&m.code[n.name[id]]
+ if v.op==LIT: return v.x
+ if v.op==INT_CAST:
+  k=&m.code[n.name[v.x]]
+  if k.op==LIT&&(k.ty in I64,U64): return k.x
+ none
+
+// Complementary masks retain each bit of one local word exactly once.
+// The parts can be added without a carry, or joined by OR or XOR.
+_whole(m const *Mir,n const *Numbers,a,b const *Inst) ?uint:
+ for side in [a.x,a.y]:
+  x=n.local[side]
+  if x!=n.local[b.x]&&x!=n.local[b.y]: continue
+  left=if side==a.x: a.y else: a.x
+  right=if x==n.local[b.x]: b.y else: b.x
+  l=_mask(m,n,left) else: continue
+  r=_mask(m,n,right) else: continue
+  if l==~r: return x
+ none
+
 // The union of two words consists of two disjoint parts, the
 // intersection and the differing bits. Their sum cannot carry.
 // Adding the intersection once more gives the wrapping sum of the inputs.
@@ -175,7 +198,11 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
    c=&m.code[v.y]
    // Each partition needs a union or intersection as a child.
    pair=Pair{}
-   if (a.op in BIT_OR,BIT_AND)||(c.op in BIT_OR,BIT_AND):
+   if a.op==BIT_AND&&c.op==BIT_AND:
+    if op==SUB: continue
+    word=_whole(m,n,a,c) else: continue
+    pair=Pair{op=COPY x=word y=word}
+   elif (a.op in BIT_OR,BIT_AND)||(c.op in BIT_OR,BIT_AND):
     result=_partition(op,a.op,c.op)
     if result==0: continue
     // A redundant mask can leave its own global name. Compare both
@@ -431,6 +458,9 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
      continue
     if roots.pairs.len!=0&&roots.pairs[id].op!=0:
      p=roots.pairs[id]
+     if p.op==COPY:
+      w.ids[id]=w.ids[p.x]
+      continue
      v.op=p.op
      v.x=w.ids[p.x]
      v.y=w.ids[p.y]

@@ -1,5 +1,5 @@
 import ir.*
-import types: I64,U64,BOOL
+import types: I64,U64,BOOL,I8
 import regalloc: RegisterFile,Bank,scalar_homes
 import signatures
 import mir2_opt_test: check,run
@@ -254,3 +254,52 @@ test "unused entry positions do not charge a second time for the same moves":
  assert(m.code.len==8&&m.blocks[0].params==5)
  for x in [0,1,1<<63,~0]:
   assert(run(&m,[7,x,3,11,13]).value==((x-3)^11)*13)
+
+// The call observes the dividend before any possible division trap.
+// The two masks may share a word, with either mask on the left.
+_split(ty,op byte,mask,delta uint,left,right bool,s Shape,via byte) Mir uses alloc:
+ m=Mir{result=ty}
+ block=m.start([ty,ty])
+ x=m.call(1,ty,[0],SourceLoc{line=18 col=2})
+ word=m.add(Inst{op=DIV =ty =x y=1 loc=SourceLoc{line=19 col=2}})
+ a=m.add(Inst{op=LIT =ty x=mask})
+ lo=m.add(Inst{op=BIT_AND =ty x=if left: a else: word y=if left: word else: a})
+ if s.different: word=0
+ b=m.add(Inst{op=LIT ty=if via==0: ty else: via x=(~mask)^delta})
+ if via!=0: b=m.add(Inst{op=INT_CAST =ty x=b})
+ hi=m.add(Inst{op=BIT_AND =ty x=if right: b else: word y=if right: word else: b})
+ value=m.add(Inst{=op =ty x=lo y=hi})
+ if s.shared!=0: value=m.add(Inst{op=MUL =ty x=value y=hi})
+ m.finish(block,Term{kind=RET =value})
+ m
+
+_masks(ty,op byte,left,right bool,delta uint=0,s Shape=Shape{},via byte=0) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty],ty)
+ table.define(1,[ty],ty)
+ mask=if via==I8: 0xffff_ffff_ffff_ff00 else: 0x8000_0000_0000_00ff
+ use before=_split(ty,op,mask,delta,left,right,s,via)
+ use after=_split(ty,op,mask,delta,left,right,s,via)
+ check(&after,&table)
+ whole=delta==0&&via!=I8&&op!=SUB&&!s.different&&s.shared==0
+ if whole: assert(after.code.len==4)
+ else: assert(after.code.len==before.code.len)
+ for x in [0,1,mask,~mask,~0]:
+  for y in [0,1,13]:
+   args=[x,y]
+   got=run(&after,args[..])
+   assert(got==run(&before,args[..])&&got.calls==31+x)
+   if y==0: assert(got.trap==TRAP_DIV_ZERO&&got.line==19)
+
+test "complementary masks reconstruct one word without losing earlier effects":
+ for ty in [I64,U64]:
+  for op in [BIT_OR,BIT_XOR,ADD]:
+   for left in [false,true]:
+    for right in [false,true]: _masks(ty,op,left,right)
+   for delta in [1,256]: _masks(ty,op,true,false,delta)
+   _masks(ty,op,false,true,s=Shape{different=true})
+   _masks(ty,op,false,true,s=Shape{shared=2})
+  _masks(ty,SUB,false,true)
+  _masks(ty,BIT_OR,true,false,via=if ty==I64: U64 else: I64)
+  // A negative signed byte extends to a different mask.
+  _masks(ty,BIT_XOR,false,true,via=I8)
