@@ -300,17 +300,16 @@ map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
   src=src[n..];dst=dst[n..]
 
 struct PadSlot: v uint,_p byte[56]
-_chunk_bounds(n,chunks,c uint) (uint,uint):
- if chunks==0: return (0,0)
- q=n/chunks;r=n%chunks;c1=c+1
- (c*q+(if c<r: c else: r),c1*q+(if c1<r: c1 else: r))
-
 struct RedJob<C>: q,r uint,ctx C,f fn(uint,uint,const *C) uint,slots *PadSlot
 /// Compute one partial result per chunk in `[lo, hi)` and store it by chunk index.
 RedJob<C>.run(lo,hi uint) uses mem sync:
+ width=q;extra=r
+ chunk=f;out=slots
+ a=lo*width+(if lo<extra: lo else: extra)
  for c in lo..hi:
-  a=c*q+(if c<r: c else: r);c1=c+1;b=c1*q+(if c1<r: c1 else: r)
-  v=(f)(a,b,(&ctx) as const *C);slots[c].v=v
+  b=a+width+((c<extra) as uint)
+  out[c].v=chunk(a,b,(&ctx) as const *C)
+  a=b
 /// Deterministic cache-line-padded parallel reduction over `[0, n)`.
 reduce<C>(p const *sync.Pool,n uint,ctx C,
  chunk_fn fn(uint,uint,const *C) uint,comb fn(uint,uint) uint,init uint) uint uses sync:
@@ -410,11 +409,12 @@ test "par recursive join2, OneShot close wakeup, chunk overflow":
  os3=oneshot<uint>()
  if true {ta=os3.clone();tb=os3.clone();ta.close();assert(tb.send(77))}
  assert((os3.recv()??0)==77)
- for big in [(1<<62)+17,0xffff_ffff_ffff_ffff]:
-  prev=0
-  for c..64 {lo,hi=_chunk_bounds(big,64,c);assert(lo==prev&&hi>lo);prev=hi}
-  assert(prev==big)
- assert(reduce(&p2,1<<62,_SumCtx{scale=1},|lo,hi,_c|hi-lo,|a,b|a+b,0)==(1<<62));p2.close()
+ // Two workers split this range into seven spans of 2^61 and a shorter last span.
+ count=reduce(&p2,0xffff_ffff_ffff_ffff,1<<61,|lo,hi,width| {
+  assert(hi>lo&&hi-lo==*width-((lo==(7<<61)) as uint))
+  lo},|i,lo| {assert(lo==(i<<61));i+1},0)
+ assert(count==8)
+ for big in [1<<62,(1<<62)+17]: assert(reduce(&p2,big,0,|lo,hi,_c|hi-lo,|a,b|a+b,0)==big)
 
 _read_share(v Shared<uint>,seen SharedLock<uint>):
  move|| {g=seen.lock();g.set(g.get()+v.get())}
