@@ -17,6 +17,7 @@ else:
     from verify_receipts import check_test_report
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TIMEOUT = 120
 SORT_CASES = {
     "tests/qq/sort_inline_keys.qq": (
         "sort_by_key preserves inline key ordering and every record",
@@ -128,7 +129,7 @@ def linux_runnable(target: str) -> bool:
 
 
 def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED,
-          *, timeout: int = 120, verify: bool = False, release: bool = True) -> int:
+          *, timeout: int = DEFAULT_TIMEOUT, verify: bool = False, release: bool = True) -> int:
     # Keep independent receipts for sibling fixtures. SDK roots already run separately.
     offset = 2 if sources and sources[0] == "-k" else 0
     files = sources[offset:]
@@ -181,6 +182,7 @@ S0_NATIVE = ("Stage 0 native", "qqc", "native", False)
 SH_INTERP = ("Selfhost strict interp", "qq", "interp", True)
 SH_NATIVE = ("Selfhost native", "qq", "native", False)
 SH_X64 = ("Selfhost x86_64-linux", "qq", "x86_64-linux", False)
+SH_A64 = ("Selfhost AArch64 QEMU", "qq", "aarch64-linux", False)
 
 FIXTURES = {
     "catch": ("catch_dedent_tuple", {
@@ -195,6 +197,20 @@ FIXTURES = {
             "restoring a parser mark preserves only earlier alias sites",
         ),
     }, (S0_NATIVE, SH_NATIVE)),
+    "http_host": ("HTTP Host", {
+        "tests/qq/http_host.qq": (
+            "HTTP rejects malformed Host inbound and on both outbound paths",
+            "HTTP accepts valid Host authority values",
+            "HTTP persistence respects repeated Connection fields and complete options",
+            "malformed Connection options prevent connection reuse",
+        ),
+    }, (S0_NATIVE, SH_NATIVE, SH_X64), 90),
+    "http_url": ("HTTP URL", {
+        "tests/qq/http_url_host_resolution.qq": (
+            "get_url resolves an unreserved percent escape in the URI host",
+            "get_url rejects unsupported IPvFuture before dialing",
+        ),
+    }, (S0_NATIVE, SH_INTERP, SH_NATIVE, SH_X64, SH_A64), 90),
     # Differential CI already runs these cases on Selfhost native and x64.
     "http_tls": ("http_tls", {
         "tests/qq/http_tls_eof.qq": (
@@ -206,7 +222,7 @@ FIXTURES = {
         "tests/qq/http_tls_pipeline.qq": (
             "TLS HTTP reads preserve a coalesced next request",
         ),
-    }, (S0_NATIVE, SH_INTERP, ("Selfhost AArch64 QEMU", "qq", "aarch64-linux", False))),
+    }, (S0_NATIVE, SH_INTERP, SH_A64)),
     "pool": ("compiler Pool", {
         "selfhost/src/pool_test.qq": (
             "pool rewind restores the bump chunk after adopting a buffer",
@@ -242,13 +258,12 @@ FIXTURES = {
 }
 
 
-def run_fixture(args: argparse.Namespace) -> int:
-    fixture, cases, runs = FIXTURES[args.fixture]
+def run_fixture(args: argparse.Namespace, fixture, cases, runs, timeout=DEFAULT_TIMEOUT) -> int:
     try:
         expected = Counter((source, name) for source, names in cases.items() for name in names)
         for label, compiler_kind, target, strict in runs:
             compiler = args.qqc if compiler_kind == "qqc" else args.qq
-            count = check(compiler, target, strict, tuple(cases), expected)
+            count = check(compiler, target, strict, tuple(cases), expected, timeout=timeout)
             print(f"PASS {fixture} {label} {count} cases", flush=True)
     except (KeyError, OSError, ValueError) as error:
         print(f"FAIL {fixture} {error}", file=sys.stderr)
@@ -263,7 +278,7 @@ def main() -> int:
     parser.add_argument("--fixture", choices=FIXTURES)
     args = parser.parse_args()
     if args.fixture:
-        return run_fixture(args)
+        return run_fixture(args, *FIXTURES[args.fixture])
     runs = ((args.qqc, "native", False, "Stage 0 native C11"),
             (args.qq, "native", False, "Selfhost native C11"),
             (args.qq, "interp", True, "Selfhost strict interpreter"),
