@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that the non-boolean condition diagnostics describe valid repairs."""
+"""Check E116 diagnostics and repairs for conditions, ordering and catch expressions."""
 import argparse
 import json
 import os
@@ -30,6 +30,13 @@ FORMATS = (("--json",), ("--safety-cfg-cutover", "--json"), ("--compact",))
 
 
 def check(tools, path, settings, source, expected=None):
+    errors = []
+    if expected is not None:
+        offset = source.index("@")
+        line = source.count("\n", 0, offset) + 1
+        col = offset - source.rfind("\n", 0, offset)
+        source = source.replace("@", "", 1)
+        errors.append({"level": "error", "code": "E116", "file": path.name, "line": line, "col": col, "msg": expected})
     path.write_text(source, encoding="utf-8")
     for flags in FORMATS:
         results = []
@@ -37,17 +44,30 @@ def check(tools, path, settings, source, expected=None):
             result = subprocess.run([tool, "check", *flags, path.name], cwd=path.parent,
                                     env=settings, capture_output=True, text=True, timeout=20)
             results.append((result.returncode, result.stdout, result.stderr))
-        assert results[0] == results[1], (source, flags, results)
         rc, out, err = results[0]
-        assert rc == (expected is not None), (source, flags, results)
+        if results[0] != results[1] or rc != int(expected is not None):
+            raise AssertionError((source, flags, results))
         if "--json" not in flags:
-            assert expected is None or expected[-1] in out + err, (source, results)
+            if expected is not None and expected not in out + err:
+                raise AssertionError((source, flags, results))
             continue
-        assert not err, (source, results)
         report = json.loads(out)
-        errors = [(e["code"], e["line"], e["col"], e["msg"]) for e in report.get("errors", ())]
-        assert errors == ([] if expected is None else [expected]), (source, flags, errors)
-        assert all(not e.get("fix") for e in report.get("errors", ())), (source, report)
+        if err or report["ok"] is not (expected is None) or report.get("errors", []) != errors:
+            raise AssertionError((source, flags, results))
+
+
+def ordering(tools, path, settings):
+    for op in ("<", "<=", ">", ">="):
+        message = f"to order byte views, use 'str.cmp(a, b) {op} 0'"
+        check(tools, path, settings, f"order(a, b str) bool: @a {op} b\n", message)
+    check(tools, path, settings, "order(a, b, c str) bool: @a < b < c\n",
+          "split chained byte comparisons with '&&'. For ordering, compare each 'str.cmp(a, b)' result with 0")
+    repair = '''import std/str
+order(a, b, c str) bool: str.cmp(a, b) < 0 && str.cmp(b, c) < 0
+same(a, b str) bool: a == b
+different(a, b str) bool: a != b
+'''
+    check(tools, path, settings, repair)
 
 
 def condition_binding(tools, path, settings):
@@ -57,9 +77,9 @@ def condition_binding(tools, path, settings):
         ("const []byte", "v", "while rest = "),
     ):
         prefix = f"import std/str\nprobe(v {ty}):\n "
-        source = prefix + header + expr + ": return\n"
+        source = prefix + header + "@" + expr + ": return\n"
         msg = f"{rule}, got '{ty}'. Use a plain assignment or bind '?{ty}' to test for a value"
-        check(tools, path, settings, source, ("E116", 3, 2 + len(header), msg))
+        check(tools, path, settings, source, msg)
         check(tools, path, settings, prefix + "rest = " + expr + "\n")
         check(tools, path, settings, f"probe(v ?{ty}):\n {header}v: return\n")
     for module, header, call, args in (
@@ -69,20 +89,19 @@ def condition_binding(tools, path, settings):
         prefix = f"import {module}\nprobe(v str):\n {header}"
         name = call.split(".")[1]
         msg = f"{rule}, got 'str'. Use '{name}_opt' from 'std/str' to bind only on a match"
-        col = 2 + len(header)
-        check(tools, path, settings, f"{prefix}{call}({args}): return\n", ("E116", 3, col, msg))
+        check(tools, path, settings, f"{prefix}@{call}({args}): return\n", msg)
         check(tools, path, settings, f"{prefix}{call}_opt({args}): return\n")
     decl = "strip_prefix(s, pre str) str: s\n"
-    probe = 'probe(v str):\n if rest = strip_prefix(v, "-"): return\n'
+    probe = 'probe(v str):\n if rest = @strip_prefix(v, "-"): return\n'
     msg = f"{rule}, got 'str'. Use a plain assignment or bind '?str' to test for a value"
-    check(tools, path, settings, "import std/str.*\n" + decl + probe, ("E116", 4, 12, msg))
+    check(tools, path, settings, "import std/str.*\n" + decl + probe, msg)
     sdk = path.parent / "sdk"
     sdk.mkdir()
     for sibling in ("", "strip_prefix_opt(s, pre str) str: s\n"):
         (sdk / "str.qq").write_text(decl + sibling, encoding="utf-8")
-        check(tools, path, dict(settings, QQ_STD=str(sdk)), "import std/str.*\n" + probe, ("E116", 3, 12, msg))
-    check(tools, path, settings, "done(): return\nf(): if x = done(): return\n",
-          ("E116", 2, 13, "condition binding requires a value, got 'void'"))
+        check(tools, path, dict(settings, QQ_STD=str(sdk)), "import std/str.*\n" + probe, msg)
+    check(tools, path, settings, "done(): return\nf(): if x = @done(): return\n",
+          "condition binding requires a value, got 'void'")
 
 
 def caught_else(tools, path, settings):
@@ -90,14 +109,14 @@ def caught_else(tools, path, settings):
     guard = ' else { return }\n'
     catch = 'parse_num("") catch { bad: 0 }'
     msg = "catch yields 'uint'. 'else' requires an optional. Remove 'else' or use an optional result"
-    check(tools, path, settings, before + catch + guard, ("E116", 5, 6, msg))
-    check(tools, path, settings, before + "((" + catch + "))" + guard, ("E116", 5, 8, msg))
+    check(tools, path, settings, before + "@" + catch + guard, msg)
+    check(tools, path, settings, before + "((@" + catch + "))" + guard, msg)
     check(tools, path, settings, before + catch + "\n")
     check(tools, path, settings, before.replace(" uint ", " ?uint ") + catch.replace("bad: 0", "bad: none") + guard)
     invalid = "catch arm must yield a value of type 'uint' or diverge"
-    check(tools, path, settings, before + catch.replace("bad: 0", "bad: {}") + guard, ("E116", 5, 6, invalid))
+    check(tools, path, settings, before + "@" + catch.replace("bad: 0", "bad: {}") + guard, invalid)
     fallible = "cannot use 'else' on a fallible expression (use '!_: ...' or 'catch { _: ... }' for errors, 'else' is for '?T' optionals)"
-    check(tools, path, settings, before + 'parse_num("")' + guard, ("E116", 5, 6, fallible))
+    check(tools, path, settings, before + '@parse_num("")' + guard, fallible)
 
 
 def main():
@@ -110,17 +129,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-condition-hints-") as directory:
         path = Path(directory) / "condition.qq"
         for marked, operand, ty, hint, repairs in CASES:
-            offset = marked.index("@")
-            line = marked.count("\n", 0, offset) + 1
-            col = offset - marked.rfind("\n", 0, offset)
             msg = f"condition must have type 'bool', got '{ty}'{hint}"
-            check(tools, path, settings, marked.replace("@", operand), ("E116", line, col, msg))
+            check(tools, path, settings, marked.replace("@", "@" + operand), msg)
             for repair in repairs:
                 check(tools, path, settings, marked.replace("@", repair))
         check(tools, path, settings, CONDITION.format(type="bool").replace("@", "v"))
+        ordering(tools, path.with_name("main.qq"), settings)
         condition_binding(tools, path, settings)
         caught_else(tools, path, settings)
-    print("PASS condition diagnostics and repairs across both compilers and three output modes")
+    print("PASS E116 diagnostics and repairs across both compilers and three output modes")
 
 
 if __name__ == "__main__":
