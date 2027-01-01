@@ -4,7 +4,6 @@
 
 import std/bytes
 import std/gzip
-import std/_deflate_zlib as zlib
 import std/_gzip_verify as frame
 import std/str
 import std/vec
@@ -101,7 +100,7 @@ _encode_raw(w,h,bpp uint,ctype byte,src const []byte,out *str.Buf)!PngErr uses a
   elif best_f==2: filt.push(c2)
   else: filt.push(c4)
  defl=gzip.deflate_str(filt.as_str())
- adler=zlib.adler32(filt[..])
+ adler=frame.adler32(filt[..])
  ihdr byte[13]
  bytes.write_u32_be(ihdr[..],0,w);bytes.write_u32_be(ihdr[..],4,h)
  ihdr[8]=8;ihdr[9]=ctype
@@ -329,7 +328,7 @@ decode_limited(data const []byte,max_pixels uint) Image!PngErr uses alloc:
  raw=if body.len>=(raw_len+1)>>1: str.buf_with_cap(raw_len+frame.SLACK) else: frame.output(body.len,raw_len)
  if frame.inflate_into(body,&raw,raw_len,256<<(cmf>>4))!=frame.OK: fail deflate
  if raw.len!=raw_len: fail deflate
- if zlib.adler32(raw[..])!=(bytes.read_u32_be(z,z.len - 4) as word): fail crc
+ if frame.adler32(raw[..])!=(bytes.read_u32_be(z,z.len - 4) as word): fail crc
  idat.close()
  _unfilter(raw[..],h,stride,bpp)?
  px=(if ctype==3: _expand_palette(raw[..],w,h,stride,depth,palette,alpha)?
@@ -352,7 +351,7 @@ _dec_lim_err(d const []byte,max_pixels uint) uint uses alloc:
 _build_raw_png(w,h uint,ctype byte,filt_rows const []byte,split_idat bool,out *str.Buf) uses alloc:
  ihdr byte[13];bytes.write_u32_be(ihdr[..],0,w);bytes.write_u32_be(ihdr[..],4,h)
  ihdr[8]=8;ihdr[9]=ctype
- defl=gzip.deflate(filt_rows);adler=zlib.adler32(filt_rows)
+ defl=gzip.deflate(filt_rows);adler=frame.adler32(filt_rows)
  z=str.buf_with_cap(defl.len+6)
  z.push_byte(0x78);z.push_byte(0x01);z.push(defl.as_str());_push_be32(&z,adler as uint)
  out.push(_PNG_SIG);_write_chunk(out,"IHDR",ihdr[..])

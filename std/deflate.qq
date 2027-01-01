@@ -1,6 +1,5 @@
 /// Incremental RFC 1950 zlib and raw RFC 1951 DEFLATE streams.
 
-import std/_deflate_zlib as zlib
 import std/_gzip_dynamic as dyn
 import std/_gzip_verify as frame
 import std/bytes
@@ -48,7 +47,7 @@ _Reader._drain(s str,p *uint,lit,dist *gzip.HT,dst *str.Buf) uint uses alloc:
   if rc!=frame.OK&&rc!=frame.MORE: return rc
   if history.len>start:
    part=history.as_str()[start..]
-   if !raw: sum=zlib.adler32(part,sum)
+   if !raw: sum=frame.adler32(part,sum)
    dst.push(part);total+=part.len
   if rc==frame.OK:
    if phase==_Phase.message: continue
@@ -183,7 +182,7 @@ Deflater._block(dst *str.Buf,last bool) uses alloc:
  // Leave short flushes in place. Only the last 32 KiB precede the new input in the parser.
  start=_start;start min=_WINDOW
  s=_pending.as_str()[_start-start..]
- if !_raw: _sum=zlib.adler32(s[start..],_sum)
+ if !_raw: _sum=frame.adler32(s[start..],_sum)
  table=if _table.len>0: _table.take() else: dyn.stream_window(s.len,_level)
  base=_base
  bb,bn,next=dyn.history_block_into(s,start,dst,last as uint,_bits,_width,_level,table,&base)

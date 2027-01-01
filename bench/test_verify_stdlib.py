@@ -39,7 +39,7 @@ BATCHES = (
     ("std", dict(_csv_scan=1, cookies=2, csv=1, encoding=5, html=6, json_builder=2, json_ext=1,
                  multipart=4, template=3, template_html=4, toml_idx=1, xml=4)),
     ("std", dict(_unicode_case=4, _unicode_grapheme=2, _unicode_nfc=2, unicode=8, path=6, url=4)),
-    ("std", dict(_deflate_zlib=1, _gzip_dynamic=10, _gzip_huff_enc=1, _gzip_match=3, _gzip_parse=2,
+    ("std", dict(_gzip_verify=1, _gzip_dynamic=10, _gzip_huff_enc=1, _gzip_match=3, _gzip_parse=2,
                  gzip=("empty dynamic blocks count toward small_blocks to cap pair-table churn",),
                  png=2, tar=4, zip=6, hpack=3)),
     ("std", dict(_zstd_block=3, _zstd_encode=1, _zstd_frame=1, _zstd_fse_enc=2,
