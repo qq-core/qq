@@ -75,6 +75,7 @@ _update_storage() bool uses alloc io:
 _read_failure(sql str) str uses alloc io:
  writes=[sqlite.Command{sql="UPDATE qq_item SET amount=91"}]
  _=sqlite.transaction_query(_PATH,writes,sqlite.Command{=sql}) catch {
+  bad_sql: return "bad_sql"
   step_failed: return "step_failed"
   wrong_mode: return "wrong_mode"
   _: return "other"
@@ -255,6 +256,8 @@ main() i32 uses alloc io:
  if _reject("SELECT 7; \xef\xbb\xbf")!="success": return 33
  if _reject("SELECT 7; ; \xef\xbb\xbfSELECT 8")!="bad_sql": return 34
  if _reject("SELECT 7; \x0b")!="success": return 35
+ if _reject("SELECT 7;\x0b")!="bad_sql"||_read_failure("SELECT 7; /* done */\x0b")!="bad_sql": return 59
+ if _reject("SELECT 7;\x0c\x0b\x0b")!="success": return 60
  if _reject("SELECT 7; \x0bSELECT 8")!="bad_sql": return 36
  if _reject("/* café */ SELECT 'λ'; -- done")!="success": return 39
  if _reject("/* café */ SELECT 'λ'; SELECT 8")!="bad_sql": return 40

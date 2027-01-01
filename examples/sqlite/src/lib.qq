@@ -163,7 +163,12 @@ _statement(db *sqlite3,cmd Command) *sqlite3_stmt!Error uses io mem:
 _skip_empty(tail str) str:
  i=0
  while i<tail.len:
-  if str.is_space(tail[i])||tail[i] in '\x0b','\x0c',';' {i++;continue}
+  if tail[i]==';' {i++;continue}
+  if str.is_space(tail[i])||tail[i]=='\x0c':
+   // A vertical tab can continue a whitespace token but cannot start one.
+   i++
+   while i<tail.len&&tail[i]=='\x0b': i++
+   continue
   // SQLite treats a UTF-8 BOM as whitespace between tokens.
   if tail[i]=='\xef'&&str.starts_with(tail[i..],"\xef\xbb\xbf") {i+=3;continue}
   if i+1<tail.len&&tail[i]=='-'&&tail[i+1]=='-':
