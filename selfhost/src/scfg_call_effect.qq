@@ -262,6 +262,7 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  // its root again would turn the field write into a whole-record write.
  if owner!=NO&&epk==pk&&key_root_kind(pk)==SC_ROOT_LOCAL&&key_field_tag(pk)!=0&&(pk & (1<<52))==0:
   if slot_base(&st.deps,pk)==NO: inline_field=true
+ boxed=do_close&&(is_iface||(direct_ptr&&sm.einfo[arg_eid].iface_impl<sm.iimpls.len))
  indirect=iface_ptr
  if inferred&&arg_eid<sm.einfo.len&&sm.einfo[arg_eid].ty<sm.tys.len:
   t=sm.tys[sm.einfo[arg_eid].ty]
@@ -305,9 +306,10 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    if tgt==NO||_queued(&frontier,tgt): continue
    // A forwarding call can carry a slice loan in a copy. Keep explicit cleanup edges even on read-only fields.
    if ty!=NO&&(inferred||d.kind==0)&&!_copy_input(sm,st,ty,d): continue
-   if inferred&&d.target==tgt:
+   if (inferred||boxed)&&d.target==tgt:
     addr_ty=_record_address(sm,cfg,d)
-    if addr_ty!=NO:
+    // A forwarded interface call can write a plain receiver but cannot close its storage.
+    if addr_ty!=NO&&(inferred||(addr_ty<sm.ty_flags.len&&!is_view_ty(sm,addr_ty))):
      if do_mut: st.invalidate_deps_on_except(tgt,exc,sp,inc_ar)
      if _close_input(sm,addr_ty): frontier.push(EffectSlot{key=tgt ty=addr_ty})
      continue

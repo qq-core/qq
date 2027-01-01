@@ -8,6 +8,7 @@ from cases import Case, build_cases
 from safety_cfg_cutover import GateError
 from test_scfg_invocation_loans import inspect, variant
 from scfg_test_args import matching_results, parse_compilers
+from test_scfg_named_local_view import GENERIC, REPAIR
 
 
 def issue(line, message, mutation=None, binding=None):
@@ -161,6 +162,24 @@ visit(s Sink) uses alloc:
  forward(s)
  s.flush()"""
     yield check("open_receiver", receiver, "s")
+
+    # A forwarded receiver can change a local record without consuming it.
+    counter = """iface Sink: write()
+struct Count: n uint
+Count.write(): n++
+forward(s Sink): s.write()
+visit() uint:
+ c=Count{n=0}
+"""
+    read = " forward(&c)\n c.n"
+    yield check("open_counter", counter + read, None, module=True)
+    yield check("open_saved_counter", counter + " s Sink=&c\n forward(s)\n c.n", None, module=True)
+    closing = counter.replace("n++", "self.close()\nCount.close(): n=0")
+    yield check("open_closing_counter", closing + read, "c", module=True)
+    stale = counter + " p=&c.n\n forward(&c)\n *p\n"
+    yield Case("open_counter_view", "temporal", "check", "err:E130", stale), [
+        ("E130", (9, 3), (7, 4), (8, 2), GENERIC + REPAIR),
+    ]
 
     owner = """struct Ticket:
  id int
