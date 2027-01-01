@@ -1,11 +1,9 @@
 //! Read locked package inputs without fetching or updating a dependency.
 mod edges;
-mod link;
 mod manifest;
 mod requirement;
 mod scope;
 mod strings;
-pub(super) use link::link_inputs;
 use manifest::parse_tables;
 pub(super) use manifest::{build_name, child_deps, component, project_name, tables, value};
 use strings::outside_strings;
@@ -170,22 +168,77 @@ fn finish(mut row: Pin, pins: &mut BTreeMap<String, Pin>, edges: &mut usize) -> 
 
 // Check all pinned components. Missing pins are diagnosed when the edge is used.
 fn check_cycles(pins: &BTreeMap<String, Pin>) -> Result<(), String> {
-    let mut parents: BTreeMap<_, usize> = pins.keys().map(|name| (name, 0)).collect();
+    let mut parents: BTreeMap<_, _> = pins.iter().map(|(name, pin)| (name, (pin, 0usize))).collect();
     for child in pins.values().flat_map(|pin| &pin.deps) {
-        if let Some(n) = parents.get_mut(child) { *n += 1; }
+        if let Some((_, n)) = parents.get_mut(child) { *n += 1; }
     }
-    let mut ready: Vec<_> = parents.iter().filter_map(|(&name, &n)| (n == 0).then_some(name)).collect();
+    let ready = parents.values().filter_map(|&(pin, n)| (n == 0).then_some(pin)).collect();
+    dependency_order(parents, ready).map(|_| ()).ok_or_else(|| "cycle".into())
+}
+
+// Keep roots in caller order. A shared dependency follows its last parent.
+fn dependency_order<'a>(
+    mut parents: BTreeMap<&String, (&'a Pin, usize)>,
+    mut ready: Vec<&'a Pin>,
+) -> Option<Vec<&'a Pin>> {
     let mut next = 0;
-    while let Some(&name) = ready.get(next) {
+    while let Some(&pin) = ready.get(next) {
         next += 1;
-        for child in &pins[name].deps {
-            let Some(n) = parents.get_mut(child) else { continue };
+        for child in &pin.deps {
+            let Some((dep, n)) = parents.get_mut(child) else { continue };
             *n -= 1;
-            if *n == 0 { ready.push(child); }
+            if *n == 0 { ready.push(*dep); }
         }
     }
-    if next != pins.len() { return Err("cycle".into()); }
-    Ok(())
+    (next == parents.len()).then_some(ready)
+}
+
+type LinkInput = (String, PathBuf, String, Option<String>);
+
+// Link each static archive before any libraries that supply its symbols.
+pub(super) fn link_inputs(mf: &Manifest, packages: &[String]) -> Result<Vec<LinkInput>, String> {
+    if mf.deps.is_empty() && packages.is_empty() { return Ok(Vec::new()); }
+    let text = metadata(&mf.lock_root.join("qq.lock"))?.ok_or("missing_lock")?;
+    let pins = parse(&text)?;
+    let mut live = edges::LivePaths::new(&mf.deps, &pins);
+    let mut parents: BTreeMap<_, (&Pin, usize)> = BTreeMap::new();
+    let mut add = |name, count, active: &mut Vec<_>| -> Result<(), String> {
+        use std::collections::btree_map::Entry;
+        match parents.entry(name) {
+            Entry::Occupied(mut e) => e.get_mut().1 += count,
+            Entry::Vacant(e) => {
+                let pin = pins.get(name).ok_or_else(|| format!("not_locked:{name}"))?;
+                e.insert((pin, count));
+                active.push(pin);
+            }
+        }
+        Ok(())
+    };
+    let mut active = Vec::new();
+    for name in mf.deps.keys() { add(name, 0, &mut active)?; }
+    let mut next = 0;
+    let mut mounted = Some(packages);
+    loop {
+        if let Some(&pin) = active.get(next) {
+            for child in &pin.deps { add(child, 1, &mut active)?; }
+            next += 1;
+        } else if let Some(extra) = mounted.take() {
+            // Include lock-only imports after the declarations and their dependencies.
+            for name in extra { add(name, 0, &mut active)?; }
+        } else { break; }
+    }
+    active.retain(|pin| parents[&pin.name].1 == 0);
+    let order = dependency_order(parents, active).ok_or("link_cycle")?;
+    let mut dirs = Vec::with_capacity(order.len());
+    for pin in order {
+        let origin = live.origin(mf, &pins, pin)?;
+        let (dir, text) = origin.link_manifest()?;
+        let deps = child_deps(&text)?;
+        live.check(&mf.lock_root, &pins, pin, &deps, &origin)?;
+        let expected_sha = origin.expected_sha().map(str::to_owned);
+        dirs.push((pin.name.clone(), dir, text, expected_sha));
+    }
+    Ok(dirs)
 }
 
 fn parse(text: &str) -> Result<BTreeMap<String, Pin>, String> {
