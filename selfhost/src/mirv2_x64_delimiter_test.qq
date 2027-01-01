@@ -13,7 +13,7 @@ main() uses io:
 ","IF",tail)
  _verify(text.as_str(),selected)
 
-_verify(src str,selected bool) uses alloc mem io:
+_verify(src str,selected bool) uint uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="delimiter.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -25,6 +25,7 @@ _verify(src str,selected bool) uses alloc mem io:
  assert(str.contains(code,"\x80\x3c\x02\x0a")==selected)
  assert(str.contains(code,"\x48\x83\xd0\x00")==selected)
  if selected: assert(count!=0)
+ count
 
 test "a delimiter hit saves the index before advancing the same cursor":
  _selector("if pos<data.len&&data[pos]==10: pos+=1",true)
@@ -38,3 +39,14 @@ test "an exit from one view proves only that delimiter and index":
  _selector("if pos<data.len&&data[0]==10: pos++",false)
  _selector("if pos<=data.len&&data[pos]==10: pos++",false)
  _selector("pos+=1\n if pos<data.len&&data[pos]==10: pos++",false)
+
+test "an embedded search reads only the view that supplied the bound":
+ for source in ["data","other"]:
+  use src=str.replace_all(r"search(other,data str,pos uint) int:
+ while pos<data.len&&VIEW[pos]!=10: pos++
+ (pos+other.len) as int
+main() uses io:
+ f fn(str,str,uint) int=search
+ print_u(f(arg(3),arg(2),arg(1).len) as uint)
+","VIEW",source)
+  assert((_verify(src.as_str(),false)!=0)==(source=="data"))
