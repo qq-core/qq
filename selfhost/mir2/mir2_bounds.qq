@@ -106,6 +106,12 @@ _translate(m const *Mir,names const []uint,key uint,source Block,edge Edge) ?uin
   if v.op==STORE&&_slot(m,v.x)==key-m.code.len: return names[v.y]
  none
 
+// A smaller constant limit covers a prefix. View lengths name their
+// source, so only the same view can supply the bound.
+_covers(limit,bound Limit) bool:
+ if bound.kind==LIT: return limit.kind==LIT&&limit.value<=bound.value
+ limit==bound
+
 // Only a strict unsigned comparison on the unique incoming arm is a
 // witness. A join, another view, or an intervening update loses the fact.
 _guarded(m const *Mir,g const *Flow,names const []uint,limits const []Limit,block,index uint,bound Limit) bool:
@@ -122,9 +128,9 @@ _guarded(m const *Mir,g const *Flow,names const []uint,limits const []Limit,bloc
   if b.term.kind!=BRANCH: continue
   v=m.code[b.term.value]
   if v.op==(if link.arm==0: LT else: GE):
-   if names[v.x]==key&&limits[v.y]==bound: return true
+   if names[v.x]==key&&_covers(limits[v.y],bound): return true
   elif v.op==(if link.arm==0: GT else: LE):
-   if names[v.y]==key&&limits[v.x]==bound: return true
+   if names[v.y]==key&&_covers(limits[v.x],bound): return true
  false
 
 _positive(m const *Mir,names const []uint,cond Inst,arm,key uint) bool:
@@ -159,7 +165,7 @@ _descending(m const *Mir,g const *Flow,names const []uint,limits const []Limit,b
  if links[latch].source!=block||links[1-latch].source==block: return false
  entry=links[1-latch]
  initial=_translate(m,names,key,m.blocks[entry.source],entry.edge) else: return false
- if initial>=limits.len||limits[initial]!=bound: return false
+ if initial>=limits.len||!_covers(limits[initial],bound): return false
  next=_translate(m,names,key,m.blocks[block],links[latch].edge) else: return false
  next==item
 

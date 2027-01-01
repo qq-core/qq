@@ -233,3 +233,48 @@ test "a descending load needs a positive counter, exact initial length and the s
      for n in [0,1,4]:
       expected=observe(&m,~0,data[..n],7)
       assert(observe(&m,~0,data[..n],7,flags[..])==expected)
+
+test "a guard or a countdown can cover a prefix of a fixed array":
+ use layouts=Storage{}
+ array=layouts.array(U8,8) else: trap()
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[array,U64],[signatures.SHARED,BY_VALUE],VOID))
+ for limit in [0,7,8,9,~0]:
+  use m=Mir{}
+  entry=m.start([U64])
+  n=m.add(Inst{op=LIT ty=U64 x=limit})
+  outside=m.add(Inst{op=GE ty=BOOL x=0 y=n})
+  done=m.edge(4,[])
+  hit=m.edge(1,[0,n])
+  m.finish(entry,Term{kind=BRANCH value=outside yes=done no=hit})
+  i=m.code.len
+  guarded=m.start([U64,U64])
+  first=_fixed_load(&m,array,i)
+  initial=m.edge(2,[i+1])
+  m.finish(guarded,Term{kind=JUMP yes=initial})
+  h=m.code.len
+  head=m.start([U64])
+  zero=m.add(Inst{op=LIT ty=U64})
+  more=m.add(Inst{op=GT ty=BOOL x=h y=zero})
+  step=m.edge(3,[h])
+  exit=m.edge(4,[])
+  m.finish(head,Term{kind=BRANCH value=more yes=step no=exit})
+  k=m.code.len
+  body=m.start([U64])
+  one=m.add(Inst{op=LIT ty=U64 x=1})
+  next=m.add(Inst{op=SUB ty=U64 x=k y=one})
+  last=_fixed_load(&m,array,next)
+  back=m.edge(2,[next])
+  m.finish(body,Term{kind=JUMP yes=back})
+  end=m.start([])
+  m.finish(end,Term{kind=RET})
+  for descending in [false,true]:
+   use safe=mir2_bounds.proven(&m,&table,0,&layouts,descending) else: trap()
+   assert(safe[first]==(limit<=8))
+   assert(safe[last]==(descending&&limit<=8))
+
+_fixed_load(m *Mir,array,item uint) uint uses alloc:
+ base=m.arg_place(0,array)
+ p=m.place(PLACE_INDEX,Place{ty=U8 =base =item formal=true},SourceLoc{line=7 col=2})
+ _=m.add(Inst{op=LOAD ty=U8 x=p})
+ p
