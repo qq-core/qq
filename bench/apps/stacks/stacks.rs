@@ -1,38 +1,24 @@
 use std::collections::HashMap;
-use std::io::{self, BufWriter, Write};
-use std::{env, fs};
-
-fn number(field: &[u8]) -> u64 {
-    let digits = field.strip_prefix(b"+").unwrap_or(field);
-    assert!(!digits.is_empty(), "missing number");
-    // At most 19 decimal digits always fit in a u64.
-    let check_overflow = digits.len() >= 20;
-    digits.iter().fold(0_u64, |value, &byte| {
-        let digit = u64::from(byte.wrapping_sub(b'0'));
-        assert!(digit < 10, "invalid decimal digit");
-        if check_overflow {
-            value
-                .checked_mul(10)
-                .and_then(|value| value.checked_add(digit))
-                .expect("integer overflow")
-        } else {
-            value * 10 + digit
-        }
-    })
-}
+use std::io::{self, BufRead, BufWriter, Write};
+use std::{env, fs, str};
 
 fn main() -> io::Result<()> {
     let input = fs::read(env::args_os().nth(1).unwrap())?;
     let mut own = HashMap::<&[u8], u64>::new();
-    for line in input.split_inclusive(|&byte| byte == b'\n') {
+    let mut rest = input.as_slice();
+    while !rest.is_empty() {
+        let start = rest;
+        let line = &start[..rest.skip_until(b'\n')?];
         let line = line
             .strip_suffix(b"\r\n")
             .or_else(|| line.strip_suffix(b"\n"))
             .unwrap_or(line);
-        let mut fields = line.rsplitn(2, |&byte| byte == b' ');
-        let count = number(fields.next().unwrap());
-        let path = fields.next().unwrap();
-        *own.entry(path).or_default() += count;
+        let sep = line
+            .iter()
+            .rposition(|&b| b == b' ')
+            .expect("missing sample count");
+        let count = str::from_utf8(&line[sep + 1..]).unwrap();
+        *own.entry(&line[..sep]).or_default() += count.parse::<u64>().unwrap();
     }
 
     // Expand each distinct stack once, regardless of how often it was sampled.
