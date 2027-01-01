@@ -5,6 +5,24 @@ import wasm_peep: WInsn,DEL,is_bool_op,expr_depth
 // Each width has the same comparison order, with signed before unsigned.
 const _CMP byte[10]=[BO_EQ,BO_NE,BO_LT,BO_LT,BO_GT,BO_GT,BO_LE,BO_LE,BO_GE,BO_GE]
 
+// Every scalar numeric opcode has one result. Only binary operators need two stack slots.
+pkg numeric_inputs(op uint) uint:
+ if !(I32_EQZ<=op<=I64_EXT32_S): return 0
+ if (op in I32_EQZ,I64_EQZ)||0x67<=op<I32_ADD||I64_CLZ<=op<I64_ADD||
+  F32_ABS<=op<F32_ADD||F64_ABS<=op<F64_ADD||op>=I32_WRAP: 1 else: 2
+
+// Input and result nibbles use the outliner's i32, i64, f32 and f64 codes in order.
+const _CAST byte[30]=[
+ 0x21,0x31,0x31,0x41,0x41,0x12,0x12,0x32,0x32,0x42,0x42,
+ 0x13,0x13,0x23,0x23,0x43,0x14,0x14,0x24,0x24,0x34,
+ 0x31,0x42,0x13,0x24,0x11,0x11,0x22,0x22,0x22]
+
+pkg numeric_types(op uint) uint:
+ if op<=F64_GE: return if op<=I32_GE_U: 0x11 elif op<=I64_GE_U: 0x21 elif op<=F32_GE: 0x31 else: 0x41
+ if op<I32_WRAP: return if op<I64_CLZ: 0x11 elif op<F32_ABS: 0x22 elif op<F64_ABS: 0x33 else: 0x44
+ i=op-I32_WRAP
+ if i<_CAST.len: _CAST[i] as uint else: 0
+
 pkg is_signed(op uint) bool: op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
 
 pkg kind(code uint) uint: _CMP[code-I64_EQ]

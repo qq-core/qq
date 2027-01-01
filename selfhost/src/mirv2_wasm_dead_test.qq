@@ -28,3 +28,21 @@ test "WebAssembly waits for the next scan when a nop separates the branch guard"
  assert(decode_body(body.ptr,0,body.len,&ins,&bt,initial=true))
  assert(pass_peep(&ins,&tmp)&&ins.len==5&&ins[1].op==BR_IF&&ins[3].op==LSET)
  assert(pass_peep(&ins,&tmp)&&ins.len==4&&ins[0].op==BR&&ins[2].op==LSET)
+
+test "Wasm forwards a saved integer across copysign only with two independent inputs":
+ use ins=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ use reads=vec.new<uint>()
+ use last=vec.new<uint>()
+ // Reinterpret two i32 parameters as floats and add the saved sign extension to the result bits.
+ arg="\x20\x00\xbe"
+ for older..2:
+  use body=str.buf_new()
+  if older!=0: body.push(arg)
+  body.push("\x20\x00\xc1\x21\x02")
+  if older==0: body.push(arg)
+  body.push("\x20\x01\xbe\x98\xbc\x20\x02\x6a\x0b")
+  assert(decode_body(body.ptr,0,body.len,&ins,&bt))
+  assert(mirv2_wasm_local.prune(&ins,3,&reads,&last)==(older==0))
+  if older==0: assert(ins.len==10&&ins[2].op==0x20&&ins[6].op==0x98)
+  else: assert(ins.len==12&&ins[4].op==LSET)

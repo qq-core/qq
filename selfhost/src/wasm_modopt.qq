@@ -68,9 +68,9 @@ prune_dead_fns(m *ModIR) bool uses alloc mem:
 _op_arity(op, a uint, m *ModIR, pop, push *uint) bool:
  if is_pure_push(op)||op==MEM_SIZE { *pop=0;*push=1;return true}
  if op == LSET || op == GSET || op == DROP || op == BR_IF { *pop = 1; *push = 0; return true }
- if op == LTEE || op == MEM_GROW || is_load_op(op) || is_unary_num(op) { *pop = 1; *push = 1; return true }
  if op >= 0x36 && op <= 0x3e { *pop = 2; *push = 0; return true }
- if is_binary_num(op) { *pop=2;*push=1;return true}
+ n=if (op in LTEE,MEM_GROW)||is_load_op(op): 1 else: mirv2_wasm_compare.numeric_inputs(op)
+ if n!=0 { *pop=n;*push=1;return true}
  if op == SELECT { *pop = 3; *push = 1; return true }
  if op == 0xfd:
   *pop = if a == V128_LOAD || a == F32X4_SPLAT: 1 else: 2
