@@ -412,6 +412,39 @@ Regex.replace(s,rep str) str.Buf uses alloc: _replace(s,rep,false)
 Regex.replace_all(s,rep str) str.Buf uses alloc: _replace(s,rep,true)
 /// Replaces all non-overlapping matches with the bytes of `rep`, preserving dollar signs.
 Regex.replace_all_literal(s,rep str) str.Buf uses alloc: _replace(s,rep,true,expand=false)
+/// Appends the result of `replace_all_literal` to `out` and returns the number of matches.
+/// Empty matches count and advance by one byte. Dollar signs in `rep` stay literal.
+Regex.replace_all_literal_into(s,rep str,out *str.Buf) uint uses alloc:
+ if ops.len==0:
+  out.push(s)
+  return 0
+ if pfx_exact&&0<pfx_len<=32:
+  needle=pfx[..pfx_len] as str
+  count=0
+  while str.find(s,needle) as off:
+   if off!=0: out.push(s[..off])
+   out.push(rep)
+   count++
+   s=s[off+pfx_len..]
+  out.push(s)
+  return count
+ use dc=re.dead_cache_new(if has_bm: 1 else: ops.len,s.len)
+ use sc=re.pike_scratch_new()
+ count=0
+ last=0
+ pos=0
+ while pos<=s.len:
+  let m=_find_dc(s,pos,&dc,&sc) else: break
+  if m.start>last: out.push(s[last..m.start])
+  out.push(rep)
+  count++
+  last=m.end
+  pos=last
+  if m.start==last:
+   if last==s.len: break
+   pos++
+ if last<s.len: out.push(s[last..])
+ count
 /// Splits `s` around all non-overlapping matches (advances by 1 byte on zero-length matches).
 Regex.split(s str) vec.Vec<str> uses alloc:
  if pfx_exact&&0<pfx_len<=32: return re.split_literal(s,pfx[..pfx_len] as str)

@@ -95,6 +95,13 @@ test "literal replacement keeps dollars and existing match traversal":
  empty=regex.compile("a*")?
  both=empty.replace_all_literal("b","$0$$")
  assert(both.as_str()=="$0$$b$0$$")
+ out=str.buf_from("prefix>")
+ assert(exact.replace_all_literal_into("ababa","",&out)==2)
+ assert(bm.replace_all_literal_into(s,"$1",&out)==2)
+ assert(pike.replace_all_literal_into("a b","!",&out)==2)
+ assert(empty.replace_all_literal_into("b","$0$$",&out)==2)
+ assert(exact.replace_all_literal_into("z","?",&out)==0)
+ assert(out.as_str()=="prefix>agot $1, $1! !$0$$b$0$$z")
 
 test "multi-alternative cached searches preserve known repeated matches":
  input=str.repeat("ab",256)
