@@ -464,10 +464,13 @@ def held_argument(binary, wd):
     rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     require([(r["code"], r["line"], r["col"]) for r in rows] == [
         ("E130", 9, 22), ("E130", 10, 5), ("E130", 19, 4), ("E130", 27, 4),
+        ("E130", 35, 22), ("E130", 36, 5),
     ], rows)
-    for row in rows[:2]:
-        require(row["binding"] == dict(file=NAME, line=6, col=2), row)
-        require(row["timeline"] == events((OWNER, 5, 2), (BORROW, 9, 8), (END, 8, 3), (CONFLICT, row["line"], row["col"])), row)
+    for pair, owner, site in ((rows[:2], 5, 9), (rows[4:], 29, 35)):
+        for row in pair:
+            require(row["binding"] == dict(file=NAME, line=owner+1, col=2), row)
+            require(row["timeline"] == events((OWNER, owner, 2), (BORROW, site, 8), (END, site-1, 3),
+                                              (CONFLICT, row["line"], row["col"])), row)
     # The two checkers can select different owners at a shared mutation site.
     require(rows[2]["timeline"] == events((BORROW, 16, 2), (END, 18, 2), (CONFLICT, 19, 4)), rows[2])
     # The borrow in the first arm never reaches the clear in the second.

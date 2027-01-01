@@ -75,4 +75,13 @@ branch(flag bool) uses alloc:
   rows.push(buf.as_str())
   buf.clear()
  _=rows.len
+reopened(n uint) uses alloc:
+ buf=str.buf_new()
+ rows=vec.new<str>()
+ rows.close()
+ rows=vec.new<str>()
+ for i..n:
+  buf.clear()
+  save(buf.as_str(),&rows)
+  _=rows.len
 """

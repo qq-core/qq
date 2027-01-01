@@ -275,7 +275,10 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         events.binding = point(first.span);
     } else if d.kind == DIAG_VIEW_MUT && events.owner.is_some() && d.place != d.owner
         && receiver_block(d.origin).is_some_and(|b| b != SC_NO && receiver_block(d.invalidation) == Some(b)) {
-        events.binding = declaration(c, cfg, d.place, d.primary);
+        // The ordinary diagnostic names the holder's binding even after a replacement.
+        events.binding = cfg.ops.iter().find(|o| o.kind == SC_MOVE && o.target == 0
+            && root_key(cfg, o.dst) == d.place && cfg.places.get(o.dst as usize).is_some_and(|p| p.projection_len == 0))
+            .and_then(|o| point(o.span)).or_else(|| declaration(c, cfg, d.place, d.primary));
     }
     if d.kind == DIAG_ALIAS_MUT {
         if let Some(first) = events.borrow {

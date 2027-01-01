@@ -321,7 +321,12 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
   if t.binding.line==0&&t.owner.line!=0&&d.place!=d.owner:
    block=_receiver_block(sm.ctx,cfg,d.origin,d.owner)
    if block!=NO&&block==_receiver_block(sm.ctx,cfg,d.invalidation,d.owner):
-    t.binding=_declaration(sm,cfg,d.place,d.primary)
+    // The ordinary diagnostic names the holder's binding even after a replacement.
+    for op in cfg.ops:
+     if op.kind==SC_MOVE&&op.target==0&&_whole(cfg,op.dst,d.place):
+      t.binding=_location(op.span)
+      break
+    if t.binding.line==0: t.binding=_declaration(sm,cfg,d.place,d.primary)
  if kind==SC_DIAG_ALIAS_MUT:
   // A later argument invalidated an earlier operand during evaluation.
   if t.borrow.line!=0:
