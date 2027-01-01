@@ -26,8 +26,8 @@ int compat(int n) { return n + 1; }
 int current(int n) { return n + 2; }
 int qq_marker(void) { return 0; }
 int qq_unused(void) { return 3; }
-__asm__(".symver compat,qq_number@QQ_1");
-__asm__(".symver current,qq_number@@QQ_2");
+__asm__(".symver compat,qq_number@QQ_1,remove");
+__asm__(".symver current,qq_number@@QQ_2,remove");
 """
 MAP = """\
 QQ_1 { global: qq_marker; };
@@ -50,12 +50,13 @@ def provider(work, target, style, lib, source, layout=None, soname=None):
          f"-Wl,--hash-style={style}", f"-Wl,-soname,{soname}", *flags, "-o", path, c], work)
     data = bytearray(path.read_bytes())
     versions = _section_offset(data, b".gnu.version_d") if layout else None
+    dynamic = _section_offset(data, b".dynamic")
     # The program headers and dynamic tags suffice even without a section table.
     struct.pack_into("<Q", data, 40, 0)
     struct.pack_into("<HHH", data, 58, 0, 0, 0)
     path.write_bytes(data)
     (work / soname).write_bytes(data)
-    return path, versions
+    return path, versions, dynamic
 
 
 def pack_versions(lib, offset):
@@ -73,10 +74,14 @@ def pack_versions(lib, offset):
         at += step
     lib.write_bytes(data)
     (lib.parent / (lib.name + ".2")).write_bytes(data)
+    return name  # Last definition, QQ_3.
 
 
-def invalid_versions(qq, target, work, settings, lib, offset):
+def invalid_versions(qq, target, work, settings, lib, offset, dynamic, label):
     original = lib.read_bytes()
+    source = work / "versions.qq"
+    source.write_text("extern qq_marker() i32\nextern qq_unused() i32\n"
+                      "main() int uses mem: (qq_marker()+qq_unused()) as int\n", encoding="ascii")
     binary = work / "invalid"
     receipt = work / "invalid.json"
     # Follow vd_next from the base record to the version of qq_marker.
@@ -84,13 +89,17 @@ def invalid_versions(qq, target, work, settings, lib, offset):
     aux = record + struct.unpack_from("<I", original, record + 12)[0]
     # QQ_3 cannot declare a different length for its shared QQ_2 suffix.
     shared_count = offset + 3 * 20 + 6
-    for field, fmt, value in ((record + 8, "<I", 0), (record + 12, "<I", 0xFFFFFFFF),
+    # End DT_STRSZ just before the QQ_3 terminator. A shared page may
+    # contain that byte, but the version name must fit the string table.
+    size = next(p + 8 for p in range(dynamic, len(original), 16) if struct.unpack_from("<Q", original, p)[0] == 10)
+    for field, fmt, value in ((size, "<Q", label + len("QQ_3")), (record + 8, "<I", 0),
+                              (record + 12, "<I", 0xFFFFFFFF),
                               (record + 16, "<I", 4), (aux + 4, "<I", 0xFFFF), (shared_count, "<H", 4)):
         data = bytearray(original)
         struct.pack_into(fmt, data, field, value)
         lib.write_bytes(data)
         result = run([qq, "build", "-t", target, "--verify-output", "--receipt", receipt,
-                      "-L", work, "-lchoice", "-o", binary, work / "main.qq"], work, settings, status=1)
+                      "-L", work, "-lchoice", "-o", binary, source], work, settings, status=1)
         require(b"invalid ELF symbol or version table" in result.stderr, result.stderr)
         require(not binary.exists() and not receipt.exists(), field)
     lib.write_bytes(original)
@@ -167,7 +176,7 @@ def exercise(qq, target, work, sysroot):
     flags = ["-L", work, "-lchoice", "-lchoice"]
     provider(work, target, "both", "simple", "int qq_number(int n) { return n + 5; }\n")
     for style in ("gnu", "sysv", "both"):
-        lib, versions = provider(work, target, style, "choice", PROVIDER, MAP)
+        lib, versions, dynamic = provider(work, target, style, "choice", PROVIDER, MAP)
         for release in (False, True):
             checked(f"{style}-{release}", flags, 42, "QQ_2", release)
         # An unversioned definition in the first provider takes precedence.
@@ -214,9 +223,9 @@ def exercise(qq, target, work, sysroot):
         if i == 0:
             provider(work, target, "gnu", "data", "int qq_number;\n")
             rejected(["-ldata", *flags])
-    pack_versions(lib, versions)
+    label = pack_versions(lib, versions)
     checked("packed", flags, 42, "QQ_2", True)
-    invalid_versions(qq, target, work, settings, lib, versions)
+    invalid_versions(qq, target, work, settings, lib, versions, dynamic, label)
     unused_startup(qq, target, work, settings)
     # A single-at compatibility alias does not supply the default definition.
     provider(work, target, "gnu", "legacy",

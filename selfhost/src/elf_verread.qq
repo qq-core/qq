@@ -54,7 +54,14 @@ Window.tail(f const *fs.File,s Span,pos,size uint) str!bad_elf uses io alloc:
   if page.end==0:
    page.slot=data.len
    data.grow_zeros(data.len+room)
-  page.fill(f,s,at,shift,data[..][page.slot..page.slot+room])?
+  // A page can serve adjacent tables. Include the file prefix on
+  // this page, then clip the view to the caller's span below.
+  file=Span{size=s.off+s.size}
+  buf=data[..][page.slot..page.slot+room]
+  page.fill(f,file,at,shift,buf) !_:
+   // A read error in the optional prefix need not affect this table.
+   (at>>shift)<<shift<s.off else bad_elf
+   page.fill(f,s,at,shift,buf)?
   pages[k]=page
  start=page.slot+(at-page.off)
  end=page.end
@@ -246,7 +253,7 @@ Index.find(f const *fs.File,name str,found *Vec<elf_bind.Match>) !bad_elf uses i
 
 _contains(s Span,va uint) bool: va>=s.va&&va-s.va<s.size
 
-// A cache fill starts in a segment containing the table's first byte.
+// Each lookup starts in a segment containing the table's first byte.
 // Counting shared pages twice keeps this an upper bound.
 Tags._storage(loads const []Load,strings Span,shift,limit uint) uint:
  pages=0
