@@ -103,7 +103,7 @@ For `qq bench --json`, `p95_method` reports `nearest_rank`. Text output labels t
 | [qq-hash](apps/hash/) | Stream SHA-256 and CRC-32 over 20,000 small files and 1 GiB of file data, then add an HMAC-SHA-256 tag using the public benchmark key | [Run the comparison](apps/hash/README.md#run) on Linux x86-64 with Clang, OpenSSL 3, zlib, Go, Rust and Cargo |
 | [links.py](links.py) | HTML extraction, loopback HTTP, startup and peak memory in qq, Rust, Go and Python | Rust, Go and optional curl. See [the examples](links/) |
 | [links/latency.qq](links/README.md#check-individual-gets) | Per-request loopback HTTP latency and failures, with exact body checks | qq |
-| `suite.py` | Compile time, runtime, sizes and token counts for the default `qq build --release` and reference programs | Clang and Rust. Node.js enables WebAssembly timings with `--targets wasm32` and `js-tiktoken` enables `o200k_base` counts |
+| `suite.py` | Compile time, runtime, sizes and token counts for the default `qq build --release` and reference programs | Clang and Rust. Node.js enables WebAssembly timings with `--targets` and `js-tiktoken` enables `o200k_base` counts |
 | `suite_v3.py --only div_mix` | Runtime across languages. Omit `--only` for all cases | Clang, Rust and Go 1.22 or later |
 | `suite_swift.py` | Swift compile time, sizes and runtime | `swiftc` |
 
