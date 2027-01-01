@@ -125,6 +125,8 @@ exchange(slot *?uint,val uint) uint:
 """)
     require(d["root_uses_mem"] == d["reachable_trust_count"] == 0, d)
     # Safe root code importing std/ reports 0 root TCB while preserving whole-program totals.
+    d = report('import std/str\nequal(a,b str) bool: str.eq_ignore_ascii(a,b)\n')
+    require(d["ok"] and d["root_uses_mem"] == d["reachable_trust_count"] == d["reachable_extern_count"] == 0, d)
     d = report('import std/str\nf(s str) uint: str.parse_u64(s) !_: 0\n')
     require(d["ok"] and d["unsafe_blocks"] > 0 and d["root_unsafe_blocks"] == 0 and d["root_uses_mem"] == 0, d)
     out, err = run("safety")

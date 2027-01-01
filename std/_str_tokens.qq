@@ -46,3 +46,30 @@ AsciiWords.next() ?str:
  if start==i:
   return none
  s[start..i]
+
+/// Compares bytes while ignoring case for ASCII letters only.
+eq_ignore_ascii(a,b str) bool:
+ if a.len!=b.len: return false
+ if a.len<8:
+  for j..a.len:
+   x=a[j]
+   d=x^b[j]
+   if d==0: continue
+   if d!=32||(x|32) - 'a'>=26: return false
+  return true
+ // The first step leaves a multiple of eight bytes. Only the first two words may overlap.
+ end=a.len-8
+ step=a.len - ((a.len-1)&~7)
+ i=0
+ while i<=end:
+  x=((a[i] as uint)|((a[i+1] as uint)<<8)|((a[i+2] as uint)<<16)|((a[i+3] as uint)<<24)|
+   ((a[i+4] as uint)<<32)|((a[i+5] as uint)<<40)|((a[i+6] as uint)<<48)|((a[i+7] as uint)<<56))
+  y=((b[i] as uint)|((b[i+1] as uint)<<8)|((b[i+2] as uint)<<16)|((b[i+3] as uint)<<24)|
+   ((b[i+4] as uint)<<32)|((b[i+5] as uint)<<40)|((b[i+6] as uint)<<48)|((b[i+7] as uint)<<56))
+  // Set bit 7 before subtraction so lanes do not borrow. Only ASCII letters may differ by bit 5.
+  z=(x|0xa0a0_a0a0_a0a0_a0a0)-0x6161_6161_6161_6161
+  letters=(z^(z-0x1a1a_1a1a_1a1a_1a1a))&~x&0x8080_8080_8080_8080
+  if (x^y)&~(letters>>2)!=0: return false
+  i+=step
+  step=8
+ true

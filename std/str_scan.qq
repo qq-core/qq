@@ -14,26 +14,6 @@ _eq_byte(a,b byte) bool:
 // All callers prove eight live bytes at offset i. The read may be unaligned.
 _word(s str,i uint) uint: trust {r_u64_le(s.ptr,i)}
 
-pkg eq_ignore_ascii(a,b str) bool:
- if a.len!=b.len: return false
- if a.len<8:
-  for j..a.len:
-   if !_eq_byte(a[j],b[j]): return false
-  return true
- // The first step leaves a multiple of eight bytes. Only the first two words may overlap.
- step=(a.len-1)%8+1
- i=0
- while i<a.len:
-  x=_word(a,i)
-  y=_word(b,i)
-  // Set bit 7 before subtraction so lanes do not borrow. Only ASCII letters may differ by bit 5.
-  z=(x|text.splat_byte(160))-text.splat_byte(97)
-  letters=(z^(z-text.splat_byte(26)))&~x&text.splat_byte(128)
-  if (x^y)&~(letters>>2)!=0: return false
-  i+=step
-  step=8
- true
-
 _contains_byte(h str,c byte) bool:
  bit=_case_bit(c);want=c|bit
  i=0
@@ -55,7 +35,7 @@ pkg contains_ascii_folded(h,q str) bool:
  if n==0: return true
  if n>h.len: return false
  if n==1: return _contains_byte(h,q[0])
- if n==h.len: return eq_ignore_ascii(h,q)
+ if n==h.len: return text.eq_ignore_ascii(h,q)
  first=q[0];b0=_case_bit(first);first|=b0
  span=n - 1
  last=q[span]
@@ -78,12 +58,12 @@ pkg contains_ascii_folded(h,q str) bool:
     k=1
     while k<n&&_eq_byte(h[i+k],q[k]): k++
     if k==n: return true
-   elif eq_ignore_ascii(h[i..i+n],q): return true
+   elif text.eq_ignore_ascii(h[i..i+n],q): return true
    // Bound time spent verifying candidates before switching to Two-Way.
    if n>=64&&cost>=lim: return two_way<bool>(h,q,i+1,false)!=none
    cost+=n;i++
  for j in i..lim:
-  if (h[j]|b0)==first&&(h[j+span]|b1)==last&&(n==2||eq_ignore_ascii(h[j..j+n],q)): return true
+  if (h[j]|b0)==first&&(h[j+span]|b1)==last&&(n==2||text.eq_ignore_ascii(h[j..j+n],q)): return true
  false
 
 pkg u64_at(s str,i uint) uint:
