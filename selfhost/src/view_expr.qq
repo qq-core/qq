@@ -19,16 +19,16 @@ struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Ar
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 pkg struct Facts:
- loops,calls,plain,selectors,guards,callable,parents,options,buffers map.U64Map,offline bool,buffer_calls Vec<uint>
+ loops,calls,plain,selectors,guards,callable,parents,options,buffers,ends map.U64Map,offline bool,buffer_calls Vec<uint>
 pkg empty_facts(offline bool=false) Facts:
- Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
+ Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
   map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() offline}
 
 struct View:
  tree const *Ctx
  text_pool *pool.Pool
  facts Facts
- need_facts,need_guards,check_calls,need_lengths bool,sdk_lengths uint
+ need_facts,need_callbacks,need_guards,check_calls,need_lengths bool,sdk_lengths uint
  sdk_calls Vec<view_length.Target>,declared_lengths Vec<view_length.Written>
  callback_types view_specialize.Args
  plain_output,inline_qq,reordered,inline_branch bool,record_ends Vec<uint>

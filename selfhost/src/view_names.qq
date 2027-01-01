@@ -1,6 +1,7 @@
 /// Target keywords and generated identifiers for the read-only views.
 import ast.*
 import view_expr.*
+import tys: T_VOID
 
 py_reserved(s str) bool:
  match s.len:
@@ -305,60 +306,58 @@ pkg std_module(use v *View,ns,name str,explicit_only bool=false) str:
    return if str.starts_with(m.path,"std/"): m.path[4..] else: ""
  ""
 
+// The standalone preview can only use the bundled SDK and the original binding.
 _buf_append(use v *View,callee Expr) bool:
  with tree
- if !(callee.s in "push","push_byte"): return false
+ if !facts.offline||!(callee.s in "push","push_byte"): return false
  base=exprs[callee.a]
  if base.kind!=EK_IDENT: return false
  b=v.binding(base.s) else return false
- if b.ty<tys.len:
-  t=tys[b.ty]
-  if t.kind==TE_PTR: t=tys[t.a]
-  if t.kind==TE_QUAL: return t.s2=="Buf"&&std_module(v,t.s,t.s2)=="str"
-  if t.kind==TE_NAMED&&t.s=="Buf":
-   for d in decls: if d.kind==DK_STRUCT&&d.name=="Buf": return false
-   return true
- if !b.has_initial: return false
- e=exprs[b.initial]
- if e.kind!=EK_CALL: return false
- f=exprs[e.a]
- if f.kind!=EK_FIELD||!(f.s in "buf_new","buf_from","buf_with_cap"): return false
- m=exprs[f.a]
- m.kind==EK_IDENT&&std_module(v,m.s,f.s)=="str"
+ if b.ty>=tys.len:
+  mod,owner=view_sdk.receiver(b.sdk)
+  return mod=="str"&&owner=="Buf"
+ t=tys[b.ty]
+ if t.kind==TE_PTR: t=tys[t.a]
+ if t.kind==TE_NAMED&&t.s=="Buf":
+  return view_vec.bare_namespace(tree,"Buf","std/str")&&!view_type_scope.parameter_at(v,t.s)
+ mod,owner=view_try.sdk_type(v,b.ty)
+ mod=="str"&&owner=="Buf"
 
 // Recover a callback parameter's return type when the callee is a local fn value.
 go_call_result(use v *View,e Expr) ?uint:
  with tree
  callee=exprs[e.a]
- if callee.kind==EK_IDENT:
-  if !v.known(callee.s): return none
-  if b=v.binding(callee.s):
-   if b.ty>=tys.len||!(tys[b.ty].kind in TE_FNPTR,TE_CLOSURE): return none
-   return go_result_type(tys[b.ty].c)
-  return none
+ ty=expr_type(v,e.a)
+ if ty<tys.len&&tys[ty].kind in TE_FNPTR,TE_CLOSURE:
+  return go_result_type(tys[ty].c)
  if callee.kind!=EK_FIELD: return none
  if _buf_append(v,callee): return GO_VOID_RESULT
- base=exprs[callee.a];ty=v.bound_type(base)
- if base.kind==EK_IDENT:
-  if b=v.binding(base.s): ty=b.ty
- if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
- recv=if ty<tys.len&&tys[ty].kind==TE_NAMED: tys[ty].s elif ty<tys.len&&tys[ty].kind==TE_GENERIC: tys[ty].s2 else: ""
- for f in fndecls: if f.recv==recv&&f.name==callee.s: return go_result_type(f.ret)
- matches=0;rt=NO;same=true
- for f in fndecls:
-  if f.recv.len>0&&f.name==callee.s {if matches>0&&f.ret!=rt: same=false;rt=f.ret;matches++}
- if matches>0&&same: return go_result_type(rt)
- none
+ di=declaration(v,e)
+ if di==NO: none else: view_fn_result.receiver_result(v,callee,di)
 
-pkg go_callback_result(use v *View,lambda Expr,call Expr) ?uint:
+pkg go_callback_result(use v *View,lambda,call Expr,scalar *str) ?uint:
  with tree
  mark=names.len
  for i..lambda.b:
   p=lam_params[lambda.a+i]
   names.push(Binding{name=p.name ty=p.ty})
- result=go_call_result(v,call)
+ di=if exprs[call.a].kind==EK_IDENT: declaration(v,call) else: NO
+ result=if di!=NO: go_result_type(fndecls[di].ret) else: go_call_result(v,call)
  names.truncate(mark)
- result
+ if rt=result:
+  if rt<tys.len&&tys[rt].kind==TE_NAMED&&view_type_scope.parameter_at(v,tys[rt].s):
+   if !type_parameter(v,tys[rt].s): result=none
+ if result!=none||facts.offline||exprs[call.a].kind!=EK_FIELD: return result
+ if current_fn<fndecls.len:
+  f=fndecls[current_fn]
+  if f.tp_n!=0||f.rtp_n!=0: return none
+ need_callbacks=true
+ ty=facts.ends.get(call.end) else return none
+ if ty==T_VOID: return GO_VOID_RESULT
+ name=ty_text.scalar_name(ty) else return none
+ if type_parameter(v,name): return none
+ if v.available(name,true)||name=="str"&&std_module(v,name,"",true)=="str": *scalar=name
+ none
 
 pkg go_vector(ctx const *Ctx,id uint) bool:
  id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC&&go_vec_type_element(ctx,id)!=NO

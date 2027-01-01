@@ -119,3 +119,22 @@ pkg discard(use v *View,id uint) uses alloc:
   v.line(seen);v.put("except Exception");v.begin()
   v.line(seen);v.put("pass");v.end_block()
  else: v.put(" catch {}")
+
+// A receiver can bind a bare result parameter, as in Box<uint>.get().
+// Never print the method's own type variable outside that declaration.
+pkg receiver_result(use v *View,callee Expr,di uint) ?uint:
+ with tree
+ f=fndecls[di]
+ ret=method_type(tree,di)
+ if ret==NO:
+  if known_void(tree,f): return view_names.GO_VOID_RESULT
+  return none
+ if f.rtp_n==0&&f.tp_n==0: return ret
+ if tys[ret].kind!=TE_NAMED: return none
+ if !view_names.signature_parameter(tree,di,tys[ret].s): return ret
+ ty=view_names.expr_type(v,callee.a)
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty>=tys.len||tys[ty].kind!=TE_GENERIC||tys[ty].b!=f.rtp_n: return none
+ args=view_specialize.Args{f.rtp_s tys[ty].a f.rtp_n}
+ actual=view_specialize.resolve(tree,args,ret)
+ if actual==ret: none else: actual

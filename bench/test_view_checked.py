@@ -9,6 +9,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+from view_callbacks import check_callback_results, check_callbacks
 from view_imports import guard_results, sdk_lengths
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,6 +285,7 @@ guard(x ?Span) uint:
     (root / "implicit.qq").write_text(CALLER, encoding="utf-8")
     failures = []
     go_loop_buffers(run, root, failures)
+    check_callback_results(run, root, failures)
     for file in ("local.qq", "caller.qq", "implicit.qq"):
         report = json.loads(run("check", "--no-cache", "--json", file))
         if report.get("ok") is not True:
@@ -436,35 +438,7 @@ run() uint!gone uses state:
     output = run("view", "--style", "go", "device.qq")
     if "if _, _, err := equipment.read()" not in output:
         failures.append(f"selected receiver\n{output}")
-    # Both records and tuples can use a numeric selector. Only the callee knows which.
-    (root / "callbacks.qq").write_text("""apply(f Fn((uint,uint)) uint) uint: f((1,2))
-row(v client.Row,f Fn(client.Row) uint) uint: f(v)
-wide(f Fn((uint,uint,(uint,uint))) uint) uint: f((1,2,(3,4)))
-borrow(x *(uint,uint),f Fn(*(uint,uint)) uint) uint: f(x)
-""", encoding="utf-8")
-    (root / "client.qq").write_text("""import callbacks
-struct Row: _0 uint
-take() uint: callbacks.apply(|input| input.0)
-other() uint: callbacks.row(Row{_0=1},|item| item.0)
-many() uint: callbacks.wide(|cells| cells.2.1)
-read(pair *(uint,uint)) uint: callbacks.borrow(pair,|p| p.0)
-""", encoding="utf-8")
-    run("check", "--no-cache", "client.qq")
-    for style in EXPECTED:
-        output = run("view", "--style", style, "client.qq")
-        fields = (("input.First", "cells.V3.Second", "p.First") if style == "go" else
-                  ("input[0]", "cells[2][1]", "deref(p)[0]"))
-        if any(part not in output for part in (*fields, "item._0")):
-            failures.append(f"callback selectors ({style})\n{output}")
-    # Direct imports can require checked fields even when no call returns an error.
-    (root / "std/callbacks.qq").write_text("apply(f Fn((uint,uint)) uint) uint: f((1,2))\n", encoding="utf-8")
-    (root / "direct.qq").write_text("""import std/callbacks
-run() uint: callbacks.apply(|value| value.0)
-""", encoding="utf-8")
-    run("check", "--no-cache", "direct.qq")
-    output = run("view", "--style", "go", "direct.qq")
-    if "value.First" not in output:
-        failures.append(f"direct selector\n{output}")
+    check_callbacks(run, root, failures, EXPECTED)
     # Local parameters can require type inference without an import or a free name.
     (root / "bindings.qq").write_text("""apply<T>(x T,f Fn(T) uint) uint: f(x)
 read(input (uint,uint)) uint: apply(input,|v| v.0)

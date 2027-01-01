@@ -333,7 +333,7 @@ _render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
   v.line(idx.nlines,true)
 
 pkg struct Request:
- other,guards,lengths bool,sdk uint
+ other,guards,lengths,callbacks bool,sdk uint
  calls Vec<view_length.Target>,declared_lengths Vec<view_length.Written>
 struct _Syntax{}
 _Syntax.initial() Facts: empty_facts(true)
@@ -468,7 +468,8 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
  _render(&v,tokens,inner)
- retry.other=v.need_facts
+ retry.other=v.need_facts||v.need_callbacks
+ retry.callbacks=v.need_callbacks
  retry.guards=v.need_guards
  retry.lengths=v.need_lengths
  retry.sdk=v.sdk_lengths

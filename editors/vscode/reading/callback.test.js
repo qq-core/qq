@@ -283,6 +283,16 @@ count(xs *rows.Vec<(uint,uint)>,d map.Map<uint,(uint,uint)>) uint uses alloc:
 module.exports = function checkCallbacks(read, style) {
   checkBorrowed(read, style)
   if (style === 3) {
+    const buffer = read(`import std/str as text
+struct Counter: n uint
+Counter.push(s str) uint: n+s.len
+main() uses alloc:
+ use b=text.to_upper("x")
+ write=|| b.push("y")
+ write()
+`, style)
+    assert.ok(!buffer.paused && !buffer.mixed, buffer.text)
+    assert.match(buffer.text, /write := func\(\) \{\s+b\.push\("y"\)\s+\}/)
     explicitGeneric(read)
     booleanBranches(read)
     movedFallback(read)
