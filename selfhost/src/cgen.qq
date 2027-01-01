@@ -143,7 +143,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  g.layout.enabled=layout!=none
  g.traps.on=release&&!debug&&!trace&&!strip_traps&&!bare
  // Profiling uses source directives without the debug trap stack.
- if debug||profile: g.debug_paths=cgen_rt.debug_paths(sm.ctx)
+ if debug||profile: g.debug_paths=cgen_line_rows.debug_paths(sm.ctx)
  if debug:
   // Debug frames precede the operations that can trap.
   g.need_div = g.usage.divide; g.need_idx = !unchecked && g.usage.index; g.need_slice = !unchecked && g.usage.slice

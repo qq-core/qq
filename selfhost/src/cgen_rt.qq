@@ -467,15 +467,6 @@ pkg slice_temp(g *CGen,eid uint,ex ast.Expr,ty uint,local bool) uint uses alloc 
  g.eb.len = mbp
  rtm
 
-// Resolve SDK names once per file. User files keep their source path even in directories named std.
-pkg debug_paths(ctx *Ctx) Vec<str> uses alloc mem:
- paths=vec.with_cap<str>(ctx.files.len)
- use locals=cgen_line_paths.local_std(ctx)
- for i..ctx.files.len:
-  p=cgen_line_paths.label(ctx,i,&locals)
-  paths.push(p)
- paths
-
 // User link names cannot start with a dot. The final numeric ID keeps truncated names distinct.
 pkg profile_symbol(g *CGen,fid uint,name *Buf):
  name.clear()

@@ -45,6 +45,27 @@ _apply(code []byte,original uint,inserts const []Insert):
   bytes.copy_within(code,dst,ins.row.start,ins.row.size)
   src=ins.at
 
+pkg is_sdk(ctx const *ast.Ctx,i uint) bool: i<ctx.mods.len&&ctx.mods[i].is_std
+
+// Collect local names first so a project file can shadow an SDK path in either load order.
+pkg debug_paths(ctx *ast.Ctx) Vec<str> uses alloc mem:
+ use locals=map.str_new()
+ for i..ctx.files.len:
+  if is_sdk(ctx,i): continue
+  key=str.strip_prefix(ctx.files[i].path,"./")
+  if str.starts_with(key,"std/"): locals.set(key,1)
+ paths=vec.with_cap<str>(ctx.files.len)
+ for i..ctx.files.len:
+  p=ctx.files[i].path
+  if is_sdk(ctx,i):
+   sdk=ctx.files[i].sdk_name
+   key=if sdk.len!=0: sdk else: pool.join2(&ctx.sp,"std/",c_hdr.path_base(p))
+   paths.push(if locals.has(key): p else: key)
+  else:
+   // Keep project files outside the debugger's SDK path substitution.
+   paths.push(if str.starts_with(p,"std/"): pool.join2(&ctx.sp,"./",p) else: p)
+ paths
+
 pkg preserve(out *str.Buf,start uint) uses alloc mem:
  use inserts=vec.new<Insert>()
  size=out.len-start

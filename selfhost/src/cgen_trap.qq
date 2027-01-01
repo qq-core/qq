@@ -37,7 +37,7 @@ _enter(g *CGen,label str,file,line uint):
  w(g,"qq_frame qq_here={qq_top,"); _label(g,label); wb(g,',')
  if file<g.debug_paths.len:
   ctx=g.sm.ctx;path=ctx.files[file].path
-  if cgen_line_paths.is_sdk(ctx,file): _label(g,c_hdr.path_base(path),"std/")
+  if cgen_line_rows.is_sdk(ctx,file): _label(g,c_hdr.path_base(path),"std/")
   else: _label(g,source_path.trap_basename(path,ctx.source_windows))
  else: w_cstr(g,"<unknown>")
  wb(g,','); wu(g,line); w(g,"};qq_top=&qq_here;\n")
