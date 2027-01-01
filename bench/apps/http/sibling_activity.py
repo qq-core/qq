@@ -52,6 +52,9 @@ def configuration(cfg):
         return None
     ticks = cfg[CLOCK_TICKS]
     require(is_u64(ticks) and ticks > 0 and cfg.get("client_usage") is True, "invalid HTTP sibling counter settings")
+    # Captures with counters always recorded both counts. The CPU mask alone cannot identify the worker count.
+    require("load_workers" in cfg and "control_requests" in cfg,
+            "HTTP sibling observations require load worker and control request counts")
     return ticks, topology(cfg["hardware"])
 
 

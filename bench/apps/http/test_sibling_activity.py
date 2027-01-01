@@ -17,7 +17,7 @@ from apps import sibling_snapshot
 
 NS = 1_000_000_000
 HW = dict(server_cpus=[12, 14], load_cpus=[13, 29], siblings=["12,28", "14,30", "13,29", "13,29"])
-CFG = {**dict(hardware=HW, client_usage=True), activity.CLOCK_TICKS: 100}
+CFG = {**dict(hardware=HW, client_usage=True, load_workers=1, control_requests=1), activity.CLOCK_TICKS: 100}
 
 
 def sample(index=0, *, span=1.0, busy=0, runtime=0, cpu=28, arm="qq", connections=64):
@@ -39,6 +39,14 @@ class SiblingActivityTest(unittest.TestCase):
         for masks in (["12,28", "14,30", "13,29", "29"], ["12,14,28", "12,14,28", "13,29", "13,29"]):
             with self.subTest(masks=masks), self.assertRaisesRegex(ValueError, "sibling topology|shared physical core"):
                 activity.topology(dict(HW, siblings=masks))
+
+    def test_counter_replay_requires_recorded_load_and_control_counts(self):
+        # One worker can use both load CPUs. Inferring the count would change the reported workload.
+        for key in ("load_workers", "control_requests"):
+            saved = CFG.copy()
+            del saved[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "load worker and control request counts"):
+                activity.assess(saved, [sample()])
 
     def test_linux_counters_skip_idle_iowait_and_guest(self):
         proc = "\ncpu 20 20 20 20 20 20 20 20\ncpu28 1 2 3 500 400 4 5 6 99 100\n"
@@ -130,7 +138,7 @@ class SiblingActivityTest(unittest.TestCase):
                 run.save(out / "controls.json", {name + "-1": "a" * 64 for name in names})
                 requests = 12_000 if rounds == 1 else 100_000
                 cfg = dict(CFG, build=report.digest(out / "build.json"), workers=[1], connections=[64],
-                           profile="hot", requests=requests, rounds=rounds, smoke=rounds == 1)
+                           profile="hot", requests=requests, rounds=rounds, control_requests=rounds, smoke=rounds == 1)
                 cfg["runtime"] = dict(libraries={name: [] for name in [*names, "measure", "oha"]},
                                       settings_sha256="d" * 64)
                 row = sample(busy=6 if cpu == "exceeded" else 0)
