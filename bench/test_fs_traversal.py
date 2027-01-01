@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from fs_private_modes import PRIVATE, private_mode, private_settings
 from test_sys_stdlib import run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -96,22 +97,6 @@ main() int uses io alloc:
  fs.remove_all("deep")?
  0
 '''
-PRIVATE = '''import std/fs
-main() int uses io alloc:
- d=fs.temp_dir_new("resolved-")?
- if !fs.is_dir(d.as_str())||fs.stat(d.as_str())?.mode&0o777!=0o700: return 14
- fs.remove_all(d.as_str())?
- tp=fs.temp_file_path("resolved-path-")?
- fs.write_atomic(tp.as_str(),"ok") !_ { return 15 }
- fs.remove_all(tp.as_str())?
- f,fp=fs.temp_file_new("resolved-file-")?
- f.write_all("ok") !_ { return 16 }
- f.close()
- fs.write_atomic(fp.as_str(),"updated") !_ { return 17 }
- fs.remove_all(fp.as_str())?
- 0
-'''
-
 def unknown_types(compiler, work, settings):
     # Some filesystems report DT_UNKNOWN for every dirent, including symlinks.
     work.mkdir()
@@ -281,16 +266,6 @@ def detached_cwd(cmd, work, settings):
     assert (dst / "leaf").read_bytes() == b"directory data"
 
 
-def private_mode(cmd, tmp, settings, drop):
-    # An owner with no search bit cannot resolve "." inside a new directory.
-    kwargs = {}
-    if drop and os.geteuid() == 0:
-        kwargs = dict(user=65534, group=65534, extra_groups=[])
-    run(cmd, tmp, settings)
-    subprocess.run(cmd, cwd=tmp, env=settings, check=True, timeout=30, umask=0o100, **kwargs)
-    assert not list((tmp / "private").iterdir())
-
-
 def durable_errors(compiler, tmp, settings):
     # Report each failure at the correct publication boundary. Move the directory
     # during the successful write to check which parent is actually synced.
@@ -412,13 +387,10 @@ def main():
     qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-fs-traversal-") as td:
         tmp = Path(td).resolve()
-        (tmp / "private").mkdir(mode=0o700)
-        (tmp / "private-link").symlink_to(tmp / "private", target_is_directory=True)
         if os.geteuid() == 0:
-            tmp.chmod(0o755)
-            os.chown(tmp / "private", 65534, 65534)
+            tmp.chmod(0o711)
         settings = dict(os.environ, QQ_STD=str(args.std.resolve()))
-        private = dict(settings, TMPDIR=str(tmp / "private-link"))
+        private = private_settings(tmp, settings)
         targets = [("native", [])]
         if platform.system() == "Linux":
             for index, compiler in enumerate([qq] + ([args.qqc.resolve()] if args.qqc else [])):
@@ -450,7 +422,7 @@ def main():
                     if target == "native" and platform.system() == "Linux":
                         detached_cwd([binary], tmp / "detached-cwd", settings)
                 else:
-                    private_mode([*prefix, binary], tmp, private, True)
+                    private_mode([*prefix, "./" + binary.name], tmp, private, True)
             if platform.machine() == "x86_64":
                 run([qq, "build", "--release", "-t", "aarch64", "--verify-output",
                      "-o", tmp / (title + "-mac"), source], tmp, settings)
