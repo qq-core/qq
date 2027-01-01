@@ -93,7 +93,7 @@ pkg search(sp *Pool,dc *load.DirCache,files const *Vec<str>,win bool,dirs,roots 
  push(dirs,sdk)
  (mf,sdk,trusted,base,trusted_base)
 
-pkg struct Direct: count,slot uint,peer bool
+pkg struct Direct: count,slot,named uint,peer bool
 
 // Narrow the local module copy so the parsed imports stay intact.
 pkg Direct.select(m *ast.Mod) bool:
@@ -102,3 +102,42 @@ pkg Direct.select(m *ast.Mod) bool:
   m.imp_s+=slot
   m.imp_n=1
  m.imp_n==(if peer: 0 else: count)
+
+// A literal path and an import can name the same source. Retain its package scope.
+pkg named_roots(q *Vec<load.QMod>,first uint,ps const *load.PkgState,
+ pending const []pkg_route.Deferred) uses io alloc mem:
+ use packages=map.str_with_cap(q.len-first)
+ for i in first..q.len:
+  item=q[i]
+  if item.pkg_idx!=ast.NO&&!packages.has(item.canon): packages.set(item.canon,i)
+ for i in 1..first:
+  if slot=packages.get(q[i].canon): q[i]=q[slot]
+ if pending.len==0: return
+ // Let a live parent resolve a delayed import before parsing a literal from that package.
+ use scratch=pool_new()
+ use later=vec.new<load.QMod>()
+ use dirs=vec.new<str>()
+ for d in pending:
+  source=ps.pkgs[d.pin].source
+  if str.starts_with(source,"path:"):
+   dir=pkg_paths.join(&scratch,ps.lock_root,source[5..])
+   dirs.push(pkg_cache.canon(&scratch,dir))
+ n=1
+ for i in 1..first:
+  item=q[i]
+  delay=false
+  for dir in dirs:
+   if pkg_cache.path_within(item.canon,dir):
+    delay=true
+    break
+  if delay: later.push(item)
+  else:
+   q[n]=item
+   n++
+ if later.len==0: return
+ for i in first..q.len:
+  q[n]=q[i]
+  n++
+ for item in later:
+  q[n]=item
+  n++

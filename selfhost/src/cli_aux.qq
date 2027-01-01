@@ -424,15 +424,6 @@ cmd_map(st,n uint,summary bool) int uses io alloc mem:
  if timings: print_timings(t1 - t0, t2 - t1, "emit", t3 - t2, t3 - t0)
  0
 
-_doc_sdk_roots(sp *Pool, ctx const *ast.Ctx, files const *Vec<str>) bool uses io alloc mem:
- use roots = source_path.roots(sp, files)
- found = false
- for m in ctx.mods:
-  if m.file >= ctx.files.len || !roots.has(ctx.files[m.file].path): continue
-  if !m.is_std && !m.sdk_fallback: return false
-  found = true
- found
-
 cmd_doc(st,n uint) int uses io alloc mem:
  out_p ?str=none
  root_only ?bool=none
@@ -467,7 +458,6 @@ cmd_doc(st,n uint) int uses io alloc mem:
    elif a=="--no-std": no_std=true
    elif bad_page.len==0: bad_page=a
   i++
- cli_sdk_hint.doc_aliases(&fsp,&files)
  if page.after!=none&&page.limit==0 {io.eprintln("qq doc: --after requires -b N");return 2}
  if page.query.len>0&&page.limit==0: page.limit=ast.NO
  if compact||show_all||page.limit!=0:
@@ -480,15 +470,15 @@ cmd_doc(st,n uint) int uses io alloc mem:
  _doc_page(&fsp,&files,out_p,root_only,no_std,as_html)
 
 _doc_page(fsp *Pool,files *Vec<str>,out_p ?str,root_only ?bool,no_std,as_html bool) int uses io alloc mem:
- sdk_selectors=files.len>0
+ named_selectors=files.len>0
  for a in *files:
-  if !str.starts_with(a,"std/")||!pkg_cache.is_safe_rel_path(a[4..]):
-   sdk_selectors=false
+  if !doc_package.selector(a)&&(!str.starts_with(a,"std/")||!pkg_cache.is_safe_rel_path(a[4..])):
+   named_selectors=false
    break
  ctx=ast.ctx_new();defer close_ctx_srcs(&ctx)
  if !resolve_cli_files(fsp,files): return 2
  if !cli_sdk_hint.load_docs(fsp,&ctx,files): return 1
- no_deps=root_only ??(sdk_selectors&&_doc_sdk_roots(fsp,&ctx,files))
+ no_deps=root_only ??(named_selectors&&doc_package.named_roots(fsp,&ctx,files))
  sm = chk.check(&ctx)
  if ctx.errs > 0: return 1
  use body=doc.format_doc_opts(&sm,no_deps,no_std,files,as_html)

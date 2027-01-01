@@ -84,6 +84,7 @@ pkg format(sm *tys.Sema,no_deps,no_std bool,root_files *Vec<str>,as_html bool) B
  if as_html: doc_html.begin(&sb)
  for mi..sm.ctx.mods.len:
   m=sm.ctx.mods[mi]
+  if mi==0&&m.file<sm.ctx.files.len&&sm.ctx.files[m.file].path.len==0: continue
   if no_std&&is_std_mod(m): continue
   has_src=m.file<sm.ctx.files.len
   if no_deps&&!(has_src&&roots.has(sm.ctx.files[m.file].path)): continue

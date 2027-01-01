@@ -130,6 +130,12 @@ def aliases(qq, qqc, p):
     imports = "import left\nimport right\n"
     expect("offline cache explicit aliases", imports + value, 14)
     expect("offline cache implicit aliases", value, 14)
+    # Separate selectors can resolve to the same cached module.
+    for pair in (("left.value", "right.current"), ("right.current", "left.value")):
+        result = p.run(qq, "doc", *pair)
+        missing = any(sig not in result.stdout for sig in ("value() i32", "current() i32"))
+        if result.returncode or result.stderr or missing:
+            raise AssertionError(result)
     # Both cache names must continue to reach the same module state.
     state = "main() i32 uses state:\n left.set_value(23)\n right.current()\n"
     expect("offline cache explicit shared state", imports + state, 23)

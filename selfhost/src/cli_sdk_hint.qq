@@ -130,26 +130,13 @@ pkg from_search(raw str,paths const *Vec<str>) uses io alloc:
 // load_docs resolves std/ directories to the SDK file. Other local paths take precedence.
 pkg doc_selector(selector str) bool uses io: fs.path_kind(selector) in fs.PK_MISSING,fs.PK_DIR
 
-pkg doc_aliases(sp *Pool,files *Vec<str>) uses io alloc mem:
- dir=""
- for i..files.len:
-  name=files[i]
-  if !is_module_name(name)||fs.path_kind(name)!=fs.PK_MISSING: continue
-  if dir.len==0:
-   dir=cli_aux.find_cli_std_dir(sp)
-   if dir.len==0: return
-  if !module_exists(sp,dir,name): continue
-  // Never turn a bare name into a different local input.
-  selector=join2(sp,"std/",name)
-  if doc_selector(selector): files[i]=selector
-
 pkg load_docs(sp *Pool,ctx *ast.Ctx,files *Vec<str>) bool uses io alloc mem:
  for i..files.len:
   arg=files[i];name=_selector(arg)
   if name.len==0||str.ends_with(arg,".qq")||fs.path_kind(arg)!=fs.PK_DIR: continue
   file=_module_file(sp,cli_aux.find_cli_std_dir(sp),name)
   if file.len>0&&fs.path_kind(file)==fs.PK_FILE: files[i]=file
- if load.load_files(ctx,files): return true
+ if doc_package.read(sp,ctx,files): return true
  if ctx.diags.len!=1||ctx.diags[0].code!="E001": return false
  // Only annotate the loader's unreadable root, not a later root or a failed import.
  msg=ctx.diags[0].msg;prefix="qqc: cannot read "

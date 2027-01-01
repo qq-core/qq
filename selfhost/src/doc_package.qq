@@ -1,0 +1,68 @@
+/// Package selectors follow the same lock and package visibility rules as imports.
+
+pkg selector(a str) bool:
+ if str.ends_with(a,".qq")||str.starts_with(a,"std/"): return false
+ if pair=str.split_once(a,"/"):
+  if pair.1.len==0||str.contains(pair.1,"."): return false
+  return pkg_manifest.is_valid_pkg_name(pair.0)&&pkg_cache.is_safe_rel_path(pair.1)
+ pkg_manifest.is_valid_pkg_name(a)||cli_sdk_hint.is_module_name(a)
+
+pkg query(a str) ?str uses io:
+ if str.ends_with(a,".qq"): return none
+ name,symbol=str.split_once(a,".") else return none
+ if symbol.len==0||!selector(name)||fs.path_kind(a)!=fs.PK_MISSING: return none
+ name
+
+// A mixed query outside a project follows its first source file.
+_anchor(sp *pool.Pool,paths const *Vec<str>) str uses io alloc mem:
+ if paths.len<2: return "<doc>"
+ win=source_path.windows(paths)
+ cwd=load.discover_manifest(sp,".",win)
+ if cwd.err.len>0||cwd.found&&!pkg_workspace.has_workspace(cwd.text): return "<doc>"
+ sdk=pkg_cache.canon(sp,load.find_std_dir(sp,cwd))
+ for i in 1..paths.len:
+  file=paths[i]
+  if sdk.len>0&&pkg_cache.path_within(pkg_cache.canon(sp,file),sdk): continue
+  dir=source_path.directory(sp,file,win)
+  return pkg_cache.join_raw(sp,dir,"<doc>")
+ "<doc>"
+
+pkg read(sp *pool.Pool,ctx *ast.Ctx,files *Vec<str>) bool uses io alloc mem:
+ use slots=vec.new<uint>()
+ for i,f in *files:
+  name=f
+  if exact=query(f): name=exact
+  elif !selector(f)||!cli_sdk_hint.doc_selector(f): continue
+  slots.push(i)
+  ctx.imports.push(ast.Import{path=sp.dup(name) target=ast.NO})
+ if slots.len==0: return load.load_files(ctx,files)
+ use paths=vec.new<str>()
+ paths.push("<doc>")
+ n=0
+ for i,f in *files:
+  if n<slots.len&&i==slots[n]:
+   n++
+   continue
+  paths.push(sp.dup(f))
+ anchor=_anchor(sp,&paths)
+ paths[0]=anchor
+ if !load.doc_files(ctx,&paths): return false
+ for i,j in slots:
+  slot=ctx.imports[i].target
+  name=files[j]
+  if slot>=ctx.mods.len||!pkg_route.locked_module(ctx,slot):
+   if fs.path_kind(name)==fs.PK_DIR:
+    return load.load_error(ctx,pool.join2(sp,"qqc: module is not a regular file: ",name))
+   if slot>=ctx.mods.len||!cli_sdk_hint.is_module_name(name)||!cli_sdk_hint.doc_selector(pool.join2(sp,"std/",name)):
+    return load.load_error(ctx,pool.join2(sp,"qqc: cannot read ",name))
+  files[j]=sp.dup(ctx.files[ctx.mods[slot].file].path)
+ true
+
+pkg named_roots(sp *pool.Pool,ctx const *ast.Ctx,files const *Vec<str>) bool uses io alloc mem:
+ use roots=source_path.roots(sp,files)
+ found=false
+ for i,m in ctx.mods:
+  if m.file>=ctx.files.len||!roots.has(ctx.files[m.file].path): continue
+  if !m.is_std&&!m.sdk_fallback&&!pkg_route.locked_module(ctx,i): return false
+  found=true
+ found

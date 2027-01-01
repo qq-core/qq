@@ -70,7 +70,7 @@ pkg alternate(ps const *load.PkgState,target uint) bool uses io alloc mem:
    if n!=ast.NO&&need[n] {need[n]=false;pending.push(n)}
  false
 
-struct Deferred:
+pkg struct Deferred:
  selector,issue str
  slot,from,pin,errors,diags,warnings uint
  sdk_hint bool
@@ -80,6 +80,7 @@ struct Retries:
  modules Vec<bool>
  ready Vec<bool>
  first,printed uint
+ named,roots uint
  enabled,quiet bool
 
 _waiting(r const *Retries) bool: r.first<r.queue.len
@@ -147,7 +148,7 @@ Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan
  plan.changed=true
 
 Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
- selector str,slot uint,q *Vec<load.QMod>,bindings *Vec<load.Binding>,from uint=ast.NO) bool uses alloc mem:
+ selector str,slot uint,q *Vec<load.QMod>,bindings *Vec<load.Binding>,from uint=ast.NO) bool uses io alloc mem:
  if ir.st==load.ST_ERR:
   if !enabled||ir.failed==0: return false
   if !_waiting(self):
@@ -157,14 +158,18 @@ Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
    errors=ctx.errs diags=ctx.diags.len warnings=ctx.warnings.len sdk_hint=ctx.sdk_hint})
   sc.err.clear();sc.ps.err=""
   q.push(load.QMod{pkg_idx=ast.NO})
-  return true
- _confirm(self,sc.ps,ir.selected)
- _record_binding(sp,bindings,ir,selector,slot,from)
- if ir.st==load.ST_OK&&ir.item.path.len>0: q.push(ir.item)
+ else:
+  _confirm(self,sc.ps,ir.selected)
+  _record_binding(sp,bindings,ir,selector,slot,from)
+  if ir.st==load.ST_OK&&ir.item.path.len>0: q.push(ir.item)
+ if named!=0&&slot==named-1&&roots>1: load_dirs.named_roots(q,roots,sc.ps,queue[..])
  true
 
 Retries.explicit(ctx *ast.Ctx,sp *Pool,cfg load.ScopeCfg,sdir,sdir_c str,sc *load.Scope,cur load.QMod,
  cdir str,m ast.Mod,q *Vec<load.QMod>,bindings *Vec<load.Binding>) bool uses io alloc mem:
+ if cfg.named:
+  named=m.imp_n
+  roots=q.len
  sc.ps.live_imports.clear()
  if !cur.in_std&&cur.pkg_idx==ast.NO&&m.imp_n>0: pkg_load.live_imports(sc.ps,ctx.imports[m.imp_s..m.imp_s+m.imp_n])
  for ii..m.imp_n:

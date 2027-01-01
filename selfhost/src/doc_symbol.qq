@@ -12,7 +12,8 @@ is_query(a str) bool:
 
 pkg is_query_arg(sp *Pool,a str,single bool=false) bool uses io alloc mem:
  if doc_builtin.is_target(a): return fs.path_kind(a)==fs.PK_MISSING
- is_query(a)&&(single||fs.path_kind(resolve_cli_file(sp,a))==fs.PK_MISSING)
+ if !is_query(a): return doc_package.query(a)!=none
+ single||fs.path_kind(resolve_cli_file(sp,a))==fs.PK_MISSING
 
 _symbol_name(sp *Pool,raw str) str uses alloc mem:
  use stack=vec.new<byte>();use starts=vec.new<uint>();use marks=vec.new<byte>()
@@ -273,6 +274,8 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    if pair=str.split_once(symbol,"."):
     if pair.0.len>0 {recv=pair.0;symbol=pair.1}
    receivers.set(if recv.len>0: recv else: symbol,1)
+   // A literal page may share the module prefix of a distinct package query.
+   if !is_query(a)&&!cli_sdk_hint.doc_selector(modpath): modpath=a
   root=files.len
   if seen=roots.get(modpath): root=seen
   else {roots.set(modpath,root);files.push(modpath)}
@@ -329,7 +332,11 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    else: doc_pages.requested_module(&sm,mi,&comments,&page)
    io.println(page.as_str())
    continue
-  if mi<sm.ctx.mods.len&&!sm.ctx.mods[mi].is_std: mi=NO
+  if mi<sm.ctx.mods.len&&!pkg_route.locked_module(sm.ctx,mi):
+   if !is_query(arg):
+    _=load.load_error(sm.ctx,join2(sp,"qqc: cannot read ",arg))
+    return 1
+   if !sm.ctx.mods[mi].is_std: mi=NO
   hit=_select(&sm,q,arg,mi) else {status=2;continue}
   if heading: io.println(arg)
   if hit.member==NO: _render(&sm,mi,hit.decl,scope,&facts,&comments,sp,arg)

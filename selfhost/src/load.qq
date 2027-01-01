@@ -23,7 +23,7 @@ struct QMod: path str, canon str, forced str, pkg_root str, pkg_canon str, pkg_i
 struct ImpRes: st,failed,selected uint, item QMod
 struct Binding: slot,selected uint,path str
 struct AccRes: st uint, canon str
-struct ScopeCfg: dirs,roots const *Vec<str>, win bool
+struct ScopeCfg: dirs,roots const *Vec<str>,win,named bool
 struct Scope: err Buf, dc *DirCache, ps *PkgState, seen *map.StrMap, opened *load_overlay.Index
 Scope.close() uses alloc: err.close()
 _empty_qm() QMod: QMod{pkg_idx=NO}
@@ -175,6 +175,8 @@ _accept_file(sp *Pool, cand str, single_root str, cfg ScopeCfg, sc *Scope, label
  AccRes{st=ST_OK canon=pc}
 
 _probe(sp *Pool, cfg ScopeCfg, sc *Scope, base str, rel str, single_root str, label str, forced str, pr str, pc str, pi uint, in_std bool) ImpRes uses io alloc mem:
+ // Named documentation roots use package or SDK files only.
+ if cfg.named&&pi==NO&&!in_std: return _res_none()
  cand = ""; dv = 0; pstem = ""
  if _ = str.index_of_byte(rel, '/'):
   if pi!=NO && ignored_parent(rel): return _res_none()
@@ -288,6 +290,13 @@ _check_fields(cfg ScopeCfg,sc *Scope,ra *query_cache.RefAcc,m Mod,first peer_ref
 
 struct Edit: path,before,after Buf
 Edit.close() uses alloc { path.close(); before.close(); after.close() }
+// Resolve the initial imports of an empty documentation module.
+pkg doc_files(ctx *Ctx,files const *Vec<str>) bool uses alloc mem io:
+ plan=query_cache.new(false)
+ if !_load(ctx,files,[],&plan,[],none,test_source="",direct=load_dirs.Direct{named=ctx.imports.len}): return false
+ ctx.files[0].path=""
+ true
+
 load_files(ctx *Ctx,files *Vec<str>,include_dev bool=false,audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
  load_edits(ctx,files,[],include_dev,audit=audit)
 load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none,
@@ -357,6 +366,9 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  q=vec.new<QMod>();bindings=vec.new<Binding>();rq=pkg_route.Retries{enabled=(budget==none&&!plan.keep)};ok=true
  for f in *files:
   np0 = source_path.input(&lsp,f,win)
+  if direct.named!=0&&q.len==0:
+   q.push(QMod{path=np0 canon=np0 pkg_idx=NO})
+   continue
   ar=_accept_file(&lsp,np0,"",cfg,&sc,np0,0,"")
   if ar.st!=ST_OK:
    if ar.st==_ST_NONE: _=_load_failure(ctx,join2(&lsp,"qqc: cannot read ",np0),probe)
@@ -445,8 +457,13 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    if direct.slot!=NO&&ctx.mods[0].is_std&&ctx.mods[1].is_std: break
    return ctx.errs==0
   m = ctx.mods[mid]
+  if generated&&direct.named!=0:
+   cfg.named=true
+   cdir=""
+   m=Mod{imp_n=direct.named}
   if direct.count!=0&&!direct.select(&m): return false
   if !rq.explicit(ctx,&lsp,cfg,sdir,sdir_c,&sc,cur,cdir,m,&q,&bindings) { ok=false; break }
+  if cfg.named: cfg.named=false
   if direct.count!=0&&!direct.peer: continue
   pm=if replay: plan.edges[mid].prelude elif ctx.errs==0: cached else: NO
   scan=pm==NO
