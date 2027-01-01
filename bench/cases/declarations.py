@@ -674,6 +674,8 @@ f() uses alloc:
              "import std/vec\nimport std/cell\nstruct Z {}\n" + src + "\n",
              selfhost_strict=True, expected_file="std/vec.qq")
         for name, src in (
+            ("grow_fill", "f(v *vec.Vec<cell.Cell<Z>>,x cell.Cell<Z>) uses alloc: v.grow_fill(2,x)"),
+            ("filled", "f(x cell.Cell<Z>) uses alloc: _=vec.filled(2,x)"),
             ("within", "f(v *vec.Vec<cell.Cell<Z>>) uses alloc: v.extend_from_within(0,1)"),
             ("within_wide", "f(v *vec.Vec<cell.Cell<uint[4]>>) uses alloc: v.extend_from_within(0,1)"),
             ("slice", "f(v *vec.Vec<cell.Cell<uint[4]>>,s const []cell.Cell<uint[4]>) uses alloc: v.extend_slice(s)"),

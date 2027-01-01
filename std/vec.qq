@@ -65,7 +65,9 @@ Vec<T>.grow_fill(n uint,val T) uses alloc:
  if T.has_close: comptime_error("Vec.grow_fill requires a non-owning element type")
  if n<=len: return
  if n>cap: _grow(n)
- if T.size>0:
+ // Reading through a borrow requires a copy even when there are no bytes to store.
+ if T.size==0: _element=*(&val)
+ else:
   cnt=n-len
   trust:
    if T.size==1&&cnt>=8:
