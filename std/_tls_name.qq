@@ -81,21 +81,15 @@ _attr_equal(a,b str,at,bt _tls_der.Tlv) bool:
   if left!=right: return false
   if left==0: return true
 
-_der_gt(a,b str) bool:
- n=if a.len<b.len: a.len else: b.len
- for i..n: if a[i]!=b[i]: return a[i]>b[i]
- a.len>b.len
-
-_attr_valid(s str,at _tls_der.Tlv,deep bool,nodes *uint) bool:
+_attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
  if at.tag!=0x30: return false
  oid=_tls_der.read_tlv(s,at.head,at.end) else return false
  if !_tls_der.valid_oid(s,oid): return false
  value=_tls_der.read_tlv(s,oid.end,at.end) else return false
  if value.end!=at.end: return false
- if deep:
-  // Count the attribute sequence and its OID before walking the value.
-  *nodes+=2
-  if !_tls_der.valid_subtree(s,value,3,nodes): return false
+ // Count the attribute sequence and its OID before walking the value.
+ if !_tls_der.count_nodes(nodes,2): return false
+ if !_tls_der.valid_subtree(s,value,depth+3,nodes): return false
  raw=s[oid.head..oid.end]
  if _ci_directory_oid(raw):
   n=value.end-value.head
@@ -125,34 +119,31 @@ _attr_valid(s str,at _tls_der.Tlv,deep bool,nodes *uint) bool:
   return _ia5_valid(s,value,domain)
  true
 
-_valid_name(s str,t _tls_der.Tlv,allow_empty,deep bool) bool:
+// The name shares its enclosing DER depth and node budget.
+pkg name_subtree(s str,t _tls_der.Tlv,allow_empty bool,depth uint,nodes *uint) bool:
  if t.tag!=0x30||(!allow_empty&&t.head==t.end): return false
  // Count the Name and each RDN here. Each attribute checks its own subtree.
- nodes=1
+ if !_tls_der.count_nodes(nodes,1): return false
  p=t.head
  while p<t.end:
   r=_tls_der.read_tlv(s,p,t.end) else return false
   if r.tag!=0x31||r.head==r.end: return false
-  nodes++
+  if !_tls_der.count_nodes(nodes,1): return false
   q=r.head
-  previous=0
-  previous_end=0
-  has_previous=false
+  previous=q
   while q<r.end:
    a=_tls_der.read_tlv(s,q,r.end) else return false
-   if !_attr_valid(s,a,deep,&nodes): return false
-   if has_previous&&_der_gt(s[previous..previous_end],s[q..a.end]): return false
+   if !_attr_valid(s,a,depth,nodes): return false
+   if previous!=q&&str.cmp(s[previous..q],s[q..a.end])>0: return false
    previous=q
-   previous_end=a.end
-   has_previous=true
    q=a.end
   p=r.end
  true
 
 /// Validates an X.501 Name and known attribute value syntaxes before matching.
-valid_name(s str,t _tls_der.Tlv,allow_empty bool) bool: _valid_name(s,t,allow_empty,true)
-/// Validates Name structure for certificates whose complete DER tree was already checked.
-valid_name_parsed(s str,t _tls_der.Tlv,allow_empty bool) bool: _valid_name(s,t,allow_empty,false)
+valid_name(s str,t _tls_der.Tlv,allow_empty bool) bool:
+ nodes=0
+ name_subtree(s,t,allow_empty,0,&nodes)
 
 // Most RDNs contain just one attribute. Keep the set matching scratch off that path.
 _rdn_equal(a,b str,at,bt _tls_der.Tlv) bool:
@@ -193,7 +184,7 @@ _equal(a,b str,deep bool) bool:
  br=_tls_der.read_tlv(b,0,b.len) else return false
  if ar.tag!=0x30||br.tag!=0x30||ar.end!=a.len||br.end!=b.len: return false
  if deep:
-  if !_valid_name(a,ar,true,true)||!_valid_name(b,br,true,true): return false
+  if !valid_name(a,ar,true)||!valid_name(b,br,true): return false
   if a==b: return true
  ap=ar.head;bp=br.head
  while ap<ar.end&&bp<br.end:

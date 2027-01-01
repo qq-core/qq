@@ -43,22 +43,18 @@ _parse_time(s str,t _tls_der.Tlv,anchor bool=false) ?int:
  if t.tag==24&&dt.year<2050&&(!anchor||dt.year<1950): return none
  dt.to_unix_sec() !badtime: return none
 
-_algorithm(s str,t _tls_der.Tlv) bool:
+// Charge the sequence and OID here. Parameters are an open type.
+_algorithm(s str,t _tls_der.Tlv,depth uint,nodes *uint) bool:
  if t.tag!=0x30: return false
  a=_need_tlv(s,t.head,t.end) !bad_der: return false
  if !_tls_der.valid_oid(s,a): return false
+ if !_tls_der.count_nodes(nodes,2): return false
  p=a.end
  if p<t.end:
   q=_need_tlv(s,p,t.end) !bad_der: return false
+  if !_tls_der.valid_subtree(s,q,depth+1,nodes): return false
   p=q.end
  p==t.end
-
-_implicit_bits(s str,t _tls_der.Tlv) bool:
- if t.head==t.end: return false
- unused=s[t.head]
- if unused>7: return false
- if t.end-t.head==1: return unused==0
- unused==0||(s[t.end-1]&((1<<unused)-1))==0
 
 _general_name(s str,n _tls_der.Tlv) bool:
  if n.tag==0x82: return nc.valid_dns(s[n.head..n.end],true)
@@ -132,10 +128,13 @@ _eku(s str,t _tls_der.Tlv) ?bool:
   p=o.end
  server
 
-_extensions(s str,t _tls_der.Tlv,c *Certificate) bool:
+_extensions(s str,t _tls_der.Tlv,c *Certificate,nodes *uint) bool:
  if t.tag!=0xa3: return false
  seq=_need_tlv(s,t.head,t.end) !bad_der: return false
  if seq.tag!=0x30||seq.end!=t.end: return false
+ // Count the explicit wrapper and sequence. Each extension contributes
+ // a sequence, an OID, an optional flag and one opaque OCTET STRING.
+ if !_tls_der.count_nodes(nodes,2): return false
  p=seq.head;count=0;seen str[64]
  while p<seq.end:
   e=_need_tlv(s,p,seq.end) !bad_der: return false
@@ -152,6 +151,7 @@ _extensions(s str,t _tls_der.Tlv,c *Certificate) bool:
    critical=true;q=b.end
   val=_need_tlv(s,q,e.end) !bad_der: return false
   if val.tag!=4||val.end!=e.end: return false
+  if !_tls_der.count_nodes(nodes,3+(critical as uint)): return false
   inner=s[val.head..val.end]
   if raw==_OID_BASIC:
    it=_need_tlv(inner,0,inner.len) !bad_der: return false
@@ -197,11 +197,17 @@ pkg parse_anchor(der str) ?Certificate: _parse(der,true)
 _parse(der str,anchor bool) ?Certificate:
  if der.len==0||der.len>_MAX_CERT_BYTES: return none
  root=_tls_der.read_tlv(der,0,der.len)?
- if root.tag!=0x30||root.end!=der.len||!_tls_der.valid_tree(der,root): return none
+ if root.tag!=0x30||root.end!=der.len: return none
  t=_tls_der.read_tlv(der,root.head,root.end)?
  if t.tag!=0x30: return none
  outer_alg=_tls_der.read_tlv(der,t.end,root.end)?
- if !_algorithm(der,outer_alg): return none
+ // The identical signature algorithms occur at depths one and two.
+ // Validate at the deeper position and charge both copies.
+ nodes=0
+ if !_algorithm(der,outer_alg,2,&nodes): return none
+ // Count Certificate, TBSCertificate, signature, version wrapper,
+ // version, serial, Validity, both times, SPKI and its BIT STRING.
+ if !_tls_der.count_nodes(&nodes,nodes+11): return none
  sig=_tls_der.read_tlv(der,outer_alg.end,root.end)?
  if sig.tag!=3||sig.end!=root.end||sig.head+1>=sig.end||der[sig.head]!=0: return none
  c=Certificate{der=der tbs=der[root.head..t.end] signature_alg=der[t.end..outer_alg.end] signature=der[sig.head+1..sig.end] path_len=-1 server_auth=true}
@@ -210,14 +216,16 @@ _parse(der str,anchor bool) ?Certificate:
  v=_tls_der.read_tlv(der,version.head,version.end)?
  if _tls_der.positive_small(der,v,2)?!=2||v.end!=version.end: return none
  p=version.end;serial=_tls_der.read_tlv(der,p,t.end)?
- if serial.tag!=2||serial.head==serial.end||serial.end-serial.head>21||(der[serial.head]&128)!=0: return none
+ if !_tls_der.nonnegative(der,serial)||serial.end-serial.head>21: return none
  if serial.end-serial.head==21&&der[serial.head]!=0: return none
  if !anchor&&serial.end-serial.head==1&&der[serial.head]==0: return none
  // The outer AlgorithmIdentifier was validated above. Its full encoding must match here.
  p=serial.end
  if !str.starts_with(der[p..t.end],c.signature_alg): return none
  p+=c.signature_alg.len;issuer_start=p;issuer=_tls_der.read_tlv(der,p,t.end)?
- if !_tls_name.valid_name_parsed(der,issuer,false): return none
+ before=nodes
+ if !_tls_name.name_subtree(der,issuer,false,2,&nodes): return none
+ issuer_nodes=nodes-before
  c.issuer=der[issuer_start..issuer.end];p=issuer.end
  validity=_tls_der.read_tlv(der,p,t.end)?
  if validity.tag!=0x30: return none
@@ -227,11 +235,13 @@ _parse(der str,anchor bool) ?Certificate:
  if c.not_before>c.not_after: return none
  p=validity.end;subject_start=p;subject=_tls_der.read_tlv(der,p,t.end)?
  c.subject=der[subject_start..subject.end];p=subject.end
- if c.subject!=c.issuer&&!_tls_name.valid_name_parsed(der,subject,true): return none
+ if c.subject==c.issuer:
+  if !_tls_der.count_nodes(&nodes,issuer_nodes): return none
+ elif !_tls_name.name_subtree(der,subject,true,2,&nodes): return none
  spki_start=p;spki=_tls_der.read_tlv(der,p,t.end)?
  if spki.tag!=0x30: return none
  a=_tls_der.read_tlv(der,spki.head,spki.end)?;bits=_tls_der.read_tlv(der,a.end,spki.end)?
- if !_algorithm(der,a)||!_tls_der.valid_bits(der,bits)||bits.head+1>=bits.end||bits.end!=spki.end: return none
+ if !_algorithm(der,a,3,&nodes)||!_tls_der.valid_bits(der,bits)||bits.head+1>=bits.end||bits.end!=spki.end: return none
  c.spki=der[spki_start..spki.end];p=spki.end;opt_rank=0
  while p<t.end:
   x=_tls_der.read_tlv(der,p,t.end)?
@@ -239,8 +249,8 @@ _parse(der str,anchor bool) ?Certificate:
   if rank==0||rank<=opt_rank: return none
   opt_rank=rank
   if x.tag==0xa3:
-   if !_extensions(der,x,&c): return none
-  elif !_implicit_bits(der,x): return none
+   if !_extensions(der,x,&c,&nodes): return none
+  elif !_tls_der.count_nodes(&nodes,1)||!_tls_der.bit_contents(der,x): return none
   p=x.end
  if p!=t.end||(anchor||c.constraints.len>0)&&!c.is_ca: return none
  if subject.end==subject.head&&!c.san_critical: return none
@@ -328,6 +338,9 @@ test "X.509 v3 parsing, SAN matching, and chain bounds":
  padded.push(raw[15..])
  padded[16]=128
  assert(parse_cert(padded.as_str())!=none)
+ padded[16]=127
+ assert(parse_cert(padded.as_str())==none)
+ padded[16]=128
  padded[15]=1
  assert(parse_cert(padded.as_str())==none)
  empty=fixtures.empty_subject()?
@@ -419,3 +432,25 @@ test "directoryName SAN validates the DER inside the extension":
  for name in [printable,utf8]: assert(_san(name,_tls_der.read_tlv(name,0,name.len)?))
  invalid="\x30\x11\xa4\x0f\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x13\x02C@"
  assert(!_san(invalid,_tls_der.read_tlv(invalid,0,invalid.len)?))
+
+test "certificate fields and repeated open types share the DER node limit":
+ name="\x30\x0a\x31\x08\x30\x06\x06\x01*\x0c\x01a"
+ validity="\x30\x1e\x17\x0d240101000000Z\x17\x0d250101000000Z"
+ key="\x30\x09\x30\x03\x06\x01*\x03\x02\x00b"
+ use alg=str.buf_from("\x30\x82\x0f\xe9\x06\x01*\x30\x82\x0f\xe2")
+ for _..2033: alg.push("\x05\x00")
+ for extra in ["","\x82\x01\x00"]:
+  use wire=str.buf_from("\x30\x82\x00\x00\x30\x82\x00\x00\xa0\x03\x02\x01\x02\x02\x01\x01")
+  wire.push(alg.as_str())
+  wire.push(name);wire.push(validity);wire.push(name)
+  wire.push(key)
+  wire.push("\x81\x01\x00");wire.push(extra)
+  n=wire.len-8
+  wire[6]=(n>>8) as byte;wire[7]=(n&255) as byte
+  wire.push(alg.as_str());wire.push("\x03\x02\x00s")
+  n=wire.len-4
+  wire[2]=(n>>8) as byte;wire[3]=(n&255) as byte
+  raw=wire.as_str()
+  root=_tls_der.read_tlv(raw,0,raw.len)?
+  assert(_tls_der.valid_tree(raw,root)==(extra.len==0))
+  assert((parse_cert(raw)!=none)==(extra.len==0))

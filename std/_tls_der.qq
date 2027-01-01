@@ -35,12 +35,15 @@ _read_tlv(s str,pos,available,limit uint) ?Tlv:
  if n>limit-p: return none
  Tlv{tag=tag head=p end=p+n}
 
+// The sign byte is required exactly when the next byte has its high bit set.
+pkg nonnegative(s str,t Tlv) bool:
+ if t.tag!=2||t.head==t.end||s[t.head]>=128: return false
+ t.end-t.head==1||s[t.head]!=0||s[t.head+1]>=128
+
 /// Checks a canonical positive DER INTEGER no larger than `max`.
 positive_small(s str,t Tlv,max uint) ?uint:
- if t.tag!=2||t.head==t.end: return none
- n=t.end-t.head;b=s[t.head]
- if (b&128)!=0: return none
- if n>1&&b==0&&(s[t.head+1]&128)==0: return none
+ if !nonnegative(s,t): return none
+ n=t.end-t.head
  if n>8: return none
  v=0
  for i..n:
@@ -69,7 +72,10 @@ valid_oid_contents(s str,head,end uint) bool:
 
 /// Checks a DER BIT STRING header and zero-valued unused tail bits.
 valid_bits(s str,t Tlv) bool:
- if t.tag!=3||t.head==t.end: return false
+ t.tag==3&&bit_contents(s,t)
+
+pkg bit_contents(s str,t Tlv) bool:
+ if t.head==t.end: return false
  unused=s[t.head]
  if unused>7: return false
  if t.end-t.head==1: return unused==0
@@ -103,10 +109,17 @@ pkg time_fields(s str,t Tlv,allow_fraction bool) ?time.DateTime:
  time.DateTime{year=year as int month=_digits(v,off,2)? day=_digits(v,off+2,2)?
   hour=_digits(v,off+4,2)? min=_digits(v,off+6,2)? sec=_digits(v,off+8,2)?}
 
+const _MAX_NODES=4096
+
+// Count nodes validated by the enclosing schema and by the generic walk together.
+pkg count_nodes(nodes *uint,n uint) bool:
+ if n>_MAX_NODES||*nodes>_MAX_NODES-n: return false
+ *nodes+=n
+ true
+
 // Continue a DER walk with the depth and node count of the enclosing value.
 pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
- if depth>24||*nodes>=4096: return false
- (*nodes)++
+ if depth>24||!count_nodes(nodes,1): return false
  if (t.tag>>6)==0:
   kind=t.tag&31;constructed=(t.tag&32)!=0
   if kind==0||kind==15: return false
