@@ -45,11 +45,15 @@ struct DirIter: _d const *DirList, _i uint
 /// Returns the number of entries in the directory listing.
 DirList.len() uint: _entries.len
 /// Borrows the name of entry `i` (`0 <= i < len()`).
-DirList.name(i uint) str { e=_entries.get(i); if e.len==0: "" else: _raw.as_str()[(e.off as uint)..(e.off as uint)+(e.len as uint)] }
+DirList.name(i uint) str:
+ assert(i<_entries.len)
+ e=&_entries[i]
+ start=e.off as uint
+ if e.len==0: "" else: _raw.as_str()[start..start+(e.len as uint)]
 /// Borrows entry `i` without the walk root prefix, preserving its separators. For `list_dir`, this is the same as `name(i)`.
 DirList.relative(i uint) str: name(i)[_root_prefix..]
 /// Returns the kind (`PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER`) of entry `i`.
-DirList.kind(i uint) int: _entries.get(i).kind as int
+DirList.kind(i uint) int {assert(i<_entries.len);e=_entries[i];e.kind as int}
 /// Sorts entries by name in byte order in place. Borrow entries after sorting.
 DirList.sort_names(): _sort_entries(&_entries,&_raw)
 _sort_entries(ents *vec.Vec<_DirEnt>,raw const *str.Buf):
