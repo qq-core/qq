@@ -249,16 +249,16 @@ j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none)
 _j_param_name(sb *Buf,name str):
  sb.push("{\"name\":");push_jstr(sb,name);sb.push(",\"ty\":")
 
-j_fparams(sm *tys.Sema,start,n,ret uint,sb,tmp *Buf) uses alloc mem:
+j_fparams(sm *tys.Sema,start,n,ret uint,sb,tmp *Buf,opts SigsOpts) uses alloc mem:
  if n > 0:
   sb.push(",\"params\":[")
   for i..n:
    if i > 0: sb.push_byte(',')
    p=sm.fparams[start+i]
-   _j_param_name(sb,p.name);push_jstr(sb,sm.fmt_ty(p.ty))
+   _j_param_name(sb,p.name);push_jstr(sb,checked_type(sm,p.ty,opts))
    j_param_end(sm.ctx,sb,tmp,p.use_fields,if p.has_def: p.def_e else: NO)
   sb.push_byte(']')
- if ret != tys.T_VOID { sb.push(",\"ret\":"); push_jstr(sb, owned.fmt_result(sm,ret)) }
+ if ret!=tys.T_VOID {sb.push(",\"ret\":");push_jstr(sb,checked_type(sm,ret,opts,result=true))}
 
 // The struct pass records interface declarations in source order.
 j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*tys.Sema=none,al ?const *find.ErrAliases=none) uses alloc mem:
@@ -276,7 +276,7 @@ j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*ty
    if sm = checked:
     info = sm.imethods[start + i]
     sb.push("{\"name\":"); push_jstr(sb, im.name)
-    j_fparams(sm, info.par_s, info.par_n, info.ret, sb, tmp); j_uses(sb, info.eff)
+    j_fparams(sm,info.par_s,info.par_n,info.ret,sb,tmp,opts);j_uses(sb,info.eff)
     jline(sb, im.line, opts.lines); sb.push_byte('}')
    else:
     fd = FnDecl{name=im.name par_s=im.par_s par_n=im.par_n ret=im.ret eff_s=im.eff_s eff_n=im.eff_n line=im.line}
@@ -299,16 +299,16 @@ _j_ast_params(ctx *Ctx,par_s,par_n,ret uint,sb,tmp *Buf,al ?const *find.ErrAlias
 _j_ast_uses(ctx const *Ctx,s,n uint,sb *Buf):
  if n > 0 {sb.push(",\"uses\":[");for i..n {if i > 0: sb.push_byte(',');push_jstr(sb,ctx.strs[s+i])};sb.push_byte(']')}
 
-_j_extern_params(sm *tys.Sema,ex tys.ExtInfo,sb,tmp *Buf):
+_j_extern_params(sm *tys.Sema,ex tys.ExtInfo,sb,tmp *Buf,opts SigsOpts):
  if ex.par_n > 0:
   sb.push(",\"params\":[")
   for i..ex.par_n:
    if i > 0: sb.push_byte(',')
    p=sm.ctx.params[ex.ast_par_s+i]
-   _j_param_name(sb,p.name);push_jstr(sb,sm.fmt_ty(sm.tids[ex.par_s+i]))
+   _j_param_name(sb,p.name);push_jstr(sb,checked_type(sm,sm.tids[ex.par_s+i],opts))
    j_param_end(sm.ctx,sb,tmp,p.use_fields,p.def_e)
   sb.push_byte(']')
- if ex.ret!=tys.T_VOID {sb.push(",\"ret\":");push_jstr(sb,owned.fmt_result(sm,ex.ret))}
+ if ex.ret!=tys.T_VOID {sb.push(",\"ret\":");push_jstr(sb,checked_type(sm,ex.ret,opts,result=true))}
 
 pkg j_externs(ctx *Ctx,m Mod,opts SigsOpts,sb,tmp *Buf,checked ?*tys.Sema=none,mi uint=0) uses alloc mem:
  opened=false
@@ -320,7 +320,7 @@ pkg j_externs(ctx *Ctx,m Mod,opts SigsOpts,sb,tmp *Buf,checked ?*tys.Sema=none,m
   j_open(sb,&opened,"externs");sb.push("{\"name\":");push_jstr(sb,dl.name)
   sb.push(",\"link_name\":");push_jstr(sb,if dl.flag: dl.link else: dl.name)
   if sm=checked:
-   ex=sm.externs[xid];_j_extern_params(sm,ex,sb,tmp);j_uses(sb,ex.eff)
+   ex=sm.externs[xid];_j_extern_params(sm,ex,sb,tmp,opts);j_uses(sb,ex.eff)
   else:
    _j_ast_params(ctx,dl.a,dl.b,dl.ty,sb,tmp)
    _j_ast_uses(ctx,dl.c,dl.d,sb)

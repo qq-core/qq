@@ -1,0 +1,231 @@
+/// Snapshot and compare checked public declarations and concrete callable ownership facts.
+import ast.*
+import pool.*
+import tys: Sema
+
+pkg const USAGE="usage: qq api-check (--snapshot | --baseline file) [--] [files...]"
+pkg const HELP=r"
+Capture or compare public signatures and selected ownership facts for the files you name.
+With no files, use the manifest entry. Run both commands from the project root.
+For non-generic functions and methods, compare slot and field facts, retained stores, closes and callbacks.
+Keep caller tests for generic code, indirect calls and runtime behavior. Use the saved snapshot as written.
+Exit 1 on changes or a failed check and 2 for invalid arguments or baseline.
+  qq api-check --snapshot src/lib.qq > api.json
+  qq api-check --baseline api.json src/lib.qq
+"
+
+const MAX_SNAPSHOT=16*1024*1024
+const VERSION="qq-api-1"
+
+// Separate the JSON key from its value with a byte the key cannot contain.
+struct Records: rows Vec<str>,store Pool
+
+_new() Records: Records{rows=vec.new<str>() store=pool_new()}
+
+Records.close() uses alloc:
+ rows.close()
+ store.close()
+
+Records._add(module,kind,name,value str) uses alloc:
+ use b=str.buf_new()
+ b.push_byte('[')
+ b.push(module);b.push_byte(',')
+ b.push(kind);b.push_byte(',')
+ b.push(name);b.push_byte(']')
+ b.push_byte('\t')
+ b.push(value)
+ rows.push(store.dup(b.as_str()))
+
+_parts(row str) (str,str):
+ at=str.index_of_byte(row,'\t') else return (row,"")
+ (row[..at],row[at+1..])
+
+_ordered(src const *Records) Vec<str> uses alloc:
+ rows=vec.with_cap<str>(src.rows.len)
+ for row in src.rows: rows.push(row)
+ rows.sort()
+ rows
+
+_valid(rows const *Vec<str>) bool:
+ if rows.len==0: return false
+ for i in 1..rows.len:
+  if _parts((*rows)[i-1]).0==_parts((*rows)[i]).0: return false
+ true
+
+_quote(sp *Pool,s str) str uses alloc:
+ b=str.buf_new()
+ sigs.push_jstr(&b,s)
+ sp.take(&b)
+
+// Retain the SDK label or the path relative to the invocation directory.
+_root_name(sp *Pool,m Mod,f File,cwd str) str uses io alloc mem:
+ if sigs.is_std_mod(m)&&f.sdk_name.len>0: return sp.dup(f.sdk_name)
+ path=pkg_cache.canon(sp,f.path)
+ if path.len==0: return sp.dup(f.path)
+ if cwd.len>0&&pkg_cache.path_within(path,cwd)&&path.len>cwd.len:
+  start=if cwd[cwd.len-1]=='/': cwd.len else: cwd.len+1
+  path=path[start..]
+ if str.starts_with(path,"std/"): return join2(sp,"./",path)
+ path
+
+_reexports(out *Records,module,items str) bool uses alloc:
+ it=json.arr_iter(items)
+ while it.next() as raw:
+  path=json.obj_get(raw,"path") else return false
+  names=json.obj_get(raw,"items") else return false
+  ni=json.arr_iter(names)
+  while ni.next() as name: out._add(module,"\"reexports\"",name,path)
+  if !ni.ok(): return false
+ it.ok()
+
+_decls(out *Records,sp *Pool,module,raw str) bool uses alloc:
+ it=json.obj_iter(raw)
+ while it.next() as entry:
+  key=entry.0;items=entry.1
+  if key=="name": continue
+  if key=="reexports":
+   if !_reexports(out,module,items): return false
+   continue
+  kind=_quote(sp,key)
+  di=json.arr_iter(items)
+  while di.next() as d:
+   name=json.obj_get(d,"name") else return false
+   out._add(module,kind,name,d)
+  if !di.ok(): return false
+ it.ok()
+
+_module_paths(ctx const *Ctx,sp *Pool) Vec<str> uses io alloc mem:
+ cwd=pkg_cache.canon(sp,".")
+ paths=vec.with_cap<str>(ctx.mods.len)
+ for m in ctx.mods: paths.push(_root_name(sp,m,ctx.files[m.file],cwd))
+ paths
+
+_capture(sm *Sema,summary const *scfg_sum_util.ScfgSum,out *Records,wanted *map.StrMap,
+ paths const *Vec<str>) bool uses alloc mem:
+ use sp=pool_new()
+ use roots=vec.filled<str>(sm.ctx.mods.len,"")
+ use scratch=str.buf_new()
+ use temp=str.buf_new()
+ opts=sigs.SigsOpts{json=true only_pub=true type_paths=paths}
+ for mi..roots.len:
+  m=sm.ctx.mods[mi];f=sm.ctx.files[m.file]
+  if !wanted.has(f.path): continue
+  key=_quote(&sp,(*paths)[mi])
+  roots[mi]=key
+  out._add(key,"\"module\"","\"\"","null")
+  scratch.clear()
+  sigs_json.push_module(sm,mi,opts,&scratch,&temp)
+  if !_decls(out,&sp,key,scratch.as_str()): return false
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.decl==0||f.is_mono||f.is_test||f.is_priv||f.erased_helper||roots[f.module].len==0: continue
+  fd=sm.ctx.fndecls[f.decl-1]
+  if fd.tp_n!=0||fd.rtp_n!=0||!doc.pub_fn(sm.ctx,sm.ctx.mods[f.module],fd): continue
+  name=if fd.recv.len>0: join3(&sp,fd.recv,".",fd.name) else: fd.name
+  scratch.clear()
+  api_check_summary.emit(sm,summary,fid,&scratch)
+  out._add(roots[f.module],"\"ownership\"",_quote(&sp,name),scratch.as_str())
+ true
+
+_write(rows const *Vec<str>) int uses io alloc:
+ use b=str.buf_new()
+ b.push("[\n");sigs.push_jstr(&b,VERSION)
+ for row in *rows:
+  key,value=_parts(row)
+  b.push(",\n")
+  b.push(key[..key.len-1]);b.push_byte(',')
+  b.push(value);b.push_byte(']')
+ b.push("\n]\n")
+ if b.len>MAX_SNAPSHOT: return _error("snapshot exceeds 16 MiB",1)
+ io.print(b.as_str())
+ 0
+
+_read(raw str,out *Records) bool uses alloc:
+ it=json.arr_iter(raw)
+ version=it.next() else return false
+ if version!="\"qq-api-1\"": return false
+ while it.next() as entry:
+  ri=json.arr_iter(entry)
+  module=ri.next() else return false
+  kind=ri.next() else return false
+  name=ri.next() else return false
+  value=ri.next() else return false
+  if ri.next()!=none||!ri.ok()||module[0]!='"'||kind[0]!='"'||name[0]!='"': return false
+  out._add(module,kind,name,value)
+ it.ok()
+
+_changed(b *Buf,label,key str) uses alloc:
+ it=json.arr_iter(key)
+ module=it.next() else return
+ kind=it.next() else return
+ name=it.next() else return
+ b.push(label)
+ b.push_byte(' ')
+ b.push(module)
+ b.push_byte(' ')
+ b.push(kind[1..kind.len-1])
+ if name!="\"\"" {b.push_byte(' ');b.push(name)}
+ b.push_byte('\n')
+
+_at(rows const *Vec<str>,i uint) (str,str):
+ if i==rows.len: return ("","")
+ _parts((*rows)[i])
+
+_compare(before,after const *Vec<str>) int uses io alloc:
+ use b=str.buf_new()
+ i=0;j=0
+ left=_at(before,i);right=_at(after,j)
+ while i<before.len||j<after.len:
+  cmp=if i==before.len: 1 elif j==after.len: -1 else: str.cmp(left.0,right.0)
+  if cmp<0: _changed(&b,"removed",left.0)
+  elif cmp>0: _changed(&b,"added",right.0)
+  elif left.1!=right.1: _changed(&b,"changed",left.0)
+  if cmp<=0 {i++;left=_at(before,i)}
+  if cmp>=0 {j++;right=_at(after,j)}
+ if b.len==0 {io.println("Public API snapshot matches.");return 0}
+ io.print(b.as_str())
+ 1
+
+_error(message str,status int) int uses io:
+ io.eprint("qq api-check: ");io.eprintln(message)
+ status
+
+pkg run(st,n uint) int uses io alloc mem:
+ snapshot=false;baseline="";positional=false
+ use sp=pool_new();use files=vec.new<str>()
+ i=st
+ while i<n:
+  a=os.argv(i)
+  if positional: files.push(a)
+  elif a=="--": positional=true
+  elif a=="--snapshot"&&!snapshot: snapshot=true
+  elif a=="--baseline"&&baseline.len==0&&i+1<n:
+   i++;baseline=os.argv(i)
+   if baseline.len==0||str.starts_with(baseline,"--"): return _error(USAGE,2)
+  elif str.starts_with(a,"-"): return _error(USAGE,2)
+  else: files.push(a)
+  i++
+ if snapshot==(baseline.len>0): return _error(USAGE,2)
+ use base=_new()
+ if !snapshot:
+  use raw=fs.read_limit(baseline,MAX_SNAPSHOT) !_: return _error("cannot read baseline",2)
+  if !_read(raw.as_str(),&base): return _error("invalid baseline snapshot",2)
+ use before=_ordered(&base)
+ if !snapshot&&!_valid(&before): return _error("invalid baseline snapshot",2)
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ rc=refs.load_cli(&sp,&files,&ctx,false)
+ if rc!=0: return rc
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true,library_mode=true)
+ if sm.ctx.errs!=0: return 1
+ use summary=scfg_sum_util.ScfgSum{}
+ use check=scfg_cutover.run(&sm,&summary)
+ if sm.ctx.errs!=0: return 1
+ if !check.complete: return _error("Safety CFG check was incomplete",1)
+ use current=_new()
+ use wanted=source_path.roots(&sp,&files)
+ use paths_pool=pool_new()
+ use paths=_module_paths(&ctx,&paths_pool)
+ if !_capture(&sm,&summary,&current,&wanted,&paths): return _error("could not capture public API",1)
+ use after=_ordered(&current)
+ if !_valid(&after): return _error("ambiguous or empty public API",1)
+ if snapshot: _write(&after) else: _compare(&before,&after)

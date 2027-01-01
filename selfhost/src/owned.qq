@@ -22,14 +22,14 @@ Registry.clear() uses alloc:
  placed=0; wrapped=0
 
 // Render invocations inside checked results without changing type identities.
-pkg fmt_result(sm *Sema, ty uint) str uses alloc mem:
- result_label(sm,ty,true) ?? "<err>"
+pkg fmt_result(sm *Sema,ty uint,paths ?const *Vec<str> =none) str uses alloc mem:
+ result_label(sm,ty,true,paths) ??"<err>"
 
-pkg result_label(sm *Sema, ty uint, required bool=false) ?str uses alloc mem:
+pkg result_label(sm *Sema,ty uint,required bool=false,paths ?const *Vec<str> =none) ?str uses alloc mem:
  if ty>=sm.tys.len: return none
  if !required && (sm.moved.records.len==0 || ty<=T_BYTES): return none
  seen=false
- label=ty_text.format(sm,ty,none,&seen)
+ label=ty_text.format(sm,ty,none,&seen,paths=paths)
  if required || seen: label else: none
 
 // Parenthesize the callback result so its uses list cannot absorb the
@@ -40,11 +40,11 @@ pkg result_to(sb *Buf, label str) uses alloc:
  sb.push(label)
  if group: sb.push_byte(')')
 
-pkg fmt_invoke(sm *Sema, fid uint) str uses alloc mem:
+pkg fmt_invoke(sm *Sema,fid uint,paths ?const *Vec<str>) str uses alloc mem:
  f=sm.fns[fid]; f.recv=NO; f.name="closure"
  sb=str.buf_new()
  sb.push_byte('<')
- sigs.fmt_fn_sig_to(sm,f,&sb)
+ sigs.fmt_fn_sig_to(sm,f,&sb,paths=paths)
  sb.push_byte('>')
  sm.ctx.sp.take(&sb)
 

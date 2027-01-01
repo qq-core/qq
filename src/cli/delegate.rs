@@ -188,7 +188,7 @@ pub(super) fn selfhost_command(cmd: &str) -> bool {
         "c" | "d" | "m" | "s" | "t" | "v" | "x" | "serve" | "explain" | "find" | "guide" | "ownership" | "get"
         | "add" | "rm" | "sync" | "tidy" | "list" | "pkg-verify" | "pkg-audit" | "cache" | "info" | "vendor"
         | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "dap" | "lsp" | "refactor" | "update" | "view"
-        | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost"
+        | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost" | "api-check"
     )
 }
 

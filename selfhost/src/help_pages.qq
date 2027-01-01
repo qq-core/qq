@@ -9,8 +9,8 @@ pkg overview(write fn(str)) uses io:
   "s=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief\n",
   "lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide [std] ",
   "[mod...] | std [mod...] | find query...\n",
-  "explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | dap | refactor | update | ",
-  "version\n",
+  "explain E### | fmt | view | doc | api-check | audit | safety | cost | init | serve | lsp | dap | ",
+  "refactor | update | version\n",
   "get | add | rm | sync | tidy | list | pkg-verify | cache | info | vendor | why\n",
  ],write)
 

@@ -1,0 +1,163 @@
+/// Project caller-facing Safety CFG facts onto declaration slots and field names.
+import ast: NO
+import tys.*
+import pool.*
+import scfg_sum_util.*
+import scfg_slots: ScfgSlotFacts
+
+_labels(out *Buf,fact ScfgSlotFacts,close bool) uses alloc:
+ out.push_byte('[')
+ flags=[fact.ret_b,fact.ret_a,fact.mut_p,fact.scalar_mut,fact.close_p,close,fact.reset_p,fact.glob_p,fact.invoke_p]
+ names=["return_borrow","return_arena","mutate","scalar_mutate","may_close",
+  "must_close","reset","retain_global","invoke"]
+ sep=false
+ for i..flags.len:
+  if !flags[i]: continue
+  if sep: out.push_byte(',')
+  sigs.push_jstr(out,names[i])
+  sep=true
+ out.push_byte(']')
+
+_record(sm const *Sema,ty uint) uint:
+ t=ty
+ while t<sm.tys.len&&sm.tys[t].kind==K_PTR: t=sm.tys[t].a
+ if t<sm.tys.len&&sm.tys[t].kind==K_STRUCT: sm.tys[t].a else: NO
+
+_slot_record(sm const *Sema,f FnInfo,slot uint) uint:
+ if slot==0: return f.recv
+ if slot>f.par_n: return NO
+ _record(sm,sm.fparams[f.par_s+slot-1].ty)
+
+_field(sm const *Sema,rec,index uint,out *Buf) uses alloc:
+ if rec>=sm.structs.len||index>=sm.structs[rec].f_n: out.push("null")
+ else: sigs.push_jstr(out,sm.sfields[sm.structs[rec].f_s+index].name)
+
+_field_set(sm const *Sema,rec,mask uint,out *Buf) uses alloc:
+ out.push_byte('[')
+ left=mask
+ while left!=0:
+  idx=ctz(left)
+  if left!=mask: out.push_byte(',')
+  if idx==63: out.push("null")
+  else: _field(sm,rec,idx,out)
+  left&=left-1
+ out.push_byte(']')
+
+// A missing path is opaque. An empty array names the whole slot.
+_path(sm const *Sema,rec uint,indices const []uint,out *Buf) uses alloc:
+ fields str[8]
+ if indices.len>fields.len {out.push("null");return}
+ at=rec
+ for i,idx in indices:
+  if at>=sm.structs.len||idx>=sm.structs[at].f_n {out.push("null");return}
+  field=sm.sfields[sm.structs[at].f_s+idx]
+  fields[i]=field.name
+  at=_record(sm,field.ty)
+ out.push_byte('[')
+ for i..indices.len:
+  if i>0: out.push_byte(',')
+  sigs.push_jstr(out,fields[i])
+ out.push_byte(']')
+
+_slot_path(sm const *Sema,f FnInfo,slot,path uint,out *Buf) uses alloc:
+ out.push_byte('[')
+ out.push_u64(slot)
+ out.push_byte(',')
+ p=decode_path(path)
+ if p.ok: _path(sm,_slot_record(sm,f,slot),p.fields[: p.len],out)
+ else: out.push("null")
+ out.push_byte(']')
+
+_fields(sm const *Sema,f FnInfo,s ScfgFnSum,out *Buf) uses alloc:
+ recv=f.recv;arg=_slot_record(sm,f,1)
+ out.push(",\"receiver_mutates\":");_field_set(sm,recv,s.mut_self_fmask,out)
+ out.push(",\"receiver_scalar_mutates\":");_field_set(sm,recv,s.scalar_self_fmask,out)
+ out.push(",\"receiver_returns\":");_field_set(sm,recv,s.ret_self_fmask,out)
+ out.push(",\"receiver_anchors\":");_field_set(sm,recv,s.ret_self_anchor,out)
+ out.push(",\"receiver_closes_borrow\":");_field_set(sm,recv,s.close_borrow,out)
+ out.push(",\"receiver_cleanup_reads\":");_field_set(sm,recv,s.cleanup_reads,out)
+ out.push(",\"first_parameter_mutates\":");_field_set(sm,arg,s.mut_p0_fmask,out)
+ out.push(",\"first_parameter_returns\":");_field_set(sm,arg,s.ret_p0_fmask,out)
+ out.push(",\"first_parameter_wide_vector\":[")
+ if s.mut_p0_wide_vec!=0: _field(sm,arg,s.mut_p0_wide_vec,out)
+ out.push_byte(']')
+
+_store(sm const *Sema,f FnInfo,e ScfgStoreEdge,out *Buf) uses alloc:
+ out.push("[\"store\",")
+ _slot_path(sm,f,e.dst_slot,e.dst_path,out);out.push_byte(',')
+ _slot_path(sm,f,e.src_slot,e.src_path,out);out.push_byte(',')
+ sigs.push_jstr(out,if e.arena_src: "arena" elif e.borrow_src: "borrow" else: "value")
+ out.push_byte(',')
+ sigs.push_jstr(out,if e.order==1: "last_write" elif e.order==2: "success" else: "unproven")
+ out.push_byte(',')
+ out.push_bool(scfg_call_loans.definite_replacement(sm,e))
+ out.push_byte(']')
+
+_save(sp *Pool,rows *Vec<str>,line *Buf) uses alloc:
+ rows.push(sp.dup(line.as_str()))
+ line.clear()
+
+_relations(sm const *Sema,sum const *ScfgSum,fid uint,out *Buf) uses alloc:
+ f=sm.fns[fid]
+ use sp=pool_new()
+ use rows=vec.new<str>()
+ use line=str.buf_new()
+ start=sum.store_s[fid]
+ for i in start..start+sum.store_n[fid]:
+  _store(sm,f,sum.stores[i],&line)
+  _save(&sp,&rows,&line)
+ if f.recv!=NO:
+  for e in sum.intra_edges:
+   if e.fid!=fid: continue
+   line.push("[\"receiver_store\",")
+   _field(sm,f.recv,e.dst_fidx,&line);line.push_byte(',')
+   _field(sm,f.recv,e.src_fidx,&line);line.push_byte(',')
+   sigs.push_jstr(&line,if e.kind==3: "arena" else: "borrow")
+   line.push_byte(']')
+   _save(&sp,&rows,&line)
+ for e in sum.close_paths[fid]:
+  line.push("[\"close\",")
+  _slot_path(sm,f,e.slot,e.path,&line);line.push_byte(',')
+  if e.callback==0: line.push("null")
+  else:
+   line.push_byte('[')
+   line.push_u64(e.callback)
+   line.push_byte(',')
+   line.push_u64(e.arg)
+   line.push_byte(']')
+  line.push_byte(']')
+  _save(&sp,&rows,&line)
+ for e in sum.invoke_args[fid]:
+  line.push("[\"invoke\",")
+  _slot_path(sm,f,e.callback_slot,e.callback_path,&line);line.push_byte(',')
+  line.push_u64(e.callback_arg);line.push_byte(',')
+  _slot_path(sm,f,e.source_slot,e.source_path,&line)
+  line.push_byte(']')
+  _save(&sp,&rows,&line)
+ rows.sort()
+ out.push(",\"relations\":[")
+ for i..rows.len:
+  if i>0:
+   if rows[i]==rows[i-1]: continue
+   out.push_byte(',')
+  out.push(rows[i])
+ out.push_byte(']')
+
+pkg emit(sm const *Sema,sum const *ScfgSum,fid uint,out *Buf) uses alloc:
+ f=sm.fns[fid]
+ cur=sum.fns[fid]
+ out.push("{\"all_return\":");out.push_bool(cur.ret_all)
+ out.push(",\"all_global\":");out.push_bool(cur.glob_all)
+ out.push(",\"mutates_global\":");out.push_bool(cur.glob_mut!=0)
+ out.push(",\"arena\":");out.push_bool(cur.is_arena)
+ out.push(",\"receiver\":")
+ if f.recv!=NO: _labels(out,slot_facts(sum,cur,0),slot_must_close(sum,fid,0))
+ else: out.push("null")
+ out.push(",\"parameters\":[")
+ for i..f.par_n:
+  if i>0: out.push_byte(',')
+  _labels(out,slot_facts(sum,cur,i+1),slot_must_close(sum,fid,i+1))
+ out.push_byte(']')
+ _fields(sm,f,cur,out)
+ _relations(sm,sum,fid,out)
+ out.push_byte('}')

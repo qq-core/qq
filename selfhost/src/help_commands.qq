@@ -143,6 +143,7 @@ Use qq doc --compact std/<mod> for a module summary or qq doc std/<mod> for full
 Use qq doc std/<mod>.<symbol> for one public symbol.
   ex: qq guide vec json
 ",prefix=guide.USAGE}
+ elif cmd=="api-check": Entry{cli_api_check.run,cli_api_check.HELP,prefix=cli_api_check.USAGE}
  elif cmd=="doc": Entry{main.doc,body=help_pages.doc}
  elif cmd=="fmt": Entry{cmd_fmt,
   r"usage: qq fmt [--canon|--pretty|--dense] [--check|-w] [files...]

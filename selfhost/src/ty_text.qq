@@ -4,12 +4,15 @@ import erased: contract, signature
 
 struct Spelling: qualifier ?str,name str
 
-_spelling(sm const *Sema,mi uint,name str,labels ?*map.StrMap,qualified bool,source ?uint) Spelling:
+_spelling(sm const *Sema,mi uint,name str,labels ?*map.StrMap,qualified bool,
+ source ?uint,paths ?const *Vec<str>) Spelling:
  if from=source:
   if q=imports.type_repair_qualifier(sm,from,mi,name):
    if q.len>0: return Spelling{qualifier=q name=name}
    return Spelling{name=name}
   return Spelling{name="<err>"}
+ if modules=paths:
+  if mi<modules.len: return Spelling{qualifier=(*modules)[mi] name=name}
  if qualified&&mi<sm.ctx.mods.len: return Spelling{qualifier=sm.ctx.mods[mi].name name=name}
  if index=labels:
   if (index.get(name)??0)!=0: return Spelling{qualifier=sm.ctx.mods[mi].name name=name}
@@ -46,11 +49,11 @@ _starts_type_for_repair(text str) bool:
  n<rest.len&&(rest[n]=='['||rest[n]=='.'&&pool.is_upper(rest[n+1..]))
 
 _inst_name(sm *Sema,sb *str.Buf,start,n uint,labels ?*map.StrMap,closure ?*bool,
- qualified bool,source ?uint) str uses alloc mem:
+ qualified bool,source ?uint,paths ?const *Vec<str>) str uses alloc mem:
  sb.push_byte('<')
  for i..n:
   if i > 0: sb.push(", ")
-  arg=format(sm,sm.tids[start+i],labels,closure,qualified,source)
+  arg=format(sm,sm.tids[start+i],labels,closure,qualified,source,paths)
   if source!=none&&!_starts_type_for_repair(arg) {sb.close();return "<err>"}
   sb.push(arg)
  sb.push_byte('>')
@@ -71,7 +74,7 @@ _prefix(t Ty) str:
 
 // Only checked result labels expand owned closures. Ordinary type names keep their identity.
 pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool,
- qualified bool=false, source ?uint=none) str uses alloc mem:
+ qualified bool=false,source ?uint=none,paths ?const *Vec<str> =none) str uses alloc mem:
  if id <= T_BYTES: return _scalar_text(id)
  t = tys[id]
  match t.kind:
@@ -89,54 +92,54 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool,
    if tys[cur].kind == K_ARRAY:
     a = tys[cur]
     pre = sm.prefix_array(cur)
-    elem = format(sm, a.a, labels, closure, qualified, source)
+    elem=format(sm,a.a,labels,closure,qualified,source,paths)
     if !pre: sb.push(elem)
     sb.push_byte('[')
     sb.push_u64(a.b)
     sb.push_byte(']')
     if pre: sb.push(elem)
-   else: sb.push(format(sm, cur, labels, closure, qualified, source))
+   else: sb.push(format(sm,cur,labels,closure,qualified,source,paths))
    ctx.sp.take(&sb)
   K_STRUCT:
    si = structs[t.a]
    if sm.erased.types.len > 0:
     sig = signature(sm, id)
     if sig != ast.NO:
-     if ec=contract(sm,id): return _callable(sm,tys[sig],"OwnedFn(",labels,closure,qualified,source,ec)
-     text = format(sm, sig, labels, closure, qualified, source)
+     if ec=contract(sm,id): return _callable(sm,tys[sig],"OwnedFn(",labels,closure,qualified,source,paths,ec)
+     text=format(sm,sig,labels,closure,qualified,source,paths)
      return pool.join2(&ctx.sp, "Owned", text)
    if found = closure:
     if si.invoke_plus_one != 0:
      *found = true
-     return owned.fmt_invoke(sm, si.invoke_plus_one-1)
+     return owned.fmt_invoke(sm,si.invoke_plus_one-1,paths)
    if si.is_mono:
-    text=_spelling(sm,si.orig_mod,si.orig_name,labels,qualified,source)
+    text=_spelling(sm,si.orig_mod,si.orig_name,labels,qualified,source,paths)
     sb=_generic_head(text)
-    return _inst_name(sm,&sb,si.orig_s,si.orig_n,labels,closure,qualified,source)
+    return _inst_name(sm,&sb,si.orig_s,si.orig_n,labels,closure,qualified,source,paths)
    if !str.starts_with(si.name,"__tup$"):
-    text=_spelling(sm,si.module,si.name,labels,qualified,source)
+    text=_spelling(sm,si.module,si.name,labels,qualified,source,paths)
     return _render_spelling(&ctx.sp,text)
    sb = str.buf_new()
    sb.push_byte('(')
    for i..si.f_n:
     if i > 0: sb.push(", ")
-    sb.push(format(sm, sfields[si.f_s+i].ty, labels, closure, qualified, source))
+    sb.push(format(sm,sfields[si.f_s+i].ty,labels,closure,qualified,source,paths))
    sb.push_byte(')')
    ctx.sp.take(&sb)
   K_ENUM:
    en = enums[t.a]
    if en.is_mono:
-    text=_spelling(sm,en.orig_mod,en.orig_name,labels,qualified,source)
+    text=_spelling(sm,en.orig_mod,en.orig_name,labels,qualified,source,paths)
     sb=_generic_head(text)
-    return _inst_name(sm,&sb,en.orig_s,en.orig_n,labels,closure,qualified,source)
-   text=_spelling(sm,en.module,en.name,labels,qualified,source)
+    return _inst_name(sm,&sb,en.orig_s,en.orig_n,labels,closure,qualified,source,paths)
+   text=_spelling(sm,en.module,en.name,labels,qualified,source,paths)
    _render_spelling(&ctx.sp,text)
   K_IFACE:
-   text=_spelling(sm,ifaces[t.a].module,ifaces[t.a].name,labels,qualified,source)
+   text=_spelling(sm,ifaces[t.a].module,ifaces[t.a].name,labels,qualified,source,paths)
    _render_spelling(&ctx.sp,text)
   K_FNPTR | K_CLOSURE:
    head=if t.kind==K_CLOSURE: "Fn(" else: "fn("
-   _callable(sm,t,head,labels,closure,qualified,source,borrowed_call.contract(sm,id))
+   _callable(sm,t,head,labels,closure,qualified,source,paths,borrowed_call.contract(sm,id))
   _: "?"
 
 _ret_needs_group(sm const *Sema,id uint,has_suffix bool) bool:
@@ -147,17 +150,17 @@ _ret_needs_group(sm const *Sema,id uint,has_suffix bool) bool:
  erased.contract(sm,cur)!=none || borrowed_call.contract(sm,cur)!=none
 
 _callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualified bool,
- source ?uint,errors ?erased.Contract=none) str uses alloc mem:
+ source ?uint,paths ?const *Vec<str>,errors ?erased.Contract=none) str uses alloc mem:
  sb=str.buf_new()
  sb.push(head)
  for i..t.b:
   if i>0: sb.push(", ")
-  sb.push(format(sm,tids[t.a+i],labels,closure,qualified, source))
+  sb.push(format(sm,tids[t.a+i],labels,closure,qualified,source,paths))
  sb.push_byte(')')
  rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
  if rt!=T_VOID:
   grouped=_ret_needs_group(sm,rt,errors!=none || (t.kind==K_CLOSURE && clos_eff(t)!=0))
-  text=format(sm,rt,labels,closure,qualified,source)
+  text=format(sm,rt,labels,closure,qualified,source,paths)
   if source!=none&&!_starts_type_for_repair(text): sb.push(" -> ")
   else: sb.push_byte(' ')
   if grouped: sb.push_byte('(')
@@ -174,7 +177,7 @@ _callable(use sm *Sema,t Ty,head str,labels ?*map.StrMap,closure ?*bool,qualifie
      if ty==ast.NO && !imports.bare_error_tag(sm,from,tag) { sb.close(); return "<err>" }
     sb.push(tag)
     if ty!=ast.NO:
-     sb.push_byte('('); sb.push(format(sm,ty,labels,closure,qualified, source)); sb.push_byte(')')
+     sb.push_byte('(');sb.push(format(sm,ty,labels,closure,qualified,source,paths));sb.push_byte(')')
  if t.kind==K_CLOSURE && clos_eff(t)!=0:
   sb.push(" uses ")
   sb.push(safety_util.fmt_eff(&ctx.sp, clos_eff(t)))

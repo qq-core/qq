@@ -2,7 +2,11 @@
 
 import ast.*;import pool.*;import tys.*
 import std/unicode;import sigs_qual: qualified,same_type
-struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint
+struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint,type_paths ?const *Vec<str>
+
+pkg checked_type(sm *Sema,ty uint,opts SigsOpts,result bool=false) str uses alloc mem:
+ if result: return owned.fmt_result(sm,ty,opts.type_paths)
+ ty_text.format(sm,ty,none,none,paths=opts.type_paths)
 SigsOpts.limit(n uint) uint: if roots>0&&roots<n: roots else: n
 struct LineIdx: offs Vec<uint>,nlines uint
 empty_lines() LineIdx: LineIdx{offs=vec.new<uint>()}
@@ -255,7 +259,8 @@ _sig_param(sm *Sema,ps,ast_start,i uint) FnParam:
  if ast_start==NO: return sm.fparams[ps+i]
  FnParam{name=sm.ctx.params[ast_start+i].name ty=sm.tids[ps+i] def_e=NO}
 
-_fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO) uses alloc mem:
+_fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO,
+ paths ?const *Vec<str> =none) uses alloc mem:
  sb.push_byte('(')
  for i..pn:
   p=_sig_param(sm,ps,ast_start,i)
@@ -268,7 +273,7 @@ _fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO) uses a
   same_nx=has_nx&&!p.has_def&&(!nx.has_def||p.ty==T_U64)&&!(show_use&&(p.use_fields||nx.use_fields))&&nx.ty==p.ty
   if keep||!same_nx&&(p.ty!=T_U64||(has_nx&&!p.has_def)):
    _param_type_sep(sb,p.name,show_use&&p.use_fields,sm.prefix_array(p.ty))
-   sb.push(sm.fmt_ty(p.ty))
+   sb.push(ty_text.format(sm,p.ty,none,none,paths=paths))
   if p.has_def {sb.push(" = ");doc_expr.write(sm.ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
@@ -381,16 +386,16 @@ push_trust_tag(tm uint,sb *Buf) uses alloc:
  if (tm & 2)!=0: sb.push(" [trust arena]")
  elif (tm & 1)!=0: sb.push(" [trust]")
 
-fmt_fn_sig_to(sm *Sema,f FnInfo,sb *Buf,contracts bool=false) uses alloc mem:
+fmt_fn_sig_to(sm *Sema,f FnInfo,sb *Buf,contracts bool=false,paths ?const *Vec<str> =none) uses alloc mem:
  if f.recv!=NO {sb.push(sm.recv_name(f.recv));sb.push_byte('.')}
- sb.push(f.name);_fmt_fparams(sm,f.par_s,f.par_n,true,sb)
- push_result(sm,f,if f.is_priv: f.inf_eff else: f.decl_eff,sb)
+ sb.push(f.name);_fmt_fparams(sm,f.par_s,f.par_n,true,sb,paths=paths)
+ push_result(sm,f,if f.is_priv: f.inf_eff else: f.decl_eff,sb,paths)
  if contracts: doc.push_contracts(sm.ctx,f.req_s,f.req_n,f.ens_s,f.ens_n,sb)
  if f.has_trust: push_trust_tag(if f.has_arena_trust: 3 else: 1,sb)
 
-pkg push_result(sm *Sema,f FnInfo,eff uint,sb *Buf) uses alloc mem:
- if f.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,owned.fmt_result(sm,f.ret))}
- if f.err_n > 0 {sb.push_byte('!');err_payload.write_set(sm,f.err_s,f.err_n,sb)}
+pkg push_result(sm *Sema,f FnInfo,eff uint,sb *Buf,paths ?const *Vec<str> =none) uses alloc mem:
+ if f.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,owned.fmt_result(sm,f.ret,paths))}
+ if f.err_n > 0 {sb.push_byte('!');err_payload.write_set(sm,f.err_s,f.err_n,sb,paths)}
  elif f.fallible: sb.push_byte('!')
  sigs_effects.push_fn(sm,f,eff,sb,false)
 

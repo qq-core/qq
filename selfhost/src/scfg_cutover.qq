@@ -304,10 +304,11 @@ _emit_fn_failure(sm *Sema,fid uint,prefix str) uses alloc mem io:
  msg=f"{prefix} '{name}'"
  diag_buffer.emit(sm.ctx,"E122",loc.file,loc.line,loc.col,&msg)
 
-run(sm *Sema) CutoverReport uses alloc mem io:
+run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem io:
  if sm.ctx.errs>0: return frontend_failed(sm.legacy_safety_runs)
  _init_ty_flags(sm)
  use sum=build_summaries(sm)
+ defer {if dst=snapshot: mem.swap(&sum,dst)}
  use inputs=scfg_inputs.inputs()
  use pending=vec.new<PendingConstructorFinding>()
  use reported=vec.new<uint>()

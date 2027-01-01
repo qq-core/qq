@@ -168,8 +168,11 @@ pkg consumed(sm *Sema, st const *ScfgState, eid, ae, pi, key uint) bool:
 import scfg_sum_stability
 
 pkg unconditional_setter(sm *Sema,edge ScfgStoreEdge,op ScfgOp) bool:
+ resolved_callee_fid(sm,op.origin_expr)==edge.fid&&definite_replacement(sm,edge)
+
+pkg definite_replacement(sm const *Sema,edge ScfgStoreEdge) bool:
  if edge.dst_slot==0||edge.src_slot==0||edge.src_path!=0||edge.borrow_src: return false
- if resolved_callee_fid(sm,op.origin_expr)!=edge.fid||edge.fid>=sm.fns.len: return false
+ if edge.fid>=sm.fns.len: return false
  f=sm.fns[edge.fid]
  if f.fallible||f.err_n>0||f.has_trust||f.has_arena_trust||f.req_n>0||f.ens_n>0||f.body_n!=1: return false
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
