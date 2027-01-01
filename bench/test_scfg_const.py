@@ -138,6 +138,26 @@ check():
 
 
 def shared_clone_cases():
+    yield "shared_lock_contents", """import std/par
+struct State: total par.SharedLock<uint>
+State.bump() uses sync: total.mutate(|v| {*v+=1})
+update(s par.Shared<State>) uint uses alloc sync:
+ p=s.as_ref()
+ p.total.set(1)
+ p.total.mutate(|v| {*v+=1})
+ p.bump()
+ p.total.wait_while(|v| *v==0)
+ n=p.total.with_mut(|v| {*v+=1;*v})
+ n+p.total.with(|v| *v)
+""", []
+    yield "shared_lock_handles", """import std/par
+struct SharedLock<T>: item T
+SharedLock<T>.set(x T): item=x
+consume(h,k const *par.SharedLock<uint>,other const *SharedLock<uint>) uses alloc sync:
+ h.close()
+ _=k.take_last()
+ other.set(1)
+""", [("E114", 5, 2), ("E114", 6, 4), ("E114", 7, 2)]
     yield "shared_clone", """import std/par
 
 struct Holder: shared par.Shared<uint>, locked par.SharedLock<uint>

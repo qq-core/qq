@@ -145,7 +145,7 @@ check(q const *Chan<uint>): q.send(1)""", "err:E114"),
 SharedLock<T>.lock() *T: &val
 check(sl const *SharedLock<uint>): *sl.lock()=1""", "err:E114"),
     _check("shared_lock_callback", """import std/par
-check(sl const *par.SharedLock<uint>) uses alloc sync: sl.mutate(|p| { *p=1 })""", "err:E114"),
+check(sl const *par.SharedLock<uint>) uses alloc sync: sl.mutate(|p| { *p=1 })"""),
     _check("shared_lock_immediate", """import std/par
 check(sl const *par.SharedLock<uint>) uses sync: *sl.lock().as_mut()=1"""),
     _check("shared_lock_temporary", """import std/par

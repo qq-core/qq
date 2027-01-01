@@ -69,7 +69,10 @@ pkg sync_call(sm *Sema,fid uint,result bool) bool:
  si const *SInfo=&sm.structs[f.recv]
  if !si.is_mono || si.orig_mod!=f.module || si.module!=f.module || si.orig_n!=1: return false
  orig=si.orig_name; name=f.name; sn=safety_util.std_short_name(sm.ctx,f.module)
- if sn=="par" && orig=="SharedLock" && name=="lock": return result
+ if sn=="par"&&orig=="SharedLock":
+  if name=="lock": return result
+  // These operations leave the handle intact. Only the locked value can change.
+  return !result&&(eff_blame_label.strip_mono(name) in "set","with","with_mut","mutate","wait_while")
  if sn!="sync" || orig!="Chan": return false
  (name in "recv","try_recv")||(!result&&(name=="shutdown"||safety_util.is_channel_send(name)))
 

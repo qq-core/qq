@@ -14,6 +14,10 @@ pub(super) fn const_sync_call(types: &TypeArena, modules: &[Module], f: &FnSig, 
     if *module != f.module || si.module != f.module || args.len() != 1 { return false; }
     match (std_short_name(modules, *module), name.as_str(), f.name.as_str()) {
         (Some("par"), "SharedLock", "lock") => result,
+        (Some("par"), "SharedLock", method) if !result => {
+            // These operations leave the handle intact. Only the locked value can change.
+            matches!(method.split('$').next(), Some("set" | "with" | "with_mut" | "mutate" | "wait_while"))
+        }
         (Some("sync"), "Chan", "recv" | "try_recv") => true,
         (Some("sync"), "Chan", name) => !result && (name == "shutdown" || is_channel_send(name)),
         _ => false,
