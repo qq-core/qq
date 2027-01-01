@@ -118,7 +118,6 @@ def check_extraction(qq, root):
     assert all(path.read_bytes() == text for path, text in before.items())
 
 def check_rename_and_rollback(qq, root):
-    root.chmod(0o755)
     case = root / "cli_rename"
     case.mkdir()
     helper, entry = case / "helper.qq", case / "main.qq"
@@ -147,48 +146,33 @@ def check_rename_and_rollback(qq, root):
         assert not result["ok"] and (result.get("err") or result.get("errors")), result
         assert all(path.read_bytes() == text for path, text in originals.items())
     if os.name == "posix":
+        import resource
+        import signal
+
         link = case / "linked.qq"
         link.symlink_to(helper.name)
         result = report(qq, case, "rename", link.name, "1", "renamed", code=1)
         assert not result["ok"] and result["err"], result
         assert all(path.read_bytes() == text for path, text in originals.items())
+
+        # The renamed helper fits. Publishing the longer caller fails after
+        # the first edit, even as root or under a private temporary directory.
+        def limit_writes():
+            limit = len(originals[entry])
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+        result = report(qq, case, *args, "--write", code=1, preexec_fn=limit_writes)
+        if result["ok"] or result.get("err") != "source write failed" or Path(result["file"]) != entry.resolve():
+            raise AssertionError(result)
+        if result["rollback_failed"] != [] or any(path.read_bytes() != text for path, text in originals.items()):
+            raise AssertionError(result)
+
     written = report(qq, case, *args, "--write")
-    assert written == dict(preview, written=True), written
-    assert all(path.read_bytes() == text for path, text in changed.items())
+    if written != dict(preview, written=True) or any(path.read_bytes() != text for path, text in changed.items()):
+        raise AssertionError(written)
     invoke(qq, case, "check", entry.name)
     assert invoke(qq, case, "run", "-t", "interp", entry.name) == "3\n"
-
-    if os.name != "posix":
-        return
-    blocked = root / "rollback"
-    blocked.mkdir(mode=0o777)
-    blocked.chmod(0o777)
-    (blocked / "cache").mkdir(mode=0o777)
-    (blocked / "cache").chmod(0o777)
-    helper, entry = blocked / "helper.qq", blocked / "main.qq"
-    before = {
-        helper: b"old(x uint) uint:x+1\n",
-        entry: b"import helper.*\nmain() uses io:print_u(old(2))\n",
-    }
-    for path, text in before.items():
-        path.write_bytes(text)
-    helper.chmod(0o666)
-    entry.chmod(0o444)
-    user = None
-    run_qq = qq
-    if os.name == "posix" and os.geteuid() == 0:
-        import pwd
-        import shutil
-        user = pwd.getpwnam("nobody").pw_uid
-        if not all((p.stat().st_mode & 0o111) == 0o111 for p in [qq, *qq.parents]):
-            run_qq = root / "qq_nobody"
-            shutil.copy2(qq, run_qq)
-            run_qq.chmod(0o755)
-    result = report(run_qq, blocked, "rename", helper.name, "1", "renamed", "--write",
-                    code=1, user=user)
-    assert not result["ok"] and "write failed" in result["err"], result
-    assert Path(result["file"]) == entry.resolve() and result["rollback_failed"] == [], result
-    assert all(path.read_bytes() == text for path, text in before.items())
 
 
 def _check_rename_local(c):

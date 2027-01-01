@@ -393,22 +393,19 @@ def check_symbols(c, tree):
     assert c.call("textDocument/documentSymbol", params) == []
 
 
-def invoke(qq, root, *args, code=0, user=None):
+def invoke(qq, root, *args, code=0, preexec_fn=None):
     cache = root / "cache"
     cache.mkdir(exist_ok=True)
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(cache))
-    options = {"cwd": root, "env": env, "capture_output": True, "text": True,
-               "stdin": subprocess.DEVNULL, "timeout": 60}
-    if user is not None:
-        options["user"] = user
-    result = subprocess.run([str(qq), *map(str, args)], **options)
-    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
-    assert result.stderr == "", (args, result.stderr)
+    result = subprocess.run([str(qq), *map(str, args)], cwd=root, env=env, capture_output=True,
+                            text=True, stdin=subprocess.DEVNULL, timeout=60, preexec_fn=preexec_fn)
+    require(result.returncode == code, (args, result.returncode, result.stdout, result.stderr))
+    require(not result.stderr, (args, result.stderr))
     return result.stdout
 
 
-def report(qq, root, *args, code=0, user=None):
-    return json.loads(invoke(qq, root, "refactor", *args, "--json", code=code, user=user))
+def report(qq, root, *args, code=0, preexec_fn=None):
+    return json.loads(invoke(qq, root, "refactor", *args, "--json", code=code, preexec_fn=preexec_fn))
 
 
 def apply(edits, originals):
