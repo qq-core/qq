@@ -127,7 +127,7 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
    if !crypto.ct_eq_str(exp_sf[..hash_len] as str,msg[4..]): fail badfin
    stage=4
   else: fail badtls
-  tr.update(msg)
+  suite.record(tr,msg)
  if complete()&&off<s.len: fail badtls
  off
 
@@ -150,12 +150,12 @@ pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficSta
   for b in _tls_stream.COMPAT_CCS {wire[off]=b;off++}
  if requested:
   n=tls13.encrypt_record_str(tx,tls13.CT_HANDSHAKE,_tls_cert.EMPTY_CERT,wire[off..])?;off+=n
-  tr.update(_tls_cert.EMPTY_CERT);suite.hash_transcript(tr,hash)?
+  suite.record(tr,_tls_cert.EMPTY_CERT);suite.hash_transcript(tr,hash)?
  hash_len=hash.len
  cf_vd byte[48];defer crypto.ct_zero_slice(cf_vd[..]);suite.finished(false,hash as str,cf_vd[..hash_len])?
  cf_hs byte[52];defer crypto.ct_zero_slice(cf_hs[..]);cf_hs[0]=tls13.HS_FINISHED;cf_hs[3]=hash_len as byte
  for i..hash_len: cf_hs[4+i]=cf_vd[i]
- tr.update(cf_hs[..4+hash_len] as str)
+ suite.record(tr,cf_hs[..4+hash_len] as str)
  cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],wire[off..])?
  _=conn.write_str_deadline(wire[..off+cn] as str,dl)?
 

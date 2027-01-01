@@ -172,7 +172,7 @@ client_start_timeout(conn *net.TcpStream,sni str,group half,
  _client_start_deadline(conn,sni,group,net.deadline_after(timeout_ms)?)?
 
 _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_client.ServerFlight<R>,dl uint,
- allow_retry bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses io alloc net:
+ whole_webpki bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses io alloc net:
  sid_len=hs.sid_len as uint;hs.sid_len=0
  defer crypto.ct_zero_slice(hs.dk[..])
  if flight.webpki&&!flight.roots.valid(): fail badlen
@@ -184,11 +184,11 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  sh_buf=str.buf_new();sid_copy byte[32]
  for i..sid_len: sid_copy[i]=hs.sid[i]
  cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,
-  sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
+  sid_copy[..sid_len] as str,&hs.dk,whole_webpki)?
  sh_hs=sh_buf.as_str();ss byte[64];defer crypto.ct_zero_slice(ss[..])
  ss_len=_tls_client.server_secret(sh_hs,group,&hs.dk,&ss)?;crypto.ct_zero_slice(hs.dk[..])
  hs.tr.update(sh_hs);suite=_tls_suite.new(cipher)?;defer suite.clear()
- suite.derive_handshake(ss[..ss_len] as str,&hs.tr)?;crypto.ct_zero_slice(ss[..])
+ suite.derive_handshake(ss[..ss_len] as str,&hs.tr,whole_webpki)?;crypto.ct_zero_slice(ss[..])
  hs_r,hs_w=suite.handshake_traffic_states()?;defer {hs_r.clear();hs_w.clear()}
  rec=str.buf_new()
  use hs_buf=_tls_flight_buf.with_cap(0)
