@@ -1,6 +1,7 @@
 /// Owns bounded decrypted handshake fragments until they are consumed.
 
 import std/crypto
+import std/deflate
 import std/mem
 import std/str
 
@@ -16,6 +17,15 @@ pkg Plain.push(part str) uses alloc:
  // A new allocation would release a copy of the plaintext.
  assert(data.len<=data.cap&&part.len<=data.cap-data.len)
  data.push(part)
+
+// Decode one RFC 1950 stream into the reserved tail of a handshake message.
+pkg Plain.inflate(body str,n uint)!badcompression uses alloc:
+ assert(n<=data.cap-data.len)
+ end=data.len+n
+ use decoder=deflate.inflater(n)
+ decoder.write(body,&data) !_: fail badcompression
+ decoder.finish(&data) !baddeflate: fail badcompression
+ if data.len!=end: fail badcompression
 
 // On growth, release the old allocation only after clearing its live bytes.
 pkg Plain.push_growing(part str,limit uint) uses alloc:

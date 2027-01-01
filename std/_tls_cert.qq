@@ -3,6 +3,7 @@
 
 import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be,write_u16_be
 import std/_tls_x509
+import std/_tls_flight_buf as flight
 import std/_tls_der
 import std/_tls_name
 import std/tls
@@ -12,11 +13,26 @@ import std/_tls_trust_fixtures as fixtures
 const MAX_CHAIN_DEPTH=_tls_x509.MAX_CHAIN_DEPTH
 pkg const REQUEST byte = 0x0d
 pkg const EMPTY_CERT = "\x0b\x00\x00\x04\x00\x00\x00\x00"
-const _MAX_CERT_HS_BYTES = 1_048_576
+pkg const MAX_CERT_HS_BYTES=1_048_576
+pkg const ZLIB half=1
+pkg const COMPRESSED byte=25
+
+// RFC 8879 compresses only the Certificate body. Rebuild its header for the
+// usual parser and leave the compressed message intact for the transcript.
+pkg unpack(msg str) flight.Plain!badcompression uses alloc:
+ if msg.len<=12||msg.len>MAX_CERT_HS_BYTES||msg[0]!=COMPRESSED: fail badcompression
+ if read_u24_be(msg,1)!=msg.len-4||read_u16_be(msg,4)!=ZLIB||read_u24_be(msg,9)!=msg.len-12: fail badcompression
+ n=read_u24_be(msg,6)
+ if n<=4||n>MAX_CERT_HS_BYTES-4: fail badcompression
+ plain=flight.with_cap(n+4)
+ plain.push("\x0b")
+ plain.push(msg[6..9])
+ plain.inflate(msg[12..],n)?
+ plain
 
 /// Parses a complete TLS 1.3 Certificate handshake into caller-owned certificate slots.
 parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint:
- if msg.len<=8||msg.len>_MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
+ if msg.len<=8||msg.len>MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
  if msg[4]!=0||read_u24_be(msg,5)!=msg.len-8: return none
  pos=8
  entries=0
@@ -70,12 +86,36 @@ pkg request_ok(msg str) bool:
   if id==tls.EXT_SIG_ALGS||id==50:
    if n<4||(n&1)!=0||read_u16_be(msg,p)!=n-2: return false
    if id==tls.EXT_SIG_ALGS: signatures=true
+  elif id==tls.EXT_CERT_COMP:
+   // A server can offer client certificate compression independently.
+   if n<3||n>255||(n&1)==0||msg[p]!=n-1: return false
   elif id==47:
    if !_authorities(msg[p..p+n]): return false
   // RFC 8446 §4.2 assigns these extensions to other handshake messages.
   elif id in 0,1,10,14,15,16,19,20,21,41,42,43,44,45,49,51: return false
   p+=n
  signatures&&(!collision||tls_hs.exts_ok(msg,7,msg.len))
+
+test "compressed Certificate restores only the handshake header and requires one exact zlib stream":
+ // A three-byte placeholder stands in for DER. Certificate parsing is a separate step.
+ wire="\x19\x00\x00\x1c\x00\x01\x00\x00\x0c\x00\x00\x14\x78\x9c\x63\x60\x60\xe0\x60\x60\x60\x4e\x4c\x4a\x66\x60\x00\x00\x04\xfc\x01\x32"
+ use plain=unpack(wire)?
+ assert(plain.as_str()=="\x0b\x00\x00\x0c\x00\x00\x00\x08\x00\x00\x03abc\x00\x00")
+ use bad=str.buf_from(wire)
+ for i in [3,5,6,8,11,12,31]:
+  bad[i]^=1
+  assert(_bad_compression(bad.as_str()))
+  bad[i]^=1
+ bad[8]=11
+ assert(_bad_compression(bad.as_str()))
+ bad[8]=12
+ bad[3]++;bad[11]++
+ bad.push_byte(0)
+ assert(_bad_compression(bad.as_str()))
+
+_bad_compression(msg str) bool uses alloc:
+ use plain=unpack(msg) !badcompression: return true
+ false
 
 test "CertificateRequest accepts a signature list after 65 distinct extensions":
  size=65*4+8
@@ -102,6 +142,14 @@ test "initial CertificateRequest needs one signature vector and an empty context
  bad[16]=43; assert(!request_ok(bad.as_str()))
  bad[16]=50; assert(request_ok(bad.as_str()))
  bad[16]=47; assert(!request_ok(bad.as_str()))
+ // A compression offer lists two-byte algorithms after a one-byte length.
+ bad[16]=tls.EXT_CERT_COMP as byte
+ assert(!request_ok(bad.as_str()))
+ bad[3]++;bad[6]++;bad[18]++
+ bad.truncate(19)
+ bad.push("\x04\x00\x03\x00\x01")
+ assert(request_ok(bad.as_str()))
+ bad[19]=2;assert(!request_ok(bad.as_str()))
  // An intermediate and its issuer have distinct names. The signature list follows both.
  use der=fixtures.p384_chain_intermediate()?
  ca=_tls_x509.parse_cert(der.as_str()) ??_tls_x509.Certificate{}

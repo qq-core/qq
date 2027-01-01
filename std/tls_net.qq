@@ -8,7 +8,7 @@
 import std/crypto;import std/ed25519;import std/net;import std/rand
 import std/str;import std/time;import std/_tls_stream;import std/_tls_trust
 import std/_tls_client;import std/_tls_pinned as pinned;import std/_tls_suite
-import std/_tls_flight_buf;import std/_tls_x509
+import std/_tls_flight_buf;import std/_tls_x509;import std/_tls_cert
 import std/tls;import std/tls_hs;import std/tls13;import std/x25519
 
 const HS_NEW_SESSION_TICKET byte=0x04
@@ -21,7 +21,7 @@ const ALERT_CLOSE_NOTIFY byte=0
 const ALERT_USER_CANCELED byte=90
 const CERT_VERIFY_INPUT_BYTES=130
 const _EE_CERT_BYTES=6+pinned.CERT_HS_BYTES
-const _ALERT_WIRE=24;const _REC_PT_CAP=16624;const _MAX_HS_BYTES=1_048_576
+const _ALERT_WIRE=24;const _REC_PT_CAP=16624;const _MAX_HS_BYTES=_tls_cert.MAX_CERT_HS_BYTES
 /// Default absolute budget (ms) for TLS handshake phases and full `dial`/`accept` handshakes.
 const DEFAULT_HANDSHAKE_TIMEOUT_MS=10_000
 /// Default idle-and-assembly budget (ms) for encrypted record reads and writes.
@@ -208,8 +208,10 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
   buffered=hs_buf.len()!=0
   if buffered: hs_buf.push_growing(pt[..pn] as str,_MAX_HS_BYTES)
   s=if buffered: hs_buf.as_str() else: pt[..pn] as str
-  consumed=flight.consume(s,&hs.tr,&suite,&hs.leaf_spki)?
-  if consumed==0&&s.len>0: room+=flight.fragment_credit(s[0],pn,rec.len)
+  consumed=flight.consume(s,&hs.tr,&suite,&hs.leaf_spki) !badcompression {
+   _tls_client.reject_compression(&conn,&hs_w,dl);fail badcert
+  }
+  if consumed==0&&s.len>0: room+=flight.fragment_credit(s[0],pn,rec.len,whole_webpki)
   if buffered:
    if consumed>0: hs_buf.discard(consumed)
   elif consumed<pn: hs_buf.push_growing(pt[consumed..pn] as str,_MAX_HS_BYTES)

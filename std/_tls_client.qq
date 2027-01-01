@@ -28,6 +28,17 @@ pkg verify_chain<R>(roots R,msg str,spki *str.Buf)!badcert uses io alloc:
  if !roots.verify(certs[..count]): fail badcert
  spki.clear();spki.push(certs[0].spki)
 
+// Only the complete WebPKI handshake advertises zlib. Keep the decoder
+// out of split handshakes and clients that use a pinned key.
+PemRoots.certificate(msg str,spki *str.Buf)!badcert uses io alloc:
+ verify_chain(*self,msg,spki)?
+
+SystemRoots.certificate(msg str,spki *str.Buf)!badcert|badcompression uses io alloc:
+ if msg[0]==_tls_cert.COMPRESSED:
+  use plain=_tls_cert.unpack(msg)?
+  verify_chain(*self,plain.as_str(),spki)?
+ else: verify_chain(*self,msg,spki)?
+
 const _SECP256R1 half=tls.GRP_P256
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
@@ -36,7 +47,10 @@ client_hello_config(sni str,group half,webpki bool=false,http11 bool=false) tls.
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
  sa half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
   cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
- es half[7]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_ALPN]
+ es half[8]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_CERT_COMP,tls.EXT_ALPN]
+ if webpki:
+  algorithms half[1]=[_tls_cert.ZLIB]
+  cfg.set_cert_comp(algorithms[..])
  cfg.set_ciphers(cs[..])
  ns=if webpki: sa.len else: 6
  cfg.set_sig_algs(sa[..ns])
@@ -95,7 +109,7 @@ pkg ServerFlight<R>.complete() bool: stage==4
 
 // Return the consumed prefix. The caller keeps any partial message for the next record.
 pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteState,
- spki *str.Buf) uint!badtls|badcert|badfin|badlen uses io alloc:
+ spki *str.Buf) uint!badtls|badcert|badcompression|badfin|badlen uses io alloc:
  off=0
  while off<s.len&&s.len-off>=4:
   kind=s[off];size=read_u24_be(s,off+1);if size>s.len-off-4: break
@@ -107,8 +121,7 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
    if requested||!webpki||!_tls_cert.request_ok(msg): fail badtls
    requested=true
   elif stage==1:
-   if kind!=pinned.HS_CERTIFICATE: fail badcert
-   if webpki: verify_chain(roots,msg,spki)?
+   if webpki: roots.certificate(msg,spki)?
    else: pinned.verify_certificate(msg,server_pk)?
    stage=2
   elif stage==2:
@@ -131,14 +144,22 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
  if complete()&&off<s.len: fail badtls
  off
 
-// RFC 9846 §5.1 allows a Certificate or CertificateRequest across records.
+// RFC 9846 §5.1 allows certificate messages and requests across records.
 // Only return unused room for a partial message at the certificate stage.
 // Charge at least one eighth of a record, including any padding on the wire.
-pkg ServerFlight<R>.fragment_credit(kind byte,progress,wire uint) uint:
+pkg ServerFlight<R>.fragment_credit(kind byte,progress,wire uint,zlib bool=false) uint:
  if !webpki||stage!=1||progress<512||wire>=tls13.MAX_PLAINTEXT: return 0
- if kind!=pinned.HS_CERTIFICATE&&(kind!=_tls_cert.REQUEST||requested): return 0
+ if kind!=pinned.HS_CERTIFICATE&&!(zlib&&kind==_tls_cert.COMPRESSED)&&
+  (kind!=_tls_cert.REQUEST||requested): return 0
  wire max=2048
  tls13.MAX_PLAINTEXT-wire
+
+// RFC 8879 §4 requires a fatal bad_certificate alert on decompression errors.
+pkg reject_compression(conn *net.TcpStream,tx *tls13.TrafficState,dl uint) uses io alloc net:
+ alert byte[2]=[_tls_stream.ALERT_FATAL,42]
+ wire byte[5+2+1+tls13.TAG_BYTES]
+ n=tls13.encrypt_record(tx,tls13.CT_ALERT,alert[..],wire[..]) catch {_: 0}
+ if n>0: _=conn.write_str_deadline(wire[..n] as str,dl) catch {_: 0}
 
 // Application secrets use the transcript through server Finished. When a server
 // requests a client certificate, client Finished also covers our empty list.
@@ -168,6 +189,8 @@ test "WebPKI fragments count wire padding and require certificate progress":
  assert(flight.fragment_credit(req,511,534)==0)
  assert(flight.fragment_credit(req,512,4096)==full-4096)
  assert(flight.fragment_credit(cert,full,full+22)==0)
+ assert(flight.fragment_credit(_tls_cert.COMPRESSED,512,534)==0)
+ assert(flight.fragment_credit(_tls_cert.COMPRESSED,512,534,true)==full-2048)
  flight.requested=true
  assert(flight.fragment_credit(req,512,534)==0)
  assert(flight.fragment_credit(cert,512,534)==full-2048)
@@ -183,7 +206,7 @@ test "ClientHello separates certificate and CertificateVerify signature schemes"
  for i..32 {random[i]=i as byte;sid[i]=i as byte;share[i]=i as byte}
  wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
  ch=tls.parse_client_hello(wire.as_str()[5..])?
- assert(ch.alpn.len==0)
+ assert(ch.alpn.len==0&&ch.cert_comp.len==0)
  has_pkcs1=false;has_pss=false;has_ecdsa=false;has_p384=false
  for s in ch.sig_algs {
   if s==cv.P384 {has_p384=true}
@@ -200,7 +223,7 @@ test "WebPKI ClientHello advertises PSS keys in both signature extensions":
  random byte[32];sid byte[32];share byte[32]
  wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
  ch=tls.parse_client_hello(wire.as_str()[5..])?
- assert(ch.sig_algs.len==9)
+ assert(ch.sig_algs.len==9&&ch.cert_comp.len==1&&ch.cert_comp[0]==_tls_cert.ZLIB)
  for i..3: assert(ch.sig_algs[6+i]==0x0809+i)
  cert_sigs byte[30]=[
   0x00,0x32,0x00,0x1a,0x00,0x18,0x08,0x04,0x08,0x05,0x08,0x06,0x04,0x03,0x05,0x03,0x08,0x07,
@@ -213,7 +236,7 @@ test "Server extensions follow the client offer before the transcript advances":
  msg byte[10]
  msg[0]=8;msg[3]=6;msg[5]=4
  for sent in [false,true]:
-  for id in [tls.EXT_SNI,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_ALPN,65000]:
+  for id in [tls.EXT_SNI,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_CERT_COMP,tls.EXT_ALPN,65000]:
    write_u16_be(msg[..],6,id)
    flight=ServerFlight<PemRoots>{sent_sni=sent}
    tr=tls13.transcript_new();suite _tls_suite.SuiteState;spki=str.buf_new()
