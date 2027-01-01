@@ -143,7 +143,10 @@ class SiblingActivityTest(unittest.TestCase):
                                       settings_sha256="d" * 64)
                 row = sample(busy=6 if cpu == "exceeded" else 0)
                 row.update(vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end)
+                if rounds == 12:
+                    cfg.update(oha=dict(version=load.WINDOW_CLIENT), window_ms=[250, 750])
                 if cpu == "missing":
+                    del cfg["load_workers"]
                     del cfg[activity.CLOCK_TICKS]
                     del row[activity.EVIDENCE]
                 if cpu == "no_unused_siblings":
@@ -153,7 +156,7 @@ class SiblingActivityTest(unittest.TestCase):
                 (out / "samples.ndjson").touch()
                 run.save(out / "complete.json", run.seal(out, rounds * servers))
                 argv = ["report.py", tmp, tmp, "--json"]
-                metrics = [dict(name=name) for name in names]
+                metrics = [dict(name=name, workers=1) for name in names]
                 with (patch("sys.argv", argv), patch("sys.stdout", new_callable=StringIO) as stdout,
                       patch.object(report, "verify"), patch.object(report, "verify_rows", return_value=[row]),
                       patch.object(report, "summarize", return_value=metrics)):
@@ -161,9 +164,13 @@ class SiblingActivityTest(unittest.TestCase):
                     block = 4 if servers == 4 else 1
                     expected = dict(status=status, cpu_isolation=cpu, rounds=rounds, requests=requests, profile="hot",
                                     servers=servers, block_size=block, balanced=rounds % block == 0,
+                                    load_cpus=[13, 29], load_physical_cores=1,
+                                    load_workers=2 if cpu == "missing" else 1,
                                     peak_rss_consistent=consistent)
+                    if rounds == 12:
+                        expected["window_ms"] = [250, 750]
                     self.assertEqual(json.loads(stdout.getvalue()),
-                                     [dict(name=name, comparison=expected) for name in names])
+                                     [dict(row, server_cpus=[12], comparison=expected) for row in metrics])
                     argv.append("--require-isolation")
                     if status == "qualified":
                         report.main()

@@ -164,6 +164,11 @@ def fmt(group, key, precision=0, scale=1):
     return f"{mid:,.{precision}f} [{lo:,.{precision}f}–{hi:,.{precision}f}]"
 
 
+def load_core_count(hw):
+    groups = sibling_activity.topology(hw)
+    return len({groups[cpu] for cpu in hw["load_cpus"]})
+
+
 def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, after_first_replies=False):
     hw = cfg["hardware"]
     arms = manifest["arms"]
@@ -211,8 +216,7 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
              "Some requests carry extra UTF-8 text or a nested object. "
              "The byte count sums each JSON body's length times its observed frequency. It excludes HTTP headers.")
     line()
-    groups = sibling_activity.topology(hw)
-    load_cores = len({groups[cpu] for cpu in hw["load_cpus"]})
+    load_cores = load_core_count(hw)
     load_workers = load_worker_count(cfg)
     line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
          'for one worker and one additional CPU per extra worker. Server workers and the load client '
@@ -429,10 +433,16 @@ def main():
         status = "smoke" if cfg["smoke"] else "pilot"
         if qualified:
             status = "qualified"
+        hw = cfg["hardware"]
         comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
                           servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu,
+                          load_cpus=hw["load_cpus"], load_workers=load_worker_count(cfg),
+                          load_physical_cores=load_core_count(hw),
                           peak_rss_consistent=peak_rss_consistent(rss_checks(rows)))
-        print(json.dumps([dict(row, comparison=comparison) for row in results], sort_keys=True))
+        if "window_ms" in cfg:
+            comparison["window_ms"] = cfg["window_ms"]
+        data = [dict(row, server_cpus=hw["server_cpus"][:row["workers"]], comparison=comparison) for row in results]
+        print(json.dumps(data, sort_keys=True))
     else:
         print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
                        after_first_replies=args.after_first_replies), end="")
