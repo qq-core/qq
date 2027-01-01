@@ -1,0 +1,48 @@
+import ast
+import std/str
+
+_proof(src str) bool uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="prefix.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for i,f in sm.fns:
+  if f.name=="sum":
+   lid=sm.sinfo[sm.ctx.ids[f.body_s]].var_id
+   return mirv2_x64_written.proven(&sm,i,lid)
+ trap()
+
+_declines(src,old,replacement str) uses alloc mem:
+ use text=str.replace_all(src,old,replacement)
+ assert(text.as_str()!=src&&!_proof(text.as_str()))
+
+test "fixed array reads need the written prefix on both paths":
+ src=r"struct Span: at,limit uint
+sum(data str,r const *Span) uint:
+ a uint[5]
+ n uint=0
+ for j..data.len:
+  if data[j]==0: continue
+  if n<5: a[n]=j
+  n+=1
+ x=0
+ for k..2:
+  m=r.limit
+  if k==0:
+   if m>n: continue
+  else:
+   if n!=m: continue
+  for i..m: x+=a[i]
+ if r.at>=n: return x
+ x+a[r.at]
+main() int: 0
+"
+ assert(_proof(src))
+ _declines(src,"*Span) uint:","*Span) uint ens a[4]==0||data.len>0:")
+ _declines(src,"n<5","n<4")
+ _declines(src,"a[n]=j","if j!=0: a[n]=j")
+ _declines(src,"n+=1","n+=2")
+ _declines(src,"n!=m","n==m")
+ _declines(src,"for i..m","m+=1\n  for i..m")
+ _declines(src,"r.at>=n","r.at>n")
+ _declines(src,"a[r.at]","a[r.limit]")
+ _declines(src,"x=0","saved=a\n x=saved[0]")

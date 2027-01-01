@@ -1,0 +1,140 @@
+/// Omit physical initialization only when every observable element
+/// has been written. All source array bounds checks still apply.
+import ast.*
+import tys.*
+import mirv2_x64_written_flow: Proof,Facts,Key,join
+
+// A store suggests a counter. The forward proof checks all uses of
+// both locals, including the store that suggested it.
+_counter(sm const *Sema,s,n,lid uint) ?uint:
+ for i..n:
+  st=&sm.ctx.stmts[sm.ctx.ids[s+i]]
+  match st.kind:
+   SK_ASSIGN:
+    e=&sm.ctx.exprs[st.a]
+    if e.kind==EK_INDEX&&bk_util.is_local(sm,e.a,lid):
+     v=&sm.einfo[e.b]
+     if v.ty==T_U64&&v.rk==RK_LOCAL&&sm.ctx.exprs[e.b].kind==EK_IDENT: return v.r1
+   SK_IF:
+    d=&sm.ctx.ifs[st.a]
+    if v=_counter(sm,d.th_s,d.th_n,lid): return v
+    for j..d.el_n:
+     a=&sm.ctx.elifs[d.el_s+j]
+     if v=_counter(sm,a.b_s,a.b_n,lid): return v
+    if v=_counter(sm,d.eb_s,d.eb_n,lid): return v
+   SK_WHILE: if v=_counter(sm,st.b,st.c,lid): return v
+   SK_FOR_RANGE: if v=_counter(sm,st.c,st.d,lid): return v
+   _: {}
+ none
+
+_literal(sm const *Sema,id,v uint) bool:
+ id!=NO&&sm.ctx.exprs[id].kind==EK_INT&&sm.ctx.exprs[id].ival==v&&sm.einfo[id].ty==T_U64
+
+pkg proven(sm const *Sema,fid,lid uint) bool uses alloc:
+ if fid>=sm.fns.len: return false
+ fnc=&sm.fns[fid]
+ // Postconditions can observe body locals after the last statement.
+ if fnc.ens_n!=0: return false
+ if lid<fnc.par_n||lid>=fnc.nlocals||fnc.has_trust||fnc.cap_n!=0: return false
+ size=0
+ count=NO
+ for i..fnc.body_n:
+  sid=sm.ctx.ids[fnc.body_s+i]
+  st=&sm.ctx.stmts[sid]
+  si=&sm.sinfo[sid]
+  if st.kind==SK_DECL&&si.var_id==lid:
+   ty=&sm.tys[si.var_ty]
+   if st.b!=NO||ty.kind!=K_ARRAY||ty.a!=T_U64||ty.b==0: return false
+   size=ty.b
+   count=_counter(sm,fnc.body_s+i+1,fnc.body_n-i-1,lid) else: return false
+  elif size!=0&&si.var_id==count:
+   if st.kind==SK_DECL:
+    if st.b!=NO&&!_literal(sm,st.b,0): return false
+   elif st.kind!=SK_ASSIGN||!si.is_new||!_literal(sm,st.c,0): continue
+   if si.var_ty!=T_U64: return false
+   p=Proof{=sm array=lid =count capacity=size}
+   return _block(&p,fnc.body_s,fnc.body_n,Facts{},false)!=none
+ false
+
+_branch(p const *Proof,id uint,f Facts,fixed bool) ?Facts:
+ d=&p.sm.ctx.ifs[id]
+ if !p.value(f,d.cond): return none
+ yes=if d.has_bind: f else: p.edge(f,d.cond,true)
+ out=_block(p,d.th_s,d.th_n,yes,fixed) else: return none
+ if !d.has_bind: f=p.edge(f,d.cond,false)
+ for i..d.el_n:
+  a=&p.sm.ctx.elifs[d.el_s+i]
+  if !p.value(f,a.cond): return none
+  arm=if a.has_bind: f else: p.edge(f,a.cond,true)
+  other=_block(p,a.b_s,a.b_n,arm,fixed) else: return none
+  out=join(out,other)
+  if !a.has_bind: f=p.edge(f,a.cond,false)
+ rest=_block(p,d.eb_s,d.eb_n,f,fixed) else: return none
+ // A field bound can leave a branch only on the direct fallthrough.
+ if out.dead&&d.eb_n==0: return rest
+ m=join(out,rest)
+ if m.bound.field!=0: m.bound=Key{}
+ m
+
+_write(p const *Proof,st const *Stmt,f Facts,fixed bool) ?Facts:
+ sm=p.sm
+ e=&sm.ctx.exprs[st.a]
+ if st.kind==SK_ASSIGN&&!p.value(f,st.c): return none
+ if f.bound.field!=0: f.bound=Key{}
+ if e.kind==EK_INDEX:
+  if !bk_util.is_local(sm,e.a,p.array): return if p.value(f,st.a): f else: none
+  if st.kind!=SK_ASSIGN||st.b!=AO_SET||e.flag||!bk_util.is_local(sm,e.b,p.count): return none
+  f.next=true
+  return f
+ if e.kind!=EK_IDENT||sm.einfo[st.a].rk!=RK_LOCAL: return none
+ lid=sm.einfo[st.a].r1
+ if lid==p.array: return none
+ if lid==p.count:
+  if fixed||!f.next: return none
+  if st.kind==SK_INCDEC:
+   if !st.flag: return none
+  elif st.b!=AO_ADD||!_literal(sm,st.c,1): return none
+  // A unit advance preserves the prefix. On wrap the obligation is empty.
+  return Facts{}
+ if f.bound.local==lid+1: f.bound=Key{}
+ f
+
+_block(p const *Proof,s,n uint,f Facts,fixed bool) ?Facts:
+ sm=p.sm
+ for i..n:
+  if f.dead: return none
+  sid=sm.ctx.ids[s+i]
+  st=&sm.ctx.stmts[sid]
+  si=&sm.sinfo[sid]
+  match st.kind:
+   SK_IF:
+    f=_branch(p,st.a,f,fixed) else: return none
+    continue
+   SK_BREAK|SK_CONT: f.dead=true
+   SK_RETURN|SK_EXPR:
+    if !p.value(f,st.a): return none
+    f.dead=st.kind==SK_RETURN
+   SK_DECL: if !p.value(f,st.b): return none
+   SK_ASSIGN|SK_INCDEC:
+    if st.kind==SK_ASSIGN&&si.is_new:
+     if !p.value(f,st.c): return none
+    else: f=_write(p,st,f,fixed) else: return none
+   SK_WHILE:
+    if st.f!=0||!p.value(Facts{},st.a): return none
+    if _block(p,st.b,st.c,Facts{},fixed)==none: return none
+    f=Facts{}
+   SK_FOR_RANGE:
+    if st.f!=0||!p.value(f,st.a)||!p.value(f,st.b): return none
+    // Only the prefix invariant survives a back edge. A captured
+    // range contributes a fresh bound while count remains unchanged.
+    inner=Facts{}
+    safe=p.covered(f,st.b,st.flag)
+    if safe:
+     inner.bound=Key{local=si.var_id+1}
+     inner.strict=true
+    if !p.value(inner,st.filter): return none
+    if _block(p,st.c,st.d,inner,fixed||safe)==none: return none
+    f=Facts{}
+   _: return none
+  if f.bound.field!=0: f.bound=Key{}
+ f
