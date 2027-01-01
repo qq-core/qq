@@ -19,11 +19,16 @@ _cost(st,n uint) int: safety_report.run(st,n,estimate=true)
 _safety(st,n uint) int: safety_report.run(st,n)
 _guide(_st,n uint) int: guide.run(n)
 _init(_st,n uint) int: init.run_init(n)
-_lsp(_st,_n uint) int: lsp.run_lsp()
+_lsp(st,n uint) int:
+ if st!=n:
+  io.eprintln("usage: qq lsp")
+  return 2
+ lsp.run_lsp()
 _pkg(st,n uint) int: pkg_mod.run_pkg(os.argv(1),st,n)
 
 // Option values can have the same spelling as a help flag.
 pkg requested(cmd str,start,end uint) bool uses io:
+ if cmd=="lsp"&&end!=start+1: return false
  tests=cmd in "test","t","d"
  compiles=cmd in "build","run"
  checks=cmd in "check","c"

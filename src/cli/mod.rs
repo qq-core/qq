@@ -58,6 +58,12 @@ pub fn main() -> i32 {
 }
 fn dispatch(stdout: &mut Output) -> i32 {
     let args: Vec<String> = env::args().skip(1).collect();
+    let command = args.first().map_or("-h", String::as_str);
+    // Validate before native help reduces the arguments to a single topic.
+    if (command == "help" && args.len() > 2) || (matches!(command, "-h" | "--help") && args.len() > 1) {
+        eprintln!("usage: qq help [cmd]");
+        return 2;
+    }
     if let Some(cmd) = delegate::native_help(&args) {
         // The IR dump is seed-only. A standalone seed retains its own usage.
         if cmd != "ir"
@@ -69,7 +75,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         return 0;
     }
     let api_hint = "Use qq doc --compact <module...>.";
-    match args.first().map_or("-h", String::as_str) {
+    match command {
         "help" if args.get(1).is_some_and(|topic| topic == "api") => {
             stdout.print(format_args!("{api_hint}\n"));
             0

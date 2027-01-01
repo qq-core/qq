@@ -7,6 +7,14 @@ pkg usage(error bool=false) uses io:
  write("pkg-audit [--json]\n")
  write("profile FILE.qq [--save PATH] [--allocations|--folded PATH]\n")
 
+pkg run_help(cmd str,n uint) int uses io:
+ if n==2:
+  usage()
+  return 0
+ if cmd=="help"&&n==3: return cmd_help(os.argv(2))
+ io.eprintln("usage: qq help [cmd]")
+ 2
+
 /// Explicit help can also describe the top-level help and version actions.
 pkg cmd_help(cmd str) int uses io:
  if cmd in "help","-h","--help":

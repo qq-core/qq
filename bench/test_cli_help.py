@@ -137,6 +137,12 @@ def check_help(qq, work, *, seed=False):
     for args in [("-h",), ("--help",), ("help",)]:
         assert run(*args).stdout == top
 
+    for args in (("-h", "check"), ("--help", "--bogus"), ("help", "check", "extra"),
+                 ("help", "api", "--bogus"), ("help", "--help", "extra")):
+        bad_help = run(*args, status=2)
+        if bad_help.stderr != b"usage: qq help [cmd]\n":
+            raise AssertionError(bad_help)
+
     version = run("version").stdout
     for spelling in ("version", "-V", "--version"):
         for suffix in ((), ("-h",), ("--help",)):
@@ -337,7 +343,8 @@ def check_stage0_topics(qq, qqc, root):
         shutil.copy2(source, destination)
 
     def run(exe, *args, env=None):
-        result = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=15)
+        result = subprocess.run([exe, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=15)
         return result.returncode, result.stdout, result.stderr
 
     for topic, command in (("doc", "doc"), ("guide", "guide"), ("verify", "verify"),
@@ -365,6 +372,12 @@ def check_stage0_topics(qq, qqc, root):
         expected = 2 if topic in ("dapx", "") else 0
         if direct[0] != expected or run(seed, "help", topic) != direct:
             raise AssertionError((topic, direct))
+    for suffix in (("--bogus",), ("extra",), ("--help", "extra"), ("extra", "-h"), ("--", "-h")):
+        for exe in (pure, seed):
+            reply = run(exe, "lsp", *suffix)
+            if reply != (2, b"", b"usage: qq lsp\n"):
+                raise AssertionError((exe, suffix, reply))
+
     invalid = ("dap", "--adapter", "unknown")
     bad = run(pure, *invalid)
     if bad[0] != 2 or run(seed, *invalid) != bad:
