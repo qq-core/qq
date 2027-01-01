@@ -3,6 +3,8 @@
 import std/vec
 import std/cell
 import std/sync
+import std/context
+import std/_net_context as scoped
 import std/net
 import std/_reactor as reactor
 
@@ -308,7 +310,7 @@ Runtime<T>._expire_due(now uint) uses alloc:
    i=(i-1)>>2
    _expire(i,now)
 
-Runtime<T>._wake()!net uses alloc io net sync:
+Runtime<T>._wake(ctx ?const *context.Context)!canceled|deadline|net uses alloc io net sync:
  timeout int=if _ready.head[_turn]!=0: 0 else:-1
  if _timers.len!=0&&timeout<0:
   due=_slots[_timers[0]].wake_ns
@@ -317,6 +319,7 @@ Runtime<T>._wake()!net uses alloc io net sync:
   else:
    ms=((due-now-1)/1_000_000)+1
    timeout=(if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
+ if c=ctx: timeout=scoped.limit(c,timeout)?
  // Poll again on the next turn if the target capped this wait before the deadline.
  n=_poller.wait(timeout,true)?
  for i..n:
@@ -328,7 +331,16 @@ Runtime<T>._wake()!net uses alloc io net sync:
 /// Poll each runnable task once per turn, including I/O alongside a yielding task.
 /// A shutdown signal returns control with outstanding tasks still owned by the runtime.
 Runtime<T>.run()!net uses alloc io net sync:
+ _run(none) !_: fail net
+
+/// Run complete turns until all tasks finish or a signal, cancellation or deadline stops the run.
+/// Call `run` or `run_context` again to resume unfinished tasks.
+Runtime<T>.run_context(ctx const *context.Context)!net|deadline|canceled uses alloc io net sync:
+ _run(ctx)?
+
+Runtime<T>._run(ctx ?const *context.Context)!net|deadline|canceled uses alloc io net sync:
  while _active>0:
+  if c=ctx: c.err()?
   through=_turn
   _turn^=1
   while _ready.head[through]!=0:
@@ -339,7 +351,7 @@ Runtime<T>.run()!net uses alloc io net sync:
    if bits==0&&_ready.root.mask[through]!=0: _ready._advance(through)
    _poll_one(id)
   if _active==0: break
-  _wake()?
+  _wake(ctx)?
   if _poller.interrupted(): return
  _poller.clear();_slots.clear();_free=_UMAX;_turn=0
 

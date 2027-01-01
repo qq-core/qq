@@ -1,11 +1,13 @@
 /// TCP, UDP and polling. See `qq std net_udp` for datagrams. Connected and accepted TCP streams enable TCP_NODELAY.
 
 import std/_reactor as reactor
+import std/context
+import std/_net_context as scoped
 import std/cell
 import std/_tcp_fd as tcp
 import std/opt
 import std/par
-import std/rand
+import std/_net_wake as local_wake
 pub import std/net_udp: UdpAddr,Datagram,UdpSocket,udp_addr,udp_bind
 
 /// Poll event bitmasks for `TcpStream.poll_events` and `Poller.add`.
@@ -120,7 +122,7 @@ _deadline_remaining_at(deadline_ns,now uint) int:
 TcpStream.read_into_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses io net:
  restore=!nonblock
  _read_before(buf,deadline_ns,0,false) !timeout {
-  if restore&&nonblock: _restore_blocking()?
+  if restore&&nonblock: restore_mode(self)?
   fail timeout
  } !net {fail net}
 
@@ -140,8 +142,8 @@ pkg TcpStream.wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout u
   now<deadline_ns else timeout
   if rv!=0: return rv
   // A shutdown wake is omitted from the socket poll result.
-  wake=reactor.signal_wait_fd()
-  now>=start&&(wake<0||poll_one(wake,POLL_IN,0)?==0) else net
+  now>=start else net
+  local_wake.check_shutdown()?
   start=now
  0
 
@@ -161,11 +163,11 @@ TcpStream._read_before(buf bytes,deadline_ns,ready uint,exact bool) uint!net|tim
   off+=r
   if !exact||r==0||r==buf.len: break
   buf=buf[r..]
- if restore: _restore_blocking()?
+ if restore: restore_mode(self)?
  off
 
-TcpStream._restore_blocking()!net uses io net:
- set_nonblock(false) !net {_reset();fail net}
+pkg restore_mode<S>(s *S)!net uses io net:
+ s.set_nonblock(false) !net {s._reset();fail net}
 
 /// Fills `buf` before one absolute deadline. A timeout closes the stream to prevent partial reads from being reused.
 TcpStream.read_exact_deadline(buf bytes,deadline_ns uint)!net|eof uses io net:
@@ -202,23 +204,20 @@ TcpStream._write_before(s str,deadline_ns uint,blocking,last bool) uint!net|time
  while rest.len>0:
   rv=wait_io_deadline(POLL_OUT,deadline_ns,ready) !timeout {
    if rest.len!=s.len {_reset();fail net}
-   if blocking&&last: _restore_blocking()?
+   if blocking&&last: restore_mode(self)?
    fail timeout
   } !net {_reset();fail net}
   if (rv&POLL_ERR)!=0 {_reset();fail net}
   ready=0
   w=tcp.write_once(fd,open,rest) !wouldblock {
    // Peer EOF can keep poll ready even when the send buffer is full.
-   if (rv&POLL_HUP)!=0 {
-    wake=poll_one(reactor.signal_wait_fd(),POLL_IN,1) !net: POLL_ERR
-    if wake!=0 {_reset();fail net}
-   }
+   if (rv&POLL_HUP)!=0 {local_wake.check_shutdown(1) !net: {_reset();fail net}}
    continue
   } !net {_reset();fail net}
   if w==0 {_reset();fail net}
   if w==rest.len: break
   rest=rest[w..]
- if blocking&&last: _restore_blocking()?
+ if blocking&&last: restore_mode(self)?
  s.len
 
 /// Sends `s` within `timeout_ms` using one operation-wide deadline.
@@ -237,7 +236,7 @@ TcpStream.shutdown_write()!net uses net:
 TcpStream.close() uses io: _reset()
 
 /// Owned TCP listening socket handle.
-struct TcpListener: fd int,open bool
+struct TcpListener: fd int,open,nonblock bool
 
 /// Starts a TCP listener, letting the OS choose a port when `port` is zero.
 listen(host str,port uint) TcpListener!net uses net:
@@ -265,6 +264,7 @@ TcpListener.accept() TcpStream!net uses net:
 /// Controls whether `accept` waits for a connection.
 TcpListener.set_nonblock(nb bool)!net uses net:
  tcp.set_nonblock(fd,open,nb)?
+ nonblock=nb
 
 /// Reports a pending connection, hangup or socket error. Returns false on timeout or poll failure.
 /// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.
@@ -274,44 +274,32 @@ TcpListener.poll_read(timeout_ms int) bool uses net:
  (rev&(POLL_IN|POLL_HUP|POLL_ERR))!=0
 
 /// Stops accepting connections and marks the descriptor invalid.
-TcpListener.close() uses io:
- if open&&fd>=0 {_=close_fd(fd as uint);fd=-1;open=false}
+TcpListener.close() uses io: _reset()
+TcpListener._reset() uses io:
+ if open&&fd>=0:
+  _=close_fd(fd as uint)
+  fd=-1
+  open=false
+  nonblock=false
+
+/// Read up to `buf.len` bytes. Cancellation and expiry leave the stream and buffer unchanged.
+TcpStream.read_into_context(buf bytes,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ scoped.read(self,buf,ctx)?
+
+/// Write once, returning the number of bytes sent. A short write is a success.
+TcpStream.write_some_context(s str,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ scoped.write(self,s,ctx)?
+
+/// Wait for a connection. Cancellation and expiry preserve the listener and its mode.
+TcpListener.accept_context(ctx const *context.Context) TcpStream!net|deadline|canceled uses io net sync:
+ scoped.accept(self,ctx)?
 
 pkg wake_pair() (TcpStream,TcpStream)!net uses io net:
  r,w=reactor.pair()
- if r==-3: return _wake_loopback()?
+ if r==-3: return local_wake.loopback()?
  r>=0 else net
  // The runtime returned owned nonblocking descriptors. A shared eventfd has one owner.
  (TcpStream{fd=r open=true nonblock=true},TcpStream{fd=if w==r:-1 else: w open=w!=r nonblock=true})
-
-// The interpreter and targets without pollable local wake handles use a socket pair.
-_wake_loopback() (TcpStream,TcpStream)!net uses io net:
- nonce byte[16]
- rand.fill_random(nonce[..]) !rand: fail net
- ln=listen("127.0.0.1",0)?
- end=deadline_after(3000)?
- tx=connect_timeout("127.0.0.1",ln.port()?,deadline_remaining(end))?
- tx.set_nonblock(true)?
- _=tx.write_str_deadline(nonce[..] as str,end)?
- rx=_wake_accept(&ln,nonce,end)?
- (rx,tx)
-
-// A failed child may have been the only queued connection. Bound every retry by the original deadline.
-_wake_accept(ln *TcpListener,nonce byte[16],end uint) TcpStream!net uses io net:
- ln.set_nonblock(true)?
- got byte[16]
- for _..16:
-  ms=deadline_remaining(end)
-  ms>0&&ln.poll_read(ms) else net
-  c=ln.accept() !net: continue
-  c.set_nonblock(true) !net: continue
-  limit=deadline_after(500)?
-  if limit>end: limit=end
-  c.read_exact_deadline(got[..],limit) !net|eof: continue
-  diff byte=0
-  for j..16: diff|=got[j]^nonce[j]
-  if diff==0&&clock_ns()<limit: return c
- fail net
 
 struct _PollWake: rx,tx TcpStream
 
@@ -370,6 +358,16 @@ Poller.wake() bool uses alloc io sync:
 /// Returns the ready slot count. A negative timeout waits indefinitely. Signals and wake requests take no slots.
 /// On POSIX, call `signal.install()` before waiting. Check `interrupted()` even when slots are ready.
 Poller.wait(timeout_ms int) uint!net uses alloc net io: _q.wait(_clamp_ms(timeout_ms),false)?
+/// Request cancellation on a `with_cancel` scope and wake the poller. The result reports the wake.
+PollWaker.cancel(ctx const *context.Context) bool uses io sync:
+ ctx.cancel()
+ wake()
+
+/// Wait for events or the context. An ordinary timeout returns zero.
+/// Use `PollWaker.cancel` for an immediate wake. Plain cancellation is checked every 10 ms while idle.
+Poller.wait_context(timeout_ms int,ctx const *context.Context) uint!net|deadline|canceled uses alloc io net sync:
+ scoped.wait(&_q,_clamp_ms(timeout_ms),ctx)?
+
 /// Returns the event mask for slot i, or zero for an unknown slot.
 Poller.revents(i uint) uint: _q.revents(i)
 /// Return the slot of the kth ready event from the last wait, or none.
@@ -386,26 +384,6 @@ Poller.close() uses alloc io sync:
 
 _bad_listen(h str,p uint) bool uses io net {_l=listen(h,p) !net {return true};false}
 _bad_conn(h str,p uint) bool uses io net {_c=connect(h,p) !net {return true};false}
-
-test "Loopback wake setup skips a short child and bounds retries after losing the only child":
- ln=listen("127.0.0.1",0)?
- port=ln.port()?
- nonce byte[16]
- short=connect("127.0.0.1",port)?
- _=short.write_str("x")?
- short.close()
- use tx=connect("127.0.0.1",port)?
- _=tx.write_str_timeout(nonce[..] as str,3000)?
- use rx=_wake_accept(&ln,nonce,deadline_after(3000)?)?
- assert(rx.nonblock)
- lost=connect("127.0.0.1",port)?
- lost.close()
- use silent=connect("127.0.0.1",port)?
- _unexpected=_wake_accept(&ln,nonce,deadline_after(100)?) !net {
-  assert(silent.read_into_deadline(nonce[..],deadline_after(3000)?)?==0)
-  return
- }
- assert(false)
 
 test "net loopback, guards, Poller, timeout clamp, and short-read":
  ln=listen("127.0.0.1",0)?;p=ln.port()?

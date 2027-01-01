@@ -1,6 +1,7 @@
 /// Datagram adapters for std/net. No socket operation retains the caller's storage.
 import std/net
-import std/_reactor as reactor
+import std/_net_wake as local_wake
+import std/_net_context as scoped
 import std/context
 import std/_dns_ipv6 as ipv6
 import std/str
@@ -196,10 +197,7 @@ _wait(s *UdpSocket,events uint,ms int)!net|deadline uses net:
  ms>0 else deadline
  ready=s.poll_events(events,ms)?
  (ready&(net.POLL_ERR|net.POLL_HUP))==0 else net
- if ready==0:
-  // A shutdown wake looks like a timeout but stays readable even after signal.take().
-  fd=reactor.signal_wait_fd()
-  if fd>=0: net.poll_one(fd,net.POLL_IN,0)?==0 else net
+ if ready==0: local_wake.check_shutdown()?
 
 _send(s *UdpSocket,data const []byte,peer ?UdpAddr,deadline_ns ?uint) uint!net|deadline uses io net:
  end=_budget(deadline_ns)?
@@ -217,11 +215,7 @@ _receive(s *UdpSocket,buf bytes,deadline_ns ?uint) Datagram!net|deadline uses io
 
 // Sleep until readiness or the deadline unless a worker can cancel this wait.
 _wait_ctx(s *UdpSocket,events uint,ctx const *context.Context)!net|deadline|canceled uses net io sync:
- !ctx.is_canceled() else canceled
- ms int=0x7fff_ffff
- if dl=ctx.deadline(): ms=net.deadline_remaining(dl.ns)
- if ms>10&&ctx.can_cancel(): ms=10
- _wait(s,events,ms)?
+ _wait(s,events,scoped.limit(ctx,0x7fff_ffff)?)?
 
 _send_ctx(s *UdpSocket,data const []byte,peer ?UdpAddr,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
  while true:

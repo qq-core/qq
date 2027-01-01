@@ -1,0 +1,67 @@
+import std/net
+import std/context
+import std/time
+import std/par
+
+_cancel(c context.Context) uses io sync:
+ sleep_ns(15_000_000)
+ c.cancel()
+
+_expect_stop(ln *net.TcpListener,ctx const *context.Context,cancel bool)!net uses io net sync panic:
+ use unexpected=ln.accept_context(ctx) !canceled {assert(cancel);return} !deadline {assert(!cancel);return} !net: fail net
+ trap()
+
+test "a canceled accept and an expired read preserve queued data and socket modes":
+ for nb in [false,true]:
+  use ln=net.listen("127.0.0.1",0)?
+  ln.set_nonblock(nb)?
+  use tx=net.connect("127.0.0.1",ln.port()?)?
+  use canceled=context.with_cancel(none)
+  canceled.cancel()
+  _expect_stop(&ln,&canceled,true)?
+  assert(ln.open&&ln.nonblock==nb)
+  use live=context.with_timeout(none,time.Dur{ns=3_000_000_000})
+  use rx=ln.accept_context(&live)?
+  assert(!rx.nonblock&&ln.nonblock==nb)
+  rx.set_nonblock(nb)?
+  tx.set_nonblock(nb)?
+  use late=context.with_deadline(none,time.Instant{ns=clock_ns()})
+  expired=false
+  _=tx.write_some_context("b",&late) !deadline {expired=true;0} !_: trap()
+  assert(expired&&tx.open&&tx.nonblock==nb)
+  assert(tx.write_some_context("a",&live)?==1)
+  buf byte[1]=['z']
+  expired=false
+  _=rx.read_into_context(buf[..],&late) !deadline {expired=true;0} !_: trap()
+  assert(expired&&buf[0]=='z'&&rx.open&&rx.nonblock==nb)
+  assert(rx.read_into_context(buf[..],&live)?==1&&buf[0]=='a')
+  assert(rx.nonblock==nb&&tx.nonblock==nb)
+
+test "canceling a parent releases a waiting read and leaves the stream usable":
+ use ln=net.listen("127.0.0.1",0)?
+ use tx=net.connect("127.0.0.1",ln.port()?)?
+ use rx=ln.accept()?
+ use root=context.with_cancel(none)
+ use child=context.with_timeout(&root,time.Dur{ns=3_000_000_000})
+ th=par.go_void(_cancel,root.clone())?
+ buf byte[1]=['z']
+ stopped=false
+ _=rx.read_into_context(buf[..],&child) !canceled {stopped=true;0} !_: trap()
+ th.join()
+ assert(stopped&&buf[0]=='z'&&rx.open&&!rx.nonblock)
+ assert(tx.write_str("x")?==1)
+ use live=context.background()
+ assert(rx.read_into_context(buf[..],&live)?==1&&buf[0]=='x'&&!rx.nonblock)
+
+test "an idle accept that expires can be retried in the original mode":
+ for nb in [false,true]:
+  use ln=net.listen("127.0.0.1",0)?
+  ln.set_nonblock(nb)?
+  fd=ln.fd
+  use brief=context.with_timeout(none,time.Dur{ns=10_000_000})
+  _expect_stop(&ln,&brief,false)?
+  assert(brief.is_expired()&&ln.open&&ln.fd==fd&&ln.nonblock==nb)
+  use tx=net.connect("127.0.0.1",ln.port()?)?
+  use live=context.with_timeout(none,time.Dur{ns=3_000_000_000})
+  use rx=ln.accept_context(&live)?
+  assert(rx.open&&!rx.nonblock&&ln.nonblock==nb)

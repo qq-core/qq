@@ -1,0 +1,63 @@
+import std/context
+import std/net
+import std/par
+import std/time
+
+struct _Stop: w net.PollWaker,root context.Context
+
+_request(s _Stop) uses io sync:
+ sleep_ns(20_000_000)
+ assert(s.w.cancel(&s.root))
+
+test "a poller honors its caller timeout, scope deadline and a worker cancellation":
+ p,w=net.poller_with_waker()?
+ use root=context.with_cancel(none)
+ use child=context.with_timeout(&root,time.Dur{ns=3_000_000_000})
+ assert(p.wait_context(0,&child)?==0&&!p.woken())
+ start=clock_ns()
+ assert(p.wait_context(25,&child)?==0&&clock_ns()-start>=25_000_000)
+ use early=context.with_timeout(none,time.Dur{ns=10_000_000})
+ expired=false
+ _=p.wait_context(1000,&early) !deadline {expired=true;0} !_: trap()
+ assert(expired&&early.is_expired())
+ th=par.go_void(_request,_Stop{w=w.clone() root=root.clone()})?
+ stopped=false
+ _=p.wait_context(-1,&child) !canceled {stopped=true;0} !_: trap()
+ th.join()
+ assert(stopped&&child.is_canceled())
+ if !p.woken(): assert(p.wait(1000)?==0&&p.woken())
+ assert(p.wait(0)?==0&&!p.woken())
+
+test "pre-canceled waits leave both a pending wake and socket data for another scope":
+ p,w=net.poller_with_waker()?
+ use ln=net.listen("127.0.0.1",0)?
+ use tx=net.connect("127.0.0.1",ln.port()?)?
+ use rx=ln.accept()?
+ p.add(rx.fd,net.POLL_IN)
+ use stop=context.with_cancel(none)
+ assert(tx.write_str("x")?==1&&rx.poll_read(1000))
+ assert(w.cancel(&stop))
+ canceled=false
+ _=p.wait_context(0,&stop) !canceled {canceled=true;0} !_: trap()
+ assert(canceled)
+ use live=context.background()
+ assert(p.wait_context(1000,&live)?==1&&p.ready_at(0)==0)
+ // A loopback wake can arrive after the socket becomes readable.
+ if !p.woken():
+  assert(p.remove(rx.fd)==1)
+  assert(p.wait_context(1000,&live)?==0&&p.woken())
+ p.clear()
+
+_cancel(c context.Context) uses io sync:
+ sleep_ns(20_000_000)
+ c.cancel()
+
+test "plain cancellation interrupts a poller without a waker":
+ use p=net.poller()
+ use root=context.with_cancel(none)
+ use child=context.with_timeout(&root,time.Dur{ns=3_000_000_000})
+ th=par.go_void(_cancel,root.clone())?
+ stopped=false
+ _=p.wait_context(-1,&child) !canceled {stopped=true;0} !_: trap()
+ th.join()
+ assert(stopped&&!p.woken()&&!p.interrupted()&&!child.is_expired())

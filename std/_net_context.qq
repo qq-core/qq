@@ -1,0 +1,100 @@
+/// Shared deadlines and cancellation checks for network waits.
+
+import std/net
+import std/_net_wake as local_wake
+import std/context
+import std/_reactor as reactor
+
+// A worker can cancel a scope without doing I/O. Limit idle sleeps only
+// for these scopes. A waker can also interrupt the current wait directly.
+pkg limit(ctx const *context.Context,ms int) int!canceled|deadline uses io sync:
+ !ctx.is_canceled() else canceled
+ if dl=ctx.deadline():
+  left=net.deadline_remaining(dl.ns)
+  left>0 else deadline
+  if ms<0||left<ms: ms=left
+ if (ms<0||ms>10)&&ctx.can_cancel(): ms=10
+ ms
+
+pkg wait(q *reactor.Queue,ms int,ctx const *context.Context) uint!net|deadline|canceled uses net io sync:
+ start=if ms>0: clock_ns() else: 0
+ left=ms
+ while true:
+  span=limit(ctx,left)?
+  n=q.wait(span,false)?
+  ctx.err()?
+  if n>0||q.interrupted()||q.woken()||span==left: return n
+  if ms>0:
+   now=clock_ns()
+   now>=start else net
+   elapsed=(now-start)/1_000_000
+   if elapsed>=ms as uint: return 0
+   left=ms-elapsed as int
+ 0
+
+_wait(fd int,events uint,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ while true:
+  rv=net.poll_one(fd,events,limit(ctx,-1)?)?
+  ctx.err()?
+  if rv!=0: return rv
+  local_wake.check_shutdown()?
+ 0
+
+struct _Read: buf bytes
+struct _Write: data str
+struct _Accept {}
+
+_Read.run(s *net.TcpStream,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ ready=0
+ while true:
+  ctx.err()?
+  return s.try_read_into(buf) !wouldblock {
+   (ready&(net.POLL_ERR|net.POLL_HUP))==0 else net
+   ready=_wait(s.fd,net.POLL_IN,ctx)?
+   continue
+  } !net: fail net
+ fail net
+
+_Write.run(s *net.TcpStream,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ ready=0
+ while true:
+  ctx.err()?
+  return s.try_write_some(data) !wouldblock {
+   // Peer EOF can keep the descriptor ready even when the send buffer is full.
+   if (ready&net.POLL_HUP)!=0: local_wake.check_shutdown(1)?
+   ready=_wait(s.fd,net.POLL_OUT,ctx)?
+   (ready&net.POLL_ERR)==0 else net
+   continue
+  } !net: fail net
+ fail net
+
+_Accept.run(ln *net.TcpListener,ctx const *context.Context) net.TcpStream!net|deadline|canceled uses io net sync:
+ (_wait(ln.fd,net.POLL_IN,ctx)?&net.POLL_IN)!=0 else net
+ ln.accept()?
+
+_perform<S,D,R>(s *S,op D,ctx const *context.Context) R!net|deadline|canceled uses io net sync:
+ ctx.err()?
+ s.open&&s.fd>=0 else net
+ if s.nonblock: return op.run(s,ctx)?
+ s.set_nonblock(true)?
+ result=op.run(s,ctx) !canceled {
+  net.restore_mode(s)?
+  fail canceled
+ } !deadline {
+  net.restore_mode(s)?
+  fail deadline
+ } !net {
+  net.restore_mode(s)?
+  fail net
+ }
+ net.restore_mode(s)?
+ result
+
+pkg read(s *net.TcpStream,buf bytes,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ _perform<net.TcpStream,_Read,uint>(s,_Read{=buf},ctx)?
+
+pkg write(s *net.TcpStream,data str,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
+ _perform<net.TcpStream,_Write,uint>(s,_Write{=data},ctx)?
+
+pkg accept(ln *net.TcpListener,ctx const *context.Context) net.TcpStream!net|deadline|canceled uses io net sync:
+ _perform<net.TcpListener,_Accept,net.TcpStream>(ln,_Accept{},ctx)?
