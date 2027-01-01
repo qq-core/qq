@@ -55,13 +55,15 @@ def model(text, name):
     if traps != 1 or "qq_trap(1)" not in text or text.count('QQ_SYM("nondet_uint")') != 1:
         raise ValueError("unrecognized C11 runtime or missing assertion")
     if name == "vector_exchange" and "QQ_EXTENT(" in text:
-        # CBMC lacks dynamic object size. Any result lets it check both index paths,
-        # including the zero returned by the fallback when the size is unknown.
-        text, queries = re.subn(r'^extern uint64_t (\w+)\(void\) QQ_SYM\("nondet_uint"\);$',
-                                r'\g<0>\n#undef QQ_EXTENT\n#define QQ_EXTENT(p) ((void)(p), \1())',
-                                text, flags=re.M)
-        if queries != 1:
+        # The emitter can place either extent definition before or after the extern.
+        # Model both in place so CBMC checks every size, including the unknown size zero.
+        symbol = re.search(r'^extern uint64_t (\w+)\(void\) QQ_SYM\("nondet_uint"\);$', text, re.M)
+        if not symbol:
             raise ValueError("unrecognized C11 extent query")
+        text, definitions = re.subn(r"^#define QQ_EXTENT\(p\) .+$",
+                                    f"#define QQ_EXTENT(p) ((void)(p), {symbol[1]}())", text, flags=re.M)
+        if definitions != 2:
+            raise ValueError("expected C11 builtin and fallback extent definitions")
     if name == "gate_word":
         text, atomic = re.subn(r'^extern .*QQ_SYM\("nondet_uint"\);$',
                                lambda m: ATOMIC_WORD + m[0], text, flags=re.M)
