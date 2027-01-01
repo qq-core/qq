@@ -38,8 +38,7 @@ pkg checked_kind(sm *tys.Sema,ty uint,go bool) uint uses io alloc mem:
    if !drop_plan.type_has_close(sm,t.a): return _OPTION
  NO
 
-// Only actual guard sites can request another pass. Local initializers
-// also call _input while collecting facts for later identifier guards.
+// Only guards request another pass. Local initializers collect facts for later guards.
 _named(use v *View,id,at uint) Guard:
  guard=_input(v,id)
  if at==NO: return guard
@@ -57,8 +56,7 @@ _named(use v *View,id,at uint) Guard:
  need_guards=true
  guard
 
-// A Python assignment expression binds throughout the function. Even an
-// implicit module name used outside this arm must keep its original meaning.
+// A Python assignment binds across the function and can hide an implicit module name.
 _display(use v *View,name str,id uint) uint uses alloc:
  if lang!=PY||name.len==0||name=="$v": return 0
  source_names.push(view_names.generated(v,"qq_option",id))
@@ -76,7 +74,7 @@ pkg renamed(use v *View,name str) bool uses alloc:
  false
 
 // A present optional can contain false or zero. Test its tag before looking at the payload.
-pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO) Guard uses alloc:
+pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO,direct bool=false) Guard uses alloc:
  guard=Guard{}
  if name.len>0&&name!="$v":
   if at==NO: at=binding_byte(tree,name)
@@ -89,8 +87,8 @@ pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO) Guar
   guard.size=name.len
  // Evaluate the JavaScript initializer before introducing the local.
  if lang==JS&&name.len>0:
-  tmp=view_names.generated(v,"qq_option",condition)
-  v.put("const ")
+  tmp=if direct: name else: view_names.generated(v,"qq_option",condition)
+  v.put(if direct: "let " else: "const ")
   if name=="_": view_sites.word(v,name,tmp,at) else: v.put(tmp)
   v.put(" = ")
   v.expr(condition)
@@ -101,7 +99,7 @@ pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO) Guar
   elif guard.kind!=_BOOL: v.put(" !== null")
   v.put(")")
   v.begin()
-  if name!="_":
+  if !direct&&name!="_":
    v.line(seen)
    v.put("let ")
    if binding_safe(v,name):
@@ -114,7 +112,7 @@ pkg condition(use v *View,prefix str,condition uint,name str="",at uint=NO) Guar
    v.put(" = ")
    v.put(tmp)
   return guard
- slot=_display(v,name,condition)
+ slot=if direct: 0 else: _display(v,name,condition)
  v.put(prefix)
  if lang==JS: v.put("(")
  if name.len>0:
@@ -157,47 +155,54 @@ pkg body(use v *View,start,count uint,tail bool,dest uint,guard Guard) uses allo
  names.truncate(mark)
  guard_aliases=outer
 
-// Reevaluate the test before bringing the successful value into scope.
-_go_loop(use v *View,s Stmt) Guard uses alloc:
- at=binding_byte(tree,s.s)
+// Reevaluate before binding the unwrapped value, including a Go postfix binder.
+_test_loop(use v *View,s Stmt,at uint) Guard uses alloc:
+ postfix=lang==GO&&view_optional_inline.postfix(v,s,at)
  guard=_named(v,s.a,at)
- v.put("for")
+ v.put(if lang==PY: "while True" else: "for")
  v.begin()
  v.line(seen)
- if guard.kind==0||at==NO||!_go_safe(v,s.s,guard):
+ if guard.kind==0||at==NO||lang==GO&&!_go_safe(v,s.s,guard):
   raw=true
   return Guard{}
  slot=source_names.len
- _head(v,"",s.a,at,s.s.len,slot,guard,loop=true)
+ _head(v,"",s.a,if postfix: NO else: at,s.s.len,slot,guard,loop=true)
  if raw: return Guard{}
  v.line(seen)
  v.put("break")
  v.end_block()
  if s.s=="_": return Guard{}
+ guard.at=at
+ guard.size=s.s.len
+ if lang==PY:
+  guard.display=slot+1
+  return guard
  v.line(seen)
- view_scope.synthetic(v,s.s)
+ if postfix: v.put(s.s) else: view_scope.synthetic(v,s.s)
  v.put(if guard.kind==_OPTION: " := *" else: " := ")
  view_names.put_temp(v,slot)
  v.line(seen)
  v.put("_ = ")
- view_scope.synthetic(v,s.s)
- guard.at=at
- guard.size=s.s.len
+ if postfix: v.put(s.s) else: view_scope.synthetic(v,s.s)
  guard
 
 pkg loop(use v *View,s Stmt) Guard uses alloc:
  cond=tree.exprs[s.a]
+ direct=s.flag&&lang!=GO&&view_optional_inline.loop_name(v,s)
  if lang==JS&&s.flag:
   v.put("while (true)")
   v.begin()
   v.line(seen)
-  return condition(v,"if ",s.a,s.s)
- if lang==GO&&s.flag: return _go_loop(v,s)
+  return condition(v,"if ",s.a,s.s,direct=direct)
+ if s.flag:
+  at=binding_byte(tree,s.s)
+  // A Python walrus on the opening row cannot link a name on the closing row.
+  if lang==GO||!view_sites.on_row(v,at,seen): return _test_loop(v,s,at)
  if lang==GO&&cond.kind==EK_BOOL&&cond.flag:
   v.put("for")
   v.begin()
   return Guard{}
- condition(v,if lang==GO: "for " else: "while ",s.a,s.s)
+ condition(v,if lang==GO: "for " else: "while ",s.a,s.s,direct=direct)
 
 _type(use v *View,ty uint) Guard:
  with tree
@@ -213,7 +218,7 @@ _type(use v *View,ty uint) Guard:
 // A checked preview resolves the project's imports. Only offline previews need this table.
 pkg sdk_option(use v *View,id uint) byte:
  with tree
- if !facts.offline&&facts.options.len==0||imports.len==0||view_scope.implicit(v): return 0
+ if !facts.offline&&(facts.options.len==0||imports.len==0)||view_scope.implicit(v): return 0
  e=exprs[id]
  if e.kind==EK_IDENT:
   if b=v.binding(e.s): return b.guard_sdk
@@ -233,6 +238,7 @@ pkg bind_option(entry Binding,sdk byte,go bool) Binding:
   if go: entry.iteration=view_loop.GO_TEXT
  elif sdk==view_length.OPTION_SEQUENCE: entry.sdk=view_sdk.SEQUENCE
  elif sdk==view_length.OPTION_FIELD: entry.sdk=view_length.FIELD_RESULT
+ elif sdk>view_sdk_option.RECEIVER_BASE: entry.sdk=(sdk as uint)-view_sdk_option.RECEIVER_BASE
  entry
 
 _call(use v *View,e Expr) Guard:
@@ -387,21 +393,21 @@ _go_safe(use v *View,name str,guard Guard) bool:
 _head(use v *View,prefix str,id,start,size,slot uint,guard Guard,loop bool=false) uses alloc:
  stem=if guard.kind==_OPTION: "qq_option" else: "qq_guard"
  source_names.push(view_names.generated(v,stem,if loop: seen else: id))
- first=view_sites.on_row(v,start,seen)
+ first=start==NO||view_sites.on_row(v,start,seen)
  v.put(prefix)
  view_names.put_temp(v,slot,if first: start else: NO,size)
- v.put(" := ")
+ v.put(if lang==PY: " = " else: " := ")
  v.hint(view_layout.CONDITION);v.expr(id);v.hint(view_layout.END)
  if loop:
   v.line(seen)
-  v.put(if guard.kind==_BOOL: "if !" else: "if ")
+  v.put(if guard.kind!=_BOOL: "if " elif lang==PY: "if not " else: "if !")
  else: v.put("; ")
  // A postfix binder can be on the closing row of a continued condition.
  if first: view_names.put_temp(v,slot)
  elif view_sites.on_row(v,start,seen): view_names.put_temp(v,slot,start,size)
  else {raw=true;return}
  if guard.kind==_NONZERO: v.put(if loop: " == 0" else: " != 0")
- elif guard.kind!=_BOOL: v.put(if loop: " == nil" else: " != nil")
+ elif guard.kind!=_BOOL: v.put(if lang==PY: " is None" elif loop: " == nil" else: " != nil")
  v.begin()
 
 _bind(use v *View,name str,slot,at uint,guard Guard) uses alloc:

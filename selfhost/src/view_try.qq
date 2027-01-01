@@ -12,7 +12,7 @@ import view_place
 _origin(use v *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool=false) str:
  with tree
  sdk=slot==none
- if sdk&&imports.len==0||ns=="self": return ""
+ if ns=="self"||sdk&&imports.len==0&&!facts.offline: return ""
  symbol=if ns.len>0: ns else: name
  path=""
  index=NO
@@ -29,13 +29,15 @@ _origin(use v *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool
    index=k
  // Qualified project references may name an implicit peer.
  if !sdk&&path.len==0&&ns.len>0: path=ns
- if path.len==0||sdk&&!str.starts_with(path,"std/"): return ""
+ // A standalone preview has no sibling files. Recognize only known SDK factories.
+ implicit=sdk&&path.len==0&&ns.len>0&&facts.offline&&!as_type&&view_sdk.factory(ns,name)!=0
+ if !implicit&&(path.len==0||sdk&&!str.starts_with(path,"std/")): return ""
  if view_names.hides_module(v,symbol,true,ns.len==0,as_type,earlier): return ""
  if as_type:
   if view_type_scope.parameter_at(v,symbol): return ""
  elif view_names.type_parameter(v,symbol): return ""
  if out=slot: *out=index
- if sdk: path[4..] else: path
+ if implicit: ns elif sdk: path[4..] else: path
 
 pkg call_module(use v *View,callee Expr,slot ?*uint=none,earlier bool=false) str:
  with tree
@@ -63,7 +65,7 @@ pkg sdk_target(v *View,callee Expr) (str,str):
 
 pkg sdk_receiver(use v *View,callee Expr) (str,str):
  with tree
- if callee.kind!=EK_FIELD||imports.len==0: return ("","")
+ if callee.kind!=EK_FIELD||imports.len==0&&!facts.offline: return ("","")
  base=exprs[callee.a]
  ty=NO
  if base.kind==EK_FIELD: ty=view_names.expr_type(v,callee.a)

@@ -1,9 +1,256 @@
 /// Generated from public SDK signatures by bench/test_vscode_reader.py --print-sdk.
 import ast: NO
-import view_sdk_calls: lookup
+import view_sdk_calls: function,has_name
+
+_lookup(mod,owner,name str) (uint,uint):
+ if owner=="": return function(mod,name)
+ match mod.len:
+  2:
+   if mod=="fs":
+    if owner=="AtomicFile"&&has_name(name,"commit commit_durable set_mode write_all"): return (0,0)
+    if owner=="Dir"&&name in "create_exclusive","open_read": return (1,31)
+    if owner=="Dir"&&name=="kind": return (1,0)
+    if owner=="Dir"&&name in "mkdir","unlink": return (0,0)
+    if owner=="Dir"&&name=="open_dir": return (1,28)
+    if owner=="DirList": return if name=="iter": (NO,29) elif name in "name","relative": (NO,1) else: (NO,0)
+    if owner=="File"&&has_name(name,"close_checked lock_exclusive lock_shared pread_exact pwrite_all"): return (0,0)
+    if owner=="File"&&has_name(name,"read_exact sync sync_data truncate unlock unlock_range write_all"): return (0,0)
+    if owner=="File"&&has_name(name,"link_count lock_range_conflicts pread pwrite read read_into seek"): return (1,0)
+    if owner=="File"&&has_name(name,"size stat try_lock_exclusive try_lock_range try_lock_shared write"): return (1,0)
+    if owner=="File"&&name in "read_buf","read_limit": return (1,91)
+    if owner=="Lines": return if name=="get": (NO,1) elif name=="iter": (NO,33) else: (NO,0)
+    if owner=="MmapRo"&&name=="bytes": return (NO,1)
+    if owner=="WalkEntry"&&name in "path","relative": return (NO,1)
+   if mod=="h2":
+    if owner=="H2Config"&&name=="set_pseudo_order": return (0,0)
+    if owner=="H2Conn"&&name in "send","send_timeout": return (1,40)
+    if owner=="H2Req"&&name=="set_pseudo_order": return (0,0)
+   if mod=="kv":
+    if owner=="Db": return if has_name(name,"compact put put_batch"): (0,0) elif name=="del": (1,0) else: (NO,0)
+   if mod=="os"&&owner=="Output"&&name in "take_stderr","take_stdout": return (NO,91)
+   if mod=="ui"&&owner=="Ui"&&name=="frame_str": return (NO,1)
+  3:
+   if mod=="cli":
+    if owner=="Args": return if name in "get_or","pos_at": (NO,1) elif name=="values": (NO,12) else: (NO,0)
+    if owner=="Issue"&&name=="message": return (NO,91)
+   if mod=="csv":
+    if owner=="Reader"&&name=="next_row": return (1,0)
+    if owner=="Row"&&name=="get": return (NO,1)
+    if owner=="Table"&&name=="get": return (NO,1)
+   if mod=="dns":
+    if owner=="Question"&&name=="name_str": return (NO,1)
+    if owner=="Record": return if name=="name_str": (NO,1) elif name=="rdata_bytes": (NO,NO-1) else: (NO,0)
+    if owner=="Srv"&&name=="target_str": return (NO,1)
+   if mod=="gfx":
+    if owner=="DrawList"&&name=="as_rects": return (NO,NO-1)
+    if owner=="Framebuffer"&&name=="as_bytes": return (NO,NO-1)
+   if mod=="map":
+    if owner=="Map"&&name=="clone": return (NO,63)
+    if owner=="StrMap"&&name=="clone": return (NO,64)
+   if mod=="net":
+    if owner=="Poller"&&name in "wait","wait_context": return (1,0)
+    if owner=="TcpListener"&&name in "accept","accept_context": return (1,76)
+    if owner=="TcpListener"&&name in "local_port","port": return (1,0)
+    if owner=="TcpListener"&&name=="set_nonblock": return (0,0)
+    if owner=="TcpStream"&&has_name(name,"poll_events read read_into read_into_context"): return (1,0)
+    if owner=="TcpStream"&&has_name(name,"read_into_deadline try_read_into try_write_some write"): return (1,0)
+    if owner=="TcpStream"&&has_name(name,"write_bytes write_some write_some_context write_str"): return (1,0)
+    if owner=="TcpStream"&&name in "write_str_deadline","write_str_timeout": return (1,0)
+    if owner=="TcpStream"&&has_name(name,"read_exact read_exact_deadline read_exact_timeout set_nonblock"): return (0,0)
+    if owner=="TcpStream"&&has_name(name,"shutdown_write write_all write_all_deadline write_all_timeout"): return (0,0)
+    if owner=="UdpSocket"&&has_name(name,"connect join_multicast leave_multicast set_receive_buffer_size"): return (0,0)
+    if owner=="UdpSocket"&&name=="set_send_buffer_size": return (0,0)
+    if owner=="UdpSocket"&&has_name(name,"local_addr poll_events receive receive_buffer_size"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"receive_context receive_from receive_from_context remote_addr"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"send send_buffer_size send_context send_to send_to_context"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"try_receive try_receive_from try_send try_send_to"): return (1,0)
+   if mod=="par"&&owner=="TryFuture"&&name=="join": return (1,0)
+   if mod=="png"&&owner=="Image"&&name=="as_bytes": return (NO,NO-1)
+   if mod=="str":
+    if owner=="Buf": return if name=="as_str": (NO,1) elif name in "clone","take": (NO,91) else: (NO,0)
+    if owner=="Split"&&name=="next_u64": return (1,0)
+    if owner=="SplitByte"&&name=="next_u64": return (1,0)
+   if mod=="tar":
+    if owner=="Archive"&&name in "entry_data","entry_name": return (NO,1)
+    if owner=="Writer"&&name in "add_dir","add_file": return (0,0)
+    if owner=="Writer"&&name=="finish": return (NO,91)
+    if owner=="Writer"&&name=="view": return (NO,1)
+   if mod=="tls"&&owner=="TlsConfig"&&name in "first_alpn","sni_name": return (NO,1)
+   if mod=="vec":
+    if owner=="Vec"&&name in "as_const_slice","as_slice": return (NO,NO-1)
+    if owner=="Vec"&&name=="into_iter": return (NO,113)
+    if owner=="Vec"&&name=="take": return (NO,112)
+   if mod=="xml"&&owner=="Scanner"&&name=="next": return (1,0)
+   if mod=="zip":
+    if owner=="Archive"&&name in "entry_data","entry_name": return (NO,1)
+    if owner=="Writer": return if name in "add_dir","add_file": (0,0) elif name=="finish": (NO,91) else: (NO,0)
+  4:
+   if mod=="html"&&owner=="Page"&&name in "raw","text": return (NO,1)
+   if mod=="http":
+    if owner=="Conn"&&name=="buffered_bytes": return (NO,1)
+    if owner=="Conn"&&has_name(name,"get read_resp request"): return (1,50)
+    if owner=="Conn"&&has_name(name,"read_raw write_raw write_request"): return (1,0)
+    if owner=="Conn"&&name=="read_req": return (1,48)
+    if owner=="Conn"&&has_name(name,"set_nonblock write_chunk write_chunk_end write_head write_resp"): return (0,0)
+    if owner=="Conn"&&name=="write_resp_ex": return (0,0)
+    if owner=="Req"&&has_name(name,"body method path"): return (NO,1)
+    if owner=="ReqReader"&&has_name(name,"shutdown_write try_flush try_write_head try_write_resp"): return (0,0)
+    if owner=="ReqReader"&&name=="try_discard": return (1,0)
+    if owner=="ReqReader"&&name=="try_read": return (1,48)
+    if owner=="Resp": return if name in "body","upgrade_bytes": (NO,1) elif name=="into_body": (NO,91) else: (NO,0)
+    if owner=="Server"&&name=="accept": return (1,76)
+    if owner=="Server"&&name=="accept_conn": return (1,47)
+    if owner=="Server"&&name=="port": return (1,0)
+    if owner=="Server"&&name=="set_nonblock": return (0,0)
+   if mod=="mock":
+    if owner=="LiveClock"&&has_name(name,"since_boot unix_ms unix_ms_i64"): return (1,0)
+    if owner=="LiveFs"&&has_name(name,"mkdir read_into remove write_all"): return (0,0)
+    if owner=="LiveFs"&&name=="read_all": return (1,91)
+    if owner=="LiveFs"&&name=="stat": return (1,0)
+    if owner=="MemFs"&&has_name(name,"append mkdir mkdir_all read_into remove remove_dir rename"): return (0,0)
+    if owner=="MemFs"&&has_name(name,"seed_file write write_all"): return (0,0)
+    if owner=="MemFs"&&name in "list_dir","stat": return (1,0)
+    if owner=="MemFs"&&name in "read","read_all": return (1,91)
+    if owner=="MockClock"&&has_name(name,"since_boot unix_ms unix_ms_i64"): return (1,0)
+   if mod=="time":
+    if owner=="DateTime"&&has_name(name,"to_unix_ms to_unix_ms_i64 to_unix_ns_i64 to_unix_sec"): return (1,0)
+   if mod=="toml"&&owner=="Doc"&&has_name(name,"key section val"): return (NO,1)
+   if mod=="uuid":
+    if owner=="Uuid"&&name=="to_str": return (NO,91)
+    if owner=="V7Clock"&&name in "next","next_at": return (1,110)
+   if mod=="yaml":
+    if owner=="Doc"&&name=="entries": return (NO,119)
+    if owner=="Doc"&&name=="to_yaml": return (1,91)
+    if owner=="Doc"&&name=="write_into": return (0,0)
+   if mod=="zstd":
+    if owner=="Decoder"&&has_name(name,"finish load_dictionary write"): return (0,0)
+    if owner=="Encoder"&&name=="load_dictionary": return (0,0)
+  5:
+   if mod=="alloc"&&owner=="Fixed"&&name=="slice": return (NO,NO-1)
+   if mod=="bufio":
+    if owner=="Reader"&&has_name(name,"read read_line_into read_until_into skip_until"): return (1,0)
+    if owner=="Reader"&&name in "read_all_into","read_exact_into": return (0,0)
+    if owner=="Writer"&&has_name(name,"flush write write_byte write_line write_str"): return (0,0)
+    if owner=="Writer"&&name=="view": return (NO,1)
+   if mod=="bytes":
+    if owner=="Reader"&&has_name(name,"i16_le i32_le i64_le u16_be u16_le u24_be u32_be u32_le u64_be"): return (1,0)
+    if owner=="Reader"&&name in "u64_le","u8": return (1,0)
+    if owner=="Reader"&&name=="take": return (1,NO-1)
+    if owner=="Reader"&&name=="take_str": return (1,1)
+    if owner=="Writer": return if name=="as_str": (NO,1) elif name=="into_buf": (NO,91) else: (NO,0)
+   if mod=="metal":
+    if owner=="MetalCtx": return if name=="device_name": (NO,91) elif name in "render","render_dl": (0,0) else: (NO,0)
+   if mod=="regex"&&owner=="Regex"&&has_name(name,"replace replace_all replace_all_literal"): return (NO,91)
+   if mod=="stats"&&owner=="Stats"&&name=="merge": return (1,89)
+   if mod=="tls13":
+    if owner=="ClientHand"&&name in "finish","start": return (1,91)
+    if owner=="KeySchedule"&&has_name(name,"derive_handshake derive_master exporter_master"): return (0,0)
+    if owner=="KeySchedule"&&name=="resumption_master": return (0,0)
+    if owner=="ServerHand": return if name=="accept": (1,91) elif name=="finish": (0,0) else: (NO,0)
+    if owner=="TrafficState": return if name=="clone": (NO,104) elif name=="replace_keys": (0,0) else: (NO,0)
+    if owner=="Transcript"&&name in "hash","hash384": return (0,0)
+   if mod=="webgl":
+    if owner=="Context"&&name in "drawing_buffer_color_space","get_active_attrib": return (NO,91)
+    if owner=="Context"&&name in "get_active_uniform","get_active_uniform_block_name": return (NO,91)
+    if owner=="Context"&&name in "get_active_uniform_block_parameter_json","get_active_uniforms": return (NO,91)
+    if owner=="Context"&&name in "get_attached_shaders","get_buffer_parameter_json": return (NO,91)
+    if owner=="Context"&&name in "get_context_attributes","get_framebuffer_attachment_parameter_json": return (NO,91)
+    if owner=="Context"&&name in "get_indexed_parameter_json","get_internal_format_parameter": return (NO,91)
+    if owner=="Context"&&name in "get_parameter_json","get_program_info_log": return (NO,91)
+    if owner=="Context"&&name in "get_query_parameter_json","get_renderbuffer_parameter_json": return (NO,91)
+    if owner=="Context"&&name in "get_sampler_parameter_json","get_shader_info_log": return (NO,91)
+    if owner=="Context"&&name in "get_shader_precision_format","get_shader_source": return (NO,91)
+    if owner=="Context"&&name in "get_supported_extensions","get_sync_parameter_json": return (NO,91)
+    if owner=="Context"&&name in "get_tex_parameter_json","get_transform_feedback_varying": return (NO,91)
+    if owner=="Context"&&has_name(name,"get_uniform_indices get_uniform_json get_vertex_attrib_json"): return (NO,91)
+    if owner=="Context"&&name in "label","unpack_color_space": return (NO,91)
+   if mod=="ws_io":
+    if owner=="Reader"&&name in "poll_tcp","poll_tls": return (2,0)
+    if owner=="Reader"&&name=="prime": return (0,0)
+    if owner=="Reader"&&has_name(name,"read_tcp read_tls tls_read_ready"): return (1,0)
+  6:
+   if mod=="math3d":
+    if owner=="Mat4"&&name=="mul": return (NO,66)
+    if owner=="Mat4"&&name in "transform_point","transform_vector": return (NO,67)
+    if owner=="Vec3"&&has_name(name,"add cross scaled sub"): return (NO,67)
+    if owner=="Vec3"&&name=="normalized": return (1,67)
+   if mod=="sha512"&&owner=="Sha512"&&name in "finish","finish384": return (0,0)
+   if mod=="tls_io":
+    if owner=="Stream"&&name in "try_flush","try_shutdown": return (0,0)
+    if owner=="Stream"&&name in "try_read_into","try_write_some": return (1,0)
+   if mod=="window":
+    if owner=="Events"&&name=="text_str": return (NO,1)
+    if owner=="Window"&&name in "clipboard_get","device_name": return (NO,91)
+    if owner=="Window"&&name=="events": return (NO,114)
+    if owner=="Window"&&name=="readback_rgba": return (NO,NO-1)
+  7:
+   if mod=="channel":
+    if owner=="Selector"&&name=="add": return (NO,9)
+    if owner=="Sender": return if name=="clone": (NO,9) elif name=="send_context": (1,0) else: (NO,0)
+   if mod=="context"&&owner=="Context": return if name=="clone": (NO,17) elif name=="err": (0,0) else: (NO,0)
+   if mod=="decimal":
+    if owner=="Decimal": return if has_name(name,"abs neg normalize"): (NO,21) elif name=="to_str": (NO,91) else: (NO,0)
+   if mod=="deflate"&&owner=="Inflater"&&has_name(name,"finish write write_message"): return (0,0)
+   if mod=="net_udp":
+    if owner=="UdpAddr"&&name=="host": return (NO,91)
+    if owner=="UdpSocket"&&has_name(name,"connect join_multicast leave_multicast set_receive_buffer_size"): return (0,0)
+    if owner=="UdpSocket"&&name=="set_send_buffer_size": return (0,0)
+    if owner=="UdpSocket"&&has_name(name,"local_addr poll_events receive receive_buffer_size"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"receive_context receive_from receive_from_context remote_addr"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"send send_buffer_size send_context send_to send_to_context"): return (1,0)
+    if owner=="UdpSocket"&&has_name(name,"try_receive try_receive_from try_send try_send_to"): return (1,0)
+   if mod=="tls_net":
+    if owner=="TlsStream"&&has_name(name,"read read_deadline read_ready read_record read_record_deadline"): return (1,0)
+    if owner=="TlsStream"&&name in "read_record_timeout","read_timeout": return (1,0)
+    if owner=="TlsStream"&&has_name(name,"shutdown_timeout write_all write_all_deadline"): return (0,0)
+    if owner=="TlsStream"&&name=="write_all_timeout": return (0,0)
+  8:
+   if mod=="encoding":
+    if owner=="B64Dec"&&name in "finish","write": return (0,0)
+    if owner=="HexDec"&&name in "finish","write": return (0,0)
+   if mod=="http_tls"&&owner=="Client": return if name=="close_idle": (0,0) elif name=="request": (1,50) else: (NO,0)
+   if mod=="template":
+    if owner=="Error"&&name in "reason_str","snippet_str": return (NO,1)
+    if owner=="Template"&&name in "render_html","render_text": return (1,91)
+    if owner=="Template"&&name in "render_html_into","render_text_into": return (0,0)
+   if mod=="webaudio":
+    if owner=="Context"&&has_name(name,"output_timestamp playback_stats sink_id"): return (NO,91)
+    if owner=="Node"&&has_name(name,"channel_count_mode channel_interpretation distance_model kind"): return (NO,91)
+    if owner=="Node"&&has_name(name,"oversample panning_model parameter_names"): return (NO,91)
+    if owner=="Param"&&name=="automation_rate": return (NO,91)
+  9:
+   if mod=="bufio_tcp":
+    if owner=="Reader"&&has_name(name,"read read_line_into read_ready read_until_into skip_until"): return (1,0)
+    if owner=="Reader"&&name=="write_str": return (1,0)
+    if owner=="Reader"&&has_name(name,"read_all_into read_exact_into shutdown_write"): return (0,0)
+   if mod=="json_view"&&owner=="Field"&&name=="tag": return (1,0)
+   if mod=="owned_map":
+    if owner=="OwnedStrMap"&&name=="clone": return (NO,81)
+    if owner=="OwnedStrMap"&&name=="into_iter": return (NO,79)
+    if owner=="OwnedStrMap"&&name=="iter": return (NO,80)
+    if owner=="OwnedStrMap"&&name=="key_at": return (NO,1)
+   if mod=="owned_set"&&owner=="OwnedStrSet": return if name=="iter": (NO,82) elif name=="key_at": (NO,1) else: (NO,0)
+  10:
+   if mod=="ws_session":
+    if owner=="Event"&&name=="take_payload": return (NO,91)
+    if owner=="Session"&&has_name(name,"advance ping send_binary send_text start_close"): return (0,0)
+    if owner=="Session"&&name=="feed": return (2,0)
+    if owner=="Session"&&name=="pending": return (NO,1)
+  11:
+   if mod=="collections":
+    if owner=="Deque"&&name=="iter": return (NO,14)
+    if owner=="StrSet"&&name=="as_slice": return (NO,NO-1)
+    if owner=="U64Set"&&name=="as_slice": return (NO,NO-1)
+   if mod=="html_cursor"&&owner=="Cursor"&&name in "raw","text": return (NO,1)
+  12:
+   if mod=="json_builder":
+    if owner=="Arr": return if name=="finish": (NO,1) elif name=="into_buf": (NO,91) else: (NO,0)
+    if owner=="Obj": return if name=="finish": (NO,1) elif name=="into_buf": (NO,91) else: (NO,0)
+  _: return (NO,0)
+ (NO,0)
 
 pkg width(mod,owner,name str) uint:
- n,_=lookup(mod,owner,name)
+ n,_=_lookup(mod,owner,name)
  n
 
 pkg receiver(key uint) (str,str):
@@ -17,116 +264,124 @@ pkg receiver(key uint) (str,str):
   8: ("channel","Selector"),
   9: ("channel","Sender"),
   10: ("cli","Args"),
-  11: ("cli","Values"),
-  12: ("collections","Deque"),
-  13: ("collections","DequeIter"),
-  14: ("collections","StrSet"),
-  15: ("collections","U64Set"),
-  16: ("context","Context"),
-  17: ("csv","Reader"),
-  18: ("csv","Row"),
-  19: ("csv","Table"),
-  20: ("deflate","Inflater"),
-  21: ("dns","Question"),
-  22: ("dns","Record"),
-  23: ("dns","Srv"),
-  24: ("encoding","B64Dec"),
-  25: ("fs","AtomicFile"),
-  26: ("fs","Dir"),
-  27: ("fs","DirIter"),
-  28: ("fs","DirList"),
-  29: ("fs","File"),
-  30: ("fs","Lines"),
-  31: ("fs","LinesIter"),
-  32: ("fs","MmapRo"),
-  33: ("gfx","DrawList"),
-  34: ("gfx","Framebuffer"),
-  35: ("h2","H2Config"),
-  36: ("h2","H2Conn"),
-  37: ("h2","H2Req"),
-  38: ("h2","H2Resp"),
-  39: ("html","Page"),
-  40: ("html_cursor","Cursor"),
-  41: ("http","Conn"),
-  42: ("http","Req"),
-  43: ("http","ReqReader"),
-  44: ("http","Resp"),
-  45: ("http","Server"),
-  46: ("http_tls","Client"),
-  47: ("iter","Items"),
-  48: ("iter","Refs"),
-  49: ("iter","Slices"),
-  50: ("json","ArrIter"),
-  51: ("json","ObjIter"),
-  52: ("json","Parser"),
-  53: ("json_builder","Arr"),
-  54: ("json_builder","Obj"),
-  55: ("json_pull","Pull"),
-  56: ("kv","Db"),
-  57: ("map","Map"),
-  58: ("map","StrMap"),
-  59: ("map","U64Map"),
-  60: ("math3d","Mat4"),
-  61: ("math3d","Vec3"),
-  62: ("mem","Arena"),
-  63: ("metal","MetalCtx"),
-  64: ("mock","LiveClock"),
-  65: ("mock","LiveFs"),
-  66: ("mock","MemFs"),
-  67: ("mock","MockClock"),
-  68: ("net","Poller"),
-  69: ("net","TcpListener"),
-  70: ("net","TcpStream"),
-  71: ("net","UdpSocket"),
-  72: ("net_udp","UdpSocket"),
-  73: ("owned_map","IntoIter"),
-  74: ("owned_map","Iter"),
-  75: ("owned_map","OwnedStrMap"),
-  76: ("owned_set","Iter"),
-  77: ("owned_set","OwnedStrSet"),
-  78: ("par","TryFuture"),
-  79: ("png","Image"),
-  80: ("sha512","Sha512"),
-  81: ("stats","Stats"),
-  82: ("str","AsciiWords"),
-  83: ("str","Buf"),
-  84: ("str","Lines"),
-  85: ("str","Split"),
-  86: ("str","SplitByte"),
-  87: ("tar","Archive"),
-  88: ("tar","Writer"),
-  89: ("template","Error"),
-  90: ("template","Template"),
-  91: ("time","DateTime"),
-  92: ("tls","TlsConfig"),
-  93: ("tls13","ClientHand"),
-  94: ("tls13","KeySchedule"),
-  95: ("tls13","ServerHand"),
-  96: ("tls13","TrafficState"),
-  97: ("tls13","Transcript"),
-  98: ("tls_io","Stream"),
-  99: ("tls_net","TlsStream"),
-  100: ("toml","Doc"),
-  101: ("ui","Ui"),
-  102: ("uuid","Uuid"),
-  103: ("uuid","V7Clock"),
-  104: ("vec","Vec"),
-  105: ("vec","VecIntoIter"),
-  106: ("window","Events"),
-  107: ("window","Window"),
-  108: ("ws_session","Session"),
-  109: ("xml","Scanner"),
-  110: ("yaml","Doc"),
-  111: ("yaml","Entries"),
-  112: ("zip","Archive"),
-  113: ("zip","Writer"),
-  114: ("zstd","Decoder"),
-  115: ("zstd","Encoder"),
+  11: ("cli","Issue"),
+  12: ("cli","Values"),
+  13: ("collections","Deque"),
+  14: ("collections","DequeIter"),
+  15: ("collections","StrSet"),
+  16: ("collections","U64Set"),
+  17: ("context","Context"),
+  18: ("csv","Reader"),
+  19: ("csv","Row"),
+  20: ("csv","Table"),
+  21: ("decimal","Decimal"),
+  22: ("deflate","Inflater"),
+  23: ("dns","Question"),
+  24: ("dns","Record"),
+  25: ("dns","Srv"),
+  26: ("encoding","B64Dec"),
+  27: ("fs","AtomicFile"),
+  28: ("fs","Dir"),
+  29: ("fs","DirIter"),
+  30: ("fs","DirList"),
+  31: ("fs","File"),
+  32: ("fs","Lines"),
+  33: ("fs","LinesIter"),
+  34: ("fs","MmapRo"),
+  35: ("gfx","DrawList"),
+  36: ("gfx","Framebuffer"),
+  37: ("h2","H2Config"),
+  38: ("h2","H2Conn"),
+  39: ("h2","H2Req"),
+  40: ("h2","H2Resp"),
+  41: ("hpack","DynTable"),
+  42: ("hpack","Hdr"),
+  43: ("html","Attr"),
+  44: ("html","Page"),
+  45: ("html","Tag"),
+  46: ("html_cursor","Cursor"),
+  47: ("http","Conn"),
+  48: ("http","Req"),
+  49: ("http","ReqReader"),
+  50: ("http","Resp"),
+  51: ("http","Server"),
+  52: ("http_tls","Client"),
+  53: ("iter","Items"),
+  54: ("iter","Refs"),
+  55: ("iter","Slices"),
+  56: ("json","ArrIter"),
+  57: ("json","ObjIter"),
+  58: ("json","Parser"),
+  59: ("json_builder","Arr"),
+  60: ("json_builder","Obj"),
+  61: ("json_pull","Pull"),
+  62: ("kv","Db"),
+  63: ("map","Map"),
+  64: ("map","StrMap"),
+  65: ("map","U64Map"),
+  66: ("math3d","Mat4"),
+  67: ("math3d","Vec3"),
+  68: ("mem","Arena"),
+  69: ("metal","MetalCtx"),
+  70: ("mock","LiveClock"),
+  71: ("mock","LiveFs"),
+  72: ("mock","MemFs"),
+  73: ("mock","MockClock"),
+  74: ("net","Poller"),
+  75: ("net","TcpListener"),
+  76: ("net","TcpStream"),
+  77: ("net","UdpSocket"),
+  78: ("net_udp","UdpSocket"),
+  79: ("owned_map","IntoIter"),
+  80: ("owned_map","Iter"),
+  81: ("owned_map","OwnedStrMap"),
+  82: ("owned_set","Iter"),
+  83: ("owned_set","OwnedStrSet"),
+  84: ("par","TryFuture"),
+  85: ("png","Image"),
+  86: ("regex","Match"),
+  87: ("regex","Regex"),
+  88: ("sha512","Sha512"),
+  89: ("stats","Stats"),
+  90: ("str","AsciiWords"),
+  91: ("str","Buf"),
+  92: ("str","Lines"),
+  93: ("str","Split"),
+  94: ("str","SplitByte"),
+  95: ("tar","Archive"),
+  96: ("tar","Writer"),
+  97: ("template","Error"),
+  98: ("template","Template"),
+  99: ("time","DateTime"),
+  100: ("tls","TlsConfig"),
+  101: ("tls13","ClientHand"),
+  102: ("tls13","KeySchedule"),
+  103: ("tls13","ServerHand"),
+  104: ("tls13","TrafficState"),
+  105: ("tls13","Transcript"),
+  106: ("tls_io","Stream"),
+  107: ("tls_net","TlsStream"),
+  108: ("toml","Doc"),
+  109: ("ui","Ui"),
+  110: ("uuid","Uuid"),
+  111: ("uuid","V7Clock"),
+  112: ("vec","Vec"),
+  113: ("vec","VecIntoIter"),
+  114: ("window","Events"),
+  115: ("window","Window"),
+  116: ("ws_session","Session"),
+  117: ("xml","Scanner"),
+  118: ("yaml","Doc"),
+  119: ("yaml","Entries"),
+  120: ("zip","Archive"),
+  121: ("zip","Writer"),
+  122: ("zstd","Decoder"),
+  123: ("zstd","Encoder"),
   _: ("","")
  }
 
 pkg factory(mod,name str,owner str="") uint:
- _,key=lookup(mod,owner,name)
+ _,key=_lookup(mod,owner,name)
  key
 
 pkg length_field(mod,owner str) bool:

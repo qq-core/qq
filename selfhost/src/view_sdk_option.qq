@@ -1,23 +1,37 @@
 /// Generated from public SDK signatures by bench/test_vscode_reader.py --print-options.
 pkg const SCALAR=1
 pkg const TEXT=2
+pkg const RECEIVER_BASE=4
 
 pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="bytes"&&owner==""&&argc==2&&name in "find_byte","index_of","read_u16_be_checked": return SCALAR
  if mod=="bytes"&&owner==""&&argc==2&&name in "read_u16_le_checked","read_u24_be_checked": return SCALAR
  if mod=="bytes"&&owner==""&&argc==2&&name in "read_u32_be_checked","read_u32_le_checked": return SCALAR
  if mod=="bytes"&&owner==""&&argc==2&&name in "read_u64_be_checked","read_u64_le_checked": return SCALAR
+ if mod=="cli"&&owner=="Args"&&argc==1&&name in "validate","validate_strict": return RECEIVER_BASE+11
  if mod=="cli"&&owner=="Args"&&argc==1&&name in "get_i64","get_u64": return SCALAR
  if mod=="cli"&&owner=="Args"&&argc==1&&name=="get": return TEXT
+ if mod=="cli"&&owner=="Args"&&argc==2&&name in "validate","validate_strict": return RECEIVER_BASE+11
  if mod=="cli"&&owner=="Args"&&argc==2&&name=="get_at": return TEXT
+ if mod=="cli"&&owner=="Args"&&argc==3&&name=="validate_strict": return RECEIVER_BASE+11
  if mod=="cli"&&owner=="Values"&&argc==0&&name=="next": return TEXT
  if mod=="csv"&&owner=="Row"&&argc==1&&name=="at": return TEXT
  if mod=="csv"&&owner=="Table"&&argc==2&&name=="at": return TEXT
+ if mod=="decimal"&&owner==""&&argc==1&&name=="parse": return RECEIVER_BASE+21
+ if mod=="decimal"&&owner=="Decimal"&&argc==1&&name in "add","mul","rescale","sub": return RECEIVER_BASE+21
+ if mod=="decimal"&&owner=="Decimal"&&argc==2&&name in "div","rescale": return RECEIVER_BASE+21
+ if mod=="decimal"&&owner=="Decimal"&&argc==3&&name=="div": return RECEIVER_BASE+21
  if mod=="errors"&&owner=="Chain"&&argc==1&&name=="at": return TEXT
  if mod=="fs"&&owner=="LinesIter"&&argc==0&&name=="next": return TEXT
  if mod=="h2"&&owner=="H2Resp"&&argc==1&&name=="header": return TEXT
  if mod=="hpack"&&owner==""&&argc==3&&name=="dec_int": return SCALAR
+ if mod=="hpack"&&owner=="DynTable"&&argc==1&&name=="get": return RECEIVER_BASE+42
+ if mod=="html"&&owner=="Page"&&argc==1&&name=="next": return RECEIVER_BASE+45
+ if mod=="html"&&owner=="Page"&&argc==2&&name=="next": return RECEIVER_BASE+45
+ if mod=="html"&&owner=="Tag"&&argc==1&&name=="next_attr": return RECEIVER_BASE+43
  if mod=="html"&&owner=="Tag"&&argc==1&&name=="attr": return TEXT
+ if mod=="html"&&owner=="Tag"&&argc==2&&name=="next_attr": return RECEIVER_BASE+43
+ if mod=="html"&&owner=="Tag"&&argc==3&&name=="next_attr": return RECEIVER_BASE+43
  if mod=="http"&&owner=="Req"&&argc==0&&name=="authority": return TEXT
  if mod=="http"&&owner=="Req"&&argc==1&&name in "header","raw_header": return TEXT
  if mod=="http"&&owner=="ReqReader"&&argc==0&&name=="deadline": return SCALAR
@@ -32,6 +46,7 @@ pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="json"&&owner=="Parser"&&argc==0&&name=="peek": return SCALAR
  if mod=="json"&&owner=="Parser"&&argc==0&&name=="parse_raw_str": return TEXT
  if mod=="json_ext"&&owner==""&&argc==1&&name=="parse_f64_str": return SCALAR
+ if mod=="json_ext"&&owner==""&&argc==2&&name=="read_f64": return SCALAR
  if mod=="json_ext"&&owner==""&&argc==3&&name=="read_f64": return SCALAR
  if mod=="json_pull"&&owner=="Pull"&&argc==0&&name in "parse_bool","parse_f64","parse_i64","parse_u64": return SCALAR
  if mod=="json_pull"&&owner=="Pull"&&argc==0&&name in "next_key","parse_raw_str","raw_val": return TEXT
@@ -50,6 +65,8 @@ pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="os"&&owner==""&&argc==1&&name in "arg_at","env": return TEXT
  if mod=="owned_set"&&owner=="Iter"&&argc==0&&name=="next": return TEXT
  if mod=="regex"&&owner=="Captures"&&argc==2&&name=="get": return TEXT
+ if mod=="regex"&&owner=="Regex"&&argc==1&&name=="find": return RECEIVER_BASE+86
+ if mod=="regex"&&owner=="Regex"&&argc==2&&name=="find_from": return RECEIVER_BASE+86
  if mod=="regex"&&owner=="Scanner"&&argc==1&&name=="try_match": return SCALAR
  if mod=="sort"&&owner==""&&argc==3&&name in "binary_search_u64","bsearch_i64","bsearch_u64": return SCALAR
  if mod=="stats"&&owner=="Stats"&&argc==0&&name in "max","mean","min","sample_variance","stddev": return SCALAR
@@ -66,6 +83,7 @@ pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="toml"&&owner=="Doc"&&argc==2&&name=="find": return SCALAR
  if mod=="toml"&&owner=="Doc"&&argc==2&&name=="get": return TEXT
  if mod=="url"&&owner==""&&argc==2&&name=="query_get": return TEXT
+ if mod=="uuid"&&owner==""&&argc==1&&name in "from_bytes","parse": return RECEIVER_BASE+110
  if mod=="uuid"&&owner=="Uuid"&&argc==0&&name=="timestamp_ms": return SCALAR
  if mod=="ws_session"&&owner=="Event"&&argc==0&&name=="close_code": return SCALAR
  if mod=="yaml"&&owner=="Doc"&&argc==1&&name in "as_bool","as_f64","as_int","get_path": return SCALAR

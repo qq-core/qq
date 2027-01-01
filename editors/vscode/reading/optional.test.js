@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const rowAt = (text, at) => text.slice(0, at).split('\n').length
 
 function checkGuardPayload(read, style) {
   // The alias was created outside the arm, before x changed type.
@@ -177,7 +178,6 @@ direct() uses alloc:
  bag Vec<uint>
  while value=bag.pop(): break
 `
-  const rowAt = (text, at) => text.slice(0, at).split('\n').length
   for (const eol of ['\n', '\r\n']) {
     const source = fixture.replaceAll('\n', eol)
     const { text, lines, mixed, paused, sites } = read(source, style)
@@ -291,7 +291,6 @@ multiline(items Vec<uint>,fallback uint) uint:
   fallback
  )
 `
-  const rowAt = (s, at) => s.slice(0, at).split('\n').length
   for (const eol of ['\n', '\r\n']) {
     const source = fixture.replaceAll('\n', eol)
     const { text, lines, sites, mixed, paused } = read(source, style)
@@ -397,6 +396,55 @@ module.exports = function checkOptionals(read, style) {
   checkVectorPopFallback(read, style)
   require('./optional-tuple.test')(read, style)
   if (style === 3) checkSdkOptions(read)
+  for (const [imports, parse, args] of [
+    ['', 'html.parse', '&pos'],
+    ['import std/html as h\n', 'h.parse', '&pos,none']
+  ]) {
+    const source = `${imports}links(s str) uint uses alloc:
+ page=${parse}(s)
+ pos=0
+ while page.next(${args}) as tag:
+  href=tag.attr("href") else continue
+  return href.len
+ 0
+`
+    const { text, mixed, paused, sites, lines } = read(source, style)
+    assert.ok(!paused && !mixed, text)
+    const at = source.indexOf('tag:')
+    const names = sites.filter(site => site.start === at)
+    if (style === 1) {
+      assert.equal(names.length, 1)
+      assert.equal(names[0].value, text.slice(0, text.indexOf('.attr(')).match(/\w+$/)[0])
+    } else {
+      assert.deepEqual(names.map(site => site.value), ['tag', 'tag'])
+      assert.notEqual(names[0].at, names[1].at)
+    }
+    for (const site of names) assert.equal(lines[rowAt(text, site.at) - 1], rowAt(source, at))
+    assert.equal(text.split('.next(').length, 2, text)
+    assert.equal(text.split('.attr(').length, 2, text)
+    const tail = source.replace('  return href.len\n 0', '  _=href.len').replace(' uint uses', ' uses')
+    const loop = read(tail, style)
+    assert.ok(!loop.paused && !loop.mixed, loop.text)
+    const hits = loop.sites.filter(site => site.start === tail.indexOf('tag:'))
+    assert.deepEqual(hits.map(site => site.value), style === 1 ? ['tag'] : ['tag', 'tag'])
+    assert.equal(new Set(hits.map(site => site.at)).size, hits.length)
+    assert.equal(loop.sites.filter(site => site.start === tail.indexOf('tag.attr') && site.value === 'tag').length, 1)
+    const split = tail.replace(args, '\n  ' + args + ',\n ')
+    const continued = read(split, style)
+    assert.ok(!continued.mixed && !continued.paused, continued.text)
+    const binder = split.indexOf('tag:')
+    const links = continued.sites.filter(site => site.start === binder)
+    assert.equal(links.length, 1, continued.text)
+    assert.equal(continued.lines[rowAt(continued.text, links[0].at) - 1], rowAt(split, binder))
+    assert.equal(continued.text.split('.next(').length, 2, continued.text)
+    if (style !== 3) {
+      const helper = read(tail.replaceAll('tag', 'ref'), style)
+      assert.ok(!helper.mixed && !helper.paused, helper.text)
+      assert.match(helper.text, /qq_option\d+ :?= page.next\(ref\(pos\)/)
+    }
+    if (style === 3) assert.match(text,
+      /(qq_value\d+) := tag\.attr\("href"\)\s+if \1 == nil \{\s+continue\s+\}\s+href := \*\1/)
+  }
   checkGuardPayload(read, style)
   checkWhilePayload(read, style)
   checkNamedValueScope(read, style)

@@ -66,6 +66,34 @@ pkg target_name(name str,lang uint) bool:
   return !(name in "Math","byte","byteLength","byteAt","zero","TextEncoder","globalThis")
  name!="nil"
 
+pkg postfix(use v *View,s Stmt,at uint) bool:
+ e=tree.exprs[s.a]
+ s.s!="_"&&at!=NO&&e.end>0&&at>=e.end&&view_sites.on_row(v,at,seen)
+
+// A JavaScript initializer must not read its own lexical binding. A Python
+// assignment expression is visible throughout the function, even after break.
+pkg loop_name(use v *View,s Stmt) bool:
+ with tree
+ name=s.s
+ at=view_guard.binding_byte(tree,name)
+ if !postfix(v,s,at): return false
+ if !v.available(name)||!view_guard.binding_safe(v,name): return false
+ // Only a simple call can reuse the name without hiding a generated helper.
+ call=exprs[s.a]
+ if call.kind!=EK_CALL||call.c!=0||name in "ref","deref": return false
+ target=exprs[call.a]
+ if target.kind!=EK_FIELD||exprs[target.a].kind!=EK_IDENT: return false
+ for i..tree.explicit_args(&call):
+  a=exprs[cargs[call.d+i].val]
+  if a.kind==EK_ADDROF&&exprs[a.a].kind==EK_IDENT: continue
+  if !(a.kind in EK_IDENT,EK_NONE,EK_BOOL,EK_INT): return false
+ if lang==JS: return !view_names.js_reserved(name)&&!str.contains(src[idx.offs[seen-1]..at],name)
+ if current_fn>=fndecls.len||view_names.py_reserved(name)||str.contains(out.as_str(),name): return false
+ f=fndecls[current_fn]
+ if f.body_n==0||f.line==0||f.line>seen: return false
+ last=stmts[ids[f.body_s+f.body_n-1]]
+ last.kind==SK_WHILE&&last.a==s.a&&!str.contains(src[idx.offs[f.line-1]..at],name)
+
 _go_arm(use v *View,id uint,name,binder str="") bool:
  with tree
  e=exprs[id]

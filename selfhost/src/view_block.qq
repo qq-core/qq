@@ -137,6 +137,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
  with tree
  target=exprs[st.a]
  e=exprs[st.c]
+ condition=if optional_exit(tree,e): ifs[e.a].cond else: NO
  if extract&&st.b==AO_SET&&target.kind==EK_IDENT&&target.s!="_"&&e.kind==EK_BINARY:
   saved=replacement
   if _extract_binary_catch(v,st.c):
@@ -151,6 +152,8 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   if slot!=NO:
    if names[slot].written_type||view_length.function(tree,names[slot].ty): to=names[slot].ty
   elif target.s!="_"&&!view_scope.implicit(v)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s):
+   if condition!=NO&&view_guard.sdk_option(v,condition)!=0:
+    return _let_else(v,Stmt{s=target.s b=st.c},written)
    fresh=true
    slot=names.len
    names.push(_binding(v,target.s,st.c,vec_elem))

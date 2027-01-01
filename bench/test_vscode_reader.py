@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import reader_options
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = "\n".join([
     "const fs = require('node:fs')",
@@ -22,7 +24,7 @@ RUNNER = "\n".join([
 # The offline reader has no SDK files. Derive its call shapes from checked signatures.
 def result_width(fn):
     ret = fn.get("ret")
-    if not ret:
+    if not ret or ret == "void":
         # Unspecialized generics can infer a result from their body.
         return None if fn.get("type_params") else 0
     if ret.startswith("?"):
@@ -152,23 +154,26 @@ def cases(prefix, names, value):
 def call_test(names):
     if len(names) < 3:
         return f"name{choices(names)}"
-    return f'_has(name,"{" ".join(names)}")'
+    return f'has_name(name,"{" ".join(names)}")'
 
 
-def dispatch(calls, factories):
+def dispatch(calls, factories, methods):
     # Each call has one width and at most one receiver. Group names with the same result.
     widths = {(m, o, n): w for (m, o, w), names in calls.items() for n in names}
     keys = {(m, o, n): k for (m, o, k), names in factories.items() for n in names}
     groups = {}
     for fn in sorted(widths.keys() | keys.keys()):
         mod, owner, name = fn
+        if bool(owner) != methods:
+            continue
         result = f"({widths.get(fn, 'NO')},{keys.get(fn, 0)})"
         groups.setdefault((mod, owner, result), []).append(name)
     lengths = {}
     for (mod, owner, result), names in groups.items():
         by_owner = lengths.setdefault(len(mod), {}).setdefault(mod, {})
         tests = by_owner.setdefault(owner, [])
-        room = 120 - len(f'    if owner=="{owner}"&&: return {result}')
+        prefix = f'owner=="{owner}"&&' if owner else ""
+        room = 120 - len(f"    if {prefix}: return {result}")
         tests.extend((test, result) for test in grouped(names, call_test, room))
     lines = [" match mod.len:"]
     for size, modules in sorted(lengths.items()):
@@ -176,6 +181,9 @@ def dispatch(calls, factories):
         for mod, by_owner in modules.items():
             branches = []
             for owner, tests in by_owner.items():
+                if not owner:
+                    branches.extend(f"{test}: return {result}" for test, result in tests)
+                    continue
                 # Compare the receiver only once for short groups of methods.
                 choices_by_name = " elif ".join(f"{test}: {result}" for test, result in tests)
                 branch = f'owner=="{owner}": return if {choices_by_name} else: (NO,0)'
@@ -243,8 +251,10 @@ def qualified_results(modules, declarations):
                 if providers.get(name) == mod:
                     yield mod, fn["name"], (mod, name)
                 continue
-            path, dot, name = ty.partition(".")
-            if dot and path != mod and providers.get(name) == path and fn.get("ret") in (ty, name):
+            # A declaration can retain an import alias or already use the short name.
+            name = ty.rpartition(".")[2]
+            path = providers.get(name)
+            if path and path != mod and fn.get("ret") in (ty, name):
                 yield mod, fn["name"], (path, name)
 
 
@@ -259,6 +269,7 @@ def length_fields(modules):
 
 
 def sdk_source(modules, declarations):
+    by_file = {m["file"]: m for m in declarations}
     owners, records, roles = iterator_shapes(modules)
     calls = {}
     factories = {}
@@ -274,7 +285,6 @@ def sdk_source(modules, declarations):
         if mod.startswith("_"):
             continue
         functions = sdk_functions(modules, mod, owners, records)
-        options = {}
         types = {}
         known = {"str"}
         parents = {}
@@ -292,17 +302,10 @@ def sdk_source(modules, declarations):
             owner, _, name = fn["name"].rpartition(".")
             # A guarded string keeps its byte length and byte iteration after unwrapping.
             ret = fn.get("ret", "")
-            key = (owner, name)
             if ret.startswith(("[]", "const []")):
                 sequences.append((mod, owner, name))
                 if owner:
                     known.add(owner)
-            scalar = ret in ("?uint", "?int", "?usize", "?isize", "?bool", "?byte", "?word", "?half", "?f64", "?f32",
-                             "?i8", "?i16", "?i32", "?i64", "?u8", "?u16", "?u32", "?u64")
-            if (scalar or ret == "?str") and key not in options and not fn.get("errs") and not fn.get("type_params"):
-                options[key] = len(fn.get("params", [])), "TEXT" if ret == "?str" else "SCALAR"
-            else:
-                options[key] = None
             ret = ret.removeprefix("?")
             if ret.startswith("("):
                 parts = tuple_parts(ret)
@@ -320,11 +323,12 @@ def sdk_source(modules, declarations):
                 parents.setdefault(result, set()).add(owner)
                 if result == "str" or (mod, result) in owners:
                     methods.add(name)
-        for (owner, name), option in options.items():
-            if option is not None:
-                groups.setdefault((mod, owner, *option), []).append(name)
-                if owner:
-                    known.add(owner)
+        # Public signatures omit private fields which may require cleanup.
+        complete = by_file[modules[mod]["file"]]
+        for owner, name, count, kind in reader_options.payloads(complete, functions):
+            groups.setdefault((mod, owner, count, kind), []).append(name)
+            if owner:
+                known.add(owner)
         # A receiver can reach a known method or iterator through several return types.
         pending = list(known)
         while pending:
@@ -355,6 +359,7 @@ def sdk_source(modules, declarations):
     declared = [(m, method, target) for m, method, target in qualified_results(modules, declarations)
                 if target[0] != m or target in receivers]
     results.update(target for m, _, target in declared if target[0] == m)
+    results.update((m, kind[1:]) for m, _, _, kind in groups if kind.startswith("?"))
     types = {key: i for i, key in enumerate(sorted(results), 2)}
     arms = [f'{i}: ("{m}","{r}")' for (m, r), i in types.items()]
     results = [f"  {arm}," for arm in arms]
@@ -373,7 +378,7 @@ def sdk_source(modules, declarations):
                  for line in cases(f'mod=="{mod}"&&', names, role)]
     lookup = ["/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-calls.",
               "import ast: NO", "",
-              "_has(name,items str) bool:",
+              "pkg has_name(name,items str) bool:",
               " start=0",
               " for i..items.len:",
               "  if items[i]!=' ': continue",
@@ -381,12 +386,14 @@ def sdk_source(modules, declarations):
               "  start=i+1",
               " items[start..]==name",
               "",
-             "pkg lookup(mod,owner,name str) (uint,uint):", *dispatch(calls, factories)]
+              "pkg function(mod,name str) (uint,uint):", *dispatch(calls, factories, methods=False)]
     lines = ["/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-sdk.",
-             "import ast: NO", "import view_sdk_calls: lookup", "",
-             "pkg width(mod,owner,name str) uint:", " n,_=lookup(mod,owner,name)", " n", "",
+             "import ast: NO", "import view_sdk_calls: function,has_name", "",
+             "_lookup(mod,owner,name str) (uint,uint):", ' if owner=="": return function(mod,name)',
+             *dispatch(calls, factories, methods=True),
+             "pkg width(mod,owner,name str) uint:", " n,_=_lookup(mod,owner,name)", " n", "",
              "pkg receiver(key uint) (str,str):", " match key {", *results, '  _: ("","")', " }", "",
-             'pkg factory(mod,name str,owner str="") uint:', " _,key=lookup(mod,owner,name)", " key", "",
+             'pkg factory(mod,name str,owner str="") uint:', " _,key=_lookup(mod,owner,name)", " key", "",
              "pkg length_field(mod,owner str) bool:", *length_fields(modules), " false", "",
              "pkg const TEXT=1", "pkg const SEQUENCE=NO-1",
              "pkg iterable_method(name str) bool:", *cases("", methods, "true"), " false",
@@ -397,9 +404,9 @@ def sdk_source(modules, declarations):
              "pkg map_role(mod,name str,container,cursor,drain uint) ?uint:", *map_roles, " none", "",
              "pkg item(mod,name str) (uint,byte):", *iterators, " (0,0)", ""]
     tests = [line for (m, o, n, kind), names in sorted(groups.items())
-             for line in cases(f'mod=="{m}"&&owner=="{o}"&&argc=={n}&&', names, kind)]
+             for line in cases(f'mod=="{m}"&&owner=="{o}"&&argc=={n}&&', names, reader_options.code(m, kind, types))]
     guards = ["/// Generated from public SDK signatures by bench/test_vscode_reader.py --print-options.",
-              "pkg const SCALAR=1", "pkg const TEXT=2", "",
+              "pkg const SCALAR=1", "pkg const TEXT=2", "pkg const RECEIVER_BASE=4", "",
               "pkg payload(mod,owner,name str,argc uint) byte:", *tests, " 0", ""]
     return {
         "sdk": ("view_sdk", "\n".join(lines)),

@@ -74,7 +74,7 @@ pkg capture(v *View,cursor *Binding,id uint):
     cursor.implicit_tuple=src.implicit_tuple
     if src.tuple_pair: view_member.bind_entries(cursor,view_member.bound(src),true)
    if src.cursor_elem!=0: return
- elif cursor.ty==NO&&v.tree.imports.len>0:
+ elif cursor.ty==NO&&(v.tree.imports.len>0||v.facts.offline):
   if e.kind==EK_FIELD&&v.facts.offline&&v.lang==GO: source_ty=view_names.expr_type(v,id)
   else: cursor.sdk=view_try.receiver_result(v,id)
  if cursor.ty==NO&&source_ty<v.tree.tys.len&&v.tree.imports.len>0:
