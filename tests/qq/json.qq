@@ -15,6 +15,13 @@ test "json adversarial RFC 8259 rejections":
  assert(view.skip_val()&&view.pos==view.src.len-1)
  invalid_tail=parser("\"01234567\x80\"")
  assert(!invalid_tail.skip_val()&&invalid_tail.pos==0)
+ assert(validate("[{\"é\":[true,null,false,\"ok\\né\"]},123]"))
+ for bad in ["{\"a\\t\x80\":null}","[\"abc\xc3\",\"\xa9\"]","[\"é\",{\"ok\":\"1234567\xff\"}]"]:
+  nested=parser(bad)
+  assert(!validate(bad)&&!nested.skip_val()&&nested.pos==0)
+ lit=parser("!falseX");short=parser("!fals")
+ assert(lit.advance(1)&&lit.skip_val()&&lit.pos==6&&!validate("[falseX]"))
+ assert(short.advance(1)&&!short.skip_val()&&short.pos==1)
  ctrl byte[4] = ['"','a',0,'"']
  for cb..32 { ctrl[2]=cb as byte; assert(!validate(ctrl[..] as str)) }
  keep=str.buf_new(); keep.push("ok")
@@ -137,8 +144,12 @@ test "JSON string parsing and validation agree on every single-byte escape and w
 test "json raw strings stop at the first flagged byte in each word":
  for i..16:
   pre=str.repeat("a",i)
+  cut=f"!\"{pre}"
+  truncated=parser(cut.as_str())
+  assert(truncated.advance(1)&&!truncated.skip_val()&&truncated.pos==1)
   for mid in ["","é","\\n","\x1f","\x80","\xdc"]:
    s=f" \"{pre}{mid}abcdefgh\""
+   assert(validate(s)==(mid in "","é","\\n"))
    src=f"{s}\x80abcdefg"
    p=parser(src)
    if mid in "","é":

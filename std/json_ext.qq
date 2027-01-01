@@ -253,7 +253,7 @@ const _I64_MAX_U=0x7fff_ffff_ffff_ffff
 pkg hex4(s str,p uint) ?uint:
  n=s.len
  if p>n||n-p<4: return none
- w=(s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)|((s[p+3] as uint)<<24)
+ w=scan.u32_at(s,p)
  d=(w^0x30*_SWAR_ONES)+0x76*_SWAR_ONES
  a=(w|0x20*_SWAR_ONES)^0x60*_SWAR_ONES
  bad=d&((a+0x79*_SWAR_ONES)|(a-_SWAR_ONES))
@@ -297,7 +297,7 @@ pkg pair_plain_end(s str,p uint) uint:
    if i<n&&s[i]=='"': return i+1
  elif n-p>=4&&c in 't','f','n':
   // Little-endian prefixes for true, null and the first four bytes of false.
-  w=(s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)|((s[p+3] as uint)<<24)
+  w=scan.u32_at(s,p)
   if w in 0x6575_7274,0x6c6c_756e: return p+4
   if w==0x736c_6166&&n-p>=5&&s[p+4]=='e': return p+5
  0

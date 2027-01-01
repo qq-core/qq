@@ -86,6 +86,7 @@ def check(qq, seed, cwd, *, seed_checks_only=False):
     check_sites(report, run, dep, MEM)
     # The shared JSON decoder uses checked input reads. Buffer growth and UTF-8 validation have separate helpers.
     d = report('import std/json\nimport std/str\nmain() uint uses alloc:\n'
+               ' if !json.validate("[true,null,false]"): return 1\n'
                ' b=str.buf_new()\n json.unescape_str("day\\\\tshift",&b) !badjson: return 1\n 0\n')
     for site in d["reachable_trust_sites"]:
         if site["fn"].startswith(("json.", "_json_scan.", "json_ext.")):

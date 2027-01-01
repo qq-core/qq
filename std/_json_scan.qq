@@ -1,4 +1,3 @@
-import std/_bit_repr: r_u32_le,r_u64_le
 import std/str_int as dec
 import std/str_scan as scan
 import std/str
@@ -35,9 +34,6 @@ pkg escape(s str,p uint) ?uint:
   _: none
 
 pkg esc_len(c byte,cp uint) uint: if c!='u': 2 elif cp<0x10000: 6 else: 12
-
-// Move the last one to seven bytes down. A zero byte stops the scan at EOF.
-_last_bytes(w,count uint) uint: w>>((8-count)<<3)
 
 pkg scan_inner(src str,p uint,wide bool) uint:
  n=src.len
@@ -139,81 +135,82 @@ pkg skip_frac_exp(s str,p uint) uint:
 // The stack holds 128 containers. Typed decoding can impose a smaller budget.
 pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
  limit min=MAX_DEPTH
- trust:
-  p=p0;n=src.len;ptr=src.ptr as const *byte
-  // s0 and s1 hold one bit per container. sp stores twice the depth plus the object-key flag.
-  s0=0;s1=0
-  sp=0;high=0
-  while true:
-   if p>=n: break
-   c=ptr[p]
-   if c=='"':
-    p++;m=0
-    while n-p>=8:
-     w=r_u64_le(ptr,p);high|=w
-     m=jx.str_marks(w)
+ p=p0;n=src.len
+ // s0 and s1 hold one bit per container. sp stores twice the depth plus the object-key flag.
+ s0=0;s1=0
+ sp=0;high=0
+ while true:
+  if p>=n: break
+  c=src[p]
+  if c=='"':
+   p++;m=0
+   if n>=8:
+    while p<=n-8:
+     w=scan.u64_at(src,p)
+     high|=w;m=jx.str_marks(w)
      if m!=0: break
      p+=8
-    if m==0&&p<n&&n>=8:
-     w=_last_bytes(r_u64_le(ptr,n-8),n-p)
+    if m==0&&p<n:
+     end=n-8
+     w=scan.u64_at(src,end)>>((p-end)<<3)
      high|=w;m=jx.str_marks(w)
     if m!=0: p+=ctz(m)>>3
-    if p<n&&ptr[p]=='"': p++
-    else:
-     high=_SWAR_HIGH
-     p=skip_str_tail(src,p)
-     if p==0: break
-    if (sp&1)!=0:
-     while p<n&&is_ws(ptr[p]): p++
-     if p>=n||ptr[p]!=':': break
-     p++;sp--;continue
-   elif is_ws(c) {p++;continue}
-   elif (sp&1)!=0: break
-   elif c=='-'||(c-'0')<=9:
-    if c=='-':
-     p++
-     if p>=n: break
-     c=ptr[p]
-     if (c-'0')>9: break
+   if p<n&&src[p]=='"': p++
+   else:
+    high=_SWAR_HIGH
+    p=skip_str_tail(src,p)
+    if p==0: break
+   if (sp&1)!=0:
+    while p<n&&is_ws(src[p]): p++
+    if p>=n||src[p]!=':': break
+    p++;sp--;continue
+  elif is_ws(c) {p++;continue}
+  elif (sp&1)!=0: break
+  elif c=='-'||(c-'0')<=9:
+   if c=='-':
     p++
-    if p<n&&(ptr[p]-'0')<=9:
-     if c=='0': break
-     // Only the first nondigit matters. Leave fractions and exponents to the grammar below.
-     p++
-     while p<n:
-      if n-p<8:
-       while p<n&&(ptr[p]-'0')<=9: p++
-       break
-      m=dec.nondigits(scan.u64_at(src,p)^dec.EIGHT_ZEROS)
-      if m!=0 {p+=ctz(m)>>3;break}
-      p+=8
-    if p<n&&(ptr[p]=='.'||((ptr[p]|0x20)=='e')):
-     p=skip_frac_exp(src,p)
-     if p==0: break
-   elif c=='{'||c=='[':
-    if (sp>>1)>=limit:
-     if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
-     fail baddepth
-    p++;obj=c=='{'
-    while p<n&&is_ws(ptr[p]): p++
-    if p<n&&ptr[p]==(if obj: '}' else: ']') {p++}
-    else:
-     s1=(s1<<1)|(s0>>63)
-     s0=(s0<<1)|(obj as uint)
-     sp+=2+(obj as uint)
-     continue
-   elif c=='t' {if n-p<4||r_u32_le(ptr,p)!=0x6575_7274: break;p+=4}
-   elif c=='f' {if n-p<5||r_u32_le(ptr,p+1)!=0x6573_6c61: break;p+=5}
-   elif c=='n' {if n-p<4||r_u32_le(ptr,p)!=0x6c6c_756e: break;p+=4}
-   else: break
-   while true:
-    // ASCII delimiters isolate every run. Only validate bytes consumed by this value.
-    if sp==0:
-     if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
-     return p
-    if p>=n: fail badjson
-    c=ptr[p];p++
-    if c==',' {sp|=s0&1;break}
-    if c!=(if (s0&1)!=0: '}' else: ']') {if is_ws(c): continue;fail badjson}
-    s0=(s0>>1)|(s1<<63);s1>>=1;sp-=2
-  fail badjson
+    if p>=n: break
+    c=src[p]
+    if (c-'0')>9: break
+   p++
+   if p<n&&(src[p]-'0')<=9:
+    if c=='0': break
+    // Only the first nondigit matters. Leave fractions and exponents to the grammar below.
+    p++
+    while p<n:
+     if n-p<8:
+      while p<n&&(src[p]-'0')<=9: p++
+      break
+     m=dec.nondigits(scan.u64_at(src,p)^dec.EIGHT_ZEROS)
+     if m!=0 {p+=ctz(m)>>3;break}
+     p+=8
+   if p<n&&(src[p]=='.'||((src[p]|0x20)=='e')):
+    p=skip_frac_exp(src,p)
+    if p==0: break
+  elif c=='{'||c=='[':
+   if (sp>>1)>=limit:
+    if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
+    fail baddepth
+   p++;obj=c=='{'
+   while p<n&&is_ws(src[p]): p++
+   if p<n&&src[p]==(if obj: '}' else: ']') {p++}
+   else:
+    s1=(s1<<1)|(s0>>63)
+    s0=(s0<<1)|(obj as uint)
+    sp+=2+(obj as uint)
+    continue
+  elif c=='t' {if n-p<4||scan.u32_at(src,p)!=0x6575_7274: break;p+=4}
+  elif c=='f' {p++;if n-p<4||scan.u32_at(src,p)!=0x6573_6c61: break;p+=4}
+  elif c=='n' {if n-p<4||scan.u32_at(src,p)!=0x6c6c_756e: break;p+=4}
+  else: break
+  while true:
+   // ASCII delimiters isolate every run. Only validate bytes consumed by this value.
+   if sp==0:
+    if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
+    return p
+   if p>=n: fail badjson
+   c=src[p];p++
+   if c==',' {sp|=s0&1;break}
+   if c!=(if (s0&1)!=0: '}' else: ']') {if is_ws(c): continue;fail badjson}
+   s0=(s0>>1)|(s1<<63);s1>>=1;sp-=2
+ fail badjson
