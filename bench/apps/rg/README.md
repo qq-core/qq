@@ -66,13 +66,15 @@ Both modes skip symbolic links. Byte mode skips dotfiles and hidden directories.
 
 Count lines containing at least one match. LF ends a line, CR stays in the line, and an unterminated final line counts. Write `./path`, NUL, the positive decimal count and LF for each matching file. Paths can contain line breaks. The driver rejects duplicates and compares sorted records outside the timed region. Each application returns success on an empty result. The runner handles ripgrep's exit code 1 for that case.
 
-Suppose a file starts with a UTF-8 byte order mark followed by `spin_lock`. In repository mode, qq and ripgrep skip one leading mark, so `^spin_lock` matches. In byte mode, the mark is part of the line and the pattern misses.
+Suppose a file starts with a UTF-8 byte order mark followed by `spin_lock`. In repository mode, qq and ripgrep skip one leading mark, so `^spin_lock` matches. Byte mode keeps the mark, so the pattern misses.
 
-All six local programs exclude an entire file if any block contains a NUL. The controls include a NUL after a matching line and a full block. Ripgrep can report matches before discovering a late NUL, so its controls use an early NUL. The timed trees contain only text.
+In repository mode, qq uses a UTF-16 byte order mark to tell little-endian and big-endian text apart. It replaces malformed sequences with U+FFFD and skips one leading U+FEFF in the decoded text before checking for NUL. Byte mode searches the original bytes.
+
+All six local programs skip the whole file if the search input contains a NUL. The controls include a NUL after a matching line and a full block. Ripgrep can report matches before discovering a late NUL, so its controls use an early NUL. The timed trees contain only text.
 
 A repeated group on a long line checks that the C and Zig programs retry with the PCRE2 interpreter when they exhaust its JIT stack. Other checks cover block splits, optional prefixes, blank lines, raw bytes, nested ignore rules, links, wide directories and malformed arguments.
 
-qq uses `fs.list_dir`, worker-local stacks with stealing and a bounded wakeup channel. Workers share batches of 16 files in large directories when the queue runs low. Each worker reuses a 64 KiB `File.read_into` buffer and carries unfinished lines across reads. A required literal lets qq skip lines that cannot match. The regex engine checks candidate lines. For an unanchored pattern using the bitmask matcher, matching can start at a required prefix within the line. The applications differ in directory traversal, buffering and library choices. Treat the results as end-to-end search times.
+Each qq worker keeps a stack of directories. An idle worker can take a directory from another worker or share the list of entries returned by `fs.list_dir`. Each worker reuses a 64 KiB `File.read_into` buffer and carries unfinished lines across reads. A required literal lets qq skip lines that cannot match. The regex engine checks candidate lines. For an unanchored pattern using the bitmask matcher, matching can start at a required prefix within the line. The applications differ in directory traversal, buffering and library choices. Treat the results as end-to-end search times.
 
 ## Measurements
 
