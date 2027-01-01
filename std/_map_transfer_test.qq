@@ -187,6 +187,22 @@ test "reserve moves live owners once and keeps equal keys from separate buffers"
  m.close()
  for i..28: assert(_closed[i]==1)
 
+test "overwriting one of three string keys with the same tag closes only its previous value":
+ // At capacity 16 these keys share a group and tag. The first matches one half of each neighbor.
+ keys="west-001east-001west-001east-011west-249east-001"
+ use other=str.buf_from(keys)
+ for i..6: _closed[i]=0
+ m=map.with_cap_fast<str,_Entry>(8)
+ for i..3: m.set(keys[i*16..i*16+16],_entry(i))
+ assert(m.len==3)
+ for i in [2,1,0]:
+  m.set(other.as_str()[i*16..i*16+16],_entry(i+3))
+  p=m.get_ref(keys[i*16..i*16+16]) else trap()
+  assert(m.len==3&&p.id==i+3)
+  for j..6: assert(_closed[j]==(if j>=i&&j<3: 1 else: 0))
+ m.close()
+ for i..6: assert(_closed[i]==1)
+
 test "Map<K, V>, StrMap, U64Map core operations":
  sm=map.str_new();sm2=map.str_new();sm.set("a",1)
  assert(sm.inc("a",4)==5&&sm.inc("b",3)==3&&sm.len==2)
