@@ -145,3 +145,26 @@ main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
  x[0]==47&&x==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 ",false,true)
+
+test "MirV2 reads the last byte only from a proven nonempty view":
+ _probe(r"prefix(x,k str) bool: k.len<=x.len&&x[..k.len]==k
+match_key(p,k str) bool:
+ if k.len==0||p.len<k.len||!prefix(p,k): return false
+ k[k.len - 1]=='/'||p.len==k.len||p[k.len]=='/'
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",true,true)
+ _probe(r"match_key(x,k str) bool: x.len>k.len&&x[x.len - 1]==47&&x[..k.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,true)
+ _probe(r"match_key(x,k str) bool: x.len>=k.len&&x[x.len - 1]==47&&x[..k.len]==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool: x.len>0&&x[k.len - 1]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool: x.len>0&&x[x.len - 2]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)
+ _probe(r"match_key(x,k str) bool: (x.len>0||k.len>0)&&x[x.len - 1]==47&&x==k
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",false,false)

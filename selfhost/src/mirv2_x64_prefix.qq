@@ -10,7 +10,7 @@ import mir2/signatures: Signatures,VIEW_SHARED
 import mir2/storage: Storage
 import mir2/verify
 import mir_bridge: Body
-import mirv2_x64_prefix_flow: Test,LENGTH,ORDER,HEAD,CALL,EQUAL
+import mirv2_x64_prefix_flow: Test,LENGTH,ORDER,HEAD,LAST,CALL,EQUAL
 import x64_asm.*
 
 _signature(t const *Signatures,id uint) bool:
@@ -70,6 +70,7 @@ _compare(a *Asm,g Test,callee uint) uses alloc:
  else:
   a.load(RDX,if g.root==0: RDI else: RSI,0,8)
   if g.kind==HEAD: a.load(RDX,RDX,0,1)
+  elif g.kind==LAST: a.load_idx(RDX,RDX,x,0,-1,1)
   else: a.load_idx(RDX,RDX,y,0,0,1)
   a.cmp_i(RDX,g.bits as int)
 

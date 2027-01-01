@@ -11,6 +11,7 @@ const HEAD=3
 const INDEX=4
 const CALL=5
 const EQUAL=6
+const LAST=7
 
 pkg struct Test: kind,root,bits,cc,yes,no,left,checks uint
 struct Facts: order,positive uint
@@ -78,6 +79,11 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
   if op==ir.CALL:
    if call!=NO||pos!=NO: return none
    call=i
+  elif op==ir.SUB:
+   // The only subtraction is the index of the following byte load.
+   if i+1>=b.end: return none
+   next=m.code[i+1]
+   if next.op!=ir.PLACE_INDEX||m.places[next.x].item!=i: return none
   elif op in ir.PLACE_INDEX,ir.VIEW_WORD:
    if pos!=NO||call!=NO: return none
    pos=i
@@ -114,12 +120,17 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
  p=m.places[m.code[pos].x]
  root=_root(m,p.base) else: return none
  index=m.code[p.item]
- if index.op==ir.LIT&&index.x==0:
+ if index.op==ir.LIT&&index.x==0||index.op==ir.SUB:
+  kind=HEAD
+  if index.op==ir.SUB:
+   step=m.code[index.y]
+   if _length(m,index.x)!=root||step.op!=ir.LIT||step.x!=1: return none
+   kind=LAST
   if f.positive&(1<<root)==0:
    // A larger length is positive. An equal length needs a positive peer.
    if f.order&(if root==0: LESS else: MORE)!=0: return none
    if f.order&SAME!=0&&f.positive==0: return none
-  return Test{kind=HEAD =root bits=rhs.x =cc}
+  return Test{=kind =root bits=rhs.x =cc}
  // Equal lengths permit the range, but the following byte needs strict order.
  if _length(m,p.item)!=(1-root)||f.order!=(if root==0: MORE else: LESS): return none
  Test{kind=INDEX =root bits=rhs.x =cc}
