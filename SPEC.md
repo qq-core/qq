@@ -810,7 +810,20 @@ For `qq test --verify-output`, choose a direct native target you can run. With N
 
 ### Bootstrap compiler
 
-- **Stage 0 bootstrap seed (`target/release/qqc`):** [Rust 2024 compiler](src/) with no external crates. It checks types, effects and ownership. It handles `qq-ir` (`c11`/`native` and `interp`), `ir`, `check --json` (`--jsonl` for a legacy stream), `--fix --dry-run --json`, `--atomic`, `test`, `init` and `sigs`. It delegates package commands such as `pkg-audit`, single-letter aliases, `api-check`, `dap`, `profile`, `fmt`, `doc`, `lsp`, `serve`, `verify`, `audit`, `safety`, `cost`, `ownership`, `map`, `sym`, `refs`, `impact`, `context`, `explain`, `find`, `guide`, `std`, `view`, `lint`, `bench`, `doctor`, `refactor`, `update` and all `-t aarch64*`/`wasm32`/`wasm32-wasi`/`web`/`wasm-web`/`x86_64*`/`riscv64*`/`riscv32*`/`dylib`/`so`/`staticlib`/`dll` `build`/`run` calls to `bin/qq` via canonicalized `current_exe()`.
+You can run `target/release/qqc check greeting.qq` before you build `bin/qq`. The [Stage 0 compiler](src/) checks types, effects and ownership. It uses Rust 2024 with no external crates.
+
+On its own, `qqc` handles `init`, `check`, `sigs`, `ir`, C output (`c11`), native builds (`native`) and the interpreter (`interp`). You can also run tests with `native` or `interp`.
+
+When `build` or `run` sees one of these targets, `qqc` passes the command to `bin/qq`. See `qq help run` for the subset you can run.
+
+- [Hosted binaries](#hosted-binaries) for `aarch64`, `aarch64-linux`, `x86_64-linux`, `x86_64-windows` and `riscv64-linux`
+- [WebAssembly and browsers](#webassembly-and-browsers) with `wasm32`, `wasm32-wasi` and `web` (`wasm-web`)
+- [Freestanding images](#freestanding-targets) for `aarch64-raw`, `x86_64-raw`, `riscv64-raw`, `riscv32-raw` and `thumbv7em-raw`
+- [Libraries](#library-outputs-c-and-the-interpreter) with `dylib`, `so`, `dll` and `staticlib`
+
+Some options also need `bin/qq`. For example, `qqc run -t interp greeting.qq` prints `42` on its own. Add `--strict-borrows` and `qqc` passes the command to `bin/qq`.
+
+Package commands, single-letter aliases and tools such as `api-check`, `fmt`, `doc` and `lsp` use `bin/qq` too. See the [dispatch rules](src/cli/delegate.rs) and [test options](src/cli/test.rs).
 
 ### Target limitations
 
