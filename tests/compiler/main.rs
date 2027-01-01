@@ -13,7 +13,6 @@ mod limits;
 mod loader;
 mod module_resolution;
 mod pointers;
-mod qualified_err_alias;
 mod resources;
 mod runtime;
 mod safety;
