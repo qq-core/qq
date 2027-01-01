@@ -100,6 +100,10 @@ collect(sp *Pool,project str,rows *Vec<Row>,err *str) bool uses alloc mem io:
  if ctx.errs!=0:
   *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_check"
   return false
+ use links=vec.new<pkg_link.LinkSite>()
+ if !pkg_link.audit(sp,mf.entry,ctx.grants[..],&links,err): return false
+ for item in links:
+  rows.push(Row{item.package "extern" item.key "qq.toml" item.line item.granted})
  if routes.mounts.len==0: return true
  _declarations(sp,&ctx,&routes,rows)
  pkg_audit_sites.collect(&sm,&files,&sites,&routes)

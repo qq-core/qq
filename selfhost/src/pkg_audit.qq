@@ -458,7 +458,8 @@ AuditW._resolve(sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_for
 
 /// Walks all `.qq` files under `pkg_dir`, parses via `lex`/`prs`, fails on symlinks/bad UTF-8/parse errors/unknown effects.
 audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pkg_forward.Sources, sigs ?*Vec<str>=none) str uses io alloc mem:
- sdir = pkg_cache.dir_src_dir(sp, pkg_dir, err)
+ manifest=""
+ sdir=pkg_cache.dir_src_dir(sp,pkg_dir,err,loaded=&manifest)
  if sdir.len == 0: return ""
  files = vec.new<str>()
  if !pkg_cache.collect_qq(sp, sdir, &files, err): return ""
@@ -485,4 +486,9 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
   mask=result.mask
   if sdk.failure.len!=0 { *err=sp.dup(sdk.failure);return ""}
   if out=sigs: pkg_audit_scope.collect_sigs(sp,&ctx,ctx.mods[mid],out)
+ // Native inputs carry the same package effect as an extern declaration.
+ if pkg_link.may_link(manifest):
+  use link=pkg_link.new_spec()
+  if !pkg_link.parse(sp,manifest,&link,err): return ""
+  if link.requires_extern(): mask|=EFF_MEM
  eff_fmt(sp, mask)

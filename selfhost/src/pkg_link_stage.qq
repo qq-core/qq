@@ -15,8 +15,9 @@ struct LinkSpec:
  c_sources Vec<str>
  include_dirs Vec<str>
 
-LinkSpec.requires_extern() bool:
- libs.len+search.len+pkg_config.len+pkg_config_headers.len+c_sources.len+include_dirs.len>0
+pkg LinkSpec.items() uint:
+ libs.len+search.len+pkg_config.len+pkg_config_headers.len+c_sources.len+include_dirs.len
+LinkSpec.requires_extern() bool: items()>0
 LinkSpec.empty() bool: !requires_extern()
 LinkSpec.close() uses alloc:
  libs.close();pkg_config.close();pkg_config_headers.close();search.close()

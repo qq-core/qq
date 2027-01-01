@@ -417,9 +417,8 @@ check_locked_pkgs(sp *Pool,grants const *Policy,pkgs const *Vec<pkg_lock.LockedP
   index=active.get(p.name) else { *err="resolve_no_progress"; return false }
   permit=if permissions.len==0: _Permit{caps=grants.caps_for(p.name)} else: permissions[index]
   root=memo[index].checked_dir
-  // read_deps already validated this text. Escaped keys can spell link without the literal name.
   text=memo[index].manifest
-  if str.contains(text,"link")||str.contains(text,"\\"):
+  if pkg_link.may_link(text):
    use link=pkg_link.new_spec()
    if !pkg_link.parse(sp,text,&link,err,root): return false
    if link.requires_extern()&&(permit.caps&CAP_EXTERN)==0 { *err=join2(sp,"link_requires_extern:",p.name);return false}

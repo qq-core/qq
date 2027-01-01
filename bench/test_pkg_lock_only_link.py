@@ -18,6 +18,47 @@ def package_result(tool, cwd, settings, *args, expected):
         raise AssertionError((expected, result))
 
 
+def native_rows(qq, app, settings, package, status, sites):
+    rows = json.loads(run(qq, ['pkg-audit', '--json'], app, settings).stdout)
+    locations = [dict(function='link.' + key, file='qq.toml', line=line) for key, line in sites]
+    native = [r for r in rows if any(x['file'] == 'qq.toml' for x in r['required_by'])]
+    if native != [dict(package=package, capability='extern', required_by=locations)]:
+        raise AssertionError(rows)
+    text = run(qq, ['pkg-audit'], app, settings).stdout
+    if f'{package} extern ({status})\n' not in text:
+        raise AssertionError(text)
+
+
+def check_manifest(root, qq):
+    app, lib = root / 'app', root / 'lib'
+    app.mkdir()
+    lib.mkdir()
+    settings = link_env(root)
+    (app / 'main.qq').write_text('main() uint: 0\n')
+    project = ('name="app"\nentry="main.qq"\n[deps]\nsupport={path="../lib"}\n'
+               '[link]\nlibs=["m"]\n')
+    (app / 'qq.toml').write_text(project + '[allow-unsafe]\nsupport=["extern"]\n')
+    (lib / 'lib.qq').write_text('value() uint: 1\n')
+    (lib / 'stub.c').write_text('int answer(void) { return 42; }\n')
+    (lib / 'include').mkdir()
+    (lib / 'qq.toml').write_text(
+        'version="1.0.0"\n["li\\u006ek"]\nlibs=[\n "m"\n]\nsearch=[]\n'
+        'pkg_config=["qq-offline-fixture"]\nc_sources=["stub.c"]\n'
+        'include_dirs=["include"]\npkg_config_headers=["qq-offline-fixture"]\n')
+    run(qq, ['sync'], app, settings)
+    lock = app / 'qq.lock'
+    snapshot = lock.read_bytes()
+    pins = tomllib.loads(snapshot.decode())['pkg']
+    if [(p['name'], p['effects']) for p in pins] != [('support', 'mem')]:
+        raise AssertionError(pins)
+    sites = [('libs', 3), ('pkg_config', 7), ('c_sources', 8), ('include_dirs', 9), ('pkg_config_headers', 10)]
+    native_rows(qq, app, settings, 'support', 'granted', sites)
+    (app / 'qq.toml').write_text(project)
+    native_rows(qq, app, settings, 'support', 'missing grant', sites)
+    if lock.read_bytes() != snapshot:
+        raise AssertionError('audit changed the project lock')
+
+
 def check(root, qq, qqc):
     ws = root / 'workspace'
     app, other = ws / 'app', ws / 'other'
@@ -77,6 +118,8 @@ def check(root, qq, qqc):
     for path in adapter, bridge, cache, fixture:
         path.rename(root / f'{path.name}-offline')
     program(42)
+    sites = [('c_sources', 3), ('include_dirs', 4)]
+    native_rows(qq, app, settings, 'cbridge', 'granted', sites)
     for tool in qq, qqc:
         command(tool, 'check', 'main.qq')
         link(tool)
@@ -90,6 +133,7 @@ def check(root, qq, qqc):
     print('PASS lock-only import links vendored C and activates only its own test dependency', flush=True)
 
     manifest.write_text(app_base + grants.replace('cbridge=["extern"]\n', ''))
+    native_rows(qq, app, settings, 'cbridge', 'missing grant', sites)
     for tool in qq, qqc:
         command(tool, 'check', 'main.qq')
         result = command(tool, 'run', '-t', 'native', status=1)
@@ -209,6 +253,8 @@ def main():
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     parser.add_argument('--qqc', type=Path, default=ROOT / 'target/release/qqc')
     args = parser.parse_args()
+    with link_directory('qq-manifest-link-') as root:
+        check_manifest(root, args.qq.resolve())
     with link_directory('qq-lock-only-link-') as root:
         check(root, args.qq.resolve(), args.qqc.resolve())
     with link_directory('qq-shared-link-') as root:

@@ -29,7 +29,14 @@ _add(sp *Pool,out *Vec<str>,raw,field str,err *str,is_dir bool=false) bool uses 
   seen.set(s,1);out.push(sp.dup(s))
  true
 
-parse(sp *Pool,text str,out *LinkSpec,err *str,dependency str="") bool uses io alloc mem:
+// A quoted TOML key can spell link with a Unicode escape.
+pkg may_link(text str) bool: str.contains(text,"link")||str.contains(text,"\\")
+
+pkg struct LinkSite: key,package str,line uint,granted bool
+
+parse(sp *Pool,text str,out *LinkSpec,err *str,dependency str="",
+ sites ?*Vec<LinkSite> =none) bool uses io alloc mem:
+ count=0
  doc=toml.parse(text) !_ { *err="bad_link_manifest";return false}
  seen=false
  for i..doc.len():
@@ -64,6 +71,10 @@ parse(sp *Pool,text str,out *LinkSpec,err *str,dependency str="") bool uses io a
    if !add_bundle(sp,&out.c_sources,raw,key,err,false): return false
   elif key=="include_dirs":
    if !add_bundle(sp,&out.include_dirs,raw,key,err,true): return false
+  if rows=sites:
+   total=out.items()
+   if total>count: rows.push(LinkSite{key=join2(sp,"link.",key) line=doc.line(i)})
+   count=total
  if out.pkg_config_headers.len>0&&out.c_sources.len==0:
   *err="link_headers_require_c_sources"
   return false
@@ -289,7 +300,7 @@ _permits_c(policy const *pkg_policy.Policy) bool:
 
 // Validate every active edge and grant before the first pkg-config invocation.
 _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str,
- allow_direct bool=false,verified ?const *VerifiedLock=none) bool uses io alloc mem:
+ allow_direct bool=false,verified ?const *VerifiedLock=none,sites ?*Vec<LinkSite> =none) bool uses io alloc mem:
  win=source_path.on_windows()
  mf=_owner(sp,load.discover_manifest(sp,source_path.directory(sp,file,win),win))
  if mf.err.len>0 { *err=mf.err;return false}
@@ -339,15 +350,28 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
    manifest=&text,snapshots=snapshots,live_checkout=&checkout,allow_vendor=true)
   if dir.len==0: return false
   spec=new_spec()
-  if !parse(sp,text,&spec,err,dir): return false
+  first=if rows=sites: rows.len else: 0
+  if !parse(sp,text,&spec,err,dir,sites): return false
   if spec.empty(): continue
-  if (policy.caps_for(pin.name)&pkg_policy.CAP_EXTERN)==0:
+  granted=(policy.caps_for(pin.name)&pkg_policy.CAP_EXTERN)!=0
+  if rows=sites:
+   name=sp.dup(pin.name)
+   for j in first..rows.len:
+    rows[j].package=name
+    rows[j].granted=granted
+   continue
+  if !granted:
    *err=join2(sp,"link_requires_extern:",pin.name)
    return false
   spec.dir=sp.dup(dir);spec.name=sp.dup(pin.name)
   spec.expected_sha=if checkout: "" else: sp.dup(pin.sha)
   specs.push(spec)
  true
+
+// Follow the same active graph as a native build without invoking pkg-config.
+pkg audit(sp *Pool,file str,mounted const []pkg_policy.Grant,sites *Vec<LinkSite>,err *str) bool uses io alloc mem:
+ use specs=vec.new<LinkSpec>()
+ _graph(sp,file,false,mounted,&specs,err,sites=sites)
 
 pkg struct Plan: specs Vec<LinkSpec>
 

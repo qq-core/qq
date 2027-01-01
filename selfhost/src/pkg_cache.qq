@@ -401,10 +401,12 @@ _manifest_text(sp *Pool,pkg_dir str,err *str) str uses io alloc mem:
  pkg_manifest.read_text(sp,tp,err)
 
 /// Resolves a package dir's `src/` safely (rejecting traversal and symlinks).
-dir_src_dir(sp *Pool,pkg_dir str,err *str,manifest ?str=none) str uses io alloc mem:
+dir_src_dir(sp *Pool,pkg_dir str,err *str,manifest ?str=none,
+ loaded ?*str=none) str uses io alloc mem:
  if !require_real_dir(sp,pkg_dir,err): return ""
  text=manifest??_manifest_text(sp,pkg_dir,err)
  if (*err).len > 0: return ""
+ if out=loaded: *out=text
  rel=pkg_manifest.project_paths(sp,text,err).src
  if (*err).len > 0: return ""
  if rel.len > 0:
