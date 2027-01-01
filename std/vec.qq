@@ -301,6 +301,9 @@ Vec<T>.sort():
  elif T.kind=="bool": sort_by_key(|p|*p)
  else: comptime_error("Vec.sort requires a str, integer, float, or bool element type")
 
+/// Find any matching index in a vector sorted in ascending order, or return none. Floats match by bit pattern.
+Vec<T>.binary_search(key T) ?uint: sort.bsearch(self[..],key)
+
 /// Sorts by string, integer, float or boolean keys in the same order as `Vec.sort`.
 /// String keys are compared before moving elements, including keys borrowed from inline fields.
 Vec<T>.sort_by_key<K>(key Fn(const *T) K uses io net) uses ..key:

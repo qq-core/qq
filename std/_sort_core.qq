@@ -32,6 +32,47 @@ pkg cmp_key<K>(a,b K) int:
   (x>y) as int-(x<y) as int
  else: comptime_error("Vec.sort_by_key requires a str, integer, float, or bool key type")
 
+/// Finds any matching index in sorted `s`, or returns `none`. Floats match by bit pattern.
+bsearch<T>(s const []T,key T) ?uint:
+ if T.is_float:
+  i=lower_bound(s,key)
+  if i<s.len&&float_key(s[i])==float_key(key): return i
+  return none
+ lo=0;hi=s.len
+ while lo<hi:
+  mid=lo+((hi-lo)>>1)
+  if T.kind=="str":
+   c=cmp_str(s[mid],key)
+   if c==0: return mid elif c<0: lo=mid+1 else: hi=mid
+  else:
+   v=s[mid];if v==key: return mid elif v<key: lo=mid+1 else: hi=mid
+ none
+
+// For a nonzero number, only a leading negative NaN can fool the lower-bound scan.
+// The upper-bound scan compares in reverse, so only a trailing positive NaN matters there.
+pkg needs_bits<T>(key,edge T) bool: key==0||key!=key||edge!=edge
+
+pkg float_bound<T>(s const []T,key T,upper bool) uint:
+ k=float_key(key);lo=0;hi=s.len
+ while lo<hi:
+  mid=lo+((hi-lo)>>1);v=float_key(s[mid])
+  if v<k||upper&&v==k: lo=mid+1 else: hi=mid
+ lo
+
+/// First index in sorted `s` at or above `key`, or `s.len`. Floats use IEEE 754 total order.
+lower_bound<T>(s const []T,key T) uint:
+ n=s.len;if n==0: return 0
+ if T.is_float:
+  if needs_bits(key,s[0]): return float_bound(s,key,false)
+ lo=0
+ while n>1:
+  h=n>>1;mid=lo+h;n-=h
+  if T.is_float: lo+=h&(0-(s[mid]<key) as uint)
+  elif T.kind=="str": lo=if cmp_str(s[mid],key)<0: mid else: lo
+  else: lo=if s[mid]<key: mid else: lo
+ if T.kind=="str": lo+((cmp_str(s[lo],key)<0) as uint)
+ else: lo+((s[lo]<key) as uint)
+
 _cmp_i32(a,b i32) int: (a>b) as int-(a<b) as int
 
 _flip_keys<I>(keys []I):

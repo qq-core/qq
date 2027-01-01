@@ -372,3 +372,12 @@ test "Vec retires nested enum payloads once per live row":
  assert(n==6)
  v.close()
  assert(n==7)
+
+test "binary search reads only the live elements of a sorted vector":
+ names=vec.from<str>(["x\xff","x\x00a","x","x\x00b","x\x00a"])
+ names.sort()
+ names.truncate(4)
+ view const *vec.Vec<str> =&names
+ i=view.binary_search("x\x00a") else trap()
+ assert((i==1||i==2)&&view.binary_search("x\x00b")==3)
+ assert(view.binary_search("x")==0&&view.binary_search("x\xff")==none&&view.binary_search("x\x00")==none)
