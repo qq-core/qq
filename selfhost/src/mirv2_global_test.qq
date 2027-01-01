@@ -71,7 +71,11 @@ test "a constant array read keeps the checked index call and only registers live
  src=r"const UNUSED bool[1]=[true]
 const KEYS byte[3]=[10,42,30]
 pick() u32: 1
-main() int: KEYS[pick()] as int
+main() int:
+ target=KEYS[pick()]
+ for x in KEYS:
+  if x==target: return x as int
+ 0
 "
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="tables.qq" =src})
@@ -90,9 +94,10 @@ main() int: KEYS[pick()] as int
   if ins.op!=ir.TABLE_LOAD: continue
   reads++
   index=body.code[ins.y]
-  assert(ins.x==1&&ins.ty==types.U8&&ins.loc.line==4)
-  assert(index.op==ir.INT_CAST&&index.ty==types.U64&&body.code[index.x].op==ir.CALL)
- assert(reads==1)
+  assert(ins.x==1&&ins.ty==types.U8&&index.ty==types.U64)
+  if reads==1: assert(ins.loc.line==5&&index.op==ir.INT_CAST&&body.code[index.x].op==ir.CALL)
+  else: assert(ins.loc.line==6&&index.op==ir.LOAD)
+ assert(reads==2)
  sm.const_arrs[1].len=2
  use stale=ir.Mir{}
  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&stale))

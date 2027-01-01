@@ -32,14 +32,18 @@ pkg tables(sm const *Sema,live const []bool,table *Signatures) bool uses alloc:
  true
 
 pkg table_load(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ if ex.flag||ex.b==NO: return none
+ index=mirv2_bridge_array.bound(b,ex.b,loc) else: return none
+ table_read(b,ex.a,index,ty,loc)
+
+pkg table_read(b *Builder,eid,index uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
  sm=b.sm
- ex=sm.ctx.exprs[eid]
- base=sm.einfo[ex.a]
- if ex.flag||ex.b==NO||base.fallible||base.rk!=tys.RK_CONST_ARR: return none
- if drop_plan.has_temp(sm,ex.a)||drop_plan.expr_acts(sm,ex.a).1!=0: return none
+ base=sm.einfo[eid]
+ if base.fallible||base.rk!=tys.RK_CONST_ARR: return none
+ if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  row=b.declarations.table(base.r1) else: return none
  if row.element!=ty||source_table(sm,base.r1)!=row||sm.const_arrs[base.r1].ty!=base.ty: return none
- index=mirv2_bridge_array.bound(b,ex.b,loc) else: return none
  b.m.add(ir.Inst{op=ir.TABLE_LOAD =ty x=base.r1 y=index =loc})
 
 pkg load(b *Builder,id uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:

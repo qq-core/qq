@@ -44,6 +44,17 @@ sum(first u16) int:
 
 main() int: sum(9)+("qq".len as int)
 """, 24, 2, None, None
+    yield "table_iteration", """const STEPS i16[5]=[-3,7,20,9,15]
+
+score(min i16) int:
+ n int=0
+ for i,value in STEPS if value>min:
+  if i==3: continue
+  n+=value as int
+ n
+
+main() int: score(0)
+""", 42, 2, None, None
     yield "array_iteration", """struct Box: items u16[4]
 
 yes(i uint,n u16) bool: i<4 && n>2
