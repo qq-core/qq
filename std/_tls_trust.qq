@@ -359,3 +359,9 @@ test "CA directories ignore unindexed files, revocation lists and extra certific
  fs.write_all(valid.as_str(),annotated.as_str())?
  loaded=read_bundle(dir.as_str())?
  assert(loaded.len==pem.len+1&&loaded.as_str()[..pem.len]==pem)
+ // Use different line endings to distinguish the two indexed entries.
+ other=str.replace_all(pem,"\n","\r\n")
+ fs.write_all(multi.as_str(),other.as_str())?
+ reloaded=read_bundle(dir.as_str())?
+ assert(reloaded.len==pem.len+other.len+2)
+ assert(str.contains(reloaded.as_str(),pem)&&str.contains(reloaded.as_str(),other.as_str()))
