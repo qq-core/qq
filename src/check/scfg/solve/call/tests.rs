@@ -304,3 +304,30 @@ f() uint:
         assert!(out.iter().all(|d| d.kind == DIAG_ALIAS_MUT));
     }
 }
+
+#[test]
+fn copied_read_cycles() {
+    let mut cfg = Scfg::default();
+    let span = |start| ScfgSpan { start, line: start, ..ScfgSpan::default() };
+    let copy = |dst, src, at| ScfgOp { kind: SC_COPY, dst, src, place: src, span: span(at), ..ScfgOp::default() };
+    for root in [0, 1, 2, 0] {
+        cfg.places.push(ScfgPlace { root, root_kind: SC_ROOT_TEMP, ..ScfgPlace::default() });
+    }
+    let read = |pid, at| Diag {
+        owner: place_key(&cfg, 0),
+        ..diag(DIAG_VIEW_MUT, &cfg, place_key(&cfg, pid), span(at), span(1), span(2))
+    };
+    let (a, b, c, alias) = (read(0, 3), read(1, 4), read(2, 5), read(3, 6));
+    // Two identifiers for one temporary must not justify dropping either read.
+    cfg.ops = vec![copy(0, 3, 6), copy(3, 0, 3)];
+    let mut rows = vec![a.clone(), alias.clone()];
+    loans::group_reports(&cfg, &mut rows);
+    assert_eq!(rows, [a.clone(), alias]);
+
+    // A join can precede its inputs. A copy chain must end at a surviving site.
+    cfg.ops = vec![copy(0, 1, 4), copy(1, 2, 5), copy(2, 0, 3)];
+    for mut rows in [vec![a.clone(), b.clone(), c.clone()], vec![c.clone(), b, a]] {
+        loans::group_reports(&cfg, &mut rows);
+        assert_eq!(rows.as_slice(), std::slice::from_ref(&c));
+    }
+}

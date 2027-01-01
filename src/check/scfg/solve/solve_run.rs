@@ -390,7 +390,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
         res.saturated |= st.saturated;
     }
     call::cell_reads(c, cfg, &mut res.diags);
-    if !c.format_views.is_empty() { call::loans::format_reports(&mut res.diags); }
+    if res.diags.len() > 1 { call::loans::group_reports(cfg, &mut res.diags); }
     if res.saturated { res.diags.clear(); res.widened = true; res.converged = false; }
     res
 }

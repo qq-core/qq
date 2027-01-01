@@ -112,7 +112,50 @@ f(outer []uint) uses alloc:
   for _ in fresh(b.as_str(),
    saved
   ): b.push("!")
-""", [(7, 3), (7, 12), (8, 4)]
+""", [(7, 3), (8, 4)]
+    yield "named_operands", "E130", """import std/str
+pair(a,b str) uint: a.len+b.len
+f() uses alloc:
+ b=str.buf_from("x")
+ saved=b.as_str()
+ b.push("!")
+ _=pair(
+  b=saved, a=saved
+ )
+""", [(8, 5), (8, 14)]
+    # The result of a match can be checked before the arms that supplied it.
+    yield "match_operand", "E130", """import std/str
+read(s str) uint: s.len
+f(c bool) uses alloc:
+ b=str.buf_from("x")
+ saved=b.as_str()
+ b.push("m")
+ _=read(
+  (match c {true: (
+   saved
+  ), _: (
+   saved
+  )})
+ )
+ _=saved.len
+""", [(9, 4), (11, 4), (14, 4)]
+    # The first argument still conflicts with the write. The last reads the changed view.
+    mixed = """import std/str
+take(x str,n uint,y str) uint: x.len+n+y.len
+grow(b *str.Buf) uint uses alloc:
+ b.push("!")
+ 0
+f() uses alloc:
+ b=str.buf_from("x")
+ saved=b.as_str()
+ _=take(
+  saved,
+  grow(&b),
+  saved
+ )
+"""
+    yield "argument_write", "E130", mixed, [(12, 3)]
+    yield "argument_borrow", "E132", mixed, [(9, 4)]
     yield "thread_calls", "E134", """import std/os
 import std/par
 

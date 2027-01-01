@@ -142,9 +142,8 @@ Ticket.take(replacement *mem.Uninit<T>) T uses mem:
  out
 f(ticket *Ticket<{ty}>, replacement *mem.Uninit<{ty}>) {ty} uses mem: ticket.take(replacement)
 """
-    for ty, sites in (("str.Buf", []), ("*byte", [
-        ("E130", (7, 2), (5, 6), (6, 2)), ("E130", (4, 1), (5, 6), (6, 2))
-    ])):
+    # The implicit return repeats the read of out at the function declaration.
+    for ty, sites in (("str.Buf", []), ("*byte", [("E130", (7, 2), (5, 6), (6, 2))])):
         name = "owned" if ty == "str.Buf" else "borrowed"
         yield "uninit_pointer_take_" + name, uninit_pointer_take_result.format(ty=ty), sites
 

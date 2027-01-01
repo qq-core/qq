@@ -363,7 +363,7 @@ _replay_return(cfg const *Scfg,term uint) bool:
 
 _finish(sm *Sema,cfg const *Scfg,res *ScfgSolveRes) uses alloc mem:
  scfg_call_util.cell_reads(sm,cfg,&res.diags)
- if sm.drops.cutover: scfg_call_loans.format_reports(&res.diags)
+ scfg_call_loans.group_reports(cfg,&res.diags,sm.drops.cutover)
  if res.saturated {res.diags.clear();res.widened=true;res.converged=false}
 
 pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
