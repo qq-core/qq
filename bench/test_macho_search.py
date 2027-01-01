@@ -18,10 +18,10 @@ main() int uses mem:
 
 
 def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, identity=1,
-          weak=False, umbrella=False, extra=(), split=False):
+          weak=False, umbrella=False, extra=(), split=False, split_id=False):
     """Build a directory with one trie edge and separate instruction and export ranges."""
     text = 0x4000
-    start = 0x400
+    start = 0x2000 if split_id else 0x400
     name = install.encode() + b"\0"
     size = (24 + len(name) + 7) & ~7
     commands = [
@@ -31,6 +31,9 @@ def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, id
         pack("<II16s4Q4I", 25, 152, b"__TEXT", 0, text, 0, text, 5, 5, 1, 0)
         + pack("<16s16sQQ8I", b"__text", b"__TEXT", start, 4, start, 2, 0, 0, 0x80000400, 0, 0, 0),
     ]
+    if split_id:
+        # Put the install name at slice offset 4112, spanning the first command window.
+        commands.insert(0, pack("<III4044s", 0x8000001C, 4056, 12, b"@loader_path/Frameworks"))
     commands.extend(extra)
     if umbrella:
         commands.append(pack("<6I24s", 0x8000001F, 48, 24, 0, 0, 0, b"@rpath/libleaf.dylib"))
@@ -98,6 +101,9 @@ def check_search(qq, work, tools, inspect, verify):
 
     original = build("thin-and-fat", options)
     library = later / first.name
+    dylib(library, "orchard_score", orchard, old=True, fat=True, split_id=True)
+    if original != build("split-install-name", options):
+        raise RuntimeError("moving the install name across command windows changed the client")
     dylib(library, "orchard_score", orchard, old=True, fat=True, split=True)
     if original != build("split-terminal", options):
         raise RuntimeError("moving an export across pages changed the client")

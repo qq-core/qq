@@ -9,6 +9,7 @@ pkg enum Kind: missing,code,data,reexport,weak
 pkg struct Reader:
  slice,linkedit,trie Span
  base,slot,next uint
+ command_off,command_end uint
  pages uint[8]
  text,reexports,sibling_path bool
  required Vec<str>
@@ -47,48 +48,64 @@ _select(f const *fs.File) Span!other_machine|bad_dylib uses io:
   return Span{=off =len}
  fail other_machine
 
-Reader._read(f const *fs.File,pos uint,buf bytes) !bad_dylib uses io:
- _fits(slice.len,pos,buf.len) else bad_dylib
- f.pread_exact(buf,slice.off+pos) !_: fail bad_dylib
+// Load commands precede export lookups, so both can share one buffer.
+// A short read only needs to cover the requested field.
+Reader._command(f const *fs.File,pos,size uint) str!bad_dylib uses io alloc:
+ size<=4096&&_fits(command_end,pos,size) else bad_dylib
+ if pos<command_off||!_fits(cache.len,pos-command_off,size):
+  left=command_end-pos
+  n=if left<4096: left else: 4096
+  cache.grow_zeros(n)
+  got=f.pread(cache[..n],slice.off+pos) !read {
+   n>size else bad_dylib
+   0
+  }
+  if got<size:
+   f.pread_exact(cache[..][got..size],slice.off+pos+got) !_: fail bad_dylib
+   got=size
+  cache.truncate(got)
+  command_off=pos
+ start=pos-command_off
+ cache[start..start+size] as str
 
-Reader._segment(f const *fs.File,pos,size,header uint) !bad_dylib uses io alloc:
- raw byte[80]
+Reader._segment(f const *fs.File,pos,size uint) !bad_dylib uses io alloc:
  size>=72 else bad_dylib
- _read(f,pos,raw[..72])?
- va=read_u64_le(raw[..],24);mem=read_u64_le(raw[..],32)
- off=read_u64_le(raw[..],40);len=read_u64_le(raw[..],48)
- count=read_u32_le(raw[..],64)
+ raw=_command(f,pos,72)?
+ va=read_u64_le(raw,24);mem=read_u64_le(raw,32)
+ off=read_u64_le(raw,40);len=read_u64_le(raw,48)
+ count=read_u32_le(raw,64)
  size==72+count*80&&len<=mem&&_fits(slice.len,off,len)&&_fits(0xffff_ffff_ffff_ffff,va,mem) else bad_dylib
- if raw[8..19] as str=="__LINKEDIT\0":
+ executable=(read_u32_le(raw,60)&4)!=0
+ if raw[8..19]=="__LINKEDIT\0":
   linkedit.len==0&&len!=0 else bad_dylib
   linkedit=Span{=off =len}
  if off==0&&len!=0:
-  !text&&len>=header else bad_dylib
+  !text&&len>=command_end else bad_dylib
   text=true;base=va
- if (read_u32_le(raw[..],60)&4)==0: return
+ if !executable: return
  for i..count:
-  _read(f,pos+72+80*i,raw[..])?
-  flags=read_u32_le(raw[..],64)
+  row=_command(f,pos+72+80*i,80)?
+  flags=read_u32_le(row,64)
   if (flags&0x80000400)==0: continue
-  addr=read_u64_le(raw[..],32);n=read_u64_le(raw[..],40)
-  section=read_u32_le(raw[..],48)
+  addr=read_u64_le(row,32);n=read_u64_le(row,40)
+  section=read_u32_le(row,48)
   addr>=va&&_fits(len,addr-va,n)&&section==off+(addr-va) else bad_dylib
-  section>=header||n==0 else bad_dylib
+  section>=command_end||n==0 else bad_dylib
   code.push(Span{addr,n})
 
 Reader._path(sp *pool.Pool,f const *fs.File,pos,size,kind uint) Install!bad_dylib uses io alloc:
- cmd byte[24]
  header=if kind==0x8000001c: 12 else: 24
  size>header else bad_dylib
- _read(f,pos,cmd[..header])?
- at=read_u32_le(cmd[..],8)
+ cmd=_command(f,pos,header)?
+ at=read_u32_le(cmd,8)
  at>=header&&at<size else bad_dylib
- raw byte[1024]
- n=if size-at<raw.len: size-at else: raw.len
- _read(f,pos+at,raw[..n])?
- end=str.index_of_byte(raw[..n] as str,0) else: fail bad_dylib
+ id=Install{}
+ if kind==0xd {id.current=read_u32_le(cmd,16);id.compat=read_u32_le(cmd,20)}
+ n=if size-at<1024: size-at else: 1024
+ raw=_command(f,pos+at,n)?
+ end=str.index_of_byte(raw,0) else: fail bad_dylib
  end!=0 else bad_dylib
- name=raw[..end] as str
+ name=raw[..end]
  if kind==0x8000001c:
   // A provider may have private search directories before the executable fallback.
   if name in "@loader_path","@loader_path/","@executable_path","@executable_path/": sibling_path=true
@@ -97,27 +114,28 @@ Reader._path(sp *pool.Pool,f const *fs.File,pos,size,kind uint) Install!bad_dyli
   if !sibling_path&&str.starts_with(name,"@rpath/")&&str.ends_with(name,".dylib")&&c_link.valid_link_lib(name[7..]):
    required.push(sp.dup(name))
   return Install{}
- Install{path=sp.dup(name) current=read_u32_le(cmd[..],16) compat=read_u32_le(cmd[..],20)}
+ id.path=sp.dup(name)
+ id
 
 pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib uses io alloc:
  slice=_select(f)?
  hdr byte[32]
- _read(f,0,hdr[..])?
+ f.pread_exact(hdr[..],slice.off) !_: fail bad_dylib
  read_u32_le(hdr[..],0)==0xfeedfacf&&read_u32_le(hdr[..],12)==6 else bad_dylib
  if !_arm(read_u32_le(hdr[..],4),read_u32_le(hdr[..],8)):
   slice.off==0 else bad_dylib
   fail other_machine
  n=read_u32_le(hdr[..],16);end=32+read_u32_le(hdr[..],20)
  32+8*n<=end&&end<=slice.len else bad_dylib
+ command_end=end
  id=Install{};pos=32;exports=false
  mac=false;platform=false;uuid=false
  for _i..n:
-  _fits(end,pos,8) else bad_dylib
-  _read(f,pos,hdr[..8])?
-  cmd=read_u32_le(hdr[..],0);size=read_u32_le(hdr[..],4)
+  command=_command(f,pos,8)?
+  cmd=read_u32_le(command,0);size=read_u32_le(command,4)
   size>=8&&(size&7)==0&&_fits(end,pos,size) else bad_dylib
   match cmd:
-   0x19: _segment(f,pos,size,end)?
+   0x19: _segment(f,pos,size)?
    0xd:
     id.path.len==0 else bad_dylib
     item=_path(sp,f,pos,size,cmd)?
@@ -127,14 +145,14 @@ pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib 
     _path(sp,f,pos,size,cmd)?
    0x1b:
     !uuid&&size==24 else bad_dylib
-    _read(f,pos+8,hdr[..16])?
-    uuid=true;id.uuid0=read_u64_le(hdr[..],0);id.uuid1=read_u64_le(hdr[..],8)
+    fields=_command(f,pos+8,16)?
+    uuid=true;id.uuid0=read_u64_le(fields,0);id.uuid1=read_u64_le(fields,8)
    0x32:
     size>=24 else bad_dylib
-    _read(f,pos+8,hdr[..16])?
-    size==24+8*read_u32_le(hdr[..],12) else bad_dylib
+    fields=_command(f,pos+8,16)?
+    size==24+8*read_u32_le(fields,12) else bad_dylib
     platform=true
-    if read_u32_le(hdr[..],0)==1: mac=true
+    if read_u32_le(fields,0)==1: mac=true
    0x24|0x25|0x2f|0x30:
     size==16 else bad_dylib
     platform=true
@@ -142,8 +160,8 @@ pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib 
    0x22|0x80000022|0x80000033:
     offset=if cmd==0x80000033: 8 else: 40
     !exports&&size==offset+8 else bad_dylib
-    _read(f,pos+offset,hdr[..8])?
-    trie=Span{read_u32_le(hdr[..],0),read_u32_le(hdr[..],4)}
+    fields=_command(f,pos+offset,8)?
+    trie=Span{read_u32_le(fields,0),read_u32_le(fields,4)}
     exports=true
    _: {}
   pos+=size
