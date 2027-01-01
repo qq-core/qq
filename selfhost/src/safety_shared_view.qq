@@ -78,11 +78,18 @@ _sibling(sc *SCtx,st *State,id uint,address bool) (uint,uint) uses alloc:
  sm=sc.sm;ty=sm.einfo[id].ty
  if owner==NO||ty==NO||ty==T_ERR: return (NO,0)
  if !address: return if safety_util.is_send_ty0(sm,ty): (owner,field) else: (NO,0)
+ if independent(sm,ty): (owner,field) else: (NO,0)
+
+// A mutable address can reach handles nested in aggregate storage.
+pkg independent(sm *Sema,ty uint) bool uses alloc:
  use seen=vec.new<uint>()
- if !safety_util.is_send_ty(sm,ty,&seen): return (NO,0)
+ if !safety_util.is_send_ty(sm,ty,&seen): return false
  for t in seen:
-  if sm.tys[t].kind==K_STRUCT&&_shared(sm,sm.tys[t].a): return (NO,0)
- (owner,field)
+  if handle(sm,t): return false
+ true
+
+pkg handle(sm *Sema,ty uint) bool:
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&_shared(sm,sm.tys[ty].a)
 
 // Address arguments must also preserve backing and stay within the call.
 _address(sc *SCtx,st *State,id,f uint) (uint,uint) uses alloc:

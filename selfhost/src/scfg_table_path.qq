@@ -3,6 +3,8 @@ import ast.*
 import tys.*
 import scfg_ir.*
 import scfg_state.*
+import scfg_alias;import scfg_call_util;import scfg_element_address
+import safety_shared_view
 
 pkg string_vector(sm *Sema,base uint) bool:
  if base>=sm.einfo.len: return false
@@ -87,3 +89,37 @@ pkg disjoint_fields(sm *Sema,left,right uint,indexed bool=false) bool uses alloc
   if sm.einfo[x.leaf].r2!=sm.einfo[y.leaf].r2: return true
   x.leaf=field_base(sm,x.leaf);y.leaf=field_base(sm,y.leaf)
  false
+
+// An indexed key ends at its array. Only the call that produced this
+// view can identify a handle selected inside the element.
+_handle_call(sm *Sema,cfg const *Scfg,op ScfgOp,key uint) bool:
+ if op.kind!=SC_CALL||place_key(cfg,op.place)!=key||!pointer_expr(sm,op.origin_expr): return false
+ recv=scfg_call_util.call_receiver_expr(sm,op)
+ recv<sm.einfo.len&&safety_shared_view.handle(sm,sm.einfo[recv].ty)
+
+_indexed_view(sm *Sema,cfg const *Scfg,st const *ScfgState,read,key uint) bool:
+ slot=NO
+ if sm.ctx.exprs[read].kind==EK_CALL:
+  i=previous_result(cfg,read,st.current_op) else return false
+  op=cfg.ops[i]
+  if _handle_call(sm,cfg,op,key): return true
+  slot=place_key(cfg,op.dst)
+ else: slot=scfg_alias.expr_place_key(sm,cfg.fn_id,read)
+ if slot==NO: return false
+ for d in st.deps:
+  if d.place!=slot||d.target!=key||!dep_physical(d): continue
+  for op in cfg.ops:
+   if op.span==d.origin&&_handle_call(sm,cfg,op,key): return true
+ false
+
+// Either argument may be a saved pointer. A sibling's mutable address
+// can reach the backing of a handle even when the fields are distinct.
+pkg shared(sm *Sema,cfg const *Scfg,st const *ScfgState,left,lk,right,rk uint,first bool) bool uses alloc:
+ read,key,write=if first: (right,rk,left) else: (left,lk,right)
+ if !pointer_expr(sm,read)||!sm.tys[sm.einfo[read].ty].flag||!pointer_expr(sm,write): return false
+ ty=sm.tys[sm.einfo[write].ty].a
+ if ty>=sm.tys.len||!is_owns_ty(sm,ty)||key_field_tag(key)==0||saturated_path(key): return false
+ origin=scfg_element_address.owner_type(sm,cfg,key)
+ if !safety_shared_view.handle(sm,origin):
+  if origin>=sm.tys.len||sm.tys[origin].kind!=K_ARRAY||!_indexed_view(sm,cfg,st,read,key): return false
+ !safety_shared_view.independent(sm,ty)

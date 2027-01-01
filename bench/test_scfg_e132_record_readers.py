@@ -46,6 +46,39 @@ f(t *Table) bool:
     ):
         yield "reader_" + name, walker.replace("uint: p.part.n", "uint: " + body), True
 
+    head = """import std/par
+struct Reading: level int
+struct Boxed<T>: value T
+struct Pair:
+ current par.Shared<Reading>
+ other Boxed<par.Shared<Reading>>
+combine(p const *Reading, q *Boxed<par.Shared<Reading>>) int: p.level+q.value.as_ref().level
+read(row Pair) int uses alloc sync:
+"""
+    saved = " view=row.current.as_ref()\n combine(view,&row.other)\n"
+    inline = " combine(q=&row.other,p=row.current.as_ref())\n"
+    yield "shared_saved", head + saved, True
+    yield "shared_inline_named", head + inline, True
+    both = " dst=&row.other\n view=row.current.as_ref()\n combine(view,dst)\n"
+    yield "shared_saved_pair", head + both, True
+    pair = head.replace("read(row Pair)", "read(row,peer Pair)")
+    yield "shared_different", pair + both.replace("&row.", "&peer."), False
+    yield "shared_const", head.replace("q *", "q const *") + saved, False
+    scalar = head.replace("Boxed<par.Shared<Reading>>", "Boxed<Reading>").replace("value.as_ref()", "value")
+    yield "shared_scalar", scalar + inline, False
+    indexed = head.replace("struct Pair:", "struct Item: sample par.Shared<Reading>, own Reading\nstruct Pair:")
+    indexed = indexed.replace(" current par.Shared<Reading>", " current Item[2]")
+    tail = " result=combine(view,&row.other)\n _=row.current[1].sample.as_ref().level\n result\n"
+    for label, read, want in [
+        ("handle", "row.current[0].sample.as_ref()", [("E132", 11, 9)]),
+        ("inline", "&row.current[0].own", []),
+    ]:
+        sample = indexed + f" view={read}\n"
+        yield "shared_indexed_" + label, sample + tail, want
+        helper = "forward(x const *Reading) const *Reading: x\n"
+        relayed = tail.replace("combine(view,", "combine(forward(view),")
+        yield "shared_forwarded_" + label, sample + relayed + helper, want
+
     borrowed = """struct View: data str,n uint
 struct Reader: n uint
 Reader.read(p,q const *View) uint: p.n+(q.data[0] as uint)

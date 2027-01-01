@@ -1,8 +1,6 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
-import scfg_call_inputs
-import scfg_call_bindings
-import scfg_alias_slot
-import scfg_alias_text
+import scfg_call_inputs;import scfg_call_bindings
+import scfg_alias_slot;import scfg_alias_text;import scfg_table_path
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
@@ -178,7 +176,9 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
        if left!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,left,true): continue
        right=scfg_alias_read_fields.mask(sm,sum,fields_call,b.expr,b.group,a.expr,a.group,true)
        if right!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,right,false): continue
-   if !hit: continue
+   if !hit:
+    if a.write==b.write||key_root_only(a.key)!=key_root_only(b.key): continue
+    if !scfg_table_path.shared(sm,cfg,st,a.expr,a.key,b.expr,b.key,a.write): continue
    if a.expr==NO&&b.expr==NO&&!a.direct&&!b.direct: continue
    if a.expr!=NO&&b.expr!=NO:
     if read!=NO&&a.write!=b.write&&verified!=0:
