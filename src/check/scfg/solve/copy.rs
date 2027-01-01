@@ -238,14 +238,23 @@ fn field(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp, key
     let indexed = matches!(c.program.arena.get_expr(base).0, Expr::Index { .. });
     let base_key = alias::expr_key(c, cfg, base, 0);
     let mut incoming = None;
-    let mut copy = Vec::new();
+    let record = expr_ty(c, op.origin_expr).is_some_and(|t| matches!(c.types.get(t), Ty::Struct(_)));
+    // A field store can leave a record with child loans and no loan on the record itself.
+    let mut copy = if record && !pointer && projected != u64::MAX && projected != src {
+        st.copied_deps(dst, projected, true)
+    } else { Vec::new() };
     for d in &st.deps {
         if sibling || d.place != src { continue; }
         if !d.physical() { copy.push(Dep { place: dst, ..*d }); continue; }
         if !indexed && (pointer || (base_key != u64::MAX && d.target == base_key)) {
             let target = compose_field(d.target, index);
             let start = copy.len();
-            copy.extend(st.deps.iter().copied().filter(|child| child.place == target && child.target != dst));
+            if record && d.address && d.generation == 0 {
+                record_deps(st, dst, target, d.conditional, &mut copy);
+            } else {
+                copy.extend(st.deps.iter().filter(|child| child.place == target && child.target != dst)
+                    .map(|child| Dep { place: dst, ..*child }));
+            }
             if copy.len() != start { continue; }
             // Keep a retained root intact unless its address supplied an explicit loan.
             if !d.address && d.target != base_key && d.target == root_only(d.target)
@@ -268,14 +277,24 @@ fn field(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp, key
     if !take && copy.is_empty() && projected != u64::MAX && anchor(c, facts, op.origin_expr, projected) {
         add_anchor(st, dst, projected, op.span);
     } else {
-        for d in copy { let _ = add_dep(st, Dep { place: dst, ..d }); }
+        for d in copy { let _ = add_dep(st, d); }
     }
+}
+
+// A join can supply multiple addresses. Each contributes its own conditional subtree.
+fn record_deps(st: &State, dst: u64, src: u64, conditional: bool, out: &mut Vec<Dep>) {
+    let uncertain = conditional || src & (1 << 52) != 0;
+    out.extend(st.copied_deps(dst, src, true).into_iter().map(|mut d| {
+        d.conditional |= uncertain;
+        d
+    }));
 }
 
 fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: u64, exact: bool) {
     let mut copy = Vec::new();
     let mut found = false;
     let ty = expr_ty(c, op.origin_expr);
+    let record = ty.is_some_and(|t| matches!(c.types.get(t), Ty::Struct(_)));
     let pointer_value = ty.is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }));
     for d in &st.deps {
         if d.place != src { continue; }
@@ -283,10 +302,15 @@ fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: 
         found = true;
         let start = copy.len();
         let precise = exact && d.address && !d.conditional && d.generation == 0 && d.target & (1 << 52) == 0;
+        if exact && record && d.address && d.generation == 0 {
+            record_deps(st, dst, d.target, d.conditional, &mut copy);
+            if copy.len() != start { continue; }
+        }
         copy.extend(st.deps.iter().copied().filter(|child| child.target != dst && if !pointer_value || precise {
             child.place == d.target
         } else { root_only(child.place) == root_only(d.target) })
-            .map(|child| if !pointer_value { child } else { Dep {
+            .map(|child| if !pointer_value { Dep { place: dst, ..child } } else { Dep {
+                place: dst,
                 target: if precise { child.target } else { child.target | (1 << 52) },
                 generation: child.generation.max(d.generation), reset_op: child.reset_from(*d),
                 conditional: child.conditional || d.conditional || !precise, ..child
@@ -300,7 +324,7 @@ fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: 
     }
     if found {
         st.clear_deps(dst);
-        for d in copy { let _ = add_dep(st, Dep { place: dst, ..d }); }
+        for d in copy { let _ = add_dep(st, d); }
     } else { st.copy_deps(dst, src); }
 }
 

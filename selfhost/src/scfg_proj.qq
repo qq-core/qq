@@ -1,4 +1,5 @@
 /// Borrow and projected-assignment transfers for the Safety CFG solver.
+import scfg_inputs
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
 import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*
 import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
@@ -228,11 +229,10 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
     if op.aux==0&&ek==EK_LAMBDA:
      st.clear_deps_of(dk)
      scfg_capture.bind(st,dk,op.span)
-    use copied=vec.new<ScfgDep>(); st.collect_copied(dk, tk, true, &copied)
-    for ci..copied.len:
-     d=copied[ci]
-     if !scfg_capture.marker(d): _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail)
     if !st.saturated: fields=op.target
+    fields=scfg_inputs.retain(sm,cfg,st,sum,dk,tk,fields)
+    for i..st.deps.len:
+     if st.deps[i].place==dk&&st.deps[i].target==tk: st.deps[i].gen=0
    if fields==0||st.deps.len+popcnt(fields)>SC_DEP_LIMIT: _=st.add_dep(dk,tk,0,op.span,op.flags,addr_fl)
    else:
     while fields!=0:

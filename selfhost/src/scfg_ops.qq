@@ -390,20 +390,30 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
   base_pk=expr_place_key(sm, cfg.fn_id, oex.a)
   checked=false; incoming=false
   use tmp=vec.new<ScfgDep>()
+  record=oei.ty<sm.tys.len&&sm.tys[oei.ty].kind==K_STRUCT
+  if record&&!base_is_ptr&&pk0!=NO&&pk0!=sk: st.collect_copied(dk,pk0,true,&tmp)
   for i..st.deps.len:
    d=st.deps[i]
    if sibling || d.place!=sk: continue
-   if !dep_physical(d) { tmp.push(d); continue }
+   if !dep_physical(d):
+    d.place=dk
+    tmp.push(d)
+    continue
    if !base_is_idx && (base_is_ptr || (base_pk!=NO && d.target==base_pk)):
     if (d.flags & SC_FLAG_PREFIX)!=0:
      d.place=dk;d.origin=op.span
      tmp.push(d)
      continue
-    fk=compose_field_key(d.target, fidx); found=false
-    for j..st.deps.len:
-     d2=st.deps[j]
-     if d2.place==fk && d2.target!=dk { tmp.push(d2); found=true }
-    if found: continue
+    fk=compose_field_key(d.target,fidx)
+    start=tmp.len
+    if record&&(d.flags & 1)!=0&&d.gen==0: scfg_ptr_copy.record_deps(st,dk,fk,d,&tmp)
+    else:
+     for d2 in st.deps:
+      if d2.place==fk&&d2.target!=dk:
+       child=d2
+       child.place=dk
+       tmp.push(child)
+    if tmp.len!=start: continue
     // Keep a retained root intact unless its address supplied an explicit loan.
     backing=(d.flags & 1)==0 && d.target!=base_pk && d.target==key_root_only(d.target)
     backing=backing && (key_root_kind(d.target)==SC_ROOT_LOCAL || (key_root_kind(d.target)==SC_ROOT_PARAM && !st.is_addressed(d.target)))
@@ -422,7 +432,7 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
   elif tmp.len==0 && oei.ty<sm.tys.len && sm.tys[oei.ty].kind==K_PTR && _is_owning_expr(sm,oex.a):
    _anchor_owner(sm,cfg,st,oex.a,dk,sk,op.span)
   else:
-   for i..tmp.len { d=tmp[i]; _=st.add_dep(dk, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
+   for d in tmp: _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
   return
  if oex.kind==EK_DEREF:
   scfg_ptr_copy.deref_load(sm,st,op,dk,sk);return

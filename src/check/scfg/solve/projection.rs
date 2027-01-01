@@ -2,6 +2,8 @@
 use super::*;
 #[path = "projection/close.rs"]
 mod close_transfer;
+#[path = "projection/capture.rs"]
+mod capture_transfer;
 pub(in crate::check::scfg) use close_transfer::fixed_close_owner;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn close(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: u64, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
@@ -275,13 +277,29 @@ pub(super) fn borrow(
         }
         if !found { let _ = add_dep(st, Dep { place: dk, target: tk, origin: op.span, kind: op.flags, address: direct_address, ..Dep::default() }); }
     } else if op.subkind == 3 || matches!(expression, Some(Expr::Lambda { .. })) {
+        let mut fields = 0;
         if op.subkind == 3 {
-            if op.aux == 0 && matches!(expression, Some(Expr::Lambda { .. })) { capture::bind(st, dk, op.span); }
-            let copy = st.copied_deps(dk, tk, true);
-            for dep in copy { if !capture::marker(&dep) { let _ = add_dep(st, dep); } }
-            for d in &mut st.deps { if d.place == dk && d.target == tk { d.generation = 0; d.reset_op = 0; } }
+            if op.aux == 0 && matches!(expression, Some(Expr::Lambda { .. })) {
+                st.clear_deps(dk);
+                capture::bind(st, dk, op.span);
+            }
+            if !st.saturated { fields = u64::from(op.target) | (u64::from(op.target2) << 32); }
+            fields = capture_transfer::retain(c, cfg, st, sum, dk, tk, fields);
+            for d in &mut st.deps {
+                if d.place == dk && d.target == tk { d.generation = 0; d.reset_op = 0; }
+            }
         }
-        let _ = add_dep(st, Dep { place: dk, target: tk, origin: op.span, kind: op.flags, address: direct_address, ..Dep::default() });
+        let loan = Dep { place: dk, target: tk, origin: op.span, kind: op.flags,
+            address: direct_address, ..Dep::default() };
+        if fields == 0 || st.deps.len() + fields.count_ones() as usize > MAX_DEPENDENCIES {
+            let _ = add_dep(st, loan);
+        } else {
+            while fields != 0 {
+                let target = compose_field(tk, u64::from(fields.trailing_zeros()));
+                let _ = add_dep(st, Dep { target, ..loan });
+                fields &= fields - 1;
+            }
+        }
     } else if op.subkind == 0 && expression.is_some_and(|e| view_table(c, e, op.origin_expr)) {
         st.clear_deps(dk);
         borrow_table(st, dk, tk, op.span);

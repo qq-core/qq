@@ -17,6 +17,7 @@ use write::nested_mutations;
 mod slot;
 use slot::{distinct_slots, indexed_slot};
 use operand::AliasPlace;
+pub(super) use read_fields::capture_fields;
 
 fn ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {
     matches!(c.types.get(ty), Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Str | Ty::Bytes | Ty::Array { .. })

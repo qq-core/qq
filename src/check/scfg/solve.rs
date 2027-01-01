@@ -47,6 +47,23 @@ struct Dep {
     place: u64, target: u64, generation: u8, reset_op: u32, origin: ScfgSpan, kind: u8,
     address: bool, conditional: bool, epoch: bool, carried: bool, payload: bool, storage: Option<storage::StorageRef>,
 }
+// Capture borrows have no control-flow targets. Reserve both halves for the field mask.
+pub(super) fn capture_fields(c: &Checked, cfg: &mut Scfg, sum: &Summary, facts: &Facts) {
+    if !sum.converged { return; }
+    let Some(outer) = cfg.function(c) else { return };
+    let mut captures = Vec::new();
+    for (i, op) in cfg.ops.iter().enumerate() {
+        if op.kind != SC_BORROW || op.subkind != 3 { continue; }
+        let Some(p) = cfg.places.get(op.place as usize) else { continue };
+        if p.projection_len != 0 { continue; }
+        let param = p.root_kind == SC_ROOT_PARAM && (1..=outer.params.len()).contains(&(p.root as usize));
+        if param || p.root_kind == SC_ROOT_LOCAL {
+            captures.push((i, root_key(cfg, op.place)));
+        }
+    }
+    if !captures.is_empty() { alias::capture_fields(c, cfg, sum, facts, &captures); }
+}
+
 // A slice of descriptors borrows the table and the backing of its elements separately.
 const TABLE: u8 = 4;
 const MAX_DEPENDENCIES: usize = 4_096;

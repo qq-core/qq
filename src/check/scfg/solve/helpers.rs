@@ -54,7 +54,7 @@ pub(super) fn copy_dep_place(place: u64, dst: u64, src: u64) -> Option<u64> {
     // Recover every representable suffix. Uncertain paths retain a root dependency.
     if (place | src) & (1 << 52) != 0 { return Some(dst | (1 << 52)); }
     let (mut tag, mut len) = (projected, 0);
-    let mut suffix = [0; 6];
+    let mut suffix = [0; DEEP_FIELD_LIMIT];
     while tag > source {
         if len == suffix.len() { return Some(dst | (1 << 52)); }
         suffix[len] = last_field(tag);

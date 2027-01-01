@@ -20,6 +20,7 @@ impl<'a> Walker<'a> {
         w.defer_sum = sum;
         if let Some(&ty) = c.drops.helpers.get(&sig.id) { w.cleanup_body(ty); }
         else { w.body(body); }
+        if let Some(sum) = sum { solve::capture_fields(c, &mut w.cfg, sum, facts); }
         w.cfg
     }
 

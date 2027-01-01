@@ -232,6 +232,7 @@ _expr(w *Scan,id uint,top uint=NO,store bool=false,src uint=NO,operand bool=fals
   if ex.a>=sm.ctx.exprs.len: return false
   base=sm.ctx.exprs[ex.a]
   src=if base.kind==EK_DEREF: base.a else: ex.a
+  if w.capture&&src<sm.ctx.exprs.len&&sm.ctx.exprs[src].kind==EK_DEREF: src=sm.ctx.exprs[src].a
   if _formal(w,src): return ei.rk==RK_FIELD&&_field(w,ei.r1,ei.r2)
   return _expr(w,ex.a)
  if w.capture&&k==EK_IF: return _branches(w,ex.a)
@@ -345,19 +346,28 @@ _capture_mask(sm *Sema,sum const *ScfgSum,op ScfgOp,blocked const *Vec<_Effects>
  cap=sm.caps[ei.r3+slot]
  if cap.is_self||cap.outer_cap!=NO||cap.ty>=sm.tys.len: return 0
  ty=if sm.tys[cap.ty].kind==K_PTR: sm.tys[cap.ty].a else: cap.ty
+ indirect=ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
+ if indirect: ty=sm.tys[ty].a
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||cap.outer_lid>=blocked.len: return 0
  effects=(*blocked)[cap.outer_lid]
  if effects.fields==~0||cap.ty!=ty&&effects.copied: return 0
  sid=sm.tys[ty].a
  if sid>=sm.structs.len||sm.structs[sid].is_opaque||!_body_ready(sm,ei.r1,f.par_n): return 0
  scan=Scan{=sm =sum formal=slot ty=cap.ty =sid remaining=128 capture=true}
- if !_block(&scan,f.body_s,f.body_n)||scan.fields==0||!scfg_table.independent_fields(sm,sid): return 0
- if (scan.fields & effects.fields)!=0: return 0
- scan.fields
+ if !_block(&scan,f.body_s,f.body_n)||scan.fields==0||(scan.fields & effects.fields)!=0: return 0
+ independent=scfg_table.independent_fields(sm,sid)
+ if !indirect: return if independent: scan.fields else: 0
+ // Bit 63 requests a second load. Bit 62 also requires an exact address for the selected pointer.
+ if (scan.fields & (1<<62))!=0: return 0
+ mask=scan.fields|(1<<63)
+ if independent: return mask
+ field=sm.sfields[sm.structs[sid].f_s+ctz(scan.fields)].ty
+ if (scan.fields & (scan.fields-1))==0&&field<sm.tys.len&&sm.tys[field].kind==K_PTR: return mask|(1<<62)
+ 0
 
 // Field loans follow a moved owner and expire on scalar writes. A borrowed
 // closure instead reloads the original binding on each invocation.
-struct _Effects: fields uint,copied bool
+struct _Effects: fields uint,copied,seen,captured bool
 
 _capture_local(cfg const *Scfg,pid,params uint) uint:
  if pid>=cfg.places.len: return NO
@@ -366,28 +376,60 @@ _capture_local(cfg const *Scfg,pid,params uint) uint:
  if p.root_kind==SC_ROOT_PARAM&&p.root!=0&&p.root<=params: return p.root-1
  NO
 
+_capture_write(cfg const *Scfg,blocked *Vec<_Effects>,params,pid uint,binding bool):
+ lid=_capture_local(cfg,pid,params)
+ if lid>=blocked.len||(*blocked)[lid].fields==~0: return
+ p=&cfg.places[pid]
+ fresh=binding&&!(*blocked)[lid].seen&&p.root_kind==SC_ROOT_LOCAL&&p.projection_n==0
+ (*blocked)[lid].seen=true
+ if fresh: return
+ bit=first_field_bit(place_key(cfg,pid))
+ (*blocked)[lid].fields|=if bit==0: ~0 else: bit
+
 _capture_effects(sm *Sema,cfg const *Scfg,sum const *ScfgSum,blocked *Vec<_Effects>):
  params=param_count(sm,cfg.fn_id)
  for i..cfg.ops.len:
   o=&cfg.ops[i]
-  if o.kind in SC_MOVE,SC_COPY:
+  if o.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW:
+   binding=match o.kind:
+    SC_ASSIGN: o.subkind==0||o.subkind==AO_SET
+    SC_MOVE: o.target==0
+    _: true
+   // A direct field initializer before the first capture cannot change a live handle.
+   initial=false
+   if o.kind==SC_ASSIGN&&binding&&o.block==cfg.entry&&o.dst<cfg.places.len:
+    p=cfg.places[o.dst]
+    if p.projection_n==1&&p.root_kind==SC_ROOT_LOCAL&&p.root<blocked.len:
+     initial=cfg.projections[p.projection_s].kind==SC_PROJ_FIELD&&!(*blocked)[p.root].captured
+   if !initial: _capture_write(cfg,blocked,params,o.dst,binding)
+  if o.kind==SC_MOVE:
+   _capture_write(cfg,blocked,params,o.src,false)
+  elif o.kind==SC_SWAP:
+   _capture_write(cfg,blocked,params,o.src,false)
+   _capture_write(cfg,blocked,params,o.place,false)
+  elif o.kind==SC_BORROW&&o.subkind==3:
+   lid=_capture_local(cfg,o.place,params)
+   if lid>=blocked.len: continue
+   (*blocked)[lid].seen=true
+   (*blocked)[lid].captured=true
+   if (*blocked)[lid].fields!=~0&&!_capture_reader(sm,sum,o): (*blocked)[lid].fields=~0
+  elif o.kind in SC_CALL,SC_BORROW:
+   _capture_write(cfg,blocked,params,o.place,false)
+  elif o.kind==SC_COPY&&o.flags==SC_RETURN_FIELD:
+   lid=_capture_local(cfg,o.place,params)
+   if lid<blocked.len: (*blocked)[lid].fields=~0
+  elif o.kind==SC_COPY:
    lid=_capture_local(cfg,o.src,params)
-   if lid>=blocked.len||place_key(cfg,o.src)!=root_key(cfg,o.src): continue
-   if o.kind==SC_MOVE {(*blocked)[lid].fields=~0;continue}
+   if lid>=blocked.len: continue
+   (*blocked)[lid].seen=true
+   root=root_key(cfg,o.src)
+   if (*blocked)[lid].fields==~0||place_key(cfg,o.src)!=root: continue
    // A direct projection consumes the pointer temporary immediately.
    if i+1<cfg.ops.len:
     next=&cfg.ops[i+1]
-    if next.kind==SC_COPY&&next.src==o.dst&&root_key(cfg,next.place)==root_key(cfg,o.src)&&first_field_bit(place_key(cfg,next.place))!=0: continue
+    if next.kind==SC_COPY&&next.src==o.dst&&root_key(cfg,next.place)==root:
+     if first_field_bit(place_key(cfg,next.place))!=0: continue
    (*blocked)[lid].copied=true
-  elif o.kind in SC_CALL,SC_BORROW,SC_ASSIGN:
-   pid=if o.kind==SC_ASSIGN: o.dst else: o.place
-   lid=_capture_local(cfg,pid,params)
-   if lid>=blocked.len: continue
-   if o.kind==SC_BORROW&&o.subkind==3:
-    if !_capture_reader(sm,sum,o): (*blocked)[lid].fields=~0
-   else:
-    bit=first_field_bit(place_key(cfg,pid))
-    (*blocked)[lid].fields|=if bit==0&&o.kind!=SC_ASSIGN: ~0 else: bit
 
 // Compute the binding effects once for all literals and solver iterations.
 // A capture borrow stores its proven field mask in target. Zero keeps the root.

@@ -73,7 +73,7 @@ const SUFFIX_FIELD: u64 = 1 << 29;
 // with more small indices using a leading sentinel and Elias gamma codes.
 const DEEP_PATH: u64 = 5 * SUFFIX_FIELD;
 // The Selfhost storage reader can recover up to eight field steps.
-const DEEP_FIELD_LIMIT: usize = 8;
+pub(super) const DEEP_FIELD_LIMIT: usize = 8;
 const SATURATED_PATH: u64 = 0xffff_ffff << 24;
 
 pub(super) fn saturated_path(key: u64) -> bool { key & SATURATED_PATH == SATURATED_PATH }

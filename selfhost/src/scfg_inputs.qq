@@ -1,4 +1,6 @@
 /// Rebase live loans at a closure literal onto the thunk's hidden parameters.
+import scfg_sum_util.*
+import scfg_assign
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_capture; import std/vec
 
 struct _Seed: deps Vec<ScfgDep>, bindings Vec<ScfgBinding>
@@ -80,3 +82,163 @@ pkg Inputs.seed(cfg const *Scfg, st *ScfgState) uses alloc:
    if place==NO: continue
    _=st.add_dep(place,child.target,0,child.origin,child.kind,child.flags | (d.flags & 2))
  deps.clear()
+
+struct _Source: key,fields uint,inherited byte
+
+_same(p,d ScfgDep) bool:
+ if (p.flags & 2)!=0||p.gen!=d.gen||p.target!=d.target: return false
+ if p.origin!=d.origin: return false
+ if p.storage_place!=d.storage_place||p.storage_tail!=d.storage_tail: return false
+ p.kind==d.kind&&(p.flags & 5)==(d.flags & 5)
+
+_projected(st const *ScfgState,n,key uint,d ScfgDep) bool:
+ for i..n:
+  p=st.deps[i]
+  if p.place==key||key_root_only(p.place)!=key_root_only(key)||(p.place & (1<<52))!=0: continue
+  if _same(p,d)&&copy_dep_place(p.place,0,key)!=NO: return true
+ false
+
+_record_source(sm *Sema,cfg const *Scfg,st const *ScfgState,o ScfgOp) uint:
+ src=place_key(cfg,o.src)
+ if o.kind!=SC_COPY||o.place==NO||o.place==o.src: return src
+ if key_root_kind(src)!=SC_ROOT_TEMP||src!=key_root_only(src)||o.origin_expr>=sm.ctx.exprs.len: return NO
+ e=sm.ctx.exprs[o.origin_expr]
+ if e.kind==EK_DEREF: return scfg_assign.local_address(&st.deps,src)
+ if e.kind!=EK_FIELD||sm.einfo[o.origin_expr].rk!=RK_FIELD: return NO
+ t=sm.einfo[e.a].ty
+ if t>=sm.tys.len: return NO
+ if sm.tys[t].kind==K_PTR: src=scfg_assign.local_address(&st.deps,src)
+ elif sm.tys[t].kind!=K_STRUCT: return NO
+ if src==NO: return NO
+ compose_field_key(src,sm.einfo[o.origin_expr].r2)
+
+// A copy of a local value leaves the binding private.
+// Check the whole prefix for an address, including implicit receivers.
+_exposed(cfg const *Scfg,at,key uint) bool:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||cfg.ops[at].block!=cfg.entry: return true
+ bound=false
+ for i..at+1:
+  o=cfg.ops[i]
+  if o.kind==SC_COPY&&o.subkind<SC_COPY_ADDRESS&&o.flags==0&&key_root_kind(root_key(cfg,o.dst))==SC_ROOT_TEMP: continue
+  if root_key(cfg,o.src)==key: return true
+  // A plain assignment repeats its destination in place.
+  if root_key(cfg,o.place)==key&&!(o.kind==SC_ASSIGN&&o.place==o.dst): return true
+  if o.kind in SC_CALL,SC_UNINIT:
+   if o.aux>cfg.values.len||o.target>cfg.values.len-o.aux: return true
+   for j..o.target:
+    if root_key(cfg,cfg.values[o.aux+j])==key: return true
+  if root_key(cfg,o.dst)==key:
+   if bound||cfg.places[o.dst].projection_n!=0: return true
+   if o.kind!=SC_COPY&&!(o.kind==SC_ASSIGN&&o.subkind==AO_SET): return true
+   bound=true
+ !bound
+
+// Follow each selected component back to its own initializer. An enclosing
+// literal does not prove the origin of an opaque component.
+_literal_source(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,key uint) uint:
+ if st.current_op==0||st.current_op>cfg.ops.len: return NO
+ at=st.current_op-1
+ block=cfg.ops[at].block
+ isolated=NO
+ while at!=0:
+  at--
+  o=cfg.ops[at]
+  if (key & (1<<52))!=0||!key_is_local_or_temp(key)||o.block!=block||o.kind==SC_SWAP: return NO
+  root=key_root_only(key)
+  if o.kind==SC_CALL:
+   if root_key(cfg,o.dst)==root||o.origin_expr==NO: return NO
+   fid=resolved_callee_fid(sm,o.origin_expr)
+   if fid>=sum.store_n.len: return NO
+   fx=call_summary(sm,sum,o.origin_expr)
+   if fx.invoke_p!=0: return NO
+   writes=(fx.mut_p|fx.scalar_mut|fx.reset_p|fx.close_p)!=0||sum.store_n[fid]!=0
+   if writes&&isolated!=root:
+    if _exposed(cfg,at,root): return NO
+    isolated=root
+  if !(o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW)||o.dst==NO: continue
+  dst=place_key(cfg,o.dst)
+  p=cfg.places[o.dst]
+  if p.projection_n!=0:
+   if key_root_kind(dst)==SC_ROOT_TEMP&&o.kind==SC_COPY&&o.place==NO:
+    source=copy_dep_place(key,place_key(cfg,o.src),dst)
+    if source!=NO: key=source
+    continue
+   if o.kind!=SC_ASSIGN||p.projection_n!=1||(dst & (1<<52))!=0: return NO
+   part=cfg.projections[p.projection_s]
+   if part.kind!=SC_PROJ_FIELD||part.origin_expr>=sm.einfo.len: return NO
+   t=sm.einfo[part.origin_expr].ty
+   if t>=sm.tys.len||!sm.is_slice_like(t): return NO
+   continue
+  if dst!=root: continue
+  if !(o.kind in SC_ASSIGN,SC_COPY): return NO
+  if key_root_kind(dst)==SC_ROOT_TEMP&&o.kind==SC_ASSIGN&&o.src==NO:
+   if o.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[o.origin_expr].kind==EK_STRUCT:
+    if key==dst: return key
+    continue
+  source=_record_source(sm,cfg,st,o)
+  if source==NO: return NO
+  key=copy_dep_place(key,source,dst)
+ NO
+
+_field_summary(literal uint,st const *ScfgState,n uint,d ScfgDep) bool:
+ if literal==NO: return false
+ for i..n:
+  p=st.deps[i]
+  if p.place==literal&&_same(p,d): return _projected(st,n,literal,d)
+ false
+
+// A handle is read as one value. Keep the original loans, including those
+// behind live addresses, without turning the handle into a writable pointer.
+pkg retain(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,dst,src,bits uint) uint uses alloc:
+ // Keep both pointers whole. Only the record past two exact loads can use the mask.
+ via=(bits & (1<<63))!=0
+ indirect_field=via&&(bits & (1<<62))!=0
+ fields=if via: bits & ((1<<62)-1) else: bits
+ binding=if via: 0 else: fields
+ count=st.deps.len
+ if count==0: return binding
+ pointer=src
+ if via:
+  pointer=scfg_assign.local_address(&st.deps,src)
+  if pointer!=NO:
+   record=scfg_assign.local_address(&st.deps,pointer)
+   if pointer!=key_root_only(pointer)||record==NO: pointer=NO
+   elif indirect_field:
+    // The selected pointer must lead outside the record.
+    if scfg_assign.local_address(&st.deps,compose_field_key(record,ctz(fields)))==NO: pointer=NO
+ use pending=vec.new<_Source>()
+ pending.push(_Source{key=src fields=binding})
+ head=0
+ while head<pending.len:
+  cur=pending[head]
+  literal=NO
+  checked=NO
+  head++
+  for i..count:
+   d=st.deps[i]
+   if d.place==dst||d.target==dst||scfg_capture.marker(d)||!keys_overlap(d.place,cur.key): continue
+   // Only an ancestor of the selection can duplicate a loan outside it.
+   if !st.saturated&&key_is_local_or_temp(cur.key)&&(d.flags & 2)==0&&dep_physical(d):
+    if ((cur.key|d.place) & (1<<52))==0&&(d.place!=cur.key||cur.fields!=0)&&copy_dep_place(cur.key,0,d.place)!=NO:
+     if checked!=d.place:
+      checked=d.place
+      literal=_literal_source(sm,cfg,st,sum,checked)
+     if _field_summary(literal,st,count,d): continue
+   if cur.fields!=0&&d.place!=cur.key:
+    suffix=copy_dep_place(d.place,0,cur.key)
+    if suffix!=NO:
+     bit=first_field_bit(suffix)
+     if bit!=0&&(bit & cur.fields)==0: continue
+   flags=(d.flags & ~1)|cur.inherited
+   if (d.flags & 1)!=0&&dep_physical(d)&&d.gen==0:
+    selected=pointer==cur.key&&d.place==cur.key&&(flags & 2)==0&&(d.target & (1<<52))==0
+    mask=if selected: fields else: 0
+    next=_Source{key=d.target fields=mask inherited=flags & 2}
+    found=false
+    for seen in pending:
+     if seen.key==next.key&&seen.fields==mask&&seen.inherited==next.inherited:
+      found=true
+      break
+    if !found: pending.push(next)
+   _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,flags,d.storage_place,d.storage_tail)
+ binding

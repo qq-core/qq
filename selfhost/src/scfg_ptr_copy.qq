@@ -22,8 +22,16 @@ pkg should_anchor_root(sm *Sema,origin_eid,key uint) bool:
  if ty==NO||ty>=sm.tys.len: return false
  !_is_owning_ty(sm,ty)&&!_is_view_ty(sm,ty)&&_has_inline_storage(sm,ty,0)
 
+// Keep each incoming pointer's condition on all of its selected fields.
+pkg record_deps(st *ScfgState,dst,src uint,d ScfgDep,out *Vec<ScfgDep>) uses alloc:
+ start=out.len
+ st.collect_copied(dst,src,true,out)
+ if (d.flags & 2)!=0||(src & (1<<52))!=0:
+  for i in start..out.len: (*out)[i].flags|=2
+
 _load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint,exact,pointer_value bool) uses alloc:
  eid=op.origin_expr;owned=!pointer_value&&eid<sm.einfo.len&&_is_owning_ty(sm,sm.einfo[eid].ty)
+ record=eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_STRUCT
  use copied=vec.new<ScfgDep>();found=false
  for i..st.deps.len:
   d=st.deps[i]
@@ -33,29 +41,37 @@ _load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint,exact,pointer_value bool) us
     storage_place=d.storage_place storage_tail=d.storage_tail})
    continue
   found=true
-  precise=exact&&(d.flags & 1)!=0&&(d.flags & 2)==0&&d.gen==0&&(d.target & (1<<52))==0
+  known=exact&&(d.flags & 3)==1&&d.gen==0&&(d.target & (1<<52))==0
   start=copied.len
+  if exact&&record&&(d.flags & 1)!=0&&d.gen==0:
+   record_deps(st,dst,d.target,d,&copied)
+   if copied.len!=start: continue
   for j..st.deps.len:
    child=st.deps[j]
    if (child.target==dst||
-    (if !pointer_value||precise {child.place!=d.target} else {key_root_only(child.place)!=key_root_only(d.target)})):
+    (if !pointer_value||known {child.place!=d.target} else {key_root_only(child.place)!=key_root_only(d.target)})):
     continue
    target=child.target;flags=child.flags;gen=child.gen;origin=child.origin
    if pointer_value:
     flags|=d.flags & 2
-    if !precise {target|=1<<52;flags|=2}
+    if !known:
+     target|=1<<52
+     flags|=2
     if d.gen>gen {gen=d.gen;origin=op.span}
    copied.push(ScfgDep{place=dst target=target gen=gen origin=origin kind=child.kind flags=flags
     storage_place=child.storage_place storage_tail=child.storage_tail})
   if copied.len==start&&d.target!=dst&&(should_anchor_root(sm,op.origin_expr,d.target)
    ||owned&&scfg_element_address.load_source(st,d)):
    target=d.target;flags=d.flags & 2
-   if pointer_value&&!precise {target|=1<<52;flags|=2}
+   if pointer_value&&!known:
+    target|=1<<52
+    flags|=2
    copied.push(ScfgDep{place=dst target=target gen=d.gen origin=op.span kind=0 flags=flags})
  if !found {st.copy_deps(dst,src);return}
  st.clear_deps_of(dst)
  for i..copied.len:
-  d=copied[i];_=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+  d=copied[i]
+  _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
 
 pkg deref_load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint) uses alloc:
  eid=op.origin_expr
