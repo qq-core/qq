@@ -249,8 +249,8 @@ def assert_client_flight(proxy, retry=False):
         raise AssertionError("client emitted CCS before the server flight")
 
 
-def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=False, **changes):
-    context = server_context(cwd / "rsa-leaf")
+def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=False, leaf="rsa-leaf", **changes):
+    context = server_context(cwd / leaf)
     if group:
         context.set_ecdh_curve(group)
     listener = socket.socket()
@@ -345,6 +345,8 @@ def run_qq_server(server, client, cwd, early=False):
 
 
 def main():
+    import ssl
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--target", default="native")
@@ -356,7 +358,9 @@ def main():
         here = Path.cwd()
         try:
             os.chdir(cwd)
-            certificates()
+            certificates(large=True)
+            if len(ssl.PEM_cert_to_DER_cert(Path("large.pem").read_text())) <= 32768:
+                raise AssertionError("certificate should exceed two plaintext records")
         finally:
             os.chdir(here)
         client = build("client", CLIENT, args.qq, args.target, args.std, cwd)
@@ -370,6 +374,7 @@ def main():
         run_openssl(client, cwd, "record version 0x0300", version=0x0300)
         run_openssl(client, cwd, "ignored CCS record version", ccs_version=0x7F01, after=1)
         run_openssl(client, cwd, "fragmented ServerHello", split=False)
+        run_openssl(client, cwd, "multi-record certificate", leaf="large")
         for body in (b"", b"\x02", b"\x01\x01"):
             run_openssl(client, cwd, f"invalid CCS payload {body.hex()!r}", BAD_HANDSHAKE_RECORD, after=1, body=body)
         run_openssl(client, cwd, "record version 0x02ff", BAD_HANDSHAKE_RECORD, version=0x02FF)

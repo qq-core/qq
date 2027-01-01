@@ -171,7 +171,7 @@ def sign(name, issuer, usage, digest, pss=False, zero=False):
             *signer, *opts, "-extfile", "extensions", "-out", name + ".pem")
 
 
-def certificates():
+def certificates(*, large=False):
     ca = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign"
     ee = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
     for name, curve in (("rsa", None), ("p256", "prime256v1"), ("p384", "secp384r1")):
@@ -192,7 +192,13 @@ def certificates():
         sign(name, "legacy", ee + "subjectAltName=IP:" + IP, "sha256", zero=name == "zero-leaf")
     openssl("verify", "-purpose", "sslserver", "-CAfile", "legacy.pem", "-verify_ip", IP, "current-leaf.pem")
     keypair("rsa-leaf")
-    sign("rsa-leaf", "rsa", ee + "subjectAltName=DNS:localhost,DNS:service.example.test,IP:" + IP, "sha256", pss=True)
+    ip_leaf = ee + "subjectAltName=DNS:localhost,DNS:service.example.test,IP:" + IP
+    sign("rsa-leaf", "rsa", ip_leaf, "sha256", pss=True)
+    if large:
+        # A noncritical extension under the example enterprise number spans at least three TLS records.
+        padding = "1.3.6.1.4.1.32473.1=ASN1:UTF8String:" + "x" * 32768
+        keypair("large")
+        sign("large", "rsa", ip_leaf + "\n" + padding, "sha256", pss=True)
     keypair("ec-leaf", "prime256v1")
     sign("ec-leaf", "p256", ee + "subjectAltName=DNS:localhost", "sha256")
     keypair("cross-curve", "prime256v1")
@@ -205,7 +211,7 @@ def certificates():
         sign(digest, "rsa", ee + "subjectAltName=IP:" + IP, digest)
         name = "pss-" + digest
         keypair(name)
-        sign(name, "rsa", ee + "subjectAltName=IP:" + IP, digest, pss=True)
+        sign(name, "rsa", ee + "subjectAltName=IP:" + IP + ",DNS:*.edge.example", digest, pss=True)
         openssl("verify", "-purpose", "sslserver", "-CAfile", "rsa.pem", "-verify_ip", IP, name + ".pem")
     # Include two P-384 issuer signatures and a P-256 leaf signature.
     keypair("upper", "secp384r1")
@@ -367,7 +373,7 @@ def one_exchange(peer, verb, route, authority, keep=False, large=False, reader=N
 
 def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
     import ssl
-    expected_sni = [None if host == IP else host]
+    expected_sni = [None if host == IP else host.removesuffix(".")]
     context = server_context(Path(leaf), negotiate=True)
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
@@ -468,6 +474,7 @@ def main():
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "X25519"),
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "P-256"),
             (AES256, "rsa-leaf", "rsa.pem", "service.example.test", "accept", "P-256"),
+            (AES256, "pss-sha512", "rsa.pem", "node.edge.example.", "accept", "P-256"),
             (AES128, "rsa-leaf", "p256.pem", IP, "reject", "P-256"),
             (AES256, "rsa-leaf", "indexed", IP, "accept"),
             (AES128, "rsa-leaf", "rsa.pem", "service.example.test", "accept"),
