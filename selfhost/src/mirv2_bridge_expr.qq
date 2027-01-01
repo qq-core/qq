@@ -217,7 +217,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
    if sm.einfo[ex.a].rk==RK_CONST_ARR: return mirv2_bridge_global.table_load(b,eid,ty,loc)
    at=mirv2_bridge_array.read_place(b,eid) else return none
    b.m.add(ir.Inst{op=ir.LOAD =ty x=at =loc})
-  EK_IF: mirv2_bridge_logic.select(b,ex.a,ty,loc)
+  EK_IF: mirv2_bridge_logic.select(b,ex.a,ty,loc,eid)
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none

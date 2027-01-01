@@ -114,11 +114,28 @@ _split(b *Builder,cond_id,eid,last uint,ty byte,loc ir.SourceLoc) ?Exit uses all
  mirv2_bridge_option.finish(b,split,yes,no,loc)
  Exit{end,value}
 
+// Only the present edge continues after a binding with an early exit.
+_guarded(b *Builder,cond,first,count uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ s=mirv2_bridge_option.condition(b,cond,true,loc) else: return none
+ if s.ty!=ty: return none
+ live=b.initialized.len
+ other=b.begin()
+ if !b.sequence(first,count,false)||b.block!=NO: return none
+ b.initialized.len=live
+ payload=b.m.code.len
+ present=b.begin([ty])
+ mirv2_bridge_option.finish(b,s,present,other,loc)
+ payload
+
 /// Carry a scalar value out of exactly one evaluated arm.
-pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint=NO) ?uint uses alloc mem:
  ctx=b.sm.ctx
  d=ctx.ifs[id]
- pair=_ends(ctx,d) else: return none
+ pair=_ends(ctx,d) else:
+  if eid==NO: return none
+  cond=patterns.guarded_input(b.sm,eid)
+  if cond==NO||drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0: return none
+  return _guarded(b,cond,d.eb_s,d.eb_n,ty,loc)
  if drop_plan.stmt_acts(b.sm,ctx.ids[d.th_s]).1!=0||drop_plan.stmt_acts(b.sm,ctx.ids[d.eb_s]).1!=0: return none
  first=_split(b,pair.cond,pair.yes,if d.el_n==0: pair.no else: NO,ty,loc) else: return none
  before=b.initialized.len

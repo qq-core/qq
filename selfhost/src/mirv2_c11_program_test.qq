@@ -140,3 +140,19 @@ _optional(sm *tys.Sema) uses alloc mem:
  assert(g.out.len==0&&g.eb.len==0)
  sm.tys[ty].a=tys.T_I16
  assert(mirv2_c11.emit(&g,&body,&table,relay,1,&layouts))
+
+test "MirV2 C11 passes a guarded payload only along the present edge":
+ src=r"pick(ok bool) ?i16:
+ if ok: return 40
+ none
+read(ok bool) int:
+ x=pick(ok) else: return 2
+ x as int
+main() int: read(true)+read(false)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="binding.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ selected=0
+ text=cgen.emit_c_ex(&sm,sm.main_fn,false,false,false,strict_mir=&selected)
+ assert(text.len!=0&&selected==3)
