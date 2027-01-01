@@ -14,7 +14,6 @@ mod signal;
 
 use layout::{Layout, Unit};
 pub use link::compile_c_to_bin;
-pub(crate) use rt_proc::std_proc_kind;
 use ptr_params::compute_ptr_params;
 
 use crate::mir::{

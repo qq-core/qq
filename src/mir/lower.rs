@@ -1,4 +1,5 @@
 mod scope;
+mod std_proc;
 
 use self::scope::Scope;
 use crate::ast::{Expr, ExprId, GuardAction, Stmt, StmtId};
@@ -223,7 +224,7 @@ impl<'a> Lowerer<'a> {
         if self.frame_overflow || fs > MAX_TYPE_BYTES {
             return Err(format!("function '{name}' stack frame exceeds 1 GiB"));
         }
-        let std_proc = crate::backend::c11::std_proc_kind(self.c, self.sig);
+        let std_proc = std_proc::classify(self.c, self.sig);
         Ok(MirFn {
             id: self.sig.id, source: self.sig.id, intrinsic: self.sig.intrinsic, name, params: self.params, fallible: self.fallible,
             returns_val, has_sret: self.sret_local.is_some(), std_proc,
