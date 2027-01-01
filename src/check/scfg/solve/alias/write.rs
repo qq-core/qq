@@ -259,77 +259,49 @@ pub(super) fn receiver_fields(c: &Checked, sig: &crate::check::FnSig, fields: u6
     fields
 }
 
-fn nested_statements(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, body: &[crate::ast::StmtId], out: &mut Effects, depth: u8,
-) {
-    use crate::ast::Stmt;
-    if depth >= 16 {
-        return;
-    }
-    for &sid in body {
-        match c.program.arena.get_stmt(sid).0 {
-            Stmt::Expr(e)
-            | Stmt::Return(Some(e))
-            | Stmt::With(e)
-            | Stmt::UseBind { value: e, .. }
-            | Stmt::DeclVar { value: Some(e), .. } => nested_mutations(c, cfg, st, sum, *e, out, depth + 1),
-            Stmt::Assign { target, value, .. } => {
-                record_target(c, cfg, st, *target, &mut out.writes);
-                nested_mutations(c, cfg, st, sum, *target, out, depth + 1);
-                nested_mutations(c, cfg, st, sum, *value, out, depth + 1);
-            }
-            Stmt::IncDec { target, .. } => {
-                record_target(c, cfg, st, *target, &mut out.writes);
-            }
-            Stmt::Defer(body) | Stmt::Trust { body, .. } => nested_statements(c, cfg, st, sum, body, out, depth + 1),
-            Stmt::If { cond, then_body, elifs, else_body, .. } => {
-                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
-                nested_statements(c, cfg, st, sum, then_body, out, depth + 1);
-                for (_, cond, body) in elifs {
-                    nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
-                    nested_statements(c, cfg, st, sum, body, out, depth + 1);
-                }
-                nested_statements(c, cfg, st, sum, else_body, out, depth + 1);
-            }
-            Stmt::While { cond, body, .. } => {
-                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
-                nested_statements(c, cfg, st, sum, body, out, depth + 1);
-            }
-            Stmt::ForRange { start, end, filter, body, .. } => {
-                for id in [start, end].into_iter().chain(filter) {
-                    nested_mutations(c, cfg, st, sum, *id, out, depth + 1);
-                }
-                nested_statements(c, cfg, st, sum, body, out, depth + 1);
-            }
-            Stmt::ForIter { iter, filter, body, .. } => {
-                for id in [iter].into_iter().chain(filter) {
-                    nested_mutations(c, cfg, st, sum, *id, out, depth + 1);
-                }
-                nested_statements(c, cfg, st, sum, body, out, depth + 1);
-            }
-            Stmt::Match { scrut, arms } => {
-                nested_mutations(c, cfg, st, sum, *scrut, out, depth + 1);
-                for arm in arms {
-                    nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
-                }
-            }
-            _ => {}
-        }
-    }
+use crate::ast::{Arena, Stmt, StmtId, visit::Visit};
+
+pub(super) enum Pending { Expr(ExprId), Stmt(StmtId) }
+
+struct OperandWalk<'a, 'b> {
+    c: &'a Checked,
+    cfg: &'b Scfg,
+    st: &'b State,
+    sum: &'b Summary,
+    out: &'b mut Effects,
+    locals: Vec<&'a str>,
+    depth: u8,
 }
 
-pub(super) fn nested_mutations(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, eid: ExprId, out: &mut Effects, depth: u8,
-) {
-    if depth >= 16 {
-        return;
+impl<'a> Visit<'a> for OperandWalk<'a, '_> {
+    fn arena(&self) -> &'a Arena { &self.c.program.arena }
+    fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
+    fn assign(&mut self, _: &'a str) {}
+    fn bind_typed(&mut self, _: &'a str, _: Option<&'a crate::ast::TypeExpr>) {}
+
+    fn block(&mut self, body: &[StmtId]) {
+        self.out.pending.extend(body.iter().rev().copied().map(Pending::Stmt));
     }
-    let expr = c.program.arena.get_expr(eid).0;
-    if out.indexed && let Expr::Index { base, .. } | Expr::Slice { base, .. } = expr {
-        out.read(c, cfg, st, eid, *base);
-    }
-    match expr {
-        Expr::Call { callee, .. } => {
+
+    fn expr(&mut self, eid: ExprId) {
+        if self.depth >= 16 {
+            self.out.pending.push(Pending::Expr(eid));
+            return;
+        }
+        let (c, cfg, st, sum) = (self.c, self.cfg, self.st, self.sum);
+        let expr = self.arena().get_expr(eid).0;
+        if self.out.indexed && let Expr::Index { base, .. } | Expr::Slice { base, .. } = expr {
+            self.out.read(c, cfg, st, eid, *base);
+        }
+        self.depth += 1;
+        if let Expr::Call { callee, .. } = expr {
+            // An earlier slot write cannot suppress a whole backing write.
+            let write = |out: &mut Effects, id, full, fields| {
+                let fresh = full && !out.writes.is_empty();
+                let keys = if fresh { &mut out.reads } else { &mut out.writes };
+                argument(c, cfg, st, id, full, fields, keys);
+                if fresh { out.writes.append(&mut out.reads); }
+            };
             let cs = call_summary(c, sum, eid.0);
             let full = (cs.mut_p | cs.close_p | cs.reset_p) & 1 != 0;
             let mutates_receiver = full || cs.scalar_mut & 1 != 0;
@@ -337,16 +309,16 @@ pub(super) fn nested_mutations(
                 call_sig(c, *callee).map_or(0, |sig| receiver_fields(c, sig, cs.scalar_self_fmask))
             };
             if implicit_receiver(c, *callee) && !cs.is_arena && mutates_receiver {
-                record(&mut out.writes, (SC_ROOT_PARAM as u64) << 56, fields);
+                record(&mut self.out.writes, (SC_ROOT_PARAM as u64) << 56, fields);
             }
-            if let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 {
-                nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
-                if !cs.is_arena && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) && mutates_receiver {
-                    argument(c, cfg, st, *base, full, fields, &mut out.writes);
-                }
+            let target = self.arena().get_expr(*callee).0;
+            if !matches!(target, Expr::Ident(_)) { self.expr(*callee); }
+            if let Expr::Field { base, .. } = target
+                && !cs.is_arena && mutates_receiver && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) {
+                write(self.out, *base, full, fields);
             }
             for (i, arg) in actual_args(c, eid.0).enumerate() {
-                nested_mutations(c, cfg, st, sum, arg.expr, out, depth + 1);
+                self.expr(arg.expr);
                 let pi = arg.param.unwrap_or(i);
                 let slot = sum.slot_facts(cs, pi + 1);
                 // An indexed scalar passed by value cannot replace its source.
@@ -359,85 +331,39 @@ pub(super) fn nested_mutations(
                     && (slot.mut_p || slot.scalar_mut || slot.close_p)
                 {
                     let full = slot.mut_p || slot.close_p;
-                    let start = out.writes.len();
-                    argument(c, cfg, st, arg.expr, full, 0, &mut out.writes);
-                    out.address(c, cfg, arg.expr, start);
+                    let start = self.out.writes.len();
+                    write(self.out, arg.expr, full, 0);
+                    self.out.address(c, cfg, arg.expr, start);
                 }
             }
             for gi in 0..63 {
                 if cs.glob_mut & (1 << gi) != 0 {
-                    out.writes.push((SC_ROOT_GLOBAL as u64) << 56 | gi);
+                    self.out.writes.push((SC_ROOT_GLOBAL as u64) << 56 | gi);
                 }
             }
+        } else if !matches!(expr, Expr::Lambda { .. }) {
+            self.children(expr);
         }
-        Expr::Field { base, .. } | Expr::Deref(base) | Expr::AddrOf(base) | Expr::Try(base) => {
-            nested_mutations(c, cfg, st, sum, *base, out, depth + 1)
-        }
-        Expr::GenericRef { base, .. } | Expr::Cast { inner: base, .. } | Expr::Unary { inner: base, .. } => {
-            nested_mutations(c, cfg, st, sum, *base, out, depth + 1)
-        }
-        Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } => {
-            nested_mutations(c, cfg, st, sum, *lhs, out, depth + 1);
-            nested_mutations(c, cfg, st, sum, *rhs, out, depth + 1);
-        }
-        Expr::Index { base, idx, .. } => {
-            nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
-            nested_mutations(c, cfg, st, sum, *idx, out, depth + 1);
-        }
-        Expr::Slice { base, start, end } => {
-            nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
-            if let Some(x) = start {
-                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
-            }
-            if let Some(x) = end {
-                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
-            }
-        }
-        Expr::InList { val, items } => {
-            nested_mutations(c, cfg, st, sum, *val, out, depth + 1);
-            for item in items {
-                nested_mutations(c, cfg, st, sum, *item, out, depth + 1);
-            }
-        }
-        Expr::ChainedCmp { vals: items, .. } | Expr::ArrayLit(items) => {
-            for x in items {
-                nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
-            }
-        }
-        Expr::StructLit { fields, .. } => {
-            for f in fields {
-                nested_mutations(c, cfg, st, sum, f.value, out, depth + 1);
-            }
-        }
-        Expr::IfExpr { cond, then_body, elifs, else_body, .. } => {
-            nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
-            nested_statements(c, cfg, st, sum, then_body, out, depth + 1);
-            for (_, cond, body) in elifs {
-                nested_mutations(c, cfg, st, sum, *cond, out, depth + 1);
-                nested_statements(c, cfg, st, sum, body, out, depth + 1);
-            }
-            nested_statements(c, cfg, st, sum, else_body, out, depth + 1);
-        }
-        Expr::Trust { body, .. } => nested_statements(c, cfg, st, sum, body, out, depth + 1),
-        Expr::MatchExpr { scrut, arms } => {
-            nested_mutations(c, cfg, st, sum, *scrut, out, depth + 1);
-            for arm in arms {
-                nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
-            }
-        }
-        Expr::Catch { inner, arms, .. } => {
-            nested_mutations(c, cfg, st, sum, *inner, out, depth + 1);
-            for arm in arms {
-                nested_statements(c, cfg, st, sum, &arm.body, out, depth + 1);
-            }
-        }
-        Expr::FStr(parts) => {
-            for p in parts {
-                if let crate::ast::FPart::Expr(x, _) = p {
-                    nested_mutations(c, cfg, st, sum, *x, out, depth + 1);
+        self.depth -= 1;
+    }
+}
+
+pub(super) fn nested_mutations(
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, eid: ExprId, out: &mut Effects, depth: u8,
+) {
+    let mut walk = OperandWalk { c, cfg, st, sum, out, locals: Vec::new(), depth };
+    walk.expr(eid);
+    // Finish all deeper subtrees before merging this operand with any other.
+    while let Some(next) = walk.out.pending.pop() {
+        walk.depth = 0;
+        match next {
+            Pending::Expr(id) => walk.expr(id),
+            Pending::Stmt(id) => {
+                if let Stmt::Assign { target, .. } | Stmt::IncDec { target, .. } = walk.arena().get_stmt(id).0 {
+                    record_target(c, cfg, st, *target, &mut walk.out.writes);
                 }
+                walk.walk_block(&[id]);
             }
         }
-        _ => {}
     }
 }

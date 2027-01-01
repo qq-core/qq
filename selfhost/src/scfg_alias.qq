@@ -93,8 +93,10 @@ _disjoint_slices(sm *Sema,fn_id uint,st const *ScfgState,e1,e2 uint,dynamic bool
  disjoint_views(sm,fn_id,st,e1,e2,dynamic)
 
 // Indexed scalars need their source only while the operand is evaluated.
-pkg struct OperandEffects: writes,reads Vec<uint>,evals scfg_alias_proof.Evaluations,indexed bool
-OperandEffects.close() uses alloc {writes.close();reads.close();evals.close()}
+pkg struct OperandEffects: writes,reads Vec<uint>,evals scfg_alias_proof.Evaluations,pending Vec<PendingOperand>,indexed bool
+OperandEffects.close() uses alloc:
+ writes.close();reads.close()
+ evals.close();pending.close()
 OperandEffects.operand(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  eid,g uint,vals *Vec<_Place>) bool uses alloc:
  writes.clear()

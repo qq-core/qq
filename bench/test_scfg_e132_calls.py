@@ -123,7 +123,11 @@ f(s str):
     yield "bound_write", bounds, True
     deep = "idx(a[..])" + "+0" * 18
     yield "deep_bound_write", bounds.replace("idx(a[..])", deep), True
-    yield "dest_bound_write", bounds.replace("a[..],s[idx(a[..])..]", f"a[{deep}..],s"), True
+    # Report the destination slice itself at every index depth.
+    for depth in (0, 18):
+        index = "idx(a[..])" + "+0" * depth
+        dest = bounds.replace("a[..],s[idx(a[..])..]", f"a[{index}..],s")
+        yield f"dest_bound_write_{depth}", dest, (19,)
     upper = bounds.replace("s[idx(a[..])..]", "s[..s.len][1..]")
     yield "upper_read", upper, False
     yield "upper_write", upper.replace("s[..s.len]", f"s[..{deep}]"), True
@@ -440,8 +444,7 @@ f(v *Root):
 """
     for depth in (0, 18):
         ix = "idx(v)" + "+0" * depth
-        pos = 8 if depth == 0 else 2
-        yield f"selector_index_{depth}", nested + f' v.put(v.slots[{ix}].pick("a","b"))\n', (pos,)
+        yield f"selector_index_{depth}", nested + f' v.put(v.slots[{ix}].pick("a","b"))\n', (8,)
     yield "selector_operand", record + """V.pick(a,b str) str: if mode==0: a else: b
 bump(v *V) str:
  v.mode++

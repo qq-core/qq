@@ -115,18 +115,27 @@ _if_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
   _collect_stmt_muts(sm,cfg,st,sum,el.b_s,el.b_n,depth,out)
  _collect_stmt_muts(sm,cfg,st,sum,d.eb_s,d.eb_n,depth,out)
 
+// Expressions use arena IDs. A deferred statement uses its position in the block.
+pkg struct PendingOperand: id uint,statement bool
+
 _collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  s,n,depth uint,out *OperandEffects) uses alloc:
- if depth>=16: return
+ if depth>=16:
+  for i..n: out.pending.push(PendingOperand{s+n-1-i,true})
+  return
  for i..n:
   sid=sm.ctx.ids[s+i];stmt=sm.ctx.stmts[sid];sk=stmt.kind
-  if sk in SK_EXPR,SK_RETURN,SK_WITH,SK_USE,SK_DECL:
+  if sk in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   for j..stmt.f: collect_nested_muts(sm,cfg,st,sum,sm.ctx.ids[stmt.e+j],depth+1,out)
+  if sk in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_USE,SK_DECL:
    collect_nested_muts(sm,cfg,st,sum,if sk==SK_DECL: stmt.b else: stmt.a,depth+1,out)
-  elif sk==SK_ASSIGN:
+  elif sk in SK_ASSIGN,SK_INCDEC:
    _write_target(sm,cfg,st,stmt.a,&out.writes)
+   if sk==SK_ASSIGN: collect_nested_muts(sm,cfg,st,sum,stmt.c,depth+1,out)
    collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
+  elif sk in SK_GUARD,SK_UNPACK:
+   if sk==SK_GUARD: collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
    collect_nested_muts(sm,cfg,st,sum,stmt.c,depth+1,out)
-  elif sk==SK_INCDEC: _write_target(sm,cfg,st,stmt.a,&out.writes)
   elif sk==SK_DEFER||sk==SK_TRUST: _collect_stmt_muts(sm,cfg,st,sum,stmt.a,stmt.b,depth+1,out)
   elif sk==SK_IF: _if_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
   elif sk==SK_WHILE:
@@ -162,9 +171,20 @@ _receiver_fields(sm *Sema,ce ExprInfo,mask uint) uint:
   if sm.tys[ty].kind!=K_STRUCT||!is_scalar_ty(sm,sm.vec_buf_elem(ty)): return 0
  mask
 
+// An earlier slot write cannot suppress a whole backing write.
+_nested_write(sm *Sema,cfg const *Scfg,st const *ScfgState,eid uint,full bool,fields uint,out *OperandEffects) uses alloc:
+ if !full||out.writes.len==0: _write_arg(sm,cfg,st,eid,full,fields,&out.writes)
+ else:
+  out.reads.clear()
+  _write_arg(sm,cfg,st,eid,true,fields,&out.reads)
+  out.writes.extend_slice(out.reads[..])
+
 pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  eid,depth uint,out *OperandEffects) uses alloc:
- if eid==NO||eid>=sm.ctx.exprs.len||depth>=16: return
+ if eid==NO||eid>=sm.ctx.exprs.len: return
+ if depth>=16:
+  out.pending.push(PendingOperand{eid,false})
+  return
  ex=sm.ctx.exprs[eid];k=ex.kind
  if k<=EK_NONE||k==EK_DOTIDENT||k==EK_IDENT: return
  depth++
@@ -205,7 +225,8 @@ pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *
   if ce.kind==EK_FIELD&&ce.a<sm.einfo.len:
    collect_nested_muts(sm,cfg,st,sum,ce.a,depth,out)
    if !cs.is_arena&&((cs.ret_a & 1)==0||(cs.ret_b & 1)!=0)&&(mm & 1)!=0:
-    _write_arg(sm,cfg,st,ce.a,(full & 1)!=0,fields,&out.writes)
+    _nested_write(sm,cfg,st,ce.a,(full & 1)!=0,fields,out)
+  elif ce.kind!=EK_IDENT: collect_nested_muts(sm,cfg,st,sum,ce_id,depth,out)
   for i..ex.ival:
    av=sm.ctx.cargs[ex.d+i].val
    collect_nested_muts(sm,cfg,st,sum,av,depth,out)
@@ -214,12 +235,17 @@ pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *
    if is_scalar_ty(sm,av_ty)&&sm.ctx.exprs[av].kind==EK_INDEX: continue
    if (!effect.ret_a||effect.ret_b)&&!is_arena_ty(sm,av_ty)&&(effect.mut_p||effect.scalar_mut||effect.close_p):
     start=out.writes.len
-    _write_arg(sm,cfg,st,av,effect.mut_p||effect.close_p,0,&out.writes)
+    _nested_write(sm,cfg,st,av,effect.mut_p||effect.close_p,0,out)
     if out.indexed&&out.writes.len>start:
      slot=scfg_alias_proof.address_slot(sm,av)
      if slot.valid: out.evals.address(&out.writes,start,expr_place_key(sm,cfg.fn_id,slot.base),slot.index)
   if cs.glob_mut!=0:
    for gi..63 {if (cs.glob_mut & (1<<gi))!=0: out.writes.push(((SC_ROOT_GLOBAL as uint)<<56)|gi)}
+ // Finish this operand before comparing it with any other operand.
+ if depth==1:
+  while out.pending.pop() as p:
+   if p.statement: _collect_stmt_muts(sm,cfg,st,sum,p.id,1,1,out)
+   else: collect_nested_muts(sm,cfg,st,sum,p.id,1,out)
 
 // The first statement can pass a formal unchanged. Local ids are the formal
 // indices here because the wrapper has no preceding declarations.

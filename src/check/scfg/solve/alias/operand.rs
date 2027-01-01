@@ -32,9 +32,10 @@ impl Access {
 // can be a detached scalar, so these reads do not become callee loans.
 #[derive(Default)]
 pub(super) struct Effects {
+    pub(super) pending: Vec<write::Pending>,
     pub(super) writes: Vec<u64>,
     pub(super) indexed: bool,
-    reads: Vec<u64>,
+    pub(super) reads: Vec<u64>,
     accesses: Vec<Access>,
     pub(super) hit: u64,
     previous: usize,

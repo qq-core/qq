@@ -64,6 +64,45 @@ Table.find(i uint,n str) bool:
 
 def cases():
     yield from receiver_fields()
+    head = """set(x *uint) uint { *x=3; 1 }
+see(x *uint,n uint) uint: *x+n
+both(n uint) (uint,uint): (n,n)
+ident(n uint) uint: n
+run(x,y uint,xs uint[4],ok bool) uint:
+"""
+    # Each writer can target the borrowed value or an independent parameter.
+    for name, body in (
+        ("sum", "set(&{})" + "+1" * 64),
+        ("branch", "if ok { " * 20 + "set(&{})" + " } else: 0" * 20),
+        ("index", "if ok { xs[set(&{})]++; 0 } else: 0"),
+        ("unpack", "if ok { a,b=both(set(&{})); a+b } else: 0"),
+        ("guard", "if ok { set(&{})>0 else return 2; 0 } else: 0"),
+        ("invariant", "if ok { for i..3 inv set(&{})>0 { _=i; break }; 0 } else: 0"),
+        ("callee", "[ident,ident][set(&{})](1)"),
+    ):
+        for arg in ("x", "y"):
+            expr = body.replace("{}", arg)
+            yield f"nested_{name}_{arg}", head + f" see(&x,{expr})\n", [(6, 2)] if arg == "x" else []
+
+    for arg in ("x", "y"):
+        code = f"""set(p *uint) uint {{ *p=3; 1 }}
+see(p *uint,n uint) uint: *p+n
+run(x,y uint,ok bool) uint!bad(uint):
+ see(&x,if ok {{ fail bad(set(&{arg})) }} else: 1)
+"""
+        yield "payload_" + arg, code, [(4, 2)] if arg == "x" else []
+
+    # The precise write to slot zero cannot hide a second write through the slice.
+    for array in ("xs", "zs"):
+        code = f"""set(p *uint) uint {{ *p=3; 1 }}
+full(s []uint) uint {{ s[1]=4; 2 }}
+add(a,b uint) uint: a+b
+run(xs,zs uint[4]) uint:
+ ys={array}[..]
+ add(xs[1],set(&xs[0])+full(ys))+ys[2]
+"""
+        yield "backing_" + array, code, [(6, 2)] if array == "xs" else []
+
     matrix = {c.name: c.code for c in build_cases()}
     projected = matrix["e132_projected_index_nested_write"]
     yield "projected", projected, [(5, 36), (6, 34), (9, 2)]
