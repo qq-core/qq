@@ -130,20 +130,29 @@ Token.close() uses state: drops++
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != locks | {"_core_unsafe.empty"}:
         raise AssertionError(sites)
-    # Swapping an integer, boolean, plain enum or function pointer needs only the mutex operations.
-    d = report("""import std/par
+    # Check the zero-sized owner separately so scalar swaps cannot mask a missing lock.
+    scalars = """import std/par
 enum Phase: Idle,Ready
 step(n uint) uint: n+1
 swap(i *par.Locked<uint>,b *par.Locked<bool>,p *par.Locked<Phase>,
- g *par.Locked<fn(uint) uint>) uses sync:
+ g *par.Locked<fn(uint) uint>,f *par.Locked<f32>,d *par.Locked<f64>) uses sync:
  _=i.swap(1)
  _=b.swap(true)
  _=p.swap(Phase.Ready)
  _=g.swap(step)
-""")
-    sites = sorted(r["fn"] for r in d["reachable_trust_sites"])
-    if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != sorted(locks):
-        raise AssertionError(sites)
+ _=f.swap(1.25)
+ _=d.swap(0.5)
+"""
+    zero = """import std/par
+struct Token: _align uint[0]
+Token.close() {}
+swap(z *par.Locked<Token>) uses sync: _=z.swap(Token{})
+"""
+    for src in (scalars, zero):
+        d = report(src)
+        sites = sorted(r["fn"] for r in d["reachable_trust_sites"])
+        if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != sorted(locks):
+            raise AssertionError(sites)
     # Writers wake existing waiters without allocating a condition variable.
     d = report("import std/par\nset(v *par.SharedLock<uint>) uses sync: v.set(7)\n")
     sites = {r["fn"] for r in d["reachable_trust_sites"]}

@@ -104,7 +104,9 @@ _exchange<T>(slot *T,v T) T: trust {t=load(slot);*slot=v;t}
 Locked<T>.set(v T) uses sync {if T.has_close {old=swap(v)} else {mu.acquire();val=v;mu.release()}}
 /// Replace the value under the lock and return ownership of the old value.
 Locked<T>.swap(v T) T uses sync {mu.acquire()
- old=if T.is_int||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close) {t=val;val=v;t} else {_exchange(&val,v)}
+ old=if T.size==0: v
+ elif T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close) {t=val;val=v;t}
+ else: _exchange(&val,v)
  mu.release();old}
 /// Drop the protected value and release the mutex resources.
 Locked<T>.close() uses alloc sync {trust {mh=atomic_xchg(&mu.h,0);if mh==0: return;mutex_free(mh)}
