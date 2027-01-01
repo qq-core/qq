@@ -384,6 +384,7 @@ def check_worker_fallback(work, bins, run_binary, modes):
 
 
 DEFAULT_VARIANTS = ("small", "large", "edge")
+LINUX_VARIANTS = ("linux", "linux-all")
 EXPECTED = {
     "small": dict(
         files=20000, input_bytes=10240000, manifest_bytes=1400044,
@@ -406,6 +407,12 @@ EXPECTED = {
         content_sha256="41f91f41f0586e3ddb8415f9b1fcd98eeb8d16387bb33ea2e92c41bb9c6ccda2",
         manifest_sha256="28af7a28a8d64e288025fc2f926ae1167511bf646836ca0a43b5b09e38b4b1f9",
     ),
+    # All regular files in Linux 6.12, including hidden and binary files.
+    "linux-all": dict(
+        files=86618, input_bytes=1476498481, manifest_bytes=7482232,
+        content_sha256="14df67e6628363f571f93b73e0b84e73a18ddd3e73a6fe09970c4118f10777a1",
+        manifest_sha256="8bb3762a9be16ab4826b3eb873360e4aec3acaae8fa3b20932a02a8e1cc4d10e",
+    ),
 }
 
 
@@ -414,29 +421,38 @@ def prepared_fixture(fixtures, variant):
     expected = EXPECTED[variant]
     if not isinstance(fixture, dict) or any(
             type(fixture.get(k)) is not type(v) or fixture[k] != v for k, v in expected.items()):
-        if variant == "linux":
-            raise ValueError("Expected the Linux 6.12 search tree. Prepare with --linux-archive")
+        if variant in LINUX_VARIANTS:
+            raise ValueError(f"Expected the Linux 6.12 search tree. Prepare with --{variant}-archive")
         raise ValueError(f"Unexpected prepared fixture for {variant}. Run prepare again.")
     return fixture
 
 
-def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None):
+def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None, linux_all_archive=None):
     from hash_report import tree_metadata
     creators = dict(small=create_small, large=create_large, edge=create_edge)
     tree = work / "tree"
     tree.mkdir(parents=True, exist_ok=True)
     require_directory(tree)
-    if linux_archive is not None:
+    selected = None
+    if linux_archive is not None or linux_all_archive is not None:
         from apps.rg.fixtures import extract
-        extract(tree, linux_archive)
-        variants = ("linux", *variants)
+        if linux_all_archive is None:
+            selected = "linux"
+            extract(tree, linux_archive)
+        else:
+            if linux_archive is not None:
+                raise ValueError("Choose one Linux archive projection")
+            selected = "linux-all"
+            extract(tree, linux_all_archive, selected)
+            (tree / "linux").rename(tree / selected)
+        variants = (selected, *variants)
     result = {}
     for variant in variants:
         root = tree / variant
         if variant in creators:
             root.mkdir()
             creators[variant](root)
-        elif variant != "linux" or linux_archive is None:
+        elif variant != selected:
             raise ValueError("unknown fixture variant " + variant)
         manifest, total, count = reference(root)
         expected = work / "reference" / f"{variant}.manifest"

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import run
 import test_report
-from fixtures import prepare, reference
+from fixtures import EXPECTED, prepare, reference
 
 
 class HashCheckTest(unittest.TestCase):
@@ -76,6 +76,29 @@ class HashCheckTest(unittest.TestCase):
             with self.subTest(sample=replacement), self.assertRaisesRegex(ValueError, reason):
                 run.report(case.args)
 
+    def test_full_archive_checks_the_regular_file_manifest_in_its_own_tree(self):
+        def extract(tree, archive, ignore_files):
+            self.assertEqual((archive, ignore_files), (source, "linux-all"))
+            root = tree / "linux"
+            (root / ".git").mkdir(parents=True)
+            (root / ".config").write_bytes(b"name")
+            (root / "binary").write_bytes(b"\0raw")
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "linux-6.12.tar.xz"
+            with patch("apps.rg.fixtures.extract", side_effect=extract):
+                # A regular-only projection cannot stand in for the older filtered one.
+                with patch.dict(EXPECTED, {"linux-all": {"files": 2, "input_bytes": 8}}):
+                    info = prepare(work, (), linux_all_archive=source)
+                    run.verified_reference(work, {"fixtures": info}, "linux-all")
+            self.assertFalse((work / "tree/linux").exists())
+            self.assertEqual(list(info), ["linux-all"])
+            self.assertEqual((work / "reference/linux-all.manifest").read_bytes(),
+                             reference(work / "tree/linux-all")[0])
+            with self.assertRaisesRegex(ValueError, "Linux 6.12"):
+                run.prepared_fixture({"linux": info["linux-all"]}, "linux")
+
     def test_rejects_consistent_substitute_trees(self):
         for variant in run.VARIANTS:
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
@@ -89,7 +112,7 @@ class HashCheckTest(unittest.TestCase):
                 expected.write_bytes(manifest)
                 alternate = dict(run.hash_report.tree_metadata(root), manifest_bytes=len(manifest),
                                  manifest_sha256=run.digest(expected))
-                with self.assertRaisesRegex(ValueError, "Linux 6.12" if variant == "linux" else "fixture"):
+                with self.assertRaisesRegex(ValueError, "Linux 6.12" if variant.startswith("linux") else "fixture"):
                     run.verified_reference(work, {"fixtures": {variant: alternate}}, variant)
 
     def test_rejects_equal_length_substitution_with_the_saved_manifest(self):

@@ -301,7 +301,8 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         go_host = dict(self.host, tools={"go": {"name": "go", "sha256": driver.sha256}},
                        versions={"go": driver.version})
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="rust-go",
-                               reuse_references=self.donor, build_reference=["go"], linux_archive=None)
+                               reuse_references=self.donor, build_reference=["go"],
+                               linux_archive=None, linux_all_archive=None)
 
         def build(work, qq, programs, *, go):
             self.assertIs(go, driver)

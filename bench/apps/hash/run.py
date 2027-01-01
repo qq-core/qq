@@ -11,7 +11,7 @@ from pathlib import Path
 
 import hash_report
 import hash_isolation
-from fixtures import EXPECTED, prepared_fixture, require_directory
+from fixtures import EXPECTED, LINUX_VARIANTS, prepared_fixture, require_directory
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
@@ -55,8 +55,9 @@ def check_bad_modes(work, binary, dst):
 def check_all(work, programs):
     bins = {name: work / "bin" / name for name in programs}
     cases = (("edge", 1), ("edge", 2), ("small", 1), ("small", 2), ("large", 1))
-    if (work / "reference/linux.manifest").is_file():
-        cases += (("linux", 2),)
+    for variant in LINUX_VARIANTS:
+        if (work / "reference" / f"{variant}.manifest").is_file():
+            cases += ((variant, 2),)
     with tempfile.TemporaryDirectory(dir=work) as td:
         directory = Path(td)
         dst = directory / "manifest"
@@ -138,7 +139,7 @@ def prepare(args):
     if donor:
         verified_binaries(work, info, live_runtime=True)
     from fixtures import prepare as make_fixtures
-    info["fixtures"] = make_fixtures(work, linux_archive=args.linux_archive)
+    info["fixtures"] = make_fixtures(work, linux_archive=args.linux_archive, linux_all_archive=args.linux_all_archive)
     check_all(work, programs)
     if compiler != digest(qq):
         raise ValueError("qq changed during preparation")
@@ -438,7 +439,9 @@ def main():
     p.add_argument("--group", choices=GROUPS, default="full",
                    help="All groups include qq and the OpenSSL and zlib reference. "
                         "Choose go, rust or rust-go to add Go, Rust or both.")
-    p.add_argument("--linux-archive", type=Path, help="add the Linux 6.12 search tree from linux-6.12.tar.xz")
+    archive = p.add_mutually_exclusive_group()
+    archive.add_argument("--linux-archive", type=Path, help="add selected Linux 6.12 sources and fixture rules")
+    archive.add_argument("--linux-all-archive", type=Path, help="add all regular files from linux-6.12.tar.xz")
     p.add_argument("--reuse-references", type=Path, metavar="PREPARED",
                    help="reuse reference executables from a trusted local preparation")
     p.add_argument("--build-reference", action="append", choices=GROUPS["full"][1:], default=[],
