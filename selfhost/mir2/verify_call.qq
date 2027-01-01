@@ -30,6 +30,9 @@ _split(m const *Mir,block,a,b uint,orders ?const *Orders,fact *?uint) bool:
  if left.base!=right.base: return false
  i,dx=index_offset(m,left.item)
  j,dy=index_offset(m,right.item)
+ // Unequal translations of one value remain distinct on unsigned wrap.
+ if i==j&&dx!=dy: return true
+ if m.code[i].op==LIT&&m.code[j].op==LIT: return m.code[i].x+dx!=m.code[j].x+dy
  dx==dy&&_cite(m,block,orders,fact,Order{left=i right=j relation=Relation.ne})
 
 // Paths run from the leaf to the root. A checked range stays inside its backing field.

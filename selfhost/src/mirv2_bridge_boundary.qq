@@ -1,9 +1,10 @@
-/// Reuse a checked boundary for two adjacent call arguments.
+/// Share checked indices and slice boundaries between call arguments.
 import mir2/ir.*
 import mir2/types: U64
+import mir2/verify_order: index_offset
 import mirv2_bridge_borrow: Root
 
-_read(op byte) bool: op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD
+_read(op byte) bool: op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,PLACE_INDEX,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD,SUB
 
 // A saved view writes its endpoints to separate slots. Those stores do
 // not change the local read by either bound.
@@ -68,10 +69,34 @@ pkg share(m *Mir,roots const []Root,order []uint) uses alloc:
   if end==first+2: _pair(m,a,&roots[first+1],order,&suffix)
   first=end
 
+// Keep the arithmetic and the checked place at their original sites.
+pkg rebase(m *Mir,place,source,param uint):
+ item=m.places[place].item
+ if item==source: m.places[place].item=param
+ elif m.code[item].x==source: m.code[item].x=param
+ else: m.code[item].y=param
+
+_indices(m *Mir,i,j uint,suffix *uint):
+ left=m.places[i]
+ right=m.places[j]
+ if !same_window(m,left.base,right.base,inline_only=true): return
+ x,dx=index_offset(m,left.item)
+ y,dy=index_offset(m,right.item)
+ if m.code[x].op!=LIT||m.code[y].op!=LIT:
+  if dx==dy||!_same(m,x,y,suffix): return
+  if x<y: rebase(m,j,y,x)
+  elif y<x: rebase(m,i,x,y)
+ base=if left.base<right.base: left.base else: right.base
+ m.places[i].base=base
+ m.places[j].base=base
+
 _pair(m *Mir,a,b const *Root,order []uint,suffix *uint) uses alloc:
  if a.view.block!=b.view.block: return
  first=order[a.ordinal]
  second=order[b.ordinal]
+ if m.code[first].op==PLACE_INDEX&&m.code[second].op==PLACE_INDEX:
+  _indices(m,m.code[first].x,m.code[second].x,suffix)
+  return
  if m.code[first].op!=VIEW_RANGE||m.code[second].op!=VIEW_RANGE: return
  u=m.code[a.view.view.id]
  v=m.code[b.view.view.id]

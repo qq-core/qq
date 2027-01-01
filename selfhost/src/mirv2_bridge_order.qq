@@ -155,13 +155,6 @@ _base(m const *Mir,b Block,id uint) ?Base:
  p=&m.places[src.x]
  Base{id=base root=p.root formal=p.formal}
 
-// Keep the arithmetic and the checked place at their original sites.
-_rebase(m *Mir,place,source,param uint):
- item=m.places[place].item
- if item==source: m.places[place].item=param
- elif m.code[item].x==source: m.code[item].x=param
- else: m.code[item].y=param
-
 _indices(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  if !(g.op in LT,GT,NE): return none
  x,y=(m.code[a].x,m.code[z].x)
@@ -175,8 +168,8 @@ _indices(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  if !((i==g.left&&j==g.right)||(i==g.right&&j==g.left)): return none
  m.places[x].base=base
  m.places[y].base=base
- _rebase(m,x,u,if i==g.left: b.first else: b.first+1)
- _rebase(m,y,v,if j==g.left: b.first else: b.first+1)
+ mirv2_bridge_boundary.rebase(m,x,u,if i==g.left: b.first else: b.first+1)
+ mirv2_bridge_boundary.rebase(m,y,v,if j==g.left: b.first else: b.first+1)
  Order{left=0 right=1 relation=Relation.ne}
 
 _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:

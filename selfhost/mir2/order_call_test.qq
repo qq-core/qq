@@ -123,6 +123,24 @@ _pair(fallible bool) uses alloc:
  m.places[p_place].item=i
  m.places[q_place].item=adjusted
  _failure(&m,&sigs,&layout,&c,issue,body,at)
+ // Two different translations of i need no citation. An unused one still fails.
+ m.calls[0].borrow_fact=none
+ assert(verify.check_body(&m,&sigs,0,&layout)==none)
+ m.places[p_place].item=one
+ m.places[q_place].item=other_one
+ assert(verify.check_body(&m,&sigs,0,&layout)==none)
+ m.code[other_one].x=1
+ _failure(&m,&sigs,&layout,none,issue,body,at)
+ m.code[shifted].x=other_one
+ m.code[shifted].y=one
+ m.places[q_place].item=shifted
+ assert(verify.check_body(&m,&sigs,0,&layout)==none)
+ m.code[other_one].x=2
+ _failure(&m,&sigs,&layout,none,issue,body,at)
+ m.places[p_place].item=i
+ m.places[q_place].item=i+1
+ _failure(&m,&sigs,&layout,none,issue,body,at)
+ m.calls[0].borrow_fact=0
  m.places[q_place].item=i
  _failure(&m,&sigs,&layout,&c,issue,body,at)
  m.places[q_place].item=i+1

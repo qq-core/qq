@@ -197,8 +197,19 @@ other(x *Frame,i uint) int:
  mix(r=x.right.a[i..],l=x.left.a[..i],n=0)
 leaf(x *Frame,i uint) int:
  mix(r=x.left.b[i..],l=x.left.a[..i],n=0)
+exchange_at(a,b *int):
+ v=*a
+ *a=*b
+ *b=v
+adjacent(x []int,i uint): exchange_at(&x[i],&x[i+1])
+reverse(x []int,i uint): exchange_at(b=&x[i-1],a=&x[i+1])
+literal(x *Row): exchange_at(&x.a[1],&x.a[3])
 local(i uint) int:
  x=Row{}
+ y=Row{}
+ adjacent(y.a[..],i)
+ reverse(y.a[..],i)
+ literal(&y)
  mix(x.a[..i],x.a[i..],1)
 direct(mid uint) int:
  row=Row{}
@@ -233,8 +244,22 @@ main() int:
   use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
   name=sm.fns[fid].name
   checked++
-  assert(body.calls.len==1&&body.calls[0].borrow_fact==none)
-  args=body.calls[0].args.first
+  if name=="exchange_at": continue
+  if name in "adjacent","reverse","literal":
+   assert(body.calls.len==1&&body.calls[0].borrow_fact==none)
+   start=body.calls[0].args.first
+   a,b=(body.args[start],body.args[start+1])
+   assert((a>b)==(name=="reverse"))
+   x=body.places[body.code[if a<b: a else: b].x]
+   y=body.code[if a<b: b else: a].x
+   assert(x.base==body.places[y].base)
+   body.places[y].item=x.item
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   continue
+  assert(body.calls.len==(if name=="local": 4 else: 1))
+  call=body.calls[body.calls.len-1]
+  assert(call.borrow_fact==none)
+  args=call.args.first
   left=body.views[body.code[body.args[args]].x]
   second=body.code[body.args[args+1]].x
   right=body.views[second]
@@ -260,4 +285,4 @@ main() int:
    assert(first)
   body.views[second].lo=left.lo
   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
- assert(checked==8)
+ assert(checked==12)
