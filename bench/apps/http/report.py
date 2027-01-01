@@ -386,6 +386,9 @@ def main():
         sibling_activity.require_comparison(cfg, full)
     if "runtime" in cfg:
         validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
+    else:
+        require(not args.require_isolation, "HTTP comparison requires recorded runtime libraries and launch settings")
+        full = False
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
     final = read(out / "complete.json")
     require(identity_json(final) == identity_json(seal(out, len(jobs))), "completion record mismatch")

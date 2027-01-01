@@ -131,6 +131,8 @@ class SiblingActivityTest(unittest.TestCase):
                 requests = 12_000 if rounds == 1 else 100_000
                 cfg = dict(CFG, build=report.digest(out / "build.json"), workers=[1], connections=[64],
                            profile="hot", requests=requests, rounds=rounds, smoke=rounds == 1)
+                cfg["runtime"] = dict(libraries={name: [] for name in [*names, "measure", "oha"]},
+                                      settings_sha256="d" * 64)
                 row = sample(busy=6 if cpu == "exceeded" else 0)
                 row.update(vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end)
                 if cpu == "missing":
@@ -157,6 +159,17 @@ class SiblingActivityTest(unittest.TestCase):
                     argv.append("--require-isolation")
                     if status == "qualified":
                         report.main()
+                        # A complete log from an older launcher lacks the runtime identities.
+                        del cfg["runtime"]
+                        run.save(out / "settings.json", cfg)
+                        run.save(out / "complete.json", run.seal(out, rounds * servers))
+                        argv.pop()
+                        with patch("sys.stdout", new_callable=StringIO) as legacy:
+                            report.main()
+                        self.assertEqual(json.loads(legacy.getvalue())[0]["comparison"]["status"], "pilot")
+                        argv.append("--require-isolation")
+                        with self.assertRaisesRegex(ValueError, "runtime"):
+                            report.main()
                     elif expected["balanced"] and servers > 1 and cpu == "passed":
                         with self.assertRaisesRegex(ValueError, "Missing server VmHWM"):
                             report.main()
