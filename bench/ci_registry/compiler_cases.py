@@ -1,5 +1,8 @@
+import shutil
+
+
 def suites(c):
-    return [
+    rows = [
         ("test_c11_float_compare", c.both),
         ("test_callback_input_diagnostics", c.both),
         ("test_clang_plan", c.sh),
@@ -35,4 +38,9 @@ def suites(c):
         ("test_scoped_capture_cleanup", c.sh),
         ("test_stage0_globals", ["--qqc", c.qqc]),
         ("test_zero_valid_decl", c.both),
+        ("test_core_unsafe", [*c.both, "--sanitize"]),
+        ("check_sync_gate", c.both),
     ]
+    if shutil.which("cbmc") and shutil.which("z3"):
+        rows.append(("check_core_slots", c.both))
+    return rows
