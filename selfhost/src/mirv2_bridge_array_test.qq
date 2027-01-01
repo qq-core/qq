@@ -18,58 +18,54 @@ main() int!missing: visit(0,true)?
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="array.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- checked=false
- for fid,needed in funcs.live.fn_live:
-  if !needed||sm.fns[fid].name!="visit": continue
-  use layouts=storage.Storage{}
-  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
-  assert(body.calls.len==3)
-  for i in 0..2: assert(sm.fns[body.calls[i].callee].name=="index")
-  entry=body.blocks[0]
-  assert(entry.term.kind==ir.INVOKE&&entry.term.value==2)
-  checked_at=[ast.NO,ast.NO]
-  count=0
-  for id in entry.first..entry.end:
-   inst=body.code[id]
-   if inst.op!=ir.PLACE_INDEX: continue
-   assert(count<2)
-   saved=body.code[body.places[inst.x].item]
-   assert(saved.op==ir.INT_CAST&&saved.ty==types.U64&&body.code[saved.x].ty==types.I8)
-   checked_at[count]=id
-   count++
-  assert(count==2)
-  // Both checks precede the call. Each resumed index must load the
-  // specific slot written from its checked value, in the same dimension.
-  homes=[ast.NO,ast.NO]
-  for id in checked_at[1]+1..entry.end:
-   inst=body.code[id]
-   if inst.op!=ir.STORE: continue
-   assert(body.code[inst.x].op==ir.PLACE_ROOT)
-   for dim in 0..2:
-    at=body.places[body.code[checked_at[dim]].x]
-    if inst.y==at.item: homes[dim]=body.places[body.code[inst.x].x].root
-  assert(homes[0]!=ast.NO&&homes[1]!=ast.NO&&homes[0]!=homes[1])
-  failed=body.blocks[entry.term.no.target]
-  assert(failed.term.kind==ir.RET_ERROR&&failed.end==failed.first+failed.params)
-  success=body.blocks[entry.term.yes.target]
-  stored=false
-  for id in success.first..success.end:
-   inst=body.code[id]
-   if inst.op!=ir.STORE||body.code[inst.x].op!=ir.PLACE_INDEX: continue
-   cur=inst.x
-   for j in 0..2:
-    dim=1-j
-    assert(body.code[cur].op==ir.PLACE_INDEX)
-    at=body.places[body.code[cur].x]
-    load=body.code[at.item]
-    assert(at.root==body.places[body.code[checked_at[dim]].x].root)
-    assert(load.op==ir.LOAD&&body.places[body.code[load.x].x].root==homes[dim])
-    cur=at.base
-   assert(body.code[cur].op==ir.PLACE_ROOT)
-   stored=true
-  assert(stored)
-  checked=true
- assert(checked)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"visit")
+ use layouts=storage.Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
+ assert(body.calls.len==3)
+ for i in 0..2: assert(sm.fns[body.calls[i].callee].name=="index")
+ entry=body.blocks[0]
+ assert(entry.term.kind==ir.INVOKE&&entry.term.value==2)
+ checked_at=[ast.NO,ast.NO]
+ count=0
+ for id in entry.first..entry.end:
+  inst=body.code[id]
+  if inst.op!=ir.PLACE_INDEX: continue
+  assert(count<2)
+  saved=body.code[body.places[inst.x].item]
+  assert(saved.op==ir.INT_CAST&&saved.ty==types.U64&&body.code[saved.x].ty==types.I8)
+  checked_at[count]=id
+  count++
+ assert(count==2)
+ // Both checks precede the call. Each resumed index must load the
+ // specific slot written from its checked value, in the same dimension.
+ homes=[ast.NO,ast.NO]
+ for id in checked_at[1]+1..entry.end:
+  inst=body.code[id]
+  if inst.op!=ir.STORE: continue
+  assert(body.code[inst.x].op==ir.PLACE_ROOT)
+  for dim in 0..2:
+   at=body.places[body.code[checked_at[dim]].x]
+   if inst.y==at.item: homes[dim]=body.places[body.code[inst.x].x].root
+ assert(homes[0]!=ast.NO&&homes[1]!=ast.NO&&homes[0]!=homes[1])
+ failed=body.blocks[entry.term.no.target]
+ assert(failed.term.kind==ir.RET_ERROR&&failed.end==failed.first+failed.params)
+ success=body.blocks[entry.term.yes.target]
+ stored=false
+ for id in success.first..success.end:
+  inst=body.code[id]
+  if inst.op!=ir.STORE||body.code[inst.x].op!=ir.PLACE_INDEX: continue
+  cur=inst.x
+  for j in 0..2:
+   dim=1-j
+   assert(body.code[cur].op==ir.PLACE_INDEX)
+   at=body.places[body.code[cur].x]
+   load=body.code[at.item]
+   assert(at.root==body.places[body.code[checked_at[dim]].x].root)
+   assert(load.op==ir.LOAD&&body.places[body.code[load.x].x].root==homes[dim])
+   cur=at.base
+  assert(body.code[cur].op==ir.PLACE_ROOT)
+  stored=true
+ assert(stored)
 
 test "MirV2 shares a named range inside each branch and checks every index":
  src=r"main() int:

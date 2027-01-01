@@ -21,11 +21,8 @@ main() int: forward(42)??0
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="result.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- fid,next=(ast.NO,ast.NO)
- for id,f in sm.fns:
-  if f.name=="some": fid=id
-  if f.name=="forward": next=id
- assert(fid!=ast.NO&&next!=ast.NO)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"some")
+ next=mirv2_bridge_fixture.named(&sm,&funcs.live,"forward")
  funcs.table.define(fid,[types.I64 as uint],types.VOID)
  use invalid=ir.Mir{}
  assert(!mirv2_bridge.lower_body(&sm,fid,&funcs.table,&invalid))
@@ -108,11 +105,9 @@ main() uint!bad:
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="optional.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- step,probe=(ast.NO,ast.NO)
- for id,f in sm.fns:
-  if f.name=="step": step=id
-  if f.name=="probe": probe=id
- assert(step!=ast.NO&&probe!=ast.NO&&!funcs.table.entries[probe].present)
+ step=mirv2_bridge_fixture.named(&sm,&funcs.live,"step")
+ probe=mirv2_bridge_fixture.named(&sm,&funcs.live,"probe")
+ assert(!funcs.table.entries[probe].present)
  use layouts=storage.Storage{}
  assert(mirv2_bridge_record.prepare(&sm,funcs.live.fn_live[..],&layouts))
  use table=mirv2_bridge_calls.declare(&sm,funcs.live.fn_live[..],records=&layouts)
@@ -160,10 +155,7 @@ main() int!missing: (pick(4)?)??1
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="owner.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use live=reach.compute(&sm,sm.main_fn,false)
- fid=ast.NO
- for id,f in sm.fns:
-  if f.name=="pick": fid=id
- assert(fid!=ast.NO)
+ fid=mirv2_bridge_fixture.named(&sm,&live,"pick")
  use layouts=storage.Storage{}
  assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],owners=true,records=&layouts)

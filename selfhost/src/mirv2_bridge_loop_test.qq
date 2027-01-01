@@ -25,15 +25,11 @@ main() int: score(8) as int
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="loops.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- checked=false
- for fid,needed in funcs.live.fn_live:
-  if !needed||sm.fns[fid].name!="score": continue
-  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
-  assert(body.calls.len==1&&sm.fns[body.calls[0].callee].name=="take")
-  g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
-  assert(mirv2_c11.emit(&g,&body,&funcs.table,fid,1))
-  checked=true
- assert(checked)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"score")
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+ assert(body.calls.len==1&&sm.fns[body.calls[0].callee].name=="take")
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&funcs.table,fid,1))
 
 // Only the failed return guard can invoke ratio. Either error exits the function.
 test "MirV2 directs guarded returns and errors to distinct exits":
@@ -50,18 +46,15 @@ main() int!zero|large: choose(0)? as int
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="guards.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  use funcs=mirv2_bridge_fixture.declare(&sm)
- for fid,needed in funcs.live.fn_live:
-  if !needed||sm.fns[fid].name!="choose": continue
-  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
-  first=body.blocks[0].term
-  assert(first.kind==ir.BRANCH)
-  call=body.blocks[first.no.target].term
-  assert(call.kind==ir.INVOKE&&body.calls.len==1)
-  assert(body.blocks[call.yes.target].term.kind==ir.RET)
-  assert(body.blocks[call.no.target].term.kind==ir.RET_ERROR)
-  second=body.blocks[first.yes.target].term
-  assert(second.kind==ir.BRANCH&&body.blocks[second.yes.target].term.kind==ir.RET)
-  failure=body.blocks[second.no.target].term
-  assert(failure.kind==ir.RET_ERROR&&body.code[failure.value].x==pool.fnv1a_32("large"))
-  return
- assert(false)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"choose")
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH)
+ call=body.blocks[first.no.target].term
+ assert(call.kind==ir.INVOKE&&body.calls.len==1)
+ assert(body.blocks[call.yes.target].term.kind==ir.RET)
+ assert(body.blocks[call.no.target].term.kind==ir.RET_ERROR)
+ second=body.blocks[first.yes.target].term
+ assert(second.kind==ir.BRANCH&&body.blocks[second.yes.target].term.kind==ir.RET)
+ failure=body.blocks[second.no.target].term
+ assert(failure.kind==ir.RET_ERROR&&body.code[failure.value].x==pool.fnv1a_32("large"))

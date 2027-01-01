@@ -1,9 +1,4 @@
 import ast
-import lex
-import prs
-import chk
-import mir2/ir
-import mir2/verify
 
 test "MirV2 C11 forwards a mutable scalar through a reordered call after an invoke":
  src=r"change(ok bool) int!missing:
@@ -24,34 +19,22 @@ main() int!missing:
  relay(&a,&b,true)?+a
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="mutable.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="mutable.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  _check(&sm)
 
 _check(sm *tys.Sema) uses alloc mem:
- drop_emit.materialize_views(sm)
  abi=cgen_extern.records(sm)
  count=0 as uint
  entry=sm.main_fn
  text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
  assert(text.len!=0&&count==4)
- use live=reach.compute(sm,entry,false)
- use table=mirv2_bridge_calls.declare(sm,live.fn_live[..])
- change=ast.NO
- add=ast.NO
- relay=ast.NO
- for i,f in sm.fns:
-  if f.name=="change": change=i
-  if f.name=="add": add=i
-  if f.name=="relay": relay=i
- assert(change!=ast.NO&&add!=ast.NO&&relay!=ast.NO)
+ use funcs=mirv2_bridge_fixture.declare(sm)
+ change=mirv2_bridge_fixture.named(sm,&funcs.live,"change")
+ add=mirv2_bridge_fixture.named(sm,&funcs.live,"add")
+ relay=mirv2_bridge_fixture.named(sm,&funcs.live,"relay")
  for fid in [add,relay,entry,change]:
-  use m=ir.Mir{}
-  assert(mirv2_bridge.lower_body(sm,fid,&table,&m))
-  assert(verify.check_body(&m,&table,fid)==none)
+  use m=mirv2_bridge_fixture.lower(sm,fid,&funcs.table)
   wrap=if m.fallible: sm.fns[fid].ret else: none
   // Check the declaration itself and callers through both CALL and INVOKE.
   callee=if fid==entry: relay elif fid==change: change else: add
@@ -65,6 +48,6 @@ _check(sm *tys.Sema) uses alloc mem:
    old=sm.fparams[i].ty
    alt=if i==first&&callee!=change: src else: sm.fns[add].par_s
    sm.fparams[i].ty=sm.fparams[alt].ty
-   assert(!mirv2_c11.emit(&g,&m,&table,fid,files,fallible_type=wrap))
+   assert(!mirv2_c11.emit(&g,&m,&funcs.table,fid,files,fallible_type=wrap))
    assert(g.out.as_str()=="keep"&&g.eb.len==0)
    sm.fparams[i].ty=old

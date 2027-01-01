@@ -44,3 +44,8 @@ pkg lower(sm *tys.Sema,fid uint,table const *signatures.Signatures,layouts ?*Sto
  if store=layouts: assert(verify.check_body(&body,table,fid,store)==none)
  else: assert(verify.check_body(&body,table,fid)==none)
  body
+
+pkg named(sm const *tys.Sema,live const *reach.Reach,name str) uint uses alloc mem:
+ id=imports.lookup_fn(sm,sm.fns[sm.main_fn].module,"",name) else: assert(false)
+ assert(id<live.fn_live.len&&live.fn_live[id])
+ id
