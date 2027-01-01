@@ -86,8 +86,13 @@ _checked(sm *Sema,a,b Access,limit uint) bool uses alloc mem:
  x=layouts.array(U64,a.count) else: return false
  y=layouts.array(U64,b.count) else: return false
  use table=signatures.new(1)
- use m=ir.Mir{}
  write=limit!=0
+ // Two loads use a single block. A guarded store pair needs entry, body and exit.
+ use m=ir.Mir{
+  blocks=vec.with_cap<ir.Block>(if write: 3 else: 1)
+  code=vec.with_cap<ir.Inst>(if write: 14 else: 11)
+  places=vec.with_cap<ir.Place>(if write: 4 else: 6)
+ }
  block=0
  item=0
  if write:
@@ -117,14 +122,22 @@ _guard(sm *Sema,sid uint) ?(uint,uint,uint):
  d=sm.ctx.ifs[st.a]
  if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=2: return none
  e=sm.ctx.exprs[d.cond]
- if e.kind!=EK_BINARY||e.a!=BO_LT||sm.einfo[d.cond].ty!=T_BOOL: return none
- if sm.ctx.exprs[e.b].kind!=EK_IDENT||sm.einfo[e.b].rk!=RK_LOCAL||sm.einfo[e.b].ty!=T_U64: return none
- if sm.ctx.exprs[e.c].kind!=EK_INT||sm.einfo[e.c].ty!=T_U64: return none
+ if e.kind!=EK_BINARY||sm.einfo[d.cond].ty!=T_BOOL||!(e.a in BO_LT,BO_LE,BO_GT,BO_GE): return none
+ descending=e.a in BO_GT,BO_GE
+ index=if descending: e.c else: e.b
+ bound=if descending: e.b else: e.c
+ if sm.ctx.exprs[index].kind!=EK_IDENT||sm.einfo[index].rk!=RK_LOCAL: return none
+ if sm.einfo[index].ty!=T_U64||sm.einfo[bound].ty!=T_U64: return none
  if drop_plan.stmt_acts(sm,sid).1!=0||drop_plan.branch_act(sm,drop_plan.BR_IF,st.a)!=NO: return none
- if !_clean(sm,d.cond)||!_clean(sm,e.b)||!_clean(sm,e.c): return none
- limit=sm.ctx.exprs[e.c].ival
- if limit==0||limit>0x7fff_ffff: return none
- (d.th_s,sm.einfo[e.b].r1,limit)
+ if !_clean(sm,d.cond)||!_clean(sm,index)||!_clean(sm,bound): return none
+ // A length whose receiver must run is not a constant. Fit the exclusive
+ // bound in the signed immediate before using it in both MIR and CMP.
+ k=bk_util.const_u64(sm,bound)
+ extra=(e.a in BO_LE,BO_GE) as uint
+ if !k.ok||k.v>0x7fff_ffff-extra: return none
+ limit=k.v+extra
+ if limit==0: return none
+ (d.th_s,sm.einfo[index].r1,limit)
 
 _move(g *XGen,p Access,k uint,write bool) uses alloc:
  r=g.loc_reg[p.value]
