@@ -42,6 +42,7 @@ def suites(c):
         ("test_c11_unsigned_expr", c.sh),
         ("test_fd_width_c11", c.pair),
         ("test_debuginfo", c.sh),
+        ("test_linux_cond_deadline", c.sh),
         ("test_linux_direct_tcp_ipv6", [
             *c.sh, "--require-ipv6", "--target", "x86_64-linux",
             "--target", "aarch64-linux", "--target", "riscv64-linux",

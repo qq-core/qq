@@ -535,7 +535,17 @@ def _boot_ns() -> int:
     raise OSError(22, "boot time unavailable")
 
 
-def _clock_gettime(uc: Uc, clock: int, tp: int) -> int:
+def _futex_deadline(uc: Uc, tp: int, mask: int) -> int:
+    # The direct runtime emits FUTEX_WAIT_BITSET_PRIVATE with MATCH_ANY.
+    if mask & 0xFFFF_FFFF != 0xFFFF_FFFF or not tp:
+        raise AssertionError("expected a timed futex wait with FUTEX_BITSET_MATCH_ANY")
+    sec, ns = struct.unpack("<qq", uc.mem_read(tp, 16))
+    if sec < 0 or not 0 <= ns < 1_000_000_000:
+        raise AssertionError(f"invalid futex deadline {(sec, ns)}")
+    return sec * 1_000_000_000 + ns
+
+
+def _clock_gettime(uc: Uc, clock: int, tp: int, skipped_ns: int = 0) -> int:
     try:
         if clock == 0:
             ns = time.time_ns()
@@ -547,7 +557,7 @@ def _clock_gettime(uc: Uc, clock: int, tp: int) -> int:
             return -22  # EINVAL
     except OSError as exc:
         return -(exc.errno or 22)
-    uc.mem_write(tp, struct.pack("<qq", *divmod(ns, 1_000_000_000)))
+    uc.mem_write(tp, struct.pack("<qq", *divmod(ns + skipped_ns, 1_000_000_000)))
     return 0
 
 
@@ -559,6 +569,7 @@ def run_elf_arm64(
     mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     e_entry, sp, map_range = _map_linux64(mu, binary, "EM_AARCH64", argv or [b"qq_emu"], env, (16, hwcap))  # AT_HWCAP
     mu.reg_write(a64c.UC_ARM64_REG_SP, sp)
+    skipped_ns = 0
 
     heap_cur = 0x2000_0000
     allocs: dict[int, int] = {}
@@ -576,6 +587,7 @@ def run_elf_arm64(
         return addr
 
     def hook_intr(uc: Uc, intno: int, _user: object) -> None:
+        nonlocal skipped_ns
         if intno == 7:  # brk #0
             state["err"] = f"arm64 brk at {uc.reg_read(a64c.UC_ARM64_REG_PC):#x}"
             uc.emu_stop()
@@ -628,10 +640,14 @@ def run_elf_arm64(
             op = x1 & 0xFFFF_FFFF
             if op in (1, 129):  # FUTEX_WAKE / FUTEX_WAKE_PRIVATE
                 uc.reg_write(a64c.UC_ARM64_REG_X0, 0)
-            elif op in (0, 128):  # FUTEX_WAIT / FUTEX_WAIT_PRIVATE
+            elif op in (0, 128, 137):  # WAIT, WAIT_PRIVATE, WAIT_BITSET_PRIVATE
                 cur = struct.unpack("<I", bytes(uc.mem_read(x0, 4)))[0]
                 if cur != (x2 & 0xFFFF_FFFF):
                     uc.reg_write(a64c.UC_ARM64_REG_X0, (-11) & 0xFFFF_FFFF_FFFF_FFFF)
+                elif op == 137:
+                    end = _futex_deadline(uc, uc.reg_read(a64c.UC_ARM64_REG_X3), uc.reg_read(a64c.UC_ARM64_REG_X5))
+                    skipped_ns = max(skipped_ns, end - time.monotonic_ns())
+                    uc.reg_write(a64c.UC_ARM64_REG_X0, -110)  # ETIMEDOUT
                 else:
                     state["err"] = f"arm64 single-thread futex_wait deadlock at {x0:#x}"
                     uc.emu_stop()
@@ -641,7 +657,7 @@ def run_elf_arm64(
         elif nr == 101:  # nanosleep
             uc.reg_write(a64c.UC_ARM64_REG_X0, 0)
         elif nr == 113:  # clock_gettime(clk_id, tp)
-            uc.reg_write(a64c.UC_ARM64_REG_X0, _clock_gettime(uc, x0, x1))
+            uc.reg_write(a64c.UC_ARM64_REG_X0, _clock_gettime(uc, x0, x1, skipped_ns))
         elif nr == 123:  # sched_getaffinity(pid, cpusetsize, mask)
             if not (x0 == 0 and x2 % 8 == 0):
                 raise AssertionError(f"{binary.name} passed unexpected sched_getaffinity arguments {(x0, x2)}")
@@ -1332,6 +1348,8 @@ def run_elf_rv64(
     threads: dict[int, dict[str, object]] = {1: {"state": "ready", "ctx": main_ctx, "clear_tid": 0}}
     ready_q: list[int] = [1]
     futex_q: dict[tuple[int, bool], list[int]] = {}
+    timers: dict[int, tuple[int, int]] = {}  # tid -> (monotonic deadline, private futex address)
+    skipped_ns = 0
     cur = {"tid": 1, "next_tid": 2}
 
     def alloc_region(sz: int) -> int:
@@ -1343,7 +1361,23 @@ def run_elf_rv64(
         allocs[addr] = asz
         return addr
 
+    def expire_waits(idle: bool = False) -> None:
+        nonlocal skipped_ns
+        if not timers:
+            return
+        now = time.monotonic_ns()
+        if idle:  # Advance guest clocks only while every live thread is blocked.
+            skipped_ns = max(skipped_ns, min(timers.values())[0] - now)
+        for tid, (end, addr) in list(timers.items()):
+            if end <= now + skipped_ns:
+                del timers[tid]
+                futex_q[addr, True].remove(tid)
+                threads[tid]["ctx"].reg_write(rvc.UC_RISCV_REG_A0, -110)  # ETIMEDOUT
+                threads[tid]["state"] = "ready"
+                ready_q.append(tid)
+
     def wake_futex(uaddr: int, private: bool, count: int) -> int:
+        expire_waits()
         q = futex_q.get((uaddr, private))
         if not q:
             return 0
@@ -1351,6 +1385,7 @@ def run_elf_rv64(
         while q and woken < count:
             wtid = q.pop(0)
             if threads[wtid]["state"] == "futex_wait":
+                timers.pop(wtid, None)
                 threads[wtid]["state"] = "ready"
                 ready_q.append(wtid)
                 woken += 1
@@ -1435,15 +1470,17 @@ def run_elf_rv64(
             uc.emu_stop()
         elif nr == 98:  # futex(uaddr, op, val, timeout, uaddr2, val3)
             op, val = a1 & 0xFFFF_FFFF, a2 & 0xFFFF_FFFF
-            if op in (0, 128):  # FUTEX_WAIT / FUTEX_WAIT_PRIVATE
-                priv = op == 128
+            if op in (0, 128, 137):  # WAIT, WAIT_PRIVATE, WAIT_BITSET_PRIVATE
                 if struct.unpack("<I", bytes(uc.mem_read(a0, 4)))[0] != val:
                     uc.reg_write(rvc.UC_RISCV_REG_A0, (-11) & 0xFFFF_FFFF_FFFF_FFFF)
                 else:
+                    if op == 137:
+                        tp = uc.reg_read(rvc.UC_RISCV_REG_A3)
+                        timers[tid] = _futex_deadline(uc, tp, uc.reg_read(rvc.UC_RISCV_REG_A5)), a0
                     uc.reg_write(rvc.UC_RISCV_REG_A0, 0)
                     threads[tid]["state"] = "futex_wait"
                     threads[tid]["pc_next"] = pc
-                    futex_q.setdefault((a0, priv), []).append(tid)
+                    futex_q.setdefault((a0, op != 0), []).append(tid)
                     uc.emu_stop()
             elif op in (1, 129):  # FUTEX_WAKE / FUTEX_WAKE_PRIVATE
                 uc.reg_write(rvc.UC_RISCV_REG_A0, wake_futex(a0, op == 129, val))
@@ -1467,7 +1504,7 @@ def run_elf_rv64(
             allocs.pop(a0, None)
             uc.reg_write(rvc.UC_RISCV_REG_A0, new_addr)
         elif nr == 113:  # clock_gettime
-            uc.reg_write(rvc.UC_RISCV_REG_A0, _clock_gettime(uc, a0, a1))
+            uc.reg_write(rvc.UC_RISCV_REG_A0, _clock_gettime(uc, a0, a1, skipped_ns))
         elif nr == 123:  # sched_getaffinity
             if not (a0 == 0 and a2 % 8 == 0):
                 raise AssertionError(f"{binary.name} passed unexpected sched_getaffinity arguments {(a0, a2)}")
@@ -1491,6 +1528,7 @@ def run_elf_rv64(
         while state["exit"] is None and state["err"] is None:
             if time.monotonic() > deadline:
                 raise RuntimeError("riscv64-linux timed out")
+            expire_waits(idle=not ready_q)
             if not ready_q:
                 raise RuntimeError("riscv64-linux deadlock: no runnable threads")
             tid = ready_q.pop(0)

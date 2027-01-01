@@ -4,7 +4,7 @@ import x64_asm.*
 _SYS_READ = 0; SYS_WRITE = 1; _SYS_CLOSE = 3; _SYS_FSTAT = 5
 _SYS_LSEEK = 8; _SYS_PREAD64 = 17; _SYS_PWRITE64 = 18; _SYS_FSYNC = 74; _SYS_FDATASYNC = 75; _SYS_FTRUNCATE = 77
 _SYS_ACCESS = 21; _SYS_NANOSLEEP = 35; _SYS_GETPID = 39
-_SYS_CLOCK_GETTIME = 228; SYS_EXIT_GROUP = 231; _SYS_OPENAT = 257
+pkg const SYS_CLOCK_GETTIME=228;SYS_EXIT_GROUP=231;_SYS_OPENAT=257
 _SYS_MKDIRAT = 258; _SYS_NEWFSTATAT = 262; _SYS_UNLINKAT = 263; _SYS_RENAMEAT = 264; _SYS_FCHMODAT = 268; _SYS_GETRANDOM = 318
 pkg const SYS_RT_SIGACTION = 13
 _O_CLOEXEC = 1 << 19
@@ -370,8 +370,8 @@ _emit_clock_ns(a *Asm,public_clock bool,frames *x64_heap_frames.Heap) uint uses 
  p=a.pos()
  a.sub_i(RSP,16)
  saved=a.pos()
- a.mov_ri64(RDI,1);a.mov_rr(RSI,RSP)
- sys(a,_SYS_CLOCK_GETTIME);a.xor32(RCX,RCX)
+ a.mov_ri64(RDI,linux_abi.CLOCK_MONOTONIC);a.mov_rr(RSI,RSP)
+ sys(a,SYS_CLOCK_GETTIME);a.xor32(RCX,RCX)
  a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
  a.load(RAX,RSP,0,8)
  a.mov_ri64(RDI,clock_rt.NS_MAX_SECONDS)
@@ -395,7 +395,7 @@ _emit_clock_ms(a *Asm,frames *x64_heap_frames.Heap) uint uses alloc:
  a.sub_i(RSP,16)
  saved=a.pos()
  a.imul_i(RDI,RDI,clock_rt.LINUX_BOOTTIME as int);a.mov_rr(RSI,RSP)
- sys(a, _SYS_CLOCK_GETTIME); a.test_(RAX, RAX); failed = a.jcc_rel32(CC_NE)
+ sys(a,SYS_CLOCK_GETTIME);a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
  a.load(R8, RSP, 0, 8); a.mov_ri64(R9, clock_rt.LAST_SEC + 1); a.add(R9, R8)
  a.mov_ri64(RCX, 2 * clock_rt.LAST_SEC + 1); a.cmp(R9, RCX); invalid = a.jcc_rel32(CC_A)
  a.load(RAX, RSP, 8, 8); a.cmp_i(RAX, 999_999_999); ns = a.jcc_rel32(CC_A)

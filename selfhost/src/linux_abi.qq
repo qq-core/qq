@@ -118,6 +118,11 @@ pkg const SIG_MASK=0x4003
 // value while a failed startup becomes zero. Positive values are the initial Linux thread IDs.
 pkg const THREAD_STARTED=0xffffffffffffffff
 pkg const FUTEX_WAKE=1
+// WAIT_BITSET without CLOCK_REALTIME takes an absolute monotonic deadline.
+// Split milliseconds before adding them so the full uint range fits in seconds.
+pkg const CLOCK_MONOTONIC=1
+pkg const FUTEX_WAIT_BITSET_PRIVATE=137
+pkg const FUTEX_BITSET_MATCH_ANY=0xffff_ffff
 pkg thread_map(signals bool) uint: THREAD_MAP+(if signals: SIG_STACK_SIZE else: 0)
 
 pkg const SIG_STATE_INSTALL = 0

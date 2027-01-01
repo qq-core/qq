@@ -1,11 +1,12 @@
 /// Linux x86-64 epoll and eventfd operations.
 import x64_asm.*
-import x64_rt_linux: sys, norm_sys, lea_glob, U64_MAX
+import x64_rt_linux: sys,norm_sys,lea_glob,U64_MAX,SYS_CLOCK_GETTIME
 import linux_abi: O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_READ_FD
 import linux_abi: EPOLL_CTL_ADD,EPOLL_CTL_MOD,REACTOR_ARMED_BIT
 
 _SHUTDOWN=48
-_CLOCK_GETTIME = 228; _EPOLL_WAIT = 232; _EPOLL_CTL = 233; _EVENTFD2 = 290; _EPOLL_CREATE1 = 291
+_EPOLL_WAIT=232;_EPOLL_CTL=233
+_EVENTFD2=290;_EPOLL_CREATE1=291
 
 // epoll_event is packed on x86-64. Read the u64 key at byte 4 and
 // compact 12-byte records into 8-byte results from the front.
@@ -61,7 +62,7 @@ pkg emit(a *Asm, signal_off uint) uint uses alloc:
  a.mov_ri64(R9, 0x7fffffff); a.cmp(RSI, R9); bad_queue = a.jcc_rel32(CC_A)
  _wait(a)
  a.patch_here(skip_wait); a.cmp_i(RDI, 6); skip_clock = a.jcc_rel32(CC_NE)
- a.mov_ri64(RDI, 1); a.mov_rr(RSI, RDX); sys(a, _CLOCK_GETTIME) // CLOCK_MONOTONIC
+ a.mov_ri64(RDI,linux_abi.CLOCK_MONOTONIC);a.mov_rr(RSI,RDX);sys(a,SYS_CLOCK_GETTIME)
  a.test_(RAX, RAX); clock_ok = a.jcc_rel32(CC_E)
  a.mov_ri64(RAX, U64_MAX - 1); a.patch_here(clock_ok); a.ret_()
  a.patch_here(skip_clock); a.cmp_i(RDI, 1); set_check = a.jcc_rel32(CC_E)
