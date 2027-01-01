@@ -69,7 +69,8 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?con
  // A method binds its receiver as self, never as a numbered scalar.
  declared=_function(sm,fid)
  sig=&table.entries[fid]
- source=declared&&(sm.ctx as uint)!=0
+ source=(sm as uint)!=0&&(sm.ctx as uint)!=0
+ if source&&!declared: return false
  aggregate=sig.result!=types.VOID&&!types.numeric_or_bool_type(sig.result)
  if aggregate&&(!source||sig.fallible): return false
  start=ast.NO
@@ -163,8 +164,11 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   // A constructor can branch directly without ever occupying a slot.
   ir.OPT_NONE,ir.OPT_SOME: mirv2_c11_place.mark(required,layouts,v.x)
   ir.CAPTURE,ir.OWNER_INIT,ir.OWNER_MOVE,ir.OWNER_DROP: true
+  ir.FN_REF: _abi(sm,table,v.y,layouts)&&mirv2_c11_place.mark(required,layouts,v.x)
+  ir.CALL_INDIRECT: true
   ir.COPY:
-   m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
+   src=m.code[v.y].op
+   src in ir.FN_REF,ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
    _abi(sm,table,callee,layouts)&&!table.entries[callee].fallible
@@ -222,7 +226,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
    cgen_str_slot.literal(&g.out,g.bare,m.byte_data[span.first..span.first+span.count],true)
    w(g,";\n")
   ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
-  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: mirv2_c11_place.value(g,m,v,id,layouts)
+  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE,ir.FN_REF: mirv2_c11_place.value(g,m,v,id,layouts)
   ir.PLACE_ROOT,ir.PLACE_ARG,ir.VIEW_ARG: {}
   ir.OWNER_INIT,ir.OWNER_MOVE,ir.OWNER_DROP: mirv2_c11_owner.emit(g,m,v,layouts)
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts,inputs)
@@ -248,7 +252,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
   ir.SHL,ir.SHR: shift(g,v,id)
   ir.INT_CAST: cast(g,v,id)
   ir.FNEG,ir.FLOAT_CAST: mirv2_c11_ops.float_unary(g,v,id)
-  ir.CALL: _call(g,m,v,id,layouts)
+  ir.CALL,ir.CALL_INDIRECT: _call(g,m,v,id,layouts)
   ir.EQ: compare(g,id,v.x,v.y,"==")
   ir.NE: compare(g,id,v.x,v.y,"!=")
   ir.LT: compare(g,id,v.x,v.y,"<")
@@ -280,12 +284,14 @@ _call(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
   decl(g,v.ty,id)
   wb(g,'=')
  elif v.y!=0: mirv2_c11_place.value(g,m,v,id,layouts)
- _call_expr(g,m,m.calls[v.x])
+ _call_expr(g,m,m.calls[v.x],v.op==ir.CALL_INDIRECT)
  w(g,";\n")
 
-_call_expr(g *CGen,m const *ir.Mir,call ir.Call) uses alloc mem:
- w(g,"qqf_")
- wu(g,call.callee)
+_call_expr(g *CGen,m const *ir.Mir,call ir.Call,indirect bool=false) uses alloc mem:
+ if indirect: name(g,call.callee)
+ else:
+  w(g,"qqf_")
+  wu(g,call.callee)
  wb(g,'(')
  for i in 0..call.args.count:
   if i!=0: wb(g,',')

@@ -4,6 +4,46 @@ import prs
 import chk
 import mir2/storage: Storage
 
+test "MirV2 C11 checks the referenced scalar signature before emitting a callback":
+ src=r"add(x i16,y int) int: (x as int)+y
+main() int:
+ a=add
+ r=reset
+ r()
+ a(40,if true: 2 else: 3)
+reset(): return
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="callback.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _callback(&sm)
+
+_callback(sm *tys.Sema) uses alloc mem:
+ selected=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_c_ex(sm,entry,false,false,false,strict_mir=&selected)
+ assert(text.len!=0&&selected==3)
+ use funcs=mirv2_bridge_fixture.declare(sm)
+ use layouts=Storage{}
+ mirv2_bridge_function.prepare(sm,&funcs.table,&layouts)
+ use body=mirv2_bridge_fixture.lower(sm,entry,&funcs.table,&layouts)
+ assert(body.calls.len==2)
+ first=ast.NO
+ for f in sm.fns: if f.name=="add": first=f.par_s
+ assert(first!=ast.NO)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ sm.fparams[first].ty=tys.T_U16
+ assert(!mirv2_c11.emit(&g,&body,&funcs.table,entry,1,&layouts))
+ assert(g.out.len==0&&g.eb.len==0)
+ sm.fparams[first].ty=tys.T_I16
+ assert(mirv2_c11.emit(&g,&body,&funcs.table,entry,1,&layouts))
+ assert(entry+1<sm.fns.len&&sm.fns[entry+1].name=="reset")
+ sm.fns.truncate(entry+1)
+ written=g.out.len
+ pending=g.eb.len
+ assert(!mirv2_c11.emit(&g,&body,&funcs.table,entry,1,&layouts))
+ assert(g.out.len==written&&g.eb.len==pending)
+
 // Calls within the SDK can reach these private definitions without a process wrapper.
 test "MirV2 C11 preserves hosted child dispatch only for the trusted SDK":
  src=r"_terminate(process uint,code word) int uses io: -2

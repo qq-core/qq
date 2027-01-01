@@ -1,7 +1,7 @@
 /// Emit local C11 storage for verified records, fixed arrays and scalar optionals.
 import cgen.*
 import mir2/ir
-import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER
+import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER,FUNCTION
 import mir2/signatures: Signatures,SHARED,VIEW_SHARED
 import mirv2_c11_ops: scalar,name
 import std/vec
@@ -49,6 +49,8 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
   if source=layouts.layout_source(ty):
    if !compatible(g.sm,layouts,source,ty): return false
   match info.kind:
+   FUNCTION:
+    if layouts.function_inputs(ty,info.element)==none: return false
    OWNER:
     if !mirv2_c11_owner.compatible(g,layouts,table,info.element): return false
    OPTIONAL:
@@ -103,6 +105,19 @@ pkg declare(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool
   ty=AGGREGATE_BASE+i
   info=layouts.lookup(ty) else: continue
   if layouts.layout_source(ty)!=none: continue
+  if info.kind==FUNCTION:
+   inputs=layouts.function_inputs(ty,info.element) else: continue
+   w(g,"typedef ")
+   w(g,if info.element==VOID: "void" else: scalar(info.element))
+   w(g," (*")
+   _type(g,layouts,ty)
+   w(g,")(")
+   if inputs.len==0: w(g,"void")
+   for j,input in inputs:
+    if j!=0: wb(g,',')
+    w(g,scalar(input))
+   w(g,");\n")
+   continue
   if info.kind==OWNER:
    source=g.sm.recv_ty(g.sm.fns[info.element].recv)
    w(g,"typedef ")
@@ -248,6 +263,9 @@ pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses
    w(g,"{.ok=1,.v=")
    name(g,v.y)
    wb(g,'}')
+  ir.FN_REF:
+   w(g,"qqf_")
+   wu(g,v.y)
   ir.CAPTURE: write(g,m,v.x)
  w(g,";\n")
 
@@ -260,7 +278,7 @@ pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc 
    _type(g,layouts,m.places[m.code[v.x].x].ty)
    w(g,"){0}")
   ir.COPY:
-   if m.code[v.y].op in ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
+   if m.code[v.y].op in ir.FN_REF,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
    else: write(g,m,v.y)
   _: name(g,v.y)
  w(g,";\n")
