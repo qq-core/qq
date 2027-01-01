@@ -210,7 +210,7 @@ local(i uint) int:
  adjacent(y.a[..],i)
  reverse(y.a[..],i)
  literal(&y)
- mix(x.a[..i],x.a[i..],1)
+ mix(l=x.a[..i],n=12/(i as int),r=x.a[i..])
 direct(mid uint) int:
  row=Row{}
  v=row.a[1..5]
@@ -270,6 +270,9 @@ main() int:
    continue
   assert(left.base==right.base&&left.hi==right.lo)
   assert(body.code[left.base].op==(if name=="direct": ir.VIEW_RANGE else: ir.PLACE_FIELD))
+  if name=="local":
+   div=body.args[args+2]
+   assert(body.code[div].op==ir.DIV&&body.args[args]<div&&div<body.args[args+1])
   if name=="nested":
    assert(left.base>=body.blocks[0].end)
    _checks_before_branch(&body,body.args[args+1],body.args[args])

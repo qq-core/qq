@@ -17,12 +17,6 @@ _slot(m const *Mir,first,value,limit uint) ?uint:
  if src.op!=PLACE_ROOT: return none
  m.places[src.x].root
 
-// Reads and arithmetic can trap but cannot change the guarded slots.
-// Each operation stays at its original site before the call.
-_read(op byte) bool:
- if op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,GLOBAL_LOAD,LIT: return true
- infix(op)||op in INT_CAST,FLOAT_CAST,FNEG,UMULH,POPCNT,CLZ,CTZ,BSWAP
-
 // A local view can alias a different binding, even if the binding is
 // declared inside the arm. Only the lowered places justify a witness.
 _saved_view(b *Builder,id uint) bool:
@@ -106,7 +100,7 @@ _guard(m const *Mir,cmp Comparison) ?Guard:
  if x==y: return none
  start=if c.x<c.y: c.x else: c.y
  for i in start..value:
-  if !_read(m.code[i].op): return none
+  if !mirv2_bridge_boundary.preserves_slots(m.code[i].op): return none
  Guard{left=x right=y op=c.op}
 
 _opposite(op byte) byte:
@@ -133,7 +127,7 @@ _first(m const *Mir,b Block,g Guard) ?uint:
  for i in b.first+b.params..b.end:
   v=m.code[i]
   if v.op==CALL: return v.x
-  if _read(v.op): continue
+  if mirv2_bridge_boundary.preserves_slots(v.op): continue
   // A pending operand can spill to its own slot before an invoke.
   if v.op!=STORE||m.code[v.x].op!=PLACE_ROOT: return none
   root=m.places[m.code[v.x].x].root

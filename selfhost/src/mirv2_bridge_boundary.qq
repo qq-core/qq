@@ -4,7 +4,11 @@ import mir2/types: U64
 import mir2/verify_order: index_offset
 import mirv2_bridge_borrow: Root
 
-_read(op byte) bool: op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,PLACE_INDEX,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN,ADD,SUB
+// Reads and arithmetic can trap but cannot change the guarded slots.
+// Each operation stays at its original site before the call.
+pkg preserves_slots(op byte) bool:
+ if op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,GLOBAL_LOAD,LIT: return true
+ infix(op)||op in INT_CAST,FLOAT_CAST,FNEG,UMULH,POPCNT,CLZ,CTZ,BSWAP
 
 // A saved view writes its endpoints to separate slots. Those stores do
 // not change the local read by either bound.
@@ -25,13 +29,13 @@ _same(m const *Mir,a,b uint,suffix *uint) bool:
  first=*suffix
  stop=start+1
  if first>end: stop+=first-end
- while first>stop&&_read(m.code[first-1].op): first--
+ while first>stop&&preserves_slots(m.code[first-1].op): first--
  *suffix=first
  if start+1>=first: return true
  if end>first: end=first
  for i in start+1..end:
   inst=&m.code[i]
-  if _read(inst.op): continue
+  if preserves_slots(inst.op): continue
   if inst.op!=STORE: return false
   dst=&m.code[inst.x]
   if dst.op!=PLACE_ROOT||m.places[dst.x].root==m.places[left.x].root: return false
