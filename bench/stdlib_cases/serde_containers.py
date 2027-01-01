@@ -6,6 +6,50 @@ def cases_serde_containers() -> list[TortureCase]:
     return [
         TortureCase(
             group="serde_containers",
+            name="str_decimal_bytes",
+            code=r"""import std/str
+
+parsed(s str) ?uint:
+ n=str.parse_u64(s) !badint: return none
+ n
+
+// Each short field retains at least one digit after any single replacement.
+digits(s str) ?uint:
+ n=0
+ for b in s:
+  if b=='_': continue
+  if b<'0'||b>'9': return none
+  n=n*10+(b-'0')
+ n
+
+main() uses io:
+ row byte[8]=['0','_','0','_','3','_','4','_']
+ for n in 4..9:
+  for i..n:
+   saved=row[i]
+   for x..256:
+    row[i]=x as byte
+    s=row[..n] as str
+    if parsed(s)!=digits(s) {puts("BUG:decimal byte");return}
+   row[i]=saved
+ // Separators consume no digits at the exact unsigned limit.
+ for s in ["1844674407370955161___5","18446744073709551615___"]:
+  if parsed(s)!=0xffff_ffff_ffff_ffff {puts("BUG:decimal limit");return}
+ for s in ["1844674407370955161___6","18446744073709551615___0"]:
+  if parsed(s)!=none {puts("BUG:decimal overflow");return}
+ // Vary leading zeros and separators across two eight-byte groups.
+ for pair in [("00000000000000018446744073709551615","00000000000000018446744073709551616"),
+              ("_______________18446744_07370955_1615","_______________18446744_07370955_1616")]:
+  limit,over=pair
+  for i..16:
+   if parsed(limit[i..])!=0xffff_ffff_ffff_ffff||parsed(over[i..])!=none:
+    puts("BUG:padded unsigned decimal limit")
+    return
+ puts("OK")
+""",
+        ),
+        TortureCase(
+            group="serde_containers",
             name="serde_bin_oom_and_json_bugs",
             single_threaded=True,
             expected_severity="P1_CORRUPTION",
@@ -189,6 +233,41 @@ main() uses alloc io state:
         ),
         TortureCase(
             group="serde_containers",
+            name="str_search_counts",
+            code=r"""import std/str
+
+// Track both overlapping offsets and the next start allowed by count.
+_matches(h,q str) bool:
+ first ?uint=none;last ?uint=none;next=0;n=0
+ if q.len<=h.len:
+  for i..h.len-q.len+1:
+   if h[i..i+q.len]!=q: continue
+   if first==none: first=i
+   last=i
+   if i>=next {n++;next=i+q.len}
+ str.find(h,q)==first&&str.rfind(h,q)==last&&str.count(h,q)==n
+
+main() uses io:
+ // Exercise all eight-byte match masks, including zeroes followed by ones.
+ b byte[71]
+ for mask..256:
+  size=8+mask%64
+  for i..size: b[i]=((mask>>(i%8))&1) as byte
+  h=b[..size] as str
+  for q in ["\x00","\x01","\x00\x01\x00"]:
+   if !_matches(h,q) {puts("BUG:byte matches");return}
+  if size>16&&!_matches(h,h[1..17]) {puts("BUG:repeated matches");return}
+ for q in ["\x00","a","\xc2\x80"]:
+  if !_matches("a\x00\xc2\x80a\xc2\x80\x00\xc2\x80",q) {puts("BUG:high bytes");return}
+ h="abaabaXababa"
+ for i..h.len+1:
+  for q in ["","a","aba","abaaba"]:
+   if !_matches(h[..i],q) {puts("BUG:overlapping matches");return}
+ puts("OK")
+""",
+        ),
+        TortureCase(
+            group="serde_containers",
             name="str_push_int_fmt_radix_and_utf8",
             single_threaded=True,
             expected_severity="P1_CORRUPTION",
@@ -220,6 +299,23 @@ main() uses alloc io:
  if str.is_utf8(b_ff[..] as str) || str.is_utf8(b_ov[..] as str) || str.is_utf8(b_sr[..] as str) || str.is_utf8(b_tr[..] as str) || str.is_utf8(b_hi[..] as str):
   out.push("str_is_utf8_accepted_invalid;")
 
+ // Check the RFC 3629 second-byte ranges around word boundaries.
+ for off in [7,8,31,32,40]:
+  row byte[45]
+  for edge in [(0xc2,0x80,0xbf),(0xe0,0xa0,0xbf),(0xed,0x80,0x9f),(0xf0,0x90,0xbf),(0xf4,0x80,0x8f)]:
+   lead,lo,hi=edge
+   width=if lead<0xe0: 2 elif lead<0xf0: 3 else: 4
+   row[off+1]=lead as byte
+   row[off+3]=0x80
+   row[off+4]=0xbf
+   for c..256:
+    row[off+2]=c as byte
+    s=row[1..off+1+width] as str
+    // The final byte stays in storage when the view ends one byte early.
+    if str.is_utf8(s)!=(lo<=c<=hi)||str.is_utf8(s[..s.len-1]):
+     puts("BUG:UTF-8 at word boundary")
+     return
+
  // 3) parse_u64 / parse_i64 overflow & edge cases
  if try_u64("18446744073709551616"): out.push("u64_ovf;")
  if try_i64("-9223372036854775809"): out.push("i64_min_ovf;")
@@ -231,6 +327,29 @@ main() uses alloc io:
   use msg = str.buf_new(); msg.push("BUG:"); msg.push(out.as_str()); puts(msg.as_str())
  else:
   puts("OK")
+""",
+        ),
+        TortureCase(
+            group="serde_containers",
+            name="str_ascii_search",
+            code=r"""import std/str
+
+main() uses io:
+ // Each nine-byte window has eight starts. Only letters may ignore bit 5.
+ hit=".......A{.......";miss=".......A[x{....."
+ for i..8:
+  if !str.contains_ignore_ascii(hit[i..i+9],"a{")||str.contains_ignore_ascii(miss[i..i+9],"a{"):
+   puts("BUG:ASCII anchors");return
+ // Only start 2 matches all three Bs. For n >= 64 the full slice reaches it through Two-Way.
+ q byte[65];h byte[73]
+ for n in [7,8,9,63,64,65]:
+  for i..n: q[i]=if i<n-3: 'A' else: 'b'
+  for i..n+8: h[i]=if i<n-1: 'a' elif i<n+2: 'B' else: '.'
+  for start..2:
+   if !str.contains_ignore_ascii(h[start..n+8],q[..n]) {puts("BUG:skipped ASCII match");return}
+  h[n+1]='.'
+  if str.contains_ignore_ascii(h[..n+8],q[..n]) {puts("BUG:partial ASCII match");return}
+ puts("OK")
 """,
         ),
     ]
