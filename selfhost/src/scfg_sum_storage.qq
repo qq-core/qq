@@ -7,13 +7,15 @@ struct Copy:
  fid,owner,dst,src,dest_site,source_site,budget uint
  bound,source,in_trust,found bool
 
-_pointer(sm *Sema,e uint) uint:
+_pointer(p *Copy,e uint,depth uint=NO) uint:
+ sm=p.sm
  for _..16:
   if e>=sm.einfo.len: return NO
   ex=sm.ctx.exprs[e];ty=sm.einfo[e].ty
   if !_byte_ptr(sm,ty): return NO
   if ex.kind==EK_IDENT: return e
   if ex.kind!=EK_BINARY||!(ex.a in BO_ADD,BO_SUB)||!sm.is_int(sm.einfo[ex.c].ty): return NO
+  if depth!=NO&&!_read(p,ex.c,depth+1,true): return NO
   e=ex.b
  NO
 
@@ -28,15 +30,6 @@ _init(p *Copy,e uint,input bool) bool:
  if ex.kind!=EK_FIELD: return false
  if input: return _input(p,local_ident(sm,ex.a))&&sm.einfo[ex.a].ty==T_STR&&ei.rk==RK_SLICE_PTR
  local_ident(sm,ex.a)==p.owner&&ei.rk==RK_FIELD&&ei.r2==0
-
-_offset(p *Copy,e,local,depth uint) bool:
- sm=p.sm;base=_pointer(sm,e)
- if local_ident(sm,base)!=local: return false
- while e!=base:
-  ex=sm.ctx.exprs[e]
-  if !_read(p,ex.c,depth+1,true): return false
-  e=ex.b
- true
 
 _branches(p *Copy,idx,depth uint,seek_trust bool) bool:
  ctx=p.sm.ctx;d=ctx.ifs[idx]
@@ -98,11 +91,14 @@ _statement_expr(p *Copy,id,next,depth uint) bool:
  if ci.rk==RK_BUILTIN&&ci.r1==BI_MEMCPY:
   if call.ival!=3||!p.bound: return false
   dst=sm.ctx.cargs[call.d].val;src=sm.ctx.cargs[call.d+1].val
-  if !_offset(p,dst,p.dst,depth)||!_read(p,sm.ctx.cargs[call.d+2].val,depth,true): return false
+  base=_pointer(p,dst,depth)
+  if local_ident(sm,base)!=p.dst||!_read(p,sm.ctx.cargs[call.d+2].val,depth,true): return false
   if dst!=p.dest_site||src!=p.source_site:
    // Neighboring copies have independent retained-edge decisions.
-   return _pointer(sm,src)!=NO&&_read(p,src,depth,true)
-  if !p.source||!_offset(p,src,p.src,depth): return false
+   return _pointer(p,src)!=NO&&_read(p,src,depth,true)
+  if !p.source: return false
+  base=_pointer(p,src,depth)
+  if local_ident(sm,base)!=p.src: return false
   p.found=true
   return true
  if callee.kind==EK_FIELD&&local_ident(sm,callee.a)==p.owner:
@@ -141,9 +137,10 @@ _block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
 
 // Check every definition in the same trust block, including loop back edges.
 pkg local_bytes(sm *Sema,fid,dest,source uint) bool:
- dst=local_ident(sm,_pointer(sm,dest))
+ p=Copy{=sm =fid dest_site=dest source_site=source budget=512}
+ dst=local_ident(sm,_pointer(&p,dest))
  if dst==NO: return false
- src=local_ident(sm,_pointer(sm,source))
+ src=local_ident(sm,_pointer(&p,source))
  if src==NO||src==dst: return false
  f=sm.fns[fid]
  if f.recv!=NO||f.req_n!=0||f.ens_n!=0||dst<f.par_n||src<f.par_n: return false
@@ -154,7 +151,7 @@ pkg local_bytes(sm *Sema,fid,dest,source uint) bool:
   elif owner==NO&&sm.is_ptr(ty)&&!sm.is_const_ptr(ty)&&view_coerce.is_str_buf_ty(sm,ty): owner=i
   elif !is_scalar_ty(sm,ty): return false
  if owner==NO||!has_input: return false
- p=Copy{=sm =fid =owner =dst =src dest_site=dest source_site=source budget=512}
+ p.owner=owner;p.dst=dst;p.src=src
  _block(&p,f.body_s,f.body_n,0,false,true)&&p.found
 
 _scalar_storage_dst(sm *Sema,eid uint) bool:
