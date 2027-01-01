@@ -172,3 +172,33 @@ test "par.map replaces owning elements via swap-before-drop across chunks":
   assert(dst[i].id==i+100&&dst[i].buf.as_str()==expected.as_str()&&dst[i].tag.get()==i+100)
  dst.clear()
  assert(old_tag.strong_count()==1)
+
+// One bit per owner in each generation. Close order does not matter.
+mut _originals=sync.atomic(0)
+mut _results=sync.atomic(0)
+struct _Owner: id uint,result bool
+_Owner.close() uses sync panic:
+ bit=uint(1)<<id
+ seen=if result: _results.add(bit) else: _originals.add(bit)
+ assert((seen&bit)==0)
+
+test "par.map closes only displaced owners across full and partial batches":
+ pool=sync.pool_new(2)?
+ src uint[33]
+ // Check both sides of the first two 16-element batch boundaries.
+ for n in [0,1,15,16,17,31,32,33]:
+  _originals.store(0)
+  _results.store(0)
+  dst=vec.with_cap<_Owner>(n+2)
+  for i..n+2: dst.push(_Owner{i,false})
+  for i..n: src[i]=n-1-i
+  par.map(&pool,src[..n],dst[1..n+1],|x|_Owner{x,true})
+
+  // Owners on either side of the slice stay live with all the new values.
+  mask=(uint(1)<<n)-1
+  assert(_originals.load()==(mask<<1)&&_results.load()==0)
+  assert(dst[0].id==0&&!dst[0].result&&dst[n+1].id==n+1&&!dst[n+1].result)
+  for i..n: assert(src[i]==n-1-i&&dst[i+1].result&&dst[i+1].id==src[i])
+
+  dst.clear()
+  assert(_originals.load()==(uint(1)<<(n+2))-1&&_results.load()==mask)
