@@ -29,6 +29,26 @@ main() int uses net mem:
  0
 """
 
+STREAMS = """
+main() int uses io mem net:
+ fds int[6]=[0,-2,0x7fff_ffff,0,1,2]
+ ev uint[6]=[1,1,1,1,2,2]
+ rev uint[6]
+ count=poll_fds(fds.ptr,ev.ptr,rev.ptr,6,1000)
+ data byte[1]
+ if read_fd(0,data.ptr,1)!=1||data[0]!='x': return 10
+ if count!=5||rev!=[1,0,4,1,2,2]: return 11
+ if poll_fds(fds.ptr,ev.ptr,rev.ptr,1,0)!=0||rev[0]!=0: return 12
+ 0
+
+test "captured streams stay outside the host poll set":
+ fds int[3]=[0,1,2]
+ ev uint[3]=[1,2,2]
+ rev uint[3]
+ assert(poll_fds(fds.ptr,ev.ptr,rev.ptr,3,0)==3)
+ assert(rev==[4,4,4])
+"""
+
 OBSERVER = """
 #include <stdint.h>
 #include <stdlib.h>
@@ -64,7 +84,16 @@ def check(compiler, path):
         dest.write(b"x")
         dest.flush()
         subprocess.run([exe], stdin=source, check=True, timeout=10)
-    print("PASS", compiler, "file readiness, descriptor handling, poll growth, reuse and stale events")
+        # The C probe left x unread. Keep the writer open to distinguish readiness from hangup.
+        streams = path / "streams.qq"
+        streams.write_text(STREAMS)
+        settings["QQ_INTERLEAVE"] = "1"
+        for action in ("test", "run"):
+            result = subprocess.run([compiler, action, "-t", "interp", streams], cwd=path, env=settings,
+                                    stdin=source, capture_output=True, check=True, timeout=30)
+            if action == "test" and b"1 tests, 1 passed, 0 failed" not in result.stdout.splitlines():
+                raise AssertionError(result)
+    print("PASS", compiler, "live and captured streams, file readiness, poll growth, reuse and stale events")
 
 
 def main():

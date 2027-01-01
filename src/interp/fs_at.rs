@@ -20,6 +20,11 @@ fn process_abi() -> u64 {
 }
 
 impl Vm<'_> {
+    #[cfg(unix)]
+    pub(crate) fn stream_fd(&self, id: i64) -> Option<i32> {
+        (self.stream && (0..=2).contains(&id)).then_some(id as i32)
+    }
+
     pub(crate) fn listing(&self, dir: u64, name: &[u8]) -> Option<Vec<u8>> {
         let mut buf = Vec::new();
         let mut count = 0;
@@ -296,11 +301,11 @@ mod unix {
             (m.mode(), m.dev(), m.ino())
         } else if vm.socks.contains_key(&id) || (regular_only && !vm.stream && matches!(id, 1 | 2)) {
             return Ok(None);
-        } else if vm.stream && (0..=2).contains(&id) {
+        } else if let Some(fd) = vm.stream_fd(id) {
             #[cfg(target_os = "macos")]
-            let stat = darwin_stat(id as i32, None)?;
+            let stat = darwin_stat(fd, None)?;
             #[cfg(target_os = "linux")]
-            let stat = stream_stat(id as i32)?;
+            let stat = stream_stat(fd)?;
             stat
         } else {
             return Err(io::ErrorKind::InvalidInput.into());

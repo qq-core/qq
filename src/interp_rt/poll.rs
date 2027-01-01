@@ -172,6 +172,7 @@ mod host {
         fn poll_host_fd(&self, gfd: i64) -> Option<Socket> {
             #[cfg(unix)]
             if gfd < crate::interp::SOCK_FD_BASE {
+                if gfd < 3 { return self.stream_fd(gfd); }
                 return self.files.get(&gfd).map(AsRawFd::as_raw_fd);
             }
             self.socks.get(&gfd).map(socket_fd)

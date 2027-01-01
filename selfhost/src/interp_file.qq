@@ -84,7 +84,7 @@ _lock_fd(vm *Vm,gfd uint,hfd int,op uint) int uses alloc mem io sync:
  sys_fs_at(hfd,op,"","")
 
 // Captured output is open without a host descriptor. Only invalid descriptors return none.
-_compare_fd(vm *Vm,fd uint) ?int:
+pkg live_fd(vm *Vm,fd uint) ?int:
  if fd==0&&vm.host_stdin: return 0
  if fd==1||fd==2: return if vm.stream: fd as int else: -1
  hfd=if fd>=interp_net.SOCK_FD_BASE: interp_net.sock_get(vm,fd) else: host_fd(vm,fd)
@@ -95,11 +95,11 @@ pkg call_fs_at(vm *Vm,guest int,op uint,name,other str) int uses alloc mem io sy
  act=op&255
  if act==17:
   if name.len!=0||other.len!=0: return -2
-  a=_compare_fd(vm,guest as uint) else return -2
-  b=_compare_fd(vm,op>>8) else return -2
+  a=live_fd(vm,guest as uint) else return -2
+  b=live_fd(vm,op>>8) else return -2
   if a<0||b<0: return 0
   return sys_fs_at(a,17|((b as uint)<<8),"","")
- hfd=if act==8: _compare_fd(vm,guest as uint) ??-1 elif guest==-1: -1 else: host_fd(vm,guest as uint)
+ hfd=if act==8: live_fd(vm,guest as uint) ??-1 elif guest==-1: -1 else: host_fd(vm,guest as uint)
  if hfd<0&&(guest!=-1||act==8): return -2
  raw_op=op
  if act==15:
