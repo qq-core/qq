@@ -125,7 +125,9 @@ pkg serve() uses io:
   "usage: qq serve [files...]\n",
   "One UTF-8 request per line (max 4096 bytes before LF). One JSON reply per request. EOF exits.\n",
   "c | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ",
-  "ownership Name [--full] | find TERMS...\n",
+  "ownership Name [--full] | find TERMS... | complete FILE:LINE:COL [-b N] [--after K]\n",
+  "Completion uses one-based lines and byte columns. -b or --bytes limits the JSON line to N bytes (min 40).\n",
+  "Resume with --after next. If one item exceeds the limit, min gives the bytes it needs.\n",
   "  ex: printf 'c\\nfind parse decimal\\nx main -b 512\\n' | qq serve src/main.qq\n",
  ],io.print)
 

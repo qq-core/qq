@@ -470,3 +470,10 @@ comp(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cac
   c._fill(sm,off)
  out.push_byte(']')
  out
+
+pkg member_items(ctx *Ctx,root,at uint,kinds Kinds) Buf uses alloc mem io:
+ if root>=ctx.mods.len: return str.buf_from("[]")
+ use li=sigs.build_lines(ctx.files[ctx.mods[root].file].src)
+ use comments=doc_comments.Cache{}
+ sm=chk.check(ctx)
+ comp(&sm,root,at,&li,&comments,kinds)

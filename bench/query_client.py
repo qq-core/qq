@@ -10,6 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 @contextmanager
 def stdio_process(argv, *, env, cwd=None, expected_stderr=b""):
     with tempfile.TemporaryFile() as err, subprocess.Popen(
@@ -41,7 +46,7 @@ def session(qq, cwd, *entries, std=ROOT / "std", expected_stderr=b"", raw=False)
             if fresh and raw:
                 cold = subprocess.run([qq, "serve", *entries], cwd=cwd, env=env, input=(line + "\n").encode(),
                                       capture_output=True, timeout=15)
-                assert cold.returncode == 0 and cold.stderr == expected_stderr, (line, cold.stderr[:400])
+                require(cold.returncode == 0 and cold.stderr == expected_stderr, (line, cold.stderr[:400]))
                 return cold.stdout
             if fresh:
                 rows = line.startswith(("impact ", "refs ", "find "))
@@ -62,9 +67,10 @@ def session(qq, cwd, *entries, std=ROOT / "std", expected_stderr=b"", raw=False)
                 return {"ok": True, "out": one.stdout.decode()}
             proc.stdin.write((line + "\n").encode())
             proc.stdin.flush()
-            assert select.select([proc.stdout], [], [], 15)[0], ("timeout", line)
+            require(select.select([proc.stdout], [], [], 15)[0], ("timeout", line))
             reply = proc.stdout.readline()
-            assert reply, (line, proc.poll())
+            if not reply:
+                raise AssertionError((line, proc.poll()))
             return reply if raw else json.loads(reply)
 
         yield request

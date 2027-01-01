@@ -17,14 +17,18 @@ if __package__:
     from .query_import_cases import (
         check_import_targets, check_link_targets, check_project_changes, check_root_edits,
     )
-    from .query_semantic_cases import check_cost, check_ref_order, check_sigs, check_specializations, full_ownership
+    from .query_semantic_cases import (
+        check_complete, check_cost, check_ref_order, check_sigs, check_specializations, full_ownership,
+    )
 else:
     from query_client import ROOT, same, session, stdio_process
     from query_edit_cases import check_incremental_adversarial
     from query_import_cases import (
         check_import_targets, check_link_targets, check_project_changes, check_root_edits,
     )
-    from query_semantic_cases import check_cost, check_ref_order, check_sigs, check_specializations, full_ownership
+    from query_semantic_cases import (
+        check_complete, check_cost, check_ref_order, check_sigs, check_specializations, full_ownership,
+    )
 
 ENTRY = "selfhost/src/main.qq"
 
@@ -326,6 +330,7 @@ def check(qq, cwd):
     assert batch.returncode == 0 and not batch.stderr, batch.stderr[:500]
     assert [json.loads(line)["ok"] for line in batch.stdout.splitlines()] == [True, False, True, False, True]
 
+
 def timings(qq, cwd, n):
     shutil.copytree(ROOT / "selfhost", cwd / "selfhost", symlinks=True)
     entry = cwd / ENTRY
@@ -407,6 +412,7 @@ def main():
         checks = (
             check,
             check_incremental_adversarial,
+            check_complete,
             check_ref_order,
             check_project_changes,
             check_import_targets,

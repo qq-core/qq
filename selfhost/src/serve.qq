@@ -165,6 +165,14 @@ _word(s str,pos *uint,types bool=false) str:
  *pos=i
  s[st..i]
 
+// Only the column delimiter must precede the flags. Keep spaces and drive letters in paths.
+_position(line str,pos *uint) str:
+ start=*pos
+ head,_=str.rsplit_once(line,":") else return ""
+ *pos=head.len+1
+ _=_word(line,pos)
+ str.trim_left(line[start..*pos])
+
 _error(out *Buf,msg str) uses alloc:
  out.push("{\"ok\":false,\"err\":")
  sigs.push_jstr(out,msg)
@@ -218,13 +226,19 @@ Session._find(line str,pos *uint,sp *pool.Pool,out *Buf) uses alloc mem io sync:
 Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc mem io sync:
  pos=0;op=_word(line,&pos)
  if op=="find" {_find(line,&pos,sp,out);return false}
- named=op in "x","refs","impact","ownership"
- name=if named: _word(line,&pos,op=="ownership") else: ""
+ named=op in "x","refs","impact","ownership","complete"
+ completion=serve_complete.Request{}
+ name=if op=="complete": _position(line,&pos) elif named: _word(line,&pos,op=="ownership") else: ""
  opt=_word(line,&pos)
  if op=="cost"&&opt=="--fn":
   named=true;name=_word(line,&pos,true);opt=_word(line,&pos)
  cap=0;bad=false;tests=false;count=false;full=false
- if op=="x"&&opt in "-b","--bytes":
+ if op=="complete":
+  bad=!completion.location(name)
+  while !bad&&opt.len>0:
+   bad=!completion.option(opt,_word(line,&pos))
+   opt=_word(line,&pos)
+ elif op=="x"&&opt in "-b","--bytes":
   cap=str.parse_u64(_word(line,&pos)) !_ {0}
   bad=cap<4||_word(line,&pos).len>0
  elif op=="ownership"&&opt=="--full":
@@ -244,6 +258,7 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
    "cost [--fn Name]",
    "s",
    "x Name [-b N]",
+   "complete FILE:LINE:COL [-b N] [--after K]",
    "refs Name [--count]",
    "impact Name [--tests] [--count]",
    "ownership Name [--full]",
@@ -263,7 +278,7 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
  need_full=(op=="safety"||(op=="ownership"&&live.sm.ctx.errs>0))&&live.active
  refreshed=refresh(files,sp,op=="s",&fresh,need_full)
  ctx=live.sm.ctx
- if !refreshed:
+ if !refreshed&&op!="complete":
   if ctx.errs>0:
    use literal=if op in "safety","cost": map.str_new() else: source_path.literals(sp,ctx,&given,files)
    autofix.check_json(ctx,true,0,"","",out,literal=&literal)
@@ -293,7 +308,14 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
  for i..replies.len:
   r=&replies[i]
   if r.key.as_str()==line {r.used=sequence;out.push(r.body.as_str());return true}
- if op=="cost":
+ if op=="complete":
+  if refreshed: _begin_typed()
+  err=completion.run(&live.sm,refreshed,files,sp,out)
+  if refreshed: live.sm.ctx.swap_rewrites(true)
+  if err.len>0:
+   out.clear()
+   _error(out,err)
+ elif op=="cost":
   _begin_typed()
   _=cost.report(&live.sm,files,&costs,true,out,name)
   ctx.swap_rewrites(true)

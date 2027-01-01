@@ -4,9 +4,66 @@ import os
 import subprocess
 
 if __package__:
-    from .query_client import ROOT, same, session
+    from .query_client import ROOT, require, same, session
 else:
-    from query_client import ROOT, same, session
+    from query_client import ROOT, require, same, session
+
+
+def check_complete(qq, cwd):
+    main = cwd / "main.qq"
+    prefix = "struct Row: count,cost,code,flag uint\ninspect(x Row) uint:\n"
+    main.write_text(prefix + " x.count\n", encoding="utf-8")
+    key = "complete main.qq:3:4"
+    with session(qq, cwd, main.name, raw=True) as query:
+        raw = query(key)
+        full = json.loads(raw)
+        require(full["ok"] and {r["label"] for r in full["out"]} == {"count", "cost", "code", "flag"}, raw)
+        require(all(r["kind"] == 5 for r in full["out"]), full)
+        narrow = json.loads(query("complete ./main.qq:3:6"))
+        require({r["label"] for r in narrow["out"]} == {"count", "cost", "code"}, narrow)
+        require(query(f"{key} --bytes {len(raw)}") == raw, raw)
+        small = query(f"{key} -b 40")
+        minimum = json.loads(small)["min"]
+        require(len(small) <= 40 < minimum, small)
+        require(query(f"{key} -b {minimum - 1}") == small, small)
+        part = query(f"{key} -b {minimum}")
+        require(len(part) == minimum and json.loads(part)["next"] == 1, part)
+        rows = []
+        while True:
+            page = json.loads(part)
+            rows.extend(page["out"])
+            if "next" not in page:
+                break
+            require(page["out"] and page["next"] == len(rows), page)
+            part = query(f"{key} --after {len(rows)} --bytes 85")
+            require(len(part) <= 85, part)
+        require(rows == full["out"], rows)
+        for bad in ("--after 7", "-b 0", "-b 40 --bytes 50", "--after 1 --after 0", "-b -1"):
+            require(not json.loads(query(f"{key} {bad}"))["ok"], bad)
+        require(query("c") == query("c", fresh=True), key)
+        main.write_text(prefix.replace("cost", "cash") + " x.\n", encoding="utf-8")
+        partial = json.loads(query(key))
+        require({r["label"] for r in partial["out"]} == {"count", "cash", "code", "flag"}, partial)
+        require(query("c") == query("c", fresh=True), key)
+        require(main.read_text(encoding="utf-8").endswith(" x.\n"), main)
+        main.write_text(prefix + " x.code\n", encoding="utf-8")
+        require(query(key) == raw, raw)
+
+    # A partial second root still needs the first root to resolve its receiver.
+    sub = cwd / "nested files"
+    sub.mkdir()
+    other = sub / "other.qq"
+    other.write_text("struct Row: token,value uint\n", encoding="utf-8")
+    main.write_text("probe(x other.Row) uint: x.\n", encoding="utf-8")
+    with session(qq, cwd, other.relative_to(cwd), main.name, raw=True) as query:
+        labels = {"token", "value"}
+        require(json.loads(query("complete nested files/other.qq:1:8 -b 256")).get("out") is not None, other)
+        for path in (main.name, main.resolve()):
+            got = json.loads(query(f"complete {path}:1:28"))
+            require(got["ok"] and {r["label"] for r in got["out"]} == labels, got)
+        other.write_text("struct Row: width,value uint\n", encoding="utf-8")
+        got = json.loads(query("complete main.qq:1:28"))
+        require({r["label"] for r in got["out"]} == {"width", "value"}, got)
 
 
 def check_ref_order(qq, cwd):

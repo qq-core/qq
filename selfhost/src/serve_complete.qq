@@ -1,0 +1,116 @@
+/// Type-directed completions use one-based source lines and byte columns.
+import ast.*
+import tys: Sema
+
+pkg struct Request:
+ path str
+ line,col,cap,after uint
+ resumed bool
+
+pkg Request.location(arg str) bool:
+ head,c=str.rsplit_once(arg,":") else return false
+ file,l=str.rsplit_once(head,":") else return false
+ path=file
+ line=str.parse_u64_strict(l) !_: return false
+ col=str.parse_u64_strict(c) !_: return false
+ path.len>0&&line!=0&&col!=0
+
+pkg Request.option(flag,arg str) bool:
+ n=str.parse_u64_strict(arg) !_: return false
+ if flag in "-b","--bytes":
+  if cap!=0||n<40: return false
+  cap=n
+ elif flag=="--after":
+  if resumed: return false
+  resumed=true
+  after=n
+ else: return false
+ true
+
+// The count includes the closing bracket, continuation and final newline.
+Request._page(items str,out *Buf) bool uses alloc mem:
+ out.push("{\"ok\":true,\"out\":")
+ if cap==0&&after==0:
+  out.push(items)
+  out.push("}\n")
+  return true
+ it=json.arr_iter(items)
+ for i..after: if it.next()==none: return false
+ out.push_byte('[')
+ count=after
+ item=it.next()
+ while value=item:
+  following=it.next()
+  need=out.len+((count!=after) as uint)+value.len+"]}\n".len
+  if following!=none: need+=",\"next\":".len+str.digits10(count+1)
+  if cap!=0&&need>cap:
+   if count==after:
+    out.clear()
+    out.push("{\"ok\":false,\"min\":")
+    out.push_u64(need)
+   else:
+    out.push("],\"next\":")
+    out.push_u64(count)
+   out.push("}\n")
+   return true
+  if count!=after: out.push_byte(',')
+  out.push(value)
+  count++
+  item=following
+ out.push("]}\n")
+ true
+
+_items(sm *Sema,fi,off uint,li const *sigs.LineIdx) Buf uses alloc mem io:
+ use comments=doc_comments.Cache{}
+ for mi..sm.ctx.mods.len:
+  if sm.ctx.mods[mi].file==fi:
+   return lsp_complete.comp(sm,mi,off,li,&comments,lsp_complete.Kinds{true true true})
+ str.buf_from("[]")
+
+// A trailing dot needs a member token. Keep every root in the temporary
+// overlay so imports and peer files resolve as in the original project.
+_recover(files const *Vec<str>,file File,off uint) Buf uses alloc mem io:
+ use probe=str.buf_with_cap(file.src.len+1)
+ probe.push(file.src[..off])
+ probe.push_byte('_')
+ probe.push(file.src[off..])
+ ctx=ctx_new()
+ defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ overlay=[load_overlay.Source{file.path probe.as_str()}]
+ if load.editor(&ctx,files,overlay[..]):
+  for mi..ctx.mods.len:
+   if ctx.files[ctx.mods[mi].file].path==file.path:
+    return lsp_complete.member_items(&ctx,mi,off,lsp_complete.Kinds{true true true})
+ str.buf_from("[]")
+
+Request._file(ctx const *Ctx,sp *pool.Pool) ?uint uses alloc mem io:
+ win=source_path.on_windows()
+ key=source_path.logical(sp,path,win)
+ for fi..ctx.files.len:
+  p=ctx.files[fi].path
+  if p==path||key==source_path.logical(sp,p,win): return fi
+ cwd=pkg_cache.canon(sp,".")
+ if cwd.len==0: return none
+ if !source_path.is_absolute(key): key=source_path.logical(sp,pool.join3(sp,cwd,"/",key),win)
+ for fi..ctx.files.len:
+  p=ctx.files[fi].path
+  full=if source_path.is_absolute(p): p else: pool.join3(sp,cwd,"/",p)
+  if key==source_path.logical(sp,full,win): return fi
+ none
+
+pkg Request.run(sm *Sema,checked bool,files const *Vec<str>,sp *pool.Pool,out *Buf) str uses alloc mem io:
+ fi=_file(sm.ctx,sp) else return "unknown file"
+ src=sm.ctx.files[fi].src
+ use li=sigs.build_lines(src)
+ if line>li.offs.len: return "bad line"
+ text=sigs.get_line(src,&li,line)
+ if col-1>text.len||(col<=text.len&&(text[col-1]&192)==128): return "bad column"
+ off=li.offs[line-1]+col-1
+ dot=off>0&&src[off-1]=='.'&&src.len<load_overlay.EDITOR_MAX_FILE_BYTES
+ use items=if dot&&(!checked||off==src.len||!str.is_alnum(src[off])):
+  _recover(files,sm.ctx.files[fi],off)
+ elif checked: _items(sm,fi,off,&li)
+ else: str.buf_from("[]")
+ if !_page(items.as_str(),out): return "bad offset"
+ ""

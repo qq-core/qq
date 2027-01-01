@@ -299,12 +299,6 @@ _missing_member(ctx const *Ctx,src str,li const *sigs.LineIdx,at uint) bool:
   if trivia.len==0||str.starts_with(trivia,"//"): return true
  false
 
-_member_items(ctx *Ctx,at uint,kinds lsp_complete.Kinds) Buf uses alloc mem io:
- use li=sigs.build_lines(ctx.files[0].src)
- use comments=doc_comments.Cache{}
- sm=chk.check(ctx)
- lsp_complete.comp(&sm,0,at,&li,&comments,kinds)
-
 _retry_completion(docs const *Docs,at uint) ?Buf uses alloc mem io:
  active=docs.sm.ctx
  src=active.files[0].src
@@ -315,7 +309,7 @@ _retry_completion(docs const *Docs,at uint) ?Buf uses alloc mem io:
  ctx=ctx_new();defer lsp_workspace.close_recovery(&ctx)
  if !lsp_workspace.load_recovery(&ctx,&docs.entries,docs.current,probe.as_str(),active.editor_single_file):
   return none
- _member_items(&ctx,at,docs.completion_kinds)
+ lsp_complete.member_items(&ctx,0,at,docs.completion_kinds)
 
 _empty(method str) str:
  if method in "textDocument/completion","textDocument/documentSymbol","textDocument/inlayHint": "[]" else: "null"
