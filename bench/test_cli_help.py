@@ -68,6 +68,19 @@ def check_target_docs(pages, diagnostic):
                 raise AssertionError((name, "qq test --verify-output", mode))
 
 
+def check_command_forms(advertised):
+    """Keep the reference index in sync with commands and aliases in qq help."""
+    spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+    forms = spec.partition("\n### Command forms\n")[2].partition("\n## ")[0]
+    names = set()
+    for line in forms.splitlines():
+        if line.startswith("- `qq "):
+            names.update(line.split()[2].rstrip("`").split("|"))
+    missing = advertised.keys() - names
+    if missing:
+        raise AssertionError(("missing from SPEC.md command forms", sorted(missing)))
+
+
 def check_help(qq, work, *, seed=False):
     """Check successful help on stdout and usage errors on stderr."""
     env = dict(os.environ, HOME=str(work), USERPROFILE=str(work),
@@ -164,6 +177,7 @@ def check_help(qq, work, *, seed=False):
             assert advertised.get(target, target) == target, ("alias chain", item)
             advertised[first] = advertised[target] = target
     assert set(commands) <= advertised.keys(), set(commands) - advertised.keys()
+    check_command_forms(advertised)
     pages = {cmd: run("help", cmd).stdout for cmd in advertised}
     check_codegen_help(pages)
     rejected = run("build", "-t", "native", "--verify-output", "-o", str(work / "out"),

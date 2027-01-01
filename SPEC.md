@@ -652,6 +652,7 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 #### Setup, checks and editors
 
 - `qq -V|--version|version`
+- `qq help [COMMAND]`
 - `qq init [--lib] <name>`
 - `qq check|c [--no-cache] [--library] [--json|--compact] [--fix [--dry-run --json | --atomic]] [--dead] [--warn-leaks] [--freestanding] [--stack-limit N] [--timings]`
 - `qq explain E### [--json]`
@@ -662,12 +663,33 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq refactor`
 - `qq serve [files...]`
 - `qq lsp`
+- `qq dap [--adapter auto|lldb|gdb] [--formatters DIR]`
+- `qq update [--check | --version X.Y.Z] [--json]`
+
+#### Manage dependencies
+
+- `qq add|get SPEC... [--dev] [--dry-run] [--allow-effects LIST] [--json]`
+- `qq add|get SPEC --as NAME [--dev] [--dry-run] [--allow-effects LIST] [--json]`
+- `qq rm NAME [--dev] [--json]`
+- `qq sync [--locked] [--allow-effects LIST] [--json]`
+- `qq vendor [--json]`
+- `qq tidy [--allow-effects LIST] [--json]`
+- `qq list [--json]`
+- `qq info NAME [--json]`
+- `qq why NAME [--json]`
+- `qq pkg-verify [--json]`
+- `qq pkg-audit [--json]`
+- `qq cache [dir|path|ls|clean] [--json]`
 
 #### Inspect source and libraries
 
 - `qq safety [--tests] [--json] [files...]`
 - `qq cost [--fn NAME] [--json] [files...]`
+- `qq profile [--json] [--save PATH] [--allocations|--folded PATH] FILE.qq [-- args...]`
+- `qq profile --report PATH [--top N] [--focus TEXT [--callers-in TEXT]] [--folded PATH] [--json]`
+- `qq profile --compare BEFORE AFTER [--top N] [--focus TEXT] [--json]`
 - `qq sigs|s [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines]`
+- `qq api-check (--snapshot | --baseline file) [--] [files...]`
 - `qq sym <Name> [--dense] [--json]`
 - `qq refs <Name>`
 - `qq impact <Name> [--tests] [--count] [--json] [files...]`
@@ -677,7 +699,9 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq view --flow NAME FILE`
 - `qq map|m [--json|--mermaid] [--summary] [--no-edges] [--no-std] [--dead] [-m|--module m] [--no-verify] [--lines]`
 - `qq verify|v [--json] [--brief] [--no-tests] [--smt-dir dir] [--timings] [files...]`
-- `qq doc [--html] [--no-deps] [--no-std] [-o out.md] [files...] | qq doc --compact [--all] <mod...> | qq doc std/<mod>.<symbol>`
+- `qq doc [--html] [--deps|--no-deps] [--no-std] [-o FILE] [files...]`
+- `qq doc --compact [--all] <mod...> | qq doc --all <mod...>`
+- `qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]`
 - `qq guide std [mod...]`
 - `qq std [mod...]`
 - `qq find [--all] [--json] <terms...>`
@@ -713,7 +737,9 @@ Add `--min-coverage 51` and run the command again. The test still passes, but th
 ### Reviewed code and dependencies
 
 - Lifetime-free safety uses single-function flow plus sparse 64-slot interprocedural write summaries (with merged overflow above 63 parameters). It does not provide full Polonius/RustBelt separation-logic proofs. `extern` `req`/`ens` clauses are trusted axioms (`assumed`).
-- The trusted base includes `trust` and `trust arena` blocks, functions with `mem` or `mmio` effects and `extern` calls. See [the source audit](STABILITY.md#qq-audit---json-evolving) for an inventory. In `std/map.qq`, `std/collections.qq` and `std/owned_map.qq`, default `Map`, `U64Map`, `StrMap`, `OwnedStrMap` and `StrSet` constructors seed their hashers from per-process OS randomness via `sys_hash_seed()`. Opt-in `*_fast()` constructors remain available for deterministic unkeyed hashing on trusted keys, and `*_random()` (`str_new_random`, `new_random`, `u64_new_random`, `owned_map.new_random`) read fresh OS randomness per container. See [target limitations](#target-limitations) for unsupported interpreter operations.
+- The trusted base includes `trust` and `trust arena` blocks, functions with `mem` or `mmio` effects and `extern` calls. See [the source audit](STABILITY.md#qq-audit---json-evolving) for an inventory. See [target limitations](#target-limitations) for unsupported interpreter operations.
+- By default, `Map`, `U64Map`, `StrMap`, `OwnedStrMap` and `StrSet` get their hash seeds from `sys_hash_seed()`. For a fresh seed from the OS, use `map.new_random`, `map.u64_new_random`, `map.str_new_random` or `owned_map.new_random`. These calls can fail with `rand`.
+- For trusted keys, `std/map` offers deterministic hashing with `new_fast`, `u64_new_fast` and `str_new_fast`. To choose the seeds yourself for an `OwnedStrMap` or a `StrSet`, use `owned_map.new_keyed` or `collections.str_set_keyed`.
 - Package cache verification (`qq.lock` SHA-256) defends against tampering of cached trees. Initial unpinned registry fetches trust the registry at resolution time (TOFU), after which the digest is locked. Neither compiler nor stdlib has undergone a formal third-party security audit.
 - `qq safety --json` reports load and parse errors without counters. After parsing it counts `trust` and `trust arena` blocks in `unsafe_blocks` and explicit effect declarations in `uses_mem`, `uses_mmio` and `uses_state`. The corresponding [`root_` counts](STABILITY.md#qq-safety---json-stable-v07) cover only the requested files. The report also includes counts of typed memory operations across generic instances, `E131` leak hints, ownership errors and verification results. Inspect `proved`, `disproved`, `unresolved_obligations` and `assumed` even when `ok` is true. Check errors skip verification and set `unchecked_operations` and `unresolved_obligations` to `null`.
 
@@ -769,7 +795,7 @@ For `qq test --verify-output`, choose a direct native target you can run. With N
 
 ### Bootstrap compiler
 
-- **Stage 0 bootstrap seed (`target/release/qqc`):** [Rust 2024 compiler](src/) with no external crates. It checks types, effects and ownership. It handles `qq-ir` (`c11`/`native` and `interp`), `ir`, `check --json` (`--jsonl` for a legacy stream), `--fix --dry-run --json`, `--atomic`, `test`, `init` and `sigs`. It delegates package operations, single-letter aliases, `fmt`, `doc`, `lsp`, `serve`, `verify`, `audit`, `safety`, `cost`, `ownership`, `map`, `sym`, `refs`, `impact`, `context`, `explain`, `find`, `guide`, `std`, `view`, `lint`, `bench`, `doctor`, `refactor`, `update` and all `-t aarch64*`/`wasm32`/`wasm32-wasi`/`web`/`wasm-web`/`x86_64*`/`riscv64*`/`riscv32*`/`dylib`/`so`/`staticlib`/`dll` `build`/`run` calls to `bin/qq` via canonicalized `current_exe()`.
+- **Stage 0 bootstrap seed (`target/release/qqc`):** [Rust 2024 compiler](src/) with no external crates. It checks types, effects and ownership. It handles `qq-ir` (`c11`/`native` and `interp`), `ir`, `check --json` (`--jsonl` for a legacy stream), `--fix --dry-run --json`, `--atomic`, `test`, `init` and `sigs`. It delegates package commands such as `pkg-audit`, single-letter aliases, `api-check`, `dap`, `profile`, `fmt`, `doc`, `lsp`, `serve`, `verify`, `audit`, `safety`, `cost`, `ownership`, `map`, `sym`, `refs`, `impact`, `context`, `explain`, `find`, `guide`, `std`, `view`, `lint`, `bench`, `doctor`, `refactor`, `update` and all `-t aarch64*`/`wasm32`/`wasm32-wasi`/`web`/`wasm-web`/`x86_64*`/`riscv64*`/`riscv32*`/`dylib`/`so`/`staticlib`/`dll` `build`/`run` calls to `bin/qq` via canonicalized `current_exe()`.
 
 ### Target limitations
 
