@@ -135,12 +135,17 @@ test "eliminating the last division check also removes its startup code":
  use add=_dead("x+d")
  assert(div.as_str()==add.as_str())
 
-// Direct emission folds division by one. The signed division keeps one sibling outside word SSA.
+// Both sums have identical direct code. Only the first has a word signature.
 test "a smaller body can prevent folding with an unchanged sibling":
- _check(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
-s(a,b,c,d,e int) int: (a+b+c+d+e)/1
-main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
-",0)
+ sum="u(a,b,c,d,e,unused uint) uint: a+b+c+d+e\n"
+ use alone=f"{sum}main() int: u(1,2,3,4,5,0) as int\n"
+ _check(alone.as_str(),1)
+ use pair=str.buf_new()
+ pair.push(sum)
+ pair.push(r"s(a,b,c,d,e int,unused f64) int: a+b+c+d+e
+main() int: (u(1,2,3,4,5,0) as int)+s(1,2,3,4,5,0.0)
+")
+ _check(pair.as_str(),0)
 
 test "MIR selects comparisons at explicit and implicit returns":
  src=r"compare(a,b uint) bool:

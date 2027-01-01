@@ -7,6 +7,29 @@ pkg shift_count(n uint,mul bool,mask uint=63) ?uint:
  if !mul: return n&mask
  if n==0||(n&(n-1))!=0: none else: ctz(n)
 
+// For a positive power of two, adding d-1 to a negative word makes an
+// arithmetic shift round toward zero. Subtract that bias from the low bits
+// to keep the remainder on the same side of zero as the dividend.
+pkg divide(m *ir.Mir,v *ir.Inst,d uint) bool uses alloc:
+ n=shift_count(d,true) else: return false
+ ty=v.ty
+ loc=v.loc
+ if ty==types.I64&&n==63: return false
+ rem=v.op==ir.REM
+ v.y=m.add(ir.Inst{op=ir.LIT =ty =loc x=if rem: d-1 else: n})
+ v.op=if rem: ir.BIT_AND else: ir.SHR
+ if ty==types.U64||n==0: return true
+ mask=if rem: v.y else: m.add(ir.Inst{op=ir.LIT =ty x=d-1 =loc})
+ top=m.add(ir.Inst{op=ir.LIT =ty x=63 =loc})
+ sign=m.add(ir.Inst{op=ir.SHR =ty x=v.x y=top =loc})
+ bias=m.add(ir.Inst{op=ir.BIT_AND =ty x=sign y=mask =loc})
+ v.x=m.add(ir.Inst{op=ir.ADD =ty x=v.x y=bias =loc})
+ if rem:
+  v.x=m.add(*v)
+  v.y=bias
+  v.op=ir.SUB
+ true
+
 // Zero is the only unsigned value below one.
 pkg zero_test(op uint,signed bool,rhs uint=0) uint:
  if rhs!=0: return if rhs!=1||signed: NO elif op==BO_LT: BO_EQ elif op==BO_GE: BO_NE else: NO

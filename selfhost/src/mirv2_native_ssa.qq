@@ -183,14 +183,12 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
     values[i]=id
     continue
    ir.DIV,ir.REM:
-    if v.ty!=types.U64: return false
+    if !(v.ty in types.I64,types.U64): return false
     d=dest.code[values[v.y]]
     if word_cast(dest,d): d=dest.code[d.x]
     if d.op!=ir.LIT: return false
-    n=mirv2_word_ops.shift_count(d.x,true) else: return false
     v.x=values[v.x]
-    v.y=dest.add(ir.Inst{op=ir.LIT ty=v.ty x=if v.op==ir.DIV: n else: d.x-1 loc=v.loc})
-    v.op=if v.op==ir.DIV: ir.SHR else: ir.BIT_AND
+    if !mirv2_word_ops.divide(dest,&v,d.x): return false
    ir.LIT: {}
    ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP: v.x=values[v.x]
    ir.ADD,ir.SUB,ir.MUL,ir.UMULH,ir.SHL,ir.SHR,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:

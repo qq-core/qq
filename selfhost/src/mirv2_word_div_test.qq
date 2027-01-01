@@ -1,6 +1,7 @@
 import mir2/ir
 import mir2/types
 import mir2/signatures
+import ast: NO
 
 test "MirV2 word division keeps a shared divisor intact at the high bit":
  use table=signatures.new(1)
@@ -25,15 +26,45 @@ test "MirV2 word division keeps a shared divisor intact at the high bit":
    assert(word.op==(if op==ir.DIV: ir.SHR else: ir.BIT_AND))
    assert(body.code[word.y].x==(if op==ir.DIV: 63 else: high-1))
 
-test "MirV2 word division leaves zero, signed and unproven divisors checked":
+test "Signed word division rounds toward zero and keeps the shared literal":
+ use table=signatures.new(1)
+ ty=types.I64
+ table.define(0,[ty as uint],ty)
+ high=(1 as uint)<<63
+ for op in [ir.DIV,ir.REM]:
+  for k in [0,1,3,31,32,62]:
+   use m=ir.Mir{result=ty}
+   b=m.start([ty])
+   d=(1 as uint)<<k
+   y=m.add(ir.Inst{op=ir.LIT =ty x=d})
+   part=m.add(ir.Inst{=op =ty =y loc=ir.SourceLoc{line=7 col=2}})
+   value=m.add(ir.Inst{op=ir.BIT_XOR =ty x=part =y})
+   m.finish(b,ir.Term{kind=ir.RET =value})
+   use body=ir.Mir{}
+   assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+   use words=vec.zeros<uint>(body.code.len)
+   for x in [high,high+1,0-d-1,0-d,1-d,~0,0,d-1,d,d+1,high-1]:
+    words[0]=x
+    for i in 1..body.code.len:
+     v=body.code[i]
+     if v.op==ir.LIT {words[i]=v.x;continue}
+     code=mirv2_native_word.scalar_op(v.op)
+     assert(code!=NO)
+     words[i]=int_eval.word(code,words[v.x],words[v.y],v.ty==types.I64)
+    want=if op==ir.DIV: (x as int)/(d as int) else: (x as int)%(d as int)
+    assert(words[body.blocks[0].term.value]==((want as uint)^d))
+
+test "MirV2 word division leaves zero, negative and unproven divisors checked":
  for ty in [types.U64,types.I64]:
   use table=signatures.new(1)
   table.define(0,[ty as uint],ty)
   for op in [ir.DIV,ir.REM]:
-   for bits in [0 as uint,3,~0,8]:
+   high=(1 as uint)<<63
+   for bits in [0 as uint,3,~0,8,high]:
+    if bits==high&&ty==types.U64: continue
     use m=ir.Mir{result=ty}
     b=m.start([ty])
-    y=if bits==8&&ty==types.U64: 0 else: m.add(ir.Inst{op=ir.LIT =ty x=bits})
+    y=if bits==8: 0 else: m.add(ir.Inst{op=ir.LIT =ty x=bits})
     value=m.add(ir.Inst{=op =ty =y loc=ir.SourceLoc{line=9 col=2}})
     m.finish(b,ir.Term{kind=ir.RET =value})
     use body=ir.Mir{}
