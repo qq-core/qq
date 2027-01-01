@@ -253,8 +253,7 @@ _defer_lambda(ctx const *Ctx,id uint) bool:
  false
 
 _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint,literal_hint bool=true,
- recover_lambda bool=false,probe_args ?*Vec<uint>=none,fdid uint=NO,
- rs uint=0,rn uint=0) ?Vec<uint> uses alloc mem io:
+ recover_lambda bool=false,probe_args ?*Vec<uint> =none,fdid uint=NO,rs uint=0,rn uint=0) ?Vec<uint> uses alloc mem io:
  ts=fd.tp_s;tn=fd.tp_n;variant=fdid==NO
  narg=fc.sm.ctx.explicit_args(ex)
  targs=vec.filled<uint>(tn,NO)
@@ -265,12 +264,14 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
  ret,want=infer_unify.result_shape(fc.sm,fd.ret,exp)
  context=literal_hint&&ret!=NO
+ has_lambda=false
  fc.report=false;fc.in_probe=true;lambdas=0;delayed=false;pending=false
  for pass..2:
   lit_pass=pass==1
   if lit_pass&&!delayed: break
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i];k=ctx.exprs[ca.val].kind
+   if k==EK_LAMBDA: has_lambda=true
    if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {if !lit_pass {lambdas+=1};continue}
    lit=k in EK_INT,EK_FLOAT,EK_NONE
    if lit&&!lit_pass {delayed=true;continue}
@@ -341,7 +342,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
   if targs[i]!=NO: continue
   if !variant&&narg<fd.par_n: targs[i]=_slot_default(sm,ex,fd,mi,i,narg)
   if targs[i]!=NO: continue
-  targs[i]=if lambdas==0: T_U64 else: infer_unify.optional_result(sm,ex,fd,i,narg,variant)
+  targs[i]=if !has_lambda: T_U64 else: infer_unify.optional_result(sm,ex,fd,i,narg,variant)
  // A later hint can replace the default. Recover the inferred error set
  // from the call checked with that hint, without caching a guessed signature.
  if tentative:

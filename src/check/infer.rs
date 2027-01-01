@@ -227,13 +227,13 @@ impl Checker<'_> {
         let mut arg_tys = vec![self.types.error; call.args.len()];
         let mut named_fns = Vec::new();
         let mut named_wait = Vec::new();
-        let mut has_lam = false;
-        let mut pending = false;
+        let (mut has_lam, mut has_deferred, mut pending) = (false, false, false);
         // Explicit move parameters can constrain peers. With no parameters, wait for a result hint.
         let deferred = |id| matches!(call.arena.get_expr(id).0, Expr::Lambda { move_captures, params, .. }
             if !*move_captures || params.is_empty() || params.iter().any(|p| p.ty.is_none()));
         for (i, a) in call.args.iter().enumerate() {
-            if deferred(a.value) { has_lam = true; }
+            has_lam |= matches!(call.arena.get_expr(a.value).0, Expr::Lambda { .. });
+            if deferred(a.value) { has_deferred = true; }
             else {
                 // Keep the source schema separate from the provisional pointer type.
                 let pattern = matches!(call.arena.get_expr(a.value).0,
@@ -255,7 +255,7 @@ impl Checker<'_> {
         let ret = template.and_then(|t| t.ret.as_ref());
         let errors = template.and_then(|t| t.err_set.as_ref());
         let ret_exp = self.result_shape(ret, call.expected);
-        if has_lam && !pending {
+        if has_deferred && !pending {
             let inp = InferInput {
                 arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
             };

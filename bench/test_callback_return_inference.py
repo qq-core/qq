@@ -59,6 +59,9 @@ leaf(): Item{41}
 # after the error payload settles must preserve the closure's return type.
 OPTIONAL_RESULT = """take<T>(f fn() ?T) ?T: f()
 scoped<T>(f Fn() ?T) ?T: f()
+owned<T>(f OwnedFn() ?T) ?T uses alloc: f()
+apply<T>(f OwnedFn(uint) ?T) ?T uses alloc: f(7)
+mixed<T>(a OwnedFn() ?T, b Fn() ?T) uint uses alloc: T.size
 leaf<K>(k K = true) ?K: fail bad(k)
 drive<T,U>(f fn() ?U!bad(T)) uint: 0
 pair<T>(a fn() ?T, b fn() ?T) uint: T.size
@@ -70,7 +73,7 @@ small() byte: 1
 large() uint: 512
 tiny() i8: 1
 single() f32: 3.0
-main() uint:
+main() uint uses alloc:
  flag = take(|| true)
  if !(flag ?? false): return 1
  msg = "hello"
@@ -89,6 +92,17 @@ main() uint:
  if pair(|| 2 as i8, || -200) != int.size: return 13
  if pair(|| -200, || 2 as i8) != int.size: return 14
  if context(|| identity(-0)) != 2: return 15
+ enabled = true
+ captured = owned(move || { return enabled })
+ if !(captured ?? false): return 16
+ word = owned(move || { "hello" })
+ if (word ?? "") != msg: return 17
+ typed = apply(move |x uint| { x == 7 })
+ if !(typed ?? false): return 18
+ inferred = apply(move |x| { x == 7 })
+ if !(inferred ?? false): return 19
+ if mixed(move || { -200 }, || 2 as i8) != int.size: return 20
+ if mixed(b=|| 2 as i8, a=move || { -200 }) != int.size: return 21
  drive(|| leaf()?)
 """
 

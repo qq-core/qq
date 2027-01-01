@@ -85,11 +85,15 @@ impl Checker<'_> {
     pub(super) fn optional_result(&self, inp: &InferInput<'_>, name: &str) -> Option<TyId> {
         let mut candidate = None;
         for (i, (arg, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
-            let Expr::Lambda { body, .. } = inp.arena.get_expr(arg.value).0 else { continue };
+            let Expr::Lambda { body, move_captures, .. } = inp.arena.get_expr(arg.value).0 else { continue };
             let Some(pt) = param_type(inp.params, arg, i) else { continue };
             let (result, got) = match (pt, self.types.get(ty)) {
                 (TypeExpr::FnPtr { ret: Some(r), .. }, Ty::FnPtr { ret, .. })
                 | (TypeExpr::Closure { owned: false, ret: Some(r), .. }, Ty::Closure { ret, .. }) => (r, *ret),
+                (TypeExpr::Closure { owned: true, ret: Some(r), .. }, Ty::Struct(sid)) if *move_captures => {
+                    let Some(invoke) = self.types.owned_invoke(*sid) else { continue };
+                    (r, self.fns[invoke.0 as usize].ret)
+                }
                 _ => continue,
             };
             let TypeExpr::Opt(inner) = result.as_ref() else { continue };
