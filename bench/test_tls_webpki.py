@@ -15,6 +15,7 @@ AES128 = "TLS_AES_128_GCM_SHA256"
 AES256 = "TLS_AES_256_GCM_SHA384"
 CHACHA = "TLS_CHACHA20_POLY1305_SHA256"
 IP = "127.0.0.1"
+IP6 = "2001:db8::1"
 FIXTURES = ROOT / "bench/fixtures"
 CLIENT = (FIXTURES / "tls_webpki.qq").read_text()
 
@@ -156,7 +157,7 @@ def certificates(*, large=False):
         keypair("large")
         sign("large", "rsa", ip_leaf + "\n" + padding, "sha256", pss=True)
     keypair("ec-leaf", "prime256v1")
-    sign("ec-leaf", "p256", ee + "subjectAltName=DNS:localhost", "sha256")
+    sign("ec-leaf", "p256", ee + "subjectAltName=DNS:localhost,IP:" + IP6, "sha256")
     keypair("cross-curve", "prime256v1")
     sign("cross-curve", "p384", ee + "subjectAltName=IP:" + IP, "sha256")
     openssl("verify", "-purpose", "sslserver", "-CAfile", "p384.pem", "-verify_ip", IP, "cross-curve.pem")
@@ -319,6 +320,13 @@ def one_exchange(peer, verb, route, authority, keep=False, large=False, reader=N
             if src.read(len(body)) != body:
                 raise AssertionError("incorrect POST body")
             tail = b"Connection: keep-alive\r\n"
+            if large:
+                # Each HTTP chunk spans multiple TLS records. Reuse the connection after the terminator.
+                peer.sendall(b"HTTP/1.1 " + status + b"\r\n" + tail + b"Transfer-Encoding: chunked\r\n\r\n")
+                for part in (body[:16385], body[16385:]):
+                    peer.sendall(b"%x\r\n%s\r\n" % (len(part), part))
+                peer.sendall(b"0\r\n\r\n")
+                return
         else:
             if b"authorization" in headers or headers.get(b"x-check") != b"ok":
                 raise AssertionError("request headers leaked across exchanges")
@@ -329,7 +337,7 @@ def one_exchange(peer, verb, route, authority, keep=False, large=False, reader=N
 
 def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
     import ssl
-    expected_sni = [None if host == IP else host.removesuffix(".")]
+    expected_sni = [None if host in (IP, IP6) else host.removesuffix(".")]
     context = server_context(Path(leaf), negotiate=True)
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
@@ -358,7 +366,8 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
                             raise AssertionError(f"unexpected TLS handshake with {peer.cipher()[0]}")
                         if expected == "optional" and peer.getpeercert(binary_form=True) is not None:
                             raise AssertionError("the client should send an empty certificate list")
-                        authority = f"{host}:{port}".encode()
+                        name = f"[{host}]" if host == IP6 else host
+                        authority = f"{name}:{port}".encode()
                         with peer.makefile("rb") as src:
                             one_exchange(peer, b"POST", b"/upload", authority, large=mode == "connected", reader=src)
                             one_exchange(peer, b"GET", b"/status", authority, reader=src)
@@ -430,6 +439,9 @@ def main():
             (CHACHA, "sha512", "rsa.pem", IP, "accept"),
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "X25519"),
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "P-256"),
+            # Both sockets use IPv4 loopback. Only the EC leaf covers the IPv6 identity.
+            (AES256, "ec-leaf", "p256.pem", IP6, "accept", "P-256"),
+            (AES128, "rsa-leaf", "rsa.pem", IP6, "reject"),
             (AES256, "rsa-leaf", "rsa.pem", "service.example.test", "accept", "P-256"),
             (AES256, "pss-sha512", "rsa.pem", "node.edge.example.", "accept", "P-256"),
             (AES128, "rsa-leaf", "p256.pem", IP, "reject", "P-256"),

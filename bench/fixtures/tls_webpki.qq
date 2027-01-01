@@ -25,8 +25,9 @@ main() int uses io alloc net:
  if connected:
   for i..65537: upload.push_byte((i%251) as byte)
  body=if connected: upload.as_str() else: "hello"
- post=http.send_tls_timeout(&stream,"POST",host,port,"/upload",hdr,body,64,5000,false,none,true)?
- if post.status!=201||post.body()!="created"||!post.should_keep_alive(): return 4
+ reply=if connected: body else: "created"
+ post=http.send_tls_timeout(&stream,"POST",host,port,"/upload",hdr,body,reply.len,5000,false,none,true)?
+ if post.status!=201||post.body()!=reply||!post.should_keep_alive(): return 4
  get=http.send_tls(&stream,"GET",host,port,"/status","X-Check: ok","",64)?
  if get.status!=200||get.body()!="verified": return 5
  if value=get.header("X-Request"): if value=="2": return 0
