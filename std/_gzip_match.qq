@@ -145,10 +145,11 @@ pkg fast_best<P>(s str,prev const []u32,ref,pos,v,seed uint) uint:
      k+=8
     elif s[local+k]==s[pos+k]: k++
     else: break
-   if k>=3&&k>ml:
+   if k>ml&&(P.size>0||k>=3):
     ml=k;dist=pos-local
     if k==lim: break
     end=bytes.read_u32_le(s,pos+ml-3)
+  if P.size>0&&chain==1: break
   v=prev[v&(SCAN_SIZE-1)] as uint
   chain--
  ml|(dist<<FAST_LEN_BITS)
