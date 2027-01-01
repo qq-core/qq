@@ -20,8 +20,8 @@ ROOT = RUNNER.parents[3]
 APP = RUNNER.with_name("main.qq")
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest, mount_identity, parse_build_json,
-                           source_revision)
+from apps.flagship import (SAFETY_CHECKS, check_compiler, check_qq, check_safety_counts, digest, mount_identity,
+                           parse_build_json, source_revision)
 from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
                                 native_args, probe_gzip, python_codec)
@@ -154,8 +154,7 @@ def build_qq(qq, binary, child_env):
     if proof["reachable_extern_count"] != 0:
         raise ValueError("Expected a qq release receipt without reachable externs")
     check_safety_counts(safety, APP, proof)
-    if compiler_sha != digest(qq):
-        raise RuntimeError("qq compiler changed during the release build")
+    check_compiler(compiler_sha, selected=qq)
     print(f"qq={qq} compiler={proof['compiler']} target={proof['target']} release=yes compiler_sha256={compiler_sha} "
           f"source_sha256={proof['source_sha256']} artifact_sha256={proof['artifact_sha256']}")
     return dict(argv=list(map(str, argv)), compiler_sha256=compiler_sha, receipt=proof,

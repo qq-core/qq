@@ -286,9 +286,17 @@ def _check_safety(qq, source, child):
     return safety
 
 
-def check_qq(qq, source, *, cutover=False, env=None):
+def _checked_inputs(app, compiler_sha256):
+    files = {name: digest(HERE / app / name) for name in APPS[app]}
+    snapshot = identity_json([compiler_sha256, files, std_snapshot()])
+    return app + ":" + hashlib.sha256(snapshot.encode()).hexdigest()
+
+
+def check_qq(qq, source, *, cutover=False, env=None, compare_env=None):
     """Check the exact app and standard library used for the release build."""
     child = dict(os.environ if env is None else env, QQ_STD=str(ROOT / "std"))
+    if compare_env is not None:
+        compare_env["QQ_BENCH_CHECKED"] = _checked_inputs(source.parent.name, digest(qq))
     names = APPS.get(source.parent.name, ())
     sources = [source.with_name(name) for name in names] if names and names[0] == source.name else [source]
     for path in sources:
@@ -302,9 +310,9 @@ def check_qq(qq, source, *, cutover=False, env=None):
     return [_check_safety(qq, path, child) for path in sources][0]
 
 
-def check_compiler(prepared_sha256, *, recorded=None):
+def check_compiler(prepared_sha256, *, selected=None, recorded=None):
     """Check the selected compiler or fall back to its recorded build path."""
-    selected = os.environ.get("QQ_BIN")
+    selected = selected or os.environ.get("QQ_BIN")
     compiler = Path(selected) if selected else recorded
     if compiler is None:
         return
@@ -312,6 +320,12 @@ def check_compiler(prepared_sha256, *, recorded=None):
         raise ValueError("Cannot find the prepared qq compiler. Set QQ_BIN to a byte-identical copy.")
     if digest(compiler) != prepared_sha256:
         raise ValueError("The selected qq compiler differs from the prepared build")
+    # A rebuild or source save can fall between the launcher checks and the runner.
+    expected = os.environ.get("QQ_BENCH_CHECKED")
+    if expected is not None:
+        app = expected.partition(":")[0]
+        if app not in APPS or _checked_inputs(app, prepared_sha256) != expected:
+            raise ValueError("The compiler or qq sources changed since the comparison checks started")
 
 
 def mount_identity(path):
@@ -435,10 +449,11 @@ def main():
     if args.compare is not None and args.app is None:
         parser.error("choose an app before --compare")
     qq = args.qq.resolve()
+    compare_env = None if args.compare is None else dict(os.environ, QQ_BIN=str(qq))
     failed = False
     for name in ([args.app] if args.app else APPS):
         try:
-            safety = check_qq(qq, HERE / name / APPS[name][0], cutover=args.safety_cfg_cutover)
+            safety = check_qq(qq, HERE / name / APPS[name][0], cutover=args.safety_cfg_cutover, compare_env=compare_env)
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"{name} failed\n{exc}", file=sys.stderr)
             failed = True
@@ -459,7 +474,7 @@ def main():
         options = ["--comparison", *options]
     if args.app in ("data", "hash", "gzip", "rg") and sys.platform == "linux" and "--require-isolation" not in options:
         options.append("--require-isolation")
-    return subprocess.call([sys.executable, "-B", runner, *options], env=dict(os.environ, QQ_BIN=str(qq)))
+    return subprocess.call([sys.executable, "-B", runner, *options], env=compare_env)
 
 
 if __name__ == "__main__":

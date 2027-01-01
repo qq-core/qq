@@ -1,4 +1,7 @@
 """Check flagship application limits and standard library inputs."""
+from contextlib import redirect_stdout
+from io import StringIO
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -11,7 +14,7 @@ from apps import flagship
 
 SAFETY = (
     '{"ok":true,"root_unsafe_blocks":0,"root_uses_mem":0,"root_extern":0,'
-    '"ownership_errors":0,"possible_leaks":0,"disproved":0}'
+    '"ownership_errors":0,"possible_leaks":0,"disproved":0,"reachable_trust_count":0}'
 )
 
 
@@ -48,3 +51,35 @@ class SourceLimitsTest(TestCase):
             (Path(tmp) / "std").mkdir()
             with self.assertRaisesRegex(ValueError, "No standard library sources"):
                 flagship.source_snapshot(flagship.HERE / "rg", [], [], {})
+
+    def test_comparison_uses_the_inputs_that_passed_cutover(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "rg"
+            app.mkdir()
+            (root / "std").mkdir()
+            qq, library = root / "qq", root / "std/str.qq"
+            files = [qq, library, app / "search.qq", app / "ignore.qq"]
+            for path in files:
+                path.write_bytes(b"old")
+
+            def launch(command, *, env):
+                with patch.dict(os.environ, env):
+                    flagship.check_compiler(flagship.digest(qq))
+                    for path in files:
+                        with self.subTest(changed=path.name):
+                            path.write_bytes(b"new")
+                            try:
+                                # Even a fresh preparation can match the replacement compiler.
+                                with self.assertRaisesRegex(ValueError, "changed since.*checks"):
+                                    flagship.check_compiler(flagship.digest(qq))
+                            finally:
+                                path.write_bytes(b"old")
+                    return 0
+
+            argv = ["flagship.py", "--qq", str(qq), "rg", "--safety-cfg-cutover", "--compare"]
+            with (patch.object(flagship, "ROOT", root), patch.object(flagship, "HERE", root),
+                  patch.object(sys, "argv", argv),
+                  patch.object(flagship, "run", return_value=SimpleNamespace(stdout=SAFETY)),
+                  patch.object(flagship.subprocess, "call", side_effect=launch), redirect_stdout(StringIO())):
+                self.assertEqual(flagship.main(), 0)
