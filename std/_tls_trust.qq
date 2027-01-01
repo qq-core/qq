@@ -311,19 +311,25 @@ test "X.501 name equivalence validates an OpenSSL-signed chain":
  pem=_test_bundle(root_der.as_str())
  testing.ok(leaf.issuer!=root.subject&&_tls_name.equal(leaf.issuer,root.subject),
   "OpenSSL-signed issuer Name uses PrintableString for UTF8String CA subject")
- testing.ok(verify_server_chain(chain[..],"localhost",leaf.not_before+1,pem.as_str()),
+ host="localhost"
+ // The leaf starts one second later and the root expires one second earlier.
+ first=leaf.not_before;last=root.not_after
+ assert(root.valid_at(first-1)&&leaf.valid_at(last+1))
+ assert(!verify_server_chain(chain[..],host,first-1,pem.as_str()))
+ testing.ok(verify_server_chain(chain[..],host,first,pem.as_str()),
   "OpenSSL verifies the re-encoded issuer Name and RSA signature")
- testing.ok(verify_server_chain(chain[..1],"localhost",leaf.not_before+1,pem.as_str()),
+ testing.ok(verify_server_chain(chain[..1],host,last,pem.as_str()),
   "The re-encoded issuer matches the CA supplied only by the trust bundle")
+ assert(!verify_server_chain(chain[..1],host,last+1,pem.as_str()))
  earlier=fixtures.rsa_root()?
  other=_test_bundle(earlier.as_str())
  truncated=_test_bundle(root_der.as_str()[..root_der.len-1])
  bundle=str.buf_new()
  bundle.push_line(other.as_str());bundle.push_line(other.as_str())
  bundle.push_line(truncated.as_str())
- assert(!verify_server_chain(chain[..],"localhost",leaf.not_before+1,bundle.as_str()))
+ assert(!verify_server_chain(chain[..],host,leaf.not_before+1,bundle.as_str()))
  bundle.push_line(pem.as_str())
- assert(verify_server_chain(chain[..1],"localhost",leaf.not_before+1,bundle.as_str()))
+ assert(verify_server_chain(chain[..1],host,leaf.not_before+1,bundle.as_str()))
 
 test "PEM boundaries respect disabled entries and recover after an incomplete block":
  sample="-----BEGIN CERTIFICATE-----\r\nAQID\r\n-----END CERTIFICATE-----"
