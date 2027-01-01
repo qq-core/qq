@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_scfg_cutover_gate import ROOT, check
+from test_scfg_cutover_gate import ROOT, check, signature
 
 
 def wide_projections():
@@ -334,7 +334,16 @@ def main():
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
             first, second = (check(binary, path) for binary in compilers)
-            local, imported, _ = first
+            local, imported, rows = first
+            if name == "stale_length":
+                # Only the selfhost rechecks and publishes this edit.
+                raw, = rows.elements()
+                row = json.loads(raw)
+                if "validated" in row or "suggest" in row:
+                    raise AssertionError(row)
+                replacement = 'saved_len uint=v.len\n b.push("more")\n saved_len'
+                row.update(validated=True, suggest=dict(p=[72, 93], s=replacement))
+                first = local, imported, signature([row], path.parent)
             if first != second or imported or local != Counter(expected):
                 print(f"FAIL {name}", first[:2], second[:2], "expected", expected)
                 continue
