@@ -172,16 +172,11 @@ struct Param:
  use_fields bool,default_site word // one-based diagnostic location
  line, col uint
 
-struct Variant:
- name str
- f_s, f_n, line, col uint
+struct Variant: name str,f_s,f_n,line,col uint
 
-struct IfaceMethod:
- name str
- par_s, par_n, ret, eff_s, eff_n, line, col uint
+struct IfaceMethod: name str,par_s,par_n,ret,eff_s,eff_n,line,col uint
 
-struct ExtClause:
- req_s, req_n, ens_s, ens_n uint
+struct ExtClause: req_s,req_n,ens_s,ens_n uint
 
 enum Intrinsic: ordinary,crc32_ieee,utf8_valid,f64_sqrt,f32_sqrt,f64_abs,f32_abs,f64_trunc,f64_floor,f64_ceil,f64_round,bits64,test_thread
 
@@ -191,8 +186,7 @@ struct FnDecl:
  rtp_s, rtp_n, tp_s, tp_n, par_s, par_n, ret uint
  fallible,has_err,is_pkg bool,reflect_sites byte,intrinsic Intrinsic
  err_at, eff_at word
- ea_s, ea_n, es_s, es_n, eff_s, eff_n, req_s, req_n, ens_s, ens_n, body_s uint
- body_n uint
+ ea_s,ea_n,es_s,es_n,eff_s,eff_n,req_s,req_n,ens_s,ens_n,body_s,body_n uint
 
 struct Decl:
  end_at, file, line, col uint
@@ -268,8 +262,7 @@ interval_bounds(low,high *uint,open_low,open_high,signed bool) uint:
  *low=lo^bias; *high=span
  if span==~0: 2 else: 1
 
-struct MatchArm:
- p_s, p_n, b_s, b_n, line, col uint
+struct MatchArm: p_s,p_n,b_s,b_n,line,col uint
 
 struct CatchArm:
  tag_s, tag_n uint // Span in Ctx.strs. An empty span is a wildcard.
@@ -371,11 +364,9 @@ struct Ctx:
 
 // These rewrites preserve expression text and source spans. Extend the
 // journal before changing s, file, line, col or end in a parsed expression.
-_shape(id uint, ex Expr) SavedExpr:
- SavedExpr{id ex.kind ex.flag ex.a ex.b ex.c ex.d ex.ival}
+_shape(id uint,ex Expr) SavedExpr: SavedExpr{id ex.kind ex.flag ex.a ex.b ex.c ex.d ex.ival}
 
-stmt_shape(id uint, st Stmt) SavedStmt:
- SavedStmt{id st.kind st.flag st.filter st.a st.b st.c st.d st.e st.f}
+stmt_shape(id uint,st Stmt) SavedStmt: SavedStmt{id st.kind st.flag st.filter st.a st.b st.c st.d st.e st.f}
 
 Ctx.begin_rewrites() { parsed_exprs=exprs.len; parsed_stmts=stmts.len }
 Ctx.end_rewrites() { parsed_exprs=0; parsed_stmts=0 }
@@ -498,4 +489,5 @@ is_cmp(op uint) bool: BO_EQ <= op <= BO_GE
 swap_cmp(op uint) uint:
  if op==BO_LT: BO_GT elif op==BO_LE: BO_GE elif op==BO_GT: BO_LT elif op==BO_GE: BO_LE else: op
 
-ao_to_bo(op uint) uint { if op == AO_ADD: BO_ADD elif op == AO_SUB: BO_SUB elif op == AO_MUL: BO_MUL elif op == AO_DIV: BO_DIV elif op == AO_REM: BO_REM elif op == AO_AND: BO_AND elif op == AO_OR: BO_OR elif op == AO_XOR: BO_XOR elif op == AO_SHL: BO_SHL elif op == AO_SHR: BO_SHR else: 0 }
+const _ASSIGN_OP byte[12]=[0,0,BO_ADD,BO_SUB,BO_MUL,BO_DIV,BO_REM,BO_AND,BO_OR,BO_XOR,BO_SHL,BO_SHR]
+ao_to_bo(op uint) uint: if op<_ASSIGN_OP.len: _ASSIGN_OP[op] as uint else: 0
