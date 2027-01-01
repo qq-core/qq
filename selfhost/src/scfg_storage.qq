@@ -163,7 +163,7 @@ _storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) us
    iv=pr.value
    if iv<sm.ctx.exprs.len && sm.ctx.exprs[iv].kind==EK_INT: out.push(sm.ctx.exprs[iv].ival + 1)
    else: out.push(0)
- sfx uint[8]
+ sfx uint[MAX_FIELD_DEPTH]
  start=field_suffix(&st_tail,sfx[..])
  for i in start..sfx.len: out.push(_STEP_FIELD|sfx[i])
 
@@ -180,7 +180,7 @@ _path_prefix(a,b const []uint) bool:
 
 pkg storage_closed_target(st const *ScfgState,key uint,out_sp *ScfgSpan) bool:
  if key==NO || st.partial_closed.len==0: return false
- fields uint[8];tag=key_field_tag(key)
+ fields uint[MAX_FIELD_DEPTH];tag=key_field_tag(key)
  start=field_suffix(&tag,fields[..])
  for i in start..fields.len: fields[i]|=_STEP_FIELD
  ro=key_root_only(key); wild=(key & (1 << 52))!=0

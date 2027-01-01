@@ -16,7 +16,7 @@ _drops_field(sm *Sema,ty,path uint) bool uses alloc mem:
  if ty>=sm.tys.len||!is_owns_ty(sm,ty): return false
  if (path & (1<<52))!=0: return true
  tag=key_field_tag(path)
- fields uint[6]
+ fields uint[MAX_FIELD_DEPTH]
  start=field_suffix(&tag,fields[..])
  if tag!=0: return true
  for n in start..fields.len:

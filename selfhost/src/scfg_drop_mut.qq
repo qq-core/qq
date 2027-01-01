@@ -85,7 +85,7 @@ pkg writes(st *ScfgState, mask uint):
 
 // Follow the first cleanup invoked at each structural boundary.
 _generated_field(sm *Sema,ty,tag uint) bool:
- fields uint[6]
+ fields uint[MAX_FIELD_DEPTH]
  start=field_suffix(&tag,fields[..])
  if tag!=0: return false
  for n in start..fields.len:

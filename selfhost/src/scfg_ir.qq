@@ -190,8 +190,8 @@ const _SUFFIX_FIELD=1 <<29
 // with more small indices using a leading sentinel and Elias gamma codes.
 const _DEEP_PATH=5 * _SUFFIX_FIELD
 MAX_STORE_PATH=_DEEP_PATH|_FIELD_DIGITS
-// Store paths and dependency places share a field encoding.
-MAX_FIELD_DEPTH=8
+// The 28-bit payload starts with a sentinel. Each field uses at least one bit.
+MAX_FIELD_DEPTH=27
 const _SATURATED_PATH=0xffffffff <<24
 
 pkg saturated_path(key uint) bool: (key & _SATURATED_PATH)==_SATURATED_PATH
@@ -283,11 +283,7 @@ _extend_field(tag,fidx uint) ?uint:
   used+=width
   if _deep_path(tag):
    prefix=tag & _FIELD_DIGITS
-   remaining=prefix
-   for _..(MAX_FIELD_DEPTH - 1):
-    if remaining==1: break
-    remaining=_deep_parent(remaining)
-   return if remaining==1&&prefix<=(_FIELD_DIGITS>>used): _DEEP_PATH|(prefix<<used)|bits else: none
+   return if prefix<=(_FIELD_DIGITS>>used): _DEEP_PATH|(prefix<<used)|bits else: none
   if tag==0: return _DEEP_PATH|(1 <<used)|bits
   fidx=last_field(tag);tag=parent_tag(tag)
 
@@ -310,15 +306,16 @@ pkg copy_dep_place(place, dst, src uint) uint:
  if st0==0 && dt0==0:
   return dro | (place & 0x00ffffff00000000) | (place & 0x00000000ff000000) | (dst & (1 << 52))
  if ((place | src) & (1 << 52))!=0: return dst | (1 << 52)
- pt=key_field_tag(place)
- // Keep the same suffix-copy bound as Stage 0.
- sfx uint[6]
- start=field_suffix(&pt,sfx[..],st0)
- if pt>st0: return dst|(1 <<52)
- if pt!=st0: return NO
- cur=dst
- for i in start..sfx.len: cur=compose_field_key(cur,sfx[i])
- cur
+ append_suffix(dst,key_field_tag(place),st0)
+
+// Copy the suffix in source order. Only an enclosing field can be a prefix.
+pkg append_suffix(dst,tag,prefix uint) uint:
+ if tag==prefix: return dst
+ if tag<prefix: return NO
+ if tag>MAX_STORE_PATH: return dst|_SATURATED_PATH
+ parent=parent_tag(tag)
+ if parent!=prefix: dst=append_suffix(dst,parent,prefix)
+ compose_field_key(dst,last_field(tag))
 
 Scfg.cover_expr(kind uint) uses alloc:
  while expr_seen.len<=kind: expr_seen.push(0)

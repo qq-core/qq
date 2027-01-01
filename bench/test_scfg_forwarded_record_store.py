@@ -17,21 +17,25 @@ else:
 
 def stored_paths():
     # A pointer field adds a load. The inner fields can require a wide index
-    # or reach the last step of the shared field encoding.
-    for label, width, depth in (("wide", 64, 0), ("deep", 0, 6)):
+    # or pass through a long chain of inline records.
+    for label, width, depth in (("wide", 64, 0), ("deep", 0, 6), ("relay", 64, 8), ("inline", 0, 16)):
         pad = ",".join(f"x{i}" for i in range(width)) + " uint, " if width else ""
         layers = "".join(f"struct L{i + 1}: next L{i}\n" for i in range(depth))
         first = "&p" + ".next" * depth if depth else "p"
         init = "L0{&row}"
         for i in range(depth):
             init = f"L{i + 1}{{{init}}}"
+        body = f"link({first})"
+        if label == "inline":
+            place = "p" + ".next" * depth + ".row"
+            body = f"{place}.view={place}.front.as_str()"
         for owner in ("front", "back"):
             source = f"""import std/str
 struct Row: {pad}front,back str.Buf, view str
 Row.close() uses alloc {{ front.close(); back.close() }}
 struct L0: row *Row
 {layers}link(p *L0): p.row.view=p.row.front.as_str()
-relay(p *L{depth}): link({first})
+relay(p *L{depth}): {body}
 read() uint uses alloc:
  use row=Row{{front=str.buf_from("a") back=str.buf_from("b")}}
  holder={init}

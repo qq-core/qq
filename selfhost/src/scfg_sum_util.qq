@@ -94,13 +94,15 @@ pkg struct PathBuf:
  ok bool
 
 pkg decode_path(path uint) PathBuf:
+ if path==0: return PathBuf{ok=true}
  out=PathBuf{}
  if path>MAX_STORE_PATH: return out
  tag=path
  start=field_suffix(&tag,out.fields[..])
  if tag!=0: return out
  out.len=out.fields.len-start
- for i..out.len: out.fields[i]=out.fields[start+i]
+ if start!=0:
+  for i..out.len: out.fields[i]=out.fields[start+i]
  out.ok=true
  out
 
@@ -114,7 +116,7 @@ pkg compose_path(prefix, suffix uint) uint:
 pkg project_write(base,path uint) uint:
  tag=key_field_tag(path)
  if key_field_tag(base)==0||tag==0: return base|path
- compose_field_key(project_write(base,parent_tag(tag)<<24),last_field(tag))
+ append_suffix(base,tag,0)
 
 pkg record_field_writes(w *SumWalk,m SumMask,expr uint,store bool,call,slot uint) uses alloc:
  scfg_sum_field_writes.record(w,m,expr,store,call,slot)

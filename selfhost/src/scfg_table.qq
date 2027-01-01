@@ -133,7 +133,7 @@ pkg field_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,owner uint,d 
  tag=key_field_tag(place)
  if ((place|owner) & (1<<52))!=0: return if tag!=0: EXTERNAL else: 0
  parent=key_field_tag(owner)
- fields uint[8]
+ fields uint[MAX_FIELD_DEPTH]
  start=field_suffix(&tag,fields[..],parent)
  if tag!=parent: return 0
  for i in start..fields.len:

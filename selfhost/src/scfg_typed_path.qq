@@ -1,6 +1,9 @@
 /// Keep the field key and the positions of pointer loads in a projection.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util: project_write,is_view_ty;import scfg_state.*
 
+// One bit per step identifies loads. Keep the high bit free.
+const _PATH_STEPS=63
+
 pkg struct ScfgTypedPath:
  key,loads,len uint
  unknown bool
@@ -13,7 +16,7 @@ pkg struct ScfgTypedPlace:
 pkg typed_path_unknown() ScfgTypedPath: ScfgTypedPath{unknown=true}
 
 pkg typed_path_field(p ScfgTypedPath,field uint) ScfgTypedPath:
- if p.unknown||p.len>=63: return typed_path_unknown()
+ if p.unknown||p.len>=_PATH_STEPS: return typed_path_unknown()
  p.key=compose_field_key(p.key,field)
  if saturated_path(p.key): return typed_path_unknown()
  p.len++
@@ -22,7 +25,7 @@ pkg typed_path_field(p ScfgTypedPath,field uint) ScfgTypedPath:
 _deref_path() ScfgTypedPath: ScfgTypedPath{loads=1 len=1}
 
 pkg typed_path_append(dst,src ScfgTypedPath) ScfgTypedPath:
- if dst.unknown||src.unknown||dst.len+src.len>63: return typed_path_unknown()
+ if dst.unknown||src.unknown||dst.len+src.len>_PATH_STEPS: return typed_path_unknown()
  if src.key!=0: dst.key=project_write(dst.key,src.key)
  if saturated_path(dst.key): return typed_path_unknown()
  dst.loads|=src.loads<<dst.len
@@ -54,7 +57,7 @@ pkg typed_place_address(p ScfgTypedPlace) ScfgTypedPlace:
 
 // An implicit receiver field has the same initial load as self.field.
 pkg typed_expr_place(sm const *Sema,fid,eid uint,depth uint=0,inline_fields bool=false) ScfgTypedPlace:
- if depth>16||eid>=sm.einfo.len||eid>=sm.ctx.exprs.len||fid>=sm.fns.len: return typed_place_unknown()
+ if depth>_PATH_STEPS||eid>=sm.einfo.len||eid>=sm.ctx.exprs.len||fid>=sm.fns.len: return typed_place_unknown()
  ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid]
  if ex.kind==EK_IDENT:
   f=&sm.fns[fid]
