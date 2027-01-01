@@ -4,12 +4,11 @@ import argparse
 import gzip
 from hashlib import sha256
 from pathlib import Path
-from statistics import median
 
 import load
 from check import bodies, is_sha256, require, response_sizes, workload
 from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
-                 summarize_trace)
+                 summarize_trace, summarize_vmhwm)
 from apps.flagship import identity_json
 from apps.http import run
 from apps.runtime import validate_runtime
@@ -54,15 +53,6 @@ def replay_row(out, index, row, cfg, tasks, seen):
     return dict(summary, vmhwm_kib=row["vmhwm_kib"], end_kib=row["end_kib"])
 
 
-def summarize_vmhwm(rows):
-    readings = [row for row in rows if row["vmhwm_kib"] is not None]
-    paired = [row for row in readings if row["end_kib"] is not None]
-    return dict(median_kib=median(row["vmhwm_kib"] for row in readings) if readings else None,
-                readings=len(readings), final_comparisons=len(paired),
-                below_final_rss=sum(row["vmhwm_kib"] < row["end_kib"] for row in paired),
-                below_sampled_rss=sum(row["vmhwm_kib"] < row["sampled_max_kib"] for row in readings))
-
-
 def replay(build, out, *, sampler=None, pause=None):
     run.checkpoint(pause)
     recorded = {}
@@ -75,7 +65,7 @@ def replay(build, out, *, sampler=None, pause=None):
     cfg = run.parse_build_json(read_input("rss-settings.json"))
     has_digests = "rss_schema" in cfg
     if has_digests:
-        require(type(cfg["rss_schema"]) is int and cfg["rss_schema"] == RSS_SCHEMA, "unknown RSS schema")
+        require(type(cfg["rss_schema"]) is int and cfg["rss_schema"] in (2, RSS_SCHEMA), "unknown RSS schema")
     sampler = out / SAMPLER_SOURCE if sampler is None else sampler
     require(sampler.is_file() and run.digest(sampler) == cfg["sampler_sha256"],
             "RSS sampler source does not match capture. Use --sampler for an earlier capture.")
@@ -119,26 +109,11 @@ def replay(build, out, *, sampler=None, pause=None):
     require(identity_json(summary) == identity_json(saved), "RSS run summary changed")
     if not has_digests:
         summary["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
-    for name, rows in results.items():
-        summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
+    # Older captures stored only sampled RSS. Add paired readings after checking the saved summary.
+    if cfg.get("rss_schema") != RSS_SCHEMA:
+        for name, rows in results.items():
+            summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
     return summary
-
-
-def print_replay(summary):
-    print_summary(summary)
-    print("Linux VmHWM is read after the final probe. Each comparison uses readings from the same batch.")
-    consistent = True
-    for name, values in summary["programs"].items():
-        peak = values["vmhwm"]
-        kib = peak["median_kib"]
-        reading = "unavailable" if kib is None else f"{kib:g} KiB"
-        print(f'{name}  median VmHWM {reading}  {peak["readings"]} of {values["runs"]} readings  '
-              f'{peak["below_final_rss"]} of {peak["final_comparisons"]} below final RSS  '
-              f'{peak["below_sampled_rss"]} of {peak["readings"]} below sampled RSS')
-        if peak["final_comparisons"] != values["runs"] or peak["below_final_rss"] or peak["below_sampled_rss"]:
-            consistent = False
-    if not consistent:
-        print("Incomplete or inconsistent VmHWM readings cannot support a peak RSS ranking.")
 
 
 def main():
@@ -148,7 +123,7 @@ def main():
     parser.add_argument("--sampler", type=Path, help="exact sampler source for an older capture without a copy")
     parser.add_argument("--pause-file", type=Path, help="exit 75 between batches while this file is present")
     args = parser.parse_args()
-    print_replay(replay(args.build, args.out, sampler=args.sampler, pause=args.pause_file))
+    print_summary(replay(args.build, args.out, sampler=args.sampler, pause=args.pause_file))
 
 
 if __name__ == "__main__":

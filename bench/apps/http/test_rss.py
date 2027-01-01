@@ -1,10 +1,11 @@
 """Check the saved observations used to report sampled server memory."""
 
 from argparse import Namespace
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from functools import partial
 import gzip
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -185,7 +186,7 @@ class RSSRunTest(unittest.TestCase):
 
     def test_capture_binds_peak_readings_and_run_inputs_even_when_sampled_maxima_match(self):
         args, _, _ = self.mock_capture()
-        with patch("rss.print_summary"):
+        with redirect_stdout(StringIO()) as output:
             capture(args)
         live = call(self.build, run.read(self.build / "build.json"), live=True)
         self.assertEqual(self.verify.call_args_list, [live, live])
@@ -193,6 +194,15 @@ class RSSRunTest(unittest.TestCase):
         replay = rss_report.replay(self.build, out)
         self.assertEqual(replay["programs"], self.expected["programs"])
         self.assertNotIn("lacks input digests", replay["note"])
+        self.assertEqual(run.read(out / "rss-summary.json"), replay)
+        self.assertIn("1 of 1 below sampled RSS", output.getvalue())
+        self.assertIn("cannot support a peak RSS ranking", output.getvalue())
+        changed = run.read(out / "rss-summary.json")
+        changed["programs"]["qq"]["vmhwm"]["below_sampled_rss"] = 0
+        run.save(out / "rss-summary.json", changed)
+        with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
+            rss_report.replay(self.build, out)
+        run.save(out / "rss-summary.json", replay)
         log = out / "rss-observations.ndjson"
         rows = [json.loads(line) for line in log.read_bytes().splitlines()]
         rows[0]["vmhwm_kib"] = 8192
@@ -210,6 +220,18 @@ class RSSRunTest(unittest.TestCase):
         run.save(out / "rss-summary.json", self.summary)
         with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
             rss_report.replay(self.build, out)
+
+    def test_schema_two_checks_saved_inputs_before_adding_peak_counts(self):
+        run.save(self.out / "rss-settings.json", dict(self.cfg, rss_schema=2))
+        files = ("rss-settings.json", "rss-controls.json", "rss-observations.ndjson")
+        saved = dict(self.summary, input_sha256={name: run.digest(self.out / name) for name in files})
+        path = self.out / "rss-summary.json"
+        run.save(path, saved)
+        self.assertEqual(rss_report.replay(self.build, self.out), dict(saved, programs=self.expected["programs"]))
+        self.assertEqual(run.read(path), saved)
+        self.write_log([dict(self.rows[0], vmhwm_kib=8192), self.rows[1]])
+        with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+            rss_report.replay(self.build, self.out)
 
     def test_observer_masks_must_agree_with_every_measured_core(self):
         manifest = run.read(self.build / "build.json")
