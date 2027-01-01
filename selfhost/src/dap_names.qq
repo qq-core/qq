@@ -49,8 +49,7 @@ _occupied(used *map.StrMap,src str,body *str.Buf) bool uses alloc:
 _aliases(sm *Sema,fid uint,src str,before,body,after *str.Buf) uses alloc mem:
  f=sm.fns[fid]
  use sc=safety_state.SCtx{sm=sm lid_name=vec.filled<safety_names.LocalName>(f.nlocals,safety_names.LocalName{})}
- for pi..f.par_n: if pi<f.nlocals: sc.lid_name[pi].name=sm.fparams[f.par_s+pi].name
- safety_names.build(&sc,f)
+ safety_names.build(&sc,fid)
  use used=map.str_new()
  for l in sc.lid_name: if l.name.len>0: used.set(l.name,if used.has(l.name): 0 else: 1)
  if _occupied(&used,src,body):

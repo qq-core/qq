@@ -1,27 +1,43 @@
 /// Stable E132 owner names within a conflicting pair of operands.
 import ast.*; import safety_state.*; import tys.*
 
+// Call operands tag globals and the implicit receiver separately from local owners.
+pkg root_name(sc *SCtx,rk uint) str uses alloc:
+ if rk==safety_alias.RK_TAG_SELF: return "self"
+ if (rk&safety_alias.RK_TAG_GLOB)!=0: return safety_glob.rk_glob_name(sc.sm,rk)
+ lname(sc,rk)
+
 _backing_owner(st const *State, lid uint) bool:
  for e in st.borrows: if e.src==lid && e.own!=lid: return false
  true
 
-// An outer borrow can keep an inner temporary in the overlap after loop exit.
-// A later sibling loop can have the same block depth as the old binding.
-_retired(sc *SCtx,v uint) bool:
- if v>=sc.born.len||sc.born[v]==0: return false
- if sc.born[v]>sc.cloop||sc.splits.depth_of(v)>sc.splits.depth: return true
- if sc.born[v]==sc.cloop||v>=sc.var_ty.len||sc.var_ty[v]==0||!sc.sum.is_owning_ty(sc.sm,sc.var_ty[v]-1): return false
- for c in sc.cleanups: if (c.kind in CK_IMP,CK_RAII)&&c.bind_vid==v: return false
- true
+// A backing owner must still resolve to the same local here. Captures have
+// a diagnostic label but no declaration in the current function's scope.
+_visible(sc *SCtx,head,v uint) bool:
+ // Repeated conflicts in one scope share a lookup, even in a long function.
+ if sc.lid_name[v].last_scope==head: return sc.lid_name[v].in_scope
+ current=head
+ while current!=NO&&current!=v:
+  if sc.lid_name[current].name==sc.lid_name[v].name: break
+  current=sc.lid_name[current].previous
+ sc.lid_name[v].last_scope=head
+ sc.lid_name[v].in_scope=current==v
+ current==v
 
-stable_owner(sc *SCtx, st const *State, start,end uint, a,b PlaceBorrow) uint uses alloc:
+stable_owner(sc *SCtx,st const *State,id,start,end uint,a,b PlaceBorrow) uint uses alloc:
  if a.rk!=b.rk: return a.rk
  // A projected row can be enumerated before or after its backing row.
+ distinct=false
  for i in start..end:
   row=sc.al_grps[i]
-  if (row.grp==a.grp || row.grp==b.grp) && (row.pid!=0 || row.rk>=sc.nloc || row.rk==sc.self_vid): return a.rk
+  if row.grp!=a.grp&&row.grp!=b.grp: continue
+  if row.pid!=0||row.rk>=sc.nloc||row.rk==sc.self_vid: return a.rk
+  if row.rk!=a.rk: distinct=true
+ if !distinct: return a.rk
  // Build the local name table before taking views into it.
  _=lname(sc,a.rk)
+ head=sc.scope_at.get(id)??NO
+ if head==NO: return a.rk
  first=safety_names.label_slot(sc,a.rk)
  if first>=sc.lid_name.len||sc.lid_name[first].name.len==0: return a.rk
  hit=a.rk
@@ -31,13 +47,14 @@ stable_owner(sc *SCtx, st const *State, start,end uint, a,b PlaceBorrow) uint us
   x=sc.al_grps[i]
   if x.grp!=a.grp: continue
   slot=safety_names.label_slot(sc,x.rk)
-  if slot>=sc.lid_name.len||_retired(sc,x.rk): continue
+  if slot>=sc.lid_name.len: continue
   rank=if _backing_owner(st,x.rk): 0 elif x.rk==a.rk: 1 else: 2
   candidate=sc.lid_name[slot].name
   if candidate.len==0||rank>best||(rank==best&&str.cmp(candidate,sc.lid_name[label].name)>=0): continue
   for j in start..end:
    y=sc.al_grps[j]
    if y.grp==b.grp && x.rk==y.rk && (x.is_mut||y.is_mut) && !(x.transfer&&y.transfer):
+    if !_visible(sc,head,slot): break
     hit=x.rk
     label=slot
     best=rank

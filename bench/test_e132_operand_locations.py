@@ -54,6 +54,7 @@ class Case:
     owner: str = ""
     primary: tuple[int, int] = (0, 0)
     origin: tuple[int, int] | None = None
+    binding: tuple[int, int] | None = None
     address: bool = False
 
 
@@ -94,6 +95,15 @@ main() uses alloc:
  v.push(1)
 """
 
+GLOBAL_SHADOW = """mut x uint=5
+touch(a,b *uint): *a=*b
+f(p bool) uses state:
+ q=&x
+ x uint=1
+ u=if p: &x else: q
+"""
+
+
 CASES = (
     Case("store_address", GROW + " v[0]=grow(&v)\n", "v", (6, 7), (6, 2), address=True),
     Case("index_address", GROW + " _=v[grow(&v)]\n", "v", (6, 6), (6, 4), address=True),
@@ -101,18 +111,39 @@ CASES = (
          "v", (7, 9), (7, 2), address=True),
     Case("updated_address", GROW + " i=grow(&v)\n v[0]=i\n _=v[i]\n"),
     *nested_moves(),
-    Case("positional", SWAP + " swap(\n  &x,\n  &x)\n", "x", (9, 3), (8, 3)),
-    Case("reordered_named", SWAP + " swap(\n  b=&x,\n  a=&x)\n", "x", (9, 5), (8, 5)),
-    Case("later_named_pair", SET3 + " set(\n  c=&y,\n  b=&x,\n  a=&x)\n", "x", (11, 5), (10, 5)),
-    Case("nonadjacent_named_pair", SET3 + " set(\n  c=&x,\n  a=&y,\n  b=&x)\n", "x", (11, 5), (9, 5)),
+    Case("positional", SWAP + " swap(\n  &x,\n  &x)\n", "x", (9, 3), (8, 3), binding=(6, 2)),
+    Case("reassigned_through_pointer", SWAP + " x=2\n p=&x\n swap(p,&x)\n", "x", (9, 9), (9, 7), binding=(6, 2)),
+    Case("tuple_second_binding", "pair() (uint,uint): (1,2)\n" + SWAP.replace("x=1", "x,y=pair()")
+         + " swap(&y,&y)\n", "y", (8, 10), (8, 7), binding=(7, 2)),
+    Case("local_and_global_conflict", GLOBAL_SHADOW + " v=if p: &x else: q\n touch(u,v)\n", "x", (8, 10), (8, 8)),
+    Case("only_local_conflicts", GLOBAL_SHADOW + " touch(u,&x)\n", "x", (7, 10), (7, 8), binding=(5, 2)),
+    Case("pointer_to_shadowed_local",
+         "touch(a,b *uint): *a=*b\nf(p bool):\n x=1\n q=&x\n v ?uint=2\n let x=v else: return\n"
+         " u=if p: q else: &x\n touch(u,&x)\n", "x", (8, 10), (8, 8), binding=(6, 2)),
+    Case("outer_pointer_under_shadow", SWAP + " q=&x\n x uint=2\n swap(q,q)\n",
+         "q", (9, 9), (9, 7), binding=(7, 2)),
+    Case("only_shared_root_is_hidden", SWAP + " q=&x\n r=&x\n x uint=2\n swap(q,r)\n",
+         "x", (10, 9), (10, 7), binding=(6, 2)),
+    Case("sibling_shadow", SWAP.replace("f():", "f(p bool):")
+         + " q=&x\n if p: x uint=2\n if !p: swap(q,q)\n", "x", (9, 16), (9, 14), binding=(6, 2)),
+    Case("initializer_before_shadow", "read(a,b *uint) uint { *a=*b; *a }\n"
+         + SWAP + " q=&x\n x uint=read(q,q)\n", "x", (9, 16), (9, 14), binding=(7, 2)),
+    Case("pointer_from_captured_field", "struct Link: p *uint\ninvoke(f Fn()): f()\n"
+         + SWAP + " box=Link{&x}\n invoke(|| {q=box.p; swap(q,q)})\n", "q", (10, 29), (10, 27), binding=(10, 13)),
+    Case("wrapper_with_same_name",
+         "struct H: a,b *uint\nuseh(h *H,b *uint): *h.b=*b\nf():\n x=1\n q=&x\n v ?uint=2\n"
+         " let x=v else: return\n h=H{q,&x}\n useh(b=h.b,h=&h)\n", "x", (9, 15), (9, 9)),
+    Case("reordered_named", SWAP + " swap(\n  b=&x,\n  a=&x)\n", "x", (9, 5), (8, 5), binding=(6, 2)),
+    Case("later_named_pair", SET3 + " set(\n  c=&y,\n  b=&x,\n  a=&x)\n", "x", (11, 5), (10, 5), binding=(6, 2)),
+    Case("nonadjacent_named_pair", SET3 + " set(\n  c=&x,\n  a=&y,\n  b=&x)\n", "x", (11, 5), (9, 5), binding=(6, 2)),
     Case("literal_slot_before_pair",
-         SET3_DEFAULT + " set(c=&y,n=3,b=&x,a=&x)\n", "x", (8, 22), (8, 17)),
+         SET3_DEFAULT + " set(c=&y,n=3,b=&x,a=&x)\n", "x", (8, 22), (8, 17), binding=(6, 2)),
     Case("omitted_default_with_unique_pair",
-         SET3_DEFAULT + " set(&x,&y,&x)\n", "x", (8, 12), (8, 6)),
+         SET3_DEFAULT + " set(&x,&y,&x)\n", "x", (8, 12), (8, 6), binding=(6, 2)),
     Case("interleaved_literal",
          "set3(a *uint,n uint,b *uint):\n *a=n\n *b=n\nf():\n x=1\n set3(&x,4,&x)\n",
-         "x", (6, 12), (6, 7)),
-    Case("explicit_receiver", RECEIVER + " b.push(\n  b.as_str())\n", "b", (5, 3), (4, 2)),
+         "x", (6, 12), (6, 7), binding=(5, 2)),
+    Case("explicit_receiver", RECEIVER + " b.push(\n  b.as_str())\n", "b", (5, 3), (4, 2), binding=(3, 2)),
     Case("method_slice_source_first", SLICE_CALL + " c.mix(src=a[..m],dst=a[..m])\n", "a", (5, 23), (5, 12)),
     Case("method_slice_destination_first", SLICE_CALL + " c.mix(dst=a[..m],src=a[..m])\n", "a", (5, 23), (5, 12)),
     Case("method_slice_after_named_scalar",
@@ -131,12 +162,12 @@ CASES = (
          SLICE_METHOD + "Counter.run(a []uint,m uint): mix(src=a[..m],dst=a[..m])\n", "a", (3, 31)),
     Case("method_slice_mutating_bound", "step(p *uint) uint { *p+=1; *p }\n" + SLICE_CALL
          + " c.mix(src=a[..step(&m)],dst=a[..m])\n", "a", (6, 2)),
-    Case("method_view_and_address", BUF_METHOD + BUF_PAIR + ' s.put(b.as_str(), &b)\n', "b", (6, 20), (6, 8)),
+    Case("method_view_and_address", BUF_METHOD + BUF_PAIR + ' s.put(b.as_str(), &b)\n', "b", (6, 20), (6, 8), binding=(5, 2)),
     Case("method_view_and_address_named",
-         BUF_METHOD + BUF_PAIR + ' s.put(out=&b, raw=b.as_str())\n', "b", (6, 20), (6, 12)),
+         BUF_METHOD + BUF_PAIR + ' s.put(out=&b, raw=b.as_str())\n', "b", (6, 20), (6, 12), binding=(5, 2)),
     Case("method_free_view_and_address",
          BUF_METHOD + 'view(b const *str.Buf) str: b.as_str()\n' + BUF_PAIR
-         + ' s.put(view(&b), &b)\n', "b", (7, 18), (7, 8)),
+         + ' s.put(view(&b), &b)\n', "b", (7, 18), (7, 8), binding=(6, 2)),
     Case("method_pointer_pair_with_default",
          'struct Store: n uint\nStore.put(out *uint, source const *uint, k uint=1+2): *out=*source+k\n'
          'test_pair(s *Store,p *uint): s.put(p,p)\n', "p", (3, 38), (3, 36)),
@@ -145,7 +176,7 @@ CASES = (
          + ' slots=[str.buf_new()]\n s.put(b.as_str(), &slots[choose(&b)])\n', "b", (10, 2)),
     Case("method_view_and_distinct_address",
          BUF_METHOD + BUF_PAIR + ' out=str.buf_new()\n s.put(b.as_str(), &out)\n'),
-    Case("omitted_computed_default", DEFAULT + " set(&x,&x)\n", "x", (6, 9), (6, 6)),
+    Case("omitted_computed_default", DEFAULT + " set(&x,&x)\n", "x", (6, 9), (6, 6), binding=(5, 2)),
     Case("retained_view", RETAINED + " add(p.as_const_slice(),q.as_const_slice(),out)\n", "p", (8, 44), (8, 6)),
     Case("retained_later", RETAINED + " add(q.as_const_slice(),p.as_const_slice(),out)\n", "p", (8, 44), (8, 25)),
     Case("retained_named_writer_first", RETAINED + " add(out=out,b=q.as_const_slice(),a=p.as_const_slice())\n",
@@ -185,20 +216,20 @@ CASES = (
     Case("indexed_read_ambiguous",
          INDEX_WRITE + "consume(n uint,x *uint,m,k uint): *x=n+m+k\n" + INDEX_LOCALS +
          " consume(a[0],&v,write(&a[0]),a[0])\n", "a", (6, 2)),
-    Case("stored_pointer", WRAPPER + VISIT + FIELD + ' _=visit(h.ctx,&h)\n', "c", (8, 16), (8, 10)),
-    Case("other_stored_pointer", TWO_FIELDS + ' _=visit(h.other,&h)\n', "a", (9, 18), (9, 10)),
-    Case("indirect_stored_pointer", WRAPPER + VISIT + FIELD + ' p=&h\n _=visit(p.ctx,p)\n', "c", (9, 16), (9, 10)),
+    Case("stored_pointer", WRAPPER + VISIT + FIELD + ' _=visit(h.ctx,&h)\n', "c", (8, 16), (8, 10), binding=(6, 2)),
+    Case("other_stored_pointer", TWO_FIELDS + ' _=visit(h.other,&h)\n', "a", (9, 18), (9, 10), binding=(7, 2)),
+    Case("indirect_stored_pointer", WRAPPER + VISIT + FIELD + ' p=&h\n _=visit(p.ctx,p)\n', "c", (9, 16), (9, 10), binding=(6, 2)),
     Case("repeated_stored_pointer", WRAPPER + 'visit(a,b *Ctx) uint: a.v.len + b.v.len\n' + FIELD
-         + ' _=visit(h.ctx,h.ctx)\n', "c", (8, 16), (8, 10)),
-    Case("named_stored_pointer", WRAPPER + VISIT + FIELD + ' _=visit(dst=h.ctx,h=&h)\n', "c", (8, 22), (8, 14)),
-    Case("named_wrapper_first", WRAPPER + VISIT + FIELD + ' _=visit(h=&h,dst=h.ctx)\n', "h", (8, 19), (8, 12)),
+         + ' _=visit(h.ctx,h.ctx)\n', "c", (8, 16), (8, 10), binding=(6, 2)),
+    Case("named_stored_pointer", WRAPPER + VISIT + FIELD + ' _=visit(dst=h.ctx,h=&h)\n', "c", (8, 22), (8, 14), binding=(6, 2)),
+    Case("named_wrapper_first", WRAPPER + VISIT + FIELD + ' _=visit(h=&h,dst=h.ctx)\n', "h", (8, 19), (8, 12), binding=(7, 2)),
     Case("caller_owned_pointer", WRAPPER + VISIT + 'f(h *Holder):\n _=visit(h.ctx,h)\n', "h", (6, 16), (6, 10)),
     Case("shared_stored_pointer", WRAPPER + VISIT.replace(' *', ' const *') + FIELD + ' _=visit(h.ctx,&h)\n'),
     Case("distinct_places", SWAP + " y=2\n swap(&x,&y)\n"),
     Case("separate_named_addresses", SET3 + " z=3\n set(c=&z,a=&x,b=&y)\n"),
     Case("named_mutable_slot",
          "set(a const *uint,n uint,b *uint): *b=*a+n\nf():\n x=1\n set(b=&x,a=&x,n=3)\n",
-         "x", (4, 13), (4, 8)),
+         "x", (4, 13), (4, 8), binding=(3, 2)),
     Case("implicit_scalar_field",
          "struct Pair: x uint\nset(a const *uint,n uint,b *uint): *b=*a+n\nPair.show():\n set(b=&x,n=3,a=&x)\n",
          "self", (4, 17), (4, 8)),
@@ -325,6 +356,8 @@ def check(driver, directory, case):
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
                               "reason": note, "chain": []}
+    if case.binding:
+        expected["binding"] = {"file": filename, "line": case.binding[0], "col": case.binding[1]}
     from diag_ownership_help import ALIAS, ALIAS_FALLBACK
     expected["help"] = ALIAS if case.origin else ALIAS_FALLBACK
     if case.address:
@@ -366,6 +399,9 @@ def check(driver, directory, case):
     if not (plain.returncode == 1 and f"{filename}:{case.primary[0]}:{case.primary[1]}:" in text):
         raise AssertionError(text)
     if text.splitlines().count("help: " + expected["help"]) != 1:
+        raise AssertionError((case.name, text))
+    declared = [line for line in text.splitlines() if line.endswith(": note: local declared here")]
+    if declared != ([f"{filename}:{case.binding[0]}:{case.binding[1]}: note: local declared here"] if case.binding else []):
         raise AssertionError((case.name, text))
     if case.origin:
         if not (f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {note}" in text):

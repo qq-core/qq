@@ -56,121 +56,143 @@ pkg Borrowed.report(sc *SCtx,cid,fi,ln,col uint) uses alloc mem io:
   msg=borrowed_cleanup_msg(&sc.sm.ctx.sp,name)
  emit_e123(sc,cid,fi,ln,col,msg)
 
-pkg struct LocalName: name str,binding SourceLoc,unpack_ty uint
+pkg struct LocalName: name str,binding SourceLoc,unpack_ty,previous,last_scope uint,in_scope bool
 
-_bind(labels *Vec<LocalName>,id uint,name str,site ?SourceLoc=none,ty uint=NO):
- if id<labels.len&&labels[id].name.len==0:
-  labels[id]=LocalName{name,site ??SourceLoc{},ty}
+// At each call the most recent declaration links back through the visible locals.
+// Record that head in the existing name walk, including the scope of each defer.
+struct _Walk: labels *Vec<LocalName>,scopes *map.U64Map,with_fields drop_field.Bound,active uint,record bool
 
-_if(sc *SCtx,id uint,site ?SourceLoc=none):
- sm=sc.sm;ctx=sm.ctx;d=ctx.ifs[id]
- _expr(sc,d.cond)
- if d.has_bind: _bind(&sc.lid_name,sm.if_var[id],d.bind,site)
- _block(sc,d.th_s,d.th_n)
+_Walk._bind(id uint,name str,site ?SourceLoc=none,ty uint=NO):
+ if id>=labels.len||labels[id].name.len!=0: return
+ labels[id]=LocalName{name,site ??SourceLoc{},ty,active,NO,false}
+ active=id
+
+_Walk._if(sm const *Sema,id uint,site ?SourceLoc=none) uses alloc:
+ ctx const *Ctx=sm.ctx;d=ctx.ifs[id]
+ outer=active
+ _expr(sm,d.cond)
+ if d.has_bind: _bind(sm.if_var[id],d.bind,site)
+ _block(sm,d.th_s,d.th_n)
+ active=outer
  for i..d.el_n:
   eid=d.el_s+i;el=ctx.elifs[eid]
-  _expr(sc,el.cond)
-  if el.has_bind: _bind(&sc.lid_name,sm.elif_var[eid],el.bind)
-  _block(sc,el.b_s,el.b_n)
- _block(sc,d.eb_s,d.eb_n)
+  _expr(sm,el.cond)
+  if el.has_bind: _bind(sm.elif_var[eid],el.bind)
+  _block(sm,el.b_s,el.b_n)
+  active=outer
+ _block(sm,d.eb_s,d.eb_n)
 
-_match(sc *SCtx,value,start,n uint):
- sm=sc.sm;ctx=sm.ctx
- _expr(sc,value)
+_Walk._match(sm const *Sema,value,start,n uint) uses alloc:
+ ctx const *Ctx=sm.ctx
+ outer=active
+ _expr(sm,value)
  for i..n:
   arm=ctx.arms[start+i]
   for j..arm.p_n:
    pat=ctx.pats[arm.p_s+j];info=sm.pinfo[arm.p_s+j]
    for k..info.b_n:
-    if k<pat.b_n: _bind(&sc.lid_name,sm.pbinds[info.b_s+k].var_id,ctx.strs[pat.b_s+k])
-  _block(sc,arm.b_s,arm.b_n)
+    if k<pat.b_n: _bind(sm.pbinds[info.b_s+k].var_id,ctx.strs[pat.b_s+k])
+  _block(sm,arm.b_s,arm.b_n)
+  active=outer
 
-_items(sc *SCtx,start,n uint):
- for i..n: _expr(sc,sc.sm.ctx.ids[start+i])
+_Walk._items(sm const *Sema,start,n uint) uses alloc:
+ for i..n: _expr(sm,sm.ctx.ids[start+i])
 
-_expr(sc *SCtx,id uint):
+_Walk._expr(sm const *Sema,id uint) uses alloc:
  if id==NO: return
- ctx=sc.sm.ctx;ex=ctx.exprs[id];k=ex.kind
- if k==EK_IF: _if(sc,ex.a)
- elif k==EK_MATCH: _match(sc,ex.a,ex.b,ex.c)
- elif k==EK_TRUST: _block(sc,ex.a,ex.b)
+ ctx const *Ctx=sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ if record&&(k in EK_CALL,EK_ARRAY,EK_STRUCT): scopes.set(id,active)
+ if k==EK_IF: _if(sm,ex.a)
+ elif k==EK_MATCH: _match(sm,ex.a,ex.b,ex.c)
+ elif k==EK_TRUST: _block(sm,ex.a,ex.b)
  elif k==EK_CATCH:
-  _expr(sc,ex.a)
+  outer=active
+  _expr(sm,ex.a)
   for i..ex.c:
    ai=ex.b+i;arm=ctx.carms[ai]
-   if arm.bind.len>0&&ai<sc.sm.carm_var.len&&sc.sm.carm_var[ai]!=NO: _bind(&sc.lid_name,sc.sm.carm_var[ai],arm.bind)
-   _block(sc,arm.b_s,arm.b_n)
+   if arm.bind.len>0&&ai<sm.carm_var.len&&sm.carm_var[ai]!=NO: _bind(sm.carm_var[ai],arm.bind)
+   _block(sm,arm.b_s,arm.b_n)
+   active=outer
  elif k==EK_CALL:
-  _expr(sc,ex.a)
-  for i..ex.ival: _expr(sc,ctx.cargs[ex.d+i].val)
- elif k in EK_ARRAY,EK_CHAINED: _items(sc,ex.a,ex.b)
- elif k==EK_FSTR: _items(sc,ex.a,ex.c)
- elif k==EK_IN {_expr(sc,ex.a);_items(sc,ex.b,ex.c)}
+  _expr(sm,ex.a)
+  for i..ex.ival: _expr(sm,ctx.cargs[ex.d+i].val)
+ elif k in EK_ARRAY,EK_CHAINED: _items(sm,ex.a,ex.b)
+ elif k==EK_FSTR: _items(sm,ex.a,ex.c)
+ elif k==EK_IN {_expr(sm,ex.a);_items(sm,ex.b,ex.c)}
  elif k==EK_STRUCT:
-  for i..ex.c: _expr(sc,ctx.lfields[ex.b+i].val)
- elif k==EK_BINARY {_expr(sc,ex.b);_expr(sc,ex.c)}
- elif k in EK_UNARY,EK_CAST: _expr(sc,ex.b)
- elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: _expr(sc,ex.a)
- elif k in EK_INDEX,EK_COALESCE {_expr(sc,ex.a);_expr(sc,ex.b)}
- elif k==EK_SLICE {_expr(sc,ex.a);_expr(sc,ex.b);_expr(sc,ex.c)}
+  for i..ex.c: _expr(sm,ctx.lfields[ex.b+i].val)
+ elif k==EK_BINARY {_expr(sm,ex.b);_expr(sm,ex.c)}
+ elif k in EK_UNARY,EK_CAST: _expr(sm,ex.b)
+ elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY,EK_GENERIC_REF: _expr(sm,ex.a)
+ elif k in EK_INDEX,EK_COALESCE {_expr(sm,ex.a);_expr(sm,ex.b)}
+ elif k==EK_SLICE {_expr(sm,ex.a);_expr(sm,ex.b);_expr(sm,ex.c)}
 
-_block(sc *SCtx,start,n uint):
- sm=sc.sm;ctx=sm.ctx
+_Walk._block(sm const *Sema,start,n uint) uses alloc:
+ outer=active
+ ctx const *Ctx=sm.ctx
  for i..n:
   sid=ctx.ids[start+i];st=ctx.stmts[sid];k=st.kind;si=sm.sinfo[sid]
   site=SourceLoc{st.file st.line st.col}
   if k in SK_DECL,SK_USE:
-   _bind(&sc.lid_name,si.var_id,st.s,site)
-   _expr(sc,if k==SK_USE: st.a else: st.b)
+   _expr(sm,if k==SK_USE: st.a else: st.b)
+   _bind(si.var_id,st.s,site)
   elif k==SK_UNPACK:
+   _expr(sm,st.c)
    if si.var_id!=NO:
     for j..si.extra:
-     fresh=sc.sm.unpack_new(si,j)
-     ty=if fresh: sc.sm.unpack_ty(si,j) else: NO
-     origin=if fresh: site else: SourceLoc{}
-     _bind(&sc.lid_name,sm.tids[si.var_id+j],ctx.strs[st.a+j],origin,ty)
-   _expr(sc,st.c)
+     if sm.unpack_new(si,j): _bind(sm.tids[si.var_id+j],ctx.strs[st.a+j],site,sm.unpack_ty(si,j))
   elif k==SK_ASSIGN:
+   _expr(sm,st.a);_expr(sm,st.c)
    t=ctx.exprs[st.a]
-   if si.is_new&&t.kind==EK_IDENT: _bind(&sc.lid_name,si.var_id,t.s,SourceLoc{t.file t.line t.col})
-   _expr(sc,st.a);_expr(sc,st.c)
-  elif k==SK_WHILE:
-   _expr(sc,st.a)
-   if st.flag: _bind(&sc.lid_name,si.var_id,st.s,site)
-   _items(sc,st.e,st.f)
-   _block(sc,st.b,st.c)
-  elif k in SK_FOR_RANGE,SK_FOR_ITER:
-   _expr(sc,st.a);_expr(sc,st.b)
-   _bind(&sc.lid_name,si.var_id,st.s,site)
-   if k==SK_FOR_ITER&&st.flag: _bind(&sc.lid_name,si.var2_id,st.s2,site)
-   if k==SK_FOR_RANGE: _expr(sc,st.filter)
-   _items(sc,st.e,st.f)
-   _block(sc,st.c,st.d)
-  elif k==SK_IF: _if(sc,st.a,site)
-  elif k==SK_MATCH: _match(sc,st.a,st.b,st.c)
-  elif k in SK_DEFER,SK_TRUST: _block(sc,st.a,st.b)
+   if si.is_new&&t.kind==EK_IDENT: _bind(si.var_id,t.s,SourceLoc{t.file t.line t.col})
+  elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   prior=active
+   _expr(sm,st.a)
+   if k==SK_FOR_RANGE: _expr(sm,st.b)
+   if k!=SK_WHILE||st.flag: _bind(si.var_id,st.s,site)
+   if k==SK_FOR_ITER&&st.flag: _bind(si.var2_id,st.s2,site)
+   if k!=SK_WHILE: _expr(sm,if k==SK_FOR_RANGE: st.filter else: st.b)
+   _items(sm,st.e,st.f)
+   if k==SK_WHILE: _block(sm,st.b,st.c)
+   else: _block(sm,st.c,st.d)
+   active=prior
+  elif k==SK_IF: _if(sm,st.a,site)
+  elif k==SK_MATCH: _match(sm,st.a,st.b,st.c)
+  elif k in SK_DEFER,SK_TRUST: _block(sm,st.a,st.b)
   elif k==SK_WITH:
-   if si.var_id!=NO:
-    fields=sc.with_fields
-    fields.open_record(sc.sm,si.extra)
-    sc.with_fields=fields
-   _expr(sc,st.a)
-  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_INCDEC: _expr(sc,st.a)
+   if si.var_id!=NO: with_fields.open_record(sm,si.extra)
+   _expr(sm,st.a)
+  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_INCDEC: _expr(sm,st.a)
   elif k==SK_GUARD:
-   _expr(sc,st.a)
-   if st.b in GK_RETURN,GK_FAIL: _expr(sc,st.c)
+   _expr(sm,st.a)
+   if st.b in GK_RETURN,GK_FAIL: _expr(sm,st.c)
+ active=outer
 
 // A copied field keeps its own identity but names the capture in diagnostics.
 pkg label_slot(sc const *SCtx,vid uint) uint:
  for p in sc.dl.incoming: if p.owner==vid: return p.capture
  vid
 
-build(sc *SCtx,f FnInfo):
- _items(sc,f.req_s,f.req_n)
+_Walk._capture(cv uint,name str): labels[cv].name=name
+
+_Walk._walk(sm const *Sema,fid,nloc uint) uses alloc:
+ f const *FnInfo=&sm.fns[fid]
+ if record:
+  for ci..f.cap_n:
+   cv=safety_arena.cap_slot(nloc,f.cap_n,ci)
+   if cv<nloc: _capture(cv,sm.caps[f.cap_s+ci].name)
+ for pi..f.par_n: _bind(pi,sm.fparams[f.par_s+pi].name)
+ _items(sm,f.req_s,f.req_n)
+ _block(sm,f.body_s,f.body_n)
  if f.ens_n!=0:
-  _bind(&sc.lid_name,f.ret_lid,"ret")
-  _items(sc,f.ens_s,f.ens_n)
- _block(sc,f.body_s,f.body_n)
+  _bind(f.ret_lid,"ret")
+  _items(sm,f.ens_s,f.ens_n)
+
+build(sc *SCtx,fid uint) uses alloc:
+ sc.scope_at.clear()
+ w=_Walk{labels=&sc.lid_name scopes=&sc.scope_at with_fields=sc.with_fields active=NO record=sc.names_built}
+ w._walk(sc.sm,fid,sc.nloc)
+ sc.with_fields=w.with_fields
 
 pkg is_lock_guard(sm *Sema,ty uint) bool:
  if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false

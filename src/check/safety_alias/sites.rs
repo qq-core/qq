@@ -22,8 +22,13 @@ impl Checker<'_> {
         } else { format!("cannot borrow '{name}' as mutable while also borrowed in the same call") };
         let next = self.diags.items.len();
         self.emit_e132(sc, id.0, sites.map_or(span, |(_, second)| second), msg);
-        if let Some((first, _)) = sites && let Some(diag) = self.diags.items.get_mut(next) {
-            diag.origin = Some(crate::span::EffectOrigin { span: first, reason: "conflicting operand here".into(), chain: Vec::new() });
+        if let Some((first, _)) = sites && self.diags.items.len() > next {
+            self.diags.items[next].origin = Some(crate::span::EffectOrigin { span: first, reason: "conflicting operand here".into(), chain: Vec::new() });
+            let Some(((arena, ..), Some(AliasPair::Direct(i, j)))) = call else { return };
+            let mut rows = groups[i].borrows.iter().filter(|(r, n, p, k)| n == name && groups[j].conflicts(r, p, *k));
+            let Some((root, ..)) = rows.next().filter(|b| rows.all(|other| other.0 == b.0)) else { return };
+            let local = root.strip_prefix('#').and_then(|v| v.parse().ok());
+            self.diags.items[next].binding = local.and_then(|v| self.view_site(arena, sc, v));
         }
     }
 

@@ -294,7 +294,8 @@ pkg warn_unclosed_range(sc *SCtx,st *State,s,e uint) uses alloc mem io:
   if it.lid < st.flags.len&&(st.flags[it.lid] & mask)==0:
    k=(it.lid <<32)^(it.fi <<20)^(it.ln <<8)^it.col
    if safety_util.set_has_add(&sc.seen_e131,k):
-    msg=trust {pool.join3(&sc.sm.ctx.sp,"owning variable '",lname(sc,it.lid),"' may leak without calling '.close()'")}
+    name=lname(sc,it.lid)
+    msg=pool.join3(&sc.sm.ctx.sp,"owning variable '",name,"' may leak without calling '.close()'")
     safety_util.emit_warn_e131(sc.sm.ctx,it.fi,it.ln,it.col,msg)
 
 _self_place(sm *Sema,id uint) bool:

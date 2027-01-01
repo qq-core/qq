@@ -72,6 +72,7 @@ struct SCtx:
  with_roots Vec<WithRoot>
  with_aliases Vec<WithAlias>
  lid_name Vec<safety_names.LocalName>
+ scope_at map.U64Map
  with_fields drop_field.Bound
  seen_owned Vec<byte>
  cp_strs Vec<str>
@@ -348,6 +349,7 @@ has_any_rd(st *State) bool {
 new_sctx(fc *chk.FnCtx,sum *safety_sum.SafetySum,sp *pool.Pool,tmp_own *OwnPair) SCtx uses alloc mem:
  SCtx{sm=fc.sm =fc sum sp tmp_own dl=drop_live.live_new()
   self_vid=NO fid=NO skip_ret_vid=NO arm_view_ty=NO skip_send=true
+  scope_at=map.u64_new_fast()
   owner_walk=OwnerWalk{pairs=map.new_fast<uint,OwnPair>()}
   cp_map=map.str_new() seen_e122=map.new<uint,SourceLoc>() seen_e123=map.u64_new()
   seen_e130=map.u64_new() seen_e131=map.u64_new() seen_e132=map.u64_new() seen_e134=map.new<uint,SourceLoc>()}
@@ -356,10 +358,7 @@ lname(sc *SCtx,vid uint) str uses alloc:
  if !sc.names_built&&sc.fid!=NO:
   sc.names_built=true
   while sc.lid_name.len < sc.nloc: sc.lid_name.push(safety_names.LocalName{})
-  f=sc.sm.fns[sc.fid]
-  for pi..f.par_n {if pi < sc.nloc {sc.lid_name[pi].name=sc.sm.fparams[f.par_s+pi].name}}
-  for ci..f.cap_n {cv=safety_arena.cap_vid(sc,ci);if cv < sc.nloc: sc.lid_name[cv].name=sc.sm.caps[f.cap_s+ci].name}
-  safety_names.build(sc,f)
+  safety_names.build(sc,sc.fid)
  safety_names.ready_name(sc,vid)
 
 with_vid(sc *SCtx,wlid uint) uint:

@@ -188,6 +188,7 @@ _related_note(d const *Diag,site SourceLoc,mutation bool) str:
   if repeated: return ""
   if mutation: return "conflicting call here"
   if d.trace.moved.line!=0: return "closure address needed here"
+  if d.origin.line!=0&&d.mutation.line==0: return "local declared here"
   return "conflicting operand here"
  if d.code=="E123"&&mutation&&site==d.origin: return d.origin_reason
  if mutation:

@@ -358,7 +358,7 @@ check_shared_lock_callback(sc *SCtx, id, fid, ed, eival, fi, ln, col uint) uses 
    if v<sc.lid_name.len&&sc.lid_name[v].binding.line!=0:
     site=sc.lid_name[v].binding
     reason="Callback declared here. Read the value or make an owned copy inside it."
-  err_fix_at(sm.ctx,"E130",fi,ln,col,"cannot escape reference borrowed from SharedLock callback",FX_NONE,0,"",
+  err_fix_at(sc.sm.ctx,"E130",fi,ln,col,"cannot escape reference borrowed from SharedLock callback",FX_NONE,0,"",
    origin=site,origin_reason=reason)
 
 // A loop back edge excludes bindings first introduced inside that loop.

@@ -37,12 +37,26 @@ _pair_owner(sc *SCtx,st *State,id,start,end uint,a,b PlaceBorrow) uint uses allo
     for j in start..end:
      y=sc.al_grps[j]
      if y.grp==b.grp&&y.rk==root&&_direct(sc,x,y,false): return root
- safety_alias_name.stable_owner(sc,st,start,end,a,b)
+ safety_alias_name.stable_owner(sc,st,id,start,end,a,b)
 
 _direct(sc *SCtx,a,b PlaceBorrow,overlap_copy bool) bool:
  if a.grp==b.grp || !(a.is_mut || b.is_mut): return false
  if (a.transfer && b.transfer) || (overlap_copy && a.grp==0 && b.grp==1): return false
  safety_glob.rk_matches(a.rk,b.rk) && _ap_overlap(sc,a.pid,b.pid)
+
+// Different roots with the same name can reach one operand through pointers.
+// Only a second conflict with that name makes the declaration ambiguous.
+pkg Hit.binding(sc *SCtx,start,rk uint) SourceLoc uses alloc:
+ if kind!=DIRECT||rk>=sc.lid_name.len||safety_names.label_slot(sc,rk)!=rk: return SourceLoc{}
+ site=sc.lid_name[rk].binding
+ if site.line==0: return site
+ for i in start..sc.al_grps.len:
+  a=sc.al_grps[i]
+  if a.grp!=first||a.rk==rk||safety_alias_name.root_name(sc,a.rk)!=sc.lid_name[rk].name: continue
+  for j in start..sc.al_grps.len:
+   b=sc.al_grps[j]
+   if b.grp==second&&_direct(sc,a,b,false): return SourceLoc{}
+ site
 
 // A retained view can make one writer overlap several shared arguments.
 // Report two sites only when every possible conflict selects that pair.
@@ -167,4 +181,4 @@ pkg aliasing(sc *SCtx, st *State, id, gm, mm, rm, am, amask uint, arena_slot *Ve
  if best.owner!=NO:
   indexed=best.indexed && an==am && (rank || !_could_be_direct(sc,gm,gn,best)) && _indexed_pair(sc,id,gm,gn,mm,mn,rm,rn,best)
   if best.indexed && !indexed { best.first=NO; best.second=NO }
-  safety_alias_loc.emit(sc,st,id,gm,SourceLoc{fi ln col},best.owner,best.first,best.second,mn==mm&&an==am,indexed,best.kind==RESERVED)
+  safety_alias_loc.emit(sc,st,id,gm,SourceLoc{fi ln col},&best,mn==mm&&an==am,indexed)

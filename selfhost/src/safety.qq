@@ -203,24 +203,25 @@ close_vid(sc *SCtx,cid,vid uint,path str,fi,ln,col uint,st *State,kd str,key uin
   if st.arena.len > 0 {invalidate_arena_owner(st,vid,fi,ln,col)}
   return
  if owned_safety.close_captured(sc,vid,cid,fi,ln,col): return
- ctx=sc.sm.ctx
  if vid < st.flags.len:
   fl=st.flags[vid]
   if (fl & FL_MOVED)!=0:
    nm=lname(sc,vid)
-   emit_e123(sc,cid,fi,ln,col,trust {pool.join3(&ctx.sp,"use of moved owning value '",nm,"'")})
+   msg=pool.join3(&sc.sm.ctx.sp,"use of moved owning value '",nm,"'")
+   emit_e123(sc,cid,fi,ln,col,msg)
   elif path.len==0&&(fl & FL_RAII)!=0:
    msg=f"cannot manually {kd} 'use' variable '{lname(sc, vid)}' (closed automatically at scope exit)"
-   safety_cleanup_diag.use_conflict(sc,cid,vid,SourceLoc{fi ln col},ctx.sp.take(&msg))
+   text=sc.sm.ctx.sp.take(&msg)
+   safety_cleanup_diag.use_conflict(sc,cid,vid,SourceLoc{fi ln col},text)
   elif state_is_path_deferred(sc,st,vid,path):
    safety_cleanup_diag.deferred_close(sc,cid,vid,SourceLoc{fi ln col},path,kd)
   elif drop_plan.already_closed(sc,cid,vid,path,st,kd):
    nm=lname(sc,vid)
-   emit_e123(sc,cid,fi,ln,col,trust {
-    pool.join3(&ctx.sp,
-     pool.join3(&ctx.sp,"double-",kd," of already-closed '"),
-     pool.join2(&ctx.sp,nm,path),"'")
-   })
+   sp=&sc.sm.ctx.sp
+   prefix=pool.join3(sp,"double-",kd," of already-closed '")
+   full=pool.join2(sp,nm,path)
+   msg=pool.join3(sp,prefix,full,"'")
+   emit_e123(sc,cid,fi,ln,col,msg)
  state_mark_path_closed(sc,st,vid,path,SourceLoc{file=fi line=ln col=col})
  drop_live.on_close_vid(sc,cid,vid,path,st,fi,ln,col)
  invalidate_owner(sc,st,vid,skip,key,fi,ln,col)

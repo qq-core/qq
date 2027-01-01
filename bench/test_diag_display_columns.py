@@ -34,7 +34,7 @@ WARN_SOURCE = """import std/vec
 make() vec.Vec<str> uses alloc { v=vec.new<str>(); v.push("text"); v }
 read() str uses alloc: make()[0]
 """
-ALIAS_SITES = ((None, 2, "&x)"), ("origin", 2, "&x,"))
+ALIAS_SITES = ((None, 2, "&x)"), ("binding", 2, "x="), ("origin", 2, "&x,"))
 CASES = (
     ("unicode_alias.qq", E132, "E132", ALIAS_SITES),
     ("ascii_alias.qq", E132.replace("é", "e"), "E132", ALIAS_SITES),
@@ -184,7 +184,8 @@ def check_deferred_output(qq: Path, qqc: Path, wd: Path) -> None:
         compact = run(binary, wd, name, "--compact")
         assert not compact.stderr, compact
         assert compact.stdout.startswith(b"unicode_alias.qq:2:28 E132 "), compact
-        assert b"(origin at 2:25)" in compact.stdout, compact
+        if b"(binding at 2:15) (origin at 2:25)" not in compact.stdout:
+            raise AssertionError(compact)
 
 
 def check_fix_previews(qq: Path, qqc: Path, wd: Path) -> None:

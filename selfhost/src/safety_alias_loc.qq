@@ -75,11 +75,6 @@ _sites(sc *SCtx, id,start,i,j uint, at SourceLoc, direct_only,indexed bool) ?Ope
  if second==NO: return none
  _ordered_sites(ctx,first,second,at)
 
-_rk_name(sc *SCtx, rk uint) str uses alloc:
- if rk==safety_alias.RK_TAG_SELF: return "self"
- if (rk&safety_alias.RK_TAG_GLOB)!=0: return safety_glob.rk_glob_name(sc.sm,rk)
- lname(sc,rk)
-
 // Match both directions of the reported pair in parameter order.
 // Wide store summaries can stand for several parameters.
 _keeps_text(sc *SCtx,id,i,j uint) (uint,uint):
@@ -98,11 +93,14 @@ _keeps_text(sc *SCtx,id,i,j uint) (uint,uint):
   return (cal.r1,f.par_s+src)
  (NO,NO)
 
-emit(sc *SCtx,st *State,id,start uint,at SourceLoc,owner,i,j uint,direct_only,indexed,reserved bool) uses alloc mem io:
+emit(sc *SCtx,st *State,id,start uint,at SourceLoc,hit const *safety_alias_report.Hit,
+ direct_only,indexed bool) uses alloc mem io:
+ i=hit.first;j=hit.second
  sites=_sites(sc,id,start,i,j,at,direct_only,indexed)
  named=if sites!=none && !indexed: safety_alias_name.stored_pointer_owner(sc,st,id,start,i,j) else: NO
- msg=if reserved: scfg_state.diag_msg(scfg_ir.SC_DIAG_RESERVED_CALL as byte) else: trust {
-  root=_rk_name(sc,if named==NO: owner else: named)
+ rk=if named==NO: hit.owner else: named
+ msg=if hit.kind==safety_alias_report.RESERVED: scfg_state.diag_msg(scfg_ir.SC_DIAG_RESERVED_CALL as byte) else: trust {
+  root=safety_alias_name.root_name(sc,rk)
   fid,arg=if sites!=none&&direct_only&&!indexed: _keeps_text(sc,id,i,j) else: (NO,NO)
   if arg!=NO&&sc.sm.fparams[arg].name.len!=0 {
    head=pool.join3(&sc.sm.ctx.sp,"conflicting borrows of '",root,"'. '")
@@ -113,5 +111,7 @@ emit(sc *SCtx,st *State,id,start uint,at SourceLoc,owner,i,j uint,direct_only,in
  if site=sites:
   if safety_util.set_has_add(&sc.seen_e132,id):
    b=site.second
-   err_fix_at(sc.sm.ctx,"E132",b.file,b.line,b.col,msg,FX_NONE,0,"",origin=site.first,origin_reason="conflicting operand here")
+   binding=hit.binding(sc,start,rk)
+   err_fix_at(sc.sm.ctx,"E132",b.file,b.line,b.col,msg,FX_NONE,0,"",binding=binding,
+    origin=site.first,origin_reason="conflicting operand here")
  else: emit_e132(sc,id,at.file,at.line,at.col,msg)

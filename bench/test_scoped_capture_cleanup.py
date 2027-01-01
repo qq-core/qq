@@ -53,7 +53,7 @@ fill() uses state:
  x Leaf
  box=Link{&x}
  invoke(|| {q=box.p; q.n=7; pair(q,q)})
-""", "err:E132", must_contain=("cannot borrow 'box' as mutable",)),
+""", "err:E132", must_contain=("cannot borrow 'q' as mutable",)),
     _check("captured_reentry", """fill() uses state:
  x Leaf
  y=Leaf{4}

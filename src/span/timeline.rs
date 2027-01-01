@@ -48,6 +48,7 @@ pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'sta
         if repeated { return None; }
         return Some(if mutation { "conflicting call here" }
             else if d.timeline.as_ref().is_some_and(|t| t.moved.is_some()) { "closure address needed here" }
+            else if d.origin.is_some() && d.mutation.is_none() { "local declared here" }
             else { "conflicting operand here" });
     }
     if let Some(t) = &d.timeline {
