@@ -209,6 +209,11 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   fold=mirv2_x64_record_inputs.prepare(a,m,inputs[..]) else: return false
  cc=mirv2_x64_record_flow.condition(m,b,branch.cc)
  field_test=if cc!=NO: _field_test(m,b) else: b.end
+ members=0
+ if cc==CC_B&&m.code[b.term.value].op==ir.BIT_OR:
+  key,bits=mirv2_x64_record_flow.members(m,b,fold.field) else: return false
+  field_test=key+1
+  members=bits
  // Only a fallthrough between direct field tests can retain a literal.
  // Any emitted prefix may have reused its register.
  start=a.pos()
@@ -250,7 +255,12 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     saved=src
    continue
   if cc!=NO&&id+1==b.end:
-   if field_test==id:
+   if members!=0:
+    // The key and first literal are both live at the first equality.
+    x=_reg(plan,field_test-1,field_test+1) else: return false
+    y=_reg(plan,field_test,field_test+1) else: return false
+    if !mirv2_x64_record_flow.test_set(a,x,y,members): return false
+   elif field_test==id:
     _mem_cmp(a,places[v.x],0,3)
    elif field_test<b.end:
     rhs=m.code[v.y]

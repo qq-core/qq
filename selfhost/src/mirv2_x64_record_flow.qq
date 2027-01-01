@@ -15,9 +15,77 @@ pkg condition(m const *ir.Mir,b ir.Block,prior uint) uint:
   // Comparing a byte to zero clears carry. Keep the shared condition
   // when an earlier unsigned comparison can also take the short edge.
   return if prior==CC_A: CC_A else: CC_NE
+ if v.op==ir.BIT_OR&&v.ty==types.BOOL&&m.code[v.y].op==ir.EQ: return CC_B
  if !(v.op in ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE): return NO
  cond=mirv2_x64_emit.condition(v.op,types.signed(m.code[v.x].ty)) else: return NO
  cond
+
+_forwards(m const *ir.Mir,e ir.Edge,result uint) bool:
+ e.count==0||e.count==1&&m.args[e.first]==result
+
+// A verified block can export values only through its terminator.
+// Match every instruction after the key and allow only the final
+// Boolean to leave the block, including on a short edge.
+pkg members(m const *ir.Mir,b ir.Block,folded uint) ?(uint,uint):
+ i=b.term.value
+ if i<b.first||i+1!=b.end||m.code[i].op!=ir.BIT_OR: return none
+ if !_forwards(m,b.term.yes,i)||!_forwards(m,b.term.no,i): return none
+ key=NO
+ bits=0
+ while true:
+  v=m.code[i]
+  if v.op==ir.BIT_OR:
+   if v.x<b.first||v.y+1!=i||v.x+2!=v.y: return none
+   i=v.y
+  eq=m.code[i]
+  if eq.op!=ir.EQ||eq.x<b.first||eq.y+1!=i: return none
+  if key==NO: key=eq.x
+  elif key!=eq.x: return none
+  lit=m.code[eq.y]
+  if lit.op!=ir.LIT||lit.x>=64: return none
+  bits|=1<<lit.x
+  if v.op!=ir.BIT_OR: break
+  i=v.x
+ if key+2!=i||!types.integer(m.code[key].ty): return none
+ source=key
+ if m.code[key].op==ir.INT_CAST:
+  cast=m.code[key]
+  if cast.ty!=types.U64||cast.x+1!=key: return none
+  source=cast.x
+ if source<b.first||source==folded: return none
+ load=m.code[source]
+ if load.op!=ir.LOAD||!types.integer(load.ty)||m.code[load.x].op!=ir.PLACE_FIELD: return none
+ (key,bits)
+
+// Leave the result in carry. Register BT wraps its index modulo 64.
+// Clear the set for out-of-range keys when the mask fits an immediate.
+// For a wider mask the unsigned branch skips BT with carry clear.
+pkg test_set(a *Asm,key,tmp,bits uint) bool uses alloc:
+ if key==tmp: return false
+ lo=ctz(bits)
+ n=popcnt(bits)
+ if lo+n+clz(bits)==64:
+  if lo==0: a.cmp_i(key,n as int)
+  else:
+   a.lea(tmp,key,0-(lo as int))
+   a.cmp_i(tmp,n as int)
+  return !a.overflow
+ a.cmp_i(key,64)
+ skip=0
+ if bits<=0xffffffff:
+  // SBB writes a zero-extended 32-bit mask from the range check.
+  a.alu32_rr(3,tmp,tmp)
+  a.and_i(tmp,((bits<<32) as int)>>32)
+ else:
+  a.jcc_rel8(CC_AE,0)
+  skip=a.pos()
+  a.mov_ri64(tmp,bits)
+ x64_fp.xrex(a,true,key,0,tmp)
+ a.code.push("\x0f\xa3")
+ x64_fp.xmodrm(a,3,key,tmp)
+ if a.overflow: return false
+ if skip!=0: a.code[skip-1]=(a.pos()-skip) as byte
+ true
 
 // Each short edge passes the tested value to the next join. The join only
 // branches on that parameter, or returns it at the end of the chain.

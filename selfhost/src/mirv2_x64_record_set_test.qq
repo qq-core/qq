@@ -1,0 +1,63 @@
+import ast
+import mir2/ir
+import mir2/verify
+import mirv2_x64_record_flow: members
+
+const SET=r#"struct Row: kind,mode byte,a,b bool
+either(p const *Row) bool: p.a|p.b
+accept(p const *Row) bool: ((p.kind as uint) in 14,15)||((p.mode as uint) in 0,5,7)
+main() uses io:
+ p=Row{kind=arg(1).len as byte mode=arg(2).len as byte}
+ f fn(const *Row) bool=accept
+ print_u(f(&p) as uint)"#
+
+test "MirV2 preserves the field key and excludes wrapped bit indices":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="set.qq" src=SET})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==1)
+  code=out.data.as_str()
+  assert(str.contains(code,"\x4c\x8d\x50\xf2\x49\x83\xfa\x02"))
+  assert(str.contains(code,"\x48\x83\xf8\x40\x45\x19\xd2\x41\x81\xe2\xa1\x00\x00\x00\x49\x0f\xa3\xc2"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 consumes only a local field test whose intermediates stay private":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="set.qq" src=SET})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ matched=0
+ for id..n:
+  if sm.fns[id].name=="either":
+   // An ordinary bitwise OR still needs both field reads.
+   use out=r.select(&sm,id,"PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP") else:
+    assert(false)
+    return
+   assert(out.fixes.len==0)
+   matched++
+  if sm.fns[id].name!="accept": continue
+  r.layouts.begin_body()
+  use m=mirv2_bridge_fixture.lower(&sm,id,&r.table,&r.layouts)
+  b=m.blocks[0]
+  key,bits=members(&m,b,ast.NO) else:
+   assert(false)
+   return
+  assert(bits==0xc000&&m.code[key].op==ir.INT_CAST)
+  field=m.code[key].x
+  assert(members(&m,b,field)==none)
+  partial=b
+  partial.first=key
+  assert(members(&m,partial,ast.NO)==none)
+  // Forwarding only the first equality changes the result for kind 15.
+  assert(b.term.yes.count==1)
+  m.args[b.term.yes.first]=m.code[b.term.value].x
+  assert(verify.check_body(&m,&r.table,id,&r.layouts)==none)
+  assert(members(&m,b,ast.NO)==none)
+  matched++
+ assert(matched==2)
