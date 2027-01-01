@@ -365,6 +365,20 @@ test "U64Map iteration pairs high keys with values across gaps":
 
 struct _Row: tag byte,start,end uint,kind byte
 
+test "padded defaults survive map growth and hits keep edits through the returned pointer":
+ m=map.new_fast<uint,_Row>()
+ for i..32:
+  p=m.get_or_put(i,_Row{(i+1) as byte i+11 i+22 3})
+  p.start+=7
+ for i..32:
+  p=m.get_or_put(i,_Row{})
+  assert(p.tag==(i+1) as byte&&p.start==i+18&&p.end==i+22&&p.kind==3)
+  p.kind=5
+ assert(m.len==32)
+ for i..32:
+  p=m.get_ref(i) else trap()
+  assert(p.kind==5)
+
 test "cloning padded map values preserves a wrapped entry across a deletion":
  m=map.new_keyed<uint,_Row>(11,22)
  m.reserve(9)

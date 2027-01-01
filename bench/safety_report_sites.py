@@ -267,8 +267,9 @@ defaulted(m *map.Map<uint,uint>,key,v uint) *uint uses alloc: m.get_or_put(key,v
 copy(m *map.Map<str,uint>) map.Map<str,uint> uses alloc: m.clone()
 """)
     require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
-    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    sites = {r["fn"]: r["trust_blocks"] for r in d["reachable_trust_sites"]}
     require("mem.Uninit.as_const_ptr" not in sites, sites)
+    require(sites.get("map.Map.get_or_put") == 2, sites)
     d = report("""import std/map
 import std/cell
 copy(m *map.Map<uint,cell.Cell<uint>>) map.Map<uint,cell.Cell<uint>> uses alloc: m.clone()

@@ -349,7 +349,9 @@ Map<K,V>.entry(key K) *V uses alloc:
 /// Returns `*V` for `key`, inserting `def` only if `key` is absent. Drops unused `def` on hit.
 Map<K,V>.get_or_put(key K,def V) *V uses alloc:
  r=trust {table.insert<Map<K,V>,K,V>(self,key)};p=trust {slots[r>>1].val.as_ptr()}
- if (r & 1)!=0: trust {store(p,def)}
+ // The low bit marks a new entry. Use direct assignment for at most four aligned writes.
+ if !V.has_close&&V.size<=4*V.align {if (r&1)!=0: *p=def}
+ elif (r&1)!=0: trust {store(p,def)}
  p
 /// Inserts or updates `key` with `val`, dropping any replaced owner.
 Map<K,V>.set(key K,val V) uses alloc:
