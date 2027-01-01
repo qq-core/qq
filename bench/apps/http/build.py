@@ -11,6 +11,7 @@ import subprocess as sp
 import sys
 import time
 
+from build_inputs import HARNESS, inputs, server_files
 from check import is_sha256, require
 
 HERE = Path(__file__).resolve().parent
@@ -43,20 +44,6 @@ def digest(path):
 
 def fingerprints(paths, base=HERE):
     return {name: digest(base / name) for name in paths}
-
-
-def inputs(name):
-    if name == "qq":
-        return ["http.qq"], []
-    if name in GO:
-        handler = "http" if name == "nethttp" else "fast"
-        return ["go/usage.go", f"go/{handler}.go"], ["go/go.mod", "go/go.sum"]
-    if name == "hyper":
-        return ["rust/src/main.rs"], ["rust/Cargo.toml", "rust/Cargo.lock"]
-    if name == "blood":
-        return ["blood/src/main.blood"], ["blood/package.blood", "blood/package.lock"]
-    require(name == "c", name)
-    return ["http.c"], []
 
 
 def check_qq(qq, seed):
@@ -167,7 +154,7 @@ def prepare(out, name, qq, cpus, prefix, libs, *, go=None):
         cmd = cargo_release(cwd / "Cargo.toml", out / "cargo", cargo=rust_tool("cargo"), jobs=len(cpus))
     else:
         cwd = out / "blood-src"
-        for filename in sum(inputs(name), []):
+        for filename in server_files(name):
             p = cwd / Path(filename).relative_to("blood")
             p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(HERE / filename, p)
@@ -272,8 +259,7 @@ def read_references(directory, names):
     for name in names:
         require(name in manifest["arms"], f"Reference build is missing {name}")
         row = manifest["arms"][name]
-        sources, deps = inputs(name)
-        require(row["label"] == LABEL[name] and row["files"] == fingerprints(sources + deps),
+        require(row["label"] == LABEL[name] and row["files"] == fingerprints(server_files(name)),
                 f"{name} reference sources do not match this checkout")
         binary = directory / name
         require(binary.is_file() and binary.stat().st_size == row["stripped_bytes"]
@@ -304,6 +290,7 @@ def main():
     parser.add_argument("--reuse-references", type=Path, metavar="BUILD",
                         help="reuse selected reference executables from an earlier build directory")
     args = parser.parse_args()
+    files = fingerprints(HARNESS)
     out = args.out.resolve()
     args.qq = args.qq.resolve()
     if args.c_prefix:
@@ -358,10 +345,7 @@ def main():
         require(tools["qq"]["sha256"] == digest(args.qq), "qq compiler changed during build")
         require(tools["qq"]["std"] == std_snapshot(), "SDK source changed")
     commit = source_revision()
-    files = fingerprints(["../flagship.py", "../release.py", "../runtime.py", "../../direct_host.py",
-                          "../../verify_receipts.py", "check.py", "build.py", "measure.c", "load.py",
-                          "../rg/isolation.py", "../sibling_snapshot.py", "qq_release.py", "run.py",
-                          "sibling_activity.py"])
+    require(files == fingerprints(HARNESS), "harness changed during build")
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))
     if references:

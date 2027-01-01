@@ -123,7 +123,7 @@ class ReferenceBuildTest(unittest.TestCase):
         (self.path / "fasthttp").write_bytes(self.initial_binary)
         launcher = self.path / "measure"
         launcher.write_bytes(b"launcher")
-        self.manifest.update(harness={}, launcher_sha256=digest(launcher))
+        self.manifest.update(harness=fingerprints(build.HARNESS), launcher_sha256=digest(launcher))
         self.save_manifest()
         with self.assertRaisesRegex(ValueError, "duplicate server executable"):
             read_references(self.path, list(arms))
@@ -133,10 +133,28 @@ class ReferenceBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate server executable"):
             audit_spread.verify_reference_receipts(self.path, arms)
 
+    def test_partial_inputs_cannot_verify_the_same_server(self):
+        launcher = self.path / "measure"
+        launcher.write_bytes(b"launcher")
+        files = self.manifest["arms"]["nethttp"]["files"]
+        harness = fingerprints(build.HARNESS)
+        self.manifest.update(harness=harness, launcher_sha256=digest(launcher))
+        verify(self.path, self.manifest)
+        audit_spread.verify_sources(self.manifest)
+        for group in (harness, files):
+            for path in list(group):
+                with self.subTest(path=path):
+                    value = group.pop(path)
+                    with self.assertRaises(ValueError):
+                        verify(self.path, self.manifest)
+                    with self.assertRaises(ValueError):
+                        audit_spread.verify_sources(self.manifest)
+                    group[path] = value
+
     def test_reference_size_matches_the_server_on_disk(self):
         launcher = self.path / "measure"
         launcher.write_bytes(b"launcher")
-        self.manifest.update(harness={}, launcher_sha256=digest(launcher))
+        self.manifest.update(harness=fingerprints(build.HARNESS), launcher_sha256=digest(launcher))
         arms = self.manifest["arms"]
         size = self.binary.stat().st_size
         for value in (size + 1, float(size)):
@@ -176,7 +194,8 @@ class ReferenceBuildTest(unittest.TestCase):
         self.assertEqual(row["reference_build"]["build_cpus"], [7])
         launcher = out / "measure"
         launcher.write_bytes(b"launcher")
-        manifest = dict(self.manifest, harness={}, launcher_sha256=digest(launcher), arms={"nethttp": row})
+        manifest = dict(self.manifest, harness=fingerprints(build.HARNESS),
+                        launcher_sha256=digest(launcher), arms={"nethttp": row})
         retained = out / REFERENCE_MANIFEST
         with self.assertRaisesRegex(ValueError, "reference build manifest is missing"):
             verify(out, manifest)

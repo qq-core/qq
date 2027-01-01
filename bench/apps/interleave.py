@@ -1,5 +1,7 @@
 """Interleave benchmark programs across round boundaries."""
 
+from math import gcd
+
 from apps.flagship import order
 
 
@@ -27,3 +29,23 @@ def even_blocks(labels, count):
     warmup = block(-1)[-1]
     rows = [row for index in range(count) for row in block(index)]
     return warmup, rows
+
+
+def round_cycle(labels):
+    """Balance positions and predecessors within rounds and rotate the boundary pairs."""
+    size = len(labels)
+    if size < 3:
+        return [order(labels, i) for i in range(size)]
+    if size % 2 == 0:
+        return even_blocks(labels, size - 1)[1]
+
+    # An odd row ends half a square from its start. For each step, run
+    # one square forward and one backward, both starting at label zero.
+    # The boundary differences are step - half and its negative.
+    half = size // 2
+    rows = []
+    for step in range(half + 1, size):
+        if gcd(step, size) == 1:
+            rows.extend(order(labels, i * step % size) for i in range(size))
+            rows.extend(order(labels, (-i * step - half) % size)[::-1] for i in range(size))
+    return rows

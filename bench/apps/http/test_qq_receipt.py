@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from audit_spread import verify_qq_receipt
-from build import digest, fingerprints
+from build import HARNESS, digest, fingerprints
 from apps.http.run import verify
 from verify_receipts import COUNTERS
 
@@ -30,7 +30,8 @@ class QqReceiptTest(unittest.TestCase):
                                "-o", "OUT/qq", "http.qq"], files=fingerprints(["http.qq"]))
         self.safety = dict(root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, ownership_errors=0,
                            possible_leaks=0, disproved=0, reachable_trust_count=2, reachable_extern_count=0)
-        self.manifest = dict(arms={"qq": self.row}, launcher_sha256=digest(self.build / "measure"), harness={},
+        self.manifest = dict(arms={"qq": self.row}, launcher_sha256=digest(self.build / "measure"),
+                             harness=fingerprints(HARNESS),
                              tools={"qq": dict(version="qq 0.8.21", source_sha256="1" * 64, safety=self.safety)})
         self.save_receipt()
 

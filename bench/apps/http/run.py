@@ -1,6 +1,7 @@
 """Run an interleaved Linux loopback pilot against a pinned set of binaries."""
 
 import argparse
+from collections import Counter
 from datetime import datetime, timezone
 from functools import partial
 import gzip
@@ -16,10 +17,12 @@ import shutil
 from tempfile import mkdtemp
 
 from build import LABEL, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import (check_compiler, checkpoint, identity_json, order, parse_build_json, rss_page_size,
+from apps.flagship import (check_compiler, checkpoint, identity_json, parse_build_json, rss_page_size,
                            std_snapshot, valid_rss)
 from apps.http import sibling_activity
+from apps.http.build_inputs import HARNESS, server_files
 from apps.http.qq_release import verify_build_receipt
+from apps.interleave import round_cycle
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, is_sha256, require, response_sizes, workload
 from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
@@ -74,7 +77,7 @@ def verify_qq_release(build, row, compiler, *, live=False):
 
 
 def verify(build, manifest, *, live=False):
-    require(manifest["harness"] == fingerprints(manifest["harness"]), "harness changed after build")
+    require(manifest["harness"] == fingerprints(HARNESS), "harness changed after build")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher changed after build")
     verify_reference_receipts(build, manifest)
     for name, row in manifest["arms"].items():
@@ -84,7 +87,7 @@ def verify(build, manifest, *, live=False):
             verify_qq_release(build, row, compiler, live=live)
             if live:
                 require(compiler.get("std") == std_snapshot(), "qq standard library changed since build")
-        require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
+        require(row["files"] == fingerprints(server_files(name)), f"{name} source changed after build")
         binary = build / name
         require(binary.stat().st_size == row["stripped_bytes"] and digest(binary) == row["binary_sha256"],
                 f"{name} executable changed after build")
@@ -146,11 +149,25 @@ def schedule(names, connections, workers, rounds):
     """Balance positions and immediate predecessors within each configuration."""
     rng = random.Random(20261224)
     cells = [(c, w) for c in connections for w in workers]
-    orders = {cell: rng.sample(names, len(names)) for cell in cells}
+    cycles = {cell: round_cycle(rng.sample(names, len(names))) for cell in cells}
+    previous = None
+    transitions = Counter()
     for i in range(rounds):
         rng.shuffle(cells)
-        for cell in cells:
-            for name in order(orders[cell], i):
+        pending = {cell: cycles[cell][i % len(cycles[cell])] for cell in cells}
+
+        # Choose a different server where possible, then the least used transition.
+        # The seeded shuffle breaks ties without changing any cell's row.
+        def priority(cell):
+            first = pending[cell][0]
+            return first == previous, transitions[previous, first]
+
+        while pending:
+            cell = min(pending, key=priority) if len(names) > 2 else next(iter(pending))
+            row = pending.pop(cell)
+            transitions[previous, row[0]] += 1
+            previous = row[-1]
+            for name in row:
                 yield (i, *cell, name)
 
 

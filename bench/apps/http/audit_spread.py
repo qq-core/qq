@@ -3,13 +3,12 @@
 import csv
 import argparse
 from bisect import bisect_left, bisect_right
-from collections import Counter, deque
+from collections import Counter
 import gzip
 from hashlib import sha256
 import math
 from operator import itemgetter
 from pathlib import Path
-import random
 import re
 import shutil
 from struct import pack
@@ -18,11 +17,12 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 from apps.flagship import parse_build_json, rss_page_size, valid_rss
+from apps.http.audit_schedule import CONNECTIONS, schedule
+from apps.http.build_inputs import HARNESS, server_files
 from apps.http.qq_release import verify_build_receipt
 from apps.http.sibling_activity import topology
 
 ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
-CONNECTIONS = [64, 512, 4096]
 PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = ["request-start", "DNS", "DNS+dialup", "Response-delay", "request-duration", "bytes", "status"]
 COMPACT_BODY = b'{"account":%(a)d,"region":%(r)d,"units":%(u)d}'
@@ -71,24 +71,6 @@ def verify_payload(payload, tasks, profile):
     expected = b"".join(forms[i % len(forms)] % {b"a": a, b"r": r, b"u": u} + b"\n"
                         for i, (a, r, u) in enumerate(tasks))
     require(payload == expected, f"{profile} request bodies changed")
-
-
-def schedule(names, rounds, workers, connections=CONNECTIONS):
-    rng = random.Random(20261224)
-    cells = [(c, w) for c in connections for w in workers]
-    orders = {cell: rng.sample(names, len(names)) for cell in cells}
-    for iteration in range(rounds):
-        rng.shuffle(cells)
-        for c, n in cells:
-            ring = deque(orders[(c, n)])
-            ring.rotate(-iteration)
-            row = []
-            while ring:
-                row.append(ring.popleft() if len(row) % 2 == 0 else ring.pop())
-            if len(row) % 2 and iteration // len(row) % 2:
-                row.reverse()
-            for name in row:
-                yield [iteration, c, n, name]
 
 
 def digit_changes(start, step, count):
@@ -354,6 +336,12 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     return relative.hexdigest()
 
 
+def verify_sources(manifest):
+    require(manifest["harness"] == {path: digest(HERE / path) for path in HARNESS}, "harness")
+    for name, arm in manifest["arms"].items():
+        require(arm["files"] == {path: digest(HERE / path) for path in server_files(name)}, (name, "sources"))
+
+
 def verify_qq_receipt(build, manifest):
     arm = manifest["arms"]["qq"]
     require(arm["label"] == "qq", "qq label")
@@ -453,11 +441,7 @@ def main():
                   "disproved"):
         count = manifest["tools"]["qq"]["safety"][field]
         require(type(count) is int and count == 0, field)
-    for path, expected in manifest["harness"].items():
-        require(digest(HERE / path) == expected, (path, "harness"))
-    for name, arm in manifest["arms"].items():
-        for path, expected in arm["files"].items():
-            require(digest(HERE / path) == expected, (name, path))
+    verify_sources(manifest)
     verify_controls(out, names, workers)
     rounds = [workload(i, args.profile) for i in range(settings["rounds"])]
     require(len(settings["inputs"]) == len(rounds), "input count")

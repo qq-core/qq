@@ -297,6 +297,32 @@ class ScheduleTest(unittest.TestCase):
                     edges = Counter(pair for row in rows for pair in pairwise(row))
                     self.assertEqual(edges, dict.fromkeys(permutations(names, 2), count))
 
+    def test_round_boundaries_cover_every_distinct_predecessor_once_per_cycle(self):
+        for size in range(3, len(audit_spread.ARMS) + 1):
+            names = audit_spread.ARMS[:size]
+            pairs = Counter(permutations(names, 2))
+            rounds = 2 * len(pairs) + 1
+            with self.subTest(servers=size):
+                jobs = list(run.schedule(names, [512], [1], rounds))
+                replay = audit_spread.schedule(names, rounds, [1], [512])
+                self.assertEqual([list(job) for job in jobs], list(replay))
+                boundaries = [(left[-1], right[-1]) for left, right in pairwise(jobs) if left[0] != right[0]]
+                self.assertEqual(Counter(boundaries[:len(pairs)]), pairs)
+                self.assertEqual(Counter(boundaries[len(pairs):]), pairs)
+
+    def test_grid_avoids_repeating_a_server_when_another_can_start(self):
+        names = audit_spread.ARMS
+        count = len(names)
+        jobs = list(run.schedule(names, audit_spread.CONNECTIONS, [1, 2], run.default_rounds(names)))
+        edges = Counter()
+        for i in range(count, len(jobs), count):
+            previous, first = jobs[i - 1][-1], jobs[i][-1]
+            edges[previous, first] += 1
+            if previous == first:
+                remaining = {job[-1] for job in jobs[i::count] if job[0] == jobs[i][0]}
+                self.assertEqual(remaining, {previous})
+        self.assertTrue(set(permutations(names, 2)) <= edges.keys())
+
     def test_only_fresh_comparisons_require_complete_blocks(self):
         argv = ["run.py", "build", "out", "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
         saved = dict(rounds=9, connections=[64], workers=[1], hardware={"load_cpus": [1]})
