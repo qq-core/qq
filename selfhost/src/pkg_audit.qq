@@ -138,7 +138,7 @@ _import_method_eff(w *AuditW,id uint,method Method,keep uint=0,d uint=0) uses al
   // A call as the base leaves the site uncertain, but cannot name a module.
   if !method.cleanup&&c.kind==EK_FIELD:
    source=w.ctx
-   w.scope.suffix.push(pkg_sdk_receivers.Call{method.name(source) method.argc method.next})
+   w.scope.suffix.push(pkg_sdk_receivers.Call{method.name(source) method.argc method.next method.field})
    first=Method{field=cid+1 argc=source.exprs[call-1].ival next=w.scope.suffix.len discard=method.discard}
    _import_method_eff(w,c.a,first,keep,d+1)
    return
@@ -427,7 +427,22 @@ AuditW._resolve(sdk *pkg_sdk_effects.Index,graph *pkg_forward.Index,data pkg_for
     if actual=graph.owners[peer].receiver_input(ctx,r,&inputs):
      _select(r.decl);_import_method_eff(self,actual,r.method)
    continue
-  else: result|=scope.reference(ctx,mid,sdk,graph,data,path,r,&selected)
+  else:
+   pending=pkg_sdk_receivers.Pending{}
+   result|=scope.reference(ctx,mid,sdk,graph,data,path,r,&selected,&pending)
+   if pending.formal!=0:
+    _select(r.decl)
+    action=r.method
+    if pending.at!=0:
+     c=scope.suffix[pending.at-1]
+     action=Method{c.field c.argc c.next close=c.field==0&&c.name=="close" discard=r.method.discard}
+    if r.ty:
+     t=ctx.tys[r.id]
+     if t.kind==TE_GENERIC:
+      for j..t.b:
+       if (pkg_sdk_inputs.bit(j)&pending.formal)!=0: values.push(Ref{id=ctx.ids[t.a+j] ty=true})
+    else: pkg_sdk_inputs.select(graph,NO,ctx,&scope,r,pending.formal,&values)
+    while dest=values.pop(): _import_type_eff(self,pkg_cleanup.pointee(ctx,dest.id),action)
   if selected!=0&&(r.store!=0||r.method.field!=0):
    _select(r.decl)
    if r.ty:

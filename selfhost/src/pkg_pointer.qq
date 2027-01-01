@@ -151,7 +151,7 @@ pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
    src.record=records.len
    shape=&shapes[dest-tys.T_BYTES-1]
   code=shape.member(name,call!=NO)
-  if call!=NO: return pkg_shapes.invoke(self,ctx,sites,code,ctx.exprs[call],src.record)
+  if call!=NO: return pkg_apply.imported_call(self,ctx,sites,code,call,src.record)
   field=foreign(code,src.record)
   field.packed=shape.packed
   return field

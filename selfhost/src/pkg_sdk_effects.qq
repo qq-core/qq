@@ -2,7 +2,7 @@
 import ast.*
 import pool.*
 import tys.*
-import pkg_sdk_receivers: Chain
+import pkg_sdk_receivers: Chain,Pending
 
 struct _Module: members,methods map.StrMap,exports,wild Vec<uint>
 _Module.close() uses alloc:
@@ -278,7 +278,8 @@ Index._module(path_id uint) uint uses alloc mem io:
 
 // A method may consume a receiver element immediately or move it to
 // its result. Only discarded results leave their owned elements here.
-Index._method(id,owner uint,name str,argc uint,discard bool=false,selected ?*uint=none,chain ?Chain=none,depth uint=0) uint uses alloc mem io:
+Index._method(id,owner uint,name str,argc uint,discard bool=false,selected ?*uint=none,chain ?Chain=none,depth uint=0,
+ pending ?*Pending=none) uint uses alloc mem io:
  idx=_modules[id].methods.get(name) ??NO
  mask=0
  while idx!=NO:
@@ -293,7 +294,7 @@ Index._method(id,owner uint,name str,argc uint,discard bool=false,selected ?*uin
     call=trail.first
     if call.name.len==0: call=trail.calls[trail.next-1]
     rest=Chain{trail.calls call.next}
-    mask|=_returned(id,m.start,call.name,call.argc,discard,out,rest,depth+1)
+    mask|=_returned(id,m.start,call.name,call.argc,discard,out,rest,depth+1,pending,trail.next)
    elif discard&&m.count!=0:
     cleanup,params=_contents(id,m.start,m.start+m.count,0,0)
     mask|=cleanup
@@ -331,14 +332,35 @@ Index._target(id uint,part pkg_sdk_owners.Part) (uint,uint) uses alloc mem io:
 
 // Match the next operation against the returned owner. Translate the
 // selected elements through the return type back to the caller's formals.
-Index._returned(id,start uint,method str,argc uint,discard bool,out *uint,chain ?Chain,depth uint) uint uses alloc mem io:
+Index._returned(id,start uint,method str,argc uint,discard bool,
+ out *uint,chain ?Chain,depth uint,pending ?*Pending,at uint=0) uint uses alloc mem io:
  if depth>256 {failure="audit_depth";return 0}
  part=_fields.parts[start]
+ trail=chain ??Chain{}
+ if part.formal!=0&&method!=CLEANUP:
+  if p=pending:
+   *p=pkg_sdk_receivers.Pending{part.formal at}
+   return 0
  name,path=_target(id,part)
  selected=0
  mask=0
- if path==0: mask=_method(id,name,method,argc,discard,&selected,chain,depth)
- else: mask=_effects(path,name,method,argc,depth,discard,&selected,chain)
+ if path==0: mask=_method(id,name,method,argc,discard,&selected,chain,depth,pending)
+ else: mask=_effects(path,name,method,argc,depth,discard,&selected,chain,pending)
+ // Resolve a returned parameter in its enclosing type. For example,
+ // a method on Guard<B> can return B even when B was the second input.
+ if p=pending:
+  if p.at!=0:
+   saved=*p
+   *p=pkg_sdk_receivers.Pending{}
+   i=start+1
+   while i<part.end:
+    arg=_fields.parts[i]
+    if (arg.argument&saved.formal)!=0:
+     call=trail.calls[saved.at-1]
+     rest=Chain{trail.calls call.next}
+     mask|=_returned(id,i,call.name,call.argc,discard,out,rest,depth+1,pending,saved.at)
+     break
+    i=arg.end
  if selected!=0&&start+1<part.end:
   effects,args=_contents(id,start+1,part.end,selected,depth)
   *out|=args
@@ -430,14 +452,15 @@ pkg Index.declares(path uint,name str) bool uses alloc mem io:
  id=_module(path)
  id!=NO&&_modules[id].members.has(name)
 
-pkg Index.effects(path uint,name,method str,argc uint,discard bool=false,selected ?*uint=none,chain ?Chain=none) uint uses alloc mem io:
+pkg Index.effects(path uint,name,method str,argc uint,discard bool=false,
+ selected ?*uint=none,chain ?Chain=none,pending ?*Pending=none) uint uses alloc mem io:
  key=intern(name)
- _effects(path,key,method,argc,0,discard,selected,chain)
+ _effects(path,key,method,argc,0,discard,selected,chain,pending)
 
 // Resolve a type or factory through public reexports. A cycle cannot
 // supply a declaration and must not turn a malformed SDK into a pure call.
 Index._effects(path,name uint,method str,argc,depth uint,discard bool=false,
- selected ?*uint=none,chain ?Chain=none) uint uses alloc mem io:
+ selected ?*uint=none,chain ?Chain=none,pending ?*Pending=none) uint uses alloc mem io:
  hops=0
  while true:
   id=_module(path)
@@ -457,11 +480,11 @@ Index._effects(path,name uint,method str,argc,depth uint,discard bool=false,
    if method==CLEANUP&&v.count!=0: return _cleanup(id,name,depth)
    if v.owner==0: return 0
    if v.owner!=name&&v.count!=0:
-    if out=selected: return _returned(id,v.start,method,argc,discard,out,chain,depth+1)
+    if out=selected: return _returned(id,v.start,method,argc,discard,out,chain,depth+1,pending)
    if v.path==0: v.path=_wild(id,v.owner)
    if v.path==0:
     if method==CLEANUP: return _cleanup(id,v.owner,depth)
-    return _method(id,v.owner,method,argc,discard,selected,chain,depth)
+    return _method(id,v.owner,method,argc,discard,selected,chain,depth,pending)
    name=v.owner
   path=v.path
   hops++

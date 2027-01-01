@@ -3,7 +3,10 @@ import ast.*
 
 // Unwrap a chain from the last call towards its base. Each link points
 // to a later call so alternatives may share the same suffix.
-pkg struct Call: name str,argc,next uint
+pkg struct Call: name str,argc,next,field uint
+// The actual receiver can belong to a caller outside the SDK. Remember
+// the operation that still needs to run, separately from any cleanup.
+pkg struct Pending: formal,at uint
 // A peer method can precede the stored suffix without copying its calls.
 pkg struct Chain: calls const []Call,next uint,first Call
 

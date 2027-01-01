@@ -457,9 +457,9 @@ Scope._plain(ctx const *Ctx,call Expr,at uint) bool uses alloc:
  true
 
 pkg Scope.reference(ctx const *Ctx,mid uint,sdk *pkg_sdk_effects.Index,
- graph *pkg_forward.Index,data pkg_forward.Sources,path uint,r Ref,selected *uint) uint uses alloc mem io:
+ graph *pkg_forward.Index,data pkg_forward.Sources,path uint,r Ref,selected *uint,pending *pkg_sdk_receivers.Pending) uint uses alloc mem io:
  chain=pkg_sdk_receivers.Chain{suffix[..] r.method.next}
- mask=sdk.effects(path,r.member(ctx),r.method.name(ctx),r.method.argc,r.method.discard,selected,chain)
+ mask=sdk.effects(path,r.member(ctx),r.method.name(ctx),r.method.argc,r.method.discard,selected,chain,pending)
  seed=mask&(pkg_sdk_effects.HEADER_SEED|pkg_sdk_effects.MAP_SEED)
  if seed==0: return mask
  mask^=seed

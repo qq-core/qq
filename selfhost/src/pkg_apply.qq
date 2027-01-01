@@ -34,12 +34,17 @@ pkg call(w *peer_refs.Walk,ctx const *Ctx,id uint,e Expr,base peer_refs.Source) 
  if returns.len>0&&src.ty==NO&&src.init==NO&&src.scalar==0:
   ref=if sites[id-first]==peer_refs.FREE: e.a else: base.init
   if ref!=NO&&sites[ref-first]==peer_refs.FREE:
-   src=pkg_shapes.invoke(&symbols,ctx,sources,returns[ref-first],e)
-   // An imported shape describes the result but cannot name its cleanup.
-   if src.ty==NO&&src.init==NO&&src.scalar>tys.T_BYTES:
-    // Preserve the call through aliases so a later argument can recover its input.
-    if src.form==TE_PTR||((src.form in TE_NAMED,TE_GENERIC,TE_TUPLE,TE_ARRAY,TE_OPT)&&
-     symbols.shapes[src.scalar-tys.T_BYTES-1].sdk): src.init=id
+   return imported_call(&symbols,ctx,sources,returns[ref-first],id)
+ src
+
+// An imported result can describe a layout without naming its cleanup.
+// Keep the call so an alias can recover its receiver or input.
+pkg imported_call(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ code,id uint,parent uint=0) peer_refs.Source uses alloc mem:
+ src=pkg_shapes.invoke(syms,ctx,sites,code,ctx.exprs[id],parent)
+ if src.ty!=NO||src.init!=NO||src.scalar<=tys.T_BYTES: return src
+ if src.form==TE_PTR||((src.form in TE_NAMED,TE_GENERIC,TE_TUPLE,TE_ARRAY,TE_OPT)&&
+  syms.shapes[src.scalar-tys.T_BYTES-1].sdk): src.init=id
  src
 
 pkg parameter(syms const *pkg_pointer.Symbols,ctx const *Ctx,expected peer_refs.Source,i uint) peer_refs.Source:

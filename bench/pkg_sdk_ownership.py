@@ -65,7 +65,36 @@ def check(qq, root, std, fixture):
     run("items_view", cell + "_=g.as_mut()", "sync", holder)
     pick = _CLIENT + "_pick<T>(ok bool, item T) T: item\nmake() uses alloc: _pick(item=http_tls.client(),ok=true)"
     run("pick", "_f(): _=relay.make()", "alloc io", pick)
-    run("guard", _LOCK + "\n g=m.lock()\n g.set(none)", "io sync")
+    replace = "\n g=m.lock()\n g.set(none)"
+    run("guard", _LOCK + replace, "io sync")
+    # Resolving a numeric result revisits the guard's imported type.
+    probe = "\n_probe(a *par.Locked<uint>): _=a.get()+1"
+    run("guard_revisit", _LOCK + replace + probe, "io sync")
+    scalar = _CLIENT + "import std/par\n_f(m *par.Locked<?uint>,c *par.Locked<?http_tls.Client>):\n _=c"
+    run("guard_scalar", scalar + replace + probe, "sync")
+    wake = "import std/net\nimport std/par\n_f(m *par.Locked<net.PollWaker>):"
+    wake += "\n g=m.lock()\n p=g.as_mut()\n _=p.wake()"
+    run("guard_borrow", wake + probe, "io sync")
+    run("guard_formal", wake, "io sync")
+    nested = _LOCK.replace("<?http_tls.Client>", "<par.Locked<?http_tls.Client>>")
+    run("guard_nested", nested + "\n g=m.lock()\n p=g.as_mut()\n p.set(none)" + probe, "io sync")
+    # The returned parameter can be in any slot. Its method belongs to the caller's type.
+    pair = """struct Local: n uint
+Local.read() uint: n
+struct Remote: n uint
+Remote.read() uint uses io: n
+struct Pair<A,B>: first A,second B
+Pair<A,B>.pick() B: second
+make<A,B>(a A,b B) Pair<A,B>: Pair<A,B>{a b}
+"""
+    (sdk / "choices.qq").write_text(pair, encoding="utf-8")
+    for first, second, mask in (("Local", "Remote", "io"), ("Remote", "Local", "pure")):
+        src = f"import std/choices\n_f(p *choices.Pair<choices.{first},choices.{second}>):"
+        body = "\n v=p.pick()\n _=v.read()"
+        run("pick_" + second, src + body, mask, sdk=sdk)
+        types = f"choices.{first},choices.{second}"
+        src = f"import std/choices\n_f(a choices.{first},b choices.{second}):\n p=choices.make<{types}>(a,b)"
+        run("make_" + second, src + body, mask, sdk=sdk)
     run("guard_read", _LOCK + "\n g=m.lock()\n _=g.as_mut()", "sync")
     run("slot", _SLOT + "u.drop_in_place()", "io mem")
     run("return_slot", _SLOT + "u.take()", "mem")
