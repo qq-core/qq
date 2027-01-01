@@ -23,10 +23,13 @@ CONST_HELP = " [const receiver? Run qq check.]"
 
 
 def overflow_rows(module, lines):
-    prefix = f"More names. qq doc --compact --all {module} or qq doc "
-    split, = (i for i, row in enumerate(lines) if row.startswith(prefix))
-    examples = lines[split][len(prefix):].split()
-    rows = lines[split + 1:]
+    split = lines.index("More names.")
+    if not lines[-1].startswith("qq doc "):
+        raise AssertionError((module, lines))
+    examples = lines[-1].split()[2:]
+    rows = lines[split + 1:-1]
+    if rows and rows[-1] == f"qq doc --all {module}":
+        rows.pop()
     tail = rows.pop() if rows and rows[-1].startswith("+") else None
     names = []
     for row in rows:
@@ -77,7 +80,8 @@ def check_nested_overflow(qq: Path, sdk: Path) -> None:
         file.parent.mkdir()
         file.write_text(f"const qq=7\nconst pick={i}\n" + names)
     cards = run(qq, sdk, "doc", "--compact", *modules)
-    if cards.returncode or cards.stderr:
+    expansions = [line for line in cards.stdout.splitlines() if line.startswith("qq doc --all ")]
+    if cards.returncode or cards.stderr or expansions != [f"qq doc --all {modules[0]}"]:
         raise AssertionError(cards)
     for i, (module, card) in enumerate(zip(modules, cards.stdout.rstrip().split("\n\n"), strict=True)):
         label, *lines = card.splitlines()
@@ -312,7 +316,7 @@ def check(qq: Path, std: Path) -> None:
         if not (len(names) == len(set(names)) and not preview_names & set(names)):
             raise AssertionError(cards[mod])
         full = run(qq, std, "doc", "--compact", "--all", mod)
-        if not (full.returncode == 0 and "qq doc --compact --all" not in full.stdout):
+        if not (full.returncode == 0 and "qq doc --all" not in full.stdout):
             raise AssertionError(full)
         full_lines = card_signatures(full.stdout)
         if mod == "std/vec" and not any(
@@ -407,7 +411,7 @@ def check(qq: Path, std: Path) -> None:
         small_fns = "".join(f"item_{i}(input str) uint: input.len\n" for i in range(40))
         local.write_text(long_fn + small_fns, encoding="utf-8")
         local_doc = run(qq, std, "doc", "--compact", str(local))
-        if not (local_doc.returncode == 0 and "qq doc --compact --all <file>" in local_doc.stdout):
+        if not (local_doc.returncode == 0 and local_doc.stdout.endswith("Use --all for all signatures.\n")):
             raise AssertionError(local_doc)
         if not ("\n  item_0(input str) uint\n" in local_doc.stdout):
             raise AssertionError(local_doc)

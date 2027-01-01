@@ -82,8 +82,8 @@ pkg doc() uses io:
  _write([
   "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq ",
   "doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
-  "Generate Markdown or a searchable offline HTML page. Explicit std/ modules list only those modules by default. ",
-  "Use --deps to include dependencies. Use --compact for concise module listings and --all for all signatures. Name ",
+  "Generate Markdown or searchable offline HTML. SDK modules omit dependencies by default. If no local path matches, ",
+  "par selects std/par. Use --deps for dependencies, --compact for a summary or --all for all signatures. Name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
   "  ex: qq doc --compact std/fs std/vec\n",
   "      qq doc --all std/vec\n",

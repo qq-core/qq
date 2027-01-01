@@ -9,7 +9,7 @@ const FUNCTION_PREVIEW_BYTES=150
 const INDEX_PREVIEW_BYTES=160
 const MIXED_BUDGET=1480
 const NAME_BUDGET=1510
-const LOOKUP_TEMPLATE="<name|Type.method> ..."
+const LOOKUP_BUDGET=22
 
 struct _Group: recv str,row Buf,covered bool
 struct _TypeRow: index,start,end uint
@@ -78,8 +78,10 @@ _type_heading(ctx const *Ctx,dl Decl,line *Buf) uses alloc:
  if dl.kind!=DK_IFACE: sigs.push_targs(ctx,dl.a,dl.b,line)
 
 // Spend the remaining space on complete type declarations without dropping callable signatures.
-_expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,body,line *Buf) bool uses alloc mem:
- if types.len==0: return false
+_expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
+ body,line *Buf,lookup _Lookup) uses io alloc mem:
+ if types.len==0: return
+ example=_Example{}
  use expanded=Buf{}
  total=body.len
  cursor=0
@@ -90,6 +92,9 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
   size=total-(row.end-row.start)+line.len+3
   if size>SIGNATURE_BYTES:
    abbreviated=true
+   id=entries[row.index].decl
+   name=sm.ctx.decls[id].name
+   example._offer(id,name,"",_name_cost(name))
    continue
   expanded.push(body.as_str()[cursor..row.start])
   _push_line(&expanded,line.as_str())
@@ -99,12 +104,10 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
   expanded.push(body.as_str()[cursor..])
   body.clear()
   body.push(expanded.as_str())
- abbreviated
+ if abbreviated: _lookup_hint(sm.ctx,body,lookup,example,_Example{})
 
-enum _Layout: mixed,full,abbreviated
-
-_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,
- facts ?const *validate_facts.ValidationFacts) _Layout uses alloc mem:
+_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,lookup _Lookup,
+ facts ?const *validate_facts.ValidationFacts) bool uses io alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
  explained=false
@@ -122,10 +125,11 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,
     if known=facts:
      if doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line,explained): explained=true
    end=body.len+line.len+3
-   if !show_all&&end>SIGNATURE_BYTES: return _Layout.mixed
+   if !show_all&&end>SIGNATURE_BYTES: return false
    if heading: types.push(_TypeRow{i,body.len,end})
    _push_line(body,line.as_str())
- if _expand_types(sm,entries,types[..],body,&line): _Layout.abbreviated else: _Layout.full
+ _expand_types(sm,entries,types[..],body,&line,lookup)
+ true
 
 // Allow more names built from lowercase words. Capitals and digits often split tokens.
 _name_cost(s str) uint:
@@ -243,7 +247,7 @@ _Example._offer(id uint,symbol,owner str,weight uint):
  if symbol=="qq": return
  size=weight
  if owner.len>0: size+=1+_name_cost(owner)
- if size>LOOKUP_TEMPLATE.len||(cost>0&&size>=cost): return
+ if size>LOOKUP_BUDGET||(cost>0&&size>=cost): return
  decl=id;cost=size
 
 _Group._add(ctx const *Ctx,id,budget uint,used *uint,example *_Example) bool uses alloc:
@@ -316,14 +320,29 @@ _selector(body *Buf,module,selector str) uses alloc:
  body.push_byte('.')
  body.push(selector)
 
-_lookup_hint(ctx const *Ctx,body *Buf,module str,plain,method _Example) uses alloc:
- _expand_hint(body,module)
- body.push(" or qq doc ")
+struct _Lookup: module str,expanded ?*bool
+
+_lookup_hint(ctx const *Ctx,body *Buf,lookup _Lookup,plain,method _Example) uses io alloc:
+ if lookup.module.len==0||!cli_sdk_hint.doc_selector(lookup.module):
+  body.push("Use --all for all signatures.\n")
+  return
+ // Show how to expand once per batch. Keep a working exact lookup on each card.
+ repeated=false
+ if shown=lookup.expanded:
+  repeated=*shown
+  *shown=true
+ module=lookup.module
+ if !repeated||plain.cost+method.cost==0:
+  body.push("qq doc --all ")
+  body.push(module)
+  body.push_byte('\n')
+ if plain.cost+method.cost==0: return
+ body.push("qq doc ")
  if method.cost==0:
-  _selector(body,module,if plain.cost>0: ctx.decls[plain.decl].name else: LOOKUP_TEMPLATE)
+  _selector(body,module,ctx.decls[plain.decl].name)
  else:
-  // Show a batched query when both selectors fit the original hint budget.
-  if plain.cost>0&&plain.cost+method.cost+2+_name_cost(module)<=LOOKUP_TEMPLATE.len:
+  // Show a batched query when both selectors fit.
+  if !repeated&&plain.cost>0&&plain.cost+method.cost+2+_name_cost(module)<=LOOKUP_BUDGET:
    _selector(body,module,ctx.decls[plain.decl].name)
    body.push_byte(' ')
   dl=ctx.decls[method.decl]
@@ -332,20 +351,8 @@ _lookup_hint(ctx const *Ctx,body *Buf,module str,plain,method _Example) uses all
   body.push(dl.name)
  body.push_byte('\n')
 
-_lookup_footer(body *Buf,module,selector str,is_std bool) uses alloc:
- if is_std:
-  body.push("qq doc ")
-  _selector(body,module,selector)
-  body.push(" or ")
- _expand_hint(body,module)
- body.push_byte('\n')
-
-_expand_hint(body *Buf,module str) uses alloc:
- body.push("qq doc --compact --all ")
- body.push(module)
-
 pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
- facts ?const *validate_facts.ValidationFacts=none) uses alloc mem:
+ facts ?const *validate_facts.ValidationFacts=none,expanded ?*bool=none) uses io alloc mem:
  m=sm.ctx.mods[mi]
  if out.len>0: out.push_byte('\n')
  label=out.len
@@ -364,11 +371,8 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
   out.push_byte('\n')
   return
  use body=Buf{}
- layout=_signatures(sm,entries[..],show_all,&body,facts)
- if layout!=_Layout.mixed:
-  if layout==_Layout.abbreviated:
-   body.push("Full type declarations via ")
-   _lookup_footer(&body,if m.is_std: out.as_str()[label..label_end] else: "<file>","<type>",m.is_std)
+ lookup=_Lookup{if m.is_std: out.as_str()[label..label_end] else: "",expanded}
+ if _signatures(sm,entries[..],show_all,&body,lookup,facts):
   out.push(body.as_str())
   return
  body.clear()
@@ -378,17 +382,13 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
  omitted,plain,method=_names(sm.ctx,entries[..],&shown,budget,&body)
- use hint=Buf{}
- if m.is_std: _lookup_hint(sm.ctx,&hint,out.as_str()[label..label_end],plain,method)
- else:
-  hint.push("Signatures via ")
-  _lookup_footer(&hint,"<file>","<symbol>",false)
- out.push(body.as_str()[..preview])
- out.push("More names. ")
- out.push(hint.as_str())
- out.push(body.as_str()[preview..])
+ named=body.len>preview
  if omitted>0:
-  out.push_byte('+');out.push_u64(omitted);out.push(" more.\n")
+  body.push_byte('+');body.push_u64(omitted);body.push(" more.\n")
+ _lookup_hint(sm.ctx,&body,lookup,plain,method)
+ out.push(body.as_str()[..preview])
+ if named: out.push("More names.\n")
+ out.push(body.as_str()[preview..])
 
 pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
  if files.len==0:
@@ -416,10 +416,10 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
  }
  if ctx.errs>0: return 1
  doc_values.prepare(&sm)
- out=Buf{}
+ out=Buf{};expanded=false
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
   if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path):
-   card(&sm,mi,show_all,&out,if show_all: &facts else: none)
+   card(&sm,mi,show_all,&out,if show_all: &facts else: none,&expanded)
  io.print(out.as_str())
  0

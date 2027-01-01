@@ -458,6 +458,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
    elif a=="--no-std": no_std=true
    elif bad_page.len==0: bad_page=a
   i++
+ cli_sdk_hint.doc_aliases(&fsp,&files)
  if compact||show_all:
   if bad_card.len>0: return err_flag("doc",bad_card)
   return doc_compact.run(&fsp,&files,show_all)

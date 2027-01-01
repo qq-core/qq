@@ -59,7 +59,7 @@ def check_lookup_hint(compiler, sdk):
 
     full = doc("--compact", "--all", "std/fs")
     if (not any(line.startswith(f"  {cases[0][2]}") for line in full.splitlines())
-            or "More names." in full or "qq doc --compact --all" in full):
+            or "More names." in full or "qq doc --all" in full):
         raise AssertionError(full)
 
     toml = doc('--compact', 'std/toml').splitlines()
@@ -327,7 +327,7 @@ def check(qq, qqc, sdk, root):
                 raise AssertionError(rootless)
             if not (rootless.stderr == f'qq doc: public symbol not found: {malformed}\n'):
                 raise AssertionError(rootless)
-        check_sdk_module_hint(compiler, sdk, local)
+        check_doc_aliases(compiler, sdk, local)
         module, symbol = 'std/regex', queries[0]
         dc = run(compiler, sdk, 'doc', symbol)
         if not (dc.returncode == 0 and not dc.stderr):
@@ -451,11 +451,11 @@ struct Slot<T>: value T
     limited = run(compiler, local, "doc", "--compact", "std/wide_iface")
     expected = (
         "std/wide_iface\n  iface Wide\n  count(s str) uint\n"
-        "Full type declarations via qq doc std/wide_iface.<type> or qq doc --compact --all std/wide_iface\n"
+        "qq doc --all std/wide_iface\nqq doc std/wide_iface.Wide\n"
     )
     if (limited.returncode, limited.stderr, limited.stdout) != (0, "", expected):
         raise AssertionError(limited)
-    lookup = limited.stdout.splitlines()[-1].partition(" or ")[0].split()[-1].replace("<type>", "Wide")
+    lookup = limited.stdout.splitlines()[-1].split()[-1]
     exact = run(compiler, local, "doc", lookup)
     if exact.returncode or exact.stderr or exact.stdout.splitlines()[:1] != [f"Signature: {signature}"]:
         raise AssertionError(exact)
@@ -465,27 +465,59 @@ struct Slot<T>: value T
         raise AssertionError(whole)
 
 
-def check_sdk_module_hint(compiler, sdk, local):
+def check_doc_aliases(compiler, sdk, local):
+    import os
+
     with tempfile.TemporaryDirectory(dir=local) as temp:
         root = Path(temp)
-        hint = 'Use qq doc --compact std/fs for the SDK module.\n'
-        missing = run(compiler, sdk, 'doc', '--compact', 'fs', cwd=root)
-        if (missing.returncode, missing.stdout) != (1, '') or not missing.stderr.endswith(hint):
-            raise AssertionError(missing)
-        for paths in (('./fs',), ('./fs', 'fs'), ('no_sdk_module_here',)):
-            miss = run(compiler, sdk, 'doc', '--compact', *paths, cwd=root)
-            if (miss.returncode, miss.stdout) != (1, '') or 'SDK module' in miss.stderr:
-                raise AssertionError(miss)
-        (root / 'fs').write_text('local_choice() uint: 1\n', encoding='utf-8')
-        local_card = run(compiler, sdk, 'doc', '--compact', 'fs', cwd=root)
-        if local_card.returncode or local_card.stderr or 'local_choice() uint' not in local_card.stdout:
-            raise AssertionError(local_card)
-        sdk_card = run(compiler, sdk, 'doc', '--compact', 'std/fs', cwd=root)
-        if sdk_card.returncode or sdk_card.stderr or not sdk_card.stdout.startswith('std/fs\n'):
-            raise AssertionError(sdk_card)
-        help_page = run(compiler, sdk, 'doc', '--help', cwd=root)
-        if help_page.returncode or help_page.stderr or 'qq doc --compact std/fs std/vec' not in help_page.stdout:
-            raise AssertionError(help_page)
+
+        def doc(*args, error=''):
+            result = run(compiler, sdk, 'doc', *args, cwd=root)
+            if error:
+                if result.returncode != 1 or result.stdout or error not in result.stderr:
+                    raise AssertionError(result)
+                return result.stderr
+            if result.returncode or result.stderr or not result.stdout:
+                raise AssertionError(result)
+            return result.stdout
+
+        for flags in ((), ('--compact',), ('--all',)):
+            expected = doc(*flags, 'std/par')
+            if doc(*flags, 'par') != expected or doc('par', *flags, 'std/par') != expected:
+                raise AssertionError(flags)
+        symbol = 'std/par.map'
+        if doc('--compact', 'par', symbol, 'std/par') != doc('--compact', 'std/par', symbol):
+            raise AssertionError(symbol)
+        for paths in (('./par',), ('./par', 'par'), ('par.map',), ('no_sdk_module_here',), ('_gzip_parse',)):
+            if 'SDK module' in doc('--compact', *paths, error='error[E001]'):
+                raise AssertionError(paths)
+        literal = root / 'par'
+        literal.mkdir()
+        doc('par', error='not a regular file')
+        literal.rmdir()
+        if os.name != 'nt':
+            literal.symlink_to(sdk / 'par.qq')
+            doc('par', error='symlinked module rejected')
+            literal.unlink()
+        literal.write_text('local_choice() uint: 1\n', encoding='utf-8')
+        explicit = doc('--compact', 'std/par')
+        if 'local_choice() uint' not in doc('--compact', 'par') or not explicit.startswith('std/par\n'):
+            raise AssertionError(literal)
+        (root / 'std').mkdir()
+        literal.rename(root / 'std/par')
+        if 'std/par' in doc('par', error='error[E001]'):
+            raise AssertionError('literal path suggested as an SDK module')
+        if 'local_choice() uint' not in doc('--compact', 'std/par'):
+            raise AssertionError(literal)
+        shadow = doc('--compact', str(sdk / 'par.qq'))
+        if 'qq doc ' in shadow or not shadow.endswith('Use --all for all signatures.\n'):
+            raise AssertionError(shadow)
+        (root / 'std/par').unlink()
+        (root / 'std/par').mkdir()
+        if doc('--compact', 'par') != explicit or doc('--compact', 'std/par') != explicit:
+            raise AssertionError('SDK directory did not resolve to the module')
+        if 'qq doc --compact std/fs std/vec' not in doc('--help'):
+            raise AssertionError('missing module example')
 
 
 if __name__ == '__main__':
