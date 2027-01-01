@@ -151,8 +151,11 @@ def check(qq, cwd, wine, sqlite_dll=None):
     alternate = search / "ORCHARD.dll"
     if not alternate.exists():
         shutil.copyfile(ledger, alternate)
-        compile_case("exact-case", [f"-L{search}", "-lorchard.DLL", "-lledger"], expected=IMPORTS)
-        compile_case("ambiguous-case", [f"-L{search}", "-lOrchard", "-lledger"],
+        # Ledger lists the directory first. A later exact spelling must still
+        # win, and only a folded lookup should report both Orchard names.
+        warmed = [f"-L{search}", "-lLedger"]
+        compile_case("exact-case", [*warmed, "-lorchard.DLL"], expected=IMPORTS)
+        compile_case("ambiguous-case", [*warmed, "-lOrchard"],
                      error="multiple DLL filenames match Orchard.dll")
         alternate.unlink()
     for provider in (orchard, ledger):
@@ -295,7 +298,7 @@ def check_dependency(qq, cwd, settings, providers, compile_case):
     directory = provider / "dlls"
     directory.mkdir(parents=True)
     (provider / "qq.toml").write_text(
-        'name = "provider"\nversion = "1.0.0"\n[link]\nsearch = ["dlls"]\nlibs = ["orchard.DLL", "ledger"]\n',
+        'name = "provider"\nversion = "1.0.0"\n[link]\nsearch = ["dlls"]\nlibs = ["Ledger", "Orchard"]\n',
         encoding="ascii")
     (provider / "lib.qq").write_text("value() i32: 1\n", encoding="ascii")
     for dll_path in providers:

@@ -8,6 +8,7 @@ _KERNEL=0
 _BCRYPT=1
 _WINSOCK=2
 _CRT=3
+_MULTIPLE=ast.NO-1
 _NOT_CALLABLE=ast.NO-2
 _CRT_PROVIDER_REQUIRED=ast.NO-3
 _SQLITE_PROVIDER_REQUIRED=ast.NO-4
@@ -24,7 +25,7 @@ Plan.close() uses alloc: dlls.close()
 // The loader compares DLL names without case. Export names are case sensitive.
 Plan._dll(raw str) uint:
  stem=raw
- if raw.len>=4&&str.eq_ignore_ascii(raw[raw.len-4..],".dll"): stem=raw[..raw.len-4]
+ if pe_direct.dll_suffix(raw): stem=raw[..raw.len-4]
  elif str.eq_ignore_ascii(raw,"c")||str.eq_ignore_ascii(raw,"m")||str.eq_ignore_ascii(raw,"ucrt"): return _CRT
  if stem.len==0||stem[stem.len-1]=='.': return ast.NO
  for i..dlls.len:
@@ -36,7 +37,7 @@ Plan._dll(raw str) uint:
 // An export outside the catalogs needs one unambiguous library name.
 struct Providers: named,custom,sqlite,shell,user32,legacy uint,with_ucrt,win_sqlite bool
 
-_one(old,id uint) uint: if old==ast.NO||old==id: id else: ast.NO-1
+_one(old,id uint) uint: if old==ast.NO||old==id: id else: _MULTIPLE
 
 // Recognize upstream and distribution DLL stems, including libsqlite3-0.
 _sqlite(stem str) bool:
@@ -78,7 +79,7 @@ Providers.resolve(n str) uint:
  if sqlite!=ast.NO:
   if sqlite_imports.is_data(n): return custom
   if sqlite_imports.owns(n,custom!=ast.NO):
-   if sqlite!=ast.NO-1&&win_sqlite&&_win_sqlite_optional(n): return _SQLITE_PROVIDER_REQUIRED
+   if sqlite!=_MULTIPLE&&win_sqlite&&_win_sqlite_optional(n): return _SQLITE_PROVIDER_REQUIRED
    return sqlite
  if pe_exports.kernel(n): return _KERNEL
  if pe_exports.bcrypt(n): return _BCRYPT
@@ -98,13 +99,14 @@ Providers.resolve(n str) uint:
  if named!=ast.NO&&named==legacy&&pe_crt_exports.legacy_data(n): return _NOT_CALLABLE
  named
 
-Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_link.Direct) uses io alloc mem:
+Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
+ slots *Vec<Slot>,link ?const *pkg_link.Direct) uses io alloc mem:
  use seen=map.str_new()
  // Store the extern ID until the DLL and its ordinal in our table are known.
  for i..a.fixes.len:
   if a.fixes[i].kind!=FX_EXT: continue
   xid=a.fixes[i].a
-  n=sm.externs[xid].link
+  n=ext[xid].link
   if old=seen.get(n) {a.fixes[i].a=old;continue}
   seen.set(n,slots.len)
   a.fixes[i].a=slots.len
@@ -113,20 +115,20 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   for i..dlls[d].names.len:
    if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
  if inputs=link:
-  if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(sm,p,slots,inputs.dirs[..])
+  if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(ext,sp,p,slots,inputs.dirs[..])
   if err.len>0: return
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
-  n=sm.externs[slots[i].index].link
+  n=ext[slots[i].index].link
   d=p.resolve(n)
   if d>=dlls.len:
-   if d==_NOT_CALLABLE: err=pool.join3(&sm.ctx.sp,"Windows data export '",n,"' is not callable")
+   if d==_NOT_CALLABLE: err=pool.join3(sp,"Windows data export '",n,"' is not callable")
    elif d==_CRT_PROVIDER_REQUIRED:
     suffix=if p.legacy==ast.NO: "' requires -lmsvcrt" else: "' requires -lucrtbase"
-    err=pool.join3(&sm.ctx.sp,"Windows C runtime export '",n,suffix)
+    err=pool.join3(sp,"Windows C runtime export '",n,suffix)
    elif d==_SQLITE_PROVIDER_REQUIRED:
-    err=pool.join3(&sm.ctx.sp,"WinSQLite3 does not export '",n,"', select an upstream SQLite DLL with -l")
-   else: err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
+    err=pool.join3(sp,"WinSQLite3 does not export '",n,"', select an upstream SQLite DLL with -l")
+   else: err=pool.join3(sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
    return
   slots[i]=Slot{d,dlls[d].names.len}
   dlls[d].names.push(n)
@@ -136,26 +138,34 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   if inputs=link:
    names=dlls[p.sqlite].names[..]
    if names.len!=0&&inputs.dirs.len!=0:
-    err=pe_direct.check_catalog(&sm.ctx.sp,inputs,dlls[p.sqlite].stem,names)
+    err=pe_direct.check_catalog(sp,inputs,dlls[p.sqlite].stem,names)
 
 // File search applies only to emitted calls that need an application DLL.
-Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,dirs const []link_search.Directory) uses io alloc mem:
+Plan._bind_searched(ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
+ slots *Vec<Slot>,dirs const []link_search.Directory) uses io alloc mem:
  use calls=vec.new<pe_direct.Binding>()
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
-  n=sm.externs[slots[i].index].link
+  n=ext[slots[i].index].link
   if p.resolve(n)!=p.custom: continue
   // Keep an ambiguous SQLite selection on the catalog path.
   if p.sqlite==p.custom&&!sqlite_imports.is_data(n)&&sqlite_imports.owns(n,true): continue
   calls.push(pe_direct.Binding{name=n slot=i dll=ast.NO})
  if calls.len==0: return
- sp=&sm.ctx.sp
- use scratch=pool.pool_new()
+ mark=sp.mark()
+ use search=pe_direct.Search{}
+ if p.custom==_MULTIPLE:
+  for i..dlls.len:
+   if dlls[i].search.len!=0: search.want(i,dlls[i].stem)
  for d..dlls.len:
   lib=dlls[d].search
   if lib.len==0: continue
-  issue=pe_direct.bind(&scratch,dirs,lib,d,calls[..])
-  if issue.len>0 {err=sp.dup(issue);return}
+  issue=search.bind(sp,dirs,lib,d,calls[..])
+  if issue.len>0:
+   err=issue
+   return
+ // A successful search retains declaration names and slot numbers only.
+ sp.rewind(mark)
  for call in calls:
   err=call.issue(sp)
   if err.len>0: return
@@ -195,7 +205,7 @@ Plan._flatten(a *Asm,slots const []Slot):
   else: continue
   fx.kind=FX_IAT
 
-_plan(a *Asm,sm *tys.Sema,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan uses io alloc mem:
+_plan(a *Asm,sm const *tys.Sema,sp *pool.Pool,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan uses io alloc mem:
  im=Plan{}
  im.dlls.push(Dll{stem="KERNEL32" names=k32.take()})
  im.dlls.push(Dll{stem="bcrypt" names=bc.take()})
@@ -213,7 +223,7 @@ _plan(a *Asm,sm *tys.Sema,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan
    if im.err.len>0: return im
  use slots=vec.new<Slot>()
  if sm.externs.len>0:
-  im._bind(a,sm,p,&slots,link)
+  im._bind(a,sm.externs[..],sp,p,&slots,link)
   if im.err.len>0: return im
  im._layout() !_: {im.err="Windows import table exceeds 32-bit RVAs";return im}
  if slots.len>0||im.dlls[_BCRYPT].names.len>0||im.dlls[_WINSOCK].names.len>0: im._flatten(a,slots[..])
@@ -250,7 +260,8 @@ pkg Plan.emit(rva uint) Buf uses alloc:
 
 pkg emit(g *XGen,sm *tys.Sema,rt *RtOut,entry uint,
  link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses io alloc mem:
- use dlls=_plan(&g.a,sm,link,k32,bc,ws)
+ use scratch=pool.pool_new()
+ use dlls=_plan(&g.a,sm,&scratch,link,k32,bc,ws)
  if dlls.err.len>0: return X64Out{err=sm.ctx.sp.dup(dlls.err)}
  lay=pe.compute_layout(g.a.pos(),g.ro.len,0,rt.data_sz,&dlls) !_:
   return X64Out{err="x86_64-windows PE32+ layout overflow"}

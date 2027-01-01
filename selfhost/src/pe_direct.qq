@@ -3,6 +3,28 @@ import std/fs
 
 pkg struct Binding: name str,slot,dll uint,data,forwarded,ambiguous bool
 
+// Retain every possible DLL match from a directory or none of them.
+// Offsets survive buffer growth. An empty directory can be ready too.
+_CACHE_BYTES=1024*1024
+struct Group: start,end uint,ready bool
+pkg struct Search: hints,last uint,groups Vec<Group>,names Buf
+
+// ASCII case changes leave the low five bits unchanged. Sample the stem
+// away from shared prefixes and version suffixes, then compare full names.
+_hint(name str,n uint) uint:
+ a=name[n/3] as uint&31
+ b=name[2*n/3] as uint&31
+ 1<<((n^(a<<1)^b)&63)
+
+// Only later lookups use the names collected by the first one.
+pkg Search.want(id uint,stem str):
+ if last!=0: hints|=_hint(stem,stem.len)
+ last=id
+
+Search.close() uses alloc:
+ groups.close()
+ names.close()
+
 enum Match: wrong_machine,found,bad_image
 
 _scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc:
@@ -19,12 +41,16 @@ _scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc:
    .missing: {}
  .found
 
+pkg dll_suffix(name str) bool: name.len>=4&&str.eq_ignore_ascii(name[name.len-4..],".dll")
+
 _leaf(sp *pool.Pool,lib str) str uses alloc:
- if lib.len>=4&&str.eq_ignore_ascii(lib[lib.len-4..],".dll"): return lib
+ if dll_suffix(lib): return lib
  pool.join2(sp,lib,".dll")
 
 // Search by DLL filename. The PE image carries the base name, independently of this build-time path.
-pkg bind(sp *pool.Pool,dirs const []link_search.Directory,lib str,id uint,bindings []Binding) str uses io alloc mem:
+pkg Search.bind(sp *pool.Pool,dirs const []link_search.Directory,lib str,id uint,bindings []Binding) str uses io alloc mem:
+ // A final lookup can reuse a group but never needs to fill one.
+ if id==last: hints=0
  leaves str[1]=[_leaf(sp,lib)]
  _find(sp,dirs,leaves[..],id,bindings) !missing:
   return pool.join2(sp,"DLL not found in link search directories: ",leaves[0])
@@ -50,16 +76,27 @@ pkg check_catalog(sp *pool.Pool,inputs const *pkg_link.Direct,stem str,names con
   leaves.push(file)
  if !seen.has(leaf): leaves.push(leaf)
  if lower.as_str()!=leaf&&!seen.has(lower.as_str()): leaves.push(lower.as_str())
- problem=_find(sp,inputs.dirs[..],leaves[..],0,calls[..]) !missing: return ""
+ use search=Search{}
+ problem=search._find(sp,inputs.dirs[..],leaves[..],0,calls[..]) !missing: return ""
  if problem.len!=0: return problem
  for call in calls:
   msg=call.issue(sp)
   if msg.len!=0: return pool.join3(sp,leaf,": ",msg)
  ""
 
+_unique(found,name str) str!ambiguous:
+ if found.len!=0: fail ambiguous
+ name
+
 // A case-sensitive build host can miss a filename that the Windows loader
 // accepts. Check each directory before moving on to a later provider.
-_spelling(sp *pool.Pool,dir link_search.Directory,leaf str) str!ambiguous|io uses io alloc mem:
+Search._spelling(sp *pool.Pool,dir link_search.Directory,index uint,leaf str) str!ambiguous|io uses io alloc mem:
+ found=""
+ if index<groups.len&&groups[index].ready:
+  group=groups[index]
+  for name in str.split_by(names.as_str()[group.start..group.end],0):
+   if str.eq_ignore_ascii(name,leaf): found=_unique(found,name)?
+  return sp.dup(found)
  if fs.path_kind(dir.path)==fs.PK_MISSING: return ""
  use files=fs.list_dir(dir.path) !io {
   // Only application directories can follow a directory symlink.
@@ -67,23 +104,43 @@ _spelling(sp *pool.Pool,dir link_search.Directory,leaf str) str!ambiguous|io use
   use path=fs.real_path(dir.path)?
   fs.list_dir(path.as_str())?
  }
- found=""
+ // Bound the combined payload, including gaps in the directory index.
+ start=names.len
+ limit=0
+ if hints!=0&&index<_CACHE_BYTES/Group.size:
+  count=index+1
+  count max=groups.len
+  limit=_CACHE_BYTES-count*Group.size
+ keep=start<limit
+ want=_hint(leaf,leaf.len-4)
  for i..files.len():
   name=files.name(i)
-  if !str.eq_ignore_ascii(name,leaf): continue
-  if found.len!=0: fail ambiguous
-  found=sp.dup(name)
- found
+  if name.len<=4: continue
+  bit=_hint(name,name.len-4)
+  if bit==want&&str.eq_ignore_ascii(name,leaf): found=_unique(found,name)?
+  if !keep||(hints&bit)==0||!dll_suffix(name): continue
+  if name.len>=limit-names.len:
+   // A partial group could hide a second match. Leave it uncached.
+   names.truncate(start)
+   keep=false
+   continue
+  names.push(name)
+  names.push_byte(0)
+ if keep:
+  groups.grow_fill(index+1,Group{})
+  groups[index]=Group{=start end=names.len ready=true}
+ sp.dup(found)
 
-_find(sp *pool.Pool,dirs const []link_search.Directory,leaves const []str,id uint,
+Search._find(sp *pool.Pool,dirs const []link_search.Directory,leaves const []str,id uint,
  bindings []Binding) str!missing uses io alloc mem:
  wrong=""
- for dir in dirs:
+ for j..dirs.len:
+  dir=dirs[j]
   for i..leaves.len+1:
    file_name=""
    if i<leaves.len: file_name=leaves[i]
    else:
-    file_name=_spelling(sp,dir,leaves[0]) !ambiguous {
+    file_name=_spelling(sp,dir,j,leaves[0]) !ambiguous {
      return pool.join3(sp,dir.path,": multiple DLL filenames match ",leaves[0])
     } !io: return pool.join2(sp,dir.path,": cannot read DLL search directory")
     if file_name.len==0: break
