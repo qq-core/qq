@@ -165,7 +165,7 @@ f(x Item,y bool) uint: x.pint(y)
     (child / "warm.qq").write_text(restricted + "warm() uint: get().point()\n", encoding="utf-8")
     cases = (
         ("import std/str\nimport std/sync\n"
-         "send(ch *sync.Chan<str.Buf>, b str.Buf) bool uses alloc sync: ch.send(b.clone())\n", "clone", None),
+         "send(ch *sync.Chan<str.Buf>, b str.Buf) bool uses alloc sync: ch.send(b.cleer())\n", "cleer", None),
         (record + "f(x Item) uint: x.cloe()\n", "cloe", "clone"),
         (record + "f(x Item): x.clsoe()\n", "clsoe", "close"),
         (record + "f(x Item): x.cloe()\n", "cloe", None),

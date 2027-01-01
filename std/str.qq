@@ -203,6 +203,8 @@ buf_with_cap(cap uint) Buf uses alloc:
  Buf{=ptr=trust {alloc(cap)} cap}
 /// Returns an owned copy of `s` with no spare capacity.
 buf_from(s str) Buf uses alloc {b=buf_with_cap(s.len);b.push(s);b}
+/// Copies the live bytes into an independent buffer with no spare capacity.
+Buf.clone() Buf uses alloc: buf_from(as_str())
 /// Ensures room for `extra` more bytes without changing the length. Growth may move storage.
 Buf.reserve(extra uint) uses alloc:
  if extra>_U64_MAX-len: vec.oom()

@@ -391,6 +391,17 @@ test "formatting preserves byte boundaries when growing a buffer":
  b.clear()
  assert(write_f64(&b,1e20)&&b.as_str()=="1e20")
 
+test "Buf.clone copies only live bytes and keeps independent storage":
+ a=buf_with_cap(64)
+ a.push("x\0\xfftail")
+ a.truncate(3)
+ b=a.clone()
+ a.clear()
+ a.push("new")
+ assert(b.as_str()=="x\0\xff"&&b.cap==3)
+ b.push("!")
+ assert(b.as_str()=="x\0\xff!"&&a.as_str()=="new")
+
 struct _BufBox: buf Buf
 _BufBox.into_buf() Buf: buf.take()
 
