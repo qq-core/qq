@@ -334,9 +334,11 @@ def pooled(binary, tmp):
     print("HTTPS origin isolation, CA rotation, eviction, reuse, response framing and no retry passed", flush=True)
 
 
-def one_exchange(peer, verb, route, authority, keep=False):
+def one_exchange(peer, verb, route, authority, keep=False, large=False, reader=None):
+    from contextlib import nullcontext
+
     status, answer = (b"201 Created", b"created") if verb == b"POST" else (b"200 OK", b"verified")
-    with peer.makefile("rb") as src:
+    with nullcontext(reader) if reader is not None else peer.makefile("rb") as src:
         if src.readline(512).split() != [verb, route, b"HTTP/1.1"]:
             raise AssertionError("unexpected method or target")
         headers = {}
@@ -348,9 +350,11 @@ def one_exchange(peer, verb, route, authority, keep=False):
         if verb == b"POST":
             if headers.get(b"connection", b"").lower() != b"keep-alive":
                 raise AssertionError("missing keep-alive")
-            if headers.get(b"authorization") != b"Example local" or headers.get(b"content-length") != b"5":
+            body = bytes(i % 251 for i in range(65537)) if large else b"hello"
+            if (headers.get(b"authorization") != b"Example local"
+                    or headers.get(b"content-length") != str(len(body)).encode()):
                 raise AssertionError("incorrect POST headers")
-            if src.read(5) != b"hello":
+            if src.read(len(body)) != body:
                 raise AssertionError("incorrect POST body")
             tail = b"Connection: keep-alive\r\n"
         else:
@@ -393,8 +397,9 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
                         if expected == "optional" and peer.getpeercert(binary_form=True) is not None:
                             raise AssertionError("the client should send an empty certificate list")
                         authority = f"{host}:{port}".encode()
-                        one_exchange(peer, b"POST", b"/upload", authority)
-                        one_exchange(peer, b"GET", b"/status", authority)
+                        with peer.makefile("rb") as src:
+                            one_exchange(peer, b"POST", b"/upload", authority, large=mode == "connected", reader=src)
+                            one_exchange(peer, b"GET", b"/status", authority, reader=src)
             if child.wait(timeout=8) or names != expected_sni * (2 if group == "P-256" else 1):
                 raise AssertionError(f"unexpected SNI {names!r} or client status {child.returncode}")
         finally:
