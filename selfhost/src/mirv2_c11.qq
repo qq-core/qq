@@ -124,9 +124,7 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
  for i..m.code.len:
   v=&m.code[i]
   if v.ty>types.F64&&v.ty!=types.ERROR_TAG: return false
-  if !_location(v.loc,files)||!_supported_inst(sm,m,table,v,layouts,required): return false
-  // C emits the portable high product helper only for a reachable builtin.
-  if v.op==ir.UMULH&&!g.usage.builtins[tys.BI_UMULH]: return false
+  if !_location(v.loc,files)||!_supported_inst(g,m,table,v,layouts,required): return false
   if v.op==ir.CALL&&!_range_types(g,m,m.calls[v.x]): return false
  for b in m.blocks:
   t=b.term
@@ -137,10 +135,21 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.OPT_BRANCH,ir.SWITCH): return false
  true
 
-_supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,v const *ir.Inst,
+_word_builtin(op,ty byte) uint:
+ match op:
+  ir.POPCNT: tys.BI_POPCNT
+  ir.CLZ: tys.BI_CLZ
+  ir.CTZ: tys.BI_CTZ
+  ir.BSWAP: if ty==types.U32: tys.BI_BSWAP32 else: tys.BI_BSWAP64
+  _: tys.BI_UMULH
+
+_supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,v const *ir.Inst,
  layouts ?const *Storage,required *Vec<bool>) bool uses alloc:
+ sm const *tys.Sema=g.sm
  match v.op:
-  ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.UMULH,ir.DIV,ir.REM: true
+  ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
+  // C emits a helper only when its source builtin is reachable.
+  ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP,ir.UMULH: g.usage.builtins[_word_builtin(v.op,v.ty)]
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
@@ -220,12 +229,14 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
   ir.SUB: arithmetic(g,v.ty,id,v.x,v.y,'-')
   ir.MUL: arithmetic(g,v.ty,id,v.x,v.y,'*')
-  ir.UMULH:
+  ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP,ir.UMULH:
    decl(g,v.ty,id)
-   w(g,"=qq_umulh(")
+   wb(g,'=')
+   w(g,cbi.word_call(_word_builtin(v.op,v.ty)))
    name(g,v.x)
-   wb(g,',')
-   name(g,v.y)
+   if v.op==ir.UMULH:
+    wb(g,',')
+    name(g,v.y)
    w(g,");\n")
   ir.DIV:
    if types.floating(v.ty): arithmetic(g,v.ty,id,v.x,v.y,'/') else: divide(g,v,id)
