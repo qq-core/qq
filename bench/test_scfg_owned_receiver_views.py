@@ -2,12 +2,14 @@
 """An owning return can still refer to storage in the method receiver."""
 
 import argparse
+import json
 from collections import Counter
 from pathlib import Path
 import tempfile
 
 from scfg_test_args import matching_results, parse_compilers
 from test_scfg_cutover_gate import ROOT, check
+from test_scfg_named_local_view import REPAIR
 
 
 def cases():
@@ -374,7 +376,12 @@ def main():
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
             results = [check(binary, path) for binary in compilers]
-            local, other, _ = results[0]
+            local, other, rows = results[0]
+            if name == "payload":
+                encoded, = rows.elements()
+                message = "use of 'item' invalidated by mutation of 'pool'" + REPAIR
+                if json.loads(encoded)["msg"] != message:
+                    raise AssertionError(encoded)
             expected = Counter([site] if site else [])
             if matching_results(results) and local == expected and not other:
                 passed += 1
