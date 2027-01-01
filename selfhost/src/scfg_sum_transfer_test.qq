@@ -2,7 +2,9 @@ import ast
 import chk
 import lex
 import prs
+import scfg_capture
 import scfg_ir
+import scfg_state
 import scfg_lower
 import scfg_lower_util
 import scfg_sum
@@ -11,7 +13,7 @@ import scfg_sum_cleanup
 import scfg_sum_close
 import scfg_sum_path.*
 import std/vec
-import tys: Sema
+import tys: FnInfo,Sema
 
 test "a guard that ran cleanup has no pending function exit":
  src=r"struct Item: n uint
@@ -70,6 +72,26 @@ _scan(sm *Sema) uses alloc mem:
   assert(w.cur.close_p==expected)
   assert(w.cur.must_close==(if f.name=="earlier": 0 else: expected))
  assert(seen==3)
+
+test "field projection preserves a missing place":
+ assert(scfg_ir.compose_field_key(ast.NO,0)==ast.NO)
+
+test "a closure operation cannot spill into the projection bits":
+ use st=scfg_state.state_new()
+ st.current_op=(1<<24)-1
+ scfg_capture.bind(&st,scfg_ir.SC_ROOT_LOCAL<<56,scfg_ir.ScfgSpan{})
+ assert(!st.saturated&&st.deps.len==1)
+ st.current_op++
+ scfg_capture.bind(&st,scfg_ir.SC_ROOT_LOCAL<<56,scfg_ir.ScfgSpan{})
+ assert(st.saturated&&st.deps.len==1)
+
+test "parameters end before the first hidden capture":
+ f=FnInfo{par_n=scfg_ir.SC_CAPTURE_BASE-1 cap_n=scfg_ir.SC_ROOT_LIMIT-scfg_ir.SC_CAPTURE_BASE nlocals=scfg_ir.SC_ROOT_LIMIT}
+ assert(scfg_ir.root_slots_fit(&f))
+ f.par_n++
+ assert(!scfg_ir.root_slots_fit(&f))
+ f.par_n--;f.cap_n++
+ assert(!scfg_ir.root_slots_fit(&f))
 
 test "oversized roots stop lowering and preserve conservative summary rows":
  src="main() int: 0"

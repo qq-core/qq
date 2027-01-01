@@ -3,10 +3,7 @@
 import argparse
 from collections import Counter
 from itertools import chain
-import json
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 
 if __package__:
@@ -107,18 +104,6 @@ later(x,y,z *Item,flag,skip bool) {result}:
                 expected.append(("E123", last - 1, 4))
             expected.append(("E123", last, 2))
         yield "binding_" + name, text, expected
-
-
-def check_transfer(binary):
-    # A second close of the same formal can leave the caller mask unchanged.
-    path = ROOT / "selfhost/src/scfg_sum_transfer_test.qq"
-    result = subprocess.run(
-        [binary, "test", "-t", "interp", "--no-cache", "--json", path],
-        cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
-    )
-    report = json.loads(result.stdout)
-    if result.returncode or (report.get("total"), report.get("passed")) != (2, 2):
-        raise AssertionError(("guard cleanup transfer", report, result.stderr))
 
 
 def fieldless_cases():
@@ -234,7 +219,6 @@ HELPER_SITES = {
 
 def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
-    check_transfer(binaries[-1])
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     passed = 0

@@ -305,15 +305,15 @@ struct Wrapper: table *Table, count uint
     yield "copied_pointer_close", types + close + read + write + " w.table.close()\n cached.stable\n", [("E130", 9, 2)]
 
 
-def check_missing_place(binary):
-    source = ROOT / "selfhost/src/scfg_ir_codec_test.qq"
+def check_ir_and_transfer(binary):
+    source = ROOT / "selfhost/src/scfg_sum_transfer_test.qq"
     process = subprocess.run(
         [binary, "test", "-t", "interp", "--no-cache", "--json", source],
         cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
     )
     report = json.loads(process.stdout)
-    if process.returncode or (report.get("total"), report.get("passed")) != (3, 3):
-        raise AssertionError((binary, "missing-place projection test failed", report, process.stderr))
+    if process.returncode or (report.get("total"), report.get("passed")) != (5, 5):
+        raise AssertionError((binary, "SCFG slot and transfer tests failed", report, process.stderr))
 
 
 def main():
@@ -325,7 +325,7 @@ def main():
     if compilers[0].samefile(compilers[1]):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     for binary in compilers:
-        check_missing_place(binary)
+        check_ir_and_transfer(binary)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_scalar_fields_", dir=ROOT / "target") as folder:
