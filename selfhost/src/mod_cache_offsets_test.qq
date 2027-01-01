@@ -137,6 +137,28 @@ Trial.close() uses alloc mem:
  drop_val(&base)
  live.close()
 
+test "replaying a wider integer moves both copies of a call with a default":
+ use sp=pool_new()
+ tail="\nadd(a,b uint,c uint=0) uint: a+b+c\nstep(n uint) uint: add(n, 4)\n"
+ use ctx=ctx_new()
+ _parse(&ctx,join2(&sp,"pick(i uint) uint: i&1",tail))
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.call_offsets(join2(&sp,"pick(i uint) uint: i&11",tail))
+
+Trial.call_offsets(edited str) uses io alloc mem:
+ live.sm.ctx.begin_rewrites()
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ live.sm.ctx.end_rewrites()
+ assert(live.sm.ctx.errs==0&&live.sm.ctx.cargs.len==5&&live.sm.ctx.cargs[4].is_def)
+ live.capture(&base,1)
+ live.sm.ctx.swap_rewrites(true)
+ old=live.sm.ctx.cargs[0].next
+ assert(old!=0&&live.sm.ctx.cargs[2].next==old)
+ assert(live.apply_loaded(&base,0,edited))
+ assert(live.sm.ctx.cargs[0].next==old+1&&live.sm.ctx.cargs[2].next==old+1)
+ live.revert()
+ assert(live.sm.ctx.cargs[0].next==old&&live.sm.ctx.cargs[2].next==old)
+
 Trial.run(edited str,next Pat,after word) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
  assert(live.sm.ctx.errs==0)

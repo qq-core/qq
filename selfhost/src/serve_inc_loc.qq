@@ -159,6 +159,12 @@ _patch_expr_text(live *serve_inc.Live,ea,eb uint):
  xp=&live.sm.ctx.exprs[ea]
  xp.s=live.tmp.exprs[eb].s
 
+_arg_next(live *serve_inc.Live,idx uint,next word) uses alloc:
+ old=live.sm.ctx.cargs[idx].next
+ if old==next: return
+ live.loc_undo.arg_next.push(ArgNextUndo{idx next=old})
+ live.sm.ctx.cargs[idx].next=next
+
 patch_expr(live *serve_inc.Live,ea,eb uint) uses alloc mem:
  if ea==NO||eb==NO: return
  x=live.sm.ctx.exprs[ea];y=live.tmp.exprs[eb]
@@ -178,9 +184,7 @@ patch_expr(live *serve_inc.Live,ea,eb uint) uses alloc mem:
    patch_expr(live,x.a,y.a)
    for i..x.ival:
     ca=live.sm.ctx.cargs[x.d+i];cb=live.tmp.cargs[y.d+i]
-    if ca.next!=cb.next:
-     live.loc_undo.arg_next.push(ArgNextUndo{idx=x.d+i next=ca.next})
-     live.sm.ctx.cargs[x.d+i].next=cb.next
+    _arg_next(live,x.d+i,cb.next)
     patch_expr(live,ca.val,cb.val)
   EK_STRUCT:
    for i..x.c:
@@ -400,6 +404,19 @@ patch_mod_locs(live *serve_inc.Live,fi uint,changed_decl const *Vec<byte>) bool 
      live.loc_undo.glob_pos.push(GlobPosUndo{kind=2 idx=iid line=il col=ic})
      live.sm.ifaces[iid].line=da.line
      live.sm.ifaces[iid].col=da.col
+ // Adding defaults copies the explicit arguments. Keep the checked
+ // and parsed calls at the same offsets through replay and undo.
+ if live.loc_undo.arg_next.len!=0:
+  ctx=live.sm.ctx
+  for call in ctx.saved_exprs:
+   if call.kind!=EK_CALL: continue
+   src=&ctx.exprs[call.id]
+   if src.file!=fi||src.kind!=EK_CALL||src.d==call.d: continue
+   if call.ival<=src.ival||!ctx.cargs[call.d+src.ival].is_def: continue
+   for j..src.ival:
+    arg=ctx.cargs[src.d+j]
+    if arg.val!=ctx.cargs[call.d+j].val: return false
+    _arg_next(live,call.d+j,arg.next)
  true
 
 // Source nodes have a partner in the fresh parse. Specializations,
