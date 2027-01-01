@@ -3,7 +3,10 @@
 from collections import Counter
 import json
 
-from test_diag_display_columns import run
+if __package__:
+    from .test_diag_display_columns import run
+else:
+    from test_diag_display_columns import run
 
 ALIAS_FALLBACK = "use separate storage, or finish the mutation before borrowing the value"
 ALIAS = "use separate storage for the two operands, or copy the data you need before the mutable borrow"

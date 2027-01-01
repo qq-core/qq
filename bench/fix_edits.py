@@ -9,8 +9,10 @@ import tempfile
 from pathlib import Path
 
 if __package__:
+    from .diag_ownership_help import COPY
     from .fix_suggestions import SUGGESTIONS
 else:
+    from diag_ownership_help import COPY
     from fix_suggestions import SUGGESTIONS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,8 +155,9 @@ def check(qq, stage0, wd):
             raise AssertionError(err)
         compact = run(q, 1, "--compact")
         suffix = f" (mutation at 4:{change}) (binding at 3:{binding}) (borrow at 3:{borrow})"
-        if compact.rstrip() != f"p.qq:5:{col} E130 {err['msg']}{suffix}".encode():
-            raise AssertionError(compact)
+        expected = f"p.qq:5:{col} E130 {err['msg']} (help: {COPY}){suffix}".encode()
+        if err.get("help") != COPY or compact.rstrip() != expected:
+            raise AssertionError((err, compact))
         if q == stage0:
             assert json.loads(run(q, 1, "--jsonl")) == err
 
