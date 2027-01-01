@@ -211,8 +211,8 @@ test "the last read can keep a counter in place only with a free suffix":
   assert((p.home_at(step,step)==p.home_at(b,b))!=busy)
   assert(repeat.count==(busy as uint))
 
-// The first result still needs a copy. The second can stay in the
-// second register for a commutative update or a shift of that word.
+// With a late add, exchanging the two results keeps both updates in
+// place only when the earlier operation can use either operand.
 test "a shift can reuse a dying word but cannot reverse the count and word":
  for op in [ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,SUB,SHL,SHR]:
   for mode..4:
@@ -251,9 +251,10 @@ test "a shift can reuse a dying word but cannot reverse the count and word":
    assert(p.valid(&m,file)&&p.words==0)
    use transfers=prepare(&p)
    repeat=transfers.edge(&m,&p,body,0) else: trap()
-   reuse=(word_first||!(op in SUB,SHL,SHR))&&!busy
+   reuse=word_first&&!busy||!(op in SUB,SHL,SHR)
    assert((p.home_at(y,y)==p.home_at(b+1,b+1))==reuse)
    if !busy: assert(repeat.count==(if reuse: 1 else: 2))
+   elif reuse: assert(repeat.count==0&&!transfers.needs_temp)
 
 // The jump duplicates the XOR result. If the shift claims its register
 // before the retry, the header needs two more copies on each iteration.

@@ -1,0 +1,193 @@
+/// Exchange two register names on a connected set of live ranges.
+import ir.*
+import regalloc: Plan
+import liveness: Lifetime
+import edge_transfer: BANK_SIZE,STACK_BASE
+import std/vec
+
+_root(parent []uint,id uint) uint:
+ while parent[id]!=id:
+  parent[id]=parent[parent[id]]
+  id=parent[id]
+ id
+
+_join(parent []uint,a,b uint):
+ x=parent[a]
+ y=parent[b]
+ if x==y: return
+ if x!=a: x=_root(parent,x)
+ if y!=b: y=_root(parent,y)
+ if x<y: parent[x]=y
+ elif x>y: parent[y]=x
+
+struct Range: reg,end uint,fixed,split bool
+struct Pair: x,y uint
+struct Boundary: left,right,last_left,last_right uint
+
+// Register rows are shared by all exchanges. A split ends register
+// occupancy at the save, even when the frame word is read later.
+_ranges(m const *Mir,p const *Plan,life const []Lifetime,rows []Range):
+ for source..m.blocks.len:
+  b=&m.blocks[source]
+  fixed=false
+  for id in b.first..b.end:
+   op=m.code[id].op
+   if op in SHL,SHR,UMULH,DIV,REM: fixed=true
+   a=&p.assignments[id]
+   reg=if a.initial.kind==.absent: STACK_BASE+1 else: STACK_BASE
+   if a.initial.kind==.gp: reg=a.initial.index
+   elif a.initial.kind==.fp: reg=BANK_SIZE+a.initial.index
+   last=life[id].last
+   pin=source==0&&id<b.first+b.params||life[id].first_call!=0||op in CALL,CALL_INDIRECT,VIEW_CALL,OWNER_DROP
+   if last<b.end&&(m.code[last].op in CALL,CALL_INDIRECT,VIEW_CALL,OWNER_DROP): pin=true
+   if (b.term.kind in RET,RET_ERROR,RET_VIEW,RET_ELEMENT)&&id==b.term.value: pin=true
+   rows[id]=Range{=reg end=if a.split==0: last else: a.split fixed=pin split=a.split!=0}
+  if fixed:
+   for id in b.first..b.end: rows[id].fixed=true
+
+// When both operands are the chosen registers, their overlapping ranges
+// already move together. A commutative result can reuse either input.
+Pair.either(m const *Mir,ranges const []Range,id uint) bool:
+ v=&m.code[id]
+ if x>=BANK_SIZE||!(v.op in ADD,MUL,BIT_AND,BIT_OR,BIT_XOR)||m.code[v.y].op==LIT: return false
+ a=ranges[v.x]
+ b=ranges[v.y]
+ if a.end<id||b.end<id: return false
+ (a.reg==x&&b.reg==y)||(a.reg==y&&b.reg==x)
+
+// Only the latest definition in each register can still be live. An
+// overlap forces both values to move together. When an input dies at
+// an instruction keep its tie to the result in the same register too.
+Pair.collect(m const *Mir,ranges const []Range,parent []uint,ends []Boundary):
+ pin=ranges.len
+ parent[pin]=pin
+ parent[pin+1]=pin+1
+ for source..m.blocks.len:
+  left=pin
+  right=pin
+  side=Boundary{left=pin right=pin last_left=pin last_right=pin}
+  b=&m.blocks[source]
+  for id in b.first..b.end:
+   row=&ranges[id]
+   if row.reg!=x&&row.reg!=y: continue
+   parent[id]=if row.fixed: pin else: id
+   if left!=pin:
+    last=ranges[left].end
+    if last>id||last==id&&!ranges[left].split&&row.reg==x&&!either(m,ranges,id): _join(parent,id,left)
+   if right!=pin:
+    last=ranges[right].end
+    if last>id||last==id&&!ranges[right].split&&row.reg==y&&!either(m,ranges,id): _join(parent,id,right)
+   if row.reg==x:
+    left=id
+    if id<b.first+b.params: side.left=id
+    if row.end==b.end: side.last_left=id
+   else:
+    right=id
+    if id<b.first+b.params: side.right=id
+    if row.end==b.end: side.last_right=id
+  ends[source]=side
+
+pkg struct Arc: source uint,edge Edge,out,into,cost,stop uint,repeated bool
+struct Gain: from,to uint,internal bool
+
+// All live inputs on one side of an edge overlap, so each side has
+// at most one group for this pair. Renaming both sides preserves cost.
+_score(m const *Mir,ranges const []Range,edges const []Arc,ends const []Boundary,
+ parent []uint,gains *Vec<Gain>) uses alloc:
+ gains.clear()
+ pin=ranges.len
+ for i..edges.len:
+  e=&edges[i].edge
+  src=&ends[edges[i].source]
+  if src.last_left==pin&&src.last_right==pin: continue
+  dst=&ends[e.target]
+  if dst.left==pin&&dst.right==pin: continue
+  first=m.blocks[e.target].first
+  a=pin
+  z=pin
+  // A register can hold just one live parameter. Look up these two
+  // inputs directly, preserving any identity before considering gains.
+  if dst.left!=pin:
+   id=m.args[e.first+(dst.left-first)]
+   if id==src.last_left:
+    _join(parent,id,dst.left)
+    continue
+   if id==src.last_right:
+    a=id
+    z=dst.left
+  if dst.right!=pin:
+   id=m.args[e.first+(dst.right-first)]
+   if id==src.last_right:
+    _join(parent,id,dst.right)
+    continue
+   if id==src.last_left:
+    a=id
+    z=dst.right
+  // Exchanging targets contracts an x -> y copy into an identity.
+  // A chain into x now goes directly to y. No new cycle can form.
+  if a!=pin:
+   if !ranges[a].fixed||!ranges[z].fixed: gains.push(Gain{from=a to=z internal=edges[i].repeated})
+  else:
+   // A path through other registers or the frame could close a cycle.
+   for k,arg in m.args[e.first..e.first+e.count]:
+    if (arg==src.last_left||arg==src.last_right)&&ranges[first+k].reg<=STACK_BASE:
+     _join(parent,arg,if dst.left!=pin: dst.left else: dst.right)
+     break
+
+// Two extra roots denote the fixed and exchanged sets. First keep
+// every expensive edge aligned. Then satisfy compatible preferences,
+// starting with edges that can run more than once per call.
+Pair.apply(ranges []Range,parent []uint,gains const []Gain) bool:
+ pin=ranges.len
+ flip=pin+1
+ changed=false
+ for internal in [true,false]:
+  for g in gains:
+   if internal!=g.internal: continue
+   a=_root(parent,g.from)
+   b=_root(parent,g.to)
+   if a==b||a==flip||b==flip: continue
+   if b==pin: parent[a]=flip
+   else:
+    parent[a]=pin
+    parent[b]=flip
+   changed=true
+ if !changed: return false
+ // Links point to larger IDs. Flatten them in one backwards walk.
+ id=pin
+ while id!=0:
+  id-=1
+  if ranges[id].reg!=x&&ranges[id].reg!=y: continue
+  parent[id]=parent[parent[id]]
+  if parent[id]==flip: ranges[id].reg^=x^y
+ true
+
+/// Consider each register pair once across the whole graph. Implicit
+/// edge results are excluded by align.
+pkg improve(m const *Mir,p *Plan,life const []Lifetime,groups []uint,edges const []Arc) bool uses alloc:
+ tried uint[STACK_BASE]
+ use gains=vec.with_cap<Gain>(edges.len)
+ use ranges=vec.filled(m.code.len,Range{})
+ use ends=vec.filled(m.blocks.len,Boundary{})
+ _ranges(m,p,life,ranges[..])
+ changed=false
+ for i..edges.len:
+  e=&edges[i].edge
+  first=m.blocks[e.target].first
+  for k,arg in m.args[e.first..e.first+e.count]:
+   src=&ranges[arg]
+   x=src.reg
+   y=ranges[first+k].reg
+   if x==y||x>=STACK_BASE||y>=STACK_BASE||(x^y)>=BANK_SIZE||src.split: continue
+   bit=(1 as uint)<<(y%BANK_SIZE)
+   if tried[x]&bit!=0: continue
+   tried[x]|=bit
+   tried[y]|=(1 as uint)<<(x%BANK_SIZE)
+   pair=Pair{=x =y}
+   pair.collect(m,ranges[..],groups,ends[..])
+   _score(m,ranges[..],edges,ends[..],groups,&gains)
+   if pair.apply(ranges[..],groups,gains[..]): changed=true
+ if changed:
+  for id,r in ranges:
+   if r.reg<STACK_BASE: p.assignments[id].initial.index=r.reg%BANK_SIZE
+ changed

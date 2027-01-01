@@ -1,0 +1,81 @@
+import ir.*
+import types.*
+import regalloc: Bank,RegisterFile,Plan,scalar_homes
+import edge_transfer: prepare
+import signatures
+import verify
+
+_no_copies(m const *Mir,p const *Plan) uses alloc panic:
+ use moves=prepare(p)
+ for i,b in m.blocks:
+  for j..successor_count(b.term):
+   span=moves.edge(m,p,i,j) else: trap()
+   assert(span.count==0)
+
+// The two live results occupy one another's loop inputs. Moving just
+// one result would overwrite the other before the branch.
+test "a self-edge can exchange two live results without a temporary":
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64,U64])
+ start=m.edge(1,[0,1,2,3])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ header=m.start([U64,U64,U64,U64])
+ u=m.add(Inst{op=ADD ty=U64 x=h y=h+1})
+ w=m.add(Inst{op=BIT_XOR ty=U64 x=h+2 y=u})
+ v=m.add(Inst{op=ADD ty=U64 x=u y=w})
+ c=m.add(Inst{op=LT ty=BOOL x=u y=h+3})
+ again=m.edge(header,[u,v,w,h+3])
+ done=m.edge(2,[u])
+ m.finish(header,Term{kind=BRANCH value=c yes=again no=done})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=0x8000_0000_0010_0027}}
+ use plan=scalar_homes(&m,file) else: trap()
+ assert(plan.valid(&m,file)&&plan.words==0)
+ assert(plan.home_at(w,w)==plan.home_at(h+2,w))
+ _no_copies(&m,&plan)
+
+// The direct arms fix both join parameters. The first XOR can use
+// either dying operand. The second reads two spill words after the
+// call, so the original registers are free despite their later uses.
+test "independent joins can use the same exchange on both sides of a call":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,BOOL,BOOL],U64)
+ table.define(1,[],VOID)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL,BOOL])
+ yes=m.edge(1,[0,1,2])
+ no=m.edge(2,[0,1,2])
+ m.finish(entry,Term{kind=BRANCH value=3 =yes =no})
+ l=m.code.len
+ left=m.start([U64,U64,BOOL])
+ t=m.add(Inst{op=BIT_XOR ty=U64 x=l y=l+1})
+ s=m.add(Inst{op=ADD ty=U64 x=t y=t})
+ meet=m.edge(2,[s,t,l+2])
+ m.finish(left,Term{kind=JUMP yes=meet})
+ j=m.code.len
+ join=m.start([U64,U64,BOOL])
+ run=m.edge(3,[j,j+1])
+ skip=m.edge(4,[j,j+1])
+ m.finish(join,Term{kind=BRANCH value=j+2 yes=run no=skip})
+ r=m.code.len
+ right=m.start([U64,U64])
+ site=m.call(1,VOID,[],SourceLoc{line=1 col=1})
+ u=m.add(Inst{op=BIT_XOR ty=U64 x=r y=r+1})
+ v=m.add(Inst{op=ADD ty=U64 x=u y=u})
+ end=m.edge(4,[v,u])
+ m.finish(right,Term{kind=JUMP yes=end})
+ h=m.code.len
+ exit=m.start([U64,U64])
+ value=m.add(Inst{op=SUB ty=U64 x=h y=h+1})
+ m.finish(exit,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,0)==none)
+ file=RegisterFile{gp=Bank{regs=15}}
+ use plan=scalar_homes(&m,file) else: trap()
+ assert(plan.valid(&m,file)&&plan.words==2&&plan.saves.len==2)
+ for k..2:
+  assert(plan.home_at(r+k,site).kind==.stack)
+  assert(plan.home_at(r+k,r+k)==plan.home_at(k,k))
+ _no_copies(&m,&plan)
