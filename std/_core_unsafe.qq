@@ -2,9 +2,10 @@ import std/cell
 import std/mem
 
 // Live-slot permutations never run user code with an element missing.
-// Both references are bounds checked before the first move.
+// Both indices must be in bounds, even when there are no bytes to move.
 pkg swap_at<T>(s []T,i,j uint):
- if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn":
+ if T.size==0 {_=&s[i];_=&s[j]}
+ elif T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn":
   a=s[i]
   if i==j: return
   b=s[j];s[i]=b;s[j]=a
@@ -14,8 +15,7 @@ pkg swap_at<T>(s []T,i,j uint):
   b=s[j];s[j]=a;s[i]=b
  else:
   a=&s[i];b=&s[j]
-  if i==j||T.size==0: return
-  trust {v=load(a);store(a,load(b));*b=v}
+  if i!=j: trust {v=load(a);store(a,load(b));*b=v}
 
 // The caller supplies an initialized, writable T. Uninit<T> has the same layout.
 // No destructor or callback can run between moving the old value and writing the new one.
@@ -48,17 +48,20 @@ pkg swap<T>(a,b *T):
 // Move the last slot to the front. The caller checked the slice range.
 // The overlapping copy shifts each remaining live slot one place right.
 pkg rotate_right<T>(s []T):
- if s.len<2||T.size==0: return
- last=s.len-1
- trust {v=load(&s[last]);memcpy(&s[1],&s[0],last*T.size);store(&s[0],v)}
+ if T.size!=0&&s.len>=2:
+  last=s.len-1
+  first=&s[0]
+  trust {v=load(&s[last]);memcpy(&s[1],first,last*T.size);store(first,v)}
 
 // Move the first live slot to the end and shift the remaining slots left.
 pkg rotate_left<T>(s []T):
- if s.len<2||T.size==0: return
- last=s.len-1
- trust {v=load(&s[0]);memcpy(&s[0],&s[1],last*T.size);store(&s[last],v)}
+ if T.size!=0&&s.len>=2:
+  last=s.len-1
+  first=&s[0];end=&s[last]
+  trust {v=load(first);memcpy(first,&s[1],last*T.size);store(end,v)}
 
 // The mirrored indices stay in separate halves of the same live slice.
+// Return before the loop for empty layouts and specialize the raw moves only for stored values.
 pkg reverse<T>(s []T):
  if T.size==0: return
  if s.len<=1: return
@@ -66,7 +69,7 @@ pkg reverse<T>(s []T):
  while i<j:
   if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close):
    t=s[i];s[i]=s[j];s[j]=t
-  else: trust {a=s.ptr+i*T.size;b=s.ptr+j*T.size;t=load(a);store(a,load(b));*b=t}
+  elif T.size!=0: trust {a=s.ptr+i*T.size;b=s.ptr+j*T.size;t=load(a);store(a,load(b));*b=t}
   i++;j--
 
 // The buffer has len <= cap and writable storage for cap bytes. The first len bytes are initialized.

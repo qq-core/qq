@@ -63,6 +63,15 @@ _check_capacity(overflow bool) uses alloc state:
  v.close()
  assert(retired==before+1)
 
+_permute_empty() uses state:
+ z=[EmptyOwner{},EmptyOwner{},EmptyOwner{}]
+ slot.swap_at(z,0,2)
+ slot.swap_at(z,1,1)
+ slot.rotate_right(z)
+ slot.rotate_left(z)
+ slot.reverse(z)
+ assert(retired==0)
+
 main() uses io alloc mem panic state sync:
  z Zero[3]
  if args_len()>1:
@@ -71,7 +80,12 @@ main() uses io alloc mem panic state sync:
   elif arg(1)=="right": slot.swap_at(x,0,3)
   elif arg(1)=="equal": slot.swap_at(x,3,3)
   elif arg(1)=="empty": slot.swap_at(x[..0],0,0)
-  elif arg(1)=="zero": slot.swap_at(z,0,3)
+  elif arg(1)=="owner-equal":
+   owners Owner[1]
+   slot.swap_at(owners,1,1)
+  elif arg(1)=="zero-left": slot.swap_at(z,3,0)
+  elif arg(1)=="zero-right": slot.swap_at(z,0,3)
+  elif arg(1)=="zero-equal": slot.swap_at(z,3,3)
   elif arg(1)=="replace": ownership_exchange.out_of_bounds()
   elif arg(1)=="capacity": _check_capacity(true)
   elif arg(1)=="enum-left"||arg(1)=="enum-right"||arg(1)=="enum-equal":
@@ -82,9 +96,9 @@ main() uses io alloc mem panic state sync:
  ownership_exchange.check()
  _check_cstr()
  _check_wipe()
- slot.swap_at(z,0,2)
- slot.rotate_right(z)
- slot.reverse(z)
+ _permute_empty()
+ assert(retired==3)
+ retired=0
  assert(Owner.size==33&&Zero.size==0&&EmptyOwner.size==0&&EmptyOwner.align==uint.align)
  unbacked=slot.storage<EmptyOwner>(7)
  assert((slot.storage<EmptyOwner>(0) as uint)==0&&(unbacked as uint)==EmptyOwner.align)
@@ -106,6 +120,8 @@ main() uses io alloc mem panic state sync:
    slot.rotate_right(v[lo..hi])
    emit(v[..])
    slot.reverse(v[lo..hi])
+   emit(v[..])
+   slot.rotate_left(v[lo..hi])
    emit(v[..])
  v.close()
  for i..WIDTH: assert(drops[i]==1)
@@ -134,6 +150,8 @@ RETAIN = "import std/vec\nselect(v *vec.Vec<str>): v.retain(|p|(*p).len!=0)\n"
 PLAIN_SLOTS = """import std/mem;import std/opt
 import _core_unsafe as core
 struct Done:
+struct Marker: _align uint[0]
+Marker.close() {}
 inc(x uint) uint: x+1
 twice(x uint) uint: x*2
 main() uses panic:
@@ -146,6 +164,11 @@ main() uses panic:
  core.swap_at(v,0,1)
  core.reverse(v)
  assert(v[0](5)==10&&v[1](5)==10&&v[2](5)==6)
+ z=[Marker{},Marker{},Marker{}]
+ core.swap_at(z,0,2)
+ core.rotate_right(z)
+ core.rotate_left(z)
+ core.reverse(z)
  done ?Done=none
  assert(opt.replace(&done,Done{})==none&&opt.take(&done)!=none&&done==none)
 """
@@ -319,7 +342,8 @@ main() uses io:
 SANITIZER_FLAGS = ("-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
-INVALID = ("left", "right", "equal", "empty", "zero", "replace", "enum-left", "enum-right", "enum-equal")
+INVALID = ("left", "right", "equal", "empty", "replace", "owner-equal",
+           "zero-left", "zero-right", "zero-equal", "enum-left", "enum-right", "enum-equal")
 TRAP = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (0x[0-9a-f]{1,2}|[1-9][0-9]?)\b")
 
 
@@ -335,6 +359,9 @@ def model():
             owners[lo:hi] = part[-1:] + part[:-1]
             yield "".join(owners)
             owners[lo:hi] = reversed(owners[lo:hi])
+            yield "".join(owners)
+            part = owners[lo:hi]
+            owners[lo:hi] = part[1:] + part[:1]
             yield "".join(owners)
 
 
