@@ -86,12 +86,8 @@ TcpStream.set_nonblock(nb bool)!net uses net:
  tcp.set_nonblock(fd,open,nb)?
  nonblock=nb
 
-// The three single-element arrays stay live for the entire poll.
 pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
- fds int[1]=[fd];ev uint[1]=[events];rev uint[1]=[0]
- r=trust {poll_fds(fds.ptr,ev.ptr,rev.ptr,1,_clamp_ms(timeout_ms))}
- r>=0 else net
- if r==0: 0 else: rev[0]
+ reactor.poll_one(fd,events,_clamp_ms(timeout_ms))?
 
 /// Returns the stream event mask or zero on timeout.
 /// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.

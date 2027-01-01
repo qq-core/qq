@@ -306,7 +306,9 @@ Queue._dispatch(word uint) uint:
  if id==0||id>_groups.len: return 0
  group=_groups[id-1]
  if !group.armed||group.tag!=tag: return 0
- p=group.first;bits=word&15
+ _deliver(group.first,word&15)
+
+Queue._deliver(p,bits uint) uint:
  status=1;n=_count
  while p!=0:
   i=p-1;p=_links[i].next
@@ -322,6 +324,13 @@ Queue._dispatch(word uint) uint:
   status=2
  _count=n
  status
+
+// The three single-element arrays stay live for the entire poll.
+pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
+ fds int[1]=[fd];ev uint[1]=[events];rev uint[1]=[0]
+ r=trust {poll_fds(fds.ptr,ev.ptr,rev.ptr,1,timeout_ms)}
+ r>=0 else net
+ if r==0: 0 else: rev[0]
 
 Queue._poll_add(fd int,events uint) uses alloc:
  _fds.push(fd);_masks.push(events);_results.push(0)
@@ -452,8 +461,19 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  if _signal_fd<0:
   fd=signal_wait_fd()
   if fd>=0: _signal_fd=fd
+ // Poll one direction directly. Mixed interests use separate filters on kqueue.
+ // Keep the change pending so a second descriptor registers both.
+ internal=_wake_fd>=0||_signal_fd>=0
+ if batch&&timeout!=0&&!internal&&_handle==0&&!_fallback:
+  if _staged==0&&_index.len==1&&_pending!=0:
+   group=_groups[_pending-1]
+   events=group.events()
+   if group.first!=0&&events!=(_IN|_OUT):
+    bits=poll_one(group.fd,events,timeout)?
+    if bits!=0: _=_deliver(group.first,bits)
+    return _count
  // Disabled slots keep their indices. Apply pending removals before checking for live groups.
- if timeout==0&&_wake_fd<0&&_signal_fd<0:
+ if timeout==0&&!internal:
   if _pending!=0: _sync(false)
   if _index.len==0: return 0
  else: _sync(true)
@@ -575,3 +595,29 @@ test "a smaller poller reuses storage without restoring its old registrations":
  q.set(1,8,_IN);q.set(0,7,_OUT)
  assert(q.len()==2&&q._links.len==4&&q._ready.len==4)
  assert(q.count()==0&&q.revents(0)==0&&q._links[0].group!=q._links[1].group)
+
+test "one descriptor stays pending until the scheduler waits on a second":
+ r,w=pair()
+ defer:
+  if r>=0:
+   _=close_fd(r as uint)
+   if r!=w: _=close_fd(w as uint)
+ if r!=-3&&signal_wait_fd()<0:
+  assert(r>=0)
+  use q=queue()
+  q.set(2,r,_IN);q.set(259,r,_IN)
+  assert(write_wake(w,r==w))
+  assert(q.wait(20,true)?==2)
+  assert(q._handle==0&&q._pending!=0)
+  assert(q.revents(2)==_IN&&q.revents(259)==_IN)
+  q.disarm(259)
+  a,b=pair()
+  defer:
+   if a>=0:
+    _=close_fd(a as uint)
+    if a!=b: _=close_fd(b as uint)
+  assert(a>=0)
+  q.set(1,a,_IN)
+  assert(write_wake(b,a==b))
+  assert(q.wait(20,true)?==2)
+  assert(q.revents(1)==_IN&&q.revents(2)==_IN&&q.revents(259)==0)
