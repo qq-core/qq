@@ -119,7 +119,7 @@ TokenPair._overlay(sp *Pool,x,y str,fi,i uint) ?byte[32] uses alloc:
  h.finish_bytes()
 
 // Only a complete spelling match can supply a layout for a fresh parse.
-TokenPair._line(sp *Pool,x,y str,raw,i uint) str uses alloc mem io:
+TokenPair._line(sp *Pool,x,y str,raw,i uint,result *bool) str uses alloc mem io:
  a,b=(before[i],after[i])
  if raw==ast.NO||before[raw].line!=a.line||after[raw].line!=b.line: raw=i
  end=i
@@ -132,17 +132,19 @@ TokenPair._line(sp *Pool,x,y str,raw,i uint) str uses alloc mem io:
  p,q=(before[end].start+before[end].len,after[end].start+after[end].len)
  l,r=(before[raw].start,after[raw].start)
  if a.len==0||b.len==0||p>x.len||q>y.len||l>=p||r>=q: return ""
- if l==r&&x[..l]==y[..r]&&x[p..]==y[q..]: return ""
+ if l==r&&x[..l]==y[..r]&&x[p..]==y[q..]:
+  *result=i>0&&raw==i&&end==i&&a.kind==b.kind&&a.kind==tok.TK_STR&&before[i-1].kind in tok.TK_COLON,tok.TK_RETURN
+  return ""
  code=join3(sp,x[..l],y[r..q],x[p..])
  if _same_tokens(code,y,_Match.Image): code else: ""
 
-_image_source(sp *Pool,x,y str,fi uint) (bool,str,?byte[32]) uses io alloc mem:
+_image_source(sp *Pool,x,y str,fi uint,result *bool) (bool,str,?byte[32]) uses io alloc mem:
  use pair=TokenPair{ctx=ast.ctx_new()}
  if !pair.scan(x,y): return (false,"",none)
  raw=ast.NO
  i=pair._difference_at(x,y,_Match.Value,&raw) else return (true,"",none)
  overlay=pair._overlay(sp,x,y,fi,i)
- (false,pair._line(sp,x,y,raw,i),overlay)
+ (false,pair._line(sp,x,y,raw,i,result),overlay)
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
@@ -281,9 +283,9 @@ pkg Checked.close() uses alloc mem:
  live.close()
 
 // Reapply the source saved before the cached rows replaced it.
-Checked._apply_loaded(rows const *Vec<Row>,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+Checked._apply_loaded(rows const *Vec<Row>,edits const *mod_cache_scalar_edit.Edits,table bool) bool uses alloc mem io:
  fi=edits.file
- if !live.apply_loaded(&base,fi,parser.source): return false
+ if !live.apply_loaded(&base,fi,parser.source,table): return false
  if !edits.spelling: return true
  lo=if fi==0: query_cache.Counts{} else: (*rows)[fi-1].end
  live.fn_undo.len==0&&edits.current(live.sm.ctx,lo)
@@ -376,7 +378,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
- text,payload,layout=("","","")
+ text,payload,layout,result_edit=("","","",false)
  if fi!=ast.NO:
   data=changed.as_str()
   src=bytes.reader(data)
@@ -387,7 +389,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   if origin.image_miss:
    if files=request:
     prior=mod_cache_reach.Origin{=stamp}
-    original,code,image=_image_source(sp,text,ctx.files[fi].src,fi)
+    original,code,image=_image_source(sp,text,ctx.files[fi].src,fi,&result_edit)
     if code.len!=0&&hashes.len!=0&&plan.boundaries.len==0: layout=code
     if delta=image:
      prior.edited=true
@@ -400,11 +402,9 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
      return true
     if original&&mode==_Match.Image: return false
     if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
- // Different literal spellings are only equivalent for the executable.
- // A checked replay still needs the exact spellings of the other files.
- if mode==_Match.Value: return false
- // Complete images need no body copy. Decline other unsupported edits before parsing.
- if origin.edited&&!serve_inc.can_copy_errors(header.errors): return false
+ // Rechecking needs exact spellings. Only one native table result can use the typed match proof.
+ table_only=origin.edited&&!serve_inc.can_copy_errors(header.errors)
+ if mode==_Match.Value||table_only&&(!native||mixed||!result_edit): return false
  if mode==_Match.Image||layout.len!=0:
   files=request else return false
   if files.len==0||hashes.len==0||plan.boundaries.len!=0: return false
@@ -417,7 +417,8 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
    keys=header.hint.keys(live.sm.ctx,stamp.digest,compiler,unchecked,live.sm.reach_state.parts.mir_image)
   if !prefix.parse(live.sm.ctx,plan,&current,&rows,key,dir.dir,_MAX_UNIT,keys): return false
  if fi!=ast.NO:
-  if !mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none):
+  ready=mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none)
+  if !ready||table_only&&(edits.text_row==0||edits.text.kind!=ast.EK_STR):
    // The normal row checkpoint has not run. Reparse the owned sources on recovery.
    if current.len!=0: parser.capture(live.sm.ctx,fi)
    return false
@@ -435,8 +436,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
  live.sm.ctx.quiet=true
  live.capture(&base,rows.len,prepared=true)
  live.sm.ctx.swap_rewrites(true)
- ok=_apply_loaded(&rows,&edits)
- if !ok: return false
+ if !_apply_loaded(&rows,&edits,table_only): return false
  line=if native&&live.fn_undo.len==1&&(edits.sites.len==1||edits.text.noted): edits.changed_line else: 0
  parsed=rows[rows.len-1].end
  retry=!serve_inc_loc.stable_copies(&live,parsed,line)
@@ -452,7 +452,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
    if native||!mod_cache_restore.scalar_parse(text,parser.source,&edits): return false
    if !mod_cache_verify_body.same(&live,&edits): return false
  // Only the typed match proof verifies every byte outside this terminal literal.
- if retry&&!edits.arm_result: return false
+ if (retry||table_only)&&!edits.arm_result: return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 

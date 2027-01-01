@@ -526,6 +526,42 @@ def mir_images(trial):
     require(trial.build(True, "--mir") == mir and trial.records() == graph, "MIR revert changed the graph")
 
 
+def foreign_errors(trial, *flags):
+    entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255',
+                          ' key=read(v) catch bad(n): n\n word=core.describe(key)\n (word[0] as uint)+word.len')
+    entry += 'accept(f fn(uint) uint!bad(uint)): _=f\nread(n uint) uint!bad(uint): fail bad(n)\n'
+    table = 'describe(k uint) str:\n match k:\n  1: "seven"\n  _: "zero"\n'
+    change(trial.main, entry)
+    change(trial.core, table)
+    same(trial, 120, *flags)
+    saved = trial.records(pin=True)
+    for word in ('eight', 'two'):
+        change(trial.core, table.replace('seven', word))
+        result = same(trial, ord(word[0]) + len(word), *flags)
+        require(trial.records() == saved and images(trial, 'x64edit'),
+                'an unrelated error contract prevented a checked table edit')
+        image, = images(trial, 'x64edit')
+        before = stamp(image)
+        require(trial.build(True, *flags) == result and stamp(image) == before, 'edited image replay missed')
+
+    change(trial.core, table)
+    change(trial.main, entry.replace('fail bad(n)', 'fail bad(false)'))
+    fresh = trial.build(False, '--verify-output', *flags)
+    require(fresh[0][0] == 1 and trial.build(True, *flags) == fresh, 'the edited payload lost its error')
+    change(trial.main, entry)
+    change(trial.core, table.replace('seven', 'three').replace('zero', 'four'))
+    same(trial, 121, *flags)
+    require(trial.records() != saved, 'two changed arms reused a single-result proof')
+
+    called = table.replace('"zero"', 'helper()') + 'helper() str: "zero"\n'
+    change(trial.core, called)
+    same(trial, 120, *flags)
+    saved = trial.records(pin=True)
+    change(trial.core, called.replace('seven', 'eight'))
+    same(trial, 106, *flags)
+    require(trial.records() != saved, 'a call in another arm passed the literal table check')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -544,6 +580,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qq_moved_read_') as directory:
         moved_read(Build(Path(directory).resolve(), args.qq.resolve()))
     for flags in ((), ('--mir',)):
+        with tempfile.TemporaryDirectory(prefix='qq_foreign_errors_') as directory:
+            foreign_errors(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:
             unused_leaf(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_method_') as directory:

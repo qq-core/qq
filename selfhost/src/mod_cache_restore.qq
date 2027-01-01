@@ -146,6 +146,7 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
  prev=parsed.read(text)
  old=&parsed.ctx
  if old.errs!=0||prev>=old.mods.len: return false
+ if !serve_inc.can_copy_errors(query_cache.error_syntax(old)): return false
  if blocked.len!=0&&old.fndecls.len!=blocked.len: return false
  fixed=edits==none&&blocked.len!=0&&(blocked[0]&mod_cache_edit.FIXED)!=0
  a=old.mods[prev]
