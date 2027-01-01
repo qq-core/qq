@@ -121,6 +121,7 @@ def suites(c):
         ("test_interp_heap_pressure", c.both),
         ("test_neg_zero_truthiness", [*c.both, "--require-rv32",
                                      "--targets", "x86_64-linux", "aarch64-linux", "riscv64-linux"]),
+        ("test_cli_output_paths", c.sh),
         ("test_receipt_relocation", c.sh),
         ("test_rv32_mmio_widths", c.sh),
         ("test_rv32_raw_entry", require_emu),

@@ -73,8 +73,8 @@ def check_bindings(run, root, work, linked):
 def check_receipts(run, source, work, linked):
     message = b"artifact and receipt paths must be distinct"
     bundle = work / "site"
-    for name in ("site", "site/app.wasm"):
-        run("build", "-t", "web", "--verify-output", "-o", f"{bundle}/",
+    for name in ("site", "site/app.wasm", "site/index.html", "site/qq_web.js"):
+        run("build", "-t", "web", "--verify-output", "-o", f"{bundle}///",
             "--receipt", linked / name, source, expected=2, diagnostic=message)
         if bundle.exists() and list(bundle.iterdir()):
             raise RuntimeError("conflicting receipt published a partial bundle")
@@ -82,7 +82,8 @@ def check_receipts(run, source, work, linked):
     # A new bundle can create the receipt's own parent.
     site = work / "new-site"
     report = linked / site.name / "report.json"
-    run("build", "-t", "web", "-o", site, "--receipt", report, source)
+    run("build", "-t", "web", "-o", f"{site}///", "--receipt", report, source)
+    run("build", "-t", "web", "-o", f"{linked / site.name}{os.sep * 3}", "--receipt", report, source)
     digest = hashlib.sha256((site / "app.wasm").read_bytes()).hexdigest()
     if json.loads(report.read_bytes())["artifact_sha256"] != digest:
         raise RuntimeError("receipt does not describe the new bundle")
@@ -97,6 +98,29 @@ def check_receipts(run, source, work, linked):
             source, expected=2, diagnostic=message)
         if (work / artifact).exists() or sentinel.read_bytes() != b"prior output":
             raise RuntimeError(f"conflicting receipt changed outputs for {target}")
+
+
+def check_web_directory(run, source, work):
+    if os.name != "posix":
+        return
+    real = work / "bundle"
+    real.mkdir()
+    link = work / "bundle-link"
+    link.symlink_to(real, target_is_directory=True)
+    module = real / "app.wasm"
+    module.write_bytes(b"previous bundle")
+    report = work / "bundle.json"
+    for suffix in ("", "/", "//", "/.//./"):
+        run("build", "-t", "web", "-o", f"{link}{suffix}", "--receipt", report, source,
+            expected=1, diagnostic=b"not a directory")
+        if report.exists() or list(real.iterdir()) != [module] or module.read_bytes() != b"previous bundle":
+            raise RuntimeError("rejected web output changed the destination or receipt")
+
+    # A backslash can be the last byte of a POSIX directory name.
+    site = work / "bundle\\"
+    run("build", "-t", "web", "-o", f"{site}///", source)
+    if not (site / "app.wasm").is_file() or module.read_bytes() != b"previous bundle":
+        raise RuntimeError("web output used a different directory")
 
 
 def check_incomplete(run, source, work):
@@ -162,6 +186,7 @@ def check_outputs(compiler, root):
 
     exports = check_bindings(run, root, work, linked)
     check_receipts(run, exports, work, linked)
+    check_web_directory(run, exports, work)
     check_incomplete(run, exports, work)
     if os.name != "posix":
         return

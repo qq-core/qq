@@ -1,6 +1,7 @@
 /// Browser bundle, JavaScript runtime and Node runner.
 import cli_aux: write_file_out
 import pool: Pool,join2
+import std/path
 import wasm_node
 import wasm_web_worker
 
@@ -10,14 +11,32 @@ pkg bundle(sp *Pool,sm *tys.Sema,release,unchecked bool,out,title str,
  if !r.ok {io.eprint("qq: ");io.eprintln(r.err);return 1}
  write_bundle(sp,&r,out,title,"")
 
+// Check the final directory entry itself. A trailing separator or /. can follow a link.
+_dir_end(p str,win bool) uint:
+ n=p.len
+ while n>1:
+  if p[n-1]=='/':
+   if win&&n==3&&source_path.has_drive(p): break
+   if win&&n==7&&(p[..4] in "//?/","//./")&&source_path.has_drive(p[4..]): break
+  elif p[n-2..n]!="/.": break
+  n--
+ n
+
+_bundle_dir(p str,win bool) str uses io alloc:
+ if !win: return p[.._dir_end(p,false)]
+ // Locate host separators without changing the bytes used for file operations.
+ use out=str.buf_with_cap(p.len)
+ path.append_slash_path(&out,p)
+ p[.._dir_end(out.as_str(),true)]
+
 pkg write_bundle(sp *Pool,r *wasm_gen.WasmOut,out,title,rpath str) int uses io alloc mem:
- d=if out.len > 1&&out[out.len - 1]=='/': out[..out.len - 1] else: out
+ win=source_path.on_windows()
+ d=_bundle_dir(out,win)
  k=fs.path_kind(d)
  if k==fs.PK_MISSING {fs.mkdir_all(d) !_ {io.eprint("qq: mkdir failed: ");io.eprintln(d);return 1}}
  elif k!=fs.PK_DIR {io.eprint("qq: not a directory: ");io.eprintln(d);return 1}
  path=join2(sp,d,"/app.wasm");runtime=join2(sp,d,"/qq_web.js");index=join2(sp,d,"/index.html")
  // Resolve the bundle directory before comparing paths, including its first build.
- win=source_path.on_windows()
  if !receipt.outputs_ok(sp,[d,path,runtime,index],rpath,win,source_path.on_macos()): return 2
  if rpath.len>0&&rpath!="-"&&!cli_aux.valid_side_output(rpath,win): return 1
  if !cli_aux.valid_output(runtime,fs.path_kind(runtime))||!cli_aux.valid_output(index,fs.path_kind(index)): return 1
