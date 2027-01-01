@@ -12,20 +12,27 @@ struct Entry: size uint,digest byte[32],crc word
 
 const CHUNK=131072
 
-read(name str,chunk bytes) Entry!open|read uses io:
- f=fs.open(name)?
+digest<R>(f *R,chunk bytes,cancel ?const *sync.Cancel) Entry!read uses io sync:
  sha=crypto.sha256_init()
  crc word=0
  size=0
  while true:
+  // A peer can fail while this reader is partway through a large file.
+  if signal=cancel:
+   if signal.is_canceled(): fail read
   n=f.read_into(chunk)?
   if n==0: break
   data=chunk[..n]
   sha.update_bytes(data)
   crc=bytes.crc32_bytes(data,crc)
   size+=n
- f.close_checked() !write: fail read
  Entry{size digest=sha.finish_bytes() crc}
+
+read(name str,chunk bytes,cancel ?const *sync.Cancel=none) Entry!open|read uses io sync:
+ f=fs.open(name)?
+ entry=digest(&f,chunk,cancel)?
+ f.close_checked() !write: fail read
+ entry
 
 // walk_dir bounds the file indices to one million and the joined names to 16 MiB.
 struct NameKey: file,lo,hi word
@@ -50,34 +57,35 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
 
 const WINDOW=32768
 struct Pending: index uint,entry Entry
-struct Input: walked fs.DirList,files vec.Vec<word>,next sync.Atomic
+struct Input: walked fs.DirList,files vec.Vec<word>,next sync.Atomic,cancel sync.Cancel
 
-Input.stop() uses sync: next.store(files.len)
+Input.stop() uses sync:
+ cancel.trigger()
+ next.store(files.len)
 
-struct Window: entries vec.Vec<Entry>,end,pending uint,stop,failed bool
+struct Window: entries vec.Vec<Entry>,end,pending uint,stop bool
 
 publish(window const *par.SharedLock<Window>,batch const []Pending) uses sync:
  guard=window.lock()
  out=guard.as_mut()
  for result in batch: out.entries.set(result.index,result.entry)
 
-scan(input const *Input,window const *par.SharedLock<Window>,first,end uint,chunk bytes) bool uses alloc io sync:
+scan(input const *Input,window const *par.SharedLock<Window>,first,end uint,chunk bytes) uses alloc io sync:
  files=input.files[first..end]
  batch Pending[32]
  count=0
  while true:
-  i=input.next.add(1)
+  i=input.next.inc()
   if i>=files.len: break
-  entry=read(input.walked.name(files[i]),chunk) !_:
+  entry=read(input.walked.name(files[i]),chunk,&input.cancel) !_:
    input.stop()
-   return false
+   return
   batch[count]=Pending{i entry}
   count++
   if count==batch.len:
    publish(window,batch[..])
    count=0
  if count>0: publish(window,batch[..count])
- true
 
 reader(job (par.Shared<Input>,par.SharedLock<Window>)) uses alloc io sync:
  shared,window=job
@@ -88,11 +96,10 @@ reader(job (par.Shared<Input>,par.SharedLock<Window>)) uses alloc io sync:
   window.wait_while(|w|!w.stop&&w.end==first)
   end=window.with(|w|if w.stop: 0 else: w.end)
   if end==0: return
-  ok=scan(input,&window,first,end,chunk[..])
+  scan(input,&window,first,end,chunk[..])
   // Only the last reader needs to wake the caller.
   guard=window.lock()
   w=guard.as_mut()
-  if !ok: w.failed=true
   w.pending--
   last=w.pending==0
   guard.close()
@@ -161,7 +168,7 @@ manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread use
   writer
  else:
   // Readers reuse their buffers across windows. Only the caller writes, always in path order.
-  shared=par.shared(Input{walked files next=sync.atomic(0)})
+  shared=par.shared(Input{walked files next=sync.atomic(0) cancel=sync.cancel()})
   input=shared.as_ref()
   width=n
   width min=WINDOW
@@ -181,11 +188,11 @@ manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread use
     w.end=end
     w.pending=workers-1
    })
-   scan(input,&window,first,end,chunk[..]) else io
+   scan(input,&window,first,end,chunk[..])
    window.wait_while(|w|w.pending!=0)
+   !input.cancel.is_canceled() else io
    guard=window.lock()
    done=guard.as_mut()
-   !done.failed else io
    for i in first..end:
     name=names.relative(&input.walked,i,input.files[i])
     writer.start_record(&block,name)?
@@ -195,6 +202,23 @@ manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread use
  output.flush(&block)?
  if durable: output.dst.commit_durable()?
  else: output.dst.commit()?
+
+struct _ShortReader: cancel par.Shared<sync.Cancel>,calls uint
+
+_ShortReader.read_into(buf bytes) uint!read uses sync:
+ calls++
+ if calls>1: return 0
+ buf[0]=42
+ cancel.as_ref().trigger()
+ 1
+
+test "a peer failure during a read stops the next request":
+ cancel=par.shared(sync.cancel())
+ reader=_ShortReader{cancel=cancel.clone()}
+ block byte[4]
+ stopped=false
+ _=digest(&reader,block[..],cancel.as_ref()) !read: stopped=true
+ assert(stopped&&reader.calls==1)
 
 main() int uses alloc io sync:
  if args_len()!=5: return 2
