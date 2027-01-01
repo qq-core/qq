@@ -17,6 +17,7 @@ from check import bodies, response_sizes, totals, workload
 from load import HEADER
 import load
 from rss import SAMPLER_SOURCE, capture, check_observer, observe, summarize, summarize_trace
+import rss
 import rss_report
 from apps.http import run
 
@@ -42,7 +43,7 @@ class RSSObservationTest(unittest.TestCase):
         rows = [dict(vmhwm_kib=4, end_kib=4, sampled_max_kib=4),
                 dict(vmhwm_kib=6, end_kib=None, sampled_max_kib=7),
                 dict(vmhwm_kib=None, end_kib=8, sampled_max_kib=9)]
-        self.assertEqual(rss_report.summarize_vmhwm(rows),
+        self.assertEqual(rss.summarize_peak(rows, "vmhwm_kib"),
                          dict(median_kib=5, readings=2, final_comparisons=1, below_final_rss=0, below_sampled_rss=1))
 
     def summary(self, points):
@@ -126,9 +127,10 @@ class RSSRunTest(unittest.TestCase):
         self.summary = summarize(self.cfg, summaries)
         run.save(self.out / "rss-summary.json", self.summary)
         vmhwm = dict(median_kib=1232, readings=1, final_comparisons=1, below_final_rss=0, below_sampled_rss=1)
-        self.expected = dict(self.summary, programs={name: dict(values, vmhwm=vmhwm)
+        wait4 = dict(vmhwm, median_kib=1228)
+        self.expected = dict(self.summary, programs={name: dict(values, vmhwm=vmhwm, wait4=wait4)
                                                      for name, values in self.summary["programs"].items()})
-        self.expected["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
+        self.expected["note"] += " This run lacks input digests. Its readings cannot support a peak RSS ranking."
         self.write_log(self.rows)
         self.verify = self.enterContext(patch.object(run, "verify"))
 
@@ -195,14 +197,16 @@ class RSSRunTest(unittest.TestCase):
         self.assertEqual(replay["programs"], self.expected["programs"])
         self.assertNotIn("lacks input digests", replay["note"])
         self.assertEqual(run.read(out / "rss-summary.json"), replay)
+        self.assertIn("median wait4 peak 1228 KiB", output.getvalue())
         self.assertIn("1 of 1 below sampled RSS", output.getvalue())
         self.assertIn("cannot support a peak RSS ranking", output.getvalue())
-        changed = run.read(out / "rss-summary.json")
-        changed["programs"]["qq"]["vmhwm"]["below_sampled_rss"] = 0
-        run.save(out / "rss-summary.json", changed)
-        with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
-            rss_report.replay(self.build, out)
-        run.save(out / "rss-summary.json", replay)
+        for source in ("vmhwm", "wait4"):
+            changed = run.read(out / "rss-summary.json")
+            changed["programs"]["qq"][source]["below_sampled_rss"] = 0
+            run.save(out / "rss-summary.json", changed)
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "RSS run summary changed"):
+                rss_report.replay(self.build, out)
+            run.save(out / "rss-summary.json", replay)
         log = out / "rss-observations.ndjson"
         rows = [json.loads(line) for line in log.read_bytes().splitlines()]
         rows[0]["vmhwm_kib"] = 8192
@@ -266,16 +270,29 @@ class RSSRunTest(unittest.TestCase):
                     path.write_bytes(original)
         self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
 
-    def test_schema_two_checks_saved_inputs_before_adding_peak_counts(self):
-        run.save(self.out / "rss-settings.json", dict(self.cfg, rss_schema=2))
-        files = ("rss-settings.json", "rss-controls.json", "rss-observations.ndjson")
-        saved = dict(self.summary, input_sha256={name: run.digest(self.out / name) for name in files})
+    def test_older_summaries_are_checked_before_adding_missing_peak_counts(self):
         path = self.out / "rss-summary.json"
-        run.save(path, saved)
-        self.assertEqual(rss_report.replay(self.build, self.out), dict(saved, programs=self.expected["programs"]))
-        self.assertEqual(run.read(path), saved)
-        self.write_log([dict(self.rows[0], vmhwm_kib=8192), self.rows[1]])
-        with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+        files = ("rss-settings.json", "rss-controls.json", "rss-observations.ndjson")
+        for schema in (2, 3):
+            run.save(self.out / files[0], dict(self.cfg, rss_schema=schema))
+            saved = run.read(path)
+            if schema == 3:
+                for name, values in saved["programs"].items():
+                    values["vmhwm"] = self.expected["programs"][name]["vmhwm"]
+            saved["input_sha256"] = {name: run.digest(self.out / name) for name in files}
+            run.save(path, saved)
+            with self.subTest(schema=schema):
+                expected = dict(saved, programs=self.expected["programs"])
+                self.assertEqual(rss_report.replay(self.build, self.out), expected)
+                self.assertEqual(run.read(path), saved)
+                self.write_log([dict(self.rows[0], peak_kib=8192), self.rows[1]])
+                with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+                    rss_report.replay(self.build, self.out)
+                self.write_log(self.rows)
+        changed = run.read(path)
+        changed["programs"]["qq"]["vmhwm"]["median_kib"] = 8192
+        run.save(path, changed)
+        with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
             rss_report.replay(self.build, self.out)
 
     def test_observer_masks_must_agree_with_every_measured_core(self):
@@ -378,13 +395,15 @@ class RSSRunTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sampler source does not match"):
             rss_report.replay(self.build, self.out)
 
-    def test_replay_distinguishes_missing_vmhwm_from_a_reading_below_both_snapshots(self):
-        self.write_log([dict(self.rows[0], vmhwm_kib=None), dict(self.rows[1], vmhwm_kib=1196)])
+    def test_missing_and_low_readings_are_paired_independently_for_each_peak(self):
+        self.write_log([dict(self.rows[0], vmhwm_kib=None, peak_kib=1196),
+                        dict(self.rows[1], vmhwm_kib=1196, peak_kib=None)])
         programs = rss_report.replay(self.build, self.out)["programs"]
-        self.assertEqual(programs[self.rows[0]["program"]]["vmhwm"],
-                         dict(median_kib=None, readings=0, final_comparisons=0, below_final_rss=0, below_sampled_rss=0))
-        self.assertEqual(programs[self.rows[1]["program"]]["vmhwm"],
-                         dict(median_kib=1196, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1))
+        missing = dict(median_kib=None, readings=0, final_comparisons=0, below_final_rss=0, below_sampled_rss=0)
+        low = dict(median_kib=1196, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1)
+        for row, absent, present in zip(self.rows, ("vmhwm", "wait4"), ("wait4", "vmhwm"), strict=True):
+            self.assertEqual(programs[row["program"]][absent], missing)
+            self.assertEqual(programs[row["program"]][present], low)
         self.assertEqual(run.read(self.out / "rss-summary.json"), self.summary)
 
     def test_recompressed_http_trace_cannot_stand_in_for_another_rss_batch(self):

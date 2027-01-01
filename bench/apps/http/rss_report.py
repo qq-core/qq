@@ -7,8 +7,8 @@ from pathlib import Path
 
 import load
 from check import bodies, is_sha256, require, response_sizes, workload
-from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
-                 summarize_trace, summarize_vmhwm)
+from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, peak_inputs, print_summary,
+                 summarize, summarize_trace)
 from apps.flagship import identity_json
 from apps.http import run
 from apps.runtime import validate_runtime
@@ -50,7 +50,7 @@ def replay_row(out, index, row, cfg, tasks, seen):
             (index, "RSS response bytes changed"))
     require(all(type(row[k]) is int and row[k] == v for k, v in summary.items()),
             (index, "RSS observation summary changed"))
-    return dict(summary, vmhwm_kib=row["vmhwm_kib"], end_kib=row["end_kib"])
+    return peak_inputs(summary, row)
 
 
 def replay(build, out, *, sampler=None, pause=None):
@@ -65,7 +65,7 @@ def replay(build, out, *, sampler=None, pause=None):
     cfg = run.parse_build_json(read_input("rss-settings.json"))
     has_digests = "rss_schema" in cfg
     if has_digests:
-        require(type(cfg["rss_schema"]) is int and cfg["rss_schema"] in (2, RSS_SCHEMA), "unknown RSS schema")
+        require(type(cfg["rss_schema"]) is int and cfg["rss_schema"] in (2, 3, RSS_SCHEMA), "unknown RSS schema")
     sampler = out / SAMPLER_SOURCE if sampler is None else sampler
     require(sampler.is_file() and run.digest(sampler) == cfg["sampler_sha256"],
             "RSS sampler source does not match capture. Use --sampler for an earlier capture.")
@@ -109,11 +109,10 @@ def replay(build, out, *, sampler=None, pause=None):
         summary["input_sha256"] = recorded
     require(identity_json(summary) == identity_json(saved), "RSS run summary changed")
     if not has_digests:
-        summary["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
-    # Older captures stored only sampled RSS. Add paired readings after checking the saved summary.
+        summary["note"] += " This run lacks input digests. Its readings cannot support a peak RSS ranking."
+    # Older summaries omitted one or both peak estimates. Compare the saved format first.
     if cfg.get("rss_schema") != RSS_SCHEMA:
-        for name, rows in results.items():
-            summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
+        summary["programs"] = summarize(dict(cfg, rss_schema=RSS_SCHEMA), results)["programs"]
     run.verify(build, manifest)
     checked = {**recorded, "rss-summary.json": sha256(raw_summary).hexdigest()}
     check_inputs(build, out, cfg, checked, batches, sampler)

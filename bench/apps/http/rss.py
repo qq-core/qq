@@ -24,7 +24,7 @@ from apps.rg.isolation import MAX_TOPOLOGY_CPUS, cpu_group
 from check import PROFILES, bodies, require, workload
 
 SAMPLER_SOURCE = "rss-sampler.py"
-RSS_SCHEMA = 3
+RSS_SCHEMA = 4
 
 
 @contextmanager
@@ -100,6 +100,10 @@ def observe(launcher, *, exe, cpu, interval_ms, trace, check):
     require(not worker.is_alive(), "server RSS sampler did not stop")
     check_error()
     trace["points"] = points
+
+
+def peak_inputs(summary, row):
+    return dict(summary, **{key: row[key] for key in load.RSS})
 
 
 def summarize_trace(trace, settings):
@@ -225,8 +229,8 @@ def capture(args):
             batches.append(sample["raw_sha256"])
             run.verify_rss(sample, hw, index)
             summary = summarize_trace(trace, settings)
-            results[name].append(dict(summary, vmhwm_kib=sample["vmhwm_kib"], end_kib=sample["end_kib"]))
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
+            results[name].append(peak_inputs(summary, sample))
             row = dict(index=index, round=i, program=name, **checks, **trace, **summary)
             entry = (json.dumps(row) + "\n").encode()
             require(stream.write(entry) == len(entry), "short RSS observation write")
@@ -243,13 +247,13 @@ def capture(args):
     print_summary(summary)
 
 
-def summarize_vmhwm(rows):
-    readings = [row for row in rows if row["vmhwm_kib"] is not None]
+def summarize_peak(rows, field):
+    readings = [row for row in rows if row[field] is not None]
     paired = [row for row in readings if row["end_kib"] is not None]
-    return dict(median_kib=median(row["vmhwm_kib"] for row in readings) if readings else None,
+    return dict(median_kib=median(row[field] for row in readings) if readings else None,
                 readings=len(readings), final_comparisons=len(paired),
-                below_final_rss=sum(row["vmhwm_kib"] < row["end_kib"] for row in paired),
-                below_sampled_rss=sum(row["vmhwm_kib"] < row["sampled_max_kib"] for row in readings))
+                below_final_rss=sum(row[field] < row["end_kib"] for row in paired),
+                below_sampled_rss=sum(row[field] < row["sampled_max_kib"] for row in readings))
 
 
 def summarize(settings, results):
@@ -258,9 +262,12 @@ def summarize(settings, results):
                             median_sampled_max_kib=median(row["sampled_max_kib"] for row in rows),
                             max_interval_ns=max(row["max_interval_ns"] for row in rows))
                  for name, rows in results.items()}
-    if settings.get("rss_schema") == RSS_SCHEMA:
-        for name, rows in results.items():
-            summaries[name]["vmhwm"] = summarize_vmhwm(rows)
+    schema = settings.get("rss_schema", 0)
+    for name, rows in results.items():
+        if schema >= 3:
+            summaries[name]["vmhwm"] = summarize_peak(rows, "vmhwm_kib")
+        if schema >= 4:
+            summaries[name]["wait4"] = summarize_peak(rows, "peak_kib")
     note = ("Samples bracket the checked HTTP batch, including the probes around the load command. "
             "Sampled RSS can miss peaks between reads. These runs are separate from performance timing.")
     if settings["hardware"]["observer_shares_core"]:
@@ -276,19 +283,20 @@ def print_summary(summary):
         print(f'{name}  {values["median_sampled_max_kib"]:g} KiB median sampled maximum  '
               f'{values["min_batch_samples"]} minimum in-batch samples  '
               f'{values["max_interval_ns"] / 1e6:.2f} ms longest sample interval')
-    print("Linux VmHWM is read after the final probe. Each comparison uses readings from the same batch.")
-    consistent = True
-    for name, values in summary["programs"].items():
-        peak = values["vmhwm"]
-        kib = peak["median_kib"]
-        reading = "unavailable" if kib is None else f"{kib:g} KiB"
-        print(f'{name}  median VmHWM {reading}  {peak["readings"]} of {values["runs"]} readings  '
-              f'{peak["below_final_rss"]} of {peak["final_comparisons"]} below final RSS  '
-              f'{peak["below_sampled_rss"]} of {peak["readings"]} below sampled RSS')
-        if peak["final_comparisons"] != values["runs"] or peak["below_final_rss"] or peak["below_sampled_rss"]:
-            consistent = False
-    if not consistent:
-        print("Incomplete or inconsistent VmHWM readings cannot support a peak RSS ranking.")
+    print("Linux reports VmHWM after the final probe and the wait4 peak on exit. Readings are paired by batch.")
+    for source, label in (("vmhwm", "VmHWM"), ("wait4", "wait4 peak")):
+        consistent = True
+        for name, values in summary["programs"].items():
+            peak = values[source]
+            kib = peak["median_kib"]
+            reading = "unavailable" if kib is None else f"{kib:g} KiB"
+            print(f'{name}  median {label} {reading}  {peak["readings"]} of {values["runs"]} readings  '
+                  f'{peak["below_final_rss"]} of {peak["final_comparisons"]} below final RSS  '
+                  f'{peak["below_sampled_rss"]} of {peak["readings"]} below sampled RSS')
+            if peak["final_comparisons"] != values["runs"] or peak["below_final_rss"] or peak["below_sampled_rss"]:
+                consistent = False
+        if not consistent:
+            print(f"Incomplete or inconsistent {label} readings cannot support a peak RSS ranking.")
 
 
 def main():
