@@ -31,6 +31,7 @@ DIAGNOSTIC = re.compile(r"^(.*\.qq):(\d+):(\d+): (error|warning)\[(E\d{3})\]: (.
 
 
 CUTOVER_PREFIXES = (
+    "validation_global_layout_",
     "validation_nonnull_map_",
     "array_projection_compare_",
     "validation_frame_saved_left_",
@@ -295,6 +296,17 @@ def cases():
         check_case("const_closure_method_mutation", "struct W: cb Fn() uint, x uint\n"
                    "W.get() (Fn() uint):\n x=1\n cb\nf(p const *W): _=p.get()", "err:E114",
                    detail=("cannot call mutating method 'get' on 'const' receiver",)),
+    ])
+
+    # Padding before the inferred uint is the only byte over the signed offset limit.
+    first = "mut A byte[1073741824]\n"
+    limit = "total globals size exceeds 2147483647 bytes at "
+    result.extend([
+        check_case("global_layout_exact", first + "mut B byte[1073741822]\nmut Tail byte=1"),
+        check_case("global_layout_padding", first + "mut B byte[1073741815]\nmut Tail=make()\nmake(): 1 as uint",
+                   "err:E117", detail=(limit + "'Tail'",)),
+        check_case("global_layout_over", first + "mut B byte[1073741824]\nmut C uint", "err:E117",
+                   detail=(limit + "'B'", limit + "'C'"), count=2),
     ])
 
     half = 536870912

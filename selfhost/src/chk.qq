@@ -113,9 +113,9 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  if base!=none: mod_cache_check.note_final_pass(&fc.sm.type_limits,&saw_diag,any_mono)
  fc.in_fp = false; fc.sm.ctx.silent = old_sil
  if ok:
+  layout.check_globals(fc.sm)
   _=coll.step_mono_se(fc.sm, ms0, me0, true); ms0 = fc.sm.structs.len; me0 = fc.sm.enums.len
-  settled=fc.sm.fns.len
-  fc.close_checks.settled=settled
+  settled=fc.sm.fns.len;fc.close_checks.settled=settled
   // Later specializations and callback checks can revise earlier diagnostics.
   output=diag_ownership.buffer(fc.sm.ctx)
   for gi..fc.sm.globals.len:

@@ -191,6 +191,19 @@ _walk(sm *Sema, g *Graph, report bool) bool uses alloc mem io:
     if report: _report(sm, next, &stack)
  ok
 
+// Initializers can determine global types. Check signed offsets after inference.
+pkg check_globals(sm *Sema) uses alloc mem io:
+ limit=0x7fffffff;off=0
+ for gi..sm.globals.len:
+  g=sm.globals[gi]
+  off=pool.align_u(off,sm.ty_align(g.ty))
+  size=sm.ty_size(g.ty)
+  if off > limit||size > limit - off:
+   prefix=pool.join_su(&sm.ctx.sp,"total globals size exceeds ",limit," bytes at '")
+   err_code(sm.ctx,"E117",g.file,g.line,g.col,pool.join3(&sm.ctx.sp,prefix,g.name,"'"))
+   off=limit
+  else: off+=size
+
 valid(sm *Sema, pending uint, report bool=true) bool uses alloc mem io:
  use g = Graph{}
  ok = _walk(sm, &g, report)
