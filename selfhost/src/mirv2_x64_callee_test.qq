@@ -105,3 +105,14 @@ main() uses io:
  print_u(x as uint)
 ","BODY",step.as_str())
    _calls(src.as_str(),i)
+
+test "an immutable callback carries a boolean result to its next iteration":
+ _calls(r"different(x,y bool) bool: x!=y
+main() uses io:
+ f fn(bool,bool) bool=different
+ x=arg(1).len!=0
+ y=arg(2).len!=0
+ for j..arg(3).len:
+  x=f(x,y)
+ print_u(x as uint)
+",0)

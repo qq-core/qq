@@ -58,7 +58,8 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if fid==NO||fid==g.cur_fn||!mirv2_bridge_calls.eligible(sm,fid,false): return false
  t=sm.tys[ci.ty]
  f=sm.fns[fid]
- if t.flag||t.b!=ex.ival||t.c!=f.ret||f.ret!=ei.ty||!(f.ret in T_I64,T_U64): return false
+ result=mirv2_bridge_expr.scalar(f.ret)
+ if t.flag||t.b!=ex.ival||t.c!=f.ret||f.ret!=ei.ty||!mirv2_native_ssa.word_type(result): return false
  if f.decl==0||f.nlocals>128||f.body_n==0: return false
  for id in [eid,ex.a]:
   if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
@@ -66,10 +67,11 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  for i..ex.ival:
   p=sm.fparams[f.par_s+i].ty
   a=sm.ctx.cargs[ex.d+i]
-  if a.has_name||!(p in T_I64,T_U64)||p!=sm.tids[t.a+i]||!_simple(g,a.val,p): return false
+  if a.has_name||p!=sm.tids[t.a+i]||!mirv2_native_ssa.word_type(mirv2_bridge_expr.scalar(p)): return false
+  if !_simple(g,a.val,p): return false
   inputs[i]=g.loc_reg[sm.einfo[a.val].r1]
  use table=signatures.new(fid+1)
- mirv2_bridge_calls.define(sm,fid,mirv2_bridge_expr.scalar(f.ret),none,&table,false)
+ mirv2_bridge_calls.define(sm,fid,result,none,&table,false)
  use raw=ir.Mir{}
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw)||raw.calls.len!=0: return false
  use body=ir.Mir{}
