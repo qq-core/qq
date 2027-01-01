@@ -1,0 +1,149 @@
+import std/http
+import std/io
+import std/net
+import std/signal
+import std/str
+import std/vec
+
+// One request in flight per connection. Rotate each complete pass through the
+// inputs so that a socket need not repeat the same body every time.
+requests(port uint) vec.Vec<str.Buf>!badargs|read|limit uses alloc io:
+ input=io.read_stdin_limit(65536)?
+ out=vec.new<str.Buf>()
+ for body in str.lines(input.as_str()):
+  1<=body.len<=1024 else badargs
+  b=str.buf_from("POST /usage HTTP/1.1\r\nHost: 127.0.0.1:")
+  b.push_u64(port)
+  b.push("\r\nContent-Type: application/json\r\nContent-Length: ")
+  b.push_u64(body.len)
+  b.push("\r\n\r\n")
+  b.push(body)
+  out.push(b)
+ out.len>0 else badargs
+ out
+
+struct Sample:
+ ticket,entry,begin,end,started,finished,size uint
+
+struct History:
+ replies str.Buf
+ rows vec.Vec<Sample>
+ events uint
+
+struct Client:
+ stream net.TcpStream
+ row Sample
+ sent,want uint
+
+type Error=net|badhttp|timeout
+
+// Only length-delimited replies are part of this workload. Keep all bytes
+// so the complete HTTP messages can be checked after the last read.
+frame_length(data str) uint!badhttp:
+ stop=str.find(data,"\r\n\r\n") else: return 0
+ length=0
+ for line in str.lines(data[..stop]):
+  name,value=str.split_once(line,":") else continue
+  if str.eq_ignore_ascii(name,"Content-Length"):
+   length==0 else badhttp
+   length=str.parse_u64_strict(str.trim(value)) !badint: fail badhttp
+   1<=length<=1024 else badhttp
+  if str.eq_ignore_ascii(name,"Transfer-Encoding"): fail badhttp
+ length>0 else badhttp
+ stop+4+length
+
+Client.send(data str,poll *net.Poller,slot uint)!net uses io alloc:
+ while sent<data.len:
+  n=stream.try_write_some(data[sent..]) !wouldblock:
+   poll.set(slot,stream.fd,net.POLL_OUT) else net
+   return
+  n>0 else net
+  sent+=n
+ poll.set(slot,stream.fd,net.POLL_IN) else net
+
+Client.start(ticket,slot uint,wires const *vec.Vec<str.Buf>,poll *net.Poller,h *History)!net uses io alloc:
+ entry=(ticket+ticket/wires.len)%wires.len
+ sent=0
+ want=0
+ row=Sample{=ticket =entry begin=h.events started=clock_ns()}
+ h.events++
+ send((*wires)[entry].as_str(),poll,slot)?
+
+Client.read(h *History,raw bytes) bool!Error uses io alloc:
+ row.size<raw.len else badhttp
+ n=stream.try_read_into(raw[row.size..]) !wouldblock: return false
+ n>0 else net
+ row.size+=n
+ data=raw[..row.size] as str
+ if want==0: want=frame_length(data)?
+ if want==0||row.size<want: return false
+ row.size==want else badhttp
+ row.finished=clock_ns()
+ row.finished-row.started<=10_000_000_000 else timeout
+ row.end=h.events
+ h.events++
+ h.replies.push(data)
+ h.rows.push(row)
+ true
+
+struct Run:
+ clients vec.Vec<Client>
+ poll net.Poller
+
+Run.measure(count uint,h *History,wires const *vec.Vec<str.Buf>)!Error uses alloc io net:
+ blocks=vec.zeros<byte>(clients.len*2048)
+ ready=vec.with_cap<uint>(clients.len)
+ for slot..clients.len: clients[slot].start(slot,slot,wires,&poll,h)?
+ while h.rows.len<count:
+  n=poll.wait(10000)?
+  !poll.interrupted() else net
+  n>0 else timeout
+  ready.clear()
+  for i..n:
+   slot=poll.ready_at(i) else net
+   ready.push(slot)
+  for slot in ready[..]:
+   entry=clients[slot].row.entry
+   if clients[slot].sent<(*wires)[entry].len:
+    clients[slot].send((*wires)[entry].as_str(),&poll,slot)?
+   elif clients[slot].read(h,blocks[slot*2048..(slot+1)*2048])?:
+    next=clients[slot].row.ticket+clients.len
+    if next<count: clients[slot].start(next,slot,wires,&poll,h)?
+    else: poll.set(slot,-1,0) else net
+
+History.report()!badhttp|limit|write uses alloc io:
+ offset=0
+ out=str.buf_with_cap(65536)
+ for r in rows[..]:
+  wire=replies.as_str()[offset..offset+r.size]
+  reply=http.parse_resp_buf(str.buf_from(wire),1024)?
+  reply.status==200&&reply.should_keep_alive()&&reply.header("Content-Type")=="application/json" else badhttp
+  fields uint[7]=[r.ticket,r.entry,r.begin,r.end,r.started,r.finished,r.size]
+  for i..fields.len:
+   if i!=0: out.push_byte(' ')
+   out.push_u64(fields[i])
+  out.push_byte('\n')
+  out.push(wire)
+  offset+=r.size
+  if out.len>=60000:
+   io.write_all_fd(1,out.as_str()) else write
+   out.clear()
+ io.write_all_fd(1,out.as_str()) else write
+
+!main() uses alloc io net sync:
+ args_len()==4 else badargs
+ port=str.parse_u64_strict(arg(1))?
+ width=str.parse_u64_strict(arg(2))?
+ count=str.parse_u64_strict(arg(3))?
+ 1<=port<=65535&&1<=width<=256&&width<=count<=1_000_000 else badargs
+ signal.install() else io
+ wires=requests(port)?
+ run=Run{clients=vec.with_cap<Client>(width) poll=net.poller()}
+ for _..width:
+  stream=net.connect_timeout("127.0.0.1",port,10000)?
+  stream.set_nonblock(true)?
+  run.poll.add(stream.fd,net.POLL_IN)
+  run.clients.push(Client{=stream})
+ h=History{rows=vec.with_cap<Sample>(count) replies=str.buf_with_cap(256*count)}
+ run.measure(count,&h,&wires)?
+ h.report()?
