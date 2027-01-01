@@ -252,15 +252,15 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
  srv_ks byte[1120];ss byte[64];defer crypto.ct_zero_slice(ss[..])
  srv_klen,ss_len=tls13.kx_encaps(sel,cli_ks,srv_ks[..],ss[..])?
  rnd byte[32];rand.fill_random(rnd[..])?
- sh_rec=tls13.encode_server_hello(rnd[..] as str,sid,sel,srv_ks[..srv_klen] as str)
+ flight=tls13.server_hello_prefix(rnd[..] as str,sid,sel,srv_ks[..srv_klen] as str,3)
+ if flight.len<5: fail badlen
  hs=ServerHandshake{group=sel tr=tls13.transcript_new() ks=tls13.key_schedule_init("")?}
  hs_w tls13.TrafficState;defer hs_w.clear()
- hs.tr.update(ch_hs);hs.tr.update(sh_rec.as_str()[5..])
+ hs.tr.update(ch_hs);hs.tr.update(flight.as_str()[5..])
  tr_ch_sh byte[32];hs.tr.hash(tr_ch_sh[..])?;_server_derive_handshake(&hs,ss[..ss_len] as str,tr_ch_sh[..] as str)?
  crypto.ct_zero_slice(ss[..])
  hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?
  hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
- flight=str.buf_with_cap(sh_rec.len+262);flight.push(sh_rec.as_str())
  if sid.len>0: flight.push(_tls_stream.COMPAT_CCS)
  ee_cert byte[_EE_CERT_BYTES]
  ee_cert[0]=tls13.HS_ENC_EXTENSIONS
