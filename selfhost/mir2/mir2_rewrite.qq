@@ -64,22 +64,6 @@ Product.emit(m const *Mir,w const *Writer,out *Mir,v Inst) uint uses alloc:
  else: v.y=w.ids[factor]
  out.add(v)
 
-// A shift observes only the low six bits of its count. Each integer
-// width preserves them on wrap. Only the right operand of a subtraction
-// can be the discarded multiple of 64.
-_count(m const *Mir,id uint) uint:
- v=m.code[id]
- if !(v.op in BIT_AND,BIT_OR,BIT_XOR,ADD,SUB,MUL): return id
- base=v.x
- literal=v.y
- if m.code[literal].op!=LIT:
-  if v.op==SUB||m.code[base].op!=LIT: return id
-  base=v.y
-  literal=v.x
- low=m.code[literal].x&63
- keep=if v.op==BIT_AND: 63 elif v.op==MUL: 1 else: 0
- if low==keep: base else: id
-
 // MUL holds a coefficient in y. SHR uses y to name the width of a signed field.
 struct Pair: op byte,x,y uint
 
@@ -275,7 +259,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
    _:
     // Local replacements can expose equality even when the original
     // expressions have different global numbers.
-    if (v.op in SUB,BIT_XOR)&&n.local[v.x]==n.local[v.y]:
+    if (v.op in SUB,BIT_XOR)&&mir2_gvn.cancel(m,n,v.x,v.y):
      zero(m,id)
      continue
     if id>=first_pair&&pairs[id-first_pair].op!=0:
@@ -304,7 +288,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
       if !p.shift: need(n,p.factor)
       continue
     need(n,v.x)
-    if v.op in SHL,SHR: need(n,_count(m,n.local[v.y]))
+    if v.op in SHL,SHR: need(n,mir2_gvn.shift_base(m,n.local[v.y]))
     else: need(n,v.y)
  // Reuse a shared literal. Restoring a zero has no dependencies
  // and cannot make another pending magnitude live.
@@ -500,7 +484,7 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
       w.ids[id]=p.emit(m,&w,out,v)
       continue
     // Keep the original operand when another use still needs it.
-    if (v.op in SHL,SHR)&&!roots.live[alias[v.y]]: v.y=_count(m,alias[v.y])
+    if (v.op in SHL,SHR)&&!roots.live[alias[v.y]]: v.y=mir2_gvn.shift_base(m,alias[v.y])
     value=w.emit(m,out,v)
     w.ids[id]=value
   prior=i

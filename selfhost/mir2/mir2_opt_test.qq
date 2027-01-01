@@ -370,3 +370,37 @@ test "a local identity can discard a field but keep a checked input":
      if !same: assert(r.op==(if outer==LIT: op else: outer))
      elif outer==BIT_OR: assert(m.blocks[0].term.value==0)
      else: assert(r.op==LIT&&r.x==0&&r.loc.line==6)
+
+test "subtracting or XORing equal shifts keeps checked counts and their full uses":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ for op in [SHL,SHR]:
+  for outer in [SUB,BIT_XOR]:
+   for mode in 0..6:
+    use m=Mir{result=U64}
+    b=m.start([U64,U64])
+    q=m.add(Inst{op=DIV ty=U64 y=1 loc=SourceLoc{line=5 col=1}})
+    a=if mode<2: m.add(Inst{op=LIT ty=U64 x=5}) else: q
+    high=m.add(Inst{op=LIT ty=U64 x=64})
+    k=if mode<2: m.add(Inst{op=LIT ty=U64 x=69+mode})
+    elif mode==2: q
+    elif mode==3: m.add(Inst{op=INT_CAST ty=BOOL x=q})
+    elif mode==4: m.add(Inst{op=SUB ty=U64 x=q y=high})
+    else: m.add(Inst{op=SUB ty=U64 x=high y=q})
+    c=m.add(Inst{op=INT_CAST ty=U8 x=k})
+    x=m.add(Inst{=op ty=U64 y=a})
+    y=m.add(Inst{=op ty=U64 y=c})
+    delta=m.add(Inst{op=outer ty=U64 =x =y})
+    full=m.add(Inst{op=INT_CAST ty=U64 x=c})
+    value=m.add(Inst{op=ADD ty=U64 x=delta y=full})
+    m.finish(b,Term{kind=RET =value})
+    args=[0x8000000000000327,3]
+    want=run(&m,args[..])
+    check(&m,&table)
+    shifts=0
+    for v in m.code:
+     if v.op==op: shifts++
+    assert(shifts==(if mode in 0,2,4: 0 else: 2))
+    if mode in 0,2,4: assert(m.code[m.blocks[0].term.value].op!=ADD)
+    assert(run(&m,args[..])==want)
+    assert(run(&m,[11,0])==Observed{trap=TRAP_DIV_ZERO line=5})
