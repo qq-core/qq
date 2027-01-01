@@ -322,7 +322,10 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     ek=if recv_e!=NO: expr_place_key(sm,cfg.fn_id,recv_e) else: NO
     exc=if ek!=NO: ek else: place_key(cfg,op.place)
     if !has_rkeys {receiver_keys(sm,cfg,st,op,&rkeys);has_rkeys=true}
-    for ri..rkeys.len: _mutate_fields(sm,st,efid,rkeys[ri],exc,write_owner,op.span,&cs)
+    inline=(rkeys.len>1&&ek==rkeys[0]&&(cs.reset_p & 1)==0&&recv_e!=NO&&
+     inline_fields(sm,cfg,st,recv_e,ek,efid,cs.mut_self_fmask))
+    n=if inline: 1 else: rkeys.len
+    for ri..n: _mutate_fields(sm,st,efid,rkeys[ri],exc,write_owner,op.span,&cs)
    elif (cs.close_p&1)==0&&scfg_reach.retained_table(sm,cfg,st,op,recv_e,place_key(cfg,op.place),true):
     k=place_key(cfg,op.place);st.invalidate_deps_on_except(k,k,op.span,inc_ar)
    else:

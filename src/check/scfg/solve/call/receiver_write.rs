@@ -19,6 +19,41 @@ pub(super) fn cleared_vector(c: &Checked, cfg: &Scfg, st: &State, key: u64, id: 
     }
 }
 
+// A field can supply another field without becoming the receiver itself.
+// Keep the complete key set for external storage, chains and ambiguous paths.
+pub(super) fn incoming_fields(c: &Checked, cfg: &Scfg, st: &State, id: ExprId, root: u64, writes: u64) -> bool {
+    if st.saturated || !copy::incoming_parameter(c, cfg, st, id, root) { return false; }
+    let (mut stores, mut sources) = (0, 0);
+    for d in &st.deps {
+        if !d.physical() || root_only(d.place) != root { continue; }
+        if root_only(d.target) != root || (d.place | d.target) & (1 << 52) != 0 { return false; }
+        let (dst, src) = (first_field_bit(d.place), first_field_bit(d.target));
+        if dst == 0 || src == 0 { return false; }
+        stores |= dst;
+        sources |= src;
+    }
+    stores & (sources | writes) == 0
+}
+
+pub(super) fn inline_fields(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, mut id: ExprId,
+                            key: u64, (fid, fields): (u32, u64)) -> bool {
+    let root = root_only(key);
+    if key & (1 << 52) != 0 || root_kind(root) != SC_ROOT_PARAM { return false; }
+    while let Expr::Field { base, .. } = c.program.arena.get_expr(id).0 {
+        if !matches!(c.types.get(c.ty_of(id)), Ty::Struct(_)) { return false; }
+        id = *base;
+    }
+    let Some(sid) = c.fns[fid as usize].recv else { return false };
+    let record = &c.types.structs[sid.0 as usize];
+    let mut bits = fields;
+    while bits != 0 {
+        let i = bits.trailing_zeros() as usize;
+        if record.fields.get(i).is_none_or(|f| facts.escape(f.ty)) { return false; }
+        bits &= bits - 1;
+    }
+    incoming_fields(c, cfg, st, id, root, if key == root { fields } else { first_field_bit(key) })
+}
+
 pub(super) fn mutate_fields(c: &Checked, st: &mut State, fid: u32, key: u64, [except, owner]: [u64; 2], span: ScfgSpan,
                             summary: &super::super::super::summary::FnSummary) {
     let receiver = c.fns[fid as usize].recv.map(|s| &c.types.structs[s.0 as usize]);

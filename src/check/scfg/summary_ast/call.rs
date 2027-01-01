@@ -350,7 +350,7 @@ impl Walk<'_> {
                 && recv_expr.is_some_and(|base| self.param0_strings(base, cs.ret_self_fmask)) {
                 returned.4 = cs.ret_self_fmask;
             }
-            if recv.2 & (1 << 63) != 0 && cs.ret_self_fmask != 0 {
+            if recv.2 == 1 << 63 && cs.ret_self_fmask != 0 {
                 returned.2 = cs.ret_self_fmask;
                 returned.3 = cs.ret_self_anchor;
             } else {

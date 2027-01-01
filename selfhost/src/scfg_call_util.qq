@@ -150,6 +150,24 @@ pkg slot_keys(sm *Sema, cfg const *Scfg, st const *ScfgState, pid, expr uint, ou
    target=slot_target(k,d,base)
    if target!=NO && !safety_util.has_u(out,target): out.push(target)
 
+// A write to inline storage cannot follow a view stored in a disjoint sibling.
+pkg inline_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key,fid,fields uint) bool:
+ root=key_root_only(key)
+ if st.saturated||(key & (1<<52))!=0||key_root_kind(root)!=SC_ROOT_PARAM: return false
+ cur=id
+ while cur<sm.ctx.exprs.len&&sm.ctx.exprs[cur].kind==EK_FIELD:
+  ty=sm.einfo[cur].ty
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+  cur=sm.ctx.exprs[cur].a
+ sid=sm.fns[fid].recv
+ if sid>=sm.structs.len: return false
+ bits=fields
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  if i>=sm.structs[sid].f_n||is_view_ty(sm,sm.sfields[sm.structs[sid].f_s+i].ty): return false
+ incoming_fields(sm,cfg,st,cur,root,if key==root: fields else: first_field_bit(key))
+
 // A projected receiver may start at a pointer field. Use the closest
 // selector and project only the suffix below it.
 pkg slot_base(deps const *Vec<ScfgDep>, key uint) uint:
@@ -272,6 +290,7 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
   mask=if metadata>>63!=0: ~(1<<63) else: metadata
  use rks=vec.new<uint>()
  if !indirect&&(local||!scfg_reach.has_ptr_base(sm,re))&&expr_place_key(sm,cfg.fn_id,re)==key: rks.push(key)
+ elif indirect&&!owning&&incoming_fields(sm,cfg,st,re,key,0): rks.push(key)
  else: receiver_keys(sm,cfg,st,op,&rks,re)
  // Only a definite pointer into a tracked caller keeps the local slot as an epoch alone.
  borrowed=false

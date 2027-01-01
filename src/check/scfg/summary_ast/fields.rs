@@ -38,8 +38,8 @@ impl Walk<'_> {
             && self.receiver() && self.locals.binding("self").is_none()
     }
 
-    fn self_field_root(&self, mut id: ExprId, for_write: bool) -> Option<u32> {
-        for _ in 0..12 {
+    fn self_field_root(&self, mut id: ExprId, through_values: bool) -> Option<u32> {
+        loop {
             match self.c.program.arena.get_expr(id).0 {
                 Expr::Ident(_) => return match self.c.expr_res.get(&id) {
                     Some(ExprRes::SelfField(_, i)) => Some(*i as u32), _ => None,
@@ -50,33 +50,35 @@ impl Walk<'_> {
                         _ => None,
                     };
                 }
-                Expr::Field { base, .. } | Expr::Deref(base) | Expr::AddrOf(base)
-                | Expr::Index { base, .. } | Expr::Slice { base, .. } | Expr::Try(base)
+                // Only inline fields and fixed array elements belong to the receiver slot.
+                Expr::Field { base, .. } if through_values
+                    || matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Struct(_)) => id = *base,
+                Expr::Index { base, checked, .. } if through_values
+                    || !*checked && matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Array { .. }) => id = *base,
+                _ if !through_values => return None,
+                Expr::Deref(base) | Expr::AddrOf(base) | Expr::Slice { base, .. } | Expr::Try(base)
                 | Expr::Cast { inner: base, .. } => id = *base,
                 Expr::Call { callee, .. } => {
                     let Expr::Field { base, .. } = self.c.program.arena.get_expr(*callee).0 else { return None };
-                    if for_write {
-                        use super::super::summary::{call_summary, direct_call_id, resolved_call};
-                        let summary = call_summary(self.c, self.sum, id.0);
-                        let origins = summary.ret_b | summary.ret_a;
-                        let returned_global = direct_call_id(self.c, id.0).map_or_else(
-                            || matches!(resolved_call(self.c, id.0), Some(ExprRes::IfaceCall { .. })),
-                            |fid| self.sum.returned_global_count(fid) != 0,
-                        );
-                        if summary.ret_all || origins != 1 || returned_global
-                            || super::super::args::actual_args(self.c, id.0).enumerate().any(|(i, arg)| {
-                                let facts = self.sum.slot_facts(summary, arg.param.unwrap_or(i) + 1);
-                                facts.ret_b || facts.ret_a
-                            }) {
-                            return None;
-                        }
+                    use super::super::summary::{call_summary, direct_call_id, resolved_call};
+                    let summary = call_summary(self.c, self.sum, id.0);
+                    let origins = summary.ret_b | summary.ret_a;
+                    let returned_global = direct_call_id(self.c, id.0).map_or_else(
+                        || matches!(resolved_call(self.c, id.0), Some(ExprRes::IfaceCall { .. })),
+                        |fid| self.sum.returned_global_count(fid) != 0,
+                    );
+                    if summary.ret_all || origins != 1 || returned_global
+                        || super::super::args::actual_args(self.c, id.0).enumerate().any(|(i, arg)| {
+                            let facts = self.sum.slot_facts(summary, arg.param.unwrap_or(i) + 1);
+                            facts.ret_b || facts.ret_a
+                        }) {
+                        return None;
                     }
                     id = *base;
                 },
                 _ => return None,
             }
         }
-        None
     }
 
     pub(super) fn mark_self_mut(&mut self, id: ExprId) {
@@ -90,8 +92,9 @@ impl Walk<'_> {
     pub(super) fn field_mask(&self, mut value: Mask, field: usize) -> Mask {
         if value.0 & 2 != 0 { value.4 = 1 << 63; }
         if value.0 & 1 == 0 { return value; }
-        if value.2 & (1 << 63) != 0 {
-            value.2 = 1 << field.min(63);
+        // A wide field must not be narrowed to the next field in its path.
+        if value.2 == 1 << 63 {
+            value.2 = if field < 63 { 1 << field } else { u64::MAX };
         }
         // A field value copies its descriptor or inline aggregate. Borrowing is separate.
         value.3 = 0;
@@ -225,7 +228,10 @@ impl Walk<'_> {
         let lu = l.0 | l.1;
         let expr = self.c.program.arena.get_expr(lhs).0;
         let field = matches!(expr, Expr::Field { .. }) || matches!(res, Some(ExprRes::SelfField(..)));
-        let view_field = field && matches!(self.c.types.get(self.c.ty_of(lhs)), Ty::Str | Ty::Bytes | Ty::Slice { .. } | Ty::Ptr { .. });
+        let ty = self.c.ty_of(lhs);
+        let descriptor = (field || matches!(expr, Expr::Deref(_)))
+            && matches!(self.c.types.get(ty), Ty::Str | Ty::Bytes | Ty::Slice { .. } | Ty::Ptr { .. });
+        let view_field = field && descriptor;
         let non_owning = view_field && match *expr {
             Expr::Field { base, .. } => {
                 let ty = self.c.ty_of(base);
@@ -236,15 +242,30 @@ impl Walk<'_> {
         };
         let direct = matches!(res, Some(ExprRes::SelfField(..))) && matches!(expr, Expr::Ident(_))
             || matches!(expr, Expr::Field { base, .. } if self.receiver_ident(*base));
-        let dst = (view_field && direct).then(|| self.self_field_root(lhs, false)).flatten();
-        let src = dst.filter(|_| (r.0 | r.1) & 1 != 0).and_then(|_| self.self_field_root(rhs, false));
-        if let Some((dst_fidx, src_fidx)) = dst.zip(src).filter(|(d, s)| d != s) {
-            let edge = IntraEdge { fid: self.fid, dst_fidx, src_fidx, kind: if r.0 & 1 == 0 && r.1 & 1 != 0 { 3 } else { 0 } };
-            if !self.sum.intra_edges.contains(&edge) { self.sum.intra_edges.push(edge); }
-            self.mark_at(l, SCALAR, Some(lhs), true);
-            if lu & 1 != 0 { self.mark_self_scalar(lhs); }
-        } else if field && ((is_scalar(self.c, self.c.ty_of(lhs)) && !self.scalar_metadata_receiver(lhs)) || non_owning)
-            || matches!(expr, Expr::Deref(_)) && matches!(self.c.types.get(self.c.ty_of(lhs)), Ty::Str | Ty::Bytes | Ty::Slice { .. } | Ty::Ptr { .. }) {
+        // A scalar binding needs a single source. Aggregate replacement stays a full write.
+        let mut binding = false;
+        if (r.0 | r.1) & 1 != 0 && (view_field || self.view(lhs))
+            && let Some(dst_fidx) = self.self_field_root(lhs, false) {
+            let src = self.self_field_root(rhs, true);
+            binding = direct && src.is_some_and(|field| field != dst_fidx);
+            for (slot, mut fields, kind) in [(r.0, r.2, 0), (r.1, r.10, 3)] {
+                if slot & 1 == 0 { continue; }
+                if fields == 0 || fields >> 63 != 0 { fields = 1 << 63; }
+                while fields != 0 {
+                    let bit = fields.trailing_zeros();
+                    fields &= fields - 1;
+                    // SC_NO composes to a saturated path if the expression has no single proven root.
+                    let src_fidx = if bit == 63 {
+                        src.unwrap_or(super::super::ir::SC_NO)
+                    } else { bit };
+                    if dst_fidx == src_fidx { continue; }
+                    let edge = IntraEdge { fid: self.fid, dst_fidx, src_fidx, kind };
+                    if !self.sum.intra_edges.contains(&edge) { self.sum.intra_edges.push(edge); }
+                }
+            }
+        }
+        if descriptor && (binding || matches!(expr, Expr::Deref(_)))
+            || field && ((is_scalar(self.c, ty) && !self.scalar_metadata_receiver(lhs)) || non_owning) {
             self.mark_at(l, SCALAR, Some(lhs), true);
             if lu & 1 != 0 { self.mark_self_scalar(lhs); }
         } else {

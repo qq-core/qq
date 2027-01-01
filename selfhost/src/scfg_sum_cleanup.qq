@@ -27,6 +27,15 @@ _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
   else: break
  value
 
+_bind_fields(w *SumWalk,dst,root,mask uint,kind byte) uses alloc:
+ fields=if mask==0||(mask>>63)!=0: 1<<63 else: mask
+ while fields!=0:
+  bit=ctz(fields)
+  fields&=fields-1
+  // NO composes to a saturated path if the expression has no single proven root.
+  src=if bit==63: root else: bit
+  if add_intra_edge(w.sum,w.fid,dst,src,kind): w.changed=true
+
 _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses alloc:
  sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
  // The address can exit before the value runs. Only ??= can skip the store itself.
@@ -48,7 +57,8 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
  if ei.rk==RK_GLOBAL: return
  lu=l.b|l.a
  is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
- is_vf=is_fld&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ descriptor=ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ is_vf=is_fld&&descriptor
  if is_vf&&!w.const_validation&&(lu & (r.a|r.b))!=0: w.sum.field_writes.copies.candidate(w.fid,w.sum.fns.len)
  non_own=false
  if is_vf:
@@ -59,14 +69,19 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
   elif ei.rk==RK_SELF_FIELD:
    rv=sm.fns[w.fid].recv;non_own=rv<w.non_own_recv.len&&w.non_own_recv[rv]!=0
  direct=(ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD)||(ex.kind==EK_FIELD&&is_receiver_ident(w,ex.a))
- intra_d=if is_vf&&direct: self_field_root(w,lhs) else: NO
- intra_s=if intra_d!=NO&&((r.b|r.a) & 1)!=0: self_field_root(w,rhs) else: NO
- if intra_d!=NO&&intra_s!=NO&&intra_d!=intra_s:
-  ek=if (r.b & 1)==0&&(r.a & 1)!=0: 3 as byte else: 0 as byte
-  if add_intra_edge(w.sum,w.fid,intra_d,intra_s,ek): w.changed=true
-  mark_effect(w,l,SLOT_SCALAR,lhs,true);if (lu&1)!=0: mark_self_scalar(w,lhs)
- elif (is_fld&&((is_scalar_ty(sm,ei.ty)&&!scalar_metadata_receiver(w,lhs))||non_own))||(ex.kind==EK_DEREF&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)):
-  mark_effect(w,l,SLOT_SCALAR,lhs,true);if (lu&1)!=0: mark_self_scalar(w,lhs)
+ // A scalar binding needs a single source. Aggregate replacement stays a full write.
+ binding=false
+ if ((r.b|r.a) & 1)!=0&&(is_vf||is_view_ty(w.sm,ei.ty)):
+  dst=self_field_root(w,lhs)
+  if dst!=NO:
+   src=self_field_root(w,rhs,true)
+   binding=direct&&src!=NO&&dst!=src
+   if (r.b & 1)!=0: _bind_fields(w,dst,src,r.sf,0)
+   if (r.a & 1)!=0: _bind_fields(w,dst,src,r.arena_fields,3)
+ if ((descriptor&&(binding||ex.kind==EK_DEREF))||
+  (is_fld&&((is_scalar_ty(sm,ei.ty)&&!scalar_metadata_receiver(w,lhs))||non_own))):
+  mark_effect(w,l,SLOT_SCALAR,lhs,true)
+  if (lu&1)!=0: mark_self_scalar(w,lhs)
  else:
   mark_effect(w,l,SLOT_MUTATE,lhs,true)
   if (lu&1)!=0: mark_self_mut(w,lhs)

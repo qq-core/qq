@@ -220,7 +220,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  if (cs.ret_b & 1)!=0:
   ret0=param0_receiver(w,recv,recv_base,cs.ret_self_fmask,cs.ret_self_anchor)
   if recv.globals.end!=0 && recv_base!=NO: ret0.globals=scfg_return_globals.returned_fields(w,recv.globals,sm.einfo[recv_base].ty,cs.ret_self_fmask)
-  if (recv.sf & (1<<63))!=0 && cs.ret_self_fmask!=0:
+  if recv.sf==(1<<63)&&cs.ret_self_fmask!=0:
    ret0.sf=cs.ret_self_fmask; ret0.sa=cs.ret_self_anchor
   else:
    ret0.sa=0

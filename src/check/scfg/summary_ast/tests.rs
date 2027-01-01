@@ -110,6 +110,67 @@ fn field_mutations_and_intra_struct_bindings_preserve_projection() {
 }
 
 #[test]
+fn only_inline_destinations_bind_the_receiver_field() {
+    let (c, sum) = summaries(concat!(
+        "struct Part: text []uint\n",
+        "struct Item: words uint[2], row ([]uint,uint), slots Part[2], link *Part, parts []Part\n",
+        "Item.tuple(): trust { self.row.0=words[:] }\n",
+        "Item.element(): trust { slots[1].text=words[:] }\n",
+        "Item.pointer(): trust { link.text=words[:] }\n",
+        "Item.slice(): trust { self.parts[0].text=words[:] }\n",
+    ));
+    for (name, dst) in [("tuple", Some(1)), ("element", Some(2)), ("pointer", None), ("slice", None)] {
+        let f = fid(&c, name);
+        let mut edges = sum.intra_edges.iter().filter(|e| e.fid == f);
+        assert_eq!(edges.next().map(|e| (e.dst_fidx, e.src_fidx, e.kind)), dst.map(|i| (i, 0, 0)), "{name}");
+        assert!(edges.next().is_none(), "{name}");
+    }
+}
+
+#[test]
+fn wrapped_field_sources_preserve_full_writes() {
+    let (c, sum) = summaries(concat!(
+        "struct Item: a uint[2], b uint[2], view ?[]uint, pair ([]uint,*uint), count ?uint\n",
+        "Item.save(): trust { view=a[:] }\n",
+        "Item.save_pair(): trust { self.pair=(a[:],&b[0]) }\n",
+        "Item.save_count(): count=a[0]\n",
+    ));
+    for (name, dst, sources) in [("save", 2, 1), ("save_pair", 3, 3), ("save_count", 4, 0)] {
+        let f = fid(&c, name);
+        let effect = sum.fns[f as usize];
+        assert_eq!((effect.mut_p, effect.scalar_mut, effect.mut_self_fmask), (1, 0, 1 << dst), "{name}");
+        let mut mask = 0;
+        for edge in sum.intra_edges.iter().filter(|e| e.fid == f) {
+            assert_eq!((edge.dst_fidx, edge.kind), (dst, 0), "{name}");
+            mask |= 1 << edge.src_fidx;
+        }
+        assert_eq!(mask, sources, "{name}");
+    }
+}
+
+#[test]
+fn receiver_sources_keep_their_borrow_kind() {
+    let (c, sum) = summaries(concat!(
+        "struct Pool: data uint[2]\nPool.take() []uint: trust arena { data[:] }\n",
+        "Pool.pick(other []uint) ([]uint,uint): (other,1)\n",
+        "struct Item: pool Pool, data uint[2], both ([]uint,[]uint), pair ([]uint,uint), link (*Item,uint)\n",
+        "Item.mixed(): trust { both=(pool.take(),data[:]) }\n",
+        "Item.pick_arg(): trust { pair=pool.pick(data[:]) }\n",
+        "Item.all(): trust { link=(self,1) }\n",
+    ));
+    let edges = |name| {
+        let f = fid(&c, name);
+        let mut list: Vec<_> = sum.intra_edges.iter().filter(|e| e.fid == f)
+            .map(|e| (e.dst_fidx, e.src_fidx, e.kind)).collect();
+        list.sort_unstable();
+        list
+    };
+    assert_eq!(edges("mixed"), [(2, 0, 3), (2, 1, 0)]);
+    assert_eq!(edges("pick_arg"), [(3, 1, 0)]);
+    assert_eq!(edges("all"), [(4, super::super::ir::SC_NO, 0)]);
+}
+
+#[test]
 fn retained_store_edges_propagate_receiver_and_global_destinations() {
     let (c, sum) = summaries(concat!(
         "struct Buf: out *str\n",

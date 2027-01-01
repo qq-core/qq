@@ -314,6 +314,20 @@ _anchor_owner(sm *Sema, cfg const *Scfg, st *ScfgState, base, dk, sk uint, span 
  target=if bk!=NO && key_root_kind(bk)!=SC_ROOT_TEMP: bk else: sk
  _=st.add_dep(dk, target, 0, span, 0)
 
+// A field can supply another field without becoming the receiver. Keep chains and external storage conservative.
+pkg incoming_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,id,root,writes uint) bool:
+ if st.saturated||!incoming_parameter(sm,cfg,st,id,root): return false
+ stores=0
+ sources=0
+ for d in st.deps:
+  if !dep_physical(d)||key_root_only(d.place)!=root: continue
+  dst=first_field_bit(d.place)
+  src=first_field_bit(d.target)
+  if key_root_only(d.target)!=root||((d.place|d.target) & (1<<52))!=0||dst==0||src==0: return false
+  stores|=dst
+  sources|=src
+ (stores & (sources|writes))==0
+
 import scfg_checked_copy
 
 // The table read ends at the local copy. Direct call operands and slot addresses retain it.

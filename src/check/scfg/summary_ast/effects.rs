@@ -62,6 +62,6 @@ impl Walk<'_> {
     }
 
     pub(super) fn arena_mask(&mut self, m: Mask) -> Mask {
-        Mask { 1: m.0 | m.1, 5: self.origins.arena(m.5), 7: m.7, ..EMPTY }
+        Mask { 1: m.0 | m.1, 5: self.origins.arena(m.5), 7: m.7, 10: m.2 | m.10, ..EMPTY }
     }
 }

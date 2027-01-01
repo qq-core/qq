@@ -29,7 +29,146 @@ main() int uses alloc mem:
 """
 
 
+def wrapped_fields():
+    block = """struct Block: words uint[2]
+Block.replace(): words=[1,2]
+"""
+    for name, ty, value, tail, bad in (
+        ("optional", "?[]uint", "first.words[:]", "v=h.cached else return 0\n v.len", [(8, 4), (9, 2)]),
+        ("pointer", "?*uint", "&first.words[0]", "v=h.cached else return 0\n *v", [(8, 4), (9, 3)]),
+        ("tuple", "([]uint,uint)", "(first.words[:],second.words[1])", "h.cached.0.len", [(8, 2)]),
+        ("pair", "([]uint,*uint)", "(first.words[:],&second.words[0])", "h.cached.0.len+*h.cached.1", [(8, 2)]),
+    ):
+        for field in ("first", "second"):
+            source = block + f"""struct Holder: first Block,second Block,cached {ty}
+Holder.save(): trust {{ self.cached={value} }}
+read(h *Holder) uint:
+ h.save()
+ h.{field}.replace()
+ {tail}
+"""
+            expected = [("E130", line, col) for line, col in bad] if field == "first" or name == "pair" else []
+            yield f"wrapped_{name}_{field}", source, expected
+    for field in ("first", "second"):
+        source = block + f"""Block.pair() ([]uint,uint): (words[:],1)
+struct Holder: first Block,second Block,cached ([]uint,uint)
+Holder.save(): trust {{ cached=first.pair() }}
+Holder.change(): {field}.replace()
+read(h *Holder) uint:
+ h.save()
+ h.change()
+ h.cached.0.len
+"""
+        yield f"returned_pair_{field}", source, [("E130", 10, 2)] if field == "first" else []
+    # Writing through the stored pointer must still reach the original block.
+    for name, ty, value, write in (("direct", "*Block", "&first", "cached"),
+                                   ("tuple", "(*Block,uint)", "(&first,1)", "cached.0")):
+        source = block + f"""struct Holder: first Block,cached {ty}
+Holder.save(): trust {{ cached={value} }}
+Holder.change(): {write}.replace()
+read(h *Holder) uint:
+ h.save()
+ v=h.first.words[:]
+ h.change()
+ v.len
+"""
+        yield f"stored_write_{name}", source, [("E130", 10, 2)]
+
+
+def aggregate_fields():
+    block = """struct Block: words uint[2]
+Block.replace(): words=[1,2]
+"""
+    record = "struct Cache: part []uint"
+    variant = "enum Cache: Full([]uint)\nsize(c Cache) uint: match c { Cache.Full(v): v.len }"
+    for name, decl, ty, save, read, sites in (
+        ("record", record, "Cache", "Cache{part=first.words[:]}", "h.cached.part.len", [(9, 2)]),
+        ("array", record, "Cache[2]", "[Cache{part=first.words[:]},Cache{}]", "h.cached[0].part.len", [(9, 2)]),
+        ("enum", variant, "Cache", "Cache.Full(first.words[:])", "size(h.cached)", [(10, 7)]),
+    ):
+        for field in ("first", "second"):
+            source = block + decl + f"""
+struct Holder: first Block,second Block,cached {ty}
+Holder.save(): trust {{ cached={save} }}
+read(h *Holder) uint:
+ h.save()
+ h.{field}.replace()
+ {read}
+"""
+            yield name + "_" + field, source, [("E130", *s) for s in sites] if field == "first" else []
+
+    for name, ty, place, read in (
+        ("tuple_slot", "([]uint,uint)", "self.cached.0", "cached.0"),
+        ("named_slot", "Cache", "cached.part", "cached.part"),
+        ("array_slot", "[2][]uint", "self.cached[0]", "cached[0]"),
+        ("nested_slot", "Cache[2]", "cached[1].part", "cached[1].part"),
+    ):
+        for field in ("first", "second"):
+            source = block + record + f"""
+struct Holder: first Block, second Block, cached {ty}
+Holder.save(): trust {{ {place}=first.words[:] }}
+read(h *Holder) uint:
+ h.save()
+ h.{field}.replace()
+ h.{read}.len
+"""
+            yield name + "_" + field, source, [("E130", 9, 2)] if field == "first" else []
+
+    # One method returns both inputs and the other ignores its receiver.
+    for name, ty, payload, active in (
+        ("both", "([]uint,[]uint)", "(words[:],other)", ("first", "second")),
+        ("argument", "([]uint,uint)", "(other,1)", ("second",)),
+    ):
+        for field in ("first", "second", "third"):
+            source = block + f"""Block.pair(other []uint) {ty}: {payload}
+struct Holder: first Block,second Block,third Block,cached {ty}
+Holder.save(): trust {{ cached=first.pair(second.words[:]) }}
+read(h *Holder) uint:
+ h.save()
+ h.{field}.replace()
+ h.cached.0.len
+"""
+            yield "method_" + name + "_" + field, source, [("E130", 9, 2)] if field in active else []
+
+    for field in ("first", "second"):
+        source = block + f"""struct Holder: first Block,second Block,cached ([]uint,uint)
+Holder.save(): trust {{ cached=(first.words[:],1) }}
+Holder.get() ([]uint,uint): cached
+read(h *Holder) uint:
+ h.save()
+ ret=h.get()
+ h.{field}.replace()
+ ret.0.len
+"""
+        yield "getter_" + field, source, [("E130", 10, 2)] if field == "first" else []
+
+    # A second projection cannot reinterpret an unrepresented outer field as field zero.
+    pad = ",".join(f"p{i}" for i in range(63))
+    source = block + f"""struct Holder: {pad} uint,first Block,cached ([]uint,uint)
+Holder.save(): trust {{ cached=(first.words[:],1) }}
+read(h *Holder) uint:
+ h.save()
+ h.first.replace()
+ h.cached.0.len
+"""
+    yield "wide_source", source, [("E130", 8, 2)]
+
+    for field in ("a", "b"):
+        source = f"""import std/mem
+struct Holder: a mem.Arena,b mem.Arena,cached (?str,uint)
+Holder.save() uses alloc: trust {{ cached=(a.dup("key"),1) }}
+read(h *Holder) uint uses alloc:
+ h.save()
+ h.{field}.reset()
+ text=h.cached.0 else return 0
+ text.len
+"""
+        yield "arena_" + field, source, [("E130", 7, 7), ("E130", 8, 2)] if field == "a" else []
+
+
 def cases():
+    yield from wrapped_fields()
+    yield from aggregate_fields()
     # The mutation may grow both vectors. The pointer to the independent entry still names its header.
     yield "copy", example(), []
     yield "forward", example(helper="relay(o *Owner) uses alloc mem: advance(o)\n", call="relay(o)"), []

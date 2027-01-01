@@ -323,8 +323,11 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
         }
         return false;
     }
-    let roots = receiver_keys(c, cfg, st, op);
     let handle = place_key(cfg, op.place);
+    let roots = if matches!(c.types.get(recv), Ty::Ptr { .. })
+        && receiver_write::incoming_fields(c, cfg, st, expression, handle, 0) {
+        vec![handle]
+    } else { receiver_keys(c, cfg, st, op) };
     // A copied pointer is a local slot, but its projected fields live in the caller.
     // Keep the slot's mutation epoch only when a definite backing is also tracked.
     let borrowed = summary.ret_self_anchor != 0 && root_kind(handle) == SC_ROOT_LOCAL

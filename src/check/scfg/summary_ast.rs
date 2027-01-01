@@ -31,15 +31,16 @@ pub(super) fn cell_write(c: &Checked, sig: &FnSig) -> Option<(bool, TyId)> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Mask(u64, u64, u64, u64, u64, Sources, Sources, Sources, bool, u32);
-const EMPTY: Mask = Mask(0, 0, 0, 0, 0, NONE, NONE, NONE, false, 0);
-const SELF: Mask = Mask(1, 0, 1 << 63, 1 << 63, 0, NONE, NONE, NONE, false, 0);
+// Keep ordinary and arena receiver fields separate when joining aggregate payloads.
+struct Mask(u64, u64, u64, u64, u64, Sources, Sources, Sources, bool, u32, u64);
+const EMPTY: Mask = Mask(0, 0, 0, 0, 0, NONE, NONE, NONE, false, 0, 0);
+const SELF: Mask = Mask(1, 0, 1 << 63, 1 << 63, 0, NONE, NONE, NONE, false, 0, 0);
 
 fn join(a: Mask, b: Mask, origins: &mut Origins) -> Mask {
     // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
     let interior = (a.8 || b.8) && (a.8 || a.0 & 1 == 0) && (b.8 || b.0 & 1 == 0);
     Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, a.4 | b.4,
-        origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7), interior, a.9 | b.9)
+        origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7), interior, a.9 | b.9, a.10 | b.10)
 }
 
 struct Walk<'a> {

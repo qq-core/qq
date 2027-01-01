@@ -253,7 +253,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 let key = recv.map_or(u64::MAX, |id| expr_key(c, cfg, id, 0));
                 let except = if key == u64::MAX { place_key(cfg, op.place) } else { key };
                 let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
-                for &key in keys.iter() {
+                let inline = keys.len() > 1 && key == keys[0] && cs.reset_p & 1 == 0 && recv.is_some_and(|id|
+                    receiver_write::inline_fields(c, cfg, st, facts, id, key, (fid, cs.mut_self_fmask)));
+                for &key in if inline { &keys[..1] } else { keys.as_slice() } {
                     receiver_write::mutate_fields(c, st, fid, key, [except, owner], op.span, &cs);
                 }
             } else if cs.close_p & 1 == 0 && recv.is_some_and(|id| reach::retained_table(c, cfg, st, op, id, place_key(cfg, op.place), true)) {

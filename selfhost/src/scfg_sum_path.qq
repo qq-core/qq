@@ -4,7 +4,7 @@ import owned;import safety_util;import std/vec;import scfg_slots.*;import scfg_s
 import scfg_store_order;import safety_flags;import scfg_sum_stability;import scfg_sum_field_writes
 
 pkg struct SumMask:
- b, a, sf, sa, p0f uint
+ b,a,sf,sa,p0f,arena_fields uint
  high, lambdas, globals SlotRange
  interior bool
  payload u32
@@ -14,7 +14,7 @@ pkg sum_join(w *SumWalk, x, y SumMask) SumMask uses alloc:
  inside=(x.interior||y.interior)&&(x.interior||(x.b&1)==0)&&(y.interior||(y.b&1)==0)
  SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f interior=inside payload=x.payload|y.payload
   high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas)
-  globals=join_sources(&w.origins,x.globals,y.globals)}
+  globals=join_sources(&w.origins,x.globals,y.globals) arena_fields=x.arena_fields|y.arena_fields}
 
 pkg sync_pointer(sm *Sema,fid uint) bool:
  if fid>=sm.fns.len||!(sm.fns[fid].name in "as_ptr","as_const_ptr"): return false
@@ -111,7 +111,7 @@ pkg record_incdec(w *SumWalk, target uint, m SumMask) uses alloc:
   if (mu&2)!=0: mark_param0_mut(w,target)
 
 pkg arena_mask(w *SumWalk, m SumMask) SumMask uses alloc:
- SumMask{a=m.b|m.a high=arena_sources(&w.origins,m.high) globals=m.globals}
+ SumMask{a=m.b|m.a high=arena_sources(&w.origins,m.high) globals=m.globals arena_fields=m.sf|m.arena_fields}
 
 pkg has_receiver(w *SumWalk) bool: w.sm.fns[w.fid].recv!=NO
 
@@ -142,29 +142,37 @@ pkg global_root_bit(sm *Sema, eid uint) uint:
   return 0
  0
 
-pkg self_field_root(w *SumWalk,eid uint,for_write bool=false) uint:
+pkg self_field_root(w *SumWalk,eid uint,through_values bool=false) uint:
  sm=w.sm; cur=eid
- for _..12:
-  if cur==NO || cur>=sm.ctx.exprs.len || cur>=sm.einfo.len: return NO
+ while cur<sm.ctx.exprs.len&&cur<sm.einfo.len:
   ex=sm.ctx.exprs[cur]; ei=sm.einfo[cur]; k=ex.kind
   if k==EK_IDENT && ei.rk==RK_SELF_FIELD: return ei.r2
-  if k==EK_FIELD:
-   if is_receiver_ident(w, ex.a): return ei.r2
-   cur=ex.a; continue
-  if k in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE,EK_TRY { cur=ex.a; continue }
-  if k==EK_CAST { cur=ex.b; continue }
+  if k==EK_FIELD&&is_receiver_ident(w,ex.a): return ei.r2
+  // Only inline fields and fixed array elements belong to the receiver slot.
+  if !through_values:
+   if !(k in EK_FIELD,EK_INDEX)||ex.a>=sm.einfo.len: return NO
+   base=sm.einfo[ex.a].ty
+   if base>=sm.tys.len: return NO
+   if k==EK_FIELD:
+    if sm.tys[base].kind!=K_STRUCT: return NO
+   elif ex.flag||sm.tys[base].kind!=K_ARRAY: return NO
+  if k in EK_FIELD,EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE,EK_TRY:
+   cur=ex.a
+   continue
+  if k==EK_CAST:
+   cur=ex.b
+   continue
   if k==EK_CALL:
-   ce=if for_write: call_callee_expr(sm,cur) else: ex.a
+   ce=call_callee_expr(sm,cur)
    if ce==NO||ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: return NO
-   if for_write:
-    cs=call_summary(sm,w.sum,cur)
-    if cs.ret_all||(cs.ret_b|cs.ret_a)!=1: return NO
-    fid=resolved_callee_fid(sm,cur)
-    if fid==NO&&sm.einfo[ce].rk==RK_IFACE_CALL: return NO
-    if fid<w.sum.return_globals.len&&w.sum.return_globals[fid].len!=0: return NO
-    for i..ex.ival:
-     effect=slot_facts(w.sum,cs,safety_util.arg_to_param(sm,cur,i)+1)
-     if effect.ret_b||effect.ret_a: return NO
+   cs=call_summary(sm,w.sum,cur)
+   if cs.ret_all||(cs.ret_b|cs.ret_a)!=1: return NO
+   fid=resolved_callee_fid(sm,cur)
+   if fid==NO&&sm.einfo[ce].rk==RK_IFACE_CALL: return NO
+   if fid<w.sum.return_globals.len&&w.sum.return_globals[fid].len!=0: return NO
+   for i..ex.ival:
+    effect=slot_facts(w.sum,cs,safety_util.arg_to_param(sm,cur,i)+1)
+    if effect.ret_b||effect.ret_a: return NO
    cur=sm.ctx.exprs[ce].a
    continue
   return NO
@@ -182,8 +190,9 @@ pkg field_mask(val SumMask, field uint) SumMask:
  out=val
  if (out.b & 2)!=0: out.p0f=1<<63
  if (out.b & 1)==0: return out
- if (out.sf & (1<<63))!=0:
-  out.sf=if field<63: 1<<field else: 1<<63
+ // A wide field must not be narrowed to the next field in its path.
+ if out.sf==(1<<63):
+  out.sf=if field<63: 1<<field else: ~0
  out.sa=0; out
 
 _recv_address(w *SumWalk, eid, depth uint) int:
