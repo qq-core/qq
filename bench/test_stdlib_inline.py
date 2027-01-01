@@ -176,16 +176,74 @@ def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86
         print(f"PASS Selfhost {target} {count} verified {label}", flush=True)
 
 
-def compiler_args(description: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
-    parser.add_argument("--qqc", type=Path, default=ROOT / "target" / "release" / "qqc")
-    return parser.parse_args()
+S0_INTERP = ("Stage 0 interp", "qqc", "interp", False)
+S0_NATIVE = ("Stage 0 native", "qqc", "native", False)
+SH_INTERP = ("Selfhost strict interp", "qq", "interp", True)
+SH_NATIVE = ("Selfhost native", "qq", "native", False)
+SH_X64 = ("Selfhost x86_64-linux", "qq", "x86_64-linux", False)
+
+FIXTURES = {
+    "catch": ("catch_dedent_tuple", {
+        "tests/qq/catch_dedent_tuple.qq": (
+            "a dedented tuple follows the last catch arm",
+            "catch field chains, indexes and braced calls still work",
+        ),
+    }, (S0_INTERP, SH_INTERP)),
+    "alias": ("err_alias_sites", {
+        "selfhost/tests/err_alias_sites.qq": (
+            "error alias sites keep source token addresses and file ids",
+            "restoring a parser mark preserves only earlier alias sites",
+        ),
+    }, (S0_NATIVE, SH_NATIVE)),
+    # Differential CI already runs these cases on Selfhost native and x64.
+    "http_tls": ("http_tls", {
+        "tests/qq/http_tls_eof.qq": (
+            "TLS HTTP reports clean EOF before request bytes",
+            "TLS HTTP reports EOF in a partial request as badhttp",
+            "TLS HTTP reads a response body delimited by close_notify",
+            "TLS HTTP reports clean EOF before a response status line",
+        ),
+        "tests/qq/http_tls_pipeline.qq": (
+            "TLS HTTP reads preserve a coalesced next request",
+        ),
+    }, (S0_NATIVE, SH_INTERP, ("Selfhost AArch64 QEMU", "qq", "aarch64-linux", False))),
+    "pool": ("compiler Pool", {
+        "selfhost/src/pool_test.qq": (
+            "pool rewind restores the bump chunk after adopting a buffer",
+            "pool rewind preserves the absence of a bump chunk",
+        ),
+    }, (("Stage 0 C11", "qqc", "c11", False), SH_NATIVE,
+        ("Selfhost strict interpreter", "qq", "interp", True),
+        ("Selfhost x86-64", "qq", "x86_64-linux", False))),
+    "http_connection": ("http_connection", {
+        "tests/qq/http_connection_token_grammar.qq": (
+            "outbound Connection options reject malformed token lists before dialing",
+        ),
+    }, (S0_NATIVE, SH_NATIVE, SH_X64)),
+    "json": ("json", {
+        "tests/qq/json.qq": (
+            "json adversarial RFC 8259 rejections",
+            "json cursor leaves failed advances and mismatched delimiters unconsumed",
+            "json shortest finite floats and nonfinite rollback",
+            "json ArrIter and ObjIter pull iteration with alloc, live views, and error checks",
+            "JSON string parsing and validation agree on every single-byte escape and word tail",
+            "json raw strings stop at the first flagged byte in each word",
+            "json ObjIter keeps raw keys and validates the next separator at word boundaries",
+            "json ObjIter scans compact key delimiters across word boundaries",
+            "JSON unsigned member spans preserve numeric grammar and overflow",
+            "pull reads nested values once and can retry a mismatched type",
+            "pull appends decoded keys and restores the prefix on a missing colon",
+            "pull borrows the original value and resumes at its delimiter",
+            "pull restores unread numbers and string output on failure",
+            "pull cannot complete a malformed member, delimiter or document",
+            "pull shares the depth budget across typed and skipped values",
+        ),
+    }, (S0_INTERP, S0_NATIVE, SH_INTERP, SH_NATIVE, SH_X64)),
+}
 
 
-def run_fixture(fixture: str, cases: dict[str, tuple[str, ...]],
-                runs: tuple[tuple[str, str, str, bool], ...]) -> int:
-    args = compiler_args("Check exact active stdlib and HTTP QQ fixture cases on both compilers.")
+def run_fixture(args: argparse.Namespace) -> int:
+    fixture, cases, runs = FIXTURES[args.fixture]
     try:
         expected = Counter((source, name) for source, names in cases.items() for name in names)
         for label, compiler_kind, target, strict in runs:
@@ -199,7 +257,13 @@ def run_fixture(fixture: str, cases: dict[str, tuple[str, ...]],
 
 
 def main() -> int:
-    args = compiler_args(__doc__)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target" / "release" / "qqc")
+    parser.add_argument("--fixture", choices=FIXTURES)
+    args = parser.parse_args()
+    if args.fixture:
+        return run_fixture(args)
     runs = ((args.qqc, "native", False, "Stage 0 native C11"),
             (args.qq, "native", False, "Selfhost native C11"),
             (args.qq, "interp", True, "Selfhost strict interpreter"),

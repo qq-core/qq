@@ -43,6 +43,9 @@ class Registry:
         self.report = tmp / "soundness.json"
         self.variants: dict[str, Variant] = {}
 
+    def fixture(self, name: str) -> Variant:
+        return Variant("test_stdlib_inline", (*self.both, "--fixture", name), lambda: None)
+
     def discover(self, jobs: dict[str, list[str]]) -> None:
         directory = Path(__file__).parent
         files = sorted(p for p in directory.glob("*.py") if p.name != "__init__.py")
