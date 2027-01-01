@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*
 import source_path.*;import tys.*;import doc_receiver;import validate_facts
 
-const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc -b N [--after K] <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
+const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc -b N [--after K] <mod...> | qq doc --query <terms> [mod...] | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 const SIGNATURE_BYTES=800
 const PREVIEW_BYTES=220
 const FUNCTION_PREVIEW_BYTES=150
@@ -355,18 +355,21 @@ _lookup_hint(ctx const *Ctx,body *Buf,lookup _Lookup,plain,method _Example) uses
   body.push(dl.name)
  body.push_byte('\n')
 
+pkg label(ctx const *Ctx,m Mod,out *Buf) uses alloc:
+ if sigs.is_std_mod(m):
+  // The loader can rename modules with matching basenames. Use the SDK lookup path.
+  sdk=ctx.files[m.file].sdk_name
+  if str.starts_with(sdk,"std/"): out.push(str.strip_suffix(sdk,".qq"))
+  else {out.push("std/");out.push(m.name)}
+ else: out.push(m.name)
+
 pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
  facts ?const *validate_facts.ValidationFacts=none,expanded ?*bool=none,page ?*doc_budget.Page=none) uses io alloc mem:
  m=sm.ctx.mods[mi]
  start=out.len
  if out.len>0: out.push_byte('\n')
- label=out.len
- if m.is_std:
-  // The loader can rename modules with matching basenames. Use the SDK lookup path.
-  sdk=sm.ctx.files[m.file].sdk_name
-  if str.starts_with(sdk,"std/"): out.push(str.strip_suffix(sdk,".qq"))
-  else {out.push("std/");out.push(m.name)}
- else: out.push(m.name)
+ label_start=out.len
+ label(sm.ctx,m,out)
  label_end=out.len
  out.push_byte('\n')
  use entries=doc_exports.entries(sm,mi)
@@ -377,7 +380,7 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
   if p=page: if !p.keep(out.len): out.truncate(start)
   return
  use body=Buf{}
- lookup=_Lookup{if m.is_std: out.as_str()[label..label_end] else: "",expanded}
+ lookup=_Lookup{if m.is_std: out.as_str()[label_start..label_end] else: "",expanded}
  if _signatures(sm,entries[..],show_all,&body,lookup,facts,page,out.len):
   if body.len==0&&page!=none: out.truncate(start)
   else: out.push(body.as_str())
@@ -398,13 +401,17 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
  out.push(body.as_str()[preview..])
 
 pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses io alloc mem:
+ searching=false
+ if p=page:
+  searching=p.query.len>0
+  if searching&&files.len==0: return doc_query.sdk(fsp,p)
  if files.len==0:
   io.eprintln(USAGE)
   return 2
  if show_all:
   for file in *files:
    if doc_symbol.is_query_arg(fsp,file):
-    if page!=none {io.eprintln("qq doc: -b needs module names or paths");return 2}
+    if page!=none {io.eprintln("qq doc: this listing needs module names or paths");return 2}
     io.eprintln("qq doc: --all expands module cards. Use qq doc std/<mod>.<symbol> for exact documentation.")
     return 2
  elif status=doc_symbol.run_args(files[..],compact=true): return status
@@ -414,7 +421,7 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses
  use root_pool=pool_new()
  use roots=source_path.roots(&root_pool,files)
  sm=tys.sema_new(&ctx)
- use facts=if show_all {
+ use facts=if show_all&&!searching {
   base=chk.Baseline{sum=safety_flow.empty_sum()}
   chk.check_into(&sm,false,false,false,0,base=&base)
   if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
@@ -423,6 +430,7 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses
   validate_facts.ValidationFacts{}
  }
  if ctx.errs>0: return 1
+ if searching: if p=page: return doc_query.selected(&sm,&roots,p)
  doc_values.prepare(&sm)
  use out=Buf{};expanded=false
  for mi..ctx.mods.len:

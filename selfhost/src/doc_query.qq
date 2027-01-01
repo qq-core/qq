@@ -1,0 +1,80 @@
+/// Rank public signatures from a documentation request with the find scorer.
+import ast.*;import pool.*;import doc_budget: Page
+
+struct _Scope: ctx const *Ctx,locals,ids const *map.StrMap
+
+_render(page *Page,hits const []find_rows.Hit,scope ?_Scope=none) int uses io alloc:
+ use out=Buf{}
+ if hits.len==0:
+  out.push("No public matches.\n")
+  if !page.keep(out.len): out.clear()
+ for hit in hits:
+  start=out.len
+  if hit.line==0&&hit.mod=="builtin": out.push("builtin/")
+  else:
+   if s=scope:
+    mi=s.ids.get(hit.mod) else continue
+    m=s.ctx.mods[mi]
+    if sigs.is_std_mod(m): doc_compact.label(s.ctx,m,&out)
+    else:
+     path=s.ctx.files[m.file].path
+     stem=str.path_stem(path)
+     push_term_esc(&out,if (s.locals.get(stem) ??NO)==NO: path else: stem)
+   else:
+    out.push("std/")
+    out.push(hit.mod)
+   out.push_byte('.')
+  out.push(hit.name)
+  out.push("  ")
+  out.push(hit.sig)
+  if hit.context.len>0 {out.push("  ");push_term_esc(&out,hit.context)}
+  out.push_byte('\n')
+  if !page.keep(out.len):
+   out.truncate(start)
+   if page.stop: break
+ page.emit(&out)
+
+struct _Root: key str,id uint,sdk bool
+
+_compare(a,b _Root) int:
+ if a.sdk!=b.sdk: return if a.sdk: 1 else: -1
+ str.cmp(a.key,b.key)
+
+pkg selected(sm const *tys.Sema,roots const *map.StrMap,page *Page) int uses alloc mem io:
+ use sp=pool_new()
+ use ids=map.str_new()
+ use ordered=vec.new<_Root>()
+ use locals=map.str_new()
+ for mi,m in sm.ctx.mods:
+  if m.file>=sm.ctx.files.len||!roots.has(sm.ctx.files[m.file].path): continue
+  ids.set(m.name,mi)
+  sdk=sigs.is_std_mod(m)
+  f=sm.ctx.files[m.file]
+  ordered.push(_Root{(if sdk: f.sdk_name else: f.path) mi sdk})
+  if !sdk:
+   stem=str.path_stem(sm.ctx.files[m.file].path)
+   seen=locals.has(stem)
+   locals.set(stem,if seen: NO else: mi)
+ if ordered.len>1: sort.sort_by(ordered[..],_compare)
+ use modules=vec.with_cap<uint>(ordered.len)
+ for item in ordered: modules.push(item.id)
+ use result=find.Results{limit=NO}
+ find.rank_modules(sm,modules[..],page.query,&sp,&result)
+ _render(page,result.hits[..],_Scope{sm.ctx,&locals,&ids})
+
+pkg sdk(sp *Pool,page *Page) int uses io alloc mem:
+ dir=cli_aux.find_cli_std_dir(sp)
+ if dir.len==0: return cli_aux.query_error("std","qq doc: std/ directory not found (set QQ_STD)",false)
+ paths=find.modules(sp,dir) !_ {io.eprintln("qq doc: cannot list SDK modules");return 1}
+ defer paths.close()
+ use terms=vec.new<cli_find_term.Term>()
+ find.words(page.query,&terms)
+ cli_find_term.bind_modules(&terms,&paths)
+ use idx=find.new_index()
+ use out=Buf{}
+ use result=find.Results{}
+ name,err=idx.scan(&paths,dir,&terms,sp,&out,false,false,show_all=true,hits_out=&result)
+ if err.len>0:
+  msg=join2(sp,"qq doc: ",str.strip_prefix(err,"qq find: "))
+  return cli_aux.query_error(name,msg,false)
+ _render(page,result.hits[..])

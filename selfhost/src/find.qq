@@ -181,12 +181,17 @@ modules(sp *Pool,sdir str) Vec<str>!io uses alloc io mem:
  paths
 
 // Strict insertion keeps equal scores in module and source order.
-_offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool) uses alloc:
+_offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,alias str="") uses alloc:
  mod=r.full[..r.mod_n]
  name=r.full[r.mod_n+1..]
  leaf=if r.fn_leaf_n==0: name else: name[name.len-r.fn_leaf_n..]
  anchor=NO
- score=cli_find_term.score(terms,mod,leaf,name,r.full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
+ public_mod=if alias.len==0: mod else: alias
+ full=r.full
+ if alias.len!=0:
+  label=f"{alias}{r.full[r.mod_n..]}"
+  full=sp.take(&label)
+ score=cli_find_term.score(terms,public_mod,leaf,name,full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
  if score==0: return
  *total=*total+1
  if limit!=NO&&hits.len==limit&&hits[limit-1].score>=score: return
@@ -214,23 +219,30 @@ pkg struct Results:
  total,limit uint
  as_json,keep bool
 
-pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
+pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool,alias str="") uses alloc:
  if result.keep:
   mask=row_prefixes(r.full,r.sig,r.docs)
   rows.push(Row{r.line r.mod_n r.fn_leaf_n wp.dup(r.full) wp.dup(r.sig) wp.dup(r.docs) wp.dup(r.errs) mask})
- else: _offer(r,terms,&result.hits,&result.total,result.limit,sp)
+ else: _offer(r,terms,&result.hits,&result.total,result.limit,sp,alias)
 
 // Both commands stream the same public declarations. Only serve keeps an SDK snapshot.
 Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
  load_only bool=false,show_all bool=false,hit_count ?*uint=none,
- watch ?*find_reexports.Watch=none) (str,str) uses io alloc mem:
+ watch ?*find_reexports.Watch=none,hits_out ?*Results=none) (str,str) uses io alloc mem:
  finding=load_only||terms.len!=0;cnt=0
- result=Results{limit=(if show_all: NO else: LIMIT) as_json=as_json keep=(keep||load_only)}
+ use local=Results{}
+ result=hits_out ??&local
+ result.limit=if show_all: NO else: LIMIT
+ result.as_json=as_json
+ result.keep=keep||load_only
  use facades=vec.new<str>()
  use li=LineIdx{}
  use ctx=ctx_new();use plan=query_cache.new(false)
  use toks=vec.new<tok.Tok>();use ind=vec.new<uint>();psc=prs.scratch_new()
- if finding&&!keep&&!load_only: offer_builtin(terms,&result.hits,&result.total,sp)
+ if finding&&!keep&&!load_only:
+  builtins=0
+  offer_builtin(terms,&result.hits,&builtins,sp)
+  result.total=builtins
  if as_json&&!finding: sb.push_byte('[')
  for i..paths.len:
   fp=paths[i]
@@ -253,7 +265,7 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
   if finding:
    if ctx.errs!=0: return (nm,"qq find: cannot parse module")
    if keep&&!load_only: files.push(File{path=wp.dup(fp) src=wp.dup(src)})
-   find_rows.collect(self,&ctx,mid,&li,&comments,&result,terms,sp)
+   find_rows.collect(self,&ctx,mid,&li,&comments,result,terms,sp)
    if find_reexports.present(&ctx,ctx.mods[mid]): facades.push(fp)
    continue
   nt=0;nf=0
@@ -269,17 +281,17 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
  if w=watch: w.public_files=files.len
  // Alias rows follow direct declarations when their scores tie.
  if facades.len>0:
-  name,err=find_reexports.collect(self,sdir,&facades,&result,terms,sp,watch)
+  name,err=find_reexports.collect(self,sdir,&facades,result,terms,sp,watch)
   if err.len>0: return (name,err)
  if load_only: return ("","")
  if keep: _=search_to(terms,sp,as_json,sb,show_all)
  elif finding:
   if count_out=hit_count: *count_out=result.total
-  render(&result.hits,result.total,as_json,sb)
+  if hits_out==none: render(&result.hits,result.total,as_json,sb)
  elif as_json: sb.push_byte(']')
  ("","")
 
-_push_words(s str,out *Vec<Term>) uses alloc:
+pkg words(s str,out *Vec<Term>) uses alloc:
  pos=0
  while pos<s.len:
   if str.is_space(s[pos]) {pos++;continue}
@@ -287,29 +299,68 @@ _push_words(s str,out *Vec<Term>) uses alloc:
   while pos<s.len&&!str.is_space(s[pos]): pos++
   out.push(search_term(s[start..pos]))
 
-// Test a search hint against the module already loaded for documentation.
-pkg matches(sm const *tys.Sema,mi uint,query str) bool uses io alloc mem:
+// A qualified term never matches a same-named project file. Resolve bare
+// std/name against the SDK even when the selected roots omit that module.
+_sdk_only(ctx const *Ctx,terms *Vec<Term>,sp *Pool) bool uses alloc io mem:
+ qualified=false;bare=false
+ for t in *terms:
+  if !t.qualified: continue
+  qualified=true
+  if t.module.len==0 {bare=true;break}
+ if bare:
+  win=ctx.source_windows
+  root=if ctx.files.len>0: source_path.directory(sp,ctx.files[0].path,win) else: "."
+  project=load.discover_manifest(sp,root,win)
+  dir=load.find_std_dir(sp,project)
+  if dir.len==0: return true
+  paths=modules(sp,dir) !_ {return true}
+  defer paths.close()
+  cli_find_term.bind_modules(terms,&paths)
+ qualified
+
+// The loader disambiguates matching basenames. Keep its unique identifier
+// on the hit while scoring declarations by their public name.
+_alias(ctx const *Ctx,m Mod) str:
+ f=ctx.files[m.file]
+ name=if !is_std_mod(m): str.path_stem(f.path) elif str.starts_with(f.sdk_name,"std/"):
+  str.strip_suffix(f.sdk_name[4..],".qq")
+ else: m.name
+ if name==m.name: "" else: name
+
+pkg rank_modules(sm const *tys.Sema,ids const []uint,query str,sp *Pool,result *Results) uses io alloc mem:
  use terms=vec.new<Term>()
- _push_words(query,&terms)
- use idx=new_index()
- use sp=pool_new()
+ words(query,&terms)
  ctx=sm.ctx
- m=ctx.mods[mi]
+ sdk=_sdk_only(ctx,&terms,sp)
+ use idx=new_index()
  use comments=doc_comments.Cache{}
- use li=build_lines(ctx.files[m.file].src)
+ use li=LineIdx{}
+ // Direct declarations precede selected exports at the same score.
+ for mi in ids:
+  m=ctx.mods[mi]
+  if sdk&&!is_std_mod(m): continue
+  build_lines_into(ctx.files[m.file].src,&li)
+  find_rows.collect(&idx,ctx,mi,&li,comments.at(m.file),result,&terms,sp,alias=_alias(ctx,m))
+ if result.limit==1&&result.total>0: return
+ // The documentation pass already rejected ambiguous exports.
+ use bad=reexport.empty_index()
+ for mi in ids:
+  m=ctx.mods[mi]
+  if sdk&&!is_std_mod(m)||!find_reexports.present(ctx,m): continue
+  find_reexports.emit(&idx,ctx,&sm.exports,&bad,mi,result,&terms,sp,&li,&comments,_alias(ctx,m))
+
+pkg matches(sm const *tys.Sema,mi uint,query str) bool uses io alloc mem:
+ use sp=pool_new()
+ ids=[mi]
  use result=Results{limit=1}
- find_rows.collect(&idx,ctx,mi,&li,comments.at(m.file),&result,&terms,&sp)
- if result.total==0&&find_reexports.present(ctx,m):
-  // The documentation pass already rejected ambiguous exports.
-  use bad=reexport.empty_index()
-  find_reexports.emit(&idx,ctx,&sm.exports,&bad,mi,&result,&terms,&sp,&li,&comments)
+ rank_modules(sm,ids[..],query,&sp,&result)
  result.total>0
 
 _render_batch(idx *Index,queries,paths const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc io:
  if as_json: sb.push_byte('[')
  use qt=vec.new<Term>()
  for i..queries.len:
-  q=queries[i];qt.clear();_push_words(q,&qt)
+  q=queries[i];qt.clear();words(q,&qt)
   cli_find_term.bind_modules(&qt,paths)
   if as_json:
    if i>0: sb.push_byte(',')
@@ -355,7 +406,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  parsed,multi_hint=_query_args(raw_args)
  use queries=parsed
  use all_terms=vec.new<Term>()
- for q in queries: _push_words(q,&all_terms)
+ for q in queries: words(q,&all_terms)
  if all_terms.len==0: return check_usage(st,n,FIND_USAGE)
  paths=modules(sp,sdir) !_: return query_error(sdir,"qq find: cannot list directory",as_json)
  cli_find_term.bind_modules(&all_terms,&paths)
@@ -387,7 +438,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
     // Fall back to independent per-query hits only when at least two queries match.
     use probe=str.buf_new();use qt=vec.new<Term>();matched=0
     for q in queries:
-     qt.clear();_push_words(q,&qt);probe.clear()
+     qt.clear();words(q,&qt);probe.clear()
      cli_find_term.bind_modules(&qt,&paths)
      if idx.search_to(&qt,sp,true,&probe,include_builtin=false): matched++
     if matched>=2 {sb.truncate(mark);_render_batch(&idx,&queries,&paths,sp,as_json,show_all,&sb)}

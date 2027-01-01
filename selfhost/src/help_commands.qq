@@ -45,6 +45,7 @@ pkg requested(cmd str,start,end uint) bool uses io:
   elif (compiles||checks)&&arg=="--stack-limit":
    if i+1>=end||stack_bytes(os.argv(i+1))==none: return false
    i++
+  elif cmd=="doc"&&doc_budget.takes_value(arg): i++
   elif (cmd in "build","doc")&&arg=="-o": i++
   elif cmd=="build"&&(arg in "--header","--receipt"): i++
   elif tests&&(arg in "-k","--filter"): i++

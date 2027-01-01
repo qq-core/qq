@@ -451,7 +451,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
   elif a=="--": positional=true
   elif a=="--compact"&&!compact: compact=true
   elif a=="--all": show_all=true
-  elif a in "-b","--bytes","--after":
+  elif doc_budget.takes_value(a):
    if i+1==n: return err_arg("doc",a)
    i++
    if !page.option(a,os.argv(i)): return 2
@@ -469,6 +469,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
   i++
  cli_sdk_hint.doc_aliases(&fsp,&files)
  if page.after!=none&&page.limit==0 {io.eprintln("qq doc: --after requires -b N");return 2}
+ if page.query.len>0&&page.limit==0: page.limit=ast.NO
  if compact||show_all||page.limit!=0:
   if bad_card.len>0: return err_flag("doc",bad_card)
   return doc_compact.run(&fsp,&files,show_all||page.limit!=0,if page.limit!=0: &page else: none)

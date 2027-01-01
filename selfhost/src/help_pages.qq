@@ -83,15 +83,16 @@ pkg std() uses io:
 pkg doc() uses io:
  _write([
   "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq ",
-  "doc -b N [--after K] <mod...> | qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
+  "doc -b N [--after K] <mod...> | qq doc --query <terms> [mod...] | qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
   "Generate Markdown or searchable offline HTML. SDK modules omit dependencies by default. If no local path matches, ",
   "par selects std/par. Use --deps for dependencies, --compact for a summary or --all for all signatures. Name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
   "Use -b N or --bytes N for complete module signatures within N bytes. If the last line says --after K, ",
-  "add it to the same command for the next page.\n",
+  "pass it before any -- separator for the next page. Use --query to rank public matches in the named modules or the SDK.\n",
   "  ex: qq doc --compact std/fs std/vec\n",
   "      qq doc --all std/vec\n",
   "      qq doc -b 512 std/fs\n",
+  "      qq doc --query \"write file\" -b 512 std/fs\n",
   "      qq doc std/fs.write_atomic\n",
   "      qq doc --html -o api.html std/fs std/vec\n",
  ],io.print)

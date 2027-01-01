@@ -96,7 +96,7 @@ struct _Owner:
  lines map.StrMap
 
 pkg emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root uint,result *find.Results,
- terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache) uses alloc mem io:
+ terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache,alias str="") uses alloc mem io:
  m=ctx.mods[root]
  use listed=map.u64_new();use groups=vec.new<_Owner>()
  for i in m.imp_s..m.imp_s+m.imp_n:
@@ -124,7 +124,7 @@ pkg emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root ui
   f=ctx.mods[g.id].file
   build_lines_into(ctx.files[f].src,li)
   p=find_rows.Projection{module=m.name lines=&g.lines local_methods=&methods}
-  find_rows.collect(idx,ctx,g.id,li,comments.at(f),result,terms,sp,&p)
+  find_rows.collect(idx,ctx,g.id,li,comments.at(f),result,terms,sp,&p,alias)
 
 pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Results,
  terms const *Vec<Term>,sp *Pool,watch ?*Watch) (str,str) uses alloc mem io:

@@ -333,6 +333,113 @@ def check_budget(compiler, sdk, local):
         doc(module, *args, error=message)
 
 
+def check_query(compiler, sdk, local):
+    root = local / 'ranked'
+    root.mkdir(exist_ok=True)
+    (root / 'cards.qq').write_text(
+        '/// Pick the next λ ticket.\nfetch() uint: 3\n'
+        'struct Ticket: value uint\nTicket.get() uint: value\n'
+        'fetch_ticket() Ticket: Ticket{2}\n_private() uint: 0\n')
+    (root / 'front.qq').write_text(
+        'pub import std/cards: Ticket, fetch\n'
+        '/// Fetch a ticket.\nnext() uint: fetch()\n')
+    (root / 'back.qq').write_text('fetch() uint: 1\n')
+
+    def doc(*args, error='', library=root):
+        p = run(compiler, library, 'doc', *args)
+        if error:
+            if p.returncode != 2 or p.stdout or error not in p.stderr:
+                raise AssertionError(p)
+        elif p.returncode or p.stderr:
+            raise AssertionError(p)
+        return p.stdout
+
+    def expected(query, mods=(), library=root):
+        p = run(compiler, library, 'find', '--all', '--json', query)
+        if p.returncode or p.stderr:
+            raise AssertionError(p)
+        rows = []
+        for h in json.loads(p.stdout):
+            if mods and h['mod'] not in mods:
+                continue
+            name = h.get('doc', f"std/{h['mod']}.{h['name']}")
+            context = '  ' + h['context'] if 'context' in h else ''
+            rows.append(f"{name}  {h['sig']}{context}\n")
+        if not rows:
+            raise AssertionError(query)
+        return rows
+
+    for query in ('fetch', 'ticket', '.get()', 'value', 'std/front', 'std/front.fetch()'):
+        if doc('--query', query) != ''.join(expected(query)):
+            raise AssertionError(query)
+        mods = ('front', 'cards')
+        rows = expected(query, mods)
+        if doc('--compact', 'front', '--query', query, 'std/cards') != ''.join(rows):
+            raise AssertionError((query, rows))
+    rows = expected('fetch', ('front',))
+    first = rows[0] + '--after 1\n'
+    if doc('--query', 'fetch', '-b', str(len(first.encode())), 'front') != first:
+        raise AssertionError(first)
+    if doc('front', '--query', 'fetch', '--after', '1', '-b', '512') != ''.join(rows[1:]):
+        raise AssertionError(rows)
+    if doc('front', '--query', 'fetch_ticket') != 'No public matches.\n':
+        raise AssertionError('Dependency declarations must stay out of the selection')
+    if doc('--query', 'private', 'std/cards') != 'No public matches.\n':
+        raise AssertionError('Private declarations must stay out of the selection')
+    for args, msg in [(('--query',), 'missing value'), (('--query', ' '), 'search terms'),
+                      (('--query', '-h'), 'search terms'), (('-b', '--help'), 'unsigned integer'),
+                      (('--query', 'get', '--query', 'value'), 'duplicate'),
+                      (('--query', 'get', 'std/front.fetch'), 'module names')]:
+        doc(*args, error=msg)
+    if doc('--query', 'std/fs.write_atomic()', library=sdk) != ''.join(expected('std/fs.write_atomic()', library=sdk)):
+        raise AssertionError('The SDK query disagrees with find')
+    # The local basename and the selected SDK file share a loader namespace.
+    local_file = local / 'front.qq'
+    local_file.write_text('fetch() str: "local"\n')
+    qualified = 'std/front.fetch()'
+    if doc('--query', qualified, str(local_file)) != 'No public matches.\n':
+        raise AssertionError('An SDK selector matched a local file')
+    for pair in [(str(local_file), 'std/front'), ('std/front', str(local_file))]:
+        if doc('--query', qualified, *pair) != ''.join(expected(qualified)):
+            raise AssertionError(pair)
+    for query in ('front.fetch()', 'fetch()'):
+        a, b = (doc('--query', query, *pair) for pair in
+                ((str(local_file), 'std/front'), ('std/front', str(local_file))))
+        if a != b or 'front.fetch  fetch() str' not in a or 'std/front.fetch  fetch() uint' not in a:
+            raise AssertionError((query, a, b))
+    extra = local / 'second'
+    extra.mkdir(exist_ok=True)
+    second = extra / 'front.qq'
+    second.write_text('fetch() byte: 1\n')
+    both = doc('--query', 'fetch()', str(local_file), str(second))
+    if (both != doc('--query', 'fetch()', str(second), str(local_file)) or
+            not all(f'{p}.fetch  ' in both for p in (local_file, second))):
+        raise AssertionError(both)
+    (root / 'other.qq').write_text('front() uint: 0\n')
+    if doc('--query', 'std/front', 'other') != 'No public matches.\n':
+        raise AssertionError('A module outside the selection became a function name')
+    # Use the SDK selected by the source project, even from another directory.
+    manifest = local / 'qq.toml'
+    manifest.write_text('std = "ranked"\n')
+    try:
+        selected = run(compiler, '', 'doc', '--query', qualified, 'std/front', cwd=local)
+        if selected.returncode or selected.stderr or selected.stdout != ''.join(expected(qualified)):
+            raise AssertionError(selected)
+        other = local / 'another'
+        (other / 'elsewhere').mkdir(parents=True)
+        (other / 'qq.toml').write_text('std = "elsewhere"\n')
+        scoped = run(compiler, '', 'doc', '--query', 'std/front', str(root / 'other.qq'), cwd=other)
+        if scoped.returncode or scoped.stderr or scoped.stdout != 'No public matches.\n':
+            raise AssertionError(scoped)
+    finally:
+        manifest.unlink()
+    doc('--query', '-b', '100', error='search terms')
+    (root / 'invalid.qq').write_text('broken(\n')
+    bad = run(compiler, root, 'doc', '--query', 'fetch')
+    if bad.returncode != 1 or bad.stdout or 'qq doc: cannot parse module: invalid.qq' not in bad.stderr:
+        raise AssertionError(bad)
+
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -348,6 +455,8 @@ def check(qq, qqc, sdk, root):
     for compiler in (qq, seed):
         check_option_delimiter(compiler, sdk, root / (compiler.name + '-option-delimiter'))
         check_budget(compiler, sdk, local)
+        with tempfile.TemporaryDirectory(dir=local) as ranked:
+            check_query(compiler, sdk, Path(ranked))
         check_lookup_hint(compiler, sdk)
         check_sequence_cards(compiler, sdk)
         check_generic_thread_safety(compiler, sdk, local)

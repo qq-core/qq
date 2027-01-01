@@ -3,11 +3,19 @@ const _NEXT="--after "
 
 pkg struct Page:
  limit uint
+ query str
  after ?uint
  seen,cut,key,minimum uint
  stop bool
 
+pkg takes_value(a str) bool: a in "-b","--bytes","--after","--query"
+
 pkg Page.option(flag,raw str) bool uses io:
+ if flag=="--query":
+  if query.len!=0 {io.eprintln("qq doc: duplicate --query");return false}
+  query=str.trim(raw)
+  if query.len==0||str.starts_with(query,"-") {io.eprintln("qq doc: --query needs search terms");return false}
+  return true
  n=str.parse_u64_strict(raw) !_ {io.eprintln(f"qq doc: {flag} needs an unsigned integer");return false}
  if flag=="--after":
   if after!=none {io.eprintln("qq doc: duplicate --after");return false}
