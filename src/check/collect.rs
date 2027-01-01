@@ -120,6 +120,13 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
     if timeline_end != 0 && let Some(batch) = diags.items.get_mut(..timeline_end) {
         super::scfg::ownership_timeline::enrich(&checked, sm, batch);
     }
+    // Each specialization must see the error while checking enclosing operands.
+    // Only then collapse repeated edits to the same gap in the source.
+    if diags.items.len() > 1 {
+        let mut gaps = FxSet::default();
+        diags.items.retain(|d| d.code != "E111" || d.fix.is_none()
+            || gaps.insert((d.span.file, d.span.start, d.span.end)));
+    }
     checked
 }
 

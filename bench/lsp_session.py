@@ -151,6 +151,18 @@ def check_fixes(c):
     require(action["title"] == "Replace with a space", action)
     require(not c.edit("Change", branch.replace(":\r\n   return", ": return"), 12, other), errors)
 
+    prefix = ' _="π🙂"; take(4'
+    call = ("struct Box: n uint\r\ntake(a uint,b const *Box) uint: a+b.n\r\nf(x Box) uint:\r\n"
+            + prefix + " // keep\r\n  &x)\r\n")
+    errors = c.edit("Change", call, 13, other)
+    at = units(prefix)
+    require([d["code"] for d in errors] == ["E111"], errors)
+    require(fixes(other, 13, errors) == [[(",", span(3, at, at))]], errors)
+    action, = actions(other, errors)
+    require(action["title"] == "Insert comma before the next argument", action)
+    require(not c.edit("Change", call.replace("4 ", "4, "), 14, other), errors)
+    require(not actions(other, errors), errors)
+
     for version, (code, source, typo, name) in enumerate((
         ("E115", 'struct R: label str, count uint\r\nf() R: R{label="é中🙂" coutn=3}', "coutn", "count"),
         ("E115", 'struct R: label str, count uint\r\nf() R: R{label="🙂π🙂e\u0301😀" coun=3}', "coun", "count"),

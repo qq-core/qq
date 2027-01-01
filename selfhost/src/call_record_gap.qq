@@ -30,3 +30,50 @@ report(fc *chk.FnCtx,ex Expr,ps,n uint) bool uses alloc mem io:
  if cexpr.resolve_type_node(fc,head.val)!=expected: return false
  err_fix_at(ctx,"E111",ty.file,lit.line,lit.col-(hi-lo),"remove whitespace before '{' in this record literal",FX_REPLACE,lo,"",hi)
  true
+
+// Check the two original errors before interpreting a line-leading '&' as an address.
+pkg missing_comma(fc *chk.FnCtx,ex Expr,ps,n,first uint) uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx
+ if ctx.diags.len!=first+2: return
+ // A different receiver at this source site may accept the original bitwise expression.
+ if sm.einfo[ex.a].rk==RK_METHOD:
+  parsed=if ctx.parsed_exprs!=0: ctx.parsed_exprs else: fc.parsed_exprs
+  if fc.sub_n!=0||ex.a>=parsed: return
+ count=ctx.diags[first];op=ctx.diags[first+1]
+ if count.code!="E111"||op.code!="E116"||count.fix_kind!=FX_NONE||op.fix_kind!=FX_NONE: return
+ if count.file!=ex.file||count.line!=ex.line||count.col!=ex.col: return
+ // A bad literal can share the operator's location. Require the operator itself to fail.
+ id=ctx.cargs[ex.d+n-2].val
+ if sm.einfo[id].ty!=T_ERR: return
+ arg=ctx.exprs[id]
+ if arg.kind!=EK_BINARY||arg.a!=BO_AND||op.file!=ex.file||op.line!=arg.line||op.col!=arg.col: return
+ lhs=ctx.exprs[arg.b];rhs=ctx.exprs[arg.c]
+ if lhs.file!=ex.file||rhs.file!=ex.file||lhs.line+1!=rhs.line||rhs.kind!=EK_IDENT: return
+ pt=sm.tys[sm.fparams[ps+n-1].ty]
+ if pt.kind!=K_PTR||sm.einfo[arg.c].rk!=RK_LOCAL||sm.einfo[arg.c].ty!=pt.a: return
+ if !pt.flag&&safety_util.is_const_lval(fc,arg.c): return
+ if sm.einfo[arg.b].ty!=sm.fparams[ps+n-2].ty: return
+ start=suggest.name_start(ctx,rhs) else return
+ src=ctx.files[ex.file].src;end=ex.end as uint
+ // The name must end the call argument itself. A grouped expression has an extra ')'.
+ if end<=start+rhs.s.len||end>src.len||src[end-1]!=')': return
+ if !(str.trim(src[start+rhs.s.len..end-1]) in "",","): return
+ nl=str.last_index_of_byte(src[..start],'\n') else return
+ if str.trim(src[nl+1..start])!="&": return
+ bol=if prev=str.last_index_of_byte(src[..nl],'\n'): prev+1 else: 0
+ at=bol+lhs.col-1
+ if lhs.kind==EK_INT:
+  if at>=nl||!str.is_digit(src[at]): return
+  while at<nl&&str.is_alnum(src[at]): at++
+ elif lhs.kind==EK_IDENT:
+  if (suggest.name_start(ctx,lhs) ??NO)!=at: return
+  at+=lhs.s.len
+ elif lhs.kind==EK_CALL: at=lhs.end as uint
+ else: return
+ if at<=bol||at>nl: return
+ tail=str.trim(src[at..nl])
+ if tail.len!=0&&!str.starts_with(tail,"//"): return
+ ctx.diags.truncate(first)
+ ctx.errs-=2
+ err_fix_at(ctx,"E111",ex.file,lhs.line,at-bol+1,
+  "insert ',' before the next argument. Without it, '&' means bitwise AND",FX_REPLACE,at,",",at)

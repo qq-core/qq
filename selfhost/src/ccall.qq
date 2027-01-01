@@ -198,6 +198,9 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
  gap = fc.report && allow_def && ex.ival==n+1 && call_record_gap.report(fc,ex,ps,n)
  if fc.report && !gap && (ex.ival > n || (!allow_def && ex.ival != n)):
   coll.arg_count(sm.ctx, ex, coll.arg_label(sm, ci, name), n)
+ short=fc.report&&allow_def&&n>=2&&ex.ival+1==n&&!fc.sm.fparams[ps+n-1].has_def
+ errors=fc.sm.ctx.errs
+ batch=if short: diag_ownership.buffer(fc.sm.ctx) else: diag_ownership.Batch{}
  defaults=fc.report&&allow_def&&ex.ival<n&&!coll.missing_positional(fc.sm,ex,ci.r1,ps,n)
  for i..ex.ival:
   ca = sm.ctx.cargs[ex.d + i]; pi = if i < n: i else: NO
@@ -242,6 +245,10 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
    if pt != NO:
     if fc.report && vt!=pt && allow_def && suggest.mutable_arg_error(sm,ca.val,ci.r1,pi,vt,ex.a): continue
     _check_arg(fc,ca.val,vt,pt,via,bound,returned,callee=ex.a,index=i)
+ if short:
+  // Repeated inner edits still count as errors even when they share a diagnostic.
+  if !defaults&&fc.sm.ctx.errs==errors+2: call_record_gap.missing_comma(fc,ex,ps,n,batch.first)
+  diag_ownership.flush(fc.sm.ctx,batch)
  if defaults: coll.materialize_defaults(fc,id,ex,ci.r1,ps,n,&os,bad_arg)
  sm.einfo[id].ord_s = os; sm.einfo[id].ord_n = n
 

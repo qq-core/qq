@@ -166,6 +166,9 @@ _wants_fix(params str) bool:
 _title(sb *Buf,d const *Diag):
  if d.fix_kind==FX_REMOVE_COLON {sb.push("Remove colon before statement block");return}
  if d.fix_kind==FX_ADD_TRY {sb.push("Propagate the error with ?");return}
+ if d.code=="E111"&&d.fix_kind==FX_REPLACE&&d.fix_arg==",":
+  sb.push("Insert comma before the next argument")
+  return
  if d.fix_kind==FX_REPLACE&&d.fix_arg.len==0:
   title=if d.code=="E111": "Remove whitespace before '{'" else: "Remove unexpected keyword"
   sb.push(title);return

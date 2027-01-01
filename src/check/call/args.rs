@@ -132,12 +132,16 @@ impl Checker<'_> {
             this.check_argument(call.arena, ctx, id, (ty, pt), param, Some(site));
         };
         if !call.args.iter().any(|a| a.name.is_some()) {
+            let first = self.diags.items.len();
             if ctx.report && gap.is_none() && want != call.args.len() {
                 if let ParamList::Fn(fid) = pl { self.check_fn_pos_arity(fid, want, call.args.len(), call.span); }
                 else { let l = self.param_label(pl); self.diags.error("E111", call.span, format!("'{l}' expects {want} argument(s), got {}", call.args.len())); }
             }
             for (i, a) in call.args.iter().enumerate() {
                 arg(self, ctx, a.value, i, Some(i));
+            }
+            if ctx.report && call.args.len() + 1 == want && let ParamList::Fn(fid) = pl {
+                self.missing_comma(ctx, fid, call, first);
             }
             return;
         }
