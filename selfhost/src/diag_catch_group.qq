@@ -54,14 +54,19 @@ _arm_pad(src str,t Tok) ?str:
  for b in pad: if !(b in ' ','\t'): return none
  pad
 
-// Recovery can skip partial lines. Only wrap complete, aligned assignments
-// and a final literal. A leading minus can continue the previous expression.
+// Recovery can skip partial lines. Only wrap aligned calls and assignments
+// followed by a literal or a return. A leading minus can continue the previous expression.
 pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
  if p.pos<2||p.file>=p.ctx.files.len: return none
  src=p.ctx.files[p.file].src
  if p.toks[p.toks.len-1].start!=src.len: return none
- tag=p.toks[p.pos-1];colon=p.cur()
- prev=p.pos-2
+ at=p.pos-1
+ if (at>=3&&p.toks[at].kind==TK_RPAREN&&p.toks[at-1].kind==TK_IDENT&&
+  p.toks[at-2].kind==TK_LPAREN): at-=3
+ if at==0: return none
+ tag=p.toks[at]
+ colon=p.cur()
+ prev=at-1
  while prev>0&&p.toks[prev].kind==TK_NL: prev--
  if tag.kind!=TK_IDENT||tag.line!=colon.line||(p.toks[prev].kind in TK_AS,TK_PIPE): return none
  header=_arm_pad(src,tag)?
@@ -73,6 +78,17 @@ pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
   pad=_arm_pad(src,first)?
   if pad!=body: return none
   assignment=first.kind==TK_IDENT&&p.peek_kind(i+1)==TK_EQ
+  if first.kind==TK_IDENT&&!assignment:
+   i++
+   while p.peek_kind(i)==TK_DOT&&p.peek_kind(i+1)==TK_IDENT: i+=2
+   if p.peek_kind(i)!=TK_LPAREN: return none
+   i++
+   if p.peek_kind(i) in TK_IDENT,TK_STR: i++
+   if p.peek_kind(i)!=TK_RPAREN||i+1>=end||first.line!=p.peek(i).line: return none
+   i++
+   if p.peek_kind(i)==TK_NL: i++
+   continue
+  if first.kind==TK_RETURN: i++
   if assignment: i+=2
   value=p.peek(i)
   if first.line!=value.line||!(value.kind in TK_INT,TK_FLOAT,TK_CHAR,TK_TRUE,TK_FALSE,TK_NONE): return none

@@ -210,15 +210,13 @@ impl Parser<'_> {
     // calls and payload bindings can share a prefix. Match patterns can be literals.
     pub(super) fn arm_body_line(&mut self, start: usize, catch: bool) -> Option<usize> {
         use TokKind::*;
+        let hard = catch && self.peek(1).kind == Newline;
         let mut control = match &self.peek(start).kind {
+            Trust | Match if hard => false,
             If | Elif | Else | While | For => true,
             Return | Fail | Break | Continue | Defer | LParen => false,
             Ident(name) if catch => {
-                // A less indented name can start a sibling even if its delimiter is missing.
-                let first = 1 + usize::from(self.peek(1).kind == Newline);
-                if start > first && let Some(file) = self.source
-                    && file.line_byte_col(self.peek(start).span.start).1 < file.line_byte_col(self.peek(first).span.start).1
-                { return Option::None; }
+                if self.before_arm_body(start, hard) { return Option::None; }
                 let next = &self.peek(start + 1).kind;
                 if matches!(next, Comma | Semi) || name == "_" && *next != Eq { return Option::None; }
                 false
@@ -229,7 +227,8 @@ impl Parser<'_> {
             Minus if catch && matches!(self.peek(start + 1).kind, Int(_) | Float(_)) => false,
             _ => return Option::None,
         };
-        let (mut i, mut depth, mut assigned) = (start, 0, false);
+        let mut statement = hard && (control || matches!(self.peek(start).kind, Trust | Match | Return | Fail));
+        let (mut i, mut depth) = (start, 0);
         while i - start < super::MAX_CHAIN as usize {
             let token = self.peek(i);
             let soft_nl = catch && i > start && depth == 0 && token.nl_before
@@ -237,7 +236,8 @@ impl Parser<'_> {
             match if soft_nl { &Newline } else { &token.kind } {
                 LParen | LBrack | QLBrack => depth += 1,
                 RParen | RBrack if depth > 0 => depth -= 1,
-                Eq | ColonEq if catch && depth == 0 => assigned = true,
+                Eq | ColonEq if catch && depth == 0 => statement = true,
+                Catch if hard && depth == 0 => statement = true,
                 Comma if depth > 0 => {}
                 Newline | Semi | Comma | RBrace | Eof | Dedent => {
                     if control || depth > 0 || matches!(self.peek(i - 1).kind,
@@ -249,14 +249,15 @@ impl Parser<'_> {
                     }
                     return Some(i);
                 }
-                Colon if control && i > start + 1 && depth == 0 => control = false,
-                LBrace if control && i > start + 1 && depth == 0 || catch && (assigned || depth > 0) => {
+                Colon if control && (i > start + 1 || hard) && depth == 0 => control = false,
+                DotDot | DotDotEq | Pipe | Match if hard && (statement || depth > 0) => {}
+                LBrace if control && i > start + 1 && depth == 0 || catch && (statement || depth > 0) => {
                     let end = self.after_brace(i)?;
-                    if end - start > super::MAX_CHAIN as usize || (i..end).any(|j| self.peek(j).kind == Match) {
-                        return Option::None;
-                    }
-                    i = end;
+                    if end - start > super::MAX_CHAIN as usize { return Option::None; }
+                    if hard && self.before_arm_body(end - 1, hard) { return Option::None; }
+                    if !hard && (i..end).any(|j| self.peek(j).kind == Match) { return Option::None; }
                     control = false;
+                    i = end;
                     continue;
                 }
                 RParen | RBrack | Colon | LBrace | FatArrow | DotDot | DotDotEq | Pipe | Match => return Option::None,

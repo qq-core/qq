@@ -299,8 +299,8 @@ impl Parser<'_> {
         }
     }
 
-    // Recovery can skip partial lines. Only wrap complete, aligned assignments
-    // and a final literal. A leading minus can continue the previous expression.
+    // Recovery can skip partial lines. Only wrap aligned calls and assignments
+    // followed by a literal or a return. A leading minus can continue the previous expression.
     fn braced_catch_fix(&self, end: usize) -> Option<Fix> {
         use TokKind::*;
         let source = self.source?;
@@ -310,9 +310,12 @@ impl Parser<'_> {
             let indent = source.line_text(line).get(..col - 1)?;
             indent.bytes().all(|c| matches!(c, b' ' | b'\t')).then_some(indent)
         };
-        let tag = self.previous_source_token()?;
+        let mut at = self.pos.checked_sub(1)?;
+        if at >= 3 && self.tokens[at].kind == RParen && matches!(self.tokens[at - 1].kind, Ident(_))
+            && self.tokens[at - 2].kind == LParen { at -= 3; }
+        let tag = &self.tokens[at];
         let colon = self.cur().span;
-        let prev = self.tokens[..self.pos - 1].iter().rfind(|t| t.kind != Newline)?;
+        let prev = self.tokens[..at].iter().rfind(|t| t.kind != Newline)?;
         if !matches!(tag.kind, Ident(_)) || source.line_number(tag.span.start) != source.line_number(colon.start)
             || matches!(prev.kind, As | Pipe)
         { return Option::None; }
@@ -324,6 +327,19 @@ impl Parser<'_> {
             let first = self.peek(i);
             if pad(first.span)? != body { return Option::None; }
             let assignment = matches!(first.kind, Ident(_)) && self.peek(i + 1).kind == Eq;
+            if matches!(first.kind, Ident(_)) && !assignment {
+                i += 1;
+                while self.peek(i).kind == Dot && matches!(self.peek(i + 1).kind, Ident(_)) { i += 2; }
+                if self.peek(i).kind != LParen { return Option::None; }
+                i += 1;
+                if matches!(self.peek(i).kind, Ident(_) | Str(_)) { i += 1; }
+                if self.peek(i).kind != RParen || i + 1 >= end
+                    || source.line_number(first.span.start) != source.line_number(self.peek(i).span.start)
+                { return Option::None; }
+                i += 1 + usize::from(self.peek(i + 1).kind == Newline);
+                continue;
+            }
+            if first.kind == Return { i += 1; }
             if assignment { i += 2; }
             let value = self.peek(i);
             if !matches!(value.kind, Int(_) | Float(_) | Char(_) | True | False | None)
@@ -353,6 +369,14 @@ impl Parser<'_> {
         let (old, nl) = old.strip_suffix('\r').map_or((old, "\n"), |s| (s, "\r\n"));
         let new = format!(" {{{old}{nl}{header}}}");
         Some(Fix { line: 0, at, old: old.into(), new })
+    }
+
+    // Keep a sibling tag or the outer closing brace out of the recovered body.
+    pub(super) fn before_arm_body(&self, i: usize, hard: bool) -> bool {
+        let Some(file) = self.source else { return false };
+        let first = 1 + usize::from(hard);
+        let col = |j| file.line_byte_col(self.peek(j).span.start).1;
+        i > first && col(i) < col(first)
     }
 
     fn recover_braced_catch_arm(&mut self) -> bool {

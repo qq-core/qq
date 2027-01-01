@@ -202,6 +202,21 @@ main() uses io:
             site(body, ":\n   row", code, hint),
             site(body, "(): 0", "E010", "omit '()' to ignore the payload, or write '(name)' to bind it"),
         ])
+    # Keep expression delimiters inside the handler and report the next malformed tag separately.
+    for stmt in ('io.eprintln("text"[0..2])', 'v = 1 | 2', 'read(1) catch { _: return }',
+                 'match true {true: return, false: return}'):
+        cases.append((' read(0) catch {\n  e1:\n   ' + stmt + '\n   return\n  e2(): return\n }\n', [
+            ("E016", 9, 5, hint),
+            ("E010", 12, 5, "omit '()' to ignore the payload, or write '(name)' to bind it"),
+        ]))
+    arm = '  bad(msg):\n   io.eprintln(msg)\n   return 1'
+    sample = 'import std/io\nread() int!bad(str): fail bad("x")\nmain() int uses io:\n return read() catch {\n'
+    for exe in compilers:
+        path.write_text(sample + arm + "\n }\n", encoding="utf-8")
+        fixed = run(exe, path, "check", "--no-cache", "--json", "--fix", "--atomic")
+        expected = sample + arm.replace("bad(msg):", "bad(msg): {") + "\n  }\n }\n"
+        if fixed.returncode or fixed.stderr or path.read_text(encoding="utf-8") != expected:
+            raise AssertionError((exe, fixed))
     for body, expected in cases:
         path.write_text(prefix + body, encoding="utf-8")
         for exe in compilers:

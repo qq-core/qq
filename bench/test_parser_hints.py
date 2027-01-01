@@ -77,9 +77,9 @@ fn f() int:
 
 
 def typed_local_colon(exe: Path, source: Path) -> None:
-    prefix = 'const LIMIT: uint = 10\nconst TITLE = "β"\n'
+    prefix = 'const LIMIT: uint = 10\nconst UNIT uint = 1\nconst TITLE = "β"\n'
     cases = (
-        (prefix + "main():\n total:uint=0\n _=total+LIMIT\n", "total:uint", " "),
+        (prefix + "main():\n total:uint=0\n _=total+LIMIT+UNIT\n", "total:uint", " "),
         ("main() { bytes :byte[2]=[0, 1]; _=bytes[0] }\n", "bytes :byte", ""),
         ("struct Cell<T>: value T\nmain():\n c: Cell<uint>=Cell<uint>{7}\n _=c.value\n", "c: Cell", ""),
         (
@@ -88,7 +88,7 @@ def typed_local_colon(exe: Path, source: Path) -> None:
         ),
         ("const N=2\nmain() { xs:byte[N * 2]=[1,2,3,4]; _=xs[3] }\n", "xs:byte", " "),
     )
-    message = "write 'name Type = value' for a typed local binding"
+    message = "omit ':' in a local, as in 'i uint = 2'. File constants can use 'const LIMIT uint = 8'"
     for flags in ((), ("--safety-cfg-cutover",)):
         for program, marker, replacement in cases:
             col_at = program.index(marker) + marker.index(":")

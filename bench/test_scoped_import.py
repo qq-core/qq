@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from test_parser_hints import ROOT, diagnostic_signature, run
 
 MOVE = "move this import to module scope"
-TYPED = "write 'name Type = value' for a typed local binding"
+TYPED = "omit ':' in a local, as in 'i uint = 2'. File constants can use 'const LIMIT uint = 8'"
 EMPTY = "expected an expression inside '()'"
 CATCH_ALL = "use '_' for the catch-all match arm"
 OWNED_FN = "Remove '->' and its type. To specify the result type, use a binding of type 'OwnedFn(...) T'"

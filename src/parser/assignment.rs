@@ -334,7 +334,7 @@ impl Parser<'_> {
             if let Some(prefix) = const_prefix {
                 self.local_const_error(prefix);
             } else if let Some((span, replacement)) = colon {
-                let msg = "write 'name Type = value' for a typed local binding";
+                let msg = "omit ':' in a local, as in 'i uint = 2'. File constants can use 'const LIMIT uint = 8'";
                 let fix = Fix { line: 0, at: span.start as usize, old: ":".into(), new: replacement.into() };
                 self.diags.error_fix("E010", span, msg, fix);
             }
