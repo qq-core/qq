@@ -207,6 +207,8 @@ impl Walk<'_> {
             && ((matches!(c.program.arena.get_expr(base).0, Expr::Deref(_) | Expr::AddrOf(_) | Expr::Call { .. } | Expr::Try(_)
                 | Expr::Catch { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. } | Expr::Coalesce { .. })
                 && c.ty_of(base) != c.types.error)
+                || (matches!(c.program.arena.get_expr(base).0, Expr::Index { .. })
+                    && matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. }))
                 || !matches!(c.expr_res.get(&base), None | Some(ExprRes::Fn(..) | ExprRes::FnVal(..)
                     | ExprRes::MethodCall { .. } | ExprRes::Builtin(..) | ExprRes::ExternFn(..)
                     | ExprRes::EnumVal(..) | ExprRes::Const(..) | ExprRes::ConstStr(..) | ExprRes::ConstArray(..))))

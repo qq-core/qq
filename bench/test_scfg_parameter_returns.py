@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the backing of a view selected through a record parameter."""
+"""Check the backing of a view returned through a record or slice parameter."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -79,7 +79,56 @@ run(flag bool) uint uses alloc:
             yield f"{name}_{owner}", code, expected
 
 
+def indexed_receivers():
+    for label, ty, value in (
+        ("mutable", "[]*str.Buf", "p"),
+        ("const", "const []const *str.Buf", "p as const *str.Buf"),
+    ):
+        for target in "pq":
+            code = f"""import std/str
+read(r {ty}) str: r[0].as_str()
+visit(p,q *str.Buf) uint:
+ a=[{value}]
+ line=read(a[..])
+ {target}.clear()
+ line.len
+"""
+            expected = [("E130", 7, 2, 4, 5, 6, 2)] if target == "p" else []
+            yield f"indexed_{label}_{target}", code, expected
+    head = "import std/str\nread(r []*str.Buf) str: r[0].as_str()\n"
+    for target in "rs":
+        code = head + f"""visit(r,s []*str.Buf) uint:
+ line=read(r)
+ {target}[0].clear()
+ line.len
+"""
+        expected = [("E130", 6, 2, 4, 12, 5, 2)] if target == "r" else []
+        yield f"indexed_slice_{target}", code, expected
+    local = head + """visit() str uses alloc:
+ b=str.buf_from("hello")
+ a=[&b]
+ read(a[..])
+"""
+    yield "indexed_local", local, [("E122", 3, 1, 6, 7, 3, 1)]
+    # Updating a map value in place does not tie the returned index to the pending list.
+    yield "indexed_value", """import std/vec
+import std/map
+struct Index: mods Vec<map.StrMap>
+note(name str,owners *Index,pending *Vec<uint>) uses alloc:
+ owners.mods[0].set(name,1)
+ pending.push(0)
+visit(name str) Index uses alloc:
+ owners=Index{vec.new<map.StrMap>()}
+ owners.mods.push(map.str_new())
+ use pending=vec.new<uint>()
+ note(name,&owners,&pending)
+ note(name,&owners,&pending)
+ owners
+""", []
+
+
 def cases():
+    yield from indexed_receivers()
     yield from exits()
     for name, helper, call, owners in getters():
         array = name == "slice"
