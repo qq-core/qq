@@ -216,6 +216,11 @@ fn compute_inline(
         active.clear();
         for inst in &bb.insts {
             if is_skipped_inst(inst, uses, const_val) { continue; }
+            // A source site owns the instructions before the next site.
+            if matches!(inst, Inst::Site { .. }) {
+                active.clear();
+                continue;
+            }
             // Do not inline pending exprs into operands evaluated more than once.
             match inst {
                 Inst::Bin { op: MBinOp::MinU | MBinOp::MaxU | MBinOp::MinS | MBinOp::MaxS, a, b, .. } => {

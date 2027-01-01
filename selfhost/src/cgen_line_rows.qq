@@ -77,7 +77,7 @@ pkg preserve(out *str.Buf,start uint) uses alloc mem:
 _write_directive(out *str.Buf,paths const *Vec<str>,file,line uint) uses alloc mem:
  if line==0||file>=paths.len: return
  if out.len > 0&&(*out)[out.len - 1]!='\n': bf_b(out,'\n')
- bf_w(out,"#line ");bf_u(out,line);bf_b(out,' ');bf_cstr(out,(*paths)[file]);bf_b(out,'\n')
+ bf_w(out,"#line ");bf_u(out,line);bf_b(out,' ');bf_cstr(out,(*paths)[file],true);bf_b(out,'\n')
 
 pkg write_directive(g *CGen,file,line uint) uses alloc mem:
  paths const *Vec<str> =&g.debug_paths

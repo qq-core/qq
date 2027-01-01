@@ -69,6 +69,8 @@ pub(crate) fn emit_fn(
         push_u64(s, u64::from(f.frame_size));
         s.push_str("];\n");
     }
+    let rows_start = s.len();
+    if let Some(names) = &prog.symbols { super::trap::start_rows(s, names, f.source); }
     for (want, base, star) in [
         (LK::Int, " uint64_t ", ""),
         (LK::Ptr, " uint8_t ", "*"),
@@ -101,8 +103,10 @@ pub(crate) fn emit_fn(
         if f.fallible { s.push_str(" return (qq_res){0,0};\n"); }
         else if f.returns_val { s.push_str(" return 0;\n"); }
     }
+    if prog.symbols.is_some() { super::trap::finish_rows(s, rows_start); }
     if sqrt { s.push_str("#endif\n"); }
     s.push_str("}\n");
+    if prog.symbols.is_some() { s.push_str("#line 1 \"<qq generated>\"\n"); }
 }
 
 struct Ctx<'a> {
@@ -299,9 +303,12 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
             let rk = if matches!(func, RuntimeFn::Alloc | RuntimeFn::Realloc) { LK::Ptr } else { LK::Int };
             ctx.emit_call(s, *dst, func.returns_val().then_some(rk), true, |c, out| write_rt(c, out, *func, args));
         }
-        Inst::Site { file, line, bounds } => if let Some(names) = ctx.symbols {
-            super::trap::mark(s, names, *file, *line, *bounds, |s, l| ctx.write_val(s, LK::Int, l));
-        },
+        Inst::Site { file, line, frame, bounds } => {
+            if let Some(names) = &prog.symbols { super::trap::line(s, names, *file, *line); }
+            if *frame && let Some(names) = ctx.symbols {
+                super::trap::mark(s, names, *file, *line, *bounds, |s, l| ctx.write_val(s, LK::Int, l));
+            }
+        }
         Inst::Trap { code } => { s.push_str(" qq_trap("); push_u64(s, u64::from(*code)); s.push_str(");\n"); }
     }
 }

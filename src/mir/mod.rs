@@ -307,8 +307,9 @@ pub enum Inst {
         func: RuntimeFn,
         args: Vec<Local>,
     },
-    /// Caller location or failing check, emitted only for debug builds.
+    /// Debug row. Calls and failing checks also update the runtime frame.
     Site {
+        frame: bool,
         file: crate::span::FileId,
         line: usize,
         bounds: Option<(Bound, [Local; 2])>,

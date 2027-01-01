@@ -341,6 +341,7 @@ fn load_entry(
         1
     })?;
     if f.target == Target::Native || (cmd == "run" && f.target == Target::C11) {
+        if f.debug { f.link_args.push("-g".into()); }
         link_args::append_manifest(&files[0], &packages, false, &f.opt, f.debug, &mut f.link_args, &mut f._link_stages)
             .map_err(|e| {
                 eprintln!("qqc {cmd}: {e}");

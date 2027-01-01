@@ -336,7 +336,7 @@ _cty_raw(g *CGen, id uint) str:
   K_CLOSURE: "qqt_clos"
   _: "uint64_t"
 
-bf_cstr(out *Buf,s str) uses alloc mem:
+bf_cstr(out *Buf,s str,source_name bool=false) uses alloc mem:
  need=out.len+s.len * 4+2
  if need > out.cap: _bf_grow(out,need)
  trust:
@@ -351,6 +351,7 @@ bf_cstr(out *Buf,s str) uses alloc mem:
    elif b == '\n' { dst[k] = '\\'; dst[k + 1] = 'n'; k += 2 }
    elif b == '\r' { dst[k] = '\\'; dst[k + 1] = 'r'; k += 2 }
    elif b == '\t' { dst[k] = '\\'; dst[k + 1] = 't'; k += 2 }
+   elif source_name {dst[k]=b;k++}
    else:
     v = b as uint
     dst[k] = '\\'; dst[k + 1] = ('0' as uint + ((v >> 6) & 7)) as byte

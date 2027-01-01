@@ -103,6 +103,7 @@ impl RodataPool {
 pub(super) struct Lowerer<'a> {
     pub(super) sources: Option<&'a SourceMap>,
     pub(super) span: Span,
+    pub(super) debug_sites: usize,
     pub(super) c: &'a Checked,
     pub(super) sig: &'a FnSig,
     pub(super) module: usize,
@@ -151,7 +152,7 @@ impl<'a> Lowerer<'a> {
         ctx: &LowerCtx<'a>, sig: &'a FnSig, ens: &'a [ExprId], rodata: &'a mut RodataPool, addr_taken: HashSet<String>,
     ) -> Self {
         Self {
-            sources: ctx.sources, span: sig.span,
+            sources: ctx.sources, span: sig.span, debug_sites: 0,
             c: ctx.c, sig, module: sig.module, ens, vt_offsets: ctx.vt_offsets, ca_offsets: ctx.ca_offsets, rodata, release: ctx.release, unchecked: ctx.unchecked,
             locals: 0, frame_size: 0, frame_overflow: false,
             blocks: vec![BasicBlock { id: BlockId(0), insts: Vec::new(), term: Term::Unreachable }],
@@ -341,6 +342,7 @@ fn lower_init_fn(ctx: &LowerCtx<'_>, id: FnId, rodata: &mut RodataPool) -> Resul
     for g in &checked.globals {
         let Some(init) = g.init else { continue };
         l.module = g.module;
+        l.begin_statement(checked.program.arena.get_expr(init).1);
         let it = checked.ty_of(init);
         let Some(val) = l.lower_expr_ok(init).and_then(|v| l.coerce_ok(v, it, g.ty)) else { break };
         let addr = l.new_local();

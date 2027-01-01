@@ -11,80 +11,9 @@ from pathlib import Path
 
 from pkg_test_cases import require_cases
 from seed_fixture import seed_copy
+from stage0_link_probe import check_payload, run, single_link_configs, split_compiler_env, split_fixture
 
 LINK_CASE = "native test driver receives ordered link flags"
-
-
-def run(qqc: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 0):
-    p = subprocess.run([str(qqc), *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-    if p.returncode != code:
-        raise AssertionError((args, p.returncode, p.stdout, p.stderr))
-    return p
-
-
-def check_payload(tool, output, cwd, env, expected):
-    printed = run(output, [], cwd, env).stdout
-    if printed != expected:
-        raise AssertionError(
-            f"{tool.name} ran {output} and printed a different payload "
-            f"({len(printed)} characters, expected {len(expected)})"
-        )
-
-
-def split_fixture(payload, probe):
-    functions = []
-    for i in range(24):
-        start = f"split_{i - 1}(n)" if i else "n"
-        functions.append(f"split_{i}(n int) int:\n p = {start}\n" + " p += 1\n" * 48 + " p\n")
-    return (
-        probe + "".join(functions) + 'main() int uses io mem:\n'
-        ' if probe()!=7 || split_23(0)!=1152: return 1\n'
-        f' io.print("{payload}")\n'
-        ' 0\n'
-    )
-
-
-def split_compiler_env(tool, root, source, env, extra_args=()):
-    out = root / "split-linked-app"
-    if os.name != "posix":
-        run(tool, ["build", "-t", "native", *extra_args, "-o", str(out), str(source)], root, env)
-        return out
-    clang = shutil.which("clang")
-    if not clang:
-        raise AssertionError("clang is required to inspect split compiler calls")
-    wrapper_dir = root / "compiler wrapper"
-    wrapper_dir.mkdir(exist_ok=True)
-    wrapper = wrapper_dir / "clang"
-    log = wrapper_dir / "calls.jsonl"
-    log.unlink(missing_ok=True)
-    caller_temp = wrapper_dir / "caller temp"
-    caller_temp.mkdir(exist_ok=True)
-    wrapper.write_text(
-        "#!/usr/bin/env python3\nimport json, os, sys\n"
-        "values = [os.getenv(key) for key in ('TMPDIR', 'TMP', 'TEMP')]\n"
-        "with open(os.environ['QQ_COMPILER_LOG'], 'ab', buffering=0) as log:\n"
-        "    log.write((json.dumps([sys.argv[1:], values]) + '\\n').encode())\n"
-        f"os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])\n"
-    )
-    wrapper.chmod(0o755)
-    probe_env = dict(env, QQ_COMPILER_LOG=str(log), TMPDIR=str(caller_temp), TMP=str(caller_temp),
-                     TEMP=str(caller_temp), PATH=f"{wrapper_dir}{os.pathsep}{env.get('PATH', os.defpath)}")
-    run(tool, ["build", "-t", "native", *extra_args, "-o", str(out), str(source)], root, probe_env)
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    unit_names = [Path(args[args.index("-c") + 1]).stem for args, _ in calls if "-c" in args]
-    links = [args for args, _ in calls if "-c" not in args]
-    split_units = sum(s.startswith("u") and s[1:].isdigit() for s in unit_names)
-    if split_units < 2 or len(links) != 1:
-        raise AssertionError((tool, calls))
-    for args, values in calls:
-        staged = Path(args[args.index("-o") + 1]).resolve().parent
-        if values != [str(staged)] * 3 or staged == caller_temp.resolve():
-            raise AssertionError((tool, args, values))
-        if staged.exists():
-            raise AssertionError((tool, staged))
-    if any(caller_temp.iterdir()):
-        raise AssertionError(caller_temp)
-    return out
 
 
 def check_probe_query(marker, context):
@@ -346,6 +275,11 @@ def check(qqc: Path, qq: Path) -> None:
         run(output, [], root, runtime_env)
         run(qqc, ["run", "-t", "native", f"-L{lib_dir}", "-lqqprobe", str(source)], root, runtime_env)
 
+        link_flags = ("-L", str(lib_dir), "-lqqprobe")
+        equal_root = root / "output=directory"
+        equal_root.mkdir()
+        single_link_configs(qqc, root, source, env, runtime_env, link_flags, equal_root)
+
         large_source = root / "large.qq"
         payload = "A" * 600_000
         large_source.write_text(split_fixture(payload, 'extern "qq_ffi_probe" probe() i32 uses io mem\n'))
@@ -355,8 +289,16 @@ def check(qqc: Path, qq: Path) -> None:
         if emitted_size <= 512 * 1024:
             raise AssertionError(emitted_size)
         for tool in qq, qqc:
-            split_output = split_compiler_env(tool, root, large_source, env, ("-L", str(lib_dir), "-lqqprobe"))
+            split_output = split_compiler_env(tool, root, large_source, env, link_flags, stage0=(tool == qqc))
             check_payload(tool, split_output, root, runtime_env, payload)
+        for flags in (("-O0",), ("--release", "-O2")):
+            split_output = split_compiler_env(qqc, root, large_source, env, ("-g", *flags, *link_flags), debug=True)
+            check_payload(qqc, split_output, root, runtime_env, payload)
+        large_copy = equal_root / large_source.name
+        large_copy.write_text(large_source.read_text())
+        split_output = split_compiler_env(
+            qqc, equal_root, large_copy, env, ("-g", "--release", "-O2", *link_flags), debug=True)
+        check_payload(qqc, split_output, equal_root, runtime_env, payload)
 
         bundled = root / "bundle app with spaces"
         (bundled / "src").mkdir(parents=True)

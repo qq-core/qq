@@ -1,7 +1,7 @@
 //! Debug sites keep the compared operands live through MIR optimization.
 use super::{Inst, Local, MBinOp, TRAP_BOUNDS, Term, lower::Lowerer};
 use crate::check::Checked;
-use crate::span::{SourceMap, Span};
+use crate::span::{FileId, SourceMap, Span};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug)]
@@ -10,6 +10,8 @@ pub enum Bound { Index, Lo, Hi }
 #[derive(Clone, Debug)]
 pub(crate) struct Symbols {
     pub(crate) files: Vec<String>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) declarations: Vec<(FileId, usize)>,
     pub(crate) functions: Vec<String>,
 }
 
@@ -24,17 +26,39 @@ impl Symbols {
         }
         let mut functions: Vec<_> = c.fns.iter().map(|f| f.display_name(&c.types)).collect();
         functions.push("<init>".into());
-        Self { files, functions }
+        let declarations = c.fns.iter().map(|f| {
+            (f.span.file, sm.get(f.span.file).line_number(f.span.start))
+        }).collect();
+        // Trap frames use short labels. Debuggers need the user's source path and a relocatable SDK name.
+        let mut paths: Vec<_> = sm.files.iter().map(|f| {
+            let path = f.path.as_deref().and_then(Path::to_str).unwrap_or(&f.name);
+            if !f.in_sdk && path.starts_with("std/") { format!("./{path}") } else { path.to_owned() }
+        }).collect();
+        let local: std::collections::HashSet<_> = paths.iter()
+            .filter_map(|p| p.strip_prefix("./").filter(|s| s.starts_with("std/")))
+            .map(str::to_owned).collect();
+        for m in &c.program.modules {
+            if !m.is_std { continue; }
+            let i = m.file.0 as usize;
+            let sdk = sm.files[i].sdk_name.as_ref().unwrap_or(&files[i]);
+            if !local.contains(sdk) { paths[i].clone_from(sdk); }
+        }
+        Self { files, paths, declarations, functions }
     }
 }
 
 impl Lowerer<'_> {
-    // Nested calls and address computations temporarily replace the caller's source position.
+    // Nested lowering may emit rows that remain active after the enclosing span is restored.
     #[inline]
     pub(super) fn at<T>(&mut self, span: Span, lower: impl FnOnce(&mut Self) -> T) -> T {
+        if self.sources.is_none() { return lower(self); }
         let saved = std::mem::replace(&mut self.span, span);
+        let sites = self.debug_sites;
         let result = lower(self);
         self.span = saved;
+        if self.debug_sites != sites && !self.terminated {
+            self.debug_row(saved);
+        }
         result
     }
 
@@ -45,14 +69,31 @@ impl Lowerer<'_> {
 
     fn emit_at(&mut self, inst: Inst, bounds: Option<(Bound, [Local; 2])>) {
         if self.terminated { return; }
-        let out = &mut self.blocks[self.cur.0 as usize].insts;
-        if let Some(sm) = self.sources && matches!(inst, Inst::Trap { .. } | Inst::Call { .. }
+        if self.sources.is_some() && matches!(inst, Inst::Trap { .. } | Inst::Call { .. }
             | Inst::CallIndirect { .. } | Inst::ExternCall { .. } | Inst::Runtime { .. }) {
-            let file = self.span.file;
-            let line = sm.get(file).line_number(self.span.start);
-            out.push(Inst::Site { file, line, bounds });
+            self.site(self.span, true, bounds);
         }
-        out.push(inst);
+        self.blocks[self.cur.0 as usize].insts.push(inst);
+    }
+
+    pub(super) fn begin_statement(&mut self, span: Span) {
+        self.span = span;
+        self.debug_row(span);
+    }
+
+    pub(super) fn debug_row(&mut self, span: Span) {
+        self.site(span, false, None);
+    }
+
+    fn site(&mut self, span: Span, frame: bool, bounds: Option<(Bound, [Local; 2])>) {
+        let Some(sm) = self.sources else { return };
+        self.debug_sites += 1;
+        let file = span.file;
+        let line = sm.get(file).line_number(span.start);
+        let out = &mut self.blocks[self.cur.0 as usize].insts;
+        // An empty statement has no code. Keep just the innermost location before the next instruction.
+        if matches!(out.last(), Some(Inst::Site { frame: false, .. })) { out.pop(); }
+        out.push(Inst::Site { file, line, frame, bounds });
     }
 
     pub(super) fn emit_bounds(&mut self, kind: Bound, a: Local, b: Local) {

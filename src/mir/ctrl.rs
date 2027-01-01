@@ -65,10 +65,14 @@ impl Lowerer<'_> {
 
     pub(super) fn lower_cond_or_bind(&mut self, has_bind: bool, cond: ExprId, t_bb: BlockId, f_bb: BlockId) -> Option<Option<(Val, TyId)>> {
         if !has_bind { self.lower_cond_branch(cond, t_bb, f_bb); return Some(None); }
-        let (truthy, bval, bty) = self.lower_cond_with_bind(cond);
-        if self.terminated { return None; }
-        self.branch(truthy, t_bb, f_bb);
-        Some(Some((bval, bty)))
+        let span = self.c.program.arena.get_expr(cond).1;
+        self.at(span, |l| {
+            l.debug_row(span);
+            let (truthy, bval, bty) = l.lower_cond_with_bind(cond);
+            if l.terminated { return None; }
+            l.branch(truthy, t_bb, f_bb);
+            Some(Some((bval, bty)))
+        })
     }
 
     pub(super) fn lower_match(&mut self, scrut_expr: ExprId, arms: &[MatchArm], dest: TailDest) {
@@ -293,8 +297,16 @@ impl Lowerer<'_> {
         if self.terminated {
             return;
         }
+        let (cond, span) = self.c.program.arena.get_expr(expr);
+        self.at(span, |l| {
+            l.debug_row(span);
+            l.lower_cond_branch_at(expr, cond, then_bb, else_bb);
+        });
+    }
+
+    fn lower_cond_branch_at(&mut self, expr: ExprId, cond: &Expr, then_bb: BlockId, else_bb: BlockId) {
         let c = self.c;
-        match c.program.arena.get_expr(expr).0 {
+        match cond {
             Expr::Bool(b) => self.jump(if *b { then_bb } else { else_bb }),
             Expr::Binary { op: BinOp::LogAnd, lhs, rhs } => {
                 let mid = self.new_block();
@@ -323,12 +335,17 @@ impl Lowerer<'_> {
                 let mut prev_t = c.ty_of(vals[0]);
                 let Some(mut prev_v) = self.lower_expr_ok(vals[0]) else { return };
                 for (i, (&op, &ve)) in ops.iter().zip(&vals[1..]).enumerate() {
-                    let Some(nv) = self.lower_expr_ok(ve) else { return };
-                    let nt = c.ty_of(ve);
-                    let cmp = self.emit_cmp(op, prev_v, prev_t, nv, nt);
+                    let span = if i == 0 { self.span } else { c.program.arena.get_expr(ve).1 };
                     let is_last = i + 1 == ops.len();
-                    let next_bb = if is_last { then_bb } else { self.new_block() };
-                    self.branch(cmp, next_bb, else_bb);
+                    let Some((nt, nv, next_bb)) = self.at(span, |l| {
+                        if i > 0 { l.debug_row(span); }
+                        let nv = l.lower_expr_ok(ve)?;
+                        let nt = c.ty_of(ve);
+                        let cmp = l.emit_cmp(op, prev_v, prev_t, nv, nt);
+                        let next_bb = if is_last { then_bb } else { l.new_block() };
+                        l.branch(cmp, next_bb, else_bb);
+                        Some((nt, nv, next_bb))
+                    }) else { return };
                     if !is_last {
                         self.switch_to(next_bb);
                         (prev_t, prev_v) = (nt, nv);

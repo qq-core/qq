@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -135,7 +136,173 @@ def posix_backslash_label(qq, root):
            f"  in outer ({name}.qq:6)\n  in main ({name}.qq:14)\n")
 
 
+def source_rows(qq, root):
+    # The source map must survive even when there is no trap frame or call.
+    pure = "main() uint:\n 42\n"
+    for name in ("pure", "caf\u00e9 \u03a9 \u6771\u4eac \U0001f642"):
+        c = build(qq, root, name, pure, "--debug", target="c11")
+        rows = [line for line in c.read_text(encoding="utf-8").split("\n") if line.startswith("#line 2 ")]
+        if not any(row.endswith(f'{name}.qq"') for row in rows):
+            raise AssertionError(rows)
+        exe = build(qq, root, name, pure, "-O0", "-g")
+        result = run(exe)
+        if (result.returncode, result.stdout, result.stderr) != (42, "", ""):
+            raise AssertionError(result)
+        if shutil.which("readelf") and exe.read_bytes().startswith(b"\x7fELF"):
+            dump = run("readelf", "-SW", "--debug-dump=decodedline", exe)
+            if dump.returncode != 0 or ".debug_info" not in dump.stdout:
+                raise AssertionError(dump.stderr or dump.stdout[:1200])
+            if not re.search(rf"{re.escape(name)}\.qq\s+2\s+0x", dump.stdout):
+                raise AssertionError(dump.stdout[-1200:])
+    if os.name == "posix":
+        long_path = "q" * 126 + '"quoted'
+        result = run(build(qq, root, long_path, pure, "-g"))
+        if (result.returncode, result.stdout, result.stderr) != (42, "", ""):
+            raise AssertionError(result)
+
+
+def flow_rows(qq, root):
+    flow = """step(x uint) uint:
+ y = 0 as uint
+ while y < x:
+  y += 2
+ if y == 2:
+  y += 8
+ elif (
+  y > 5 &&
+  x > 1
+ ):
+  y += 16
+ for i..x:
+  y += i
+ y
+main() uses io:
+ print_u(step(args_len()))
+"""
+    c = build(qq, root, "flow", flow, "-g", "-O0", target="c11")
+    rows = re.findall(r'(?m)^#line (\d+) "[^\n]*flow\.qq"$', c.read_text())
+    expected = {3, 5, 8, 9, 12, 13}
+    missing = expected.difference(map(int, rows))
+    if missing or rows.count("12") < 2:
+        raise AssertionError((missing, rows))
+    exe = build(qq, root, "flow", flow, "-g", "-O0")
+    for args, expected_output in (([], "10\n"), (["x"] * 4, "32\n")):
+        result = run(exe, *args)
+        if (result.returncode, result.stdout, result.stderr) != (0, expected_output, ""):
+            raise AssertionError(result)
+    if shutil.which("readelf") and exe.read_bytes().startswith(b"\x7fELF"):
+        dump = run("readelf", "--debug-dump=decodedline", exe)
+        mapped = set(map(int, re.findall(r"flow\.qq\s+(\d+)\s+0x", dump.stdout)))
+        if dump.returncode != 0 or not expected <= mapped:
+            raise AssertionError((expected - mapped, dump.stderr))
+
+
+
+def nested_rows(qq, root):
+    source = """plus(x uint) uint: x + 2
+some(x uint) ?uint:
+ if x != 0: return x
+ none
+
+struct Pair: a,b uint
+mut pair Pair = Pair{3,4}
+
+choose(x uint) uint:
+ y = x
+ if x == 1:
+  y += 10
+ elif n = (
+  some(x)
+ ):
+  y += n
+ else:
+  y = 41
+ y
+
+simple(x uint) uint:
+ if (
+  x +
+  plus(x) > 4
+ ):
+  return 31
+ 32
+
+ordered(x uint) uint:
+ if (
+  1 < x <
+  (
+   2 * x +
+   plus(x)
+  )
+ ):
+  return 71
+ 72
+
+folded(x uint) uint:
+ if (
+  1 <=
+  (
+   x +
+   plus(x)
+  ) <
+  9
+ ):
+  return 81
+ 82
+
+main() uses io state:
+ x = args_len() - 1
+ print_u(choose(x))
+ print_u(simple(x))
+ print_u(ordered(x))
+ print_u(folded(x))
+ print_u(pair.b)
+"""
+    c = build(qq, root, "call-rows", source, "-g", "-O0", target="c11")
+    mapped = {}
+    for number, body in re.findall(r'(?m)^#line (\d+) "[^\n]*call-rows\.qq"\n([^\n#]*)', c.read_text()):
+        row = int(number)
+        mapped[row] = mapped.get(row, "") + body
+    # A call keeps its row and the enclosing test resumes at its own row.
+    missing = {n for n in (14, 23, 33, 42) if "if (" not in mapped.get(n, "")}
+    if missing:
+        raise AssertionError(("condition rows", missing))
+    missing = {n for n in (14, 24, 34, 45) if not re.search(r"\bqq_f\d+\(", mapped.get(n, ""))}
+    if missing:
+        raise AssertionError(("call rows", missing))
+    if "memmove(qq_globals," not in mapped.get(7, ""):
+        raise AssertionError("missing initializer row")
+    exe = build(qq, root, "call-rows", source, "-g", "-O0")
+    for n, output in ((0, "41\n32\n72\n81\n4\n"), (1, "11\n32\n72\n81\n4\n"),
+                      (2, "4\n31\n71\n81\n4\n"), (4, "8\n31\n71\n82\n4\n")):
+        result = run(exe, *(["x"] * n))
+        if (result.returncode, result.stdout, result.stderr) != (0, output, ""):
+            raise AssertionError(result)
+
+
+def inline_rows(qq, root):
+    source = """calc(n uint) uint:
+ value = n * 19
+ value + 9
+main() uses io:
+ print_u(calc(args_len()))
+"""
+    for flags in (("-O0",), ("--release", "-O2")):
+        c = build(qq, root, "inline-row", source, "-g", *flags, target="c11")
+        rows = re.findall(r'(?m)^#line (\d+) "[^\n]*inline-row\.qq"\n([^#\n]+)', c.read_text())
+        times = [row for row, body in rows if "*19ULL" in body]
+        plus = [row for row, body in rows if "+9ULL" in body]
+        if (times, plus) != (["2"], ["3"]):
+            raise AssertionError((flags, times, plus))
+        exe = build(qq, root, "inline-row", source, "-g", *flags)
+        for count, output in ((0, "28\n"), (2, "66\n")):
+            result = run(exe, *(["x"] * count))
+            if (result.returncode, result.stdout, result.stderr) != (0, output, ""):
+                raise AssertionError(result)
+
+
 def suite(qq, root):
+    source_rows(qq, root)
     expect(build(qq, root, "multi", MULTI), 1, "qq trap 0x5\n")
     c = build(qq, root, "multi", MULTI, "--debug", target="c11")
     exe = root / "c11.exe"
@@ -175,12 +342,45 @@ def suite(qq, root):
     print(f"PASS {qq} C11 trap diagnostics")
 
 
+def join_rows(qq, root):
+    source = """write(p *uint, x uint):
+ *p = (
+  if x == 2:
+   x + 3
+  else:
+   x + 7
+ ) * 11
+
+main() uses io:
+ x = args_len() - 1
+ y = 0 as uint
+ write(&y, x)
+ print_u(y)
+"""
+    c = build(qq, root, "join-store", source, "-g", "-O0", target="c11")
+    rows = re.findall(r'(?m)^#line (\d+) "[^\n]*join-store\.qq"\n([^\n#]*)', c.read_text())
+    # Check the pointer store independently of whether the product was inlined.
+    stores = {int(row) for row, body in rows if int(row) < 9 and re.search(r"\*\(qq_u64\*\)\(\w+\)=", body)}
+    branches = {int(row) for row, body in rows if "if (" in body}
+    if stores != {2} or 3 not in branches:
+        raise AssertionError(("condition and enclosing store rows", branches, stores))
+    exe = build(qq, root, "join-store", source, "-g", "-O0")
+    for n, expected in ((0, "77\n"), (2, "55\n"), (4, "121\n")):
+        result = run(exe, *(["x"] * n))
+        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
+            raise AssertionError(result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_c11_traps_") as td:
+        flow_rows(args.qq.resolve(), Path(td))
+        nested_rows(args.qq.resolve(), Path(td))
+        join_rows(args.qq.resolve(), Path(td))
+        inline_rows(args.qq.resolve(), Path(td))
         suite(args.qq.resolve(), Path(td))
         if args.selfhost:
             suite(args.selfhost.resolve(), Path(td))

@@ -79,13 +79,42 @@ fn link_c(c_src: &str, layout: &Layout, link_path: &Path, opt: &str, link_args: 
 fn link_c_single(c_src: &str, link_path: &Path, opt: &str, link_args: &[String]) -> Result<(), String> {
     let opt_flag = format!("-O{opt}");
     let link_str = link_path.to_str().ok_or_else(|| format!("non-UTF-8 stage path: {}", link_path.display()))?;
-    let args = single_link_args(&opt_flag, link_str, link_args);
     let temp_dir = link_path.parent().ok_or("missing compiler temp directory")?;
+    let debug = link_args.iter().any(|arg| arg == "-g");
+    let (file_map, debug_map) = stage_prefix_maps(temp_dir, debug, false);
+    let maps = [file_map.as_deref(), debug_map.as_deref()];
+    let args = single_link_args(&opt_flag, link_str, link_args, maps);
     let (ok, _, stderr) = crate::backend::run_cmd_with_stdin_in_temp_dir("clang", &args, c_src.as_bytes(), temp_dir)?;
     if ok { Ok(()) } else { Err(format!("clang failed:\n{}", String::from_utf8_lossy(&stderr))) }
 }
 
-fn single_link_args<'a>(opt_flag: &'a str, link_str: &'a str, link_args: &'a [String]) -> Vec<&'a str> {
+const DEBUG_C_FLAGS: &[&str] = &[
+    "-g", "-fdebug-compilation-dir=.", "-fno-omit-frame-pointer",
+    "-mno-omit-leaf-frame-pointer", "-fno-optimize-sibling-calls",
+    // Keep the initial source row visible to ELF line readers.
+    #[cfg(target_os = "linux")]
+    "-gdwarf-4",
+];
+
+fn stage_prefix_maps(dir: &Path, debug: bool, split: bool) -> (Option<String>, Option<String>) {
+    // Clang splits at the first '='. Omit unrepresentable debug maps to preserve source paths.
+    let debug_maps = debug && !dir.as_os_str().as_encoded_bytes().contains(&b'=');
+    let file_map = (debug_maps || split && !debug).then(|| format!("-ffile-prefix-map={}=.", dir.display()));
+    let debug_map = debug_maps.then(|| format!("-fdebug-prefix-map={}=.", dir.display()));
+    (file_map, debug_map)
+}
+
+fn push_debug_c_flags(args: &mut Vec<&str>, opt_flag: &str) {
+    args.extend(DEBUG_C_FLAGS);
+    if cfg!(target_os = "linux") && opt_flag != "-O0" {
+        // Keep the frame record on paths that would skip the prologue.
+        args.extend(["-mllvm", "-enable-shrink-wrap=false"]);
+    }
+}
+
+fn single_link_args<'a>(
+    opt_flag: &'a str, link_str: &'a str, link_args: &'a [String], maps: [Option<&'a str>; 2],
+) -> Vec<&'a str> {
     let mut args = vec![
         "-std=c11", opt_flag, "-fno-strict-aliasing", "-ffp-contract=off", "-Wno-unused-label",
         "-Wno-unused-variable", "-Wno-unused-function", "-Wno-incompatible-pointer-types",
@@ -112,7 +141,12 @@ fn single_link_args<'a>(opt_flag: &'a str, link_str: &'a str, link_args: &'a [St
             args.extend(["-x", "none"]);
             reset_language = true;
         }
-        args.push(arg);
+        if arg == "-g" {
+            push_debug_c_flags(&mut args, opt_flag);
+            args.extend(maps.into_iter().flatten());
+        } else {
+            args.push(arg);
+        }
     }
     #[cfg(target_os = "linux")] args.push("-lm");
     args
@@ -144,7 +178,7 @@ fn try_link_split(
     c_src: &str, layout: &Layout, stage_dir: &Path, link_path: &Path, opt: &str, link_args: &[String],
 ) -> Option<Result<(), String>> {
     let split = layout.split(c_src, opt)?;
-    let stage_str = stage_dir.to_str()?;
+    stage_dir.to_str()?;
     let link_str = link_path.to_str()?;
 
     let total_b: usize = split.fns.iter().map(|f| f.len()).sum();
@@ -194,7 +228,8 @@ fn try_link_split(
     }
 
     let opt_flag = format!("-O{opt}");
-    let pfx_map = format!("-ffile-prefix-map={stage_str}=.");
+    let debug = link_args.iter().any(|arg| arg == "-g");
+    let (file_map, debug_map) = stage_prefix_maps(stage_dir, debug, true);
     let mut workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(n_units);
     if let Ok(value) = std::env::var("QQ_CLANG_JOBS")
         && value.bytes().all(|b| b.is_ascii_digit())
@@ -211,12 +246,18 @@ fn try_link_split(
             if failed.load(Ordering::Relaxed) { return; }
             let idx = next_idx.fetch_add(1, Ordering::Relaxed);
             if idx >= n_units { return; }
-            let mut args = vec![
-                "-std=c11", &opt_flag, "-fno-strict-aliasing", "-ffp-contract=off", &pfx_map,
+            let mut args = vec!["-std=c11", &opt_flag, "-fno-strict-aliasing", "-ffp-contract=off"];
+            args.extend(file_map.as_deref());
+            args.extend([
                 "-Wno-unused-label", "-Wno-unused-variable", "-Wno-unused-function",
                 "-Wno-incompatible-pointer-types",
-            ];
+            ]);
             #[cfg(target_os = "linux")] args.push("-pthread");
+            // The final link cannot add source locations to objects compiled without them.
+            if debug {
+                push_debug_c_flags(&mut args, &opt_flag);
+                args.extend(debug_map.as_deref());
+            }
             args.extend(["-c", &c_paths[idx], "-o", &o_paths[idx]]);
             match crate::backend::run_cmd_with_stdin_in_temp_dir("clang", &args, &[], stage_dir) {
                 Ok((true, _, _)) => {}
@@ -294,7 +335,7 @@ fn test_single_c_link_resets_language_before_object_inputs() {
     assert!(ok, "clang object compile failed: {}", String::from_utf8_lossy(&stderr));
 
     let link_args = [object_str.to_owned()];
-    let args = single_link_args("-O0", bin.path.to_str().unwrap(), &link_args);
+    let args = single_link_args("-O0", bin.path.to_str().unwrap(), &link_args, [None; 2]);
     assert!(args.windows(2).any(|pair| pair == ["-x", "none"]));
     let mut strict_args = vec!["-Werror"];
     strict_args.extend(args);
@@ -318,7 +359,7 @@ fn test_single_c_link_leaves_language_default_for_flags_only() {
         vec!["-I".to_owned(), "include.o".to_owned()],
     ];
     for link_args in cases {
-        let args = single_link_args("-O0", bin.path.to_str().unwrap(), &link_args);
+        let args = single_link_args("-O0", bin.path.to_str().unwrap(), &link_args, [None; 2]);
         assert!(!args.windows(2).any(|pair| pair == ["-x", "none"]));
         let mut strict_args = vec!["-Werror"];
         strict_args.extend(args);

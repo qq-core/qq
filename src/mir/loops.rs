@@ -87,6 +87,7 @@ impl Lowerer<'_> {
         &mut self, sid: StmtId, var: &str, start: ExprId, end: ExprId, inclusive: bool,
         filter: Option<ExprId>, invs: &[ExprId], body: &[StmtId],
     ) {
+        let span = self.span;
         let hint = self.c.stmt_var_ty.get(&sid).copied();
         let var_ty = hint.filter(|&t| self.c.types.is_int(t)).unwrap_or(self.c.types.u64_);
         let (st, et) = (self.c.ty_of(start), self.c.ty_of(end));
@@ -110,18 +111,21 @@ impl Lowerer<'_> {
             self.emit_invs(invs);
             self.read_var(ivar)
         } else { sv };
+        self.debug_row(span);
         let enter = self.bin(cmp, first.as_scalar(), end_loc);
         self.branch(enter, body_bb, exit_bb);
 
         self.lower_loop_body(body_bb, step_bb, exit_bb, if per_item { invs } else { &[] }, filter, body, |_| {});
 
         self.switch_to(step_bb);
+        self.debug_row(span);
         let cur_i = self.read_var(ivar).as_scalar();
         if inclusive {
             let inc_bb = self.new_block();
             let done = self.bin(if signed { MBinOp::GeS } else { MBinOp::GeU }, cur_i, end_loc);
             self.branch(done, exit_bb, inc_bb);
             self.switch_to(inc_bb);
+            self.debug_row(span);
         }
         let one = self.const_u64(1);
         let next_i = self.bin(MBinOp::Add, cur_i, one);
@@ -141,6 +145,7 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn lower_for_iter(&mut self, vars: (Option<&str>, &str, Option<TyId>), iter: ExprId, filter: Option<ExprId>, invs: &[ExprId], body: &[StmtId]) {
+        let span = self.span;
         let (idx_var, var, hint) = vars;
         let it = self.c.ty_of(iter);
         let elem_ty = self.c.vec_buf_elem(it).map(|x| x.2)
@@ -158,10 +163,12 @@ impl Lowerer<'_> {
         let (step_bb, exit_bb) = (self.new_block(), self.new_block());
         self.jump(head_bb);
         self.switch_to(head_bb);
+        self.debug_row(span);
         let cond = self.bin(MBinOp::LtU, idx, len_loc);
         self.branch(cond, body_bb, exit_bb);
 
         self.lower_loop_body(body_bb, step_bb, exit_bb, invs, filter, body, |s| {
+            s.debug_row(span);
             let read = (idx_var == Some("_") || var == "_") && {
                 let mut scan = LoopRead { arena: &s.c.program.arena, locals: Vec::new(), found: false };
                 if let Some(f) = filter { scan.expr(f); }
@@ -182,6 +189,7 @@ impl Lowerer<'_> {
         });
 
         self.switch_to(step_bb);
+        self.debug_row(span);
         let one = self.const_u64(1);
         let ni = self.bin(MBinOp::Add, idx, one);
         self.emit(Inst::Copy(idx, ni));

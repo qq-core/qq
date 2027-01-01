@@ -44,6 +44,36 @@ QQ_COLD static _Noreturn void qq_trap(uint32_t c) {
 }
 "#;
 
+pub(super) fn line(out: &mut String, names: &Symbols, file: FileId, row: usize) {
+    out.push_str("#line ");
+    super::push_u64(out, row as u64);
+    out.push(' ');
+    super::rodata::emit_line_filename(out, &names.paths[file.0 as usize]);
+    out.push('\n');
+}
+
+pub(super) fn start_rows(out: &mut String, names: &Symbols, fid: FnId) {
+    if let Some(&(file, row)) = names.declarations.get(fid.0 as usize) {
+        line(out, names, file, row);
+    }
+}
+
+// Keep the generated statements of a source row together.
+pub(super) fn finish_rows(out: &mut String, start: usize) {
+    let code = out.split_off(start);
+    for part in code.lines() {
+        if part.starts_with('#') {
+            if !out.ends_with('\n') { out.push('\n'); }
+            out.push_str(part);
+            out.push('\n');
+        } else {
+            out.push_str(part);
+            out.push(' ');
+        }
+    }
+    if !out.ends_with('\n') { out.push('\n'); }
+}
+
 pub(super) fn enter(out: &mut String, symbols: &Symbols, fid: FnId) {
     out.push_str(" qq_frame qq_here={qq_top,");
     super::emit_c_bytes(out, symbols.functions[fid.0 as usize].as_bytes());

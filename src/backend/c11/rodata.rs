@@ -9,6 +9,31 @@ pub(super) fn emit_rodata(s: &mut String, data: &[u8]) {
     s.push_str(";\n");
 }
 
+fn literal_escape(b: u8) -> Option<&'static str> {
+    Some(match b {
+        b'\\' => "\\\\",
+        b'"' => "\\\"",
+        b'?' => "\\?",
+        b'\n' => "\\n",
+        b'\r' => "\\r",
+        b'\t' => "\\t",
+        _ => return None,
+    })
+}
+
+// A #line filename is one unevaluated C literal. Preserve its UTF-8 directly.
+pub(super) fn emit_line_filename(s: &mut String, path: &str) {
+    s.push('"');
+    for ch in path.chars() {
+        if ch.is_ascii() && let Some(escape) = literal_escape(ch as u8) {
+            s.push_str(escape);
+        } else {
+            s.push(ch);
+        }
+    }
+    s.push('"');
+}
+
 pub(super) fn emit_c_bytes(s: &mut String, data: &[u8]) {
     s.push('"');
     let mut col = 0usize;
@@ -17,13 +42,12 @@ pub(super) fn emit_c_bytes(s: &mut String, data: &[u8]) {
             s.push_str("\"\n\"");
             col = 0;
         }
+        if let Some(escape) = literal_escape(b) {
+            s.push_str(escape);
+            col += 2;
+            continue;
+        }
         match b {
-            b'\\' => { s.push_str("\\\\"); col += 2; }
-            b'"' => { s.push_str("\\\""); col += 2; }
-            b'?' => { s.push_str("\\?"); col += 2; }
-            b'\n' => { s.push_str("\\n"); col += 2; }
-            b'\r' => { s.push_str("\\r"); col += 2; }
-            b'\t' => { s.push_str("\\t"); col += 2; }
             32..=126 => { s.push(b as char); col += 1; }
             _ => {
                 // 3-digit octal never consumes a following hex digit (unlike \xHH).

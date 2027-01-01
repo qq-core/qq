@@ -47,7 +47,7 @@ impl Lowerer<'_> {
         if !self.terminated {
             let arena = &self.c.program.arena;
             let (stmt, span) = arena.get_stmt(last);
-            self.span = span;
+            self.begin_statement(span);
             match stmt {
                 Stmt::Expr(e) => match dest {
                     TailDest::None => self.lower_expr_discard(*e),
@@ -101,7 +101,7 @@ impl Lowerer<'_> {
         }
         let c = self.c;
         let (stmt, span) = c.program.arena.get_stmt(sid);
-        self.span = span;
+        self.begin_statement(span);
         match stmt {
             Stmt::Expr(e) => self.lower_expr_discard(*e),
             Stmt::DeclVar { name, value, .. } => {
