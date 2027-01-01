@@ -17,7 +17,7 @@ _MIN_SUITES = {
     "packages": 55,
     "qq_profile": 6,
     "safety": 20,
-    "scfg": 68,
+    "scfg": 69,
     "scfg_cases": 28,
     "standalone": 231,
     "stdlib": 26,

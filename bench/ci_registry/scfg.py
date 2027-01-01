@@ -68,4 +68,5 @@ def suites(c):
         ("test_scfg_split_operands", c.sh),
         ("test_scfg_tuple_returns", c.sh),
         ("test_scfg_captured_loans", c.sh),
+        ("test_scfg_array_record_copies", c.sh),
     ]
