@@ -172,8 +172,10 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *,
     h = hashlib.sha256()
     archive = hashlib.sha256()
     total = 0
+    # zlib copies the unread suffix into unused_data at every member boundary.
+    read_size = min(CHUNK, 32 * 1024) if concatenated else CHUNK
     with path.open("rb") as f:
-        while block := f.read(CHUNK):
+        while block := f.read(read_size):
             archive.update(block)
             while block:
                 if decoder.eof:

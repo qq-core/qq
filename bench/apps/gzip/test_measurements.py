@@ -26,6 +26,23 @@ from apps.gzip.test_report import recorded
 
 
 class Measurements(unittest.TestCase):
+    def test_dense_members_bound_read_ahead_and_preserve_the_last_payload(self):
+        class Archive(BytesIO):
+            largest = 0
+
+            def read(self, size=-1):
+                block = super().read(size)
+                self.largest = max(self.largest, len(block))
+                return block
+
+        data = bytes(range(256)) * 129
+        encoded = gzip.compress(b"", mtime=0) * 2048 + gzip.compress(data, compresslevel=0, mtime=0)
+        archive = Archive(encoded)
+        with patch.object(Path, "open", return_value=archive):
+            result = measurements.verify(Path("archive.gz"), sha256(data).hexdigest(), len(data), concatenated=True)
+        self.assertEqual(result, (sha256(encoded).hexdigest(), 2049))
+        self.assertLessEqual(archive.largest, 32 * 1024)
+
     def test_elapsed_ratios_follow_rounds_across_rotating_positions(self):
         for operation in ("compress", "decompress"):
             report = recorded(operation)
