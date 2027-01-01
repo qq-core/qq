@@ -29,6 +29,16 @@ populate() uses alloc:
  *p+=1
 """,
     ),
+    "_par_try": (
+        """import std/par
+work(n uint) uint!err(uint):
+ if n==0: fail err(n)
+ n*2
+collect(n uint) uint!thread uses alloc sync:
+ f=par.go_try(work,n)?
+ f.join() catch {err(e): return e}
+""",
+    ),
     "_serde_update": (
         """import std/serde
 struct Row: id uint,enabled bool
