@@ -22,6 +22,22 @@ pkg Store.result(old,arg ?bool) ?bool:
 
 pkg Store.unchanged() bool: bits==_OLD
 
+pkg pointer_local(sm const *Sema,id uint) ?uint:
+ if id>=sm.einfo.len||sm.einfo[id].ty!=T_BOOL: return none
+ ex=&sm.ctx.exprs[id]
+ if ex.kind!=EK_DEREF||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return none
+ b=sm.einfo[ex.a]
+ if b.rk==RK_LOCAL&&b.r1!=NO: b.r1 else: none
+
+// Copying a Boolean pointer proves equality without proving a target.
+pkg copy_group(w *pkg_audit_flow.Walk,lid uint) u16 uses alloc:
+ r=w.sites else return 0
+ last u16=0
+ for b in r.bindings: if b.group>last: last=b.group
+ if last==0xffff: return 0
+ pkg_audit_optional.remember(w,lid,pkg_audit_optional.Presence{},group=last+1)
+ last+1
+
 struct _Frame: ptr,arg uint
 struct _Eval: sm *Sema,left uint
 

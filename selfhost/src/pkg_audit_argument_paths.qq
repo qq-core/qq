@@ -68,6 +68,15 @@ pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Ch
 pkg Choices.inverted(flip bool) Choices:
  if flip: Choices{no yes} else: *self
 
+// Binding lists are ordered by local ID so a join can scan both lists once.
+pkg find(values const []opt.Binding,lid uint) uint:
+ lo=0;hi=values.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if values[mid].lid<lid: lo=mid+1
+  else: hi=mid
+ lo
+
 pkg insert(values *Vec<opt.Binding>,i uint,row opt.Binding) uses alloc:
  values.push(row)
  j=values.len-1

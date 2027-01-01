@@ -26,7 +26,19 @@ _LAYERS = (
     _FLAGS + " m=(*p&32)!=0\n e=false\n write_flag(&w,(if x: false else: (if t: u else: !u)))\n"
     " if k {v=true} else {v=false}\n if l {d=true} else {d=false}\n if m {e=true} else {e=false}\n "
 )
+_COPIED = (
+    "x=(*p&1)!=0\n t=(*p&2)!=0\n u=(*p&4)!=0\n y=false\n z=true\n r=&y\n q=&y\n"
+    " if x {if t {r=&z; q=&y} else {r=&y; q=&z}} else {if u {r=&z; q=&z} else {r=&y; q=&y}}\n"
+    " copy=q\n "
+)
 OPTIONAL_ROUTES = [
+    (_COPIED + "if *q!=*copy&&*r: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_COPIED + "w=false\n v=false\n *(if x: &w else: &v)=t\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_COPIED + "w=false\n v=false\n *(if x: &w else: &v)=t\n if w!=v: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "third=copy\n q=&z\n if *copy^*third: return a.make().read(p)\n b.make().read(p)", "b"),
+    (_COPIED + "q=&z\n if *q!=*copy&&*r: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "if x {copy=&z} else {q=&y}\n if *q!=*copy: return a.make().read(p)\n b.make().read(p)", "ab"),
+    (_COPIED + "if *q in ((if t {q=&y; false} else {q=&z; true}), *q): return a.make().read(p)\n b.make().read(p)", "ab"),
     (_LAYERS + "if x&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),
     (_LAYERS + "if !x&&w&&t&&u: return a.make().read(p)\n b.make().read(p)", "ab"),
     (_NESTED + "if x&&w&&!t&&u: return a.make().read(p)\n b.make().read(p)", "b"),

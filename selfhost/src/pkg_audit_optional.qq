@@ -62,7 +62,7 @@ _Sides._link() ?bool: if has_left&&has_right: left else: none
 // Pointer targets are Boolean local IDs plus one. When other is present,
 // target and other belong to the same two sides as the Boolean values.
 pkg struct Binding:
- lid uint,value Presence,sides _Sides,width u8
+ lid uint,value Presence,sides _Sides,width u8,group u16
  target,other uint,choices pkg_audit_argument_paths.Choices
 
 pkg Binding.divided() bool: sides._any()||other!=0
@@ -77,18 +77,9 @@ pkg Binding.side(first bool) ?bool: sides._at(value.truth,first)
 pkg forget(w *Walk):
  if r=w.sites: r.bindings.clear()
 
-// Binding lists are ordered by local ID so a join can scan both lists once.
-_find(values const []Binding,lid uint) uint:
- lo=0;hi=values.len
- while lo<hi:
-  mid=lo+(hi-lo)/2
-  if values[mid].lid<lid: lo=mid+1
-  else: hi=mid
- lo
-
 _binding(w *Walk,lid uint) Binding:
  r=w.sites else return Binding{}
- i=_find(r.bindings[..],lid)
+ i=pkg_audit_argument_paths.find(r.bindings[..],lid)
  if i<r.bindings.len&&r.bindings[i].lid==lid: return r.bindings[i]
  Binding{}
 
@@ -97,14 +88,14 @@ _local(w *Walk,lid uint) Presence: _binding(w,lid).value
 Presence._known() bool: layers!=0||absent||truth!=none
 
 pkg remember(w *Walk,lid uint,value Presence,target uint=0,sides _Sides=_Sides{},other uint=0,
- choices pkg_audit_argument_paths.Choices=pkg_audit_argument_paths.Choices{}) uses alloc:
+ choices pkg_audit_argument_paths.Choices=pkg_audit_argument_paths.Choices{},group u16=0) uses alloc:
  r=w.sites else return
  if lid==NO: return
  values=r.bindings
- i=_find(values[..],lid)
- row=Binding{=lid =value =sides =target =other =choices}
+ i=pkg_audit_argument_paths.find(values[..],lid)
+ row=Binding{=lid =value =sides =target =other =choices =group}
  if i<values.len&&values[i].lid==lid {values[i]=row;return}
- if !value._known()&&target==0&&!sides._any()&&(choices.yes|choices.no)==0: return
+ if !value._known()&&group==0&&target==0&&!sides._any()&&(choices.yes|choices.no)==0: return
  pkg_audit_argument_paths.insert(values,i,row)
 
 // Enter one successor of a test of a direct Boolean local. Writes and
@@ -173,10 +164,7 @@ pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,revers
  v=value.common(b.value)
  r=Binding{=lid value=v}
  if v.ty==tys.T_BOOL:
-  if reverse!=none&&arms.yes==0:
-   lhs=Binding{=value};rhs=Binding{value=b.value}
-   r.choices=pkg_audit_argument_paths.Choices{1 2}.joined(&lhs,&rhs)
-  else: r.choices=arms.joined(self,b)
+  r.choices=arms.joined(self,b)
   if reverse!=none:
    left=side(true);right=side(false)
    if left!=b.side(reverse!=true): left=none
@@ -190,6 +178,7 @@ pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,revers
  elif reverse==none&&other==0&&b.other==0&&target!=0&&b.target!=0:
   r.target=target
   if target!=b.target {r.other=b.target;r.choices=arms}
+ elif group!=0&&group==b.group: r.group=group
  elif !v._known(): return none
  r
 
@@ -241,11 +230,8 @@ _read(w *Walk,term uint,invert bool) ?Read:
   result=Read{=lid =invert sides=row.sides choices=row.choices}
   if v=row.value.truth: result.truth=v!=invert
   return result
- e=&sm.ctx.exprs[term]
- if e.kind!=EK_DEREF||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
- src=sm.einfo[e.a]
- if src.rk!=tys.RK_LOCAL: return none
- row=_binding(w,src.r1)
+ src=pkg_audit_bool.pointer_local(sm,term) else return none
+ row=_binding(w,src)
  if row.other==0: return none
  result=Read{lid=row.target-1 other=row.other =invert}
  first=_binding(w,row.target-1);second=_binding(w,row.other-1)
@@ -256,10 +242,16 @@ _read(w *Walk,term uint,invert bool) ?Read:
  result
 
 pkg related(w *Walk,left,right uint) ?bool:
- a=read(w,left) else return none
- b=read(w,right) else return none
- if a.lid==b.lid&&a.other==b.other: return a.invert!=b.invert
- if x=a._copy()._link(): if y=b._copy()._link(): return x!=y
+ l,x=strip(w.sm,left);r,y=strip(w.sm,right)
+ if a=_read(w,l,x):
+  b=_read(w,r,y) else return none
+  if a.lid==b.lid&&a.other==b.other: return x!=y
+  if first=a._copy()._link(): if second=b._copy()._link(): return first!=second
+  return none
+ first=pkg_audit_bool.pointer_local(w.sm,l) else return none
+ second=pkg_audit_bool.pointer_local(w.sm,r) else return none
+ g=_binding(w,first).group
+ if first==second||g!=0&&g==_binding(w,second).group: return x!=y
  none
 
 pkg bitwise(w *Walk,ex const *Expr,left,right ?bool) ?bool:
@@ -339,15 +331,14 @@ Write._input(w *Walk,id uint,truth ?bool) bool:
  input=value
  true
 
-// The pointer may refer to any Boolean local. Keep a value only when
-// the write and the path where that local is untouched agree.
+// A Boolean store cannot rebind a pointer. Keep a Boolean value only
+// when the write agrees with the path where that local is untouched.
 _may_write(w *Walk,value ?bool):
  r=w.sites else return
  rows=r.bindings
- if value==none {rows.clear();return}
  end=0
  for i..rows.len:
-  if rows[i].value.ty==tys.T_BOOL&&rows[i].value.truth==value:
+  if rows[i].group!=0||rows[i].target!=0||value!=none&&rows[i].value.ty==tys.T_BOOL&&rows[i].value.truth==value:
    rows[end]=rows[i]
    end++
  rows.truncate(end)
@@ -403,8 +394,12 @@ pkg bind(w *Walk,sid uint,value Presence,maybe_skipped bool=false) uses alloc:
  rhs=if st.kind==SK_DECL: st.b elif st.kind==SK_ASSIGN&&st.b==AO_SET: st.c else: NO
  if w.sm.tys[ty].kind==tys.K_PTR:
   if rhs<w.sm.einfo.len&&w.sm.ctx.exprs[rhs].kind==EK_IDENT&&w.sm.einfo[rhs].rk==tys.RK_LOCAL:
-   row=_binding(w,w.sm.einfo[rhs].r1)
-   remember(w,lid,Presence{},row.target,other=row.other,choices=row.choices)
+   src=w.sm.einfo[rhs].r1
+   row=_binding(w,src)
+   g=row.group
+   if g==0&&row.target==0&&src!=lid&&w.sm.tys[ty].a==tys.T_BOOL:
+    g=pkg_audit_bool.copy_group(w,src)
+   remember(w,lid,Presence{},row.target,other=row.other,choices=row.choices,group=g)
   else: remember(w,lid,Presence{},addressed(w.sm,rhs))
   return
  if ty!=tys.T_BOOL&&!w.sm.is_opt(ty): return
