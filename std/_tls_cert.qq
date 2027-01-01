@@ -38,7 +38,7 @@ parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint:
    // CAs that only parse as local roots. Trust still comes from the local store.
    if entries==1: return none
    root=_tls_x509.parse_anchor(der)?
-   if root.subject!=root.issuer: return none
+   if !_tls_name.equal_parsed(root.subject,root.issuer): return none
  count
 
 _authorities(names str) bool:
@@ -171,3 +171,11 @@ test "an extra zero-serial root stays out of the path and counts toward the wire
  assert(slots[0].der==leaf.as_str())
  use large=_test_message(leaf.as_str(),root.as_str(),MAX_CHAIN_DEPTH)
  assert(parse_chain_message(large.as_str(),slots[..])==none)
+ // The issuer uses PrintableString for the same UTF8String subject.
+ issuer=str.find(root.as_str(),"\x0c\x0bTest RSA CA")?
+ root[issuer]=0x13
+ use equivalent=_test_message(leaf.as_str(),root.as_str(),1)
+ assert(parse_chain_message(equivalent.as_str(),slots[..])==1)
+ root[issuer+2]='B'
+ use other=_test_message(leaf.as_str(),root.as_str(),1)
+ assert(parse_chain_message(other.as_str(),slots[..])==none)
