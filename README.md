@@ -16,7 +16,7 @@ qq is experimental. Use the compiler and standard library from the same revision
 
 ## Quick Example
 
-Suppose a request is slow if it takes at least 20 milliseconds. Save this as `limit.qq`.
+Suppose a request is slow if it takes at least 20 milliseconds. Save this as `limit.qq` in an empty folder.
 
 ```qq
 slow(ms uint) bool: ms>=20
@@ -43,7 +43,9 @@ qq test -t interp limit.qq
 
 The program prints `slow` and the test passes. Change `ms>=20` to `ms>20` and run the commands again. The program still prints `slow` for 25 ms, but the first assertion fails. Try `ms>=19` and the second fails. Put `ms>=20` back and run the test again.
 
-`-t interp` uses the built-in interpreter. To build a native executable, run `qq build --release limit.qq`. The default build uses Clang on Linux and Windows.
+`-t interp` uses the built-in interpreter. To build an executable, run `qq build --release limit.qq`. On Linux and Windows, the default build uses Clang.
+
+Run `./a.out` on Linux or macOS, or `.\a.exe` in Windows PowerShell. You’ll see `slow` again. To choose a name, use `qq build --release -o limit limit.qq` on Linux or macOS. On Windows, use `-o limit.exe`.
 
 ## Building from Source
 
