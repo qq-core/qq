@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -40,6 +41,26 @@ def check_audit_errors(qq, std_dir, cwd):
         raise AssertionError(summary)
 
 
+def check_std_trust(qq, cwd):
+    # The audit total includes implicit test trust and declarations. The regions column counts explicit blocks.
+    std = cwd / "snapshot/std"
+    std.mkdir(parents=True)
+    for name in ("data.qq", "sample.qq"):
+        (std / name).write_bytes((cwd / name).read_bytes())
+    (std / "_core_unsafe.qq").write_text("guard(p *uint) uint: trust arena {load(p)}\n")
+    output = subprocess.check_output(
+        [sys.executable, "-B", ROOT / "bench/std_trust.py", "--qq", qq, std.parent], text=True, timeout=20,
+    )
+    rows = [line.split() for line in output.splitlines()[2:]]
+    if rows != [
+        ["library", "0", "0", "0", "0", "2"],
+        ["core", "1", "1", "0", "0", "0"],
+        ["tests", "1", "0", "1", "1", "0"],
+        ["total", "2", "1", "1", "1", "2"],
+    ]:
+        raise AssertionError(output)
+
+
 def check_trust_sites(qq, std_dir, cwd):
     (cwd / "data.qq").write_text(
         "@zero_valid\nstruct Item: n uint\n"
@@ -71,6 +92,7 @@ def check_trust_sites(qq, std_dir, cwd):
     roots = report("audit", "--no-deps")
     if (detail["trust"], roots["trust"], roots["uses_mem"], roots["uses_mmio"]) != (4, 2, 1, 1):
         raise AssertionError(roots)
+    check_std_trust(qq, cwd)
     for flags in ((), ("--tests",)):
         failed = report("safety", *flags, "--max-trust", "3", status=1)
         if failed["policy_failures"] != ["--max-trust"] or failed["unsafe_blocks"] != 4:

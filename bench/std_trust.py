@@ -1,7 +1,7 @@
-"""Count parsed trust regions in std and show per-function changes against another checkout.
+"""Count trust sites in std and compare named sites across checkouts.
 
-Regions include trust arena. Tests include test bodies and all functions in *_test.qq.
-Each remaining function belongs to the core module or the rest of the library.
+Regions include trust arena. Implicit test trust and @zero_valid have separate columns.
+Tests include test bodies and all declarations in *_test.qq.
 """
 
 import argparse
@@ -16,7 +16,8 @@ from test_diagnostic_source_prose import lex
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path("std/_core_unsafe.qq")
-KINDS = ("trust", "trust_arena", "uses_mem")
+TRUST = ("trust", "test_trust", "zero_valid")
+KINDS = (*TRUST, "trust_arena", "uses_mem")
 ARENA = re.compile(r"\s+arena\b")
 
 
@@ -70,16 +71,25 @@ def measure(qq, root):
         counts[group(path, name), kind] += n
         counts["total", kind] += n
     paths = {path for path, _, _ in sites}
-    if report["files"] != len(files) or paths.difference(files) or any(report[k] != counts["total", k] for k in KINDS):
+    if report["files"] != len(files) or paths.difference(files):
         raise SystemExit(f"Incomplete audit for {root}")
+    totals = {
+        "trust": sum(counts["total", k] for k in TRUST),
+        "trust_arena": counts["total", "trust_arena"],
+        "uses_mem": counts["total", "uses_mem"],
+    }
+    for kind, count in totals.items():
+        if report[kind] != count:
+            raise SystemExit(f"{root} {kind} count differs, items {count}, audit {report[kind]}")
     core = root / CORE
     lines = len(core.read_bytes().splitlines()) if core.is_file() else 0
     print(f"{root}  {len(files)} modules  {lines} core lines")
-    print("               regions    arenas  uses mem")
+    print("               regions    arenas  uses mem  test_trust  zero_valid")
     for label in ("library", "core", "tests", "total"):
         arenas = counts[label, "trust_arena"]
         regions = counts[label, "trust"] + arenas
-        print(f"{label:12} {regions:9} {arenas:9} {counts[label, 'uses_mem']:9}")
+        print(f"{label:12} {regions:9} {arenas:9} {counts[label, 'uses_mem']:9}"
+              f" {counts[label, 'test_trust']:11} {counts[label, 'zero_valid']:11}")
     return sites
 
 
