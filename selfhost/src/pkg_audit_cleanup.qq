@@ -95,13 +95,36 @@ pkg local(w *Walk,lid uint,id uint=NO,later bool=false) uses alloc mem:
    return
  mark(w,ld.cfid,ld.fi,ld.ln,id,via)
 
+pkg schedule_use(w *Walk,sid uint) uses alloc mem:
+ st=w.sm.ctx.stmts[sid];si=w.sm.sinfo[sid]
+ fid=si.extra
+ if fid>=w.sm.fns.len: return
+ r=w.sites else {mark(w,fid,st.file,st.line,st.a);return}
+ // A checked close can write through a typed pointer or read a field set later.
+ r.drops.push(LocalDrop{lid=si.var_id use_sid=sid})
+
+_close_use(w *Walk,sid uint) uses alloc mem io:
+ r=w.sites else return
+ sm=r.fc.sm
+ st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
+ fid=si.extra;f=sm.fns[fid]
+ if !r.overlap||!r.has_local(si.var_id)||drop_plan.is_helper(sm,fid):
+  mark(w,fid,st.file,st.line,st.a)
+  return
+ r.bindings.clear()
+ value=r.local(si.var_id)
+ recv=if si.flag: value else: pkg_audit_lvalue.local_ref(r,si.var_id,si.var_ty)
+ group=r.group_for(f.module,st.a,value)
+ r.cleanup(fid,st.file,st.line,st.a,value)
+ _=pkg_audit_calls.resolved(w,fid,group,0,recv)
+
 _locals(w *Walk,start,end,skip uint) uses alloc mem io:
  while end>start:
   end--
   r=w.sites else return
   entry=r.drops[end]
   if entry.use_sid!=NO:
-   pkg_audit_managed.run(w,entry.use_sid)
+   _close_use(w,entry.use_sid)
    continue
   lid=entry.lid
   if lid==skip: continue

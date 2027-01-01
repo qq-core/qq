@@ -229,7 +229,7 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
    paths.exits=_walk_e(w,st.a,d+1).exits
    // An increment can invalidate facts established while evaluating its target.
    if k==SK_INCDEC: pkg_audit_optional.forget(w)
-   if !paths.exits&&k==SK_USE&&sid<w.sm.sinfo.len: pkg_audit_managed.schedule(w,sid)
+   if !paths.exits&&k==SK_USE&&sid<w.sm.sinfo.len: pkg_audit_cleanup.schedule_use(w,sid)
   elif k==SK_DECL:
    init=_walk_e(w,st.b,d+1)
    paths.exits=init.exits
