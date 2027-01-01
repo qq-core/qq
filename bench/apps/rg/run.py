@@ -14,7 +14,7 @@ from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snap
 from apps.flagship import checkpoint, identity_json, median_iqr_ms, mount_identity, order, parse_build_json
 from apps.flagship import verify_prepared_qq
 from apps.runtime import capture_runtime, driver_scheduler, validate_runtime
-from search_rounds import log_digests, ordered_rounds, read_rounds, validate_memory, validate_sample
+from search_rounds import log_digests, ordered_rounds, paired_times, read_rounds, validate_memory, validate_sample
 import checks
 import fixtures
 import isolation
@@ -352,6 +352,11 @@ def report(args, *, require_isolation=False):
         if None in memory.values():
             missing_memory.extend(f"{path.stem}/{name}" for name in programs if memory[name] is None)
             diagnostic = True
+        ratios = None if diagnostic else paired_times(rows)
+        if ratios:
+            lines.append(f"{path.stem}  Paired qq/rg time ratio, median {ratios['median']:.3f}  "
+                         f"Q1 {ratios['q1']:.3f}  Q3 {ratios['q3']:.3f}  "
+                         f"medians, qq first {ratios['qq_first_median']:.3f}, second {ratios['qq_second_median']:.3f}")
         marker = "  diagnostic" if diagnostic else ""
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
@@ -363,7 +368,8 @@ def report(args, *, require_isolation=False):
             blocks = [s["input_blocks"] for s in data]
             total = sum(blocks)
             affected = sum(n > 0 for n in blocks)
-            results.append(dict(tier=mode, query=k, cache=cache, name=name, diagnostic=diagnostic,
+            paired = {"qq_over_rg_time": ratios} if name == "rg" and ratios else {}
+            results.append(dict(tier=mode, query=k, cache=cache, name=name, diagnostic=diagnostic, **paired,
                                 median_ms=float(median), iqr_ms=float(iqr), peak_kib=peak, rss_samples=len(rss),
                                 input_blocks_total=total, samples_with_input_blocks=affected,
                                 vmhwm_kib=vmhwm, min_resident=min(fractions), max_resident=max(fractions)))

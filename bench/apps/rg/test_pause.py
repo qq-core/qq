@@ -100,7 +100,32 @@ class QuietWindowTest(unittest.TestCase):
             self.assertEqual(len(self.dest.read_bytes().splitlines()), run.BLOCK)
             self.assertFalse(summary.exists())
             run.report(self.args)
-            self.assertTrue(all(row["diagnostic"] for row in json.loads(summary.read_bytes())["results"]))
+            for row in json.loads(summary.read_bytes())["results"]:
+                self.assertTrue(row["diagnostic"])
+                self.assertNotIn("qq_over_rg_time", row)
+
+    def test_paired_times_preserve_run_order(self):
+        self.observe_queries()
+        self.args.query = "literal"
+        self.args.batch = run.BLOCK
+        run.measure(self.args)
+        # The second process takes twice as long in every round. The two programs
+        # have equal medians, but their paired ratios alternate between 1/2 and 2.
+        rows = [json.loads(line) for line in self.dest.read_bytes().splitlines()]
+        for row in rows:
+            slower = row["samples"][1]
+            window = slower["sibling_counters"]["window_ns"]
+            window[3:] = [point + slower["ns"] for point in window[3:]]
+            slower["ns"] *= 2
+        run.write_rows(self.dest, rows)
+        with patch.object(run, "check_runtime"):
+            run.report(self.args, require_isolation=True)
+        summary = self.args.work / "summary-repo-literal-warm.json"
+        qq, rg = json.loads(summary.read_bytes())["results"]
+        self.assertEqual(qq["median_ms"], rg["median_ms"])
+        self.assertNotIn("qq_over_rg_time", qq)
+        expected = dict(q1=0.5, median=1.25, q3=2, qq_first_median=0.5, qq_second_median=2)
+        self.assertEqual(rg["qq_over_rg_time"], expected)
 
     def test_report_checks_between_interleaved_query_logs(self):
         self.observe_queries()

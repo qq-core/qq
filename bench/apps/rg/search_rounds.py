@@ -1,5 +1,8 @@
 """Validate search sample metrics and the order of saved CPU observations."""
 
+from fractions import Fraction
+from statistics import median, quantiles
+
 from apps.flagship import digest, identity_json, order, parse_build_json, valid_rss
 import isolation
 
@@ -81,6 +84,20 @@ def read_round(line, path, index, cohort, programs):
     elif "vmhwm_kib" in row:
         raise ValueError(f"Unexpected isolated VmHWM readings at {path} round {index}")
     return row
+
+
+def paired_times(rows):
+    """Compare elapsed time within each validated two-program round."""
+    first, second = [], []
+    for row in rows:
+        a, b = row["samples"]
+        if a["name"] == "qq":
+            first.append(Fraction(a["ns"], b["ns"]))
+        else:
+            second.append(Fraction(b["ns"], a["ns"]))
+    q1, middle, q3 = quantiles(first + second, method="inclusive")
+    return dict(q1=float(q1), median=float(middle), q3=float(q3),
+                qq_first_median=float(median(first)), qq_second_median=float(median(second)))
 
 
 def ordered_rounds(cases, host):
