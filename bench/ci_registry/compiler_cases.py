@@ -1,5 +1,7 @@
 import shutil
 
+from . import Variant
+
 
 def suites(c):
     if not (shutil.which("g++") or shutil.which("clang++")):
@@ -46,5 +48,9 @@ def suites(c):
         ("test_sync_guard_contract", c.both),
     ]
     if shutil.which("cbmc") and shutil.which("z3"):
-        rows.append(("check_core_slots", c.both))
+        # Each compiler uses one runner slot and has its own timeout.
+        script = "check_core_slots"
+        rows.append((script, ("--qqc", c.qqc, "--compiler", "qqc", "--jobs", "1")))
+        args = (*c.sh, "--compiler", "qq", "--jobs", "1")
+        rows.append(("check_core_slots_qq", Variant(script, args, lambda: None)))
     return rows

@@ -217,20 +217,12 @@ def main() -> int:
         # These suites exercise host compiler and linker selection.
         uncached = dict(settings, QQ_CLANG_CACHE="0")
 
-        slot_job = "check_core_slots"
-
         def run(name, cmd):
             env = uncached if name in CLANG_SENSITIVE else settings
-            timeout = 120
             if name == "TMPDIR alias":
                 env = dict(env, TMPDIR=str(alias))
-            elif name == slot_job:
-                env = dict(env, QQ_CORE_SLOT_JOBS=str(slot_jobs))
-                # One worker runs the same proofs in series. Keep the two-worker budget.
-                if slot_jobs == 1:
-                    timeout *= 2
             t0 = time.monotonic()
-            rc, out, err, expired = run_cmd(cmd, timeout, ROOT, env)
+            rc, out, err, expired = run_cmd(cmd, 120, ROOT, env)
             if expired or rc:
                 status = "timeout" if expired else f"exit {rc}"
                 raise ValueError(f"{status}\n{out}{err}")
@@ -346,13 +338,13 @@ def main() -> int:
                            "test_pkg_audit_completeness", "test_scfg_projection_loans", "test_lsp_incremental",
                            "safety_matrix_owner_drops")
             priority = {name: i for i, name in enumerate(heavy_first)}
+            if "check_core_slots" in jobs:
+                priority["check_core_slots"] = -1
             priority.update({name: priority[v.script] for name, v in registry.variants.items()
                              if v.script in priority})
             missing = priority.keys() - jobs.keys() - {"verify_marks"}
             if missing:
                 raise ValueError(f"missing priority suites: {sorted(missing)}")
-            if slot_job in jobs:
-                priority[slot_job] = -1
             tasks = {name: partial(run, name, cmd) for name, cmd in jobs.items()}
             tasks["verify_marks"] = partial(verify_marks, qq, qqc, settings)
             ready = deque(sorted(tasks, key=lambda name: (name not in priority, priority.get(name, 0), name)))
@@ -368,7 +360,6 @@ def main() -> int:
 
             # Keep the queue outside the executor so shutdown only waits for active suites.
             active = {}
-            slot_jobs = 1
             while True:
                 # Affinity can shrink or grow after launch. Let active suites finish.
                 try:
@@ -376,16 +367,12 @@ def main() -> int:
                 except (AttributeError, OSError):
                     limit = args.jobs
                 while ready and (not args.max_failures or failures < args.max_failures):
-                    reserved = slot_jobs - 1 if slot_job in active else 0
-                    if len(active) + reserved >= limit:
+                    if len(active) >= limit:
                         break
                     # Another suite can finish while we report the previous results.
                     if args.max_failures and any(job.done() for job in active.values()):
                         break
                     name = ready.popleft()
-                    if name == slot_job:
-                        # Leave room for another suite whenever the budget allows.
-                        slot_jobs = 2 if limit >= 3 else 1
                     active[name] = pool.submit(tasks[name])
                 if not active:
                     break

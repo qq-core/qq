@@ -466,6 +466,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--compiler", choices=("qqc", "qq"), help="run only this compiler (default both)")
     parser.add_argument("--jobs", type=int, default=os.environ.get("QQ_CORE_SLOT_JOBS", "2"),
                         help="concurrent proofs (default QQ_CORE_SLOT_JOBS or 2)")
     args = parser.parse_args()
@@ -473,8 +474,11 @@ def main():
         parser.error("--jobs must be positive")
     with tempfile.TemporaryDirectory(prefix="qq_slot_proof_") as work:
         # The model replaces the single reason-only reporter with a CBMC assertion.
-        seed = seed_copy(Path(work), args.qqc.resolve())
-        compilers = ((seed, ()), (args.qq.resolve(), ("--strip-traps",)))
+        compilers = []
+        if args.compiler != "qq":
+            compilers.append((seed_copy(Path(work), args.qqc.resolve()), ()))
+        if args.compiler != "qqc":
+            compilers.append((args.qq.resolve(), ("--strip-traps",)))
         run_proofs(compilers, cases(), ZERO_CASES, args.jobs)
 
 
