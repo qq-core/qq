@@ -1,15 +1,17 @@
 //! Choose the type of a numeric literal from the destination or its most specific peer.
 mod bounds;
+mod rank;
 
 use super::collect::*;
 use super::consts::{EvalRes, ExactInt, MODE_CMP};
+use super::expr::MODE_FLOAT;
 use super::fx::*;
 use super::*;
 
 const UNWRAP_OPTIONAL: &str = "unwrap the optional with 'if x = opt:' or use '(opt ?? fallback)'";
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Rank { Positive, Negative, IntExpr, Float, Fixed }
+pub(super) enum Rank { Positive, Negative, IntExpr, Float, Scoped, Narrow, Wide, BranchFloat, Fixed }
 
 #[derive(Clone, Copy)]
 enum UntypedConst { Int(ExactInt), Float }
@@ -25,6 +27,10 @@ impl ExactInt {
         let precision = if single { f32::MANTISSA_DIGITS } else { f64::MANTISSA_DIGITS };
         !self.ovf && self.mag.leading_zeros() + self.mag.trailing_zeros() >= 64 - precision
     }
+}
+
+fn cmp_mode(rank: Rank, base: u8) -> u8 {
+    if matches!(rank, Rank::Wide | Rank::BranchFloat) { MODE_FLOAT } else { base }
 }
 
 impl Checker<'_> {
@@ -105,47 +111,6 @@ impl Checker<'_> {
         Some(ty)
     }
 
-    pub(super) fn rank(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Rank { self.rank_depth(arena, ctx, id, 0) }
-
-    fn rank_depth(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, depth: u8) -> Rank {
-        if depth > 32 { return Rank::Fixed; }
-        let non_num = |e: ExprId| matches!(arena.get_expr(e).0, Expr::None | Expr::DotIdent(_));
-        match arena.get_expr(id).0 {
-            Expr::Int(_) | Expr::None | Expr::DotIdent(_) => Rank::Positive,
-            Expr::Float(_) => Rank::Float,
-            Expr::Unary { op: UnOp::Neg, inner } if !non_num(*inner) => match self.rank_depth(arena, ctx, *inner, depth + 1) {
-                Rank::Positive => Rank::Negative,
-                r => r,
-            },
-            Expr::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, lhs, rhs } if !non_num(*lhs) && !non_num(*rhs) => {
-                let lr = self.rank_depth(arena, ctx, *lhs, depth + 1);
-                if lr == Rank::Fixed { return Rank::Fixed; }
-                let rr = self.rank_depth(arena, ctx, *rhs, depth + 1);
-                if rr == Rank::Fixed { Rank::Fixed } else if lr == Rank::Float || rr == Rank::Float { Rank::Float } else { Rank::IntExpr }
-            }
-            Expr::IfExpr { cond_bind: None, then_body, elifs, else_body, .. }
-                if !else_body.is_empty() && elifs.iter().all(|(b, _, _)| b.is_none()) =>
-            {
-                let mut has_fl = false;
-                for body in [then_body.as_slice(), else_body.as_slice()].into_iter().chain(elifs.iter().map(|(_, _, b)| b.as_slice())) {
-                    let [sid] = body else { return Rank::Fixed };
-                    let Stmt::Expr(e) = arena.get_stmt(*sid).0 else { return Rank::Fixed };
-                    if non_num(*e) { return Rank::Fixed; }
-                    match self.rank_depth(arena, ctx, *e, depth + 1) {
-                        Rank::Fixed => return Rank::Fixed, Rank::Float => has_fl = true, _ => {}
-                    }
-                }
-                if has_fl { Rank::Float } else { Rank::IntExpr }
-            }
-            _ => match self.lookup_untyped_const(arena, ctx, id) {
-                Some((_, _, UntypedConst::Float)) => Rank::Float,
-                Some((_, _, UntypedConst::Int(e))) if e.neg => Rank::Negative,
-                Some(_) => Rank::Positive,
-                None => Rank::Fixed,
-            },
-        }
-    }
-
     pub(super) fn comparison_int(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Option<ExactInt> {
         let (lit, minus) = match arena.get_expr(id).0 {
             Expr::Unary { op: UnOp::Neg, inner } => (*inner, true),
@@ -156,6 +121,22 @@ impl Checker<'_> {
             _ => self.lookup_untyped_expr(arena, ctx, lit)?.2,
         };
         Some(if minus { n.neg() } else { n })
+    }
+
+    // Floating arms choose their own width before comparison with an f32.
+    fn cmp_width(&self, rank: Rank) -> Option<TyId> {
+        match rank {
+            Rank::Float | Rank::Wide => Some(self.types.f64_),
+            Rank::Narrow => Some(self.types.f32_),
+            _ => None,
+        }
+    }
+
+    fn cmp_hint(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, ty: TyId, chain: bool) -> (Option<TyId>, u8) {
+        if !self.types.is_float(ty) { return (Some(self.cmp_goal(arena, ctx, id, ty, chain)), MODE_CMP); }
+        let rank = self.comparison_rank(arena, ctx, id);
+        let goal = if rank == Rank::BranchFloat { None } else { self.cmp_width(rank).or(Some(ty)) };
+        (goal, cmp_mode(rank, MODE_CMP))
     }
 
     // A literal can widen beyond its peer in comparisons. In a chain, keep
@@ -183,11 +164,18 @@ impl Checker<'_> {
             if rank == Rank::Fixed { break; }
         }
         if member && rank == Rank::Negative { best = head; }
+        // Resolve the first typed operand's width after selection. A later
+        // operand must not change the precision of a literal expression.
+        if rank == Rank::Fixed { rank = self.comparison_rank(arena, ctx, best).float_or_fixed(); }
         // A generic list item still takes its hint from the tested value.
-        let hint = (member && best != head && rank == Rank::Fixed).then(|| self.check_expr(arena, ctx, head, None));
+        let hint = (member && best != head && rank == Rank::Fixed).then(|| {
+            let r = self.comparison_rank(arena, ctx, head);
+            self.check_expr_inner(arena, ctx, head, self.cmp_width(r), cmp_mode(r, MODE_VAL))
+        });
         let anchor = (!member && rank <= Rank::Negative).then_some(if rank == Rank::Negative { self.types.i64_ } else { self.types.u64_ });
-        let goal = anchor.map(|t| self.cmp_goal(arena, ctx, best, t, true)).or(hint);
-        let peer = self.check_expr_inner(arena, ctx, best, goal, MODE_CMP);
+        let goal = anchor.map(|t| self.cmp_goal(arena, ctx, best, t, true))
+            .or(hint).or_else(|| self.cmp_width(rank));
+        let peer = self.check_expr_inner(arena, ctx, best, goal, cmp_mode(rank, MODE_CMP));
         let mut optional = self.types.is_opt(peer) || hint.is_some_and(|t| self.types.is_opt(t));
         // A singleton takes its peer's context as in ==. A list must not narrow 300 in b,u to byte.
         let keep = hint.filter(|_| !(self.types.is_float(peer) || self.types.is_int(peer) && ids.clone().count() == 2));
@@ -200,11 +188,15 @@ impl Checker<'_> {
         let mut byte_chain = false;
         for id in ids {
             let vt = if id == skip { ty } else if id == best { peer }
-                else if both && self.rank(arena, ctx, id) <= Rank::Negative { self.check_expr(arena, ctx, id, None) }
                 else {
-                    let goal = (self.rank(arena, ctx, id) != Rank::IntExpr || self.types.is_float(ty))
-                        .then(|| self.cmp_goal(arena, ctx, id, anchor.unwrap_or(ty), !member));
-                    self.check_expr_inner(arena, ctx, id, goal, MODE_CMP)
+                    let r = if self.types.is_float(ty) { Rank::Fixed } else { self.rank(arena, ctx, id) };
+                    if both && r <= Rank::Negative {
+                        self.check_expr(arena, ctx, id, None)
+                    } else {
+                        let (goal, mode) = if r == Rank::IntExpr { (None, MODE_CMP) }
+                            else { self.cmp_hint(arena, ctx, id, anchor.unwrap_or(ty), !member) };
+                        self.check_expr_inner(arena, ctx, id, goal, mode)
+                    }
                 };
             let span = arena.get_expr(id).1;
             optional |= self.types.is_opt(vt);
@@ -331,8 +323,9 @@ impl Checker<'_> {
             .and_then(|max| self.comparison_int(arena, ctx, lhs).filter(|n| !n.ovf && !n.neg && n.mag > max))
             .map(|n| n.mag);
         let mask_peer = mask.is_some() && self.rank(arena, ctx, rhs) == Rank::Fixed;
-        let a = if arith_exp.is_none_or(|t| self.types.is_float(t)) { self.rank(arena, ctx, lhs) } else { Rank::Fixed };
-        let b = if a == Rank::Fixed { a } else { self.rank(arena, ctx, rhs) };
+        let rank = |id| if is_cmp { self.comparison_rank(arena, ctx, id) } else { self.rank(arena, ctx, id) };
+        let a = if arith_exp.is_none_or(|t| self.types.is_float(t)) { rank(lhs) } else { Rank::Fixed };
+        let b = if a == Rank::Fixed { a } else { rank(rhs) };
         if is_cmp && a <= Rank::Negative && b <= Rank::Negative {
             let neg = |r, id| r == Rank::Negative && self.comparison_int(arena, ctx, id).is_some_and(|n| n.neg);
             arith_exp = Some(if neg(a, lhs) || neg(b, rhs) { self.types.i64_ } else { self.types.u64_ });
@@ -340,12 +333,21 @@ impl Checker<'_> {
         let right_first = mask_peer || a < b || (matches!(op, BinOp::Eq | BinOp::Ne)
             && agg_eq::contextual(arena, lhs, 0) && !agg_eq::contextual(arena, rhs, 0));
         let (first, second, sr) = if right_first { (rhs, lhs, a) } else { (lhs, rhs, b) };
-        let ft = self.check_expr_inner(arena, ctx, first, arith_exp, if mask_peer { MODE_CMP } else { peer });
-        let sexp = if mask_peer {
-            mask.filter(|&n| self.integer_max(ft).is_some_and(|max| n <= max)).map(|_| ft).or(arith_exp)
-        } else if sr == Rank::IntExpr && right_first && !self.types.is_float(ft) && !self.types.is_opt(ft) { None }
-            else { Some(if is_cmp { self.cmp_goal(arena, ctx, second, ft, false) } else { ft }) };
-        let st = self.check_expr_inner(arena, ctx, second, sexp, if mask_peer { peer } else { MODE_CMP });
+        let first_mode = if is_cmp {
+            let r = if right_first { b } else { a };
+            arith_exp = arith_exp.or_else(|| self.cmp_width(r));
+            cmp_mode(r, peer)
+        } else if mask_peer { MODE_CMP } else { peer };
+        let ft = self.check_expr_inner(arena, ctx, first, arith_exp, first_mode);
+        let (sexp, mode) = if mask_peer {
+            let t = mask.filter(|&n| self.integer_max(ft).is_some_and(|max| n <= max)).map(|_| ft);
+            (t.or(arith_exp), peer)
+        } else if sr == Rank::IntExpr && right_first && !self.types.is_float(ft) && !self.types.is_opt(ft) {
+            (None, MODE_CMP)
+        } else if is_cmp { self.cmp_hint(arena, ctx, second, ft, false) }
+        else if peer == MODE_FLOAT && self.types.is_float(ft) { (Some(ft), MODE_FLOAT) }
+        else { (Some(ft), MODE_CMP) };
+        let st = self.check_expr_inner(arena, ctx, second, sexp, mode);
         let (lt, rt) = if right_first { (st, ft) } else { (ft, st) };
         if is_cmp && (self.types.is_opt(lt) || self.types.is_opt(rt)) {
             let literal = arena.presence_operand(lhs, rhs).is_some();
@@ -404,7 +406,9 @@ impl Checker<'_> {
                              op: BinOp, hint: Option<TyId>, report: bool) -> Option<EvalRes> {
         let mut ty = None;
         for (_, (_, t, _, uf)) in [l, r] {
-            if self.types.is_float(t) && !uf { ty = Some(ty.map_or(t, |prev| self.unify_ty(prev, t))); }
+            if self.types.is_float(t) && (op.is_cmp() || !uf) {
+                ty = Some(ty.map_or(t, |prev| self.unify_ty(prev, t)));
+            }
         }
         let is_uf = !op.is_cmp() && ty.is_none() && (l.1.2.is_some() || l.1.3) && (r.1.2.is_some() || r.1.3);
         let ty = ty.or(hint).unwrap_or(self.types.f64_);

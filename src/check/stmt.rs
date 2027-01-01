@@ -202,9 +202,9 @@ impl Checker<'_> {
             self.diags.error("E119", span, format!("'{kw}' requires an enclosing loop"));
         }
     }
-
     fn check_stmt(&mut self, arena: &Arena, ctx: &mut FnCtx, sid: StmtId, tail_exp: Option<TyId>, prior: &[StmtId]) -> TyId {
         let (st, span) = arena.get_stmt(sid);
+        let tail_exp = self.float_stmt_tail(arena, ctx, st, tail_exp);
         if ctx.tail_mode & MODE_CAUGHT != 0 && !matches!(st, Stmt::Expr(_) | Stmt::If { .. } | Stmt::Match { .. } | Stmt::Trust { .. }) { ctx.tail_mode &= !MODE_CAUGHT; }
         match st {
             Stmt::Expr(e) => {
@@ -218,9 +218,8 @@ impl Checker<'_> {
                 let inner = self.types.unwrap_opts(exp);
                 if self.types.is_iface(inner) && t != exp && t != inner
                     && !self.inferred_optional_tail(arena, *e, m, exp, t) {
-                    let site = if ctx.function_result_stmt == Some(sid) {
-                        CompatSite::FunctionResult
-                    } else { CompatSite::Expr };
+                    let site = if ctx.function_result_stmt == Some(sid) { CompatSite::FunctionResult }
+                        else { CompatSite::Expr };
                     self.check_compat_site(arena, ctx, *e, (t, exp), span, site);
                     return inner;
                 }

@@ -144,16 +144,18 @@ main():
  assert(u.size == 4 && poly.size == 4 && c1.size == 4 && c2.size == 4 && c3.size == 4 && c4.size == 4 && c5.size == 4 && c6.size == 4 && c7.size == 4 && c8.size == 4)
  assert(u == 0.75 && c1 == 1.5 && c2 == 0.1875 && c4 == -0.375 && c5 == 0.75 && c6 == 0.125 && c7 == -0.375)
  third f32 = 1.0 / 3.0
- assert(1.0 / 3.0 == third && third == 1.0 / 3.0 && THIRD == third && 1 / 2 > t && 0.0 <= t <= 1.0 && 0.5 > t && t < 0.5)
+ assert(1.0 / 3.0 < third && third > 1.0 / 3.0 && THIRD < third && third == THIRD as f32)
+ assert(1 / 2 > t && 0.0 <= t <= 1.0 && 0.5 > t && t < 0.5)
  assert((0.5 + 0.25 in u, 1.0) && (u in 0.25, 0.75))
- assert(take_f32(0.5) == 0.5 && take_f32(-1.0) == -1.0 && take_f32(ret_lit()) == 0.5 && take_f32(ret_pi()) == math.PI)
+ assert(take_f32(0.5) == 0.5 && take_f32(-1.0) == -1.0 && take_f32(ret_lit()) == 0.5)
+ assert(ret_pi() > math.PI && take_f32(ret_pi()) == math.PI as f32)
  assert(math.f64_bits(take_f32(-0.0) as f64) == 0x8000_0000_0000_0000)
  assert(math.f64_bits(take_f32(0.1) as f64) == 0x3fb9_9999_a000_0000)
  assert(math.f64_bits(take_f32(1e-45) as f64) == 0x36a0_0000_0000_0000)
  assert(take_f32(1.000000059604644775390625) == 1.0)
  assert(take_f32(1.000000059604645) as f64 == 1.00000011920928955078125)
  g1 f32 = id(1.0 + 0.5); g2 f32 = id(math.PI)
- assert(g1 == 1.5 && g2 == math.PI)
+ assert(g1 == 1.5 && g2 > math.PI && g2 == math.PI as f32)
  p = Pt{0.5, -1.0}
  arr f32[2] = [0.5, -1.0]; arr[0] = 0.25; arr[1] += 0.5
  a1 = [0.5, t]; a2 = [1, t]

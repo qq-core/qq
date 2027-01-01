@@ -14,9 +14,14 @@ check_expr(fc *FnCtx, id uint, exp uint) uint uses alloc mem io:
 
 // Keep the outer expectation separate from the inference hint on the left of '??'.
 pkg struct CallSite: id,outer uint,root ?uint,handled bool
-
 check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses alloc mem io:
  k=fc.sm.ctx.exprs[id].kind
+ float=0
+ if (mode&numeric.MODE_FLOAT)==numeric.MODE_FLOAT:
+  exp=numeric_rank.float_tail(fc,id,exp)
+  mode&=~consts.MODE_CMP
+  if exp==NO||fc.sm.unwrap_opts(exp)!=T_F32: float=numeric.MODE_FLOAT
+ value_mode=if float!=0: float else: _peer(mode)
  if mode==MODE_WRITE && k!=EK_IDENT: closure.retire_place(fc,id)
  ctx=fc.sm.ctx
  fc.sm.einfo[id].fallible = false; fc.sm.einfo[id].err_n = 0; fc.sm.einfo[id].arr_flags = 0; fc.sm.einfo[id].mem_ops&=~MEM_READONLY
@@ -53,12 +58,12 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   elif ex.a == UO_NEG && consts.try_neg_untyped(fc, ex.b, ein, mode, ex.file, ex.line, ex.col) != NO:
    ty = fc.sm.einfo[ex.b].ty
   else:
-   ty = check_expr_m(fc, ex.b, if ein != NO: ein else: exp, _peer(mode))
+   ty=check_expr_m(fc,ex.b,if ein!=NO: ein else: exp,if ex.a==UO_NEG: value_mode else: _peer(mode))
    if fc.report && (ex.a == UO_NEG || ex.a == UO_BNOT) && fc.sm.is_ptr(ty): err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, "invalid unary operator on pointer type")
    if fc.report && ex.a==UO_BNOT && fc.sm.is_float(ty): err_code(ctx,"E116",ex.file,ex.line,ex.col,"invalid bitwise operator on float")
    if numeric.invalid_operands(fc, before, ex.file, ex.line, ex.col, ty): ty = T_ERR
- elif k == EK_BINARY: ty=numeric.binary(fc,ex,ein,_peer(mode))
- elif k in EK_CHAINED,EK_IN: ty=numeric.comparisons(fc,ex)
+ elif k==EK_BINARY: ty=numeric.binary(fc,ex,ein,value_mode)
+ elif k in EK_CHAINED,EK_IN: ty=numeric.comparisons(fc,id)
  elif k == EK_CAST:
   ty = mono.resolve_ty(fc.sm, fc.module, ex.a, fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report)
   cbuiltin.check_cast(fc,&ex,ex.b,ty)
@@ -133,7 +138,8 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   before=ctx.errs
   prev_tail=fc.in_inf_ret_tail; prev_discard=fc.discard_tail; prev_mode=fc.tail_mode
   fc.discard_tail=(mode & 12)!=0; fc.in_inf_ret_tail=!fc.discard_tail
-  fc.tail_mode=(mode & MODE_CAUGHT) | (if k!=EK_CATCH && (exp==NO || _peer(mode)!=0): MODE_PEER else: 0)
+  child=if value_mode!=0: value_mode elif exp==NO: MODE_PEER else: 0
+  fc.tail_mode=(mode & MODE_CAUGHT)|(if k==EK_CATCH&&float==0: 0 else: child)
   if k == EK_IF:
    ty = check_if(fc, ex.a, exp, true)
    af = safety_chk.if_arr_flags(fc.sm, ex.a, fc.report && fc.sm.is_slice_like(fc.sm.unwrap_opts(ty))); fc.sm.einfo[id].arr_flags |= af
@@ -157,7 +163,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  elif k == EK_TRY:
   fc.sm.einfo[id].rk = RK_NONE // A later pass may discover that the call is fallible.
   if site.root==none {site.root=id;site.outer=exp}
-  ty=check_expr_m(fc,ex.a,exp,2|(mode&12)|_peer(mode),site)
+  ty=check_expr_m(fc,ex.a,exp,2|(mode&12)|value_mode,site)
   fallible = fc.sm.einfo[ex.a].fallible
   if fc.in_defer && fc.report && (fallible || fc.sm.is_opt(ty)):
    msg = if fallible: "'?' cannot exit a 'defer' block" else:
@@ -167,7 +173,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   else: err_payload.propagate(fc,fc.sm.einfo[ex.a],ex)
  elif k == EK_COALESCE:
   if site.root==none {site.root=id;site.outer=exp}
-  ty=coalesce_chk.check(fc,ex,exp,mode & MODE_CAUGHT,_peer(mode),site)
+  ty=coalesce_chk.check(fc,ex,exp,(mode&MODE_CAUGHT)|float,value_mode,site)
   closure.store(fc,ex.b,ty)
   fc.sm.einfo[id].arr_flags |= fc.sm.einfo[ex.a].arr_flags | fc.sm.einfo[ex.b].arr_flags
  if fc.sm.erased.types.len!=0: ty=erased.convert(fc,id,ty,ein,mode)
@@ -180,7 +186,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  if k==EK_IN: view_membership.reserve_subject(fc,id,ex)
  ty
 
-find_with_field(fc *FnCtx, nm str) uint:
+find_with_field(fc const *FnCtx,nm str) uint:
  i = fc.withs.len
  while i > 0:
   i--
@@ -297,12 +303,12 @@ _named_variant(fc *FnCtx,id uint,ex Expr,eid uint,as_cal bool) uint:
  if fc.report: suggest.variant(fc,ex,eid)
  T_ERR
 
-shadows_type(fc *FnCtx,nm str) bool uses alloc mem io:
+shadows_type(fc const *FnCtx,nm str) bool uses alloc mem io:
  if nm=="self"||(fc.cap_n>0&&closure.lookup_capture(fc,nm)!=NO)||find_with_field(fc,nm)!=NO||(fc.recv<RECV_ENUM&&fc.sm.field_idx(fc.recv,nm)!=NO): return true
  if imports.has_sym(fc.sm,fc.module,nm,imports.PK_BODY_ASSIGN): return true
  imports.imported(fc.sm,fc.module,nm,imports.PK_BODY_ASSIGN)<imports.IMP_AMBIG
 
-as_mod_prefix(fc *FnCtx,eid uint) uint uses alloc mem io:
+as_mod_prefix(fc const *FnCtx,eid uint) uint uses alloc mem io:
  ex=fc.sm.ctx.exprs[eid]
  if ex.kind!=EK_IDENT||fc.lookup(ex.s)!=NO: return NO
  tmi=fc.sm.lookup_mod(fc.module,ex.s)
@@ -449,11 +455,11 @@ _check_arr_lit(fc *FnCtx, ex Expr, ein uint) uint:
   if t==ety && !view: continue
   v=fc.sm.ctx.exprs[el]; _=ccall.check_iface_box(fc,el,t,ety,v.file,v.line,v.col)
  fc.sm.mk_array(ety, ex.b)
-
 MODE_BIND=256 // Only the expression directly bound by an if or while.
 
 _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
- disc = mode & 12; it = check_expr_m(fc, ex.a, exp, 2 | MODE_CAUGHT | disc | _peer(mode))
+ disc=mode&12
+ it=check_expr_m(fc,ex.a,exp,2|MODE_CAUGHT|disc|_peer(mode)|(fc.tail_mode&numeric.MODE_FLOAT))
  ii = fc.sm.einfo[ex.a]; af = ii.arr_flags; need_val = disc == 0; fc.sm.einfo[id].r4 = if need_val: 0 else: 1
  binding=(mode&MODE_BIND)!=0&&ii.fallible;result=it
  rem = vec.with_cap<str>(ii.err_n)

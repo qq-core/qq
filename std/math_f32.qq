@@ -113,7 +113,8 @@ test "f32 lerp and smoothstep":
  nz=_f32_from_bits(0x8000_0000);qn=math.nan() as f32;pi=math.inf() as f32;ni=-pi
  assert(lerp_f32(2.0,6.0,0.0)==2.0&&lerp_f32(2.0,6.0,1.0)==6.0&&lerp_f32(2.0,6.0,0.25)==3.0)
  assert(lerp_f32(2.0,6.0,1.5)==8.0&&lerp_f32(2.0,6.0,-0.5)==0.0)
- assert(lerp_f32(1e38,1e38,0.3)==1e38&&lerp_f32(1e38,-1e38,0.5)==0.0)
+ large f32=1e38
+ assert(lerp_f32(large,large,0.3)==large&&lerp_f32(large,-large,0.5)==0.0)
  assert(_f32_bits(lerp_f32(nz,1.0,0.0))==0x8000_0000&&_f32_bits(lerp_f32(1.0,nz,1.0))==0x8000_0000)
  assert(lerp_f32(1.0,2.0,pi)==pi&&lerp_f32(1.0,2.0,ni)==ni)
  assert(math.is_nan(lerp_f32(qn,1.0,0.5) as f64)&&

@@ -1,0 +1,393 @@
+/// Rank numeric operands without checking an arm or instantiating a call.
+import ast.*
+import chk.*
+import tys.*
+import numeric.*
+
+// Reuse initializer types by definition and whether the payload is needed.
+struct Binding: stmt,ty uint,payload bool
+struct Bindings:
+ visits,saved uint
+ recent Binding[4]
+
+struct Scope:
+ parent ?const *Scope
+ kind,first,index,bs,n,bound uint
+
+_non_num(ctx *Ctx,id uint) bool: ctx.exprs[id].kind in EK_NONE,EK_DOTIDENT
+
+_join(a,b uint,cmp bool) uint:
+ high=if a>b: a else: b
+ low=if a>b: b else: a
+ if cmp&&high==FIXED&&low>=FLOAT&&low<FIXED: return BRANCH_FLOAT
+ if high>INT_EXPR: high else: INT_EXPR
+
+_float_or_fixed(r uint) uint: if r>=FLOAT: r else: FIXED
+
+pkg value(fc *FnCtx,id uint) uint uses alloc mem io:
+ memo Bindings
+ _rank(fc,&memo,id,0,none)
+
+pkg float_arm_rank(fc *FnCtx,id uint) uint uses alloc mem io:
+ _scoped_rank(fc,id,1)
+
+pkg comparison(fc *FnCtx,id uint) uint uses alloc mem io:
+ _scoped_rank(fc,id,0)
+
+_scoped_rank(fc *FnCtx,id,d uint) uint uses alloc mem io:
+ memo Bindings
+ root Scope
+ _rank(fc,&memo,id,d,&root)
+
+// Check the inner group at its own width before widening its result.
+pkg float_tail(fc *FnCtx,id,goal uint) uint uses alloc mem io:
+ k=fc.sm.ctx.exprs[id].kind
+ if k==EK_CALL&&goal==NO: return T_F64
+ if (k in EK_IF,EK_MATCH,EK_BINARY,EK_UNARY,EK_TRUST,EK_COALESCE,EK_CATCH,EK_TRY)&&(goal in T_F32,T_F64):
+  return _float_goal(comparison(fc,id),goal)
+ goal
+
+_float_goal(r,goal uint) uint:
+ if r==NARROW: T_F32 elif r==WIDE: T_F64 elif r==BRANCH_FLOAT: NO else: goal
+
+_stmt_kind(k uint) uint: if k==SK_IF: EK_IF elif k==SK_MATCH: EK_MATCH else: EK_TRUST
+
+pkg stmt_tail(fc *FnCtx,sid,goal uint) uint uses alloc mem io:
+ if !(goal in T_F32,T_F64): return goal
+ st=fc.sm.ctx.stmts[sid]
+ if !(st.kind in SK_IF,SK_MATCH,SK_TRUST): return goal
+ memo Bindings
+ root Scope
+ return _float_goal(_flow(fc,&memo,&root,_stmt_kind(st.kind),st.a,st.b,st.c,0,false),goal)
+
+pkg anchor(fc *FnCtx,id uint) uint uses alloc mem io: _float_or_fixed(comparison(fc,id))
+
+// A substituted cast may spell its optional layers in syntax or in the resolved type.
+_float_decl(fc const *FnCtx,ty uint,payload bool) uint:
+ decl=_scalar_decl(fc.sm.ctx,ty,payload)
+ if decl==NO: return NO
+ n=fc.sm.ctx.tys[decl].s
+ t=scalar_by_name(n)
+ if t==NO: t=mono.subst_lookup(fc.sm,fc.sub_s,fc.sub_n,n)
+ if t!=NO&&(fc.sm.unwrap_opts(t) in T_F32,T_F64): t else: NO
+
+_value(ty uint) uint:
+ if ty==T_F32: NARROW elif ty==T_F64: WIDE else: FIXED
+
+// Following syntax preserves the comparison's lookup budget. Only the root has depth zero.
+_rank(fc *FnCtx,memo *Bindings,id,d uint,scope ?const *Scope,optional bool=false) uint uses alloc mem io:
+ if d>32: return FIXED
+ cmp=scope!=none
+ child=if !cmp: d+1 elif d==0: 1 else: d
+ ctx=fc.sm.ctx
+ ex=ctx.exprs[id]
+ k=ex.kind
+ // An optional contributes its payload. A fallible scalar keeps its width.
+ if cmp&&(k in EK_TRY,EK_COALESCE):
+  payload=_rank(fc,memo,ex.a,child,scope,true)
+  if k==EK_TRY||payload!=INT_EXPR: return payload
+  fallback=_rank(fc,memo,ex.b,child,scope,optional)
+  return if optional: fallback else: _float_or_fixed(fallback)
+ if optional:
+  if k==EK_NONE: return INT_EXPR
+  if k==EK_CALL: return _call_rank(fc,memo,scope,id,d,true)
+  if k==EK_INDEX&&ex.flag:
+   elem=_index_type(fc,memo,scope,ex.a,d)
+   return if elem==NO: FIXED else: _value(fc.sm.unwrap_opts(elem))
+  if k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH: return _flow(fc,memo,scope,k,ex.a,ex.b,ex.c,d,true)
+  // An arm can be lifted to an optional by a peer that returns none.
+  src=_local_type(fc,memo,scope,id,d,true)
+  if src!=NO: return _value(fc.sm.unwrap_opts(src))
+  return _rank(fc,memo,id,child,scope)
+ if k in EK_INT,EK_NONE,EK_DOTIDENT: return POS
+ if k==EK_FLOAT: return FLOAT
+ if k==EK_UNARY&&ex.a==UO_NEG:
+  v=ex.b
+  while ctx.exprs[v].kind==EK_UNARY&&ctx.exprs[v].a==UO_NEG: v=ctx.exprs[v].b
+  if _non_num(ctx,v): return FIXED
+  r=_rank(fc,memo,v,child,scope)
+  return if r==POS: NEG else: r
+ if k==EK_BINARY&&(ex.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV):
+  if _non_num(ctx,ex.b)||_non_num(ctx,ex.c): return FIXED
+  l=_rank(fc,memo,ex.b,child,scope)
+  if !cmp&&l==FIXED: return FIXED
+  return _join(l,_rank(fc,memo,ex.c,child,scope),cmp)
+ if k==EK_IF||(cmp&&(k in EK_MATCH,EK_TRUST,EK_CATCH)):
+  return _flow(fc,memo,scope,k,ex.a,ex.b,ex.c,d,false)
+ if cmp&&d!=0:
+  if k==EK_CALL: return _call_rank(fc,memo,scope,id,d,false)
+  if k in EK_CAST,EK_IDENT,EK_FIELD,EK_INDEX:
+   ty=_local_type(fc,memo,scope,id,d)
+   if ty!=NO: return _value(ty)
+ if k!=EK_IDENT&&k!=EK_FIELD: return FIXED
+ cid=consts.untyped_id(fc,id)
+ if cid==NO: FIXED elif fc.sm.consts[cid].is_float: FLOAT elif fc.sm.consts[cid].is_neg: NEG else: POS
+
+// Statement and expression tails share control flow and binding rules.
+_flow(fc *FnCtx,memo *Bindings,scope ?const *Scope,k,a,b,count,d uint,optional bool) uint uses alloc mem io:
+ if d>32: return FIXED
+ cmp=scope!=none
+ child=if !cmp: d+1 elif d==0: 1 else: d
+ if k==EK_CATCH:
+  // An inferred generic result can take its width from a handler.
+  success=_rank(fc,memo,a,child,scope,optional)
+  if success!=INT_EXPR: return _float_or_fixed(success)
+ ctx=fc.sm.ctx
+ n=count
+ if k==EK_IF:
+  if ctx.ifs[a].eb_n==0: return FIXED
+  n=ctx.ifs[a].el_n+2
+ if k==EK_TRUST: n=1
+ first=if k in EK_MATCH,EK_CATCH: b else: a
+ scrut=if k==EK_MATCH: _local_type(fc,memo,scope,a,d) else: NO
+ r=INT_EXPR
+ for i..n:
+  c=fc.sm.ctx
+  bs=0
+  bn=0
+  cond=NO
+  if k==EK_TRUST:
+   bs=a
+   bn=b
+  elif k==EK_CATCH:
+   ca=c.carms[first+i]
+   bs=ca.b_s
+   bn=ca.b_n
+  elif k==EK_MATCH:
+   ar=c.arms[first+i]
+   bs=ar.b_s
+   bn=ar.b_n
+  else:
+   ifd=c.ifs[first]
+   if i==0:
+    if ifd.has_bind: cond=ifd.cond
+    bs=ifd.th_s
+    bn=ifd.th_n
+   elif i>ifd.el_n:
+    bs=ifd.eb_s
+    bn=ifd.eb_n
+   else:
+    el=c.elifs[ifd.el_s+i-1]
+    if el.has_bind: cond=el.cond
+    bs=el.b_s
+    bn=el.b_n
+  if !cmp&&(cond!=NO||bn!=1): return FIXED
+  // An arm that exits contributes no value to the operand.
+  if cmp&&safety_util.block_exits(fc.sm,bs,bn): continue
+  arm=FIXED
+  if bn!=0:
+   c=fc.sm.ctx
+   st=c.stmts[c.ids[bs+bn-1]]
+   expr=st.kind==SK_EXPR&&(optional||!_non_num(c,st.a))
+   if expr||(cmp&&(st.kind in SK_IF,SK_MATCH,SK_TRUST)):
+    source=if cond==NO: NO else: _local_type(fc,memo,scope,cond,d)
+    bound=if k==EK_MATCH: scrut
+    elif k==EK_CATCH: _handler_type(fc,memo,scope,a,first+i,d)
+    elif source!=NO&&fc.sm.is_opt(source): fc.sm.unwrap_opt(source) else: T_ERR
+    local=Scope{scope k first i bs bn-1 bound}
+    if expr: arm=_rank(fc,memo,st.a,child,if cmp: &local else: none,optional)
+    else:
+     kind=_stmt_kind(st.kind)
+     arm=_flow(fc,memo,&local,kind,st.a,st.b,st.c,child,optional)
+  r=_join(r,arm,cmp)
+  if r==FIXED&&!cmp: break
+ return if !optional&&(k in EK_TRUST,EK_CATCH): _float_or_fixed(r) else: r
+
+_handler_type(fc *FnCtx,memo *Bindings,scope ?const *Scope,inner,idx,d uint) uint uses alloc mem io:
+ ca=fc.sm.ctx.carms[idx]
+ if !ca.is_payload||ca.tag_n!=1||fc.sm.ctx.exprs[inner].kind!=EK_CALL: return T_ERR
+ decl=_rank_callee(fc,memo,scope,fc.sm.ctx.exprs[inner].a,d).decl
+ if decl==NO: return T_ERR
+ c=fc.sm.ctx
+ fd=c.fndecls[c.decls[decl].a]
+ for i..fd.ea_n:
+  if c.strs[fd.ea_s+i]!=c.strs[ca.tag_s]: continue
+  ty=err_syntax.ty(c,fd.ea_s+i)
+  if ty==NO||c.tys[ty].kind!=TE_NAMED: break
+  resolved=scalar_by_name(c.tys[ty].s)
+  if resolved!=NO: return resolved
+ T_ERR
+
+struct Callee: decl,ty uint
+
+// Read a result type or template without instantiating its receiver.
+_rank_callee(fc *FnCtx,memo *Bindings,scope ?const *Scope,cid,d uint) Callee uses alloc mem io:
+ k=fc.sm.ctx.exprs[cid].kind
+ mi=NO
+ use kb=pool.LookupKey{}
+ if k==EK_IDENT:
+  if _binding(fc,memo,scope,cid,d)!=NO: return Callee{NO NO}
+  name=fc.sm.ctx.exprs[cid].s
+  if fc.lookup(name)!=NO||cexpr.shadows_type(fc,name): return Callee{NO NO}
+  if fc.recv!=NO:
+   if id=fc.sm.method_map.get(kb.make(fc.recv,name)): return Callee{NO fc.sm.fns[id].ret}
+   m=mono.method_template(fc.sm,fc.recv,name)
+   if m!=NO: return Callee{fc.sm.gmethods[m].decl_idx NO}
+  mi=if imports.has_sym(fc.sm,fc.module,name,imports.PK_CALLABLE): fc.module
+  else: imports.imported(fc.sm,fc.module,name,imports.PK_CALLABLE)
+ elif k==EK_FIELD:
+  base=fc.sm.ctx.exprs[cid].a
+  ty=_local_type(fc,memo,scope,base,d)
+  name=fc.sm.ctx.exprs[cid].s
+  if ty!=NO:
+   sid=fc.sm.source_record(ty)
+   eid=fc.sm.enum_of(ty)
+   if sid==NO&&eid==NO: return Callee{NO NO}
+   rid=if sid!=NO: sid else: RECV_ENUM|eid
+   if id=fc.sm.method_map.get(kb.make(rid,name)): return Callee{NO fc.sm.fns[id].ret}
+   m=mono.method_template(fc.sm,rid,name)
+   return if m==NO: Callee{NO NO} else: Callee{fc.sm.gmethods[m].decl_idx NO}
+  mi=reexport.prefix(fc,base,name)
+ if mi>=imports.IMP_AMBIG: return Callee{NO NO}
+ sm=fc.sm
+ key=kb.make(mi,sm.ctx.exprs[cid].s)
+ if id=sm.fn_map.get(key): return Callee{NO sm.fns[id].ret}
+ idx=sm.gfn_map.get(key) else return Callee{NO NO}
+ Callee{sm.gfns[idx].decl_idx NO}
+
+_scalar_decl(ctx const *Ctx,ty uint,optional bool) uint:
+ if ty==NO: return NO
+ while optional&&ctx.tys[ty].kind==TE_OPT: ty=ctx.tys[ty].a
+ if ctx.tys[ty].kind==TE_NAMED: ty else: NO
+
+_result_value(fc const *FnCtx,t uint,optional bool) uint:
+ _value(if optional&&t!=NO: fc.sm.unwrap_opts(t) else: t)
+
+// Read the declared result before inferring a width from supplied arguments.
+_call_rank(fc *FnCtx,memo *Bindings,scope ?const *Scope,id,d uint,optional bool) uint uses alloc mem io:
+ result_info=_rank_callee(fc,memo,scope,fc.sm.ctx.exprs[id].a,d)
+ if result_info.ty!=NO: return _result_value(fc,result_info.ty,optional)
+ decl=result_info.decl
+ if decl==NO: return FIXED
+ ctx=fc.sm.ctx
+ fd=ctx.fndecls[ctx.decls[decl].a]
+ result=_scalar_decl(ctx,fd.ret,optional)
+ if result==NO: return FIXED
+ ret=ctx.tys[result].s
+ for i..fd.tp_n:
+  if ctx.strs[fd.tp_s+i]!=ret: continue
+  ex=ctx.exprs[id]
+  if ex.c!=0:
+   if i>=ex.c: return FIXED
+   return _result_value(fc,_float_decl(fc,ctx.ids[ex.b+i],optional),optional)
+  evidence=INT_EXPR
+  for j..ex.ival:
+   target,ok=_result_arg(fc.sm.ctx,decl,result,ex.d+j,j)
+   if !ok: return FIXED
+   if target==NO: continue
+   t=_source_type(fc,memo,scope,target,if d==0: 1 else: d,optional)
+   if t==NO: return FIXED
+   r=_result_value(fc,t,optional)
+   if evidence!=INT_EXPR&&evidence!=r: return FIXED
+   evidence=r
+  return evidence
+ _value(scalar_by_name(ret))
+
+_result_arg(ctx const *Ctx,decl,result,idx,j uint) (uint,bool):
+ fd=ctx.fndecls[ctx.decls[decl].a]
+ arg=ctx.cargs[idx]
+ ty=infer.param_type(ctx,&fd,arg,j,false)
+ if ty==NO: return (NO,false)
+ ret=ctx.tys[result].s
+ if !mono_closure.mentions(ctx,ty,ret): return (NO,true)
+ if ctx.tys[ty].kind!=TE_NAMED||ctx.tys[ty].s!=ret: return (NO,false)
+ (arg.val,true)
+
+// An unknown binding still hides an outer constant or module.
+_binding(fc *FnCtx,memo *Bindings,scope ?const *Scope,id,depth uint,payload bool=false) uint uses alloc mem io:
+ if depth>32: return T_ERR
+ sm=fc.sm
+ ctx const *Ctx=sm.ctx
+ name=ctx.exprs[id].s
+ sc=scope
+ while s=sc:
+  for j..s.n:
+   sid=ctx.ids[s.bs+j]
+   st=ctx.stmts[sid]
+   if st.kind==SK_WITH: return T_ERR
+   if st.kind==SK_ASSIGN&&ctx.exprs[st.a].kind==EK_IDENT&&ctx.exprs[st.a].s==name:
+    // Only a new binding takes its width from the initializer.
+    before=Scope{s.parent s.kind s.first s.index s.bs 0 s.bound}
+    existing=_binding(fc,memo,&before,id,depth+1,payload)
+    if existing!=NO: return existing
+    local_name=fc.sm.ctx.exprs[id].s
+    loc=fc.lookup(local_name)
+    if loc!=NO: return fc.scopes[loc].ty
+    if st.b!=AO_SET||cexpr.shadows_type(fc,local_name): return T_ERR
+    for i..4:
+     if i>=memo.saved: break
+     if memo.recent[i].stmt==sid&&memo.recent[i].payload==payload: return memo.recent[i].ty
+    if memo.visits==256: return T_ERR
+    memo.visits+=1
+    before.n=j
+    ty=_source_type(fc,memo,&before,st.c,depth+1,payload)
+    if ty==NO: return T_ERR
+    if ty!=T_ERR:
+     memo.recent[memo.saved%4]=Binding{sid ty payload}
+     memo.saved+=1
+    return ty
+   if (st.kind in SK_DECL,SK_USE)&&st.s==name:
+    if st.kind==SK_DECL:
+     t=_float_decl(fc,st.a,payload)
+     if t!=NO: return t
+    return T_ERR
+   if st.kind==SK_UNPACK:
+    for k..st.b: if ctx.strs[st.a+k]==name: return T_ERR
+  if s.kind==EK_MATCH:
+   ar=ctx.arms[s.first+s.index]
+   for j..ar.p_n:
+    pt=ctx.pats[ar.p_s+j]
+    if pt.kind==PK_VAR:
+     for k..pt.b_n:
+      if ctx.strs[pt.b_s+k]!=name: continue
+      if s.bound==NO: return T_ERR
+      eid=sm.enum_of(s.bound)
+      if eid==NO: return T_ERR
+      vi=patterns.variant(sm,eid,pt.s)
+      if vi==NO: return T_ERR
+      v=sm.evars[sm.enums[eid].v_s+vi]
+      return if k<v.f_n: sm.vfields[v.f_s+k].ty else: T_ERR
+  elif s.kind==EK_CATCH:
+   if ctx.carms[s.first+s.index].bind==name: return s.bound
+  elif s.kind==EK_IF:
+   d=ctx.ifs[s.first]
+   if s.index==0:
+    if d.has_bind&&d.bind==name: return s.bound
+   elif s.index<=d.el_n:
+    el=ctx.elifs[d.el_s+s.index-1]
+    if el.has_bind&&el.bind==name: return s.bound
+  sc=s.parent
+ NO
+
+_local_type(fc *FnCtx,memo *Bindings,scope ?const *Scope,id,d uint,payload bool=false) uint uses alloc mem io:
+ if d>32: return NO
+ e=fc.sm.ctx.exprs[id]
+ if e.kind==EK_CAST: return _float_decl(fc,e.a,payload)
+ if e.kind==EK_IDENT:
+  bound=_binding(fc,memo,scope,id,d,payload)
+  if bound!=NO: return bound
+  loc=fc.lookup(fc.sm.ctx.exprs[id].s)
+  return if loc==NO: NO else: fc.scopes[loc].ty
+ if e.kind==EK_INDEX&&!e.flag: return _index_type(fc,memo,scope,e.a,d)
+ if e.kind!=EK_FIELD: return NO
+ ty=_local_type(fc,memo,scope,e.a,d+1)
+ if ty==NO: return NO
+ sid=fc.sm.struct_of(ty)
+ if sid==NO: return T_ERR
+ fi=fc.sm.field_idx(sid,fc.sm.ctx.exprs[id].s)
+ if fi==NO: return T_ERR
+ fc.sm.sfields[fc.sm.structs[sid].f_s+fi].ty
+
+_index_type(fc *FnCtx,memo *Bindings,scope ?const *Scope,base,d uint) uint uses alloc mem io:
+ ty=_local_type(fc,memo,scope,base,d+1)
+ if ty==NO: return NO
+ t=fc.sm.vec_buf_elem(ty)
+ if t!=NO: t else: fc.sm.elem_ty(ty)
+
+// An argument or initializer keeps the bindings visible at its definition.
+_source_type(fc *FnCtx,memo *Bindings,scope ?const *Scope,id,d uint,optional bool) uint uses alloc mem io:
+ if d>32: return NO
+ t=_local_type(fc,memo,scope,id,d,optional)
+ if t!=NO: return t
+ r=_rank(fc,memo,id,d,scope,optional)
+ if r in FLOAT,WIDE: T_F64 elif r==NARROW: T_F32 else: NO

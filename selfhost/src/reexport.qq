@@ -60,6 +60,6 @@ Index.owner(mi uint,name str) uint:
  mods[mi].get(name) ?? mi
 
 // Resolve lexical shadowing before following an explicit export.
-pkg prefix(fc *chk.FnCtx, eid uint, item str) uint uses alloc mem io:
+pkg prefix(fc const *chk.FnCtx,eid uint,item str) uint uses alloc mem io:
  mi=cexpr.as_mod_prefix(fc,eid)
  fc.sm.exports.owner(mi,item)

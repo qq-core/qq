@@ -22,7 +22,7 @@ parse_eff_str(s str, ctx *Ctx, fi, ln, col uint, rep bool) uint uses alloc mem i
   if i > st: mask |= mono.resolve_effect(ctx, s[st..i], fi, ln, col, rep)
  mask
 
-lookup_capture(fc *FnCtx, nm str) uint:
+lookup_capture(fc const *FnCtx,nm str) uint:
  for i..fc.cap_n:
   if fc.sm.caps[fc.cap_s + i].name == nm: return i
  NO

@@ -4,7 +4,7 @@ use super::fx::{FnCtx, FxMap, FxSet, NO_TY};
 use super::*;
 mod lambda_inputs;
 mod named;
-use unify::param_type;
+pub(super) use unify::param_type;
 pub(super) use named::DeferredCall;
 struct InferInput<'a> { arena: &'a Arena, tparams: &'a [String], params: &'a [Param], args: &'a [CallArg], arg_tys: &'a [TyId], ret_exp: Option<(&'a TypeExpr, TyId)> }
 

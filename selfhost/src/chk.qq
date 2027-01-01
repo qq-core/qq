@@ -377,8 +377,8 @@ check_block(fc *FnCtx, s uint, n uint, tail_exp uint) uint uses alloc mem io:
   if fc.in_trust&&((fc.in_fp&&i==0)||((fc.eff&EFF_MEM)!=0&&(prior&EFF_MEM)==0)): pkg_policy.trusted_mem(fc,sid)
   if it&&(si||tail_exp!=NO||fc.discard_tail)&&fc.sm.tys[last].kind==K_CLOSURE: closure.save_tail(fc,sid,last,tail_exp==NO)
  fc.in_inf_ret_tail = si; fc.tail_mode = saved; fc.withs.len = sw; last
-
 check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses alloc mem io:
+ if (fc.tail_mode&numeric.MODE_FLOAT)==numeric.MODE_FLOAT: tail_exp=numeric_rank.stmt_tail(fc,sid,tail_exp)
  ctx = fc.sm.ctx; k = ctx.stmts[sid].kind
  if (fc.tail_mode & cexpr.MODE_CAUGHT)!=0 && !(k in SK_EXPR, SK_IF, SK_MATCH, SK_TRUST): fc.tail_mode &= ~cexpr.MODE_CAUGHT
  if k == SK_EXPR:

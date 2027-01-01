@@ -37,10 +37,15 @@ impl Checker<'_> {
 
     fn block_rank(&self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], has_bind: bool) -> Option<Rank> {
         if self.stmts_diverge(arena, body) { return None; }
+        let float = ctx.tail_mode & super::expr::MODE_FLOAT == super::expr::MODE_FLOAT;
         if !has_bind && let [sid] = body && let Stmt::Expr(e) = arena.get_stmt(*sid).0 {
+            if float {
+                return Some(self.float_arm_rank(arena, ctx, *e));
+            }
             return Some(self.arm_rank(arena, ctx, *e));
         }
-        Some(Rank::Fixed)
+        // A scoped arm follows visible widths and precedes untyped literals.
+        Some(if float { Rank::Scoped } else { Rank::Fixed })
     }
 
     fn best_if_branch(&self, arena: &Arena, ctx: &FnCtx, p: &IfParts<'_>) -> usize {

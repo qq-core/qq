@@ -6,7 +6,14 @@ POS=0
 NEG=1
 INT_EXPR=2
 FLOAT=3
-FIXED=4
+SCOPED=4
+NARROW=5
+WIDE=6
+BRANCH_FLOAT=7
+FIXED=8
+
+// Keep full precision only along the result path of a comparison operand.
+MODE_FLOAT=consts.MODE_CMP|MODE_PEER
 
 pkg negative_integer_literal(ctx const *Ctx,id uint) bool:
  e=&ctx.exprs[id]
@@ -14,43 +21,7 @@ pkg negative_integer_literal(ctx const *Ctx,id uint) bool:
  lit=&ctx.exprs[e.b]
  lit.kind==EK_INT&&lit.ival!=0&&lit.ival<=(1<<63)
 
-_non_num(ctx *Ctx, id uint) bool: ctx.exprs[id].kind in EK_NONE,EK_DOTIDENT
-
-_rank_d(fc *FnCtx, id, d uint) uint uses alloc mem io:
- if d > 32: return FIXED
- ctx = fc.sm.ctx; ex = ctx.exprs[id]; k = ex.kind
- if k in EK_INT,EK_NONE,EK_DOTIDENT: return POS
- if k == EK_FLOAT: return FLOAT
- if k == EK_UNARY && ex.a == UO_NEG:
-  if _non_num(ctx, ex.b): return FIXED
-  r = _rank_d(fc, ex.b, d + 1)
-  return if r == POS: NEG else: r
- if k == EK_BINARY && (ex.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV):
-  if _non_num(ctx, ex.b) || _non_num(ctx, ex.c): return FIXED
-  lr = _rank_d(fc, ex.b, d + 1); if lr == FIXED: return FIXED
-  rr = _rank_d(fc, ex.c, d + 1); if rr == FIXED: return FIXED
-  return if lr == FLOAT || rr == FLOAT: FLOAT else: INT_EXPR
- if k == EK_IF:
-  ifd = ctx.ifs[ex.a]
-  if ifd.has_bind || ifd.eb_n == 0: return FIXED
-  for i..ifd.el_n: if ctx.elifs[ifd.el_s + i].has_bind: return FIXED
-  has_fl = false
-  n_br = ifd.el_n + 2
-  for bi..n_br:
-   bs = if bi == 0: ifd.th_s elif bi <= ifd.el_n: ctx.elifs[ifd.el_s + bi - 1].b_s else: ifd.eb_s
-   bn = if bi == 0: ifd.th_n elif bi <= ifd.el_n: ctx.elifs[ifd.el_s + bi - 1].b_n else: ifd.eb_n
-   if bn != 1: return FIXED
-   st = ctx.stmts[ctx.ids[bs]]
-   if st.kind != SK_EXPR || _non_num(ctx, st.a): return FIXED
-   br = _rank_d(fc, st.a, d + 1)
-   if br == FIXED: return FIXED
-   if br == FLOAT: has_fl = true
-  return if has_fl: FLOAT else: INT_EXPR
- if k != EK_IDENT && k != EK_FIELD: return FIXED
- cid = consts.untyped_id(fc, id)
- if cid == NO: FIXED elif fc.sm.consts[cid].is_float: FLOAT elif fc.sm.consts[cid].is_neg: NEG else: POS
-
-rank(fc *FnCtx, id uint) uint uses alloc mem io: _rank_d(fc, id, 0)
+rank(fc *FnCtx,id uint) uint uses alloc mem io: numeric_rank.value(fc,id)
 
 best_array_elem(fc *FnCtx, a_s, a_n uint) uint uses alloc mem io:
  ctx = fc.sm.ctx; best = 0; br = rank(fc, ctx.ids[a_s])
@@ -66,8 +37,11 @@ block_rank(fc *FnCtx, bs, bn uint, has_bind bool) ?uint uses alloc mem io:
  if safety_util.block_exits(fc.sm, bs, bn): return none
  if !has_bind && bn == 1:
   st = fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
-  if st.kind == SK_EXPR: return peer_hint.arm_rank(fc, st.a)
- FIXED
+  if st.kind==SK_EXPR:
+   if (fc.tail_mode&MODE_FLOAT)==MODE_FLOAT: return numeric_rank.float_arm_rank(fc,st.a)
+   return peer_hint.arm_rank(fc,st.a)
+ // A scoped arm follows visible widths and precedes untyped literals.
+ if (fc.tail_mode&MODE_FLOAT)==MODE_FLOAT: SCOPED else: FIXED
 
 best_if(fc *FnCtx, d IfData) uint uses alloc mem io:
  br = block_rank(fc, d.th_s, d.th_n, d.has_bind) else return 0
@@ -262,11 +236,22 @@ _cmp_pair(fc *FnCtx,a,b uint,e Expr,equality bool,direct bool=false,op uint=NO) 
 // Payload comparisons are lowered to typed helpers. The remaining tests compare with none.
 opt_arg(sm *Sema,a,b uint) uint: if sm.ctx.exprs[a].kind==EK_NONE: b else: a
 
+_width(r uint) uint:
+ if r in FLOAT,WIDE: T_F64 elif r==NARROW: T_F32 else: NO
+
+_cmp_mode(r,base uint) uint: if r in WIDE,BRANCH_FLOAT: MODE_FLOAT else: base
+
+_cmp_hint(fc *FnCtx,id,t uint,chain bool) (uint,uint) uses alloc mem io:
+ if !fc.sm.is_float(t): return (_cmp_goal(fc,id,t,chain),consts.MODE_CMP)
+ r=numeric_rank.comparison(fc,id)
+ width=_width(r)
+ goal=if r==BRANCH_FLOAT: NO elif width==NO: t else: width
+ (goal,_cmp_mode(r,consts.MODE_CMP))
+
 // A small nonnegative value can widen on either adjacent edge of a chain.
 _cmp_goal(fc *FnCtx,id,t uint,chain bool) uint uses alloc mem io:
- sm=fc.sm
- if !sm.is_int(t): return t
- if !chain&&(t==T_U64||t==T_I64||!(sm.ctx.exprs[id].kind in EK_INT,EK_UNARY)): return t
+ if !fc.sm.is_int(t): return t
+ if !chain&&(t==T_U64||t==T_I64||!(fc.sm.ctx.exprs[id].kind in EK_INT,EK_UNARY)): return t
  n=numeric_bounds.exact_int(fc,id) else return t
  ty=fc.sm.tys[t]
  if chain&&n.fits(32,false):
@@ -286,7 +271,8 @@ _negative(fc *FnCtx,id uint) bool uses alloc mem io:
 // Only compound expressions can rank as INT_EXPR. Skip the rank lookup when the exact value suffices.
 pkg compound(k uint) bool: k in EK_IF,EK_BINARY,EK_UNARY
 
-comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
+comparisons(fc *FnCtx,expr_id uint) uint uses io alloc mem:
+ e=fc.sm.ctx.exprs[expr_id]
  member=e.kind==EK_IN; ctx=fc.sm.ctx
  n=if member: e.c+1 else: e.b
  first=NO; best=POS
@@ -297,11 +283,17 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
   if best==FIXED: break
  if first==NO: return T_BOOL
  if member && best==NEG: first=e.a
+ // Resolve the first typed operand's width after selection.
+ if best==FIXED: best=numeric_rank.anchor(fc,first)
  // A generic list item still takes its hint from the tested value.
- hint=if member && first!=e.a && best==FIXED: check_expr(fc,e.a,NO) else: NO
+ hint=NO
+ if member&&first!=e.a&&best==FIXED:
+  r=numeric_rank.comparison(fc,e.a)
+  hint=check_expr_m(fc,e.a,_width(r),_cmp_mode(r,0))
  anchor=if member || best>NEG: NO elif best==NEG: T_I64 else: T_U64
  goal=if anchor==NO: hint else: _cmp_goal(fc,first,anchor,true)
- peer=check_expr_m(fc,first,goal,consts.MODE_CMP)
+ if goal==NO: goal=_width(best)
+ peer=check_expr_m(fc,first,goal,_cmp_mode(best,consts.MODE_CMP))
  optional=fc.sm.is_opt(peer) || (hint!=NO && fc.sm.is_opt(hint))
  // A singleton takes its peer's context as in ==. A list must not narrow 300 in b,u to byte.
  keep=hint!=NO && !fc.sm.is_float(peer) && !(n==2 && fc.sm.is_int(peer))
@@ -317,11 +309,13 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
    if id==skip: t
    elif id==first: peer
    else:
-    r=if both||compound(fc.sm.ctx.exprs[id].kind): rank(fc,id) else: FIXED
+    r=if fc.sm.is_float(t): FIXED
+    elif both||compound(fc.sm.ctx.exprs[id].kind): rank(fc,id) else: FIXED
     if both&&r<=NEG: check_expr(fc,id,NO)
     else:
-     expected=if r==INT_EXPR&&!fc.sm.is_float(t): NO else: _cmp_goal(fc,id,if anchor==NO: t else: anchor,!member)
-     check_expr_m(fc,id,expected,consts.MODE_CMP)
+     expected,mode=if r==INT_EXPR: (NO,consts.MODE_CMP)
+     else: _cmp_hint(fc,id,if anchor==NO: t else: anchor,!member)
+     check_expr_m(fc,id,expected,mode)
   left=if member: t else: prev
   prev=v
   if !fc.report || (left==v && v==t && T_BOOL<=t<=T_F64): continue
@@ -391,18 +385,27 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
  ic = is_cmp(op); aexp = if !ic && ein != NO && (fc.sm.is_int(ein) || fc.sm.is_float(ein)): ein else: NO
  mask=if op==BO_AND&&aexp!=NO&&aexp!=T_U64&&fc.sm.is_int(aexp): numeric_bounds.oversized(fc,ex.b,aexp) else: 0
  mask_peer=mask!=0&&rank(fc,ex.c)==FIXED
- a=if aexp==NO || aexp==T_F32 || aexp==T_F64: rank(fc,ex.b) else: FIXED
- b=if a==FIXED: a else: rank(fc,ex.c)
+ a=if ic: numeric_rank.comparison(fc,ex.b) elif aexp==NO||aexp==T_F32||aexp==T_F64: rank(fc,ex.b) else: FIXED
+ b=if a==FIXED: a elif ic: numeric_rank.comparison(fc,ex.c) else: rank(fc,ex.c)
  if ic && a<=NEG && b<=NEG:
   neg=(a==NEG&&_negative(fc,ex.b))||(b==NEG&&_negative(fc,ex.c))
   aexp=if neg: T_I64 else: T_U64
  right=mask_peer||a<b||((op in BO_EQ,BO_NE)&&agg_eq.contextual(fc.sm.ctx,ex.b)&&!agg_eq.contextual(fc.sm.ctx,ex.c))
  first,second,sr=if right: (ex.c,ex.b,a) else: (ex.b,ex.c,b)
- ft=check_expr_m(fc,first,aexp,if mask_peer: consts.MODE_CMP else: peer)
- goal=if mask_peer: if fc.sm.is_int(ft)&&mask<=integer_max(fc.sm.tys[ft]): ft else: aexp
- elif sr==INT_EXPR&&right&&!fc.sm.is_float(ft)&&!fc.sm.is_opt(ft): NO
- elif ic&&ft!=T_U64&&ft!=T_I64: _cmp_goal(fc,second,ft,false) else: ft
- st=check_expr_m(fc,second,goal,if mask_peer: peer else: consts.MODE_CMP)
+ first_mode=if mask_peer: consts.MODE_CMP else: peer
+ if ic:
+  r=if right: b else: a
+  if aexp==NO: aexp=_width(r)
+  first_mode=_cmp_mode(r,peer)
+ ft=check_expr_m(fc,first,aexp,first_mode)
+ goal,mode=if mask_peer:
+  t=if fc.sm.is_int(ft)&&mask<=integer_max(fc.sm.tys[ft]): ft else: aexp
+  (t,peer)
+ elif sr==INT_EXPR&&right&&!fc.sm.is_float(ft)&&!fc.sm.is_opt(ft): (NO,consts.MODE_CMP)
+ elif ic&&ft!=T_U64&&ft!=T_I64: _cmp_hint(fc,second,ft,false)
+ elif !ic&&peer==MODE_FLOAT&&fc.sm.is_float(ft): (ft,MODE_FLOAT)
+ else: (ft,consts.MODE_CMP)
+ st=check_expr_m(fc,second,goal,mode)
  bit=op in BO_AND,BO_OR,BO_XOR
  shift=op in BO_SHL,BO_SHR
  if ft==st && (if ic || bit: T_BOOL<=ft<=T_I64 else: T_U8<=ft<=T_I64): return if ic: T_BOOL else: ft
@@ -471,9 +474,9 @@ _float_operand(sm *Sema,id uint,v Operand,ty uint,rep bool) ?uint uses alloc mem
 pkg fold(sm *Sema,eid uint,a,b Operand,goal uint,rep bool) consts.CVal uses alloc mem io:
  e=sm.ctx.exprs[eid]
  ty=NO
- if a.is_fl && !a.untyped: ty=a.ty
- if b.is_fl && !b.untyped: ty=if ty==NO: b.ty else: sm.unify(ty,b.ty)
  cmp=is_cmp(e.a)
+ if a.is_fl&&(cmp||!a.untyped): ty=a.ty
+ if b.is_fl&&(cmp||!b.untyped): ty=if ty==NO: b.ty else: sm.unify(ty,b.ty)
  ut=!cmp && ty==NO && a.untyped && b.untyped
  if ty==NO: ty=if goal==NO: T_F64 else: goal
  x=_float_operand(sm,e.b,a,ty,rep) else return consts.CVal{}

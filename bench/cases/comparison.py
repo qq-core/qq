@@ -8,6 +8,17 @@ def _reject(name, code, count, hint):
                 min_count=count, must_contain=(hint,), selfhost_strict=True)
 
 
+def _nested_peers():
+    neg = "- " * 34 + "0.1"
+    zeros = "+0" * 34
+    return f"""nested(x f32):
+ assert(x!={neg} && {neg}!=x)
+ assert(!(x in (0.1{zeros},0.5)) && !(0.1{zeros} in x,0.5))
+ assert({neg}<x<0.5 && 0.5>x>0.1{zeros})
+ assert(x==(0.1 as f32){zeros})
+"""
+
+
 CASES = [
     Case("compare_condition_args", "arith", "run", "pass", """sum(a,b uint): a+b
 pick(k uint):
@@ -20,6 +31,159 @@ main():
  assert(flag(k in 4,7)==7 && flag(k in 1,4)==0)
  assert(sum(if flag(k in 4,7)==7: 2 else: 0,3)==5)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("compare_float_peer", "arith", "run", "pass", _nested_peers() + """const TINY=1e-300
+const NEAR=1.00000001
+const EQ=(1.0 as f32)==NEAR
+const GT=TINY > (0.0 as f32)
+const LARGE=1e300 > (3.0e38 as f32)
+enum Tag: no, yes(uint)
+zero<T>(k uint) T: 0
+forward<U>(one f32,k uint,opt ?uint) bool:
+ one<(if v=opt: 0.0 else: (if k==0: NEAR else: zero<U>(k)))
+integer_order(k uint,b byte) bool: 0<(match k {0:300,_:1})<b
+branches(one f32,k uint,opt ?uint,t Tag):
+ a=one<(if k==0: (if k==0: NEAR else: 0.0 as f64) elif v=opt: 1.0 else: 0.0)
+ b=one<(if v=opt: 1.0 elif k==0: (if k==0: NEAR else: 0.0 as f64) else: 0.0)
+ assert(a&&b)
+ c=one<(if k==1: 0.0 elif k==0: (if k==0: NEAR else: 0.0 as f64) else { _=k; 0.0 })
+ d=one<(if k==1: 0.0 elif k==2 { _=k; 0.0 } else: (if k==0: NEAR else: 0.0 as f64))
+ assert(c&&d)
+ e=one<(match t { .no: (if k==0: NEAR else: 0.0 as f64), .yes(v): 0.0 })
+ assert(e&&(one<(match t { .yes(v): 0.0, .no: (if k==0: NEAR else: 0.0 as f64) })))
+ assert(!((if k==0: NEAR else: zero(k)) in one,2.0))
+ assert(!forward<f32>(one,k,opt)&&forward<f64>(one,k,opt))
+ assert(!integer_order(k,5))
+struct Gauge: value f32
+Gauge.get_zero<T>() T: 0
+ident<T>(x T) T: x
+width(one f32,k uint,g Gauge,opt ?Gauge):
+ assert(one<(if v=opt: v.get_zero() else: NEAR))
+ assert(one==(if v=opt: 0.0 else: (if k==0: NEAR else: g.value)))
+ assert((if v=opt: 0.0 else: (if k==0: NEAR else: ident(one)))==one)
+default_value<T>(v T=0,k uint=0) T: v
+peers(x f32,y f64,k uint,opt ?Gauge):
+ assert(x==(if k==0: default_value(k=k) elif k==1: ident(x) else: NEAR))
+ assert(x==(if k==1: ident(x) elif k==0: default_value() else: NEAR))
+ assert(x==(if g=opt: g.get_zero() elif k==0: 0.0 as f32 else: NEAR))
+ narrow=if k==2: NEAR else: x
+ wide=if k==2: NEAR else: y
+ assert(narrow.size==4&&wide.size==8)
+ assert(x==y+narrow&&x==narrow+y&&x<x+wide-x&&x<wide+x-x)
+ assert(x==y+(if k==2: NEAR else: x)&&x==(if k==2: NEAR else: x)+y)
+ assert(x<x+(if k==2: NEAR else: y)-x&&x<(if k==2: NEAR else: y)+x-x)
+Gauge.compare(x f32,k uint):
+ assert(x==(if k==0: default_value(k=k) elif k==1: ident(x) else: NEAR))
+generic_peers(x f32,y f64,k uint,g Gauge,o,p ?Gauge):
+ assert(x==(if k==0: g.get_zero() elif k==1: ident(x) else: NEAR))
+ assert(x==(if s=o: s.get_zero() elif t=p: t.value else: NEAR))
+ assert(x<(if k==2: NEAR elif k==0: ident(x) else: y))
+ assert((16777216.0 as f32)<(if k==2: 16777217 elif k==0: ident(x) else: y))
+ g.compare(x,k)
+const SHADOW=NEAR
+miss<T>() T!bad: fail bad
+shadowed(one f32,b bool):
+ assert(one==(miss() catch {bad:trust {
+  a=one; p=a*a; c=p*p; d=c*c; e=d*d; f=e*e; g=f*f; h=g*g; i=h*h
+  if b: NEAR else: i
+ }}))
+ assert(one==(miss() catch {bad:trust {SHADOW f32=NEAR; y=SHADOW+0.0; if b: NEAR else: y}}))
+ assert((miss() catch {bad:trust {SHADOW f32=NEAR; if b: NEAR else: ident(-(-SHADOW))}})==one)
+absent<T>() ?T: none
+choose<T>() T!first|second: fail first
+check_handler(one f32) bool: one<(choose() catch {first: NEAR, second: return false})
+fall<T>() ?T!bad: fail bad
+optional<T>() ?T!bad: none
+propagate(one f32) bool!bad: ((optional()?)??NEAR)>one
+small_zero() f32: 0.0
+wide_zero() f64: 0.0
+fallback(one f32,b bool) bool:
+ if !(((if b: none else: return false)??NEAR)>one): return false
+ if !(one<((fall() catch {bad:none})??NEAR)): return false
+ if !((miss() catch {bad:if b: NEAR else: return false})>one): return false
+ if !(one==(miss() catch {bad:if b: NEAR else: small_zero()})): return false
+ if !(one<(miss() catch {bad:if b: NEAR else: wide_zero()})): return false
+ if !(one==(miss() catch {bad:absent<f32>()??NEAR})): return false
+ if !((miss() catch {bad:if b: NEAR else: ident<f64>(0.0)})>one): return false
+ (miss() catch {bad:trust {x f32=NEAR; x}})==one
+deep<T>() ? ?T: none
+enum Scale: small(f32), large(f64)
+through_try(one f32,ok bool) bool!bad:
+ a=one<(trust { if ok: NEAR else: fail bad })?
+ b=(trust { if ok: NEAR else: fail bad })?>one
+ a&&b
+result_width(one f32,ok bool,s Scale,o ?f32):
+ assert(through_try(one,ok) catch {bad:false})
+ assert(one<((none??none)??NEAR)&&((none??none)??NEAR)>one)
+ assert(one<((if ok: NEAR else: none)??0.0)&&((if ok: NEAR else: none)??0.0)>one)
+ assert(one<((match ok {true: NEAR,false:none})??0.0))
+ assert(one==(none??(0.0 as f64)+(if ok: NEAR else: one)))
+ assert((miss() catch {bad:(if ok: NEAR else: one)+(0.0 as f64)})==one)
+ assert(one==(match s { .small(x): if ok: NEAR else: x, .large(y): y }))
+ assert((match s { .large(y): y, .small(x): (if ok: NEAR else: x) })==one)
+ assert(one==((0.0 as f64)+(o??ident(NEAR))))
+ assert(one==((0.0 as f64)+(miss<f32>() catch {bad:ident(1.00000001)})))
+ assert(one<((deep<f64>()??none)??NEAR)&&((deep<f32>()??none)??NEAR)==one)
+ assert(one==((0.0 as f64)+(if ok: NEAR else: (ident(o)??0.0))))
+payload_width<U>(k uint,one f32,wide f64,o U,xs []?f32):
+ assert(one<(if k==0: NEAR elif k==1: ident<U>(o)??0.0 else: wide))
+ assert(one<(if k==0: NEAR elif k==1: (o as U)??0.0 else: wide))
+ assert(one<(if k==0: NEAR elif k==1: ident(ident(o as U))??0.0 else: wide))
+ assert(one==(if k==0 { _=k; NEAR } else { a ?f32=none; a??0.0 }))
+ assert(one==(if k==0 { _=k; NEAR } else { a=o as U; a??0.0 }))
+ assert(one<(if k==0: NEAR elif k==1: (xs?[0]??none)??0.0 else: wide))
+ assert(one==(if k==0 { _=k; NEAR } else { _=k; ident<?f32>(none)??0.0 }))
+wrapped(one f32,small ?f32):
+ xs []?f32
+ payload_width<?f32>(0,one,0.0,small,xs)
+ result_width(one,true,.small(0.0),small)
+ shadowed(one,true)
+ shadowed(one,false)
+ high=[NEAR,NEAR]
+ low=[one,one]
+ assert(one<(miss() catch {bad:high[0]})&&(miss() catch {bad:ident(low[0])})==one)
+ assert((miss() catch {bad:trust {x=NEAR; x}})>one)
+ assert(fallback(one,true)&&!fallback(one,false))
+ assert(propagate(one) catch {bad:false})
+ assert(one<(trust: 1.00000001)&&(trust: NEAR)>one)
+ assert(one<(none??1.00000001)&&(none??NEAR)>one)
+ assert(one==(small??NEAR)&&one==(trust: NEAR as f32))
+ assert(one<(miss() catch {bad:NEAR})&&(miss() catch {bad:NEAR})>one)
+ assert(one==(miss<f32>() catch {bad:NEAR})&&one<(miss<f64>() catch {bad:NEAR}))
+ assert(one<(trust: none??NEAR)<2.0)
+ assert(!(one in ((trust: NEAR),2.0)))
+ assert(check_handler(one))
+ assert(one<(absent()??NEAR)&&(absent()??NEAR)>one)
+ assert(one<(trust: if true: NEAR else: 0.0))
+ assert((miss() catch {bad:trust: NEAR})>one)
+grouped(v f64,x f32,b bool):
+ // The sum rounds to 16777216 in f32, so only f64 leaves one.
+ assert((if b: v else: 0.0 as f64) in (16777216+1-16777216,x))
+ assert(16777217>(match b {true:v,false:0.0})<x)
+ assert((trust: 1.0) in (16777216+1-16777216,x))
+ assert(!(16777216+1-16777216 in ((if b: x else: 0.0 as f32),v)))
+probe(z,one f32,k uint):
+ assert(-TINY<z<TINY && z<1e-300 && 1e-300>z)
+ assert(one<NEAR && NEAR>one && -one> -1.00000001)
+ assert(one<(match k {0:NEAR,_:0.0}) && (match k {0:NEAR,_:0.0})>one)
+ assert(one==(match k {0:NEAR,_:0.0 as f32}))
+ assert(one<(match k {0:NEAR,_:0.0 as f64}) && one<(if k==0: NEAR else: 0.0 as f64))
+ assert(one<(match k {0:1,_:2})+0.00000001)
+ assert(!(one in NEAR,2.0) && !(NEAR in one,2.0))
+ assert((one in NEAR,1.0) && (1.0 in one,NEAR))
+ assert(one==NEAR as f32 && (one+NEAR).size==4)
+main():
+ assert(!EQ && GT && LARGE)
+ nested(0.1)
+ wrapped(1.0,none)
+ grouped(1.0,2.0,true)
+ probe(0.0,1.0,0)
+ branches(1.0,0,none,.no)
+ width(1.0,0,Gauge{0.0},none)
+ peers(1.0,0.0,2,none)
+ generic_peers(1.0,0.0,2,Gauge{0.0},none,none)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    _reject("float_integer", """exact(x f32) bool: x==16777217
+""", 1, "not exactly representable"),
     Case("compare_views", "arith", "run", "pass", r"""same(s str,b bytes,v []byte,r const []byte) bool:
  s==b&&b==v&&v==r&&r==s&&r!="ab"&&(s in "no",v)&&(b in r,"no")&&!(r in "no","ab")
 main():

@@ -11,6 +11,8 @@ use super::*;
 
 // A peer guides arithmetic, but cannot force a generic call to narrow.
 pub(super) const MODE_PEER: u8 = 32;
+// Only the result of a floating comparison operand carries both flags.
+pub(super) const MODE_FLOAT: u8 = super::consts::MODE_CMP | MODE_PEER;
 const MODE_BRACED_FALLBACK: u8 = 128;
 
 impl Checker<'_> {
@@ -30,6 +32,10 @@ impl Checker<'_> {
     fn check_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>,
         mode: u8, result: ResultUse<'_>) -> TyId {
         let (e, span) = arena.get_expr(id);
+        let float = mode & MODE_FLOAT == MODE_FLOAT;
+        let (expected, mode) = if float {
+            (self.float_tail(arena, ctx, id, expected), mode & !super::consts::MODE_CMP)
+        } else { (expected, mode) };
         let as_callee = mode & MODE_CALLEE != 0;
         if matches!(e, Expr::Call { .. } | Expr::Catch { .. }) { self.clear_expr_err(id); }
         let exp_in = self.unwrap_exp(expected);
@@ -37,11 +43,15 @@ impl Checker<'_> {
         let saved_tail = (ctx.in_inf_ret_tail, ctx.discard_tail, ctx.tail_mode);
         let disc = mode & (MODE_DISCARD | MODE_STMT);
         let peer = if mode & (super::consts::MODE_CMP | MODE_PEER) != 0 { MODE_PEER } else { MODE_VAL };
+        let float = float && exp_in != Some(self.types.f32_);
+        let value_mode = if float { MODE_FLOAT } else { peer };
         let block = matches!(e, Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. } | Expr::Catch { .. });
         if block {
             (ctx.in_inf_ret_tail, ctx.discard_tail) = (disc == 0, disc != 0);
             ctx.tail_mode = mode & MODE_CAUGHT;
-            if !matches!(e, Expr::Catch { .. }) && (expected.is_none() || peer != 0) { ctx.tail_mode |= MODE_PEER; }
+            if float || (!matches!(e, Expr::Catch { .. }) && (expected.is_none() || peer != 0)) {
+                ctx.tail_mode |= if float { MODE_FLOAT } else { MODE_PEER };
+            }
         }
         let ty = match e {
             Expr::Int(v) => self.check_literal(ctx, id, *v, false, exp_in, span),
@@ -74,7 +84,7 @@ impl Checker<'_> {
                     let it = self.check_expr_inner(
                         arena, ctx, *inner,
                         if *op == UnOp::Not { Some(self.types.bool_) } else { exp_in.or(expected) },
-                        peer
+                        if *op == UnOp::Neg { value_mode } else { peer }
                     );
                     if ctx.report && matches!(op, UnOp::Neg | UnOp::BitNot)
                         && matches!(self.types.get(it), Ty::Ptr { .. }) {
@@ -88,7 +98,7 @@ impl Checker<'_> {
                     if logical { self.types.bool_ } else if valid { it } else { self.types.error }
                 }
             }
-            Expr::Binary { op, lhs, rhs } => self.check_binary(arena, ctx, *op, *lhs, *rhs, exp_in, span, peer),
+            Expr::Binary { op, lhs, rhs } => self.check_binary(arena, ctx, *op, *lhs, *rhs, exp_in, span, value_mode),
             Expr::ChainedCmp { vals, .. } => self.check_comparisons(arena, ctx, vals.iter().copied(), false),
             Expr::InList { val, items } =>
                 self.check_comparisons(arena, ctx, std::iter::once(*val).chain(items.iter().copied()), true),
@@ -190,7 +200,7 @@ impl Checker<'_> {
             }
             Expr::Try(inner) => {
                 let usage = ResultUse::Propagate(&result);
-                let it = self.check_operand(arena, ctx, *inner, expected, MODE_ALLOW_ERR | disc | peer, usage);
+                let it = self.check_operand(arena, ctx, *inner, expected, MODE_ALLOW_ERR | disc | value_mode, usage);
                 let fallible = self.expr_has_err[inner.0 as usize];
                 if ctx.in_defer && ctx.report && (fallible || self.types.is_opt(it)) {
                     let msg = if fallible { "'?' cannot exit a 'defer' block" }
@@ -207,7 +217,7 @@ impl Checker<'_> {
             }
             Expr::Catch { inner, arms, propagate } => {
                 let it = self.check_expr_inner(arena, ctx, *inner, expected,
-                    MODE_ALLOW_ERR | MODE_CAUGHT | disc | peer);
+                    MODE_ALLOW_ERR | MODE_CAUGHT | disc | value_mode);
                 let binding = ctx.bound_catch == Some(id) && self.expr_has_err[inner.0 as usize];
                 let mut lifted = None;
                 let mut rem = self.expr_err.get(inner).cloned().unwrap_or_default();
@@ -261,8 +271,9 @@ impl Checker<'_> {
                 it
             }
             Expr::Coalesce { lhs, rhs } => {
+                let fallback = (mode & MODE_CAUGHT) | if float { MODE_FLOAT } else { MODE_VAL };
                 let ty = self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected,
-                    (mode & MODE_CAUGHT, peer, result));
+                    (fallback, value_mode, result));
                 self.closure_store(arena, ctx, *rhs, ty);
                 ty
             }
