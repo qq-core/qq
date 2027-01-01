@@ -56,13 +56,17 @@ _previous(ty,cmp byte,up bool,lo,hi,stride uint,variable,checked bool,single boo
  m.finish(done,Term{kind=RET value=r})
  m
 
-_cycle(m const *Mir) bool:
+_back_edges(m const *Mir) uint:
+ count=0
  for i,b in m.blocks:
-  if b.term.kind==JUMP&&b.term.yes.target<=i: return true
-  if b.term.kind==BRANCH&&(b.term.yes.target<=i||b.term.no.target<=i): return true
- false
+  if b.term.kind in JUMP,BRANCH&&b.term.yes.target<=i: count++
+  if b.term.kind==BRANCH&&b.term.no.target<=i: count++
+ count
 
-_case(ty byte,lo,hi,stride uint,fold bool,wrap bool=false,variable bool=false,checked bool=false,single bool=false) uses alloc panic:
+_cycle(m const *Mir) bool: _back_edges(m)!=0
+
+_case(ty byte,lo,hi,stride uint,fold bool,wrap bool=false,variable bool=false,checked bool=false,
+ single bool=false) uses alloc panic:
  use table=signatures.new(1)
  table.define(0,[ty,ty,ty,ty],ty)
  for up in [false,true]:
@@ -120,7 +124,7 @@ test "equal inputs keep the seed in a shortened inequality loop":
 
 // Proving the first interval too early can prevent another loop from
 // being reduced after a redundant guard disappears.
-enum Update: product,odd,even,power,scaled,literal,paired,high,zero
+enum Update: product,odd,even,power,scaled,literal,paired,high,zero,forwarded
 
 _two_loops(shift bool=false,kind Update=Update.product,variable bool=false,scale uint=2) Mir uses alloc:
  m=Mir{result=U64}
@@ -133,7 +137,8 @@ _two_loops(shift bool=false,kind Update=Update.product,variable bool=false,scale
  end=m.add(Inst{op=LIT ty=I64 x=0})
  more=m.add(Inst{op=NE ty=BOOL x=h+1 y=end})
  yes=m.edge(2,[h,h+1,h+2])
- no=if kind==.paired: m.edge(3,[h,h+2]) else: m.edge(3,[h])
+ two=kind in Update.paired,Update.forwarded
+ no=if two: m.edge(3,[h,h+2]) else: m.edge(3,[h])
  m.finish(head,Term{kind=BRANCH value=more =yes =no})
  p=m.code.len
  body=m.start([I64,I64,I64])
@@ -160,11 +165,11 @@ _two_loops(shift bool=false,kind Update=Update.product,variable bool=false,scale
  back=m.edge(1,[value,next,other])
  m.finish(body,Term{kind=JUMP yes=back})
  q=m.code.len
- last=if kind==.paired: m.start([I64,I64]) else: m.start([I64])
- total=if kind==.paired: m.add(Inst{op=ADD ty=I64 x=q y=q+1}) else: q
+ last=if two: m.start([I64,I64]) else: m.start([I64])
+ total=if two: m.add(Inst{op=ADD ty=I64 x=q y=q+1}) else: q
  cast=m.add(Inst{op=INT_CAST ty=U64 x=total})
  m.finish(last,Term{kind=RET value=cast})
- if variable: _variable_sum(&m)
+ if variable: _append(&m)
  else: append_sum(&m,true)
  if shift:
   // The low seven bits of a left shift by seven cannot equal nine.
@@ -189,6 +194,8 @@ _join(m *Mir) uses alloc panic:
  use g=mir2_flow.analyze(m)
  use n=mir2_gvn.number(m,&g)
  use choices=mir2_bce.branches(m,&g,n.name[..],reduce=true)
+ // Join the entry jumps without also removing the mask guard.
+ choices.restore(m)
  use merged=Mir{}
  assert(mir2_rewrite.prune(m,&g,&n,choices.terms[..],&merged))
  mem.swap(m,&merged)
@@ -197,7 +204,8 @@ test "a shifted guard preserves the longer reduction in both layouts":
  use table=signatures.new(1)
  table.define(0,[I64],U64)
  for joined in [false,true]:
-  for kind in [Update.product,Update.odd,Update.even,Update.power,Update.scaled,Update.literal,Update.paired,Update.high,Update.zero]:
+  for kind in [Update.product,Update.odd,Update.even,Update.power,Update.scaled,Update.literal,
+   Update.paired,Update.high,Update.zero,Update.forwarded]:
    use m=_two_loops(true,kind)
    if joined: _join(&m)
    args=[9]
@@ -205,7 +213,7 @@ test "a shifted guard preserves the longer reduction in both layouts":
    check(&m,&table)
    assert(run(&m,args)==expected)
    for v in m.code: assert(v.op!=LIT||v.x!=37)
-   if kind in Update.product,Update.even,Update.literal,Update.high,Update.zero: assert(!_cycle(&m))
+   if !(kind in Update.paired,Update.scaled): assert(!_cycle(&m))
 
 // The first loop adds -15 times the scale. The second adds 185
 // after a change of signedness. Keep two small offsets when their
@@ -228,52 +236,212 @@ test "combine adjacent word offsets only when the sum stays cheap":
    assert(run(&m,args)==run(&before,args))
    assert(run(&m,args).value==seed+185-15*scale)
 
-// Removing the mask guard exposes a sum with two variable factors.
-// Restoring that guard must leave the earlier signed product eligible.
-_variable_sum(m *Mir) uses alloc:
- value=m.blocks[3].term.value
- start=m.edge(4,[value])
- m.finish(3,Term{kind=JUMP yes=start})
+// The variable sum multiplies its input by its low three bits.
+// The unit and scaled sums use the same count with a literal step.
+enum Sum: variable,unit,short,long,ordered,scaled,masked
+
+_append(m *Mir,kind Sum=Sum.variable,op byte=ADD,bound_n uint=0,shift_guard bool=false) uses alloc:
+ base=m.blocks.len
+ value=m.blocks[base-1].term.value
+ start=m.edge(base,[value])
+ m.finish(base-1,Term{kind=JUMP yes=start})
  a=m.code.len
  entry=m.start([U64])
- seven=m.add(Inst{op=LIT ty=U64 x=7})
- limit=m.add(Inst{op=BIT_AND ty=U64 x=a y=seven})
+ n=if kind in Sum.long,Sum.ordered: 37 elif kind==.short: 5 else: 7
+ limit=m.add(Inst{op=LIT ty=U64 x=n})
+ if n==7: limit=m.add(Inst{op=BIT_AND ty=U64 x=a y=limit})
  zero=m.add(Inst{op=LIT ty=U64})
- begin=m.edge(5,[a,limit,zero,zero])
+ begin=m.edge(base+1,[a,limit,if kind==.variable: zero else: a,zero])
  m.finish(entry,Term{kind=JUMP yes=begin})
  h=m.code.len
  head=m.start([U64,U64,U64,U64])
- more=m.add(Inst{op=LT ty=BOOL x=h+3 y=h+1})
- body=m.edge(6,[h,h+1,h+2,h+3])
- stop=m.edge(8,[h+2])
+ last=if bound_n==0: h+1 else: m.add(Inst{op=LIT ty=U64 x=bound_n})
+ more=m.add(Inst{op=LT ty=BOOL x=h+3 y=last})
+ body=m.edge(base+2,[h,h+1,h+2,h+3])
+ stop=m.edge(base+4,[h+2])
  m.finish(head,Term{kind=BRANCH value=more yes=body no=stop})
  g=m.code.len
  guard=m.start([U64,U64,U64,U64])
- mask=m.add(Inst{op=LIT ty=U64 x=6})
- bits=m.add(Inst{op=BIT_AND ty=U64 x=g+2 y=mask})
- bit=m.add(Inst{op=LIT ty=U64 x=1})
- hit=m.add(Inst{op=EQ ty=BOOL x=bits y=bit})
- leave=m.edge(8,[g])
- keep=m.edge(7,[g,g+1,g+2,g+3])
+ // (x & a) <= x, and the low bit of either shift or mask is zero.
+ ordered=kind==.ordered
+ shift=shift_guard||kind in Sum.long,Sum.scaled
+ mask=if ordered: g else: m.add(Inst{op=LIT ty=U64 x=6})
+ bits=m.add(Inst{op=if shift: SHL else: BIT_AND ty=U64 x=g+2 y=mask})
+ bound=if ordered: g+2 else: m.add(Inst{op=LIT ty=U64 x=1})
+ hit=m.add(Inst{op=if ordered: GT else: EQ ty=BOOL x=bits y=bound})
+ leave=m.edge(base+4,[g])
+ keep=m.edge(base+3,[g,g+1,g+2,g+3])
  m.finish(guard,Term{kind=BRANCH value=hit yes=leave no=keep})
  b=m.code.len
  latch=m.start([U64,U64,U64,U64])
  one=m.add(Inst{op=LIT ty=U64 x=1})
- sum=m.add(Inst{op=ADD ty=U64 x=b+2 y=b})
+ step=if kind==.scaled: 13 elif kind==.short: 3 else: 5
+ delta=if kind==.variable: b elif kind==.unit: one else: m.add(Inst{op=LIT ty=U64 x=step})
+ sum=if op==PARAM: b+1 else: m.add(Inst{=op ty=U64 x=b+2 y=delta})
+ if kind==.masked: sum=m.add(Inst{op=BIT_OR ty=U64 x=sum y=one})
  next=m.add(Inst{op=ADD ty=U64 x=b+3 y=one})
- back=m.edge(5,[b,b+1,sum,next])
+ back=m.edge(base+1,[b,b+1,sum,next])
  m.finish(latch,Term{kind=JUMP yes=back})
  done=m.start([U64])
- m.finish(done,Term{kind=RET value=m.blocks[done].first})
+ result=m.blocks[done].first
+ m.finish(done,Term{kind=RET value=result})
 
-test "restoring a mask guard keeps the earlier signed product":
+test "a variable sum keeps its loop and the fixed product still folds":
  use table=signatures.new(1)
  table.define(0,[I64],U64)
- use m=_two_loops(variable=true)
- use before=_two_loops(variable=true)
- check(&m,&table)
- for seed in [0,7,9,~0]:
-  value=seed*6561
-  args=[seed]
-  assert(run(&m,args).value==value*(value&7)&&run(&m,args)==run(&before,args))
- for v in m.code: assert(v.op!=NE)
+ for kind in [Update.product,Update.forwarded]:
+  for joined in [false,true]:
+   use m=_two_loops(kind=kind,variable=true)
+   use before=_two_loops(kind=kind,variable=true)
+   if joined: _join(&m)
+   check(&m,&table)
+   for seed in [0,7,9,~0]:
+    value=seed*(if kind==.product: 6561 else: 244)
+    args=[seed]
+    assert(run(&m,args).value==value*(value&7)&&run(&m,args)==run(&before,args))
+   assert(_cycle(&m))
+   for v in m.code:
+    assert(v.op!=NE&&v.op!=EQ)
+    if v.op==MUL: assert(m.code[v.x].op==LIT||m.code[v.y].op==LIT)
+
+_sums(first bool,kind Sum) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ m.finish(entry,Term{kind=RET value=0})
+ if first: _append(&m)
+ _append(&m,if kind==.unit: kind else: Sum.short)
+ if !first: _append(&m)
+ if kind!=.unit: _append(&m,kind)
+ m
+
+// A new product in one loop must not displace a cheaper sum in
+// either order. A shift exposes a late sum or an expensive scale.
+test "keep independent sums when a product would cost too much":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ for first in [false,true]:
+  for kind in [Sum.unit,Sum.long,Sum.ordered,Sum.scaled]:
+   use m=_sums(first,kind)
+   use before=_sums(first,kind)
+   check(&m,&table)
+   for seed in [0,1,7,~0]:
+    x=if first: seed elif kind==.unit: seed+(seed&7) else: seed+15
+    y=x*(x&7)
+    if first: y+=if kind==.unit: y&7 else: 15
+    if kind==.scaled: y+=(y&7)*13
+    elif kind!=.unit: y+=185
+    args=[seed]
+    assert(run(&m,args).value==y&&run(&m,args)==run(&before,args))
+   assert(_back_edges(&m)==(if kind==.scaled: 2 else: 1))
+   for v in m.code:
+    assert(v.op!=MUL)
+    assert(v.op!=LIT||v.x!=37)
+
+// A shift exposes both loops. Only the constant interval can
+// disappear without introducing a multiplication by 13.
+_shifted(first bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ m.finish(entry,Term{kind=RET value=0})
+ _append(&m,if first: Sum.long else: Sum.scaled)
+ _append(&m,if first: Sum.scaled else: Sum.long)
+ m
+
+test "an expensive scale leaves the other shifted sum available":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ for first in [false,true]:
+  use m=_shifted(first)
+  use before=_shifted(first)
+  check(&m,&table)
+  for seed in [0,6,7,~0]:
+   args=[seed]
+   n=(if first: seed+185 else: seed)&7
+   assert(run(&m,args).value==seed+185+n*13&&run(&m,args)==run(&before,args))
+  assert(_back_edges(&m)==1)
+  for v in m.code:
+   assert(v.op!=MUL)
+   assert(v.op!=LIT||v.x!=37)
+
+// The unit loop follows a variable product. The empty run must
+// preserve its seed even when applying the update once would not.
+_follow(op byte,shift bool=false) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ m.finish(entry,Term{kind=RET value=0})
+ _append(&m)
+ _append(&m,Sum.unit,op,shift_guard=shift)
+ m
+
+test "only zero distance identities can drop the entry test":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ for op in [ADD,SUB,BIT_XOR,BIT_AND,BIT_OR,PARAM]:
+  for shift in [false,true]:
+   use m=_follow(op,shift)
+   use before=_follow(op,shift)
+   check(&m,&table)
+   for seed in [0,1,2,4,7,~0]:
+    args=[seed]
+    assert(run(&m,args)==run(&before,args))
+   assert(_back_edges(&m)==1)
+   guards=0
+   for v in m.code:
+    if v.op==LT: guards++
+    if !shift&&op==BIT_XOR: assert(v.op!=NE)
+   assert(guards==(if !shift&&op in ADD,SUB,BIT_XOR: 1 else: 2))
+
+_small(first bool,n uint,shift bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ m.finish(entry,Term{kind=RET value=0})
+ if first: _append(&m)
+ _append(&m,bound_n=n,shift_guard=shift)
+ if !first: _append(&m)
+ m
+
+test "a small literal distance can replace a variable step with a shift":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ for first in [false,true]:
+  for shift in [false,true]:
+   for n in [2,3]:
+    use m=_small(first,n,shift)
+    use before=_small(first,n,shift)
+    check(&m,&table)
+    for seed in [0,1,4,7,~0]:
+     args=[seed]
+     assert(run(&m,args)==run(&before,args))
+    costly=shift&&n==3
+    assert(_back_edges(&m)==(if costly: 2 else: 1))
+    if costly:
+     // Rejecting both products must restore both guards.
+     tests=0
+     for v in m.code:
+      if v.op==EQ: tests++
+     assert(tests==2)
+
+// The first sum stays in place and the second folds. A mask chain
+// in the third loop can run once only for a known positive count.
+_masks(n uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ m.finish(entry,Term{kind=RET value=0})
+ _append(&m)
+ _append(&m,Sum.short)
+ _append(&m,Sum.masked,BIT_AND,n)
+ m
+
+test "partial reduction keeps an empty mask chain separate from a settled result":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ for n in [0,4]:
+  use m=_masks(n)
+  use before=_masks(n)
+  check(&m,&table)
+  for seed in [0,1,2,3,4,~0]:
+   args=[seed]
+   x=seed*(seed&7)+15
+   expected=if n==0&&(x&7)==0: x else: (x&5)|1
+   assert(run(&m,args).value==expected&&run(&m,args)==run(&before,args))
+  assert(_back_edges(&m)==(if n==0: 2 else: 1))

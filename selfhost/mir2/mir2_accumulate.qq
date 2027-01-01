@@ -2,6 +2,7 @@
 import ir.*
 import types: I64,U64,width,integer_or_bool
 import mir2_flow: Flow
+import mir2_equiv
 
 pkg struct Linear: factor,offset uint
 pkg struct Step: op byte,base,scale uint,series,after,complete,pair,displaced bool,loc SourceLoc,linear Linear
@@ -53,6 +54,65 @@ pkg incoming(m const *Mir,b,src const *Block,id uint) uint:
  if !parameter(m,*b,id): return ~0
  arg=m.args[src.term.yes.first+(id-b.first)]
  if earlier(*src,arg,src.end): arg else: ~0
+
+// Use a header literal or the exact body parameter returned unchanged.
+pkg fixed(m const *Mir,head,body const *Block,id uint) uint:
+ if m.code[id].op==LIT: return id
+ arg=incoming(m,head,body,id)
+ if incoming(m,body,head,arg)==id: arg else: ~0
+
+pkg struct Endpoint: initial,limit,constant uint
+
+// A unit step visits every word. Invert a bijection under != only
+// when the result is a constant or an existing value. Computing a
+// new bound on the exit path can delay short dependent loops.
+pkg Endpoint.find(m const *Mir,head,body const *Block,t Inst) bool:
+ initial=t.x
+ limit=fixed(m,head,body,t.y)
+ // A subtracted limit needs an exact interval before use.
+ if t.op!=NE: return limit!=~0||m.code[t.y].op==SUB
+ if limit==~0:
+  initial=t.y
+  limit=fixed(m,head,body,t.x)
+  if limit==~0: return false
+ v=m.code[initial]
+ if v.op==PARAM: return true
+ if !(v.op in ADD,SUB,BIT_XOR): return false
+ op=if v.op==ADD: SUB elif v.op==SUB: ADD else: BIT_XOR
+ initial=v.x
+ offset=fixed(m,head,body,v.y)
+ if offset==~0:
+  initial=v.y
+  offset=fixed(m,head,body,v.x)
+  if offset==~0: return false
+  if v.op==SUB:
+   // k - x != z stops at x = k - z.
+   op=SUB
+   other=limit
+   limit=offset
+   offset=other
+ x=m.code[limit]
+ y=m.code[offset]
+ if y.op==LIT&&y.x==0: return true
+ if op!=SUB&&x.op==LIT&&x.x==0:
+  limit=offset
+  return true
+ if x.op==LIT&&y.op==LIT:
+  constant=if op==ADD: x.x+y.x elif op==SUB: x.x-y.x else: x.x^y.x
+ elif limit==offset&&op!=ADD: constant=0
+ else: return false
+ limit=~0
+ true
+
+// Every changing result must already equal the counter. Check the entry
+// and the back edge together, including permuted or duplicate arguments.
+pkg Endpoint.only_counter(m const *Mir,g const *Flow,i uint,head,body const *Block) bool:
+ e=head.term.no
+ for id in m.args[e.first..e.first+e.count]:
+  if !parameter(m,*head,id): return false
+  if id==initial||fixed(m,head,body,id)!=~0: continue
+  if !mir2_equiv.carried(m,g,i,id,initial): return false
+ true
 
 // Only rotate a contiguous chain. The latch and last guard can
 // enclose unrelated blocks, including another loop and its latch.
@@ -150,16 +210,21 @@ pkg Linear.repeat(count uint,change uint=0) Linear:
   count>>=1
  result
 
-Linear.emit(out *Mir,x uint,ty byte,loc SourceLoc,seed ?uint) uint uses alloc:
+Linear.emit(out *Mir,x uint,ty byte,loc SourceLoc,seed ?uint,shifted bool=false) uint uses alloc:
  if k=seed:
   offset+=factor*k
   factor=0
  if factor==0: return out.add(Inst{op=LIT =ty x=offset =loc})
+ // A negative power of two would spend a multiplication on a
+ // newly exposed sum. Shift the positive magnitude and subtract.
+ subtract=shifted&&factor>(1<<63)&&popcnt(0-factor)==1
+ if subtract: factor=0-factor
  if factor!=1:
   k=out.add(Inst{op=LIT =ty x=factor =loc})
   x=out.add(Inst{op=MUL =ty =x y=k =loc})
- if offset==0: return x
+ if offset==0&&!subtract: return x
  delta=out.add(Inst{op=LIT =ty x=offset =loc})
+ if subtract: return out.add(Inst{op=SUB =ty x=delta y=x =loc})
  out.add(Inst{op=ADD =ty =x y=delta =loc})
 
 pkg bitwise(op byte) bool: op in BIT_AND,BIT_OR,BIT_XOR
@@ -216,7 +281,9 @@ Step.multiplier(m const *Mir,ty byte) Inst:
  m.code[scale]
 
 // Share the sum of counter values across independent results.
-pkg struct Series: n,lo,hi,triangle,trips,bottom,stride uint,up,from_zero,lower bool
+pkg struct Series:
+ n,lo,hi,triangle,trips,bottom,stride uint
+ up,from_zero,lower,shifted,rotate bool
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
 // multiplication so the top bit is retained even at the word limit.
@@ -234,13 +301,14 @@ _triangle(out *Mir,count uint,ty byte,loc SourceLoc,lower bool) uint uses alloc:
  if ty==I64: return out.add(Inst{op=INT_CAST ty=I64 x=sum =loc})
  sum
 
-pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) uint uses alloc:
+pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint,
+ unguarded bool=false) uint uses alloc:
  if step.identity(m): return ids[step.base]
  ty=m.code[step.base].ty
  if step.op==MUL:
   form=step.linear
   if !step.complete: form=form.repeat(trips)
-  return form.emit(out,ids[step.base],ty,step.loc,seed)
+  return form.emit(out,ids[step.base],ty,step.loc,seed,shifted)
  // An XOR of consecutive counters leaves only the two endpoints.
  if step.op==BIT_XOR&&step.pair:
   x=out.add(Inst{op=BIT_XOR =ty x=ids[step.base] y=hi loc=step.loc})
@@ -251,6 +319,11 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint) ui
  if bitwise(step.op):
   d=m.code[step.scale]
   arg=if d.op==LIT: out.add(d) else: ids[step.scale]
+  // Without an entry test, toggle just the low bit on odd runs.
+  // Multiple exits can still share the odd and even edges.
+  if unguarded&&step.op==BIT_XOR&&d.op==LIT&&d.x==1&&out.code[n].ty==ty:
+   arg=out.add(Inst{op=BIT_AND =ty x=n y=arg loc=step.loc})
+   rotate=false
   return out.add(Inst{op=step.op =ty x=ids[step.base] y=arg loc=step.loc})
  delta=n
  if trips!=0:

@@ -14,6 +14,7 @@ import mir2_gvn
 import mir2_bce
 import mir2_rewrite
 import std/mem
+import std/vec
 
 struct Products: variable,scaled uint
 
@@ -37,9 +38,39 @@ _field(m const *Mir,g const *mir2_flow.Flow,n const *mir2_gvn.Numbers,first cons
    if m.code[id].op==BIT_AND&&m.code[n.local[id]].op==SHL: return true
  false
 
-// Preserve a reduction before trying new shifts. Keep the first
-// pruned body if a new product would delay a short dependent sum.
-// Powers of two can use shifts or scaled addresses.
+enum Trial: invalid,empty,expensive,accepted
+
+// Match once on the verified graph. If a product or a scale
+// is too expensive, try the cheaper loops together. Compare
+// both trials with the same original counts.
+_reduce(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,
+ choices const *mir2_bce.Choices,phase Phase,reduced *Mir) Trial uses alloc:
+ if verify.check_body(m,table,fid,layouts)!=none: return Trial.invalid
+ use g=mir2_flow.analyze(m)
+ use found=mir2_reduce.find(m,&g,phase)
+ if found.loops.len==0: return Trial.empty
+ priced=phase==.shifted||choices.masks.len!=0||choices.used_orders()
+ before=Products{}
+ if priced: before=_products(m)
+ // With no product to remove, skip a trial that must add one.
+ partial=priced&&before.variable==0&&found.product
+ if partial&&phase==.pending: return Trial.expensive
+ while true:
+  use trial=Mir{}
+  if !found.emit(m,&g,&trial,partial): return Trial.expensive
+  if verify.check_body(&trial,table,fid,layouts)!=none: return Trial.invalid
+  if priced:
+   after=_products(&trial)
+   if after.variable>before.variable||phase==.shifted&&after.scaled>before.scaled:
+    if partial||phase==.pending: return Trial.expensive
+    partial=true
+    continue
+  mem.swap(reduced,&trial)
+  return Trial.accepted
+
+// A deferred shift may expose a longer loop. Try it before
+// accepting a subset. Each retry consumes a group of guard proofs
+// or restores a group that had exposed an expensive product.
 _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out,reduced *Mir) bool uses alloc:
  use numbers=mir2_gvn.number(m,g)
@@ -47,40 +78,39 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  use choices=mir2_bce.branches(m,g,numbers.name[..],reduce=true)
  use saved=Mir{}
  shifted=false
+ use pending=vec.new<uint>()
  while true:
   use first=Mir{}
   changed=mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first)
-  use trial=Mir{}
   if changed&&(first.blocks.len<m.blocks.len||_field(m,g,&numbers,&first))&&candidate(&first):
-   if verify.check_body(&first,table,fid,layouts)!=none: return false
-   use smaller=mir2_flow.analyze(&first)
-   // Wait for a deferred shift to expose the later loop.
    phase=if shifted: Phase.shifted elif choices.shifts.len!=0: Phase.pending else: Phase.pruned
-   _=mir2_reduce.shorten(&first,&smaller,&trial,phase)
-  if trial.blocks.len==0:
-   if choices.shifts.len!=0:
-    mem.swap(&saved,&first)
-    choices.apply_shifts()
-    shifted=true
-    continue
-   mem.swap(out,&first)
-   return true
-  if verify.check_body(&trial,table,fid,layouts)!=none: return false
-  if shifted||choices.masks.len!=0||choices.used_orders():
-   before=_products(&first)
-   after=_products(&trial)
-   if after.variable>before.variable||shifted&&after.scaled>before.scaled:
-    // A new product in one loop must not cancel a cheaper reduction
-    // in another. Retry the earlier guards alone before giving up.
-    if choices.used_orders():
+   result=_reduce(&first,table,fid,layouts,&choices,phase,reduced)
+   if result==.invalid: return false
+   if result==.accepted: return true
+   if result==.expensive:
+    if phase==.pending:
+     for d in choices.shifts: pending.push(d.block)
+    elif choices.used_orders():
      choices.restore_orders(m)
      continue
-    if shifted:
+    elif !shifted||pending.len!=0&&choices.masks.len!=0:
+     choices.restore(m)
+     continue
+    elif pending.len!=0:
+     // Neither trial shortened a loop. The masks and ordered
+     // guards are back in place. Restore the shifts as well.
+     for id in pending: choices.terms[id]=m.blocks[id].term
+     _=mir2_rewrite.prune(m,g,&numbers,choices.terms[..],out)
+     return true
+    else:
      mem.swap(out,&saved)
      return true
-    choices.restore(m)
-    continue
-  mem.swap(reduced,&trial)
+  if choices.shifts.len!=0:
+   mem.swap(&saved,&first)
+   choices.apply_shifts()
+   shifted=true
+   continue
+  mem.swap(out,&first)
   return true
 
 // A word add can encode a shifted 12-bit magnitude directly.
