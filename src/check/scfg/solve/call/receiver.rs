@@ -93,11 +93,14 @@ pub(super) fn slot_target(key: u64, d: Dep, base: Option<u64>) -> Option<u64> {
 }
 
 pub(super) fn has_ptr_base(c: &Checked, mut eid: u32) -> bool {
-    for _ in 0..16 {
+    // A slice may occur anywhere within a lowered receiver.
+    for _ in 0..512 {
         if eid == SC_NO { return false; }
         if matches!(expr_ty(c, eid).map(|t| c.types.get(t)), Some(Ty::Ptr { .. })) { return true; }
         let Some((ex, _)) = c.program.arena.exprs.get(eid as usize) else { return false };
         eid = match *ex {
+            // Indexing a slice reads through its descriptor, like a dereference.
+            Expr::Index { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Slice { .. }) => return true,
             Expr::Field { base, .. } | Expr::Deref(base) | Expr::Index { base, .. } => base.0,
             Expr::Ident(_) if matches!(c.expr_res.get(&ExprId(eid)), Some(ExprRes::WithField(..))) => return true,
             _ => return false,

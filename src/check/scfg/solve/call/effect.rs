@@ -124,6 +124,12 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
             } else { Vec::new() };
             st.inval_preserving(pk, u64::MAX, u64::MAX, span, arena, &saved);
         }
+    } else if mutates && !direct_ptr && ek != u64::MAX
+        && cfg.ops.get(st.current_op.wrapping_sub(1) as usize).is_some_and(|op| op.place == pid)
+        && matches!(c.program.arena.get_expr(ExprId(eid)).0, Expr::Index { checked: false, .. }) {
+        // A separately stored element retains its own inputs. A write through
+        // the receiver still invalidates outstanding views of the container.
+        st.inval_except(ek, ek, span, arena);
     }
     if !pointer && !owner_slice && !closes { return; }
     let vector = !closes && expr_ty(c, eid).is_some_and(|ty| receiver::direct_vector_field(c, pk, ty));

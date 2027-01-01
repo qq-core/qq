@@ -77,27 +77,48 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
   w.cfg.values[st+i]=val
  st
 
-// Indexing has no resolution entry. Preserve only storage reached through
-// the receiver or a pointer or slice parameter.
-// A by-value parameter can contain storage in the callee frame.
-_indexed_receiver(w *LowerWalk,id uint) uint uses alloc:
+// Resolve an inline slice to the evaluated descriptor. An indexed local
+// array keeps the place of its container.
+_indexed_receiver(w *LowerWalk,id,first uint) uint uses alloc:
  sm=w.sm
- if id>=sm.einfo.len: return NO
- recv=sm.ctx.exprs[id]
- if recv.kind!=EK_INDEX||recv.flag: return NO
- base=recv.a
- for depth..64:
+ if w.cfg.failed||id>=sm.einfo.len: return NO
+ base=id
+ slot=id
+ // Follow the expression limit. Place keys stop at the first index from
+ // the root, so only rebuild that prefix for a named container.
+ for depth..512:
   if base>=sm.einfo.len: return NO
   ex=sm.ctx.exprs[base]
-  if ex.kind in EK_FIELD,EK_DEREF||ex.kind==EK_INDEX&&!ex.flag:
+  if ex.kind==EK_INDEX&&!ex.flag:
+   slot=base
+   base=ex.a
+   if base<sm.einfo.len&&sm.einfo[base].ty<sm.tys.len&&sm.tys[sm.einfo[base].ty].kind==K_SLICE:
+    // A named slice identifies its storage directly. A computed slice
+    // keeps the evaluated descriptor read by this index, including joins.
+    if sm.ctx.exprs[base].kind==EK_IDENT: return receiver_place(w,base)
+    i=w.cfg.ops.len
+    while i>first:
+     i--
+     o=w.cfg.ops[i]
+     if o.kind==SC_COPY&&o.origin_expr==slot: return o.src
+    return NO
+   continue
+  if ex.kind in EK_FIELD,EK_DEREF:
    base=ex.a
    continue
-  if ex.kind!=EK_IDENT: return NO
-  ei=sm.einfo[base]
-  if ei.rk in RK_SELF,RK_SELF_FIELD: return receiver_place(w,id)
-  if ei.rk==RK_LOCAL&&ei.r1<param_count(sm,w.cfg.fn_id)&&ei.ty<sm.tys.len&&sm.tys[ei.ty].kind in K_PTR,K_SLICE:
-   return receiver_place(w,id)
-  return NO
+  if ex.kind!=EK_IDENT||sm.ctx.exprs[id].kind!=EK_INDEX: return NO
+  p=receiver_place(w,slot)
+  if p>=w.cfg.places.len: return NO
+  root=w.cfg.places[p]
+  ty=w.sm.einfo[base].ty
+  // Only an inline array owns the element's slot within the container.
+  if root.root_kind!=SC_ROOT_PARAM:
+   container=w.sm.ctx.exprs[slot].a
+   if (container>=w.sm.einfo.len||w.sm.einfo[container].ty>=w.sm.tys.len||
+    w.sm.tys[w.sm.einfo[container].ty].kind!=K_ARRAY): return NO
+  // By-value parameters can contain storage in the callee frame.
+  if root.root_kind==SC_ROOT_PARAM&&root.root!=0&&(ty>=w.sm.tys.len||!(w.sm.tys[ty].kind in K_PTR,K_SLICE)): return NO
+  return p
  NO
 
 // An explicit close consumes this operand's own cleanup entry in evaluation order.
@@ -129,12 +150,16 @@ pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
   info=&w.sm.einfo[ex.a]
   if (info.rk==RK_METHOD&&info.r2==1)||(info.rk==RK_FN&&info.r1<w.sm.fns.len&&w.sm.fns[info.r1].recv!=NO):
    recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
- if recv_p==NO: recv_p=_indexed_receiver(w,recv)
- cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w)
+ first=w.cfg.ops.len
+ cal=scfg_lower.lower_expr(w,ex.a)
  if recv!=NO&&cal!=NO:
   is_tmp_r=recv_p!=NO&&w.cfg.places[recv_p].root_kind==SC_ROOT_TEMP
   is_m_call=recv_p==NO&&ex.a<w.sm.einfo.len&&(w.sm.einfo[ex.a].rk in RK_METHOD,RK_IFACE_CALL)
-  if is_tmp_r||is_m_call: recv_p=projected_owner(w,recv,recv_p,cal)
+  if is_tmp_r||is_m_call:
+   indexed=_indexed_receiver(w,recv,first)
+   recv_p=if indexed!=NO: indexed else: projected_owner(w,recv,recv_p,cal)
+ arg_s=_args(w,eid)
+ dst=mk_temp(w)
  nm=if plain: "" else: callee_name(w.sm,ce_id)
  if closes_value(w.sm,eid):
   target=NO

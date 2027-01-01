@@ -134,6 +134,10 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
     use saved=scfg_assign.descendant_pointer_copies(sm,cfg,st,pid,pk)
     st.invalidate_deps_on_except(pk,NO,sp,inc_ar,NO,&saved)
    else: st.invalidate_deps_on(pk,sp,inc_ar)
+ elif do_mut&&!direct_ptr&&epk!=NO&&st.current_op>0&&st.current_op<=cfg.ops.len&&cfg.ops[st.current_op-1].place==pid:
+  // A separately stored element retains its own inputs but writes still affect container views.
+  e=sm.ctx.exprs[arg_eid]
+  if e.kind==EK_INDEX&&!e.flag: st.invalidate_deps_on_except(epk,epk,sp,inc_ar)
  if !is_ptr&&!owner_slice&&!do_close: return
  vector=!do_close&&arg_eid<sm.einfo.len&&direct_vector_field(sm,pk,sm.einfo[arg_eid].ty)
  inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)

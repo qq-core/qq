@@ -35,10 +35,15 @@ pkg stale_origin(cfg const *Scfg,st const *ScfgState,best ScfgDep) ScfgDep:
 
 pkg has_ptr_base(sm *Sema,eid uint) bool:
  cur=eid
- for _..16:
+ // A slice may occur anywhere within a lowered receiver.
+ for _..512:
   if cur>=sm.ctx.exprs.len: return false
   if cur < sm.einfo.len&&sm.einfo[cur].ty < sm.tys.len&&sm.is_ptr(sm.einfo[cur].ty): return true
   ex=sm.ctx.exprs[cur]
+  // Indexing a slice reads through its descriptor, like a dereference.
+  if ex.kind==EK_INDEX&&ex.a<sm.einfo.len:
+   ty=sm.einfo[ex.a].ty
+   if ty<sm.tys.len&&sm.tys[ty].kind==K_SLICE: return true
   if ex.kind in EK_FIELD,EK_DEREF,EK_INDEX: cur=ex.a
   elif ex.kind==EK_IDENT&&cur < sm.einfo.len&&sm.einfo[cur].rk==RK_WITH_FIELD: return true
   else: return false

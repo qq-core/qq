@@ -107,26 +107,42 @@ impl Walker<'_> {
         (start as u32, n as u32)
     }
 
-    // Indexing has no resolution entry. Preserve a projection only when its
-    // storage is reached through the receiver or a pointer or slice parameter.
-    // A by-value parameter can contain storage in the callee frame.
-    fn indexed_receiver(&mut self, id: ExprId) -> u32 {
-        let Expr::Index { base, checked: false, .. } = *self.expr(id) else { return SC_NO };
-        let mut base = base;
-        for _ in 0..64 {
+    // A slice carries its storage through the evaluated descriptor, including
+    // inline calls. An indexed local array keeps the place of its container.
+    fn indexed_receiver(&mut self, id: ExprId, first: usize) -> u32 {
+        if self.cfg.failed { return SC_NO; }
+        let mut base = id;
+        let mut slot = id;
+        // Walk within the expression limit. Place keys stop at the first index
+        // from the root, so only rebuild that prefix for a named container.
+        for _ in 0..512 {
             match *self.expr(base) {
-                Expr::Field { base: inner, .. } | Expr::Index { base: inner, checked: false, .. }
-                | Expr::Deref(inner) => base = inner,
-                Expr::Ident(_) => {
-                    let borrowed = match self.c.expr_res.get(&base) {
-                        Some(ExprRes::SelfField(..)) => true,
-                        Some(ExprRes::Local(name)) if name == "self" && self.receiver_binding() => true,
-                        Some(ExprRes::Local(name)) => !self.bindings.iter().any(|(local, _)| *local == name)
-                            && self.params().iter().any(|(param, ty, _)| param == name
-                                && matches!(self.c.types.get(*ty), Ty::Ptr { .. } | Ty::Slice { .. })),
-                        _ => false,
-                    };
-                    return if borrowed { self.receiver_place(id) } else { SC_NO };
+                Expr::Index { base: inner, checked: false, .. } => {
+                    if matches!(self.c.types.get(self.c.ty_of(inner)), Ty::Slice { .. }) {
+                        // A named slice identifies its storage directly. A computed slice
+                        // keeps the evaluated descriptor read by this index, including joins.
+                        if matches!(self.expr(inner), Expr::Ident(_)) { return self.receiver_place(inner); }
+                        return self.cfg.ops[first..].iter().rev().find(|o| o.kind == SC_COPY && o.origin_expr == base.0)
+                            .map_or(SC_NO, |o| o.src);
+                    }
+                    slot = base;
+                    base = inner;
+                }
+                Expr::Field { base: inner, .. } | Expr::Deref(inner) => base = inner,
+                Expr::Ident(_) if matches!(self.expr(id), Expr::Index { .. }) => {
+                    let p = self.receiver_place(slot);
+                    let Some(root) = self.cfg.places.get(p as usize) else { return SC_NO };
+                    // An inline array owns the element's slot. A separately stored
+                    // element must keep its evaluated value instead of the entire container.
+                    if root.root_kind != SC_ROOT_PARAM
+                        && let Expr::Index { base: container, .. } = *self.expr(slot)
+                        && !matches!(self.c.types.get(self.c.ty_of(container)), Ty::Array { .. })
+                    { return SC_NO; }
+                    // By-value parameters can contain storage in the callee frame.
+                    if root.root_kind == SC_ROOT_PARAM && root.root != 0
+                        && !matches!(self.c.types.get(self.c.ty_of(base)), Ty::Ptr { .. } | Ty::Slice { .. })
+                    { return SC_NO; }
+                    return p;
                 }
                 _ => return SC_NO,
             }
@@ -136,8 +152,7 @@ impl Walker<'_> {
 
     fn receiver(&mut self, base: ExprId) -> u32 {
         match self.c.expr_res.get(&base) {
-            None | Some(ExprRes::None) => self.indexed_receiver(base),
-            Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
+            None | Some(ExprRes::None | ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
                 | ExprRes::ExternFn(_) | ExprRes::EnumVal(..) | ExprRes::Const(_) | ExprRes::FloatConst(_)
                 | ExprRes::ConstStr(_) | ExprRes::ConstArray(_)) => SC_NO,
             _ => self.receiver_place(base),
@@ -168,14 +183,18 @@ impl Walker<'_> {
         if recv.is_none() && let Some(ExprRes::Fn(f)) = self.c.expr_res.get(&callee)
             && self.c.fns.get(f.0 as usize).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some())
         { place = self.root(SC_ROOT_PARAM, 0); }
+        let first = self.cfg.ops.len();
         let cal = self.expr_value(callee);
+        if let Some(base) = recv && cal != SC_NO
+            && (self.cfg.places.get(place as usize).is_some_and(|p| p.root_kind == SC_ROOT_TEMP)
+                || place == SC_NO && matches!(summary::resolved_call(self.c, id.0),
+                    Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }
+                        | ExprRes::PushFStr { recv: Some(_), .. }))) {
+            let indexed = self.indexed_receiver(base, first);
+            place = if indexed != SC_NO { indexed } else { self.projected_owner(base, place, cal) };
+        }
         let (start, n) = self.arguments(id);
         let dst = self.temp();
-        if self.cfg.places.get(place as usize).is_some_and(|p| p.root_kind == SC_ROOT_TEMP)
-            || (place == SC_NO && recv.is_some() && matches!(summary::resolved_call(self.c, id.0),
-                Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }))) {
-            place = recv.map_or(cal, |base| self.projected_owner(base, place, cal));
-        }
         let mut call = match name {
             _ if summary::closes_value(self.c, id.0) => {
                 let p = if let Some(base) = recv {

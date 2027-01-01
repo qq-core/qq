@@ -162,6 +162,18 @@ fallible_result() uint!bad uses state: fallible(&fresh().digit)?
 fallible_void()!bad uses state: void_result(&fresh())?
 """, []),
 }
+SLICE_RECORD = """import std/str
+struct Pair:
+ left []str.Buf
+ right []str.Buf
+count() uint uses alloc:
+ rows = [str.buf_from("blue")]
+ other = [str.buf_from("blue")]
+ pair = Pair{rows[..], other[..]}
+ text = pair.left[0].as_str()
+"""
+NESTING = 17
+
 INDEXED_VIEWS = {
     "indexed_receiver_field": ("""struct Entry: data Buf
 Entry.view() str: data.as_str()
@@ -189,7 +201,133 @@ Plan.length(i uint) uint uses alloc:
  files[i].push("x")
  saved.len
 """, [("E130", 5, 2)]),
+    "slice_under_nested_arrays": (f"""import std/str
+count() uint uses alloc:
+ rows = {'[' * NESTING}str.buf_from("blue"){']' * NESTING}
+ items = rows[..]
+ text = rows{'[0]' * NESTING}.as_str()
+ items{'[0]' * NESTING}.push("!")
+ text.len
+""", [("E130", 7, 2)]),
+    "slice_direct_array_change": ("""import std/str
+count() uint uses alloc:
+ rows = [str.buf_from("blue")]
+ items = rows[..]
+ text = items[0].as_str()
+ rows[0].push("!")
+ text.len
+""", [("E130", 7, 2)]),
+    "inline_vector_read": ("""import std/vec
+import std/str
+count() uint uses alloc:
+ use rows = vec.new<str.Buf>()
+ rows.push(str.buf_from("red"))
+ text = rows.as_slice()[0].as_str()
+ rows.push(str.buf_from("gold"))
+ text.len
+""", [("E130", 8, 2)]),
+    "inline_vector_change": ("""import std/vec
+import std/str
+count() uint uses alloc:
+ use rows = vec.new<str.Buf>()
+ rows.push(str.buf_from("red"))
+ text = rows[0].as_str()
+ rows.as_slice()[0].push("!")
+ text.len
+""", [("E130", 8, 2)]),
+    "forwarded_vector_read": ("""import std/vec
+import std/str
+relay(parts []str.Buf) []str.Buf: parts
+count() uint uses alloc:
+ use rows = vec.new<str.Buf>()
+ rows.push(str.buf_from("red"))
+ text = relay(rows.as_slice())[0].as_str()
+ rows.push(str.buf_from("gold"))
+ text.len
+""", [("E130", 9, 2)]),
+    "forwarded_array_change": ("""import std/str
+relay(parts []str.Buf) []str.Buf: parts
+count() uint uses alloc:
+ rows = [str.buf_from("blue")]
+ text = rows[0].as_str()
+ relay(rows[..])[0].push("!")
+ text.len
+""", [("E130", 7, 2)]),
+    "slice_record_change": (SLICE_RECORD + ' rows[0].push("!")\n text.len\n', [("E130", 11, 2)]),
+    "slice_record_sibling": (SLICE_RECORD + ' pair.right[0].push("!")\n text.len\n', []),
+    "nested_slice_receiver_cleanup": ("""import std/str
+count() uint uses alloc:
+ text = ""
+ if true:
+  rows = [[str.buf_from("green")]]
+  items = rows[..]
+  text = items[0][0].as_str()
+ text.len
+""", [("E130", 8, 2)]),
+    "slice_receiver_write": ("""import std/str
+count() uint uses alloc:
+ rows = [str.buf_from("blue")]
+ items = rows[..]
+ text = rows[0].as_str()
+ items[0].push("!")
+ text.len
+""", [("E130", 7, 2)]),
+    "slice_receiver_growth": ("""import std/vec
+import std/str
+count() uint uses alloc:
+ use rows = vec.new<str.Buf>()
+ rows.push(str.buf_from("red"))
+ items = rows.as_slice()
+ text = items[0].as_str()
+ rows.push(str.buf_from("gold"))
+ text.len
+""", [("E130", 9, 2)]),
+    "slice_receiver_disjoint": ("""import std/str
+count() uint uses alloc:
+ left = [str.buf_from("one")]
+ right = [str.buf_from("two")]
+ items = right[..]
+ text = left[0].as_str()
+ items[0].push("!")
+ text.len
+""", []),
+    "slice_vector_element_write": ("""import std/vec
+import std/str
+read() uint uses alloc:
+ use rows=vec.new<str.Buf>()
+ rows.push(str.buf_from("red"))
+ items=rows.as_slice()
+ text=items[0].as_str()
+ rows[0].push("!")
+ text.len
+""", [("E130", 9, 2)]),
+    "nested_vector_separate_input": ("""import std/vec
+group(files const *Vec<str>,slot uint) Vec<Vec<str>> uses alloc:
+ groups=vec.new<Vec<str>>()
+ groups.push(vec.new<str>())
+ for i..files.len:
+  groups[slot].push(files[i])
+ groups
+""", []),
 }
+
+# A formatted push has its own call resolution but mutates the same receiver.
+for kind, prefix, receiver in (
+    ("param", "read_and_push(items []str.Buf, n uint) uint uses alloc:\n", "items"),
+    ("self", "struct Holder:\n items []str.Buf\nHolder.read_and_push(n uint) uint uses alloc:\n", "self.items"),
+    ("array", 'read(n uint) uint uses alloc:\n rows = [str.buf_from("a")]\n', "rows"),
+    ("slice", 'read(n uint) uint uses alloc:\n rows = [str.buf_from("a")]\n items = rows[..]\n', "items"),
+    ("vector", 'import std/vec\nread(n uint) uint uses alloc:\n'
+               ' use rows = vec.new<str.Buf>()\n rows.push(str.buf_from("a"))\n', "rows"),
+):
+    for separate in (False, True):
+        setup = ' other = [str.buf_from("b")]\n' if separate else ""
+        read = "other" if separate else receiver
+        source = (f"import std/str\n{prefix}{setup} text = {read}[0].as_str()\n"
+                  f' {receiver}[0].push(f"{{n}}")\n text.len\n')
+        name = f"indexed_format_{kind}" + ("_separate" if separate else "")
+        INDEXED_VIEWS[name] = (source, [] if separate else [("E130", source.count("\n"), 2)])
+
 MATRIX_TERMS = ("temp_branch", "temp_recv", "receiver_format", "pending_receiver",
                 "projected_owner", "projected_temp")
 
