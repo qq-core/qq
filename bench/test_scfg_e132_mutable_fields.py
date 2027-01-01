@@ -46,6 +46,62 @@ probe(s *State) uses alloc:
     yield from increment_fields()
     yield from field_addresses()
     yield from interface_literals()
+    yield from interface_element_addresses()
+    yield from interface_tables()
+
+
+def interface_tables():
+    decl = """iface Step: bump()
+struct Cell: n uint
+Cell.bump(): n++
+struct Box: step Step
+pair(x,y Step):
+ x.bump()
+ y.bump()
+observe(x Step,y const *Cell):
+ x.bump()
+ _=y.n
+f(a,b Cell,i uint):
+"""
+    table = decl + " t Step[2]=[&b,&a]\n"
+    for label, index, conflict in (("same", "0", True), ("other", "1", False), ("unknown", "i", True)):
+        yield "interface_table_" + label, table + f" pair(t[0],t[{index}])\n", conflict
+        boxes = decl + " t=[Box{&b},Box{&a}]\n x=t[0].step\n"
+        copy = boxes + f" _=[x,t[{index}].step]\n"
+        yield "interface_table_field_" + label, copy, (4,) if conflict else False
+    for name, target, conflict in (("same", "b", True), ("other", "a", False)):
+        yield "interface_table_read_" + name, table + f" s=t\n observe(s[0],&{target})\n", conflict
+    changed = table + " p=&t[0]\n *p=&a\n pair(t[0],t[1])\n"
+    yield "interface_table_update", changed, True
+    view = table + " v=t[..]\n v[0]=&a\n pair(t[0],t[1])\n"
+    line = len(view.splitlines())
+    yield "interface_table_view", view, [("E122", line - 1, 2), ("E132", line, 2)]
+    reversed_table = table + " s Step[2]=[&a,&b]\n"
+    yield "interface_table_shared", reversed_table + " pair(t[0],s[1])\n", True
+    yield "interface_table_distinct", reversed_table + " pair(t[0],s[0])\n", False
+
+
+def interface_element_addresses():
+    decl = """iface Step: bump()
+struct Cell: n uint
+Cell.bump(): n++
+struct Row: a,b Cell
+observe(x Step,y const *Cell):
+ x.bump()
+ _=y.n
+f(i uint):
+ r Row[2]
+"""
+    for case, right, conflict in (
+        ("same", "&r[0].a", True), ("index", "&r[i].a", True),
+        ("row", "&r[1].a", False), ("field", "&r[0].b", False),
+    ):
+        call = f" observe(&r[0].a as Step,{right})\n"
+        yield "interface_element_" + case, decl + call, conflict
+        copy = f" x Step=&r[0].a\n y=x\n _=[y,{right} as Step]\n"
+        yield "interface_copy_" + case, decl + copy, (4,) if conflict else False
+    update = " x Step=&r[1].a\n if i==0: x=&r[0].a\n observe(x,&r[0].a)\n"
+    yield "interface_reassigned", decl + update, True
 
 
 def interface_literals():

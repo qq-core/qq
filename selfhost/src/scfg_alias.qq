@@ -193,7 +193,7 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
     // An index guard says nothing about other dependency keys.
     if guarded!=NO&&guarded==a.key&&guarded==b.key: continue
     if overlap_copy&&a.group==0&&b.group==1: continue
-   if a.slot&&b.slot&&scfg_alias_slot.distinct_slots(sm,cfg,st,a.expr,b.expr,a.key,b.key): continue
+   if scfg_alias_slot.distinct_slots(sm,cfg,st,a.expr,b.expr,a.key,b.key,a.slot,b.slot): continue
    if dynamic=proof {if _disjoint_slices(sm,fn_id,st,a.expr,b.expr,dynamic): continue}
    return a.group==0&&(a.direct||a.expr!=NO)
  none

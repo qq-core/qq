@@ -47,14 +47,17 @@ pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint,pointer b
  if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): return NO
  _binding(sm,cfg,id,local,pointer,window)
 
-_binding(sm *Sema,cfg const *Scfg,id,local uint,pointer,window bool) uint:
+_binding(sm *Sema,cfg const *Scfg,id,local uint,pointer,window bool,boxed bool=false) uint:
  ty=sm.einfo[id].ty
  indirect=pointer&&ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
+ table=boxed&&ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY
  id=NO
  for o in cfg.ops:
   if !window&&!indirect&&o.kind==SC_CALL&&root_key(cfg,o.place)==local: return NO
   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==local||root_key(cfg,o.place)==local): return NO
-  if indirect&&o.kind==SC_BORROW&&root_key(cfg,o.place)==local&&cfg.places[o.place].projection_n==0: return NO
+  // A borrowed slice can change a table without assigning to its local.
+  if (indirect||table)&&o.kind==SC_BORROW&&root_key(cfg,o.place)==local:
+   if table||cfg.places[o.place].projection_n==0: return NO
   if root_key(cfg,o.dst)!=local: continue
   dst=cfg.places[o.dst]
   if dst.projection_n!=0:
@@ -64,10 +67,19 @@ _binding(sm *Sema,cfg const *Scfg,id,local uint,pointer,window bool) uint:
   typed=o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0
   if !typed&&(o.kind!=SC_ASSIGN||o.subkind!=AO_SET)||id!=NO: return NO
   id=o.origin_expr
-  if id>=sm.einfo.len||((!window||typed)&&sm.einfo[id].ty!=ty): return NO
+  if id>=sm.einfo.len: return NO
+  if (!window||typed)&&sm.einfo[id].ty!=ty:
+   if !boxed||table||sm.einfo[id].iface_impl==NO||sm.ctx.exprs[id].kind!=EK_ADDROF: return NO
   // A typed view copies its descriptor from a slice or a named binding.
   if window&&typed&&!(sm.ctx.exprs[id].kind in EK_SLICE,EK_IDENT): return NO
  id
+
+// Only fields in an inline value can refine its root without loading a pointer.
+_inline_key(sm *Sema,fn_id,base uint,array bool) uint:
+ if array&&sm.tys[sm.einfo[base].ty].kind!=K_ARRAY: return NO
+ path=scfg_typed_path.typed_expr_place(sm,fn_id,base)
+ if path.local==NO||path.path.unknown||path.path.loads!=0||path.address: return NO
+ local_root_key(sm,fn_id,path.local)|path.path.key
 
 // An element address survives unchanged pointer copies and pure identity calls.
 _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses alloc:
@@ -96,10 +108,7 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
  if key_root_kind(key)==SC_ROOT_LOCAL:
-  // Only inline arrays have a fixed address throughout the local's lifetime.
-  path=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,base)
-  if sm.tys[ty].kind!=K_ARRAY||path.local==NO||path.path.unknown||path.path.loads!=0||path.address: return NO
-  if (local_root_key(sm,cfg.fn_id,path.local)|path.path.key)!=key: return NO
+  if _inline_key(sm,cfg.fn_id,base,true)!=key: return NO
  elif ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL||ident_key(sm,cfg.fn_id,base)!=key: return NO
  if scfg_table.inline_address(sm,id): id else: NO
 
@@ -147,8 +156,82 @@ _saved_field(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint,other scfg_tab
  x=scfg_table.indexed_slot(sm,pr.origin_expr)
  x.valid&&x.index==other.index&&sm.einfo[x.base].ty==sm.einfo[other.base].ty&&scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)==key
 
-pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey uint) bool uses alloc:
+_receiver_binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) uint:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return NO
+ local=ident_key(sm,cfg.fn_id,id)
+ if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): return NO
+ _binding(sm,cfg,id,local,false,false,boxed=true)
+
+// An array keeps the loans of all its entries. A literal index can select
+// one of them only while the table and each intermediate copy stay fixed.
+_table_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) uint:
+ ctx=sm.ctx
+ field=NO
+ if ctx.exprs[id].kind==EK_FIELD&&sm.einfo[id].rk==RK_FIELD:
+  field=sm.einfo[id].r2
+  id=ctx.exprs[id].a
+ if id>=sm.einfo.len: return NO
+ ex=ctx.exprs[id]
+ if ex.kind!=EK_INDEX||ex.flag||ex.a>=sm.einfo.len||ex.b>=ctx.exprs.len: return NO
+ ix=ctx.exprs[ex.b]
+ ty=sm.einfo[ex.a].ty
+ if ix.kind!=EK_INT||ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[id].ty: return NO
+ base=ex.a
+ for _..8:
+  base=_receiver_binding(sm,cfg,st,base)
+  if base>=ctx.exprs.len: return NO
+  if ctx.exprs[base].kind==EK_ARRAY: break
+ lit=ctx.exprs[base]
+ if lit.kind!=EK_ARRAY||lit.b!=sm.tys[ty].b||ix.ival>=lit.b: return NO
+ value=ctx.ids[lit.a+ix.ival]
+ if field==NO: return value
+ if value>=sm.einfo.len||sm.einfo[value].ty!=sm.einfo[id].ty: return NO
+ row=ctx.exprs[value]
+ if row.kind!=EK_STRUCT: return NO
+ for i..row.c:
+  lf=ctx.lfields[row.b+i]
+  if struct_field_idx(sm,sm.einfo[value].ty,lf,i)==field: return lf.val
+ NO
+
+// An interface conversion keeps the receiver address. Follow only unchanged
+// interface bindings and constant selections from unchanged arrays.
+_interface_address(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint,stored *bool) uint:
+ for _..8:
+  if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return NO
+  ty=sm.einfo[id].ty
+  if ty>=sm.tys.len||!sm.is_iface(ty): return NO
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_CAST: return ex.b
+  if ex.kind in EK_INDEX,EK_FIELD:
+   id=_table_receiver(sm,cfg,st,id)
+   *stored=true
+  else: id=_receiver_binding(sm,cfg,st,id)
+  if id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_ADDROF: return id
+ NO
+
+// Compare the selected receiver itself. Different table indices alone
+// cannot show whether two interface values share a receiver.
+_receiver_key(sm *Sema,fn_id,id uint,slot scfg_table.ScfgSlotRef) uint:
+ if !scfg_table.inline_address(sm,id): return NO
+ _inline_key(sm,fn_id,if slot.valid: slot.base else: sm.ctx.exprs[id].a,slot.valid)
+
+pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey uint,aslot,bslot bool) bool uses alloc:
+ stored=false
+ if !aslot||!bslot:
+  if !sm.drops.cutover||st.saturated||saturated_path(akey)||saturated_path(bkey): return false
+  if !aslot: a=_interface_address(sm,cfg,st,a,&stored)
+  if !bslot: b=_interface_address(sm,cfg,st,b,&stored)
+  if a==NO||b==NO: return false
  x=scfg_table.indexed_slot(sm,a);y=scfg_table.indexed_slot(sm,b)
+ if stored:
+  akey=_receiver_key(sm,cfg.fn_id,a,x)
+  bkey=_receiver_key(sm,cfg.fn_id,b,y)
+  if akey==NO||bkey==NO: return false
+  if !keys_overlap(akey,bkey): return true
+  if akey!=bkey||!x.valid||!y.valid: return false
+  return x.index!=y.index||scfg_table_path.disjoint_fields(sm,a,b,true)
+ if !aslot&&(key_root_kind(akey)!=SC_ROOT_LOCAL||!x.valid||_receiver_key(sm,cfg.fn_id,a,x)!=akey): return false
+ if !bslot&&(key_root_kind(bkey)!=SC_ROOT_LOCAL||!y.valid||_receiver_key(sm,cfg.fn_id,b,y)!=bkey): return false
  if x.valid&&!y.valid&&_saved_field(sm,cfg,st,b,x): y=x
  elif y.valid&&!x.valid&&_saved_field(sm,cfg,st,a,y): x=y
  saved=!x.valid||!y.valid
@@ -170,11 +253,11 @@ pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey ui
   if saved||st.saturated||!sm.drops.cutover||root!=key_root_only(other)||keys_overlap(key,other): return false
   if (akey!=key&&akey!=root)||(bkey!=other&&bkey!=root): return false
   return (sm.tys[sm.einfo[x.base].ty].kind==K_ARRAY&&sm.tys[sm.einfo[y.base].ty].kind==K_ARRAY&&
-   scfg_table.inline_address(sm,a)&&scfg_table.inline_address(sm,b))
+   (!aslot||scfg_table.inline_address(sm,a))&&(!bslot||scfg_table.inline_address(sm,b)))
  if x.index!=y.index: return true
  // Both direct addresses must name this element. Keep separate backing
  // dependencies and saved pointers on the ordinary conflict path.
  if saved||st.saturated||!sm.drops.cutover: return false
- if !scfg_table.inline_address(sm,a)||!scfg_table.inline_address(sm,b): return false
+ if (aslot&&!scfg_table.inline_address(sm,a))||(bslot&&!scfg_table.inline_address(sm,b)): return false
  if !_element_slot(sm,a,x.base,key,akey)||!_element_slot(sm,b,y.base,key,bkey): return false
  scfg_table_path.disjoint_fields(sm,a,b,true)
