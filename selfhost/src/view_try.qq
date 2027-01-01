@@ -9,7 +9,7 @@ import view_unpack
 import view_place
 
 // A selected import can be hidden by a type parameter or another declaration.
-_origin(use v *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool=false) str:
+_origin(use v const *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool=false) str:
  with tree
  sdk=slot==none
  if ns=="self"||sdk&&imports.len==0&&!facts.offline: return ""
@@ -39,7 +39,7 @@ _origin(use v *View,ns,name str,as_type bool=false,slot ?*uint=none,earlier bool
  if out=slot: *out=index
  if implicit: ns elif sdk: path[4..] else: path
 
-pkg call_module(use v *View,callee Expr,slot ?*uint=none,earlier bool=false) str:
+pkg call_module(use v const *View,callee Expr,slot ?*uint=none,earlier bool=false) str:
  with tree
  if callee.kind==EK_IDENT: return _origin(v,"",callee.s,slot=slot,earlier=earlier)
  if callee.kind==EK_FIELD:

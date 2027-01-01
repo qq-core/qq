@@ -66,6 +66,27 @@ unknown() uses alloc:
 `
 
 module.exports = function checkGoLoopCleanup(read, preview) {
+  const buffers = `import std/str as words
+_f() uses io alloc:
+ for _..2:
+  use a=words.to_lower("A")
+  use b=words.replace_all("x","x","y")
+  print_u(a.len+b.len)
+`
+  const direct = read(buffers, 3)
+  assert.ok(!direct.paused && !direct.mixed, direct.text)
+  assert.doesNotMatch(direct.text, /onBlockExit/)
+  assert.match(direct.text, /(qq_cleanup\w*) := a\.close[\s\S]+(qq_cleanup\w*) := b\.close[\s\S]+\2\(\)\s+\1\(\)/)
+  for (const source of [
+    buffers.replace('import std/str as words', 'import std/str.*').replaceAll('words.', ''),
+    buffers.replace('import std/str as words', '').replaceAll('words.', 'str.'),
+    buffers.replace('use a=', 'use words=').replace('a.len', 'words.len'),
+    buffers.replace('use b=words.replace_all("x","x","y")', 'use b=a.clone()')
+  ]) {
+    const fallback = read(source, 3)
+    assert.ok(!fallback.paused, fallback.text)
+    assert.match(fallback.text, /onBlockExit\(/)
+  }
   const row = (text, at) => text.slice(0, at).split('\n').length
   for (const eol of ['\n', '\r\n']) {
     const source = local.replaceAll('\n', eol)

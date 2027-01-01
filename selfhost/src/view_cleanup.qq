@@ -458,27 +458,34 @@ _shadows_namespace(ctx const *Ctx,start,count uint,ns str) bool:
   if st.kind==SK_UNPACK: for j..st.b: if strs[st.a+j]==ns: return true
  false
 
-// Resolve just these buffer constructors through an explicit std import.
-_go_buffer(use v *View,e Expr,start,count uint) bool:
+// Preflight runs before the loop body binds its locals. A prior statement
+// can already hide the imported name even when it is visible here.
+_go_buffer(use v *View,id,start,count uint) bool uses alloc:
+ e=tree.exprs[id]
  if e.kind!=EK_CALL||view_scope.implicit(v): return false
  callee=tree.exprs[e.a]
- if callee.kind!=EK_FIELD||!(callee.s in "buf_new","buf_from","buf_with_cap","repeat"): return false
- ns=tree.exprs[callee.a]
- if ns.kind!=EK_IDENT||view_names.std_module(v,ns.s,callee.s,explicit_only=true)!="str": return false
- !_shadows_namespace(tree,start,count,ns.s)
+ slot=NO
+ if callee.kind!=EK_FIELD||view_try.call_module(v,callee,&slot)!="std/str"||slot==NO: return false
+ if _shadows_namespace(tree,start,count,tree.exprs[callee.a].s): return false
+ if facts.offline:
+  mod,owner=view_sdk.receiver(view_sdk.factory("str",callee.s))
+  return mod=="str"&&owner=="Buf"
+ if facts.buffers.has(id): return true
+ sdk_lengths|=view_length.BUFFER
+ facts.buffer_calls.push(id)
+ false
 
 // Only direct registrations may be called at the end of the iteration.
-pkg go_loop_body(use v *View,start,count uint) bool:
+pkg go_loop_body(use v *View,start,count uint) bool uses alloc:
  if count==0: return false
- with tree
- first=stmts[ids[start]]
+ first=tree.stmts[tree.ids[start]]
  if !(first.kind in SK_DEFER,SK_USE)||!view_trust.cleanup_scope(tree,start,count): return false
  registered=false
+ ready=true
  for i..count:
-  st=stmts[ids[start+i]]
+  st=tree.stmts[tree.ids[start+i]]
   if st.kind==SK_DEFER: registered=true
   elif st.kind==SK_USE&&!view_lit.constant(tree,st.a):
-   e=exprs[st.a]
-   if !_go_loop_resource(v,e)&&!_go_buffer(v,e,start,i): return false
+   if !_go_loop_resource(v,tree.exprs[st.a])&&!_go_buffer(v,st.a,start,i): ready=false
    registered=true
- registered
+ registered&&ready

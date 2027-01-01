@@ -37,6 +37,18 @@ _sdk_layout(root const *Ctx,calls const []view_length.Target,sdk uint,data *Fact
  if text&&!_layout(&ctx,root,calls,view_length.BUFFER,data,go): return false
  !vector||_layout(&ctx,root,calls,view_length.VECTOR,data,go,count)
 
+// A text length can belong to either str or Buf. Only a direct Buf
+// result can register a buffer close at the end of a Go iteration.
+pkg buffers(ctx,root const *Ctx,mi uint,data *Facts) uses alloc:
+ if mi>=ctx.mods.len||data.buffer_calls.len==0: return
+ m=ctx.mods[mi]
+ if !m.is_std||ctx.files[m.file].sdk_name!="std/str.qq": return
+ for i..data.buffer_calls.len:
+  id=data.buffer_calls[i]
+  index=view_import_result.signature(ctx,root,"",root.exprs[id],false,mi=mi) else continue
+  ty=ctx.fndecls[index].ret
+  if ty<ctx.tys.len&&ctx.tys[ty].kind==TE_NAMED&&ctx.tys[ty].s=="Buf": data.buffers.set(id,1)
+
 _layout(ctx,root const *Ctx,calls const []view_length.Target,source uint,data *Facts,go bool,
  mi uint=1) bool uses alloc mem:
  vector=source==view_length.VECTOR
@@ -44,6 +56,7 @@ _layout(ctx,root const *Ctx,calls const []view_length.Target,source uint,data *F
  // Only the two canonical SDK paths keep their prelude keys after a module name collision.
  if !m.is_std||ctx.files[m.file].sdk_name!=(if vector: "std/vec.qq" else: "std/str.qq"): return false
  name=if vector: "Vec" else: "Buf"
+ if !vector: buffers(ctx,root,mi,data)
  for target in calls if target.source==source:
   if target.factory!=0:
    // The factory returned a qualified SDK record. Resolve its method here,

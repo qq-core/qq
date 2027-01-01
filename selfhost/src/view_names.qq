@@ -279,7 +279,7 @@ parameter(use v *View,call Expr,index uint) uint:
   for j..index: if cargs[call.d+j].has_name: return NO
  params[f.par_s+index].ty
 
-pkg hides_module(use v *View,symbol str,explicit_only,called bool,as_type bool=false,earlier bool=false) bool:
+pkg hides_module(use v const *View,symbol str,explicit_only,called bool,as_type bool=false,earlier bool=false) bool:
  if !as_type:
   if v.field(symbol,called): return true
   if v.known(symbol)&&(!earlier||receiver.len>0||alias_input(v,Expr{s=symbol},true)!=none): return true

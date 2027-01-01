@@ -148,6 +148,19 @@ EXPECTED = {
 }
 
 
+def go_loop_buffers(run, root, failures):
+    sdk = root / "loop-sdk"
+    sdk.mkdir()
+    (sdk / "str.qq").write_text("struct Token: len uint\nToken.close(): return\nbuf_from(s str) Token: Token{s.len}\n")
+    for name, selected in (("to_upper", None), ("buf_from", sdk)):
+        source = f'import std/str as s\n_f() uses io alloc:\n for _..2:\n  use b=s.{name}("ab")\n  print_u(b.len)\n'
+        (root / "buffers.qq").write_text(source, encoding="utf-8")
+        run("check", "--no-cache", "buffers.qq", sdk=selected)
+        output = run("view", "--style", "go", "buffers.qq", sdk=selected)
+        if (" := b.close" in output) != (selected is None) or ("onBlockExit(" in output) != (selected is not None):
+            failures.append(f"Go loop cleanup for {name}\n{output}")
+
+
 def check(qq, root):
     def run(*args, sdk=None, cwd=root):
         options = {} if sdk is None else {"env": dict(os.environ, QQ_STD=str(sdk))}
@@ -270,6 +283,7 @@ guard(x ?Span) uint:
 
     (root / "implicit.qq").write_text(CALLER, encoding="utf-8")
     failures = []
+    go_loop_buffers(run, root, failures)
     for file in ("local.qq", "caller.qq", "implicit.qq"):
         report = json.loads(run("check", "--no-cache", "--json", file))
         if report.get("ok") is not True:

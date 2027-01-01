@@ -3,7 +3,7 @@ import ast.*
 import view_expr.*
 
 // An inferred type can belong to a different declaration with its own parameters.
-pkg parameter_at(use v *View,name str) bool: parameter_in(tree,&idx,name)
+pkg parameter_at(use v const *View,name str) bool: parameter_in(tree,&idx,name)
 
 pkg parameter_in(ctx const *Ctx,idx const *sigs.LineIdx,name str) bool:
  with ctx

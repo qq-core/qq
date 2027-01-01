@@ -110,7 +110,8 @@ pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Reque
  // Inferred callback arguments and guards can need checking even in a single file.
  if root.mods.len==0: return false
  if retry.sdk!=0&&!retry.lengths&&!retry.other&&!retry.guards:
-  if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO): return data.selectors.len>0
+  if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO):
+   return data.selectors.len>0||data.buffers.len>0
  if (!retry.lengths&&retry.sdk==0&&(lang==GO||retry.guards)&&
   view_import_result.single(root,lang,data,retry.guards)): return true
  data.calls.clear()
@@ -120,7 +121,14 @@ pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Reque
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  if !_open(&ctx,root.files[0].path,root.files[0].src): return false
- return _check(&ctx,root,lang,data,retry)
+ if data.buffer_calls.len>0:
+  m=ctx.mods[0]
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   imp=ctx.imports[i]
+   if imp.path=="std/str":
+    view_length_sdk.buffers(&ctx,root,imp.target,data)
+    break
+ _check(&ctx,root,lang,data,retry)||data.buffers.len>0
 
 _open(ctx *Ctx,path,src str) bool uses io alloc mem:
  files=vec.filled<str>(1,path)
