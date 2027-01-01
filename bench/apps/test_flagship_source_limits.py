@@ -18,6 +18,12 @@ SAFETY = (
 )
 
 
+def check_rg(args, **_):
+    if args[1] == "map":
+        return SimpleNamespace(stdout='{"mods":[{"m":"search"},{"m":"ignore"},{"m":"ignore_class"}]}')
+    return SimpleNamespace(stdout=SAFETY)
+
+
 class SourceLimitsTest(TestCase):
     def test_accepts_limits_and_rejects_wide_secondary_module(self):
         with TemporaryDirectory() as tmp:
@@ -28,7 +34,7 @@ class SourceLimitsTest(TestCase):
             limit = "// " + "a" * 117
             for path in helpers:
                 path.write_text(limit + "\n")
-            with patch.object(flagship, "run", return_value=SimpleNamespace(stdout=SAFETY)) as run:
+            with patch.object(flagship, "run", side_effect=check_rg) as run:
                 flagship.check_qq(Path("qq"), search)
                 run.reset_mock()
                 for path in helpers:
@@ -39,11 +45,17 @@ class SourceLimitsTest(TestCase):
                         path.write_text(limit + "\n")
                 run.assert_not_called()
 
+    def test_rejects_an_import_missing_from_the_registered_sources(self):
+        with (patch.dict(flagship.APPS, rg=("search.qq", "ignore.qq")),
+              patch.object(flagship, "run", side_effect=check_rg),
+              self.assertRaisesRegex(ValueError, "qq map found .*ignore_class")):
+            flagship.check_qq(Path("qq"), flagship.HERE / "rg" / "search.qq")
+
     def test_rejects_overlong_primary_module(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "gzip.qq"
             source.write_text("// example\n" * 501)
-            with patch.object(flagship, "run", return_value=SimpleNamespace(stdout=SAFETY)) as run:
+            with patch.object(flagship, "run", side_effect=check_rg) as run:
                 with self.assertRaisesRegex(ValueError, "gzip.qq has 501 lines"):
                     flagship.check_qq(Path("qq"), source)
                 run.assert_not_called()
@@ -85,6 +97,6 @@ class SourceLimitsTest(TestCase):
             argv = ["flagship.py", "--qq", str(qq), "rg", "--safety-cfg-cutover", "--compare"]
             with (patch.object(flagship, "ROOT", root), patch.object(flagship, "HERE", root),
                   patch.object(sys, "argv", argv),
-                  patch.object(flagship, "run", return_value=SimpleNamespace(stdout=SAFETY)),
+                  patch.object(flagship, "run", side_effect=check_rg),
                   patch.object(flagship.subprocess, "call", side_effect=launch), redirect_stdout(StringIO())):
                 self.assertEqual(flagship.main(), 0)

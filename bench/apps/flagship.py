@@ -24,7 +24,8 @@ if __name__ == "__main__":
 from agent_cost.compare_langs import tokenize_batch
 from direct_host import unique_fields
 from measure import run
-from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
+from apps.release import (GO_BUILD_OVERRIDES, MAX_SOURCE_LINES, check_release_modules, check_release_receipt,
+                          check_source_limits)
 
 ROOT = HERE.parents[1]
 APPS = {
@@ -33,8 +34,6 @@ APPS = {
     "hash": ("hash.qq",), "data": ("data.qq",),
 }
 QQ_PROGRAMS = ("qq",)
-MAX_SOURCE_LINES = 500
-MAX_SOURCE_COLUMNS = 120
 SAFETY_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern",
                  "ownership_errors", "possible_leaks", "disproved")
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
@@ -134,16 +133,6 @@ def median_iqr_ms(samples):
     # Keep quarter-nanosecond interpolation exact until the final display conversion.
     q1, median, q3 = quantiles((Decimal(s["ns"]) for s in samples), method="inclusive")
     return median / 1_000_000, (q3 - q1) / 1_000_000
-
-
-def _check_source_limits(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if len(lines) > MAX_SOURCE_LINES:
-        raise ValueError(f"{path} has {len(lines)} lines. The limit is {MAX_SOURCE_LINES}.")
-    for number, line in enumerate(lines, 1):
-        columns = len(line.expandtabs(8))
-        if columns > MAX_SOURCE_COLUMNS:
-            raise ValueError(f"{path} line {number} has {columns} columns. The limit is {MAX_SOURCE_COLUMNS}.")
 
 
 def source_sizes(qq, here, files, shared_tests):
@@ -302,8 +291,10 @@ def check_qq(qq, source, *, cutover=False, env=None, compare_env=None):
     names = APPS.get(source.parent.name, ())
     sources = [source.with_name(name) for name in names] if names and names[0] == source.name else [source]
     for path in sources:
-        _check_source_limits(path)
+        check_source_limits(path)
     run([qq, "fmt", "--check", *sources], cwd=ROOT, env=child)
+    graph = run([qq, "map", "--summary", "--no-std", "--json", *sources], cwd=ROOT, env=child)
+    check_release_modules(sources, parse_build_json(graph.stdout))
     args = [qq, "check", "--dead", "--warn-leaks"]
     for path in sources:
         run([*args, path], cwd=ROOT, env=child)
