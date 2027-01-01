@@ -1,4 +1,4 @@
-/// Form a word operation from one extended input and one field read.
+/// Read incoming integers at the width required by each operation.
 import ast: NO
 import mir2/ir
 import mir2/types
@@ -24,7 +24,7 @@ _extend(a *Asm,ty byte,dst,src uint) bool uses alloc:
 
 // Only names and the two operands may precede the operation. No store
 // can move ahead of its load, even through another formal.
-_first(m const *ir.Mir) ?Fold uses alloc:
+pkg first(m const *ir.Mir) ?Fold uses alloc:
  b=m.blocks[0]
  if m.blocks.len!=1||b.params==0: return none
  field=NO
@@ -67,11 +67,16 @@ _first(m const *ir.Mir) ?Fold uses alloc:
   return Fold{=root =field site=i =op}
  none
 
-pkg prepare(a *Asm,m const *ir.Mir,inputs const []uint) ?Fold uses alloc:
- fold=_first(m) else: empty()
+// A comparison or store at the argument width ignores the upper bits.
+// A wider read on any path needs the extension at entry. Prepending it
+// after selection keeps every relative branch displacement unchanged.
+pkg extend(a *Asm,m const *ir.Mir,inputs const []uint,wide uint) bool uses alloc:
+ if wide==0: return true
+ use body=a.code.take()
  for i..m.blocks[0].params:
-  if i!=fold.root&&!_extend(a,m.code[i].ty,inputs[i],inputs[i]): return none
- fold
+  if wide&(1<<i)!=0&&!_extend(a,m.code[i].ty,inputs[i],inputs[i]): return false
+ a.code.push(body.as_str())
+ !a.overflow
 
 pkg Fold.emit(a *Asm,ty byte,src,dst,base,disp uint) bool uses alloc:
  if !_extend(a,ty,dst,src): return false
@@ -79,3 +84,28 @@ pkg Fold.emit(a *Asm,ty byte,src,dst,base,disp uint) bool uses alloc:
  x=XInsn{kind=XI_RMW r1=(base|128) as byte r2=(dst<<4) as byte sz=(op<<2)|3 aux=disp as int}
  x64_rmw.rmw_emit(&a.code,&x)
  !a.overflow
+
+// A register or a field can compare at its declared width. CMP sign
+// extends a short immediate even for unsigned conditions. A register
+// byte in SIL or DIL needs a REX prefix even without high registers.
+pkg literal_cmp(a *Asm,base,width,bits uint,disp uint=NO) uses alloc:
+ reg=disp==NO
+ zero=reg&&bits==0
+ if width==2: a.u8(0x66)
+ if reg&&width==1&&base>=4&&base<8: a.u8(0x40)
+ else: x64_fp.xrex(a,width==8,if zero: base else: 7,0,base)
+ if zero:
+  a.u8(if width==1: 0x84 else: 0x85)
+  x64_fp.xmodrm(a,3,base,base)
+  return
+ n=64-width*8
+ value=((bits<<n) as int)>>n
+ short=value>=0-128&&value<=127
+ a.u8(if width==1: 0x80 elif short: 0x83 else: 0x81)
+ if reg: x64_fp.xmodrm(a,3,7,base)
+ else: x64_fp.xmem(a,7,base,disp as int)
+ if short: a.u8(bits)
+ elif width==2:
+  a.u8(bits)
+  a.u8(bits>>8)
+ else: a.u32(bits)

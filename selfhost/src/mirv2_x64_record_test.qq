@@ -242,16 +242,17 @@ main() uses io:
  print_u(f(-32768,&r,0xffffffff))
  print_u(r.y)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="update.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==1)
-  code=out.data.as_str()
-  assert(str.contains(code,"\x89\xd2\x48\x0f\xbf\xc7\x48\x03\x46\x10"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ _check_code(src,"\x89\xd2\x48\x0f\xbf\xc7\x48\x03\x46\x10")
+
+test "MirV2 widens a signed input used again after two narrow comparisons":
+ src=r#"struct Row: hi,lo i8,w int
+inside(p const *Row,k i8) bool: k<p.hi&&p.lo<k&&(k as int)<p.w
+main() uses io:
+ row=Row{hi=0 lo=-2 w=0}
+ f fn(const *Row,i8) bool=inside
+ print_u(f(&row,(arg(1).len-2) as i8) as uint)
+"#
+ _check_code(src,"\x40\x3a\x37\x7d\x0a\x40\x38\x77\x01\x7d\x04\x48\x3b\x77\x08",once="\x48\x0f\xbe\xf6")
 
 test "MirV2 reuses the stored word only for the next read of the same record field":
  src=r#"struct Row: prefix uint[2],x,y uint
@@ -359,12 +360,12 @@ main() uses io:
  _check_code(src,expected.as_str())
 
 test "MirV2 compares scalar parameters and full word constants against record fields":
- src=r#"struct Row: prefix uint[2],x,y,z uint
-same(p const *Row,n uint) bool: p.x==n&&p.y==0xffffffff&&p.z==n
+ src=r#"struct Row: prefix uint[2],x,y,z uint,k i8
+same(p const *Row,k i8,n,v uint) bool: k!=0&&k!=2&&p.x==n&&p.y==0xffffffff&&p.k<k&&v==0xffffffff&&p.z==n
 main() uses io:
- p=Row{x=arg(1).len y=arg(2).len z=arg(3).len}
- f fn(const *Row,uint) bool=same
- print_u(f(&p,arg(4).len) as uint)
+ p=Row{x=arg(1).len y=(arg(2).len-1)&0xffffffff z=arg(3).len k=arg(5).len as i8}
+ f fn(const *Row,i8,uint,uint) bool=same
+ print_u(f(&p,arg(6).len as i8,arg(4).len,(arg(7).len-1)&0xffffffff) as uint)
 "#
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="same.qq" =src})
@@ -374,9 +375,11 @@ main() uses io:
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
   assert(out.ok&&count==1)
   code=out.data.as_str()
-  assert(str.contains(code,"\x48\x39\x77\x10\x75"))
-  assert(str.contains(code,"\x48\x39\x77\x20\x0f\x94"))
-  assert(!str.contains(code,"\x48\x83\x7f\x18\xff"))
+  assert(str.contains(code,"\x40\x84\xf6\x74")&&str.contains(code,"\x40\x80\xfe\x02\x74"))
+  assert(str.contains(code,"\x48\x39\x57\x10\x75")&&str.contains(code,"\x40\x38\x77\x28\x7d\x05\x48\x39\xc1"))
+  assert(str.contains(code,"\x74\x03\x31\xc0\xc3\x48\x39\x57\x20\x0f\x94"))
+  assert(str.count(code,"\xb8\xff\xff\xff\xff")==1)
+  assert(!str.contains(code,"\x48\x83\x7f\x18\xff")&&!str.contains(code,"\x48\x0f\xbe\xf6\x40\x84\xf6"))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
 
 test "MirV2 retains a wide literal across direct record tests on one path":
@@ -387,17 +390,7 @@ main() uses io:
  f fn(const *Row) bool=same
  print_u(f(&p) as uint)
 "#
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="wide.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- for release in [false,true]:
-  count=0
-  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
-  assert(out.ok&&count==1)
-  code=out.data.as_str()
-  assert(str.count(code,"\x41\xba\xff\xff\xff\xff")==1)
-  assert(str.contains(code,"\x4c\x39\x57\x20\x0f\x94"))
-  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+ _check_code(src,"\x48\x39\x47\x20\x0f\x94",once="\xb8\xff\xff\xff\xff")
 
 test "MirV2 short edges share the unsigned condition with a final Boolean field":
  src=r#"struct Row: prefix uint[2],x,y uint,a,b,c bool
@@ -487,7 +480,7 @@ main() uses io:
  expect="\x75\x06\xb8\x01\x00\x00\x00\xc3\x48\x8b\x87\x80\x00\x00\x00\x48\x3b\x86\x80\x00\x00\x00\x0f\x85"
  _check_code(src.as_str(),expect)
 
-_check_code(src,expected str) uses alloc mem io:
+_check_code(src,expected str,once str="") uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="order.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -496,5 +489,6 @@ _check_code(src,expected str) uses alloc mem io:
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
   assert(out.ok&&count==1)
   code=out.data.as_str()
+  if once.len!=0: assert(str.count(code,once)==1)
   assert(str.contains(code,expected))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)

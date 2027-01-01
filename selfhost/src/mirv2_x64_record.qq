@@ -112,13 +112,25 @@ _input(m const *ir.Mir,v ir.Inst) uint:
  if source.op!=ir.LOAD||m.code[source.x].op!=ir.PLACE_ROOT: return NO
  m.places[m.code[source.x].x].root
 
+// A 16-bit TEST on R8 or R9 needs both a size and a register prefix.
+// Keep the shorter word test when another use may need the extension.
+Records._immediate(m const *ir.Mir,v ir.Inst) bool:
+ rhs=m.code[v.y]
+ lhs=m.code[v.x]
+ if rhs.op!=ir.LIT||!types.integer(lhs.ty)||_width(lhs.ty)==8: return false
+ root=_input(m,lhs)
+ if root==NO: return false
+ rhs.x!=0||_width(lhs.ty)!=2||inputs[root]<8
+
 // A literal used only as a shift count or right immediate needs no move.
 // A narrow signed load and a literal of the same type extend identically.
-Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,id,site uint) ?uint uses alloc:
+Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,branch *Branch,id,site uint,
+ width uint=8) ?uint uses alloc:
  v=m.code[id]
- if id<m.blocks[0].params: return inputs[id]
- root=_input(m,v)
- if root!=NO: return inputs[root]
+ root=if id<m.blocks[0].params: id else: _input(m,v)
+ if root!=NO:
+  if width>_width(m.code[root].ty): branch.wide|=1<<root
+  return inputs[root]
  reg=_reg(plan,id,site) else: return none
  if v.op==ir.LIT:
   n=64-types.width(v.ty)
@@ -126,7 +138,7 @@ Records._read(a *Asm,m const *ir.Mir,plan const *regalloc.Plan,id,site uint) ?ui
   a.mov_ri64(reg,bits)
  reg
 
-struct Branch: cc,finish,reg,bits uint,tested ?Address
+struct Branch: cc,finish,reg,bits,wide uint,tested ?Address
 
 _same(a,b Address) bool: a.base==b.base&&a.disp==b.disp&&a.ty==b.ty
 
@@ -142,79 +154,42 @@ Records._reload(sm *Sema,fid uint,m const *ir.Mir,places []Address,b ir.Block,te
   places[id]=address(sm,fid,m,p,places) else: return false
  _same(places[v.x],tested)
 
-// Consume the last field load directly. Under a cast to uint, both sign and
-// zero extension preserve unsigned order on the field bits. The literal
-// must have the same extension. A parameter needs its entry binding.
-_field_test(m const *ir.Mir,b ir.Block) uint:
- id=b.term.value
- v=m.code[id]
- if v.op==ir.LOAD: return id
- if v.y+1!=id: return b.end
- rhs=m.code[v.y]
- if rhs.op==ir.LOAD:
-  if rhs.x+1!=v.y||v.x+1!=rhs.x||m.code[rhs.x].op!=ir.PLACE_ROOT: return b.end
- elif rhs.op!=ir.LIT||v.x+1!=v.y: return b.end
- x=v.x
- extend=m.code[x]
- if extend.op==ir.INT_CAST:
-  if extend.ty!=types.U64||extend.x+1!=x: return b.end
-  x=extend.x
- load=m.code[x]
- if x<b.first||load.op!=ir.LOAD||m.code[load.x].op!=ir.PLACE_FIELD: return b.end
- if rhs.op==ir.LIT&&types.integer(load.ty)&&types.width(load.ty)<64:
-  if x==v.x||types.integer_key(load.ty,rhs.x)!=none: return x
- if x!=v.x: return b.end
- // A return arm may still use the compared value in RAX.
- if b.first==0&&b.term.kind==ir.BRANCH&&load.ty==m.result&&b.term.yes.count==0&&b.term.no.count==0: return b.end
- if load.ty==types.BOOL&&rhs.op==ir.LIT&&rhs.x<=1: return x
- if load.ty in types.U64,types.I64: return x
- b.end
-
-_mem_cmp(a *Asm,addr Address,operand uint,sz byte) uses alloc:
- cmp=XInsn{kind=XI_CMP_M r1=addr.base as byte r2=operand as byte =sz aux=addr.disp as int}
- xinsn_emit(&a.code,&cmp,0)
-
-// CMP extends its short immediate to the operand width. Check that
-// extension at the field width even for an unsigned comparison.
-_literal_cmp(a *Asm,addr Address,width,bits uint) uses alloc:
- if width==1:
-  _mem_cmp(a,addr,bits,3)
-  return
- n=64-width*8
- value=((bits<<n) as int)>>n
- short=value>=0-128&&value<=127
- if width==2: a.u8(0x66)
- x64_fp.xrex(a,width==8,7,0,addr.base)
- a.u8(if short: 0x83 else: 0x81)
- x64_fp.xmem(a,7,addr.base,addr.disp as int)
- if short: a.u8(bits)
- elif width==2:
-  a.u8(bits)
-  a.u8(bits>>8)
- else: a.u32(bits)
+// A fallthrough may already hold the word. Otherwise the folded
+// field or incoming argument leaves a register free for a shorter move.
+Branch._literal(a *Asm,plan const *regalloc.Plan,v ir.Inst,id,value,held uint) ?uint uses alloc:
+ if held!=NO&&bits==value: return held
+ y=_reg(plan,v.y,id) else: return none
+ if y>=8&&value<=0xffffffff:
+  if x=_reg(plan,v.x,id):
+   if x<8: y=x
+ a.mov_ri64(y,value)
+ bits=value
+ y
 
 // Both operands have the same checked type. Comparing at the field
 // width preserves signed and unsigned conditions without a second load.
-_cmp_field(a *Asm,addr Address,reg,width uint) uses alloc:
+_cmp_field(a *Asm,addr Address,reg,width uint,field_first bool) uses alloc:
  if width==2: a.u8(0x66)
  if width==1&&reg>=4&&reg<8&&addr.base<8: a.u8(0x40)
  else: x64_fp.xrex(a,width==8,reg,0,addr.base)
- a.u8(if width==1: 0x3a else: 0x3b)
+ // The direction bit selects the left operand without changing the condition.
+ op=if field_first: 0x38 else: 0x3a
+ a.u8(if width==1: op else: op+1)
  x64_fp.xmem(a,reg,addr.base,addr.disp as int)
 
 Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,b ir.Block,branch *Branch) bool uses alloc:
  fold=mirv2_x64_record_inputs.empty()
  if b.first==0:
-  fold=mirv2_x64_record_inputs.prepare(a,m,inputs[..]) else: return false
+  if f=mirv2_x64_record_inputs.first(m): fold=f
  cc=mirv2_x64_record_flow.condition(m,b,branch.cc)
- field_test=if cc!=NO: _field_test(m,b) else: b.end
+ field_test=if cc!=NO: mirv2_x64_record_flow.field_test(m,b) else: b.end
  members=0
  if cc==CC_B&&m.code[b.term.value].op==ir.BIT_OR:
   key,bits=mirv2_x64_record_flow.members(m,b,fold.field) else: return false
   field_test=key+1
   members=bits
- // Only a fallthrough between direct field tests can retain a literal.
+ // Only a fallthrough between direct comparisons can retain a literal.
  // Any emitted prefix may have reused its register.
  start=a.pos()
  held=branch.reg
@@ -248,49 +223,55 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     store=XInsn{kind=XI_STORE_I r1=addr.base as byte r2=value.x as byte sz=1 aux=addr.disp as int}
     xinsn_emit(&a.code,&store,0)
     continue
-   src=_read(a,m,plan,v.y,id) else: return false
+   src=_read(a,m,plan,branch,v.y,id,_width(ty)) else: return false
    a.store(addr.base,addr.disp as int,src,_width(ty))
    if ty in types.U64,types.I64:
     stored=v.x
     saved=src
    continue
   if cc!=NO&&id+1==b.end:
+   if a.pos()!=start: held=NO
    if members!=0:
     // The key and first literal are both live at the first equality.
     x=_reg(plan,field_test-1,field_test+1) else: return false
     y=_reg(plan,field_test,field_test+1) else: return false
     if !mirv2_x64_record_flow.test_set(a,x,y,members): return false
    elif field_test==id:
-    _mem_cmp(a,places[v.x],0,3)
+    addr=places[v.x]
+    mirv2_x64_record_inputs.literal_cmp(a,addr.base,1,0,addr.disp)
    elif field_test<b.end:
     rhs=m.code[v.y]
     load=m.code[field_test]
     addr=places[load.x]
-    if a.pos()!=start: held=NO
     if rhs.op==ir.LOAD:
-     y=_read(a,m,plan,v.y,id) else: return false
-     _mem_cmp(a,addr,y,0)
+     width=_width(load.ty)
+     y=_read(a,m,plan,branch,v.y,id,width) else: return false
+     _cmp_field(a,addr,y,width,true)
     elif _width(load.ty)==8&&!x64_opt.fits_i32(rhs.x):
-     y=_reg(plan,v.y,id) else: return false
-     if held!=y||branch.bits!=rhs.x: a.mov_ri64(y,rhs.x)
-     held=y
-     branch.bits=rhs.x
-     _mem_cmp(a,addr,y,0)
-    else: _literal_cmp(a,addr,_width(load.ty),rhs.x)
+     held=branch._literal(a,plan,v,id,rhs.x,held) else: return false
+     _cmp_field(a,addr,held,8,true)
+    else: mirv2_x64_record_inputs.literal_cmp(a,addr.base,_width(load.ty),rhs.x,addr.disp)
     if b.term.kind==ir.BRANCH: branch.reg=held
    else:
     ty=m.code[v.x].ty
     if !types.integer_or_bool(ty): return false
     rhs=m.code[v.y]
-    x=_read(a,m,plan,v.x,id) else: return false
+    literal=_immediate(m,v)
+    width=if rhs_field!=none||literal: _width(ty) else: 8
+    x=_read(a,m,plan,branch,v.x,id,width) else: return false
     if x==RAX&&ty==m.result&&rhs.op==ir.LIT&&v.x+2==id&&v.y+1==id&&m.code[v.x].op==ir.LOAD:
      branch.tested=places[m.code[v.x].x]
     if addr=rhs_field:
-     _cmp_field(a,addr,x,_width(ty))
+     _cmp_field(a,addr,x,width,false)
+    elif literal: mirv2_x64_record_inputs.literal_cmp(a,x,width,rhs.x)
     elif rhs.op==ir.LIT&&rhs.x==0: a.test_(x,x)
     elif rhs.op==ir.LIT&&mirv2_native_ssa.word_type(ty)&&x64_opt.fits_i32(rhs.x): a.cmp_i(x,rhs.x as int)
+    elif rhs.op==ir.LIT&&ty in types.I64,types.U64&&_input(m,m.code[v.x])!=NO:
+     y=branch._literal(a,plan,v,id,rhs.x,held) else: return false
+     if b.term.kind==ir.BRANCH: branch.reg=y
+     a.cmp(x,y)
     else:
-     y=_read(a,m,plan,v.y,id) else: return false
+     y=_read(a,m,plan,branch,v.y,id) else: return false
      a.cmp(x,y)
    if b.term.kind==ir.RET:
     branch.finish=a.pos()
@@ -331,7 +312,7 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
    continue
   if !mirv2_native_ssa.word_type(v.ty): return false
   if !(v.op in ir.INT_CAST,ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR): return false
-  x=_read(a,m,plan,v.x,id) else: return false
+  x=_read(a,m,plan,branch,v.x,id) else: return false
   if v.op==ir.INT_CAST:
    if v.ty==types.BOOL: return false
    a.mov_rr(dst,x)
@@ -346,17 +327,17 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
    rhs=m.code[v.y]
    y=NO
    if rhs.op!=ir.LIT||!x64_opt.fits_i32(rhs.x):
-    y=_read(a,m,plan,v.y,id) else: return false
+    y=_read(a,m,plan,branch,v.y,id) else: return false
    if !mirv2_x64_emit.arithmetic(a,v.op,dst,x,y,rhs.x as int): return false
  if b.term.kind==ir.BRANCH:
   if cc==NO:
-   x=_read(a,m,plan,b.term.value,b.end) else: return false
+   x=_read(a,m,plan,branch,b.term.value,b.end) else: return false
    a.test_(x,x)
    cc=CC_NE
   branch.cc=cc
   return !a.overflow
  if m.result!=types.VOID:
-  out=_read(a,m,plan,b.term.value,b.end) else: return false
+  out=_read(a,m,plan,branch,b.term.value,b.end) else: return false
   a.mov_rr(RAX,out)
  a.ret_()
  !a.overflow
@@ -401,7 +382,7 @@ Records._order(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
   if !mirv2_x64_record_flow.finish_guard(a,marks[guards],taken): return false
  !a.overflow
 
-Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
+Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm,branch *Branch) bool uses alloc:
  mask=_bank(table.entries[fid].params.count)
  file=regalloc.RegisterFile{gp=regalloc.Bank{regs=mask}}
  use plan=regalloc.scalar_homes(m,file,&layouts) else: return false
@@ -412,15 +393,14 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
   for id in m.blocks[0].params..m.code.len:
    if plan.home_at(id,id).kind==.stack: return false
  use places=vec.filled(m.code.len,Address{})
- branch=Branch{reg=NO}
- if !_block(sm,fid,m,a,&plan,places[..],m.blocks[0],&branch): return false
+ if !_block(sm,fid,m,a,&plan,places[..],m.blocks[0],branch): return false
  if m.blocks.len==1: return true
  // Only the taken arm may read or write its fields.
  t=m.blocks[0].term
  if t.yes.count!=0||t.no.count!=0:
-  return _chain(sm,fid,m,a,&plan,places[..],&branch)
+  return _chain(sm,fid,m,a,&plan,places[..],branch)
  mask_order=mirv2_x64_record_flow.ordering(m)
- if mask_order!=0: return _order(sm,fid,m,a,&plan,places[..],&branch,mask_order)
+ if mask_order!=0: return _order(sm,fid,m,a,&plan,places[..],branch,mask_order)
  if m.blocks.len>4: return false
  branch.reg=NO
  yes=mirv2_x64_record_flow.arm(m,t.yes.target) else: return false
@@ -431,16 +411,16 @@ Records.emit(sm *Sema,fid uint,m const *ir.Mir,a *Asm) bool uses alloc:
   if _reload(sm,fid,m,places[..],yes,tested):
    a.jcc_rel8(branch.cc^1,1)
    a.ret_()
-   return !a.overflow&&_block(sm,fid,m,a,&plan,places[..],no,&branch)
+   return !a.overflow&&_block(sm,fid,m,a,&plan,places[..],no,branch)
   shared=_reload(sm,fid,m,places[..],no,tested)
  a.jcc_rel8(branch.cc^1,0)
  if a.overflow: return false
  skip=a.pos()
- if !_block(sm,fid,m,a,&plan,places[..],yes,&branch): return false
+ if !_block(sm,fid,m,a,&plan,places[..],yes,branch): return false
  span=a.pos()-skip-(shared as uint)
  if span>127: return false
  a.code[skip-1]=span as byte
- shared||_block(sm,fid,m,a,&plan,places[..],no,&branch)
+ shared||_block(sm,fid,m,a,&plan,places[..],no,branch)
 
 // Scalar parameters are dense in the entry block. Borrowed records still
 // take an ABI register even though the value list omits them.
@@ -482,5 +462,8 @@ pkg Records.select(sm *Sema,fid uint,text str) ?Body uses alloc mem:
  if verify.check_body(&m,&table,fid,&layouts)!=none: return none
  if !_inputs(sm,fid,&m): return none
  use a=Asm{}
- if !emit(sm,fid,&m,&a)||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ branch=Branch{reg=NO}
+ if !emit(sm,fid,&m,&a,&branch): return none
+ if !mirv2_x64_record_inputs.extend(&a,&m,inputs[..],branch.wide): return none
+ if a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
  Body{=fid code=a.code.take()}
