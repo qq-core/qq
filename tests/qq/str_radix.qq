@@ -1,0 +1,20 @@
+import std/str: parse_u64_radix
+
+test "radix parsing checks the final digit at the unsigned limit":
+ max=0xffff_ffff_ffff_ffff
+ for row in [(2,"1111111111111111111111111111111111111111111111111111111111111111",
+  "10000000000000000000000000000000000000000000000000000000000000000"),
+  (10,"18446744073709551615","18446744073709551616"),(16,"0X0000FfFfFfFfFfFfFfFf","0x10000000000000000"),
+  (36,"3W5e11264sgsf","3w5e11264sgsg")]:
+  base,top,over=row
+  assert(parse_u64_radix(top,base)?==max)
+  _=parse_u64_radix(over,base) !badint: continue
+  assert(false)
+
+test "radix parsing consumes the complete field":
+ assert(parse_u64_radix("0xaB",16)?==171&&parse_u64_radix("Z",36)?==35&&parse_u64_radix("007",8)?==7)
+ for row in [(0,"0"),(1,"0"),(37,"0"),(2,"102"),(8,"8"),(10,"1_0"),(16,""),(16,"0x"),(16,"0Xg"),
+  (16,"0x1_0"),(16,"+1"),(16,"F "),(23,"n"),(36,"-a"),(36,"1\x00"),(36,"\xff"),(36,"@"),(36,"[")]:
+  base,s=row
+  _=parse_u64_radix(s,base) !badint: continue
+  assert(false)

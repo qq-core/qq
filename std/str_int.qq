@@ -1,4 +1,5 @@
-/// Decimal integer formatting and checked fields with arbitrary underscore separators.
+/// Integer formatting and checked decimal and radix parsing.
+import std/str_hex
 import std/_bit_repr: r_u32_le,r_u64_le
 
 const _MAX=0xffff_ffff_ffff_ffff
@@ -13,6 +14,30 @@ pkg const LIMIT16=_MAX/SCALE16
 pkg const REM16=_MAX%SCALE16
 pkg const SCALE19=1000*SCALE16
 pkg const REM19=_MAX%SCALE19
+
+pkg radix(s str,base uint) uint!badint:
+ 2<=base<=36&&s.len>0 else badint
+ v=0
+ if base==16:
+  i=0
+  if s.len>=2&&s[0]=='0'&&(s[1]|32)=='x': i=2
+  i<s.len else badint
+  for b in s[i..]:
+   d=str_hex.digit(b)
+   d!=0&&v<=(_MAX>>4) else badint
+   v=(v<<4)|((d&15) as uint)
+  return v
+ limit=_MAX/base
+ last=_MAX%base
+ for b in s:
+  d=(b as uint)-'0'
+  if d>=10:
+   a=((b|32) as uint)-'a'
+   a<26 else badint
+   d=a+10
+  d<base&&(v<limit||v==limit&&d<=last) else badint
+  v=v*base+d
+ v
 
 // Bit i marks a separator. Scale the prefix by 10 for each digit in the group.
 const _SCALES half[_]=[10000,1000,1000,100,1000,100,100,10,1000,100,100,10,100,10,10,1]

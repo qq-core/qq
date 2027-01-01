@@ -189,6 +189,11 @@ parse_u64_strict(s str) uint!badint:
  while i<n {d=(s[i] as uint)-'0';d<=9 else badint;v=v*10+d;i++}
  if top==0: return v
  v<=str_int.REM19 else badint;v+str_int.SCALE19
+/// Parses ASCII digits in bases 2 through 36, ignoring letter case. Base 16 accepts an optional `0x` or `0X`.
+/// Empty digits, signs, separators, whitespace, invalid bases and overflow return `badint`.
+parse_u64_radix(s str,base uint) uint!badint:
+ if base==10: parse_u64_strict(s)?
+ else: str_int.radix(s,base)?
 /// Parses a strict signed decimal integer (optional leading `-` + digits `0-9` only,
 /// rejecting `_`, `+`, whitespace, and overflow).
 parse_i64_strict(s str) int!badint:
