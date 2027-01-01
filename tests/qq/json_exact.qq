@@ -1,0 +1,19 @@
+import std/json
+import std/str
+
+test "whole JSON scalars allow JSON whitespace but no second value":
+ assert(json.exact_u64("\t18446744073709551615\r\n")==0xffff_ffff_ffff_ffff)
+ assert(json.exact_i64(" -9223372036854775808 ")==(-9223372036854775807-1))
+ assert(json.exact_f64(" -1.25e+2\n")==-125.0)
+ assert(json.exact_bool(" false\r")==false&&json.exact_bool("\ntrue ")==true&&json.exact_null("\rnull\t"))
+ for tail in ["0x"," null","\x00","\x0b",",","]"]:
+  assert(json.exact_u64(f"17 {tail}")==none&&json.exact_i64(f"-17 {tail}")==none)
+  assert(json.exact_f64(f"1.0 {tail}")==none&&json.exact_bool(f"false{tail}")==none)
+  assert(!json.exact_null(f"null{tail}"))
+ assert(json.exact_u64("-0")==none&&json.exact_i64("1e0")==none&&json.exact_f64("1e400")==none)
+
+test "a rejected JSON string leaves the destination intact after decoding escapes":
+ b=str.buf_from("prefix")
+ for s in ["\"\\u0061\" 0","\"x\"\x0c","\"\\ud800\"","\"ok\xff\"","\"a\" \"b\""]:
+  assert(!json.exact_str(s,&b)&&b.as_str()=="prefix")
+ assert(json.exact_str(" \t\"\\ud83d\\ude03\\n\"\r\n",&b)&&b.as_str()=="prefix😃\n")
