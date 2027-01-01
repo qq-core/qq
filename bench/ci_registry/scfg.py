@@ -46,6 +46,7 @@ def suites(c):
         ("test_scfg_summary_scans", c.sh),
         ("test_scfg_temp_receiver", c.pair),
         ("test_scfg_transitive", c.pair),
+        ("test_scfg_unpack_effects", c.sh),
         ("test_scfg_vector_index", c.pair),
         ("test_scfg_failure_payload", c.sh),
         ("test_scfg_wide_parameter_fields", c.sh),

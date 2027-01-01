@@ -2,6 +2,8 @@ import shutil
 
 
 def suites(c):
+    if not (shutil.which("g++") or shutil.which("clang++")):
+        raise ValueError("test_emit_header_field_names requires g++ or clang++")
     rows = [
         ("test_c11_float_compare", c.both),
         ("test_callback_input_diagnostics", c.both),
@@ -10,6 +12,7 @@ def suites(c):
         ("test_coalesce_assign_view", c.pair),
         ("test_effect_guards", c.both),
         ("test_elem_field_close", c.pair),
+        ("test_emit_header_field_names", c.both),
         ("test_err_payload", [c.qqc, c.qq]),
         ("test_err_runtime", [c.qqc, c.qq]),
         ("test_incr_cache", c.both),
