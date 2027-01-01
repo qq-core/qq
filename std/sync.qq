@@ -1,5 +1,6 @@
 /// Atomics, locks, condvar, sync primitives, MPMC `Chan<T>`, threads, and `Pool`.
 
+import std/_channel_wait as park
 import std/vec;import std/sync_pool;import std/mem;import std/cell
 import std/_core_unsafe as raw;import std/_sync_close as gate
 const _CLOSED_BIT=raw.CLOSED
@@ -84,14 +85,14 @@ MutexGuard._locked() const *Mutex {assert((mu as uint)!=0);mu as const *Mutex}
 /// Releases the guarded mutex while waiting and reacquires it before returning. Recheck the predicate.
 Cond.park(g const *MutexGuard) uses sync: park_locked(g._locked())
 /// Same timeout and wake semantics as `park_timeout()`. The caller must hold `m`.
-Cond.wait_timeout(m *Mutex,timeout_ms uint) bool uses mem sync: _park_timeout(m,timeout_ms)
+Cond.wait_timeout(m *Mutex,timeout_ms uint) bool uses mem sync: park_timeout_locked(m,timeout_ms)
 /// Waits up to `timeout_ms` from call entry and reacquires the guarded mutex before returning.
 /// Returns false only when the deadline expires. Spurious wakes return true, so recheck the predicate in a loop.
 /// A zero timeout returns false without releasing the mutex. Timed waits require an OS synchronization runtime.
 /// Interpreters limit waits to ten seconds. Guest signaling requires Selfhost.
 /// WebAssembly and freestanding targets do not support timed waits.
-Cond.park_timeout(g const *MutexGuard,timeout_ms uint) bool uses sync: _park_timeout(g._locked(),timeout_ms)
-Cond._park_timeout(m const *Mutex,timeout_ms uint) bool uses sync:
+Cond.park_timeout(g const *MutexGuard,timeout_ms uint) bool uses sync: park_timeout_locked(g._locked(),timeout_ms)
+pkg Cond.park_timeout_locked(m const *Mutex,timeout_ms uint) bool uses sync:
  assert(h!=0&&m.h!=0)
  if timeout_ms==0: return false
  trust {cond_wait_timeout(h,m.h,timeout_ms)}
@@ -252,37 +253,17 @@ Chan<T>.len_approx() uint uses sync:
 Chan<T>.is_closed() bool uses sync: (tail.load()&_CLOSED_BIT)!=0
 Chan<T>._wake_r() uses sync {mu.acquire();not_empty.broadcast();mu.release()}
 Chan<T>._wake_s() uses sync {mu.acquire();not_full.broadcast();mu.release()}
-Chan<T>._wait_full(pos,want uint,sp const *Atomic) uint uses sync:
- for _..8192:
-  if ((sp.load() as int)-(want as int))>=0: return pos
- t=tail.load()
- if t!=pos: return t
- mu.acquire();_=wait_full.add(1)
- while true:
-  t=tail.load()
-  if (t&_CLOSED_BIT)!=0||t!=pos||((sp.load() as int)-(want as int))>=0: break
-  not_full.park_locked(&mu)
- _=wait_full.sub(1)
- t=tail.load()
- mu.release();t
-Chan<T>._wait_empty(pos,want uint,sp const *Atomic) uint uses sync:
- for _..8192:
-  if ((sp.load() as int)-(want as int))>=0: return pos
- t=tail.load()
- if (t&_CLOSED_BIT)!=0&&pos>=(t&(~_CLOSED_BIT)): return _NO_MASK
- h=head.load()
- if h!=pos: return h
- mu.acquire();_=wait_empty.add(1)
- while true:
-  h=head.load()
-  if h!=pos||((sp.load() as int)-(want as int))>=0: break
-  t=tail.load()
-  if (t&_CLOSED_BIT)!=0&&pos>=(t&(~_CLOSED_BIT)): break
-  not_empty.park_locked(&mu)
- _=wait_empty.sub(1)
- t=tail.load();h=head.load()
- res=if (t&_CLOSED_BIT)!=0&&h>=(t&(~_CLOSED_BIT)): _NO_MASK else: h
- mu.release();res
+pkg Chan<T>.waiter(send bool) park.Wait:
+ park.wait(&mu,if send: &not_full else: &not_empty,
+  if send: &wait_full else: &wait_empty,&head,&tail)
+
+pkg Chan<T>.park_context<C>(ctx const *C,send bool)!canceled|deadline uses io sync:
+ pos=if send: tail.load() else: head.load()
+ if (pos&_CLOSED_BIT)!=0: return
+ // The endpoint keeps the slab live. Capacity is always at least one.
+ sp=trust {&slots[pos%cap].seq}
+ waiter(send).park(ctx,send,pos,sp)?
+
 Chan<T>._send<R>(val T,blk bool) R uses sync:
  if !raw.enter(&ops._v): return if R.kind=="bool": false else: val
  defer: gate.leave(&ops,&mu,&not_full)
@@ -300,7 +281,7 @@ Chan<T>._send<R>(val T,blk bool) R uses sync:
     if wait_empty.load()>0: _wake_r()
     return if R.kind=="bool": true else: none
    pos=old
-  elif dif<0 {if !blk: break;pos=_wait_full(pos,want,&sl.seq)}
+  elif dif<0 {if !blk: break;pos=waiter(true).full(pos,want,&sl.seq)}
   else: pos=tail.load()
  if R.kind=="bool": false else: val
 Chan<T>._recv(blk bool) ?T uses sync:
@@ -322,7 +303,7 @@ Chan<T>._recv(blk bool) ?T uses sync:
    pos=old
   elif dif<0:
    if !blk: return none
-   pos=_wait_empty(pos,want,&sl.seq)
+   pos=waiter(false).empty(pos,want,&sl.seq)
    if pos==_NO_MASK: return none
   else: pos=head.load()
  none

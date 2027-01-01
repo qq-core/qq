@@ -1,0 +1,68 @@
+/// Shared waiting paths for a channel's senders and receivers.
+
+import std/sync: Mutex,Cond,Atomic
+import std/_core_unsafe as raw
+
+// The endpoint keeps these handles alive. The cancellation hub locks
+// against removal so a notification cannot outlive the registration.
+pkg struct Wake: _mu,_cv uint
+pkg Wake.signal() uses sync:
+ trust {mutex_lock(_mu);cond_broadcast(_cv);mutex_unlock(_mu)}
+
+pkg struct Wait:
+ mu const *Mutex
+ cv const *Cond
+ count,head,tail const *Atomic
+
+pkg wait(mu const *Mutex,cv const *Cond,count,head,tail const *Atomic) Wait:
+ Wait{=mu =cv =count =head =tail}
+
+pkg Wait.key() Wake: Wake{_mu=mu.h _cv=cv.h}
+
+Wait._closed(pos uint) bool uses sync:
+ t=tail.load()
+ (t&raw.CLOSED)!=0&&pos>=(t&(~raw.CLOSED))
+
+// Read the position again after a wake. Another waiter can claim the slot first.
+pkg Wait.full(pos,want uint,seq const *Atomic) uint uses sync:
+ for _..8192:
+  if ((seq.load() as int)-(want as int))>=0: return pos
+ t=tail.load()
+ if t!=pos: return t
+ mu.acquire()
+ defer mu.release()
+ _=count.inc()
+ defer: _=count.dec()
+ while tail.load()==pos&&((seq.load() as int)-(want as int))<0: cv.park_locked(mu)
+ tail.load()
+
+pkg Wait.empty(pos,want uint,seq const *Atomic) uint uses sync:
+ for _..8192:
+  if ((seq.load() as int)-(want as int))>=0: return pos
+ if _closed(pos): return ~0
+ h=head.load()
+ if h!=pos: return h
+ mu.acquire()
+ defer mu.release()
+ _=count.inc()
+ defer: _=count.dec()
+ while head.load()==pos&&((seq.load() as int)-(want as int))<0&&!_closed(pos):
+  cv.park_locked(mu)
+ h=head.load()
+ if _closed(h): ~0 else: h
+
+// Recheck both the position and publication after announcing the waiter.
+// A sender can reserve a slot before the corresponding value is visible.
+pkg Wait.park<C>(ctx const *C,send bool,pos uint,seq const *Atomic)!canceled|deadline uses io sync:
+ mu.acquire()
+ defer mu.release()
+ _=count.inc()
+ defer: _=count.dec()
+ !ctx.is_canceled() else canceled
+ if (if send: tail.load() else: head.load())!=pos||_closed(pos): return
+ want=(pos<<1)+((!send) as uint)
+ if (seq.load() as int)-(want as int)>=0: return
+ if left=ctx.remaining():
+  left.ns>0 else deadline
+  _=cv.park_timeout_locked(mu,(left.ns-1)/1_000_000+1)
+ else: cv.park_locked(mu)

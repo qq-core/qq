@@ -178,6 +178,40 @@ Selector<T>.recv_cancel(ctx const *context.Context) ?Selected<T>!canceled uses a
   if _first==_end: return none
  none
 
+/// Wait for space under the context deadline. A closed receiver returns false.
+/// On cancellation, expiry or closure the unsent value is dropped.
+Sender<T>.send_context(value T,ctx const *context.Context) bool!canceled|deadline uses alloc io sync:
+ q=_end.as_ref().queue.as_ref()
+ while true:
+  ctx.err()?
+  let pending=q.try_send_or_return(value) else:
+   _notify(_end.as_ref())
+   return true
+  if q.is_closed(): return false
+  context.park_channel(ctx,&_end.as_ref().queue,true)?
+  value=pending
+ false
+
+/// A closed, drained channel returns none. A value already taken wins a concurrent cancellation or expiry.
+Receiver<T>.recv_context(ctx const *context.Context) ?T!canceled|deadline uses alloc io sync:
+ q=_end.as_ref().queue.as_ref()
+ while true:
+  ctx.err()?
+  if value=q.try_recv(): return value
+  if q.is_closed()&&q.len_approx()==0: return none
+  context.park_channel(ctx,&_end.as_ref().queue,false)?
+ none
+
+/// Check cancellation and the deadline before each scan. A received value takes precedence.
+Selector<T>.recv_context(ctx const *context.Context) ?Selected<T>!canceled|deadline uses alloc io sync:
+ while true:
+  ctx.err()?
+  if item=_scan(): return item
+  if _first==_end: return none
+  q=_ready.as_ref()
+  if q.try_recv()==none: context.park_channel(ctx,&_ready,false)?
+ none
+
 /// Close the group's receivers and wake blocked senders.
 Selector<T>.close() uses alloc sync:
  for i.._inputs.len: _shutdown(_inputs[i].as_ref())
@@ -396,3 +430,60 @@ test "a full selector returns an owner for retry and closing it returns a blocke
  tx.close()
  assert(first.as_ref().load()==1&&retry.as_ref().load()==1&&pending.as_ref().load()==1)
  assert(first.strong_count()==1&&retry.strong_count()==1&&pending.strong_count()==1)
+
+test "a canceled receive and an expired send leave a buffered value in place":
+ tx,rx=bounded<uint>(1)
+ use expired=context.with_deadline(none,time.Instant{ns=0})
+ use scope=context.with_cancel(&expired)
+ scope.cancel()
+ use active=context.background()
+ assert(tx.send_context(11,&active)?)
+ canceled=false
+ _=rx.recv_context(&scope) !canceled {canceled=true;none} !deadline {trap()}
+ assert(canceled)
+ late=false
+ _=tx.send_context(12,&expired) !deadline {late=true;false} !canceled {trap()}
+ assert(late)
+ v=rx.recv_context(&active)? else trap()
+ assert(v==11)
+ tx.close()
+ assert(rx.recv_context(&active)? ==none)
+
+test "selection consumes a pending token before waiting for the deadline":
+ use group=selector<uint>()
+ tx=group.add(1)
+ use active=context.background()
+ assert(tx.send_context(7,&active)?)
+ v=group.recv_context(&active)? else trap()
+ assert(v.index==0&&v.value==7)
+ use short=context.with_timeout(none,time.from_ms(5))
+ late=false
+ _=group.recv_context(&short) !deadline {late=true;none} !canceled {trap()}
+ assert(late&&short.is_expired())
+ tx.close()
+ assert(group.recv_context(&active)? ==none)
+
+struct _ContextSend:
+ tx Sender<par.Shared<uint>>
+ value par.Shared<uint>
+ ctx context.Context
+
+_send_until(job _ContextSend) bool uses alloc io sync:
+ _=job.tx.send_context(job.value.clone(),&job.ctx) !canceled {return true} !deadline {return false}
+ false
+
+test "canceling an ancestor wakes a parked sender and drops only the unsent owner":
+ tx,rx=bounded<par.Shared<uint>>(1)
+ value=par.shared<uint>(42)
+ assert(tx.send(value.clone()))
+ use limit=context.with_timeout(none,time.from_ms(3000))
+ use root=context.with_cancel(&limit)
+ child=context.with_cancel(&root)
+ worker=par.go(_send_until,_ContextSend{tx=tx.clone() value=value.clone() ctx=child})?
+ while tx._end.as_ref().queue.as_ref().wait_full.load()==0:
+  assert(!limit.is_expired())
+  sleep_ns(50_000)
+ root.cancel()
+ assert(worker.join()&&!limit.is_expired()&&value.strong_count()==2)
+ rx.close()
+ assert(value.strong_count()==1)

@@ -1,6 +1,7 @@
 /// Shared cooperative cancellation and monotonic deadlines.
 /// Cloned contexts keep their state alive and can move between worker threads.
 
+import std/_channel_wait as park
 import std/opt
 import std/par
 import std/sync
@@ -11,6 +12,7 @@ struct _CancelLink: flag,branch sync.Atomic,parent ?par.Shared<_CancelLink>
 
 struct _WatchSlot:
  ready ?par.Shared<sync.Chan<byte>>
+ wake park.Wake
  next,prev uint
 
 // Each parked waiter owns one signal handle, so the count fits below the top bit.
@@ -157,10 +159,10 @@ _WaitHub._prune(b uint,chain const *?par.Shared<_CancelLink>) uses alloc sync:
    if up=token.parent: token=up.as_ref()
    else: return
 
-_WaitHub._insert(ready par.Shared<sync.Chan<byte>>,chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
+_WaitHub._insert(entry _WatchSlot,chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
  parent=_branch(chain)
  head=branches.ref(parent - 1).first_watch
- entry=_WatchSlot{=ready next=head}
+ entry.next=head
  id=free_watch
  if id==0:
   watches.push(entry)
@@ -172,15 +174,25 @@ _WaitHub._insert(ready par.Shared<sync.Chan<byte>>,chain const *?par.Shared<_Can
  branches.ref_mut(parent - 1).first_watch=id
  id
 
-_register_watch(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>,ready par.Shared<sync.Chan<byte>>) uint uses alloc sync:
+_register_watch(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>,entry _WatchSlot) uint uses alloc sync:
  use g=hub.lock()
- g.as_mut()._insert(ready,chain)
+ g.as_mut()._insert(entry,chain)
 
 // Recheck cancellation after registering and after each notification.
 pkg watch_cancel(ctx const *Context,ready const *par.Shared<sync.Chan<byte>>) CancelWatch uses alloc sync:
  state=ctx._state.as_ref()
- id=if state.chain==none: 0 else: _register_watch(&state.hub,&state.chain,ready.clone())
+ id=if state.chain==none: 0 else: _register_watch(&state.hub,&state.chain,_WatchSlot{ready=ready.clone()})
  CancelWatch{_owner=ctx._state.clone() _slot=id}
+
+// The endpoint holds the queue open until the registration is removed.
+// The waiter never holds the queue lock when registering or unlinking.
+pkg park_channel<T>(ctx const *Context,owner const *par.Shared<sync.Chan<T>>,send bool)!canceled|deadline uses alloc io sync:
+ q=owner.as_ref()
+ s=ctx._state.as_ref()
+ if s.chain==none: return q.park_context(ctx,send)?
+ slot=_register_watch(&s.hub,&s.chain,_WatchSlot{wake=q.waiter(send).key()})
+ defer: _old=_take_watch(&s.hub,&s.chain,slot)
+ q.park_context(ctx,send)?
 
 _WaitHub._remove(id uint,chain const *?par.Shared<_CancelLink>) _WatchSlot uses alloc sync:
  let link=opt.as_ref(chain) else: return _WatchSlot{}
@@ -236,6 +248,7 @@ _WaitHub._signal_watches(head uint) uses sync:
   entry=watches.ref(watch - 1)
   watch=entry.next
   if q=opt.as_ref(&entry.ready): _=q.as_ref().try_send(1)
+  else: entry.wake.signal()
 
 _WaitHub._notify(root uint) uses sync:
  if root==0: return
