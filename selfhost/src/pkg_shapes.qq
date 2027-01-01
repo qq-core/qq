@@ -145,25 +145,31 @@ _Writer._function(ctx const *Ctx,sp *Pool,f FnDecl,result peer_refs.Source,sites
     if params==0 {recv=d.a;params=d.b}
     break
  k=if f.ret==NO: _result(ctx,result,sites) else: _code(ctx,f.ret)
- if k==0||count==0: return k
- omitted=false
+ if (k==0||count==0)&&!_callback_inputs(ctx,&f): return k
+ omitted=k==0
  _parameters(ctx,sp,f,k)
 
 _Writer._parameters(ctx const *Ctx,sp *Pool,f FnDecl,k uint) uint uses alloc:
  sig=_shape(TE_FNPTR,k);sig.arity=count
  for i..f.par_n:
-  code=_code(ctx,ctx.params[f.par_s+i].ty)
   p=ctx.params[f.par_s+i]
-  sig.parts.push(code)
+  sig.parts.push(_code(ctx,p.ty))
   sig.fields.set(sp.dup(p.name),i)
  _save(sig)
+
+// A callback may supply the only written type for a caller's lambda parameter.
+_callback_inputs(ctx const *Ctx,f const *FnDecl) bool:
+ for i..f.par_n:
+  ty=ctx.params[f.par_s+i].ty
+  if ty<ctx.tys.len&&ctx.tys[ty].b!=0&&(ctx.tys[ty].kind in TE_FNPTR,TE_CLOSURE): return true
+ false
 
 // A partial directory knows every name, including declarations that
 // need more work. A missing wildcard name can still fall through.
 _scalar(ctx const *Ctx,f const *FnDecl) uint:
  if f.tp_n!=0||f.ret==NO||ctx.tys[f.ret].kind!=TE_NAMED: return 0
  k=tys.scalar_by_name(ctx.tys[f.ret].s)
- if k==NO: 0 else: k
+ if k==NO||_callback_inputs(ctx,f): 0 else: k
 
 pkg scalars(sp *Pool,ctx const *Ctx,m Mod,name str) ?Table uses alloc:
  for i in m.decl_s..m.decl_s+m.decl_n:
@@ -238,8 +244,9 @@ pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod,
   elif d.kind==DK_IFACE:
    code=tab.types.get(d.name) else continue
    for j..d.b:
-    k=w._code(ctx,ctx.imethods[d.a+j].ret)
     method=ctx.imethods[d.a+j]
+    f=FnDecl{par_s=method.par_s par_n=method.par_n ret=method.ret}
+    k=w._function(ctx,sp,f,peer_refs.Source{NO NO},sites[..])
     if k!=0: w.shapes[code-tys.T_BYTES-1].methods.set(sp.dup(method.name),k)
   elif d.kind==DK_ENUM:
    code=tab.types.get(d.name) else continue
@@ -374,13 +381,15 @@ pkg invoke(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Sour
  idx=code-tys.T_BYTES-1
  sig=&syms.shapes[idx]
  result=sig.element
- if sig.kind!=TE_FNPTR||sig.arity==0:
+ // Returned function pointers have neither formal names nor type parameters.
+ if sig.kind!=TE_FNPTR||sig.arity==0&&sig.fields.len==0:
   return if param==NO: syms.foreign(code,parent) else: peer_refs.Source{NO NO}
  if param!=NO:
   a=ctx.cargs[call.d+param]
   i=if a.has_name: sig.fields.get(a.name) ??NO else: param
   if i>=sig.parts.len: return peer_refs.Source{NO NO}
   result=sig.parts[i]
+ if sig.arity==0||result==0: return syms.foreign(result,parent)
  if call.c==sig.arity:
   link=syms.explicit(ctx,NO,call.b,call.c,syms.layouts.scope)
   _receiver(syms,link,parent)

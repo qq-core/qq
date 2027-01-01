@@ -48,3 +48,29 @@ def check(old, new, denied, pure, run, require):
     local_time = "import std/time.*\nunix_ms() uint: 7\n"
     pure(None, new, local_time + 'test "local": assert(unix_ms()==7)\n')
     denied(None, new, local_time + 'test "host": _=time.unix_ms()?\n', "io")
+
+    # Keep lambda input types across files, including a renamed receiver parameter.
+    for ty, expected in (("*byte", "mem"), ("[]byte", "pure")):
+        helper = (f"apply(x {ty},f fn({ty}) byte) byte: f(x)\n"
+                  "struct Box<T>: item T\nBox<U>.map_to<R>(f fn(U) R) R: f(item)\n"
+                  f"iface Action: apply(f fn({ty}) byte) byte\n")
+        for owner, expr in (
+            (ty, "helper.apply(p,|v| v[0])"),
+            (ty, "helper.apply(f=|v| v[0],x=p)"),
+            (f"helper.Box<{ty}>", "p.map_to<byte>(f=|v| v[0])"),
+            ("helper.Action", "p.apply(|v| v[0])"),
+        ):
+            source = f"import helper\n_probe(p {owner}) byte: {expr}\n"
+            rc, report = run(new, source, allow="mem", effect="mem", helper=helper, check_first=True)
+            require(rc == 0 and report["pkgs"][0]["uses"] == expected, (source, rc, report))
+        other = "[]byte" if ty == "*byte" else "*byte"
+        source = (f"apply(x {other},f fn({other}) byte) byte: f(x)\n"
+                  f"_probe(p {ty},apply fn({ty},fn({ty}) byte) byte) byte: apply(p,|v| v[0])\n")
+        rc, report = run(new, source, allow="mem", effect="mem", check_first=True)
+        require(rc == 0 and report["pkgs"][0]["uses"] == expected, (source, rc, report))
+
+        # The only evidence for T is the specialized function held by the alias.
+        helper = "pick<T>(x ?T,f fn(T) byte) byte:\n if p=x: return f(p)\n 0\n"
+        source = f"import helper\n_probe() byte:\n a=helper.pick<{ty}>\n b=a\n b(none,|v| v[0])\n"
+        rc, report = run(new, source, allow="mem", effect="mem", helper=helper, check_first=True)
+        require(rc == 0 and report["pkgs"][0]["uses"] == expected, (source, rc, report))

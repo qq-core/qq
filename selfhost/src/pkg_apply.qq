@@ -78,10 +78,14 @@ pkg local_field(syms *pkg_pointer.Symbols,ctx const *Ctx,di uint,
 
 pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Source uses alloc mem:
  with w
+ return _field(&symbols,ctx,sources,fn_idx,id,call,sites[id-first]!=peer_refs.FREE)
+
+_field(symbols *pkg_pointer.Symbols,ctx const *Ctx,sources const []peer_refs.Source,
+ fn_idx,id,call uint,bound bool,param uint=NO) peer_refs.Source uses alloc mem:
  e=&ctx.exprs[id]
  // A call can instantiate a method even if its result is discarded.
- if call!=NO&&symbols.lexical.active&&symbols.layouts.enabled&&symbols.heads.has(e.s):
-  pkg_arithmetic.operand(&symbols,ctx,sources,call,true)
+ if param==NO&&call!=NO&&symbols.lexical.active&&symbols.layouts.enabled&&symbols.heads.has(e.s):
+  pkg_arithmetic.operand(symbols,ctx,sources,call,true)
  src=pkg_pointer.receiver(ctx,sources,e.a)
  if symbols.lexical.active&&src.ty!=NO:
   t=ctx.tys[src.ty]
@@ -96,10 +100,36 @@ pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Sourc
     d=&ctx.decls[di]
     if d.kind==DK_STRUCT&&d.b==0 {symbols.last_type=src.ty;symbols.last_decl=di}
   if symbols.last_type==src.ty:
-   return local_field(&symbols,ctx,symbols.last_decl,src,peer_refs.Source{NO NO},e.s)
- if sites[id-first]!=peer_refs.FREE: src=resolve(&symbols,ctx,src)
+   return local_field(symbols,ctx,symbols.last_decl,src,peer_refs.Source{NO NO},e.s)
+ if bound: src=resolve(symbols,ctx,src)
  recv=if fn_idx==NO: "" else: ctx.fndecls[fn_idx].recv
- symbols.field(ctx,sources,src,recv,e.s,call)
+ symbols.field(ctx,sources,src,recv,e.s,call,param)
+
+// An alias keeps the import at its initializer. Read it before borrowing the symbol table.
+pkg callee(w const *peer_refs.Walk,id uint) (bool,uint):
+ with w
+ bound=sites[id-first]!=peer_refs.FREE
+ ref=if bound: sources[id].init else: id
+ if returns.len==0||ref==NO||sites[ref-first]!=peer_refs.FREE: return (bound,0)
+ (bound,returns[ref-first])
+
+pkg expected(symbols *pkg_pointer.Symbols,ctx const *Ctx,sources const []peer_refs.Source,
+ fn_idx,id,i uint,bound bool,code uint) peer_refs.Source uses alloc mem:
+ call=ctx.exprs[id]
+ c=ctx.exprs[call.a]
+ // A callable field or parameter can shadow a function with the same name.
+ base=sources[call.a]
+ if (base.form in TE_FNPTR,TE_CLOSURE)||base.ty!=NO&&(ctx.tys[base.ty].kind in TE_FNPTR,TE_CLOSURE):
+  return parameter(symbols,ctx,base,i)
+ if c.kind==EK_FIELD&&bound: return _field(symbols,ctx,sources,fn_idx,call.a,id,true,i)
+ if sources[id].member&&fn_idx!=NO:
+  return symbols.method(ctx,sources,peer_refs.Source{NO NO member=true},ctx.fndecls[fn_idx].recv,c.s,id,i)
+ dest=symbols.expected(ctx,sources,call,i)
+ if dest.ty!=NO||code==0: return dest
+ imported_call(symbols,ctx,sources,code,id,param=i)
+
+pkg input(ctx const *Ctx,call Expr,start,n,i uint) uint:
+ pkg_pointer.parameter(ctx,start,n,false,i,ctx.cargs[call.d+i])
 
 // Keep inferred element types for later indexing, generic calls and view casts.
 _value(ctx const *Ctx,call Expr) uint:
@@ -149,11 +179,24 @@ pkg call(w *peer_refs.Walk,ctx const *Ctx,id uint,e Expr,base peer_refs.Source) 
    return imported_call(&symbols,ctx,sources,returns[ref-first],id)
  src
 
+// A specialized value supplies the type arguments. Keep the call's actual arguments.
+pkg specialized(ctx const *Ctx,sites const []peer_refs.Source,call *Expr) uint:
+ ref=sites[call.a].init
+ if ref==NO: return call.a
+ origin=ctx.exprs[ref]
+ if origin.kind!=EK_GENERIC_REF: return ref
+ call.b=origin.b
+ call.c=origin.c
+ origin.a
+
 // An imported result can describe a layout without naming its cleanup.
 // Keep the call so an alias can recover its receiver or input.
 pkg imported_call(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
- code,id uint,parent uint=0) peer_refs.Source uses alloc mem:
- src=pkg_shapes.invoke(syms,ctx,sites,code,ctx.exprs[id],parent)
+ code,id uint,parent uint=0,param uint=NO) peer_refs.Source uses alloc mem:
+ call=ctx.exprs[id]
+ if parent==0: _=specialized(ctx,sites,&call)
+ src=pkg_shapes.invoke(syms,ctx,sites,code,call,parent,param)
+ if param!=NO: return src
  if src.ty!=NO||src.init!=NO||src.scalar<=tys.T_BYTES: return src
  if src.form==TE_PTR||((src.form in TE_NAMED,TE_GENERIC,TE_TUPLE,TE_ARRAY,TE_OPT)&&
   syms.shapes[src.scalar-tys.T_BYTES-1].sdk): src.init=id

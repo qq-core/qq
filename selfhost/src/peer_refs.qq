@@ -321,13 +321,13 @@ Walk._expr(ctx const *Ctx,id uint,ty_pos bool=false,operand bool=false,expected 
    arg=ctx.cargs[e.d+i].val
    if values&&ctx.exprs[arg].kind==EK_LAMBDA {lambdas=true;continue}
    _expr(ctx,arg,tp&&i==0,true)
-  if lambdas: for i..e.ival:
-   arg=ctx.cargs[e.d+i].val
-   if ctx.exprs[arg].kind==EK_LAMBDA:
-    dest=symbols.expected(ctx,sources,*e,i)
-    if returns.len!=0&&dest.ty==NO&&sites[e.a-first]==FREE:
-     dest=pkg_shapes.invoke(&symbols,ctx,sources,returns[e.a-first],*e,param=i)
-    _expr(ctx,arg,expected=&dest)
+  if lambdas:
+   bound,code=pkg_apply.callee(self,e.a)
+   for i..e.ival:
+    arg=ctx.cargs[e.d+i].val
+    if ctx.exprs[arg].kind==EK_LAMBDA:
+     dest=pkg_apply.expected(&symbols,ctx,sources,fn_idx,id,i,bound,code)
+     _expr(ctx,arg,expected=&dest)
  elif k in EK_CHAINED,EK_ARRAY: _list(ctx,e.a,e.b)
  elif k==EK_FSTR: _list(ctx,e.a,e.c)
  elif k==EK_IN {_expr(ctx,e.a);_list(ctx,e.b,e.c)}

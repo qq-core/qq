@@ -367,7 +367,10 @@ pkg Index.bindings(ctx const *Ctx,m Mod,first,n uint,
    code=_hint(ctx,m,e,data)
    if code<=tys.T_BYTES||_shapes[code-tys.T_BYTES-1].kind!=0: continue
   elif e.kind!=EK_CAST||sites[i-first]!=peer_refs.RAW_PTR: continue
-  if e.kind in EK_CALL,EK_CAST: code=_hint(ctx,m,ctx.exprs[ref],data)
+  if e.kind in EK_CALL,EK_CAST:
+   target=if ctx.exprs[ref].kind==EK_GENERIC_REF: ctx.exprs[ref].a else: ref
+   if target!=ref&&sites[target-first]!=peer_refs.FREE: continue
+   code=_hint(ctx,m,ctx.exprs[target],data)
   if code==0: continue
   if returns.len==0: returns.grow_zeros(n)
   returns[ref-first]=code

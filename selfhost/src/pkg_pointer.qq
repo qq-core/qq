@@ -70,13 +70,14 @@ pkg Symbols.structure(ctx const *Ctx,md peer_field_types.ModuleRanges,name str) 
  if ctx.decls[di].kind==DK_STRUCT: di else: none
 
 pkg Symbols.method(ctx const *Ctx,sites const []peer_refs.Source,
- src peer_refs.Source,recv,name str,call uint) peer_refs.Source uses alloc mem:
+ src peer_refs.Source,recv,name str,call uint,param uint=NO) peer_refs.Source uses alloc mem:
  i=heads.get(name) ??NO
  while i!=NO:
   m=methods[i];f=ctx.fndecls[m.fn_id]
   if f.recv==recv:
    value=peer_refs.Source{f.ret NO}
-   if f.ret==NO: value=inferred.result(sites,f)
+   if param!=NO: value.ty=pkg_apply.input(ctx,ctx.exprs[call],f.par_s,f.par_n,param)
+   elif f.ret==NO: value=inferred.result(sites,f)
    member=NO
    if src.member:
     lexical.method(ctx,f)
@@ -104,6 +105,7 @@ pkg Symbols.method(ctx const *Ctx,sites const []peer_refs.Source,
      pkg_arithmetic.bind(self,ctx,sites,m.fn_id,records[link-1],ctx.exprs[call],f.par_s,f.par_n,member=member)
      if !value.member: src.record=link
    elif member!=NO: pkg_arithmetic.bind(self,ctx,sites,m.fn_id,Record{},member=member)
+   if param!=NO: return project(ctx,src,value.ty)
    if value.member: src.record=receiver
    if value.ty==NO: return pkg_apply.inferred_result(self,ctx,sites,f,src.record,value,call,receiver=receiver)
    if src.record==0: return value
@@ -118,7 +120,7 @@ pkg Symbols.method(ctx const *Ctx,sites const []peer_refs.Source,
   if d.kind==DK_IFACE:
    for j..d.b:
     f=ctx.imethods[d.a+j]
-    if f.name==name: return peer_refs.Source{f.ret NO}
+    if f.name==name: return peer_refs.Source{if param==NO: f.ret else: pkg_apply.input(ctx,ctx.exprs[call],f.par_s,f.par_n,param) NO}
  peer_refs.Source{NO NO}
 
 // Project actual type arguments through the enclosing record before binding them.
@@ -184,7 +186,7 @@ pkg Symbols.owner(ctx const *Ctx,src peer_refs.Source,bind bool=true) (str,uint)
  ("",0)
 
 pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
- src peer_refs.Source,recv,name str,call uint) peer_refs.Source uses alloc mem:
+ src peer_refs.Source,recv,name str,call uint,param uint=NO) peer_refs.Source uses alloc mem:
  if call==NO&&name.len>1&&name[0]=='_': if part=pkg_arithmetic.position(self,ctx,sites,src,name): return part
  // A returned pointer to a type parameter may point back into this file.
  if src.form==TE_PTR: src=pkg_apply.resolve(self,ctx,pointee(ctx,src))
@@ -193,7 +195,7 @@ pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
   if src.scalar<=tys.T_BYTES: return peer_refs.Source{NO NO}
   shape=&shapes[src.scalar-tys.T_BYTES-1]
   code=shape.member(name,call!=NO)
-  if call!=NO: return pkg_apply.imported_call(self,ctx,sites,code,call,src.record)
+  if call!=NO: return pkg_apply.imported_call(self,ctx,sites,code,call,src.record,param)
   field=foreign(code,src.record)
   field.packed=shape.packed
   return field
@@ -202,7 +204,7 @@ pkg Symbols.field(ctx const *Ctx,sites const []peer_refs.Source,
  if member: nm=recv
  if nm.len==0: return peer_refs.Source{NO NO}
  owner=peer_refs.Source{ty=NO init=NO record=link =member}
- if call!=NO: return method(ctx,sites,owner,nm,name,call)
+ if call!=NO: return method(ctx,sites,owner,nm,name,call,param)
  di=names.get(nm) else return peer_refs.Source{NO NO}
  pkg_apply.local_field(self,ctx,di,src,owner,name)
 
@@ -232,10 +234,10 @@ Symbols._application(ctx const *Ctx,sites const []peer_refs.Source,call Expr,
 
 // Bind an unannotated closure after the other arguments have fixed its type.
 pkg Symbols.expected(ctx const *Ctx,sites const []peer_refs.Source,call Expr,i uint) peer_refs.Source uses alloc mem:
- base=sites[call.a]
- fid=function(ctx,ctx.exprs[if base.init==NO: call.a else: base.init]) else return peer_refs.Source{NO NO}
+ ref=pkg_apply.specialized(ctx,sites,&call)
+ fid=function(ctx,ctx.exprs[ref]) else return peer_refs.Source{NO NO}
  f=ctx.fndecls[fid]
- ty=parameter(ctx,f.par_s,f.par_n,false,i,ctx.cargs[call.d+i])
+ ty=pkg_apply.input(ctx,call,f.par_s,f.par_n,i)
  link=_application(ctx,sites,call,f.tp_s,f.tp_n,f.par_s,f.par_n,false)
  project(ctx,peer_refs.Source{NO NO link},ty)
 
