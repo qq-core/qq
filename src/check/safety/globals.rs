@@ -265,6 +265,15 @@ impl Checker<'_> {
         if matches!(res, None | Some(ExprRes::Local(_))) { self.known_fn(callee, argc).map(ExprRes::Fn) } else { None }
     }
 
+    // Helpers can appear after we compute global summaries. Their user closes still have summaries.
+    pub(in super::super) fn close_globals_mask(&self, sum: &SafetySummaries, root: FnId) -> u64 {
+        let mut mask = 0;
+        for (id, helper) in self.close_calls(root) {
+            if !helper { mask |= sum.globals.fn_mut_mask(id); }
+        }
+        mask
+    }
+
     pub(in super::super) fn call_mut_globals(
         &self,
         callee: ExprId,

@@ -217,25 +217,20 @@ impl Checker<'_> {
         id
     }
 
-    // Check inferred signatures at actual cleanup sites, never on a trait query alone.
-    pub(super) fn invalid_close(&self, fid: FnId) -> Option<&'static str> {
+    // Follow structural cleanup through generated helpers. A user close is a leaf.
+    pub(super) fn close_calls(&self, root: FnId) -> impl Iterator<Item = (FnId, bool)> {
+        let mut next = Some(root);
         let mut pending = Vec::new();
-        let mut current = Some(fid);
         let mut seen = FxSet::default();
-        while let Some(id) = current {
-            let sig = &self.fns[id.0 as usize];
-            if sig.fallible || !sig.errs.is_empty() {
-                return Some("automatic cleanup requires an infallible 'close()'");
+        std::iter::from_fn(move || {
+            let id = next?;
+            let helper = self.drops.helpers.contains_key(&id);
+            if helper && seen.insert(id) && let Some(edges) = self.eff_callees.get(id.0 as usize) {
+                pending.extend(edges.iter().map(|&(i, _, _)| FnId(i as u32)));
             }
-            if sig.ret != self.types.void && sig.ret != self.types.error {
-                return Some("automatic cleanup requires 'close()' to return void");
-            }
-            if self.drops.helpers.contains_key(&id) && seen.insert(id) {
-                pending.extend(self.eff_callees[id.0 as usize].iter().map(|&(i, _, _)| FnId(i as u32)));
-            }
-            current = pending.pop();
-        }
-        None
+            next = pending.pop();
+            Some((id, helper))
+        })
     }
 
     // Only a mixed replacement needs a runtime flag. Keep its identity stable

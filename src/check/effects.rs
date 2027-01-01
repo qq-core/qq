@@ -25,6 +25,20 @@ impl Checker<'_> {
         }
     }
 
+    // Check inferred signatures at actual cleanup sites, never on a trait query alone.
+    pub(super) fn invalid_close(&self, fid: FnId) -> Option<&'static str> {
+        for (id, _) in self.close_calls(fid) {
+            let sig = &self.fns[id.0 as usize];
+            if sig.fallible || !sig.errs.is_empty() {
+                return Some("automatic cleanup requires an infallible 'close()'");
+            }
+            if sig.ret != self.types.void && sig.ret != self.types.error {
+                return Some("automatic cleanup requires 'close()' to return void");
+            }
+        }
+        None
+    }
+
     pub(super) fn apply_close(&mut self, ctx: &mut FnCtx, fid: FnId, span: Span, generic_drop: bool) {
         if ctx.report && let Some(msg) = self.invalid_close(fid) {
             self.diags.error("E116", span, msg);
