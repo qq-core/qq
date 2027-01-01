@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from direct_linux import TARGETS
+from gzip_distances import check_distances
 from test_stdlib_inline import check, check_linux
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +87,7 @@ def main() -> int:
     count = check(args.qqc, "native", False, SOURCES, EXPECTED)
     print(f"PASS Stage 0 native C11 {count} gzip streaming cases", flush=True)
     check_linux(args.qq, "gzip streaming cases", SOURCES, EXPECTED, required=TARGETS)
+    check_distances(args.qqc, args.qq)
     subprocess.run(
         [sys.executable, "bench/apps/gzip/test_cli.py", "--qq-bin", str(args.qq.resolve()), "--verify-output"],
         cwd=ROOT, check=True, timeout=90,

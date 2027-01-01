@@ -1,0 +1,25 @@
+import std/deflate
+import std/fs
+import std/gzip
+import std/os
+import std/str
+
+main() int uses io alloc:
+ use input=fs.read_all(os.argv(1))?
+ use want=fs.read_all(os.argv(2))?
+ data=input.as_str()
+ use full=gzip.inflate_str(data,want.len)?
+ if full.as_str()!=want.as_str(): return 1
+ use reader=deflate.inflater(want.len,true)
+ use chunk=str.buf_new()
+ at=0;seen=0
+ while at<data.len:
+  end=at+1+(at%251);end min=data.len
+  reader.write(data[at..end],&chunk)?
+  if end==data.len: reader.finish(&chunk)?
+  if chunk.len>want.len-seen||chunk.as_str()!=want.as_str()[seen..seen+chunk.len]: return 2
+  seen+=chunk.len
+  chunk.clear()
+  at=end
+ if seen!=want.len: return 3
+ 0
