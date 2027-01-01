@@ -2,7 +2,8 @@
 import pool.*
 import pkg_forward.*
 
-pkg checked(sp *Pool, graph *Index, data Sources, pi uint, err *str, sigs ?*Vec<str>=none) str uses io alloc mem:
+pkg checked(sp *Pool,graph *Index,data Sources,pi uint,err *str,
+ sigs ?*pkg_info.Selection=none) str uses io alloc mem:
  graph.current=pi
  graph.missing=false
  if !graph.cached(data,pi) { *err=sp.dup(graph.failure); return "" }

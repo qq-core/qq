@@ -15,11 +15,17 @@ _run(sp *Pool,cmd str,st uint,n uint) int uses io alloc mem state:
  dry=false;has_allow=false;allow_mask=0;alias=""
  add=cmd in "add","get";effects=add||cmd in "sync","tidy"
  pos=vec.new<str>()
+ module=""
  i=st
  while i < n:
   a=os.argv(i)
   if a=="--json" {i++;continue}
   if a=="--locked"&&cmd=="sync": locked=true
+  elif cmd=="info"&&a=="--module":
+   if module.len>0||i+1>=n: return _print_err(pkg_info.USAGE,as_json)
+   i++
+   module=os.argv(i)
+   if module.len==0||str.starts_with(module,"-"): return _print_err(pkg_info.USAGE,as_json)
   elif (add||cmd=="rm")&&a=="--dev": dev=true
   elif add&&a=="--dry-run": dry=true
   elif add&&a=="--as"&&alias.len==0&&i+1<n:
@@ -55,7 +61,7 @@ _run(sp *Pool,cmd str,st uint,n uint) int uses io alloc mem state:
  if cmd=="tidy": return _cmd_sync(sp,root,false,has_allow,allow_mask,as_json)
  if cmd=="list": return _cmd_list(sp,root,as_json)
  if cmd in "pkg-verify","vendor": return _cmd_verify(sp,root,as_json,cmd=="vendor")
- if cmd=="info": return _cmd_info(sp,root,&pos,as_json)
+ if cmd=="info": return _cmd_info(sp,root,&pos,module,as_json)
  if cmd=="why": return _cmd_why(sp,root,project,&pos,as_json)
  _print_err("unknown_cmd",as_json)
 
@@ -296,27 +302,28 @@ _cmd_verify(sp *Pool,root str,as_json,vendor bool) int uses io alloc mem state:
   sb.push(f"ok {cnt}");io.println(sb.as_str())
  0
 
-_cmd_info(sp *Pool,root str,pos *Vec<str>,as_json bool) int uses io alloc mem:
- if pos.len!=1: return _print_err("usage: info <name>",as_json)
+_cmd_info(sp *Pool,root str,pos *Vec<str>,module str,as_json bool) int uses io alloc mem:
+ if pos.len!=1: return _print_err(pkg_info.USAGE,as_json)
  nm=sp.dup(pos[0])
  err="";pkgs=vec.new<LockedPkg>();has_l=false
  if !read_lockfile(sp,root,&pkgs,&has_l,&err): return _print_err(err,as_json)
  pi=find_pkg(&pkgs,nm)
  if pi==ast.NO: return _print_err(join2(sp,"not_found:",nm),as_json)
  p=&pkgs[pi]
- sigs_v=vec.new<str>()
+ selection=pkg_info.Selection{=module}
  data=pkg_forward.Sources{pins=&pkgs cache_root=root}
  use graph=pkg_forward.index(pkgs.len)
- if pkg_lock_audit.checked(sp,&graph,data,pi,&err,&sigs_v).len==0: return _print_err(err,as_json)
+ if pkg_lock_audit.checked(sp,&graph,data,pi,&err,&selection).len==0: return _print_err(err,as_json)
+ if module.len>0&&!selection.found: return _print_err(join2(sp,"module_not_found:",module),as_json)
  sb=str.buf_new()
  if as_json:
-  push_pkg_json(&sb,p,true,&sigs_v)
+  push_pkg_json(&sb,p,true,&selection.sigs)
   io.println(sb.as_str())
  else:
   sb.push(f"{p.name}@{p.ver} sha={p.sha[..12]} uses={p.effects}")
   if p.deps.len > 0 {sb.push(" deps=");for i..p.deps.len {if i > 0: sb.push_byte(',');sb.push(p.deps[i])}}
   io.println(sb.as_str())
-  for s in sigs_v: io.println(s)
+  for s in selection.sigs: io.println(s)
  0
 
 _cmd_why(sp *Pool,root,project str,pos *Vec<str>,as_json bool) int uses io alloc mem:

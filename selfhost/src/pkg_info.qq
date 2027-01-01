@@ -1,0 +1,41 @@
+/// Public signatures from the same parsed modules used for the package audit.
+import ast.*
+
+pkg const USAGE="usage: info <name> [--module MODULE]"
+const FUNCTION_LIMIT=40
+
+pkg struct Selection:
+ module str
+ found bool
+ sigs Vec<str>
+
+pkg Selection.collect(sp *pool.Pool,ctx const *Ctx,md Mod,src str) uses alloc mem:
+ path=ctx.files[md.file].path
+ rel=if src==".": path else: str.strip_prefix(path[src.len..],"/")
+ name=str.strip_suffix(rel,".qq")
+ if name.len==0||str.starts_with(name,"_")||str.contains(name,"/_"): return
+ if module.len>0&&module!=name: return
+ found=true
+ count=0
+ if module.len==0&&md.decl_n>FUNCTION_LIMIT:
+  for di..md.decl_n:
+   dl=ctx.decls[md.decl_s+di]
+   if dl.kind==DK_FN&&doc.pub_fn(ctx,md,ctx.fndecls[dl.a]): count++
+ if count>FUNCTION_LIMIT:
+  summary=f"{name}.* ({count} functions, --module {name})"
+  sigs.push(sp.take(&summary))
+ for di..md.decl_n:
+  dl=ctx.decls[md.decl_s+di]
+  sb=str.buf_new()
+  if dl.kind==DK_FN:
+   if count>FUNCTION_LIMIT: continue
+   fd=ctx.fndecls[dl.a]
+   if !doc.pub_fn(ctx,md,fd): continue
+   sb.push(name)
+   sb.push_byte('.')
+   doc.fmt_ast_fn_to(ctx,fd,&sb)
+  elif (dl.kind in DK_STRUCT,DK_ENUM,DK_EXTERN,DK_CONST,DK_ERRALIAS,DK_IFACE)&&doc.pub_decl(dl):
+   dl.name=pool.join3(sp,name,".",dl.name)
+   if !doc.fmt_ast_decl_to(ctx,dl,true,&sb): continue
+  else: continue
+  sigs.push(sp.take(&sb))

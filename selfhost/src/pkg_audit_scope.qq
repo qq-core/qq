@@ -475,21 +475,6 @@ pkg parameter(ctx const *Ctx,ty,i uint) uint:
  if (t.kind in TE_CLOSURE,TE_FNPTR)&&i<t.b: return ctx.ids[t.a+i]
  NO
 
-pkg collect_sigs(sp *pool.Pool,ctx const *Ctx,md Mod,out *Vec<str>) uses alloc mem:
- for di..md.decl_n:
-  dl=ctx.decls[md.decl_s+di]
-  sb=str.buf_new()
-  if dl.kind==DK_FN:
-   fd=ctx.fndecls[dl.a]
-   if !doc.pub_fn(ctx,md,fd): continue
-   sb.push(md.name);sb.push_byte('.')
-   doc.fmt_ast_fn_to(ctx,fd,&sb)
-  elif (dl.kind in DK_STRUCT,DK_ENUM,DK_EXTERN)&&doc.pub_decl(dl):
-   dl.name=pool.join3(sp,md.name,".",dl.name)
-   if !doc.fmt_ast_decl_to(ctx,dl,true,&sb): continue
-  else: continue
-  out.push(sp.take(&sb))
-
 pkg Scope.inferred(ctx const *Ctx,id uint) ?FnDecl:
  if ctx.exprs[id].kind!=EK_CALL: return none
  _,cid=callee(ctx,id)

@@ -242,8 +242,8 @@ Print the cache directory by default. ls lists cached packages and their sizes. 
   ex: qq cache ls --json
 "}
  elif cmd=="info": Entry{_pkg,
-  r"usage: qq info <name> [--json]
-Show a locked package's version, effects, dependencies and public signatures.
-  ex: qq info units
+  r"usage: qq info <name> [--module MODULE] [--json]
+Show a locked package and its public signatures. Select a source-relative module to expand its functions.
+  ex: qq info units --module math/scale
 "}
  else: none
