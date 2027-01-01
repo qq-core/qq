@@ -1,6 +1,6 @@
 //! Call-site intra-aggregate summary application, interface/fnptr dispatch, and global-escape checks.
 use super::*;
-use super::super::intra::{ANY_OFF, IntraBorrow, IntraEdge, IntraInv, ranges_overlap};
+use super::super::intra::{ANY_OFF, IntraBorrow, IntraEdge, IntraInv, IntraPos, ranges_overlap};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super::super) struct IntraSumEdge { pub dst: usize, pub dst_sz: usize, pub src: usize, pub src_sz: usize, pub arena: bool, pub invalid: bool }
@@ -197,43 +197,78 @@ impl Checker<'_> {
         if s.is_empty() { return; }
         let base_e = peel_casts(arena, target);
         let place = if let Expr::AddrOf(p) = *arena.get_expr(base_e).0 { p } else { base_e };
-        let (root, prefix, psize, elem) = if let Some(pl) = self.intra_elem_place(arena, place, sc) { (pl.vid, pl.off, pl.sz, pl.elem) }
-            else if let Some(v) = self.local_root_vid(arena, place, sc) { (v, 0, self.intra_ty_size(self.peel_ptr_ty(self.expr_ty[place.0 as usize])), 0) }
-            else { return };
-        for b in self.intra_bases(root, st) {
-            if let Some(ib) = st.intra.get(&b) && !ib.invalid.is_empty() {
-                let mut hit: Option<Option<Span>> = None;
-                if s.read_all { hit = ib.find_inv_overlap(prefix, psize, elem); }
-                else {
-                    for r in &s.reads { if let Some(sp) = ib.find_inv_overlap(prefix + r.off, r.sz, elem) { hit = Some(sp); break; } }
+        let field = self.intra_elem_place(arena, place, sc);
+        let root = field.map(|p| p.vid).or_else(|| self.local_root_vid(arena, place, sc));
+        let Some(root) = root else { return };
+        let bases = self.intra_bases(root, st);
+        let definite = field.is_none_or(|p| p.spread == 0);
+        for i in 0..field.map_or(1, |p| p.slots) {
+            let (pos, psize, elem) = if let Some(pl) = field {
+                let part = self.intra_slot(arena, place, sc, pl, i);
+                (part.pos(0, false), part.sz - part.spread, part.elem)
+            } else {
+                let ty = self.peel_ptr_ty(self.expr_ty[place.0 as usize]);
+                (IntraPos::fixed(0), self.intra_ty_size(ty), 0)
+            };
+            let prefix = pos.off;
+            for &b in &bases {
+                if let Some(ib) = st.intra.get(&b) && !ib.invalid.is_empty() {
+                    let hit = if s.read_all {
+                        ib.find_inv_overlap(pos, psize, elem)
+                    } else {
+                        s.reads.iter().find_map(|r| ib.find_inv_overlap(pos.shifted(r.off), r.sz, elem))
+                    };
+                    if let Some(mutation) = hit {
+                        let nm = sc.name_of(b).to_string();
+                        let msg = Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'")));
+                        self.emit_e130(sc, id.0, span, msg, mutation, None);
+                    }
                 }
-                if let Some(mutation) = hit {
+                if definite {
+                    for sw in &s.swaps {
+                        self.intra_swap_fields(st, b, prefix + sw.a, sw.a_sz, prefix + sw.b, sw.b_sz, elem);
+                    }
+                    if let Some(ib) = st.intra.get_mut(&b) {
+                        for c in &s.clears { ib.clear_dst_range(prefix + c.off, c.sz, elem); }
+                    }
+                }
+                let mut newly = Vec::new();
+                if s.mut_all {
+                    let at = if field.is_none() { IntraPos::fixed(ANY_OFF) } else { pos };
+                    newly.extend(self.intra_invalidate_pos(st, b, at, psize, elem, s.mut_all_arena, Some(span)));
+                }
+                for m in &s.muts {
+                    newly.extend(self.intra_invalidate_pos(
+                        st, b, pos.shifted(m.off), m.sz, elem, m.arena, Some(span),
+                    ));
+                }
+                if newly.iter().any(|iv| {
+                    s.read_all || s.reads.iter().any(|r| iv.dst.overlaps(iv.dst_sz, pos.shifted(r.off), r.sz))
+                }) {
                     let nm = sc.name_of(b).to_string();
-                    self.emit_e130(sc, id.0, span, Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'"))), mutation, None);
+                    let mut msg = Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'")));
+                    msg.push_str(concat!(
+                        " (read the view in a separate call before the change, ",
+                        "or copy its data into a separate owner that outlives the record)",
+                    ));
+                    self.emit_e130(sc, id.0, span, msg, Some(span), None);
                 }
-            }
-            for sw in &s.swaps { self.intra_swap_fields(st, b, prefix + sw.a, sw.a_sz, prefix + sw.b, sw.b_sz, elem); }
-            for c in &s.clears { if let Some(ib) = st.intra.get_mut(&b) { ib.clear_dst_range(prefix + c.off, c.sz, elem); } }
-            let mut newly = Vec::new();
-            if s.mut_all { newly.extend(self.intra_invalidate_off(st, b, if elem == 0 && prefix == 0 { ANY_OFF } else { prefix }, psize, elem, s.mut_all_arena, Some(span))); }
-            for m in &s.muts { newly.extend(self.intra_invalidate_off(st, b, prefix + m.off, m.sz, elem, m.arena, Some(span))); }
-            if !newly.is_empty() && (s.read_all || !s.reads.is_empty())
-                && newly.iter().any(|&(d, dsz)| s.read_all || s.reads.iter().any(|r| ranges_overlap(d, dsz, prefix + r.off, r.sz)))
-            {
-                let nm = sc.name_of(b).to_string();
-                let mut msg = Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'")));
-                msg.push_str(" (read the view in a separate call before the change, or copy its data into a separate owner that outlives the record)");
-                self.emit_e130(sc, id.0, span, msg, Some(span), None);
-            }
-            if !s.edges.is_empty() {
-                let ib = st.intra.entry(b).or_default();
-                for e in s.edges.iter().filter(|e| elem == 0 && !e.invalid) {
-                    ib.invalid.retain(|iv| iv.elem != 0 || !ranges_overlap(iv.dst, iv.dst_sz, prefix + e.dst, e.dst_sz));
-                }
-                for e in &s.edges {
-                    let d = prefix + e.dst;
-                    ib.add_edge(IntraEdge { dst: d, dst_sz: e.dst_sz, src: prefix + e.src, src_sz: e.src_sz, arena: e.arena, elem });
-                    if e.invalid { ib.add_inv(IntraInv { dst: d, dst_sz: e.dst_sz, elem, span: Some(span) }); }
+                if !s.edges.is_empty() {
+                    let ib = st.intra.entry(b).or_default();
+                    for e in s.edges.iter().filter(|e| elem == 0 && definite && !e.invalid) {
+                        let start = prefix + e.dst;
+                        ib.clear_invalid(start, start + e.dst_sz);
+                    }
+                    for e in &s.edges {
+                        let dst = pos.shifted(e.dst);
+                        ib.add_edge(IntraEdge {
+                            dst: IntraPos { paired: pos.spread != 0, ..dst }, dst_sz: e.dst_sz,
+                            src: prefix + e.src, src_sz: e.src_sz, arena: e.arena, elem,
+                        });
+                        if e.invalid {
+                            ib.add_inv(IntraInv { dst, dst_sz: e.dst_sz, elem, span: Some(span) });
+                        }
+                    }
                 }
             }
         }
@@ -256,7 +291,9 @@ impl Checker<'_> {
     pub(in super::super::super) fn apply_call_intra(&mut self, arena: &Arena, id: ExprId, func: FnId, recv: Option<ExprId>, args: &[CallArg], ord: Option<&[usize]>, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
         if let Some(rv) = recv {
             if self.is_cell_method(func, "swap") && let Some(a0) = args.first() { self.intra_record_swap(arena, rv, a0.value, sum, sc, st); }
-            if self.is_std_clear_method(func) && !st.intra.is_empty() && let Some(pl) = self.intra_field_place(arena, rv, sc) {
+            if self.is_std_clear_method(func) && !st.intra.is_empty()
+                && let Some(pl) = self.intra_field_place(arena, rv, sc) && pl.spread == 0
+            {
                 for b in self.intra_bases(pl.vid, st) { if let Some(ib) = st.intra.get_mut(&b) { ib.clear_dst_range(pl.off, pl.sz, pl.elem); } }
             }
             if sum.stores_to_global(func, 0) && !self.erased.generated.contains(&func) { self.check_intra_global_escape(arena, (func, rv), span, sum, sc, st); }
@@ -330,7 +367,7 @@ impl Checker<'_> {
                 else { continue };
             for b in self.intra_bases(root, st) {
                 let hit = st.intra.get(&b).and_then(|ib| {
-                    ib.find_inv_overlap(prefix, psize, elem)
+                    ib.find_inv_overlap(IntraPos::fixed(prefix), psize, elem)
                         .or_else(|| (!is_const && ib.has_live_edge(prefix, psize, elem)).then_some(Some(span)))
                 });
                 if let Some(mutation) = hit {

@@ -3,14 +3,28 @@ use super::*;
 use super::super::safety_pointer::ADDRESS;
 pub(in super::super) use super::intra_sum::IntraSummaries;
 
+mod place;
+pub(super) use place::IntraPos;
+
 pub(super) const ANY_OFF: usize = usize::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) struct IntraPlace { pub vid: VarId, pub off: usize, pub sz: usize, pub elem: usize }
+pub(in super::super) struct IntraPlace {
+    pub vid: VarId,
+    pub off: usize,
+    pub sz: usize,
+    pub elem: usize,
+    pub spread: usize,
+    pub slots: usize,
+    pub stride: usize,
+    pub expanded: usize,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) struct IntraEdge { pub dst: usize, pub dst_sz: usize, pub src: usize, pub src_sz: usize, pub arena: bool, pub elem: usize }
+pub(in super::super) struct IntraEdge {
+    pub dst: IntraPos, pub dst_sz: usize, pub src: usize, pub src_sz: usize, pub arena: bool, pub elem: usize,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) struct IntraInv { pub dst: usize, pub dst_sz: usize, pub elem: usize, pub span: Option<Span> }
+pub(in super::super) struct IntraInv { pub dst: IntraPos, pub dst_sz: usize, pub elem: usize, pub span: Option<Span> }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) struct IntraLocal { pub own: VarId, pub src: usize, pub src_sz: usize, pub arena: bool, pub elem: usize }
 
@@ -29,7 +43,7 @@ impl IntraBorrow {
         for &l in &other.locals { self.add_local(l); }
     }
     pub(in super::super) fn add_edge(&mut self, e: IntraEdge) {
-        if e.dst == e.src && e.elem == 0 { return; }
+        if e.dst.off == e.src && e.elem == 0 && (e.dst.spread == 0 || e.dst.paired) { return; }
         if let Some(x) = self.edges.iter_mut().find(|x| x.dst == e.dst && x.src == e.src && x.arena == e.arena && x.elem == e.elem) {
             x.dst_sz = x.dst_sz.max(e.dst_sz); x.src_sz = x.src_sz.max(e.src_sz);
         } else { self.edges.push(e); }
@@ -47,14 +61,14 @@ impl IntraBorrow {
     pub(in super::super) fn clear_dst_range(&mut self, off: usize, sz: usize, elem: usize) {
         if elem != 0 { return; }
         let end = off.saturating_add(sz);
-        self.edges.retain(|e| !(e.elem == 0 && e.dst >= off && e.dst.saturating_add(e.dst_sz) <= end));
-        self.invalid.retain(|iv| !(iv.elem == 0 && iv.dst >= off && iv.dst.saturating_add(iv.dst_sz) <= end));
+        self.clear_edges(off, end);
+        self.clear_invalid(off, end);
     }
-    pub(in super::super) fn find_inv_overlap(&self, off: usize, sz: usize, elem: usize) -> Option<Option<Span>> {
-        self.invalid.iter().find(|iv| iv.elem == elem && ranges_overlap(iv.dst, iv.dst_sz, off, sz)).map(|iv| iv.span)
+    pub(in super::super) fn find_inv_overlap(&self, pos: IntraPos, sz: usize, elem: usize) -> Option<Option<Span>> {
+        self.invalid.iter().find(|iv| iv.elem == elem && iv.dst.overlaps(iv.dst_sz, pos, sz)).map(|iv| iv.span)
     }
     pub(in super::super) fn has_live_edge(&self, off: usize, sz: usize, elem: usize) -> bool {
-        self.edges.iter().any(|e| e.elem == elem && (off == ANY_OFF || ranges_overlap(e.dst, e.dst_sz, off, sz)))
+        self.edges.iter().any(|e| e.elem == elem && e.dst.overlaps(e.dst_sz, IntraPos::fixed(off), sz))
     }
 }
 
@@ -71,62 +85,6 @@ fn push_loc_src(out: &mut Vec<IntraLocal>, l: IntraLocal) {
 impl Checker<'_> {
     pub(super) fn intra_ty_size(&self, ty: TyId) -> usize { if ty == NO_TY { 1 } else { (self.types.layout(ty).size as usize).max(1) } }
 
-    fn is_indexable_container(&self, ty: TyId) -> bool {
-        ty != NO_TY && (matches!(self.types.get(ty), Ty::Array { .. } | Ty::Slice { .. }) || self.vec_buf_elem(ty).is_some())
-    }
-
-    pub(super) fn intra_field_place(&self, arena: &Arena, id: ExprId, sc: &SCtx) -> Option<IntraPlace> {
-        self.intra_place(arena, id, sc, false)
-    }
-
-    fn intra_place(&self, arena: &Arena, mut id: ExprId, sc: &SCtx, element: bool) -> Option<IntraPlace> {
-        let (mut off, mut has, mut leaf_ty, mut outer_off, mut crossed_idx) = (0usize, false, self.expr_ty[id.0 as usize], 0usize, false);
-        loop {
-            match self.expr_res.get(&id) {
-                Some(&ExprRes::SelfField(sid, idx)) => {
-                    let f = &self.types.structs[sid.0 as usize].fields[idx];
-                    let v = sc.self_vid?;
-                    return Some(if crossed_idx { IntraPlace { vid: v, off, sz: self.intra_ty_size(leaf_ty), elem: 1 + f.offset as usize + outer_off } }
-                        else { IntraPlace { vid: v, off: f.offset as usize + off, sz: self.intra_ty_size(leaf_ty), elem: 0 } });
-                }
-                Some(&ExprRes::WithField(ref wn, sid, idx)) => {
-                    let v = sc.with_roots.get(wn)?.vid.or_else(|| sc.lookup(wn))?;
-                    let f = &self.types.structs[sid.0 as usize].fields[idx];
-                    return Some(if crossed_idx { IntraPlace { vid: v, off, sz: self.intra_ty_size(leaf_ty), elem: 1 + f.offset as usize + outer_off } }
-                        else { IntraPlace { vid: v, off: f.offset as usize + off, sz: self.intra_ty_size(leaf_ty), elem: 0 } });
-                }
-                Some(&ExprRes::Capture(ci, _)) if has => {
-                    let v = sc.cap_vids.get(ci).copied()?;
-                    return Some(IntraPlace { vid: v, off, sz: self.intra_ty_size(leaf_ty), elem: if crossed_idx { 1 + outer_off } else { 0 } });
-                }
-                Some(ExprRes::Local(n)) => return has.then(|| sc.lookup(n).map(|v| IntraPlace { vid: v, off, sz: self.intra_ty_size(leaf_ty), elem: if crossed_idx { 1 + outer_off } else { 0 } })).flatten(),
-                _ => {}
-            }
-            match *arena.get_expr(id).0 {
-                Expr::Field { base, .. } => {
-                    let Some(&ExprRes::FieldAccess(sid, idx)) = self.expr_res.get(&id) else { return None };
-                    let f = &self.types.structs[sid.0 as usize].fields[idx];
-                    if !has { leaf_ty = f.ty; }
-                    if crossed_idx { outer_off += f.offset as usize; } else { off += f.offset as usize; }
-                    has = true;
-                    id = base;
-                }
-                Expr::Index { base, .. } => {
-                    if (!has && !element) || crossed_idx || !self.is_indexable_container(self.expr_ty[base.0 as usize]) { return None; }
-                    crossed_idx = true;
-                    id = base;
-                    if !has { has = true; continue; }
-                }
-                Expr::Deref(b) if has => { id = b; continue; }
-                Expr::Cast { inner, .. } | Expr::AddrOf(inner) | Expr::Try(inner) => { id = inner; continue; }
-                _ => return None,
-            }
-            // Only local and captured pointer roots have a tracked base here.
-            if self.is_ty(id, |t| matches!(t, Ty::Ptr { .. }))
-                && !matches!(self.expr_res.get(&id), Some(ExprRes::Local(_) | ExprRes::Capture(..))) { return None; }
-        }
-    }
-
     pub(super) fn intra_src_owns(&self, ty: TyId, sum: &SafetySummaries) -> bool {
         ty != NO_TY && (sum.is_owning_ty(&self.types, ty) || matches!(self.types.get(ty), Ty::Array { .. })
             || matches!(self.types.get(ty), Ty::Struct(s) if sum.is_ar[s.0 as usize] || sum.has_ar[s.0 as usize]))
@@ -142,7 +100,13 @@ impl Checker<'_> {
     fn push_place_edges(&self, pl: IntraPlace, ao: bool, st: &State, out: &mut Vec<IntraLocal>) {
         for b in self.intra_bases(pl.vid, st) {
             if let Some(ib) = st.intra.get(&b) {
-                for e in &ib.edges { if e.elem == pl.elem && ranges_overlap(e.dst, e.dst_sz, pl.off, pl.sz) { push_loc_src(out, IntraLocal { own: b, src: e.src, src_sz: e.src_sz, arena: e.arena || ao, elem: e.elem }); } }
+                for e in &ib.edges {
+                    if e.elem == pl.elem && e.dst.overlaps(e.dst_sz, IntraPos::fixed(pl.off), pl.sz) {
+                        let src_sz = e.src_sz + e.source().spread;
+                        let l = IntraLocal { own: b, src: e.src, src_sz, arena: e.arena || ao, elem: e.elem };
+                        push_loc_src(out, l);
+                    }
+                }
             }
         }
     }
@@ -240,17 +204,12 @@ impl Checker<'_> {
     pub(super) fn collect_transferred_intra(&self, arena: &Arena, id: ExprId, shift: usize, elem_ov: Option<usize>, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut IntraBorrow, d: u32) {
         if d > 16 || st.intra.is_empty() { return; }
         if let Some(pl) = self.intra_place(arena, id, sc, matches!(arena.get_expr(id).0, Expr::Index { .. })) {
-            let end = pl.off.saturating_add(pl.sz);
-            for b in self.intra_bases(pl.vid, st) {
-                let Some(ib) = st.intra.get(&b) else { continue };
-                for ed in &ib.edges {
-                    if ed.elem == pl.elem && ed.dst >= pl.off && ed.dst.saturating_add(ed.dst_sz) <= end && ed.src >= pl.off && ed.src.saturating_add(ed.src_sz) <= end {
-                        out.add_edge(IntraEdge { dst: shift + (ed.dst - pl.off), dst_sz: ed.dst_sz, src: shift + (ed.src - pl.off), src_sz: ed.src_sz, arena: ed.arena, elem: elem_ov.unwrap_or(0) });
-                    }
-                }
-                for iv in &ib.invalid {
-                    if iv.elem == pl.elem && iv.dst >= pl.off && iv.dst.saturating_add(iv.dst_sz) <= end {
-                        out.add_inv(IntraInv { dst: shift + (iv.dst - pl.off), dst_sz: iv.dst_sz, elem: elem_ov.unwrap_or(0), span: iv.span });
+            let bases = self.intra_bases(pl.vid, st);
+            for i in 0..pl.slots {
+                let part = self.intra_slot(arena, id, sc, pl, i);
+                for &b in &bases {
+                    if let Some(ib) = st.intra.get(&b) {
+                        part.transfer(ib, shift, elem_ov.unwrap_or(0), out);
                     }
                 }
             }
@@ -260,12 +219,14 @@ impl Checker<'_> {
             Expr::Ident(n) if self.is_local_expr(id) => if let Some(v) = sc.lookup(n) && let Some(ib) = st.intra.get(&v) {
                 for ed in &ib.edges {
                     let em = match elem_ov { Some(ov) if ed.elem == 0 => ov, _ => if shift > 0 && ed.elem > 0 { ed.elem + shift } else { ed.elem } };
-                    let (d0, s0) = if ed.elem == 0 { (shift + ed.dst, shift + ed.src) } else { (ed.dst, ed.src) };
+                    let delta = if ed.elem == 0 { shift } else { 0 };
+                    let (d0, s0) = (ed.dst.shifted(delta), ed.src + delta);
                     out.add_edge(IntraEdge { dst: d0, dst_sz: ed.dst_sz, src: s0, src_sz: ed.src_sz, arena: ed.arena, elem: em });
                 }
                 for iv in &ib.invalid {
                     let em = match elem_ov { Some(ov) if iv.elem == 0 => ov, _ => if shift > 0 && iv.elem > 0 { iv.elem + shift } else { iv.elem } };
-                    out.add_inv(IntraInv { dst: if iv.elem == 0 { shift + iv.dst } else { iv.dst }, dst_sz: iv.dst_sz, elem: em, span: iv.span });
+                    let dst = if iv.elem == 0 { iv.dst.shifted(shift) } else { iv.dst };
+                    out.add_inv(IntraInv { dst, elem: em, ..*iv });
                 }
             },
             Expr::Cast { inner, .. } | Expr::Try(inner) | Expr::Deref(inner) => self.collect_transferred_intra(arena, *inner, shift, elem_ov, sum, sc, st, out, d + 1),
@@ -278,7 +239,17 @@ impl Checker<'_> {
                     if let Some(fd) = st_def.fields.get(idx) { self.collect_transferred_intra(arena, f.value, shift + fd.offset as usize, elem_ov, sum, sc, st, out, d + 1); }
                 }
             }
-            Expr::ArrayLit(es) => for &x in es { self.collect_transferred_intra(arena, x, 0, Some(1 + shift), sum, sc, st, out, d + 1); },
+            Expr::ArrayLit(es) => {
+                let ty = self.expr_ty[id.0 as usize];
+                let step = match (ty != NO_TY).then(|| self.types.get(ty)) {
+                    Some(Ty::Array { inner, .. }) => Some(self.intra_ty_size(*inner)),
+                    _ => None,
+                };
+                for (i, &x) in es.iter().enumerate() {
+                    let (pos, elem) = step.map_or((0, Some(1 + shift)), |n| (shift + i * n, elem_ov));
+                    self.collect_transferred_intra(arena, x, pos, elem, sum, sc, st, out, d + 1);
+                }
+            }
             Expr::Coalesce { lhs, rhs } => { self.collect_transferred_intra(arena, *lhs, shift, elem_ov, sum, sc, st, out, d + 1); self.collect_transferred_intra(arena, *rhs, shift, elem_ov, sum, sc, st, out, d + 1); }
             Expr::IfExpr { then_body, elifs, else_body, .. } => for b in [then_body.as_slice(), else_body.as_slice()].into_iter().chain(elifs.iter().map(|(_, _, b)| b.as_slice())) {
                 if let Some(&s) = b.last() && let Stmt::Expr(ex) = arena.get_stmt(s).0 { self.collect_transferred_intra(arena, *ex, shift, elem_ov, sum, sc, st, out, d + 1); }
@@ -312,13 +283,24 @@ impl Checker<'_> {
         if !xfer.is_empty() { st.intra.entry(vid).or_default().union_from(&xfer); }
     }
 
-    fn apply_intra_write(&self, bases: &[VarId], pl: IntraPlace, srcs: &[(usize, usize, bool)], xfer: &IntraBorrow, arena_only: bool, st: &mut State) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_intra_write(
+        &self, arena: &Arena, target: ExprId, sc: &SCtx, bases: &[VarId], pl: IntraPlace,
+        srcs: &[(usize, usize, bool)], xfer: &IntraBorrow, arena_only: bool, st: &mut State,
+    ) {
         if srcs.is_empty() && xfer.edges.is_empty() && xfer.invalid.is_empty() { return; }
-        for &b in bases {
-            let ib = st.intra.entry(b).or_default();
-            for &ed in &xfer.edges { ib.add_edge(ed); }
-            for &iv in &xfer.invalid { ib.add_inv(iv); }
-            for &(src_off, src_sz, ar) in srcs { ib.add_edge(IntraEdge { dst: pl.off, dst_sz: pl.sz, src: src_off, src_sz, arena: ar || arena_only, elem: pl.elem }); }
+        for i in 0..pl.slots {
+            let part = self.intra_slot(arena, target, sc, pl, i);
+            for &b in bases {
+                let ib = st.intra.entry(b).or_default();
+                part.write(ib, xfer, part.off - pl.off);
+                for &(src, src_sz, ar) in srcs {
+                    ib.add_edge(IntraEdge {
+                        dst: part.pos(0, false), dst_sz: part.sz - part.spread, src, src_sz,
+                        arena: ar || arena_only, elem: part.elem,
+                    });
+                }
+            }
         }
     }
 
@@ -328,8 +310,10 @@ impl Checker<'_> {
         let mut xfer = IntraBorrow::default();
         self.collect_transferred_intra(arena, value, pl.off, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
         let srcs = self.intra_collect_for(arena, value, &bases, pl.elem, sum, sc, st);
-        for &b in &bases { if let Some(ib) = st.intra.get_mut(&b) { ib.clear_dst_range(pl.off, pl.sz, pl.elem); } }
-        self.apply_intra_write(&bases, pl, &srcs, &xfer, false, st);
+        if pl.spread == 0 {
+            for &b in &bases { if let Some(ib) = st.intra.get_mut(&b) { ib.clear_dst_range(pl.off, pl.sz, pl.elem); } }
+        }
+        self.apply_intra_write(arena, target, sc, &bases, pl, &srcs, &xfer, false, st);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -340,7 +324,7 @@ impl Checker<'_> {
             if only_arena_srcs { srcs.retain(|s| s.2); }
             let mut xfer = IntraBorrow::default();
             self.collect_transferred_intra(arena, src_val, pl.off, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
-            self.apply_intra_write(&bases, pl, &srcs, &xfer, arena_only, st);
+            self.apply_intra_write(arena, dst_place, sc, &bases, pl, &srcs, &xfer, arena_only, st);
         }
     }
 
@@ -348,7 +332,7 @@ impl Checker<'_> {
         let a_peel = peel_casts(arena, arg);
         let other = if let Expr::AddrOf(p) = *arena.get_expr(a_peel).0 { p } else { a_peel };
         let (p1, p2) = (self.intra_field_place(arena, recv, sc), self.intra_field_place(arena, other, sc));
-        if let (Some(a), Some(b)) = (p1, p2) && a.elem == b.elem {
+        if let (Some(a), Some(b)) = (p1, p2) && a.elem == b.elem && a.spread == 0 && b.spread == 0 {
             let (ba, bb) = (self.intra_bases(a.vid, st), self.intra_bases(b.vid, st));
             if ba.iter().any(|x| bb.contains(x)) {
                 for &root in &ba { if bb.contains(&root) { self.intra_swap_fields(st, root, a.off, a.sz, b.off, b.sz, a.elem); } }
@@ -363,31 +347,53 @@ impl Checker<'_> {
     pub(super) fn intra_swap_fields(&self, st: &mut State, v: VarId, a: usize, a_sz: usize, b: usize, b_sz: usize, elem: usize) {
         if a == b { return; }
         let Some(ib) = st.intra.get_mut(&v) else { return };
-        let from_a: Vec<IntraEdge> = ib.edges.iter().copied().filter(|e| e.elem == elem && ranges_overlap(e.dst, e.dst_sz, a, a_sz)).collect();
-        let from_b: Vec<IntraEdge> = ib.edges.iter().copied().filter(|e| e.elem == elem && ranges_overlap(e.dst, e.dst_sz, b, b_sz)).collect();
-        let (inv_a, inv_b) = (ib.find_inv_overlap(a, a_sz, elem), ib.find_inv_overlap(b, b_sz, elem));
+        let mut moved = Vec::new();
+        for &e in &ib.edges {
+            if e.elem == elem {
+                moved.extend(e.swapped(a, a_sz, b, b_sz));
+                moved.extend(e.swapped(b, b_sz, a, a_sz));
+            }
+        }
+        let (a0, b0) = (IntraPos::fixed(a), IntraPos::fixed(b));
+        let (ia, ibb) = (ib.find_inv_overlap(a0, a_sz, elem), ib.find_inv_overlap(b0, b_sz, elem));
         if elem == 0 { ib.clear_dst_range(a, a_sz, 0); ib.clear_dst_range(b, b_sz, 0); }
-        for e in from_a { ib.add_edge(IntraEdge { dst: b, dst_sz: b_sz, ..e }); }
-        for e in from_b { ib.add_edge(IntraEdge { dst: a, dst_sz: a_sz, ..e }); }
-        if let Some(sp) = inv_a { ib.add_inv(IntraInv { dst: b, dst_sz: b_sz, elem, span: sp }); }
-        if let Some(sp) = inv_b { ib.add_inv(IntraInv { dst: a, dst_sz: a_sz, elem, span: sp }); }
+        for edge in moved { ib.add_edge(edge); }
+        if let Some(span) = ia { ib.add_inv(IntraInv { dst: b0, dst_sz: b_sz, elem, span }); }
+        if let Some(span) = ibb { ib.add_inv(IntraInv { dst: a0, dst_sz: a_sz, elem, span }); }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn intra_invalidate_off(&self, st: &mut State, v: VarId, off: usize, size: usize, elem: usize, arena_mut: bool, span: Option<Span>) -> Vec<(usize, usize)> {
+    pub(in super::super) fn intra_invalidate_off(
+        &self, st: &mut State, v: VarId, off: usize, size: usize, elem: usize, arena_mut: bool, span: Option<Span>,
+    ) {
+        self.intra_invalidate_pos(st, v, IntraPos::fixed(off), size, elem, arena_mut, span);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn intra_invalidate_pos(
+        &self, st: &mut State, v: VarId, pos: IntraPos, size: usize, elem: usize, arena_mut: bool, span: Option<Span>,
+    ) -> Vec<IntraInv> {
         let Some(ib) = st.intra.get_mut(&v) else { return Vec::new() };
-        let newly: Vec<(usize, usize, usize)> = ib.edges.iter()
-            .filter(|e| (elem == ANY_OFF || e.elem == elem) && (!e.arena || arena_mut) && ranges_overlap(e.src, e.src_sz, off, size))
-            .map(|e| (e.dst, e.dst_sz, e.elem)).collect();
-        for &(d, dsz, em) in &newly { ib.add_inv(IntraInv { dst: d, dst_sz: dsz, elem: em, span }); }
-        newly.into_iter().map(|(d, dsz, _)| (d, dsz)).collect()
+        let newly: Vec<_> = ib.edges.iter()
+            .filter(|e| (elem == ANY_OFF || e.elem == elem) && (!e.arena || arena_mut))
+            .filter_map(|e| e.invalidated(pos, size).map(|dst| IntraInv { dst, dst_sz: e.dst_sz, elem: e.elem, span }))
+            .collect();
+        for &iv in &newly { ib.add_inv(iv); }
+        newly
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn intra_invalidate_target(&self, arena: &Arena, target: ExprId, arena_mut: bool, sum: &SafetySummaries, sc: &SCtx, st: &mut State, span: Span) {
         if st.intra.is_empty() { return; }
         if let Some(pl) = self.intra_field_place(arena, target, sc) {
-            for b in self.intra_bases(pl.vid, st) { self.intra_invalidate_off(st, b, pl.off, pl.sz, pl.elem, arena_mut, Some(span)); }
+            for b in self.intra_bases(pl.vid, st) {
+                for i in 0..pl.slots {
+                    let part = self.intra_slot(arena, target, sc, pl, i);
+                    self.intra_invalidate_pos(
+                        st, b, part.pos(0, false), part.sz - part.spread, part.elem, arena_mut, Some(span),
+                    );
+                }
+            }
             return;
         }
         let is_deref = matches!(arena.get_expr(peel_casts(arena, target)).0, Expr::Deref(_));
@@ -417,14 +423,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn intra_elem_place(&self, arena: &Arena, id: ExprId, sc: &SCtx) -> Option<IntraPlace> {
-        if let Some(pl) = self.intra_field_place(arena, id, sc) { return Some(pl); }
-        let base_e = peel_casts(arena, id);
-        let place = if let Expr::AddrOf(p) = *arena.get_expr(base_e).0 { p } else { base_e };
-        let Expr::Index { base, .. } = *arena.get_expr(place).0 else { return None };
-        if !self.is_indexable_container(self.expr_ty[base.0 as usize]) { return None; }
-        let sz = self.intra_ty_size(self.expr_ty[place.0 as usize]);
-        if let Some(pl) = self.intra_field_place(arena, base, sc) { return Some(IntraPlace { vid: pl.vid, off: 0, sz, elem: 1 + pl.off }); }
-        self.local_root_vid(arena, base, sc).map(|v| IntraPlace { vid: v, off: 0, sz, elem: 1 })
+        let base = peel_casts(arena, id);
+        let place = if let Expr::AddrOf(p) = *arena.get_expr(base).0 { p } else { base };
+        self.intra_place(arena, place, sc, true)
     }
 
     pub(in super::super) fn intra_check_read(&mut self, arena: &Arena, id: ExprId, sc: &mut SCtx, st: &State) {
@@ -432,7 +433,11 @@ impl Checker<'_> {
         let Some(pl) = self.intra_field_place(arena, id, sc) else { return };
         let span = arena.get_expr(id).1;
         for b in self.intra_bases(pl.vid, st) {
-            if let Some(ib) = st.intra.get(&b) && let Some(mutation) = ib.find_inv_overlap(pl.off, pl.sz, pl.elem) {
+            let Some(ib) = st.intra.get(&b) else { continue };
+            if let Some(mutation) = (0..pl.slots).find_map(|i| {
+                let part = self.intra_slot(arena, id, sc, pl, i);
+                ib.find_inv_overlap(part.pos(0, false), part.sz - part.spread, part.elem)
+            }) {
                 let nm = sc.name_of(b).to_string();
                 let id = if pl.elem == 0 { id } else { self.field_root(arena, id) };
                 self.emit_e130(sc, id.0, span, Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'"))), mutation, None);

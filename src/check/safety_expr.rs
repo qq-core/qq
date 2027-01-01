@@ -167,7 +167,11 @@ impl Checker<'_> {
                 }
                 if !projected { self.check_closed_field(arena, id, sc, st); }
                 let is_skip_scalar = matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) && !carries_ref && { let bt = self.expr_ty[base.0 as usize]; bt != NO_TY && self.vec_buf_elem(bt).is_some() };
-                if !st.intra.is_empty() && dest != Dest::Place && !is_skip_scalar && !(projected && { let it = self.expr_ty[id.0 as usize]; it != NO_TY && self.vec_buf_elem(it).is_some() }) { self.intra_check_read(arena, id, sc, st); }
+                let it = self.expr_ty[id.0 as usize];
+                let through = projected && it != NO_TY && (arr_ref || self.vec_buf_elem(it).is_some());
+                if !st.intra.is_empty() && dest != Dest::Place && !is_skip_scalar && !through {
+                    self.intra_check_read(arena, id, sc, st);
+                }
                 if consume && sum.is_move_expr(&self.types, &self.expr_ty, id) && !self.ret_owner_view(id, ret_pos, sc) { self.consume_field(arena, id, sum, sc, st, ret_pos); }
                 (be && (carries_ref || arr_ref || storage_proj || matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }))))
                     || (arr_ref && (self.local_root_vid(arena, id, sc).is_some() || self.with_copy_root(arena, id, sc)))

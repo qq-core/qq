@@ -95,7 +95,7 @@ record_capture_intra(sm *Sema,sc *SCtx,st *State,thunk uint,vids *Vec<uint>,cn u
     if l.vid==base:
      for oi..cn:
       if (*vids)[oi]==l.own:
-       _push_closure_intra(sm,ClosureIntra{thunk ci 3 0 0 l.src l.src_sz l.elem oi l.arena SourceLoc{}})
+       _push_closure_intra(sm,ClosureIntra{thunk ci 3 IntraPos{} 0 l.src l.src_sz l.elem oi l.arena SourceLoc{}})
 
 // Local numbers change in each thunk. Interned paths live in the pool for the whole pass.
 pkg struct ClosedPath: thunk,slot,pid uint

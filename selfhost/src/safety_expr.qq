@@ -119,7 +119,9 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
    be=safety_expr(sc,ea,st,drop_projection.receiver_dest(sc,ea),true,false,base_sp,field=read)
   if temporary != NO: drop_live.invalidate_temp(sc,st,temporary)
   if !projected && st.cpaths.len > 0: safety_path.check_closed_field(sc, id, st)
-  if st.intra_i.len > 0 && dest != drop_live.DEST_PLACE && !(sm.einfo[id].rk == RK_FIELD && !is_ptr_f && (itf & 1) == 0 && sm.vec_buf_elem(sm.einfo[ea].ty) != NO) && !(projected && sm.vec_buf_elem(id_ty) != NO): safety_intra.check_read(sc, id, st)
+  if st.intra_i.len>0&&dest!=drop_live.DEST_PLACE:
+   scalar=sm.einfo[id].rk==RK_FIELD&&!is_ptr_f&&(itf&1)==0&&sm.vec_buf_elem(sm.einfo[ea].ty)!=NO
+   if !scalar&&!(projected&&(arr_ref||sc.sm.vec_buf_elem(id_ty)!=NO)): safety_intra.check_read(sc,id,st)
   if consume&&sc.sum.is_move_ty(sc.sm,id_ty)&&!view_coerce.ret_owner_view(sc,id,ret_pos):
    safety.consume_place(sc,id,st,ret_pos)
   esc=((be&&(base_sp||(itf&1)!=0))||

@@ -89,9 +89,9 @@ struct ExprInfo: ty uint, rk, iface_impl word, r1, r2, r3, r4 uint, fallible boo
 struct StmtInfo: var_id, var2_id, var_ty, extra uint, is_new, flag bool, closure_arm word
 struct PatBind: var_id, ty uint
 struct PatInfo: vid, b_s, b_n uint, is_const, is_str bool
-// Intra-aggregate borrow facts captured at closure construction. The same
-// field offsets are restored on the standalone closure thunk.
-struct ClosureIntra: thunk, ci, kind, dst, dst_sz, src, src_sz, elem, own uint, arena bool, loc SourceLoc
+// Closure thunks restore the field offsets and strides recorded at capture.
+struct IntraPos: off,step,spread uint,paired bool
+struct ClosureIntra: thunk,ci,kind uint,dst IntraPos,dst_sz,src,src_sz,elem,own uint,arena bool,loc SourceLoc
 
 struct Sema:
  freestanding,infer_named_errors,in_named_probe,probe_named_types,has_named_probes,report_signatures bool

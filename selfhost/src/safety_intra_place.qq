@@ -1,0 +1,255 @@
+/// Fixed array elements occupy record offsets. Slices and vectors use a separate element base.
+import ast.*
+import safety_state.*
+import safety_util.*
+import tys.*
+import safety_intra.*
+import safety_ptr_view
+import safety_arena
+
+// Keep small axes separate. Larger axes retain the stride and extent of the possible elements.
+MAX_SLOTS=16
+
+_is_indexable(sm *Sema,ty uint) bool:
+ ty!=NO&&((sm.tys[ty].kind in K_ARRAY,K_SLICE)||sm.vec_buf_elem(ty)!=NO)
+
+// Only indirect containers need a separate element base. Array offsets stay in the record.
+_field_root(v,prefix,off,sz,elem,spread,slots,stride,expanded uint) IntraPlace:
+ if v==NO: return IntraPlace{}
+ if elem==0: off+=prefix else: elem+=prefix
+ IntraPlace{true v off sz+spread elem spread slots stride expanded}
+
+pkg field_place(sc *SCtx,id uint,element bool=false,slot uint=0) IntraPlace:
+ sm=sc.sm
+ ctx=sm.ctx
+ if id>=sm.einfo.len: return IntraPlace{}
+ off=0
+ elem=0
+ spread=0
+ slots=1
+ stride=0
+ expanded=0
+ has=false
+ leaf=sm.einfo[id].ty
+ for _d..32:
+  if id>=ctx.exprs.len: return IntraPlace{}
+  ei=&sm.einfo[id]
+  if ei.rk==RK_SELF_FIELD:
+   sf=sm.sfields[sm.structs[ei.r1].f_s+ei.r2]
+   return _field_root(sc.self_vid,sf.off,off,ty_size(sm,leaf),elem,spread,slots,stride,expanded)
+  if ei.rk==RK_WITH_FIELD:
+   sf=sm.sfields[sm.structs[ei.r4].f_s+ei.r2]
+   return _field_root(with_vid(sc,ei.r1),sf.off,off,ty_size(sm,leaf),elem,spread,slots,stride,expanded)
+  if has&&(ei.rk in RK_LOCAL,RK_CAPTURE):
+   v=if ei.rk==RK_LOCAL: ei.r1 else: safety_arena.cap_vid(sc,ei.r1)
+   return _field_root(v,0,off,ty_size(sm,leaf),elem,spread,slots,stride,expanded)
+  ex=&ctx.exprs[id]
+  k=ex.kind
+  if k==EK_FIELD:
+   if ei.rk!=RK_FIELD: return IntraPlace{}
+   sf=sm.sfields[sm.structs[ei.r1].f_s+ei.r2]
+   if !has: leaf=sf.ty
+   if elem==0: off+=sf.off else: elem+=sf.off
+  elif k==EK_INDEX:
+   ty=sm.einfo[ex.a].ty
+   if (!has&&!element)||elem!=0||!_is_indexable(sm,ty): return IntraPlace{}
+   t=sm.tys[ty]
+   if t.kind==K_ARRAY:
+    step=ty_size(sm,t.a)
+    n=safety_ptr_view.fixed_index(sm,ex.b)??NO
+    if n<t.b: off+=n*step
+    elif t.b>1:
+     extent=(t.b-1)*step
+     spread+=extent
+     if slots<=MAX_SLOTS/t.b:
+      off+=(slot%t.b)*step
+      slot/=t.b
+      expanded+=extent
+      slots*=t.b
+     else: stride=_common_stride(stride,step)
+   else: elem=1
+  elif (k==EK_DEREF&&has)||k in EK_ADDROF,EK_TRY:
+   id=ex.a
+   continue
+  elif k==EK_CAST:
+   id=ex.b
+   continue
+  else: return IntraPlace{}
+  has=true
+  id=ex.a
+  base=sm.einfo[id]
+  if base.ty!=NO&&sm.is_ptr(base.ty)&&!(base.rk in RK_LOCAL,RK_CAPTURE): return IntraPlace{}
+ IntraPlace{}
+
+pkg elem_place(sc *SCtx,id uint) IntraPlace:
+ ctx=sc.sm.ctx
+ field_place(sc,unwrap_addr(ctx,peel_casts(ctx,id)),true)
+
+pkg intra_slot(sc *SCtx,id uint,pl IntraPlace,slot uint) IntraPlace:
+ if pl.slots>1:
+  if slot!=0: pl.off=field_place(sc,id,true,slot).off
+  pl.sz-=pl.expanded
+  pl.spread-=pl.expanded
+ pl
+
+_common_stride(a,b uint) uint:
+ while b!=0:
+  r=a%b
+  a=b
+  b=r
+ a
+
+pkg shifted(pos IntraPos,delta uint) IntraPos:
+ pos.off+=delta
+ pos
+
+// Keep at most two progressions when a definite write replaces a run of fields.
+_without(pos IntraPos,sz,off,end uint) (IntraPos,IntraPos):
+ empty=IntraPos{off=NO}
+ if sz>end-off||pos.off>end-sz||pos.off+pos.spread<off: return (pos,empty)
+ if pos.step==0: return (empty,empty)
+ lo=0
+ if off>pos.off: lo=((off-pos.off-1)/pos.step+1)*pos.step
+ last=end-sz-pos.off
+ if last>pos.spread: last=pos.spread
+ if lo>last: return (pos,empty)
+ hi=last-last%pos.step
+ right=empty
+ if hi<pos.spread: right=_subset(pos,hi+pos.step,pos.spread)
+ if lo==0: return (right,empty)
+ (_subset(pos,0,lo-pos.step),right)
+
+_rebase(e IntraEdge,dst IntraPos) IntraEdge:
+ if e.dst.paired: e.src+=dst.off-e.dst.off
+ e.dst=dst
+ e
+
+pkg clear_edges(st *State,vid,off,end uint) uses alloc:
+ use tails=vec.new<IntraEdge>()
+ w=0
+ for i..st.intra_e.len:
+  e=st.intra_e[i]
+  if e.vid==vid&&e.elem==0:
+   first,last=_without(e.dst,e.dst_sz,off,end)
+   if first.off==NO: continue
+   if last.off!=NO: tails.push(_rebase(e,last))
+   e=_rebase(e,first)
+  st.intra_e[w]=e
+  w++
+ st.intra_e.truncate(w)
+ for e in tails: st.intra_e.push(e)
+
+pkg clear_invalid(st *State,vid,off,end uint) uses alloc:
+ use tails=vec.new<IntraInv>()
+ w=0
+ for i..st.intra_i.len:
+  iv=st.intra_i[i]
+  if iv.vid==vid&&iv.elem==0:
+   first,last=_without(iv.dst,iv.dst_sz,off,end)
+   if first.off==NO: continue
+   if last.off!=NO: tails.push(IntraInv{vid last iv.dst_sz 0 iv.loc})
+   iv.dst=first
+  st.intra_i[w]=iv
+  w++
+ st.intra_i.truncate(w)
+ for iv in tails: st.intra_i.push(iv)
+
+// The start and end displacements are inclusive multiples of the field stride.
+_clip(a IntraPos,sz uint,b IntraPos,n uint) (bool,uint,uint):
+ if a.off==NO||b.off==NO: return (true,0,a.spread)
+ if sz==0||n==0||!ranges_overlap(a.off,sz+a.spread,b.off,n+b.spread): return (false,0,0)
+ step=_common_stride(a.step,b.step)
+ if step==0: return (true,0,0)
+ gap=(b.off%step+step-a.off%step)%step
+ if gap>=sz&&step-gap>=n: return (false,0,0)
+ if a.step==0: return (true,0,0)
+ lo=0
+ if b.off>=a.off+sz: lo=((b.off-a.off-sz)/a.step+1)*a.step
+ end=b.off+b.spread+n-1-a.off
+ hi=end-end%a.step
+ if hi>a.spread: hi=a.spread
+ (lo<=hi,lo,hi)
+
+pkg intersects(a IntraPos,sz uint,b IntraPos,n uint) bool:
+ hit,_,_=_clip(a,sz,b,n)
+ hit
+
+_subset(pos IntraPos,lo,hi uint) IntraPos:
+ pos.off+=lo
+ pos.spread=hi-lo
+ if pos.spread==0:
+  pos.step=0
+  pos.paired=false
+ pos
+
+pkg repeated(pos IntraPos,pl IntraPlace,delta uint,paired bool) IntraPos:
+ pos.off+=delta
+ if pl.spread>0:
+  pos.step=_common_stride(pos.step,pl.stride)
+  pos.spread+=pl.spread
+  pos.paired=paired
+ pos
+
+pkg at(pl IntraPlace,off uint,paired bool=false) IntraPos:
+ repeated(IntraPos{off=pl.off+off},pl,0,paired)
+
+// A copied aggregate translates both endpoints. A stored view only translates the destination.
+pkg edge_source(e IntraEdge) IntraPos:
+ if !e.dst.paired: return IntraPos{off=e.src}
+ pos=e.dst
+ pos.off=e.src
+ pos
+
+pkg invalidated_field(e IntraEdge,pos IntraPos,sz uint) ?IntraPos:
+ hit,lo,hi=_clip(edge_source(e),e.src_sz,pos,sz)
+ if !hit: return none
+ dst=if e.dst.paired: _subset(e.dst,lo,hi) else: e.dst
+ dst.paired=false
+ dst
+
+pkg swapped(e IntraEdge,a,sz,b,n uint) ?IntraEdge:
+ hit,lo,hi=_clip(e.dst,e.dst_sz,IntraPos{off=a},sz)
+ if !hit: return none
+ if e.dst.paired:
+  e.src+=lo
+  e.src_sz+=hi-lo
+ e.dst=IntraPos{off=b}
+ e.dst_sz=n
+ e
+
+// Relative offsets share one residue even if the first field falls between selected rows.
+pkg project(pos,rows IntraPos,width,sz uint) ?IntraPos:
+ if sz==0||sz>width||pos.off+pos.spread<rows.off: return none
+ hi=pos.off+pos.spread-rows.off
+ if hi>width-sz: hi=width-sz
+ step=_common_stride(pos.step,rows.step)
+ lo=0
+ if pos.off>rows.off+rows.spread: lo=pos.off-rows.off-rows.spread
+ elif step!=0: lo=(pos.off%step+step-rows.off%step)%step
+ if lo>hi: return none
+ if step==0||hi-lo<step: return IntraPos{off=lo}
+ IntraPos{lo step (hi-lo)/step*step pos.paired}
+
+pkg project_edge(e IntraEdge,rows IntraPos,width uint) ?IntraEdge:
+ if e.dst.paired:
+  // Project both endpoints together so their displacement is unchanged.
+  both=e.dst
+  if both.off>e.src: both.off=e.src
+  end=e.dst.off+e.dst_sz
+  if end<e.src+e.src_sz: end=e.src+e.src_sz
+  if span=project(both,rows,width,end-both.off):
+   e.dst=shifted(span,e.dst.off-both.off)
+   e.src=span.off+(e.src-both.off)
+   return e
+  return none
+ hit,lo,hi=_clip(rows,width,IntraPos{off=e.src},e.src_sz)
+ if !hit: return none
+ if dst=project(e.dst,_subset(rows,lo,hi),width,e.dst_sz):
+  start=if e.src>rows.off+hi: e.src-rows.off-hi else: 0
+  end=e.src+e.src_sz-(rows.off+lo)
+  if end>width: end=width
+  e.dst=dst
+  e.src=start
+  e.src_sz=end-start
+  return e
+ none

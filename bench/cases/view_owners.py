@@ -378,4 +378,34 @@ main() uses alloc:
 """, selfhost_strict=True)
         for dst, result in (("source", "err:E132"), ("other", "pass"))
     ),
+    # Inline arrays keep the view with its row across moves and indexed stores.
+    *(
+        Case("nested_array_borrow_" + label, "temporal", "check", result, f"""import std/str
+struct Row: b str.Buf, view str
+struct Page: tag uint, rows Row[2]
+Row.grow() uses alloc: b.reserve(64)
+read(i uint) uses alloc:
+ r=Row{{b=str.buf_from("abc") view=""}}
+ r.view=r.b.as_str()
+ use a={init}
+ {update}
+ _={row}.view[0]
+""", selfhost_strict=True)
+        for label, init, update, row, result in (
+            ("matrix", "[[r]]", "a[0][0].b.reserve(64)", "a[0][0]", "err:E130"),
+            ("record", '[Page{tag=1 rows=[Row{b=str.buf_new() view=""},r]}]',
+             "a[0].rows[1].grow()", "a[0].rows[1]", "err:E130"),
+            ("store", '[[Row{b=str.buf_new() view=""}]]',
+             "a[0][0]=r\n a[0][0].b.reserve(64)", "a[0][0]", "err:E130"),
+            ("unknown", '[Row{b=str.buf_new() view=""},Row{b=str.buf_new() view=""}]',
+             "a[i]=r\n a[1].b.reserve(64)", "a[1]", "err:E130"),
+            ("sibling", '[Row{b=str.buf_new() view=""},r]', "a[0].b.reserve(64)", "a[1]", "pass"),
+            ("refresh", "[[r]]", 'a[0][0].grow()\n a[0][0].view="ok"', "a[0][0]", "pass"),
+            *(
+                ("wide_" + name, "[" + ",".join(['Row{b=str.buf_new() view=""}'] * 17) + "]",
+                 'a[i]=r\n a[i].b.reserve(64)\n a[7].view="ok"', row, result)
+                for name, row, result in (("refresh", "a[7]", "pass"), ("neighbor", "a[8]", "err:E130"))
+            ),
+        )
+    ),
 ]
