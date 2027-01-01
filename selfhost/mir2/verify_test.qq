@@ -1,6 +1,7 @@
 import ir.*
 import types.*
 import verify
+import liveness
 import signatures
 import verify_graph: Issue
 
@@ -271,6 +272,42 @@ test "shifts keep the left type and accept a separately typed integer count":
  m.code[right].y=1
  m.code[right].ty=U64
  _reject(&m,Issue.instruction,b,right)
+
+_word_op(m *Mir,op,left,right byte,valid bool) uint uses alloc:
+ b=m.start([left,right])
+ id=m.add(Inst{=op ty=m.result as byte x=1})
+ m.finish(b,Term{kind=RET value=id})
+ assert((verify.check_for(m,[left as uint,right as uint],m.result)==none)==valid)
+ id
+
+test "word operations preserve their width and read only the first operand":
+ for op in [POPCNT,CLZ,CTZ,BSWAP]:
+  for input in [U32,I64,U64,F64,BOOL]:
+   for out in [U32,I64,U64,F64,BOOL]:
+    use m=Mir{result=out}
+    valid=input==out&&(input==U64||(op==BSWAP&&input==U32))
+    id=_word_op(&m,op,U64,input,valid)
+    if !valid: continue
+    use life=liveness.measure(&m) else: trap()
+    assert(life[0].last==0&&life[1].last==id)
+    m.code[id].y=1
+    assert(verify.check(&m)!=none)
+    m.code[id].y=0
+    m.code[id].x=id
+    assert(verify.check(&m)!=none)
+
+test "an upper product reads both complete unsigned words":
+ for left in [U32,I64,U64,F64,BOOL]:
+  for right in [U32,I64,U64,F64,BOOL]:
+   for out in [U32,I64,U64,F64,BOOL]:
+    use m=Mir{result=out}
+    valid=left==U64&&right==U64&&out==U64
+    product=_word_op(&m,UMULH,left,right,valid)
+    if !valid: continue
+    use life=liveness.measure(&m) else: trap()
+    assert(life[0].last==product&&life[1].last==product)
+    m.code[product].y=product
+    assert(verify.check(&m)!=none)
 
 test "eager bitwise operands agree and integer casts only accept integer and boolean values":
  use m=Mir{result=U64}
