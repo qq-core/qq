@@ -25,6 +25,12 @@ pkg replace<T>(dst *T,val T) T:
   old=*dst
   *dst=val
   old
+ // RV64 inlines typed copies through 32 bytes. Keep the named slot for returned views.
+ elif T.has_close&&T.size<=32: trust:
+  slot=dst as *mem.Uninit<T>
+  old=slot.take()
+  *dst=val
+  old
  else: trust:
   slot=dst as *mem.Uninit<T>
   old=slot.take()

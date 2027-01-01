@@ -171,7 +171,10 @@ _cell_owners() uses alloc panic:
  saved=mem.replace(&c,cell.new(str.buf_from("four")))
  third=cell.into_inner(saved)
  last=cell.into_inner(c)
- assert(first.as_str()=="one"&&second.as_str()=="two")
+ slot ?str.Buf=first
+ prior=opt.replace(&slot,second) else trap()
+ rest=opt.take(&slot) else trap()
+ assert(slot==none&&prior.as_str()=="one"&&rest.as_str()=="two")
  assert(third.as_str()=="three"&&last.as_str()=="four")
 
 mut _dropped=0

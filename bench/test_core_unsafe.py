@@ -207,6 +207,23 @@ aliased_swap() uses alloc:
  p=&owner
  mem.swap(p,p)
 """
+RETURNED = """import std/mem
+import std/str
+
+from_slot() uses alloc:
+ use owner=str.buf_from("a")
+ slot=owner.as_str()
+ saved=mem.replace(&slot,"b")
+ owner.clear()
+ _=saved.len
+
+into_slot() uses alloc:
+ use owner=str.buf_from("a")
+ slot="b"
+ _=mem.replace(&slot,owner.as_str())
+ owner.clear()
+ _=slot.len
+"""
 STALE = """import std/mem
 import std/str
 main() uses alloc:
@@ -380,14 +397,25 @@ def check_exchange(tmp, compiler):
         if line.startswith((" _=p.len", " mem.swap("))
     ]
     (tmp / "conflicts.qq").write_text(CONFLICTS, encoding="utf-8")
+    (tmp / "returned.qq").write_text(RETURNED, encoding="utf-8")
+    reads = [i for i, line in enumerate(RETURNED.splitlines(), 1) if line.endswith(".len")]
     cases = (("ownership_exchange.qq", []), ("stale.qq", [("E130", i) for i in lines]),
-             ("conflicts.qq", sorted(conflicts)))
+             ("conflicts.qq", sorted(conflicts)), ("returned.qq", [("E130", i) for i in reads]))
     for name, expected in cases:
         cmd = [str(compiler), "check", "--no-cache", "--json", "--library", "--safety-cfg-cutover", name]
         rc, out, err, expired = run_cmd(cmd, 60, tmp)
         if expired or err:
             raise ValueError(f"{cmd} timeout={expired}\n{err}")
         diagnostics = check_report(json.loads(out), rc, require_solver_work=True)
+        if name == "returned.qq":
+            # An extra diagnostic at a transfer or forwarding declaration cannot stand in for either read.
+            transfers = {(name, i) for i, line in enumerate(RETURNED.splitlines(), 1) if "mem.replace(" in line}
+            for module in ("mem.qq", "_core_unsafe.qq"):
+                source = (Path(std_path()) / module).read_text(encoding="utf-8")
+                transfers.update((module, i) for i, line in enumerate(source.splitlines(), 1)
+                                 if line.startswith(("replace<T>(", "pkg replace<T>(")))
+            diagnostics = [d for d in diagnostics if d["code"] != "E130" or
+                           (Path(d["file"]).name, d["line"]) not in transfers]
         actual = sorted((d["code"], d["line"]) for d in diagnostics)
         if actual != expected or any(Path(d["file"]).name != name for d in diagnostics):
             raise ValueError(f"{cmd} unexpected diagnostics {diagnostics}")
