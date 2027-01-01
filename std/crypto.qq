@@ -4,7 +4,7 @@
 /// The compiler makes no timing guarantees for the `ct_*` functions.
 
 import std/str
-import std/encoding
+pub import std/encoding: hex_encode_into
 import std/str_hex
 import std/_core_unsafe as core
 
@@ -86,7 +86,7 @@ sha256_hex(data const *byte,n uint,out *byte) uses mem {dig byte[32];sha256(data
 /// Returns an owned 64-byte lowercase hex SHA-256 digest of `s`.
 sha256_hex_buf(s str) str.Buf uses alloc:
  dig byte[32];_sha256_into(s,dig[..])
- b=str.buf_with_cap(64);encoding.hex_encode_into(dig[..] as str,&b);b
+ b=str.buf_with_cap(64);hex_encode_into(dig[..] as str,&b);b
 
 /// Zero-allocation streaming RFC 2104 HMAC-SHA256 state.
 struct HmacSha256: inner Sha256,outer Sha256
@@ -177,7 +177,7 @@ hmac_sha256_str(key,msg str) str.Buf uses alloc:
 /// Returns an owned 64-byte lowercase hex HMAC-SHA256 tag. Traps if `msg` exceeds the HMAC-SHA256 input length limit.
 hmac_sha256_hex_buf(key,msg str) str.Buf uses alloc:
  tag byte[32];_hmac_sha256_into(key,msg,tag[..])
- b=str.buf_with_cap(64);encoding.hex_encode_into(tag[..] as str,&b);ct_zero_slice(tag[..]);b
+ b=str.buf_with_cap(64);hex_encode_into(tag[..] as str,&b);ct_zero_slice(tag[..]);b
 
 /// RFC 5869 HKDF-SHA256 (extract + expand, zero heap alloc). Fails `badlen` if `out.len > 8160`.
 hkdf_sha256(ikm,salt,info str,out []byte)!badlen:

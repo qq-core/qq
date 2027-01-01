@@ -32,11 +32,12 @@ main() uses alloc io mem:
  if h65.as_str() != "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0": out.push("sha256_65;")
  use h128 = crypto.sha256_hex_buf(aa[..] as str)
  st = crypto.sha256_init()
- trust:
-  for i..128: st.update((aa.ptr as uint + i) as const *byte, 1)
-  d128 byte[32]; st.finish(d128.ptr)
-  hx128 byte[64]; crypto.hex_encode(d128.ptr, 32, hx128.ptr)
-  if (hx128[..] as str) != h128.as_str(): out.push("sha256_128_stream;")
+ for i..128: st.update_bytes(aa[i..i+1])
+ d128 = st.finish_bytes()
+ use hx128 = str.buf_with_cap(64)
+ crypto.hex_encode_into(d128[..13] as str, &hx128)
+ crypto.hex_encode_into(d128[13..] as str, &hx128)
+ if hx128.as_str() != h128.as_str(): out.push("sha256_128_stream;")
 
  // 2) HMAC-SHA256 & HKDF-SHA256 (0B, max 8160B, >8160B badlen)
  use hm0 = crypto.hmac_sha256_hex_buf("", "")
