@@ -132,7 +132,9 @@ _push_view(g *WGen,ex Expr,need_len bool) uses alloc mem:
  if bty.kind==K_ARRAY||(bty.kind==K_PTR&&g.sm.vec_buf_elem(bt)==NO):
   wasm_expr.emit_val(g,ex.a,NO)
   if ex.kind==EK_SLICE&&bty.kind==K_ARRAY&&bk_util.rval_root(g.sm,ex.a)!=NO: pin_tmp(g)
-  if need_len: i64c(&g.b,if bty.kind==K_ARRAY: bty.b else: 0)
+  if need_len:
+   limit=if bty.kind==K_ARRAY: bty.b elif ex.kind==EK_SLICE&&ex.c!=NO: 0xffffffff else: 0
+   i64c(&g.b,limit)
  else:
   off=wasm_expr.emit_val_i32_off(g,ex.a)
   if need_len: ltee(&g.b,g.ti0)
@@ -153,11 +155,21 @@ emit_chk_idx(g *WGen,ex Expr,ty,dst uint) uses alloc mem:
  lget(&g.b,g.fp_loc);i64c(&g.b,1);mem_op(&g.b,I64_ST8,0,d+esz)
  end_blk(g);fp_addr(g,d)
 
+// Raw pointers have no source length. Checking lo <= hi <= 0xffffffff keeps
+// both endpoints representable before Wasm consumers narrow the view to i32.
+pkg slice_checks(g *WGen,eid uint) bk_util.SliceChecks:
+ ex=g.sm.ctx.exprs[eid]
+ bt=g.sm.einfo[ex.a].ty
+ upper=g.sm.tys[bt].kind!=K_PTR||g.sm.vec_buf_elem(bt)!=NO
+ if !upper&&ex.c!=NO:
+  hi=bk_util.const_u64(g.sm,ex.c)
+  upper=!hi.ok||hi.v > 0xffffffff
+ bk_util.slice_checks(g.sm,eid,upper,!g.unchecked&&!is_elid(g,eid))
+
 emit_slice(g *WGen,eid uint,ex Expr,ty,dst uint) uses alloc mem:
  d=if dst!=NO: dst else: alloc_tmp(g,16,8)
- bt=g.sm.einfo[ex.a].ty;bty=g.sm.tys[bt];is_vb=g.sm.vec_buf_elem(bt)!=NO
  has_lo=ex.b!=NO;has_hi=ex.c!=NO
- checks=bk_util.slice_checks(g.sm,eid,bty.kind!=K_PTR||is_vb,!g.unchecked&&!is_elid(g,eid))
+ checks=slice_checks(g,eid)
  lget(&g.b,g.fp_loc);_push_view(g,ex,!has_hi||checks.upper)
  if has_lo: wasm_expr.emit_coerce(g,ex.b,T_U64,NO)
  if has_hi {wasm_expr.emit_coerce(g,ex.c,T_U64,NO);lset(&g.b,g.t1)}

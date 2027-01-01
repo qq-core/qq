@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check pointer slice order when the source has no length."""
+"""Check pointer slice order and the endpoint width on 32-bit targets."""
 
 import argparse
 import os
@@ -7,9 +7,10 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import build_verified, direct_runner, verified_artifact
 from test_release_traps import ROOT, TARGETS, run
 from test_rv32_raw_entry import EBREAK, WFI, observe, raw_emulator
+from wasm_test_support import execute_wasi
 
 SOURCE = """\
 width(p *byte,lo,hi uint) uint uses mem: trust { p[lo..hi].len }
@@ -69,11 +70,14 @@ def check(qq, src, target, runner, profile):
     print(f"PASS {target} {profile} ordered, empty and reversed pointer slices")
 
 
-def rv32_checks(qq, src, emulator):
+def word_checks(qq, src, emulator, wasi):
     image = src.with_suffix(".bin")
+    wasm = src.with_suffix(".wasm")
     # Each bound can exceed one word even when its low word looks valid.
-    cases = (("..hi", 5), ("0..hi", 5), ("lo..hi", 5), ("lo..4", 5), ("lo..3/z", 16), ("2..4", None))
+    cases = (("..hi", 5), ("0..hi", 5), ("lo..hi", 5), ("hi..hi", 5), ("lo..4", 5),
+             ("..0x100000000", 5), ("lo..3/z", 16), ("2..4", None), ("0xfffffffd..0xffffffff", None))
     for profile in ("debug", "release"):
+        flags = (f"--{profile}", "--strict-borrows")
         for bounds, trap in cases:
             src.write_text(f"""\
 width(p *byte,lo,hi,z uint) uint uses mem: trust {{ p[{bounds}].len }}
@@ -81,15 +85,18 @@ main() word uses mem:
  a byte[8]
  width(&a[0],0x100000002,0x100000004,0) as word
 """)
-            built = run(qq, "build", "-t", "riscv32-raw", "--freestanding", f"--{profile}", "--strict-borrows",
-                        "--verify-output", "--receipt", "-", "-o", image, src)
-            verified_artifact(built.stdout, image, "riscv32-raw", profile == "release")
+            build_verified(qq, "wasm32-wasi", src, wasm, *flags)
+            if wasi:
+                error = b"" if trap is None else f"qq trap 0x{trap:08x}\n".encode()
+                execute_wasi(wasi[0], wasm, status=2 if trap is None else 1, stdout=b"", stderr=error)
+            build_verified(qq, "riscv32-raw", src, image, "--freestanding", *flags)
             if emulator:
                 _, op, regs = observe(emulator, image, src.parent, 0, False)
                 expected = (WFI, 2) if trap is None else (EBREAK, trap)
                 if (op, regs["a0"]) != expected:
                     raise AssertionError((profile, bounds, op, regs["a0"]))
-        print(f"PASS riscv32-raw {profile} {'bounds and evaluation order' if emulator else 'artifacts only'}")
+        for target, runner in (("wasm32-wasi", wasi), ("riscv32-raw", emulator)):
+            print(f"PASS {target} {profile} {'bounds and evaluation order' if runner else 'artifacts only'}")
 
 
 def main():
@@ -106,7 +113,7 @@ def main():
         for target, runner in runners.items():
             for profile in ("debug", "release"):
                 check(args.qq.resolve(), src, target, runner, profile)
-        rv32_checks(args.qq.resolve(), src, raw_emulator(parser, args.require_emu))
+        word_checks(args.qq.resolve(), src, raw_emulator(parser, args.require_emu), runners["wasm32-wasi"])
 
 
 if __name__ == "__main__":

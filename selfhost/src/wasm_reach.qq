@@ -167,9 +167,10 @@ _walk_e(g *WGen,id uint):
   _walk_e(g,ex.a)
   if ex.b!=NO: _walk_e(g,ex.b)
   if ex.c!=NO: _walk_e(g,ex.c)
-  if !g.unchecked&&bk_util.seq_check(g.sm,k,ex.a,ex.b):
+  checks=wasm_iface.slice_checks(g,id)
+  if checks.order||checks.upper:
    g.has_trap=true
-   if ex.b!=NO||ex.c!=NO: g.has_idx=true
+   g.has_idx=true
  elif k==EK_CALL:
   if ei.rk==RK_PUSH_FSTR {mark_fn(g,ei.r2);mark_fn(g,ei.r3)}
   _walk_e(g,ex.a);ci=g.sm.einfo[ex.a]
