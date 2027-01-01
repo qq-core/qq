@@ -129,11 +129,13 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
      if !flow.load(deps,t,&next): return false
     else:
      use out=vec.new<uint>()
-     scfg_reach.follow(deps,&out,t.key,scfg_reach.POINTER)
+     // A view stored through an incoming pointer borrows its backing.
+     // Only an address binding can redirect the pointer itself.
+     param=key_root_kind(t.key)==SC_ROOT_PARAM&&key_root_only(t.key)==t.key
+     incoming=param&&steps.len+1==depth&&_pointer(sm,id)
+     scfg_reach.follow(deps,&out,t.key,if incoming: scfg_reach.POINTEE else: scfg_reach.POINTER)
      if out.len==0:
-      // An incoming pointer without a local binding already names its target.
-      if steps.len+1!=depth||!_pointer(sm,id): return false
-      if key_root_kind(t.key)!=SC_ROOT_PARAM||key_root_only(t.key)!=t.key: return false
+      if !incoming: return false
       out.push(t.key)
      for k in out: _add(&next,Site{key=k})
    group.clear()
@@ -282,7 +284,12 @@ pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
    arg=place_key(cfg,cfg.values[op.aux+pos-1])
   if arg==NO||arg==active: continue
   same=keys_overlap(arg,active)
-  if !same&&(pos==0||!changes): continue
+  if !same&&(pos==0||!changes):
+   // Scalar writes can overlap the receiver itself or an address supplied
+   // by another operand. Backing loans do not name the addressed slot.
+   if pos==0: keys.push(arg)
+   scfg_reach.follow(&st.deps,keys,arg,scfg_reach.POINTEE)
+   continue
   collect_source_deps(&st.deps,arg,&deps)
   literal=same&&scfg_string_fields.copied_literal(cfg,st,active)
   for d in deps:

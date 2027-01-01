@@ -43,8 +43,37 @@ def invocation_cases():
             yield (f'{mode}_{side}', (('E132', len(lines)),) if side == 'high' else (), '\n'.join(lines) + '\n')
 
 
+def operand_cases():
+    owner = "struct Size: height,width uint"
+    setup = ["measure() uint:", " s=Size{5,6}"]
+    callback = " adjust Fn() uint = || { s.height++; 1 }"
+    for field in ("height", "width"):
+        calls = (
+            ("argument", [
+                owner,
+                "call(input const *uint, run Fn() uint) uint: run()+*input", *setup, callback,
+                f" call(&s.{field},adjust)",
+            ]),
+            ("receiver", [
+                owner,
+                "struct Value: n const *uint", "Value.call(run Fn() uint) uint: run()+*n", *setup,
+                callback, f" val=Value{{&s.{field}}}", " val.call(adjust)",
+            ]),
+            ("indirect", [
+                owner,
+                "call(run Fn(*uint) uint, input const *uint, count *uint) uint: run(count)+*input",
+                *setup, " count=0", " adjust Fn(*uint) uint = |n| { s.height++; *n }",
+                f" call(adjust,&s.{field},&count)",
+            ]),
+        )
+        for name, lines in calls:
+            expected = (("E132", len(lines)),) if field == "height" else ()
+            yield f"{name}_operand_{field}", expected, "\n".join(lines) + "\n"
+
+
 CASES = (
     *invocation_cases(),
+    *operand_cases(),
     *(
         ("projected_" + field, [("E132", 9)] if field == "height" else [],
          f"""struct Size: height,width uint
