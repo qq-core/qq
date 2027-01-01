@@ -7,11 +7,9 @@ from pathlib import Path
 if not __debug__:
     raise SystemExit("LSP tests require Python assertions")
 elif __package__:
-    from .lsp_harness import ROOT, change, replace, require, span, units
-    from .lsp_test_server import server
+    from .lsp_harness import ROOT, change, replace, require, server, span, units
 else:
-    from lsp_harness import ROOT, change, replace, require, span, units
-    from lsp_test_server import server
+    from lsp_harness import ROOT, change, replace, require, server, span, units
 
 
 def check_edits(c, root):

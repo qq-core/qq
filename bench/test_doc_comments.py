@@ -6,10 +6,9 @@ import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lsp_harness import ROOT, change, replace, require
+from lsp_harness import ROOT, change, replace, require, server
 from seed_fixture import seed_copy
 from test_introspection import run
-from lsp_test_server import server
 
 
 TOP = '''hold() str: r"Before

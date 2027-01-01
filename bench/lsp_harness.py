@@ -8,17 +8,12 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .query_session import ROOT, stdio_process
+    from .query_client import ROOT, require, stdio_process
 else:
-    from query_session import ROOT, stdio_process
+    from query_client import ROOT, require, stdio_process
 
 
 URI = "file:///tmp/qq%20editor.qq"
-
-
-def require(condition, detail):
-    if not condition:
-        raise AssertionError(detail)
 
 
 def units(s):
@@ -144,6 +139,29 @@ class Client:
     def fmt(self, uri=URI):
         return self.call("textDocument/formatting", {"textDocument": {"uri": uri},
                                                      "options": {"tabSize": 2, "insertSpaces": True}})
+
+
+@contextmanager
+def _session(qq, cache, params, *, cwd, expected_stderr=b"", rename=False):
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(cache))
+    with stdio_process([qq, "lsp"], cwd=cwd, env=settings, expected_stderr=expected_stderr) as proc:
+        c = Client(proc)
+        init = c.call("initialize", params)
+        c.capabilities = caps = init["capabilities"]
+        if rename:
+            require(bool(caps.get("renameProvider")) == bool(params["capabilities"]), init)
+        else:
+            require(caps["textDocumentSync"] == {"openClose": True, "change": 2, "save": True}
+                    and caps["positionEncoding"] == "utf-16", caps)
+        c.send("initialized", {})
+        yield c
+        reply = c.call("shutdown", None)
+        require(reply is None, reply)
+        c.send("exit", None)
+
+
+def server(qq, root, **params):
+    return _session(qq, root / "cache", params, cwd=root)
 
 
 def check(c):
@@ -472,17 +490,8 @@ def _apply_rename_plan(reply, sources, versions):
     return result
 
 
-@contextmanager
 def _rename_session(qq, cache, params, expected_stderr, cwd=None):
-    options = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(cache))
-    with stdio_process([str(qq), "lsp"], cwd=cwd, env=options, expected_stderr=expected_stderr) as proc:
-        c = Client(proc)
-        init = c.call("initialize", params)
-        require(bool(init["capabilities"].get("renameProvider")) == bool(params["capabilities"]), init)
-        c.send("initialized", {})
-        yield c
-        require(c.call("shutdown", None) is None, "LSP shutdown did not return null")
-        c.send("exit", None)
+    return _session(qq, cache, params, cwd=cwd, expected_stderr=expected_stderr, rename=True)
 
 
 def _rename_client(qq, cache, capabilities=RENAME_CAPABILITIES, expected_stderr=b""):

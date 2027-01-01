@@ -5,11 +5,9 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, span, units
-    from .lsp_test_server import server
+    from .lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, server, span, units
 else:
-    from lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, span, units
-    from lsp_test_server import server
+    from lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, server, span, units
 
 
 SYMBOLS = "Row, Slot, N, MARK, Read, count, choose, len, size"

@@ -5,11 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__:
-    from .lsp_harness import require, span, units
-    from .lsp_test_server import ROOT, server
+    from .lsp_harness import ROOT, require, server, span, units
 else:
-    from lsp_harness import require, span, units
-    from lsp_test_server import ROOT, server
+    from lsp_harness import ROOT, require, server, span, units
 
 
 HEAD = (

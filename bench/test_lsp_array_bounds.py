@@ -5,11 +5,9 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .lsp_harness import RENAME_CAPABILITIES, _apply_rename_plan, _rename, span, units
-    from .test_lsp_incremental import ROOT, server
+    from .lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, server, span, units
 else:
-    from lsp_harness import RENAME_CAPABILITIES, _apply_rename_plan, _rename, span, units
-    from test_lsp_incremental import ROOT, server
+    from lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, server, span, units
 
 
 LEAF = """N=3
@@ -109,14 +107,14 @@ def check(qq, root):
         (' _="é🙂"', "N", "api.", 0, leaf("N")),
     )
     with server(qq, root, rootUri=root.as_uri(), capabilities=RENAME_CAPABILITIES) as client:
-        assert not client.edit("Open", MAIN, 1, main)
+        require(not client.edit("Open", MAIN, 1, main), main)
         failures = []
         for line, word, before, nth, intended in expected:
             row, at = point(MAIN, line, word, before, nth)
             actual = client.definition(row, at, main)
             if actual != intended:
                 failures.append((line, before + word, nth, actual, intended))
-        assert not failures, failures
+        require(not failures, failures)
         print(f"{len(expected)} compound bound definitions and controls agree")
 
         row, at = point(MAIN, "straight", "N", "api.")
@@ -130,7 +128,7 @@ def check(qq, root):
             if intended == leaf("N"):
                 row, at = point(MAIN, line, word, before, nth)
                 wanted.append({"uri": main, "range": span(row, at, at + 1)})
-        assert len(refs) == len(wanted) and all(ref in refs for ref in wanted), (refs, wanted)
+        require(len(refs) == len(wanted) and all(ref in refs for ref in wanted), (refs, wanted))
         print(f"{len(refs)} workspace references agree")
 
         sources = {uris[name]: text for name, text in texts.items()}
@@ -156,18 +154,18 @@ def check(qq, root):
             plan = _rename(client, MAIN, token, replacement, main)
             changed = _apply_rename_plan(plan, sources, versions)
             expected_sources = {uris[name]: changes.get(name, text) for name, text in texts.items()}
-            assert changed == expected_sources, (token, changed, expected_sources)
+            require(changed == expected_sources, (token, changed, expected_sources))
         print(f"{len(cases)} bound renames leave separate fields, properties and module aliases unchanged")
 
-        assert client.edit("Change", MAIN + "unfinished() uint: api.\n", 2, main)
+        require(client.edit("Change", MAIN + "unfinished() uint: api.\n", 2, main), "missing diagnostic")
         for prefix, word in (("api.", "len"), ("Shape.", "size")):
             row, at = point(MAIN, "properties", word, prefix)
-            assert client.definition(row, at, main) is None, prefix + word
+            require(client.definition(row, at, main) is None, prefix + word)
         row, at = point(MAIN, "variants", "N", "Flag.")
-        assert client.definition(row, at, main) in (None, local("N", "enum Flag", ", "))
-        assert not client.edit("Change", MAIN, 3, main)
+        require(client.definition(row, at, main) in (None, local("N", "enum Flag", ", ")), "Flag.N")
+        require(not client.edit("Change", MAIN, 3, main), main)
         row, at = point(MAIN, "properties", "size", "api.")
-        assert client.definition(row, at, main) == leaf("size")
+        require(client.definition(row, at, main) == leaf("size"), "api.size")
         print("Incomplete edits keep ambiguous property names separate from module exports")
 
 

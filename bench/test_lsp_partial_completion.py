@@ -5,11 +5,9 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .lsp_harness import ROOT, span, units
-    from .lsp_test_server import server
+    from .lsp_harness import ROOT, server, span, units
 else:
-    from lsp_harness import ROOT, span, units
-    from lsp_test_server import server
+    from lsp_harness import ROOT, server, span, units
 
 
 LEAF = '''/// Count the input.

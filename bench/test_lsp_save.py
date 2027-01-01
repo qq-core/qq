@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__:
-    from .lsp_harness import Client, ROOT, require, span, stdio_process
+    from .lsp_harness import ROOT, require, server, span
 else:
-    from lsp_harness import Client, ROOT, require, span, stdio_process
+    from lsp_harness import ROOT, require, server, span
 
 
 def _expect(actual, expected):
@@ -20,18 +20,14 @@ def _expect(actual, expected):
 
 @contextmanager
 def _server(qq, root, watch=None, folders=()):
-    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(root / "cache"))
-    with stdio_process([qq, "lsp"], cwd=root, env=settings) as proc:
-        c = Client(proc)
-        options = {"rootUri": root.as_uri(), "capabilities": {"textDocument": {
-            "synchronization": {"didSave": True},
-        }}}
-        if folders:
-            options["workspaceFolders"] = [{"name": d.name, "uri": d.as_uri()} for d in folders]
-        if watch is not None:
-            options["capabilities"]["workspace"] = {"didChangeWatchedFiles": {"dynamicRegistration": watch}}
-        sync = c.call("initialize", options)["capabilities"]["textDocumentSync"]
-        c.send("initialized", {})
+    options = {"rootUri": root.as_uri(), "capabilities": {"textDocument": {
+        "synchronization": {"didSave": True},
+    }}}
+    if folders:
+        options["workspaceFolders"] = [{"name": d.name, "uri": d.as_uri()} for d in folders]
+    if watch is not None:
+        options["capabilities"]["workspace"] = {"didChangeWatchedFiles": {"dynamicRegistration": watch}}
+    with server(qq, root, **options) as c:
         if watch:
             request = c.receive()
             require(request.get("method") == "client/registerCapability" and request.get("id") is not None, request)
@@ -40,9 +36,7 @@ def _server(qq, root, watch=None, folders=()):
             watchers = registration["registerOptions"]["watchers"]
             require(sorted(w["globPattern"] for w in watchers) == ["**/*.qq", "**/qq.lock", "**/qq.toml"], watchers)
             c.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}).encode())
-        yield c, sync
-        require(c.call("shutdown", None) is None, "shutdown")
-        c.send("exit", None)
+        yield c
 
 
 def _closed_import(qq):
@@ -63,7 +57,7 @@ def _closed_import(qq):
         def target(line, uri=peer):
             return {"uri": uri, "range": span(line, 0, len("increment"))}
 
-        with _server(qq, root) as (c, sync):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             _expect(c.definition(1, col, uri), target(0))
             line = "// edited in the editor\n"
@@ -83,7 +77,6 @@ def _closed_import(qq):
             _expect(c.edit("Save", v=2, uri=uri), [])
             actual = c.definition(2, col, uri)
             require(actual == target(1), actual)
-            require(sync == {"openClose": True, "change": 2, "save": True}, sync)
             for _ in range(3):
                 _expect(c.edit("Save", v=2, uri=uri), [])
                 _expect(c.definition(2, col, uri), target(1))
@@ -143,7 +136,7 @@ def _watched_changes(qq):
         def target(line):
             return {"uri": helper.as_uri(), "range": span(line, 0, len("increment"))}
 
-        with _server(qq, root, watch=False) as (c, _):
+        with _server(qq, root, watch=False) as c:
             _expect(c.edit("Open", overlay, 3, uri), [])
             _expect(c.edit("Open", overlay, 8, other), [])
             _expect(c.edit("Change", "\r\n" + overlay, 4, uri), [])
@@ -165,7 +158,7 @@ def _watched_changes(qq):
             require(sorted(reports, key=lambda row: row["uri"]) == expected, reports)
             require(main.read_bytes() == sibling.read_bytes() == disk, "watch changed files on disk")
 
-        with _server(qq, root, watch=True) as (c, _):
+        with _server(qq, root, watch=True) as c:
             _expect(c.edit("Open", overlay, 3, uri), [])
             _expect(c.definition(1, col, uri), target(1))
 
@@ -178,7 +171,7 @@ def _local_shadow(qq):
         main.write_text(source, encoding="utf-8")
         uri, col = main.as_uri(), len("run() uint: math.")
         local = root / "std" / "math.qq"
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             sdk = c.definition(1, col, uri)
             require(sdk and sdk["uri"] == (ROOT / "std" / "math.qq").resolve().as_uri(), sdk)
@@ -208,7 +201,7 @@ def _project(qq, change_manifest, watched=False):
                             encoding="utf-8")
         lock.write_text("#[pkg]]\nname x\n", encoding="utf-8")
         uri, col = main.as_uri(), len("run() uint: helper.")
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             left_target = {"uri": left.as_uri(), "range": span(0, 0, 5)}
             _expect(c.definition(1, col, uri), left_target)
@@ -270,7 +263,7 @@ def _changed_binding(qq):
         main.write_text(source, encoding="utf-8")
         uri = main.as_uri()
         col = len("run() uint: chosen.")
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             _expect(c.definition(3, col, uri), {"uri": left.as_uri(), "range": span(0, 0, 5)})
             # Both files are already loaded. Only the third import changes its binding.
@@ -285,7 +278,7 @@ def _changed_binding(qq):
         for watched in (right, left):
             alias.unlink()
             alias.symlink_to(right.parent, target_is_directory=True)
-            with _server(qq, root, True) as (c, _):
+            with _server(qq, root, True) as c:
                 _expect(c.edit("Open", "local() uint: 1\n", 1, other), [])
                 _expect(c.edit("Open", "import alias/item as chosen\nrun() str: chosen.value()\n", 1, uri), [])
                 require(c.hover(0, 1, other) and c.hover(1, col, uri), uri)
@@ -317,7 +310,7 @@ def _missing_alias(qq):
         source = "import late_peer\nrun() uint: late_peer.num()\n"
         main.write_text(source, encoding="utf-8")
         decl = "num() uint: 7\n"
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             errors = c.edit("Open", source, 4, uri)
             require({d["code"] for d in errors} == {"E108"}, errors)
             unrelated = root / peer.name
@@ -358,7 +351,7 @@ def _newly_missing_peer(qq):
         uri = main.as_uri()
         col = len("run() uint: shadow.")
         target = {"uri": helper.as_uri(), "range": span(0, 0, 5)}
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             _expect(c.definition(3, col, uri), target)
             # The second alias now misses. The fallback still binds the same module.
@@ -381,7 +374,7 @@ def _save_refreshes_dependents(qq):
         for path, text in ((main, source), (helper, helper_text), (common, helper_text)):
             path.write_text(text, encoding="utf-8")
         uri, peer = main.as_uri(), helper.as_uri()
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", helper_text, 1, peer), [])
             _expect(c.edit("Open", source, 1, uri), [])
             # Park the checked snapshot and diagnostics on the unchanged helper.
@@ -407,7 +400,7 @@ def _changed_package_origin(qq):
         uri = main.as_uri()
         column = len("read_public() uint: helper.")
         target = {"uri": helper.as_uri(), "range": span(0, 0, len("public_value"))}
-        with _server(qq, root) as (c, _):
+        with _server(qq, root) as c:
             _expect(c.edit("Open", source, 1, uri), [])
             _expect(c.definition(1, column, uri), target)
             # Keep both loaded files and the import target fixed while their package boundary changes.
@@ -416,7 +409,7 @@ def _changed_package_origin(qq):
             require(len(diagnostics) == 1 and "private to package" in diagnostics[0]["message"],
                     diagnostics)
             _expect(c.definition(1, column, uri), target)
-            with _server(qq, root) as (fresh, _):
+            with _server(qq, root) as fresh:
                 _expect(fresh.edit("Open", source, 1, uri), diagnostics)
                 _expect(fresh.definition(1, column, uri), target)
             manifest.unlink()
@@ -438,7 +431,7 @@ def _inactive_import(qq):
         col = len("read() uint: dep.")
         local = "/// Local value.\nlocal() uint: 3\n"
         dep.write_text(stub, encoding="utf-8")
-        with _server(qq, root, folders=folders) as (c, _):
+        with _server(qq, root, folders=folders) as c:
             _expect(c.edit("Open", local, 1, second), [])
             _expect(c.edit("Open", src, 1, first), [])
             require("Local value." in (other := c.hover(1, 1, second) or ""), other)

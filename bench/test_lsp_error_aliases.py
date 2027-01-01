@@ -6,8 +6,7 @@ import argparse
 from pathlib import Path
 import tempfile
 
-from lsp_session import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, span, units
-from test_lsp_incremental import server
+from lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, require, server, span, units
 
 
 ALIAS = 'PeerErr'
@@ -58,9 +57,9 @@ def alias_at(c, source, target, doc):
     last = r['end']['character'] - r['start']['character'] - 1
     for offset in (0, last):
         actual = ask(c, 'definition', source, offset)
-        assert actual == target, (source, target, actual)
+        require(actual == target, (source, target, actual))
     hover = ask(c, 'hover', source)
-    assert hover is not None and doc in hover['contents']['value'], (source, hover)
+    require(hover is not None and doc in hover['contents']['value'], (source, hover))
 
 
 def reference_set(c, source, expected):
@@ -70,8 +69,8 @@ def reference_set(c, source, expected):
         'context': {'includeDeclaration': True},
     }
     actual = c.call('textDocument/references', params)
-    assert actual is not None and len(actual) == len(expected), (source, actual)
-    assert all(item in actual for item in expected), (expected, actual)
+    require(actual is not None and len(actual) == len(expected), (source, actual))
+    require(all(item in actual for item in expected), (expected, actual))
 
 
 def rename(c, source, name, sources, versions):
@@ -87,19 +86,19 @@ def check_renames(c, main, edge, closed, local, qualified):
     paths = (main, edge, closed)
     sources = {p.as_uri(): p.read_text(encoding='utf-8') for p in paths}
     main_uri, edge_uri, closed_uri = (p.as_uri() for p in paths)
-    assert not c.edit('Open', sources[edge_uri], 2, edge_uri)
+    require(not c.edit('Open', sources[edge_uri], 2, edge_uri), edge_uri)
     versions = {main_uri: 1, edge_uri: 2, closed_uri: None}
     after = rename(c, local, 'LocalErr', sources, versions)
     expected = (IMPLICIT.replace('type PeerErr = local_tag', 'type LocalErr = local_tag')
                 .replace('local() uint!PeerErr', 'local() uint!LocalErr')
                 .replace('local_tag - PeerErr', 'local_tag - LocalErr'))
-    assert after == {**sources, main_uri: expected}, after
+    require(after == {**sources, main_uri: expected}, after)
     prepared = ask(c, 'prepareRename', qualified)
-    assert prepared == {'range': qualified['range'], 'placeholder': ALIAS}, prepared
+    require(prepared == {'range': qualified['range'], 'placeholder': ALIAS}, prepared)
     after = rename(c, qualified, 'RemoteErr', sources, versions)
     expected = IMPLICIT.replace('edge.PeerErr', 'edge.RemoteErr').replace('uint!edge . PeerErr', 'uint!edge . RemoteErr')
-    assert after == {main_uri: expected, edge_uri: sources[edge_uri].replace(ALIAS, 'RemoteErr'),
-                     closed_uri: CLOSED.replace('edge.PeerErr', 'edge.RemoteErr')}, after
+    require(after == {main_uri: expected, edge_uri: sources[edge_uri].replace(ALIAS, 'RemoteErr'),
+                      closed_uri: CLOSED.replace('edge.PeerErr', 'edge.RemoteErr')}, after)
 
 
 def check_virtual(qq, root):
@@ -112,12 +111,12 @@ def check_virtual(qq, root):
     source = {'uri': uri, 'range': text_range(bare, 1, 'Local')}
     target = {'uri': uri, 'range': text_range(bare, 0, 'Local')}
     with server(qq, root) as c:
-        assert not c.edit('Open', bare, 1, uri)
-        assert ask(c, 'definition', source) == target
-        assert not c.edit('Change', payload, 2, uri)
-        assert ask(c, 'definition', source) is None
-        assert not c.edit('Change', bare, 3, uri)
-        assert ask(c, 'definition', source) == target
+        require(not c.edit('Open', bare, 1, uri), uri)
+        require(ask(c, 'definition', source) == target, source)
+        require(not c.edit('Change', payload, 2, uri), uri)
+        require(ask(c, 'definition', source) is None, source)
+        require(not c.edit('Change', bare, 3, uri), uri)
+        require(ask(c, 'definition', source) == target, source)
 
 
 def check(qq, root, text, case):
@@ -131,7 +130,7 @@ def check(qq, root, text, case):
     edge_def, other_def = loc(edge, 1), loc(other, 1)
     folders = [{'uri': root.as_uri(), 'name': case}]
     with server(qq, root, workspaceFolders=folders, capabilities=RENAME_CAPABILITIES) as c:
-        assert not c.edit('Open', text, 1, main.as_uri())
+        require(not c.edit('Open', text, 1, main.as_uri()), main)
         if case == 'implicit':
             uses = [loc(main, row) for row in (0, 1, 4, 5)]
             for source in uses:
@@ -143,11 +142,11 @@ def check(qq, root, text, case):
             alias_at(c, cut, local_def, 'type PeerErr')
             for token in (tag, loc(main, 10)):
                 for method in ('definition', 'hover', 'references'):
-                    assert ask(c, method, token) is None, (method, token)
+                    require(ask(c, method, token) is None, (method, token))
             reference_set(c, local, [local_def, local, cut])
             reference_set(c, uses[2], [edge_def, *uses, loc(closed, 0)])
             hits = ask(c, 'documentHighlight', uses[2])
-            assert [item['range'] for item in hits] == [item['range'] for item in uses], hits
+            require([item['range'] for item in hits] == [item['range'] for item in uses], hits)
             check_renames(c, main, edge, closed, local, uses[2])
         elif case == 'explicit':
             alias_at(c, loc(main, 2), edge_def, 'Dropped input.')
