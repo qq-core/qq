@@ -1,0 +1,177 @@
+/// Compare sorted verification groups without depending on source line numbers.
+import std/json_view as view
+import verify_smt.*
+import pool.*
+
+pkg const VERSION="qq-verify-1"
+pkg const MAX_SNAPSHOT=16*1024*1024
+
+struct Header: format,groups view.Field
+struct Fields: file,name,kind,proved,statuses view.Field
+struct Group: file,name,kind str,start,n,proved,disproved,assumed uint
+struct Snapshot: groups Vec<Group>,statuses Vec<byte>
+
+_new() Snapshot: Snapshot{groups=vec.new<Group>() statuses=vec.new<byte>()}
+
+Snapshot.close() uses alloc:
+ groups.close()
+ statuses.close()
+
+pkg order<T>(a,b const *T) int:
+ c=str.cmp(a.file,b.file)
+ if c==0: c=str.cmp(a.name,b.name)
+ if c==0: c=str.cmp(a.kind,b.kind)
+ c
+
+_decode_field(f view.Field,sp *Pool) ?str uses alloc:
+ _decode(view.raw(f)?,sp)
+
+_decode(raw str,sp *Pool) ?str uses alloc:
+ p=json.parser(raw)
+ if p.parse_raw_str()!=none: return raw[1..raw.len-1]
+ use b=str.buf_new()
+ if !p.parse_str(&b): return none
+ sp.dup(b.as_str())
+
+_kind(s str) bool:
+ for k in OK_DIV..(OK_FFI+1):
+  if s==kind_name(k): return true
+ false
+
+_status(s str) ?uint:
+ for st in ST_PROVED..(ST_ASSUMED+1):
+  if s==status_name(st): return st
+ none
+
+Snapshot._group(raw str,strings *Pool) bool uses alloc:
+ f=view.read_strict<Fields>(raw,["file","fn","kind","proved","statuses"]) !_: return false
+ file=_decode_field(f.file,strings) else return false
+ name=_decode_field(f.name,strings) else return false
+ kind=_decode_field(f.kind,strings) else return false
+ if file.len==0||name.len==0||!_kind(kind): return false
+ g=Group{=file =name =kind start=statuses.len}
+ if groups.len>0&&order(&groups[groups.len-1],&g)>=0: return false
+ count=view.raw(f.proved) else return false
+ p=json.parser(count)
+ proved=p.parse_u64() else return false
+ if p.pos!=count.len: return false
+ values=view.raw(f.statuses) else return false
+ it=json.arr_iter(values)
+ while it.next() as item:
+  s=_decode(item,strings) else return false
+  st=_status(s) else return false
+  statuses.push(st as byte)
+  if st==ST_PROVED: g.proved++
+  elif st==ST_DISPROVED: g.disproved++
+  elif st==ST_ASSUMED: g.assumed++
+ g.n=statuses.len-g.start
+ if !it.ok()||g.n==0||g.proved!=proved: return false
+ groups.push(g)
+ true
+
+Snapshot._read(src str,strings *Pool) bool uses alloc:
+ h=view.read_strict<Header>(src) !_: return false
+ fmt=_decode_field(h.format,strings) else return false
+ if fmt!=VERSION: return false
+ rows=view.raw(h.groups) else return false
+ it=json.arr_iter(rows)
+ while it.next() as raw:
+  if !_group(raw,strings): return false
+ it.ok()
+
+// A different length can shift every ordinal. Allow removals, additions and
+// any transition involving an assumption before reporting an unavoidable loss.
+_lost(a,b Group) bool:
+ removed=if a.n>b.n: a.n-b.n else: 0
+ added=if b.n>a.n: b.n-a.n else: 0
+ a.proved>b.proved+b.assumed+removed||b.disproved>a.disproved+a.assumed+added
+
+_emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint) uses io alloc:
+ buf.clear()
+ if as_json:
+  if first: buf.push("{\"ok\":false,\"regressions\":[")
+  else: buf.push_byte(',')
+  buf.push_byte('{')
+  json.push_kv_str(buf,true,"file",a.file)
+  json.push_kv_str(buf,false,"fn",a.name)
+  json.push_kv_str(buf,false,"kind",a.kind)
+  if a.n==b.n:
+   json.push_kv_u64(buf,false,"ordinal",i)
+   json.push_kv_str(buf,false,"from",status_name(from))
+   json.push_kv_str(buf,false,"to",status_name(to))
+  else:
+   json.push_kv_u64(buf,false,"proved_before",a.proved)
+   json.push_kv_u64(buf,false,"proved_after",b.proved)
+   json.push_kv_u64(buf,false,"disproved_before",a.disproved)
+   json.push_kv_u64(buf,false,"disproved_after",b.disproved)
+  buf.push_byte('}')
+ else:
+  push_term_esc(buf,a.file)
+  buf.push_byte(' ')
+  push_term_esc(buf,a.name)
+  buf.push_byte(' ')
+  buf.push(a.kind)
+  if a.n==b.n:
+   buf.push_byte('[')
+   buf.push_u64(i)
+   buf.push("] ")
+   buf.push(status_name(from))
+   buf.push(" -> ")
+   buf.push(status_name(to))
+  else:
+   buf.push(" proved ")
+   buf.push_u64(a.proved)
+   buf.push(" -> ")
+   buf.push_u64(b.proved)
+   buf.push(", disproved ")
+   buf.push_u64(a.disproved)
+   buf.push(" -> ")
+   buf.push_u64(b.disproved)
+  buf.push_byte('\n')
+ io.print(buf.as_str())
+
+_diff(old,now const *Snapshot,as_json bool) int uses io alloc:
+ use buf=str.buf_new()
+ ok=true
+ i=0;j=0
+ while i<old.groups.len&&j<now.groups.len:
+  a=old.groups[i];b=now.groups[j]
+  cmp=order(&a,&b)
+  if cmp<=0: i++
+  if cmp>=0: j++
+  if cmp!=0: continue
+  if a.n!=b.n:
+   if _lost(a,b):
+    _emit(&buf,as_json,ok,a,b,0,0,0)
+    ok=false
+   continue
+  for k..a.n:
+   from=old.statuses[a.start+k] as uint
+   to=now.statuses[b.start+k] as uint
+   if (from==ST_PROVED&&to in ST_UNKNOWN,ST_DISPROVED)||(from==ST_UNKNOWN&&to==ST_DISPROVED):
+    _emit(&buf,as_json,ok,a,b,k,from,to)
+    ok=false
+ if as_json: io.println(if ok: "{\"ok\":true,\"regressions\":[]}" else: "]}")
+ elif ok: io.println("No verification regressions.")
+ if ok: 0 else: 1
+
+_error(msg str,as_json bool) int uses io alloc:
+ if as_json:
+  use b=str.buf_new()
+  b.push("{\"ok\":false,")
+  json.push_kv_str(&b,true,"error",msg)
+  b.push_byte('}')
+  io.println(b.as_str())
+ else:
+  io.eprint("qq verify: ")
+  io.eprintln(msg)
+ 2
+
+pkg compare(path,current str,as_json bool) int uses io alloc mem:
+ use raw=fs.read_limit(path,MAX_SNAPSHOT) !_: return _error("cannot read baseline",as_json)
+ use sp=pool_new()
+ use old=_new()
+ if !old._read(raw.as_str(),&sp): return _error("invalid baseline snapshot",as_json)
+ use now=_new()
+ if !now._read(current,&sp): return _error("invalid current snapshot",as_json)
+ _diff(&old,&now,as_json)
