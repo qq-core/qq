@@ -420,6 +420,20 @@ hold(a,b A,c,d B) bool:
             p.relative_to(second): p.read_bytes() for p in self.records(cache=second)
         }, "cold checked records were not deterministic")
 
+    def timed_payload(self):
+        # Reach the work threshold for recording visits without requesting an executable image.
+        change(self.main, 'import core\nmain() uint uses io:\n n=os.argc()\n' + ' n=n^3\n' * 512
+               + ' read(n) catch bad(v): v\nread(n uint) uint!bad(uint):\n'
+                 ' if core.accepts("green"): fail bad(n+70)\n 97\n')
+        change(self.core, 'accepts(s str) bool: s in "red","green"\n')
+        fresh = self.build(False, "--mir", "--verify-output")
+        timed = self.build(True, "--mir", "--timings")
+        require(timed[0][0] == 0 and b"mir: " in timed[0][2] and timed[1:] == fresh[1:], timed[0])
+        require(timed[2] == (71, b"", b""), timed[2])
+        visits = list(self.cache.rglob("*.xpayload"))
+        require(len(visits) == 1 and visits[0].stat().st_size, "timed MIR lost its payload visits")
+        require(not list(self.cache.rglob("*.x64image")), "timed MIR saved an executable image")
+
     def image_and_flags(self):
         compiler = self.root / "qq"
         shutil.copy2(self.compiler, compiler)
@@ -461,7 +475,7 @@ def main():
         return
     for case in ("replay", "fallback", "literal_width", "cleanup_sites", "resized_locations", "location_undo",
                  "source_sites", "branches", "local_read", "boolean", "scalar_casts", "aggregate_helper_order",
-                 "implicit_callers", "interfaces", "view_sites", "damaged", "image_and_flags"):
+                 "implicit_callers", "interfaces", "view_sites", "damaged", "timed_payload", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
             trial = Build(Path(directory).resolve(), args.qq.resolve())
             getattr(trial, case)()

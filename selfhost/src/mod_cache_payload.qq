@@ -24,8 +24,7 @@ _edited(sm const *Sema) bool:
 pkg open(sm *Sema) Visits uses alloc mem io:
  n=sm.fns.len
  origin=sm.reach_state.origin
- // A cold graph reset clears the plan. Only a native load can supply a replacement request.
- if !sm.reach_state.parts.requested&&origin.request.len==0: return Visits{}
+ if !sm.reach_state.parts.requested: return Visits{}
  // An entry or test wrapper changes the set of checked bodies.
  if n!=origin.functions||n>_MAX||!mod_cache_reach.eligible(sm,sm.main_fn): return Visits{}
  if origin.edited&&!_edited(sm): return Visits{}

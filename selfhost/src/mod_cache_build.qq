@@ -44,7 +44,8 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  // Verification and receipts can reuse checked bodies, but must emit from them.
  if !fl.debug.x64_opt_reuse: checked.live.sm.reach_state.origin.stamp.valid=false
  if checked.input_error: return none
- // A graph miss resets the semantic tables before checking from source.
+ // A graph miss resets both requests before checking from source.
+ checked.live.sm.reach_state.parts.requested=x64
  checked.live.sm.reach_state.parts.mir_image=mir_image
  origin=&checked.live.sm.reach_state.origin
  if image.len!=0: origin.compiler=image
