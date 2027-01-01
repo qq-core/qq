@@ -51,6 +51,15 @@ _storage_type(sm *Sema,ty uint) uint:
  scan=StorageScan{}
  _storage(sm,ty,&scan)
 
+// Inspect members directly, even when the record itself is a container.
+// A view or borrowed text can refer into a sibling's storage.
+pkg independent_fields(sm *Sema,sid uint) bool:
+ si=sm.structs[sid]
+ scan=StorageScan{}
+ bits=0
+ for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,&scan)
+ (bits & EXTERNAL)==0&&(bits & (STRINGS|BYTE_DATA))!=(STRINGS|BYTE_DATA)
+
 // Within one query, each reachable type contributes its storage flags once.
 _storage(sm *Sema,ty uint,scan *StorageScan) uint:
  if byte_backing(ty): return BYTE_DATA

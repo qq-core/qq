@@ -22,7 +22,7 @@ pkg struct LowerWalk:
  borrowed_payloads Vec<Payload>
  temp_drops Vec<TempDrop>
  temp_base uint
- in_helper bool
+ in_helper,has_capture bool
  defer_sum ?const *scfg_sum_util.ScfgSum
 
 pkg source_text(sm *Sema,file uint) str: if file<sm.ctx.files.len: sm.ctx.files[file].src else: ""
@@ -218,6 +218,12 @@ pkg proj_place(w *LowerWalk,base uint,pk byte,value,origin uint) uint uses alloc
  w.cfg.projections.push(ScfgProjection{kind=pk =value origin_expr=origin})
  w.cfg.add_place(ScfgPlace{root_kind=bp.root_kind root=bp.root generation=bp.generation
   projection_s=ps projection_n=bp.projection_n+1})
+
+pkg capture_place(w *LowerWalk,index uint) uint uses alloc:
+ cp=w.sm.caps[index]
+ if cp.outer_cap!=NO: return mk_root(w,SC_ROOT_PARAM,SC_CAPTURE_BASE+cp.outer_cap,0)
+ if cp.is_self: return mk_root(w,SC_ROOT_PARAM,0,0)
+ return mk_root(w,local_root_kind(w.sm,w.cfg.fn_id,cp.outer_lid),local_root_id(w.sm,w.cfg.fn_id,cp.outer_lid),0)
 
 // Keep the backing place for an owner selected through an element address.
 // Stores must keep the address as their base.

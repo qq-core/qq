@@ -2,6 +2,7 @@
 
 
 def record_readers():
+    yield from captured_fields()
     stamp = """const K=3
 struct View: data str,n uint
 stamp(dst bytes,v View,k uint=K) uint:
@@ -103,3 +104,71 @@ f(dst bytes,s str) uint:
         yield "borrowed_record_" + name, borrowed + body + caller, conflict
     mutable = borrowed.replace("p,q const *View", "p,q *View")
     yield "borrowed_record_mutable", mutable + "c.read(&v,&w)" + caller, True
+
+
+def captured_fields():
+    order = """import std/vec
+struct Pair: order,keys Vec<uint>
+sort(p *Pair) uses alloc:
+"""
+    compare = " p.order.sort_by(|i,j const *uint| if *p.{}.ref(*i)<*p.{}.ref(*j): -1 else: 1)\n"
+    yield "capture_compare", order + compare.format("keys", "keys"), False
+    yield "capture_compare_overlap", order + compare.format("keys", "order"), (2, ("E130", 2))
+
+    local = order.replace("sort(p *Pair)", "sort()") + " use p=Pair{vec.new<uint>(),vec.new<uint>()}\n"
+    yield "capture_local_owner", local + compare.format("keys", "keys"), False
+    moved = local.replace(" use p=", " p=") + " get=|| p.keys.len\n q=p\n _=q.order.len\n _=get()\n"
+    yield "capture_moved_owner", moved, [("E130", 8, 4)]
+
+    caller = """struct Row: a,b,c uint
+change(x *uint,k Fn() uint) uint:
+ *x+=1
+ k()
+f(p *Row) uint:
+"""
+    for name, body, conflict in (
+        ("fields", "p.b+uint(p.c)", False),
+        ("condition", "if p.b!=0: p.c else: p.a", True),
+        ("whole", "{ q=p; p.b+q.a }", True),
+        ("nested", "{ g=|| p.a; p.b+g() }", True),
+        ("deferred", "{ defer { _=p.a }; p.b }", True),
+    ):
+        yield "capture_" + name, caller + f" change(&p.a,|| {body})\n", conflict
+    pair = caller.replace("f(p *Row)", "f(p,q *Row)")
+    for field, conflict in (("p.a", False), ("p.b", True), ("q.c", True)):
+        yield "capture_pair_" + field.replace(".", "_"), pair + f" change(&{field},|| q.c+p.b)\n", conflict
+    refs = caller.replace("a,b,c uint", "a,b *uint")
+    yield "capture_shared_storage", refs + " change(p.a,|| *p.b)\n", True
+    saved = order.replace("sort(p *Pair)", "read(p *Pair) uint") + " get=|| *p.keys.ref(0)\n"
+    for field, sites in (("order", False), ("keys", [("E130", 6, 2)])):
+        yield "capture_saved_" + field, saved + f" p.{field}.push(1)\n get()\n", sites
+
+    joined = caller.replace("f(p *Row)", "f(p *Row,t bool)") + " read=|| p.b\n"
+    for field, conflict in (("c", False), ("a", True)):
+        yield "capture_join_" + field, joined + f" if t: read=|| p.{field}\n change(&p.a,read)\n", conflict
+    # Replacing the binding invalidates all field loans, even on just one path.
+    rebind = joined.replace("f(p *Row", "f(p,q *Row") + " if t: p=q\n"
+    record = joined.replace("f(p *Row,t bool) uint:", "f(t bool) uint:\n p=Row{1,2,3}")
+    local = record + " if t: p=Row{4,5,6}\n"
+    for name, src, line in (("pointer", rebind, 8), ("record", local, 9)):
+        yield "capture_rebind_" + name, src + " change(&p.a,read)\n", [("E130", line, 14)]
+        yield "capture_rebind_overlap_" + name, src + " change(&p.b,read)\n", (2, ("E130", 14))
+    yield "capture_update_sibling", record + " if t: p.a=5\n change(&p.a,read)\n", False
+    yield "capture_reload", joined + " saved=read\n if t: p.b=5\n saved()\n", False
+    for name, update in (
+        ("address", "x=&p.b\n if t: x=&p.c\n *x=4"),
+        ("pointer", "q=p\n q.b++"),
+        ("callback", "set=|| { p.b=4 }\n set()"),
+    ):
+        yield "capture_reload_" + name, joined + f" {update}\n read()\n", False
+    method = joined.replace("change(", "Row.set(): b=4\nchange(")
+    yield "capture_receiver_reload", method + " p.set()\n read()\n", False
+    yield "capture_returned_receiver", method + " row=|| p\n row().set()\n read()\n", False
+    yield "capture_saved_address", joined + " x=&p.b\n p.b=5\n read()+*x\n", [("E130", 9, 10)]
+    yield "capture_text_backing", """struct Row: a byte[4],b str
+change(x *byte,k Fn() byte) byte:
+ *x=1
+ k()
+f(p *Row) byte:
+ change(&p.a[0],|| p.b[0])
+""", True

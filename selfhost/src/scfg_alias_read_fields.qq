@@ -23,6 +23,7 @@ struct Scan:
  sm *Sema
  sum const *ScfgSum
  formal,param,ty,sid,fields,remaining uint
+ capture bool
 
 _plain(sm *Sema,ty uint) bool:
  ty<sm.tys.len&&ty!=T_ERR&&!is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_move_ty(sm,ty)
@@ -50,7 +51,7 @@ _block(w *Scan,s,n uint,tail uint=0) bool uses alloc:
    if !_expr(w,st.c,operand=_binding(sm,st.a))||!_expr(w,st.a,NO,true,st.c): return false
   elif st.kind==SK_DECL:
    // Stage 0 resolves locals by name. Keep shadowing conservative in both stages.
-   if w.formal!=NO&&st.s==sm.fparams[w.param].name: return false
+   if !w.capture&&w.formal!=NO&&st.s==sm.fparams[w.param].name: return false
    copy=st.b<sm.einfo.len&&is_view_ty(sm,sm.einfo[st.b].ty)
    if !_expr(w,st.b,operand=copy): return false
    if paths=w.paths:
@@ -98,7 +99,7 @@ _branches(w *Scan,idx uint) bool uses alloc:
 _formal(w *Scan,id uint) bool:
  if w.formal==NO||id>=w.sm.einfo.len: return false
  ei=w.sm.einfo[id]
- ei.rk==RK_LOCAL&&ei.r1==w.formal&&ei.ty==w.ty
+ ei.rk==(if w.capture: RK_CAPTURE else: RK_LOCAL)&&ei.r1==w.formal&&ei.ty==w.ty
 
 _field(w *Scan,sid,field uint) bool:
  if sid!=w.sid||field>=63||field>=w.sm.structs[sid].f_n: return false
@@ -224,6 +225,7 @@ _expr(w *Scan,id uint,top uint=NO,store bool=false,src uint=NO,operand bool=fals
   if store||top!=NO||outer!=0: return false
   if k==EK_CALL: return _helper_access(w,id)
  if k==EK_IDENT:
+  if w.capture: return ei.rk==RK_LOCAL||ei.rk==RK_CAPTURE&&ei.r1!=w.formal
   if ei.rk==RK_SELF_FIELD&&w.formal==NO: return _field(w,ei.r1,ei.r2)
   return ei.rk==RK_LOCAL&&ei.r1!=w.formal
  if k==EK_FIELD:
@@ -232,6 +234,7 @@ _expr(w *Scan,id uint,top uint=NO,store bool=false,src uint=NO,operand bool=fals
   src=if base.kind==EK_DEREF: base.a else: ex.a
   if _formal(w,src): return ei.rk==RK_FIELD&&_field(w,ei.r1,ei.r2)
   return _expr(w,ex.a)
+ if w.capture&&k==EK_IF: return _branches(w,ex.a)
  if k in EK_ADDROF,EK_DEREF: return _expr(w,ex.a)
  if k in EK_UNARY,EK_CAST: return _expr(w,ex.b)
  if k==EK_BINARY: return _expr(w,ex.b)&&_expr(w,ex.c)
@@ -252,6 +255,9 @@ _call(w *Scan,id,n uint) bool uses alloc:
  ce=call_callee_expr(sm,id)
  if ce>=sm.einfo.len: return false
  ci=sm.einfo[ce]
+ if w.capture&&ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&n==1:
+  arg=sm.ctx.cargs[sm.ctx.exprs[id].d].val
+  return arg<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[arg].ty)&&is_scalar_ty(sm,sm.einfo[id].ty)
  if !(ci.rk in RK_FN,RK_METHOD)||ci.r1>=sm.fns.len: return false
  f=sm.fns[ci.r1]
  if f.fallible||n!=f.par_n: return false
@@ -262,7 +268,7 @@ _call(w *Scan,id,n uint) bool uses alloc:
  if ci.r2==1||callee.kind!=EK_FIELD: return false
  if !_formal(w,callee.a): return _expr(w,callee.a)
  // A read-only concrete method on the whole formal contributes its own field mask.
- if f.recv!=w.sid||(cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p)!=0||!_body_ready(sm,ci.r1,n): return false
+ if w.capture||f.recv!=w.sid||(cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p)!=0||!_body_ready(sm,ci.r1,n): return false
  for i .. n:
   ty=sm.fparams[f.par_s+i].ty
   if !_plain(sm,ty): return false
@@ -314,3 +320,81 @@ pkg accesses(sm *Sema,sum const *ScfgSum,fid uint,b *Bindings,paths *Vec<Access>
  if f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.has_arena_trust: return false
  scan=Scan{=sm =sum bindings=b =paths =projections formal=NO remaining=128}
  _block(&scan,f.body_s,f.body_n)&&paths.len!=0
+
+import scfg_table
+
+// A different callback can return or store the pointer for a later write.
+_capture_reader(sm *Sema,sum const *ScfgSum,op const *ScfgOp) bool:
+ if op.origin_expr>=sm.einfo.len: return false
+ ei=sm.einfo[op.origin_expr];fid=ei.r1
+ if ei.rk!=RK_CLOSURE||op.aux>=ei.r4||fid>=sm.fns.len||fid>=sum.fns.len||fid>=sum.store_n.len: return false
+ cs=sum.fns[fid]
+ if cs.ret_all||cs.glob_all||sum.store_n[fid]!=0: return false
+ slot=slot_facts(sum,cs,sm.fns[fid].par_n+1+op.aux)
+ !slot.ret_b&&!slot.ret_a&&!slot.glob_p&&!slot.invoke_p&&slot.write_flags()==0
+
+// A borrowed closure keeps its original binding. Only a complete walk of
+// direct field uses can narrow the storage borrowed through that binding.
+_capture_mask(sm *Sema,sum const *ScfgSum,op ScfgOp,blocked const *Vec<_Effects>) uint uses alloc:
+ id=op.origin_expr;slot=op.aux
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return 0
+ ei=sm.einfo[id]
+ if ei.rk!=RK_CLOSURE||ei.r1>=sm.fns.len||slot>=ei.r4||sm.ctx.exprs[id].flag: return 0
+ f=sm.fns[ei.r1]
+ if f.cap_s!=ei.r3||f.cap_n!=ei.r4||f.recv!=NO: return 0
+ cap=sm.caps[ei.r3+slot]
+ if cap.is_self||cap.outer_cap!=NO||cap.ty>=sm.tys.len: return 0
+ ty=if sm.tys[cap.ty].kind==K_PTR: sm.tys[cap.ty].a else: cap.ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||cap.outer_lid>=blocked.len: return 0
+ effects=(*blocked)[cap.outer_lid]
+ if effects.fields==~0||cap.ty!=ty&&effects.copied: return 0
+ sid=sm.tys[ty].a
+ if sid>=sm.structs.len||sm.structs[sid].is_opaque||!_body_ready(sm,ei.r1,f.par_n): return 0
+ scan=Scan{=sm =sum formal=slot ty=cap.ty =sid remaining=128 capture=true}
+ if !_block(&scan,f.body_s,f.body_n)||scan.fields==0||!scfg_table.independent_fields(sm,sid): return 0
+ if (scan.fields & effects.fields)!=0: return 0
+ scan.fields
+
+// Field loans follow a moved owner and expire on scalar writes. A borrowed
+// closure instead reloads the original binding on each invocation.
+struct _Effects: fields uint,copied bool
+
+_capture_local(cfg const *Scfg,pid,params uint) uint:
+ if pid>=cfg.places.len: return NO
+ p=&cfg.places[pid]
+ if p.root_kind==SC_ROOT_LOCAL: return p.root
+ if p.root_kind==SC_ROOT_PARAM&&p.root!=0&&p.root<=params: return p.root-1
+ NO
+
+_capture_effects(sm *Sema,cfg const *Scfg,sum const *ScfgSum,blocked *Vec<_Effects>):
+ params=param_count(sm,cfg.fn_id)
+ for i..cfg.ops.len:
+  o=&cfg.ops[i]
+  if o.kind in SC_MOVE,SC_COPY:
+   lid=_capture_local(cfg,o.src,params)
+   if lid>=blocked.len||place_key(cfg,o.src)!=root_key(cfg,o.src): continue
+   if o.kind==SC_MOVE {(*blocked)[lid].fields=~0;continue}
+   // A direct projection consumes the pointer temporary immediately.
+   if i+1<cfg.ops.len:
+    next=&cfg.ops[i+1]
+    if next.kind==SC_COPY&&next.src==o.dst&&root_key(cfg,next.place)==root_key(cfg,o.src)&&first_field_bit(place_key(cfg,next.place))!=0: continue
+   (*blocked)[lid].copied=true
+  elif o.kind in SC_CALL,SC_BORROW,SC_ASSIGN:
+   pid=if o.kind==SC_ASSIGN: o.dst else: o.place
+   lid=_capture_local(cfg,pid,params)
+   if lid>=blocked.len: continue
+   if o.kind==SC_BORROW&&o.subkind==3:
+    if !_capture_reader(sm,sum,o): (*blocked)[lid].fields=~0
+   else:
+    bit=first_field_bit(place_key(cfg,pid))
+    (*blocked)[lid].fields|=if bit==0&&o.kind!=SC_ASSIGN: ~0 else: bit
+
+// Compute the binding effects once for all literals and solver iterations.
+// A capture borrow stores its proven field mask in target. Zero keeps the root.
+pkg capture_masks(sm *Sema,cfg *Scfg,sum const *ScfgSum) uses alloc:
+ if !sum.converged||cfg.fn_id>=sm.fns.len: return
+ use blocked=vec.filled(sm.fns[cfg.fn_id].nlocals,_Effects{})
+ _capture_effects(sm,cfg,sum,&blocked)
+ for i..cfg.ops.len:
+  if cfg.ops[i].kind!=SC_BORROW||cfg.ops[i].subkind!=3: continue
+  cfg.ops[i].target=_capture_mask(sm,sum,cfg.ops[i],&blocked)
