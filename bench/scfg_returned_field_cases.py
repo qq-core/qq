@@ -209,3 +209,31 @@ sample() uses alloc:
         if not expires:
             changed = moved + f" next.data.push(8)\n _={read}\n next.close()\n"
             yield "owner_move_write_" + name, changed, (("E130", 16),)
+
+    # A callback can mutate the owner after its descriptor was selected.
+    # An earlier return and a later assignment read different versions.
+    for name, step, owner, field, overlaps in (
+        ("early", " if done: return p\n p=Pair{p.b,c}", "left", "a", True),
+        ("joined", " if done: p=Pair{p.b,c}", "right", "a", True),
+        ("saved", " if done:\n  old=p\n  p=Pair{p.b,c}\n  return old", "right", "b", True),
+        ("other", " if done: p=Pair{p.b,c}", "last", "a", False),
+    ):
+        source = f'''import std/str
+struct Pair: a,b str
+select(a,b,c str,done bool) Pair:
+ p=Pair{{a,b}}
+{step}
+ p
+visit(s *str,cb Fn() uint uses alloc) uint uses alloc: cb()+(*s).len
+run(done bool) uint uses alloc:
+ left=str.buf_from("west")
+ right=str.buf_from("east")
+ last=str.buf_from("north")
+ a=left.as_str()
+ b=right.as_str()
+ c=last.as_str()
+ result=select(a,b,c,done)
+ visit(&result.{field},|| {{ {owner}.push("!"); 0 }})
+'''
+        sites = (("E132", len(source.splitlines())),) if overlaps else ()
+        yield f"terminal_record_{name}", source, sites

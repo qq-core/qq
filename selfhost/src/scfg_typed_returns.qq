@@ -4,12 +4,12 @@ import drop_plan;import scfg_sum_close: simple_value
 import tuple_chk;import scfg_typed_summary
 import ast.*;import tys.*;import std/vec;import scfg_ir.*;import scfg_typed_path.*
 
-struct Binding: local,start,end,siblings uint
+struct Binding: local,start,end,siblings,bit,prior uint
 pkg struct Origin: slot,ty,source uint,path ScfgTypedPath
 pkg struct RecordMap:
  rows,exits Vec<Origin>
  exit_siblings uint
- start,calls,siblings uint
+ start,calls,siblings,heads uint
  conditional bool
 
 pkg RecordMap.close() uses alloc:
@@ -95,8 +95,22 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *Reco
  if pos.path.unknown||pos.address||pos.path.loads!=0: return false
  if pos.path.len!=0&&!sm.drops.cutover: return false
  if pos.slot==NO:
-  for b in *locals:
-   if b.local!=pos.local: continue
+  // Follow predecessors only on paths still looking for this local.
+  heads=if out.heads==0: 1 else: out.heads
+  j=locals.len
+  while j!=0&&heads!=0:
+   j--
+   b=locals[j]
+   if b.bit!=0:
+    if (heads & b.bit)==0: continue
+    heads&=~b.bit
+    if b.local!=pos.local:
+     heads|=b.prior
+     continue
+   else:
+    if b.local!=pos.local: continue
+    // A fresh expression local covers all enclosing versions.
+    heads=0
    out.siblings|=b.siblings
    for i in b.start..b.end:
     r=out.rows[i]
@@ -112,8 +126,7 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals *Vec<Binding>,out *Reco
     if sm.is_ptr(ty): r.ty=ty
     if r.path.unknown||out.rows.len>=64: return false
     out.rows.push(r)
-   return true
-  return false
+  return heads==0
  f=sm.fns[fid]
  if pos.slot==0||pos.slot>f.par_n||out.rows.len>=64: return false
  p=sm.fparams[f.par_s+pos.slot-1]
@@ -260,18 +273,20 @@ _merge(rows *Vec<Origin>,start,first uint):
    next++
  rows.truncate(next)
 
-// Collect only the origins that can reach each result field. All exits
-// share the same fresh bindings and the same expansion budget.
+// Terminal assignments have no continuation outside this scan. An
+// expression inside a binding can read the same versions but cannot replace them.
 _exits(sm *Sema,fid,ty,start,n,expr uint,path ScfgTypedPath,locals *Vec<Binding>,out *RecordMap) bool uses alloc:
  ids=scfg_typed_summary.ReturnedPaths{}
- defs=scfg_typed_summary.ReturnedPaths{}
+ flow=scfg_typed_summary.ResultFlow{}
  exits=scfg_typed_summary.ReturnedPaths{}
- if out.calls>=8||!scfg_typed_summary.result_exprs(sm,fid,start,n,expr,&ids,&defs,&exits): return false
+ if out.calls>=8||!scfg_typed_summary.result_exprs(sm,fid,start,n,expr,&ids,&exits,&flow): return false
  out.calls++
  original=locals.len
  keep=out.rows.len
- for i..defs.len:
-  if !_bind(sm,fid,defs.keys[i],locals,out,false,expr==NO): return false
+ for i..flow.defs.len:
+  if expr==NO: out.heads=flow.before[i]
+  bit=if expr==NO: 2<<i else: 0
+  if !_bind(sm,fid,flow.defs.keys[i],locals,out,false,bit): return false
  begin=out.rows.len
  // Resolve returns before discarding the bindings of this expression.
  // The local value can be overwritten or never used.
@@ -289,6 +304,7 @@ _exits(sm *Sema,fid,ty,start,n,expr uint,path ScfgTypedPath,locals *Vec<Binding>
   out.siblings=saved
   out.conditional=true
  for i..ids.len:
+  if expr==NO: out.heads=flow.results[i]
   first=out.rows.len
   if !_value(sm,fid,ids.keys[i],ty,path,locals,out): return false
   if i!=0: _merge(&out.rows,begin,first)
@@ -302,10 +318,9 @@ _exits(sm *Sema,fid,ty,start,n,expr uint,path ScfgTypedPath,locals *Vec<Binding>
  if locals.len>original: locals.truncate(original)
  true
 
-// Replace a whole local in the prefix. Inside the terminal branch scan,
-// keep both the old and new views until the last result is resolved.
-// An expression with later uses needs a separate continuation state.
-_bind(sm *Sema,fid,sid uint,locals *Vec<Binding>,out *RecordMap,prefix bool,terminal bool=false) bool uses alloc:
+// Keep terminal versions immutable so earlier reads retain their sources.
+_bind(sm *Sema,fid,sid uint,locals *Vec<Binding>,out *RecordMap,prefix bool,bit uint=0) bool uses alloc:
+ terminal=bit!=0
  s=sm.ctx.stmts[sid]
  if !(s.kind in SK_DECL,SK_ASSIGN)||sid>=sm.sinfo.len||s.kind==SK_ASSIGN&&s.b!=AO_SET: return false
  si=sm.sinfo[sid]
@@ -315,7 +330,9 @@ _bind(sm *Sema,fid,sid uint,locals *Vec<Binding>,out *RecordMap,prefix bool,term
  if replace:
   if !prefix&&!terminal||!sm.drops.cutover||s.a>=sm.einfo.len||sm.ctx.exprs[s.a].kind!=EK_IDENT: return false
   left=sm.einfo[s.a]
-  if left.rk!=RK_LOCAL||left.ty>=sm.tys.len||!sm.is_slice_like(left.ty): return false
+  if left.rk!=RK_LOCAL||left.ty>=sm.tys.len: return false
+  if !sm.is_slice_like(left.ty)&&(!terminal||sm.tys[left.ty].kind!=K_STRUCT||is_owns_ty(sm,left.ty)):
+   return false
   local=left.r1
   ty=left.ty
  if local==NO||local<sm.fns[fid].par_n: return false
@@ -324,19 +341,23 @@ _bind(sm *Sema,fid,sid uint,locals *Vec<Binding>,out *RecordMap,prefix bool,term
  saved=out.siblings
  out.siblings=0
  if !_value(sm,fid,rhs,ty,ScfgTypedPath{},locals,out): return false
- next=Binding{=local =start end=out.rows.len siblings=out.siblings}
+ next=Binding{=local =start end=out.rows.len siblings=out.siblings =bit prior=out.heads}
  out.siblings=saved
  for i..locals.len:
   if locals[i].local!=local: continue
   if !replace: return false
   if terminal:
-   prev=locals[i]
-   next.siblings|=prev.siblings
-   for j in prev.start..prev.end:
-    if out.rows.len>=64: return false
-    out.rows.push(out.rows[j])
-   next.end=out.rows.len
+   // The coarse summary can retain an earlier or unused definition.
+   // Keep its backing on the record without adding it to a returned field.
+   for binding in [locals[i],next]:
+    out.siblings|=binding.siblings
+    for j in binding.start..binding.end:
+     row=out.rows[j]
+     if !sm.is_slice_like(row.ty): return false
+     if row.source==0: out.siblings|=1<<row.slot
    out.conditional=true
+   locals.push(next)
+   return true
   locals[i]=next
   return true
  if replace: return false

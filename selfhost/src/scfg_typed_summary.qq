@@ -19,11 +19,19 @@ _eligible(sm *Sema,call,fid,hidden uint) uint:
 
 pkg struct ReturnedPaths: keys uint[8],len uint
 
+// Bit zero is the prefix. Each definition has one bit and records the
+// predecessors at its right hand side, before it becomes visible.
+pkg struct ResultFlow:
+ defs ReturnedPaths
+ before,results uint[8]
+
 struct Scan:
  sm *Sema
  slot,budget uint
  out *ReturnedPaths
- bindings,exits ?*ReturnedPaths
+ flow ?*ResultFlow
+ heads uint
+ exits ?*ReturnedPaths
  result_ty uint
  fids,calls uint[8]
 
@@ -95,13 +103,18 @@ _value(w *Scan,id,level uint,result bool=true) bool uses alloc:
  if !proof_step(&w.budget)||id>=w.sm.einfo.len: return false
  fid=w.fids[level]
  if result:
-  ty=if w.bindings!=none: w.result_ty else: w.sm.fns[fid].ret
+  ty=if w.flow!=none: w.result_ty else: w.sm.fns[fid].ret
   if w.sm.einfo[id].ty!=ty: return false
  e=w.sm.ctx.exprs[id]
  if e.kind==EK_IF: return _branches(w,e.a,level,result)
  if e.kind==EK_MATCH: return _arms(w,e.a,e.b,e.c,level,result)
  if !result&&e.kind!=EK_CALL: return simple_value(w.sm.ctx,id,&w.budget)
- if w.bindings!=none: return result&&_add(w.out,id)
+ if flow=w.flow:
+  if !result: return false
+  i=w.out.len
+  if !_add(w.out,id)||w.out.len==i: return false
+  flow.results[i]=w.heads
+  return true
  if e.kind!=EK_CALL: return _record(w,typed_expr_place(w.sm,fid,id),level)
  if level+1>=w.calls.len: return false
  for i..e.ival: if !_value(w,w.sm.ctx.cargs[e.d+i].val,level,false): return false
@@ -115,18 +128,35 @@ _value(w *Scan,id,level uint,result bool=true) bool uses alloc:
 
 _branches(w *Scan,idx,level uint,tail bool) bool uses alloc:
  d=w.sm.ctx.ifs[idx]
- if d.has_bind||!_value(w,d.cond,level,false)||!_block(w,d.th_s,d.th_n,level,tail): return false
+ if d.has_bind||!_value(w,d.cond,level,false): return false
+ skip=w.heads
+ if !_block(w,d.th_s,d.th_n,level,tail): return false
+ joined=w.heads
  for i..d.el_n:
   el=w.sm.ctx.elifs[d.el_s+i]
-  if el.has_bind||!_value(w,el.cond,level,false)||!_block(w,el.b_s,el.b_n,level,tail): return false
- _block(w,d.eb_s,d.eb_n,level,tail)
+  w.heads=skip
+  if el.has_bind||!_value(w,el.cond,level,false): return false
+  skip=w.heads
+  if !_block(w,el.b_s,el.b_n,level,tail): return false
+  joined|=w.heads
+ w.heads=skip
+ if !_block(w,d.eb_s,d.eb_n,level,tail): return false
+ w.heads|=joined
+ true
 
 _arms(w *Scan,id,start,n,level uint,tail bool) bool uses alloc:
  if !_value(w,id,level,false)||n==0||n>w.budget: return false
- if tail&&!return_flow.exhaustive(w.sm,w.sm.einfo[id].ty,start,n): return false
+ entry=w.heads
+ joined=0
+ if (tail||w.flow!=none)&&!return_flow.exhaustive(w.sm,w.sm.einfo[id].ty,start,n):
+  if tail: return false
+  joined=entry
  for i..n:
   arm=w.sm.ctx.arms[start+i]
+  w.heads=entry
   if !_block(w,arm.b_s,arm.b_n,level,tail): return false
+  joined|=w.heads
+ w.heads=joined
  true
 
 // An explicit return exits the function even in an operand or initializer.
@@ -137,15 +167,22 @@ _return(w *Scan,id,level uint) bool uses alloc:
 // Only a result position forwards its last expression.
 _block(w *Scan,start,n,level uint,tail bool) bool uses alloc:
  for i..n:
+  if w.flow!=none&&w.heads==0: return true
   if !proof_step(&w.budget): return false
   sid=w.sm.ctx.ids[start+i]
   st=w.sm.ctx.stmts[sid]
   last=tail&&i+1==n
   if !last&&(st.kind in SK_DECL,SK_ASSIGN):
-   defs=w.bindings else return false
-   if !_add(defs,sid): return false
+   flow=w.flow else return false
+   j=flow.defs.len
+   if !_add(&flow.defs,sid)||flow.defs.len==j: return false
+   flow.before[j]=w.heads
+   w.heads=2<<j
    continue
-  if st.kind==SK_RETURN: return _return(w,st.a,level)
+  if st.kind==SK_RETURN:
+   if !_return(w,st.a,level): return false
+   w.heads=0
+   return true
   if st.kind==SK_EXPR:
    if !_value(w,st.a,level,last): return false
   elif st.kind==SK_IF:
@@ -153,7 +190,10 @@ _block(w *Scan,start,n,level uint,tail bool) bool uses alloc:
   elif st.kind==SK_MATCH:
    if !_arms(w,st.a,st.b,st.c,level,last): return false
   elif st.kind==SK_GUARD&&!last&&st.b==GK_RETURN:
-   if !_value(w,st.a,level,false)||!_return(w,st.c,level): return false
+   if !_value(w,st.a,level,false): return false
+   keep=w.heads
+   if !_return(w,st.c,level): return false
+   w.heads=keep
   else: return false
  !tail||n!=0
 
@@ -182,11 +222,11 @@ pkg returned_paths(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint,out *Returned
  true
 
 // A record needs each result expression in its own binding scope.
-pkg result_exprs(sm *Sema,fid,start,n,expr uint,out,defs,exits *ReturnedPaths) bool uses alloc:
+pkg result_exprs(sm *Sema,fid,start,n,expr uint,out,exits *ReturnedPaths,flow *ResultFlow) bool uses alloc:
  if !sm.drops.cutover: return false
  f=&sm.fns[fid]
  if f.erased_helper||(f.decl_eff|f.inf_eff)!=0||drop_plan.fn_has_drops(sm,fid): return false
- scan=Scan{=sm =out budget=128 bindings=defs result_ty=sm.fns[fid].ret}
+ scan=Scan{=sm =out budget=128 heads=1 =flow result_ty=sm.fns[fid].ret}
  scan.fids[0]=fid
  if expr==NO: return _block(&scan,start,n,0,true)&&out.len!=0
  scan.exits=exits
