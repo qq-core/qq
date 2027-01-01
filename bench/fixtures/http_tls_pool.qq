@@ -20,7 +20,13 @@ main() int uses io alloc net:
   address=f"{ep}?x=1#local"
   ip=if i==2: "127.0.0.1" else: ""
   use get=c.request("GET",address,"X-Check: ok","",64,5000,ip)?
-  if get.status!=200||get.body()!="verified"||c.idle()!=3-i: return 5
+  if get.status!=200||get.body()!="verified"||c.idle()!=(if i<2: 3-i else: 2): return 5
+ // The last two replies stay open. A bad timeout must leave both connections available.
+ invalid=false
+ c.close_idle(0) !net: invalid=true
+ if !invalid||c.idle()!=2: return 7
+ c.close_idle(5000)?
+ if c.idle()!=0: return 8
  // The peer reads the entire POST but closes halfway through the response.
  first=os.argv(2)
  failed=false

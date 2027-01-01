@@ -306,7 +306,11 @@ def pooled(binary, tmp):
             if peers[0].recv(1):
                 raise AssertionError("oldest origin remained active after pool eviction")
             for i in range(len(peers) - 1, 0, -1):
-                one_exchange(peers[i], b"GET", b"/?x=1", authorities[i].encode())
+                one_exchange(peers[i], b"GET", b"/?x=1", authorities[i].encode(), keep=i <= 2)
+            for peer in peers[1:]:
+                peer.suppress_ragged_eofs = False
+                if peer.recv(1):
+                    raise AssertionError("unexpected data at pool shutdown")
             peer = accept(0)
             with peer.makefile("rb") as src:
                 if src.readline(512) != b"POST / HTTP/1.1\r\n":
@@ -328,7 +332,7 @@ def pooled(binary, tmp):
     print("HTTPS origin isolation, CA rotation, eviction, reuse, response framing and no retry passed", flush=True)
 
 
-def one_exchange(peer, verb, route, authority):
+def one_exchange(peer, verb, route, authority, keep=False):
     status, answer = (b"201 Created", b"created") if verb == b"POST" else (b"200 OK", b"verified")
     with peer.makefile("rb") as src:
         if src.readline(512).split() != [verb, route, b"HTTP/1.1"]:
@@ -350,7 +354,7 @@ def one_exchange(peer, verb, route, authority):
         else:
             if b"authorization" in headers or headers.get(b"x-check") != b"ok":
                 raise AssertionError("request headers leaked across exchanges")
-            tail = b"Connection: close\r\nX-Request: 2\r\n"
+            tail = b"" if keep else b"Connection: close\r\nX-Request: 2\r\n"
         peer.sendall(b"HTTP/1.1 " + status + b"\r\n" + tail + b"Content-Length: "
                      + str(len(answer)).encode() + b"\r\n\r\n" + answer)
 

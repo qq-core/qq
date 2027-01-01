@@ -40,6 +40,12 @@ Client.close() uses io alloc:
  _pool.close()
  _ca.close()
 
+/// Closes idle connections and keeps the client ready for new requests.
+/// Tries to send close_notify on each connection under one shared timeout. An invalid timeout leaves the pool unchanged.
+Client.close_idle(timeout_ms int=tls_net.DEFAULT_HANDSHAKE_TIMEOUT_MS)!net uses io alloc net:
+ deadline=net.deadline_after(timeout_ms)?
+ while link=_pool.pop(): link.shutdown(deadline)
+
 /// Returns the number of retained connections. The next lookup checks their age and socket status.
 Client.idle() uint: _pool.len
 
