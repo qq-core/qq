@@ -50,6 +50,151 @@ _register(w uint) bool:
  if (w&0x1fe0fc00)==0x1a000000||(w&0x1fe00400)==0x1a400000||(w&0x1fe00800)==0x1a800000: return true
  (w&0x5fe00000) in 0x1ac00000,0x5ac00000
 
+// SHA256H, SHA256H2 and SHA256SU1 have three operands. SHA256SU0 has two.
+// These optional forms require a separate dispatch check in hosted code.
+pkg sha2(w uint) bool:
+ (w&0xffe0fc00) in 0x5e004000,0x5e005000,0x5e006000||(w&0xfffffc00)==0x5e282800
+
+// Base Armv8-A floating point and Advanced SIMD forms.
+conversion(w uint,prec uint) bool:
+ kind=(w>>16)&31
+ wide=w>>31!=0
+ if (w>>21)&1==0: return prec<2&&(kind in 2,3,24,25)&&(wide||(w>>15)&1!=0)
+ if prec==2: return wide&&(kind in 14,15)
+ if prec==3: return false
+ if kind in 6,7: return wide==(prec==1)
+ kind in 0,1,2,3,4,5,8,9,16,17,24,25
+
+floatForm(w uint) bool:
+ if (w>>29)&1!=0: return false
+ prec=(w>>22)&3
+ // Three sources use the full low field for registers and sign controls.
+ if (w>>24)&1!=0: return w>>31==0&&prec<2
+ op=(w>>10)&63
+ if (w>>21)&1==0||op==0: return conversion(w,prec)
+ if w>>31!=0||prec==2: return false
+ // Half precision is available only as a conversion endpoint.
+ if op&31==16:
+  kind=(w>>15)&63
+  if kind in 4,5,7: return kind!=prec+4
+  return prec<2&&(kind in 0,1,2,3,8,9,10,11,12,14,15)
+ if prec==3: return false
+ if op&1!=0: return true
+ if op&2!=0: return op>>2<=8
+ if op&4!=0: return (w>>5)&31==0
+ op==8&&w&7==0
+
+// The lowest set lane bit gives the element size.
+laneForm(w uint,op uint,full bool,u bool,scalar bool) bool:
+ lane=(w>>16)&31
+ if lane&15==0: return false
+ if scalar: return !u&&op==0
+ if u: return full&&op<16
+ if op<=1: return full||lane&7!=0
+ if op==3: return full
+ if op==5: return lane&(if full: 7 else: 3)!=0
+ op==7&&full==(lane&7==0)
+
+vectorImmediate(w uint,op uint,full bool,u bool,scalar bool) bool:
+ if (w>>23)&1!=0: return false
+ high=(w>>19)&15
+ if high==0: return !scalar&&op&1==0&&(!u||full||op!=30)
+ if op in 28,31: return high>=4&&(full||high<8)
+ if op>=16&&op<=20: return high<8&&(!scalar||op<20&&(op>=18||u))
+ if op in 12,14: return (full||high<8)&&(u||op==14)
+ if scalar&&high<8: return false
+ (full||high<8)&&((op in 0,2,4,6,10)||u&&op==8)
+
+vectorIndexed(w uint,size uint,op uint,full bool,u bool,scalar bool) bool:
+ // In double precision the low lane bit is reserved.
+ if op==9||!u&&(op==1||op==5): return size==2||size==3&&full&&(w>>21)&1==0
+ if size!=1&&size!=2: return false
+ if scalar: return !u&&(op in 3,7,11,12,13)
+ if u: return op in 0,2,4,6,10
+ op in 2,3,6,7,8,10,11,12,13
+
+vectorThree(size uint,op uint,full bool,u bool,scalar bool) bool:
+ if scalar:
+  if op in 1,5,9,11: return true
+  if op in 6,7,8,10,16,17: return size==3
+  if op==22: return size==1||size==2
+  if u: return (op in 28,29)||op==26&&size>=2
+  return op==31||(op in 27,28)&&size<2
+ if op==3: return true
+ if op>=24:
+  if !full&&size&1!=0: return false
+  if u: return op!=25&&(!(op in 27,31)||size<2)
+  return op!=29&&(!(op in 27,28)||size<2)
+ if size==3: return full&&(op in 1,5,6,7,8,9,10,11,16,17,23)&&(!u||op!=23)
+ if op==22: return size!=0
+ if op==23: return !u
+ op!=19||!u||size==0
+
+vectorWide(size uint,op uint,u bool,scalar bool) bool:
+ if op in 9,11,13: return !u&&(size==1||size==2)
+ if scalar: return false
+ if op==14: return !u&&size==0
+ size<3&&op!=15
+
+// Reductions use a scalar result for pairwise forms. Other reductions
+// require at least two elements in the selected vector arrangement.
+reduction(size uint,op uint,full bool,u bool,scalar bool) bool:
+ if scalar:
+  if !u: return op==27&&size==3
+  return (op in 12,15)||op==13&&size<2
+ if op in 12,15: return u&&full&&size&1==0
+ if (op in 3,10,26)||op==27&&!u: return size!=3&&(size!=2||full)
+ false
+
+vectorMisc(size uint,op uint,full bool,u bool,scalar bool) bool:
+ if scalar:
+  if op in 3,7,26,27,29: return true
+  if op in 8,9,10,11: return size==3&&(op!=10||!u)
+  if op in 12,13,14: return size>=2&&(op!=14||!u)
+  if op==22: return u&&size==1
+  if op==28: return size<2
+  if op==31: return !u&&size>=2
+  return size<3&&(op==20||op==18&&u)
+ if op==1: return !u&&size==0
+ if op==10: return !u&&(full||size!=3)
+ if op==5: return size==0||u&&size==1
+ if op==22: return if u: size==1 else: size<2
+ if op==19: return u&&size<3
+ if op==23: return !u&&size<2
+ if op in 12,13,14,15: return size>=2&&(!u||op!=14)&&(full||size!=3)
+ if op==28&&size==3: return false
+ if op==24: return (!u||size<2)&&(full||size&1==0)
+ if op>=30: return u&&op==31&&size>=2&&(full||size==2)
+ if op>=25: return full||size&1==0
+ if op==0&&u: return size<2
+ if op in 0,2,4,6,18,20: return size<3
+ (op in 3,7,8,9,11)&&(full||size<3)
+
+vectorForm(w uint) bool:
+ if w>>31!=0: return false
+ scalar=(w>>28)&1!=0
+ full=(w>>30)&1!=0
+ u=(w>>29)&1!=0
+ size=(w>>22)&3
+ op=(w>>11)&31
+ if scalar&&!full: return false
+ if (w>>24)&1!=0:
+  if (w>>10)&1!=0: return vectorImmediate(w,op,full,u,scalar)
+  return vectorIndexed(w,size,op>>1,full,u,scalar)
+ if (w>>21)&1==0:
+  if (w>>10)&1!=0: return size==0&&laneForm(w,op,full,u,scalar)
+  if scalar: return false
+  if u: return size==0&&op<(if full: 16 else: 8)
+  if op>=16: return false
+  if op&1!=0: return op&6!=0&&(size!=3||full)
+  return size==0
+ if (w>>10)&1!=0: return vectorThree(size,op,full,u,scalar)
+ if op&1==0: return vectorWide(size,op>>1,u,scalar)
+ kind=(w>>17)&15
+ field=(w>>12)&31
+ if kind==0: return vectorMisc(size,field,full,u,scalar)
+ kind==8&&reduction(size,field,full,u,scalar)
+
 pkg valid(w uint) bool:
  op=(w>>25)&15
  if op<=3||w==0xffffffff: return false
@@ -57,8 +202,5 @@ pkg valid(w uint) bool:
  if op in 10,11: return _branch_system(w)
  if op in 4,6,12,14: return _load_store(w)
  if op in 5,13: return _register(w)
- // Groups 7 and 15 cover scalar floating point and Advanced SIMD.
- if (w&0x5f000000)==0x1e000000: return true
- if (w&0x9f000000) in 0x0e000000,0x0f000000: return true
- if (w&0xff208c00)==0x5e000000||(w&0xfffffc00) in 0x5e282800,0x5e280800: return true
- (w&0x5f200000)==0x5e000000||(w&0x5f000000)==0x5f000000
+ if op==15&&(w>>30)&1==0: return floatForm(w)
+ vectorForm(w)

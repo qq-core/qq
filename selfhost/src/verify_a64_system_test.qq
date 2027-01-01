@@ -32,14 +32,38 @@ test "AArch64 checks the destination of a thread register read":
  a.ldp_post(19,20,SP,16);a.ret()
  assert(_result(&a).ok)
 
+test "AArch64 hosted SHA2 requires a single guarded entry and a fallback":
+ for mode..6:
+  use a=asm_with_cap(14)
+  if mode==1: a.cbz(0,5)
+  a.emit(encode_adrp(16,1) as uint)
+  a.add_imm(16,16,0)
+  a.ldr_uoff(16,16,4,0)
+  a.tbz(16,if mode==2: 2 else: 1,if mode==3: 3 else: 6)
+  a.emit(0x5e034041)
+  a.emit(0x5e0650a4)
+  a.emit(0x5e2828a4)
+  a.emit(if mode==4: 0x5e0770c5 elif mode==5: 0x5e0760c8 else: 0x5e0760c5)
+  a.ret()
+  a.ret()
+  text=bytes.u32_le_view(a.words[..])
+  use image=emit_elf64(EM_AARCH64,BASE_VA,PAGE_A64,0,text,"ro","",PAGE_A64+1)
+  assert(verify_mc_a64.verify_elf64(image.as_str()).ok==(mode==0))
+  assert(!_result(&a).ok)
+
 test "AArch64 FP-to-GPR conversions track their destination":
  use a=asm_with_cap(9)
- for w in [0x9e60001e,0x9e58fc1e,0x9e59fc1e,0x1e7e001e,0x9e600013]:
+ for w in [0x9e60001e,0x9e58fc1e,0x9e59fc1e,0x1e68001e,0x9e600013]:
   a.words.len=0;a.emit(w);a.ret()
   assert(!_result(&a).ok)
- for w in [0x9e600000,0x9e58fc00,0x9e59fc00,0x1e7e0000,0x9e780000]:
+ for w in [0x9e600000,0x9e58fc00,0x9e59fc00,0x1e680000,0x9e780000]:
   a.words.len=0;a.emit(w);a.ret()
   assert(_result(&a).ok)
+ // The output contract has no Armv8.3-A conversion feature.
+ a.words.len=0
+ a.emit(0x1e7e0000)
+ a.ret()
+ assert(!_result(&a).ok)
  for w in [0x9e620008,0x9e630008,0x9e42fc08,0x9e43fc08]:
   a.words.len=0;a.emit(w);a.ret()
   assert(!_result(&a).ok)

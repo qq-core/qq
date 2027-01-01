@@ -1,0 +1,100 @@
+import verify_a64_decode
+
+test "AArch64 floating operations constrain precision and reserved fields":
+ assert(verify_a64_decode.valid(0x1e200800))
+ assert(!verify_a64_decode.valid(0x1ea00800))
+ assert(!verify_a64_decode.valid(0x3e200800))
+ assert(!verify_a64_decode.valid(0x1e209800))
+ assert(verify_a64_decode.valid(0x1e201000))
+ assert(!verify_a64_decode.valid(0x1e201020))
+
+test "AArch64 conversion families require matching widths and scales":
+ assert(verify_a64_decode.valid(0x1e028000))
+ assert(!verify_a64_decode.valid(0x1e020000))
+ assert(verify_a64_decode.valid(0x1e260000))
+ assert(!verify_a64_decode.valid(0x9e260000))
+ assert(verify_a64_decode.valid(0x9e660000))
+
+test "a64 comparison with zero ignores the second source and reserves the low bits":
+ assert(verify_a64_decode.valid(0x1e212000))
+ assert(verify_a64_decode.valid(0x1e212008))
+ assert(verify_a64_decode.valid(0x1e212018))
+ assert(!verify_a64_decode.valid(0x1e212009))
+
+test "AArch64 vector lanes require a defined element size":
+ assert(verify_a64_decode.valid(0x0e010400))
+ assert(!verify_a64_decode.valid(0x0e000400))
+ assert(!verify_a64_decode.valid(0x0e100400))
+ assert(verify_a64_decode.valid(0x4e080400))
+
+test "AArch64 vector shifts constrain the immediate and lane width":
+ assert(verify_a64_decode.valid(0x0f080400))
+ assert(!verify_a64_decode.valid(0x0f400400))
+ assert(verify_a64_decode.valid(0x4f400400))
+
+test "AArch64 vector forms require defined operation fields":
+ assert(verify_a64_decode.valid(0x0e200000))
+ assert(!verify_a64_decode.valid(0x0e20f000))
+ assert(!verify_a64_decode.valid(0x0ee00400))
+
+test "vector insertion permits the upper lane at each element width":
+ for i ..4:
+  width=1<<i
+  assert(verify_a64_decode.valid(0x4e001c00|((32-width)<<16)))
+ assert(!verify_a64_decode.valid(0x4e101c00))
+
+test "a64 scalar forms require their own selector":
+ assert(verify_a64_decode.valid(0x1e204000))
+ assert(!verify_a64_decode.valid(0x1e208000))
+ assert(verify_a64_decode.valid(0x5f801000))
+ assert(!verify_a64_decode.valid(0x1f801000))
+
+test "AArch64 conversions keep the selected register width":
+ assert(verify_a64_decode.valid(0x9e660000))
+ assert(!verify_a64_decode.valid(0x9e2a0000))
+ assert(!verify_a64_decode.valid(0x1e6a0000))
+ assert(!verify_a64_decode.valid(0x1eea0000))
+ assert(!verify_a64_decode.valid(0x9eea0000))
+
+test "AArch64 three source forms use single or double precision":
+ assert(verify_a64_decode.valid(0x1f020c20))
+ assert(verify_a64_decode.valid(0x1f628c20))
+ assert(!verify_a64_decode.valid(0x1f820c20))
+ assert(!verify_a64_decode.valid(0x1fc20c20))
+ assert(!verify_a64_decode.valid(0x9f020c20))
+
+test "AArch64 reciprocal estimates distinguish scalar and vector selectors":
+ assert(verify_a64_decode.valid(0x5ea1f800))
+ assert(!verify_a64_decode.valid(0x7ea1f800))
+ assert(!verify_a64_decode.valid(0x7ee1f800))
+ assert(verify_a64_decode.valid(0x6ea1f800))
+
+test "AArch64 scalar reductions require the matching element width":
+ assert(verify_a64_decode.valid(0x7e70d884))
+ assert(!verify_a64_decode.valid(0x7ef0d884))
+ assert(verify_a64_decode.valid(0x5ef1b800))
+ assert(!verify_a64_decode.valid(0x7ef1b800))
+ assert(verify_a64_decode.valid(0x5ee08420))
+ assert(!verify_a64_decode.valid(0x5ea08420))
+
+test "AArch64 optional formats require target feature information":
+ assert(verify_a64_decode.valid(0x1ee24000))
+ assert(!verify_a64_decode.valid(0x1ee02800))
+ assert(!verify_a64_decode.valid(0x6e00ec00))
+ assert(!verify_a64_decode.valid(0x6e40ec00))
+ assert(!verify_a64_decode.valid(0x6e80ec00))
+ assert(verify_a64_decode.valid(0x4e201800))
+ assert(!verify_a64_decode.valid(0x4e601800))
+
+test "AArch64 indexed doubles reserve the low lane bit":
+ assert(verify_a64_decode.valid(0x4fc01000))
+ assert(!verify_a64_decode.valid(0x4fe01000))
+ assert(!verify_a64_decode.valid(0x6f801800))
+ assert(!verify_a64_decode.valid(0x6fa01800))
+
+test "a64 immediate widths follow the vector arrangement":
+ assert(verify_a64_decode.valid(0x0e030c00))
+ assert(!verify_a64_decode.valid(0x2f406400))
+ assert(verify_a64_decode.valid(0x6f406400))
+ assert(verify_a64_decode.valid(0x2e003800))
+ assert(!verify_a64_decode.valid(0x2e004000))

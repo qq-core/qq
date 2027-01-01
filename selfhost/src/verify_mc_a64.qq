@@ -127,7 +127,7 @@ _track_other_writes(st *Frame,w uint) bool:
     (rm==1&&(op==0||op==1||op==6))||
     (rm==2&&(op==0||op==1))||(rm==3&&(op==0||op==1))):
     _write_gpr(st,w & 31);return true
-  if (w & 0x5f3e0000)==0x1e180000||(w & 0xfffffc00)==0x1e7e0000:
+  if (w & 0x5f3e0000)==0x1e180000:
    _write_gpr(st,w & 31);return true
   // UMOV/SMOV (SIMD to GPR)
   if (w & 0xbfe0fc00)==0x0e003c00||(w & 0xbfe0fc00)==0x0e002c00:
@@ -302,6 +302,35 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
   if pc>=n: return false
  has_brk
 
+// The hosted runtime loads its capability word and skips the hardware path
+// when bit 1 is clear. Check this layout after discovering all entry points.
+// The check covers control flow, not the runtime value of the capability word.
+_unguarded(p const *byte,off,n uint,lit,is_fn,targets *Vec<uint>) uint uses mem:
+ start=0
+ end=0
+ for i..n:
+  if _bget(lit,i):
+   start=i+1
+   end=0
+   continue
+  if targets[i]!=0||_bget(is_fn,i):
+   start=i
+   end=0
+  w=_u32(p,off+i*4)
+  if ((w>>25)&15) in 10,11:
+   end=0
+   r=w&31
+   if w&0xfff80000==0x36080000&&r!=31&&i>=start+3:
+    next=(i as int)+_sext(w>>5,14)
+    pair=(r<<5)|r
+    if (next>(i as int)+1&&next<n as int&&verify_a64_decode.is_ret(_u32(p,off+((next as uint)-1)*4))&&
+     (_u32(p,off+(i-3)*4)&0x9f00001f)==(0x90000000|r)&&
+     (_u32(p,off+(i-2)*4)&0xffc003ff)==(0x91000000|pair)&&_u32(p,off+(i-1)*4)==(0xb9400000|pair)):
+     end=next as uint
+   start=i+1
+  elif i>=end&&verify_a64_decode.sha2(w): return i
+ n
+
 _verify_text(p const *byte,text_off,text_sz,text_va,
  entry_w,stubs_s,stubs_e,stub_words uint,tables ?*Vec<uint> =none) McVerifyRes uses alloc mem:
  n=text_sz/4
@@ -323,10 +352,13 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
  _bset(&is_fn,entry_w);fn_list.push(entry_w)
  insns=0;branches=0;indirect_calls=0
  syscalls=0;traps=0
+ optional=false
  for i..n:
   if _bget(&lit,i): continue
   w=_u32(p,text_off+i * 4)
-  if !verify_a64_decode.valid(w): return _fail("illegal or unsupported AArch64 instruction encoding",text_off+i*4)
+  if !verify_a64_decode.valid(w):
+   if text_off==0||!verify_a64_decode.sha2(w): return _fail("illegal or unsupported AArch64 instruction encoding",text_off+i*4)
+   optional=true
   insns++
   if (w & 0x7c000000)==0x14000000: // B / BL
    t=(i as int)+_sext(w & 0x03ffffff,26)
@@ -375,6 +407,9 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
    if !dispatch.valid(p,text_off,n,pc,&targets,&lit): return _fail("invalid AArch64 jump table",text_off+pc*4)
   // Preserve the sorted sites before the next pass reuses its work list.
   if out=tables: out.extend_slice(nq.as_slice())
+ if optional:
+  pos=_unguarded(p,text_off,n,&lit,&is_fn,&targets)
+  if pos<n: return _fail("AArch64 SHA2 instruction outside a hardware capability check",text_off+pos*4)
  vgen=vec.zeros<uint>(n);is_nr=vec.zeros<uint>(bw)
  for fi..fn_list.len:
   if _is_noreturn_fn(p,text_off,n,fn_list[fi],&is_fn,&lit,&vgen,fi+1,&nq): _bset(&is_nr,fn_list[fi])

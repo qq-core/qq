@@ -187,8 +187,15 @@ def check_partial_signals(temp: str, compiler: Path, cc: str) -> None:
     print("PASS C11 install-only and take-only -Werror fixtures")
 
 
-def check_wasm_signal(selfhost: Path, tmp: Path) -> None:
+def check_signal_digest(selfhost: Path, tmp: Path) -> None:
     source = ROOT / "tests/qq/signal_sha256_wasm.qq"
+    # Both hosted Arm64 runtimes include a guarded SHA-256 path and a scalar fallback.
+    for target in ("aarch64-linux", "aarch64-darwin"):
+        subprocess.run(
+            [str(selfhost), "build", "-t", target, "--release", "--verify-output",
+             "-o", str(tmp / target), str(source)],
+            cwd=ROOT, check=True, timeout=30, env={**os.environ, "QQ_STD": str(ROOT / "std")},
+        )
     execute = shutil.which("node") is not None
     for profile, flags in (("dev", []), ("release", ["--release"])):
         command = [str(selfhost), "run" if execute else "build", *flags, "-t", "wasm32"]
@@ -301,7 +308,7 @@ def main() -> int:
                 cwd=ROOT, check=True, env={**os.environ, "QQ_STD": str(ROOT / "std")},
             )
             print("PASS AArch64 heap calls without signal handlers")
-            check_wasm_signal(selfhost, Path(temp))
+            check_signal_digest(selfhost, Path(temp))
             subprocess.run(
                 [sys.executable, str(ROOT / "bench/test_signal_accepted_mode.py"),
                  "--qqc", str(compiler), "--selfhost", str(selfhost)],
