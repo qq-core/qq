@@ -60,6 +60,8 @@ find(hay,needle str) ?uint:
    cost+=nl;i++
   while i<lim {if hp[i]==first&&hp[i+span]==needle[span]&&(nl==2||hay[i..i+nl]==needle): return i;i++}
  none
+/// Like `find`, returns the first byte offset, zero for an empty needle, or `none` if absent.
+index_of(hay,needle str) ?uint: find(hay,needle)
 /// Tests whether `needle` occurs in `hay`. An empty needle always matches.
 contains(hay,needle str) bool: find(hay,needle)!=none
 /// Tests for a substring, ignoring ASCII letter case. An empty needle always matches.

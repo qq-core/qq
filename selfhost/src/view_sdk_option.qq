@@ -71,8 +71,8 @@ pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="sort"&&owner==""&&argc==3&&name in "binary_search_u64","bsearch_i64","bsearch_u64": return SCALAR
  if mod=="stats"&&owner=="Stats"&&argc==0&&name in "max","mean","min","sample_variance","stddev": return SCALAR
  if mod=="stats"&&owner=="Stats"&&argc==0&&name=="variance": return SCALAR
- if mod=="str"&&owner==""&&argc==2&&name in "find","index_of_byte","last_index_of_byte","read_digits8": return SCALAR
- if mod=="str"&&owner==""&&argc==2&&name=="rfind": return SCALAR
+ if mod=="str"&&owner==""&&argc==2&&name in "find","index_of","index_of_byte","last_index_of_byte": return SCALAR
+ if mod=="str"&&owner==""&&argc==2&&name in "read_digits8","rfind": return SCALAR
  if mod=="str"&&owner==""&&argc==2&&name in "strip_prefix_opt","strip_suffix_opt": return TEXT
  if mod=="str"&&owner=="AsciiWords"&&argc==0&&name=="next": return TEXT
  if mod=="str"&&owner=="Lines"&&argc==0&&name=="next": return TEXT

@@ -162,7 +162,8 @@ test "find updates the probe after a false match and keeps the earliest byte off
   assert(find(s.as_str()[..s.len-1],needle)==none)
   assert((find(s,needle) ??0)==n+3)
   s.push(needle);s.push(pad)
-  assert((find(s,needle) ??0)==n+3)
+  assert((index_of(s,needle) ??0)==n+3)
+ assert(index_of("é\0é","\0é")==2&&index_of("é","")==0&&index_of("é","éx")==none)
 
 test "ASCII case folding leaves punctuation and high bytes unchanged":
  assert(eq_ignore_ascii("AbC1","aBc1")&&!eq_ignore_ascii("ab","abc")&&!eq_ignore_ascii("ab","ac"))
