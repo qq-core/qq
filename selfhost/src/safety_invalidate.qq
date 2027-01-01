@@ -32,6 +32,13 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
   if field!=0&&e.field!=0&&safety_rows.survives(sc,st,field,e): continue
   if safety_field.separate_storage(st,skip,e.src,true)||safety_split.separate_writer(
    sc,st,skip,slice_id,e.src,key,via,&chain): continue
+  // A copy survives slot rebinding if the pointee cannot itself borrow the captured slot.
+  if (key&(1<<30))!=0&&e.src<sc.var_ty.len:
+   id=key^(1<<30)
+   if id<sc.sm.einfo.len:
+    ei=&sc.sm.einfo[id];ty=ei.ty
+    if (ei.rk==RK_CAPTURE&&safety_ptr_view.optional_ptr(sc.sm,ty)&&sc.var_ty[e.src]==ty+1&&
+     safety_arena.cap_vid(sc,ei.r1)==own&&safety_field.storage_parameter(sc.sm,sc.sm.tys[ty].a)): continue
   inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)
   if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own,key)
   if current=names: inv.reported=safety_names.view_writer(sc,st,e,current)

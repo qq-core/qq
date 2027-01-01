@@ -12,7 +12,42 @@ struct Holder: p *Table
 """
 
 
+_OPTIONAL_CAPTURE = """struct Cell: value uint
+call(cb Fn()): cb()
+check_copy():
+ a=Cell{1}
+ b=Cell{2}
+ p ?*Cell=&a
+ call(|| {
+"""
+
 CASES = [
+    Case("captured_optional_input", "temporal", "check", "pass",
+         "struct Datum: item int\napplyOne(op Fn()): op()\ncheckOne(first *Datum):\n slot ?*Datum=none\n applyOne(||{\n  slot??=first\n  saved=slot\n  first.item=3\n  if row=saved: row.item=4\n })\n"),
+    Case("captured_optional_save", "temporal", "check", "pass",
+         _OPTIONAL_CAPTURE + "  save=p; p=&b; if old=save: old.value=3\n })\n"),
+    Case("captured_optional_slot", "temporal", "check", "err:E130",
+         _OPTIONAL_CAPTURE + "  addr=&p; p=&b; if old=*addr: old.value=3\n })\n"),
+    Case("captured_optional_owner_after", "temporal", "check", "err:E130",
+         _OPTIONAL_CAPTURE + "  save=p; p=&b; a.value=3; if old=save: old.value=4\n })\n"),
+    Case("captured_optional_second_rebind", "temporal", "check", "pass",
+         _OPTIONAL_CAPTURE + "  p=&b; p=&a; save=p; b.value=3; if old=save: old.value=4\n })\n"),
+    Case("captured_optional_replacement", "temporal", "check", "err:E130",
+         _OPTIONAL_CAPTURE + "  p=&b; save=p; b.value=3; if old=save: old.value=4\n })\n"),
+    Case("captured_optional_slot_record", "temporal", "check", "err:E130",
+         """struct Link: slot *?*Link
+call(cb Fn()): cb()
+check_copy():
+ prior ?*Link=none
+ original=Link{&prior}
+ p ?*Link=&original
+ call(|| {
+  item=Link{&p}
+  saved ?*Link=&item
+  p=none
+  if old=saved: _=*old.slot
+ })
+"""),
     *(
         Case("nested_view_2_" + target, "temporal", "check", result, f"""import std/str
 main() uses alloc:

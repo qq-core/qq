@@ -354,12 +354,12 @@ struct View: pad uint,other,p ?*uint
 """, [("0,true", "4"), ("1,false", "4"), ("2,true", "47")]),
     _ambiguous("redirect_second_argument", _DEREF + """second(decoy,row **Row) ?*Leaf: read(row)
 fill(n uint,on bool) uses state:
- a=Leaf{5}
+ a=Leaf{5}; spare=Leaf{5}
  b Leaf
  c=Leaf{8}
- row=Row{left=&a inner=Cell{pad=2 right=&b}}
+ row=Row{left=&spare inner=Cell{pad=2 right=&b}}
  q=&row
- other=Row{left=&a inner=Cell{pad=2 right=&c}}
+ other=Row{left=&spare inner=Cell{pad=2 right=&c}}
  r=&other
  p ?*Leaf=&a
  first=true

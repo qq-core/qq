@@ -404,8 +404,11 @@ impl Checker<'_> {
         if op == AssignOp::Set && let Some((v, p)) = self.extract_var_path(arena, target, sc) { st.revive_path(v, &p); }
         if is_store {
             if self.is_escape_expr_ty(target) && self.escape_store_target(arena, target, sum, sc, st, false) == Some("global variable") { self.check_global_view_escape(&own, arena.get_expr(value).1, sum, sc); }
-            let root = self.store_owners(arena, target, sum, sc, st, &own);
-            if op == AssignOp::QQ && let Expr::Ident(n) = te && self.is_local_expr(target) && let Some(v) = sc.lookup(n) {
+            let root = if let Some(ExprRes::Capture(i, _)) = self.expr_res.get(&target) && let Some(&v) = sc.cap_vids.get(*i)
+                && tt != NO_TY && let Some(t) = self.types.unwrap_opt(tt) && matches!(self.types.get(t), Ty::Ptr { .. }) {
+                if op == AssignOp::Set { st.bind(v, val_esc, pa, own); self.bind_checked_value(arena, v, value, sum, sc, st); None } else { st.add_owners(v, &own); Some(v) }
+            } else { self.store_owners(arena, target, sum, sc, st, &own) };
+            if op == AssignOp::QQ && matches!(te, Expr::Ident(_)) && let Some(v) = root {
                 if pa { st.param_alias.insert(v); }
                 self.note_const_view(v, tt, st);
                 let mut gs = FxSet::default();
@@ -417,11 +420,8 @@ impl Checker<'_> {
             if op == AssignOp::Set { self.write_pointer(arena, target, value, sum, sc, st); self.intra_record_assign(arena, target, value, sum, sc, st); }
             else { self.intra_record_store(arena, target, value, false, false, sum, sc, st); }
         }
-        if val_esc {
-            if let Expr::Ident(n) = te && self.is_local_expr(target) && matches!(op, AssignOp::QQ | AssignOp::Add | AssignOp::Sub) {
-                if let Some(v) = sc.lookup(n) { st.alias.insert(v); }
-            } else { self.taint_assign_escape(arena, target, value, sum, sc, st); }
-        }
+        if val_esc && let Expr::Ident(n) = te && self.is_local_expr(target) && matches!(op, AssignOp::QQ | AssignOp::Add | AssignOp::Sub) { st.alias.extend(sc.lookup(n)); }
+        else if val_esc { self.taint_assign_escape(arena, target, value, sum, sc, st); }
     }
 
     #[allow(clippy::too_many_arguments)]

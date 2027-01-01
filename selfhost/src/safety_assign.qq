@@ -115,7 +115,20 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
    // A variable index cannot reset its containing array.
    if !vp.ok: vp=extract_var_path(sc,sa)
    if vp.ok&&!vp.dynamic: state_revive_path(sc,st,vp.vid,vp.path)
-  if need_own:
+  // A definite rebind replaces the incoming owners. A conditional fill keeps both paths.
+  capture=if tek==EK_IDENT&&sc.sm.einfo[sa].rk==tys.RK_CAPTURE: safety_arena.cap_vid(sc,sc.sm.einfo[sa].r1) else: NO
+  captured_ptr=capture!=NO&&safety_ptr_view.optional_ptr(sc.sm,tt)
+  if captured_ptr:
+   // A copied input address does not borrow the capture slot. Keep actual borrow and cleanup edges.
+   if vk==EK_IDENT&&sc.sm.einfo[sc_].rk==tys.RK_CAPTURE&&sct==sc.sm.tys[tt].a&&own.b.len==1:
+    v=safety_arena.cap_vid(sc,sc.sm.einfo[sc_].r1);inner=sc.sm.tys[sct].a
+    if (v<st.flags.len&&(st.flags[v]&FL_EDGED)==0&&own.b[0]==v&&
+     safety_field.flat_record(sc.sm,inner,false)&&!sc.sum.is_owning_ty(sc.sm,inner)): own.b.clear()
+   if is_set:
+    state_bind_ref(st,capture,vesc,pa,&own)
+    bind_globals(sc,capture,sc_,st,tt)
+   else: state_add_owners(st,capture,&own)
+  elif need_own:
    if safety_util.is_escape_expr_ty(sc.sm,sa)&&escape_store_target(sc,st,sa,false)=="global variable":
     vx=&sc.sm.ctx.exprs[sc_];safety_glob.check_global_view_escape(sc,&own,vx.file,vx.line,vx.col)
    root,table=safety_field.store_table(sc.sm,sa);rt=local_root_vid(sc.sm,if table==NO: root else: table)
@@ -124,8 +137,8 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
     for v in aliases: state_add_owners(st,v,&own)
    if rt!=NO {state_add_owners(st,rt,&own);safety_ptr_view.retain_vec_param(sc,st,sa,rt,sc_)}
    safety_index.store_indirect_owners(sc,st,root,rt,&own)
-  if sb==AO_QQ&&is_loc:
-   v=sc.sm.einfo[sa].r1
+  if sb==AO_QQ&&(is_loc||captured_ptr):
+   v=if captured_ptr: capture else: sc.sm.einfo[sa].r1
    if v < st.flags.len:
     if pa: st.flags[v]|=FL_PAL
     safety_index.note_const_view(sc,v,tt)
@@ -135,9 +148,7 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
     safety_glob.sync_glob_alias(v,st)
     safety_intra.record_local(sc,v,sc_,st)
   if is_set:
-   if sc.sm.einfo[sa].rk==tys.RK_CAPTURE:
-    v=safety_arena.cap_vid(sc,sc.sm.einfo[sa].r1)
-    if v!=NO: safety_pointer.bind_pointers(sc,st,v,sc_)
+   if capture!=NO: safety_pointer.bind_pointers(sc,st,capture,sc_)
    elif tek in EK_FIELD,EK_DEREF,EK_INDEX||(sc.sm.einfo[sa].rk in tys.RK_SELF_FIELD,tys.RK_WITH_FIELD):
     safety_pointer.write_pointer(sc,st,sa,sc_)
    safety_intra.record_assign(sc,sa,sc_,st)

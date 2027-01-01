@@ -287,6 +287,9 @@ impl Checker<'_> {
                 if self.separate_slices(sc, st, w, s, key, ctx, &mut chain) { continue; }
             }
             if let Some(f) = field && let Some(&g) = st.fields.get(&(s, owner)) && super::safety_field::disjoint(f, g) { if owner < 64 && super::safety_field::param_vec(g) { st.param_views |= 1 << owner; } continue; }
+            if key & (1 << 30) != 0 && let Some(ExprRes::Capture(i, _)) = self.expr_res.get(&ExprId(key ^ (1 << 30)))
+                && sc.cap_vids.get(*i) == Some(&owner) && sc.var_ty(s) == sc.var_ty(owner) && sc.var_ty(s) != NO_TY
+                && let Some(t) = self.types.unwrap_opt(sc.var_ty(s)) && matches!(*self.types.get(t), Ty::Ptr { inner, .. } if self.isolated_storage(inner, &mut 32)) { continue; }
             let writer = *guard_writer.get_or_insert_with(|| self.guard_writer(sc, st, writer, owner));
             let reported = self.view_writer(sc, st, writer, owners);
             record_invalidation(&mut st.invalidated, s, owner, (!implicit).then_some(span), reported);
