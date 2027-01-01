@@ -4,14 +4,20 @@ import prs
 import chk
 import tys
 
-// Both calls supply stored values. The nested index also affects a bounds check.
+// The store and sink discard values. The nested index and precondition still consume them.
 test "indexed stores preserve observations inside call arguments":
  src=r"value(x uint) uint: 1
 index() uint: 1
+arg() uint: 1
+limit() uint: 1
+sink(x byte): _=x
+check(x uint) req x<2: _=x
 main() uint:
  a word[2]=[8,9]
  a[0]=index() as word
  a[1]=value(a[index()] as uint) as word
+ sink(arg() as byte)
+ check(limit())
  a[0] as uint
 "
  use ctx=ast.ctx_new()
@@ -30,7 +36,11 @@ _check_stores(sm *tys.Sema) uses alloc mem io:
  verify.compute_elidable_ex(sm.ctx,sm,&live.fn_live,false,false,&out,&con)
  stored=false
  observed=false
+ discarded=false
+ required=false
  for fid,f in sm.fns:
   if f.name=="value": stored=con.visited[fid]==verify_ip.UNUSED_VALUE
   if f.name=="index": observed=con.visited[fid]==1
- assert(stored&&observed)
+  if f.name=="arg": discarded=con.visited[fid]==verify_ip.UNUSED_VALUE
+  if f.name=="limit": required=con.visited[fid]==1
+ assert(stored&&observed&&discarded&&required)

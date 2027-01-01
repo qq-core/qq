@@ -75,7 +75,8 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses
  v.ret_src_eid=NO;v.ret_rel_n=0
  if (crk==RK_METHOD||crk==RK_IFACE_CALL)&&v.ctx.exprs[ea].kind==EK_FIELD: _=eval_ex(v,e,v.ctx.exprs[ea].a)
  elif is_ind_cal(crk): _=eval_ex(v,e,ea)
- for i..eiv: _=eval_ex(v,e,v.ctx.cargs[ed+i].val)
+ // Calls that use argument facts or preconditions went through ip_eval_call.
+ for i..eiv: _=eval_ex(v,e,v.ctx.cargs[ed+i].val,discarded=true)
  if !(crk==RK_FN&&fn_is_pure(v.ctx,v.sm,&v.fn_pure,cr1,0)): ver_havoc_mem(v,e)
  if crk==RK_IFACE_CALL: ev_top() else: ev_v(v_for_ty(v.sm,rty))
 
@@ -109,7 +110,7 @@ _eval_comparisons(v *Ver,e *Env,first,start,n,ops uint,member bool) Ev uses allo
  if pending||saved: return ev_v(v_bool())
  ev_x((!member) as uint)
 
-pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,stored bool=false) Ev uses alloc:
+pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,discarded bool=false) Ev uses alloc:
  if id==NO||e.dead: return ev_top()
  ex=&v.ctx.exprs[id];k=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c;ed=ex.d;eln=ex.line;eiv=ex.ival;efl=ex.flag
  ei=&v.sm.einfo[id];ety=ei.ty;erk=ei.rk;er1=ei.r1;er2=ei.r2
@@ -175,7 +176,7 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,stored bool=false) Ev uses
  if k==EK_CHAINED&&ed > 0&&eb > ed: return _eval_comparisons(v,e,v.ctx.ids[ea],ea+1,ed,ec,false)
  if k==EK_IN: return _eval_comparisons(v,e,ea,eb,ec,NO,true)
  if k==EK_CAST:
-  a=eval_ex(v,e,eb,stored=stored);ty=v.sm.tys[ety];st=v.sm.einfo[eb].ty
+  a=eval_ex(v,e,eb,discarded=discarded);ty=v.sm.tys[ety];st=v.sm.einfo[eb].ty
   if ty.kind==K_INT:
    nv=v_trunc(a.v,ty.a,ty.flag)
    return Ev{v=nv slot=if (v.sm.is_int(st)||st==T_BOOL)&&v_eq(nv,a.v): a.slot else: NO}
@@ -202,10 +203,9 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,stored bool=false) Ev uses
   if ety==v.sm.einfo[ea].ty {if v.ret_src_eid==ea: v.ret_src_eid=id;return r}
  elif k in EK_ADDROF,EK_DEREF: _=eval_ex(v,e,ea)
  elif k==EK_CALL:
-  // An indexed store forgets its value. Only casts pass this through.
-  // Evaluate the call and its arguments with the usual effects.
+  // Only casts propagate a discarded value. Keep nested checks and effects.
   ignored=NO
-  return _eval_call(v,e,id,ea,ed,eiv,eln,ety,if stored: &ignored else: operand)
+  return _eval_call(v,e,id,ea,ed,eiv,eln,ety,if discarded: &ignored else: operand)
  elif k==EK_STRUCT {for i..ec: _=eval_ex(v,e,v.ctx.lfields[eb+i].val)}
  elif k==EK_FSTR {for i..ec {pe=v.ctx.ids[ea+i];if pe!=NO: _=eval_ex(v,e,pe)}}
  elif k==EK_ARRAY {for i..eb: _=eval_ex(v,e,v.ctx.ids[ea+i])}
