@@ -35,11 +35,15 @@ pkg open(sm *Sema) Visits uses alloc mem io:
  disk.num(&h,n)
  disk.num(&h,sm.globals.len)
  key=disk.digest(&sm.ctx.sp,&h)
- if !origin.edited: return Visits{=key bits=str.buf_with_cap(n)}
+ // Separate emissions of the same checked graph share its complete walk.
  bits=disk.read(&sm.ctx.sp,key,_KIND,n)
- if bits.len!=n {bits.close();return Visits{}}
- for i..n: if bits[i]>1 {bits.close();return Visits{}}
- Visits{=bits file=sm.reach_state.parts.file}
+ if bits.len==n:
+  for i..n:
+   if bits[i]>1 {bits.close();return Visits{}}
+  return Visits{=bits file=if origin.edited: sm.reach_state.parts.file else: ast.NO}
+ bits.close()
+ if origin.edited: return Visits{}
+ Visits{=key bits=str.buf_with_cap(n)}
 
 pkg Visits.skip(sm const *Sema,fid uint) bool:
  if key.len!=0||fid>=bits.len||bits[fid]!=0: return false

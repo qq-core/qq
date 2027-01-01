@@ -433,6 +433,15 @@ hold(a,b A,c,d B) bool:
         visits = list(self.cache.rglob("*.xpayload"))
         require(len(visits) == 1 and visits[0].stat().st_size, "timed MIR lost its payload visits")
         require(not list(self.cache.rglob("*.x64image")), "timed MIR saved an executable image")
+        record, = visits
+        original = record.read_bytes()
+        os.utime(record, ns=(0, 0))
+        repeated = self.build(True, "--mir", "--timings")
+        require(repeated[0][0] == 0 and repeated[1:] == fresh[1:], repeated[0])
+        require(record.stat().st_mtime_ns == 0, "repeated emission replaced valid payload visits")
+        record.write_bytes(original[:-1])
+        self.compare(exit_code=71)
+        require(record.read_bytes() == original, "direct emission did not restore incomplete payload visits")
 
     def image_and_flags(self):
         compiler = self.root / "qq"
