@@ -22,6 +22,16 @@ pub(super) fn receiver_keys(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> 
     collect_keys(c, cfg, st, op.place, expr, vector, true)
 }
 
+pub(in super::super) fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Option<ExprId>) {
+    if wanted == 0 { return (op.place, receiver(c, op)); }
+    for (i, arg) in actual_args(c, op.origin_expr).enumerate().take(op.target as usize) {
+        if arg.param.unwrap_or(i) + 1 == wanted as usize {
+            return (cfg.values.get(op.aux as usize + i).copied().unwrap_or(SC_NO), Some(arg.expr));
+        }
+    }
+    (SC_NO, None)
+}
+
 pub(super) fn slot_keys(c: &Checked, cfg: &Scfg, st: &State, pid: u32, expression: Option<ExprId>) -> Vec<u64> {
     collect_keys(c, cfg, st, pid, expression, false, false)
 }

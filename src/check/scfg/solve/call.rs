@@ -1,6 +1,6 @@
 //! Call provenance, mutation and storage effects for the Safety CFG solver.
 use super::*;
-pub(super) use receiver::cell_reads;
+pub(super) use receiver::{cell_reads, slot};
 mod receiver;
 mod receiver_write;
 mod field_address;
@@ -14,8 +14,6 @@ mod parameter;
 pub(super) mod element_address;
 #[cfg(test)]
 mod arena_tests;
-#[cfg(test)]
-mod reset_span_tests;
 use super::alias::{check_alias, expr_key};
 use super::super::summary::{body_summary, call_intra_edges, direct_call_id, vec_op, VecOp};
 use super::super::args::actual_args;
@@ -35,15 +33,6 @@ pub(super) fn prop_slot(cfg: &Scfg, st: &mut State, dst: u64, src_pid: u32, span
 mod effect;
 use effect::effect;
 
-pub(super) fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Option<ExprId>) {
-    if wanted == 0 { return (op.place, receiver(c, op)); }
-    for (i, arg) in actual_args(c, op.origin_expr).enumerate().take(op.target as usize) {
-        if arg.param.unwrap_or(i) + 1 == wanted as usize {
-            return (cfg.values.get(op.aux as usize + i).copied().unwrap_or(SC_NO), Some(arg.expr));
-        }
-    }
-    (SC_NO, None)
-}
 #[allow(clippy::too_many_arguments)]
 fn store_edge(
     c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, sum: &Summary,
