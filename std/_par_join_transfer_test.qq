@@ -28,3 +28,23 @@ test "join2 replaces both owners before returning":
   assert(c.strong_count()==1&&d.strong_count()==1)
   assert(a.strong_count()==2&&b.strong_count()==2)
  assert(a.strong_count()==1&&b.strong_count()==1)
+
+mut _steps sync.Atomic=sync.atomic(0)
+struct _Marker: pad uint[0]
+_Marker.close() uses sync: _=_steps.inc()
+_pass(m _Marker) _Marker uses sync:
+ before=_steps.inc()
+ assert(before==0)
+ m
+
+test "a zero-sized owner crosses a worker and drops once on discard or after join":
+ assert(_Marker.size==0)
+ for take in [false,true]:
+  _steps.store(0)
+  if true:
+   f=par.go(_pass,_Marker{})?
+   if take:
+    result=f.join()
+    f.close()
+    assert(_steps.load()==1)
+  assert(_steps.load()==2)
