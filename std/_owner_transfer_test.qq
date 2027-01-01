@@ -113,3 +113,21 @@ test "early returns close the pending owner and preserve earlier replacements":
   rows.close()
   end.close()
   assert(_drops==trace)
+
+test "swap moves optional owners between empty and occupied slots":
+ _drops=0
+ if true:
+  a ?_Owner=none
+  b ?_Owner=_Owner{1}
+  mem.swap(&a,&b)
+  assert(b==none&&_drops==0)
+  assert(opt.replace(&b,_Owner{2})==none)
+  mem.swap(&a,&b)
+  first=opt.take(&b) else trap()
+  assert(first.tag==1&&_drops==0)
+  mem.swap(&a,&b)
+  second=opt.take(&b) else trap()
+  assert(a==none&&b==none&&second.tag==2&&_drops==0)
+  second.close()
+  assert(_drops==2)
+ assert(_drops==21)
