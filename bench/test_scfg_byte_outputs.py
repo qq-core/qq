@@ -96,6 +96,25 @@ def cases():
     yield "observe", REPEAT.replace(" _=copy_slice", " _=dst[0]\n _=copy_slice"), [("E132", 10, 2)]
     yield "escape", COPY.replace("main():", "get() bytes:").replace(" _=dst[0]", " dst[..]"), [
         ("E130", 7, 2), ("E122", 2, 1)]
+    yield "reader_helper_views", """import std/bytes
+
+type ArchErr = badarch
+
+_read_lp_str(r *bytes.Reader) str!ArchErr:
+ n = r.u16_le() !_: fail badarch
+ s = r.take_str(n as uint) !_: fail badarch
+ s
+
+parse(raw const []byte) uint!ArchErr:
+ r = bytes.reader(raw)
+ a = _read_lp_str(&r)?
+ b = _read_lp_str(&r)?
+ a.len + b.len
+
+main():
+ data = "\\x02\\x00ab\\x02\\x00cd"
+ _ = parse(data as const []byte) !_: {}
+""", []
 
 
 def main():

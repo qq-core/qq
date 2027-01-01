@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compiler selection for SCFG fixtures with standalone expectations."""
+from __future__ import annotations
+
 from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
 from pathlib import Path
