@@ -18,8 +18,8 @@ import time
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-DIRECT = {"x86_64": "x86_64-linux", "aarch64": "aarch64-linux", "riscv64": "riscv64-linux"}
+from direct_linux import probe_targets
+
 WORKER_FAULT_CASES = {"worker_exit", "worker_error", "worker_idle_exit", "worker_boot_error",
                       "worker_repeated_start_exit", "worker_constructor_error",
                       "worker_child_exit", "worker_stream_error"}
@@ -360,24 +360,18 @@ wt.Worker = class extends OriginalWorker {
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
-    parser.add_argument("--std", type=Path, default=ROOT / "std")
-    host_target = DIRECT.get(platform.machine())
-    parser.add_argument("--targets", default=f"native,{host_target}" if host_target else "native")
     parser.add_argument("--cases", help="run only these comma-separated case names")
-    parser.add_argument("--stage0", action="store_true", help="omit unsupported interpreter strict flag")
     parser.add_argument("--label", default="candidate")
     parser.add_argument("--expect", choices=("fixed", "baseline"), default="fixed")
     parser.add_argument("--json-out", type=Path)
-    args = parser.parse_args()
+    args, targets = probe_targets(parser)
     if sys.platform != "linux":
         parser.error("this harness requires Linux process groups and Python child execution")
-    targets = args.targets.split(",")
     selected = set(args.cases.split(",")) if args.cases else None
     if selected is not None and not selected:
         parser.error("--cases must name existing capture cases")
     if selected and selected & WORKER_FAULT_CASES:
-        if targets != ["wasm32"] or args.expect != "fixed":
+        if list(targets) != ["wasm32"] or args.expect != "fixed":
             parser.error("worker fault cases require --targets wasm32 --expect fixed")
     # Reap this harness's orphaned descendants after a failed runtime returns.
     if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) != 0:
@@ -395,7 +389,7 @@ def main() -> int:
         (work / "capture_child.py").write_text(CHILD)
         subprocess.run([qq, "check", "--dead", "--warn-leaks", source], cwd=work,
                        env=environment, check=True, timeout=30)
-        for target in targets:
+        for target, runner in targets.items():
             if target == "interp":
                 flags = [] if args.stage0 else ["--strict-borrows"]
                 prefix = [str(qq), "run", "-t", "interp", *flags, str(source), "--"]
@@ -406,9 +400,6 @@ def main() -> int:
                 flags = ["--verify-output"] if target != "native" else []
                 subprocess.run([qq, "build", "--release", "-t", target, *flags, "-o", binary, source],
                                cwd=work, env=environment, check=True, timeout=30)
-                emulators = {"x86_64-linux": "qemu-x86_64", "aarch64-linux": "qemu-aarch64",
-                             "riscv64-linux": "qemu-riscv64"}
-                runner = [emulators[target]] if target in emulators and target != host_target else []
                 prefix = [*runner, str(binary)]
             capture_selected = None if selected is None else selected - WORKER_FAULT_CASES
             target_results = []

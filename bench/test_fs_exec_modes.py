@@ -6,8 +6,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
-import shutil
 import signal
 import stat
 import subprocess
@@ -16,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 from direct_host import require_output
-from direct_linux import check_release
+from direct_linux import TARGETS, check_release, probe_targets
 
 ROOT = Path(__file__).resolve().parent.parent
 PROBE = '''import std/fs
@@ -65,16 +63,7 @@ for name in os.listdir("/proc/self/fd"):
 print(json.dumps(dict(device=key[0], inode=key[1], matches=sorted(matches))))
 raise SystemExit(41 if matches else 0)
 '''
-TARGETS = ("native", "x86_64-linux", "interp", "wasm32", "aarch64-linux", "riscv64-linux")
-EMULATORS = {"x86_64-linux": "qemu-x86_64", "aarch64-linux": "qemu-aarch64",
-             "riscv64-linux": "qemu-riscv64"}
-PATH_EXEC_TARGETS = {"native", "x86_64-linux", "aarch64-linux", "riscv64-linux"}
-
-
-def host_direct() -> str | None:
-    return {"x86_64": "x86_64-linux", "amd64": "x86_64-linux",
-            "aarch64": "aarch64-linux", "arm64": "aarch64-linux",
-            "riscv64": "riscv64-linux"}.get(platform.machine().lower())
+PATH_EXEC_TARGETS = {"native", *TARGETS}
 
 
 def command(argv: list, work: Path, environment: dict, pass_fds: tuple = ()) -> dict:
@@ -231,11 +220,6 @@ def exec_path_cases(prefix: list, work: Path, settings: dict) -> list[dict]:
     exact_bytes = len(str(component)) + 1 + len("qq_probe") + 1
     if exact_bytes != 4096:
         raise RuntimeError(f"bad exact executable path length {exact_bytes}")
-    if prefix and str(prefix[0]).startswith("qemu-"):
-        emulator = shutil.which(str(prefix[0]))
-        if emulator is None:
-            raise RuntimeError("missing emulator " + str(prefix[0]))
-        prefix = [emulator, *prefix[1:]]
     results = []
     for name, first, old_status, fixed_status in (
             ("path_exact_limit", str(component), 41, 41),
@@ -295,7 +279,7 @@ def run_cases(prefix: list, work: Path, settings: dict, child: Path,
 
 
 def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
-           stage0: bool, references=None) -> list:
+           stage0: bool, references, emulator) -> list:
     if target == "interp":
         strict = [] if stage0 else ["--strict-borrows"]
         return [qq, "run", "-t", target, *strict, source, "--"]
@@ -311,10 +295,7 @@ def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
         raise RuntimeError("build failed " + json.dumps(built))
     if want_receipt:
         check_release(built["stdout"], binary, target, source, references)
-    emulator = EMULATORS.get(target) if target != host_direct() else None
-    if emulator and not shutil.which(emulator):
-        raise RuntimeError("missing emulator " + emulator)
-    return [emulator, binary] if emulator else [binary]
+    return [*emulator, binary]
 
 
 def exercise_link_count(prefix, folder, mode, settings=None):
@@ -405,7 +386,7 @@ main() int uses io:
         raise RuntimeError("missing captured input tests")
 
 
-def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], stage0: bool) -> None:
+def check_link_count(qq: Path, work: Path, settings: dict, targets: dict, stage0: bool) -> None:
     if "interp" in targets:
         check_captured_input(qq, work, settings, stage0)
     effect = work / "link_effect.qq"
@@ -415,10 +396,10 @@ def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], s
         raise RuntimeError("expected missing io effect " + json.dumps(check))
 
     references = {}
-    for target in targets:
+    for target, emulator in targets.items():
         folder = work / ("links_" + target)
         folder.mkdir()
-        prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0, references)
+        prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0, references, emulator)
         mode = "unsupported" if target == "wasm32" else "linked"
         exercise_link_count(prefix, folder, mode, settings)
         print(f"{target} link count {mode}", flush=True)
@@ -426,19 +407,11 @@ def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], s
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--std", type=Path, default=ROOT / "std")
-    parser.add_argument("--targets", help="comma-separated targets, default native and host direct")
-    parser.add_argument("--stage0", action="store_true", help="omit the unavailable interpreter strict flag")
     parser.add_argument("--expect", choices=("fixed", "baseline", "report"), default="fixed")
     parser.add_argument("--json-out", type=Path)
-    args = parser.parse_args()
-    defaults = ["native", "interp"] if args.stage0 else ["native"] + ([host_direct()] if host_direct() else [])
-    targets = args.targets.split(",") if args.targets else defaults
+    args, targets = probe_targets(parser)
     if sys.platform != "linux" or not Path("/proc/self/fd").is_dir():
         parser.error("this runner requires Linux permissions, symlinks and /proc/self/fd")
-    if any(target not in TARGETS for target in targets):
-        parser.error("unsupported target")
     qq = args.qq.resolve()
     settings = dict(os.environ, QQ_STD=str(args.std.resolve()))
     entries = []
@@ -455,13 +428,13 @@ def main() -> int:
         if args.expect == "fixed":
             check_link_count(qq, work, settings, targets, args.stage0)
         references = {} if args.expect == "fixed" else None
-        for target in targets:
-            prefix = runner(qq, target, work, settings, source, args.stage0, references)
+        for target, emulator in targets.items():
+            prefix = runner(qq, target, work, settings, source, args.stage0, references, emulator)
             with tempfile.TemporaryDirectory(prefix=target + "_", dir=work) as fixture_dir:
                 inherited = target != "wasm32" and not (args.stage0 and target == "interp")
                 results = run_cases(prefix, Path(fixture_dir), settings, child, inherited, target)
             entries.append(dict(target=target, strict=target == "interp" and not args.stage0,
-                                emulated=target in EMULATORS and target != host_direct(), cases=results))
+                                emulated=bool(emulator), cases=results))
             fixed = sum(r["fixed_pass"] for r in results)
             baseline = sum(r["baseline_match"] for r in results)
             print(f"{target} fixed {fixed}/{len(results)}, baseline {baseline}/{len(results)}", flush=True)

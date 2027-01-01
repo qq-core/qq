@@ -12,6 +12,33 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 
 
+def probe_targets(parser):
+    """Parse shared Linux probe options and resolve each command prefix before building."""
+    parser.add_argument("--qq", type=Path)
+    parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--stage0", action="store_true", help="use the seed compiler and its interpreter")
+    parser.add_argument("--targets", help="comma-separated targets, default native and host direct or native and interp for Stage 0")
+    args = parser.parse_args()
+    if args.qq is None:
+        args.qq = ROOT / ("target/release/qqc" if args.stage0 else "bin/qq")
+    runners = {"native": (), "interp": ()}
+    if args.stage0:
+        defaults = ["native", "interp"]
+    else:
+        runners["wasm32"] = ()
+        runners.update((t, direct_runner(t, ROOT)) for t in TARGETS)
+        defaults = ["native", *(t for t in TARGETS if runners[t] == ())]
+    targets = defaults if args.targets is None else args.targets.split(",")
+    for target in targets:
+        if target not in runners:
+            parser.error(f"unsupported target {target!r} for this compiler")
+        if runners[target] is None:
+            parser.error(f"no runner available for {target}")
+    if len(set(targets)) != len(targets):
+        parser.error("repeated target")
+    return args, {t: runners[t] for t in targets}
+
+
 def check_release(raw, binary, target, source, references):
     proof = fixture_receipt(raw, binary, target, True)
     references[source] = source_facts(proof, references.get(source), source, target)
