@@ -5,7 +5,7 @@ import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import scfg_split.*
 import safety_util
 import scfg_table;import scfg_alias_read_fields;import scfg_reservation
-import scfg_alias_proof;import scfg_alias_write.*;import std/vec
+import scfg_byte_sink;import scfg_alias_proof;import scfg_alias_write.*;import std/vec
 
 pkg is_byte_buf_copy(sm *Sema,eid uint) bool: eid<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[eid].ty)==T_U8
 pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval ScfgSpan,exact bool=false) uses alloc:
@@ -433,7 +433,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
     if found&&exact: return false
  if total!=2||ex.ival!=2||cs.mut_p!=2||returns||cs.glob_all: return true
  for v in vals: if v.expr==NO: return true
- !scfg_alias_proof.byte_windows(sm,cfg,st,op)
+ !scfg_byte_sink.byte_windows(sm,cfg,st,op)
 
 check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid uint) bool uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len: return false

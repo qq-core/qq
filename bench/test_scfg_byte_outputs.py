@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check which loans survive a call writing into a local byte array."""
+"""Check which loans survive writes to local arrays and incoming byte slices."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -44,7 +44,33 @@ main() uses alloc:
 """
 
 
+def incoming_windows():
+    step = "_=bytes.copy_slice(out[i..],data[i..i+1])"
+    loop = "write(data str,out bytes):\n for i..data.len: " + step + "\n"
+    direct = "import std/bytes\n" + loop
+    yield "incoming", direct, []
+    named = "_=bytes.copy_slice(src=data[i..i+1],dst=out[i..])"
+    yield "named_slice", direct.replace("out bytes", "out []byte").replace(step, named), []
+    relay = "relay(dst bytes,src const []byte) uint: bytes.copy_slice(dst,src)\n"
+    yield "forwarded", "import std/bytes\n" + relay + loop.replace("bytes.copy_slice", "relay"), []
+    saved = direct.replace(" for i", " saved=data[..]\n for i").replace(",data[", ",saved[")
+    yield "saved", saved, []
+    yield "same_backing", direct.replace(",data[", ",out["), [("E132", 3, 21)]
+    rebound = saved.replace(": _=", ":\n  _=") + "  saved=out[..] as str\n"
+    yield "back_edge", rebound, [("E132", 5, 5)]
+    addressed = direct.replace("data str", "data bytes").replace(" for i", " ptr=&out\n for i")
+    yield "redirect", addressed.replace(": _=", ":\n  _=") + "  *ptr=data\n", [("E130", 5, 22), ("E132", 5, 5)]
+    reset = "reset(dst bytes) uint:\n dst[0]=1\n 0\n"
+    bound = named.replace("out[i..]", "out[reset(out)..]")
+    yield "bound_write", "import std/bytes\n" + reset + loop.replace(step, bound), [("E132", 6, 59)]
+    caller = "main():\n buf byte[8]\n"
+    yield "named_overlap", direct + caller + " write(out=buf[2..],data=buf[..4] as str)\n", [("E132", 6, 2)]
+    call = " f fn(str,bytes)=write\n f(buf[..4] as str,buf[2..])\n"
+    yield "indirect_overlap", direct + caller + call, [("E132", 7, 2)]
+
+
 def cases():
+    yield from incoming_windows()
     args = "src[..],dst[..]"
     yield "copy", COPY, []
     yield "named", COPY.replace("dst[..],src[..]", "src=src[..],dst=dst[..]"), []

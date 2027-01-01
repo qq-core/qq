@@ -127,14 +127,19 @@ pkg reserved_sibling(sm *Sema,key,base uint,writes const *Vec<uint>) bool:
   if !direct||sm.is_ptr(b.ty)||sm.is_ptr(t)||!is_scalar_ty(sm,elem)||!is_scalar_ty(sm,item): return true
  false
 
-pkg copies_bytes(sm *Sema,fid uint) bool:
+_byte_pair(sm *Sema,fid uint) bool:
  if fid>=sm.fns.len: return false
- f=sm.fns[fid];ctx=sm.ctx
- if f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_U64||f.req_n!=0||f.ens_n!=0||f.body_n!=4: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_U64||f.req_n!=0||f.ens_n!=0: return false
  p=sm.fparams[f.par_s];q=sm.fparams[f.par_s+1]
  if p.ty!=T_BYTES||p.has_def||q.has_def||p.use_fields||q.use_fields||q.ty>=sm.tys.len: return false
  t=sm.tys[q.ty]
- if t.kind!=K_SLICE||!t.flag||t.a!=T_U8: return false
+ t.kind==K_SLICE&&t.flag&&t.a==T_U8
+
+pkg copies_bytes(sm *Sema,fid uint) bool:
+ if !_byte_pair(sm,fid): return false
+ f=sm.fns[fid];ctx=sm.ctx
+ if f.body_n!=4: return false
  // The same local holds the minimum of the two window lengths.
  a=ctx.stmts[ctx.ids[f.body_s]];b=ctx.stmts[ctx.ids[f.body_s+1]]
  if a.kind!=SK_ASSIGN||a.b!=AO_SET||b.kind!=SK_ASSIGN||b.b!=AO_MIN: return false
@@ -165,37 +170,28 @@ _window(sm *Sema,id uint) uint:
  e.a
 
 // Every local step must be a single binding, including on loop back edges.
-_input_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) bool:
+_input_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) uint:
  for _..8:
   base=_window(sm,id);if base!=NO {id=base;continue}
-  if id>=sm.einfo.len||sm.einfo[id].rk!=RK_LOCAL||sm.einfo[id].ty>=sm.tys.len: return false
+  if id>=sm.einfo.len||sm.einfo[id].rk!=RK_LOCAL||sm.einfo[id].ty>=sm.tys.len: return NO
   ty=sm.einfo[id].ty;t=sm.tys[ty]
-  if t.kind!=K_STR&&!(t.kind==K_SLICE&&t.flag&&t.a==T_U8): return false
+  if t.kind!=K_STR&&!(t.kind==K_SLICE&&t.flag&&t.a==T_U8): return NO
   key=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
-  if key_root_kind(key)==SC_ROOT_PARAM: return scfg_ops.incoming_parameter(sm,cfg,st,id,key)
+  if key_root_kind(key)==SC_ROOT_PARAM:
+   return if scfg_ops.incoming_parameter(sm,cfg,st,id,key): key else: NO
   id=scfg_alias_slot.binding(sm,cfg,st,id,key,window=true)
- false
+ NO
 
-_copy_args(sm *Sema,id uint) (uint,uint):
+pkg byte_inputs(sm *Sema,cfg const *Scfg,st const *ScfgState,id,fid uint) (uint,uint):
  e=sm.ctx.exprs[id]
- if e.ival!=2: return (NO,NO)
+ if e.ival!=2||!_byte_pair(sm,fid): return (NO,NO)
  a=safety_util.arg_to_param(sm,id,0)
  b=safety_util.arg_to_param(sm,id,1)
  if a>1||b>1||a==b: return (NO,NO)
  // The only two orders are identity and transposition.
  dst=_window(sm,sm.ctx.cargs[e.d+a].val)
  if dst>=sm.einfo.len||sm.einfo[dst].rk!=RK_LOCAL: return (NO,NO)
- (dst,sm.ctx.cargs[e.d+b].val)
-
-pkg byte_windows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool:
- if st.saturated||op.place!=NO||cfg.fn_id>=sm.fns.len: return false
- eid=op.origin_expr;e=sm.ctx.exprs[eid];ce=sm.einfo[e.a];f=sm.fns[cfg.fn_id]
- if ce.rk!=RK_FN||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return false
- dst,src=_copy_args(sm,eid)
- if dst==NO||!copies_bytes(sm,ce.r1)||!_input_bytes(sm,cfg,st,src): return false
- key=local_root_key(sm,cfg.fn_id,sm.einfo[dst].r1);ty=sm.einfo[dst].ty
- // An incoming view cannot reach storage allocated in this frame.
- key_root_kind(key)==SC_ROOT_LOCAL&&ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==T_U8
+ (dst,_input_bytes(sm,cfg,st,sm.ctx.cargs[e.d+b].val))
 
 _choice(sm *Sema,s,n,params uint) bool:
  if n!=1: return false

@@ -1,6 +1,6 @@
 /// Distinguish a local byte output from storage that may carry a descriptor.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
-import safety_util;import scfg_alias_proof
+import safety_util;import scfg_alias_proof;import scfg_ops
 
 // Keep every loan unless a plain local array is the sole backing of this slice.
 pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,edge ScfgStoreEdge,dst,temp,r,src uint) bool:
@@ -107,6 +107,25 @@ _bounded_read(sm *Sema,fid,param uint) bool:
   expected=if i==0: 0 else: param
   if !_local(sm,base)||sm.einfo[base].r1!=expected: return false
  true
+
+pkg byte_windows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool:
+ if st.saturated||op.place!=NO||cfg.fn_id>=sm.fns.len: return false
+ eid=op.origin_expr
+ ce=sm.einfo[sm.ctx.exprs[eid].a]
+ f=sm.fns[cfg.fn_id]
+ if ce.rk!=RK_FN||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return false
+ dst,source=scfg_alias_proof.byte_inputs(sm,cfg,st,eid,ce.r1)
+ if source==NO||dst>=sm.einfo.len||sm.einfo[dst].ty>=sm.tys.len: return false
+ key=local_root_key(sm,cfg.fn_id,sm.einfo[dst].r1)
+ ty=sm.einfo[dst].ty
+ // Writable arguments are disjoint at entry. Both descriptors must still refer to those inputs.
+ if sm.is_mut_slice(ty)&&sm.elem_ty(ty)==T_U8:
+  if key==source||!scfg_ops.incoming_parameter(sm,cfg,st,dst,key): return false
+  budget=1024
+  return _byte_writer(sm,ce.r1,0,1,&budget)
+ // An incoming view cannot reach storage allocated in this frame.
+ (key_root_kind(key)==SC_ROOT_LOCAL&&sm.tys[ty].kind==K_ARRAY&&
+  sm.tys[ty].a==T_U8&&scfg_alias_proof.copies_bytes(sm,ce.r1))
 
 _byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:
  if d>24||fid>=sm.fns.len: return false
