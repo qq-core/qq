@@ -79,6 +79,22 @@ main() uint uses state mem:
  if value==none||seen!=12345678||n!=23: return 2
  result
 """),
+    ("unpack", 47, """
+mut seen uint=0
+tick() uses state: seen+=1
+pair(n uint) (void,uint) uses state: (tick(),n)
+main() uint uses state:
+ proof,n=pair(3)
+ tag ?void=proof
+ if tag==none||n!=3||seen!=1: return 1
+ proof,n=pair(4)
+ _=proof
+ if n!=4||seen!=2: return 2
+ tag=none
+ tag,n=pair(5)
+ if tag==none||n!=5||seen!=3: return 3
+ 47
+"""),
     ("terminating_record", 39, """
 struct Record: a, b, c uint
 make() ?Record: Record{2,3,4}

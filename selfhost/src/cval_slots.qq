@@ -100,6 +100,8 @@ pkg unpack(g *CGen,sid,eid uint,si StmtInfo) uses alloc mem:
   ra=if is_decl: drop_plan.RepAct{lid=NO cfid=NO flag_lid=NO} else: drop_plan.rep_act(g.sm,sid,j)
   if ra.lid!=NO: emit_rep_drop(g,ra)
   to=g.sm.unpack_ty(si,j)
+  // The tuple has already been evaluated. Only a void destination has no C binding.
+  if to==T_VOID: continue
   if is_decl: cframe.declare(g,ul,to)
   w_lv(g,ul);wb(g,'=')
   if g.sm.ty_size(to)==0 {cframe.empty(g,to);w(g,";\n")}
