@@ -25,7 +25,8 @@ def suites(c):
     groups = (
         (PILOT, "mir_*_test.qq", "test_shared_", 10, {"mir_entry", "mir_abi", "mir_coalesce"}),
         ("selfhost/mir2", "*_test.qq", "test_shared_mir2_", 10, {"verify"}),
-        ("selfhost/src", "mirv2_*_test.qq", "test_shared_", 6, {"mirv2_bridge", "mirv2_c11", "mirv2_c11_invoke"}),
+        ("selfhost/src", "mirv2_*_test.qq", "test_shared_", 6,
+         {"mirv2_bridge", "mirv2_c11", "mirv2_c11_invoke", "mirv2_rv_target"}),
         ("selfhost/src", "a64_*_test.qq", "test_shared_", 6, {"a64_asm_range", "a64_fixup", "a64_load"}),
         ("selfhost/src", "verify_mc_thumb*_test.qq", "test_", 6, {"verify_mc_thumb", "verify_mc_thumb_stack"}),
     )
@@ -42,7 +43,7 @@ def suites(c):
             args = (*c.both, *options, "--tests-only", *paths)
             jobs.append((prefix + label, Variant("test_shared_mir", args, lambda: None)))
     roots = {"agg_eq", "cgen_const_arr", "cgen_self", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
-             "rv32_result", "rv64_ctz_branch", "serve_inc_chk", "word_ranges", "verify_elf_layout", "verify_mc_a64"}
+             "rv32_result", "serve_inc_chk", "word_ranges", "verify_elf_layout", "verify_mc_a64"}
     files = [file for name, file in _test_files("selfhost/src", roots, "*_test.qq", "verify_*.qq")
              if file not in covered and (name in roots or name.startswith(("pe_", "verify_")))]
     # Spread costly compiler builds across jobs, with at most eight drivers per timeout.

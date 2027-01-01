@@ -1,4 +1,4 @@
-import rv_common: Asm,A0,A1,A2,A3,A4,FP,ZERO,T0,T1,T6,enc_i,enc_r
+import rv_common: Asm,A0,A1,A2,A3,A4,FP,ZERO,T0,T1,T2,T6,enc_i,enc_r
 import rv64_asm: imm_b,imm_j
 
 // A second branch keeps the fallthrough of the jump reachable. Threading
@@ -30,6 +30,16 @@ test "RV jump threading updates a live jump chain without compaction":
   a.ret()
   rv_peep.opt_fn(&a,0,0)
   assert(a.words.len==9&&imm_j(a.words[2] as uint)==20)
+
+test "RV64 trailing-zero loop keeps local branches short on retry":
+ for short in [true,false]:
+  a=Asm{rv64=true short_br=short}
+  a.count_trailing_zeros(A0,A1,T2,rotated=true)
+  assert(a.short_br==short&&!a.overflow&&a.fixups.len==0)
+  assert(a.words.len==9)
+  assert(imm_b(a.words[1] as uint)==32)
+  assert(imm_b(a.words[4] as uint)==20)
+  assert(imm_b(a.words[8] as uint)==-12)
 
 test "RV immediate pairs keep the sign bit and stop at branch targets":
  for wide in [false,true]:
