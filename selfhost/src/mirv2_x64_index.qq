@@ -128,6 +128,7 @@ pkg read(g *XGen,id,ty uint) bool uses alloc mem:
  ok
 
 pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
+ if ci.rk==RK_LOCAL: return mirv2_x64_callee.emit(g,eid,ex,ei,ci)
  g.mir_checks&&ex.ival==1&&_access(g,eid,ex.a,ex.d,ei,ci,NO,0)
 
 // Keep only the two call indices across updates to the generator.

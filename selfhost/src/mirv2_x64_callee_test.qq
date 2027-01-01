@@ -1,0 +1,91 @@
+import ast
+import verify_x64_decode.*
+
+// Decode the linked text. A separately compiled leaf can still be
+// reachable by address even when the caller no longer uses an indirect call.
+_calls(src str,n uint) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="callback.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ data=out.data.as_str()
+ assert(out.ok&&receipt.verify_bytes("x86_64-linux",data).ok)
+ sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+ start=read_u64(data.ptr,sh+24)
+ end=start+read_u64(data.ptr,sh+32)
+ pc=start
+ calls=0
+ while pc<end:
+  d=decode(data.ptr,pc,end)
+  assert(d.ok&&d.len!=0)
+  if d.kind==XK_CALL_IND: calls++
+  pc+=d.len
+ assert(calls==n)
+ if n==0: assert(count>=2)
+
+test "an immutable callback copy skips the unused first parameter":
+ _calls(r"leaf(x,y uint) uint: y+13
+main() uses io:
+ x=arg(1).len
+ y=arg(2).len
+ f fn(uint,uint) uint=leaf
+ a=f
+ b=a
+ for j..arg(3).len:
+  x=b(x,y)
+ print_u(x)
+",0)
+
+test "a permuted sixth word can supply the first live argument":
+ _calls(r"mix(a,b,c,d,e,f uint) uint: f-b+a
+main() uses io:
+ step fn(uint,uint,uint,uint,uint,uint) uint=mix
+ a=arg(1).len
+ b=arg(2).len
+ c=a^17
+ d=0-b
+ e=b+1
+ f=a-3
+ for i..arg(3).len:
+  a=step(f,e,d,c,b,a)
+ print_u(a)
+",0)
+
+test "a write on the backedge retires the original callback":
+ _calls(r"leaf(x,y uint) uint: x+y
+other(x,y uint) uint: x^y
+main() uses io:
+ x=arg(1).len
+ y=arg(2).len
+ f fn(uint,uint) uint=leaf
+ for j..arg(3).len:
+  x=f(x,y)
+  if j==1: f=other
+ print_u(x)
+",1)
+
+test "an addressable callback and a checked divisor retain their calls":
+ for body in ["p=&f\n if n>1: *p=other","otherfn fn(uint,uint) uint=other\n f=otherfn"]:
+  use src=str.replace_all(r"leaf(x,y uint) uint: x+y
+other(x,y uint) uint: x^y
+main() uses io:
+ x=arg(1).len
+ y=arg(2).len
+ n=arg(3).len
+ f fn(uint,uint) uint=leaf
+ WRITE
+ for j..n:
+  x=f(x,y)
+ print_u(x)
+","WRITE",body)
+  _calls(src.as_str(),1)
+ _calls(r"leaf(x,y uint) uint: x/y
+main() uses io:
+ x=arg(1).len
+ y=arg(2).len
+ f fn(uint,uint) uint=leaf
+ for j..arg(3).len:
+  x=f(x,y)
+ print_u(x)
+",1)

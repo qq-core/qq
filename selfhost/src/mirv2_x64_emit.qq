@@ -152,6 +152,7 @@ _compare(a *Asm,x,y uint,imm int,mask bool=false) uses alloc:
  else: a.cmp(x,y)
 
 struct Code:
+ pinned uint[6]
  m const *ir.Mir
  plan const *regalloc.Plan
  copies edge_transfer.Transfers
@@ -160,6 +161,7 @@ struct Code:
  jumps Vec<Jump>
 
 Code._read(id,site uint) ?uint:
+ if id<6&&pinned[id]!=0: return pinned[id]
  h=plan.home_at(id,site)
  if h.kind==.gp&&h.index<_REGS: _gp(h.index) else: none
 
@@ -177,17 +179,23 @@ Code._restore() uses alloc:
   i-=1
   if plan.saved_gp&((1 as uint)<<i)!=0: a.pop(_gp(i))
 
-Code._entry() bool uses alloc:
+Code._entry(inputs []uint) bool uses alloc:
  n=m.blocks[0].params
  if n>6: return false
+ if inputs.len!=0&&(inputs.len<n||plan.saved_gp!=0||m.calls.len!=0): return false
  if plan.saved_gp!=0||m.calls.len!=0: _save()
  // An input either moves left in the argument bank or goes directly
  // into a saved register. Neither move can overwrite a later input.
  for i in 0..n:
   h=plan.home_at(i,i)
+  if inputs.len!=0&&h.kind==.absent: inputs[i]=NO
   if h.kind==.absent: continue
   if h.kind!=.gp||h.index>=_REGS||(h.index>i&&h.index<_VOLATILE): return false
-  a.mov_rr(_gp(h.index),_gp(i))
+  if inputs.len==0: a.mov_rr(_gp(h.index),_gp(i))
+  elif inputs[i]==0: inputs[i]=_gp(h.index)
+  else:
+   pinned[i]=inputs[i]
+   inputs[i]=NO
  true
 
 // Keep a pending comparison beside its jump unless a copy writes an
@@ -457,7 +465,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
   _: return false
  true
 
-pkg emit(m const *ir.Mir,fid uint,saved ?*bool=none) ?Body uses alloc:
+pkg emit(m const *ir.Mir,fid uint,saved ?*bool=none,inputs []uint=[]) ?Body uses alloc:
  if !mirv2_native_ssa.word_type(m.result): return none
  regs=(1<<_REGS)-1
  file=regalloc.RegisterFile{word_immediates=true gp=regalloc.Bank{=regs preserved=regs&~((1<<_VOLATILE)-1)}}
@@ -465,7 +473,7 @@ pkg emit(m const *ir.Mir,fid uint,saved ?*bool=none) ?Body uses alloc:
  if plan.words!=0||plan.saves.len!=0: return none
  fold=_operands(m,&plan) else: return none
  use c=Code{=m plan=&plan =fold copies=edge_transfer.prepare(&plan)}
- if !c._entry(): return none
+ if !c._entry(inputs): return none
  n=m.blocks.len
  use order=mirv2_x64_order.blocks(m,&plan)
  use labels=vec.zeros<uint>(n)

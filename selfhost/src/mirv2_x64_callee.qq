@@ -1,0 +1,76 @@
+/// Use a checked word leaf at a call through an immutable local in a loop.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/signatures
+import x64_gen: XGen,ld_loc
+import x64_asm: RBX,R12,R13,R14,R15
+import verify_x64_decode.*
+
+// The selected body must be a straight line through the original result
+// register. Leave all stack and preserved register handling to the caller.
+_leaf(code str,inputs const []uint) bool:
+ // The indirect sequence loads and saves the target, restores it in
+ // R11 and calls it. Count a word move only if its load disappears.
+ budget=13
+ for reg in inputs:
+  if reg==NO: budget+=3
+ if code.len<2||code.len-1>budget||code[code.len-1]!=0xc3: return false
+ pc=0
+ end=code.len-1
+ while pc<end:
+  d=decode(code.ptr,pc,end)
+  if !d.ok||d.len==0||d.mem_width!=0||d.xmask!=0: return false
+  if !(d.kind in XK_OTHER,XK_EAX_IMM,XK_SHR,XK_MUL,XK_SCALE): return false
+  // Only the System V caller-saved general registers may change.
+  if d.wmask&~0x0fc7!=0: return false
+  pc+=d.len
+ pc==end
+
+// Incoming registers must be outside the leaf allocator's volatile bank.
+_simple(g *XGen,id,ty uint) bool:
+ sm=g.sm
+ e=sm.einfo[id]
+ if sm.ctx.exprs[id].kind!=EK_IDENT||e.rk!=RK_LOCAL||e.ty!=ty||e.fallible: return false
+ if e.r1<g.loc_xreg.len&&g.loc_xreg[e.r1]!=0: return false
+ if e.r1>=g.loc_reg.len||e.r1>=g.loc_off.len||!(g.loc_reg[e.r1] in 0,RBX,R12,R13,R14,R15): return false
+ !drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
+ if !g.mir_checks||g.debug||g.is_raw||g.is_win||g.counters||g.sm.preserve_calls: return false
+ if g.loops.len==0||g.inl_depth!=0||ex.ival>6||ei.fallible||ei.ord_n!=0||ei.rk!=RK_NONE: return false
+ sm=g.sm
+ if ci.rk!=RK_LOCAL||sm.ctx.exprs[ex.a].kind!=EK_IDENT||ci.fallible: return false
+ fid=closure.known_callee(sm,ex.a,ex.ival)
+ if fid==NO||fid==g.cur_fn||!mirv2_bridge_calls.eligible(sm,fid,false): return false
+ t=sm.tys[ci.ty]
+ f=sm.fns[fid]
+ if t.flag||t.b!=ex.ival||t.c!=f.ret||f.ret!=ei.ty||!(f.ret in T_I64,T_U64): return false
+ if f.decl==0||f.nlocals>128||f.body_n==0: return false
+ for id in [eid,ex.a]:
+  if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ inputs uint[6]
+ for i..ex.ival:
+  p=sm.fparams[f.par_s+i].ty
+  a=sm.ctx.cargs[ex.d+i]
+  if a.has_name||!(p in T_I64,T_U64)||p!=sm.tids[t.a+i]||!_simple(g,a.val,p): return false
+  inputs[i]=g.loc_reg[sm.einfo[a.val].r1]
+ use table=signatures.new(fid+1)
+ mirv2_bridge_calls.define(sm,fid,mirv2_bridge_expr.scalar(f.ret),none,&table,false)
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,&table,&raw)||raw.calls.len!=0: return false
+ use body=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,&table,fid,&body,word_casts=true): return false
+ if body.blocks.len!=1||body.blocks[0].term.kind!=ir.RET||body.calls.len!=0: return false
+ if body.blocks[0].params!=ex.ival: return false
+ // Retain live arguments in preserved registers and load the rest
+ // directly into allocated registers before committing any code.
+ use out=mirv2_x64_emit.emit(&body,fid,inputs=inputs[..ex.ival]) else: return false
+ if out.fixes.len!=0||!_leaf(out.code.as_str(),inputs[..ex.ival]): return false
+ for i..ex.ival:
+  if inputs[i]==NO: continue
+  v=sm.einfo[sm.ctx.cargs[ex.d+i].val]
+  ld_loc(g,inputs[i],v.r1,v.ty)
+ g.a.code.push(out.code.as_str()[..out.code.len-1])
+ mirv2_x64_index.note(g)
+ true
