@@ -1,6 +1,0 @@
-/// Check only the code prefix of a flat AArch64 image.
-import verify_mc_a64.*
-
-verify(data str,code_len uint,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
- if code_len>data.len: return McVerifyRes{ok=false err="invalid AArch64 raw text length" err_off=code_len}
- verify_flat(data[..code_len],tables)

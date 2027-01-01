@@ -1,10 +1,8 @@
 import a64_asm.*
 import std/bytes
-import verify_a64_raw
+import verify_mc_a64: verify_flat
 
-_accept(a const *Asm) bool uses alloc mem:
- data=bytes.u32_le_view(a.words[..])
- verify_a64_raw.verify(data,data.len).ok
+_accept(a const *Asm) bool uses alloc mem: verify_flat(bytes.u32_le_view(a.words[..])).ok
 
 _table(a *Asm,idx,span uint) uses alloc:
  a.cmp_imm(0,span);a.emit(encode_b_cond(CC_HI,6) as uint)

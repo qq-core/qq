@@ -1,7 +1,8 @@
 /// Post-codegen verification dispatch (AArch64, x86-64, RV64, RV32, Wasm) and canonical JSON verification receipts.
 import ast.*; import cli_aux.*; import pool.*; import verify_mc_a64: McVerifyRes; import verify_mc_rv64; import verify_mc_rv32
 import std/bytes
-import verify_a64_raw;import verify_a64_raw_stack;import verify_rv32_raw_stack
+import verify_a64_raw_stack
+import verify_rv32_raw_stack
 
 _is_a64(t str) bool: t in "aarch64","aarch64-darwin","arm64","macho","fast"
 _is_x64_lin(t str) bool: t in "x86_64-linux","x64-linux"
@@ -183,7 +184,9 @@ verify_bytes(tgt,data str,code_len uint=0,tables ?*Vec<uint>=none) McVerifyRes u
  elif _is_x64_win(tgt): verify_mc_x64.verify_pe(data)
  elif _is_rv64_linux(tgt): verify_mc_rv64.verify_elf64(data)
  elif _is_rv32_raw(tgt): verify_mc_rv32.verify_raw(data, code_len)
- elif tgt=="aarch64-raw": verify_a64_raw.verify(data,code_len,tables)
+ elif tgt=="aarch64-raw":
+  if code_len>data.len: return McVerifyRes{ok=false err="invalid AArch64 raw text length" err_off=code_len}
+  verify_mc_a64.verify_flat(data[..code_len],tables)
  elif _is_wasm(tgt) || _is_wasi(tgt) || _is_web(tgt): verify_wasm(data)
  else: McVerifyRes{ok=false err="unsupported verify-output target" err_off=0}
 

@@ -2,12 +2,10 @@ import a64_asm.*
 import std/bytes
 import std/str
 import elf64: BASE_VA,EM_AARCH64,PAGE_A64,emit_elf64
-import verify_a64_raw
 import verify_mc_a64
 
 _result(a const *Asm) verify_mc_a64.McVerifyRes uses alloc mem:
- data=bytes.u32_le_view(a.words[..])
- verify_a64_raw.verify(data,data.len)
+ verify_mc_a64.verify_flat(bytes.u32_le_view(a.words[..]))
 
 test "AArch64 checks fallthrough only along reachable paths":
  use a=asm_with_cap(3)
