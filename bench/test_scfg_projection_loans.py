@@ -127,7 +127,14 @@ read() uses alloc:
     stale = [("E130", (8, 4), (6, 12), (7, 2))]
     yield "stale_string_field", fields + " _=pair.a.len\n", stale
     yield "whole_string_record", fields + " _=pair\n", stale
-    yield "both_string_fields_stale", fields + " second.clear()\n _=pair.b.len\n", [("E130", (9, 4), (6, 27), (8, 2))]
+    both = fields + " second.clear()\n"
+    second = ("E130", (9, 4), (6, 27), (8, 2))
+    yield "both_string_fields_stale", both + " _=pair.b.len\n", [second]
+    yield "same_line_string_fields", both + " _=pair.b.len+pair.a.len\n", [second, ("E130", (9, 15), (6, 12), (7, 2))]
+    guarded = both.replace("pair=Pair{first.as_str(),second.as_str()}",
+                           'opt ?Pair=Pair{first.as_str(),""}\n other=second.as_str()')
+    yield "guarded_string_field", guarded + " if p=opt: _=p.a.len+other.len\n", [
+        ("E130", (10, 7), (6, 17), (8, 2)), ("E130", (10, 22), (7, 8), (9, 2))]
     nested = fields.replace("read()", "struct Outer: p Pair\nread()").replace(" first.clear()", " outer=Outer{pair}\n first.clear()")
     yield "nested_string_sibling", nested + " _=outer.p.b.len\n", []
     yield "nested_string_origin", nested + " _=outer.p.a.len\n", [("E130", (10, 4), (7, 12), (9, 2))]

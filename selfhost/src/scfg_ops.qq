@@ -63,13 +63,14 @@ pkg check_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, sp Scfg
  if ci!=NO { emit_diag(out, SC_DIAG_CLOSED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.closed[ci].span); return }
  mi=st.find_moved(k); if mi==NO && rk!=k: mi=st.find_moved(rk)
  if mi!=NO { emit_diag(out, SC_DIAG_MOVED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.moved[mi].span); return }
- if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid)&&!scfg_typed_path.selects_view(sm,cfg,st,pid): check_loans(cfg,st,k,sp,out)
+ if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid)&&!scfg_typed_path.selects_view(sm,cfg,st,pid):
+  check_loans(cfg,st,k,sp,out,sm)
  p=cfg.places[pid]
  if p.projection_n==1 && cfg.projections[p.projection_s].kind==SC_PROJ_DEREF:
   slot=local_address(&st.deps,rk)
   if slot!=NO: check_loans(cfg,st,slot,sp,out)
 
-pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *Vec<ScfgDiag>) uses alloc:
+pkg check_loans(cfg const *Scfg,st const *ScfgState,k uint,sp ScfgSpan,out *Vec<ScfgDiag>,read ?*Sema=none) uses alloc:
  rk=key_root_only(k); has_exact=false
  if k!=rk:
   for i..st.deps.len { if st.deps[i].place==k { has_exact=true; break } }
@@ -105,7 +106,8 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
   if d.gen!=0:
    inv_sp=_invalidation_span(cfg, st, d, sp)
    kind=if scfg_reach.operand_conflict(cfg,st,d): SC_DIAG_ALIAS_MUT else: SC_DIAG_VIEW_MUT
-   if scfg_drop_mut.view(cfg,d,sp,inv_sp,kind as byte,out,st.current_op,k): return
+   selected=scfg_typed_path.selected_field(read,cfg,st,k)
+   if scfg_drop_mut.view(cfg,d,sp,inv_sp,kind as byte,out,st.current_op,k,selected): return
 
 /// A store through a slice also changes the backing table and other handles to it.
 pkg table_targets(old const *Vec<ScfgDep>, key uint, through_slice bool, tables *Vec<uint>) uses alloc:

@@ -116,6 +116,14 @@ pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
   cur=use_op
  false
 
+// A field has its own read site when the record copy deferred to this selection.
+pkg selected_field(read ?*Sema,cfg const *Scfg,st const *ScfgState,k uint) bool:
+ if k==key_root_only(k)||st.current_op==0||st.current_op>cfg.ops.len: return false
+ if sm=read:
+  op=cfg.ops[st.current_op-1]
+  return op.src!=NO&&op.src!=op.place&&place_key(cfg,op.place)==k&&selects_view(sm,cfg,st,op.src)
+ false
+
 // Every enclosing loan must have a projected copy with the same origin.
 _complete(cfg const *Scfg,st const *ScfgState,pid uint) bool:
  root=root_key(cfg,pid);key=place_key(cfg,pid)
