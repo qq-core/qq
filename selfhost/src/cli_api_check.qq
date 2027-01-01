@@ -57,74 +57,113 @@ _quote(sp *Pool,s str) str uses alloc:
  sigs.push_jstr(&b,s)
  sp.take(&b)
 
-// Retain the SDK label or the path relative to the invocation directory.
-_root_name(sp *Pool,m Mod,f File,cwd str) str uses io alloc mem:
+// Keep SDK names, package identities and project-relative paths stable across checkouts.
+_root_name(sp *Pool,m Mod,f File,cwd,package str) str uses io alloc mem:
  if sigs.is_std_mod(m)&&f.sdk_name.len>0: return sp.dup(f.sdk_name)
+ if package.len>0&&f.trap_path.len>0: return join3(sp,package,"/",f.trap_path)
  path=pkg_cache.canon(sp,f.path)
- if path.len==0: return sp.dup(f.path)
+ if path.len==0: return sp.dup(f.trap_path)
  if cwd.len>0&&pkg_cache.path_within(path,cwd)&&path.len>cwd.len:
   start=if cwd[cwd.len-1]=='/': cwd.len else: cwd.len+1
   path=path[start..]
- if str.starts_with(path,"std/"): return join2(sp,"./",path)
+ elif cwd.len>0: path=pkg_paths.relative(sp,cwd,path)
+ if source_path.is_absolute(path): return sp.dup(f.trap_path)
+ if str.starts_with(path,"std/")||str.starts_with(path,"@"): return join2(sp,"./",path)
  path
 
-_reexports(out *Records,module,items str) bool uses alloc:
- it=json.arr_iter(items)
- while it.next() as raw:
-  path=json.obj_get(raw,"path") else return false
-  names=json.obj_get(raw,"items") else return false
-  ni=json.arr_iter(names)
-  while ni.next() as name: out._add(module,"\"reexports\"",name,path)
-  if !ni.ok(): return false
- it.ok()
+struct View: root str,forwarded map.StrMap,selected map.U64Map
+struct Link: root str,next uint
 
-_decls(out *Records,sp *Pool,module,raw str) bool uses alloc:
+View.close() uses alloc:
+ forwarded.close()
+ selected.close()
+
+// Format each defining module once, even if several roots export the same declaration.
+Records._route(view const *View,links const *Vec<Link>,kind,name,value str) uses alloc:
+ if view.root.len>0: _add(view.root,kind,name,value)
+ i=view.forwarded.get(name) ??NO
+ while i!=NO:
+  dest=(*links)[i]
+  _add(dest.root,kind,name,value)
+  i=dest.next
+
+_decls(out *Records,sp *Pool,view const *View,links const *Vec<Link>,raw str) bool uses alloc:
  it=json.obj_iter(raw)
  while it.next() as entry:
   key=entry.0;items=entry.1
-  if key=="name": continue
-  if key=="reexports":
-   if !_reexports(out,module,items): return false
-   continue
+  if key in "name","reexports": continue
   kind=_quote(sp,key)
   di=json.arr_iter(items)
   while di.next() as d:
    name=json.obj_get(d,"name") else return false
-   out._add(module,kind,name,d)
+   out._route(view,links,kind,name,d)
   if !di.ok(): return false
  it.ok()
 
 _module_paths(ctx const *Ctx,sp *Pool) Vec<str> uses io alloc mem:
  cwd=pkg_cache.canon(sp,".")
  paths=vec.with_cap<str>(ctx.mods.len)
- for m in ctx.mods: paths.push(_root_name(sp,m,ctx.files[m.file],cwd))
+ use packages=vec.filled<str>(ctx.mods.len,"")
+ for i..ctx.grants.len:
+  g=&ctx.grants[i]
+  name=g.name.as_str()
+  p=packages[g.mid]
+  if p.len==0||str.cmp(name,p[1..])<0: packages[g.mid]=join2(sp,"@",name)
+ for i,m in ctx.mods: paths.push(_root_name(sp,m,ctx.files[m.file],cwd,packages[i]))
  paths
 
 _capture(sm *Sema,summary const *scfg_sum_util.ScfgSum,out *Records,wanted *map.StrMap,
  paths const *Vec<str>) bool uses alloc mem:
  use sp=pool_new()
- use roots=vec.filled<str>(sm.ctx.mods.len,"")
+ use views=vec.with_cap<View>(sm.ctx.mods.len)
+ for _..sm.ctx.mods.len: views.push(View{})
+ use links=vec.new<Link>()
  use scratch=str.buf_new()
  use temp=str.buf_new()
- opts=sigs.SigsOpts{json=true only_pub=true type_paths=paths}
- for mi..roots.len:
+ use names=api_check_types.Names{=paths}
+ for mi..views.len:
   m=sm.ctx.mods[mi];f=sm.ctx.files[m.file]
   if !wanted.has(f.path): continue
   key=_quote(&sp,(*paths)[mi])
-  roots[mi]=key
+  views[mi].root=key
   out._add(key,"\"module\"","\"\"","null")
+  if sm.exports.mods.len==0: continue
+  use entries=doc_exports.entries(sm,mi)
+  for e in entries:
+   if e.owner==mi: continue
+   nm=sm.ctx.decls[e.decl].name
+   name=_quote(&sp,if e.recv.len==0: nm else: join3(&sp,e.recv,".",nm))
+   views[e.owner].selected.set(e.decl,1)
+   heads=&views[e.owner].forwarded
+   prev=heads.get(name) ??NO
+   if prev!=NO&&links[prev].root==key: continue
+   heads.set(name,links.len)
+   links.push(Link{key,prev})
+   if e.recv.len==0: out._add(key,"\"reexports\"",name,_quote(&sp,(*paths)[e.owner]))
+ names.link(sm)
+ for mi..views.len:
+  view=&views[mi]
+  if view.root.len==0&&view.forwarded.len==0: continue
+  opts=sigs.SigsOpts{json=true only_pub=true type_paths=paths}
+  if view.root.len==0: opts.selected=&view.selected
+  names.collect(sm,mi,opts.selected)
+  opts.names=&names
   scratch.clear()
-  sigs_json.push_module(sm,mi,opts,&scratch,&temp)
-  if !_decls(out,&sp,key,scratch.as_str()): return false
+  if !sigs_json.push_module(sm,mi,opts,&scratch,&temp): return false
+  if !_decls(out,&sp,view,&links,scratch.as_str()): return false
  for fid..sm.fns.len:
   f=sm.fns[fid]
-  if f.decl==0||f.is_mono||f.is_test||f.is_priv||f.erased_helper||roots[f.module].len==0: continue
+  if f.decl==0||f.is_mono||f.is_test||f.is_priv||f.erased_helper: continue
+  view=&views[f.module]
+  if view.root.len==0&&view.forwarded.len==0: continue
   fd=sm.ctx.fndecls[f.decl-1]
   if fd.tp_n!=0||fd.rtp_n!=0||!doc.pub_fn(sm.ctx,sm.ctx.mods[f.module],fd): continue
   name=if fd.recv.len>0: join3(&sp,fd.recv,".",fd.name) else: fd.name
+  quoted=_quote(&sp,name)
+  if view.root.len==0&&!view.forwarded.has(quoted): continue
   scratch.clear()
   api_check_summary.emit(sm,summary,fid,&scratch)
-  out._add(roots[f.module],"\"ownership\"",_quote(&sp,name),scratch.as_str())
+  out._route(view,&links,"\"ownership\"",quoted,scratch.as_str())
  true
 
 _write(rows const *Vec<str>) int uses io alloc:

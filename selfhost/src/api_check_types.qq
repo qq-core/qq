@@ -1,0 +1,106 @@
+/// Resolve the named parts of a public template without instantiating it.
+import ast.*
+import tys.*
+
+pkg struct Names: index map.U64Map,paths const *Vec<str>,aliases find.ErrAliases
+
+Names.close() uses alloc:
+ index.close()
+ aliases.close()
+
+pkg Names.prefix(id uint) str:
+ if i=index.get(id): return (*paths)[i]
+ ""
+
+pkg struct Params: first,n,second,count uint
+Params._has(ctx const *Ctx,name str) bool:
+ for i..n: if ctx.strs[first+i]==name: return true
+ for i..count: if ctx.strs[second+i]==name: return true
+ false
+
+pkg owner(sm const *Sema,mi uint,t TyExpr,params Params) uint uses alloc mem:
+ if t.kind==TE_QUAL||t.kind==TE_GENERIC&&t.s.len!=0: return sm.lookup_member_mod(mi,t.s,t.s2)
+ name=if t.kind==TE_GENERIC: t.s2 else: t.s
+ if params._has(sm.ctx,name)||scalar_by_name(name)!=NO: return NO
+ kind=if t.kind==TE_GENERIC: imports.PK_GTYPE else: imports.PK_TYPE
+ if imports.has_sym(sm,mi,name,kind): return mi
+ target=imports.imported(sm,mi,name,kind)
+ if target!=NO: return target
+ imports.resolve_prelude(sm,mi,name,kind)
+
+_fields(ctx const *Ctx,start,n uint,all bool,work *Vec<uint>) uses alloc:
+ for i..n:
+  f=ctx.fields[start+i]
+  if all||f.is_public(): work.push(f.ty)
+
+_errors(ctx const *Ctx,s,n uint,work *Vec<uint>) uses alloc:
+ for i..n:
+  t=err_syntax.ty(ctx,s+i)
+  if t!=NO: work.push(t)
+
+pkg Names.collect(sm const *Sema,mi uint,selected ?const *map.U64Map) uses alloc mem:
+ ctx=sm.ctx
+ m=ctx.mods[mi]
+ use work=vec.new<uint>()
+ for di..m.decl_n:
+  if ids=selected: if !ids.has(m.decl_s+di): continue
+  d=ctx.decls[m.decl_s+di]
+  params=Params{first=d.a n=d.b}
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.tp_n+f.rtp_n==0&&f.recv.len==0||!doc.pub_fn(ctx,m,f): continue
+   params=Params{f.tp_s f.tp_n f.rtp_s f.rtp_n}
+   if f.recv.len>0&&f.rtp_n==0:
+    use key=pool.LookupKey{}
+    k=key.make(mi,f.recv)
+    idx=NO
+    if i=sm.gstruct_map.get(k): idx=sm.gstructs[i].decl_idx
+    elif i=sm.genum_map.get(k): idx=sm.genums[i].decl_idx
+    if idx!=NO:
+     tmpl=ctx.decls[idx]
+     params.second=tmpl.a
+     params.count=tmpl.b
+   for i..f.par_n: work.push(ctx.params[f.par_s+i].ty)
+   work.push(f.ret)
+   _errors(ctx,f.ea_s,f.ea_n,&work)
+  elif d.b==0||!doc.pub_decl(d): continue
+  elif d.kind==DK_STRUCT: _fields(ctx,d.c,d.d,false,&work)
+  elif d.kind==DK_ENUM:
+   for j..d.d:
+    v=ctx.variants[d.c+j]
+    _fields(ctx,v.f_s,v.f_n,true,&work)
+  else: continue
+  _resolve(sm,mi,params,&work)
+
+// Payload expressions belong to the declaring alias, even in a callback nested in another module.
+pkg Names.link(sm const *Sema) uses alloc mem:
+ if sm.ealiases.len==0: return
+ ctx=sm.ctx
+ use work=vec.new<uint>()
+ for mi,m in ctx.mods:
+  aliases.mod_starts.push(aliases.decls.len)
+  for di in m.decl_s..m.decl_s+m.decl_n:
+   d=ctx.decls[di]
+   if d.kind!=DK_ERRALIAS: continue
+   aliases.decls.push(di)
+   _errors(ctx,d.a,d.b,&work)
+  _resolve(sm,mi,Params{},&work)
+ aliases.mod_starts.push(aliases.decls.len)
+ doc_sigs_errors.resolve(sm,ctx.mods.len,&aliases)
+
+Names._resolve(sm const *Sema,mi uint,params Params,work *Vec<uint>) uses alloc mem:
+ ctx=sm.ctx
+ while id=work.pop():
+  if id==NO: continue
+  t=ctx.tys[id]
+  if t.kind in TE_NAMED,TE_QUAL,TE_GENERIC:
+   origin=owner(sm,mi,t,params)
+   if origin<paths.len: index.set(id,origin)
+  if t.kind in TE_ARRAY,TE_PTR,TE_SLICE,TE_OPT: work.push(t.a)
+  if t.kind in TE_TUPLE,TE_GENERIC,TE_FNPTR,TE_CLOSURE:
+   for j..t.b: work.push(ctx.ids[t.a+j])
+  if t.kind in TE_FNPTR,TE_CLOSURE:
+   work.push(t.c)
+   if t.error_contract!=0:
+    e=ctx.callable_errors[(t.error_contract as uint)-1]
+    _errors(ctx,e.add_s,e.add_n,work)

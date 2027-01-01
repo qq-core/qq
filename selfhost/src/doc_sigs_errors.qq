@@ -71,23 +71,29 @@ _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
    sm.ealias_map.set(key,ea.decls.len); imports.record_sym(&sm,mi,key,imports.SYM_ERRALIAS)
    ea.decls.push(idx)
  ea.mod_starts.push(ea.decls.len)
+ resolve(&sm,roots,&ea)
+ ea
+
+pkg resolve(sm const *tys.Sema,roots uint,ea *find.ErrAliases) uses alloc mem:
+ ctx=sm.ctx
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
   for di..m.decl_n:
    dl=ctx.decls[m.decl_s+di]
    if dl.kind==DK_ERRALIAS:
-    _link_set(&sm,&ea,mi,dl.a,dl.b,true); _link_set(&sm,&ea,mi,dl.c,dl.d,false)
+    _link_set(sm,ea,mi,dl.a,dl.b,true)
+    _link_set(sm,ea,mi,dl.c,dl.d,false)
    elif mi<roots && dl.kind==DK_FN:
     f=ctx.fndecls[dl.a]
-    _link_set(&sm,&ea,mi,f.ea_s,f.ea_n,true); _link_set(&sm,&ea,mi,f.es_s,f.es_n,false)
+    _link_set(sm,ea,mi,f.ea_s,f.ea_n,true)
+    _link_set(sm,ea,mi,f.es_s,f.es_n,false)
  for site in ctx.callable_sites:
   mi=site.at.file
   if mi>=ctx.mods.len: continue
   e=ctx.callable_errors[site.index]
-  _link_set(&sm,&ea,mi,e.add_s,e.add_n,true)
-  _link_set(&sm,&ea,mi,e.sub_s,e.sub_n,false)
- find.expand_err_aliases(ctx,&ea)
- ea
+  _link_set(sm,ea,mi,e.add_s,e.add_n,true)
+  _link_set(sm,ea,mi,e.sub_s,e.sub_n,false)
+ find.expand_err_aliases(ctx,ea)
 
 pkg format_linked(raw *Ctx,files *Vec<str>,opts SigsOpts) (Buf,uint,uint) uses alloc mem io:
  roots=opts.limit(raw.mods.len)
@@ -108,12 +114,15 @@ format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses 
 
 // A syntax query can see incomplete or recursive aliases. Fall back to the
 // written contract on a repeated path or when the type budget runs out.
-pkg struct Cursor: aliases const *find.ErrAliases, left uint, path Vec<uint>
+pkg struct Cursor: aliases ?const *find.ErrAliases,left uint,path Vec<uint>,names ?const *api_check_types.Names
 
 pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
  if n==0 || c.left==0: return false
  for id in c.path: if id==s: return false
- use slots=find.error_slots(ctx,c.aliases,s,n,r,k)
+ al=c.aliases
+ if scope=c.names: al=&scope.aliases
+ aliases=al else return false
+ use slots=find.error_slots(ctx,aliases,s,n,r,k)
  if slots.len>c.left: return false
  for slot in slots: if slot==NO: return false
  c.left-=slots.len; c.path.push(s)

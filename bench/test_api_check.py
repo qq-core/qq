@@ -61,7 +61,9 @@ def require(condition, detail):
 def records(snapshot):
     version, *rows = json.loads(snapshot)
     require(version == "qq-api-1", version)
-    return {(module, kind, name): value for module, kind, name, value in rows}
+    result = {(module, kind, name): value for module, kind, name, value in rows}
+    require(len(result) == len(rows), rows)
+    return result
 
 
 def ownership_only(run, work):
@@ -81,7 +83,174 @@ def ownership_only(run, work):
         require(diff.stdout == f'changed "provider.qq" ownership "{symbol}"\n'.encode(), diff)
 
 
+def hidden_fields(run, work):
+    source = work / "hidden.qq"
+    baseline = work / "hidden.json"
+    base = "struct Item: key uint, _extra uint\nstruct Shelf<T>: key T, _extra uint\n"
+
+    def snap(body):
+        source.write_text(body, encoding="utf-8")
+        return run("api-check", "--snapshot", source.name).stdout
+
+    original = snap(base)
+    baseline.write_bytes(original)
+    for ty in ("u32", "?*uint"):
+        require(snap(base.replace("_extra uint", f"_renamed {ty}")) == original, ty)
+
+    for ty in ("T", "T[2]"):
+        row = records(snap(f"struct Shelf<T>: key T, _extra {ty}\n"))[source.name, "structs", "Shelf"]
+        require(row["init_from"] == row["move_from"] == row["cleanup_from"] == ["T"], row)
+
+    nested = "_Pair<" * 10 + "T" + ">" * 10
+    pairs = snap(f"struct _Pair<T>: a T, b T\nstruct Shelf<T>: _extra {nested}\n")
+    row = records(pairs)[source.name, "structs", "Shelf"]
+    require(row["init_from"] == row["move_from"] == row["cleanup_from"] == ["T"], row)
+
+    wrapper = "import std/mem\nstruct Shelf<T>: key T, _extra mem.Uninit<T>\n"
+    row = records(snap(wrapper))[source.name, "structs", "Shelf"]
+    require(row["move_from"] == ["T"] and "init_from" not in row and "cleanup_from" not in row, row)
+
+    sdk = snap("import std/cell\nimport std/mem\n"
+               "struct CellBox<T>: key T, _val cell.Cell<byte>\n"
+               "struct Storage<T>: key T, _val mem.Uninit<Vec<byte>>\n")
+    for name in ("CellBox", "Storage"):
+        row = records(sdk)[source.name, "structs", name]
+        require(row["move_only"] and "cleanup" not in row and "requires_init" not in row, row)
+
+    for ty, facts in (("*uint", {"requires_init": True}),
+                      ("?Vec<byte>", {"move_only": True, "cleanup": ["alloc"]}),
+                      ("_Inner", {"move_only": True, "cleanup": ["io"]})):
+        helper = "struct _Inner: id uint\n_Inner.close() uses io: _=0\n" if ty == "_Inner" else ""
+        changed = snap(helper + base.replace("_extra uint", f"_extra {ty}"))
+        require(b"_extra" not in changed and b"_Inner" not in changed, changed)
+        rows = records(changed)
+        for name in ("Item", "Shelf"):
+            row = rows[source.name, "structs", name]
+            require(facts.items() <= row.items(), row)
+        diff = run("api-check", "--baseline", baseline.name, source.name, status=1)
+        require(diff.stdout == b'changed "hidden.qq" structs "Item"\nchanged "hidden.qq" structs "Shelf"\n', diff)
+
+    # A container drops its live elements even when no caller has specialized close yet.
+    storage = """import std/mem
+struct _Res: id uint
+_Res.close() uses io: _=0
+struct _Entry<T>: value T, children Vec<_Entry<T>>
+struct Holder: _v Vec<_Res>
+struct Shelf<T>: _v Vec<T>
+struct Nested<T>: _v ?Vec<_Entry<Vec<T>>>
+struct Raw<T>: _v Vec<mem.Uninit<T>>
+struct Manual: _v Vec<_Res>
+Manual.close() uses state: _=0
+struct Custom<T>: _v Vec<T>
+Custom<T>.close() uses state: _=0
+struct Wrapped<T>: _v Custom<T>
+@zero_valid struct _Zero<T>: value T
+struct Slots<T>: _v _Zero<T>
+"""
+    rows = records(snap(storage))
+    require(rows[source.name, "structs", "Holder"]["cleanup"] == ["alloc", "io"], rows)
+    for name in ("Shelf", "Nested"):
+        row = rows[source.name, "structs", name]
+        require(row["cleanup"] == ["alloc"] and row["cleanup_from"] == ["T"] and "init_from" not in row, row)
+    for name in ("Raw", "Manual", "Custom", "Wrapped"):
+        row = rows[source.name, "structs", name]
+        require(row["cleanup"] == ["alloc" if name == "Raw" else "state"] and "cleanup_from" not in row, row)
+    require(rows[source.name, "structs", "Slots"]["init_from"] == ["T"], rows)
+
+
+def template_types(run, work):
+    for package in ("one", "two"):
+        path = work / package
+        path.mkdir()
+        (path / "data.qq").write_text("struct Info: id uint\ntype Fault=missing(Info)\n", encoding="utf-8")
+    source = work / "types.qq"
+    base = """import one/data as local
+struct Holder<T>: id T, info local.Info
+enum Result<T>: Item(T), Error(local.Info)
+Holder<T>.read(x local.Info) local.Info: x
+pick<T>(x T, callback fn(T) local.Info!local.Fault) uint!absent(local.Info): 0
+"""
+
+    def snap(body):
+        source.write_text(body, encoding="utf-8")
+        return run("api-check", "--snapshot", source.name).stdout
+
+    original = snap(base)
+    require(snap(base.replace("local", "renamed")) == original, original)
+    rows = records(original)
+    pick = rows[source.name, "fns", "pick"]
+    require(pick["err_payloads"] == {"absent": "one/data.qq.Info"}, pick)
+    require("missing(one/data.qq.Info)" in pick["params"][1]["ty"], pick)
+    other = records(snap(base.replace("one/data", "two/data")))
+    changed = {(kind, name) for (_, kind, name), row in rows.items() if row != other[source.name, kind, name]}
+    require(changed == {("structs", "Holder"), ("enums", "Result"), ("fns", "pick"), ("fns", "Holder.read")}, changed)
+
+
+def public_imports(run, work):
+    leaf = work / "leaf.qq"
+    middle = work / "middle.qq"
+    front = work / "front.qq"
+    baseline = work / "exports.json"
+    original = """pick(a,b str, count uint) str: a
+struct Box: id uint
+Box.size() uint: id
+other() uint: 2
+"""
+    leaf.write_text(original, encoding="utf-8")
+    middle.write_text("pub import leaf: pick, Box\n", encoding="utf-8")
+    front.write_text("pub import middle: pick, Box\n", encoding="utf-8")
+    roots = front.name, middle.name
+    first = run("api-check", "--snapshot", *roots).stdout
+    baseline.write_bytes(first)
+    rows = records(first)
+    for root in roots:
+        require(rows[root, "reexports", "Box"] == leaf.name, rows)
+        require(rows[root, "structs", "Box"]["fields"] == [{"name": "id", "ty": "uint"}], rows)
+        require(rows[root, "fns", "Box.size"]["ret"] == "uint" and (root, "ownership", "Box.size") in rows, rows)
+        require(rows[root, "ownership", "pick"]["parameters"] == [["return_borrow"], [], []], rows)
+    front.write_text("pub import middle: pick, Box\npub import leaf: pick\n", encoding="utf-8")
+    leaf.write_text(original.replace("other()", "other(x uint)"), encoding="utf-8")
+    require(run("api-check", "--snapshot", *reversed(roots)).stdout == first, rows)
+    wide = ", ".join(f"_hidden{i} _Wrap<byte>" for i in range(520))
+    leaf.write_text(original + f"struct _Wrap<T>: item T\nstruct Unrelated<T>: {wide}\n", encoding="utf-8")
+    require(run("api-check", "--snapshot", *roots).stdout == first, "unselected template")
+    leaf.write_text(original.replace("count uint", "count u32"), encoding="utf-8")
+    diff = run("api-check", "--baseline", baseline.name, *roots, status=1)
+    require(diff.stdout.decode().splitlines() == [f'changed "{root}" fns "pick"' for root in roots], diff)
+    leaf.write_text(original.replace("str: a", "str: b").replace("id uint", "id u32")
+                    .replace("size() uint", "size() u32"), encoding="utf-8")
+    diff = run("api-check", "--baseline", baseline.name, *roots, status=1)
+    expected = [f'changed "{root}" {kind} "{symbol}"' for root in roots
+                for kind, symbol in (("fns", "Box.size"), ("ownership", "pick"), ("structs", "Box"))]
+    require(diff.stdout.decode().splitlines() == expected, diff)
+
+
+def external_path(run, work):
+    source = work / "entry.qq"
+    manifest = work / "qq.toml"
+
+    def snapshot(package, checkout):
+        directory = work.parent / checkout
+        directory.mkdir()
+        (directory / "qq.toml").write_text(f'name="{package}"\nversion="1.0.0"\n', encoding="utf-8")
+        (directory / "lib.qq").write_text("struct Item: value uint\n", encoding="utf-8")
+        manifest.write_text(f'name="app"\n[deps]\n{package}={{path="../{checkout}"}}\n', encoding="utf-8")
+        source.write_text(f"import {package} as d\nentry(x d.Item) uint: x.value\n", encoding="utf-8")
+        (work / "qq.lock").unlink(missing_ok=True)
+        run("sync", "--json")
+        return run("api-check", "--snapshot", source.name).stdout
+
+    first = snapshot("dep", "left")
+    require(first == snapshot("dep", "right") and first != snapshot("other", "mirror"), first)
+    require(records(first)[source.name, "fns", "entry"]["params"][0]["ty"] == "@dep/lib.qq.Item", first)
+    (work / "qq.lock").unlink()
+
+
 def declarations(run, work):
+    hidden_fields(run, work)
+    template_types(run, work)
+    public_imports(run, work)
+    external_path(run, work)
     for folder in ("left", "right"):
         (work / folder).mkdir()
         (work / folder / "item.qq").write_text("struct Widget: id uint\n", encoding="utf-8")
@@ -188,7 +357,8 @@ def main():
     args = parser.parse_args()
     qq, std = args.qq.resolve(), args.std.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-api-check-") as tmp:
-        work = Path(tmp).resolve()
+        work = Path(tmp).resolve() / "app"
+        work.mkdir()
         seed = seed_copy(work, args.qqc.resolve(), forward_to=qq) if args.qqc else None
         settings = dict(os.environ, HOME=str(work), USERPROFILE=str(work), QQ_STD=str(std),
                         QQ_CACHE=str(work / "cache"), QQ_NO_CACHE="1")

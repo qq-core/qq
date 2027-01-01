@@ -2,7 +2,14 @@
 
 import ast.*;import pool.*;import tys.*
 import std/unicode;import sigs_qual: qualified,same_type
-struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint,type_paths ?const *Vec<str>
+struct SigsOpts:
+ no_std,layout,lines,json,only_pub bool,roots uint,type_paths ?const *Vec<str>
+ names ?const *api_check_types.Names
+ selected ?const *map.U64Map
+
+pkg SigsOpts.includes(di uint) bool:
+ if ids=selected: return ids.has(di)
+ true
 
 pkg checked_type(sm *Sema,ty uint,opts SigsOpts,result bool=false) str uses alloc mem:
  if result: return owned.fmt_result(sm,ty,opts.type_paths)
@@ -159,11 +166,23 @@ _prefix_array(ctx const *Ctx,id uint) bool:
 fmt_te_ex(ctx const *Ctx,tid uint,sep,no_str str,sb *Buf,view ?*doc_sigs_errors.Cursor=none) uses alloc:
  if tid==NO {sb.push(no_str);return}
  te=ctx.tys[tid];k=te.kind
+ prefix=""
+ if c=view:
+  if names=c.names: prefix=names.prefix(tid)
+ if prefix.len!=0:
+  sb.push(prefix)
+  sb.push_byte('.')
  if k==TE_VOID: sb.push("void")
  elif k==TE_NAMED: sb.push(te.s)
- elif k==TE_QUAL {sb.push(te.s);sb.push_byte('.');sb.push(te.s2)}
+ elif k==TE_QUAL:
+  if prefix.len==0:
+   sb.push(te.s)
+   sb.push_byte('.')
+  sb.push(te.s2)
  elif k==TE_GENERIC:
-  if te.s.len > 0 {sb.push(te.s);sb.push_byte('.')}
+  if prefix.len==0&&te.s.len>0:
+   sb.push(te.s)
+   sb.push_byte('.')
   sb.push(te.s2);sb.push_byte('<')
   for i..te.b {if i > 0: sb.push(sep);fmt_te_ex(ctx,ctx.ids[te.a+i],sep,no_str,sb,view)}
   sb.push_byte('>')
@@ -215,11 +234,11 @@ _fmt_callable_errors(ctx const *Ctx,source word,sep,no_str str,sb *Buf,view ?*do
    sb.push_byte('(');fmt_te_ex(ctx,t,sep,no_str,sb,view);sb.push_byte(')')
  for i..ec.sub_n {sb.push_byte('-');sb.push(ctx.strs[ec.sub_s+i])}
 
-fmt_te_to(ctx const *Ctx,tid uint,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
- if ctx.has_callable_type:
-  if ea=al:
-   use c=doc_sigs_errors.Cursor{aliases=ea left=mono.MAX_MONO_TYPE_NODES}
-   return fmt_te_ex(ctx,tid,", ","void",sb,&c)
+fmt_te_to(ctx const *Ctx,tid uint,sb *Buf,al ?const *find.ErrAliases=none,
+ names ?const *api_check_types.Names=none) uses alloc:
+ if names!=none||ctx.has_callable_type&&al!=none:
+  use c=doc_sigs_errors.Cursor{aliases=al left=mono.MAX_MONO_TYPE_NODES =names}
+  return fmt_te_ex(ctx,tid,", ","void",sb,&c)
  fmt_te_ex(ctx,tid,", ","void",sb)
 
 pkg push_cval(sm *Sema,ci ConstInfo,sb *Buf) uses alloc:

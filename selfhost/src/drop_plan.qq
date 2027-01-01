@@ -243,7 +243,7 @@ explicit_close_recv(sm *Sema, rid uint) bool uses alloc mem:
  st, _ = declared_recv(sm, rid)
  st != CL_TRIVIAL
 
-_push_children(sm *Sema, ty uint, out *Vec<uint>) uses alloc:
+pkg push_children(sm *Sema,ty uint,out *Vec<uint>) uses alloc:
  if ty == NO || ty == T_ERR || ty >= sm.tys.len: return
  t = sm.tys[ty]; k = t.kind
  if k == K_STRUCT:
@@ -329,7 +329,9 @@ _resolve(sm *Sema,ty uint,fc ?*chk.FnCtx,fi,ln,col uint) byte uses alloc mem io:
     if mf==NO {st=CL_LIMIT;cf=NO} else {st=CL_CALL;cf=mf}
   _set(&sm.drops,cur,st,cf)
   if st==CL_TRIVIAL:
-   c0=ch_pool.len;_push_children(sm,cur,&ch_pool);cn0=ch_pool.len - c0
+   c0=ch_pool.len
+   push_children(sm,cur,&ch_pool)
+   cn0=ch_pool.len - c0
    if cn0 > 0:
     work.push(_Visit{cur c0 cn0})
     for i..cn0: work.push(_Visit{ch_pool[c0+i] NO 0})
@@ -422,15 +424,15 @@ partial_drop(sc *safety_state.SCtx, st *safety_state.State, vid uint, root str, 
 // The safety pass can precede helper generation. Follow structural drops
 // to the hooks they call, which can read their whole receiver.
 drops_no_views(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
- sm=fc.sm
- if !structural(sm,ty) && (!has_close(fc,ty) || explicit_close(sm,ty)): return false
- use work=vec.new<uint>(); _push_children(sm,ty,&work)
+ if !structural(fc.sm,ty)&&(!has_close(fc,ty)||explicit_close(fc.sm,ty)): return false
+ use work=vec.new<uint>()
+ push_children(fc.sm,ty,&work)
  use visited=map.u64_new()
  while true:
   t=work.pop() else break
   if !has_close(fc,t) || !safety_util.set_has_add(&visited,t): continue
-  if structural(sm,t) || !explicit_close(sm,t): _push_children(sm,t,&work)
-  elif safety_util.is_escape_ty0(sm,t): return false
+  if structural(fc.sm,t)||!explicit_close(fc.sm,t): push_children(fc.sm,t,&work)
+  elif safety_util.is_escape_ty0(fc.sm,t): return false
  true
 
 already_closed(sc *safety_state.SCtx, cid, vid uint, path str, st *safety_state.State, kd str) bool uses alloc mem:

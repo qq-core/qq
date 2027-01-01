@@ -1,0 +1,255 @@
+/// Public obligations imposed by fields that clients cannot name.
+import tys.*
+import ast.*
+
+// Only a zero-argument close participates in automatic cleanup.
+_generic_close(sm const *Sema,mi uint,name str) ?uint uses alloc mem:
+ use key=pool.LookupKey{}
+ id=sm.gmethod_map.get(key.make_pair(mi,name,"close")) else return none
+ f=sm.ctx.fndecls[sm.ctx.decls[sm.gmethods[id].decl_idx].a]
+ if f.par_n==0: _effects(sm.ctx,f) else: none
+
+_close(sm *Sema,recv uint) ?uint uses alloc mem:
+ st,fid=drop_plan.declared_recv(sm,recv)
+ if st==drop_plan.CL_TRIVIAL: return none
+ if fid<sm.fns.len: return safety_util.fn_eff(sm.fns[fid])
+ slot=mono.method_template(sm,recv,"close")
+ if slot==NO: return none
+ d=sm.ctx.decls[sm.gmethods[slot].decl_idx]
+ _effects(sm.ctx,sm.ctx.fndecls[d.a])
+
+// A provider need not specialize an SDK close that drops live elements.
+// TryFuture delegates both payloads to its inner Future.
+_drops_elements(mod,name str) bool:
+ pkg_cleanup.elements(mod,name)||mod=="_par_try"&&name=="TryFuture"
+
+_effects(ctx const *Ctx,f FnDecl) uint:
+ mask=0
+ for i..f.eff_n: mask|=eff_bit(ctx.strs[f.eff_s+i])
+ mask
+
+// Stop at an explicit close method. Its contract covers the entire
+// receiver. Structural cleanup visits the same children as drop planning.
+_cleanup(sm *Sema,pending *Vec<uint>) uint uses alloc mem:
+ use seen=map.u64_new_fast()
+ mask=0
+ while id=pending.pop():
+  if id>=sm.tys.len||seen.has(id): continue
+  seen.set(id,1)
+  if owned.is_closure(sm,id):
+   mask|=EFF_ALLOC
+   continue
+  t=sm.tys[id]
+  if t.kind in K_STRUCT,K_ENUM:
+   recv=if t.kind==K_STRUCT: t.a else: RECV_ENUM|t.a
+   if effects=_close(sm,recv):
+    mask|=effects
+    if t.kind==K_STRUCT:
+     s=sm.structs[t.a]
+     if s.is_mono&&_drops_elements(safety_util.std_short_name(sm.ctx,s.orig_mod),s.orig_name):
+      for i..s.orig_n: pending.push(sm.tids[s.orig_s+i])
+    continue
+  drop_plan.push_children(sm,id,pending)
+ mask
+
+_INIT=1 as byte
+_MOVE=2 as byte
+_DROP=4 as byte
+_ALL=_INIT|_MOVE|_DROP
+
+struct Facts:
+ required,moved bool
+ cleanup uint
+ pending Vec<uint>
+Facts.close() uses alloc: pending.close()
+
+Facts._owner(effects ?uint) byte:
+ if eff=effects:
+  moved=true
+  cleanup=eff
+  return _INIT
+ _ALL
+
+Facts._checked(sm *Sema,ty uint,mask byte) uses alloc:
+ if (mask&_INIT)!=0&&safety_util.requires_value(sm,ty): required=true
+ if (mask&_MOVE)!=0&&scfg_ir.is_move_ty(sm,ty):
+  moved=true
+  if (mask&_DROP)!=0: pending.push(ty)
+
+Facts._write(sm *Sema,sb *Buf) uses alloc mem:
+ if required: sb.push(",\"requires_init\":true")
+ if !moved: return
+ sb.push(",\"move_only\":true")
+ if pending.len!=0: cleanup|=_cleanup(sm,&pending)
+ if cleanup!=0:
+  sb.push(",\"cleanup\":")
+  sigs.push_eff_json(sb,cleanup)
+
+pkg emit(sm *Sema,di,sid uint,sb *Buf) uses alloc mem:
+ use facts=Facts{}
+ start=sm.ctx.decls[di].c
+ mask=facts._owner(_close(sm,sid))
+ for i..sm.structs[sid].f_n:
+  if !sm.ctx.fields[start+i].is_public(): facts._checked(sm,sm.sfields[sm.structs[sid].f_s+i].ty,mask)
+ facts._write(sm,sb)
+
+// Resolve a hidden type parameter back to the arguments of the enclosing template.
+// An optional suppresses initialization. An explicit close replaces child cleanup.
+struct Scope: mi,params,n,parent,args uint
+struct Part: scope,ty uint,mask byte
+
+_inputs(ctx const *Ctx,decl Decl,params const []byte,bit byte,name str,sb *Buf) uses alloc:
+ opened=false
+ for i,p in params:
+  if (p&bit)==0: continue
+  sigs.j_open(sb,&opened,name)
+  sigs.push_jstr(sb,ctx.strs[decl.a+i])
+ if opened: sb.push_byte(']')
+
+_parameter(ctx const *Ctx,s Scope,name str) ?uint:
+ for i..s.n: if ctx.strs[s.params+i]==name: return i
+ none
+
+// A recursive container can forward the same arguments through a new scope.
+// Compare the bindings before sharing work across visits to that syntax node.
+_binding(ctx const *Ctx,scopes const []Scope,scope,id uint) uint:
+ while scope!=0&&ctx.tys[id].kind==TE_NAMED:
+  s=scopes[scope]
+  i=_parameter(ctx,s,ctx.tys[id].s) else return id
+  id=ctx.ids[s.args+i]
+  scope=s.parent
+ (scope<<32)|id
+
+_site(ctx const *Ctx,scopes const []Scope,p Part,t TyExpr) uint:
+ i=p.scope
+ while i!=0:
+  s=scopes[i]
+  i=s.parent
+  if s.args!=t.a: continue
+  same=true
+  for j..t.b:
+   arg=ctx.ids[t.a+j]
+   if _binding(ctx,scopes,p.scope,arg)!=_binding(ctx,scopes,i,arg):
+    same=false
+    break
+  if same: return (i<<32)|p.ty
+ (p.scope<<32)|p.ty
+
+_fields(ctx const *Ctx,start,n uint,scope uint,mask byte,work *Vec<Part>) uses alloc:
+ for i..n:
+  f=ctx.fields[start+i]
+  if scope!=0||!f.is_public(): work.push(Part{scope,f.ty,mask})
+
+Facts._expand(sm const *Sema,owner uint,p Part,scopes *Vec<Scope>,work *Vec<Part>) uses alloc mem:
+ t=sm.ctx.tys[p.ty]
+ use key=pool.LookupKey{}
+ k=key.make(owner,t.s2)
+ idx=NO
+ if id=sm.gstruct_map.get(k): idx=sm.gstructs[id].decl_idx
+ elif id=sm.genum_map.get(k): idx=sm.genums[id].decl_idx
+ if idx==NO: return
+ d=sm.ctx.decls[idx]
+ if d.b!=t.b: return
+ // Uninit transfers ownership but skips both initialization and automatic cleanup.
+ if safety_flags.is_uninit_name(sm.ctx,owner,d.b,t.s2): p.mask&=_MOVE
+ if (p.mask&_MOVE)!=0:
+  if t.s2 in "Cell","SyncCell"&&safety_flags.is_cell_mod(sm.ctx,owner): moved=true
+  if effects=_generic_close(sm,owner,d.name):
+   moved=true
+   if (p.mask&_DROP)!=0:
+    cleanup|=effects
+    if _drops_elements(safety_util.std_short_name(sm.ctx,owner),d.name):
+     for i..t.b: work.push(Part{p.scope,sm.ctx.ids[t.a+i],_MOVE|_DROP})
+   p.mask&=_INIT
+ // @zero_valid authorizes cleanup of zero storage. Non-null fields still
+ // require values, except for the SDK's built-in empty vector representation.
+ if d.name=="Vec"&&d.b==1&&safety_util.std_short_name(sm.ctx,owner)=="vec": p.mask&=~_INIT
+ if p.mask==0: return
+ scope=scopes.len
+ scopes.push(Scope{owner,d.a,d.b,p.scope,t.a})
+ if d.kind==DK_STRUCT: _fields(sm.ctx,d.c,d.d,scope,p.mask,work)
+ else:
+  if (p.mask&_INIT)!=0&&d.d==0: required=true
+  for i..d.d:
+   v=sm.ctx.variants[d.c+i]
+   if i!=0: p.mask&=~_INIT
+   _fields(sm.ctx,v.f_s,v.f_n,scope,p.mask,work)
+
+// A concrete type mentioned only in a template may lack a cached ownership flag.
+Facts._named(sm *Sema,owner uint,p Part) uses alloc mem:
+ t=sm.ctx.tys[p.ty]
+ use key=pool.LookupKey{}
+ k=key.make(owner,if t.kind==TE_QUAL: t.s2 else: t.s)
+ ty=NO
+ if sid=sm.struct_map.get(k): ty=sm.mk_struct(sid)
+ elif eid=sm.enum_map.get(k): ty=sm.mk_enum(eid)
+ elif iid=sm.iface_map.get(k): ty=sm.mk_iface(iid)
+ else: return
+ _checked(sm,ty,p.mask)
+ if (p.mask&_MOVE)==0||ty<sm.ty_flags.len: return
+ t0=sm.tys[ty]
+ if t0.kind in K_STRUCT,K_ENUM:
+  recv=if t0.kind==K_STRUCT: t0.a else: RECV_ENUM|t0.a
+  moves=drop_plan.explicit_close_recv(sm,recv)
+  if !moves:
+   use inner=vec.new<uint>()
+   drop_plan.push_children(sm,ty,&inner)
+   for id in inner:
+    if scfg_ir.is_move_ty(sm,id):
+     moves=true
+     break
+  if moves:
+   moved=true
+   if (p.mask&_DROP)!=0: pending.push(ty)
+
+pkg template(sm *Sema,mi,di uint,sb *Buf) bool uses alloc mem:
+ d=sm.ctx.decls[di]
+ use work=vec.new<Part>()
+ use facts=Facts{}
+ root=facts._owner(_generic_close(sm,mi,d.name))
+ if safety_flags.is_uninit_name(sm.ctx,mi,d.b,d.name): root&=_MOVE
+ _fields(sm.ctx,d.c,d.d,0,root,&work)
+ if work.len==0: return true
+ use expanded=map.u64_new_fast()
+ use scopes=vec.new<Scope>()
+ scopes.push(Scope{mi,d.a,d.b,NO,NO})
+ use params=vec.filled<byte>(d.b,0)
+ if root==_INIT&&_drops_elements(safety_util.std_short_name(sm.ctx,mi),d.name):
+  for i..d.b: params[i]=_DROP
+ while p=work.pop():
+  if p.ty==NO: continue
+  t=sm.ctx.tys[p.ty]
+  s=scopes[p.scope]
+  if t.kind in TE_PTR,TE_FNPTR,TE_CLOSURE:
+   if (p.mask&_INIT)!=0: facts.required=true
+   if (p.mask&_MOVE)!=0&&t.kind==TE_CLOSURE&&t.flag:
+    facts.moved=true
+    if (p.mask&_DROP)!=0: facts.cleanup|=EFF_ALLOC
+  elif t.kind==TE_OPT: if (p.mask&_MOVE)!=0: work.push(Part{p.scope,t.a,p.mask & (~_INIT)})
+  elif t.kind==TE_ARRAY:
+   if t.c!=0||t.flag||t.b!=0: work.push(Part{p.scope,t.a,p.mask})
+  elif t.kind==TE_TUPLE:
+   for i..t.b: work.push(Part{p.scope,sm.ctx.ids[t.a+i],p.mask})
+  elif t.kind in TE_NAMED,TE_QUAL,TE_GENERIC:
+   if t.kind==TE_NAMED:
+    if i=_parameter(sm.ctx,s,t.s):
+     if p.scope!=0: work.push(Part{s.parent,sm.ctx.ids[s.args+i],p.mask})
+     else: params[i]|=p.mask
+     continue
+   origin=api_check_types.owner(sm,s.mi,t,api_check_types.Params{})
+   if origin==NO: continue
+   if t.kind==TE_GENERIC:
+    // Repeated parameters can point back to the same type argument.
+    k=_site(sm.ctx,scopes[..],p,t)
+    mask=p.mask as uint
+    seen=expanded.get(k) ??0
+    if (seen & mask)==mask: continue
+    expanded.set(k,seen|mask)
+    if scopes.len>=mono.MAX_MONO_TYPE_NODES: return false
+    facts._expand(sm,origin,p,&scopes,&work)
+   else: facts._named(sm,origin,p)
+ facts._write(sm,sb)
+ if !facts.required: _inputs(sm.ctx,sm.ctx.decls[di],params[..],_INIT,"init_from",sb)
+ if !facts.moved: _inputs(sm.ctx,sm.ctx.decls[di],params[..],_MOVE,"move_from",sb)
+ _inputs(sm.ctx,sm.ctx.decls[di],params[..],_DROP,"cleanup_from",sb)
+ true
