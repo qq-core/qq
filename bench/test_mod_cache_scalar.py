@@ -26,19 +26,47 @@ def build(trial, code, trap=None):
     require(trial.build(False, "--verify-output") == cached, "verified build differs from cache replay")
 
 
+def string_result(trial):
+    source = """KEY=2
+ALT=2
+NEXT=3
+pick(k uint) str:
+ match k:
+  0|KEY: "old"
+  NEXT: "xyz"
+  _: "abc"
+"""
+    change(trial.main, 'import core\nmain() uint: core.pick(2)[1] as uint\n')
+    change(trial.core, source)
+    build(trial, 108)
+    seed = trial.records(pin=True)
+    change(trial.core, source.replace("old", "new"))
+    build(trial, 101)
+    require(len(seed) == 3 and trial.records() == seed, "an equal length string result replaced the checked graph")
+    short = source.replace("old", "x")
+    change(trial.core, short)
+    build(trial, 1, b"qq trap 0x05 (bounds) at main.qq:2")
+    require(trial.records() == seed, "a shorter string result replaced the checked graph")
+    change(trial.core, short.replace("0|KEY", "0|ALT"))
+    build(trial, 1, b"qq trap 0x05 (bounds) at main.qq:2")
+    require(trial.records() != seed, "a renamed pattern kept the checked graph")
+
+
 def integer_result(trial):
     source = """KEY=2
 ALT=2
+NEXT=3
 pick(k uint) uint:
  match k:
   0|KEY: 1
+  NEXT: 4
   _: 0
 """
     change(trial.main, 'import core\nmain() uint: "ab"[core.pick(2)] as uint\n')
     change(trial.core, source)
     build(trial, 98)
     seed = trial.records(pin=True)
-    changed = source.replace("KEY: 1", "KEY: 2")
+    changed = source.replace("KEY: 1", "KEY: 0x2")
     change(trial.core, changed)
     build(trial, 1, b"qq trap 0x05 (bounds) at main.qq:2")
     require(len(seed) == 3 and trial.records() == seed, "a changed integer result replaced the checked graph")
@@ -336,6 +364,7 @@ def main():
         ("scalar", scalar, ()),
         ("decimal width", width, ()),
         ("integer result", integer_result, ()),
+        ("string result", string_result, ()),
         ("separator", spelling, ("1", "0_1")),
         ("radix", spelling, ("0x1", "1")),
         ("array type", fallback, ("offset() uint:\n a byte[1+2]\n a.len\n", "1+2", "0x1+2", 3, 3)),

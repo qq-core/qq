@@ -169,7 +169,7 @@ _ranges(s *codec.Stream,sp *Pool,sm *tys.Sema,lo,hi query_cache.Counts) !short u
  codec.block(s,sp,&sm.einfo,lo.exprs,hi.exprs)?
  codec.block(s,sp,&sm.sinfo,lo.stmts,hi.stmts)?
 
-_shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.Counts) !short uses alloc:
+_shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.Counts,native bool) !short uses alloc:
  top=query_cache.Counts{}
  if !s.reading:
   for f in query_cache.Counts.fields: *f.ptr(&top)=f.ptr(sm.ctx).len
@@ -178,6 +178,7 @@ _shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.
  codec.vector(s,sp,&sm.ctx.saved_exprs)?
  codec.vector(s,sp,&sm.ctx.saved_stmts)?
  codec.checked(s,sp,sm,base)?
+ if native: mod_cache_views.transfer(s,sp,sm)?
 
 // Copy the rows into a local snapshot that borrows text from the loaded parser.
 _parsed_snapshot(src const *ast.Ctx) ast.Ctx uses alloc mem:
@@ -216,7 +217,7 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
  codec.vector(&unit,sp,&rows) !_: return
  header=Header{hint=mod_cache_x64_ahead.hint(sm) errors=query_cache.error_syntax(sm.ctx)}
  codec.value(&unit,sp,&header) !_: return
- _shared(&unit,sp,sm,base,lo) !_: return
+ _shared(&unit,sp,sm,base,lo,native) !_: return
  if unit.out.len<=_MAX_GRAPH:
   stamp=disk.Stamp{}
   disk.write(sp,key,"graph",unit.out.as_str(),&dir,if native: &stamp else: none)
@@ -422,7 +423,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
    return false
  if !_load_rows(sp,&rows,plan,&edits,text,payload,key,&dir,&prefix): return false
  header.errors.restore(live.sm.ctx)
- _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
+ _shared(&s,sp,&live.sm,&base,query_cache.Counts{},native) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet
  // A failed overlay discards this Sema before full checking.
@@ -447,7 +448,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
  live.sm.ctx.swap_rewrites(false)
  // Emission and indirect calls require the same typed code shape.
  if native||live.sm.erased.fn_sites.len!=0:
-  if !mod_cache_verify_body.same(&live,if edits.changed(): &edits else: none):
+  if !mod_cache_verify_body.same(&live,if native: &edits else: none):
    if native||!mod_cache_restore.scalar_parse(text,parser.source,&edits): return false
    if !mod_cache_verify_body.same(&live,&edits): return false
  // Only the typed match proof verifies every byte outside this terminal literal.

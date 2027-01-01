@@ -179,15 +179,22 @@ _block(sm const *Sema,a,n,b,m uint,edits ?*mod_cache_scalar_edit.Edits) bool use
  true
 
 // Compare every pattern and allow only a standalone literal to change.
-// Integer lookup tables must have one integer result per arm.
-_arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits,table bool) bool uses alloc:
+// A lookup on an integer must have one literal result per arm.
+_arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits,ret uint) bool uses alloc:
+ table=ret in T_U64,T_STR
  ctx const *Ctx=sm.ctx
  if u.p_n!=v.p_n||u.b_n!=v.b_n||u.line!=v.line||u.col!=v.col: return false
  for i..u.p_n:
   a,b=(u.p_s+i,v.p_s+i)
-  p=&ctx.pats[a]
+  p=ctx.pats[a]
+  q=ctx.pats[b]
+  // Named patterns store source offsets in the slots used for numeric bounds.
+  // The token proof below still matches every byte after the edited result.
+  if serve_inc_ast.has_name_offsets(p)&&serve_inc_ast.has_name_offsets(q):
+   p.ival=q.ival
+   p.ival2=q.ival2
   pi=&sm.pinfo[a]
-  if p.b_n!=0||pi.b_n!=0||!serde.eq(p,&ctx.pats[b])||!serde.eq(pi,&sm.pinfo[b]): return false
+  if p.b_n!=0||pi.b_n!=0||!serde.eq(&p,&q)||!serde.eq(pi,&sm.pinfo[b]): return false
   if table:
    if p.kind==PK_VAR:
     if !pi.is_const||pi.is_str: return false
@@ -205,6 +212,11 @@ _arm_result(sm const *Sema,u,v MatchArm,edit *mod_cache_scalar_edit.Edits,table 
  e=ctx.exprs[i]
  f=ctx.exprs[j]
  if e.kind!=f.kind||sm.einfo[i].rk!=RK_NONE||!serde.eq(&sm.einfo[i],&sm.einfo[j]): return false
+ if ret==T_STR:
+  if e.kind!=EK_STR||sm.einfo[i].ty!=T_STR||sm.einfo[i].fallible: return false
+  if e.s.len!=f.s.len&&!edit.consume_text(e,f): return false
+  e.s=f.s
+  return serde.eq(&e,&f)
  if table:
   if e.kind!=EK_INT||sm.einfo[i].ty!=T_U64: return false
   if e.ival==f.ival: return serde.eq(&e,&f)
@@ -217,10 +229,12 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  edit *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  sm=&live.sm
  ctx const *Ctx=sm.ctx
- if live.fn_undo.len!=1||edit.sites.len!=1||!(edit.sites[0].kind in EK_CHAR,EK_INT): return false
- if edit.text.noted||edit.spelling: return false
+ if live.fn_undo.len!=1||edit.spelling: return false
+ if f.ret==T_STR:
+  if edit.scalar(): return false
+ elif edit.text.noted||edit.sites.len!=1||!(edit.sites[0].kind in EK_CHAR,EK_INT): return false
  if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||f.sub_n!=0: return false
- table=f.ret==T_U64
+ table=f.ret in T_U64,T_STR
  if table:
   if f.body_n!=1||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return false
  elif sm.unwrap_opt(f.ret)!=T_U8: return false
@@ -245,9 +259,10 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  x.b=y.b
  if !serde.eq(&x,&y): return false
  for i..x.c:
-  if !_arm_result(sm,ctx.arms[s+i],ctx.arms[y.b+i],edit,table): return false
+  if !_arm_result(sm,ctx.arms[s+i],ctx.arms[y.b+i],edit,f.ret): return false
  // Match the source prefix and suffix too. Another file-local change
  // could otherwise pass the parser check for same-length strings.
+ if f.ret==T_STR&&!edit.resized(): return mod_cache_x64_proof.equivalent(live)
  returned=false
  edit.complete()&&mod_cache_x64_proof.candidate(live,edit,&returned)
 
@@ -274,10 +289,9 @@ pkg same(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool use
   resized=if edit=edits: edit.resized() else: false
   if !_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,if resized: edits else: none):
    edit=edits else return false
-   if !edit.scalar(): return false
    if b.body_n!=0&&sm.ctx.stmts[sm.ctx.ids[b.body_s+b.body_n-1]].kind==SK_MATCH:
     if !_terminal_match(live,&a,&b,edit): return false
-   elif !_scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
+   elif !edit.scalar()||!_scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
    // Only a single integer in a call-free scalar method can qualify.
    // The scalar walk rejects every access to the receiver.
    if b.recv!=NO:

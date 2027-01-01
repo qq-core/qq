@@ -78,6 +78,11 @@ _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,return
     el=&ctx.elifs[d.el_s+j]
     if _block(live,token,el.b_s,el.b_n,last,returns,returned): return true
    continue
+  if last&&returns&&s.kind==SK_MATCH:
+   for j..s.c:
+    arm=&ctx.arms[s.b+j]
+    if _block(live,token,arm.b_s,arm.b_n,true,true,returned): return true
+   continue
   if s.kind==SK_FOR_RANGE:
    if _block(live,token,s.c,s.d,false,returns,returned): return true
    continue

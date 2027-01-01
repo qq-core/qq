@@ -10,6 +10,7 @@ pkg struct Leaf: before,after,count uint
 
 pkg struct Plan:
  ahead mod_cache_x64_ahead.Records
+ views mod_cache_views.Sites
  reads Vec<mod_cache_scalar_edit.Read>
  dirty,key,saved str
  calls impact.Calls
@@ -37,7 +38,9 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  if edit=edits: spelling=edit.spelling&&edit.sites.len==0&&live.fn_undo.len==0
  // A changed arm is a candidate only after its typed walk and token proof.
  arm=if e=edits: e.arm_result else: false
- equal=spelling||(!arm&&mod_cache_x64_proof.equivalent(live))
+ // An unchanged decoded length already passed the single literal proof.
+ same_text=if e=edits: arm&&!e.changed() else: false
+ equal=spelling||same_text||(!arm&&mod_cache_x64_proof.equivalent(live))
  if live.fn_undo.len==0&&!equal: return
  target=0
  leaf=Leaf{}
@@ -50,7 +53,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
    target=row.fid+1
    // The typed walk limits integer matches to literal results. Replay
    // their return facts just like other call-free scalar bodies.
-   scalar=if arm: f.ret==tys.T_U64 else: edit.scalar()||returned
+   scalar=if arm: f.ret in tys.T_U64,tys.T_STR else: edit.scalar()||returned
    if scalar&&!edit.calls:
     fixed_int=!arm&&edit.fixed_int
     leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}

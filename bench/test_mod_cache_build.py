@@ -324,6 +324,28 @@ locations() uint: choose(.first)+classify(10)+recover(0)
         require(self.records() != seed, "a source location edit reused the old native snapshot")
         require(self.build(False, "--verify-output") == result, "verified build differs from the cached build")
 
+    def view_sites(self):
+        change(self.main, """import core
+main() uint uses alloc:
+ x f64=1.0
+ x++
+ a=core.Pair{n=core.read()}
+ b=core.Pair{n=4}
+ if str.buf_from("left")=="left"&&str.buf_from("a") in "b","a":
+  if x!=2.0: return 6
+  if a==b: return 7
+  return 9
+ 0
+""")
+        source = "struct Pair: n uint\nread() uint: 4\n"
+        change(self.core, source)
+        self.compare(exit_code=7)
+        seed = self.records(pin=True)
+        require(sum(p.suffix == ".graph" for p in seed) == 1, "missing checked view graph")
+        change(self.core, source.replace(": 4", ": 5"))
+        self.compare(exit_code=9)
+        require(self.records() == seed, "unrelated literal edit lost the checked view sites")
+
     def aggregate_helper_order(self):
         # The edited comparison can change which synthesized helper is allocated first.
         change(self.main, """import core
@@ -439,7 +461,7 @@ def main():
         return
     for case in ("replay", "fallback", "literal_width", "cleanup_sites", "resized_locations", "location_undo",
                  "source_sites", "branches", "local_read", "boolean", "scalar_casts", "aggregate_helper_order",
-                 "implicit_callers", "interfaces", "damaged", "image_and_flags"):
+                 "implicit_callers", "interfaces", "view_sites", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
             trial = Build(Path(directory).resolve(), args.qq.resolve())
             getattr(trial, case)()

@@ -1,0 +1,45 @@
+/// Revisit checked comparisons and increments before lowering the appended body.
+import mod_cache_codec as codec
+
+pkg struct Sites:
+ exprs,stmts uint
+ comparisons,increments Vec<uint>
+
+// IDs must stay in arena order because lowering can allocate helper functions.
+_ordered(ids const *Vec<uint>,limit uint) !short:
+ next=0
+ for id in *ids:
+  id>=next&&id<limit else short
+  next=id+1
+
+// Both limits include generated nodes from checking. Rechecking an edit appends
+// its body after these nodes and leaves the original body in place.
+pkg transfer(s *codec.Stream,sp *pool.Pool,sm *tys.Sema) !short uses alloc:
+ use sites=Sites{exprs=sm.ctx.exprs.len stmts=sm.ctx.stmts.len}
+ if !s.reading:
+  drop_emit.comparison_sites(sm,&sites.comparisons,0)
+  for sid..sites.stmts:
+   if sm.ctx.stmts[sid].kind==ast.SK_INCDEC: sites.increments.push(sid)
+ codec.vector(s,sp,&sites.comparisons)?
+ codec.vector(s,sp,&sites.increments)?
+ if s.reading:
+  _ordered(&sites.comparisons,sites.exprs)?
+  _ordered(&sites.increments,sites.stmts)?
+ mem.swap(&sm.reach_state.parts.views,&sites)
+
+test "read both site lists before replacing the previous ones":
+ use ctx=ast.ctx_new()
+ ctx.stmts.push(ast.Stmt{kind=ast.SK_INCDEC})
+ use sm=tys.sema_new(&ctx)
+ use sp=pool.pool_new()
+ use wire=codec.Stream{out=str.buf_new()}
+ transfer(&wire,&sp,&sm)?
+ sm.reach_state.parts.views.increments.clear()
+ use short_list=codec.reader(wire.out.as_str()[..wire.out.len-1])
+ rejected=false
+ transfer(&short_list,&sp,&sm) !short {rejected=true}
+ assert(rejected&&sm.reach_state.parts.views.increments.len==0)
+ for _..2:
+  use input=codec.reader(wire.out.as_str())
+  transfer(&input,&sp,&sm)?
+  assert(sm.reach_state.parts.views.increments.len==1)

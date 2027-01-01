@@ -107,13 +107,18 @@ pkg materialize_views(sm *Sema,decisions ?*Vec<view_membership.DecisionRewrite>=
  // View lowering can append comparisons. Keep them after the original sites.
  use sites=vec.new<uint>()
  start=sm.ctx.exprs.len
- _cmp_sites(sm,&sites,0)
+ // Cleanup can move a saved comparison into an appended block. Recheck
+ // the old IDs first and then scan every new node, including moved sites.
+ use saved=mem.replace(&sm.reach_state.parts.views,mod_cache_views.Sites{})
+ comparison_sites(sm,&sites,saved.exprs,saved.comparisons[..])
  view_coerce.lower_cmp_views(sm,&sites,decisions)
  _wrapper_stores(sm)
- _cmp_sites(sm,&sites,start)
+ comparison_sites(sm,&sites,start)
  agg_eq.materialize(sm,&sites)
  // Reuse typed arithmetic and evaluate the destination once, including an indexed field.
- for sid..sm.ctx.stmts.len:
+ n=saved.increments.len
+ for i..n+sm.ctx.stmts.len-saved.stmts:
+  sid=if i<n: saved.increments[i] else: saved.stmts+(i-n)
   st=&sm.ctx.stmts[sid]
   if st.kind!=SK_INCDEC||st.a>=sm.einfo.len: continue
   tt=sm.einfo[st.a].ty
@@ -124,8 +129,9 @@ pkg materialize_views(sm *Sema,decisions ?*Vec<view_membership.DecisionRewrite>=
   dst=&sm.ctx.stmts[sid];dst.kind=SK_ASSIGN;dst.b=op;dst.c=rhs;dst.flag=false
 
 // Both passes need the same checked comparisons, in expression order.
-_cmp_sites(sm const *Sema, sites *Vec<uint>, start uint) uses alloc:
- for eid in start..sm.ctx.exprs.len:
+pkg comparison_sites(sm const *Sema,sites *Vec<uint>,start uint,prior const []uint=[]) uses alloc:
+ for i..prior.len+sm.ctx.exprs.len-start:
+  eid=if i<prior.len: prior[i] else: start+(i-prior.len)
   e = &sm.ctx.exprs[eid]
   if e.kind != EK_IN && (e.kind != EK_BINARY || !(e.a in BO_EQ, BO_NE)): continue
   if eid >= sm.einfo.len || sm.einfo[eid].ty != T_BOOL: continue
