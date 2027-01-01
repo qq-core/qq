@@ -78,9 +78,9 @@ pkg same_file(fd int,name str,parent_fd int=0) int uses io: sys_fs_at(fd,8|((par
 pkg same_regular_file(a,b int) bool!io|unsupported uses io:
  a>=0&&b>=0&&a<=0x7fff_ffff&&b<=0x7fff_ffff else io
  same=sys_fs_at(a,17|((b as uint)<<8),"","")
- if same<0:
-  supported() else unsupported
-  fail io
+ // WASI reports -1 for a bad descriptor and -2 when identity is unavailable.
+ if same==-2&&!supported(): fail unsupported
+ same>=0 else io
  same==1
 pkg same_entry(fd int,path str) bool!io|unsupported uses io:
  // Check fd before opening the parent, which could reuse a closed descriptor.

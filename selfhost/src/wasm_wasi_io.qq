@@ -1,6 +1,7 @@
 /// Preview1 byte I/O, integer printing and file metadata adapters.
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 
+const _ERRNO_BADF=8
 const _ERRNO_INTR=27
 const _ERRNO_NOTCAPABLE=76
 const _FD_TELL=0x20
@@ -225,7 +226,7 @@ _stat(g *WGen,b *Buf,path bool):
 
 // The two 64-byte Preview 1 filestats fit in the synchronous scratch area.
 _same_regular_file(g *WGen,b *Buf):
- b.push_byte(0)
+ b.push_byte(1);b.push_byte(1);b.push_byte(I32)
  lget(b,1);i64c(b,255);op(b,I64_AND)
  i64c(b,17);op(b,I64_NE)
  _stat_check(b,-2)
@@ -237,7 +238,11 @@ _same_regular_file(g *WGen,b *Buf):
   lget(b,i)
   if i==1 {i64c(b,8);op(b,I64_SHR_U)}
   op(b,I32_WRAP);i32c_u(b,i*64);call(b,g.wasi.ids[wasm_wasi.W_STAT])
-  _stat_check(b,-2)
+  // A bad descriptor on either side takes precedence over unavailable metadata.
+  ltee(b,2);i32c(b,_ERRNO_BADF);op(b,I32_EQ)
+  _stat_check(b)
+  lget(b,2)
+ op(b,I32_OR);_stat_check(b,-2)
  // Some hosts expose inherited streams as unknown even after a successful call.
  for at in [16,80]:
   i32c_u(b,at);mem_op(b,I32_LD8_U,0,0)

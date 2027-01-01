@@ -32,8 +32,12 @@ main() int uses io:
 IDENTITY = r'''
 import std/fs
 
-_no_entry(fd int) bool uses io:
- _=fs.same_file_entry(fd,"hard-link") !unsupported: return true !io: return false
+_entry_error(fd int) str uses io:
+ _=fs.same_file_entry(fd,"hard-link") !unsupported: return "unsupported" !io: return "io"
+ ""
+
+_bad_pair(a,b int) bool uses io:
+ _=fs.same_regular_file(a,b) !io: return true !unsupported: return false
  false
 
 main() int uses io:
@@ -43,10 +47,13 @@ main() int uses io:
  if a<0||b<0||c<0: return 21
  same=fs.same_regular_file(a,b) !_ { return 22 }
  diff=fs.same_regular_file(a,c) !_ { return 23 }
- if !same||diff||!_no_entry(a): return 24
+ if !same||diff||_entry_error(a)!="unsupported": return 24
  op=17|((b as uint)<<8)
  if sys_fs_at(a,op|(1<<40),"","")!=-2||sys_fs_at(a,op,"","x")!=-2: return 25
- if close_fd(a)!=0||close_fd(b)!=0||close_fd(c)!=0: return 26
+ if close_fd(a)!=0: return 26
+ if !_bad_pair(a,b)||!_bad_pair(b,a): return 27
+ if _entry_error(a)!="io": return 28
+ if close_fd(b)!=0||close_fd(c)!=0: return 29
  0
 '''
 
