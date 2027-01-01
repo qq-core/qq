@@ -51,6 +51,7 @@ _check(sm *tys.Sema) uses alloc mem:
  entry=sm.main_fn
  text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
  assert(text.len!=0&&count==7)
+ assert(str.contains(text,"{.view="))
  use live=reach.compute(sm,entry,false)
  use layouts=Storage{}
  assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts))

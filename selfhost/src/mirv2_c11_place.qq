@@ -279,8 +279,9 @@ _extent(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
 _data(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
  if v.op==ir.VIEW_ARG:
-  w_lv(g,m.views[v.x].root)
-  w(g,".ptr")
+  d=m.views[v.x]
+  w_lv(g,d.root)
+  w(g,if d.read_only&&d.element!=types.U8: ".view" else: ".ptr")
  else:
   write(g,m,id)
   w(g,".d")
@@ -306,24 +307,26 @@ pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
  wb(g,'(')
  cgen_cty.write(g,ty)
  w(g,"){")
+ elem=g.sm.elem_ty(ty)
+ if elem!=tys.T_U8:
+  w(g,cval_slots.member(g.sm,ty))
+  wb(g,'=')
  // An empty input may have a null data pointer. Preserve it for a zero offset.
  base=_root_data(m,id)
  borrowed=m.code[base].op==ir.VIEW_ARG
  if borrowed:
   _offset(g,m,id)
   wb(g,'?')
- elif d.formal:
-  // The C slice ABI uses T * for both modes, even for a const field.
-  wb(g,'(')
-  w(g,scalar(d.element))
-  w(g," *)")
+ elif d.formal&&elem==tys.T_U8:
+  // Byte slices share the string descriptor, which only has a mutable pointer.
+  w(g,"(uint8_t *)")
  _data(g,m,base)
  wb(g,'+')
  _offset(g,m,id)
  if borrowed:
   wb(g,':')
   _data(g,m,base)
- wb(g,',')
+ w(g,cgen_cty.slice_len_field(elem))
  _extent(g,m,id)
  wb(g,'}')
 
