@@ -134,10 +134,32 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((qq["p99.9"]["median"], go["p99.9"]["median"]), (180, 225))
         self.assertNotIn("qq_over_reference", qq)
         ratios = go["qq_over_reference"]
+        self.assertNotIn("established_window", ratios)
         for key, expected in (("rps", 0.8), ("p99.9", 1.2)):
             self.assertEqual([ratios[key][k] for k in ("n", "q1", "median", "q3")], [12] + [expected] * 3)
         for result in summarize(manifest, cfg, rows):
             self.assertNotIn("qq_over_reference", result)
+
+        # In the same rounds the fixed interval has different rates and tails from the whole batch.
+        cfg["window_ms"] = [140, 280]
+        for row in rows:
+            is_qq = row["id"][-1] == "qq"
+            replies = int((15_750 if is_qq else 15_000) / row["span_s"])
+            tail = row["latency_us"]["p99.9"] * (0.95 if is_qq else 1)
+            row["established_window"] = dict(starts=replies + int(is_qq), completions=replies, p999_us=tail)
+        qq, go = summarize(manifest, cfg, rows, paired=True)
+        self.assertEqual([r["established_window"]["completions"]["median"] for r in (qq, go)], [25_200, 22_500])
+        window = go["qq_over_reference"]["established_window"]
+        self.assertEqual(window["p999_batches"], 12)
+        for key, expected in (("rps", 0.84), ("p99.9", 1.14)):
+            self.assertEqual([window[key][k] for k in ("n", "q1", "median", "q3")], [12] + [expected] * 3)
+
+        # Each server misses the tail threshold once, in different rounds. Keep all throughput pairs.
+        for row in (rows[0], rows[12]):
+            row["established_window"].update(starts=9_999, completions=10_000, p999_us=None)
+        _, go = summarize(manifest, cfg, rows, paired=True)
+        window = go["qq_over_reference"]["established_window"]
+        self.assertEqual((window["p999_batches"], window["p99.9"], window["rps"]["n"]), (10, {"n": 0}, 12))
 
     def test_varied_counts_weight_encoded_bytes_per_batch(self):
         manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
@@ -174,8 +196,19 @@ class ReportTest(unittest.TestCase):
                     hits[0] += 50 + shift
                     hits[4] += 50 - shift
                     rows.append(dict(sample, id=[i, connections, 1, name], hits=hits))
-        results = list(summarize(manifest, cfg, rows))
+        results = list(summarize(manifest, cfg, rows, paired=True))
         self.assertEqual([row["max_unmatched_requests"] for row in results], [0, 0, 0, 30, 60, 60])
+        pairs = [row["qq_over_reference"] for row in results if row["name"] != "qq"]
+        self.assertEqual([pair["max_unmatched_requests"] for pair in pairs], [0, 0, 30, 30])
+
+        # Matching qq in every round does not imply a match with the other reference.
+        for row in rows:
+            if row["id"][1] == 4 and row["id"][-1] == "c":
+                row["hits"][0] = row["hits"][4] = 51
+        _, c, go = list(summarize(manifest, cfg, rows, paired=True))[-3:]
+        self.assertEqual(c["max_unmatched_requests"], 30)
+        self.assertEqual(c["qq_over_reference"]["max_unmatched_requests"], 0)
+        self.assertEqual(go["qq_over_reference"]["max_unmatched_requests"], 30)
 
     def render(self, sample, masks=("1", "2")):
         hardware = dict(server_cpus=[0], load_cpus=[1, 2], siblings=["0", *masks], governors=[None] * 3,

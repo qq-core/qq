@@ -60,16 +60,20 @@ def peak_rss_consistent(checks):
     )
 
 
-def max_unmatched_requests(rows):
+def unmatched_requests(a, b):
     # Hit counts share the same body order within a round. Each replacement removes
     # one surplus and fills one deficit, so half the absolute difference suffices.
+    return sum(abs(x - y) for x, y in zip(a["hits"], b["hits"], strict=True)) // 2
+
+
+def max_unmatched_requests(rows):
     by_round = defaultdict(list)
     for row in rows:
         by_round[row["id"][0]].append(row)
     worst = Counter()
     for batch in by_round.values():
         for a, b in itertools.combinations(batch, 2):
-            changed = sum(abs(x - y) for x, y in zip(a["hits"], b["hits"], strict=True)) // 2
+            changed = unmatched_requests(a, b)
             for name in (a["id"][-1], b["id"][-1]):
                 worst[name] = max(worst[name], changed)
     return worst
@@ -84,14 +88,26 @@ def varied_counts(row):
 
 
 def paired_ratios(qq, selected):
-    # The same client issues the same number of requests to both servers.
-    # Pair by round before taking quartiles, even if the server order changed.
+    def latency_ratios(values):
+        return ratio_spread((round(a * 1000), round(b * 1000)) for a, b in values)
+
+    # Whole batches match request counts. Fixed windows match duration instead.
     pairs = [(qq[row["id"][0]], row) for row in selected]
-    return {
+    ratios = {
+        "max_unmatched_requests": max(unmatched_requests(q, ref) for q, ref in pairs),
         "rps": ratio_spread((round(ref["span_s"] * 1e9), round(q["span_s"] * 1e9)) for q, ref in pairs),
-        "p99.9": ratio_spread((round(q["latency_us"]["p99.9"] * 1000), round(ref["latency_us"]["p99.9"] * 1000))
-                              for q, ref in pairs),
+        "p99.9": latency_ratios((q["latency_us"]["p99.9"], ref["latency_us"]["p99.9"]) for q, ref in pairs),
     }
+    if "established_window" in selected[0]:
+        windows = [(q["established_window"], ref["established_window"]) for q, ref in pairs]
+        tails = [(q["p999_us"], ref["p999_us"]) for q, ref in windows
+                 if q["p999_us"] is not None and ref["p999_us"] is not None]
+        ratios["established_window"] = {
+            "rps": ratio_spread((q["completions"], ref["completions"]) for q, ref in windows),
+            "p999_batches": len(tails),
+            "p99.9": latency_ratios(tails) if len(tails) == len(pairs) else {"n": 0},
+        }
+    return ratios
 
 
 def summarize(manifest, cfg, rows, *, after_first_replies=False, paired=False):
@@ -265,11 +281,14 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("Divide each qq measurement by the reference in the same round, then take the median and quartiles. "
              "Throughput above 1 means more requests per second for qq. Latency below 1 means lower p99.9 for qq.")
         line()
-        table(["Reference", "Workers", "C", "Requests/s ratio", "p99.9 ratio"])
+        table(["Reference", "Workers", "C", "Max unmatched vs qq", "Requests/s ratio", "p99.9 ratio"] +
+              (["Window requests/s ratio", "Window p99.9 ratio (pairs)"] if "window_ms" in cfg else []))
         for row in paired:
             ratios = row["qq_over_reference"]
-            item([labels[row["name"]], row["workers"], row["connections"], fmt(ratios, "rps", 3),
-                  fmt(ratios, "p99.9", 3)])
+            window = ratios.get("established_window")
+            extra = [fmt(window, "rps", 3), f'{fmt(window, "p99.9", 3)} ({window["p999_batches"]})'] if window else []
+            item([labels[row["name"]], row["workers"], row["connections"], f'{ratios["max_unmatched_requests"]:,}',
+                  fmt(ratios, "rps", 3), fmt(ratios, "p99.9", 3), *extra])
         line()
     if "window_ms" in cfg:
         first, stop = cfg["window_ms"]
