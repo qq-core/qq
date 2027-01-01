@@ -1,5 +1,5 @@
 mod assignment;
-mod catch; mod closure_type;
+mod catch;
 mod cond;
 mod decl;
 mod expr;
@@ -11,7 +11,8 @@ mod move_closure;
 pub use module::parse_module;
 pub(crate) use module::parse_module_with_source;
 mod stmt;
-use crate::ast::{Arena, ArrayLen, Expr, ExprId, Stmt, StmtId, TypeExpr};
+use std::sync::Arc;
+use crate::ast::{Arena, ArrayLen, ErrSetExpr, Expr, ExprId, Stmt, StmtId, TypeExpr};
 use crate::lexer::{TokKind, Token, token::EOF_TOKEN};
 use crate::span::{DiagBag, Fix, Span};
 use crate::types::is_scalar_type_name;
@@ -338,14 +339,17 @@ impl Parser<'_> {
             return TypeExpr::Ptr { is_const, inner: Box::new(self.parse_type_in(named, position)) };
         }
         if self.eat(&TokKind::LBrack) { return self.parse_bracket_type(named, position); }
-        if self.at(&TokKind::Fn) || matches!(&self.cur().kind, TokKind::Ident(s) if s == "Fn" || s == "OwnedFn")
-            && self.peek(1).kind == TokKind::LParen
-        { return self.parse_fn_ptr_type(named, position); }
-        if self.eat(&TokKind::LParen) {
-            let elems = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
+        let callable = self.at(&TokKind::Fn)
+            || matches!(&self.cur().kind, TokKind::Ident(s) if s == "Fn" || s == "OwnedFn")
+                && self.peek(1).kind == TokKind::LParen;
+        if callable || self.at(&TokKind::LParen) {
+            let token = self.bump();
+            if callable { self.expect(&TokKind::LParen, "`(`"); }
+            let types = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
             self.expect(&TokKind::RParen, "`)`");
-            if elems.len() == 1 { return elems.into_iter().next().unwrap(); }
-            return TypeExpr::Tuple(elems);
+            if callable { return self.parse_callable_tail(token, types, named, position); }
+            if types.len() == 1 { return types.into_iter().next().unwrap(); }
+            return TypeExpr::Tuple(types);
         }
         let (first, _) = self.expect_ident("type name");
         let (module, name) = if (!self.cur().ws_before || !self.at_dot_record())
@@ -371,6 +375,37 @@ impl Parser<'_> {
         }
         self.depth -= steps;
         base
+    }
+
+    fn parse_callable_tail(
+        &mut self, token: Token, params: Vec<TypeExpr>, named: bool, position: TypePosition,
+    ) -> TypeExpr {
+        let declaration = position == TypePosition::DeclarationReturn;
+        let inner = if declaration { position } else { TypePosition::CallableReturn };
+        let ret = self.parse_opt_ret(named, inner).map(Box::new);
+        // An ungrouped return type leaves the suffix for its enclosing callable.
+        let fallible = position == TypePosition::Ordinary && self.eat(&TokKind::Bang);
+        let err_set = if fallible {
+            let set = self.parse_closure_err_set();
+            // Share the parsed set with the site check, including nested generic payloads.
+            self.arena.callable_sites.push((token.span, set.clone()));
+            set
+        } else { None };
+        let TokKind::Ident(kind) = token.kind else { return TypeExpr::FnPtr { params, ret, fallible, err_set } };
+        let owned = kind == "OwnedFn";
+        let effects = if declaration && self.starts_forwarded_effect_list() {
+            Vec::new()
+        } else { self.parse_effects(true, named) };
+        TypeExpr::Closure { owned, params, ret, effects, fallible, err_set }
+    }
+
+    fn parse_closure_err_set(&mut self) -> Option<Arc<ErrSetExpr>> {
+        if self.at(&TokKind::LBrace) && self.peek(1).kind == TokKind::RBrace {
+            self.bump();
+            self.bump();
+            return Some(Arc::default());
+        }
+        self.starts_err_set().then(|| Arc::new(self.parse_error_terms(true)))
     }
 
     fn parse_bracket_type(&mut self, named: bool, position: TypePosition) -> TypeExpr {
