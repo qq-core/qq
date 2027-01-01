@@ -20,10 +20,11 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
  ei=sm.einfo[eid]
- if b.layouts==none||ex.kind!=EK_INDEX||ex.flag||ei.rk!=RK_NONE||ei.fallible: return none
+ if b.layouts==none||ex.kind!=EK_INDEX||ei.rk!=RK_NONE||ei.fallible: return none
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  source=sm.einfo[ex.a].ty
  if source>=sm.tys.len: return none
+ if ex.flag: return if read: _optional(b,eid,source) else: none
  if sm.is_slice_like(source): return read_place(b,eid,write=!read)
  array=sm.tys[source]
  if array.kind!=K_ARRAY||array.a!=ei.ty: return none
@@ -227,3 +228,69 @@ pkg read_place(b *Builder,eid uint,write bool=false) ?uint uses alloc mem:
  current=resume(b,saved) else: return none
  mirv2_bridge_logic.release(b,saved.top)
  index_place(b,current.id,element,index,loc)
+
+// Evaluate the receiver before the index, then load only on the present edge.
+_optional(b *Builder,eid,source uint) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ ty=sm.einfo[eid].ty
+ if !sm.is_opt(ty): return none
+ inner=sm.unwrap_opt(ty)
+ element=scalar(inner)
+ if element==types.VOID||sm.elem_ty(source)!=inner: return none
+ loc=location(ex.file,ex.line,ex.col)
+ receiver,key=(ex.a,ex.b)
+ array=sm.tys[source].kind==K_ARRAY
+ if !array&&!sm.is_slice_like(source): return none
+ length=sm.tys[source].b
+ capture=array&&(reach.has_call(sm.ctx,key)||sm.ctx.exprs[receiver].kind==EK_CALL)
+ tag=mirv2_bridge_record.storage_type(b,ty) else: return none
+ mirv2_bridge_logic.spill(b,loc)
+ live=b.initialized.len
+ origin,home=(NO,NO)
+ saved=Pending{}
+ if array:
+  // Preserve the array value across a potentially effectful index.
+  // Otherwise only the receiver's checked projections need saving.
+  if capture:
+   captured=mirv2_bridge_record.snapshot(b,receiver,source,loc) else: return none
+   origin=b.m.root(captured)
+  else: origin=mirv2_bridge_record.place(b,receiver,read=true) else: return none
+  home=mirv2_bridge_record.retain(b,origin,persistent=true)
+ else:
+  view=slice_view(b,receiver,loc) else: return none
+  saved=hold(b,view)
+ index=bound(b,key,loc) else: return none
+ limit=NO
+ if array: limit=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=length =loc})
+ else:
+  view=resume(b,saved) else: return none
+  limit=view_length(b,view.id,loc)
+  mirv2_bridge_logic.spill(b,loc)
+ test_block=b.block
+ inside=b.m.add(ir.Inst{op=ir.LT ty=types.BOOL x=index y=limit =loc})
+ slot=b.m.slot(tag)
+ present=b.begin([types.U64])
+ base=NO
+ if array:
+  base=mirv2_bridge_record.replay(b,origin,home,persistent=true) else: return none
+ else:
+  view=resume(b,saved) else: return none
+  base=view.id
+  mirv2_bridge_logic.release(b,saved.top)
+ item=index_place(b,base,element,b.m.blocks[present].first,loc)
+ payload=b.m.add(ir.Inst{op=ir.LOAD ty=element x=item =loc})
+ some=b.m.add(ir.Inst{op=ir.OPT_SOME x=tag y=payload =loc})
+ dst=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.COPY x=dst y=some =loc})
+ b.initialized.len=live
+ empty=b.begin()
+ absent=b.m.add(ir.Inst{op=ir.OPT_NONE x=tag =loc})
+ dst=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.COPY x=dst y=absent =loc})
+ b.initialize(slot)
+ join=b.begin()
+ b.branch(test_block,inside,present,empty,loc,[index])
+ b.jump(present,join,loc)
+ b.jump(empty,join,loc)
+ b.m.root(slot)

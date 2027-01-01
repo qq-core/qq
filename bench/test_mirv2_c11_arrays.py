@@ -12,6 +12,7 @@ from test_shared_mir import ROOT
 
 
 def array_cases():
+    yield from optional_indices()
     yield from slice_calls()
     yield from local_slices()
     yield from nested_slices()
@@ -261,6 +262,50 @@ main() int!no_index: read({lo},{hi},{i},{ok})?
     ):
         body = sliced_index.format(lo=lo, hi=hi, i=i, ok=ok)
         yield f"slice_{name}", body, status, 3, tag, trap
+
+
+def optional_indices():
+    yield "array_optional_once", """tick(c []int) i8:
+ c[0]+=1
+ 1
+
+read(i i8) int:
+ rows int[3][2]=[[7,11,13],[15,17,21]]
+ count int[1]
+ saved=rows[0]?[tick(count[..])]
+ picked=rows[tick(count[..])]?[i]
+ (saved??1)+count[0]+(picked??19)
+
+main() int: read(-1)+read(2)
+""", 66, 3, None, None
+    yield "slice_optional_window", """fallback() int!miss: fail miss
+
+read(a const []int,i uint) int!miss:
+ x=a[1..][..2]
+ if value=x?[i]: return value+(x?[0]??fallback()?)
+ 21
+
+main() int!miss:
+ a int[4]=[1,5,8,13]
+ read(a[..],1)?+read(a[..],2)?
+""", 34, 3, None, None
+    source = """step(ok bool) uint!missing:
+ if !ok: fail missing
+ 0
+
+read(a const []int,n uint,ok bool) int!missing:
+ a[..n]?[step(ok)?]??17
+
+main() int!missing:
+ a int[3]=[4,7,9]
+ read(a[..],{limit},{ok})?
+"""
+    for name, n, ok, code, tag, trap in (
+        ("empty", 0, "true", 17, None, None),
+        ("error", 0, "false", 1, "missing", None),
+        ("bounds", 4, "false", 1, None, 5),
+    ):
+        yield f"slice_optional_{name}", source.format(limit=n, ok=ok), code, 3, tag, trap
 
 
 def slice_calls():
