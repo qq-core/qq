@@ -11,7 +11,7 @@ from pkg_link_cases import (
     ROOT, check_bundled_paths, check_dependency_grants, check_manifests, config_session, link_directory, link_env, run,
     workspace_session,
 )
-from pkg_test_cases import require_cases
+from pkg_workspace_cases import require_cases
 
 
 def refresh_lock(qq, app, env, previous):

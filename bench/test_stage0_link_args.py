@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from pkg_test_cases import require_cases
+from pkg_workspace_cases import require_cases
 from seed_fixture import seed_copy
 from stage0_link_probe import check_payload, run, single_link_configs, split_compiler_env, split_fixture
 

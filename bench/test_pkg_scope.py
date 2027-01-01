@@ -8,9 +8,8 @@ import tempfile
 from pathlib import Path
 
 from pkg_mvs_fixture import Project, V, manifest, package
-from pkg_test_cases import require_cases
 from pkg_vendor_cases import command
-from pkg_workspace_cases import expect as equal, no_locks, output
+from pkg_workspace_cases import expect as equal, no_locks, output, require_cases
 from test_pkg_vendor import execute
 
 ROOT = Path(__file__).resolve().parents[1]

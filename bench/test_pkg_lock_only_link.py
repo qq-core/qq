@@ -6,7 +6,7 @@ from pathlib import Path
 import tomllib
 
 from pkg_link_cases import ROOT, link_directory, link_env, run
-from pkg_test_cases import require_cases
+from pkg_workspace_cases import require_cases
 from seed_fixture import seed_copy
 from test_pkg_mvs import Project, V
 

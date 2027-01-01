@@ -8,8 +8,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from pkg_test_cases import require_cases
-from pkg_workspace_cases import expect, no_locks, output
+from pkg_workspace_cases import expect, no_locks, output, require_cases
 from seed_fixture import seed_copy
 from test_pkg_mvs import package
 
