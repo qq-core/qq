@@ -96,7 +96,7 @@ _shutdown<T>(q const *sync.Chan<T>) uses sync:
 struct Selected<T>: index uint, value T
 
 /// A selector owns the receiving side of every channel created by `add`.
-struct Selector<T>: _inputs vec.Vec<par.Shared<sync.Chan<T>>>,_next uint,_ready par.Shared<sync.Chan<byte>>
+struct Selector<T>: _inputs vec.Vec<par.Shared<sync.Chan<T>>>,_first,_end,_next uint,_ready par.Shared<sync.Chan<byte>>
 
 /// Create an empty group of channels for round-robin selection.
 selector<T>() Selector<T> uses alloc sync: Selector<T>{_ready=par.shared(sync.chan<byte>(1))}
@@ -105,36 +105,57 @@ selector<T>() Selector<T> uses alloc sync: Selector<T>{_ready=par.shared(sync.ch
 Selector<T>.add(capacity uint) Sender<T> uses alloc sync:
  q=par.shared(sync.chan<T>(capacity))
  _inputs.push(q.clone())
+ _end=_inputs.len
  Sender<T>{_end=par.shared(_End<T>{queue=q ready=_ready.clone()})}
 
-Selector<T>._scan(live *bool) ?Selected<T> uses sync:
- n=_inputs.len
- i=_next
- for scan..n:
-  if i==n: i=0
-  // Check shutdown first. A final send between these reads must still be observed.
+Selector<T>._scan() ?Selected<T> uses sync:
+ n=_end
+ start=_next
+ if start>=n:
+  start=_first
+  if start==n: return none
+ q0=_inputs[start].as_ref()
+ if _next<n||q0.len_approx()!=0:
+  if value=q0.try_recv():
+   _next=start+1
+   return Selected<T>{index=start =value}
+ // No further send can extend a closed queue. Check its length after closure.
+ while _first<n:
+  front=_inputs[_first].as_ref()
+  if !front.is_closed()||front.len_approx()!=0: break
+  _first++
+ while n>_first+1:
+  back=_inputs[n-1].as_ref()
+  if !back.is_closed()||back.len_approx()!=0: break
+  n--
+ _end=n
+ // Keep the old cursor when the tail drains. An appended channel can be next.
+ if _next==0: _next=_inputs.len
+ elif _next<_first: _next=_first
+ i=_first
+ left=n-_first
+ if start>=_first&&start<n:
+  i=start+1
+  left--
+ for _..left:
+  if i==n: i=_first
   q=_inputs[i].as_ref()
-  if !*live&&!q.is_closed(): *live=true
-  // Only this selector receives. A positive length can include an unfinished send.
-  if scan==0||q.len_approx()!=0:
+  if q.len_approx()!=0:
    if value=q.try_recv():
     _next=i+1
     return Selected<T>{index=i =value}
   i++
- _next=i
  none
 
 /// Try each input once, starting after the last value returned. Return none if none is ready.
 Selector<T>.try_recv() ?Selected<T> uses sync:
- live=true // Nonblocking receive does not need a shutdown check.
- _scan(&live)
+ _scan()
 
 /// Wait for the next ready input in round-robin order. Return none if every input is closed and drained or the group has no inputs.
 Selector<T>.recv() ?Selected<T> uses sync:
  while true:
-  live=false
-  if item=_scan(&live): return item
-  if !live: return none
+  if item=_scan(): return item
+  if _first==_end: return none
   // One pending signal covers every send and shutdown before the next scan.
   // A signal between scanning and waiting stays queued.
   _=_ready.as_ref().recv()
@@ -145,24 +166,26 @@ Selector<T>.recv() ?Selected<T> uses sync:
 /// Checks cancellation before each scan. A value already taken during cancellation is returned.
 Selector<T>.recv_cancel(ctx const *context.Context) ?Selected<T>!canceled uses alloc sync:
  !ctx.is_canceled() else canceled
- live=false
- if item=_scan(&live): return item
- if !live: return none
+ if item=_scan(): return item
+ if _first==_end: return none
  use watch=context.watch_cancel(ctx,&_ready)
  // A channel change since the first scan leaves a token in the queue.
  !ctx.is_canceled() else canceled
  while true:
   _=_ready.as_ref().recv()
   !ctx.is_canceled() else canceled
-  live=false
-  if item=_scan(&live): return item
-  if !live: return none
+  if item=_scan(): return item
+  if _first==_end: return none
  none
 
 /// Close the group's receivers and wake blocked senders.
 Selector<T>.close() uses alloc sync:
  for i.._inputs.len: _shutdown(_inputs[i].as_ref())
- _inputs.close();_ready.close()
+ _inputs.close()
+ _ready.close()
+ _first=0
+ _end=0
+ _next=0
 
 test "the last sender leaves queued owners for the receiver and a failed send drops immediately":
  value=par.shared(sync.atomic(0))
@@ -240,6 +263,24 @@ test "selector rotates across ready queues and drains after all senders leave":
   item=(if i%2==0: set.try_recv() else: set.recv()) else trap()
   assert(item.index==i%2&&item.value==i/2+10*(i%2))
  if item=set.recv(): trap()
+
+test "a new channel keeps its turn after both ends drain":
+ use group=selector<uint>()
+ first=group.add(1)
+ middle=group.add(1)
+ last=group.add(1)
+ first.close()
+ last.close()
+ assert(group.try_recv()==none&&group.try_recv()==none)
+ assert(group._first==1&&group._end==2)
+ extra=group.add(2)
+ assert(middle.send(41)&&extra.send(42)&&extra.send(43))
+ middle.close()
+ extra.close()
+ for v in [42,41,43]:
+  item=group.recv() else trap()
+  assert(item.index==(if v==41: 1 else: 3)&&item.value==v)
+ assert(group.recv()==none&&group._first==group._end)
 
 _wait_for_selector(tx const *Sender<uint>,head uint) bool uses io sync:
  if ready=tx._end.as_ref().ready: return _wait_for_ready(ready.as_ref(),head,true)
