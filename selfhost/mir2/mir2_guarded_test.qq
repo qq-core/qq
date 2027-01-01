@@ -1,0 +1,118 @@
+import ir.*
+import types: U64,BOOL
+import verify
+import signatures
+import mir2_scalar
+import mir2_opt_test: run
+
+struct Shape:
+ stride,mask,mode uint
+ reverse,minus,different,fixed,reset,seeded bool
+
+// The header carries [sum, count, word]. All four edges to and
+// through the guard shuffle the columns.
+Shape.build() Mir uses alloc:
+ m=Mir{result=U64}
+ first=m.start([U64,U64,U64])
+ if mode==0: _=m.call(1,U64,[1,2,0],SourceLoc{line=15 col=2})
+ seed=if mode==0&&(fixed||seeded): 2 else: m.add(Inst{op=LIT ty=U64})
+ e=m.edge(1,[seed,0,1])
+ m.finish(first,Term{kind=JUMP yes=e})
+ h=m.code.len
+ head=m.start([U64,U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ keep=m.add(Inst{op=NE ty=BOOL x=h+1 y=zero})
+ step=m.edge(2,[h+2,h,h+1])
+ leave=if mode>=8: m.edge(5,[h+2,h]) else: m.edge(5,[h])
+ m.finish(head,Term{kind=BRANCH value=keep yes=step no=leave})
+ g=m.code.len
+ branch=m.start([U64,U64,U64])
+ key=m.add(Inst{op=LIT ty=U64 x=mask})
+ bits=m.add(Inst{op=BIT_AND ty=U64 x=g y=key})
+ key_value=m.add(Inst{op=LIT ty=U64 x=if mask==1: 1 else: 2})
+ pred=m.add(Inst{op=if different: NE else: EQ ty=BOOL x=bits y=key_value})
+ arm=m.edge(3,[g+2,g,g+1])
+ count=if reset: m.add(Inst{op=LIT ty=U64 x=1}) else: g+2
+ skip=m.edge(4,[if mode==1: g+1 else: g,count,if mode==2: g else: g+1])
+ m.finish(branch,Term{kind=BRANCH value=pred yes=arm no=skip})
+ j=m.code.len
+ change=m.start([U64,U64,U64])
+ if mode==3: _=m.call(1,U64,[j,j+1,j+2],SourceLoc{line=32 col=1})
+ if mode==4: _=m.add(Inst{op=REM ty=U64 x=j+1 y=j+2 loc=SourceLoc{line=33 col=2}})
+ arg=if fixed: m.add(Inst{op=LIT ty=U64 x=17}) elif mode==5: j else: j+1
+ next=m.add(Inst{op=if minus: SUB else: ADD ty=U64 x=if mode==7: j else: j+2 y=arg})
+ to=m.edge(4,[if mode==6: j+2 else: j+1,j,next])
+ m.finish(change,Term{kind=JUMP yes=to})
+ k=m.code.len
+ latch=m.start([U64,U64,U64])
+ d=m.add(Inst{op=LIT ty=U64 x=stride})
+ value=m.add(Inst{op=if reverse: SUB else: ADD ty=U64 x=k y=d})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ n=m.add(Inst{op=SUB ty=U64 x=k+1 y=one})
+ back=m.edge(1,[k+2,n,value])
+ m.finish(latch,Term{kind=JUMP yes=back})
+ r=m.code.len
+ if mode>=8:
+  last=m.start([U64,U64])
+  if mode==8: _=m.call(1,U64,[r,r+1,r],SourceLoc{line=49 col=4})
+  if mode==9:
+   result=m.add(Inst{op=ADD ty=U64 x=r y=r+1})
+   m.finish(last,Term{kind=RET value=result})
+  else: m.finish(last,Term{kind=RET value=if mode==10: r else: r+1})
+  return m
+ end=m.start([U64])
+ m.finish(end,Term{kind=RET value=r})
+ m
+
+Shape.compare(ok bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64],U64)
+ table.define(1,[U64,U64,U64],U64)
+ use m=build()
+ use out=Mir{}
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_scalar.rewrite(&m,&table,0,none,&out))
+ if mode==4:
+  fault=run(&m,[1,3,0])
+  assert(fault.trap==TRAP_DIV_ZERO&&fault.line==33)
+  if out.blocks.len!=0: assert(run(&out,[1,3,0])==fault)
+ if out.blocks.len==0:
+  assert(!ok)
+  return
+ assert(verify.check_body(&out,&table,0)==none)
+ assert((out.blocks.len<=3)==ok)
+ if ok&&mode==0&&!different&&!fixed:
+  // A full cycle sums to zero. The largest count omits its last word.
+  last=if reverse: 3+stride else: 3-stride
+  assert(run(&out,[~0,3,0]).value==if minus: last else: 0-last)
+ for n in [0,1,2,7]:
+  for current in [3,6,~5]:
+   a=[n,current,(1<<63)+n-current]
+   assert(run(&m,a[..])==run(&out,a[..]))
+
+test "guarded sums preserve zero trips, wrapped strides and entry calls":
+ for stride in [2,8,1<<63,~7]:
+  for different in [false,true]:
+   for reverse in [false,true]:
+    for minus in [false,true]:
+     for fixed in [false,true]:
+      s=Shape{=stride =different =reverse =minus =fixed mask=if stride==2: 1 else: 6}
+      s.compare(true)
+
+test "a separate seed and an observed endpoint stay in the loop":
+ for mode in 8..12:
+  s=Shape{stride=24 mask=6 =mode}
+  s.compare(mode==11)
+ given=Shape{stride=24 mask=6 seeded=true}
+ given.compare(false)
+
+test "a carry reaches the guard and conditional effects cannot disappear":
+ for mode in 1..8:
+  s=Shape{stride=8 mask=6 =mode}
+  s.compare(false)
+ reset=Shape{stride=8 mask=6 reset=true}
+ reset.compare(false)
+ // Adding four to six changes bit three although the stride lacks it.
+ for stride in [4,24]:
+  s=Shape{=stride mask=10}
+  s.compare(false)

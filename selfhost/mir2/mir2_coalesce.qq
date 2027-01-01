@@ -283,11 +283,33 @@ _mismatch(m const *Mir,p const *Plan) bool:
     if src.kind==dst.kind&&src.index!=dst.index: return true
  false
 
+// A difference feeding the returned product can keep its left
+// register. Its final read is the next instruction, before that
+// instruction writes a result. No edge transfer changes.
+_operand(m const *Mir,p *Plan,b const *Block,life const []Lifetime,result Home):
+ if b.end<b.first+b.params+2||b.term.value!=b.end-1: return
+ id=b.end-2
+ v=m.code[id]
+ if v.op!=SUB||life[v.x].last!=id: return
+ product=m.code[id+1]
+ if product.op!=MUL||product.x!=id&&product.y!=id: return
+ src=p.assignments[id].initial
+ if src.kind!=.gp||src==result||src!=p.home_at(v.y,id): return
+ left=p.home_at(v.x,id)
+ if left.kind==.gp: p.assignments[id].initial=left
+
 /// Rename whole blocks before the allocator replays the final plan. Pin
 /// ABI arguments, implicit results and live call crossings.
 /// Then adjust smaller groups of interfering values, including self-edges.
 pkg align(m const *Mir,p *Plan,life const []Lifetime,groups []uint,file const *RegisterFile,result Home) uses alloc:
- if m.blocks.len<2||m.args.len==0: return
+ if m.blocks.len>1&&m.args.len!=0: _edges(m,p,life,groups,file,result)
+ // The edge permutation can put a right input in the result register.
+ // Decide whether to reuse the left input only on these final homes.
+ if result.kind==.gp:
+  for i..m.blocks.len:
+   if m.blocks[i].term.kind==RET: _operand(m,p,&m.blocks[i],life,result)
+
+_edges(m const *Mir,p *Plan,life const []Lifetime,groups []uint,file const *RegisterFile,result Home) uses alloc:
  edges=0
  needed=false
  for i..m.blocks.len:

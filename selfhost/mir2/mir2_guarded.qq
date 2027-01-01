@@ -1,0 +1,167 @@
+/// Sum a guarded arithmetic progression when the tested bits cannot
+/// change. All updates use full unsigned words, including the last step.
+import ir.*
+import types: U64
+import mir2_accumulate: incoming,parameter
+import mir2_rewrite: writer
+
+struct Series:
+ count,current,sum,stride uint
+ update Inst
+
+// A parameter at the latch has two sources. Follow both in the
+// header's numbering, accounting for permutations on either edge.
+_path(m const *Mir,id uint,taken bool) uint:
+ join=m.blocks[4]
+ arm=m.blocks[3]
+ guard=m.blocks[2]
+ head=m.blocks[1]
+ if !parameter(m,join,id): return ~0
+ arg=if taken:
+  incoming(m,&arm,&guard,incoming(m,&join,&arm,id))
+ else: m.args[guard.term.no.first+(id-join.first)]
+ incoming(m,&guard,&head,arg)
+
+_same(m const *Mir,id,value uint) bool:
+ _path(m,id,false)==value&&_path(m,id,true)==value
+
+// Each skipped instruction must be total even if it has no readers.
+_pure(m const *Mir,b Block) bool:
+ for id in b.first+b.params..b.end:
+  if !(m.code[id].op in LIT,ADD,SUB,BIT_AND,EQ,NE,GT): return false
+ true
+
+_candidate(m const *Mir) bool:
+ if m.blocks.len!=6: return false
+ h=m.blocks[1].term
+ t=m.blocks[2].term
+ a=m.blocks[3].term
+ b=m.blocks[4].term
+ m.blocks[0].term.kind==JUMP&&m.blocks[0].term.yes.target==1&&
+  h.kind==BRANCH&&h.yes.target==2&&h.no.target==5&&
+  t.kind==BRANCH&&t.yes.target==3&&t.no.target==4&&
+  a.kind==JUMP&&a.yes.target==4&&b.kind==JUMP&&b.yes.target==1&&
+  m.blocks[5].term.kind==RET
+
+_match(m const *Mir) ?Series:
+ if !_candidate(m): return none
+ for b in m.blocks[1..5]:
+  if !_pure(m,b): return none
+ head=m.blocks[1]
+ guard=m.blocks[2]
+ arm=m.blocks[3]
+ join=m.blocks[4]
+ check=m.code[head.term.value]
+ if !(check.op in NE,GT)||m.code[check.y].op!=LIT||m.code[check.y].x!=0: return none
+ count=check.x
+ if !parameter(m,head,count)||m.code[count].ty!=U64: return none
+ test_id=m.code[guard.term.value]
+ if !(test_id.op in EQ,NE)||m.code[test_id.y].op!=LIT: return none
+ bits=m.code[test_id.x]
+ if bits.op!=BIT_AND||bits.ty!=U64||m.code[bits.y].op!=LIT: return none
+ current=incoming(m,&guard,&head,bits.x)
+ if current==count||!parameter(m,head,current): return none
+ next=m.code[incoming(m,&head,&join,count)]
+ if next.op!=SUB||m.code[next.y].op!=LIT||m.code[next.y].x!=1||!_same(m,next.x,count): return none
+ step=m.code[incoming(m,&head,&join,current)]
+ if !(step.op in ADD,SUB)||m.code[step.y].op!=LIT||!_same(m,step.x,current): return none
+ stride=m.code[step.y].x
+ mask=m.code[bits.y].x
+ // The low set bit of the stride is the first bit that can change.
+ // Testing just the stride's set bits would overlook carries.
+ if mask==0||mask>=(stride&(0-stride)): return none
+ if step.op==SUB: stride=0-stride
+ sum=~(0 as uint)
+ update=Inst{}
+ for id in head.first..head.first+head.params:
+  if id==count||id==current: continue
+  back=incoming(m,&head,&join,id)
+  if _path(m,back,false)!=id: return none
+  if _path(m,back,true)==id: continue
+  if sum!=~0||m.code[id].ty!=U64: return none
+  sum=id
+  delta=incoming(m,&join,&arm,back)
+  update=m.code[delta]
+  if !(update.op in ADD,SUB): return none
+  x=incoming(m,&arm,&guard,update.x)
+  if incoming(m,&guard,&head,x)!=sum: return none
+  if m.code[update.y].op!=LIT:
+   y=incoming(m,&arm,&guard,update.y)
+   if incoming(m,&guard,&head,y)!=current: return none
+ if sum==~0: return none
+ Series{=count =current =sum =stride =update}
+
+// Only the final accumulator is observable.
+Series.direct(m const *Mir) bool:
+ head=m.blocks[1]
+ end=m.blocks[5]
+ end.end==end.first+end.params&&m.args[head.term.no.first+(end.term.value-end.first)]==sum
+
+_scale(out *Mir,value,k uint,loc SourceLoc) uint uses alloc:
+ if k==1: return value
+ factor=out.add(Inst{op=LIT ty=U64 x=k =loc})
+ out.add(Inst{op=MUL ty=U64 x=value y=factor =loc})
+
+// For signed half step h, the n terms sum to n*(x+(n-1)*h).
+// Halve the stride before multiplying. A wrapped product can no
+// longer be divided by two without losing a high bit.
+Series.term(m const *Mir,out *Mir,n,x uint) uint uses alloc:
+ v=m.code[update.y]
+ if v.op==LIT:
+  k=if update.op==ADD: v.x else: 0-v.x
+  return _scale(out,n,k,update.loc)
+ loc=update.loc
+ bias=out.add(Inst{op=LIT ty=U64 x=~(0 as uint) =loc})
+ prior=out.add(Inst{op=ADD ty=U64 x=n y=bias =loc})
+ h=((stride as int)>>1) as uint
+ if update.op==SUB: h=0-h
+ half=_scale(out,prior,h,loc)
+ mid=out.add(Inst{op=update.op ty=U64 x=half y=x =loc})
+ out.add(Inst{op=MUL ty=U64 x=n y=mid =loc})
+
+pkg shorten(m const *Mir,out *Mir) bool uses alloc:
+ p=_match(m) else: return false
+ if !p.direct(m): return false
+ entry=m.blocks[0]
+ head=m.blocks[1]
+ initial=incoming(m,&head,&entry,p.sum)
+ // A separate seed can extend both paths past the size of the loop.
+ // Keep it only for a single scaled count added to the accumulator.
+ if m.code[p.update.y].op!=LIT&&(m.code[initial].op!=LIT||m.code[initial].x!=0): return false
+ use w=writer(m,out)
+ block=out.start([])
+ for id in entry.first..entry.first+entry.params: w.ids[id]=out.add(m.code[id])
+ out.blocks[block].params=entry.params
+ for id in entry.first+entry.params..entry.end:
+  value=w.emit(m,out,m.code[id])
+  w.ids[id]=value
+ x=w.ids[incoming(m,&head,&entry,p.current)]
+ n=w.ids[incoming(m,&head,&entry,p.count)]
+ seed=w.ids[initial]
+ // The product is zero for an empty loop.
+ guard=m.blocks[2].term
+ test_id=m.code[guard.value]
+ bits=m.code[test_id.x]
+ bits.x=x
+ bits.y=out.add(m.code[bits.y])
+ test_id.x=out.add(bits)
+ value=m.code[test_id.y]
+ // A single tested bit can use a zero comparison in either direction.
+ if value.x==out.code[bits.y].x&&popcnt(value.x)==1:
+  test_id.op=if test_id.op==EQ: NE else: EQ
+  value.x=0
+ test_id.y=out.add(value)
+ pred=out.add(test_id)
+ take=out.edge(1,[n,x,seed])
+ skip=out.edge(2,[seed])
+ out.finish(block,Term{kind=BRANCH value=pred yes=take no=skip loc=guard.loc})
+ loc=m.blocks[5].term.loc
+ first=out.code.len
+ arm=out.start([U64,U64,U64])
+ term=p.term(m,out,first,first+1)
+ result=out.add(Inst{op=ADD ty=U64 x=first+2 y=term loc=p.update.loc})
+ out.finish(arm,Term{kind=RET value=result =loc})
+ first=out.code.len
+ other=out.start([U64])
+ out.finish(other,Term{kind=RET value=first =loc})
+ true

@@ -1,0 +1,46 @@
+import ir.*
+import types: U64
+import regalloc: Bank,RegisterFile,Home,scalar_homes
+import signatures
+import verify
+
+// The lower register holds the right input. A difference that
+// overwrites it needs another instruction on a two-address machine.
+test "a difference can keep its left input until the final product":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ file=RegisterFile{gp=Bank{regs=15}}
+ for keep in [false,true]:
+  for flip in [false,true]:
+   use m=Mir{result=U64}
+   b=m.start([U64,U64,U64])
+   d=m.add(Inst{op=SUB ty=U64 x=2 y=1})
+   k=if keep: 2 else: 0
+   product=m.add(Inst{op=MUL ty=U64 x=if flip: k else: d y=if flip: d else: k})
+   m.finish(b,Term{kind=RET value=product})
+   assert(verify.check_body(&m,&table,0)==none)
+   result=Home{kind=.gp index=3}
+   use p=scalar_homes(&m,file,result=result) else: trap()
+   assert(p.valid(&m,file))
+   assert((p.home_at(d,d)==p.home_at(2,d))!=keep)
+   // A difference already in the result register should stay there.
+   if keep: continue
+   result.index=1
+   use tied=scalar_homes(&m,file,result=result) else: trap()
+   assert(tied.valid(&m,file))
+   assert(tied.home_at(d,d)==result)
+
+ // After the edge permutation the lower input occupies the result.
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ edge=m.edge(1,[2,0,1])
+ m.finish(entry,Term{kind=JUMP yes=edge})
+ end=m.start([U64,U64,U64])
+ diff=m.add(Inst{op=SUB ty=U64 x=4 y=3})
+ product=m.add(Inst{op=MUL ty=U64 x=diff y=5})
+ m.finish(end,Term{kind=RET value=product})
+ assert(verify.check_body(&m,&table,0)==none)
+ dst=Home{kind=.gp index=2}
+ use aligned=scalar_homes(&m,file,result=dst) else: trap()
+ assert(aligned.valid(&m,file))
+ assert(aligned.home_at(3,diff)==dst&&aligned.home_at(diff,diff)==dst)

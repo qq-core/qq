@@ -6,6 +6,7 @@ import verify
 import storage: Storage
 import mir2_flow
 import mir2_thread
+import mir2_guarded
 import mir2_reassociate
 import mir2_licm
 import mir2_reduce: Phase
@@ -170,7 +171,7 @@ _offsets(m *Mir):
 _finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out *Mir) bool uses alloc:
  use reduced=Mir{}
- if mir2_reduce.shorten(m,g,&reduced):
+ if mir2_guarded.shorten(m,&reduced)||mir2_reduce.shorten(m,g,&reduced):
   if verify.check_body(&reduced,table,fid,layouts)!=none: return false
  else:
   if !_prune(m,g,table,fid,layouts,out,&reduced): return false
