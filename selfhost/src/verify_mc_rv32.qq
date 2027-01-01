@@ -380,6 +380,8 @@ _verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>,inputs ?*RvInputs=none
    bits&=bits-1
  pending.push(0)
  use required=vec.new<uint>()
+ recursive=0
+ failure=McVerifyRes{}
  for pass..2:
   count=0
   for j..pending.len:
@@ -395,13 +397,13 @@ _verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>,inputs ?*RvInputs=none
    if !res.ok:
     required.len=before
     if pass!=0:
-     // All other entries must have passed without borrowing this proof.
-     if pending.len==1&&required.len==0&&run.recursive&&!run.exhausted&&entry!=0&&inputs==none:
-      // Prove only local frame effects. Never publish the assumption to callers.
-      check=RvRun{local=true induction=true}
-      initial=_initial(entry)
-      proof=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&check,seed=&initial)
-      if proof.ok&&check.local&&check.used&&!check.exhausted: continue
+     // A self-call can be independent of a sibling waiting for argument ranges.
+     if recursive==0&&run.recursive&&!run.exhausted&&entry!=0:
+      recursive=entry
+      failure=res
+      continue
+     // Preserve the first diagnostic if a later retry also fails.
+     if recursive!=0: res=failure
      if entry==0||(inputs==none&&!run.needs_inputs): return res
      callee=RvInputs{}
      facts=RvInputs{entry=entry}
@@ -431,6 +433,13 @@ _verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>,inputs ?*RvInputs=none
     if current.known==0: return McVerifyRes{}
    else: return McVerifyRes{}
   else: break
+ if recursive!=0:
+  // Prove the remaining entry in isolation. Never publish its assumption to callers.
+  if required.len!=0: return failure
+  check=RvRun{local=true induction=true}
+  initial=_initial(recursive)
+  proof=_check_function(p,n,recursive,is_fn,join,&own,&wl,&cache,&check,seed=&initial)
+  if !proof.ok||!check.local||!check.used||check.exhausted: return failure
  if required.len!=0:
   // An isolated function starts without the caller's callback addresses.
   // Replay every call from reset without local summaries. Require the

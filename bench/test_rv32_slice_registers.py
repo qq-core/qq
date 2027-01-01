@@ -102,6 +102,8 @@ CASES = (
     ("two caller ranges", "_pair(1,2)+_pair(3,0)", 84),
     ("forwarded caller range", "_pair(0,1)+_forward(3)", 84),
     ("named indexed arguments", "_named(0,2)+_named(2,0)", 42),
+    ("recursive and indexed calls", "_pair(1,2)+((_lookup(6)??0) as word)", 82),
+    ("recursive and forwarded calls", "((_lookup(6)??0) as word)+_pair(0,1)+_forward(3)", 124),
     ("recursive optional value", "((_lookup(6)??0)+(_lookup(-1)??(a[1] as int))) as word", 42),
 )
 
