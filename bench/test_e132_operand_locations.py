@@ -202,6 +202,51 @@ CUTOVER_CALLS = {
 }
 
 
+def check_receiver_owner(driver, directory):
+    from test_diag_display_columns import run
+    record = "struct Row: n uint\n"
+    global_write = "mut G uint=0\n" + record
+    with_default = record + "Row.put(a *uint,k uint=3): *a=k\nf():\n r=Row{4}\n"
+    rows = record + "struct Box: row Row\nstep(p *uint) uint { *p=1; 0 }\nRow.put"
+    indexed = "\nf():\n rows=[Box{Row{4}}]\n"
+    variable = with_default.replace("f():", "f(k uint):")
+    pair = record + "Row.put(a,b *uint): *a=*b\nf():\n r=Row{4}\n x=4\n"
+    for source, line, owner in (
+        (with_default + " r.put(&r.n,3)\n", 5, 4),
+        (with_default + " r.put(&r.n)\n", 5, 4),
+        (with_default + " r.put(k=3,a=&r.n)\n", 5, 4),
+        (variable + " r.put(&r.n,k)\n", 5, 4),
+        (variable + " r.put(k=k,a=&r.n)\n", 5, 4),
+        (with_default.replace("k uint=3", "k uint=1+2") + " r.put(&r.n)\n", 5, 4),
+        (rows + "(a *uint): *a=n" + indexed + " x=0\n rows[step(&x)].row.put(&x)\n", 8, None),
+        (rows + "(v uint): n=v" + indexed + " rows[0].row.put(step(&rows[0].row.n))\n", 7, 6),
+        (record + "struct Holder: row Row,cells [1]uint\nstep(p *uint) uint { *p=1; 0 }\n"
+         "Row.put(a,b uint): n=a+b\nf():\n h=Holder{Row{4},[0]}\n h.row.put(h.cells[0],step(&h.cells[0]))\n", 7, None),
+        (pair + " r.put(&r.n,&x)\n", 6, 4),
+        (pair + " r.put(&x,&r.n)\n", 6, 4),
+        (pair + " r.put(&x,&x)\n", 6, None),
+        (record + "mut G Row=Row{1}\nRow.put(a,b *uint): *a=*b\nf() uses state:\n x=4\n G.put(&x,&x)\n", 6, None),
+        (global_write + "Row.write(a const *uint) uses state: G=*a\nf() uses state:\n r=Row{4}\n r.write(&G)\n",
+         6, None),
+        (global_write + "Row.write(a const *uint,k uint) uses state: G=*a+k\nf() uses state:\n"
+         " r=Row{4}\n r.write(&G,3)\n", 6, None),
+        ("struct Ptr: p *uint\nPtr.put(a,b *uint): *a=*b\nf():\n x=4\n y=4\n p=Ptr{&y}\n p.put(&x,&x)\n", 7, None),
+        (record + "Row.put(a,b,c,d *uint) { *a=*b; *c=*d }\nf():\n r=Row{4}\n x=4\n y=5\n r.put(&x,&x,&y,&y)\n",
+         7, None),
+        (RECEIVER + " b.push(b.as_str())\n", 4, 3),
+    ):
+        name = "receiver.qq"
+        (directory / name).write_text(source, encoding="utf-8")
+        check = run(driver, directory, name, "--safety-cfg-cutover", "--json")
+        report = json.loads(check.stdout)
+        row, = report["errors"]
+        expected = [{"kind": "conflict_op", "file": name, "line": line, "col": 2}]
+        if owner:
+            expected.insert(0, {"kind": "owner_created", "file": name, "line": owner, "col": 2})
+        if row["code"] != "E132" or row["timeline"] != expected or report["safety_cfg_cutover"]["legacy_safety_runs"]:
+            raise AssertionError((source, row, expected))
+
+
 def check(driver, directory, case):
     filename = "main.qq"
     (directory / filename).write_text(case.source, encoding="utf-8")
@@ -284,6 +329,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-e132-", dir=Path.cwd()) as temp:
         folder = Path(temp)
         for driver in (args.qqc.resolve(), args.qq.resolve()):
+            check_receiver_owner(driver, folder)
             for case in CASES:
                 check(driver, folder, case)
     print(f"PASS {len(CASES)} E132 location and repair cases in both compilers")

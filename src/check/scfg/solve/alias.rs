@@ -39,10 +39,10 @@ struct Checks<'a> {
 
 fn conflicts(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, vals: &[AliasPlace], checks: Checks<'_>,
-) -> bool {
+) -> Option<bool> {
     let Checks { dynamic, overlap_copy, guarded, .. } = checks;
     let mut verified = None;
-    vals.iter().enumerate().any(|(i, a)| vals.iter().skip(i + 1).any(|b| {
+    vals.iter().enumerate().find_map(|(i, a)| vals.iter().skip(i + 1).any(|b| {
         // A direct implicit receiver has no expression. It still conflicts with a nested write.
         let direct_copy_pair = overlap_copy && a.group == 0 && b.group == 1 && a.expr.is_some() && b.expr.is_some();
         a.group != b.group && (a.mutable || b.mutable)
@@ -54,7 +54,7 @@ fn conflicts(
             && !(a.slot_address && b.slot_address && distinct_slots(c, cfg, st, a, b))
             && !dynamic.is_some_and(|allow| split::disjoint_exprs(c, cfg, st, a.expr, b.expr, allow))
             && !checks.read.is_some_and(|call| table::read_pair(c, cfg, facts, call, a, b, &mut verified))
-    }))
+    }).then_some(a.group == 0 && (a.direct || a.expr.is_some())))
 }
 
 fn call_sig(c: &Checked, callee: ExprId) -> Option<&crate::check::FnSig> {
@@ -188,7 +188,7 @@ pub(super) fn literal_alias(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, 
         let mutable = mutable_ref_ty(c, if field_ty != c.types.error { field_ty } else { ty });
         push_expr_borrows(c, cfg, st, group, value, mutable, &mut places, 0);
     }
-    conflicts(c, cfg, st, facts, &places, Checks::default())
+    conflicts(c, cfg, st, facts, &places, Checks::default()).is_some()
 }
 
 pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst: u32, rhs: ExprId) -> bool {
@@ -246,7 +246,8 @@ fn retained_input(c: &Checked, cfg: &Scfg, st: &State, owner: u64, key: u64) -> 
 }
 
 pub(super) fn check_alias(
-    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, op: ScfgOp, cs: super::super::summary::FnSummary,
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary,
+    (op, cs): (ScfgOp, super::super::summary::FnSummary), recv: &mut bool,
 ) -> bool {
     if op.origin_expr == SC_NO { return false; }
     let eid = ExprId(op.origin_expr);
@@ -308,7 +309,7 @@ pub(super) fn check_alias(
         let slot = sum.slot_facts(cs, pi + 1);
         let ty = c.ty_of(arg.expr);
         nested_mutations(c, cfg, st, sum, arg.expr, &mut nested, 0);
-        if nested.merge(&mut vals, group) { return true; }
+        if nested.merge(&mut vals, group) { *recv = overlap(nested.hit, place_key(cfg, op.place)); return true; }
         if i == 1 && total == 2 && contract && is_scalar_ty(c, ty)
             && reservation::stable_slot(c, cfg, st, sum, eid, &vals) { return false; }
         if matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) { group += 1; continue; }
@@ -445,17 +446,13 @@ pub(super) fn check_alias(
         && !implicit_self && op.place == SC_NO && matches!(resolved, Some(ExprRes::Fn(_))))
         .then_some((eid, sum));
     let checks = Checks { dynamic, overlap_copy, guarded, writes, returns, read, read_fields };
-    if !conflicts(c, cfg, st, facts, &vals, checks) { return false; }
+    // Only name the receiver when the reported pair involves it.
+    *recv = match conflicts(c, cfg, st, facts, &vals, checks) { Some(hit) => hit, None => return false };
     if total == 2 && (read_fields.is_some() && reservation::completed_scalar(c, cfg, st, facts, eid)
-        || contract && reservation::receiver::completed(c, cfg, st, facts, op, cs)) {
-        return false;
-    }
-    if contract && !st.saturated && total == 2 && table::inline_projection(c, facts, eid, cs, &vals) {
-        return false;
-    }
-    if op.place != SC_NO && nested.writes.is_empty() && text::disjoint(c, cfg, st, facts, sum, eid, &vals) {
-        return false;
-    }
+        || contract && reservation::receiver::completed(c, cfg, st, facts, op, cs)
+        || contract && !st.saturated && table::inline_projection(c, facts, eid, cs, &vals))
+        || op.place != SC_NO && nested.writes.is_empty() && text::disjoint(c, cfg, st, facts, sum, eid, &vals)
+    { return false; }
     !(total == 2 && args.len() == 2 && cs.mut_p == 2 && !returns && !cs.glob_all
         && vals.iter().all(|v| v.expr.is_some()) && proof::byte_windows(c, cfg, st, op))
 }

@@ -36,6 +36,7 @@ pub(super) struct Effects {
     pub(super) indexed: bool,
     reads: Vec<u64>,
     accesses: Vec<Access>,
+    pub(super) hit: u64,
     previous: usize,
     recorded: usize,
 }
@@ -76,10 +77,10 @@ impl Effects {
     pub(super) fn merge(&mut self, vals: &mut Vec<AliasPlace>, group: usize) -> bool {
         self.record(self.writes.len(), None);
         let (before, current) = self.accesses.split_at(self.previous);
-        if current.iter().any(|a| before.iter().any(|b| {
+        if let Some(b) = current.iter().find_map(|a| before.iter().find(|b| {
             a.write != b.write && overlap(a.key, b.key)
                 && !(a.key == b.key && a.slot.zip(b.slot).is_some_and(|(i, j)| i != j))
-        })) { return true; }
+        })) { self.hit = b.key; return true; }
         self.previous = self.accesses.len();
         self.recorded = 0;
         vals.extend(self.writes.drain(..).map(|k| AliasPlace::write(k, group)));

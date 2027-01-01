@@ -419,7 +419,7 @@ pkg dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
 // Indexed reads last only through operand evaluation. A copied scalar
 // carries no loan into the callee.
 struct _Access: key,slot uint,write,known bool
-pkg struct Evaluations: entries Vec<_Access>,previous,recorded uint
+pkg struct Evaluations: entries Vec<_Access>,previous,recorded,hit uint
 
 pkg Evaluations.close() uses alloc: entries.close()
 
@@ -445,6 +445,7 @@ pkg Evaluations.conflicts(keys const *Vec<uint>) bool uses alloc:
    b=entries[j]
    if a.write==b.write||!keys_overlap(a.key,b.key): continue
    if a.key==b.key&&a.known&&b.known&&a.slot!=b.slot: continue
+   hit=b.key
    return true
  previous=entries.len;recorded=0
  false

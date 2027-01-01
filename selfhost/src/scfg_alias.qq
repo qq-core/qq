@@ -146,7 +146,7 @@ _field_address(sm *Sema,id uint) bool:
  ex.kind==EK_ADDROF&&ex.a<sm.ctx.exprs.len&&sm.ctx.exprs[ex.a].kind!=EK_INDEX
 
 _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
- writes uint,returns bool,read,fields_call uint,sum const *ScfgSum,vals const *Vec<_Place>) bool uses alloc:
+ writes uint,returns bool,read,fields_call uint,sum const *ScfgSum,vals const *Vec<_Place>) ?bool uses alloc:
  fn_id=cfg.fn_id;verified=NO
  for i..vals.len:
   a=vals[i]
@@ -193,8 +193,8 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
     if overlap_copy&&a.group==0&&b.group==1: continue
    if a.slot&&b.slot&&scfg_alias_slot.distinct_slots(sm,cfg,st,a.expr,b.expr,a.key,b.key): continue
    if dynamic=proof {if _disjoint_slices(sm,fn_id,st,a.expr,b.expr,dynamic): continue}
-   return true
- false
+   return a.group==0&&(a.direct||a.expr!=NO)
+ none
 
 // A retained string can alias an operand that exposes its bytes.
 _byte_operand(sm *Sema,e Expr) bool:
@@ -246,7 +246,7 @@ _retained_input(sm *Sema,cfg const *Scfg,st const *ScfgState,owner,key uint) boo
  found
 
 check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
- op ScfgOp,cs ScfgFnSum) bool uses alloc:
+ op ScfgOp,cs ScfgFnSum,receiver *bool) bool uses alloc:
  eid=op.origin_expr
  if eid==NO||eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[eid]
@@ -254,8 +254,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  cei=sm.einfo[ex.a]
  if cei.rk==RK_BUILTIN&&(cei.r1 in BI_ASSERT,BI_TRAP,BI_EXIT,BI_COMPTIME_ERR,BI_LOAD,BI_VOLATILE_LOAD,BI_CAST):
   return false
- arg_s=op.aux;arg_n=op.target
- has_glob_mut=cs.glob_mut!=0
+ arg_s=op.aux;arg_n=op.target;has_glob_mut=cs.glob_mut!=0
  impl_self=cei.rk==RK_METHOD&&cei.r2==1&&op.place==NO
  total=arg_n+(if op.place!=NO||impl_self: 1 else: 0)+(if has_glob_mut: 1 else: 0)
  if total<2: return false
@@ -287,17 +286,17 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: _receiver_fields(sm,cfg,st,sm.tys[inner].a,eid,p,bytes_arg,&vals)
   elif cei.rk==RK_METHOD&&cei.r1<sm.fns.len: _receiver_fields(sm,cfg,st,sm.fns[cei.r1].recv,eid,p,bytes_arg,&vals)
   if r_is_ref&&!scfg_reach.retained_table(sm,cfg,st,op,recv_e,pk,true):
-   for di..st.deps.len:
-    d=st.deps[di]
+   for d in st.deps:
     if d.place==pk&&dep_physical(d)&&d.kind==1: vals.push(_Place{d.target,g,recv_e,rm,false,false})
-  if recv_e!=NO:
-   if nested.operand(sm,cfg,st,sum,recv_e,g,&vals): return true
+  if recv_e!=NO&&nested.operand(sm,cfg,st,sum,recv_e,g,&vals): return true
   g++
  for i..arg_n:
   if arg_s+i>=cfg.values.len||i>=ex.ival: break
   av=cfg.values[arg_s+i];ae=sm.ctx.cargs[ex.d+i].val
   at=if ae<sm.einfo.len: sm.einfo[ae].ty else: NO
-  if nested.operand(sm,cfg,st,sum,ae,g,&vals): return true
+  if nested.operand(sm,cfg,st,sum,ae,g,&vals):
+   *receiver=keys_overlap(nested.evals.hit,place_key(cfg,op.place))
+   return true
   if i==1&&total==2&&contract&&is_scalar_ty(sm,at)&&nested.writes.len==1&&vals.len>1:
    key=nested.writes[0];first=sm.ctx.cargs[ex.d].val;exact=true
    for j..vals.len-1 {v=vals[j];if v.group!=0||v.key!=key||v.expr!=first: exact=false}
@@ -392,7 +391,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    cell=scfg_alias_proof.indexed_receiver(sm,op)
    if cell<sm.einfo.len:
     owner=expr_place_key(sm,cfg.fn_id,cell)
-    if owner!=NO&&key_root_only(owner)==key_root_only(apk)&&(keys_overlap(owner,apk)||!contract||is_view_ty(sm,sm.einfo[cell].ty)): return true
+    if owner!=NO&&key_root_only(owner)==key_root_only(apk):
+     if keys_overlap(owner,apk)||!contract||is_view_ty(sm,sm.einfo[cell].ty): return true
   g++
  if has_glob_mut: for gi..63:
   if (cs.glob_mut & (1<<gi))!=0: vals.push(_Place{((SC_ROOT_GLOBAL as uint)<<56)|gi,g,NO,true,false,false})
@@ -407,15 +407,16 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  fields_call=NO
  if contract&&!st.saturated&&!returns&&!cs.glob_all&&!cs.is_arena&&op.place==NO&&!impl_self&&cei.rk==RK_FN:
   if (cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)==0: fields_call=eid
- if !_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,fields_call,sum,&vals): return false
+ hit=_has_conflict(sm,cfg,st,dynamic,overlap_copy,guarded,writes,returns,read,fields_call,sum,&vals) else return false
+ *receiver=hit
  if total==2:
   if fields_call!=NO&&scfg_reservation.completed_scalar(sm,cfg,st,ex): return false
   if contract&&scfg_reservation.completed_receiver(sm,cfg,st,op,cs): return false
- if contract&&!st.saturated&&total==2&&vals.len>1:
+ if contract&&!st.saturated&&total==2:
   l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
   for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
   if exact&&scfg_table.inline_projection(sm,eid,cs,l.key,r.key,l.write): return false
- if op.place!=NO&&nested.writes.len==0&&vals.len>1:
+ if op.place!=NO&&nested.writes.len==0:
   recv=vals[0]
   if recv.group==0&&recv.direct&&recv.write:
    arg,field=scfg_alias_text.source(sm,cfg,st,sum,eid,recv.expr,recv.key)
@@ -435,8 +436,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
 
 check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid uint) bool uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len: return false
- ex=sm.ctx.exprs[eid];is_st=ex.kind==EK_STRUCT
- n=if is_st: ex.c else: ex.b
+ ex=sm.ctx.exprs[eid];is_st=ex.kind==EK_STRUCT;n=if is_st: ex.c else: ex.b
  if n<2: return false
  use vals=vec.with_cap<_Place>(n*3)
  use nested=OperandEffects{indexed=true}
@@ -451,7 +451,7 @@ check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scf
   eff_t=if ft!=NO&&ft<sm.tys.len: ft else: et
   is_m=eff_t<sm.tys.len&&(((sm.tys[eff_t].kind in K_PTR,K_SLICE)&&!sm.tys[eff_t].flag)||sm.tys[eff_t].kind==K_BYTES)
   _push_expr_borrows(sm,cfg.fn_id,st,i,e,is_m,&vals,0)
- _has_conflict(sm,cfg,st,none,false,NO,0,false,NO,NO,sum,&vals)
+ _has_conflict(sm,cfg,st,none,false,NO,0,false,NO,NO,sum,&vals)!=none
 
 check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  dst_pid,rhs_eid uint) bool uses alloc:

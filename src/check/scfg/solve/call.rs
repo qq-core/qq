@@ -177,8 +177,10 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     let swap = cell.is_some_and(|(swap, _)| swap);
     let mut cs = body_summary(c, sum, op.origin_expr, cfg.function(c), st.trust != 0);
     capture::specialize(c, cfg, st, sum, op, &mut cs);
-    if emit_it && st.trust == 0 && !(shared && swap) && check_alias(c, cfg, st, facts, sum, op, cs) {
-        emit(out, diag(DIAG_ALIAS_MUT, cfg, if op.place != SC_NO { place_key(cfg, op.place) } else { 0 }, op.span, op.span, op.span));
+    let mut involved = true;
+    if emit_it && st.trust == 0 && !(shared && swap) && check_alias(c, cfg, st, facts, sum, (op, cs), &mut involved) {
+        let key = if involved && op.place != SC_NO { place_key(cfg, op.place) } else { 0 };
+        emit(out, diag(DIAG_ALIAS_MUT, cfg, key, op.span, op.span, op.span));
     }
     if emit_it && st.trust == 0 && super::send::shared_lock_callback_escapes(c, sum, op) {
         emit(out, diag(DIAG_VIEW_MUT, cfg, if op.place != SC_NO { place_key(cfg, op.place) } else { 0 }, op.span, op.span, op.span));
