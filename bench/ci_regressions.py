@@ -217,18 +217,20 @@ def main() -> int:
         # These suites exercise host compiler and linker selection.
         uncached = dict(settings, QQ_CLANG_CACHE="0")
 
-        # Leave room for another suite whenever the budget allows.
         slot_job = "check_core_slots"
-        slot_jobs = 2 if args.jobs >= 3 else 1
 
         def run(name, cmd):
             env = uncached if name in CLANG_SENSITIVE else settings
+            timeout = 120
             if name == "TMPDIR alias":
                 env = dict(env, TMPDIR=str(alias))
             elif name == slot_job:
                 env = dict(env, QQ_CORE_SLOT_JOBS=str(slot_jobs))
+                # One worker runs the same proofs in series. Keep the two-worker budget.
+                if slot_jobs == 1:
+                    timeout *= 2
             t0 = time.monotonic()
-            rc, out, err, expired = run_cmd(cmd, 120, ROOT, env)
+            rc, out, err, expired = run_cmd(cmd, timeout, ROOT, env)
             if expired or rc:
                 status = "timeout" if expired else f"exit {rc}"
                 raise ValueError(f"{status}\n{out}{err}")
@@ -366,15 +368,24 @@ def main() -> int:
 
             # Keep the queue outside the executor so shutdown only waits for active suites.
             active = {}
+            slot_jobs = 1
             while True:
+                # Affinity can shrink or grow after launch. Let active suites finish.
+                try:
+                    limit = min(args.jobs, len(os.sched_getaffinity(0)))
+                except (AttributeError, OSError):
+                    limit = args.jobs
                 while ready and (not args.max_failures or failures < args.max_failures):
                     reserved = slot_jobs - 1 if slot_job in active else 0
-                    if len(active) + reserved >= args.jobs:
+                    if len(active) + reserved >= limit:
                         break
                     # Another suite can finish while we report the previous results.
                     if args.max_failures and any(job.done() for job in active.values()):
                         break
                     name = ready.popleft()
+                    if name == slot_job:
+                        # Leave room for another suite whenever the budget allows.
+                        slot_jobs = 2 if limit >= 3 else 1
                     active[name] = pool.submit(tasks[name])
                 if not active:
                     break
