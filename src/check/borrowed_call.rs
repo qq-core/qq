@@ -21,20 +21,12 @@ impl Checker<'_> {
         errors.as_deref()?.closed_tags()
     }
 
-    pub(super) fn callback_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
-        let (Ty::Closure { params, ret, .. } | Ty::FnPtr { params, ret, .. }) = self.types.get(ty) else { unreachable!() };
-        let Some(tags) = self.callback_tags(ty) else { return false };
-        self.ty_mono_ok(*ret, d+1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d+1, budget))
-            && tags.iter().all(|tag| self.ty_mono_ok(tags.payload(tag).unwrap_or(self.types.void), d+1, budget))
-    }
-
     pub(super) fn borrowed_type(&mut self, sig: TyId, errors: Option<CallableErrors>, span: Span, report: bool) -> TyId {
         let Some(contract) = errors.filter(|e| e.closed_tags().is_some()) else {
             if report { self.diags.error("E116", span, INVALID_CONTRACT); }
             return self.types.error;
         };
-        let mut budget = super::callable_errors::TYPE_NODE_LIMIT - 1;
-        if !self.callable_contract_fits(sig, &contract, 1, &mut budget) {
+        if !self.callable_contract_fits(sig, &contract) {
             self.mono_error(span, report, "fallible callback type exceeds the type complexity limit");
             return self.types.error;
         }

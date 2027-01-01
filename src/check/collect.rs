@@ -241,24 +241,45 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
 }
 
 impl Checker<'_> {
+    const TYPE_NODE_LIMIT: u32 = 512;
+    const MAX_DEPTH: u32 = 64;
+
     pub(super) fn check_mono_limit(&mut self, args: &[TyId], span: Span, report: bool) -> bool {
-        const MAX_DEPTH: u32 = 64;
-        let mut budget = super::callable_errors::TYPE_NODE_LIMIT;
-        if self.mono_depth < MAX_DEPTH && !self.mono_full() && args.iter().all(|&a| self.ty_mono_ok(a, 0, &mut budget)) { return true; }
+        let mut budget = Self::TYPE_NODE_LIMIT;
+        if self.mono_depth < Self::MAX_DEPTH && !self.mono_full() && args.iter().all(|&a| self.ty_mono_ok(a, 0, &mut budget)) { return true; }
         self.emit_mono_limit(span, report);
         false
     }
 
-    pub(super) fn ty_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
-        if d >= 64 || *budget == 0 { return false; }
+    pub(super) fn callable_contract_fits(&self, sig: TyId, errors: &CallableErrors) -> bool {
+        let mut budget = Self::TYPE_NODE_LIMIT - 1;
+        self.contract_mono_ok(sig, errors, 1, &mut budget)
+    }
+
+    fn contract_mono_ok(&self, sig: TyId, errors: &CallableErrors, d: u32, budget: &mut u32) -> bool {
+        self.ty_mono_ok(sig, d, budget) && self.tags_mono_ok(errors.closed_tags(), d, budget)
+    }
+
+    fn tags_mono_ok(&self, tags: Option<&ErrSet>, d: u32, budget: &mut u32) -> bool {
+        tags.is_none_or(|set| set.tag_payloads().all(|ty| self.ty_mono_ok(ty.unwrap_or(self.types.void), d, budget)))
+    }
+
+    fn ty_mono_ok(&self, ty: TyId, d: u32, budget: &mut u32) -> bool {
+        if d >= Self::MAX_DEPTH || *budget == 0 { return false; }
         *budget -= 1;
         match self.types.get(ty) {
             Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } | Ty::Array { inner, .. } | Ty::Opt(inner) => self.ty_mono_ok(*inner, d + 1, budget),
-            Ty::Closure { errors: Some(_), .. } | Ty::FnPtr { errors: Some(_), .. } => self.callback_mono_ok(ty, d, budget),
-            Ty::FnPtr { params, ret, .. } | Ty::Closure { params, ret, .. } => self.ty_mono_ok(*ret, d + 1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d + 1, budget)),
+            Ty::FnPtr { params, ret, errors, .. } | Ty::Closure { params, ret, errors, .. } => {
+                let tags = errors.as_deref().and_then(CallableErrors::closed_tags);
+                if errors.is_some() && tags.is_none() { return false; }
+                self.ty_mono_ok(*ret, d + 1, budget) && params.iter().all(|&p| self.ty_mono_ok(p, d + 1, budget))
+                    && self.tags_mono_ok(tags, d + 1, budget)
+            }
             Ty::Struct(sid) => {
                 let si = &self.types.structs[sid.0 as usize];
-                if let Some(sig) = si.erased_signature && let Some(errors) = self.types.erased_errors(ty) { return self.callable_contract_fits(sig, errors, d + 1, budget); }
+                if let Some(sig) = si.erased_signature && let Some(errors) = self.types.erased_errors(ty) {
+                    return self.contract_mono_ok(sig, errors, d + 1, budget);
+                }
                 if si.name.starts_with("__tup$") { si.fields.iter().all(|f| self.ty_mono_ok(f.ty, d + 1, budget)) }
                 else { si.generic_origin.as_ref().is_none_or(|(_, _, a)| a.iter().all(|&x| self.ty_mono_ok(x, d + 1, budget))) }
             }

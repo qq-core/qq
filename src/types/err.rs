@@ -50,7 +50,10 @@ impl ErrSet {
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn has_payloads(&self) -> bool { self.payloads().next().is_some() }
     fn payloads(&self) -> impl Iterator<Item = TyId> + '_ {
-        self.0.values().filter_map(|(ty, _)| *ty)
+        self.tag_payloads().flatten()
+    }
+    pub(crate) fn tag_payloads(&self) -> impl Iterator<Item = Option<TyId>> + '_ {
+        self.0.values().map(|(ty, _)| *ty)
     }
     // Tags with the same layout may still be different types. Keep the first
     // occurrence of each concrete type in tag order for the internal call ABI.

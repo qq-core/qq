@@ -66,12 +66,9 @@ impl Checker<'_> {
             if report { self.diags.error("E116", span, "OwnedFn parameters must have a value type"); }
             return self.types.error;
         }
-        if let Some((_, errors)) = &key {
-            let mut budget = super::callable_errors::TYPE_NODE_LIMIT - 1;
-            if !self.callable_contract_fits(sig, errors, 1, &mut budget) {
-                self.mono_error(span, report, "fallible OwnedFn type exceeds the type complexity limit");
-                return self.types.error;
-            }
+        if let Some((_, errors)) = &key && !self.callable_contract_fits(sig, errors) {
+            self.mono_error(span, report, "fallible OwnedFn type exceeds the type complexity limit");
+            return self.types.error;
         }
         // Indirect call summaries group targets by function pointer type. Keep
         // different effect sets and zero-argument invokes distinct from cleanup.
