@@ -1,0 +1,39 @@
+/// Operations on the place sets and event histories of a control flow state.
+import ast.*
+import scfg_ir.*
+import scfg_state.*
+import std/vec
+
+pkg event_index(xs const *Vec<ScfgEvent>,key uint) uint:
+ for i..xs.len {if xs[i].place==key: return i}
+ NO
+
+pkg key_index(xs const *Vec<uint>,key uint) uint:
+ for i..xs.len {if xs[i]==key: return i}
+ NO
+
+pkg add_event(xs *Vec<ScfgEvent>,key uint,sp ScfgSpan,reported bool=false) bool uses alloc:
+ if key==NO||event_index(xs,key)!=NO: return false
+ xs.push(ScfgEvent{place=key span=sp reported=reported})
+ true
+
+pkg remove_event(xs *Vec<ScfgEvent>,key uint):
+ i=0
+ while i<xs.len:
+  if xs[i].place==key: _=xs.swap_remove(i)
+  else: i++
+
+pkg add_key(xs *Vec<uint>,key uint) uses alloc:
+ if key!=NO&&key_index(xs,key)==NO: xs.push(key)
+
+pkg remove_key(xs *Vec<uint>,key uint):
+ i=key_index(xs,key)
+ if i!=NO: _=xs.swap_remove(i)
+
+pkg intersect(xs *Vec<uint>,ys const *Vec<uint>) bool:
+ original=xs.len
+ i=0
+ while i<xs.len:
+  if key_index(ys,xs[i])==NO: _=xs.swap_remove(i)
+  else: i++
+ original!=xs.len

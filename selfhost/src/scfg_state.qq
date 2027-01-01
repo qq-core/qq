@@ -132,7 +132,14 @@ struct ScfgState:
  copied_fields Vec<uint>
 
 state_new() ScfgState uses alloc:
- ScfgState{moved=vec.new<ScfgEvent>() closed=vec.new<ScfgEvent>() vacant=vec.new<uint>() uninit_tracked=vec.new<uint>() uninit_init=vec.new<uint>() deps=vec.new<ScfgDep>() inval_spans=vec.new<ScfgEvent>() splits=vec.new<ScfgSplit>() split_pairs=vec.new<ScfgSplitPair>() addressed=vec.new<uint>() partial_closed=vec.new<ScfgPartialClose>() pc_steps=vec.new<uint>()}
+ ScfgState{
+  moved=vec.new<ScfgEvent>() closed=vec.new<ScfgEvent>()
+  vacant=vec.new<uint>() uninit_tracked=vec.new<uint>()
+  uninit_init=vec.new<uint>() deps=vec.new<ScfgDep>()
+  inval_spans=vec.new<ScfgEvent>() splits=vec.new<ScfgSplit>()
+  split_pairs=vec.new<ScfgSplitPair>() addressed=vec.new<uint>()
+  partial_closed=vec.new<ScfgPartialClose>() pc_steps=vec.new<uint>()
+ }
 
 ScfgState.close() uses alloc:
  moved.close(); closed.close(); vacant.close(); uninit_tracked.close(); uninit_init.close(); deps.close(); inval_spans.close()
@@ -153,52 +160,26 @@ ScfgState._copy_from(src const *ScfgState) uses alloc:
  for i..src.addressed.len { addressed.push(src.addressed[i]) }; for i..src.partial_closed.len { partial_closed.push(src.partial_closed[i]) }
  for i..src.pc_steps.len { pc_steps.push(src.pc_steps[i]) }
 
-_find_event(xs const *Vec<ScfgEvent>, key uint) uint:
- for i..xs.len { if xs[i].place==key: return i }
- NO
+import scfg_state_sets as sets
 
-_find_uint(xs const *Vec<uint>, key uint) uint:
- for i..xs.len { if xs[i]==key: return i }
- NO
-
-_add_event(xs *Vec<ScfgEvent>, key uint, sp ScfgSpan) bool uses alloc:
- if key==NO || _find_event(xs, key)!=NO: return false
- xs.push(ScfgEvent{place=key span=sp}); true
-
-_remove_event(xs *Vec<ScfgEvent>, key uint):
- i=0
- while i<xs.len:
-  if xs[i].place==key { last=xs.len-1; xs[i]=xs[last]; xs.truncate(last) }
-  else: i++
-ScfgState.find_moved(key uint) uint: _find_event(&moved, key)
-ScfgState.find_closed(key uint) uint: _find_event(&closed, key)
-ScfgState.find_inval(key uint) uint: _find_event(&inval_spans, key)
-ScfgState.mark_moved(key uint, sp ScfgSpan) uses alloc { _=_add_event(&moved, key, sp) }
+ScfgState.find_moved(key uint) uint: sets.event_index(&moved,key)
+ScfgState.find_closed(key uint) uint: sets.event_index(&closed,key)
+ScfgState.find_inval(key uint) uint: sets.event_index(&inval_spans,key)
+ScfgState.mark_moved(key uint,sp ScfgSpan) uses alloc {_=sets.add_event(&moved,key,sp)}
 ScfgState.mark_closed(key uint, sp ScfgSpan, reported bool=false) uses alloc:
- if _add_event(&closed, key, sp) && reported: closed[closed.len-1].reported=true
-ScfgState.is_vacant(key uint) bool: _find_uint(&vacant,key)!=NO
-ScfgState.vacate(key uint) uses alloc { if key!=NO && !is_vacant(key): vacant.push(key) }
+ _=sets.add_event(&closed,key,sp,reported)
+ScfgState.is_vacant(key uint) bool: sets.key_index(&vacant,key)!=NO
+ScfgState.vacate(key uint) uses alloc {sets.add_key(&vacant,key)}
 ScfgState.clear_moved_closed(key uint):
  if saturated_path(key): return
- if key_root_kind(key)==SC_ROOT_LOCAL&&key!=key_root_only(key): _remove_uint(&vacant,key_root_only(key))
- _remove_event(&moved,key);_remove_event(&closed,key);_remove_uint(&vacant,key)
-ScfgState.record_inval(key uint, sp ScfgSpan) uses alloc { if key!=NO && _find_event(&inval_spans, key)==NO: inval_spans.push(ScfgEvent{place=key span=sp}) }
-ScfgState.track_uninit(key uint) uses alloc { if key!=NO && _find_uint(&uninit_tracked, key)==NO: uninit_tracked.push(key) }
-ScfgState.is_uninit_tracked(key uint) bool: _find_uint(&uninit_tracked, key)!=NO
-ScfgState.is_uninit_ready(key uint) bool: _find_uint(&uninit_init, key)!=NO
-ScfgState.mark_uninit_write(key uint) uses alloc { if key==NO: return; track_uninit(key); if _find_uint(&uninit_init, key)==NO: uninit_init.push(key) }
-ScfgState.mark_uninit_take(key uint): _remove_uint(&uninit_init,key)
-
-_remove_uint(xs *Vec<uint>, key uint):
- i=_find_uint(xs,key)
- if i!=NO: _=xs.swap_remove(i)
-
-_intersect(xs *Vec<uint>, ys const *Vec<uint>) bool:
- original=xs.len; i=0
- while i<xs.len:
-  if _find_uint(ys,xs[i])==NO: _=xs.swap_remove(i)
-  else: i++
- original!=xs.len
+ if key_root_kind(key)==SC_ROOT_LOCAL&&key!=key_root_only(key): sets.remove_key(&vacant,key_root_only(key))
+ sets.remove_event(&moved,key);sets.remove_event(&closed,key);sets.remove_key(&vacant,key)
+ScfgState.record_inval(key uint,sp ScfgSpan) uses alloc {_=sets.add_event(&inval_spans,key,sp)}
+ScfgState.track_uninit(key uint) uses alloc {sets.add_key(&uninit_tracked,key)}
+ScfgState.is_uninit_tracked(key uint) bool: sets.key_index(&uninit_tracked,key)!=NO
+ScfgState.is_uninit_ready(key uint) bool: sets.key_index(&uninit_init,key)!=NO
+ScfgState.mark_uninit_write(key uint) uses alloc {track_uninit(key);sets.add_key(&uninit_init,key)}
+ScfgState.mark_uninit_take(key uint): sets.remove_key(&uninit_init,key)
 
 pkg has_dep_at(deps const *Vec<ScfgDep>,key uint,physical bool=false) bool:
  for i..deps.len: if deps[i].place==key&&(!physical||dep_physical(deps[i])): return true
@@ -371,7 +352,7 @@ pkg ScfgState.collect_copied(dst, src uint, strip_self bool, out *Vec<ScfgDep>) 
    out.push(d)
 
 pkg ScfgState.mark_copy(key uint) bool uses alloc:
- if key==NO||key_field_tag(key)==0||(key & (1<<52))!=0||_find_uint(&copied_fields,key)!=NO: return false
+ if key==NO||key_field_tag(key)==0||(key & (1<<52))!=0||sets.key_index(&copied_fields,key)!=NO: return false
  if copied_fields.len>=4096 {saturated=true;return false}
  copied_fields.push(key)
  true
@@ -396,12 +377,12 @@ ScfgState.find_split(place uint) uint:
  for i..splits.len { if splits[i].place==place: return i }
  NO
 
-ScfgState.is_addressed(key uint) bool: _find_uint(&addressed, key)!=NO
+ScfgState.is_addressed(key uint) bool: sets.key_index(&addressed,key)!=NO
 
 ScfgState.mark_addressed(key uint) uses alloc:
  if key==NO: return
  rk=key_root_only(key)
- if _find_uint(&addressed, rk)==NO: addressed.push(rk)
+ if sets.key_index(&addressed,rk)==NO: addressed.push(rk)
  kill_splits_touching(rk)
 
 ScfgState.has_split_pair(a, b uint) bool:
@@ -448,20 +429,20 @@ ScfgState.join_from(other const *ScfgState) bool uses alloc:
  if !reached { _copy_from(other); return true }
  chg=false; was_saturated=saturated; saturated|=other.saturated
  if other.trust_depth<trust_depth { trust_depth=other.trust_depth; chg=true }
- for i..other.moved.len { if _add_event(&moved, other.moved[i].place, other.moved[i].span): chg=true }
+ for i..other.moved.len {if sets.add_event(&moved,other.moved[i].place,other.moved[i].span): chg=true}
  // Suppress the cleanup duplicate only if every contributing close was reported.
  for e in other.closed:
-  i=_find_event(&closed,e.place)
+  i=sets.event_index(&closed,e.place)
   if i==NO { closed.push(e); chg=true }
   elif closed[i].reported && !e.reported { closed[i]=e; chg=true }
  for k in other.uninit_tracked:
-  if _find_uint(&uninit_tracked, k)==NO { uninit_tracked.push(k); chg=true }
- if _intersect(&uninit_init,&other.uninit_init): chg=true
- if _intersect(&vacant,&other.vacant): chg=true
+  if sets.key_index(&uninit_tracked,k)==NO {uninit_tracked.push(k);chg=true}
+ if sets.intersect(&uninit_init,&other.uninit_init): chg=true
+ if sets.intersect(&vacant,&other.vacant): chg=true
  if scfg_reach.join_deps(self,other): chg=true
- for i..other.inval_spans.len { if _add_event(&inval_spans, other.inval_spans[i].place, other.inval_spans[i].span): chg=true }
+ for i..other.inval_spans.len {if sets.add_event(&inval_spans,other.inval_spans[i].place,other.inval_spans[i].span): chg=true}
  for k in other.addressed:
-  if _find_uint(&addressed, k)==NO { addressed.push(k); chg=true }
+  if sets.key_index(&addressed,k)==NO {addressed.push(k);chg=true}
  for e in other.partial_closed:
   path=other.pc_steps[e.path_s..e.path_s+e.path_n]
   found=false

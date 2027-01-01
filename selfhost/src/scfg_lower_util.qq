@@ -96,22 +96,6 @@ pkg move_named(w *LowerWalk,source,val,dst uint) uint uses alloc:
  expr_op(w,SC_MOVE,0,source,dst,place,NO,0,0,0,0)
  dst
 
-// Test the destination once. Only the empty arm evaluates and stores the RHS.
-pkg coalesce_branch(w *LowerWalk,sid,dst uint) uint uses alloc:
- done=new_block(w);store=new_block(w)
- stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,dst,NO,0,done,store,0)
- w.block=store;w.temp_base=w.temp_drops.len
- done
-
-pkg coalesce_join(w *LowerWalk,sid,done,base,keep uint) uses alloc:
- // Lvalue temporaries belong to both arms. RHS temporaries belong to the store.
- if w.cfg.blocks[w.block].closed: w.temp_drops.truncate(w.temp_base)
- else:
-  st=w.sm.ctx.stmts[sid]
-  flush_temp_drops(w,st.file,st.line,st.col,keep)
-  goto_blk(w,done,NO,st.file,st.line,st.col)
- w.temp_base=base;w.block=done
-
 // Check the returned value before its originating branch loses identity.
 pkg check_returned_closure(w *LowerWalk,source,val uint,returning bool,catch_success bool=false) uses alloc:
  sm=w.sm

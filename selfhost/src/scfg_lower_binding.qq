@@ -31,6 +31,22 @@ pkg target(w *LowerWalk,eid uint,step bool) (uint,uint) uses alloc mem io:
 _check_send(w *LowerWalk,sid,dst,ty uint) uses alloc mem:
  if check_send_decl(w.sm,ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,dst,NO,ty,0,0,0)
 
+// Test the destination once. Only the empty arm evaluates and stores the RHS.
+coalesce_branch(w *LowerWalk,sid,dst uint) uint uses alloc:
+ done=new_block(w);store=new_block(w)
+ stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,dst,NO,0,done,store,0)
+ w.block=store;w.temp_base=w.temp_drops.len
+ done
+
+coalesce_join(w *LowerWalk,sid,done,base,keep uint) uses alloc:
+ // Lvalue temporaries belong to both arms. RHS temporaries belong to the store.
+ if w.cfg.blocks[w.block].closed: w.temp_drops.truncate(w.temp_base)
+ else:
+  st=w.sm.ctx.stmts[sid]
+  flush_temp_drops(w,st.file,st.line,st.col,keep)
+  goto_blk(w,done,NO,st.file,st.line,st.col)
+ w.temp_base=base;w.block=done
+
 pkg assign(w *LowerWalk,sid,lhs,rhs,mode uint) uint uses alloc mem io:
  dst,_=target(w,lhs,false)
  base=w.temp_base;done=NO
