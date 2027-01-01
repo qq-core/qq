@@ -123,6 +123,10 @@ _declared_count(use v *View,di uint) uint:
 pkg callback_width(use v *View,id,n uint) uint:
  with tree
  call=exprs[id]
+ if exprs[call.a].kind==EK_FIELD:
+  ty=view_fn_result.call_type(v,call)
+  if ty<tys.len: return view_fn_result.declared(tree,ty)
+  return n
  if exprs[call.a].kind!=EK_IDENT: return n
  ty=view_names.go_call_result(v,call) else return n
  if ty==view_names.GO_VOID_RESULT||sigs.is_void_te(tree,ty): return 0

@@ -177,6 +177,15 @@ def check(qq, root):
     if width.count("if _, _, err := fs.remove(x)") != 2:
         raise AssertionError(width)
 
+    (selected / "path.qq").write_text("base(s str) [1]uint: [s.len]\n", encoding="utf-8")
+    (root / "range.qq").write_text(
+        "import std/path\ncount<T>(s str) uint:\n xs=path.base(s)\n n=0\n"
+        " for x in path.base(s): n+=x\n for x in xs: n+=x\n n\n", encoding="utf-8")
+    run("check", "--no-cache", "range.qq", sdk=selected)
+    ranges = run("view", "--style", "go", "range.qq", sdk=selected)
+    if "range path.base(s) {" not in ranges or "range xs {" not in ranges:
+        raise AssertionError(ranges)
+
     # Both sides of a diff must use the imported method's declared result count.
     before = "import model\nread(data model.Data) uint!empty:\n a,b=data.read()?\n a+b\n"
     (root / "before.qq").write_text(before, encoding="utf-8")
@@ -310,6 +319,36 @@ guard(x ?Span) uint:
     ):
         if signature not in output:
             failures.append(f"generic.qq needs {signature}\n{output}")
+            break
+    # The checked pass sees both the receiver and its final projection at the same position.
+    (root / "owned.qq").write_text("struct Leaf: text str\nmut count=0\n"
+                                   "Leaf.close() uses state: count+=text.len\n"
+                                   'create() Leaf: Leaf{"hello"}\n', encoding="utf-8")
+    (root / "fields.qq").write_text("""import owned
+struct Reader<T>: read fn() T!empty,split fn() (T,T)!empty
+struct Row: text str
+struct Page: row Row
+project(r Reader<(uint,uint)>,p Page,rows [2][2]str) uint!empty:
+ _=r.read()?
+ _=r.split()?
+ total=0
+ for ch in p.row.text: total+=ch as uint
+ for ch in rows[0][0]: total+=ch as uint
+ total
+read<T>(rows T) uint uses state:
+ total=0
+ for ch in rows[1][0]: total+=ch as uint
+ for ch in owned.create().text: total+=ch as uint
+ total
+call(rows [2][2]str) uint uses state: read(rows)
+""", encoding="utf-8")
+    run("check", "--no-cache", "fields.qq")
+    output = run("view", "--style", "go", "fields.qq")
+    for fragment in ("if _, err := r.read()", "if _, _, err := r.split()",
+                     "range []byte(p.row.text)", "range []byte(rows[0][0])",
+                     "range []byte(rows[1][0])", "range []byte(owned.create().text)"):
+        if fragment not in output:
+            failures.append(f"fields.qq needs {fragment}\n{output}")
             break
     # A guard can defer rendering a later field until the second pass.
     (root / "later.qq").write_text("struct Text: name str\nstruct Item: len int\n", encoding="utf-8")

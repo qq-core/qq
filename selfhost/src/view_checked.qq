@@ -3,7 +3,7 @@ import ast.*
 import view_expr: Facts,GO
 import tys: Sema,T_ERR,T_VOID,RK_FIELD,RK_OPT_TRY,RK_FN,RK_METHOD
 
-struct Loop: site uint,kind byte,end word
+struct Loop: site,source uint
 
 // Specializations share a source range. A disagreement stays unknown.
 _record(m *map.U64Map,key,value uint) uses alloc mem:
@@ -11,6 +11,30 @@ _record(m *map.U64Map,key,value uint) uses alloc mem:
  m.set(key,value)
 
 _position(e Expr) uint: (e.line<<32)|e.col
+
+// A parsed expression has its own ID. Specializations copy operands and can
+// share a first token even across nested casts, operators or postfix chains.
+_same_source(ctx const *Ctx,source,id,parsed uint) bool:
+ if id<parsed: return source==id
+ while source!=id:
+  a=ctx.exprs[source]
+  b=ctx.exprs[id]
+  if a.kind!=b.kind||a.end!=b.end||a.file!=b.file||a.line!=b.line||a.col!=b.col: return false
+  // Binding a temporary owner can replace the receiver with a local.
+  // A closing token or a source-backed field name still identifies the use.
+  if a.end!=0&&a.kind in EK_CALL,EK_TRY,EK_FIELD: return true
+  if a.kind==EK_FIELD:
+   if start=suggest.name_start(ctx,a): return start==(suggest.name_start(ctx,b) ??NO)
+  if a.kind in EK_CAST,EK_BINARY,EK_UNARY:
+   if a.a!=b.a: return false
+   source=a.b
+   id=b.b
+  elif a.kind in EK_FIELD,EK_INDEX,EK_SLICE,EK_CALL,EK_TRY,EK_GENERIC_REF,EK_COALESCE,EK_CATCH,EK_IN,EK_DEREF,EK_ADDROF:
+   if a.kind==EK_FIELD&&a.s!=b.s: return false
+   source=a.a
+   id=b.a
+  else: return a.s==b.s&&a.ival==b.ival
+ true
 
 // A generic T projects one value even when the caller supplies a tuple.
 _width(sm const *Sema,call Expr,ty uint) uint:
@@ -20,9 +44,16 @@ _width(sm const *Sema,call Expr,ty uint) uint:
    decl=sm.fns[target.r1].decl
    if decl!=0:
     ret=sm.ctx.fndecls[decl-1].ret
-    if ret<sm.ctx.tys.len:
-     written=sm.ctx.tys[ret]
-     return if written.kind==TE_TUPLE: written.b else: 1
+    if ret<sm.ctx.tys.len: return view_fn_result.declared(sm.ctx,ret)
+  if target.rk==RK_FIELD&&target.r1<sm.structs.len:
+   si=sm.structs[target.r1]
+   if si.is_mono&&si.decl_idx<sm.ctx.decls.len:
+    d=sm.ctx.decls[si.decl_idx]
+    if d.kind==DK_STRUCT&&target.r2<d.d:
+     field=sm.ctx.fields[d.c+target.r2].ty
+     if field<sm.ctx.tys.len:
+      sig=sm.ctx.tys[field]
+      if sig.kind in TE_FNPTR,TE_CLOSURE&&sig.c<sm.ctx.tys.len: return view_fn_result.declared(sm.ctx,sig.c)
  tuple=tuple_chk.tuple_sid(sm,ty)
  if tuple==NO: 1 else: sm.structs[tuple].f_n
 
@@ -159,6 +190,11 @@ _method_type(sm *Sema,owner,id,position uint,propagated bool=false,width ?*uint=
 
 _declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts,go bool) uses alloc mem io:
  for w in items:
+  if w.loop:
+   if data.loops.has(w.site): continue
+   ty=view_import_result.imported(sm,w.input,false,w.position) else continue
+   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR: data.loops.set(w.site,view_loop.checked_kind(sm,ty,go))
+   continue
   if w.width:
    if data.calls.has(w.site): continue
   elif data.selectors.has(w.site): continue
@@ -248,7 +284,8 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
   if s.file==0&&s.kind==SK_FOR_ITER:
    e=ctx.exprs[s.a]
    positions.set(_position(e),loops.len)
-   loops.push(Loop{view_loop.loop_site(s) e.kind e.end})
+   loops.push(Loop{view_loop.loop_site(s) s.a})
+ parsed=ctx.exprs.len
  sm=chk.check(ctx)
  if ctx.errs>0: return false
  if retry.guards:
@@ -283,7 +320,7 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
   if loops.len==0: continue
   at=positions.get(_position(e)) else continue
   loop=loops[at]
-  if e.kind!=loop.kind||e.end!=loop.end: continue
+  if !_same_source(sm.ctx,loop.source,i,parsed): continue
   ty=sm.einfo[i].ty
   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
    _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))

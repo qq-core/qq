@@ -24,6 +24,19 @@ pkg source(use v *View,id uint,alias bool=false,declared bool=false) ?Origin:
   return Origin{id}
  none
 
+// Only a visible imported call can supply the iteration type before specialization.
+pkg remember_loop(use v *View,s Stmt) uses alloc:
+ if current_fn>=tree.fndecls.len: return
+ f=tree.fndecls[current_fn]
+ if f.tp_n==0&&f.rtp_n==0: return
+ origin=source(v,s.a,declared=true) else return
+ with tree
+ call=exprs[origin.id]
+ if call.kind==EK_TRY: call=exprs[call.a]
+ if call.kind!=EK_CALL||view_item.module(v,exprs[call.a]).len==0: return
+ site_id=view_loop.loop_site(s)
+ declared_lengths.push(view_length.Written{site=site_id input=origin.id position=origin.position loop=true})
+
 // Stop at a generic receiver even if a record of the same name declares this field.
 pkg unambiguous(use v *View,e Expr) bool:
  with tree

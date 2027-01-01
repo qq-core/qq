@@ -432,7 +432,7 @@ _byte_value(use v *View,id uint) uses alloc:
 
 // Keep the declared type of an indexed value or alias while its names are
 // in scope. The checker can leave a generic body without any specializations.
-pkg struct Written: site,ty,input,position,factory,indexed,via uint,propagated,width,numeric,direct,payload bool
+pkg struct Written: site,ty,input,position,factory,indexed,via uint,propagated,width,numeric,direct,payload,loop bool
 
 // Resolve only missing facts, with the names visible at the original call.
 pkg remember(use v *View,e Expr) uses alloc:
