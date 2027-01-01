@@ -9,11 +9,11 @@ from safety_cfg_cutover import GateError, ROOT, invoke
 from scfg_test_args import parse_compilers
 
 
-def sample(name, prefix, write, owner=None, call="pass()", read="*q", setup=""):
+def sample(name, prefix, write, owner=None, call="pass()", read="*q", setup="", binding=4):
     source = prefix + f"run() uses state:\n{setup} q={call}; {write}\n _={read}\n"
     line = source.count("\n")
     expected = [] if owner is None else [
-        ("E130", (line, 4 + read.index("q")), (line - 1, 4), (line - 1, 6 + len(call)),
+        ("E130", (line, 4 + read.index("q")), (line - 1, binding), (line - 1, 6 + len(call)),
          f"use of 'q' invalidated by mutation of '{owner}'")
     ]
     return name, source, expected
@@ -81,6 +81,30 @@ walk(n uint) *Link uses state:
  if n==0: return &x
  walk(n-1).next
 """, []
+
+    # A repeated path can reach any depth below next. Neither the root's
+    # other field nor the sibling of a finite selection belongs to it.
+    link = """struct Link: next *Link, n,m uint
+mut x=Link{trust {0 as *Link},1,2}
+"""
+    cycle = link + """step(d uint) *Link uses state: walk(d).next
+walk(d uint) *Link uses state:
+ if d==0: return &x
+ step(d-1)
+pass() *uint uses state: &walk(3).next.n
+"""
+    yield sample("recursive_child", cycle, "x.next.next.next.next.n+=1", "x")
+    yield sample("recursive_sibling", cycle, "x.n+=1")
+    yield sample("recursive_local", cycle, "x.next.next.next.next.n+=1", "x", "&p.next.n", setup=" p=walk(3)\n", binding=2)
+    yield sample("recursive_local_sibling", cycle, "x.n+=1", call="&p.next.n", setup=" p=walk(3)\n")
+    finite = link + """head() *Link uses state: &x
+pick(f bool) *Link uses state:
+ if f: return head()
+ head().next
+pass() *uint uses state: &pick(false).next.n
+"""
+    yield sample("finite_child", finite, "x.next.next.n+=1", "x")
+    yield sample("finite_sibling", finite, "x.next.next.m+=1")
 
     # Unrelated string reads must not become retained edges at every invocation.
     strings = "".join(f'mut s{i}="a"\n' for i in range(68)) + "pass() str uses state:\n"

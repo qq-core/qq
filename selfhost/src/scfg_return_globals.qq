@@ -20,7 +20,9 @@ pkg field(w *SumWalk, sources SlotRange, base, idx, ty uint) SlotRange uses allo
  for i in sources.start..sources.end:
   g=w.globals[w.origins[i].slot]
   // Extending an imprecise path again can prevent convergence.
-  if (g.target & (1<<52))==0 && _pointee(w.sm,g.ty)==_pointee(w.sm,base) { g.target=compose_field_key(g.target,idx); g.ty=ty }
+  if g.ty!=NO&&(g.target & (1<<52))==0&&_pointee(w.sm,g.ty)==_pointee(w.sm,base):
+   g.target=compose_field_key(g.target,idx)
+   g.ty=ty
   _append(w,g)
  SlotRange{=start end=w.origins.len}
 
@@ -40,16 +42,30 @@ pkg inherit(w *SumWalk, fid uint, out *SumMask) uses alloc:
  start=w.origins.len
  for i..w.sum.return_globals[fid].len:
   g=w.sum.return_globals[fid][i]
+  g.callee=fid;g.entry=i+1
   _append(w,g)
  sources=SlotRange{=start end=w.origins.len}
  out.globals=join_sources(&w.origins,out.globals,sources)
+
+// Entries only refer to older rows. A return to this function with a
+// longer path proves a cycle, even through mutually recursive helpers.
+_grows(w const *SumWalk,g ScfgReturnGlobal) bool:
+ target=g.target
+ while g.entry!=0:
+  fid=g.callee
+  g=w.sum.return_globals[fid][g.entry-1]
+  if fid==w.fid&&g.target!=target: return true
+ false
 
 pkg record(w *SumWalk, sources SlotRange) uses alloc:
  while w.sum.return_globals.len<=w.fid: w.sum.return_globals.push(vec.new<ScfgReturnGlobal>())
  row=&w.sum.return_globals[w.fid]; n=row.len
  for i in sources.start..sources.end:
   g=w.globals[w.origins[i].slot]; found=false
-  for old in *row { if old==g { found=true; break } }
+  // Retain the first growing prefix as a loan on its entire subtree.
+  // Later field selections cannot narrow that loan to just one child.
+  if n!=0&&g.ty!=NO&&_grows(w,g): g.ty=NO
+  for old in *row {if old.target==g.target&&old.ty==g.ty {found=true;break}}
   if !found: row.push(g)
  if n!=row.len: w.changed=true
 
@@ -61,4 +77,5 @@ pkg install(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op Scf
  place=place_key(cfg,op.dst)
  for g in sum.return_globals[fid]:
   if g.target==key_root_only(g.target) && is_scalar_ty(sm,g.ty): st.mark_addressed(g.target)
-  _=st.add_dep(place,g.target,0,op.span,0)
+  flags=if g.ty==NO: SC_FLAG_PREFIX as byte else: 0 as byte
+  _=st.add_dep(place,g.target,0,op.span,0,flags)

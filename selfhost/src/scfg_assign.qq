@@ -339,7 +339,8 @@ pkg scalar_fields(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) bool uses al
   for i..st.deps.len:
    d=st.deps[i]
    wildcard=(d.target & (1<<52))!=0&&key_root_only(d.target)==key_root_only(target)
-   if d.kind==3||(!wildcard&&d.target!=target): continue
+   if d.kind==3: continue
+   if !wildcard&&d.target!=target&&((d.flags&SC_FLAG_PREFIX)==0||!keys_overlap(d.target,target)): continue
    loaded=false
    for k..first {if keys[k]==d.place {loaded=true;break}}
    if loaded: continue

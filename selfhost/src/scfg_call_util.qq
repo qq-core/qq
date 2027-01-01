@@ -369,7 +369,7 @@ pkg param_returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *Sc
 
 _project_return(cfg const *Scfg,st *ScfgState,phys const *Vec<ScfgDep>,dst,path uint,kind byte,sp ScfgSpan) uses alloc:
  for d in *phys:
-  fk=project_write(d.target,path)
+  fk=if (d.flags & SC_FLAG_PREFIX)!=0: d.target else: project_write(d.target,path)
   if (d.flags & 1)!=0&&kind==0&&!scfg_string_fields.sibling_backing(cfg,st,fk): copy_elements(st,dst,fk,false)
   _=st.add_dep(dst,fk,d.gen,sp,kind,d.flags & (~1),d.storage_place,d.storage_tail)
 

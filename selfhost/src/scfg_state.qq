@@ -73,6 +73,8 @@ struct ScfgDep:
  covered bool // A conditional target belongs to a field supplied on every path.
  storage_place, storage_tail uint
 
+// A recursive return can borrow any descendant of its first growing path.
+SC_FLAG_PREFIX=32
 pkg dep_physical(d ScfgDep) bool: (d.flags & 4)==0 && d.kind!=3
 pkg dep_closes_target(d ScfgDep) bool: dep_physical(d) && d.kind<SC_DEP_TABLE
 // String descriptors retain input bytes without making them writable through the descriptor.
@@ -281,7 +283,8 @@ ScfgState._merge_dep(i, gen uint, flags byte) bool:
  if gen!=0 && d.gen==0 { deps[i].gen=gen; chg=true }
  lost=(d.flags & (1|SC_FLAG_CARRIED|SC_FLAG_RESULT)) & (~flags)
  if lost!=0 { deps[i].flags&=~lost; chg=true }
- if (d.flags & 2)==0 && (flags & 2)!=0 { deps[i].flags|=2; chg=true }
+ gained=flags & (2|SC_FLAG_PREFIX) & ~d.flags
+ if gained!=0 {deps[i].flags|=gained;chg=true}
  chg
 
 SC_DEP_LIMIT=4096

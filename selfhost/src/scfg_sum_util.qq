@@ -32,7 +32,7 @@ struct ScfgStoreEdge:
  borrow_src, arena_src bool
  order byte
 
-pkg struct ScfgReturnGlobal: target, ty uint
+pkg struct ScfgReturnGlobal: target,ty,callee,entry uint
 
 pkg struct ScfgClosePath: slot, path, callback, arg uint
 

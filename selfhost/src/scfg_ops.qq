@@ -375,6 +375,10 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
    if sibling || d.place!=sk: continue
    if !dep_physical(d) { tmp.push(d); continue }
    if !base_is_idx && (base_is_ptr || (base_pk!=NO && d.target==base_pk)):
+    if (d.flags & SC_FLAG_PREFIX)!=0:
+     d.place=dk;d.origin=op.span
+     tmp.push(d)
+     continue
     fk=compose_field_key(d.target, fidx); found=false
     for j..st.deps.len:
      d2=st.deps[j]
