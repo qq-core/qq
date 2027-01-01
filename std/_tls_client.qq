@@ -23,12 +23,12 @@ SystemRoots.verify(chain []_tls_x509.Certificate) bool uses io alloc:
  pem.verify(chain)
 
 pkg verify_chain<R>(roots R,msg str,spki *str.Buf)!badcert uses io alloc:
- certs _tls_x509.Certificate[16]
+ certs _tls_x509.Certificate[_tls_x509.MAX_CHAIN_DEPTH]
  count=_tls_cert.parse_chain_message(msg,certs[..]) else fail badcert
  if !roots.verify(certs[..count]): fail badcert
  spki.clear();spki.push(certs[0].spki)
 
-const _SECP256R1 half=0x0017
+const _SECP256R1 half=tls.GRP_P256
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
 client_hello_config(sni str,group half,webpki bool=false,http11 bool=false) tls.TlsConfig uses alloc:
@@ -65,7 +65,7 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
  if !allow_retry||group!=tls13.GROUP_X25519: fail badtls
  retry=hello.as_str()
  requested,cookie=_tls_retry.extensions(retry,sid,_SECP256R1)?
- share byte[65];selected=group;n=0
+ share byte[p256.POINT_BYTES];selected=group;n=0
  if requested:
   selected=_SECP256R1;n=p256.POINT_BYTES
   crypto.ct_zero_slice((*dk)[..])
