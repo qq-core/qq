@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check benchmark outputs and peak memory measurements."""
 
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,7 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 from measure import bench_kernel, peak_rss
-from suite import bench_builds
+from suite import bench_builds, check_kernel
 from suite_v3 import go_builds
 
 
@@ -48,6 +49,22 @@ def check_go_builds(root):
     raise RuntimeError("accepted an incorrect intermediate Go build")
 
 
+def check_kernel_reports():
+    # A possible leak can leave the compiler exit status and the top-level ok flag unchanged.
+    clean = dict(ok=True, root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, ownership_errors=0, possible_leaks=0)
+    with patch("suite.run") as compiler:
+        compiler.return_value.stdout = json.dumps(clean)
+        check_kernel("qq", "kernel.qq")
+        for key in ("ownership_errors", "possible_leaks"):
+            for value in (1, False):
+                compiler.return_value.stdout = json.dumps({**clean, key: value})
+                try:
+                    check_kernel("qq", "kernel.qq")
+                except ValueError:
+                    continue
+                raise RuntimeError(f"accepted {key}={value!r} in kernel safety report")
+
+
 def check_repeated_builds(root):
     # An incorrect warmup can be overwritten. A missing last build can reuse a prior executable.
     events = root / "events"
@@ -79,6 +96,7 @@ if source.is_file():
 
 
 def main() -> None:
+    check_kernel_reports()
     with tempfile.TemporaryDirectory(prefix="qq-measure-") as directory:
         root = Path(directory)
         bad = root / "bad.py"

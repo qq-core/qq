@@ -235,7 +235,7 @@ def check_kernel(compiler, source):
     report = json.loads(raw, object_pairs_hook=unique_fields)
     if not isinstance(report, dict) or report.get("ok") is not True:
         raise ValueError(f"Failed safety check for {source}")
-    for key in ("root_unsafe_blocks", "root_uses_mem", "root_extern"):
+    for key in ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks"):
         if type(report.get(key)) is not int or report[key] != 0:
             raise ValueError(f"{source} must have zero {key}")
 
