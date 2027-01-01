@@ -4,6 +4,8 @@ import ir.*
 import types: I64,U64
 import mir2_accumulate: incoming,pure_path,bitwise
 import mir2_factor
+import mir2_licm
+import std/mem
 import mir2_flow: Flow,analyze
 import signatures: Signatures
 import storage: Storage
@@ -11,7 +13,9 @@ import verify
 import std/vec
 
 struct Recurrence: acc,step,update uint
-struct Change: first,child,other,acc,input uint
+struct Change:
+ first,child,other,acc,input uint
+ offset ?mir2_licm.Offset
 
 // Follow both parallel transfers. Apart from an immediate counter
 // step, only one parameter may receive a new value each iteration.
@@ -87,6 +91,7 @@ _plan(m const *Mir,g const *Flow) ?Change uses alloc:
   use readers=vec.zeros<uint>(m.code.len)
   if !mir2_factor.count(m,body,readers[..])||readers[c.acc]!=1: continue
   if readers[c.child]==1&&readers[c.other]==1&&readers[c.first+2]==1: return c
+ if offset=mir2_licm.offset(m,g): return Change{=offset}
  none
 
 // Reuse the original locations of both total, same-width operations.
@@ -108,6 +113,9 @@ pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out *Mir) bool uses alloc:
  change=_plan(m,g) else: return true
  if out.blocks.len==0:
+  if offset=change.offset:
+   offset.rebuild(m,out)
+   return true
   out.result=m.result
   out.code.extend_slice(m.code[..])
   out.blocks.extend_slice(m.blocks[..])
@@ -117,5 +125,10 @@ pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
  else:
   if verify.check_body(out,table,fid,layouts)!=none: return false
   use updated=analyze(out)
-  if next=_plan(out,&updated): next.apply(out)
+  if next=_plan(out,&updated):
+   if offset=next.offset:
+    use lifted=Mir{}
+    offset.rebuild(out,&lifted)
+    mem.swap(out,&lifted)
+   else: next.apply(out)
  true

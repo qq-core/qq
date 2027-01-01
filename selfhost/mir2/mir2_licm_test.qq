@@ -57,3 +57,71 @@ test "the latch must preserve each factor and a zero trip cannot divide":
      ref=run(&original,[5,y,n])
      if !swapped: assert(run(&lifted,[5,y,n])==ref)
      assert(run(&m,[5,y,n])==ref)
+
+enum Offset: plain,swap,shared,duplicate,live,scaled,twice,copy,checked,commuted
+
+_offset(ty,op byte,trips uint,reverse bool,variant Offset) Mir uses alloc:
+ m=Mir{result=ty}
+ b=m.start([ty,ty])
+ zero=m.add(Inst{op=LIT ty=U64})
+ start=m.edge(1,[zero,1,0])
+ m.finish(b,Term{kind=JUMP yes=start})
+ h=m.code.len
+ head=m.start([U64,ty,ty])
+ end=m.add(Inst{op=LIT ty=U64 x=trips})
+ more=m.add(Inst{op=LT ty=BOOL x=h y=end})
+ copies=variant in Offset.duplicate,Offset.twice,Offset.copy
+ yes=if copies: m.edge(2,[h+2,h,h+1,h+1]) else: m.edge(2,[h+2,h,h+1])
+ no=if variant==.live: m.edge(3,[h+2,h+1]) else: m.edge(3,[h+2])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=if copies: m.start([ty,U64,ty,ty]) else: m.start([ty,U64,ty])
+ k=if variant==.duplicate: 16 elif variant==.scaled: 3 else: 17
+ scale=m.add(Inst{op=LIT =ty x=k})
+ offset=m.add(Inst{op=LIT =ty x=13})
+ if variant==.checked: _=m.add(Inst{op=REM =ty x=offset y=p loc=SourceLoc{line=31 col=2}})
+ prod=if variant==.commuted: m.add(Inst{op=MUL =ty x=scale y=p}) else: m.add(Inst{op=MUL =ty x=p y=scale})
+ part=m.add(Inst{=op =ty x=if reverse: offset else: p+2 y=prod})
+ value=m.add(Inst{=op =ty x=part y=if reverse: p+2 else: offset})
+ if variant==.shared: value=m.add(Inst{op=SUB =ty x=value y=part})
+ if variant==.duplicate: value=m.add(Inst{op=ADD =ty x=value y=p+2})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ step=m.add(Inst{op=ADD ty=U64 x=p+1 y=one})
+ back=m.edge(1,[step,if variant==.swap: p elif variant in Offset.duplicate,Offset.copy: p+3 else: p+2,value])
+ m.finish(body,Term{kind=JUMP yes=back})
+ done=if variant==.live: m.start([ty,ty]) else: m.start([ty])
+ result=m.blocks[done].first
+ if variant==.live: result=m.add(Inst{op=ADD =ty x=result y=result+1})
+ m.finish(done,Term{kind=RET value=result})
+ m
+
+test "a repeated product can use a shared offset only on a stable column":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  for op in [ADD,BIT_XOR]:
+   for reverse in [false,true]:
+    for variant in [Offset.plain,Offset.swap,Offset.shared,Offset.duplicate,Offset.live,Offset.scaled,Offset.twice,Offset.copy,Offset.checked,Offset.commuted]:
+     // A duplicate transfer may carry back either copy. A scale of
+     // sixteen also lets reduction discard the initial product.
+     for n in [0,1,16]:
+      if n<2&&variant!=.plain: continue
+      want=n>1&&(variant in Offset.plain,Offset.checked,Offset.commuted||variant==.scaled&&(!reverse||op==BIT_XOR))
+      use original=_offset(ty,op,n,reverse,variant)
+      use m=_offset(ty,op,n,reverse,variant)
+      check(&m,&table)
+      moved=false
+      for v in m.code[..m.blocks[0].end]:
+       if v.op==op&&m.code[v.y].op==LIT&&m.code[v.y].x==13: moved=true
+      cycle=false
+      for b in m.blocks:
+       if b.term.kind==BRANCH: cycle=true
+      if cycle: assert(moved==want)
+      if op==BIT_XOR&&want: assert(moved)
+      if variant==.duplicate&&op==ADD:
+       for b in m.blocks: assert(b.term.kind!=BRANCH)
+      for x in [0,7,1<<63,~0]:
+       for z in [0,19,~0]:
+        answer=run(&original,[x,z])
+        if variant==.checked&&x==0: assert(answer.line==31)
+        assert(run(&m,[x,z])==answer)
