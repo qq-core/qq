@@ -150,7 +150,7 @@ pure_cursor_method(sm *Sema,ty,fid uint) bool:
   (si.name=="StrMap"||(si.is_mono&&si.orig_name=="Map")))||(fnm=="get"&&si.is_mono&&si.orig_name=="Map")): return true
  if smod=="owned_map"&&si.is_mono&&((si.orig_name=="OwnedStrMap"&&(fnm in "clone","into_entries","into_iter"))||
   (si.orig_name=="IntoIter"&&fnm=="next")): return true
- if smod=="vec"&&(((fnm in "into_iter","take","get","last","pop","swap_remove")&&
+ if smod=="vec"&&(((fnm in "into_iter","take","get","last","pop","remove","swap_remove")&&
   si.is_mono&&si.orig_name=="Vec")||(fnm=="next"&&si.is_mono&&si.orig_name=="VecIntoIter")): return true
  if smod=="collections"&&si.is_mono&&((si.orig_name=="Deque"&&(fnm in "get","front","back","pop_front","pop_back"))||
   (si.orig_name=="Heap"&&(fnm in "peek","pop"))): return true

@@ -67,7 +67,7 @@ pkg slot_transfer(sm *Sema,fid uint,send bool=false) bool uses alloc:
  f const *FnInfo=&sm.fns[fid]
  ty=f.ret
  if ty==NO||ty==T_ERR||f.fallible||f.err_n!=0: return false
- if f.name in "_take_slot","swap_remove": _taken_vec_slot(sm,fid)&&(!send||safety_util.is_send_ty0(sm,ty))
+ if f.name in "_take_slot","remove","swap_remove": _taken_vec_slot(sm,fid)&&(!send||safety_util.is_send_ty0(sm,ty))
  elif f.recv>=sm.structs.len||!sm.structs[f.recv].is_mono&&f.name!="clone": false
  elif f.name=="replace"&&!(f.par_n==1&&sm.fparams[f.par_s].ty==ty): false
  else:

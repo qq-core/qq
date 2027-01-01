@@ -144,7 +144,7 @@ pub(super) fn vec_op(c: &Checked, sig: &crate::check::FnSig) -> VecOp {
         (None, "from") if sig.params.len() == 1 => VecOp::From,
         (None, "filled") if sig.params.len() == 2 => VecOp::Filled,
         (Some(_), "as_slice" | "as_const_slice") => VecOp::Slice,
-        (Some(_), "get" | "last" | "pop" | "swap_remove") => VecOp::Item,
+        (Some(_), "get" | "last" | "pop" | "remove" | "swap_remove") => VecOp::Item,
         (Some(_), "push") => VecOp::Push,
         (Some(_), "clear") => VecOp::Clear,
         (Some(_), "extend_slice") => VecOp::Extend,

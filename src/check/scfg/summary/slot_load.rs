@@ -50,7 +50,7 @@ pub(in crate::check::scfg) fn slot_payload<'a>(c: &'a Checked, sig: &'a FnSig) -
             && box_payload(c, sig, sig.ret) => value,
         "clone" => cursor_clone_payloads(&c.types, &c.program.modules, sig)
             .or_else(|| std_collection_payloads(&c.types, &c.program.modules, sig)),
-        "pop" | "swap_remove" | "_take_slot" | "take" | "into_iter" | "next" =>
+        "pop" | "remove" | "swap_remove" | "_take_slot" | "take" | "into_iter" | "next" =>
             std_collection_payloads(&c.types, &c.program.modules, sig),
         "replace" if matches!(sig.params.as_slice(), [(_, t, _)] if *t == sig.ret)
             && super::super::summary_ast::cell_write(c, sig) == Some((false, sig.ret)) => value,

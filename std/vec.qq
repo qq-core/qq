@@ -162,6 +162,14 @@ Vec<T>.replace(i uint,val T) T:
  return if T.size==0 {_=&self[i];val}
  else: slot.replace(ref_mut(i),val)
 
+/// Take element `i` and shift the remaining tail left in order. Traps if `i>=len`.
+/// Views in the element still depend on their original storage.
+Vec<T>.remove(i uint) T:
+ assert(i<len)
+ slot.rotate_left(self[i..])
+ len--
+ _take_slot(len)
+
 /// Take ownership of element `i` and fill its slot with the last element. Requires `i<len`.
 /// Views in the element still depend on their original storage.
 Vec<T>.swap_remove(i uint) T:

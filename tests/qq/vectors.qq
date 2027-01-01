@@ -171,6 +171,48 @@ test "Vec.set drops one displaced zero-sized owner":
  v.clear()
  assert(_zst_drops==3)
 
+test "Vec.remove shifts owners in order and leaves the last slot free for reuse":
+ drops uint[6]
+ if true:
+  v=vec.with_cap<_SortOwner>(5)
+  for i..5:
+   x=_SortOwner{drops=drops.ptr as uint key=i}
+   x.tail[112]=i as byte
+   v.push(x)
+  mid=v.remove(1)
+  assert(mid.key==1&&v.len==4&&v[0].key==0&&v[1].key==2&&v[2].key==3&&v[3].key==4)
+  v.push(_SortOwner{drops=drops.ptr as uint key=5})
+  first=v.remove(0)
+  last=v.remove(v.len-1)
+  assert(first.key==0&&last.key==5&&v.len==3)
+  for i..v.len: assert(v[i].key==i+2&&v[i].tail[112]==(i+2) as byte)
+  for n in drops: assert(n==0)
+  v.close()
+  for i,n in drops: assert(n==(if 2<=i<=4: 1 else: 0))
+ for n in drops: assert(n==1)
+ _zst_drops=0
+ zs=vec.new<_ZstOwn>()
+ for _..3: zs.push(_ZstOwn{})
+ x=zs.remove(1)
+ assert(zs.len==2&&_zst_drops==0)
+ zs.clear()
+ assert(_zst_drops==2)
+ x.close()
+ assert(_zst_drops==3)
+
+test "Vec.remove detaches owned buffers and keeps the source of views":
+ b=str.buf_from("moved")
+ owners=vec.new<str.Buf>()
+ owners.push(b)
+ owners.push(str.buf_from("kept"))
+ x=owners.remove(0)
+ owners.close()
+ views=vec.new<str>()
+ views.push(x.as_str())
+ s=views.remove(0)
+ views.close()
+ assert(s=="moved")
+
 test "Vec.into_iter drains owned and zero-sized elements on full and early exit":
  drops=0
  if true:

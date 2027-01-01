@@ -97,7 +97,11 @@ impl Checker<'_> {
         let (sm, fnm) = (super::super::safety_util::std_short_name(self.mod_meta(), si.module), self.fns[func.0 as usize].name.as_str());
         super::super::sdk_transfer::table_cursor(si, sm, fnm)
             || (sm == Some("owned_map") && fnm == "next" && si.generic_origin.as_ref().is_some_and(|o| o.1 == "IntoIter"))
-            || (sm == Some("vec") && ((matches!(fnm, "into_iter" | "take" | "get" | "last" | "pop" | "swap_remove") && si.generic_origin.as_ref().is_some_and(|o| o.1 == "Vec")) || (fnm == "next" && si.generic_origin.as_ref().is_some_and(|o| o.1 == "VecIntoIter"))))
+            || (sm == Some("vec") && si.generic_origin.as_ref().is_some_and(|o| match o.1.as_str() {
+                "Vec" => matches!(fnm, "into_iter" | "take" | "get" | "last" | "pop" | "remove" | "swap_remove"),
+                "VecIntoIter" => fnm == "next",
+                _ => false,
+            }))
             || (sm == Some("collections") && si.generic_origin.as_ref().is_some_and(|o| (o.1 == "Deque" && matches!(fnm, "get" | "front" | "back" | "pop_front" | "pop_back")) || (o.1 == "Heap" && matches!(fnm, "peek" | "pop"))))
             || (sm == Some("map_iter") && fnm == "next" && (si.name == "StrMapIter" || si.generic_origin.as_ref().is_some_and(|o| matches!(o.1.as_str(), "MapIter" | "MapRefIter" | "MapIntoIter"))))
             || (sm == Some("str") && fnm == "next" && matches!(si.name.as_str(), "Lines" | "SplitByte" | "Split"))

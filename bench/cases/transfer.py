@@ -414,18 +414,29 @@ read() uses alloc:
 """, must_contain=("use of 'e' invalidated by mutation of 'b'",), selfhost_strict=True)
         for kind, ty, take in (
             ("str", "str", "v.pop() else return"),
+            ("ordered", "str", "v.remove(0)"),
             ("slice", "const []byte", "v.swap_remove(0)"),
         )
     ],
+    Case("transfer_vec_ordered_ref", "temporal", "check", "err:E130", """import std/vec
+main() uses alloc panic:
+ v=vec.from([1,2,3])
+ p=v.ref(0)
+ _=v.remove(1)
+ assert(*p==1)
+""", selfhost_strict=True),
     Case("transfer_vec_peer", "temporal", "check", "err:E130", """import vec
 read(v *vec.Vec<str>) uses alloc:
  a=v.pop() else return
  b=v.swap_remove(0)
+ c=v.remove(0)
  v.data.reserve(4096)
  _=a.len
  _=b.len
+ _=c.len
 """, extra_files=(("vec.qq", """struct Vec<T>: ptr *T,len uint,data Buf
 Vec<T>.pop() ?str: data.as_str()
 Vec<T>.swap_remove(i uint) str: data.as_str()
-"""),), min_count=2, selfhost_strict=True),
+Vec<T>.remove(i uint) str: data.as_str()
+"""),), min_count=3, selfhost_strict=True),
 ]

@@ -138,7 +138,7 @@ pkg vec_op(sm *Sema, fid uint) uint:
   if name=="filled" && f.par_n==2: return SC_VEC_FILLED
   return 0
  if name in "as_slice","as_const_slice": return SC_VEC_SLICE
- if name in "get","last","pop","swap_remove": return SC_VEC_ITEM
+ if name in "get","last","pop","remove","swap_remove": return SC_VEC_ITEM
  if name=="push": return SC_VEC_PUSH
  if name=="clear": return SC_VEC_CLEAR
  if name=="extend_slice": return SC_VEC_EXTEND

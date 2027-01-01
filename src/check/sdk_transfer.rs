@@ -70,7 +70,7 @@ pub(super) fn std_collection_payloads<'a>(
     if origin != "vec" { return None; }
     let exact = match (name.as_str(), sig.name.as_str(), sig.params.as_slice()) {
         ("Vec", "pop", []) | ("VecIntoIter", "next", []) => types.get(sig.ret) == &Ty::Opt(*elem),
-        ("Vec", "swap_remove" | "_take_slot", [(_, ty, _)]) => *ty == types.u64_ && sig.ret == *elem,
+        ("Vec", "remove" | "swap_remove" | "_take_slot", [(_, ty, _)]) => *ty == types.u64_ && sig.ret == *elem,
         ("Vec", "take", []) => types.get(sig.ret) == &Ty::Struct(sid),
         ("Vec", "into_iter", []) => {
             let Ty::Struct(it) = *types.get(sig.ret) else { return None };

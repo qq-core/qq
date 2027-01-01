@@ -305,7 +305,8 @@ pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
  if f.name=="clone":
   payload=std_clone_payload(sm,fi)
   return payload!=NO && (!req_send || safety_util.is_send_ty0(sm,payload))
- if f.recv>=sm.structs.len || !(f.name in "pop","swap_remove","take","take_live","get","replace","into_iter","next"): return false
+ if f.recv>=sm.structs.len: return false
+ if !(f.name in "pop","remove","swap_remove","take","take_live","get","replace","into_iter","next"): return false
  s=sm.structs[f.recv]; sn=safety_util.std_short_name(sm.ctx,s.module)
  if f.name=="take" && f.par_n==0 && s.module==f.module && s.name=="Buf" && sn=="str":
   return f.ret<sm.tys.len && sm.tys[f.ret].kind==K_STRUCT && sm.tys[f.ret].a==f.recv
@@ -340,7 +341,7 @@ pkg std_owned_transfer(sm *Sema, fi uint, req_send bool) bool uses alloc:
     rs=sm.structs[sm.tys[f.ret].a]
     ok=rs.module==s.module && rs.is_mono && rs.orig_name=="VecIntoIter" && rs.orig_n==1 && sm.tids[rs.orig_s]==t
   elif f.name=="pop": ok=f.par_n==0 && sm.is_opt(f.ret) && sm.unwrap_opt(f.ret)==t
-  elif f.name=="swap_remove": ok=f.par_n==1 && f.ret==t
+  elif f.name in "remove","swap_remove": ok=f.par_n==1&&sm.fparams[f.par_s].ty==T_U64&&f.ret==t
  ok && (!req_send || safety_util.is_send_ty0(sm,t))
 
 pkg close_uses_state(sm *Sema, ty uint, check_decl bool = false) bool uses alloc mem:

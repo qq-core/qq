@@ -30,6 +30,8 @@ CASES = {
  for i..7:
   src=if i>=n: i elif i==0: n-1 else: i-1
   assert(v[i]==original[src])
+ slot.rotate_left(v[..n])
+ for i..7: assert(v[i]==original[i])
 """,
 }
 # Copying within a sub-slice must use the original record values even when

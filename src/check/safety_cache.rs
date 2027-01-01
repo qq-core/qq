@@ -137,7 +137,7 @@ impl Checker<'_> {
             return super::safety::thread::cell_generic_elem(&self.types, m, sid, want) == Some(s.ret) && send_ok(s.ret);
         }
         let Some(sid) = s.recv else { return false };
-        if !matches!(s.name.as_str(), "clone" | "pop" | "swap_remove" | "take" | "take_live"
+        if !matches!(s.name.as_str(), "clone" | "pop" | "remove" | "swap_remove" | "take" | "take_live"
             | "get" | "replace" | "into_iter" | "next") {
             return false;
         }
