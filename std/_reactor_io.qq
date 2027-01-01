@@ -4,15 +4,21 @@ import std/io
 pkg const OPEN=0
 pkg const SET=1
 pkg const DEL=2
+const _WAIT=3
 const _PAIR=4
 pkg const SIGNAL=5
 const _CLOCK=6
 pkg const SHUTDOWN_WRITE=7
 const _POLL_LIMIT=8
+pkg const WAKE_TAG=1
 
 // These operations never touch the output buffer.
 pkg control(op uint,q int,flags uint,fd int) int uses net req op<=DEL||op in SIGNAL,SHUTDOWN_WRITE,_POLL_LIMIT:
  trust {sys_reactor(op,q,0 as *uint,flags,fd)}
+
+// The native wait first writes records of up to two words, then one result per event.
+pkg wait(q int,events []uint,ms int) int uses net:
+ trust {sys_reactor(_WAIT,q,events.ptr,events.len/2,ms)}
 
 // Only a queue that signals native readiness through poll can report a limit.
 // An unsupported query or a failed read keeps the full poll.

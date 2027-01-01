@@ -18,10 +18,19 @@ pkg struct Group:
  // First active slot or, with no interests, the last idle slot.
  first,reads,writes,next,tag uint
  dirty,armed,detached,blocked bool
- // The native tag stays live across poll, including packed rows.
- rejected,bits byte
+ // An armed mask of zero means the last slot left. Keep the tag until rearm or deletion.
+ rejected,bits,armed_mask byte
 
 pkg Group.events() uint: (if reads>0: IN else: 0)|(if writes>0: OUT else: 0)
+
+// Before the first wait or after repair, every live group is pending.
+// Skip opening an empty queue unless the caller needs a timeout or an internal watch.
+pkg open_queue(groups const []Group,pending uint,need_poll bool) int uses net:
+ if !need_poll:
+  while pending!=0&&groups[pending-1].first==0: pending=groups[pending-1].next
+  if pending==0: return 0
+ fd=ops.control(ops.OPEN,-1,0,0)
+ if fd<0: -1 else: fd+1
 
 // A zero mask or idle duplicate can still report errors and hangups through poll.
 // Retry a rejected change only for a different mask or a replacement descriptor.
@@ -30,11 +39,16 @@ pkg Group.watch(q int,serial uint,idle bool) uses net:
  if idle||mask==0||fd>0x7fff_ffff||(!detached&&mask==rejected as uint):
   blocked=true
   return
+ // Duplicate changes can leave the level-triggered watch unchanged.
+ if armed&&!detached&&mask==armed_mask as uint:
+  blocked=false
+  return
  flags=mask|(if armed&&!detached: _ARMED else: 0)
  // A failed kqueue change may have installed one filter. Keep its tag for deletion.
  tag=serial
  detached=false
  armed=ops.control(ops.SET,q,(tag<<4)|flags,fd)==0
+ armed_mask=mask as byte
  rejected=if armed: 0 else: mask as byte
  blocked=!armed
 
@@ -49,27 +63,62 @@ pkg Mixed.remove(g uint):
  count--
  index^=g
 
-// A shorter poll must preserve the descriptor limit for the packed fallback.
-pkg Mixed.sample(q int,groups const []Group,links const []Link,groups_n,last uint,signal,wake bool) (uint,uint) uses net:
- group=groups[index]
- // A watch kept across a mask change can report readiness for its previous interests.
- if group.armed: return (0,0)
- p=group.first
- duplicates=(links[p-1].prev|links[p-1].next)!=0
- // Only repeat a ready sample if it was the sole slot for this descriptor.
- if last!=0&&(last!=p||duplicates): return (0,0)
+// A queued event can outlive the registration that produced it.
+pkg watched(groups const []Group,tag uint) uint:
+ id=tag&0xffff_ffff
+ if id==0||id>groups.len: return 0
+ g=id-1
+ if !groups[g].armed||groups[g].tag!=tag: return 0
+ groups[g].first
+
+// The retained watch covers every current interest. Accept at most one ready
+// user slot, so no ordering is needed. A full result buffer always needs poll.
+Group._covered(q int,groups const []Group,links const []Link,mask uint,wake bool) (uint,uint,bool) uses net:
+ words uint[6]
+ n=ops.wait(q,words[..],0)
+ if n<0||n>2: return (0,0,false)
+ slot=first;result=0;woken=false
+ for i..n as uint:
+  word=words[i];key=word>>4
+  if key==ops.WAKE_TAG&&wake {woken=true;continue}
+  if key==tag:
+   // The old mask may include a direction no slot wants anymore.
+   ready=word&(mask|FAIL)
+   if ready==0: continue
+   if result!=0||(links[first-1].prev!=0&&(ready&FAIL)!=0): return (0,0,false)
+   result=ready
+  else:
+   if result!=0: return (0,0,false)
+   slot=watched(groups,key)
+   if slot==0||(links[slot-1].prev|links[slot-1].next)!=0: return (0,0,false)
+   result=word&15
+ (slot,result,woken)
+
+// A shorter wait must preserve the descriptor limit for the packed fallback.
+pkg Mixed.sample(q int,groups const []Group,links const []Link,groups_n,last uint,signal,wake bool) (uint,uint,bool) uses net:
+ group=groups[index];p=group.first
+ link=links[p-1]
+ if !group.armed&&last!=0&&(last!=p||(link.prev|link.next)!=0): return (0,0,false)
+ mask=group.events()
+ // A retained watch only covers the same descriptor with unchanged or narrower interests.
+ if group.armed&&(group.armed_mask==0||link.next!=0||(mask&~(group.armed_mask as uint))!=0): return (0,0,false)
  // Poll adds its own signal descriptor after the queue's explicit signal slot.
  rows=groups_n+2*(signal as uint)+(wake as uint)
- if !ops.fits(q,rows): return (0,0)
- fds int[2]=[group.fd,q]
- masks uint[2]=[group.events(),IN]
- rev uint[2]=[0,0]
- r=trust {poll_fds(fds.ptr,masks.ptr,rev.ptr,2,0)}
- // Inspect every registration when the native set is readable or a ready descriptor has duplicates.
- if r<0||rev[1]!=0||(rev[0]!=0&&duplicates): return (0,0)
- // Recheck the packed count after the sample in case the limit changed during poll.
- if !ops.fits(q,rows): return (0,0)
- (p,rev[0])
+ if !ops.fits(q,rows): return (0,0,false)
+ bits=0;woken=false
+ if group.armed:
+  p,bits,woken=group._covered(q,groups,links,mask,wake)
+  if p==0: return (0,0,false)
+ else:
+  fds int[2]=[group.fd,q]
+  masks uint[2]=[mask,IN]
+  rev uint[2]=[0,0]
+  r=trust {poll_fds(fds.ptr,masks.ptr,rev.ptr,2,0)}
+  if r<0||rev[1]!=0||(rev[0]!=0&&(link.prev|link.next)!=0): return (0,0,false)
+  bits=rev[0]
+ // Recheck the packed count in case the limit changed during the wait.
+ if !ops.fits(q,rows): return (0,0,false)
+ (p,bits,woken)
 
 pkg Group.subtract(events uint):
  if (events&IN)!=0: reads--
@@ -118,7 +167,10 @@ pkg Staged.detach(links *vec.Vec<Link>,groups *vec.Vec<Group>,i,events uint,may_
   group=&(*groups)[g]
   if group.first==i+1:
    group.first=if link.next!=0: link.next else: link.prev
-   if link.next==0&&link.prev==0&&!may_rearm: group.detached=true
+   if group.first==0:
+    // Even the scheduler may close and reuse the descriptor before rearming.
+    group.armed_mask=0
+    if !may_rearm: group.detached=true
   group.subtract(events)
  g
 
@@ -133,22 +185,6 @@ pkg attach(links []Link,groups []Group,i,g,events uint,fallback bool):
  group.reads+=events&IN;group.writes+=(events&OUT)>>1
  links[i]=Link{=prev =next group=g}
  if next!=0: links[next-1].prev=i+1
-
-pkg deliver(ready,results []uint,masks const []uint,links const []Link,p,bits,n uint) (uint,uint):
- status=1
- while p!=0:
-  i=p-1;p=links[i].next
-  old=results[i]
-  // During a wait, a bit seen on any slot has reached every interested slot.
-  // Other slots may still need bits that this mask excludes.
-  bits&=~old
-  if bits==0: break
-  mask=bits&(masks[i]|FAIL)
-  if mask==0: continue
-  if old==0 {ready[n]=i;n++}
-  results[i]=old|mask
-  status=2
- (n,status)
 
 // An unchanged native watch can still change duplicate dispatch order.
 pkg promote(links []Link,i,first uint):
@@ -312,3 +348,80 @@ pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const [
   ready[hits]=g;hits++
  if weight<=users/4: return _sparse(ready,results,masks,links,groups,hits,weight)
  _dense(ready,results,masks,fds,links,groups,hits,common)
+
+test "a retained watch reports only current interests and one ordered slot":
+ q=ops.control(ops.OPEN,-1,0,0)
+ if q<0: return
+ defer: _=close_fd(q as uint)
+ if !ops.fits(q,3): return
+ a,b=ops.pair()
+ defer: ops.close_pair(a,b)
+ c,d=ops.pair()
+ defer: ops.close_pair(c,d)
+ r,w=ops.pair()
+ defer: ops.close_pair(r,w)
+ assert(a>=0&&c>=0&&r>=0)
+ assert(ops.control(ops.SET,q,(ops.WAKE_TAG<<4)|IN,r)==0)
+ groups Group[2]
+ links Link[3]
+ links[1].group=1
+ groups[0]=Group{fd=a first=1 reads=1}
+ groups[1]=Group{fd=c first=2 reads=1}
+ groups[0].watch(q,(1<<32)|1,false)
+ groups[1].watch(q,(2<<32)|2,false)
+ assert(groups[0].armed&&groups[1].armed)
+ // Keep the read watch while the first slot is idle.
+ groups[0].subtract(IN)
+ groups[0].watch(q,(3<<32)|1,false)
+ mixed=Mixed{count=1}
+ assert(ops.write_wake(b,a==b))
+ idle,bits,_=mixed.sample(q,groups[..],links[..],2,0,false,true)
+ assert(idle==1&&bits==0)
+ assert(ops.write_wake(d,c==d))
+ other,ready,_=mixed.sample(q,groups[..],links[..],2,0,false,true)
+ assert(other==2&&ready==IN)
+ // Two current reads need ordering. An internal wake takes no user slot.
+ attach(links[..],groups[..],2,0,IN,true)
+ both,_,_=mixed.sample(q,groups[..],links[..],2,2,false,true)
+ assert(both==0)
+ ops.drain_wake(c,c==d)
+ assert(ops.write_wake(w,r==w))
+ slot,mask,woke=mixed.sample(q,groups[..],links[..],2,0,false,true)
+ assert(slot==3&&mask==IN&&woke)
+ // The retained read watch cannot tell whether a write would succeed.
+ groups[0].writes++
+ missing,_,_=mixed.sample(q,groups[..],links[..],2,3,false,true)
+ assert(missing==0)
+
+test "a watch keeps its tag only while at least one registration stays live":
+ q=ops.control(ops.OPEN,-1,0,0)
+ if q<0: return
+ defer: _=close_fd(q as uint)
+ r,w=ops.pair()
+ defer: ops.close_pair(r,w)
+ assert(r>=0)
+ use groups=vec.new<Group>()
+ use links=vec.new<Link>()
+ groups.push(Group{fd=r first=1 reads=1})
+ links.push(Link{})
+ links.push(Link{})
+ staged=Staged{}
+ groups[0].watch(q,(1<<32)|1,false)
+ first=groups[0].tag
+ assert(groups[0].armed)
+ attach(links[..],groups[..],1,0,IN,false)
+ groups[0].watch(q,(2<<32)|1,false)
+ assert(groups[0].tag==first)
+ _=staged.detach(&links,&groups,0,IN,false)
+ groups[0].watch(q,(3<<32)|1,false)
+ assert(groups[0].tag==first)
+ // The scheduler can replace the descriptor while no slot refers to it.
+ _=staged.detach(&links,&groups,1,IN,true)
+ attach(links[..],groups[..],1,0,0,true)
+ groups[0].watch(q,(4<<32)|1,false)
+ mixed=Mixed{count=1}
+ slot,_,_=mixed.sample(q,groups[..],links[..],1,0,false,false)
+ assert(slot==0)
+ groups[0].reads=1
+ groups[0].watch(q,(5<<32)|1,false)
+ assert(groups[0].armed&&groups[0].tag!=first)
