@@ -1,0 +1,22 @@
+import std/str
+
+_rejected<T>(text str) bool:
+ _=str.parse<T>(text) !badint: return true
+ false
+
+test "decimal parsing checks the destination width before returning":
+ assert(str.parse<i8>("-128")?==-128&&str.parse<i8>("127")?==127)
+ assert(_rejected<i8>("-129")&&_rejected<i8>("128")&&_rejected<i8>("255"))
+ assert(str.parse<byte>("255")?==255&&_rejected<byte>("256")&&_rejected<byte>("-1"))
+ assert(str.parse<i16>("-32_768")?==-32768&&_rejected<i16>("32768"))
+ assert(str.parse<u16>("65535")?==65535&&_rejected<u16>("65536"))
+ assert(str.parse<i32>("-2147483648")?==-2147483648&&_rejected<i32>("-2147483649"))
+ assert(str.parse<word>("4294967295")?==4294967295&&_rejected<word>("4294967296"))
+
+test "decimal parsing retains full width signs and separator rules":
+ assert(str.parse<int>("-9223372036854775808")?==(-9223372036854775807-1))
+ assert(str.parse<uint>("18_446_744_073_709_551_615")?==0xffff_ffff_ffff_ffff)
+ assert(_rejected<int>("9223372036854775808")&&_rejected<uint>("18446744073709551616"))
+ assert(str.parse<i16>("-0")?==0&&_rejected<u16>("-0"))
+ for bad in ["","_","-","1e2","123x"," 1","1.0"]:
+  assert(_rejected<int>(bad)&&_rejected<uint>(bad))

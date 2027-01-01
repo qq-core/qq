@@ -1,6 +1,15 @@
-/// Borrowed prefix, suffix and whitespace helpers for `std/str`.
+/// Decimal parsing and borrowed prefix, suffix and whitespace helpers for `std/str`.
 
-import std/str: starts_with,ends_with
+import std/str: starts_with,ends_with,parse_i64,parse_u64
+
+/// Parses a decimal integer, allowing the same underscore separators as `parse_u64`.
+/// Returns `badint` for invalid input or a value outside the range of `T`.
+parse<T>(s str) T!badint:
+ if !T.is_int: comptime_error("str.parse requires an integer type")
+ raw=if T.is_signed: parse_i64(s)? as uint else: parse_u64(s)?
+ value=raw as T
+ if T.size<8: value as uint==raw else badint
+ value
 
 /// Borrows the rest of `s` after one matching prefix. Returns `none` if `pre` is absent.
 strip_prefix_opt(s,pre str) ?str: if starts_with(s,pre): s[pre.len..] else: none
