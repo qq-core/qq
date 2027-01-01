@@ -258,6 +258,15 @@ impl Checker<'_> {
         self.resolve_unqual_type(mi, name, span, report)
     }
 
+    fn const_type_prefix<'a>(
+        &mut self, arena: &'a Arena, mi: usize, base: ExprId, name: &str, (span, report): (Span, bool),
+    ) -> Option<(usize, &'a str)> {
+        let Expr::Ident(m) = arena.get_expr(base).0 else { return None };
+        let tmi = self.lookup_member_mod(mi, m, name)?;
+        if self.declared_value(mi, m) || !self.check_privacy(mi, tmi, name, span, report) { return None; }
+        Some((tmi, m))
+    }
+
     fn eval_const_type(
         &mut self,
         arena: &Arena,
@@ -270,12 +279,17 @@ impl Checker<'_> {
         match e {
             Expr::Ident(n) => self.const_type_name(mi, n, span, report, subst).ok().flatten(),
             Expr::Field { base, name } => {
-                let (Expr::Ident(m), _) = arena.get_expr(*base) else { return None };
-                let tmi = self.lookup_member_mod(mi, m, name)?;
-                if self.declared_value(mi, m) || !self.check_privacy(mi, tmi, name, span, report) {
-                    return None;
-                }
+                let (tmi, _) = self.const_type_prefix(arena, mi, *base, name, (span, report))?;
                 self.resolve_local_type(tmi, name)
+            }
+            Expr::GenericRef { base, type_args } => {
+                // A specialized function is a value even when it has an observable layout.
+                if !self.is_const_type_node(arena, mi, id, subst.unwrap_or(&FxMap::default())) { return None; }
+                if let Expr::Ident(n) = arena.get_expr(*base).0 && self.declared_value(mi, n) { return None; }
+                let te = Self::generic_type_operand(arena, *base, type_args, |prefix, item| {
+                    self.const_type_prefix(arena, mi, prefix, item, (span, report)).map(|(_, m)| m.to_owned())
+                })?;
+                Some(self.form_type(arena, mi, &te, span, subst, report))
             }
             _ => self
                 .compound_type_node(arena, id, report, |ck, child| ck.eval_const_type(arena, mi, child, report, subst)),

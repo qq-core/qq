@@ -33,15 +33,21 @@ impl Checker<'_> {
         type_args: &[TypeExpr],
         span: Span,
     ) -> Option<TyId> {
+        let ty = Self::generic_type_operand(arena, base, type_args, |prefix, item| {
+            self.as_mod_prefix(arena, ctx, prefix, item).map(|(_, m)| m.to_owned())
+        })?;
+        Some(self.resolve_type_ctx(arena, ctx, &ty, span))
+    }
+
+    pub(super) fn generic_type_operand(
+        arena: &Arena, base: ExprId, type_args: &[TypeExpr], prefix: impl FnOnce(ExprId, &str) -> Option<String>,
+    ) -> Option<TypeExpr> {
         let (module, name) = match arena.get_expr(base).0 {
             Expr::Ident(n) => (None, n.clone()),
-            Expr::Field { base: mb, name } => {
-                let (_, m) = self.as_mod_prefix(arena, ctx, *mb, name)?;
-                (Some(m.to_string()), name.clone())
-            }
+            Expr::Field { base, name } => (Some(prefix(*base, name)?), name.clone()),
             _ => return None,
         };
-        Some(self.resolve_type_ctx(arena, ctx, &TypeExpr::Generic { module, name, args: type_args.to_vec() }, span))
+        Some(TypeExpr::Generic { module, name, args: type_args.to_vec() })
     }
 
     pub(super) fn resolve_generic_ref(

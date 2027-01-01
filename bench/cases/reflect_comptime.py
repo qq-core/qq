@@ -310,4 +310,29 @@ main() int uses alloc:
 """, must_contain=(f"encode_{mode} requires a record", ".qq:5:6:"), must_not_contain_re="E105")
         for mode in ("patch", "sparse")
     ],
+    _run("constant_generic_operands", """\
+import frames
+enum Choice<T>:
+ empty
+ data(T)
+WIDTH = frames.Frame<u16,u32>.size
+ALIGNMENT = alignof(frames.Frame<u16,u32>)
+MEMBERS = Choice<u16>.variant_count
+storage<T>(data byte[sizeof(frames.Frame<T,u16>)]) uint: data.len
+main():
+ a byte[4]
+ b byte[16]
+ assert(WIDTH==8&&ALIGNMENT==4&&MEMBERS==2)
+ assert(storage<u16>(a)==4&&storage<u64>(b)==16)
+""", extra_files=(("frames.qq", "struct Frame<A,B>: first A, second B\n"),)),
+    _check("constant_generic_function_operand", "err:E124", """\
+inc<T>(n T) T: n
+WIDTH = sizeof(inc<u32>)
+main(): assert(true)
+"""),
+    _check("constant_private_generic_operand", "err:E113", """\
+import frames
+WIDTH = sizeof(frames._Narrow<u32>)
+main(): assert(true)
+""", extra_files=(("frames.qq", "struct _Narrow<T>: value T\n"),)),
 ]

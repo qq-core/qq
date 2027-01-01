@@ -83,8 +83,12 @@ pkg const_type_name(sm *Sema,mi uint,name str,ss,sn,fi,ln,col uint,rep bool) uin
 
 pkg resolve_type_node(sm *Sema,mi uint,eid uint,rep bool,ss uint=0,sn uint=0) uint uses alloc mem io:
  ex=sm.ctx.exprs[eid]
- if ex.kind==EK_DEREF||(ex.kind==EK_STRUCT&&ex.flag):
-  return reflect.composite_type(reflect.TypeOperand{=sm mi ss sn report=rep},eid)
+ if (ex.kind in EK_DEREF,EK_GENERIC_REF)||(ex.kind==EK_STRUCT&&ex.flag):
+  op=reflect.TypeOperand{=sm mi ss sn report=rep}
+  if ex.kind==EK_GENERIC_REF:
+   t=lambda.generic_type_operand(op,eid)
+   return if t==T_ERR: NO else: t
+  return reflect.composite_type(op,eid)
  if ex.kind==EK_IDENT:
   ut=const_type_name(sm,mi,ex.s,ss,sn,ex.file,ex.line,ex.col,rep)
   return if ut==T_ERR: NO else: ut
