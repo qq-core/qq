@@ -1,0 +1,70 @@
+import ast
+import mir2/ir
+import mir2/types: U64,BOOL
+import mir2/verify
+import x64_asm: Asm,RDI,RSI,RDX,CC_E,CC_NE,CC_GE,CC_L
+
+// The common copy overwrites the flag argument in RSI. Both schedules
+// must test it first and use the resulting flags in the conditional copy.
+test "a shared move preserves both polarities of a conditional transfer":
+ for flip in [false,true]:
+  use m=ir.Mir{result=U64}
+  entry=m.start([U64,BOOL,U64,U64])
+  a=m.edge(1,[2,0,0])
+  b=m.edge(1,[0,0,0])
+  yes=if flip: b else: a
+  no=if flip: a else: b
+  m.finish(entry,ir.Term{kind=ir.BRANCH value=1 =yes =no})
+  join=m.start([U64,U64,U64])
+  t=m.add(ir.Inst{op=ir.BIT_XOR ty=U64 x=4 y=5})
+  value=m.add(ir.Inst{op=ir.SUB ty=U64 x=t y=6})
+  m.finish(join,ir.Term{kind=ir.RET =value})
+  assert(verify.check(&m)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else: trap()
+  use expected=Asm{}
+  expected.test_(RSI,RSI)
+  expected.mov_rr(RSI,RDI)
+  expected.cmovcc(if flip: CC_NE else: CC_E,RDX,RDI)
+  assert(str.starts_with(out.code.as_str(),expected.code.as_str()))
+
+test "consecutive signed selections reach the linked image as conditional copies":
+ use expected=Asm{}
+ expected.cmp(RDI,RSI)
+ expected.cmovcc(CC_GE,RSI,RDI)
+ expected.cmp(RDX,RSI)
+ expected.cmovcc(CC_L,RSI,RDX)
+ _linked(expected.code.as_str())
+
+// The taken edge computes a sum. Skipping that block to transfer a
+// register would return an input in place of the result.
+test "different successors keep the jump into the arithmetic block":
+ use expected=Asm{}
+ expected.cmp(RDI,RSI)
+ expected.jcc_rel8(CC_L,5)
+ expected.mov_rr(RDI,RDX)
+ _linked(expected.code.as_str())
+
+_linked(prefix str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="choose.qq" src=r"clip(x,y,z int) int:
+ if x<y: x=y
+ if z<x: x=z
+ x
+sum(x,y,z int) int:
+ if x<y: z=x+y
+ z
+main() uses io:
+ f fn(int,int,int) int=clip
+ g fn(int,int,int) int=sum
+ x=arg(1).len as int
+ y=arg(2).len as int
+ z=arg(3).len as int
+ print_u(f(x,y,z) as uint)
+ print_u(g(x,y,z) as uint)
+"})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use image=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(image.ok&&count==2)
+ assert(str.contains(image.data.as_str(),prefix))
+ assert(receipt.verify_bytes("x86_64-linux",image.data.as_str()).ok)

@@ -229,7 +229,16 @@ Code._branch(i,cc,next uint,x uint=NO,y uint=NO,imm int=0,mask bool=false) bool 
  if path.prefix.count!=0:
   if !_moves(path.prefix,x,y,imm,mask): return false
  elif x!=NO: _compare(&a,x,y,imm,mask)
- a.jcc_rel8(if path.flip: cc^1 else: cc,0)
+ if path.flip: cc^=1
+ // Only the fallthrough needs a copy. Both paths resume at the same label.
+ if path.dest==path.rest&&path.taken.count==0&&path.other.count==1:
+  step=copies.moves[path.other.first]
+  src=_copy_reg(step.src) else: return false
+  dst=_copy_reg(step.dst) else: return false
+  a.cmovcc(cc^1,dst,src)
+  _jump(path.dest,next)
+  return true
+ a.jcc_rel8(cc,0)
  jumps.push(Jump{end=a.pos() target=if path.direct: path.dest else: NO})
  if path.other.count!=0&&!_moves(path.other): return false
  if path.direct: _jump(path.rest,next)
