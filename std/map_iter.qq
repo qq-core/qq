@@ -81,12 +81,13 @@ MapRefIter<K,V>.next() ?(K,const *V):
  if K.has_close: comptime_error("MapRefIter.next requires non-owning key type, use into_iter")
  else:
   sp=trust {
-   while mask==0 {
-    if gi>=ng {return none}
-    mask=ctrl[gi]&map_hash.SWAR_HIGH;gi++
+   bits=mask;g=gi
+   while bits==0 {
+    if g>=ng {gi=g;return none}
+    bits=ctrl[g]&map_hash.SWAR_HIGH;g++
    }
-   os=ctz(mask)>>3;mask&=mask-1
-   slots+(((gi-1)<<3)+os)*Slot<K,V>.size
+   os=ctz(bits)>>3;mask=bits&(bits-1);gi=g
+   slots+(((g-1)<<3)+os)*Slot<K,V>.size
   };(*sp.key.view_live(),sp.val.view_live())
 
 /// Owning draining iterator over `(K, V)` pairs. Closes any unconsumed entries on drop.
