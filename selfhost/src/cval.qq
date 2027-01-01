@@ -15,11 +15,21 @@ emit_truthy(g *CGen, eid uint) uses alloc mem:
  if g.sm.is_opt(g.sm.einfo[eid].ty) { ewb(g, '('); emit_expr(g, eid); ew(g, ").ok") }
  else: emit_expr(g, eid)
 
+// Equality conditions can bypass emit_expr. Probe either path on entry.
+_input(g *CGen,eid uint) uses alloc mem:
+ if plan=g.coverage:
+  if eid>=plan.inputs.len: return
+  site=plan.inputs[eid]
+  cov_emit.hit(g,site)
+
 emit_cond(g *CGen, eid uint) uses alloc mem:
  ex = &g.sm.ctx.exprs[eid]
  if ex.kind == EK_BINARY && ex.a == BO_EQ:
   if !(g.sm.is_str_like(g.sm.einfo[ex.b].ty) && g.sm.is_str_like(g.sm.einfo[ex.c].ty)):
-   _emit_bin_bare(g, eid, BO_EQ, ex.b, ex.c, T_BOOL, false); return
+   left=ex.b;right=ex.c
+   _input(g,eid)
+   _emit_bin_bare(g,eid,BO_EQ,left,right,T_BOOL,false)
+   return
  emit_truthy(g, eid)
 
 w_truthy_tm(g *CGen, tid, ty uint) uses alloc mem:
@@ -161,6 +171,7 @@ pkg emit_discard(g *CGen, eid uint) uses alloc mem:
  if g.eb.len > m { w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
 
 emit_expr(g *CGen,eid uint,wrap bool=true) uses alloc mem:
+ _input(g,eid)
  if !g.has_lines():
   _emit_with_drops(g,eid,wrap)
   return

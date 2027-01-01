@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from coverage_lcov import check_inputs
 from coverage_cases import (
     ENTRIES_SOURCE, case_report, check_binding_while, coverage_report, kind_counts, parse_args, run,
 )
@@ -148,6 +149,33 @@ def check_entries(invoke, root):
     if not (empty['minimum_met'] is None):
         raise AssertionError(empty)
     _require(artifact.read_text(encoding='utf-8') == text)
+
+
+def check_input_exit(invoke, root):
+    # Either input can return before the first comparison reaches a decision.
+    source = root / 'early.qq'
+    for op, tail in (('in', ','), ('<', ' <')):
+        source.write_text(f"""\
+read(a,b ?int) bool:
+ y=(
+  int(
+   a ?? return false) {op}
+  int(
+   b ?? return false){tail}
+  2
+ )
+ y
+test "left": assert(!read(none,2))
+test "right": assert(!read(2,none))
+""", encoding='utf-8')
+        for target in ('native', 'interp'):
+            for case, second in (('left', 0), ('right', 1)):
+                result = invoke('--coverage', '-t', target, '-k', case, '--lcov', LCOV, source=source.name)
+                report = coverage_report(result, selected=1, target=target)
+                rows = (root / LCOV).read_text(encoding='utf-8').splitlines()
+                expected = {'DA:3,1', f'DA:5,{second}', 'DA:7,0', 'BRDA:7,2,0,-', 'BRDA:7,2,1,-', 'BRF:6'}
+                if not expected.issubset(rows) or (report['hit'], report['total']) != (4 + second, 11):
+                    raise AssertionError((op, target, case, report, rows))
 
 
 def check_failures(invoke, root):
@@ -448,11 +476,13 @@ def main():
 
         check_sdk_body(args, root)
         check_outputs(args, root / 'outputs')
+        check_input_exit(invoke, root)
         check_entries(invoke, root)
         check_failures(invoke, root)
         check_errors(invoke)
         check_flags(invoke, root)
         check_skips(invoke, root)
+        check_inputs(invoke, root, LCOV)
         check_binding_while(invoke, root, root / LCOV)
         check_type_roots(args.qq, root / 'types', args.std)
         check_sdk_root(args.qq, root)

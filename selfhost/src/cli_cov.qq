@@ -11,17 +11,19 @@ struct Errors: start,count uint
 struct Instance: entry uint,declaration str
 
 struct Plan:
+ inputs Vec<uint>
  strings pool.Pool
  file,function str
  sites Vec<Site>
  measures_sdk,lcov bool
- functions,initializers,failures,statements,branches,loops,arms,subjects Vec<uint>
+ functions,initializers,failures,statements,branches,loops,arms,subjects,loop_inputs Vec<uint>
  instances Vec<Instance>
  errors Vec<Errors>
 
 pkg new(lcov bool) Plan: Plan{strings=pool.pool_new() =lcov}
 
 Plan.close() uses alloc:
+ inputs.close()
  sites.close()
  strings.close()
  functions.close()
@@ -32,6 +34,7 @@ Plan.close() uses alloc:
  loops.close()
  arms.close()
  subjects.close()
+ loop_inputs.close()
  instances.close()
  errors.close()
 
@@ -141,6 +144,10 @@ pkg Plan.materialize(sm *tys.Sema) uses alloc mem:
  for item in rewrites:
   site=branches[item.original]
   if site!=NO: branches[item.lowered]=site
+  if item.original<inputs.len&&inputs[item.original]!=NO:
+   inputs.grow_fill(item.lowered+1,NO)
+   inputs[item.lowered]=inputs[item.original]
+   inputs[item.original]=NO
 
 Plan.source(ctx const *Ctx,index uint,prev *uint,lines *sigs.LineIdx) uses alloc:
  if index==*prev: return
@@ -215,6 +222,18 @@ Plan.decision(eid,line,col uint,yes str="true",no str="false",skip_if ?bool=none
  // outcome that evaluates that operand contributes a line hit.
  if b=skip_if: sites[if b: start else: start+1].skips_line=true
 
+// An input can return before the lazy decision. Only the first two inputs
+// of a comparison need probes. Later ones already have incoming edges.
+Plan.input(ctx const *Ctx,eid,source_file uint) uses alloc:
+ if !lcov: return
+ e=ctx.exprs[eid]
+ if e.file!=source_file||e.line==0||e.col==0: return
+ inputs.grow_fill(eid+1,NO)
+ if inputs[eid]!=NO: return
+ // A match can start on the same token. Keep its decision distinct.
+ id=add("subject",e.line,e.col,outcome="input")
+ inputs[eid]=id
+
 Plan.condition(ctx const *Ctx,eid uint) uses alloc:
  if eid==NO: return
  e=ctx.exprs[eid]
@@ -268,6 +287,17 @@ _statement_start(ctx const *Ctx,st Stmt) (uint,uint):
   if value.file==st.file&&value.line>=st.line&&value.col!=0: return (value.line,value.col)
  (st.line,st.col)
 
+// A range can return from either bound before it decides whether to enter.
+// Only separate input lines need a probe in addition to the loop statement.
+Plan.loop_input(ctx const *Ctx,st Stmt,eid uint) uses alloc:
+ if !lcov||eid==NO: return
+ e=ctx.exprs[eid]
+ if e.file!=st.file||e.line==st.line||e.line==0||e.col==0: return
+ loop_inputs.grow_fill(eid+1,NO)
+ if loop_inputs[eid]!=NO: return
+ id=add("loop_input",e.line,e.col)
+ loop_inputs[eid]=id
+
 Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc mem:
  st=ctx.stmts[sid]
  if st.line==0||st.col==0||statements[sid]!=NO: return
@@ -288,6 +318,8 @@ Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc m
  elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
   first=pair(st.line,st.col,"body","exit")
   loops[sid]=first
+  loop_input(ctx,st,st.a)
+  if k==SK_FOR_RANGE: loop_input(ctx,st,st.b)
   if k==SK_FOR_RANGE: condition(ctx,st.filter)
   elif k==SK_FOR_ITER: condition(ctx,st.b)
  if k==SK_MATCH: match_subject(ctx,st.a,st.b,st.c,st.file)
@@ -313,11 +345,17 @@ Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses all
  elif k==EK_BINARY:
   // The right operand identifies the skipped expression even in a chain.
   rhs=ctx.exprs[ex.c]
+  input(ctx,ex.b,ex.file)
   if ex.a==BO_LAND: decision(ex.b,rhs.line,rhs.col,"rhs","skip",skip_if=false)
   else: decision(ex.b,rhs.line,rhs.col,"skip","rhs",skip_if=true)
  elif k==EK_IN||k==EK_CHAINED:
   start=if k==EK_IN: ex.b else: ex.a+1
   n=if k==EK_IN: ex.c else: ex.d
+  if lcov&&n>1:
+   first=if k==EK_IN: ex.a else: ctx.ids[ex.a]
+   second=ctx.ids[start]
+   input(ctx,first,ex.file)
+   if ctx.exprs[first].line!=ctx.exprs[second].line: input(ctx,second,ex.file)
   for i in 1..n:
    rhs=ctx.exprs[ctx.ids[start+i]]
    left=ctx.ids[start+i-1]
@@ -326,6 +364,7 @@ Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses all
  elif k==EK_COALESCE:
   if sm.is_opt(sm.einfo[ex.a].ty):
    rhs=ctx.exprs[ex.b]
+   input(ctx,ex.a,ex.file)
    decision(ex.a,rhs.line,rhs.col,"some","none",skip_if=true)
  elif k==EK_TRY&&sm.einfo[id].rk==tys.RK_OPT_TRY:
   ln,column=_location(src,lines,ex.line,ex.col,if ex.end==0: NO else: (ex.end as uint)-1)

@@ -52,6 +52,7 @@ emit_while(g *CGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
   copt.emit_scan_prefix(g,st)
  w(g, "while(1){\n")
  if !st.flag: _emit_invs(g, st)
+ cov_emit.loop_input(g,st.a)
  ct = g.sm.einfo[st.a].ty
  ctm = NO
  if st.flag:
@@ -99,9 +100,11 @@ _body(g *CGen,sid uint,st Stmt,filter uint,paired bool) uint:
 emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  // The upper bound can mutate a local read by the lower bound.
  iv = si.var_id; lo_t = if st.flag: next_tmp(g) else: iv; et = next_tmp(g)
+ cov_emit.loop_input(g,st.a)
  m = g.eb.len; emit_coerce(g, st.a, tys.T_U64)
  wb(g, '{'); if st.flag: w(g, "uint64_t ") else: cframe.declare(g,iv,tys.T_U64)
  w_rvar(g, if st.flag: 2 else: 1, lo_t); wb(g, '='); eb_flush(g, m); w(g, ";\n")
+ cov_emit.loop_input(g,st.b)
  emit_coerce(g, st.b, tys.T_U64)
  w(g, "uint64_t "); w_tm(g, et); wb(g, '='); eb_flush(g, m)
  if st.flag:
@@ -124,6 +127,7 @@ emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  _label(g,stop)
 
 emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
+ cov_emit.loop_input(g,st.a)
  it_ty=g.sm.einfo[st.a].ty;vbe=g.sm.vec_buf_elem(it_ty)
  hd=it_ty;it_t=NO
  if !g.bare&&g.sm.is_const_slice(it_ty)&&g.sm.ctx.exprs[st.a].kind==EK_SLICE&&!drop_plan.has_temp(g.sm,st.a):

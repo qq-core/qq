@@ -3,37 +3,41 @@
 import std/cell
 
 pkg struct Session:
- functions,initializers,failures,statements,branches,loops,arms,subjects,tags Vec<uint>
+ functions,initializers,failures,statements,branches,loops,arms,subjects,loop_inputs,tags Vec<uint>
  errors Vec<cli_cov.Errors>
  hits Vec<byte>
  complete bool
+ inputs Vec<uint>
 
 pkg empty_session() Session:
  Session{
   functions=vec.new<uint>() initializers=vec.new<uint>() failures=vec.new<uint>() statements=vec.new<uint>()
   branches=vec.new<uint>() loops=vec.new<uint>() arms=vec.new<uint>() subjects=vec.new<uint>() tags=vec.new<uint>()
-  errors=vec.new<cli_cov.Errors>() hits=vec.new<byte>()
+  loop_inputs=vec.new<uint>() errors=vec.new<cli_cov.Errors>() hits=vec.new<byte>()
  }
 
 pkg prepare(plan *cli_cov.Plan) Session uses alloc mem:
  tags=vec.zeros<uint>(plan.sites.len)
  for i,site in plan.sites: if site.error.len>0: tags[i]=pool.fnv1a_32(site.error)
  Session{
+  inputs=plan.inputs.take()
   functions=plan.functions.take() initializers=plan.initializers.take()
   failures=plan.failures.take() statements=plan.statements.take()
   branches=plan.branches.take() loops=plan.loops.take() arms=plan.arms.take() subjects=plan.subjects.take()
-  errors=plan.errors.take() =tags hits=vec.zeros<byte>(plan.sites.len)
+  loop_inputs=plan.loop_inputs.take() errors=plan.errors.take() =tags hits=vec.zeros<byte>(plan.sites.len)
  }
 
 pkg Session.take(finished bool) Session:
  Session{complete=finished
+  inputs=inputs.take()
   functions=functions.take() initializers=initializers.take()
   failures=failures.take() statements=statements.take()
   branches=branches.take() loops=loops.take() arms=arms.take() subjects=subjects.take()
-  errors=errors.take() tags=tags.take() hits=hits.take()
+  loop_inputs=loop_inputs.take() errors=errors.take() tags=tags.take() hits=hits.take()
  }
 
 pkg Session.close() uses alloc:
+ inputs.close()
  functions.close()
  initializers.close()
  failures.close()
@@ -42,6 +46,7 @@ pkg Session.close() uses alloc:
  loops.close()
  arms.close()
  subjects.close()
+ loop_inputs.close()
  errors.close()
  tags.close()
  hits.close()
@@ -65,6 +70,7 @@ _mark(hits *Vec<byte>,ids const *Vec<uint>,index uint,taken bool=true):
  if !taken: id++
  if id<hits.len: hits[id]=1
 
+pkg Session.input(eid uint): _mark(&hits,&inputs,eid)
 pkg Session.enter(fid uint): _mark(&hits,&functions,fid)
 pkg Session.initializer(gi uint): _mark(&hits,&initializers,gi)
 pkg Session.stmt(sid uint): _mark(&hits,&statements,sid)
@@ -72,6 +78,7 @@ pkg Session.failure(sid uint): _mark(&hits,&failures,sid)
 pkg Session.match_subject(start uint,entering bool): _mark(&hits,&subjects,start,entering)
 pkg Session.arm(index uint): _mark(&hits,&arms,index)
 pkg Session.branch(eid uint,taken bool): _mark(&hits,&branches,eid,taken)
+pkg Session.loop_input(eid uint): _mark(&hits,&loop_inputs,eid)
 pkg Session.loop(sid uint,taken bool): _mark(&hits,&loops,sid,taken)
 
 pkg Session.error(eid,tag uint):

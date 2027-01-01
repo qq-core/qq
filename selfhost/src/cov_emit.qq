@@ -68,6 +68,12 @@ pkg present(g *CGen,eid,start,n uint) uses alloc mem:
  wb(g,'(');eb_span_w(g,start,n);w(g,").ok")
  if active: wb(g,')')
 
+pkg loop_input(g *CGen,eid uint) uses alloc mem:
+ plan=g.coverage else return
+ if eid>=plan.loop_inputs.len: return
+ id=plan.loop_inputs[eid]
+ hit(g,id)
+
 pkg loop(g *CGen,sid uint,entered bool) uses alloc mem:
  plan=g.coverage else return
  if sid>=plan.loops.len||plan.loops[sid]==ast.NO: return

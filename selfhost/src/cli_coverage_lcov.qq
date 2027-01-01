@@ -38,6 +38,9 @@ _branches(out *Buf,rows const []Site,tested *Vec<DecisionLine>) uses alloc mem:
  reorder=false
  for i,s in rows:
   if !(s.kind in "match_arm","branch","subject","match_test"): continue
+  // A lazy input contributes only a source line. A match subject also
+  // locates the decision whose arms may never have been reached.
+  if s.kind=="subject"&&s.outcome=="input": continue
   if s.decision_line!=0: reorder=true
   edges.push(DecisionEdge{idx=i,line=_line(&rows[i]),col=_col(&rows[i]),function=s.function,outcome=s.outcome,branch=s.kind=="branch"})
  // Restore decision order for nested matches and multiline operands.

@@ -141,6 +141,7 @@ eval_val(vm *Vm, eid, dst uint, pending bool = true) uint uses alloc mem io sync
    pv = vm.last_prov; interp.push_pending(vm, eid, r, act); vm.last_prov = pv
    return r
  step(vm); if vm.borrows != 0 { vm.last_prov = 0 }; if vm.flow != FL_NONE: return 0
+ if vm.coverage.inputs.len!=0: vm.coverage.input(eid)
  sm = vm.sm; ex = &sm.ctx.exprs[eid]; ei = &sm.einfo[eid]; k = ex.kind
  if ei.rk == RK_CONST: return norm_val(vm.sm, ei.r1, ei.ty)
  if ei.rk == RK_FNVAL: return ei.r1 + 1
