@@ -25,7 +25,8 @@ class ReferenceEnvironmentTest(unittest.TestCase):
                 self._check_build_report(machine, target, elf_machine)
 
     def _check_build_report(self, machine, target, elf_machine):
-        pins = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+        pins = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off", "GOOS": "", "GOARCH": "",
+                "GOAMD64": "", "GOARM64": "", "GOEXPERIMENT": ""}
         go_calls, build_calls, measured = {}, {}, {}
 
         def tool(cmd, **kwargs):
@@ -76,7 +77,8 @@ class ReferenceEnvironmentTest(unittest.TestCase):
             qq.write_bytes(b"compiler")
             qq.chmod(0o755)
             original = {"QQ_BIN": str(qq), "GOENV": "local-config", "GOFLAGS": "-gcflags=all=-N",
-                        "GOWORK": "local-workspace", "GOTOOLCHAIN": "go1.27.5", "GOCACHE": "local-cache"}
+                        "GOWORK": "local-workspace", "GOTOOLCHAIN": "go1.27.5", "GOCACHE": "local-cache",
+                        "GOARCH": "386", "GOAMD64": "v3", "GOARM64": "v9.0", "GOEXPERIMENT": "none"}
             parent = original.copy()
             output = io.StringIO()
             with patch.object(os, "environ", parent), patch.object(sys, "argv", ["run.py", "--json", "--runs", "1"]), \
@@ -135,7 +137,8 @@ class ReferenceEnvironmentTest(unittest.TestCase):
         self.assertEqual(qq[qq.index("--receipt") + 1], physical / "qq.json")
         self.assertEqual(tool.call_args.args[0], ["go", "build", "-trimpath", "-o", physical / "go", src["Go"]])
         self.assertEqual(tool.call_args.kwargs["env"], {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off",
-                                                       "GOTOOLCHAIN": "local"})
+                                                       "GOOS": "", "GOARCH": "", "GOAMD64": "", "GOARM64": "",
+                                                       "GOEXPERIMENT": "", "GOTOOLCHAIN": "local"})
 
 
 if __name__ == "__main__":

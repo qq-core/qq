@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import split_qq_tests, tokenize_batch
 from direct_host import unique_fields
 from measure import ROOT, RUN_A64, require_tools, round_orders, run
-from apps.release import check_release_receipt
+from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
 TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
@@ -28,7 +28,6 @@ LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
 # Ignore user site packages and Python startup settings such as allocation tracing.
 PYTHON_FLAGS = ("-I",)
-GO_BUILD_OVERRIDES = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
 
 
 def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
@@ -195,7 +194,7 @@ def benchmark(names, runs=12, rss=False):
               "compiler_sha256": compiler_hash, "cpu": cpu,
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
-              "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES,
+              "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES.copy(),
               "python_flags": PYTHON_FLAGS, "build_argv": {}, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):
         report["cpu_affinity"] = sorted(os.sched_getaffinity(0))

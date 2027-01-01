@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hash_build import GO_DRIVER, portable_command, reference_command, reference_environment, runtime_libraries
 from hash_report import digest, parse_record
+from apps.release import GO_TARGET_DEFAULTS
 
 REFERENCE_MANIFEST = "reference-build.json"
 REUSE_SOURCE = "bench/apps/hash/hash_references.py"
@@ -167,6 +168,10 @@ def _check_release(name, row, host, *, archived_go=False, require_go_pin=False):
         raise ValueError(f"invalid reference release command for {name}")
     _, expected = reference_environment(name, {}, go=GO_DRIVER if pinned else None)
     saved = {field: row[field] for field in BUILD_ENV if field in row}
+    if name == "go" and not require_go_pin and saved != expected:
+        # A copied build keeps its original receipt. Older drivers recorded no target overrides.
+        for key in GO_TARGET_DEFAULTS:
+            del expected["go_environment"][key]
     if saved != expected and not (archived_go and not pinned and not saved):
         raise ValueError(f"invalid reference release environment for {name}")
     if pinned:

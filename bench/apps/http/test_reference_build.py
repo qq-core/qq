@@ -37,15 +37,17 @@ class ReferenceBuildTest(unittest.TestCase):
 
     def test_go_build_ignores_local_flags_and_workspace(self):
         overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": str(self.path / "goenv"),
-                     "GOWORK": str(self.path / "go.work"), "GOTOOLCHAIN": "go1.22.2"}
-        expected = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local"}
+                     "GOWORK": str(self.path / "go.work"), "GOTOOLCHAIN": "go1.22.2", "GOOS": "windows",
+                     "GOARCH": "386", "GOAMD64": "v3", "GOARM64": "v9.0", "GOEXPERIMENT": "none"}
+        expected = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local",
+                    "GOOS": "", "GOARCH": "", "GOAMD64": "", "GOARM64": "", "GOEXPERIMENT": ""}
         driver = self.path / "toolchain/bin/go"
         for name in ("nethttp", "fasthttp"):
             with self.subTest(name=name), patch.dict(os.environ, overrides):
                 _, argv, child, settings = prepare(self.path, name, None, [0, 1], None, {}, go=driver)
                 self.assertEqual(argv[0], str(driver))
                 self.assertEqual(child["GOROOT"], str(driver.parent.parent))
-                self.assertEqual({key: child[key] for key in expected}, expected)
+                self.assertEqual({key: child.get(key) for key in expected}, expected)
                 self.assertEqual(settings["go_environment"], expected)
                 self.assertEqual("-tags" in argv, name == "fasthttp")
                 if name == "fasthttp":

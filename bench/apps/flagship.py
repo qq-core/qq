@@ -24,7 +24,7 @@ if __name__ == "__main__":
 from agent_cost.compare_langs import tokenize_batch
 from direct_host import unique_fields
 from measure import run
-from apps.release import check_release_receipt
+from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
 ROOT = HERE.parents[1]
 APPS = {
@@ -191,7 +191,7 @@ def cargo_release_env(base=None):
 
 def go_release_env(base=None):
     """Ignore local build flags and workspace configuration for Go references."""
-    settings = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+    settings = GO_BUILD_OVERRIDES.copy()
     return dict(os.environ if base is None else base, **settings), {"go_environment": settings}
 
 

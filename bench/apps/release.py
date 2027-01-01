@@ -1,9 +1,13 @@
-"""Validate receipts from the platform default of qq build --release."""
+"""Release settings and receipt checks for the application benchmarks."""
 
 import platform
 
 from direct_host import matches_target
 from verify_receipts import check_receipt_schema
+
+# An empty target setting selects the Go toolchain default for this host.
+GO_TARGET_DEFAULTS = dict(GOOS="", GOARCH="", GOAMD64="", GOARM64="", GOEXPERIMENT="")
+GO_BUILD_OVERRIDES = dict(GOENV="off", GOFLAGS="", GOWORK="off", **GO_TARGET_DEFAULTS)
 
 DIRECT_DEFAULTS = {
     ("Linux", "x86_64"): "x86_64-linux",

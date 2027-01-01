@@ -206,11 +206,33 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release environment for go"):
             self.read(full, refs.GROUPS["full"][1:])
 
+    def test_go_target_settings_are_required_together(self):
+        full = self.preparation(self.donor, "rust-go")
+        full["host"] = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
+                            versions={"go": "go version go1.27.5 linux/amd64"})
+        row = full["binaries"]["go"]
+        row.update(release_settings("go", pinned=True))
+        settings = row["go_environment"]
+        keys = ("GOOS", "GOARCH", "GOAMD64", "GOARM64", "GOEXPERIMENT")
+        self.assertEqual({k: settings.get(k) for k in keys}, dict.fromkeys(keys, ""))
+        for key in keys:
+            del settings[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "release environment for go"):
+                self.read(full, ("go",))
+            settings[key] = ""
+        for key in keys:
+            del settings[key]
+        with self.assertRaisesRegex(ValueError, "release environment for go"):
+            refs.verify_references(self.donor, full)
+        _, rows = self.read(full, ("go",))
+        self.assertEqual(rows["go"]["go_environment"], settings)
+
     def test_previous_go_donor_preserves_its_recorded_origin(self):
         full = self.preparation(self.donor, "rust-go")
         previous = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
                         versions={"go": "go version go1.27.5 linux/amd64"})
         full["host"] = previous
+        full["binaries"]["go"]["go_environment"] = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
         with patch("hash_build.go_toolchain", side_effect=AssertionError("selected Go for an archived binary")):
             _, rows = self.read(full, ("go",))
         self.assertEqual(rows["go"]["reference_build"]["origin"]["host"], previous)

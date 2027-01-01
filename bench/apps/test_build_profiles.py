@@ -50,7 +50,7 @@ class LinkedReleaseDirectoryTest(unittest.TestCase):
 class GoReleaseTest(unittest.TestCase):
     def test_hash_go_build_records_the_pinned_environment(self):
         overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": "local-config", "GOWORK": "local-workspace",
-                     "GOTOOLCHAIN": "go1.27.5"}
+                     "GOTOOLCHAIN": "go1.27.5", "GOARCH": "386", "GOAMD64": "v3", "GOEXPERIMENT": "none"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, overrides):
             work = Path(tmp)
             root = work / "goroot"
@@ -76,6 +76,7 @@ class GoReleaseTest(unittest.TestCase):
             self.assertEqual(host["versions"]["go"], driver.version)
             self.assertEqual(host["tools"]["go"], {"name": "go", "sha256": driver.sha256})
             settings = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOROOT": "$GOROOT"}
+            settings.update(GOOS="", GOARCH="", GOAMD64="", GOARM64="", GOEXPERIMENT="")
             self.assertEqual(record["go_environment"], settings)
             child = call.kwargs["env"]
             self.assertEqual({key: child[key] for key in settings}, dict(settings, GOROOT=str(root)))

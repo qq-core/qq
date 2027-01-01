@@ -20,7 +20,7 @@ from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
 from apps.flagship import identity_json, parse_build_json, source_revision, std_snapshot
 from apps.http.qq_release import build_host, release_args
-from apps.release import check_release_receipt
+from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
 LABEL = {
     "qq": "qq",
@@ -31,8 +31,7 @@ LABEL = {
     "blood": "Blood http",
 }
 GO = ("nethttp", "fasthttp")
-GO_BUILD_ENV = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
-GO_PINNED_ENV = dict(GO_BUILD_ENV, GOTOOLCHAIN="local")
+GO_PINNED_ENV = dict(GO_BUILD_OVERRIDES, GOTOOLCHAIN="local")
 REFERENCE_MANIFEST = "reference-build.json"
 REFERENCE_TOOLS = {"hyper": ("rustc", "cargo"), "nethttp": ("go",), "fasthttp": ("go",),
                    "c": ("clang", "archives"), "blood": ("blood",)}
@@ -92,7 +91,7 @@ def go_environment(driver):
 
 def go_toolchain(cwd):
     chosen = sp.check_output(["go", "env", "-json", "GOROOT", "GOVERSION"], cwd=cwd,
-                             env=dict(os.environ, **GO_BUILD_ENV))
+                             env=dict(os.environ, **GO_BUILD_OVERRIDES))
     selected = json.loads(chosen)
     root = Path(selected["GOROOT"])
     require(root.is_absolute(), "Go did not identify its selected toolchain")
@@ -150,7 +149,7 @@ def prepare(out, name, qq, cpus, prefix, libs, *, go=None):
         cwd /= "go"
         require(go is not None, "Go toolchain is required")
         child = dict(go_environment(go), GOCACHE=str(out / f"cache-{name}"))
-        settings = {"go_environment": GO_PINNED_ENV}
+        settings = {"go_environment": GO_PINNED_ENV.copy()}
         cmd = [str(go), "build", "-p", str(len(cpus)), "-trimpath", "-mod=readonly", "-buildvcs=false"]
         if name == "fasthttp":
             cmd += ["-tags", "fasthttp"]
