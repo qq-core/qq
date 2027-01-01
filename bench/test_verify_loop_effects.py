@@ -196,6 +196,33 @@ stable(a const []uint,i uint,mask uint) uint:
   n+=a[k] // prove
  n+a[a.len-1] // prove
 
+windows(a const []uint) uint:
+ i=0
+ total=0
+ while a.len-i>=2:
+  total+=a[i+1] // prove
+  i++
+ total
+
+wrapped(a const []uint) uint:
+ i=0
+ total=0
+ while 0<a.len-(i+2):
+  total+=a[i] // retain
+  i++
+ total
+
+skipped(a const []uint,skip bool) uint:
+ i=0
+ total=0
+ while 1<a.len-i:
+  total+=a[i+1] // retain
+  if skip:
+   i+=3
+   continue
+  i++
+ total
+
 main() uint uses io mem:
  data uint[2]=[2,5]
  if args_len()>1:
@@ -213,6 +240,8 @@ main() uint uses io mem:
    "prefix": prefix(data[..],d,true)
    "compared": compared(data[..],check as uint,true)
    "logical": logical(data[..],check,true)
+   "skipped": skipped(data[..],check)
+   "wrapped": wrapped(more[..d]) // prove
    _: return 1
   print_u(result)
   return 0
@@ -227,12 +256,13 @@ main() uint uses io mem:
  print_u(paired_read(data[..]))
  print_u(terminal_range())
  print_u(pure_control(data[..]))
+ print_u(windows(data[..]))
  0
 """
 # Development evaluates invariants. Release leaves each cursor at zero.
 EXPECTED = {
-    False: b"12\n12\n12\n12\n12\n5\n2\n2\n4\n1\n8\n",
-    True: b"6\n6\n6\n6\n6\n2\n2\n2\n4\n1\n8\n",
+    False: b"12\n12\n12\n12\n12\n5\n2\n2\n4\n1\n8\n5\n",
+    True: b"6\n6\n6\n6\n6\n2\n2\n2\n4\n1\n8\n5\n",
 }
 
 SLICE_GUARDED = """\
@@ -360,7 +390,7 @@ def check_runtime(qq, source, work, settings):
             raise ValueError(f"Incorrect in-bounds loop output in release={release}: {stdout!r}")
         for mode, value in (("assigned", 5), ("indexed", 2), ("sliced", 5), ("ranged", 2),
                             ("quotient", 7), ("distance", 7), ("prefix", 5),
-                            ("compared", 2), ("logical", 2)):
+                            ("compared", 2), ("logical", 2), ("skipped", 5), ("wrapped", 0)):
             if invoke(output, mode, work=work, settings=settings) != f"{value}\n".encode():
                 raise ValueError(f"Incorrect {mode} result in release={release}")
             stop = subprocess.run([output, mode, "check"], cwd=work, env=settings, capture_output=True, timeout=10)

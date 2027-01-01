@@ -384,15 +384,27 @@ _seed_cond_cand(v *Ver,pre *Env,cond uint,w,iw Walk) uses alloc:
  ex=&v.ctx.exprs[cond];ek=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c
  if ek==EK_BINARY&&ea==BO_LAND {_seed_cond_cand(v,pre,eb,w,iw);_seed_cond_cand(v,pre,ec,w,iw);return}
  if ek==EK_BINARY&&(ea in BO_LT,BO_LE,BO_GT,BO_GE)&&ver_cmp_sg(v.sm,v.sm.einfo[eb].ty,v.sm.einfo[ec].ty)==0:
-  op=v.peek;v.peek=true
-  ae=ver_eval(v,pre,eb);be=ver_eval(v,pre,ec)
-  v.peek=op
+  op=v.peek
+  v.peek=true
+  ae=ver_eval(v,pre,eb)
+  be=ver_eval(v,pre,ec)
   sw=ea in BO_GT,BO_GE
-  x=if sw: be else: ae;y=if sw: ae else: be;xe=if sw: ec else: eb
+  x=if sw: be else: ae
+  y=if sw: ae else: be
+  xe=if sw: ec else: eb
+  ye=if sw: eb else: ec
+  rhs=&v.ctx.exprs[ye]
+  // For k <= n-i, try i <= n. Loop entry and every backedge must prove it.
+  remaining=rhs.kind==EK_BINARY&&rhs.a==BO_SUB&&v.sm.einfo[ye].ty==T_U64&&expr_pure(v.ctx,ye)
+  if remaining:
+   index=rhs.c
+   y=ver_eval(v,pre,rhs.b)
+   x=ver_eval(v,pre,index)
+  v.peek=op
   if (x.slot!=NO&&y.slot!=NO&&slot_mut(v,x.slot,pre.nloc,w,v.addr_mask)&&
    !slot_mut(v,y.slot,pre.nloc,w,v.addr_mask)&&env_check_rel(pre,x.slot,R_LEU,y.slot)==CM_TRUE):
    _add_cand(v,Rel{a=x.slot op=R_LEU b=y.slot},pre.nloc,iw)
-  elif (x.slot==NO&&y.slot!=NO&&(ea in BO_LT,BO_GT)&&v.ctx.exprs[xe].kind==EK_BINARY&&
+  elif (!remaining&&x.slot==NO&&y.slot!=NO&&(ea in BO_LT,BO_GT)&&v.ctx.exprs[xe].kind==EK_BINARY&&
    v.ctx.exprs[xe].a==BO_ADD&&v.sm.tys[v.sm.einfo[xe].ty].a==64):
    xx=v.ctx.exprs[xe];op2=v.peek;v.peek=true
    x1=ver_eval(v,pre,xx.b);x2=ver_eval(v,pre,xx.c)
