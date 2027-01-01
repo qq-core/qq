@@ -30,7 +30,7 @@ struct Slot: source,prev,local uint
 struct Stack:
  m const *ir.Mir
  slots Vec<Slot>
- top,locals uint
+ params,top,locals uint
  out Buf
  limit uint
 
@@ -51,7 +51,7 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
  elif slots[src].prev!=NO:
   // Discover repeated values on this path before declaring any locals.
   if slots[src].local==NO:
-   slots[src].local=m.blocks[0].params+locals
+   slots[src].local=params+locals
    locals++
   w.lget(&out,slots[src].local)
  else:
@@ -85,10 +85,12 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
  if predicate: w.op(&out,w.I32_WRAP)
  true
 
+Stack._argument(i uint) uint: slots[m.args[i]].source
+
 Stack._edge(from uint,e ir.Edge,depth uint) bool uses alloc:
  if e.target<=from: return false
  base=m.blocks[e.target].first
- for i in 0..e.count: slots[base+i].source=slots[m.args[e.first+i]].source
+ for i in 0..e.count: slots[base+i].source=_argument(e.first+i)
  _block(e.target,depth+1)
 
 Stack._rewind(mark uint):
@@ -102,6 +104,15 @@ Stack._block(i,depth uint) bool uses alloc:
  t=m.blocks[i].term
  if t.kind==ir.RET: return _value(t.value,0)
  if t.kind==ir.JUMP: return _edge(i,t.yes,depth)
+ if mirv2_native_word.return_choice(m,&t):
+  yes=_argument(t.yes.first)
+  no=_argument(t.no.first)
+  // Select reads both arms. Leave computed values on their own paths.
+  if yes<params&&no<params:
+   w.lget(&out,yes);w.lget(&out,no)
+   if !_value(t.value,0,true): return false
+   w.op(&out,w.SELECT)
+   return true
  if t.kind!=ir.BRANCH||!_value(t.value,0,true): return false
  w.op(&out,w.IF);w.op(&out,w.I64)
  mark=top
@@ -129,7 +140,7 @@ pkg leaf(body const *ir.Mir,size uint) ?Buf uses alloc:
  if !mirv2_native_word.supported(body): return none
  out=str.buf_new()
  w.uleb(&out,0)
- use stack=Stack{m=body limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
+ use stack=Stack{m=body params=body.blocks[0].params limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
  for i in 0..body.code.len: stack.slots.push(Slot{i,NO,NO})
  if !stack._emit()||stack.out.len>size: return none
  stack.out.take()

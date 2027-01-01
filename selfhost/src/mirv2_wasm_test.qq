@@ -61,6 +61,29 @@ _check(sm *Sema,names const []str,expected uint,limit uint=ast.NO) uses alloc me
  assert(out.ok&&count==7+expected&&out.data.len<=limit)
  assert(receipt.verify_bytes("wasm32",out.data.as_str()).ok)
 
+test "MirV2 WebAssembly selects forwarded parameters in edge order before sizing":
+ ty=types.I64
+ use m=ir.Mir{result=ty}
+ b=m.start([ty,ty,ty,ty])
+ cmp=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=1})
+ yes=m.edge(1,[3 as uint])
+ no=m.edge(2,[2 as uint])
+ m.finish(b,ir.Term{kind=ir.BRANCH value=cmp =yes =no})
+ for _i..2:
+  arg=m.code.len
+  end=m.start([ty])
+  m.finish(end,ir.Term{kind=ir.RET value=arg})
+ // The typed if is three bytes longer. Keep the signed comparison after both operands.
+ expected="\x00\x20\x03\x20\x02\x20\x00\x20\x01\x53\x1b\x0b"
+ if code=mirv2_wasm.leaf(&m,expected.len):
+  use bytes=code
+  assert(bytes.as_str()==expected)
+ else: assert(false)
+ last=m.blocks[2].first
+ sum=m.add(ir.Inst{op=ir.ADD =ty x=last y=last})
+ m.finish(2,ir.Term{kind=ir.RET value=sum})
+ assert(mirv2_wasm.leaf(&m,expected.len)==none)
+
 test "MirV2 WebAssembly folds unsigned zero before deciding whether the body fits":
  for ty in [types.I64,types.U64]:
   use m=ir.Mir{result=types.BOOL}
