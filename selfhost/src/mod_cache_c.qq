@@ -93,6 +93,15 @@ _header(sp *Pool,local_dir,name str,dirs const []str) str uses io alloc mem:
   if kind!=fs.PK_MISSING: return if kind==fs.PK_FILE: path else: ""
  ""
 
+// Check each backslash separately. Even the second in a pair could splice a physical line.
+_simple_escapes(data str) bool:
+ pos=0
+ while pos<data.len:
+  at=str.find(data[pos..],"\\") else break
+  pos+=at+1
+  if pos==data.len||!(data[pos] in 'a','b','f','n','r','t','v','0','?','"','\'','\\'): return false
+ true
+
 // Admit literal staged includes and ordinary macro guards. Scan each potentially active include.
 _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  scan ?*_Scan=none,probe ?*_Probe=none) ?_Input uses io alloc mem:
@@ -116,8 +125,9 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  use raw=fs.read_limit(src,*budget) !_: return none
  *budget-=raw.len
  data=raw.as_str()
- for token in ["??","%:","\\","\0","__","asm","_Pragma","##"]:
+ for token in ["??","%:","\0","__","asm","_Pragma","##"]:
   if str.contains(data,token): return none
+ if !_simple_escapes(data): return none
  h=crypto.sha256_init()
  if probe==none:
   mod_cache_io.field(&h,name)
@@ -137,7 +147,12 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
   if tag in "if","ifdef","ifndef","else","elif","endif","define","undef":
    if str.contains(rest,"#"): return none
    continue
-  if tag!="include"||rest.len<5: return none
+  if tag!="include": return none
+  if end=str.find(rest,"//"):
+   // The first hash could be inside a block comment. Never discard another directive.
+   if str.contains(rest[end..],"#")||str.contains(rest,"\r"): return none
+   rest=str.trim(rest[..end])
+  if rest.len<5: return none
   quote=rest[0]=='"'&&rest[rest.len-1]=='"'
   if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return none
   header_name=rest[1..rest.len-1]

@@ -174,14 +174,14 @@ def exercise(qq, base, ar):
             "a failed build changed the last successful image or its object records")
 
     # Two units reach one header and the last unit finds the same basename through -I.
-    shared = write("shared/adjust.h", '#include "amount.h"\n')
+    shared = write("shared/adjust.h", '#include "amount.h" // shared\n')
     leaf = write("shared/amount.h", "enum { ADJUST = 11 };\n")
     distinct = write("extra/adjust.h", "enum { ADJUST = 12 };\n")
     write("answer.h", '#include "value.h"\n#include "shared/adjust.h"\n')
     left.write_text(LEFT.replace("return ANSWER", "return ANSWER + ADJUST"))
     adjusted = RIGHT.replace("return 23", "return 23 + ADJUST")
     right = write("right.c", '#include "shared/adjust.h"\n' + adjusted)
-    write(BUNDLE[-1], '#include <adjust.h>\nlong last(void) { return ADJUST; }\n')
+    write(BUNDLE[-1], '#include <adjust.h>// distinct\nlong last(void) { return ADJUST; }\n')
     entry.write_text(EXTERN + 'extern "separate" separate() int uses io\n'
                      'extern "last" last() int uses io\nmain() int uses io mem: l() + r() + separate() + last()\n')
     shared_image = invalidates(113, 3)
@@ -191,6 +191,15 @@ def exercise(qq, base, ar):
             "shared nested header edit differs from the uncached image")
     same_stamp_edit(distinct, b"12", b"17")
     require(invalidates(122, 1) == build(122, QQ_NO_CACHE="1"), "distinct header edit differs from the uncached image")
+
+    # The first hash is inside a block comment. Only the second include is active.
+    original = shared.read_bytes()
+    shared.write_text('/*\n#include "amount.h" // */ #include "actual.h"\n')
+    actual = write("shared/actual.h", "enum { ADJUST = 14 };\n")
+    require(invalidates(124, 0) == build(124, QQ_NO_CACHE="1"), "missed a directive after a block comment")
+    same_stamp_edit(actual, b"14", b"15")
+    require(invalidates(126, 0) == build(126, QQ_NO_CACHE="1"), "missed a change to the active include")
+    shared.write_bytes(original)
 
     # The shared node is already memoized, but its child is too deep from right.c.
     target = "shared/adjust.h"
@@ -226,6 +235,23 @@ def exercise(qq, base, ar):
     optional.write_bytes(b"")
     os.utime(optional, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     require(invalidates(126, 0) == empty, "restoring the empty header changed replay")
+
+    # A simple escape cannot join physical lines. Both consumers depend on its exact bytes.
+    optional.write_text("#define ADJUST ('\\n' + '\\0')\n")
+    escaped = invalidates(116, 2)
+    require(escaped == build(116, QQ_NO_CACHE="1") and invalidates(116, 0) == escaped,
+            "a warm build with escaped characters changed the image")
+    same_stamp_edit(optional, rb"\n", rb"\t")
+    edited = invalidates(114, 2)
+    require(edited != escaped and edited == build(114, QQ_NO_CACHE="1"),
+            "an escape edit missed a dependent object")
+    same_stamp_edit(optional, rb"\t", rb"\n")
+    require(invalidates(116, 0) == escaped, "restoring the escaped header changed replay")
+
+    # Even the second backslash can splice a physical line before tokenization.
+    for text in ("#define ADJUST 1\\\n8\n", "/*\\\\\n*/\n#define ADJUST 18\n"):
+        optional.write_text(text)
+        require(invalidates(132, 0) == build(132, QQ_NO_CACHE="1"), "cached a line continuation")
 
 
 def main():
