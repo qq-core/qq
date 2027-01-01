@@ -140,7 +140,7 @@ _emit_th_spawn(a *Asm,mt_off,drain_pos uint,signals bool) uint uses alloc:
  a.movz(0,0,0);a.mov_imm64(1,map_len);a.movz(2,3,0)
  a.movz(3, 0x22, 0); a.movn(4, 0, 0); a.movz(5, 0, 0)
  svc(a, SYS_MMAP)
- a.adds_imm(31, 0, 4095); j_nomem0 = a.reserve(); j_nomem1 = a.reserve()
+ a.adds_imm(31,0,4095);j_nomem=a.reserve();j_zero=a.reserve()
  a.mov_imm64(9,THREAD_TCB_OFF);a.add(21,0,9)
  a.movz(10, 1, 0); a.str_uoff(10, 21, 8, 0) // ctid = 1 (non-zero before clone), pad = 0
  a.str_uoff(0, 21, 8, 8) // stack_base
@@ -162,8 +162,10 @@ _emit_th_spawn(a *Asm,mt_off,drain_pos uint,signals bool) uint uses alloc:
  a.mov_reg(0, 21); j_ok = a.reserve()
  if signals: a.patch_cc_here(failed,CC_EQ)
  a.patch_cbnz_here(j_guard, 0); a.patch_cc_here(j_cerr, CC_LT)
- a.ldp_off(0, 1, 21, 8); svc(a, SYS_MUNMAP)
- a.patch_cc_here(j_nomem0, CC_HS); a.patch_cbz_here(j_nomem1, 0); a.movz(0, 0, 0)
+ a.ldp_off(0,1,21,8)
+ // At address zero, x0 and x1 already hold the mapping base and length.
+ a.patch_cbz_here(j_zero,0);svc(a,SYS_MUNMAP)
+ a.patch_cc_here(j_nomem,CC_HS);a.movz(0,0,0)
  a.patch_b_here(j_ok)
  a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
  a.patch_cbz_here(j_fn0, 0); a.movz(0, 0, 0); a.ret()

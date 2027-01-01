@@ -48,6 +48,7 @@ def suites(c):
         ]),
         ("test_linux_poll_retry", c.sh),
         ("test_linux_slab", c.sh),
+        ("test_linux_stack_cleanup", c.sh),
         ("test_linux_stacks", c.sh),
         ("test_raw_checked_arithmetic", require_qemu),
         ("test_rv32_raw_optional", require_emu),

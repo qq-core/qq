@@ -299,7 +299,9 @@ _emit_th_spawn(a *Asm,mt_off,drain_pos uint) uint uses alloc:
  a.test_(R12, R12); j_null = a.jcc_rel32(CC_E)
  a.mov_ri64(RDI,0);a.mov_ri64(RSI,map_len);a.mov_ri64(RDX,3)
  a.mov_ri64(R10, 0x22); a.mov_ri64(R8, U64_MAX); a.mov_ri64(R9, 0)
- sys(a, _SYS_MMAP); norm_sys(a, true); a.test_(RAX, RAX); j_nomem = a.jcc_rel32(CC_E)
+ sys(a,_SYS_MMAP)
+ a.cmp_i(RAX,-4095);j_nomem=a.jcc_rel32(CC_AE)
+ a.test_(RAX,RAX);j_zero=a.jcc_rel32(CC_E)
  a.lea(RBX,RAX,linux_abi.THREAD_TCB_OFF as int)
  a.mov_ri64(RCX, 1); a.store(RBX, 0, RCX, 8) // ctid = 1, pad = 0
  a.store(RBX, 8, RAX, 8) // stack_base
@@ -328,7 +330,9 @@ _emit_th_spawn(a *Asm,mt_off,drain_pos uint) uint uses alloc:
  a.mov_rr(RAX, RBX); j_ok = a.jmp_rel32()
  if a.need_signal: a.patch_here(failed)
  a.patch_here(j_guard); a.patch_here(j_err)
- a.load(RDI, RBX, 8, 8); a.load(RSI, RBX, 16, 8); sys(a, _SYS_MUNMAP)
+ a.load(RDI,RBX,8,8);a.load(RSI,RBX,16,8)
+ // A successful map at zero still needs releasing. RDI and RSI retain the mmap arguments.
+ a.patch_here(j_zero);sys(a,_SYS_MUNMAP)
  a.patch_here(j_null); a.patch_here(j_nomem); a.mov_ri64(RAX, 0)
  a.patch_here(j_ok); epilog(a, 3, RBX, R12, R13)
  // Child thread entry: RSP = RBX - 16; pop fn_ptr & arg -> RSP = RBX (16B aligned before `call`)
