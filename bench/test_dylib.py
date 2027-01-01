@@ -976,9 +976,17 @@ def check_windows_library_outputs(qq: str) -> None:
         check_static_names(qq, work, cases, env)
         print("  PASS  Windows static library naming (absolute and drive-relative inputs)")
 
+        check_ok(run([qq, "build", "-t", "dll", "--release", "--emit-header", relative.name], cwd=work, env=env),
+                 "build st_rel.dll")
+        (work / "caller.c").write_text(
+            '#include "st_rel.h"\nint main(void) { return square(7) != 49; }\n', encoding="utf-8")
+        check_ok(run(["clang", "caller.c", "st_rel.lib", "-o", "caller.exe"], cwd=work, env=env), "link st_rel.lib")
+        check_ok(run([str(work / "caller.exe")], cwd=work, env=env), "call square from st_rel.dll")
+        print("  PASS  Windows C caller linked against the generated import library")
+
         tools = work / "link tool"
         tools.mkdir()
-        stage = work / "link staging"
+        stage = work / "link staging, DLL"
         stage.mkdir()
         stub = Path(__file__).with_name("fixtures") / "windows_dll_link_stub.qq"
         check_ok(run([qq, "build", "-t", "x86_64-windows", "--release", "--verify-output", "-o",

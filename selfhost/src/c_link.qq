@@ -58,6 +58,13 @@ _compiler_prefix(sp *Pool, cc, stage_dir str, host_windows bool) Vec<str> uses a
  args.push(cc)
  args
 
+// Clang sets the import library path for MSVC. MinGW needs it passed to the linker.
+_mingw(cc str) bool uses io alloc:
+ use r=os.capture([cc,"-dumpmachine"],256) !_: return false
+ if !r.ok(): return false
+ target=str.trim(r.stdout.as_str())
+ str.ends_with(target,"-windows-gnu")||str.ends_with(target,"-mingw32")
+
 _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
  rc=os.exec(args)
  // The POSIX env wrapper uses 126 and 127 for launch errors and forwards child status.
@@ -222,6 +229,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
  // MinGW appends .exe to extensionless outputs. Match the staged PE name to LIBRARY in the .def.
  dll_nm = if dll_base in "",".","..": "qq" else: dll_base
  link_out = join3(sp, stage_dir, "/", if is_st: "qq.a" elif is_dll: c_hdr.replace_ext(sp, dll_nm, ".dll") elif is_win: "qq.exe" else: "qq")
+ imp=if is_dll&&is_win: c_hdr.replace_ext(sp,link_out,".lib") else: ""
  oflag = join2(sp, "-O", opt)
  cc = if is_dll && !is_win: "x86_64-w64-mingw32-gcc" elif host_windows: source_path.resolve_win_tool(sp, "clang") else: "clang"
  if cc.len == 0 { io.eprintln("qq build: clang not found on PATH outside current directory"); fs.remove_all(stage_dir) !_: _ = 0; return false }
@@ -289,7 +297,11 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
     if !c_hdr_win_static.compile(a,sp,stage_dir,av[..],&bundle_objects):
      fs.remove_all(stage_dir) !_: _=0
      return false
-  elif is_dll { av.push("-shared") }
+  elif is_dll:
+   av.push("-shared")
+   if is_win&&_mingw(cc):
+    av.push("-Xlinker")
+    av.push(join2(sp,"--out-implib=",imp))
   if is_mac && !is_st && !is_dll: av.push("-Wl,-reproducible")
   if is_sh && !is_win:
    base = path_base(out)
@@ -317,7 +329,6 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
    _push_link_args(sp,&av,link_dirs,link_libs,c_src,is_win,is_dll&&!is_win)
    if (!is_mac || is_dll) && !is_win: av.push("-lm")
    rc = _run_c_driver(av.as_slice(),is_dll&&!is_win)
- imp = if is_dll && is_win: c_hdr.replace_ext(sp, link_out, ".lib") else: ""
  // Validate the DLL and its import library before replacing either output.
  ok = rc == 0 && _link_ready(link_out) && (imp.len == 0 || _link_ready(imp))
  if ok&&debug&&is_mac&&!is_st&&!is_dll:
