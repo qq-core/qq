@@ -24,18 +24,8 @@ pkg slice_rows(old const *Vec<ScfgDep>,dst uint,rows *Vec<uint>) uses alloc:
 _rows(old const *Vec<ScfgDep>,table uint,rows *Vec<uint>) uses alloc:
  for q in *old:
   if !dep_physical(q): continue
-  row=_row(table,q.place)
+  row=array_source(table,q.place)
   if row!=NO&&!safety_util.has_u(rows,row): rows.push(row)
-
-_row(table,place uint) uint:
- if key_root_only(table)!=key_root_only(place)||saturated_path(place): return NO
- prefix=key_field_tag(table)
- tag=key_field_tag(place)
- while tag>prefix:
-  parent=parent_tag(tag)
-  if parent==prefix: return compose_field_key(table,last_field(tag))
-  tag=parent
- NO
 
 // On a normal return, an in-bounds index into a one-element array
 // must have selected its only row, even through a subslice.
@@ -66,7 +56,7 @@ pkg singleton(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,dst,ty,row uint) 
   if copy.flags!=1: return false
   duplicate=false
   for p in *old:
-   if p.place==row||(p.place & (1<<52))!=0||_row(table,p.place)!=row: continue
+   if p.place==row||(p.place & (1<<52))!=0||array_source(table,p.place)!=row: continue
    copy.place=p.place
    if p==copy {duplicate=true;break}
   if !duplicate: return false

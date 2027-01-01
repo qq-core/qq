@@ -444,7 +444,12 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
     d=st.deps[i]
     if d.kind==SC_DEP_TABLE && (d.place==sk || d.place==key_root_only(sk)):
      st.clear_deps_of(dk); copy_elements(st, dk, sk); return
-  st.copy_deps(dk, sk)
+  row=NO
+  if bty<sm.tys.len&&sm.tys[bty].kind==K_ARRAY&&oty<sm.tys.len&&(sm.tys[oty].kind in K_STRUCT,K_ARRAY):
+   row=sk
+   if oex.b<sm.ctx.exprs.len&&sm.ctx.exprs[oex.b].kind==EK_INT:
+    row=compose_field_key(sk,sm.ctx.exprs[oex.b].ival)
+  st.copy_deps(dk,sk,row)
   desc=bty<sm.tys.len && sm.tys[bty].kind==K_SLICE && _is_view_ty(sm, sm.tys[bty].a) && !_is_owning_ty(sm, sm.tys[bty].a)
   if !desc && !has_any_place_dep(st, dk) && key_root_kind(sk)!=SC_ROOT_TEMP:
    _=st.add_dep(dk, sk, 0, op.span, 0)

@@ -331,17 +331,23 @@ pkg ScfgDep.rebase_carried(dst,src uint):
  t=copy_dep_place(target,dst,src)
  if t!=NO&&(t & (1<<52))==0: target=t else: flags&=~SC_FLAG_CARRIED
 
-pkg ScfgState.collect_copied(dst, src uint, strip_self bool, out *Vec<ScfgDep>) uses alloc:
+pkg ScfgState.collect_copied(dst,src uint,strip_self bool,out *Vec<ScfgDep>,row uint=NO) uses alloc:
  n=copied_fields.len
  for i..n:
-  key=copy_dep_place(copied_fields[i],dst,src)
+  field=copied_fields[i]
+  slot=if row==NO: src else: array_source(src,field,row)
+  if slot==NO: continue
+  key=copy_dep_place(field,dst,slot)
   if key!=NO: _=mark_copy(key)
  for i..deps.len:
   if strip_self&&deps[i].target==dst: continue
-  p=copy_dep_place(deps[i].place,dst,src)
+  slot=if row==NO: src else: array_source(src,deps[i].place,row)
+  if slot==NO: continue
+  p=copy_dep_place(deps[i].place,dst,slot)
   if p!=NO&&p!=deps[i].target:
    d=deps[i]
-   if (d.flags & SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,src)
+   if (d.flags & SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,slot)
+   if row==src&&slot!=src: d.flags|=2
    if (p & (1 << 52))!=0 { d.place=key_root_only(p); if d.kind==0 && (d.flags & 4)==0: d.kind=1 }
    else: d.place=p
    out.push(d)
@@ -352,14 +358,16 @@ pkg ScfgState.mark_copy(key uint) bool uses alloc:
  copied_fields.push(key)
  true
 
-ScfgState._restore_deps(dst,src uint,strip_self bool) bool uses alloc:
+ScfgState._restore_deps(dst,src uint,strip_self bool,row uint=NO) bool uses alloc:
  if deps.len==0&&copied_fields.len==0: return false
- use tmp=vec.new<ScfgDep>();collect_copied(dst,src,strip_self,&tmp);clear_deps_of(dst)
+ use tmp=vec.new<ScfgDep>()
+ collect_copied(dst,src,strip_self,&tmp,row)
+ clear_deps_of(dst)
  for d in tmp: _=add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
  tmp.len!=0
 
-ScfgState.copy_deps(dst,src uint) uses alloc:
- if dst!=NO&&src!=NO&&dst!=src: _=_restore_deps(dst,src,false)
+ScfgState.copy_deps(dst,src uint,row uint=NO) uses alloc:
+ if dst!=NO&&src!=NO&&dst!=src: _=_restore_deps(dst,src,false,row)
 
 ScfgState.reborrow_deps(dst,src uint) uses alloc:
  if dst!=NO&&src!=NO&&dst!=src: _=_restore_deps(dst,src,true)

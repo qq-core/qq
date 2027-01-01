@@ -295,6 +295,22 @@ pkg compose_field_key(base,fidx uint) uint:
  next=_extend_field(tag,fidx) else return root|_SATURATED_PATH
  root|wild|(next<<24)
 
+// Array literals use their first field coordinate for the row.
+// Preserve a loan on the whole array. For a dynamic read, strip
+// the first child of the source prefix and keep its record path.
+pkg array_source(table,place uint,selected uint=NO) uint:
+ if selected!=NO:
+  if place==table||((place|table) & (1<<52))!=0: return table
+  if selected!=table: return selected
+ if key_root_only(table)!=key_root_only(place)||saturated_path(place): return NO
+ prefix=key_field_tag(table)
+ tag=key_field_tag(place)
+ while tag>prefix:
+  parent=parent_tag(tag)
+  if parent==prefix: return compose_field_key(table,last_field(tag))
+  tag=parent
+ NO
+
 /// Map a dependency place `place` from `src` (whole root or nested field) onto `dst`.
 pkg copy_dep_place(place, dst, src uint) uint:
  if place==src:
