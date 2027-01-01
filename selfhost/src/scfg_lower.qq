@@ -139,7 +139,12 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
    recv=k==EK_FIELD&&(callback||callback_field(w.sm,eid))
    arg=if selected!=NO: Lowered{place=selected} else: _value(w,if k==EK_UNARY: ex.b else: ex.a,callback=recv)
    if k==EK_UNARY&&ex.a==UO_NOT {if value=arg.truth: truth=!value}
-   pl=if selected!=NO: selected elif k in EK_DEREF,EK_FIELD: lower_place(w,eid) else: NO
+   // Slice properties read the selected descriptor. A store through its pointer has a separate place.
+   read=eid
+   if k==EK_FIELD&&!address&&w.sm.drops.cutover&&eid<w.sm.einfo.len&&(w.sm.einfo[eid].rk in RK_SLICE_LEN,RK_SLICE_PTR)&&ex.a<w.sm.einfo.len:
+    ty=w.sm.einfo[ex.a].ty
+    if ty<w.sm.tys.len&&w.sm.is_slice_like(ty): read=ex.a
+   pl=if selected!=NO: selected elif k in EK_DEREF,EK_FIELD: lower_place(w,read) else: NO
    copy_projection(w,eid,dst,arg.place,pl,take,returning)
    if k==EK_FIELD&&!address&&selected==NO: finish_scalar_field(w,eid)
    if k in EK_FIELD,EK_GENERIC_REF && eid<w.sm.einfo.len && w.sm.einfo[eid].rk==RK_FNVAL: expr_op(w,SC_CHECK_SEND,1,eid,NO,NO,NO,eid,0,0,0)
