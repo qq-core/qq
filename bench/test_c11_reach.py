@@ -81,9 +81,10 @@ def check(compiler, cc, tmp):
                         "-Werror=implicit-function-declaration", "-fsyntax-only", out], check=True, timeout=30)
         print("PASS", compiler, "portable TCP accept without an explicit close")
 
-        # The reactor alone needs the monotonic clock and must leave fortified string functions intact.
+        # Check a signed error in a direct comparison and a successful clock read with fortified headers.
         src.write_text("""main() int uses net mem:
  t uint[2]
+ if sys_reactor(3,-1,t.ptr,1,0)>=0: return 2
  if sys_reactor(6,-1,t.ptr,0,0)==0&&t[1]<1_000_000_000: 0 else: 1
 """)
         subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", out, src],
