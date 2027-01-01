@@ -13,6 +13,23 @@ struct Holder: p *Table
 
 
 CASES = [
+    *(
+        Case("nested_view_2_" + target, "temporal", "check", result, f"""import std/str
+main() uses alloc:
+ use source=str.buf_new()
+ use other=str.buf_new()
+ text str=source
+ run0=||:
+  run1=||:
+   read=||:
+    _=text.len
+   {target}.push("x")
+   read()
+  run1()
+ run0()
+""", selfhost_strict=True)
+        for target, result in (("source", "err:E130"), ("other", "pass"))
+    ),
     *[
         Case("owner_pointer_retained_" + name + suffix, "temporal", "check", expected,
              """import std/vec

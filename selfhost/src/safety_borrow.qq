@@ -316,10 +316,12 @@ _all_owners(sc *SCtx,id uint,st *State,out *OwnPair) uses alloc:
   cs=sm.einfo[id].r3;cn=sm.einfo[id].r4
   for ci..cn:
    cp=sm.caps[cs+ci]
-   if cp.is_self {if sc.self_vid!=NO {safety_util.push_u_uniq(&out.b,sc.self_vid)}}
-   elif cp.outer_cap!=NO {v=safety_arena.cap_vid(sc,cp.outer_cap);if v!=NO: safety_util.push_u_uniq(&out.b,v)}
-   elif cp.outer_lid!=NO {safety_util.push_u_uniq(&out.b,cp.outer_lid)
-    _ext_borrows(&st.borrows,cp.outer_lid,&out.b);_ext_borrows(&st.arena,cp.outer_lid,&out.a)}
+   v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+   if v==NO: continue
+   safety_util.push_u_uniq(&out.b,v)
+   if cp.is_self: continue
+   _ext_borrows(&st.borrows,v,&out.b)
+   _ext_borrows(&st.arena,v,&out.a)
   use mb=vec.new<uint>();use ma=vec.new<uint>()
   lambda.closure_mut_owners(sc,id,st,&mb,&ma)
   for o in mb: safety_util.push_u_uniq(&out.b,o)

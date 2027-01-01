@@ -229,13 +229,14 @@ impl Checker<'_> {
             Expr::Trust { body, .. } => self.collect_tail_owners(arena, body, self.expr_ty[id.0 as usize], sum, sc, st, out),
             Expr::Lambda { .. } => if let Some(ExprRes::Closure { captures, .. }) = self.expr_res.get(&id) {
                 for (cn, oci, is_s) in captures {
-                    if let Some(ci) = oci { if let Some(&v) = sc.cap_vids.get(*ci) { out.0.insert(v); } }
-                    else if *is_s { if let Some(sv) = sc.self_vid { out.0.insert(sv); } }
-                    else if let Some(v) = sc.lookup(cn) {
-                        out.0.insert(v);
-                        if let Some(bs) = st.borrows.get(&v) { out.0.extend(bs.iter().copied()); }
-                        if let Some(bs) = st.arena_borrows.get(&v) { out.1.extend(bs.iter().copied()); }
-                    }
+                    let slot = if let Some(ci) = oci { sc.cap_vids.get(*ci).copied() }
+                        else if *is_s { sc.self_vid }
+                        else { sc.lookup(cn) };
+                    let Some(v) = slot else { continue };
+                    out.0.insert(v);
+                    if *is_s { continue; }
+                    if let Some(bs) = st.borrows.get(&v) { out.0.extend(bs.iter().copied()); }
+                    if let Some(bs) = st.arena_borrows.get(&v) { out.1.extend(bs.iter().copied()); }
                 }
                 let (mut_b, mut_a) = self.closure_mut_owners(id, sum, sc, st);
                 out.0.extend(mut_b); out.1.extend(mut_a);
