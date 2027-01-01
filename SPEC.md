@@ -23,8 +23,10 @@ test "twice four":
 ### Lexical syntax
 
 - **Compact ASCII syntax.** `min_u(a,b uint) uint: if a<b: a else: b` is a complete function from [the standard library](std/math.qq). Both parameters have type `uint`. The final expression gives the return value. See [how to measure source size and the cost of getting to tested code](bench/README.md#source-cost-per-verified-solution).
-- **1 statement per line, 1-space canonical indent:** `qq fmt` supports `--pretty` (4-space), `--dense` (packed view), `--write`, and `--check`. Use `{ ... }` for a block or `: stmt` for one statement. Unbraced `: a; b` outside braces raises `E017`. A colon before a braced `while` or `for` body is optional. A statement `if` without `elif` or `else` also accepts `if ready: { start(); update() }`. With several branches, the colon is optional for a body that can only contain statements, such as `else: { count++ }`. Use plain braces for a block when a record would also fit. In `pick(ok bool) Pair: if ok: {1,2} else: {3,4}`, both branches construct records. `qq fmt` removes optional block colons and preserves record colons. For a local binding or assignment, a line ending in `=` or `:=` takes one expression on the next line, including an `if`/`elif`/`else` chain. Indent the expression outside braces. Inside braces, a newline does not require an indentation change.
-- **Doc comments:** `/// ...` attaches to the following declaration for `qq doc` and `qq lsp` hover and signature help.
+- **Statements.** Write one statement per line. Use `: stmt` for one statement or `{ ... }` for a block. Writing `: a; b` outside braces raises `E017`.
+- **Blocks and records.** A colon before a braced `while` or `for` body is optional. An `if` statement with no `elif` or `else` also accepts `if ready: { start(); update() }`. With several branches, the colon is optional when the body can only contain statements, as in `else: { count++ }`. If a record would also fit, use plain braces for a block. In `pick(ok bool) Pair: if ok: {1,2} else: {3,4}`, both branches construct records. `qq fmt` removes optional block colons and keeps record colons.
+- **Line breaks.** A local binding or assignment ending in `=` or `:=` takes one expression on the next line. That can be an `if`/`elif`/`else` chain. Indent the expression outside braces. Inside braces the indentation can stay the same.
+- **Doc comments.** A `/// ...` comment describes the next declaration in `qq doc` and in hover text from `qq lsp`.
 
 ### Modules and visibility
 
@@ -657,10 +659,10 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq -V|--version|version`
 - `qq help [COMMAND]`
 - `qq init [--lib] <name>`
-- `qq check|c [--no-cache] [--library] [--json|--compact] [--fix [--dry-run --json | --atomic]] [--dead] [--warn-leaks] [--freestanding] [--stack-limit N] [--timings]`
+- `qq check|c [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] [--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--no-installed-sdk] [--timings] [files...]`
 - `qq explain E### [--json]`
-- `qq lint [--fix] [--json] [files...]`
-- `qq fmt [--pretty|--dense|-w|--write|--check]`
+- `qq lint [--fix] [--json] [--export Name]... [files...]`
+- `qq fmt [--canon|--pretty|--dense] [--check|-w|--write] [files...]`
 - `qq bench`
 - `qq doctor`
 - `qq refactor`
@@ -668,6 +670,10 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq lsp`
 - `qq dap [--adapter auto|lldb|gdb] [--formatters DIR]`
 - `qq update [--check | --version X.Y.Z] [--json]`
+
+`qq fmt greeting.qq` prints the canonical form, with one space per level. Use `--pretty` for four spaces or `--dense` for a compact view.
+
+Try `qq fmt --pretty --check greeting.qq` on [the first program](#a-program-and-a-test). It lists `greeting.qq` and exits with status 1. The file still uses one space. Run `qq fmt --pretty -w greeting.qq` to write the changes. Now the same check prints nothing and exits with status 0. To restore the original style, run `qq fmt --canon -w greeting.qq`.
 
 #### Manage dependencies
 
