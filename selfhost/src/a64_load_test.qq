@@ -1,4 +1,5 @@
 import a64_asm: peep_rw_reg
+import a64_opt7: peep_post_idx
 import a64_opt8: writes_reg8
 import std/map
 
@@ -12,12 +13,7 @@ test "AArch64 register writes replace the saved condition before addition":
 _overwrite(sm *tys.Sema,op uint) uses alloc mem:
  g=a64_gen.AGen{=sm ro_map=map.str_new() release=true}
  // CMP X0,#0, CSET X2,NE, STR X2,[X3], write to X2, ADD X0,X0,X2 and RET.
- g.a.emit(0xf100001f)
- g.a.emit(0x9a9f07e2)
- g.a.emit(0xf9000062)
- g.a.emit(op)
- g.a.emit(0x8b020000)
- g.a.emit(0xd65f03c0)
+ for w in [0xf100001f,0x9a9f07e2,0xf9000062,op,0x8b020000,0xd65f03c0]: g.a.emit(w)
  mask=a64_opt6.peep_input_mask(4,true,true,true,true)
  a64_opt6.peep(&g,0,0,0,0,false,mask)
  assert(g.a.words.len>=2&&g.a.words[g.a.words.len-2]==0x8b020000)
@@ -51,3 +47,37 @@ test "AArch64 exclusive stores write status while keeping the address and data":
   assert(writes_reg8(op,2)&&!writes_reg8(op,1)&&!writes_reg8(op,3))
   assert(writes_reg8(op|0x005f0000,3))
   assert(!writes_reg8(op|0x009f0000,3))
+
+// The last instruction completes the window used by the late pass.
+_fold_pair(first,second,step,expected word):
+ code word[4]=[first,second,step,0xd65f03c0]
+ marks uint[1]
+ assert(peep_post_idx(code.ptr,marks.ptr,code.len,0))
+ assert(code[0]==expected&&code[1]==0&&code[2]==0&&code[3]==0xd65f03c0)
+
+test "AArch64 preserves scalar widths when pairing loads and stores with writeback":
+ // LDR or STR r10,[x4] and r11,[x4,#size], then ADD or SUB x4,x4,#size.
+ _fold_pair(0xb940008a,0xb940048b,0x91001084,0x28c0ac8a)
+ _fold_pair(0xb940008a,0xb940048b,0xd1001084,0x28ffac8a)
+ _fold_pair(0xb900008a,0xb900048b,0x91001084,0x2880ac8a)
+ _fold_pair(0xb900008a,0xb900048b,0xd1001084,0x28bfac8a)
+ _fold_pair(0xf940008a,0xf940048b,0x91002084,0xa8c0ac8a)
+ _fold_pair(0xf940008a,0xf940048b,0xd1002084,0xa8ffac8a)
+ _fold_pair(0xf900008a,0xf900048b,0x91002084,0xa880ac8a)
+ _fold_pair(0xf900008a,0xf900048b,0xd1002084,0xa8bfac8a)
+
+test "AArch64 keeps entries into scalar pairs and preserves base register writes":
+ for target in [2,4]:
+  code word[4]=[0xb940008a,0xb940048b,0x91001084,0xd65f03c0]
+  marks uint[1]=[target]
+  changed=peep_post_idx(code.ptr,marks.ptr,code.len,0)
+  if target==2:
+   assert(!changed&&code[0]==0xb940008a&&code[1]==0xb940048b)
+  else:
+   assert(changed&&code[0]==0x29402c8a&&code[1]==0)
+  assert(code[2]==0x91001084&&marks[0]==target)
+ // A load may replace the base register, so there can be no writeback here.
+ code word[4]=[0xb940008a,0xb9400484,0x91001084,0xd65f03c0]
+ marks uint[1]
+ assert(peep_post_idx(code.ptr,marks.ptr,code.len,0))
+ assert(code[0]==0x2940108a&&code[1]==0&&code[2]==0x91001084)
