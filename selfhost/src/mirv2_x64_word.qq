@@ -38,3 +38,28 @@ pkg unary(a *Asm,m const *ir.Mir,v ir.Inst,dst,x uint) bool uses alloc:
   a.cmovcc(CC_NE,dst,R11)
   if leading: a.xor_i(dst,63)
  true
+
+// A variable shift reads CL. Keep a live RCX across the instruction,
+// including a possible view argument outside the allocated register set.
+// R11 also breaks the swap when the destination holds the count.
+pkg shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,discard bool) uses alloc:
+ if y==NO:
+  a.mov_rr(dst,x)
+  if v.op==ir.SHL: a.shl_i(dst,imm as uint)
+  elif v.ty==types.I64: a.sar_i(dst,imm as uint)
+  else: a.shr_i(dst,imm as uint)
+  return
+ target=if dst==RCX: R11 else: dst
+ save=!discard&&dst!=RCX&&y!=RCX
+ swap=target==y&&x==RCX
+ if save||swap: a.mov_rr(R11,RCX)
+ if target==y:
+  a.mov_rr(RCX,y)
+  a.mov_rr(target,if swap: R11 else: x)
+ else:
+  a.mov_rr(target,x)
+  a.mov_rr(RCX,y)
+ if v.op==ir.SHL: a.shl(target)
+ elif v.ty==types.I64: a.sar(target)
+ else: a.shr(target)
+ if dst==RCX||save: a.mov_rr(RCX,R11)

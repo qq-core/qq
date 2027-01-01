@@ -20,13 +20,23 @@ _reads_call(m const *Mir,row uint,life []Lifetime,site uint,indirect bool=false)
  if indirect: life[call.callee].last=site
  _read_args(m,call.args,life,site)
 
-_reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
+_immediate(v const *Inst,op byte) bool:
+ if v.op!=LIT||!(v.ty in types.U64,types.I64,types.BOOL): return false
+ op in SHL,SHR||v.x<=0x7fffffff||v.x>=0xffffffff80000000
+
+_reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint,word_immediates bool) bool:
  v=&m.code[id]
  match v.op:
   PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,VIEW_PARAM,FN_REF,OPT_NONE,GLOBAL_LOAD: return true
   POPCNT,CLZ,CTZ,BSWAP,INT_CAST,FNEG,FLOAT_CAST,LOAD,ZERO,ARG_COPY,CAPTURE,VIEW_LEN,INIT_BYTES,OWNER_DROP:
    life[v.x].last=id
-  ADD,SUB,MUL,UMULH,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,STORE,COPY,OWNER_MOVE:
+  ADD,SUB,MUL,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR:
+   life[v.x].last=id
+   // Skip only a prefix of encodable reads. One register use makes
+   // the entire literal live through its last read, in either order.
+   if word_immediates&&life[v.y].last==v.y&&_immediate(&m.code[v.y],v.op): return true
+   life[v.y].last=id
+  UMULH,DIV,REM,STORE,COPY,OWNER_MOVE:
    life[v.x].last=id
    life[v.y].last=id
   GLOBAL_STORE,TABLE_LOAD: life[v.y].last=id
@@ -74,12 +84,13 @@ _clobber(op byte) bool: op in CALL,VIEW_CALL,CALL_INDIRECT,OWNER_DROP
 /// Non-SSA inputs, including borrowed formals and ABI result pointers, are separate.
 /// With scalar_ends, only values needing a register or spill word extend past
 /// their definitions. Preserve all call crossings for edge coalescing.
-pkg measure(m const *Mir,layouts ?const *Storage=none,scalar_ends bool=false) ?Vec<Lifetime> uses alloc:
+pkg measure(m const *Mir,layouts ?const *Storage=none,scalar_ends bool=false,
+ word_immediates bool=false) ?Vec<Lifetime> uses alloc:
  life=vec.filled(m.code.len,Lifetime{})
  for b in m.blocks:
   for id in b.first..b.end:
    life[id].last=id
-   if !_reads(m,layouts,life[..],id): return none
+   if !_reads(m,layouts,life[..],id,word_immediates): return none
   if !_reads_term(m,b,life[..]): return none
   next_call=~0
   id=b.end

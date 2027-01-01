@@ -11,6 +11,8 @@ struct Bank:
 
 struct RegisterFile:
  gp,fp Bank
+ // Encode signed 32-bit right operands and masked word shift counts directly.
+ word_immediates bool
 
 enum HomeKind: absent,gp,fp,stack
 
@@ -112,7 +114,7 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
 /// A preferred result register can remove copies through a returned block parameter.
 scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none,result Home=Home{}) ?Plan uses alloc:
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return none
- use life=measure(m,layouts,scalar_ends=true) else: return none
+ use life=measure(m,layouts,scalar_ends=true,word_immediates=file.word_immediates) else: return none
  p=Plan{assignments=vec.filled(m.code.len,Assignment{}) blocks=vec.with_cap<Span>(m.blocks.len)}
  use scan=Scan{=file expire=vec.zeros<uint>(m.code.len+2)}
  for b in m.blocks:
@@ -192,6 +194,6 @@ Plan._replay(m const *Mir,file RegisterFile,life const []Lifetime,stack *Vec<uin
 
 /// Replay an allocation against the same verified body and storage.
 Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
- use life=measure(m,layouts,scalar_ends=true) else: return false
+ use life=measure(m,layouts,scalar_ends=true,word_immediates=file.word_immediates) else: return false
  use stack=vec.new<uint>()
  _replay(m,file,life[..],&stack)

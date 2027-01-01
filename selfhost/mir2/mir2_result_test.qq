@@ -72,3 +72,43 @@ test "void exits leave a forwarded condition alone":
  use plain=scalar_homes(&m,file) else: trap()
  use hinted=scalar_homes(&m,file,result=Home{kind=.gp index=2}) else: trap()
  for id..m.code.len: assert(plain.home_at(id,id)==hinted.home_at(id,id))
+
+// A literal that also occurs on the left of a subtraction is live
+// across this call, whichever of the two uses comes first.
+test "a mixed literal keeps its home across a call in either order":
+ use table=signatures.new(2)
+ table.define(0,[U64],U64)
+ table.define(1,[U64],U64)
+ file=RegisterFile{gp=Bank{regs=7 preserved=4} word_immediates=true}
+ for right in [false,true]:
+  use m=Mir{result=U64}
+  b=m.start([U64])
+  k=m.add(Inst{op=LIT ty=U64 x=17})
+  x=m.add(Inst{op=SUB ty=U64 x=if right: 0 else: k y=if right: k else: 0})
+  y=m.call(1,U64,[x],SourceLoc{line=1 col=1})
+  value=m.add(Inst{op=SUB ty=U64 x=if right: k else: y y=if right: y else: k})
+  m.finish(b,Term{kind=RET =value})
+  assert(verify.check_body(&m,&table,0)==none)
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file)&&p.home_at(k,k)==Home{kind=.gp index=2})
+  p.assignments[k].initial=Home{}
+  assert(!p.valid(&m,file))
+
+test "only encodable right operands may have no live home":
+ file=RegisterFile{gp=Bank{regs=7} word_immediates=true}
+ for op in [SHL,BIT_XOR,UMULH]:
+  use m=Mir{result=U64}
+  b=m.start([U64])
+  k=m.add(Inst{op=LIT ty=U64 x=7})
+  value=m.add(Inst{=op ty=U64 x=0 y=k})
+  m.finish(b,Term{kind=RET =value})
+  assert(verify.check(&m)==none)
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file)&&(p.home_at(k,k).kind==.absent)==(op!=UMULH))
+  assert(p.valid(&m,RegisterFile{gp=file.gp})==(op==UMULH))
+  m.blocks[b].term.value=k
+  assert(verify.check(&m)==none)
+  use ret=scalar_homes(&m,file) else: trap()
+  assert(ret.valid(&m,file)&&ret.home_at(k,k).kind==.gp)
+  ret.assignments[k].initial=Home{}
+  assert(!ret.valid(&m,file))

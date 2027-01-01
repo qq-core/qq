@@ -43,23 +43,32 @@ Operand._read():
 
 _unary(op byte) bool: op in ir.INT_CAST,ir.CLZ,ir.CTZ,ir.BSWAP,ir.POPCNT
 
-// Only right operands can become immediates. Call arguments and
-// terminator reads always need the original value in a register.
-_operands(m const *ir.Mir,plan const *regalloc.Plan) Vec<Operand> uses alloc:
+// An absent literal home means every use can encode the value directly.
+// Counts also protect the combined operations from extra reads.
+_operands(m const *ir.Mir,plan const *regalloc.Plan) ?Vec<Operand> uses alloc:
  high=false
  use fold=vec.filled(m.code.len,Operand{})
  for id,v in m.code:
-  if v.op==ir.LIT: fold[id].imm=x64_opt.fits_i32(v.x)
-  elif !(v.op in ir.PARAM,ir.CALL):
-   fold[v.x].imm=false
+  if !mirv2_native_ssa.word_type(v.ty): return none
+  if v.op==ir.LIT: fold[id].imm=plan.home_at(id,id).kind==.absent
+  elif _unary(v.op): fold[v.x]._read()
+  elif v.op==ir.CALL:
+   args=m.calls[v.x].args
+   for arg in m.args[args.first..args.first+args.count]: fold[arg]._read()
+  elif v.op!=ir.PARAM:
+   if v.op!=ir.UMULH&&(!ir.infix(v.op)||v.op in ir.DIV,ir.REM): return none
    fold[v.x]._read()
-   if !_unary(v.op): fold[v.y]._read()
-   if v.op==ir.UMULH:
-    high=true
-    fold[v.y].imm=false
+   fold[v.y]._read()
+   if v.op==ir.UMULH: high=true
+ // Only call and edge spans name operands. Unused argument rows
+ // can remain after an instruction or an edge has been removed.
  for b in m.blocks:
-  if b.term.kind!=ir.JUMP: fold[b.term.value]=Operand{}
- for id in m.args: fold[id]=Operand{}
+  t=b.term
+  if !(t.kind in ir.JUMP,ir.RET,ir.BRANCH): return none
+  if t.kind!=ir.JUMP: fold[t.value]._read()
+  for arm..ir.successor_count(t):
+   edge=m.successor(t,arm)
+   for arg in m.args[edge.first..edge.first+edge.count]: fold[arg]._read()
  if high: _live(m,plan,fold[..])
  fold.take()
 
@@ -100,31 +109,6 @@ _alu(op byte) ?uint:
   ir.BIT_OR: ALU_OR
   ir.BIT_XOR: ALU_XOR
   _: none
-
-// A variable shift reads CL. Keep a live RCX across the instruction,
-// including a possible view argument outside the allocated register set.
-// R11 also breaks the swap when the destination holds the count.
-_shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,discard bool) uses alloc:
- if y==NO:
-  a.mov_rr(dst,x)
-  if v.op==ir.SHL: a.shl_i(dst,imm as uint)
-  elif v.ty==types.I64: a.sar_i(dst,imm as uint)
-  else: a.shr_i(dst,imm as uint)
-  return
- target=if dst==RCX: R11 else: dst
- save=!discard&&dst!=RCX&&y!=RCX
- swap=target==y&&x==RCX
- if save||swap: a.mov_rr(R11,RCX)
- if target==y:
-  a.mov_rr(RCX,y)
-  a.mov_rr(target,if swap: R11 else: x)
- else:
-  a.mov_rr(target,x)
-  a.mov_rr(RCX,y)
- if v.op==ir.SHL: a.shl(target)
- elif v.ty==types.I64: a.sar(target)
- else: a.shr(target)
- if dst==RCX||save: a.mov_rr(RCX,R11)
 
 // A word times 1 + 2^k fits a single base plus scaled index,
 // including when a register add keeps the product separate.
@@ -428,11 +412,16 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    if cond=_zero_branch(id,b):
     return _branch(i,cond,next,x,y,imm,true)
   if v.op in ir.SHL,ir.SHR:
+   // A count shared with another use may already have a register.
+   // Only CL can shift the word without an extra move.
+   if y!=NO&&y!=RCX&&m.code[v.y].op==ir.LIT:
+    imm=m.code[v.y].x as int
+    y=NO
    if y!=NO:
     if count==NO: free=_free_rcx(b)
     elif free&&count==v.y: y=RCX
     count=v.y
-   _shift(&a,v,dst,x,y,imm,free||last&&t.kind==ir.RET)
+   mirv2_x64_word.shift(&a,v,dst,x,y,imm,free||last&&t.kind==ir.RET)
   elif cond=condition(v.op,m.code[v.x].ty==types.I64):
    if last&&t.kind==ir.BRANCH&&!_forwarded(t.yes,id)&&!_forwarded(t.no,id):
     return _branch(i,cond,next,x,y,imm)
@@ -460,11 +449,13 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
  true
 
 pkg emit(m const *ir.Mir,fid uint,saved ?*bool=none) ?Body uses alloc:
+ if !mirv2_native_ssa.word_type(m.result): return none
  regs=(1<<_REGS)-1
- file=regalloc.RegisterFile{gp=regalloc.Bank{=regs preserved=regs&~((1<<_VOLATILE)-1)}}
+ file=regalloc.RegisterFile{word_immediates=true gp=regalloc.Bank{=regs preserved=regs&~((1<<_VOLATILE)-1)}}
  use plan=regalloc.scalar_homes(m,file,result=regalloc.Home{kind=.gp index=7}) else: return none
  if plan.words!=0||plan.saves.len!=0: return none
- use c=Code{=m plan=&plan fold=_operands(m,&plan) copies=edge_transfer.prepare(&plan)}
+ fold=_operands(m,&plan) else: return none
+ use c=Code{=m plan=&plan =fold copies=edge_transfer.prepare(&plan)}
  if !c._entry(): return none
  n=m.blocks.len
  use order=mirv2_x64_order.blocks(m,&plan)

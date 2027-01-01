@@ -117,16 +117,18 @@ test "a leaf borrows only the preserved registers it can restore":
   pops="\x41\x5f\x41\x5e\x41\x5d\x41\x5c\x5b\xc3"
   assert(str.starts_with(code,pushes[..2*extra-1])&&str.ends_with(code,pops[10-2*extra..]))
 
-// Hoisting the masks needs a saved register. The shorter verified
-// input still fits entirely in the caller-saved bank.
+// Reusing a+b extends its lifetime across the reduction. Recomputing
+// the sum fits in the volatile bank and saves a push and a pop.
 test "a leaf keeps the shorter schedule across a register save":
- _linked("pack",68,r"pack(tag,mode,src,dst uint,offset int) uint:
- u=offset as uint
- ((((u>>5)&127)<<25)|((dst&31)<<20)|((src&31)<<15)|
-  ((mode&7)<<12)|((u&31)<<7)|(tag&127))
+ _linked("mix",45,r"mix(a,b,c,d,e uint,offset int) uint:
+ f=offset as uint
+ x=(a+b)^f
+ y=c+d
+ z=(a^(b*c))+(d^(e*f))
+ (x^y)+z+(a+b)
 main() uses io:
- f fn(uint,uint,uint,uint,int) uint=pack
- print_u(f(5,3,2,1,arg(1).len as int))
+ f fn(uint,uint,uint,uint,uint,int) uint=mix
+ print_u(f(arg(1).len,1,2,3,4,5))
 ",true)
 
 _linked(name str,limit uint,src str,prior bool=false) uses alloc mem io:
@@ -144,8 +146,13 @@ _linked(name str,limit uint,src str,prior bool=false) uses alloc mem io:
  use previous=ir.Mir{}
  assert(mirv2_native_ssa.promote(&raw,&funcs.table,fid,&body,layouts=&layouts,previous=&previous,word_casts=true))
  if prior: assert(previous.blocks.len!=0)
- use out=mirv2_x64_emit.emit(if prior: &previous else: &body,fid) else: trap()
+ saved=false
+ use out=mirv2_x64_emit.emit(if prior: &previous else: &body,fid,&saved) else: trap()
  assert(out.fixes.len==0&&out.code.len<=limit)
+ if prior:
+  assert(!saved)
+  use shared=mirv2_x64_emit.emit(&body,fid,&saved) else: trap()
+  assert(saved&&out.code.len<shared.code.len)
  count=0
  use image=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
  assert(image.ok&&count==1)

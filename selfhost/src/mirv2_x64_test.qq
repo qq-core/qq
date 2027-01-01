@@ -428,32 +428,6 @@ main() uses io:
  print_u(mix(arg(1).len-1,arg(2).len+9,arg(3).len))
 ",1)
 
-test "MirV2 preserves a sum input already in the return register":
- use table=signatures.new(1)
- args=[types.U64 as uint,types.U64,types.U64,types.U64,types.U64,types.U64]
- table.define(0,args[..],types.U64)
- use m=ir.Mir{result=types.U64}
- entry=m.start([types.U64,types.U64,types.U64,types.U64,types.U64,types.U64])
- mask=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=127})
- x=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=0 y=1})
- // Keep all six inputs live when the partial sum takes the eighth register.
- for j..3: _=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=j*2 y=j*2+1})
- offset=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=0x100000010})
- sum=m.add(ir.Inst{op=ir.ADD ty=types.U64 =x y=offset})
- result=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=sum y=mask})
- m.finish(entry,ir.Term{kind=ir.RET value=result})
- assert(verify.check_body(&m,&table,0)==none)
- use out=mirv2_x64_emit.emit(&m,0) else:
-  assert(false)
-  return
- use expected=x64_asm.Asm{}
- expected.lea_idx(x64_asm.RAX,x64_asm.RDI,x64_asm.RSI,0,0)
- expected.mov_ri64(x64_asm.RDI,m.code[offset].x)
- expected.add(x64_asm.RAX,x64_asm.RDI)
- expected.alu_ri(x64_asm.ALU_XOR,x64_asm.RAX,127)
- expected.ret_()
- assert(out.code.as_str()==expected.code.as_str())
-
 test "MirV2 preserves a live RAX and combines only dead product halves":
  use table=signatures.new(1)
  table.define(0,[types.U64 as uint,types.U64,types.U64,types.U64,types.U64,types.U64],types.U64)

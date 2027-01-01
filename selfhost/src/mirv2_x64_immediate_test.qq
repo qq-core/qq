@@ -1,0 +1,107 @@
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/verify
+import x64_asm
+
+// All eight volatile homes are in use before the literal. Only a
+// materialized operand needs to borrow and restore a ninth register.
+test "signed word immediates leave the preserved bank untouched":
+ for i,bits in [0x7fffffff as uint,0xffffffff80000000,0x80000000,0xffffffff7fffffff]:
+  use m=ir.Mir{result=types.U64}
+  b=m.start([types.U64,types.U64,types.U64,types.U64,types.U64,types.U64])
+  for j..2: _=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=j y=j+1})
+  mask=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=bits})
+  value=m.add(ir.Inst{op=ir.BIT_AND ty=types.U64 x=0 y=mask})
+  for j in 1..mask: value=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=value y=j})
+  m.finish(b,ir.Term{kind=ir.RET =value})
+  assert(verify.check(&m)==none)
+  saved=false
+  use out=mirv2_x64_emit.emit(&m,0,&saved) else: trap()
+  assert(saved==(i>=2)&&out.code.len!=0)
+
+test "MirV2 preserves a sum input already in the return register":
+ use table=signatures.new(1)
+ args=[types.U64 as uint,types.U64,types.U64,types.U64,types.U64,types.U64]
+ table.define(0,args[..],types.U64)
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64,types.U64,types.U64,types.U64,types.U64,types.U64])
+ // Keep six inputs and a temporary live when the partial sum takes the eighth register.
+ _=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=2 y=3})
+ x=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=0 y=1})
+ for j..7: _=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=j y=j})
+ offset=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=0x100000010})
+ sum=m.add(ir.Inst{op=ir.ADD ty=types.U64 =x y=offset})
+ mask=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=127})
+ result=m.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=sum y=mask})
+ m.finish(entry,ir.Term{kind=ir.RET value=result})
+ assert(verify.check_body(&m,&table,0)==none)
+ use out=mirv2_x64_emit.emit(&m,0) else: trap()
+ use expected=x64_asm.Asm{}
+ expected.lea_idx(x64_asm.R10,x64_asm.RDX,x64_asm.RCX,0,0)
+ expected.lea_idx(x64_asm.RAX,x64_asm.RDI,x64_asm.RSI,0,0)
+ expected.mov_ri64(x64_asm.RDI,m.code[offset].x)
+ expected.add(x64_asm.RAX,x64_asm.RDI)
+ expected.alu_ri(x64_asm.ALU_XOR,x64_asm.RAX,127)
+ expected.ret_()
+ assert(out.code.as_str()==expected.code.as_str())
+
+test "a shift count shared with a subtraction stays available as a word":
+ for amount in [21 as uint,65,0x100000040]:
+  use m=ir.Mir{result=types.U64}
+  b=m.start([types.U64])
+  k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=amount})
+  part=m.add(ir.Inst{op=ir.SHR ty=types.U64 x=0 y=k})
+  value=m.add(ir.Inst{op=ir.SUB ty=types.U64 x=k y=part})
+  m.finish(b,ir.Term{kind=ir.RET =value})
+  assert(verify.check(&m)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else: trap()
+  use expected=x64_asm.Asm{}
+  expected.mov_ri64(x64_asm.RSI,amount)
+  expected.shr_i(x64_asm.RDI,amount)
+  expected.mov_rr(x64_asm.RAX,x64_asm.RSI)
+  expected.sub(x64_asm.RAX,x64_asm.RDI)
+  expected.ret_()
+  assert(out.code.as_str()==expected.code.as_str())
+
+// The high bits affect subtraction but have no effect on a word shift.
+test "an oversized literal used only for shifts needs no register":
+ use m=ir.Mir{result=types.U64}
+ b=m.start([types.U64,types.U64])
+ k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=0x100000040})
+ a=m.add(ir.Inst{op=ir.SHR ty=types.U64 x=0 y=k})
+ c=m.add(ir.Inst{op=ir.SHL ty=types.U64 x=1 y=k})
+ value=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=a y=c})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ assert(verify.check(&m)==none)
+ use out=mirv2_x64_emit.emit(&m,0) else: trap()
+ use expected=x64_asm.Asm{}
+ expected.lea_idx(x64_asm.RAX,x64_asm.RDI,x64_asm.RSI,0,0)
+ expected.ret_()
+ assert(out.code.as_str()==expected.code.as_str())
+
+test "unused argument rows do not change a word operand":
+ use m=ir.Mir{result=types.U64}
+ b=m.start([types.U64])
+ k=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=17})
+ sum=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=0 y=k})
+ m.finish(b,ir.Term{kind=ir.RET value=sum})
+ assert(verify.check(&m)==none)
+ use expected=mirv2_x64_emit.emit(&m,0) else: trap()
+ for unused in [k,~0]:
+  m.args.push(unused)
+  assert(verify.check(&m)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else: trap()
+  assert(out.code.as_str()==expected.code.as_str())
+
+// The addition wraps at 255 even though the comparison returns a word Boolean.
+test "a word result does not widen byte arithmetic":
+ use m=ir.Mir{result=types.BOOL}
+ b=m.start([types.U8])
+ one=m.add(ir.Inst{op=ir.LIT ty=types.U8 x=1})
+ sum=m.add(ir.Inst{op=ir.ADD ty=types.U8 x=0 y=one})
+ zero=m.add(ir.Inst{op=ir.LIT ty=types.U8})
+ value=m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=sum y=zero})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ assert(verify.check(&m)==none)
+ assert(mirv2_x64_emit.emit(&m,0)==none)
