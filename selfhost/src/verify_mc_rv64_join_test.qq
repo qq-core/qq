@@ -1,5 +1,6 @@
 import verify_mc_rv64_state.*
 import verify_mc_rv64_join: rv_join_state
+import verify_mc_rv64_call
 
 test "RV64 joins preserve only whole spill words on both paths":
  for gap..10:
@@ -101,3 +102,113 @@ test "RV64 simultaneous overflow and tracked facts contribute both bounds":
   assert(k==3&&lo==-48&&hi==-32)
   changed,_=rv_join_state(&a,&again)
   assert(changed==0)
+
+test "a call preserves incoming values only in callee-saved registers":
+ s=RvState{sp=-64 incoming=0x3_fc00}
+ rv_set_reg(&s,9,0,0,0,rv_incoming(&s,10))
+ rv_set_reg(&s,5,0,0,0,rv_incoming(&s,10))
+ s.incoming_slot=-40
+ rv_mem_store(&s,-32,8,2,0,0)
+ verify_mc_rv64_call.apply(&s)
+ assert(s.addr_uncertain&&s.incoming_slot==0&&s.incoming==1<<9)
+ rv_set_reg(&s,9,0,0,0)
+ assert(!rv_incoming(&s,9))
+
+test "the last overflow byte can escape while a spill between argument ranges stays exact":
+ s=RvState{sp=-512}
+ rv_set_reg(&s,10,1,-96,-96)
+ rv_set_reg(&s,17,1,-129,-129)
+ rv_mem_store(&s,-112,8,1,-80,-80)
+ rv_ovf_add(&s,-136,-136,1,-120,-120)
+ bounded=s
+ verify_mc_rv64_call.apply(&bounded)
+ assert(bounded.ovf_kind==3&&bounded.ovf_lo==-129&&bounded.ovf_hi==-96)
+ assert(bounded.mem_kind[0]==1&&bounded.mem_lo[0]==-80)
+ rv_ovf_add(&s,-136,-136,2,0,0)
+ past=s
+ rv_set_reg(&past,17,1,-128,-128)
+ verify_mc_rv64_call.apply(&past)
+ assert(!past.addr_uncertain&&past.mem_kind[0]==1)
+ verify_mc_rv64_call.apply(&s)
+ assert(s.addr_uncertain&&s.mem_kind[0]==2)
+
+test "an incoming pointer and its spill must survive every predecessor":
+ s=RvState{sp=-64 incoming=1<<9 incoming_slot=-40}
+ other=s
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==0)
+ other.incoming_slot=-48
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&s.incoming_slot==0&&rv_incoming(&s,9))
+ rv_set_reg(&other,9,0,0,0)
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&!rv_incoming(&s,9))
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==0)
+ rv_set_reg(&other,9,2,0,0)
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&!rv_incoming(&s,9))
+ k,_,_=rv_reg_info(&s,9)
+ assert(k==2)
+
+test "RV64 float arithmetic preserves scalar spills only with two known inputs":
+ s=RvState{sp=-32}
+ load=0x00012007 // flw ft0, 0(sp)
+ move=0xf00500d3 // fmv.w.x ft1, a0
+ add=0x00100053 // fadd.s ft0, ft0, ft1
+ rv_fp_step(&s,load)
+ assert(rv_fp_store_kind(&s,0)==0)
+ rv_fp_step(&s,add)
+ assert(rv_fp_store_kind(&s,0)==2)
+ rv_fp_step(&s,move)
+ rv_fp_step(&s,load)
+ rv_fp_step(&s,add)
+ assert(rv_fp_store_kind(&s,0)==0)
+ copy=s
+ rv_call(&s)
+ assert(rv_fp_store_kind(&s,0)==2)
+ changed,_=rv_join_state(&copy,&s)
+ assert(changed==1&&rv_fp_store_kind(&copy,0)==2)
+ rv_set_reg(&s,10,1,-16,-16)
+ rv_fp_step(&s,move)
+ assert(s.fp_ptr_maybe&&rv_fp_store_kind(&s,1)==2)
+
+test "RV64 float loads and partial stores retain uncertainty about overlapping pointers":
+ s=RvState{sp=-32}
+ rv_mem_store(&s,-32,8,1,-16,-16)
+ rv_fp_step(&s,0x00412007) // flw ft0, 4(sp)
+ assert(s.fp_ptr_maybe&&rv_fp_store_kind(&s,0)==2)
+ rv_fp_step(&s,0x00813007) // fld ft0, 8(sp)
+ assert(rv_fp_store_kind(&s,0)==0)
+ rv_mem_store(&s,-28,4,rv_fp_store_kind(&s,0),0,0)
+ k,_,_=rv_mem_load(&s,-32,8)
+ assert(k==2)
+
+test "only a complete scalar overwrite removes an earlier RV64 pointer spill":
+ s=RvState{sp=-64}
+ rv_mem_store(&s,-48,8,1,-16,-16)
+ rv_mem_store(&s,-40,8,1,-24,-24)
+ skipped=s
+ rv_mem_store(&s,-48,4,0,0,0)
+ full=s
+ rv_mem_store(&full,-44,2,0,0,0)
+ rv_mem_store(&full,-42,1,0,0,0)
+ assert(rv_mem_load(&full,-48,8).0==2)
+ rv_mem_store(&full,-41,1,0,0,0)
+ assert(rv_mem_load(&full,-48,8).0==0&&rv_mem_load(&full,-40,8).0==1)
+ gap=s
+ rv_mem_store(&gap,-43,1,0,0,0)
+ rv_mem_store(&gap,-42,2,0,0,0)
+ assert(rv_mem_load(&gap,-48,8).0==2)
+ prior=s
+ changed,_=rv_join_state(&prior,&skipped)
+ assert(changed==1)
+ rv_mem_store(&prior,-44,4,0,0,0)
+ assert(rv_mem_load(&prior,-48,8).0==2)
+ interrupted=s
+ rv_call(&interrupted)
+ rv_mem_store(&interrupted,-44,4,0,0,0)
+ assert(rv_mem_load(&interrupted,-48,8).0==2)
+ rv_mem_store(&s,-48,4,2,0,0)
+ rv_mem_store(&s,-44,4,0,0,0)
+ assert(rv_mem_load(&s,-48,8).0==2)
