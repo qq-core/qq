@@ -85,11 +85,11 @@ _guard(m const *ir.Mir,b ir.Block,id uint,f Facts,callee uint) ?Test:
  if call!=NO:
   c=m.calls[m.code[call].x]
   if callee==NO||c.callee!=callee||c.args.count!=2||m.code[call].ty!=BOOL: return none
-  for i..2:
-   if _root(m,m.args[c.args.first+i])!=i: return none
-  if id==call: return Test{kind=CALL cc=CC_NE}
+  left=_root(m,m.args[c.args.first]) else: return none
+  if _root(m,m.args[c.args.first+1])!=1-left: return none
+  if id==call: return Test{kind=CALL =left cc=CC_NE}
   if !(v.op in ir.EQ,ir.NE)||v.x!=call||m.code[v.y].op!=ir.LIT||m.code[v.y].x!=0: return none
-  return Test{kind=CALL cc=if v.op==ir.EQ: CC_E else: CC_NE}
+  return Test{kind=CALL =left cc=if v.op==ir.EQ: CC_E else: CC_NE}
  cc=mirv2_x64_emit.condition(v.op,false) else: return none
  rhs=m.code[v.y]
  if pos==NO:

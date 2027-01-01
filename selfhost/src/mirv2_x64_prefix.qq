@@ -50,6 +50,11 @@ _compare(a *Asm,g Test,callee uint) uses alloc:
   a.push(RDI)
   a.push(RSI)
   a.push(RAX)
+  if g.left==1:
+   // Only the call uses the opposite descriptor order.
+   a.mov_rr(RAX,RDI)
+   a.mov_rr(RDI,RSI)
+   a.mov_rr(RSI,RAX)
   off=a.call_rel32()
   a.add_fix(FX_FN,off,callee)
   a.pop(RCX)
