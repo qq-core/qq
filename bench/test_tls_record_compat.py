@@ -67,15 +67,17 @@ main() int uses alloc io net sync:
  end=net.deadline_after(5000)?
  lead byte[1]
  if link.read_deadline(lead[..],end)?!=1||lead[0]!='s': return 1
+ // The peer waits for shutdown. Only the buffered plaintext is ready.
+ buf byte[3]
+ if !link.read_ready()?||link.read_deadline(buf[..1],0)?!=1: return 8
  use s=tls_io.stream(link)?
- if s.buffered()!=3: return 2
+ if s.buffered()!=2: return 2
  // Close the write side while the rest of the first record is still buffered.
  while true:
   s.try_shutdown() !wouldblock {_wait(&s,end)?;continue}
   break
- if s.pending()!=0||s.buffered()!=3||s.interests(true,true)!=net.POLL_IN: return 3
- buf byte[3]
- if s.try_read_into(buf[..])?!=3||buf[..] as str!="eed": return 4
+ if s.pending()!=0||s.buffered()!=2||s.interests(true,true)!=net.POLL_IN: return 3
+ if s.try_read_into(buf[1..])?!=2||buf[..] as str!="eed": return 4
  pos=0
  while true:
   n=_read_piece(&s,pos) !wouldblock {_wait(&s,end)?;continue} !mismatch: return 5
